@@ -8,6 +8,7 @@
 #import "components/breadcrumbs/core/breadcrumbs_status.h"
 #import "components/commerce/ios/browser/commerce_tab_helper.h"
 #import "components/data_sharing/public/features.h"
+#import "components/enterprise/browser/reporting/reporting_features.h"
 #import "components/favicon/core/favicon_service.h"
 #import "components/favicon/ios/web_favicon_driver.h"
 #import "components/history/core/browser/top_sites.h"
@@ -22,12 +23,14 @@
 #import "components/webauthn/ios/features.h"
 #import "components/webauthn/ios/passkey_tab_helper.h"
 #import "ios/chrome/browser/aim/model/aim_tab_helper.h"
+#import "ios/chrome/browser/aim/model/ios_chrome_aim_eligibility_service_factory.h"
 #import "ios/chrome/browser/app_launcher/model/app_launcher_abuse_detector.h"
 #import "ios/chrome/browser/app_launcher/model/app_launcher_tab_helper.h"
 #import "ios/chrome/browser/autofill/model/autofill_tab_helper.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/autofill_bottom_sheet_tab_helper.h"
 #import "ios/chrome/browser/autofill/model/form_suggestion_tab_helper.h"
 #import "ios/chrome/browser/browser_content/model/edit_menu_tab_helper.h"
+#import "ios/chrome/browser/cobrowse/model/assistant_aim_tab_helper.h"
 #import "ios/chrome/browser/cobrowse/model/cobrowse_tab_helper.h"
 #import "ios/chrome/browser/collaboration/model/data_sharing_tab_helper.h"
 #import "ios/chrome/browser/commerce/model/price_alert_util.h"
@@ -40,7 +43,6 @@
 #import "ios/chrome/browser/contextual_panel/model/contextual_panel_model_service_factory.h"
 #import "ios/chrome/browser/contextual_panel/model/contextual_panel_tab_helper.h"
 #import "ios/chrome/browser/crash_report/model/breadcrumbs/breadcrumb_manager_tab_helper.h"
-#import "ios/chrome/browser/dom_distiller/model/distiller_service_factory.h"
 #import "ios/chrome/browser/download/model/ar_quick_look_tab_helper.h"
 #import "ios/chrome/browser/download/model/document_download_tab_helper.h"
 #import "ios/chrome/browser/download/model/download_manager_tab_helper.h"
@@ -48,7 +50,13 @@
 #import "ios/chrome/browser/download/model/safari_download_tab_helper.h"
 #import "ios/chrome/browser/download/model/vcard_tab_helper.h"
 #import "ios/chrome/browser/drive/model/drive_tab_helper.h"
+#import "ios/chrome/browser/enterprise/connectors/device_trust/model/device_trust_challenge_tab_helper.h"
+#import "ios/chrome/browser/enterprise/connectors/device_trust/model/device_trust_service_factory_ios.h"
+#import "ios/chrome/browser/enterprise/connectors/device_trust/model/device_trust_util.h"
 #import "ios/chrome/browser/enterprise/data_controls/model/data_controls_tab_helper.h"
+#import "ios/chrome/browser/enterprise/data_protection/model/data_protection_tab_helper.h"
+#import "ios/chrome/browser/enterprise/proxy/model/enterprise_proxy_error_service_factory_ios.h"
+#import "ios/chrome/browser/enterprise/proxy/model/enterprise_proxy_tab_helper.h"
 #import "ios/chrome/browser/favicon/model/favicon_service_factory.h"
 #import "ios/chrome/browser/find_in_page/model/find_tab_helper.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
@@ -63,7 +71,10 @@
 #import "ios/chrome/browser/infobars/model/overlays/infobar_overlay_request_inserter.h"
 #import "ios/chrome/browser/infobars/model/overlays/infobar_overlay_tab_helper.h"
 #import "ios/chrome/browser/infobars/model/overlays/translate_overlay_tab_helper.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
+#import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cueing_tab_helper.h"
+#import "ios/chrome/browser/intelligence/contextual_cueing/features.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/itunes_urls/model/itunes_urls_handler_tab_helper.h"
 #import "ios/chrome/browser/jatter/analytics/jatter_analytics_tab_helper.h"
@@ -74,33 +85,38 @@
 #import "ios/chrome/browser/jatter/jatter_token_storage.h"
 #import "ios/chrome/browser/jatter/rag_ingestion_tab_helper.h"
 #import "ios/chrome/browser/lens/model/lens_tab_helper.h"
-#import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_availability.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_tab_helper.h"
+#import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability.h"
 #import "ios/chrome/browser/link_to_text/model/link_to_text_tab_helper.h"
 #import "ios/chrome/browser/metrics/model/pageload_foreground_duration_tab_helper.h"
+#import "ios/chrome/browser/mini_map/model/mini_map_tab_helper.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_tab_helper.h"
-#import "ios/chrome/browser/optimization_guide/model/optimization_guide_validation_tab_helper.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
 #import "ios/chrome/browser/overscroll_actions/model/overscroll_actions_tab_helper.h"
 #import "ios/chrome/browser/page_info/features/features.h"
 #import "ios/chrome/browser/page_info/model/about_this_site_tab_helper.h"
+#import "ios/chrome/browser/passwords/model/actor_login/ios_chrome_actor_login_delegate_client.h"
+#import "ios/chrome/browser/passwords/model/ios_chrome_account_password_store_factory.h"
 #import "ios/chrome/browser/passwords/model/password_controller.h"
 #import "ios/chrome/browser/passwords/model/password_tab_helper.h"
 #import "ios/chrome/browser/passwords/model/well_known_change_password_tab_helper.h"
+#import "ios/chrome/browser/payments/model/web_payments_metrics_recorder.h"
 #import "ios/chrome/browser/permissions/model/permissions_tab_helper.h"
+#import "ios/chrome/browser/policy/model/reporting/saas_usage/saas_usage_reporting_controller_factory_ios.h"
+#import "ios/chrome/browser/policy/model/reporting/saas_usage/saas_usage_tab_helper.h"
 #import "ios/chrome/browser/policy_url_blocking/model/policy_url_blocking_tab_helper.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_tab_helper.h"
-#import "ios/chrome/browser/reading_list/model/offline_page_tab_helper.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_web_state_observer.h"
 #import "ios/chrome/browser/safe_browsing/model/safe_browsing_client_factory.h"
 #import "ios/chrome/browser/safe_browsing/model/tailored_security/tailored_security_service_factory.h"
 #import "ios/chrome/browser/safe_browsing/model/tailored_security/tailored_security_tab_helper.h"
 #import "ios/chrome/browser/search_engines/model/search_engine_tab_helper.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
+#import "ios/chrome/browser/send_tab_to_self/model/send_tab_to_self_tab_helper.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -111,7 +127,9 @@
 #import "ios/chrome/browser/supervised_user/model/supervised_user_error_container.h"
 #import "ios/chrome/browser/supervised_user/model/supervised_user_url_filter_tab_helper.h"
 #import "ios/chrome/browser/tabs/model/ios_chrome_synced_tab_delegate.h"
+#import "ios/chrome/browser/tabs/model/tab_helper_attacher.h"
 #import "ios/chrome/browser/translate/model/chrome_ios_translate_client.h"
+#import "ios/chrome/browser/translate/model/translate_pdf_metric_logger.h"
 #import "ios/chrome/browser/voice/model/voice_search_navigations_tab_helper.h"
 #import "ios/chrome/browser/web/model/annotations/annotations_tab_helper.h"
 #import "ios/chrome/browser/web/model/blocked_popup_tab_helper.h"
@@ -127,6 +145,7 @@
 #import "ios/chrome/browser/web/model/sad_tab_tab_helper.h"
 #import "ios/chrome/browser/web/model/web_performance_metrics/web_performance_metrics_tab_helper.h"
 #import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper.h"
+#import "ios/chrome/browser/web_distiller/model/distiller_service_factory.h"
 #import "ios/chrome/browser/web_selection/model/web_selection_tab_helper.h"
 #import "ios/chrome/browser/webauthn/model/ios_chrome_passkey_client.h"
 #import "ios/chrome/browser/webauthn/model/ios_passkey_model_factory.h"
@@ -141,131 +160,12 @@
 #import "ios/components/security_interstitials/safe_browsing/safe_browsing_query_manager.h"
 #import "ios/components/security_interstitials/safe_browsing/safe_browsing_tab_helper.h"
 #import "ios/components/security_interstitials/safe_browsing/safe_browsing_unsafe_resource_container.h"
+#import "ios/public/provider/chrome/browser/cobalt/cobalt_api.h"
 #import "ios/public/provider/chrome/browser/intelligence/classification_metrics_tab_helper_api.h"
 #import "ios/public/provider/chrome/browser/text_zoom/text_zoom_api.h"
 #import "ios/web/common/annotations_utils.h"
+#import "ios/web/common/features.h"
 #import "ios/web/public/web_state.h"
-
-namespace {
-
-// Returns whether the `flag` is set in `mask`.
-constexpr bool IsTabHelperFilterMaskSet(TabHelperFilter mask,
-                                        TabHelperFilter flag) {
-  return (mask & flag) == flag;
-}
-
-// A builder class to declaratively attach tab helpers to a WebState.
-class TabHelperAttacher {
- public:
-  template <typename T>
-  class [[nodiscard]] TypedTabHelperAttacher {
-   public:
-    TypedTabHelperAttacher(bool condition,
-                           const raw_ref<web::WebState> web_state,
-                           TabHelperAttacher& attacher)
-        : condition_(condition), web_state_(web_state), attacher_(attacher) {}
-
-    template <typename... Args>
-    void operator()(Args&&... args) {
-      if (condition_) {
-        T::CreateForWebState(&*web_state_, std::forward<Args>(args)...);
-      }
-    }
-
-    template <typename... Factories>
-    void WithFactory(ProfileIOS* profile) {
-      if (condition_) {
-        T::CreateForWebState(&*web_state_,
-                             Factories::GetForProfile(profile)...);
-      }
-    }
-
-    template <typename... Functors>
-    void With(Functors... functors) {
-      if (condition_) {
-        T::CreateForWebState(&*web_state_, functors()...);
-      }
-    }
-
-   private:
-    bool condition_;
-    const raw_ref<web::WebState> web_state_;
-    const raw_ref<TabHelperAttacher> attacher_;
-  };
-
-  TabHelperAttacher(web::WebState* web_state, TabHelperFilter filter_flags)
-      : web_state_(CHECK_DEREF(web_state)),
-        profile_(CHECK_DEREF(
-            ProfileIOS::FromBrowserState(web_state->GetBrowserState()))),
-        is_off_the_record_(profile_->IsOffTheRecord()),
-        for_prerender_(IsTabHelperFilterMaskSet(filter_flags,
-                                                TabHelperFilter::kPrerender)),
-        for_lens_overlay_(
-            IsTabHelperFilterMaskSet(filter_flags,
-                                     TabHelperFilter::kLensOverlay)),
-        for_reader_mode_(
-            IsTabHelperFilterMaskSet(filter_flags,
-                                     TabHelperFilter::kReaderMode)) {}
-
-  // APIs for usage in `AttachTabHelpers`.
-
-  // Creates a tab helper with all of the provided arguments initialized.
-  // Example usage:
-  //     TabHelperAttacher attacher;
-  //     attacher.Create<TabHelper>(arg1, arg2);
-  template <typename T, typename... Args>
-  void Create(Args&&... args) {
-    TypedTabHelperAttacher<T>(true, web_state_,
-                              *this)(std::forward<Args>(args)...);
-  }
-
-  // Creates a tab helper with all of the provided arguments initialized if the
-  // provided condition is met.
-  // Example usage:
-  //     TabHelperAttacher attacher;
-  //     attacher.CreateWhen<TabHelper>(condition, arg1, arg2);
-  template <typename T, typename... Args>
-  void CreateWhen(bool condition, Args&&... args) {
-    TypedTabHelperAttacher<T>(condition, web_state_,
-                              *this)(std::forward<Args>(args)...);
-  }
-
-  // Creates a tab helper if the provided condition is met. Requires providing
-  // additional specification to initialize deferred arguments.
-  // Example usage:
-  //     TabHelperAttacher attacher;
-  //     attacher.CreateDeferredWhen<TabHelper>(condition)
-  //             .With([&](){ return service; });
-  //     attacher.CreateDeferredWhen<TabHelper2>(condition)
-  //             .WithFactory<TabHelperServiceFactory>(profile);
-  template <typename T>
-  TypedTabHelperAttacher<T> CreateDeferredWhen(bool condition) {
-    return TypedTabHelperAttacher<T>(condition, web_state_, *this);
-  }
-
-  // Getters for properties that might be needed for complex conditions.
-  ProfileIOS* GetProfile() const { return &*profile_; }
-  bool IsOffTheRecord() const { return is_off_the_record_; }
-  bool IsForPrerender() const { return for_prerender_; }
-  bool IsForLensOverlay() const { return for_lens_overlay_; }
-  bool IsForReaderMode() const { return for_reader_mode_; }
-  bool IsForStandardNavigation() const {
-    return !for_lens_overlay_ && !for_reader_mode_;
-  }
-  bool IsNotInTabHelperFilter() const {
-    return !for_prerender_ && !for_lens_overlay_ && !for_reader_mode_;
-  }
-
- private:
-  const raw_ref<web::WebState> web_state_;
-  const raw_ref<ProfileIOS> profile_;
-  const bool is_off_the_record_;
-  const bool for_prerender_;
-  const bool for_lens_overlay_;
-  const bool for_reader_mode_;
-};
-
-}  // namespace
 
 void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
   TabHelperAttacher attacher(web_state, filter_flags);
@@ -278,10 +178,17 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
   // should be filtered out.
   // - kLensOverlay: Tab helpers that are required for Lens UI.
   // - kReaderMode: Tab helpers that are required for Reader Mode UI.
+  // - kGeminiWebModal: Tab helpers that are required for a web modal presented
+  // over the Gemini surface.
   //
   // When a web state is presented by the BVC, AttachTabHelpers is called to
   // attach all tab helpers. (the method is idempotent, so it is okay to call it
   // multiple times for the same WebState).
+
+  // Created first so that policy deciders attached below cannot hide requests
+  // from WebPaymentsMetricsRecorder on a short circuit cancellation.
+  attacher.CreateWhen<WebPaymentsMetricsRecorder>(
+      attacher.IsForStandardNavigation());
 
   attacher.Create<OverlayRequestQueue>();
   attacher.Create<VoiceSearchNavigationTabHelper>();
@@ -289,7 +196,7 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
   attacher.Create<FindTabHelper>();
 
   bool should_create_history_tab_helper =
-      !attacher.IsForReaderMode() &&
+      !attacher.IsForReaderMode() && !attacher.IsForGeminiWebModal() &&
       (!attacher.IsForLensOverlay() ||
        base::FeatureList::IsEnabled(kLensOverlayNavigationHistory));
   attacher.CreateWhen<HistoryTabHelper>(should_create_history_tab_helper);
@@ -316,12 +223,13 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
   attacher.CreateWhen<LensOverlayTabHelper>(attacher.IsNotInTabHelperFilter());
   attacher
       .CreateDeferredWhen<AppLauncherTabHelper>(!attacher.IsForLensOverlay() &&
-                                                !attacher.IsForPrerender())
+                                                !attacher.IsForPrerender() &&
+                                                !attacher.IsForGeminiWebModal())
       .With([&]() { return [[AppLauncherAbuseDetector alloc] init]; },
             [&]() { return attacher.IsOffTheRecord(); });
   attacher
       .CreateDeferredWhen<ReaderModeTabHelper>(
-          attacher.IsNotInTabHelperFilter() && IsReaderModeAvailable())
+          attacher.IsNotInTabHelperFilter())
       .WithFactory<DistillerServiceFactory>(profile);
 
   attacher.Create<security_interstitials::IOSBlockingPageTabHelper>();
@@ -340,28 +248,12 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
       breadcrumbs::IsEnabled(GetApplicationContext()->GetLocalState()));
 
   attacher.Create<AnnotationsTabHelper>();
-
-  SafeBrowsingClient* client =
-      SafeBrowsingClientFactory::GetForProfile(profile);
-  attacher.Create<SafeBrowsingQueryManager>(client);
-  attacher.Create<SafeBrowsingTabHelper>(client);
-  attacher.Create<SafeBrowsingUrlAllowList>();
-  attacher.Create<SafeBrowsingUnsafeResourceContainer>();
-
-  attacher.Create<TailoredSecurityTabHelper>(
-      TailoredSecurityServiceFactory::GetForProfile(profile));
-  attacher.Create<PolicyUrlBlockingTabHelper>();
-
-  // Supervised user services are not supported for off-the-record.
-  attacher.CreateWhen<SupervisedUserURLFilterTabHelper>(
-      !attacher.IsOffTheRecord());
-  attacher.CreateWhen<SupervisedUserErrorContainer>(!attacher.IsOffTheRecord());
+  attacher.Create<SendTabToSelfTabHelper>();
 
   attacher.Create<ImageFetchTabHelper>();
   attacher.Create<NewTabPageTabHelper>();
   attacher.Create<ShareFileDownloadTabHelper>();
   attacher.Create<OptimizationGuideTabHelper>();
-  attacher.Create<OptimizationGuideValidationTabHelper>();
 
   attacher.Create<favicon::WebFaviconDriver>(
       ios::FaviconServiceFactory::GetForProfile(
@@ -383,7 +275,9 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
   attacher.Create<PassKitTabHelper>();
   attacher.Create<DriveTabHelper>();
 
-  attacher.Create<ITunesUrlsHandlerTabHelper>();
+  attacher.CreateWhen<ITunesUrlsHandlerTabHelper>(
+      !attacher.IsForLensOverlay() && !attacher.IsForPrerender() &&
+      !attacher.IsForGeminiWebModal());
   attacher.Create<PageloadForegroundDurationTabHelper>();
 
   attacher.Create<LookalikeUrlTabHelper>();
@@ -394,14 +288,53 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
   // tab helpers for historical reasons. For the moment, AttachTabHelpers
   // allows to inhibit the creation of some of them.
   attacher.CreateWhen<SadTabTabHelper>(
-      !attacher.IsForLensOverlay() && !attacher.IsForPrerender(),
+      !attacher.IsForLensOverlay() && !attacher.IsForPrerender() &&
+          !attacher.IsForGeminiWebModal(),
       SadTabTabHelper::kDefaultRepeatFailureInterval);
   attacher.CreateWhen<SnapshotTabHelper>(!attacher.IsForLensOverlay() &&
-                                         !attacher.IsForPrerender());
+                                         !attacher.IsForPrerender() &&
+                                         !attacher.IsForGeminiWebModal());
   attacher.CreateWhen<SnapshotSourceTabHelper>(!attacher.IsForLensOverlay() &&
-                                               !attacher.IsForPrerender());
-  attacher.CreateWhen<PagePlaceholderTabHelper>(!attacher.IsForLensOverlay() &&
-                                                !attacher.IsForPrerender());
+                                               !attacher.IsForPrerender() &&
+                                               !attacher.IsForGeminiWebModal());
+  attacher.CreateWhen<PagePlaceholderTabHelper>(
+      !attacher.IsForLensOverlay() && !attacher.IsForPrerender() &&
+      !attacher.IsForGeminiWebModal());
+
+  // Must be attached after `SnapshotTabHelper` because `SafeBrowsingTabHelper`
+  // instantiates `ClientSideDetectionHostIOS` during construction, which
+  // requires `SnapshotTabHelper` to already be attached to `web_state`.
+  SafeBrowsingClient* client =
+      SafeBrowsingClientFactory::GetForProfile(profile);
+  attacher.Create<SafeBrowsingQueryManager>(client);
+  attacher.Create<SafeBrowsingTabHelper>(client);
+  attacher.Create<SafeBrowsingUrlAllowList>();
+  attacher.Create<SafeBrowsingUnsafeResourceContainer>();
+
+  attacher.Create<TailoredSecurityTabHelper>(
+      TailoredSecurityServiceFactory::GetForProfile(profile));
+  attacher.Create<PolicyUrlBlockingTabHelper>();
+  if (attacher.IsForStandardNavigation() &&
+      base::FeatureList::IsEnabled(enterprise_reporting::kSaasUsageReporting)) {
+    if (auto* controller = enterprise_reporting::
+            SaasUsageReportingControllerFactoryIOS::GetForProfile(profile)) {
+      attacher.Create<enterprise_reporting::SaasUsageTabHelper>(controller);
+    }
+  }
+
+  // Supervised user services are not supported for off-the-record.
+  attacher.CreateWhen<SupervisedUserURLFilterTabHelper>(
+      !attacher.IsOffTheRecord());
+  attacher.CreateWhen<SupervisedUserErrorContainer>(!attacher.IsOffTheRecord());
+
+  // Must be attached before `AutofillTabHelper` so `ChromeAutofillClientIOS`
+  // can observe `ActorTabHelper` upon construction.
+  const bool is_actor_tab_helper_enabled =
+      IsActorEnabled() && !attacher.IsForPrerender();
+  attacher.CreateWhen<ActorTabHelper>(is_actor_tab_helper_enabled);
+  attacher.CreateWhen<IOSChromeActorLoginDelegateClient>(
+      is_actor_tab_helper_enabled);
+
   attacher.CreateWhen<PasswordTabHelper>(attacher.IsNotInTabHelperFilter());
   attacher.CreateWhen<AutofillBottomSheetTabHelper>(
       attacher.IsNotInTabHelperFilter());
@@ -421,6 +354,10 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
           base::FeatureList::IsEnabled(kIOSPasskeyShim))
       .With([&]() { return IOSPasskeyModelFactory::GetForProfile(profile); },
             [&]() {
+              return IOSChromeAccountPasswordStoreFactory::GetForProfile(
+                  profile, ServiceAccessType::EXPLICIT_ACCESS);
+            },
+            [&]() {
               return std::make_unique<IOSChromePasskeyClient>(web_state);
             });
 
@@ -429,7 +366,7 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
 
   attacher.Create<WebSelectionTabHelper>();
   attacher.Create<WebPerformanceMetricsTabHelper>();
-  attacher.Create<OfflinePageTabHelper>(
+  attacher.Create<ReadingListWebStateObserver>(
       ReadingListModelFactory::GetForProfile(profile));
   attacher.Create<PermissionsTabHelper>();
   attacher.Create<RepostFormTabHelper>();
@@ -468,39 +405,79 @@ void AttachTabHelpers(web::WebState* web_state, TabHelperFilter filter_flags) {
 
   attacher.Create<EditMenuTabHelper>();
 
+  attacher.CreateWhen<MiniMapTabHelper>(IsMiniMapUniversalLinkEnabled() &&
+                                        attacher.IsNotInTabHelperFilter());
+
   if (IsAimCobrowseEnabled()) {
-    attacher.Create<CobrowseTabHelper>();
+    attacher.CreateWhen<CobrowseTabHelper>(
+        attacher.IsNotInTabHelperFilter(),
+        ios::TemplateURLServiceFactory::GetForProfile(profile));
+    attacher
+        .CreateDeferredWhen<AssistantAimTabHelper>(attacher.IsForAssistantAim())
+        .With(
+            [&]() {
+              return IOSChromeAimEligibilityServiceFactory::GetForProfile(
+                  profile);
+            },
+            [&]() { return profile->GetPrefs(); });
   }
 
-  if (IsComposeboxIOSEnabled()) {
-    attacher.CreateWhen<AimTabHelper>(!attacher.IsForPrerender() &&
-                                      !attacher.IsForReaderMode());
-  }
+  attacher.CreateWhen<AimTabHelper>(!attacher.IsForPrerender() &&
+                                    !attacher.IsForReaderMode());
 
-  attacher.CreateWhen<BwgTabHelper>(!attacher.IsOffTheRecord() &&
-                                    !attacher.IsForPrerender() &&
-                                    IsPageActionMenuEnabled());
+  attacher.CreateWhen<GeminiTabHelper>(!attacher.IsOffTheRecord() &&
+                                       !attacher.IsForPrerender() &&
+                                       IsPageActionMenuEnabled());
 
   attacher.Create<WebViewProxyTabHelper>();
 
-  attacher.CreateWhen<ChooseFileTabHelper>(
-      attacher.IsNotInTabHelperFilter() &&
-      (base::FeatureList::IsEnabled(kIOSChooseFromDrive) ||
-       base::FeatureList::IsEnabled(kIOSCustomFileUploadMenu)));
+  attacher.CreateWhen<ChooseFileTabHelper>(attacher.IsNotInTabHelperFilter());
   attacher.CreateWhen<LastTapLocationTabHelper>(
-      attacher.IsNotInTabHelperFilter() &&
-      base::FeatureList::IsEnabled(kIOSCustomFileUploadMenu));
+      attacher.IsNotInTabHelperFilter());
 
-  if (!attacher.IsOffTheRecord() && !attacher.IsForPrerender() &&
-      IsModelBasedPageClassificationEnabled()) {
-    ios::provider::AttachClassificationMetricsTabHelper(web_state);
+  if (!attacher.IsOffTheRecord() && !attacher.IsForPrerender()) {
+    if (IsModelBasedPageClassificationEnabled()) {
+      ios::provider::AttachClassificationMetricsTabHelper(web_state);
+    }
+    attacher.CreateWhen<contextual_cueing::ContextualCueingTabHelper>(
+        contextual_cueing::IsGeminiContextualSuggestionsCuesEnabled() ||
+        contextual_cueing::
+            IsGeminiContextualSuggestionsCuesOnDeviceClassifierEnabled());
   }
 
   attacher.Create<data_controls::DataControlsTabHelper>();
+  attacher.Create<DataProtectionTabHelper>();
   attacher.Create<CaptivePortalTabHelper>();
   attacher.Create<PrintTabHelper>();
   attacher.Create<BlockedPopupTabHelper>();
   attacher.Create<NetExportTabHelper>();
+  attacher.Create<TranslatePDFMetricLogger>();
+
+  // Exclude embedded WebStates used by Lens, Reader mode, Assistant AIM and
+  // Gemini. Keep prerender WebStates because their document can start API
+  // discovery before it is promoted to a regular tab.
+  attacher
+      .CreateDeferredWhen<DeviceTrustChallengeTabHelper>(
+          attacher.IsForStandardNavigation() &&
+          ShouldRegisterDeviceTrust(profile))
+      .WithFactory<DeviceTrustServiceFactoryIOS>(profile);
+
+  // Lets `ProxyServiceController` attribute proxy auth challenges to the
+  // pending navigation. `EnterpriseProxyErrorService` only exists while dynamic
+  // route fetching is enabled. Not needed for prerendering, which is cancelled
+  // on auth challenges, nor in Incognito, where the controller doesn't exist.
+  // LINT.IfChange(EnterpriseProxyTabHelperGating)
+  if (!attacher.IsOffTheRecord() && !attacher.IsForPrerender()) {
+    if (enterprise_net::EnterpriseProxyErrorService* error_service =
+            EnterpriseProxyErrorServiceFactoryIOS::GetForProfile(profile)) {
+      attacher.Create<EnterpriseProxyTabHelper>(error_service);
+    }
+  }
+  // LINT.ThenChange(//ios/chrome/browser/main/model/browser_agent_util.mm:EnterpriseProxyBrowserAgentGating)
+
+  if (web::features::IsCobaltEnabled()) {
+    ios::provider::AttachCobaltTabHelpers(attacher);
+  }
 
   // [JATTER INJECTION]
   // 1. Pre-warm the global instances so they are in memory before JS executes.

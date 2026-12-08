@@ -6,13 +6,18 @@
 
 #include "base/check_deref.h"
 #include "base/types/optional_util.h"
+#include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/skills/skills_ui_window_controller.h"
 #include "chrome/browser/ui/webui/skills/skills.mojom-shared.h"
 #include "components/skills/public/skill.h"
 #include "components/skills/public/skill.mojom.h"
+#include "components/skills/public/skills_constants.h"
+#include "components/skills/public/skills_features.h"
 #include "components/skills/public/skills_metrics.h"
+#include "components/skills/public/skills_prefs.h"
+#include "components/skills/public/skills_types.h"
 #include "components/sync/protocol/skill_specifics.pb.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
@@ -21,20 +26,28 @@
 
 namespace skills {
 namespace {
-using FirstPartySkillsMap =
-    base::flat_map</*category=*/std::string, std::vector<skills::Skill>>;
 
-FirstPartySkillsMap Translate1PSkillsMap(
-    const SkillsService::SkillsMap& skills_map) {
-  FirstPartySkillsMap translated_map;
-  for (const auto& [id, skill] : skills_map) {
-    skills::Skill translated_skill;
+SkillCategoryToSkillMap Translate1PSkills(const SkillProtoList& skills_list) {
+  SkillCategoryToSkillMap translated_map;
+  for (const auto& skill : skills_list) {
+    // Skills belonging to the "Internal" category are used programmatically
+    // (e.g., by Indigo) and should be hidden from the WebUI browser.
+    if (skill.category() == "Internal") {
+      continue;
+    }
+    Skill translated_skill;
     translated_skill.id = skill.id();
     translated_skill.name = skill.name();
     translated_skill.icon = skill.icon();
     translated_skill.prompt = skill.prompt();
     translated_skill.description = skill.description();
+    translated_skill.curated_by = skill.curated_by();
     translated_skill.source = sync_pb::SkillSource::SKILL_SOURCE_FIRST_PARTY;
+
+    GURL image_url(skill.image_url());
+    if (SkillsService::IsValidSkillImageUrl(image_url)) {
+      translated_skill.image_url = std::move(image_url);
+    }
     translated_map[skill.category()].push_back(std::move(translated_skill));
   }
   return translated_map;
@@ -47,6 +60,21 @@ bool IsServiceReady(const SkillsService* service) {
     RecordSkillsManagementError(SkillsManagementError::kSkillsServiceNotReady);
   }
   return is_ready;
+}
+
+std::optional<std::vector<skills::Skill>> GetSortedUserSkills(
+    Profile* profile) {
+  auto* service =
+      SkillsServiceFactory::GetForProfile(base::to_address(profile));
+  if (!IsServiceReady(service)) {
+    return std::nullopt;
+  }
+
+  std::vector<skills::Skill> skills;
+  for (const auto& skill : service->GetSkills()) {
+    skills.push_back(*skill);
+  }
+  return skills;
 }
 
 }  // namespace
@@ -71,6 +99,11 @@ SkillsPageHandler::SkillsPageHandler(
       web_contents_(CHECK_DEREF(web_contents)),
       profile_(CHECK_DEREF(
           Profile::FromBrowserContext(web_contents->GetBrowserContext()))) {
+  pref_registrar_.Init(profile_->GetPrefs());
+  pref_registrar_.Add(
+      skills::prefs::kChromeSkillsEnabled,
+      base::BindRepeating(&SkillsPageHandler::OnSkillsEnabledPrefChanged,
+                          base::Unretained(this)));
   if (auto* service =
           SkillsServiceFactory::GetForProfile(base::to_address(profile_))) {
     service_observation_.Observe(service);
@@ -90,7 +123,7 @@ void SkillsPageHandler::OpenSkillsDialog(
     tab_controller->ShowDialog(
         skill.value_or(skills::Skill()),
         ResolveEntryPointForManagementPage(base::OptionalToPtr(skill)),
-        dialog_type);
+        dialog_type, nullptr);
   } else {
     RecordSkillsManagementError(SkillsManagementError::kTabControllerDNE);
   }
@@ -98,19 +131,14 @@ void SkillsPageHandler::OpenSkillsDialog(
 
 void SkillsPageHandler::GetInitialUserSkills(
     GetInitialUserSkillsCallback callback) {
-  std::vector<skills::Skill> skills;
   auto scoped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback), std::vector<skills::Skill>());
-  auto* service =
-      SkillsServiceFactory::GetForProfile(base::to_address(profile_));
-  if (!IsServiceReady(service)) {
+  std::optional<std::vector<skills::Skill>> skills =
+      GetSortedUserSkills(base::to_address(profile_));
+  if (!skills) {
     return;
   }
-
-  for (const auto& skill : service->GetSkills()) {
-    skills.push_back(*skill);
-  }
-  std::move(scoped_callback).Run(std::move(skills));
+  std::move(scoped_callback).Run(std::move(skills.value()));
 }
 
 void SkillsPageHandler::DeleteSkill(const std::string& skill_id) {
@@ -134,9 +162,17 @@ void SkillsPageHandler::OnTemporarySkillDisplay(
     case SkillsService::DisplayState::kReshown:
       if (auto* service =
               SkillsServiceFactory::GetForProfile(base::to_address(profile_))) {
+        // The skill must exist at this point since we should not have deleted
+        // it yet.
         const auto* skill = service->GetSkillById(skill_id);
         CHECK(skill);
-        page_->UpdateSkill(*skill);
+        std::optional<std::vector<skills::Skill>> skills =
+            GetSortedUserSkills(base::to_address(profile_));
+        // This means the service is not ready, so we can't update the skills.
+        if (!skills) {
+          return;
+        }
+        page_->UpdateSkills(skills.value());
       }
       break;
     default:
@@ -152,8 +188,16 @@ void SkillsPageHandler::OnSkillUpdated(
           SkillsServiceFactory::GetForProfile(base::to_address(profile_))) {
     const auto* skill = service->GetSkillById(skill_id);
     if (skill) {
-      // If the skill exists, this means the skill was either added or updated.
-      page_->UpdateSkill(*skill);
+      // If the skill exists, this means a skill was either added or updated.
+      // We need to update the entire list of skills since the order may have
+      // changed.
+      std::optional<std::vector<skills::Skill>> skills =
+          GetSortedUserSkills(base::to_address(profile_));
+      // This means the service is not ready, so we can't update the skills.
+      if (!skills) {
+        return;
+      }
+      page_->UpdateSkills(skills.value());
     } else {
       // If the skill no longer exists, this means the skill was deleted.
       page_->RemoveSkill(std::string(skill_id));
@@ -165,6 +209,10 @@ void SkillsPageHandler::OnSkillsServiceShuttingDown() {
   first_party_download_timer_.Stop();
   On1PDownloadTimeout();
   service_observation_.Reset();
+}
+
+bool SkillsPageHandler::Require1PSkillRefresh() {
+  return true;
 }
 
 void SkillsPageHandler::Request1PSkills() {
@@ -184,33 +232,59 @@ void SkillsPageHandler::Request1PSkills() {
   }
 }
 
+// TODO(b/543404064): Rename to `GetInitialDiscoverySkills()` to reflect that
+// this returns discovery and enterprise provided skills, not just 1P skills.
 void SkillsPageHandler::GetInitial1PSkills(
     GetInitial1PSkillsCallback callback) {
   auto scoped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-      std::move(callback), FirstPartySkillsMap());
+      std::move(callback), mojom::BrowseSkillsInitialState::New());
   auto* service =
       SkillsServiceFactory::GetForProfile(base::to_address(profile_));
-  std::move(scoped_callback).Run(Translate1PSkillsMap(service->Get1PSkills()));
+  if (!service) {
+    std::move(scoped_callback).Run(mojom::BrowseSkillsInitialState::New());
+    return;
+  }
+  std::move(scoped_callback)
+      .Run(GetDiscoverySkills(service->Get1PTopicsInfo(),
+                              service->Get1PSkills()));
+}
+
+void SkillsPageHandler::OnProvidedSkillsChanged(
+    skills::SkillsProvider* provider) {
+  auto* service =
+      SkillsServiceFactory::GetForProfile(base::to_address(profile_));
+  if (!service) {
+    return;
+  }
+  page_->Update1PSkills(
+      GetDiscoverySkills(service->Get1PTopicsInfo(), service->Get1PSkills()));
 }
 
 void SkillsPageHandler::OnDiscoverySkillsUpdated(
-    const SkillsService::SkillsMap* skills_map) {
+    const FirstPartySkillData* first_party_skill_data) {
   first_party_download_timer_.Stop();
   RecordSkillsDownloadRequestStatus(
       SkillsDownloadRequestStatus::kResponseReceived);
   if (pending_save_1p_request_.has_value()) {
     auto request = std::exchange(pending_save_1p_request_, std::nullopt);
-    bool valid_skill = !skills_map || skills_map->contains(request->skill_id);
+    bool valid_skill =
+        !first_party_skill_data ||
+        std::find_if(first_party_skill_data->skills_list.begin(),
+                     first_party_skill_data->skills_list.end(),
+                     [&](const auto& skill) {
+                       return skill.id() == request->skill_id;
+                     }) != first_party_skill_data->skills_list.end();
     if (!valid_skill) {
       RecordSkillsManagementError(SkillsManagementError::k1pSkillDNE);
     }
     std::move(request->callback).Run(valid_skill);
   }
 
-  // If the map exists (even if empty) that means we have an updated list of
-  // skills.
-  if (skills_map) {
-    page_->Update1PMap(Translate1PSkillsMap(*skills_map));
+  // If the data exists that means we have an updated list of skills.
+  if (first_party_skill_data) {
+    page_->Update1PSkills(
+        GetDiscoverySkills(first_party_skill_data->topics_info_list,
+                           first_party_skill_data->skills_list));
   }
 }
 
@@ -236,6 +310,43 @@ void SkillsPageHandler::RecordSkillsManagementAction(
     skills::mojom::SkillsManagementPage page,
     skills::mojom::SkillsManagementAction action) {
   skills::RecordSkillsManagementAction(page, action);
+}
+
+mojom::BrowseSkillsInitialStatePtr SkillsPageHandler::GetDiscoverySkills(
+    const std::vector<skills::proto::TopicInfo>& topics_info_list,
+    const skills::SkillProtoList& skills_list) {
+  auto state = mojom::BrowseSkillsInitialState::New();
+  state->topics_info_list = topics_info_list;
+  state->skill_map = Translate1PSkills(skills_list);
+  AppendProvidedSkills(state.get());
+  return state;
+}
+
+void SkillsPageHandler::AppendProvidedSkills(
+    mojom::BrowseSkillsInitialState* state) {
+  auto* service =
+      SkillsServiceFactory::GetForProfile(base::to_address(profile_));
+  if (!service) {
+    return;
+  }
+
+  std::vector<skills::Skill> enterprise_skills;
+  for (const auto& [id, skill] : service->GetProvidedSkills()) {
+    enterprise_skills.push_back(*skill);
+  }
+
+  if (!enterprise_skills.empty()) {
+    std::sort(enterprise_skills.begin(), enterprise_skills.end(),
+              [](const skills::Skill& a, const skills::Skill& b) {
+                return a.name < b.name;
+              });
+    state->skill_map[kFromYourOrganizationCategory] =
+        std::move(enterprise_skills);
+  }
+}
+
+void SkillsPageHandler::OnSkillsEnabledPrefChanged() {
+  page_->SetSkillsEnabled(skills::IsSkillsEnabled(profile_->GetPrefs()));
 }
 
 }  // namespace skills

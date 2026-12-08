@@ -5,6 +5,7 @@
 #include "chrome/browser/ash/policy/core/user_cloud_policy_manager_ash.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -15,7 +16,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/run_loop.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -23,15 +24,19 @@
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/test/test_simple_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/ash/login/session/user_session_manager.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/ash/policy/core/user_cloud_policy_token_forwarder.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
+#include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
+#include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
+#include "chrome/browser/browser_process_platform_part.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/policy/cloud/cloud_policy_test_utils.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/common/chrome_constants.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
@@ -46,19 +51,23 @@
 #include "components/policy/core/common/cloud/mock_cloud_external_data_manager.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_store.h"
 #include "components/policy/core/common/cloud/mock_device_management_service.h"
+#include "components/policy/core/common/configuration_policy_provider.h"
 #include "components/policy/core/common/external_data_fetcher.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/policy/core/common/schema_registry.h"
 #include "components/policy/policy_constants.h"
+#include "components/policy/proto/cloud_policy.pb.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/session_manager/core/fake_session_manager_delegate.h"
 #include "components/session_manager/core/session_manager.h"
+#include "components/signin/public/base/oauth_consumer_id.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync_preferences/pref_service_syncable.h"
 #include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/user.h"
 #include "content/public/test/browser_task_environment.h"
 #include "google_apis/gaia/gaia_auth_consumer.h"
 #include "google_apis/gaia/gaia_constants.h"
@@ -81,6 +90,7 @@ namespace em = ::enterprise_management;
 
 using ::testing::_;
 using ::testing::DoAll;
+using ::testing::ElementsAre;
 using ::testing::Mock;
 using ::testing::SaveArg;
 
@@ -94,6 +104,34 @@ void SendJobOKNowForBinding(FakeDeviceManagementService* service,
                             const em::DeviceManagementResponse& response) {
   service->SendJobOKNow(&job, response);
 }
+
+// Records user_manager::User::is_managed() every time `provider` publishes
+// policy, to check that the User is updated before the policy becomes visible.
+class UserPolicyStatusAtPublishRecorder
+    : public ConfigurationPolicyProvider::Observer {
+ public:
+  UserPolicyStatusAtPublishRecorder(ConfigurationPolicyProvider* provider,
+                                    const user_manager::User* user)
+      : user_(user) {
+    observation_.Observe(provider);
+  }
+
+  const std::vector<std::optional<bool>>& is_managed_at_publish() const {
+    return is_managed_at_publish_;
+  }
+
+  // ConfigurationPolicyProvider::Observer:
+  void OnUpdatePolicy(ConfigurationPolicyProvider* provider) override {
+    is_managed_at_publish_.push_back(user_->is_managed());
+  }
+
+ private:
+  const raw_ptr<const user_manager::User> user_;
+  std::vector<std::optional<bool>> is_managed_at_publish_;
+  base::ScopedObservation<ConfigurationPolicyProvider,
+                          ConfigurationPolicyProvider::Observer>
+      observation_{this};
+};
 
 }  // namespace
 
@@ -142,18 +180,27 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
         external_data_manager_(nullptr),
         task_runner_(base::MakeRefCounted<base::TestMockTimeTaskRunner>()),
         profile_(nullptr),
-        signin_profile_(nullptr),
-        test_signin_shared_loader_factory_(
-            base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
-                &test_signin_url_loader_factory_)),
-        test_system_shared_loader_factory_(
-            base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
-                &test_system_url_loader_factory_)) {}
+        signin_profile_(nullptr) {}
 
   void SetUp() override {
     ash::ConciergeClient::InitializeFake(/*fake_cicerone_client=*/nullptr);
 
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
+        test_url_loader_factory_.GetSafeWeakWrapper());
+
     user_manager_.Reset(std::make_unique<ash::FakeChromeUserManager>());
+    user_session_manager_ = std::make_unique<ash::UserSessionManager>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        TestingBrowserProcess::GetGlobal()
+            ->GetFeatures()
+            ->application_locale_storage(),
+        TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->browser_policy_connector_ash(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->component_manager_ash());
 
     // The initialization path that blocks on the initial policy fetch requires
     // a signin Profile to use its URLRequestContext.
@@ -176,11 +223,6 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
     // attach it to the main Profile.
     signin_profile_ = TestingProfile::Builder().BuildIncognito(profile_);
     ASSERT_EQ(signin_profile_, ash::ProfileHelper::GetSigninProfile());
-
-    RegisterLocalState(prefs_.registry());
-
-    device_management_service_.ScheduleInitialization(0);
-    base::RunLoop().RunUntilIdle();
 
     // Set up a policy map for testing.
     GetExpectedDefaultPolicy(&policy_map_);
@@ -226,14 +268,18 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
       manager_->RemoveObserver(&observer_);
       manager_->Shutdown();
     }
+
+    user_session_manager_->Shutdown();
+
     signin_profile_ = nullptr;
     profile_ = nullptr;
     identity_test_env_profile_adaptor_.reset();
     profile_manager_.reset();
-    test_system_shared_loader_factory_->Detach();
-    test_signin_shared_loader_factory_->Detach();
 
+    user_session_manager_.reset();
     user_manager_.Reset();
+
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
 
     ash::ConciergeClient::Shutdown();
   }
@@ -281,23 +327,18 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
       network::URLLoaderCompletionStatus ok_completion_status(net::OK);
       auto ok_response = network::CreateURLResponseHead(net::HTTP_OK);
       // Issue the access token.
-      EXPECT_TRUE(
-          test_system_url_loader_factory_.SimulateResponseForPendingRequest(
-              gaia_urls->oauth2_token_url(), ok_completion_status,
-              std::move(ok_response), kOAuth2AccessTokenData));
+      EXPECT_TRUE(test_url_loader_factory_.SimulateResponseForPendingRequest(
+          gaia_urls->oauth2_token_url(), ok_completion_status,
+          std::move(ok_response), kOAuth2AccessTokenData));
     } else {
       // Since the refresh token is available, IdentityManager was used
       // to request the access token and not UserCloudPolicyTokenForwarder.
       // Issue the access token with the former.
-      signin::ScopeSet scopes;
-      scopes.insert(GaiaConstants::kDeviceManagementServiceOAuth);
-      scopes.insert(GaiaConstants::kGoogleUserInfoEmail);
-
       identity_test_env()
-          ->WaitForAccessTokenRequestIfNecessaryAndRespondWithTokenForScopes(
+          ->WaitForAccessTokenRequestIfNecessaryAndRespondWithTokenForConsumerId(
               kOAuthToken,
               base::Time::Now() + base::Seconds(3600) /*expiration*/,
-              std::string() /*id_token*/, scopes);
+              signin::OAuthConsumerId::kCloudPolicyClientRegistration);
     }
 
     EXPECT_TRUE(job.IsActive());
@@ -351,6 +392,13 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
     EXPECT_TRUE(manager_->policies().Equals(expected_bundle_));
   }
 
+  // NOTE: InstallAttributes is required to construct BrowserPolicyConnectorAsh.
+  // CrosSettings is needed because otherwise TestingProfile automatically
+  // creates ScopedCrosSettingsTestHelper, which conflicts with
+  // ScopedStubInstallAttributes.
+  ash::ScopedTestingCrosSettings scoped_testing_cros_settings_;
+  ash::ScopedStubInstallAttributes scoped_stub_install_attributes_;
+
   // Required by the refresh scheduler that's created by the manager and
   // for the cleanup of URLRequestContextGetter in the |signin_profile_|.
   content::BrowserTaskEnvironment task_environment_;
@@ -363,7 +411,6 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
   PolicyBundle expected_bundle_;
 
   // Policy infrastructure.
-  TestingPrefServiceSimple prefs_;
   MockConfigurationPolicyObserver observer_;
   testing::StrictMock<MockJobCreationHandler> job_creation_handler_;
   FakeDeviceManagementService device_management_service_{
@@ -386,6 +433,7 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
 
   user_manager::TypedScopedUserManager<ash::FakeChromeUserManager>
       user_manager_;
+  std::unique_ptr<ash::UserSessionManager> user_session_manager_;
 
   // This is automatically checked in TearDown() to ensure that we get a
   // fatal error iff |fatal_error_expected_| is true.
@@ -399,27 +447,27 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
     external_data_manager_->SetPolicyStore(store_);
     const user_manager::User* active_user = user_manager_->GetActiveUser();
     manager_ = std::make_unique<UserCloudPolicyManagerAsh>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        test_url_loader_factory_.GetSafeWeakWrapper(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->browser_policy_connector_ash(),
         ash::ProfileHelper::Get()->GetProfileByUser(active_user),
         std::move(store),
         /*extension_install_store=*/nullptr,
         base::WrapUnique<MockCloudExternalDataManager>(
             external_data_manager_.get()),
-        base::FilePath(), enforcement_type, &prefs_, fetch_timeout,
+        base::FilePath(), enforcement_type, fetch_timeout,
         base::BindOnce(&UserCloudPolicyManagerAshTest::OnFatalErrorEncountered,
                        base::Unretained(this)),
         active_user->GetAccountId(), task_runner_);
     manager_->AddObserver(&observer_);
-    manager_->SetSignInURLLoaderFactoryForTests(
-        test_signin_shared_loader_factory_);
-    manager_->SetSystemURLLoaderFactoryForTests(
-        test_system_shared_loader_factory_);
     manager_->SetUserContextRefreshTokenForTests("fake-user-context-rt");
   }
 
   void InitAndConnectManager() {
     manager_->Init(&schema_registry_);
-    manager_->ConnectManagementService(&device_management_service_,
-                                       /*system_url_loader_factory=*/nullptr);
+    manager_->ConnectManagementService(&device_management_service_);
     // Create the UserCloudPolicyTokenForwarder, which fetches the access
     // token using the IdentityManager and forwards it to the
     // UserCloudPolicyManagerAsh. This service is automatically created
@@ -434,12 +482,8 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
                                              task_runner_);
   }
 
-  network::TestURLLoaderFactory* test_signin_url_loader_factory() {
-    return &test_signin_url_loader_factory_;
-  }
-
-  network::TestURLLoaderFactory* test_system_url_loader_factory() {
-    return &test_system_url_loader_factory_;
+  network::TestURLLoaderFactory* test_url_loader_factory() {
+    return &test_url_loader_factory_;
   }
 
   signin::IdentityTestEnvironment* identity_test_env() {
@@ -452,13 +496,7 @@ class UserCloudPolicyManagerAshTest : public testing::Test {
 
   bool fatal_error_encountered_ = false;
 
-  network::TestURLLoaderFactory test_signin_url_loader_factory_;
-  network::TestURLLoaderFactory test_system_url_loader_factory_;
-
-  scoped_refptr<network::WeakWrapperSharedURLLoaderFactory>
-      test_signin_shared_loader_factory_;
-  scoped_refptr<network::WeakWrapperSharedURLLoaderFactory>
-      test_system_shared_loader_factory_;
+  network::TestURLLoaderFactory test_url_loader_factory_;
 };
 
 TEST_F(UserCloudPolicyManagerAshTest, BlockingFirstFetch) {
@@ -560,12 +598,11 @@ TEST_F(UserCloudPolicyManagerAshTest, BlockingFetchOAuthError) {
   // The PolicyOAuth2TokenFetcher posts delayed retries on some errors. This
   // data will make it fail immediately.
 
-  EXPECT_TRUE(
-      test_system_url_loader_factory()->SimulateResponseForPendingRequest(
-          GaiaUrls::GetInstance()->oauth2_token_url(),
-          network::URLLoaderCompletionStatus(net::OK),
-          network::CreateURLResponseHead(net::HTTP_BAD_REQUEST),
-          "Error=BadAuthentication"));
+  EXPECT_TRUE(test_url_loader_factory()->SimulateResponseForPendingRequest(
+      GaiaUrls::GetInstance()->oauth2_token_url(),
+      network::URLLoaderCompletionStatus(net::OK),
+      network::CreateURLResponseHead(net::HTTP_BAD_REQUEST),
+      "Error=BadAuthentication"));
 
   // Server check failed, so profile should not be initialized.
   EXPECT_FALSE(manager_->IsInitializationComplete(POLICY_DOMAIN_CHROME));
@@ -756,7 +793,7 @@ TEST_F(UserCloudPolicyManagerAshTest, NonBlockingFirstFetch) {
       kEmail, signin::ConsentLevel::kSignin);
   EXPECT_TRUE(
       identity_test_env()->identity_manager()->HasAccountWithRefreshToken(
-          account_info.account_id));
+          account_info.GetAccountId()));
 
   // That should have notified the manager, which now issues the request for the
   // policy oauth token.
@@ -808,6 +845,76 @@ TEST_F(UserCloudPolicyManagerAshTest, SynchronousLoadWithPreloadedStore) {
   EXPECT_TRUE(manager_->policies().Equals(expected_bundle_));
 }
 
+TEST_F(UserCloudPolicyManagerAshTest,
+       UserPolicyStatusSetBeforeCachedPolicyIsPublished) {
+  // A user with policy cached on disk: the store loads asynchronously and the
+  // manager publishes the policy as soon as it has loaded.
+  ASSERT_NO_FATAL_FAILURE(MakeManagerWithEmptyStore(
+      base::TimeDelta(), PolicyEnforcement::kPolicyOptional));
+  const user_manager::User* user = user_manager_->GetActiveUser();
+  ASSERT_FALSE(user->is_managed().value_or(false));
+  UserPolicyStatusAtPublishRecorder recorder(manager_.get(), user);
+
+  store_->set_policy_data_for_testing(
+      std::make_unique<em::PolicyData>(policy_data_));
+  store_->policy_map_ = policy_map_.Clone();
+  EXPECT_CALL(observer_, OnUpdatePolicy(manager_.get()));
+  store_->NotifyStoreLoaded();
+
+  EXPECT_THAT(recorder.is_managed_at_publish(),
+              ElementsAre(std::optional<bool>(true)));
+  EXPECT_EQ(user->is_managed(), std::optional<bool>(true));
+}
+
+TEST_F(UserCloudPolicyManagerAshTest,
+       UserPolicyStatusSetBeforeFetchedPolicyIsPublished) {
+  // First login of a managed user: nothing is cached, so the manager blocks on
+  // the initial fetch. The fetched policy is published from the fetch
+  // completion, after the store load has updated the User; guard that order.
+  ASSERT_NO_FATAL_FAILURE(MakeManagerWithEmptyStore(
+      base::TimeDelta(), PolicyEnforcement::kServerCheckRequired));
+  const user_manager::User* user = user_manager_->GetActiveUser();
+  UserPolicyStatusAtPublishRecorder recorder(manager_.get(), user);
+
+  // The empty load reports the user as unmanaged until policy arrives, and
+  // publishes nothing while the fetch is pending.
+  store_->NotifyStoreLoaded();
+  EXPECT_EQ(user->is_managed(), std::optional<bool>(false));
+  EXPECT_TRUE(recorder.is_managed_at_publish().empty());
+
+  DeviceManagementService::JobForTesting job = IssueOAuthToken(false);
+  ASSERT_TRUE(job.IsActive());
+  // The mock store does not keep what Store() receives, so give it the policy
+  // data the fetched load would carry.
+  store_->set_policy_data_for_testing(
+      std::make_unique<em::PolicyData>(policy_data_));
+  FetchPolicy(base::BindOnce(&SendJobOKNowForBinding,
+                             base::Unretained(&device_management_service_), job,
+                             register_blob_),
+              false);
+
+  EXPECT_THAT(recorder.is_managed_at_publish(),
+              ElementsAre(std::optional<bool>(true)));
+  EXPECT_EQ(user->is_managed(), std::optional<bool>(true));
+}
+
+TEST_F(UserCloudPolicyManagerAshTest,
+       UserPolicyStatusSetBeforeSynchronouslyLoadedPolicyIsPublished) {
+  // Restart after a crash: the store is loaded before the manager exists, and
+  // Init() publishes the policy right away.
+  MakeManagerWithPreloadedStore(base::TimeDelta());
+  const user_manager::User* user = user_manager_->GetActiveUser();
+  ASSERT_FALSE(user->is_managed().value_or(false));
+  UserPolicyStatusAtPublishRecorder recorder(manager_.get(), user);
+
+  EXPECT_CALL(observer_, OnUpdatePolicy(manager_.get()));
+  InitAndConnectManager();
+
+  EXPECT_THAT(recorder.is_managed_at_publish(),
+              ElementsAre(std::optional<bool>(true)));
+  EXPECT_EQ(user->is_managed(), std::optional<bool>(true));
+}
+
 TEST_F(UserCloudPolicyManagerAshTest, TestLifetimeReportingRegular) {
   ASSERT_NO_FATAL_FAILURE(MakeManagerWithEmptyStore(
       base::Seconds(1000), PolicyEnforcement::kPolicyRequired));
@@ -843,12 +950,6 @@ TEST_F(UserCloudPolicyManagerAshTest, TestLifetimeReportingEphemeralUser) {
   ASSERT_TRUE(register_request.register_request().has_lifetime());
   ASSERT_EQ(em::DeviceRegisterRequest::LIFETIME_EPHEMERAL_USER,
             register_request.register_request().lifetime());
-}
-
-TEST_F(UserCloudPolicyManagerAshTest, TestHasAppInstallEventLogUploader) {
-  ASSERT_NO_FATAL_FAILURE(MakeManagerWithEmptyStore(
-      base::TimeDelta(), PolicyEnforcement::kPolicyRequired));
-  EXPECT_TRUE(manager_->GetAppInstallEventLogUploader());
 }
 
 TEST_F(UserCloudPolicyManagerAshTest, TestReportSchedulerCreation) {
@@ -1017,10 +1118,9 @@ TEST_F(UserCloudPolicyManagerAshTest, Reregistration) {
   GaiaUrls* gaia_urls = GaiaUrls::GetInstance();
   network::URLLoaderCompletionStatus ok_completion_status(net::OK);
   auto ok_response = network::CreateURLResponseHead(net::HTTP_OK);
-  EXPECT_TRUE(
-      test_system_url_loader_factory()->SimulateResponseForPendingRequest(
-          gaia_urls->oauth2_token_url(), ok_completion_status,
-          std::move(ok_response), kOAuth2AccessTokenData));
+  EXPECT_TRUE(test_url_loader_factory()->SimulateResponseForPendingRequest(
+      gaia_urls->oauth2_token_url(), ok_completion_status,
+      std::move(ok_response), kOAuth2AccessTokenData));
 
   // Validate that re-registration sends the correct parameters.
   EXPECT_TRUE(register_request.register_request().reregister());
@@ -1104,10 +1204,9 @@ TEST_F(UserCloudPolicyManagerAshTest, ReregistrationFails) {
   GaiaUrls* gaia_urls = GaiaUrls::GetInstance();
   network::URLLoaderCompletionStatus ok_completion_status(net::OK);
   auto ok_response = network::CreateURLResponseHead(net::HTTP_OK);
-  EXPECT_TRUE(
-      test_system_url_loader_factory()->SimulateResponseForPendingRequest(
-          gaia_urls->oauth2_token_url(), ok_completion_status,
-          std::move(ok_response), kOAuth2AccessTokenData));
+  EXPECT_TRUE(test_url_loader_factory()->SimulateResponseForPendingRequest(
+      gaia_urls->oauth2_token_url(), ok_completion_status,
+      std::move(ok_response), kOAuth2AccessTokenData));
 
   // Validate re-registration state.
   ASSERT_TRUE(reregister_job.IsActive());
@@ -1140,13 +1239,10 @@ class UserCloudPolicyManagerAshChildTest
 
   // Issues OAuthToken for device management scopes.
   void IssueOAuth2AccessToken(base::TimeDelta token_lifetime) {
-    signin::ScopeSet scopes;
-    scopes.insert(GaiaConstants::kDeviceManagementServiceOAuth);
-    scopes.insert(GaiaConstants::kGoogleUserInfoEmail);
     identity_test_env()
-        ->WaitForAccessTokenRequestIfNecessaryAndRespondWithTokenForScopes(
+        ->WaitForAccessTokenRequestIfNecessaryAndRespondWithTokenForConsumerId(
             kOAuthToken, task_runner_->Now() + token_lifetime,
-            std::string() /*id_token*/, scopes);
+            signin::OAuthConsumerId::kCloudPolicyClientRegistration);
   }
 
  protected:

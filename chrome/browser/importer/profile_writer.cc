@@ -19,7 +19,7 @@
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/first_run/first_run.h"
 #include "chrome/browser/history/history_service_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
@@ -32,6 +32,7 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -90,13 +91,13 @@ bool ProfileWriter::TemplateURLServiceIsLoaded() const {
 
 void ProfileWriter::AddPasswordForm(
     const password_manager::PasswordForm& form) {
-  DCHECK(profile_);
+  CHECK(profile_, base::NotFatalUntil::M161);
 
   if (profile_->GetPrefs()->GetBoolean(
           password_manager::prefs::kCredentialsEnableService)) {
     ProfilePasswordStoreFactory::GetForProfile(
         profile_, ServiceAccessType::EXPLICIT_ACCESS)
-        ->AddLogin(form);
+        ->AddLogin(password_manager::FromPasswordForm(form));
   }
 }
 
@@ -145,7 +146,7 @@ void ProfileWriter::AddHistoryVisits(
 }
 
 void ProfileWriter::AddHomepage(const GURL& home_page) {
-  DCHECK(profile_);
+  CHECK(profile_, base::NotFatalUntil::M161);
 
   PrefService* prefs = profile_->GetPrefs();
   // NOTE: We set the kHomePage value, but keep the NewTab page as the homepage.
@@ -162,7 +163,7 @@ void ProfileWriter::AddBookmarks(
     return;
 
   BookmarkModel* model = BookmarkModelFactory::GetForBrowserContext(profile_);
-  DCHECK(model->loaded());
+  CHECK(model->loaded(), base::NotFatalUntil::M161);
 
   // If the bookmark bar is currently empty, we should import directly to it.
   // Otherwise, we should import everything to a subfolder.

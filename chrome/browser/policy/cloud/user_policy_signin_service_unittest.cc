@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -18,19 +19,26 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/groups/enterprise_groups_handler_factory.h"
 #include "chrome/browser/enterprise/remote_commands/user_remote_commands_service_factory.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/policy/cloud/user_policy_signin_service_factory.h"
 #include "chrome/browser/policy/device_management_service_configuration.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/signin/test_signin_client_builder.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chrome/test/base/testing_profile_manager.h"
 #include "components/account_id/account_id.h"
+#include "components/enterprise/browser/groups/enterprise_groups_handler.h"
+#include "components/enterprise/browser/groups/groups_features.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/cloud/cloud_external_data_manager.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
@@ -38,16 +46,20 @@
 #include "components/policy/core/common/cloud/mock_user_cloud_policy_store.h"
 #include "components/policy/core/common/cloud/test/policy_builder.h"
 #include "components/policy/core/common/cloud/user_cloud_policy_manager.h"
+#include "components/policy/core/common/cloud/user_cloud_policy_store.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/policy/core/common/schema_registry.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/test/browser_task_environment.h"
+#include "extensions/buildflags/buildflags.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_status_code.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_network_connection_tracker.h"
 #include "services/network/test/test_url_loader_factory.h"
@@ -106,8 +118,10 @@ class UserPolicySigninServiceTest : public testing::Test {
             kTestUser,
             signin::GetTestGaiaIdForEmail(kTestUser))),
         register_completed_(false) {
-    scoped_feature_list_.InitAndEnableFeature(
-        enterprise_commands::kUserRemoteCommands);
+    scoped_feature_list_.InitWithFeatures(
+        {enterprise_commands::kUserRemoteCommands,
+         enterprise_groups::kEnterpriseGroupsExperiments},
+        {});
   }
 
   MOCK_METHOD1(OnPolicyRefresh, void(bool));
@@ -138,7 +152,7 @@ class UserPolicySigninServiceTest : public testing::Test {
 
     CHECK(!account_info.IsEmpty());
     service->RegisterForPolicyWithAccountId(
-        kTestUser, account_info.account_id,
+        kTestUser, account_info.GetAccountId(),
         /*is_registration_for_management_consistency_check=*/false,
         std::move(callback));
     ASSERT_TRUE(IsRequestActive());
@@ -179,6 +193,9 @@ class UserPolicySigninServiceTest : public testing::Test {
         ->set_profile_can_be_managed_for_testing(true);
     identity_test_env_adaptor_ =
         std::make_unique<IdentityTestEnvironmentProfileAdaptor>(profile_.get());
+    enterprise_groups_profile_handler_ =
+        enterprise_groups::EnterpriseGroupsProfileHandlerFactory::GetForProfile(
+            profile_.get());
 
     manager_ = profile_->GetUserCloudPolicyManager();
     DCHECK(manager_);
@@ -195,6 +212,7 @@ class UserPolicySigninServiceTest : public testing::Test {
     UserPolicySigninServiceFactory::SetDeviceManagementServiceForTesting(NULL);
 
     // Free the profile before we clear out the browser prefs.
+    enterprise_groups_profile_handler_ = nullptr;
     identity_test_env_adaptor_.reset();
     profile_.reset();
     base::RunLoop run_loop;
@@ -216,8 +234,9 @@ class UserPolicySigninServiceTest : public testing::Test {
   }
 
   bool IsRequestActive() {
-    if (identity_test_env()->IsAccessTokenRequestPending())
+    if (identity_test_env()->IsAccessTokenRequestPending()) {
       return true;
+    }
     return test_url_loader_factory_.NumPending() > 0;
   }
 
@@ -303,6 +322,8 @@ class UserPolicySigninServiceTest : public testing::Test {
   SchemaRegistry schema_registry_;
   raw_ptr<UserCloudPolicyManager, DanglingUntriaged> manager_ =
       nullptr;  // Not owned.
+  raw_ptr<EnterpriseGroupsProfileHandler> enterprise_groups_profile_handler_ =
+      nullptr;
 
   // BrowserPolicyConnector and UrlFetcherFactory want to initialize and free
   // various components asynchronously via tasks, so create fake threads here.
@@ -355,6 +376,9 @@ TEST_F(UserPolicySigninServiceTest, InitWhileSignedOut) {
   // UserCloudPolicyManager should not be initialized.
   ASSERT_FALSE(manager_->core()->service());
   EXPECT_FALSE(manager_->ArePoliciesRequired());
+
+  // Enterprise groups handler should not be observing the policy fetching.
+  EXPECT_FALSE(enterprise_groups_profile_handler_->IsObserving());
 }
 
 // TODO(crbug.com/40831734): Extend the test coverage by merging tests from
@@ -398,6 +422,7 @@ TEST_F(UserPolicySigninServiceTest, InitRefreshTokenAvailableBeforeSignin) {
 TEST_F(UserPolicySigninServiceSignedInTest, InitWhileSignedIn) {
   // UserCloudPolicyManager should be initialized.
   ASSERT_TRUE(manager_->core()->service());
+  ASSERT_TRUE(enterprise_groups_profile_handler_->IsObserving());
 
   // Complete initialization of the store.
   mock_store_->NotifyStoreLoaded();
@@ -412,11 +437,13 @@ TEST_F(UserPolicySigninServiceSignedInTest, InitWhileSignedIn) {
   EXPECT_EQ(mock_store_->signin_account_id(), test_account_id_);
   ASSERT_TRUE(IsRequestActive());
   EXPECT_TRUE(manager_->ArePoliciesRequired());
+  EXPECT_TRUE(enterprise_groups_profile_handler_->IsObserving());
 }
 
 TEST_F(UserPolicySigninServiceSignedInTest, InitWhileSignedInOAuthError) {
   // UserCloudPolicyManager should be initialized.
   ASSERT_TRUE(manager_->core()->service());
+  ASSERT_TRUE(enterprise_groups_profile_handler_->IsObserving());
 
   // Complete initialization of the store.
   mock_store_->NotifyStoreLoaded();
@@ -431,18 +458,21 @@ TEST_F(UserPolicySigninServiceSignedInTest, InitWhileSignedInOAuthError) {
   ASSERT_TRUE(IsRequestActive());
 
   // Now fail the access token fetch.
-  GoogleServiceAuthError error(
-      GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS);
+  GoogleServiceAuthError error =
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN);
   identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
       error);
   ASSERT_FALSE(IsRequestActive());
   EXPECT_TRUE(manager_->ArePoliciesRequired());
+  EXPECT_TRUE(enterprise_groups_profile_handler_->IsObserving());
 }
 
 TEST_F(UserPolicySigninServiceTest, SignInAfterInit) {
   // UserCloudPolicyManager should not be initialized since there is no
   // signed-in user.
   ASSERT_FALSE(manager_->core()->service());
+  ASSERT_FALSE(enterprise_groups_profile_handler_->IsObserving());
 
   // Now sign in the user.
   identity_test_env()->SetPrimaryAccount(kTestUser,
@@ -457,6 +487,7 @@ TEST_F(UserPolicySigninServiceTest, SignInAfterInit) {
   // UserCloudPolicyManager should be initialized.
   EXPECT_EQ(mock_store_->signin_account_id(), test_account_id_);
   ASSERT_TRUE(manager_->core()->service());
+  EXPECT_TRUE(enterprise_groups_profile_handler_->IsObserving());
 
   // Client registration should be in progress since we have an oauth token.
   ASSERT_TRUE(IsRequestActive());
@@ -467,6 +498,7 @@ TEST_F(UserPolicySigninServiceTest, SignInWithNonEnterpriseUser) {
   // UserCloudPolicyManager should not be initialized since there is no
   // signed-in user.
   ASSERT_FALSE(manager_->core()->service());
+  ASSERT_FALSE(enterprise_groups_profile_handler_->IsObserving());
 
   // Now sign in a non-enterprise user (gmail.com domain).
   identity_test_env()->SetPrimaryAccount("non_enterprise_user@gmail.com",
@@ -481,6 +513,7 @@ TEST_F(UserPolicySigninServiceTest, SignInWithNonEnterpriseUser) {
   // UserCloudPolicyManager should not be initialized and there should be no
   // DMToken request active.
   ASSERT_TRUE(!manager_->core()->service());
+  EXPECT_FALSE(enterprise_groups_profile_handler_->IsObserving());
   ASSERT_FALSE(IsRequestActive());
   EXPECT_FALSE(manager_->ArePoliciesRequired());
 }
@@ -750,6 +783,7 @@ TEST_F(UserPolicySigninServiceSignedInTest, SignOutAfterInit) {
   // UserCloudPolicyManager should be initialized.
   EXPECT_EQ(mock_store_->signin_account_id(), test_account_id_);
   ASSERT_TRUE(manager_->core()->service());
+  ASSERT_TRUE(enterprise_groups_profile_handler_->IsObserving());
 
   // Signing out will clear the policy from the store.
   EXPECT_CALL(*mock_store_, Clear());
@@ -759,6 +793,7 @@ TEST_F(UserPolicySigninServiceSignedInTest, SignOutAfterInit) {
 
   // UserCloudPolicyManager should be shut down.
   ASSERT_FALSE(manager_->core()->service());
+  EXPECT_FALSE(enterprise_groups_profile_handler_->IsObserving());
 }
 
 TEST_F(UserPolicySigninServiceTest, RegisterPolicyClientOAuthFailure) {
@@ -969,12 +1004,301 @@ TEST_F(UserPolicySigninServiceTest, SignOutThenSignInAgain) {
   identity_test_env()->ClearPrimaryAccount();
   ASSERT_FALSE(manager_->core()->service());
 
+  // Reset the registration callback state to filter out stale assertions before
+  // starting the next sign-in attempt.
+  register_completed_ = false;
+  dm_token_.clear();
+  client_id_.clear();
+  user_affiliation_ids_.clear();
+
   // Now sign in again.
   ASSERT_NO_FATAL_FAILURE(TestSuccessfulSignin());
 
   histogram_tester_.ExpectTotalCount(kRegisterCloudPolicyServiceHistogramName,
                                      0);
 }
+
+TEST_F(UserPolicySigninServiceTest, UpdaterRunsBeforePolicyServiceOnSignIn) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  TestingProfileManager testing_profile_manager(
+      TestingBrowserProcess::GetGlobal());
+  ASSERT_TRUE(testing_profile_manager.SetUp(temp_dir.GetPath()));
+
+  const base::FilePath profile_path =
+      temp_dir.GetPath().AppendASCII("managed_profile");
+
+  ProfileAttributesStorage* storage =
+      &testing_profile_manager.profile_manager()->GetProfileAttributesStorage();
+  ProfileAttributesInitParams init_params;
+  init_params.profile_path = profile_path;
+  init_params.profile_name = u"managed_profile";
+  storage->AddProfile(std::move(init_params));
+  ProfileAttributesEntry* entry =
+      storage->GetProfileAttributesWithPath(profile_path);
+  ASSERT_TRUE(entry);
+
+  TestingProfile::TestingFactories testing_factories =
+      IdentityTestEnvironmentProfileAdaptor::
+          GetIdentityTestEnvironmentFactoriesWithAppendedFactories(
+              {TestingProfile::TestingFactory{
+                  ChromeSigninClientFactory::GetInstance(),
+                  base::BindRepeating(&signin::BuildTestSigninClient)}});
+
+  TestingProfile::Builder builder;
+  builder.SetPath(profile_path);
+  builder.AddTestingFactories(std::move(testing_factories));
+  builder.SetUserCloudPolicyManager(BuildCloudPolicyManager());
+
+  std::unique_ptr<TestingProfile> test_profile = builder.Build();
+  ASSERT_TRUE(test_profile);
+
+  UserPolicySigninService* signin_service =
+      UserPolicySigninServiceFactory::GetForProfile(test_profile.get());
+  ASSERT_TRUE(signin_service);
+
+  signin_service->set_profile_can_be_managed_for_testing(false);
+  signin_service->OnProfileReady(test_profile.get());
+
+  IdentityTestEnvironmentProfileAdaptor test_env_adaptor(test_profile.get());
+  signin::IdentityTestEnvironment* test_identity_env =
+      test_env_adaptor.identity_test_env();
+
+  UserCloudPolicyManager* manager = test_profile->GetUserCloudPolicyManager();
+  ASSERT_TRUE(manager);
+  manager->Init(&schema_registry_);
+
+  // (a) Observer ordering on sign-in: Set management accepted BEFORE sign-in.
+  // At ToT, because UserPolicySigninServiceFactory lacks
+  // DependsOn(SigninProfileAttributesUpdaterFactory::GetInstance()),
+  // UserPolicySigninService receives OnPrimaryAccountChanged before
+  // SigninProfileAttributesUpdater has populated GAIA ID / username on
+  // ProfileAttributesEntry, causing ProfileCanBeManaged() to return false
+  // and manager->core()->service() to remain null.
+  test_identity_env->MakeAccountAvailable(kTestUser);
+  entry->SetUserAcceptedAccountManagement(true);
+  test_identity_env->SetPrimaryAccount(kTestUser,
+                                       signin::ConsentLevel::kSignin);
+  EXPECT_TRUE(manager->core()->service());
+
+  // (b) Verify that OnProfileUserManagementAcceptanceChanged ignores
+  // notifications for a different profile path.
+  // Shut down the manager and reset acceptance to test recovery upon
+  // acceptance changes.
+  signin_service->ShutdownCloudPolicyManager();
+  entry->SetUserAcceptedAccountManagement(false);
+  EXPECT_FALSE(manager->core()->service());
+
+  base::FilePath other_profile_path =
+      temp_dir.GetPath().AppendASCII("other_profile");
+  signin_service->OnProfileUserManagementAcceptanceChanged(other_profile_path);
+  EXPECT_FALSE(manager->core()->service());
+
+  // Management acceptance is now granted on this profile.
+  signin_service->set_profile_can_be_managed_for_testing(true);
+
+  // A management acceptance notification for a DIFFERENT profile path must be
+  // ignored. At ToT, UserPolicySigninService lacks a profile path guard in
+  // OnProfileUserManagementAcceptanceChanged, so this incorrectly initializes
+  // the policy service.
+  signin_service->OnProfileUserManagementAcceptanceChanged(other_profile_path);
+  EXPECT_FALSE(manager->core()->service());
+
+  // An acceptance notification for THIS profile path should initialize.
+  signin_service->OnProfileUserManagementAcceptanceChanged(
+      test_profile->GetPath());
+  EXPECT_TRUE(manager->core()->service());
+}
+
+#if BUILDFLAG(IS_ANDROID)
+class StoreLoadObserver : public CloudPolicyStore::Observer {
+ public:
+  explicit StoreLoadObserver(base::RepeatingClosure quit_closure)
+      : quit_closure_(std::move(quit_closure)) {}
+  void OnStoreLoaded(CloudPolicyStore* store) override { quit_closure_.Run(); }
+  void OnStoreError(CloudPolicyStore* store) override { quit_closure_.Run(); }
+
+ private:
+  base::RepeatingClosure quit_closure_;
+};
+
+TEST_F(UserPolicySigninServiceTest, CanApplyPoliciesMetricOnSignIn) {
+  UserPolicySigninService* signin_service =
+      UserPolicySigninServiceFactory::GetForProfile(profile_.get());
+
+  // Disable testing override.
+  signin_service->set_profile_can_be_managed_for_testing(false);
+
+  // Seed the account as managed.
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable(kTestUser);
+  AccountInfo::Builder builder(account_info);
+  builder.SetHostedDomain("test.com");
+  identity_test_env()->UpdateAccountInfoForAccount(builder.Build());
+
+  base::HistogramTester tester;
+
+  // Sign in. This should trigger OnPrimaryAccountChanged -> CanApplyPolicies.
+  identity_test_env()->SetPrimaryAccount(kTestUser,
+                                         signin::ConsentLevel::kSignin);
+
+  // Since ProfileCanBeManaged will return false (no profile manager or not set
+  // up), we expect the metric to be logged as false.
+  tester.ExpectUniqueSample(
+      "Enterprise.CloudPolicy.ProfileCanBeManagedForManagedUser", false, 1);
+}
+
+TEST_F(UserPolicySigninServiceTest,
+       AcceptanceRecoveryAndClientErrorsClearCheckTimeAndRegisterImmediately) {
+  UserPolicySigninService* signin_service =
+      UserPolicySigninServiceFactory::GetForProfile(profile_.get());
+  ASSERT_TRUE(signin_service);
+
+  // Sign in to establish primary account for policy application.
+  SigninToChrome();
+
+  // Set a non-zero last policy check time to simulate a previous check/delay.
+  profile_->GetPrefs()->SetInt64(
+      policy_prefs::kLastPolicyCheckTime,
+      base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds());
+  EXPECT_NE(0,
+            profile_->GetPrefs()->GetInt64(policy_prefs::kLastPolicyCheckTime));
+
+  // (1) When policy manager is shut down (e.g. sign-out or recovery reset),
+  // kLastPolicyCheckTime should be cleared so future registrations aren't
+  // delayed.
+  signin_service->ShutdownCloudPolicyManager();
+  EXPECT_EQ(0,
+            profile_->GetPrefs()->GetInt64(policy_prefs::kLastPolicyCheckTime));
+  EXPECT_FALSE(manager_->core()->service());
+
+  // (2) When management acceptance is gained, kLastPolicyCheckTime should also
+  // be cleared to allow immediate registration without waiting for backoff.
+  profile_->GetPrefs()->SetInt64(
+      policy_prefs::kLastPolicyCheckTime,
+      base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds());
+  signin_service->OnProfileUserManagementAcceptanceChanged(profile_->GetPath());
+  EXPECT_EQ(0,
+            profile_->GetPrefs()->GetInt64(policy_prefs::kLastPolicyCheckTime));
+  EXPECT_TRUE(manager_->core()->service());
+
+  // (3) When store load fails with a non-OK status (STATUS_LOAD_ERROR),
+  // kLastPolicyCheckTime should be cleared and registration triggered
+  // immediately (which updates kLastPolicyCheckTime to Now).
+  const int64_t initial_check_time = (base::Time::Now() - base::Hours(1))
+                                         .ToDeltaSinceWindowsEpoch()
+                                         .InMicroseconds();
+  profile_->GetPrefs()->SetInt64(policy_prefs::kLastPolicyCheckTime,
+                                 initial_check_time);
+  mock_store_->status_ = CloudPolicyStore::STATUS_LOAD_ERROR;
+  mock_store_->NotifyStoreError();
+  EXPECT_GT(profile_->GetPrefs()->GetInt64(policy_prefs::kLastPolicyCheckTime),
+            initial_check_time);
+  EXPECT_TRUE(IsRequestActive());
+}
+
+TEST_F(UserPolicySigninServiceTest,
+       OversizedPolicyCacheTriggersImmediateRegistration) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  base::FilePath profile_path = temp_dir.GetPath().AppendASCII("test_profile");
+  ASSERT_TRUE(base::CreateDirectory(profile_path));
+  base::FilePath policy_dir = profile_path.AppendASCII("User Policy");
+  ASSERT_TRUE(base::CreateDirectory(policy_dir));
+  base::FilePath policy_file = policy_dir.AppendASCII("Policy");
+  base::FilePath key_file = policy_dir.AppendASCII("Key");
+
+  // Create an oversized policy cache file exceeding the max cache size limit
+  // (> 5 MB, so it triggers STATUS_LOAD_ERROR under both 1 MB and 5 MB limits).
+  std::string oversized_data(5 * 1024 * 1024 + 1024, 'x');
+  ASSERT_TRUE(base::WriteFile(policy_file, oversized_data));
+
+  // Build a UserCloudPolicyStore backed by this policy file.
+  auto real_store = std::make_unique<UserCloudPolicyStore>(
+      policy_file, key_file, dm_protocol::GetChromeUserPolicyType(),
+      base::SingleThreadTaskRunner::GetCurrentDefault());
+
+  auto real_manager = std::make_unique<UserCloudPolicyManager>(
+      std::move(real_store), nullptr, base::FilePath(), nullptr,
+      base::SingleThreadTaskRunner::GetCurrentDefault(),
+      network::TestNetworkConnectionTracker::CreateGetter());
+
+  auto prefs = std::make_unique<sync_preferences::TestingPrefServiceSyncable>();
+  RegisterUserProfilePrefs(prefs->registry());
+
+  TestingProfile::TestingFactories testing_factories =
+      IdentityTestEnvironmentProfileAdaptor::
+          GetIdentityTestEnvironmentFactoriesWithAppendedFactories(
+              {TestingProfile::TestingFactory{
+                  ChromeSigninClientFactory::GetInstance(),
+                  base::BindRepeating(&signin::BuildTestSigninClient)}});
+
+  TestingProfile::Builder builder;
+  builder.SetPath(profile_path);
+  builder.SetPrefService(std::move(prefs));
+  builder.AddTestingFactories(std::move(testing_factories));
+  builder.SetUserCloudPolicyManager(std::move(real_manager));
+
+  std::unique_ptr<TestingProfile> test_profile =
+      IdentityTestEnvironmentProfileAdaptor::
+          CreateProfileForIdentityTestEnvironment(builder);
+  ASSERT_TRUE(test_profile);
+
+  UserPolicySigninService* signin_service =
+      UserPolicySigninServiceFactory::GetForProfile(test_profile.get());
+  ASSERT_TRUE(signin_service);
+  signin_service->set_profile_can_be_managed_for_testing(true);
+
+  IdentityTestEnvironmentProfileAdaptor test_env_adaptor(test_profile.get());
+  signin::IdentityTestEnvironment* test_identity_env =
+      test_env_adaptor.identity_test_env();
+
+  UserCloudPolicyManager* manager = test_profile->GetUserCloudPolicyManager();
+  ASSERT_TRUE(manager);
+  manager->Init(&schema_registry_);
+
+  // Pre-populate kLastPolicyCheckTime to simulate a past check.
+  const int64_t initial_check_time = (base::Time::Now() - base::Hours(1))
+                                         .ToDeltaSinceWindowsEpoch()
+                                         .InMicroseconds();
+  test_profile->GetPrefs()->SetInt64(policy_prefs::kLastPolicyCheckTime,
+                                     initial_check_time);
+  EXPECT_NE(0, test_profile->GetPrefs()->GetInt64(
+                   policy_prefs::kLastPolicyCheckTime));
+
+  // Sign in to Chrome.
+  test_identity_env->MakePrimaryAccountAvailable(kTestUser,
+                                                 signin::ConsentLevel::kSignin);
+  test_identity_env->SetRefreshTokenForPrimaryAccount();
+  signin_service->OnProfileReady(test_profile.get());
+  ASSERT_TRUE(manager->core()->service());
+
+  // Wait for the policy store load to complete.
+  base::test::TestFuture<void> store_done;
+  StoreLoadObserver store_observer(store_done.GetRepeatingCallback());
+  manager->core()->store()->AddObserver(&store_observer);
+  if (manager->core()->store()->is_initialized()) {
+    store_done.SetValue();
+  } else {
+    EXPECT_TRUE(store_done.Wait());
+  }
+  manager->core()->store()->RemoveObserver(&store_observer);
+  EXPECT_EQ(CloudPolicyStore::STATUS_LOAD_ERROR,
+            manager->core()->store()->status());
+
+  // On store load error, registration is triggered immediately, which updates
+  // kLastPolicyCheckTime to current time.
+  EXPECT_GT(
+      test_profile->GetPrefs()->GetInt64(policy_prefs::kLastPolicyCheckTime),
+      initial_check_time);
+  // Furthermore, registration request should be immediately active.
+  EXPECT_TRUE(
+      test_env_adaptor.identity_test_env()->IsAccessTokenRequestPending() ||
+      test_url_loader_factory_.NumPending() > 0);
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 

@@ -8,10 +8,8 @@
 
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/platform_auth/platform_auth_provider_manager.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/platform_browser_test.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/core/common/policy_map.h"
@@ -22,14 +20,29 @@
 #include "url/origin.h"
 
 #if BUILDFLAG(IS_MAC)
-#include "base/test/scoped_feature_list.h"
+#include "base/values.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
-#include "chrome/browser/enterprise/platform_auth/platform_auth_features.h"
+#include "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_metadata.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #endif  //  BUILDFLAG(IS_MAC)
 
-class PlatformAuthPolicyObserverTest : public InProcessBrowserTest {
+namespace {
+
+#if BUILDFLAG(IS_WIN)
+const char* kPrefKey = prefs::kCloudApAuthEnabled;
+const char* kPolicyKey = policy::key::kCloudAPAuthEnabled;
+#elif BUILDFLAG(IS_ANDROID)
+const char* kPrefKey = prefs::kAndroidEntraSSOEnabled;
+const char* kPolicyKey = policy::key::kAndroidEntraSsoEnabled;
+#endif
+
+}  // namespace
+
+// The `PlatformAuthPolicyObserver` under test is the one owned by
+// `ChromeBrowserMainParts`, so any state it depends on (features, management
+// state) has to be set up before the browser starts.
+class PlatformAuthPolicyObserverTest : public PlatformBrowserTest {
  public:
   void SetUp() override {
     policy_provider_.SetDefaultReturns(
@@ -37,111 +50,126 @@ class PlatformAuthPolicyObserverTest : public InProcessBrowserTest {
         /*is_first_policy_load_complete_return=*/true);
     policy::BrowserPolicyConnector::SetPolicyProviderForTesting(
         &policy_provider_);
-    InProcessBrowserTest::SetUp();
+    PlatformBrowserTest::SetUp();
   }
 
  protected:
   PlatformAuthPolicyObserverTest() = default;
 
-  std::optional<PlatformAuthPolicyObserver> platform_auth_policy_observer_;
   testing::NiceMock<policy::MockConfigurationPolicyProvider> policy_provider_;
 #if BUILDFLAG(IS_MAC)
-  base::test::ScopedFeatureList feature_list_{
-      enterprise_auth::kEnableExtensibleEnterpriseSSO};
   policy::ScopedManagementServiceOverrideForTesting platform_management_{
       policy::ManagementServiceFactory::GetForPlatform(),
       policy::EnterpriseManagementAuthority::COMPUTER_LOCAL};
 #endif  //  BUILDFLAG(IS_MAC)
 };
 
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest, EnableThenDisable) {
-  // Initialize the policy handler.
   PrefService* prefs = g_browser_process->local_state();
-  if (prefs)
-    platform_auth_policy_observer_.emplace(prefs);
+  ASSERT_TRUE(prefs);
 
   auto& manager = enterprise_auth::PlatformAuthProviderManager::GetInstance();
   // The manager should be disabled by default since the policy is disabled.
   ASSERT_FALSE(manager.IsEnabled());
 
-  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(prefs::kCloudApAuthEnabled));
-  EXPECT_FALSE(prefs->IsManagedPreference(prefs::kCloudApAuthEnabled));
+  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(kPrefKey));
+  EXPECT_FALSE(prefs->IsManagedPreference(kPrefKey));
 
   // Enable the policy.
   policy::PolicyMap policies;
-  policies.Set(policy::key::kCloudAPAuthEnabled, policy::POLICY_LEVEL_MANDATORY,
+  policies.Set(kPolicyKey, policy::POLICY_LEVEL_MANDATORY,
                policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_CLOUD,
                base::Value(1), nullptr);
   policy_provider_.UpdateChromePolicy(policies);
 
-  EXPECT_EQ(/*Enabled*/ 1, prefs->GetInteger(prefs::kCloudApAuthEnabled));
-  EXPECT_TRUE(prefs->IsManagedPreference(prefs::kCloudApAuthEnabled));
+  EXPECT_EQ(/*Enabled*/ 1, prefs->GetInteger(kPrefKey));
+  EXPECT_TRUE(prefs->IsManagedPreference(kPrefKey));
 
   // The manager should now be enabled.
   ASSERT_TRUE(manager.IsEnabled());
 
   // Disable the policy.
-  policies.Set(policy::key::kCloudAPAuthEnabled, policy::POLICY_LEVEL_MANDATORY,
+  policies.Set(kPolicyKey, policy::POLICY_LEVEL_MANDATORY,
                policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_CLOUD,
                base::Value(0), nullptr);
   policy_provider_.UpdateChromePolicy(policies);
 
-  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(prefs::kCloudApAuthEnabled));
-  EXPECT_TRUE(prefs->IsManagedPreference(prefs::kCloudApAuthEnabled));
+  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(kPrefKey));
+  EXPECT_TRUE(prefs->IsManagedPreference(kPrefKey));
 
   // The manager should now be disabled.
   ASSERT_FALSE(manager.IsEnabled());
-
-  platform_auth_policy_observer_.reset();
 }
 
 IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest, EnableThenUnset) {
-  // Initialize the policy handler.
   PrefService* prefs = g_browser_process->local_state();
-  if (prefs)
-    platform_auth_policy_observer_.emplace(prefs);
+  ASSERT_TRUE(prefs);
 
   auto& manager = enterprise_auth::PlatformAuthProviderManager::GetInstance();
   // The manager should be disabled by default since the policy is disabled.
   ASSERT_FALSE(manager.IsEnabled());
 
-  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(prefs::kCloudApAuthEnabled));
-  EXPECT_FALSE(prefs->IsManagedPreference(prefs::kCloudApAuthEnabled));
+  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(kPrefKey));
+  EXPECT_FALSE(prefs->IsManagedPreference(kPrefKey));
 
   // Enable the policy.
   policy::PolicyMap policies;
-  policies.Set(policy::key::kCloudAPAuthEnabled, policy::POLICY_LEVEL_MANDATORY,
+  policies.Set(kPolicyKey, policy::POLICY_LEVEL_MANDATORY,
                policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_CLOUD,
                base::Value(1), nullptr);
   policy_provider_.UpdateChromePolicy(policies);
 
-  EXPECT_EQ(/*Enabled*/ 1, prefs->GetInteger(prefs::kCloudApAuthEnabled));
-  EXPECT_TRUE(prefs->IsManagedPreference(prefs::kCloudApAuthEnabled));
+  EXPECT_EQ(/*Enabled*/ 1, prefs->GetInteger(kPrefKey));
+  EXPECT_TRUE(prefs->IsManagedPreference(kPrefKey));
 
   // The manager should now be enabled.
   ASSERT_TRUE(manager.IsEnabled());
 
   // Unset the policy.
-  policies.Erase(policy::key::kCloudAPAuthEnabled);
+  policies.Erase(kPolicyKey);
   policy_provider_.UpdateChromePolicy(policies);
 
-  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(prefs::kCloudApAuthEnabled));
-  EXPECT_FALSE(prefs->IsManagedPreference(prefs::kCloudApAuthEnabled));
+  EXPECT_EQ(/*Disabled*/ 0, prefs->GetInteger(kPrefKey));
+  EXPECT_FALSE(prefs->IsManagedPreference(kPrefKey));
 
   // The manager should now be disabled.
   ASSERT_FALSE(manager.IsEnabled());
-
-  platform_auth_policy_observer_.reset();
 }
+
+// Sets the policy before the browser starts, so that it is already applied
+// when the browser-owned `PlatformAuthPolicyObserver` is created.
+class PlatformAuthPolicyObserverPolicySetBeforeStartupTest
+    : public PlatformAuthPolicyObserverTest {
+ protected:
+  void SetUpInProcessBrowserTestFixture() override {
+    PlatformAuthPolicyObserverTest::SetUpInProcessBrowserTestFixture();
+    policy::PolicyMap policies;
+    policies.Set(kPolicyKey, policy::POLICY_LEVEL_MANDATORY,
+                 policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_CLOUD,
+                 base::Value(1), nullptr);
+    policy_provider_.UpdateChromePolicy(policies);
+  }
+};
+
+// Tests that the manager is enabled right away when the policy is already set
+// when the observer is created.
+IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverPolicySetBeforeStartupTest,
+                       EnabledWhenPolicySetBeforeCreation) {
+  PrefService* prefs = g_browser_process->local_state();
+  ASSERT_TRUE(prefs);
+  ASSERT_EQ(/*Enabled*/ 1, prefs->GetInteger(kPrefKey));
+
+  EXPECT_TRUE(
+      enterprise_auth::PlatformAuthProviderManager::GetInstance().IsEnabled());
+}
+
 #elif BUILDFLAG(IS_MAC)
 
 IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest, DisableThenEnable) {
-  // Initialize the policy handler.
   PrefService* prefs = g_browser_process->local_state();
-  if (prefs) {
-    platform_auth_policy_observer_.emplace(prefs);
-  }
+  ASSERT_TRUE(prefs);
+
   auto& manager = enterprise_auth::PlatformAuthProviderManager::GetInstance();
   // The manager should be enabled by default since the policy is enabled.
   ASSERT_TRUE(manager.IsEnabled());
@@ -183,16 +211,12 @@ IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest, DisableThenEnable) {
 
   // The manager should now be enabled.
   ASSERT_TRUE(manager.IsEnabled());
-
-  platform_auth_policy_observer_.reset();
 }
 
 IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest, DisableThenUnset) {
-  // Initialize the policy handler.
   PrefService* prefs = g_browser_process->local_state();
-  if (prefs) {
-    platform_auth_policy_observer_.emplace(prefs);
-  }
+  ASSERT_TRUE(prefs);
+
   auto& manager = enterprise_auth::PlatformAuthProviderManager::GetInstance();
   // The manager should be enabled by default since the policy is enabled.
   ASSERT_TRUE(manager.IsEnabled());
@@ -231,24 +255,50 @@ IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest, DisableThenUnset) {
 
   // The manager should now be disabled.
   ASSERT_TRUE(manager.IsEnabled());
-
-  platform_auth_policy_observer_.reset();
 }
 
-IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest, UnmanagedDevice) {
-  policy::ScopedManagementServiceOverrideForTesting platform_management(
+// Simulates an unmanaged device. The override is a member so that it takes
+// effect before the browser-owned `PlatformAuthPolicyObserver` is created, and
+// it is declared after the base fixture's override so it takes precedence.
+class PlatformAuthPolicyObserverUnmanagedTest
+    : public PlatformAuthPolicyObserverTest {
+ protected:
+  policy::ScopedManagementServiceOverrideForTesting unmanaged_platform_{
       policy::ManagementServiceFactory::GetForPlatform(),
-      policy::EnterpriseManagementAuthority::NONE);
-  // Initialize the policy handler.
-  PrefService* prefs = g_browser_process->local_state();
-  if (prefs) {
-    platform_auth_policy_observer_.emplace(prefs);
-  }
+      policy::EnterpriseManagementAuthority::NONE};
+};
+
+IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverUnmanagedTest,
+                       UnmanagedDevice) {
   auto& manager = enterprise_auth::PlatformAuthProviderManager::GetInstance();
   // The manager should be disabled by default since we are on an unmanaged
   // device.
   ASSERT_FALSE(manager.IsEnabled());
-
-  platform_auth_policy_observer_.reset();
 }
-#endif  //  BUILDFLAG(IS_WIN)
+
+// Tests that a blocklist which leaves some IdPs allowed keeps the manager
+// enabled. The pref value stays `1` but becomes managed, which still triggers
+// a pref change notification.
+IN_PROC_BROWSER_TEST_F(PlatformAuthPolicyObserverTest,
+                       PartialBlocklistKeepsManagerEnabled) {
+  PrefService* prefs = g_browser_process->local_state();
+  ASSERT_TRUE(prefs);
+  auto& manager = enterprise_auth::PlatformAuthProviderManager::GetInstance();
+  ASSERT_TRUE(manager.IsEnabled());
+
+  policy::PolicyMap policies;
+  base::ListValue blocklist;
+  blocklist.Append(enterprise_auth::kOktaIdentityProvider);
+  policies.Set(policy::key::kExtensibleEnterpriseSSOBlocklist,
+               policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_MACHINE,
+               policy::POLICY_SOURCE_CLOUD, base::Value(std::move(blocklist)),
+               nullptr);
+  policy_provider_.UpdateChromePolicy(policies);
+
+  EXPECT_EQ(/*Enabled*/ 1,
+            prefs->GetInteger(prefs::kExtensibleEnterpriseSSOEnabled));
+  EXPECT_TRUE(
+      prefs->IsManagedPreference(prefs::kExtensibleEnterpriseSSOEnabled));
+  EXPECT_TRUE(manager.IsEnabled());
+}
+#endif  //  BUILDFLAG(IS_MAC)

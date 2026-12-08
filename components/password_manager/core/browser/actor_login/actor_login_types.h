@@ -9,13 +9,15 @@
 #include <string>
 #include <vector>
 
+#include "base/callback_list.h"
+#include "base/containers/span.h"
 #include "base/functional/callback_forward.h"
 #include "base/types/expected.h"
 #include "base/types/id_type.h"
 #include "base/types/strong_alias.h"
+#include "components/actor/public/mojom/actor_types.mojom-shared.h"
 #include "components/optimization_guide/proto/features/actor_login.pb.h"
 #include "ui/gfx/image/image.h"
-#include "url/gurl.h"
 #include "url/origin.h"
 
 namespace actor_login {
@@ -81,10 +83,15 @@ struct Credential {
   std::u16string username;
 
   // The original website or application for which this credential was saved in
-  // GPM. This filed may be presented to the user.
+  // GPM. This field may be presented to the user.
   // For federated credentials, this is the site of the identity provider
   // formatted for display.
   std::u16string source_site_or_app;
+
+  // The signon realm for which this credential was saved. This value is not
+  // formatted for display, and is only intended for internal use. Only relevant
+  // for password credentials.
+  std::string signon_realm;
 
   // The origin for which this credential was requested.
   url::Origin request_origin;
@@ -127,6 +134,10 @@ enum class ActorLoginError {
   kFeatureDisabled,
 };
 
+// Translates `ActorLoginError` to `actor::mojom::ActionResultCode`.
+actor::mojom::ActionResultCode LoginErrorToActorResult(
+    ActorLoginError login_error);
+
 using CredentialsOrError =
     base::expected<std::vector<Credential>, ActorLoginError>;
 using CredentialsOrErrorReply = base::OnceCallback<void(CredentialsOrError)>;
@@ -153,6 +164,8 @@ enum class LoginStatusResult {
   kErrorDeviceReauthRequired,
   // Returned if the device re-authentication fails.
   kErrorDeviceReauthFailed,
+  // Returned if the page navigated away while filling was pending.
+  kErrorPageChangedDuringFilling,
 
   // Attempt login statuses using federated credentials.
   //
@@ -178,12 +191,21 @@ enum class LoginStatusResult {
   kErrorFederatedExpectedAccountNotPresent,
   // Federated login failed because of a timeout.
   kErrorFederatedTimeout,
+  // Federated login requires a button click to trigger sign in.
+  kRequiresButtonClick,
 };
 
+// Translates `LoginStatusResult` to `actor::mojom::ActionResultCode`.
+actor::mojom::ActionResultCode LoginResultToActorResult(
+    LoginStatusResult login_result);
+
+using FrameFillingStartedCallback =
+    base::OnceCallback<void(base::span<const int> global_frame_ids)>;
 using LoginStatusResultOrError =
     base::expected<LoginStatusResult, ActorLoginError>;
 using LoginStatusResultOrErrorReply =
     base::OnceCallback<void(LoginStatusResultOrError)>;
+using LoginStatusResultCallback = base::OnceCallback<void(LoginStatusResult)>;
 
 // C++ enum copy of `GetCredentialsOutcome` in `actor_login.proto`.
 enum class GetCredentialsOutcomeMqls {
@@ -218,12 +240,40 @@ enum class AttemptLoginOutcomeMqls {
   kDisallowedOrigin,
   kReauthRequired,
   kReauthFailed,
-
+  kFederatedSuccess,
+  kFederatedContinuation,
+  kFederatedAccountNotLoggedIn,
+  kFederatedAccountIsSignUp,
+  kFederatedAccountIsNotAvailable,
+  kFederatedIdpReturnedError,
+  kFederatedIdpNetworkError,
+  kFederatedTokenRequestAborted,
+  kFederatedFrameNotActive,
+  kFederatedExpectedAccountNotPresent,
+  kFederatedTimeout,
+  kFillingNotAllowed,
+  kFillingInterruptedByPageChange,
 };
 
 optimization_guide::proto::
     ActorLoginQuality_AttemptLoginDetails_AttemptLoginOutcome
     OutcomeEnumToProtoType(AttemptLoginOutcomeMqls outcome);
+
+// For federated logins, outcomes can be delayed until after the AttemptLogin
+// operation completes. This interface allows password_manager to be informed of
+// these outcomes as they impact its own state.
+class ActionSequenceDelegate {
+ public:
+  virtual ~ActionSequenceDelegate() = default;
+
+  // Registers a callback to be called when the current action sequence ends
+  // along with whether it was successful.
+  virtual base::CallbackListSubscription RegisterActionSequenceEnded(
+      base::OnceCallback<void(bool /* success */)> callback) = 0;
+
+  // Reports the outcome of a federated login attempt.
+  virtual void OnFederatedLoginOutcome(LoginStatusResult result) = 0;
+};
 
 }  // namespace actor_login
 

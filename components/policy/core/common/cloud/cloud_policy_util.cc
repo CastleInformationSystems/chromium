@@ -58,8 +58,8 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chromeos/ash/components/system/statistics_provider.h"
-#include "components/user_manager/user.h"
-#include "components/user_manager/user_manager.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -79,10 +79,26 @@
 #endif
 
 #if BUILDFLAG(IS_IOS)
+#include "base/feature_list.h"
 #include "base/ios/device_util.h"
+#include "components/policy/core/common/cloud/cloud_policy_util_ios.h"
+#endif
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/android_info.h"
+#include "base/android/device_info.h"
+#include "base/feature_list.h"
 #endif
 
 namespace policy {
+
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kReportAndroidMachineName, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_IOS)
+BASE_FEATURE(kIOSReportMachineName, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_IOS)
 
 namespace em = enterprise_management;
 
@@ -99,7 +115,15 @@ std::string GetMachineName() {
     return hostname;
   return std::string();
 #elif BUILDFLAG(IS_IOS)
-  // Use the Vendor ID as the machine name.
+  if (base::FeatureList::IsEnabled(kIOSReportMachineName)) {
+    // Prefer the device name configured by the MDM administrator, if any,
+    // since the user-visible device name isn't accessible to the app.
+    if (std::string mdm_device_name = GetIOSManagedDeviceName();
+        !mdm_device_name.empty()) {
+      return mdm_device_name;
+    }
+  }
+  // Fall back to the Vendor ID as the machine name.
   return ios::device_util::GetVendorId();
 #elif BUILDFLAG(IS_MAC)
   // Do not use NSHost currentHost, as it's very slow. http://crbug.com/138570
@@ -139,7 +163,16 @@ std::string GetMachineName() {
   }
   return std::string();
 #elif BUILDFLAG(IS_ANDROID)
-  return std::string();
+  if (!base::FeatureList::IsEnabled(kReportAndroidMachineName)) {
+    return std::string();
+  }
+  std::string device_name = base::android::device_info::device_name();
+  if (!device_name.empty()) {
+    return device_name;
+  }
+  // Fall back to the hardware model (`Build.MODEL`) when the user-configured
+  // device name (`Settings.Global.DEVICE_NAME`) is unset or inaccessible.
+  return base::android::android_info::model();
 #elif BUILDFLAG(IS_CHROMEOS)
   NOTREACHED();
 #else
@@ -191,12 +224,15 @@ std::string GetOSUsername() {
 
   return base::WideToUTF8(username);
 #elif BUILDFLAG(IS_CHROMEOS)
-  if (!user_manager::UserManager::IsInitialized())
+  auto* session_manager = session_manager::SessionManager::Get();
+  if (!session_manager) {
     return std::string();
-  auto* user = user_manager::UserManager::Get()->GetPrimaryUser();
-  if (!user)
+  }
+  const auto* primary_session = session_manager->GetPrimarySession();
+  if (!primary_session) {
     return std::string();
-  return user->GetAccountId().GetUserEmail();
+  }
+  return primary_session->account_id().GetUserEmail();
 #elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
   // TODO(crbug.com/40200780): This should be fully implemented when there is
   // support in fuchsia.
@@ -223,6 +259,10 @@ em::Channel ConvertToProtoChannel(version_info::Channel channel) {
 
 std::string GetDeviceName() {
 #if BUILDFLAG(IS_CHROMEOS)
+  if (ash::system::StatisticsProvider::GetInstance()->GetLoadingState() ==
+      ash::system::StatisticsProvider::LoadingState::kNotStarted) {
+    return std::string();
+  }
   return std::string(
       ash::system::StatisticsProvider::GetInstance()->GetMachineID().value_or(
           ""));
@@ -312,6 +352,7 @@ bool IsUserLevelPolicyType(const std::string& policy_type) {
   return policy_type == dm_protocol::GetChromeUserPolicyType() ||
          policy_type == dm_protocol::kChromeExtensionInstallUserCloudPolicyType;
 }
+
 
 std::string PolicyTypeLogPrefix(std::string_view policy_type,
                                 std::string_view settings_entity_id) {

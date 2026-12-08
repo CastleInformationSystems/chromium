@@ -4,21 +4,14 @@
 
 #include "components/signin/public/identity_manager/account_capabilities.h"
 
-#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "components/signin/internal/identity_manager/account_capabilities_constants.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/jni_android.h"
-#include "base/android/jni_array.h"
-#include "base/android/jni_string.h"
-#if !defined(NDEBUG)
-#include "components/signin/public/android/jni_headers/AccountCapabilities_jni.h"
-#endif
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace {
@@ -34,32 +27,6 @@ TEST_F(AccountCapabilitiesTest, GetSupportedAccountCapabilityNames) {
   // Check one of the existing expected account capabilities.
   EXPECT_THAT(names, Contains(kCanUseModelExecutionFeaturesName));
 }
-
-#if !defined(NDEBUG)
-TEST_F(AccountCapabilitiesTest,
-       GetSupportedAccountCapabilityNames_FlagDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(switches::kEnableFakeCapabilityForTesting);
-
-  auto names =
-      AccountCapabilities::GetSupportedAccountCapabilityNamesInternal();
-
-  // Check one of the existing expected account capabilities.
-  EXPECT_THAT(names, Not(Contains(kFakeCapabilityForTestingName)));
-}
-
-TEST_F(AccountCapabilitiesTest,
-       GetSupportedAccountCapabilityNames_FlagEnabled) {
-  base::test::ScopedFeatureList feature_list{
-      switches::kEnableFakeCapabilityForTesting};
-
-  auto names =
-      AccountCapabilities::GetSupportedAccountCapabilityNamesInternal();
-
-  // Check one of the existing expected account capabilities.
-  EXPECT_THAT(names, Contains(kFakeCapabilityForTestingName));
-}
-#endif  // !defined(NDEBUG)
 
 TEST_F(AccountCapabilitiesTest, CanFetchFamilyMemberInfo) {
   AccountCapabilities capabilities;
@@ -110,6 +77,19 @@ TEST_F(AccountCapabilitiesTest, CanMakeChromeSearchEngineChoiceScreenChoice) {
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
+TEST_F(AccountCapabilitiesTest, CanOverrideAccountInfo) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.can_override_account_info(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_can_override_account_info(true);
+  EXPECT_EQ(capabilities.can_override_account_info(), signin::Tribool::kTrue);
+
+  mutator.set_can_override_account_info(false);
+  EXPECT_EQ(capabilities.can_override_account_info(), signin::Tribool::kFalse);
+}
+
 TEST_F(AccountCapabilitiesTest,
        CanShowHistorySyncOptInsWithoutMinorModeRestrictions) {
   AccountCapabilities capabilities;
@@ -134,10 +114,24 @@ TEST_F(AccountCapabilitiesTest,
       signin::Tribool::kFalse);
 }
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_IOS)
+TEST_F(AccountCapabilitiesTest, CanSubmitFeedback) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.can_submit_feedback(), signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_can_submit_feedback(true);
+  EXPECT_EQ(capabilities.can_submit_feedback(), signin::Tribool::kTrue);
+
+  mutator.set_can_submit_feedback(false);
+  EXPECT_EQ(capabilities.can_submit_feedback(), signin::Tribool::kFalse);
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_IOS)
+
 #if BUILDFLAG(IS_IOS)
 TEST_F(AccountCapabilitiesTest, CanSignInToChrome) {
-  base::test::ScopedFeatureList feature_list{
-      switches::kEnforceCanSignInToChromeCapability};
   AccountCapabilities capabilities;
   EXPECT_EQ(capabilities.can_sign_in_to_chrome(), signin::Tribool::kUnknown);
 
@@ -148,24 +142,37 @@ TEST_F(AccountCapabilitiesTest, CanSignInToChrome) {
   mutator.set_can_sign_in_to_chrome(false);
   EXPECT_EQ(capabilities.can_sign_in_to_chrome(), signin::Tribool::kFalse);
 }
-#endif  // BUILDFLAG(IS_IOS)
 
-#if !BUILDFLAG(IS_IOS)
-TEST_F(AccountCapabilitiesTest, CanRunChromePrivacySandboxTrials) {
+TEST_F(AccountCapabilitiesTest, MustFetchAppleAgeRangeInChrome) {
   AccountCapabilities capabilities;
-  EXPECT_EQ(capabilities.can_run_chrome_privacy_sandbox_trials(),
+  EXPECT_EQ(capabilities.must_fetch_apple_age_range_in_chrome(),
             signin::Tribool::kUnknown);
 
   AccountCapabilitiesTestMutator mutator(&capabilities);
-  mutator.set_can_run_chrome_privacy_sandbox_trials(true);
-  EXPECT_EQ(capabilities.can_run_chrome_privacy_sandbox_trials(),
+  mutator.set_must_fetch_apple_age_range_in_chrome(true);
+  EXPECT_EQ(capabilities.must_fetch_apple_age_range_in_chrome(),
             signin::Tribool::kTrue);
 
-  mutator.set_can_run_chrome_privacy_sandbox_trials(false);
-  EXPECT_EQ(capabilities.can_run_chrome_privacy_sandbox_trials(),
+  mutator.set_must_fetch_apple_age_range_in_chrome(false);
+  EXPECT_EQ(capabilities.must_fetch_apple_age_range_in_chrome(),
             signin::Tribool::kFalse);
 }
-#endif  // !BUILDFLAG(IS_IOS)
+
+TEST_F(AccountCapabilitiesTest, MustSkipAppleAgeRangeInChrome) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.must_skip_apple_age_range_in_chrome(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_must_skip_apple_age_range_in_chrome(true);
+  EXPECT_EQ(capabilities.must_skip_apple_age_range_in_chrome(),
+            signin::Tribool::kTrue);
+
+  mutator.set_must_skip_apple_age_range_in_chrome(false);
+  EXPECT_EQ(capabilities.must_skip_apple_age_range_in_chrome(),
+            signin::Tribool::kFalse);
+}
+#endif  // BUILDFLAG(IS_IOS)
 
 TEST_F(AccountCapabilitiesTest, IsOptedInToParentalSupervision) {
   AccountCapabilities capabilities;
@@ -314,6 +321,66 @@ TEST_F(AccountCapabilitiesTest, IsSubjectToParentalControls) {
             signin::Tribool::kFalse);
 }
 
+TEST_F(AccountCapabilitiesTest, IsSubjectToParentalControlsViaBundle) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.is_subject_to_parental_controls_via_bundle(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_is_subject_to_parental_controls_via_bundle(true);
+  EXPECT_EQ(capabilities.is_subject_to_parental_controls_via_bundle(),
+            signin::Tribool::kTrue);
+
+  mutator.set_is_subject_to_parental_controls_via_bundle(false);
+  EXPECT_EQ(capabilities.is_subject_to_parental_controls_via_bundle(),
+            signin::Tribool::kFalse);
+}
+
+TEST_F(AccountCapabilitiesTest, ShouldBeAddressedInFeminineGrammaticalGender) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.should_be_addressed_in_feminine_grammatical_gender(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_should_be_addressed_in_feminine_grammatical_gender(true);
+  EXPECT_EQ(capabilities.should_be_addressed_in_feminine_grammatical_gender(),
+            signin::Tribool::kTrue);
+
+  mutator.set_should_be_addressed_in_feminine_grammatical_gender(false);
+  EXPECT_EQ(capabilities.should_be_addressed_in_feminine_grammatical_gender(),
+            signin::Tribool::kFalse);
+}
+
+TEST_F(AccountCapabilitiesTest, ShouldBeAddressedInMasculineGrammaticalGender) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.should_be_addressed_in_masculine_grammatical_gender(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_should_be_addressed_in_masculine_grammatical_gender(true);
+  EXPECT_EQ(capabilities.should_be_addressed_in_masculine_grammatical_gender(),
+            signin::Tribool::kTrue);
+
+  mutator.set_should_be_addressed_in_masculine_grammatical_gender(false);
+  EXPECT_EQ(capabilities.should_be_addressed_in_masculine_grammatical_gender(),
+            signin::Tribool::kFalse);
+}
+
+TEST_F(AccountCapabilitiesTest, ShouldBeAddressedInNeuterGrammaticalGender) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.should_be_addressed_in_neuter_grammatical_gender(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_should_be_addressed_in_neuter_grammatical_gender(true);
+  EXPECT_EQ(capabilities.should_be_addressed_in_neuter_grammatical_gender(),
+            signin::Tribool::kTrue);
+
+  mutator.set_should_be_addressed_in_neuter_grammatical_gender(false);
+  EXPECT_EQ(capabilities.should_be_addressed_in_neuter_grammatical_gender(),
+            signin::Tribool::kFalse);
+}
+
 TEST_F(AccountCapabilitiesTest, CanUseSpeakerLabelInRecorderApp) {
   AccountCapabilities capabilities;
   EXPECT_EQ(capabilities.can_use_speaker_label_in_recorder_app(),
@@ -380,30 +447,60 @@ TEST_F(AccountCapabilitiesTest, CanUseGenerativeAi) {
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
+TEST_F(AccountCapabilitiesTest, IsSubjectToUniversalOptOut) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.is_subject_to_universal_opt_out(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_is_subject_to_universal_opt_out(true);
+  EXPECT_EQ(capabilities.is_subject_to_universal_opt_out(),
+            signin::Tribool::kTrue);
+
+  mutator.set_is_subject_to_universal_opt_out(false);
+  EXPECT_EQ(capabilities.is_subject_to_universal_opt_out(),
+            signin::Tribool::kFalse);
+}
+
 TEST_F(AccountCapabilitiesTest,
-       IsSubjectToPrivacySandboxRestrictedMeasurementApiNotice) {
+       MustShowEquallyWeightedButtonsForPrivatePassesInChromeAutofill) {
   AccountCapabilities capabilities;
   EXPECT_EQ(
       capabilities
-          .is_subject_to_chrome_privacy_sandbox_restricted_measurement_notice(),
+          .must_show_equally_weighted_buttons_for_private_passes_in_chrome_autofill(),
       signin::Tribool::kUnknown);
 
   AccountCapabilitiesTestMutator mutator(&capabilities);
   mutator
-      .set_is_subject_to_chrome_privacy_sandbox_restricted_measurement_notice(
+      .set_must_show_equally_weighted_buttons_for_private_passes_in_chrome_autofill(
           true);
   EXPECT_EQ(
       capabilities
-          .is_subject_to_chrome_privacy_sandbox_restricted_measurement_notice(),
+          .must_show_equally_weighted_buttons_for_private_passes_in_chrome_autofill(),
       signin::Tribool::kTrue);
 
   mutator
-      .set_is_subject_to_chrome_privacy_sandbox_restricted_measurement_notice(
+      .set_must_show_equally_weighted_buttons_for_private_passes_in_chrome_autofill(
           false);
   EXPECT_EQ(
       capabilities
-          .is_subject_to_chrome_privacy_sandbox_restricted_measurement_notice(),
+          .must_show_equally_weighted_buttons_for_private_passes_in_chrome_autofill(),
       signin::Tribool::kFalse);
+}
+
+TEST_F(AccountCapabilitiesTest, SupportsWalletPrivatePassesInAutofill) {
+  AccountCapabilities capabilities;
+  EXPECT_EQ(capabilities.supports_wallet_private_passes_in_autofill(),
+            signin::Tribool::kUnknown);
+
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+  mutator.set_supports_wallet_private_passes_in_autofill(true);
+  EXPECT_EQ(capabilities.supports_wallet_private_passes_in_autofill(),
+            signin::Tribool::kTrue);
+
+  mutator.set_supports_wallet_private_passes_in_autofill(false);
+  EXPECT_EQ(capabilities.supports_wallet_private_passes_in_autofill(),
+            signin::Tribool::kFalse);
 }
 
 TEST_F(AccountCapabilitiesTest, AreAnyCapabilitiesKnown_Empty) {
@@ -490,6 +587,115 @@ TEST_F(AccountCapabilitiesTest, UpdateWith_OverwriteKnown) {
           .can_show_history_sync_opt_ins_without_minor_mode_restrictions());
 }
 
+TEST_F(AccountCapabilitiesTest, Equality) {
+  AccountCapabilities capabilities_1;
+  AccountCapabilities capabilities_2;
+  EXPECT_EQ(capabilities_1, capabilities_2);
+
+  AccountCapabilitiesTestMutator mutator_1(&capabilities_1);
+  mutator_1.set_can_fetch_family_member_info(true);
+  // Different fetched capability map.
+  EXPECT_NE(capabilities_1, capabilities_2);
+
+  AccountCapabilitiesTestMutator mutator_2(&capabilities_2);
+  mutator_2.set_can_fetch_family_member_info(true);
+  // Identical fetched capabilities.
+  EXPECT_EQ(capabilities_1, capabilities_2);
+
+  // Set override in one but not the other.
+  mutator_1.SetCapabilityOverride(
+      kCanShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName,
+      signin::Tribool::kTrue);
+  EXPECT_NE(capabilities_1, capabilities_2);
+
+  // Set different override in other.
+  mutator_2.SetCapabilityOverride(
+      kCanShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName,
+      signin::Tribool::kFalse);
+  EXPECT_NE(capabilities_1, capabilities_2);
+
+  // Set identical override in other.
+  mutator_2.SetCapabilityOverride(
+      kCanShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName,
+      signin::Tribool::kTrue);
+  EXPECT_EQ(capabilities_1, capabilities_2);
+
+  // Having the same effective capability state but one with overrides and one
+  // with fetched map values should not be equal.
+  AccountCapabilities capabilities_a;
+  AccountCapabilities capabilities_b;
+  AccountCapabilitiesTestMutator mutator_a(&capabilities_a);
+  mutator_a.set_can_fetch_family_member_info(true);
+
+  AccountCapabilitiesTestMutator mutator_b(&capabilities_b);
+  mutator_b.SetCapabilityOverride(kCanFetchFamilyMemberInfoCapabilityName,
+                                  signin::Tribool::kTrue);
+
+  // Effective capability for both is Tribool::kTrue, but fetched capabilities
+  // and overrides differ, so they are not equal.
+  EXPECT_NE(capabilities_a, capabilities_b);
+}
+
+TEST_F(AccountCapabilitiesTest, CapabilityOverrides) {
+  AccountCapabilities capabilities;
+  EXPECT_TRUE(capabilities.GetCapabilityOverrides().empty());
+
+  capabilities.SetCapabilityOverride(
+      kCanShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName,
+      signin::Tribool::kTrue);
+  capabilities.SetCapabilityOverride(kCanFetchFamilyMemberInfoCapabilityName,
+                                     signin::Tribool::kFalse);
+
+  // Check the overrides are returned on GetCapabilityOverrides().
+  base::flat_map<std::string, signin::Tribool> expected_overrides = {
+      {kCanShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName,
+       signin::Tribool::kTrue},
+      {kCanFetchFamilyMemberInfoCapabilityName, signin::Tribool::kFalse}};
+  EXPECT_EQ(capabilities.GetCapabilityOverrides(), expected_overrides);
+
+  // Check that reading the capability returns the overridden value.
+  EXPECT_EQ(
+      capabilities
+          .can_show_history_sync_opt_ins_without_minor_mode_restrictions(),
+      signin::Tribool::kTrue);
+  EXPECT_EQ(capabilities.can_fetch_family_member_info(),
+            signin::Tribool::kFalse);
+
+  // Clear override
+  capabilities.SetCapabilityOverride(
+      kCanShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName,
+      std::nullopt);
+  expected_overrides = {
+      {kCanFetchFamilyMemberInfoCapabilityName, signin::Tribool::kFalse}};
+  EXPECT_EQ(capabilities.GetCapabilityOverrides(), expected_overrides);
+
+  // Check that reading the capability returns the non-overridden value.
+  EXPECT_EQ(
+      capabilities
+          .can_show_history_sync_opt_ins_without_minor_mode_restrictions(),
+      signin::Tribool::kUnknown);
+  EXPECT_EQ(capabilities.can_fetch_family_member_info(),
+            signin::Tribool::kFalse);
+}
+
+TEST_F(AccountCapabilitiesTest, CapabilityOverridesPrecedence) {
+  AccountCapabilities capabilities;
+  AccountCapabilitiesTestMutator mutator(&capabilities);
+
+  // 1. Configures an override.
+  mutator.SetCapabilityOverride(kCanFetchFamilyMemberInfoCapabilityName,
+                                signin::Tribool::kTrue);
+
+  // 2. Simulates receiving a different value for the same capability from the
+  // server.
+  mutator.set_can_fetch_family_member_info(false);
+
+  // 3. Checks that capability still has the overridden value, and not the one
+  // received later from the server.
+  EXPECT_EQ(capabilities.can_fetch_family_member_info(),
+            signin::Tribool::kTrue);
+}
+
 #if BUILDFLAG(IS_ANDROID)
 
 TEST_F(AccountCapabilitiesTest, ConversionWithJNI_TriboolTrue) {
@@ -536,76 +742,5 @@ TEST_F(AccountCapabilitiesTest, ConversionWithJNI_TriboolUnknown) {
 
   EXPECT_EQ(capabilities, converted_back);
 }
-
-#if !defined(NDEBUG)
-TEST_F(AccountCapabilitiesTest, ConversionWithJNI_FlagGuardDisabled_JavaToCpp) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(switches::kEnableFakeCapabilityForTesting);
-
-  // C++ shouldn't support the fake capability.
-  EXPECT_THAT(AccountCapabilities::GetSupportedAccountCapabilityNamesInternal(),
-              Not(Contains(kFakeCapabilityForTestingName)));
-
-  // Create a Java AccountCapabilities object with a capability that is not
-  // supported in C++.
-  JNIEnv* env = base::android::AttachCurrentThread();
-  std::vector<std::string> java_capability_names;
-  java_capability_names.push_back(kFakeCapabilityForTestingName);
-  java_capability_names.push_back(kCanFetchFamilyMemberInfoCapabilityName);
-  std::vector<bool> java_capability_values;
-  java_capability_values.push_back(true);
-  java_capability_values.push_back(false);
-
-  base::android::ScopedJavaLocalRef<jobject> java_capabilities =
-      signin::Java_AccountCapabilities_Constructor(
-          env, base::android::ToJavaArrayOfStrings(env, java_capability_names),
-          base::android::ToJavaBooleanArray(env, java_capability_values));
-
-  AccountCapabilities cpp_capabilities =
-      AccountCapabilities::ConvertFromJavaAccountCapabilities(
-          env, java_capabilities);
-
-  // The fake capability should not be present in the C++ object.
-  EXPECT_EQ(cpp_capabilities.GetCapabilityByName(kFakeCapabilityForTestingName),
-            signin::Tribool::kUnknown);
-  // The known capability should be present.
-  EXPECT_EQ(cpp_capabilities.can_fetch_family_member_info(),
-            signin::Tribool::kFalse);
-}
-
-TEST_F(AccountCapabilitiesTest, ConversionWithJNI_FlagGuardDisabled_CppToJava) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(switches::kEnableFakeCapabilityForTesting);
-
-  // C++ shouldn't support the fake capability.
-  EXPECT_THAT(AccountCapabilities::GetSupportedAccountCapabilityNamesInternal(),
-              Not(Contains(kFakeCapabilityForTestingName)));
-
-  AccountCapabilities cpp_capabilities;
-  AccountCapabilitiesTestMutator mutator(&cpp_capabilities);
-  mutator.set_can_fetch_family_member_info(true);
-
-  JNIEnv* env = base::android::AttachCurrentThread();
-  base::android::ScopedJavaLocalRef<jobject> java_capabilities =
-      cpp_capabilities.ConvertToJavaAccountCapabilities(env);
-
-  // The fake capability is not supported in C++, so it shouldn't be in the
-  // converted Java object.
-  signin::Tribool fake_capability_in_java = static_cast<signin::Tribool>(
-      signin::Java_AccountCapabilities_getCapabilityByName(
-          env, java_capabilities,
-          base::android::ConvertUTF8ToJavaString(
-              env, kFakeCapabilityForTestingName)));
-  EXPECT_EQ(fake_capability_in_java, signin::Tribool::kUnknown);
-
-  // The known capability should be present.
-  signin::Tribool known_capability_in_java = static_cast<signin::Tribool>(
-      signin::Java_AccountCapabilities_getCapabilityByName(
-          env, java_capabilities,
-          base::android::ConvertUTF8ToJavaString(
-              env, kCanFetchFamilyMemberInfoCapabilityName)));
-  EXPECT_EQ(known_capability_in_java, signin::Tribool::kTrue);
-}
-#endif  // !defined(NDEBUG)
 
 #endif

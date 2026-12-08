@@ -98,7 +98,7 @@ AutocompleteMatch BuildMatch(AutocompleteProvider* provider,
                              const std::u16string& description,
                              const GURL& url,
                              int relevance,
-                             AutocompleteMatchType::Type type) {
+                             omnibox::AutocompleteMatchType type) {
   AutocompleteMatch match(provider, relevance, true, type);
   match.suggest_type = omnibox::TYPE_NAVIGATION;
   match.destination_url = url;
@@ -112,12 +112,14 @@ AutocompleteMatch BuildMatch(AutocompleteProvider* provider,
   auto format_types = AutocompleteMatch::GetFormatTypes(false, false);
   match.contents = url_formatter::FormatUrl(
       url, format_types, base::UnescapeRule::SPACES, nullptr, nullptr, nullptr);
-  match.contents_class = ClassifyTermMatches({}, match.contents.length(), 0,
+  match.contents_class = ClassifyTermMatches({}, match.contents.length(),
+                                             ACMatchClassification::NONE,
                                              ACMatchClassification::URL);
 
   match.description = AutocompleteMatch::SanitizeString(description);
   match.description_class = ClassifyTermMatches({}, match.description.length(),
-                                                0, ACMatchClassification::NONE);
+                                                ACMatchClassification::NONE,
+                                                ACMatchClassification::NONE);
 
   match.suggestion_group_id = omnibox::GROUP_MOBILE_MOST_VISITED;
   return match;
@@ -183,8 +185,9 @@ bool BuildAutocompleteMatches(AutocompleteProvider* provider,
         match_urls.contains(stripped_url.spec())) {
       continue;
     }
-    auto match = BuildMatch(provider, client, url.title, url.url, relevance,
-                            AutocompleteMatchType::TILE_MOST_VISITED_SITE);
+    auto match =
+        BuildMatch(provider, client, url.title, url.url, relevance,
+                   omnibox::AutocompleteMatchType::kTileMostVisitedSite);
     // Override suggestion group id for desktop most visited matches.
     match.suggestion_group_id = omnibox::GROUP_MOST_VISITED;
     match.subtypes.emplace(omnibox::SUBTYPE_ZERO_PREFIX_LOCAL_FREQUENT_URLS);
@@ -233,10 +236,10 @@ bool BuildTileSuggest(AutocompleteProvider* provider,
       // history::MostVisitedURL.
       bool is_search =
           url_service->IsSearchResultsPageFromDefaultSearchProvider(tile.url);
-      auto match =
-          BuildMatch(provider, client, tile.title, tile.url, relevance,
-                     is_search ? AutocompleteMatchType::TILE_REPEATABLE_QUERY
-                               : AutocompleteMatchType::TILE_MOST_VISITED_SITE);
+      auto match = BuildMatch(
+          provider, client, tile.title, tile.url, relevance,
+          is_search ? omnibox::AutocompleteMatchType::kTileRepeatableQuery
+                    : omnibox::AutocompleteMatchType::kTileMostVisitedSite);
       if (is_search) {
         match.subtypes.emplace(
             omnibox::SUBTYPE_ZERO_PREFIX_LOCAL_FREQUENT_QUERIES);
@@ -270,7 +273,7 @@ bool BuildTileSuggest(AutocompleteProvider* provider,
     AutocompleteMatch match =
         BuildMatch(provider, client, std::u16string(), GURL(),
                    omnibox::kMostVisitedTilesZeroSuggestHighRelevance,
-                   AutocompleteMatchType::TILE_NAVSUGGEST);
+                   omnibox::AutocompleteMatchType::kTileNavsuggest);
 
     match.suggest_tiles.reserve(container.size());
     auto* const url_service = client->GetTemplateURLService();
@@ -384,7 +387,7 @@ void MostVisitedSitesProvider::Stop(AutocompleteStopReason stop_reason) {
 MostVisitedSitesProvider::MostVisitedSitesProvider(
     AutocompleteProviderClient* client,
     AutocompleteProviderListener* listener)
-    : AutocompleteProvider(TYPE_MOST_VISITED_SITES),
+    : AutocompleteProvider(AutocompleteProvider::Type::kMostVisitedSites),
       device_form_factor_{ui::GetDeviceFormFactor()},
       client_{client} {
   AddListener(listener);
@@ -445,6 +448,14 @@ void MostVisitedSitesProvider::OnMostVisitedUrlsFromHistoryServiceAvailable(
 bool MostVisitedSitesProvider::AllowMostVisitedSitesSuggestions(
     const AutocompleteProviderClient* client,
     const AutocompleteInput& input) {
+#if BUILDFLAG(IS_ANDROID)
+  static const bool is_desktop =
+      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_DESKTOP;
+  if (is_desktop) {
+    return false;
+  }
+#endif
+
   const auto& page_url = input.current_url();
   const auto page_class = input.current_page_classification();
   const auto input_type = input.type();
@@ -474,16 +485,16 @@ bool MostVisitedSitesProvider::AllowMostVisitedSitesSuggestions(
   // suggest for them).
   if (input_type != metrics::OmniboxInputType::EMPTY &&
       !(page_url.is_valid() &&
-        ((page_url.GetScheme() == url::kHttpScheme) ||
-         (page_url.GetScheme() == url::kHttpsScheme) ||
-         (page_url.GetScheme() == url::kAboutScheme) ||
-         (page_url.GetScheme() ==
+        ((page_url.scheme() == url::kHttpScheme) ||
+         (page_url.scheme() == url::kHttpsScheme) ||
+         (page_url.scheme() == url::kAboutScheme) ||
+         (page_url.scheme() ==
           client->GetEmbedderRepresentationOfAboutScheme())))) {
     return false;
   }
 
   if (omnibox_feature_configs::OmniboxUrlSuggestionsOnFocus::Get().enabled &&
-      page_url.GetScheme() == content::kChromeUIScheme) {
+      page_url.scheme() == content::kChromeUIScheme) {
     return false;
   }
 
@@ -498,10 +509,10 @@ void MostVisitedSitesProvider::BlockURL(const GURL& site_url) {
 }
 
 void MostVisitedSitesProvider::DeleteMatch(const AutocompleteMatch& match) {
-  DCHECK(match.type == AutocompleteMatchType::NAVSUGGEST ||
-         match.type == AutocompleteMatchType::TILE_MOST_VISITED_SITE ||
-         match.type == AutocompleteMatchType::TILE_REPEATABLE_QUERY ||
-         match.type == AutocompleteMatchType::HISTORY_URL);
+  DCHECK(match.type == omnibox::AutocompleteMatchType::kNavsuggest ||
+         match.type == omnibox::AutocompleteMatchType::kTileMostVisitedSite ||
+         match.type == omnibox::AutocompleteMatchType::kTileRepeatableQuery ||
+         match.type == omnibox::AutocompleteMatchType::kHistoryUrl);
 
   if (omnibox_feature_configs::OmniboxUrlSuggestionsOnFocus::Get().enabled) {
     history::HistoryService* const history_service =
@@ -533,19 +544,19 @@ void MostVisitedSitesProvider::DeleteMatch(const AutocompleteMatch& match) {
 void MostVisitedSitesProvider::DeleteMatchElement(
     const AutocompleteMatch& source_match,
     size_t element_index) {
-  DCHECK_EQ(source_match.type, AutocompleteMatchType::TILE_NAVSUGGEST);
+  DCHECK_EQ(source_match.type, omnibox::AutocompleteMatchType::kTileNavsuggest);
   DCHECK_GE(element_index, 0u);
   DCHECK_LT((size_t)element_index, source_match.suggest_tiles.size());
 
   // Attempt to modify the match in place.
   DCHECK_EQ(matches_.size(), 1ul);
-  DCHECK_EQ(matches_[0].type, AutocompleteMatchType::TILE_NAVSUGGEST);
+  DCHECK_EQ(matches_[0].type, omnibox::AutocompleteMatchType::kTileNavsuggest);
 
-  if (source_match.type != AutocompleteMatchType::TILE_NAVSUGGEST ||
+  if (source_match.type != omnibox::AutocompleteMatchType::kTileNavsuggest ||
       element_index < 0u ||
       element_index >= source_match.suggest_tiles.size() ||
       matches_.size() != 1u ||
-      matches_[0].type != AutocompleteMatchType::TILE_NAVSUGGEST) {
+      matches_[0].type != omnibox::AutocompleteMatchType::kTileNavsuggest) {
     return;
   }
 

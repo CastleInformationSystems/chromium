@@ -119,7 +119,7 @@ bool AXEventGenerator::EventParams::operator<(const EventParams& rhs) const {
 AXEventGenerator::TargetedEvent::TargetedEvent(AXNodeID node_id,
                                                const EventParams& event_params)
     : node_id(node_id), event_params(event_params) {
-  DCHECK_NE(node_id, kInvalidAXNodeID);
+  CHECK_NE(node_id, kInvalidAXNodeID, base::NotFatalUntil::M163);
 }
 
 AXEventGenerator::TargetedEvent::~TargetedEvent() = default;
@@ -173,7 +173,7 @@ AXEventGenerator::Iterator AXEventGenerator::Iterator::operator++(int) {
 }
 
 AXEventGenerator::TargetedEvent AXEventGenerator::Iterator::operator*() const {
-  DCHECK(map_iter_ != map_end_iter_);
+  CHECK(map_iter_ != map_end_iter_, base::NotFatalUntil::M163);
   CHECK(set_iter_ != map_iter_->second.end());
   return AXEventGenerator::TargetedEvent(map_iter_->first, *set_iter_);
 }
@@ -218,7 +218,8 @@ AXEventGenerator::~AXEventGenerator() = default;
 
 void AXEventGenerator::SetTree(AXTree* new_tree) {
   if (tree_) {
-    DCHECK(tree_event_observation_.IsObservingSource(tree_.get()));
+    CHECK(tree_event_observation_.IsObservingSource(tree_.get()),
+          base::NotFatalUntil::M163);
     tree_event_observation_.Reset();
   }
   tree_ = new_tree;
@@ -268,7 +269,7 @@ void AXEventGenerator::ClearEvents() {
 }
 
 void AXEventGenerator::AddEvent(AXNode* node, AXEventGenerator::Event event) {
-  DCHECK(node);
+  CHECK(node, base::NotFatalUntil::M163);
 
   if (node->GetRole() == ax::mojom::Role::kInlineTextBox)
     return;
@@ -299,9 +300,9 @@ void AXEventGenerator::UnregisterEventOnNode(Event event_type,
   if (it == registered_event_to_node_ids_.end()) {
     return;
   }
-  registered_event_to_node_ids_[event_type].erase(node_id);
-  if (registered_event_to_node_ids_[event_type].empty()) {
-    registered_event_to_node_ids_.erase(event_type);
+  it->second.erase(node_id);
+  if (it->second.empty()) {
+    registered_event_to_node_ids_.erase(it);
   }
 }
 
@@ -324,7 +325,7 @@ void AXEventGenerator::OnIgnoredWillChange(
 void AXEventGenerator::OnNodeDataChanged(AXTree* tree,
                                          const AXNodeData& old_node_data,
                                          const AXNodeData& new_node_data) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
   AXNode* node = tree_->GetFromId(new_node_data.id);
   if (!node)
     return;
@@ -387,14 +388,16 @@ void AXEventGenerator::OnRoleChanged(AXTree* tree,
                                      AXNode* node,
                                      ax::mojom::Role old_role,
                                      ax::mojom::Role new_role) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
+  CHECK(!IsRoleFinal(new_role) && !IsRoleFinal(old_role));
+
   AddEvent(node, ui::IsAlert(new_role) ? Event::ALERT : Event::ROLE_CHANGED);
 }
 
 void AXEventGenerator::OnIgnoredChanged(AXTree* tree,
                                         AXNode* node,
                                         bool is_ignored_new_value) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
 
   AXNode* unignored_parent = node->GetUnignoredParent();
   DUMP_WILL_BE_CHECK(unignored_parent)
@@ -457,7 +460,7 @@ void AXEventGenerator::OnStateChanged(AXTree* tree,
                                       AXNode* node,
                                       ax::mojom::State state,
                                       bool new_value) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
   DCHECK_NE(state, ax::mojom::State::kIgnored)
       << "The ignored state should be handled in "
          "`AXEventGenerator::OnIgnoredChanged` and not in this method.";
@@ -507,7 +510,7 @@ void AXEventGenerator::OnStringAttributeChanged(AXTree* tree,
                                                 ax::mojom::StringAttribute attr,
                                                 const std::string& old_value,
                                                 const std::string& new_value) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
 
   switch (attr) {
     case ax::mojom::StringAttribute::kAccessKey:
@@ -580,7 +583,20 @@ void AXEventGenerator::OnStringAttributeChanged(AXTree* tree,
       AddEvent(node, Event::PLACEHOLDER_CHANGED);
       break;
     case ax::mojom::StringAttribute::kValue:
+    case ax::mojom::StringAttribute::kAriaValueText:
       if (node->data().IsRangeValueSupported()) {
+        if (tree->event_data()) {
+          for (const auto& intent : tree->event_data()->event_intents) {
+            if (intent.command == ax::mojom::Command::kSpinButtonDecrement) {
+              AddEvent(node, Event::VALUE_IN_SPIN_BUTTON_DECREMENTED);
+              return;
+            }
+            if (intent.command == ax::mojom::Command::kSpinButtonIncrement) {
+              AddEvent(node, Event::VALUE_IN_SPIN_BUTTON_INCREMENTED);
+              return;
+            }
+          }
+        }
         AddEvent(node, Event::RANGE_VALUE_CHANGED);
       } else if (IsSelectElement(node->GetRole())) {
         AddEvent(node, Event::SELECTED_VALUE_CHANGED);
@@ -598,7 +614,7 @@ void AXEventGenerator::OnIntAttributeChanged(AXTree* tree,
                                              ax::mojom::IntAttribute attr,
                                              int32_t old_value,
                                              int32_t new_value) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
 
   switch (attr) {
     case ax::mojom::IntAttribute::kActivedescendantId:
@@ -711,7 +727,7 @@ void AXEventGenerator::OnFloatAttributeChanged(AXTree* tree,
                                                ax::mojom::FloatAttribute attr,
                                                float old_value,
                                                float new_value) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
 
   switch (attr) {
     case ax::mojom::FloatAttribute::kMaxValueForRange:
@@ -751,7 +767,7 @@ void AXEventGenerator::OnBoolAttributeChanged(AXTree* tree,
                                               AXNode* node,
                                               ax::mojom::BoolAttribute attr,
                                               bool new_value) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
 
   switch (attr) {
     case ax::mojom::BoolAttribute::kBusy:
@@ -786,7 +802,7 @@ void AXEventGenerator::OnIntListAttributeChanged(
     ax::mojom::IntListAttribute attr,
     const std::vector<int32_t>& old_value,
     const std::vector<int32_t>& new_value) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
 
   switch (attr) {
     case ax::mojom::IntListAttribute::kControlsIds:
@@ -916,8 +932,8 @@ void AXEventGenerator::OnIntListAttributeChanged(
 void AXEventGenerator::OnTreeDataChanged(AXTree* tree,
                                          const AXTreeData& old_tree_data,
                                          const AXTreeData& new_tree_data) {
-  DCHECK_EQ(tree_, tree);
-  DCHECK(tree->root());
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
+  CHECK(tree->root(), base::NotFatalUntil::M163);
 
   if (new_tree_data.title != old_tree_data.title)
     AddEvent(tree->root(), Event::DOCUMENT_TITLE_CHANGED);
@@ -950,31 +966,42 @@ void AXEventGenerator::OnTreeDataChanged(AXTree* tree,
 }
 
 void AXEventGenerator::OnSubtreeWillBeDeleted(AXTree* tree, AXNode* node) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
   FireValueInTextFieldChangedEventIfNecessary(tree, node);
   FireLiveRegionEvents(node, /* removal */ true);
 }
 
 void AXEventGenerator::OnNodeWillBeReparented(AXTree* tree, AXNode* node) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
 }
 
 void AXEventGenerator::OnSubtreeWillBeReparented(AXTree* tree, AXNode* node) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
+  // Capture the current live region root ID so we can detect subtrees that
+  // are moved within the same live region and not announce them.
+  if (node->data().IsStructuralElementContainedInActiveLiveRegion()) {
+    AXNode* live_root = node;
+    while (live_root && !live_root->data().IsActiveLiveRegionRoot()) {
+      live_root = live_root->parent();
+    }
+    if (live_root) {
+      reparented_node_to_old_live_root_id_[node->id()] = live_root->id();
+    }
+  }
 }
 
 void AXEventGenerator::OnNodeDeleted(AXTree* tree, AXNodeID node_id) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
   tree_events_.erase(node_id);
 }
 
 void AXEventGenerator::OnNodeReparented(AXTree* tree, AXNode* node) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
   AddEvent(node, Event::PARENT_CHANGED);
 }
 
 void AXEventGenerator::OnNodeCreated(AXTree* tree, AXNode* node) {
-  DCHECK_EQ(tree_, tree);
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
   // Note: now that AXEventGenerator is part of AXTreeManager, this is being
   // called before BrowserAccessibilityManager::OnNodeCreated() is called,
   // where things used to be the other way around. That means that the new
@@ -987,21 +1014,59 @@ void AXEventGenerator::OnNodeCreated(AXTree* tree, AXNode* node) {
   FireValueInTextFieldChangedEventIfNecessary(tree, node);
 }
 
+bool AXEventGenerator::IsReparentedSubtreeNewToLiveRegion(AXNode* node) {
+  if (node->data().IsStructuralElementContainedInActiveLiveRegion()) {
+    AXNodeID old_root_id = kInvalidAXNodeID;
+    auto it = reparented_node_to_old_live_root_id_.find(node->id());
+    if (it != reparented_node_to_old_live_root_id_.end()) {
+      old_root_id = it->second;
+    } else {
+      // This node was not previously in a live region, but is now.
+      return true;
+    }
+
+    AXNode* new_live_root = node;
+    while (new_live_root && !new_live_root->data().IsActiveLiveRegionRoot()) {
+      new_live_root = new_live_root->parent();
+    }
+    if (new_live_root->id() != old_root_id) {
+      // This node was moved from an different live region to a new live region.
+      return true;
+    }
+  }
+
+  return false;
+}
+
 void AXEventGenerator::OnAtomicUpdateFinished(
     AXTree* tree,
     bool root_changed,
     const std::vector<Change>& changes) {
-  DCHECK_EQ(tree_, tree);
-  DCHECK(tree->root());
+  CHECK_EQ(tree_, tree, base::NotFatalUntil::M163);
+  CHECK(tree->root(), base::NotFatalUntil::M163);
 
   for (const auto& change : changes) {
-    DCHECK(change.node);
+    CHECK(change.node, base::NotFatalUntil::M163);
 
     if (change.type == SUBTREE_CREATED) {
       AddEvent(change.node, Event::SUBTREE_CREATED);
     } else if (change.type != NODE_CREATED) {
       FireRelationSourceEvents(tree, change.node);
+      // If a subtree is reparented into a live region, treat it the same
+      // as if a new subtree/node was added to a live region, unless that
+      // subtree is reparented within the same live region.
+      if (change.type == SUBTREE_REPARENTED &&
+          IsReparentedSubtreeNewToLiveRegion(change.node)) {
+        FireLiveRegionEvents(change.node, /* is_removal */ false);
+      }
       continue;
+    }
+
+    // This catches menus inserted already visible; menus shown later are
+    // handled when their ignored state changes.
+    if (!root_changed && change.node->GetRole() == ax::mojom::Role::kMenu &&
+        !change.node->IsIgnored()) {
+      AddEvent(change.node, Event::MENU_POPUP_START);
     }
 
     if (change.node->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected) &&
@@ -1021,6 +1086,7 @@ void AXEventGenerator::OnAtomicUpdateFinished(
 
   FireActiveDescendantEvents();
   nodes_to_suppress_parent_changed_on_.clear();
+  reparented_node_to_old_live_root_id_.clear();
 
   PostprocessEvents();
 }
@@ -1119,6 +1185,18 @@ void AXEventGenerator::FireValueInTextFieldChangedEventIfNecessary(
   if (!text_field_ancestor || text_field_ancestor == target_node)
     return;
 
+  // For increment or decrement intents, the generic descendant-driven
+  // event is suppressed in order to avoid double-firing. This method is
+  // called with these intents when child text nodes are updated, which
+  // causes AXEventGenerator::OnNodeCreated to be called.
+  if (tree->event_data()) {
+    for (const auto& intent : tree->event_data()->event_intents) {
+      if (intent.command == ax::mojom::Command::kSpinButtonIncrement ||
+          intent.command == ax::mojom::Command::kSpinButtonDecrement) {
+        return;
+      }
+    }
+  }
   AddEvent(text_field_ancestor, Event::EDITABLE_TEXT_CHANGED);
   AddEvent(text_field_ancestor, Event::VALUE_IN_TEXT_FIELD_CHANGED);
 }
@@ -1144,7 +1222,7 @@ void AXEventGenerator::FireRelationSourceEvents(AXTree* tree,
   AXNodeID target_id = target_node->id();
   std::set<AXNode*> source_nodes;
   auto callback = [&](const auto& entry) {
-    const auto& target_to_sources = entry.second;
+    const auto& [_, target_to_sources] = entry;
     auto sources_it = target_to_sources.find(target_id);
     if (sources_it == target_to_sources.end())
       return;
@@ -1152,8 +1230,9 @@ void AXEventGenerator::FireRelationSourceEvents(AXTree* tree,
     std::ranges::for_each(sources_it->second, [&](AXNodeID source_id) {
       AXNode* source_node = tree->GetFromId(source_id);
 
-      if (!source_node || source_nodes.count(source_node) > 0)
+      if (!source_node || source_nodes.contains(source_node)) {
         return;
+      }
 
       source_nodes.insert(source_node);
 
@@ -1178,7 +1257,7 @@ void AXEventGenerator::TrimEventsDueToAncestorIgnoredChanged(
     AXNode* node,
     std::map<AXNode*, IgnoredChangedStatesBitset>&
         ancestor_ignored_changed_map) {
-  DCHECK(node);
+  CHECK(node, base::NotFatalUntil::M163);
 
   // Recursively compute and cache ancestor ignored changed results in
   // |ancestor_ignored_changed_map|, if |node|'s ancestors have become ignored
@@ -1272,17 +1351,14 @@ void AXEventGenerator::PostprocessEvents() {
   std::set<AXNode*> removed_parent_changed_nodes;
 
   // First pass through |tree_events_|, remove events that we do not need.
-  for (auto& iter : tree_events_) {
-    AXNodeID node_id = iter.first;
+  for (auto& [node_id, node_events] : tree_events_) {
     AXNode* node = tree_->GetFromId(node_id);
 
     // TODO(http://crbug.com/2279799): remove all of the cases that could
     // add a null node to |tree_events|.
-    DCHECK(node);
+    CHECK(node, base::NotFatalUntil::M163);
     if (!node)
       continue;
-
-    std::set<EventParams>& node_events = iter.second;
 
     // A newly created live region or alert should not *also* fire a
     // live region changed event.
@@ -1356,14 +1432,7 @@ void AXEventGenerator::PostprocessEvents() {
 
   // Second pass through |tree_events_|, remove nodes that do not have any
   // events left.
-  auto iter = tree_events_.begin();
-  while (iter != tree_events_.end()) {
-    std::set<EventParams>& node_events = iter->second;
-    if (node_events.empty())
-      iter = tree_events_.erase(iter);
-    else
-      ++iter;
-  }
+  std::erase_if(tree_events_, [](const auto& kv) { return kv.second.empty(); });
 }
 
 // static
@@ -1560,6 +1629,10 @@ const char* ToString(AXEventGenerator::Event event) {
       return "subtreeCreated";
     case AXEventGenerator::Event::TEXT_ATTRIBUTE_CHANGED:
       return "textAttributeChanged";
+    case AXEventGenerator::Event::VALUE_IN_SPIN_BUTTON_DECREMENTED:
+      return "valueInSpinButtonDecremented";
+    case AXEventGenerator::Event::VALUE_IN_SPIN_BUTTON_INCREMENTED:
+      return "valueInSpinButtonIncremented";
     case AXEventGenerator::Event::VALUE_IN_TEXT_FIELD_CHANGED:
       return "valueInTextFieldChanged";
     case AXEventGenerator::Event::WIN_IACCESSIBLE_STATE_CHANGED:

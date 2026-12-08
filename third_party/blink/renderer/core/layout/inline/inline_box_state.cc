@@ -4,24 +4,27 @@
 
 #include "third_party/blink/renderer/core/layout/inline/inline_box_state.h"
 
-#include "base/containers/adapters.h"
-#include "base/feature_list.h"
-#include "third_party/blink/public/common/features.h"
+#include <ranges>
+
 #include "third_party/blink/renderer/core/layout/box_fragment_builder.h"
 #include "third_party/blink/renderer/core/layout/geometry/logical_offset.h"
 #include "third_party/blink/renderer/core/layout/geometry/logical_size.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_item_result.h"
 #include "third_party/blink/renderer/core/layout/inline/line_box_fragment_builder.h"
+#include "third_party/blink/renderer/core/layout/inline/line_info.h"
 #include "third_party/blink/renderer/core/layout/inline/line_utils.h"
+#include "third_party/blink/renderer/core/layout/inline/used_font.h"
 #include "third_party/blink/renderer/core/layout/layout_result.h"
 #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/relative_utils.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_inline_text.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
+#include "third_party/blink/renderer/core/style/text_fit.h"
 #include "third_party/blink/renderer/core/svg/svg_length_functions.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_view.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/clear_collection_scope.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -30,13 +33,14 @@ void LogicalRubyColumn::Trace(Visitor* visitor) const {
   visitor->Trace(state_stack);
 }
 
-InlineBoxState::InlineBoxState(const InlineBoxState&& state)
+InlineBoxState::InlineBoxState(InlineBoxState&& state)
     : fragment_start(state.fragment_start),
       item(state.item),
       style(state.style),
       font(state.font),
       scaled_font(state.scaled_font),
       scaling_factor(state.scaling_factor),
+      text_fit_scale(state.text_fit_scale),
       metrics(state.metrics),
       text_metrics(state.text_metrics),
       text_top(state.text_top),
@@ -58,6 +62,7 @@ void InlineBoxState::ResetStyle(const ComputedStyle& style_ref,
                                 const LayoutObject& layout_object) {
   style = &style_ref;
   is_svg_text = is_svg;
+  text_fit_scale = 1.0f;
   if (!is_svg_text) {
     scaling_factor = 1.0f;
     scaled_font = nullptr;
@@ -74,29 +79,29 @@ void InlineBoxState::ResetStyle(const ComputedStyle& style_ref,
       break;
     case EAlignmentBaseline::kBeforeEdge:
     case EAlignmentBaseline::kTextBeforeEdge:
-      alignment_type = FontBaseline::kTextOverBaseline;
+      alignment_type = FontBaseline::kTextOver;
       break;
     case EAlignmentBaseline::kMiddle:
-      alignment_type = FontBaseline::kXMiddleBaseline;
+      alignment_type = FontBaseline::kXMiddle;
       break;
     case EAlignmentBaseline::kCentral:
-      alignment_type = FontBaseline::kCentralBaseline;
+      alignment_type = FontBaseline::kCentral;
       break;
     case EAlignmentBaseline::kAfterEdge:
     case EAlignmentBaseline::kTextAfterEdge:
-      alignment_type = FontBaseline::kTextUnderBaseline;
+      alignment_type = FontBaseline::kTextUnder;
       break;
     case EAlignmentBaseline::kIdeographic:
-      alignment_type = FontBaseline::kIdeographicUnderBaseline;
+      alignment_type = FontBaseline::kIdeographicUnder;
       break;
     case EAlignmentBaseline::kAlphabetic:
-      alignment_type = FontBaseline::kAlphabeticBaseline;
+      alignment_type = FontBaseline::kAlphabetic;
       break;
     case EAlignmentBaseline::kHanging:
-      alignment_type = FontBaseline::kHangingBaseline;
+      alignment_type = FontBaseline::kHanging;
       break;
     case EAlignmentBaseline::kMathematical:
-      alignment_type = FontBaseline::kMathBaseline;
+      alignment_type = FontBaseline::kMath;
       break;
   }
 }
@@ -104,7 +109,7 @@ void InlineBoxState::ResetStyle(const ComputedStyle& style_ref,
 void InlineBoxState::ComputeTextMetrics(const ComputedStyle& styleref,
                                         const Font& fontref,
                                         FontBaseline ifc_baseline,
-                                        const FitTextBlockScale* scale) {
+                                        const TextFitBlockScale* scale) {
   const auto baseline_type =
       styleref.CssDominantBaseline() == EDominantBaseline::kAuto
           ? ifc_baseline
@@ -130,21 +135,12 @@ void InlineBoxState::ComputeTextMetrics(const ComputedStyle& styleref,
   text_top = -text_metrics.ascent;
   text_height = text_metrics.LineHeight();
 
-  FontHeight emphasis_marks_outsets =
-      ComputeEmphasisMarkOutsets(styleref, base_font);
+  FontHeight emphasis_marks_outsets = FontHeight::Empty();
   LayoutUnit line_height = styleref.ComputedLineHeightAsFixed(base_font);
-  if (styleref.LineHeight().IsFixed()) {
-    if (scale && scale->total_scale != 1.0f) {
-      line_height *= scale->total_scale;
-    }
-    // When the line-height is fixed,
-    //  - Should we apply the maximum scaling factor in the line?
-    //  - When the text shrinks, this behavior is questionable.  Non-text
-    //    items may overflow.
-  } else {
-    if (paint_scale != 1.0f) {
-      line_height *= paint_scale;
-    }
+  if (!styleref.LineHeight().IsFixed() && paint_scale != 1.0f) {
+    line_height *= paint_scale;
+    // Note that styleref.LineHeight() for <percentage> is not kPerecnt type,
+    // so <percentage> line-height is not scaled.
   }
   FontHeight leading_space = CalculateLeadingSpace(line_height, text_metrics);
   if (emphasis_marks_outsets.IsEmpty()) {
@@ -219,13 +215,14 @@ void InlineBoxState::AdjustEdges(const ComputedStyle& style,
 
 FontHeight InlineBoxState::ComputeEmphasisMarkOutsets(
     const ComputedStyle& style,
-    const Font& font) {
+    const UsedFont& used_font) {
   if (style.GetTextEmphasisMark() == TextEmphasisMark::kNone) {
     return FontHeight::Empty();
   }
 
-  LayoutUnit emphasis_mark_height =
-      LayoutUnit(font.EmphasisMarkHeight(style.TextEmphasisMarkString()));
+  LayoutUnit emphasis_mark_height = LayoutUnit(
+      used_font.GetFont().EmphasisMarkHeight(style.TextEmphasisMarkString()) *
+      used_font.ScalingFactor());
   DCHECK_GE(emphasis_mark_height, LayoutUnit());
   return style.GetTextEmphasisLineLogicalSide() == LineLogicalSide::kOver
              ? FontHeight(emphasis_mark_height, LayoutUnit())
@@ -240,7 +237,7 @@ void InlineBoxState::ResetTextMetrics() {
 void InlineBoxState::EnsureTextMetrics(const ComputedStyle& styleref,
                                        const Font& fontref,
                                        FontBaseline ifc_baseline,
-                                       const FitTextBlockScale* scale) {
+                                       const TextFitBlockScale* scale) {
   if (text_metrics.IsEmpty())
     ComputeTextMetrics(styleref, fontref, ifc_baseline, scale);
 }
@@ -271,20 +268,6 @@ LayoutUnit InlineBoxState::TextTop(FontBaseline baseline_type) const {
   NOTREACHED();
 }
 
-bool InlineBoxState::CanAddTextOfStyle(const ComputedStyle& text_style) const {
-  if (text_style.VerticalAlign() != EVerticalAlign::kBaseline)
-    return false;
-  DCHECK(style);
-  if (style == &text_style ||
-      (base::FeatureList::IsEnabled(blink::features::kCSSFontComparisonFix)
-           ? base::ValuesEquivalent(style->GetFont(), text_style.GetFont())
-           : style->GetFont() == text_style.GetFont()) ||
-      style->GetFont()->PrimaryFont() == text_style.GetFont()->PrimaryFont()) {
-    return true;
-  }
-  return false;
-}
-
 void InlineLayoutStateStack::Trace(Visitor* visitor) const {
   visitor->Trace(stack_);
   visitor->Trace(box_data_list_);
@@ -292,13 +275,13 @@ void InlineLayoutStateStack::Trace(Visitor* visitor) const {
 }
 
 InlineBoxState* InlineLayoutStateStack::OnBeginPlaceItems(
-    const InlineNode node,
-    const ComputedStyle& line_style,
-    const InlineItemResults& line_items,
+    const InlineNode& node,
+    const LineInfo& line_info,
     FontBaseline baseline_type,
-    bool line_height_quirk,
+    LineHeightMode line_height_mode,
     bool should_scale_line_height,
     LogicalLineItems* line_box) {
+  const ComputedStyle& line_style = line_info.LineStyle();
   has_block_in_inline_ = false;
   is_svg_text_ = node.IsSvgText();
   if (stack_.empty()) {
@@ -313,15 +296,19 @@ InlineBoxState* InlineLayoutStateStack::OnBeginPlaceItems(
       box.fragment_start = line_box->size();
       if (box.needs_box_fragment) {
         DCHECK_NE(&box, stack_.data());
-        auto text_block_scale = FindTextScale(
-            should_scale_line_height, line_items, 0, stack_.size() - i - 1);
+        TextFitBlockScale text_block_scale{line_info.TextFitScale(), nullptr};
         AddBoxFragmentPlaceholder(&box, text_block_scale, line_box,
-                                  baseline_type);
+                                  baseline_type,
+                                  /*has_non_empty_inline_box_start=*/false);
       }
-      if (!line_height_quirk)
+      // For `kLineClampDisplacedEllipsis`, we reset all text metrics. The root
+      // inline box does need a strut, but `box.text_metrics` could be empty in
+      // quirks mode cases, so we fix this below.
+      if (line_height_mode == LineHeightMode::kNormal) {
         box.metrics = box.text_metrics;
-      else
+      } else {
         box.ResetTextMetrics();
+      }
       if (box.has_start_edge) {
         // Existing box states are wrapped before they were closed, and hence
         // they do not have start edges, unless 'box-decoration-break: clone'.
@@ -337,17 +324,19 @@ InlineBoxState* InlineLayoutStateStack::OnBeginPlaceItems(
 
   // Initialize the box state for the line box.
   InlineBoxState& line_box_state = LineBoxState();
-  if (line_box_state.style != &line_style) {
+  if (line_box_state.style != &line_style ||
+      line_height_mode == LineHeightMode::kLineClampDisplacedEllipsis ||
+      (line_style.GetTextFit().Type() != TextFitType::kNone &&
+       line_style.GetTextFit().Target() != TextFitTarget::kConsistent)) {
     line_box_state.ResetStyle(line_style, node.IsSvgText(),
                               *node.GetLayoutBox());
 
     // Use a "strut" (a zero-width inline box with the element's font and
     // line height properties) as the initial metrics for the line box.
     // https://drafts.csswg.org/css2/visudet.html#strut
-    if (!line_height_quirk) {
-      auto text_scale = FindTextScale(should_scale_line_height, line_items,
-                                      /* start_index */ 0,
-                                      /* initial_nesting_level */ 0);
+    TextFitBlockScale text_scale{line_info.TextFitScale(), nullptr};
+    line_box_state.text_fit_scale = text_scale.TotalScale(*line_box_state.font);
+    if (line_height_mode != LineHeightMode::kQuirk) {
       line_box_state.ComputeTextMetrics(line_style, *line_box_state.font,
                                         baseline_type, &text_scale);
       // If ::first-line has a smaller computed line-height than its containing
@@ -377,13 +366,16 @@ InlineBoxState* InlineLayoutStateStack::OnOpenTag(
     const InlineItem& item,
     const InlineItemResult& item_result,
     FontBaseline baseline_type,
-    const FitTextBlockScale& text_scale,
+    const TextFitBlockScale& text_scale,
     LogicalLineItems* line_box) {
   InlineBoxState* box =
       OnOpenTag(space, item, item_result, baseline_type, *line_box);
+  box->text_fit_scale = text_scale.TotalScale(*box->font);
   box->needs_box_fragment = item.ShouldCreateBoxFragment();
-  if (box->needs_box_fragment)
-    AddBoxFragmentPlaceholder(box, text_scale, line_box, baseline_type);
+  if (box->needs_box_fragment) {
+    AddBoxFragmentPlaceholder(box, text_scale, line_box, baseline_type,
+                              !item.IsEmptyItem());
+  }
   return box;
 }
 
@@ -399,6 +391,9 @@ InlineBoxState* InlineLayoutStateStack::OnOpenTag(
   InlineBoxState* box = &stack_.back();
   box->fragment_start = line_box.size();
   box->ResetStyle(style, is_svg_text_, *item.GetLayoutObject());
+  if (stack_.size() > 1) {
+    box->text_fit_scale = stack_[stack_.size() - 2].text_fit_scale;
+  }
   box->item = &item;
   box->has_start_edge = true;
   box->margins = item_result.margins;
@@ -498,9 +493,10 @@ void InlineLayoutStateStack::OnBlockInInline(const FontHeight& metrics,
 // from placeholders.
 void InlineLayoutStateStack::AddBoxFragmentPlaceholder(
     InlineBoxState* box,
-    const FitTextBlockScale& text_scale,
+    const TextFitBlockScale& text_scale,
     LogicalLineItems* line_box,
-    FontBaseline baseline_type) {
+    FontBaseline baseline_type,
+    bool has_non_empty_inline_box_start) {
   DCHECK(box != stack_.data() &&
          box->item->Type() != InlineItem::kAtomicInline);
   box->has_box_placeholder = true;
@@ -516,15 +512,31 @@ void InlineLayoutStateStack::AddBoxFragmentPlaceholder(
         text_scale.scaled_font ? text_scale.scaled_font : box->font.Get();
     if (const auto* font_data = font->PrimaryFont()) {
       const float scale = text_scale.paint_scale;
-      if (scale != 1.0f) {
+      if (is_svg_text_ || scale != 1.0f) [[unlikely]] {
         metrics = font_data->GetFontMetrics().GetFloatFontHeight(baseline_type);
+      } else {
+        metrics = font_data->GetFontMetrics().GetFontHeight(baseline_type);
+      }
+      if (!is_svg_text_ &&
+          RuntimeEnabledFeatures::TextBoxTrimOnInlineBoxEnabled()) {
+        const ComputedStyle& style = *box->style;
+        const bool should_apply_start = style.ShouldTextBoxTrimStart();
+        const bool should_apply_end = style.ShouldTextBoxTrimEnd();
+        if (should_apply_start || should_apply_end) [[unlikely]] {
+          bool should_apply_over = should_apply_start;
+          bool should_apply_under = should_apply_end;
+          if (style.IsFlippedLinesWritingMode()) [[unlikely]] {
+            should_apply_over = should_apply_end;
+            should_apply_under = should_apply_start;
+          }
+          InlineBoxState::AdjustEdges(style, *font, baseline_type,
+                                      should_apply_over, should_apply_under,
+                                      metrics);
+        }
+      }
+      if (scale != 1.0f) [[unlikely]] {
         metrics.ascent *= scale;
         metrics.descent *= scale;
-      } else {
-        metrics =
-            is_svg_text_
-                ? font_data->GetFontMetrics().GetFloatFontHeight(baseline_type)
-                : font_data->GetFontMetrics().GetFontHeight(baseline_type);
       }
     }
 
@@ -535,8 +547,10 @@ void InlineLayoutStateStack::AddBoxFragmentPlaceholder(
     block_size = metrics.LineHeight() + box->borders.BlockSum() +
                  box->padding.BlockSum();
   }
-  line_box->AddChild(block_offset, block_size);
-  DCHECK((*line_box)[line_box->size() - 1].IsPlaceholder());
+  LogicalLineItem placeholder(block_offset, block_size);
+  placeholder.has_non_empty_inline_box_start = has_non_empty_inline_box_start;
+  CHECK(placeholder.IsPlaceholder());
+  line_box->AddChild(std::move(placeholder));
 }
 
 // Add a |BoxData|, for each close-tag that needs a box fragment.
@@ -554,6 +568,8 @@ void InlineLayoutStateStack::AddBoxData(const ConstraintSpace& space,
       box->fragment_start, fragment_end, box->item, placeholder.Size());
   box_data.borders = box->borders;
   box_data.padding = box->padding;
+  box_data.relative_insets = ComputeRelativeInsets(
+      style, space.GetWritingDirection(), space.AvailableSize());
   box_data.margin_line_over = box->margins.line_over;
   box_data.margin_line_under = box->margins.line_under;
   if (box->has_start_edge) {
@@ -607,8 +623,8 @@ void InlineLayoutStateStack::AddBoxData(const ConstraintSpace& space,
   // An empty box fragment is still flat that we do not have to defer.
   // Also, placeholders cannot be reordred if empty.
   placeholder.rect.offset.inline_offset += box_data.margin_line_left;
-  placeholder.rect.offset +=
-      ComputeRelativeOffsetForInline(space, *box_data.item->Style());
+  placeholder.rect.offset += ComputeRelativeOffsetForInline(
+      box_data.relative_insets, space.GetWritingDirection());
   LayoutUnit advance = box_data.margin_border_padding_line_left +
                        box_data.margin_border_padding_line_right;
   box_data.rect.size.inline_size =
@@ -789,7 +805,7 @@ void InlineLayoutStateStack::UpdateFragmentedBoxDataEdges(
               DCHECK_NE(a.fragment_start, b.fragment_start);
               return a.fragment_start < b.fragment_start;
             });
-  for (BoxData& fragmented_box : base::Reversed(*fragmented_boxes)) {
+  for (BoxData& fragmented_box : std::views::reverse(*fragmented_boxes)) {
     // Insert the fragmented box to right after the box it was fragmented from.
     // The order in the |box_data_list_| is critical when propagating child
     // fragment data such as OOF to ancestors.
@@ -957,8 +973,8 @@ void InlineLayoutStateStack::ApplyRelativePositioning(
   for (BoxData& box_data : box_data_list_) {
     unsigned start = box_data.fragment_start;
     unsigned end = box_data.fragment_end;
-    const LogicalOffset relative_offset =
-        ComputeRelativeOffsetForInline(space, *box_data.item->Style());
+    const LogicalOffset relative_offset = ComputeRelativeOffsetForInline(
+        box_data.relative_insets, space.GetWritingDirection());
 
     // Move all children for this box.
     for (unsigned index = start; index < end; index++) {
@@ -1078,12 +1094,18 @@ const LayoutResult* InlineLayoutStateStack::BoxData::CreateBoxFragment(
 
     // Propagate any OOF-positioned descendants from any atomic-inlines, etc.
     if (child.layout_result) {
-      const ComputedStyle& child_style = child.GetPhysicalFragment()->Style();
+      const WritingDirectionMode writing_direction =
+          space.GetWritingDirection();
+      const PhysicalBoxStrut& child_relative_insets =
+          To<PhysicalBoxFragment>(*child.GetPhysicalFragment())
+              .UsedPositionInsets();
       box.PropagateFromLayoutResultAndFragment(
           *child.layout_result,
           child.rect.offset - rect.offset -
-              ComputeRelativeOffsetForInline(space, child_style),
-          ComputeRelativeOffsetForOOFInInline(space, child_style));
+              ComputeRelativeOffsetForInline(child_relative_insets,
+                                             writing_direction),
+          ComputeRelativeOffsetForOOFInInline(child_relative_insets,
+                                              writing_direction));
     }
   };
 
@@ -1125,7 +1147,13 @@ const LayoutResult* InlineLayoutStateStack::BoxData::CreateBoxFragment(
   item->GetLayoutObject()->SetShouldDoFullPaintInvalidation();
 
   box.MoveOutOfFlowDescendantCandidatesToDescendants();
-  return box.ToInlineBoxFragment();
+  const LayoutResult* result = box.ToInlineBoxFragment();
+  if (style.GetPosition() == EPosition::kRelative) {
+    To<PhysicalBoxFragment>(result->GetPhysicalFragment())
+        .GetMutableForPositioned()
+        .SetUsedPositionInsets(relative_insets);
+  }
+  return result;
 }
 
 void InlineLayoutStateStack::BoxData::Trace(Visitor* visitor) const {
@@ -1278,19 +1306,35 @@ InlineLayoutStateStack::ApplyBaselineShift(wtf_size_t stack_index,
   InlineBoxState& parent_box = stack_[stack_index - 1];
 
   switch (vertical_align) {
-    case EVerticalAlign::kSub:
-      baseline_shift = parent_box.style->ComputedFontSizeAsFixed() / 5 + 1;
+    case EVerticalAlign::kSub: {
+      LayoutUnit font_size = parent_box.style->ComputedFontSizeAsFixed();
+      if (parent_box.text_fit_scale != 1.0f) {
+        font_size = LayoutUnit(font_size.ToFloat() * parent_box.text_fit_scale);
+      }
+      baseline_shift = font_size / 5 + 1;
       break;
-    case EVerticalAlign::kSuper:
-      baseline_shift = -(parent_box.style->ComputedFontSizeAsFixed() / 3 + 1);
+    }
+    case EVerticalAlign::kSuper: {
+      LayoutUnit font_size = parent_box.style->ComputedFontSizeAsFixed();
+      if (parent_box.text_fit_scale != 1.0f) {
+        font_size = LayoutUnit(font_size.ToFloat() * parent_box.text_fit_scale);
+      }
+      baseline_shift = -(font_size / 3 + 1);
       break;
+    }
     case EVerticalAlign::kLength: {
       // 'Percentages: refer to the 'line-height' of the element itself'.
       // https://www.w3.org/TR/CSS22/visudet.html#propdef-vertical-align
+      LayoutUnit line_height;
       const Length& length = style.GetVerticalAlignLength();
-      LayoutUnit line_height = length.HasPercent()
-                                   ? style.ComputedLineHeightAsFixed()
-                                   : box->text_metrics.LineHeight();
+      if (length.HasPercent()) {
+        line_height = style.ComputedLineHeightAsFixed();
+        if (!style.LineHeight().IsFixed() && box->text_fit_scale != 1.0f) {
+          line_height = LayoutUnit(line_height.ToFloat() * box->text_fit_scale);
+        }
+      } else {
+        line_height = box->text_metrics.LineHeight();
+      }
       baseline_shift = -ValueForLength(length, line_height);
       break;
     }

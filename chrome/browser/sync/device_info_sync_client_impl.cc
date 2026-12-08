@@ -5,25 +5,31 @@
 #include "chrome/browser/sync/device_info_sync_client_impl.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "base/feature_list.h"
 #include "build/build_config.h"
+#include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
+#include "chrome/browser/personal_context/personal_context_eligibility_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/chrome_device_id_helper.h"
 #include "chrome/browser/sync/sync_invalidations_service_factory.h"
+#include "components/personal_context/core/personal_context_features.h"
+#include "components/personal_context/core/personal_context_key_manager.h"
 #include "components/sharing_message/sharing_sync_preference.h"
 #include "components/sync/invalidations/sync_invalidations_service.h"
 #include "components/sync/service/sync_prefs.h"
+#include "components/sync_device_info/device_info_proto_enum_util.h"
 #include "device/fido/public/features.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/webauthn/android/cable_module_android.h"
 #endif
-
-namespace browser_sync {
 
 DeviceInfoSyncClientImpl::DeviceInfoSyncClientImpl(Profile* profile)
     : profile_(profile) {}
@@ -45,15 +51,9 @@ std::string DeviceInfoSyncClientImpl::GetSigninScopedDeviceId() const {
 }
 
 // syncer::DeviceInfoSyncClient:
-bool DeviceInfoSyncClientImpl::GetSendTabToSelfReceivingEnabled() const {
-  return true;
-}
-
-// syncer::DeviceInfoSyncClient:
-sync_pb::SyncEnums_SendTabReceivingType
+syncer::DeviceInfo::SendTabReceivingType
 DeviceInfoSyncClientImpl::GetSendTabToSelfReceivingType() const {
-  return sync_pb::
-      SyncEnums_SendTabReceivingType_SEND_TAB_RECEIVING_TYPE_CHROME_OR_UNSPECIFIED;
+  return syncer::DeviceInfo::SendTabReceivingType::kChromeOrUnspecified;
 }
 
 // syncer::DeviceInfoSyncClient:
@@ -101,4 +101,46 @@ bool DeviceInfoSyncClientImpl::GetDesktopToIOSPromoReceivingEnabled() const {
   return false;
 }
 
-}  // namespace browser_sync
+MobilePromoOnDesktopPromoTypeSet
+DeviceInfoSyncClientImpl::GetDesktopToIOSPromoReceivingTypes() const {
+  // This is only required on iOS.
+  return {};
+}
+
+syncer::DeviceInfo::GlicExperimentalTriggeringState
+DeviceInfoSyncClientImpl::GetGlicExperimentalTriggeringState() const {
+  auto* service = glic::GlicKeyedService::Get(profile_);
+  if (!service) {
+    return syncer::DeviceInfo::GlicExperimentalTriggeringState::kUnavailable;
+  }
+  return service->enabling().GetExperimentalTriggeringState();
+}
+
+std::optional<int>
+DeviceInfoSyncClientImpl::GetGlicExperimentalTriggeringVersion() const {
+  auto* service = glic::GlicKeyedService::Get(profile_);
+  if (!service) {
+    return std::nullopt;
+  }
+  return service->enabling().GetExperimentalTriggeringVersion();
+}
+
+base::flat_set<std::string>
+DeviceInfoSyncClientImpl::GetGlicExperimentalTriggeringCapabilities() const {
+  auto* service = glic::GlicKeyedService::Get(profile_);
+  if (!service) {
+    return {};
+  }
+  return service->enabling().GetExperimentalTriggeringCapabilities();
+}
+
+syncer::DeviceInfo::PersonalContextInfo::StatusOrInfo
+DeviceInfoSyncClientImpl::GetLocalPersonalContextInfo() const {
+  const personal_context::PersonalContextEligibilityService*
+      eligibility_service =
+          PersonalContextEligibilityServiceFactory::GetForProfile(profile_);
+  CHECK(eligibility_service);
+
+  return personal_context::PersonalContextKeyManager::
+      GetLocalPersonalContextInfo(profile_->GetPrefs(), eligibility_service);
+}

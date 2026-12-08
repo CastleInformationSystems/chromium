@@ -5,6 +5,7 @@
 #ifndef UI_ACCESSIBILITY_ANDROID_ACCESSIBILITY_STATE_H_
 #define UI_ACCESSIBILITY_ANDROID_ACCESSIBILITY_STATE_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,9 @@ class COMPONENT_EXPORT(AX_BASE_ANDROID) AccessibilityState {
   // Returns true when the user has set the OS-level setting to reduce motion.
   static bool PrefersReducedMotion();
 
+  // Returns true when Samsung TalkBack is running.
+  static bool IsSamsungTalkBackEnabled();
+
   // --------------------------------------------------------------------------
   // Methods that call into AccessibilityAutofillHelper.java via JNI
   // --------------------------------------------------------------------------
@@ -112,6 +116,21 @@ class COMPONENT_EXPORT(AX_BASE_ANDROID) AccessibilityState {
   ~AccessibilityState();
 
   base::ObserverList<AccessibilityStateObserver> observers_;
+};
+
+// RAII helper to override Samsung TalkBack enabled state in tests.
+class COMPONENT_EXPORT(AX_BASE_ANDROID) ScopedSamsungTalkBackForTesting {
+ public:
+  explicit ScopedSamsungTalkBackForTesting(bool enabled);
+  ~ScopedSamsungTalkBackForTesting();
+
+  ScopedSamsungTalkBackForTesting(const ScopedSamsungTalkBackForTesting&) =
+      delete;
+  ScopedSamsungTalkBackForTesting& operator=(
+      const ScopedSamsungTalkBackForTesting&) = delete;
+
+ private:
+  const std::optional<bool> previous_value_;
 };
 
 }  // namespace ui

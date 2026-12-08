@@ -8,6 +8,7 @@
 #include "base/fuchsia/test_component_context_for_process.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "media/capture/video/fuchsia/video_capture_device_factory_fuchsia.h"
@@ -42,7 +43,7 @@ void ValidateReceivedFrame(const ReceivedFrame& frame,
 
   auto handle = frame.buffer.handle_provider->GetHandleForInProcessAccess();
 
-  FakeCameraStream::ValidateFrameData(handle->data().data(), coded_size, salt);
+  FakeCameraStream::ValidateFrameData(handle->const_data(), coded_size, salt);
 }
 
 // VideoCaptureBufferHandle implementation that references memory allocated on
@@ -100,21 +101,27 @@ class TestVideoCaptureClient final : public VideoCaptureDevice::Client {
     return received_frames_;
   }
 
+  const std::vector<std::string>& logs() const { return logs_; }
+  void clear_logs() { logs_.clear(); }
+
  private:
   // VideoCaptureDevice::Client implementation.
   void OnCaptureConfigurationChanged() override {}
+  void InvalidateBuffers() final {}
 
   void OnStarted() final {
     EXPECT_FALSE(started_);
     started_ = true;
   }
 
-  ReserveResult ReserveOutputBuffer(const gfx::Size& dimensions,
-                                    VideoPixelFormat format,
-                                    int frame_feedback_id,
-                                    Buffer* buffer,
-                                    int* require_new_buffer_id,
-                                    int* retire_old_buffer_id) override {
+  ReserveResult ReserveOutputBuffer(
+      const gfx::Size& dimensions,
+      VideoPixelFormat format,
+      int frame_feedback_id,
+      Buffer* buffer,
+      int* require_new_buffer_id,
+      int* retire_old_buffer_id,
+      const gfx::ColorSpace& color_space) override {
     EXPECT_TRUE(started_);
     EXPECT_EQ(format, PIXEL_FORMAT_I420);
     EXPECT_EQ(dimensions.width() % 2, 0);
@@ -144,8 +151,7 @@ class TestVideoCaptureClient final : public VideoCaptureDevice::Client {
       wait_frame_run_loop_->Quit();
   }
 
-  void OnIncomingCapturedData(const uint8_t* data,
-                              int length,
+  void OnIncomingCapturedData(base::span<const uint8_t> data,
                               const VideoCaptureFormat& frame_format,
                               const gfx::ColorSpace& color_space,
                               int clockwise_rotation,
@@ -164,6 +170,7 @@ class TestVideoCaptureClient final : public VideoCaptureDevice::Client {
       base::TimeTicks reference_time,
       base::TimeDelta timestamp,
       std::optional<base::TimeTicks> capture_begin_time,
+      const gfx::Size& natural_size,
       const std::optional<VideoFrameMetadata>& metadata,
       int frame_feedback_id) override {
     NOTREACHED();
@@ -174,15 +181,7 @@ class TestVideoCaptureClient final : public VideoCaptureDevice::Client {
       base::TimeDelta timestamp,
       std::optional<base::TimeTicks> capture_begin_time,
       const gfx::Rect& visible_rect,
-      const std::optional<VideoFrameMetadata>& metadata) override {
-    NOTREACHED();
-  }
-  void OnIncomingCapturedBuffer(
-      Buffer buffer,
-      const VideoCaptureFormat& format,
-      base::TimeTicks reference_time,
-      base::TimeDelta timestamp,
-      std::optional<base::TimeTicks> capture_begin_time,
+      const gfx::Size& natural_size,
       const std::optional<VideoFrameMetadata>& metadata) override {
     NOTREACHED();
   }
@@ -194,12 +193,13 @@ class TestVideoCaptureClient final : public VideoCaptureDevice::Client {
   void OnFrameDropped(VideoCaptureFrameDropReason reason) override {
     NOTREACHED();
   }
-  void OnLog(const std::string& message) override { NOTREACHED(); }
+  void OnLog(const std::string& message) override { logs_.push_back(message); }
   double GetBufferPoolUtilization() const override { NOTREACHED(); }
 
   bool started_ = false;
   std::vector<ReceivedFrame> received_frames_;
   std::optional<base::RunLoop> wait_frame_run_loop_;
+  std::vector<std::string> logs_;
 };
 
 }  // namespace
@@ -207,7 +207,6 @@ class TestVideoCaptureClient final : public VideoCaptureDevice::Client {
 class VideoCaptureDeviceFuchsiaTest : public testing::Test {
  public:
   VideoCaptureDeviceFuchsiaTest() {
-    test_context_.AddService("fuchsia.sysmem.Allocator");
     test_context_.AddService("fuchsia.sysmem2.Allocator");
   }
 
@@ -238,6 +237,11 @@ class VideoCaptureDeviceFuchsiaTest : public testing::Test {
   FakeCameraStream* GetDefaultCameraStream() {
     DCHECK(!fake_device_watcher_.devices().empty());
     return fake_device_watcher_.devices().begin()->second->stream();
+  }
+
+  FakeCameraDevice* GetDefaultCameraDevice() {
+    DCHECK(!fake_device_watcher_.devices().empty());
+    return fake_device_watcher_.devices().begin()->second.get();
   }
 
   void StartCapturer() {
@@ -423,6 +427,50 @@ TEST_F(VideoCaptureDeviceFuchsiaTest,
   client_->WaitFrame();
 
   ASSERT_EQ(client_->received_frames().size(), 1U);
+}
+
+TEST_F(VideoCaptureDeviceFuchsiaTest, MuteState) {
+  StartCapturer();
+
+  // Initially not muted. We expect the initial state to be logged.
+  // WatchMuteState returns immediately on first call.
+  // FakeCameraDevice defaults to sw_muted=false, hw_muted=false.
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return client_->logs().size() == 1U; }));
+  EXPECT_EQ(
+      client_->logs()[0],
+      "Camera mute state updated: software_muted=false, hardware_muted=false");
+
+  client_->clear_logs();
+
+  // Enable software mute.
+  GetDefaultCameraDevice()->SetMuteState(/*sw_muted=*/true, /*hw_muted=*/false);
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return client_->logs().size() == 1U; }));
+  EXPECT_EQ(
+      client_->logs()[0],
+      "Camera mute state updated: software_muted=true, hardware_muted=false");
+
+  client_->clear_logs();
+
+  // Enable hardware mute as well.
+  GetDefaultCameraDevice()->SetMuteState(/*sw_muted=*/true, /*hw_muted=*/true);
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return client_->logs().size() == 1U; }));
+  EXPECT_EQ(
+      client_->logs()[0],
+      "Camera mute state updated: software_muted=true, hardware_muted=true");
+
+  client_->clear_logs();
+
+  // Disable both.
+  GetDefaultCameraDevice()->SetMuteState(/*sw_muted=*/false,
+                                         /*hw_muted=*/false);
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return client_->logs().size() == 1U; }));
+  EXPECT_EQ(
+      client_->logs()[0],
+      "Camera mute state updated: software_muted=false, hardware_muted=false");
 }
 
 }  // namespace media

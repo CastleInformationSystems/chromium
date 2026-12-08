@@ -67,8 +67,12 @@
 #include "extensions/common/switches.h"
 #include "extensions/common/user_scripts_allowed_state.h"
 #include "extensions/common/utils/extension_utils.h"
+#include "extensions/grit/extensions_renderer_generated_resources.h"
 #include "extensions/grit/extensions_renderer_resources.h"
 #include "extensions/renderer/api/messaging/native_renderer_messaging_service.h"
+#include "extensions/renderer/bindings/api_bindings_system.h"
+#include "extensions/renderer/bindings/api_event_handler.h"
+#include "extensions/renderer/bindings/listener_tracker.h"
 #include "extensions/renderer/content_watcher.h"
 #include "extensions/renderer/dom_activity_logger.h"
 #include "extensions/renderer/extension_frame_helper.h"
@@ -80,13 +84,11 @@
 #include "extensions/renderer/module_system.h"
 #include "extensions/renderer/native_extension_bindings_system.h"
 #include "extensions/renderer/renderer_extension_registry.h"
-#include "extensions/renderer/safe_builtins.h"
 #include "extensions/renderer/script_context.h"
 #include "extensions/renderer/script_context_set.h"
 #include "extensions/renderer/script_injection_manager.h"
 #include "extensions/renderer/service_worker_data.h"
 #include "extensions/renderer/shared_l10n_map.h"
-#include "extensions/renderer/static_v8_external_one_byte_string_resource.h"
 #include "extensions/renderer/trace_util.h"
 #include "extensions/renderer/v8_helpers.h"
 #include "extensions/renderer/worker_script_context_set.h"
@@ -104,7 +106,6 @@
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_frame.h"
 #include "third_party/blink/public/web/web_local_frame.h"
-#include "third_party/blink/public/web/web_script_controller.h"
 #include "third_party/blink/public/web/web_security_policy.h"
 #include "third_party/blink/public/web/web_settings.h"
 #include "third_party/blink/public/web/web_v8_features.h"
@@ -315,14 +316,14 @@ Dispatcher::Dispatcher(
   WorkerThreadDispatcher::Get()->Init(RenderThread::Get());
 
   // Register WebSecurityPolicy allowlists for the chrome-extension:// scheme.
-  WebString extension_scheme(WebString::FromASCII(kExtensionScheme));
+  WebString extension_scheme(WebString::FromAscii(kExtensionScheme));
 
   // Extension resources are HTTP-like and safe to expose to the fetch API. The
   // rules for the fetch API are consistent with XHR.
   WebSecurityPolicy::RegisterURLSchemeAsSupportingFetchAPI(extension_scheme);
 
   // Register WebSecurityPolicy allowlists for the file:// scheme.
-  WebString file_scheme(WebString::FromASCII(url::kFileScheme));
+  WebString file_scheme(WebString::FromAscii(url::kFileScheme));
 
   // Extensions are allowed to make cross-origin requests to file scheme iff the
   // user explicitly grants them access post-installation in the
@@ -382,11 +383,6 @@ bool Dispatcher::ShouldNotifyServiceWorkerOnWebSocketActivity(
   return script_context &&
          ExtensionAPIEnabledForServiceWorkerScript(
              script_context->service_worker_scope(), script_context->url());
-}
-
-void Dispatcher::OnRenderThreadStarted(content::RenderThread* thread) {
-  blink::WebScriptController::RegisterExtension(
-      SafeBuiltins::CreateV8Extension());
 }
 
 void Dispatcher::OnRenderFrameCreated(content::RenderFrame* render_frame) {
@@ -722,6 +718,17 @@ void Dispatcher::DidStartServiceWorkerContextOnWorkerThread(
   const int thread_id = content::WorkerThread::GetCurrentId();
   CHECK_NE(thread_id, kMainThreadId);
   auto* service_worker_data = WorkerThreadDispatcher::GetServiceWorkerData();
+  if (service_worker_data) {
+    // The worker has finished running its top-level script, so every listener
+    // it registers synchronously has been added. Record before notifying the
+    // browser so the counts are in place once the worker is considered started.
+    service_worker_data->bindings_system()
+        ->api_system()
+        ->event_handler()
+        ->listener_tracker()
+        .RecordFilteredListenerCounts();
+  }
+
   if (base::FeatureList::IsEnabled(
           kSpeculativeFixForServiceWorkerDataInDidStartServiceWorkerContext)) {
     // `service_worker_data` can be nullptr if the extension is already unloaded
@@ -783,9 +790,9 @@ void Dispatcher::WillDestroyServiceWorkerContextOnWorkerThread(
           service_worker_scope, service_worker_version_id, thread_id,
           service_worker_token);
     }
-    // Note: we have to remove the context (and thus perform invalidation on
-    // the native handlers) prior to removing the worker data, which destroys
-    // the associated bindings system.
+    // Note: Invalidate the context (and its native handlers) before detaching
+    // the worker data. Both stay alive until the worker thread stops; see
+    // `WorkerThreadDispatcher::RemoveWorkerData()`.
     g_worker_script_context_set.Get().Remove(v8_context, script_url);
     WorkerThreadDispatcher::Get()->RemoveWorkerData(service_worker_version_id);
 
@@ -829,8 +836,10 @@ void Dispatcher::DidCreateDocumentElement(blink::WebLocalFrame* frame) {
 
   if (extension &&
       (extension->is_extension() || extension->is_platform_app())) {
-    int resource_id = extension->is_platform_app() ? IDR_PLATFORM_APP_CSS
-                                                   : IDR_EXTENSION_FONTS_CSS;
+    int resource_id =
+        extension->is_platform_app()
+            ? IDR_EXTENSIONS_RENDERER_GENERATED_PLATFORM_APP_CSS
+            : IDR_EXTENSIONS_RENDERER_GENERATED_EXTENSION_FONTS_CSS;
     std::string stylesheet =
         ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
             resource_id);
@@ -842,7 +851,7 @@ void Dispatcher::DidCreateDocumentElement(blink::WebLocalFrame* frame) {
     // Blink doesn't let us define an additional user agent stylesheet, so
     // we insert the default platform app or extension stylesheet into all
     // documents that are loaded in each app or extension.
-    frame->GetDocument().InsertStyleSheet(WebString::FromUTF8(stylesheet));
+    frame->GetDocument().InsertStyleSheet(WebString::FromUtf8(stylesheet));
   }
 
   // If this is an extension options page, and the extension has opted into
@@ -853,7 +862,7 @@ void Dispatcher::DidCreateDocumentElement(blink::WebLocalFrame* frame) {
     std::string extension_css =
         ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
             IDR_EXTENSION_CSS);
-    frame->GetDocument().InsertStyleSheet(WebString::FromUTF8(extension_css));
+    frame->GetDocument().InsertStyleSheet(WebString::FromUtf8(extension_css));
   }
 }
 
@@ -895,6 +904,7 @@ void Dispatcher::DispatchEventHelper(
           &NativeExtensionBindingsSystem::DispatchEventInContext,
           base::Unretained(bindings_system_.get()), event_name,
           std::cref(event_args), base::OwnedRef(std::move(filtering_info))));
+  bindings_system_->DidDispatchEvent(host_id, event_name, event_args);
 }
 
 void Dispatcher::InvokeModuleSystemMethod(content::RenderFrame* render_frame,
@@ -1003,6 +1013,8 @@ void Dispatcher::LoadExtensions(
   for (auto& param : loaded_extensions) {
     std::u16string error;
     ExtensionId id = param->id;
+    bool is_mojo_js_enabled_for_service_worker =
+        param->is_mojo_js_enabled_for_service_worker;
     std::optional<base::UnguessableToken> worker_activation_token =
         param->worker_activation_token;
     SetCurrentUserScriptAllowedState(kRendererProfileId, id,
@@ -1018,6 +1030,9 @@ void Dispatcher::LoadExtensions(
 
     RendererExtensionRegistry* extension_registry =
         RendererExtensionRegistry::Get();
+
+    extension_registry->SetMojoJsEnabledForServiceWorker(
+        id, is_mojo_js_enabled_for_service_worker);
 
     // The order of setting the token before inserting the extension is
     // intentional so that DidInitializeServiceWorkerContextOnWorkerThread()
@@ -1259,7 +1274,7 @@ void Dispatcher::WatchPages(const std::vector<std::string>& css_selectors) {
 }
 
 void Dispatcher::DispatchEvent(mojom::DispatchEventParamsPtr params,
-                               base::ListValue event_args,
+                               const scoped_refptr<const EventArgs>& event_args,
                                DispatchEventCallback callback) {
   CHECK_EQ(params->worker_thread_id, kMainThreadId);
   CHECK(params->host_id);
@@ -1292,7 +1307,8 @@ void Dispatcher::DispatchEvent(mojom::DispatchEventParamsPtr params,
         blink::mojom::UserActivationNotificationType::kExtensionEvent);
   }
 
-  DispatchEventHelper(*params->host_id, params->event_name, event_args,
+  CHECK(event_args);
+  DispatchEventHelper(*params->host_id, params->event_name, event_args->data,
                       std::move(params->filtering_info));
   std::move(callback).Run(event_has_listener_in_background_context);
 }
@@ -1361,13 +1377,26 @@ void Dispatcher::UpdatePermissions(const ExtensionId& extension_id,
 void Dispatcher::SetActivityLoggingEnabled(bool enabled) {
   activity_logging_enabled_ = enabled;
   if (enabled) {
-    for (const ExtensionId& id : active_extension_ids_) {
-      DOMActivityLogger::AttachToWorldIfEnabled(DOMActivityLogger::kMainWorldId,
-                                                id);
-    }
+    UpdateDOMActivityLogging();
   }
+  // TODO(crbug.com/490650360): Remove these setter calls as the activity
+  // logging state no longer needs to be managed in these objects.
   script_injection_manager_->set_activity_logging_enabled(enabled);
   user_script_set_manager_->set_activity_logging_enabled(enabled);
+}
+
+void Dispatcher::SetPolicyActivityLoggingEnabled(bool enabled) {
+  ExtensionsRendererClient::Get()->SetPolicyActivityLoggingEnabled(enabled);
+  if (enabled) {
+    UpdateDOMActivityLogging();
+  }
+}
+
+void Dispatcher::UpdateDOMActivityLogging() {
+  for (const ExtensionId& id : active_extension_ids_) {
+    DOMActivityLogger::AttachToWorldIfEnabled(DOMActivityLogger::kMainWorldId,
+                                              id);
+  }
 }
 
 void Dispatcher::OnUserScriptsUpdated(const mojom::HostID& changed_host) {
@@ -1388,7 +1417,17 @@ void Dispatcher::UpdateActiveExtensions() {
   // In single-process mode, the browser process reports the active extensions.
   if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
           ::switches::kSingleProcess)) {
+    std::set<std::string> active_component_extension_names;
+    for (const ExtensionId& id : active_extensions) {
+      const Extension* extension =
+          RendererExtensionRegistry::Get()->GetByID(id);
+      if (extension &&
+          extension->location() == mojom::ManifestLocation::kComponent) {
+        active_component_extension_names.insert(extension->name());
+      }
+    }
     crash_keys::SetActiveExtensions(active_extensions);
+    crash_keys::SetActiveComponentExtensions(active_component_extension_names);
   }
 }
 
@@ -1406,21 +1445,23 @@ void Dispatcher::UpdateOriginPermissions(const Extension& extension) {
       extension, IsExtensionActive(extension.id()), &allow_list);
   for (const auto& entry : allow_list) {
     WebSecurityPolicy::AddOriginAccessAllowListEntry(
-        extension.url(), WebString::FromUTF8(entry->protocol),
-        WebString::FromUTF8(entry->domain), entry->port,
+        extension.url(), WebString::FromUtf8(entry->protocol),
+        WebString::FromUtf8(entry->domain), entry->port,
         entry->domain_match_mode, entry->port_match_mode, entry->priority);
   }
 
   for (const auto& entry : CreateCorsOriginAccessBlockList(extension)) {
     WebSecurityPolicy::AddOriginAccessBlockListEntry(
-        extension.url(), WebString::FromUTF8(entry->protocol),
-        WebString::FromUTF8(entry->domain), entry->port,
+        extension.url(), WebString::FromUtf8(entry->protocol),
+        WebString::FromUtf8(entry->domain), entry->port,
         entry->domain_match_mode, entry->port_match_mode, entry->priority);
   }
 }
 
 void Dispatcher::EnableCustomElementAllowlist() {
+#if BUILDFLAG(IS_CHROMEOS)
   blink::WebCustomElement::AddEmbedderCustomElementName("appview");
+#endif
   blink::WebCustomElement::AddEmbedderCustomElementName("extensionoptions");
   blink::WebCustomElement::AddEmbedderCustomElementName("webview");
   for (const auto& api_provider : api_providers_) {
@@ -1505,7 +1546,7 @@ void Dispatcher::RequireGuestViewModules(ScriptContext* context) {
   // It would be better if there were a light way of detecting when a webview
   // or appview is created and only then set up the infrastructure.
 
-#if BUILDFLAG(ENABLE_PLATFORM_APPS)
+#if BUILDFLAG(IS_CHROMEOS)
   const bool app_view_permission_exists = is_platform_app;
   // Require AppView.
   if (context->GetAvailability("appViewEmbedderInternal").is_available()) {

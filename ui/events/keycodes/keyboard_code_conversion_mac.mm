@@ -2,21 +2,19 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #import "ui/events/keycodes/keyboard_code_conversion_mac.h"
 
 #import <Carbon/Carbon.h>
 
 #include <algorithm>
+#include <array>
+#include <string_view>
 
 #include "base/apple/foundation_util.h"
 #include "base/apple/osstatus_logging.h"
 #include "base/apple/scoped_cftyperef.h"
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
@@ -95,7 +93,7 @@ bool IsKeypadOrNumericKeyEvent(NSEvent* event) {
 }
 
 // A convenient array for getting symbol characters on the number keys.
-const char kShiftCharsForNumberKeys[] = ")!@#$%^&*(";
+constexpr std::string_view kShiftCharsForNumberKeys = ")!@#$%^&*(";
 
 DomKey DomKeyFromKeyCode(unsigned short key_code) {
   constexpr auto kMap = base::MakeFixedFlatMap<unsigned short, DomKey>({
@@ -217,48 +215,6 @@ DomKey DomKeyFromNsCharCode(char32_t char_code) {
   return DomKey::FromCharacter(char_code);
 }
 
-// Returns a macOS key code and modifier to a character based on the current
-// keyboard layout.
-//
-// NsKeyCodeAndModifiersToCharacter() is efficient (around 6E-4 ms).
-std::tuple<UniChar, bool> NsKeyCodeAndModifiersToCharacter(
-    unsigned short key_code,
-    int modifiers) {
-  // Convert NSEvent modifiers to format UCKeyTranslate accepts. See docs
-  // on UCKeyTranslate for more info.
-  int unicode_modifiers = 0;
-  if (modifiers & NSEventModifierFlagShift) {
-    unicode_modifiers |= shiftKey;
-  }
-  if (modifiers & NSEventModifierFlagCapsLock) {
-    unicode_modifiers |= alphaLock;
-  }
-  // if (modifiers & NSEventModifierFlagControl)
-  //   unicode_modifiers |= controlKey;
-  if (modifiers & NSEventModifierFlagOption) {
-    unicode_modifiers |= optionKey;
-  }
-  // if (modifiers & NSEventModifierFlagCommand)
-  //   unicode_modifiers |= cmdKey;
-  UInt32 modifier_key_state = (unicode_modifiers >> 8) & 0xFF;
-
-  UInt32 dead_key_state = 0;
-  base::apple::ScopedCFTypeRef<TISInputSourceRef> input_source(
-      TISCopyCurrentKeyboardLayoutInputSource());
-  UniChar translated_char = TranslatedUnicodeCharFromKeyCode(
-      input_source.get(), static_cast<UInt16>(key_code), kUCKeyActionDown,
-      modifier_key_state, LMGetKbdLast(), &dead_key_state);
-
-  bool is_dead_key = dead_key_state != 0;
-  if (is_dead_key) {
-    translated_char = TranslatedUnicodeCharFromKeyCode(
-        input_source.get(), static_cast<UInt16>(kVK_Space), kUCKeyActionDown, 0,
-        LMGetKbdLast(), &dead_key_state);
-  }
-
-  return {translated_char, is_dead_key};
-}
-
 // Returns the last Unicode character from the given string.
 char32_t ReadLastUnicodeCharacter(NSString* characters) {
   if (characters.length == 0) {
@@ -280,6 +236,52 @@ char32_t ReadLastUnicodeCharacter(NSString* characters) {
 }
 
 }  // namespace
+
+// Returns a macOS key code and modifier to a character based on the current
+// keyboard layout.
+//
+// NsKeyCodeAndModifiersToCharacter() is efficient (around 6E-4 ms).
+std::tuple<UniChar, bool> NsKeyCodeAndModifiersToCharacter(
+    unsigned short key_code,
+    int modifiers,
+    TISInputSourceRef input_source) {
+  // Convert NSEvent modifiers to format UCKeyTranslate accepts. See docs
+  // on UCKeyTranslate for more info.
+  int unicode_modifiers = 0;
+  if (modifiers & NSEventModifierFlagShift) {
+    unicode_modifiers |= shiftKey;
+  }
+  if (modifiers & NSEventModifierFlagCapsLock) {
+    unicode_modifiers |= alphaLock;
+  }
+  // if (modifiers & NSEventModifierFlagControl)
+  //   unicode_modifiers |= controlKey;
+  if (modifiers & NSEventModifierFlagOption) {
+    unicode_modifiers |= optionKey;
+  }
+  // if (modifiers & NSEventModifierFlagCommand)
+  //   unicode_modifiers |= cmdKey;
+  UInt32 modifier_key_state = (unicode_modifiers >> 8) & 0xFF;
+
+  UInt32 dead_key_state = 0;
+  base::apple::ScopedCFTypeRef<TISInputSourceRef> current_input_source;
+  if (!input_source) {
+    current_input_source.reset(TISCopyCurrentKeyboardLayoutInputSource());
+    input_source = current_input_source.get();
+  }
+  UniChar translated_char = TranslatedUnicodeCharFromKeyCode(
+      input_source, static_cast<UInt16>(key_code), kUCKeyActionDown,
+      modifier_key_state, LMGetKbdLast(), &dead_key_state);
+
+  bool is_dead_key = dead_key_state != 0;
+  if (is_dead_key) {
+    translated_char = TranslatedUnicodeCharFromKeyCode(
+        input_source, static_cast<UInt16>(kVK_Space), kUCKeyActionDown, 0,
+        LMGetKbdLast(), &dead_key_state);
+  }
+
+  return {translated_char, is_dead_key};
+}
 
 int MacKeyCodeForWindowsKeyCode(KeyboardCode keycode,
                                 NSUInteger flags,
@@ -462,6 +464,8 @@ int MacKeyCodeForWindowsKeyCode(KeyboardCode keycode,
 
   // In release code, |flags| is used to lookup accelerators, so logic to handle
   // caps lock properly isn't implemented.
+  // TODO(crbug.com/586414719): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_EQ(0u, flags & NSEventModifierFlagCapsLock);
 
   auto it = kMap.find(keycode);
@@ -644,7 +648,7 @@ KeyboardCode KeyboardCodeFromCharCode(unichar char_code) {
 }
 
 KeyboardCode KeyboardCodeFromKeyCode(unsigned short key_code) {
-  static const KeyboardCode kKeyboardCodes[] = {
+  static constexpr std::array<KeyboardCode, 128> kKeyboardCodes = {
       /* 0x00 */ VKEY_A,
       /* 0x01 */ VKEY_S,
       /* 0x02 */ VKEY_D,
@@ -906,7 +910,7 @@ UniChar TranslatedUnicodeCharFromKeyCode(TISInputSourceRef input_source,
                                          UInt32 modifier_key_state,
                                          UInt32 keyboard_type,
                                          UInt32* dead_key_state) {
-  DCHECK(dead_key_state);
+  CHECK(dead_key_state, base::NotFatalUntil::M163);
 
   CFDataRef layout_data =
       base::apple::CFCast<CFDataRef>(TISGetInputSourceProperty(
@@ -917,7 +921,7 @@ UniChar TranslatedUnicodeCharFromKeyCode(TISInputSourceRef input_source,
 
   const UCKeyboardLayout* keyboard_layout =
       reinterpret_cast<const UCKeyboardLayout*>(CFDataGetBytePtr(layout_data));
-  DCHECK(keyboard_layout);
+  CHECK(keyboard_layout, base::NotFatalUntil::M163);
 
   UniChar char_buffer[kUCKeyTranslateBufferLength] = {0};
   UniCharCount buffer_length = kUCKeyTranslateBufferLength;

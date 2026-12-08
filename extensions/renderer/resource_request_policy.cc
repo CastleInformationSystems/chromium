@@ -49,8 +49,7 @@ void ResourceRequestPolicy::OnExtensionLoaded(const Extension& extension) {
 }
 
 bool ResourceRequestPolicy::IsWebAccessibleHost(const std::string& host) {
-  if (web_accessible_resources_map_.find(host) !=
-      web_accessible_resources_map_.end()) {
+  if (web_accessible_resources_map_.contains(host)) {
     return true;
   }
   for (const auto& [id, guid] : web_accessible_resources_map_) {
@@ -206,7 +205,7 @@ bool ResourceRequestPolicy::CanRequestResource(
         target_url.spec().c_str());
     frame->AddMessageToConsole(
         blink::WebConsoleMessage(blink::mojom::ConsoleMessageLevel::kError,
-                                 blink::WebString::FromUTF8(message)));
+                                 blink::WebString::FromUtf8(message)));
     return false;
   }
 

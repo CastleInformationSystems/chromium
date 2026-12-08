@@ -10,8 +10,6 @@ import android.content.Context;
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ContextUtils;
-import org.chromium.base.supplier.LazyOneshotSupplier;
-import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.ui.insets.InsetObserver;
@@ -38,14 +36,14 @@ public class ActivityWindowAndroid extends WindowAndroid
      * @param context Context wrapping an activity associated with the WindowAndroid.
      * @param listenToActivityState Whether to listen to activity state changes.
      * @param intentRequestTracker The {@link IntentRequestTracker} of the current activity.
-     * @param trackOcclusion Whether to track occlusion of the window.
+     * @param occlusionTrackingAllowed Whether occlusion tracking is allowed.
      */
     public ActivityWindowAndroid(
             Context context,
             boolean listenToActivityState,
             IntentRequestTracker intentRequestTracker,
             @Nullable InsetObserver insetObserver,
-            boolean trackOcclusion) {
+            boolean occlusionTrackingAllowed) {
         this(
                 context,
                 listenToActivityState,
@@ -56,7 +54,7 @@ public class ActivityWindowAndroid extends WindowAndroid
                 /* activityTopResumedSupported= */ false,
                 intentRequestTracker,
                 insetObserver,
-                trackOcclusion);
+                occlusionTrackingAllowed);
     }
 
     /**
@@ -66,7 +64,7 @@ public class ActivityWindowAndroid extends WindowAndroid
      * @param listenToActivityState Whether to listen to activity state changes.
      * @param keyboardVisibilityDelegate Delegate which handles keyboard visibility.
      * @param intentRequestTracker The {@link IntentRequestTracker} of the current activity.
-     * @param trackOcclusion Whether to track occlusion of the window.
+     * @param occlusionTrackingAllowed Whether occlusion tracking is allowed.
      */
     public ActivityWindowAndroid(
             Context context,
@@ -75,7 +73,7 @@ public class ActivityWindowAndroid extends WindowAndroid
             boolean activityTopResumedSupported,
             IntentRequestTracker intentRequestTracker,
             InsetObserver insetObserver,
-            boolean trackOcclusion) {
+            boolean occlusionTrackingAllowed) {
         this(
                 context,
                 listenToActivityState,
@@ -85,7 +83,7 @@ public class ActivityWindowAndroid extends WindowAndroid
                 activityTopResumedSupported,
                 intentRequestTracker,
                 insetObserver,
-                trackOcclusion);
+                occlusionTrackingAllowed);
     }
 
     /**
@@ -95,7 +93,7 @@ public class ActivityWindowAndroid extends WindowAndroid
      * @param listenToActivityState Whether to listen to activity state changes.
      * @param activityAndroidPermissionDelegate Delegates which handles android permissions.
      * @param intentRequestTracker The {@link IntentRequestTracker} of the current activity.
-     * @param trackOcclusion Whether to track occlusion of the window.
+     * @param occlusionTrackingAllowed Whether occlusion tracking is allowed.
      */
     private ActivityWindowAndroid(
             Context context,
@@ -105,13 +103,13 @@ public class ActivityWindowAndroid extends WindowAndroid
             boolean activityTopResumedSupported,
             IntentRequestTracker intentRequestTracker,
             @Nullable InsetObserver insetObserver,
-            boolean trackOcclusion) {
+            boolean occlusionTrackingAllowed) {
         super(
                 context,
                 activityTopResumedSupported,
                 intentRequestTracker,
                 insetObserver,
-                trackOcclusion);
+                occlusionTrackingAllowed);
         Activity activity = ContextUtils.activityFromContext(context);
         if (activity == null) {
             throw new IllegalArgumentException("Context is not and does not wrap an Activity");
@@ -122,16 +120,10 @@ public class ActivityWindowAndroid extends WindowAndroid
             ApplicationStatus.registerWindowFocusChangedListener(this);
         }
 
-        activityKeyboardVisibilityDelegate.setLazyKeyboardInsetSupplier(
-                LazyOneshotSupplier.fromSupplier(
-                        () -> {
-                            if (insetObserver == null) {
-                                // An InsetObserver can no longer be created. Stub this out so
-                                // calls continue to succeed.
-                                return ObservableSuppliers.alwaysNull();
-                            }
-                            return insetObserver.getSupplierForKeyboardInset();
-                        }));
+        if (insetObserver != null) {
+            activityKeyboardVisibilityDelegate.setKeyboardInsetSupplier(
+                    insetObserver.getSupplierForKeyboardInset());
+        }
         setKeyboardDelegate(activityKeyboardVisibilityDelegate);
         setAndroidPermissionDelegate(activityAndroidPermissionDelegate);
     }
@@ -153,17 +145,16 @@ public class ActivityWindowAndroid extends WindowAndroid
 
     @Override
     public void onActivityStateChange(Activity activity, int newState) {
-        if (newState == ActivityState.STOPPED) {
-            onActivityStopped();
-        } else if (newState == ActivityState.STARTED) {
-            onActivityStarted();
-        } else if (newState == ActivityState.PAUSED) {
-            onActivityPaused();
-        } else if (newState == ActivityState.RESUMED) {
-            onActivityResumed();
-        } else if (newState == ActivityState.DESTROYED) {
-            onActivityDestroyed();
-            ApplicationStatus.unregisterWindowFocusChangedListener(this);
+        switch (newState) {
+            case ActivityState.STOPPED -> onActivityStopped();
+            case ActivityState.STARTED -> onActivityStarted();
+            case ActivityState.PAUSED -> onActivityPaused();
+            case ActivityState.RESUMED -> onActivityResumed();
+            case ActivityState.DESTROYED -> {
+                onActivityDestroyed();
+                ApplicationStatus.unregisterWindowFocusChangedListener(this);
+            }
+            default -> {}
         }
     }
 

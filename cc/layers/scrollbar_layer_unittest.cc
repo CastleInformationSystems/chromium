@@ -25,13 +25,13 @@
 #include "cc/resources/ui_resource_manager.h"
 #include "cc/test/fake_impl_task_runner_provider.h"
 #include "cc/test/fake_layer_tree_host.h"
-#include "cc/test/fake_layer_tree_host_client.h"
+#include "cc/test/fake_layer_tree_host_delegate.h"
 #include "cc/test/fake_layer_tree_host_impl.h"
 #include "cc/test/fake_scrollbar.h"
 #include "cc/test/fake_scrollbar_layer.h"
 #include "cc/test/layer_tree_impl_test_base.h"
 #include "cc/test/layer_tree_test.h"
-#include "cc/test/stub_layer_tree_host_single_thread_client.h"
+#include "cc/test/stub_layer_tree_host_single_thread_delegate.h"
 #include "cc/test/test_task_graph_runner.h"
 #include "cc/trees/effect_node.h"
 #include "cc/trees/layer_tree_host.h"
@@ -49,6 +49,23 @@
 using ::testing::Bool;
 
 namespace cc {
+
+namespace {
+
+scoped_refptr<FakeScrollbar> CreateSolidColorScrollbar(
+    ScrollbarOrientation orientation,
+    int thumb_thickness,
+    int track_start) {
+  auto scrollbar = base::MakeRefCounted<FakeScrollbar>();
+  scrollbar->set_is_solid_color(true);
+  scrollbar->set_is_overlay(true);
+  scrollbar->set_orientation(orientation);
+  scrollbar->set_thumb_size(gfx::Size(thumb_thickness, thumb_thickness));
+  scrollbar->set_track_rect(gfx::Rect(track_start, track_start, 100, 100));
+  return scrollbar;
+}
+
+}  // namespace
 
 class FakeResourceTrackingUIResourceManager : public UIResourceManager {
  public:
@@ -98,10 +115,10 @@ class FakeResourceTrackingUIResourceManager : public UIResourceManager {
       std::unordered_map<UIResourceId, UIResourceBitmap>;
   UIResourceBitmapMap ui_resource_bitmap_map_;
 
-  StubLayerTreeHostSingleThreadClient single_thread_client_;
-  int next_id_;
-  int total_ui_resource_created_;
-  int total_ui_resource_deleted_;
+  StubLayerTreeHostSingleThreadDelegate single_thread_delegate_;
+  int next_id_ = 1;
+  int total_ui_resource_created_ = 0;
+  int total_ui_resource_deleted_ = 0;
 };
 
 class BaseScrollbarLayerTest : public testing::Test {
@@ -136,15 +153,15 @@ class BaseScrollbarLayerTest : public testing::Test {
     layer_tree_host_->SetUIResourceManagerForTesting(
         std::move(fake_ui_resource_manager));
     layer_tree_host_->InitializeSingleThreaded(
-        &single_thread_client_,
+        &single_thread_delegate_,
         base::SingleThreadTaskRunner::GetCurrentDefault());
     layer_tree_host_->SetVisible(true);
     fake_client_.SetLayerTreeHost(layer_tree_host_.get());
   }
 
  protected:
-  FakeLayerTreeHostClient fake_client_;
-  StubLayerTreeHostSingleThreadClient single_thread_client_;
+  FakeLayerTreeHostDelegate fake_client_;
+  StubLayerTreeHostSingleThreadDelegate single_thread_delegate_;
   TestTaskGraphRunner task_graph_runner_;
   LayerTreeSettings layer_tree_settings_;
   std::unique_ptr<AnimationHost> animation_host_;
@@ -275,8 +292,7 @@ TEST_F(ScrollbarLayerTest,
   // Simulate commit to compositor thread.
   scrollbar_layer->PushPropertiesTo(
       scrollbar_layer->CreateLayerImpl(layer_tree_host_->active_tree()).get(),
-      *layer_tree_host_->GetPendingCommitState(),
-      layer_tree_host_->GetThreadUnsafeCommitState());
+      *layer_tree_host_->GetPendingCommitState());
   scrollbar_layer->fake_scrollbar()->set_thumb_needs_repaint(false);
   scrollbar_layer->fake_scrollbar()->set_track_and_buttons_need_repaint(false);
 
@@ -341,8 +357,7 @@ TEST_F(ScrollbarLayerTest,
   // Simulate commit to compositor thread.
   scrollbar_layer->PushPropertiesTo(
       scrollbar_layer->CreateLayerImpl(layer_tree_host_->active_tree()).get(),
-      *layer_tree_host_->GetPendingCommitState(),
-      layer_tree_host_->GetThreadUnsafeCommitState());
+      *layer_tree_host_->GetPendingCommitState());
   scrollbar_layer->fake_scrollbar()->set_thumb_needs_repaint(false);
   scrollbar_layer->fake_scrollbar()->set_track_and_buttons_need_repaint(false);
 
@@ -410,8 +425,8 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest,
           base::MakeRefCounted<FakeNinePatchScrollbar>());
   nine_patch_thumb_scrollbar_layer->SetScrollElementId(layer_a->element_id());
   scoped_refptr<SolidColorScrollbarLayer> solid_color_scrollbar_layer =
-      SolidColorScrollbarLayer::Create(ScrollbarOrientation::kVertical, 1, 1,
-                                       false);
+      SolidColorScrollbarLayer::Create(
+          CreateSolidColorScrollbar(ScrollbarOrientation::kVertical, 1, 1));
   solid_color_scrollbar_layer->SetScrollElementId(layer_a->element_id());
 
   layer_tree_host_->SetRootLayer(layer_tree_root);
@@ -795,8 +810,8 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, SolidColorDrawQuads) {
     scoped_refptr<Layer> root = Layer::Create();
     scoped_refptr<Layer> child = Layer::Create();
     scoped_refptr<ScrollbarLayerBase> scrollbar_layer =
-        SolidColorScrollbarLayer::Create(ScrollbarOrientation::kHorizontal,
-                                         kThumbThickness, kTrackStart, false);
+        SolidColorScrollbarLayer::Create(CreateSolidColorScrollbar(
+            ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart));
     root->AddChild(child);
     root->AddChild(scrollbar_layer);
     layer_tree_host_->SetRootLayer(root);
@@ -869,11 +884,9 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, LayerDrivenSolidColorDrawQuads) {
   scoped_refptr<Layer> scroll_layer = Layer::Create();
   scroll_layer->SetElementId(LayerIdToElementIdForTesting(scroll_layer->id()));
   scoped_refptr<Layer> child1 = Layer::Create();
-  const bool kIsLeftSideVerticalScrollbar = false;
   scoped_refptr<SolidColorScrollbarLayer> child2 =
-      SolidColorScrollbarLayer::Create(ScrollbarOrientation::kHorizontal,
-                                       kThumbThickness, kTrackStart,
-                                       kIsLeftSideVerticalScrollbar);
+      SolidColorScrollbarLayer::Create(CreateSolidColorScrollbar(
+          ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart));
   child2->SetScrollElementId(scroll_layer->element_id());
   scroll_layer->AddChild(child1);
   scroll_layer->InsertChild(child2, 1);
@@ -923,11 +936,9 @@ TEST_F(ScrollbarLayerTest, ScrollbarLayerOpacity) {
   scoped_refptr<Layer> scroll_layer = Layer::Create();
   scroll_layer->SetElementId(ElementId(200));
   scoped_refptr<Layer> child1 = Layer::Create();
-  scoped_refptr<SolidColorScrollbarLayer> scrollbar_layer;
-  const bool kIsLeftSideVerticalScrollbar = false;
-  scrollbar_layer = SolidColorScrollbarLayer::Create(
-      ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart,
-      kIsLeftSideVerticalScrollbar);
+  scoped_refptr<SolidColorScrollbarLayer> scrollbar_layer =
+      SolidColorScrollbarLayer::Create(CreateSolidColorScrollbar(
+          ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart));
   scrollbar_layer->SetScrollElementId(scroll_layer->element_id());
   scrollbar_layer->SetElementId(ElementId(300));
   scroll_layer->AddChild(child1);
@@ -947,26 +958,31 @@ TEST_F(ScrollbarLayerTest, ScrollbarLayerOpacity) {
 
   // A solid color scrollbar layer's opacity is initialized to 0 on main thread
   layer_tree_host_->UpdateLayers();
-  const EffectNode* node =
-      layer_tree_host_->property_trees()->effect_tree().Node(
-          scrollbar_layer->effect_tree_index());
-  EXPECT_EQ(node->opacity, 0.f);
+  EXPECT_EQ(layer_tree_host_->property_trees()
+                ->effect_tree()
+                .Node(scrollbar_layer->effect_tree_index())
+                .opacity,
+            0.f);
 
   // This tests that the initial opacity(0) of the scrollbar gets pushed onto
   // the pending tree and then onto the active tree.
-  LayerTreeHostImpl* host_impl = layer_tree_host_->host_impl();
+  ClientLayerTreeHostImpl* host_impl = layer_tree_host_->host_impl();
   host_impl->CreatePendingTree();
   LayerImpl* layer_impl_tree_root = layer_tree_host_->CommitToPendingTree();
   LayerTreeImpl* layer_tree_impl = layer_impl_tree_root->layer_tree_impl();
   EXPECT_TRUE(layer_tree_impl->IsPendingTree());
-  node = layer_tree_impl->property_trees()->effect_tree().Node(
-      scrollbar_layer->effect_tree_index());
-  EXPECT_EQ(node->opacity, 0.f);
+  EXPECT_EQ(layer_tree_host_->property_trees()
+                ->effect_tree()
+                .Node(scrollbar_layer->effect_tree_index())
+                .opacity,
+            0.f);
   host_impl->ActivateSyncTree();
   layer_tree_impl = host_impl->active_tree();
-  node = layer_tree_impl->property_trees()->effect_tree().Node(
-      scrollbar_layer->effect_tree_index());
-  EXPECT_EQ(node->opacity, 0.f);
+  EXPECT_EQ(layer_tree_host_->property_trees()
+                ->effect_tree()
+                .Node(scrollbar_layer->effect_tree_index())
+                .opacity,
+            0.f);
 
   // This tests that activation does not change the opacity of scrollbar layer.
   ScrollbarLayerImplBase* scrollbar_layer_impl =
@@ -978,14 +994,68 @@ TEST_F(ScrollbarLayerTest, ScrollbarLayerOpacity) {
   layer_impl_tree_root = layer_tree_host_->CommitToPendingTree();
   layer_tree_impl = layer_impl_tree_root->layer_tree_impl();
   EXPECT_TRUE(layer_tree_impl->IsPendingTree());
-  node = layer_tree_impl->property_trees()->effect_tree().Node(
-      scrollbar_layer->effect_tree_index());
-  EXPECT_EQ(node->opacity, 0.f);
+  EXPECT_EQ(layer_tree_host_->property_trees()
+                ->effect_tree()
+                .Node(scrollbar_layer->effect_tree_index())
+                .opacity,
+            0.f);
   host_impl->ActivateSyncTree();
   layer_tree_impl = host_impl->active_tree();
-  node = layer_tree_impl->property_trees()->effect_tree().Node(
-      scrollbar_layer->effect_tree_index());
-  EXPECT_EQ(node->opacity, 0.25f);
+  EXPECT_EQ(layer_tree_impl->property_trees()
+                ->effect_tree()
+                .Node(scrollbar_layer->effect_tree_index())
+                .opacity,
+            0.25f);
+}
+
+TEST_F(ScrollbarLayerTest, SolidColorScrollbarLayerUpdate) {
+  auto scrollbar =
+      CreateSolidColorScrollbar(ScrollbarOrientation::kHorizontal, 10, 0);
+  scrollbar->set_thumb_color(SkColors::kGreen);
+
+  scoped_refptr<SolidColorScrollbarLayer> layer =
+      SolidColorScrollbarLayer::Create(scrollbar);
+  layer_tree_host_->SetRootLayer(layer);
+
+  std::unique_ptr<LayerImpl> impl =
+      layer->CreateLayerImpl(layer_tree_host_->active_tree());
+  auto* layer_impl = static_cast<SolidColorScrollbarLayerImpl*>(impl.get());
+
+  // Before Update(), the impl layer is initialized with transparent color;
+  // first Update() pulls color, clears ThumbNeedsRepaint(), and pushes it to
+  // SolidColorScrollbarLayerImpl.
+  layer->PushPropertiesTo(layer_impl,
+                          *layer_tree_host_->GetPendingCommitState());
+  EXPECT_EQ(layer_impl->color(), SkColors::kTransparent);
+  EXPECT_TRUE(scrollbar->ThumbNeedsRepaint());
+  EXPECT_TRUE(layer->Update());
+  EXPECT_FALSE(scrollbar->ThumbNeedsRepaint());
+  layer->PushPropertiesTo(layer_impl,
+                          *layer_tree_host_->GetPendingCommitState());
+  EXPECT_EQ(layer_impl->color(), SkColors::kGreen);
+
+  // When ThumbNeedsRepaint() is set, Update() pulls the updated thumb color and
+  // PushPropertiesTo() propagates it to SolidColorScrollbarLayerImpl and marks
+  // the LayerImpl property changed.
+  scrollbar->set_thumb_color(SkColors::kRed);
+  scrollbar->set_thumb_needs_repaint(true);
+  layer_impl->ResetChangeTracking();
+  EXPECT_FALSE(layer_impl->LayerPropertyChangedNotFromPropertyTrees());
+  EXPECT_TRUE(layer->Update());
+  layer->PushPropertiesTo(layer_impl,
+                          *layer_tree_host_->GetPendingCommitState());
+  EXPECT_EQ(layer_impl->color(), SkColors::kRed);
+  EXPECT_TRUE(layer_impl->LayerPropertyChangedNotFromPropertyTrees());
+
+  // Changing LayerTreeHost resets the cached color, so Update() pulls the color
+  // even when ThumbNeedsRepaint() is false.
+  scrollbar->set_thumb_color(SkColors::kBlue);
+  layer->SetLayerTreeHost(nullptr);
+  layer->SetLayerTreeHost(layer_tree_host_.get());
+  EXPECT_TRUE(layer->Update());
+  layer->PushPropertiesTo(layer_impl,
+                          *layer_tree_host_->GetPendingCommitState());
+  EXPECT_EQ(layer_impl->color(), SkColors::kBlue);
 }
 
 TEST_P(AuraScrollbarLayerTest, ScrollbarLayerPushProperties) {
@@ -1000,11 +1070,9 @@ TEST_P(AuraScrollbarLayerTest, ScrollbarLayerPushProperties) {
   scoped_refptr<Layer> scroll_layer = Layer::Create();
   scroll_layer->SetElementId(LayerIdToElementIdForTesting(scroll_layer->id()));
   scoped_refptr<Layer> child1 = Layer::Create();
-  const bool kIsLeftSideVerticalScrollbar = false;
   scoped_refptr<SolidColorScrollbarLayer> scrollbar_layer =
-      SolidColorScrollbarLayer::Create(ScrollbarOrientation::kHorizontal,
-                                       kThumbThickness, kTrackStart,
-                                       kIsLeftSideVerticalScrollbar);
+      SolidColorScrollbarLayer::Create(CreateSolidColorScrollbar(
+          ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart));
   scrollbar_layer->SetScrollElementId(scroll_layer->element_id());
   scroll_layer->AddChild(child1);
   scroll_layer->InsertChild(scrollbar_layer, 1);
@@ -1015,7 +1083,7 @@ TEST_P(AuraScrollbarLayerTest, ScrollbarLayerPushProperties) {
   scroll_layer->SetBounds(gfx::Size(10, 10));
   scroll_layer->SetScrollable(layer_tree_root->bounds());
   layer_tree_host_->UpdateLayers();
-  LayerTreeHostImpl* host_impl = layer_tree_host_->host_impl();
+  ClientLayerTreeHostImpl* host_impl = layer_tree_host_->host_impl();
   host_impl->CreatePendingTree();
   layer_tree_host_->CommitToPendingTree();
   host_impl->ActivateSyncTree();
@@ -1028,12 +1096,13 @@ TEST_P(AuraScrollbarLayerTest, ScrollbarLayerPushProperties) {
   host_impl->CreatePendingTree();
   layer_tree_host_->CommitToPendingTree();
   host_impl->ActivateSyncTree();
-  const EffectNode* node =
-      host_impl->active_tree()->property_trees()->effect_tree().Node(
-          scrollbar_layer->effect_tree_index());
   // If Fluent overlay scrollbars are active, changing the bounds scrollable
   // content shouldn't make the scrollbars appear.
-  EXPECT_EQ(node->opacity,
+  EXPECT_EQ(host_impl->active_tree()
+                ->property_trees()
+                ->effect_tree()
+                .Node(scrollbar_layer->effect_tree_index())
+                .opacity,
             layer_tree_settings_.enable_fluent_overlay_scrollbar ? 0.f : 1.f);
 }
 
@@ -1078,6 +1147,48 @@ TEST_F(ScrollbarLayerTest, SubPixelCanScrollOrientation) {
   EXPECT_TRUE(scrollbar_layer->CanScrollOrientation());
 }
 
+TEST_F(ScrollbarLayerTest, ScrollbarPositionUsesRoundedScrollOffset) {
+  LayerTreeImplTestBase impl;
+
+  LayerImpl* scroll_layer = impl.AddLayerInActiveTree<LayerImpl>();
+  scroll_layer->SetElementId(LayerIdToElementIdForTesting(scroll_layer->id()));
+  scroll_layer->SetBounds(gfx::Size(200, 200));
+
+  constexpr int kThumbThickness = 10;
+  constexpr int kTrackStart = 0;
+  constexpr bool kIsLeftSideVerticalScrollbar = false;
+  auto* horizontal_scrollbar =
+      impl.AddLayerInActiveTree<SolidColorScrollbarLayerImpl>(
+          ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart,
+          kIsLeftSideVerticalScrollbar);
+  auto* vertical_scrollbar =
+      impl.AddLayerInActiveTree<SolidColorScrollbarLayerImpl>(
+          ScrollbarOrientation::kVertical, kThumbThickness, kTrackStart,
+          kIsLeftSideVerticalScrollbar);
+  horizontal_scrollbar->SetScrollElementId(scroll_layer->element_id());
+  vertical_scrollbar->SetScrollElementId(scroll_layer->element_id());
+
+  CopyProperties(impl.root_layer(), scroll_layer);
+  CreateTransformNode(scroll_layer);
+  CreateScrollNode(scroll_layer, gfx::Size(100, 100));
+  CopyProperties(scroll_layer, horizontal_scrollbar);
+  CopyProperties(scroll_layer, vertical_scrollbar);
+
+  SetScrollOffset(scroll_layer, gfx::PointF(10.4f, 20.6f));
+  impl.host_impl()->active_tree()->UpdateAllScrollbarGeometriesForTesting();
+
+  EXPECT_EQ(10.f, horizontal_scrollbar->current_pos());
+  EXPECT_EQ(21.f, vertical_scrollbar->current_pos());
+
+  impl.host_impl()->active_tree()->ResetAllChangeTracking();
+  SetScrollOffset(scroll_layer, gfx::PointF(10.f, 21.f));
+  impl.host_impl()->active_tree()->UpdateAllScrollbarGeometriesForTesting();
+
+  EXPECT_FALSE(
+      horizontal_scrollbar->LayerPropertyChangedNotFromPropertyTrees());
+  EXPECT_FALSE(vertical_scrollbar->LayerPropertyChangedNotFromPropertyTrees());
+}
+
 TEST_P(AuraScrollbarLayerTest, ScrollbarLayerCreateAfterSetScrollable) {
   // Scrollbar Layer can be created after SetScrollable is called and in a
   // separate commit. Ensure we do not missing the DidRequestShowFromMainThread
@@ -1089,7 +1200,6 @@ TEST_P(AuraScrollbarLayerTest, ScrollbarLayerCreateAfterSetScrollable) {
   scoped_refptr<Layer> scroll_layer = Layer::Create();
   scroll_layer->SetElementId(LayerIdToElementIdForTesting(scroll_layer->id()));
   scoped_refptr<Layer> child1 = Layer::Create();
-  const bool kIsLeftSideVerticalScrollbar = false;
 
   scroll_layer->AddChild(child1);
   layer_tree_root->AddChild(scroll_layer);
@@ -1099,15 +1209,14 @@ TEST_P(AuraScrollbarLayerTest, ScrollbarLayerCreateAfterSetScrollable) {
   scroll_layer->SetBounds(gfx::Size(10, 10));
   scroll_layer->SetScrollable(layer_tree_root->bounds());
   layer_tree_host_->UpdateLayers();
-  LayerTreeHostImpl* host_impl = layer_tree_host_->host_impl();
+  ClientLayerTreeHostImpl* host_impl = layer_tree_host_->host_impl();
   host_impl->CreatePendingTree();
   layer_tree_host_->CommitToPendingTree();
   host_impl->ActivateSyncTree();
 
   scoped_refptr<SolidColorScrollbarLayer> scrollbar_layer =
-      SolidColorScrollbarLayer::Create(ScrollbarOrientation::kHorizontal,
-                                       kThumbThickness, kTrackStart,
-                                       kIsLeftSideVerticalScrollbar);
+      SolidColorScrollbarLayer::Create(CreateSolidColorScrollbar(
+          ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart));
   scrollbar_layer->SetScrollElementId(scroll_layer->element_id());
   scroll_layer->InsertChild(scrollbar_layer, 1);
 
@@ -1118,10 +1227,12 @@ TEST_P(AuraScrollbarLayerTest, ScrollbarLayerCreateAfterSetScrollable) {
 
   EXPECT_TRUE(host_impl->ScrollbarAnimationControllerForElementId(
       scroll_layer->element_id()));
-  const EffectNode* node =
-      host_impl->active_tree()->property_trees()->effect_tree().Node(
-          scrollbar_layer->effect_tree_index());
-  EXPECT_EQ(node->opacity, 1.f);
+  EXPECT_EQ(host_impl->active_tree()
+                ->property_trees()
+                ->effect_tree()
+                .Node(scrollbar_layer->effect_tree_index())
+                .opacity,
+            1.f);
 }
 
 class ScrollbarLayerSolidColorThumbTest : public testing::Test {
@@ -1229,10 +1340,9 @@ class ScrollbarLayerTestResourceCreationAndRelease : public ScrollbarLayerTest {
     if (use_solid_color_scrollbar) {
       const int kThumbThickness = 3;
       const int kTrackStart = 0;
-      const bool kIsLeftSideVerticalScrollbar = false;
-      scrollbar_layer = SolidColorScrollbarLayer::Create(
-          ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart,
-          kIsLeftSideVerticalScrollbar);
+      scrollbar_layer =
+          SolidColorScrollbarLayer::Create(CreateSolidColorScrollbar(
+              ScrollbarOrientation::kHorizontal, kThumbThickness, kTrackStart));
     } else {
       auto scrollbar = base::MakeRefCounted<FakeScrollbar>();
       scrollbar->set_has_thumb(true);
@@ -1441,8 +1551,7 @@ TEST_F(ScrollbarLayerTestResourceCreationAndRelease, TestResourceUpdate) {
   // Simulate commit to compositor thread.
   scrollbar_layer->PushPropertiesTo(
       scrollbar_layer->CreateLayerImpl(layer_tree_host_->active_tree()).get(),
-      *layer_tree_host_->GetPendingCommitState(),
-      layer_tree_host_->GetThreadUnsafeCommitState());
+      *layer_tree_host_->GetPendingCommitState());
   scrollbar_layer->fake_scrollbar()->set_thumb_needs_repaint(false);
   scrollbar_layer->fake_scrollbar()->set_track_and_buttons_need_repaint(false);
 

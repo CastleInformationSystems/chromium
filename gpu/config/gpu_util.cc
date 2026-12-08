@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "build/build_config.h"
+#include "gpu/config/gpu_feature_info.h"
 #include "ui/gl/gpu_preference.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -25,6 +26,7 @@
 #include <vector>
 
 #include "base/base_paths.h"
+#include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
@@ -46,6 +48,7 @@
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_info.h"
 #include "gpu/config/gpu_info_collector.h"
+#include "gpu/config/gpu_mode.h"
 #include "gpu/config/gpu_preferences.h"
 #include "gpu/config/gpu_switches.h"
 #include "gpu/vulkan/buildflags.h"
@@ -59,6 +62,7 @@
 #include "ui/gl/gl_utils.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
 #include "ui/gfx/android/android_surface_control_compat.h"
@@ -123,15 +127,29 @@ inline D3D11FeatureLevel ConvertToHistogramD3D11FeatureLevel(
 
 GpuFeatureStatus GetVulkanFeatureStatus(
     const std::set<int>& blocklisted_features,
-    const GpuPreferences& gpu_preferences) {
+    const GpuPreferences& gpu_preferences,
+    const base::CommandLine* command_line) {
 #if BUILDFLAG(ENABLE_VULKAN)
   // Only blocklist native vulkan.
   if (gpu_preferences.use_vulkan == VulkanImplementationName::kNative &&
       blocklisted_features.count(GPU_FEATURE_TYPE_VULKAN))
     return kGpuFeatureStatusBlocklisted;
 
+  if (gpu_preferences.gr_context_type != GrContextType::kVulkan) {
+    return kGpuFeatureStatusDisabled;
+  }
+
   if (gpu_preferences.use_vulkan == VulkanImplementationName::kNone)
     return kGpuFeatureStatusDisabled;
+
+  // TODO(crbug.com/522211393): If Graphite is enabled but SKIA_USE_DAWN is not
+  // defined, we fall back to GL instead of Vulkan. This was an old behavior,
+  // failing to keep it would lead to test failures.
+#if !BUILDFLAG(SKIA_USE_DAWN)
+  if (features::IsSkiaGraphiteEnabled(command_line)) {
+    return kGpuFeatureStatusDisabled;
+  }
+#endif
 
   return kGpuFeatureStatusEnabled;
 #else
@@ -288,12 +306,59 @@ GpuFeatureStatus GetGLFeatureStatus(const std::set<int>& blocklisted_features,
 
 GpuFeatureStatus GetSkiaGraphiteFeatureStatus(
     const std::set<int>& blocklisted_features,
-    const GpuPreferences& gpu_preferences) {
+    const GpuPreferences& gpu_preferences,
+    const base::CommandLine* command_line,
+    const GPUInfo& gpu_info) {
   if (blocklisted_features.count(GPU_FEATURE_TYPE_SKIA_GRAPHITE)) {
+    return kGpuFeatureStatusBlocklisted;
+  }
+  if (gpu_preferences.gr_context_type != GrContextType::kGraphiteDawn &&
+      gpu_preferences.gr_context_type != GrContextType::kGraphiteVulkan) {
+    return kGpuFeatureStatusDisabled;
+  }
+  const bool can_use_graphite = [command_line]() -> bool {
+#if BUILDFLAG(IS_APPLE)
+    constexpr gl::ANGLEImplementation kRequired =
+        gl::ANGLEImplementation::kMetal;
+#elif BUILDFLAG(IS_WIN)
+    constexpr gl::ANGLEImplementation kRequired =
+        gl::ANGLEImplementation::kD3D11;
+#else
+    constexpr gl::ANGLEImplementation kRequired =
+        gl::ANGLEImplementation::kNone;
+#endif
+    // Allow SwiftShader for testing.
+    if (gl::GetANGLEImplementation() == gl::ANGLEImplementation::kSwiftShader) {
+      return true;
+    }
+    if (kRequired == gl::ANGLEImplementation::kNone ||
+        gl::GetANGLEImplementation() == kRequired) {
+      return true;
+    }
+    if (command_line->HasSwitch(switches::kEnableSkiaGraphite)) {
+      return true;
+    }
+    return false;
+  }();
+  if (!can_use_graphite) {
     return kGpuFeatureStatusDisabled;
   }
 #if BUILDFLAG(SKIA_USE_DAWN)
-  if (gpu_preferences.gr_context_type == GrContextType::kGraphiteDawn) {
+  bool is_win_intel = false;
+#if BUILDFLAG(IS_WIN)
+  is_win_intel = (gpu_info.active_gpu().vendor_id == 0x8086);
+#endif
+
+  bool is_graphite_enabled = false;
+  if (is_win_intel &&
+      !command_line->HasSwitch(switches::kDisableSkiaGraphite) &&
+      !command_line->HasSwitch(switches::kEnableSkiaGraphite)) {
+    is_graphite_enabled = features::IsSkiaGraphiteWinIntelEnabled();
+  } else {
+    is_graphite_enabled = features::IsSkiaGraphiteEnabled(command_line);
+  }
+
+  if (is_graphite_enabled) {
     return kGpuFeatureStatusEnabled;
   }
 #endif  // BUILDFLAG(SKIA_USE_DAWN)
@@ -340,7 +405,6 @@ void SetProcessGlWorkaroundsFromGpuFeatures(
 
   gl::GlWorkarounds workarounds = {
       .disable_d3d11 = is_enabled(DISABLE_D3D11),
-      .disable_metal = is_enabled(DISABLE_METAL),
 #if BUILDFLAG(IS_WIN)
       .disable_direct_composition_video_overlays =
           is_enabled(DISABLE_DIRECT_COMPOSITION_VIDEO_OVERLAYS),
@@ -360,18 +424,11 @@ void AdjustGpuFeatureStatusToWorkarounds(GpuFeatureInfo* gpu_feature_info,
   }
   // If disable_webnn_for_gpu workaround is enabled for the GPU device, we need
   // to check to see if there is a NPU device available before setting the WebNN
-  // gpu feature status. If there is a NPU device, check the
-  // disable_webnn_for_npu workaround.
-  if (gpu_feature_info->IsWorkaroundEnabled(DISABLE_WEBNN_FOR_GPU)) {
-    if (gpu_info.npus.size() > 0) {
-      if (gpu_feature_info->IsWorkaroundEnabled(DISABLE_WEBNN_FOR_NPU)) {
-        gpu_feature_info->status_values[GPU_FEATURE_TYPE_WEBNN] =
-            kGpuFeatureStatusSoftware;
-      }
-    } else {
-      gpu_feature_info->status_values[GPU_FEATURE_TYPE_WEBNN] =
-          kGpuFeatureStatusSoftware;
-    }
+  // gpu feature status to software.
+  if (gpu_feature_info->IsWorkaroundEnabled(DISABLE_WEBNN_FOR_GPU) &&
+      gpu_info.npus.empty()) {
+    gpu_feature_info->status_values[GPU_FEATURE_TYPE_WEBNN] =
+        kGpuFeatureStatusSoftware;
   }
 }
 
@@ -384,35 +441,35 @@ void AdjustGpuFeatureStatusToWorkarounds(GpuFeatureInfo* gpu_feature_info,
 uint32_t EstimateAmountOfTotalDiskSpaceMB() {
   const base::BasePathKey kPathKeys[] = {base::DIR_EXE, base::DIR_TEMP,
                                          base::DIR_HOME};
-  std::vector<uint32_t> total_space_vector, free_space_vector;
-  uint32_t sum = 0;
+  std::vector<base::ByteSize> total_space_vector, free_space_vector;
+  base::ByteSize sum;
   for (const auto& path_key : kPathKeys) {
     base::FilePath path;
     if (base::PathService::Get(path_key, &path)) {
-      uint32_t total_space = static_cast<uint32_t>(
-          base::SysInfo::AmountOfTotalDiskSpace(path).value_or(0) / 1024 /
-          1024);
-      uint32_t free_space = static_cast<uint32_t>(
-          base::SysInfo::AmountOfFreeDiskSpace(path).value_or(0) / 1024 / 1024);
+      std::optional<base::SysInfo::DiskSpaceInfo> disk_space =
+          base::SysInfo::AmountOfDiskSpace(path);
+      if (!disk_space.has_value()) {
+        continue;
+      }
       bool duplicated = false;
       for (size_t ii = 0; ii < total_space_vector.size(); ++ii) {
-        if (total_space == total_space_vector[ii] &&
-            free_space == free_space_vector[ii]) {
+        if (disk_space->total == total_space_vector[ii] &&
+            disk_space->available == free_space_vector[ii]) {
           duplicated = true;
           break;
         }
       }
       if (!duplicated) {
-        total_space_vector.push_back(total_space);
-        free_space_vector.push_back(free_space);
-        sum += total_space;
+        total_space_vector.push_back(disk_space->total);
+        free_space_vector.push_back(disk_space->available);
+        sum += disk_space->total;
       }
     }
   }
-  return sum;
+  return static_cast<uint32_t>(sum.InMiB());
 }
 
-// Only record Nvidia and AMD GPUs.
+// Only record Nvidia GPUs.
 void RecordGpuHistogram(uint32_t vendor_id, uint32_t device_id) {
   switch (vendor_id) {
     case 0x10de:
@@ -420,13 +477,8 @@ void RecordGpuHistogram(uint32_t vendor_id, uint32_t device_id) {
           "GPU.MultiGpu.Nvidia", base::HistogramBase::kUmaTargetedHistogramFlag)
           ->Add(device_id);
       break;
-    case 0x1002:
-      base::SparseHistogram::FactoryGet(
-          "GPU.MultiGpu.AMD", base::HistogramBase::kUmaTargetedHistogramFlag)
-          ->Add(device_id);
-      break;
     default:
-      // Do nothing if it's not Nvidia/AMD.
+      // Do nothing if it's not Nvidia.
       break;
   }
 }
@@ -576,7 +628,6 @@ GpuFeatureInfo ComputeGpuFeatureInfo(const GPUInfo& gpu_info,
 
     use_software_gl = gl::IsSoftwareGLImplementation(*requested_impl);
     if (use_software_gl) {
-      std::string use_gl = command_line->GetSwitchValueASCII(switches::kUseGL);
       std::string use_angle =
           command_line->GetSwitchValueASCII(switches::kUseANGLE);
       if (use_angle == gl::kANGLEImplementationSwiftShaderForWebGLName ||
@@ -609,7 +660,8 @@ GpuFeatureInfo ComputeGpuFeatureInfo(const GPUInfo& gpu_info,
       target_test_group = ::features::kGPUBlockListTestGroupId.Get();
     }
     blocklisted_features = list->MakeDecision(
-        GpuControlList::kOsAny, std::string(), gpu_info, target_test_group);
+        GpuControlList::kOsAny, std::string(), gpu_info, target_test_group,
+        gpu_preferences.ignored_gpu_blocklist_entries);
     gpu_feature_info.applied_gpu_blocklist_entries = list->GetActiveEntries();
     blocklist_needs_more_info = list->needs_more_info();
   }
@@ -652,9 +704,11 @@ GpuFeatureInfo ComputeGpuFeatureInfo(const GPUInfo& gpu_info,
   gpu_feature_info.status_values[GPU_FEATURE_TYPE_ACCELERATED_GL] =
       GetGLFeatureStatus(blocklisted_features, use_software_gl);
   gpu_feature_info.status_values[GPU_FEATURE_TYPE_VULKAN] =
-      GetVulkanFeatureStatus(blocklisted_features, gpu_preferences);
+      GetVulkanFeatureStatus(blocklisted_features, gpu_preferences,
+                             command_line);
   gpu_feature_info.status_values[GPU_FEATURE_TYPE_SKIA_GRAPHITE] =
-      GetSkiaGraphiteFeatureStatus(blocklisted_features, gpu_preferences);
+      GetSkiaGraphiteFeatureStatus(blocklisted_features, gpu_preferences,
+                                   command_line, gpu_info);
   gpu_feature_info.status_values[GPU_FEATURE_TYPE_WEBNN] =
       GetWebNNFeatureStatus(blocklisted_features);
   gpu_feature_info
@@ -695,7 +749,16 @@ GpuFeatureInfo ComputeGpuFeatureInfo(const GPUInfo& gpu_info,
       target_test_group = ::features::kGPUDriverBugListTestGroupId.Get();
     }
     enabled_driver_bug_workarounds = list->MakeDecision(
-        GpuControlList::kOsAny, std::string(), gpu_info, target_test_group);
+        GpuControlList::kOsAny, std::string(), gpu_info, target_test_group,
+        gpu_preferences.ignored_gpu_blocklist_entries);
+#if BUILDFLAG(IS_ANDROID)
+    // On Android Desktop, site isolation is active. enable
+    // enable_webgl_timer_query_extensions.
+    if (base::android::device_info::is_desktop()) {
+      enabled_driver_bug_workarounds.insert(
+          gpu::ENABLE_WEBGL_TIMER_QUERY_EXTENSIONS);
+    }
+#endif
     gpu_feature_info.applied_gpu_driver_bug_list_entries =
         list->GetActiveEntries();
 
@@ -731,6 +794,61 @@ GpuFeatureInfo ComputeGpuFeatureInfo(const GPUInfo& gpu_info,
   SetProcessGlWorkaroundsFromGpuFeatures(gpu_feature_info);
 
   return gpu_feature_info;
+}
+
+GrContextType GpuModeToGrContextType(GpuMode mode) {
+  switch (mode) {
+    case GpuMode::HARDWARE_GL:
+      return GrContextType::kGL;
+    case GpuMode::HARDWARE_VULKAN:
+      return GrContextType::kVulkan;
+    case GpuMode::HARDWARE_GRAPHITE:
+      return base::CommandLine::ForCurrentProcess()->HasSwitch(
+                 switches::kSkiaGraphiteVulkanBackend)
+                 ? GrContextType::kGraphiteVulkan
+                 : GrContextType::kGraphiteDawn;
+    case GpuMode::UNKNOWN:
+    case GpuMode::SOFTWARE_GL:
+    case GpuMode::DISPLAY_COMPOSITOR:
+      return GrContextType::kNone;
+  }
+}
+
+bool IsGrContextTypeSupported(GrContextType gr_context_type,
+                              const GpuFeatureInfo& gpu_feature_info) {
+  switch (gr_context_type) {
+    case GrContextType::kGraphiteDawn:
+    case GrContextType::kGraphiteVulkan:
+      return gpu_feature_info.status_values[GPU_FEATURE_TYPE_SKIA_GRAPHITE] ==
+             kGpuFeatureStatusEnabled;
+    case GrContextType::kVulkan:
+      return gpu_feature_info.status_values[GPU_FEATURE_TYPE_VULKAN] ==
+             kGpuFeatureStatusEnabled;
+    case GrContextType::kGL:
+      return gpu_feature_info.status_values[GPU_FEATURE_TYPE_ACCELERATED_GL] ==
+             kGpuFeatureStatusEnabled;
+    case GrContextType::kNone:
+      return true;
+  }
+}
+
+bool TryFallbackGrContextTypesIfNeeded(GpuFeatureInfo& gpu_feature_info,
+                                       GpuPreferences& gpu_preferences,
+                                       const GPUInfo& gpu_info,
+                                       base::CommandLine* command_line) {
+  while (true) {
+    const bool supported = IsGrContextTypeSupported(
+        gpu_preferences.gr_context_type, gpu_feature_info);
+    if (supported || gpu_preferences.fallback_gr_context_types.empty()) {
+      return supported;
+    }
+    // Switch to the next fallback type and re-evaluate the blocklist.
+    gpu_preferences.gr_context_type =
+        gpu_preferences.fallback_gr_context_types.front();
+    gpu_preferences.fallback_gr_context_types.pop_front();
+    gpu_feature_info =
+        ComputeGpuFeatureInfo(gpu_info, gpu_preferences, command_line, nullptr);
+  }
 }
 
 void SetKeysForCrashLogging(const GPUInfo& gpu_info) {
@@ -830,6 +948,9 @@ gl::GLDisplay* InitializeGLThreadSafe(base::CommandLine* command_line,
   } else {
     gl_display = gl::GetDefaultDisplayEGL();
   }
+  out_gpu_info->gl_implementation_parts = gl::GetGLImplementationParts();
+  out_gpu_info->passthrough_cmd_decoder =
+      gpu_preferences.use_passthrough_cmd_decoder;
   CollectContextGraphicsInfo(out_gpu_info);
   *out_gpu_feature_info = ComputeGpuFeatureInfo(*out_gpu_info, gpu_preferences,
                                                 command_line, nullptr);
@@ -1069,8 +1190,8 @@ IntelGpuGeneration GetIntelGpuGeneration(const GPUInfo& gpu_info) {
 void CollectDevicePerfInfo(DevicePerfInfo* device_perf_info,
                            bool in_browser_process) {
   DCHECK(device_perf_info);
-  device_perf_info->total_physical_memory_mb =
-      static_cast<uint32_t>(base::SysInfo::AmountOfPhysicalMemory().InMiB());
+  device_perf_info->total_physical_memory_mb = static_cast<uint32_t>(
+      base::SysInfo::AmountOfTotalPhysicalMemory().InMiB());
   if (!in_browser_process)
     device_perf_info->total_disk_space_mb = EstimateAmountOfTotalDiskSpaceMB();
   device_perf_info->hardware_concurrency =
@@ -1115,7 +1236,7 @@ void RecordDiscreteGpuHistograms(const GPUInfo& gpu_info) {
   if (gpu_info.GpuCount() < 2)
     return;
   // To simplify logic, if there are multiple GPUs identified on a device,
-  // assume AMD or Nvidia is the discrete GPU.
+  // assume Nvidia is the discrete GPU.
   RecordGpuHistogram(gpu_info.gpu.vendor_id, gpu_info.gpu.device_id);
   for (const auto& gpu : gpu_info.secondary_gpus)
     RecordGpuHistogram(gpu.vendor_id, gpu.device_id);
@@ -1128,6 +1249,24 @@ void RecordNpuHistograms(const GPUInfo& gpu_info) {
 }
 
 #if BUILDFLAG(IS_WIN)
+unsigned int DirectCompositionRootSurfaceBufferCount(
+    GrContextType gr_context_type) {
+  if (switches::GetFakeVsyncIntervalFromCommandLine().has_value()) {
+    // We assume 2 swapchain buffers are intended for a standard 60Hz display.
+    // If we are simulating a high refresh rate, we increase the buffer count
+    // to 10 to prevent blocking on presentation if the actual hardware
+    // display refresh rate is slower.
+    // Note: The simulated refresh rate is used here as a heuristic for
+    // debugging high refresh rate behaviors and does not need to be exact.
+    return 10u;
+  }
+  if (gr_context_type == GrContextType::kGraphiteDawn &&
+      features::SkiaGraphiteTripleBufferedDCompRootSurface()) {
+    return 3u;
+  }
+  return 2u;
+}
+
 std::string DirectMLFeatureLevelToString(uint32_t directml_feature_level) {
   if (directml_feature_level == 0) {
     return "Not supported";

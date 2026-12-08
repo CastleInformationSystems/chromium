@@ -40,6 +40,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/feature_list.h"
@@ -47,7 +48,6 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/values_equivalent.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/trace_event/trace_event.h"
 #include "cc/layers/texture_layer.h"  // IWYU pragma: keep (https://github.com/clangd/clangd/issues/2044)
@@ -97,15 +97,16 @@
 #include "third_party/blink/renderer/modules/canvas/canvas2d/path_2d.h"
 #include "third_party/blink/renderer/modules/canvas/htmlcanvas/canvas_context_creation_attributes_helpers.h"
 #include "third_party/blink/renderer/platform/fonts/font.h"
+#include "third_party/blink/renderer/platform/fonts/font_orientation.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
 #include "third_party/blink/renderer/platform/geometry/path.h"
 #include "third_party/blink/renderer/platform/geometry/path_builder.h"
 #include "third_party/blink/renderer/platform/geometry/physical_offset.h"
 #include "third_party/blink/renderer/platform/geometry/stroke_data.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_deferred_paint_record.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_hibernation_handler.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
+#include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_context_rate_limiter.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/image_orientation.h"
@@ -118,6 +119,7 @@
 #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_util.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/timer.h"
 #include "third_party/blink/renderer/platform/transforms/affine_transform.h"
 #include "third_party/blink/renderer/platform/wtf/hash_table.h"
@@ -130,6 +132,7 @@
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/skia_conversions.h"
+#include "ui/gfx/hdr_metadata.h"
 
 // UMA Histogram macros trigger a bug in IWYU.
 // https://github.com/include-what-you-use/include-what-you-use/issues/1546
@@ -208,6 +211,7 @@ CanvasRenderingContext2D::CanvasRenderingContext2D(
       canvas->GetDocument().GetSettings()->GetAntialiasedClips2dCanvasEnabled())
     clip_antialiasing_ = kAntiAliased;
   SetShouldAntialias(true);
+  FlushForImageListener::Get()->AddObserver(this);
 }
 
 V8RenderingContext* CanvasRenderingContext2D::AsV8RenderingContext() {
@@ -237,11 +241,7 @@ bool CanvasRenderingContext2D::IsComposited() const {
     return false;
   }
 
-  if (!resource_provider_) [[unlikely]] {
-    return false;
-  }
-
-  if (!resource_provider_->As2DSharedImageProvider()) {
+  if (!HasSharedImageBacking()) {
     return false;
   }
 
@@ -250,6 +250,13 @@ bool CanvasRenderingContext2D::IsComposited() const {
   }
 
   return true;
+}
+
+bool CanvasRenderingContext2D::Is2DCanvasAccelerated() const {
+  if (IsHibernating() || !canvas()) {
+    return false;
+  }
+  return BaseRenderingContext2D::Is2DCanvasAccelerated();
 }
 
 void CanvasRenderingContext2D::Stop() {
@@ -282,9 +289,10 @@ void CanvasRenderingContext2D::LoseContext(LostContextMode lost_mode) {
     return;
   context_lost_mode_ = lost_mode;
   ResetInternal();
+  ResetRecorder();
   HTMLCanvasElement* const element = canvas();
   if (element != nullptr) [[likely]] {
-    resource_provider_ = nullptr;
+    ResetBacking();
     element->DiscardResources();
     element->DiscardResourceDispatcher();
 
@@ -302,6 +310,7 @@ void CanvasRenderingContext2D::Trace(Visitor* visitor) const {
   ScriptWrappable::Trace(visitor);
   BaseRenderingContext2D::Trace(visitor);
   SVGResourceClient::Trace(visitor);
+  CanvasHibernationHandler::Delegate::Trace(visitor);
 }
 
 void CanvasRenderingContext2D::WillDrawImage(CanvasImageSource* source,
@@ -316,11 +325,12 @@ void CanvasRenderingContext2D::WillDrawImage(CanvasImageSource* source,
   // If the source is GPU-accelerated, and the canvas is not, but could be...
   if (source_is_accelerated && canvas()->ShouldAccelerate2dContext() &&
       canvas()->GetRasterModeForCanvas2D() == RasterMode::kCPU &&
-      SharedGpuContext::AllowSoftwareToAcceleratedCanvasUpgrade()) {
+      AllowSoftwareToAcceleratedCanvasUpgrade(
+          SharedGpuContext::ContextProviderWrapper().get())) {
     // Recreate the CRP in GPU raster mode and signal that it needs a
     // compositing update.
     canvas()->SetPreferred2DRasterMode(RasterModeHint::kPreferGPU);
-    DropAndRecreateExistingResourceProvider();
+    DropAndRecreateExistingBacking();
     canvas()->SetNeedsCompositingUpdate();
   }
 }
@@ -330,13 +340,11 @@ bool CanvasRenderingContext2D::WritePixels(const SkImageInfo& orig_info,
                                            size_t row_bytes,
                                            int x,
                                            int y) {
-  if (!resource_provider_ || !canvas() || isContextLost() ||
-      !resource_provider_->IsValid()) {
+  if (!IsBackingValid() || isContextLost()) {
     return false;
   }
 
   CanvasRenderingContextHost* host = Host();
-  CanvasResourceProvider* provider = resource_provider_.get();
 
   if (x <= 0 && y <= 0 && x + orig_info.width() >= host->Size().width() &&
       y + orig_info.height() >= host->Size().height()) {
@@ -354,15 +362,22 @@ bool CanvasRenderingContext2D::WritePixels(const SkImageInfo& orig_info,
       recorder->RestartRecording();
     }
   } else {
-    provider->FlushCanvas();
-
-    // Short-circuit out if an error occurred while flushing the recording.
-    if (!provider->IsValid()) {
+    FlushCanvas(FlushReason::kOther);
+    if (!IsBackingValid()) {
       return false;
     }
   }
 
-  return provider->WritePixels(orig_info, pixels, row_bytes, x, y);
+  bool result = WritePixelsToBacking(orig_info, pixels, row_bytes, x, y);
+  if (result) {
+    // WritePixels content is not saved in the recording. Thus, WritePixels()
+    // must invalidate the last recording and ensure that any subsequent
+    // recording is not treated as a full-frame recording, as it would be
+    // missing this pixel data.
+    last_recording_ = std::nullopt;
+    set_clear_frame(false);
+  }
+  return result;
 }
 
 bool CanvasRenderingContext2D::ShouldAntialias() const {
@@ -405,8 +420,8 @@ void CanvasRenderingContext2D::ScrollPathIntoViewInternal(const Path& path) {
   PhysicalRect path_rect = PhysicalRect::EnclosingRect(bounding_rect);
   PhysicalRect canvas_rect = layout_box->PhysicalContentBoxRect();
   // TODO(fserb): Is this kIgnoreTransforms correct?
-  canvas_rect.Move(
-      layout_box->LocalToAbsolutePoint(PhysicalOffset(), kIgnoreTransforms));
+  canvas_rect.Move(layout_box->LocalToAbsolutePoint(
+      PhysicalOffset(), {MapCoordinatesMode::kIgnoreTransforms}));
   path_rect.SetX(
       (canvas_rect.X() + path_rect.X() * canvas_rect.Width() / width));
   path_rect.SetY(
@@ -441,6 +456,13 @@ void CanvasRenderingContext2D::ScrollPathIntoViewInternal(const Path& path) {
           mojom::blink::ScrollBehavior::kAuto));
 }
 
+void CanvasRenderingContext2D::UpdateStyleForFilterIfNeeded() {
+  HTMLCanvasElement* const element = canvas();
+  if (GetState().HasCSSFilterWithUrl() && element->GetDocument().GetFrame()) {
+    element->GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kCanvas);
+  }
+}
+
 sk_sp<PaintFilter> CanvasRenderingContext2D::StateGetFilter() {
   HTMLCanvasElement* const element = canvas();
   return GetState().GetFilter(element, element->Size(), this);
@@ -450,19 +472,18 @@ MemoryManagedPaintCanvas* CanvasRenderingContext2D::GetOrCreatePaintCanvas() {
   if (isContextLost()) [[unlikely]] {
     return nullptr;
   }
+  if (!canvas()) {
+    return nullptr;
+  }
 
-  CanvasResourceProvider* provider = GetResourceProvider();
-  if (provider != nullptr) [[likely]] {
-    // If we already had a provider, we can check whether it recorded ops passed
-    // the autoflush limit.
+  if (HasBacking()) {
     if (layer_count_ == 0) [[likely]] {
       // TODO(crbug.com/1246486): Make auto-flushing layer friendly.
-      provider->FlushIfRecordingLimitExceeded();
+      FlushIfRecordingLimitExceeded();
     }
   } else {
-    // If we have no provider, try creating one.
-    provider = GetOrCreateResourceProvider();
-    if (provider == nullptr) [[unlikely]] {
+    // If we have no backing, try creating one.
+    if (!InitializeBacking()) [[unlikely]] {
       return nullptr;
     }
   }
@@ -470,39 +491,13 @@ MemoryManagedPaintCanvas* CanvasRenderingContext2D::GetOrCreatePaintCanvas() {
   return &Recorder()->getRecordingCanvas();
 }
 
-const MemoryManagedPaintCanvas* CanvasRenderingContext2D::GetPaintCanvas()
-    const {
-  if (isContextLost()) [[unlikely]] {
-    return nullptr;
-  }
-  const CanvasResourceProvider* provider = GetResourceProvider();
-  if (!provider) [[unlikely]] {
-    return nullptr;
-  }
-  return &Recorder()->getRecordingCanvas();
-}
-
-const MemoryManagedPaintRecorder* CanvasRenderingContext2D::Recorder() const {
-  const CanvasResourceProvider* provider = GetResourceProvider();
-  if (provider == nullptr) [[unlikely]] {
-    return nullptr;
-  }
-  return &provider->Recorder();
-}
-
-MemoryManagedPaintRecorder* CanvasRenderingContext2D::Recorder() {
-  CanvasResourceProvider* provider = GetResourceProvider();
-  if (provider == nullptr) [[unlikely]] {
-    return nullptr;
-  }
-  return &provider->Recorder();
-}
-
 void CanvasRenderingContext2D::WillDraw(
-    const SkIRect& dirty_rect,
+    const gfx::Rect& dirty_rect,
     CanvasPerformanceMonitor::DrawType draw_type) {
+  CHECK(HasBacking());
   if (ShouldAntialias()) {
-    SkIRect inflated_dirty_rect = dirty_rect.makeOutset(1, 1);
+    gfx::Rect inflated_dirty_rect = dirty_rect;
+    inflated_dirty_rect.Outset(1);
     CanvasRenderingContext::DidDraw(inflated_dirty_rect, draw_type);
   } else {
     CanvasRenderingContext::DidDraw(dirty_rect, draw_type);
@@ -513,20 +508,32 @@ void CanvasRenderingContext2D::WillDraw(
   }
 
   // Always draw everything during printing.
-  if (CanvasResourceProvider* provider = GetResourceProvider();
-      layer_count_ == 0 && provider != nullptr) [[likely]] {
+  if (layer_count_ == 0) [[likely]] {
     // TODO(crbug.com/1246486): Make auto-flushing layer friendly.
-    provider->FlushIfRecordingLimitExceeded();
+    FlushIfRecordingLimitExceeded();
   }
 }
 
 std::optional<cc::PaintRecord> CanvasRenderingContext2D::FlushCanvas(
     FlushReason reason) {
-  CanvasResourceProvider* provider = GetResourceProvider();
-  if (provider == nullptr) [[unlikely]] {
+  if (!canvas()) {
     return std::nullopt;
   }
-  return provider->FlushCanvas(reason);
+  return FlushCanvasInternal(reason);
+}
+
+void CanvasRenderingContext2D::DidFlushRecording(
+    const cc::PaintRecord& recording,
+    bool clear_frame,
+    FlushReason reason) {
+  bool want_to_print = (Host() && Host()->IsPrinting()) ||
+                       reason == FlushReason::kPrinting ||
+                       reason == FlushReason::kCanvasPushFrameWhilePrinting;
+  if (want_to_print && clear_frame) {
+    last_recording_ = recording;
+  } else {
+    last_recording_ = std::nullopt;
+  }
 }
 
 bool CanvasRenderingContext2D::WillSetFont() const {
@@ -556,14 +563,6 @@ void CanvasRenderingContext2D::setFontForTesting(const String& new_font) {
   // Dependency inversion to allow BaseRenderingContext2D::setFont
   // to be invoked from core unit tests.
   setFont(new_font);
-}
-
-void CanvasRenderingContext2D::fillTextForTesting(const String& text,
-                                                  double x,
-                                                  double y) {
-  // Dependency inversion to allow BaseRenderingContext2D::fillText
-  // to be invoked from core unit tests.
-  fillText(text, x, y);
 }
 
 bool CanvasRenderingContext2D::ResolveFont(const String& new_font) {
@@ -600,6 +599,9 @@ bool CanvasRenderingContext2D::ResolveFont(const String& new_font) {
           element_font_description.SpecifiedSize());
       element_font_description.SetAdjustedSize(
           element_font_description.SpecifiedSize());
+      // Reset the orientation to avoid inheriting the vertical
+      // writing-mode/text-orientation from the <canvas> element.
+      element_font_description.SetOrientation(FontOrientation::kHorizontal);
 
       font_style_builder.SetFontDescription(element_font_description);
       const ComputedStyle* font_style = font_style_builder.TakeStyle();
@@ -673,9 +675,7 @@ void CanvasRenderingContext2D::PruneLocalFontCache(size_t target_size) {
 void CanvasRenderingContext2D::StyleDidChange(const ComputedStyle* old_style,
                                               const ComputedStyle& new_style) {
   if (old_style &&
-      (base::FeatureList::IsEnabled(blink::features::kCSSFontComparisonFix)
-           ? base::ValuesEquivalent(old_style->GetFont(), new_style.GetFont())
-           : old_style->GetFont() == new_style.GetFont())) {
+      base::ValuesEquivalent(old_style->GetFont(), new_style.GetFont())) {
     return;
   }
   PruneLocalFontCache(0);
@@ -708,14 +708,6 @@ void CanvasRenderingContext2D::ResourceContentChanged(SVGResource*) {
   GetState().ClearResolvedFilter();
 }
 
-bool CanvasRenderingContext2D::OriginClean() const {
-  return Host()->OriginClean();
-}
-
-void CanvasRenderingContext2D::SetOriginTainted() {
-  Host()->SetOriginTainted();
-}
-
 int CanvasRenderingContext2D::Width() const {
   return Host()->Size().width();
 }
@@ -724,48 +716,26 @@ int CanvasRenderingContext2D::Height() const {
   return Host()->Size().height();
 }
 
-scoped_refptr<CanvasResource>
-CanvasRenderingContext2D::PaintRenderingResultsToResource(
-    SourceDrawingBuffer source_buffer,
-    FlushReason reason) {
-  if (!IsResourceProviderValid()) {
-    return nullptr;
-  }
-
-  // Only CRPSI can produce CanvasResources.
-  auto* si_provider = resource_provider_->As2DSharedImageProvider();
-  if (!si_provider) {
-    return nullptr;
-  }
-
-  return si_provider->ProduceCanvasResource(reason);
-}
-
 const std::optional<cc::PaintRecord>&
-CanvasRenderingContext2D::GetLastRecordingForCanvas2D() {
-  auto* provider = GetResourceProvider();
-  if (!provider) {
-    return empty_recording_;
-  }
-  return provider->LastRecording();
+CanvasRenderingContext2D::GetLastRecording() {
+  return last_recording_;
 }
 
-bool CanvasRenderingContext2D::CanCreateResourceProvider() {
-  return GetOrCreateResourceProvider();
+bool CanvasRenderingContext2D::CanCreateBacking() {
+  return InitializeBacking();
 }
 
 scoped_refptr<StaticBitmapImage> blink::CanvasRenderingContext2D::GetImage() {
   if (IsHibernating()) {
-    return UnacceleratedStaticBitmapImage::Create(
+    auto image = UnacceleratedStaticBitmapImage::Create(
         GetHibernationHandler()->GetImage());
+    if (image) {
+      image->SetOriginClean(OriginClean());
+    }
+    return image;
   }
 
-  if (!IsResourceProviderValid()) {
-    return nullptr;
-  }
-
-  resource_provider_->FlushCanvas();
-  return resource_provider_->Snapshot();
+  return PaintRenderingResultsToSnapshot(kBackBuffer);
 }
 
 ImageData* CanvasRenderingContext2D::getImageDataInternal(
@@ -784,251 +754,15 @@ ImageData* CanvasRenderingContext2D::getImageDataInternal(
       sx, sy, sw, sh, image_data_settings, exception_state);
 }
 
-DOMMatrix* CanvasRenderingContext2D::drawElement(
-    Element* element,
-    double dx,
-    double dy,
-    ExceptionState& exception_state) {
-  return DrawElementInternal(
-      element,
-      /*sx*/ std::nullopt, /*sy*/ std::nullopt,
-      /*swidth*/ std::nullopt, /*sheight*/ std::nullopt, dx, dy,
-      /*dwidth*/ std::nullopt, /*dheight*/ std::nullopt, exception_state);
-}
-
-DOMMatrix* CanvasRenderingContext2D::drawElement(
-    Element* element,
-    double dx,
-    double dy,
-    double dwidth,
-    double dheight,
-    ExceptionState& exception_state) {
-  return DrawElementInternal(element,
-                             /*sx*/ std::nullopt, /*sy*/ std::nullopt,
-                             /*swidth*/ std::nullopt, /*sheight*/ std::nullopt,
-                             dx, dy, dwidth, dheight, exception_state);
-}
-
-DOMMatrix* CanvasRenderingContext2D::drawElementImage(
-    Element* element,
-    double dx,
-    double dy,
-    ExceptionState& exception_state) {
-  return DrawElementInternal(
-      element,
-      /*sx*/ std::nullopt, /*sy*/ std::nullopt,
-      /*swidth*/ std::nullopt, /*sheight*/ std::nullopt, dx, dy,
-      /*dwidth*/ std::nullopt, /*dheight*/ std::nullopt, exception_state);
-}
-
-DOMMatrix* CanvasRenderingContext2D::drawElementImage(
-    Element* element,
-    double dx,
-    double dy,
-    double dwidth,
-    double dheight,
-    ExceptionState& exception_state) {
-  return DrawElementInternal(element,
-                             /*sx*/ std::nullopt, /*sy*/ std::nullopt,
-                             /*swidth*/ std::nullopt, /*sheight*/ std::nullopt,
-                             dx, dy, dwidth, dheight, exception_state);
-}
-
-DOMMatrix* CanvasRenderingContext2D::drawElementImage(
-    Element* element,
-    double sx,
-    double sy,
-    double swidth,
-    double sheight,
-    double dx,
-    double dy,
-    ExceptionState& exception_state) {
-  return DrawElementInternal(element, sx, sy, swidth, sheight, dx, dy,
-                             /*dwidth*/ std::nullopt, /*dheight*/ std::nullopt,
-                             exception_state);
-}
-
-DOMMatrix* CanvasRenderingContext2D::drawElementImage(
-    Element* element,
-    double sx,
-    double sy,
-    double swidth,
-    double sheight,
-    double dx,
-    double dy,
-    double dwidth,
-    double dheight,
-    ExceptionState& exception_state) {
-  return DrawElementInternal(element, sx, sy, swidth, sheight, dx, dy, dwidth,
-                             dheight, exception_state);
-}
-
 void CanvasRenderingContext2D::EnableAccelerationIfPossible() {
   if (canvas()->GetRasterModeForCanvas2D() == RasterMode::kCPU &&
-      SharedGpuContext::AllowSoftwareToAcceleratedCanvasUpgrade()) {
+      AllowSoftwareToAcceleratedCanvasUpgrade(
+          SharedGpuContext::ContextProviderWrapper().get())) {
     canvas()->SetPreferred2DRasterMode(RasterModeHint::kPreferGPU);
-    DropAndRecreateExistingResourceProvider();
+    DropAndRecreateExistingBacking();
   }
 }
 
-DOMMatrix* CanvasRenderingContext2D::DrawElementInternal(
-    Element* element,
-    std::optional<double> sx,
-    std::optional<double> sy,
-    std::optional<double> swidth,
-    std::optional<double> sheight,
-    double x,
-    double y,
-    std::optional<double> dwidth,
-    std::optional<double> dheight,
-    ExceptionState& exception_state) {
-  CHECK(RuntimeEnabledFeatures::CanvasDrawElementEnabled());
-
-  if (!GetOrCreatePaintCanvas()) {
-    return nullptr;
-  }
-
-  if (!IsDrawElementImageEligible(element, "DrawElementImage",
-                                  exception_state)) {
-    return nullptr;
-  }
-
-  TRACE_EVENT0("blink", "DrawElementImage");
-
-  std::optional<CanvasChildPaintRecord> child_paint_record =
-      GetChildPaintRecord(element);
-  if (!child_paint_record) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "No cached paint record for element.");
-    return nullptr;
-  }
-  float dpr = child_paint_record->scale;
-  gfx::SizeF box_size = child_paint_record->box_size;
-  cc::PaintRecord paint_record = std::move(child_paint_record->record);
-
-  gfx::RectF src_rect(box_size);
-  if (sx && sy && swidth && sheight) {
-    src_rect = gfx::RectF(*sx * dpr, *sy * dpr, *swidth * dpr, *sheight * dpr);
-  }
-
-  // The filter needs to be resolved before calling Draw, because it
-  // immediately checks IsFilterResolved() and uses a null canvas if not.
-  StateGetFilter();
-
-  // The ideal size is the source content size, represented in canvas grid
-  // coordinates. This will cause the element to have the same proportions when
-  // appearing inside the canvas as it would have were it painted outside the
-  // canvas.
-  gfx::SizeF ideal_dst_size(src_rect.size());
-  gfx::Vector2dF scale_factor =
-      canvas()->PhysicalPixelToCanvasGridScaleFactor();
-  ideal_dst_size.Scale(scale_factor.x(), scale_factor.y());
-
-  gfx::RectF dst_rect(x, y, 0, 0);
-  if (dwidth && dheight) {
-    dst_rect.set_size(gfx::SizeF(*dwidth, *dheight));
-  } else {
-    // If no explicit destination size is given, default to the ideal size.
-    dst_rect.set_size(ideal_dst_size);
-  }
-
-  // TODO(crbug.com/421834883): This code is based on image drawing. Maybe we
-  // need a distinct paint_type: kImagePaintType seems to do the right thing
-  // but maybe its treatment of anti-aliasing is incorrect. The kNonOpaqueImage
-  // type controls drop shadow painting under transforms. It's not clear if we
-  // should behave like a non-opaque image here, but the element may not be
-  // opaque so going with that for now.
-  Draw<OverdrawOp::kNone>(
-      /*draw_func=*/
-      [paint_record, dst_rect, src_rect](MemoryManagedPaintCanvas* c,
-                                         const cc::PaintFlags* flags) {
-        cc::RecordPaintCanvas::DisableFlushCheckScope disable_flush_check_scope(
-            static_cast<cc::RecordPaintCanvas*>(c));
-        int initial_save_count = c->getSaveCount();
-
-        if (flags->getImageFilter() ||
-            flags->getBlendMode() != SkBlendMode::kSrcOver ||
-            SkColorGetA(flags->getColor()) < 255) {
-          SkM44 ctm = c->getLocalToDevice();
-          SkM44 inv_ctm;
-          if (!ctm.invert(&inv_ctm)) {
-            // There is an earlier check for invertibility, but the arithmetic
-            // in AffineTransform is not exactly identical, so it is possible
-            // for SkMatrix to find the transform to be non-invertible at this
-            // stage. crbug.com/504687
-            return;
-          }
-          SkRect bounds = gfx::RectFToSkRect(dst_rect);
-          ctm.asM33().mapRect(&bounds);
-          if (!bounds.isFinite()) {
-            // There is an earlier check for the correctness of the bounds, but
-            // it is possible that after applying the matrix transformation we
-            // get a faulty set of bounds, so we want to catch this asap and
-            // avoid sending a draw command. crbug.com/1039125 We want to do
-            // this before the save command is sent.
-            return;
-          }
-          c->save();
-          c->concat(inv_ctm);
-
-          cc::PaintFlags layer_flags;
-          layer_flags.setBlendMode(flags->getBlendMode());
-          layer_flags.setImageFilter(flags->getImageFilter());
-          layer_flags.setColor(flags->getColor());
-
-          c->saveLayer(bounds, layer_flags);
-          c->concat(ctm);
-        }
-
-        c->save();
-        c->translate(dst_rect.x(), dst_rect.y());
-        c->scale(dst_rect.width() / src_rect.width(),
-                 dst_rect.height() / src_rect.height());
-        c->translate(-src_rect.x(), -src_rect.y());
-
-        c->clipRect(SkRect::MakeXYWH(src_rect.x(), src_rect.y(),
-                                     src_rect.width(), src_rect.height()));
-
-        c->drawPicture(std::move(paint_record),
-                       // use a save at the beginning of the record to keep
-                       // transforms local:
-                       true);
-
-        c->restoreToCount(initial_save_count);
-      },
-      NoOverdraw, /*bounds=*/gfx::RectF(src_rect.width(), src_rect.height()),
-      CanvasRenderingContext2DState::kImagePaintType,
-      CanvasRenderingContext2DState::kNonOpaqueImage,
-      CanvasPerformanceMonitor::DrawType::kElement);
-
-  // Compute the transform, in canvas grid coordinates, that we just drew with.
-  // We start from the context's CTM, then offset by x,y, and finally apply any
-  // dest scaling.
-  gfx::Transform draw_transform = GetState().GetTransform().ToTransform();
-  draw_transform.Translate(x, y);
-  // The drawing commands above scale by `dst_rect.size() / src_rect.size()`,
-  // which does two things: 1) scales the drawing commands of `paint_record` (in
-  // physical pixels) to canvas grid coordinates, and 2) applies any additional
-  // dest scaling. We are only returning #2 in the logic below.
-  draw_transform.Scale(dst_rect.width() / ideal_dst_size.width(),
-                       dst_rect.height() / ideal_dst_size.height());
-
-  // This call will take our draw transform in canvas grid coordinates, and
-  // convert it to a transform in CSS pixels suitable for positioning the
-  // element.
-  DOMMatrix* draw_matrix = MakeGarbageCollected<DOMMatrix>(draw_transform);
-  return canvas()->getElementTransform(element, draw_matrix, exception_state);
-}
-
-void CanvasRenderingContext2D::PreFinalizeFrame() {
-  // Low-latency 2d canvases produce their frames after the resource gets single
-  // buffered.
-  // TODO(crbug.com/40280152): Analyze whether this call is redundant (i.e.,
-  // whether the CRP is guaranteed to always be present).
-  if (canvas() && canvas()->LowLatencyEnabled() && canvas()->IsDirty()) {
-    GetOrCreateResourceProvider();
-  }
-}
 
 void CanvasRenderingContext2D::FinalizeFrame(FlushReason reason) {
   TRACE_EVENT0("blink", "CanvasRenderingContext2D::FinalizeFrame");
@@ -1039,7 +773,12 @@ void CanvasRenderingContext2D::FinalizeFrame(FlushReason reason) {
   HTMLCanvasElement* host = canvas();
   CHECK(host);
 
-  GetResourceProvider()->FlushCanvas(reason);
+  if (RuntimeEnabledFeatures::Canvas2dDeferredFlushEnabled() &&
+      IsComposited() && reason == FlushReason::kCanvasPushFrame) {
+    // Flush is deferred to PrepareTransferableResource when composited.
+  } else {
+    FlushCanvas(reason);
+  }
   if (reason == FlushReason::kCanvasPushFrame) {
     if (host->IsDisplayed()) {
       // Make sure the GPU is never more than two animation frames behind.
@@ -1068,7 +807,7 @@ ExecutionContext* CanvasRenderingContext2D::GetTopExecutionContext() const {
 }
 
 bool CanvasRenderingContext2D::IsPaintable() const {
-  return GetResourceProvider();
+  return canvas() && BaseRenderingContext2D::IsPaintable();
 }
 
 bool CanvasRenderingContext2D::IsHibernating() const {
@@ -1094,20 +833,13 @@ void CanvasRenderingContext2D::PageVisibilityChanged() {
 
   // If the canvas is backed by a SharedImage resource provider, toggle
   // whether resource recycling is enabled based on page visibility.
-  auto* resource_provider = GetResourceProvider();
-  auto* resource_provider_si =
-      resource_provider ? resource_provider->As2DSharedImageProvider()
-                        : nullptr;
-  if (resource_provider_si) {
-    resource_provider_si->SetResourceRecyclingEnabled(page_is_visible);
-  }
+  SetResourceRecyclingEnabled(page_is_visible);
 
   // Conserve memory.
   SetAggressivelyFreeSharedGpuContextResourcesIfPossible(!page_is_visible);
 
   if (features::IsCanvas2DHibernationEnabled() && !page_is_visible &&
-      !IsHibernating() && resource_provider &&
-      resource_provider->IsAccelerated()) {
+      !IsHibernating() && IsBackingAccelerated()) {
     // Assuming 8-bit RGBA or similar, this means that we don't bother
     // hibernating canvas elements smaller than 64kiB. Hibernation has a cost,
     // and a lot of pages have very small canvas elements, according to metrics.
@@ -1143,7 +875,7 @@ void CanvasRenderingContext2D::PageVisibilityChanged() {
   }
 
   if (page_is_visible && IsHibernating()) {
-    GetOrCreateResourceProvider();  // Rude awakening
+    InitializeBacking();  // Rude awakening
   }
 
   if (!element->IsPageVisible()) {
@@ -1221,7 +953,8 @@ void CanvasRenderingContext2D::DrawFocusRing(const Path& path,
   if (!ComputeDirtyRect(path.StrokeBoundingRect(stroke_data), &dirty_rect))
     return;
 
-  DidDraw(dirty_rect, CanvasPerformanceMonitor::DrawType::kPath);
+  DidDraw(gfx::SkIRectToRect(dirty_rect),
+          CanvasPerformanceMonitor::DrawType::kPath);
 }
 
 void CanvasRenderingContext2D::UpdateElementAccessibility(const Path& path,
@@ -1250,8 +983,7 @@ void CanvasRenderingContext2D::UpdateElementAccessibility(const Path& path,
   // Add border and padding to the bounding rect.
   PhysicalRect element_rect =
       PhysicalRect::EnclosingRect(transformed_path.BoundingRect());
-  element_rect.Move({lbmo->BorderLeft() + lbmo->PaddingLeft(),
-                     lbmo->BorderTop() + lbmo->PaddingTop()});
+  element_rect.Move((lbmo->BorderOutsets() + lbmo->PaddingOutsets()).Offset());
 
   // Update the accessible object.
   ax_object_cache->SetCanvasObjectBounds(canvas_element, element, element_rect);
@@ -1263,7 +995,7 @@ void CanvasRenderingContext2D::DisableAcceleration() {
   // Create and configure an unaccelerated CanvasResourceProvider.
   canvas()->SetPreferred2DRasterMode(RasterModeHint::kPreferCPU);
 
-  DropAndRecreateExistingResourceProvider();
+  DropAndRecreateExistingBacking();
 
   // We must force a paint invalidation on the canvas even if its
   // content did not change, because its layer was destroyed.
@@ -1296,9 +1028,32 @@ UniqueFontSelector* CanvasRenderingContext2D::GetFontSelector() const {
   return canvas()->GetFontSelector();
 }
 
-void CanvasRenderingContext2D::SizeChanged() {
-  resource_provider_ = nullptr;
-  did_fail_to_create_resource_provider_ = false;
+void CanvasRenderingContext2D::Reshape(gfx::Size old_size, gfx::Size new_size) {
+  if (old_size == new_size) {
+    ResetInternal();
+    return;
+  }
+
+  if (IsHibernating()) {
+    CanvasHibernationHandler::ReportHibernationEvent(
+        CanvasHibernationHandler::HibernationEvent::kHibernationEndedOnReset);
+    GetHibernationHandler()->Clear();
+  }
+
+  ResetState();
+  ClearCanvas(old_size);
+  set_clear_frame(true);
+
+  ResetBacking();
+  ResetRecorder();
+  did_fail_to_create_backing_ = false;
+
+  canvas()->ResetLayer();
+  Host()->UpdateMemoryUsage();
+  Host()->ClearDirtyRect();
+  if (isContextLost()) {
+    RestoreFromInvalidSizeIfNeeded();
+  }
 }
 
 CanvasHibernationHandler* CanvasRenderingContext2D::GetHibernationHandler()
@@ -1307,19 +1062,17 @@ CanvasHibernationHandler* CanvasRenderingContext2D::GetHibernationHandler()
 }
 
 void CanvasRenderingContext2D::Dispose() {
+  FlushForImageListener::Get()->RemoveObserver(this);
   hibernation_handler_ = nullptr;
-  resource_provider_ = nullptr;
+  ResetBacking();
+  ResetRecorder();
   CanvasRenderingContext::Dispose();
 }
 
-std::unique_ptr<CanvasResourceProvider>
-CanvasRenderingContext2D::CreateCanvasResourceProvider() {
-  CHECK(!GetResourceProvider());
+void CanvasRenderingContext2D::CreateBacking() {
+  CHECK(!HasBacking());
 
-  std::unique_ptr<CanvasResourceProvider> provider;
-  const SkAlphaType alpha_type = GetAlphaType();
-  const viz::SharedImageFormat format = GetSharedImageFormat();
-  const gfx::ColorSpace color_space = GetColorSpace();
+  canvas()->GetOrCreateResourceDispatcher();
 
   const bool is_gpu_compositing_enabled =
       SharedGpuContext::IsGpuCompositingEnabled();
@@ -1329,20 +1082,24 @@ CanvasRenderingContext2D::CreateCanvasResourceProvider() {
   // If using GPU compositing, try to create a SharedImage-backed provider if
   // either (a) using GPU raster or (b) using CPU raster and want to use
   // mappable SharedImage for Canvas2D.
+  // The content=drawable check is so that html-in-canvas uses the shared image
+  // codepath to enable same-frame updates. This could be changed in the future.
   if (is_gpu_compositing_enabled &&
-      (use_gpu_raster ||
-       SharedGpuContext::UseMappableSharedImagesForCanvas2D())) {
+      (use_gpu_raster || UseMappableSharedImagesForCanvas2D() ||
+       canvas()->IsContentDrawable())) {
     RasterMode raster_mode =
         use_gpu_raster ? RasterMode::kGPU : RasterMode::kCPU;
     gpu::SharedImageUsageSet shared_image_usage_flags =
         gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
 
     // Configure this SharedImage for scanout and concurrent read/write as
-    // appropriate.
-    bool low_latency_supported =
-        canvas()->LowLatencyEnabled() &&
-        SharedGpuContext::LowLatencyUsageSupportedForCanvas2D(raster_mode);
-    if (low_latency_supported || SharedGpuContext::UseOverlaysForCanvas2D()) {
+    // appropriate. Concurrent read/write only makes sense if raster writes are
+    // happening via the GPU.
+
+    bool low_latency_supported = canvas()->LowLatencyEnabled() &&
+                                 raster_mode == RasterMode::kGPU &&
+                                 LowLatencyUsageSupportedForCanvas2D();
+    if (low_latency_supported || UseOverlaysForCanvas2D()) {
       shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
       if (low_latency_supported) {
         shared_image_usage_flags |=
@@ -1350,78 +1107,84 @@ CanvasRenderingContext2D::CreateCanvasResourceProvider() {
       }
     }
 
-    provider = Canvas2DResourceProviderSharedImage::CreateWithClear(
-        canvas()->Size(), format, alpha_type, color_space,
-        SharedGpuContext::ContextProviderWrapper(), raster_mode,
-        shared_image_usage_flags, canvas());
+    CreateSharedImageProvider(raster_mode, shared_image_usage_flags);
   } else if (!is_gpu_compositing_enabled) {
     // Create a CanvasResourceProvider that uses a SharedImage backed by a
     // shared-memory buffer that can be written by canvas SW raster and read by
     // the SW compositor.
-    provider = Canvas2DResourceProviderSharedImage::
-        CreateWithClearForSoftwareCompositor(
-            canvas()->Size(), format, alpha_type, color_space,
-            SharedGpuContext::SharedImageInterfaceProvider(), canvas());
+    CreateSharedImageProviderForSoftwareCompositor();
   }
-  if (!provider) {
+  if (!HasBacking()) {
     // The final fallback is to raster into a bitmap that will then either be
     // uploaded into GPU memory (for GPU compositing) or copied into the Viz
     // process (for software compositing).
-    provider = Canvas2DResourceProviderBitmap::CreateWithClear(
-        canvas()->Size(), format, alpha_type, color_space, canvas());
+    CreateSoftwareSurface();
   }
-
-  return provider;
+  if (HasBacking()) {
+    ConfigureRecorder(canvas()->Size(), IsGraphite());
+  }
 }
 
-CanvasResourceProvider* CanvasRenderingContext2D::GetResourceProvider() const {
-  if (!canvas()) {
-    return nullptr;
+base::ByteSize CanvasRenderingContext2D::AllocatedBufferSize() const {
+  if (hibernation_handler_ && hibernation_handler_->IsHibernating()) {
+    return base::ByteSize(hibernation_handler_->memory_size());
   }
-  return resource_provider_.get();
+  return BaseRenderingContext2D::AllocatedBufferSize();
 }
 
-CanvasResourceProvider*
-CanvasRenderingContext2D::GetOrCreateResourceProvider() {
+bool CanvasRenderingContext2D::IsBackingValid() const {
+  return canvas() && BaseRenderingContext2D::IsBackingValid();
+}
+
+bool CanvasRenderingContext2D::IsBackingAccelerated() const {
+  return BaseRenderingContext2D::IsBackingAccelerated();
+}
+
+bool CanvasRenderingContext2D::HasBacking() const {
+  return BaseRenderingContext2D::HasBacking();
+}
+
+scoped_refptr<StaticBitmapImage> CanvasRenderingContext2D::Snapshot() {
+  return BaseRenderingContext2D::Snapshot();
+}
+
+bool CanvasRenderingContext2D::InitializeBacking() {
   HTMLCanvasElement* const element = canvas();
   if (!element) [[unlikely]] {
-    return nullptr;
+    return false;
   }
 
-  CanvasResourceProvider* resource_provider = GetResourceProvider();
   if (isContextLost() && !IsContextBeingRestored()) {
-    DCHECK(!resource_provider);
-    return nullptr;
+    DCHECK(!HasBacking());
+    return false;
   }
 
-  if (resource_provider) {
-    if (!resource_provider->IsValid()) {
-      // The canvas context is not lost but the provider is invalid. This
-      // happens if the GPU process dies in the middle of a render task. The
-      // canvas is notified of GPU context losses via the
-      // `NotifyGpuContextLost` callback and restoration happens in
-      // `TryRestoreContextEvent`. Both callbacks are executed in their own
-      // separate task. If the GPU context goes invalid in the middle of a
-      // render task, the canvas won't immediately know about it and canvas
-      // APIs will continue using the provider that is now invalid. We can
-      // early return here, trying to re-create the provider right away would
-      // just fail. We need to let `TryRestoreContextEvent` wait for the GPU
-      // process to up again.
-      return nullptr;
-    }
-    return resource_provider;
+  if (HasBacking()) {
+    // The canvas context is not lost but the backing may be invalid if the
+    // GPU process dies in the middle of a render task. The canvas is notified
+    // of GPU context losses via the `NotifyGpuContextLost` callback and
+    // restoration happens in `TryRestoreContextEvent`. Both callbacks are
+    // executed in their own separate task. If the GPU context goes invalid in
+    // the middle of a render task, the canvas won't immediately know about it
+    // and canvas APIs will continue using the backing that is now invalid. We
+    // can early return here, trying to re-create the backing right away would
+    // just fail. We need to let `TryRestoreContextEvent` wait for the GPU
+    // process to up again.
+    return IsBackingValid();
   }
 
-  if (did_fail_to_create_resource_provider_) {
-    return nullptr;
+  if (did_fail_to_create_backing_) {
+    ResetRecorder();
+    return false;
   }
 
   if (!canvas()->IsValidImageSize()) {
-    did_fail_to_create_resource_provider_ = true;
+    did_fail_to_create_backing_ = true;
+    ResetRecorder();
     if (!canvas()->Size().IsEmpty()) {
       LoseContext(CanvasRenderingContext::kInvalidCanvasSize);
     }
-    return nullptr;
+    return false;
   }
 
   canvas()->UpdatePreferred2DRasterMode();
@@ -1430,89 +1193,88 @@ CanvasRenderingContext2D::GetOrCreateResourceProvider() {
     hibernation_handler_ = std::make_unique<CanvasHibernationHandler>(*this);
   }
 
-  RecreateResourceProvider();
+  RecreateBacking();
 
   canvas()->UpdateMemoryUsage();
 
   canvas()->SetNeedsCompositingUpdate();
 
-  return resource_provider_.get();
+  return HasBacking();
 }
 
-std::unique_ptr<CanvasResourceProvider>
-CanvasRenderingContext2D::ReplaceResourceProvider(
-    std::unique_ptr<CanvasResourceProvider> provider) {
-  std::unique_ptr<CanvasResourceProvider> old_resource_provider =
-      std::move(resource_provider_);
-  resource_provider_ = std::move(provider);
-  canvas()->UpdateMemoryUsage();
-  if (old_resource_provider) {
-    old_resource_provider->SetDelegate(nullptr);
-  }
-  return old_resource_provider;
+void CanvasRenderingContext2D::ResetBacking() {
+  BaseRenderingContext2D::ResetBacking();
+  last_recording_ = std::nullopt;
 }
 
-void CanvasRenderingContext2D::DropAndRecreateExistingResourceProvider() {
-  CanvasResourceProvider* old_provider = GetResourceProvider();
-  if (old_provider == nullptr) {
+void CanvasRenderingContext2D::DropAndRecreateExistingBacking() {
+  if (!canvas() || !HasBacking()) {
     return;
   }
 
   scoped_refptr<StaticBitmapImage> image = GetImage();
   // image can be null if allocation failed in which case we should just
-  // abort the provider switch to retain the old provider, which is still
+  // abort the backing switch to retain the old backing, which is still
   // functional.
   if (!image) {
     return;
   }
-  std::unique_ptr<MemoryManagedPaintRecorder> recorder =
-      old_provider->ReleaseRecorder();
   canvas()->ResetLayer();
-  ReplaceResourceProvider(nullptr);
+  ResetBacking();
 
   // Bail out if the context is lost.
   if (isContextLost() && !IsContextBeingRestored()) {
+    ResetRecorder();
     return;
   }
 
-  // Bail out if it's not possible to create a new provider.
-  RecreateResourceProvider();
-  if (!resource_provider_) {
+  // Bail out if it's not possible to create a new backing.
+  RecreateBacking();
+  if (!HasBacking()) {
     return;
   }
 
-  resource_provider_->RestoreBackBuffer(image->PaintImageForCurrentFrame());
-  resource_provider_->SetRecorder(std::move(recorder));
+  RestoreBackBuffer(image->PaintImageForCurrentFrame());
 
   canvas()->UpdateMemoryUsage();
 }
 
-void CanvasRenderingContext2D::RecreateResourceProvider() {
+void CanvasRenderingContext2D::RecreateBacking() {
   CHECK(GetHibernationHandler());
-  CHECK(!resource_provider_);
+  CHECK(!HasBacking());
 
-  if (did_fail_to_create_resource_provider_) {
+  if (did_fail_to_create_backing_) {
+    ResetRecorder();
     return;
   }
 
   if (canvas()->IsValidImageSize()) {
-    resource_provider_ = CreateCanvasResourceProvider();
-    canvas()->UpdateMemoryUsage();
+    CreateBacking();
   }
-  if (!resource_provider_) {
-    did_fail_to_create_resource_provider_ = true;
+
+  if (!HasBacking()) {
+    did_fail_to_create_backing_ = true;
+    ResetRecorder();
     return;
   }
 
-  CHECK(resource_provider_->IsValid());
-  base::UmaHistogramBoolean("Blink.Canvas.ResourceProviderIsAccelerated",
-                            resource_provider_->IsAccelerated());
-  base::UmaHistogramEnumeration("Blink.Canvas.ResourceProviderType",
-                                resource_provider_->GetType());
+  RecordBackingHistograms();
 
   if (GetHibernationHandler()->IsHibernating()) {
     WakeUpFromHibernation();
   }
+}
+
+void CanvasRenderingContext2D::RestoreBackBuffer(const cc::PaintImage& image) {
+  DCHECK_EQ(image.height(), Host()->Size().height());
+  DCHECK_EQ(image.width(), Host()->Size().width());
+
+  auto sk_image = image.GetSwSkImage();
+  DCHECK(sk_image);
+  SkPixmap map;
+  sk_image->peekPixels(&map);
+  WritePixelsToBacking(map.info(), map.addr(), map.rowBytes(), /*x=*/0,
+                       /*y=*/0);
 }
 
 void CanvasRenderingContext2D::WakeUpFromHibernation() {
@@ -1523,7 +1285,7 @@ void CanvasRenderingContext2D::WakeUpFromHibernation() {
         CanvasHibernationHandler::HibernationEvent::
             kHibernationEndedWithSwitchToBackgroundRendering);
   } else {
-    if (resource_provider_->IsAccelerated()) {
+    if (IsBackingAccelerated()) {
       CanvasHibernationHandler::ReportHibernationEvent(
           CanvasHibernationHandler::HibernationEvent::
               kHibernationEndedNormally);
@@ -1539,8 +1301,7 @@ void CanvasRenderingContext2D::WakeUpFromHibernation() {
   builder.set_image(hibernation_handler->GetImage(),
                     PaintImage::GetNextContentId());
   builder.set_id(PaintImage::GetNextId());
-  resource_provider_->RestoreBackBuffer(builder.TakePaintImage());
-  resource_provider_->SetRecorder(hibernation_handler->ReleaseRecorder());
+  RestoreBackBuffer(builder.TakePaintImage());
   // The hibernation image is no longer valid, clear it.
   hibernation_handler->Clear();
   DCHECK(!hibernation_handler->IsHibernating());
@@ -1549,13 +1310,15 @@ void CanvasRenderingContext2D::WakeUpFromHibernation() {
   canvas()->SetNeedsCompositingUpdate();
 }
 
-void CanvasRenderingContext2D::SetCanvas2DResourceProviderForTesting(
-    std::unique_ptr<CanvasResourceProvider> provider,
-    const gfx::Size& size) {
+void CanvasRenderingContext2D::CreateSoftwareSurfaceForTesting() {
   canvas()->DiscardResources();
-  canvas()->SetSize(size);
   hibernation_handler_ = std::make_unique<CanvasHibernationHandler>(*this);
-  ReplaceResourceProvider(std::move(provider));
+  ResetBacking();
+  ResetRecorder();
+  CreateSoftwareSurface();
+  if (HasBacking()) {
+    ConfigureRecorder(canvas()->Size(), /*is_graphite=*/false);
+  }
 }
 
 }  // namespace blink

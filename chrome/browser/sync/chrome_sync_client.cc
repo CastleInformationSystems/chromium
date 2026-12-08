@@ -16,11 +16,13 @@
 #include "base/syslog_logging.h"
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
 #include "chrome/browser/sync/glue/extensions_activity_monitor.h"
 #include "chrome/common/buildflags.h"
 #include "chrome/common/chrome_paths.h"
 #include "components/browser_sync/sync_engine_factory_impl.h"
+#include "components/network_time/network_time_tracker.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/supervised_user/core/browser/family_link_settings_service.h"
@@ -32,7 +34,6 @@
 #include "components/trusted_vault/trusted_vault_service.h"
 #include "content/public/browser/browser_thread.h"
 
-namespace browser_sync {
 namespace {
 
 using content::BrowserThread;
@@ -82,24 +83,41 @@ ChromeSyncClient::ChromeSyncClient(
       engine_factory_(this,
                       device_info_sync_service->GetDeviceInfoTracker(),
                       data_type_store_service->GetSyncDataPath()) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
 }
 
 ChromeSyncClient::~ChromeSyncClient() = default;
 
 PrefService* ChromeSyncClient::GetPrefService() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
   return pref_service_;
 }
 
 signin::IdentityManager* ChromeSyncClient::GetIdentityManager() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
   return identity_manager_;
 }
 
+network_time::NetworkTimeTracker* ChromeSyncClient::GetNetworkTimeTracker() {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+  return g_browser_process->network_time_tracker();
+}
+
 base::FilePath ChromeSyncClient::GetLocalSyncBackendFolder() {
-  base::FilePath local_sync_backend_folder =
-      GetPrefService()->GetFilePath(syncer::prefs::kLocalSyncBackendDir);
+  base::FilePath local_sync_backend_folder;
+  const PrefService::Preference* local_sync_backend_dir_pref =
+      GetPrefService()->FindPreference(syncer::prefs::kLocalSyncBackendDir);
+  // Only honor `kLocalSyncBackendDir` when configured via mandatory policy or
+  // command-line switch, ignoring user-modifiable, extension, or custodian
+  // preference stores.
+  if (local_sync_backend_dir_pref &&
+      (local_sync_backend_dir_pref->IsManaged() ||
+       (!local_sync_backend_dir_pref->IsUserModifiable() &&
+        !local_sync_backend_dir_pref->IsExtensionControlled() &&
+        !local_sync_backend_dir_pref->IsManagedByCustodian()))) {
+    local_sync_backend_folder =
+        GetPrefService()->GetFilePath(syncer::prefs::kLocalSyncBackendDir);
+  }
 
 #if BUILDFLAG(IS_WIN)
   if (local_sync_backend_folder.empty()) {
@@ -192,5 +210,3 @@ void ChromeSyncClient::RegisterTrustedVaultAutoUpgradeSyntheticFieldTrial(
 bool ChromeSyncClient::IsMetricsAndCrashReportingEnabled() {
   return ChromeMetricsServiceAccessor::IsMetricsAndCrashReportingEnabled();
 }
-
-}  // namespace browser_sync

@@ -20,9 +20,9 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.sync.SyncTestRule;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.test.util.browser.sync.SyncTestUtil;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.sync.DataType;
 import org.chromium.components.sync.protocol.EntitySpecifics;
 import org.chromium.components.sync.protocol.SavedTabGroup;
@@ -193,7 +193,7 @@ public class TabGroupSyncIntegrationTestHelper {
      * @return a list of {@link GroupInfo} representing the synced groups.
      */
     public List<GroupInfo> constructGroupInfoFromSyncEntities(List<SyncEntity> syncEntities) {
-        Map<String, GroupInfo> groupInfos = new HashMap();
+        Map<String, GroupInfo> groupInfos = new HashMap<>();
 
         // Group specifics.
         for (SyncEntity entity : syncEntities) {
@@ -279,12 +279,6 @@ public class TabGroupSyncIntegrationTestHelper {
         return mSyncTestRule.getActivity().getTabModelSelector().getModel(false);
     }
 
-    /** Returns the regular tab model filter. */
-    public TabGroupModelFilter getTabGroupFilter() {
-        return assertNonNull(
-                mSyncTestRule.getActivity().getTabModelSelector().getTabGroupModelFilter(false));
-    }
-
     /** Gets the {@link SyncEntity} for a particular sync GUID. */
     public @Nullable SyncEntity getSyncEntityWithUuid(String guid) {
         List<SyncEntity> entities = getSyncEntities();
@@ -342,11 +336,9 @@ public class TabGroupSyncIntegrationTestHelper {
     }
 
     private static void verifyTitleAndUrlForTab(TabInfo expectedTab, TabInfo actualTab) {
-        boolean isNtpUrl = TabGroupSyncUtils.isNtpOrAboutBlankUrl(new GURL(expectedTab.url));
+        boolean isNtpUrl = UrlUtilities.isNtpOrAboutBlank(new GURL(expectedTab.url));
         if (isNtpUrl) {
-            assertTrue(
-                    "URL is not NTP",
-                    TabGroupSyncUtils.isNtpOrAboutBlankUrl(new GURL(actualTab.url)));
+            assertTrue("URL is not NTP", UrlUtilities.isNtpOrAboutBlank(new GURL(actualTab.url)));
             assertTrue(
                     "Title is not new tab",
                     NEW_TAB_TITLE.equals(actualTab.title) || "about:blank".equals(actualTab.title));
@@ -376,12 +368,12 @@ public class TabGroupSyncIntegrationTestHelper {
      * @param expectedGroup The expected tab group.
      */
     public void verifyGroupInfoMatchesLocalData(int index, GroupInfo expectedGroup) {
-        TabGroupModelFilter filter = getTabGroupFilter();
+        TabModel tabModel = getTabModel();
         Token tabGroupId = getTabGroupIdAt(index);
-        String actualTitle = runOnUiThreadBlocking(() -> filter.getTabGroupTitle(tabGroupId));
+        String actualTitle = runOnUiThreadBlocking(() -> tabModel.getTabGroupTitle(tabGroupId));
         int actualColor =
-                runOnUiThreadBlocking(() -> filter.getTabGroupColorWithFallback(tabGroupId));
-        List<Tab> tabs = runOnUiThreadBlocking(() -> filter.getTabsInGroup(tabGroupId));
+                runOnUiThreadBlocking(() -> tabModel.getTabGroupColorWithFallback(tabGroupId));
+        List<Tab> tabs = runOnUiThreadBlocking(() -> tabModel.getTabsInGroup(tabGroupId));
 
         // group details
         assertEquals(

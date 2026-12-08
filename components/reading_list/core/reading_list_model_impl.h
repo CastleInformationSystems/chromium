@@ -87,7 +87,6 @@ class ReadingListModelImpl : public ReadingListModel {
   void SetEntryDistilledInfoIfExists(const GURL& url,
                                      const base::FilePath& distilled_path,
                                      const GURL& distilled_url,
-                                     int64_t distilation_size,
                                      base::Time distilation_time) override;
   void AddObserver(ReadingListModelObserver* observer) override;
   void RemoveObserver(ReadingListModelObserver* observer) override;
@@ -101,7 +100,8 @@ class ReadingListModelImpl : public ReadingListModel {
   // API specifically for changes received via sync.
   ReadingListEntry* SyncMergeEntry(scoped_refptr<ReadingListEntry> entry);
   void SyncRemoveEntry(const GURL& url);
-  void SyncDeleteAllEntriesAndSyncMetadata();
+  void SyncDeleteAllEntriesAndSyncMetadata(
+      std::unique_ptr<syncer::MetadataChangeList> metadata_change_list);
 
   class ScopedReadingListBatchUpdateImpl : public ScopedReadingListBatchUpdate,
                                            public ReadingListModelObserver {

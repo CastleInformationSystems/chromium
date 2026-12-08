@@ -4,21 +4,31 @@
 
 #include "chrome/browser/glic/host/context/glic_page_context_fetcher.h"
 
+#include <stdint.h>
+
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "base/check.h"
 #include "base/functional/callback.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "build/build_config.h"
+#include "chrome/browser/actor/actor_metrics.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
 #include "chrome/browser/actor/actor_tab_data.h"
-#include "chrome/browser/actor/aggregated_journal.h"
+#include "chrome/browser/actor/actor_util.h"
 #include "chrome/browser/glic/host/context/glic_tab_data.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/host/glic_mojom_traits.h"
 #include "chrome/browser/page_content_annotations/multi_source_page_context_fetcher.h"
-#include "chrome/common/actor/journal_details_builder.h"
+#include "components/actor/core/aggregated_journal.h"
+#include "components/actor/core/journal_details_builder.h"
 #include "components/content_extraction/content/browser/inner_text.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
+#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/page_content_annotations/content/page_context_fetcher.h"
 #include "components/tabs/public/tab_interface.h"
 #include "mojo/public/cpp/base/proto_wrapper.h"
@@ -29,6 +39,10 @@
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/glic/media/glic_media_integration.h"
 #include "chrome/browser/glic/selection/selection_overlay_controller.h"
+#endif
+
+#if BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/android/tab_android.h"
 #endif
 
 namespace glic {
@@ -128,7 +142,7 @@ void HandleFetchPageResult(
 
   page_content_annotations::FetchPageContextResult& page_context =
       **fetch_result;
-  auto tab_context = mojom::TabContext::New();
+  auto tab_context = mojom::TabContextResult::New();
   tab_context->tab_data = std::move(tab_data);
 
   if (page_context.inner_text_result) {
@@ -147,30 +161,24 @@ void HandleFetchPageResult(
     task_id = journal_entry->GetTaskId();
   }
   if (page_context.screenshot_result.has_value()) {
-#if !BUILDFLAG(IS_ANDROID)  // NEEDS_ANDROID_IMPL
-    if (tab) {
-      // TODO(b/489714641): Remove this code we shouldn't be sending
-      // the screenshot this way.
-      auto encoded_data =
-          SelectionOverlayController::FromTabWebContents(tab->GetContents())
-              ->GetEncodedData();
-      if (encoded_data.has_value()) {
-        page_context.screenshot_result->screenshot_data =
-            std::move(encoded_data.value());
-      }
-
-      if (page_context.annotated_page_content_result.has_value()) {
-        page_context.annotated_page_content_result->proto
-            .mutable_gemini_in_chrome_page_metadata()
-            ->mutable_screenshot_info()
-            ->set_has_selection_region_in_screenshot(true);
-      }
-    }
-#endif
     if (journal) {
+      std::optional<std::vector<uint8_t>> iframe_screenshot = std::nullopt;
+      if (page_context.annotated_page_content_result.has_value() &&
+          page_context.annotated_page_content_result->proto
+                  .gemini_in_chrome_page_metadata()
+                  .screenshot_info()
+                  .iframe_info_size() > 0) {
+        iframe_screenshot = actor::GetScreenshotWithIframeBoundingBoxes(
+            page_context.screenshot_result->screenshot_data,
+            page_context.screenshot_result->mime_type,
+            page_context.annotated_page_content_result->proto
+                .gemini_in_chrome_page_metadata()
+                .screenshot_info());
+      }
       journal->LogScreenshot(tab_context->tab_data->url, task_id,
                              page_context.screenshot_result->mime_type,
-                             page_context.screenshot_result->screenshot_data);
+                             page_context.screenshot_result->screenshot_data,
+                             iframe_screenshot);
     }
 
     tab_context->viewport_screenshot = glic::mojom::Screenshot::New(
@@ -179,16 +187,31 @@ void HandleFetchPageResult(
         std::move(page_context.screenshot_result->screenshot_data),
         page_context.screenshot_result->mime_type,
         // Implement image annotations (see b/380495633).
-        glic::mojom::ImageOriginAnnotations::New());
+        glic::mojom::ImageOriginAnnotations::New(),
+        /*encryption_scheme=*/glic::mojom::ScreenshotEncryptionScheme::kNone);
   }
 
   if (page_context.pdf_result) {
-    auto pdf_document_data = mojom::PdfDocumentData::New();
-    pdf_document_data->origin = page_context.pdf_result->origin;
-    pdf_document_data->size_limit_exceeded =
-        page_context.pdf_result->size_exceeded;
-    pdf_document_data->pdf_data = std::move(page_context.pdf_result->bytes);
-    tab_context->pdf_document_data = std::move(pdf_document_data);
+    // Glic requests PDF bytes exclusively. It does not request PDF text. Only
+    // populate `pdf_document_data` if the `pdf_result` holds PDF bytes.
+    if (auto* pdf_data =
+            std::get_if<std::vector<uint8_t>>(&page_context.pdf_result->data)) {
+      auto pdf_document_data = mojom::PdfDocumentData::New();
+      pdf_document_data->origin = page_context.pdf_result->origin;
+      pdf_document_data->pdf_size_limit_exceeded =
+          page_context.pdf_result->size_exceeded;
+      pdf_document_data->pdf_data = std::move(*pdf_data);
+      tab_context->pdf_document_data = std::move(pdf_document_data);
+    }
+  }
+
+  // If the screenshot is going to be annotated, mark the standalone
+  // screenshot_info as such.
+  if (is_screenshot_annotated) {
+    if (!page_context.screenshot_info.has_value()) {
+      page_context.screenshot_info.emplace();
+    }
+    page_context.screenshot_info->set_has_selection_region_in_screenshot(true);
   }
 
   if (page_context.annotated_page_content_result.has_value()) {
@@ -203,7 +226,8 @@ void HandleFetchPageResult(
     if (tab) {
       if (auto* actor_tab_data = actor::ActorTabData::From(tab.get())) {
         actor_tab_data->DidObserveContent(
-            page_context.annotated_page_content_result->proto);
+            *page_context.annotated_page_content_result,
+            actor::ApcSource::kGlic);
       }
     }
 
@@ -227,6 +251,11 @@ void HandleFetchPageResult(
 
     tab_context->annotated_page_data = std::move(annotated_page_data);
   }
+
+  if (page_context.screenshot_info.has_value()) {
+    tab_context->screenshot_info =
+        mojo_base::ProtoWrapper(*page_context.screenshot_info);
+  }
   std::move(callback).Run(
       base::ok(mojom::GetContextResult::NewTabContext(std::move(tab_context))));
 }
@@ -235,7 +264,7 @@ void HandleFetchPageResult(
 
 void FetchPageContext(
     tabs::TabInterface* tab,
-    const mojom::GetTabContextOptions& tab_context_options,
+    const mojom::TabContextOptions& tab_context_options,
     base::OnceCallback<void(
         base::expected<glic::mojom::GetContextResultPtr,
                        page_content_annotations::FetchPageContextErrorDetails>)>
@@ -272,14 +301,16 @@ void FetchPageContext(
 #endif
 
   page_content_annotations::FetchPageContextOptions options;
-  if (tab_context_options.include_inner_text) {
+  if (tab_context_options.inner_text) {
     options.inner_text_bytes_limit = tab_context_options.inner_text_bytes_limit;
   }
-  if (tab_context_options.include_pdf) {
-    options.pdf_size_limit = tab_context_options.pdf_size_limit;
+  if (tab_context_options.pdf_data) {
+    options.pdf_options.emplace(
+        page_content_annotations::PdfOptions::Format::kBytes,
+        tab_context_options.pdf_size_limit);
   }
 
-  if (tab_context_options.include_viewport_screenshot) {
+  if (tab_context_options.viewport_screenshot) {
     // Disable paint preview backend for glic, and capture the viewport only.
     options.screenshot_options =
         page_content_annotations::ScreenshotOptions::ViewportOnly(
@@ -288,7 +319,7 @@ void FetchPageContext(
   }
 
   const bool on_critical_path = true;
-  if (tab_context_options.include_annotated_page_content) {
+  if (tab_context_options.annotated_page_content) {
     if (tab_context_options.annotated_page_content_mode ==
         optimization_guide::proto::
             ANNOTATED_PAGE_CONTENT_MODE_ACTIONABLE_ELEMENTS) {
@@ -311,13 +342,27 @@ void FetchPageContext(
   }
 #endif
 
+  url::Origin main_document_origin =
+      web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+#if BUILDFLAG(IS_ANDROID)
+  // On Android, a PDF tab's page is an empty chrome-native://pdf placeholder
+  // with no website, so its origin is empty (""). Use the origin of the URL
+  // shown in the omnibox (`GetLastCommittedURL()`) instead: for web PDFs this
+  // is the site, same as the PDF document data and desktop. Local PDFs have no
+  // website and stay empty.
+  if (auto* tab_android = TabAndroid::FromWebContents(web_contents);
+      tab_android && tab_android->IsPdf()) {
+    main_document_origin =
+        url::Origin::Create(web_contents->GetLastCommittedURL());
+  }
+#endif
+
   page_content_annotations::FetchPageContext(
       *web_contents, options, std::move(progress_listener),
-      base::BindOnce(
-          &HandleFetchPageResult, tab->GetWeakPtr(), CreateTabData(tab),
-          web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin(),
-          std::move(media_root_node), std::move(callback),
-          std::move(journal_entry), is_screenshot_annotated));
+      base::BindOnce(&HandleFetchPageResult, tab->GetWeakPtr(),
+                     CreateTabData(tab), std::move(main_document_origin),
+                     std::move(media_root_node), std::move(callback),
+                     std::move(journal_entry), is_screenshot_annotated));
 }
 
 }  // namespace glic

@@ -90,7 +90,7 @@ class AppListNudgeControllerTest : public AshTestBase {
 
 TEST_F(AppListNudgeControllerTest, Basic) {
   // Simulate a user login.
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
 
   // The reorder nudge should show 3 times to the users.
   ShowAppListAndWait();
@@ -118,7 +118,7 @@ TEST_F(AppListNudgeControllerTest, Basic) {
 
 TEST_F(AppListNudgeControllerTest, StopShowingNudgeAfterReordering) {
   // Simulate a user login.
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
 
   // The reorder nudge should show for the first time.
   ShowAppListAndWait();
@@ -144,7 +144,7 @@ TEST_F(AppListNudgeControllerTest, StopShowingNudgeAfterReordering) {
 
 TEST_F(AppListNudgeControllerTest, TabletModeVisibilityTest) {
   // Simulate a user login.
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
 
   ShowAppListAndWait();
   EXPECT_TRUE(GetToastContainerView()->IsToastVisible());
@@ -162,7 +162,7 @@ TEST_F(AppListNudgeControllerTest, TabletModeVisibilityTest) {
 
   // Open a window to make the app list invisible. This will update the prefs in
   // nudge controller.
-  std::unique_ptr<aura::Window> window = AshTestBase::CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   wm::ActivateWindow(window.get());
   EXPECT_EQ(2, GetReorderNudgeShownCount());
   // Close the window and return back to app list.
@@ -199,7 +199,7 @@ TEST_F(AppListNudgeControllerTest, TabletModeVisibilityTest) {
 
 TEST_F(AppListNudgeControllerTest, ReorderNudgeDismissButton) {
   // Simulate a user login.
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
 
   ShowAppListAndWait();
   EXPECT_TRUE(GetToastContainerView()->IsToastVisible());
@@ -225,7 +225,7 @@ TEST_F(AppListNudgeControllerTest, ReorderNudgeDismissButton) {
 
 TEST_F(AppListNudgeControllerTest, ReorderUndoCloseButton) {
   // Simulate a user login.
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
 
   ShowAppListAndWait();
 

@@ -9,17 +9,17 @@
 import 'chrome://settings/settings.js';
 
 import type {SettingsCollapseRadioButtonElement, SettingsRadioGroupElement} from 'chrome://settings/lazy_load.js';
-import type {SettingsAiPageElement, SettingsPrefsElement} from 'chrome://settings/settings.js';
-import {CrSettingsPrefs, loadTimeData, Router, routes} from 'chrome://settings/settings.js';
+import type {SettingsAiPageElement} from 'chrome://settings/settings.js';
+import {loadTimeData, PrefService, Router, routes} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
-import {isVisible} from 'chrome://webui-test/test_util.js';
+import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 const PREF_NAME = 'jatter.omnibox.enter_default';
 
 suite('JatterAiPage', function() {
   let page: SettingsAiPageElement;
-  let settingsPrefs: SettingsPrefsElement;
+  let prefService: PrefService;
 
   suiteSetup(function() {
     loadTimeData.overrideValues({
@@ -28,32 +28,26 @@ suite('JatterAiPage', function() {
     });
   });
 
+  setup(async function() {
+    // The real PrefsBrowserProxy (chrome.settingsPrivate), so the page reads
+    // and saves the profile's preferences.
+    PrefService.resetInstanceForTesting();
+    prefService = PrefService.getInstance();
+    await prefService.whenInitialized();
+  });
+
   teardown(function() {
     Router.getInstance().resetRouteForTesting();
   });
 
   async function createPage(showSetting: boolean) {
+    // Read when the page is created, so set it first.
     loadTimeData.overrideValues({showJatterOmniboxEnterDefault: showSetting});
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    // A new, connected settings-prefs for each page (as in AiPageIndex): it
-    // only saves changes while connected, and disconnecting resets it.
-    settingsPrefs = document.createElement('settings-prefs');
-    document.body.appendChild(settingsPrefs);
-    await CrSettingsPrefs.initialized;
     page = document.createElement('settings-ai-page');
-    page.prefs = settingsPrefs.prefs;
-    // Pass the page's changes on to settings-prefs, which saves them, as the
-    // two-way prefs binding in settings-ui does in the app.
-    page.addEventListener('prefs-changed', e => {
-      const {path, value} =
-          (e as CustomEvent<{path?: string, value: unknown}>).detail;
-      if (path) {
-        settingsPrefs.notifyPath(path, value);
-      }
-    });
     Router.getInstance().navigateTo(routes.AI);
     document.body.appendChild(page);
-    await flushTasks();
+    await microtasksFinished();
   }
 
   function option(id: string): SettingsCollapseRadioButtonElement {
@@ -88,7 +82,7 @@ suite('JatterAiPage', function() {
         loadTimeData.getString('jatterOmniboxEnterDefaultTitle'),
         group.groupAriaLabel);
 
-    assertEquals(0, page.getPref(PREF_NAME).value);
+    assertEquals(0, prefService.getPref<number>(PREF_NAME).value);
     assertEquals('0', group.selected);
     assertTrue(option('jatterOmniboxEnterDefaultAuto').checked);
     assertEquals(
@@ -106,12 +100,12 @@ suite('JatterAiPage', function() {
 
     option('jatterOmniboxEnterDefaultJatter').click();
     await flushTasks();
-    assertEquals(2, page.getPref(PREF_NAME).value);
+    assertEquals(2, prefService.getPref<number>(PREF_NAME).value);
     assertEquals(2, await persistedValue());
 
     option('jatterOmniboxEnterDefaultSearch').click();
     await flushTasks();
-    assertEquals(1, page.getPref(PREF_NAME).value);
+    assertEquals(1, prefService.getPref<number>(PREF_NAME).value);
     assertEquals(1, await persistedValue());
 
     option('jatterOmniboxEnterDefaultAuto').click();

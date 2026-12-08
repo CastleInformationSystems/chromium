@@ -6,7 +6,7 @@ import 'chrome://os-settings/lazy_load.js';
 
 import type {SettingsPrivacyHubSubpage} from 'chrome://os-settings/lazy_load.js';
 import {MediaDevicesProxy, PrivacyHubBrowserProxyImpl} from 'chrome://os-settings/lazy_load.js';
-import type {CrLinkRowElement, CrToggleElement, OsSettingsPrivacyPageElement, PaperTooltipElement, SettingsToggleButtonElement} from 'chrome://os-settings/os_settings.js';
+import type {CrLinkRowElement, CrToggleElement, OsSettingsPrivacyPageElement, PaperTooltipElement} from 'chrome://os-settings/os_settings.js';
 import {GeolocationAccessLevel, MetricsConsentBrowserProxyImpl, Router, routes, SecureDnsMode, settingMojom} from 'chrome://os-settings/os_settings.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
@@ -54,6 +54,7 @@ function overriddenValues(privacyHubVersion: string) {
       return {
         showPrivacyHubLocationControl: false,
         showSpeakOnMuteDetectionPage: true,
+        shouldUseMetricsConsentRestructure: false,
       };
     }
     case PrivacyHubVersion.V0AndLocation: {
@@ -63,7 +64,7 @@ function overriddenValues(privacyHubVersion: string) {
       };
     }
     default: {
-      assertNotReached(`Unsupported Privacy Hub version: {privacyHubVersion}`);
+      assertNotReached('Unsupported Privacy Hub version: {privacyHubVersion}');
     }
   }
 }
@@ -100,35 +101,6 @@ function parametrizedPrivacyHubSubpageTestsuite(
     document.body.appendChild(privacyHubSubpage);
     return flushTasks();
   }
-
-  test('Suggested content, pref disabled', () => {
-    // The default state of the pref is disabled.
-    const suggestedContent = privacyHubSubpage.shadowRoot!
-                                 .querySelector<SettingsToggleButtonElement>(
-                                     '#contentRecommendationsToggle');
-    assert(suggestedContent);
-    assertFalse(suggestedContent.checked);
-  });
-
-  test('Suggested content, pref enabled', () => {
-    privacyHubSubpage.prefs = {
-      'settings': {
-        'suggested_content_enabled': {
-          value: true,
-        },
-      },
-      ...PRIVACY_HUB_PREFS,
-    };
-
-    flush();
-
-    // The checkbox reflects the updated pref state.
-    const suggestedContent = privacyHubSubpage.shadowRoot!
-                                 .querySelector<SettingsToggleButtonElement>(
-                                     '#contentRecommendationsToggle');
-    assert(suggestedContent);
-    assertTrue(suggestedContent.checked);
-  });
 
   test('Deep link to Geolocation area on privacy hub', async () => {
     const params = new URLSearchParams();
@@ -238,7 +210,8 @@ suite('<settings-privacy-hub-subpage> AllBuilds app permissions', () => {
     await waitAfterNextRender(privacyHubSubpage);
 
     const cameraToggle = getCameraCrToggle();
-    const cameraPref = privacyHubSubpage.prefs.ash.user.camera_allowed;
+    const cameraPref =
+        privacyHubSubpage.getPref<boolean>('ash.user.camera_allowed');
 
     // Pref and toggle should be in sync and not disabled.
     assertTrue(cameraToggle.checked);
@@ -339,7 +312,8 @@ suite('<settings-privacy-hub-subpage> AllBuilds app permissions', () => {
     await waitAfterNextRender(privacyHubSubpage);
 
     const microphoneToggle = getMicrophoneCrToggle();
-    const microphonePref = privacyHubSubpage.prefs.ash.user.microphone_allowed;
+    const microphonePref =
+        privacyHubSubpage.getPref<boolean>('ash.user.microphone_allowed');
 
     // Pref and toggle should be in sync and not disabled.
     assertTrue(microphoneToggle.checked);
@@ -490,8 +464,8 @@ suite('<settings-privacy-hub-subpage> AllBuilds app permissions', () => {
   });
 
   function setGeolocationAccessLevel(accessLevel: GeolocationAccessLevel) {
-    privacyHubSubpage.set(
-        'prefs.ash.user.geolocation_access_level.value', accessLevel);
+    privacyHubSubpage.setPrefValue(
+        'ash.user.geolocation_access_level', accessLevel);
   }
 
   test('Camera toggle initially force disabled', async () => {
@@ -544,7 +518,7 @@ suite('<settings-privacy-hub-subpage> AllBuilds app permissions', () => {
   test('Geolocation row subtext', async () => {
     // Location should be allowed by default
     assertEquals(
-        privacyHubSubpage.prefs.ash.user.geolocation_access_level.value,
+        privacyHubSubpage.getPref('ash.user.geolocation_access_level').value,
         GeolocationAccessLevel.ALLOWED);
     assertEquals(
         privacyHubSubpage.i18n('geolocationAreaAllowedSubtext'),
@@ -554,7 +528,7 @@ suite('<settings-privacy-hub-subpage> AllBuilds app permissions', () => {
     setGeolocationAccessLevel(GeolocationAccessLevel.ONLY_ALLOWED_FOR_SYSTEM);
     await waitAfterNextRender(privacyHubSubpage);
     assertEquals(
-        privacyHubSubpage.prefs.ash.user.geolocation_access_level.value,
+        privacyHubSubpage.getPref('ash.user.geolocation_access_level').value,
         GeolocationAccessLevel.ONLY_ALLOWED_FOR_SYSTEM);
     assertEquals(
         privacyHubSubpage.i18n('geolocationAreaOnlyAllowedForSystemSubtext'),
@@ -564,7 +538,7 @@ suite('<settings-privacy-hub-subpage> AllBuilds app permissions', () => {
     setGeolocationAccessLevel(GeolocationAccessLevel.DISALLOWED);
     await waitAfterNextRender(privacyHubSubpage);
     assertEquals(
-        privacyHubSubpage.prefs.ash.user.geolocation_access_level.value,
+        privacyHubSubpage.getPref('ash.user.geolocation_access_level').value,
         GeolocationAccessLevel.DISALLOWED);
     assertEquals(
         privacyHubSubpage.i18n('geolocationAreaDisallowedSubtext'),
@@ -605,6 +579,9 @@ function testsuiteForMetricsConsentToggle() {
   let metricsConsentBrowserProxy: TestMetricsConsentBrowserProxy;
 
   setup(() => {
+    loadTimeData.overrideValues({
+      shouldUseMetricsConsentRestructure: false,
+    });
     metricsConsentBrowserProxy = new TestMetricsConsentBrowserProxy();
     MetricsConsentBrowserProxyImpl.setInstanceForTesting(
         metricsConsentBrowserProxy);
@@ -620,7 +597,12 @@ function testsuiteForMetricsConsentToggle() {
     document.body.appendChild(settingsPage);
     flush();
 
-    await metricsConsentBrowserProxy.whenCalled('getMetricsConsentState');
+    // The metrics consent toggle is only included in the page when the
+    // restructure flag is false. It is this toggle that calls
+    // 'getMetricsConsentState' on initialization.
+    if (!loadTimeData.getBoolean('shouldUseMetricsConsentRestructure')) {
+      await metricsConsentBrowserProxy.whenCalled('getMetricsConsentState');
+    }
     await waitAfterNextRender(settingsPage);
     flush();
   }
@@ -644,6 +626,19 @@ function testsuiteForMetricsConsentToggle() {
             'Send usage toggle should only be visible here when privacy hub' +
                 ' is hidden.');
       });
+
+  test('hidden when metrics consent restructure is enabled', async () => {
+    loadTimeData.overrideValues({shouldUseMetricsConsentRestructure: true});
+    settingsPage.remove();
+    await setUpPage(USER_METRICS_CONSENT_PREF_NAME, true);
+
+    const element =
+        settingsPage.shadowRoot!.querySelector('#metricsConsentToggle');
+    assertEquals(
+        null, element,
+        'Send usage toggle should not be visible when metrics consent' +
+            ' restructure is enabled.');
+  });
 
   test(
       'Send usage stats toggle visibility in settings-privacy-hub-subpage',

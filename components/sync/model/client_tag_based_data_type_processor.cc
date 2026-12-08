@@ -5,21 +5,28 @@
 #include "components/sync/model/client_tag_based_data_type_processor.h"
 
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/debug/alias.h"
-#include "base/feature_list.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/not_fatal_until.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/memory_usage_estimator.h"
 #include "base/trace_event/trace_event.h"
+#include "base/types/expected.h"
 #include "components/sync/base/client_tag_hash.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/data_type_histogram.h"
@@ -29,9 +36,11 @@
 #include "components/sync/engine/data_type_activation_response.h"
 #include "components/sync/engine/data_type_processor_metrics.h"
 #include "components/sync/engine/data_type_processor_proxy.h"
+#include "components/sync/model/attachment_uploader.h"
 #include "components/sync/model/client_tag_based_remote_update_handler.h"
 #include "components/sync/model/data_type_activation_request.h"
 #include "components/sync/model/data_type_local_change_processor.h"
+#include "components/sync/model/data_type_sync_bridge.h"
 #include "components/sync/model/processor_entity.h"
 #include "components/sync/model/type_entities_count.h"
 #include "components/sync/protocol/data_type_state.pb.h"
@@ -43,61 +52,12 @@
 #include "components/sync/protocol/unique_position.pb.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+#include "url/gurl.h"
 
 namespace syncer {
 namespace {
 
-// A kill switch for clearing metadata for full update data types if they have
-// any unsynced entities.
-BASE_FEATURE(kSyncClearMetadataOnUnsyncedEntitiesForFullUpdateTypes,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 const char kErrorSiteHistogramPrefix[] = "Sync.DataTypeErrorSite.";
-
-enum class SyncMetadataConsistency {
-  // Stored metadata is consistent with the activation request.
-  kMetadataConsistent,
-
-  // The following cases will result in metadata being cleared.
-  kCacheGuidMismatch,
-  kDataTypeIdMismatch,
-
-  // The following cases won't result in metadata being cleared.
-  kEmptyPersistedAuthenticatedGaiaId,
-  kAuthenticatedGaiaIdMismatch,
-};
-
-SyncMetadataConsistency GetSyncMetadataConsistency(
-    const sync_pb::DataTypeState& data_type_state,
-    const DataTypeActivationRequest& activation_request,
-    DataType type) {
-  // Check for a mismatch between the cache guid or the data type id stored
-  // in `data_type_state` and the one received from sync. A mismatch indicates
-  // that the stored metadata are invalid (e.g. has been manipulated) and
-  // don't belong to the current syncing client.
-  if (data_type_state.cache_guid() != activation_request.cache_guid) {
-    return SyncMetadataConsistency::kCacheGuidMismatch;
-  }
-
-  if (data_type_state.progress_marker().data_type_id() !=
-      GetSpecificsFieldNumberFromDataType(type)) {
-    return SyncMetadataConsistency::kDataTypeIdMismatch;
-  }
-
-  // Check for a mismatch in authenticated account id. The id can change after
-  // restart (and this does not mean the account has changed, this is checked
-  // above by cache_guid mismatch).
-  if (data_type_state.authenticated_obfuscated_gaia_id().empty()) {
-    return SyncMetadataConsistency::kEmptyPersistedAuthenticatedGaiaId;
-  }
-
-  if (data_type_state.authenticated_obfuscated_gaia_id() !=
-      activation_request.authenticated_gaia_id.ToString()) {
-    return SyncMetadataConsistency::kAuthenticatedGaiaIdMismatch;
-  }
-
-  return SyncMetadataConsistency::kMetadataConsistent;
-}
 
 size_t CountDuplicateClientTags(const EntityMetadataMap& metadata_map) {
   absl::flat_hash_set<std::string> client_tag_hashes;
@@ -159,6 +119,24 @@ absl::flat_hash_set<ClientTagHash> GetClientTagHashes(
     client_tag_hashes.insert(update.entity.client_tag_hash);
   }
   return client_tag_hashes;
+}
+
+// Aborts any in-flight attachment uploads in `entity_tracker` while retaining
+// `pending_upload` metadata and staging files so uploads can be resumed later.
+void PausePendingAttachmentUploads(ProcessorEntityTracker& entity_tracker) {
+  for (ProcessorEntity* entity :
+       entity_tracker.GetEntitiesWithPendingAttachmentUploads()) {
+    entity->PauseAttachmentUpload();
+  }
+}
+
+// Aborts any in-flight attachment uploads in `entity_tracker`, clears
+// `pending_upload` metadata, and deletes staging files on disk.
+void ClearPendingAttachmentUploads(ProcessorEntityTracker& entity_tracker) {
+  for (ProcessorEntity* entity :
+       entity_tracker.GetEntitiesWithPendingAttachmentUploads()) {
+    entity->ClearPendingAttachmentUpload();
+  }
 }
 
 }  // namespace
@@ -266,6 +244,12 @@ void ClientTagBasedDataTypeProcessor::ConnectIfReady() {
   CHECK(!pending_clear_metadata_);
 
   ClearPersistedMetadataIfInconsistentWithActivationRequest();
+  if (model_error_) {
+    // Clearing metadata may have reported a model error, which already invoked
+    // `error_handler` and reset `start_callback_`.
+    CHECK(!start_callback_);
+    return;
+  }
 
   auto activation_response = std::make_unique<DataTypeActivationResponse>();
   if (!entity_tracker_) {
@@ -308,10 +292,17 @@ void ClientTagBasedDataTypeProcessor::ConnectIfReady() {
 
   if (entity_tracker_) {
     activation_response->data_type_state = entity_tracker_->data_type_state();
+    // Safe to call synchronously even when `ConnectIfReady()` is reached from
+    // `ModelReadyToSync()`: `AttachmentUploader` guarantees that its callbacks
+    // are never invoked synchronously, so this never re-enters `bridge_`.
+    StartOrResumePendingAttachmentUploads();
   }
 
   CHECK_EQ(activation_response->data_type_state.cache_guid(),
            activation_request_.cache_guid);
+  CHECK_EQ(
+      activation_response->data_type_state.authenticated_obfuscated_gaia_id(),
+      activation_request_.authenticated_gaia_id.ToString());
 
   activation_response->type_processor =
       std::make_unique<DataTypeProcessorProxy>(
@@ -414,7 +405,8 @@ void ClientTagBasedDataTypeProcessor::ClearAllMetadataAndResetStateImpl(
   // Reset all the internal state of the processor.
   ResetState(CLEAR_METADATA);
 
-  if (activation_request_.IsValid()) {
+  // Do not notify the bridge if a model error occurred while clearing metadata.
+  if (activation_request_.IsValid() && !model_error_) {
     // If OnSyncStarting() already was called, notify the bridge again.
     bridge_->OnSyncStarting(activation_request_);
   }
@@ -464,21 +456,16 @@ void ClientTagBasedDataTypeProcessor::ReportErrorImpl(const ModelError& error,
     return;
   }
 
-  const std::string type_suffix = DataTypeToHistogramSuffix(type_);
-  base::UmaHistogramEnumeration(kErrorSiteHistogramPrefix + type_suffix, site);
+  const std::string_view type_suffix = DataTypeToHistogramSuffix(type_);
+  base::UmaHistogramEnumeration(
+      base::StrCat({kErrorSiteHistogramPrefix, type_suffix}), site);
 
   if (dump_stack_) {
     // Upload a stack trace if possible.
     dump_stack_.Run();
   }
 
-  if (IsConnected()) {
-    DisconnectSync();
-  } else {
-    // There could be in-flight connection requests that would eventually invoke
-    // ConnectSync(), unless cancelled here.
-    weak_ptr_factory_for_worker_.InvalidateWeakPtrs();
-  }
+  DisconnectSync();
 
   model_error_ = error;
 
@@ -520,25 +507,49 @@ void ClientTagBasedDataTypeProcessor::ConnectSync(
 
   worker_ = std::move(worker);
 
+  StartOrResumePendingAttachmentUploads();
   NudgeForCommitIfNeeded();
 }
 
 void ClientTagBasedDataTypeProcessor::DisconnectSync() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(IsConnected());
+
+  weak_ptr_factory_for_worker_.InvalidateWeakPtrs();
+  if (!IsConnected()) {
+    return;
+  }
 
   DVLOG(1) << "Disconnecting sync for " << DataTypeToDebugString(type_);
-  weak_ptr_factory_for_worker_.InvalidateWeakPtrs();
   worker_.reset();
 
   if (entity_tracker_) {
     entity_tracker_->ClearTransientSyncState();
+    PausePendingAttachmentUploads(*entity_tracker_);
   }
 }
 
 void ClientTagBasedDataTypeProcessor::Put(
     const std::string& storage_key,
     std::unique_ptr<EntityData> data,
+    MetadataChangeList* metadata_change_list) {
+  PutImpl(storage_key, std::move(data), /*attachment_file_path=*/std::nullopt,
+          metadata_change_list);
+}
+
+void ClientTagBasedDataTypeProcessor::PutWithAttachment(
+    const std::string& storage_key,
+    std::unique_ptr<EntityData> data,
+    const base::FilePath& attachment_file_path,
+    MetadataChangeList* metadata_change_list) {
+  CHECK(!attachment_file_path.empty()) << DataTypeToDebugString(type_);
+  PutImpl(storage_key, std::move(data), attachment_file_path,
+          metadata_change_list);
+}
+
+void ClientTagBasedDataTypeProcessor::PutImpl(
+    const std::string& storage_key,
+    std::unique_ptr<EntityData> data,
+    base::optional_ref<const base::FilePath> attachment_file_path,
     MetadataChangeList* metadata_change_list) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(IsAllowingChanges()) << DataTypeToDebugString(type_);
@@ -547,13 +558,28 @@ void ClientTagBasedDataTypeProcessor::Put(
   CHECK(bridge_->SupportsIncrementalUpdates());
   CHECK(data) << DataTypeToDebugString(type_);
   CHECK(!data->is_deleted()) << DataTypeToDebugString(type_);
+  CHECK(base::IsStringUTF8(data->name), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
   CHECK(!data->specifics.has_encrypted()) << DataTypeToDebugString(type_);
   CHECK(!storage_key.empty()) << DataTypeToDebugString(type_);
   CHECK_EQ(type_, GetDataTypeFromSpecifics(data->specifics))
       << DataTypeToDebugString(type_);
+  // Commit-only bridges do not receive remote updates and implement
+  // `IsEntityDataValid()` as `NOTREACHED()`.
+  if (!CommitOnlyTypes().Has(type_)) {
+    CHECK(bridge_->IsEntityDataValid(*data), base::NotFatalUntil::M162)
+        << DataTypeToDebugString(type_);
+  }
+
+  base::ScopedClosureRunner attachment_file_deleter;
+  if (attachment_file_path.has_value()) {
+    attachment_file_deleter.ReplaceClosure(base::BindOnce(
+        &ProcessorEntity::DeleteAttachmentFileAsync, *attachment_file_path));
+  }
 
   if (!entity_tracker_) {
-    // Ignore changes before the initial sync is done.
+    // Ignore changes before the initial sync is done; `attachment_file_deleter`
+    // deletes any staging file whose ownership was transferred.
     return;
   }
 
@@ -599,7 +625,7 @@ void ClientTagBasedDataTypeProcessor::Put(
     // been sent to the server yet, and the bridge is trying to re-create this
     // entity with a new storage key. In such case, we should reuse the existing
     // entity.
-    entity = entity_tracker_->GetEntityForTagHash(data->client_tag_hash);
+    entity = entity_tracker_->GetEntityForClientTagHash(data->client_tag_hash);
     if (entity != nullptr) {
       CHECK(storage_key != entity->storage_key());
       if (!entity->metadata().is_deleted()) {
@@ -609,6 +635,7 @@ void ClientTagBasedDataTypeProcessor::Put(
         UMA_HISTOGRAM_ENUMERATION("Sync.DataTypeOrphanMetadata.Put",
                                   DataTypeHistogramValue(type_));
       }
+      entity->ClearPendingAttachmentUpload();
       // Remove the old storage key from the tracker and the corresponding
       // metadata record.
       metadata_change_list->ClearMetadata(entity->storage_key());
@@ -624,16 +651,26 @@ void ClientTagBasedDataTypeProcessor::Put(
         data->modification_time = data->creation_time;
       }
 
-      entity = entity_tracker_->AddUnsyncedLocal(storage_key, std::move(data),
+      entity = entity_tracker_->AddLocalCreation(storage_key, std::move(data),
                                                  std::move(trimmed_specifics),
                                                  std::move(unique_position));
     }
-  } else if (entity->MatchesData(*data)) {
-    // Ignore changes that don't actually change anything.
+  } else if (!attachment_file_path.has_value() && entity->MatchesData(*data)) {
+    // Ignore changes that don't actually change anything, i.e. when no new
+    // attachment is provided and `data` matches the tracked specifics.
     return;
   } else {
     entity->RecordLocalUpdate(std::move(data), std::move(trimmed_specifics),
                               std::move(unique_position));
+  }
+
+  if (attachment_file_path.has_value()) {
+    // Disarm the early-return cleanup guard now that `entity` takes ownership
+    // of the staging file's lifecycle (deleting it once the upload completes
+    // or is cancelled).
+    std::ignore = attachment_file_deleter.Release();
+    entity->RecordAttachmentUploadQueued(*attachment_file_path);
+    StartOrResumeAttachmentUpload(*entity);
   }
 
   CHECK(entity->IsUnsynced());
@@ -653,6 +690,8 @@ void ClientTagBasedDataTypeProcessor::Delete(
   // Writes are only supported for data types with incremental updates. See
   // crbug.com/40668179 for details.
   CHECK(bridge_->SupportsIncrementalUpdates());
+  CHECK(!storage_key.empty(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
 
   if (!entity_tracker_) {
     // Ignore changes before the initial sync is done.
@@ -686,7 +725,7 @@ void ClientTagBasedDataTypeProcessor::UpdateStorageKey(
   CHECK(entity_tracker_);
 
   const ProcessorEntity* entity =
-      entity_tracker_->GetEntityForTagHash(client_tag_hash);
+      entity_tracker_->GetEntityForClientTagHash(client_tag_hash);
   CHECK(entity);
 
   CHECK(entity->storage_key().empty());
@@ -697,6 +736,8 @@ void ClientTagBasedDataTypeProcessor::UpdateStorageKey(
 
 void ClientTagBasedDataTypeProcessor::UntrackEntityForStorageKey(
     const std::string& storage_key) {
+  CHECK(!storage_key.empty(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
   if (!entity_tracker_) {
     // Ignore changes before the initial sync is done.
     return;
@@ -724,6 +765,8 @@ ClientTagBasedDataTypeProcessor::GetAllTrackedStorageKeys() const {
 
 bool ClientTagBasedDataTypeProcessor::IsEntityUnsynced(
     const std::string& storage_key) const {
+  CHECK(!storage_key.empty(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
   if (!entity_tracker_) {
     return false;
   }
@@ -739,6 +782,8 @@ bool ClientTagBasedDataTypeProcessor::IsEntityUnsynced(
 
 base::Time ClientTagBasedDataTypeProcessor::GetEntityCreationTime(
     const std::string& storage_key) const {
+  CHECK(!storage_key.empty(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
   if (!entity_tracker_) {
     return base::Time();
   }
@@ -753,6 +798,8 @@ base::Time ClientTagBasedDataTypeProcessor::GetEntityCreationTime(
 
 base::Time ClientTagBasedDataTypeProcessor::GetEntityModificationTime(
     const std::string& storage_key) const {
+  CHECK(!storage_key.empty(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
   if (!entity_tracker_) {
     return base::Time();
   }
@@ -784,9 +831,11 @@ void ClientTagBasedDataTypeProcessor::NudgeForCommitIfNeeded() {
 
 void ClientTagBasedDataTypeProcessor::GetLocalChanges(
     size_t max_entries,
+    size_t max_target_specifics_bytes,
     GetLocalChangesCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK_GT(max_entries, 0U);
+  CHECK_GT(max_target_specifics_bytes, 0U);
   CHECK(IsConnected());
   CHECK(!model_error_);
 
@@ -798,7 +847,8 @@ void ClientTagBasedDataTypeProcessor::GetLocalChanges(
   // In some cases local changes may be requested before entity tracker is
   // loaded. Just invoke the callback with empty list.
   if (!entity_tracker_) {
-    std::move(callback).Run(CommitRequestDataList());
+    std::move(callback).Run(CommitRequestDataList(),
+                            /*has_more_local_changes=*/false);
     return;
   }
 
@@ -826,7 +876,8 @@ void ClientTagBasedDataTypeProcessor::GetLocalChanges(
     ConsumeDataBatch(std::move(storage_keys_to_load), std::move(data_batch));
   }
 
-  CommitLocalChanges(max_entries, std::move(callback));
+  CommitLocalChanges(max_entries, max_target_specifics_bytes,
+                     std::move(callback));
 }
 
 void ClientTagBasedDataTypeProcessor::OnCommitCompleted(
@@ -858,15 +909,13 @@ void ClientTagBasedDataTypeProcessor::OnCommitCompleted(
 
   for (const CommitResponseData& data : committed_response_list) {
     ProcessorEntity* entity =
-        entity_tracker_->GetEntityForTagHash(data.client_tag_hash);
+        entity_tracker_->GetEntityForClientTagHash(data.client_tag_hash);
     if (entity == nullptr) {
       // This can happen (rarely) if the entity got untracked while a Commit was
       // ongoing, or if the server sent a bogus response (unlikely).
       DLOG(ERROR) << "Received commit response for missing item."
                   << " type: " << DataTypeToDebugString(type_)
                   << " client_tag_hash: " << data.client_tag_hash;
-      base::UmaHistogramEnumeration("Sync.CommitResponseForUnknownEntity",
-                                    DataTypeHistogramValue(type_));
       continue;
     }
 
@@ -971,6 +1020,12 @@ void ClientTagBasedDataTypeProcessor::OnUpdateReceived(
     ReportIfError(OnFullUpdateReceived(data_type_state, std::move(updates),
                                        std::move(gc_directive)),
                   ErrorSite::kApplyFullUpdates);
+  } else if (gc_directive && gc_directive->clear_metadata()) {
+    OverrideAllServerMetadataToForceApplyUpdates(updates);
+    ReportIfError(
+        ApplyFullUpdateAsIncrementalUpdate(data_type_state, std::move(updates),
+                                           std::move(gc_directive.value())),
+        ErrorSite::kApplyIncrementalUpdatesWithClearAllDirective);
   } else if (!HasClearAllDirective(gc_directive)) {
     // Incremental update or empty update with sync metadata only (e.g. progress
     // marker).
@@ -1005,10 +1060,8 @@ void ClientTagBasedDataTypeProcessor::OnUpdateReceived(
 
   CHECK(entity_tracker_);
   // If there were entities with empty storage keys, they should have been
-  // updated by bridge as part of ApplyIncrementalSyncChanges.
-  // TODO(crbug.com/339260002): This check used to trigger sometimes; verify
-  // whether it still does after crrev.com/c/6979865.
-  DUMP_WILL_BE_CHECK(entity_tracker_->AllStorageKeysPopulated());
+  // updated by the bridge as part of ApplyIncrementalSyncChanges.
+  CHECK(entity_tracker_->AllStorageKeysPopulated());
   // There may be new reasons to commit by the time this function is done.
   NudgeForCommitIfNeeded();
 }
@@ -1123,7 +1176,7 @@ ProcessorEntity* ClientTagBasedDataTypeProcessor::TrackEntityUponFullUpdate(
   // TODO(crbug.com/41406929): The CreateEntity() call below assumes that no
   // entity with this client_tag_hash exists already, but in some cases it
   // does.
-  if (entity_tracker_->GetEntityForTagHash(client_tag_hash)) {
+  if (entity_tracker_->GetEntityForClientTagHash(client_tag_hash)) {
     DLOG(ERROR) << "Received duplicate client_tag_hash " << client_tag_hash
                 << " for " << DataTypeToDebugString(type_);
   }
@@ -1146,6 +1199,7 @@ std::optional<ModelError> ClientTagBasedDataTypeProcessor::OnFullUpdateReceived(
   std::unique_ptr<MetadataChangeList> metadata_changes =
       bridge_->CreateMetadataChangeList();
   CHECK(model_ready_to_sync_);
+  CHECK(!model_error_);
 
   // Check that the worker correctly marked initial sync as (at least) partially
   // done for this update.
@@ -1194,6 +1248,9 @@ std::optional<ModelError> ClientTagBasedDataTypeProcessor::OnFullUpdateReceived(
   // If there is already an error (this can happen if one of the metadata
   // writes failed), don't even send the data to the bridge.
   if (model_error_) {
+    // Do not call metadata_changes->DropAllChanges() here because the in-memory
+    // implementation of MetadataChangeList is not expected to cause any errors,
+    // and the other implementations don't support this method.
     return model_error_;
   }
 
@@ -1241,6 +1298,22 @@ void ClientTagBasedDataTypeProcessor::ConsumeDataBatch(
         entity_tracker_->GetEntityForStorageKey(storage_key);
     // If the entity wasn't deleted or updated with new commit.
     if (entity != nullptr && entity->RequiresCommitData()) {
+      CHECK(data) << DataTypeToDebugString(type_);
+      CHECK(!data->is_deleted(), base::NotFatalUntil::M162)
+          << DataTypeToDebugString(type_);
+      CHECK(base::IsStringUTF8(data->name), base::NotFatalUntil::M162)
+          << DataTypeToDebugString(type_);
+      CHECK(!data->specifics.has_encrypted(), base::NotFatalUntil::M162)
+          << DataTypeToDebugString(type_);
+      CHECK_EQ(type_, GetDataTypeFromSpecifics(data->specifics),
+               base::NotFatalUntil::M162)
+          << DataTypeToDebugString(type_);
+      // Commit-only bridges do not receive remote updates and implement
+      // `IsEntityDataValid()` as `NOTREACHED()`.
+      if (!CommitOnlyTypes().Has(type_)) {
+        CHECK(bridge_->IsEntityDataValid(*data), base::NotFatalUntil::M162)
+            << DataTypeToDebugString(type_);
+      }
       // SetCommitData will update EntityData's fields with values from
       // metadata.
       entity->SetCommitData(std::move(data));
@@ -1288,12 +1361,14 @@ void ClientTagBasedDataTypeProcessor::ConsumeDataBatch(
 
 void ClientTagBasedDataTypeProcessor::CommitLocalChanges(
     size_t max_entries,
+    size_t max_target_specifics_bytes,
     GetLocalChangesCallback callback) {
   CHECK(!model_error_);
   CHECK(entity_tracker_);
   // Prepares entities commit request data for entities which are
   // out of sync with the sync thread.
   CommitRequestDataList commit_requests;
+  size_t specifics_bytes = 0;
   // TODO(rlarocque): Do something smarter than iterate here.
   std::vector<ProcessorEntity*> entities =
       entity_tracker_->GetEntitiesWithLocalChanges(max_entries);
@@ -1301,13 +1376,17 @@ void ClientTagBasedDataTypeProcessor::CommitLocalChanges(
     if (entity->RequiresCommitRequest() && !entity->RequiresCommitData()) {
       auto request = std::make_unique<CommitRequestData>();
       entity->InitializeCommitRequestData(request.get());
+      specifics_bytes += request->entity->specifics.ByteSizeLong();
       commit_requests.push_back(std::move(request));
-      if (commit_requests.size() >= max_entries) {
+      if (commit_requests.size() >= max_entries ||
+          specifics_bytes >= max_target_specifics_bytes) {
         break;
       }
     }
   }
-  std::move(callback).Run(std::move(commit_requests));
+  std::move(callback).Run(
+      std::move(commit_requests),
+      /*has_more_local_changes=*/entity_tracker_->HasLocalChanges());
 }
 
 size_t ClientTagBasedDataTypeProcessor::EstimateMemoryUsage() const {
@@ -1336,18 +1415,19 @@ bool ClientTagBasedDataTypeProcessor::IsModelReadyToSyncForTest() const {
   return model_ready_to_sync_;
 }
 
+void ClientTagBasedDataTypeProcessor::SetAttachmentUploaderForTest(
+    std::unique_ptr<AttachmentUploader> attachment_uploader) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  attachment_uploader_ = std::move(attachment_uploader);
+  StartOrResumePendingAttachmentUploads();
+}
+
 void ClientTagBasedDataTypeProcessor::ExpireAllEntries(
     MetadataChangeList* metadata_changes) {
   CHECK(metadata_changes);
   CHECK(entity_tracker_);
 
-  std::vector<std::string> storage_key_to_be_deleted;
-  for (const ProcessorEntity* entity :
-       entity_tracker_->GetAllEntitiesIncludingTombstones()) {
-    storage_key_to_be_deleted.push_back(entity->storage_key());
-  }
-
-  for (const std::string& key : storage_key_to_be_deleted) {
+  for (const std::string& key : entity_tracker_->GetAllStorageKeys()) {
     RemoveEntity(key, metadata_changes);
   }
 }
@@ -1368,13 +1448,16 @@ void ClientTagBasedDataTypeProcessor::ResetState(
     case KEEP_METADATA:
       break;
     case CLEAR_METADATA:
+      if (entity_tracker_) {
+        // Abort any in-flight attachment uploads and delete their staged files
+        // on disk before destroying `entity_tracker_`.
+        ClearPendingAttachmentUploads(*entity_tracker_);
+      }
       entity_tracker_.reset();
       break;
   }
 
-  if (IsConnected()) {
-    DisconnectSync();
-  }
+  DisconnectSync();
 }
 
 void ClientTagBasedDataTypeProcessor::GetUnsyncedDataCount(
@@ -1401,7 +1484,7 @@ void ClientTagBasedDataTypeProcessor::GetAllNodesForDebugging(
   }
 
   base::ListValue all_nodes;
-  std::string type_string = DataTypeToDebugString(type_);
+  std::string_view type_string = DataTypeToDebugString(type_);
 
   while (batch->HasNext()) {
     auto [storage_key, data] = batch->Next();
@@ -1501,15 +1584,11 @@ bool ClientTagBasedDataTypeProcessor::ShouldClearPersistedMetadata(
   // Check that there are no empty/missing storage keys.
   for (const auto& [storage_key, _] : metadata_map) {
     if (storage_key.empty()) {
-      base::UmaHistogramEnumeration("Sync.ClearMetadataDueToEmptyStorageKey",
-                                    DataTypeHistogramValue(type_));
       return true;
     }
   }
 
-  if (!bridge_->SupportsIncrementalUpdates() &&
-      base::FeatureList::IsEnabled(
-          kSyncClearMetadataOnUnsyncedEntitiesForFullUpdateTypes)) {
+  if (!bridge_->SupportsIncrementalUpdates()) {
     for (const auto& [_, entity_metadata] : metadata_map) {
       // Bridges that do not support incremental updates (i.e. full-update
       // types) must be read-only and therefore should not have any unsynced
@@ -1532,32 +1611,23 @@ void ClientTagBasedDataTypeProcessor::
     return;
   }
 
-  const SyncMetadataConsistency sync_metadata_consistency =
-      GetSyncMetadataConsistency(entity_tracker_->data_type_state(),
-                                 activation_request_, type_);
+  const sync_pb::DataTypeState& data_type_state =
+      entity_tracker_->data_type_state();
 
-  switch (sync_metadata_consistency) {
-    case SyncMetadataConsistency::kMetadataConsistent:
-      break;
-    case SyncMetadataConsistency::kEmptyPersistedAuthenticatedGaiaId:
-    case SyncMetadataConsistency::kAuthenticatedGaiaIdMismatch: {
-      // Fix the field in place.
-      // TODO(crbug.com/40897441): This doesn't fit the method name. It's also
-      // not clear if this codepath is even required.
-      sync_pb::DataTypeState update_data_type_state =
-          entity_tracker_->data_type_state();
-      update_data_type_state.set_authenticated_obfuscated_gaia_id(
-          activation_request_.authenticated_gaia_id.ToString());
-      entity_tracker_->set_data_type_state(update_data_type_state);
-      break;
-    }
-    // Deeper issues where we need to restart sync for this type.
-    case SyncMetadataConsistency::kCacheGuidMismatch:
-    case SyncMetadataConsistency::kDataTypeIdMismatch:
-      ClearAllTrackedMetadataAndResetState();
-      // Not having `entity_tracker_` results in doing the initial sync again.
-      CHECK(!entity_tracker_);
-      break;
+  // Check for a mismatch between the cache guid, authenticated gaia id, or the
+  // data type id stored in `data_type_state` and the one received from sync. A
+  // mismatch indicates that the stored metadata are invalid (e.g. has been
+  // manipulated) and don't belong to the current syncing client. Note that for
+  // local sync, both `authenticated_obfuscated_gaia_id()` and
+  // `activation_request_.authenticated_gaia_id` are expected to be empty.
+  if (data_type_state.cache_guid() != activation_request_.cache_guid ||
+      data_type_state.authenticated_obfuscated_gaia_id() !=
+          activation_request_.authenticated_gaia_id.ToString() ||
+      data_type_state.progress_marker().data_type_id() !=
+          GetSpecificsFieldNumberFromDataType(type_)) {
+    ClearAllTrackedMetadataAndResetState();
+    // Not having `entity_tracker_` results in doing the initial sync again.
+    CHECK(!entity_tracker_);
   }
 }
 
@@ -1598,6 +1668,8 @@ sync_pb::UniquePosition ClientTagBasedDataTypeProcessor::UniquePositionAfter(
     const ClientTagHash& target_client_tag_hash) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(entity_tracker_);
+  CHECK(bridge_->SupportsUniquePositions(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
 
   UniquePosition position_before = UniquePosition::FromProto(
       GetUniquePositionForStorageKey(storage_key_before));
@@ -1606,7 +1678,7 @@ sync_pb::UniquePosition ClientTagBasedDataTypeProcessor::UniquePositionAfter(
   }
 
   const ProcessorEntity* target_entity =
-      entity_tracker_->GetEntityForTagHash(target_client_tag_hash);
+      entity_tracker_->GetEntityForClientTagHash(target_client_tag_hash);
   if (ShouldReuseTrackedUniquePositionFor(target_entity, position_before,
                                           UniquePosition())) {
     CHECK(target_entity);
@@ -1623,6 +1695,8 @@ sync_pb::UniquePosition ClientTagBasedDataTypeProcessor::UniquePositionBefore(
     const ClientTagHash& target_client_tag_hash) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(entity_tracker_);
+  CHECK(bridge_->SupportsUniquePositions(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
 
   UniquePosition position_after = UniquePosition::FromProto(
       GetUniquePositionForStorageKey(storage_key_after));
@@ -1631,7 +1705,7 @@ sync_pb::UniquePosition ClientTagBasedDataTypeProcessor::UniquePositionBefore(
   }
 
   const ProcessorEntity* target_entity =
-      entity_tracker_->GetEntityForTagHash(target_client_tag_hash);
+      entity_tracker_->GetEntityForClientTagHash(target_client_tag_hash);
   if (ShouldReuseTrackedUniquePositionFor(target_entity, UniquePosition(),
                                           position_after)) {
     CHECK(target_entity);
@@ -1649,6 +1723,8 @@ sync_pb::UniquePosition ClientTagBasedDataTypeProcessor::UniquePositionBetween(
     const ClientTagHash& target_client_tag_hash) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(entity_tracker_);
+  CHECK(bridge_->SupportsUniquePositions(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
 
   UniquePosition position_before = UniquePosition::FromProto(
       GetUniquePositionForStorageKey(storage_key_before));
@@ -1672,7 +1748,7 @@ sync_pb::UniquePosition ClientTagBasedDataTypeProcessor::UniquePositionBetween(
   }
 
   const ProcessorEntity* target_entity =
-      entity_tracker_->GetEntityForTagHash(target_client_tag_hash);
+      entity_tracker_->GetEntityForClientTagHash(target_client_tag_hash);
   if (ShouldReuseTrackedUniquePositionFor(target_entity, position_before,
                                           position_after)) {
     CHECK(target_entity);
@@ -1690,9 +1766,11 @@ ClientTagBasedDataTypeProcessor::UniquePositionForInitialEntity(
     const ClientTagHash& target_client_tag_hash) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(entity_tracker_);
+  CHECK(bridge_->SupportsUniquePositions(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
 
   const ProcessorEntity* target_entity =
-      entity_tracker_->GetEntityForTagHash(target_client_tag_hash);
+      entity_tracker_->GetEntityForClientTagHash(target_client_tag_hash);
   if (ShouldReuseTrackedUniquePositionFor(target_entity, UniquePosition(),
                                           UniquePosition())) {
     CHECK(target_entity);
@@ -1709,6 +1787,8 @@ ClientTagBasedDataTypeProcessor::GetUniquePositionForStorageKey(
     const std::string& storage_key) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(entity_tracker_);
+  CHECK(bridge_->SupportsUniquePositions(), base::NotFatalUntil::M162)
+      << DataTypeToDebugString(type_);
 
   ProcessorEntity* entity =
       entity_tracker_->GetEntityForStorageKey(storage_key);
@@ -1778,7 +1858,7 @@ ClientTagBasedDataTypeProcessor::ApplyFullUpdateAsIncrementalUpdate(
     sync_pb::GarbageCollectionDirective gc_directive) {
   // The initial sync must be handled by a normal full update path.
   CHECK(IsTrackingMetadata());
-  CHECK(HasClearAllDirective(gc_directive));
+  CHECK(HasClearAllDirective(gc_directive) || gc_directive.clear_metadata());
 
   const absl::flat_hash_set<ClientTagHash> updated_client_tag_hashes =
       GetClientTagHashes(updates);
@@ -1834,6 +1914,156 @@ ClientTagBasedDataTypeProcessor::ApplyFullUpdateAsIncrementalUpdate(
 
   return OnIncrementalUpdateReceived(type_state, std::move(updates),
                                      std::move(gc_directive));
+}
+
+void ClientTagBasedDataTypeProcessor::
+    OverrideAllServerMetadataToForceApplyUpdates(
+        const syncer::UpdateResponseDataList& updates) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(entity_tracker_);
+
+  for (const auto& update : updates) {
+    ProcessorEntity* entity = entity_tracker_->GetEntityForClientTagHash(
+        update.entity.client_tag_hash);
+    if (entity) {
+      // For both synced and unsynced entities, the server version is overridden
+      // to `response_version - 1`.
+      // For synced entities, this ensures the update is applied.
+      // For unsynced entities, this forces a conflict resolution, which will
+      // resolve in favor of the local change (preserving it) while correctly
+      // updating and persisting the server ID.
+      entity->OverrideServerMetadata(update.entity.id,
+                                     update.response_version - 1);
+    }
+  }
+}
+
+void ClientTagBasedDataTypeProcessor::StartOrResumePendingAttachmentUploads() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (model_error_.has_value() || !entity_tracker_ || !attachment_uploader_) {
+    return;
+  }
+
+  for (ProcessorEntity* entity :
+       entity_tracker_->GetEntitiesWithPendingAttachmentUploads()) {
+    if (!entity->HasAttachmentUploadInProgress()) {
+      StartOrResumeAttachmentUpload(*entity);
+    }
+  }
+}
+
+void ClientTagBasedDataTypeProcessor::StartOrResumeAttachmentUpload(
+    ProcessorEntity& entity) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(entity.HasPendingAttachmentUpload());
+  CHECK(!entity.HasAttachmentUploadInProgress());
+  CHECK(!entity.storage_key().empty());
+  if (!attachment_uploader_) {
+    return;
+  }
+
+  const std::string storage_key = entity.storage_key();
+
+  // `ProcessorEntityMetadata` guarantees a non-empty `file_path` whenever
+  // `HasPendingAttachmentUpload()` is true (validated on disk load by
+  // `ProcessorEntityMetadata::IsValid()` and on local queue by
+  // `RecordAttachmentUploadQueued()`).
+  const base::FilePath file_path = base::FilePath::FromUTF8Unsafe(
+      entity.metadata().attachment_metadata().pending_upload().file_path());
+  CHECK(!file_path.empty());
+
+  const GURL existing_upload_url(
+      entity.metadata().attachment_metadata().pending_upload().upload_url());
+
+  AttachmentUploader::CompletionCallback completion_callback = base::BindOnce(
+      &ClientTagBasedDataTypeProcessor::OnAttachmentUploadCompleted,
+      weak_ptr_factory_for_controller_.GetWeakPtr(), storage_key);
+
+  base::OnceClosure abort_attachment_upload_callback;
+  if (existing_upload_url.is_empty()) {
+    AttachmentUploader::UploadUrlCallback upload_url_callback = base::BindOnce(
+        &ClientTagBasedDataTypeProcessor::OnAttachmentUploadResumeUrlReceived,
+        weak_ptr_factory_for_controller_.GetWeakPtr(), storage_key);
+    abort_attachment_upload_callback = attachment_uploader_->StartUpload(
+        file_path, std::move(upload_url_callback),
+        std::move(completion_callback));
+  } else {
+    abort_attachment_upload_callback = attachment_uploader_->ResumeUpload(
+        file_path, existing_upload_url, std::move(completion_callback));
+  }
+
+  entity.RecordAttachmentUploadStarted(
+      std::move(abort_attachment_upload_callback));
+}
+
+void ClientTagBasedDataTypeProcessor::OnAttachmentUploadResumeUrlReceived(
+    const std::string& storage_key,
+    const GURL& upload_url) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // `AttachmentUploader`'s contract guarantees that `upload_url` is valid.
+  CHECK(upload_url.is_valid());
+  // Ignore late callbacks if a model error occurred or tracked metadata was
+  // cleared while the upload was in flight.
+  if (model_error_.has_value() || !entity_tracker_) {
+    return;
+  }
+
+  // Ignore late callbacks if the entity was untracked or its pending upload
+  // was cancelled (e.g. by a local deletion or conflict resolution) while the
+  // upload was in flight.
+  ProcessorEntity* entity =
+      entity_tracker_->GetEntityForStorageKey(storage_key);
+  if (!entity || !entity->HasPendingAttachmentUpload()) {
+    return;
+  }
+
+  entity->RecordAttachmentUploadResumeUrlReceived(upload_url);
+  PersistSingleEntityMetadata(*entity);
+}
+
+void ClientTagBasedDataTypeProcessor::OnAttachmentUploadCompleted(
+    const std::string& storage_key,
+    base::expected<std::string, AttachmentUploadError> result) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Ignore late callbacks if a model error occurred or tracked metadata was
+  // cleared while the upload was in flight.
+  if (model_error_.has_value() || !entity_tracker_) {
+    return;
+  }
+
+  // Ignore late callbacks if the entity was untracked or its pending upload
+  // was cancelled (e.g. by a local deletion or conflict resolution) while the
+  // upload was in flight.
+  ProcessorEntity* entity =
+      entity_tracker_->GetEntityForStorageKey(storage_key);
+  if (!entity || !entity->HasPendingAttachmentUpload()) {
+    return;
+  }
+
+  if (!result.has_value()) {
+    // TODO(crbug.com/568634932): Distinguish permanent errors from transient
+    // errors and retain `pending_upload` on transient failures.
+    entity->RecordAttachmentUploadFailed();
+  } else {
+    entity->RecordAttachmentUploadCompleted(*result);
+  }
+
+  PersistSingleEntityMetadata(*entity);
+  if (!model_error_.has_value()) {
+    NudgeForCommitIfNeeded();
+  }
+}
+
+void ClientTagBasedDataTypeProcessor::PersistSingleEntityMetadata(
+    const ProcessorEntity& entity) {
+  CHECK(!model_error_);
+  CHECK(!entity.storage_key().empty());
+  std::unique_ptr<MetadataChangeList> metadata_changes =
+      bridge_->CreateMetadataChangeList();
+  metadata_changes->UpdateMetadata(entity.storage_key(), entity.metadata());
+  ReportIfError(bridge_->ApplyIncrementalSyncChanges(
+                    std::move(metadata_changes), EntityChangeList()),
+                ErrorSite::kApplyUpdatesOnCommitResponse);
 }
 
 }  // namespace syncer

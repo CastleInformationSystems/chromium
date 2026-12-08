@@ -18,6 +18,9 @@ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Implementation of {@link PaneManager} for managing {@link Pane}s. */
 @NullMarked
 public class PaneManagerImpl implements PaneManager {
@@ -69,6 +72,18 @@ public class PaneManagerImpl implements PaneManager {
     }
 
     @Override
+    public List<Integer> getActivePaneOrder() {
+        List<Integer> activePaneIds = new ArrayList<>();
+        for (int id : mPaneOrderController.getPaneOrder()) {
+            Pane pane = getPaneForId(id);
+            if (pane != null && pane.getReferenceButtonDataSupplier().get() != null) {
+                activePaneIds.add(id);
+            }
+        }
+        return activePaneIds;
+    }
+
+    @Override
     public MonotonicObservableSupplier<Pane> getFocusedPaneSupplier() {
         return mCurrentPaneSupplierImpl;
     }
@@ -94,6 +109,17 @@ public class PaneManagerImpl implements PaneManager {
             mPaneTransitionHelper.queueTransition(previousPane.getPaneId(), LoadHint.WARM);
         }
         return true;
+    }
+
+    @Override
+    public void notifyLoadHint(@PaneId int paneId, @LoadHint int loadHint) {
+        assert loadHint != LoadHint.HOT : "Use focusPane() to make a pane HOT.";
+        Pane focusedPane = mCurrentPaneSupplierImpl.get();
+        assert focusedPane == null || focusedPane.getPaneId() != paneId
+                : "Use focusPane() to change the load hint of the focused pane.";
+        // Hiding the Hub queued COLD for every pane, which a late swipe hint must not replace.
+        if (!mHubVisibilitySupplier.get()) return;
+        mPaneTransitionHelper.processTransition(paneId, loadHint);
     }
 
     @Override

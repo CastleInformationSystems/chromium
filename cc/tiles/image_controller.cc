@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "base/auto_reset.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/task/sequenced_task_runner.h"
@@ -90,6 +89,10 @@ void ImageController::StopWorkerTasks() {
     }
 
     // Now, begin cleanup.
+
+    // Cancel any posted tasks to avoid request id collisions.
+    weak_ptr_factory_.InvalidateWeakPtrs();
+    worker_state_->weak_ptr = weak_ptr_factory_.GetWeakPtr();
 
     // Unlock all of the locked images (note that this vector would only be
     // populated if we actually need to unref the image.
@@ -225,7 +228,9 @@ void ImageController::FlushDecodeTasksForTesting() {
 }
 
 void ImageController::SetImageDecodeCache(ImageDecodeCache* cache) {
-  DCHECK(!cache_ || !cache);
+  if (cache_ == cache) {
+    return;
+  }
 
   if (!cache) {
     SetPredecodeImages(std::vector<DrawImage>(),
@@ -333,7 +338,8 @@ ImageController::ImageDecodeRequestId ImageController::QueueImageDecode(
     if (!cache_) {
       orphaned_decode_requests_.emplace_back(
           id, draw_image, std::move(callback), /*task=*/nullptr,
-          /*need_unref=*/false, /*has_external_dependency=*/false);
+          /*need_unref=*/false, /*has_external_dependency=*/false,
+          /*too_large_to_pin=*/false);
       return id;
     }
     result = cache_->GetOutOfRasterDecodeTaskForImageAndRef(
@@ -350,7 +356,7 @@ ImageController::ImageDecodeRequestId ImageController::QueueImageDecode(
         result.task->dependencies()[0]->IsRasterTask());
   worker_state_->image_decode_queue[id] = ImageDecodeRequest(
       id, draw_image, std::move(callback), std::move(result.task),
-      result.need_unref, has_external_dependency);
+      result.need_unref, has_external_dependency, result.is_at_raster_decode);
   ScheduleImageDecodeOnWorkerIfNeeded();
 
   return id;
@@ -493,6 +499,8 @@ ImageController::ImageDecodeResult ImageController::CompleteTaskForRequest(
   ImageDecodeResult result;
   if (!request.draw_image.paint_image().IsLazyGenerated()) {
     result = ImageDecodeResult::DECODE_NOT_REQUIRED;
+  } else if (request.too_large_to_pin) {
+    result = ImageDecodeResult::SUCCESS;
   } else if (!request.need_unref) {
     result = ImageDecodeResult::FAILURE;
   } else {
@@ -533,6 +541,7 @@ void ImageController::GenerateTasksForOrphanedRequests() {
       request.task = result.task;
       request.has_external_dependency =
           result.task && !result.task->dependencies().empty();
+      request.too_large_to_pin = result.is_at_raster_decode;
     }
     worker_state_->image_decode_queue[request.id] = std::move(request);
   }
@@ -556,13 +565,15 @@ ImageController::ImageDecodeRequest::ImageDecodeRequest(
     ImageDecodedCallback callback,
     scoped_refptr<TileTask> task,
     bool need_unref,
-    bool has_external_dependency)
+    bool has_external_dependency,
+    bool too_large_to_pin)
     : id(id),
       draw_image(draw_image),
       callback(std::move(callback)),
       task(std::move(task)),
       need_unref(need_unref),
-      has_external_dependency(has_external_dependency) {}
+      has_external_dependency(has_external_dependency),
+      too_large_to_pin(too_large_to_pin) {}
 ImageController::ImageDecodeRequest::ImageDecodeRequest(
     ImageDecodeRequest&& other) = default;
 ImageController::ImageDecodeRequest::~ImageDecodeRequest() = default;

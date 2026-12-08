@@ -149,10 +149,8 @@ This scenario describes how a user can scope their search to their local browser
      - The `AutocompleteController` is restarted with the new input. It recognizes that the omnibox
        is in keyword mode with a `TemplateURL` that has a `starter_pack_id` for history.
      - Crucially, the controller then adjusts its logic to only run a limited set of providers
-       relevant to history search:
-       [`HistoryURLProvider`](https://source.chromium.org/chromium/chromium/src/+/main:components/omnibox/browser/history_url_provider.h),
-       [`HistoryEmbeddingsProvider`](https://source.chromium.org/chromium/chromium/src/+/main:components/omnibox/browser/history_embeddings_provider.h),
-       and `FeaturedSearchProvider`.
+       relevant to history search, such as
+       [`HistoryURLProvider`](https://source.chromium.org/chromium/chromium/src/+/main:components/omnibox/browser/history_url_provider.h).
 
 3. **UI State Management (The Chip and Text Replacement)**
 
@@ -274,7 +272,7 @@ structures: `AutocompleteInput` and `AutocompleteMatch`.
 ### `AutocompleteInput`
 
 The `AutocompleteInput` object represents the user's query and the omnibox's state. It has two key
-fields, `prefer_keyword_` and `allow_exact_keyword_match_`, which are used to signal that when the
+fields, `in_keyword_mode_` and `allow_exact_keyword_match_`, which are used to signal that when the
 user is in keyword mode, providers should show more "keyword-y" suggestions. For example, a search
 for 'query' should suggest 'youtube.com/q=query' instead of 'google.com/q=query' when the user is in
 the YouTube keyword mode.

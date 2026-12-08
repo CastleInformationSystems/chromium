@@ -16,8 +16,9 @@ FakePaintImageGenerator::FakePaintImageGenerator(
     const SkImageInfo& info,
     std::vector<FrameMetadata> frames,
     bool allocate_discardable_memory,
-    std::vector<SkISize> supported_sizes)
-    : PaintImageGenerator(info, std::move(frames)),
+    std::vector<SkISize> supported_sizes,
+    const gfx::HDRMetadata& hdr_metadata)
+    : PaintImageGenerator(info, hdr_metadata, std::move(frames)),
       image_backing_memory_(
           allocate_discardable_memory ? info.computeMinByteSize() : 0,
           0),
@@ -29,8 +30,9 @@ FakePaintImageGenerator::FakePaintImageGenerator(
     const SkYUVAPixmapInfo& yuva_pixmap_info,
     std::vector<FrameMetadata> frames,
     bool allocate_discardable_memory,
-    std::vector<SkISize> supported_sizes)
-    : PaintImageGenerator(info, std::move(frames)),
+    std::vector<SkISize> supported_sizes,
+    const gfx::HDRMetadata& hdr_metadata)
+    : PaintImageGenerator(info, hdr_metadata, std::move(frames)),
       image_backing_memory_(allocate_discardable_memory
                                 ? yuva_pixmap_info.computeTotalBytes()
                                 : 0,
@@ -48,7 +50,7 @@ sk_sp<const SkData> FakePaintImageGenerator::GetEncodedData() const {
 bool FakePaintImageGenerator::GetPixels(SkPixmap dst_pixmap,
                                         size_t frame_index,
                                         PaintImage::GeneratorClientId client_id,
-                                        uint32_t lazy_pixel_ref) {
+                                        uint64_t lazy_pixel_ref) {
   base::AutoLock lock(lock_);
 
   if (force_fail_decode_) {
@@ -90,7 +92,7 @@ bool FakePaintImageGenerator::QueryYUVA(
 bool FakePaintImageGenerator::GetYUVAPlanes(
     const SkYUVAPixmaps& pixmaps,
     size_t frame_index,
-    uint32_t lazy_pixel_ref,
+    uint64_t lazy_pixel_ref,
     PaintImage::GeneratorClientId client_id) {
   base::AutoLock lock(lock_);
 
@@ -140,7 +142,7 @@ SkISize FakePaintImageGenerator::GetSupportedDecodeSize(
 
 const ImageHeaderMetadata*
 FakePaintImageGenerator::GetMetadataForDecodeAcceleration() const {
-  return &image_metadata_;
+  return nullptr;
 }
 
 }  // namespace cc

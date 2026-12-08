@@ -20,10 +20,8 @@
 #include "chrome/browser/policy/cloud/cloud_policy_test_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/platform_browser_test.h"
-#include "components/invalidation/impl/profile_identity_provider.h"
 #include "components/invalidation/profile_invalidation_provider.h"
 #include "components/invalidation/test_support/fake_invalidation_listener.h"
 #include "components/policy/core/browser/cloud/user_policy_signin_service_base.h"
@@ -39,19 +37,18 @@
 #include "components/policy/test_support/remote_commands_result_waiter.h"
 #include "components/policy/test_support/remote_commands_state.h"
 #include "components/policy/test_support/signature_provider.h"
-#include "components/prefs/pref_service.h"
-#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
-#include "components/signin/public/identity_manager/identity_test_utils.h"
-#include "content/public/browser/storage_partition.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_utils.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#include "chrome/browser/extensions/updater/extension_updater.h"
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
 using ::testing::_;
-using ::testing::InvokeWithoutArgs;
 
 namespace em = enterprise_management;
 
@@ -76,13 +73,7 @@ CreateInvalidationListenerForProjectNumber(int64_t project_number,
 
 std::unique_ptr<KeyedService> BuildFakeProfileInvalidationProvider(
     content::BrowserContext* context) {
-  Profile* profile = Profile::FromBrowserContext(context);
   return std::make_unique<invalidation::ProfileInvalidationProvider>(
-      profile->GetDefaultStoragePartition()
-          ->GetURLLoaderFactoryForBrowserProcess(),
-      std::make_unique<invalidation::ProfileIdentityProvider>(
-          IdentityManagerFactory::GetForProfile(profile)),
-      profile->GetPrefs(),
       base::BindRepeating(&CreateInvalidationListenerForProjectNumber));
 }
 
@@ -151,8 +142,7 @@ class UserRemoteCommandsServiceTest
     base::test::TestFuture<void> registered_signal;
     policy::MockCloudPolicyClientObserver observer;
     EXPECT_CALL(observer, OnRegistrationStateChanged(_))
-        .WillOnce(InvokeWithoutArgs(
-            [&registered_signal]() { registered_signal.SetValue(); }));
+        .WillOnce([&registered_signal]() { registered_signal.SetValue(); });
     client->AddObserver(&observer);
 
     ASSERT_FALSE(client->is_registered());
@@ -257,6 +247,39 @@ IN_PROC_BROWSER_TEST_P(UserRemoteCommandsServiceTest, Success) {
 
   EXPECT_EQ(em::RemoteCommandResult_ResultType_RESULT_SUCCESS, result.result());
 }
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+IN_PROC_BROWSER_TEST_P(UserRemoteCommandsServiceTest, ExtensionUpdateCheck) {
+  em::RemoteCommand command;
+  command.set_type(em::RemoteCommand_Type_BROWSER_EXTENSION_UPDATE_CHECK);
+  command.set_command_id(kCommandId);
+  command.set_payload("{}");
+  AddPendingRemoteCommand(command);
+
+  auto* remote_command_service =
+      enterprise_commands::UserRemoteCommandsServiceFactory::GetForProfile(
+          profile());
+
+  if (!base::FeatureList::IsEnabled(kUserRemoteCommands)) {
+    ASSERT_FALSE(remote_command_service);
+    return;
+  }
+
+  ASSERT_TRUE(remote_command_service);
+
+  base::test::TestFuture<void> update_started;
+  extensions::ExtensionUpdater::Get(profile())
+      ->SetUpdatingStartedCallbackForTesting(
+          update_started.GetRepeatingCallback());
+
+  remote_command_service->Init();
+
+  em::RemoteCommandResult result = WaitForResult(kCommandId);
+
+  EXPECT_EQ(em::RemoteCommandResult_ResultType_RESULT_SUCCESS, result.result());
+  EXPECT_TRUE(update_started.IsReady());
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 INSTANTIATE_TEST_SUITE_P(
     /* no prefix */,

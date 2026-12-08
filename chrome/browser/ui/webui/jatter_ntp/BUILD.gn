@@ -1,0 +1,22 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Jatter: chrome://jatter-ntp. These sources were in the old
+# //chrome/browser/ui static_library, which 159 split into per-directory
+# targets.
+source_set("jatter_ntp") {
+  sources = [
+    "jatter_ntp_ui.cc",
+    "jatter_ntp_ui.h",
+  ]
+  public_deps = [ "//content/public/browser" ]
+  deps = [
+    "//base",
+    "//chrome/browser:resources",
+    "//chrome/browser/jatter",
+    "//chrome/browser/profiles:profile",
+    "//content/public/common",
+    "//services/network/public/mojom",
+  ]
+}

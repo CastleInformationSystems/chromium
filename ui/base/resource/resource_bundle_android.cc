@@ -13,6 +13,7 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/files/file_util.h"
+#include "base/i18n/language_tag.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
@@ -256,7 +257,7 @@ void ResourceBundle::LoadCommonResources() {
   bool success =
       LoadFromApkOrFile("assets/chrome_100_percent.pak", &disk_path,
                         &g_chrome_100_percent_fd, &g_chrome_100_percent_region);
-  DCHECK(success);
+  CHECK(success, base::NotFatalUntil::M163);
 
   AddDataPackFromFileRegion(base::File(g_chrome_100_percent_fd),
                             g_chrome_100_percent_region, k100Percent);
@@ -274,17 +275,18 @@ void ResourceBundle::LoadCommonResources() {
 }
 
 // static
-bool ResourceBundle::LocaleDataPakExists(std::string_view locale,
+bool ResourceBundle::LocaleDataPakExists(const base::i18n::LanguageTag& locale,
                                          Gender gender) {
   const bool in_split = !g_locale_paks_in_apk;
-  const bool exists = ::ui::LocaleDataPakExists(locale, gender, in_split,
-                                                /*log_error=*/false);
+  const bool exists =
+      ::ui::LocaleDataPakExists(locale.tag_string(), gender, in_split,
+                                /*log_error=*/false);
   if (exists || !in_split) {
     return exists;
   }
 
   // Fall back to checking on disk, which is necessary only for tests.
-  const auto path = GetLocaleFilePath(locale);
+  const auto path = GetLocaleFilePath(locale.tag_string());
   return !path.empty() && base::PathExists(path);
 }
 
@@ -377,6 +379,8 @@ void LoadPackFileFromApk(const std::string& path,
 
 FileDescriptor GetMainAndroidPackFd(
     base::MemoryMappedFile::Region* out_region) {
+  // TODO(crbug.com/586458730): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_GE(g_resources_pack_fd, 0);
   *out_region = g_resources_pack_region;
   return g_resources_pack_fd;
@@ -384,14 +388,14 @@ FileDescriptor GetMainAndroidPackFd(
 
 FileDescriptor GetCommonResourcesPackFd(
     base::MemoryMappedFile::Region* out_region) {
-  DCHECK_GE(g_chrome_100_percent_fd, 0);
+  CHECK_GE(g_chrome_100_percent_fd, 0, base::NotFatalUntil::M163);
   *out_region = g_chrome_100_percent_region;
   return g_chrome_100_percent_fd;
 }
 
 FileDescriptor Get200PercentResourcesPackFd(
     base::MemoryMappedFile::Region* out_region) {
-  DCHECK_GE(g_chrome_200_percent_fd, 0);
+  CHECK_GE(g_chrome_200_percent_fd, 0, base::NotFatalUntil::M163);
   *out_region = g_chrome_200_percent_region;
   return g_chrome_200_percent_fd;
 }
@@ -401,11 +405,6 @@ const std::vector<ResourceBundle::FdAndRegion>& GetLocalePaks() {
       GetLocalePaksGlobal();
   CHECK_GT(locale_packs.size(), 0u);
   return locale_packs;
-}
-
-void SetNoAvailableLocalePaksForTest() {
-  Java_ResourceBundle_setNoAvailableLocalePaks(
-      base::android::AttachCurrentThread());
 }
 
 void UnloadAndroidLocaleResources() {

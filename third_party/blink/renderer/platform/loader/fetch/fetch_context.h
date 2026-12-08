@@ -44,6 +44,7 @@
 #include "third_party/blink/public/mojom/timing/resource_timing.mojom-blink-forward.h"
 #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
 #include "third_party/blink/public/platform/resource_request_blocked_reason.h"
+#include "third_party/blink/renderer/platform/crypto.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/loader/fetch/ad_tagging_utils.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_initiator_info.h"
@@ -63,6 +64,7 @@ class PermissionsPolicy;
 namespace blink {
 
 enum class ResourceType : uint8_t;
+class FeatureContext;
 class KURL;
 class Resource;
 struct ResourceLoaderOptions;
@@ -227,15 +229,15 @@ class PLATFORM_EXPORT FetchContext : public GarbageCollected<FetchContext> {
   // Determine if the request is on behalf of an advertisement. If so, return
   // the associated `AdProvenance`. Checks `resource_request.Url()` unless
   // `alias_url` is non-null, in which case it checks the latter.
-  // `scan_stack_for_ads` should be true once per request, and should be called
-  // while the v8 stack that triggered this request is still available.
-  virtual std::optional<AdProvenance> CalculateIfAdSubresource(
+  // `scan_javascript_stack` should be true once per request, and should be
+  // called while the v8 stack that triggered this request is still available.
+  virtual ResourceAnnotations CalculateResourceAnnotations(
       const ResourceRequestHead& resource_request,
       base::optional_ref<const KURL> alias_url,
       ResourceType type,
       const FetchInitiatorInfo& initiator_info,
-      bool scan_stack_for_ads) {
-    return std::nullopt;
+      bool scan_javascript_stack) {
+    return {};
   }
 
   // Returns a wrapper of ResourceLoadInfoNotifier to notify loading stats.
@@ -275,8 +277,8 @@ class PLATFORM_EXPORT FetchContext : public GarbageCollected<FetchContext> {
     NOTIMPLEMENTED();
   }
 
-  virtual HashSet<HashAlgorithm> CSPHashesToReport() const {
-    return HashSet<HashAlgorithm>();
+  virtual HashAlgorithmSet CSPHashesToReport() const {
+    return HashAlgorithmSet();
   }
   virtual void AddCSPHashReport(
       const String& url,

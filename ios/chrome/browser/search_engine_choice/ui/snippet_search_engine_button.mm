@@ -48,12 +48,12 @@ constexpr NSTimeInterval kSnippetAnimationDurationInSecond = .3;
 constexpr NSTimeInterval kCheckedBackgroundColorAlpha = .1;
 
 // List of values according to the style.
-typedef struct {
+struct ButtonLayout {
   // Upper vertical margin for name label in the button.
   const CGFloat upper_vertical_margin;
   // Lower vertical margin for the snippet label in the button.
   const CGFloat lower_vertical_margin;
-} ButtonLayout;
+};
 
 // Style with no current default pill.
 const ButtonLayout kNoCurrentDefaultButtonLayout = {
@@ -123,8 +123,8 @@ UIColor* GetCheckedTintColor() {
     // Add Chevron.
     _chevronButton = [[UIButton alloc] init];
     _chevronButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [_chevronButton setImage:DefaultSymbolTemplateWithPointSize(
-                                 kChevronDownSymbol, kSymbolAccessoryPointSize)
+    [_chevronButton setImage:SymbolTemplateWithPointSize(
+                                 SymbolChevronDown, kSymbolAccessoryPointSize)
                     forState:UIControlStateNormal];
 
     _chevronButton.tintColor = [UIColor colorNamed:kTextQuaternaryColor];
@@ -400,12 +400,11 @@ UIColor* GetCheckedTintColor() {
 - (void)updateCircleImageView {
   UIImage* circleImage;
   if (_checked) {
-    circleImage = DefaultSymbolWithPointSize(kCheckmarkCircleFillSymbol,
-                                             kRadioButtonImageSize);
+    circleImage =
+        SymbolWithPointSize(SymbolCheckmarkCircleFill, kRadioButtonImageSize);
     _radioButtonImageView.tintColor = GetCheckedTintColor();
   } else {
-    circleImage =
-        DefaultSymbolWithPointSize(kCircleSymbol, kRadioButtonImageSize);
+    circleImage = SymbolWithPointSize(SymbolCircle, kRadioButtonImageSize);
     _radioButtonImageView.tintColor = [UIColor colorNamed:kTextQuaternaryColor];
   }
   _radioButtonImageView.image = circleImage;

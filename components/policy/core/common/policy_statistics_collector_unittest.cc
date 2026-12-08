@@ -18,6 +18,7 @@
 #include "base/values.h"
 #include "components/policy/core/common/external_data_fetcher.h"
 #include "components/policy/core/common/mock_policy_service.h"
+#include "components/policy/core/common/policy_logger.h"
 #include "components/policy/core/common/policy_map.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/policy/core/common/policy_test_utils.h"
@@ -61,12 +62,15 @@ const char kTestChromeSchema[] = R"(
     })";
 
 constexpr auto kTestPolicyDetails = std::to_array<PolicyDetails>({
-    // is_deprecated is_future is_device_policy id  max_external_data_size
-    {false, false, kProfile, kTestPolicy1Id, 0},
-    {false, false, kProfile, kTestPolicy2Id, 0},
-    {false, false, kProfile, kTestPolicy3Id, 0},
-    {false, false, kProfile, kEnrollmentTokenPolicyId, 0},
-    {false, false, kProfile, kEnrollmentOptionPolicyId, 0},
+    // is_deprecated, is_future, supports_dynamic_refresh, is_device_policy,
+    // source_restriction id, max_external_data_size
+    {false, false, false, kProfile, kSourceRestrictionNone, kTestPolicy1Id, 0},
+    {false, false, false, kProfile, kSourceRestrictionNone, kTestPolicy2Id, 0},
+    {false, false, false, kProfile, kSourceRestrictionNone, kTestPolicy3Id, 0},
+    {false, false, false, kProfile, kSourceRestrictionNone,
+     kEnrollmentTokenPolicyId, 0},
+    {false, false, false, kProfile, kSourceRestrictionNone,
+     kEnrollmentOptionPolicyId, 0},
 });
 
 }  // namespace
@@ -77,6 +81,8 @@ class PolicyStatisticsCollectorTest : public testing::Test {
       : task_runner_(new base::TestSimpleTaskRunner()) {}
 
   void SetUp() override {
+    PolicyLogger::GetInstance()->ResetLoggerForTesting();
+
     ASSIGN_OR_RETURN(chrome_schema_, Schema::Parse(kTestChromeSchema),
                      [](const auto& e) { ADD_FAILURE() << e; });
 
@@ -266,6 +272,27 @@ TEST_F(PolicyStatisticsCollectorTest, EnrollmentOnly) {
 
   histogram_tester_.ExpectUniqueSample("Enterprise.Policies.Sources",
                                        PoliciesSources::kEnrollmentOnly, 1);
+}
+
+TEST_F(PolicyStatisticsCollectorTest, PolicyLoggerMetrics) {
+  std::string msg1 = "Test log message 1";
+  std::string msg2 = "Test log message 2";
+  LOG_POLICY(INFO, POLICY_PROCESSING) << msg1;
+  LOG_POLICY(INFO, POLICY_PROCESSING) << msg2;
+
+  policy_statistics_collector_->Initialize();
+
+  size_t expected_memory =
+      2 * (sizeof(PolicyLogger::Log) + std::string_view(__FILE__).size()) +
+      msg1.size() + msg2.size();
+  histogram_tester_.ExpectUniqueSample(
+      "Enterprise.PolicyLogger.MemoryUsage.Uncompressed", expected_memory, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Enterprise.PolicyLogger.LogCount.Uncompressed", 2, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Enterprise.PolicyLogger.MemoryUsage.Compressed", 0, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Enterprise.PolicyLogger.LogCount.Compressed", 0, 1);
 }
 
 }  // namespace policy

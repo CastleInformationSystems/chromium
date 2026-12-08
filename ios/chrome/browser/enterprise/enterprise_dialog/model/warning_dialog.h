@@ -9,8 +9,6 @@
 
 #import <string_view>
 
-// TODO(crbug.com/481679210): handle new download cases when UX design is
-// finalized.
 namespace enterprise {
 
 // Represents the type of warning dialog, based on the action or policy that
@@ -26,7 +24,10 @@ enum DialogType {
   kDownloadSaveWarn,
 
   // Triggered by downloading from Share sheet.
-  kDownloadShareWarn
+  kDownloadShareWarn,
+
+  // Triggered by Pasted Content DLP Rules Warn.
+  kPastedContentWarn
 };
 
 // The warning dialog shown to the user when an Enterprise Policy is triggered.

@@ -17,16 +17,18 @@ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.regional_capabilities.RegionalCapabilitiesServiceFactory;
 import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
+import org.chromium.chrome.browser.sync.SyncSettingsUtils;
 import org.chromium.chrome.browser.ui.signin.GoogleActivityController;
 import org.chromium.components.browser_ui.settings.SettingsUtils;
 import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.sync.SyncService;
 
 /*
@@ -80,17 +82,18 @@ public class PersonalizeGoogleServicesSettings extends ChromeBaseSettingsFragmen
 
     private void updatePreferences() {
         String signedInAccountName =
-                CoreAccountInfo.getEmailFrom(
+                AccountInfo.getEmailFrom(
                         assumeNonNull(
                                         IdentityServicesProvider.get()
                                                 .getIdentityManager(getProfile()))
-                                .getPrimaryAccountInfo(ConsentLevel.SIGNIN));
+                                .getPrimaryAccountInfo());
         // May happen if account is removed from the device while this screen is shown.
         if (signedInAccountName == null) {
             if (SettingsIndexData.getInstance() != null) {
                 SettingsIndexData.getInstance().setNeedsIndexing();
             }
-            SettingsNavigationFactory.createSettingsNavigation().finishCurrentSettings(this);
+            SettingsNavigationFactory.createSettingsNavigation(requireActivity())
+                    .finishCurrentSettings(this);
             return;
         }
 
@@ -114,6 +117,11 @@ public class PersonalizeGoogleServicesSettings extends ChromeBaseSettingsFragmen
         RecordUserAction.record("Signin_AccountSettings_LinkedGoogleServicesClicked");
     }
 
+    private static boolean mayShowLinkedGoogleServicesSetting(Profile profile) {
+        return RegionalCapabilitiesServiceFactory.getForProfile(profile)
+                .mayShowLinkedGoogleServicesSetting();
+    }
+
     @Override
     public @AnimationType int getAnimationType() {
         return AnimationType.PROPERTY;
@@ -121,6 +129,14 @@ public class PersonalizeGoogleServicesSettings extends ChromeBaseSettingsFragmen
 
     public static final ChromeBaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
             new ChromeBaseSearchIndexProvider(
-                    PersonalizeGoogleServicesSettings.class.getName(),
-                    R.xml.personalize_google_services_preferences);
+                    PersonalizeGoogleServicesSettings.class.getName(), 0) {
+                @Override
+                public int getXmlRes(Profile profile) {
+                    if (!SignInPreference.isSignedIn(profile)
+                            || !mayShowLinkedGoogleServicesSetting(profile)) {
+                        return 0;
+                    }
+                    return R.xml.personalize_google_services_preferences;
+                }
+            };
 }

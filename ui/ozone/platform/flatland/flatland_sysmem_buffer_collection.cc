@@ -4,7 +4,6 @@
 
 #include "ui/ozone/platform/flatland/flatland_sysmem_buffer_collection.h"
 
-#include <fuchsia/sysmem/cpp/fidl.h>
 #include <lib/zx/eventpair.h>
 
 #include <bit>
@@ -13,9 +12,9 @@
 #include "base/containers/flat_set.h"
 #include "base/fuchsia/fuchsia_logging.h"
 #include "base/fuchsia/koid.h"
+#include "base/numerics/checked_math.h"
 #include "base/task/current_thread.h"
 #include "build/build_config.h"
-#include "flatland_sysmem_buffer_collection.h"
 #include "gpu/vulkan/vulkan_device_queue.h"
 #include "gpu/vulkan/vulkan_function_pointers.h"
 #include "ui/ozone/platform/flatland/flatland_surface_factory.h"
@@ -25,19 +24,12 @@ namespace ui {
 
 namespace {
 
-size_t RoundUp(size_t value, size_t alignment) {
-  return ((value + alignment - 1) / alignment) * alignment;
-}
 
 VkFormat ToTextureVkFormat(viz::SharedImageFormat format) {
   if (format == viz::MultiPlaneFormat::kYV12) {
     return VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
   } else if (format == viz::MultiPlaneFormat::kNV12) {
     return VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
-  } else if (format == viz::SinglePlaneFormat::kR_8) {
-    return VK_FORMAT_R8_UNORM;
-  } else if (format == viz::SinglePlaneFormat::kRG_88) {
-    return VK_FORMAT_R8G8_UNORM;
   } else if (format == viz::SinglePlaneFormat::kBGRA_8888 ||
              format == viz::SinglePlaneFormat::kBGRX_8888) {
     return VK_FORMAT_B8G8R8A8_UNORM;
@@ -56,6 +48,80 @@ size_t GetBytesPerPixel(viz::SharedImageFormat format) {
     return 1U;
   }
   return format.BytesPerPixel();
+}
+struct BufferLayout {
+  size_t stride = 0;
+  size_t plane_offset = 0;
+  size_t plane_size = 0;
+
+  // uv_plane_offset and uv_plane_size are only calculated and used for NV12
+  // (2-plane YUV).
+  size_t uv_plane_offset = 0;
+  size_t uv_plane_size = 0;
+};
+
+std::optional<BufferLayout> CalculateBufferLayout(
+    const fuchsia::sysmem2::ImageFormatConstraints& constraints,
+    gfx::Size size,
+    viz::SharedImageFormat format,
+    size_t vmo_usable_start,
+    size_t buffer_size) {
+  if (constraints.has_max_size()) {
+    const fuchsia::math::SizeU& max_size = constraints.max_size();
+    if (static_cast<uint32_t>(size.width()) > max_size.width ||
+        static_cast<uint32_t>(size.height()) > max_size.height) {
+      return std::nullopt;
+    }
+  }
+
+  base::CheckedNumeric<size_t> checked_stride = size.width();
+  checked_stride *= GetBytesPerPixel(format);
+  checked_stride =
+      checked_stride.Max(static_cast<size_t>(constraints.min_bytes_per_row()));
+
+  size_t divisor = constraints.bytes_per_row_divisor();
+  if (divisor > 0) {
+    checked_stride = ((checked_stride + divisor - 1) / divisor) * divisor;
+  }
+
+  base::CheckedNumeric<size_t> checked_plane_size =
+      checked_stride * size.height();
+  base::CheckedNumeric<size_t> checked_plane_end =
+      checked_plane_size + vmo_usable_start;
+
+  // Checking validity of `checked_plane_end` also implicitly validates
+  // `checked_plane_size` and `checked_stride`, because they are chained
+  // together.
+  if (!checked_plane_end.IsValid() ||
+      checked_plane_end.ValueOrDie() > buffer_size) {
+    return std::nullopt;
+  }
+
+  BufferLayout layout;
+  layout.stride = checked_stride.ValueOrDie();
+  layout.plane_offset = vmo_usable_start;
+  layout.plane_size = checked_plane_size.ValueOrDie();
+
+  if (format == viz::MultiPlaneFormat::kNV12) {
+    base::CheckedNumeric<size_t> checked_uv_plane_offset = checked_plane_end;
+    base::CheckedNumeric<size_t> checked_uv_plane_size =
+        checked_stride * ((static_cast<size_t>(size.height()) + 1) / 2);
+    base::CheckedNumeric<size_t> checked_uv_plane_end =
+        checked_uv_plane_offset + checked_uv_plane_size;
+
+    // Checking validity of `checked_uv_plane_end` also implicitly validates
+    // `checked_uv_plane_size` and `checked_uv_plane_offset` because they are
+    // chained together.
+    if (!checked_uv_plane_end.IsValid() ||
+        checked_uv_plane_end.ValueOrDie() > buffer_size) {
+      return std::nullopt;
+    }
+
+    layout.uv_plane_offset = checked_uv_plane_offset.ValueOrDie();
+    layout.uv_plane_size = checked_uv_plane_size.ValueOrDie();
+  }
+
+  return layout;
 }
 
 bool IsYuvVkFormat(VkFormat format) {
@@ -98,8 +164,8 @@ VkFormatFeatureFlags GetFormatFeatureFlagsFromUsage(VkImageUsageFlags usage) {
 
 VkImageFormatConstraintsInfoFUCHSIA GetDefaultImageFormatConstraintsInfo(
     const VkImageCreateInfo& create_info) {
-  DCHECK(create_info.format != VK_FORMAT_UNDEFINED);
-  DCHECK(create_info.usage != 0);
+  CHECK(create_info.format != VK_FORMAT_UNDEFINED, base::NotFatalUntil::M163);
+  CHECK(create_info.usage != 0, base::NotFatalUntil::M163);
 
   static const VkSysmemColorSpaceFUCHSIA kSrgbColorSpace = {
       VK_STRUCTURE_TYPE_SYSMEM_COLOR_SPACE_FUCHSIA, nullptr,
@@ -191,13 +257,10 @@ std::unique_ptr<ImageConstraintsInfo> InitializeImageConstraintsInfo(
 bool FlatlandSysmemBufferCollection::IsNativePixmapConfigSupported(
     viz::SharedImageFormat format,
     gfx::BufferUsage usage) {
-  base::flat_set<viz::SharedImageFormat> kSupportedFormats =
-      base::MakeFlatSet<viz::SharedImageFormat>(std::vector(
-          {viz::SinglePlaneFormat::kR_8, viz::SinglePlaneFormat::kRG_88,
-           viz::SinglePlaneFormat::kRGBA_8888,
-           viz::SinglePlaneFormat::kBGRA_8888,
-           viz::SinglePlaneFormat::kRGBX_8888,
-           viz::SinglePlaneFormat::kBGRX_8888, viz::MultiPlaneFormat::kNV12}));
+  auto kSupportedFormats = base::flat_set<viz::SharedImageFormat>(
+      {viz::SinglePlaneFormat::kRGBA_8888, viz::SinglePlaneFormat::kBGRA_8888,
+       viz::SinglePlaneFormat::kRGBX_8888, viz::SinglePlaneFormat::kBGRX_8888,
+       viz::MultiPlaneFormat::kNV12});
   if (!kSupportedFormats.contains(format)) {
     return false;
   }
@@ -219,13 +282,10 @@ bool FlatlandSysmemBufferCollection::IsNativePixmapConfigSupported(
 bool FlatlandSysmemBufferCollection::IsNativePixmapConfigSupported(
     viz::SharedImageFormat format,
     NativePixmapUsageSet usage) {
-  base::flat_set<viz::SharedImageFormat> kSupportedFormats =
-      base::MakeFlatSet<viz::SharedImageFormat>(std::vector(
-          {viz::SinglePlaneFormat::kR_8, viz::SinglePlaneFormat::kRG_88,
-           viz::SinglePlaneFormat::kRGBA_8888,
-           viz::SinglePlaneFormat::kBGRA_8888,
-           viz::SinglePlaneFormat::kRGBX_8888,
-           viz::SinglePlaneFormat::kBGRX_8888, viz::MultiPlaneFormat::kNV12}));
+  auto kSupportedFormats = base::flat_set<viz::SharedImageFormat>(
+      {viz::SinglePlaneFormat::kRGBA_8888, viz::SinglePlaneFormat::kBGRA_8888,
+       viz::SinglePlaneFormat::kRGBX_8888, viz::SinglePlaneFormat::kBGRX_8888,
+       viz::MultiPlaneFormat::kNV12});
   if (!kSupportedFormats.contains(format)) {
     return false;
   }
@@ -245,7 +305,7 @@ FlatlandSysmemBufferCollection::FlatlandSysmemBufferCollection()
 
 bool FlatlandSysmemBufferCollection::Initialize(
     fuchsia::sysmem2::Allocator_Sync* sysmem_allocator,
-    fuchsia::ui::composition::Allocator* flatland_allocator,
+    RegisterBufferCollectionCallback register_buffer_collection,
     FlatlandSurfaceFactory* flatland_surface_factory,
     zx::eventpair handle,
     zx::channel sysmem_token,
@@ -253,11 +313,13 @@ bool FlatlandSysmemBufferCollection::Initialize(
     viz::SharedImageFormat format,
     NativePixmapUsageSet usage,
     VkDevice vk_device,
-    size_t min_buffer_count,
-    bool register_with_flatland_allocator) {
-  DCHECK(IsNativePixmapConfigSupported(format, usage));
-  DCHECK(!collection_);
-  DCHECK(!vk_buffer_collection_);
+    size_t min_buffer_count) {
+  if (!IsNativePixmapConfigSupported(format, usage)) {
+    LOG(ERROR) << "Unsupported format/usage: " << format.ToString();
+    return false;
+  }
+  CHECK(!collection_);
+  CHECK(!vk_buffer_collection_);
 
   handle_ = std::move(handle);
   auto koid = base::GetKoid(handle_);
@@ -273,7 +335,10 @@ bool FlatlandSysmemBufferCollection::Initialize(
   if (size.IsEmpty()) {
     // Buffer collection that doesn't have explicit size is expected to be
     // shared with other participants, who will determine the actual image size.
-    DCHECK(sysmem_token);
+    if (!sysmem_token) {
+      LOG(ERROR) << "Sysmem token is required for empty size.";
+      return false;
+    }
 
     // Set nominal size of 1x1, which will be used only for
     // vkSetBufferCollectionConstraintsFUCHSIA(). The actual size of the
@@ -282,6 +347,10 @@ bool FlatlandSysmemBufferCollection::Initialize(
     // by the values passed to CreateVkImage().
     min_size_ = gfx::Size(1, 1);
   } else {
+    if (!size.GetCheckedArea().IsValid() || !format.VerifySizeInBytes(size)) {
+      LOG(ERROR) << "Invalid size: " << size.ToString();
+      return false;
+    }
     min_size_ = size;
   }
 
@@ -304,9 +373,9 @@ bool FlatlandSysmemBufferCollection::Initialize(
     }
   }
 
-  return InitializeInternal(sysmem_allocator, flatland_allocator,
-                            std::move(collection_token),
-                            register_with_flatland_allocator, min_buffer_count);
+  return InitializeInternal(sysmem_allocator,
+                            std::move(register_buffer_collection),
+                            std::move(collection_token), min_buffer_count);
 }
 
 void FlatlandSysmemBufferCollection::InitializeForTesting(
@@ -323,13 +392,45 @@ void FlatlandSysmemBufferCollection::InitializeForTesting(
   }
 }
 
+void FlatlandSysmemBufferCollection::InitializeForTesting(  // IN-TEST
+    zx::eventpair handle,
+    NativePixmapUsageSet usage,
+    viz::SharedImageFormat format,
+    fuchsia::sysmem2::BufferCollectionInfo buffers_info,
+    VkDevice vk_device) {
+  InitializeForTesting(std::move(handle), usage);  // IN-TEST
+  usage_ = usage;
+  format_ = format;
+  vk_device_ = vk_device;
+  buffers_info_ = std::move(buffers_info);
+  buffer_size_ = buffers_info_.settings().buffer_settings().size_bytes();
+}
+
 scoped_refptr<gfx::NativePixmap>
 FlatlandSysmemBufferCollection::CreateNativePixmap(
     gfx::NativePixmapHandle handle,
     gfx::Size size) {
+  if (size.IsEmpty() || !size.GetCheckedArea().IsValid() ||
+      !format_.VerifySizeInBytes(size)) {
+    LOG(ERROR) << "Invalid size: " << size.ToString();
+    return nullptr;
+  }
+
   CHECK_LT(handle.buffer_index, num_buffers());
 
-  DCHECK_EQ(base::GetRelatedKoid(handle.buffer_collection_handle).value(), id_);
+  auto layout = CalculateBufferLayout(
+      buffers_info_.settings().image_format_constraints(), size, format_,
+      buffers_info_.buffers()[handle.buffer_index].vmo_usable_start(),
+      buffer_size_);
+  if (!layout) {
+    LOG(ERROR) << "Requested NativePixmap size " << size.ToString()
+               << " exceeds the allocated sysmem buffer size or has invalid "
+                  "layout.";
+    return nullptr;
+  }
+
+  CHECK_EQ(base::GetRelatedKoid(handle.buffer_collection_handle).value(), id_,
+           base::NotFatalUntil::M163);
   // sysmem always fills out settings(), buffer_settings(), coherency_domain()
   handle.ram_coherency =
       buffers_info_.settings().buffer_settings().coherency_domain() ==
@@ -340,7 +441,8 @@ FlatlandSysmemBufferCollection::CreateNativePixmap(
     return new FlatlandSysmemNativePixmap(this, std::move(handle), size);
 
   zx::vmo main_plane_vmo;
-  DCHECK(buffers_info_.buffers()[handle.buffer_index].vmo().is_valid());
+  CHECK(buffers_info_.buffers()[handle.buffer_index].vmo().is_valid(),
+        base::NotFatalUntil::M163);
   zx_status_t status =
       buffers_info_.buffers()[handle.buffer_index].vmo().duplicate(
           ZX_RIGHT_SAME_RIGHTS, &main_plane_vmo);
@@ -349,36 +451,22 @@ FlatlandSysmemBufferCollection::CreateNativePixmap(
     return nullptr;
   }
 
-  const fuchsia::sysmem2::ImageFormatConstraints& format =
-      buffers_info_.settings().image_format_constraints();
-
-  // The logic should match LogicalBufferCollection::Allocate().
-  size_t stride =
-      RoundUp(std::max(static_cast<size_t>(format.min_bytes_per_row()),
-                       size.width() * GetBytesPerPixel(format_)),
-              format.bytes_per_row_divisor());
-  size_t plane_offset =
-      buffers_info_.buffers()[handle.buffer_index].vmo_usable_start();
-  size_t plane_size = stride * size.height();
-  handle.planes.emplace_back(stride, plane_offset, plane_size,
-                             std::move(main_plane_vmo));
-
   // For YUV images add a second plane.
   if (format_ == viz::MultiPlaneFormat::kNV12) {
-    size_t uv_plane_offset = plane_offset + plane_size;
-    size_t uv_plane_size = plane_size / 2;
-
     zx::vmo uv_plane_vmo;
-    status =
-        handle.planes[0].vmo.duplicate(ZX_RIGHT_SAME_RIGHTS, &uv_plane_vmo);
+    status = main_plane_vmo.duplicate(ZX_RIGHT_SAME_RIGHTS, &uv_plane_vmo);
     if (status != ZX_OK) {
       ZX_DLOG(ERROR, status) << "zx_handle_duplicate";
       return nullptr;
     }
 
-    handle.planes.emplace_back(stride, uv_plane_offset, uv_plane_size,
-                               std::move(uv_plane_vmo));
-    DCHECK_LE(uv_plane_offset + uv_plane_size, buffer_size_);
+    handle.planes.emplace_back(layout->stride, layout->plane_offset,
+                               layout->plane_size, std::move(main_plane_vmo));
+    handle.planes.emplace_back(layout->stride, layout->uv_plane_offset,
+                               layout->uv_plane_size, std::move(uv_plane_vmo));
+  } else {
+    handle.planes.emplace_back(layout->stride, layout->plane_offset,
+                               layout->plane_size, std::move(main_plane_vmo));
   }
 
   return new FlatlandSysmemNativePixmap(this, std::move(handle), size);
@@ -393,6 +481,28 @@ bool FlatlandSysmemBufferCollection::CreateVkImage(
     VkDeviceMemory* vk_device_memory,
     VkDeviceSize* mem_allocation_size) {
   DCHECK_CALLED_ON_VALID_THREAD(vulkan_thread_checker_);
+
+  if (size.IsEmpty() || !size.GetCheckedArea().IsValid() ||
+      !format_.VerifySizeInBytes(size)) {
+    LOG(ERROR) << "Invalid size: " << size.ToString();
+    return false;
+  }
+
+  // Verify that the image size and layout fit within the allocated buffer.
+  if (!CalculateBufferLayout(
+          buffers_info_.settings().image_format_constraints(), size, format_,
+          buffers_info_.buffers()[buffer_index].vmo_usable_start(),
+          buffer_size_)) {
+    LOG(ERROR) << "Requested VkImage size " << size.ToString()
+               << " exceeds the allocated sysmem buffer size.";
+    return false;
+  }
+
+  if (buffer_index >= num_buffers()) {
+    DLOG(ERROR) << "Invalid buffer_index=" << buffer_index
+                << " (num_buffers=" << num_buffers() << ")";
+    return false;
+  }
 
   if (vk_device_ != vk_device) {
     DLOG(FATAL) << "Tried to import NativePixmap that was created for a "
@@ -428,8 +538,20 @@ bool FlatlandSysmemBufferCollection::CreateVkImage(
   VkMemoryRequirements requirements;
   vkGetImageMemoryRequirements(vk_device, *vk_image, &requirements);
 
+  if (requirements.size > buffer_size_) {
+    LOG(WARNING) << "VkImage memory requirements (" << requirements.size
+                 << ") exceed the allocated sysmem buffer size ("
+                 << buffer_size_ << "). This is a known negotiation issue.";
+  }
+
   uint32_t viable_memory_types =
       properties.memoryTypeBits & requirements.memoryTypeBits;
+  if (viable_memory_types == 0) {
+    DLOG(ERROR) << "No viable memory types found.";
+    vkDestroyImage(vk_device_, *vk_image, nullptr);
+    *vk_image = VK_NULL_HANDLE;
+    return false;
+  }
   uint32_t memory_type = std::countr_zero(viable_memory_types);
 
   VkMemoryDedicatedAllocateInfoKHR dedicated_allocate = {
@@ -471,7 +593,7 @@ bool FlatlandSysmemBufferCollection::CreateVkImage(
 
 fuchsia::ui::composition::BufferCollectionImportToken
 FlatlandSysmemBufferCollection::GetFlatlandImportToken() const {
-  DCHECK(HasFlatlandImportToken());
+  CHECK(HasFlatlandImportToken(), base::NotFatalUntil::M163);
 
   fuchsia::ui::composition::BufferCollectionImportToken import_dup;
   zx_status_t status = flatland_import_token_.value.duplicate(
@@ -503,9 +625,8 @@ FlatlandSysmemBufferCollection::~FlatlandSysmemBufferCollection() {
 
 bool FlatlandSysmemBufferCollection::InitializeInternal(
     fuchsia::sysmem2::Allocator_Sync* sysmem_allocator,
-    fuchsia::ui::composition::Allocator* flatland_allocator,
+    RegisterBufferCollectionCallback register_buffer_collection,
     fuchsia::sysmem2::BufferCollectionTokenSyncPtr collection_token,
-    bool register_with_flatland_allocator,
     size_t min_buffer_count) {
   fidl::InterfaceHandle<fuchsia::sysmem2::BufferCollectionToken>
       collection_token_for_vulkan;
@@ -516,7 +637,7 @@ bool FlatlandSysmemBufferCollection::InitializeInternal(
 
   fidl::InterfaceHandle<fuchsia::sysmem2::BufferCollectionToken>
       collection_token_for_flatland;
-  if (register_with_flatland_allocator) {
+  if (register_buffer_collection) {
     collection_token->Duplicate(std::move(
         fuchsia::sysmem2::BufferCollectionTokenDuplicateRequest{}
             .set_rights_attenuation_mask(ZX_RIGHT_SAME_RIGHTS)
@@ -564,8 +685,7 @@ bool FlatlandSysmemBufferCollection::InitializeInternal(
   }
 
   // Set Flatland allocator constraints.
-  if (register_with_flatland_allocator) {
-    DCHECK(flatland_allocator);
+  if (register_buffer_collection) {
     fuchsia::ui::composition::BufferCollectionExportToken export_token;
     status = zx::eventpair::create(0, &export_token.value,
                                    &flatland_import_token_.value);
@@ -575,14 +695,7 @@ bool FlatlandSysmemBufferCollection::InitializeInternal(
     args.set_buffer_collection_token2(std::move(collection_token_for_flatland));
     args.set_usage(
         fuchsia::ui::composition::RegisterBufferCollectionUsage::DEFAULT);
-    flatland_allocator->RegisterBufferCollection(
-        std::move(args),
-        [](fuchsia::ui::composition::Allocator_RegisterBufferCollection_Result
-               result) {
-          if (result.is_err()) {
-            LOG(FATAL) << "RegisterBufferCollection failed";
-          }
-        });
+    std::move(register_buffer_collection).Run(std::move(args));
   }
 
   // Set Vulkan constraints.
@@ -642,8 +755,10 @@ bool FlatlandSysmemBufferCollection::InitializeInternal(
 
   // sysmem always fills out buffers(), settings(), image_format_constraints(),
   // size_bytes(), is_secure()
-  DCHECK_GE(buffers_info_.buffers().size(), min_buffer_count);
-  DCHECK(buffers_info_.settings().has_image_format_constraints());
+  CHECK_GE(buffers_info_.buffers().size(), min_buffer_count,
+           base::NotFatalUntil::M163);
+  CHECK(buffers_info_.settings().has_image_format_constraints(),
+        base::NotFatalUntil::M163);
 
   buffer_size_ = buffers_info_.settings().buffer_settings().size_bytes();
   is_protected_ = buffers_info_.settings().buffer_settings().is_secure();
@@ -695,17 +810,15 @@ void FlatlandSysmemBufferCollection::InitializeImageCreateInfo(
 
 void FlatlandSysmemBufferCollection::OnZxHandleSignalled(zx_handle_t handle,
                                                          zx_signals_t signals) {
-  DCHECK_EQ(handle, handle_.get());
-  DCHECK_EQ(signals, ZX_EVENTPAIR_PEER_CLOSED);
+  CHECK_EQ(handle, handle_.get(), base::NotFatalUntil::M163);
+  CHECK_EQ(signals, ZX_EVENTPAIR_PEER_CLOSED, base::NotFatalUntil::M163);
 
-  // Keep a reference to `this` to ensure it's not destroyed while calling the
-  // callbacks.
-  scoped_refptr<FlatlandSysmemBufferCollection> self(this);
-
-  for (auto& callback : on_released_) {
+  // Move the callbacks to the stack since running them may release the last
+  // reference to `this`.
+  std::vector<base::OnceClosure> callbacks = std::move(on_released_);
+  for (auto& callback : callbacks) {
     std::move(callback).Run();
   }
-  on_released_.clear();
 }
 
 }  // namespace ui

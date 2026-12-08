@@ -20,7 +20,7 @@
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/style/ash_color_id.h"
-#include "ash/style/system_shadow.h"
+#include "ash/style/system_decoration.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -34,6 +34,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/canvas.h"
@@ -44,7 +45,6 @@
 #include "ui/views/border.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
-#include "ui/views/highlight_border.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/fill_layout.h"
@@ -308,7 +308,9 @@ class MonitoringWarningView : public NonAccessibleView {
                 .CopyAddressTo(&image_)
                 .SetVisible(false)
                 .SetImage(ui::ImageModel::FromVectorIcon(
-                    vector_icons::kWarningIcon,
+                    ::features::IsRoundedIconsEnabled()
+                        ? vector_icons::kWarningFilledIcon
+                        : vector_icons::kWarningOldIcon,
                     static_cast<ui::ColorId>(cros_tokens::kCrosSysOnSurface),
                     kMonitoringWarningIconSizeDp)),
             views::Builder<views::View>()
@@ -431,14 +433,12 @@ class RightPaneView : public NonAccessibleView {
     views::StyledLabel::RangeStyleInfo style;
     style.custom_font = learn_more_label_->GetFontList().Derive(
         0, gfx::Font::FontStyle::NORMAL, gfx::Font::Weight::NORMAL);
-    style.override_color_id =
-        static_cast<ui::ColorId>(cros_tokens::kCrosSysOnSurface);
+    style.override_color = cros_tokens::kCrosSysOnSurface;
     learn_more_label_->AddStyleRange(gfx::Range(0, offset), style);
 
     views::StyledLabel::RangeStyleInfo link_style =
         views::StyledLabel::RangeStyleInfo::CreateForLink(on_learn_more_tapped);
-    link_style.override_color_id =
-        static_cast<ui::ColorId>(cros_tokens::kCrosSysPrimary);
+    link_style.override_color = cros_tokens::kCrosSysPrimary;
     learn_more_label_->AddStyleRange(gfx::Range(offset, offset + link.length()),
                                      link_style);
     learn_more_label_->SetAutoColorReadabilityEnabled(false);
@@ -566,8 +566,8 @@ class RightPaneView : public NonAccessibleView {
     }
 
     if (language_menu_view_) {
-      advanced_view_->RemoveChildViewT(language_menu_view_.get());
-      language_menu_view_ = nullptr;
+      advanced_view_->RemoveChildViewT(
+          std::exchange(language_menu_view_, nullptr));
     }
     auto language_menu_view = std::make_unique<PublicAccountMenuView>(
         language_items_, selected_language_index,
@@ -601,8 +601,8 @@ class RightPaneView : public NonAccessibleView {
     }
 
     if (keyboard_menu_view_) {
-      advanced_view_->RemoveChildViewT(keyboard_menu_view_.get());
-      keyboard_menu_view_ = nullptr;
+      advanced_view_->RemoveChildViewT(
+          std::exchange(keyboard_menu_view_, nullptr));
     }
     auto keyboard_menu_view = std::make_unique<PublicAccountMenuView>(
         keyboard_items_, selected_keyboard_index,
@@ -657,10 +657,8 @@ class RightPaneView : public NonAccessibleView {
   raw_ptr<views::View> keyboard_title_ = nullptr;
   raw_ptr<views::StyledLabel> learn_more_label_ = nullptr;
 
-  raw_ptr<PublicAccountMenuView, DanglingUntriaged> language_menu_view_ =
-      nullptr;
-  raw_ptr<PublicAccountMenuView, DanglingUntriaged> keyboard_menu_view_ =
-      nullptr;
+  raw_ptr<PublicAccountMenuView> language_menu_view_ = nullptr;
+  raw_ptr<PublicAccountMenuView> keyboard_menu_view_ = nullptr;
 
   std::string selected_language_item_value_;
   std::string selected_keyboard_item_value_;
@@ -797,12 +795,11 @@ LoginExpandedPublicAccountView::LoginExpandedPublicAccountView(
           std::make_unique<LoginExpandedPublicAccountEventHandler>(this)) {
   SetBackground(views::CreateRoundedRectBackground(
       cros_tokens::kCrosSysSystemBaseElevated, kJellyRoundRectCornerRadiusDp));
-  SetBorder(std::make_unique<views::HighlightBorder>(
-      kJellyRoundRectCornerRadiusDp,
-      views::HighlightBorder::Type::kHighlightBorderOnShadow));
-  shadow_ = SystemShadow::CreateShadowOnNinePatchLayerForView(
-      this, SystemShadow::Type::kElevation12);
-  shadow_->SetRoundedCornerRadius(kJellyRoundRectCornerRadiusDp);
+  decoration_ = SystemDecoration::CreateForView(
+      this, SystemDecoration::ShadowType::kElevation12,
+      SystemDecoration::HighlightBorderMode::kHighlightBorder);
+  decoration_->SetRoundedCorners(
+      gfx::RoundedCornersF(kJellyRoundRectCornerRadiusDp));
 
   SetPreferredSize(GetPreferredSizeLandscape());
   SetUseDefaultFillLayout(true);
@@ -909,7 +906,6 @@ const LoginUserInfo& LoginExpandedPublicAccountView::current_user() const {
 }
 
 void LoginExpandedPublicAccountView::Hide() {
-  shadow_.reset();
   SetVisible(false);
   right_pane_->Reset();
   on_dismissed_.Run();

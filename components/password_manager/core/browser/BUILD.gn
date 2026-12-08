@@ -9,6 +9,7 @@ import("//third_party/libprotobuf-mutator/fuzzable_proto_library.gni")
 
 if (is_android) {
   import("//build/config/android/config.gni")
+  import("//build/config/android/rules.gni")
 }
 
 config("password_reuse_detection_config") {
@@ -123,10 +124,6 @@ static_library("browser") {
     "password_manager_settings_service_impl.h",
     "password_manager_util.cc",
     "password_manager_util.h",
-    "password_manual_fallback_flow.cc",
-    "password_manual_fallback_flow.h",
-    "password_manual_fallback_metrics_recorder.cc",
-    "password_manual_fallback_metrics_recorder.h",
     "password_requirements_service.cc",
     "password_requirements_service.h",
     "password_reuse_detector.cc",
@@ -168,7 +165,6 @@ static_library("browser") {
   ]
 
   all_dependent_configs = [ ":password_reuse_detection_config" ]
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 
   public_deps = [
     ":metrics_util",
@@ -180,7 +176,8 @@ static_library("browser") {
     "//components/password_manager/core/browser/password_store:password_store_impl",
     "//components/password_manager/core/browser/sync",
 
-    # TODO(crbug.com/40280865): Remove and update all tagerts to include browser/ui directly.
+    # TODO(crbug.com/40280865): Remove and update all tagerts to include
+    # browser/ui directly.
     "//components/password_manager/core/browser/ui",
     "//components/password_manager/core/browser/well_known_change_password",
     "//components/safe_browsing:buildflags",
@@ -197,7 +194,8 @@ static_library("browser") {
     "//components/device_reauth",
     "//components/favicon/core",
     "//components/favicon_base",
-    "//components/os_crypt/async/browser",
+    "//components/metrics",
+    "//components/os_crypt/browser",
     "//components/password_manager/core/browser:password_switches",
     "//components/password_manager/core/browser/affiliation:affiliation_match_helper",
     "//components/password_manager/core/browser/features:password_features",
@@ -238,6 +236,15 @@ static_library("browser") {
       "os_crypt_async_migrator.h",
     ]
     deps += [ "//components/webauthn/core/browser:passkey_model" ]
+  }
+
+  if (!is_android && !is_ios) {
+    sources += [
+      "password_manual_fallback_flow.cc",
+      "password_manual_fallback_flow.h",
+      "password_manual_fallback_metrics_recorder.cc",
+      "password_manual_fallback_metrics_recorder.h",
+    ]
   }
 
   if (is_win || is_mac || is_linux || is_chromeos) {
@@ -291,6 +298,21 @@ source_set("password_switches") {
   public_deps = [ "//base" ]
 }
 
+source_set("password_string") {
+  sources = [
+    "password_string.cc",
+    "password_string.h",
+  ]
+  public_deps = [
+    "//crypto",
+    "//third_party/abseil-cpp:absl",
+  ]
+  deps = [
+    "//base",
+    "//components/password_manager/core/browser/features:password_features",
+  ]
+}
+
 # PasswordForm is an extremely common struct used by many sub-components and
 # sub-directories. Having its own target makes it possible to break up several
 # cyclic dependencies.
@@ -302,14 +324,15 @@ source_set("password_form") {
     "password_form_digest.h",
   ]
   public_deps = [
+    ":password_string",
     "//base",
+    "//components/affiliations/core/browser:match_type",
     "//components/autofill/core/browser",
     "//components/autofill/core/common",
     "//components/autofill/core/common/mojom:mojo_types_shared",
     "//components/signin/public/base",
     "//url",
   ]
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 source_set("passkey_credential") {
@@ -335,11 +358,15 @@ source_set("metrics_util") {
     "password_manager_metrics_util.cc",
     "password_manager_metrics_util.h",
   ]
+  public_deps = [
+    "//components/password_manager/core/common:browser_assisted_login_type",
+  ]
   deps = [
     ":password_form",
     "//components/autofill/core/common",
     "//components/autofill/core/common/mojom:mojo_types",
     "//components/device_reauth",
+    "//components/metrics",
     "//components/password_manager/core/browser/features:utils",
     "//components/password_manager/core/browser/password_store:password_store_interface",
     "//components/password_manager/core/common",
@@ -359,9 +386,9 @@ if (is_android) {
 
   java_cpp_enum("password_manager_java_enums_srcjar") {
     sources = [
+      "../common/browser_assisted_login_type.h",
       "manage_passwords_referrer.h",
       "password_check_referrer_android.h",
-      "password_manager_metrics_util.h",
       "password_manager_setting.h",
       "password_manager_util.h",
       "password_store/android_backend_error.h",
@@ -379,7 +406,6 @@ static_library("password_hash_data") {
     "//crypto",
     "//google_apis",
   ]
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 static_library("hash_password_manager") {
@@ -390,12 +416,11 @@ static_library("hash_password_manager") {
   deps = [
     ":password_hash_data",
     "//base",
-    "//components/os_crypt/async/common",
+    "//components/os_crypt/common",
     "//components/password_manager/core/browser/features:password_features",
     "//components/password_manager/core/common",
     "//components/prefs",
   ]
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 static_library("test_support") {
@@ -417,8 +442,6 @@ static_library("test_support") {
     "mock_password_manager_settings_service.h",
     "mock_password_reuse_manager.cc",
     "mock_password_reuse_manager.h",
-    "mock_password_suggestion_flow.cc",
-    "mock_password_suggestion_flow.h",
     "mock_webauthn_credentials_delegate.cc",
     "mock_webauthn_credentials_delegate.h",
     "password_manager_test_utils.cc",
@@ -442,6 +465,13 @@ static_library("test_support") {
     ]
   }
 
+  if (!is_android && !is_ios) {
+    sources += [
+      "mock_password_suggestion_flow.cc",
+      "mock_password_suggestion_flow.h",
+    ]
+  }
+
   public_deps = [
     ":browser",
     ":hash_password_manager",
@@ -454,6 +484,7 @@ static_library("test_support") {
     "//components/password_manager/core/browser:password_switches",
     "//components/password_manager/core/browser/affiliation:test_support",
     "//components/password_manager/core/browser/leak_detection",
+    "//components/password_manager/core/browser/password_store:password_store_interface",
     "//components/password_manager/core/browser/password_store:test_support",
     "//components/safe_browsing:buildflags",
     "//components/signin/public/identity_manager:test_support",
@@ -467,6 +498,7 @@ static_library("test_support") {
   deps = [
     "//base",
     "//components/autofill/core/common",
+    "//components/metrics",
     "//components/version_info:channel",
     "//net",
     "//services/network:test_support",
@@ -518,12 +550,12 @@ source_set("unit_tests") {
     "password_manager_settings_service_impl_unittest.cc",
     "password_manager_unittest.cc",
     "password_manager_util_unittest.cc",
-    "password_manual_fallback_flow_unittest.cc",
-    "password_manual_fallback_metrics_recorder_unittest.cc",
     "password_requirements_service_unittest.cc",
     "password_reuse_detector_impl_unittest.cc",
     "password_reuse_manager_impl_unittest.cc",
     "password_save_manager_impl_unittest.cc",
+    "password_store/password_store_util_unittest.cc",
+    "password_string_unittest.cc",
     "password_suggestion_generator_unittest.cc",
     "password_sync_util_unittest.cc",
     "password_ui_utils_unittest.cc",
@@ -547,6 +579,13 @@ source_set("unit_tests") {
     sources += [ "http_credentials_cleaner_unittest.cc" ]
   }
 
+  if (!is_android && !is_ios) {
+    sources += [
+      "password_manual_fallback_flow_unittest.cc",
+      "password_manual_fallback_metrics_recorder_unittest.cc",
+    ]
+  }
+
   if (is_win || is_mac || is_linux || is_chromeos) {
     sources += [ "hash_password_manager_unittest.cc" ]
   }
@@ -568,7 +607,8 @@ source_set("unit_tests") {
     "//components/device_reauth",
     "//components/device_reauth:test_support",
     "//components/favicon/core/test:test_support",
-    "//components/os_crypt/async/browser:test_support",
+    "//components/metrics",
+    "//components/os_crypt/browser:test_support",
     "//components/password_manager/core/browser/affiliation:affiliation_match_helper",
     "//components/password_manager/core/browser/features:password_features",
     "//components/password_manager/core/browser/form_parsing",
@@ -577,6 +617,7 @@ source_set("unit_tests") {
     "//components/password_manager/core/browser/import:importer_unit_tests",
     "//components/password_manager/core/browser/leak_detection",
     "//components/password_manager/core/browser/leak_detection:test_support",
+    "//components/password_manager/core/browser/ode:unit_tests",
     "//components/password_manager/core/common",
     "//components/prefs:test_support",
     "//components/safe_browsing/core/common",
@@ -595,12 +636,16 @@ source_set("unit_tests") {
     "//sql:test_support",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/abseil-cpp:test_support",
     "//ui/base",
     "//ui/gfx:test_support",
   ]
 
   if (!is_android) {
-    deps += [ "//components/webauthn/core/browser:test_support" ]
+    deps += [
+      "//components/password_manager/core/browser/remote_actor:unit_tests",
+      "//components/webauthn/core/browser:test_support",
+    ]
   }
 
   if (is_ios) {

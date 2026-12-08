@@ -11,7 +11,6 @@
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier.h"
 
 namespace blink {
 
@@ -95,6 +94,10 @@ class PLATFORM_EXPORT FetchClientSettingsObjectSnapshot final
       mojom::blink::InsecureRequestPolicy,
       InsecureNavigationsSet);
 
+  static FetchClientSettingsObjectSnapshot& CreateForTesting(
+      const KURL& script_url,
+      scoped_refptr<const SecurityOrigin> origin);
+
   ~FetchClientSettingsObjectSnapshot() override = default;
 
   const KURL& GlobalObjectUrl() const override { return global_object_url_; }
@@ -109,6 +112,9 @@ class PLATFORM_EXPORT FetchClientSettingsObjectSnapshot final
 
   const String GetOutgoingReferrer() const override {
     return outgoing_referrer_;
+  }
+  KURL GetOutgoingReferrerUrl() const override {
+    return KURL(NullUrl(), outgoing_referrer_).UrlStrippedForUseAsReferrer();
   }
   HttpsState GetHttpsState() const override { return https_state_; }
 

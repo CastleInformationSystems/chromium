@@ -7,7 +7,7 @@
 #include "base/run_loop.h"
 #include "base/values.h"
 #include "chrome/test/base/testing_browser_process.h"
-#include "components/optimization_guide/core/model_execution/model_execution_prefs.h"
+#include "components/optimization_guide/core/model_execution/on_device_prefs.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/test/browser_task_environment.h"
@@ -75,6 +75,27 @@ TEST_F(OnDeviceAiSettingsHandlerTest, HandleSetOnDeviceAIEnabled) {
 
   EXPECT_TRUE(local_state()->GetBoolean(kOnDeviceAiUserSettingsEnabled));
 }
+
+TEST_F(OnDeviceAiSettingsHandlerTest,
+       HandleSetOnDeviceAiEnabled_PolicyDisabled) {
+  // Ensure the pref is initially false for this test.
+  local_state()->SetBoolean(kOnDeviceAiUserSettingsEnabled, false);
+
+  using optimization_guide::model_execution::prefs::
+      GenAILocalFoundationalModelEnterprisePolicySettings;
+  local_state()->SetInteger(
+      optimization_guide::model_execution::prefs::localstate::
+          kGenAILocalFoundationalModelEnterprisePolicySettings,
+      static_cast<int>(
+          GenAILocalFoundationalModelEnterprisePolicySettings::kDisallowed));
+
+  base::ListValue args;
+  args.Append(true);
+  handler()->HandleSetOnDeviceAiEnabled(args);
+
+  EXPECT_FALSE(local_state()->GetBoolean(kOnDeviceAiUserSettingsEnabled));
+}
+
 
 TEST_F(OnDeviceAiSettingsHandlerTest,
        HandleGetOnDeviceAiEnabled_PolicyDisabled) {

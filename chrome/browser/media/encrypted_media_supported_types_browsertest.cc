@@ -13,12 +13,13 @@
 #include "base/path_service.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/media/clear_key_cdm_test_helper.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
@@ -26,6 +27,7 @@
 #include "chrome/test/base/test_launcher_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/cdm/common/buildflags.h"
+#include "components/metrics/content/subprocess_metrics_provider.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -50,6 +52,7 @@
 #endif
 
 #if BUILDFLAG(ENABLE_PLAYREADY)
+#include "base/win/windows_version.h"
 #include "media/base/win/mf_feature_checks.h"
 #endif
 
@@ -65,7 +68,6 @@ const char* kClearKey = media::kClearKeyKeySystem;
 const char* kExternalClearKey = media::kExternalClearKeyKeySystem;
 
 const char kWidevine[] = "com.widevine.alpha";
-const char kWidevineExperiment[] = "com.widevine.alpha.experiment";
 
 const char kAudioWebMMimeType[] = "audio/webm";
 const char kVideoWebMMimeType[] = "video/webm";
@@ -148,10 +150,10 @@ const char16_t kUnexpectedResult16[] = u"unexpected result";
 #endif  // BUILDFLAG(BUNDLE_WIDEVINE_CDM)
 
 // For Widevine key system with software secure robustness, persistent license
-// session is supported on Windows and Mac. On ChromeOS, it is supported when
-// the protected media identifier permission is allowed. See
-// kUnsafelyAllowProtectedMediaIdentifierForDomain used below.
-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// session is only supported on ChromeOS when the protected media identifier
+// permission is allowed. See kUnsafelyAllowProtectedMediaIdentifierForDomain
+// used below.
+#if BUILDFLAG(IS_CHROMEOS)
 #define EXPECT_WV_SW_SECURE_PERSISTENT_SESSION EXPECT_WV
 #else
 #define EXPECT_WV_SW_SECURE_PERSISTENT_SESSION EXPECT_UNSUPPORTED
@@ -167,12 +169,19 @@ const char16_t kUnexpectedResult16[] = u"unexpected result";
 #define EXPECT_WV_HW_SECURE_PERSISTENT_SESSION EXPECT_UNSUPPORTED
 #endif
 
+// These tests are gated on BUILDFLAG(ENABLE_PLAYREADY)
+// (enable_playready = is_win && is_chrome_branded in components/cdm/common/playready.gni),
+// so they only compile on official Chrome-branded Windows builders.
+// Because win64-clang-tests and win64-dcheck-tests run on Windows-10
+// SupportMediaFoundationEncryptedPlayback() returns true (WIN10_22H2 >= WIN10_20H1),
+// so the test does not skip.
 #if BUILDFLAG(ENABLE_PLAYREADY)
-#define SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE()            \
-  if (!media::SupportMediaFoundationEncryptedPlayback()) {  \
-    GTEST_SKIP() << "This PlayReady implementation is not"  \
-                 << "available on this version of Windows"; \
-    return;                                                 \
+#define SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE()               \
+  if ((base::win::GetVersion() < base::win::Version::WIN11) || \
+      !media::SupportMediaFoundationEncryptedPlayback()) {     \
+    GTEST_SKIP() << "This PlayReady implementation is not "    \
+                 << "available on this version of Windows";    \
+    return;                                                    \
   }
 
 const char kPlayReadyKeySystemBase[] = "com.microsoft.playready";
@@ -427,8 +436,8 @@ class EncryptedMediaSupportedTypesTest : public InProcessBrowserTest {
       init_data_type = "webm";
     }
 
-    bool is_audio = mime_type.compare(0, 5, "audio") == 0;
-    DCHECK(is_audio || mime_type.compare(0, 5, "video") == 0);
+    bool is_audio = mime_type.starts_with("audio");
+    DCHECK(is_audio || mime_type.starts_with("video"));
     auto capabilities =
         MakeMediaCapabilities(mime_type, codecs, robustness, encryption_scheme);
     auto audio_capabilities = is_audio ? capabilities : "null";
@@ -442,7 +451,7 @@ class EncryptedMediaSupportedTypesTest : public InProcessBrowserTest {
     DVLOG(1) << "command: " << command;
 
     auto result = ExecuteCommand(
-        browser()->tab_strip_model()->GetActiveWebContents(), command);
+        browser()->GetTabStripModel()->GetActiveWebContents(), command);
     DVLOG(1) << "result: " << result;
 
     return result;
@@ -712,7 +721,6 @@ class EncryptedMediaSupportedTypesWidevineHwSecureTest
 #if BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
     EnableFeature(media::kPlatformEncryptedDolbyVision);
 #endif
-    DisableFeature(media::kHardwareSecureDecryptionExperiment);
   }
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
@@ -723,66 +731,6 @@ class EncryptedMediaSupportedTypesWidevineHwSecureTest
     command_line->AppendSwitchASCII(
         switches::kOverrideHardwareSecureCodecsForTesting,
         "vp8,vp9,dolbyvision,vorbis");
-  }
-};
-
-class EncryptedMediaSupportedTypesWidevineHwSecureForceClearLeadSupportTest
-    : public EncryptedMediaSupportedTypesWidevineTest {
- protected:
-  EncryptedMediaSupportedTypesWidevineHwSecureForceClearLeadSupportTest() {
-    enabled_features_.push_back({media::kHardwareSecureDecryption,
-                                 {{"force_support_clear_lead", "true"}}});
-    EnableFeature(media::kHardwareSecureDecryptionExperiment);
-  }
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    EncryptedMediaSupportedTypesWidevineTest::SetUpCommandLine(command_line);
-    // Pretend that we support hardware secure decryption for vp8 and vp9 with
-    // clearlead fix supported and av01 without clear lead support.  This will
-    // also pretend that there is support for vorbis audio.
-    command_line->AppendSwitchASCII(
-        switches::kOverrideHardwareSecureCodecsForTesting,
-        "vp8,vp9,av01-no-clearlead,vorbis");
-  }
-};
-
-class EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest
-    : public EncryptedMediaSupportedTypesWidevineTest {
- protected:
-  EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest() {
-    EnableFeature(media::kHardwareSecureDecryptionExperiment);
-#if BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
-    EnableFeature(media::kPlatformEncryptedDolbyVision);
-#endif
-  }
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    EncryptedMediaSupportedTypesWidevineTest::SetUpCommandLine(command_line);
-    // Pretend that we support hardware secure decryption for vp8, vp9, and av01
-    // but not for avc1. This will also pretend that there is support for vorbis
-    // audio.
-    command_line->AppendSwitchASCII(
-        switches::kOverrideHardwareSecureCodecsForTesting,
-        "vp8,vp9,av01-no-clearlead,dolbyvision,vorbis");
-  }
-};
-
-class EncryptedMediaSupportedTypesWidevineHwSecureDefaultAndExperimentTest
-    : public EncryptedMediaSupportedTypesWidevineTest {
- protected:
-  EncryptedMediaSupportedTypesWidevineHwSecureDefaultAndExperimentTest() {
-    EnableFeature(media::kHardwareSecureDecryption);
-    EnableFeature(media::kHardwareSecureDecryptionExperiment);
-  }
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    EncryptedMediaSupportedTypesWidevineTest::SetUpCommandLine(command_line);
-    // Pretend that we support hardware secure decryption for vp8 and vp9 with
-    // clearlead fix supported and av01 without clear lead support.  This will
-    // also pretend that there is support for vorbis audio.
-    command_line->AppendSwitchASCII(
-        switches::kOverrideHardwareSecureCodecsForTesting,
-        "vp8,vp9,av01-no-clearlead,vorbis");
   }
 };
 
@@ -811,25 +759,6 @@ class EncryptedMediaSupportedTypesPlayReadyHwSecureTest
     command_line->AppendSwitchASCII(
         switches::kOverrideHardwareSecureCodecsForTesting,
         "vp8,vp9,av01-no-clearlead,dolbyvision,vorbis");
-  }
-};
-
-class EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest
-    : public EncryptedMediaSupportedTypesPlayReadyTest {
- protected:
-  EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest() {
-    enabled_features_.push_back({media::kHardwareSecureDecryption,
-                                 {{"force_support_clear_lead", "true"}}});
-  }
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    EncryptedMediaSupportedTypesPlayReadyTest::SetUpCommandLine(command_line);
-    // Pretend that we support hardware secure decryption for vp8 and vp9 with
-    // clearlead fix supported and av01 without clear lead support. This will
-    // also pretend that there is support for vorbis audio.
-    command_line->AppendSwitchASCII(
-        switches::kOverrideHardwareSecureCodecsForTesting,
-        "vp8,vp9,av01-no-clearlead,vorbis");
   }
 };
 #endif  // BUILDFLAG(ENABLE_PLAYREADY)
@@ -1831,183 +1760,6 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineHwSecureTest,
 }
 #endif  // BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
 
-// Widevine experiment key system should not be supported without the
-// `kHardwareSecureDecryptionExperiment` feature enabled.
-IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineHwSecureTest,
-                       WidevineExperiment) {
-  EXPECT_UNSUPPORTED(
-      IsVideoRobustnessSupported(kWidevineExperiment, "SW_SECURE_CRYPTO"));
-  EXPECT_UNSUPPORTED(
-      IsVideoRobustnessSupported(kWidevineExperiment, "SW_SECURE_DECODE"));
-  EXPECT_UNSUPPORTED(
-      IsVideoRobustnessSupported(kWidevineExperiment, "HW_SECURE_CRYPTO"));
-  EXPECT_UNSUPPORTED(
-      IsVideoRobustnessSupported(kWidevineExperiment, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(
-      IsAudioRobustnessSupported(kWidevineExperiment, "SW_SECURE_CRYPTO"));
-  EXPECT_UNSUPPORTED(
-      IsAudioRobustnessSupported(kWidevineExperiment, "HW_SECURE_CRYPTO"));
-}
-
-// Even with ForceClearLeadSupport, HW security should not be supported on
-// Widevine default key system.
-IN_PROC_BROWSER_TEST_F(
-    EncryptedMediaSupportedTypesWidevineHwSecureForceClearLeadSupportTest,
-    SupportedCodecs) {
-  EXPECT_UNSUPPORTED(
-      IsSupportedByKeySystem(kWidevine, kVideoWebMMimeType, video_webm_codecs(),
-                             SessionType::kTemporary, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(
-      IsSupportedByKeySystem(kWidevine, kVideoMP4MimeType, av1_codecs(),
-                             SessionType::kTemporary, "HW_SECURE_ALL"));
-}
-
-IN_PROC_BROWSER_TEST_F(
-    EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest,
-    Robustness) {
-  // Widevine software security should always be supported.
-  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
-  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_DECODE"));
-  EXPECT_WV(IsAudioRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
-
-  // Widevine experiment key systems are only supported on Windows.
-#if BUILDFLAG(IS_WIN)
-  // Widevine key system doesn't support hardware security.
-  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
-  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
-
-  // Widevine experiment key system supports both software/hardware security.
-  EXPECT_WV(
-      IsVideoRobustnessSupported(kWidevineExperiment, "SW_SECURE_CRYPTO"));
-  EXPECT_WV(
-      IsVideoRobustnessSupported(kWidevineExperiment, "SW_SECURE_DECODE"));
-  EXPECT_WV(
-      IsVideoRobustnessSupported(kWidevineExperiment, "HW_SECURE_CRYPTO"));
-  EXPECT_WV(IsVideoRobustnessSupported(kWidevineExperiment, "HW_SECURE_ALL"));
-  EXPECT_WV(
-      IsAudioRobustnessSupported(kWidevineExperiment, "SW_SECURE_CRYPTO"));
-  EXPECT_WV(
-      IsAudioRobustnessSupported(kWidevineExperiment, "HW_SECURE_CRYPTO"));
-#else
-  EXPECT_UNSUPPORTED(
-      IsAudioRobustnessSupported(kWidevineExperiment, "SW_SECURE_DECODE"));
-  EXPECT_UNSUPPORTED(
-      IsAudioRobustnessSupported(kWidevineExperiment, "HW_SECURE_ALL"));
-#endif
-}
-
-IN_PROC_BROWSER_TEST_F(
-    EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest,
-    SupportedCodecs) {
-  EXPECT_UNSUPPORTED(
-      IsSupportedByKeySystem(kWidevine, kVideoWebMMimeType, video_webm_codecs(),
-                             SessionType::kTemporary, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(
-      IsSupportedByKeySystem(kWidevine, kVideoMP4MimeType, av1_codecs(),
-                             SessionType::kTemporary, "HW_SECURE_ALL"));
-
-  // Widevine experiment key system is only supported on Windows.
-#if BUILDFLAG(IS_WIN)
-  EXPECT_WV(IsSupportedByKeySystem(kWidevineExperiment, kVideoWebMMimeType,
-                                   video_webm_codecs(), SessionType::kTemporary,
-                                   "HW_SECURE_ALL"));
-  // AV1 is supported for the experimental key system despite not having clear
-  // lead support.
-  EXPECT_WV_AV1(IsSupportedByKeySystem(kWidevineExperiment, kVideoMP4MimeType,
-                                       av1_codecs(), SessionType::kTemporary,
-                                       "HW_SECURE_ALL"));
-#else
-  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
-      kWidevineExperiment, kVideoWebMMimeType, video_webm_codecs(),
-      SessionType::kTemporary, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
-      kWidevineExperiment, kVideoMP4MimeType, av1_codecs(),
-      SessionType::kTemporary, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
-      kWidevineExperiment, kVideoWebMMimeType, video_webm_codecs(),
-      SessionType::kTemporary, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
-      kWidevineExperiment, kVideoMP4MimeType, av1_codecs(),
-      SessionType::kTemporary, "HW_SECURE_ALL"));
-#endif
-}
-
-#if BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
-IN_PROC_BROWSER_TEST_F(
-    EncryptedMediaSupportedTypesWidevineHwSecureExperimentTest,
-    DolbyVision) {
-  EXPECT_WV(IsSupportedByKeySystem(kWidevineExperiment, kVideoMP4MimeType,
-                                   dolby_vision_codecs(),
-                                   SessionType::kTemporary, "HW_SECURE_ALL"));
-}
-#endif  // BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
-
-IN_PROC_BROWSER_TEST_F(
-    EncryptedMediaSupportedTypesWidevineHwSecureDefaultAndExperimentTest,
-    Robustness) {
-  // Widevine software security should always be supported.
-  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
-  EXPECT_WV(IsVideoRobustnessSupported(kWidevine, "SW_SECURE_DECODE"));
-  EXPECT_WV(IsAudioRobustnessSupported(kWidevine, "SW_SECURE_CRYPTO"));
-
-  // Widevine key system does not support hardware security.
-  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
-  EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(kWidevine, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(kWidevine, "HW_SECURE_CRYPTO"));
-
-  // Widevine experiment key system is only supported on Windows.
-#if BUILDFLAG(IS_WIN)
-  // Widevine experiment key system supports both software/hardware security.
-  EXPECT_WV(
-      IsVideoRobustnessSupported(kWidevineExperiment, "SW_SECURE_CRYPTO"));
-  EXPECT_WV(
-      IsVideoRobustnessSupported(kWidevineExperiment, "SW_SECURE_DECODE"));
-  EXPECT_WV(
-      IsVideoRobustnessSupported(kWidevineExperiment, "HW_SECURE_CRYPTO"));
-  EXPECT_WV(IsVideoRobustnessSupported(kWidevineExperiment, "HW_SECURE_ALL"));
-  EXPECT_WV(
-      IsAudioRobustnessSupported(kWidevineExperiment, "SW_SECURE_CRYPTO"));
-  EXPECT_WV(
-      IsAudioRobustnessSupported(kWidevineExperiment, "HW_SECURE_CRYPTO"));
-#else
-  EXPECT_UNSUPPORTED(
-      IsAudioRobustnessSupported(kWidevineExperiment, "SW_SECURE_DECODE"));
-  EXPECT_UNSUPPORTED(
-      IsAudioRobustnessSupported(kWidevineExperiment, "HW_SECURE_ALL"));
-#endif
-}
-
-IN_PROC_BROWSER_TEST_F(
-    EncryptedMediaSupportedTypesWidevineHwSecureDefaultAndExperimentTest,
-    SupportedCodecs) {
-  // Default Widevine key system does not support hardware security.
-  EXPECT_UNSUPPORTED(
-      IsSupportedByKeySystem(kWidevine, kVideoWebMMimeType, video_webm_codecs(),
-                             SessionType::kTemporary, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(
-      IsSupportedByKeySystem(kWidevine, kVideoMP4MimeType, av1_codecs(),
-                             SessionType::kTemporary, "HW_SECURE_ALL"));
-
-  // Widevine experiment key system is only supported on Windows.
-#if BUILDFLAG(IS_WIN)
-  // Clear lead support for codecs do not matter for the experimental key system
-  EXPECT_WV(IsSupportedByKeySystem(kWidevineExperiment, kVideoWebMMimeType,
-                                   video_webm_codecs(), SessionType::kTemporary,
-                                   "HW_SECURE_ALL"));
-  EXPECT_WV_AV1(IsSupportedByKeySystem(kWidevineExperiment, kVideoMP4MimeType,
-                                       av1_codecs(), SessionType::kTemporary,
-                                       "HW_SECURE_ALL"));
-#else
-  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
-      kWidevineExperiment, kVideoWebMMimeType, video_webm_codecs(),
-      SessionType::kTemporary, "HW_SECURE_ALL"));
-  EXPECT_UNSUPPORTED(IsSupportedByKeySystem(
-      kWidevineExperiment, kVideoMP4MimeType, av1_codecs(),
-      SessionType::kTemporary, "HW_SECURE_ALL"));
-#endif  // BUILDFLAG(IS_WIN)
-}
-
 #if BUILDFLAG(ENABLE_PLAYREADY)
 //
 // PlayReady test cases.
@@ -2129,8 +1881,7 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
   // as expected with the command line overridden codecs which
   // are supplied in the EncryptedMediaSupportedTypesPlayReadyHwSecureTest
   // constructor. AV1 codecs are not supported in this test because
-  // they are marked as not supporting clear lead and the
-  // force_support_clear_lead flag has not been set (defaults to false).
+  // they are marked as not supporting clear lead.
 
   EXPECT_SUCCESS(
       IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
@@ -2166,8 +1917,7 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
   // as expected with the command line overridden codecs which
   // are supplied in the EncryptedMediaSupportedTypesPlayReadyHwSecureTest
   // constructor. AV1 codecs are not supported in this test because
-  // they are marked as not supporting clear lead and the
-  // force_support_clear_lead flag has not been set (defaults to false).
+  // they are marked as not supporting clear lead .
 
   EXPECT_SUCCESS(IsSupportedByKeySystem(
       kPlayReadyKeySystemRecommendationDefault, kVideoWebMMimeType,
@@ -2218,36 +1968,6 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
 }
 #endif  // BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
 
-IN_PROC_BROWSER_TEST_F(
-    EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest,
-    SupportedCodecs) {
-  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
-
-  // This test checks that the playready implementation works as expected
-  // with the command line overridden codecs which are supplied in the
-  // EncryptedMediaSupportedTypesPlayReadyHwSecureForceClearLeadSupportTest
-  // constructor. These checks verify that the force_support_clear_lead
-  // HardwareSecureDecryption feature param works as expected with the
-  // playready implementation. For exammple, av1 is supported here
-  // even though it is marked as not supporting clear lead when setting
-  // up the command line overridden codecs.
-
-  EXPECT_SUCCESS(IsSupportedByKeySystem(
-      kPlayReadyKeySystemRecommendationDefault, kVideoWebMMimeType,
-      video_webm_codecs(), SessionType::kTemporary,
-      kPlayReadyHardwareSecureRobustness));
-
-  EXPECT_SUCCESS(IsSupportedByKeySystem(
-      kPlayReadyKeySystemRecommendationDefault, kVideoMP4MimeType, av1_codecs(),
-      SessionType::kTemporary, kPlayReadyHardwareSecureRobustness));
-
-  EXPECT_SUCCESS(
-      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
-                             kVideoWebMMimeType, video_webm_codecs()));
-  EXPECT_SUCCESS(
-      IsSupportedByKeySystem(kPlayReadyKeySystemRecommendationHWSecure,
-                             kVideoMP4MimeType, av1_codecs()));
-}
 #endif  // BUILDFLAG(ENABLE_PLAYREADY)
 
 //
@@ -2295,7 +2015,7 @@ IN_PROC_BROWSER_TEST_F(
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineTest,
                        WidevineHWSecureBlockedWhenPolicyBlocked) {
-  browser()->profile()->GetPrefs()->SetBoolean(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
       policy::policy_prefs::kProtectedContentIdentifiersAllowed, true);
   EXPECT_WV(IsVideoRobustnessSupported(kWidevine, nullptr));
   EXPECT_WV(IsVideoRobustnessSupported(kWidevine, ""));
@@ -2318,7 +2038,7 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineTest,
 
 IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineTest,
                        WidevineHWSecureAllowedWhenPolicyAllowed) {
-  browser()->profile()->GetPrefs()->SetBoolean(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
       policy::policy_prefs::kProtectedContentIdentifiersAllowed, true);
   EXPECT_WV(IsVideoRobustnessSupported(kWidevine, nullptr));
   EXPECT_WV(IsVideoRobustnessSupported(kWidevine, ""));
@@ -2346,11 +2066,11 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesWidevineTest,
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_PLAYREADY)
-IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyTest,
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
                        PlayReadyBlockedWhenPolicyBlocked) {
   SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
 
-  browser()->profile()->GetPrefs()->SetBoolean(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
       policy::policy_prefs::kProtectedContentIdentifiersAllowed, false);
 
   // PlayReady hardware secure key systems should be blocked.
@@ -2361,11 +2081,11 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyTest,
                                  kPlayReadyHardwareSecureRobustness));
 }
 
-IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyTest,
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
                        PlayReadySuccessWhenPolicyAllowed) {
   SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
 
-  browser()->profile()->GetPrefs()->SetBoolean(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
       policy::policy_prefs::kProtectedContentIdentifiersAllowed, true);
 
   // PlayReady hardware secure key systems should succeed.
@@ -2374,5 +2094,40 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyTest,
   EXPECT_SUCCESS(
       IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
                                  kPlayReadyHardwareSecureRobustness));
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+                       PlayReadyUMA) {
+  SKIP_IF_WINDOWS_PLAYREADY_INCOMPATIBLE();
+
+  base::HistogramTester histogram_tester;
+
+  // PlayReady hardware secure key system request should log UMA correctly.
+  EXPECT_SUCCESS(IsVideoRobustnessSupported(
+      kPlayReadyKeySystemRecommendationHWSecure, nullptr));
+
+  // WebEncryptedMediaClientImpl::Reporter reports at most once per frame per
+  // base key system name. Reload the test page so the second key system
+  // variant is reported in a fresh frame.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(),
+      embedded_test_server()->GetURL("/test_key_system_instantiation.html")));
+
+  // PlayReady default key system with hardware secure robustness should also
+  // log UMA correctly under the same base key system name.
+  EXPECT_SUCCESS(
+      IsVideoRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                 kPlayReadyHardwareSecureRobustness));
+
+  content::FetchHistogramsFromChildProcesses();
+  metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
+  histogram_tester.ExpectBucketCount(
+      "Media.EME.RequestMediaKeySystemAccess.PlayReady",
+      /*KEY_SYSTEM_REQUESTED*/ 0, 2);
+  histogram_tester.ExpectBucketCount(
+      "Media.EME.RequestMediaKeySystemAccess.PlayReady",
+      /*KEY_SYSTEM_SUPPORTED*/ 1, 2);
+  histogram_tester.ExpectTotalCount(
+      "Media.EME.RequestMediaKeySystemAccess.PlayReady", 4);
 }
 #endif  // BUILDFLAG(ENABLE_PLAYREADY)

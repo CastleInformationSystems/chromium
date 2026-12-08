@@ -17,7 +17,8 @@
 #include <utility>
 #include <vector>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
+#include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
@@ -42,7 +43,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/task/sequenced_task_runner.h"
-#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/win/iat_patch_function.h"
@@ -63,7 +63,6 @@
 #include "sandbox/win/src/app_container.h"
 #include "sandbox/win/src/process_mitigations.h"
 #include "sandbox/win/src/sandbox.h"
-#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace sandbox {
 namespace policy {
@@ -343,6 +342,8 @@ std::string_view GetAppContainerNameFromType(Sandbox sandbox_type) {
       return "cr.sb.prnc";
     case Sandbox::kProxyResolver:
       return "cr.sb.pxy";
+    case Sandbox::kWebNNModelCompilation:
+      return "cr.sb.wnn";
     default:
       return {};
   }
@@ -386,7 +387,8 @@ ResultCode SetupAppContainerProfile(AppContainer* container,
       !(sandbox_type == Sandbox::kPrintCompositor &&
         base::FeatureList::IsEnabled(
             sandbox::policy::features::kPrintCompositorLPAC)) &&
-      sandbox_type != Sandbox::kProxyResolver) {
+      sandbox_type != Sandbox::kProxyResolver &&
+      sandbox_type != Sandbox::kWebNNModelCompilation) {
     return SBOX_ERROR_UNSUPPORTED;
   }
 
@@ -453,6 +455,15 @@ ResultCode SetupAppContainerProfile(AppContainer* container,
     container->SetEnableLowPrivilegeAppContainer(true);
   }
 
+  if (sandbox_type == Sandbox::kWebNNModelCompilation) {
+    // Needed at impersonation time for access checks against Chrome's
+    // install directory (DLLs alongside chrome.exe, including the
+    // bundled ONNX Runtime and execution-provider framework packages
+    // which carry both the regular and LPAC chromeInstallFiles ACEs).
+    container->AddImpersonationCapability(kChromeInstallFiles);
+    container->SetEnableLowPrivilegeAppContainer(true);
+  }
+
   return SBOX_ALL_OK;
 }
 
@@ -495,12 +506,17 @@ ResultCode GenerateConfigForSandboxedProcess(const base::CommandLine& cmd_line,
     if (!cmd_line.HasSwitch(switches::kAllowThirdPartyModules) &&
         sandbox_type != Sandbox::kScreenAI &&
         sandbox_type != Sandbox::kSpeechRecognition &&
-        sandbox_type != Sandbox::kMediaFoundationCdm) {
+        sandbox_type != Sandbox::kMediaFoundationCdm &&
+        sandbox_type != Sandbox::kPlatformRuntime) {
       mitigations |= MITIGATION_FORCE_MS_SIGNED_BINS;
     }
 
     if (sandbox_type == Sandbox::kNetwork || sandbox_type == Sandbox::kAudio ||
-        sandbox_type == Sandbox::kIconReader) {
+        sandbox_type == Sandbox::kIconReader ||
+        sandbox_type == Sandbox::kWebNNModelCompilation ||
+        (sandbox_type == Sandbox::kSpeechRecognition &&
+         base::FeatureList::IsEnabled(
+             features::kSpeechRecognitionSandboxHardening))) {
       mitigations |= MITIGATION_DYNAMIC_CODE_DISABLE;
     }
 
@@ -822,34 +838,15 @@ bool SandboxWin::IsAppContainerEnabledForSandbox(
     return true;
   }
 
+  if (sandbox_type == Sandbox::kWebNNModelCompilation) {
+    return true;
+  }
+
   return false;
 }
 
 class BrokerServicesDelegateImpl : public BrokerServicesDelegate {
  public:
-  void ParallelLaunchPostTaskAndReplyWithResult(
-      const base::Location& from_here,
-      base::OnceCallback<CreateTargetResult()> task,
-      base::OnceCallback<void(CreateTargetResult)> reply) override {
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        from_here,
-        {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
-         base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-        std::move(task), std::move(reply));
-  }
-
-  void BeforeTargetProcessCreateOnCreationThread(
-      const void* trace_id) override {
-    TRACE_EVENT_BEGIN("startup", "TargetProcess::Create",
-                      perfetto::Track::FromPointer(trace_id));
-  }
-
-  void AfterTargetProcessCreateOnCreationThread(const void* trace_id,
-                                                DWORD process_id) override {
-    TRACE_EVENT_END("startup", perfetto::Track::FromPointer(trace_id), "pid",
-                    process_id);
-  }
-
   void OnCreateThreadActionCreateFailure(DWORD last_error) override {
     UMA_HISTOGRAM_SPARSE(
         "Process.Sandbox.IPC.ThreadCreateRemoteThreadErrorCode", last_error);
@@ -898,6 +895,16 @@ bool SandboxWin::InitBrokerServices(BrokerServices* broker_services) {
 #endif
 
   return SBOX_ALL_OK == init_result;
+}
+
+// static
+void SandboxWin::ShutdownBrokerServices() {
+  if (!g_broker_services) {
+    // BrowserMainLoop unit tests can shut down without initializing a broker.
+    CHECK_IS_TEST();
+    return;
+  }
+  g_broker_services->Shutdown();
 }
 
 // static
@@ -1063,6 +1070,8 @@ std::string SandboxWin::GetSandboxTypeInEnglish(
       return "Network";
     case Sandbox::kOnDeviceModelExecution:
       return "On-Device Model Execution";
+    case Sandbox::kWebNNModelCompilation:
+      return "WebNN Model Compilation";
     case Sandbox::kCdm:
       return "CDM";
     case Sandbox::kPrintCompositor:
@@ -1073,6 +1082,8 @@ std::string SandboxWin::GetSandboxTypeInEnglish(
       return "Audio";
     case Sandbox::kScreenAI:
       return "Screen AI";
+    case Sandbox::kPlatformRuntime:
+      return "Platform Runtime";
     case Sandbox::kSpeechRecognition:
       return "Speech Recognition";
     case Sandbox::kPdfConversion:
@@ -1105,31 +1116,40 @@ std::string SandboxWin::GetSandboxTagForDelegate(
 std::optional<size_t> SandboxWin::GetJobMemoryLimit(Sandbox sandbox_type) {
 #if defined(ARCH_CPU_64_BITS)
   constexpr uint64_t GB = 1024 * 1024 * 1024;
-  size_t memory_limit = static_cast<size_t>(kDataSizeLimit);
 
-  if (sandbox_type == Sandbox::kGpu ||
-      sandbox_type == Sandbox::kOnDeviceModelExecution) {
-    // Allow the GPU and ODML process sandboxes to access more physical memory
-    // if it's available on the system, up to 64GB.
-    const base::ByteCount physical_memory =
-        base::SysInfo::AmountOfPhysicalMemory();
+  // Returns a memory limit scaled to the available physical memory, up to
+  // 64 GB. Used by ODML process sandboxes.
+  auto get_scaled_physical_memory_based_limit = []() -> size_t {
+    const base::ByteSize physical_memory =
+        base::SysInfo::AmountOfTotalPhysicalMemory();
     if (physical_memory > base::GiB(64)) {
-      memory_limit = 64 * GB;
+      return 64 * GB;
     } else if (physical_memory > base::GiB(32)) {
-      memory_limit = 32 * GB;
+      return 32 * GB;
     } else if (physical_memory > base::GiB(16)) {
-      memory_limit = 16 * GB;
-    } else {
-      memory_limit = 8 * GB;
+      return 16 * GB;
     }
-  }
+    return 8 * GB;
+  };
 
-  if (sandbox_type == Sandbox::kRenderer) {
-    // Allow up to 1 TB for the renderer.
-    memory_limit = 1024 * GB;
+  switch (sandbox_type) {
+    case Sandbox::kGpu:
+      // Allow up to 1 TB for the GPU process.
+      return 1024 * GB;
+    case Sandbox::kOnDeviceModelExecution:
+      // Scale based on available physical memory, up to 64 GB.
+      return get_scaled_physical_memory_based_limit();
+    case Sandbox::kWebNNModelCompilation:
+      // Allow up to 1 TB for the WebNN Compiler process, matching the renderer
+      // process limit.
+      return 1024 * GB;
+    case Sandbox::kRenderer:
+      // Allow up to 1 TB for the renderer process.
+      return 1024 * GB;
+    default:
+      // All other sandbox types use the default data size limit.
+      return static_cast<size_t>(kDataSizeLimit);
   }
-
-  return memory_limit;
 #else
   return std::nullopt;
 #endif

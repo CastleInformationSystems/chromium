@@ -5,14 +5,15 @@
 package org.chromium.chrome.browser.privacy.settings;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.privacy.settings.UniversalOptOutSettings.shouldShowUniversalOptOutSettings;
 import static org.chromium.components.content_settings.PrefNames.COOKIE_CONTROLS_MODE;
-import static org.chromium.ui.R.drawable.gshield_colorful;
 
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
 import android.text.style.ClickableSpan;
 import android.view.Menu;
 import android.view.MenuInflater;
@@ -43,9 +44,6 @@ import org.chromium.chrome.browser.prefetch.settings.PreloadPagesSettingsFragmen
 import org.chromium.chrome.browser.privacy.secure_dns.SecureDnsSettings;
 import org.chromium.chrome.browser.privacy_guide.PrivacyGuideFragment;
 import org.chromium.chrome.browser.privacy_guide.PrivacyGuideInteractions;
-import org.chromium.chrome.browser.privacy_sandbox.PrivacySandboxBridge;
-import org.chromium.chrome.browser.privacy_sandbox.PrivacySandboxReferrer;
-import org.chromium.chrome.browser.privacy_sandbox.PrivacySandboxSettingsBaseFragment;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.safe_browsing.AdvancedProtectionStatusManagerAndroidBridge;
 import org.chromium.chrome.browser.safe_browsing.metrics.SettingsAccessPoint;
@@ -74,12 +72,12 @@ import org.chromium.components.browser_ui.util.TraceEventVectorDrawableCompat;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.safe_browsing.OsAdditionalSecurityProvider;
 import org.chromium.components.safe_browsing.OsAdditionalSecurityUtil;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.text.ChromeClickableSpan;
 import org.chromium.ui.text.SpanApplier;
+import org.chromium.ui.widget.ChromeBulletSpan;
 
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -98,13 +96,19 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
     private static final String PREF_SAFE_BROWSING = "safe_browsing";
     private static final String PREF_PASSWORD_LEAK_DETECTION = "password_leak_detection";
     private static final String PREF_SYNC_AND_SERVICES_LINK = "sync_and_services_link";
-    private static final String PREF_PRIVACY_SANDBOX = "privacy_sandbox";
     private static final String PREF_PRIVACY_GUIDE = "privacy_guide";
     private static final String PREF_INCOGNITO_LOCK = "incognito_lock";
     private static final String PREF_JAVASCRIPT_OPTIMIZER = "javascript_optimizer";
     @VisibleForTesting static final String PREF_DO_NOT_TRACK = "do_not_track";
+    @VisibleForTesting static final String PREF_UNIVERSAL_OPT_OUT = "universal_opt_out";
     @VisibleForTesting static final String PREF_THIRD_PARTY_COOKIES = "third_party_cookies";
     private static final String PREF_ADVANCED_PROTECTION_INFO = "advanced_protection_info";
+    private static final int SECURE_CONNECTIONS_MESSAGE_ID =
+            R.string.settings_privacy_and_security_advanced_protection_secure_connections_bullet;
+    private static final int JAVASCRIPT_OPTIMIZER_MESSAGE_ID =
+            R.string.settings_privacy_and_security_advanced_protection_javascript_optimizer_bullet;
+    private static final int WEB_GPU_DISABLED_MESSAGE_ID =
+            R.string.settings_privacy_and_security_advanced_protection_webgpu_disabled_bullet;
 
     private IncognitoLockSettings mIncognitoLockSettings;
     private final SettableMonotonicObservableSupplier<String> mPageTitle =
@@ -115,7 +119,7 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
     public static void onJavascriptOptimizerLinkClicked(Context context) {
         Bundle extras = new Bundle();
         extras.putString(SingleCategorySettings.EXTRA_CATEGORY, "javascript_optimizer");
-        SettingsNavigation navigation = SettingsNavigationFactory.createSettingsNavigation();
+        SettingsNavigation navigation = SettingsNavigationFactory.createSettingsNavigation(context);
         navigation.startSettings(
                 context, SingleCategorySettings.class, extras, /* addToBackStack= */ true);
     }
@@ -139,22 +143,6 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
 
         SettingsUtils.addPreferencesFromResource(this, R.xml.privacy_preferences);
 
-        Preference sandboxPreference = findPreference(PREF_PRIVACY_SANDBOX);
-        // Overwrite the click listener to pass a correct referrer to the fragment.
-        sandboxPreference.setOnPreferenceClickListener(
-                preference -> {
-                    PrivacySandboxSettingsBaseFragment.launchPrivacySandboxSettings(
-                            getContext(), PrivacySandboxReferrer.PRIVACY_SETTINGS);
-                    return true;
-                });
-
-        PrivacySandboxBridge privacySandboxBridge = new PrivacySandboxBridge(getProfile());
-        boolean restricted = isRestrictedSandboxEnabled(privacySandboxBridge);
-        sandboxPreference.setSummary(
-                getContext().getString(getPrivacySandboxSummaryId(restricted)));
-        if (shouldHideSandboxPref(privacySandboxBridge)) {
-            getPreferenceScreen().removePreference(sandboxPreference);
-        }
         Preference privacyGuidePreference = findPreference(PREF_PRIVACY_GUIDE);
         // Record the launch of PG from the S&P link-row entry point
         // privacyGuidePreference.setOnPreferenceClickListener(
@@ -163,14 +151,14 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
         //             RecordHistogram.recordEnumeratedHistogram(
         //                     "Settings.PrivacyGuide.EntryExit",
         //                     PrivacyGuideInteractions.SETTINGS_LINK_ROW_ENTRY,
-        //                     PrivacyGuideInteractions.MAX_VALUE);
+        //                     PrivacyGuideInteractions.MAX_VALUE + 1);
         //             UserPrefs.get(getProfile()).setBoolean(Pref.PRIVACY_GUIDE_VIEWED, true);
 
-        //             // Explicitly launch PrivacyGuideFragment from here. Because the fragment
-        //             // does not implement EmbeddableSettingsPage, it will work as standalone mode.
-        //             // In details it is still a part of SettingsActivity, it will let user find
-        //             // it is an independent flow.
-        //             SettingsNavigationFactory.createSettingsNavigation()
+        //             // Explicitly launch PrivacyGuideFragment from here so that the click is
+        //             // recorded above before navigating. The fragment implements
+        //             // EmbeddableSettingsPage, so it is shown as a regular settings page rather
+        //             // than in standalone mode.
+        //             SettingsNavigationFactory.createSettingsNavigation(requireContext())
         //                     .startSettings(
         //                             getActivity(),
         //                             PrivacyGuideFragment.class,
@@ -292,27 +280,18 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
             scrollToPreference(PREF_ADVANCED_PROTECTION_INFO);
         }
 
+        boolean universalOptOutSettingsVisible = shouldShowUniversalOptOutSettings(getProfile());
+        if (!universalOptOutSettingsVisible) {
+            getPreferenceScreen().removePreference(findPreference(PREF_UNIVERSAL_OPT_OUT));
+        }
+        recordUniversalOptOutSettingsVisibility(universalOptOutSettingsVisible);
+
         updatePreferences();
     }
 
-    private static boolean isRestrictedSandboxEnabled(PrivacySandboxBridge bridge) {
-        return bridge.isPrivacySandboxRestricted() && bridge.isRestrictedNoticeEnabled();
-    }
-
-    private static int getPrivacySandboxSummaryId(boolean restricted) {
-        if (restricted) {
-            // Update the summary to one that describes only ad measurement if ad-measurement
-            // is available to restricted users.
-            return R.string.settings_ad_privacy_restricted_link_row_sub_label;
-        } else {
-            return R.string.ad_privacy_link_row_sub_label;
-        }
-    }
-
-    private static boolean shouldHideSandboxPref(PrivacySandboxBridge bridge) {
-        // Hide the Privacy Sandbox if it is restricted and ad-measurement is not available to
-        // restricted users.
-        return bridge.isPrivacySandboxRestricted() && !bridge.isRestrictedNoticeEnabled();
+    private void recordUniversalOptOutSettingsVisibility(boolean universalOptOutSettingsVisible) {
+        RecordHistogram.recordBooleanHistogram(
+                "Privacy.UniversalOptOut.SettingsVisibility", universalOptOutSettingsVisible);
     }
 
     private static boolean isAdvancedProtectionEnabled() {
@@ -337,7 +316,7 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
                 new ClickableSpan() {
                     @Override
                     public void onClick(View view) {
-                        SettingsNavigationFactory.createSettingsNavigation()
+                        SettingsNavigationFactory.createSettingsNavigation(requireContext())
                                 .startSettings(
                                         getActivity(),
                                         GoogleServicesSettings.class,
@@ -350,7 +329,7 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
                 new ClickableSpan() {
                     @Override
                     public void onClick(View view) {
-                        SettingsNavigationFactory.createSettingsNavigation()
+                        SettingsNavigationFactory.createSettingsNavigation(requireContext())
                                 .startSettings(
                                         getActivity(),
                                         ManageSyncSettings.class,
@@ -359,7 +338,7 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
                     }
                 };
         if (assumeNonNull(IdentityServicesProvider.get().getIdentityManager(getProfile()))
-                        .getPrimaryAccountInfo(ConsentLevel.SIGNIN)
+                        .getPrimaryAccountInfo()
                 == null) {
             // User is signed out, show the string with one link to "Google Services".
             return SpanApplier.applySpans(
@@ -419,6 +398,14 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
         if (doNotTrackPref != null) {
             doNotTrackPref.setSummary(
                     UserPrefs.get(getProfile()).getBoolean(Pref.ENABLE_DO_NOT_TRACK)
+                            ? R.string.text_on
+                            : R.string.text_off);
+        }
+
+        Preference universalOptOutPref = findPreference(PREF_UNIVERSAL_OPT_OUT);
+        if (universalOptOutPref != null) {
+            universalOptOutPref.setSummary(
+                    UserPrefs.get(getProfile()).getBoolean(Pref.UNIVERSAL_OPT_OUT_ENABLED)
                             ? R.string.text_on
                             : R.string.text_off);
         }
@@ -503,7 +490,8 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
         if (additionalSecurityProvider == null) return;
 
         @Nullable Drawable additionalSecurityIcon =
-                ApiCompatibilityUtils.getDrawable(context.getResources(), gshield_colorful);
+                ApiCompatibilityUtils.getDrawable(
+                        context.getResources(), R.drawable.gshield_colorful);
 
         Consumer<Context> androidAdvancedProtectionLinkAction =
                 (linkContext) -> {
@@ -517,24 +505,40 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
                 (linkContext) -> {
                     PrivacySettings.onJavascriptOptimizerLinkClicked(linkContext);
                 };
-        SpanApplier.SpanInfo[] spans =
-                new SpanApplier.SpanInfo[] {
-                    createLink(
-                            context,
-                            "link_android_advanced_protection",
-                            androidAdvancedProtectionLinkAction),
-                    createLink(context, "link_javascript_optimizer", javascriptOptimizerLinkAction)
-                };
         String advancedProtectionSectionMessageTemplate =
                 getString(
                         R.string.settings_privacy_and_security_advanced_protection_section_message);
-        SpannableString span =
-                SpanApplier.applySpans(advancedProtectionSectionMessageTemplate, spans);
+        SpannableStringBuilder spannedText =
+                new SpannableStringBuilder(
+                        SpanApplier.applySpans(
+                                advancedProtectionSectionMessageTemplate,
+                                createLink(
+                                        context,
+                                        "link_android_advanced_protection",
+                                        androidAdvancedProtectionLinkAction)));
+
+        appendBullet(spannedText, context, getString(SECURE_CONNECTIONS_MESSAGE_ID));
+
+        appendBullet(
+                spannedText,
+                context,
+                SpanApplier.applySpans(
+                        getString(JAVASCRIPT_OPTIMIZER_MESSAGE_ID),
+                        createLink(
+                                context,
+                                "link_javascript_optimizer",
+                                javascriptOptimizerLinkAction)));
+
+        if (shouldIncludeWebGPUDescription()) {
+            appendBullet(spannedText, context, getString(WEB_GPU_DISABLED_MESSAGE_ID));
+        }
 
         PropertyModel advancedProtectionInfoModel =
                 new PropertyModel.Builder(SafetyHubModuleProperties.ALL_KEYS)
                         .with(SafetyHubModuleProperties.ICON, additionalSecurityIcon)
-                        .with(SafetyHubModuleProperties.SUMMARY, span)
+                        .with(
+                                SafetyHubModuleProperties.SUMMARY,
+                                SpannableString.valueOf(spannedText))
                         .build();
         PropertyModelChangeProcessor.create(
                 advancedProtectionInfoModel,
@@ -546,6 +550,10 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
         @Nullable OsAdditionalSecurityProvider additionalSecurityProvider =
                 OsAdditionalSecurityUtil.getProviderInstance();
         return !shouldShowAdvancedProtectionInfo() || additionalSecurityProvider == null;
+    }
+
+    private boolean shouldIncludeWebGPUDescription() {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.AAPM_BLOCKS_WEB_GPU);
     }
 
     /** Returns whether the advanced-protection section should be shown. */
@@ -562,11 +570,17 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
                 || ((System.currentTimeMillis() - updateTimeMs) < TimeUnit.DAYS.toMillis(90));
     }
 
+    private static void appendBullet(
+            SpannableStringBuilder builder, Context context, CharSequence text) {
+        builder.append("\n");
+        builder.append(text, new ChromeBulletSpan(context), 0);
+    }
+
     @Override
     public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
         menu.clear();
         // MenuItem help =
-        //         menu.add(Menu.NONE, R.id.menu_id_targeted_help, Menu.NONE, R.string.menu_help);
+        //         menu.add(Menu.NONE, R.id.menu_id_targeted_help, Menu.NONE, getHelpMenuStringRes());
         // help.setIcon(
         //         TraceEventVectorDrawableCompat.create(
         //                 getResources(), R.drawable.ic_help_24dp, getActivity().getTheme()));
@@ -608,18 +622,10 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
                 public void updateDynamicPreferences(
                         Context context, SettingsIndexData indexData, Profile profile) {
                     String frag = PrivacySettings.class.getName();
-                    PrivacySandboxBridge bridge = new PrivacySandboxBridge(profile);
-                    boolean restricted = isRestrictedSandboxEnabled(bridge);
-                    var summaryId = getPrivacySandboxSummaryId(restricted);
-                    indexData.updateEntrySummaryForKey(frag, PREF_PRIVACY_SANDBOX, summaryId);
 
                     // Remove the summary text as it will be replaced by current status.
                     indexData.updateEntrySummaryForKey(
                             frag, PREF_PRELOAD_PAGES, /* summaryId= */ 0);
-
-                    if (shouldHideSandboxPref(bridge)) {
-                        indexData.removeEntry(getUniqueId(PREF_PRIVACY_SANDBOX));
-                    }
 
                     if (ChromeFeatureList.isEnabled(ChromeFeatureList.HTTPS_FIRST_BALANCED_MODE)) {
                         indexData.removeEntry(getUniqueId(PREF_HTTPS_FIRST_MODE_LEGACY));
@@ -628,6 +634,10 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
                         var textId = httpsFirstLegacySummaryId(isAdvancedProtectionEnabled());
                         indexData.updateEntrySummaryForKey(
                                 frag, PREF_HTTPS_FIRST_MODE_LEGACY, textId);
+                    }
+
+                    if (!shouldShowUniversalOptOutSettings(profile)) {
+                        indexData.removeEntry(getUniqueId(PREF_UNIVERSAL_OPT_OUT));
                     }
 
                     if (shouldHideAdvancedProtectionInfoPref()) {

@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Document de Word</translation>
 <translation id="1056775291175587022">Cap xarxa</translation>
 <translation id="1056898198331236512">Advertiment</translation>
-<translation id="1060368002126861100">Per obrir fitxers amb <ph name="APP_NAME" />, primer mou-los a la carpeta de fitxers de Windows.</translation>
 <translation id="1062407476771304334">Substitueix</translation>
 <translation id="1119383441774809183">Mostra els missatges de text</translation>
 <translation id="1119447706177454957">Error intern</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Servidors de noms automàtics</translation>
 <translation id="1210831758834677569">Laosià</translation>
 <translation id="1221555006497674479">Només et queda un <ph name="REMAINING_PERCENTAGE" />% de l'emmagatzematge de què disposes a la unitat compartida (<ph name="TOTAL_SPACE" />).</translation>
+<translation id="1239594683407221485">Explora el contingut del dispositiu a l'aplicació Fitxers.</translation>
 <translation id="1243314992276662751">Penja</translation>
 <translation id="1249250836236328755">Gènere</translation>
 <translation id="1254593899333212300">Connexió directa a Internet</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">No es pot suprimir. L'element s'està utilitzant.</translation>
 <translation id="1307931752636661898">No es poden mostrar fitxers de Linux</translation>
 <translation id="1313405956111467313">Configuració automàtica del servidor intermediari</translation>
+<translation id="1340527397989195812">Feu una còpia de seguretat dels fitxers multimèdia del dispositiu mitjançant l'aplicació Fitxers.</translation>
 <translation id="134645005685694099">El dispositiu no té prou espai d'emmagatzematge per mantenir la sincronització de fitxers activada. Els fitxers nous ja no se sincronitzaran automàticament.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">El fitxer o directori no es pot fer servir.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Sense certificat d'usuari</translation>
 <translation id="1403008701842173542">A tot arreu</translation>
 <translation id="1404323374378969387">Noruec</translation>
-<translation id="1433628812591023318">Per deixar anar fitxers a Parallels Desktop, s'han de moure a Fitxers de Windows.</translation>
-<translation id="1435838927755162558">Comparteix la carpeta amb Parallels Desktop</translation>
+<translation id="1408504635543854729">Explora el contingut del dispositiu a l'aplicació Fitxers. L'administrador ha restringit el contingut i no es pot modificar.</translation>
+<translation id="1412476183660741812">Paquet web signat</translation>
 <translation id="1439919885608649279">Persona amb flors</translation>
 <translation id="1458457385801829801">Expulsa <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">Per accedir a les preferències del dispositiu, ves a Configuració.</translation>
 <translation id="146691674290220697">No s'han pogut copiar <ph name="NUMBER_OF_FILES" /> fitxers perquè estan encriptats.</translation>
 <translation id="1471718551822868769">Eslovac</translation>
 <translation id="1482884275703521657">Finès</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Consulta la política de l'administrador</translation>
 <translation id="158849752021629804">Es necessita una xarxa domèstica</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">S'està formatant...</translation>
 <translation id="1601786938618212857">ZIP</translation>
 <translation id="1620510694547887537">Càmera</translation>
 <translation id="162175252992296058">Portuguès amb teclat internacional dels EUA</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Gestiona a Drive</translation>
 <translation id="2004942826429452291">Els fitxers s'emmagatzemaran al núvol i en aquest Chromebook.</translation>
 <translation id="2009067268969781306">En formatar una unitat, se'n suprimeixen totes les dades que s'hi hagin emmagatzemat. Aquesta acció no es pot desfer.</translation>
+<translation id="2018352199541442911">El teu dispositiu d'emmagatzematge extern no és compatible en aquests moments.</translation>
 <translation id="2025955442973426285">Tigrinya</translation>
 <translation id="2029385776150020336">Nord-americà ampliat</translation>
 <translation id="2037845485764049925">Rus</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Rus amb teclat YaZHert</translation>
 <translation id="2143778271340628265">Configuració del servidor intermediari manual</translation>
 <translation id="2148716181193084225">Avui</translation>
+<translation id="2148756636027685713">Format finalitzat</translation>
 <translation id="2161573825856688200">Projecte de Google</translation>
 <translation id="2163152940313951844">Caràcter no vàlid: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagotxi</translation>
 <translation id="2468470447085858632">Accedeix sense connexió als teus fitxers de Google Drive amb la sincronització de fitxers</translation>
 <translation id="2470939964922472929">S'ha introduït un PIN incorrecte massa vegades. Per configurar un PIN nou, introdueix el número personal de desbloqueig (PUK) de 8 dígits proporcionat per l'operador.</translation>
+<translation id="249113932447298600">El dispositiu <ph name="DEVICE_LABEL" /> no és compatible en aquests moments.</translation>
 <translation id="2500392669976258912">Gujarati fonètic</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Escaneja</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Et queden <ph name="RETRIES" /> intents.</translation>
 <translation id="2663066752008346276">Birmà (Birmània) amb teclat myansan</translation>
 <translation id="2664412712123763093">Ubicació del fitxer</translation>
+<translation id="2665919335226618153">S'ha produït un error durant la formatació.</translation>
 <translation id="2672394942808662069">Multilingüe canadenc</translation>
 <translation id="2707357721402813583">Irlandès</translation>
 <translation id="2708477391501452176">BÉPO francès</translation>
 <translation id="2719020180254996569">Xarxa <ph name="NETWORK_INDEX" /> de <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, detalls</translation>
 <translation id="2724954091494693138">Turc amb teclat F</translation>
+<translation id="2727633948226935816">No m'ho tornis a recordar</translation>
 <translation id="2728450421877450246">Francès</translation>
 <translation id="2732288874651063549">Administra l'ús compartit de <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">Vietnamita (VNI)</translation>
-<translation id="2735623501230989521">Dona permís a Parallels Desktop per accedir als fitxers de la carpeta <ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Has fet servir tot el teu emmagatzematge individual de Google Workspace.</translation>
 <translation id="2771816809568414714">Formatge</translation>
+<translation id="2783909841122647548">Ja no s'admeten les instal·lacions de paquets de Debian. <ph name="BEGIN_LINK" />Més informació<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Més informació sobre aquestes restriccions</translation>
 <translation id="2803375539583399270">Introdueix el PIN</translation>
 <translation id="2817444452774702982">Georgià</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Geografia</translation>
 <translation id="3044404008258011032">Per restaurar aquests elements, arrossega'ls a una carpeta nova fora de la paperera. La carpeta original "<ph name="PARENT_FOLDER_NAME" />" d'aquest element s'ha suprimit.</translation>
 <translation id="3047197340186497470">Xinès (dayi)</translation>
-<translation id="3067790092342515856">Fitxers de Windows</translation>
 <translation id="3083975830683400843">dispositius Chromebit</translation>
 <translation id="3085752524577180175">Amfitrió SOCKS</translation>
 <translation id="3091469289665833668">Romanès</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">No s'admeten les xarxes WEP</translation>
 <translation id="3295006446256079333">Aquest volum</translation>
 <translation id="3295357220137379386">El dispositiu està ocupat</translation>
+<translation id="3305389145870741612">El procés de format pot trigar uns quants segons. Espereu.</translation>
 <translation id="3307875152560779385">Ucraïnès</translation>
 <translation id="3326821416087822643">S'està comprimint <ph name="FILE_NAME" />...</translation>
 <translation id="3335337277364016868">Any de gravació</translation>
+<translation id="3348038390189153836">S'ha detectat un dispositiu extraïble</translation>
 <translation id="3353984535370177728">Seleccioneu una carpeta per penjar</translation>
 <translation id="3356580349448036450">Completada</translation>
 <translation id="3358452157379365236">Guitarra</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Contacta amb l'administrador per obtenir detalls.</translation>
 <translation id="3548125359243647069">S'ha introduït un PIN incorrecte massa vegades.</translation>
 <translation id="3549797760399244642">Ves a drive.google.com...</translation>
-<translation id="3553048479571901246">Per obrir fitxers amb <ph name="APP_NAME" />, primer copia'ls a la carpeta de fitxers de Windows.</translation>
 <translation id="3556731189587832921">Anglès (EUA) amb teclat internacional (PC)</translation>
 <translation id="3557414470514932909">S'està movent <ph name="FILE_NAME" /> a la paperera</translation>
 <translation id="3560848236447534728">Fonètic armeni</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Baixa el perfil mòbil, xarxa <ph name="NETWORK_INDEX" /> de <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">Anglès (Regne Unit)</translation>
 <translation id="3975895378829046965">Bengalí fonètic</translation>
+<translation id="3983764759749072418">Les aplicacions de Play Store tenen accés a aquest dispositiu.</translation>
 <translation id="3999574733850440202">Els fitxers de Microsoft oberts recentment s'han mogut a OneDrive</translation>
 <translation id="4002066346123236978">Títol</translation>
 <translation id="4017788180641807848">Anglès (EUA) amb teclat Workman</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Heu d'estar en línia per accedir a aquest fitxer.</translation>
 <translation id="4212740939091998969">Ja hi ha una carpeta anomenada "<ph name="FOLDER_NAME" />". Tria un altre nom.</translation>
 <translation id="4218274196133425560">Suprimeix l'excepció de l'amfitrió <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Obre la configuració</translation>
 <translation id="4261901459838235729">Presentació de Google</translation>
 <translation id="4277536868133419688">El filtre <ph name="FILTER_NAME" /> està activat.</translation>
 <translation id="4290535918735525311">S'ha compartit 1 carpeta amb Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Romanès</translation>
 <translation id="4508265954913339219">Hi ha hagut un error en l'activació.</translation>
 <translation id="4509667233588080747">Anglès (EUA) amb teclat Workman internacional</translation>
-<translation id="4527800702232535228">Aquesta carpeta es comparteix amb Parallels Desktop</translation>
 <translation id="4552678318981539154">Compra més emmagatzematge</translation>
 <translation id="4552759165874948005">Xarxa <ph name="NETWORK_TYPE" /> (intensitat del senyal: <ph name="SIGNAL_STRENGTH" /> per cent)</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">Presentació de PowerPoint</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> kB</translation>
-<translation id="4789067489790477934">Dona permís a Parallels Desktop per accedir als fitxers que hi ha al teu Google Drive. Els canvis se sincronitzaran amb els altres dispositius que tinguis.</translation>
 <translation id="4790766916287588578">Hindi amb teclat InScript</translation>
+<translation id="4798645114741131062">El teu dispositiu ChromeOS Flex aviat deixarà de rebre actualitzacions. Et recomanem que facis l'actualització a un dispositiu ChromeOS.</translation>
 <translation id="4801956050125744859">Mantén-les totes dues</translation>
 <translation id="4802185962157240723">Hongarès</translation>
 <translation id="4804827417948292437">Alvocat</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Control lliscant de volum</translation>
 <translation id="4881695831933465202">Obre</translation>
 <translation id="4891091358278567964">Per restaurar aquests elements, arrossega'ls a una carpeta nova fora de la paperera. Les carpetes originals d'aquests elements s'han suprimit.</translation>
-<translation id="4900532980794411603">Comparteix amb Parallels Desktop</translation>
 <translation id="4902546322522096650">Xarxa <ph name="NETWORK_INDEX" /> de <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, <ph name="SIGNAL_STRENGTH" />% d'intensitat del senyal, connecta</translation>
 <translation id="4906580650526544301">Xarxa <ph name="NETWORK_INDEX" /> de <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, <ph name="SIGNAL_STRENGTH" />% d'intensitat del senyal, <ph name="BATTERY_STATUS" />% de bateria al telèfon, detalls</translation>
 <translation id="4935975195727477204">Flor de gazània</translation>
 <translation id="4943368462779413526">Pilota de futbol americà</translation>
-<translation id="4961158930123534723">S'ha compartit 1 carpeta amb Parallels Desktop</translation>
 <translation id="4965874878399872778">S'està comprovant que els fitxers compleixin les polítiques de seguretat de la teva organització...</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> s'ha restaurat</translation>
 <translation id="4969785127455456148">Àlbum</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Una operació està tardant més del que estava previst. Voleu cancel·lar-la?</translation>
 <translation id="5036141350290856713">Fonètic rus</translation>
-<translation id="5036159836254554629">Gestiona la compartició amb Parallels Desktop</translation>
 <translation id="5038625366300922036">Mostra'n més...</translation>
 <translation id="5044852990838351217">Armeni</translation>
 <translation id="5045550434625856497">Contrasenya incorrecta</translation>
 <translation id="5059127710849015030">Nepalès (transliteració)</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> ha establert regles d'anul·lació del servidor intermediari</translation>
 <translation id="5081517858322016911">Se suprimiran <ph name="TOTAL_FILE_SIZE" /> de fitxers</translation>
 <translation id="508423945471810158">S'estan traslladant <ph name="NUMBER_OF_ITEMS" /> elements a la carpeta <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">S'ha produït un error.</translation>
-<translation id="5102922915594634436">Gestiona les carpetes sincronitzades</translation>
 <translation id="5109254780565519649">S'ha produït un error. És possible que alguns elements no s'hagin restaurat.</translation>
 <translation id="5110329002213341433">Anglès (Canadà)</translation>
 <translation id="5119780910075847424">La sincronització s'ha posat en pausa</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Fitxers recuperats de Google Drive</translation>
 <translation id="5278111733643988471">Per restaurar aquest element, arrossega'l a una carpeta nova fora de la paperera. La carpeta original "<ph name="PARENT_FOLDER_NAME" />" d'aquest element s'ha suprimit.</translation>
 <translation id="5288441970121584418">Hamburguesa</translation>
+<translation id="529175790091471945">Formata aquest dispositiu</translation>
 <translation id="5293615890992542006">La política de l'administrador ha bloquejat l'opció de moure aquest fitxer</translation>
 <translation id="5305688511332277257">Cap d'instal·lat</translation>
 <translation id="5317780077021120954">Desa</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">No utilitzeu la configuració del servidor intermediari per a aquests amfitrions i dominis:</translation>
 <translation id="541890217011173530">Kurd sorani amb teclat basat en l'anglès</translation>
 <translation id="5422221874247253874">Punt d'accés</translation>
+<translation id="5422781158178868512">El dispositiu d'emmagatzematge extern no s'ha pogut reconèixer.</translation>
 <translation id="5438282218546237410">No hi ha cap resultat per a <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">No hi ha prou espai d'emmagatzematge.</translation>
 <translation id="5449551289610225147">Contrasenya no vàlida</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">màquina virtual</translation>
 <translation id="5583640892426849032">Retrocés</translation>
 <translation id="5583664733673201137">L'amplada de la puntuació és completa</translation>
+<translation id="5585912436068747822">La formatació ha fallat</translation>
 <translation id="5596627076506792578">Més opcions</translation>
 <translation id="5602622065581044566">Búlgar amb teclat fonètic</translation>
 <translation id="5604409170937514933">Suec</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727">S'han seleccionat <ph name="SELECTED_FILES_COUNT" /> elements</translation>
 <translation id="5763377084591234761">Alemany (Suïssa)</translation>
 <translation id="5769519078756170258">Amfitrió o domini que vols excloure</translation>
+<translation id="5774295353725270860">Obre l'aplicació Fitxers</translation>
 <translation id="5775750595919327203">Urdú</translation>
 <translation id="5776325638577448643">Esborra i formata</translation>
 <translation id="57838592816432529">Silencia</translation>
 <translation id="5788127256798019331">Fitxers de Play</translation>
+<translation id="5788367137662787332">Com a mínim una partició del dispositiu <ph name="DEVICE_LABEL" /> no s'ha pogut muntar.</translation>
 <translation id="5804245609861364054">Kannada (transliteració)</translation>
 <translation id="5814126672212206791">Tipus de connexió</translation>
 <translation id="5817397429773072584">Xinès tradicional</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Configuració 3 de hangul (final)</translation>
 <translation id="5832976493438355584">Bloquejat</translation>
 <translation id="5833610766403489739">Aquest fitxer s'ha extraviat en algun lloc. Comproveu el paràmetre d'ubicació de les baixades i torneu-ho a provar.</translation>
+<translation id="5833859326857395309">Actualització final</translation>
 <translation id="5838451609423551646">S'han suprimit totes les entrades de la selecció.</translation>
 <translation id="5845721951356578987">Infermer</translation>
 <translation id="5858478190805449225">El mode d'estalvi de bateria està activat. Torna-ho a provar quan aquest mode estigui desactivat.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Panjabi</translation>
 <translation id="6224240818060029162">Danès</translation>
 <translation id="6224253798271602650">Formata <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Ha finalitzat satisfactòriament el format.</translation>
 <translation id="6241349547798190358">Neerlandès (Bèlgica)</translation>
 <translation id="6267547857941397424">Xarxa <ph name="NETWORK_INDEX" /> de <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="SIGNAL_STRENGTH" />% d'intensitat del senyal, <ph name="BATTERY_STATUS" />% de bateria al telèfon, connecta</translation>
 <translation id="6269630227984243955">Malai</translation>
@@ -681,7 +694,7 @@
 <translation id="6320212353742551423">Arxiu <ph name="ARCHIVE_TYPE" /></translation>
 <translation id="6321303798550928047">Salutació</translation>
 <translation id="6327785803543103246">Detecció automàtica de servidors intermediaris web</translation>
-<translation id="6356685157277930264">Finestra de suggeriments en fitxers</translation>
+<translation id="6356685157277930264">Finestra de comentaris en fitxers</translation>
 <translation id="6358884629796491903">Drac</translation>
 <translation id="636254897931573416">Valor no vàlid de sufix de domini coincident</translation>
 <translation id="6364301859968397756">L'emmagatzematge de l'organització està ple</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">S'està suprimint "<ph name="FILENAME" />"...</translation>
 <translation id="6581162200855843583">Enllaç de Google Drive</translation>
 <translation id="6588648400954570689">Configuració de la sincronització de fitxers</translation>
-<translation id="6594855146910089723">Aquesta carpeta es comparteix amb Linux i Parallels Desktop</translation>
 <translation id="6607272825297743757">Informació del fitxer</translation>
-<translation id="6609332149380188670">S'han compartit <ph name="NUMBER_OF_ITEMS" /> carpetes amb Parallels Desktop</translation>
 <translation id="6629518321609546825">Escriu 4 nombres com a mínim</translation>
 <translation id="6643016212128521049">Esborra</translation>
 <translation id="6650726141019353908">Papallona rosa</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Islandès</translation>
 <translation id="7229570126336867161">Es necessita EVDO</translation>
 <translation id="7230898482850090046">L'administrador ha sol·licitat que desactivis l'opció de configuració Bloqueja la SIM</translation>
+<translation id="7232750842195536390">Hi ha hagut un error en canviar el nom</translation>
 <translation id="7238097264433196391">Nom de la unitat</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, detalls</translation>
 <translation id="7246947237293279874">Servidor intermediari FTP</translation>
+<translation id="725109152065019550">L'administrador ha desactivat l'emmagatzematge extern al vostre compte</translation>
 <translation id="7256405249507348194">Error no reconegut: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Serveis disponibles</translation>
 <translation id="7291818353625820805">Vols que les tecles es repeteixin? Desactiva les marques d'accentuació a Configuració del teclat.</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Mapa de Google</translation>
 <translation id="7419668828140929293">S'està restaurant <ph name="FILENAME" /></translation>
 <translation id="7435577899926900307">Dvorak nord-americà</translation>
+<translation id="7436921188514130341">S'ha produït un error durant el canvi de nom.</translation>
 <translation id="7458955835361612701">No hi ha cap imatge recent</translation>
 <translation id="7469894403370665791">Connecta automàticament a aquesta xarxa</translation>
-<translation id="7486315294984620427">Per deixar anar fitxers a Parallels Desktop, s'han de copiar a Fitxers de Windows.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">Malaiàlam fonètic</translation>
 <translation id="7505167922889582512">Mostra els fitxers amagats</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Fixa al prestatge</translation>
 <translation id="7553492409867692754">Dona permís a les aplicacions de Linux per accedir als fitxers de la carpeta <ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">En aquests moments no tens connexió. La sincronització de fitxers es reprendrà quan tinguis connexió a Internet.</translation>
+<translation id="7589461650300748890">Aneu amb compte</translation>
 <translation id="7589661784326793847">Espereu un moment.</translation>
 <translation id="7600126690270271294">Serbi</translation>
 <translation id="7603724359189955920">Quadrícules</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hindi</translation>
 <translation id="7665680517722058469">Prova una altra cerca</translation>
 <translation id="7689532716264131859">S'han mogut <ph name="NUMBER_OF_ITEMS" /> elements a la paperera</translation>
-<translation id="7693909743393669729">En formatar una unitat, se n'esborren totes les dades que s'hi hagin emmagatzemat i se'n suprimeixen totes les particions existents, incloses algunes que potser no es veuen. Aquesta acció no es pot desfer.</translation>
 <translation id="7695430100978772476">No s'ha pogut formatar <ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">No s'ha pogut buidar la paperera.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> s'ha copiat.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Hi ha hagut un error en configurar la xarxa</translation>
+<translation id="7839051173341654115">Mostra els fitxers multimèdia o fes-ne una còpia de seguretat</translation>
 <translation id="7839804798877833423">Per obtenir aquests fitxers s'utilitzaran aproximadament <ph name="FILE_SIZE" /> de dades mòbils.</translation>
 <translation id="7846076177841592234">Cancel·la la selecció</translation>
 <translation id="7857117644404132472">Afegeix una excepció</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Polonès</translation>
 <translation id="7874321682039004450">Filipí</translation>
 <translation id="78946041517601018">Unitats compartides</translation>
+<translation id="7897900149154324287">La propera vegada, assegureu-vos d'expulsar el dispositiu extraïble des de l'aplicació Fitxers abans de desconnectar-lo si no en voleu perdre les dades.</translation>
 <translation id="7901567919203965902">Workman nord-americà internacional</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">En formatar una partició, se n'esborren totes les dades que s'hi hagin emmagatzemat. Aquesta acció no es pot desfer.</translation>
+<translation id="7908378463497120834">Com a mínim una partició del dispositiu d'emmagatzematge extern no s'ha pogut muntar.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Els fitxers de La meva unitat se sincronitzaran amb el Chromebook automàticament perquè hi puguis accedir sense connexió a Internet.</translation>
 <translation id="7925247922861151263">Error en la comprovació d'AAA</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Per restaurar aquests elements, arrossega'ls a una carpeta nova. Les carpetes originals d'alguns d'aquests elements s'han suprimit.</translation>
 <translation id="8874184842967597500">No connectada</translation>
 <translation id="8876368061475701452">A la cua</translation>
+<translation id="8893928184421379330">El dispositiu <ph name="DEVICE_LABEL" /> no s'ha pogut reconèixer.</translation>
 <translation id="8902208737522818687">Internacional nord-americà (PC)</translation>
 <translation id="8903931173357132290">Graduat</translation>
 <translation id="8912078710089354287">Gos remenant la cua</translation>
@@ -1074,7 +1090,7 @@
 <translation id="939736085109172342">Carpeta nova</translation>
 <translation id="941005944931359847">Búlgar</translation>
 <translation id="943972244133411984">Modificat per</translation>
-<translation id="945522503751344254">Envia suggeriments</translation>
+<translation id="945522503751344254">Envia comentaris</translation>
 <translation id="947144732524271678">S'ha seleccionat un interval de <ph name="ENTRY_COUNT" /> entrades, de l'entrada <ph name="FROM_ENTRY_NAME" /> a <ph name="TO_ENTRY_NAME" />.</translation>
 <translation id="954194396377670556">La política de l'administrador impedeix:</translation>
 <translation id="965477715979482472">Anglès (Sud-àfrica)</translation>

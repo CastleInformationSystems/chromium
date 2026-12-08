@@ -26,6 +26,13 @@ class ExistingWindowSubMenuModelChromeOS : public ExistingWindowSubMenuModel {
       ui::SimpleMenuModel::Delegate* parent_delegate,
       TabMenuModelDelegate* tab_menu_model_delegate,
       TabStripModel* model,
+      tabs::TabHandle context_tab);
+  // Temporary forwarding constructor:
+  ExistingWindowSubMenuModelChromeOS(
+      base::PassKey<ExistingWindowSubMenuModel> passkey,
+      ui::SimpleMenuModel::Delegate* parent_delegate,
+      TabMenuModelDelegate* tab_menu_model_delegate,
+      TabStripModel* model,
       int context_index);
   ExistingWindowSubMenuModelChromeOS(
       const ExistingWindowSubMenuModelChromeOS&) = delete;
@@ -34,7 +41,7 @@ class ExistingWindowSubMenuModelChromeOS : public ExistingWindowSubMenuModel {
   ~ExistingWindowSubMenuModelChromeOS() override;
 
  private:
-  // Builds the submenu, grouping browsers from |existing_browsers| by desks.
+  // Builds the submenu, grouping browsers from `existing_browsers` by desks.
   // Browsers within desk groupings maintain the originally provided order. I.e.
   // if browsers were provided in MRU order, then within desk groupings browsers
   // will be in MRU order.

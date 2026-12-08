@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "media/base/video_frame.h"
 
@@ -17,6 +13,7 @@
 #include <numeric>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/format_macros.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -51,7 +48,7 @@ void CreateTestY16Frame(const gfx::Size& coded_size,
   for (int j = 0; j < visible_rect.height(); j++) {
     for (int i = 0; i < visible_rect.width(); i++) {
       const int value = i + j * visible_rect.width();
-      data[(stride * (j + offset_y)) + i + offset_x] =
+      UNSAFE_TODO(data[(stride * (j + offset_y)) + i + offset_x]) =
           ((value & 0xFF) << 8) | (~value & 0xFF);
     }
   }
@@ -63,18 +60,20 @@ media::VideoFrameMetadata GetFullVideoFrameMetadata() {
   // make sure values are preserved across serialization.
   media::VideoFrameMetadata metadata;
 
-  // ints
-  metadata.capture_counter = 123;
-
-  // gfx::Rects
-  metadata.capture_update_rect = gfx::Rect(12, 34, 360, 480);
+  // media::CaptureMetadata
+  metadata.capture.counter = 123;
+  metadata.capture.update_rect = gfx::Rect(12, 34, 360, 480);
+  metadata.capture.source_size = gfx::Size(720, 960);
+  metadata.capture.region_capture_rect = gfx::Rect(56, 78, 180, 240);
+  metadata.capture.region_capture_bounds = {
+      {base::Token(0x12345678, 0x9abcdef0), gfx::Rect(10, 20, 100, 200)}};
+  metadata.capture.version =
+      media::CaptureVersion(/*source=*/123, /*sub_capture=*/456);
 
   // media::VideoTransformation
   metadata.transformation = media::VIDEO_ROTATION_90;
 
   // bools
-  metadata.allow_overlay = true;
-  metadata.copy_required = true;
   metadata.end_of_stream = true;
   metadata.in_surface_view = true;
   metadata.wants_promotion_hint = true;
@@ -115,12 +114,9 @@ media::VideoFrameMetadata GetFullVideoFrameMetadata() {
 
 void VerifyVideoFrameMetadataEquality(const media::VideoFrameMetadata& a,
                                       const media::VideoFrameMetadata& b) {
-  EXPECT_EQ(a.allow_overlay, b.allow_overlay);
   EXPECT_EQ(a.capture_begin_time, b.capture_begin_time);
   EXPECT_EQ(a.capture_end_time, b.capture_end_time);
-  EXPECT_EQ(a.capture_counter, b.capture_counter);
-  EXPECT_EQ(a.capture_update_rect, b.capture_update_rect);
-  EXPECT_EQ(a.copy_required, b.copy_required);
+  EXPECT_EQ(a.capture, b.capture);
   EXPECT_EQ(a.end_of_stream, b.end_of_stream);
   EXPECT_EQ(a.frame_duration, b.frame_duration);
   EXPECT_EQ(a.frame_rate, b.frame_rate);
@@ -161,16 +157,16 @@ void InitializeYV12Frame(VideoFrame* frame, double white_to_black) {
   uint8_t* y_plane = frame->writable_data(VideoFrame::Plane::kY);
   for (int row = 0; row < frame->coded_size().height(); ++row) {
     int color = (row < first_black_row) ? 0xFF : 0x00;
-    memset(y_plane, color, frame->stride(VideoFrame::Plane::kY));
-    y_plane += frame->stride(VideoFrame::Plane::kY);
+    UNSAFE_TODO(memset(y_plane, color, frame->stride(VideoFrame::Plane::kY)));
+    UNSAFE_TODO(y_plane += frame->stride(VideoFrame::Plane::kY));
   }
   uint8_t* u_plane = frame->writable_data(VideoFrame::Plane::kU);
   uint8_t* v_plane = frame->writable_data(VideoFrame::Plane::kV);
   for (int row = 0; row < frame->coded_size().height(); row += 2) {
-    memset(u_plane, 0x80, frame->stride(VideoFrame::Plane::kU));
-    memset(v_plane, 0x80, frame->stride(VideoFrame::Plane::kV));
-    u_plane += frame->stride(VideoFrame::Plane::kU);
-    v_plane += frame->stride(VideoFrame::Plane::kV);
+    UNSAFE_TODO(memset(u_plane, 0x80, frame->stride(VideoFrame::Plane::kU)));
+    UNSAFE_TODO(memset(v_plane, 0x80, frame->stride(VideoFrame::Plane::kV)));
+    UNSAFE_TODO(u_plane += frame->stride(VideoFrame::Plane::kU));
+    UNSAFE_TODO(v_plane += frame->stride(VideoFrame::Plane::kV));
   }
 }
 
@@ -200,10 +196,10 @@ void ExpectFrameColor(VideoFrame* yv12_frame, uint32_t expect_rgb_color) {
 
   for (int row = 0; row < yv12_frame->coded_size().height(); ++row) {
     uint32_t* rgb_row_data =
-        reinterpret_cast<uint32_t*>(rgb_data + (rgb_stride * row));
+        reinterpret_cast<uint32_t*>(UNSAFE_TODO(rgb_data + (rgb_stride * row)));
     for (int col = 0; col < yv12_frame->coded_size().width(); ++col) {
       SCOPED_TRACE(base::StringPrintf("Checking (%d, %d)", row, col));
-      EXPECT_EQ(expect_rgb_color, rgb_row_data[col]);
+      EXPECT_EQ(expect_rgb_color, UNSAFE_TODO(rgb_row_data[col]));
     }
   }
 
@@ -233,8 +229,8 @@ void ExpectFrameExtents(VideoPixelFormat format, const char* expected_hash) {
     EXPECT_TRUE(frame->row_bytes(plane));
     EXPECT_TRUE(frame->columns(plane));
 
-    memset(frame->writable_data(plane), kFillByte,
-           frame->stride(plane) * frame->rows(plane));
+    UNSAFE_TODO(memset(frame->writable_data(plane), kFillByte,
+                       frame->stride(plane) * frame->rows(plane)));
   }
 
   EXPECT_EQ(VideoFrame::HexHashOfFrameForTesting(*frame,
@@ -334,17 +330,20 @@ TEST(VideoFrame, CreateBlackFrame) {
   // Test frames themselves.
   uint8_t* y_plane = frame->writable_data(VideoFrame::Plane::kY);
   for (int y = 0; y < frame->coded_size().height(); ++y) {
-    EXPECT_EQ(0, memcmp(kExpectedYRow, y_plane, std::size(kExpectedYRow)));
-    y_plane += frame->stride(VideoFrame::Plane::kY);
+    EXPECT_EQ(0, UNSAFE_TODO(
+                     memcmp(kExpectedYRow, y_plane, std::size(kExpectedYRow))));
+    UNSAFE_TODO(y_plane += frame->stride(VideoFrame::Plane::kY));
   }
 
   uint8_t* u_plane = frame->writable_data(VideoFrame::Plane::kU);
   uint8_t* v_plane = frame->writable_data(VideoFrame::Plane::kV);
   for (int y = 0; y < frame->coded_size().height() / 2; ++y) {
-    EXPECT_EQ(0, memcmp(kExpectedUVRow, u_plane, std::size(kExpectedUVRow)));
-    EXPECT_EQ(0, memcmp(kExpectedUVRow, v_plane, std::size(kExpectedUVRow)));
-    u_plane += frame->stride(VideoFrame::Plane::kU);
-    v_plane += frame->stride(VideoFrame::Plane::kV);
+    EXPECT_EQ(0, UNSAFE_TODO(memcmp(kExpectedUVRow, u_plane,
+                                    std::size(kExpectedUVRow))));
+    EXPECT_EQ(0, UNSAFE_TODO(memcmp(kExpectedUVRow, v_plane,
+                                    std::size(kExpectedUVRow))));
+    UNSAFE_TODO(u_plane += frame->stride(VideoFrame::Plane::kU));
+    UNSAFE_TODO(v_plane += frame->stride(VideoFrame::Plane::kV));
   }
 }
 
@@ -508,7 +507,7 @@ TEST(VideoFrame, WrapSharedMemory) {
   ASSERT_TRUE(mapped_region.IsValid());
   gfx::Size coded_size(256, 256);
   gfx::Rect visible_rect(coded_size);
-  CreateTestY16Frame(coded_size, visible_rect, mapped_region.mapping.memory());
+  CreateTestY16Frame(coded_size, visible_rect, mapped_region.mapping.data());
   auto timestamp = base::Milliseconds(1);
   auto frame = VideoFrame::WrapExternalData(
       PIXEL_FORMAT_Y16, coded_size, visible_rect, visible_rect.size(),
@@ -664,7 +663,7 @@ TEST(VideoFrame, WrapSharedImageUnsetReleaseSyncToken) {
   {
     auto si_size = gfx::Size(10, 10);
     gpu::SharedImageMetadata metadata;
-    metadata.format = viz::SinglePlaneFormat::kRGBA_8888;
+    metadata.format = viz::SinglePlaneFormat::kBGRA_8888;
     metadata.size = si_size;
     metadata.color_space = gfx::ColorSpace::CreateSRGB();
     metadata.surface_origin = kTopLeft_GrSurfaceOrigin;
@@ -675,7 +674,6 @@ TEST(VideoFrame, WrapSharedImageUnsetReleaseSyncToken) {
     scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
         PIXEL_FORMAT_ARGB, shared_image, gpu::SyncToken(),
         base::BindOnce(&TextureCallback, &called_sync_token),
-        si_size,             // coded_size
         gfx::Rect(si_size),  // visible_rect
         si_size,             // natural_size
         base::TimeDelta());  // timestamp
@@ -698,9 +696,9 @@ TEST(VideoFrame, WrapSharedImageSetReleaseSyncToken) {
       gpu::CommandBufferId::FromUnsafeValue(0x123);
   auto si_size = gfx::Size(10, 10);
   gpu::SharedImageMetadata metadata;
-  metadata.format = viz::SinglePlaneFormat::kRGBA_8888;
+  metadata.format = viz::MultiPlaneFormat::kI420;
   metadata.size = si_size;
-  metadata.color_space = gfx::ColorSpace::CreateSRGB();
+  metadata.color_space = gfx::ColorSpace::CreateREC709();
   metadata.surface_origin = kTopLeft_GrSurfaceOrigin;
   metadata.alpha_type = kOpaque_SkAlphaType;
   metadata.usage = gpu::SharedImageUsageSet();
@@ -718,7 +716,6 @@ TEST(VideoFrame, WrapSharedImageSetReleaseSyncToken) {
     scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
         PIXEL_FORMAT_I420, shared_image, sync_token,
         base::BindOnce(&TextureCallback, &called_sync_token),
-        si_size,             // coded_size
         gfx::Rect(si_size),  // visible_rect
         si_size,             // natural_size
         base::TimeDelta());  // timestamp
@@ -799,9 +796,11 @@ TEST(VideoFrame, CreateFrame_OddSize) {
     if (plane == VideoFrame::Plane::kY || plane == VideoFrame::Plane::kA) {
       EXPECT_LT(frame->GetVisibleRowBytes(plane), frame->row_bytes(plane));
       EXPECT_LT(frame->GetVisibleRows(plane), frame->rows(plane));
+      EXPECT_LT(frame->GetVisibleColumns(plane), frame->columns(plane));
     } else {
       EXPECT_EQ(frame->GetVisibleRowBytes(plane), frame->row_bytes(plane));
       EXPECT_EQ(frame->GetVisibleRows(plane), frame->rows(plane));
+      EXPECT_EQ(frame->GetVisibleColumns(plane), frame->columns(plane));
     }
   }
 
@@ -813,10 +812,11 @@ TEST(VideoFrame, CreateFrame_OddSize) {
   for (int plane = 0; plane < 4; plane++) {
     EXPECT_EQ(frame->GetVisibleRowBytes(plane), frame->row_bytes(plane));
     EXPECT_EQ(frame->GetVisibleRows(plane), frame->rows(plane));
+    EXPECT_EQ(frame->GetVisibleColumns(plane), frame->columns(plane));
   }
 }
 
-TEST(VideoFrame, RowBytes) {
+TEST(VideoFrame, RowsColumnsAndRowBytes) {
   constexpr gfx::Size kCodedSize(16, 14);
   constexpr gfx::Rect kVisibleRect(4, 4, 8, 8);
 
@@ -833,6 +833,10 @@ TEST(VideoFrame, RowBytes) {
   ASSERT_EQ(frame->rows(VideoFrame::Plane::kU), kCodedSize.height() / 2);
   ASSERT_EQ(frame->rows(VideoFrame::Plane::kV), kCodedSize.height() / 2);
   ASSERT_EQ(frame->rows(VideoFrame::Plane::kA), kCodedSize.height());
+  ASSERT_EQ(frame->columns(VideoFrame::Plane::kY), kCodedSize.width());
+  ASSERT_EQ(frame->columns(VideoFrame::Plane::kU), kCodedSize.width() / 2);
+  ASSERT_EQ(frame->columns(VideoFrame::Plane::kV), kCodedSize.width() / 2);
+  ASSERT_EQ(frame->columns(VideoFrame::Plane::kA), kCodedSize.width());
 
   ASSERT_EQ(frame->GetVisibleRowBytes(VideoFrame::Plane::kY),
             kVisibleRect.width());
@@ -850,6 +854,14 @@ TEST(VideoFrame, RowBytes) {
             kVisibleRect.height() / 2);
   ASSERT_EQ(frame->GetVisibleRows(VideoFrame::Plane::kA),
             kVisibleRect.height());
+  ASSERT_EQ(frame->GetVisibleColumns(VideoFrame::Plane::kY),
+            kVisibleRect.width());
+  ASSERT_EQ(frame->GetVisibleColumns(VideoFrame::Plane::kU),
+            kVisibleRect.width() / 2);
+  ASSERT_EQ(frame->GetVisibleColumns(VideoFrame::Plane::kV),
+            kVisibleRect.width() / 2);
+  ASSERT_EQ(frame->GetVisibleColumns(VideoFrame::Plane::kA),
+            kVisibleRect.width());
 }
 
 TEST(VideoFrame, AllocationSize_OddSize) {
@@ -921,6 +933,7 @@ TEST(VideoFrame, AllocationSize_OddSize) {
       case PIXEL_FORMAT_XBGR:
       case PIXEL_FORMAT_XR30:
       case PIXEL_FORMAT_XB30:
+      case PIXEL_FORMAT_Y410:
         EXPECT_EQ(60u, VideoFrame::AllocationSize(format, size))
             << VideoPixelFormatToString(format);
         break;
@@ -1021,46 +1034,75 @@ TEST(VideoFrameMetadata, MergeMetadata) {
 
 TEST(VideoFrameMetadata, ClearTextureMetadata) {
   VideoFrameMetadata reference_md = GetFullVideoFrameMetadata();
-  reference_md.is_webgpu_compatible = true;
   reference_md.read_lock_fences_enabled = true;
 
   VideoFrameMetadata copy_md;
   copy_md.MergeMetadataFrom(reference_md);
 
   copy_md.ClearTextureFrameMetadata();
-  EXPECT_FALSE(copy_md.is_webgpu_compatible);
   EXPECT_FALSE(copy_md.read_lock_fences_enabled);
 
-  reference_md.is_webgpu_compatible = false;
   reference_md.read_lock_fences_enabled = false;
   VerifyVideoFrameMetadataEquality(copy_md, reference_md);
 }
 
 TEST(VideoFrameMetadata, PartialMergeMetadata) {
   VideoFrameMetadata full_metadata = GetFullVideoFrameMetadata();
+  const CaptureMetadata original_capture = full_metadata.capture;
 
   const gfx::Rect kTempRect{100, 200, 300, 400};
   const base::TimeTicks kTempTicks = base::TimeTicks::Now() + base::Seconds(2);
   const base::TimeDelta kTempDelta = base::Milliseconds(31415);
 
   VideoFrameMetadata partial_metadata;
-  partial_metadata.capture_update_rect = kTempRect;
+  partial_metadata.capture.update_rect = kTempRect;
   partial_metadata.reference_time = kTempTicks;
   partial_metadata.processing_time = kTempDelta;
-  partial_metadata.allow_overlay = false;
 
-  // Merging partial metadata into full metadata partially override it.
+  // Merging partial metadata into full metadata partially overrides it while
+  // preserving unset CaptureMetadata fields.
   full_metadata.MergeMetadataFrom(partial_metadata);
 
-  EXPECT_EQ(partial_metadata.capture_update_rect, kTempRect);
-  EXPECT_EQ(partial_metadata.reference_time, kTempTicks);
-  EXPECT_EQ(partial_metadata.processing_time, kTempDelta);
-  EXPECT_EQ(partial_metadata.allow_overlay, false);
+  EXPECT_EQ(full_metadata.capture.counter, original_capture.counter);
+  EXPECT_EQ(full_metadata.capture.update_rect, kTempRect);
+  EXPECT_EQ(full_metadata.capture.source_size, original_capture.source_size);
+  EXPECT_EQ(full_metadata.capture.region_capture_rect,
+            original_capture.region_capture_rect);
+  EXPECT_EQ(full_metadata.capture.region_capture_bounds,
+            original_capture.region_capture_bounds);
+  EXPECT_EQ(full_metadata.capture.version, original_capture.version);
+  EXPECT_EQ(full_metadata.reference_time, kTempTicks);
+  EXPECT_EQ(full_metadata.processing_time, kTempDelta);
+
+  // Merging non-default values for the remaining CaptureMetadata fields
+  // overrides them on full_metadata.capture.
+  const int kTempCounter = 456;
+  const gfx::Size kTempSize{1280, 720};
+  const gfx::Rect kTempRegionRect{5, 10, 50, 100};
+  const base::flat_map<base::Token, gfx::Rect> kTempBounds{
+      {base::Token(0xabcdef01, 0x23456789), gfx::Rect(1, 2, 30, 40)}};
+  const CaptureVersion kTempVersion(/*source=*/999, /*sub_capture=*/888);
+
+  VideoFrameMetadata partial_capture_metadata;
+  partial_capture_metadata.capture.counter = kTempCounter;
+  partial_capture_metadata.capture.source_size = kTempSize;
+  partial_capture_metadata.capture.region_capture_rect = kTempRegionRect;
+  partial_capture_metadata.capture.region_capture_bounds = kTempBounds;
+  partial_capture_metadata.capture.version = kTempVersion;
+
+  full_metadata.MergeMetadataFrom(partial_capture_metadata);
+
+  EXPECT_EQ(full_metadata.capture.counter, kTempCounter);
+  EXPECT_EQ(full_metadata.capture.update_rect, kTempRect);
+  EXPECT_EQ(full_metadata.capture.source_size, kTempSize);
+  EXPECT_EQ(full_metadata.capture.region_capture_rect, kTempRegionRect);
+  EXPECT_EQ(full_metadata.capture.region_capture_bounds, kTempBounds);
+  EXPECT_EQ(full_metadata.capture.version, kTempVersion);
 }
 
 TEST(VideoFrame, AccessPlaneDataSpans) {
-  for (auto format :
-       {PIXEL_FORMAT_XRGB, PIXEL_FORMAT_I420, PIXEL_FORMAT_NV12}) {
+  for (auto format : {PIXEL_FORMAT_XRGB, PIXEL_FORMAT_I420, PIXEL_FORMAT_NV12,
+                      PIXEL_FORMAT_P010LE}) {
     gfx::Size coded_size(100, 100);
     gfx::Rect visible_rect(10, 10, 60, 20);
     std::vector<uint8_t> pixels;
@@ -1079,9 +1121,10 @@ TEST(VideoFrame, AccessPlaneDataSpans) {
       auto writable_plane_span = frame->GetWritableVisiblePlaneData(plane);
       EXPECT_EQ(
           plane_span.data(),
-          pixels.data() + plane_offset +
-              visible_rect.y() / sample_size.height() * frame->stride(plane) +
-              visible_rect.x() / sample_size.width() * bytes_per_pixel)
+          UNSAFE_TODO(pixels.data() + plane_offset +
+                      visible_rect.y() / sample_size.height() *
+                          frame->stride(plane) +
+                      visible_rect.x() / sample_size.width() * bytes_per_pixel))
           << " format: " << format << " plane: " << plane;
       EXPECT_GE(
           static_cast<int>(plane_span.size()),
@@ -1112,7 +1155,7 @@ TEST(VideoFrame, WrappedPlaneDataAccess) {
       /* stride U */ 100,
       /* stride V */ 100,
       /* Y plane */ y_pixels,
-      /* U plane */ base::span(u_pixels.data(), 0u),
+      /* U plane */ UNSAFE_TODO(base::span(u_pixels.data(), 0u)),
       /* V plane */ v_pixels, timestamp);
 
   EXPECT_EQ(frame->data(VideoFrame::Plane::kY), y_pixels.data());
@@ -1257,6 +1300,34 @@ TEST(VideoFrame, GetVisibleSkYUVAPixmaps) {
     EXPECT_EQ(pm.colorType(), kRGBA_8888_SkColorType);
   }
 
+  for (const gfx::Rect& visible_rect : {kVisibleRect, gfx::Rect(kCodedSize)}) {
+    SCOPED_TRACE(visible_rect.ToString());
+    auto frame =
+        VideoFrame::CreateFrame(PIXEL_FORMAT_Y410, kCodedSize, visible_rect,
+                                visible_rect.size(), base::TimeDelta());
+    ASSERT_TRUE(frame);
+
+    SkYUVAInfo yuva_info = frame->GetVisibleSkYUVAInfo();
+    EXPECT_TRUE(yuva_info.isValid());
+    EXPECT_EQ(yuva_info.dimensions().width(), visible_rect.width());
+    EXPECT_EQ(yuva_info.dimensions().height(), visible_rect.height());
+    EXPECT_EQ(yuva_info.planeConfig(), SkYUVAInfo::PlaneConfig::kUYVA);
+    EXPECT_EQ(yuva_info.subsampling(), SkYUVAInfo::Subsampling::k444);
+
+    auto pixmaps = frame->GetVisiblePlanesSkPixmaps();
+    ASSERT_EQ(pixmaps.size(), 1u);
+    auto pm = pixmaps[VideoFrame::Plane::kARGB];
+
+    EXPECT_EQ(pm.width(), visible_rect.width());
+    EXPECT_EQ(pm.height(), visible_rect.height());
+    EXPECT_EQ(pm.addr(), frame->visible_data(VideoFrame::Plane::kARGB));
+    EXPECT_EQ(pm.rowBytes(),
+              static_cast<size_t>(frame->stride(VideoFrame::Plane::kARGB)));
+    EXPECT_EQ(pm.colorType(), kRGBA_1010102_SkColorType);
+    EXPECT_LE(pm.computeByteSize(),
+              frame->GetVisiblePlaneData(VideoFrame::Plane::kARGB).size());
+  }
+
   {
     auto frame =
         VideoFrame::CreateFrame(PIXEL_FORMAT_MJPEG, kCodedSize, kVisibleRect,
@@ -1269,6 +1340,32 @@ TEST(VideoFrame, GetVisibleSkYUVAPixmaps) {
     auto pixmaps = frame->GetVisiblePlanesSkPixmaps();
     EXPECT_TRUE(pixmaps.empty());
   }
+}
+
+TEST(VideoFrame, WrapTrackingToken) {
+  const gfx::Size coded_size(320, 240);
+  const gfx::Rect visible_rect(10, 10, 300, 220);
+  const gfx::Size natural_size(640, 480);
+  const base::TimeDelta timestamp = base::Seconds(1);
+  const auto tracking_token = base::UnguessableToken::Create();
+
+  auto frame = VideoFrame::WrapTrackingToken(PIXEL_FORMAT_NV12, tracking_token,
+                                             coded_size, visible_rect,
+                                             natural_size, timestamp);
+  ASSERT_TRUE(frame);
+  EXPECT_EQ(frame->format(), PIXEL_FORMAT_NV12);
+  EXPECT_EQ(frame->coded_size(), coded_size);
+  EXPECT_EQ(frame->visible_rect(), visible_rect);
+  EXPECT_EQ(frame->natural_size(), natural_size);
+  EXPECT_EQ(frame->timestamp(), timestamp);
+  EXPECT_EQ(frame->metadata().tracking_token, tracking_token);
+
+  // Invalid config (visible_rect outside coded_size) should return nullptr.
+  const gfx::Rect invalid_visible_rect(0, 0, 400, 400);
+  auto invalid_frame = VideoFrame::WrapTrackingToken(
+      PIXEL_FORMAT_NV12, tracking_token, coded_size, invalid_visible_rect,
+      natural_size, timestamp);
+  EXPECT_FALSE(invalid_frame);
 }
 
 }  // namespace media

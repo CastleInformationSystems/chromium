@@ -38,7 +38,11 @@ class BasicHeapVector final
   BasicHeapVector(wtf_size_t size, const T& val) : BaseVector(size, val) {}
 
   // NOLINTNEXTLINE(google-explicit-constructor)
-  BasicHeapVector(const BasicHeapVector& other) : BaseVector(other) {}
+  BasicHeapVector(const BasicHeapVector& other)
+      // The cast makes this an exact match for BaseVector's copy constructor,
+      // so that the compiler doesn't have to check the constraints of
+      // BaseVector's constructor templates for every HeapVector type.
+      : BaseVector(static_cast<const BaseVector&>(other)) {}
 
   template <wtf_size_t otherCapacity>
   // NOLINTNEXTLINE(google-explicit-constructor)
@@ -74,10 +78,14 @@ class BasicHeapVector final
   // 3) GCs triggered through allocations in `Proj` will never find the backing
   //    store as it's only reachable from stack or an in-construction HeapVector
   //    which is always delayed till the end of GC.
-  template <typename Proj>
-    requires(std::is_invocable_v<Proj, typename BaseVector::const_reference>)
-  BasicHeapVector(const BasicHeapVector& other, Proj proj)
-      : BaseVector(static_cast<const BaseVector&>(other), std::move(proj)) {}
+  template <typename Range, typename Proj>
+    requires VectorCanAssignFromRange<T,
+                                      inlineCapacity,
+                                      HeapAllocator,
+                                      Range,
+                                      Proj>
+  BasicHeapVector(Range&& range, Proj proj)
+      : BaseVector(std::forward<Range>(range), std::move(proj)) {}
 
   template <internal::HeapCollectionType OtherCollectionType,
             typename U,
@@ -164,14 +172,22 @@ using HeapVector = BasicHeapVector<internal::HeapCollectionType::kDisallowNew,
                                    T,
                                    inlineCapacity>;
 static_assert(IsDisallowNew<HeapVector<int>>);
+#if DCHECK_IS_ON() ||                                     \
+    BUILDFLAG(ENABLE_HEAP_VECTOR_MODIFICATION_CHECKS) == \
+        BUILDFLAG(ENABLE_VECTOR_MODIFICATION_CHECKS)
 ASSERT_SIZE(Vector<int>, HeapVector<int>);
+#endif
 
 // GCed version of Vector for referring to GarbageCollected objects.
 template <typename T, wtf_size_t inlineCapacity = 0>
 using GCedHeapVector =
     BasicHeapVector<internal::HeapCollectionType::kGCed, T, inlineCapacity>;
 static_assert(!IsDisallowNew<GCedHeapVector<int>>);
+#if DCHECK_IS_ON() ||                                     \
+    BUILDFLAG(ENABLE_HEAP_VECTOR_MODIFICATION_CHECKS) == \
+        BUILDFLAG(ENABLE_VECTOR_MODIFICATION_CHECKS)
 ASSERT_SIZE(Vector<int>, GCedHeapVector<int>);
+#endif
 
 template <typename T>
 struct VectorTraits<Member<T>> : VectorTraitsBase<Member<T>> {

@@ -15,6 +15,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "build/branding_buildflags.h"
 #include "components/component_updater/update_scheduler.h"
 #include "components/update_client/persisted_data.h"
 
@@ -29,6 +30,7 @@ enum class Error;
 namespace component_updater {
 
 class OnDemandUpdater;
+class RequiredComponentsController;
 
 class CrxUpdateService : public ComponentUpdateService,
                          public ComponentUpdateService::Observer,
@@ -39,7 +41,8 @@ class CrxUpdateService : public ComponentUpdateService,
   CrxUpdateService(scoped_refptr<Configurator> config,
                    std::unique_ptr<UpdateScheduler> scheduler,
                    scoped_refptr<update_client::UpdateClient> update_client,
-                   const std::string& brand);
+                   const std::string& brand,
+                   bool update_checks_disabled);
 
   CrxUpdateService(const CrxUpdateService&) = delete;
   CrxUpdateService& operator=(const CrxUpdateService&) = delete;
@@ -58,9 +61,14 @@ class CrxUpdateService : public ComponentUpdateService,
                      base::OnceClosure callback) override;
   bool GetComponentDetails(const std::string& id,
                            CrxUpdateItem* item) const override;
+  bool Cancel(const std::string& id) override;
   base::Version GetRegisteredVersion(const std::string& app_id) override;
   base::Version GetMaxPreviousProductVersion(
       const std::string& app_id) override;
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  void EnsureRequiredComponentsReady(base::TimeDelta timeout) override;
+#endif
+  void Stop() override;
 
   // Overrides for Observer.
   void OnEvent(const CrxUpdateItem& item) override;
@@ -72,7 +80,6 @@ class CrxUpdateService : public ComponentUpdateService,
 
  private:
   void Start();
-  void Stop();
 
   bool CheckForUpdates(UpdateScheduler::OnFinishedCallback on_finished);
 
@@ -106,6 +113,9 @@ class CrxUpdateService : public ComponentUpdateService,
 
   std::string brand_;
 
+  // If true, components are registered but never checked for updates.
+  const bool update_checks_disabled_;
+
   // A collection of every registered component.
   using Components = base::flat_map<std::string, ComponentRegistration>;
   Components components_;
@@ -118,7 +128,7 @@ class CrxUpdateService : public ComponentUpdateService,
 
   // Contains the components pending unregistration. If a component is not
   // busy installing or updating, it can be unregistered right away. Otherwise,
-  // the component will be lazily unregistered after the its operations have
+  // the component will be lazily unregistered after its operations have
   // completed.
   std::vector<std::string> components_pending_unregistration_;
 
@@ -135,6 +145,10 @@ class CrxUpdateService : public ComponentUpdateService,
   // for that media type. Only the most recently-registered component is
   // tracked. May include the IDs of un-registered components.
   std::map<std::string, std::string> component_ids_by_mime_type_;
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  std::unique_ptr<RequiredComponentsController> required_components_controller_;
+#endif
 
   base::WeakPtrFactory<CrxUpdateService> weak_ptr_factory_{this};
 };

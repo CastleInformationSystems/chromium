@@ -6,9 +6,14 @@
 #define IOS_CHROME_BROWSER_COBROWSE_MODEL_COBROWSE_TAB_HELPER_H_
 
 #import "base/memory/raw_ptr.h"
+#import "base/memory/weak_ptr.h"
 #import "base/scoped_observation.h"
 #import "ios/web/public/web_state_observer.h"
 #import "ios/web/public/web_state_user_data.h"
+
+class TemplateURLService;
+
+@class CobrowseContext;
 
 @protocol SceneCommands;
 
@@ -20,6 +25,23 @@ class CobrowseTabHelper : public web::WebStateObserver,
    public:
     virtual ~Delegate() = default;
     virtual bool CanShowAssistantForWebState(web::WebState* web_state) = 0;
+    virtual void ConfigureAssistantContextForWebState(
+        web::WebState* web_state) = 0;
+
+    // Returns whether a cobrowse session is currently active.
+    virtual bool IsSessionActive() = 0;
+
+    // Sets whether a cobrowse session is currently active.
+    virtual void SetSessionActive(bool active) = 0;
+
+    // Returns whether the assistant should be hidden for the given WebState.
+    virtual bool ShouldHideAssistantForWebState(web::WebState* web_state) = 0;
+
+    // Returns whether the WebState is the active WebState.
+    virtual bool IsWebStateActive(web::WebState* web_state) = 0;
+
+    // Sets the context directly.
+    virtual void SetCobrowseContext(CobrowseContext* context) = 0;
   };
 
   CobrowseTabHelper(const CobrowseTabHelper&) = delete;
@@ -34,6 +56,8 @@ class CobrowseTabHelper : public web::WebStateObserver,
   void SetDelegate(Delegate* delegate);
 
   // WebStateObserver:
+  void WasShown(web::WebState* web_state) override;
+  void WasHidden(web::WebState* web_state) override;
   void DidStartNavigation(web::WebState* web_state,
                           web::NavigationContext* navigation_context) override;
   void WebStateDestroyed(web::WebState* web_state) override;
@@ -41,17 +65,29 @@ class CobrowseTabHelper : public web::WebStateObserver,
  private:
   friend class web::WebStateUserData<CobrowseTabHelper>;
 
-  explicit CobrowseTabHelper(web::WebState* web_state);
+  explicit CobrowseTabHelper(web::WebState* web_state,
+                             TemplateURLService* template_url_service);
+
+  // Returns whether the assistant should be hidden for `url`.
+  bool ShouldHideAssistant(web::WebState* web_state, const GURL& url);
+
+  // Triggers the showing of the assistant.
+  void ShowAssistant();
 
   // The delegate for this tab helper.
   raw_ptr<Delegate> delegate_ = nullptr;
 
+  // The template URL service used to check for search URLs.
+  raw_ptr<TemplateURLService> template_url_service_;
+
   // The handler for scene commands.
-  __weak id<SceneCommands> scene_commands_handler_ = nil;
+  __weak id<SceneCommands> scene_handler_ = nil;
 
   // Scoped observation for the WebState.
   base::ScopedObservation<web::WebState, web::WebStateObserver> observation_{
       this};
+
+  base::WeakPtrFactory<CobrowseTabHelper> weak_ptr_factory_{this};
 };
 
 #endif  // IOS_CHROME_BROWSER_COBROWSE_MODEL_COBROWSE_TAB_HELPER_H_

@@ -17,8 +17,14 @@ extern NSString* const kChromeCapabilitiesPreference = @"Chrome.Capabilities";
 
 extern NSString* const kChromeShowDefaultBrowserPromoCapability =
     @"ShowDefaultBrowserPromo";
+extern NSString* const kChromeSupportsAISummarizationCapability =
+    @"SupportsAISummarization";
+extern NSString* const kChromeUserIsEligibleForGeminiCapability =
+    @"UserIsEligibleForGemini";
 extern NSString* const kChromeSupportOpenLinksParametersFromCapability =
     @"SupportOpenLinksParametersFrom";
+extern NSString* const kChromeSupportsRemoteActorCredentialSharingCapability =
+    @"SupportsRemoteActorCredentialSharing";
 extern NSString* const kChromeSupportShareDefaultBrowserStatusCapability =
     @"SupportShareDefaultBrowserStatus";
 
@@ -32,6 +38,7 @@ const char kChromeAppGroupCommandPreference[] =
     "GroupApp.ChromeAppGroupCommand";
 
 const char kChromeAppGroupCommandTimePreference[] = "CommandTime";
+const NSTimeInterval kAppGroupCommandTimeout = 15.0;
 const char kChromeAppGroupCommandAppPreference[] = "SourceApp";
 const char kChromeAppGroupCommandCommandPreference[] = "Command";
 const char kChromeAppGroupCommandTextPreference[] = "Text";
@@ -79,10 +86,6 @@ NSString* const kOpenCommandSourceCredentialsExtension =
     @"ChromeCredentialsExtension";
 NSString* const kOpenCommandSourceOpenExtension = @"ChromeOpenExtension";
 
-NSString* const kSuggestedItems = @"SuggestedItems";
-NSString* const kSuggestedItemsLastModificationDate =
-    @"SuggestedItemsLastModificationDate";
-
 NSString* const kSuggestedItemsForMultiprofile = @"SuggestedItemsForMIM";
 NSString* const kSuggestedItemsLastModificationDateForMultiprofile =
     @"SuggestedItemsLastModificationDateForMIM";
@@ -108,6 +111,8 @@ NSString* const kDefault = @"Default";
 NSString* const kYoutubeBundleID = @"com.google.ios.youtube";
 
 NSString* const kPrimaryAccount = @"ios.primary_account";
+NSString* const kChromeActiveGaiaIDHashesPreference =
+    @"Chrome.ActiveGaiaIDHashes";
 
 NSString* const kChromeLikelyDefaultBrowser = @"ChromeLikelyDefaultBrowser";
 NSString* const kChromeLikelyDefaultBrowserUpdateTimestamp =

@@ -16,9 +16,9 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
-#include "chrome/browser/password_manager/account_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/account_password_store_factory.h"
 #include "chrome/browser/password_manager/factories/bulk_leak_check_service_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/safety_hub/password_status_check_result.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_constants.h"
@@ -30,6 +30,7 @@
 #include "components/password_manager/core/browser/leak_detection/bulk_leak_check_service.h"
 #include "components/password_manager/core/browser/leak_detection/leak_detection_request_utils.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/ui/bulk_leak_check_service_adapter.h"
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
@@ -68,8 +69,7 @@ std::map<std::string, int> GetDayPrefWeightMap() {
 // randomly while respecting the weights.
 base::TimeDelta FindNewCheckTime() {
   // The password check will be scheculed starting from tomorrow.
-  base::Time tomorrow_midnight =
-      base::Time::Now().LocalMidnight() + base::Days(1);
+  base::Time tomorrow_midnight = base::Time::Now().NextLocalMidnight();
   base::Time::Exploded tomorrow_midnight_exploded;
   tomorrow_midnight.LocalExplode(&tomorrow_midnight_exploded);
   int tomorrow_day_of_week = tomorrow_midnight_exploded.day_of_week;
@@ -102,8 +102,8 @@ base::TimeDelta FindNewCheckTime() {
 
   // Find a random time in the selected day.
   base::Time beg_of_selected_day =
-      tomorrow_midnight + base::Days(selected_day_offset);
-  base::Time end_of_selected_day = beg_of_selected_day + base::Days(1);
+      tomorrow_midnight.LocalMidnightWithOffset(selected_day_offset);
+  base::Time end_of_selected_day = beg_of_selected_day.NextLocalMidnight();
 
   // Pick a random time in the selected day.
   return base::RandTimeDelta(beg_of_selected_day.ToDeltaSinceWindowsEpoch(),
@@ -292,8 +292,8 @@ base::DictValue GetNoPasswordCardData(bool password_saving_allowed) {
 }
 
 bool ShouldAddToCompromisedPasswords(
-    const password_manager::PasswordForm form) {
-  auto& issues = form.password_issues;
+    const password_manager::StoredCredential& cred) {
+  auto& issues = cred.password_issues;
 
   // If the password is leaked but muted, then do not add to compromised
   // passwords.
@@ -343,7 +343,7 @@ PasswordStatusCheckService::PasswordStatusCheckService(Profile* profile)
   // ProfilePasswordStore may not exist for some cases like non-user profiles on
   // Ash. If ProfilePasswordStore does not exist, the service should not be
   // created by the factory.
-  DCHECK(profile_store);
+  CHECK(profile_store, base::NotFatalUntil::M162);
 
   profile_password_store_observation_.Observe(profile_store.get());
   if (account_store) {
@@ -408,7 +408,7 @@ void PasswordStatusCheckService::StartRepeatedUpdates() {
 }
 
 void PasswordStatusCheckService::UpdateInsecureCredentialCountAsync() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   // In infrastructure is initilizided OnInsecureCredentialsChanged() will
   // update cache anyway.
   if (IsInfrastructureReady()) {
@@ -422,7 +422,7 @@ void PasswordStatusCheckService::UpdateInsecureCredentialCountAsync() {
 }
 
 void PasswordStatusCheckService::RunPasswordCheckAsync() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   // In case there is a running check, do not start checks again.
   if (is_password_check_running()) {
     return;
@@ -474,7 +474,7 @@ void PasswordStatusCheckService::OnWeakAndReuseChecksDone() {
 
 void PasswordStatusCheckService::OnStateChanged(
     password_manager::BulkLeakCheckServiceInterface::State state) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   CHECK(IsInfrastructureReady());
 
   switch (state) {
@@ -520,45 +520,36 @@ void PasswordStatusCheckService::OnLoginsChanged(
     return;
   }
 
-  std::vector<password_manager::PasswordForm> forms_to_add;
-  std::vector<password_manager::PasswordForm> forms_to_remove;
+  std::set<PasswordPair> updated_passwords =
+      latest_result_->GetCompromisedPasswords();
+
   for (const password_manager::PasswordStoreChange& change : changes) {
+    const auto& cred = change.credential();
     // Ignore federated or blocked entries.
-    const auto& form = change.form();
-    if (form.IsFederatedCredential() || form.blocked_by_user) {
+    if (cred.federation_origin.IsValid() || cred.blocked_by_user) {
       continue;
     }
+
+    PasswordPair password_pair(cred.url.spec(),
+                               base::UTF16ToUTF8(cred.username_value));
+
     switch (change.type()) {
       case password_manager::PasswordStoreChange::ADD:
-        forms_to_add.push_back(form);
+        saved_credential_count_++;
+        if (ShouldAddToCompromisedPasswords(cred)) {
+          updated_passwords.insert(std::move(password_pair));
+        }
         break;
       case password_manager::PasswordStoreChange::UPDATE:
-        forms_to_remove.push_back(form);
-        forms_to_add.push_back(form);
+        updated_passwords.erase(password_pair);
+        if (ShouldAddToCompromisedPasswords(cred)) {
+          updated_passwords.insert(std::move(password_pair));
+        }
         break;
       case password_manager::PasswordStoreChange::REMOVE:
-        forms_to_remove.push_back(form);
+        saved_credential_count_--;
+        updated_passwords.erase(std::move(password_pair));
         break;
-    }
-  }
-
-  const std::set<PasswordPair>& stored_password =
-      latest_result_->GetCompromisedPasswords();
-  std::set<PasswordPair> updated_passwords = stored_password;
-
-  // Remove deleted forms
-  for (const auto& form : forms_to_remove) {
-    saved_credential_count_--;
-    updated_passwords.erase(
-        PasswordPair(form.url.spec(), base::UTF16ToUTF8(form.username_value)));
-  }
-
-  // Add new forms
-  for (const auto& form : forms_to_add) {
-    saved_credential_count_++;
-    if (ShouldAddToCompromisedPasswords(form)) {
-      updated_passwords.insert(PasswordPair(
-          form.url.spec(), base::UTF16ToUTF8(form.username_value)));
     }
   }
 
@@ -574,7 +565,8 @@ void PasswordStatusCheckService::OnLoginsChanged(
 
 void PasswordStatusCheckService::OnLoginsRetained(
     password_manager::PasswordStoreInterface* store,
-    const std::vector<password_manager::PasswordForm>& retained_passwords) {}
+    const std::vector<password_manager::StoredCredential>& retained_passwords) {
+}
 
 void PasswordStatusCheckService::OnInsecureCredentialsChanged() {
   CHECK(IsInfrastructureReady());
@@ -651,7 +643,7 @@ void PasswordStatusCheckService::UpdateInsecureCredentialCount() {
 }
 
 void PasswordStatusCheckService::MaybeResetInfrastructure() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (IsUpdateRunning()) {
     return;
   }

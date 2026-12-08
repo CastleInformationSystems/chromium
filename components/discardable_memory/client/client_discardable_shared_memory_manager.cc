@@ -13,8 +13,11 @@
 #include "base/memory/discardable_memory.h"
 #include "base/memory/discardable_shared_memory.h"
 #include "base/memory/page_size.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/numerics/checked_math.h"
 #include "base/process/memory.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/waitable_event.h"
@@ -75,6 +78,25 @@ void DeletedDiscardableSharedMemoryOnIO(
     int32_t id) {
   (*manager_mojo)->DeletedDiscardableSharedMemory(id);
 }
+
+constexpr base::MemoryConsumerTraits kMemoryConsumerTraits(
+    // Discardable memory caches unlocked regions (e.g., decoded images, fonts).
+    // The free list can hold tens or hundreds of megabytes depending on page
+    // complexity.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kLarge,
+    // Releasing free segments unmaps shared memory regions, letting the OS
+    // reclaim pages directly without traversing memory contents.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kNone,
+    // Unlocked discardable memory is a cache and can be regenerated on demand.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Asynchronous because this class sometimes doesn't live on the main thread
+    // (single-process mode puts the Renderer main thread as a background
+    // sequence).
+    base::MemoryConsumerTraits::ExecutionType::kAsynchronous,
+    // Does not enforce an internal capacity limit.
+    base::MemoryConsumerTraits::SupportsMemoryLimit::kNo,
+    // Stateless consumer. Performs one-shot eviction of current free segments.
+    base::MemoryConsumerTraits::IsStateful::kNo);
 
 }  // namespace
 
@@ -192,11 +214,11 @@ ClientDiscardableSharedMemoryManager::ClientDiscardableSharedMemoryManager(
       heap_(std::make_unique<DiscardableSharedMemoryHeap>()),
       io_task_runner_(std::move(io_task_runner)),
       manager_mojo_(nullptr),
-      memory_pressure_listener_registration_(
-          FROM_HERE,
-          base::MemoryPressureListenerTag::
-              kClientDiscardableSharedMemoryManager,
-          this) {
+      memory_consumer_registration_(
+          "ClientDiscardableSharedMemoryManager",
+          kMemoryConsumerTraits,
+          this,
+          base::AsyncMemoryConsumerRegistration::CheckUnregister::kDisabled) {
   base::trace_event::MemoryDumpManager::GetInstance()->RegisterDumpProvider(
       this, "ClientDiscardableSharedMemoryManager",
       base::SingleThreadTaskRunner::GetCurrentDefault());
@@ -236,9 +258,13 @@ void ClientDiscardableSharedMemoryManager::OnBackgrounded() {
   foregrounded_ = false;
 }
 
-void ClientDiscardableSharedMemoryManager::OnMemoryPressure(
-    base::MemoryPressureLevel level) {
-  if (level == base::MEMORY_PRESSURE_LEVEL_CRITICAL) {
+void ClientDiscardableSharedMemoryManager::OnUpdateMemoryLimit() {
+  // ClientDiscardableSharedMemoryManager allocates memory on demand for clients
+  // and does not maintain an internal capacity limit.
+}
+
+void ClientDiscardableSharedMemoryManager::OnReleaseMemory() {
+  if (memory_limit() <= base::MemoryLimit::CriticalPressureThreshold()) {
     ReleaseFreeMemory();
   }
 }
@@ -266,15 +292,22 @@ ClientDiscardableSharedMemoryManager::AllocateLockedDiscardableMemory(
                               4 * 1024 * 1024,  // 4 GiB
                               50);
 
-  // Round up to multiple of page size.
-  size_t pages =
-      std::max((size + base::GetPageSize() - 1) / base::GetPageSize(),
-               static_cast<size_t>(1));
+  // Round up to multiple of page size, failing if `size` is so large that this
+  // would overflow.
+  const base::CheckedNumeric<size_t> pages_checked =
+      base::CheckAdd(size, base::GetPageSize() - 1) / base::GetPageSize();
+  if (!pages_checked.IsValid()) {
+    return nullptr;
+  }
+  const size_t pages = std::max<size_t>(pages_checked.ValueOrDie(), 1);
 
   static const size_t allocation_size = GetDefaultAllocationSize();
   DCHECK_EQ(allocation_size % base::GetPageSize(), 0u);
   // Default allocation size in pages.
-  size_t allocation_pages = allocation_size / base::GetPageSize();
+  const size_t allocation_pages = allocation_size / base::GetPageSize();
+  const size_t pages_to_allocate = std::max(allocation_pages, pages);
+  const size_t allocation_size_in_bytes =
+      base::CheckMul(pages_to_allocate, base::GetPageSize()).ValueOrDie();
 
   size_t slack = 0;
   // When searching the free lists, allow a slack between required size and
@@ -330,10 +363,6 @@ ClientDiscardableSharedMemoryManager::AllocateLockedDiscardableMemory(
   // Make sure crash keys are up to date in case allocation fails.
   if (heap_->GetSize() != heap_size_prior_to_releasing_purged_memory)
     MemoryUsageChanged(heap_->GetSize(), heap_->GetFreelistSize());
-
-  size_t pages_to_allocate =
-      std::max(allocation_size / base::GetPageSize(), pages);
-  size_t allocation_size_in_bytes = pages_to_allocate * base::GetPageSize();
 
   int32_t new_id = g_next_discardable_shared_memory_id.GetNext();
 

@@ -38,9 +38,7 @@ import android.view.View;
 
 import androidx.annotation.Nullable;
 
-import org.junit.Assert;
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -53,6 +51,7 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.Callback;
+import org.chromium.base.ContextUtils;
 import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -61,6 +60,7 @@ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.collaboration.CollaborationServiceFactory;
@@ -83,8 +83,7 @@ import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilterObserver;
+import org.chromium.chrome.browser.tabmodel.TabGroupObserver;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorImpl;
@@ -94,6 +93,7 @@ import org.chromium.chrome.browser.theme.ThemeColorProvider.ThemeColorObserver;
 import org.chromium.chrome.browser.theme.ThemeColorProvider.TintObserver;
 import org.chromium.chrome.browser.toolbar.bottom.BottomControlsCoordinator.BottomControlsVisibilityController;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
+import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
 import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.collaboration.ServiceStatus;
 import org.chromium.components.data_sharing.DataSharingService;
@@ -103,6 +103,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.util.ArrayList;
@@ -122,11 +123,9 @@ public class TabGroupUiMediatorUnitTest {
     private static final int POSITION1 = 0;
     private static final int POSITION2 = 1;
     private static final int POSITION3 = 2;
-    private static final int TAB1_ROOT_ID = TAB1_ID;
-    private static final int TAB2_ROOT_ID = TAB2_ID;
-    private static final int TAB3_ROOT_ID = TAB2_ID;
     private static final String GROUP_TITLE = "My Group";
     private static final Token TAB2_GROUP_ID = new Token(1L, 2L);
+    private static final Token TAB3_GROUP_ID = new Token(2L, 3L);
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -145,8 +144,7 @@ public class TabGroupUiMediatorUnitTest {
     @Mock private TabCreator mTabCreator;
     @Mock private LayoutStateProvider mLayoutManager;
     @Spy private TabModel mTabModel;
-    @Mock private View mView;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
+    @Mock private TabModel mIncognitoTabModel;
     @Mock private TabGridDialogMediator.DialogController mTabGridDialogController;
     @Mock private SharedImageTilesCoordinator mSharedImageTilesCoordinator;
     @Mock private SharedImageTilesConfig.Builder mSharedImageTilesConfigBuilder;
@@ -158,8 +156,7 @@ public class TabGroupUiMediatorUnitTest {
     @Captor private ArgumentCaptor<TabModelObserver> mTabModelObserverArgumentCaptor;
     @Captor private ArgumentCaptor<LayoutStateObserver> mLayoutStateObserverCaptor;
 
-    @Captor
-    private ArgumentCaptor<TabGroupModelFilterObserver> mTabGroupModelFilterObserverArgumentCaptor;
+    @Captor private ArgumentCaptor<TabGroupObserver> mTabGroupObserverArgumentCaptor;
 
     @Captor private ArgumentCaptor<TabObserver> mTabObserverCaptor;
     @Captor private ArgumentCaptor<DataSharingService.Observer> mSharingObserverCaptor;
@@ -167,6 +164,7 @@ public class TabGroupUiMediatorUnitTest {
     @Captor private ArgumentCaptor<ThemeColorObserver> mThemeColorObserverCaptor;
     @Captor private ArgumentCaptor<TintObserver> mTintObserverCaptor;
 
+    private final View mView = new View(ContextUtils.getApplicationContext());
     private final SettableMonotonicObservableSupplier<TabModel> mTabModelSupplier =
             ObservableSuppliers.createMonotonic();
     private final SettableNonNullObservableSupplier<Boolean> mOmniboxFocusStateSupplier =
@@ -185,7 +183,6 @@ public class TabGroupUiMediatorUnitTest {
     private Tab mTab1;
     private Tab mTab2;
     private Tab mTab3;
-    private List<Tab> mTabGroup1;
     private List<Tab> mTabGroup2;
     private PropertyModel mModel;
     private TabGroupUiMediator mTabGroupUiMediator;
@@ -193,16 +190,10 @@ public class TabGroupUiMediatorUnitTest {
     private InOrder mVisibilityControllerInOrder;
     private LazyOneshotSupplier<TabGridDialogMediator.DialogController> mDialogControllerSupplier;
 
-    private Tab prepareTab(int tabId, int rootId) {
-        Tab tab = TabUiUnitTestUtils.prepareTab(tabId, rootId);
+    private Tab prepareTab(int tabId) {
+        Tab tab = TabUiUnitTestUtils.prepareTab(tabId);
         doReturn(tab).when(mTabModelSelector).getTabById(tabId);
         return tab;
-    }
-
-    private void prepareIncognitoTabModel() {
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
-        List<Tab> tabs = new ArrayList<>(Arrays.asList(newTab));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB4_ID);
     }
 
     private void verifyNeverReset() {
@@ -228,7 +219,6 @@ public class TabGroupUiMediatorUnitTest {
         if (currentTab == null) {
             doReturn(TabModel.INVALID_TAB_INDEX).when(mTabModel).index();
             doReturn(0).when(mTabModel).getCount();
-            doReturn(0).when(mTabGroupModelFilter).getIndividualTabAndGroupCount();
             doReturn(null).when(mTabModelSelector).getCurrentTab();
             when(mTabModel.iterator()).thenAnswer(inv -> Collections.emptyList().iterator());
         } else {
@@ -270,9 +260,8 @@ public class TabGroupUiMediatorUnitTest {
 
         assertTrue(mTabModelSupplier.hasObservers());
         // Verify strip initial reset.
-        List<Tab> tabs = mTabGroupModelFilter.getRelatedTabList(currentTab.getId());
-        if (mTabGroupModelFilter.isTabInTabGroup(currentTab)) {
-            verifyResetStrip(true, tabs);
+        if (mTabModel.isTabInTabGroup(currentTab)) {
+            verifyResetStrip(true, mTabModel.getTabsInGroup(currentTab.getTabGroupId()));
         } else {
             verifyNeverReset();
         }
@@ -304,21 +293,34 @@ public class TabGroupUiMediatorUnitTest {
         when(mDataSharingService.getUiDelegate()).thenReturn(mDataSharingUiDelegate);
 
         // Set up Tabs.
-        mTab1 = prepareTab(TAB1_ID, TAB1_ROOT_ID);
-        mTab2 = prepareTab(TAB2_ID, TAB2_ROOT_ID);
+        mTab1 = prepareTab(TAB1_ID);
+        mTab2 = prepareTab(TAB2_ID);
         when(mTab2.getTabGroupId()).thenReturn(TAB2_GROUP_ID);
-        mTab3 = prepareTab(TAB3_ID, TAB3_ROOT_ID);
+        mTab3 = prepareTab(TAB3_ID);
         when(mTab3.getTabGroupId()).thenReturn(TAB2_GROUP_ID);
-        mTabGroup1 = new ArrayList<>(Arrays.asList(mTab1));
         mTabGroup2 = new ArrayList<>(Arrays.asList(mTab2, mTab3));
 
         // Setup TabModel.
         when(mTabModel.getProfile()).thenReturn(mProfile);
+        when(mTabModel.getTabCountForGroup(any()))
+                .thenAnswer(
+                        (org.mockito.invocation.InvocationOnMock invocation) -> {
+                            Token groupId = invocation.getArgument(0);
+                            List<Tab> tabs = mTabModel.getTabsInGroup(groupId);
+                            return tabs == null ? 0 : tabs.size();
+                        });
+        when(mTabModel.getIndexOfTabInGroup(any()))
+                .thenAnswer(
+                        (org.mockito.invocation.InvocationOnMock invocation) -> {
+                            Tab tab = invocation.getArgument(0);
+                            List<Tab> tabs = mTabModel.getTabsInGroup(tab.getTabGroupId());
+                            return tabs == null ? -1 : tabs.indexOf(tab);
+                        });
         when(mTabModelSelector.isIncognitoSelected()).thenReturn(false);
         doReturn(mTabModel).when(mTabModel).getComprehensiveModel();
         doReturn(mTabModel).when(mTabModelSelector).getModel(false);
+        doReturn(mIncognitoTabModel).when(mTabModelSelector).getModel(true);
         doReturn(false).when(mTabModel).isIncognito();
-        doReturn(mTabModel).when(mTabModelSelector).getModel(false);
         doReturn(3).when(mTabModel).getCount();
         when(mTabModel.iterator()).thenAnswer(inv -> List.of(mTab1, mTab2, mTab3).iterator());
         doReturn(0).when(mTabModel).index();
@@ -335,22 +337,13 @@ public class TabGroupUiMediatorUnitTest {
         doNothing().when(mTab2).addObserver(mTabObserverCaptor.capture());
         doNothing().when(mTab3).addObserver(mTabObserverCaptor.capture());
 
-        // Setup TabGroupModelFilter.
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
-        doReturn(2).when(mTabGroupModelFilter).getIndividualTabAndGroupCount();
-        doReturn(mTabGroup1).when(mTabGroupModelFilter).getRelatedTabList(TAB1_ID);
-        doReturn(mTabGroup2).when(mTabGroupModelFilter).getRelatedTabList(TAB2_ID);
-        doReturn(mTabGroup2).when(mTabGroupModelFilter).getRelatedTabList(TAB3_ID);
-        doReturn(false).when(mTabGroupModelFilter).isTabInTabGroup(mTab1);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab2);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab3);
+        // Setup TabModel.
+        when(mTabModel.getTabsInGroup(TAB2_GROUP_ID)).thenReturn(mTabGroup2);
+        doReturn(false).when(mTabModel).isTabInTabGroup(mTab1);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab2);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab3);
 
-        doReturn(mTabGroupModelFilter).when(mTabModelSelector).getCurrentTabGroupModelFilter();
-        doReturn(mTabGroupModelFilter).when(mTabModelSelector).getTabGroupModelFilter(true);
-        doReturn(mTabGroupModelFilter).when(mTabModelSelector).getTabGroupModelFilter(false);
-        doNothing()
-                .when(mTabGroupModelFilter)
-                .addTabGroupObserver(mTabGroupModelFilterObserverArgumentCaptor.capture());
+        doNothing().when(mTabModel).addTabGroupObserver(mTabGroupObserverArgumentCaptor.capture());
 
         // Set up TabModelSelector.
         List<TabModel> tabModelList = new ArrayList<>();
@@ -363,7 +356,7 @@ public class TabGroupUiMediatorUnitTest {
 
         doNothing()
                 .when(mTabModelSelector)
-                .addTabGroupModelFilterObserver(mTabModelObserverArgumentCaptor.capture());
+                .addObserverToAllModels(mTabModelObserverArgumentCaptor.capture());
 
         // Set up OverviewModeBehavior.
         doNothing().when(mLayoutManager).addObserver(mLayoutStateObserverCaptor.capture());
@@ -440,7 +433,7 @@ public class TabGroupUiMediatorUnitTest {
 
     @Test
     public void onClickNewTabButton_TabGroup() {
-        initAndAssertProperties(mTab1);
+        initAndAssertProperties(mTab2);
 
         View.OnClickListener listener =
                 mModel.get(TabGroupUiProperties.NEW_TAB_BUTTON_ON_CLICK_LISTENER);
@@ -450,7 +443,7 @@ public class TabGroupUiMediatorUnitTest {
 
         verify(mTabCreator)
                 .createNewTab(
-                        isA(LoadUrlParams.class), eq(TabLaunchType.FROM_TAB_GROUP_UI), eq(mTab1));
+                        isA(LoadUrlParams.class), eq(TabLaunchType.FROM_TAB_GROUP_UI), eq(mTab3));
     }
 
     @Test
@@ -472,14 +465,14 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab2);
 
         // Mock that tab 1 is not a single tab.
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, newTab));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB1_ID);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab1);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(newTab);
         Token tab1GroupId = new Token(1L, 32L);
         when(mTab1.getTabGroupId()).thenReturn(tab1GroupId);
         when(newTab.getTabGroupId()).thenReturn(tab1GroupId);
+        when(mTabModel.getTabsInGroup(tab1GroupId)).thenReturn(tabs);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab1);
+        doReturn(true).when(mTabModel).isTabInTabGroup(newTab);
 
         // Mock selecting tab 1, and the last selected tab is tab 2 which is in different group.
         when(mTabModelSelector.getCurrentTab()).thenReturn(mTab1);
@@ -492,13 +485,10 @@ public class TabGroupUiMediatorUnitTest {
     }
 
     @Test
-    @SuppressWarnings("DirectInvocationOnMock")
     public void tabSelection_NotSameGroup_SingleTabToGroup() {
         initAndAssertProperties(mTab1);
 
         // Mock that tab 2 is not a single tab.
-        List<Tab> tabGroup = mTabGroupModelFilter.getRelatedTabList(TAB2_ID);
-        assertThat(tabGroup.size(), equalTo(2));
         when(mTabModelSelector.getCurrentTab()).thenReturn(mTab2);
 
         // Mock selecting tab 2, and the last selected tab is tab 1 which is a single tab.
@@ -507,7 +497,7 @@ public class TabGroupUiMediatorUnitTest {
                 .didSelectTab(mTab2, TabSelectionType.FROM_USER, TAB1_ID);
 
         // Strip should be showing since we are selecting a group.
-        verifyResetStrip(true, tabGroup);
+        verifyResetStrip(true, mTabGroup2);
     }
 
     @Test
@@ -515,9 +505,7 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab1);
 
         // Mock that new tab is a single tab.
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
-        List<Tab> tabs = new ArrayList<>(Arrays.asList(newTab));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
 
         // Mock selecting new tab, and the last selected tab is tab 1 which is also a single tab.
         mTabModelObserverArgumentCaptor
@@ -542,14 +530,9 @@ public class TabGroupUiMediatorUnitTest {
     }
 
     @Test
-    @SuppressWarnings("DirectInvocationOnMock")
     public void tabSelection_ScrollToSelectedIndex() {
         initAndAssertProperties(mTab1);
         assertThat(mModel.get(TabGroupUiProperties.INITIAL_SCROLL_INDEX), equalTo(null));
-
-        // Mock that {tab2, tab3} are in the same tab group.
-        List<Tab> tabGroup = mTabGroupModelFilter.getRelatedTabList(TAB2_ID);
-        assertThat(tabGroup.size(), equalTo(2));
 
         // Mock selecting tab 3, and the last selected tab is tab 1 which is a single tab.
         doReturn(mTab3).when(mTabModelSelector).getCurrentTab();
@@ -560,7 +543,7 @@ public class TabGroupUiMediatorUnitTest {
         // Strip should be showing since we are selecting a group, and it should scroll to the index
         // of currently selected tab.
         RobolectricUtil.runAllBackgroundAndUi();
-        verifyResetStrip(true, tabGroup);
+        verifyResetStrip(true, mTabGroup2);
         assertThat(mModel.get(TabGroupUiProperties.INITIAL_SCROLL_INDEX), equalTo(1));
     }
 
@@ -568,8 +551,8 @@ public class TabGroupUiMediatorUnitTest {
     public void tabClosure_NotLastTabInGroup_Selection_SingleTabGroupsEnabled() {
         initAndAssertProperties(mTab2);
 
-        doReturn(false).when(mTabGroupModelFilter).isTabInTabGroup(mTab2);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab3);
+        doReturn(false).when(mTabModel).isTabInTabGroup(mTab2);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab3);
         when(mTabModelSelector.getCurrentTab()).thenReturn(mTab3);
 
         // Mock closing tab 2, and tab 3 then gets selected. They are in the same group assume that
@@ -597,8 +580,8 @@ public class TabGroupUiMediatorUnitTest {
     }
 
     // TODO(crbug.com/40637854): Ignore this test until we have a conclusion from the attached bug.
-    @Ignore
     @Test
+    @DisabledTest(message = "https://crbug.com/40637854")
     public void tabClosure_LastTabInGroup_GroupUiVisible() {
         initAndAssertProperties(mTab2);
 
@@ -607,7 +590,6 @@ public class TabGroupUiMediatorUnitTest {
         mTabModelObserverArgumentCaptor
                 .getValue()
                 .didSelectTab(mTab3, TabSelectionType.FROM_CLOSE, TAB2_ID);
-        doReturn(new ArrayList<>()).when(mTabGroupModelFilter).getRelatedTabList(TAB3_ID);
         mTabModelObserverArgumentCaptor
                 .getValue()
                 .didSelectTab(mTab1, TabSelectionType.FROM_CLOSE, TAB3_ID);
@@ -621,9 +603,7 @@ public class TabGroupUiMediatorUnitTest {
     public void tabAddition_SingleTab() {
         initAndAssertProperties(mTab1);
 
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
-        List<Tab> tabs = new ArrayList<>(Arrays.asList(newTab));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
 
         mTabModelObserverArgumentCaptor
                 .getValue()
@@ -648,15 +628,14 @@ public class TabGroupUiMediatorUnitTest {
     public void tabAddition_SingleTab_Refresh_WithoutAutoGroupCreation() {
         initAndAssertProperties(mTab1);
 
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, newTab));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB4_ID);
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB1_ID);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab1);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(newTab);
         Token tab1GroupId = new Token(3478L, 348L);
         when(mTab1.getTabGroupId()).thenReturn(tab1GroupId);
         when(newTab.getTabGroupId()).thenReturn(tab1GroupId);
+        when(mTabModel.getTabsInGroup(tab1GroupId)).thenReturn(tabs);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab1);
+        doReturn(true).when(mTabModel).isTabInTabGroup(newTab);
 
         mTabModelObserverArgumentCaptor
                 .getValue()
@@ -674,9 +653,8 @@ public class TabGroupUiMediatorUnitTest {
     public void tabAddition_TabGroup_NoRefresh() {
         initAndAssertProperties(mTab2);
 
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
         mTabGroup2.add(newTab);
-        doReturn(mTabGroup1).when(mTabGroupModelFilter).getRelatedTabList(TAB4_ID);
 
         mTabModelObserverArgumentCaptor
                 .getValue()
@@ -705,15 +683,13 @@ public class TabGroupUiMediatorUnitTest {
     }
 
     @Test
-    @SuppressWarnings("DirectInvocationOnMock")
     public void tabAddition_TabGroup_ScrollToTheLast() {
         initAndAssertProperties(mTab2);
         assertThat(mModel.get(TabGroupUiProperties.INITIAL_SCROLL_INDEX), equalTo(0));
 
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
         mTabGroup2.add(newTab);
         when(newTab.getTabGroupId()).thenReturn(TAB2_GROUP_ID);
-        doReturn(mTabGroup2).when(mTabGroupModelFilter).getRelatedTabList(TAB4_ID);
 
         mTabModelObserverArgumentCaptor
                 .getValue()
@@ -726,7 +702,6 @@ public class TabGroupUiMediatorUnitTest {
 
         // Strip should be not be reset through adding tab from UI.
         verifyNeverReset();
-        assertThat(mTabGroupModelFilter.getRelatedTabList(TAB4_ID).size(), equalTo(3));
         assertThat(mModel.get(TabGroupUiProperties.INITIAL_SCROLL_INDEX), equalTo(2));
     }
 
@@ -776,7 +751,7 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab2);
         doReturn(POSITION2).when(mTabModel).index();
         doReturn(mTab2).when(mTabModelSelector).getCurrentTab();
-        doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.TAB_SWITCHER);
+        doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.HUB);
         // Simulate restore finished.
         mTabModelObserverArgumentCaptor.getValue().restoreCompleted();
 
@@ -791,10 +766,7 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab2);
 
         // Simulate that another member of this group, newTab, is being undone from closure.
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
-        doReturn(new ArrayList<>(Arrays.asList(mTab2, mTab3, newTab)))
-                .when(mTabGroupModelFilter)
-                .getRelatedTabList(TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
 
         mTabModelObserverArgumentCaptor.getValue().tabClosureUndone(newTab);
 
@@ -810,15 +782,6 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab1);
 
         // Simulate mTab2 and mTab3 being undone from closure with mTab1 still selected.
-        doReturn(new ArrayList<>(Arrays.asList(mTab2, mTab3)))
-                .when(mTabGroupModelFilter)
-                .getRelatedTabList(TAB2_ID);
-        doReturn(new ArrayList<>(Arrays.asList(mTab2, mTab3)))
-                .when(mTabGroupModelFilter)
-                .getRelatedTabList(TAB3_ID);
-        doReturn(new ArrayList<>(Arrays.asList(mTab1)))
-                .when(mTabGroupModelFilter)
-                .getRelatedTabList(TAB1_ID);
         doReturn(mTab1).when(mTabModelSelector).getCurrentTab();
 
         mTabModelObserverArgumentCaptor.getValue().tabClosureUndone(mTab2);
@@ -835,15 +798,14 @@ public class TabGroupUiMediatorUnitTest {
 
         // Simulate that newTab which was a tab in the same group as mTab1 is being undone from
         // closure.
-        Tab newTab = prepareTab(TAB4_ID, TAB4_ID);
+        Tab newTab = prepareTab(TAB4_ID);
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, newTab));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB1_ID);
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB4_ID);
         Token tab1GroupId = new Token(1L, 3789L);
         when(mTab1.getTabGroupId()).thenReturn(tab1GroupId);
         when(newTab.getTabGroupId()).thenReturn(tab1GroupId);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab1);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(newTab);
+        when(mTabModel.getTabsInGroup(tab1GroupId)).thenReturn(tabs);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab1);
+        doReturn(true).when(mTabModel).isTabInTabGroup(newTab);
         doReturn(mTab1).when(mTabModelSelector).getCurrentTab();
 
         mTabModelObserverArgumentCaptor.getValue().tabClosureUndone(newTab);
@@ -860,7 +822,7 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab1);
 
         // Simulate the overview mode is showing, which suppresses showing the strip.
-        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.HUB);
         verifyNeverReset();
 
         // Simulate that we undo a group closure of {mTab2, mTab3}.
@@ -876,10 +838,10 @@ public class TabGroupUiMediatorUnitTest {
     public void layoutStateChange_SingleTab() {
         initAndAssertProperties(mTab1);
 
-        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.HUB);
         verifyNeverReset();
 
-        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.HUB);
         verifyNeverReset();
     }
 
@@ -887,10 +849,10 @@ public class TabGroupUiMediatorUnitTest {
     public void layoutStateChange_NoCurrentTab() {
         initAndAssertProperties(null);
 
-        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.HUB);
         verifyNeverReset();
 
-        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.HUB);
         verifyNeverReset();
     }
 
@@ -899,11 +861,24 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab2);
         mDialogControllerSupplier.get();
 
-        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.HUB);
         verify(mTabGridDialogController, atLeastOnce()).hideDialog(false);
         verifyResetStrip(false, null);
 
-        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.HUB);
+        verifyResetStrip(true, mTabGroup2);
+    }
+
+    @Test
+    public void layoutStateChange_ToolbarSwipe() {
+        initAndAssertProperties(mTab2);
+        mDialogControllerSupplier.get();
+
+        mLayoutStateObserverCaptor.getValue().onStartedShowing(LayoutType.TOOLBAR_SWIPE);
+        verify(mTabGridDialogController, atLeastOnce()).hideDialog(false);
+        verifyResetStrip(false, null);
+
+        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.TOOLBAR_SWIPE);
         verifyResetStrip(true, mTabGroup2);
     }
 
@@ -916,23 +891,34 @@ public class TabGroupUiMediatorUnitTest {
         mTabGroupUiMediator.destroy();
 
         verify(mTabModelSelector)
-                .removeTabGroupModelFilterObserver(mTabModelObserverArgumentCaptor.capture());
+                .removeObserverFromAllModels(mTabModelObserverArgumentCaptor.capture());
         verify(mLayoutManager).removeObserver(mLayoutStateObserverCaptor.capture());
         assertFalse(mTabModelSupplier.hasObservers());
-        verify(mTabGroupModelFilter, times(2))
-                .removeTabGroupObserver(mTabGroupModelFilterObserverArgumentCaptor.capture());
+        verify(mTabModel).removeTabGroupObserver(mTabGroupObserverArgumentCaptor.capture());
+        verify(mIncognitoTabModel)
+                .removeTabGroupObserver(mTabGroupObserverArgumentCaptor.capture());
         verify(mThemeColorProvider).removeThemeColorObserver(mThemeColorObserverCaptor.getValue());
         verify(mThemeColorProvider).removeTintObserver(mTintObserverCaptor.getValue());
+    }
+
+    @Test
+    public void destroy_RemovesDialogBackPressObserver() {
+        initAndAssertProperties(mTab1);
+        mDialogControllerSupplier.get();
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertTrue(mTabGridDialogBackPressSupplier.hasObservers());
+
+        mTabGroupUiMediator.destroy();
+
+        assertFalse(mTabGridDialogBackPressSupplier.hasObservers());
     }
 
     @Test
     public void uiNotVisibleAfterDragCurrentTabOutOfGroup() {
         initAndAssertProperties(mTab3);
 
-        List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab3));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB3_ID);
-        doReturn(false).when(mTabGroupModelFilter).isTabInTabGroup(mTab3);
-        mTabGroupModelFilterObserverArgumentCaptor.getValue().didMoveTabOutOfGroup(mTab3, 1);
+        doReturn(false).when(mTabModel).isTabInTabGroup(mTab3);
+        mTabGroupObserverArgumentCaptor.getValue().didMoveTabOutOfGroup(mTab3, TAB2_GROUP_ID);
 
         verifyResetStrip(false, null);
     }
@@ -942,10 +928,10 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab3);
 
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab3));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB3_ID);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab3);
-        doReturn(new Token(1L, TAB3_ROOT_ID)).when(mTab3).getTabGroupId();
-        mTabGroupModelFilterObserverArgumentCaptor.getValue().didMoveTabOutOfGroup(mTab3, 1);
+        when(mTabModel.getTabsInGroup(TAB3_GROUP_ID)).thenReturn(tabs);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab3);
+        doReturn(TAB3_GROUP_ID).when(mTab3).getTabGroupId();
+        mTabGroupObserverArgumentCaptor.getValue().didMoveTabOutOfGroup(mTab3, TAB2_GROUP_ID);
 
         verifyResetStrip(true, tabs);
     }
@@ -955,10 +941,10 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab1);
 
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, mTab2));
-        doReturn(tabs).when(mTabGroupModelFilter).getRelatedTabList(TAB1_ID);
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(mTab1);
-        doReturn(new Token(1L, TAB2_ROOT_ID)).when(mTab1).getTabGroupId();
-        mTabGroupModelFilterObserverArgumentCaptor
+        when(mTabModel.getTabsInGroup(TAB2_GROUP_ID)).thenReturn(tabs);
+        doReturn(true).when(mTabModel).isTabInTabGroup(mTab1);
+        doReturn(TAB2_GROUP_ID).when(mTab1).getTabGroupId();
+        mTabGroupObserverArgumentCaptor
                 .getValue()
                 .didMergeTabToGroup(mTab1, /* isDestinationTab= */ true);
 
@@ -969,7 +955,7 @@ public class TabGroupUiMediatorUnitTest {
     public void uiNotVisibleAfterMergeNonCurrentTabToGroup() {
         initAndAssertProperties(mTab1);
 
-        mTabGroupModelFilterObserverArgumentCaptor
+        mTabGroupObserverArgumentCaptor
                 .getValue()
                 .didMergeTabToGroup(mTab3, /* isDestinationTab= */ false);
 
@@ -980,29 +966,29 @@ public class TabGroupUiMediatorUnitTest {
     public void backButtonPress_ShouldHandle() {
         initAndAssertProperties(mTab1);
         mDialogControllerSupplier.get();
-        doReturn(true).when(mTabGridDialogController).handleBackPressed();
+        doReturn(BackPressResult.SUCCESS).when(mTabGridDialogController).handleBackPress();
         mTabGridDialogBackPressSupplier.set(true);
         RobolectricUtil.runAllBackgroundAndUi();
 
         var groupUiBackPressSupplier = mTabGroupUiMediator.getHandleBackPressChangedSupplier();
-        Assert.assertEquals(true, groupUiBackPressSupplier.get());
+        assertTrue(groupUiBackPressSupplier.get());
 
-        assertThat(mTabGroupUiMediator.onBackPressed(), equalTo(true));
-        verify(mTabGridDialogController).handleBackPressed();
+        assertEquals(BackPressResult.SUCCESS, mTabGroupUiMediator.handleBackPress());
+        verify(mTabGridDialogController).handleBackPress();
     }
 
     @Test
     public void backButtonPress_ShouldNotHandle() {
         initAndAssertProperties(mTab1);
         mDialogControllerSupplier.get();
-        doReturn(false).when(mTabGridDialogController).handleBackPressed();
+        doReturn(BackPressResult.FAILURE).when(mTabGridDialogController).handleBackPress();
         mTabGridDialogBackPressSupplier.set(false);
         RobolectricUtil.runAllBackgroundAndUi();
         var groupUiBackPressSupplier = mTabGroupUiMediator.getHandleBackPressChangedSupplier();
 
-        assertNotEquals(true, groupUiBackPressSupplier.get());
-        assertThat(mTabGroupUiMediator.onBackPressed(), equalTo(false));
-        verify(mTabGridDialogController).handleBackPressed();
+        assertFalse(groupUiBackPressSupplier.get());
+        assertEquals(BackPressResult.FAILURE, mTabGroupUiMediator.handleBackPress());
+        verify(mTabGridDialogController).handleBackPress();
     }
 
     @Test
@@ -1016,26 +1002,26 @@ public class TabGroupUiMediatorUnitTest {
 
         // Late init.
         mDialogControllerSupplier.get();
-        doReturn(false).when(mTabGridDialogController).handleBackPressed();
+        doReturn(BackPressResult.FAILURE).when(mTabGridDialogController).handleBackPress();
         mTabGridDialogBackPressSupplier.set(false);
         RobolectricUtil.runAllBackgroundAndUi();
 
-        Assert.assertFalse(groupUiBackPressSupplier.get());
+        assertFalse(groupUiBackPressSupplier.get());
 
         mTabGridDialogBackPressSupplier.set(true);
         RobolectricUtil.runAllBackgroundAndUi();
-        doReturn(true).when(mTabGridDialogController).handleBackPressed();
-        Assert.assertTrue(groupUiBackPressSupplier.get());
+        doReturn(BackPressResult.SUCCESS).when(mTabGridDialogController).handleBackPress();
+        assertTrue(groupUiBackPressSupplier.get());
     }
 
     @Test
     public void switchTabModel_UiVisible_TabGroup() {
         initAndAssertProperties(mTab1);
-        prepareIncognitoTabModel();
 
         // Mock that tab2 is selected after tab model switch, and tab2 is in a group.
         when(mTabModelSelector.getCurrentTab()).thenReturn(mTab2);
         mTabModelSupplier.set(mTabModel);
+        RobolectricUtil.runAllBackgroundAndUi();
 
         verifyResetStrip(true, mTabGroup2);
     }
@@ -1043,11 +1029,11 @@ public class TabGroupUiMediatorUnitTest {
     @Test
     public void switchTabModel_UiNotVisible_TabGroup() {
         initAndAssertProperties(mTab2);
-        prepareIncognitoTabModel();
 
         // Mock that tab1 is selected after tab model switch, and tab1 is a single tab.
         when(mTabModelSelector.getCurrentTab()).thenReturn(mTab1);
         mTabModelSupplier.set(mTabModel);
+        RobolectricUtil.runAllBackgroundAndUi();
 
         verifyResetStrip(false, null);
     }
@@ -1055,7 +1041,7 @@ public class TabGroupUiMediatorUnitTest {
     @Test
     public void testSetShowGroupDialogButtonOnClickListener() {
         initAndAssertProperties(mTab3);
-        View.OnClickListener listener = v -> {};
+        View.OnClickListener listener = ViewUtils.emptyClickListener();
 
         mModel.set(TabGroupUiProperties.SHOW_GROUP_DIALOG_ON_CLICK_LISTENER, null);
 
@@ -1070,6 +1056,7 @@ public class TabGroupUiMediatorUnitTest {
     public void testTabModelSelectorTabObserverDestroyWhenDetach() {
         InOrder tabObserverDestroyInOrder = inOrder(mTab1);
         initAndAssertProperties(mTab1);
+        mTabModelSupplier.set(mTabModel);
 
         mTabObserverCaptor.getValue().onActivityAttachmentChanged(mTab1, null);
 

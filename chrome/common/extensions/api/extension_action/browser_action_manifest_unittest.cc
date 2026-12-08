@@ -17,6 +17,9 @@
 #include "extensions/common/manifest_constants.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+// Android only supports manifest V3, which does not support "browser_action".
+static_assert(!BUILDFLAG(IS_ANDROID));
+
 namespace extensions {
 
 namespace errors = manifest_errors;
@@ -123,8 +126,7 @@ TEST_F(BrowserActionManifestTest,
   ASSERT_TRUE(manifest_value.is_dict());
   std::u16string error =
       ErrorUtils::FormatErrorMessageUTF16(errors::kInvalidIconPath, "19");
-  LoadAndExpectError(ManifestData(std::move(manifest_value).TakeDict()),
-                     errors::kInvalidIconPath);
+  LoadAndExpectError(ManifestData(std::move(manifest_value).TakeDict()), error);
 }
 
 }  // namespace

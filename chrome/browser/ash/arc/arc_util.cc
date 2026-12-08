@@ -13,13 +13,17 @@
 #include <utility>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/strings/grit/ash_strings.h"
+#include "base/check.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/lazy_instance.h"
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
 #include "base/system/sys_info.h"
@@ -47,7 +51,6 @@
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller.h"
 #include "chrome/browser/ui/simple_message_box.h"
-#include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
@@ -58,6 +61,8 @@
 #include "chromeos/components/mgs/managed_guest_session_utils.h"
 #include "components/embedder_support/user_agent_utils.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/user_manager/known_user.h"
 #include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
@@ -325,13 +330,15 @@ void ShowContactAdminDialog() {
       l10n_util::GetStringUTF16(IDS_ARC_OPT_IN_CONTACT_ADMIN_CONTEXT));
 }
 
-void SharePathIfRequired(ConvertToContentUrlsAndShareCallback callback,
+void SharePathIfRequired(base::WeakPtr<Profile> profile_weak_ptr,
+                         ConvertToContentUrlsAndShareCallback callback,
                          const std::vector<GURL>& content_urls,
                          const std::vector<base::FilePath>& paths_to_share) {
-  DCHECK(arc::IsArcVmEnabled() || paths_to_share.empty());
+  CHECK(arc::IsArcVmEnabled() || paths_to_share.empty(),
+        base::NotFatalUntil::M160);
   std::vector<base::FilePath> path_list;
-  Profile* const profile = ProfileManager::GetPrimaryUserProfile();
-  DCHECK(profile);
+  Profile* const profile = profile_weak_ptr.get();
+  CHECK(profile);
   for (const auto& path : paths_to_share) {
     if (!guest_os::GuestOsSharePathFactory::GetForProfile(profile)
              ->IsPathShared(kArcVmName, path)) {
@@ -516,7 +523,7 @@ bool IsArcPlayStoreEnabledPreferenceManagedForProfile(const Profile* profile) {
 }
 
 bool SetArcPlayStoreEnabledForProfile(Profile* profile, bool enabled) {
-  DCHECK(IsArcAllowedForProfile(profile));
+  CHECK(IsArcAllowedForProfile(profile), base::NotFatalUntil::M160);
   if (IsArcPlayStoreEnabledPreferenceManagedForProfile(profile)) {
     if (enabled && !IsArcPlayStoreEnabledForProfile(profile)) {
       LOG(WARNING) << "Attempt to enable disabled by policy ARC.";
@@ -561,7 +568,8 @@ bool AreArcAllOptInPreferencesIgnorableForProfile(const Profile* profile) {
   if (ash::features::IsCrosPrivacyHubLocationEnabled()) {
     // When PH is enabled, location toggle is no longer ARC specific (applies to
     // entire ChromeOS);
-    return prefs->IsManagedPreference(prefs::kArcBackupRestoreEnabled);
+    return prefs->IsManagedPreference(prefs::kArcBackupRestoreEnabled) &&
+           prefs->IsManagedPreference(ash::prefs::kUserGeolocationAccessLevel);
   } else {
     return prefs->IsManagedPreference(prefs::kArcBackupRestoreEnabled) &&
            prefs->IsManagedPreference(prefs::kArcLocationServiceEnabled);
@@ -582,10 +590,13 @@ bool IsArcOobeOptInActive() {
   // ARC OOBE opt-in will only be active if the user did not complete the
   // onboarding flow yet. The OnboardingCompletedVersion preference will only be
   // saved after the onboarding flow is completed.
-  AccountId account_id =
-      user_manager::UserManager::Get()->GetActiveUser()->GetAccountId();
+  // TODO(crbug.com/278643115): Take the account_id from the callers.
+  const session_manager::Session* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  CHECK(active_session);
   user_manager::KnownUser known_user(g_browser_process->local_state());
-  return !known_user.GetOnboardingCompletedVersion(account_id).has_value();
+  return !known_user.GetOnboardingCompletedVersion(active_session->account_id())
+              .has_value();
 }
 
 bool IsArcOobeOptInConfigurationBased() {
@@ -612,9 +623,9 @@ bool IsArcOobeOptInConfigurationBased() {
 }
 
 bool IsArcTermsOfServiceNegotiationNeeded(const Profile* profile) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M160);
   // Don't show in session ARC OptIn dialog for managed user.
-  // For more info see crbug/950013.
+  // For more info see crbug.com/40621882.
   // Skip to show UI asking users to set up ARC OptIn preferences, if all of
   // them are managed by the admin policy. Note that the ToS agreement is anyway
   // not shown in the case of the managed ARC.
@@ -700,7 +711,7 @@ void UpdateArcFileSystemCompatibilityPrefIfNeeded(
     const AccountId& account_id,
     const base::FilePath& profile_path,
     base::OnceClosure callback) {
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M160);
 
   // If ARC is not available, skip the check.
   // This shortcut is just for marginally improving the log-in performance on
@@ -729,8 +740,8 @@ void UpdateArcFileSystemCompatibilityPrefIfNeeded(
 }
 
 ArcManagementTransition GetManagementTransition(const Profile* profile) {
-  DCHECK(profile);
-  DCHECK(profile->GetPrefs());
+  CHECK(profile, base::NotFatalUntil::M160);
+  CHECK(profile->GetPrefs(), base::NotFatalUntil::M160);
 
   const ArcManagementTransition management_transition =
       static_cast<ArcManagementTransition>(
@@ -770,7 +781,7 @@ aura::Window* GetArcWindow(int32_t task_id) {
 std::unique_ptr<content::WebContents> CreateArcCustomTabWebContents(
     Profile* profile,
     const GURL& url) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   scoped_refptr<content::SiteInstance> site_instance =
       tab_util::GetSiteInstanceForNewTab(profile, url);
@@ -843,7 +854,8 @@ void ConvertToContentUrlsAndShare(
     ConvertToContentUrlsAndShareCallback callback) {
   file_manager::util::ConvertToContentUrls(
       profile, std::move(file_system_urls),
-      base::BindOnce(&SharePathIfRequired, std::move(callback)));
+      base::BindOnce(&SharePathIfRequired, profile->GetWeakPtr(),
+                     std::move(callback)));
 }
 
 }  // namespace arc

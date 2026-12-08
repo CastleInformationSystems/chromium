@@ -4,12 +4,14 @@
 
 #include "chrome/browser/ssl/sct_reporting_service.h"
 
+#include <optional>
 #include <utility>
 
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/strings/escape.h"
+#include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
@@ -43,6 +45,7 @@ constexpr net::NetworkTrafficAnnotationTag kSCTAuditReportTrafficAnnotation =
             "the certificate chain, and the Signed Certificate Timestamps "
             "observed on the connection."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "sctauditing-pa.googleapis.com"
         }
         policy {
           cookies_allowed: NO
@@ -80,6 +83,7 @@ constexpr net::NetworkTrafficAnnotationTag kSCTHashdanceTrafficAnnotation =
             "A short prefix of the SCT leaf hash, the length of the prefix, "
             "and a short user agent string."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "sctauditing-pa.googleapis.com"
         }
         policy {
           cookies_allowed: NO
@@ -102,6 +106,10 @@ constexpr char kSBSCTAuditingReportURL[] =
 constexpr char kHashdanceLookupQueryURL[] =
     "https://sctauditing-pa.googleapis.com/v1/knownscts/"
     "length/$1/prefix/$2?key=";
+
+// Default sampling rate is 1/10,000 certificates.
+constexpr double kDefaultSamplingRate = 0.0001;
+static std::optional<double> sampling_rate_for_testing;
 
 // The maximum number of reports currently allowed to be sent by hashdance
 // clients, browser-wide. When this limit is reached, no more auditing reports
@@ -128,7 +136,8 @@ GURL& SCTReportingService::GetHashdanceLookupQueryURLInstance() {
 // static
 void SCTReportingService::ReconfigureAfterNetworkRestart() {
   network::mojom::SCTAuditingConfigurationPtr configuration(std::in_place);
-  configuration->sampling_rate = features::kSCTAuditingSamplingRate.Get();
+  configuration->sampling_rate =
+      sampling_rate_for_testing.value_or(kDefaultSamplingRate);
   configuration->log_expected_ingestion_delay =
       features::kSCTLogExpectedIngestionDelay.Get();
   configuration->log_max_ingestion_random_delay =
@@ -141,6 +150,10 @@ void SCTReportingService::ReconfigureAfterNetworkRestart() {
   configuration->hashdance_traffic_annotation =
       net::MutableNetworkTrafficAnnotationTag(kSCTHashdanceTrafficAnnotation);
   content::GetNetworkService()->ConfigureSCTAuditing(std::move(configuration));
+}
+// static
+void SCTReportingService::SetSamplingRateForTesting(double rate) {
+  sampling_rate_for_testing = rate;
 }
 
 // static
@@ -173,7 +186,8 @@ void SCTReportingService::OnNewSCTAuditingReportSent() {
 
   // We should not ever send more than kSCTAuditingHashdanceMaxReports full
   // reports. DCHECK to make it very clear in testing if this is not the case.
-  DCHECK_LE(report_count, kSCTAuditingHashdanceMaxReports);
+  CHECK_LE(report_count, kSCTAuditingHashdanceMaxReports,
+           base::NotFatalUntil::M163);
 
   // Note: Pref updates won't be persisted for Incognito profiles, but SCT
   // auditing is disabled entirely for Incognito profiles.
@@ -187,7 +201,7 @@ SCTReportingService::SCTReportingService(
     : safe_browsing_service_(safe_browsing_service),
       pref_service_(*profile->GetPrefs()),
       profile_(profile) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
 
   // SCT auditing should stay disabled for Incognito/OTR profiles, so we don't
   // need to subscribe to the prefs.
@@ -204,8 +218,12 @@ SCTReportingService::SCTReportingService(
 SCTReportingService::~SCTReportingService() = default;
 
 network::mojom::SCTAuditingMode SCTReportingService::GetReportingMode() {
-  if (profile_->IsOffTheRecord() ||
-      !base::FeatureList::IsEnabled(features::kSCTAuditing)) {
+  bool is_sct_auditing_enabled = false;
+#if !BUILDFLAG(IS_ANDROID)
+  is_sct_auditing_enabled =
+      SystemNetworkContextManager::IsCertificateTransparencyEnabled();
+#endif
+  if (profile_->IsOffTheRecord() || !is_sct_auditing_enabled) {
     return network::mojom::SCTAuditingMode::kDisabled;
   }
   if (safe_browsing::IsSafeBrowsingEnabled(*pref_service_)) {

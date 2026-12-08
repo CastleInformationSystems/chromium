@@ -70,7 +70,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.DeletedUserProfiles" units="profiles"
-    expires_after="2026-09-20">
+    expires_after="2027-03-28">
   <owner>simmonsjosh@google.com</owner>
   <owner>src/ui/file_manager/OWNERS</owner>
   <summary>
@@ -81,7 +81,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.DiskCleanupProgress"
-    enum="CryptohomeDiskCleanupProgress" expires_after="2026-10-01">
+    enum="CryptohomeDiskCleanupProgress" expires_after="2027-04-11">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -93,15 +93,15 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.DiskCleanupResult"
-    enum="CryptohomeDiskCleanupResult" expires_after="2026-10-01">
+    enum="CryptohomeDiskCleanupResult" expires_after="2027-03-07">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>Records the result of triggering disk cleanup.</summary>
 </histogram>
 
 <histogram name="Cryptohome.DownloadsBindMountMigration.{Operation}"
-    enum="PopularOSErrno" expires_after="2026-05-17">
-  <owner>wenbojie@chromium.org</owner>
+    enum="PopularOSErrno" expires_after="2027-09-01">
+  <owner>simmonsjosh@google.com</owner>
   <owner>src/ui/file_manager/OWNERS</owner>
   <summary>
     Error or success of the {Operation} operation that happened when migrating
@@ -123,8 +123,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.DownloadsBindMountMigrationStatus"
-    enum="CryptohomeDownloadsMigrationStatus" expires_after="2026-05-17">
-  <owner>wenbojie@chromium.org</owner>
+    enum="CryptohomeDownloadsMigrationStatus" expires_after="2027-09-01">
+  <owner>simmonsjosh@google.com</owner>
   <owner>src/ui/file_manager/OWNERS</owner>
   <summary>
     This metric records events that happen during the migration of the
@@ -133,7 +133,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.Errors" enum="CryptohomeError"
-    expires_after="2026-07-26">
+    expires_after="2027-04-04">
   <owner>apronin@chromium.org</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>Cryptohome errors.</summary>
@@ -168,7 +168,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.FreedCacheVaultDiskSpaceInMb" units="MB"
-    expires_after="2026-10-01">
+    expires_after="2027-03-07">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -179,7 +179,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.FreeDiskSpaceDuringLoginTotalFreedInMb" units="MiB"
-    expires_after="2026-10-01">
+    expires_after="2027-03-28">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -194,7 +194,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.FreeDiskSpaceTotalFreedInMb" units="MiB"
-    expires_after="2026-10-01">
+    expires_after="2027-03-07">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -208,7 +208,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.FreeDiskSpaceTotalTime2" units="ms"
-    expires_after="2026-10-01">
+    expires_after="2027-03-07">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -220,7 +220,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.GCache.FreedDiskSpaceInMb" units="MB"
-    expires_after="2026-10-01">
+    expires_after="2027-03-07">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -240,7 +240,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.LoginDiskCleanupAvailableSpace" units="MiB"
-    expires_after="2026-10-01">
+    expires_after="2027-03-07">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -250,7 +250,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.LoginDiskCleanupProgress"
-    enum="CryptohomeLoginDiskCleanupProgress" expires_after="2026-10-01">
+    enum="CryptohomeLoginDiskCleanupProgress" expires_after="2027-03-28">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -265,7 +265,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.LoginDiskCleanupResult"
-    enum="CryptohomeDiskCleanupResult" expires_after="2026-10-01">
+    enum="CryptohomeDiskCleanupResult" expires_after="2027-03-07">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -276,7 +276,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.LoginDiskCleanupTotalTime" units="ms"
-    expires_after="2026-10-01">
+    expires_after="2027-03-28">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -287,8 +287,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.MaskedDownloadsItems" units="items"
-    expires_after="2026-05-10">
-  <owner>benreich@chromium.org</owner>
+    expires_after="2027-09-01">
+  <owner>simmonsjosh@google.com</owner>
   <owner>src/ui/file_manager/OWNERS</owner>
   <summary>
     If the Downloads bind mount fails, files may be saved to ~/MyFiles/Downloads
@@ -361,7 +361,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.OOPMountCleanupResult"
-    enum="CryptohomeOOPMountCleanupResult" expires_after="2026-12-01">
+    enum="CryptohomeOOPMountCleanupResult" expires_after="2027-12-01">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -371,7 +371,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.OOPMountOperationResult"
-    enum="CryptohomeOOPMountOperationResult" expires_after="2026-12-01">
+    enum="CryptohomeOOPMountOperationResult" expires_after="2027-12-01">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -404,7 +404,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeBetweenFreeDiskSpace" units="s"
-    expires_after="2026-10-01">
+    expires_after="2027-10-01">
   <owner>vsavu@google.com</owner>
   <owner>chromeos-disk-cleanup@google.com</owner>
   <summary>
@@ -415,7 +415,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToAuthSessionRemoveAuthFactorUSS" units="ms"
-    expires_after="2026-08-13">
+    expires_after="2027-03-31">
   <owner>thomascedeno@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -427,7 +427,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToCreatePersistentUser" units="ms"
-    expires_after="2026-08-13">
+    expires_after="2027-03-31">
   <owner>thomascedeno@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -440,7 +440,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToGenerateEccAuthValue" units="ms"
-    expires_after="2026-07-26">
+    expires_after="2027-04-04">
   <owner>yich@google.com</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>
@@ -453,7 +453,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToInitPkcs11" units="ms"
-    expires_after="2026-08-16">
+    expires_after="2027-04-25">
   <owner>apronin@chromium.org</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>
@@ -464,7 +464,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToMountEx" units="ms"
-    expires_after="2026-12-01">
+    expires_after="2027-12-01">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -474,7 +474,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToMountGuestEx" units="ms"
-    expires_after="2026-12-01">
+    expires_after="2027-12-01">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -484,7 +484,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToPerformEphemeralMount" units="ms"
-    expires_after="2026-12-01">
+    expires_after="2027-04-11">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -495,7 +495,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToPerformMount" units="ms"
-    expires_after="2026-12-01">
+    expires_after="2027-12-01">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -506,7 +506,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToRelabelSELinuxContexts" units="ms"
-    expires_after="2026-12-01">
+    expires_after="2027-12-01">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -516,7 +516,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToSetupVault" units="ms"
-    expires_after="2026-12-01">
+    expires_after="2027-12-01">
   <owner>sarthakkukreti@google.com</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>
@@ -526,7 +526,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToUSSLoadPersisted" units="ms"
-    expires_after="2026-08-13">
+    expires_after="2027-03-31">
   <owner>thomascedeno@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -539,7 +539,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.TimeToUSSPersist" units="ms"
-    expires_after="2026-08-13">
+    expires_after="2027-03-31">
   <owner>thomascedeno@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -589,7 +589,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.{Action}AuthBlockType"
-    enum="CryptohomeAuthBlockType" expires_after="2026-07-26">
+    enum="CryptohomeAuthBlockType" expires_after="2026-09-27">
   <owner>yich@google.com</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>
@@ -603,7 +603,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.{AuthBlockType}.PrepareForRemovalResult"
-    enum="CryptohomeCryptoError" expires_after="2026-09-15">
+    enum="CryptohomeCryptoError" expires_after="2027-09-15">
   <owner>jadmanski@chromium.org</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -614,7 +614,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.{AuthBlockType}.RevokeCredentialResult"
-    enum="HwsecRetryActionEnum" expires_after="2026-09-24">
+    enum="HwsecRetryActionEnum" expires_after="2027-09-24">
   <owner>jadmanski@chromium.org</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -625,42 +625,8 @@ chromium-metrics-reviews@google.com.
   <token key="AuthBlockType" variants="CryptohomeAuthBlockTypes"/>
 </histogram>
 
-<histogram name="Cryptohome.{AuthSessionFunction}.{AuthBlockType}" units="ms"
-    expires_after="2026-08-13">
-  <owner>thomascedeno@google.com</owner>
-  <owner>cros-security-cryptohome+uma@google.com</owner>
-  <summary>
-    AuthSession is a DBus API for various operations dealing with credential
-    storage, processing, and authentication. These metrics record the time an
-    {AuthSessionFunction} takes to complete. Each function is parameterized by
-    an {AuthBlockType}, or credential backend, which significantly influences
-    results. The metric is emitted when the respective {AuthSessionFunction} is
-    requested through the DBus API.
-  </summary>
-  <token key="AuthSessionFunction">
-    <variant name="TimeToAuthSessionAddAuthFactorUSS"/>
-    <variant name="TimeToAuthSessionAddAuthFactorVK"/>
-    <variant name="TimeToAuthSessionAuthenticateAuthFactorUSS"/>
-    <variant name="TimeToAuthSessionAuthenticateAuthFactorVK"/>
-    <variant name="TimeToAuthSessionUpdateAuthFactorUSS"/>
-    <variant name="TimeToAuthSessionUpdateAuthFactorVK"/>
-  </token>
-  <token key="AuthBlockType">
-    <variant name="ChallengeCredential"/>
-    <variant name="CryptohomeRecovery"/>
-    <variant name="DoubleWrappedCompat"/>
-    <variant name="Fingerprint"/>
-    <variant name="LibScryptCompat"/>
-    <variant name="PinWeaver"/>
-    <variant name="Scrypt"/>
-    <variant name="TpmBoundToPcr"/>
-    <variant name="TpmEcc"/>
-    <variant name="TpmNotBoundToPcr"/>
-  </token>
-</histogram>
-
 <histogram name="Cryptohome.{AuthSessionLifetime}.{Type}" units="ms"
-    expires_after="2026-08-13">
+    expires_after="2027-03-31">
   <owner>thomascedeno@google.com</owner>
   <owner>cros-security-cryptohome+uma@google.com</owner>
   <summary>
@@ -717,7 +683,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Cryptohome.{ErrorOperation}{AuthFactorType}.DevUnexpectedState"
-    enum="CryptohomeErrorLocation" expires_after="2026-07-19">
+    enum="CryptohomeErrorLocation" expires_after="2027-04-04">
   <owner>zuan@chromium.org</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>
@@ -789,7 +755,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Cryptohome.{ErrorOperation}{AuthFactorType}.LeafErrorWithTPM"
-    enum="CryptohomeErrorLocationWithTPMError" expires_after="2026-07-19">
+    enum="CryptohomeErrorLocationWithTPMError" expires_after="2027-04-04">
   <owner>zuan@chromium.org</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>
@@ -829,108 +795,6 @@ chromium-metrics-reviews@google.com.
   </summary>
   <token key="ErrorOperation" variants="CryptohomeErrorOperations"/>
   <token key="AuthFactorType" variants="CryptohomeAuthFactorTypes"/>
-</histogram>
-
-<histogram name="CryptohomeClient{CryptohomeClientDBusMethod}" units="ms"
-    expires_after="2025-03-24">
-  <owner>zuan@chromium.org</owner>
-  <owner>cros-hwsec+uma@google.com</owner>
-  <summary>
-    Records the time duration of every dbus outgoing calls issued from the
-    client of Crypthome in Chrome side.
-
-    Some data maybe missing between 2024-07 and 2024-09.
-    {CryptohomeClientDBusMethod}
-  </summary>
-  <token key="CryptohomeClientDBusMethod">
-    <variant name=""/>
-    <variant name=".AddKeyEx" summary=""/>
-    <variant name=".AsyncDoesUsersExist" summary=""/>
-    <variant name=".AsyncMigrateKey" summary=""/>
-    <variant name=".AsyncMount" summary=""/>
-    <variant name=".AsyncMountGuest" summary=""/>
-    <variant name=".AsyncRemove" summary=""/>
-    <variant name=".AsyncRemoveTrackedSubdirectories" summary=""/>
-    <variant name=".AsyncTpmAttestationCreateCertRequest" summary=""/>
-    <variant name=".AsyncTpmAttestationCreateCertRequestByProfile" summary=""/>
-    <variant name=".AsyncTpmAttestationCreateEnrollRequest" summary=""/>
-    <variant name=".AsyncTpmAttestationCreateEnrollRequestNew" summary=""/>
-    <variant name=".AsyncTpmAttestationEnroll" summary=""/>
-    <variant name=".AsyncTpmAttestationEnrollNew" summary=""/>
-    <variant name=".AsyncTpmAttestationFinishCertRequest" summary=""/>
-    <variant name=".CheckKeyEx" summary=""/>
-    <variant name=".FinalizeBootLockbox" summary=""/>
-    <variant name=".FlushAndSignBootAttributes" summary=""/>
-    <variant name=".GetAccountDiskUsage" summary=""/>
-    <variant name=".GetBootAttribute" summary=""/>
-    <variant name=".GetCurrentSpaceForGid" summary=""/>
-    <variant name=".GetCurrentSpaceForUid" summary=""/>
-    <variant name=".GetEndorsementInfo" summary=""/>
-    <variant name=".GetFirmwareManagementParameters" summary=""/>
-    <variant name=".GetKeyDataEx" summary=""/>
-    <variant name=".GetLoginStatus" summary=""/>
-    <variant name=".GetSanitizedUsername" summary=""/>
-    <variant name=".GetStatusString" summary=""/>
-    <variant name=".GetSupportedKeyPolicies" summary=""/>
-    <variant name=".GetSystemSalt" summary=""/>
-    <variant name=".GetTpmStatus" summary=""/>
-    <variant name=".InstallAttributesCount" summary=""/>
-    <variant name=".InstallAttributesFinalize" summary=""/>
-    <variant name=".InstallAttributesGet" summary=""/>
-    <variant name=".InstallAttributesIsFirstInstall" summary=""/>
-    <variant name=".InstallAttributesIsInvalid" summary=""/>
-    <variant name=".InstallAttributesIsReady" summary=""/>
-    <variant name=".InstallAttributesIsSecure" summary=""/>
-    <variant name=".InstallAttributesSet" summary=""/>
-    <variant name=".IsMounted" summary=""/>
-    <variant name=".IsQuotaSupported" summary=""/>
-    <variant name=".MigrateKey" summary=""/>
-    <variant name=".MigrateKeyEx" summary=""/>
-    <variant name=".MigrateToDircrypto" summary=""/>
-    <variant name=".Mount" summary=""/>
-    <variant name=".MountEx" summary=""/>
-    <variant name=".MountGuest" summary=""/>
-    <variant name=".MountGuestEx" summary=""/>
-    <variant name=".NeedsDircryptoMigration" summary=""/>
-    <variant name=".Pkcs11GetTpmTokenInfo" summary=""/>
-    <variant name=".Pkcs11GetTpmTokenInfoForUser" summary=""/>
-    <variant name=".Pkcs11IsTpmTokenReady" summary=""/>
-    <variant name=".RemoveEx" summary=""/>
-    <variant name=".RemoveFirmwareManagementParameters" summary=""/>
-    <variant name=".RemoveKeyEx" summary=""/>
-    <variant name=".RemoveTrackedSubdirectories" summary=""/>
-    <variant name=".RenameCryptohome" summary=""/>
-    <variant name=".SetBootAttribute" summary=""/>
-    <variant name=".SetFirmwareManagementParameters" summary=""/>
-    <variant name=".SignBootLockbox" summary=""/>
-    <variant name=".TpmAttestationCreateCertRequest" summary=""/>
-    <variant name=".TpmAttestationCreateEnrollRequest" summary=""/>
-    <variant name=".TpmAttestationDeleteKeys" summary=""/>
-    <variant name=".TpmAttestationDoesKeyExist" summary=""/>
-    <variant name=".TpmAttestationEnroll" summary=""/>
-    <variant name=".TpmAttestationFinishCertRequest" summary=""/>
-    <variant name=".TpmAttestationGetCertificate" summary=""/>
-    <variant name=".TpmAttestationGetEnrollmentId" summary=""/>
-    <variant name=".TpmAttestationGetKeyPayload" summary=""/>
-    <variant name=".TpmAttestationGetPublicKey" summary=""/>
-    <variant name=".TpmAttestationRegisterKey" summary=""/>
-    <variant name=".TpmAttestationSetKeyPayload" summary=""/>
-    <variant name=".TpmAttestationSignEnterpriseChallenge" summary=""/>
-    <variant name=".TpmAttestationSignEnterpriseVaChallenge" summary=""/>
-    <variant name=".TpmAttestationSignSimpleChallenge" summary=""/>
-    <variant name=".TpmCanAttemptOwnership" summary=""/>
-    <variant name=".TpmClearStoredPassword" summary=""/>
-    <variant name=".TpmGetPassword" summary=""/>
-    <variant name=".TpmGetVersionStructured" summary=""/>
-    <variant name=".TpmIsAttestationEnrolled" summary=""/>
-    <variant name=".TpmIsAttestationPrepared" summary=""/>
-    <variant name=".TpmIsBeingOwned" summary=""/>
-    <variant name=".TpmIsEnabled" summary=""/>
-    <variant name=".TpmIsOwned" summary=""/>
-    <variant name=".TpmIsReady" summary=""/>
-    <variant name=".Unmount" summary=""/>
-    <variant name=".VerifyBootLockbox" summary=""/>
-  </token>
 </histogram>
 
 </histograms>

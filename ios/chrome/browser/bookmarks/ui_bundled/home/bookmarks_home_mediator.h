@@ -10,13 +10,14 @@
 #import <set>
 #import <string>
 
+#import "base/memory/raw_ptr.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/shared/ui/list_model/list_model.h"
 
 @protocol BookmarksHomeConsumer;
 @class BookmarkTableCell;
 @protocol BookmarkTableCellTitleEditing;
 class Browser;
-typedef NS_ENUM(NSUInteger, SigninCoordinatorResult);
 @class TableViewModel;
 
 namespace bookmarks {
@@ -27,6 +28,9 @@ class BookmarkNode;
 namespace user_prefs {
 class PrefRegistrySyncable;
 }  // namespace user_prefs
+
+using queryLocalBookmarksCompletion = void (^)(int local_bookmarks_count,
+                                               std::string user_email);
 
 typedef NS_ENUM(NSInteger, BookmarksHomeSectionIdentifier) {
   // Section to invite the user to sign in and sync.
@@ -73,7 +77,7 @@ typedef NS_ENUM(NSInteger, BookmarksHomeItemType) {
 
 // The set of nodes currently being edited.
 @property(nonatomic, readonly, assign)
-    std::set<const bookmarks::BookmarkNode*>& selectedNodesForEditMode;
+    std::set<raw_ptr<const bookmarks::BookmarkNode>>& selectedNodesForEditMode;
 
 // If the table view showing search results.
 @property(nonatomic, assign) BOOL currentlyShowingSearchResults;
@@ -129,16 +133,15 @@ typedef NS_ENUM(NSInteger, BookmarksHomeItemType) {
 - (void)triggerBatchUpload;
 
 // Queries the sync service for the count of local bookmarks.
-- (void)queryLocalBookmarks:(void (^)(int local_bookmarks_count,
-                                      std::string user_email))completion;
+- (void)queryLocalBookmarks:(queryLocalBookmarksCompletion)completion;
 
 // Returns weather the slashed cloud icon should be displayed for
 // `bookmarkNode`.
 - (BOOL)shouldDisplayCloudSlashIconWithBookmarkNode:
     (const bookmarks::BookmarkNode*)bookmarkNode;
 
-// Callback for the SigninPresenter.
-- (void)signinDidCompleteWithResult:(SigninCoordinatorResult)result;
+// Callback for the Signin.
+- (void)signinDidCompleteWithResult:(SigninCoordinatorResultOrIdentity)result;
 
 @end
 

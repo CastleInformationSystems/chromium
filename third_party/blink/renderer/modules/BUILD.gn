@@ -10,6 +10,7 @@ import("//testing/libfuzzer/fuzzer_test.gni")
 import("//third_party/blink/renderer/bindings/bindings.gni")
 import("//third_party/blink/renderer/build/scripts/scripts.gni")
 import("//third_party/blink/renderer/modules/modules.gni")
+import("//third_party/blink/renderer/platform/blink_fuzzer_test.gni")
 
 if (is_android) {
   import("//build/config/android/rules.gni")
@@ -56,7 +57,6 @@ component("modules") {
     ":modules_generated",
     "//third_party/blink/renderer/bindings/modules/v8",
     "//third_party/blink/renderer/modules/accessibility",
-    "//third_party/blink/renderer/modules/ad_auction",
     "//third_party/blink/renderer/modules/ai",
     "//third_party/blink/renderer/modules/animationworklet",
     "//third_party/blink/renderer/modules/app_banner",
@@ -81,15 +81,20 @@ component("modules") {
     "//third_party/blink/renderer/modules/content_index",
     "//third_party/blink/renderer/modules/cookie_store",
     "//third_party/blink/renderer/modules/credentialmanagement",
+    "//third_party/blink/renderer/modules/cross_origin_storage",
     "//third_party/blink/renderer/modules/crypto",
     "//third_party/blink/renderer/modules/csspaint",
     "//third_party/blink/renderer/modules/compression",
+    "//third_party/blink/renderer/modules/spell_check_custom_dictionary",
     "//third_party/blink/renderer/modules/delegated_ink",
     "//third_party/blink/renderer/modules/device_orientation",
     "//third_party/blink/renderer/modules/device_posture",
+    "//third_party/blink/renderer/modules/deviceboundsessions",
+    "//third_party/blink/renderer/modules/dictation",
     "//third_party/blink/renderer/modules/document_metadata",
     "//third_party/blink/renderer/modules/document_picture_in_picture",
     "//third_party/blink/renderer/modules/donottrack",
+    "//third_party/blink/renderer/modules/global_privacy_control",
     "//third_party/blink/renderer/modules/encoding",
     "//third_party/blink/renderer/modules/encryptedmedia",
     "//third_party/blink/renderer/modules/eventsource",
@@ -100,6 +105,7 @@ component("modules") {
     "//third_party/blink/renderer/modules/font_access",
     "//third_party/blink/renderer/modules/gamepad",
     "//third_party/blink/renderer/modules/handwriting",
+    "//third_party/blink/renderer/modules/haptics",
     "//third_party/blink/renderer/modules/hid",
     "//third_party/blink/renderer/modules/idle",
     "//third_party/blink/renderer/modules/imagecapture",
@@ -140,7 +146,6 @@ component("modules") {
     "//third_party/blink/renderer/modules/serial",
     "//third_party/blink/renderer/modules/service_worker",
     "//third_party/blink/renderer/modules/shapedetection",
-    "//third_party/blink/renderer/modules/shared_storage",
     "//third_party/blink/renderer/modules/speech",
     "//third_party/blink/renderer/modules/srcobject",
     "//third_party/blink/renderer/modules/storage",
@@ -170,7 +175,8 @@ component("modules") {
   # from) for the case of generating the v8 context snapshot for android. When
   # generating the snapshot for android, blink is compiled with
   # current_os="linux" and target_os="android". Using target_os is necessary as
-  # we need to compile in the same way as would happen when current_os="android".
+  # we need to compile in the same way as would happen when
+  # current_os="android".
   if (target_os_is_android) {
     sub_modules += [ "//third_party/blink/renderer/modules/remote_objects" ]
   } else {
@@ -179,6 +185,9 @@ component("modules") {
       "//third_party/blink/renderer/modules/printing",
       "//third_party/blink/renderer/modules/smart_card",
     ]
+  }
+  if (is_chromeos) {
+    sub_modules += [ "//third_party/blink/renderer/modules/set_shape" ]
   }
   if (!is_ios && !target_os_is_android) {
     sub_modules += [ "//third_party/blink/renderer/modules/awc" ]
@@ -227,8 +236,6 @@ source_set("modules_testing") {
   sources = [
     "accessibility/testing/internals_accessibility.cc",
     "accessibility/testing/internals_accessibility.h",
-    "ad_auction/testing/internals_protected_audience.cc",
-    "ad_auction/testing/internals_protected_audience.h",
     "content_extraction/testing/internals_content_extraction.cc",
     "content_extraction/testing/internals_content_extraction.h",
     "credentialmanagement/testing/internals_fed_cm.cc",
@@ -355,7 +362,7 @@ action_with_pydeps("modules_event_interfaces") {
 make_event_factory("make_modules_generated_event_factory") {
   in_files = [ "$blink_modules_output_dir/event_interface_modules_names.json5" ]
   outputs = [ "$blink_modules_output_dir/event_modules_factory.cc" ]
-  deps = make_core_generated_deps + [ ":modules_event_interfaces" ]
+  deps = [ ":modules_event_interfaces" ]
 }
 
 # make_names -------------------------------------------------------------------
@@ -363,7 +370,7 @@ make_event_factory("make_modules_generated_event_factory") {
 make_names("make_modules_generated_event_names") {
   in_files = [ "$blink_modules_output_dir/event_interface_modules_names.json5" ]
   output_dir = blink_modules_output_dir
-  deps = make_core_generated_deps + [ ":modules_event_interfaces" ]
+  deps = [ ":modules_event_interfaces" ]
 }
 
 make_names("make_modules_generated_event_target_names") {
@@ -374,7 +381,6 @@ make_names("make_modules_generated_event_target_names") {
 make_names("make_modules_generated_indexed_db_names") {
   in_files = [ "indexeddb/indexed_db_names.json5" ]
   output_dir = blink_modules_output_dir
-  deps = []  # Don't use default deps (otherwise it will be circular).
 }
 
 blink_modules_sources("modules_generated") {
@@ -405,20 +411,28 @@ source_set("unit_tests") {
     "accessibility/ax_position_test.cc",
     "accessibility/ax_range_test.cc",
     "accessibility/ax_selection_test.cc",
+    "accessibility/blink_ax_tree_source_test.cc",
+    "accessibility/inspector_accessibility_agent_test.cc",
     "accessibility/testing/accessibility_dom_fuzztest.cc",
     "accessibility/testing/accessibility_selection_test.cc",
     "accessibility/testing/accessibility_selection_test.h",
     "accessibility/testing/accessibility_test.cc",
     "accessibility/testing/accessibility_test.h",
     "ai/ai_utils_test.cc",
+    "ai/availability_test.cc",
+    "ai/language_model_test.cc",
     "ai/language_model_tool_types_test.cc",
     "ai/model_execution_responder_test.cc",
+    "ai/on_device_translation/language_detector_test.cc",
+    "ai/on_device_translation/translator_test.cc",
     "ai/proofreader_test.cc",
+    "ai/semantic_embedder_test.cc",
     "animationworklet/animation_worklet_global_scope_test.cc",
     "animationworklet/animation_worklet_proxy_client_test.cc",
     "animationworklet/worklet_animation_test.cc",
     "background_fetch/background_fetch_icon_loader_test.cc",
     "background_fetch/background_fetch_manager_test.cc",
+    "bluetooth/bluetooth_unittest.cc",
     "bluetooth/bluetooth_uuid_unittest.cc",
     "broadcastchannel/broadcast_channel_unittest.cc",
     "cache_storage/cache_test.cc",
@@ -447,6 +461,7 @@ source_set("unit_tests") {
     "credentialmanagement/credential_manager_type_converters_unittest.cc",
     "credentialmanagement/digital_identity_credential_protocol_test.cc",
     "credentialmanagement/digital_identity_credential_test.cc",
+    "credentialmanagement/identity_provider_test.cc",
     "credentialmanagement/password_credential_test.cc",
     "credentialmanagement/public_key_credential_unittest.cc",
     "csspaint/document_paint_definition_test.cc",
@@ -459,13 +474,20 @@ source_set("unit_tests") {
     "delegated_ink/delegated_ink_trail_presenter_unittest.cc",
     "device_orientation/device_motion_event_pump_unittest.cc",
     "device_orientation/device_orientation_event_pump_unittest.cc",
+    "deviceboundsessions/device_bound_session_registration_observer_test.cc",
+    "dictation/dictation_agent_impl_test.cc",
     "document_metadata/document_metadata_extractor_test.cc",
+    "document_metadata/document_metadata_server_test.cc",
     "document_picture_in_picture/picture_in_picture_controller_test.cc",
+    "encoding/text_decoder_test.cc",
+    "encoding/text_encoder_test.cc",
+    "encryptedmedia/media_key_session_test.cc",
     "eventsource/event_source_parser_test.cc",
     "filesystem/dom_file_system_base_test.cc",
     "filesystem/file_writer_test.cc",
     "handwriting/handwriting_type_converters_unittest.cc",
     "imagecapture/image_capture_test.cc",
+    "locks/lock_manager_test.cc",
     "manifest/image_resource_type_converters_test.cc",
     "manifest/manifest_manager_unittest.cc",
     "manifest/manifest_parser_unittest.cc",
@@ -476,7 +498,6 @@ source_set("unit_tests") {
     "media/audio/audio_renderer_sink_cache_test.cc",
     "media/audio/mojo_audio_input_ipc_test.cc",
     "media/audio/mojo_audio_output_ipc_test.cc",
-    "media/web_media_player_util_unittest.cc",
     "media_capabilities/media_capabilities_test.cc",
     "media_controls/elements/media_control_animated_arrow_container_element_test.cc",
     "media_controls/elements/media_control_display_cutout_fullscreen_button_element_test.cc",
@@ -488,6 +509,7 @@ source_set("unit_tests") {
     "media_controls/elements/media_control_scrubbing_message_element_test.cc",
     "media_controls/elements/media_control_timeline_element_test.cc",
     "media_controls/elements/media_control_toggle_closed_captions_button_element_test.cc",
+    "media_controls/elements/media_control_track_selector_list_element_test.cc",
     "media_controls/media_controls_display_cutout_delegate_test.cc",
     "media_controls/media_controls_impl_test.cc",
     "media_controls/media_controls_orientation_lock_delegate_test.cc",
@@ -506,6 +528,8 @@ source_set("unit_tests") {
     "mediarecorder/video_track_recorder_unittest.cc",
     "mediasession/media_session_test.cc",
     "mediastream/browser_capture_media_stream_track_test.cc",
+    "mediastream/html_media_track_element_media_track_test.cc",
+    "mediastream/html_user_media_element_media_stream_test.cc",
     "mediastream/local_media_stream_audio_source_test.cc",
     "mediastream/low_latency_video_renderer_algorithm_unittest.cc",
     "mediastream/media_constraints_test.cc",
@@ -526,12 +550,15 @@ source_set("unit_tests") {
     "mediastream/media_stream_video_renderer_sink_test.cc",
     "mediastream/media_stream_video_source_test.cc",
     "mediastream/media_stream_video_track_test.cc",
+    "mediastream/media_track_element_constraints_test.cc",
     "mediastream/mock_mojo_media_stream_dispatcher_host.cc",
     "mediastream/mock_mojo_media_stream_dispatcher_host.h",
     "mediastream/processed_local_audio_source_test.cc",
     "mediastream/track_audio_renderer_test.cc",
     "mediastream/transferred_media_stream_track_test.cc",
     "mediastream/user_media_client_test.cc",
+    "mediastream/user_media_element_test.cc",
+    "mediastream/user_media_request_provider_impl_test.cc",
     "mediastream/video_track_adapter_unittest.cc",
     "mediastream/web_media_player_ms_compositor_test.cc",
     "mediastream/web_media_player_ms_test.cc",
@@ -547,6 +574,8 @@ source_set("unit_tests") {
     "payments/payment_address_test.cc",
     "payments/payment_event_data_conversion_test.cc",
     "payments/payment_request_details_test.cc",
+    "payments/payment_request_disconnect_test.cc",
+    "payments/payment_request_event_test.cc",
     "payments/payment_request_for_invalid_origin_or_ssl_test.cc",
     "payments/payment_request_optional_total_test.cc",
     "payments/payment_request_secure_payment_confirmation_availability_test.cc",
@@ -558,6 +587,7 @@ source_set("unit_tests") {
     "payments/payment_test_helper.h",
     "payments/payments_validators_test.cc",
     "payments/secure_payment_confirmation_helper_test.cc",
+    "peerconnection/diagnostic_logging/rtc_diagnostic_logging_test.cc",
     "peerconnection/media_stream_remote_video_source_test.cc",
     "peerconnection/media_stream_track_metrics_test.cc",
     "peerconnection/media_stream_video_webrtc_sink_test.cc",
@@ -577,10 +607,13 @@ source_set("unit_tests") {
     "peerconnection/rtc_peer_connection_handler_test.cc",
     "peerconnection/rtc_peer_connection_test.cc",
     "peerconnection/rtc_rtp_receiver_impl_test.cc",
+    "peerconnection/rtc_rtp_receiver_test.cc",
     "peerconnection/rtc_rtp_script_transformer_test.cc",
     "peerconnection/rtc_rtp_sender_impl_test.cc",
+    "peerconnection/rtc_rtp_sender_test.cc",
     "peerconnection/rtc_rtp_transceiver_impl_test.cc",
     "peerconnection/rtc_sctp_transport_test.cc",
+    "peerconnection/rtc_stats_report_test.cc",
     "peerconnection/rtc_transport/rtc_received_packet_test.cc",
     "peerconnection/rtc_transport/rtc_transport_dependencies_test.cc",
     "peerconnection/rtc_transport/rtc_transport_test.cc",
@@ -602,38 +635,53 @@ source_set("unit_tests") {
     "push_messaging/push_subscription_test.cc",
     "remoteplayback/remote_playback_test.cc",
     "screen_orientation/screen_orientation_controller_test.cc",
+    "sensor/sensor_reading_remapper_test.cc",
     "sensor/sensor_test_utils.cc",
     "sensor/sensor_test_utils.h",
     "service_worker/service_worker_container_test.cc",
+    "service_worker/service_worker_content_settings_proxy_test.cc",
     "service_worker/service_worker_event_queue_test.cc",
+    "service_worker/service_worker_global_scope_test.cc",
     "service_worker/service_worker_installed_scripts_manager_test.cc",
     "service_worker/service_worker_router_type_converter_test.cc",
     "service_worker/thread_safe_script_container_test.cc",
     "service_worker/wait_until_observer_test.cc",
     "service_worker/web_embedded_worker_impl_test.cc",
     "service_worker/web_service_worker_fetch_context_impl_test.cc",
-    "shared_storage/shared_storage_worklet_test.cc",
-    "shared_storage/shared_storage_worklet_unittest.cc",
     "speech/speech_recognition_controller_unittest.cc",
+    "speech/speech_recognition_test.cc",
     "video_rvfc/video_frame_callback_requester_impl_test.cc",
     "video_rvfc/video_frame_request_callback_collection_test.cc",
+    "virtualkeyboard/virtual_keyboard_test.cc",
     "wake_lock/wake_lock_manager_test.cc",
     "wake_lock/wake_lock_sentinel_test.cc",
     "wake_lock/wake_lock_test.cc",
     "wake_lock/wake_lock_test_utils.cc",
     "wake_lock/wake_lock_test_utils.h",
+    "webaudio/analyser_node_test.cc",
+    "webaudio/audio_buffer_source_handler_test.cc",
     "webaudio/audio_context_autoplay_test.cc",
     "webaudio/audio_context_test.cc",
     "webaudio/audio_node_input_test.cc",
+    "webaudio/audio_param_handler_test.cc",
     "webaudio/audio_worklet_global_scope_test.cc",
     "webaudio/audio_worklet_thread_test.cc",
+    "webaudio/base_audio_context_test.cc",
     "webaudio/biquad_filter_handler_test.cc",
+    "webaudio/convolver_handler_test.cc",
     "webaudio/convolver_node_test.cc",
+    "webaudio/delay_handler_test.cc",
     "webaudio/dynamics_compressor_node_test.cc",
+    "webaudio/media_element_audio_source_node_test.cc",
     "webaudio/media_stream_audio_destination_handler_test.cc",
+    "webaudio/media_stream_audio_source_node_test.cc",
     "webaudio/offline_audio_context_test.cc",
+    "webaudio/oscillator_handler_test.cc",
+    "webaudio/recursive_mutex_test.cc",
     "webaudio/script_processor_node_test.cc",
     "webaudio/stereo_panner_node_test.cc",
+    "webaudio/testing/fake_audio_thread.cc",
+    "webaudio/testing/fake_audio_thread.h",
     "webaudio/testing/mock_web_audio_device.h",
     "webrtc/rtc_test.cc",
     "webrtc/webrtc_audio_device_impl_test.cc",
@@ -651,6 +699,7 @@ source_set("unit_tests") {
     "worklet/worklet_thread_test_common.h",
     "xr/xr_rigid_transform_test.cc",
     "xr/xr_test_utils.cc",
+    "xr/xr_view_geometry_test.cc",
     "xr/xr_view_test.cc",
   ]
 
@@ -667,11 +716,14 @@ source_set("unit_tests") {
       # Inline text box tests do not apply to Android, which only loads
       # AXInlineTextBox tests for the focused node.
       "accessibility/ax_inline_text_box_test.cc",
+      "ai/decision_model_test.cc",
     ]
   }
 
   if (!is_android && !is_ios) {
     sources += [
+      "awc/additional_windowing_controls_unittest.cc",
+
       # CaptureController is not Web-exposed on Android and iOS,
       # so most of the logic is compile-guarded away on Android and iOS,
       # preventing meaningful testing.
@@ -724,7 +776,6 @@ source_set("unit_tests") {
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/core:unit_test_support",
     "//third_party/blink/renderer/core:unit_tests",
-    "//third_party/blink/renderer/modules/ad_auction:unit_tests",
     "//third_party/blink/renderer/modules/breakout_box:unit_tests",
     "//third_party/blink/renderer/modules/clipboard:unit_tests",
     "//third_party/blink/renderer/modules/file_system_access:unit_tests",
@@ -736,9 +787,12 @@ source_set("unit_tests") {
     "//third_party/blink/renderer/modules/ml:unit_tests",
     "//third_party/blink/renderer/modules/peerconnection:test_support",
     "//third_party/blink/renderer/modules/permissions:unit_tests",
+    "//third_party/blink/renderer/modules/spell_check_custom_dictionary:unit_tests",
     "//third_party/blink/renderer/modules/storage:unit_tests",
     "//third_party/blink/renderer/modules/storage_access:unit_tests",
+    "//third_party/blink/renderer/modules/web_install:unit_tests",
     "//third_party/blink/renderer/modules/webcodecs:unit_tests",
+    "//third_party/blink/renderer/modules/webgl:unit_tests",
     "//third_party/blink/renderer/modules/webgpu:unit_tests",
     "//third_party/blink/renderer/modules/webtransport:unit_tests",
     "//third_party/blink/renderer/platform",
@@ -758,7 +812,8 @@ source_set("unit_tests") {
   # from) for the case of generating the v8 context snapshot for android. When
   # generating the snapshot for android, blink is compiled with
   # current_os="linux" and target_os="android". Using target_os is necessary as
-  # we need to compile in the same way as would happen when current_os="android".
+  # we need to compile in the same way as would happen when
+  # current_os="android".
   if (!target_os_is_android) {
     deps += [
       "//third_party/blink/renderer/modules/direct_sockets:unit_tests",
@@ -792,7 +847,7 @@ group("mediastream_unittests_data") {
   data = [ "//media/test/data/" ]
 }
 
-fuzzer_test("web_app_manifest_fuzzer") {
+blink_fuzzer_test("web_app_manifest_fuzzer") {
   sources = [ "manifest/manifest_fuzzer.cc" ]
 
   dict = "manifest/manifest_fuzzer.dict"
@@ -800,11 +855,11 @@ fuzzer_test("web_app_manifest_fuzzer") {
 
   deps = [
     ":modules",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
 }
 
-fuzzer_test("media_capabilities_fuzzer") {
+blink_fuzzer_test("media_capabilities_fuzzer") {
   sources = [ "media_capabilities/media_capabilities_fuzzer.cc" ]
 
   seed_corpus = "media_capabilities/fuzzer_seed_corpus"
@@ -813,13 +868,13 @@ fuzzer_test("media_capabilities_fuzzer") {
     ":modules",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/media_capabilities:fuzzer_media_configuration_proto",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/media_capabilities:fuzzer_media_configuration_proto_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]
 }
 
-fuzzer_test("webcodecs_video_frame_copy_to_fuzzer") {
+blink_fuzzer_test("webcodecs_video_frame_copy_to_fuzzer") {
   sources = [
     "webcodecs/fuzzer_utils.cc",
     "webcodecs/fuzzer_utils.h",
@@ -832,13 +887,13 @@ fuzzer_test("webcodecs_video_frame_copy_to_fuzzer") {
     ":modules",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]
 }
 
-fuzzer_test("webcodecs_audio_data_copy_to_fuzzer") {
+blink_fuzzer_test("webcodecs_audio_data_copy_to_fuzzer") {
   sources = [
     "webcodecs/audio_data_copy_to_fuzzer.cc",
     "webcodecs/fuzzer_utils.cc",
@@ -851,13 +906,13 @@ fuzzer_test("webcodecs_audio_data_copy_to_fuzzer") {
     ":modules",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]
 }
 
-fuzzer_test("webcodecs_video_decoder_fuzzer") {
+blink_fuzzer_test("webcodecs_video_decoder_fuzzer") {
   sources = [
     "webcodecs/fuzzer_utils.cc",
     "webcodecs/fuzzer_utils.h",
@@ -870,7 +925,7 @@ fuzzer_test("webcodecs_video_decoder_fuzzer") {
     ":modules",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]
@@ -909,7 +964,7 @@ action("generate_image_decoder_fuzzer_corpus") {
   outputs = [ image_decoder_fuzzer_seed_corpus_dir ]
 }
 
-fuzzer_test("webcodecs_image_decoder_fuzzer") {
+blink_fuzzer_test("webcodecs_image_decoder_fuzzer") {
   sources = [
     "webcodecs/fuzzer_utils.cc",
     "webcodecs/fuzzer_utils.h",
@@ -923,13 +978,13 @@ fuzzer_test("webcodecs_image_decoder_fuzzer") {
     ":modules",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]
 }
 
-fuzzer_test("webcodecs_audio_decoder_fuzzer") {
+blink_fuzzer_test("webcodecs_audio_decoder_fuzzer") {
   sources = [
     "webcodecs/audio_decoder_fuzzer.cc",
     "webcodecs/fuzzer_utils.cc",
@@ -942,13 +997,13 @@ fuzzer_test("webcodecs_audio_decoder_fuzzer") {
     ":modules",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]
 }
 
-fuzzer_test("webcodecs_video_encoder_fuzzer") {
+blink_fuzzer_test("webcodecs_video_encoder_fuzzer") {
   sources = [
     "webcodecs/fuzzer_utils.cc",
     "webcodecs/fuzzer_utils.h",
@@ -962,13 +1017,13 @@ fuzzer_test("webcodecs_video_encoder_fuzzer") {
     "//third_party/blink/renderer/controller:blink_bindings_test_sources",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]
 }
 
-fuzzer_test("webcodecs_audio_encoder_fuzzer") {
+blink_fuzzer_test("webcodecs_audio_encoder_fuzzer") {
   sources = [
     "webcodecs/audio_encoder_fuzzer.cc",
     "webcodecs/fuzzer_utils.cc",
@@ -982,7 +1037,7 @@ fuzzer_test("webcodecs_audio_encoder_fuzzer") {
     "//media/mojo/services",
     "//third_party/blink/renderer/core:testing",
     "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos",
-    "//third_party/blink/renderer/platform:blink_fuzzer_test_support",
+    "//third_party/blink/renderer/modules/webcodecs:fuzzer_protos_fuzzable",
     "//third_party/libprotobuf-mutator",
     "//third_party/protobuf:protobuf_lite",
   ]

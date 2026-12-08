@@ -6,14 +6,14 @@
 
 #include "ash/constants/notifier_catalogs.h"
 #include "ash/public/cpp/notification_utils.h"
+#include "ash/resources/vector_icons/vector_icons.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/arc/session/arc_session_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/multi_user/multi_user_util.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
 #include "chromeos/ash/experiences/arc/arc_prefs.h"
 #include "chromeos/ui/vector_icons/vector_icons.h"
@@ -24,7 +24,6 @@
 #include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/notification.h"
 #include "ui/message_center/public/cpp/notification_delegate.h"
-#include "url/gurl.h"
 
 namespace arc {
 
@@ -55,7 +54,7 @@ class NotificationDelegate : public message_center::NotificationDelegate,
   // ArcSessionManagerObserver:
   void OnArcPlayStoreEnabledChanged(bool enabled) override {
     // ARC Play Store can be only opted out in case notifcation is shown.
-    DCHECK(!enabled);
+    CHECK(!enabled, base::NotFatalUntil::M160);
     Dismiss();
   }
 
@@ -72,8 +71,8 @@ class NotificationDelegate : public message_center::NotificationDelegate,
 
   // Called in case transition state is changed.
   void OnTransitionChanged() {
-    DCHECK_EQ(ArcManagementTransition::NO_TRANSITION,
-              GetManagementTransition(profile_));
+    CHECK_EQ(ArcManagementTransition::NO_TRANSITION,
+             GetManagementTransition(profile_), base::NotFatalUntil::M160);
     Dismiss();
   }
 
@@ -88,7 +87,7 @@ const gfx::VectorIcon& GetNotificationIcon(ArcManagementTransition transition) {
   if (transition == ArcManagementTransition::UNMANAGED_TO_MANAGED) {
     return chromeos::kEnterpriseIcon;
   } else {
-    return kNotificationFamilyLinkIcon;
+    return ash::kNotificationFamilyLinkIcon;
   }
 }
 
@@ -99,9 +98,10 @@ const char kManagementTransitionNotificationId[] =
 
 void ShowManagementTransitionNotification(Profile* profile) {
   const ArcManagementTransition transition = GetManagementTransition(profile);
-  DCHECK(transition == ArcManagementTransition::CHILD_TO_REGULAR ||
-         transition == ArcManagementTransition::REGULAR_TO_CHILD ||
-         transition == ArcManagementTransition::UNMANAGED_TO_MANAGED);
+  CHECK(transition == ArcManagementTransition::CHILD_TO_REGULAR ||
+            transition == ArcManagementTransition::REGULAR_TO_CHILD ||
+            transition == ArcManagementTransition::UNMANAGED_TO_MANAGED,
+        base::NotFatalUntil::M160);
 
   message_center::NotifierId notifier_id(
       message_center::NotifierType::SYSTEM_COMPONENT, kNotifierId,
@@ -114,7 +114,7 @@ void ShowManagementTransitionNotification(Profile* profile) {
       kManagementTransitionNotificationId,
       l10n_util::GetStringUTF16(IDS_ARC_CHILD_TRANSITION_TITLE),
       l10n_util::GetStringUTF16(IDS_ARC_CHILD_TRANSITION_MESSAGE),
-      l10n_util::GetStringUTF16(IDS_ARC_NOTIFICATION_DISPLAY_SOURCE), GURL(),
+      l10n_util::GetStringUTF16(IDS_ARC_NOTIFICATION_DISPLAY_SOURCE),
       notifier_id, message_center::RichNotificationData(),
       base::MakeRefCounted<NotificationDelegate>(profile),
       GetNotificationIcon(transition),

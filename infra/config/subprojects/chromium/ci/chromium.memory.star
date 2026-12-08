@@ -78,6 +78,7 @@ def linux_memory_builder(*, name, **kwargs):
 linux_memory_builder(
     name = "Linux ASan LSan Builder",
     branch_selector = branches.selector.LINUX_BRANCHES,
+    description_html = "Compiles a Linux x64 release build with AddressSanitizer and LeakSanitizer.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -94,11 +95,20 @@ linux_memory_builder(
         ),
     ),
     gn_args = gn_args.config(
+        args = {
+            # ASan test binary links are too large to run many concurrently.
+            "concurrent_links": 2,
+        },
         configs = [
             "asan",
             "lsan",
             "fail_on_san_warnings",
-            "release_try_builder",
+            # Sanitizer builds set enable_fuzztest_fuzz by default, which adds
+            # coverage instrumentation to all code. CI never uses --fuzz, so
+            # disable it to reduce test runtime.
+            "no_fuzztest_fuzz",
+            "release_builder",
+            "dcheck_always_on",
             "minimal_symbols",
             "remoteexec",
             "linux",
@@ -121,6 +131,7 @@ linux_memory_builder(
 linux_memory_builder(
     name = "Linux ASan LSan Tests (1)",
     branch_selector = branches.selector.LINUX_BRANCHES,
+    description_html = "Runs tests against a Linux x64 AddressSanitizer and LeakSanitizer build.",
     parent = "ci/Linux ASan LSan Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
@@ -149,7 +160,6 @@ linux_memory_builder(
                 ],
             ),
             "linux-jammy",
-            "retry_only_failed_tests",
         ],
         per_test_modifications = {
             "accessibility_unittests": targets.mixin(
@@ -158,13 +168,17 @@ linux_memory_builder(
                     "--gtest_filter=-AXPlatformNodeAuraLinuxTest.AtkComponentScrollTo:AtkUtilAuraLinuxTest.*",
                 ],
             ),
-            "blink_unittests": targets.mixin(
-                # These are very slow on the ASAN trybot for some reason.
-                # crbug.com/1257927
-                swarming = targets.swarming(
-                    shards = 5,
+            "blink_unittests": [
+                targets.mixin(
+                    # These are very slow on the ASAN trybot for some reason.
+                    # crbug.com/1257927
+                    swarming = targets.swarming(
+                        shards = 5,
+                    ),
                 ),
-            ),
+                # TODO(crbug.com/579036960): Remove once e4 failures are fixed.
+                "e2-standard-8",
+            ],
             "browser_tests": targets.mixin(
                 args = [
                     "--test-launcher-filter-file=../../testing/buildbot/filters/linux.asan.browser_tests.filter",
@@ -177,7 +191,11 @@ linux_memory_builder(
                     shards = 70,
                 ),
             ),
+            "components_browsertests": targets.mixin(
+                ci_only = True,
+            ),
             "components_unittests": targets.mixin(
+                enable_rts_filtering = True,
                 # These are very slow on the ASAN trybot for some reason.
                 # crbug.com/1257927
                 swarming = targets.swarming(
@@ -185,6 +203,7 @@ linux_memory_builder(
                 ),
             ),
             "content_browsertests": targets.mixin(
+                enable_rts_filtering = True,
                 swarming = targets.swarming(
                     shards = 24,
                 ),
@@ -211,11 +230,16 @@ linux_memory_builder(
                 "linux_nvidia_gtx_1660_stable",
             ],
             "interactive_ui_tests": targets.mixin(
-                # Only retry the individual failed tests instead of rerunning entire
-                # shards.
-                retry_only_failed_tests = True,
                 # These are slow on the ASan trybot for some reason, crbug.com/1257927
                 swarming = targets.swarming(
+                    # Move to faster machine types to reduce capacity impact.
+                    # TODO(crbug.com/541675870): Can remove this if/when
+                    # everything's been migrated.
+                    optional_dimensions = {
+                        30: {
+                            "cpu": "x86-64-e4",
+                        },
+                    },
                     shards = 12,
                 ),
             ),
@@ -227,14 +251,12 @@ linux_memory_builder(
                 ),
             ),
             "sync_integration_tests": targets.mixin(
+                enable_rts_filtering = True,
                 swarming = targets.swarming(
-                    shards = 4,
+                    shards = 8,
                 ),
             ),
             "unit_tests": targets.mixin(
-                # Only retry the individual failed tests instead of rerunning entire
-                # shards.
-                retry_only_failed_tests = True,
                 # These are slow on the ASAN trybot for some reason.
                 # crbug.com/1257927
                 swarming = targets.swarming(
@@ -243,6 +265,7 @@ linux_memory_builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|asan lsan",
         short_name = "tst",
@@ -254,6 +277,7 @@ linux_memory_builder(
 linux_memory_builder(
     name = "Linux TSan Builder",
     branch_selector = branches.selector.LINUX_BRANCHES,
+    description_html = "Compiles a Linux x64 release build with ThreadSanitizer.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -280,6 +304,7 @@ linux_memory_builder(
             "x64",
         ],
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|TSan v2",
         short_name = "bld",
@@ -289,6 +314,7 @@ linux_memory_builder(
 
 linux_memory_builder(
     name = "Linux CFI",
+    description_html = "Builds and runs tests on Linux x64 release builds with Control Flow Integrity (CFI) enabled.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -327,7 +353,7 @@ linux_memory_builder(
         per_test_modifications = {
             "browser_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 45,
+                    shards = 94,
                 ),
             ),
             "crashpad_tests": targets.remove(
@@ -345,12 +371,18 @@ linux_memory_builder(
             "interactive_ui_tests": targets.mixin(
                 # Slow on certain debug builders, see crbug.com/1513713.
                 swarming = targets.swarming(
-                    shards = 10,
+                    shards = 26,
+                ),
+            ),
+            "sync_integration_tests": targets.mixin(
+                swarming = targets.swarming(
+                    shards = 6,
                 ),
             ),
         },
     ),
     cores = 32,
+    ssd = True,
     console_view_entry = consoles.console_view_entry(
         category = "cfi",
         short_name = "lnx",
@@ -361,6 +393,7 @@ linux_memory_builder(
 
 linux_memory_builder(
     name = "Linux Chromium OS ASan LSan Builder",
+    description_html = "Compiles an Ash Chrome (linux-chromeos) x64 release build with AddressSanitizer and LeakSanitizer.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -384,7 +417,8 @@ linux_memory_builder(
             "asan",
             "lsan",
             "chromeos",
-            "release_try_builder",
+            "release_builder",
+            "dcheck_always_on",
             "minimal_symbols",
             "remoteexec",
             "x64",
@@ -404,6 +438,7 @@ linux_memory_builder(
 
 linux_memory_builder(
     name = "Linux Chromium OS ASan LSan Tests (1)",
+    description_html = "Runs tests against an Ash Chrome (linux-chromeos) x64 AddressSanitizer and LeakSanitizer build.",
     parent = "Linux Chromium OS ASan LSan Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
@@ -483,7 +518,7 @@ linux_memory_builder(
             ),
             "sync_integration_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 6,
+                    shards = 12,
                 ),
             ),
             "unit_tests": targets.mixin(
@@ -495,6 +530,7 @@ linux_memory_builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "cros|asan",
         short_name = "tst",
@@ -504,11 +540,13 @@ linux_memory_builder(
 
 linux_memory_builder(
     name = "Linux ChromiumOS MSan Builder",
+    description_html = "Compiles an Ash Chrome (linux-chromeos) x64 release build with MemorySanitizer.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
             apply_configs = [
                 "chromeos",
+                "checkout_instrumented_libraries",
             ],
         ),
         chromium_config = builder_config.chromium_config(
@@ -542,6 +580,7 @@ linux_memory_builder(
 
 linux_memory_builder(
     name = "Linux ChromiumOS MSan Tests",
+    description_html = "Runs tests against an Ash Chrome (linux-chromeos) x64 MemorySanitizer build.",
     parent = "Linux ChromiumOS MSan Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
@@ -585,7 +624,7 @@ linux_memory_builder(
                 # run on ash, which means every test starts and shuts down ash, which most likely explains why it takes longer than on other platforms.
                 # crbug.com/40585695 and crbug.com/326621525
                 swarming = targets.swarming(
-                    shards = 100,
+                    shards = 150,
                 ),
             ),
             "content_unittests": targets.mixin(
@@ -602,7 +641,7 @@ linux_memory_builder(
                 # These are very slow on the Chrome OS MSAN trybot for some reason.
                 # crbug.com/865455
                 swarming = targets.swarming(
-                    shards = 8,
+                    shards = 14,
                 ),
             ),
             "net_unittests": targets.mixin(
@@ -615,6 +654,11 @@ linux_memory_builder(
             "services_unittests": targets.remove(
                 reason = "https://crbug.com/831676",
             ),
+            "sync_integration_tests": targets.mixin(
+                swarming = targets.swarming(
+                    shards = 6,
+                ),
+            ),
             "unit_tests": targets.mixin(
                 # These are very slow on the Chrome OS MSAN trybot for some reason.
                 # crbug.com/865455
@@ -624,6 +668,7 @@ linux_memory_builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "cros|msan",
         short_name = "tst",
@@ -634,10 +679,12 @@ linux_memory_builder(
 
 linux_memory_builder(
     name = "Linux MSan Builder",
+    description_html = "Compiles a Linux x64 release build with MemorySanitizer.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
             apply_configs = [
+                "checkout_instrumented_libraries",
             ],
         ),
         chromium_config = builder_config.chromium_config(
@@ -671,6 +718,7 @@ linux_memory_builder(
 
 linux_memory_builder(
     name = "Linux MSan Tests",
+    description_html = "Runs tests against a Linux x64 MemorySanitizer build.",
     parent = "Linux MSan Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
@@ -705,7 +753,7 @@ linux_memory_builder(
         per_test_modifications = {
             "browser_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 52,
+                    shards = 119,
                 ),
             ),
             "content_browsertests": targets.mixin(
@@ -722,14 +770,20 @@ linux_memory_builder(
             ),
             "interactive_ui_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 15,
+                    shards = 51,
                 ),
             ),
             "services_unittests": targets.remove(
                 reason = "https://crbug.com/831676",
             ),
+            "sync_integration_tests": targets.mixin(
+                swarming = targets.swarming(
+                    shards = 6,
+                ),
+            ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|msan",
         short_name = "tst",
@@ -739,6 +793,7 @@ linux_memory_builder(
 
 ci.builder(
     name = "Mac ASan 64 Builder",
+    description_html = "Compiles a Mac x64 release build with AddressSanitizer.",
     triggering_policy = scheduler.greedy_batching(
         max_concurrent_invocations = 2,
     ),
@@ -769,7 +824,8 @@ ci.builder(
     ),
     builderless = False,
     cores = None,  # Swapping between 8 and 24
-    os = os.MAC_DEFAULT,
+    # TODO(crbug.com/543006750): Revert to MAC_DEFAULT after arm migration.
+    os = os.MAC_15,
     console_view_entry = consoles.console_view_entry(
         category = "mac",
         short_name = "bld",
@@ -779,6 +835,7 @@ ci.builder(
 linux_memory_builder(
     name = "Linux TSan Tests",
     branch_selector = branches.selector.LINUX_BRANCHES,
+    description_html = "Runs tests against a Linux x64 ThreadSanitizer build.",
     parent = "ci/Linux TSan Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
@@ -808,7 +865,6 @@ linux_memory_builder(
                 ],
             ),
             "linux-jammy",
-            "retry_only_failed_tests",
         ],
         per_test_modifications = {
             "blink_unittests": targets.mixin(
@@ -855,9 +911,6 @@ linux_memory_builder(
             "interactive_ui_tests": targets.mixin(
                 # https://crbug.com/1498240
                 ci_only = True,
-                # Only retry the individual failed tests instead of rerunning entire
-                # shards.
-                retry_only_failed_tests = True,
                 # These are slow on the TSan bots for some reason, crbug.com/1257927
                 swarming = targets.swarming(
                     # Adjusted for testing, see https://crbug.com/1179567
@@ -883,6 +936,7 @@ linux_memory_builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|TSan v2",
         short_name = "tst",
@@ -911,9 +965,17 @@ linux_memory_builder(
         ),
     ),
     gn_args = gn_args.config(
+        args = {
+            # UBSan test binary links are too large to run many concurrently.
+            "concurrent_links": 4,
+        },
         configs = [
             "ubsan_no_recover",
             "fail_on_san_warnings",
+            # Sanitizer builds set enable_fuzztest_fuzz by default, which adds
+            # coverage instrumentation to all code. CI never uses --fuzz, so
+            # disable it to reduce test runtime.
+            "no_fuzztest_fuzz",
             "release_builder",
             "remoteexec",
             "linux",
@@ -922,6 +984,7 @@ linux_memory_builder(
     ),
     builderless = True,
     cores = 32,
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|ubsan",
         short_name = "bld",
@@ -965,7 +1028,7 @@ linux_memory_builder(
             ),
             "browser_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 20,
+                    shards = 34,
                 ),
             ),
             "content_browsertests": targets.mixin(
@@ -975,7 +1038,7 @@ linux_memory_builder(
             ),
             "interactive_ui_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 6,
+                    shards = 12,
                 ),
             ),
             "unit_tests": targets.mixin(
@@ -985,6 +1048,7 @@ linux_memory_builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|ubsan",
         short_name = "tst",
@@ -995,6 +1059,7 @@ linux_memory_builder(
 
 ci.builder(
     name = "Mac ASan 64 Tests (1)",
+    description_html = "Runs tests against a Mac x64 AddressSanitizer build.",
     parent = "Mac ASan 64 Builder",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
@@ -1021,7 +1086,7 @@ ci.builder(
                     "--test-launcher-print-test-stdio=always",
                 ],
             ),
-            "mac_default_x64",
+            "mac_15_x64",
         ],
         per_test_modifications = {
             "browser_tests": targets.mixin(
@@ -1045,7 +1110,7 @@ ci.builder(
             ),
             "sync_integration_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 3,
+                    shards = 8,
                 ),
             ),
             "unit_tests": targets.mixin(
@@ -1057,7 +1122,8 @@ ci.builder(
     ),
     builderless = False,
     cores = 12,
-    os = os.MAC_DEFAULT,
+    # TODO(crbug.com/543006750): Revert to MAC_DEFAULT after arm migration.
+    os = os.MAC_15,
     console_view_entry = consoles.console_view_entry(
         category = "mac",
         short_name = "tst",
@@ -1104,7 +1170,7 @@ ci.builder(
     ),
     targets = targets.bundle(
         targets = [
-            "chromium_webkit_isolated_scripts",
+            "chromium_blink_isolated_scripts",
         ],
         mixins = [
             "linux-jammy",
@@ -1140,6 +1206,7 @@ ci.builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|blink",
         short_name = "asn",
@@ -1184,7 +1251,7 @@ ci.builder(
     ),
     targets = targets.bundle(
         targets = [
-            "chromium_webkit_isolated_scripts",
+            "chromium_blink_isolated_scripts",
         ],
         additional_compile_targets = [
             "blink_tests",
@@ -1223,6 +1290,7 @@ ci.builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|blink",
         short_name = "lk",
@@ -1241,6 +1309,7 @@ ci.builder(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
             apply_configs = [
+                "checkout_instrumented_libraries",
             ],
         ),
         chromium_config = builder_config.chromium_config(
@@ -1265,7 +1334,7 @@ ci.builder(
     ),
     targets = targets.bundle(
         targets = [
-            "chromium_webkit_isolated_scripts",
+            "chromium_blink_isolated_scripts",
         ],
         mixins = [
             "linux-jammy",
@@ -1307,6 +1376,7 @@ ci.builder(
             ),
         },
     ),
+    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux|blink",
         short_name = "msn",
@@ -1315,6 +1385,7 @@ ci.builder(
 
 ci.builder(
     name = "win-asan",
+    description_html = "Builds and runs tests on Windows x64 release builds with AddressSanitizer.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -1366,7 +1437,7 @@ ci.builder(
                 # These are very slow on the ASAN trybot for some reason.
                 # crbug.com/1257927
                 swarming = targets.swarming(
-                    shards = 120,
+                    shards = 190,
                 ),
             ),
             "components_unittests": targets.mixin(
@@ -1397,7 +1468,7 @@ ci.builder(
                     "--test-launcher-jobs=3",
                 ],
                 swarming = targets.swarming(
-                    shards = 18,
+                    shards = 35,
                 ),
             ),
             "net_unittests": targets.mixin(
@@ -1412,7 +1483,7 @@ ci.builder(
                     "--test-launcher-jobs=3",
                 ],
                 swarming = targets.swarming(
-                    shards = 3,
+                    shards = 6,
                 ),
             ),
             "unit_tests": targets.mixin(
@@ -1470,8 +1541,7 @@ ci.builder(
             target_platform = builder_config.target_platform.IOS,
         ),
         clusterfuzz_archive = builder_config.clusterfuzz_archive(
-            archive_name_prefix = "ios-asan",
-            archive_subdir = "ios-asan",
+            archive_path = "mac-release-ios-asan/ios-asan-mac-release",
             gs_acl = "public-read",
             gs_bucket = "chromium-browser-asan",
         ),
@@ -1496,10 +1566,10 @@ ci.builder(
         mixins = [
             "expand-as-isolated-script",
             "has_native_resultdb_integration",
-            "mac_beta_arm64",
+            "mac_default_arm64",
             "mac_toolchain",
             "out_dir_arg",
-            "xcode_26_main",
+            "xcode_27_main",
             "xctest",
         ],
     ),

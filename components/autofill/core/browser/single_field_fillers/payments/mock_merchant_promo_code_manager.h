@@ -10,10 +10,11 @@
 
 namespace autofill {
 
+class AutofillClient;
+
 class MockMerchantPromoCodeManager : public MerchantPromoCodeManager {
  public:
-  explicit MockMerchantPromoCodeManager(
-      PaymentsDataManager* payments_data_manager);
+  MockMerchantPromoCodeManager();
   ~MockMerchantPromoCodeManager() override;
 
   MOCK_METHOD(bool,
@@ -21,13 +22,16 @@ class MockMerchantPromoCodeManager : public MerchantPromoCodeManager {
               (const FormStructure& form_structure,
                const FormFieldData& field,
                const AutofillField& autofill_field,
-               const AutofillClient& client,
+               AutofillClient& client,
                SingleFieldFillRouter::OnSuggestionsReturnedCallback& callback),
               (override));
   MOCK_METHOD(void,
               OnSingleFieldSuggestionSelected,
               (const Suggestion& suggestion),
               (override));
+  MOCK_METHOD(void, DidShowSuggestions, (), (override));
+  MOCK_METHOD(void, LogManageOffersSelectedMetrics, (), (override));
+  MOCK_METHOD(void, Reset, (), (override));
 };
 
 }  // namespace autofill

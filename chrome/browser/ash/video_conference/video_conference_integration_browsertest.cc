@@ -8,6 +8,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/constants/chrome_switches.h"
 #include "ash/public/cpp/capture_mode/capture_mode_test_api.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
@@ -36,7 +37,8 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/media/webrtc/webrtc_browsertest_base.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/testing_profile.h"
@@ -48,6 +50,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/user_manager/user_names.h"
 #include "components/variations/pref_names.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
@@ -55,7 +58,9 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/base_window.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "ui/views/test/button_test_api.h"
@@ -146,7 +151,6 @@ class VideoConferenceIntegrationTest
     scoped_feature_list_.InitWithFeatures(
         {ash::features::kOnDeviceSpeechRecognition,
          ash::features::kFeatureManagementVideoConference,
-         ash::features::kVcBackgroundReplace,
          ash::features::kShowLiveCaptionInVideoConferenceTray},
         {});
   }
@@ -163,15 +167,15 @@ class VideoConferenceIntegrationTest
 
     ASSERT_TRUE(embedded_test_server()->Start());
 
-    // Create an incognito browser when parameter is true.
     if (is_incognito_mode_) {
-      browser_ = Browser::Create(Browser::CreateParams(
-          browser()->profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true),
-          true));
+      browser_ = CreateBrowserWindow(BrowserWindowCreateParams(
+          browser()->GetProfile()->GetPrimaryOTRProfile(
+              /*create_if_needed=*/true),
+          /*from_user_gesture=*/true));
       // This creates a blank page which is more consistent with normal mode.
       ui_test_utils::NavigateToURLWithDispositionBlockUntilNavigationsComplete(
           browser_, GURL("chrome://blank"), 1,
-          WindowOpenDisposition::NEW_FOREGROUND_TAB,
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab,
           ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB |
               ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
     } else {
@@ -181,9 +185,9 @@ class VideoConferenceIntegrationTest
     // Enable test mode to mock the SetCameraEffects calls.
     camera_effects_controller()->bypass_set_camera_effects_for_testing(true);
 
-    camera_background_img_dir_ = browser()->profile()->GetPath().AppendASCII(
+    camera_background_img_dir_ = browser()->GetProfile()->GetPath().AppendASCII(
         "camera_background_img_dir");
-    camera_background_run_dir_ = browser()->profile()->GetPath().AppendASCII(
+    camera_background_run_dir_ = browser()->GetProfile()->GetPath().AppendASCII(
         "camera_background_run_dir");
     camera_effects_controller()->set_camera_background_img_dir_for_testing(
         camera_background_img_dir_);
@@ -191,7 +195,7 @@ class VideoConferenceIntegrationTest
         camera_background_run_dir_);
 
     // Required for the VcBackgroundApp.
-    ash::SystemWebAppManager::Get(browser()->profile())
+    ash::SystemWebAppManager::Get(browser()->GetProfile())
         ->InstallSystemAppsForTesting();
   }
 
@@ -200,7 +204,8 @@ class VideoConferenceIntegrationTest
     const GURL url(embedded_test_server()->GetURL(url_str));
     content::RenderFrameHost* main_rfh = ui_test_utils::
         NavigateToURLWithDispositionBlockUntilNavigationsComplete(
-            browser_, url, 1, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+            browser_, url, 1,
+            ui::mojom::WindowOpenDisposition::kNewForegroundTab,
             ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB |
                 ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
     content::WebContents* web_contents =
@@ -212,7 +217,7 @@ class VideoConferenceIntegrationTest
   void SetPermission(content::WebContents* web_contents,
                      ContentSettingsType type,
                      ContentSetting result) {
-    HostContentSettingsMapFactory::GetForProfile(browser_->profile())
+    HostContentSettingsMapFactory::GetForProfile(browser_->GetProfile())
         ->SetContentSettingDefaultScope(web_contents->GetURL(), GURL(), type,
                                         result);
   }
@@ -286,7 +291,7 @@ class VideoConferenceIntegrationTest
                                       user_manager::kGuestUserName);
       command_line->AppendSwitchASCII(ash::switches::kLoginProfile,
                                       TestingProfile::kTestUserProfileDir);
-      command_line->AppendSwitch(::switches::kIncognito);
+      command_line->AppendSwitch(ash::chrome_switches::kIncognito);
     }
   }
 
@@ -359,7 +364,7 @@ class VideoConferenceIntegrationTest
   }
 
  protected:
-  raw_ptr<Browser, DanglingUntriaged> browser_ = nullptr;
+  raw_ptr<BrowserWindowInterface, DanglingUntriaged> browser_ = nullptr;
 
   base::FilePath camera_background_img_dir_;
   base::FilePath camera_background_run_dir_;
@@ -646,7 +651,7 @@ IN_PROC_BROWSER_TEST_P(VideoConferenceIntegrationTest, OneTabReturnToApp) {
                      /*use_screen_sharing=*/false);
 
   // Switch to the default tab at 0; this should make the `web_contents` hidden.
-  browser_->tab_strip_model()->ActivateTabAt(0);
+  browser_->GetTabStripModel()->ActivateTabAt(0);
   WAIT_FOR_CONDITION(web_contents->GetVisibility() ==
                      content::Visibility::HIDDEN);
 
@@ -664,7 +669,7 @@ IN_PROC_BROWSER_TEST_P(VideoConferenceIntegrationTest, OneTabReturnToApp) {
   GetVcTray()->CloseBubble();
 
   // Minimize the browser window; this should make the `web_contents` hidden.
-  browser_->window()->Minimize();
+  browser_->GetWindow()->Minimize();
   WAIT_FOR_CONDITION(web_contents->GetVisibility() ==
                      content::Visibility::HIDDEN);
 

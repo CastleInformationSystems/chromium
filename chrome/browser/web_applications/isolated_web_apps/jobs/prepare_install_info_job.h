@@ -7,36 +7,44 @@
 
 #include <type_traits>
 
+#include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/types/expected.h"
 #include "base/values.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/web_applications/isolated_web_apps/install/non_installed_bundle_inspection_context.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_integrity_block_data.h"
+#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
+#include "chrome/browser/web_applications/jobs/manifest_to_web_app_install_info_job.h"
+#include "chrome/browser/web_applications/model/integrity_block_data.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
+#include "chrome/browser/web_applications/web_contents/web_app_data_retriever.h"
 #include "components/web_package/signed_web_bundles/signed_web_bundle_integrity_block.h"
+#include "components/webapps/browser/installable/installable_logging.h"
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
 #include "components/webapps/isolated_web_apps/types/iwa_version.h"
 #include "components/webapps/isolated_web_apps/types/source.h"
 #include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "content/public/browser/web_contents.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 
 class Profile;
 
 namespace web_app {
 
-class IsolatedWebAppInstallCommandHelper;
+BASE_DECLARE_FEATURE(kIsolatedWebAppIsolateInstallPageProcess);
 
 // Loads the manifest from the bundle and assembles `WebAppInstallInfo`.
-class PrepareInstallInfoJob {
+class PrepareInstallInfoJob : public ProfileObserver {
  public:
   enum class Error {
     kCantLoadInstallUrl = 1,
     kAppIsNotInstallable = 2,
     kCantValidateManifest = 3,
     kCantRetrieveIcons = 4,
+    kProfileWillBeDestroyed = 5,
   };
 
   struct Failure {
@@ -52,12 +60,12 @@ class PrepareInstallInfoJob {
       IwaSourceWithMode source,
       IwaOperation operation,
       std::optional<IwaVersion> expected_version,
-      content::WebContents& web_contents,
-      IsolatedWebAppInstallCommandHelper& command_helper,
+      IsolatedWebAppUrlInfo url_info,
+      std::unique_ptr<WebAppDataRetriever> data_retriever,
       std::unique_ptr<webapps::WebAppUrlLoader> loader,
       ResultCallback callback);
 
-  ~PrepareInstallInfoJob();
+  ~PrepareInstallInfoJob() override;
 
   PrepareInstallInfoJob(const PrepareInstallInfoJob&) = delete;
   PrepareInstallInfoJob& operator=(const PrepareInstallInfoJob&) = delete;
@@ -91,39 +99,56 @@ class PrepareInstallInfoJob {
                         IwaSourceWithMode source,
                         IwaOperation operation,
                         std::optional<IwaVersion> expected_version,
-                        content::WebContents& web_contents,
-                        IsolatedWebAppInstallCommandHelper& command_helper);
+                        IsolatedWebAppUrlInfo url_info,
+                        std::unique_ptr<WebAppDataRetriever> data_retriever);
 
   void Start(std::unique_ptr<webapps::WebAppUrlLoader> loader,
              ResultCallback callback);
 
   void ReportFailure(Error error, const std::string& message);
 
-  Profile* profile() { return &*profile_; }
+  // ProfileObserver:
+  void OnProfileWillBeDestroyed(Profile* profile) override;
 
   void LoadInstallUrl(base::OnceClosure next_step_callback);
+  void OnLoadInstallUrl(base::OnceClosure next_step_callback,
+                        webapps::WebAppUrlLoaderResult result);
 
   void CheckInstallabilityAndRetrieveManifest(
-      base::OnceCallback<void(blink::mojom::ManifestPtr)> next_step_callback);
+      base::OnceCallback<void(blink::Manifest)> next_step_callback);
+  void OnCheckInstallabilityAndRetrieveManifest(
+      base::OnceCallback<void(blink::Manifest)> next_step_callback,
+      std::optional<blink::Manifest> opt_manifest,
+      bool valid_manifest_for_web_app,
+      webapps::InstallableStatusCode error_code);
 
   void ValidateManifestAndGetVersion(
       base::OnceCallback<void(IwaVersion)> next_step_callback,
-      blink::mojom::ManifestPtr manifest);
+      blink::Manifest manifest);
 
   void ParseInstallInfoFromManifest(
       base::OnceCallback<void(WebAppInstallInfo)> next_step_callback,
       const IwaVersion parsed_version);
+  void OnGettingInstallInfoFromManifest(
+      base::OnceCallback<void(WebAppInstallInfo)> next_step_callback,
+      const IwaVersion parsed_version,
+      std::unique_ptr<WebAppInstallInfo> install_info);
 
   void FinishJob(WebAppInstallInfo info);
 
-  const raw_ref<Profile> profile_;
+  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
 
   const IwaSourceWithMode source_;
   const IwaOperation operation_;
   const std::optional<IwaVersion> expected_version_;
-  const raw_ref<content::WebContents> web_contents_;
-  blink::mojom::ManifestPtr manifest_;
-  const raw_ref<IsolatedWebAppInstallCommandHelper> command_helper_;
+  IsolatedWebAppUrlInfo url_info_;
+
+  std::unique_ptr<content::WebContents> web_contents_;
+  std::unique_ptr<WebAppDataRetriever> data_retriever_;
+  std::unique_ptr<ManifestToWebAppInstallInfoJob> manifest_to_install_info_job_;
+  base::DictValue manifest_to_info_debug_data_;
+
+  std::optional<blink::Manifest> manifest_;
 
   ResultCallback callback_;
 

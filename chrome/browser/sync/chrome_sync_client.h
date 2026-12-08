@@ -13,6 +13,10 @@
 #include "components/sync/service/sync_client.h"
 #include "extensions/buildflags/buildflags.h"
 
+namespace network_time {
+class NetworkTimeTracker;
+}  // namespace network_time
+
 namespace supervised_user {
 class FamilyLinkSettingsService;
 }  // namespace supervised_user
@@ -25,8 +29,6 @@ class DeviceInfoSyncService;
 namespace trusted_vault {
 class TrustedVaultService;
 }  // namespace trusted_vault
-
-namespace browser_sync {
 
 class ExtensionsActivityMonitor;
 
@@ -51,6 +53,7 @@ class ChromeSyncClient : public syncer::SyncClient {
   // SyncClient implementation.
   PrefService* GetPrefService() override;
   signin::IdentityManager* GetIdentityManager() override;
+  network_time::NetworkTimeTracker* GetNetworkTimeTracker() override;
   base::FilePath GetLocalSyncBackendFolder() override;
   trusted_vault::TrustedVaultClient* GetTrustedVaultClient() override;
   syncer::SyncInvalidationsService* GetSyncInvalidationsService() override;
@@ -71,9 +74,7 @@ class ChromeSyncClient : public syncer::SyncClient {
   const raw_ptr<supervised_user::FamilyLinkSettingsService>
       family_link_settings_service_;
   const std::unique_ptr<ExtensionsActivityMonitor> extensions_activity_monitor_;
-  SyncEngineFactoryImpl engine_factory_;
+  browser_sync::SyncEngineFactoryImpl engine_factory_;
 };
-
-}  // namespace browser_sync
 
 #endif  // CHROME_BROWSER_SYNC_CHROME_SYNC_CLIENT_H__

@@ -23,14 +23,17 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ActivityController;
-import org.robolectric.annotation.Config;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.signin.AppRestrictionSupplier;
@@ -40,7 +43,6 @@ import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncHelper;
 import org.chromium.chrome.test.util.browser.signin.AccountManagerTestRule;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.SyncService;
@@ -50,7 +52,7 @@ import org.chromium.components.sync.SyncService;
  * first run.
  */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
+@DisableFeatures(ChromeFeatureList.DEFAULT_BROWSER_PROMO_FRE)
 public class FirstRunFlowSequencerTest {
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -82,11 +84,19 @@ public class FirstRunFlowSequencerTest {
 
         public TestFirstRunFlowSequencer(
                 Activity activity, OneshotSupplier<ProfileProvider> profileSupplier) {
-            super(
+            this(
+                    activity,
                     profileSupplier,
                     new ChildAccountStatusSupplier(
                             AccountManagerFacadeProvider.getInstance(),
                             new AppRestrictionSupplier()));
+        }
+
+        public TestFirstRunFlowSequencer(
+                Activity activity,
+                OneshotSupplier<ProfileProvider> profileSupplier,
+                OneshotSupplier<Boolean> childAccountStatusSupplier) {
+            super(profileSupplier, childAccountStatusSupplier);
         }
 
         @Override
@@ -114,7 +124,7 @@ public class FirstRunFlowSequencerTest {
         IdentityServicesProvider.setInstanceForTests(mock(IdentityServicesProvider.class));
         when(IdentityServicesProvider.get().getIdentityManager(profile))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(false);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(false);
 
         SyncServiceFactory.setInstanceForTesting(mSyncServiceMock);
         HistorySyncHelper.setInstanceForTesting(mHistorySyncHelperMock);
@@ -233,7 +243,7 @@ public class FirstRunFlowSequencerTest {
     @Feature({"FirstRun"})
     public void testFlowShowHistorySyncPageWhenUserIsSignedIn() {
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
-        when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         setDelegateFactory(false);
         HistogramWatcher numberOfAccountsHistogram =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -257,7 +267,7 @@ public class FirstRunFlowSequencerTest {
     public void testFlowUserIsSignedIn_historySyncDisabledByPolicy() {
         when(mHistorySyncHelperMock.isHistorySyncDisabledByPolicy()).thenReturn(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
-        when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         setDelegateFactory(false);
         HistogramWatcher numberOfAccountsHistogram =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -278,10 +288,11 @@ public class FirstRunFlowSequencerTest {
 
     @Test
     @Feature({"FirstRun"})
+    @EnableFeatures(ChromeFeatureList.DEFAULT_BROWSER_PROMO_FRE)
     public void testFlowUserIsSignedIn_userAlreadySyncsHistory() {
         when(mHistorySyncHelperMock.didAlreadyOptIn()).thenReturn(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
-        when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         setDelegateFactory(false);
         HistogramWatcher numberOfAccountsHistogram =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -295,8 +306,83 @@ public class FirstRunFlowSequencerTest {
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
         final Bundle bundle = sequencer.bundle;
-        assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
+        // Verify that the history syc page shows even if the user already opted in.
+        assertTrue(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
         assertEquals(2, bundle.size());
+    }
+
+    @Test
+    @Feature({"FirstRun"})
+    public void testFirstRunIsNotNecessaryInRetailDemoModeOnNonDesktop() {
+        DeviceInfo.setIsRetailDemoModeForTesting(true);
+        DeviceInfo.setIsDesktopForTesting(false);
+
+        assertFalse(
+                FirstRunFlowSequencer.checkIfFirstRunIsNecessary(
+                        /* preferLightweightFre= */ false, /* isCct= */ false));
+    }
+
+    @Test
+    @Feature({"FirstRun"})
+    public void testFirstRunIsNecessaryInRetailDemoModeOnDesktop() {
+        DeviceInfo.setIsRetailDemoModeForTesting(true);
+        DeviceInfo.setIsDesktopForTesting(true);
+
+        assertTrue(
+                FirstRunFlowSequencer.checkIfFirstRunIsNecessary(
+                        /* preferLightweightFre= */ false, /* isCct= */ false));
+    }
+
+    @Test
+    @Feature({"FirstRun"})
+    public void testFirstRunIsNecessaryOutsideOfRetailDemoMode() {
+        DeviceInfo.setIsRetailDemoModeForTesting(false);
+        DeviceInfo.setIsDesktopForTesting(false);
+
+        assertTrue(
+                FirstRunFlowSequencer.checkIfFirstRunIsNecessary(
+                        /* preferLightweightFre= */ false, /* isCct= */ false));
+    }
+
+    @Test
+    @Feature({"FirstRun"})
+    public void testDestroyCancelsPendingAccountFetchCallback() {
+        setDelegateFactory(false);
+        TestFirstRunFlowSequencer sequencer;
+        try (var ignored = mAccountManagerTestRule.blockGetAccountsUpdate()) {
+            sequencer = new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
+            sequencer.start();
+            RobolectricUtil.runAllBackgroundAndUi();
+            assertFalse(sequencer.calledOnFlowIsKnown);
+
+            sequencer.destroy();
+        }
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // After destroy(), fulfilling the pending getAccounts() promise must not invoke
+        // onFlowIsKnown().
+        assertFalse(sequencer.calledOnFlowIsKnown);
+    }
+
+    @Test
+    @Feature({"FirstRun"})
+    public void testDestroyCancelsPendingChildAccountStatusCallback() {
+        setDelegateFactory(false);
+        OneshotSupplierImpl<Boolean> childAccountStatusSupplier = new OneshotSupplierImpl<>();
+        TestFirstRunFlowSequencer sequencer =
+                new TestFirstRunFlowSequencer(
+                        mActivity, mProfileSupplier, childAccountStatusSupplier);
+        sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertFalse(sequencer.calledOnFlowIsKnown);
+
+        sequencer.destroy();
+        childAccountStatusSupplier.set(false);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // After destroy(), fulfilling the pending childAccountStatusSupplier must not invoke
+        // onFlowIsKnown().
+        assertFalse(sequencer.calledOnFlowIsKnown);
     }
 }

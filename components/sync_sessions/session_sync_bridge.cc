@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <set>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -26,6 +27,7 @@
 #include "components/sync/model/metadata_batch.h"
 #include "components/sync/model/mutable_data_batch.h"
 #include "components/sync/protocol/session_specifics.pb.h"
+#include "components/sync_sessions/features.h"
 #include "components/sync_sessions/session_sync_prefs.h"
 #include "components/sync_sessions/sync_sessions_client.h"
 #include "components/sync_sessions/synced_window_delegate.h"
@@ -130,11 +132,6 @@ OpenTabsUIDelegate* SessionSyncBridge::GetOpenTabsUIDelegate() {
 bool SessionSyncBridge::IsLocalDataOutOfSyncForTest() const {
   return sessions_client_ &&
          sessions_client_->GetSessionSyncPrefs()->GetLocalDataOutOfSync();
-}
-
-std::unique_ptr<MetadataChangeList>
-SessionSyncBridge::CreateMetadataChangeList() {
-  return std::make_unique<syncer::InMemoryMetadataChangeList>();
 }
 
 std::optional<syncer::ModelError> SessionSyncBridge::MergeFullSyncData(
@@ -293,6 +290,14 @@ std::string SessionSyncBridge::GetStorageKey(
   return SessionStore::GetStorageKey(entity_data.specifics.session());
 }
 
+sync_pb::EntitySpecifics
+SessionSyncBridge::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics& entity_specifics) const {
+  // Clears all fields by default to avoid the memory and I/O overhead of an
+  // additional copy of the data.
+  return sync_pb::EntitySpecifics();
+}
+
 bool SessionSyncBridge::IsEntityDataValid(
     const syncer::EntityData& entity_data) const {
   return SessionStore::AreValidSpecifics(entity_data.specifics.session());
@@ -306,8 +311,8 @@ void SessionSyncBridge::ApplyDisableSyncChanges(
 
   syncing_.reset();
 
-  recreate_empty_store_callback_ =
-      SessionStore::DeleteAllDataAndMetadata(std::move(store_));
+  recreate_empty_store_callback_ = SessionStore::DeleteAllDataAndMetadata(
+      std::move(delete_metadata_change_list), std::move(store_));
   CHECK(recreate_empty_store_callback_);
 
   // Ensure that we clear on-demand favicons that were downloaded using user
@@ -438,19 +443,29 @@ void SessionSyncBridge::DoGarbageCollection(SessionStore::WriteBatch* batch) {
   DCHECK(syncing_);
   DCHECK(batch);
 
+  std::set<std::string> tracked_session_tags;
+
   // Iterate through all the sessions and delete any with age older than
   // |kStaleSessionThreshold|.
   for (const sync_sessions::SyncedSession* session :
        store_->tracker()->LookupAllForeignSessions(SyncedSessionTracker::RAW)) {
     const base::TimeDelta session_age =
         base::Time::Now() - session->GetModifiedTime();
+    const std::string session_tag = session->GetSessionTag();
     if (session_age > kStaleSessionThreshold) {
-      const std::string session_tag = session->GetSessionTag();
       DVLOG(1) << "Found stale session " << session_tag << " with age "
                << session_age.InDays() << " days, deleting.";
       DeleteForeignSessionWithBatch(session_tag, batch);
+    } else {
+      tracked_session_tags.insert(session_tag);
     }
   }
+
+  // Prune hidden session entries that are no longer tracked in
+  // `SyncedSessionTracker` (including sessions deleted above after exceeding
+  // `kStaleSessionThreshold`).
+  sessions_client_->GetSessionSyncPrefs()->GarbageCollectUnknownHiddenSessions(
+      tracked_session_tags);
 }
 
 void SessionSyncBridge::DeleteForeignSessionWithBatch(

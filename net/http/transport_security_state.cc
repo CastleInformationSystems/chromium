@@ -29,20 +29,24 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "build/branding_buildflags.h"
-#include "build/build_config.h"
 #include "crypto/hash.h"
-#include "crypto/sha2.h"
 #include "net/base/features.h"
 #include "net/base/hash_value.h"
 #include "net/base/url_util.h"
 #include "net/cert/ct_policy_status.h"
+#include "net/cert/key_pinning_state.h"
 #include "net/cert/x509_certificate.h"
 #include "net/dns/dns_names_util.h"
 #include "net/extras/preload_data/decoder.h"
 #include "net/http/http_security_headers.h"
 #include "net/net_buildflags.h"
 #include "net/ssl/ssl_info.h"
+
+#if BUILDFLAG(CRONET_BUILD)
+#include "net/cert/key_pinning_state_dynamic.h"
+#elif BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+#include "net/cert/key_pinning_state_chrome.h"
+#endif
 
 namespace net {
 
@@ -60,19 +64,7 @@ const TransportSecurityStateSource* g_hsts_source = kDefaultHSTSSource;
 
 TransportSecurityState::HashedHost HashHost(
     base::span<const uint8_t> canonicalized_host) {
-  return crypto::SHA256Hash(canonicalized_host);
-}
-
-// Returns true if the intersection of |a| and |b| is not empty. If either
-// |a| or |b| is empty, returns false.
-bool HashesIntersect(const absl::flat_hash_set<SHA256HashValue>& a,
-                     const std::vector<SHA256HashValue>& b) {
-  for (const auto& hash : b) {
-    if (a.contains(hash)) {
-      return true;
-    }
-  }
-  return false;
+  return crypto::hash::Sha256(canonicalized_host);
 }
 
 // Converts |hostname| from dotted form ("www.google.com") to the form
@@ -102,14 +94,11 @@ std::vector<uint8_t> CanonicalizeHost(std::string_view host) {
 // PreloadResult is the result of resolving a specific name in the preloaded
 // data.
 struct PreloadResult {
-  uint32_t pinset_id = 0;
   // hostname_offset contains the number of bytes from the start of the given
   // hostname where the name of the matching entry starts.
   size_t hostname_offset = 0;
   bool sts_include_subdomains = false;
-  bool pkp_include_subdomains = false;
   bool force_https = false;
-  bool has_pins = false;
 };
 
 using extras::PreloadDecoder;
@@ -141,18 +130,8 @@ class HSTSPreloadDecoder : public extras::PreloadDecoder {
       tmp.sts_include_subdomains = true;
     } else {
       if (!reader->Next(&tmp.sts_include_subdomains) ||
-          !reader->Next(&tmp.force_https) || !reader->Next(&tmp.has_pins)) {
+          !reader->Next(&tmp.force_https)) {
         return false;
-      }
-
-      tmp.pkp_include_subdomains = tmp.sts_include_subdomains;
-
-      if (tmp.has_pins) {
-        if (!reader->Read(4, &tmp.pinset_id) ||
-            (!tmp.sts_include_subdomains &&
-             !reader->Next(&tmp.pkp_include_subdomains))) {
-          return false;
-        }
       }
     }
 
@@ -160,7 +139,7 @@ class HSTSPreloadDecoder : public extras::PreloadDecoder {
 
     if (current_search_offset == 0 ||
         search[current_search_offset - 1] == '.') {
-      *out_found = tmp.sts_include_subdomains || tmp.pkp_include_subdomains;
+      *out_found = tmp.sts_include_subdomains;
 
       result_ = tmp;
 
@@ -182,8 +161,9 @@ class HSTSPreloadDecoder : public extras::PreloadDecoder {
 
 bool DecodeHSTSPreload(std::string_view search_hostname, PreloadResult* out) {
 #if !BUILDFLAG(INCLUDE_TRANSPORT_SECURITY_STATE_PRELOAD_LIST)
-  if (g_hsts_source == nullptr)
+  if (g_hsts_source == nullptr) {
     return false;
+  }
 #endif
   bool found = false;
 
@@ -216,8 +196,9 @@ bool DecodeHSTSPreload(std::string_view search_hostname, PreloadResult* out) {
                   << hostname;
     return false;
   }
-  if (found)
+  if (found) {
     *out = decoder.result();
+  }
   return found;
 }
 
@@ -233,11 +214,6 @@ TransportSecurityState::TransportSecurityState()
 
 TransportSecurityState::TransportSecurityState(
     std::vector<std::string> hsts_host_bypass_list) {
-// Static pinning is only enabled for official builds to make sure that
-// others don't end up with pins that cannot be easily updated.
-#if !BUILDFLAG(GOOGLE_CHROME_BRANDING) || BUILDFLAG(IS_IOS)
-  enable_static_pins_ = false;
-#endif
   // Check that there no invalid entries in the static HSTS bypass list.
   for (auto& host : hsts_host_bypass_list) {
     DCHECK(host.find('.') == std::string::npos);
@@ -250,8 +226,8 @@ TransportSecurityState::TransportSecurityState(
 // host has either.
 bool TransportSecurityState::ShouldSSLErrorsBeFatal(std::string_view host) {
   STSState unused_sts;
-  PKPState unused_pkp;
-  return GetSTSState(host, &unused_sts) || GetPKPState(host, &unused_pkp);
+  return GetSTSState(host, &unused_sts) ||
+         key_pinning_state_->HasPublicKeyPins(host);
 }
 
 base::DictValue TransportSecurityState::NetLogUpgradeToSSLParam(
@@ -262,7 +238,7 @@ base::DictValue TransportSecurityState::NetLogUpgradeToSSLParam(
   dict.Set("get_sts_state_result", GetSTSState(host, &sts_state));
   dict.Set("should_upgrade_to_ssl", sts_state.ShouldUpgradeToSSL());
   dict.Set("host_found_in_hsts_bypass_list",
-           hsts_host_bypass_list_.find(host) != hsts_host_bypass_list_.end());
+           hsts_host_bypass_list_.contains(host));
   return dict;
 }
 
@@ -315,22 +291,16 @@ bool TransportSecurityState::ShouldUpgradeToSSL(
          SSLUpgradeDecision::kNoUpgrade;
 }
 
-TransportSecurityState::PKPStatus TransportSecurityState::CheckPublicKeyPins(
+KeyPinningState::PKPStatus TransportSecurityState::CheckPublicKeyPins(
     std::string_view host,
     bool is_issued_by_known_root,
-    const std::vector<SHA256HashValue>& public_key_hashes) {
-  // Perform pin validation only if the server actually has public key pins.
-  if (!HasPublicKeyPins(host)) {
-    return PKPStatus::OK;
-  }
-
-  return CheckPublicKeyPinsImpl(host, is_issued_by_known_root,
-                                public_key_hashes);
+    const std::vector<SHA256HashValue>& public_key_hashes) const {
+  return key_pinning_state_->CheckPublicKeyPins(host, is_issued_by_known_root,
+                                                public_key_hashes);
 }
 
-bool TransportSecurityState::HasPublicKeyPins(std::string_view host) {
-  PKPState pkp_state;
-  return GetPKPState(host, &pkp_state) && pkp_state.HasPublicKeyPins();
+bool TransportSecurityState::HasPublicKeyPins(std::string_view host) const {
+  return key_pinning_state_->HasPublicKeyPins(host);
 }
 
 ct::CTRequirementsStatus TransportSecurityState::CheckCTRequirements(
@@ -341,6 +311,12 @@ ct::CTRequirementsStatus TransportSecurityState::CheckCTRequirements(
     ct::CTPolicyCompliance policy_compliance) {
   // If CT is emergency disabled, we don't require CT for any host.
   if (ct_emergency_disable_) {
+    return ct::CTRequirementsStatus::CT_NOT_REQUIRED;
+  }
+
+  // If CT is disabled, the delegate will be null. Don't require CT for any
+  // host.
+  if (!require_ct_delegate_) {
     return ct::CTRequirementsStatus::CT_NOT_REQUIRED;
   }
 
@@ -361,27 +337,15 @@ void TransportSecurityState::SetRequireCTDelegate(
   require_ct_delegate_ = std::move(delegate);
 }
 
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 void TransportSecurityState::UpdatePinList(
     const std::vector<PinSet>& pinsets,
     const std::vector<PinSetInfo>& host_pins,
     base::Time update_time) {
-  pinsets_ = pinsets;
-  key_pins_list_last_update_time_ = update_time;
-  host_pins_.emplace();
-  std::map<std::string, PinSet const*> pinset_names_map;
-  for (const auto& pinset : pinsets_) {
-    pinset_names_map[pinset.name()] = &pinset;
-  }
-  for (const auto& pin : host_pins) {
-    if (!pinset_names_map.contains(pin.pinset_name_)) {
-      // This should never happen, but if the component is bad and missing an
-      // entry, we will ignore that particular pin.
-      continue;
-    }
-    host_pins_.value()[pin.hostname_] =
-        std::pair(pinset_names_map[pin.pinset_name_], pin.include_subdomains_);
-  }
+  key_pinning_state_ =
+      KeyPinningStateChrome::CreateForUpdated(pinsets, host_pins, update_time);
 }
+#endif
 
 void TransportSecurityState::AddHSTSInternal(
     std::string_view host,
@@ -390,8 +354,9 @@ void TransportSecurityState::AddHSTSInternal(
     bool include_subdomains) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   const std::vector<uint8_t> canonicalized_host = CanonicalizeHost(host);
-  if (canonicalized_host.empty())
+  if (canonicalized_host.empty()) {
     return;
+  }
 
   STSState sts_state;
   // No need to store |sts_state.domain| since it is redundant.
@@ -413,90 +378,42 @@ void TransportSecurityState::AddHSTSInternal(
   DirtyNotify();
 }
 
-void TransportSecurityState::AddHPKPInternal(std::string_view host,
-                                             base::Time last_observed,
-                                             base::Time expiry,
-                                             bool include_subdomains,
-                                             const HashValueVector& hashes) {
+#if BUILDFLAG(CRONET_BUILD)
+void TransportSecurityState::AddHPKP(std::string_view host,
+                                     base::Time expiry,
+                                     bool include_subdomains,
+                                     const HashValueVector& hashes) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  const std::vector<uint8_t> canonicalized_host = CanonicalizeHost(host);
-  if (canonicalized_host.empty())
-    return;
-
-  PKPState pkp_state;
-  // No need to store |pkp_state.domain| since it is redundant.
-  // (|canonicalized_host| is the map key.)
-  pkp_state.last_observed = last_observed;
-  pkp_state.expiry = expiry;
-  pkp_state.include_subdomains = include_subdomains;
-  for (const auto& hash : hashes) {
-    if (hash.tag() == HASH_VALUE_SHA256) {
-      pkp_state.spki_hashes.insert(hash.sha256hashvalue());
-    }
-  }
-
-  // Only store new state when HPKP is explicitly enabled. If it is
-  // disabled, remove the state from the enabled hosts.
-  if (pkp_state.HasPublicKeyPins()) {
-    enabled_pkp_hosts_[HashHost(canonicalized_host)] = pkp_state;
-  } else {
-    const HashedHost hashed_host = HashHost(canonicalized_host);
-    enabled_pkp_hosts_.erase(hashed_host);
-  }
-
-  DirtyNotify();
+  key_pinning_state_->AddHPKP(host, expiry, include_subdomains, hashes);
 }
 
 void TransportSecurityState::
     SetEnablePublicKeyPinningBypassForLocalTrustAnchors(bool value) {
-  enable_pkp_bypass_for_local_trust_anchors_ = value;
+  key_pinning_state_->SetEnablePublicKeyPinningBypassForLocalTrustAnchors(
+      value);
 }
-
-TransportSecurityState::PKPStatus TransportSecurityState::CheckPins(
-    bool is_issued_by_known_root,
-    const TransportSecurityState::PKPState& pkp_state,
-    const std::vector<SHA256HashValue>& hashes) {
-  if (pkp_state.CheckPublicKeyPins(hashes)) {
-    return PKPStatus::OK;
-  }
-
-  // Don't report violations for certificates that chain to local roots.
-  if (!is_issued_by_known_root && enable_pkp_bypass_for_local_trust_anchors_)
-    return PKPStatus::BYPASSED;
-
-  return PKPStatus::VIOLATED;
-}
+#endif
 
 bool TransportSecurityState::DeleteDynamicDataForHost(std::string_view host) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   const std::vector<uint8_t> canonicalized_host = CanonicalizeHost(host);
-  if (canonicalized_host.empty())
+  if (canonicalized_host.empty()) {
     return false;
+  }
 
   const HashedHost hashed_host = HashHost(canonicalized_host);
-  bool deleted = false;
-  auto sts_interator = enabled_sts_hosts_.find(hashed_host);
-  if (sts_interator != enabled_sts_hosts_.end()) {
-    enabled_sts_hosts_.erase(sts_interator);
-    deleted = true;
-  }
+  bool deleted = enabled_sts_hosts_.erase(hashed_host) > 0;
 
-  auto pkp_iterator = enabled_pkp_hosts_.find(hashed_host);
-  if (pkp_iterator != enabled_pkp_hosts_.end()) {
-    enabled_pkp_hosts_.erase(pkp_iterator);
-    deleted = true;
-  }
-
-  if (deleted)
+  if (deleted) {
     DirtyNotify();
+  }
   return deleted;
 }
 
 void TransportSecurityState::ClearDynamicData() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   enabled_sts_hosts_.clear();
-  enabled_pkp_hosts_.clear();
 }
 
 void TransportSecurityState::DeleteAllDynamicDataBetween(
@@ -518,22 +435,11 @@ void TransportSecurityState::DeleteAllDynamicDataBetween(
     ++sts_iterator;
   }
 
-  auto pkp_iterator = enabled_pkp_hosts_.begin();
-  while (pkp_iterator != enabled_pkp_hosts_.end()) {
-    if (pkp_iterator->second.last_observed >= start_time &&
-        pkp_iterator->second.last_observed < end_time) {
-      dirtied = true;
-      enabled_pkp_hosts_.erase(pkp_iterator++);
-      continue;
-    }
-
-    ++pkp_iterator;
-  }
-
-  if (dirtied && delegate_)
+  if (dirtied && delegate_) {
     delegate_->WriteNow(this, std::move(callback));
-  else
+  } else {
     std::move(callback).Run();
+  }
 }
 
 TransportSecurityState::~TransportSecurityState() {
@@ -543,8 +449,9 @@ TransportSecurityState::~TransportSecurityState() {
 void TransportSecurityState::DirtyNotify() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
-  if (delegate_)
+  if (delegate_) {
     delegate_->StateIsDirty(this);
+  }
 }
 
 bool TransportSecurityState::AddHSTSHeader(std::string_view host,
@@ -577,22 +484,14 @@ void TransportSecurityState::AddHSTS(std::string_view host,
   AddHSTSInternal(host, STSState::MODE_FORCE_HTTPS, expiry, include_subdomains);
 }
 
-void TransportSecurityState::AddHPKP(std::string_view host,
-                                     base::Time expiry,
-                                     bool include_subdomains,
-                                     const HashValueVector& hashes) {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  AddHPKPInternal(host, base::Time::Now(), expiry, include_subdomains, hashes);
-}
-
 size_t TransportSecurityState::num_sts_entries() const {
   return enabled_sts_hosts_.size();
 }
 
-#if BUILDFLAG(INCLUDE_TRANSPORT_SECURITY_STATE_PRELOAD_LIST)
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 // static
 base::Time TransportSecurityState::GetBuiltInPinsListTimestamp() {
-  return kPinsListTimestamp;
+  return KeyPinningStateChrome::GetBuiltInPinsListTimestamp();
 }
 #endif
 
@@ -603,112 +502,21 @@ bool TransportSecurityState::IsBuildTimely() {
   return (base::Time::Now() - build_time).InDays() < 70 /* 10 weeks */;
 }
 
-TransportSecurityState::PKPStatus
-TransportSecurityState::CheckPublicKeyPinsImpl(
-    std::string_view host,
-    bool is_issued_by_known_root,
-    const std::vector<SHA256HashValue>& hashes) {
-  PKPState pkp_state;
-  bool found_state = GetPKPState(host, &pkp_state);
-
-  // HasPublicKeyPins should have returned true in order for this method to have
-  // been called.
-  DCHECK(found_state);
-  return CheckPins(is_issued_by_known_root, pkp_state, hashes);
-}
-
 bool TransportSecurityState::GetStaticSTSState(std::string_view host,
                                                STSState* sts_result) const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
-  if (!IsBuildTimely())
+  if (!IsBuildTimely()) {
     return false;
+  }
 
   PreloadResult result;
   if (DecodeHSTSPreload(host, &result) &&
-      hsts_host_bypass_list_.find(host) == hsts_host_bypass_list_.end() &&
-      result.force_https) {
+      !hsts_host_bypass_list_.contains(host) && result.force_https) {
     sts_result->domain = host.substr(result.hostname_offset);
     sts_result->include_subdomains = result.sts_include_subdomains;
     sts_result->last_observed = base::GetBuildTime();
     sts_result->upgrade_mode = STSState::MODE_FORCE_HTTPS;
-    return true;
-  }
-
-  return false;
-}
-
-bool TransportSecurityState::GetStaticPKPState(std::string_view host,
-                                               PKPState* pkp_result) const {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-
-  if (!enable_static_pins_ || !IsStaticPKPListTimely() ||
-      !base::FeatureList::IsEnabled(features::kStaticKeyPinningEnforcement)) {
-    return false;
-  }
-
-  PreloadResult result;
-  if (host_pins_.has_value()) {
-    // Ensure that |host| is a valid hostname before processing.
-    if (CanonicalizeHost(host).empty()) {
-      return false;
-    }
-    // Normalize any trailing '.' used for DNS suffix searches.
-    size_t trailing_dot_found = host.find_last_not_of('.');
-    if (trailing_dot_found == std::string::npos) {
-      // Hostname is either empty or all dots
-      return false;
-    }
-    host.remove_suffix(host.size() - trailing_dot_found - 1);
-    std::string normalized_host = base::ToLowerASCII(host);
-
-    std::string_view search_hostname = normalized_host;
-    while (true) {
-      auto iter = host_pins_->find(search_hostname);
-      // Only consider this a match if either include_subdomains is set, or
-      // this is an exact match of the full hostname.
-      if (iter != host_pins_->end() &&
-          (iter->second.second || search_hostname == normalized_host)) {
-        pkp_result->domain = std::string(search_hostname);
-        pkp_result->last_observed = key_pins_list_last_update_time_;
-        pkp_result->include_subdomains = iter->second.second;
-        const PinSet* pinset = iter->second.first;
-        for (const auto& hash : pinset->static_spki_hashes()) {
-          pkp_result->spki_hashes.insert(hash);
-        }
-        for (const auto& hash : pinset->bad_static_spki_hashes()) {
-          pkp_result->bad_spki_hashes.insert(hash);
-        }
-        return true;
-      }
-      auto dot_pos = search_hostname.find(".");
-      if (dot_pos == std::string::npos) {
-        // If this was not a match, and there are no more dots in the string,
-        // there are no more domains to try.
-        return false;
-      }
-      // Try again in case this is a subdomain of a pinned domain that includes
-      // subdomains.
-      search_hostname = search_hostname.substr(dot_pos + 1);
-    }
-  } else if (DecodeHSTSPreload(host, &result) && result.has_pins) {
-    if (result.pinset_id >= g_hsts_source->pinsets.size()) {
-      return false;
-    }
-
-    pkp_result->domain = host.substr(result.hostname_offset);
-    pkp_result->include_subdomains = result.pkp_include_subdomains;
-    pkp_result->last_observed = base::GetBuildTime();
-
-    const TransportSecurityStateSource::Pinset* pinset =
-        &g_hsts_source->pinsets[result.pinset_id];
-
-    for (const SHA256HashValue* hash : pinset->accepted_pins) {
-      pkp_result->spki_hashes.insert(*hash);
-    }
-    for (const SHA256HashValue* hash : pinset->rejected_pins) {
-      pkp_result->bad_spki_hashes.insert(*hash);
-    }
     return true;
   }
 
@@ -721,8 +529,8 @@ bool TransportSecurityState::GetSTSState(std::string_view host,
 }
 
 bool TransportSecurityState::GetPKPState(std::string_view host,
-                                         PKPState* result) {
-  return GetDynamicPKPState(host, result) || GetStaticPKPState(host, result);
+                                         PKPState* pkp_result) const {
+  return key_pinning_state_->GetPKPState(host, pkp_result);
 }
 
 bool TransportSecurityState::GetDynamicSTSState(std::string_view host,
@@ -730,8 +538,9 @@ bool TransportSecurityState::GetDynamicSTSState(std::string_view host,
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   const std::vector<uint8_t> canonicalized_host = CanonicalizeHost(host);
-  if (canonicalized_host.empty())
+  if (canonicalized_host.empty()) {
     return false;
+  }
 
   base::Time current_time(base::Time::Now());
 
@@ -739,8 +548,9 @@ bool TransportSecurityState::GetDynamicSTSState(std::string_view host,
     base::span<const uint8_t> host_sub_chunk =
         base::span(canonicalized_host).subspan(i);
     auto j = enabled_sts_hosts_.find(HashHost(host_sub_chunk));
-    if (j == enabled_sts_hosts_.end())
+    if (j == enabled_sts_hosts_.end()) {
       continue;
+    }
 
     // If the entry is invalid, drop it.
     if (current_time > j->second.expiry) {
@@ -754,61 +564,14 @@ bool TransportSecurityState::GetDynamicSTSState(std::string_view host,
     if (i == 0 || j->second.include_subdomains) {
       std::optional<std::string> dotted_name =
           dns_names_util::NetworkToDottedName(host_sub_chunk);
-      if (!dotted_name)
+      if (!dotted_name) {
         return false;
+      }
 
       *result = j->second;
       result->domain = std::move(dotted_name).value();
       return true;
     }
-  }
-
-  return false;
-}
-
-bool TransportSecurityState::GetDynamicPKPState(std::string_view host,
-                                                PKPState* result) {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-
-  const std::vector<uint8_t> canonicalized_host = CanonicalizeHost(host);
-  if (canonicalized_host.empty())
-    return false;
-
-  base::Time current_time(base::Time::Now());
-
-  for (size_t i = 0; canonicalized_host[i]; i += canonicalized_host[i] + 1) {
-    base::span<const uint8_t> host_sub_chunk =
-        base::span(canonicalized_host).subspan(i);
-    auto j = enabled_pkp_hosts_.find(HashHost(host_sub_chunk));
-    if (j == enabled_pkp_hosts_.end())
-      continue;
-
-    // If the entry is invalid, drop it.
-    if (current_time > j->second.expiry) {
-      enabled_pkp_hosts_.erase(j);
-      DirtyNotify();
-      continue;
-    }
-
-    // If this is the most specific PKP match, add it to the result. Note: a PKP
-    // entry at a more specific domain overrides a less specific domain whether
-    // or not |include_subdomains| is set.
-    //
-    // TODO(davidben): This does not match the HSTS behavior. We no longer
-    // implement HPKP, so this logic is only used via AddHPKP(), reachable from
-    // Cronet.
-    if (i == 0 || j->second.include_subdomains) {
-      std::optional<std::string> dotted_name =
-          dns_names_util::NetworkToDottedName(host_sub_chunk);
-      if (!dotted_name)
-        return false;
-
-      *result = j->second;
-      result->domain = std::move(dotted_name).value();
-      return true;
-    }
-
-    break;
   }
 
   return false;
@@ -836,77 +599,5 @@ TransportSecurityState::STSStateIterator::STSStateIterator(
       end_(state.enabled_sts_hosts_.end()) {}
 
 TransportSecurityState::STSStateIterator::~STSStateIterator() = default;
-
-TransportSecurityState::PKPState::PKPState() = default;
-
-TransportSecurityState::PKPState::PKPState(const PKPState& other) = default;
-
-TransportSecurityState::PKPState::~PKPState() = default;
-
-TransportSecurityState::PinSet::PinSet(
-    std::string name,
-    std::vector<SHA256HashValue> static_spki_hashes,
-    std::vector<SHA256HashValue> bad_static_spki_hashes)
-    : name_(std::move(name)),
-      static_spki_hashes_(std::move(static_spki_hashes)),
-      bad_static_spki_hashes_(std::move(bad_static_spki_hashes)) {}
-
-TransportSecurityState::PinSet::PinSet(const PinSet& other) = default;
-TransportSecurityState::PinSet::~PinSet() = default;
-
-TransportSecurityState::PinSetInfo::PinSetInfo(std::string hostname,
-                                               std::string pinset_name,
-                                               bool include_subdomains)
-    : hostname_(std::move(hostname)),
-      pinset_name_(std::move(pinset_name)),
-      include_subdomains_(std::move(include_subdomains)) {}
-
-bool TransportSecurityState::PKPState::CheckPublicKeyPins(
-    const std::vector<SHA256HashValue>& hashes) const {
-  // Validate that hashes is not empty. By the time this code is called (in
-  // production), that should never happen, but it's good to be defensive.
-  // And, hashes *can* be empty in some test scenarios.
-  if (hashes.empty()) {
-    return false;
-  }
-
-  if (HashesIntersect(bad_spki_hashes, hashes)) {
-    return false;
-  }
-
-  // If there are no pins, then any valid chain is acceptable.
-  if (spki_hashes.empty())
-    return true;
-
-  if (HashesIntersect(spki_hashes, hashes)) {
-    return true;
-  }
-
-  return false;
-}
-
-bool TransportSecurityState::PKPState::HasPublicKeyPins() const {
-  return !spki_hashes.empty() || !bad_spki_hashes.empty();
-}
-
-bool TransportSecurityState::IsStaticPKPListTimely() const {
-  if (pins_list_always_timely_for_testing_) {
-    return true;
-  }
-
-  // If the list has not been updated via component updater, freshness depends
-  // on the compiled-in list freshness.
-  if (!host_pins_.has_value()) {
-#if BUILDFLAG(INCLUDE_TRANSPORT_SECURITY_STATE_PRELOAD_LIST)
-    return (base::Time::Now() - kPinsListTimestamp).InDays() < 70;
-#else
-    return false;
-#endif
-  }
-  DCHECK(!key_pins_list_last_update_time_.is_null());
-  // Else, we use the last update time.
-  return (base::Time::Now() - key_pins_list_last_update_time_).InDays() <
-         70 /* 10 weeks */;
-}
 
 }  // namespace net

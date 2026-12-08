@@ -39,8 +39,8 @@
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_service.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_service_factory.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_sync_service_factory.h"
-#import "ios/chrome/browser/shared/coordinator/scene/scene_controller.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state_observer.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
@@ -134,6 +134,7 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
 }  // namespace
 
 @interface BaseGridMediator () <CRWWebStateObserver,
+                                SceneStateObserver,
                                 SnapshotStorageObserver,
                                 TabGridModeObserving>
 // The profile from the browser.
@@ -197,12 +198,16 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
 
 - (void)setBrowser:(Browser*)browser {
   [self.snapshotStorage removeObserver:self];
+  if (_browser) {
+    [_browser->GetSceneState() removeObserver:self];
+  }
   _scopedWebStateListObservation->RemoveAllObservations();
   _scopedWebStateObservation->RemoveAllObservations();
 
   _browser.reset();
   if (browser) {
     _browser = browser->AsWeakPtr();
+    [_browser->GetSceneState() addObserver:self];
     _webStateList = browser->GetWebStateList();
     _profile = browser->GetProfile();
     _URLLoader = UrlLoadingBrowserAgent::FromBrowser(browser);
@@ -227,6 +232,10 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
     _tabImagesConfigurator.reset();
   }
 
+  BOOL multipleScenesAvailable =
+      _browser && _browser->GetSceneState().multipleScenesAvailable;
+  [self.consumer setMultipleScenesAvailable:multipleScenesAvailable];
+
   [self.snapshotStorage addObserver:self];
 
   if (_webStateList) {
@@ -245,6 +254,9 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
   _consumer = consumer;
   [self resetToAllItems];
   [consumer setTabGridMode:_modeHolder.mode];
+  BOOL multipleScenesAvailable =
+      _browser && _browser->GetSceneState().multipleScenesAvailable;
+  [consumer setMultipleScenesAvailable:multipleScenesAvailable];
 }
 
 #pragma mark - Subclassing
@@ -301,11 +313,11 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
 
   configuration.selectAllButton = !allItemsSelected;
   configuration.deselectAllButton = allItemsSelected;
-  configuration.doneButton = YES;
   configuration.closeSelectedTabsButton = selectedItemsCount > 0;
   configuration.shareButton = selectedShareableItemsCount > 0;
   configuration.addToButton = selectedItemsCount > 0;
   configuration.selectedItemsCount = selectedItemsCount;
+  configuration.searchButtonHidden = YES;
 
   configuration.addToButtonMenu =
       [UIMenu menuWithChildren:[self addToButtonMenuElements]];
@@ -762,7 +774,7 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
       GridItemIdentifier* groupItemIdentifier =
           [GridItemIdentifier groupIdentifier:currentGroup];
       CHECK(groupItemIdentifier.tabGroupItem.tabGroup);
-      if (IsTabGridDragAndDropEnabled() && _destinationItemForGroupCreation) {
+      if (_destinationItemForGroupCreation) {
         [self.consumer replaceItem:_destinationItemForGroupCreation
                withReplacementItem:groupItemIdentifier];
         _destinationItemForGroupCreation = nil;
@@ -850,9 +862,20 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
   [self.consumer setTabGridMode:modeHolder.mode];
 }
 
+#pragma mark - SceneStateObserver
+
+- (void)sceneState:(SceneState*)sceneState
+    multipleScenesAvailabilityDidChange:(BOOL)multipleScenesAvailable {
+  [self.consumer setMultipleScenesAvailable:multipleScenesAvailable];
+}
+
 #pragma mark - SnapshotStorageObserver
 
 - (void)didUpdateSnapshotStorageWithSnapshotID:(SnapshotIDWrapper*)snapshotID {
+  if (IsGridMediatorSnapshotUpdateBatchGuardEnabled() && self.webStateList &&
+      self.webStateList->IsBatchInProgress()) {
+    return;
+  }
   web::WebState* webState = WebStateWithSnapshotID(
       CHECK_DEREF(self.webStateList), snapshotID.snapshot_id);
   if (webState) {
@@ -1006,7 +1029,6 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
 }
 
 - (void)closeTabsExceptID:(web::WebStateID)itemID {
-  CHECK(IsCloseOtherTabsEnabled());
   if (!self.webStateList) {
     return;
   }
@@ -1255,18 +1277,6 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
   NOTREACHED() << "Should be implemented in a subclass.";
 }
 
-- (void)saveAndCloseAllItems {
-  NOTREACHED() << "Should be implemented in a subclass.";
-}
-
-- (void)undoCloseAllItems {
-  NOTREACHED() << "Should be implemented in a subclass.";
-}
-
-- (void)discardSavedClosedItems {
-  NOTREACHED() << "Should be implemented in a subclass.";
-}
-
 - (void)searchItemsWithText:(NSString*)searchText {
   TabsSearchService* searchService =
       TabsSearchServiceFactory::GetForProfile(self.profile);
@@ -1458,6 +1468,19 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
                                        });
 
     if (sourceWebStateIndex == WebStateList::kInvalidIndex) {
+      BrowserList* browser_list = BrowserListFactory::GetForProfile(_profile);
+      const BrowserList::BrowserType browserTypes =
+          _profile->IsOffTheRecord()
+              ? BrowserList::BrowserType::kIncognito
+              : BrowserList::BrowserType::kRegularAndInactive;
+      std::set<Browser*> browsers = browser_list->BrowsersOfType(browserTypes);
+      BrowserAndIndex tab_info = FindBrowserAndIndex(tabInfo.tabID, browsers);
+      if (!tab_info.browser ||
+          tab_info.tab_index == WebStateList::kInvalidIndex) {
+        // Tab is not found in any browser. Could be that the tab was removed
+        // during the drag.
+        return;
+      }
       // Move tab across Browsers.
       base::UmaHistogramEnumeration(kUmaGridViewDragOrigin,
                                     DragItemOrigin::kOtherBrowser);
@@ -1791,7 +1814,7 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
   NOTREACHED() << "Should be implemented in a subclass.";
 }
 
-- (void)setPageAsActive {
+- (void)setPageAsActiveWithBehavior:(TabGridScrollBehavior)behavior {
   NOTREACHED() << "Should be implemented in a subclass.";
 }
 
@@ -1820,6 +1843,8 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
   }
   _destinationItemForGroupCreation = destinationItem;
   if (!tabIndexes.empty()) {
+    base::RecordAction(
+        base::UserMetricsAction("MobileTabGroupUserCreatedNewGroup"));
     _webStateList->CreateGroup(tabIndexes, visualData,
                                tab_groups::TabGroupId::GenerateNew());
   }
@@ -1843,17 +1868,20 @@ web::WebState* WebStateWithSnapshotID(WebStateList& web_state_list,
   NOTREACHED() << "Should be implemented in a subclass.";
 }
 
-- (void)doneButtonTapped:(id)sender {
+- (void)exitTabGridButtonTapped:(id)sender {
+  CHECK_EQ(_modeHolder.mode, TabGridMode::kNormal, base::NotFatalUntil::M155);
+  base::RecordAction(base::UserMetricsAction("MobileTabGridDone"));
+  [self.tabGridHandler exitTabGrid];
+}
+
+- (void)exitSelectionButtonTapped:(id)sender {
+  CHECK_EQ(_modeHolder.mode, TabGridMode::kSelection,
+           base::NotFatalUntil::M155);
   // Tapping Done when in selection mode, should only return back to the normal
   // mode.
-  if (_modeHolder.mode == TabGridMode::kSelection) {
-    _modeHolder.mode = TabGridMode::kNormal;
-    // Records action when user exit the selection mode.
-    base::RecordAction(base::UserMetricsAction("MobileTabGridSelectionDone"));
-  } else {
-    base::RecordAction(base::UserMetricsAction("MobileTabGridDone"));
-    [self.tabGridHandler exitTabGrid];
-  }
+  _modeHolder.mode = TabGridMode::kNormal;
+  // Records action when user exit the selection mode.
+  base::RecordAction(base::UserMetricsAction("MobileTabGridSelectionDone"));
 }
 
 - (void)newTabButtonTapped:(id)sender {

@@ -4,9 +4,9 @@
 
 #include "third_party/blink/renderer/modules/webaudio/oscillator_handler.h"
 
-#include <algorithm>
 #include <array>
 #include <limits>
+#include <utility>
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
@@ -17,11 +17,11 @@
 #include "third_party/blink/renderer/modules/webaudio/audio_node_output.h"
 #include "third_party/blink/renderer/modules/webaudio/oscillator_node.h"
 #include "third_party/blink/renderer/modules/webaudio/periodic_wave.h"
+#include "third_party/blink/renderer/modules/webaudio/periodic_wave_handler.h"
 #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
 #include "third_party/blink/renderer/platform/audio/vector_math.h"
 #include "third_party/blink/renderer/platform/bindings/enumeration_base.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
-#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 
@@ -81,6 +81,8 @@ float DoInterpolation(double virtual_read_index,
     // Increment is fairly large, so we're doing no more than about 3
     // points between each wave table entry. Assume linear
     // interpolation between points is good enough.
+    double interpolation_factor =
+        static_cast<float>(virtual_read_index) - read_index_0;
     unsigned read_index2 = read_index_0 + 1;
 
     // Contain within valid range.
@@ -93,8 +95,6 @@ float DoInterpolation(double virtual_read_index,
     float sample2_higher = higher_wave_data[read_index2];
 
     // Linearly interpolate within each table (lower and higher).
-    double interpolation_factor =
-        static_cast<float>(virtual_read_index) - read_index_0;
     sample_higher = (1 - interpolation_factor) * sample1_higher +
                     interpolation_factor * sample2_higher;
     sample_lower = (1 - interpolation_factor) * sample1_lower +
@@ -160,8 +160,6 @@ float DoInterpolation(double virtual_read_index,
 
 OscillatorHandler::OscillatorHandler(AudioNode& node,
                                      float sample_rate,
-                                     const String& oscillator_type,
-                                     PeriodicWaveImpl* wave_table,
                                      AudioParamHandler& frequency,
                                      AudioParamHandler& detune)
     : AudioScheduledSourceHandler(NodeType::kNodeTypeOscillator,
@@ -171,38 +169,37 @@ OscillatorHandler::OscillatorHandler(AudioNode& node,
       detune_(&detune),
       phase_increments_(GetDeferredTaskHandler().RenderQuantumFrames()),
       detune_values_(GetDeferredTaskHandler().RenderQuantumFrames()) {
-  if (wave_table) {
-    // A PeriodicWave overrides any value for the oscillator type,
-    // forcing the type to be "custom".
-    SetPeriodicWave(wave_table);
-  } else {
-    if (oscillator_type == "sine") {
-      SetType(SINE);
-    } else if (oscillator_type == "square") {
-      SetType(SQUARE);
-    } else if (oscillator_type == "sawtooth") {
-      SetType(SAWTOOTH);
-    } else if (oscillator_type == "triangle") {
-      SetType(TRIANGLE);
-    } else {
-      NOTREACHED();
-    }
-  }
-
   AddOutput(kNumberOfOutputChannels);
-
   Initialize();
+}
+
+bool OscillatorHandler::SetInitialType(const String& oscillator_type) {
+  if (oscillator_type == "sine") {
+    return SetType(SINE);
+  } else if (oscillator_type == "square") {
+    return SetType(SQUARE);
+  } else if (oscillator_type == "sawtooth") {
+    return SetType(SAWTOOTH);
+  } else if (oscillator_type == "triangle") {
+    return SetType(TRIANGLE);
+  } else {
+    NOTREACHED();
+  }
+}
+
+void OscillatorHandler::SetInitialPeriodicWave(
+    scoped_refptr<const PeriodicWaveHandler> periodic_wave_handler) {
+  DCHECK(periodic_wave_handler);
+  SetPeriodicWave(std::move(periodic_wave_handler));
 }
 
 scoped_refptr<OscillatorHandler> OscillatorHandler::Create(
     AudioNode& node,
     float sample_rate,
-    const String& oscillator_type,
-    PeriodicWaveImpl* wave_table,
     AudioParamHandler& frequency,
     AudioParamHandler& detune) {
   return base::AdoptRef(new OscillatorHandler(
-      node, sample_rate, oscillator_type, wave_table, frequency, detune));
+      node, sample_rate, frequency, detune));
 }
 
 OscillatorHandler::~OscillatorHandler() {
@@ -274,7 +271,14 @@ bool OscillatorHandler::SetType(uint8_t type) {
       NOTREACHED();
   }
 
-  SetPeriodicWave(periodic_wave->impl());
+  // Returns false if GetPeriodicWave failed to return a valid one, which
+  // can happen when memory allocation fails during the generation of
+  // the default band-limited tables.
+  if (!periodic_wave) {
+    return false;
+  }
+
+  SetPeriodicWave(periodic_wave->handler());
   type_ = type;
   return true;
 }
@@ -290,7 +294,8 @@ bool OscillatorHandler::CalculateSampleAccuratePhaseIncrements(
 
   bool has_sample_accurate_values = false;
   bool has_frequency_changes = false;
-  base::span<float> phase_increments = phase_increments_.as_span();
+  base::span<float> phase_increments =
+      phase_increments_.as_span().first(frames_to_process);
 
   float final_scale = periodic_wave_->RateScale();
 
@@ -300,8 +305,7 @@ bool OscillatorHandler::CalculateSampleAccuratePhaseIncrements(
 
     // Get the sample-accurate frequency values and convert to phase increments.
     // They will be converted to phase increments below.
-    frequency_->CalculateSampleAccurateValues(
-        phase_increments_.as_span().first(frames_to_process));
+    frequency_->CalculateSampleAccurateValues(phase_increments);
   } else {
     // Handle ordinary parameter changes if there are no scheduled changes.
     float frequency = frequency_->FinalValue();
@@ -320,16 +324,14 @@ bool OscillatorHandler::CalculateSampleAccuratePhaseIncrements(
 
     // Convert from cents to rate scalar.
     float k = 1.0 / 1200;
-    vector_math::Vsmul(detune_values.data(), 1, &k, detune_values.data(), 1,
-                       frames_to_process);
+    vector_math::Vsmul(detune_values, k, detune_values);
     for (unsigned i = 0; i < frames_to_process; ++i) {
       detune_values[i] = std::exp2(detune_values[i]);
     }
 
     if (has_frequency_changes) {
       // Multiply frequencies by detune scalings.
-      vector_math::Vmul(detune_values.data(), 1, phase_increments.data(), 1,
-                        phase_increments.data(), 1, frames_to_process);
+      vector_math::Vmul(detune_values, phase_increments, phase_increments);
     }
   } else {
     // Handle ordinary parameter changes if there are no scheduled
@@ -342,8 +344,7 @@ bool OscillatorHandler::CalculateSampleAccuratePhaseIncrements(
   if (has_sample_accurate_values) {
     ClampFrequency(phase_increments, Context()->sampleRate() / 2);
     // Convert from frequency to wavetable increment.
-    vector_math::Vsmul(phase_increments.data(), 1, &final_scale,
-                       phase_increments.data(), 1, frames_to_process);
+    vector_math::Vsmul(phase_increments, final_scale, phase_increments);
   }
 
   return has_sample_accurate_values;
@@ -354,7 +355,7 @@ bool OscillatorHandler::CalculateSampleAccuratePhaseIncrements(
 // virtual_read_index.  The scalar version will do the necessary processing.
 std::tuple<int, double> OscillatorHandler::ProcessKRateVector(
     int n,
-    float* dest_p,
+    base::span<float> destination,
     double virtual_read_index,
     float frequency,
     float rate_scale) const {
@@ -365,7 +366,7 @@ std::tuple<int, double> OscillatorHandler::ProcessKRateVector(
 
 #if !(defined(ARCH_CPU_X86_FAMILY) || defined(CPU_ARM_NEON))
 double OscillatorHandler::ProcessARateVectorKernel(
-    float* dest_p,
+    base::span<float> destination,
     double virtual_read_index,
     base::span<const float> phase_increments,
     unsigned periodic_wave_size,
@@ -381,6 +382,8 @@ double OscillatorHandler::ProcessARateVectorKernel(
     // Increment is fairly large, so we're doing no more than about 3
     // points between each wave table entry. Assume linear
     // interpolation between points is good enough.
+    double interpolation_factor =
+        static_cast<float>(virtual_read_index) - read_index_0;
     unsigned read_index2 = read_index_0 + 1;
 
     // Contain within valid range.
@@ -393,8 +396,6 @@ double OscillatorHandler::ProcessARateVectorKernel(
     float sample2_higher = higher_wave_data[m][read_index2];
 
     // Linearly interpolate within each table (lower and higher).
-    double interpolation_factor =
-        static_cast<float>(virtual_read_index) - read_index_0;
     // Doing linear interpolation via x0 + f*(x1-x0) gives slightly
     // different results from (1-f)*x0 + f*x1, but requires fewer
     // operations.  This causes a very slight decrease in SNR (< 0.05 dB) in
@@ -409,7 +410,7 @@ double OscillatorHandler::ProcessARateVectorKernel(
     float sample = sample_higher + table_interpolation_factor[m] *
                                        (sample_lower - sample_higher);
 
-    dest_p[m] = sample;
+    destination[m] = sample;
 
     // Increment virtual read index and wrap virtualReadIndex into the range
     // 0 -> periodicWaveSize.
@@ -424,7 +425,7 @@ double OscillatorHandler::ProcessARateVectorKernel(
 
 double OscillatorHandler::ProcessKRateScalar(int start,
                                              int n,
-                                             float* dest_p,
+                                             base::span<float> destination,
                                              double virtual_read_index,
                                              float frequency,
                                              float rate_scale) const {
@@ -445,8 +446,10 @@ double OscillatorHandler::ProcessKRateScalar(int start,
   for (int k = start; k < n; ++k) {
     // Get indices for the current and next sample, and contain them within the
     // valid range
-    const unsigned read_index_0 =
-        static_cast<unsigned>(virtual_read_index) & read_index_mask;
+    unsigned read_index_0 = static_cast<unsigned>(virtual_read_index);
+    const float interpolation_factor =
+        static_cast<float>(virtual_read_index) - read_index_0;
+    read_index_0 &= read_index_mask;
     const unsigned read_index_1 = (read_index_0 + 1) & read_index_mask;
 
     const float sample1_lower = lower_wave_data[read_index_0];
@@ -455,8 +458,6 @@ double OscillatorHandler::ProcessKRateScalar(int start,
     const float sample2_higher = higher_wave_data[read_index_1];
 
     // Linearly interpolate within each table (lower and higher).
-    const float interpolation_factor =
-        static_cast<float>(virtual_read_index) - read_index_0;
     const float sample_higher =
         sample1_higher +
         interpolation_factor * (sample2_higher - sample1_higher);
@@ -467,7 +468,7 @@ double OscillatorHandler::ProcessKRateScalar(int start,
     const float sample = sample_higher + table_interpolation_factor *
                                              (sample_lower - sample_higher);
 
-    UNSAFE_TODO(dest_p[k]) = sample;
+    destination[k] = sample;
 
     // Increment virtual read index and wrap virtualReadIndex into the range
     // 0 -> periodicWaveSize.
@@ -480,7 +481,7 @@ double OscillatorHandler::ProcessKRateScalar(int start,
 }
 
 double OscillatorHandler::ProcessKRate(int n,
-                                       float* dest_p,
+                                       base::span<float> destination,
                                        double virtual_read_index) const {
   const unsigned periodic_wave_size = periodic_wave_->PeriodicWaveSize();
   const double inv_periodic_wave_size = 1.0 / periodic_wave_size;
@@ -501,17 +502,17 @@ double OscillatorHandler::ProcessKRate(int n,
   const float incr = frequency * rate_scale;
 
   if (incr >= kInterpolate2Point) {
-    int k;
+    int k = 0;
     double v_index = virtual_read_index;
 
     std::tie(k, v_index) =
-        ProcessKRateVector(n, dest_p, v_index, frequency, rate_scale);
+        ProcessKRateVector(n, destination, v_index, frequency, rate_scale);
 
     if (k < n) {
       // In typical cases, this won't be run because the number of frames is 128
       // so the vector version will process all the samples.
       v_index =
-          ProcessKRateScalar(k, n, dest_p, v_index, frequency, rate_scale);
+          ProcessKRateScalar(k, n, destination, v_index, frequency, rate_scale);
     }
 
     // Recompute to reduce round-off introduced when processing the samples
@@ -525,7 +526,7 @@ double OscillatorHandler::ProcessKRate(int n,
           virtual_read_index, fabs(incr), read_index_mask,
           table_interpolation_factor, lower_wave_data, higher_wave_data);
 
-      *UNSAFE_TODO(dest_p++) = sample;
+      destination[k] = sample;
 
       // Increment virtual read index and wrap virtualReadIndex into the range
       // 0 -> periodicWaveSize.
@@ -540,7 +541,7 @@ double OscillatorHandler::ProcessKRate(int n,
 
 std::tuple<int, double> OscillatorHandler::ProcessARateVector(
     int n,
-    float* destination,
+    base::span<float> destination,
     double virtual_read_index,
     base::span<const float> phase_increments) const {
   float rate_scale = periodic_wave_->RateScale();
@@ -576,7 +577,7 @@ std::tuple<int, double> OscillatorHandler::ProcessARateVector(
     // to call DoInterpolation to handle it correctly.
     if (is_big_increment) {
       virtual_read_index = ProcessARateVectorKernel(
-          UNSAFE_TODO(destination + k), virtual_read_index,
+          destination.subspan(k), virtual_read_index,
           phase_increments.subspan(k), periodic_wave_size, lower_wave_data,
           higher_wave_data, table_interpolation_factor);
     } else {
@@ -586,7 +587,7 @@ std::tuple<int, double> OscillatorHandler::ProcessARateVector(
                             read_index_mask, table_interpolation_factor[m],
                             lower_wave_data[m], higher_wave_data[m]);
 
-        UNSAFE_TODO(destination[k + m]) = sample;
+        destination[k + m] = sample;
 
         // Increment virtual read index and wrap virtualReadIndex into the range
         // 0 -> periodicWaveSize.
@@ -604,7 +605,7 @@ std::tuple<int, double> OscillatorHandler::ProcessARateVector(
 double OscillatorHandler::ProcessARateScalar(
     int k,
     int n,
-    float* destination,
+    base::span<float> destination,
     double virtual_read_index,
     base::span<const float> phase_increments) const {
   float rate_scale = periodic_wave_->RateScale();
@@ -629,7 +630,7 @@ double OscillatorHandler::ProcessARateScalar(
                                    read_index_mask, table_interpolation_factor,
                                    lower_wave_data, higher_wave_data);
 
-    UNSAFE_TODO(destination[m]) = sample;
+    destination[m] = sample;
 
     // Increment virtual read index and wrap virtualReadIndex into the range
     // 0 -> periodicWaveSize.
@@ -643,17 +644,13 @@ double OscillatorHandler::ProcessARateScalar(
 
 double OscillatorHandler::ProcessARate(
     int n,
-    float* destination,
+    base::span<float> destination,
     double virtual_read_index,
     base::span<float> phase_increments) const {
   int frames_processed = 0;
 
-// TODO(crbug.com/489740366): OscillatorNode is producing incorrect
-// results with NEON enabled.
-#if !defined(CPU_ARM_NEON)
   std::tie(frames_processed, virtual_read_index) =
       ProcessARateVector(n, destination, virtual_read_index, phase_increments);
-#endif  // !defined(CPU_ARM_NEON)
 
   virtual_read_index = ProcessARateScalar(frames_processed, n, destination,
                                           virtual_read_index, phase_increments);
@@ -683,15 +680,15 @@ void OscillatorHandler::Process(uint32_t frames_to_process) {
     return;
   }
 
-  // We must access m_periodicWave only inside the lock.
-  if (!periodic_wave_.Get()) {
+  // We must access `periodic_wave_` only inside the lock.
+  if (!periodic_wave_) {
     output_bus->Zero();
     return;
   }
 
-  size_t quantum_frame_offset;
-  uint32_t non_silent_frames_to_process;
-  double start_frame_offset;
+  size_t quantum_frame_offset = 0;
+  uint32_t non_silent_frames_to_process = 0;
+  double start_frame_offset = 0.0;
 
   std::tie(quantum_frame_offset, non_silent_frames_to_process,
            start_frame_offset) =
@@ -703,8 +700,6 @@ void OscillatorHandler::Process(uint32_t frames_to_process) {
   }
 
   unsigned periodic_wave_size = periodic_wave_->PeriodicWaveSize();
-
-  float* dest_p = output_bus->Channel(0)->MutableData();
 
   DCHECK_LE(quantum_frame_offset, frames_to_process);
 
@@ -734,27 +729,30 @@ void OscillatorHandler::Process(uint32_t frames_to_process) {
   auto phase_increments = phase_increments_.as_span();
 
   // Start rendering at the correct offset.
-  UNSAFE_TODO(dest_p += quantum_frame_offset);
-  int n = non_silent_frames_to_process;
+  size_t destination_index = quantum_frame_offset;
+  unsigned n = non_silent_frames_to_process;
 
   // If startFrameOffset is not 0, that means the oscillator doesn't actually
   // start at quantumFrameOffset, but just past that time.  Adjust destP and n
   // to reflect that, and adjust virtualReadIndex to start the value at
   // startFrameOffset.
   if (start_frame_offset > 0) {
-    UNSAFE_TODO(++dest_p);
+    ++destination_index;
     --n;
     virtual_read_index += (1 - start_frame_offset) * frequency * rate_scale;
-    DCHECK(virtual_read_index < periodic_wave_size);
+    DCHECK_LT(virtual_read_index, periodic_wave_size);
   } else if (start_frame_offset < 0) {
     virtual_read_index = -start_frame_offset * frequency * rate_scale;
   }
 
   if (has_sample_accurate_values) {
-    virtual_read_index =
-        ProcessARate(n, dest_p, virtual_read_index, phase_increments);
+    virtual_read_index = ProcessARate(
+        n, output_bus->Channel(0)->MutableSpan().subspan(destination_index, n),
+        virtual_read_index, phase_increments);
   } else {
-    virtual_read_index = ProcessKRate(n, dest_p, virtual_read_index);
+    virtual_read_index = ProcessKRate(
+        n, output_bus->Channel(0)->MutableSpan().subspan(destination_index, n),
+        virtual_read_index);
   }
 
   virtual_read_index_ = virtual_read_index;
@@ -762,18 +760,21 @@ void OscillatorHandler::Process(uint32_t frames_to_process) {
   output_bus->ClearSilentFlag();
 }
 
-void OscillatorHandler::SetPeriodicWave(PeriodicWaveImpl* periodic_wave) {
+void OscillatorHandler::SetPeriodicWave(
+    scoped_refptr<const PeriodicWaveHandler> periodic_wave) {
   DCHECK(IsMainThread());
   DCHECK(periodic_wave);
 
   // This synchronizes with process().
   base::AutoLock process_locker(process_lock_);
-  periodic_wave_ = periodic_wave;
+  // Swap so that any destruction of the previous `PeriodicWaveHandler` occurs
+  // outside `process_lock_` when `periodic_wave` goes out of scope.
+  std::swap(periodic_wave_, periodic_wave);
   type_ = CUSTOM;
 }
 
 bool OscillatorHandler::PropagatesSilence() const {
-  return !IsPlayingOrScheduled() || HasFinished() || !periodic_wave_;
+  return !IsPlayingOrScheduled() || HasFinished();
 }
 
 base::WeakPtr<AudioScheduledSourceHandler> OscillatorHandler::AsWeakPtr() {

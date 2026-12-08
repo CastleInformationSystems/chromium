@@ -318,6 +318,15 @@ inline constexpr char kInputVoiceIsolationEnabled[] =
 inline constexpr char kInputVoiceIsolationPreferredEffect[] =
     "ash.input_voice_isolation_preferred_effect";
 
+// A boolean pref that controls whether audio focus enforcement (audio ducking)
+// is enabled.
+inline constexpr char kAudioFocusEnforcementEnabled[] =
+    "ash.audio_focus_enforcement_enabled";
+
+// A boolean pref that controls whether Krisp noise cancellation is enabled.
+inline constexpr char kInputKrispNoiseCancellationEnabled[] =
+    "ash.input_krisp_noise_cancellation_enabled";
+
 // A boolean pref that controls whether input noise cancellation is enabled.
 inline constexpr char kInputNoiseCancellationEnabled[] =
     "ash.input_noise_cancellation_enabled";
@@ -365,6 +374,10 @@ inline constexpr char kShortcutCustomizationOverrides[] =
 // possible to check sync state to see if the user enabled it.
 inline constexpr char kSyncOobeCompleted[] = "sync.oobe_completed";
 
+// Boolean pref controlling whether the OS wallpaper is synced across the
+// user's ChromeOS devices.
+inline constexpr char kSyncOsWallpaper[] = "sync.os_wallpaper";
+
 // A string representing the last version of Chrome that System Web Apps were
 // updated for.
 inline constexpr char kSystemWebAppLastUpdateVersion[] =
@@ -406,10 +419,14 @@ inline constexpr char kLoginDisplayPasswordButtonEnabled[] =
 inline constexpr char kLoginExtensionApiCanLockManagedGuestSession[] =
     "extensions_api.login.can_lock_managed_guest_session";
 
-// Boolean pref indicating whether the user has enabled Suggested Content in
-// OS settings > Privacy > "Suggest new content to explore".
-inline constexpr char kSuggestedContentEnabled[] =
-    "settings.suggested_content_enabled";
+// A string pref stored in local state. Set and read by extensions using the
+// chrome.login API.
+inline constexpr char kLoginExtensionApiDataForNextLoginAttempt[] =
+    "extensions_api.login.data_for_next_login_attempt";
+
+// A dictionary pref of the echo offer check flag. It sets offer info when
+// an offer is checked.
+inline constexpr char kEchoCheckedOffers[] = "EchoCheckedOffers";
 
 // Boolean value indicating the user has hidden the launcher continue section
 // (usually because they want more visual space available for apps).
@@ -461,6 +478,10 @@ inline constexpr char kAccessibilityLargeCursorEnabled[] =
 // An integer pref that specifies the size of large cursor for accessibility.
 inline constexpr char kAccessibilityLargeCursorDipSize[] =
     "settings.a11y.large_cursor_dip_size";
+// A boolean pref which determines whether the shake cursor to locate feature
+// is enabled.
+inline constexpr char kAccessibilityShakeToLocateEnabled[] =
+    "settings.a11y.shake_to_locate_enabled";
 // A boolean pref which determines whether the bounce keys feature is enabled.
 inline constexpr char kAccessibilityBounceKeysEnabled[] =
     "settings.a11y.bounce_keys_enabled";
@@ -975,6 +996,30 @@ inline constexpr char kAccessibilityFaceGazeCursorControlEnabledSentinel[] =
 inline constexpr char kAccessibilityFaceGazeActionsEnabledSentinel[] =
     "settings.a11y.face_gaze.actions_enabled_sentinel";
 
+// A boolean pref which determines whether Hover Text is enabled.
+inline constexpr char kAccessibilityHoverTextEnabled[] =
+    "settings.a11y.hover_text.enabled";
+// A boolean pref which determines whether Hover Text follows keyboard focus
+// (Tab / arrow key navigation) in addition to pointer and touch hover.
+inline constexpr char kAccessibilityHoverTextFollowKeyboardFocus[] =
+    "settings.a11y.hover_text.follow_keyboard_focus";
+// A double pref which determines the text magnification scale factor for the
+// Hover Text bubble.
+inline constexpr char kAccessibilityHoverTextFontScale[] =
+    "settings.a11y.hover_text.scale";
+// An integer pref which determines the font style for the Hover Text bubble.
+// Maps to ash::HoverTextFontStyle.
+inline constexpr char kAccessibilityHoverTextFontStyle[] =
+    "settings.a11y.hover_text.font_style";
+// A boolean pref which determines whether a highlight focus ring is drawn
+// around the hovered element when Hover Text is active.
+inline constexpr char kAccessibilityHoverTextFocusRingEnabled[] =
+    "settings.a11y.hover_text.highlight_enabled";
+// A boolean pref which determines whether Hover Text speaks hovered text aloud
+// using ChromeOS Text-to-Speech (TTS).
+inline constexpr char kAccessibilityHoverTextTtsEnabled[] =
+    "settings.a11y.hover_text.tts_enabled";
+
 // A boolean pref which determines whether the accessibility menu shows
 // regardless of the state of a11y features.
 inline constexpr char kShouldAlwaysShowAccessibilityMenu[] =
@@ -1101,6 +1146,18 @@ inline constexpr char kSecondaryDisplays[] =
 // managed guest session should be stored in local state.
 inline constexpr char kAllowMGSToStoreDisplayProperties[] =
     "settings.display.allow_mgs_to_store";
+// A boolean pref. If set to true, the Unified Desktop feature is made
+// available and turned on by default, which allows applications to span
+// multiple screens. Users may turn the feature off and on in the settings
+// while this is set to true.
+inline constexpr char kUnifiedDesktopEnabledByDefault[] =
+    "settings.display.unified_desktop_enabled_by_default";
+// A boolean pref. If set to true, the Exclude Display in Mirror Mode feature
+// is made available to the user, which allows a display to be excluded in
+// mirror mode. Users may turn the feature off and on in the settings while
+// this is set to true.
+inline constexpr char kAllowExcludeDisplayInMirrorMode[] =
+    "settings.display.allow_exclude_display_in_mirror_mode";
 
 // A list of all displays used by the user and reported to popularity metrics.
 const char kDisplayPopularityUserReportedDisplays[] =
@@ -1244,10 +1301,7 @@ inline constexpr char kMessageCenterLockScreenMode[] =
 
 // Value of each options of the lock screen notification settings. They are
 // used the pref of ash::prefs::kMessageCenterLockScreenMode.
-inline constexpr char kMessageCenterLockScreenModeShow[] = "show";
 inline constexpr char kMessageCenterLockScreenModeHide[] = "hide";
-inline constexpr char kMessageCenterLockScreenModeHideSensitive[] =
-    "hideSensitive";
 
 // A boolean pref storing the enabled status of the ambient color feature.
 inline constexpr char kAmbientColorEnabled[] = "ash.ambient_color.enabled";
@@ -1449,6 +1503,11 @@ inline constexpr char kPowerQuickDimEnabled[] = "power.quick_dim_enabled";
 // Quick lock delay is used inside powerd to control the delay time for a screen
 // lock to happen if the user is detected to be absent.
 inline constexpr char kPowerQuickLockDelay[] = "power.quick_lock_delay.ms";
+
+// A boolean pref indicating whether the device was successfully located via a
+// remote command. Unset by default.
+inline constexpr char kDeviceCommandQueryGeolocationReported[] =
+    "ash.device_command.query_geolocation_reported";
 
 // A `TimeDelta` pref for the duration when the critical notification is
 // displayed to when no outcome has occurred yet. Updates every 15 seconds.
@@ -1743,6 +1802,14 @@ inline constexpr char kLocalAuthFactorsComplexity[] =
 inline constexpr char kAllowedLocalAuthFactors[] =
     "ash.local_auth_factors.enabled_factors";
 
+// Tracks the complexity level the user last satisfied for their password.
+inline constexpr char kLocalPasswordVerifiedComplexity[] =
+    "ash.local_auth_factors.password_verified_complexity";
+
+// Tracks the complexity level the user last satisfied for their PIN.
+inline constexpr char kLocalPinVerifiedComplexity[] =
+    "ash.local_auth_factors.pin_verified_complexity";
+
 // Dictionary prefs in local state that keeps information about detachable
 // bases - for example the last used base per user.
 inline constexpr char kDetachableBaseDevices[] = "ash.detachable_base.devices";
@@ -1827,11 +1894,6 @@ inline constexpr char kUsbPeripheralCableSpeedNotificationShown[] =
 inline constexpr char kAppListReorderNudge[] =
     "ash.launcher.app_list_reorder_nudge";
 
-// An integer pref that stores the experimental arm that the user belongs to in
-// the AppsCollections experiment. Used for metrics.
-inline constexpr char kLauncherAppsCollectionsExperimentArm[] =
-    "ash.launcher.apps_collections_experimental_arm";
-
 // A dictionary pref that stores information related to the privacy notice in
 // the continue files section for the launcher.
 inline constexpr char kLauncherFilesPrivacyNotice[] =
@@ -1891,6 +1953,11 @@ inline constexpr char kMouseReverseScroll[] = "settings.mouse.reverse_scroll";
 inline constexpr char kMultipasteMenuLastTimeShown[] =
     "ash.clipboard.multipaste_menu.last_time_shown";
 
+// An integer pref that indicates whether Clipboard History is enabled by
+// policy. Values correspond to `clipboard_history_util::PolicyValue`.
+inline constexpr char kClipboardHistoryEnabled[] =
+    "ash.clipboard.history_enabled";
+
 // A dictionary storing the number of times and most recent time the multipaste
 // contextual nudge was shown.
 inline constexpr char kMultipasteNudges[] = "ash.clipboard.multipaste_nudges";
@@ -1928,11 +1995,6 @@ inline constexpr char kDeviceI18nShortcutsEnabled[] =
 
 // A boolean pref which is true if Fast Pair is enabled.
 inline constexpr char kFastPairEnabled[] = "ash.fast_pair.enabled";
-
-// Boolean pref indicating a user entered Bluetooth pairing flow from a fast
-// pair entry point.
-inline constexpr char kUserPairedWithFastPair[] =
-    "ash.user.paired_with_fast_pair";
 
 // A list pref that contains predefined automation configured by policy
 // administrators.
@@ -2696,11 +2758,41 @@ inline constexpr char kExtendedUpdatesNotificationDismissed[] =
 inline constexpr char kGlanceablesTimeManagementLastExpandedBubble[] =
     "ash.glanceables_time_management.last_expanded";
 
+// String containing a space-separated list of effective DNS over HTTPS URI
+// templates. If `kDnsOverHttpsTemplatesWithIdentifiers` is set, this string is
+// the result of evaluating `kDnsOverHttpsTemplatesWithIdentifiers` against real
+// user and device data; the identity placeholders are replaced with the
+// hex-encoded hashed value of the user and device identifier. When
+// `kDnsOverHttpsTemplatesWithIdentifiers` is empty or not set,
+// `kDnsOverHttpsEffectiveTemplates` is equal to `kDnsOverHttpsTemplates`.
+// This pref is set at runtime by ash::SecureDnsManager.
+inline constexpr char kDnsOverHttpsEffectiveTemplatesChromeOS[] =
+    "dns_over_https.effective_templates_with_identifiers";
+
 // Lists of strings containing excluded and included domains for DNS-over-HTTPs.
 inline constexpr char kDnsOverHttpsExcludedDomains[] =
     "dns_over_https.excluded_domains";
 inline constexpr char kDnsOverHttpsIncludedDomains[] =
     "dns_over_https.included_domains";
+
+// String containing a space-separated list of DNS over HTTPS URI templates,
+// with placeholders for user and device identifiers, to use in secure mode or
+// automatic mode. If no templates are specified in automatic mode, we will
+// attempt discovery of DoH servers associated with the configured insecure
+// resolvers. This is very similar to kDnsOverHttpsTemplates except that on
+// ChromeOS it supports additional placeholder variables which are used to
+// transport identity information to the DNS provider. This is ignored on all
+// other platforms than ChromeOS. On ChromeOS if it exists it will override
+// kDnsOverHttpsTemplates, otherwise kDnsOverHttpsTemplates will be used. This
+// pref is controlled by an enterprise policy.
+inline constexpr char kDnsOverHttpsTemplatesWithIdentifiers[] =
+    "dns_over_https.templates_with_identifiers";
+
+// String containing a salt value. This is used together with
+// kDnsOverHttpsTemplatesWithIdentifiers, only. The value will be used as a salt
+// to a hash applied to the various identity variables to prevent dictionary
+// attacks. This pref is controlled by an enterprise policy.
+inline constexpr char kDnsOverHttpsSalt[] = "dns_over_https.salt";
 
 // Dictionary pref representing information related to whether the Graduation
 // app should be enabled for a user. This corresponds to the policy defined in
@@ -2752,6 +2844,10 @@ inline constexpr char kAppListPreferredOrder[] = "app_list.preferred_order";
 // up the device.
 inline constexpr char kDeviceWeeklyScheduledSuspend[] =
     "device_weekly_scheduled_suspend";
+// The delay in milliseconds before the device re-suspends during a scheduled
+// suspend interval if woken up manually.
+inline constexpr char kDeviceWeeklyScheduledResuspendDelayMs[] =
+    "device_weekly_scheduled_resuspend_delay_ms";
 
 // Boolean pref recording whether cookie and data would be used only for
 // essential purposes.
@@ -2774,9 +2870,108 @@ inline constexpr char kFactoryResetTPMFirmwareUpdateMode[] =
 // and cannot cancel the dialog otherwise.
 inline constexpr char kForceFactoryReset[] = "ForceFactoryReset";
 
+// A boolean pref that tracks whether the user has dismissed the notification
+// warning them that their Flex device will no longer receive OS updates.
+inline constexpr char kFrozenUpdateNotificationDismissed[] =
+    "ash.frozen_update.notification_dismissed";
+
+//-----------------------------------------------------------------------------
+// User session related Prefs
+//-----------------------------------------------------------------------------
+
+// A boolean preference indicating whether user has seen first-run tutorial
+// already.
+inline constexpr char kFirstRunTutorialShown[] =
+    "settings.first_run_tutorial_shown";
+
+// A preference of the last user session length.
+inline constexpr char kLastSessionLength[] = "session.last_session_length";
+
+// A preference of the last user session type. It is used with the
+// kLastSessionLength pref below to store the last user session info
+// on shutdown so that it could be reported on the next run.
+inline constexpr char kLastSessionType[] = "session.last_session_type";
+
+// System uptime, when last logout started.
+// This is saved to file and cleared after chrome process starts.
+inline constexpr char kLogoutStartedLast[] = "chromeos.logout-started";
+
+// Holds the maximum session time in milliseconds. If this pref is set, the
+// user is logged out when the maximum session time is reached. The user is
+// informed about the remaining time by a countdown timer shown in the ash
+// system tray.
+inline constexpr char kSessionLengthLimit[] = "session.length_limit";
+
+// A preference to keep track of the session start time. If the session length
+// limit is configured to start running after initial user activity has been
+// observed, the pref is set after the first user activity in a session.
+// Otherwise, it is set immediately after session start. The pref is used to
+// restore the session start time after browser crashes. The time is expressed
+// as the serialization obtained from base::Time::ToInternalValue().
+inline constexpr char kSessionStartTime[] = "session.start_time";
+
+// A boolean pref indicating whether user activity has been observed in the
+// current session already. The pref is used to restore information about user
+// activity after browser crashes.
+inline constexpr char kSessionUserActivitySeen[] = "session.user_activity_seen";
+
+// Whether the session length limit should start running only after the first
+// user activity has been observed in a session.
+inline constexpr char kSessionWaitForInitialUserActivity[] =
+    "session.wait_for_initial_user_activity";
+
+// Boolean preference that triggers chrome://settings/syncSetup to be opened
+// on user session start.
+inline constexpr char kShowSyncSettingsOnSessionStart[] =
+    "start_sync_settings_on_session_start";
+
+// A boolean pref that when set to true, prevents the browser window from
+// launching at the start of the session.
+inline constexpr char kStartupBrowserWindowLaunchSuppressed[] =
+    "startup_browser_window_launch_suppressed";
+
+// Boolean pref indicating whether someone can cast to the device.
+inline constexpr char kCastReceiverEnabled[] = "cast_receiver.enabled";
+
+// List pref containing extension IDs that are exempt from the restricted
+// managed guest session clean-up procedure.
+inline constexpr char
+    kRestrictedManagedGuestSessionExtensionCleanupExemptList[] =
+        "restricted_managed_guest_session_extension_cleanup_exempt_list";
+
+//-----------------------------------------------------------------------------
+// Login screen related Prefs
+//-----------------------------------------------------------------------------
+
+// Boolean pref indicating whether the message displayed on the login screen for
+// the managed guest session should be the full warning or not.
+// True means the full warning should be displayed.
+// False means the normal warning should be displayed.
+// It's true by default, unless it's ensured that all extensions are "safe".
+inline constexpr char kManagedSessionUseFullLoginWarning[] =
+    "managed_session.use_full_warning";
+
+//-----------------------------------------------------------------------------
+// Automatic reboot related Prefs
+//-----------------------------------------------------------------------------
+
+// Whether an automatic reboot should be scheduled when an update has been
+// applied and a reboot is required to complete the update process.
+inline constexpr char kRebootAfterUpdate[] =
+    "automatic_reboot.reboot_after_update";
+
+// The length of device uptime after which an automatic reboot is scheduled,
+// expressed in seconds.
+inline constexpr char kUptimeLimit[] = "automatic_reboot.uptime_limit";
+
 //-----------------------------------------------------------------------------
 // Kiosk related Prefs
 //-----------------------------------------------------------------------------
+
+// A boolean pref which determines whether admin-installed Chrome Apps are
+// allowed to run despite deprecation.
+inline constexpr char kAdminInstalledChromeAppsForceAllowed[] =
+    "admin_installed_chrome_apps_force_allowed";
 
 // A boolean pref to change the kiosk active WiFi credentials scope from in
 // session level to the device level.
@@ -2803,6 +2998,10 @@ inline constexpr char kKioskChromeAppsForceAllowed[] =
 // This setting resides in local state.
 inline constexpr char kKioskMetrics[] = "kiosk-metrics";
 
+// A boolean pref that controls whether pinch-to-zoom is allowed in kiosk mode.
+inline constexpr char kKioskPinchToZoomAllowed[] =
+    "policy.kiosk_pinch_to_zoom_allowed";
+
 // A boolean pref which determines whether kiosk troubleshooting tools are
 // enabled.
 inline constexpr char kKioskTroubleshootingToolsEnabled[] =
@@ -2817,6 +3016,53 @@ inline constexpr char kKioskWebAppOfflineEnabled[] =
 // browser window.
 inline constexpr char kNewWindowsInKioskAllowed[] =
     "new_windows_in_kiosk_allowed";
+
+//-----------------------------------------------------------------------------
+// Internationalization/locale related Prefs
+//-----------------------------------------------------------------------------
+
+// List of locales the UI is allowed to be displayed in by policy. The list is
+// empty if no restriction is being enforced.
+inline constexpr char kAllowedLanguages[] = "intl.allowed_languages";
+
+// Locale accepted by user.  Non-syncable.
+// Used to determine whether we need to show Locale Change notification.
+inline constexpr char kApplicationLocaleAccepted[] = "intl.app_locale_accepted";
+
+// Non-syncable item.
+// It is used in two distinct ways.
+// (1) Used for two-step initialization of locale in ChromeOS
+//     because synchronization of kApplicationLocale is not instant.
+// (2) Used to detect locale change.  Locale change is detected by
+//     LocaleChangeGuard in case values of kApplicationLocaleBackup and
+//     kApplicationLocale are both non-empty and differ.
+// Following is a table showing how state of those prefs may change upon
+// common real-life use cases:
+//                                  AppLocale Backup Accepted
+// Initial login                       -        A       -
+// Sync                                B        A       -
+// Accept (B)                          B        B       B
+// -----------------------------------------------------------
+// Initial login                       -        A       -
+// No sync and second login            A        A       -
+// Change options                      B        B       -
+// -----------------------------------------------------------
+// Initial login                       -        A       -
+// Sync                                A        A       -
+// Locale changed on login screen      A        C       -
+// Accept (A)                          A        A       A
+// -----------------------------------------------------------
+// Initial login                       -        A       -
+// Sync                                B        A       -
+// Revert                              A        A       -
+inline constexpr char kApplicationLocaleBackup[] = "intl.app_locale_backup";
+
+// A string pref with initial locale set in VPD or manifest.
+inline constexpr char kInitialLocale[] = "intl.initial_locale";
+
+// Locale preference of device' owner.  ChromeOS device appears in this locale
+// after startup/wakeup/signout.
+inline constexpr char kOwnerLocale[] = "intl.owner_locale";
 
 //-----------------------------------------------------------------------------
 // Language related Prefs
@@ -2870,6 +3116,32 @@ inline constexpr char kLanguageShouldMergeInputMethods[] =
     "settings.language.merge_input_methods";
 
 //-----------------------------------------------------------------------------
+// Input related Prefs
+//-----------------------------------------------------------------------------
+
+// The hardware keyboard layout of the device. This should look like
+// "xkb:us::eng".
+inline constexpr char kHardwareKeyboardLayout[] = "intl.hardware_keyboard";
+
+// A boolean pref set to true if the virtual keyboard should be enabled.
+inline constexpr char kTouchVirtualKeyboardEnabled[] =
+    "ui.touch_virtual_keyboard_enabled";
+
+// A boolean pref to enable virtual keyboard smart visibility.
+inline constexpr char kVirtualKeyboardSmartVisibilityEnabled[] =
+    "ui.virtual_keyboard_smart_visibility_enabled";
+
+//-----------------------------------------------------------------------------
+// Mobile data related Prefs
+//-----------------------------------------------------------------------------
+
+// A boolean pref of whether to show mobile data first-use warning notification.
+// Note: 3g in the name is for legacy reasons. The pref was added while only 3G
+// mobile data was supported.
+inline constexpr char kShowMobileDataNotification[] =
+    "settings.internet.mobile.show_3g_promo_notification";
+
+//-----------------------------------------------------------------------------
 // Clock/Timezone related Prefs
 //-----------------------------------------------------------------------------
 
@@ -2908,8 +3180,166 @@ inline constexpr char kUse24HourClock[] = "settings.clock.use_24hour_clock";
 inline constexpr char kUserTimezone[] = "settings.timezone";
 
 //-----------------------------------------------------------------------------
+// Power related Prefs
+//-----------------------------------------------------------------------------
+
+// Integer pref used by the metrics::DailyEvent owned by
+// ash::PowerMetricsReporter.
+inline constexpr char kPowerMetricsDailySample[] = "power.metrics.daily_sample";
+
+//-----------------------------------------------------------------------------
+// Kerberos related Prefs
+//-----------------------------------------------------------------------------
+
+// Dictionary specifying a pre-set list of Kerberos accounts.
+// Tied to KerberosAccounts policy.
+inline constexpr char kKerberosAccounts[] = "kerberos.accounts";
+
+// Used by KerberosCredentialsManager to remember which account is currently
+// active (empty if none) and to determine whether to wake up the Kerberos
+// daemon on session startup.
+inline constexpr char kKerberosActivePrincipalName[] =
+    "kerberos.active_principal_name";
+
+// Boolean whether users may add new Kerberos accounts.
+// Tied to KerberosAddAccountsAllowed policy.
+inline constexpr char kKerberosAddAccountsAllowed[] =
+    "kerberos.add_accounts_allowed";
+
+// Used by KerberosAccountsHandler to prefill kerberos krb5 config for
+// manually creating new tickets.
+// Tied to KerberosCustomPrefilledConfig policy.
+inline constexpr char kKerberosCustomPrefilledConfig[] =
+    "kerberos.custom_prefilled_config";
+
+// Used by KerberosAccountsHandler to prefill kerberos domain in
+// username field of "Add a ticket" UI window.
+// Tied to KerberosDomainAutocomplete policy.
+inline constexpr char kKerberosDomainAutocomplete[] =
+    "kerberos.domain_autocomplete";
+
+// Boolean whether Kerberos functionality is enabled.
+inline constexpr char kKerberosEnabled[] = "kerberos.enabled";
+
+// Boolean whether Kerberos daemon supports remembering passwords.
+// Tied to KerberosRememberPasswordEnabled policy.
+inline constexpr char kKerberosRememberPasswordEnabled[] =
+    "kerberos.remember_password_enabled";
+
+// Used by KerberosAccountsHandler to decide if the custom default configuration
+// should be prefilled.
+// Tied to KerberosUseCustomPrefilledConfig policy.
+inline constexpr char kKerberosUseCustomPrefilledConfig[] =
+    "kerberos.use_custom_prefilled_config";
+
+//-----------------------------------------------------------------------------
+// Certificate related Prefs
+//-----------------------------------------------------------------------------
+
+inline constexpr char kRequiredClientCertificateForUser[] =
+    "required_client_certificate_for_user";
+inline constexpr char kRequiredClientCertificateForDevice[] =
+    "required_client_certificate_for_device";
+inline constexpr char kCertificateProvisioningStateForUser[] =
+    "cert_provisioning_user_state";
+inline constexpr char kCertificateProvisioningStateForDevice[] =
+    "cert_provisioning_device_state";
+
+// A boolean preference that will be registered in local_state prefs to track
+// migration of permissions on device-wide key pairs and will be registered in
+// Profile prefs to track migration of permissions on user-owned key pairs.
+inline constexpr char kKeyPermissionsOneTimeMigrationDone[] =
+    "key_permissions_one_time_migration_done";
+
+// A dictionary pref mapping public keys that identify platform keys to its
+// properties like whether it's meant for corporate usage.
+inline constexpr char kPlatformKeys[] = "platform_keys";
+
+//-----------------------------------------------------------------------------
+// TPM related Prefs
+//-----------------------------------------------------------------------------
+
+// Boolean pref indicating whether the user has previously dismissed the
+// one-time notification indicating the need for a cleanup powerwash after TPM
+// firmware update that didn't flush the TPM SRK.
+inline constexpr char kTPMFirmwareUpdateCleanupDismissed[] =
+    "tpm_firmware_update.cleanup_dismissed";
+
+// Boolean pref indicating whether the notification informing the user that an
+// auto-update that will clear all the user data at next reboot was shown.
+inline constexpr char kTPMUpdateOnNextRebootNotificationShown[] =
+    "tpm_auto_update.update_on_reboot_notification_shown";
+
+// Int64 pref indicating the time in microseconds since Windows epoch
+// (1601-01-01 00:00:00 UTC) when the notification informing the user about a
+// planned TPM update that will clear all user data was shown. If the
+// notification was not yet shown the pref holds the value Time::Min().
+inline constexpr char kTPMUpdatePlannedNotificationShownTime[] =
+    "tpm_auto_update.planned_notification_shown_time";
+
+//-----------------------------------------------------------------------------
+// Kcer related Prefs
+//-----------------------------------------------------------------------------
+
+// A boolean preference that is registered in user prefs to tracks that at least
+// one PKCS#12 certificate+key pair was dual written into NSS software-backed
+// slot and Chaps. This is a part of the experiment to import PKCS#12 files into
+// Chaps user slot instead of NSS and if the copy from Chaps will not work this
+// preference will be used to decide when a clean up is needed to delete
+// non-working certificates+keys.
+inline constexpr char kNssChapsDualWrittenCertsExist[] =
+    "nss_chaps_dual_written_certs_exist";
+
+//-----------------------------------------------------------------------------
+// CryptAuth related Prefs
+//-----------------------------------------------------------------------------
+
+// Device identifier used by CryptAuth stored in local state. This ID is
+// combined with a user ID before being registered with the CryptAuth server,
+// so it can't correlate users on the same device.
+// Note: This constant was previously specific to EasyUnlock, so the string
+//       constant contains "easy_unlock".
+inline constexpr char kCryptAuthDeviceId[] = "easy_unlock.device_id";
+
+// The most recently retrieved Instance ID and Instance ID token for the app ID,
+// "com.google.chrome.cryptauth", used by the CryptAuth client. These prefs are
+// used to track how often (if ever) the Instance ID and Instance ID token
+// rotate because CryptAuth assumes the Instance ID is static.
+inline constexpr char kCryptAuthInstanceId[] = "cryptauth.instance_id";
+inline constexpr char kCryptAuthInstanceIdToken[] =
+    "cryptauth.instance_id_token";
+
+//-----------------------------------------------------------------------------
+// RLZ related Prefs
+//-----------------------------------------------------------------------------
+
+// The RLZ brand code, if enabled.
+inline constexpr char kRLZBrand[] = "rlz.brand";
+
+// Whether RLZ pings are disabled.
+inline constexpr char kRLZDisabled[] = "rlz.disabled";
+
+//-----------------------------------------------------------------------------
+// Network related Prefs
+//-----------------------------------------------------------------------------
+
+// Dictionary indicating current network bandwidth throttling settings.
+// Contains a boolean (is throttling enabled) and two integers (upload rate
+// and download rate in kbits/s to throttle to)
+inline constexpr char kNetworkThrottlingEnabled[] = "net.throttling_enabled";
+
+// String user profile pref that contains the host and port of the local
+// proxy which tunnels user traffic, in the format <address>:<proxy>. Only set
+// when System-proxy and ARC++ are enabled by policy.
+inline constexpr char kSystemProxyUserTrafficHostAndPort[] =
+    "system_proxy.user_traffic_host_and_port";
+
+//-----------------------------------------------------------------------------
 // File manager/file system related Prefs
 //-----------------------------------------------------------------------------
+
+// Whether the user can remove OneDrive.
+inline constexpr char kAllowUserToRemoveODFS[] = "allow_user_to_remove_odfs";
 
 // Map of default tasks, associated by MIME type.
 inline constexpr char kDefaultTasksByMimeType[] =
@@ -2931,6 +3361,20 @@ inline constexpr char kDefaultHandlersForFileExtensions[] =
 inline constexpr char kFilesAppDefaultLocation[] =
     "filebrowser.default_location";
 
+// List of mounted file systems via the File System Provider API. Used to
+// restore them after a reboot.
+inline constexpr char kFileSystemProviderMounted[] =
+    "file_system_provider.mounted";
+
+// Pref that contains the value of the GoogleWorkspaceCloudUpload policy.
+inline constexpr char kGoogleWorkspaceCloudUpload[] =
+    "filebrowser.office.google_workspace_cloud_upload";
+
+// A boolean pref which turns on Advanced Filesystem
+// (USB support, SD card, etc).
+inline constexpr char kLabsAdvancedFilesystemEnabled[] =
+    "settings.labs.advanced_filesystem";
+
 // Pref that contains the value of the LocalUserFilesAllowed policy.
 inline constexpr char kLocalUserFilesAllowed[] =
     "filebrowser.local_user_files_allowed";
@@ -2940,10 +3384,51 @@ inline constexpr char kLocalUserFilesAllowed[] =
 inline constexpr char kLocalUserFilesMigrationDestination[] =
     "filebrowser.local_user_files_migration_destination";
 
+// Whether M365 has been already been set as default to open supported links.
+inline constexpr char kM365SupportedLinkDefaultSet[] =
+    "filebrowser.m365_supported_link_default_set";
+
+// Pref that contains the value of the MicrosoftOfficeCloudUpload policy.
+inline constexpr char kMicrosoftOfficeCloudUpload[] =
+    "filebrowser.office.microsoft_office_cloud_upload";
+
+// Pref that contains the value of the MicrosoftOneDriveAccountRestrictions
+// policy.
+inline constexpr char kMicrosoftOneDriveAccountRestrictions[] =
+    "filebrowser.office.microsoft_one_drive_account_restrictions";
+
+// Pref that contains the value of the MicrosoftOneDriveMount policy.
+inline constexpr char kMicrosoftOneDriveMount[] =
+    "filebrowser.office.microsoft_one_drive_mount";
+
+// URL path string of the most recently used SMB NetworkFileShare path.
+inline constexpr char kMostRecentlyUsedNetworkFileShareURL[] =
+    "network_file_shares.most_recently_used_url";
+
+// Boolean pref indicating whether the NetBios Name Query Request Protocol is
+// used for discovering shares on the user's network by the Network File
+// Shares for Chrome OS feature.
+inline constexpr char kNetBiosShareDiscoveryEnabled[] =
+    "network_file_shares.netbios_discovery.enabled";
+
 // Boolean pref indicating whether a user is allowed to use the Network File
 // Shares for Chrome OS feature.
 inline constexpr char kNetworkFileSharesAllowed[] =
     "network_file_shares.allowed";
+
+// List of preconfigured network file shares.
+inline constexpr char kNetworkFileSharesPreconfiguredShares[] =
+    "network_file_shares.preconfigured_shares";
+
+// List of network files shares added by the user.
+inline constexpr char kNetworkFileSharesSavedShares[] =
+    "network_file_shares.saved_shares";
+
+// Boolean pref indicating whether the NTLM authentication protocol should be
+// enabled when mounting an SMB share with a user credential by the Network File
+// Shares for Chrome OS feature.
+inline constexpr char kNTLMShareAuthenticationEnabled[] =
+    "network_file_shares.ntlm_share_authentication.enabled";
 
 // Whether we should always move office files to Google Drive without prompting
 // the user first.
@@ -3016,6 +3501,226 @@ inline constexpr char kOfficeMoveConfirmationShownForOneDriveSyncable[] =
     "filebrowser.office.move_confirmation_shown_for_onedrive_syncable";
 
 //-----------------------------------------------------------------------------
+// Shelf related Prefs
+//-----------------------------------------------------------------------------
+
+inline constexpr char kPolicyPinnedLauncherApps[] =
+    "policy_pinned_launcher_apps";
+
+// Keeps names of rolled default pin layouts for shelf in order not to apply
+// this twice. Names are separated by comma.
+inline constexpr char kShelfDefaultPinLayoutRolls[] =
+    "shelf_default_pin_layout_rolls";
+
+// Same as kShelfDefaultPinLayoutRolls, but for tablet form factor devices.
+inline constexpr char kShelfDefaultPinLayoutRollsForTabletFormFactor[] =
+    "shelf_default_pin_layout_rolls_for_tablet_form_factor";
+
+// Keeps track of whether the Gemini app was pinned to shelf as a default app,
+// to prevent applying the default pin twice (after the user unpins the app).
+// NOTE: The Gemini app was previously referred to as the container app.
+inline constexpr char kShelfGeminiAppPinRolls[] =
+    "shelf_container_app_pin_layout_rolls";
+
+// Keeps track of whether the Mall app was pinned to shelf as a default app,
+// to prevent applying the default pin twice (after the user unpins the app).
+inline constexpr char kShelfMallAppPinRolls[] =
+    "shelf_mall_app_pin_layout_rolls";
+
+// Keeps track of whether the NotebookLM app was pinned to shelf as a default
+// app, to prevent applying the default pin twice (after the user unpins the
+// app).
+inline constexpr char kShelfNotebookLmAppPinRolls[] =
+    "shelf_notebook_lm_app_pin_layout_rolls";
+
+//-----------------------------------------------------------------------------
+// End of Life related Prefs
+//-----------------------------------------------------------------------------
+
+// Deprecated (crbug.com/998983) in favor of kEndOfLifeDate.
+// An integer pref. Holds one of several values:
+// 0: Supported. Device is in supported state.
+// 1: Security Only. Device is in Security-Only update (after initial 5 years).
+// 2: EOL. Device is End of Life(No more updates expected).
+// This value needs to be consistent with EndOfLifeStatus enum.
+inline constexpr char kEolStatus[] = "eol_status";
+
+// A Time pref.  Holds the last used Eol Date and is compared to the latest Eol
+// Date received to make changes to Eol notifications accordingly.
+inline constexpr char kEndOfLifeDate[] = "eol_date";
+
+// Boolean pref indicating that the first warning End Of Life month and year
+// notification was dismissed by the user.
+inline constexpr char kFirstEolWarningDismissed[] =
+    "first_eol_warning_dismissed";
+
+// Boolean pref indicating that the second warning End Of Life month and year
+// notification was dismissed by the user.
+inline constexpr char kSecondEolWarningDismissed[] =
+    "second_eol_warning_dismissed";
+
+// Boolean pref indicating that the End Of Life final update notification was
+// dismissed by the user.
+inline constexpr char kEolNotificationDismissed[] =
+    "eol_notification_dismissed";
+
+//-----------------------------------------------------------------------------
+// Update related Prefs
+//-----------------------------------------------------------------------------
+
+inline constexpr char kConsumerAutoUpdateToggle[] =
+    "settings.consumer_auto_update_toggle";
+
+//-----------------------------------------------------------------------------
+// Release note related Prefs
+//-----------------------------------------------------------------------------
+
+// Amount of times the release notes suggestion chip should be
+// shown before it disappears.
+inline constexpr char kReleaseNotesSuggestionChipTimesLeftToShow[] =
+    "times_left_to_show_release_notes_suggestion_chip";
+
+// A string pref that contains version where "What's new" promo was shown.
+inline constexpr char kChromeOSReleaseNotesVersion[] =
+    "settings.release_notes.version";
+
+//-----------------------------------------------------------------------------
+// HATS related Prefs
+//-----------------------------------------------------------------------------
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the most recent Audio survey cycle.
+inline constexpr char kHatsAudioSurveyCycleEndTs[] =
+    "hats_audio_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the Audio survey
+inline constexpr char kHatsAudioDeviceIsSelected[] =
+    "hats_audio_device_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the Battery life experience survey.
+inline constexpr char kHatsBatteryLifeCycleEndTs[] =
+    "hats_battery_life_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the HaTS Battery
+// life experience survey.
+inline constexpr char kHatsBatteryLifeIsSelected[] =
+    "hats_battery_life_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the most recent Bluetooth Audio survey cycle.
+inline constexpr char kHatsBluetoothAudioSurveyCycleEndTs[] =
+    "hats_bluetooth_audio_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the Bluetooth Audio
+// survey
+inline constexpr char kHatsBluetoothAudioDeviceIsSelected[] =
+    "hats_bluetooth_audio_device_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the most recent Camera App survey cycle.
+inline constexpr char kHatsCameraAppSurveyCycleEndTs[] =
+    "hats_camera_app_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the Camera App
+// survey.
+inline constexpr char kHatsCameraAppDeviceIsSelected[] =
+    "hats_camera_app_device_is_selected";
+
+// A boolean pref. Indicates if the device is selected for HaTS in the current
+// survey cycle (general survey).
+inline constexpr char kHatsDeviceIsSelected[] = "hats_device_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicated the end of the most recent general camera survey cycle.
+inline constexpr char kHatsGeneralCameraSurveyCycleEndTs[] =
+    "hats_general_camera_cycle_end_timestamp";
+
+// A boolean pref. Indicated if the device is selected for the general camera
+// survey.
+inline constexpr char kHatsGeneralCameraIsSelected[] =
+    "hats_general_camera_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicated the end of the most recent prioritized general camera survey cycle.
+inline constexpr char kHatsGeneralCameraPrioritizedSurveyCycleEndTs[] =
+    "hats_general_camera_prioritized_cycle_end_timestamp";
+
+// A boolean pref. Indicated if the device is selected for the prioritized
+// general camera survey.
+inline constexpr char kHatsGeneralCameraPrioritizedIsSelected[] =
+    "hats_general_camera_prioritized_is_selected";
+
+// An base::Time pref. This is the timestamp that indicates the end of the
+// most recent prioritized general camera survey.
+inline constexpr char kHatsGeneralCameraPrioritizedLastInteractionTimestamp[] =
+    "hats_general_camera_prioritized_last_interaction_timestamp";
+
+// An int64 pref. This is a timestamp, microseconds after epoch, of the most
+// recent time the profile took or dismissed HaTS (happiness-tracking) survey.
+inline constexpr char kHatsLastInteractionTimestamp[] =
+    "hats_last_interaction_timestamp";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the HaTS Performance survey
+inline constexpr char kHatsPerformanceSurveyCycleEndTs[] =
+    "hats_performance_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the HaTS Performance
+// survey
+inline constexpr char kHatsPerformanceDeviceIsSelected[] =
+    "hats_performance_device_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the Peripherals experience survey.
+inline constexpr char kHatsPeripheralsCycleEndTs[] =
+    "hats_peripherals_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the HaTS Peripherals
+// experience survey.
+inline constexpr char kHatsPeripheralsIsSelected[] =
+    "hats_peripherals_is_selected";
+
+// An int64 pref. This is a timestamp, microseconds after epoch, of the most
+// recent time the profile took or dismissed prioritized HaTS survey.
+inline constexpr char kHatsPrioritizedLastInteractionTimestamp[] =
+    "hats_prioritized_last_interaction_timestamp";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the Stability survey
+inline constexpr char kHatsStabilitySurveyCycleEndTs[] =
+    "hats_stability_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the HaTS Stability
+// survey
+inline constexpr char kHatsStabilityDeviceIsSelected[] =
+    "hats_stability_device_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the slow and laggy deep dive HaTS survey.
+inline constexpr char kHatsSlowAndLaggyDeepDiveSurveyCycleEndTs[] =
+    "hats_slow_and_laggy_deep_dive_cycle_end_timestamp";
+
+// A boolean pref. Indicates if the device is selected for the slow and laggy
+// deep dive HaTS survey.
+inline constexpr char kHatsSlowAndLaggyDeepDiveSurveyIsSelected[] =
+    "hats_slow_and_laggy_deep_dive_device_is_selected";
+
+// An int64 pref. This is the timestamp, microseconds after epoch, that
+// indicates the end of the most recent survey cycle (general survey).
+inline constexpr char kHatsSurveyCycleEndTimestamp[] =
+    "hats_survey_cycle_end_timestamp";
+
+//-----------------------------------------------------------------------------
+// Document scan related Prefs
+//-----------------------------------------------------------------------------
+
+// The list of extensions allowed to skip discovery and scan confirmation
+// dialogs when using the chrome.documentScan API.
+inline constexpr char kDocumentScanAPITrustedExtensions[] =
+    "document_scan.document_scan_api_trusted_extensions";
+
+//-----------------------------------------------------------------------------
 // Printing related Prefs
 //-----------------------------------------------------------------------------
 
@@ -3023,6 +3728,13 @@ inline constexpr char kOfficeMoveConfirmationShownForOneDriveSyncable[] =
 // deleted.
 inline constexpr char kDeletePrintJobHistoryAllowed[] =
     "printing.delete_print_job_history_allowed";
+
+// The list of extensions allowed to skip print job confirmation dialog when
+// they use the chrome.printing.submitJob() function. Note that this used to be
+// `kPrintingAPIExtensionsWhitelist`, hence the difference between the variable
+// name and the string value.
+inline constexpr char kPrintingAPIExtensionsAllowlist[] =
+    "printing.printing_api_extensions_whitelist";
 
 // A pref holding the list of allowed printing color mode as a bitmask composed
 // of |printing::ColorModeRestriction| values. 0 is no restriction.
@@ -3046,6 +3758,11 @@ inline constexpr char kPrintingDuplexDefault[] = "printing.duplex_default";
 // Indicates how many sheets is allowed to use for a single print job.
 inline constexpr char kPrintingMaxSheetsAllowed[] =
     "printing.max_sheets_allowed";
+
+// A dictionary that keeps client_ids assigned by Authorization Servers indexed
+// by URLs of these servers. It does not contain empty strings.
+inline constexpr char kPrintingOAuth2AuthorizationServers[] =
+    "printing.oauth2_authorization_servers";
 
 // A pref holding the default PIN mode.
 inline constexpr char kPrintingPinDefault[] = "printing.pin_default";
@@ -3098,6 +3815,303 @@ inline constexpr char kRecommendedPrintersBlocklist[] =
 // and use their own printers.
 inline constexpr char kUserPrintersAllowed[] =
     "native_printing.user_native_printers_allowed";
+
+//-----------------------------------------------------------------------------
+// Settings related Prefs
+//-----------------------------------------------------------------------------
+
+// A boolean representing whether the user has revoked their consent
+// for UMA at least one time in the lifetime of the device.
+//
+// If the value is true, the user has revoked consent for recording their
+// metrics at least once in the device's lifetime AND has made a change to
+// Settings when the consent was revoked. This is the final value of this pref,
+// ie. once the pref is set to true, the value will never change again. Even if
+// the user grants consent again, we will not record their metric in the
+// histogram
+// "ChromeOS.Settings.NumUniqueSettingsChanged.DeviceLifetime2.{Time}".
+inline constexpr char kHasEverRevokedMetricsConsent[] =
+    "settings.has_ever_revoked_metrics_consent";
+
+// A boolean representing whether the user has changed a unique Setting after at
+// least 7 days have passed since the user completed OOBE.
+inline constexpr char kHasResetFirst7DaysSettingsUsedCount[] =
+    "settings.has_reset_first_seven_days_settings_used_count";
+
+// A dictionary storing the string representation of
+// chromeos::settings::mojom::Setting IDs for the unique OS Settings changed.
+// Implicitly stores the total count of the unique OS Settings changed by each
+// user per device.
+// Key:string = the int equivalent of the Settings enum
+//      chromeos::settings::mojom::Setting casted to string. Need to cast to
+//      string since the keys in a dictionary can only be strings.
+// Value:int = constant number 1. It signifies whether that particular Settings
+//      has been used by the user during the device's lifetime.
+inline constexpr char kTotalUniqueOsSettingsChanged[] =
+    "settings.total_unique_os_settings_changed";
+
+//-----------------------------------------------------------------------------
+// Text-to-speech related Prefs
+//-----------------------------------------------------------------------------
+
+// Dictionary preference that maps language to default voice name preferences
+// for the users's text-to-speech settings. For example, this might map
+// 'en-US' to 'Chrome OS US English'.
+inline constexpr char kTextToSpeechLangToVoiceName[] =
+    "settings.tts.lang_to_voice_name";
+
+// Double preference that controls the default text-to-speech voice rate,
+// where 1.0 is an unchanged rate, and for example, 0.5 is half as fast,
+// and 2.0 is twice as fast.
+inline constexpr char kTextToSpeechRate[] = "settings.tts.speech_rate";
+
+// Double preference that controls the default text-to-speech voice pitch,
+// where 1.0 is unchanged, and for example 0.5 is lower, and 2.0 is
+// higher-pitched.
+inline constexpr char kTextToSpeechPitch[] = "settings.tts.speech_pitch";
+
+// Double preference that controls the default text-to-speech voice volume
+// relative to the system volume, where lower than 1.0 is quieter than the
+// system volume, and higher than 1.0 is louder.
+inline constexpr char kTextToSpeechVolume[] = "settings.tts.speech_volume";
+
+//-----------------------------------------------------------------------------
+// Enrollment related Prefs
+//-----------------------------------------------------------------------------
+
+// Whether to automatically start the enterprise enrollment step during OOBE.
+inline constexpr char kDeviceEnrollmentAutoStart[] = "enrollment.auto_start";
+
+// Whether the user may exit enrollment.
+inline constexpr char kDeviceEnrollmentCanExit[] = "enrollment.can_exit";
+
+// Device requisition for enterprise enrollment.
+inline constexpr char kDeviceEnrollmentRequisition[] =
+    "enrollment.device_requisition";
+
+// Sub organization for enterprise enrollment.
+inline constexpr char kDeviceEnrollmentSubOrganization[] =
+    "enrollment.sub_organization";
+
+// A boolean pref of the device registered flag (second part after first login).
+inline constexpr char kDeviceRegistered[] = "DeviceRegistered";
+
+// An integer pref. Its valid values are defined in
+// enterprise_management::DeviceRegisterRequest::PsmExecutionResult enum which
+// indicates all possible PSM execution results in the Chrome OS enrollment
+// flow.
+inline constexpr char kEnrollmentPsmResult[] = "EnrollmentPsmResult";
+
+// An int64 pref to record the timestamp of PSM retrieving the device's
+// determination successfully in the Chrome OS enrollment flow.
+inline constexpr char kEnrollmentPsmDeterminationTime[] =
+    "EnrollmentPsmDeterminationTime";
+
+// Boolean pref to signal corrupted enrollment to force the device through
+// enrollment recovery flow upon next boot.
+inline constexpr char kEnrollmentRecoveryRequired[] =
+    "EnrollmentRecoveryRequired";
+
+// String pref with the data about the OS version and browser version at the
+// time of enrollment. The format is established by release management team.
+// The Chrome OS version format is
+// [Milestone.]TIP_BUILD.BRANCH_BUILD.BRANCH_BRANCH_BUILD.
+// Example: 15711.0.0
+// For browser version the format is MAJOR.MINOR.BRANCH.BUILD.
+// Example: 122.0.6252.0
+inline constexpr char kEnrollmentVersionOS[] = "EnrollmentVersionOS";
+inline constexpr char kEnrollmentVersionBrowser[] = "EnrollmentVersionBrowser";
+
+//-----------------------------------------------------------------------------
+// Device status related Prefs
+//-----------------------------------------------------------------------------
+
+// The local state pref that stores device activity times before reporting
+// them to the policy server.
+inline constexpr char kDeviceActivityTimes[] = "device_status.activity_times";
+
+// A pref that stores user app activity times before reporting them to the
+// policy server.
+inline constexpr char kAppActivityTimes[] = "device_status.app_activity_times";
+
+// A pref that stores user activity times before reporting them to the policy
+// server.
+inline constexpr char kUserActivityTimes[] =
+    "consumer_device_status.activity_times";
+
+//-----------------------------------------------------------------------------
+// Child account related Prefs
+//-----------------------------------------------------------------------------
+
+// Amount of screen time that a child user has used in the current day.
+inline constexpr char kChildScreenTimeMilliseconds[] = "child_screen_time";
+
+// TimeDelta pref to record the accumulated Chrome browser app usage for family
+// user metrics.
+inline constexpr char kFamilyUserMetricsChromeBrowserEngagementDuration[] =
+    "family_user.metrics.chrome_browser_engagement_duration";
+
+// Integer pref to record the day id (number of days since origin of time) when
+// family user metrics were last recorded.
+inline constexpr char kFamilyUserMetricsDayId[] = "family_user.metrics.day_id";
+
+// TimeDelta pref to record the accumulated user session duration for family
+// user metrics.
+inline constexpr char kFamilyUserMetricsSessionEngagementDuration[] =
+    "family_user.metrics.session_engagement_duration";
+
+// Dictionary pref containing the configuration used to verify Parent Access
+// Code. The data is sent through the ParentAccessCodeConfig policy, which is
+// set for child users only, and kept on the known user storage.
+inline constexpr char kKnownUserParentAccessCodeConfig[] =
+    "child_user.parent_access_code.config";
+
+// Last time that the kChildScreenTimeMilliseconds pref was reset.
+inline constexpr char kLastChildScreenTimeReset[] =
+    "last_child_screen_time_reset";
+
+// Last time the kChildScreenTimeMilliseconds was saved.
+inline constexpr char kLastChildScreenTimeSaved[] =
+    "last_child_screen_time_saved";
+
+// Dictionary pref containing configuration used to verify Parent Access Code.
+// Controlled by ParentAccessCodeConfig policy.
+inline constexpr char kParentAccessCodeConfig[] =
+    "child_user.parent_access_code.config";
+
+// Dictionary pref containing the allowed urls, schemes and applications
+// that would not be blocked by per app time limits.
+inline constexpr char kPerAppTimeLimitsAllowlistPolicy[] =
+    "child_user.per_app_time_limits.allowlist";
+
+// List pref containing app activity and state for each application.
+inline constexpr char kPerAppTimeLimitsAppActivities[] =
+    "child_user.per_app_time_limits.app_activities";
+
+// Int64 to specify the last timestamp the AppActivityRegistry was reset.
+inline constexpr char kPerAppTimeLimitsLastResetTime[] =
+    "child_user.per_app_time_limits.last_reset_time";
+
+// Int64 to specify the last timestamp the app activity has been successfully
+// reported.
+inline constexpr char kPerAppTimeLimitsLastSuccessfulReportTime[] =
+    "child_user.per_app_time_limits.last_successful_report_time";
+
+// Int64 to specify the latest AppLimit update timestamp from.
+inline constexpr char kPerAppTimeLimitsLatestLimitUpdateTime[] =
+    "child_user.per_app_time_limits.latest_limit_update_time";
+
+// Dictionary pref containing the per-app time limits configuration for
+// child user. Controlled by PerAppTimeLimits policy.
+inline constexpr char kPerAppTimeLimitsPolicy[] =
+    "child_user.per_app_time_limits.policy";
+
+// Last state of the screen time limit.
+inline constexpr char kScreenTimeLastState[] = "screen_time.last_state";
+
+// A dictionary containing the latest Time Limits override authorized by parent
+// access code.
+inline constexpr char kTimeLimitLocalOverride[] = "screen_time.local_override";
+
+// A dictionary preference holding the usage time limit definitions for a user.
+inline constexpr char kUsageTimeLimit[] = "screen_time.limit";
+
+//-----------------------------------------------------------------------------
+// Remote command related Prefs
+//-----------------------------------------------------------------------------
+
+// A boolean pref which determines whether a remote admin can start a CRD
+// connection through the 'start crd session' remote command when no local user
+// is present at the device.
+inline constexpr char kDeviceAllowEnterpriseRemoteAccessConnections[] =
+    "device_allow_enterprise_remote_access_connections";
+
+// String containing last RSU (Remote service unlock) lookup key uploaded.
+// Empty until first upload.
+inline constexpr char kLastRsuDeviceIdUploaded[] =
+    "rsu.last_rsu_device_id_uploaded";
+
+// A boolean pref which determines whether a remote admin can start a CRD
+// connection through the 'start crd session' remote command.
+inline constexpr char
+    kRemoteAccessHostAllowEnterpriseRemoteSupportConnections[] =
+        "enterprise_remote_support_connections_allowed";
+
+// A boolean to store that an admin user accessed the host device remotely when
+// no user was present at the device. This boolean enables the device to display
+// a notification to the local user when the session was terminated.
+inline constexpr char kRemoteAdminWasPresent[] = "remote_admin_was_present";
+
+// Whether we received the remove users remote command, and hence should proceed
+// with removing the users while at the login screen.
+inline constexpr char kRemoveUsersRemoteCommand[] =
+    "remove_users_remote_command";
+
+//-----------------------------------------------------------------------------
+// SkyVault related Prefs
+//-----------------------------------------------------------------------------
+
+// The state of the SkyVault migration of local files to the cloud.
+inline constexpr char kSkyVaultMigrationState[] = "skyvault.migration_state";
+
+// The number of times SkyVault migration was retried after some upload errors.
+inline constexpr char kSkyVaultMigrationRetryCount[] =
+    "skyvault.migration_retry_count";
+
+// The time at which the SkyVault local files upload or deletion is scheduled to
+// start.
+inline constexpr char kSkyVaultMigrationScheduledStartTime[] =
+    "skyvault.migration_scheduled_start_time";
+
+// The time at which the SkyVault local files upload actually started.
+inline constexpr char kSkyVaultMigrationStartTime[] =
+    "skyvault.migration_start_time";
+
+//-----------------------------------------------------------------------------
+// OEM customization related Prefs
+//-----------------------------------------------------------------------------
+
+// Customized wallpaper URL, which is already downloaded and scaled.
+// The URL from this preference must never be fetched. It is compared to the
+// URL from customization document to check if wallpaper URL has changed
+// since wallpaper was cached.
+inline constexpr char kCustomizationDefaultWallpaperURL[] =
+    "customization.default_wallpaper_url";
+
+//-----------------------------------------------------------------------------
+// Slow UI related Prefs
+//-----------------------------------------------------------------------------
+
+inline constexpr char kPerformanceTracingEnabled[] =
+    "feedback.performance_tracing_enabled";
+
+//-----------------------------------------------------------------------------
+// Apps related Prefs
+//-----------------------------------------------------------------------------
+
+// A string pref that contains either a Chrome app ID (see
+// extensions::ExtensionId) or an Android package name (using Java package
+// naming conventions) of the preferred note-taking app. An empty value
+// indicates that the user hasn't selected an app yet.
+inline constexpr char kNoteTakingAppId[] = "settings.note_taking_app_id";
+
+// Boolean pref to control whether to enable Lens integration with media app
+inline constexpr char kMediaAppLensEnabled[] = "media_app.enable_lens";
+
+// A boolean specifying whether the Desk API is enabled for third party web
+// applications. If set to true, the Desk API bridge component extension will be
+// installed.
+inline constexpr char kDeskAPIThirdPartyAccessEnabled[] =
+    "desk_api.third_party_access_enabled";
+
+// A list of third party web application domains allowed to use the Desk API.
+inline constexpr char kDeskAPIThirdPartyAllowlist[] =
+    "desk_api.third_party_allowlist";
+
+// A boolean specifying whether the insights extension is enabled. If set to
+// true, the CCaaS Chrome component extension will be installed.
+inline constexpr char kInsightsExtensionEnabled[] =
+    "insights_extension_enabled";
 
 // NOTE: New prefs should start with the "ash." prefix. Existing prefs moved
 // into this file should not be renamed, since they may be synced.

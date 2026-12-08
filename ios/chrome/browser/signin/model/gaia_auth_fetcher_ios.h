@@ -8,7 +8,6 @@
 #include <memory>
 #include <string>
 
-#import "base/memory/raw_ptr.h"
 #include "google_apis/gaia/gaia_auth_fetcher.h"
 #include "ios/chrome/browser/signin/model/gaia_auth_fetcher_ios_bridge.h"
 #include "net/base/net_errors.h"
@@ -27,9 +26,8 @@ class SharedURLLoaderFactory;
 // Authenticate a user against the Google Accounts ClientLogin API
 // with various capabilities and return results to a GaiaAuthConsumer.
 // The queries are fetched using native APIs.
-class GaiaAuthFetcherIOS
-    : public GaiaAuthFetcher,
-      public GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate {
+class GaiaAuthFetcherIOS : public GaiaAuthFetcher,
+                           public GaiaAuthFetcherIOSBridge::Delegate {
  public:
   GaiaAuthFetcherIOS(
       GaiaAuthConsumer* consumer,
@@ -54,7 +52,7 @@ class GaiaAuthFetcherIOS
       const GURL& gaia_gurl,
       network::mojom::CredentialsMode credentials_mode,
       const net::NetworkTrafficAnnotationTag& traffic_annotation) override;
-  // GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate.
+  // GaiaAuthFetcherIOSBridge::Delegate.
   void OnFetchComplete(const GURL& url,
                        const std::string& data,
                        net::Error net_error,

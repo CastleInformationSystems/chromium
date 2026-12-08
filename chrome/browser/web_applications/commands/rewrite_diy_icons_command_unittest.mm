@@ -14,8 +14,10 @@
 #include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "chrome/browser/web_applications/os_integration/mac/icon_utils.h"
+#include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_creator.h"
 #include "chrome/browser/web_applications/os_integration/web_app_file_handler_manager.h"
 #include "chrome/browser/web_applications/os_integration/web_app_protocol_handler_manager.h"
+#include "chrome/browser/web_applications/scheduler/rewrite_diy_icons_result.h"
 #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/browser/web_applications/test/web_app_test.h"
@@ -36,6 +38,8 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
 #include "ui/gfx/test/sk_gmock_support.h"
 
 namespace web_app {
@@ -122,6 +126,10 @@ class RewriteDiyIconsCommandTest : public WebAppTest {
 
 // Test that the actual RewriteDiyIcons command can be scheduled and executed.
 TEST_F(RewriteDiyIconsCommandTest, ScheduleAndExecuteCommand) {
+  if (ShouldUseSystemAppIconMasking()) {
+    GTEST_SKIP() << "macOS 26 applies app icon masking itself.";
+  }
+
   base::HistogramTester histogram_tester;
 
   auto disable_icon_masking = testing::SetDisableIconMaskingForTesting(true);

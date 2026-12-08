@@ -240,8 +240,7 @@ void TabGroupSyncServiceAndroid::UpdateTab(JNIEnv* env,
                                            const JavaRef<jobject>& j_group_id,
                                            int32_t j_tab_id,
                                            const JavaRef<jstring>& j_title,
-                                           const JavaRef<jobject>& j_url,
-                                           int32_t j_position) {
+                                           const JavaRef<jobject>& j_url) {
   auto group_id =
       TabGroupSyncConversionsBridge::FromJavaTabGroupId(env, j_group_id);
   auto tab_id = FromJavaTabId(j_tab_id);
@@ -322,16 +321,27 @@ ScopedJavaLocalRef<jobject> TabGroupSyncServiceAndroid::GetGroupByLocalGroupId(
   return TabGroupSyncConversionsBridge::CreateGroup(env, group.value());
 }
 
-ScopedJavaLocalRef<jobjectArray> TabGroupSyncServiceAndroid::GetDeletedGroupIds(
-    JNIEnv* env) {
+int32_t TabGroupSyncServiceAndroid::GetArchivedGroupCount(JNIEnv* env) {
+  int count = 0;
+  for (const auto* group : tab_group_sync_service_->ReadAllGroups()) {
+    if (group->archival_time().has_value()) {
+      count++;
+    }
+  }
+  return count;
+}
+
+std::vector<ScopedJavaLocalRef<jobject>>
+TabGroupSyncServiceAndroid::GetDeletedGroupIds(JNIEnv* env) {
   auto group_ids = tab_group_sync_service_->GetDeletedGroupIds();
   std::vector<ScopedJavaLocalRef<jobject>> j_group_ids;
+  j_group_ids.reserve(group_ids.size());
   for (const auto& group_id : group_ids) {
     auto j_group_id =
         TabGroupSyncConversionsBridge::ToJavaTabGroupId(env, group_id);
     j_group_ids.emplace_back(j_group_id);
   }
-  return base::android::ToJavaArrayOfObjects(env, j_group_ids);
+  return j_group_ids;
 }
 
 void TabGroupSyncServiceAndroid::UpdateLocalTabGroupMapping(
@@ -421,9 +431,7 @@ void TabGroupSyncServiceAndroid::UpdateArchivalStatus(
 }
 
 ScopedJavaLocalRef<jobject>
-TabGroupSyncServiceAndroid::GetVersioningMessageController(
-    JNIEnv* env,
-    const JavaRef<jobject>& j_caller) {
+TabGroupSyncServiceAndroid::GetVersioningMessageController(JNIEnv* env) {
   return versioning_messaging_controller_android_->GetJavaObject(env);
 }
 

@@ -29,6 +29,18 @@
 
 #pragma mark - Public properties
 
+- (NSArray<ComposeboxInputItem*>*)containedTabItems {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
+  NSMutableArray<ComposeboxInputItem*>* tabItems =
+      [[NSMutableArray alloc] init];
+  for (ComposeboxInputItem* item in _containedItems) {
+    if (item.type == ComposeboxInputItemType::kComposeboxInputItemTypeTab) {
+      [tabItems addObject:item];
+    }
+  }
+  return [tabItems copy];
+}
+
 - (size_t)count {
   return _containedItems.count;
 }
@@ -41,12 +53,12 @@
   return self.imagesCount > 0;
 }
 
-- (BOOL)hasTabOrFile {
-  return self.tabsCount > 0 || self.filesCount > 0;
+- (BOOL)hasFile {
+  return self.filesCount > 0;
 }
 
-- (size_t)nonTabAttachmentCount {
-  return self.imagesCount + self.filesCount;
+- (BOOL)hasTabOrFile {
+  return self.tabsCount > 0 || self.filesCount > 0;
 }
 
 - (size_t)imagesCount {
@@ -64,7 +76,7 @@
   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   NSUInteger result = 0;
   for (ComposeboxInputItem* item in _containedItems) {
-    if (item.type == ComposeboxInputItemType::kComposeboxInputItemTypeFile) {
+    if (item.type == ComposeboxInputItemType::kComposeboxInputItemTypeTab) {
       result++;
     }
   }
@@ -75,7 +87,9 @@
   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   NSUInteger result = 0;
   for (ComposeboxInputItem* item in _containedItems) {
-    if (item.type == ComposeboxInputItemType::kComposeboxInputItemTypeTab) {
+    if (item.type == ComposeboxInputItemType::kComposeboxInputItemTypeRawFile ||
+        item.type == ComposeboxInputItemType::kComposeboxInputItemTypePDF ||
+        item.type == ComposeboxInputItemType::kComposeboxInputItemTypeDrive) {
       result++;
     }
   }
@@ -105,6 +119,15 @@
 
 - (void)removeItem:(ComposeboxInputItem*)item {
   [_containedItems removeObject:item];
+  [_delegate composeboxInputItemCollectionDidUpdateItems:self];
+}
+
+- (void)removeItems:(NSArray<ComposeboxInputItem*>*)items {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
+  if (items.count == 0) {
+    return;
+  }
+  [_containedItems removeObjectsInArray:items];
   [_delegate composeboxInputItemCollectionDidUpdateItems:self];
 }
 

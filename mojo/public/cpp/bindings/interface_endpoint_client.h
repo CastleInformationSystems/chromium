@@ -58,7 +58,7 @@ class COMPONENT_EXPORT(MOJO_CPP_BINDINGS) InterfaceEndpointClient
   // `receiver` may be null, but if non-null it must outlive this object.
   InterfaceEndpointClient(ScopedInterfaceEndpointHandle handle,
                           MessageReceiverWithResponderStatus* receiver,
-                          std::unique_ptr<MessageReceiver> payload_validator,
+                          MessageValidatorFunc payload_validator,
                           base::span<const uint32_t> sync_method_ordinals,
                           scoped_refptr<base::SequencedTaskRunner> task_runner,
                           uint32_t interface_version,
@@ -101,6 +101,14 @@ class COMPONENT_EXPORT(MOJO_CPP_BINDINGS) InterfaceEndpointClient
 
   AssociatedGroup* associated_group();
 
+  // Returns the ID of the endpoint this client is bound to, or
+  // kInvalidInterfaceId if the handle is still pending association.
+  InterfaceId interface_id() const { return handle_.id(); }
+
+  base::WeakPtr<InterfaceEndpointClient> GetWeakPtr() {
+    return weak_ptr_factory_.GetWeakPtr();
+  }
+
   scoped_refptr<ThreadSafeProxy> CreateThreadSafeProxy(
       scoped_refptr<ThreadSafeProxy::Target> target,
       const base::Location& location);
@@ -127,7 +135,6 @@ class COMPONENT_EXPORT(MOJO_CPP_BINDINGS) InterfaceEndpointClient
   // MessageReceiverWithResponder implementation:
   // They must only be called when the handle is not in pending association
   // state.
-  bool PrefersSerializedMessages() override;
   bool Accept(Message* message) override;
   bool AcceptWithResponder(Message* message,
                            std::unique_ptr<MessageReceiver> responder) override;

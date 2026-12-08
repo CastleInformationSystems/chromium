@@ -8,10 +8,12 @@
 
 #include <array>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/files/memory_mapped_file.h"
 #include "base/files/scoped_temp_dir.h"
@@ -25,8 +27,13 @@
 #include "third_party/perfetto/include/perfetto/test/traced_value_test_support.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/files/file_android.h"
 #include "base/test/android/content_uri_test_utils.h"
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_POSIX)
+#include <errno.h>
+#endif  // BUILDFLAG(IS_POSIX)
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -201,6 +208,141 @@ TEST(FileTest, CreateAndroid) {
   }
 
   EXPECT_TRUE(PathExists(file_path));
+}
+
+TEST(FileTest, ResolveAndCreateAndroidDocument) {
+  ScopedTempDir scoped_temp_dir;
+  ASSERT_TRUE(scoped_temp_dir.CreateUniqueTempDir());
+  FilePath dir_vp = *test::android::GetVirtualDocumentPathFromCacheDirDirectory(
+      scoped_temp_dir.GetPath());
+  FilePath file_vp = dir_vp.AppendASCII("doc.txt");
+
+  EXPECT_EQ(File::FILE_ERROR_NOT_FOUND,
+            ResolveAndroidDocument(file_vp).error());
+  EXPECT_EQ(File::FILE_ERROR_NOT_A_FILE,
+            ResolveAndroidDocument(dir_vp).error());
+  EXPECT_EQ(File::FILE_ERROR_INVALID_OPERATION,
+            ResolveAndroidDocument(scoped_temp_dir.GetPath()).error());
+  EXPECT_EQ(
+      File::FILE_ERROR_NOT_FOUND,
+      CreateAndroidDocument(dir_vp.AppendASCII("missing/doc.txt"), "text/plain")
+          .error());
+
+  auto created = CreateAndroidDocument(file_vp, "text/plain");
+  ASSERT_TRUE(created.has_value());
+  EXPECT_TRUE(created->IsContentUri());
+  EXPECT_EQ(*created, ResolveAndroidDocument(file_vp).value_or(FilePath()));
+  EXPECT_EQ(File::FILE_ERROR_NOT_A_DIRECTORY,
+            ResolveAndroidDocument(file_vp.AppendASCII("child")).error());
+
+  // A second creation with the same name gets a distinct provider-assigned
+  // document and leaves the first one untouched.
+  ASSERT_TRUE(WriteFile(scoped_temp_dir.GetPath().AppendASCII("doc.txt"), "a"));
+  auto second = CreateAndroidDocument(file_vp, "text/plain");
+  ASSERT_TRUE(second.has_value());
+  EXPECT_NE(*created, *second);
+  std::string contents;
+  ASSERT_TRUE(ReadFileToString(*created, &contents));
+  EXPECT_EQ("a", contents);
+}
+
+TEST(FileTest, AndroidDocumentOpenFailureKeepsCreatedDocument) {
+  ScopedTempDir scoped_temp_dir;
+  ASSERT_TRUE(scoped_temp_dir.CreateUniqueTempDir());
+  FilePath dir_vp = *test::android::GetVirtualDocumentPathFromCacheDirDirectory(
+      scoped_temp_dir.GetPath());
+  FilePath file_vp = dir_vp.AppendASCII("doc.txt");
+  FilePath backing_file = scoped_temp_dir.GetPath().AppendASCII("doc.txt");
+
+  auto created = CreateAndroidDocument(file_vp, "text/plain");
+  ASSERT_TRUE(created.has_value());
+
+  // Another writer saves to the new document before the creator opens it.
+  ASSERT_TRUE(WriteFile(file_vp, "second writer"));
+
+  // The provider rejects the creator's write open.
+  ASSERT_TRUE(
+      SetPosixFilePermissions(backing_file, FILE_PERMISSION_READ_BY_USER));
+  File file =
+      OpenAndroidDocument(*created, AndroidDocumentAccessMode::kOverwrite);
+  EXPECT_FALSE(file.IsValid());
+  ASSERT_TRUE(SetPosixFilePermissions(
+      backing_file,
+      FILE_PERMISSION_READ_BY_USER | FILE_PERMISSION_WRITE_BY_USER));
+
+  // The failed open neither deleted nor truncated the document.
+  EXPECT_EQ(*created, ResolveAndroidDocument(file_vp).value_or(FilePath()));
+  std::string contents;
+  ASSERT_TRUE(ReadFileToString(*created, &contents));
+  EXPECT_EQ("second writer", contents);
+}
+
+TEST(FileTest, OpenAndroidDocument) {
+  ScopedTempDir scoped_temp_dir;
+  ASSERT_TRUE(scoped_temp_dir.CreateUniqueTempDir());
+  FilePath file_path = scoped_temp_dir.GetPath().AppendASCII("doc.txt");
+  ASSERT_TRUE(WriteFile(file_path, "0123456789"));
+  FilePath content_uri =
+      *test::android::GetContentUriFromCacheDirFilePath(file_path);
+
+  EXPECT_EQ(File::FILE_ERROR_INVALID_OPERATION,
+            OpenAndroidDocument(file_path, AndroidDocumentAccessMode::kRead)
+                .error_details());
+
+  {
+    File file =
+        OpenAndroidDocument(content_uri, AndroidDocumentAccessMode::kRead);
+    ASSERT_TRUE(file.IsValid());
+    EXPECT_FALSE(file.created());
+    EXPECT_FALSE(file.async());
+    std::string contents(10, '\0');
+    ASSERT_TRUE(file.ReadAndCheck(0, as_writable_byte_span(contents)));
+    EXPECT_EQ("0123456789", contents);
+  }
+
+  {
+    File file = OpenAndroidDocument(
+        content_uri, AndroidDocumentAccessMode::kReadWrite, /*async=*/true);
+    ASSERT_TRUE(file.IsValid());
+    EXPECT_TRUE(file.async());
+    ASSERT_TRUE(file.WriteAndCheck(2, as_byte_span(std::string_view("ab"))));
+  }
+  std::string contents;
+  ASSERT_TRUE(ReadFileToString(file_path, &contents));
+  EXPECT_EQ("01ab456789", contents);
+
+  {
+    File file =
+        OpenAndroidDocument(content_uri, AndroidDocumentAccessMode::kAppend);
+    ASSERT_TRUE(file.IsValid());
+    EXPECT_EQ(0, file.Seek(File::FROM_BEGIN, 0));
+    ASSERT_TRUE(
+        file.WriteAtCurrentPosAndCheck(as_byte_span(std::string_view("X"))));
+  }
+  ASSERT_TRUE(ReadFileToString(file_path, &contents));
+  EXPECT_EQ("01ab456789X", contents);
+
+  {
+    File file =
+        OpenAndroidDocument(content_uri, AndroidDocumentAccessMode::kOverwrite);
+    ASSERT_TRUE(file.IsValid());
+    ASSERT_TRUE(file.WriteAtCurrentPosAndCheck(
+        as_byte_span(std::string_view("short"))));
+  }
+  ASSERT_TRUE(ReadFileToString(file_path, &contents));
+  EXPECT_EQ("short", contents);
+
+  {
+    File file = OpenAndroidDocument(
+        content_uri, AndroidDocumentAccessMode::kReadWriteOverwrite);
+    ASSERT_TRUE(file.IsValid());
+    EXPECT_EQ(0, file.GetLength());
+  }
+
+  ASSERT_TRUE(DeleteFile(file_path));
+  EXPECT_EQ(File::FILE_ERROR_NOT_FOUND,
+            OpenAndroidDocument(content_uri, AndroidDocumentAccessMode::kRead)
+                .error_details());
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -453,6 +595,49 @@ TEST(FileTest, Append) {
   }
 }
 
+// Test whether `FLAG_APPEND` really works - i.e. that Chromium's
+// platform-specific code correctly uses the APIs provided by the OS for locking
+// down the capabilities of a file handle.
+TEST(FileTest, AppendEffectiveness) {
+  ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  FilePath file_path = temp_dir.GetPath().AppendASCII("append_file_cant_seek");
+  File file(file_path, File::FLAG_CREATE | File::FLAG_APPEND);
+  ASSERT_TRUE(file.IsValid());
+
+  // Write "test" to the file.
+  const std::string_view kTestData = "test";
+  std::optional<size_t> bytes_written = file.Write(0, as_byte_span(kTestData));
+  EXPECT_TRUE(bytes_written.has_value());
+  EXPECT_EQ(kTestData.size(), bytes_written.value());
+
+  // Attempt to `Seek` should fail because of `FLAG_APPEND` used above.
+  //
+  // We ignore the returned value because it is irrelevant - the real
+  // verification is whether the seek actually happened which is
+  // verified via `ReadFileToString` below.
+  std::ignore = file.Seek(File::FROM_BEGIN, /*offset=*/0);
+
+  // Write "foo" to the file.
+  const std::string_view kFooData = "foo";
+  bytes_written = file.WriteAtCurrentPos(as_byte_span(kFooData));
+  EXPECT_TRUE(bytes_written.has_value());
+  EXPECT_EQ(kFooData.size(), bytes_written.value());
+
+  // Try to write "bar" at offset 0.  We expect that the offset is ignored
+  // (explicitly in `file_posix.cc`, implicitly/by-the-OS in `file_win.cc`).
+  const std::string_view kBarData = "bar";
+  bytes_written = file.Write(/*offset=*/0, as_byte_span(kBarData));
+  EXPECT_TRUE(bytes_written.has_value());
+  EXPECT_EQ(kBarData.size(), bytes_written.value());
+
+  // Close the file and re-read the contents to verify that happened above.
+  file.Close();
+  std::string actual_contents;
+  EXPECT_TRUE(ReadFileToString(file_path, &actual_contents));
+  EXPECT_EQ("testfoobar", actual_contents);
+}
+
 TEST(FileTest, Length) {
   ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
@@ -524,7 +709,7 @@ TEST(FileTest, Length) {
 }
 
 // Flakily fails: http://crbug.com/86494
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 TEST(FileTest, TouchGetInfo) {
 #else
 TEST(FileTest, DISABLED_TouchGetInfo) {
@@ -589,6 +774,41 @@ TEST(FileTest, DISABLED_TouchGetInfo) {
             creation_time.ToInternalValue());
 }
 
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+TEST(FileTest, FromStatWithUnixEpochTimestamps) {
+  stat_wrapper_t stat_info = {};
+  File::Info info;
+  info.FromStat(stat_info);
+
+  EXPECT_EQ(Time::UnixEpoch(), info.last_modified);
+  EXPECT_EQ(Time::UnixEpoch(), info.last_accessed);
+  EXPECT_EQ(Time::UnixEpoch(), info.creation_time);
+}
+#endif  // BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
+    BUILDFLAG(IS_APPLE)
+TEST(FileTest, FromStatWithTimestampsInFirstUnixSecond) {
+  stat_wrapper_t stat_info = {};
+#if BUILDFLAG(IS_APPLE)
+  stat_info.st_mtimespec.tv_nsec = 123456000;
+  stat_info.st_atimespec.tv_nsec = 234567000;
+  stat_info.st_birthtimespec.tv_nsec = 345678000;
+#else
+  stat_info.st_mtim.tv_nsec = 123456000;
+  stat_info.st_atim.tv_nsec = 234567000;
+  stat_info.st_ctim.tv_nsec = 345678000;
+#endif
+  File::Info info;
+  info.FromStat(stat_info);
+
+  EXPECT_EQ(Time::UnixEpoch() + Microseconds(123456), info.last_modified);
+  EXPECT_EQ(Time::UnixEpoch() + Microseconds(234567), info.last_accessed);
+  EXPECT_EQ(Time::UnixEpoch() + Microseconds(345678), info.creation_time);
+}
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
+        // BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_APPLE)
+
 // Test we can retrieve the file's creation time through File::GetInfo().
 TEST(FileTest, GetInfoForCreationTime) {
   int64_t before_creation_time_s =
@@ -634,29 +854,6 @@ TEST(FileTest, ReadAtCurrentPositionSpans) {
   for (size_t i = 0; i < data.size(); i++) {
     EXPECT_EQ(data[i], static_cast<char>(buffer[i]));
   }
-}
-
-TEST(FileTest, WriteAtCurrentPosition) {
-  ScopedTempDir temp_dir;
-  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
-  FilePath file_path =
-      temp_dir.GetPath().AppendASCII("write_at_current_position");
-  File file(file_path, File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE);
-  EXPECT_TRUE(file.IsValid());
-
-  const char kData[] = "test";
-  const int kDataSize = sizeof(kData) - 1;
-
-  int first_chunk_size = kDataSize / 2;
-  EXPECT_EQ(first_chunk_size,
-            UNSAFE_TODO(file.WriteAtCurrentPos(kData, first_chunk_size)));
-  EXPECT_EQ(kDataSize - first_chunk_size,
-            UNSAFE_TODO(file.WriteAtCurrentPos(kData + first_chunk_size,
-                                               kDataSize - first_chunk_size)));
-
-  std::array<char, kDataSize> buffer;
-  EXPECT_EQ(kDataSize, file.Read(0, as_writable_byte_span(buffer)));
-  EXPECT_EQ(std::string(base::as_string_view(buffer)), std::string(kData));
 }
 
 TEST(FileTest, WriteAtCurrentPositionSpans) {
@@ -717,7 +914,7 @@ TEST(FileTest, Duplicate) {
 
   ASSERT_EQ(0, file.Seek(File::FROM_CURRENT, 0));
   ASSERT_EQ(0, file2.Seek(File::FROM_CURRENT, 0));
-  ASSERT_EQ(kDataLen, UNSAFE_TODO(file.WriteAtCurrentPos(kData, kDataLen)));
+  ASSERT_EQ(kDataLen, file.WriteAtCurrentPos(byte_span_from_cstring(kData)));
   ASSERT_EQ(kDataLen, file.Seek(File::FROM_CURRENT, 0));
   ASSERT_EQ(kDataLen, file2.Seek(File::FROM_CURRENT, 0));
   file.Close();
@@ -765,12 +962,11 @@ TEST(FileTest, ReadWriteDataToLargeOffset) {
                         File::FLAG_DELETE_ON_CLOSE));
   ASSERT_TRUE(file.IsValid());
 
-  const char kData[] = "this file is sparse.";
-  constexpr size_t kDataLen = sizeof(kData) - 1;
+  constexpr std::string_view kData = "this file is sparse.";
   const int64_t kLargeFileOffset = (1LL << 31);
 
-  std::optional<size_t> bytes_written = file.Write(
-      kLargeFileOffset - kDataLen - 1, as_byte_span(kData).first(kDataLen));
+  std::optional<size_t> bytes_written =
+      file.Write(kLargeFileOffset - kData.size() - 1, as_byte_span(kData));
 
   // If the file fails to write, it is probably we are running out of disk space
   // and the file system doesn't support sparse file.
@@ -778,17 +974,15 @@ TEST(FileTest, ReadWriteDataToLargeOffset) {
     return;
   }
 
-  ASSERT_EQ(kDataLen, *bytes_written);
+  ASSERT_EQ(kData.size(), *bytes_written);
 
   // Now, try reading the content.
-  char data_read[kDataLen];
+  std::array<char, kData.size()> data_read;
   std::optional<size_t> bytes_read = file.Read(
-      kLargeFileOffset - kDataLen - 1, as_writable_byte_span(data_read));
+      kLargeFileOffset - kData.size() - 1, as_writable_byte_span(data_read));
 
-  ASSERT_EQ(kDataLen, bytes_read);
-  for (int i = 0; i < bytes_read; i++) {
-    EXPECT_EQ(UNSAFE_TODO(kData[i]), UNSAFE_TODO(data_read[i]));
-  }
+  ASSERT_EQ(kData.size(), bytes_read);
+  EXPECT_EQ(std::string_view(data_read), kData);
 }
 #endif  // !BUILDFLAG(IS_WIN)
 
@@ -804,6 +998,21 @@ TEST(FileTest, AddFlagsForPassingToUntrustedProcess) {
     EXPECT_EQ(flags,
               File::FLAG_OPEN | File::FLAG_WRITE | File::FLAG_WIN_NO_EXECUTE);
   }
+}
+
+TEST(FileTest, OSErrorToFileError) {
+#if BUILDFLAG(IS_WIN)
+  EXPECT_EQ(File::FILE_ERROR_ACCESS_DENIED,
+            File::OSErrorToFileError(ERROR_ACCESS_DENIED));
+  EXPECT_EQ(File::FILE_ERROR_ACCESS_DENIED,
+            File::OSErrorToFileError(ERROR_LOCK_VIOLATION));
+#elif BUILDFLAG(IS_POSIX)
+  EXPECT_EQ(File::FILE_ERROR_ACCESS_DENIED, File::OSErrorToFileError(EACCES));
+  EXPECT_EQ(File::FILE_ERROR_ACCESS_DENIED, File::OSErrorToFileError(EAGAIN));
+  EXPECT_EQ(File::FILE_ERROR_ACCESS_DENIED,
+            File::OSErrorToFileError(EWOULDBLOCK));
+  EXPECT_EQ(File::FILE_ERROR_ACCESS_DENIED, File::OSErrorToFileError(EPERM));
+#endif
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -961,12 +1170,12 @@ TEST(FileTest, NoDeleteOnCloseWithMappedFile) {
   File file(file_path, (File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE |
                         File::FLAG_CAN_DELETE_ON_CLOSE));
   ASSERT_TRUE(file.IsValid());
-  ASSERT_EQ(5, UNSAFE_TODO(file.WriteAtCurrentPos("12345", 5)));
+  ASSERT_EQ(5, file.WriteAtCurrentPos(byte_span_from_cstring("12345")));
 
   {
     MemoryMappedFile mapping;
     ASSERT_TRUE(mapping.Initialize(file.Duplicate()));
-    ASSERT_EQ(5U, mapping.length());
+    ASSERT_EQ(5U, mapping.bytes().size());
 
     EXPECT_FALSE(file.DeleteOnClose(true));
   }
@@ -985,7 +1194,8 @@ TEST(FileTest, UseSyncApiWithAsyncFile) {
   File lying_file(file.TakePlatformFile(), false /* async */);
   ASSERT_TRUE(lying_file.IsValid());
 
-  ASSERT_EQ(UNSAFE_TODO(lying_file.WriteAtCurrentPos("12345", 5)), -1);
+  ASSERT_EQ(lying_file.WriteAtCurrentPos(byte_span_from_cstring("12345")),
+            std::nullopt);
 }
 
 TEST(FileDeathTest, InvalidFlags) {

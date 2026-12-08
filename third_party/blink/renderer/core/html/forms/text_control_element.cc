@@ -33,6 +33,7 @@
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/focus_params.h"
 #include "third_party/blink/renderer/core/dom/opaque_range.h"
+#include "third_party/blink/renderer/core/dom/range.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/text.h"
 #include "third_party/blink/renderer/core/editing/editing_behavior.h"
@@ -49,6 +50,7 @@
 #include "third_party/blink/renderer/core/editing/text_affinity.h"
 #include "third_party/blink/renderer/core/editing/visible_position.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/html/custom_password_heuristics.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_text_area_element.h"
 #include "third_party/blink/renderer/core/html/forms/text_control_inner_elements.h"
@@ -57,17 +59,20 @@
 #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
 #include "third_party/blink/renderer/core/html/shadow/shadow_element_names.h"
 #include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/keywords.h"
 #include "third_party/blink/renderer/core/layout/inline/fragment_items.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/inline/offset_mapping.h"
 #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
-#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
@@ -131,7 +136,7 @@ void AppendText(const String& value,
   constexpr wtf_size_t kTextChunkSize = 8192u;
   for (wtf_size_t i = start; i < limit; i += kTextChunkSize) {
     container.AppendChild(Text::Create(
-        doc, value.Substring(i, std::min(limit - i, kTextChunkSize))));
+        doc, value.substr(i, std::min(limit - i, kTextChunkSize))));
   }
 }
 
@@ -140,9 +145,9 @@ void AppendText(const String& value,
 TextControlElement::TextControlElement(const QualifiedName& tag_name,
                                        Document& doc)
     : HTMLFormControlElementWithState(tag_name, doc),
-      last_change_was_user_edit_(false),
       cached_selection_start_(0),
-      cached_selection_end_(0) {
+      cached_selection_end_(0),
+      last_change_was_user_edit_(false) {
   cached_selection_direction_ =
       doc.GetFrame() && doc.GetFrame()
                             ->GetEditor()
@@ -160,7 +165,6 @@ bool TextControlElement::DispatchFocusEvent(
     InputDeviceCapabilities* source_capabilities) {
   if (SupportsPlaceholder())
     UpdatePlaceholderVisibility();
-  HandleFocusEvent(old_focused_element, type);
   return HTMLFormControlElementWithState::DispatchFocusEvent(
       old_focused_element, type, source_capabilities);
 }
@@ -179,13 +183,59 @@ void TextControlElement::DispatchBlurEvent(
 void TextControlElement::DefaultEventHandler(Event& event) {
   // OpaqueRange snapshots on beforeinput and commits after the value
   // mutation, ensuring updates are visible before input listeners run.
-  if (RuntimeEnabledFeatures::OpaqueRangeEnabled() &&
+  if (RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext()) &&
       event.type() == event_type_names::kBeforeinput && event.IsInputEvent()) {
     CaptureOpaqueRangePreEdit();
   }
 
-  if (event.type() == event_type_names::kWebkitEditableContentChanged &&
-      GetLayoutObject() && GetLayoutObject()->IsTextControl()) {
+  if (!RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+    if (event.type() == event_type_names::kWebkitEditableContentChanged &&
+        GetLayoutObject() && GetLayoutObject()->IsTextControl()) {
+      last_change_was_user_edit_ = !GetDocument().IsRunningExecCommand();
+      if (last_change_was_user_edit_) {
+        SetUserHasEditedTheField();
+      }
+
+      if (IsFocused()) {
+        // Updating the cache in SelectionChanged() isn't enough because
+        // SelectionChanged() is not called if:
+        // - Text nodes in the inner-editor is split to multiple, and
+        // - The caret is on the beginning of a Text node, and its previous node
+        //   is updated, or
+        // - The caret is on the end of a text node, and its next node is
+        // updated.
+        ComputedSelection computed_selection;
+        ComputeSelection(kStart | kEnd | kDirection, computed_selection);
+        CacheSelection(computed_selection.start, computed_selection.end,
+                       computed_selection.direction);
+      } else if (RuntimeEnabledFeatures::
+                     ClampUnfocusedSelectionCacheEnabled()) {
+        // If the element is not focused, the selection cache is not updated
+        // during text mutations because the global Selection doesn't point to
+        // this element. This can cause the cache to exceed the new text length.
+        // We clamp the cache here to prevent out-of-bounds index crashes.
+        // Note: While this doesn't perfectly adjust selection offsets (e.g. if
+        // text is deleted from the beginning), it is sufficient to prevent
+        // crashes in rare non-focused edit cases.
+        unsigned len = InnerEditorValue().length();
+        if (cached_selection_start_ > len || cached_selection_end_ > len) {
+          CacheSelection(std::min(cached_selection_start_, len),
+                         std::min(cached_selection_end_, len),
+                         cached_selection_direction_);
+        }
+      }
+
+      SubtreeHasChanged();
+      return;
+    }
+  }
+
+  HTMLFormControlElementWithState::DefaultEventHandler(event);
+}
+
+void TextControlElement::NotifyEditableContentChanged() {
+  CHECK(RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled());
+  if (GetLayoutObject() && GetLayoutObject()->IsTextControl()) {
     last_change_was_user_edit_ = !GetDocument().IsRunningExecCommand();
     if (last_change_was_user_edit_) {
       SetUserHasEditedTheField();
@@ -202,13 +252,24 @@ void TextControlElement::DefaultEventHandler(Event& event) {
       ComputeSelection(kStart | kEnd | kDirection, computed_selection);
       CacheSelection(computed_selection.start, computed_selection.end,
                      computed_selection.direction);
+    } else if (RuntimeEnabledFeatures::ClampUnfocusedSelectionCacheEnabled()) {
+      // If the element is not focused, the selection cache is not updated
+      // during text mutations because the global Selection doesn't point to
+      // this element. This can cause the cache to exceed the new text length.
+      // We clamp the cache here to prevent out-of-bounds index crashes.
+      // Note: While this doesn't perfectly adjust selection offsets (e.g. if
+      // text is deleted from the beginning), it is sufficient to prevent
+      // crashes in rare non-focused edit cases.
+      unsigned len = InnerEditorValue().length();
+      if (cached_selection_start_ > len || cached_selection_end_ > len) {
+        CacheSelection(std::min(cached_selection_start_, len),
+                       std::min(cached_selection_end_, len),
+                       cached_selection_direction_);
+      }
     }
 
     SubtreeHasChanged();
-    return;
   }
-
-  HTMLFormControlElementWithState::DefaultEventHandler(event);
 }
 
 void TextControlElement::ForwardEvent(Event& event) {
@@ -355,11 +416,18 @@ void TextControlElement::ClearValueBeforeFirstUserEdit() {
 }
 
 void TextControlElement::SetFocused(bool flag,
-                                    mojom::blink::FocusType focus_type) {
-  HTMLFormControlElementWithState::SetFocused(flag, focus_type);
+                                    mojom::blink::FocusType focus_type,
+                                    BlurEventBehavior blur_event_behavior) {
+  HTMLFormControlElementWithState::SetFocused(flag, focus_type,
+                                              blur_event_behavior);
 
-  if (!flag)
-    DispatchFormControlChangeEvent();
+  if (!flag) {
+    if (blur_event_behavior != BlurEventBehavior::kDropWhenRemoving) {
+      DispatchFormControlChangeEvent();
+    } else {
+      ClearValueBeforeFirstUserEdit();
+    }
+  }
 
   if (auto* inner_editor = InnerEditorElement())
     inner_editor->FocusChanged();
@@ -368,6 +436,8 @@ void TextControlElement::SetFocused(bool flag,
 void TextControlElement::DispatchFormControlChangeEvent() {
   if (!value_before_first_user_edit_.IsNull() &&
       !EqualIgnoringNullity(value_before_first_user_edit_, Value())) {
+    // We need to clear after checking the condition, because clearing
+    // changes Value().
     ClearValueBeforeFirstUserEdit();
     DispatchChangeEvent();
   } else {
@@ -400,9 +470,9 @@ void TextControlElement::setRangeText(const String& replacement,
   if (start > end) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kIndexSizeError,
-        StrCat({"The provided start value (", String::Number(start),
-                ") is larger than the provided end value (",
-                String::Number(end), ")."}));
+        Format("The provided start value ({}) is larger than the provided end "
+               "value ({}).",
+               start, end));
     return;
   }
   if (OpenShadowRoot())
@@ -429,7 +499,7 @@ void TextControlElement::setRangeText(const String& replacement,
     ScopedSkipValueAutoDiff skip_value_auto_diff(*this);
     SetValue(text.ToString(), TextFieldEventBehavior::kDispatchNoEvent,
              TextControlSetValueSelection::kDoNotSet);
-    if (RuntimeEnabledFeatures::OpaqueRangeEnabled()) {
+    if (RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext())) {
       CommitProgrammaticOpaqueRangeEdit(original_text, start, end);
     }
   }
@@ -530,7 +600,7 @@ unsigned TextControlElement::IndexForPosition(HTMLElement* inner_editor,
   for (Node* node = start_node; node;
        node = NodeTraversal::Previous(*node, inner_editor)) {
     if (auto* text_node = DynamicTo<Text>(node)) {
-      int length = text_node->length();
+      wtf_size_t length = text_node->length();
       if (node == passed_position.ComputeContainerNode())
         index += std::min(length, passed_position.OffsetInContainerNode());
       else
@@ -603,7 +673,7 @@ bool TextControlElement::SetSelectionRange(
   }
 #endif  // DCHECK_IS_ON()
   frame->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .Collapse(direction == kSelectionHasBackwardDirection
                         ? end_position
                         : start_position)
@@ -615,6 +685,7 @@ bool TextControlElement::SetSelectionRange(
           .SetShouldClearTypingStyle(true)
           .SetDoNotSetFocus(true)
           .SetIsDirectional(direction != kSelectionHasNoDirection)
+          .SetShouldNotifySelectionControllerOfUnchangedSelection(true)
           .Build());
   return did_change;
 }
@@ -675,8 +746,8 @@ void TextControlElement::ComputeSelection(
   // [1] http://browserbench.org/Speedometer/
   DocumentLifecycle::DisallowTransitionScope disallow_transition(
       GetDocument().Lifecycle());
-  const SelectionInDOMTree& selection =
-      frame->Selection().GetSelectionInDOMTree();
+  const SelectionInDomTree& selection =
+      frame->Selection().GetSelectionInDomTree();
   if (flags & kStart) {
     computed_selection.start = IndexForPosition(
         InnerEditorElement(), selection.ComputeStartPosition());
@@ -708,13 +779,14 @@ unsigned TextControlElement::selectionEnd() const {
 
 static const AtomicString& DirectionString(
     TextFieldSelectionDirection direction) {
-  DEFINE_STATIC_LOCAL(const AtomicString, none, ("none"));
-  DEFINE_STATIC_LOCAL(const AtomicString, forward, ("forward"));
-  DEFINE_STATIC_LOCAL(const AtomicString, backward, ("backward"));
+  DEFINE_STATIC_LOCAL(const AtomicString, forward,
+                      (AtomicString::FromLiteral<"forward">()));
+  DEFINE_STATIC_LOCAL(const AtomicString, backward,
+                      (AtomicString::FromLiteral<"backward">()));
 
   switch (direction) {
     case kSelectionHasNoDirection:
-      return none;
+      return keywords::kNone;
     case kSelectionHasForwardDirection:
       return forward;
     case kSelectionHasBackwardDirection:
@@ -747,9 +819,9 @@ static inline void SetContainerAndOffsetForRange(Node* node,
   }
 }
 
-SelectionInDOMTree TextControlElement::Selection() const {
+SelectionInDomTree TextControlElement::Selection() const {
   if (!GetLayoutObject() || !IsTextControl())
-    return SelectionInDOMTree();
+    return SelectionInDomTree();
 
   int start = cached_selection_start_;
   int end = cached_selection_end_;
@@ -757,10 +829,10 @@ SelectionInDOMTree TextControlElement::Selection() const {
   DCHECK_LE(start, end);
   HTMLElement* inner_text = InnerEditorElement();
   if (!inner_text)
-    return SelectionInDOMTree();
+    return SelectionInDomTree();
 
   if (!inner_text->HasChildren()) {
-    return SelectionInDOMTree::Builder()
+    return SelectionInDomTree::Builder()
         .Collapse(Position(inner_text, 0))
         .Build();
   }
@@ -785,16 +857,16 @@ SelectionInDOMTree TextControlElement::Selection() const {
   }
 
   if (!start_node || !end_node)
-    return SelectionInDOMTree();
+    return SelectionInDomTree();
 
   TextAffinity affinity = TextAffinity::kDownstream;
   if (GetDocument().FocusedElement() == this && GetDocument().GetFrame()) {
-    const SelectionInDOMTree& selection =
-        GetDocument().GetFrame()->Selection().GetSelectionInDOMTree();
+    const SelectionInDomTree& selection =
+        GetDocument().GetFrame()->Selection().GetSelectionInDomTree();
     affinity = selection.Affinity();
   }
 
-  return SelectionInDOMTree::Builder()
+  return SelectionInDomTree::Builder()
       .SetBaseAndExtent(Position(start_node, start), Position(end_node, end))
       .SetAffinity(affinity)
       .Build();
@@ -820,8 +892,7 @@ void TextControlElement::setMaxLength(int new_value,
   if (new_value < 0) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kIndexSizeError,
-        StrCat({"The value provided (", String::Number(new_value),
-                ") is not positive or 0."}));
+        Format("The value provided ({}) is not positive or 0.", new_value));
   } else if (min >= 0 && new_value < min) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kIndexSizeError,
@@ -838,8 +909,7 @@ void TextControlElement::setMinLength(int new_value,
   if (new_value < 0) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kIndexSizeError,
-        StrCat({"The value provided (", String::Number(new_value),
-                ") is not positive or 0."}));
+        Format("The value provided ({}) is not positive or 0.", new_value));
   } else if (max >= 0 && new_value > max) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kIndexSizeError,
@@ -860,18 +930,21 @@ void TextControlElement::SelectionChanged(bool user_triggered) {
   if (!GetLayoutObject() || !IsTextControl())
     return;
 
-  // selectionStart() or selectionEnd() will return cached selection when this
-  // node doesn't have focus.
-  ComputedSelection computed_selection;
-  ComputeSelection(kStart | kEnd | kDirection, computed_selection);
-  CacheSelection(computed_selection.start, computed_selection.end,
-                 computed_selection.direction);
+  // The cached selection is authoritative when ShouldApplySelectionCache() is
+  // true, so only refresh it from the live DOM selection otherwise.
+  if (!ShouldApplySelectionCache() ||
+      !RuntimeEnabledFeatures::PreserveUnfocusedSelectionCacheEnabled()) {
+    ComputedSelection computed_selection;
+    ComputeSelection(kStart | kEnd | kDirection, computed_selection);
+    CacheSelection(computed_selection.start, computed_selection.end,
+                   computed_selection.direction);
+  }
 
   LocalFrame* frame = GetDocument().GetFrame();
   if (!frame || !user_triggered)
     return;
-  const SelectionInDOMTree& selection =
-      frame->Selection().GetSelectionInDOMTree();
+  const SelectionInDomTree& selection =
+      frame->Selection().GetSelectionInDomTree();
   if (!selection.IsRange())
     return;
   DispatchEvent(*Event::CreateBubble(event_type_names::kSelect));
@@ -936,7 +1009,40 @@ bool TextControlElement::LastChangeWasUserEdit() const {
   return last_change_was_user_edit_;
 }
 
-Node* TextControlElement::CreatePlaceholderBreakElement() const {
+std::pair<Text*, unsigned> TextControlElement::ResolveValueOffset(
+    unsigned target) const {
+  Element* inner = InnerEditorElement();
+  if (!inner) {
+    return {nullptr, 0};
+  }
+
+  unsigned offset = 0;
+  Text* last_text = nullptr;
+  for (Node* n = inner->firstChild(); n; n = n->nextSibling()) {
+    if (auto* text = DynamicTo<Text>(n)) {
+      unsigned node_end = offset + text->data().length();
+      if (target <= node_end) {
+        return {text, target - offset};
+      }
+      last_text = text;
+      offset = node_end;
+    } else if (IsA<HTMLBRElement>(n) &&
+               !TextControlElement::IsPlaceholderBreakElement(n)) {
+      if (last_text && target <= offset) {
+        return {last_text, last_text->data().length()};
+      }
+      // A hard line break serializes to a single "\n" code unit in the value
+      // string, so it advances the offset by one.
+      ++offset;
+    }
+  }
+  if (last_text) {
+    return {last_text, last_text->data().length()};
+  }
+  return {nullptr, 0};
+}
+
+HTMLBRElement* TextControlElement::CreatePlaceholderBreakElement() const {
   auto* element = MakeGarbageCollected<HTMLBRElement>(GetDocument());
   element->setAttribute(html_names::kIdAttr,
                         shadow_element_names::kIdPlaceholderBreak);
@@ -949,10 +1055,40 @@ bool TextControlElement::IsPlaceholderBreakElement(const Node* node) {
              shadow_element_names::kIdPlaceholderBreak;
 }
 
+void TextControlElement::UpdatePlaceholderBreakAriaHidden(const String& value) {
+  if (!RuntimeEnabledFeatures::
+          TextAreaPlaceholderBreakAriaHiddenUpdateEnabled() ||
+      !IsA<HTMLTextAreaElement>(this)) {
+    return;
+  }
+  Node* last_child = InnerEditorElement()->lastChild();
+  if (!IsPlaceholderBreakElement(last_child)) {
+    return;
+  }
+  // The same placeholder break can be kept while the value changes, e.g. when
+  // text is pasted into an empty <textarea>. So the attribute is updated here
+  // rather than when the element is created.
+  // If the value ends with a newline, the placeholder break represents the
+  // blank last line, and should be exposed to accessibility. Otherwise, e.g.
+  // for an empty value, it only provides one line-height and should be hidden.
+  auto& placeholder_break = To<Element>(*last_child);
+  const bool should_hide = !value.ends_with('\n');
+  if (should_hide ==
+      placeholder_break.FastHasAttribute(html_names::kAriaHiddenAttr)) {
+    return;
+  }
+  if (should_hide) {
+    placeholder_break.setAttribute(html_names::kAriaHiddenAttr,
+                                   keywords::kTrue);
+  } else {
+    placeholder_break.removeAttribute(html_names::kAriaHiddenAttr);
+  }
+}
+
 void TextControlElement::AdjustPlaceholderBreakElement() {
   HTMLElement* inner_editor = InnerEditorElement();
   if (inner_editor->GetLayoutObject() &&
-      inner_editor->GetLayoutObject()->Style()->ShouldCollapseBreaks()) {
+      inner_editor->GetLayoutObject()->Style().ShouldCollapseBreaks()) {
     return;
   }
   Node* last_child = inner_editor->lastChild();
@@ -977,6 +1113,15 @@ void TextControlElement::AdjustPlaceholderBreakElement() {
       // exists.
       last_child->remove();
     }
+    return;
+  }
+  if (!last_child && IsA<HTMLTextAreaElement>(this)) {
+    // We need a placeholder break for an empty value in order to provide one
+    // line-height and a baseline even if this element is not editable.
+    auto* placeholder_break = CreatePlaceholderBreakElement();
+    placeholder_break->setAttribute(html_names::kAriaHiddenAttr,
+                                    keywords::kTrue);
+    inner_editor->AppendChild(placeholder_break);
     return;
   }
   auto* last_child_text_node = DynamicTo<Text>(last_child);
@@ -1019,10 +1164,17 @@ void TextControlElement::SetInnerEditorValue(const String& value) {
   // Add a placeholder <br> so that we can put the caret at the next line of
   // the last newline.
   AdjustPlaceholderBreakElement();
+  UpdatePlaceholderBreakAriaHidden(value);
 
-  if (text_is_changed && GetLayoutObject()) {
-    if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache())
-      cache->HandleTextFormControlChanged(this);
+  if (text_is_changed) {
+    MaybeSetHasBeenHeuristicCustomPasswordJS();
+    UpdatePasswordTracking();
+
+    if (GetLayoutObject()) {
+      if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
+        cache->HandleTextFormControlChanged(this);
+      }
+    }
   }
 }
 
@@ -1239,16 +1391,24 @@ void TextControlElement::SetAutofillValue(const String& value,
                                           WebAutofillState autofill_state) {
   // Set the value trimmed to the max length of the field and dispatch the input
   // and change events.
-  SetValue(value.Substring(0, maxLength()),
+  SetValue(value.substr(0, maxLength()),
            TextFieldEventBehavior::kDispatchInputAndChangeEvent,
            TextControlSetValueSelection::kSetSelectionToEnd,
            value.empty() ? WebAutofillState::kNotFilled : autofill_state);
 }
 
+void TextControlElement::SetAutofillState(WebAutofillState autofill_state) {
+  if (autofill_state == WebAutofillState::kNotFilled &&
+      !SuggestedValue().empty()) {
+    SetSuggestedValue(String());
+  }
+  HTMLFormControlElementWithState::SetAutofillState(autofill_state);
+}
+
 void TextControlElement::SetSuggestedValue(const String& value) {
   // Avoid calling maxLength() if possible as it's non-trivial.
   const String new_suggested_value =
-      value.empty() ? value : value.Substring(0, maxLength());
+      value.empty() ? value : value.substr(0, maxLength());
   if (new_suggested_value == suggested_value_) {
     return;
   }
@@ -1328,7 +1488,7 @@ void TextControlElement::DisconnectAllOpaqueRanges() {
 
 void TextControlElement::RemovedFrom(ContainerNode& insertion_point) {
   if (insertion_point.isConnected() &&
-      RuntimeEnabledFeatures::OpaqueRangeEnabled()) {
+      RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext())) {
     DisconnectAllOpaqueRanges();
   }
   HTMLFormControlElementWithState::RemovedFrom(insertion_point);
@@ -1349,7 +1509,7 @@ OpaqueRange* TextControlElement::createValueRange(
     unsigned start_offset,
     unsigned end_offset,
     ExceptionState& exception_state) {
-  CHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled());
+  CHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext()));
 
   const String value = Value();
   if (start_offset > value.length() || end_offset > value.length()) {
@@ -1371,7 +1531,7 @@ void TextControlElement::NotifyOpaqueRangesOfTextChange(
     unsigned change_offset,
     unsigned deleted_count,
     unsigned inserted_count) const {
-  DCHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled());
+  DCHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext()));
   if (opaque_ranges_.empty()) {
     return;
   }
@@ -1382,7 +1542,7 @@ void TextControlElement::NotifyOpaqueRangesOfTextChange(
 }
 
 void TextControlElement::CaptureOpaqueRangePreEdit() {
-  DCHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled());
+  DCHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext()));
   if (opaque_ranges_.empty()) {
     return;
   }
@@ -1394,7 +1554,7 @@ void TextControlElement::CaptureOpaqueRangePreEdit() {
 }
 
 void TextControlElement::CommitOpaqueRangeEdit() {
-  DCHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled());
+  DCHECK(RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext()));
   if (opaque_ranges_.empty() || !pending_user_edit_) {
     pending_user_edit_.reset();
     return;
@@ -1461,7 +1621,8 @@ void TextControlElement::CommitProgrammaticOpaqueRangeEdit(
     const String& old_value,
     unsigned old_sel_start,
     unsigned old_sel_end) {
-  if (!RuntimeEnabledFeatures::OpaqueRangeEnabled() || opaque_ranges_.empty()) {
+  if (!RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext()) ||
+      opaque_ranges_.empty()) {
     return;
   }
   // Clear any pending user pre-edit snapshot to avoid applying a user-driven
@@ -1477,6 +1638,28 @@ void TextControlElement::SetSkipNextSetValueAutoDiff(bool should_skip) {
 
 bool TextControlElement::ShouldSkipNextSetValueAutoDiff() const {
   return skip_next_set_value_auto_diff_;
+}
+
+bool TextControlElement::ShouldTrackPassword() const {
+  // Don't track the password field for redaction if it's empty.
+  return HTMLFormControlElementWithState::ShouldTrackPassword() &&
+         !Value().empty();
+}
+
+bool TextControlElement::IsNativeOrHeuristicPassword() const {
+  return HTMLFormControlElementWithState::IsNativeOrHeuristicPassword() ||
+         HasBeenHeuristicCustomPasswordJS();
+}
+
+void TextControlElement::MaybeSetHasBeenHeuristicCustomPasswordJS() {
+  bool new_value = IsTextControl() && (has_been_heuristic_custom_password_js_ ||
+                                       IsLikelyJSCustomPasswordField(Value()));
+  if (new_value == has_been_heuristic_custom_password_js_) {
+    return;
+  }
+
+  has_been_heuristic_custom_password_js_ = new_value;
+  UpdatePasswordTracking();
 }
 
 }  // namespace blink

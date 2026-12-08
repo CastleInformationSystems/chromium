@@ -10,6 +10,9 @@
 #import <sys/stat.h>
 #import <sys/sysctl.h>
 
+#import <atomic>
+
+#import "base/apple/backup_util.h"
 #import "base/auto_reset.h"
 #import "base/debug/crash_logging.h"
 #import "base/feature_list.h"
@@ -32,7 +35,6 @@
 #import "components/crash/core/common/reporter_running_ios.h"
 #import "components/gwp_asan/crash_handler/crash_handler.h"
 #import "components/previous_session_info/previous_session_info.h"
-#import "ios/chrome/browser/crash_report/model/crash_report_user_application_state.h"
 #import "ios/chrome/browser/crash_report/model/crash_upload_list.h"
 #import "ios/chrome/browser/crash_report/model/features.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
@@ -51,6 +53,13 @@ namespace {
 // safe mode crashes will be ignored. This also disables the main thread freeze
 // detector.
 BASE_FEATURE(kIOSCrashUploadKillSwitch, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Kill switch to disable adding memory ranges to crash data when heap
+// corruption or double free is detected by PA-E.
+BASE_FEATURE(kIOSCorruptionDetectedMemoryRangesKillSwitch,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+std::atomic<bool> g_corruption_kill_switch_enabled = false;
 
 const char kUptimeAtRestoreInMs[] = "uptime_at_restore_in_ms";
 const char kUploadedInRecoveryMode[] = "uploaded_in_recovery_mode";
@@ -103,6 +112,9 @@ void ProcessIntermediateDumps() {
 
   // Remove this after a few milestones.
   ClearMainThreadFreezeDetectorCache();
+
+  // Exclude the crash database from iCloud / local device backups.
+  base::apple::SetBackupExclusion(common::CrashpadDumpLocation());
 
   // Wait until after processing intermediate dumps to record last shutdown
   // type.
@@ -243,6 +255,17 @@ void StartUploadingReportsInRecoveryMode() {
 
 void ClearReportsBetween(base::Time delete_begin, base::Time delete_end) {
   ios::CreateCrashUploadList()->Clear(delete_begin, delete_end);
+}
+
+void CacheCorruptionDetectedMemoryRangesKillSwitch() {
+  g_corruption_kill_switch_enabled.store(
+      base::FeatureList::IsEnabled(
+          kIOSCorruptionDetectedMemoryRangesKillSwitch),
+      std::memory_order_relaxed);
+}
+
+bool IsCorruptionDetectedMemoryRangesKillSwitchEnabled() {
+  return g_corruption_kill_switch_enabled.load(std::memory_order_relaxed);
 }
 
 }  // namespace crash_helper

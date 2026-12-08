@@ -19,6 +19,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/notimplemented.h"
+#include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_number_conversions_win.h"
@@ -31,11 +32,13 @@
 #include "base/trace_event/memory_dump_provider.h"
 #include "base/trace_event/process_memory_dump.h"
 #include "base/trace_event/typed_macros.h"
+#include "base/tracing/protos/chrome_track_event.pbzero.h"
 #include "base/values.h"
 #include "base/win/enum_variant.h"
 #include "base/win/scoped_bstr.h"
 #include "base/win/scoped_safearray.h"
 #include "base/win/scoped_variant.h"
+#include "base/win/shlwapi.h"
 #include "base/win/variant_vector.h"
 #include "base/win/win_util.h"
 #include "base/win/windows_version.h"
@@ -69,7 +72,6 @@
 #include "ui/accessibility/platform/compute_attributes.h"
 #include "ui/accessibility/platform/uia_registrar_win.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/base/win/atl_module.h"
 #include "ui/display/win/screen_win.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/strings/grit/ax_strings.h"
@@ -236,7 +238,7 @@ size_t g_live_node_count_ = 0;
 // tool holding references).
 size_t g_ghost_node_count_ = 0;
 
-typedef absl::flat_hash_set<AXPlatformNodeWin*> AXPlatformNodeWinSet;
+using AXPlatformNodeWinSet = absl::flat_hash_set<AXPlatformNodeWin*>;
 // Set of all AXPlatformNodeWin objects that were the target of an
 // alert event.
 AXPlatformNodeWinSet& GetAlertTargets() {
@@ -360,14 +362,8 @@ bool AXPlatformNodeWin::pause_ax_mode_changes_ = false;
 // static
 AXPlatformNode::Pointer AXPlatformNode::Create(
     AXPlatformNodeDelegate& delegate) {
-  // Make sure ATL is initialized in this module.
-  win::CreateATLModuleIfNeeded();
-
-  CComObject<AXPlatformNodeWin>* instance = nullptr;
-  HRESULT hr = CComObject<AXPlatformNodeWin>::CreateInstance(&instance);
-  DCHECK(SUCCEEDED(hr));
+  auto* instance = new AXPlatformNodeWin();
   instance->Init(delegate);
-  instance->AddRef();
   return Pointer(instance);
 }
 
@@ -391,7 +387,7 @@ AXPlatformNode* AXPlatformNode::FromNativeViewAccessible(
 
 AXPlatformNodeWin::AXPlatformNodeWin() {
   // All nodes are born dormant and remain so until referenced by something
-  // other than their `AXPlatformNodeDelegate`; see `InternalAddRef()`.
+  // other than their `AXPlatformNodeDelegate`; see `AddRef()`.
   ++g_dormant_node_count_;
 }
 
@@ -414,7 +410,7 @@ void AXPlatformNodeWin::Init(AXPlatformNodeDelegate& delegate) {
 void AXPlatformNodeWin::SanitizeStringAttributeForUIAAriaProperty(
     const std::wstring& input,
     std::wstring* output) {
-  DCHECK(output);
+  CHECK(output, base::NotFatalUntil::M163);
   // According to the UIA Spec, these characters need to be escaped with a
   // backslash in an AriaProperties string: backslash, equals and semicolon.
   // Note that backslash must be replaced first.
@@ -480,7 +476,7 @@ void AXPlatformNodeWin::StateToUIAAriaProperty(
 
 std::vector<AXPlatformNodeWin*>
 AXPlatformNodeWin::CreatePlatformNodeVectorFromRelationIdVector(
-    const std::vector<int32_t>& relation_id_list) {
+    base::span<const int32_t> relation_id_list) {
   std::vector<AXPlatformNodeWin*> platform_node_list;
 
   for (int32_t id : relation_id_list) {
@@ -507,7 +503,7 @@ SAFEARRAY* AXPlatformNodeWin::CreateUIAElementsSafeArray(
     // All incoming ids should already be validated to have a valid relation
     // targets so that this function does not need to re-check before allocating
     // the SAFEARRAY.
-    DCHECK(IsValidUiaRelationTarget(platform_node));
+    CHECK(IsValidUiaRelationTarget(platform_node), base::NotFatalUntil::M163);
     SafeArrayPutElement(uia_array, &i,
                         static_cast<IRawElementProviderSimple*>(platform_node));
     ++i;
@@ -517,7 +513,7 @@ SAFEARRAY* AXPlatformNodeWin::CreateUIAElementsSafeArray(
 }
 
 SAFEARRAY* AXPlatformNodeWin::CreateUIAControllerForArray() {
-  std::vector<int32_t> relation_id_list =
+  base::span<const int32_t> relation_id_list =
       GetIntListAttribute(ax::mojom::IntListAttribute::kControlsIds);
 
   std::vector<AXPlatformNodeWin*> platform_node_list =
@@ -535,7 +531,7 @@ SAFEARRAY* AXPlatformNodeWin::CreateUIAControllerForArray() {
   // expected to be exposed through the ControllerFor property on UIA:
   // https://w3c.github.io/core-aam/#ariaErrorMessage
   if (HasIntListAttribute(ax::mojom::IntListAttribute::kErrormessageIds)) {
-    std::vector<int32_t> error_message_node_ids =
+    base::span<const int32_t> error_message_node_ids =
         GetIntListAttribute(ax::mojom::IntListAttribute::kErrormessageIds);
     for (int32_t id : error_message_node_ids) {
       AXPlatformNodeWin* error_message_node_win =
@@ -603,7 +599,7 @@ gfx::Vector2d AXPlatformNodeWin::CalculateUIAScrollPoint(
   const int large_vertical_change = bounds.height();
 
   const HWND hwnd = GetDelegate()->GetTargetForNativeAccessibilityEvent();
-  DCHECK(hwnd);
+  CHECK(hwnd, base::NotFatalUntil::M163);
   const float scale_factor =
       display::win::GetScreenWin()->GetScaleFactorForHWND(hwnd);
   const int small_change =
@@ -700,13 +696,22 @@ gfx::NativeViewAccessible AXPlatformNodeWin::GetNativeViewAccessible() {
 void AXPlatformNodeWin::NotifyAccessibilityEvent(ax::mojom::Event event_type) {
   TRACE_EVENT("accessibility", "NotifyAccessibilityEvent",
               perfetto::Flow::FromPointer(this));
-  AXPlatformNodeBase::NotifyAccessibilityEvent(event_type);
-  // Menu items fire selection events but Windows screen readers work reliably
-  // with focus events. Remap here.
-  if (event_type == ax::mojom::Event::kSelection) {
-    // A menu item could have something other than a role of
-    // |ROLE_SYSTEM_MENUITEM|. Zoom modification controls for example have a
-    // role of button.
+  const bool selection_event_on_unselected_node =
+      event_type == ax::mojom::Event::kSelection &&
+      HasBoolAttribute(ax::mojom::BoolAttribute::kSelected) &&
+      !GetBoolAttribute(ax::mojom::BoolAttribute::kSelected);
+
+  // Menu items and the focused option of a single-select listbox fire selection
+  // events, but Windows screen readers announce reliably from focus events, so
+  // remap those to focus. Explicitly unselected nodes stay as selection events:
+  // a deselection must not be announced as a focus change.
+  if (event_type == ax::mojom::Event::kSelection &&
+      !selection_event_on_unselected_node) {
+    // Some selection sources have no explicit selected state and a
+    // non-menuitem, non-listitem role (e.g. zoom controls with a button role);
+    // those only qualify for the parent-role fallback below.
+    const bool selection_state_is_unknown =
+        !HasBoolAttribute(ax::mojom::BoolAttribute::kSelected);
     if (int role = MSAARole(); role == ROLE_SYSTEM_MENUITEM) {
       event_type = ax::mojom::Event::kFocus;
     } else if (role == ROLE_SYSTEM_LISTITEM) {
@@ -717,17 +722,20 @@ void AXPlatformNodeWin::NotifyAccessibilityEvent(ax::mojom::Event event_type) {
           event_type = ax::mojom::Event::kFocus;
         }
       }
-    } else if (auto* parent = GetParentPlatformNodeWin(); parent) {
-      if (int parent_role = parent->MSAARole();
-          parent_role == ROLE_SYSTEM_MENUPOPUP ||
-          parent_role == ROLE_SYSTEM_LIST) {
-        event_type = ax::mojom::Event::kFocus;
+    } else if (selection_state_is_unknown) {
+      if (auto* parent = GetParentPlatformNodeWin(); parent) {
+        if (int parent_role = parent->MSAARole();
+            parent_role == ROLE_SYSTEM_MENUPOPUP ||
+            parent_role == ROLE_SYSTEM_LIST) {
+          event_type = ax::mojom::Event::kFocus;
+        }
       }
     }
   }
 
-  // TODO(benjamin.beaudry): Uncomment DCHECK once https://crbug.com/331840469
-  // is fixed.
+  AXPlatformNodeBase::NotifyAccessibilityEvent(event_type);
+
+  // TODO(crbug.com/331840469): Uncomment DCHECK once this bug is fixed.
   // DCHECK(event_type != ax::mojom::Event::kLiveRegionChanged ||
   //        IsWebContent() || IsUIAControl())
   //     << "For views, the LiveRegionChanged event should only be fired on
@@ -745,32 +753,51 @@ void AXPlatformNodeWin::NotifyAccessibilityEvent(ax::mojom::Event event_type) {
     }
   }
 
-  if (std::optional<DWORD> native_event = MojoEventToMSAAEvent(event_type)) {
-    HWND hwnd = GetDelegate()->GetTargetForNativeAccessibilityEvent();
-    if (hwnd) {
-      TRACE_EVENT("accessibility", "NotifyWinEvent");
-      ::NotifyWinEvent(*native_event, hwnd, OBJID_CLIENT, -GetUniqueId());
+  if (!selection_event_on_unselected_node) {
+    if (std::optional<DWORD> native_event = MojoEventToMSAAEvent(event_type)) {
+      HWND hwnd = GetDelegate()->GetTargetForNativeAccessibilityEvent();
+      if (hwnd) {
+        TRACE_EVENT(
+            "accessibility", "NotifyWinEvent", [&](perfetto::EventContext ctx) {
+              auto* event =
+                  ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
+              auto* accessibility_event =
+                  event->set_chrome_accessibility_win_notify_win_event();
+              accessibility_event->set_native_event(*native_event);
+            });
+        ::NotifyWinEvent(*native_event, hwnd, OBJID_CLIENT, -GetUniqueId());
+      }
     }
   }
 
   if (AXPlatform::GetInstance().IsUiaProviderEnabled()) {
     if (std::optional<PROPERTYID> uia_property =
             MojoEventToUIAProperty(event_type);
-        uia_property.has_value() &&
-        HasEventListenerForProperty(*uia_property)) {
-      // For this event, we're not concerned with the old value.
-      base::win::ScopedVariant old_value;
-      ::VariantInit(old_value.Receive());
-      base::win::ScopedVariant new_value;
-      ::VariantInit(new_value.Receive());
-      GetPropertyValueImpl(*uia_property, new_value.Receive());
-      ::UiaRaiseAutomationPropertyChangedEvent(this, *uia_property, old_value,
-                                               new_value);
+        uia_property.has_value()) {
+      // For kValueChanged on range-value nodes (e.g. sliders), fire the
+      // range-specific UIA property to match what BrowserAccessibilityManager
+      // fires for the auto-generated RANGE_VALUE_CHANGED event.
+      if (event_type == ax::mojom::Event::kValueChanged &&
+          GetData().IsRangeValueSupported()) {
+        uia_property = UIA_RangeValueValuePropertyId;
+      }
+      if (HasEventListenerForProperty(*uia_property)) {
+        // For this event, we're not concerned with the old value.
+        base::win::ScopedVariant old_value;
+        ::VariantInit(old_value.Receive());
+        base::win::ScopedVariant new_value;
+        ::VariantInit(new_value.Receive());
+        GetPropertyValueImpl(*uia_property, new_value.Receive());
+        ::UiaRaiseAutomationPropertyChangedEvent(this, *uia_property,
+                                                 old_value, new_value);
+      }
     }
 
-    if (std::optional<EVENTID> uia_event = MojoEventToUIAEvent(event_type);
-        uia_event.has_value() && HasEventListenerForEvent(*uia_event)) {
-      ::UiaRaiseAutomationEvent(this, *uia_event);
+    if (!selection_event_on_unselected_node) {
+      if (std::optional<EVENTID> uia_event = MojoEventToUIAEvent(event_type);
+          uia_event.has_value() && HasEventListenerForEvent(*uia_event)) {
+        ::UiaRaiseAutomationEvent(this, *uia_event);
+      }
     }
   }
 
@@ -803,8 +830,19 @@ void AXPlatformNodeWin::OnActiveComposition(
 void AXPlatformNodeWin::FireUiaTextEditTextChangedEvent(
     const std::wstring& active_composition_text,
     bool is_composition_committed) {
+  // When a composition is committed, the standard text change events
+  // (VALUE_IN_TEXT_FIELD_CHANGED / EDITABLE_TEXT_CHANGED) will fire
+  // separately and report the same change via UIA_Text_TextChangedEventId.
+  // Firing both causes Narrator to announce the text twice — the same
+  // class of duplicate that text_changed_nodes_ deduplicates for
+  // same-type events, but across event types.
+  // See https://crbug.com/493951242.
+  if (is_composition_committed) {
+    return;
+  }
+
   if (!AXPlatform::GetInstance().IsUiaProviderEnabled() ||
-      !HasEventListenerForEvent(UIA_Text_TextChangedEventId)) {
+      !HasEventListenerForEvent(UIA_TextEdit_TextChangedEventId)) {
     return;
   }
 
@@ -1227,6 +1265,8 @@ AXPlatformNodeWin::UIARoleProperties AXPlatformNodeWin::GetUIARoleProperties() {
       return {UIALocalizationStrategy::kDeferToAriaRole, UIA_TextControlTypeId,
               L"marquee"};
 
+    // TODO(crbug.com/546438370): Expose mappings for MathML so the semantics
+    // are exposed as part of the tree.
     case ax::mojom::Role::kMath:
     case ax::mojom::Role::kMathMLMath:
     case ax::mojom::Role::kMathMLFraction:
@@ -1641,6 +1681,7 @@ IFACEMETHODIMP AXPlatformNodeWin::accLocation(LONG* physical_pixel_left,
   AXPlatformNodeWin* target;
   COM_OBJECT_VALIDATE_VAR_ID_4_ARGS_AND_GET_TARGET(
       var_id, physical_pixel_left, physical_pixel_top, width, height, target);
+  AXPlatform::GetInstance().SetMsaaActive();
   AXPlatform::GetInstance().OnMinimalPropertiesUsed();
 
   gfx::Rect bounds = target->GetDelegate()->GetBoundsRect(
@@ -1798,7 +1839,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_accDefaultAction(VARIANT var_id,
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_ACC_DEFAULT_ACTION);
   AXPlatformNodeWin* target;
   COM_OBJECT_VALIDATE_VAR_ID_1_ARG_AND_GET_TARGET(var_id, def_action, target);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   int action;
   if (!target->GetIntAttribute(ax::mojom::IntAttribute::kDefaultActionVerb,
@@ -1815,7 +1856,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_accDefaultAction(VARIANT var_id,
   }
 
   *def_action = SysAllocString(action_verb.c_str());
-  DCHECK(def_action);
+  CHECK(def_action, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -1873,6 +1914,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_accName(VARIANT var_id, BSTR* name_bstr) {
   AXPlatformNodeWin* target;
   COM_OBJECT_VALIDATE_VAR_ID_1_ARG_AND_GET_TARGET(var_id, name_bstr, target);
 
+  AXPlatform::GetInstance().SetMsaaActive();
   AXPlatform::GetInstance().OnMinimalPropertiesUsed(/*is_name_used=*/true);
 
   if (!IsNameExposed())
@@ -1906,6 +1948,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_accRole(VARIANT var_id, VARIANT* role) {
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_ACC_ROLE);
   AXPlatformNodeWin* target;
   COM_OBJECT_VALIDATE_VAR_ID_1_ARG_AND_GET_TARGET(var_id, role, target);
+  AXPlatform::GetInstance().SetMsaaActive();
   AXPlatform::GetInstance().OnMinimalPropertiesUsed();
 
   role->vt = VT_I4;
@@ -1918,6 +1961,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_accState(VARIANT var_id, VARIANT* state) {
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_ACC_STATE);
   AXPlatformNodeWin* target;
   COM_OBJECT_VALIDATE_VAR_ID_1_ARG_AND_GET_TARGET(var_id, state, target);
+  AXPlatform::GetInstance().SetMsaaActive();
   AXPlatform::GetInstance().OnMinimalPropertiesUsed();
 
   state->vt = VT_I4;
@@ -1939,7 +1983,10 @@ IFACEMETHODIMP AXPlatformNodeWin::get_accValue(VARIANT var_id, BSTR* value) {
   COM_OBJECT_VALIDATE_VAR_ID_1_ARG_AND_GET_TARGET(var_id, value, target);
 
   // Special case for indeterminate progressbar.
+  // TODO(crbug.com/512865828): Transition to only checking kAriaValueText once
+  // fully supported.
   if (GetRole() == ax::mojom::Role::kProgressIndicator &&
+      !HasStringAttribute(ax::mojom::StringAttribute::kAriaValueText) &&
       !HasStringAttribute(ax::mojom::StringAttribute::kValue) &&
       !HasFloatAttribute(ax::mojom::FloatAttribute::kValueForRange)) {
     // The MIXED state is also exposed for an indeterminate value.
@@ -2068,7 +2115,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_states(AccessibleStates* states) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_states");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_STATES);
   COM_OBJECT_VALIDATE_1_ARG(states);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   *states = ComputeIA2State();
   return S_OK;
@@ -2087,7 +2134,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_uniqueID(LONG* id) {
   // convention here and when we fire events via
   // ::NotifyWinEvent().
   *id = -GetUniqueId();
-  DCHECK(*id < 0);
+  CHECK(*id < 0, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -2187,7 +2234,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_attributes(BSTR* attributes) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_attributes");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_IA2_GET_ATTRIBUTES);
   COM_OBJECT_VALIDATE_1_ARG(attributes);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   *attributes = nullptr;
 
   std::wstring attributes_str;
@@ -2199,7 +2246,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_attributes(BSTR* attributes) {
     return S_FALSE;
 
   *attributes = SysAllocString(attributes_str.c_str());
-  DCHECK(*attributes);
+  CHECK(*attributes, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -2219,7 +2266,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nRelations(LONG* n_relations) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nRelations");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_RELATIONS);
   COM_OBJECT_VALIDATE_1_ARG(n_relations);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   int count = AXPlatformRelationWin::EnumerateRelationships(
       this, -1, std::wstring(), nullptr, nullptr);
@@ -2232,7 +2279,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_relation(LONG relation_index,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_relation");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_RELATION);
   COM_OBJECT_VALIDATE_1_ARG(relation);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::wstring relation_type;
   std::vector<AXPlatformNode*> targets;
@@ -2241,17 +2288,14 @@ IFACEMETHODIMP AXPlatformNodeWin::get_relation(LONG relation_index,
   if (found == 0)
     return E_INVALIDARG;
 
-  CComObject<AXPlatformRelationWin>* relation_obj;
-  HRESULT hr = CComObject<AXPlatformRelationWin>::CreateInstance(&relation_obj);
-  DCHECK(SUCCEEDED(hr));
-  relation_obj->AddRef();
-  relation_obj->Initialize(relation_type);
+  auto relation_obj =
+      Microsoft::WRL::Make<AXPlatformRelationWin>(std::move(relation_type));
   for (AXPlatformNode* target : targets) {
     if (target)
       relation_obj->AddTarget(static_cast<AXPlatformNodeWin*>(target));
   }
 
-  *relation = relation_obj;
+  *relation = relation_obj.Detach();
   return S_OK;
 }
 
@@ -2261,7 +2305,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_relations(LONG max_relations,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_relations");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_RELATIONS);
   COM_OBJECT_VALIDATE_2_ARGS(relations, n_relations);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   LONG count;
   HRESULT hr = get_nRelations(&count);
@@ -2289,7 +2333,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_groupPosition(
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_GROUP_POSITION);
   COM_OBJECT_VALIDATE_3_ARGS(group_level, similar_items_in_group,
                              position_in_group);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   *group_level = GetIntAttribute(ax::mojom::IntAttribute::kHierarchicalLevel);
   *similar_items_in_group = GetSetSize().value_or(0);
@@ -2305,7 +2349,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_localizedExtendedRole(
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_localizedExtendedRole");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_LOCALIZED_EXTENDED_ROLE);
   COM_OBJECT_VALIDATE_1_ARG(localized_extended_role);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::u16string role_description =
       GetRoleDescriptionFromImageAnnotationStatusOrFromAttribute();
@@ -2319,7 +2363,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_localizedExtendedRole(
 IFACEMETHODIMP AXPlatformNodeWin::get_attribute(BSTR name, VARIANT* attribute) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_attribute");
   COM_OBJECT_VALIDATE_1_ARG(attribute);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::wstring desired_attribute(name);
 
@@ -2458,7 +2502,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selectionRanges(IA2Range** ranges,
                                                       LONG* nRanges) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_selectionRanges");
   COM_OBJECT_VALIDATE_2_ARGS(ranges, nRanges);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   AXSelection unignored_selection = GetDelegate()->GetUnignoredSelection();
 
   AXNodeID anchor_id = unignored_selection.anchor_object_id;
@@ -2500,7 +2544,7 @@ IFACEMETHODIMP AXPlatformNodeWin::setSelectionRanges(LONG nRanges,
     return E_INVALIDARG;
   if (!ranges)
     return E_INVALIDARG;
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   if (!ranges->anchor)
     return E_INVALIDARG;
@@ -2650,7 +2694,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_Target(
 
   // If there is no reverse relation target, IAnnotationProvider
   // should not be exposed in the first place.
-  DCHECK_GT(reverse_relations.size(), 0u);
+  CHECK_GT(reverse_relations.size(), 0u, base::NotFatalUntil::M163);
   AXPlatformNodeWin* target_node;
   auto iter = reverse_relations.begin();
   target_node = static_cast<AXPlatformNodeWin*>(*iter);
@@ -3033,7 +3077,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_HorizontalViewSize(double* result) {
   float x_min = GetIntAttribute(ax::mojom::IntAttribute::kScrollXMin);
   float x_max = GetIntAttribute(ax::mojom::IntAttribute::kScrollXMax);
   float total_width = clipped_bounds.width() + x_max - x_min;
-  DCHECK_LE(clipped_bounds.width(), total_width);
+  CHECK_LE(clipped_bounds.width(), total_width, base::NotFatalUntil::M163);
   *result = 100.0 * clipped_bounds.width() / total_width;
   return S_OK;
 }
@@ -3070,7 +3114,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_VerticalViewSize(double* result) {
   float y_min = GetIntAttribute(ax::mojom::IntAttribute::kScrollYMin);
   float y_max = GetIntAttribute(ax::mojom::IntAttribute::kScrollYMax);
   float total_height = clipped_bounds.height() + y_max - y_min;
-  DCHECK_LE(clipped_bounds.height(), total_height);
+  CHECK_LE(clipped_bounds.height(), total_height, base::NotFatalUntil::M163);
   *result = 100.0 * clipped_bounds.height() / total_height;
   return S_OK;
 }
@@ -3563,7 +3607,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_accessibleAt(LONG row,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_accessibleAt");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_ACCESSIBLE_AT);
   COM_OBJECT_VALIDATE_1_ARG(accessible);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   AXPlatformNodeBase* cell = GetTableCell(int{row}, int{column});
   if (!cell)
@@ -3577,7 +3621,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_caption(IUnknown** accessible) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_caption");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_CAPTION);
   COM_OBJECT_VALIDATE_1_ARG(accessible);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   AXPlatformNodeBase* caption = GetTableCaption();
   if (!caption)
@@ -3593,7 +3637,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_childIndex(LONG row,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_childIndex");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_CHILD_INDEX);
   COM_OBJECT_VALIDATE_1_ARG(cell_index);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   AXPlatformNodeBase* cell = GetTableCell(int{row}, int{column});
   if (!cell)
@@ -3612,7 +3656,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_columnDescription(LONG column,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_columnDescription");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_COLUMN_DESCRIPTION);
   COM_OBJECT_VALIDATE_1_ARG(description);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   if (!columns)
@@ -3652,7 +3696,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_columnExtentAt(LONG row,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_columnExtentAt");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_COLUMN_EXTENT_AT);
   COM_OBJECT_VALIDATE_1_ARG(n_columns_spanned);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   AXPlatformNodeBase* cell = GetTableCell(int{row}, int{column});
   if (!cell)
@@ -3671,7 +3715,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_columnHeader(
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_columnHeader");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_COLUMN_HEADER);
   COM_OBJECT_VALIDATE_2_ARGS(accessible_table, starting_row_index);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   // Currently unimplemented.
   return E_NOTIMPL;
@@ -3682,7 +3726,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_columnIndex(LONG cell_index,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_columnIndex");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_COLUMN_INDEX);
   COM_OBJECT_VALIDATE_1_ARG(column_index);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   AXPlatformNodeBase* cell = GetTableCell(cell_index);
   if (!cell)
@@ -3699,7 +3743,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nColumns(LONG* column_count) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nColumns");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_COLUMNS);
   COM_OBJECT_VALIDATE_1_ARG(column_count);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   std::optional<int> columns = GetTableColumnCount();
   if (!columns)
     return E_FAIL;
@@ -3711,7 +3755,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nRows(LONG* row_count) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nRows");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_ROWS);
   COM_OBJECT_VALIDATE_1_ARG(row_count);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   std::optional<int> rows = GetTableRowCount();
   if (!rows)
     return E_FAIL;
@@ -3723,7 +3767,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nSelectedChildren(LONG* cell_count) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nSelectedChildren");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_SELECTED_CHILDREN);
   COM_OBJECT_VALIDATE_1_ARG(cell_count);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   std::optional<int> rows = GetTableRowCount();
@@ -3746,7 +3790,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nSelectedColumns(LONG* column_count) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nSelectedColumns");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_SELECTED_COLUMNS);
   COM_OBJECT_VALIDATE_1_ARG(column_count);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   std::optional<int> rows = GetTableRowCount();
@@ -3775,7 +3819,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nSelectedRows(LONG* row_count) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nSelectedRows");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_SELECTED_ROWS);
   COM_OBJECT_VALIDATE_1_ARG(row_count);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   std::optional<int> rows = GetTableRowCount();
@@ -3805,7 +3849,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowDescription(LONG row,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowDescription");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_ROW_DESCRIPTION);
   COM_OBJECT_VALIDATE_1_ARG(description);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> rows = GetTableRowCount();
   if (!rows)
@@ -3845,7 +3889,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowExtentAt(LONG row,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowExtentAt");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_ROW_EXTENT_AT);
   COM_OBJECT_VALIDATE_1_ARG(n_rows_spanned);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   const AXPlatformNodeBase* cell = GetTableCell(int{row}, int{column});
   if (!cell)
@@ -3864,7 +3908,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowHeader(
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowHeader");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_ROW_HEADER);
   COM_OBJECT_VALIDATE_2_ARGS(accessible_table, starting_column_index);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   // Currently unimplemented.
   return E_NOTIMPL;
@@ -3874,7 +3918,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowIndex(LONG cell_index,
                                                LONG* row_index) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowIndex");
   COM_OBJECT_VALIDATE_1_ARG(row_index);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   const AXPlatformNodeBase* cell = GetTableCell(cell_index);
   if (!cell)
@@ -3892,7 +3936,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selectedChildren(LONG max_children,
                                                        LONG* n_children) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_selectedChildren");
   COM_OBJECT_VALIDATE_2_ARGS(children, n_children);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   if (max_children <= 0)
     return E_INVALIDARG;
@@ -3925,7 +3969,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selectedColumns(LONG max_columns,
                                                       LONG* n_columns) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_selectedColumns");
   COM_OBJECT_VALIDATE_2_ARGS(columns, n_columns);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   if (max_columns <= 0)
     return E_INVALIDARG;
@@ -3956,7 +4000,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selectedRows(LONG max_rows,
                                                    LONG* n_rows) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_selectedRows");
   COM_OBJECT_VALIDATE_2_ARGS(rows, n_rows);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   if (max_rows <= 0)
     return E_INVALIDARG;
@@ -3985,7 +4029,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selectedRows(LONG max_rows,
 IFACEMETHODIMP AXPlatformNodeWin::get_summary(IUnknown** accessible) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_summary");
   COM_OBJECT_VALIDATE_1_ARG(accessible);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   // Current unimplemented.
   return E_NOTIMPL;
@@ -3995,7 +4039,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_isColumnSelected(LONG column,
                                                        boolean* is_selected) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_isColumnSelected");
   COM_OBJECT_VALIDATE_1_ARG(is_selected);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   std::optional<int> rows = GetTableRowCount();
@@ -4019,7 +4063,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_isRowSelected(LONG row,
                                                     boolean* is_selected) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_isRowSelected");
   COM_OBJECT_VALIDATE_1_ARG(is_selected);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   std::optional<int> rows = GetTableRowCount();
@@ -4044,7 +4088,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_isSelected(LONG row,
                                                  boolean* is_selected) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_isSelected");
   COM_OBJECT_VALIDATE_1_ARG(is_selected);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   std::optional<int> rows = GetTableRowCount();
@@ -4071,7 +4115,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowColumnExtentsAtIndex(
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowColumnExtentsAtIndex");
   COM_OBJECT_VALIDATE_5_ARGS(row, column, row_extents, column_extents,
                              is_selected);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   const AXPlatformNodeBase* cell = GetTableCell(index);
   if (!cell)
@@ -4095,7 +4139,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowColumnExtentsAtIndex(
 
 IFACEMETHODIMP AXPlatformNodeWin::selectRow(LONG row) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("selectRow");
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> rows = GetTableRowCount();
   if (!rows)
@@ -4109,7 +4153,7 @@ IFACEMETHODIMP AXPlatformNodeWin::selectRow(LONG row) {
 
 IFACEMETHODIMP AXPlatformNodeWin::selectColumn(LONG column) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("selectColumn");
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   if (!columns)
@@ -4123,7 +4167,7 @@ IFACEMETHODIMP AXPlatformNodeWin::selectColumn(LONG column) {
 
 IFACEMETHODIMP AXPlatformNodeWin::unselectRow(LONG row) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("unselectRow");
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> rows = GetTableRowCount();
   if (!rows)
@@ -4137,7 +4181,7 @@ IFACEMETHODIMP AXPlatformNodeWin::unselectRow(LONG row) {
 
 IFACEMETHODIMP AXPlatformNodeWin::unselectColumn(LONG column) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("unselectColumn");
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   if (!columns)
@@ -4170,7 +4214,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_cellAt(LONG row,
   COM_OBJECT_VALIDATE_1_ARG(cell);
   // Non-web content is always enabled, if a client isn't looking for web
   // content, don't enable.
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   AXPlatformNodeBase* table_cell = GetTableCell(int{row}, int{column});
   if (!table_cell)
@@ -4191,7 +4235,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selectedCells(IUnknown*** cells,
                                                     LONG* n_selected_cells) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_selectedCells");
   COM_OBJECT_VALIDATE_2_ARGS(cells, n_selected_cells);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> columns = GetTableColumnCount();
   std::optional<int> rows = GetTableRowCount();
@@ -4237,7 +4281,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selectedRows(LONG** rows, LONG* n_rows) {
 IFACEMETHODIMP AXPlatformNodeWin::get_columnExtent(LONG* n_columns_spanned) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_columnExtent");
   COM_OBJECT_VALIDATE_1_ARG(n_columns_spanned);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> column_span = GetTableColumnSpan();
   if (!column_span)
@@ -4251,7 +4295,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_columnHeaderCells(
     LONG* n_column_header_cells) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_columnHeaderCells");
   COM_OBJECT_VALIDATE_2_ARGS(cell_accessibles, n_column_header_cells);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> column = GetTableColumn();
   if (!column)
@@ -4274,14 +4318,14 @@ IFACEMETHODIMP AXPlatformNodeWin::get_columnHeaderCells(
     }
   }
 
-  *n_column_header_cells = static_cast<LONG>(column_header_ids.size());
+  *n_column_header_cells = static_cast<LONG>(index);
   return S_OK;
 }
 
 IFACEMETHODIMP AXPlatformNodeWin::get_columnIndex(LONG* column_index) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_columnIndex");
   COM_OBJECT_VALIDATE_1_ARG(column_index);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> column = GetTableColumn();
   if (!column)
@@ -4293,7 +4337,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_columnIndex(LONG* column_index) {
 IFACEMETHODIMP AXPlatformNodeWin::get_rowExtent(LONG* n_rows_spanned) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowExtent");
   COM_OBJECT_VALIDATE_1_ARG(n_rows_spanned);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> row_span = GetTableRowSpan();
   if (!row_span)
@@ -4307,7 +4351,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowHeaderCells(
     LONG* n_row_header_cells) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowHeaderCells");
   COM_OBJECT_VALIDATE_2_ARGS(cell_accessibles, n_row_header_cells);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> row = GetTableRow();
   if (!row)
@@ -4330,14 +4374,14 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowHeaderCells(
     }
   }
 
-  *n_row_header_cells = static_cast<LONG>(row_header_ids.size());
+  *n_row_header_cells = static_cast<LONG>(index);
   return S_OK;
 }
 
 IFACEMETHODIMP AXPlatformNodeWin::get_rowIndex(LONG* row_index) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowIndex");
   COM_OBJECT_VALIDATE_1_ARG(row_index);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> row = GetTableRow();
   if (!row)
@@ -4349,7 +4393,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowIndex(LONG* row_index) {
 IFACEMETHODIMP AXPlatformNodeWin::get_isSelected(boolean* is_selected) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_isSelected");
   COM_OBJECT_VALIDATE_1_ARG(is_selected);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   if (GetBoolAttribute(ax::mojom::BoolAttribute::kSelected))
     *is_selected = true;
@@ -4364,7 +4408,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowColumnExtents(LONG* row_index,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_rowColumnExtents");
   COM_OBJECT_VALIDATE_5_ARGS(row_index, column_index, row_extents,
                              column_extents, is_selected);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::optional<int> row = GetTableRow();
   std::optional<int> column = GetTableColumn();
@@ -4385,7 +4429,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_rowColumnExtents(LONG* row_index,
 IFACEMETHODIMP AXPlatformNodeWin::get_table(IUnknown** table) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_table");
   COM_OBJECT_VALIDATE_1_ARG(table);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   AXPlatformNodeBase* table_node = GetTable();
   if (!table_node)
@@ -4403,7 +4447,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nCharacters(LONG* n_characters) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nCharacters");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_CHARACTERS);
   COM_OBJECT_VALIDATE_1_ARG(n_characters);
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
 
   std::u16string text = GetHypertext();
   *n_characters = static_cast<LONG>(text.size());
@@ -4415,7 +4459,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_caretOffset(LONG* offset) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_caretOffset");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_CARET_OFFSET);
   COM_OBJECT_VALIDATE_1_ARG(offset);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   *offset = 0;
 
   if (!HasVisibleCaretOrSelection())
@@ -4432,7 +4476,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_nSelections(LONG* n_selections) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_nSelections");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_N_SELECTIONS);
   COM_OBJECT_VALIDATE_1_ARG(n_selections);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   *n_selections = 0;
   int selection_start, selection_end;
@@ -4450,7 +4494,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_selection(LONG selection_index,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_selection");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_SELECTION);
   COM_OBJECT_VALIDATE_2_ARGS(start_offset, end_offset);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   if (!start_offset || !end_offset || selection_index != 0)
     return E_INVALIDARG;
@@ -4482,7 +4526,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_text(LONG start_offset,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_text");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_TEXT);
   COM_OBJECT_VALIDATE_1_ARG(text);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   HandleSpecialTextOffset(&start_offset);
   HandleSpecialTextOffset(&end_offset);
 
@@ -4502,7 +4546,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_text(LONG start_offset,
     return S_FALSE;
 
   *text = SysAllocString(base::as_wcstr(substr));
-  DCHECK(*text);
+  CHECK(*text, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -4514,7 +4558,7 @@ HRESULT AXPlatformNodeWin::IAccessibleTextGetTextForOffsetType(
     LONG* end_offset,
     BSTR* text) {
   COM_OBJECT_VALIDATE_3_ARGS(start_offset, end_offset, text);
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
 
   HandleSpecialTextOffset(&offset);
   if (offset < 0)
@@ -4579,7 +4623,7 @@ HRESULT AXPlatformNodeWin::IAccessibleTextGetTextForOffsetType(
     }
   }
 
-  DCHECK_LE(start, end);
+  CHECK_LE(start, end, base::NotFatalUntil::M163);
   if (start >= end)
     return S_FALSE;
 
@@ -4648,7 +4692,8 @@ IFACEMETHODIMP AXPlatformNodeWin::get_offsetAtPoint(
   }
 
   // We currently only handle IA2 screen relative coord type.
-  DCHECK_EQ(coord_type, IA2_COORDTYPE_SCREEN_RELATIVE);
+  CHECK_EQ(coord_type, IA2_COORDTYPE_SCREEN_RELATIVE,
+           base::NotFatalUntil::M163);
 
   const AXPlatformNodeWin* hit_child = static_cast<AXPlatformNodeWin*>(
       FromNativeViewAccessible(GetDelegate()->HitTestSync(x, y)));
@@ -4677,7 +4722,7 @@ IFACEMETHODIMP AXPlatformNodeWin::addSelection(LONG start_offset,
   WIN_ACCESSIBILITY_API_TRACE_EVENT("addSelection");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_ADD_SELECTION);
   COM_OBJECT_VALIDATE();
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   // We only support one selection.
   return setSelection(0, start_offset, end_offset);
@@ -4687,7 +4732,7 @@ IFACEMETHODIMP AXPlatformNodeWin::removeSelection(LONG selection_index) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("removeSelection");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_REMOVE_SELECTION);
   COM_OBJECT_VALIDATE();
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   if (selection_index != 0)
     return E_INVALIDARG;
@@ -4733,86 +4778,41 @@ IFACEMETHODIMP
 AXPlatformNodeWin::get_selections(IA2TextSelection** selections,
                                   LONG* nSelections) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_selections");
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   COM_OBJECT_VALIDATE_2_ARGS(selections, nSelections);
 
-  AXSelection unignored_selection = GetDelegate()->GetUnignoredSelection();
-
-  AXNodeID anchor_id = unignored_selection.anchor_object_id;
-  if (unignored_selection.anchor_offset == ax::mojom::kNoSelectionOffset) {
-    // This indicates there is no selection.
+  TextSelection selection;
+  TextSelectionResult result = GetTextSelection(&selection);
+  if (result == TextSelectionResult::kNoSelection) {
     return S_FALSE;
   }
-  AXPlatformNodeWin* anchor_node =
-      static_cast<AXPlatformNodeWin*>(GetDelegate()->GetFromNodeID(anchor_id));
-  if (!anchor_node) {
+  if (result != TextSelectionResult::kSuccess) {
     return E_FAIL;
   }
 
-  // If the selection endpoint is inside this object and therefore, at least
-  // from this side, we do not need to crop the selection. Simply convert
-  // selection anchor/focus offset to a hypertext offset within anchor/focus
-  // object. Otherwise per the IA2 Spec, we need to crop the selection to be
-  // within this object. `AXPlatformNodeBase::GetHypertextOffsetFromEndpoint`
-  // can correctly handle endpoint offsets that are outside this object by
-  // returning either 0 or hypertext length; see the related comment in
-  // the method's declaration.
+  auto* start_node =
+      static_cast<AXPlatformNodeWin*>(selection.start_object.get());
+  auto* end_node = static_cast<AXPlatformNodeWin*>(selection.end_object.get());
 
-  int anchor_offset = unignored_selection.anchor_offset;
-  if (anchor_node->IsDescendantOf(this)) {
-    anchor_offset =
-        anchor_node->GetHypertextOffsetFromEndpoint(anchor_node, anchor_offset);
-  } else {
-    anchor_offset = GetHypertextOffsetFromEndpoint(anchor_node, anchor_offset);
-    anchor_node = this;
+  Microsoft::WRL::ComPtr<IAccessibleText> start_text_node;
+  if (FAILED(start_node->QueryInterface(IID_PPV_ARGS(&start_text_node)))) {
+    return E_FAIL;
   }
-  DCHECK_GE(anchor_offset, 0)
-      << "This value is unexpected here, since we have already determined in "
-         "this method that anchor_object is in the accessibility tree.";
 
-  AXNodeID focus_id = unignored_selection.focus_object_id;
-  AXPlatformNodeWin* focus_node =
-      static_cast<AXPlatformNodeWin*>(GetDelegate()->GetFromNodeID(focus_id));
-  if (!focus_node)
+  Microsoft::WRL::ComPtr<IAccessibleText> end_text_node;
+  if (FAILED(end_node->QueryInterface(IID_PPV_ARGS(&end_text_node)))) {
     return E_FAIL;
-
-  int focus_offset = unignored_selection.focus_offset;
-  if (focus_node->IsDescendantOf(this)) {
-    focus_offset =
-        focus_node->GetHypertextOffsetFromEndpoint(focus_node, focus_offset);
-  } else {
-    focus_offset = GetHypertextOffsetFromEndpoint(focus_node, focus_offset);
-    focus_node = this;
   }
-  DCHECK_GE(focus_offset, 0)
-      << "This value is unexpected here, since we have already determined in "
-         "this method that focus_object is in the accessibility tree.";
-
-  Microsoft::WRL::ComPtr<IAccessibleText> anchor_text_node;
-  if (FAILED(anchor_node->QueryInterface(IID_PPV_ARGS(&anchor_text_node))))
-    return E_FAIL;
-
-  Microsoft::WRL::ComPtr<IAccessibleText> focus_text_node;
-  if (FAILED(focus_node->QueryInterface(IID_PPV_ARGS(&focus_text_node))))
-    return E_FAIL;
 
   *selections = reinterpret_cast<IA2TextSelection*>(
       CoTaskMemAlloc(sizeof(IA2TextSelection)));
 
-  if (unignored_selection.is_backward) {
-    selections[0]->startObj = focus_text_node.Detach();
-    selections[0]->startOffset = focus_offset;
-    selections[0]->endObj = anchor_text_node.Detach();
-    selections[0]->endOffset = anchor_offset;
-    selections[0]->startIsActive = true;
-  } else {
-    selections[0]->startObj = anchor_text_node.Detach();
-    selections[0]->startOffset = anchor_offset;
-    selections[0]->endObj = focus_text_node.Detach();
-    selections[0]->endOffset = focus_offset;
-    selections[0]->startIsActive = false;
-  }
+  selections[0]->startObj = start_text_node.Detach();
+  selections[0]->startOffset = selection.start_offset;
+  selections[0]->endObj = end_text_node.Detach();
+  selections[0]->endOffset = selection.end_offset;
+  selections[0]->startIsActive = selection.start_is_active;
 
   *nSelections = 1;
   return S_OK;
@@ -4821,30 +4821,13 @@ AXPlatformNodeWin::get_selections(IA2TextSelection** selections,
 IFACEMETHODIMP AXPlatformNodeWin::setSelections(LONG nSelections,
                                                 IA2TextSelection* selections) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("setSelections");
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   COM_OBJECT_VALIDATE();
 
   if (nSelections == 0) {
-    // Clear the selection by using an anchor offset of
-    // kNoSelectionOffset. If it's a plain textfield, this will
-    // collapse the selection to the caret, as plain textfields always need to
-    // have some selection.
-    AXActionData clear_action;
-    clear_action.action = ax::mojom::Action::kSetSelection;
-    clear_action.target_tree_id = GetDelegate()->GetTreeData().tree_id;
-    clear_action.anchor_node_id = GetData().id;
-    clear_action.focus_node_id = GetData().id;
-    if (GetData().IsAtomicTextField()) {
-      int caret_offset = GetCaretOffset();
-      clear_action.anchor_offset = caret_offset;
-      clear_action.focus_offset = caret_offset;
-    } else {
-      clear_action.anchor_offset = ax::mojom::kNoSelectionOffset;
-      clear_action.focus_offset = ax::mojom::kNoSelectionOffset;
-    }
-    return GetDelegate()->AccessibilityPerformAction(clear_action) ? S_OK
-                                                                   : S_FALSE;
+    return ClearTextSelection() == TextSelectionResult::kSuccess ? S_OK
+                                                                 : S_FALSE;
   }
 
   // Chromium does not currently support more than one selection.
@@ -4862,45 +4845,27 @@ IFACEMETHODIMP AXPlatformNodeWin::setSelections(LONG nSelections,
   if (FAILED(selections->endObj->QueryInterface(IID_PPV_ARGS(&end_obj))))
     return E_INVALIDARG;
 
-  const auto* start_node = static_cast<AXPlatformNodeWin*>(
+  auto* start_node = static_cast<AXPlatformNodeWin*>(
       FromNativeViewAccessible(start_obj.Get()));
-  const auto* end_node =
+  auto* end_node =
       static_cast<AXPlatformNodeWin*>(FromNativeViewAccessible(end_obj.Get()));
   if (!start_node || !end_node)
     return E_INVALIDARG;
 
-  AXPosition start_position =
-      start_node->HypertextOffsetToEndpoint(selections->startOffset)
-          ->AsDomSelectionPosition();
-  AXPosition end_position =
-      end_node->HypertextOffsetToEndpoint(selections->endOffset)
-          ->AsDomSelectionPosition();
-  if (start_position->IsNullPosition() || end_position->IsNullPosition()) {
+  TextSelection selection = {
+      .start_object = start_node,
+      .start_offset = selections->startOffset,
+      .end_object = end_node,
+      .end_offset = selections->endOffset,
+      .start_is_active = static_cast<bool>(selections->startIsActive),
+  };
+  TextSelectionResult result = SetTextSelection(selection);
+  if (result == TextSelectionResult::kSuccess) {
+    return S_OK;
+  }
+  if (result == TextSelectionResult::kInvalidSelection) {
     return E_INVALIDARG;
   }
-
-  AXActionData action_data;
-  action_data.action = ax::mojom::Action::kSetSelection;
-  action_data.target_tree_id = start_position->tree_id();
-  int start_offset = start_position->IsTextPosition()
-                         ? start_position->text_offset()
-                         : start_position->child_index();
-  int end_offset = end_position->IsTextPosition() ? end_position->text_offset()
-                                                  : end_position->child_index();
-  if (selections->startIsActive) {
-    action_data.focus_node_id = start_position->anchor_id();
-    action_data.focus_offset = start_offset;
-    action_data.anchor_node_id = end_position->anchor_id();
-    action_data.anchor_offset = end_offset;
-  } else {
-    action_data.anchor_node_id = start_position->anchor_id();
-    action_data.anchor_offset = start_offset;
-    action_data.focus_node_id = end_position->anchor_id();
-    action_data.focus_offset = end_offset;
-  }
-
-  if (GetDelegate()->AccessibilityPerformAction(action_data))
-    return S_OK;
 
   return S_FALSE;
 }
@@ -4981,7 +4946,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_currentValue(VARIANT* value) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_currentValue");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_CURRENT_VALUE);
   COM_OBJECT_VALIDATE_1_ARG(value);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   float float_val;
   if (GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange,
@@ -4999,7 +4964,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_minimumValue(VARIANT* value) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_minimumValue");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_MINIMUM_VALUE);
   COM_OBJECT_VALIDATE_1_ARG(value);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   float float_val;
   if (GetFloatAttribute(ax::mojom::FloatAttribute::kMinValueForRange,
@@ -5017,7 +4982,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_maximumValue(VARIANT* value) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("get_maximumValue");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_GET_MAXIMUM_VALUE);
   COM_OBJECT_VALIDATE_1_ARG(value);
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   float float_val;
   if (GetFloatAttribute(ax::mojom::FloatAttribute::kMaxValueForRange,
@@ -5035,7 +5000,7 @@ IFACEMETHODIMP AXPlatformNodeWin::setCurrentValue(VARIANT new_value) {
   WIN_ACCESSIBILITY_API_TRACE_EVENT("setCurrentValue");
   WIN_ACCESSIBILITY_API_HISTOGRAM(UMA_API_SET_CURRENT_VALUE);
   COM_OBJECT_VALIDATE();
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   double double_value = 0.0;
   if (V_VT(&new_value) == VT_R8)
@@ -5132,13 +5097,15 @@ IFACEMETHODIMP AXPlatformNodeWin::Navigate(
     } break;
 
     case NavigateDirection_FirstChild:
-      if (GetChildCount() > 0)
-        neighbor = GetFirstChild()->GetNativeViewAccessible();
+      if (AXPlatformNodeBase* child = GetFirstChild()) {
+        neighbor = child->GetNativeViewAccessible();
+      }
       break;
 
     case NavigateDirection_LastChild:
-      if (GetChildCount() > 0)
-        neighbor = GetLastChild()->GetNativeViewAccessible();
+      if (AXPlatformNodeBase* child = GetLastChild()) {
+        neighbor = child->GetNativeViewAccessible();
+      }
       break;
 
     case NavigateDirection_NextSibling:
@@ -5276,7 +5243,7 @@ IFACEMETHODIMP AXPlatformNodeWin::get_FragmentRoot(
   if (root) {
     root->GetNativeViewAccessible()->QueryInterface(
         IID_PPV_ARGS(fragment_root));
-    DCHECK(*fragment_root);
+    CHECK(*fragment_root, base::NotFatalUntil::M163);
     return S_OK;
   }
 
@@ -5747,20 +5714,32 @@ HRESULT AXPlatformNodeWin::GetPropertyValueImpl(PROPERTYID property_id,
       break;
 
     case UIA_ValueValuePropertyId: {
-      if (HasStringAttribute(ax::mojom::StringAttribute::kValue)) {
+      // TODO(crbug.com/512865828): Investigate if this callsite can safely
+      // transition to only checking kAriaValueText in the future.
+      ax::mojom::StringAttribute value_attr =
+          HasStringAttribute(ax::mojom::StringAttribute::kAriaValueText)
+              ? ax::mojom::StringAttribute::kAriaValueText
+              : ax::mojom::StringAttribute::kValue;
+
+      if (HasStringAttribute(value_attr)) {
         result->vt = VT_BSTR;
-        GetStringAttributeAsBstr(ax::mojom::StringAttribute::kValue,
-                                 &result->bstrVal);
+        GetStringAttributeAsBstr(value_attr, &result->bstrVal);
       }
       break;
     }
+
+    case UIA_HeadingLevelPropertyId:
+      result->vt = VT_I4;
+      result->intVal = AXHierarchicalLevelToUIAHeadingLevel(
+          GetRole(),
+          GetIntAttribute(ax::mojom::IntAttribute::kHierarchicalLevel));
+      break;
 
     // Not currently implemented.
     case UIA_AnnotationTypesPropertyId:
     case UIA_CenterPointPropertyId:
     case UIA_FillColorPropertyId:
     case UIA_FillTypePropertyId:
-    case UIA_HeadingLevelPropertyId:
     case UIA_ItemTypePropertyId:
     case UIA_OutlineColorPropertyId:
     case UIA_OutlineThicknessPropertyId:
@@ -5794,14 +5773,6 @@ HRESULT AXPlatformNodeWin::GetPropertyValueImpl(PROPERTYID property_id,
         result->vt = VT_BSTR;
         result->bstrVal =
             SysAllocString(base::NumberToWString(-GetUniqueId()).c_str());
-      } else if (features::IsAccessibilityAriaVirtualContentEnabled() &&
-                 property_id == UiaRegistrarWin::GetInstance()
-                                    .GetVirtualContentPropertyId()) {
-        if (HasStringAttribute(ax::mojom::StringAttribute::kVirtualContent)) {
-          V_VT(result) = VT_BSTR;
-          GetStringAttributeAsBstr(ax::mojom::StringAttribute::kVirtualContent,
-                                   &V_BSTR(result));
-        }
       } else if (features::IsUiaMathMlSupportEnabled() &&
                  property_id ==
                      UiaRegistrarWin::GetInstance().GetMathMLPropertyId()) {
@@ -5817,6 +5788,31 @@ HRESULT AXPlatformNodeWin::GetPropertyValueImpl(PROPERTYID property_id,
             V_BSTR(result) = SysAllocString(outer_math.c_str());
           }
         }
+      } else if (property_id ==
+                 UiaRegistrarWin::GetInstance().GetAriaActionsPropertyId()) {
+        if (HasState(ax::mojom::State::kHasActions) &&
+            HasIntListAttribute(ax::mojom::IntListAttribute::kActionsIds)) {
+          base::span<const int32_t> aria_actions =
+              GetIntListAttribute(ax::mojom::IntListAttribute::kActionsIds);
+          std::vector<AXPlatformNodeWin*> target_nodes;
+          for (int32_t action_id : aria_actions) {
+            AXPlatformNodeWin* target_node = static_cast<AXPlatformNodeWin*>(
+                GetDelegate()->GetFromNodeID(action_id));
+            if (target_node && IsValidUiaRelationTarget(target_node)) {
+              target_nodes.push_back(target_node);
+            }
+          }
+          if (!target_nodes.empty()) {
+            V_VT(result) = VT_ARRAY | VT_UNKNOWN;
+            V_ARRAY(result) = CreateUIAElementsSafeArray(target_nodes);
+          }
+        }
+      } else if (property_id == UiaRegistrarWin::GetInstance()
+                                    .GetIsWebContentRootPropertyId()) {
+        V_VT(result) = VT_BOOL;
+        V_BOOL(result) = GetDelegate()->IsTopLevelWebContentRoot()
+                             ? VARIANT_TRUE
+                             : VARIANT_FALSE;
       }
       break;
   }
@@ -5938,7 +5934,7 @@ IFACEMETHODIMP AXPlatformNodeWin::QueryService(REFGUID guidService,
   COM_OBJECT_VALIDATE_1_ARG(object);
 
   if (riid == IID_IAccessible2) {
-    OnPropertiesUsed();
+    OnPropertiesUsed(WinApiType::kMsaa);
   }
 
   if (guidService == IID_IAccessible || guidService == IID_IAccessible2 ||
@@ -5966,50 +5962,169 @@ IFACEMETHODIMP AXPlatformNodeWin::QueryService(REFGUID guidService,
 }
 
 //
-// Methods used by the ATL COM map.
+// IDispatch methods.
 //
 
-// static
-STDMETHODIMP AXPlatformNodeWin::InternalQueryInterface(
-    void* this_ptr,
-    const _ATL_INTMAP_ENTRY* entries,
-    REFIID riid,
-    void** object) {
-  if (!object)
+IFACEMETHODIMP AXPlatformNodeWin::GetTypeInfoCount(UINT* pctinfo) {
+  if (!pctinfo) {
+    return E_POINTER;
+  }
+  *pctinfo = 1;
+  return S_OK;
+}
+
+IFACEMETHODIMP AXPlatformNodeWin::GetTypeInfo(UINT iTInfo,
+                                              LCID lcid,
+                                              ITypeInfo** ppTInfo) {
+  if (!ppTInfo) {
+    return E_POINTER;
+  }
+  *ppTInfo = nullptr;
+  if (iTInfo != 0) {
+    return DISP_E_BADINDEX;
+  }
+  return EnsureDispatchTypeInfo(lcid, ppTInfo);
+}
+
+IFACEMETHODIMP AXPlatformNodeWin::GetIDsOfNames(REFIID riid,
+                                                LPOLESTR* rgszNames,
+                                                UINT cNames,
+                                                LCID lcid,
+                                                DISPID* rgDispId) {
+  Microsoft::WRL::ComPtr<ITypeInfo> type_info;
+  HRESULT hr = EnsureDispatchTypeInfo(lcid, &type_info);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  return type_info->GetIDsOfNames(rgszNames, cNames, rgDispId);
+}
+
+IFACEMETHODIMP AXPlatformNodeWin::Invoke(DISPID dispIdMember,
+                                         REFIID riid,
+                                         LCID lcid,
+                                         WORD wFlags,
+                                         DISPPARAMS* pDispParams,
+                                         VARIANT* pVarResult,
+                                         EXCEPINFO* pExcepInfo,
+                                         UINT* puArgErr) {
+  Microsoft::WRL::ComPtr<ITypeInfo> type_info;
+  HRESULT hr = EnsureDispatchTypeInfo(lcid, &type_info);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  return type_info->Invoke(static_cast<IAccessible*>(this), dispIdMember,
+                           wFlags, pDispParams, pVarResult, pExcepInfo,
+                           puArgErr);
+}
+
+HRESULT AXPlatformNodeWin::EnsureDispatchTypeInfo(LCID lcid,
+                                                  ITypeInfo** ppTInfo) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!dispatch_type_info_) {
+    Microsoft::WRL::ComPtr<ITypeLib> type_lib;
+    HRESULT hr = LoadRegTypeLib(LIBID_IAccessible2Lib, 1, 0, lcid, &type_lib);
+    if (FAILED(hr)) {
+      return hr;
+    }
+    hr = type_lib->GetTypeInfoOfGuid(IID_IAccessible2_4, &dispatch_type_info_);
+    if (FAILED(hr)) {
+      return hr;
+    }
+  }
+  dispatch_type_info_.CopyTo(ppTInfo);
+  return S_OK;
+}
+
+IFACEMETHODIMP AXPlatformNodeWin::QueryInterface(REFIID iid, void** ppvObject) {
+  if (!ppvObject) {
     return E_INVALIDARG;
-  *object = nullptr;
-  AXPlatformNodeWin* accessible =
-      reinterpret_cast<AXPlatformNodeWin*>(this_ptr);
-  if (!accessible || accessible->IsDestroyed()) {
+  }
+  *ppvObject = nullptr;
+
+  if (IsDestroyed()) {
     return E_NOINTERFACE;
   }
 
-  if (riid == IID_IAccessibleTable || riid == IID_IAccessibleTable2) {
-    if (!IsTableLike(accessible->GetRole()))
-      return E_NOINTERFACE;
-  } else if (riid == IID_IAccessibleTableCell) {
-    if (!IsCellOrTableHeader(accessible->GetRole()))
-      return E_NOINTERFACE;
-  } else if (riid == IID_IAccessibleText || riid == IID_IAccessibleHypertext) {
-    if (IsImageOrVideo(accessible->GetRole())) {
+  // Runtime conditional filtering — reject interfaces based on role/state.
+  if (iid == IID_IAccessibleTable || iid == IID_IAccessibleTable2) {
+    if (!IsTableLike(GetRole())) {
       return E_NOINTERFACE;
     }
-  } else if (riid == IID_IAccessibleValue) {
-    if (!accessible->GetData().IsRangeValueSupported()) {
+  } else if (iid == IID_IAccessibleTableCell) {
+    if (!IsCellOrTableHeader(GetRole())) {
       return E_NOINTERFACE;
     }
-  } else if (riid == IID_IChromeAccessible) {
+  } else if (iid == IID_IAccessibleText || iid == IID_IAccessibleHypertext) {
+    if (IsImageOrVideo(GetRole())) {
+      return E_NOINTERFACE;
+    }
+  } else if (iid == IID_IAccessibleValue) {
+    if (!GetData().IsRangeValueSupported()) {
+      return E_NOINTERFACE;
+    }
+  } else if (iid == IID_IChromeAccessible) {
     if (!features::IsIChromeAccessibleEnabled()) {
       return E_NOINTERFACE;
     }
-  } else if (riid == IID_IRawElementProviderAdviseEvents) {
+  } else if (iid == IID_IRawElementProviderAdviseEvents) {
     if (!base::FeatureList::IsEnabled(features::kUiaEventOptimization)) {
       return E_NOINTERFACE;
     }
   }
 
-  return CComObjectRootBase::InternalQueryInterface(this_ptr, entries, riid,
-                                                    object);
+  return ResolveInterfaces(iid, ppvObject);
+}
+
+HRESULT AXPlatformNodeWin::ResolveInterfaces(REFIID iid, void** ppvObject) {
+  // Self-QI for AXPlatformNodeWin (not a standard COM interface).
+  if (iid == __uuidof(AXPlatformNodeWin)) {
+    *ppvObject = this;
+    AddRef();
+    return S_OK;
+  }
+
+  static const QITAB qit[] = {
+      // IDispatch/IAccessible chain — all resolve through IAccessible2_4.
+      QITABENTMULTI(AXPlatformNodeWin, IDispatch, IAccessible2_4),
+      QITABENTMULTI(AXPlatformNodeWin, IAccessible, IAccessible2_4),
+      QITABENTMULTI(AXPlatformNodeWin, IAccessible2, IAccessible2_4),
+      QITABENTMULTI(AXPlatformNodeWin, IAccessible2_2, IAccessible2_4),
+      QITABENTMULTI(AXPlatformNodeWin, IAccessible2_3, IAccessible2_4),
+      QITABENT(AXPlatformNodeWin, IAccessible2_4),
+      QITABENT(AXPlatformNodeWin, IAccessibleEx),
+      // IAccessibleText resolves through IAccessibleHypertext.
+      QITABENTMULTI(AXPlatformNodeWin, IAccessibleText, IAccessibleHypertext),
+      QITABENT(AXPlatformNodeWin, IAccessibleHypertext),
+      QITABENT(AXPlatformNodeWin, IAccessibleTable),
+      QITABENT(AXPlatformNodeWin, IAccessibleTable2),
+      QITABENT(AXPlatformNodeWin, IAccessibleTableCell),
+      QITABENT(AXPlatformNodeWin, IAccessibleTextSelectionContainer),
+      QITABENT(AXPlatformNodeWin, IAccessibleValue),
+      QITABENT(AXPlatformNodeWin, IChromeAccessible),
+      QITABENT(AXPlatformNodeWin, IAnnotationProvider),
+      QITABENT(AXPlatformNodeWin, IExpandCollapseProvider),
+      QITABENT(AXPlatformNodeWin, IGridItemProvider),
+      QITABENT(AXPlatformNodeWin, IGridProvider),
+      QITABENT(AXPlatformNodeWin, IInvokeProvider),
+      QITABENT(AXPlatformNodeWin, IRangeValueProvider),
+      QITABENT(AXPlatformNodeWin, IRawElementProviderFragment),
+      // IRawElementProviderSimple resolves through IRawElementProviderSimple2.
+      QITABENTMULTI(AXPlatformNodeWin, IRawElementProviderSimple,
+                    IRawElementProviderSimple2),
+      QITABENT(AXPlatformNodeWin, IRawElementProviderSimple2),
+      QITABENT(AXPlatformNodeWin, IScrollItemProvider),
+      QITABENT(AXPlatformNodeWin, IScrollProvider),
+      QITABENT(AXPlatformNodeWin, ISelectionItemProvider),
+      QITABENT(AXPlatformNodeWin, ISelectionProvider),
+      QITABENT(AXPlatformNodeWin, ITableItemProvider),
+      QITABENT(AXPlatformNodeWin, ITableProvider),
+      QITABENT(AXPlatformNodeWin, IToggleProvider),
+      QITABENT(AXPlatformNodeWin, IValueProvider),
+      QITABENT(AXPlatformNodeWin, IWindowProvider),
+      QITABENT(AXPlatformNodeWin, IServiceProvider),
+      {nullptr, 0},
+  };
+  return QISearch(this, qit, iid, ppvObject);
 }
 
 HRESULT AXPlatformNodeWin::GetTextAttributeValue(
@@ -6017,8 +6132,8 @@ HRESULT AXPlatformNodeWin::GetTextAttributeValue(
     const std::optional<int>& start_offset,
     const std::optional<int>& end_offset,
     base::win::VariantVector* result) {
-  DCHECK(!start_offset || start_offset.value() >= 0);
-  DCHECK(!end_offset || end_offset.value() >= 0);
+  CHECK(!start_offset || start_offset.value() >= 0, base::NotFatalUntil::M163);
+  CHECK(!end_offset || end_offset.value() >= 0, base::NotFatalUntil::M163);
   switch (attribute_id) {
     case UIA_AnnotationObjectsAttributeId:
       GetAnnotationObjectsAttribute(result);
@@ -6312,6 +6427,38 @@ AXPlatformNodeWin::AXTextAlignToUIAHorizontalTextAlignment(
 }
 
 // static
+LONG AXPlatformNodeWin::AXHierarchicalLevelToUIAHeadingLevel(
+    ax::mojom::Role role,
+    int32_t hierarchical_level) {
+  // UI Automation defines heading levels from Level1 to Level9. Screen readers
+  // such as Narrator expose these levels when navigating headings. See the
+  // AutomationHeadingLevel enum documentation:
+  // https://learn.microsoft.com/en-us/uwp/api/windows.ui.xaml.automation.peers.automationheadinglevel
+  static constexpr auto kUIAHeadingLevels = std::to_array<LONG>({
+      HeadingLevel1,
+      HeadingLevel2,
+      HeadingLevel3,
+      HeadingLevel4,
+      HeadingLevel5,
+      HeadingLevel6,
+      HeadingLevel7,
+      HeadingLevel8,
+      HeadingLevel9,
+  });
+
+  // UIA only defines HeadingLevel1 through HeadingLevel9; there is no
+  // representation for levels beyond 9. While aria-level allows values greater
+  // than 9, UIA has no corresponding enum value, so we fall back to
+  // HeadingLevel_None (the documented default) for out-of-range levels.
+  if (!IsHeading(role) || hierarchical_level < 1 ||
+      static_cast<size_t>(hierarchical_level) > kUIAHeadingLevels.size()) {
+    return HeadingLevel_None;
+  }
+
+  return kUIAHeadingLevels[hierarchical_level - 1];
+}
+
+// static
 LONG AXPlatformNodeWin::AXHierarchicalLevelToUIAStyleId(
     int32_t hierarchical_level) {
   switch (hierarchical_level) {
@@ -6381,14 +6528,14 @@ void AXPlatformNodeWin::AggregateRangesForMarkerType(
     int offset_ranges_amount,
     std::vector<std::pair<int, int>>* ranges,
     const std::optional<ax::mojom::HighlightType>& highlight_type) {
-  DCHECK(node->IsText());
-  const std::vector<int32_t>& marker_types =
+  CHECK(node->IsText(), base::NotFatalUntil::M163);
+  base::span<const int32_t> marker_types =
       node->GetIntListAttribute(ax::mojom::IntListAttribute::kMarkerTypes);
-  const std::vector<int32_t>& highlight_types =
+  base::span<const int32_t> highlight_types =
       node->GetIntListAttribute(ax::mojom::IntListAttribute::kHighlightTypes);
-  const std::vector<int>& marker_starts =
+  base::span<const int> marker_starts =
       node->GetIntListAttribute(ax::mojom::IntListAttribute::kMarkerStarts);
-  const std::vector<int>& marker_ends =
+  base::span<const int> marker_ends =
       node->GetIntListAttribute(ax::mojom::IntListAttribute::kMarkerEnds);
 
   CHECK_EQ(marker_types.size(), marker_starts.size());
@@ -6418,16 +6565,23 @@ AXPlatformNodeWin::GetMarkerTypeFromRange(
     const std::optional<int>& end_offset,
     ax::mojom::MarkerType marker_type,
     const std::optional<ax::mojom::HighlightType>& highlight_type) {
-  DCHECK(IsText() || IsAtomicTextField());
+  CHECK(IsText() || IsAtomicTextField(), base::NotFatalUntil::M163);
   std::vector<std::pair<int, int>> relevant_ranges;
 
   if (IsText()) {
     AggregateRangesForMarkerType(this, marker_type, /*offset_ranges_amount=*/0,
                                  &relevant_ranges, highlight_type);
-  } else if (IsAtomicTextField()) {
+  } else if (IsAtomicTextField() && IsWebContent()) {
+    // Native Views text fields do not have an internal AXNode tree to traverse.
+    // An atomic text field (e.g. <input>, <textarea>) is exposed to the
+    // platform as a leaf, so its marker-bearing static-text descendants are
+    // hidden from the platform tree. Walk the INTERNAL accessibility tree to
+    // reach them; a platform-tree walk would find no children and lose the
+    // markers (crbug.com/503691211).
     int offset_ranges_amount = 0;
-    for (AXPlatformNodeBase* static_text = GetFirstTextOnlyDescendant();
-         static_text; static_text = static_text->GetNextSibling()) {
+    const std::vector<AXPlatformNodeWin*> text_only_descendants =
+        CollectTextOnlyDescendants();
+    for (AXPlatformNodeWin* static_text : text_only_descendants) {
       const int child_offset_ranges_amount = offset_ranges_amount;
       if (start_offset || end_offset) {
         // Break if the current node is after the desired |end_offset|.
@@ -6764,6 +6918,7 @@ int AXPlatformNodeWin::MSAARole() {
 
     // TODO(http://crbug.com/1260584): Refine this if/when a MSAA API exists for
     // properly exposing MathML content.
+    // Also see http://crbug.com/546438370
     case ax::mojom::Role::kMathMLFraction:
     case ax::mojom::Role::kMathMLIdentifier:
     case ax::mojom::Role::kMathMLMultiscripts:
@@ -7211,7 +7366,16 @@ int32_t AXPlatformNodeWin::ComputeIA2Role() {
       ia2_role = IA2_ROLE_CAPTION;
       break;
     case ax::mojom::Role::kForm:
-      ia2_role = IA2_ROLE_FORM;
+      // Per HTML-AAM and Core-AAM, a <form> maps to the form landmark only when
+      // it has an accessible name. An unnamed <form> must not be a landmark,
+      // otherwise screen readers announce a form region for every <form>. Note
+      // that every kForm node carries the "form" xml-roles attribute, so the
+      // accessible name is the only reliable signal here.
+      if (HasStringAttribute(ax::mojom::StringAttribute::kName)) {
+        ia2_role = IA2_ROLE_FORM;
+      } else {
+        ia2_role = IA2_ROLE_SECTION;
+      }
       break;
     case ax::mojom::Role::kGenericContainer:
       ia2_role = IA2_ROLE_SECTION;
@@ -7319,8 +7483,23 @@ std::wstring AXPlatformNodeWin::ComputeUIAProperties() {
   std::vector<std::wstring> properties;
   BoolAttributeToUIAAriaProperty(
       properties, ax::mojom::BoolAttribute::kLiveAtomic, "atomic");
+  StringAttributeToUIAAriaProperty(
+      properties, ax::mojom::StringAttribute::kAriaBrailleLabel,
+      "braillelabel");
+  StringAttributeToUIAAriaProperty(
+      properties, ax::mojom::StringAttribute::kAriaBrailleRoleDescription,
+      "brailleroledescription");
   BoolAttributeToUIAAriaProperty(properties, ax::mojom::BoolAttribute::kBusy,
                                  "busy");
+
+  if (IsCellOrTableHeader(GetRole())) {
+    StringAttributeToUIAAriaProperty(
+        properties, ax::mojom::StringAttribute::kAriaCellColumnIndexText,
+        "colindextext");
+    StringAttributeToUIAAriaProperty(
+        properties, ax::mojom::StringAttribute::kAriaCellRowIndexText,
+        "rowindextext");
+  }
 
   switch (GetData().GetCheckedState()) {
     case ax::mojom::CheckedState::kNone:
@@ -7433,6 +7612,10 @@ std::wstring AXPlatformNodeWin::ComputeUIAProperties() {
                                 "setsize");
   StateToUIAAriaProperty(properties, ax::mojom::State::kHasActions,
                          "hasactions");
+  // Like the has-interest-for object attribute, this is only exposed when true.
+  if (HasState(ax::mojom::State::kHasInterestFor)) {
+    properties.push_back(L"hasinterestfor=true");
+  }
 
   int32_t sort_direction;
   if (IsTableHeader(GetRole()) &&
@@ -7462,7 +7645,7 @@ std::wstring AXPlatformNodeWin::ComputeUIAProperties() {
     FloatAttributeToUIAAriaProperty(
         properties, ax::mojom::FloatAttribute::kMinValueForRange, "valuemin");
     StringAttributeToUIAAriaProperty(
-        properties, ax::mojom::StringAttribute::kValue, "valuetext");
+        properties, ax::mojom::StringAttribute::kAriaValueText, "valuetext");
 
     std::wstring value_now = base::UTF16ToWide(GetValueForControl());
     SanitizeStringAttributeForUIAAriaProperty(value_now, &value_now);
@@ -7726,10 +7909,10 @@ std::optional<LONG> AXPlatformNodeWin::ComputeUIALandmarkType() const {
       // should have no corresponding role, removing the role breaks both
       // aria-setsize and aria-posinset.
       // The only other difference for UIA is that it should not be a landmark.
-      // If the author provided an accessible name, or the role was explicit,
-      // then allow the form landmark.
-      if (HasStringAttribute(ax::mojom::StringAttribute::kName) ||
-          HasStringAttribute(ax::mojom::StringAttribute::kRole)) {
+      // Only expose the form landmark when the form has an accessible name.
+      // Every kForm node carries the "form" xml-roles attribute, so the
+      // accessible name is the only reliable signal here.
+      if (HasStringAttribute(ax::mojom::StringAttribute::kName)) {
         return UIA_FormLandmarkTypeId;
       }
       return {};
@@ -7809,13 +7992,15 @@ bool AXPlatformNodeWin::ShouldHideChildrenForUIA() const {
   }
 }
 
-ULONG AXPlatformNodeWin::InternalAddRef() {
+IFACEMETHODIMP_(ULONG) AXPlatformNodeWin::AddRef() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Instances of AXPlatformNodeWin hold a reference to themselves (acquired in
   // `Create()` and released in `Dispose()`). When the refcount rises from 1 to
   // 2 before the node has been disposed, infer that the instance is being used
   // for some COM-ish purpose; for example, being handed to an accessibility
   // tool via a WM_GETOBJECT message handler.
-  const auto ref_count = SequenceAffineComObjectRoot::InternalAddRef();
+  const ULONG ref_count = base::CheckAdd(ref_count_, 1).ValueOrDie();
+  ref_count_ = ref_count;
   if (!IsDestroyed()) {
     if (ref_count == 2) {
       // This node is now referenced by something other than its delegate, so it
@@ -7831,19 +8016,31 @@ ULONG AXPlatformNodeWin::InternalAddRef() {
   return ref_count;
 }
 
-ULONG AXPlatformNodeWin::InternalRelease() {
+IFACEMETHODIMP_(ULONG) AXPlatformNodeWin::Release() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!IsDestroyed() && ref_count_ == 1) {
+    // Keep the delegate's reference until Destroy().
+    // TODO(crbug.com/532828233): Identify the source of these extra Release()
+    // calls.
+    return 1;
+  }
+
   // As above, infer that the instance is no longer being used for some COM-ish
   // purpose when the refcount drops back down to 1 if it has yet to be
   // disposed. For cases where the instance was disposed while there were
   // outstanding references, `OnDereferenced()` will not be called before
   // destruction.
-  const auto ref_count = SequenceAffineComObjectRoot::InternalRelease();
+  const ULONG ref_count = base::CheckSub(ref_count_, 1).ValueOrDie();
+  ref_count_ = ref_count;
   if (!IsDestroyed() && ref_count == 1) {
     // This node is no longer being referenced by something other than its
     // delegate, so it has slipped back to dormancy.
     --g_live_node_count_;
     ++g_dormant_node_count_;
     OnDereferenced();
+  }
+  if (ref_count == 0) {
+    delete this;
   }
   return ref_count;
 }
@@ -8052,7 +8249,11 @@ int AXPlatformNodeWin::MSAAState() const {
   }
 
   // Special case for indeterminate progressbar.
+  // TODO(crbug.com/512865828): Transition to only checking kAriaValueText once
+  // fully supported.
   if (role == ax::mojom::Role::kProgressIndicator &&
+      !delegate->HasStringAttribute(
+          ax::mojom::StringAttribute::kAriaValueText) &&
       !delegate->HasStringAttribute(ax::mojom::StringAttribute::kValue) &&
       !delegate->HasFloatAttribute(ax::mojom::FloatAttribute::kValueForRange)) {
     msaa_state |= STATE_SYSTEM_MIXED;
@@ -8070,11 +8271,11 @@ std::optional<DWORD> AXPlatformNodeWin::MojoEventToMSAAEvent(
     case ax::mojom::Event::kActiveDescendantChanged:
       return IA2_EVENT_ACTIVE_DESCENDANT_CHANGED;
     case ax::mojom::Event::kCheckedStateChanged:
+    case ax::mojom::Event::kEnabledChanged:
     case ax::mojom::Event::kExpandedChanged:
     case ax::mojom::Event::kStateChanged:
       return EVENT_OBJECT_STATECHANGE;
     case ax::mojom::Event::kFocus:
-    case ax::mojom::Event::kFocusContext:
     case ax::mojom::Event::kFocusAfterMenuClose:
       return EVENT_OBJECT_FOCUS;
     case ax::mojom::Event::kLiveRegionChanged:
@@ -8094,6 +8295,10 @@ std::optional<DWORD> AXPlatformNodeWin::MojoEventToMSAAEvent(
     case ax::mojom::Event::kSelectionRemove:
       return EVENT_OBJECT_SELECTIONREMOVE;
     case ax::mojom::Event::kTextChanged:
+      // TODO(crbug.com/40672441): This mapping is incorrect for text fields
+      // where kTextChanged fires on value changes — the accessible name
+      // doesn't change, only the value does. Fixed with ViewsAX enabled,
+      // where the BAM path fires the correct events instead.
       return EVENT_OBJECT_NAMECHANGE;
     case ax::mojom::Event::kTextSelectionChanged:
       return IA2_EVENT_TEXT_CARET_MOVED;
@@ -8117,7 +8322,6 @@ std::optional<EVENTID> AXPlatformNodeWin::MojoEventToUIAEvent(
     case ax::mojom::Event::kEndOfTest:
       return UiaRegistrarWin::GetInstance().GetTestCompleteEventId();
     case ax::mojom::Event::kFocus:
-    case ax::mojom::Event::kFocusContext:
     case ax::mojom::Event::kFocusAfterMenuClose:
       return UIA_AutomationFocusChangedEventId;
     case ax::mojom::Event::kLiveRegionChanged:
@@ -8157,6 +8361,8 @@ std::optional<PROPERTYID> AXPlatformNodeWin::MojoEventToUIAProperty(
       return UIA_ControllerForPropertyId;
     case ax::mojom::Event::kCheckedStateChanged:
       return UIA_ToggleToggleStatePropertyId;
+    case ax::mojom::Event::kEnabledChanged:
+      return UIA_IsEnabledPropertyId;
     case ax::mojom::Event::kExpandedChanged:
       return UIA_ExpandCollapseExpandCollapseStatePropertyId;
     case ax::mojom::Event::kSelection:
@@ -8186,11 +8392,11 @@ AXPlatformNodeWin::Counts AXPlatformNodeWin::ResetCountsForTesting() {
 
 // static
 BSTR AXPlatformNodeWin::GetValueAttributeAsBstr(AXPlatformNodeWin* target) {
-  if (target->IsPlatformDocument()) {
+  if (ui::IsPlatformDocument(target->GetRole())) {
     std::wstring url =
         base::UTF8ToWide(target->GetDelegate()->GetTreeData().url);
     BSTR value = SysAllocString(url.c_str());
-    DCHECK(value);
+    CHECK(value, base::NotFatalUntil::M163);
     return value;
   }
 
@@ -8198,12 +8404,12 @@ BSTR AXPlatformNodeWin::GetValueAttributeAsBstr(AXPlatformNodeWin* target) {
     std::wstring url = base::UTF8ToWide(
         target->GetStringAttribute(ax::mojom::StringAttribute::kUrl));
     BSTR value = SysAllocString(url.c_str());
-    DCHECK(value);
+    CHECK(value, base::NotFatalUntil::M163);
     return value;
   }
 
   BSTR value = SysAllocString(base::as_wcstr(target->GetValueForControl()));
-  DCHECK(value);
+  CHECK(value, base::NotFatalUntil::M163);
   return value;
 }
 
@@ -8216,7 +8422,7 @@ HRESULT AXPlatformNodeWin::GetStringAttributeAsBstr(
     return S_FALSE;
 
   *value_bstr = SysAllocString(base::as_wcstr(str));
-  DCHECK(*value_bstr);
+  CHECK(*value_bstr, base::NotFatalUntil::M163);
 
   return S_OK;
 }
@@ -8225,13 +8431,14 @@ HRESULT AXPlatformNodeWin::GetNameAsBstr(BSTR* value_bstr) const {
   std::wstring str = base::UTF8ToWide(GetName());
 
   *value_bstr = SysAllocString(str.c_str());
-  DCHECK(*value_bstr);
+  CHECK(*value_bstr, base::NotFatalUntil::M163);
   return S_OK;
 }
 
 HRESULT AXPlatformNodeWin::ComputeListItemNameAsBstr(BSTR* value_bstr) const {
-  DCHECK_EQ(GetRole(), ax::mojom::Role::kListItem);
-  DCHECK(!HasStringAttribute(ax::mojom::StringAttribute::kName));
+  CHECK_EQ(GetRole(), ax::mojom::Role::kListItem, base::NotFatalUntil::M163);
+  CHECK(!HasStringAttribute(ax::mojom::StringAttribute::kName),
+        base::NotFatalUntil::M163);
   std::wstring str;
   // If the name is specified by the author.
   if (GetNameFrom() == ax::mojom::NameFrom::kAttribute) {
@@ -8241,12 +8448,26 @@ HRESULT AXPlatformNodeWin::ComputeListItemNameAsBstr(BSTR* value_bstr) const {
   }
 
   *value_bstr = SysAllocString(str.c_str());
-  DCHECK(*value_bstr);
+  CHECK(*value_bstr, base::NotFatalUntil::M163);
   return S_OK;
 }
 
 void AXPlatformNodeWin::AddAlertTarget() {
+  // Firing an alert event can reentrantly destroy this node via the STA
+  // message pump; don't insert a dangling pointer. crbug.com/503419515.
+  if (IsDestroyed()) {
+    return;
+  }
   GetAlertTargets().insert(this);
+}
+
+// static
+size_t AXPlatformNodeWin::GetAlertTargetCountForTesting() {
+  return GetAlertTargets().size();
+}
+
+void AXPlatformNodeWin::AddAlertTargetForTesting() {
+  AddAlertTarget();
 }
 
 void AXPlatformNodeWin::RemoveAlertTarget() {
@@ -8364,11 +8585,11 @@ HRESULT AXPlatformNodeWin::AllocateComArrayFromVector(
     LONG max,
     LONG** selected,
     LONG* n_selected) {
-  DCHECK_GT(max, 0);
-  DCHECK(selected);
-  DCHECK(n_selected);
+  CHECK_GT(max, 0, base::NotFatalUntil::M163);
+  CHECK(selected, base::NotFatalUntil::M163);
+  CHECK(n_selected, base::NotFatalUntil::M163);
 
-  auto count = std::min((LONG)results.size(), max);
+  auto count = std::min(static_cast<LONG>(results.size()), max);
   *n_selected = count;
   *selected = static_cast<LONG*>(::CoTaskMemAlloc(sizeof(LONG) * count));
 
@@ -8647,15 +8868,31 @@ AXPlatformNodeWin* AXPlatformNodeWin::GetLowestAccessibleElementForUIA() {
   NOTREACHED();
 }
 
-AXPlatformNodeWin* AXPlatformNodeWin::GetFirstTextOnlyDescendant() {
-  for (auto* child = static_cast<AXPlatformNodeWin*>(GetFirstChild()); child;
-       child = static_cast<AXPlatformNodeWin*>(child->GetNextSibling())) {
-    if (child->IsText())
-      return child;
-    if (AXPlatformNodeWin* descendant = child->GetFirstTextOnlyDescendant())
-      return descendant;
+std::vector<AXPlatformNodeWin*>
+AXPlatformNodeWin::CollectTextOnlyDescendants() {
+  std::vector<AXPlatformNodeWin*> descendants;
+  AXNode* node = GetDelegate()->node();
+  CHECK(node);
+
+  std::vector<AXNode*> stack;
+  for (size_t i = node->GetUnignoredChildCount(); i > 0; --i) {
+    stack.push_back(node->GetUnignoredChildAtIndex(i - 1));
   }
-  return nullptr;
+
+  while (!stack.empty()) {
+    AXNode* child = stack.back();
+    stack.pop_back();
+    auto* child_platform = static_cast<AXPlatformNodeWin*>(
+        GetDelegate()->GetFromNodeID(child->id()));
+    if (child_platform && child_platform->IsText()) {
+      descendants.push_back(child_platform);
+      continue;
+    }
+    for (size_t i = child->GetUnignoredChildCount(); i > 0; --i) {
+      stack.push_back(child->GetUnignoredChildAtIndex(i - 1));
+    }
+  }
+  return descendants;
 }
 
 void AXPlatformNodeWin::OnAriaNotificationIA2Fallback(
@@ -8665,6 +8902,13 @@ void AXPlatformNodeWin::OnAriaNotificationIA2Fallback(
   const DWORD native_event = EVENT_OBJECT_LIVEREGIONCHANGED;
   HWND hwnd = GetDelegate()->GetTargetForNativeAccessibilityEvent();
   if (hwnd) {
+    TRACE_EVENT(
+        "accessibility", "NotifyWinEvent", [&](perfetto::EventContext ctx) {
+          auto* event = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
+          auto* accessibility_event =
+              event->set_chrome_accessibility_win_notify_win_event();
+          accessibility_event->set_native_event(native_event);
+        });
     ::NotifyWinEvent(native_event, hwnd, OBJID_CLIENT, -GetUniqueId());
   }
 }
@@ -8689,13 +8933,13 @@ void AXPlatformNodeWin::NotifyAPIObserverForPatternRequest(
     case UIA_TextChildPatternId:
       // These properties require information gated behind the kInlineTextBoxes
       // AXMode. See kInlineTextBoxes for details.
-      OnInlineTextBoxesUsed();
+      OnInlineTextBoxesUsed(WinApiType::kUia);
       break;
     // These properties require more advanced accessibility features to be
     // enabled See kExtendedProperties for details.
     case UIA_RangeValuePatternId:
     case UIA_TableItemPatternId:
-      OnPropertiesUsed();
+      OnPropertiesUsed(WinApiType::kUia);
       break;
   }
 }
@@ -8783,8 +9027,8 @@ void AXPlatformNodeWin::NotifyAPIObserverForPropertyRequest(
     case UIA_LocalizedLandmarkTypePropertyId:
     case UIA_FullDescriptionPropertyId:
     case UIA_IsDialogPropertyId:
-      OnPropertiesUsed();
-      OnExtendedPropertiesUsed();
+      OnPropertiesUsed(WinApiType::kUia);
+      OnExtendedPropertiesUsed(WinApiType::kUia);
       break;
   }
 }
@@ -8804,7 +9048,7 @@ AXPlatformNodeWin* AXPlatformNodeWin::GetUIATableAncestor() const {
 // static
 void AXPlatformNodeWin::SanitizeStringAttributeForIA2(const std::string& input,
                                                       std::string* output) {
-  DCHECK(output);
+  CHECK(output, base::NotFatalUntil::M163);
   // According to the IA2 Spec, these characters need to be escaped with a
   // backslash: backslash, colon, comma, equals and semicolon.
   // Note that backslash must be replaced first.
@@ -8886,7 +9130,7 @@ bool AXPlatformNodeWin::IsToggleSupported() const {
   //
   // [2]:https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supportbuttoncontroltype#required-control-patterns
   // [3]:https://github.com/microsoft/axe-windows/blob/main/src/Rules/Library/ButtonInvokeAndExpandeCollapsePatterns.cs
-  if (GetData().SupportsExpandCollapse() && IsButton(role)) {
+  if (IsExpandCollapseButton()) {
     return false;
   }
 
@@ -8895,6 +9139,10 @@ bool AXPlatformNodeWin::IsToggleSupported() const {
   //
   // [4]:https://w3c.github.io/core-aam/#mapping_state-property_table
   return IsPlatformCheckable() || SupportsToggle(role);
+}
+
+bool AXPlatformNodeWin::IsExpandCollapseButton() const {
+  return GetData().SupportsExpandCollapse() && IsButton(GetRole());
 }
 
 bool AXPlatformNodeWin::IsInvokeSupported() const {
@@ -8935,7 +9183,12 @@ bool AXPlatformNodeWin::IsInvokeSupported() const {
   return GetData().IsInvocable();
 }
 
-void AXPlatformNodeWin::OnPropertiesUsed() const {
+void AXPlatformNodeWin::OnPropertiesUsed(WinApiType api) const {
+  if (api == WinApiType::kMsaa) {
+    AXPlatform::GetInstance().SetMsaaActive();
+  } else {
+    AXPlatform::GetInstance().SetUiaActive();
+  }
   if (IsWebContent()) {
     AXPlatform::GetInstance().OnPropertiesUsedInWebContent();
   } else {
@@ -8943,13 +9196,23 @@ void AXPlatformNodeWin::OnPropertiesUsed() const {
   }
 }
 
-void AXPlatformNodeWin::OnExtendedPropertiesUsed() const {
+void AXPlatformNodeWin::OnExtendedPropertiesUsed(WinApiType api) const {
+  if (api == WinApiType::kMsaa) {
+    AXPlatform::GetInstance().SetMsaaActive();
+  } else {
+    AXPlatform::GetInstance().SetUiaActive();
+  }
   if (IsWebContent()) {
     AXPlatform::GetInstance().OnExtendedPropertiesUsedInWebContent();
   }
 }
 
-void AXPlatformNodeWin::OnInlineTextBoxesUsed() const {
+void AXPlatformNodeWin::OnInlineTextBoxesUsed(WinApiType api) const {
+  if (api == WinApiType::kMsaa) {
+    AXPlatform::GetInstance().SetMsaaActive();
+  } else {
+    AXPlatform::GetInstance().SetUiaActive();
+  }
   if (IsWebContent()) {
     AXPlatform::GetInstance().OnInlineTextBoxesUsedInWebContent();
   }

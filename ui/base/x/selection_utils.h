@@ -46,6 +46,7 @@ COMPONENT_EXPORT(UI_BASE_X)
 std::string RefCountedMemoryToString(
     const scoped_refptr<base::RefCountedMemory>& memory);
 
+// Returns an empty string if `memory` has an odd byte count.
 COMPONENT_EXPORT(UI_BASE_X)
 std::u16string RefCountedMemoryToString16(
     const scoped_refptr<base::RefCountedMemory>& memory);
@@ -119,6 +120,9 @@ class COMPONENT_EXPORT(UI_BASE_X) SelectionData {
   // Assigns the raw data to the string.
   void AssignTo(std::string* result) const;
   void AssignTo(std::u16string* result) const;
+
+  // Assigns the raw data to the vector.
+  void AssignTo(std::vector<uint8_t>* result) const;
 
   // Transfers ownership of |memory_| to the caller.
   scoped_refptr<base::RefCountedBytes> TakeBytes();

@@ -10,10 +10,13 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/test/test_future.h"
 #include "base/values.h"
 #include "chrome/browser/extensions/api/extension_action/extension_action_api.h"
 #include "chrome/browser/extensions/tab_helper.h"
+#include "chrome/browser/ui/extensions/reload_page_dialog_controller.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/crx_file/id_util.h"
@@ -22,10 +25,12 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/navigation_simulator.h"
+#include "content/public/test/web_contents_tester.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/permissions/active_tab_permission_granter.h"
 #include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/permissions/scripting_permissions_modifier.h"
+#include "extensions/browser/script_injection_tracker.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
@@ -35,6 +40,7 @@
 #include "extensions/common/mojom/injection_type.mojom-shared.h"
 #include "extensions/common/mojom/run_location.mojom-shared.h"
 #include "extensions/common/user_script.h"
+#include "extensions/test/permissions_manager_waiter.h"
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
@@ -215,8 +221,7 @@ TEST_F(ExtensionActionRunnerUnitTest, GrantTabPermissions) {
   EXPECT_TRUE(RequiresUserConsent(extension));
   EXPECT_TRUE(runner()->WantsToRun(extension));
 
-  runner()->GrantTabPermissions({extension});
-  EXPECT_TRUE(content::WaitForLoadStop(web_contents()));
+  runner()->GrantTabPermissions({extension}, base::DoNothing());
   task_environment()->RunUntilIdle();
 
   EXPECT_EQ(1u, GetExecutionCountForExtension(extension->id()));
@@ -246,7 +251,11 @@ TEST_F(ExtensionActionRunnerUnitTest, RequestPermissionAndExecute) {
   EXPECT_EQ(0u, GetExecutionCountForExtension(extension->id()));
 
   // Click to accept the extension executing.
-  runner()->RunForTesting(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    runner()->RunForTesting(extension);
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
 
   // The extension should execute, and the extension shouldn't want to run.
   EXPECT_EQ(1u, GetExecutionCountForExtension(extension->id()));
@@ -271,7 +280,11 @@ TEST_F(ExtensionActionRunnerUnitTest, RequestPermissionAndExecute) {
 
   // Grant access.
   RequestInjection(extension);
-  runner()->RunForTesting(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    runner()->RunForTesting(extension);
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
   EXPECT_EQ(2u, GetExecutionCountForExtension(extension->id()));
   EXPECT_FALSE(runner()->WantsToRun(extension));
 
@@ -303,12 +316,59 @@ TEST_F(ExtensionActionRunnerUnitTest, PendingInjectionsRemovedAtNavigation) {
 
   // Request and accept a new injection.
   RequestInjection(extension);
-  runner()->RunForTesting(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    runner()->RunForTesting(extension);
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
 
   // The extension should only have executed once, even though a grand total
   // of two executions were requested.
   EXPECT_EQ(1u, GetExecutionCountForExtension(extension->id()));
   EXPECT_FALSE(runner()->WantsToRun(extension));
+}
+
+// Tests that a pending (uncommitted) navigation does not affect whether the
+// extension requires user consent for the currently committed page.
+TEST_F(ExtensionActionRunnerUnitTest,
+       PendingNavigationDoesNotAffectUserConsent) {
+  const Extension* extension = AddExtension();
+  ASSERT_TRUE(extension);
+
+  const GURL withheld_url("https://www.withheld.com");
+  const GURL granted_url("https://www.granted.com");
+
+  // Grant the extension permission to always run on `granted_url`. It still
+  // requires user consent on `withheld_url`.
+  ScriptingPermissionsModifier(profile(), extension)
+      .GrantHostPermission(granted_url);
+
+  NavigateAndCommit(withheld_url);
+  EXPECT_TRUE(RequiresUserConsent(extension));
+
+  // Start (but don't commit) a browser-initiated navigation to `granted_url`.
+  // The committed page is still `withheld_url`, so user consent should still
+  // be required to inject into it.
+  std::unique_ptr<content::NavigationSimulator> navigation =
+      content::NavigationSimulator::CreateBrowserInitiated(granted_url,
+                                                           web_contents());
+  navigation->Start();
+  ASSERT_EQ(granted_url, web_contents()->GetVisibleURL());
+  ASSERT_EQ(withheld_url, web_contents()->GetLastCommittedURL());
+  EXPECT_TRUE(RequiresUserConsent(extension));
+
+  // The reverse: committed page is `granted_url`, with a pending navigation
+  // to `withheld_url`. The extension should not require user consent.
+  navigation->Commit();
+  ASSERT_EQ(granted_url, web_contents()->GetLastCommittedURL());
+  EXPECT_FALSE(RequiresUserConsent(extension));
+
+  navigation = content::NavigationSimulator::CreateBrowserInitiated(
+      withheld_url, web_contents());
+  navigation->Start();
+  ASSERT_EQ(withheld_url, web_contents()->GetVisibleURL());
+  ASSERT_EQ(granted_url, web_contents()->GetLastCommittedURL());
+  EXPECT_FALSE(RequiresUserConsent(extension));
 }
 
 // Test that queueing multiple pending injections, and then accepting, triggers
@@ -328,7 +388,11 @@ TEST_F(ExtensionActionRunnerUnitTest, MultiplePendingInjection) {
 
   EXPECT_EQ(0u, GetExecutionCountForExtension(extension->id()));
 
-  runner()->RunForTesting(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    runner()->RunForTesting(extension);
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
 
   // All pending injections should have executed.
   EXPECT_EQ(kNumInjections, GetExecutionCountForExtension(extension->id()));
@@ -339,12 +403,17 @@ TEST_F(ExtensionActionRunnerUnitTest, ActiveScriptsUseActiveTabPermissions) {
   const Extension* extension = AddExtension();
   NavigateAndCommit(GURL("https://www.google.com"));
 
+  // Grant the extension active tab permissions. This normally happens, e.g.,
+  // if the user clicks on a browser action.
   ActiveTabPermissionGranter* active_tab_permission_granter =
       ActiveTabPermissionGranter::FromWebContents(web_contents());
   ASSERT_TRUE(active_tab_permission_granter);
-  // Grant the extension active tab permissions. This normally happens, e.g.,
-  // if the user clicks on a browser action.
-  active_tab_permission_granter->GrantIfRequested(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    active_tab_permission_granter->GrantIfRequested(extension,
+                                                    base::DoNothing());
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
 
   // Since we have active tab permissions, we shouldn't need user consent
   // anymore.
@@ -372,7 +441,12 @@ TEST_F(ExtensionActionRunnerUnitTest, ActiveScriptsUseActiveTabPermissions) {
   EXPECT_EQ(0u, GetExecutionCountForExtension(extension->id()));
 
   // Grant active tab.
-  active_tab_permission_granter->GrantIfRequested(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    active_tab_permission_granter->GrantIfRequested(extension,
+                                                    base::DoNothing());
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
 
   // The pending injections should have run since active tab permission was
   // granted.
@@ -426,7 +500,11 @@ TEST_F(ExtensionActionRunnerUnitTest, TestAlwaysRun) {
   // Allow the extension to always run on this origin.
   ScriptingPermissionsModifier modifier(profile(), extension);
   modifier.GrantHostPermission(web_contents()->GetLastCommittedURL());
-  runner()->RunForTesting(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    runner()->RunForTesting(extension);
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
 
   // The extension should execute, and the extension shouldn't want to run.
   EXPECT_EQ(1u, GetExecutionCountForExtension(extension->id()));
@@ -482,7 +560,11 @@ TEST_F(ExtensionActionRunnerUnitTest, TestDifferentScriptRunLocations) {
   EXPECT_EQ(BLOCKED_ACTION_SCRIPT_AT_START | BLOCKED_ACTION_SCRIPT_OTHER,
             runner()->GetBlockedActions(extension->id()));
 
-  runner()->RunForTesting(extension);
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    runner()->RunForTesting(extension);
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
   EXPECT_EQ(BLOCKED_ACTION_NONE, runner()->GetBlockedActions(extension->id()));
 }
 
@@ -508,6 +590,178 @@ TEST_F(ExtensionActionRunnerUnitTest, TestWebRequestBlocked) {
   NavigateAndCommit(GURL("https://www.bar.com"));
   EXPECT_EQ(BLOCKED_ACTION_NONE, runner()->GetBlockedActions(extension->id()));
   EXPECT_FALSE(runner()->WantsToRun(extension));
+}
+
+// Tests that `ExtensionActionRunner::RequiresUserConsentForScriptInjection()`
+// gates `mojom::InjectionType::kDeclarativeScript` injections (from the
+// `RequestContentScript` action of the `chrome.declarativeContent` API) on the
+// extension's host permissions (`PermissionsData::GetPageAccess()`), the same
+// as `mojom::InjectionType::kProgrammaticScript`, rather than on its manifest
+// content script matches (`PermissionsData::GetContentScriptAccess()`).
+TEST_F(ExtensionActionRunnerUnitTest, DeclarativeScriptsUseHostPermissions) {
+  // Add an extension with withheld all hosts permissions and no manifest
+  // content scripts, then navigate to a page it has requested host permissions
+  // for.
+  const Extension* extension = AddExtension();
+  ASSERT_TRUE(extension);
+  NavigateAndCommit(GURL("https://www.google.com"));
+
+  // Content script injections are denied since the extension has no manifest
+  // content scripts matching the page.
+  EXPECT_EQ(PermissionsData::PageAccess::kDenied,
+            runner()->RequiresUserConsentForScriptInjectionForTesting(
+                extension, mojom::InjectionType::kContentScript));
+
+  // Declarative and programmatic script injections are withheld because they
+  // use the extension's withheld host permissions.
+  EXPECT_EQ(PermissionsData::PageAccess::kWithheld,
+            runner()->RequiresUserConsentForScriptInjectionForTesting(
+                extension, mojom::InjectionType::kDeclarativeScript));
+  EXPECT_EQ(PermissionsData::PageAccess::kWithheld,
+            runner()->RequiresUserConsentForScriptInjectionForTesting(
+                extension, mojom::InjectionType::kProgrammaticScript));
+}
+
+// Tests that `GrantTabPermissions` with a blocked `kDocumentStart` action
+// (which requires a page reload) does not grant permissions or trigger the
+// reload page dialog while a newly committed page is still loading before its
+// first visually non-empty paint, and does both once first paint completes.
+TEST_F(ExtensionActionRunnerUnitTest,
+       GrantTabPermissionsRejectedWhileLoadingBeforeFirstPaint) {
+  // Auto-accepting the reload page dialog causes `ShowReloadPageBubble()` to
+  // immediately call `NavigationController::Reload()`, creating a pending
+  // navigation entry.
+  auto accept_reload_dialog =
+      ReloadPageDialogController::AcceptDialogForTesting(true);
+
+  ActiveTabPermissionGranter* active_tab_permission_granter =
+      ActiveTabPermissionGranter::FromWebContents(web_contents());
+  ASSERT_TRUE(active_tab_permission_granter);
+
+  const Extension* extension = AddExtension();
+  ASSERT_TRUE(extension);
+
+  NavigateAndCommit(GURL("https://www.google.com"));
+
+  auto navigation = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://www.foo.com"), web_contents()->GetPrimaryMainFrame());
+  navigation->SetKeepLoading(true);
+  navigation->Commit();
+
+  ASSERT_TRUE(web_contents()->IsLoading());
+  ASSERT_FALSE(web_contents()->IsDocumentOnLoadCompletedInPrimaryMainFrame());
+  ASSERT_FALSE(web_contents()->CompletedFirstVisuallyNonEmptyPaint());
+
+  // Request a `kDocumentStart` injection, which requires a page reload when
+  // permissions are granted.
+  RequestInjection(extension, mojom::RunLocation::kDocumentStart);
+  EXPECT_EQ(BLOCKED_ACTION_SCRIPT_AT_START,
+            runner()->GetBlockedActions(extension->id()));
+  EXPECT_TRUE(RequiresUserConsent(extension));
+  EXPECT_TRUE(runner()->WantsToRun(extension));
+
+  // While the page is still loading before first paint, `GrantTabPermissions`
+  // should not grant access (`IsGranted` remains false) or show the reload
+  // dialog (`GetPendingEntry()` remains null).
+  {
+    base::test::TestFuture<void> granted;
+    runner()->GrantTabPermissions({extension}, granted.GetCallback());
+    EXPECT_TRUE(granted.Wait());
+
+    EXPECT_FALSE(active_tab_permission_granter->IsGranted(extension));
+    EXPECT_EQ(nullptr, web_contents()->GetController().GetPendingEntry());
+    EXPECT_TRUE(RequiresUserConsent(extension));
+    EXPECT_TRUE(runner()->WantsToRun(extension));
+  }
+
+  // Once the page completes its first visually non-empty paint,
+  // `GrantTabPermissions` should grant access (`IsGranted` becomes true) and
+  // show the reload dialog, which starts a reload (`GetPendingEntry()` becomes
+  // non-null).
+  {
+    content::WebContentsTester::For(web_contents())
+        ->TestDidFirstVisuallyNonEmptyPaint();
+    ASSERT_TRUE(web_contents()->CompletedFirstVisuallyNonEmptyPaint());
+
+    base::test::TestFuture<void> granted;
+    runner()->GrantTabPermissions({extension}, granted.GetCallback());
+    EXPECT_TRUE(granted.Wait());
+
+    EXPECT_TRUE(active_tab_permission_granter->IsGranted(extension));
+    EXPECT_NE(nullptr, web_contents()->GetController().GetPendingEntry());
+    EXPECT_FALSE(RequiresUserConsent(extension));
+    EXPECT_TRUE(runner()->WantsToRun(extension));
+  }
+}
+
+// Tests that `OnRequestScriptInjectionPermission` does not record script
+// execution in `ScriptInjectionTracker` when the extension has no matching
+// content scripts and no pending browser-dispatched programmatic or
+// declarative script injection.
+TEST_F(ExtensionActionRunnerUnitTest,
+       UnrequestedScriptPermissionDoesNotUpdateTracker) {
+  const Extension* extension = AddExtension();
+  ASSERT_TRUE(extension);
+  NavigateAndCommit(GURL("https://www.google.com"));
+
+  // Request permission for programmatic and declarative injections while host
+  // permissions are withheld, without any browser-initiated injection having
+  // been dispatched.
+  runner()->OnRequestScriptInjectionPermission(
+      main_rfh(), extension->id(), mojom::InjectionType::kProgrammaticScript,
+      mojom::RunLocation::kDocumentIdle, base::DoNothing());
+  runner()->OnRequestScriptInjectionPermission(
+      main_rfh(), extension->id(), mojom::InjectionType::kDeclarativeScript,
+      mojom::RunLocation::kBrowserDriven, base::DoNothing());
+
+  {
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    runner()->RunForTesting(extension);
+    waiter.WaitForActiveTabPermissionGranted(extension->id());
+  }
+
+  // Because no programmatic or declarative injection was initiated by the
+  // browser, the process must not be marked as having executed a content
+  // script from the extension.
+  EXPECT_FALSE(ScriptInjectionTracker::DidProcessRunContentScriptFromExtension(
+      *main_rfh()->GetProcess(), extension->id()));
+
+  // Grant host permissions and verify that direct permission requests in the
+  // allowed state also do not update the tracker when no script was
+  // dispatched.
+  ScriptingPermissionsModifier(profile(), extension)
+      .SetWithholdHostPermissions(false);
+  runner()->OnRequestScriptInjectionPermission(
+      main_rfh(), extension->id(), mojom::InjectionType::kContentScript,
+      mojom::RunLocation::kDocumentIdle, base::DoNothing());
+  runner()->OnRequestScriptInjectionPermission(
+      main_rfh(), extension->id(), mojom::InjectionType::kProgrammaticScript,
+      mojom::RunLocation::kDocumentIdle, base::DoNothing());
+  runner()->OnRequestScriptInjectionPermission(
+      main_rfh(), extension->id(), mojom::InjectionType::kDeclarativeScript,
+      mojom::RunLocation::kBrowserDriven, base::DoNothing());
+
+  EXPECT_FALSE(ScriptInjectionTracker::DidProcessRunContentScriptFromExtension(
+      *main_rfh()->GetProcess(), extension->id()));
+
+  // Conversely, an extension that actually declares a matching JS content
+  // script updates the tracker when content script permission is requested.
+  scoped_refptr<const Extension> content_script_extension =
+      ExtensionBuilder("content_script_extension")
+          .AddContentScript("script.js", {kAllHostsPermission})
+          .SetLocation(mojom::ManifestLocation::kInternal)
+          .Build();
+  ASSERT_TRUE(content_script_extension);
+  ExtensionRegistry::Get(profile())->AddEnabled(content_script_extension);
+  PermissionsUpdater(profile()).InitializePermissions(
+      content_script_extension.get());
+
+  runner()->OnRequestScriptInjectionPermission(
+      main_rfh(), content_script_extension->id(),
+      mojom::InjectionType::kContentScript, mojom::RunLocation::kDocumentIdle,
+      base::DoNothing());
+  EXPECT_TRUE(ScriptInjectionTracker::DidProcessRunContentScriptFromExtension(
+      *main_rfh()->GetProcess(), content_script_extension->id()));
 }
 
 }  // namespace extensions

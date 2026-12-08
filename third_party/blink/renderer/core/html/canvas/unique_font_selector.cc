@@ -4,6 +4,10 @@
 
 #include "third_party/blink/renderer/core/html/canvas/unique_font_selector.h"
 
+#include "base/feature_list.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_font_cache.h"
 #include "third_party/blink/renderer/platform/fonts/font.h"
 #include "third_party/blink/renderer/platform/fonts/font_selector.h"
@@ -11,11 +15,31 @@
 
 namespace blink {
 
+namespace {
+
+constexpr base::MemoryConsumerTraits kUniqueFontSelectorTraits{
+    // Bounded by CanvasFontCache::MaxFonts(), keeping footprint under 10MB.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
+    // Iterates hash map and list, reading the entries being erased.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    // Evicted elements can be reconstructed.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Synchronous capacity trimming.
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous,
+    // Re-instantiating a Font from a description needs minimal CPU overhead.
+    base::MemoryConsumerTraits::RecreateMemoryCost::kCheap,
+    // Holds references managed by Blink Oilpan GC.
+    base::MemoryConsumerTraits::ReleaseGCReferences::kYes};
+
+}  // namespace
+
 UniqueFontSelector::UniqueFontSelector(FontSelector* base_selector)
-    : base_selector_(base_selector) {
+    : base_selector_(base_selector),
+      current_max_fonts_(CanvasFontCache::MaxFonts()) {
   if (base_selector_) {
-    memory_pressure_listener_registration_.emplace(
-        FROM_HERE, base::MemoryPressureListenerTag::kUniqueFontSelector, this);
+    memory_consumer_registration_.emplace(
+        "UniqueFontSelector", kUniqueFontSelectorTraits, this,
+        MemoryConsumerRegistration::CheckUnregister::kDisabled);
   }
 }
 
@@ -25,8 +49,9 @@ void UniqueFontSelector::Trace(Visitor* visitor) const {
 }
 
 void UniqueFontSelector::Dispose() {
-  if (memory_pressure_listener_registration_) {
-    memory_pressure_listener_registration_->Dispose();
+  if (memory_consumer_registration_) {
+    memory_consumer_registration_->Dispose();
+    memory_consumer_registration_.reset();
   }
 }
 
@@ -65,15 +90,28 @@ void UniqueFontSelector::RegisterForInvalidationCallbacks(
   }
 }
 
-void UniqueFontSelector::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  // Memory pressure has changed, so the max number of fonts may have been
-  // updated. Evict excess entries to match the new limit.
-  EvictExcessEntries();
+void UniqueFontSelector::OnUpdateMemoryLimit() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    unsigned target_max = static_cast<unsigned>(CanvasFontCache::MaxFonts() *
+                                                memory_limit_ratio());
+    current_max_fonts_ =
+        std::max(static_cast<unsigned>(lru_list_.size()), target_max);
+  }
+}
+
+void UniqueFontSelector::OnReleaseMemory() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    current_max_fonts_ = static_cast<unsigned>(CanvasFontCache::MaxFonts() *
+                                               memory_limit_ratio());
+    EvictExcessEntries();
+  } else if (memory_limit() <= base::kCriticalMemoryPressureThreshold) {
+    font_cache_.clear();
+    lru_list_.clear();
+  }
 }
 
 unsigned UniqueFontSelector::GetCurrentMaxFonts() const {
-  return CanvasFontCache::MaxFonts() * GetMemoryLimitRatio();
+  return current_max_fonts_;
 }
 
 void UniqueFontSelector::EvictExcessEntries() {

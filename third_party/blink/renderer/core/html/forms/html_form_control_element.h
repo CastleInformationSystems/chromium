@@ -76,6 +76,9 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
 
   virtual mojom::blink::FormControlType FormControlType() const = 0;
   virtual const AtomicString& FormControlTypeAsString() const = 0;
+  // FormControlType() as Autofill sees it: a text field that has ever been an
+  // <input type=password> is reported as kInputPassword.
+  mojom::blink::FormControlType FormControlTypeForAutofill() const;
 
   virtual bool CanTriggerImplicitSubmission() const { return false; }
 
@@ -90,8 +93,8 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
   // Return true if this control can submit a form.
   // i.e. canBeSuccessfulSubmitButton() && !isDisabledFormControl().
   bool IsSuccessfulSubmitButton() const;
-  virtual bool IsActivatedSubmit() const { return false; }
-  virtual void SetActivatedSubmit(bool) {}
+  bool IsActivatedSubmit() const override { return false; }
+  void SetActivatedSubmit(bool) override {}
 
   struct PopoverTargetElement final {
    public:
@@ -112,13 +115,13 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
     return PopoverTriggerSupport::kNone;
   }
 
-  bool IsValidInterestInvoker(Element& target) const override;
-
+  void RunActivationBehavior(Event&, EventDispatchHandlingState*) override;
   void DefaultEventHandler(Event&) override;
 
   bool willValidate() const override;
 
   bool IsReadOnly() const;
+  virtual bool SupportsReadOnly() const { return false; }
   bool IsDisabledOrReadOnly() const;
 
   bool MayTriggerVirtualKeyboard() const override;
@@ -130,7 +133,11 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
   bool IsPreviewed() const {
     return autofill_state_ == WebAutofillState::kPreviewed;
   }
-  void SetAutofillState(WebAutofillState = WebAutofillState::kAutofilled);
+  virtual void SetAutofillState(
+      WebAutofillState = WebAutofillState::kAutofilled);
+  // Returns true if this element can be autofilled by the embedder's Autofill
+  // agent.
+  bool IsAutofillable() const;
 
   bool MatchesToolSubmitActivePseudoClass() const;
 
@@ -155,6 +162,10 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
 
   bool MatchesValidityPseudoClasses() const override;
 
+  // An open picker popup keeps its owner's :hover state until it closes.
+  void SetFreezeHoverForOpenPopup(bool popup_open);
+  void SetHovered(bool hovered) override;
+
   String GetWebMCPParameterName() const;
 
  protected:
@@ -163,7 +174,7 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
   void AttributeChanged(const AttributeModificationParams&) override;
   void ParseAttribute(const AttributeModificationParams&) override;
   virtual void RequiredAttributeChanged();
-  void DisabledAttributeChanged() override;
+  void DisabledAttributeChanged(DisabledChangedReason) override;
   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
   void RemovedFrom(ContainerNode&) override;
   void WillChangeForm() override;
@@ -184,8 +195,7 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
 
   bool IsValidElement() override;
 
-  void HandlePopoverTriggering(HTMLElement* popover,
-                               PopoverTriggerAction action);
+  void HandlePopoverTriggering(Event& event);
   // Checks if the element exists, is a valid Popover element, and supports
   // popover triggering.
   bool IsValidPopoverTrigger();
@@ -193,6 +203,7 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
   enum WebAutofillState autofill_state_;
 
   bool blocks_form_submission_ : 1;
+  bool freeze_hover_for_open_popup_ : 1;
 };
 
 template <>

@@ -19,6 +19,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "base/version.h"
 #include "components/webrtc/thread_wrapper.h"
 #include "remoting/base/directory_service_client.h"
 #include "remoting/base/oauth_token_info.h"
@@ -45,7 +46,6 @@
 #include "remoting/protocol/webrtc_connection_to_host.h"
 #include "remoting/signaling/ftl_client_uuid_device_id_provider.h"
 #include "remoting/signaling/ftl_signal_strategy.h"
-#include "remoting/signaling/session_config.h"
 #include "remoting/signaling/signaling_address.h"
 #include "remoting/signaling/signaling_id_util.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -55,6 +55,7 @@ namespace remoting {
 
 namespace {
 constexpr std::int32_t kMinBitrateBps = 10485760;
+constexpr char kMinHostVersionForProtobuf[] = "156";
 }
 
 RemotingClient::RemotingClient(
@@ -129,10 +130,20 @@ void RemotingClient::OnGetManagedChromeOsHostRetrieved(
     return;
   }
 
+  bool send_protobuf_in_initiate = false;
+  if (chrome_os_host_->has_host_version()) {
+    base::Version host_version(chrome_os_host_->host_version());
+    send_protobuf_in_initiate =
+        host_version.IsValid() &&
+        host_version >= base::Version(kMinHostVersionForProtobuf);
+  }
+
   CLIENT_LOG << "Initializing signaling...";
-  signal_strategy_ = std::make_unique<FtlSignalStrategy>(
+  auto ftl_signal_strategy = std::make_unique<FtlSignalStrategy>(
       std::make_unique<PassthroughOAuthTokenGetter>(oauth_token_info_),
       url_loader_factory_, std::make_unique<FtlClientUuidDeviceIdProvider>());
+  ftl_signal_strategy->SetSendProtobufInInitiate(send_protobuf_in_initiate);
+  signal_strategy_ = std::move(ftl_signal_strategy);
   signal_strategy_->AddListener(this);
   signal_strategy_->Connect();
 }
@@ -152,14 +163,8 @@ void RemotingClient::StartConnection() {
       webrtc::SdpVideoFormat::AV1Profile0());
 
   CLIENT_LOG << "Creating session manager...";
-  auto protocol_config = CandidateSessionConfig::CreateDefault();
-  protocol_config->set_webrtc_supported(true);
-  if (!audio_stream_consumer_) {
-    protocol_config->DisableAudioChannel();
-  }
   session_manager_ =
       std::make_unique<protocol::JingleSessionManager>(signal_strategy_.get());
-  session_manager_->set_protocol_config(std::move(protocol_config));
 
   CLIENT_LOG << "Creating session...";
   auto host_signaling_id = NormalizeSignalingId(chrome_os_host_->ftl_id());
@@ -255,6 +260,12 @@ void RemotingClient::SetTransportInfo(
 
 void RemotingClient::SetActiveDisplay(
     const protocol::ActiveDisplay& active_display) {
+  NOTIMPLEMENTED();
+}
+
+void RemotingClient::ControlMicrophone(
+    const protocol::MicrophoneControl& control) {
+  // This client implementation does not support microphone remoting.
   NOTIMPLEMENTED();
 }
 

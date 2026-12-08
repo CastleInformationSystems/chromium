@@ -20,5 +20,15 @@ enum SkillsManagementAction {
   kClickedDeleteSkill = 3,
   kClickedCopyInstructions = 4,
   kClickedBrowseSkills = 5,
+  kNonEmptySearch = 6,
+  kEmptySearch = 7,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/skills/enums.xml:SkillsManagementAction)
+
+// LINT.IfChange(SkillsPromptRefinementOutcome)
+enum SkillsPromptRefinementOutcome {
+  kNotRefined = 0,
+  kUsedRefinedPrompt = 1,
+  kRevertedAndNotUsed = 2,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/skills/enums.xml:SkillsPromptRefinementOutcome)

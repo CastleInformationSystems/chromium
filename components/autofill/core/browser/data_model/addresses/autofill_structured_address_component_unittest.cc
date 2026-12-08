@@ -7,7 +7,6 @@
 #include <map>
 #include <queue>
 #include <string>
-#include <tuple>
 #include <vector>
 
 #include "base/strings/utf_string_conversions.h"
@@ -15,10 +14,12 @@
 #include "base/test/scoped_feature_list.h"
 #include "components/autofill/core/browser/autofill_type.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_hierarchies.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component_store.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component_test_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_name.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_test_utils.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_utils.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_test_util.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_util.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -1892,25 +1893,7 @@ TEST_F(AutofillStructuredAddressAddressComponent, TestFillTreeGapsParsing) {
 
 class PerCountryAutofillStructuredAddressAddressComponentTest
     : public AutofillStructuredAddressAddressComponent,
-      public testing::WithParamInterface<std::tuple<std::string_view, bool>> {
- public:
-  PerCountryAutofillStructuredAddressAddressComponentTest() {
-    features_.InitWithFeatureState(
-        features::kAutofillEnableStreetAddressMergeModes,
-        std::get<1>(GetParam()));
-  }
-
-  std::string GetCountryCode() const {
-    return std::string(std::get<0>(GetParam()));
-  }
-
-  bool IsAutofillUseChildrenAndReformatMergeModeEnabled() const {
-    return std::get<1>(GetParam());
-  }
-
- private:
-  base::test::ScopedFeatureList features_;
-};
+      public testing::WithParamInterface<std::string_view> {};
 
 struct TypesByProperties {
   std::set<std::string> types_with_defined_recursive_merge_mode;
@@ -1971,7 +1954,7 @@ TEST_P(PerCountryAutofillStructuredAddressAddressComponentTest,
        MergeModesDefinedExactlyWhereNeeded) {
   AddressComponentsStore address_component_store =
       i18n_model_definition::CreateAddressComponentModel(
-          autofill::AddressCountryCode(GetCountryCode()));
+          AddressCountryCode(std::string(GetParam())));
 
   TypesByProperties types_by_properties =
       GetTypesByProperties(address_component_store);
@@ -1980,8 +1963,7 @@ TEST_P(PerCountryAutofillStructuredAddressAddressComponentTest,
   // direct descendant of ADDRESS_HOME_ADDRESS - except for India, where it is a
   // leaf of a multi layer tree. This is a bit unfortunate, let's have an
   // exception for that.
-  if (!IsAutofillUseChildrenAndReformatMergeModeEnabled() &&
-      GetCountryCode() == "IN") {
+  if (GetParam() == "IN") {
     types_by_properties.types_with_defined_recursive_merge_mode.erase(
         "ADDRESS_HOME_DEPENDENT_LOCALITY");
   }
@@ -2007,8 +1989,44 @@ std::set<std::string_view> GetAllAutofillCountriesWithHierarchy() {
 INSTANTIATE_TEST_SUITE_P(
     Instantiation,
     PerCountryAutofillStructuredAddressAddressComponentTest,
-    testing::Combine(testing::ValuesIn(GetAllAutofillCountriesWithHierarchy()),
-                     testing::Bool()));
+    testing::ValuesIn(GetAllAutofillCountriesWithHierarchy()));
+
+// Tests that move-assigning an `AddressComponentsStore` to itself does not wipe
+// its component tree.
+TEST(AddressComponentsStoreTest, SelfMoveAssignment) {
+  AddressComponentsStore store =
+      i18n_model_definition::CreateAddressComponentModel(
+          AddressCountryCode("US"));
+  ASSERT_NE(store.Root(), nullptr);
+  ASSERT_FALSE(store.Root()->Subcomponents().empty());
+  AddressComponent* child = store.Root()->Subcomponents().front();
+  ASSERT_NE(child, nullptr);
+  EXPECT_EQ(child->Parent(), store.Root());
+
+  // Alias prevents -Wself-move while still exercising self move-assignment.
+  AddressComponentsStore& store_ref = store;
+  store = std::move(store_ref);
+
+  EXPECT_NE(store.Root(), nullptr);
+  EXPECT_FALSE(store.Root()->Subcomponents().empty());
+  EXPECT_EQ(child->Parent(), store.Root());
+}
+
+// Tests that move-assigning an `AddressComponentsStore` transfers the
+// components properly.
+TEST(AddressComponentsStoreTest, MoveAssignment) {
+  AddressComponentsStore store1 =
+      i18n_model_definition::CreateAddressComponentModel(
+          AddressCountryCode("US"));
+  AddressComponentsStore store2 =
+      i18n_model_definition::CreateAddressComponentModel(
+          AddressCountryCode("US"));
+
+  store1 = std::move(store2);
+
+  EXPECT_NE(store1.Root(), nullptr);
+  EXPECT_FALSE(store1.Root()->Subcomponents().empty());
+}
 
 }  // namespace
 }  // namespace autofill

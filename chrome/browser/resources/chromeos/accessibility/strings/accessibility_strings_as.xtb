@@ -218,6 +218,7 @@
 <translation id="2365384324219615024">আপুনি বস্তুবোৰ সক্ৰিয় কৰিবলৈ এণ্টাৰো টিপিব পাৰে। যেনে, ফৰ্মত পাঠ দাখিল কৰিবলৈ এণ্টাৰ ব্যৱহাৰ কৰিব পৰা যায়। অব্যাহত ৰাখিবলৈ এণ্টাৰ টিপক।</translation>
 <translation id="2371402123699727805">শ্ৰুতলিপি সক্ৰিয় হৈ আছে। বন্ধ কৰিবলৈ <ph name="GESTURE" />। অন্য নিৰ্দেশসমূহ সাময়িকভাৱে উপলব্ধ নহয়।</translation>
 <translation id="2381733276052567791">কথন অন বা অফ কৰিবলৈ ট’গ’ল কৰক</translation>
+<translation id="2386248289416625097">প্ৰাৰ্থী</translation>
 <translation id="2390264819538553347">আগবাঢ়িবলৈ এণ্টাৰ দবাওক; উভতি যাবলৈ বেকস্পেছ দবাওক।</translation>
 <translation id="2397408693730730860">.input {$$COUNT :number} .match $$COUNT 1{{asterisk}} *{{{$$COUNT} asterisks}}</translation>
 <translation id="2398579267367951220">পৃষ্ঠাখনত সন্ধান কৰিবলৈ টাইপ কৰক। ফলাফললৈ পোনপটীয়াকৈ যাবলৈ এণ্টাৰ টিপক, ফলাফল ব্ৰাউজ কৰিবলৈ আপ অথবা ডাউন এৰ’সমূহ টিপক, আপোনাৰ সন্ধান সলনি কৰিবলৈ টাইপ কৰি থাকক অথবা বাতিল কৰিবলৈ এস্কে’প টিপক।</translation>
@@ -242,6 +243,7 @@
 <translation id="2497706219848005458">সেউজ হালধীয়া</translation>
 <translation id="2512979179176933762">ৱিণ্ড’ দেখুৱাওক</translation>
 <translation id="2523609930580546572">ChromeVox প্ৰশিক্ষণ</translation>
+<translation id="2523760288355306549">ব্ৰেইল ইনপুট এতিয়াও উপলব্ধ হোৱা নাই।</translation>
 <translation id="2525706221823668172">Chromebook কী’বর্ডৰ শ্বৰ্টকাট</translation>
 <translation id="2553108862507765288">ব্যাকৰণৰ ভুল</translation>
 <translation id="2556326187583116255">বৰ্তমানৰ যিকোনো কথন বন্ধ কৰিবলৈ ২ টা আঙুলিৰে টিপক</translation>
@@ -610,7 +612,7 @@
 <translation id="4848993367330139335">টাইমাৰ</translation>
 <translation id="4854380505292502090">কোনো পূৰ্বৱৰ্তী মিডিয়া ৱিজেট নাই</translation>
 <translation id="4855927945655956315">অত্যাৱশ্যকীয় কী: কণ্ট্ৰ’ল</translation>
-<translation id="485806788160414322">মিডিয়া প্লে’ অথবা পজ কৰক</translation>
+<translation id="485806788160414322">মিডিয়া প্লে’ বা পজ কৰক</translation>
 <translation id="4861593489403902434">.input {$$COUNT :number} .match $$COUNT 1{{close paren}} *{{{$$COUNT} close parens}}</translation>
 <translation id="4862744964787595316">ব’ল্ড নহয়</translation>
 <translation id="4865995900839719272">পূর্বৱর্তী ৰেখালৈ নিয়ক</translation>

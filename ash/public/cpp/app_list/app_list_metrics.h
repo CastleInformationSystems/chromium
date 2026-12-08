@@ -5,9 +5,10 @@
 #ifndef ASH_PUBLIC_CPP_APP_LIST_APP_LIST_METRICS_H_
 #define ASH_PUBLIC_CPP_APP_LIST_APP_LIST_METRICS_H_
 
-#include "ash/public/cpp/ash_public_export.h"
-
 #include <string>
+#include <string_view>
+
+#include "ash/public/cpp/ash_public_export.h"
 
 namespace ash {
 enum class AppListLaunchedFrom;
@@ -141,7 +142,7 @@ enum SearchResultType {
   ASSISTANT,
   // An OsSettingsResult.
   OS_SETTINGS,
-  // A Plugin VM App Result.
+  // Deprecated Plugin VM app result. Do not reuse.
   PLUGIN_VM_APP,
   // LaCrOS binary. (Deprecated).
   LACROS_DEPRECATED,
@@ -218,7 +219,7 @@ enum class ContinueFileSuggestionType {
   kMaxValue = kModifiedByCurrentUserFile,
 };
 
-ASH_PUBLIC_EXPORT std::string SearchSessionConclusionToString(
+ASH_PUBLIC_EXPORT std::string_view SearchSessionConclusionToString(
     SearchSessionConclusion conclusion);
 
 // Returns true if the `show_source` is one that a user directly triggers.
@@ -231,9 +232,6 @@ ASH_PUBLIC_EXPORT void RecordSearchResultOpenTypeHistogram(
     bool is_tablet_mode);
 
 ASH_PUBLIC_EXPORT void RecordDefaultSearchResultOpenTypeHistogram(
-    SearchResultType type);
-
-ASH_PUBLIC_EXPORT void RecordZeroStateSuggestionOpenTypeHistogram(
     SearchResultType type);
 
 ASH_PUBLIC_EXPORT void RecordLauncherIssuedSearchQueryLength(int query_length);

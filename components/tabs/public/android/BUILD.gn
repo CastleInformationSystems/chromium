@@ -11,7 +11,10 @@ generate_jni("jni_headers") {
 
 java_cpp_enum("java_enum_srcjar") {
   visibility = [ ":*" ]
-  sources = [ "../tab_interface.h" ]
+  sources = [
+    "../tab_alert.h",
+    "../tab_interface.h",
+  ]
 }
 
 android_library("java") {
@@ -20,15 +23,5 @@ android_library("java") {
   deps = [
     "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/jni_zero:jni_zero_java",
-  ]
-}
-
-source_set("android") {
-  sources = [ "jni_conversion.h" ]
-  deps = [
-    ":jni_headers",
-    "//base",
-    "//components/tabs:public",
-    "//third_party/jni_zero",
   ]
 }

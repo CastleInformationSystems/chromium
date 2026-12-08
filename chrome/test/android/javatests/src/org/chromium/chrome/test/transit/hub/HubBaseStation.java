@@ -20,12 +20,12 @@ import org.chromium.base.test.transit.Trip;
 import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.base.test.transit.ViewElement;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.hub.HubToolbarView;
 import org.chromium.chrome.browser.hub.PaneId;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.layouts.LayoutType;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeActivityTabModelBoundStation;
 import org.chromium.chrome.test.transit.SoftKeyboardFacility;
 import org.chromium.chrome.test.transit.layouts.LayoutTypeVisibleCondition;
@@ -36,6 +36,7 @@ public abstract class HubBaseStation
         extends ChromeActivityTabModelBoundStation<ChromeTabbedActivity> {
     public final ViewElement<HubToolbarView> toolbarElement;
     public final ViewElement<View> paneHostElement;
+    public final ViewElement<View> paneFrameElement;
     public ViewElement<View> viewHolderElement;
     public final ViewElement<View> menuButtonElement;
     public final ViewElement<TabLayout> paneSwitcherElement;
@@ -56,6 +57,7 @@ public abstract class HubBaseStation
 
         toolbarElement = declareView(HubToolbarView.class, withId(R.id.hub_toolbar));
         paneHostElement = declareView(withId(R.id.hub_pane_host));
+        paneFrameElement = declareView(paneHostElement.descendant(withId(R.id.pane_frame)));
         viewHolderElement = declareView(withId(R.id.tab_switcher_view_holder));
         menuButtonElement =
                 hasMenuButton
@@ -86,8 +88,7 @@ public abstract class HubBaseStation
             incognitoTabsButtonElement = null;
         }
 
-        declareEnterCondition(
-                new LayoutTypeVisibleCondition(mActivityElement, LayoutType.TAB_SWITCHER));
+        declareEnterCondition(new LayoutTypeVisibleCondition(mActivityElement, LayoutType.HUB));
     }
 
     /** Returns the station's {@link PaneId}. */
@@ -145,7 +146,6 @@ public abstract class HubBaseStation
         }
 
         TripBuilder tripBuilder = selectPaneTo(PaneId.HISTORY, HistoryPaneStation.class);
-
         if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(getActivity())) {
             Trip trip = tripBuilder.enterFacilityAnd(new SoftKeyboardFacility()).complete();
             trip.get(SoftKeyboardFacility.class).close();

@@ -4,22 +4,44 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender_impl.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
+#include "base/check.h"
 #include "base/check_op.h"
-#include "base/notreached.h"
+#include "base/location.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/task/single_thread_task_runner.h"
+#include "third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.h"
+#include "third_party/blink/renderer/platform/heap/cross_thread_persistent.h"
+#include "third_party/blink/renderer/platform/mediastream/media_stream_component.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_dtmf_sender_handler.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_audio_stream_transformer.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_video_stream_transformer.h"
+#include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_sender_platform.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_stats.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_void_request.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
+#include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+#include "third_party/webrtc/api/dtls_transport_interface.h"
+#include "third_party/webrtc/api/encoded_audio_frame_injector_interface.h"
+#include "third_party/webrtc/api/encoded_video_frame_injector_interface.h"
+#include "third_party/webrtc/api/media_stream_interface.h"
+#include "third_party/webrtc/api/media_types.h"
+#include "third_party/webrtc/api/peer_connection_interface.h"
+#include "third_party/webrtc/api/rtc_error.h"
+#include "third_party/webrtc/api/rtp_parameters.h"
+#include "third_party/webrtc/api/rtp_sender_interface.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
 
 namespace blink {
 
@@ -213,7 +235,7 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
   }
 
   void ReplaceTrack(MediaStreamComponent* with_track,
-                    base::OnceCallback<void(bool)> callback) {
+                    CrossThreadOnceFunction<void(bool)> callback) {
     DCHECK(main_task_runner_->BelongsToCurrentThread());
     std::unique_ptr<blink::WebRtcMediaStreamTrackAdapterMap::AdapterRef>
         track_ref;
@@ -223,12 +245,12 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
       webrtc_track = track_ref->webrtc_track().get();
     }
     PostCrossThreadTask(
-        *signaling_task_runner_.get(), FROM_HERE,
+        *signaling_task_runner_, FROM_HERE,
         CrossThreadBindOnce(&RTCRtpSenderImpl::RTCRtpSenderInternal::
                                 ReplaceTrackOnSignalingThread,
                             WrapRefCounted(this), std::move(track_ref),
                             CrossThreadUnretained(webrtc_track),
-                            CrossThreadBindOnce(std::move(callback))));
+                            std::move(callback)));
   }
 
   std::unique_ptr<blink::RtcDtmfSenderHandler> GetDtmfSender() const {
@@ -250,7 +272,7 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
   void SetParameters(
       Vector<webrtc::RtpEncodingParameters> encodings,
       std::optional<webrtc::DegradationPreference> degradation_preference,
-      base::OnceCallback<void(webrtc::RTCError)> callback) {
+      CrossThreadOnceFunction<void(webrtc::RTCError)> callback) {
     DCHECK(main_task_runner_->BelongsToCurrentThread());
 
     webrtc::RtpParameters new_parameters = parameters_;
@@ -281,16 +303,16 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
     }
 
     PostCrossThreadTask(
-        *signaling_task_runner_.get(), FROM_HERE,
+        *signaling_task_runner_, FROM_HERE,
         CrossThreadBindOnce(&RTCRtpSenderImpl::RTCRtpSenderInternal::
                                 SetParametersOnSignalingThread,
                             WrapRefCounted(this), std::move(new_parameters),
-                            CrossThreadBindOnce(std::move(callback))));
+                            std::move(callback)));
   }
 
   void GetStats(RTCStatsReportCallback callback) {
     PostCrossThreadTask(
-        *signaling_task_runner_.get(), FROM_HERE,
+        *signaling_task_runner_, FROM_HERE,
         CrossThreadBindOnce(
             &RTCRtpSenderImpl::RTCRtpSenderInternal::GetStatsOnSignalingThread,
             WrapRefCounted(this), CrossThreadBindOnce(std::move(callback))));
@@ -311,10 +333,31 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
   void SetStreams(const Vector<String>& stream_ids) {
     DCHECK(main_task_runner_->BelongsToCurrentThread());
     PostCrossThreadTask(
-        *signaling_task_runner_.get(), FROM_HERE,
+        *signaling_task_runner_, FROM_HERE,
         CrossThreadBindOnce(&RTCRtpSenderImpl::RTCRtpSenderInternal::
                                 SetStreamsOnSignalingThread,
                             WrapRefCounted(this), stream_ids));
+  }
+
+  scoped_refptr<webrtc::EncodedVideoFrameInjectorInterface>
+  CreateEncodedVideoFrameInjector(
+      webrtc::KeyFrameCallback keyframe_callback,
+      webrtc::BitrateInfoCallback bitrate_callback) {
+    DCHECK(main_task_runner_->BelongsToCurrentThread());
+    auto webrtc_injector = webrtc_sender_->CreateEncodedVideoFrameInjector(
+        std::move(keyframe_callback), std::move(bitrate_callback));
+    return scoped_refptr<webrtc::EncodedVideoFrameInjectorInterface>(
+        webrtc_injector.get());
+  }
+
+  scoped_refptr<webrtc::EncodedAudioFrameInjectorInterface>
+  CreateEncodedAudioFrameInjector(
+      webrtc::TargetBitrateCallback bitrate_callback) {
+    DCHECK(main_task_runner_->BelongsToCurrentThread());
+    auto webrtc_injector = webrtc_sender_->CreateEncodedAudioFrameInjector(
+        std::move(bitrate_callback));
+    return scoped_refptr<webrtc::EncodedAudioFrameInjectorInterface>(
+        webrtc_injector.get());
   }
 
   RTCEncodedAudioStreamTransformer* GetEncodedAudioStreamTransformer() const {
@@ -344,7 +387,7 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
     DCHECK(signaling_task_runner_->BelongsToCurrentThread());
     bool result = webrtc_sender_->SetTrack(webrtc_track);
     PostCrossThreadTask(
-        *main_task_runner_.get(), FROM_HERE,
+        *main_task_runner_, FROM_HERE,
         CrossThreadBindOnce(
             &RTCRtpSenderImpl::RTCRtpSenderInternal::ReplaceTrackCallback,
             WrapRefCounted(this), result, std::move(track_ref),
@@ -362,14 +405,11 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
     std::move(callback).Run(result);
   }
 
-  using RTCStatsReportCallbackInternal =
-      CrossThreadOnceFunction<void(std::unique_ptr<RTCStatsReportPlatform>)>;
-
-  void GetStatsOnSignalingThread(RTCStatsReportCallbackInternal callback) {
+  void GetStatsOnSignalingThread(RTCStatsReportCallback callback) {
     native_peer_connection_->GetStats(
         webrtc::scoped_refptr<webrtc::RtpSenderInterface>(webrtc_sender_.get()),
-        CreateRTCStatsCollectorCallback(
-            main_task_runner_, ConvertToBaseOnceCallback(std::move(callback))));
+        CreateRTCStatsCollectorCallback(main_task_runner_,
+                                        std::move(callback)));
   }
 
   void SetParametersOnSignalingThread(
@@ -382,7 +422,7 @@ class RTCRtpSenderImpl::RTCRtpSenderInternal
         [callback = std::move(callback),
          task_runner = main_task_runner_](webrtc::RTCError error) mutable {
           PostCrossThreadTask(
-              *task_runner.get(), FROM_HERE,
+              *task_runner, FROM_HERE,
               CrossThreadBindOnce(std::move(callback), std::move(error)));
         });
   }
@@ -417,7 +457,7 @@ struct RTCRtpSenderImpl::RTCRtpSenderInternalTraits {
     // main thread, this ensures delete always happens there.
     if (!sender->main_task_runner_->BelongsToCurrentThread()) {
       PostCrossThreadTask(
-          *sender->main_task_runner_.get(), FROM_HERE,
+          *sender->main_task_runner_, FROM_HERE,
           CrossThreadBindOnce(
               &RTCRtpSenderImpl::RTCRtpSenderInternalTraits::Destruct,
               CrossThreadUnretained(sender)));
@@ -487,7 +527,7 @@ Vector<String> RTCRtpSenderImpl::StreamIds() const {
   const auto& stream_ids = internal_->state().stream_ids();
   Vector<String> wtf_stream_ids(static_cast<wtf_size_t>(stream_ids.size()));
   for (wtf_size_t i = 0; i < stream_ids.size(); ++i) {
-    wtf_stream_ids[i] = String::FromUTF8(stream_ids[i]);
+    wtf_stream_ids[i] = String::FromUtf8(stream_ids[i]);
   }
   return wtf_stream_ids;
 }
@@ -495,7 +535,8 @@ Vector<String> RTCRtpSenderImpl::StreamIds() const {
 void RTCRtpSenderImpl::ReplaceTrack(MediaStreamComponent* with_track,
                                     RTCVoidRequest* request) {
   internal_->ReplaceTrack(
-      with_track, BindOnce(&OnReplaceTrackCompleted, WrapPersistent(request)));
+      with_track, CrossThreadBindOnce(&OnReplaceTrackCompleted,
+                                      WrapCrossThreadPersistent(request)));
 }
 
 std::unique_ptr<blink::RtcDtmfSenderHandler> RTCRtpSenderImpl::GetDtmfSender()
@@ -513,7 +554,8 @@ void RTCRtpSenderImpl::SetParameters(
     blink::RTCVoidRequest* request) {
   internal_->SetParameters(
       std::move(encodings), degradation_preference,
-      BindOnce(&OnSetParametersCompleted, WrapPersistent(request)));
+      CrossThreadBindOnce(&OnSetParametersCompleted,
+                          WrapCrossThreadPersistent(request)));
 }
 
 void RTCRtpSenderImpl::GetStats(RTCStatsReportCallback callback) {
@@ -524,8 +566,9 @@ void RTCRtpSenderImpl::SetStreams(const Vector<String>& stream_ids) {
   internal_->SetStreams(stream_ids);
 }
 
-void RTCRtpSenderImpl::ReplaceTrack(MediaStreamComponent* with_track,
-                                    base::OnceCallback<void(bool)> callback) {
+void RTCRtpSenderImpl::ReplaceTrack(
+    MediaStreamComponent* with_track,
+    CrossThreadOnceFunction<void(bool)> callback) {
   internal_->ReplaceTrack(with_track, std::move(callback));
 }
 
@@ -542,6 +585,21 @@ RTCRtpSenderImpl::GetEncodedAudioStreamTransformer() const {
 RTCEncodedVideoStreamTransformer*
 RTCRtpSenderImpl::GetEncodedVideoStreamTransformer() const {
   return internal_->GetEncodedVideoStreamTransformer();
+}
+
+scoped_refptr<webrtc::EncodedVideoFrameInjectorInterface>
+RTCRtpSenderImpl::CreateEncodedVideoFrameInjector(
+    webrtc::KeyFrameCallback keyframe_callback,
+    webrtc::BitrateInfoCallback bitrate_callback) {
+  return internal_->CreateEncodedVideoFrameInjector(
+      std::move(keyframe_callback), std::move(bitrate_callback));
+}
+
+scoped_refptr<webrtc::EncodedAudioFrameInjectorInterface>
+RTCRtpSenderImpl::CreateEncodedAudioFrameInjector(
+    webrtc::TargetBitrateCallback bitrate_callback) {
+  return internal_->CreateEncodedAudioFrameInjector(
+      std::move(bitrate_callback));
 }
 
 }  // namespace blink

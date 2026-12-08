@@ -5,14 +5,12 @@
 package org.chromium.chrome.browser.history;
 
 import static org.chromium.build.NullUtil.assertNonNull;
-import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Intent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 
-import org.chromium.base.CallbackUtils;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.build.annotations.NullMarked;
@@ -29,8 +27,6 @@ import org.chromium.components.browser_ui.bottomsheet.ManagedBottomSheetControll
 import org.chromium.components.browser_ui.modaldialog.AppModalPresenter;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager.ScrimClient;
-import org.chromium.ui.base.ActivityWindowAndroid;
-import org.chromium.ui.base.IntentRequestTracker;
 import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
@@ -42,16 +38,6 @@ import java.util.function.Function;
 public class HistoryActivity extends SnackbarActivity {
     private @Nullable HistoryManager mHistoryManager;
     private @Nullable ManagedBottomSheetController mBottomSheetController;
-    private @Nullable ActivityWindowAndroid mWindowAndroid;
-
-    @Override
-    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent intent) {
-        super.onActivityResult(requestCode, resultCode, intent);
-        if (mWindowAndroid != null) {
-            assumeNonNull(mWindowAndroid.getIntentRequestTracker())
-                    .onActivityResult(requestCode, resultCode, intent);
-        }
-    }
 
     @Override
     protected void onProfileAvailable(Profile profile) {
@@ -66,24 +52,15 @@ public class HistoryActivity extends SnackbarActivity {
         HistoryUmaRecorder historyUmaRecorder =
                 appSpecificHistory ? new AppHistoryUmaRecorder() : new HistoryUmaRecorder();
         boolean showAppFilter = !appSpecificHistory && !profile.isOffTheRecord();
-        Function<View, EdgeToEdgePadAdjuster> edgeToEdgePadAdjusterGenerator = null;
-        if (ChromeFeatureList.sDrawChromePagesEdgeToEdge.isEnabled()) {
-            edgeToEdgePadAdjusterGenerator =
-                    (view) ->
-                            EdgeToEdgeControllerFactory.createForViewAndObserveSupplier(
-                                    view, getEdgeToEdgeSupplier());
-        }
-        mWindowAndroid =
-                new ActivityWindowAndroid(
-                        this,
-                        /* listenToActivityState= */ true,
-                        IntentRequestTracker.createFromActivity(this),
-                        getInsetObserver(),
-                        /* trackOcclusion= */ true);
+        Function<View, EdgeToEdgePadAdjuster> edgeToEdgePadAdjusterGenerator =
+                (view) ->
+                        EdgeToEdgeControllerFactory.createForViewAndObserveSupplier(
+                                view, getEdgeToEdgeSupplier());
+
         mHistoryManager =
                 new HistoryManager(
                         profile,
-                        mWindowAndroid,
+                        getWindowAndroid(),
                         this,
                         true,
                         getSnackbarManager(),
@@ -97,11 +74,12 @@ public class HistoryActivity extends SnackbarActivity {
                         shouldShowClearData,
                         appSpecificHistory,
                         showAppFilter,
+                        ChromeFeatureList.isEnabled(ChromeFeatureList.ANDROID_HISTORY_CLUSTERING),
                         /* openHistoryItemCallback= */ null,
                         edgeToEdgePadAdjusterGenerator);
         ViewGroup contentView = mHistoryManager.getView();
         setContentView(contentView);
-        if (showAppFilter) createBottomSheetController(contentView);
+        createBottomSheetController(contentView);
         BackPressHelper.create(this, getOnBackPressedDispatcher(), mHistoryManager);
     }
 
@@ -114,12 +92,15 @@ public class HistoryActivity extends SnackbarActivity {
         mBottomSheetController =
                 BottomSheetControllerFactory.createBottomSheetController(
                         SupplierUtils.of(scrimManager),
-                        CallbackUtils.emptyCallback(),
                         getWindow(),
-                        assumeNonNull(mWindowAndroid).getKeyboardDelegate(),
+                        getWindowAndroid().getKeyboardDelegate(),
                         SupplierUtils.of(sheetContainer),
                         SupplierUtils.of(0),
-                        /* desktopWindowStateManager= */ null);
+                        /* desktopWindowStateManager= */ null,
+                        getWindowAndroid().getInsetObserver(),
+                        /* enableLargeFormFactorUi= */ ChromeFeatureList
+                                .sBottomSheetOnDesktopWindowing
+                                .isEnabled());
 
         // HistoryActivity needs its own container for bottom sheet. Add it as a child of the
         // layout enclosing the history list layout so they'll be siblings. HistoryPage doesn't
@@ -137,10 +118,6 @@ public class HistoryActivity extends SnackbarActivity {
         if (mHistoryManager != null) {
             mHistoryManager.onDestroyed();
             mHistoryManager = null;
-        }
-        if (mWindowAndroid != null) {
-            mWindowAndroid.destroy();
-            mWindowAndroid = null;
         }
         super.onDestroy();
     }

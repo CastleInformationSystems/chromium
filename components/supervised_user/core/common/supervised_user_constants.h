@@ -12,12 +12,12 @@
 
 namespace supervised_user {
 
-// The result of local web approval flow.
+// The result of local approval flow.
 // Used for metrics. Those values are logged to UMA. Entries should not be
 // renumbered and numeric values should never be reused.
 // LINT.IfChange(LocalApprovalResult)
 enum class LocalApprovalResult {
-  // The parent has locally approved the website.
+  // The parent has locally approved.
   kApproved = 0,
   // The parent has explicitly declined the approval.
   kDeclined = 1,
@@ -29,7 +29,7 @@ enum class LocalApprovalResult {
   // Deprecated kMalformedPacpResult = 4,
   kMaxValue = kError
 };
-// LINT.ThenChange(//tools/metrics/histograms/metadata/families/enums.xml:FamilyLinkUserLocalWebApprovalResult)
+// LINT.ThenChange(//tools/metrics/histograms/metadata/families/enums.xml:FamilyLinkUserLocalApprovalResult)
 
 // Used for metrics. These values are logged to UMA. Entries should not be
 // renumbered and numeric values should never be reused.
@@ -105,6 +105,19 @@ enum class ToggleState {
   kMaxValue = kMixed,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/families/enums.xml:SupervisedUserToggleState)
+
+// Used for metrics to record the Family Link account type. Those values are
+// logged to UMA. Entries should not be renumbered and numeric values should
+// never be reused.
+// This distinction only exists for metrics: Chrome applies supervision in the
+// same way for all of these account types.
+// LINT.IfChange(FamilyLinkAccountType)
+enum class FamilyLinkAccountType {
+  kMonolithicSupervision = 0,
+  kChromeSupervisionBundle = 1,
+  kMaxValue = kChromeSupervisionBundle,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/families/enums.xml:FamilyLinkAccountType)
 
 // These values corresponds to SupervisedUserSafetyFilterResult in
 // tools/metrics/histograms/enums.xml. If you change anything here, make
@@ -199,6 +212,9 @@ extern const base::FilePath::CharType kSupervisedUserSettingsFilename[];
 // Histogram name to log FamilyLink user type segmentation.
 extern const char kFamilyLinkUserLogSegmentHistogramName[];
 
+// Histogram name to log the Family Link account type.
+extern const char kFamilyLinkAccountTypeHistogramName[];
+
 // Histogram name to log Family Link user web filter type segmentation.
 // This filter only applies to supervised user accounts.
 extern const char kFamilyLinkUserLogSegmentWebFilterHistogramName[];
@@ -222,10 +238,6 @@ extern const char kLocalWebApprovalResultHistogramName[];
 
 // The URL which the "Managed by your parent" UI links to.
 extern const char kManagedByParentUiMoreInfoUrl[];
-
-// The url that displays a user's Family info.
-// The navigations in the via PACP widget redirect to this url.
-extern const char kFamilyManagementUrl[];
 
 // The string used to denote an account that does not have a family member role.
 extern const char kDefaultEmptyFamilyMemberRole[];

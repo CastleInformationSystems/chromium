@@ -37,9 +37,11 @@ import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 
 /** Test for {@link ConfirmManagedSyncDataDialogCoordinator} */
@@ -75,6 +77,7 @@ public class ConfirmManagedSyncDataDialogTest {
 
     @Test
     @MediumTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/565382187
     public void testListenerOnCancelWhenNegativeButtonClicked() {
         showManagedSyncDataDialog();
 
@@ -99,7 +102,7 @@ public class ConfirmManagedSyncDataDialogTest {
 
     @Test
     @LargeTest
-    @DisabledTest(message = "https://crbug.com/1341379")
+    @DisabledTest(message = "https://crbug.com/40851006")
     public void testDialogIsDismissedAndOnCancelNotCalledWhenRecreated() {
         showManagedSyncDataDialog();
         onView(withText(R.string.sign_in_managed_account))

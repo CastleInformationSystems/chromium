@@ -2,18 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {assert} from '//resources/js/assert.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
 import {getHtml} from './composebox_file_inputs.html.js';
-
-export interface ComposeboxFileInputsElement {
-  $: {
-    imageInput: HTMLInputElement,
-    fileInput: HTMLInputElement,
-  };
-}
 
 export class ComposeboxFileInputsElement extends CrLitElement {
   static get is() {
@@ -35,21 +27,34 @@ export class ComposeboxFileInputsElement extends CrLitElement {
   accessor disableFileInputs: boolean = false;
   // Comma separated list of file types.
   protected accessor attachmentFileTypes_: string =
+      loadTimeData.getBoolean('lensSendRawFileMediaTypesEnabled') ?
+      '*/*' :
       loadTimeData.getString('composeboxAttachmentFileTypes');
   // Comma separated list of file types.
   protected accessor imageFileTypes_: string =
       loadTimeData.getString('composeboxImageFileTypes');
 
   protected onOpenFileUpload_() {
-    assert(this.$.fileInput);
-    this.$.fileInput.click();
+    this.openFilePicker();
   }
 
   protected onOpenImageUpload_() {
-    assert(this.$.imageInput);
-    this.$.imageInput.click();
+    this.openImagePicker();
   }
 
+  openFilePicker() {
+    if (this.disableFileInputs) {
+      return;
+    }
+    this.shadowRoot?.querySelector<HTMLInputElement>('#fileInput')?.click();
+  }
+
+  openImagePicker() {
+    if (this.disableFileInputs) {
+      return;
+    }
+    this.shadowRoot?.querySelector<HTMLInputElement>('#imageInput')?.click();
+  }
 
   protected onFileChange_(e: Event) {
     const input = e.target as HTMLInputElement;

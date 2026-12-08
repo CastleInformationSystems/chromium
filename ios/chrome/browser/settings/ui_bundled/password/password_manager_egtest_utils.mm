@@ -13,6 +13,7 @@
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/reauthentication/local_reauthentication_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
+#import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
@@ -107,10 +108,7 @@ id<GREYMatcher> PasswordDetailPassword() {
 }
 
 id<GREYMatcher> NavigationBarEditButton() {
-  return grey_allOf(chrome_test_util::ButtonWithAccessibilityLabelId(
-                        IDS_IOS_NAVIGATION_BAR_EDIT_BUTTON),
-                    grey_not(chrome_test_util::TabGridEditButton()),
-                    grey_userInteractionEnabled(), nil);
+  return chrome_test_util::NavigationBarEditButton();
 }
 
 id<GREYMatcher> EditDoneButton() {
@@ -274,7 +272,13 @@ void SaveHiddenPasskeyToStore(NSString* rpId,
 void OpenPasswordManager() {
   [ChromeEarlGreyUI openSettingsMenu];
   [ChromeEarlGreyUI
-      tapSettingsMenuButton:chrome_test_util::SettingsMenuPasswordsButton()];
+      tapSettingsMenuButton:grey_accessibilityID(
+                                kSettingsAutofillAndPasswordsCellId)];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::SettingsMenuPasswordsButton()];
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::SettingsMenuPasswordsButton()]
+      performAction:grey_tap()];
   // The settings page requested results from PasswordStore. Make sure they
   // have already been delivered by posting a task to PasswordStore's
   // background task runner and wait until it is finished. Because the
@@ -284,6 +288,8 @@ void OpenPasswordManager() {
 }
 
 void TapNavigationBarEditButton() {
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:NavigationBarEditButton()];
   [[EarlGrey selectElementWithMatcher:NavigationBarEditButton()]
       performAction:grey_tap()];
 }

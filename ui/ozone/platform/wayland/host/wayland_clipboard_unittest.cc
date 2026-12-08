@@ -27,6 +27,7 @@
 #include "base/test/bind.h"
 #include "base/test/mock_callback.h"
 #include "build/buildflag.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/clipboard/clipboard_buffer.h"
 #include "ui/base/clipboard/clipboard_constants.h"
@@ -238,9 +239,7 @@ class WaylandClipboardTest : public WaylandClipboardTestBase {
     offered_data_[mime_type] = base::MakeRefCounted<base::RefCountedBytes>(
         base::ToVector(base::as_byte_span(data)));
 
-    base::MockCallback<PlatformClipboard::OfferDataClosure> offer_callback;
-    EXPECT_CALL(offer_callback, Run()).Times(1);
-    clipboard_->OfferClipboardData(buffer, offered_data_, offer_callback.Get());
+    clipboard_->OfferClipboardData(buffer, offered_data_);
   }
 
   PlatformClipboard::DataMap offered_data_;
@@ -373,6 +372,7 @@ TEST_P(WaylandClipboardTest, ReadFromClipboard) {
 
   clipboard_->RequestClipboardData(WhichBufferToUse(), kMimeTypeUtf8PlainText,
                                    callback.Get());
+  WaitForClipboardTasks();
   EXPECT_EQ(kSampleClipboardText, text);
 }
 
@@ -397,6 +397,61 @@ TEST_P(WaylandClipboardTest, ReadFromClipboardPrioritizeUtf) {
 
   clipboard_->RequestClipboardData(WhichBufferToUse(), kMimeTypeUtf8PlainText,
                                    callback.Get());
+  WaitForClipboardTasks();
+  EXPECT_EQ("utf8_text", text);
+}
+
+// Regression test for crbug.com/483413443. Ensures UTF-8 mime types take
+// priority over legacy text types when reading text/plain, even when the
+// source offers the legacy types first.
+TEST_P(WaylandClipboardTest, ReadFromClipboardPrioritizeUtfOverOfferOrder) {
+  PostToServerAndWait([buffer = WhichBufferToUse()](
+                          wl::TestWaylandServerThread* server) {
+    auto* data_offer = GetSelectionDevice(server, buffer)->OnDataOffer();
+    data_offer->OnOffer(kMimeTypeLinuxString, ToClipboardData("latin1_text"));
+    data_offer->OnOffer(kMimeTypeLinuxText, ToClipboardData("text_text"));
+    data_offer->OnOffer(kMimeTypePlainText, ToClipboardData("ascii_text"));
+    data_offer->OnOffer(kMimeTypeLinuxUtf8String,
+                        ToClipboardData("utf8_string_text"));
+    data_offer->OnOffer(kMimeTypeUtf8PlainText, ToClipboardData("utf8_text"));
+    GetSelectionDevice(server, buffer)->OnSelection(data_offer);
+  });
+
+  std::string text;
+  base::MockCallback<PlatformClipboard::RequestDataClosure> callback;
+  EXPECT_CALL(callback, Run(_)).WillOnce([&text](PlatformClipboard::Data data) {
+    ASSERT_TRUE(data);
+    text = std::string(base::as_string_view(*data));
+  });
+
+  clipboard_->RequestClipboardData(WhichBufferToUse(), kMimeTypePlainText,
+                                   callback.Get());
+  WaitForClipboardTasks();
+  EXPECT_EQ("utf8_text", text);
+}
+
+// Ensures the charset parameter of text/plain;charset=utf-8 is matched
+// case-insensitively.
+TEST_P(WaylandClipboardTest, ReadFromClipboardUppercaseUtf8Charset) {
+  PostToServerAndWait([buffer = WhichBufferToUse()](
+                          wl::TestWaylandServerThread* server) {
+    auto* data_offer = GetSelectionDevice(server, buffer)->OnDataOffer();
+    data_offer->OnOffer(kMimeTypeLinuxString, ToClipboardData("latin1_text"));
+    data_offer->OnOffer("text/plain;charset=UTF-8",
+                        ToClipboardData("utf8_text"));
+    GetSelectionDevice(server, buffer)->OnSelection(data_offer);
+  });
+
+  std::string text;
+  base::MockCallback<PlatformClipboard::RequestDataClosure> callback;
+  EXPECT_CALL(callback, Run(_)).WillOnce([&text](PlatformClipboard::Data data) {
+    ASSERT_TRUE(data);
+    text = std::string(base::as_string_view(*data));
+  });
+
+  clipboard_->RequestClipboardData(WhichBufferToUse(), kMimeTypePlainText,
+                                   callback.Get());
+  WaitForClipboardTasks();
   EXPECT_EQ("utf8_text", text);
 }
 
@@ -408,6 +463,26 @@ TEST_P(WaylandClipboardTest, ReadFromClipboardWithoutOffer) {
   EXPECT_CALL(callback, Run(Eq(nullptr))).Times(1);
   clipboard_->RequestClipboardData(WhichBufferToUse(), kMimeTypeUtf8PlainText,
                                    callback.Get());
+  WaitForClipboardTasks();
+}
+
+TEST_P(WaylandClipboardTest, ReadFromClipboardUnsupportedMimeType) {
+  // When a data offer is advertised but doesn't contain the requested MIME
+  // type, the response callback should be gracefully called with null data,
+  // without logging any "Failed to open file descriptor" error.
+  PostToServerAndWait(
+      [buffer = WhichBufferToUse()](wl::TestWaylandServerThread* server) {
+        auto* data_offer = GetSelectionDevice(server, buffer)->OnDataOffer();
+        data_offer->OnOffer(kMimeTypeUtf8PlainText,
+                            ToClipboardData(kSampleClipboardText));
+        GetSelectionDevice(server, buffer)->OnSelection(data_offer);
+      });
+
+  base::MockCallback<PlatformClipboard::RequestDataClosure> callback;
+  EXPECT_CALL(callback, Run(Eq(nullptr))).Times(1);
+  clipboard_->RequestClipboardData(WhichBufferToUse(), kMimeTypeHtml,
+                                   callback.Get());
+  WaitForClipboardTasks();
 }
 
 TEST_P(WaylandClipboardTest, IsSelectionOwner) {
@@ -420,7 +495,11 @@ TEST_P(WaylandClipboardTest, IsSelectionOwner) {
         ASSERT_TRUE(GetSelectionSource(server, buffer));
       });
 
-  ASSERT_TRUE(clipboard_->IsSelectionOwner(WhichBufferToUse()));
+  bool is_owner = false;
+  clipboard_->IsSelectionOwner(
+      WhichBufferToUse(), base::BindLambdaForTesting(
+                              [&is_owner](bool result) { is_owner = result; }));
+  ASSERT_TRUE(is_owner);
 
   // The compositor sends OnCancelled whenever another application on the system
   // sets a new selection. It means we are not the application that owns the
@@ -430,7 +509,10 @@ TEST_P(WaylandClipboardTest, IsSelectionOwner) {
         GetSelectionSource(server, buffer)->OnCancelled();
       });
 
-  ASSERT_FALSE(clipboard_->IsSelectionOwner(WhichBufferToUse()));
+  clipboard_->IsSelectionOwner(
+      WhichBufferToUse(), base::BindLambdaForTesting(
+                              [&is_owner](bool result) { is_owner = result; }));
+  ASSERT_FALSE(is_owner);
 
   connection_->serial_tracker().ResetSerial(wl::SerialType::kMousePress);
 }
@@ -492,17 +574,65 @@ TEST_P(WaylandClipboardTest, ClipboardChangeNotifications) {
                             ToClipboardData(kSampleClipboardText));
         GetSelectionDevice(server, buffer)->OnSelection(data_offer);
       });
-  EXPECT_FALSE(clipboard_->IsSelectionOwner(buffer));
+  WaitForClipboardTasks();
+
+  bool is_owner = true;
+  clipboard_->IsSelectionOwner(
+      buffer, base::BindLambdaForTesting(
+                  [&is_owner](bool result) { is_owner = result; }));
+  WaitForClipboardTasks();
+  EXPECT_FALSE(is_owner);
 
   // 2. For selection offered by Chromium.
   connection_->serial_tracker().UpdateSerial(wl::SerialType::kMousePress, 1);
   EXPECT_CALL(clipboard_changed_callback, Run(buffer)).Times(1);
-  OfferData(buffer, kSampleClipboardText, {kMimeTypeUtf8PlainText});
+  OfferData(buffer, kSampleClipboardText, kMimeTypeUtf8PlainText);
+  WaitForClipboardTasks();
   PostToServerAndWait(
       [buffer = WhichBufferToUse()](wl::TestWaylandServerThread* server) {
         ASSERT_TRUE(GetSelectionSource(server, buffer));
       });
-  EXPECT_TRUE(clipboard_->IsSelectionOwner(buffer));
+  clipboard_->IsSelectionOwner(
+      buffer, base::BindLambdaForTesting(
+                  [&is_owner](bool result) { is_owner = result; }));
+  WaitForClipboardTasks();
+  EXPECT_TRUE(is_owner);
+  connection_->serial_tracker().ResetSerial(wl::SerialType::kMousePress);
+}
+
+TEST_P(WaylandClipboardTest, OffersAndServesPasswordManagerHint) {
+  connection_->serial_tracker().UpdateSerial(wl::SerialType::kMousePress, 1);
+
+  const ClipboardBuffer buffer = WhichBufferToUse();
+  offered_data_[kMimeTypeUtf8PlainText] = ToClipboardData("hunter2");
+  offered_data_[kMimeTypeLinuxPasswordManagerHint] = ToClipboardData("secret");
+  clipboard_->OfferClipboardData(buffer, offered_data_);
+  WaylandTestBase::SyncDisplay();
+
+  std::vector<uint8_t> delivered_hint;
+  base::MockCallback<wl::TestSelectionSource::ReadDataCallback> callback;
+
+  PostToServerAndWait([&delivered_hint, &callback,
+                       buffer](wl::TestWaylandServerThread* server) {
+    auto* source = GetSelectionSource(server, buffer);
+    ASSERT_TRUE(source);
+    EXPECT_THAT(source->mime_types(),
+                testing::Contains(kMimeTypeLinuxPasswordManagerHint));
+
+    EXPECT_CALL(callback, Run(_))
+        .WillOnce([&delivered_hint](std::vector<uint8_t>&& data) {
+          delivered_hint = std::move(data);
+        });
+    source->ReadData(kMimeTypeLinuxPasswordManagerHint, callback.Get());
+  });
+
+  WaitForClipboardTasks();
+
+  PostToServerAndWait([&delivered_hint](wl::TestWaylandServerThread* server) {
+    EXPECT_THAT(delivered_hint,
+                testing::ElementsAre('s', 'e', 'c', 'r', 'e', 't'));
+  });
+
   connection_->serial_tracker().ResetSerial(wl::SerialType::kMousePress);
 }
 
@@ -511,15 +641,18 @@ TEST_P(WaylandClipboardTest, ClipboardChangeNotifications) {
 TEST_P(CopyPasteOnlyClipboardTest, PrimarySelectionRequestsNoop) {
   const auto buffer = ClipboardBuffer::kSelection;
 
-  base::MockCallback<PlatformClipboard::OfferDataClosure> offer_done;
-  EXPECT_CALL(offer_done, Run()).Times(1);
-  clipboard_->OfferClipboardData(buffer, {}, offer_done.Get());
-  EXPECT_FALSE(clipboard_->IsSelectionOwner(buffer));
+  clipboard_->OfferClipboardData(buffer, {});
+  bool is_owner = true;
+  clipboard_->IsSelectionOwner(
+      buffer, base::BindLambdaForTesting(
+                  [&is_owner](bool result) { is_owner = result; }));
+  EXPECT_FALSE(is_owner);
 
   base::MockCallback<PlatformClipboard::RequestDataClosure> got_data;
   EXPECT_CALL(got_data, Run(IsNull())).Times(1);
   clipboard_->RequestClipboardData(buffer, kMimeTypeUtf8PlainText,
                                    got_data.Get());
+  WaitForClipboardTasks();
 
   base::MockCallback<PlatformClipboard::GetMimeTypesClosure> got_mime_types;
   EXPECT_CALL(got_mime_types, Run(IsEmpty())).Times(1);
@@ -560,7 +693,8 @@ TEST_P(CopyPasteOnlyClipboardTest, DISABLED_OverlappingReadRequests) {
     text = std::string(base::as_string_view(*data));
   });
   clipboard_->RequestClipboardData(ClipboardBuffer::kCopyPaste,
-                                   kMimeTypePlainText, got_text.Get());
+                                   kMimeTypeUtf8PlainText, got_text.Get());
+  WaitForClipboardTasks();
 
   // Wait for clipboard tasks to complete and ensure both requests were
   // processed correctly.

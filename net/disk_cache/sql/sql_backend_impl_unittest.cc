@@ -8,36 +8,53 @@
 #include <variant>
 
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
+#include "base/hash/hash.h"
 #include "base/location.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/metrics/field_trial.h"
+#include "base/pickle.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
+#include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
-#include "base/test/task_environment.h"
+#include "base/test/run_until.h"
 #include "base/test/test_file_util.h"
 #include "base/test/test_future.h"
 #include "components/performance_manager/scenario_api/performance_scenario_test_support.h"
 #include "net/base/features.h"
 #include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_isolation_key.h"
+#include "net/base/schemeful_site.h"
 #include "net/base/test_completion_callback.h"
+#include "net/disk_cache/backend_cleanup_tracker.h"
 #include "net/disk_cache/disk_cache_test_util.h"
-#include "net/disk_cache/sql/entry_db_handle.h"
+#include "net/disk_cache/sql/mock_shared_cache_client_remote.h"
+#include "net/disk_cache/sql/sql_async_task_manager.h"
 #include "net/disk_cache/sql/sql_backend_constants.h"
 #include "net/disk_cache/sql/sql_entry_impl.h"
+#include "net/disk_cache/sql/sql_shared_cache.h"
+#include "net/disk_cache/sql/sql_shared_cache_handle.h"
+#include "net/disk_cache/sql/sql_shared_cache_isolated_database_reader.h"
+#include "net/disk_cache/sql/sql_shared_cache_manager.h"
+#include "net/http/http_cache.h"
+#include "net/http/http_response_headers.h"
+#include "net/http/http_response_info.h"
 #include "net/test/gtest_util.h"
+#include "net/test/test_with_task_environment.h"
 #include "sql/database.h"
 #include "sql/statement.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
 
 using net::test::IsError;
 using net::test::IsOk;
@@ -48,6 +65,9 @@ using performance_scenarios::PerformanceScenarioTestHelper;
 using performance_scenarios::ScenarioScope;
 
 namespace disk_cache {
+
+using OperationHandle = ExclusiveOperationCoordinator::OperationHandle;
+
 namespace {
 
 using testing::ElementsAre;
@@ -92,28 +112,51 @@ size_t GetShardCount() {
                   1);
 }
 std::string GetExpectedFakeIndexContents() {
+  base::FieldTrial* backend_field_trial =
+      net::features::kDiskCacheBackendResetCacheOnGroupChange.Get()
+          ? base::FeatureList::GetFieldTrial(
+                net::features::kDiskCacheBackendExperiment)
+          : nullptr;
   return base::StrCat(
-      {kSqlBackendFakeIndexPrefix, base::NumberToString(GetShardCount())});
+      {kSqlBackendFakeIndexPrefix,
+       net::features::kSqlDiskCacheWalMode.Get() ? "Wal" : "Truncate",
+       base::NumberToString(GetShardCount()),
+       backend_field_trial ? backend_field_trial->group_name() : ""});
 }
 
-class SqlBackendImplTest : public testing::Test {
+class SqlBackendImplTest : public net::TestWithTaskEnvironment {
  public:
-  SqlBackendImplTest() = default;
+  SqlBackendImplTest()
+      : net::TestWithTaskEnvironment(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
   ~SqlBackendImplTest() override = default;
 
   // Sets up a temporary directory and a background task runner for each test.
   void SetUp() override { ASSERT_TRUE(temp_dir_.CreateUniqueTempDir()); }
 
  protected:
-  std::unique_ptr<SqlBackendImpl> CreateBackend() {
+  void RunSparseDataExceedsMaxFileSizeTest(bool doom_entry);
+
+  std::unique_ptr<SqlBackendImpl> CreateBackend(
+      scoped_refptr<BackendCleanupTracker> cleanup_tracker = nullptr) {
     return std::make_unique<SqlBackendImpl>(
-        temp_dir_.GetPath(), kDefaultMaxBytes, net::CacheType::DISK_CACHE);
+        temp_dir_.GetPath(), kDefaultMaxBytes, net::CacheType::DISK_CACHE,
+        std::move(cleanup_tracker));
+  }
+
+  void WaitForCleanup(scoped_refptr<BackendCleanupTracker> cleanup_tracker) {
+    CHECK(cleanup_tracker);
+    base::RunLoop run_loop;
+    cleanup_tracker->AddPostCleanupCallback(run_loop.QuitClosure());
+    cleanup_tracker = nullptr;
+    run_loop.Run();
   }
 
   std::unique_ptr<SqlBackendImpl> CreateBackendAndInit(
       int64_t max_bytes = kDefaultMaxBytes) {
     auto backend = std::make_unique<SqlBackendImpl>(
-        temp_dir_.GetPath(), max_bytes, net::CacheType::DISK_CACHE);
+        temp_dir_.GetPath(), max_bytes, net::CacheType::DISK_CACHE,
+        /*cleanup_tracker=*/nullptr);
     base::test::TestFuture<int> future;
     backend->Init(future.GetCallback());
     CHECK_EQ(future.Get(), net::OK);
@@ -123,14 +166,8 @@ class SqlBackendImplTest : public testing::Test {
                             const scoped_refptr<EntryDbHandle>& db_handle) {
     CHECK(db_handle);
     while (!db_handle->IsFinished()) {
-      FlushQueue(backend);
+      backend.RunUntilAllTasksCompleteForTest();
     }
-  }
-
-  void FlushQueue(SqlBackendImpl& backend) {
-    net::TestCompletionCallback flush_cb;
-    backend.FlushQueueForTest(flush_cb.callback());
-    EXPECT_THAT(flush_cb.WaitForResult(), IsOk());
   }
 
   void FlushQueueInTaskRunners(
@@ -150,6 +187,65 @@ class SqlBackendImplTest : public testing::Test {
     return future.Get() == SqlPersistentStore::Error::kOk;
   }
 
+  SqlSharedCacheResourceId CreateEntryInSharedCache(SqlBackendImpl& backend,
+                                                    std::string_view key,
+                                                    std::string_view data) {
+    TestEntryResultCompletionCallback cb_create;
+    disk_cache::EntryResult create_result =
+        cb_create.GetResult(backend.CreateEntry(std::string(key), net::HIGHEST,
+                                                cb_create.callback()));
+    EXPECT_THAT(create_result.net_error(), IsOk());
+    auto* entry = create_result.ReleaseEntry();
+    CHECK(entry);
+
+    net::HttpResponseInfo response_info;
+    response_info.response_time = base::Time::Now();
+    response_info.headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+    auto pickle = response_info.MakePickle(false, false);
+    std::string pickle_data(reinterpret_cast<const char*>(pickle->data()),
+                            pickle->size());
+    auto pickle_buffer = base::MakeRefCounted<net::StringIOBuffer>(pickle_data);
+    net::TestCompletionCallback cb_write_pickle;
+    EXPECT_EQ(cb_write_pickle.GetResult(
+                  entry->WriteData(0, 0, pickle_buffer.get(), pickle->size(),
+                                   cb_write_pickle.callback(), false)),
+              static_cast<int>(pickle->size()));
+
+    auto write_buf = base::MakeRefCounted<net::IOBufferWithSize>(data.size());
+    write_buf->span().copy_from(base::as_byte_span(data));
+    net::TestCompletionCallback cb_write;
+    EXPECT_EQ(
+        cb_write.GetResult(entry->WriteData(1, 0, write_buf.get(), data.size(),
+                                            cb_write.callback(), false)),
+        static_cast<int>(data.size()));
+    entry->Close();
+    backend.RunUntilAllTasksCompleteForTest();
+
+    GURL url("https://example.com");
+    net::SchemefulSite site(url);
+    net::NetworkIsolationKey nik(site, site);
+    backend.OnEntryEligibleForSharedCache(
+        std::string(key), url,
+        std::make_unique<net::HttpResponseInfo>(response_info), nik);
+
+    base::RunLoop process_run_loop;
+    backend.ProcessSharedCacheEligibleEntriesForTest(
+        base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+        base::NullCallback());
+    process_run_loop.Run();
+    backend.RunUntilAllTasksCompleteForTest();
+
+    CacheEntryKey cache_key{std::string(key)};
+    auto* store = backend.GetSqlStoreForTest();
+    base::test::TestFuture<SqlPersistentStore::EntryInfoOrError> open_future;
+    store->OpenEntry(cache_key, open_future.GetCallback());
+    auto open_res = open_future.Take();
+    CHECK(open_res.has_value());
+    return open_res->shared_cache_resource_id.value_or(
+        SqlSharedCacheResourceId{});
+  }
+
   // Gets the total size of all entries.
   int64_t GetSizeOfAllEntries(SqlBackendImpl& backend) {
     return backend.GetSqlStoreForTest()->GetSizeOfAllEntries();
@@ -164,7 +260,6 @@ class SqlBackendImplTest : public testing::Test {
 #if BUILDFLAG(IS_WIN)
             .set_exclusive_database_file_lock(true)
 #endif  // IS_WIN
-            .set_preload(true)
             .set_wal_mode(true),
         sql::Database::Tag("HttpCacheDiskCache"));
     CHECK(db->Open(temp_dir_.GetPath().AppendASCII(
@@ -178,9 +273,6 @@ class SqlBackendImplTest : public testing::Test {
   }
 
   void RunDelayedPostInitializationTasksTest();
-
-  base::test::TaskEnvironment task_environment_{
-      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
 
   base::ScopedTempDir temp_dir_;
 };
@@ -219,6 +311,177 @@ TEST_F(SqlBackendImplTest, InitWithFakeIndexFile) {
   ASSERT_EQ(future.Get(), net::OK);
   histogram_tester.ExpectUniqueSample("Net.SqlDiskCache.FakeIndexFileError",
                                       FakeIndexFileError::kOkExisting, 1);
+}
+
+TEST_F(SqlBackendImplTest, ExperimentGroupChangeResetsCacheWhenParamSet) {
+  {
+    AddScopedFeatureList().InitFromCommandLine(
+        "DiskCacheBackendExperiment<DiskCacheBackendExperiment.GroupA:"
+        "DiskCacheBackendResetCacheOnGroupChange/true",
+        "FeatureParamWithCache");
+
+    auto cleanup_tracker = BackendCleanupTracker::TryCreate(temp_dir_.GetPath(),
+                                                            base::DoNothing());
+    CHECK(cleanup_tracker);
+
+    // Create and init backend. This should create fake index with "GroupA".
+    auto backend = CreateBackend(cleanup_tracker);
+    base::test::TestFuture<int> future;
+    backend->Init(future.GetCallback());
+    ASSERT_EQ(future.Get(), net::OK);
+
+    backend.reset();
+    WaitForCleanup(std::move(cleanup_tracker));
+  }
+
+  {
+    AddScopedFeatureList().InitFromCommandLine(
+        "DiskCacheBackendExperiment<DiskCacheBackendExperiment.GroupB:"
+        "DiskCacheBackendResetCacheOnGroupChange/true",
+        "FeatureParamWithCache");
+
+    // Initialize backend on same directory. It should fail because the group
+    // changed and reset on group change is enabled.
+    auto backend = CreateBackend();
+    base::test::TestFuture<int> future;
+    base::HistogramTester histogram_tester;
+    backend->Init(future.GetCallback());
+    EXPECT_EQ(future.Get(), net::ERR_FAILED);
+
+    // "GroupA" and "GroupB" have same length, so it should be
+    // kWrongMagicNumber.
+    histogram_tester.ExpectUniqueSample("Net.SqlDiskCache.FakeIndexFileError",
+                                        FakeIndexFileError::kWrongMagicNumber,
+                                        1);
+  }
+}
+
+TEST_F(SqlBackendImplTest,
+       ExperimentGroupChangeDoesNotResetCacheWhenParamNotSet) {
+  {
+    AddScopedFeatureList().InitFromCommandLine(
+        "DiskCacheBackendExperiment<TrialC.GroupA:dummy/1",
+        "FeatureParamWithCache");
+
+    auto cleanup_tracker = BackendCleanupTracker::TryCreate(temp_dir_.GetPath(),
+                                                            base::DoNothing());
+    CHECK(cleanup_tracker);
+
+    // Create and init backend.
+    auto backend = CreateBackend(cleanup_tracker);
+    base::test::TestFuture<int> future;
+    backend->Init(future.GetCallback());
+    ASSERT_EQ(future.Get(), net::OK);
+
+    backend.reset();
+    WaitForCleanup(std::move(cleanup_tracker));
+  }
+
+  {
+    AddScopedFeatureList().InitFromCommandLine(
+        "DiskCacheBackendExperiment<TrialD.GroupB:dummy/1",
+        "FeatureParamWithCache");
+
+    // Initialize backend on same directory. It should succeed because reset on
+    // group change is disabled by default.
+    auto backend = CreateBackend();
+    base::test::TestFuture<int> future;
+    base::HistogramTester histogram_tester;
+    backend->Init(future.GetCallback());
+    EXPECT_EQ(future.Get(), net::OK);
+
+    histogram_tester.ExpectUniqueSample("Net.SqlDiskCache.FakeIndexFileError",
+                                        FakeIndexFileError::kOkExisting, 1);
+  }
+}
+
+TEST_F(SqlBackendImplTest, WalModeChangeResetsCache) {
+  {
+    AddScopedFeatureList().InitAndEnableFeatureWithParameters(
+        net::features::kDiskCacheBackendExperiment,
+        {{"SqlDiskCacheWalMode", "false"}});
+
+    auto cleanup_tracker = BackendCleanupTracker::TryCreate(temp_dir_.GetPath(),
+                                                            base::DoNothing());
+    CHECK(cleanup_tracker);
+
+    auto backend = CreateBackend(cleanup_tracker);
+    base::test::TestFuture<int> future;
+    backend->Init(future.GetCallback());
+    ASSERT_EQ(future.Get(), net::OK);
+
+    backend.reset();
+    WaitForCleanup(std::move(cleanup_tracker));
+  }
+
+  {
+    AddScopedFeatureList().InitAndEnableFeatureWithParameters(
+        net::features::kDiskCacheBackendExperiment,
+        {{"SqlDiskCacheWalMode", "true"}});
+
+    auto backend = CreateBackend();
+    base::test::TestFuture<int> future;
+    base::HistogramTester histogram_tester;
+    backend->Init(future.GetCallback());
+    EXPECT_EQ(future.Get(), net::ERR_FAILED);
+
+    histogram_tester.ExpectUniqueSample("Net.SqlDiskCache.FakeIndexFileError",
+                                        FakeIndexFileError::kWrongFileSize, 1);
+  }
+}
+
+TEST_F(SqlBackendImplTest, SerialInit) {
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
+      net::features::kDiskCacheBackendExperiment,
+      {{"SqlDiskCacheSerialInitialize", "true"},
+       {"SqlDiskCacheShardCount", "2"}});
+
+  auto backend = CreateBackend();
+  base::test::TestFuture<int> future;
+  base::HistogramTester histogram_tester;
+  backend->Init(future.GetCallback());
+  ASSERT_EQ(future.Get(), net::OK);
+
+  histogram_tester.ExpectTotalCount("Net.SqlDiskCache.Init.SuccessTime", 1);
+  histogram_tester.ExpectTotalCount("Net.SqlDiskCache.Init.FailureTime", 0);
+}
+
+TEST_F(SqlBackendImplTest, SerialInitShardFail) {
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
+      net::features::kDiskCacheBackendExperiment,
+      {{"SqlDiskCacheSerialInitialize", "true"},
+       {"SqlDiskCacheShardCount", "2"}});
+
+  auto backend = CreateBackend();
+  // Fail the second shard.
+  backend->GetSqlStoreForTest()->SetSimulateDbShardFailureForTesting(1, true);
+
+  base::test::TestFuture<int> future;
+  base::HistogramTester histogram_tester;
+  backend->Init(future.GetCallback());
+  ASSERT_EQ(future.Get(), net::ERR_FAILED);
+
+  histogram_tester.ExpectTotalCount("Net.SqlDiskCache.Init.SuccessTime", 0);
+  histogram_tester.ExpectTotalCount("Net.SqlDiskCache.Init.FailureTime", 1);
+}
+
+TEST_F(SqlBackendImplTest, SerialInitFail) {
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
+      net::features::kDiskCacheBackendExperiment,
+      {{"SqlDiskCacheSerialInitialize", "true"}});
+
+  auto backend = CreateBackend();
+  // Make fake index file check fail by creating a directory where the file
+  // should be.
+  base::CreateDirectory(
+      temp_dir_.GetPath().Append(kSqlBackendFakeIndexFileName));
+
+  base::test::TestFuture<int> future;
+  base::HistogramTester histogram_tester;
+  backend->Init(future.GetCallback());
+  ASSERT_EQ(future.Get(), net::ERR_FAILED);
+  histogram_tester.ExpectTotalCount("Net.SqlDiskCache.Init.SuccessTime", 0);
+  histogram_tester.ExpectTotalCount("Net.SqlDiskCache.Init.FailureTime", 1);
 }
 
 TEST_F(SqlBackendImplTest, InitWithCorruptedFakeIndexFile) {
@@ -299,7 +562,8 @@ TEST_F(SqlBackendImplTest, InitWithFailedToCreateDirectory) {
   ASSERT_TRUE(base::WriteFile(cache_dir, ""));
 
   auto backend = std::make_unique<SqlBackendImpl>(cache_dir, kDefaultMaxBytes,
-                                                  net::CacheType::DISK_CACHE);
+                                                  net::CacheType::DISK_CACHE,
+                                                  /*cleanup_tracker=*/nullptr);
   base::test::TestFuture<int> future;
   backend->Init(future.GetCallback());
   ASSERT_EQ(future.Get(), net::ERR_FAILED);
@@ -539,7 +803,7 @@ TEST_F(SqlBackendImplTest, IteratorParallelWriteDataAndClose) {
   auto* entry = create_result.ReleaseEntry();
 
   // Advance clock to ensure `last_used` time is distinct from creation.
-  task_environment_.AdvanceClock(base::Minutes(1));
+  AdvanceClock(base::Minutes(1));
 
   // Create an iterator and attempt to open the entry concurrently.
   auto iter = backend->CreateIterator();
@@ -629,7 +893,7 @@ TEST_F(SqlBackendImplTest, IteratorParallelReadDataAndClose) {
   auto* entry = create_result.ReleaseEntry();
 
   // Advance clock to ensure `last_used` time is distinct from creation.
-  task_environment_.AdvanceClock(base::Minutes(1));
+  AdvanceClock(base::Minutes(1));
 
   // Create an iterator and attempt to open the entry concurrently.
   auto iter = backend->CreateIterator();
@@ -817,7 +1081,7 @@ TEST_F(SqlBackendImplTest, OpenOrCreateEntryEntryRacesWithIteratorAndDoom) {
   EXPECT_EQ(entry->GetLastUsed(), first_entry_creation_time);
   entry->Close();
 
-  task_environment_.AdvanceClock(base::Minutes(1));
+  AdvanceClock(base::Minutes(1));
 
   auto iter = backend->CreateIterator();
   // 2. Start opening the entry via an iterator. This is an async operation.
@@ -870,7 +1134,7 @@ TEST_F(SqlBackendImplTest, OpenEntryRacesWithIteratorAndWriteData) {
   EXPECT_EQ(entry->GetLastUsed(), first_entry_creation_time);
   entry->Close();
 
-  task_environment_.AdvanceClock(base::Minutes(1));
+  AdvanceClock(base::Minutes(1));
 
   const std::string kHeadData = "header_data";
   // 2. Start opening the entry via an iterator. This is an async operation.
@@ -935,7 +1199,7 @@ TEST_F(SqlBackendImplTest, OnExternalCacheHitRacesWithOpen) {
   created_entry->Close();
 
   // 2. Advance time.
-  task_environment_.AdvanceClock(base::Minutes(1));
+  AdvanceClock(base::Minutes(1));
 
   // 3. Start opening the entry. This is an async operation.
   base::test::TestFuture<EntryResult> open_future;
@@ -991,7 +1255,7 @@ TEST_F(SqlBackendImplTest, MultipleDoomsOnSameEntry) {
 
   // When the entry was created speculatively, the doomed flag is updated
   // asynchronously. So need to flush the pending database operations.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
 
   EXPECT_TRUE(static_cast<SqlEntryImpl*>(entry)->doomed());
   entry->Close();
@@ -1213,8 +1477,7 @@ TEST_F(SqlBackendImplTest, AbortPendingReadData) {
 // Tests that if a pending WriteData operation is aborted (e.g., due to backend
 // destruction), the callback is invoked with net::ERR_ABORTED.
 TEST_F(SqlBackendImplTest, AbortPendingWriteData) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "0"}});
 
@@ -1227,9 +1490,7 @@ TEST_F(SqlBackendImplTest, AbortPendingWriteData) {
   ASSERT_THAT(create_result.net_error(), IsOk());
   auto* entry = create_result.ReleaseEntry();
 
-  net::TestCompletionCallback flush_cb;
-  backend->FlushQueueForTest(flush_cb.callback());
-  EXPECT_THAT(flush_cb.WaitForResult(), IsOk());
+  backend->RunUntilAllTasksCompleteForTest();
 
   // Initiate a WriteData operation, which will be pending.
   auto write_buffer = base::MakeRefCounted<net::StringIOBuffer>("data");
@@ -1310,9 +1571,10 @@ TEST_F(SqlBackendImplTest, DoomedEntriesCleanup) {
   // 2. Open the database directly via SqlPersistentStore and doom the third
   // entry.
   {
+    SqlAsyncTaskManager async_task_manager;
     auto store = std::make_unique<SqlPersistentStore>(
         temp_dir_.GetPath(), kDefaultMaxBytes, net::CacheType::DISK_CACHE,
-        task_runners);
+        task_runners, async_task_manager, /*cleanup_tracker=*/nullptr);
 
     base::test::TestFuture<disk_cache::SqlPersistentStore::Error> future_init;
     store->Initialize(future_init.GetCallback());
@@ -1350,9 +1612,7 @@ TEST_F(SqlBackendImplTest, DoomedEntriesCleanup) {
   backend->OnBrowserIdle();
 
   // Flush the queue to ensure that cleanup task is completed.
-  net::TestCompletionCallback flush_cb;
-  backend->FlushQueueForTest(flush_cb.callback());
-  EXPECT_THAT(flush_cb.WaitForResult(), IsOk());
+  backend->RunUntilAllTasksCompleteForTest();
 
   // Verify that `DeleteDoomedEntriesCount` UMA was recorded in the histogram.
   histogram_tester.ExpectUniqueSample(
@@ -1387,7 +1647,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntry) {
   EXPECT_TRUE(db_handle->IsInitialState());
 
   // Even after flushing all DB tasks, it should still be in the initial state.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_TRUE(db_handle->IsInitialState());
 
   entry->Close();
@@ -1397,7 +1657,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntry) {
 
   // After flushing all DB tasks, it enters the finished (created) state and the
   // ResID is set.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_TRUE(db_handle->IsFinished());
   // Now the res_id should be available.
   EXPECT_TRUE(db_handle->GetResId().has_value());
@@ -1485,7 +1745,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryAndRead) {
   EXPECT_TRUE(db_handle->IsInitialState());
   entry->Close();
   EXPECT_TRUE(db_handle->IsCreatingState());
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   // The res_id should be available now.
   EXPECT_TRUE(db_handle->GetResId().has_value());
 }
@@ -1582,8 +1842,7 @@ TEST_F(SqlBackendImplTest,
 }
 
 TEST_F(SqlBackendImplTest, SpeculativeCreateEntryOptimisticWriteOnBufferFlush) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "10"}});
   auto backend = CreateBackendAndInit();
@@ -1611,7 +1870,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryOptimisticWriteOnBufferFlush) {
               1);
   }
   // Even after flushing all DB tasks, it should still be in the initial state.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_TRUE(db_handle->IsInitialState());
 
   // Writing one more byte triggers the buffered content to be passed to
@@ -1624,7 +1883,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryOptimisticWriteOnBufferFlush) {
 
   // After flushing all DB tasks, it enters the finished (created) state and the
   // ResID is set.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_TRUE(db_handle->IsFinished());
   EXPECT_TRUE(db_handle->GetResId().has_value());
 
@@ -1640,8 +1899,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryOptimisticWriteOnBufferFlush) {
 }
 
 TEST_F(SqlBackendImplTest, SpeculativeCreateEntryNonOptmisticWrite) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheOptimisticWriteBufferSize.name, "10"},
        {net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10"}});
@@ -1724,7 +1982,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryWithDbFailure) {
 
   // Once closed, the DB side entry creation process starts.
   EXPECT_TRUE(db_handle->IsCreatingState());
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
 
   // After flushing all DB tasks, the db_handle should hold a kFailedForTesting
   // error.
@@ -1739,8 +1997,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryWithDbFailure) {
 }
 
 TEST_F(SqlBackendImplTest, SpeculativeCreateEntryDbFailureOnOptmisticWrite) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheOptimisticWriteBufferSize.name, "20"},
        {net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10"}});
@@ -1802,8 +2059,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryDbFailureOnOptmisticWrite) {
 }
 
 TEST_F(SqlBackendImplTest, SpeculativeCreateEntryDbFailureOnNonOptmisticWrite) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheOptimisticWriteBufferSize.name, "10"},
        {net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10"}});
@@ -1842,8 +2098,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryDbFailureOnNonOptmisticWrite) {
 }
 
 TEST_F(SqlBackendImplTest, SpeculativeCreateEntryDbFailureDoom) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10"}});
   auto backend = CreateBackendAndInit();
@@ -1871,7 +2126,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryDbFailureDoom) {
   EXPECT_TRUE(db_handle->IsCreatingState());
   // After flushing all DB tasks, the db_handle should hold a kFailedForTesting
   // error.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_THAT(db_handle->GetError(),
               SqlPersistentStore::Error::kFailedForTesting);
 
@@ -1887,8 +2142,7 @@ TEST_F(SqlBackendImplTest, SpeculativeCreateEntryDbFailureDoom) {
 }
 
 TEST_F(SqlBackendImplTest, OptimisticWriteBufferSize) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheOptimisticWriteBufferSize.name, "100"},
        {net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "0"}});
@@ -1927,8 +2181,7 @@ TEST_F(SqlBackendImplTest, OptimisticWriteBufferSize) {
 }
 
 TEST_F(SqlBackendImplTest, OptimisticWriteBufferLifecycle) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheOptimisticWriteBufferSize.name, "100"},
        {net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "0"}});
@@ -1972,9 +2225,7 @@ TEST_F(SqlBackendImplTest, OptimisticWriteBufferLifecycle) {
   // Flush the queue. This will ensure the first two optimistic writes complete
   // on the background thread, which will free up the buffer and allow the
   // pending write to proceed.
-  net::TestCompletionCallback flush_cb1;
-  backend->FlushQueueForTest(flush_cb1.callback());
-  EXPECT_THAT(flush_cb1.WaitForResult(), IsOk());
+  backend->RunUntilAllTasksCompleteForTest();
 
   EXPECT_EQ(backend->GetOptimisticWriteBufferTotalSizeForTesting(), 0);
 
@@ -1993,16 +2244,13 @@ TEST_F(SqlBackendImplTest, OptimisticWriteBufferLifecycle) {
 
   entry->Close();
 
-  net::TestCompletionCallback flush_cb2;
-  backend->FlushQueueForTest(flush_cb2.callback());
-  EXPECT_THAT(flush_cb2.WaitForResult(), IsOk());
+  backend->RunUntilAllTasksCompleteForTest();
 
   EXPECT_EQ(backend->GetOptimisticWriteBufferTotalSizeForTesting(), 0);
 }
 
 TEST_F(SqlBackendImplTest, OptimisticWriteFailure) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheOptimisticWriteBufferSize.name, "100"},
        {net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "0"}});
@@ -2039,9 +2287,7 @@ TEST_F(SqlBackendImplTest, OptimisticWriteFailure) {
   backend->GetSqlStoreForTest()->SetSimulateDbFailureForTesting(false);
 
   // 6. Wait for the background write to fail and update the entry's state.
-  net::TestCompletionCallback flush_cb1;
-  backend->FlushQueueForTest(flush_cb1.callback());
-  EXPECT_THAT(flush_cb1.WaitForResult(), IsOk());
+  backend->RunUntilAllTasksCompleteForTest();
 
   // 7. Verify that the entry is now in an error state.
   EXPECT_TRUE(sql_entry->db_handle()->IsFinished());
@@ -2066,10 +2312,10 @@ TEST_F(SqlBackendImplTest, OptimisticWriteFailure) {
 }
 
 TEST_F(SqlBackendImplTest, IdleTimeEviction) {
-  const int64_t kMaxBytes = 10000;
+  const int64_t kMaxBytes = 100000;
   const int64_t kIdleTimeHighWatermark =
       kMaxBytes * kSqlBackendIdleTimeEvictionHighWaterMarkPermille /
-      1000;  // 9250
+      1000;  // 92500
   auto buffer =
       base::MakeRefCounted<net::StringIOBuffer>(std::string(1000, 'x'));
 
@@ -2089,7 +2335,7 @@ TEST_F(SqlBackendImplTest, IdleTimeEviction) {
                                             write_cb.callback(), false)),
         buffer->size());
     entry->Close();
-    FlushQueue(*backend);
+    backend->RunUntilAllTasksCompleteForTest();
   }
 
   auto test_helper = PerformanceScenarioTestHelper::Create();
@@ -2103,14 +2349,10 @@ TEST_F(SqlBackendImplTest, IdleTimeEviction) {
   backend->OnBrowserIdle();
 
   // The eviction process involves multiple asynchronous steps across different
-  // shards. The first FlushQueue ensures that all shards have processed their
-  // eviction candidates and posted their results to the
-  // EvictionCandidateAggregator. The second FlushQueue ensures that the
-  // EvictionCandidateAggregator has aggregated the results and posted the final
-  // eviction tasks back to the individual shards, and that those tasks have
-  // been processed.
-  FlushQueue(*backend);
-  FlushQueue(*backend);
+  // shards and the EvictionCandidateAggregator. Since all these steps are
+  // tracked by SqlAsyncTaskManager, a single RunUntilAllTasksCompleteForTest()
+  // is sufficient to wait for the entire process to complete.
+  backend->RunUntilAllTasksCompleteForTest();
 
   // Eviction should have run and reduced the size.
   const int64_t kLowWatermark =
@@ -2136,7 +2378,7 @@ void SqlBackendImplTest::RunDelayedPostInitializationTasksTest() {
   auto db_handle2 = static_cast<SqlEntryImpl*>(entry1)->db_handle();
   entry1->Close();
   entry2->Close();
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   ASSERT_TRUE(db_handle1->GetResId().has_value());
   ASSERT_TRUE(db_handle2->GetResId().has_value());
   auto res_id1 = db_handle1->GetResId().value();
@@ -2150,9 +2392,10 @@ void SqlBackendImplTest::RunDelayedPostInitializationTasksTest() {
   // This block simulates a previous session where an entry was doomed but not
   // fully cleaned up.
   {
+    SqlAsyncTaskManager async_task_manager;
     auto store = std::make_unique<SqlPersistentStore>(
         temp_dir_.GetPath(), kDefaultMaxBytes, net::CacheType::DISK_CACHE,
-        task_runners);
+        task_runners, async_task_manager, /*cleanup_tracker=*/nullptr);
 
     base::test::TestFuture<disk_cache::SqlPersistentStore::Error> future_init;
     store->Initialize(future_init.GetCallback());
@@ -2180,6 +2423,8 @@ void SqlBackendImplTest::RunDelayedPostInitializationTasksTest() {
   backend->Init(future.GetCallback());
   ASSERT_EQ(future.Get(), net::OK);
 
+  backend->RunUntilAllTasksCompleteForTest();
+
   if (net::features::kSqlDiskCacheLoadIndexOnInit.Get()) {
     // When the SqlDiskCacheLoadIndexOnInit is enabled, the index should have
     // been loaded. The doomed entry should be gone, and the other entry should
@@ -2197,9 +2442,9 @@ void SqlBackendImplTest::RunDelayedPostInitializationTasksTest() {
   }
 
   // Fast forward time to trigger the delayed post-initialization tasks.
-  task_environment_.FastForwardBy(kSqlBackendPostInitializationTasksDelay);
+  FastForwardBy(kSqlBackendPostInitializationTasksDelay);
 
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
 
   // Now, the index should be loaded even if SqlDiskCacheLoadIndexOnInit is
   // disabled. The doomed entry should be gone, and the other entry should be
@@ -2226,8 +2471,7 @@ TEST_F(SqlBackendImplTest, DelayedPostInitializationTasks) {
 
 TEST_F(SqlBackendImplTest,
        DelayedPostInitializationTasksWithLoadIndexOnInitFeature) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeaturesAndParameters(
+  AddScopedFeatureList().InitWithFeaturesAndParameters(
       {{net::features::kDiskCacheBackendExperiment,
         {{net::features::kDiskCacheBackendParam.name, "sql"},
          {net::features::kSqlDiskCacheLoadIndexOnInit.name, "true"}}}},
@@ -2310,18 +2554,85 @@ TEST_F(SqlBackendImplTest, DoomEntryWithInMemoryIndex) {
   net::TestCompletionCallback cb_doom;
   int rv_doom = backend->DoomEntry(kKey, net::HIGHEST, cb_doom.callback());
 
-  // 5. Verify that the entry is removed from the in-memory index synchronously.
+  EXPECT_THAT(cb_doom.GetResult(rv_doom), IsOk());
+
+  // 5. Verify that the entry is removed from the in-memory index.
   EXPECT_EQ(
       backend->GetSqlStoreForTest()->GetIndexStateForHash(kEntryKey.hash()),
       SqlPersistentStore::IndexState::kHashNotFound);
-
-  EXPECT_THAT(cb_doom.GetResult(rv_doom), IsOk());
 
   // 6. Verify that the entry is gone.
   TestEntryResultCompletionCallback cb_open;
   disk_cache::EntryResult open_result = cb_open.GetResult(
       backend->OpenEntry(kKey, net::HIGHEST, cb_open.callback()));
   EXPECT_THAT(open_result.net_error(), IsError(net::ERR_FAILED));
+}
+
+// Tests that dooming a non-existent key whose hash collides with an existing
+// entry's key does not affect the existing entry. The in-memory index is keyed
+// by hash only, so a single-entry hash bucket may resolve to a different key's
+// `res_id`; the backend must still keep the existing entry openable and avoid
+// creating duplicate rows for it.
+TEST_F(SqlBackendImplTest, DoomEntryWithInMemoryIndexHashCollision) {
+  // Two distinct keys with the same `CacheEntryKey::hash()`.
+  const std::string kExistingKey = "colliding-key-2018";
+  const std::string kCollidingKey = "colliding-key-3000";
+  const CacheEntryKey kExistingEntryKey(kExistingKey);
+  ASSERT_EQ(kExistingEntryKey.hash(), CacheEntryKey(kCollidingKey).hash());
+
+  auto backend = CreateBackendAndInit();
+
+  // 1. Create an entry for `kExistingKey` and close it so it is no longer
+  //    active.
+  TestEntryResultCompletionCallback cb_create;
+  disk_cache::EntryResult create_result = cb_create.GetResult(
+      backend->CreateEntry(kExistingKey, net::HIGHEST, cb_create.callback()));
+  ASSERT_THAT(create_result.net_error(), IsOk());
+  create_result.ReleaseEntry()->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // 2. Load the in-memory index. `kExistingKey` is the sole occupant of its
+  //    hash bucket.
+  ASSERT_TRUE(LoadInMemoryIndex(*backend));
+  ASSERT_EQ(backend->GetSqlStoreForTest()->GetIndexStateForHash(
+                kExistingEntryKey.hash()),
+            SqlPersistentStore::IndexState::kHashFound);
+
+  // 3. Doom `kCollidingKey`, which does not exist but shares its hash with
+  //    `kExistingKey`.
+  net::TestCompletionCallback cb_doom;
+  EXPECT_THAT(cb_doom.GetResult(backend->DoomEntry(kCollidingKey, net::HIGHEST,
+                                                   cb_doom.callback())),
+              IsOk());
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // 4. The existing entry must remain in the in-memory index.
+  EXPECT_EQ(backend->GetSqlStoreForTest()->GetIndexStateForHash(
+                kExistingEntryKey.hash()),
+            SqlPersistentStore::IndexState::kHashFound);
+
+  // 5. Opening `kExistingKey` must still succeed.
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kExistingKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_THAT(open_result.net_error(), IsOk());
+  open_result.ReleaseEntry()->Close();
+
+  // 6. OpenOrCreateEntry must open the existing entry rather than creating a
+  //    duplicate row.
+  TestEntryResultCompletionCallback cb_ooc;
+  disk_cache::EntryResult ooc_result =
+      cb_ooc.GetResult(backend->OpenOrCreateEntry(kExistingKey, net::HIGHEST,
+                                                  cb_ooc.callback()));
+  ASSERT_THAT(ooc_result.net_error(), IsOk());
+  EXPECT_TRUE(ooc_result.opened());
+  ooc_result.ReleaseEntry()->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  base::test::TestFuture<int32_t> count_future;
+  EXPECT_EQ(backend->GetEntryCount(count_future.GetCallback()),
+            base::unexpected(net::ERR_IO_PENDING));
+  EXPECT_EQ(count_future.Get(), 1);
 }
 
 TEST_F(SqlBackendImplTest, SetDataHintsAndDoomAndWriteOptimistically) {
@@ -2347,7 +2658,7 @@ TEST_F(SqlBackendImplTest, SetDataHintsAndDoomAndWriteOptimistically) {
 
   // 4. Call OnBrowserIdle() to trigger in-memory index loading.
   backend->OnBrowserIdle();
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
 
   // 5. Verify the hint is set in the backend.
   EXPECT_EQ(backend->GetEntryInMemoryData(kKey), kUnusableHint);
@@ -2358,10 +2669,11 @@ TEST_F(SqlBackendImplTest, SetDataHintsAndDoomAndWriteOptimistically) {
       backend->DoomEntry(kKey, net::HIGHEST, doom_future.GetCallback());
   EXPECT_EQ(doom_rv, net::ERR_IO_PENDING);
 
-  // 7. OpenOrCreateEntry should complete synchronously and create a new entry.
+  // 7. OpenOrCreateEntry should create a new entry.
   TestEntryResultCompletionCallback cb_open_or_create;
-  EntryResult open_or_create_result = backend->OpenOrCreateEntry(
-      kKey, net::HIGHEST, cb_open_or_create.callback());
+  EntryResult open_or_create_result =
+      cb_open_or_create.GetResult(backend->OpenOrCreateEntry(
+          kKey, net::HIGHEST, cb_open_or_create.callback()));
   ASSERT_THAT(open_or_create_result.net_error(), IsOk());
   EXPECT_FALSE(open_or_create_result.opened());
 
@@ -2370,8 +2682,7 @@ TEST_F(SqlBackendImplTest, SetDataHintsAndDoomAndWriteOptimistically) {
 }
 
 TEST_F(SqlBackendImplTest, SetEntryDataHintsWithSpeculativeCreateEntryFailure) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10"}});
   auto backend = CreateBackendAndInit();
@@ -2402,7 +2713,7 @@ TEST_F(SqlBackendImplTest, SetEntryDataHintsWithSpeculativeCreateEntryFailure) {
   EXPECT_TRUE(db_handle->IsCreatingState());
   // After flushing all DB tasks, the db_handle should hold a kFailedForTesting
   // error.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_THAT(db_handle->GetError(),
               SqlPersistentStore::Error::kFailedForTesting);
 
@@ -2414,7 +2725,7 @@ TEST_F(SqlBackendImplTest, SetEntryDataHintsWithSpeculativeCreateEntryFailure) {
 
   // Flush the queue to make sure the SetEntryInMemoryData operation is
   // processed.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
 
   // Verify the hint is not set in the backend.
   EXPECT_EQ(backend->GetEntryInMemoryData(kKey), 0);
@@ -2455,14 +2766,13 @@ TEST_F(SqlBackendImplTest, OptimisticWriteIndexMismatchAfterDoomAllEntries) {
   // 4. Wait for operations to complete.
   // Previously, this would trigger an index mismatch error (and a CHECK failure
   // in RecordIndexMismatch).
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
 
   entry->Close();
 }
 
 TEST_F(SqlBackendImplTest, WriteBuffering) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10240"},
        {net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "1024"},
@@ -2508,14 +2818,13 @@ TEST_F(SqlBackendImplTest, WriteBuffering) {
 
   entry->Close();
 
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_EQ(backend->GetWriteBufferTotalSizeForTesting(), 0);
   EXPECT_EQ(backend->GetOptimisticWriteBufferTotalSizeForTesting(), 0);
 }
 
 TEST_F(SqlBackendImplTest, WriteBufferingReadFromBuffer) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10240"},
        {net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "1024"}});
@@ -2549,13 +2858,12 @@ TEST_F(SqlBackendImplTest, WriteBufferingReadFromBuffer) {
 
   entry->Close();
 
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_EQ(backend->GetWriteBufferTotalSizeForTesting(), 0);
 }
 
 TEST_F(SqlBackendImplTest, WriteBufferingReadOverlapFlush) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10240"},
        {net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "1024"}});
@@ -2593,8 +2901,7 @@ TEST_F(SqlBackendImplTest, WriteBufferingReadOverlapFlush) {
 }
 
 TEST_F(SqlBackendImplTest, WriteBufferingGlobalLimit) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "100"},
        {net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "1000"}});
@@ -2638,13 +2945,12 @@ TEST_F(SqlBackendImplTest, WriteBufferingGlobalLimit) {
   entry2->Close();
 
   EXPECT_EQ(backend->GetWriteBufferTotalSizeForTesting(), 60);
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_EQ(backend->GetWriteBufferTotalSizeForTesting(), 0);
 }
 
 TEST_F(SqlBackendImplTest, WriteBufferingFlushOnClose) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10240"},
        {net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "1024"}});
@@ -2668,7 +2974,7 @@ TEST_F(SqlBackendImplTest, WriteBufferingFlushOnClose) {
 
   // Closing should asynchronously flush buffer.
   EXPECT_EQ(backend->GetWriteBufferTotalSizeForTesting(), data.size());
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_EQ(backend->GetWriteBufferTotalSizeForTesting(), 0);
 
   // Verify data on disk by opening again.
@@ -2689,8 +2995,7 @@ TEST_F(SqlBackendImplTest, WriteBufferingFlushOnClose) {
 }
 
 TEST_F(SqlBackendImplTest, WriteBufferingOptimisticBoundary) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10240"},
        {net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "1000"},
@@ -2760,8 +3065,7 @@ TEST_F(SqlBackendImplTest, WriteBufferingOptimisticBoundary) {
 }
 
 TEST_F(SqlBackendImplTest, WriteBufferingReadAcrossChunks) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "10240"},
        {net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "1024"}});
@@ -2803,7 +3107,7 @@ TEST_F(SqlBackendImplTest, WriteBufferingReadAcrossChunks) {
 
   entry->Close();
 
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
   EXPECT_EQ(backend->GetWriteBufferTotalSizeForTesting(), 0);
 }
 
@@ -2833,7 +3137,7 @@ TEST_F(SqlBackendImplTest, CombinedWriteAndMetadataUpdate) {
   entry->Close();
 
   // Flush background tasks.
-  FlushQueue(*backend);
+  backend->RunUntilAllTasksCompleteForTest();
 
   // Re-open and verify.
   TestEntryResultCompletionCallback cb_open;
@@ -2995,8 +3299,7 @@ TEST_F(SqlBackendImplTest, ReadCachingSparse) {
 }
 
 TEST_F(SqlBackendImplTest, ReadCachingGlobalLimit) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxReadBufferTotalSize.name, "90"}});
 
@@ -3071,8 +3374,7 @@ TEST_F(SqlBackendImplTest, ReadCachingGlobalLimit) {
 }
 
 TEST_F(SqlBackendImplTest, GetAvailableRangeWithBufferedWrite) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheOptimisticWriteBufferSize.name, "1024"},
        {net::features::kSqlDiskCacheMaxWriteBufferTotalSize.name, "1024"}});
@@ -3229,8 +3531,7 @@ TEST_F(SqlBackendImplTest, CalculateSizeOfEntriesBetweenFlushesBuffers) {
 // is pending (blocked by another operation) and the entry is in 'Creating'
 // state.
 TEST_F(SqlBackendImplTest, AsyncDoomEntryAndWrite) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "250"}});
   auto backend = CreateBackendAndInit();
@@ -3284,8 +3585,7 @@ TEST_F(SqlBackendImplTest, AsyncDoomEntryAndWrite) {
 // operation is pending (blocked by another operation) and the entry is in
 // 'Creating' state.
 TEST_F(SqlBackendImplTest, AsyncDoomEntryAndFlushBuffer) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
+  AddScopedFeatureList().InitAndEnableFeatureWithParameters(
       net::features::kDiskCacheBackendExperiment,
       {{net::features::kSqlDiskCacheMaxWriteBufferSizePerEntry.name, "250"}});
   auto backend = CreateBackendAndInit();
@@ -3331,6 +3631,1698 @@ TEST_F(SqlBackendImplTest, AsyncDoomEntryAndFlushBuffer) {
   disk_cache::EntryResult open_result = cb_open.GetResult(
       backend->OpenEntry(kKey, net::HIGHEST, cb_open.callback()));
   EXPECT_THAT(open_result.net_error(), IsError(net::ERR_FAILED));
+}
+
+void SqlBackendImplTest::RunSparseDataExceedsMaxFileSizeTest(bool doom_entry) {
+  auto backend = CreateBackendAndInit();
+  EXPECT_TRUE(LoadInMemoryIndex(*backend));
+  backend->EnableStrictCorruptionCheckForTesting();
+  const std::string kKey = "my-key";
+
+  TestEntryResultCompletionCallback cb_create;
+  disk_cache::EntryResult create_result = cb_create.GetResult(
+      backend->CreateEntry(kKey, net::HIGHEST, cb_create.callback()));
+  ASSERT_THAT(create_result.net_error(), IsOk());
+  auto* entry = create_result.ReleaseEntry();
+  ASSERT_TRUE(entry);
+
+  if (doom_entry) {
+    entry->Doom();
+  }
+
+  const int chunk_size = 32 * 1024;
+  const int num_chunks = backend->GetSqlStoreForTest()->MaxSize() / chunk_size;
+  auto buf = base::MakeRefCounted<net::IOBufferWithSize>(chunk_size);
+  std::ranges::fill(buf->span(), 'a');
+
+  base::HistogramTester histogram_tester;
+
+  for (int i = 0; i < num_chunks; ++i) {
+    net::TestCompletionCallback cb;
+    EXPECT_EQ(cb.GetResult(entry->WriteSparseData(i * chunk_size, buf.get(),
+                                                  chunk_size, cb.callback())),
+              chunk_size);
+    backend->RunUntilAllTasksCompleteForTest();
+  }
+
+  // Truncating older sparse data prevents a single entry from exceeding the
+  // cache size limit and causing excessive evictions on every write. Ensure
+  // eviction was not triggered.
+  histogram_tester.ExpectTotalCount(
+      "Net.SqlDiskCache.Backend.RunEviction.ScannedEntriesCount.Success", 0);
+
+  // Check if the first chunk is truncated.
+  TestRangeResultCompletionCallback cb_range;
+  EXPECT_EQ(cb_range
+                .GetResult(entry->GetAvailableRange(0, chunk_size,
+                                                    cb_range.callback()))
+                .available_len,
+            0);
+
+  entry->Close();
+}
+
+TEST_F(SqlBackendImplTest, SparseDataExceedsMaxFileSize) {
+  RunSparseDataExceedsMaxFileSizeTest(/*doom_entry=*/false);
+}
+
+TEST_F(SqlBackendImplTest, SparseDataExceedsMaxFileSizeDoomedEntry) {
+  RunSparseDataExceedsMaxFileSizeTest(/*doom_entry=*/true);
+}
+
+TEST_F(SqlBackendImplTest, SparseDataExceedsMaxFileSizeBackwards) {
+  auto backend = CreateBackendAndInit();
+  EXPECT_TRUE(LoadInMemoryIndex(*backend));
+  backend->EnableStrictCorruptionCheckForTesting();
+  const std::string kKey = "my-key";
+
+  TestEntryResultCompletionCallback cb_create;
+  disk_cache::EntryResult create_result = cb_create.GetResult(
+      backend->CreateEntry(kKey, net::HIGHEST, cb_create.callback()));
+  ASSERT_THAT(create_result.net_error(), IsOk());
+  auto* entry = create_result.ReleaseEntry();
+  ASSERT_TRUE(entry);
+
+  const int chunk_size = 32 * 1024;
+  const int num_chunks = backend->GetSqlStoreForTest()->MaxSize() / chunk_size;
+  auto buf = base::MakeRefCounted<net::IOBufferWithSize>(chunk_size);
+  std::ranges::fill(buf->span(), 'a');
+
+  base::HistogramTester histogram_tester;
+
+  // Write chunks in reverse order.
+  for (int i = num_chunks - 1; i >= 0; --i) {
+    net::TestCompletionCallback cb;
+    EXPECT_EQ(cb.GetResult(entry->WriteSparseData(i * chunk_size, buf.get(),
+                                                  chunk_size, cb.callback())),
+              chunk_size);
+    backend->RunUntilAllTasksCompleteForTest();
+  }
+
+  histogram_tester.ExpectTotalCount(
+      "Net.SqlDiskCache.Backend.RunEviction.ScannedEntriesCount.Success", 0);
+
+  // The truncation logic trims data before and after the current write when
+  // the size limit is exceeded. Since we wrote backwards, the last written
+  // chunk was at offset 0. Thus, the previously written chunks at higher
+  // offsets were truncated to keep the total size within the limit.
+  TestRangeResultCompletionCallback cb_range;
+  EXPECT_EQ(
+      cb_range
+          .GetResult(entry->GetAvailableRange((num_chunks - 1) * chunk_size,
+                                              chunk_size, cb_range.callback()))
+          .available_len,
+      0);
+
+  entry->Close();
+}
+
+TEST_F(SqlBackendImplTest, ReadFromSharedCacheViaOpenEntry) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      net::features::kRendererAccessibleHttpCache);
+  auto backend = CreateBackendAndInit();
+  EXPECT_TRUE(LoadInMemoryIndex(*backend));
+
+  const std::string kKey = "shared-cache-key";
+  const std::string kData = "Data stored in shared cache";
+
+  SqlSharedCacheResourceId expected_resource_id =
+      CreateEntryInSharedCache(*backend, kKey, kData);
+  ASSERT_TRUE(expected_resource_id.db_id.value());
+
+  // Now open the entry using OpenEntry.
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_THAT(open_result.net_error(), IsOk());
+  auto* opened_entry = open_result.ReleaseEntry();
+  ASSERT_TRUE(opened_entry);
+
+  // Check db_handle has shared_cache_resource_id.
+  auto* opened_sql_entry = static_cast<SqlEntryImpl*>(opened_entry);
+  EXPECT_TRUE(
+      opened_sql_entry->db_handle()->shared_cache_resource_id().has_value());
+  EXPECT_EQ(opened_sql_entry->db_handle()->shared_cache_resource_id()->db_id,
+            expected_resource_id.db_id);
+  EXPECT_EQ(opened_sql_entry->db_handle()->shared_cache_resource_id()->row_id,
+            expected_resource_id.row_id);
+
+  // Read data stream 1 from opened entry and verify content matches kData.
+  auto read_buf = base::MakeRefCounted<net::IOBufferWithSize>(kData.size());
+  net::TestCompletionCallback cb_read;
+  EXPECT_EQ(cb_read.GetResult(opened_entry->ReadData(
+                1, 0, read_buf.get(), kData.size(), cb_read.callback())),
+            static_cast<int>(kData.size()));
+  EXPECT_EQ(std::string_view(read_buf->data(), kData.size()), kData);
+
+  opened_entry->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+}
+
+TEST_F(SqlBackendImplTest, ReadFromSharedCacheViaOpenNextEntry) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      net::features::kRendererAccessibleHttpCache);
+  auto backend = CreateBackendAndInit();
+  EXPECT_TRUE(LoadInMemoryIndex(*backend));
+
+  const std::string kKey = "shared-cache-iter-key";
+  const std::string kData = "Data stored in shared cache for iterator";
+
+  SqlSharedCacheResourceId expected_resource_id =
+      CreateEntryInSharedCache(*backend, kKey, kData);
+  ASSERT_TRUE(expected_resource_id.db_id.value());
+
+  // Open entry via iterator (CreateIterator & OpenNextEntry).
+  auto iterator = backend->CreateIterator();
+  ASSERT_TRUE(iterator);
+
+  TestEntryResultCompletionCallback cb_next;
+  disk_cache::EntryResult next_result =
+      cb_next.GetResult(iterator->OpenNextEntry(cb_next.callback()));
+  ASSERT_THAT(next_result.net_error(), IsOk());
+  auto* next_entry = next_result.ReleaseEntry();
+  ASSERT_TRUE(next_entry);
+  EXPECT_EQ(next_entry->GetKey(), kKey);
+
+  // Check db_handle has shared_cache_resource_id.
+  auto* next_sql_entry = static_cast<SqlEntryImpl*>(next_entry);
+  EXPECT_TRUE(
+      next_sql_entry->db_handle()->shared_cache_resource_id().has_value());
+  EXPECT_EQ(next_sql_entry->db_handle()->shared_cache_resource_id()->db_id,
+            expected_resource_id.db_id);
+  EXPECT_EQ(next_sql_entry->db_handle()->shared_cache_resource_id()->row_id,
+            expected_resource_id.row_id);
+
+  // Read data stream 1 from iterator-opened entry and verify content matches
+  // kData.
+  auto read_buf = base::MakeRefCounted<net::IOBufferWithSize>(kData.size());
+  net::TestCompletionCallback cb_read;
+  EXPECT_EQ(cb_read.GetResult(next_entry->ReadData(
+                1, 0, read_buf.get(), kData.size(), cb_read.callback())),
+            static_cast<int>(kData.size()));
+  EXPECT_EQ(std::string_view(read_buf->data(), kData.size()), kData);
+
+  next_entry->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+}
+
+TEST_F(SqlBackendImplTest, ReadFromSharedCacheWithLargerBuffer) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      net::features::kRendererAccessibleHttpCache);
+  auto backend = CreateBackendAndInit();
+  EXPECT_TRUE(LoadInMemoryIndex(*backend));
+
+  const std::string kKey = "shared-cache-drainable-key";
+  const std::string kData = "0123456789";
+
+  SqlSharedCacheResourceId expected_resource_id =
+      CreateEntryInSharedCache(*backend, kKey, kData);
+  ASSERT_TRUE(expected_resource_id.db_id.value());
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_THAT(open_result.net_error(), IsOk());
+  auto* opened_entry = open_result.ReleaseEntry();
+  ASSERT_TRUE(opened_entry);
+
+  // Pass a buffer larger than kData.size() (20 bytes > 10 bytes) to ensure
+  // buffer->size() != bytes_to_read branch is taken.
+  auto read_buf = base::MakeRefCounted<net::IOBufferWithSize>(20);
+  net::TestCompletionCallback cb_read;
+  EXPECT_EQ(cb_read.GetResult(opened_entry->ReadData(1, 0, read_buf.get(), 20,
+                                                     cb_read.callback())),
+            static_cast<int>(kData.size()));
+  EXPECT_EQ(std::string_view(read_buf->data(), kData.size()), kData);
+
+  opened_entry->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+}
+
+TEST_F(SqlBackendImplTest, ReadFromSharedCacheHandleNotFound) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      net::features::kRendererAccessibleHttpCache);
+  auto backend = CreateBackendAndInit();
+  EXPECT_TRUE(LoadInMemoryIndex(*backend));
+
+  const std::string kKey = "shared-cache-not-found-key";
+  const std::string kData = "Data in shared cache";
+
+  SqlSharedCacheResourceId expected_resource_id =
+      CreateEntryInSharedCache(*backend, kKey, kData);
+  ASSERT_TRUE(expected_resource_id.db_id.value());
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_THAT(open_result.net_error(), IsOk());
+  auto* opened_entry = open_result.ReleaseEntry();
+  ASSERT_TRUE(opened_entry);
+
+  // Set a non-existent shared_cache_resource_id so GetCacheByDbId will fail and
+  // pass a null handle.
+  auto* opened_sql_entry = static_cast<SqlEntryImpl*>(opened_entry);
+  opened_sql_entry->db_handle()->set_shared_cache_resource_id(
+      SqlSharedCacheResourceId{SqlSharedCacheDbId(9999),
+                               SqlSharedCacheRowId(1)});
+
+  auto read_buf = base::MakeRefCounted<net::IOBufferWithSize>(kData.size());
+  net::TestCompletionCallback cb_read;
+  int read_res = opened_entry->ReadData(1, 0, read_buf.get(), kData.size(),
+                                        cb_read.callback());
+  if (read_res == net::ERR_IO_PENDING) {
+    backend->RunUntilAllTasksCompleteForTest();
+    read_res = cb_read.WaitForResult();
+  }
+  EXPECT_EQ(read_res, net::ERR_FAILED);
+
+  opened_entry->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+}
+
+TEST_F(SqlBackendImplTest, BackendInterfaceSupportsSharedCacheDisabled) {
+  auto backend = CreateBackend();
+  base::test::TestFuture<int> future;
+  backend->Init(future.GetCallback());
+  ASSERT_EQ(future.Get(), net::OK);
+
+  disk_cache::Backend* base_backend = backend.get();
+  EXPECT_FALSE(base_backend->SupportsSharedCache());
+
+  EXPECT_CHECK_DEATH(base_backend->RegisterSharedCacheClientRemote(
+      net::NetworkIsolationKey(), nullptr));
+
+  EXPECT_CHECK_DEATH(base_backend->OnEntryEligibleForSharedCache(
+      "key", GURL("https://example.com"),
+      std::make_unique<net::HttpResponseInfo>(), net::NetworkIsolationKey()));
+
+  EXPECT_CHECK_DEATH(base_backend->ProcessAllSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner()));
+}
+
+class SqlBackendImplSharedCacheTest : public SqlBackendImplTest {
+ public:
+  SqlBackendImplSharedCacheTest() {
+    AddScopedFeatureList().InitAndEnableFeature(
+        net::features::kRendererAccessibleHttpCache);
+  }
+
+ protected:
+  void WriteResponseInfoToEntry(disk_cache::Entry* entry,
+                                const net::HttpResponseInfo& info) {
+    auto pickle = info.MakePickle(false, false);
+    std::string pickle_data(reinterpret_cast<const char*>(pickle->data()),
+                            pickle->size());
+    auto buffer = base::MakeRefCounted<net::StringIOBuffer>(pickle_data);
+    net::TestCompletionCallback cb;
+    EXPECT_EQ(cb.GetResult(entry->WriteData(0, 0, buffer.get(),
+                                            static_cast<int>(pickle->size()),
+                                            cb.callback(), false)),
+              static_cast<int>(pickle->size()));
+  }
+
+  // Helper to create an entry in store, write data and response info,
+  // optionally close it, and register it to shared cache.
+  disk_cache::Entry* CreateAndRegisterSharedCacheEntry(
+      SqlBackendImpl* backend,
+      const std::string& key,
+      const std::string& data,
+      const net::NetworkIsolationKey& nik,
+      base::Time response_time = base::Time::Now(),
+      bool close_entry = true) {
+    auto* entry = CreateEntryAndWriteData(backend, key, data);
+    net::HttpResponseInfo info;
+    info.response_time = response_time;
+    info.headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+    WriteResponseInfoToEntry(entry, info);
+    if (close_entry) {
+      entry->Close();
+    }
+    GURL url{net::HttpCache::GetResourceURLFromHttpCacheKey(key)};
+    backend->OnEntryEligibleForSharedCache(
+        key, url, std::make_unique<net::HttpResponseInfo>(info), nik);
+    return close_entry ? nullptr : entry;
+  }
+
+  void VerifySharedCacheResourceIdExists(SqlBackendImpl* backend,
+                                         const std::string& key) {
+    base::test::TestFuture<SqlPersistentStore::EntryInfoOrError> future;
+    backend->GetSqlStoreForTest()->OpenEntry(CacheEntryKey(key),
+                                             future.GetCallback());
+    auto result = future.Take();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_TRUE(result->shared_cache_resource_id.has_value());
+  }
+};
+
+TEST_F(SqlBackendImplSharedCacheTest, ProcessSharedCacheEligibleEntries) {
+  auto backend = CreateBackendAndInit();
+  const std::string kKey = "0/0/https://example.com/";
+  const GURL kUrl("https://example.com");
+  const net::SchemefulSite kSite(GURL("https://example.com"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+  const std::string kData = "Hello Shared Cache";
+
+  // 1. Save entry
+  auto* entry = CreateEntryAndWriteData(backend.get(), kKey, kData);
+
+  base::Time response_time = base::Time::Now();
+  net::HttpResponseInfo response_info_for_pickle;
+  response_info_for_pickle.response_time = response_time;
+  response_info_for_pickle.headers =
+      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+  std::unique_ptr<base::Pickle> pickle =
+      response_info_for_pickle.MakePickle(false, false);
+  std::string pickle_data(reinterpret_cast<const char*>(pickle->data()),
+                          pickle->size());
+  auto pickle_buffer = base::MakeRefCounted<net::StringIOBuffer>(pickle_data);
+  net::TestCompletionCallback cb_write_pickle;
+  EXPECT_EQ(cb_write_pickle.GetResult(
+                entry->WriteData(0, 0, pickle_buffer.get(), pickle->size(),
+                                 cb_write_pickle.callback(), false)),
+            static_cast<int>(pickle->size()));
+
+  entry->Close();
+
+  // 2. Call OnEntryEligibleForSharedCache
+  auto response_info =
+      std::make_unique<net::HttpResponseInfo>(response_info_for_pickle);
+  backend->OnEntryEligibleForSharedCache(kKey, kUrl, std::move(response_info),
+                                         kNik);
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+
+  // 3. Register MockSharedCacheClientRemote
+  auto client = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr = client.get();
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client));
+
+  // 4. Process entries
+  base::RunLoop process_run_loop;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  // 5. Wait for Initialize and OnResourcesAdded
+  client_ptr->WaitUntilInitialized();
+  client_ptr->WaitUntilOnResourcesAdded();
+  process_run_loop.Run();
+
+  EXPECT_TRUE(client_ptr->initialize_called());
+  EXPECT_TRUE(client_ptr->on_resources_added_called());
+  EXPECT_TRUE(client_ptr->has_disconnect_handler());
+
+  // 6. Use pending_file_set_ to read
+  SqlSharedCacheIsolatedDatabaseReader reader(client_ptr->TakePendingFileSet());
+
+  std::optional<SqlSharedCacheIsolatedDatabaseReader::Response> response =
+      reader.ReadResponse(kUrl.spec());
+  ASSERT_TRUE(response);
+  EXPECT_GT(response->GetBodySize(), 0);
+
+  std::vector<uint8_t> buffer(kData.size());
+  EXPECT_TRUE(response->ReadBody(buffer));
+  EXPECT_EQ(std::string(buffer.begin(), buffer.end()), kData);
+
+  // 7. Call disconnect_handler
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  EXPECT_EQ(manager->GetSharedCachesSizeForTest(), 1u);
+  EXPECT_EQ(manager->GetSharedCachesByDbIdSizeForTest(), 1u);
+  EXPECT_EQ(manager->GetSharedCachesByNikSizeForTest(), 1u);
+
+  client_ptr->RunDisconnectHandler();
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager->GetSharedCachesSizeForTest() == 0u; }));
+
+  // 8. Verify empty
+  EXPECT_EQ(manager->GetSharedCachesByDbIdSizeForTest(), 0u);
+  EXPECT_EQ(manager->GetSharedCachesByNikSizeForTest(), 0u);
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessSharedCacheEligibleEntriesIncremental) {
+  auto backend = CreateBackendAndInit();
+
+  const net::SchemefulSite kSite(GURL("https://example.test"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+  const std::string kKey1 = "0/0/https://example.test/1";
+  const GURL kUrl1("https://example.test/1");
+  const std::string kKey2 = "0/0/https://example.test/2";
+  const GURL kUrl2("https://example.test/2");
+
+  // 1. Create entry 1 and mark eligible
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey1, "Data 1", kNik);
+  backend->RunUntilAllTasksCompleteForTest();
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+
+  // 2. Register MockSharedCacheClientRemote
+  auto client = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr = client.get();
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client));
+
+  // 3. Process entry 1
+  base::RunLoop process_run_loop1;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop1.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  client_ptr->WaitUntilInitialized();
+  client_ptr->WaitUntilOnResourcesAdded(2);
+  process_run_loop1.Run();
+
+  EXPECT_EQ(client_ptr->on_resources_added_call_count(), 2u);
+  EXPECT_THAT(client_ptr->new_hashes(),
+              testing::ElementsAre(base::PersistentHash(kUrl1.spec())));
+
+  // 4. Create entry 2 and mark eligible
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey2, "Data 2", kNik);
+  backend->RunUntilAllTasksCompleteForTest();
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+
+  // 5. Process entry 2
+  base::RunLoop process_run_loop2;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop2.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  client_ptr->WaitUntilOnResourcesAdded(3);
+  process_run_loop2.Run();
+
+  // Verify that OnResourcesAdded was called again with only the newly added
+  // hash.
+  EXPECT_EQ(client_ptr->on_resources_added_call_count(), 3u);
+  EXPECT_THAT(client_ptr->new_hashes(),
+              testing::ElementsAre(base::PersistentHash(kUrl2.spec())));
+
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  EXPECT_EQ(manager->GetSharedCachesSizeForTest(), 1u);
+
+  client_ptr->RunDisconnectHandler();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager->GetSharedCachesSizeForTest() == 0u; }));
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessSharedCacheEligibleEntriesDuplicate) {
+  auto backend = CreateBackendAndInit();
+
+  const net::SchemefulSite kSite(GURL("https://example.test"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+  const std::string kKey = "0/0/https://example.test/";
+  const GURL kUrl("https://example.test/");
+  const std::string kData = "Data";
+  base::Time response_time = base::Time::Now();
+
+  // 1. Create and copy the entry.
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey, kData, kNik,
+                                    response_time);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  auto client = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr = client.get();
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client));
+
+  base::RunLoop process_run_loop1;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop1.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  client_ptr->WaitUntilInitialized();
+  client_ptr->WaitUntilOnResourcesAdded(2);
+  process_run_loop1.Run();
+
+  EXPECT_EQ(client_ptr->on_resources_added_call_count(), 2u);
+  EXPECT_THAT(client_ptr->new_hashes(),
+              testing::ElementsAre(base::PersistentHash(kUrl.spec())));
+
+  // 2. Mark the same entry eligible again and process.
+  net::HttpResponseInfo info;
+  info.response_time = response_time;
+  info.headers =
+      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+  backend->OnEntryEligibleForSharedCache(
+      kKey, kUrl, std::make_unique<net::HttpResponseInfo>(info), kNik);
+
+  base::RunLoop process_run_loop2;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop2.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+  process_run_loop2.Run();
+
+  // OnResourcesAdded should NOT be called again because the hash is already
+  // cached.
+  EXPECT_EQ(client_ptr->on_resources_added_call_count(), 2u);
+
+  client_ptr->RunDisconnectHandler();
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager->GetSharedCachesSizeForTest() == 0u; }));
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessSharedCacheEligibleEntriesMultipleClientsBroadcast) {
+  auto backend = CreateBackendAndInit();
+
+  const net::SchemefulSite kSite(GURL("https://example.test"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+  const std::string kKey = "0/0/https://example.test/";
+  const GURL kUrl("https://example.test/");
+  const std::string kData = "Data";
+
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey, kData, kNik);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // Register two clients for the same NIK.
+  auto client1 = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr1 = client1.get();
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client1));
+
+  auto client2 = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr2 = client2.get();
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client2));
+
+  base::RunLoop process_run_loop;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  client_ptr1->WaitUntilInitialized();
+  client_ptr1->WaitUntilOnResourcesAdded(2);
+  client_ptr2->WaitUntilInitialized();
+  client_ptr2->WaitUntilOnResourcesAdded(2);
+  process_run_loop.Run();
+
+  // Both clients should receive OnResourcesAdded with the new hash.
+  EXPECT_EQ(client_ptr1->on_resources_added_call_count(), 2u);
+  EXPECT_THAT(client_ptr1->new_hashes(),
+              testing::ElementsAre(base::PersistentHash(kUrl.spec())));
+
+  EXPECT_EQ(client_ptr2->on_resources_added_call_count(), 2u);
+  EXPECT_THAT(client_ptr2->new_hashes(),
+              testing::ElementsAre(base::PersistentHash(kUrl.spec())));
+
+  client_ptr1->RunDisconnectHandler();
+  client_ptr2->RunDisconnectHandler();
+
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager->GetSharedCachesSizeForTest() == 0u; }));
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessSharedCacheEligibleEntriesPartialClientDisconnect) {
+  auto backend = CreateBackendAndInit();
+
+  const net::SchemefulSite kSite(GURL("https://example.test"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+  const std::string kKey1 = "0/0/https://example.test/1";
+  const GURL kUrl1("https://example.test/1");
+  const std::string kKey2 = "0/0/https://example.test/2";
+  const GURL kUrl2("https://example.test/2");
+
+  // Register two clients for the same NIK.
+  bool client1_destroyed = false;
+  auto client1 = std::make_unique<MockSharedCacheClientRemote>();
+  client1->SetOnDestroyHandler(
+      base::BindLambdaForTesting([&]() { client1_destroyed = true; }));
+  auto* client_ptr1 = client1.get();
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client1));
+
+  auto client2 = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr2 = client2.get();
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client2));
+
+  // Copy entry 1.
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey1, "Data 1", kNik);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  base::RunLoop process_run_loop1;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop1.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  client_ptr1->WaitUntilInitialized();
+  client_ptr1->WaitUntilOnResourcesAdded(2);
+  client_ptr2->WaitUntilInitialized();
+  client_ptr2->WaitUntilOnResourcesAdded(2);
+  process_run_loop1.Run();
+
+  // Disconnect client 1.
+  client_ptr1->RunDisconnectHandler();
+  EXPECT_TRUE(client1_destroyed);
+
+  // Copy entry 2.
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey2, "Data 2", kNik);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  base::RunLoop process_run_loop2;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop2.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  client_ptr2->WaitUntilOnResourcesAdded(3);
+  process_run_loop2.Run();
+
+  // client 1 was destroyed upon disconnect, and client 2 receives call count 3.
+  EXPECT_EQ(client_ptr2->on_resources_added_call_count(), 3u);
+  EXPECT_THAT(client_ptr2->new_hashes(),
+              testing::ElementsAre(base::PersistentHash(kUrl2.spec())));
+
+  client_ptr2->RunDisconnectHandler();
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager->GetSharedCachesSizeForTest() == 0u; }));
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       RegisterSharedCacheClientRemoteTransientNik) {
+  auto backend = CreateBackendAndInit();
+  auto transient_nik = net::NetworkIsolationKey::CreateTransientForTesting();
+  ASSERT_TRUE(transient_nik.IsTransient());
+
+  bool client_destroyed = false;
+  auto client = std::make_unique<MockSharedCacheClientRemote>();
+  client->SetOnDestroyHandler(
+      base::BindLambdaForTesting([&]() { client_destroyed = true; }));
+
+  backend->RegisterSharedCacheClientRemote(transient_nik, std::move(client));
+
+  // The client should be destroyed immediately because transient NIKs are
+  // ignored.
+  EXPECT_TRUE(client_destroyed);
+
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  EXPECT_EQ(manager->GetSharedCachesSizeForTest(), 0u);
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessSharedCacheEligibleEntriesMultipleNiks) {
+  auto backend = CreateBackendAndInit();
+
+  const net::SchemefulSite kSite1(GURL("https://site1.test"));
+  const net::NetworkIsolationKey kNik1(kSite1, kSite1);
+  const net::SchemefulSite kSite2(GURL("https://site2.test"));
+  const net::NetworkIsolationKey kNik2(kSite2, kSite2);
+
+  const std::string kKey1 = "0/0/https://example1.test";
+  const std::string kKey2 = "0/0/https://example2.test";
+
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey1, "Data 1", kNik1);
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey2, "Data 2", kNik2);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 2u);
+
+  // Register clients
+  auto client1 = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr1 = client1.get();
+  backend->RegisterSharedCacheClientRemote(kNik1, std::move(client1));
+
+  auto client2 = std::make_unique<MockSharedCacheClientRemote>();
+  auto* client_ptr2 = client2.get();
+  backend->RegisterSharedCacheClientRemote(kNik2, std::move(client2));
+
+  // Process
+  base::RunLoop process_run_loop;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  client_ptr1->WaitUntilInitialized();
+  client_ptr1->WaitUntilOnResourcesAdded();
+  client_ptr2->WaitUntilInitialized();
+  client_ptr2->WaitUntilOnResourcesAdded();
+
+  process_run_loop.Run();
+
+  VerifySharedCacheResourceIdExists(backend.get(), kKey1);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey2);
+
+  EXPECT_TRUE(client_ptr1->initialize_called());
+  EXPECT_TRUE(client_ptr2->initialize_called());
+
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  EXPECT_EQ(manager->GetSharedCachesSizeForTest(), 2u);
+
+  client_ptr1->RunDisconnectHandler();
+  client_ptr2->RunDisconnectHandler();
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager->GetSharedCachesSizeForTest() == 0u; }));
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessSharedCacheEligibleEntriesDbFailure) {
+  auto backend = CreateBackendAndInit();
+  auto* manager =
+      backend->GetSqlStoreForTest()->shared_cache_manager_for_testing();
+  manager->SetSimulateDbFailureForTesting(true);
+
+  const net::SchemefulSite kSite(GURL("https://example.test"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+  const std::string kKey = "0/0/https://example.test";
+
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey, "Hello Shared Cache",
+                                    kNik);
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+
+  base::RunLoop destroy_run_loop;
+  auto client = std::make_unique<MockSharedCacheClientRemote>();
+  client->SetOnDestroyHandler(destroy_run_loop.QuitClosure());
+  backend->RegisterSharedCacheClientRemote(kNik, std::move(client));
+
+  base::RunLoop process_run_loop;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      base::NullCallback());
+  process_run_loop.Run();
+
+  // On DB failure, processing fails and the entries are dropped, leaving 0
+  // pending eligible entries.
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 0u);
+
+  // Due to DB failure, processing fails and cache drops, which triggers client
+  // destruction.
+  destroy_run_loop.Run();
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager->GetSharedCachesSizeForTest() == 0u; }));
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessSharedCacheEligibleEntriesSkipsActiveEntry) {
+  auto backend = CreateBackendAndInit();
+
+  const net::SchemefulSite kSite1(GURL("https://site1.test"));
+  const net::NetworkIsolationKey kNik1(kSite1, kSite1);
+  const net::SchemefulSite kSite2(GURL("https://site2.test"));
+  const net::NetworkIsolationKey kNik2(kSite2, kSite2);
+
+  const std::string kKey1 = "0/0/https://example1.test";
+  const std::string kKey2 = "0/0/https://example2.test";
+
+  // Create entry1 and entry2 and keep BOTH open (active).
+  auto* entry1 = CreateAndRegisterSharedCacheEntry(
+      backend.get(), kKey1, "Data 1", kNik1, base::Time::Now(),
+      /*close_entry=*/false);
+  auto* entry2 = CreateAndRegisterSharedCacheEntry(
+      backend.get(), kKey2, "Data 2", kNik2, base::Time::Now(),
+      /*close_entry=*/false);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 2u);
+
+  // 1. When ALL entries are active, HandleProcessSharedCacheEligibleEntries
+  // finds entries_to_process is empty and returns early without processing.
+  base::RunLoop process_run_loop_all_active;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop_all_active.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+  process_run_loop_all_active.Run();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // Both entries were active, so 0 entries were processed, leaving 2 eligible
+  // entries.
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 2u);
+
+  // 2. Close entry2, keep entry1 open.
+  entry2->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  base::RunLoop process_run_loop;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  process_run_loop.Run();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // entry1 was skipped (remains active/eligible), entry2 was processed.
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey2);
+
+  // 3. Close entry1 and process again.
+  entry1->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  base::RunLoop process_run_loop2;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop2.QuitClosure()),
+      /*on_entry_copied_callback=*/base::NullCallback());
+
+  process_run_loop2.Run();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // entry1 should now be processed.
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 0u);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey1);
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       OnEntryEligibleForSharedCacheUpdateWithNewerResponseTime) {
+  auto backend = CreateBackendAndInit();
+  const std::string kKey = "0/0/https://example.test";
+  const GURL kUrl("https://example.test");
+  const net::SchemefulSite kSite(GURL("https://example.test"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+
+  base::Time now = base::Time::Now();
+
+  // Register an entry initially.
+  {
+    auto response_info = std::make_unique<net::HttpResponseInfo>();
+    response_info->response_time = now;
+    response_info->headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\n\n");
+    backend->OnEntryEligibleForSharedCache(kKey, kUrl, std::move(response_info),
+                                           kNik);
+  }
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+  {
+    const auto& map = backend->GetSharedCacheEligibleEntriesForTest();
+    auto it = map.find(CacheEntryKey(kKey));
+    ASSERT_NE(it, map.end());
+    EXPECT_EQ(it->second.response_info->response_time, now);
+  }
+
+  // Register the same key with an older response_time. It should be ignored.
+  {
+    auto response_info = std::make_unique<net::HttpResponseInfo>();
+    response_info->response_time = now - base::Seconds(10);
+    response_info->headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\n\n");
+    backend->OnEntryEligibleForSharedCache(kKey, kUrl, std::move(response_info),
+                                           kNik);
+  }
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+  {
+    const auto& map = backend->GetSharedCacheEligibleEntriesForTest();
+    auto it = map.find(CacheEntryKey(kKey));
+    ASSERT_NE(it, map.end());
+    EXPECT_EQ(it->second.response_info->response_time, now);
+  }
+
+  // Register the same key with a newer response_time. It should execute the if
+  // branch and update the entry.
+  base::Time newer = now + base::Seconds(10);
+  {
+    auto response_info = std::make_unique<net::HttpResponseInfo>();
+    response_info->response_time = newer;
+    response_info->headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\n\n");
+    backend->OnEntryEligibleForSharedCache(kKey, kUrl, std::move(response_info),
+                                           kNik);
+  }
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+  {
+    const auto& map = backend->GetSharedCacheEligibleEntriesForTest();
+    auto it = map.find(CacheEntryKey(kKey));
+    ASSERT_NE(it, map.end());
+    EXPECT_EQ(it->second.response_info->response_time, newer);
+  }
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       OnProcessSharedCacheEligibleEntriesCompleteReinsertsUnprocessedEntries) {
+  auto backend = CreateBackendAndInit();
+
+  const std::string kKey1 = "0/0/https://example1.test";
+  const std::string kKey2 = "0/0/https://example2.test";
+  const std::string kKey3 = "0/0/https://example3.test";
+
+  const net::SchemefulSite kSite1(GURL("https://site1.test"));
+  const net::NetworkIsolationKey kNik1(kSite1, kSite1);
+  const net::SchemefulSite kSite2(GURL("https://site2.test"));
+  const net::NetworkIsolationKey kNik2(kSite2, kSite2);
+
+  // kKey1 and kKey2 share kNik1; kKey3 uses kNik2.
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey1, "Data 1", kNik1);
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey2, "Data 2", kNik1);
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey3, "Data 3", kNik2);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 3u);
+
+  std::unique_ptr<OperationHandle> in_flight_handle;
+
+  base::RunLoop process_run_loop;
+  // When kKey1 finishes copying, post a normal operation so that CopyEntries
+  // aborts remaining entries in the same NIK group (kKey2) and subsequent NIK
+  // groups (kKey3).
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      base::BindRepeating(
+          [](SqlBackendImpl* backend,
+             std::unique_ptr<OperationHandle>* handle_out,
+             const CacheEntryKey& key) {
+            if (!*handle_out) {
+              backend->GetExclusiveOperationCoordinatorForTest()
+                  ->PostOrRunNormalOperation(
+                      CacheEntryKey("fake_key_for_abort"),
+                      base::BindOnce(
+                          [](std::unique_ptr<OperationHandle>* out,
+                             std::unique_ptr<OperationHandle> handle) {
+                            *out = std::move(handle);
+                          },
+                          handle_out),
+                      /*low_priority=*/false);
+            }
+          },
+          backend.get(), &in_flight_handle));
+
+  process_run_loop.Run();
+
+  // kKey1 was processed; kKey2 (same NIK) and kKey3 (different NIK) were
+  // aborted and re-inserted.
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 2u);
+
+  // Release normal operation so backend becomes idle again.
+  in_flight_handle.reset();
+
+  base::RunLoop process_run_loop2;
+  backend->ProcessAllSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop2.QuitClosure()));
+  process_run_loop2.Run();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // All entries should now be in shared cache.
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 0u);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey1);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey2);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey3);
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       OnProcessSharedCacheEligibleEntriesCompleteConflictResponseTime) {
+  auto backend = CreateBackendAndInit();
+
+  const std::string kKey1 = "0/0/https://example1.test";
+  const std::string kKey2 = "0/0/https://example2.test";
+  const net::SchemefulSite kSite1(GURL("https://site1.test"));
+  const net::NetworkIsolationKey kNik1(kSite1, kSite1);
+  const net::SchemefulSite kSite2(GURL("https://site2.test"));
+  const net::NetworkIsolationKey kNik2(kSite2, kSite2);
+
+  base::Time now = base::Time::Now();
+  base::Time t1 = now;
+
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey1, "Data 1", kNik1, t1);
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey2, "Data 2", kNik2, t1);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  std::unique_ptr<OperationHandle> in_flight_handle;
+  base::Time t0 = now - base::Seconds(10);
+
+  base::RunLoop process_run_loop;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      base::BindRepeating(
+          [](SqlBackendImpl* backend,
+             std::unique_ptr<OperationHandle>* handle_out,
+             const std::string& key2, const GURL& url,
+             const net::NetworkIsolationKey& nik, base::Time t0,
+             const CacheEntryKey& key) {
+            if (!*handle_out) {
+              backend->GetExclusiveOperationCoordinatorForTest()
+                  ->PostOrRunNormalOperation(
+                      CacheEntryKey("fake_key_for_abort"),
+                      base::BindOnce(
+                          [](std::unique_ptr<OperationHandle>* out,
+                             std::unique_ptr<OperationHandle> handle) {
+                            *out = std::move(handle);
+                          },
+                          handle_out),
+                      /*low_priority=*/false);
+              auto info = std::make_unique<net::HttpResponseInfo>();
+              info->response_time = t0;
+              info->headers = base::MakeRefCounted<net::HttpResponseHeaders>(
+                  "HTTP/1.1 200 OK\n\n");
+              backend->OnEntryEligibleForSharedCache(key2, url, std::move(info),
+                                                     nik);
+            }
+          },
+          backend.get(), &in_flight_handle, kKey2,
+          GURL(net::HttpCache::GetResourceURLFromHttpCacheKey(kKey2)), kNik2,
+          t0));
+
+  process_run_loop.Run();
+  in_flight_handle.reset();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  // Unprocessed entry t1 for kKey2 is newer than t0, so t1 overwrites t0.
+  const auto& map1 = backend->GetSharedCacheEligibleEntriesForTest();
+  auto it1 = map1.find(CacheEntryKey(kKey2));
+  ASSERT_TRUE(it1 != map1.end());
+  EXPECT_EQ(it1->second.response_info->response_time, t1);
+
+  // 2. Test t2 > t1 case for kKey2.
+  base::Time t2 = now + base::Seconds(10);
+
+  // Register a new entry kKey3 instead of re-registering kKey1, because
+  // kKey1 was already copied to the shared cache and will be skipped.
+  const std::string kKey3 = "0/0/https://example3.test";
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey3, "Data 3", kNik1, t1);
+
+  base::RunLoop process_run_loop2;
+  backend->ProcessSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop2.QuitClosure()),
+      base::BindRepeating(
+          [](SqlBackendImpl* backend,
+             std::unique_ptr<OperationHandle>* handle_out,
+             const std::string& key2, const GURL& url,
+             const net::NetworkIsolationKey& nik, base::Time t2,
+             const CacheEntryKey& key) {
+            if (!*handle_out) {
+              backend->GetExclusiveOperationCoordinatorForTest()
+                  ->PostOrRunNormalOperation(
+                      CacheEntryKey("fake_key_for_abort"),
+                      base::BindOnce(
+                          [](std::unique_ptr<OperationHandle>* out,
+                             std::unique_ptr<OperationHandle> handle) {
+                            *out = std::move(handle);
+                          },
+                          handle_out),
+                      /*low_priority=*/false);
+              auto info = std::make_unique<net::HttpResponseInfo>();
+              info->response_time = t2;
+              info->headers = base::MakeRefCounted<net::HttpResponseHeaders>(
+                  "HTTP/1.1 200 OK\n\n");
+              backend->OnEntryEligibleForSharedCache(key2, url, std::move(info),
+                                                     nik);
+            }
+          },
+          backend.get(), &in_flight_handle, kKey2,
+          GURL(net::HttpCache::GetResourceURLFromHttpCacheKey(kKey2)), kNik2,
+          t2));
+
+  process_run_loop2.Run();
+  in_flight_handle.reset();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  const auto& map2 = backend->GetSharedCacheEligibleEntriesForTest();
+  auto it2 = map2.find(CacheEntryKey(kKey2));
+  ASSERT_TRUE(it2 != map2.end());
+  EXPECT_EQ(it2->second.response_info->response_time, t2);
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessAllSharedCacheEligibleEntriesForTest) {
+  auto backend = CreateBackendAndInit();
+
+  const std::string kKey1 = "0/0/https://example1.test";
+  const std::string kKey2 = "0/0/https://example2.test";
+  const net::SchemefulSite kSite1(GURL("https://site1.test"));
+  const net::NetworkIsolationKey kNik1(kSite1, kSite1);
+  const net::SchemefulSite kSite2(GURL("https://site2.test"));
+  const net::NetworkIsolationKey kNik2(kSite2, kSite2);
+
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey1, "Data 1", kNik1);
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey2, "Data 2", kNik2);
+  backend->RunUntilAllTasksCompleteForTest();
+
+  auto verify_count_task = base::BindOnce(
+      [](SqlBackendImpl* backend, std::unique_ptr<OperationHandle> handle) {
+        // While `handle` is held, pass 1 has finished and re-inserted the
+        // aborted entry (kKey2) into the queue.
+        EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 1u);
+      },
+      backend.get());
+
+  auto on_normal_op = base::BindOnce(
+      [](base::OnceCallback<void(std::unique_ptr<OperationHandle>)> task,
+         std::unique_ptr<OperationHandle> handle) {
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(std::move(task), std::move(handle)));
+      },
+      std::move(verify_count_task));
+
+  using NormalOpCallback =
+      base::OnceCallback<void(std::unique_ptr<OperationHandle>)>;
+  auto on_normal_op_holder =
+      std::make_unique<NormalOpCallback>(std::move(on_normal_op));
+
+  auto on_entry_copied = base::BindRepeating(
+      [](SqlBackendImpl* backend, NormalOpCallback* on_normal_op_holder,
+         const CacheEntryKey& key) {
+        if (*on_normal_op_holder) {
+          backend->GetExclusiveOperationCoordinatorForTest()
+              ->PostOrRunNormalOperation(CacheEntryKey("fake_key_for_abort"),
+                                         std::move(*on_normal_op_holder),
+                                         /*low_priority=*/false);
+        }
+      },
+      backend.get(), base::Owned(on_normal_op_holder.release()));
+
+  base::RunLoop process_run_loop;
+  backend->ProcessAllSharedCacheEligibleEntriesWithCallbackForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()),
+      std::move(on_entry_copied));
+
+  process_run_loop.Run();
+
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 0u);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey1);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey2);
+}
+
+TEST_F(SqlBackendImplSharedCacheTest, BackendInterfaceSupportsSharedCache) {
+  auto backend = CreateBackendAndInit();
+  disk_cache::Backend* base_backend = backend.get();
+  EXPECT_TRUE(base_backend->SupportsSharedCache());
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       BackendInterfaceProcessAllSharedCacheEligibleEntries) {
+  auto backend = CreateBackendAndInit();
+  disk_cache::Backend* base_backend = backend.get();
+
+  const std::string kKey = "0/0/https://example.com/test";
+  const net::SchemefulSite kSite(GURL("https://example.com"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+
+  CreateAndRegisterSharedCacheEntry(backend.get(), kKey, "test data", kNik);
+
+  base::RunLoop run_loop;
+  base_backend->ProcessAllSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(run_loop.QuitClosure()));
+  run_loop.Run();
+
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 0u);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey);
+}
+
+TEST_F(SqlBackendImplSharedCacheTest,
+       ProcessAllSharedCacheEligibleEntriesWithActiveEntry) {
+  auto backend = CreateBackendAndInit();
+  const std::string kKey = "0/0/https://example.com/active";
+  const net::SchemefulSite kSite(GURL("https://example.com"));
+  const net::NetworkIsolationKey kNik(kSite, kSite);
+
+  // 1. Create and populate an entry, but do not close it so it remains active.
+  disk_cache::Entry* entry = CreateAndRegisterSharedCacheEntry(
+      backend.get(), kKey, "test data", kNik, base::Time::Now(),
+      /*close_entry=*/false);
+
+  // 2. Post a task to close the entry shortly after.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&disk_cache::Entry::Close, base::Unretained(entry)));
+
+  // 3. Trigger ProcessAllSharedCacheEligibleEntriesForTest. Since the entry is
+  // active initially, it is skipped. The posted asynchronous retry allows the
+  // pending Close task to execute first, so the entry is processed on the next
+  // attempt.
+  base::RunLoop process_run_loop;
+  backend->ProcessAllSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner(process_run_loop.QuitClosure()));
+  process_run_loop.Run();
+  backend->RunUntilAllTasksCompleteForTest();
+
+  EXPECT_EQ(backend->GetSharedCacheEligibleEntriesCountForTest(), 0u);
+  VerifySharedCacheResourceIdExists(backend.get(), kKey);
+}
+
+class SqlBackendImplSharedCacheWriteTest
+    : public SqlBackendImplSharedCacheTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  SqlBackendImplSharedCacheWriteTest()
+      : kSite(GURL("https://example.com")), kNik(kSite, kSite) {}
+
+  static std::string DescribeParams(const testing::TestParamInfo<bool>& info) {
+    return info.param ? "WithOtherEntry" : "SingleEntry";
+  }
+
+ protected:
+  static constexpr char kTargetKey[] = "0/0/https://example.com/";
+  static constexpr char kOtherKey[] = "0/0/https://example.com/2";
+
+  const net::SchemefulSite kSite;
+  const net::NetworkIsolationKey kNik;
+
+  bool WithOtherEntry() const { return GetParam(); }
+
+  void SetupSharedCacheEntries(
+      std::unique_ptr<SqlBackendImpl>& backend,
+      const std::string& data,
+      std::optional<SqlSharedCacheDbId>& out_db_id,
+      std::optional<SqlSharedCacheRowId>& out_row_id1,
+      std::optional<SqlSharedCacheRowId>& out_row_id2) {
+    // 1. Create first entry
+    auto* entry = CreateEntryAndWriteData(backend.get(), kTargetKey, data);
+
+    base::Time response_time = base::Time::Now();
+
+    // Write headers for the first entry
+    net::HttpResponseInfo response_info_for_pickle;
+    response_info_for_pickle.response_time = response_time;
+    response_info_for_pickle.headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+    std::unique_ptr<base::Pickle> pickle =
+        response_info_for_pickle.MakePickle(false, false);
+    std::string pickle_data(reinterpret_cast<const char*>(pickle->data()),
+                            pickle->size());
+    auto pickle_buffer = base::MakeRefCounted<net::StringIOBuffer>(pickle_data);
+    net::TestCompletionCallback cb_write_pickle;
+    EXPECT_EQ(cb_write_pickle.GetResult(
+                  entry->WriteData(0, 0, pickle_buffer.get(), pickle->size(),
+                                   cb_write_pickle.callback(), false)),
+              static_cast<int>(pickle->size()));
+    entry->Close();
+
+    // 2. Make it eligible
+    auto response_info = std::make_unique<net::HttpResponseInfo>();
+    response_info->response_time = response_time;
+    response_info->headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+    backend->OnEntryEligibleForSharedCache(kTargetKey,
+                                           GURL("https://example.com/"),
+                                           std::move(response_info), kNik);
+
+    // If we want another entry in the same shared cache (same NIK)
+    if (WithOtherEntry()) {
+      FastForwardBy(base::Seconds(1));
+      base::Time response_time2 = base::Time::Now();
+
+      auto* entry2 = CreateEntryAndWriteData(backend.get(), kOtherKey, data);
+
+      net::HttpResponseInfo response_info_for_pickle2;
+      response_info_for_pickle2.response_time = response_time2;
+      response_info_for_pickle2.headers =
+          base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+      std::unique_ptr<base::Pickle> pickle2 =
+          response_info_for_pickle2.MakePickle(false, false);
+      std::string pickle_data2(reinterpret_cast<const char*>(pickle2->data()),
+                               pickle2->size());
+      auto pickle_buffer2 =
+          base::MakeRefCounted<net::StringIOBuffer>(pickle_data2);
+
+      net::TestCompletionCallback cb_write_pickle2;
+      EXPECT_EQ(cb_write_pickle2.GetResult(entry2->WriteData(
+                    0, 0, pickle_buffer2.get(), pickle2->size(),
+                    cb_write_pickle2.callback(), false)),
+                static_cast<int>(pickle2->size()));
+      entry2->Close();
+
+      auto response_info2 = std::make_unique<net::HttpResponseInfo>();
+      response_info2->response_time = response_time2;
+      response_info2->headers =
+          base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\0\0");
+      backend->OnEntryEligibleForSharedCache(kOtherKey,
+                                             GURL("https://example.com/2"),
+                                             std::move(response_info2), kNik);
+    }
+
+    base::RunLoop process_run_loop;
+    backend->ProcessAllSharedCacheEligibleEntriesForTest(
+        base::ScopedClosureRunner(process_run_loop.QuitClosure()));
+    process_run_loop.Run();
+    backend->RunUntilAllTasksCompleteForTest();
+
+    // After processing, re-open the entries to capture the row IDs.
+    TestEntryResultCompletionCallback cb_open;
+    disk_cache::EntryResult open_result = cb_open.GetResult(
+        backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+    ASSERT_EQ(open_result.net_error(), net::OK);
+    auto* opened_entry = open_result.ReleaseEntry();
+
+    auto* sql_entry = static_cast<SqlEntryImpl*>(opened_entry);
+    auto shared_resource = sql_entry->db_handle()->shared_cache_resource_id();
+    ASSERT_TRUE(shared_resource);
+    out_db_id = shared_resource->db_id;
+    out_row_id1 = shared_resource->row_id;
+    opened_entry->Close();
+
+    if (WithOtherEntry()) {
+      TestEntryResultCompletionCallback cb_open2;
+      disk_cache::EntryResult open_result2 = cb_open2.GetResult(
+          backend->OpenEntry(kOtherKey, net::HIGHEST, cb_open2.callback()));
+      ASSERT_EQ(open_result2.net_error(), net::OK);
+      auto* opened_entry2 = open_result2.ReleaseEntry();
+
+      auto* sql_entry2 = static_cast<SqlEntryImpl*>(opened_entry2);
+      auto shared_resource2 =
+          sql_entry2->db_handle()->shared_cache_resource_id();
+      ASSERT_TRUE(shared_resource2);
+      out_row_id2 = shared_resource2->row_id;
+      opened_entry2->Close();
+    }
+    backend->RunUntilAllTasksCompleteForTest();
+  }
+
+  void VerifySharedCacheDeleted(SqlBackendImpl* backend,
+                                std::optional<SqlSharedCacheDbId> db_id,
+                                std::optional<SqlSharedCacheRowId> row_id) {
+    backend->RunUntilAllTasksCompleteForTest();
+
+    base::FilePath file_path =
+        temp_dir_.GetPath()
+            .AppendASCII(
+                base::StrCat({kSqlBackendSharedCacheIsolatedFileNamePrefix,
+                              base::NumberToString(db_id->value())}))
+            .AddExtension(FILE_PATH_LITERAL(".db"));
+
+    if (WithOtherEntry()) {
+      // DB should still exist
+      EXPECT_TRUE(base::PathExists(file_path));
+
+      // Verify that the target entry (key) does not exist.
+      {
+        base::test::TestFuture<SqlPersistentStore::EntryInfoOrError> future;
+        backend->GetSqlStoreForTest()->OpenEntry(CacheEntryKey(kTargetKey),
+                                                 future.GetCallback());
+        auto result = future.Take();
+        EXPECT_FALSE(result.has_value());
+      }
+
+      // The other remaining entry (key + "2") should still be in shared cache.
+      {
+        base::test::TestFuture<SqlPersistentStore::EntryInfoOrError> future;
+        backend->GetSqlStoreForTest()->OpenEntry(CacheEntryKey(kOtherKey),
+                                                 future.GetCallback());
+        auto result = future.Take();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_TRUE(result->shared_cache_resource_id.has_value());
+      }
+    } else {
+      // Whole DB should be gone
+      EXPECT_TRUE(
+          base::test::RunUntil([&]() { return !base::PathExists(file_path); }));
+    }
+    backend->RunUntilAllTasksCompleteForTest();
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         SqlBackendImplSharedCacheWriteTest,
+                         testing::Bool(),
+                         SqlBackendImplSharedCacheWriteTest::DescribeParams);
+
+TEST_P(SqlBackendImplSharedCacheWriteTest,
+       WriteDataInternalOffsetZeroTruncate) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  SetupSharedCacheEntries(backend, "Data", db_id, row_id1, row_id2);
+
+  // Open the entry again
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  // WriteData at offset 0 and truncate
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("New Data");
+  net::TestCompletionCallback cb_write;
+  EXPECT_EQ(cb_write.GetResult(entry->WriteData(
+                1, 0, buffer.get(), buffer->size(), cb_write.callback(), true)),
+            static_cast<int>(buffer->size()));
+
+  entry->Close();
+
+  VerifySharedCacheDeleted(backend.get(), db_id, row_id1);
+}
+
+TEST_P(SqlBackendImplSharedCacheWriteTest, WriteDataInternalCopySmall) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  // Data < 16KB
+  SetupSharedCacheEntries(backend, "Small Data", db_id, row_id1, row_id2);
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  // WriteData NOT offset 0 && truncate
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("Append");
+  net::TestCompletionCallback cb_write;
+  EXPECT_EQ(
+      cb_write.GetResult(entry->WriteData(1, 5, buffer.get(), buffer->size(),
+                                          cb_write.callback(), false)),
+      static_cast<int>(buffer->size()));
+
+  const std::string expected_data = "SmallAppend";
+  EXPECT_EQ(entry->GetDataSize(1), static_cast<int>(expected_data.size()));
+  auto read_buffer =
+      base::MakeRefCounted<net::IOBufferWithSize>(expected_data.size());
+  net::TestCompletionCallback cb_read;
+  EXPECT_EQ(
+      cb_read.GetResult(entry->ReadData(
+          1, 0, read_buffer.get(), read_buffer->size(), cb_read.callback())),
+      static_cast<int>(expected_data.size()));
+  EXPECT_EQ(std::string_view(read_buffer->data(), read_buffer->size()),
+            expected_data);
+
+  entry->Close();
+
+  VerifySharedCacheDeleted(backend.get(), db_id, row_id1);
+}
+
+TEST_P(SqlBackendImplSharedCacheWriteTest, WriteDataInternalCopyLarge) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  // Data > 16KB to trigger multiple copy iterations
+  std::string large_data(20 * 1024, '\0');
+  for (size_t i = 0; i < large_data.size(); ++i) {
+    large_data[i] = static_cast<char>('a' + (i % 26));
+  }
+  SetupSharedCacheEntries(backend, large_data, db_id, row_id1, row_id2);
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  // WriteData NOT offset 0 && truncate
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("Append");
+  net::TestCompletionCallback cb_write;
+  EXPECT_EQ(cb_write.GetResult(entry->WriteData(1, large_data.size(),
+                                                buffer.get(), buffer->size(),
+                                                cb_write.callback(), false)),
+            static_cast<int>(buffer->size()));
+
+  const std::string expected_large_data = large_data + "Append";
+  EXPECT_EQ(entry->GetDataSize(1),
+            static_cast<int>(expected_large_data.size()));
+  auto read_buffer_large =
+      base::MakeRefCounted<net::IOBufferWithSize>(expected_large_data.size());
+  net::TestCompletionCallback cb_read_large;
+  EXPECT_EQ(cb_read_large.GetResult(entry->ReadData(
+                1, 0, read_buffer_large.get(), read_buffer_large->size(),
+                cb_read_large.callback())),
+            static_cast<int>(expected_large_data.size()));
+  EXPECT_EQ(
+      std::string_view(read_buffer_large->data(), read_buffer_large->size()),
+      expected_large_data);
+
+  entry->Close();
+
+  VerifySharedCacheDeleted(backend.get(), db_id, row_id1);
+}
+
+TEST_P(SqlBackendImplSharedCacheWriteTest,
+       CopySharedCacheToBlobTableInFlightModification) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  SetupSharedCacheEntries(backend, "Small Data", db_id, row_id1, row_id2);
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  // Post `OpenNextEntry` on the iterator beforehand.
+  // Then calling `WriteData` creates a scenario where the iterator's DB record
+  // lookup and entry instantiation happen asynchronously while the background
+  // copy operation (`CopySharedCacheToBlobTableAndWrite`) is in progress.
+  auto iter = backend->CreateIterator();
+  TestEntryResultCompletionCallback cb_next1;
+  EntryResult result_iter = iter->OpenNextEntry(cb_next1.callback());
+
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("Append");
+  base::test::TestFuture<int> write_future;
+  std::ignore = entry->WriteData(1, 10, buffer.get(), buffer->size(),
+                                 write_future.GetCallback(), false);
+  entry->Close();
+
+  // Retrieve the result of the iterator's open operation.
+  result_iter = cb_next1.GetResult(std::move(result_iter));
+  ASSERT_THAT(result_iter.net_error(), IsOk());
+  entry = result_iter.ReleaseEntry();
+  // When WithOtherEntry() is true, another entry in the shared cache might be
+  // returned first, so advance the iterator until we reach `kTargetKey`.
+  if (entry->GetKey() != kTargetKey) {
+    entry->Close();
+    TestEntryResultCompletionCallback cb_next2;
+    result_iter = iter->OpenNextEntry(cb_next2.callback());
+    result_iter = cb_next2.GetResult(std::move(result_iter));
+    ASSERT_THAT(result_iter.net_error(), IsOk());
+    entry = result_iter.ReleaseEntry();
+  }
+  EXPECT_EQ(entry->GetKey(), std::string(kTargetKey));
+
+  // Verify that `InFlightEntryModification` is preserved and applied during
+  // `CopySharedCacheToBlobTableAndWrite`, so the `body_end` of the entry opened
+  // by the iterator reflects the written data size (10 + 6 = 16).
+  EXPECT_EQ(entry->GetDataSize(1), 16);
+
+  entry->Close();
+
+  EXPECT_EQ(write_future.Get(), static_cast<int>(buffer->size()));
+
+  VerifySharedCacheDeleted(backend.get(), db_id, row_id1);
+}
+
+TEST_P(SqlBackendImplSharedCacheWriteTest,
+       CopySharedCacheToBlobTableAbortOnBackendDestruction) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  SetupSharedCacheEntries(backend, "Small Data", db_id, row_id1, row_id2);
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("Append");
+  base::test::TestFuture<int> write_future;
+  std::ignore = entry->WriteData(1, 5, buffer.get(), buffer->size(),
+                                 write_future.GetCallback(), false);
+
+  entry->Close();
+  backend.reset();
+
+  EXPECT_EQ(write_future.Get(), net::ERR_ABORTED);
+}
+
+TEST_P(SqlBackendImplSharedCacheWriteTest,
+       CopySharedCacheToBlobTableDbHandleHasError) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  SetupSharedCacheEntries(backend, "Small Data", db_id, row_id1, row_id2);
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  auto* sql_entry = static_cast<SqlEntryImpl*>(entry);
+  sql_entry->db_handle()->MarkAsErrorOccurred(
+      SqlPersistentStore::Error::kFailedForTesting);
+
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("Append");
+  net::TestCompletionCallback cb_write;
+  EXPECT_EQ(
+      cb_write.GetResult(entry->WriteData(1, 5, buffer.get(), buffer->size(),
+                                          cb_write.callback(), false)),
+      net::ERR_FAILED);
+
+  entry->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+}
+
+TEST_P(SqlBackendImplSharedCacheWriteTest,
+       CopySharedCacheToBlobTableReadFromSharedCacheFailure) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  SetupSharedCacheEntries(backend, "Small Data", db_id, row_id1, row_id2);
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  // Set invalid shared_cache_resource_id so ReadFromSharedCache fails with
+  // kNotFound.
+  auto* sql_entry = static_cast<SqlEntryImpl*>(entry);
+  sql_entry->db_handle()->set_shared_cache_resource_id(SqlSharedCacheResourceId(
+      SqlSharedCacheDbId(99999), SqlSharedCacheRowId(99999)));
+
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("Append");
+  net::TestCompletionCallback cb_write;
+  EXPECT_EQ(
+      cb_write.GetResult(entry->WriteData(1, 5, buffer.get(), buffer->size(),
+                                          cb_write.callback(), false)),
+      net::ERR_FAILED);
+  EXPECT_TRUE(sql_entry->db_handle()->GetError().has_value());
+
+  entry->Close();
+  backend->RunUntilAllTasksCompleteForTest();
+}
+
+TEST_P(SqlBackendImplSharedCacheWriteTest,
+       CopySharedCacheToBlobTableWriteToBlobTableFailure) {
+  auto backend = CreateBackendAndInit();
+
+  std::optional<SqlSharedCacheDbId> db_id;
+  std::optional<SqlSharedCacheRowId> row_id1;
+  std::optional<SqlSharedCacheRowId> row_id2;
+
+  SetupSharedCacheEntries(backend, "Small Data", db_id, row_id1, row_id2);
+
+  TestEntryResultCompletionCallback cb_open;
+  disk_cache::EntryResult open_result = cb_open.GetResult(
+      backend->OpenEntry(kTargetKey, net::HIGHEST, cb_open.callback()));
+  ASSERT_EQ(open_result.net_error(), net::OK);
+  auto* entry = open_result.ReleaseEntry();
+
+  // Force store to simulate DB failure so WriteEntryData fails.
+  backend->GetSqlStoreForTest()->SetSimulateDbFailureForTesting(true);
+
+  auto buffer = base::MakeRefCounted<net::StringIOBuffer>("Append");
+  net::TestCompletionCallback cb_write;
+  EXPECT_EQ(
+      cb_write.GetResult(entry->WriteData(1, 5, buffer.get(), buffer->size(),
+                                          cb_write.callback(), false)),
+      net::ERR_FAILED);
+  auto* sql_entry = static_cast<SqlEntryImpl*>(entry);
+  EXPECT_TRUE(sql_entry->db_handle()->GetError().has_value());
+
+  entry->Close();
+  backend->RunUntilAllTasksCompleteForTest();
 }
 
 }  // namespace

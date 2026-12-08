@@ -35,15 +35,15 @@ using TrustTokenAttributeParsingSuccess =
 INSTANTIATE_TEST_SUITE_P(
     WithIssuanceParams,
     TrustTokenAttributeParsingSuccess,
-    ::testing::ValuesIn(network::kIssuanceTrustTokenTestParameters));
+    ::testing::ValuesIn(network::GetIssuanceTrustTokenTestParameters()));
 INSTANTIATE_TEST_SUITE_P(
     WithRedemptionParams,
     TrustTokenAttributeParsingSuccess,
-    ::testing::ValuesIn(network::kRedemptionTrustTokenTestParameters));
+    ::testing::ValuesIn(network::GetRedemptionTrustTokenTestParameters()));
 INSTANTIATE_TEST_SUITE_P(
     WithSigningParams,
     TrustTokenAttributeParsingSuccess,
-    ::testing::ValuesIn(network::kSigningTrustTokenTestParameters));
+    ::testing::ValuesIn(network::GetSigningTrustTokenTestParameters()));
 
 // Test roundtrip serializations-then-deserializations for a collection of test
 // cases covering all possible values of all enum attributes, and all
@@ -51,7 +51,6 @@ INSTANTIATE_TEST_SUITE_P(
 // attributes.
 TEST_P(TrustTokenAttributeParsingSuccess, Roundtrip) {
   network::mojom::TrustTokenParams network_expectation;
-  std::string input;
 
   network::TrustTokenParametersAndSerialization
       expected_params_and_serialization =
@@ -63,7 +62,7 @@ TEST_P(TrustTokenAttributeParsingSuccess, Roundtrip) {
           std::move(expected_params_and_serialization.params));
 
   std::unique_ptr<JSONValue> json_value = ParseJSON(
-      String::FromUTF8(expected_params_and_serialization.serialized_params));
+      String::FromUtf8(expected_params_and_serialization.serialized_params));
   ASSERT_TRUE(json_value);
   auto result = TrustTokenParamsFromJson(std::move(json_value));
   ASSERT_TRUE(result);

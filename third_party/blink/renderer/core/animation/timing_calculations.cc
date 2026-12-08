@@ -16,20 +16,6 @@ inline bool EndsOnIterationBoundary(double iteration_count,
   return !fmod(iteration_count + iteration_start, 1);
 }
 
-void RecordBoundaryMisalignment(AnimationTimeDelta misalignment) {
-  // Animations require 1 microsecond precision. For a scroll-based animation,
-  // percentages are internally converted to time. The animation duration in
-  // microseconds is 16 * (range in pixels).
-  // Refer to cc/animations/scroll_timeline.h for details.
-  //
-  // It is not particularly meaningful to report the misalignment as a time
-  // since there is no dependency on having a high resolution timer. Instead,
-  // we convert back to 16ths of a pixel by scaling accordingly.
-  int sample = std::round<int>(misalignment.InMicrosecondsF());
-  UMA_HISTOGRAM_EXACT_LINEAR("Blink.Animation.SDA.BoundaryMisalignment", sample,
-                             64);
-}
-
 }  // namespace
 
 double TimingCalculations::TimingCalculationEpsilon() {
@@ -115,10 +101,6 @@ Timing::Phase TimingCalculations::CalculatePhase(
   }
 
   if (local_time.value() < before_active_boundary_time) {
-    if (normalized.is_start_boundary_aligned) {
-      RecordBoundaryMisalignment(before_active_boundary_time -
-                                 local_time.value());
-    }
     return Timing::kPhaseBefore;
   }
   if (((direction == Timing::AnimationDirection::kBackwards ||
@@ -137,10 +119,6 @@ Timing::Phase TimingCalculations::CalculatePhase(
     local_time = active_after_boundary_time;
   }
   if (local_time.value() > active_after_boundary_time) {
-    if (normalized.is_end_boundary_aligned) {
-      RecordBoundaryMisalignment(local_time.value() -
-                                 active_after_boundary_time);
-    }
     return Timing::kPhaseAfter;
   }
   if (((direction == Timing::AnimationDirection::kForwards ||
@@ -342,6 +320,17 @@ std::optional<double> TimingCalculations::CalculateDirectedProgress(
                                        : 1 - simple_iteration_progress.value();
 }
 
+// The "before flag" step in
+// https://w3.org/TR/web-animations-1/#calculating-the-transformed-progress.
+TimingFunction::LimitDirection TimingCalculations::LimitDirectionForPhase(
+    Timing::Phase phase,
+    bool is_current_direction_forward) {
+  bool before = is_current_direction_forward ? phase == Timing::kPhaseBefore
+                                             : phase == Timing::kPhaseAfter;
+  return before ? TimingFunction::LimitDirection::LEFT
+               : TimingFunction::LimitDirection::RIGHT;
+}
+
 // https://w3.org/TR/web-animations-1/#calculating-the-transformed-progress
 std::optional<double> TimingCalculations::CalculateTransformedProgress(
     Timing::Phase phase,
@@ -352,14 +341,8 @@ std::optional<double> TimingCalculations::CalculateTransformedProgress(
     return std::nullopt;
   }
 
-  // Set the before flag to indicate if at the leading edge of an iteration.
-  // This is used to determine if the left or right limit should be used if at a
-  // discontinuity in the timing function.
-  bool before = is_current_direction_forward ? phase == Timing::kPhaseBefore
-                                             : phase == Timing::kPhaseAfter;
   TimingFunction::LimitDirection limit_direction =
-      before ? TimingFunction::LimitDirection::LEFT
-             : TimingFunction::LimitDirection::RIGHT;
+      LimitDirectionForPhase(phase, is_current_direction_forward);
 
   // Snap boundaries to correctly render step timing functions at 0 and 1.
   // (crbug.com/949373)

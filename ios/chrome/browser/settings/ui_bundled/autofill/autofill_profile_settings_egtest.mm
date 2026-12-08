@@ -4,19 +4,16 @@
 
 #import <XCTest/XCTest.h>
 
-#import "base/ios/ios_util.h"
 #import "base/test/ios/wait_util.h"
-#import "components/autofill/core/common/autofill_features.h"
-#import "components/autofill/ios/common/features.h"
 #import "components/policy/policy_constants.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
-#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/autofill/ui_bundled/address_editor/autofill_constants.h"
 #import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
+#import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/browser/shared/public/snackbar/snackbar_constants.h"
 #import "ios/chrome/browser/shared/ui/elements/activity_overlay_egtest_util.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
@@ -28,17 +25,15 @@
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ui/base/l10n/l10n_util.h"
-#import "ui/strings/grit/ui_strings.h"
 
 using chrome_test_util::ButtonWithAccessibilityLabel;
-using chrome_test_util::ButtonWithAccessibilityLabelId;
 using chrome_test_util::NavigationBarDoneButton;
+using chrome_test_util::NavigationBarEditButton;
 using chrome_test_util::SearchBar;
 using chrome_test_util::SettingsDoneButton;
 using chrome_test_util::SettingsMenuBackButton;
 using chrome_test_util::SettingsToolbarAddButton;
 using chrome_test_util::SettingsToolbarEditButton;
-using chrome_test_util::TabGridEditButton;
 using policy_test_utils::SetPolicy;
 
 namespace {
@@ -50,14 +45,6 @@ constexpr base::TimeDelta kSnackbarAppearanceTimeout = base::Seconds(5);
 
 NSString* const kProfileLabel = @"John H. Doe, 666 Erebus St.";
 NSString* const kHomeProfileLabel = @"John H. Doe, 666 Erebus St., Home";
-
-// Return the edit button from the navigation bar.
-id<GREYMatcher> NavigationBarEditButton() {
-  return grey_allOf(
-      ButtonWithAccessibilityLabelId(IDS_IOS_NAVIGATION_BAR_EDIT_BUTTON),
-      grey_not(TabGridEditButton()),
-      grey_not(grey_accessibilityTrait(UIAccessibilityTraitNotEnabled)), nil);
-}
 
 // Matcher for a country entry with the given accessibility label.
 id<GREYMatcher> CountryEntry(NSString* label) {
@@ -87,10 +74,10 @@ id<GREYMatcher> EditCellButton() {
   return grey_accessibilityID(kAutofillEditButtonCellId);
 }
 
-// Matcher for the navigation bar title of the "Adresses and more" page.
-id<GREYMatcher> AddressesAndMoreNavBarTitle() {
+// Matcher for the navigation bar title of the "Contact info" page.
+id<GREYMatcher> ContactInfoNavBarTitle() {
   return grey_allOf(
-      grey_text(l10n_util::GetNSString(IDS_AUTOFILL_ADDRESSES_SETTINGS_TITLE)),
+      grey_text(l10n_util::GetNSString(IDS_AUTOFILL_CONTACT_INFO_TITLE)),
       grey_kindOfClass([UILabel class]),
       grey_ancestor(grey_kindOfClass([UINavigationBar class])), nil);
 }
@@ -120,21 +107,6 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
   [AutofillAppInterface clearProfilesStore];
 }
 
-- (AppLaunchConfiguration)appConfigurationForTestCase {
-  AppLaunchConfiguration config = [super appConfigurationForTestCase];
-
-  if ([self isRunningTest:@selector(testHomeAndWorkProfileEditPage)] ||
-      [self isRunningTest:@selector(testHomeAndWorkProfileDeleteOnEdit)] ||
-      [self isRunningTest:@selector(testHomeAndWorkProfileRemove)] ||
-      [self isRunningTest:@selector(testConfirmationShownOnDeletion)] ||
-      [self isRunningTest:@selector(testConfirmationShownOnSwipeToDelete)]) {
-    config.features_enabled.push_back(
-        autofill::features::kAutofillEnableSupportForHomeAndWork);
-  }
-
-  return config;
-}
-
 - (void)tearDownHelper {
   [AutofillAppInterface clearProfilesStore];
   [super tearDownHelper];
@@ -144,7 +116,15 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
 - (void)openAutofillProfilesSettings {
   [ChromeEarlGreyUI openSettingsMenu];
   [ChromeEarlGreyUI
-      tapSettingsMenuButton:chrome_test_util::AddressesAndMoreButton()];
+      tapSettingsMenuButton:grey_accessibilityID(
+                                kSettingsAutofillAndPasswordsCellId)];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::AddressesAndMoreButton()];
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::AddressesAndMoreButton()]
+      performAction:grey_tap()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::SettingsProfileMatcher()];
 }
 
 // Helper to open the settings page for the Autofill profile with `label`.
@@ -153,12 +133,16 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
 
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(label)]
       performAction:grey_tap()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      grey_accessibilityID(kAutofillProfileEditTableViewId)];
 }
 
 // Close the settings.
 - (void)exitSettingsMenu {
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:SettingsDoneButton()];
   [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
       performAction:grey_tap()];
   // Wait for UI components to finish loading.
@@ -227,8 +211,7 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
 }
 
 // Test that the page for viewing Autofill profile details is accessible.
-// TODO(crbug.com/413107639): Test is flaky.
-- (void)FLAKY_testAccessibilityOnAutofillProfileViewPage {
+- (void)testAccessibilityOnAutofillProfileViewPage {
   [AutofillAppInterface saveExampleProfile];
   [self openEditProfile:kProfileLabel];
 
@@ -238,6 +221,8 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
 
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      grey_accessibilityID(kAutofillProfileTableViewID)];
   [self exitSettingsMenu];
 }
 
@@ -521,21 +506,21 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
 
-  // Wait for the "Addresses and more" page before exiting the Settings menu
-  // using the navigation back button. This is to avoid a racing condition where
-  // the back button matcher is determined before the settings page actually
-  // changed which ends up picking a matcher for the previous page instead of
-  // the new page to be loaded.
+  // Wait for the "Contact info" page before exiting the Settings menu using the
+  // navigation back button. This is to avoid a racing condition where the back
+  // button matcher is determined before the settings page actually changed
+  // which ends up picking a matcher for the previous page instead of the new
+  // page to be loaded.
   ConditionBlock wait_for_appearance = ^{
     NSError* error = nil;
-    [[EarlGrey selectElementWithMatcher:AddressesAndMoreNavBarTitle()]
+    [[EarlGrey selectElementWithMatcher:ContactInfoNavBarTitle()]
         assertWithMatcher:grey_sufficientlyVisible()
                     error:&error];
     return error == nil;
   };
   GREYAssert(base::test::ios::WaitUntilConditionOrTimeout(base::Seconds(1),
                                                           wait_for_appearance),
-             @"\"Addresses and more\" page did not appear.");
+             @"\"Contact info\" page did not appear.");
 
   [self exitSettingsMenu];
 }
@@ -708,8 +693,7 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
 }
 
 // Tests that the local profile is migrated to account.
-// TODO(crbug.com/435334012): Reenable this test.
-- (void)FLAKY_testMigrateToAccount {
+- (void)testMigrateToAccount {
   [SigninEarlGrey signinWithFakeIdentity:[FakeSystemIdentity fakeIdentity1]];
   [AutofillAppInterface saveExampleProfile];
   [self
@@ -737,9 +721,19 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
   // Go back to the list view page.
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
+
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:grey_accessibilityID(
+                                              kAutofillProfileTableViewID)];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:grey_accessibilityLabel(
+                                                          kProfileLabel)];
   // Open the profile view.
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(kProfileLabel)]
       performAction:grey_tap()];
+
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:grey_accessibilityID(
+                                              kAutofillProfileEditTableViewId)];
 
   id<GREYMatcher> accountProfileFooterMatcher =
       grey_text(l10n_util::GetNSStringF(
@@ -776,6 +770,8 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
       performAction:grey_replaceText(@"")];
 
   // Save the profile.
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:NavigationBarDoneButton()];
   [[EarlGrey selectElementWithMatcher:NavigationBarDoneButton()]
       performAction:grey_tap()];
 
@@ -793,6 +789,8 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
       performAction:grey_replaceText(@"New York")];
 
   // Save the profile.
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:NavigationBarDoneButton()];
   [[EarlGrey selectElementWithMatcher:NavigationBarDoneButton()]
       performAction:grey_tap()];
 
@@ -812,6 +810,8 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
   // Go back to the list view page.
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
+  [self
+      scrollDownWithMatcher:grey_accessibilityID(kAutofillProfileTableViewID)];
   // Open the profile view.
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(kProfileLabel)]
       performAction:grey_tap()];
@@ -837,6 +837,9 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
   [AutofillAppInterface saveExampleHomeAndWorkAccountProfile];
 
   [self openProfileListInEditMode];
+  [self
+      scrollDownWithMatcher:grey_accessibilityID(kAutofillProfileTableViewID)];
+
   [[EarlGrey
       selectElementWithMatcher:grey_accessibilityLabel(
                                    [AutofillAppInterface exampleProfileName])]
@@ -867,6 +870,8 @@ id<GREYMatcher> TextFieldWithLabel(NSString* textFieldLabel) {
   [AutofillAppInterface saveExampleHomeAndWorkAccountProfile];
 
   [self openProfileListInEditMode];
+  [self
+      scrollDownWithMatcher:grey_accessibilityID(kAutofillProfileTableViewID)];
   [[EarlGrey
       selectElementWithMatcher:grey_accessibilityLabel(
                                    [AutofillAppInterface exampleProfileName])]

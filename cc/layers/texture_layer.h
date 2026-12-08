@@ -81,13 +81,20 @@ class CC_EXPORT TextureLayer : public Layer {
     bool is_lost_ = false;
   };
 
-  static scoped_refptr<TextureLayer> Create(TextureLayerClient* client);
+  enum class PrepareResourceBehavior { kDuringLayerUpdate, kAfterPaintEvent };
+
+  static scoped_refptr<TextureLayer> Create(
+      TextureLayerClient* client,
+      PrepareResourceBehavior prepare_resource_behavior =
+          PrepareResourceBehavior::kDuringLayerUpdate);
 
   TextureLayer(const TextureLayer&) = delete;
   TextureLayer& operator=(const TextureLayer&) = delete;
 
-  // Resets the client, which also resets the texture.
-  void ClearClient();
+  // Resets the client, which also resets the texture (unless called while
+  // attached during `LayerTreeHost::in_will_commit()`, in which case only the
+  // client pointer is cleared).
+  void ClearClient() override;
 
   // Resets the texture.
   void ClearTexture();
@@ -114,6 +121,8 @@ class CC_EXPORT TextureLayer : public Layer {
   void SetLayerTreeHost(LayerTreeHost* layer_tree_host) override;
   bool RequiresSetNeedsDisplayOnHdrHeadroomChange() const override;
   bool Update() override;
+  bool MayUpdateAfterPaintEvent() const override;
+  bool UpdateAfterPaintEvent() override;
   bool IsSnappedToPixelGridInTarget() const override;
 
   const viz::TransferableResource current_transferable_resource() const {
@@ -127,13 +136,12 @@ class CC_EXPORT TextureLayer : public Layer {
   }
 
  protected:
-  explicit TextureLayer(TextureLayerClient* client);
+  explicit TextureLayer(TextureLayerClient* client,
+                        PrepareResourceBehavior prepare_resource_behavior);
   ~TextureLayer() override;
-  void PushDirtyPropertiesTo(
-      LayerImpl* layer,
-      uint8_t dirty_flag,
-      const CommitState& commit_state,
-      const ThreadUnsafeCommitState& unsafe_state) override;
+  void PushDirtyPropertiesTo(LayerImpl* layer,
+                             uint8_t dirty_flag,
+                             CommitState& commit_state) override;
   bool HasDrawableContent() const override;
 
  private:
@@ -152,6 +160,8 @@ class CC_EXPORT TextureLayer : public Layer {
   // [bottom left, top left, top right, bottom right]
   ProtectedSequenceReadable<bool> blend_background_color_;
   ProtectedSequenceReadable<bool> force_texture_to_opaque_;
+
+  const PrepareResourceBehavior prepare_resource_behavior_;
 
   ProtectedSequenceWritable<scoped_refptr<TransferableResourceHolder>>
       resource_holder_;

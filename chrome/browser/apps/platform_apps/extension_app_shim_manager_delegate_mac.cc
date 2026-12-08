@@ -5,19 +5,19 @@
 #include "chrome/browser/apps/platform_apps/extension_app_shim_manager_delegate_mac.h"
 
 #include <memory>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "apps/launcher.h"
-#include "base/containers/adapters.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/apps/app_shim/app_shim_termination_manager.h"
 #include "chrome/browser/apps/platform_apps/app_window_registry_util.h"
 #include "chrome/browser/apps/platform_apps/platform_app_launch.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/extensions/app_launch_params.h"
 #include "chrome/browser/ui/extensions/extension_enable_flow.h"
 #include "chrome/browser/ui/extensions/extension_enable_flow_delegate.h"
@@ -36,6 +36,7 @@
 #include "extensions/browser/launch_util.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension_id.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 using extensions::AppWindowRegistry;
 using extensions::Extension;
@@ -106,7 +107,7 @@ bool ExtensionAppShimManagerDelegate::ShowAppWindows(
     const webapps::AppId& app_id) {
   AppWindowList windows =
       AppWindowRegistry::Get(profile)->GetAppWindowsForApp(app_id);
-  for (extensions::AppWindow* window : base::Reversed(windows)) {
+  for (extensions::AppWindow* window : std::views::reverse(windows)) {
     if (window)
       window->GetBaseWindow()->Show();
   }
@@ -163,7 +164,7 @@ bool ExtensionAppShimManagerDelegate::AppUsesRemoteCocoa(
   if (!extension->is_hosted_app())
     return false;
 
-  // https://crbug.com/1086824
+  // https://crbug.com/40694497
   return extension->id() == extension_misc::kYoutubeAppId ||
          extension->id() == extension_misc::kGoogleDriveAppId ||
          extension->id() == extension_misc::kGmailAppId;
@@ -191,7 +192,7 @@ void ExtensionAppShimManagerDelegate::LaunchApp(
   base::ScopedClosureRunner run_launch_finished(
       std::move(launch_finished_callback));
   const Extension* extension = MaybeGetAppExtension(profile, app_id);
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M161);
   extensions::RecordAppLaunchType(extension_misc::APP_LAUNCH_CMD_LINE_APP,
                                   extension->GetType());
 
@@ -200,7 +201,7 @@ void ExtensionAppShimManagerDelegate::LaunchApp(
 
   if (extension->is_hosted_app()) {
     auto params = CreateAppLaunchParamsUserContainer(
-        profile, extension, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+        profile, extension, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         apps::LaunchSource::kFromCommandLine);
     params.launch_files = files;
     web_app::LaunchExtensionOrWebApp(profile, std::move(params),
@@ -226,7 +227,7 @@ void ExtensionAppShimManagerDelegate::LaunchShim(
     apps::ShimLaunchedCallback launched_callback,
     apps::ShimTerminatedCallback terminated_callback) {
   const Extension* extension = MaybeGetAppExtension(profile, app_id);
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M161);
   // Only force recreation of shims when RemoteViews is in use (that is, for
   // PWAs). Otherwise, shims may be created unexpectedly.
   // https://crbug.com/41446487

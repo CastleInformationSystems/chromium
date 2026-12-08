@@ -22,6 +22,7 @@
 #include "content/public/browser/service_worker_external_request_timeout_type.h"
 #include "content/public/browser/service_worker_registration_information.h"
 #include "content/public/browser/service_worker_running_info.h"
+#include "content/public/common/child_process_id.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
 #include "third_party/blink/public/common/messaging/transferable_message.h"
 #include "third_party/blink/public/common/service_worker/extended_service_worker_status_code.h"
@@ -54,6 +55,7 @@ namespace content {
 class ServiceWorkerContext;
 class ServiceWorkerContextObserver;
 
+struct GlobalRenderFrameHostId;
 struct ServiceWorkerRunningInfo;
 struct StorageUsageInfo;
 
@@ -103,24 +105,41 @@ class ServiceWorkerContextObserverSynchronous : public base::CheckedObserver {
   virtual void OnRegistrationStoredSync(int64_t registration_id,
                                         const GURL& scope) {}
 
+  // Called after a service worker registration with `registration_id` and
+  // `scope` is deleted (e.g., due to unregistration).
+  virtual void OnRegistrationDeletedSync(int64_t registration_id,
+                                         const GURL& scope) {}
+
   // Called after the message to start the service worker has been sent.
   virtual void OnStartWorkerMessageSentSync(int64_t version_id,
                                             const GURL& scope) {}
 
   // Called when a console message is reported for the service worker with id
   // |version_id|.
-  virtual void OnReportConsoleMessageSync(int render_process_id,
+  virtual void OnReportConsoleMessageSync(ChildProcessId render_process_id,
                                           int64_t version_id,
                                           const GURL& scope,
                                           const ConsoleMessage& message) {}
 
   // Called when the service worker with id `version_id` will be stopped.
-  virtual void OnStoppingSync(int64_t version_id, const GURL& scope) {}
+  virtual void OnStoppingSync(
+      int64_t version_id,
+      const GURL& scope,
+      const blink::ServiceWorkerToken& service_worker_token) {}
   // Called when the service worker with id `version_id` has stopped running.
-  virtual void OnStoppedSync(int64_t version_id, const GURL& scope) {}
+  virtual void OnStoppedSync(
+      int64_t version_id,
+      const GURL& scope,
+      const blink::ServiceWorkerToken& service_worker_token) {}
 
   // Called when `context` is destroyed. Observers must no longer use |context|.
   virtual void OnDestructSync(ServiceWorkerContext* context) {}
+
+  // Called after `context` wipes all stored data to recover from storage
+  // corruption. Existing registrations are deleted without
+  // `OnRegistrationDeletedSync()` notifications, and `context` is ready to
+  // accept new registrations.
+  virtual void OnStorageWipedSync(ServiceWorkerContext* context) {}
 
   // Called before the URLLoaderFactory used to fetch the worker script is
   // constructed.
@@ -164,7 +183,7 @@ class CONTENT_EXPORT ServiceWorkerContext {
 
   using StartWorkerCallback =
       base::OnceCallback<void(int64_t version_id,
-                              int process_id,
+                              ChildProcessId process_id,
                               int thread_id,
                               const blink::ServiceWorkerToken& token)>;
 
@@ -200,6 +219,7 @@ class CONTENT_EXPORT ServiceWorkerContext {
       const GURL& script_url,
       const blink::StorageKey& key,
       const blink::mojom::ServiceWorkerRegistrationOptions& options,
+      GlobalRenderFrameHostId requesting_frame_id,
       StatusCodeCallback callback) = 0;
 
   // Equivalent to calling ServiceWorkerRegistration#unregister on the

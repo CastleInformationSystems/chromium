@@ -11,23 +11,27 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/lazy_instance.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/types/expected_macros.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
 #include "components/supervised_user/core/common/buildflags.h"
 #include "components/supervised_user/core/common/features.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/common/url_constants.h"
 #include "extensions/browser/api/extensions_api_client.h"
 #include "extensions/browser/api/management/management_api_constants.h"
+#include "extensions/browser/blocklist_extension_prefs.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_dialog_auto_confirm.h"
@@ -35,27 +39,32 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
+#include "extensions/browser/manifest_v2_handler.h"
 #include "extensions/browser/requirements_checker.h"
+#include "extensions/browser/supervised_extension_approval_result.h"
 #include "extensions/browser/supervised_user_extensions_delegate.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/api/management.h"
 #include "extensions/common/error_utils.h"
+#include "extensions/common/event_args.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_id.h"
+#include "extensions/common/extension_set.h"
 #include "extensions/common/extension_urls.h"
 #include "extensions/common/icons/extension_icon_set.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/manifest_handlers/description_info.h"
 #include "extensions/common/manifest_handlers/icons_handler.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 #include "extensions/common/manifest_handlers/offline_enabled_info.h"
 #include "extensions/common/manifest_handlers/options_page_info.h"
 #include "extensions/common/manifest_handlers/replacement_apps.h"
-#include "extensions/common/manifest_url_handlers.h"
+#include "extensions/common/manifest_handlers/version_name_info.h"
 #include "extensions/common/mojom/context_type.mojom.h"
 #include "extensions/common/permissions/permission_message.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/url_pattern.h"
-#include "services/data_decoder/public/cpp/data_decoder.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -71,6 +80,8 @@ namespace extensions {
 namespace management = api::management;
 
 namespace {
+
+constexpr char kChromeUIExtensionsHost[] = "extensions";
 
 using ExtensionInfoList = std::vector<management::ExtensionInfo>;
 using IconInfoList = std::vector<management::IconInfo>;
@@ -134,10 +145,8 @@ management::ExtensionInfo CreateExtensionInfo(
   info.enabled = registry->enabled_extensions().Contains(info.id);
   info.offline_enabled = OfflineEnabledInfo::IsOfflineEnabled(&extension);
   info.version = extension.VersionString();
-  if (!extension.version_name().empty()) {
-    info.version_name = extension.version_name();
-  }
-  info.description = extension.description();
+  info.version_name = VersionNameInfo::GetVersionName(extension);
+  info.description = DescriptionInfo::GetDescription(extension);
   info.options_url = OptionsPageInfo::GetOptionsPage(&extension).spec();
   info.homepage_url = ManifestURL::GetHomepageURL(&extension).spec();
   info.may_disable =
@@ -293,15 +302,6 @@ void AddExtensionInfo(const Extension* source_extension,
         CreateExtensionInfo(source_extension, extension, context));
   }
 }
-
-bool PlatformSupportsApprovalFlowForExtensions() {
-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_WIN)
-  return true;
-#else
-  return false;
-#endif
-}
 }  // namespace
 
 ExtensionFunction::ResponseAction ManagementGetAllFunction::Run() {
@@ -364,46 +364,30 @@ ManagementGetPermissionWarningsByManifestFunction::Run() {
       management::GetPermissionWarningsByManifest::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  data_decoder::DataDecoder::ParseJsonIsolated(
-      params->manifest_str,
-      base::BindOnce(
-          &ManagementGetPermissionWarningsByManifestFunction::OnParse, this));
+  base::JSONReader::Result json_result =
+      base::JSONReader::ReadAndReturnValueWithError(params->manifest_str,
+                                                    base::JSON_PARSE_RFC);
+  if (!json_result.has_value()) {
+    return RespondNow(Error(json_result.error().message));
+  }
 
-  // Matched with a Release() in OnParse().
-  AddRef();
+  const base::DictValue* parsed_manifest = json_result->GetIfDict();
+  if (!parsed_manifest) {
+    return RespondNow(Error(keys::kManifestParseError));
+  }
 
-  // Response is sent async in OnParse().
-  return RespondLater();
-}
+  std::u16string error;
+  scoped_refptr<Extension> extension =
+      Extension::Create(base::FilePath(), ManifestLocation::kInvalidLocation,
+                        *parsed_manifest, Extension::NO_FLAGS, &error);
+  // TODO(lazyboy): Do we need to use |error|?
+  if (!extension) {
+    return RespondNow(Error(keys::kExtensionCreateError));
+  }
 
-void ManagementGetPermissionWarningsByManifestFunction::OnParse(
-    data_decoder::DataDecoder::ValueOrError result) {
-  Respond([&]() -> ResponseValue {
-    ASSIGN_OR_RETURN(
-        base::Value value, std::move(result),
-        [&](std::string error) { return Error(std::move(error)); });
-
-    const base::DictValue* parsed_manifest = value.GetIfDict();
-    if (!parsed_manifest) {
-      return Error(keys::kManifestParseError);
-    }
-
-    std::u16string error;
-    scoped_refptr<Extension> extension =
-        Extension::Create(base::FilePath(), ManifestLocation::kInvalidLocation,
-                          *parsed_manifest, Extension::NO_FLAGS, &error);
-    // TODO(lazyboy): Do we need to use |error|?
-    if (!extension) {
-      return Error(keys::kExtensionCreateError);
-    }
-
-    return ArgumentList(
-        management::GetPermissionWarningsByManifest::Results::Create(
-            CreateWarningsList(extension.get())));
-  }());
-
-  // Matched with AddRef() in Run().
-  Release();
+  return RespondNow(
+      ArgumentList(management::GetPermissionWarningsByManifest::Results::Create(
+          CreateWarningsList(extension.get()))));
 }
 
 ExtensionFunction::ResponseAction ManagementLaunchAppFunction::Run() {
@@ -477,8 +461,7 @@ ExtensionFunction::ResponseAction ManagementSetEnabledFunction::Run() {
     return RespondNow(NoArguments());
   }
 
-  if (PlatformSupportsApprovalFlowForExtensions() &&
-      IsSupervisedExtensionApprovalFlowRequired(target_extension)) {
+  if (IsSupervisedExtensionApprovalFlowRequired(target_extension)) {
     // Either ask for parent permission or notify the child that their parent
     // has disabled this action.
     auto approval_callback = base::BindOnce(
@@ -499,14 +482,22 @@ ExtensionFunction::ResponseAction ManagementSetEnabledFunction::Run() {
 
   // Disable extension.
   if (!should_enable) {
+    disable_reason::DisableReason reason = disable_reason::DISABLE_USER_ACTION;
+    if (extension()) {
+      // If a policy or component extension disables a policy-installed target
+      // extension, use DISABLE_BLOCKED_BY_POLICY so that the disable is
+      // permitted by ManagementPolicy and re-evaluated on startup/policy
+      // refresh. For all other target extensions, use
+      // DISABLE_BY_ANOTHER_EXTENSION so the disabled state persists across
+      // restarts and the user can still re-enable the extension.
+      reason = Manifest::IsPolicyLocation(target_extension->location())
+                   ? disable_reason::DISABLE_BLOCKED_BY_POLICY
+                   : disable_reason::DISABLE_BY_ANOTHER_EXTENSION;
+    }
+
     const ManagementAPIDelegate* delegate = ManagementAPI::GetFactoryInstance()
                                                 ->Get(browser_context())
                                                 ->GetDelegate();
-    auto reason = (extension() &&
-                   (Manifest::IsPolicyLocation(extension()->location()) ||
-                    Manifest::IsComponentLocation(extension()->location())))
-                      ? disable_reason::DISABLE_BLOCKED_BY_POLICY
-                      : disable_reason::DISABLE_USER_ACTION;
     delegate->DisableExtension(browser_context(), extension(), extension_id_,
                                reason);
     return RespondNow(NoArguments());
@@ -517,6 +508,35 @@ ExtensionFunction::ResponseAction ManagementSetEnabledFunction::Run() {
   // Cannot enable policy disabled extensions.
   if (policy->MustRemainDisabled(target_extension, /*reason=*/nullptr)) {
     return RespondNow(Error(keys::kUserCantModifyError, extension_id_));
+  }
+
+  // Only chrome://extensions WebUI (`mojom::ContextType::kWebUi` with no
+  // calling `extension()` and `source_url()` on chrome://extensions) may
+  // re-enable greylisted extensions. All other callers are rejected regardless
+  // of `user_gesture()`.
+  ExtensionPrefs* prefs = ExtensionPrefs::Get(browser_context());
+  const bool is_greylisted =
+      !registry->blocklisted_extensions().Contains(extension_id_) &&
+      !blocklist_prefs::IsExtensionBlocklisted(extension_id_, prefs) &&
+      (prefs->HasDisableReason(extension_id_,
+                               disable_reason::DISABLE_GREYLIST) ||
+       blocklist_prefs::IsExtensionGreylisted(extension_id_, prefs));
+  const bool is_extensions_webui_caller =
+      !extension() && source_context_type() == mojom::ContextType::kWebUi &&
+      source_url().SchemeIs(content::kChromeUIScheme) &&
+      source_url().host() == kChromeUIExtensionsHost;
+  if (!is_extensions_webui_caller && is_greylisted) {
+    return RespondNow(
+        Error(keys::kCannotReEnableGreylistedError, extension_id_));
+  }
+
+  if (extension() &&
+      ExtensionPrefs::Get(browser_context())
+          ->HasDisableReason(extension_id_,
+                             disable_reason::DISABLE_NOT_ALLOWLISTED)) {
+    return RespondNow(
+        Error(keys::kCannotReEnableEnhancedSafeBrowsingDisallowedError,
+              extension_id_));
   }
 
   // Start the various checks needed before enabling an extension.
@@ -613,45 +633,11 @@ void ManagementSetEnabledFunction::CheckManifestV2Deprecation() {
     return;
   }
 
-  ExtensionPrefs* prefs = ExtensionPrefs::Get(browser_context());
-  if (prefs->HasDisableReason(
-          extension_id_,
-          disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION)) {
-    if (!user_gesture()) {
-      FinishEnable(Error(keys::kGestureNeededForMV2DeprecationReEnableError));
-      return;
-    }
-
-    // Show re-enable dialog.
-    const ManagementAPIDelegate* delegate = ManagementAPI::GetFactoryInstance()
-                                                ->Get(browser_context())
-                                                ->GetDelegate();
-    delegate->ShowMv2DeprecationReEnableDialog(
-        browser_context(), GetSenderWebContents(), *extension,
-        base::BindOnce(
-            &ManagementSetEnabledFunction::OnManifestV2DeprecationChecked,
-            this));
-    return;
-  }
-
-  // Call OnManifestV2DeprecationChecked with enable allowed set to true,
-  // since the MV2 deprecation doesn't affect this extension.
-  OnManifestV2DeprecationChecked(/*enable_allowed=*/true);
-}
-
-void ManagementSetEnabledFunction::OnManifestV2DeprecationChecked(
-    bool enable_allowed) {
-  if (!enable_allowed) {
-    FinishEnable(Error(keys::kUserDidNotReEnableError));
-    return;
-  }
-
-  // Extension could have been uninstalled externally while previous check was
-  // happening.
-  const Extension* extension = GetExtension();
-  if (!extension) {
-    FinishEnable(Error(keys::kNoExtensionError));
-    return;
+  auto* mv2_handler = ManifestV2Handler::Get(browser_context());
+  if (mv2_handler) {
+    // This should have been caught earlier as part of the policy-related
+    // checks.
+    CHECK(!mv2_handler->ShouldBlockExtensionEnable(*extension));
   }
 
   // This was the last check in the enable flow. We can now finish enabling
@@ -1195,11 +1181,11 @@ void ManagementEventRouter::BroadcastEvent(
   if (!ShouldExposeViaManagementAPI(*extension)) {
     return;
   }
-  base::ListValue args;
+  auto args = base::MakeRefCounted<EventArgs>();
   if (event_name == management::OnUninstalled::kEventName) {
-    args.Append(extension->id());
+    args->data.Append(extension->id());
   } else {
-    args.Append(
+    args->data.Append(
         CreateExtensionInfo(nullptr, *extension, browser_context_).ToValue());
   }
 

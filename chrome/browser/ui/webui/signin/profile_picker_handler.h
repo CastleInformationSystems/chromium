@@ -41,18 +41,18 @@ enum class ProfilePickerAction {
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/profile/enums.xml:ProfilePickerAction)
 
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-//
-// LINT.IfChange(ProfilePickerOpenAllProfilesButtonAction)
-enum class ProfilePickerOpenAllProfilesButtonAction {
-  kShown = 0,
-  kClicked = 1,
-  kMaxValue = kClicked,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/profile/enums.xml:ProfilePickerOpenAllProfilesButtonAction)
-
 void RecordProfilePickerAction(ProfilePickerAction action);
+
+// Sub-enum of `ProfileOrderUpdateType`. This enum is not directly recorded in
+// metrics; its values are mapped to `ProfileOrderUpdateType` before recording.
+//
+// LINT.IfChange(ProfilePickerOrderUpdateType)
+enum class ProfilePickerOrderUpdateType {
+  kDragAndDrop = 0,
+  kContextMenuButton = 1,
+  kMaxValue = kContextMenuButton,
+};
+// LINT.ThenChange(//chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts:ProfilePickerOrderUpdateType)
 
 // The handler for Javascript messages related to the profile picker main view.
 class ProfilePickerHandler : public content::WebUIMessageHandler,
@@ -113,8 +113,6 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   void HandleLaunchSelectedProfile(bool open_settings,
                                    const base::ListValue& args);
   void HandleLaunchGuestProfile(const base::ListValue& args);
-  void HandleLaunchAllProfiles(const base::ListValue& args);
-  void HandleRecordOpenAllProfilesButtonShown(const base::ListValue& args);
   void HandleAskOnStartupChanged(const base::ListValue& args);
   void HandleRemoveProfile(const base::ListValue& args);
   void HandleGetProfileStatistics(const base::ListValue& args);
@@ -168,6 +166,11 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   void OnProfileIsManagedChanged(const base::FilePath& profile_path) override;
   void OnProfileSupervisedUserIdChanged(
       const base::FilePath& profile_path) override;
+  void OnProfileIsGlicEligibleChanged(
+      const base::FilePath& profile_path) override;
+  void OnProfileAiSubscriptionTierUpdated(const base::FilePath& profile_path,
+                                          int tier) override;
+  void OnProfilesOrderChanged() override;
 
   // content::WebContentsObserver:
   void DidFirstVisuallyNonEmptyPaint() override;
@@ -176,6 +179,9 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   // Sets 'profiles_order_' that is used to freeze the order of the profiles on
   // the picker when it was first shown.
   void SetProfilesOrder(const std::vector<ProfileAttributesEntry*>& entries);
+  // Returns whether `profiles_order_` contains unique and valid indices in
+  // `[0, profiles_order_.size())`.
+  bool IsProfilesOrderValid() const;
 
   // Checks the state of `entry` to determine how to handle the locked state.
   // Either shows an error dialog with the appropriate information, or attempts

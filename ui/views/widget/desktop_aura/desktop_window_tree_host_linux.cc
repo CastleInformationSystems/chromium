@@ -8,15 +8,21 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notimplemented.h"
 #include "base/scoped_observation.h"
+#include "ui/aura/env.h"
+#include "ui/aura/env_input_state_controller.h"
 #include "ui/aura/null_window_targeter.h"
 #include "ui/aura/scoped_window_targeter.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_delegate.h"
+#include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -24,14 +30,22 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
+#include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/linux/linux_ui.h"
+#include "ui/linux/window_frame_provider.h"
+#include "ui/native_theme/native_theme.h"
 #include "ui/platform_window/extensions/wayland_extension.h"
 #include "ui/platform_window/extensions/x11_extension.h"
 #include "ui/platform_window/platform_window.h"
 #include "ui/platform_window/platform_window_init_properties.h"
 #include "ui/platform_window/wm/wm_move_resize_handler.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/window/frame_view_linux.h"
+#include "ui/views/window/frame_view_utils_linux.h"
+#include "ui/views/window/native_frame_view.h"
+#include "ui/views/window/native_frame_view_linux.h"
 
 #if BUILDFLAG(USE_ATK)
 #include "ui/accessibility/platform/atk_util_auralinux.h"
@@ -62,13 +76,15 @@ class SwapWithNewSizeObserverHelper : public ui::CompositorObserver {
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
   void OnCompositingCompleteSwapWithNewSize(ui::Compositor* compositor,
                                             const gfx::Size& size) override {
-    DCHECK(compositor_observation_.IsObservingSource(compositor));
+    CHECK(compositor_observation_.IsObservingSource(compositor),
+          base::NotFatalUntil::M163);
     callback_.Run(size);
   }
 #endif  // BUILDFLAG(SUPPORTS_OZONE_X11)
 
   void OnCompositingShuttingDown(ui::Compositor* compositor) override {
-    DCHECK(compositor_observation_.IsObservingSource(compositor));
+    CHECK(compositor_observation_.IsObservingSource(compositor),
+          base::NotFatalUntil::M163);
     compositor_observation_.Reset();
   }
 
@@ -93,10 +109,54 @@ DesktopWindowTreeHostLinux::DesktopWindowTreeHostLinux(
 
 DesktopWindowTreeHostLinux::~DesktopWindowTreeHostLinux() = default;
 
+std::unique_ptr<FrameView> DesktopWindowTreeHostLinux::CreateFrameView() {
+  if (ShouldUseNativeFrame()) {
+    return std::make_unique<NativeFrameView>(GetWidget());
+  }
+
+  auto* linux_ui_theme = ui::LinuxUiTheme::GetForWindow(GetContentWindow());
+  if (linux_ui_theme) {
+    auto nav_button_provider =
+        linux_ui_theme->CreateNavButtonProvider(ui::FrameType::kDefault);
+    if (nav_button_provider) {
+      // base::Unretained is safe: linux_ui_theme outlives this host, and the
+      // callback is stored in NativeFrameViewLinux which is destroyed before
+      // this host.
+      auto frame_provider_getter = base::BindRepeating(
+          [](ui::LinuxUiTheme* theme, DesktopWindowTreeHostLinux* host,
+             bool tiled, bool maximized) -> ui::WindowFrameProvider* {
+            // A solid frame is used when the platform doesn't support
+            // transparency.
+            const bool solid_frame = !host->ShouldWindowContentsBeTransparent();
+            return theme->GetWindowFrameProvider(ui::FrameType::kDefault,
+                                                 solid_frame, tiled, maximized);
+          },
+          base::Unretained(linux_ui_theme), base::Unretained(this));
+
+      auto frame_view = std::make_unique<NativeFrameViewLinux>(
+          GetWidget(), std::move(nav_button_provider),
+          std::move(frame_provider_getter));
+      frame_view->SetSupportsClientFrameShadow(
+          platform_window()->CanSetDecorationInsets() &&
+          Widget::IsWindowCompositingSupported());
+      frame_view->InitViews();
+      return frame_view;
+    }
+  }
+
+  // Fallback when no native toolkit is available.
+  auto frame_view = std::make_unique<FrameViewLinux>(GetWidget());
+  frame_view->SetSupportsClientFrameShadow(
+      platform_window()->CanSetDecorationInsets() &&
+      Widget::IsWindowCompositingSupported());
+  frame_view->InitViews();
+  return frame_view;
+}
+
 gfx::Rect DesktopWindowTreeHostLinux::GetXRootWindowOuterBounds() const {
   // TODO(msisov): must be removed as soon as all X11 low-level bits are moved
   // to Ozone.
-  DCHECK(GetX11Extension());
+  CHECK(GetX11Extension(), base::NotFatalUntil::M163);
   return GetX11Extension()->GetXRootWindowOuterBounds();
 }
 
@@ -112,6 +172,19 @@ base::OnceClosure DesktopWindowTreeHostLinux::DisableEventListening() {
   // Allows to open multiple file-pickers. See https://crbug.com/678982
   modal_dialog_counter_++;
   if (modal_dialog_counter_ == 1) {
+    // The modal dialog may consume any in-progress mouse or touch release, so
+    // clear tracked button and press state and cancel active touches before
+    // installing the null targeter. The counter is incremented first so a
+    // dialog opened re-entrantly during the cleanup does not repeat it.
+    auto* env = aura::Env::GetInstance();
+    env->set_mouse_button_flags(0);
+    env->env_controller()->ResetLeftMousePress();
+    OnLostMouseGrab();
+    auto weak_this = weak_factory_.GetWeakPtr();
+    window()->CleanupGestureState();
+    if (!weak_this) {
+      return base::DoNothing();
+    }
     // ScopedWindowTargeter is used to temporarily replace the event-targeter
     // with NullWindowEventTargeter to make |dialog| modal.
     targeter_for_modal_ = std::make_unique<aura::ScopedWindowTargeter>(
@@ -138,10 +211,112 @@ void DesktopWindowTreeHostLinux::UpdateFrameHints() {
     platform_window()->SetInputRegion(std::optional<std::vector<gfx::Rect>>(
         {ConvertRectToPixels(hit_test_rect_mouse_dp)}));
   }
+
+  // Set opaque and input regions if using FrameViewLinux with client-side
+  // decorations.
+  UpdateFrameRegions();
+}
+
+gfx::Insets DesktopWindowTreeHostLinux::CalculateInsetsInDIP(
+    ui::PlatformWindowState window_state) const {
+  if (window_state == ui::PlatformWindowState::kMaximized ||
+      window_state == ui::PlatformWindowState::kFullScreen ||
+      window_state == ui::PlatformWindowState::kMinimized) {
+    return gfx::Insets();
+  }
+
+  auto* widget = GetWidget();
+  if (!widget || !widget->non_client_view()) {
+    return DesktopWindowTreeHostPlatform::CalculateInsetsInDIP(window_state);
+  }
+
+  auto* frame_view_linux = views::AsViewClass<FrameViewLinux>(
+      widget->non_client_view()->frame_view());
+  if (!frame_view_linux) {
+    return DesktopWindowTreeHostPlatform::CalculateInsetsInDIP(window_state);
+  }
+
+  return frame_view_linux->GetRestoredFrameBorderInsets();
+}
+
+void DesktopWindowTreeHostLinux::OnWindowTiledStateChanged(
+    ui::WindowTiledEdges new_tiled_edges) {
+  auto* widget = GetWidget();
+  if (!widget || !widget->non_client_view()) {
+    return;
+  }
+
+  auto* frame_view_linux = views::AsViewClass<FrameViewLinux>(
+      widget->non_client_view()->frame_view());
+  if (!frame_view_linux) {
+    return;
+  }
+
+  frame_view_linux->SetTiled(new_tiled_edges.top || new_tiled_edges.left ||
+                             new_tiled_edges.bottom || new_tiled_edges.right);
+  UpdateFrameRegions();
+}
+
+void DesktopWindowTreeHostLinux::UpdateFrameRegions() {
+  auto* widget = GetWidget();
+  if (!widget || !widget->non_client_view()) {
+    return;
+  }
+
+  auto* frame_view_linux = views::AsViewClass<FrameViewLinux>(
+      widget->non_client_view()->frame_view());
+  if (!frame_view_linux) {
+    return;
+  }
+
+  auto* window = platform_window();
+  float scale = device_scale_factor();
+  gfx::Insets frame_insets = frame_view_linux->GetFrameBorderInsets();
+
+  if (views::Widget::IsWindowCompositingSupported()) {
+    if (frame_insets.IsEmpty()) {
+      // No frame decorations, the window is maximized or fullscreen.  The
+      // entire window is opaque except for a possibly translucent top area.
+      gfx::Size widget_size = widget->GetWindowBoundsInScreen().size();
+      gfx::Rect opaque_region_dip(widget_size);
+      gfx::Insets insets;
+      insets.set_top(frame_view_linux->GetTranslucentTopAreaHeight());
+      opaque_region_dip.Inset(insets);
+      window->SetOpaqueRegion(std::vector<gfx::Rect>(
+          {gfx::ScaleToEnclosingRect(opaque_region_dip, scale)}));
+    } else {
+      window->SetOpaqueRegion(GetRestoredOpaqueRegion(
+          frame_view_linux->GetRestoredClipRegion(), scale,
+          frame_view_linux->GetTranslucentTopAreaHeight()));
+    }
+  }
+
+  // Set the input region to exclude the outer shadow while preserving
+  // the resize band.
+  if (platform_window()->CanSetDecorationInsets() &&
+      views::Widget::IsWindowCompositingSupported()) {
+    if (frame_insets.IsEmpty()) {
+      window->SetInputRegion(std::nullopt);
+    } else {
+      const gfx::Insets input_insets = frame_view_linux->GetInputInsets();
+      gfx::Size widget_size = widget->GetWindowBoundsInScreen().size();
+      gfx::Rect input_bounds(widget_size);
+      input_bounds.Inset(frame_insets - input_insets);
+      window->SetInputRegion(std::optional<std::vector<gfx::Rect>>(
+          {gfx::ScaleToEnclosingRect(input_bounds, scale)}));
+    }
+  }
+}
+
+void DesktopWindowTreeHostLinux::OnNativeThemeUpdated(
+    ui::NativeTheme* /*observed_theme*/) {
+  UpdateFrameRegions();
 }
 
 void DesktopWindowTreeHostLinux::Init(const Widget::InitParams& params) {
   DesktopWindowTreeHostPlatform::Init(params);
+
+  theme_observation_.Observe(ui::NativeTheme::GetInstanceForNativeUi());
 
   if (GetX11Extension() && GetX11Extension()->IsSyncExtensionAvailable()) {
     compositor_observer_ = std::make_unique<SwapWithNewSizeObserverHelper>(
@@ -168,6 +343,28 @@ void DesktopWindowTreeHostLinux::InitModalType(
       // none. The comment in desktop_native_widget_aura.cc suggests that this
       // is rare.
       NOTIMPLEMENTED();
+  }
+}
+
+void DesktopWindowTreeHostLinux::PrepareForMoveLoop(
+    Widget::MoveLoopSource source) {
+  if (auto* wayland_extension =
+          ui::GetWaylandToplevelExtension(*platform_window())) {
+    ui::mojom::DragEventSource event_source =
+        (source == Widget::MoveLoopSource::kMouse)
+            ? ui::mojom::DragEventSource::kMouse
+            : ui::mojom::DragEventSource::kTouch;
+    wayland_extension->StartWindowDraggingSessionIfNeeded(
+        event_source, /*allow_system_drag=*/true);
+  }
+}
+
+void DesktopWindowTreeHostLinux::SetBypassWindowManager(bool bypass) {
+  if (auto* x11_extension = GetX11Extension()) {
+    if (x11_extension->IsWmTiling() &&
+        x11_extension->CanResetOverrideRedirect()) {
+      x11_extension->SetOverrideRedirect(bypass);
+    }
   }
 }
 
@@ -333,8 +530,9 @@ void DesktopWindowTreeHostLinux::AddAdditionalInitProperties(
   properties->wm_role_name = params.wm_role_name;
 
   properties->wayland_app_id = params.wayland_app_id;
+  properties->startup_id = params.startup_id;
 
-  DCHECK(!properties->x11_extension_delegate);
+  CHECK(!properties->x11_extension_delegate, base::NotFatalUntil::M163);
   properties->x11_extension_delegate = this;
 
   properties->prefer_dark_theme = ui::LinuxUiTheme::GetForProfile(nullptr);
@@ -385,7 +583,7 @@ void DesktopWindowTreeHostLinux::OnCompleteSwapWithNewSize(
 }
 
 void DesktopWindowTreeHostLinux::CreateNonClientEventFilter() {
-  DCHECK(!non_client_window_event_filter_);
+  CHECK(!non_client_window_event_filter_, base::NotFatalUntil::M163);
   non_client_window_event_filter_ = std::make_unique<WindowEventFilterClass>(
       this, GetWmMoveResizeHandler(*platform_window()));
 }
@@ -399,7 +597,7 @@ void DesktopWindowTreeHostLinux::OnLostMouseGrab() {
 }
 
 void DesktopWindowTreeHostLinux::EnableEventListening() {
-  DCHECK_GT(modal_dialog_counter_, 0UL);
+  CHECK_GT(modal_dialog_counter_, 0UL, base::NotFatalUntil::M163);
   if (!--modal_dialog_counter_) {
     targeter_for_modal_.reset();
   }

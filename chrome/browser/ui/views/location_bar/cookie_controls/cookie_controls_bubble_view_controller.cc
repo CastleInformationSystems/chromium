@@ -12,8 +12,8 @@
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/url_identity.h"
 #include "chrome/browser/ui/views/accessibility/non_accessible_image_view.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
@@ -28,19 +28,20 @@
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
 #include "components/strings/grit/privacy_sandbox_strings.h"
 #include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "cookie_controls_bubble_view_controller.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/views/accessibility/view_accessibility.h"
-#include "ui/views/controls/button/md_text_button_with_spinner.h"
 #include "ui/views/vector_icons.h"
 #include "ui/views/view_class_properties.h"
 
 namespace {
 
 constexpr int kProgressBarHeight = 3;
+
+constexpr base::TimeDelta kCookieControlsUIReloadBubbleTimeout =
+    base::Seconds(5);
 
 // Unique identifier within the CookieControlsBubbleView hierarchy.
 constexpr int kFaviconID = 1;
@@ -55,7 +56,10 @@ constexpr UrlIdentity::FormatOptions kUrlIdentityOptions{
                             kOmitSchemePathAndTrivialSubdomains}};
 
 const gfx::VectorIcon& GetToggleIcon(bool enabled) {
-  return enabled ? views::kEyeRefreshIcon : views::kEyeCrossedRefreshIcon;
+  return enabled ? features::IsRoundedIconsEnabled() ? views::kVisibilityIcon
+                                                     : views::kEyeRefreshOldIcon
+         : features::IsRoundedIconsEnabled() ? views::kVisibilityOffIcon
+                                             : views::kEyeCrossedRefreshOldIcon;
 }
 }  // namespace
 
@@ -76,9 +80,11 @@ CookieControlsBubbleViewController::CookieControlsBubbleViewController(
   SetCallbacks();
 
   bubble_view_->GetReloadingView()->SetVisible(false);
-  bubble_view_->GetContentView()->SetVisible(true);
-  bubble_view_->GetContentView()->GetViewAccessibility().SetRole(
-      ax::mojom::Role::kAlert);
+
+  CookieControlsContentView* const content_view =
+      bubble_view_->GetContentView();
+  content_view->SetVisible(true);
+  content_view->GetViewAccessibility().SetRole(ax::mojom::Role::kAlert);
 }
 
 void CookieControlsBubbleViewController::OnUserClosedContentView() {
@@ -101,7 +107,7 @@ void CookieControlsBubbleViewController::OnUserClosedContentView() {
       FROM_HERE,
       base::BindOnce(&CookieControlsBubbleViewController::OnReloadingUiTimeout,
                      weak_factory_.GetWeakPtr()),
-      content_settings::features::kUserBypassUIReloadBubbleTimeout.Get());
+      kCookieControlsUIReloadBubbleTimeout);
 }
 
 void CookieControlsBubbleViewController::OnFaviconFetched(
@@ -110,6 +116,7 @@ void CookieControlsBubbleViewController::OnFaviconFetched(
 }
 
 void CookieControlsBubbleViewController::ApplyThirdPartyCookiesAllowedState(
+    CookieControlsContentView* content_view,
     CookieControlsEnforcement enforcement,
     base::Time expiration) {
   bool is_permanent_exception = expiration == base::Time();
@@ -130,21 +137,22 @@ void CookieControlsBubbleViewController::ApplyThirdPartyCookiesAllowedState(
   }
   bubble_view_->UpdateTitle(l10n_util::GetStringUTF16(
       IDS_COOKIE_CONTROLS_BUBBLE_COOKIES_ALLOWED_TITLE));
-  bubble_view_->GetContentView()->UpdateContentLabels(
+  content_view->UpdateContentLabels(
       label_title, l10n_util::GetStringUTF16(label_description));
-  bubble_view_->GetContentView()->SetCookiesLabel(l10n_util::GetStringUTF16(
+  content_view->SetCookiesLabel(l10n_util::GetStringUTF16(
       IDS_TRACKING_PROTECTION_BUBBLE_3PC_ALLOWED_SUBTITLE));
 }
 
-void CookieControlsBubbleViewController::ApplyThirdPartyCookiesBlockedState() {
+void CookieControlsBubbleViewController::ApplyThirdPartyCookiesBlockedState(
+    CookieControlsContentView* content_view) {
   bubble_view_->UpdateTitle(l10n_util::GetStringUTF16(
       IDS_COOKIE_CONTROLS_BUBBLE_COOKIES_BLOCKED_TITLE));
-  bubble_view_->GetContentView()->UpdateContentLabels(
+  content_view->UpdateContentLabels(
       l10n_util::GetStringUTF16(
           IDS_COOKIE_CONTROLS_BUBBLE_SITE_NOT_WORKING_TITLE),
       l10n_util::GetStringUTF16(
-          IDS_TRACKING_PROTECTION_BUBBLE_SITE_NOT_WORKING_DESCRIPTION));
-  bubble_view_->GetContentView()->SetCookiesLabel(l10n_util::GetStringUTF16(
+          IDS_COOKIE_CONTROLS_BUBBLE_SITE_NOT_WORKING_DESCRIPTION));
+  content_view->SetCookiesLabel(l10n_util::GetStringUTF16(
       IDS_TRACKING_PROTECTION_BUBBLE_3PC_BLOCKED_SUBTITLE));
 }
 
@@ -152,39 +160,35 @@ void CookieControlsBubbleViewController::FillViewForThirdPartyCookies(
     CookieControlsEnforcement enforcement,
     base::Time expiration) {
   bool tpcs_allowed = controls_state_ == CookieControlsState::kAllowed3pc;
+  CookieControlsContentView* const content_view =
+      bubble_view_->GetContentView();
   if (tpcs_allowed) {
-    ApplyThirdPartyCookiesAllowedState(enforcement, expiration);
+    ApplyThirdPartyCookiesAllowedState(content_view, enforcement, expiration);
   } else {
-    ApplyThirdPartyCookiesBlockedState();
+    ApplyThirdPartyCookiesBlockedState(content_view);
   }
-  bubble_view_->GetContentView()->SetToggleIsOn(tpcs_allowed);
-  bubble_view_->GetContentView()->SetToggleIcon(GetToggleIcon(tpcs_allowed));
+  content_view->SetToggleIsOn(tpcs_allowed);
+  content_view->SetToggleIcon(GetToggleIcon(tpcs_allowed));
   switch (enforcement) {
     case CookieControlsEnforcement::kNoEnforcement:
-      bubble_view_->GetContentView()->SetContentLabelsVisible(true);
-      bubble_view_->GetContentView()->SetFeedbackSectionVisibility(
-          tpcs_allowed);
-      bubble_view_->GetContentView()->SetToggleVisible(true);
-      bubble_view_->GetContentView()->SetEnforcedIconVisible(false);
-      break;
-    case CookieControlsEnforcement::kEnforcedByTpcdGrant:
-      bubble_view_->CloseWidget();
+      content_view->SetContentLabelsVisible(true);
+      content_view->SetToggleVisible(true);
+      content_view->SetEnforcedIconVisible(false);
       break;
     case CookieControlsEnforcement::kEnforcedByPolicy:
     case CookieControlsEnforcement::kEnforcedByExtension:
     case CookieControlsEnforcement::kEnforcedByCookieSetting:
-      bubble_view_->GetContentView()->SetContentLabelsVisible(
+      content_view->SetContentLabelsVisible(
           enforcement == CookieControlsEnforcement::kEnforcedByCookieSetting);
-      bubble_view_->GetContentView()->SetFeedbackSectionVisibility(false);
-      bubble_view_->GetContentView()->SetToggleVisible(false);
-      bubble_view_->GetContentView()->SetEnforcedIcon(
+      content_view->SetToggleVisible(false);
+      content_view->SetEnforcedIcon(
           content_settings::CookieControlsUtil::GetEnforcedIcon(enforcement),
           content_settings::CookieControlsUtil::GetEnforcedTooltip(
-              enforcement)),
-          bubble_view_->GetContentView()->SetEnforcedIconVisible(true);
+              enforcement));
+      content_view->SetEnforcedIconVisible(true);
       break;
   }
-  bubble_view_->GetContentView()->PreferredSizeChanged();
+  content_view->PreferredSizeChanged();
 }
 
 CookieControlsBubbleViewController::~CookieControlsBubbleViewController() =
@@ -232,12 +236,6 @@ void CookieControlsBubbleViewController::SetCallbacks() {
           base::BindRepeating(
               &CookieControlsBubbleViewController::OnToggleButtonPressed,
               weak_factory_.GetWeakPtr()));
-
-  feedback_button_callback_ =
-      bubble_view_->GetContentView()->RegisterFeedbackButtonPressedCallback(
-          base::BindRepeating(
-              &CookieControlsBubbleViewController::OnFeedbackButtonPressed,
-              weak_factory_.GetWeakPtr()));
 }
 
 void CookieControlsBubbleViewController::OnToggleButtonPressed(
@@ -249,19 +247,6 @@ void CookieControlsBubbleViewController::OnToggleButtonPressed(
   controller_->OnCookieBlockingEnabledForSite(!toggled_on);
   bubble_view_->GetContentView()->NotifyAccessibilityEventDeprecated(
       ax::mojom::Event::kAlert, true);
-}
-
-void CookieControlsBubbleViewController::OnFeedbackButtonPressed() {
-  chrome::ShowFeedbackPage(
-      chrome::FindBrowserWithTab(web_contents_.get()),
-      feedback::kFeedbackSourceCookieControls,
-      /*description_template=*/std::string(),
-      l10n_util::GetStringUTF8(
-          IDS_COOKIE_CONTROLS_BUBBLE_SEND_FEEDBACK_FORM_PLACEHOLDER),
-      "cookie-controls",
-      /*extra_diagnostics=*/std::string());
-  base::RecordAction(
-      base::UserMetricsAction("CookieControls.Bubble.SendFeedback"));
 }
 
 std::unique_ptr<views::View>

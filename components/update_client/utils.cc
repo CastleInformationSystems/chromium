@@ -5,11 +5,10 @@
 #include "components/update_client/utils.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <algorithm>
 #include <array>
-#include <cmath>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -52,17 +51,13 @@
 
 namespace update_client {
 
-const char kArchAmd64[] = "x86_64";
-const char kArchIntel[] = "x86";
-const char kArchArm64[] = "arm64";
-
 #if BUILDFLAG(IS_CHROMEOS)
 // In ChromeOS, /tmp is a ramfs drive that can be too small
 // for large downloads like Gemini Nano2v3. A larger tmpfiles.d
 // mount has been created (see https://crrev.com/c/6810025) as a
 // scratch space with access to the full stateful partition to
 // handle these larger downloads.
-const char kTempDir[] = "/var/lib/odml/chrome_component_updater";
+constexpr char kTempDir[] = "/var/lib/odml/chrome_component_updater";
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 bool IsHttpServerError(int status_code) {
@@ -98,19 +93,19 @@ std::string GetCrxIdFromPublicKeyHash(base::span<const uint8_t> pk_hash) {
 
 bool VerifyFileHash256(const base::FilePath& filepath,
                        const std::string& expected_hash_str) {
-  std::array<uint8_t, crypto::hash::kSha256Size> expected_hash;
+  std::array<uint8_t, crypto::hash::kSha256Size> expected_hash = {};
   if (!base::HexStringToSpan(expected_hash_str, expected_hash)) {
     return false;
   }
 
-  base::File file(filepath, base::File::FLAG_OPEN |
-                                base::File::FLAG_WIN_SEQUENTIAL_SCAN |
-                                base::File::FLAG_READ);
+  base::File file(filepath,
+                  base::File::FLAG_OPEN | base::File::FLAG_WIN_SEQUENTIAL_SCAN |
+                      base::File::FLAG_READ | base::File::FLAG_NO_FOLLOW);
   if (!file.IsValid()) {
     return false;
   }
 
-  std::array<uint8_t, crypto::hash::kSha256Size> hash;
+  std::array<uint8_t, crypto::hash::kSha256Size> hash = {};
   if (!crypto::hash::HashFile(crypto::hash::kSha256, &file, hash)) {
     return false;
   }
@@ -119,7 +114,7 @@ bool VerifyFileHash256(const base::FilePath& filepath,
 }
 
 bool IsValidBrand(const std::string& brand) {
-  const size_t kMaxBrandSize = 4;
+  static constexpr size_t kMaxBrandSize = 4;
   return brand.empty() ||
          (brand.size() == kMaxBrandSize &&
           std::ranges::all_of(brand, &base::IsAsciiAlpha<char>));

@@ -26,6 +26,15 @@ NSString* const kSettingsPaymentMethodsCellId =
     @"kSettingsPaymentMethodsCellId";
 NSString* const kSettingsAddressesAndMoreCellId =
     @"kSettingsAddressesAndMoreCellId";
+NSString* const kSettingsIdentityDocsCellId = @"kSettingsIdentityDocsCellId";
+NSString* const kSettingsTravelInfoCellId = @"kSettingsTravelInfoCellId";
+NSString* const kSettingsShoppingInfoCellId = @"kSettingsShoppingInfoCellId";
+NSString* const kSettingsSuggestionsFromGeminiCellId =
+    @"kSettingsSuggestionsFromGeminiCellId";
+NSString* const kSettingsAutofillAndPasswordsCellId =
+    @"kSettingsAutofillAndPasswordsCellId";
+NSString* const kSettingsAutofillSettingsCellId =
+    @"kSettingsAutofillSettingsCellId";
 NSString* const kSettingsPrivacyCellId = @"kSettingsPrivacyCellId";
 NSString* const kSettingsArticleSuggestionsCellId =
     @"kSettingsArticleSuggestionsCellId";
@@ -47,16 +56,16 @@ NSString* const kSettingsPreloadCellId = @"kSettingsPreloadCellId";
 NSString* const kSettingsBlockPopupsCellId = @"kSettingsBlockPopupsCellId";
 NSString* const kSettingsShowLinkPreviewCellId =
     @"kSettingsShowLinkPreviewCellId";
-NSString* const kSettingsShowReadingModeAvailableCellId =
-    @"kSettingsShowReadingModeAvailableCellId";
 NSString* const kSettingsDetectAddressesCellId =
     @"kSettingsDetectAddressesCellId";
-NSString* const kSettingsMimiMapNativeCellId = @"kSettingsMimiMapNativeCellId";
+NSString* const kSettingsMiniMapNativeCellId = @"kSettingsMiniMapNativeCellId";
 NSString* const kSettingsDefaultAppsCellId = @"kSettingsDefaultAppsCellId";
 NSString* const kSettingsAddLanguageCellId = @"kSettingsAddLanguageCellId";
 NSString* const kSettingsClearBrowsingDataCellId =
     @"kSettingsClearBrowsingDataCellId";
 NSString* const kSettingsHandoffCellId = @"kSettingsHandoffCellId";
+NSString* const kSettingsUniversalOptOutCellId =
+    @"kSettingsUniversalOptOutCellId";
 NSString* const kSettingsCookiesCellId = @"kSettingsCookiesCellId";
 NSString* const kSettingsDefaultSiteModeCellId =
     @"kSettingsDefaultSiteModeCellId";
@@ -78,3 +87,5 @@ NSString* const kSettingsAutomaticallyOpenTabGroupsCellId =
     @"kSettingsAutomaticallyOpenTabGroupsCellId";
 NSString* const kSettingsDetectUnitsCellId = @"kSettingsDetectUnitsCellId";
 NSString* const kSettingsSafetyCheckCellId = @"SettingsSafetyCheckCellId";
+NSString* const kSettingsDefaultBrowserPassiveCellId =
+    @"kSettingsDefaultBrowserPassiveCellId";

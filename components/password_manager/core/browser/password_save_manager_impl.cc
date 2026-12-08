@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
@@ -19,6 +20,7 @@
 #include "components/autofill/core/browser/data_quality/validation.h"
 #include "components/autofill/core/common/credit_card_number_validation.h"
 #include "components/autofill/core/common/signatures.h"
+#include "components/password_manager/core/browser/browser_save_password_progress_logger.h"
 #include "components/password_manager/core/browser/form_fetcher.h"
 #include "components/password_manager/core/browser/form_saver.h"
 #include "components/password_manager/core/browser/form_saver_impl.h"
@@ -28,6 +30,8 @@
 #include "components/password_manager/core/browser/password_generation_manager.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/votes_uploader.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/signin/public/base/gaia_id_hash.h"
@@ -35,6 +39,7 @@
 using autofill::FieldRendererId;
 using autofill::FormData;
 using autofill::FormFieldData;
+using Logger = autofill::SavePasswordProgressLogger;
 
 namespace password_manager {
 
@@ -43,11 +48,11 @@ namespace {
 AlternativeElement PasswordToSave(const PasswordForm& form) {
   if (form.new_password_value.empty()) {
     DCHECK(!form.password_value.empty() || form.IsFederatedCredential());
-    return {AlternativeElement::Value(form.password_value),
+    return {AlternativeElement::Value(form.password_value.value()),
             form.password_element_renderer_id,
             AlternativeElement::Name(form.password_element)};
   }
-  return {AlternativeElement::Value(form.new_password_value),
+  return {AlternativeElement::Value(form.new_password_value.value()),
           form.new_password_element_renderer_id,
           AlternativeElement::Name(form.new_password_element)};
 }
@@ -116,6 +121,20 @@ void SanitizeAlternativeUsernames(PasswordForm* form) {
 
 // From all |matches| returns those that are in |store|. |matches| point to
 // forms held by |form_fetcher_|.
+std::vector<raw_ptr<const StoredCredential, VectorExperimental>> MatchesInStore(
+    base::span<const StoredCredential> matches,
+    PasswordForm::Store store) {
+  std::vector<raw_ptr<const StoredCredential, VectorExperimental>>
+      store_matches;
+  for (const StoredCredential& match : matches) {
+    CHECK_NE(match.in_store, PasswordForm::Store::kNotSet);
+    if (static_cast<int>(match.in_store) & static_cast<int>(store)) {
+      store_matches.push_back(&match);
+    }
+  }
+  return store_matches;
+}
+
 std::vector<raw_ptr<const PasswordForm, VectorExperimental>> MatchesInStore(
     base::span<const PasswordForm> matches,
     PasswordForm::Store store) {
@@ -130,18 +149,19 @@ std::vector<raw_ptr<const PasswordForm, VectorExperimental>> MatchesInStore(
 }
 
 bool AccountStoreMatchesContainForm(
-    const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>& matches,
-    const PasswordForm& form) {
-  DCHECK(std::ranges::all_of(matches, &PasswordForm::IsUsingAccountStore));
-  return std::ranges::any_of(matches, [&form](const PasswordForm* match) {
-    return ArePasswordFormUniqueKeysEqual(*match, form) &&
+    const std::vector<raw_ptr<const StoredCredential, VectorExperimental>>&
+        matches,
+    const StoredCredential& form) {
+  DCHECK(std::ranges::all_of(matches, &StoredCredential::IsUsingAccountStore));
+  return std::ranges::any_of(matches, [&form](const StoredCredential* match) {
+    return AreStoredCredentialUniqueKeysEqual(*match, form) &&
            match->password_value == form.password_value;
   });
 }
 
 PendingCredentialsState ComputePendingCredentialsState(
     const PasswordForm& parsed_submitted_form,
-    const PasswordForm* similar_saved_form,
+    const StoredCredential* similar_saved_form,
     PasswordGenerationManager* generation_manager) {
   AlternativeElement password_to_save(PasswordToSave(parsed_submitted_form));
   // Check if there are previously saved credentials (that were available to
@@ -150,21 +170,19 @@ PendingCredentialsState ComputePendingCredentialsState(
     return PendingCredentialsState::NEW_LOGIN;
   }
 
-  if (generation_manager && generation_manager->HasGeneratedPassword() &&
-      generation_manager->generated_password() == password_to_save.value &&
-      parsed_submitted_form.username_value == u"" &&
-      similar_saved_form->username_value == u"") {
-    // This is the special corner case when a generated password is being saved
-    // with an empty username, while another generated password with an empty
-    // username is already being stored. In this case, just silently update the
-    // password (the allowance to update is asked before filling the form in
-    // this case).
-    return PendingCredentialsState::EQUAL_TO_SAVED_MATCH;
-  }
-
   // A similar credential exists in the store already.
   if (similar_saved_form->password_value != password_to_save.value) {
     return PendingCredentialsState::UPDATE;
+  }
+
+  // When a password is generated for a form, it is presaved into the store
+  // before submission. If that presaved credential is the match (having the
+  // exact same generated password), this submission is a new login with the
+  // submitted form data, not a routine login with an already saved credential.
+  // For more details, see crbug.com/552837140.
+  if (generation_manager && generation_manager->HasGeneratedPassword() &&
+      generation_manager->generated_password() == password_to_save.value) {
+    return PendingCredentialsState::NEW_LOGIN;
   }
 
   // If the autofilled credentials were a weak match, store a copy with the
@@ -223,7 +241,7 @@ PendingCredentialsState ResolvePendingCredentialsStates(
 // date_created, times_used_in_html_form and moving_blocked_for_list that are
 // taken from |original_form|.
 PasswordForm UpdateFormPreservingDifferentFieldsAcrossStores(
-    const PasswordForm& original_form,
+    const StoredCredential& original_form,
     const PasswordForm& update) {
   PasswordForm result(update);
   result.date_created = original_form.date_created;
@@ -240,9 +258,10 @@ bool AlternativeElementsContainValue(const AlternativeElementVector& elements,
                              });
 }
 
-void PopulateAlternativeUsernames(base::span<const PasswordForm> best_matches,
-                                  PasswordForm& form) {
-  for (const PasswordForm& match : best_matches) {
+void PopulateAlternativeUsernames(
+    base::span<const StoredCredential> best_matches,
+    PasswordForm& form) {
+  for (const StoredCredential& match : best_matches) {
     if ((match.username_value != form.username_value) &&
         !AlternativeElementsContainValue(form.all_alternative_usernames,
                                          match.username_value)) {
@@ -261,11 +280,27 @@ std::vector<raw_ptr<const PasswordForm, VectorExperimental>> MakeWeakCopies(
   return result;
 }
 
+Logger::StringID StateToDecision(PendingCredentialsState state) {
+  switch (state) {
+    case PendingCredentialsState::NONE:
+      return Logger::STRING_INVALID;
+    case PendingCredentialsState::NEW_LOGIN:
+      return Logger::STRING_DECISION_SAVE_NEW_CREDENTIAL;
+    case PendingCredentialsState::UPDATE:
+      return Logger::STRING_DECISION_UPDATE;
+    case PendingCredentialsState::AUTOMATIC_SAVE:
+      return Logger::STRING_DECISION_AUTO_SAVE;
+    case PendingCredentialsState::EQUAL_TO_SAVED_MATCH:
+      return Logger::STRING_DECISION_UPDATE_ONLY_METADATA;
+  }
+  NOTREACHED();
+}
+
 }  // namespace
 
 PendingCredentialsStates ComputePendingCredentialsStates(
     const PasswordForm& parsed_submitted_form,
-    base::span<const PasswordForm> matches,
+    base::span<const StoredCredential> matches,
     bool username_updated_in_bubble,
     PasswordGenerationManager* generation_manager) {
   PendingCredentialsStates result;
@@ -292,11 +327,19 @@ PendingCredentialsStates ComputePendingCredentialsStates(
   return result;
 }
 
+std::vector<raw_ptr<const StoredCredential, VectorExperimental>>
+AccountStoreMatches(base::span<const StoredCredential> matches) {
+  return MatchesInStore(matches, PasswordForm::Store::kAccountStore);
+}
 std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
 AccountStoreMatches(base::span<const PasswordForm> matches) {
   return MatchesInStore(matches, PasswordForm::Store::kAccountStore);
 }
 
+std::vector<raw_ptr<const StoredCredential, VectorExperimental>>
+ProfileStoreMatches(base::span<const StoredCredential> matches) {
+  return MatchesInStore(matches, PasswordForm::Store::kProfileStore);
+}
 std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
 ProfileStoreMatches(base::span<const PasswordForm> matches) {
   return MatchesInStore(matches, PasswordForm::Store::kProfileStore);
@@ -323,7 +366,7 @@ const PasswordForm& PasswordSaveManagerImpl::GetPendingCredentials() const {
   return pending_credentials_;
 }
 
-const std::u16string& PasswordSaveManagerImpl::GetGeneratedPassword() const {
+const PasswordString& PasswordSaveManagerImpl::GetGeneratedPassword() const {
   DCHECK(generation_manager_);
   return generation_manager_->generated_password();
 }
@@ -369,7 +412,7 @@ void PasswordSaveManagerImpl::SetVotesAndRecordMetricsForPendingCredentials(
           votes_uploader_->FindCorrectedUsernameElement(
               form_fetcher_->GetAllRelevantMatches(),
               parsed_submitted_form.username_value,
-              parsed_submitted_form.password_value);
+              parsed_submitted_form.password_value.value());
       if (username_correction_found) {
         metrics_recorder_->RecordDetailedUserAction(
             password_manager::PasswordFormMetricsRecorder::DetailedUserAction::
@@ -470,9 +513,11 @@ void PasswordSaveManagerImpl::PresaveGeneratedPassword(
     votes_uploader_->set_has_generated_password(true);
   }
 
+  std::vector<PasswordForm> legacy_forms =
+      base::ToVector(form_fetcher_->GetAllRelevantMatches(),
+                     [](const auto& cred) { return ToPasswordForm(cred); });
   std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
-      matches_for_generation = GetRelevantMatchesForGeneration(
-          form_fetcher_->GetAllRelevantMatches());
+      matches_for_generation = GetRelevantMatchesForGeneration(legacy_forms);
   generation_manager_->PresaveGeneratedPassword(std::move(parsed_form),
                                                 matches_for_generation,
                                                 GetFormSaverForGeneration());
@@ -483,13 +528,17 @@ void PasswordSaveManagerImpl::GeneratedPasswordAccepted(
     base::WeakPtr<PasswordManagerDriver> driver) {
   generation_manager_ = std::make_unique<PasswordGenerationManager>(client_);
 
+  std::vector<PasswordForm> legacy_non_fed =
+      base::ToVector(form_fetcher_->GetNonFederatedMatches(),
+                     [](const auto& cred) { return ToPasswordForm(cred); });
   std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
-      non_federated_matches = GetRelevantMatchesForGeneration(
-          form_fetcher_->GetNonFederatedMatches());
+      non_federated_matches = GetRelevantMatchesForGeneration(legacy_non_fed);
 
+  std::vector<PasswordForm> legacy_fed =
+      base::ToVector(form_fetcher_->GetFederatedMatches(),
+                     [](const auto& cred) { return ToPasswordForm(cred); });
   std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
-      federated_matches =
-          GetRelevantMatchesForGeneration(form_fetcher_->GetFederatedMatches());
+      federated_matches = GetRelevantMatchesForGeneration(legacy_fed);
 
   generation_manager_->GeneratedPasswordAccepted(
       std::move(parsed_form), non_federated_matches, federated_matches,
@@ -523,27 +572,27 @@ void PasswordSaveManagerImpl::MoveCredentialsToAccountStore(
   // TODO(crbug.com/40111151): Moving credentials upon an update. FormFetch will
   // have an outdated credentials. Fix it if this turns out to be a product
   // requirement.
-  std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
+  std::vector<raw_ptr<const StoredCredential, VectorExperimental>>
       profile_store_matches =
           ProfileStoreMatches(form_fetcher_->GetNonFederatedMatches());
-  std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
+  std::vector<raw_ptr<const StoredCredential, VectorExperimental>>
       profile_store_federated =
           ProfileStoreMatches(form_fetcher_->GetFederatedMatches());
   profile_store_matches.insert(profile_store_matches.end(),
                                profile_store_federated.begin(),
                                profile_store_federated.end());
 
-  std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
+  std::vector<raw_ptr<const StoredCredential, VectorExperimental>>
       account_store_matches =
           AccountStoreMatches(form_fetcher_->GetNonFederatedMatches());
-  std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
+  std::vector<raw_ptr<const StoredCredential, VectorExperimental>>
       account_store_federated =
           AccountStoreMatches(form_fetcher_->GetFederatedMatches());
   account_store_matches.insert(account_store_matches.end(),
                                account_store_federated.begin(),
                                account_store_federated.end());
 
-  for (const PasswordForm* match : profile_store_matches) {
+  for (const StoredCredential* match : profile_store_matches) {
     DCHECK(!match->IsUsingAccountStore());
     // Ignore credentials matches for other usernames.
     if (match->username_value != pending_credentials_.username_value) {
@@ -554,12 +603,20 @@ void PasswordSaveManagerImpl::MoveCredentialsToAccountStore(
     // store, 1) to avoid unnecessary sync cycles, 2) to avoid potential
     // last_used_date update.
     if (!AccountStoreMatchesContainForm(account_store_matches, *match)) {
-      PasswordForm match_copy = *match;
+      PasswordForm match_copy = ToPasswordForm(*match);
       match_copy.moving_blocked_for_list.clear();
-      account_store_form_saver_->Save(match_copy, account_store_matches,
+      std::vector<PasswordForm> legacy_account_forms = base::ToVector(
+          account_store_matches,
+          [](const auto& cred) { return ToPasswordForm(*cred); });
+      std::vector<raw_ptr<const PasswordForm, VectorExperimental>>
+          legacy_account_ptrs;
+      for (const auto& form : legacy_account_forms) {
+        legacy_account_ptrs.push_back(&form);
+      }
+      account_store_form_saver_->Save(match_copy, legacy_account_ptrs,
                                       /*old_password=*/std::u16string());
     }
-    profile_store_form_saver_->Remove(*match);
+    profile_store_form_saver_->Remove(ToPasswordForm(*match));
   }
 }
 
@@ -590,7 +647,7 @@ void PasswordSaveManagerImpl::BlockMovingToAccountStoreFor(
   // (e.g. updating the password for other credentials with the same
   // old password).
   profile_store_form_saver_->Update(form_to_block, /*matches=*/{},
-                                    form_to_block.password_value);
+                                    form_to_block.password_value.value());
 }
 
 void PasswordSaveManagerImpl::UpdateSubmissionIndicatorEvent(
@@ -638,7 +695,7 @@ PasswordForm PasswordSaveManagerImpl::BuildPendingCredentials(
   PasswordForm pending_credentials;
   AlternativeElement password_to_save(PasswordToSave(parsed_submitted_form));
 
-  const PasswordForm* similar_saved_form = nullptr;
+  const StoredCredential* similar_saved_form = nullptr;
   std::tie(similar_saved_form, pending_credentials_state_) =
       FindSimilarSavedFormAndComputeState(parsed_submitted_form);
 
@@ -651,16 +708,16 @@ PasswordForm PasswordSaveManagerImpl::BuildPendingCredentials(
           is_http_auth, is_credential_api_save);
       break;
     case PendingCredentialsState::UPDATE:
-      pending_credentials = *similar_saved_form;
+      pending_credentials = ToPasswordForm(*similar_saved_form);
       // Propagate heuristics decision on whether to show update bubble.
       pending_credentials.only_for_fallback =
           parsed_submitted_form.only_for_fallback;
       break;
     case PendingCredentialsState::EQUAL_TO_SAVED_MATCH:
-      pending_credentials = *similar_saved_form;
+      pending_credentials = ToPasswordForm(*similar_saved_form);
       break;
     case PendingCredentialsState::AUTOMATIC_SAVE:
-      pending_credentials = *similar_saved_form;
+      pending_credentials = ToPasswordForm(*similar_saved_form);
 
       // Update credential to reflect that it has been used for submission.
       // If this isn't updated, then password generation uploads are off for
@@ -678,8 +735,9 @@ PasswordForm PasswordSaveManagerImpl::BuildPendingCredentials(
   }
 
   pending_credentials.password_value =
-      HasGeneratedPassword() ? generation_manager_->generated_password()
-                             : password_to_save.value;
+      HasGeneratedPassword()
+          ? generation_manager_->generated_password()
+          : PasswordString(std::move(password_to_save.value));
   pending_credentials.actor_login_approved |=
       should_store_actor_login_permission_;
   pending_credentials.date_last_used = base::Time::Now();
@@ -694,7 +752,6 @@ PasswordForm PasswordSaveManagerImpl::BuildPendingCredentials(
     // password also loses it's purpose, so we can delete it.
     pending_credentials.DeletePasswordBackupNote();
   }
-  pending_credentials.date_last_used = base::Time::Now();
   pending_credentials.form_has_autofilled_value =
       parsed_submitted_form.form_has_autofilled_value;
   pending_credentials.all_alternative_passwords =
@@ -731,7 +788,7 @@ PasswordForm PasswordSaveManagerImpl::BuildPendingCredentials(
   return pending_credentials;
 }
 
-std::pair<const PasswordForm*, PendingCredentialsState>
+std::pair<const StoredCredential*, PendingCredentialsState>
 PasswordSaveManagerImpl::FindSimilarSavedFormAndComputeState(
     const PasswordForm& parsed_submitted_form) const {
   PendingCredentialsStates states = ComputePendingCredentialsStates(
@@ -748,7 +805,7 @@ PasswordSaveManagerImpl::FindSimilarSavedFormAndComputeState(
   // Note that if we got the same state for both stores, then it doesn't really
   // matter which one we pick for updating, since the result will be the same
   // anyway.
-  const PasswordForm* resolved_similar_saved_form = nullptr;
+  const StoredCredential* resolved_similar_saved_form = nullptr;
   if (resolved_state == states.profile_store_state) {
     resolved_similar_saved_form = states.similar_saved_form_from_profile_store;
   } else if (resolved_state == states.account_store_state) {
@@ -767,9 +824,16 @@ void PasswordSaveManagerImpl::SavePendingToStore(
       parsed_submitted_form, form_fetcher_->GetAllRelevantMatches(),
       username_updated_in_bubble_, generation_manager_.get());
   PasswordForm::Store store_to_save = GetPasswordStoreForSavingImpl(states);
+  auto logger = password_manager_util::GetLoggerIfAvailable(client_);
+  if (logger && store_to_save == PasswordForm::Store::kNotSet) {
+    logger->LogMessage(Logger::STRING_NO_PASSWORD_STORE_AVAILABLE);
+  }
   if (HasGeneratedPassword()) {
+    std::vector<PasswordForm> legacy_all_rel =
+        base::ToVector(form_fetcher_->GetAllRelevantMatches(),
+                       [](const auto& cred) { return ToPasswordForm(cred); });
     generation_manager_->CommitGeneratedPassword(
-        pending_credentials_, form_fetcher_->GetAllRelevantMatches(),
+        pending_credentials_, legacy_all_rel,
         GetOldPassword(parsed_submitted_form), store_to_save,
         profile_store_form_saver_.get(), account_store_form_saver_.get());
   } else {
@@ -778,28 +842,41 @@ void PasswordSaveManagerImpl::SavePendingToStore(
       SavePendingToStoreImpl(states.profile_store_state,
                              states.similar_saved_form_from_profile_store,
                              profile_store_form_saver_.get(),
-                             PasswordForm::Store::kProfileStore);
+                             PasswordForm::Store::kProfileStore, logger.get());
     }
     if ((store_to_save & PasswordForm::Store::kAccountStore) ==
         PasswordForm::Store::kAccountStore) {
       SavePendingToStoreImpl(states.account_store_state,
                              states.similar_saved_form_from_account_store,
                              account_store_form_saver_.get(),
-                             PasswordForm::Store::kAccountStore);
+                             PasswordForm::Store::kAccountStore, logger.get());
     }
   }
 }
 
 void PasswordSaveManagerImpl::SavePendingToStoreImpl(
     PendingCredentialsState state,
-    const PasswordForm* similar_saved_form,
+    const StoredCredential* similar_saved_form,
     FormSaver* form_saver,
-    PasswordForm::Store store_to_save) {
-  auto matches =
-      MatchesInStore(form_fetcher_->GetAllRelevantMatches(), store_to_save);
+    PasswordForm::Store store_to_save,
+    BrowserSavePasswordProgressLogger* logger) {
+  std::vector<PasswordForm> legacy_all_rel =
+      base::ToVector(form_fetcher_->GetAllRelevantMatches(),
+                     [](const auto& cred) { return ToPasswordForm(cred); });
+  std::vector<raw_ptr<const PasswordForm, VectorExperimental>> matches;
+  for (const auto& form : legacy_all_rel) {
+    if (static_cast<int>(form.in_store) & static_cast<int>(store_to_save)) {
+      matches.push_back(&form);
+    }
+  }
   std::u16string old_password = similar_saved_form
-                                    ? similar_saved_form->password_value
+                                    ? similar_saved_form->password_value.value()
                                     : std::u16string();
+
+  Logger::StringID decision = StateToDecision(state);
+  if (logger && decision != Logger::STRING_INVALID) {
+    logger->LogPasswordSaveAndUpdate(decision, store_to_save);
+  }
 
   switch (state) {
     case PendingCredentialsState::NONE:
@@ -810,41 +887,46 @@ void PasswordSaveManagerImpl::SavePendingToStoreImpl(
       break;
     case PendingCredentialsState::UPDATE:
     case PendingCredentialsState::EQUAL_TO_SAVED_MATCH:
-      // If the submitted credentials exists in both stores,
-      // |pending_credentials_| might be from the account store (and thus not
-      // have a moving_blocked_for_list). We need to preserve any existing
-      // list. Same applies for other fields. Check the comment on
-      // UpdateFormPreservingDifferentFieldsAcrossStores().
-      PasswordForm form_to_update =
-          UpdateFormPreservingDifferentFieldsAcrossStores(*similar_saved_form,
-                                                          pending_credentials_);
-      // For other cases, |pending_credentials_.times_used_in_html_form| is
-      // updated in UpdateMetadataForUsage() invoked from
-      // UploadVotesAndMetrics().
-      // UpdateFormPreservingDifferentFieldsAcrossStores() preserved the
-      // original times_used_in_html_form, and hence we should increment it
-      // here.
-      if (form_to_update.scheme == PasswordForm::Scheme::kHtml) {
-        form_to_update.times_used_in_html_form++;
-      }
-      // Password saving is mostly a result of a user action interacting with
-      // the password, (e.g. using a password to sign-in, results in updating
-      // the last_used_timestamp). Since the user interacts with the password,
-      // this counts as the user has been notified of the shared password and
-      // no need to display further notifications to the user.
-      if (form_to_update.type == PasswordForm::Type::kReceivedViaSharing) {
-        form_to_update.sharing_notification_displayed = true;
-      }
-      form_saver->Update(form_to_update, matches, old_password);
+      form_saver->Update(CreateFormToUpdate(*similar_saved_form), matches,
+                         old_password);
       break;
   }
 }
 
+PasswordForm PasswordSaveManagerImpl::CreateFormToUpdate(
+    const StoredCredential& old_form) const {
+  // If the submitted credentials exists in both stores,
+  // |pending_credentials_| might be from the account store (and thus not
+  // have a moving_blocked_for_list). We need to preserve any existing
+  // list. Same applies for other fields. Check the comment on
+  // UpdateFormPreservingDifferentFieldsAcrossStores().
+  PasswordForm form_to_update = UpdateFormPreservingDifferentFieldsAcrossStores(
+      old_form, pending_credentials_);
+  // For other cases, |pending_credentials_.times_used_in_html_form| is
+  // updated in UpdateMetadataForUsage() invoked from
+  // UploadVotesAndMetrics().
+  // UpdateFormPreservingDifferentFieldsAcrossStores() preserved the
+  // original times_used_in_html_form, and hence we should increment it
+  // here.
+  if (form_to_update.scheme == PasswordForm::Scheme::kHtml) {
+    form_to_update.times_used_in_html_form++;
+  }
+  // Password saving is mostly a result of a user action interacting with
+  // the password, (e.g. using a password to sign-in, results in updating
+  // the last_used_timestamp). Since the user interacts with the password,
+  // this counts as the user has been notified of the shared password and
+  // no need to display further notifications to the user.
+  if (form_to_update.type == PasswordForm::Type::kReceivedViaSharing) {
+    form_to_update.sharing_notification_displayed = true;
+  }
+  return form_to_update;
+}
+
 std::u16string PasswordSaveManagerImpl::GetOldPassword(
     const PasswordForm& parsed_submitted_form) const {
-  const PasswordForm* similar_saved_form =
+  const StoredCredential* similar_saved_form =
       FindSimilarSavedFormAndComputeState(parsed_submitted_form).first;
-  return similar_saved_form ? similar_saved_form->password_value
+  return similar_saved_form ? similar_saved_form->password_value.value()
                             : std::u16string();
 }
 
@@ -868,7 +950,7 @@ void PasswordSaveManagerImpl::UploadVotesAndMetrics(
         pending_credentials_.type == PasswordForm::Type::kGenerated,
         client_->GetPasswordFeatureManager()
             ->ComputePasswordAccountStorageUsageLevel(),
-        client_->GetUkmSourceId());
+        client_->GetUkmSourceId(), client_->GetProfileMetricsService());
   }
 
   if (IsNewLogin()) {
@@ -1039,7 +1121,7 @@ void PasswordSaveManagerImpl::UpdateDateLastFilled(
 }
 
 void PasswordSaveManagerImpl::UpdateDateLastFilledImpl(
-    const PasswordForm& similar_saved_form,
+    const StoredCredential& similar_saved_form,
     FormSaver* form_saver) {
   PasswordForm form_to_update = UpdateFormPreservingDifferentFieldsAcrossStores(
       similar_saved_form, pending_credentials_);

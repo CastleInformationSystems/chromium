@@ -5,12 +5,15 @@
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/target_device_connection_broker_impl.h"
 
 #include <array>
+#include <string_view>
 
 #include "base/base64.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/strcat.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
@@ -83,10 +86,10 @@ std::vector<uint8_t> Base64DecodeForgiving(base::span<uint8_t> input) {
 
 struct EndpointInfoTestCase {
   chromeos::DeviceType device_type;
-  std::string expected_display_name;
+  std::string_view expected_display_name;
 };
 
-const EndpointInfoTestCase kEndpointInfoTestCases[] = {
+constexpr EndpointInfoTestCase kEndpointInfoTestCases[] = {
     {chromeos::DeviceType::kChromebook, "Chromebook"},
     {chromeos::DeviceType::kChromebox, "Chromebox"},
     {chromeos::DeviceType::kChromebit, "Chromebit"},
@@ -314,13 +317,18 @@ class TargetDeviceConnectionBrokerImplTest : public testing::Test {
     connection_factory_ = connection_factory.get();
 
     if (is_resume_after_update) {
-      session_context_ =
-          SessionContext(kSessionId, advertising_id_, kSharedSecret,
-                         kSecondarySharedSecret, is_resume_after_update);
+      // NOTE: Reset connection_broker_ here as it has session_context_ pointer.
+      connection_broker_.reset();
+      session_context_.reset();
+
+      session_context_ = std::make_unique<SessionContext>(
+          TestingBrowserProcess::GetGlobal()->local_state(), kSessionId,
+          advertising_id_, kSharedSecret, kSecondarySharedSecret,
+          is_resume_after_update);
     }
 
     connection_broker_ = std::make_unique<TargetDeviceConnectionBrokerImpl>(
-        &session_context_, fake_quick_start_connectivity_service_.get(),
+        session_context_.get(), fake_quick_start_connectivity_service_.get(),
         std::move(connection_factory));
   }
 
@@ -376,10 +384,13 @@ class TargetDeviceConnectionBrokerImplTest : public testing::Test {
   scoped_refptr<NiceMock<device::MockBluetoothAdapter>> mock_bluetooth_adapter_;
   std::unique_ptr<FakeQuickStartConnectivityService>
       fake_quick_start_connectivity_service_;
-  SessionContext session_context_ = SessionContext(kSessionId,
-                                                   advertising_id_,
-                                                   kSharedSecret,
-                                                   kSecondarySharedSecret);
+  std::unique_ptr<SessionContext> session_context_ =
+      std::make_unique<SessionContext>(
+          TestingBrowserProcess::GetGlobal()->local_state(),
+          kSessionId,
+          advertising_id_,
+          kSharedSecret,
+          kSecondarySharedSecret);
   raw_ptr<FakeNearbyConnectionsManager> fake_nearby_connections_manager_;
   FakeNearbyConnection fake_nearby_connection_;
   std::unique_ptr<TargetDeviceConnectionBroker> connection_broker_;
@@ -593,8 +604,9 @@ TEST_P(TargetDeviceConnectionBrokerImplEndpointInfoTest, GenerateEndpointInfo) {
   }
   std::string display_name =
       std::string(display_name_bytes.begin(), display_name_bytes.end());
-  std::string expected_display_name = GetParam().expected_display_name + " (" +
-                                      advertising_id_.GetDisplayCode() + ")";
+  std::string expected_display_name =
+      base::StrCat({GetParam().expected_display_name, " (",
+                    advertising_id_.GetDisplayCode(), ")"});
   EXPECT_EQ(expected_display_name, display_name);
   i += j;
 

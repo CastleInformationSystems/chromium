@@ -8,14 +8,14 @@
 #include <utility>
 
 #include "base/files/file_path.h"
+#include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/image_fetcher/image_decoder_impl.h"
+#include "chrome/browser/metrics/profile_metrics_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/signin/account_consistency_mode_manager.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
-#include "chrome/browser/signin/identity_manager_provider.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/signin/public/base/signin_buildflags.h"
@@ -65,6 +65,7 @@ IdentityManagerFactory::IdentityManagerFactory()
               // TODO(crbug.com/41488885): Check if this service is needed for
               // Ash Internals.
               .WithAshInternals(ProfileSelection::kOriginalOnly)
+              .WithIsolatedMode(ProfileSelection::kOwnInstance)
               .Build()) {
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   DependsOn(WebDataServiceFactory::GetInstance());
@@ -73,17 +74,12 @@ IdentityManagerFactory::IdentityManagerFactory()
 #endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 #endif
   DependsOn(ChromeSigninClientFactory::GetInstance());
-  signin::SetIdentityManagerProvider(
-      base::BindRepeating([](content::BrowserContext* context) {
-        return GetForProfile(Profile::FromBrowserContext(context));
-      }));
+  DependsOn(ProfileMetricsServiceFactory::GetInstance());
   // TODO(crbug.com/40244790): This should declare a dependency to
   // CookieSettingsFactory but this causes a hang for some reason.
 }
 
-IdentityManagerFactory::~IdentityManagerFactory() {
-  signin::SetIdentityManagerProvider({});
-}
+IdentityManagerFactory::~IdentityManagerFactory() = default;
 
 // static
 signin::IdentityManager* IdentityManagerFactory::GetForProfile(
@@ -102,7 +98,8 @@ signin::IdentityManager* IdentityManagerFactory::GetForProfileIfExists(
 
 // static
 IdentityManagerFactory* IdentityManagerFactory::GetInstance() {
-  return base::Singleton<IdentityManagerFactory>::get();
+  static base::NoDestructor<IdentityManagerFactory> instance;
+  return instance.get();
 }
 
 // static
@@ -125,48 +122,49 @@ IdentityManagerFactory::BuildServiceInstanceForBrowserContext(
   Profile* profile = Profile::FromBrowserContext(context);
 
   signin::IdentityManagerBuildParams params;
-  params.account_consistency =
-      AccountConsistencyModeManager::GetMethodForProfile(profile),
   params.image_decoder = std::make_unique<ImageDecoderImpl>();
   params.local_state = g_browser_process->local_state();
   params.network_connection_tracker = content::GetNetworkConnectionTracker();
   params.pref_service = profile->GetPrefs();
-  params.profile_path = profile->GetPath();
   params.signin_client = ChromeSigninClientFactory::GetForProfile(profile);
 
+  // Omit the following parameters for off-the-record profiles (such as Isolated
+  // Mode profiles) to avoid leaking data between the off-the-record profile and
+  // its parent profile.
+  if (!profile->IsOffTheRecord()) {
+    params.profile_path = profile->GetPath();
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  {
     scoped_refptr<content_settings::CookieSettings> cookie_settings =
         CookieSettingsFactory::GetForProfile(profile);
     params.delete_signin_cookies_on_exit =
         signin::SettingsDeleteSigninCookiesOnExit(cookie_settings.get());
-  }
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  params.token_web_data = WebDataServiceFactory::GetTokenWebDataForProfile(
-      profile, ServiceAccessType::EXPLICIT_ACCESS);
+    params.token_web_data = WebDataServiceFactory::GetTokenWebDataForProfile(
+        profile, ServiceAccessType::EXPLICIT_ACCESS);
 #if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-  params.unexportable_key_service =
-      UnexportableKeyServiceFactory::GetForProfileAndPurpose(
-          profile, unexportable_keys::KeyPurpose::kRefreshTokenBinding);
+    params.unexportable_key_service =
+        UnexportableKeyServiceFactory::GetForProfileAndPurpose(
+            profile, unexportable_keys::KeyPurpose::kRefreshTokenBinding);
 #endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 #endif  // #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 #if BUILDFLAG(IS_CHROMEOS)
-  if (ash::ProfileHelper::IsUserProfile(profile)) {
-    params.account_manager_facade =
-        ash::AccountManagerFactory::Get()->GetAccountManagerFacade(
-            profile->GetPath().value());
-    params.is_regular_profile = true;
-  }
+    if (ash::ProfileHelper::IsUserProfile(profile)) {
+      params.account_manager_facade =
+          ash::AccountManagerFactory::Get()->GetAccountManagerFacade(
+              profile->GetPath().value());
+      params.is_regular_profile = true;
+    }
 #endif
 
 #if BUILDFLAG(IS_WIN)
-  params.reauth_callback =
-      base::BindRepeating(&signin_util::ReauthWithCredentialProviderIfPossible,
-                          base::Unretained(profile));
+    params.reauth_callback = base::BindRepeating(
+        &signin_util::ReauthWithCredentialProviderIfPossible,
+        base::Unretained(profile));
 #endif
+  }
+
+  params.profile_metrics_service =
+      ProfileMetricsServiceFactory::GetForProfile(profile);
 
   std::unique_ptr<signin::IdentityManager> identity_manager =
       signin::BuildIdentityManager(&params);

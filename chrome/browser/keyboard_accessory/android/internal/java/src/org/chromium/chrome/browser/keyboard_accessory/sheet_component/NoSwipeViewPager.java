@@ -10,9 +10,9 @@ import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
 
-import androidx.annotation.NonNull;
 import androidx.viewpager.widget.ViewPager;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
@@ -22,7 +22,7 @@ import org.chromium.chrome.browser.keyboard_accessory.R;
 @NullMarked
 class NoSwipeViewPager extends ViewPager {
     /** Constructor for inflating from XML which is why it must be public. */
-    public NoSwipeViewPager(@NonNull Context context, @Nullable AttributeSet attrs) {
+    public NoSwipeViewPager(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
     }
 
@@ -50,9 +50,10 @@ class NoSwipeViewPager extends ViewPager {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         if (MeasureSpec.EXACTLY == MeasureSpec.getMode(heightMeasureSpec)
-                || !ChromeFeatureList.isEnabled(
-                        ChromeFeatureList
-                                .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
+                || !(DeviceInfo.isDesktop()
+                        && ChromeFeatureList.isEnabled(
+                                ChromeFeatureList
+                                        .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING))) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             return;
         }

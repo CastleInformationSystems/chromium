@@ -35,7 +35,7 @@
   // Preference service from the application context.
   raw_ptr<PrefService> _prefService;
   // Feature engagement tracker.
-  raw_ptr<feature_engagement::Tracker, DanglingUntriaged> _engagementTracker;
+  raw_ptr<feature_engagement::Tracker> _engagementTracker;
   // Identity manager providing AccountInfo capabilities.
   raw_ptr<signin::IdentityManager> _identityManager;
   // Observer to track changes to Family Link user state.
@@ -69,9 +69,10 @@
 }
 
 - (void)disconnect {
-  _prefService = nil;
+  _prefService = nullptr;
   _familyLinkUserCapabilitiesObserver.reset();
-  _identityManager = nil;
+  _identityManager = nullptr;
+  _engagementTracker = nullptr;
   _consumer = nil;
 
   [_modeHolder removeObserver:self];
@@ -80,10 +81,11 @@
 
 #pragma mark - Public
 
-- (void)setActivePage:(TabGridPage)page {
+- (void)setActivePage:(TabGridPage)page
+             behavior:(TabGridScrollBehavior)behavior {
   self.tabGridState.originPage = page;
   [self notifyPageMutatorAboutPage:page];
-  [_currentPageMutator setPageAsActive];
+  [_currentPageMutator setPageAsActiveWithBehavior:behavior];
 }
 
 - (void)setConsumer:(id<TabGridConsumer>)consumer {
@@ -142,6 +144,7 @@
 
 - (void)tabGridModeDidChange:(TabGridModeHolder*)modeHolder {
   [self.consumer setMode:modeHolder.mode];
+  self.tabGridState.mode = modeHolder.mode;
 }
 
 #pragma mark - TabGridMutator

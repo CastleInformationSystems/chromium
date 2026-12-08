@@ -10,7 +10,6 @@
 #import "base/metrics/user_metrics.h"
 #import "base/notreached.h"
 #import "google_apis/gaia/gaia_id.h"
-#import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_identity_cell.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_identity_item.h"
 #import "ios/chrome/browser/authentication/ui_bundled/enterprise/enterprise_utils.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/consistency_account_chooser_table_view_controller_action_delegate.h"
@@ -19,6 +18,7 @@
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/net/model/crurl.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
+#import "ios/chrome/browser/shared/ui/table_view/cells/legacy_table_view_cell.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_image_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_link_header_footer_item.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
@@ -109,7 +109,7 @@ constexpr CGFloat kSectionFooterHeight = 8.;
         LegacyTableViewCell* oldCell =
             [self.tableView cellForRowAtIndexPath:previousIndexPath];
         if (oldCell) {
-          [previousIdentityItem configureCell:oldCell withStyler:self.styler];
+          [previousIdentityItem configureCell:oldCell];
         }
       }
 
@@ -125,9 +125,7 @@ constexpr CGFloat kSectionFooterHeight = 8.;
                                                                     .gaiaID)];
       };
       if (newCell) {
-        [identityItem configureCell:newCell
-                         withStyler:self.styler
-                         completion:completionBlock];
+        [identityItem configureCell:newCell withCompletion:completionBlock];
       } else {
         // The cell is not visible, so the animation will not be seen.
         // The completion can be called immediately.

@@ -92,14 +92,14 @@ public class EdgeToEdgeManager {
                         canColorStatusBarColor);
 
         if (shouldDrawEdgeToEdge) {
-            mEdgeToEdgeToken = mEdgeToEdgeStateProvider.acquireSetDecorFitsSystemWindowToken();
+            mEdgeToEdgeToken = mEdgeToEdgeStateProvider.acquireEdgeToEdgeToken();
         }
     }
 
     /** Destroys this instance and removes its dependencies. */
     public void destroy() {
         if (mEdgeToEdgeStateProvider != null) {
-            mEdgeToEdgeStateProvider.releaseSetDecorFitsSystemWindowToken(mEdgeToEdgeToken);
+            mEdgeToEdgeStateProvider.releaseEdgeToEdgeToken(mEdgeToEdgeToken);
             mEdgeToEdgeToken = TokenHolder.INVALID_TOKEN;
             mEdgeToEdgeStateProvider = null;
         }

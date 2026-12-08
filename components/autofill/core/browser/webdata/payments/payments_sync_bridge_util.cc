@@ -4,27 +4,37 @@
 
 #include "components/autofill/core/browser/webdata/payments/payments_sync_bridge_util.h"
 
-#include <algorithm>
+#include <stdint.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/check.h"
 #include "base/containers/extend.h"
+#include "base/containers/flat_set.h"
+#include "base/feature_list.h"
+#include "base/notreached.h"
 #include "base/pickle.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "components/autofill/core/browser/country_type.h"
-#include "components/autofill/core/browser/data_model/payments/autofill_offer_data.h"
 #include "components/autofill/core/browser/data_model/payments/autofill_wallet_usage_data.h"
 #include "components/autofill/core/browser/data_model/payments/bank_account.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
+#include "components/autofill/core/browser/data_model/payments/credit_card_benefit.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card_cloud_token_data.h"
 #include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/autofill/core/browser/data_model/payments/payment_instrument.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/payments/constants.h"
 #include "components/autofill/core/browser/payments/payments_customer_data.h"
 #include "components/autofill/core/browser/webdata/payments/payments_autofill_table.h"
@@ -32,8 +42,14 @@
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/autofill_util.h"
 #include "components/autofill/core/common/credit_card_network_identifiers.h"
+#include "components/facilitated_payments/core/features/features.h"
+#include "components/sync/model/entity_change.h"
+#include "components/sync/protocol/autofill_specifics.pb.h"
+#include "components/sync/protocol/autofill_wallet_credential_specifics.pb.h"
+#include "components/sync/protocol/autofill_wallet_usage_specifics.pb.h"
 #include "components/sync/protocol/entity_data.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
+#include "url/origin.h"
 
 using ::autofill::data_util::TruncateUTF8;
 using ::sync_pb::AutofillWalletSpecifics;
@@ -92,6 +108,7 @@ const char* CardNetworkFromWalletCardType(
     case sync_pb::WalletMaskedCreditCard::UNKNOWN:
       return kGenericCard;
   }
+  NOTREACHED();
 }
 
 sync_pb::CardBenefit::CategoryBenefitType
@@ -126,9 +143,14 @@ CategoryBenefitTypeFromBenefitCategory(
       return sync_pb::CardBenefit::TRAVEL;
     case CreditCardCategoryBenefit::BenefitCategory::kWholesaleClubs:
       return sync_pb::CardBenefit::WHOLESALE_CLUBS;
+    case CreditCardCategoryBenefit::BenefitCategory::kHotels:
+      return sync_pb::CardBenefit::HOTELS;
+    case CreditCardCategoryBenefit::BenefitCategory::kCarRentals:
+      return sync_pb::CardBenefit::CAR_RENTALS;
     case CreditCardCategoryBenefit::BenefitCategory::kUnknownBenefitCategory:
       return sync_pb::CardBenefit::CATEGORY_BENEFIT_TYPE_UNKNOWN;
   }
+  NOTREACHED();
 }
 
 CreditCardCategoryBenefit::BenefitCategory
@@ -163,10 +185,15 @@ BenefitCategoryFromCategoryBenefitType(
       return CreditCardCategoryBenefit::BenefitCategory::kTravel;
     case sync_pb::CardBenefit::WHOLESALE_CLUBS:
       return CreditCardCategoryBenefit::BenefitCategory::kWholesaleClubs;
+    case sync_pb::CardBenefit::HOTELS:
+      return CreditCardCategoryBenefit::BenefitCategory::kHotels;
+    case sync_pb::CardBenefit::CAR_RENTALS:
+      return CreditCardCategoryBenefit::BenefitCategory::kCarRentals;
     case sync_pb::CardBenefit::CATEGORY_BENEFIT_TYPE_UNKNOWN:
       return CreditCardCategoryBenefit::BenefitCategory::
           kUnknownBenefitCategory;
   }
+  NOTREACHED();
 }
 
 // Creates a CreditCardBenefit from the specified `benefit_specifics` and
@@ -270,19 +297,17 @@ CreditCard CardFromSpecifics(const sync_pb::WalletMaskedCreditCard& card) {
   result.SetExpirationYear(card.exp_year());
   result.set_billing_address_id(card.billing_address_id());
 
-  CreditCard::Issuer issuer = CreditCard::Issuer::kIssuerUnknown;
-  switch (card.card_issuer().issuer()) {
-    case sync_pb::CardIssuer::ISSUER_UNKNOWN:
-      issuer = CreditCard::Issuer::kIssuerUnknown;
-      break;
-    case sync_pb::CardIssuer::GOOGLE:
-      issuer = CreditCard::Issuer::kGoogle;
-      break;
-    case sync_pb::CardIssuer::EXTERNAL_ISSUER:
-      issuer = CreditCard::Issuer::kExternalIssuer;
-      break;
-  }
-  result.set_card_issuer(issuer);
+  result.set_card_issuer([&]() {
+    switch (card.card_issuer().issuer()) {
+      case sync_pb::CardIssuer::ISSUER_UNKNOWN:
+        return CreditCard::Issuer::kIssuerUnknown;
+      case sync_pb::CardIssuer::GOOGLE:
+        return CreditCard::Issuer::kGoogle;
+      case sync_pb::CardIssuer::EXTERNAL_ISSUER:
+        return CreditCard::Issuer::kExternalIssuer;
+    }
+    NOTREACHED();
+  }());
   result.set_issuer_id(card.card_issuer().issuer_id());
 
   if (!card.nickname().empty()) {
@@ -290,45 +315,37 @@ CreditCard CardFromSpecifics(const sync_pb::WalletMaskedCreditCard& card) {
   }
   result.set_instrument_id(card.instrument_id());
 
-  CreditCard::VirtualCardEnrollmentState state;
-  switch (card.virtual_card_enrollment_state()) {
-    case sync_pb::WalletMaskedCreditCard::UNENROLLED:
-      state = CreditCard::VirtualCardEnrollmentState::kUnenrolled;
-      break;
-    case sync_pb::WalletMaskedCreditCard::ENROLLED:
-      state = CreditCard::VirtualCardEnrollmentState::kEnrolled;
-      break;
-    case sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_NOT_ELIGIBLE:
-      state = CreditCard::VirtualCardEnrollmentState::kUnenrolledAndNotEligible;
-      break;
-    case sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_ELIGIBLE:
-      state = CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible;
-      break;
-    case sync_pb::WalletMaskedCreditCard::UNSPECIFIED:
-      state = CreditCard::VirtualCardEnrollmentState::kUnspecified;
-      break;
-  }
-  result.set_virtual_card_enrollment_state(state);
+  result.set_virtual_card_enrollment_state([&]() {
+    switch (card.virtual_card_enrollment_state()) {
+      case sync_pb::WalletMaskedCreditCard::UNENROLLED:
+        return CreditCard::VirtualCardEnrollmentState::kUnenrolled;
+      case sync_pb::WalletMaskedCreditCard::ENROLLED:
+        return CreditCard::VirtualCardEnrollmentState::kEnrolled;
+      case sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_NOT_ELIGIBLE:
+        return CreditCard::VirtualCardEnrollmentState::
+            kUnenrolledAndNotEligible;
+      case sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_ELIGIBLE:
+        return CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible;
+      case sync_pb::WalletMaskedCreditCard::UNSPECIFIED:
+        return CreditCard::VirtualCardEnrollmentState::kUnspecified;
+    }
+    NOTREACHED();
+  }());
 
   // We should only have a virtual card enrollment type for enrolled cards.
   if (card.virtual_card_enrollment_state() ==
       sync_pb::WalletMaskedCreditCard::ENROLLED) {
-    CreditCard::VirtualCardEnrollmentType virtual_card_enrollment_type;
-    switch (card.virtual_card_enrollment_type()) {
-      case sync_pb::WalletMaskedCreditCard::TYPE_UNSPECIFIED:
-        virtual_card_enrollment_type =
-            CreditCard::VirtualCardEnrollmentType::kTypeUnspecified;
-        break;
-      case sync_pb::WalletMaskedCreditCard::ISSUER:
-        virtual_card_enrollment_type =
-            CreditCard::VirtualCardEnrollmentType::kIssuer;
-        break;
-      case sync_pb::WalletMaskedCreditCard::NETWORK:
-        virtual_card_enrollment_type =
-            CreditCard::VirtualCardEnrollmentType::kNetwork;
-        break;
-    }
-    result.set_virtual_card_enrollment_type(virtual_card_enrollment_type);
+    result.set_virtual_card_enrollment_type([&]() {
+      switch (card.virtual_card_enrollment_type()) {
+        case sync_pb::WalletMaskedCreditCard::TYPE_UNSPECIFIED:
+          return CreditCard::VirtualCardEnrollmentType::kTypeUnspecified;
+        case sync_pb::WalletMaskedCreditCard::ISSUER:
+          return CreditCard::VirtualCardEnrollmentType::kIssuer;
+        case sync_pb::WalletMaskedCreditCard::NETWORK:
+          return CreditCard::VirtualCardEnrollmentType::kNetwork;
+      }
+      NOTREACHED();
+    }());
   }
 
   if (!card.card_art_url().empty()) {
@@ -342,44 +359,49 @@ CreditCard CardFromSpecifics(const sync_pb::WalletMaskedCreditCard& card) {
     result.set_product_terms_url(GURL(card.product_terms_url()));
   }
 
-  CreditCard::CardInfoRetrievalEnrollmentState enrollment_state =
-      CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalUnspecified;
-  switch (card.card_info_retrieval_enrollment_state()) {
-    case sync_pb::WalletMaskedCreditCard::RETRIEVAL_ENROLLED:
-      enrollment_state =
-          CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalEnrolled;
-      break;
-    case sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNENROLLED_AND_NOT_ELIGIBLE:
-      enrollment_state = CreditCard::CardInfoRetrievalEnrollmentState::
-          kRetrievalUnenrolledAndNotEligible;
-      break;
-    case sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNENROLLED_AND_ELIGIBLE:
-      enrollment_state = CreditCard::CardInfoRetrievalEnrollmentState::
-          kRetrievalUnenrolledAndEligible;
-      break;
-    case sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNSPECIFIED:
-      enrollment_state =
-          CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalUnspecified;
-      break;
-  }
-  result.set_card_info_retrieval_enrollment_state(enrollment_state);
+  result.set_card_info_retrieval_enrollment_state([&]() {
+    switch (card.card_info_retrieval_enrollment_state()) {
+      case sync_pb::WalletMaskedCreditCard::RETRIEVAL_ENROLLED:
+        return CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalEnrolled;
+      case sync_pb::WalletMaskedCreditCard::
+          RETRIEVAL_UNENROLLED_AND_NOT_ELIGIBLE:
+        return CreditCard::CardInfoRetrievalEnrollmentState::
+            kRetrievalUnenrolledAndNotEligible;
+      case sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNENROLLED_AND_ELIGIBLE:
+        return CreditCard::CardInfoRetrievalEnrollmentState::
+            kRetrievalUnenrolledAndEligible;
+      case sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNSPECIFIED:
+        return CreditCard::CardInfoRetrievalEnrollmentState::
+            kRetrievalUnspecified;
+    }
+    NOTREACHED();
+  }());
 
-  std::string benefit_source;
-  switch (card.card_benefit_source()) {
-    case sync_pb::WalletMaskedCreditCard::SOURCE_UNKNOWN:
-      benefit_source = "";
-      break;
-    case sync_pb::WalletMaskedCreditCard::SOURCE_AMEX:
-      benefit_source = std::string(kAmexCardBenefitSource);
-      break;
-    case sync_pb::WalletMaskedCreditCard::SOURCE_BMO:
-      benefit_source = std::string(kBmoCardBenefitSource);
-      break;
-    case sync_pb::WalletMaskedCreditCard::SOURCE_CURINOS:
-      benefit_source = std::string(kCurinosCardBenefitSource);
-      break;
-  }
-  result.set_benefit_source(benefit_source);
+  result.set_benefit_source([&]() {
+    switch (card.card_benefit_source()) {
+      case sync_pb::WalletMaskedCreditCard::SOURCE_UNKNOWN:
+        return std::string_view();
+      case sync_pb::WalletMaskedCreditCard::SOURCE_AMEX:
+        return kAmexCardBenefitSource;
+      case sync_pb::WalletMaskedCreditCard::SOURCE_BMO:
+        return kBmoCardBenefitSource;
+      case sync_pb::WalletMaskedCreditCard::SOURCE_CURINOS:
+        return kCurinosCardBenefitSource;
+    }
+    NOTREACHED();
+  }());
+
+  result.set_card_creation_source([&]() {
+    switch (card.card_creation_source()) {
+      case sync_pb::WalletMaskedCreditCard::CREATION_SOURCE_CHROME_PAYMENTS:
+        return CreditCard::CardCreationSource::kCreationSourceChromePayments;
+      case sync_pb::WalletMaskedCreditCard::CREATION_SOURCE_NON_CHROME_PAYMENTS:
+        return CreditCard::CardCreationSource::kCreationSourceNonChromePayments;
+      case sync_pb::WalletMaskedCreditCard::CREATION_SOURCE_UNSPECIFIED:
+        return CreditCard::CardCreationSource::kCreationSourceUnspecified;
+    }
+    NOTREACHED();
+  }());
 
   return result;
 }
@@ -430,6 +452,7 @@ BankAccount::AccountType ConvertSyncAccountTypeToBankAccountType(
     case sync_pb::BankAccountDetails_AccountType_ACCOUNT_TYPE_UNSPECIFIED:
       return BankAccount::AccountType::kUnknown;
   }
+  NOTREACHED();
 }
 
 sync_pb::BankAccountDetails::AccountType
@@ -449,6 +472,7 @@ ConvertBankAccountTypeToSyncBankAccountType(
     case BankAccount::AccountType::kUnknown:
       return sync_pb::BankAccountDetails_AccountType_ACCOUNT_TYPE_UNSPECIFIED;
   }
+  NOTREACHED();
 }
 
 sync_pb::PaymentInstrument::SupportedRail
@@ -464,6 +488,7 @@ ConvertPaymentInstrumentPaymentRailToSyncPaymentRail(
     case PaymentInstrument::PaymentRail::kUnknown:
       return sync_pb::PaymentInstrument_SupportedRail_SUPPORTED_RAIL_UNKNOWN;
   }
+  NOTREACHED();
 }
 
 }  // namespace
@@ -472,7 +497,7 @@ std::string GetStorageKeyForWalletMetadataTypeAndSpecificsId(
     sync_pb::WalletMetadataSpecifics::Type type,
     const std::string& specifics_id) {
   base::Pickle pickle;
-  pickle.WriteInt(static_cast<int>(type));
+  pickle.WriteInt(std::to_underlying(type));
   // We use the (base64-encoded) |specifics_id| here.
   pickle.WriteString(specifics_id);
   return std::string(pickle.AsStringView());
@@ -514,61 +539,51 @@ void SetAutofillWalletSpecificsFromServerCard(
   if (!card.nickname().empty())
     wallet_card->set_nickname(base::UTF16ToUTF8(card.nickname()));
 
-  sync_pb::CardIssuer::Issuer issuer = sync_pb::CardIssuer::ISSUER_UNKNOWN;
-  switch (card.card_issuer()) {
-    case CreditCard::Issuer::kIssuerUnknown:
-      issuer = sync_pb::CardIssuer::ISSUER_UNKNOWN;
-      break;
-    case CreditCard::Issuer::kGoogle:
-      issuer = sync_pb::CardIssuer::GOOGLE;
-      break;
-    case CreditCard::Issuer::kExternalIssuer:
-      issuer = sync_pb::CardIssuer::EXTERNAL_ISSUER;
-      break;
-  }
-  wallet_card->mutable_card_issuer()->set_issuer(issuer);
+  wallet_card->mutable_card_issuer()->set_issuer([&]() {
+    switch (card.card_issuer()) {
+      case CreditCard::Issuer::kIssuerUnknown:
+        return sync_pb::CardIssuer::ISSUER_UNKNOWN;
+      case CreditCard::Issuer::kGoogle:
+        return sync_pb::CardIssuer::GOOGLE;
+      case CreditCard::Issuer::kExternalIssuer:
+        return sync_pb::CardIssuer::EXTERNAL_ISSUER;
+    }
+    NOTREACHED();
+  }());
   wallet_card->mutable_card_issuer()->set_issuer_id(card.issuer_id());
 
   wallet_card->set_instrument_id(card.instrument_id());
 
-  sync_pb::WalletMaskedCreditCard::VirtualCardEnrollmentState state;
-  switch (card.virtual_card_enrollment_state()) {
-    case CreditCard::VirtualCardEnrollmentState::kUnenrolled:
-      state = sync_pb::WalletMaskedCreditCard::UNENROLLED;
-      break;
-    case CreditCard::VirtualCardEnrollmentState::kEnrolled:
-      state = sync_pb::WalletMaskedCreditCard::ENROLLED;
-      break;
-    case CreditCard::VirtualCardEnrollmentState::kUnenrolledAndNotEligible:
-      state = sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_NOT_ELIGIBLE;
-      break;
-    case CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible:
-      state = sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_ELIGIBLE;
-      break;
-    case CreditCard::VirtualCardEnrollmentState::kUnspecified:
-      state = sync_pb::WalletMaskedCreditCard::UNSPECIFIED;
-      break;
-  }
-  wallet_card->set_virtual_card_enrollment_state(state);
+  wallet_card->set_virtual_card_enrollment_state([&]() {
+    switch (card.virtual_card_enrollment_state()) {
+      case CreditCard::VirtualCardEnrollmentState::kUnenrolled:
+        return sync_pb::WalletMaskedCreditCard::UNENROLLED;
+      case CreditCard::VirtualCardEnrollmentState::kEnrolled:
+        return sync_pb::WalletMaskedCreditCard::ENROLLED;
+      case CreditCard::VirtualCardEnrollmentState::kUnenrolledAndNotEligible:
+        return sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_NOT_ELIGIBLE;
+      case CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible:
+        return sync_pb::WalletMaskedCreditCard::UNENROLLED_AND_ELIGIBLE;
+      case CreditCard::VirtualCardEnrollmentState::kUnspecified:
+        return sync_pb::WalletMaskedCreditCard::UNSPECIFIED;
+    }
+    NOTREACHED();
+  }());
 
   // We should only have a virtual card enrollment type for enrolled cards.
   if (card.virtual_card_enrollment_state() ==
       CreditCard::VirtualCardEnrollmentState::kEnrolled) {
-    sync_pb::WalletMaskedCreditCard::VirtualCardEnrollmentType
-        virtual_card_enrollment_type;
-    switch (card.virtual_card_enrollment_type()) {
-      case CreditCard::VirtualCardEnrollmentType::kTypeUnspecified:
-        virtual_card_enrollment_type =
-            sync_pb::WalletMaskedCreditCard::TYPE_UNSPECIFIED;
-        break;
-      case CreditCard::VirtualCardEnrollmentType::kIssuer:
-        virtual_card_enrollment_type = sync_pb::WalletMaskedCreditCard::ISSUER;
-        break;
-      case CreditCard::VirtualCardEnrollmentType::kNetwork:
-        virtual_card_enrollment_type = sync_pb::WalletMaskedCreditCard::NETWORK;
-        break;
-    }
-    wallet_card->set_virtual_card_enrollment_type(virtual_card_enrollment_type);
+    wallet_card->set_virtual_card_enrollment_type([&]() {
+      switch (card.virtual_card_enrollment_type()) {
+        case CreditCard::VirtualCardEnrollmentType::kTypeUnspecified:
+          return sync_pb::WalletMaskedCreditCard::TYPE_UNSPECIFIED;
+        case CreditCard::VirtualCardEnrollmentType::kIssuer:
+          return sync_pb::WalletMaskedCreditCard::ISSUER;
+        case CreditCard::VirtualCardEnrollmentType::kNetwork:
+          return sync_pb::WalletMaskedCreditCard::NETWORK;
+      }
+      NOTREACHED();
+    }());
   }
 
   if (!card.card_art_url().is_empty()) {
@@ -582,27 +597,23 @@ void SetAutofillWalletSpecificsFromServerCard(
     wallet_card->set_product_terms_url(card.product_terms_url().spec());
   }
 
-  sync_pb::WalletMaskedCreditCard::CardInfoRetrievalEnrollmentState
-      enrollment_state = sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNSPECIFIED;
-  switch (card.card_info_retrieval_enrollment_state()) {
-    case CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalEnrolled:
-      enrollment_state = sync_pb::WalletMaskedCreditCard::RETRIEVAL_ENROLLED;
-      break;
-    case CreditCard::CardInfoRetrievalEnrollmentState::
-        kRetrievalUnenrolledAndNotEligible:
-      enrollment_state = sync_pb::WalletMaskedCreditCard::
-          RETRIEVAL_UNENROLLED_AND_NOT_ELIGIBLE;
-      break;
-    case CreditCard::CardInfoRetrievalEnrollmentState::
-        kRetrievalUnenrolledAndEligible:
-      enrollment_state =
-          sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNENROLLED_AND_ELIGIBLE;
-      break;
-    case CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalUnspecified:
-      enrollment_state = sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNSPECIFIED;
-      break;
-  }
-  wallet_card->set_card_info_retrieval_enrollment_state(enrollment_state);
+  wallet_card->set_card_info_retrieval_enrollment_state([&]() {
+    switch (card.card_info_retrieval_enrollment_state()) {
+      case CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalEnrolled:
+        return sync_pb::WalletMaskedCreditCard::RETRIEVAL_ENROLLED;
+      case CreditCard::CardInfoRetrievalEnrollmentState::
+          kRetrievalUnenrolledAndNotEligible:
+        return sync_pb::WalletMaskedCreditCard::
+            RETRIEVAL_UNENROLLED_AND_NOT_ELIGIBLE;
+      case CreditCard::CardInfoRetrievalEnrollmentState::
+          kRetrievalUnenrolledAndEligible:
+        return sync_pb::WalletMaskedCreditCard::
+            RETRIEVAL_UNENROLLED_AND_ELIGIBLE;
+      case CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalUnspecified:
+        return sync_pb::WalletMaskedCreditCard::RETRIEVAL_UNSPECIFIED;
+    }
+    NOTREACHED();
+  }());
 
   sync_pb::WalletMaskedCreditCard::CardBenefitSource benefit_source =
       sync_pb::WalletMaskedCreditCard::SOURCE_UNKNOWN;
@@ -614,6 +625,19 @@ void SetAutofillWalletSpecificsFromServerCard(
     benefit_source = sync_pb::WalletMaskedCreditCard::SOURCE_CURINOS;
   }
   wallet_card->set_card_benefit_source(benefit_source);
+
+  wallet_card->set_card_creation_source([&]() {
+    switch (card.card_creation_source()) {
+      case CreditCard::CardCreationSource::kCreationSourceChromePayments:
+        return sync_pb::WalletMaskedCreditCard::CREATION_SOURCE_CHROME_PAYMENTS;
+      case CreditCard::CardCreationSource::kCreationSourceNonChromePayments:
+        return sync_pb::WalletMaskedCreditCard::
+            CREATION_SOURCE_NON_CHROME_PAYMENTS;
+      case CreditCard::CardCreationSource::kCreationSourceUnspecified:
+        return sync_pb::WalletMaskedCreditCard::CREATION_SOURCE_UNSPECIFIED;
+    }
+    NOTREACHED();
+  }());
 }
 
 void SetAutofillWalletSpecificsFromPaymentsCustomerData(
@@ -745,115 +769,21 @@ void SetAutofillWalletUsageSpecificsFromAutofillWalletUsageData(
   }
 }
 
-void SetAutofillOfferSpecificsFromOfferData(
-    const AutofillOfferData& offer_data,
-    sync_pb::AutofillOfferSpecifics* offer_specifics) {
-  // General offer data:
-  offer_specifics->set_id(offer_data.GetOfferId());
-  offer_specifics->set_offer_details_url(
-      offer_data.GetOfferDetailsUrl().spec());
-  for (const GURL& merchant_origin : offer_data.GetMerchantOrigins()) {
-    offer_specifics->add_merchant_domain(merchant_origin.spec());
-  }
-  offer_specifics->set_offer_expiry_date(
-      (offer_data.GetExpiry() - base::Time::UnixEpoch()).InSeconds());
-  offer_specifics->mutable_display_strings()->set_value_prop_text(
-      offer_data.GetDisplayStrings().value_prop_text);
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-  offer_specifics->mutable_display_strings()->set_see_details_text_mobile(
-      offer_data.GetDisplayStrings().see_details_text);
-  offer_specifics->mutable_display_strings()
-      ->set_usage_instructions_text_mobile(
-          offer_data.GetDisplayStrings().usage_instructions_text);
-#else
-  offer_specifics->mutable_display_strings()->set_see_details_text_desktop(
-      offer_data.GetDisplayStrings().see_details_text);
-  offer_specifics->mutable_display_strings()
-      ->set_usage_instructions_text_desktop(
-          offer_data.GetDisplayStrings().usage_instructions_text);
-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-
-  // Because card_linked_offer_data and promo_code_offer_data are a oneof,
-  // setting one will clear the other. We should figure out which one we care
-  // about.
-  if (offer_data.GetPromoCode().empty()) {
-    // Card-linked offer fields (promo code is empty):
-    for (int64_t instrument_id : offer_data.GetEligibleInstrumentIds()) {
-      offer_specifics->mutable_card_linked_offer_data()->add_instrument_id(
-          instrument_id);
-    }
-    if (offer_data.GetOfferRewardAmount().find("%") != std::string::npos) {
-      offer_specifics->mutable_percentage_reward()->set_percentage(
-          offer_data.GetOfferRewardAmount());
-    } else {
-      offer_specifics->mutable_fixed_amount_reward()->set_amount(
-          offer_data.GetOfferRewardAmount());
-    }
-  } else {
-    // Promo code offer fields:
-    offer_specifics->mutable_promo_code_offer_data()->set_promo_code(
-        offer_data.GetPromoCode());
-  }
-}
-
-AutofillOfferData AutofillOfferDataFromOfferSpecifics(
-    const sync_pb::AutofillOfferSpecifics& offer_specifics) {
-  DCHECK(IsOfferSpecificsValid(offer_specifics));
-
-  // General offer data:
-  int64_t offer_id = offer_specifics.id();
-  base::Time expiry = base::Time::UnixEpoch() +
-                      base::Seconds(offer_specifics.offer_expiry_date());
-  GURL offer_details_url = GURL(offer_specifics.offer_details_url());
-  std::vector<GURL> merchant_origins;
-  for (const std::string& domain : offer_specifics.merchant_domain()) {
-    const GURL gurl_domain = GURL(domain);
-    if (gurl_domain.is_valid())
-      merchant_origins.emplace_back(gurl_domain.DeprecatedGetOriginAsURL());
-  }
-  DisplayStrings display_strings;
-  display_strings.value_prop_text =
-      offer_specifics.display_strings().value_prop_text();
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-  display_strings.see_details_text =
-      offer_specifics.display_strings().see_details_text_mobile();
-  display_strings.usage_instructions_text =
-      offer_specifics.display_strings().usage_instructions_text_mobile();
-#else
-  display_strings.see_details_text =
-      offer_specifics.display_strings().see_details_text_desktop();
-  display_strings.usage_instructions_text =
-      offer_specifics.display_strings().usage_instructions_text_desktop();
-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-
-  if (offer_specifics.promo_code_offer_data().promo_code().empty()) {
-    // Card-linked offer fields:
-    std::string offer_reward_amount =
-        offer_specifics.has_percentage_reward()
-            ? offer_specifics.percentage_reward().percentage()
-            : offer_specifics.fixed_amount_reward().amount();
-    std::vector<int64_t> eligible_instrument_id;
-    for (int64_t instrument_id :
-         offer_specifics.card_linked_offer_data().instrument_id()) {
-      eligible_instrument_id.push_back(instrument_id);
-    }
-
-    AutofillOfferData offer_data = AutofillOfferData::GPayCardLinkedOffer(
-        offer_id, expiry, merchant_origins, offer_details_url, display_strings,
-        eligible_instrument_id, offer_reward_amount);
-    return offer_data;
-  } else {
-    AutofillOfferData offer_data = AutofillOfferData::GPayPromoCodeOffer(
-        offer_id, expiry, merchant_origins, offer_details_url, display_strings,
-        offer_specifics.promo_code_offer_data().promo_code());
-    return offer_data;
-  }
-}
-
 sync_pb::AutofillWalletCredentialSpecifics
 AutofillWalletCredentialSpecificsFromStructData(const ServerCvc& server_cvc) {
   sync_pb::AutofillWalletCredentialSpecifics wallet_credential_specifics;
+#if BUILDFLAG(IS_IOS)
+  // TODO(crbug.com/542769367): Downgraded to NotFatalUntil as a short-term
+  // fix for production crashes until root-cause investigation completes.
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillIgnoreEmptyCvcsInSyncBridge)) {
+    CHECK(!server_cvc.cvc.empty(), base::NotFatalUntil::M156);
+  } else {
+    CHECK(!server_cvc.cvc.empty());
+  }
+#else
   CHECK(!server_cvc.cvc.empty());
+#endif
   wallet_credential_specifics.set_instrument_id(
       base::NumberToString(server_cvc.instrument_id));
   wallet_credential_specifics.set_cvc(base::UTF16ToUTF8(server_cvc.cvc));
@@ -1071,146 +1001,6 @@ void PopulateWalletTypesFromSyncData(
   }
 }
 
-template <class Item>
-bool AreAnyItemsDifferent(const std::vector<std::unique_ptr<Item>>& old_data,
-                          const std::vector<Item>& new_data) {
-  if (old_data.size() != new_data.size())
-    return true;
-
-  std::vector<const Item*> old_ptrs;
-  old_ptrs.reserve(old_data.size());
-  for (const std::unique_ptr<Item>& old_item : old_data)
-    old_ptrs.push_back(old_item.get());
-  std::vector<const Item*> new_ptrs;
-  new_ptrs.reserve(new_data.size());
-  for (const Item& new_item : new_data)
-    new_ptrs.push_back(&new_item);
-
-  // Sort our vectors.
-  auto compare_less = [](const Item* lhs, const Item* rhs) {
-    return lhs->Compare(*rhs) < 0;
-  };
-  std::sort(old_ptrs.begin(), old_ptrs.end(), compare_less);
-  std::sort(new_ptrs.begin(), new_ptrs.end(), compare_less);
-
-  auto compare_equal = [](const Item* lhs, const Item* rhs) {
-    return lhs->Compare(*rhs) == 0;
-  };
-  return !std::ranges::equal(old_ptrs, new_ptrs, compare_equal);
-}
-
-template bool AreAnyItemsDifferent<>(
-    const std::vector<std::unique_ptr<AutofillOfferData>>&,
-    const std::vector<AutofillOfferData>&);
-
-template bool AreAnyItemsDifferent<>(
-    const std::vector<std::unique_ptr<CreditCardCloudTokenData>>&,
-    const std::vector<CreditCardCloudTokenData>&);
-
-template bool AreAnyItemsDifferent<>(const std::vector<BankAccount>&,
-                                     const std::vector<BankAccount>&);
-
-template <class Item>
-bool AreAnyItemsDifferent(const std::vector<Item>& old_data,
-                          const std::vector<Item>& new_data) {
-  if (old_data.size() != new_data.size()) {
-    return true;
-  }
-
-  return base::MakeFlatSet<Item>(old_data) != base::MakeFlatSet<Item>(new_data);
-}
-
-template bool AreAnyItemsDifferent<>(const std::vector<CreditCardBenefit>&,
-                                     const std::vector<CreditCardBenefit>&);
-
-template bool AreAnyItemsDifferent<>(const std::vector<std::string>&,
-                                     const std::vector<std::string>&);
-
-bool AreAnyItemsDifferent(
-    const std::vector<sync_pb::PaymentInstrument>& old_instruments,
-    const std::vector<sync_pb::PaymentInstrument>& new_instruments) {
-  if (old_instruments.size() != new_instruments.size()) {
-    return true;
-  }
-
-  std::vector<std::string> old_instrument_strings, new_instrument_strings;
-  for (const auto& instrument : old_instruments) {
-    old_instrument_strings.push_back(instrument.SerializeAsString());
-  }
-  for (const auto& instrument : new_instruments) {
-    new_instrument_strings.push_back(instrument.SerializeAsString());
-  }
-
-  return AreAnyItemsDifferent(old_instrument_strings, new_instrument_strings);
-}
-
-bool AreAnyItemsDifferent(
-    const std::vector<sync_pb::PaymentInstrumentCreationOption>&
-        old_creation_options,
-    const std::vector<sync_pb::PaymentInstrumentCreationOption>&
-        new_creation_options) {
-  int old_creation_options_size = old_creation_options.size();
-  int new_creation_options_size = new_creation_options.size();
-  if (old_creation_options_size != new_creation_options_size) {
-    return true;
-  }
-
-  std::vector<std::string> old_creation_option_strings,
-      new_creation_option_strings;
-  old_creation_option_strings.reserve(old_creation_options_size);
-  new_creation_option_strings.reserve(new_creation_options_size);
-
-  for (const auto& creation_option : old_creation_options) {
-    old_creation_option_strings.push_back(creation_option.SerializeAsString());
-  }
-  for (const auto& creation_option : new_creation_options) {
-    new_creation_option_strings.push_back(creation_option.SerializeAsString());
-  }
-
-  return AreAnyItemsDifferent(old_creation_option_strings,
-                              new_creation_option_strings);
-}
-
-bool IsOfferSpecificsValid(const sync_pb::AutofillOfferSpecifics specifics) {
-  // A valid offer has a non-empty id.
-  if (!specifics.has_id())
-    return false;
-
-  // A valid offer must have at least one valid merchant domain URL.
-  if (specifics.merchant_domain().size() == 0) {
-    return false;
-  }
-  bool has_valid_domain = false;
-  for (const std::string& domain : specifics.merchant_domain()) {
-    if (GURL(domain).is_valid()) {
-      has_valid_domain = true;
-      break;
-    }
-  }
-  if (!has_valid_domain) {
-    return false;
-  }
-
-  // Card-linked offers must have at least one linked card instrument ID, and
-  // fixed_amount_reward or percentage_reward. Promo code offers must have a
-  // promo code.
-  bool has_instrument_id =
-      specifics.has_card_linked_offer_data() &&
-      specifics.card_linked_offer_data().instrument_id().size() != 0;
-  bool has_fixed_or_percentage_reward =
-      (specifics.has_fixed_amount_reward() &&
-       specifics.fixed_amount_reward().has_amount()) ||
-      (specifics.has_percentage_reward() &&
-       specifics.percentage_reward().has_percentage() &&
-       specifics.percentage_reward().percentage().find('%') !=
-           std::string::npos);
-  bool has_promo_code = specifics.has_promo_code_offer_data() &&
-                        specifics.promo_code_offer_data().promo_code() != "";
-
-  return (has_instrument_id && has_fixed_or_percentage_reward) ||
-         has_promo_code;
-}
-
 bool IsVirtualCardUsageDataSpecificsValid(
     const sync_pb::AutofillWalletUsageSpecifics::VirtualCardUsageData&
         specifics) {
@@ -1275,10 +1065,19 @@ bool IsGenericPaymentInstrumentSupported() {
   return IsEwalletAccountSupported() || IsBnplIssuerSupported();
 }
 
+bool IsEwalletCreationOptionSupported() {
+#if BUILDFLAG(IS_ANDROID)
+  return base::FeatureList::IsEnabled(
+      ::payments::facilitated::kEnableEwalletNewAccountLinking);
+#else
+  return false;
+#endif  // BUILDFLAG(IS_ANDROID)
+}
+
 bool IsPaymentInstrumentCreationOptionSupported() {
-  // Currently only BNPL issuer is using the payment instrument
-  // creation option proto for read/write.
-  return IsBnplIssuerSupported();
+  // Currently only BNPL issuer and eWallet creation options are using the
+  // `PaymentInstrumentCreationOption` proto for read/write.
+  return IsBnplIssuerSupported() || IsEwalletCreationOptionSupported();
 }
 
 }  // namespace autofill

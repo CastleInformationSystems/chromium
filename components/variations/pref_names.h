@@ -24,6 +24,10 @@ inline constexpr char kVariationsCompressedSeed[] =
 // studies.
 inline constexpr char kVariationsCountry[] = "variations_country";
 
+// The latest administrative area code received by the VariationsService for
+// evaluating studies.
+inline constexpr char kVariationsGeoLevel1[] = "variations_geo_level1";
+
 // The number of times that Chrome has crashed before successfully fetching a
 // new seed. Used to determine whether to fall back to a "safe" seed.
 inline constexpr char kVariationsCrashStreak[] = "variations_crash_streak";
@@ -52,6 +56,13 @@ inline constexpr char kVariationsGoogleGroups[] = "variations_google_groups";
 // The serialized base::Time from the last successful seed fetch (i.e. when the
 // Variations server responds with 200 or 304). This is a client timestamp.
 inline constexpr char kVariationsLastFetchTime[] = "variations_last_fetch_time";
+
+// Pref indicating that this client has received and verified a seed signed by
+// one of the pinned post-quantum hybrid keys (Key IDs 1, 2, or 3). Once set to
+// true, the client stops advertising legacy Key ID 0 in `X-Seed-Key-Ids` and
+// rejects seeds signed only by the legacy ECDSA P-256 key.
+inline constexpr char kVariationsLegacySeedKeyDistrusted[] =
+    "variations_legacy_seed_key_distrusted";
 
 // The milestone, e.g. 96, with which the regular seed was fetched.
 inline constexpr char kVariationsSeedMilestone[] = "variations_seed_milestone";

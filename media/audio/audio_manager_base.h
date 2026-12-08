@@ -37,6 +37,8 @@ class MEDIA_EXPORT AudioManagerBase : public AudioManager {
 
   ~AudioManagerBase() override;
 
+  void CloseIdleStreams() override;
+
   AudioOutputStream* MakeAudioOutputStream(
       const AudioParameters& params,
       const std::string& device_id,
@@ -58,6 +60,9 @@ class MEDIA_EXPORT AudioManagerBase : public AudioManager {
   std::unique_ptr<AudioLog> CreateAudioLog(
       AudioLogFactory::AudioComponent component,
       int component_id) override;
+
+  std::string GetDeviceNameFromCache(const std::string& device_id,
+                                     bool is_input) override;
 
   // AudioManagerBase:
 
@@ -147,19 +152,16 @@ class MEDIA_EXPORT AudioManagerBase : public AudioManager {
 
   // Appends a list of available input devices to |device_names|,
   // which must initially be empty.
-  virtual void GetAudioInputDeviceNames(AudioDeviceNames* device_names);
+  virtual bool GetAudioInputDeviceNames(AudioDeviceNames* device_names);
 
   // Appends a list of available output devices to |device_names|,
   // which must initially be empty.
-  virtual void GetAudioOutputDeviceNames(AudioDeviceNames* device_names);
+  virtual bool GetAudioOutputDeviceNames(AudioDeviceNames* device_names);
 
   std::string GetDefaultInputDeviceID() override;
   std::string GetDefaultOutputDeviceID() override;
   std::string GetCommunicationsInputDeviceID() override;
   std::string GetCommunicationsOutputDeviceID() override;
-
-  std::string GetDeviceNameFromCache(const std::string& device_id,
-                                     bool is_input) override;
 
   virtual std::unique_ptr<AudioDebugRecordingManager>
   CreateAudioDebugRecordingManager();
@@ -187,14 +189,16 @@ class MEDIA_EXPORT AudioManagerBase : public AudioManager {
   FRIEND_TEST_ALL_PREFIXES(AudioManagerTest, AudioDebugRecording);
 
   struct DispatcherParams;
-  typedef std::vector<std::unique_ptr<DispatcherParams>> AudioOutputDispatchers;
+  using AudioOutputDispatchers = std::vector<std::unique_ptr<DispatcherParams>>;
 
   // AudioManager:
   void InitializeDebugRecording() final;
 
-  void GetAudioDeviceDescriptions(
+  void CloseAllIdleStreamsOnAudioThread();
+
+  bool GetAudioDeviceDescriptions(
       AudioDeviceDescriptions* descriptions,
-      void (AudioManagerBase::*get_device_names)(AudioDeviceNames*),
+      bool (AudioManagerBase::*get_device_names)(AudioDeviceNames*),
       std::string (AudioManagerBase::*get_default_device_id)(),
       std::string (AudioManagerBase::*get_communications_device_id)(),
       std::string (AudioManagerBase::*get_group_id)(const std::string&));

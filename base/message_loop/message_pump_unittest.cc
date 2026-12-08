@@ -7,14 +7,20 @@
 #include <type_traits>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/message_loop/message_pump_for_io.h"
 #include "base/message_loop/message_pump_for_ui.h"
 #include "base/message_loop/message_pump_type.h"
+#include "base/message_loop/message_pump_wakeup_counter.h"
+#include "base/rand_util.h"
 #include "base/run_loop.h"
+#include "base/task/current_thread.h"
 #include "base/task/single_thread_task_executor.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_timeouts.h"
 #include "base/threading/thread.h"
@@ -25,6 +31,7 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/input_hint_checker.h"
 #include "base/android/yield_to_looper_checker.h"
+#include "base/test/simple_test_tick_clock.h"
 #include "base/test/test_support_android.h"
 #endif
 
@@ -347,6 +354,74 @@ TEST_P(MessagePumpTest, YieldDuringStartup) {
   EXPECT_EQ(initial_work_enters + work_loop_entered,
             GetAndroidNonDelayedWorkEnterCount());
 }
+
+TEST_P(MessagePumpTest, PeriodicYieldToLooper) {
+  testing::InSequence sequence;
+  MessagePumpType pump_type = GetParam();
+  testing::StrictMock<MockMessagePumpDelegate> delegate(pump_type);
+
+  SimpleTestTickClock test_clock;
+  test_clock.Advance(Seconds(1));
+  auto& yield_checker = android::YieldToLooperChecker::GetInstance();
+  yield_checker.SetTickClockForTesting(&test_clock);
+  ScopedClosureRunner reset_checker(BindLambdaForTesting([&yield_checker] {
+    yield_checker.SetTickClockForTesting(nullptr);
+    yield_checker.InitializeFeatures();
+  }));
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      android::kYieldToLooperPeriodically,
+      {{android::kYieldToLooperPeriod.name, "20ms"}});
+  yield_checker.InitializeFeatures();
+
+  uint32_t initial_work_enters = GetAndroidNonDelayedWorkEnterCount();
+  constexpr MessagePump::Delegate::NextWorkInfo kImmediateWork;
+  ASSERT_TRUE(kImmediateWork.is_immediate());
+
+  // First DoWork() advances by 10ms (under the 20ms period) and has immediate
+  // follow-up work, so DoNonDelayedLooperWork() should not yield yet.
+  EXPECT_CALL(delegate, DoWork).WillOnce([&test_clock, kImmediateWork] {
+    test_clock.Advance(Milliseconds(10));
+    return kImmediateWork;
+  });
+
+  // Second DoWork() runs in the same DoNonDelayedLooperWork() batch and
+  // advances by another 10ms (reaching `kYieldToLooperPeriod`), triggering a
+  // yield to the Looper on UI pumps.
+  EXPECT_CALL(delegate, DoWork)
+      .WillOnce([&test_clock, pump_type, initial_work_enters, kImmediateWork] {
+        uint32_t expected_enters = (pump_type == MessagePumpType::UI) ? 1 : 0;
+        EXPECT_EQ(initial_work_enters + expected_enters,
+                  GetAndroidNonDelayedWorkEnterCount());
+        test_clock.Advance(Milliseconds(10));
+        return kImmediateWork;
+      });
+
+  // Third DoWork() runs after resetting `batch_start_`. Returning immediate
+  // work without advancing past 20ms does not trigger another yield.
+  EXPECT_CALL(delegate, DoWork)
+      .WillOnce([pump_type, initial_work_enters, kImmediateWork] {
+        uint32_t expected_enters = (pump_type == MessagePumpType::UI) ? 2 : 0;
+        EXPECT_EQ(initial_work_enters + expected_enters,
+                  GetAndroidNonDelayedWorkEnterCount());
+        return kImmediateWork;
+      });
+
+  // Fourth DoWork() still runs in the 2nd batch on UI pumps and quits the loop.
+  EXPECT_CALL(delegate, DoWork).WillOnce([this] {
+    message_pump_->Quit();
+    return MessagePump::Delegate::NextWorkInfo{.delayed_run_time =
+                                                   TimeTicks::Max()};
+  });
+
+  EXPECT_CALL(delegate, DoIdleWork()).Times(0);
+
+  message_pump_->Run(&delegate);
+
+  uint32_t work_loop_entered = (pump_type == MessagePumpType::UI) ? 2 : 0;
+  EXPECT_EQ(initial_work_enters + work_loop_entered,
+            GetAndroidNonDelayedWorkEnterCount());
+}
 #endif  // BUILDFLAG(IS_ANDROID)
 
 TEST_P(MessagePumpTest, QuitStopsWorkWithNestedRunLoop) {
@@ -478,79 +553,277 @@ INSTANTIATE_TEST_SUITE_P(All,
 // On iOS, MessagePumpDefault is not used.
 #if !BUILDFLAG(IS_IOS)
 
-TEST(MessagePumpDefaultTest, BusyWaitOnEvent) {
-  MessagePumpDefault message_pump;
+class MessagePumpDefaultTest : public ::testing::Test {
+ protected:
+  void VerifyBusyWaitHistogramExpectations(bool task_arrived) {
+    histogram_tester_.ExpectTotalCount(
+        "Scheduling.MessagePumpDefault.BusyLoop.Duration.TimedOut",
+        task_arrived ? 0 : 1);
+    histogram_tester_.ExpectTotalCount(
+        "Scheduling.MessagePumpDefault.BusyLoop.Duration.TaskArrived",
+        task_arrived ? 1 : 0);
+    histogram_tester_.ExpectBucketCount(
+        "Scheduling.MessagePumpDefault.BusyLoop.TaskArrived", task_arrived, 1);
+    histogram_tester_.ExpectTotalCount(
+        "Scheduling.MessagePumpDefault.BusyLoop.TargetDuration", 1);
+  }
 
-  // Test that it respects next_work_delay even if it's smaller than
-  // max_busy_loop_time_.
+  base::MetricsSubSampler::ScopedAlwaysSampleForTesting always_sample_;
+  base::HistogramTester histogram_tester_;
+  MessagePumpDefault message_pump_;
+};
+
+TEST_F(MessagePumpDefaultTest, BusyWaitOnEventRespectsNextWorkDelay) {
   // Very large, to make the test less flaky.
   TimeDelta max_busy_loop_time = Milliseconds(100);
-  message_pump.SetBusyLoop(max_busy_loop_time);
+  message_pump_.SetBusyLoop(max_busy_loop_time);
 
   TimeTicks before = TimeTicks::Now();
+  // `next_work_delay` is smaller than `max_busy_loop_time`, so we expect to
+  // busy loop for next_work_delay and not `max_busy_loop_time`.
   TimeDelta next_work_delay = Milliseconds(2);
 
-  bool signaled = message_pump.BusyWaitOnEvent(before, next_work_delay);
+  bool signaled = message_pump_.BusyWaitOnEvent(before, next_work_delay);
   ASSERT_FALSE(signaled);
   TimeDelta busy_loop_duration = TimeTicks::Now() - before;
   EXPECT_LT(busy_loop_duration, max_busy_loop_time);
   EXPECT_GE(busy_loop_duration, next_work_delay);
 
-  // Does not busy loop for more than required.
-  max_busy_loop_time = Milliseconds(2);
-  next_work_delay = Milliseconds(100);
-  message_pump.SetBusyLoop(max_busy_loop_time);
-  signaled = message_pump.BusyWaitOnEvent(before, next_work_delay);
+  VerifyBusyWaitHistogramExpectations(/*task_arrived=*/false);
+}
+
+TEST_F(MessagePumpDefaultTest, BusyWaitOnEventDoesNotLoopForMoreThanRequired) {
+  TimeDelta max_busy_loop_time = Milliseconds(2);
+  message_pump_.SetBusyLoop(max_busy_loop_time);
+
+  TimeTicks before = TimeTicks::Now();
+  TimeDelta next_work_delay = Milliseconds(100);
+
+  bool signaled = message_pump_.BusyWaitOnEvent(before, next_work_delay);
   ASSERT_FALSE(signaled);
-  busy_loop_duration = TimeTicks::Now() - before;
+  TimeDelta busy_loop_duration = TimeTicks::Now() - before;
   EXPECT_GE(busy_loop_duration, max_busy_loop_time);
   EXPECT_LT(busy_loop_duration, next_work_delay);
 
-  // Test that it stops if signaled.
-  max_busy_loop_time = Milliseconds(50);
-  next_work_delay = Milliseconds(100);
-  message_pump.SetBusyLoop(max_busy_loop_time);
-  before = TimeTicks::Now();
-  message_pump.ScheduleWork();
-  signaled = message_pump.BusyWaitOnEvent(before, next_work_delay);
+  VerifyBusyWaitHistogramExpectations(/*task_arrived=*/false);
+}
+
+TEST_F(MessagePumpDefaultTest, BusyWaitOnEventStopsIfSignaled) {
+  TimeDelta max_busy_loop_time = Milliseconds(50);
+  message_pump_.SetBusyLoop(max_busy_loop_time);
+
+  TimeTicks before = TimeTicks::Now();
+  TimeDelta next_work_delay = Milliseconds(100);
+
+  message_pump_.ScheduleWork();
+  bool signaled = message_pump_.BusyWaitOnEvent(before, next_work_delay);
   EXPECT_TRUE(signaled);
   // Could expect it to be smaller, since it should return immediately, but this
   // is to avoid flakiness.
   EXPECT_LT(TimeTicks::Now() - before, max_busy_loop_time);
+
+  VerifyBusyWaitHistogramExpectations(/*task_arrived=*/true);
 }
 
-TEST(MessagePumpDefaultTest, BusyLoop) {
-  MessagePumpDefault message_pump;
-
-  EXPECT_FALSE(message_pump.ShouldBusyLoop());
+TEST_F(MessagePumpDefaultTest, ShouldBusyLoopHeuristic) {
+  EXPECT_FALSE(message_pump_.ShouldBusyLoop());
 
   base::TimeDelta busy_loop_for = base::Milliseconds(1);
-  message_pump.SetBusyLoop(busy_loop_for);
-  EXPECT_TRUE(message_pump.ShouldBusyLoop());
+  message_pump_.SetBusyLoop(busy_loop_for);
+  EXPECT_TRUE(message_pump_.ShouldBusyLoop());
 
   // Many long waits, no more busy looping.
   for (int i = 0; i < 10; i++) {
-    message_pump.RecordWaitTime(busy_loop_for * 10);
+    message_pump_.RecordWaitTime(busy_loop_for * 10);
   }
-  EXPECT_FALSE(message_pump.ShouldBusyLoop());
+  EXPECT_FALSE(message_pump_.ShouldBusyLoop());
 
   // One short wait, busy loop.
-  message_pump.RecordWaitTime(busy_loop_for / 1.5);
-  EXPECT_TRUE(message_pump.ShouldBusyLoop());
+  message_pump_.RecordWaitTime(busy_loop_for / 1.5);
+  EXPECT_TRUE(message_pump_.ShouldBusyLoop());
   // But as long as the moving average is high enough, don't loop.
-  message_pump.RecordWaitTime(busy_loop_for * 1.5);
-  EXPECT_FALSE(message_pump.ShouldBusyLoop());
+  message_pump_.RecordWaitTime(busy_loop_for * 1.5);
+  EXPECT_FALSE(message_pump_.ShouldBusyLoop());
 
   // Eventually, the moving average gets low enough
   for (int i = 0; i < 100; i++) {
-    message_pump.RecordWaitTime(busy_loop_for / 10);
+    message_pump_.RecordWaitTime(busy_loop_for / 10);
   }
-  EXPECT_TRUE(message_pump.ShouldBusyLoop());
+  EXPECT_TRUE(message_pump_.ShouldBusyLoop());
 
   // Even if the last wait time was higher than the limit.
-  message_pump.RecordWaitTime(busy_loop_for * 1.5);
-  EXPECT_TRUE(message_pump.ShouldBusyLoop());
+  message_pump_.RecordWaitTime(busy_loop_for * 1.5);
+  EXPECT_TRUE(message_pump_.ShouldBusyLoop());
+}
+
+TEST_F(MessagePumpDefaultTest, BusyLoopPredictionAccuracyHistogram) {
+  constexpr base::TimeDelta kBusyLoopMaxDuration = base::Milliseconds(1);
+  constexpr std::string_view kHistogramName =
+      "Scheduling.MessagePumpDefault.BusyLoop.PredictionAccuracy";
+
+  testing::StrictMock<MockMessagePumpDelegate> delegate(
+      MessagePumpType::DEFAULT);
+  testing::InSequence sequence;
+
+  auto run_message_pump = [&](bool task_arrived) {
+    EXPECT_CALL(delegate, DoWork).WillOnce([&] {
+      if (task_arrived) {
+        message_pump_.ScheduleWork();
+      }
+      // Schedule a delayed task to arrive after the busy loop max duration.
+      auto now = base::TimeTicks::Now();
+      return MessagePump::Delegate::NextWorkInfo{
+          .delayed_run_time = now + kBusyLoopMaxDuration * 10,
+          .recent_now = now};
+    });
+    EXPECT_CALL(delegate, DoIdleWork);
+    EXPECT_CALL(delegate, DoWork).WillOnce([&] {
+      message_pump_.Quit();
+      return MessagePump::Delegate::NextWorkInfo{base::TimeTicks::Max()};
+    });
+    message_pump_.Run(&delegate);
+  };
+
+  // Update the moving average to be above or below the limit.
+  auto modify_moving_average = [&](bool lower) {
+    for (int i = 0; i < 100; i++) {
+      message_pump_.RecordWaitTime(lower ? kBusyLoopMaxDuration / 2
+                                         : kBusyLoopMaxDuration * 2);
+    }
+  };
+
+  message_pump_.SetBusyLoop(kBusyLoopMaxDuration);
+
+  // 1. True Positive: Heuristic says busy loop and a task arrived within the
+  //    max busy loop duration.
+  modify_moving_average(/*lower=*/true);
+  ASSERT_TRUE(message_pump_.ShouldBusyLoop());
+  run_message_pump(/*task_arrived=*/true);
+  histogram_tester_.ExpectTotalCount(kHistogramName, 1);
+  histogram_tester_.ExpectBucketCount(kHistogramName, 1 /*kTruePositive*/, 1);
+
+  // 2. False Positive: Heuristic says busy loop but no task arrived within the
+  //    max busy loop duration.
+  modify_moving_average(/*lower=*/true);
+  ASSERT_TRUE(message_pump_.ShouldBusyLoop());
+  run_message_pump(/*task_arrived=*/false);
+  histogram_tester_.ExpectTotalCount(kHistogramName, 2);
+  histogram_tester_.ExpectBucketCount(kHistogramName, 0 /*kFalsePositive*/, 1);
+
+  // 3. True Negative: Heuristic says don't busy loop and no task arrived within
+  //    the max busy loop duration.
+  modify_moving_average(/*lower=*/false);
+  ASSERT_FALSE(message_pump_.ShouldBusyLoop());
+  run_message_pump(/*task_arrived=*/false);
+  histogram_tester_.ExpectTotalCount(kHistogramName, 3);
+  histogram_tester_.ExpectBucketCount(kHistogramName, 3 /*kTrueNegative*/, 1);
+
+  // 4. False Negative: Heuristic says don't busy loop but a task arrived within
+  //    the max busy loop duration.
+  modify_moving_average(/*lower=*/false);
+  ASSERT_FALSE(message_pump_.ShouldBusyLoop());
+  run_message_pump(/*task_arrived=*/true);
+  histogram_tester_.ExpectTotalCount(kHistogramName, 4);
+  histogram_tester_.ExpectBucketCount(kHistogramName, 2 /*kFalseNegative*/, 1);
 }
 #endif  // !BUILDFLAG(IS_IOS)
+
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_APPLE)
+class MessagePumpWakeupCounterTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    MessagePumpWakeupCounter::GetForCurrentThread().ResetForTesting();
+  }
+};
+
+TEST_F(MessagePumpWakeupCounterTest, IoPumpRecordsWakeup) {
+  SingleThreadTaskExecutor executor(MessagePumpType::IO);
+  MessagePumpWakeupCounter::InitializeForCurrentThread("TestIO");
+  HistogramTester histogram_tester;
+
+  base::RunLoop run_loop;
+  base::Thread background_thread("BackgroundThread");
+  background_thread.Start();
+
+  background_thread.task_runner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](scoped_refptr<SingleThreadTaskRunner> io_runner,
+             base::OnceClosure quit_closure) {
+            base::PlatformThread::Sleep(TestTimeouts::tiny_timeout());
+            io_runner->PostTask(FROM_HERE, std::move(quit_closure));
+          },
+          executor.task_runner(), run_loop.QuitClosure()));
+  run_loop.Run();
+
+  histogram_tester.ExpectBucketCount(
+      "Scheduling.MessagePump.WakeupCount2.TestIO", 1, 1);
+}
+
+TEST_F(MessagePumpWakeupCounterTest, BusyLoopSkipsRecordingSample) {
+  MessagePumpWakeupCounter::InitializeForCurrentThread("BusyLoopThread");
+  MessagePumpDefault pump;
+  pump.SetBusyLoop(Milliseconds(10));
+  pump.SetShouldBusyLoopForTesting(true);
+  ASSERT_TRUE(pump.ShouldBusyLoop());
+  testing::NiceMock<MockMessagePumpDelegate> delegate(MessagePumpType::DEFAULT);
+  EXPECT_CALL(delegate, DoWork)
+      .WillOnce([&] {
+        pump.ScheduleWork();
+        return MessagePump::Delegate::NextWorkInfo{
+            .delayed_run_time =
+                TimeTicks::Now() + TestTimeouts::tiny_timeout()};
+      })
+      .WillOnce([&] {
+        pump.Quit();
+        return MessagePump::Delegate::NextWorkInfo{TimeTicks::Max()};
+      });
+  HistogramTester histogram_tester;
+
+  pump.Run(&delegate);
+
+  histogram_tester.ExpectBucketCount(
+      "Scheduling.MessagePump.WakeupCount2.BusyLoopThread", 1, 0);
+}
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_APPLE)
+
+#if BUILDFLAG(IS_WIN)
+// Regression test: if a native nested loop goes idle with a delayed task
+// pending, HandleWorkMessage() installs MessagePumpForUI's native timer. If the
+// RunLoop is later quit from that native loop, the timer must not leak past it.
+TEST(MessagePumpTest, NativeTimerDoesNotLeakPastRunLoopQuit) {
+  SingleThreadTaskExecutor executor(MessagePumpType::UI);
+  constexpr TimeDelta kPumpTimerDelay = Milliseconds(20);
+
+  // Makes the native nested loop install the pump's native timer when idle.
+  executor.task_runner()->PostDelayedTask(FROM_HERE, DoNothing(),
+                                          kPumpTimerDelay);
+
+  RunLoop run_loop;
+  executor.task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
+        // Runs in the native loop's first pass. WM_APP is then retrieved
+        // after that pass has gone idle and installed the timer.
+        SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, BindOnce([] { ::PostMessage(nullptr, WM_APP, 0, 0); }));
+        MSG msg;
+        while (::GetMessage(&msg, nullptr, 0, 0)) {
+          if (msg.message == WM_APP) {
+            run_loop.Quit();
+            break;
+          }
+          ::DispatchMessage(&msg);
+        }
+      }));
+  run_loop.Run();
+
+  // A leaked native timer would deliver a WM_TIMER.
+  EXPECT_EQ(static_cast<DWORD>(WAIT_TIMEOUT),
+            ::MsgWaitForMultipleObjectsEx(
+                0, nullptr, TestTimeouts::tiny_timeout().InMilliseconds(),
+                QS_TIMER, MWMO_INPUTAVAILABLE));
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace base

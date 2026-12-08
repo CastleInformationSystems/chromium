@@ -28,6 +28,7 @@
 #include "components/services/storage/dom_storage/test_support/dom_storage_database_testing.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/dom_storage/session_storage_namespace_id.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 
 namespace storage {
@@ -35,6 +36,29 @@ namespace {
 
 std::vector<uint8_t> StdStringToUint8Vector(const std::string& s) {
   return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+TEST(SessionStorageNamespaceIdTest, ValidNamespaceIds) {
+  for (const char* namespace_id : {
+           "36356e0b_1627_4492_a474_db76a8996bed",
+           "36356E0B_1627_4492_A474_DB76A8996BED",
+           "36356e0B_1627_4492_A474_db76A8996bEd",
+       }) {
+    EXPECT_TRUE(IsNamespaceIdValid(namespace_id)) << namespace_id;
+  }
+}
+
+TEST(SessionStorageNamespaceIdTest, InvalidNamespaceIds) {
+  for (const char* namespace_id : {
+           "",
+           "36356E0B_1627_4492_A474_DB76A8996BE",
+           "36356E0B_1627_4492_A474_DB76A8996BED0",
+           "36356E0B-1627-4492-A474-DB76A8996BED",
+           "36356E0B_1627_4492-A474_DB76A8996BED",
+           "36356E0B_1627_4492_A474_DB76A8996BEG",
+       }) {
+    EXPECT_FALSE(IsNamespaceIdValid(namespace_id)) << namespace_id;
+  }
 }
 
 class SessionStorageMetadataTest : public base::test::WithFeatureOverride,
@@ -56,7 +80,9 @@ class SessionStorageMetadataTest : public base::test::WithFeatureOverride,
         StorageType::kSessionStorage,
         /*database_path=*/base::FilePath(),
         /*memory_dump_id=*/std::nullopt,
-        base::BindLambdaForTesting([&](DbStatus) { loop.Quit(); }));
+        /*dir_to_destroy=*/base::FilePath(),
+        base::BindLambdaForTesting(
+            [&](AsyncDomStorageDatabase::OpenOutcome) { loop.Quit(); }));
     loop.Run();
   }
 
@@ -78,7 +104,6 @@ class SessionStorageMetadataTest : public base::test::WithFeatureOverride,
     metadata.map_metadata.push_back({map1_locator_.Clone()});
     metadata.map_metadata.push_back({map3_locator_.Clone()});
     metadata.map_metadata.push_back({map4_locator_.Clone()});
-    metadata.next_map_id = 5;
 
     ASSERT_NO_FATAL_FAILURE(PutMetadataSync(*database_, std::move(metadata)));
 
@@ -113,11 +138,11 @@ class SessionStorageMetadataTest : public base::test::WithFeatureOverride,
   const DomStorageDatabase::Value kValue4 = StdStringToUint8Vector("data4");
 
   const std::string test_namespace1_id_ =
-      base::Uuid::GenerateRandomV4().AsLowercaseString();
+      blink::AllocateSessionStorageNamespaceId();
   const std::string test_namespace2_id_ =
-      base::Uuid::GenerateRandomV4().AsLowercaseString();
+      blink::AllocateSessionStorageNamespaceId();
   const std::string test_namespace3_id_ =
-      base::Uuid::GenerateRandomV4().AsLowercaseString();
+      blink::AllocateSessionStorageNamespaceId();
 
   const blink::StorageKey test_storage_key1_ =
       blink::StorageKey::CreateFromStringForTesting("http://host1:1/");
@@ -202,8 +227,6 @@ TEST_P(SessionStorageMetadataTest, ShallowCopies) {
   // 1 and map 3.
   DomStorageDatabase::Metadata all_metadata;
   ASSERT_NO_FATAL_FAILURE(ReadAllMetadataSync(*database_, &all_metadata));
-
-  EXPECT_EQ(all_metadata.next_map_id, 5);
   ASSERT_EQ(all_metadata.map_metadata.size(), 3u);
 
   DomStorageDatabase::MapMetadata expected_metadata[] = {
@@ -246,8 +269,6 @@ TEST_P(SessionStorageMetadataTest, TakeNamespace) {
   // Verify metadata and data was deleted from disk.
   DomStorageDatabase::Metadata all_metadata;
   ASSERT_NO_FATAL_FAILURE(ReadAllMetadataSync(*database_, &all_metadata));
-
-  EXPECT_EQ(all_metadata.next_map_id, 5);
   ASSERT_EQ(all_metadata.map_metadata.size(), 2u);
 
   // Two maps must remain in the database each used by session
@@ -289,8 +310,6 @@ TEST_P(SessionStorageMetadataTest, DeleteArea) {
   // Verify only the applicable data was deleted.
   DomStorageDatabase::Metadata all_metadata;
   ASSERT_NO_FATAL_FAILURE(ReadAllMetadataSync(*database_, &all_metadata));
-
-  EXPECT_EQ(all_metadata.next_map_id, 5);
   ASSERT_EQ(all_metadata.map_metadata.size(), 3u);
 
   // Three maps must remain in the database.  `test_namespace1_id_` and
@@ -328,8 +347,6 @@ TEST_P(SessionStorageMetadataTest, DeleteArea) {
   // Verify only the applicable data was deleted, which must delete map 4 from
   // the database.
   ASSERT_NO_FATAL_FAILURE(ReadAllMetadataSync(*database_, &all_metadata));
-
-  EXPECT_EQ(all_metadata.next_map_id, 5);
   ASSERT_EQ(all_metadata.map_metadata.size(), 2u);
 
   ExpectEqualsMapMetadataSpan(all_metadata.map_metadata,
@@ -342,8 +359,6 @@ TEST_P(SessionStorageMetadataTest, DeleteArea) {
 
 TEST_P(SessionStorageMetadataTest, InitializesNamespacesEmpty) {
   DomStorageDatabase::Metadata source;
-  source.next_map_id = 0;
-
   SessionStorageMetadata metadata;
   metadata.Initialize(std::move(source));
   EXPECT_EQ(metadata.namespace_storage_key_map().size(), 0u);
@@ -355,8 +370,6 @@ TEST_P(SessionStorageMetadataTest, InitializeNamespaces) {
       .map_locator{test_namespace3_id_, test_storage_key1_, /*map_id=*/1},
       .last_accessed{base::Time::Now()},
   });
-  source.next_map_id = 2;
-
   SessionStorageMetadata metadata;
   metadata.Initialize(std::move(source));
 

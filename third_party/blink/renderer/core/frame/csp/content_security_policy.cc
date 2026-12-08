@@ -34,6 +34,7 @@
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/numerics/safe_conversions.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
 #include "services/network/public/mojom/content_security_policy.mojom-blink.h"
@@ -220,6 +221,21 @@ String ContentSecurityPolicy::StripURLForUseInReport(
   return CSPStripURL(url).GetString();
 }
 
+// static
+bool ContentSecurityPolicy::ContainsDanglingMarkupSignal(
+    const String& attribute_name,
+    const String& attribute_value) {
+  static const char kScriptString[] = "<SCRIPT";
+  static const char kStyleString[] = "<STYLE";
+  static const char kLinkString[] = "<LINK";
+  return attribute_name.FindIgnoringAsciiCase(kScriptString) != kNotFound ||
+         attribute_name.FindIgnoringAsciiCase(kStyleString) != kNotFound ||
+         attribute_name.FindIgnoringAsciiCase(kLinkString) != kNotFound ||
+         attribute_value.FindIgnoringAsciiCase(kScriptString) != kNotFound ||
+         attribute_value.FindIgnoringAsciiCase(kStyleString) != kNotFound ||
+         attribute_value.FindIgnoringAsciiCase(kLinkString) != kNotFound;
+}
+
 bool ContentSecurityPolicy::IsNonceableElement(const Element* element) {
   if (element->nonce().IsNull())
     return false;
@@ -228,8 +244,8 @@ bool ContentSecurityPolicy::IsNonceableElement(const Element* element) {
 
   // To prevent an attacker from hijacking an existing nonce via a dangling
   // markup injection, we walk through the attributes of each nonced script
-  // element: if their names or values contain "<script" or "<style", we won't
-  // apply the nonce when loading script.
+  // element: if their names or values contain "<script", "<style", or "<link",
+  // we won't apply the nonce when loading script.
   //
   // See http://blog.innerht.ml/csp-2015/#danglingmarkupinjection for an example
   // of the kind of attack this is aimed at mitigating.
@@ -238,15 +254,8 @@ bool ContentSecurityPolicy::IsNonceableElement(const Element* element) {
     nonceable = false;
 
   if (nonceable) {
-    static const char kScriptString[] = "<SCRIPT";
-    static const char kStyleString[] = "<STYLE";
     for (const Attribute& attr : element->Attributes()) {
-      const AtomicString& name = attr.LocalName();
-      const AtomicString& value = attr.Value();
-      if (name.FindIgnoringAsciiCase(kScriptString) != kNotFound ||
-          name.FindIgnoringAsciiCase(kStyleString) != kNotFound ||
-          value.FindIgnoringAsciiCase(kScriptString) != kNotFound ||
-          value.FindIgnoringAsciiCase(kStyleString) != kNotFound) {
+      if (ContainsDanglingMarkupSignal(attr.LocalName(), attr.Value())) {
         nonceable = false;
         break;
       }
@@ -310,7 +319,20 @@ void ContentSecurityPolicy::ApplyPolicySideEffectsToDelegate() {
     Count(WebFeature::kTrustedTypesEnabled);
   }
 
-  delegate_->AddInsecureRequestPolicy(insecure_request_policy_);
+  // Update the delegate's local SecurityContext state only. Do NOT notify
+  // the browser here: this function runs from BindToDelegate() during
+  // DocumentLoader::DidInstallNewDocument, i.e. before the new document has
+  // committed. Sending EnforceInsecureRequestPolicy /
+  // EnforceInsecureNavigationsSet IPCs here would route via
+  // GetLocalFrameHostRemote() to the previously committed document's
+  // RenderFrameHost and corrupt browser-side replicated state, causing
+  // spurious same-document commit mismatches (crbug/40580002). The browser
+  // learns the authoritative values from DidCommitProvisionalLoadParams
+  // once the commit happens (see Navigator::DidNavigate).
+  //
+  // The post-bind dynamic <meta> path (AddPolicies() below, when called on
+  // an already-bound CSP) explicitly notifies the browser after this call.
+  delegate_->ApplyInsecureRequestPolicy(insecure_request_policy_);
 
   for (const auto& console_message : console_messages_)
     delegate_->AddConsoleMessage(console_message);
@@ -344,7 +366,8 @@ void ContentSecurityPolicy::ReportUseCounters(
             *policy, this, ReportingDisposition::kSuppressReporting,
             kWillNotThrowException, g_empty_string,
             /*script_hash_values=*/{},
-            delegate_ && delegate_->ScriptSrcExtendedHashesEnabled())) {
+            delegate_ && delegate_->ScriptSrcExtendedHashesEnabled(),
+            /*trusted_types_enforced=*/false)) {
       Count(WebFeature::kCSPWithUnsafeEval);
     }
 
@@ -466,6 +489,13 @@ void ContentSecurityPolicy::AddPolicies(
     return;
 
   ApplyPolicySideEffectsToDelegate();
+  // If this CSP is already bound, this call represents a post-bind dynamic
+  // policy addition (e.g. <meta http-equiv>). For document loads, header
+  // policies are added before BindToDelegate() and are propagated to the
+  // browser via commit params instead. Because we are past bind, the mojo
+  // remote now correctly routes to this document's RenderFrameHost, so it
+  // is safe to notify the browser directly. See crbug/40580002.
+  delegate_->NotifyBrowserOfInsecureRequestPolicy(insecure_request_policy_);
   ReportUseCounters(policies_to_report);
 
   delegate_->DidAddContentSecurityPolicies(std::move(policies_to_report));
@@ -544,7 +574,6 @@ void ContentSecurityPolicy::ComputeInternalStateForParsedPolicy(
       case CSPDirectiveName::ReportURI:
       case CSPDirectiveName::RequireTrustedTypesFor:
       case CSPDirectiveName::Sandbox:
-      case CSPDirectiveName::TreatAsPublicAddress:
       case CSPDirectiveName::TrustedTypes:
       case CSPDirectiveName::UpgradeInsecureRequests:
       case CSPDirectiveName::WorkerSrc:
@@ -562,7 +591,7 @@ void ContentSecurityPolicy::ComputeInternalStateForParsedPolicy(
       disallow_script_for_synthetic_response_ = false;
       base::UmaHistogramCounts100(
           kSyntheticResponseBlockedResourceCountHistogramName,
-          blocked_count_for_synthetic_response_);
+          base::saturated_cast<int>(blocked_count_for_synthetic_response_));
     }
   }
 }
@@ -591,7 +620,7 @@ bool ContentSecurityPolicy::AllowInline(
     const String& content,
     const String& nonce,
     const String& context_url,
-    const OrdinalNumber& context_line,
+    const TextPosition& context_position,
     ReportingDisposition reporting_disposition) {
   DCHECK(element || inline_type == InlineType::kScriptAttribute ||
          inline_type == InlineType::kNavigation);
@@ -647,8 +676,8 @@ bool ContentSecurityPolicy::AllowInline(
     is_allowed &=
         CheckHashAgainstPolicy(csp_hash_values, *policy, inline_type) ||
         CSPDirectiveListAllowInline(*policy, this, inline_type, element,
-                                    content, nonce, context_url, context_line,
-                                    reporting_disposition);
+                                    content, nonce, context_url,
+                                    context_position, reporting_disposition);
   }
 
   return is_allowed;
@@ -680,6 +709,17 @@ bool ContentSecurityPolicy::AllowEval(
     ReportingDisposition reporting_disposition,
     ContentSecurityPolicy::ExceptionStatus exception_status,
     const String& script_content) {
+  // https://w3c.github.io/webappsec-csp/#can-compile-strings
+  // 'trusted-types-eval' applies _only_ when Trusted Types is enforced, i.e.
+  // when some enforcing policy requires Trusted Types for 'script'. Note that
+  // in most other contexts, we only check whether TT is required -- report only
+  // or not -- because even in report-only we need to run the checks in order to
+  // generate the reports. This, however, is a global property, so we compute it
+  // here and pass it to each per-policy check.
+  bool trusted_types_enforced =
+      std::ranges::any_of(policies_, [](const auto& policy) {
+        return CSPDirectiveListRequiresTrustedTypesEnforcing(*policy);
+      });
   bool is_allowed = true;
   Vector<network::IntegrityMetadata> csp_hash_values;
   FillInCSPHashValues(script_content, hash_algorithms_used_, csp_hash_values);
@@ -687,7 +727,8 @@ bool ContentSecurityPolicy::AllowEval(
     is_allowed &= CSPDirectiveListAllowEval(
         *policy, this, reporting_disposition, exception_status, script_content,
         csp_hash_values,
-        delegate_ && delegate_->ScriptSrcExtendedHashesEnabled());
+        delegate_ && delegate_->ScriptSrcExtendedHashesEnabled(),
+        trusted_types_enforced);
   }
   return is_allowed;
 }
@@ -704,35 +745,12 @@ bool ContentSecurityPolicy::AllowWasmCodeGeneration(
   return is_allowed;
 }
 
-bool ContentSecurityPolicy::AllowTrustedTypesEval(
-    ReportingDisposition reporting_disposition,
-    ContentSecurityPolicy::ExceptionStatus exception_status) {
-  // https://www.w3.org/TR/CSP3/#can-compile-strings, step 5.3.3
-  // "If source-list contains a source expression which is [...] "'unsafe-eval'"
-
-  // The spec wants 'trusted-types-eval' to apply _only_ when Trusted Types is
-  // enforced. Note that in most other contexts, we only check whether TT is
-  // required -- report only or not -- because even in report-only we need to
-  // run the checks in order to generate the reports. This, however, requires
-  // TT to enabled in an enforcing directive. Because that is a global
-  // property, we need to check it here.
-  bool trusted_types_is_enforced =
-      std::ranges::any_of(policies_, [&](const auto& policy) {
-        return CSPDirectiveListRequiresTrustedTypesEnforcing(*policy);
-      });
-  bool trusted_types_eval_applies =
-      std::ranges::any_of(policies_, [&](const auto& policy) {
-        return CSPDirectiveListAllowTrustedTypesEval(
-            *policy, this, reporting_disposition, exception_status);
-      });
-  return trusted_types_is_enforced && trusted_types_eval_applies;
-}
-
-HashSet<HashAlgorithm> ContentSecurityPolicy::HashesToReport() const {
-  HashSet<HashAlgorithm> algorithms;
+HashAlgorithmSet ContentSecurityPolicy::HashesToReport() const {
+  HashAlgorithmSet algorithms;
   for (const auto& policy : policies_) {
-    if (auto algorithm = CSPDirectiveListHashToReport(*policy)) {
-      algorithms.insert(algorithm.value());
+    if (std::optional<HashAlgorithm> algorithm =
+            CSPDirectiveListHashToReport(*policy)) {
+      algorithms.Put(algorithm.value());
     }
   }
   return algorithms;
@@ -753,7 +771,10 @@ void ContentSecurityPolicy::AddHashReportIfNeeded(
       }
 
       CSPHashReportBody* body = MakeGarbageCollected<CSPHashReportBody>(
-          url, integrity_hash, "subresource", "script");
+          StripURLForUseInReport(
+              window->GetContentSecurityPolicyDelegate().GetSecurityOrigin(),
+              KURL(url), CSPDirectiveName::DefaultSrc),
+          integrity_hash, "subresource", "script");
       Report* report_to_queue = MakeGarbageCollected<Report>(
           ReportType::kCSPHash,
           StripURLForUseInReport(
@@ -797,15 +818,15 @@ std::optional<CSPDirectiveName> GetDirectiveTypeFromRequestContextType(
     case mojom::blink::RequestContextType::VIDEO:
       return CSPDirectiveName::MediaSrc;
 
-    case mojom::blink::RequestContextType::ATTRIBUTION_SRC:
     case mojom::blink::RequestContextType::BEACON:
     case mojom::blink::RequestContextType::EVENT_SOURCE:
     case mojom::blink::RequestContextType::FETCH:
     case mojom::blink::RequestContextType::JSON:
     case mojom::blink::RequestContextType::PING:
-    case mojom::blink::RequestContextType::XML_HTTP_REQUEST:
     case mojom::blink::RequestContextType::SUBRESOURCE:
     case mojom::blink::RequestContextType::SUBRESOURCE_WEBBUNDLE:
+    case mojom::blink::RequestContextType::TEXT:
+    case mojom::blink::RequestContextType::XML_HTTP_REQUEST:
       return CSPDirectiveName::ConnectSrc;
 
     case mojom::blink::RequestContextType::EMBED:
@@ -950,7 +971,7 @@ bool ContentSecurityPolicy::AllowRequest(
 }
 
 void ContentSecurityPolicy::UsesHashAlgorithm(IntegrityAlgorithm algorithm) {
-  hash_algorithms_used_.insert(algorithm);
+  hash_algorithms_used_.Put(algorithm);
 }
 
 bool ContentSecurityPolicy::AllowFromSource(
@@ -1036,6 +1057,22 @@ bool ContentSecurityPolicy::AllowBaseURI(const KURL& url) {
   // here.
   return AllowFromSource(CSPDirectiveName::BaseURI, url, url,
                          RedirectStatus::kNoRedirect);
+}
+
+// static
+bool ContentSecurityPolicy::AllowBaseURI(
+    const KURL& url,
+    const Vector<network::mojom::blink::ContentSecurityPolicyPtr>& policies) {
+  for (const auto& policy : policies) {
+    if (!CSPDirectiveListAllowFromSource(
+             *policy, /*policy=*/nullptr, CSPDirectiveName::BaseURI,
+             /*document_url=*/KURL(), url, url, RedirectStatus::kNoRedirect,
+             ReportingDisposition::kSuppressReporting)
+             .IsAllowed()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool ContentSecurityPolicy::AllowConnectToSource(
@@ -1182,16 +1219,16 @@ namespace {
 SourceLocation* GatherSecurityPolicyViolationEventData(
     SecurityPolicyViolationEventInit* init,
     ContentSecurityPolicyDelegate* delegate,
-    const String& directive_text,
     CSPDirectiveName effective_type,
     const KURL& blocked_url,
     const String& header,
     ContentSecurityPolicyType header_type,
     ContentSecurityPolicyViolationType violation_type,
     SourceLocation* source_location,
-    const String& script_source,
-    const String& sample_prefix,
-    const std::optional<String> eval_hash) {
+    const StringView& script_source,
+    const StringView& sample_prefix,
+    const String& eval_hash,
+    const String& url_hash) {
   if (effective_type == CSPDirectiveName::FrameAncestors) {
     // If this load was blocked via 'frame-ancestors', then the URL of
     // |document| has not yet been initialized. In this case, we'll set both
@@ -1212,8 +1249,8 @@ SourceLocation* GatherSecurityPolicyViolationEventData(
         break;
       case ContentSecurityPolicyViolationType::kEvalViolation:
         init->setBlockedURI("eval");
-        if (eval_hash.has_value() && !eval_hash->IsNull()) {
-          init->setEvalHash(eval_hash.value());
+        if (!eval_hash.IsNull()) {
+          init->setEvalHash(eval_hash);
         }
         break;
       case ContentSecurityPolicyViolationType::kWasmEvalViolation:
@@ -1227,6 +1264,9 @@ SourceLocation* GatherSecurityPolicyViolationEventData(
         // redirects).
         init->setBlockedURI(ContentSecurityPolicy::StripURLForUseInReport(
             delegate->GetSecurityOrigin(), blocked_url, effective_type));
+        if (!url_hash.IsNull()) {
+          init->setUrlHash(url_hash);
+        }
         break;
       case ContentSecurityPolicyViolationType::kTrustedTypesSinkViolation:
         init->setBlockedURI("trusted-types-sink");
@@ -1292,6 +1332,8 @@ SourceLocation* GatherSecurityPolicyViolationEventData(
     init->setLineNumber(source_location->LineNumber());
     init->setColumnNumber(source_location->ColumnNumber());
   } else {
+    // The source location is unknown.
+    source_location = nullptr;
     init->setSourceFile(String());
     init->setLineNumber(0);
     init->setColumnNumber(0);
@@ -1304,13 +1346,13 @@ SourceLocation* GatherSecurityPolicyViolationEventData(
   // separately.
   StringBuilder sample;
   if (!sample_prefix.empty()) {
-    sample.Append(sample_prefix.StripWhiteSpace().Left(
-        ContentSecurityPolicy::kMaxSampleLength));
+    sample.Append(sample_prefix.StripWhiteSpace().substr(
+        0, ContentSecurityPolicy::kMaxSampleLength));
     sample.Append("|");
   }
   if (!script_source.empty()) {
-    sample.Append(script_source.StripWhiteSpace().Left(
-        ContentSecurityPolicy::kMaxSampleLength));
+    sample.Append(script_source.StripWhiteSpace().substr(
+        0, ContentSecurityPolicy::kMaxSampleLength));
   }
   if (!sample.empty())
     init->setSample(sample.ToString());
@@ -1320,7 +1362,29 @@ SourceLocation* GatherSecurityPolicyViolationEventData(
 }  // namespace
 
 void ContentSecurityPolicy::ReportViolation(
-    const String& directive_text,
+    CSPDirectiveName effective_type,
+    const KURL& blocked_url,
+    const Vector<String>& report_endpoints,
+    bool use_reporting_api,
+    const String& header,
+    ContentSecurityPolicyType header_type,
+    ContentSecurityPolicyViolationType violation_type,
+    SourceLocation* source_location,
+    LocalFrame* context_frame,
+    Element* element,
+    const String& source,
+    const String& source_prefix,
+    std::optional<base::UnguessableToken> issue_id,
+    const String& eval_hash,
+    const String& url_hash) {
+  LogToConsoleAndReportViolation(
+      effective_type, /*console_message=*/String(), blocked_url,
+      report_endpoints, use_reporting_api, header, header_type, violation_type,
+      source_location, context_frame, element, source, source_prefix, issue_id,
+      eval_hash, url_hash);
+}
+
+void ContentSecurityPolicy::LogToConsoleAndReportViolation(
     CSPDirectiveName effective_type,
     const String& console_message,
     const KURL& blocked_url,
@@ -1335,9 +1399,30 @@ void ContentSecurityPolicy::ReportViolation(
     const String& source,
     const String& source_prefix,
     std::optional<base::UnguessableToken> issue_id,
-    std::optional<String> eval_hash) {
+    const String& eval_hash,
+    const String& url_hash) {
   CHECK(violation_type == kURLViolation || blocked_url.IsEmpty() ||
         violation_type == kSRIViolation);
+
+  if (delegate_ &&
+      delegate_->ReportViolationOnOutsideSettingsIfNeeded(
+          effective_type, console_message, blocked_url, report_endpoints,
+          use_reporting_api, header, header_type, source_location)) {
+    return;
+  }
+
+  if (!console_message.empty()) {
+    auto level = header_type == ContentSecurityPolicyType::kReport
+                     ? mojom::blink::ConsoleMessageLevel::kInfo
+                     : mojom::blink::ConsoleMessageLevel::kError;
+    LogToConsole(source_location
+                     ? MakeGarbageCollected<ConsoleMessage>(
+                           mojom::blink::ConsoleMessageSource::kSecurity, level,
+                           console_message, source_location)
+                     : MakeGarbageCollected<ConsoleMessage>(
+                           mojom::blink::ConsoleMessageSource::kSecurity, level,
+                           console_message));
+  }
 
   // TODO(crbug.com/1279745): Remove/clarify what this block is about.
   if (!delegate_ && !context_frame) {
@@ -1366,16 +1451,19 @@ void ContentSecurityPolicy::ReportViolation(
   // Let GatherSecurityPolicyViolationEventData decide which source location to
   // report.
   source_location = GatherSecurityPolicyViolationEventData(
-      violation_data, relevant_delegate, directive_text, effective_type,
-      blocked_url, header, header_type, violation_type, source_location, source,
-      source_prefix, eval_hash);
+      violation_data, relevant_delegate, effective_type, blocked_url, header,
+      header_type, violation_type, source_location, source, source_prefix,
+      eval_hash, url_hash);
 
+  // Suppress reports pointing at extension URLs loaded outside of extensions.
+  //
   // TODO(mkwst): Obviously, we shouldn't hit this check, as extension-loaded
   // resources should be allowed regardless. We apparently do, however, so
   // we should at least stop spamming reporting endpoints. See
   // https://crbug.com/524356 for detail.
-  if (!violation_data->sourceFile().empty() &&
-      ShouldBypassContentSecurityPolicy(KURL(violation_data->sourceFile()))) {
+  if (source_location &&
+      ShouldBypassContentSecurityPolicy(KURL(source_location->Url())) &&
+      !ShouldBypassContentSecurityPolicy(relevant_delegate->Url())) {
     return;
   }
   PostViolationReport(violation_data, context_frame, report_endpoints,
@@ -1438,6 +1526,9 @@ void ContentSecurityPolicy::PostViolationReport(
   if (violation_data->hasEvalHash() && !violation_data->evalHash().empty()) {
     csp_report->SetString("eval-hash", violation_data->evalHash());
   }
+  if (violation_data->hasUrlHash() && !violation_data->urlHash().empty()) {
+    csp_report->SetString("url-hash", violation_data->urlHash());
+  }
 
   auto report_object = std::make_unique<JSONObject>();
   report_object->SetObject("csp-report", std::move(csp_report));
@@ -1470,13 +1561,11 @@ void ContentSecurityPolicy::ReportMixedContent(const KURL& blocked_url,
                                                RedirectStatus redirect_status) {
   for (const auto& policy : policies_) {
     if (policy->block_all_mixed_content) {
-      ReportViolation(
-          GetDirectiveName(CSPDirectiveName::BlockAllMixedContent),
-          CSPDirectiveName::BlockAllMixedContent, String(), blocked_url,
-          policy->report_endpoints, policy->use_reporting_api,
-          policy->header->header_value, policy->header->type,
-          ContentSecurityPolicyViolationType::kURLViolation, nullptr,
-          /*contextFrame=*/nullptr);
+      ReportViolation(CSPDirectiveName::BlockAllMixedContent, blocked_url,
+                      policy->report_endpoints, policy->use_reporting_api,
+                      policy->header->header_value, policy->header->type,
+                      ContentSecurityPolicyViolationType::kURLViolation,
+                      /*source_location=*/nullptr, /*context_frame=*/nullptr);
     }
   }
 }
@@ -1544,6 +1633,10 @@ void ContentSecurityPolicy::ReportBlockedScriptExecutionToInspector(
 bool ContentSecurityPolicy::ExperimentalFeaturesEnabled() const {
   return RuntimeEnabledFeatures::
       ExperimentalContentSecurityPolicyFeaturesEnabled();
+}
+
+bool ContentSecurityPolicy::ScriptSrcExtendedHashesEnabled() const {
+  return delegate_ && delegate_->ScriptSrcExtendedHashesEnabled();
 }
 
 // static
@@ -1627,8 +1720,6 @@ const char* ContentSecurityPolicy::GetDirectiveName(CSPDirectiveName type) {
       return "style-src-attr";
     case CSPDirectiveName::StyleSrcElem:
       return "style-src-elem";
-    case CSPDirectiveName::TreatAsPublicAddress:
-      return "treat-as-public-address";
     case CSPDirectiveName::TrustedTypes:
       return "trusted-types";
     case CSPDirectiveName::UpgradeInsecureRequests:
@@ -1696,8 +1787,6 @@ CSPDirectiveName ContentSecurityPolicy::GetDirectiveType(const String& name) {
     return CSPDirectiveName::StyleSrcAttr;
   if (name == "style-src-elem")
     return CSPDirectiveName::StyleSrcElem;
-  if (name == "treat-as-public-address")
-    return CSPDirectiveName::TreatAsPublicAddress;
   if (name == "trusted-types")
     return CSPDirectiveName::TrustedTypes;
   if (name == "upgrade-insecure-requests")

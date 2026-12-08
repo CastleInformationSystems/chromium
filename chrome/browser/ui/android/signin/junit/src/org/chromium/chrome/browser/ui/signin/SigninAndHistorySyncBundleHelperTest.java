@@ -8,11 +8,8 @@ import static org.junit.Assert.assertEquals;
 
 import android.os.Bundle;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
@@ -22,18 +19,22 @@ import org.chromium.google_apis.gaia.GaiaId;
 
 /** Unit tests for {@link SigninAndHistorySyncBundleHelper}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class SigninAndHistorySyncBundleHelperTest {
 
     @Test
-    @SmallTest
     public void testPutAndGetFullscreenSigninAndHistorySyncConfig() {
         final FullscreenSigninAndHistorySyncConfig initialConfig =
-                new FullscreenSigninAndHistorySyncConfig.Builder(
-                                "title", "subtitle", "dismiss", "history title", "history subtitle")
+                FullscreenSigninAndHistorySyncConfig.builderForSwitchAccountFlow(
+                                "title",
+                                "subtitle",
+                                "dismiss",
+                                "history title",
+                                "history subtitle",
+                                "test@gmail.com")
                         .historyOptInMode(HistorySyncConfig.OptInMode.REQUIRED)
                         .signinLogoId(3)
                         .shouldDisableSignin(true)
+                        .shouldCallTrackerDismissed(true)
                         .build();
 
         Bundle bundle = SigninAndHistorySyncBundleHelper.getBundle(initialConfig);
@@ -44,7 +45,6 @@ public class SigninAndHistorySyncBundleHelperTest {
     }
 
     @Test
-    @SmallTest
     public void testPutAndGetBottomSheetSigninAndHistorySyncConfig() {
         final BottomSheetSigninAndHistorySyncConfig initialConfig =
                 new BottomSheetSigninAndHistorySyncConfig.Builder(

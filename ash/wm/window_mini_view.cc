@@ -76,7 +76,7 @@ void WindowMiniViewBase::UpdateFocusState(bool focus) {
   // Notify all other subscriptions of the change.
   OnPropertyChanged(&is_focused_, views::PropertyEffects::kPaint);
 
-  views::FocusRing::Get(this)->SchedulePaint();
+  views::FocusRing::Get(this)->Refresh();
 }
 
 base::CallbackListSubscription WindowMiniViewBase::AddFocusedChangedCallback(
@@ -136,7 +136,7 @@ void WindowMiniView::SetBackdropVisibility(bool visible) {
     backdrop_view_->SetBackground(views::CreateLayerBasedRoundedBackground(
         cros_tokens::kCrosSysScrim, backdrop_radii));
     backdrop_view_->background()->SetInternalName(
-        "WindowMiniView/BackdropView");
+        "WindowMiniView:BackdropView");
     backdrop_view_->SetCanProcessEventsWithinSubtree(false);
     DeprecatedLayoutImmediately();
   }
@@ -193,8 +193,7 @@ void WindowMiniView::SetShowPreview(bool show) {
   }
 
   if (!show) {
-    RemoveChildViewT(preview_view_.get());
-    preview_view_ = nullptr;
+    RemoveChildViewT(std::exchange(preview_view_, nullptr));
     return;
   }
 
@@ -206,7 +205,7 @@ void WindowMiniView::SetShowPreview(bool show) {
       AddChildView(std::make_unique<WindowPreviewView>(source_window_));
   preview_view_->SetPaintToLayer();
   ui::Layer* preview_layer = preview_view_->layer();
-  preview_layer->SetName("PreviewView");
+  preview_layer->SetName("WindowMiniView:PreviewView");
   preview_layer->SetFillsBoundsOpaquely(false);
 
   // TODO(http://b/41495434): Consider redesigning `WindowCycleItemView` to

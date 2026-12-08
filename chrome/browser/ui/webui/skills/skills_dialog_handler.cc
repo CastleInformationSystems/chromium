@@ -9,12 +9,14 @@
 #include "base/check_deref.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_util.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/ui/webui/skills/skills_dialog_delegate.h"
+#include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/skills/public/skill.h"
 #include "components/skills/public/skill.mojom.h"
@@ -69,15 +71,25 @@ const skills::Skill* SkillsDialogHandler::SaveOrUpdateSkill(
     RecordSkillsSaveResult(SkillsSaveResult::kServiceNotReady);
     return nullptr;
   }
+  std::string trimmed_name(
+      base::TrimWhitespaceASCII(skill.name, base::TRIM_ALL));
+  std::string trimmed_prompt(
+      base::TrimWhitespaceASCII(skill.prompt, base::TRIM_ALL));
+
+  if (trimmed_name.empty() || trimmed_prompt.empty()) {
+    RecordSkillsSaveResult(SkillsSaveResult::kInvalidRequest);
+    return nullptr;
+  }
+
   const Skill* result = nullptr;
   switch (dialog_type_) {
     case mojom::SkillsDialogType::kAdd:
-      result = skills_service->AddSkill(skill.source_skill_id, skill.name,
-                                        skill.icon, skill.prompt);
+      result = skills_service->AddSkill(skill.source_skill_id, trimmed_name,
+                                        skill.icon, trimmed_prompt);
       break;
     case mojom::SkillsDialogType::kEdit:
-      result = skills_service->UpdateSkill(skill.id, skill.name, skill.icon,
-                                           skill.prompt);
+      result = skills_service->UpdateSkill(skill.id, trimmed_name, skill.icon,
+                                           trimmed_prompt);
       break;
   }
   if (!result) {
@@ -88,6 +100,7 @@ const skills::Skill* SkillsDialogHandler::SaveOrUpdateSkill(
 
 void SkillsDialogHandler::SubmitSkill(
     const skills::Skill& skill,
+    skills::mojom::SkillsPromptRefinementOutcome refinement_outcome,
     DialogHandler::SubmitSkillCallback callback) {
   auto wrapped_callback =
       mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), false);
@@ -99,13 +112,15 @@ void SkillsDialogHandler::SubmitSkill(
   if (!response) {
     return;
   }
+  RecordSkillsPromptRefinementOutcome(refinement_outcome);
+
   // TODO(crbug.com/477385216): Update to use an enum for creation mode.
   RecordSkillsDialogAction(SkillsDialogAction::kSaved, entrypoint_,
                            /*is_edit_mode=*/IsEditMode(&initial_skill_));
   // Triggers toast
   delegate_->OnSkillSaved(response->id);
-  delegate_->CloseDialog();
   RecordSkillsSaveResult(SkillsSaveResult::kSuccess);
+  delegate_->CloseDialog();
   std::move(wrapped_callback).Run(true);
 }
 
@@ -115,9 +130,9 @@ void SkillsDialogHandler::DeleteSkill(const std::string& skill_id) {
   }
   // Triggers toast
   delegate_->OnSkillDeleted(skill_id);
-  delegate_->CloseDialog();
   RecordSkillsDialogAction(SkillsDialogAction::kDeleted, entrypoint_,
                            /*is_edit_mode=*/true);
+  delegate_->CloseDialog();
 }
 
 void SkillsDialogHandler::CloseDialog() {
@@ -142,12 +157,14 @@ void SkillsDialogHandler::GetInitialState(GetInitialStateCallback callback) {
 
 void SkillsDialogHandler::OnRefineSkillResponse(
     DialogHandler::RefineSkillCallback callback,
+    base::TimeTicks start_time,
     OptimizationGuideModelExecutionResult result,
     std::unique_ptr<ModelQualityLogEntry> log_entry) {
   auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback), std::nullopt);
 
   if (!result.response.has_value()) {
+    RecordSkillsRefineLatency(base::TimeTicks::Now() - start_time);
     RecordSkillsRefineResult(SkillsRefineResult::kModelExecutionFailed);
     return;
   }
@@ -157,10 +174,12 @@ void SkillsDialogHandler::OnRefineSkillResponse(
       result.response.value());
 
   if (!response) {
+    RecordSkillsRefineLatency(base::TimeTicks::Now() - start_time);
     RecordSkillsRefineResult(SkillsRefineResult::kParseError);
     return;
   }
   if (response->suggestions_size() == 0) {
+    RecordSkillsRefineLatency(base::TimeTicks::Now() - start_time);
     RecordSkillsRefineResult(SkillsRefineResult::kNoSuggestions);
     return;
   }
@@ -174,6 +193,7 @@ void SkillsDialogHandler::OnRefineSkillResponse(
   refined_skill.name = suggestion.name();      // Suggested name
   refined_skill.icon = suggestion.icon();      // Suggested icon/emoji
 
+  RecordSkillsRefineLatency(base::TimeTicks::Now() - start_time);
   RecordSkillsRefineResult(SkillsRefineResult::kSuccess);
   std::move(wrapped_callback).Run(std::move(refined_skill));
 }
@@ -208,7 +228,73 @@ void SkillsDialogHandler::RefineSkill(
       ModelExecutionOptions(),
       base::BindOnce(&SkillsDialogHandler::OnRefineSkillResponse,
                      weak_ptr_factory_.GetWeakPtr(),
+                     std::move(wrapped_callback), base::TimeTicks::Now()));
+}
+
+void SkillsDialogHandler::GenerateNameAndEmoji(
+    const skills::Skill& skill,
+    skills::mojom::DialogHandler::GenerateNameAndEmojiCallback callback) {
+  auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      std::move(callback), std::nullopt);
+
+  if (skill.prompt.empty()) {
+    RecordSkillsRefineResult(SkillsRefineResult::kInvalidRequest);
+    return;
+  }
+  if (!optimization_guide_keyed_service_) {
+    RecordSkillsRefineResult(SkillsRefineResult::kServiceUnavailable);
+    return;
+  }
+
+  SkillsRequest skills_request_proto;
+  skills_request_proto.set_task_type(SkillsRequest::GENERATE_METADATA);
+
+  auto* draft = skills_request_proto.mutable_skill_draft();
+  draft->set_prompt(skill.prompt);
+
+  optimization_guide_keyed_service_->ExecuteModel(
+      ModelBasedCapabilityKey::kSkills, skills_request_proto,
+      ModelExecutionOptions(),
+      base::BindOnce(&SkillsDialogHandler::OnGenerateNameAndEmojiResponse,
+                     weak_ptr_factory_.GetWeakPtr(),
                      std::move(wrapped_callback)));
+}
+
+void SkillsDialogHandler::OnGenerateNameAndEmojiResponse(
+    DialogHandler::GenerateNameAndEmojiCallback callback,
+    OptimizationGuideModelExecutionResult result,
+    std::unique_ptr<ModelQualityLogEntry> log_entry) {
+  auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      std::move(callback), std::nullopt);
+
+  if (!result.response.has_value()) {
+    RecordSkillsRefineResult(SkillsRefineResult::kModelExecutionFailed);
+    return;
+  }
+
+  // Parse the response into SkillsResponse proto
+  auto response = optimization_guide::ParsedAnyMetadata<SkillsResponse>(
+      result.response.value());
+
+  if (!response) {
+    RecordSkillsRefineResult(SkillsRefineResult::kParseError);
+    return;
+  }
+  if (response->suggestions_size() == 0) {
+    RecordSkillsRefineResult(SkillsRefineResult::kNoSuggestions);
+    return;
+  }
+
+  // Get the first suggestion (which contains the refined prompt)
+  const auto& suggestion = response->suggestions(0);
+
+  // Map the proto data to Mojo Skill object
+  skills::Skill refined_skill;
+  refined_skill.name = suggestion.name();  // Suggested name
+  refined_skill.icon = suggestion.icon();  // Suggested icon/emoji
+
+  RecordSkillsRefineResult(SkillsRefineResult::kSuccess);
+  std::move(wrapped_callback).Run(std::move(refined_skill));
 }
 
 void SkillsDialogHandler::GetSignedInEmail(GetSignedInEmailCallback callback) {

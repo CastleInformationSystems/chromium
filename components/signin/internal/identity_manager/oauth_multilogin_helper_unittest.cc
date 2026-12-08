@@ -18,6 +18,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "components/prefs/testing_pref_service.h"
@@ -38,6 +39,7 @@
 #include "google_apis/gaia/oauth_multilogin_result.h"
 #include "net/http/http_status_code.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "services/network/test/test_cookie_manager.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -45,7 +47,6 @@
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "base/test/gmock_callback_support.h"
-#include "base/test/metrics/histogram_tester.h"
 #include "components/signin/public/base/hybrid_encryption_key.h"
 #include "components/signin/public/base/hybrid_encryption_key_test_utils.h"
 #include "services/network/test/mock_device_bound_session_manager.h"
@@ -323,15 +324,19 @@ class MockTokenService : public FakeProfileOAuth2TokenService {
                    std::unique_ptr<ProfileOAuth2TokenServiceDelegate> delegate)
       : FakeProfileOAuth2TokenService(prefs, std::move(delegate)) {}
 
-  MOCK_METHOD2(MockInvalidateTokenForMultilogin,
-               void(const CoreAccountId& account_id, const std::string& token));
+  MOCK_METHOD3(MockInvalidateTokenForMultilogin,
+               void(const CoreAccountId& account_id,
+                    const std::string& token,
+                    const GoogleServiceAuthError& error));
 
   // Notifies the mock and then calls the base class method.
-  void InvalidateTokenForMultilogin(const CoreAccountId& account_id,
-                                    const std::string& token) override {
-    MockInvalidateTokenForMultilogin(account_id, token);
+  void InvalidateTokenForMultilogin(
+      const CoreAccountId& account_id,
+      const std::string& token,
+      const GoogleServiceAuthError& error) override {
+    MockInvalidateTokenForMultilogin(account_id, token, error);
     FakeProfileOAuth2TokenService::InvalidateTokenForMultilogin(account_id,
-                                                                token);
+                                                                token, error);
   }
 };
 
@@ -339,6 +344,12 @@ class MockTokenService : public FakeProfileOAuth2TokenService {
 // default behaviour on Desktop platforms.
 class FakeProfileOAuth2TokenServiceDelegateDesktop
     : public FakeProfileOAuth2TokenServiceDelegate {
+ public:
+  explicit FakeProfileOAuth2TokenServiceDelegateDesktop(
+      bool fail_binding_key_assertion = false)
+      : fail_binding_key_assertion_(fail_binding_key_assertion) {}
+
+ private:
   std::string GetTokenForMultilogin(
       const CoreAccountId& account_id) const override {
     if (GetAuthError(account_id) == GoogleServiceAuthError::AuthErrorNone()) {
@@ -347,12 +358,27 @@ class FakeProfileOAuth2TokenServiceDelegateDesktop
     return std::string();
   }
   void InvalidateTokenForMultilogin(
-      const CoreAccountId& failed_account) override {
-    UpdateAuthError(failed_account,
-                    GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
-                        GoogleServiceAuthError::InvalidGaiaCredentialsReason::
-                            CREDENTIALS_REJECTED_BY_SERVER));
+      const CoreAccountId& failed_account,
+      const GoogleServiceAuthError& error) override {
+    UpdateAuthError(failed_account, error);
   }
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  void GenerateRefreshTokenBindingKeyAssertionForMultilogin(
+      const CoreAccountId& account_id,
+      std::string_view challenge,
+      std::string_view ephemeral_public_key,
+      TokenBindingHelper::GenerateAssertionCallback callback) override {
+    if (fail_binding_key_assertion_) {
+      std::move(callback).Run(std::string());
+      return;
+    }
+    FakeProfileOAuth2TokenServiceDelegate::
+        GenerateRefreshTokenBindingKeyAssertionForMultilogin(
+            account_id, challenge, ephemeral_public_key, std::move(callback));
+  }
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+  [[maybe_unused]] const bool fail_binding_key_assertion_;
 };
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -373,6 +399,10 @@ class MockBoundSessionOAuthMultiLoginDelegate
               (const OAuthMultiloginResult&),
               (override));
   MOCK_METHOD(void, OnCookiesSet, (), (override));
+  MOCK_METHOD((std::vector<std::pair<GURL, std::string>>),
+              GetAllSessions,
+              (),
+              (const, override));
 };
 
 std::string CreateMultiOAuthAuthorizationHeader(
@@ -413,7 +443,8 @@ class OAuthMultiloginHelperTest
   OAuthMultiloginHelper* CreateHelper(
       const std::vector<OAuthMultiloginHelper::AccountIdGaiaIdPair> accounts,
       bool set_external_cc_result = false,
-      bool wait_on_connectivity = true) {
+      bool wait_on_connectivity = true,
+      gaia::GaiaSource::Type source_type = gaia::GaiaSource::kChrome) {
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
     // `bound_session_delegate_` is owned by `OAuthMultiloginHelper`, ensures it
     // resets before creating a new helper to avoid dangling pointers.
@@ -423,8 +454,7 @@ class OAuthMultiloginHelperTest
         &test_signin_client_, this, token_service(),
         gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
         wait_on_connectivity, accounts,
-        set_external_cc_result ? kExternalCcResult : std::string(),
-        gaia::GaiaSource::kChrome,
+        set_external_cc_result ? kExternalCcResult : std::string(), source_type,
         base::BindOnce(&OAuthMultiloginHelperTest::OnOAuthMultiloginFinished,
                        base::Unretained(this)));
     return helper_.get();
@@ -458,11 +488,13 @@ class OAuthMultiloginHelperTest
   MockCookieManager* cookie_manager() { return &mock_cookie_manager_; }
   MockTokenService* token_service() { return mock_token_service_.get(); }
 
-  void ReplaceTokenService(bool use_refresh_tokens_for_multilogin) {
+  void ReplaceTokenService(bool use_refresh_tokens_for_multilogin,
+                           bool fail_binding_key_assertion = false) {
     if (use_refresh_tokens_for_multilogin) {
       mock_token_service_ = std::make_unique<MockTokenService>(
           &pref_service_,
-          std::make_unique<FakeProfileOAuth2TokenServiceDelegateDesktop>());
+          std::make_unique<FakeProfileOAuth2TokenServiceDelegateDesktop>(
+              fail_binding_key_assertion));
     } else {
       mock_token_service_ = std::make_unique<MockTokenService>(&pref_service_);
     }
@@ -484,6 +516,11 @@ class OAuthMultiloginHelperTest
   network::mojom::CookieManager* GetCookieManagerForPartition() override {
     return &mock_cookie_manager_;
   }
+
+  PartitionSuffix GetPartitionSuffix() const override {
+    return partition_suffix_;
+  }
+
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   network::MockDeviceBoundSessionManager& mock_device_bound_session_manager() {
     return mock_device_bound_session_manager_;
@@ -524,8 +561,9 @@ class OAuthMultiloginHelperTest
   TestSigninClient test_signin_client_;
   std::unique_ptr<MockTokenService> mock_token_service_;
   std::unique_ptr<OAuthMultiloginHelper> helper_;
+  PartitionSuffix partition_suffix_ = PartitionSuffix::kTest;
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  bool should_return_device_bound_session_manager_ = true;
+  bool should_return_device_bound_session_manager_ = false;
   network::MockDeviceBoundSessionManager mock_device_bound_session_manager_;
   bool should_return_bound_session_delegate_ = true;
   raw_ptr<MockBoundSessionOAuthMultiLoginDelegate> bound_session_delegate_ =
@@ -759,7 +797,8 @@ TEST_F(OAuthMultiloginHelperTest, OneAccountAccessTokenFailure) {
 
   token_service()->IssueErrorForAllPendingRequestsForAccount(
       kAccountId,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
   EXPECT_EQ(result_, SetAccountsInCookieResult::kPersistentError);
 }
 
@@ -846,7 +885,11 @@ TEST_F(OAuthMultiloginHelperTest, InvalidTokenError) {
 
   // The failed access token should be invalidated.
   EXPECT_CALL(*token_service(),
-              MockInvalidateTokenForMultilogin(kAccountId, kAccessToken));
+              MockInvalidateTokenForMultilogin(
+                  kAccountId, kAccessToken,
+                  GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+                      GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                          CREDENTIALS_REJECTED_BY_SERVER)));
 
   // Issue access tokens.
   OAuth2AccessTokenConsumer::TokenResponse success_response;
@@ -890,7 +933,11 @@ TEST_F(OAuthMultiloginHelperTest, InvalidTokenErrorWithRefreshTokens) {
 
   // The failed refresh token should be invalidated.
   EXPECT_CALL(*token_service(),
-              MockInvalidateTokenForMultilogin(kAccountId, "refresh_token"));
+              MockInvalidateTokenForMultilogin(
+                  kAccountId, "refresh_token",
+                  GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+                      GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                          CREDENTIALS_REJECTED_BY_SERVER)));
 
   // Multilogin call fails with invalid token for kAccountId.
   EXPECT_TRUE(url_loader()->IsPending(multilogin_url()));
@@ -901,7 +948,8 @@ TEST_F(OAuthMultiloginHelperTest, InvalidTokenErrorWithRefreshTokens) {
   // because the refresh token was revoked.
   token_service()->IssueErrorForAllPendingRequestsForAccount(
       kAccountId,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
   EXPECT_FALSE(url_loader()->IsPending(multilogin_url()));
   EXPECT_NE(token_service()->GetAuthError(kAccountId),
             GoogleServiceAuthError::AuthErrorNone());
@@ -916,7 +964,11 @@ TEST_F(OAuthMultiloginHelperTest, InvalidTokenErrorMaxRetries) {
 
   // The failed access token should be invalidated.
   EXPECT_CALL(*token_service(),
-              MockInvalidateTokenForMultilogin(kAccountId, kAccessToken))
+              MockInvalidateTokenForMultilogin(
+                  kAccountId, kAccessToken,
+                  GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+                      GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                          CREDENTIALS_REJECTED_BY_SERVER)))
       .Times(kMaxFetcherRetries);
 
   // Issue access tokens.
@@ -943,14 +995,126 @@ TEST_F(OAuthMultiloginHelperTest, InvalidTokenErrorMaxRetries) {
   EXPECT_EQ(result_, SetAccountsInCookieResult::kTransientError);
 }
 
+TEST_F(OAuthMultiloginHelperTest,
+       ResponseStatusHistogramSkippedOnNetworkError) {
+  base::HistogramTester histogram_tester;
+  token_service()->UpdateCredentials(kAccountId, "refresh_token");
+  CreateHelper({{kAccountId, kGaiaId}});
+
+  // Issue access token.
+  OAuth2AccessTokenConsumer::TokenResponse success_response;
+  success_response.access_token = kAccessToken;
+  token_service()->IssueAllTokensForAccount(kAccountId, success_response);
+
+  // Multilogin call fails with a network error.
+  EXPECT_TRUE(url_loader()->IsPending(multilogin_url()));
+  url_loader()->SimulateResponseForPendingRequest(
+      GURL(multilogin_url()),
+      network::URLLoaderCompletionStatus(net::ERR_FAILED),
+      network::mojom::URLResponseHead::New(), "");
+
+  // Histogram should not be recorded for NetworkError to prevent skewing.
+  histogram_tester.ExpectTotalCount("Signin.OAuthMultiloginResponseStatus", 0);
+  histogram_tester.ExpectTotalCount("Signin.OAuthMultiloginResponseStatus.Test",
+                                    0);
+
+  // NetworkError should be recorded in V2 histograms.
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus2",
+      OAuthMultiloginResponseStatus::kNetworkError,
+      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus2.Test",
+      OAuthMultiloginResponseStatus::kNetworkError,
+      /*expected_bucket_count=*/1);
+}
+
+TEST_F(OAuthMultiloginHelperTest,
+       ResponseStatusHistogramRecordedOnServerRetry) {
+  base::HistogramTester histogram_tester;
+  token_service()->UpdateCredentials(kAccountId, "refresh_token");
+  CreateHelper({{kAccountId, kGaiaId}});
+
+  // Issue access token.
+  OAuth2AccessTokenConsumer::TokenResponse success_response;
+  success_response.access_token = kAccessToken;
+  token_service()->IssueAllTokensForAccount(kAccountId, success_response);
+
+  // Multilogin call fails with server-side retry status.
+  EXPECT_TRUE(url_loader()->IsPending(multilogin_url()));
+  url_loader()->SimulateResponseForPendingRequest(multilogin_url(),
+                                                  kMultiloginRetryResponse);
+
+  // Histogram should be successfully recorded for kRetry.
+  histogram_tester.ExpectUniqueSample("Signin.OAuthMultiloginResponseStatus",
+                                      OAuthMultiloginResponseStatus::kRetry,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus.Test",
+      OAuthMultiloginResponseStatus::kRetry,
+      /*expected_bucket_count=*/1);
+
+  histogram_tester.ExpectUniqueSample("Signin.OAuthMultiloginResponseStatus2",
+                                      OAuthMultiloginResponseStatus::kRetry,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus2.Test",
+      OAuthMultiloginResponseStatus::kRetry,
+      /*expected_bucket_count=*/1);
+}
+
+TEST_F(OAuthMultiloginHelperTest, ResponseStatusHistogramWithSuffix) {
+  base::HistogramTester histogram_tester;
+  partition_suffix_ = PartitionSuffix::kGlic;
+  token_service()->UpdateCredentials(kAccountId, "refresh_token");
+  CreateHelper({{kAccountId, kGaiaId}});
+
+  EXPECT_CALL(
+      *cookie_manager(),
+      SetCanonicalCookie(CookieMatcher("SID", "SID_value", ".google.fr"),
+                         CookieSourceMatcher("google.fr"), _, _))
+      .WillOnce(RunSetCookieCallbackWithSuccess);
+
+  // Issue access token.
+  OAuth2AccessTokenConsumer::TokenResponse success_response;
+  success_response.access_token = kAccessToken;
+  token_service()->IssueAllTokensForAccount(kAccountId, success_response);
+
+  const network::ResourceRequest* multilogin_request = nullptr;
+  ASSERT_TRUE(url_loader()->IsPending(multilogin_url(), &multilogin_request));
+
+  url_loader()->SimulateResponseForPendingRequest(multilogin_url(),
+                                                  kMultiloginSuccessResponse);
+  EXPECT_EQ(result_, SetAccountsInCookieResult::kSuccess);
+
+  histogram_tester.ExpectUniqueSample("Signin.OAuthMultiloginResponseStatus",
+                                      OAuthMultiloginResponseStatus::kOk,
+                                      /*expected_bucket_count=*/1);
+  // Suffix specific histogram should be recorded.
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus.Glic",
+      OAuthMultiloginResponseStatus::kOk,
+      /*expected_bucket_count=*/1);
+
+  histogram_tester.ExpectUniqueSample("Signin.OAuthMultiloginResponseStatus2",
+                                      OAuthMultiloginResponseStatus::kOk,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus2.Glic",
+      OAuthMultiloginResponseStatus::kOk,
+      /*expected_bucket_count=*/1);
+}
+
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 TEST_F(OAuthMultiloginHelperTest, BoundTokenSuccessNoChallenge) {
+  base::HistogramTester histogram_tester;
   ReplaceTokenService(/*use_refresh_tokens_for_multilogin=*/true);
   std::vector<uint8_t> kFakeWrappedBindingKey = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
       signin_metrics::SourceForRefreshTokenOperation::kUnknown,
-      kFakeWrappedBindingKey);
+      signin::TokenBindingInfo(kFakeWrappedBindingKey,
+                               /*mtls_token_binding=*/false));
   CreateHelper({{kAccountId, kGaiaId}});
 
   // Configure mock cookie manager:
@@ -974,6 +1138,21 @@ TEST_F(OAuthMultiloginHelperTest, BoundTokenSuccessNoChallenge) {
   url_loader()->AddResponse(multilogin_url(), kMultiloginSuccessResponse);
   EXPECT_FALSE(url_loader()->IsPending(multilogin_url()));
   EXPECT_EQ(result_, SetAccountsInCookieResult::kSuccess);
+  histogram_tester.ExpectUniqueSample("Signin.OAuthMultiloginResponseStatus",
+                                      OAuthMultiloginResponseStatus::kOk,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus.Test",
+      OAuthMultiloginResponseStatus::kOk,
+      /*expected_bucket_count=*/1);
+
+  histogram_tester.ExpectUniqueSample("Signin.OAuthMultiloginResponseStatus2",
+                                      OAuthMultiloginResponseStatus::kOk,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.OAuthMultiloginResponseStatus2.Test",
+      OAuthMultiloginResponseStatus::kOk,
+      /*expected_bucket_count=*/1);
 }
 
 TEST_F(OAuthMultiloginHelperTest, BoundTokenSuccessWithChallenge) {
@@ -982,7 +1161,8 @@ TEST_F(OAuthMultiloginHelperTest, BoundTokenSuccessWithChallenge) {
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
       signin_metrics::SourceForRefreshTokenOperation::kUnknown,
-      kFakeWrappedBindingKey);
+      signin::TokenBindingInfo(kFakeWrappedBindingKey,
+                               /*mtls_token_binding=*/false));
   CreateHelper({{kAccountId, kGaiaId}});
 
   // First Multilogin call returns a token binding challenge.
@@ -1039,7 +1219,8 @@ TEST_F(OAuthMultiloginHelperTest,
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
       signin_metrics::SourceForRefreshTokenOperation::kUnknown,
-      kFakeWrappedBindingKey);
+      signin::TokenBindingInfo(kFakeWrappedBindingKey,
+                               /*mtls_token_binding=*/false));
   base::RunLoop wait_for_request_loop;
   url_loader()->SetInterceptor(
       base::IgnoreArgs<const network::ResourceRequest&>(
@@ -1081,7 +1262,8 @@ TEST_F(OAuthMultiloginHelperTest, BoundTokenFailureChallengedTwice) {
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
       signin_metrics::SourceForRefreshTokenOperation::kUnknown,
-      kFakeWrappedBindingKey);
+      signin::TokenBindingInfo(kFakeWrappedBindingKey,
+                               /*mtls_token_binding=*/false));
   CreateHelper({{kAccountId, kGaiaId}});
 
   // First Multilogin call returns a token binding challenge.
@@ -1111,7 +1293,7 @@ TEST_F(OAuthMultiloginHelperTest, BoundTokenFailureChallengedTwice) {
                                                        "test_challenge.signed"),
             }));
   EXPECT_CALL(*token_service(),
-              MockInvalidateTokenForMultilogin(kAccountId, "refresh_token"));
+              MockInvalidateTokenForMultilogin(kAccountId, "refresh_token", _));
   url_loader()->SimulateResponseForPendingRequest(
       multilogin_url(),
       base::StringPrintf(
@@ -1123,11 +1305,69 @@ TEST_F(OAuthMultiloginHelperTest, BoundTokenFailureChallengedTwice) {
   // the refresh token was invalidated.
   token_service()->IssueErrorForAllPendingRequestsForAccount(
       kAccountId,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
   EXPECT_FALSE(url_loader()->IsPending(multilogin_url()));
   EXPECT_NE(token_service()->GetAuthError(kAccountId),
             GoogleServiceAuthError::AuthErrorNone());
   EXPECT_EQ(result_, SetAccountsInCookieResult::kPersistentError);
+}
+
+TEST_F(OAuthMultiloginHelperTest, BoundTokenFailureAssertionRejectedByServer) {
+  ReplaceTokenService(/*use_refresh_tokens_for_multilogin=*/true);
+  token_service()->UpdateCredentials(
+      kAccountId, "refresh_token",
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(std::vector<uint8_t>{1, 2, 3},
+                               /*mtls_token_binding=*/false));
+  CreateHelper({{kAccountId, kGaiaId}});
+
+  url_loader()->SimulateResponseForPendingRequest(
+      multilogin_url(),
+      base::StringPrintf(
+          kMultiloginRetryWithTokenBindingAssertionResponseFormat,
+          kGaiaId.ToString(), "test_challenge"),
+      net::HTTP_BAD_REQUEST);
+
+  const GoogleServiceAuthError expected_error =
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              TOKEN_BINDING_ASSERTION_REJECTED_BY_SERVER);
+  EXPECT_CALL(*token_service(),
+              MockInvalidateTokenForMultilogin(kAccountId, "refresh_token",
+                                               expected_error));
+  url_loader()->SimulateResponseForPendingRequest(
+      multilogin_url(), kMultiloginInvalidTokenResponse);
+  EXPECT_EQ(token_service()->GetAuthError(kAccountId), expected_error);
+}
+
+TEST_F(OAuthMultiloginHelperTest, BoundTokenFailureAssertionGenerationFailed) {
+  ReplaceTokenService(/*use_refresh_tokens_for_multilogin=*/true,
+                      /*fail_binding_key_assertion=*/true);
+  token_service()->UpdateCredentials(
+      kAccountId, "refresh_token",
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(std::vector<uint8_t>{1, 2, 3},
+                               /*mtls_token_binding=*/false));
+  CreateHelper({{kAccountId, kGaiaId}});
+
+  url_loader()->SimulateResponseForPendingRequest(
+      multilogin_url(),
+      base::StringPrintf(
+          kMultiloginRetryWithTokenBindingAssertionResponseFormat,
+          kGaiaId.ToString(), "test_challenge"),
+      net::HTTP_BAD_REQUEST);
+
+  const GoogleServiceAuthError expected_error =
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              TOKEN_BINDING_ASSERTION_GENERATION_FAILED);
+  EXPECT_CALL(*token_service(),
+              MockInvalidateTokenForMultilogin(kAccountId, "refresh_token",
+                                               expected_error));
+  url_loader()->SimulateResponseForPendingRequest(
+      multilogin_url(), kMultiloginInvalidTokenResponse);
+  EXPECT_EQ(token_service()->GetAuthError(kAccountId), expected_error);
 }
 
 class OAuthMultiloginHelperPrototypeBoundSessionsEnabledTest
@@ -1151,7 +1391,8 @@ TEST_F(OAuthMultiloginHelperPrototypeBoundSessionsEnabledTest,
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   Sequence s1, s2;
@@ -1254,7 +1495,8 @@ TEST_F(OAuthMultiloginHelperPrototypeBoundSessionsEnabledTest,
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
       signin_metrics::SourceForRefreshTokenOperation::kUnknown,
-      /*wrapped_binding_key=*/{1, 2, 3});
+      signin::TokenBindingInfo(std::vector<uint8_t>{1, 2, 3},
+                               /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   // No bound session delegate is created (no mock is created either).
@@ -1394,7 +1636,56 @@ INSTANTIATE_TEST_SUITE_P(
             /*should_return_bound_session_delegate=*/false,
             /*should_return_device_bound_session_manager=*/false,
             /*expected_url_param=*/"",
-            /*test_suffix=*/"StandardEnabledButDisabledForPartition"}),
+            /*test_suffix=*/"StandardEnabledButDisabledForPartition"},
+        MultiloginCookieBindingTestParam{
+            /*enabled_features=*/
+            {{switches::kEnableOAuthMultiloginStandardCookiesBinding, {}},
+             {switches::kEnableOAuthMultiloginYoutubeCookiesBinding,
+              {{"OAuthMultiloginYoutubeCookieBindingEnforced", "false"}}}},
+            /*disabled_features=*/
+            {switches::kEnableOAuthMultiloginCookiesBinding,
+             switches::kEnableOAuthMultiloginCookiesBindingServerExperiment},
+            /*should_return_bound_session_delegate=*/false,
+            /*should_return_device_bound_session_manager=*/true,
+            /*expected_url_param=*/"&cookie_binding=2&yt_cookie_binding=1",
+            /*test_suffix=*/"StandardEnabledYoutubeUnenforced"},
+        MultiloginCookieBindingTestParam{
+            /*enabled_features=*/
+            {{switches::kEnableOAuthMultiloginStandardCookiesBinding, {}},
+             {switches::kEnableOAuthMultiloginYoutubeCookiesBinding,
+              {{"OAuthMultiloginYoutubeCookieBindingEnforced", "true"}}}},
+            /*disabled_features=*/
+            {switches::kEnableOAuthMultiloginCookiesBinding,
+             switches::kEnableOAuthMultiloginCookiesBindingServerExperiment},
+            /*should_return_bound_session_delegate=*/false,
+            /*should_return_device_bound_session_manager=*/true,
+            /*expected_url_param=*/"&cookie_binding=2&yt_cookie_binding=2",
+            /*test_suffix=*/"StandardEnabledYoutubeEnforced"},
+        MultiloginCookieBindingTestParam{
+            /*enabled_features=*/
+            {{switches::kEnableOAuthMultiloginYoutubeCookiesBinding,
+              {{"OAuthMultiloginYoutubeCookieBindingEnforced", "true"}}}},
+            /*disabled_features=*/
+            {switches::kEnableOAuthMultiloginStandardCookiesBinding,
+             switches::kEnableOAuthMultiloginCookiesBinding,
+             switches::kEnableOAuthMultiloginCookiesBindingServerExperiment},
+            /*should_return_bound_session_delegate=*/false,
+            /*should_return_device_bound_session_manager=*/false,
+            /*expected_url_param=*/"",
+            /*test_suffix=*/"YoutubeEnabledStandardDisabled"},
+        MultiloginCookieBindingTestParam{
+            /*enabled_features=*/
+            {{switches::kEnableOAuthMultiloginCookiesBinding, {}},
+             {switches::kEnableOAuthMultiloginCookiesBindingServerExperiment,
+              {{"enforced", "true"}}},
+             {switches::kEnableOAuthMultiloginYoutubeCookiesBinding,
+              {{"OAuthMultiloginYoutubeCookieBindingEnforced", "true"}}}},
+            /*disabled_features=*/
+            {switches::kEnableOAuthMultiloginStandardCookiesBinding},
+            /*should_return_bound_session_delegate=*/true,
+            /*should_return_device_bound_session_manager=*/false,
+            /*expected_url_param=*/"&cookie_binding=2",
+            /*test_suffix=*/"PrototypeAndYoutubeEnabledStandardDisabled"}),
     [](const testing::TestParamInfo<MultiloginCookieBindingTestParam>& info) {
       return info.param.test_suffix;
     });
@@ -1409,7 +1700,9 @@ class OAuthMultiloginHelperStandardBoundSessionsEnabledTest
              {switches::kEnableOAuthMultiloginCookiesBinding, {}},
              {switches::kEnableOAuthMultiloginCookiesBindingServerExperiment,
               {{"enforced", "true"}}}},
-            /*disabled_features=*/{}) {}
+            /*disabled_features=*/{}) {
+    SetShouldReturnDeviceBoundSessionManager(true);
+  }
 
  protected:
   std::string multilogin_url_with_cookie_enforcement() {
@@ -1425,7 +1718,8 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   // No cookies are set via `CookieManager` if standard DBSC is enabled.
@@ -1498,7 +1792,15 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
       OAuthMultiloginHelper::DeviceBoundSessionCreateSessionsResult::kSuccess,
       /*expected_bucket_count=*/1);
   histogram_tester.ExpectUniqueSample(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.CreateSessionsResult.Test",
+      OAuthMultiloginHelper::DeviceBoundSessionCreateSessionsResult::kSuccess,
+      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
       "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError",
+      net::device_bound_sessions::SessionError::ErrorType::kSuccess,
+      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError.Test",
       net::device_bound_sessions::SessionError::ErrorType::kSuccess,
       /*expected_bucket_count=*/1);
 }
@@ -1511,7 +1813,8 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   const GURL kAbsoluteRefreshUrl("https://youtube.com/RotateBoundCookies");
@@ -1590,7 +1893,8 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   EXPECT_CALL(
@@ -1668,7 +1972,8 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   // No cookies are set via `CookieManager` if standard DBSC is enabled.
@@ -1793,6 +2098,16 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
           base::Bucket(net::device_bound_sessions::SessionError::ErrorType::
                            kInvalidSessionId,
                        1)));
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError."
+          "Test"),
+      UnorderedElementsAre(
+          base::Bucket(
+              net::device_bound_sessions::SessionError::ErrorType::kSuccess, 1),
+          base::Bucket(net::device_bound_sessions::SessionError::ErrorType::
+                           kInvalidSessionId,
+                       1)));
 }
 
 TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
@@ -1845,6 +2160,9 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
   histogram_tester.ExpectTotalCount(
       "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError",
       /*expected_count=*/0);
+  histogram_tester.ExpectTotalCount(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError.Test",
+      /*expected_count=*/0);
 }
 
 TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
@@ -1855,7 +2173,8 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   // No sessions are created via `BoundSessionOAuthMultiLoginDelegate` if
@@ -1921,6 +2240,9 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
   histogram_tester.ExpectTotalCount(
       "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError",
       /*expected_count=*/0);
+  histogram_tester.ExpectTotalCount(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError.Test",
+      /*expected_count=*/0);
 }
 
 TEST_F(
@@ -1934,7 +2256,8 @@ TEST_F(
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   // No sessions are created and no cookies are set via
@@ -1974,6 +2297,9 @@ TEST_F(
   histogram_tester.ExpectTotalCount(
       "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError",
       /*expected_count=*/0);
+  histogram_tester.ExpectTotalCount(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError.Test",
+      /*expected_count=*/0);
 }
 
 class OAuthMultiloginHelperStandardBoundSessionsEnabledPrototypeDisabledTest
@@ -1984,7 +2310,9 @@ class OAuthMultiloginHelperStandardBoundSessionsEnabledPrototypeDisabledTest
             /*enabled_features=*/
             {{switches::kEnableOAuthMultiloginStandardCookiesBinding, {}}},
             /*disabled_features=*/{
-                switches::kEnableOAuthMultiloginCookiesBinding}) {}
+                switches::kEnableOAuthMultiloginCookiesBinding}) {
+    SetShouldReturnDeviceBoundSessionManager(true);
+  }
 };
 
 TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledPrototypeDisabledTest,
@@ -1995,7 +2323,8 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledPrototypeDisabledTest,
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   // No sessions are created via `BoundSessionOAuthMultiLoginDelegate` if the
@@ -2033,6 +2362,10 @@ TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledPrototypeDisabledTest,
       "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError",
       net::device_bound_sessions::SessionError::ErrorType::kSuccess,
       /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError.Test",
+      net::device_bound_sessions::SessionError::ErrorType::kSuccess,
+      /*expected_bucket_count=*/1);
 }
 
 TEST_F(
@@ -2046,7 +2379,8 @@ TEST_F(
   const std::vector<uint8_t> binding_key = {1, 2, 3};
   token_service()->UpdateCredentials(
       kAccountId, "refresh_token",
-      signin_metrics::SourceForRefreshTokenOperation::kUnknown, binding_key);
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
   CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}});
 
   // No sessions are created and no cookies are set via
@@ -2082,6 +2416,101 @@ TEST_F(
   histogram_tester.ExpectTotalCount(
       "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError",
       /*expected_count=*/0);
+  histogram_tester.ExpectTotalCount(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError.Test",
+      /*expected_count=*/0);
+}
+
+TEST_F(OAuthMultiloginHelperStandardBoundSessionsEnabledTest,
+       SetCookiesViaDeviceBoundSessionManagerWithCookieUpgrade) {
+  base::HistogramTester histogram_tester;
+
+  ReplaceTokenService(/*use_refresh_tokens_for_multilogin=*/true);
+  const std::vector<uint8_t> binding_key = {1, 2, 3};
+  token_service()->UpdateCredentials(
+      kAccountId, "refresh_token",
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      signin::TokenBindingInfo(binding_key, /*mtls_token_binding=*/false));
+  CreateHelper(/*accounts=*/{{kAccountId, kGaiaId}},
+               /*set_external_cc_result=*/false,
+               /*wait_on_connectivity=*/true,
+               gaia::GaiaSource::kAccountReconcilorDiceCookieUpgrade);
+
+  // No cookies are set via `CookieManager` if standard DBSC is enabled.
+  MockCookieManager* mock_cookie_manager = cookie_manager();
+  ASSERT_NE(mock_cookie_manager, nullptr);
+  EXPECT_CALL(*mock_cookie_manager, SetCanonicalCookie).Times(0);
+
+  // No sessions are created via `BoundSessionOAuthMultiLoginDelegate` if
+  // standard DBSC is enabled.
+  MockBoundSessionOAuthMultiLoginDelegate* mock_bound_session_delegate =
+      bound_session_delegate();
+  ASSERT_NE(mock_bound_session_delegate, nullptr);
+  EXPECT_CALL(*mock_bound_session_delegate, BeforeSetCookies).Times(0);
+  EXPECT_CALL(*mock_bound_session_delegate, OnCookiesSet).Times(0);
+
+  EXPECT_CALL(
+      mock_device_bound_session_manager(),
+      CreateBoundSessions(
+          UnorderedElementsAre(AllOf(
+              Field(&SessionParams::session_id, "id"),
+              Field(&SessionParams::fetcher_url,
+                    GaiaUrls::GetInstance()->gaia_url().Resolve(
+                        "/RotateBoundCookies")),
+              Field(&SessionParams::refresh_url, "/RotateBoundCookies"),
+              Field(
+                  &SessionParams::scope,
+                  AllOf(
+                      Field(&SessionParams::Scope::origin,
+                            "https://google.com"),
+                      Field(&SessionParams::Scope::include_site, true),
+                      Field(
+                          &SessionParams::Scope::specifications,
+                          UnorderedElementsAre(AllOf(
+                              Field(&SessionParams::Scope::Specification::type,
+                                    SessionParams::Scope::Specification::Type::
+                                        kInclude),
+                              Field(
+                                  &SessionParams::Scope::Specification::domain,
+                                  ".google.com"),
+                              Field(&SessionParams::Scope::Specification::path,
+                                    "/")))))),
+              Field(&SessionParams::credentials,
+                    UnorderedElementsAre(
+                        AllOf(Field(&SessionParams::Credential::name,
+                                    "__Secure-1PSIDTS"),
+                              Field(&SessionParams::Credential::attributes,
+                                    "Domain=.google.com; Path=/; Secure")))),
+              Field(&SessionParams::allowed_refresh_initiators,
+                    UnorderedElementsAre("https://google.com")))),
+          binding_key,
+          UnorderedElementsAre(CookieMatcher(
+              "__Secure-1PSIDTS", "secure-1p-sidts-value", ".google.com")),
+          _, _))
+      .WillOnce(base::test::RunOnceCallback<4>(
+          std::vector<net::device_bound_sessions::SessionError::ErrorType>{
+              net::device_bound_sessions::SessionError::ErrorType::kSuccess},
+          std::vector<net::CookieInclusionStatus>()));
+
+  std::string expected_url =
+      GaiaUrls::GetInstance()->oauth_multilogin_url().spec() +
+      "?source=ChromiumAccountReconcilorDiceCookieUpgrade&reuseCookies=0&"
+      "cookie_binding=2";
+  ASSERT_TRUE(url_loader()->IsPending(expected_url));
+  url_loader()->AddResponse(
+      expected_url,
+      kMultiloginSuccessWithStandardDeviceBoundSessionCredentialsResponse);
+  ASSERT_FALSE(url_loader()->IsPending(expected_url));
+
+  EXPECT_EQ(SetAccountsInCookieResult::kSuccess, result_);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.DeviceBoundSessions.OAuthMultilogin.CreateSessionsResult",
+      OAuthMultiloginHelper::DeviceBoundSessionCreateSessionsResult::kSuccess,
+      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.CookieBinding.UpgradeCreateBoundSessionsResult",
+      OAuthMultiloginHelper::DeviceBoundSessionCreateSessionsResult::kSuccess,
+      /*expected_bucket_count=*/1);
 }
 
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)

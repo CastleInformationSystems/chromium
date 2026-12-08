@@ -80,6 +80,19 @@ If you don't need the full repo history, you can save time by using
 `fetch --no-history chromium`. You can call `git fetch --unshallow` to retrieve
 the full history later.
 
+You can make this much faster by passing `--git-cache` to `fetch`, which
+seeds the checkout from a shared, prebuilt snapshot instead of cloning from
+scratch (and, unlike `--no-history`, keeps the full history):
+
+```shell
+$ fetch --git-cache chromium
+```
+
+The cache directory is chosen automatically (override with `$GIT_CACHE_PATH`).
+It mirrors every repo it fetches (~30 GB for Chromium) and is shared by all
+checkouts on the machine: working trees reference it instead of copying the
+objects, so the per-checkout `.git` stays small.
+
 Expect the command to take 30 minutes on even a fast connection, and many
 hours on slower ones.
 
@@ -154,16 +167,28 @@ in your args.gn to disable debug symbols altogether.  This makes both full
 rebuilds and linking faster (at the cost of not getting symbolized backtraces
 in gdb).
 
-#### Use Reclient
+Put
 
-In addition, Google employees should use Reclient, a distributed compilation system.
+```
+use_lld = false
+```
+
+in your `args.gn` to use Apple's linker (ld-prime) instead of LLVM's LLD.
+This is supported for local non-cross arm64 macOS builds (ARM Mac) and
+improves link speed. See
+[Linkers for macOS and iOS builds](apple_platform_linkers.md)
+for more information.
+
+#### Use Remote Execution
+
+In addition, Google employees should use RBE, a remote execution system.
 Detailed information is available internally but the relevant gn arg is:
 * `use_remoteexec = true`
 
 Google employees can visit
 [go/building-chrome-mac#using-remote-execution](https://goto.google.com/building-chrome-mac#using-remote-execution)
-for more information. For external contributors, Reclient does not support Mac
-builds.
+for more information. For external contributors, Siso's remote execution with
+rbe-chromium-untrusted does not support Mac builds.
 
 #### CCache
 
@@ -185,7 +210,7 @@ out/Default` from the command line. To compile one, pass the GN label to Ninja
 with no preceding "//" (so, for `//chrome/test:unit_tests` use `autoninja -C
 out/Default chrome/test:unit_tests`).
 
-See [Siso tips](../siso_tips.md) too.
+See [Siso tips](siso_tips.md) too.
 
 ## Run Chromium
 
@@ -393,6 +418,7 @@ Chromium's checkout contains a lot of files, and building generates many more.
 Spotlight will try to index all of those files, and uses a lot of CPU time
 doing so, especially during a build, which can slow things down.
 
-To prevent the Chromium checkout from being indexed by Spotlight, open System
-Preferences, go to "Spotlight" -> "Privacy" and add your Chromium checkout
-directory to the list of excluded locations.
+To prevent the Chromium checkout from being indexed by Spotlight, open **System
+Settings** -> **Siri & Spotlight** (or **Spotlight**), click **Spotlight
+Privacy...** (or **Search Privacy...**) at the bottom, and add your Chromium
+checkout directory to the list of excluded locations.

@@ -8,10 +8,12 @@
 #include <memory>
 
 #include "base/memory/ptr_util.h"
+#include "base/memory/values_equivalent.h"
 #include "third_party/blink/renderer/core/animation/css/css_timing_data.h"
 #include "third_party/blink/renderer/core/animation/effect_model.h"
 #include "third_party/blink/renderer/core/animation/timing.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+#include "third_party/blink/renderer/core/style/scoped_css_name.h"
 #include "third_party/blink/renderer/core/style/style_name_or_keyword.h"
 #include "third_party/blink/renderer/core/style/style_timeline.h"
 #include "third_party/blink/renderer/core/style/style_trigger_attachment.h"
@@ -27,11 +29,15 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
   explicit CSSAnimationData(const CSSAnimationData&);
 
   void Trace(Visitor* visitor) const override {
+    visitor->Trace(name_list_);
+    visitor->Trace(timeline_list_);
     visitor->Trace(timeline_trigger_name_list_);
+    visitor->Trace(timeline_trigger_source_list_);
     visitor->Trace(trigger_attachments_list_);
     CSSTimingData::Trace(visitor);
   }
 
+  bool NamesMatch(const CSSAnimationData& other) const;
   bool AnimationsMatchForStyleRecalc(const CSSAnimationData& other) const;
   bool operator==(const CSSAnimationData& other) const {
     return AnimationsMatchForStyleRecalc(other);
@@ -42,8 +48,12 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
   Timing ConvertToTiming(size_t index) const;
   const StyleTimeline& GetTimeline(size_t index) const;
 
-  const Vector<AtomicString>& NameList() const { return name_list_; }
-  const Vector<StyleTimeline>& TimelineList() const { return timeline_list_; }
+  const HeapVector<Member<const ScopedCSSName>>& NameList() const {
+    return name_list_;
+  }
+  const HeapVector<StyleTimeline>& TimelineList() const {
+    return timeline_list_;
+  }
 
   const Vector<double>& IterationCountList() const {
     return iteration_count_list_;
@@ -56,6 +66,12 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
   }
   const Vector<EAnimPlayState>& PlayStateList() const {
     return play_state_list_;
+  }
+  EAnimationNavigationBehavior NavigationBehavior() const {
+    return navigation_behavior_;
+  }
+  void SetNavigationBehavior(EAnimationNavigationBehavior behavior) {
+    navigation_behavior_ = behavior;
   }
   const Vector<std::optional<TimelineOffset>>& RangeStartList() const {
     return range_start_list_;
@@ -87,7 +103,7 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
       const {
     return timeline_trigger_active_range_end_list_;
   }
-  const Vector<StyleTimeline>& TimelineTriggerSourceList() const {
+  const HeapVector<StyleTimeline>& TimelineTriggerSourceList() const {
     return timeline_trigger_source_list_;
   }
   const StyleTimeline& GetTimelineTriggerSource(size_t index) const;
@@ -106,8 +122,8 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
     return composition_list_[index];
   }
 
-  Vector<AtomicString>& NameList() { return name_list_; }
-  Vector<StyleTimeline>& TimelineList() { return timeline_list_; }
+  HeapVector<Member<const ScopedCSSName>>& NameList() { return name_list_; }
+  HeapVector<StyleTimeline>& TimelineList() { return timeline_list_; }
   Vector<double>& IterationCountList() { return iteration_count_list_; }
   Vector<Timing::PlaybackDirection>& DirectionList() { return direction_list_; }
   Vector<Timing::FillMode>& FillModeList() { return fill_mode_list_; }
@@ -138,7 +154,7 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
   Vector<TimelineOffsetOrAuto>& TimelineTriggerActiveRangeEndList() {
     return timeline_trigger_active_range_end_list_;
   }
-  Vector<StyleTimeline>& TimelineTriggerSourceList() {
+  HeapVector<StyleTimeline>& TimelineTriggerSourceList() {
     return timeline_trigger_source_list_;
   }
   TriggerAttachmentsListType& TriggerAttachmentsList() {
@@ -159,14 +175,18 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
   }
 
   static std::optional<double> InitialDuration();
-  static const AtomicString& InitialName();
-  static const StyleTimeline& InitialTimeline();
+  static const ScopedCSSName* InitialName() { return nullptr; }
+  static const AtomicString& InitialNameString() { return g_null_atom; }
+  static StyleTimeline InitialTimeline();
   static Timing::PlaybackDirection InitialDirection() {
     return Timing::PlaybackDirection::NORMAL;
   }
   static Timing::FillMode InitialFillMode() { return Timing::FillMode::NONE; }
   static double InitialIterationCount() { return 1.0; }
   static EAnimPlayState InitialPlayState() { return EAnimPlayState::kPlaying; }
+  static EAnimationNavigationBehavior InitialNavigationBehavior() {
+    return EAnimationNavigationBehavior::kAbrupt;
+  }
   static std::optional<TimelineOffset> InitialRangeStart() {
     return std::nullopt;
   }
@@ -191,7 +211,7 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
   static TimelineOffsetOrAuto InitialTimelineTriggerActiveRangeEnd() {
     return TimelineOffsetOrAuto();
   }
-  static const StyleTimeline& InitialTimelineTriggerSource();
+  static StyleTimeline InitialTimelineTriggerSource();
   static Member<StyleTriggerAttachmentVector> InitialTriggerAttachments() {
     return nullptr;
   }
@@ -200,8 +220,8 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
                                          const CSSAnimationData* new_data);
 
  private:
-  Vector<AtomicString> name_list_;
-  Vector<StyleTimeline> timeline_list_;
+  HeapVector<Member<const ScopedCSSName>> name_list_;
+  HeapVector<StyleTimeline> timeline_list_;
   Vector<std::optional<TimelineOffset>> range_start_list_;
   Vector<std::optional<TimelineOffset>> range_end_list_;
   Vector<double> iteration_count_list_;
@@ -217,9 +237,11 @@ class CORE_EXPORT CSSAnimationData final : public CSSTimingData {
       timeline_trigger_activation_range_end_list_;
   Vector<TimelineOffsetOrAuto> timeline_trigger_active_range_start_list_;
   Vector<TimelineOffsetOrAuto> timeline_trigger_active_range_end_list_;
-  Vector<StyleTimeline> timeline_trigger_source_list_;
+  HeapVector<StyleTimeline> timeline_trigger_source_list_;
 
   TriggerAttachmentsListType trigger_attachments_list_;
+  EAnimationNavigationBehavior navigation_behavior_ =
+      InitialNavigationBehavior();
 };
 
 }  // namespace blink

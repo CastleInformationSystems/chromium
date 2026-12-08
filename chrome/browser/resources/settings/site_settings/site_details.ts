@@ -7,7 +7,7 @@
  * 'site-details' show the details (permissions and usage) for a given origin
  * under Site Settings.
  */
-import 'chrome://resources/cr_elements/action_link.css.js';
+import 'chrome://resources/cr_components/localized_link/localized_link.js';
 import 'chrome://resources/js/action_link.js';
 import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
@@ -22,14 +22,15 @@ import '../icons.html.js';
 import '../privacy_icons.html.js';
 import '../settings_page/settings_subpage.js';
 import '../settings_shared.css.js';
+import './action_link.css.js';
 import './all_sites_icons.html.js';
 import './clear_storage_dialog_shared.css.js';
 import './site_details_permission.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
+import {PrefServiceObserverMixin} from '/shared/settings/prefs2/pref_service_observer_mixin.js';
+import {WebUiListenerMixin} from '/shared/settings/web_ui_listener_mixin.js';
 import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
-import {WebUiListenerMixin} from 'chrome://resources/cr_elements/web_ui_listener_mixin.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
@@ -65,8 +66,8 @@ export interface SiteDetailsElement {
 }
 
 const SiteDetailsElementBase =
-    RouteObserverMixin(SiteSettingsMixin(SettingsViewMixin(
-        WebUiListenerMixin(PrefsMixin(I18nMixin(PolymerElement))))));
+    RouteObserverMixin(SiteSettingsMixin(SettingsViewMixin(WebUiListenerMixin(
+        PrefServiceObserverMixin(I18nMixin(PolymerElement))))));
 
 export class SiteDetailsElement extends SiteDetailsElementBase {
   static get is() {
@@ -143,7 +144,7 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
             loadTimeData.getBoolean('enableWebBluetoothNewPermissionsBackend'),
       },
 
-      // <if expr="is_chromeos">
+      // <if expr="enable_smart_card">
       enableSmartCardReadersContentSetting_: {
         type: Boolean,
         value() {
@@ -151,6 +152,8 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
               'enableSmartCardReadersContentSetting');
         },
       },
+      // </if>
+      // <if expr="is_chromeos">
       enableWebPrintingContentSetting_: {
         type: Boolean,
         value() {
@@ -196,21 +199,23 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
         value: () => loadTimeData.getBoolean('enableLocalNetworkAccessSetting'),
       },
 
-      enableLocalNetworkAccessSplitPermissions_: {
-        type: Boolean,
-        value: () =>
-            loadTimeData.getBoolean('enableLocalNetworkAccessSplitPermissions'),
-      },
-
       /**
        * Whether the "Block if site is unfamiliar" label should be used for the
        * default javascript-optimizer content setting.
        */
       useBlockIfUnfamiliarLabelForV8OptimizerDefault_: {
         type: Boolean,
-        computed:
-            'computeShouldUseBlockIfUnfamiliarLabelForV8OptimizerDefault_(' +
-            'prefs.generated.javascript_optimizer.value)',
+        value: false,
+      },
+
+      /**
+       * When the app at url is an isolated web app or an isolated sub app,
+       * this returns a string explaining that sub apps share permissions
+       * with the parent app that installed them.
+       */
+      subAppsPermissionExplanation_: {
+        type: String,
+        value: '',
       },
     };
   }
@@ -224,8 +229,10 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
   declare private rwsEnterprisePref_: chrome.settingsPrivate.PrefObject;
   declare private enableExperimentalWebPlatformFeatures_: boolean;
   declare private enableWebBluetoothNewPermissionsBackend_: boolean;
-  // <if expr="is_chromeos">
+  // <if expr="enable_smart_card">
   declare private enableSmartCardReadersContentSetting_: boolean;
+  // </if>
+  // <if expr="is_chromeos">
   declare private enableWebPrintingContentSetting_: boolean;
   // </if>
   declare private enableCapturedSurfaceControl_: boolean;
@@ -235,11 +242,18 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
       WebsiteUsageBrowserProxyImpl.getInstance();
   declare private enableKeyboardLockPrompt_: boolean;
   declare private enableLocalNetworkAccessSetting_: boolean;
-  declare private enableLocalNetworkAccessSplitPermissions_: boolean;
   declare private useBlockIfUnfamiliarLabelForV8OptimizerDefault_: boolean;
+  declare private subAppsPermissionExplanation_: string;
+  private parentAppOrigin_: string|null = null;
 
   override connectedCallback() {
     super.connectedCallback();
+
+    this.addPrefObserver<JavascriptOptimizerSetting>(
+        'generated.javascript_optimizer', pref => {
+          this.useBlockIfUnfamiliarLabelForV8OptimizerDefault_ = pref.value ===
+              JavascriptOptimizerSetting.BLOCKED_FOR_UNFAMILIAR_SITES;
+        });
 
     this.addWebUiListener(
         'usage-total-changed',
@@ -283,6 +297,24 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
         this.browserProxy.getCategoryList(this.origin_).then((categoryList) => {
           this.updatePermissions_(categoryList, /*hideOthers=*/ true);
         });
+
+        this.browserProxy.getSubAppsPermissionExplanation(this.origin_)
+            .then((info) => {
+              if (info.isSubApp && info.appName && info.parentAppName &&
+                  info.parentAppOrigin) {
+                this.parentAppOrigin_ = info.parentAppOrigin;
+                this.subAppsPermissionExplanation_ = this.i18n(
+                    'siteSettingsSubAppPermissionExplanation', info.appName,
+                    info.parentAppName);
+              } else if (info.hasSubApps && info.appName) {
+                this.parentAppOrigin_ = null;
+                this.subAppsPermissionExplanation_ = this.i18n(
+                    'siteSettingsParentAppPermissionExplanation', info.appName);
+              } else {
+                this.parentAppOrigin_ = null;
+                this.subAppsPermissionExplanation_ = '';
+              }
+            });
       }
     });
   }
@@ -437,15 +469,6 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
     return storage !== '' && cookies !== '';
   }
 
-  /**
-   * Returns whether the "Block if site is unfamiliar" label should be used for
-   * the default javascript-optimizer content setting.
-   */
-  private computeShouldUseBlockIfUnfamiliarLabelForV8OptimizerDefault_():
-      boolean {
-    const pref = this.getPref('generated.javascript_optimizer').value;
-    return pref === JavascriptOptimizerSetting.BLOCKED_FOR_UNFAMILIAR_SITES;
-  }
 
   private onResetSettingsDialogClosed_() {
     const toFocus =
@@ -469,6 +492,14 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
   // SettingsViewMixin implementation.
   override focusBackButton() {
     this.shadowRoot!.querySelector('settings-subpage')!.focusBackButton();
+  }
+
+  private onSubAppPermissionExplanationLinkClicked_() {
+    if (this.parentAppOrigin_) {
+      Router.getInstance().navigateTo(
+          routes.SITE_SETTINGS_SITE_DETAILS,
+          new URLSearchParams('site=' + this.parentAppOrigin_));
+    }
   }
 }
 

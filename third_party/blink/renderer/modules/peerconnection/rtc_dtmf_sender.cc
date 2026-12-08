@@ -25,17 +25,33 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_dtmf_sender.h"
 
+#include <algorithm>
 #include <memory>
+#include <string_view>
+#include <utility>
 
+#include "base/check.h"
 #include "base/compiler_specific.h"
+#include "base/location.h"
+#include "base/logging.h"
+#include "base/time/time.h"
 #include "third_party/blink/public/platform/task_type.h"
+#include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_track.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_dtmf_tone_change_event.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.h"
+#include "third_party/blink/renderer/platform/bindings/exception_code.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/member.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/heap/visitor.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_dtmf_sender_handler.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
 namespace blink {
 
@@ -129,7 +145,7 @@ void RTCDTMFSender::insertDTMF(const String& tones,
   inter_tone_gap_ = std::min(inter_tone_gap_, kMaxInterToneGapMs);
 
   // Spec: a-d should be represented in the tone buffer as A-D
-  tone_buffer_ = tones.UpperASCII();
+  tone_buffer_ = tones.ToAsciiUpper();
 
   if (tone_buffer_.empty()) {
     return;
@@ -152,8 +168,8 @@ void RTCDTMFSender::PlayoutTask() {
     DispatchEvent(*event.Release());
     return;
   }
-  String this_tone = tone_buffer_.Substring(0, 1);
-  tone_buffer_ = tone_buffer_.Substring(1, tone_buffer_.length() - 1);
+  String this_tone = tone_buffer_.substr(0, 1);
+  tone_buffer_ = tone_buffer_.substr(1, tone_buffer_.length() - 1);
   // InsertDTMF handles both tones and ",", and calls DidPlayTone after
   // the specified delay.
   if (!handler_->InsertDTMF(this_tone, duration_, inter_tone_gap_)) {

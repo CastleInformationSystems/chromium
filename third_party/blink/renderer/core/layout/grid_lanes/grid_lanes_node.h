@@ -12,6 +12,7 @@
 
 namespace blink {
 
+struct GridItemData;
 class GridItems;
 class GridLineResolver;
 
@@ -25,6 +26,10 @@ class CORE_EXPORT GridLanesNode final : public BlockNode {
 
   const GridPlacementData& CachedPlacementData() const {
     return To<LayoutGridLanes>(box_.Get())->CachedPlacementData();
+  }
+
+  const GridLineResolver& CachedLineResolver() const {
+    return CachedPlacementData().line_resolver;
   }
 
   // Collects the children of this node (using the `GridItemData` for each child
@@ -43,25 +48,44 @@ class CORE_EXPORT GridLanesNode final : public BlockNode {
   // Collects the children of this node, sorts by order property if needed, and
   // resolves the grid line positions of the items based on style. If
   // `oof_children` is provided, aggregate any out of flow children.
-  // `must_invalidate_placement_cache` isn't used in grid-lanes because
-  // the placement cache is populated at a later point in grid-lanes, and
-  // placement also happens after track sizing in grid-lanes, so the placement
-  // cache isn't as heavily relied on for performance with subgrid as it is in
-  // grid. However, we still need to include it in the signature for common
-  // call sites with grid.
-  GridItems ConstructGridItems(const GridLineResolver& line_resolver,
-                               bool* must_invalidate_placement_cache,
-                               HeapVector<Member<LayoutBox>>* opt_oof_children,
-                               bool* opt_has_nested_subgrid = nullptr) const;
-
-  void AppendSubgriddedItems(GridItems* grid_items) const;
-
-  // Update the grid line positions of the items based on style and provided
-  // `line_resolver`.
+  // `must_invalidate_placement_cache` is used to propagate placement-cache
+  // invalidation into subgrids. A grid-lanes container does not cache its own
+  // items' placement (placement happens after track sizing), but a regular-grid
+  // subgrid child does cache. When this container's placement-affecting style
+  // changes, we set this flag so the subgrid's cache is invalidated. A
+  // grid-lanes subgrid caches its line resolver for later item reconstruction.
   //
-  // TODO(almaher): This will eventually need to take a GridSizingTree instead.
-  void AdjustGridItemSpans(GridItems& grid_lanes_items,
-                           const GridLineResolver& line_resolver) const;
+  // `parent_is_auto_placed` is true when this grid is itself an auto-placed
+  // subgrid inside a grid-lanes ancestor — i.e. the ancestor resolves its own
+  // track positions after track sizing, so this subgrid's position in the
+  // ancestor's tracks is unknown at sizing time. As such, any items within this
+  // subgrid should also be considered auto-placed if true.
+  GridItems* ConstructGridItems(
+      const GridLineResolver& line_resolver,
+      bool* must_invalidate_placement_cache,
+      bool parent_is_auto_placed = false,
+      HeapVector<Member<LayoutBox>>* opt_oof_children = nullptr,
+      bool* opt_has_nested_subgrid = nullptr) const;
+
+  // Constructs grid-lanes items with explicit subgrid parameters.
+  GridItems* ConstructGridItems(
+      const GridLineResolver& line_resolver,
+      const ComputedStyle& root_grid_style,
+      const ComputedStyle& parent_grid_style,
+      bool must_consider_for_columns,
+      bool* must_invalidate_placement_cache,
+      bool parent_is_auto_placed = false,
+      HeapVector<Member<LayoutBox>>* opt_oof_children = nullptr,
+      bool* opt_has_nested_subgrid = nullptr) const;
+
+  // Adjusts a subgridded item's span to be relative to the parent grid's
+  // coordinate system if the span is definite.
+  void AdjustSubgriddedItemSpan(const GridItemData& subgrid_item,
+                                GridItemData& subgridded_item) const;
+
+  // Translates the subgrid item's span and computes its set indices.
+  void ComputeSetIndicesForSubgrid(GridItemData& subgrid_item,
+                                   GridLayoutData& layout_data) const;
 
   // Computes the largest span size among all children by examining their
   // grid placement styles directly. Note that this may be an inaccurate value

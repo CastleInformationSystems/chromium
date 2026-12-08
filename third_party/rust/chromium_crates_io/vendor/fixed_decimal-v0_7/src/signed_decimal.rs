@@ -49,16 +49,18 @@ use crate::{
 pub type Decimal = Signed<UnsignedDecimal>;
 
 impl Decimal {
+    /// Creates a [`Decimal`] from parts.
     pub fn new(sign: Sign, absolute: UnsignedDecimal) -> Self {
         Decimal { sign, absolute }
     }
 
-    #[inline]
     /// Parses a [`Decimal`].
+    #[inline]
     pub fn try_from_str(s: &str) -> Result<Self, ParseError> {
         Self::try_from_utf8(s.as_bytes())
     }
 
+    /// See [`Self::try_from_str`]
     pub fn try_from_utf8(input_str: &[u8]) -> Result<Self, ParseError> {
         // input_str: the input string
         // no_sign_str: the input string when the sign is removed from it
@@ -1185,6 +1187,25 @@ fn test_from_str_scientific() {
         let input_str_roundtrip = Decimal::from_str(cas.input_str).unwrap().to_string();
         assert_eq!(cas.output, input_str_roundtrip);
     }
+}
+
+#[test]
+fn test_from_str_scientific_bounds() {
+    assert_eq!(Decimal::from_str("-0e5").unwrap().to_string(), "-0");
+    assert_eq!(Decimal::from_str("-1e99999"), Err(ParseError::Limit));
+    assert_eq!(Decimal::from_str("-1e-99999"), Err(ParseError::Limit));
+    assert_eq!(
+        Decimal::from_str("-1e999999999999999999999999999999"),
+        Err(ParseError::Limit)
+    );
+    assert_eq!(
+        Decimal::from_str("-1e-999999999999999999999999999999"),
+        Err(ParseError::Limit)
+    );
+    assert_eq!(Decimal::from_str("-10e32767"), Err(ParseError::Limit));
+    assert_eq!(Decimal::from_str("-1e-"), Err(ParseError::Syntax));
+    assert_eq!(Decimal::from_str("-0e-"), Err(ParseError::Syntax));
+    assert!(Decimal::from_str("-1e32767").is_ok());
 }
 
 #[test]

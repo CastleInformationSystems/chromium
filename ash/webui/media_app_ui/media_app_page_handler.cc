@@ -56,12 +56,6 @@ void MediaAppPageHandler::ToggleBrowserFullscreenMode(
   std::move(callback).Run();
 }
 
-void MediaAppPageHandler::MaybeTriggerPdfHats(
-    MaybeTriggerPdfHatsCallback callback) {
-  media_app_ui_->delegate()->MaybeTriggerPdfHats();
-  std::move(callback).Run();
-}
-
 void MediaAppPageHandler::IsFileArcWritable(
     mojo::PendingRemote<blink::mojom::FileSystemAccessTransferToken> token,
     IsFileArcWritableCallback callback) {
@@ -92,8 +86,9 @@ void MediaAppPageHandler::SubmitForm(const GURL& url,
   // We only intend for this API to be used with lens, so crash if used for
   // something else.
   if (url.GetHost() != lensHost) {
-    mojo::ReportBadMessage(
+    receiver_.ReportBadMessage(
         base::StrCat({"SubmitForm API only works with ", lensHost}));
+    return;
   }
   media_app_ui_->delegate()->SubmitForm(url, payload, header);
   std::move(callback).Run();

@@ -27,9 +27,7 @@ import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutTab;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutTabDelegate;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutView;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.ui.base.LocalizationUtils;
 
@@ -106,10 +104,7 @@ public class ReorderDelegate {
         void setCompositorButtonsVisible(boolean visible);
 
         /**
-         * Returns the next index to select when the provided list of tabs is closed. This is
-         * different from the default {@link TabModel} behavior, as tab strip closures prefer
-         * expanded tabs, and also tabs after (as opposed to before) the closed tab if the feature
-         * flag {@link ChromeFeatureList#TAB_STRIP_AUTO_SELECT_ON_CLOSE_CHANGE} is enabled.
+         * Returns the next index to select when the provided list of tabs is closed.
          *
          * @param closingTabs The closing {@link StripLayoutTab}s.
          * @return The next index to select. {@link TabModel#INVALID_TAB_INDEX} if no valid index
@@ -218,7 +213,7 @@ public class ReorderDelegate {
      *
      * @param animationHost The {@link AnimationHost} for triggering animations.
      * @param stripUpdateDelegate The {@link StripUpdateDelegate} for refreshing all strip views.
-     * @param tabGroupModelFilter The {@link TabGroupModelFilter} for accessing tab state.
+     * @param tabModel The {@link TabModel} for accessing tab state.
      * @param scrollDelegate The {@link ScrollDelegate} for updating scroll offset. actions, such as
      *     delete and ungroup.
      * @param tabStripDragHandler The drag-drop manager {@link TabStripDragHandler} for triggering
@@ -234,7 +229,7 @@ public class ReorderDelegate {
     public void initialize(
             AnimationHost animationHost,
             StripUpdateDelegate stripUpdateDelegate,
-            TabGroupModelFilter tabGroupModelFilter,
+            TabModel tabModel,
             ScrollDelegate scrollDelegate,
             @Nullable TabStripDragHandler tabStripDragHandler,
             ActionConfirmationManager actionConfirmationManager,
@@ -245,7 +240,7 @@ public class ReorderDelegate {
         mStripUpdateDelegate = stripUpdateDelegate;
         mScrollDelegate = scrollDelegate;
         mTabWidthSupplier = tabWidthSupplier;
-        mModel = tabGroupModelFilter.getTabModel();
+        mModel = tabModel;
 
         mTabStrategy =
                 new TabReorderStrategy(
@@ -254,7 +249,6 @@ public class ReorderDelegate {
                         animationHost,
                         mScrollDelegate,
                         mModel,
-                        tabGroupModelFilter,
                         containerView,
                         groupIdToHideSupplier,
                         mTabWidthSupplier,
@@ -267,7 +261,6 @@ public class ReorderDelegate {
                         animationHost,
                         mScrollDelegate,
                         mModel,
-                        tabGroupModelFilter,
                         containerView,
                         groupIdToHideSupplier,
                         mTabWidthSupplier,
@@ -281,7 +274,6 @@ public class ReorderDelegate {
                         animationHost,
                         mScrollDelegate,
                         mModel,
-                        tabGroupModelFilter,
                         containerView,
                         groupIdToHideSupplier,
                         mTabWidthSupplier,
@@ -294,7 +286,6 @@ public class ReorderDelegate {
                             animationHost,
                             mScrollDelegate,
                             mModel,
-                            tabGroupModelFilter,
                             containerView,
                             groupIdToHideSupplier,
                             mTabWidthSupplier,
@@ -311,7 +302,6 @@ public class ReorderDelegate {
                             animationHost,
                             mScrollDelegate,
                             mModel,
-                            tabGroupModelFilter,
                             containerView,
                             groupIdToHideSupplier,
                             mTabWidthSupplier,
@@ -540,21 +530,22 @@ public class ReorderDelegate {
             StripLayoutTab[] stripTabs,
             StripLayoutView reorderingView,
             boolean toLeft) {
-        if (reorderingView instanceof StripLayoutTab) {
-            if (mModel.isTabMultiSelected(((StripLayoutTab) reorderingView).getTabId())
-                    && mModel.getMultiSelectedTabsCount() > 1) {
-                mMultiTabStrategy.reorderViewInDirection(
-                        tabDelegate, stripViews, groupTitles, stripTabs, reorderingView, toLeft);
-            } else {
-                mTabStrategy.reorderViewInDirection(
-                        tabDelegate, stripViews, groupTitles, stripTabs, reorderingView, toLeft);
-            }
-        } else if (reorderingView instanceof StripLayoutGroupTitle) {
-            mGroupStrategy.reorderViewInDirection(
-                    tabDelegate, stripViews, groupTitles, stripTabs, reorderingView, toLeft);
-        } else {
-            assert false : "Attempted to reorder an invalid view type.";
+        // Interrupt the current reorder, if any.
+        if (mActiveStrategy != null && getInReorderMode()) {
+            stopReorderMode(stripViews, groupTitles, /* isDragCancelled= */ false);
         }
+
+        // Set reorder state, then trigger reorder. Intentionally does not use #startReorderMode.
+        mInReorderModeSupplier.set(true);
+        mActiveStrategy = getReorderStrategy(reorderingView, ReorderType.DRAG_WITHIN_STRIP);
+        mActiveStrategy.reorderViewInDirection(
+                tabDelegate, stripViews, groupTitles, stripTabs, reorderingView, toLeft);
+
+        // Reset state. Intentionally does not use #stopReorderMode, as it would cancel the
+        // animations that we triggered for the #reorderViewInDirection call above.
+        // TODO(crbug.com/552569691): Unify with drag reorder methods if possible.
+        mActiveStrategy = null;
+        mInReorderModeSupplier.set(false);
     }
 
     // ============================================================================================

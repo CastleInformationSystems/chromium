@@ -5,18 +5,30 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_METRICS_FORM_EVENTS_FORM_EVENT_LOGGER_BASE_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_METRICS_FORM_EVENTS_FORM_EVENT_LOGGER_BASE_H_
 
-#include <string>
+#include <stdint.h>
 
-#include "base/memory/raw_ptr.h"
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "base/containers/span.h"
+#include "base/memory/raw_ref.h"
 #include "base/time/time.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_structure.h"
+#include "components/autofill/core/browser/form_types.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/metrics/form_events/form_events.h"
 #include "components/autofill/core/browser/metrics/form_interactions_ukm_logger.h"
 #include "components/autofill/core/browser/studies/autofill_ablation_study.h"
+#include "components/autofill/core/browser/suggestions/suggestion.h"
+#include "components/autofill/core/browser/suggestions/suggestion_util.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
 
 namespace autofill {
@@ -85,7 +97,6 @@ class FormEventLoggerBase {
   // impossible to dispatch virtual functions into the derived classes.
   virtual void OnDestroyed();
 
-  // See BrowserAutofillManager::SuggestionContext for the definitions of the
   // AblationGroup parameters.
   void SetAblationStatus(AblationGroup ablation_group,
                          AblationGroup conditional_ablation_group);
@@ -150,10 +161,10 @@ class FormEventLoggerBase {
   // For each funnel metric, a separate function is defined below.
   // `RecordFunnelMetrics()` checks the necessary pre-conditions for metrics to
   // be emitted and calls the relevant functions.
-  void RecordInteractionAfterParsedAsType(LogBuffer& logs) const;
-  void RecordSuggestionAfterInteraction(LogBuffer& logs) const;
-  void RecordFillAfterSuggestion(LogBuffer& logs) const;
-  void RecordSubmissionAfterFill(LogBuffer& logs) const;
+  virtual void RecordInteractionAfterParsedAsType(LogBuffer& logs) const;
+  virtual void RecordSuggestionAfterInteraction(LogBuffer& logs) const;
+  virtual void RecordFillAfterSuggestion(LogBuffer& logs) const;
+  virtual void RecordSubmissionAfterFill(LogBuffer& logs) const;
 
   // Records UMA metrics on key metrics and writes logs to autofill-internals.
   // Similar to the funnel metrics, a separate function for each key metric is
@@ -176,7 +187,7 @@ class FormEventLoggerBase {
   virtual void RecordFillingAssistance(LogBuffer& logs) const;
 
   // Whether a (non-)autofilled form was submitted.
-  void RecordFormSubmission(LogBuffer& logs) const;
+  virtual void RecordFormSubmission(LogBuffer& logs) const;
 
   // Records UMA metrics if this form submission happened as part of an ablation
   // study or the corresponding control group. This is not virtual because it is

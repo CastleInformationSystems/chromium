@@ -2,7 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
 import("//components/guest_view/buildflags/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 
@@ -11,28 +10,29 @@ import("//extensions/buildflags/buildflags.gni")
 # TODO(https://crbug.com/356905053): Continue moving more here.
 extensions_api_schema_files_ = [
   "alarms.webidl",
+  "cookies.json",
   "declarative_net_request.webidl",
   "dns.webidl",
   "events.json",
-  "extension_types.json",
-  "file_handlers.webidl",
   "i18n.json",
   "idle.json",
   "management.json",
   "metrics_private.json",
   "offscreen.webidl",
+  "permissions.json",
   "power.webidl",
-  "protocol_handlers.webidl",
+  "proxy.json",
   "runtime.json",
+  "scripting.webidl",
   "storage.json",
   "system_cpu.webidl",
   "system_display.webidl",
   "system_memory.webidl",
   "system_network.webidl",
   "test.json",
-  "types.json",
   "user_scripts.webidl",
   "web_request.json",
+  "webstore_private.json",
 ]
 
 # Schemas that should be used only to auto-generate the C++ types.
@@ -42,21 +42,29 @@ extensions_types_only_schema_files_ = [
   "chrome_url_overrides.webidl",
   "content_scripts.webidl",
   "cross_origin_isolation.webidl",
+  "extension_types.json",
   "extensions_manifest_types.json",
+  "file_handlers.webidl",
   "incognito.json",
+  "mime_handlers.webidl",
   "oauth2.webidl",
+  "protocol_handlers.webidl",
+  "public_suffix.webidl",
   "requirements.json",
   "shared_module.webidl",
+  "types.json",
   "web_accessible_resources_mv2.webidl",
   "web_accessible_resources.webidl",
 ]
 
 if (enable_guest_view) {
   extensions_api_schema_files_ += [
-    "extension_options_internal.webidl",
     "guest_view_internal.json",
-    "icon_variants.idl",
     "web_view_internal.json",
+  ]
+  extensions_types_only_schema_files_ += [
+    "extension_options_internal.webidl",
+    "icon_variants.webidl",
   ]
 }
 
@@ -65,44 +73,53 @@ if (enable_extensions) {
   extensions_api_schema_files_ += [
     "app_current_window_internal.webidl",
     "app_runtime.webidl",
-    "app_view_guest_internal.json",
-    "app_window.idl",
-    "audio.webidl",
+    "app_window.webidl",
     "automation_internal.webidl",
-    "automation.idl",
-    "bluetooth_low_energy.webidl",
-    "bluetooth_private.webidl",
-    "bluetooth_socket.webidl",
-    "bluetooth.webidl",
     "cec_private.webidl",
     "clipboard.webidl",
     "feedback_private.webidl",
-    "file_system.idl",
-    "hid.idl",
-    "mime_handler_private.idl",
-    "mime_handler_view_guest_internal.json",
-    "mojo_private.webidl",
+    "file_system.webidl",
+    "hid.webidl",
+    "mime_handler.webidl",
     "networking_private.webidl",
     "printer_provider_internal.webidl",
     "printer_provider.webidl",
-    "scripts_internal.webidl",
-    "socket.idl",
-    "sockets_tcp_server.idl",
-    "sockets_tcp.idl",
-    "sockets_udp.idl",
+    "socket.webidl",
+    "sockets_tcp_server.webidl",
+    "sockets_tcp.webidl",
+    "sockets_udp.webidl",
     "system_storage.webidl",
-    "usb.webidl",
-    "virtual_keyboard_private.json",
-    "virtual_keyboard.webidl",
+  ]
+  extensions_types_only_schema_files_ += [
+    # While the automation API defines a lot of APIs, they are all marked
+    # as [nocompile] and implemented in JS. As such, we somewhat-misleadingly
+    # categorize it as "types_only".
+    "automation.webidl",
+    "mime_handler_private.webidl",
+    "mojo_private.webidl",
+    "scripts_internal.webidl",
   ]
 
   if (is_chromeos) {
     extensions_api_schema_files_ += [
+      "app_view_guest_internal.json",
+      "audio.webidl",
+      "bluetooth_low_energy.webidl",
+      "bluetooth_private.webidl",
+      "bluetooth_socket.webidl",
+      "bluetooth.webidl",
       "diagnostics.webidl",
       "media_perception_private.webidl",
       "serial.webidl",
+      "usb.webidl",
+      "virtual_keyboard_private.json",
+      "virtual_keyboard.webidl",
       "webcam_private.webidl",
     ]
+  } else {
+    # On non-ChromeOS platforms the USB API is not supported but the types are
+    # still used by other APIs (e.g. printerProvider).
+    extensions_types_only_schema_files_ += [ "usb.webidl" ]
   }
 }
 
@@ -132,6 +149,7 @@ extensions_api_uncompiled_sources =
 extensions_api_uncompiled_bundle_schema_sources =
     get_path_info([
                     "declarative_web_request.json",
+                    "dom.json",
                     "web_view_request.json",
                   ],
                   "abspath")

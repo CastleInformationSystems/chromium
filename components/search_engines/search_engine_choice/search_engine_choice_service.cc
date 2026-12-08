@@ -17,8 +17,8 @@
 #include "base/feature_list.h"
 #include "base/json/json_reader.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/raw_ref.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/puma_histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/no_destructor.h"
 #include "base/not_fatal_until.h"
@@ -29,6 +29,7 @@
 #include "base/version.h"
 #include "base/version_info/version_info.h"
 #include "components/country_codes/country_codes.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/policy/core/common/policy_service.h"
 #include "components/policy/policy_constants.h"
@@ -64,6 +65,8 @@
 
 using ::country_codes::CountryId;
 using ::regional_capabilities::SearchEngineChoiceScreenConditions;
+using LocationCompatibility =
+    ::regional_capabilities::RegionalCapabilitiesService::LocationCompatibility;
 
 namespace search_engines {
 namespace {
@@ -210,7 +213,9 @@ bool ShouldRepromptFromFeatureParams(
 
 // Writes the histogram that tracks choice screen completion date in a specific
 // format: YYYYMM (of type int).
-void RecordChoiceScreenCompletionDate(PrefService& profile_prefs) {
+void RecordChoiceScreenCompletionDate(
+    PrefService& profile_prefs,
+    metrics::ProfileMetricsService& profile_metrics_service) {
   std::optional<base::Time> timestamp =
       GetChoiceScreenCompletionTimestamp(profile_prefs);
   if (!timestamp.has_value()) {
@@ -235,13 +240,8 @@ void RecordChoiceScreenCompletionDate(PrefService& profile_prefs) {
   }
 
   // Expected value space is 12 samples / year.
-  base::UmaHistogramSparse(kSearchEngineChoiceCompletedOnMonthHistogram,
-                           year * 100 + month);
-}
-
-void RecordWipeOnMissingDse(bool will_wipe) {
-  base::UmaHistogramBoolean("Search.ChoicePrefsCheck.WipeOnMissingDse",
-                            will_wipe);
+  profile_metrics_service.UmaHistogramSparse(
+      kSearchEngineChoiceCompletedOnMonthHistogram, year * 100 + month);
 }
 
 regional_capabilities::FunnelStage ToFunnelStage(
@@ -255,6 +255,7 @@ regional_capabilities::FunnelStage ToFunnelStage(
       return regional_capabilities::FunnelStage::kNotInRegionalScope;
 
     case SearchEngineChoiceScreenConditions::kAlreadyCompleted:
+    case SearchEngineChoiceScreenConditions::kAlreadyCompletedImported:
       return regional_capabilities::FunnelStage::kAlreadyCompleted;
 
     // TODO(crbug.com/438717568): Do these 2 need to have a dedicated bucket?
@@ -275,6 +276,7 @@ regional_capabilities::FunnelStage ToFunnelStage(
     case SearchEngineChoiceScreenConditions::kAlreadyBeingShown:
     case SearchEngineChoiceScreenConditions::kUsingPersistedGuestSessionChoice:
     case SearchEngineChoiceScreenConditions::kIncompatibleCurrentLocation:
+    case SearchEngineChoiceScreenConditions::kUnavailableCurrentLocation:
     case SearchEngineChoiceScreenConditions::kAccountNotEligible:
     case SearchEngineChoiceScreenConditions::kIneligibleSurface:
     case SearchEngineChoiceScreenConditions::kManaged:
@@ -287,27 +289,25 @@ regional_capabilities::FunnelStage ToFunnelStage(
 
 void RecordLegacyStaticEligibilityInternal(
     search_engines::SearchEngineChoiceService::Client& client,
+    metrics::ProfileMetricsService& profile_metrics_service,
     SearchEngineChoiceScreenConditions condition) {
-  if (base::FeatureList::IsEnabled(
-          switches::kInvalidateSearchEngineChoiceOnDeviceRestoreDetection) &&
+  if (switches::
+          IsInvalidateSearchEngineChoiceOnDeviceRestoreDetectionEnabled() &&
       client.IsDeviceRestoreDetectedInCurrentSession()) {
     base::UmaHistogramEnumeration(
         kChoiceScreenProfileInitConditionsPostRestoreHistogram, condition);
   }
 
-  base::UmaHistogramEnumeration(
+  profile_metrics_service.UmaHistogramEnumeration(
       kSearchEngineChoiceScreenProfileInitConditionsHistogram, condition);
-  base::PumaHistogramEnumeration(
-      base::PumaType::kRc,
-      kPumaSearchChoiceScreenProfileInitConditionsHistogram, condition);
 }
 
 bool IsChoiceImported(const ChoiceCompletionMetadata& completion_metadata,
                       SearchEngineChoiceService::Client& client,
                       const PrefService& profile_prefs,
                       bool include_previous_just_in_time_detection) {
-  if (!base::FeatureList::IsEnabled(
-          switches::kInvalidateSearchEngineChoiceOnDeviceRestoreDetection)) {
+  if (!switches::
+          IsInvalidateSearchEngineChoiceOnDeviceRestoreDetectionEnabled()) {
     // Feature disabled, don't detect imported choices.
     return false;
   }
@@ -316,7 +316,7 @@ bool IsChoiceImported(const ChoiceCompletionMetadata& completion_metadata,
     return false;
   }
 
-  if (switches::kInvalidateChoiceOnRestoreIsRetroactive.Get()) {
+  if (switches::IsInvalidateChoiceOnRestoreRetroactive()) {
     // Retroactive detection is activated, report the choice as imported.
     return true;
   }
@@ -376,7 +376,7 @@ bool AccountCanMakeChoiceScreenChoice(
   // Treat accounts with signin::Tribool::kUnknown (this covers signed-out
   // users, and signed-in users where the capability is not known yet) as able
   // to make a choice.
-  return account_info.capabilities
+  return account_info.GetAccountCapabilities()
              .can_make_chrome_search_engine_choice_screen_choice() !=
          signin::Tribool::kFalse;
 #else
@@ -434,7 +434,8 @@ bool MaybeRecordChoiceScreenDisplayStateInternal(
     regional_capabilities::RegionalCapabilitiesService&
         regional_capabilities_service,
     const ChoiceScreenDisplayState& display_state,
-    bool is_from_cached_state) {
+    bool is_from_cached_state,
+    metrics::ProfileMetricsService& profile_metrics_service) {
   if (display_state.selected_engine_index.has_value()) {
     if (!is_from_cached_state) {
       // Recorded at the choice moment as it's not part of the display state
@@ -450,7 +451,8 @@ bool MaybeRecordChoiceScreenDisplayStateInternal(
     return false;
   }
 
-  RecordChoiceScreenPositions(display_state.search_engines);
+  RecordChoiceScreenPositions(display_state.search_engines,
+                              profile_metrics_service);
   return true;
 }
 
@@ -462,14 +464,16 @@ enum class PendingDisplayStateStatus {
   kTimedOut = 1,
   kUploaded = 2,
   kStayPending = 3,
-  kMaxValue = kStayPending,
+  kProgramMismatch = 4,
+  kMaxValue = kProgramMismatch,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/search/enums.xml:PendingChoiceScreenDisplayStateStatus)
 
 PendingDisplayStateStatus ProcessPendingChoiceScreenDisplayStateInternal(
     regional_capabilities::RegionalCapabilitiesService&
         regional_capabilities_service,
-    PrefService& profile_prefs) {
+    PrefService& profile_prefs,
+    metrics::ProfileMetricsService& profile_metrics_service) {
   const base::DictValue& dict = profile_prefs.GetDict(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState);
   std::optional<ChoiceScreenDisplayState> display_state =
@@ -490,7 +494,7 @@ PendingDisplayStateStatus ProcessPendingChoiceScreenDisplayStateInternal(
 
   return MaybeRecordChoiceScreenDisplayStateInternal(
              regional_capabilities_service, *display_state,
-             /* is_from_cached_state= */ true)
+             /* is_from_cached_state= */ true, profile_metrics_service)
              ? PendingDisplayStateStatus::kUploaded
              : PendingDisplayStateStatus::kStayPending;
 }
@@ -524,14 +528,16 @@ SearchEngineChoiceService::SearchEngineChoiceService(
     regional_capabilities::RegionalCapabilitiesService& regional_capabilities,
     TemplateURLPrepopulateData::Resolver& prepopulate_data_resolver,
     signin::IdentityManager& identity_manager,
-    policy::ManagementService& platform_management_service)
+    policy::ManagementService& platform_management_service,
+    metrics::ProfileMetricsService& profile_metrics_service)
     : client_(std::move(client)),
       profile_prefs_(profile_prefs),
       local_state_(local_state),
       regional_capabilities_service_(regional_capabilities),
       prepopulate_data_resolver_(prepopulate_data_resolver),
       identity_manager_(identity_manager),
-      platform_management_service_(platform_management_service) {}
+      platform_management_service_(platform_management_service),
+      profile_metrics_service_(profile_metrics_service) {}
 
 SearchEngineChoiceService::~SearchEngineChoiceService() = default;
 
@@ -558,7 +564,7 @@ void SearchEngineChoiceService::Init() {
         base::Time::Now().ToDeltaSinceWindowsEpoch().InSeconds());
   }
 
-  RecordChoiceScreenCompletionDate(*profile_prefs_);
+  RecordChoiceScreenCompletionDate(*profile_prefs_, *profile_metrics_service_);
 }
 
 SearchEngineChoiceScreenConditions
@@ -584,6 +590,9 @@ SearchEngineChoiceService::GetStaticChoiceScreenConditions(
   if (status == ChoiceStatus::kValid) {
     return SearchEngineChoiceScreenConditions::kAlreadyCompleted;
   }
+  if (status == ChoiceStatus::kValidAndImported) {
+    return SearchEngineChoiceScreenConditions::kAlreadyCompletedImported;
+  }
 
   if (status == ChoiceStatus::kManaged) {
     return SearchEngineChoiceScreenConditions::kManaged;
@@ -591,7 +600,8 @@ SearchEngineChoiceService::GetStaticChoiceScreenConditions(
 
   // Initially exclude users with this type of override. Consult b/302675777 for
   // next steps.
-  if (profile_prefs_->HasPrefPath(prefs::kSearchProviderOverrides)) {
+  if (!base::FeatureList::IsEnabled(switches::kIgnoreSearchProviderOverrides) &&
+      profile_prefs_->HasPrefPath(prefs::kSearchProviderOverrides)) {
     return SearchEngineChoiceScreenConditions::kSearchProviderOverride;
   }
 
@@ -600,8 +610,12 @@ SearchEngineChoiceService::GetStaticChoiceScreenConditions(
     return SearchEngineChoiceScreenConditions::kControlledByPolicy;
   }
 
-  if (!regional_capabilities_service_
-           ->IsChoiceScreenCompatibleWithCurrentLocation()) {
+  if (regional_capabilities_service_
+          ->IsChoiceScreenCompatibleWithCurrentLocation() ==
+      LocationCompatibility::kIncompatible) {
+    // Only check for `kIncompatible` here, do not flag `kLocationUnknown`. The
+    // latter will be handled as part of Dynamic checks, which may respond
+    // differently according to the calling context.
     return SearchEngineChoiceScreenConditions::kIncompatibleCurrentLocation;
   }
 
@@ -629,13 +643,30 @@ SearchEngineChoiceService::GetStaticChoiceScreenConditions(
 
 SearchEngineChoiceScreenConditions
 SearchEngineChoiceService::GetDynamicChoiceScreenConditions(
-    const TemplateURLService& template_url_service) const {
+    const TemplateURLService& template_url_service,
+    DynamicConditionsCheckContext context) const {
 #if !BUILDFLAG(CHOICE_SCREEN_IN_CHROME)
   return SearchEngineChoiceScreenConditions::kUnsupportedBrowserType;
 #else
+
+  switch (regional_capabilities_service_
+              ->IsChoiceScreenCompatibleWithCurrentLocation()) {
+    case LocationCompatibility::kIncompatible:
+      return SearchEngineChoiceScreenConditions::kIncompatibleCurrentLocation;
+    case LocationCompatibility::kLocationUnknown:
+      if (!context.allow_unknown_current_location) {
+        return SearchEngineChoiceScreenConditions::kUnavailableCurrentLocation;
+      }
+      break;
+    case LocationCompatibility::kCompatible:
+      break;
+  }
+
   switch (EvaluateSearchProviderChoice(template_url_service)) {
     case ChoiceStatus::kValid:
       return SearchEngineChoiceScreenConditions::kAlreadyCompleted;
+    case ChoiceStatus::kValidAndImported:
+      return SearchEngineChoiceScreenConditions::kAlreadyCompletedImported;
     case ChoiceStatus::kDefaultSearchDisabled:
     case ChoiceStatus::kCurrentIsSetByPolicy:
       // It is possible that between the static checks at service creation
@@ -654,6 +685,11 @@ SearchEngineChoiceService::GetDynamicChoiceScreenConditions(
       return SearchEngineChoiceScreenConditions::
           kHasRemovedPrepopulatedSearchEngine;
     case ChoiceStatus::kCurrentCannotBeHighlighted:
+#if BUILDFLAG(IS_IOS)
+      if (switches::IsSearchEngineChoiceScreenSnackbarEnabled()) {
+        return SearchEngineChoiceScreenConditions::kEligible;
+      }
+#endif
       return SearchEngineChoiceScreenConditions::
           kHasNonHighlightablePrepopulatedSearchEngine;
     case ChoiceStatus::kCurrentIsNotPrepopulated:
@@ -677,26 +713,29 @@ void SearchEngineChoiceService::RecordProfileLoadEligibility(
     SearchEngineChoiceScreenConditions condition) {
 #if !BUILDFLAG(IS_IOS)
   // On iOS, this function is called directly.
-  RecordLegacyStaticEligibilityInternal(*client_.get(), condition);
+  RecordLegacyStaticEligibilityInternal(*client_.get(),
+                                        *profile_metrics_service_, condition);
 #endif  // !BUILDFLAG(IS_IOS)
 
-  regional_capabilities::RecordEligibilityFunnelStageDetails(condition);
+  regional_capabilities::RecordEligibilityFunnelStageDetails(
+      condition, *profile_metrics_service_);
   if (!regional_capabilities::IsEligible(condition)) {
     // Being eligible at profile load is not a conclusive funnel state. We don't
     // record it here, we instead rely on trigger-time eligibility, which is
     // expected to be recorded shortly after, to record a funnel stage.
-    regional_capabilities::RecordFunnelStage(ToFunnelStage(condition));
+    regional_capabilities::RecordFunnelStage(ToFunnelStage(condition),
+                                             *profile_metrics_service_);
   }
 
-  CHECK(!recorded_profile_load_choice_screen_eligibility_.has_value(),
-        base::NotFatalUntil::M149);
+  CHECK(!recorded_profile_load_choice_screen_eligibility_.has_value());
   recorded_profile_load_choice_screen_eligibility_ = condition;
 }
 
 #if BUILDFLAG(IS_IOS)
 void SearchEngineChoiceService::RecordLegacyStaticEligibility(
     SearchEngineChoiceScreenConditions condition) {
-  RecordLegacyStaticEligibilityInternal(*client_.get(), condition);
+  RecordLegacyStaticEligibilityInternal(*client_.get(),
+                                        *profile_metrics_service_, condition);
 }
 
 bool SearchEngineChoiceService::IsSurfaceEligible(
@@ -716,36 +755,33 @@ bool SearchEngineChoiceService::IsSurfaceEligible(
 
 void SearchEngineChoiceService::RecordTriggeringEligibility(
     SearchEngineChoiceScreenConditions condition) {
-  if (base::FeatureList::IsEnabled(
-          switches::kInvalidateSearchEngineChoiceOnDeviceRestoreDetection) &&
+  if (switches::
+          IsInvalidateSearchEngineChoiceOnDeviceRestoreDetectionEnabled() &&
       client_->IsDeviceRestoreDetectedInCurrentSession()) {
     base::UmaHistogramEnumeration(
         kChoiceScreenNavigationConditionsPostRestoreHistogram, condition);
   }
 
-  base::UmaHistogramEnumeration(
+  profile_metrics_service_->UmaHistogramEnumeration(
       kSearchEngineChoiceScreenNavigationConditionsHistogram, condition);
-  base::PumaHistogramEnumeration(
-      base::PumaType::kRc, kPumaSearchChoiceScreenNavigationConditionsHistogram,
-      condition);
 
-  regional_capabilities::RecordTriggeringFunnelStageDetails(condition);
-  regional_capabilities::RecordFunnelStage(ToFunnelStage(condition));
+  regional_capabilities::RecordTriggeringFunnelStageDetails(
+      condition, *profile_metrics_service_);
+  regional_capabilities::RecordFunnelStage(ToFunnelStage(condition),
+                                           *profile_metrics_service_);
 }
 
 void SearchEngineChoiceService::RecordChoiceScreenEvent(
     SearchEngineChoiceScreenEvents event) {
-  if (base::FeatureList::IsEnabled(
-          switches::kInvalidateSearchEngineChoiceOnDeviceRestoreDetection) &&
+  if (switches::
+          IsInvalidateSearchEngineChoiceOnDeviceRestoreDetectionEnabled() &&
       client_->IsDeviceRestoreDetectedInCurrentSession()) {
     base::UmaHistogramEnumeration(kChoiceScreenEventsPostRestoreHistogram,
                                   event);
   }
 
-  base::UmaHistogramEnumeration(kSearchEngineChoiceScreenEventsHistogram,
-                                event);
-  base::PumaHistogramEnumeration(base::PumaType::kRc,
-                                 kPumaSearchChoiceScreenEventsHistogram, event);
+  profile_metrics_service_->UmaHistogramEnumeration(
+      kSearchEngineChoiceScreenEventsHistogram, event);
 
   if (event == SearchEngineChoiceScreenEvents::kChoiceScreenWasDisplayed ||
       event == SearchEngineChoiceScreenEvents::kFreChoiceScreenWasDisplayed ||
@@ -760,8 +796,7 @@ std::unique_ptr<search_engines::ChoiceScreenData>
 SearchEngineChoiceService::GetChoiceScreenData(
     const SearchTermsData& search_terms_data,
     const TemplateURL* default_search_provider) {
-  CHECK(regional_capabilities_service_->IsInSearchEngineChoiceScreenRegion(),
-        base::NotFatalUntil::M149);
+  CHECK(regional_capabilities_service_->IsInSearchEngineChoiceScreenRegion());
   // We call `GetPrepopulatedEngines` instead of
   // `GetSearchProvidersUsingLoadedEngines` because the latter will return the
   // list of search engines that might have been modified by the user (by
@@ -802,19 +837,33 @@ void SearchEngineChoiceService::RecordChoiceMade(
     TemplateURLService* template_url_service) {
   CHECK_NE(choice_location, ChoiceMadeLocation::kOther);
 
+  auto is_in_choice_screen_region =
+      regional_capabilities_service_->IsInSearchEngineChoiceScreenRegion();
+
   // TODO(https://crbug.com/435638443): Add regression test to check that
   // choices made after restore detection are properly recorded.
-  // Tri-bool, `nullopt` means there is no choice to keep nor wipe.
-  std::optional<bool> should_keep_existing_choice_record = std::nullopt;
+  bool should_keep_existing_choice_record = false;
   if (auto completion_metadata = GetChoiceCompletionMetadata(*profile_prefs_);
       completion_metadata.has_value()) {
+    std::optional<SearchEngineChoiceWipeReason> record_wipe_reason =
+        std::nullopt;
     if (IsChoiceImported(completion_metadata.value(),
                          CHECK_DEREF(client_.get()), profile_prefs_.get(),
                          /* include_previous_just_in_time_detection= */ true)) {
       // Clear sentinel data associated with the previous choice being renewed.
-      should_keep_existing_choice_record = false;
+      record_wipe_reason =
+          SearchEngineChoiceWipeReason::kChoiceRemadeAfterImport;
+    } else if (regional_capabilities_service_->GetSerializedActiveProgram() !=
+                   completion_metadata->serialized_program &&
+               // Don't wipe pre-existing choices outside of choice program
+               // regions.
+               is_in_choice_screen_region) {
+      record_wipe_reason = SearchEngineChoiceWipeReason::kProgramChanged;
+    }
+
+    if (record_wipe_reason.has_value()) {
+      WipeSearchEngineChoicePrefs(*profile_prefs_, *record_wipe_reason);
     } else {
-      // Don't modify the prefs if they were already set.
       should_keep_existing_choice_record = true;
     }
   }
@@ -823,17 +872,15 @@ void SearchEngineChoiceService::RecordChoiceMade(
   // is part of that logic.
   ClearSearchEngineChoiceInvalidation(*profile_prefs_);
 
-  if (should_keep_existing_choice_record.has_value()) {
-    if (should_keep_existing_choice_record.value()) {
-      return;
-    }
-
-    WipeSearchEngineChoicePrefs(
-        *profile_prefs_,
-        SearchEngineChoiceWipeReason::kChoiceRemadeAfterImport);
+  if (should_keep_existing_choice_record) {
+    // There is an existing record AND we should keep it. In this case, being
+    // called from a choice screen is not expected.
+    CHECK_NE(choice_location, ChoiceMadeLocation::kChoiceScreen,
+             base::NotFatalUntil::M161);
+    return;
   }
 
-  if (!regional_capabilities_service_->IsInSearchEngineChoiceScreenRegion()) {
+  if (!is_in_choice_screen_region) {
     return;
   }
 
@@ -849,7 +896,7 @@ void SearchEngineChoiceService::RecordChoiceMade(
 
   RecordChoiceScreenDefaultSearchProviderType(
       GetDefaultSearchEngineType(CHECK_DEREF(template_url_service)),
-      choice_location);
+      choice_location, profile_metrics_service_.get());
   SetChoiceCompletionMetadata(
       *profile_prefs_,
       search_engines::CreateChoiceCompletionMetadataForCurrentState(
@@ -858,10 +905,13 @@ void SearchEngineChoiceService::RecordChoiceMade(
 
 void SearchEngineChoiceService::MaybeRecordChoiceScreenDisplayState(
     const ChoiceScreenDisplayState& display_state) {
-  if (!regional_capabilities_service_->IsInSearchEngineChoiceScreenRegion(
-          display_state.country_id)) {
+  if (!regional_capabilities_service_
+           ->IsInCurrentSearchEngineChoiceScreenRegion(
+               display_state.country_id)) {
+    // The current choice screen declaring that it's for a different
+    // country / region than the current one is not expected to happen.
     // Tests or command line can force this, but we want to avoid polluting the
-    // histograms with unwanted country data.
+    // histograms with unwanted country data or unnecessary crashes, so no-op.
     return;
   }
 
@@ -873,8 +923,36 @@ void SearchEngineChoiceService::MaybeRecordChoiceScreenDisplayState(
   // the choice screen more than once, which is bad UX.
   // See crbug.com/390272573 for context and past debugging attempts.
   if (!has_recorded_display_state_) {
-    CHECK(!profile_prefs_->HasPrefPath(
-        prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
+    if (profile_prefs_->HasPrefPath(
+            prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState)) {
+      const base::DictValue& dict = profile_prefs_->GetDict(
+          prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState);
+      std::optional<ChoiceScreenDisplayState> pending_display_state =
+          ChoiceScreenDisplayState::FromDict(dict);
+
+      if (pending_display_state.has_value() &&
+          regional_capabilities_service_
+              ->IsInCurrentSearchEngineChoiceScreenRegion(
+                  pending_display_state->country_id)) {
+        // TODO(crbug.com/513536289): Consider comparing the active programs
+        // instead. It would require to start putting it in the display state
+        // cache. If programs are compatible, we should NOT have reached this
+        // state. Re-entry for the same program is a bug. See
+        // crbug.com/390272573.
+        NOTREACHED(base::NotFatalUntil::M161);
+      }
+
+      // If we are recording a new display state because we changed programs,
+      // we should wipe any pending one from that previous session & program.
+      profile_prefs_->ClearPref(
+          prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState);
+
+      // TODO(crbug.com/515743795): Check whether this also ends up being
+      // unreachable, using the histogram below.
+      base::UmaHistogramEnumeration(
+          "Search.ChoicePrefsCheck.PendingChoiceScreenDisplayStateStatus",
+          PendingDisplayStateStatus::kProgramMismatch);
+    }
     has_recorded_display_state_ = true;
   } else {
     // Re-entry, we just record a histogram and let the code otherwise
@@ -885,8 +963,8 @@ void SearchEngineChoiceService::MaybeRecordChoiceScreenDisplayState(
   }
 
   bool record_rejected = !MaybeRecordChoiceScreenDisplayStateInternal(
-      regional_capabilities_service_.get(), display_state,
-      /* is_from_cached_state= */ false);
+      *regional_capabilities_service_, display_state,
+      /* is_from_cached_state= */ false, *profile_metrics_service_);
   RecordChoiceScreenPositionsCountryMismatch(record_rejected);
   if (record_rejected) {
     // Recording was rejected, persist the data so we can attempt to send it
@@ -919,13 +997,11 @@ SearchEngineChoiceService::CheckPrefsForWipeReason() {
 
   if (!profile_prefs_->HasPrefPath(
           DefaultSearchManager::kDefaultSearchProviderDataPrefName)) {
-    if (base::FeatureList::IsEnabled(
-            switches::kWipeChoicePrefsOnMissingDefaultSearchEngine)) {
-      RecordWipeOnMissingDse(true);
-      return SearchEngineChoiceWipeReason::kMissingDefaultSearchEngine;
-    } else {
-      RecordWipeOnMissingDse(false);
-    }
+    // The presence of choice metadata implies that a DSE choice was made, so we
+    // also expect a DSE to be set in prefs. Some flows, like pref tampering
+    // detection, can cause the DSE pref to be cleared. When this happens, wipe
+    // the choice metadata as well to trigger a new choice prompt.
+    return SearchEngineChoiceWipeReason::kMissingDefaultSearchEngine;
   }
 
   // Allow re-triggering the choice screen for testing the screen itself.
@@ -970,7 +1046,8 @@ void SearchEngineChoiceService::ProcessPendingChoiceScreenDisplayState() {
   }
 
   auto status = ProcessPendingChoiceScreenDisplayStateInternal(
-      regional_capabilities_service_.get(), profile_prefs_.get());
+      *regional_capabilities_service_, *profile_prefs_,
+      *profile_metrics_service_);
   base::UmaHistogramEnumeration(
       "Search.ChoicePrefsCheck.PendingChoiceScreenDisplayStateStatus", status);
 
@@ -984,6 +1061,8 @@ void SearchEngineChoiceService::ProcessPendingChoiceScreenDisplayState() {
     case PendingDisplayStateStatus::kStayPending:
       // Do nothing. Processing will be attempted again next time.
       return;
+    case PendingDisplayStateStatus::kProgramMismatch:
+      NOTREACHED();  // No expected to be returned here.
   }
   NOTREACHED();
 }
@@ -993,6 +1072,10 @@ SearchEngineChoiceService::GetChoiceRenewalReasons(
     const regional_capabilities::ChoiceScreenEligibilityConfig&
         eligibility_config,
     const ChoiceCompletionMetadata& completion_metadata) const {
+  // TODO(crbug.com/515743795): Refactor implementation to ensure consistency
+  // with `RecordChoiceMade`, as it has a similar logic to decide whether to
+  // overwrite previous choices.
+
   ChoiceRenewalReasons reasons;
 
   if (!eligibility_config.should_preserve_imported_choice &&
@@ -1032,6 +1115,12 @@ SearchEngineChoiceService::EvaluateSearchProviderChoice(
     if (renewal_reasons.empty()) {
       // The choice is not outdated and is also not made on an incompatible
       // program, so it's still valid.
+      if (IsChoiceImported(
+              *completion_metadata, CHECK_DEREF(client_.get()),
+              profile_prefs_.get(),
+              /* include_previous_just_in_time_detection= */ true)) {
+        return ChoiceStatus::kValidAndImported;
+      }
       return ChoiceStatus::kValid;
     }
   }
@@ -1151,6 +1240,7 @@ void SearchEngineChoiceService::RegisterLocalStatePrefs(
 // static
 void SearchEngineChoiceService::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
+  // TODO(crbug.com/556263496): Restrict direct access to this pref.
   registry->RegisterInt64Pref(
       prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp, 0);
   registry->RegisterStringPref(

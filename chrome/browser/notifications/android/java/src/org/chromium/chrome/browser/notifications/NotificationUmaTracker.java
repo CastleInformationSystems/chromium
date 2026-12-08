@@ -5,6 +5,7 @@
 package org.chromium.chrome.browser.notifications;
 
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.text.format.DateUtils;
 
@@ -19,6 +20,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.notifications.channels.ChromeChannelDefinitions;
 import org.chromium.chrome.browser.notifications.channels.ChromeChannelDefinitions.ChannelId;
+import org.chromium.chrome.browser.notifications.channels.SiteChannelsManager;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.components.browser_ui.notifications.BaseNotificationManagerProxy;
@@ -27,6 +29,10 @@ import org.chromium.components.browser_ui.notifications.NotificationProxyUtils;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Helper class to make tracking notification UMA stats easier for various features. Having a single
@@ -41,6 +47,7 @@ public class NotificationUmaTracker {
      *
      * A SystemNotificationType value can also be saved in shared preferences.
      */
+    // LINT.IfChange(SystemNotificationType)
     @IntDef({
         SystemNotificationType.UNKNOWN,
         SystemNotificationType.DOWNLOAD_FILES,
@@ -88,58 +95,67 @@ public class NotificationUmaTracker {
         SystemNotificationType.SERIAL,
         SystemNotificationType.SAFETY_HUB_UNSUBSCRIBED_NOTIFICATIONS,
         SystemNotificationType.ACTOR,
+        SystemNotificationType.CHROME_FINDS,
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface SystemNotificationType {
-        int UNKNOWN = -1;
-        int DOWNLOAD_FILES = 0;
-        int DOWNLOAD_PAGES = 1;
-        int CLOSE_INCOGNITO = 2;
-        int CONTENT_SUGGESTION = 3;
-        int MEDIA_CAPTURE = 4;
-        int PHYSICAL_WEB = 5;
-        int MEDIA = 6;
-        int SITES = 7;
-        int SYNC = 8;
-        int WEBAPK = 9;
-        int BROWSER_ACTIONS = 10;
-        int WEBAPP_ACTIONS = 11;
-        int OFFLINE_CONTENT_SUGGESTION = 12;
-        int TRUSTED_WEB_ACTIVITY_SITES = 13;
-        int OFFLINE_PAGES = 14;
-        int SEND_TAB_TO_SELF = 15;
-        int UPDATES = 16;
-        int CLICK_TO_CALL = 17;
-        int SHARED_CLIPBOARD = 18;
-        int PERMISSION_REQUESTS = 19;
-        int PERMISSION_REQUESTS_HIGH = 20;
-        int ANNOUNCEMENT = 21;
-        int SHARE_SAVE_IMAGE = 22;
-        int TWA_DISCLOSURE_INITIAL = 23;
-        int TWA_DISCLOSURE_SUBSEQUENT = 24;
-        int CHROME_REENGAGEMENT_1 = 25;
-        int CHROME_REENGAGEMENT_2 = 26;
-        int CHROME_REENGAGEMENT_3 = 27;
-        int PRICE_DROP_ALERTS = 28;
-        int SMS_FETCHER = 29;
-        int WEBAPK_INSTALL_IN_PROGRESS = 30;
-        int WEBAPK_INSTALL_COMPLETE = 31;
-        int PRICE_DROP_ALERTS_CHROME_MANAGED = 32;
-        int PRICE_DROP_ALERTS_USER_MANAGED = 33;
-        int CHROME_TIPS = 34;
-        int BLUETOOTH = 35;
-        int USB = 36;
-        int UPM_ERROR = 37;
-        int WEBAPK_INSTALL_FAILED = 38;
-        int DATA_SHARING = 39;
-        int UPM_ACCESS_LOSS_WARNING = 40;
-        int TRACING = 41;
-        int SERIAL = 42;
-        int SAFETY_HUB_UNSUBSCRIBED_NOTIFICATIONS = 43;
-        int ACTOR = 44;
+        int UNKNOWN = 0;
+        int DOWNLOAD_FILES = 1;
+        int DOWNLOAD_PAGES = 2;
+        int CLOSE_INCOGNITO = 3;
+        int CONTENT_SUGGESTION = 4;
+        int MEDIA_CAPTURE = 5;
+        int PHYSICAL_WEB = 6;
+        int MEDIA = 7;
+        int SITES = 8;
+        int SYNC = 9;
+        int WEBAPK = 10;
+        int BROWSER_ACTIONS = 11;
+        int WEBAPP_ACTIONS = 12;
+        int OFFLINE_CONTENT_SUGGESTION = 13;
+        int TRUSTED_WEB_ACTIVITY_SITES = 14;
+        int OFFLINE_PAGES = 15;
+        int SEND_TAB_TO_SELF = 16;
+        int UPDATES = 17;
+        int CLICK_TO_CALL = 18;
+        int SHARED_CLIPBOARD = 19;
+        int PERMISSION_REQUESTS = 20;
+        int PERMISSION_REQUESTS_HIGH = 21;
+        int ANNOUNCEMENT = 22;
+        int SHARE_SAVE_IMAGE = 23;
+        int TWA_DISCLOSURE_INITIAL = 24;
+        int TWA_DISCLOSURE_SUBSEQUENT = 25;
+        int CHROME_REENGAGEMENT_1 = 26;
+        int CHROME_REENGAGEMENT_2 = 27;
+        int CHROME_REENGAGEMENT_3 = 28;
+        int PRICE_DROP_ALERTS = 29;
+        int SMS_FETCHER = 30;
+        int WEBAPK_INSTALL_IN_PROGRESS = 31;
+        int WEBAPK_INSTALL_COMPLETE = 32;
+        int PRICE_DROP_ALERTS_CHROME_MANAGED = 33;
+        int PRICE_DROP_ALERTS_USER_MANAGED = 34;
+        int CHROME_TIPS = 35;
+        int BLUETOOTH = 36;
+        int USB = 37;
+        int UPM_ERROR = 38;
+        int WEBAPK_INSTALL_FAILED = 39;
+        int DATA_SHARING = 40;
+        int UPM_ACCESS_LOSS_WARNING = 41;
+        int TRACING = 42;
+        int SERIAL = 43;
+        int SAFETY_HUB_UNSUBSCRIBED_NOTIFICATIONS = 44;
+        int ACTOR = 45;
+        int CHROME_FINDS = 46;
 
-        int NUM_ENTRIES = 45;
+        int NUM_ENTRIES = 47;
     }
+
+    // clang-format off
+    // LINT.ThenChange(
+    //   //tools/metrics/histograms/metadata/mobile/enums.xml:SystemNotificationType2,
+    //   NotificationUmaTracker.java:SystemNotificationTypeSuffix
+    // )
+    // clang-format on
 
     /*
      * A list of notification action types, each maps to a notification button.
@@ -182,6 +198,7 @@ public class NotificationUmaTracker {
         ActionType.ACTOR_PAUSE,
         ActionType.ACTOR_RESUME,
         ActionType.ACTOR_CANCEL,
+        ActionType.ACTOR_VIEW,
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface ActionType {
@@ -290,10 +307,56 @@ public class NotificationUmaTracker {
         int ACTOR_RESUME = 43;
         // Cancel button on actor notification.
         int ACTOR_CANCEL = 44;
+        // View button on actor notification.
+        int ACTOR_VIEW = 45;
 
         // Number of real entries, excluding `UNKNOWN`.
-        int NUM_ENTRIES = 45;
+        int NUM_ENTRIES = 46;
     }
+
+    /**
+     * A list of notification lifecycle events, defined in enums.xml. Entries should not be
+     * renumbered and numeric values should never be reused.
+     */
+    // LINT.IfChange(SystemNotificationLifecycleEvent)
+    @IntDef({
+        SystemNotificationLifecycleEvent.QUEUED,
+        SystemNotificationLifecycleEvent.SHOWN,
+        SystemNotificationLifecycleEvent.CLICKED,
+        SystemNotificationLifecycleEvent.DISMISSED,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface SystemNotificationLifecycleEvent {
+        int QUEUED = 0;
+        int SHOWN = 1;
+        int CLICKED = 2;
+        int DISMISSED = 3;
+
+        int NUM_ENTRIES = 4;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/mobile/enums.xml:SystemNotificationLifecycleEvent)
+
+    /**
+     * A list of notification channel enabled statuses on startup, defined in enums.xml. Entries
+     * should not be renumbered and numeric values should never be reused.
+     */
+    // LINT.IfChange(SystemNotificationChannelStatus)
+    @IntDef({
+        SystemNotificationChannelStatus.BLOCKED,
+        SystemNotificationChannelStatus.ENABLED,
+        SystemNotificationChannelStatus.UNAVAILABLE,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface SystemNotificationChannelStatus {
+        int BLOCKED = 0;
+        int ENABLED = 1;
+        int UNAVAILABLE = 2;
+
+        int NUM_ENTRIES = 3;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/mobile/enums.xml:SystemNotificationChannelStatus)
 
     /**
      * A list of results from showing the notification permission rationale dialog, defined in
@@ -432,8 +495,9 @@ public class NotificationUmaTracker {
     public void onNotificationContentClick(@SystemNotificationType int type, long createTime) {
         if (type == SystemNotificationType.UNKNOWN) return;
 
+        recordLifecycleEvent(type, SystemNotificationLifecycleEvent.CLICKED);
         RecordHistogram.recordEnumeratedHistogram(
-                "Mobile.SystemNotification.Content.Click",
+                "Mobile.SystemNotification.Content.Click2",
                 type,
                 SystemNotificationType.NUM_ENTRIES);
         if (type == SystemNotificationType.DOWNLOAD_FILES) {
@@ -484,10 +548,12 @@ public class NotificationUmaTracker {
     public void onNotificationDismiss(@SystemNotificationType int type, long createTime) {
         if (type == SystemNotificationType.UNKNOWN) return;
 
+        recordLifecycleEvent(type, SystemNotificationLifecycleEvent.DISMISSED);
+
         // TODO(xingliu): This may not work if Android kill Chrome before native library is loaded.
         // Cache data in Android shared preference and flush them to native when available.
         RecordHistogram.recordEnumeratedHistogram(
-                "Mobile.SystemNotification.Dismiss", type, SystemNotificationType.NUM_ENTRIES);
+                "Mobile.SystemNotification.Dismiss2", type, SystemNotificationType.NUM_ENTRIES);
         recordNotificationAgeHistogram("Mobile.SystemNotification.Dismiss.Age", createTime);
 
         switch (type) {
@@ -533,10 +599,22 @@ public class NotificationUmaTracker {
             @ActionType int actionType,
             @SystemNotificationType int notificationType,
             long createTime) {
+        if (notificationType == SystemNotificationType.UNKNOWN) return;
+
+        // COMMIT_UNSUBSCRIBE_IMPLICIT is fired via delete intent when the provisionally
+        // unsubscribed notification times out or is dismissed; it is not a user click.
+        if (actionType != ActionType.COMMIT_UNSUBSCRIBE_IMPLICIT) {
+            recordLifecycleEvent(notificationType, SystemNotificationLifecycleEvent.CLICKED);
+        }
+
         if (actionType == ActionType.UNKNOWN) return;
 
         // TODO(xingliu): This may not work if Android kill Chrome before native library is loaded.
         // Cache data in Android shared preference and flush them to native when available.
+        RecordHistogram.recordEnumeratedHistogram(
+                "Mobile.SystemNotification.AnyButton.Click",
+                notificationType,
+                SystemNotificationType.NUM_ENTRIES);
         RecordHistogram.recordEnumeratedHistogram(
                 "Mobile.SystemNotification.Action.Click", actionType, ActionType.NUM_ENTRIES);
         recordNotificationAgeHistogram("Mobile.SystemNotification.Action.Click.Age", createTime);
@@ -753,17 +831,111 @@ public class NotificationUmaTracker {
                 count);
     }
 
+    /**
+     * Records a lifecycle event for the notification type.
+     *
+     * <p>Notes:
+     *
+     * <ul>
+     *   <li>{@link SystemNotificationLifecycleEvent#QUEUED} is currently only recorded for {@link
+     *       SystemNotificationType#SITES}; other notification types have not implemented queue
+     *       recording yet.
+     *   <li>{@link SystemNotificationLifecycleEvent#CLICKED} represents any user click, including
+     *       both clicks on the notification body and clicks on notification action buttons.
+     * </ul>
+     *
+     * @param type The type of the notification.
+     * @param event The lifecycle event (QUEUED, SHOWN, CLICKED, DISMISSED).
+     */
+    public void recordLifecycleEvent(
+            @SystemNotificationType int type, @SystemNotificationLifecycleEvent int event) {
+        String suffix = notificationTypeToLifecycleSuffix(type);
+        if (suffix == null) return;
+
+        RecordHistogram.recordEnumeratedHistogram(
+                "Mobile.SystemNotification.Lifecycle." + suffix,
+                event,
+                SystemNotificationLifecycleEvent.NUM_ENTRIES);
+    }
+
+    /**
+     * Records startup metrics for notification status:
+     *
+     * <ul>
+     *   <li>Mobile.SystemNotification.Startup.AppLevelEnabled
+     *   <li>Mobile.SystemNotification.Startup.ChannelStatus.{NotificationChannelId}
+     *   <li>Mobile.SystemNotification.Sites.AllowedCount
+     *   <li>Mobile.SystemNotification.Sites.DisallowedCount
+     * </ul>
+     */
+    public void recordStartupMetrics() {
+        RecordHistogram.recordBooleanHistogram(
+                "Mobile.SystemNotification.Startup.AppLevelEnabled",
+                NotificationProxyUtils.areNotificationsEnabled());
+
+        mNotificationManager.getNotificationChannels(
+                (channels) -> {
+                    Map<String, NotificationChannel> channelMap = new HashMap<>();
+                    Set<String> allowedOrigins = new HashSet<>();
+                    Set<String> disallowedOrigins = new HashSet<>();
+                    if (channels != null) {
+                        for (NotificationChannel channel : channels) {
+                            String channelId = channel.getId();
+                            if (SiteChannelsManager.isValidSiteChannelId(channelId)) {
+                                String origin = SiteChannelsManager.toSiteOrigin(channelId);
+                                if (channel.getImportance()
+                                        == NotificationManager.IMPORTANCE_NONE) {
+                                    disallowedOrigins.add(origin);
+                                } else {
+                                    allowedOrigins.add(origin);
+                                }
+                            } else {
+                                channelMap.put(channelId, channel);
+                            }
+                        }
+                    }
+                    // If an origin has both an enabled and a blocked channel due to past
+                    // migrations, consider it allowed and remove it from disallowed.
+                    disallowedOrigins.removeAll(allowedOrigins);
+
+                    for (String channelId :
+                            ChromeChannelDefinitions.getInstance().getAllChannelIds()) {
+                        String suffix = notificationChannelIdToSuffix(channelId);
+                        @Nullable NotificationChannel channel = channelMap.get(channelId);
+                        @SystemNotificationChannelStatus int status;
+                        if (channel == null) {
+                            status = SystemNotificationChannelStatus.UNAVAILABLE;
+                        } else if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                            status = SystemNotificationChannelStatus.BLOCKED;
+                        } else {
+                            status = SystemNotificationChannelStatus.ENABLED;
+                        }
+                        RecordHistogram.recordEnumeratedHistogram(
+                                "Mobile.SystemNotification.Startup.ChannelStatus." + suffix,
+                                status,
+                                SystemNotificationChannelStatus.NUM_ENTRIES);
+                    }
+
+                    RecordHistogram.recordCount1000Histogram(
+                            "Mobile.SystemNotification.Sites.AllowedCount", allowedOrigins.size());
+                    RecordHistogram.recordCount1000Histogram(
+                            "Mobile.SystemNotification.Sites.DisallowedCount",
+                            disallowedOrigins.size());
+                });
+    }
+
     private void logNotificationShown(
             @SystemNotificationType int type,
             @ChromeChannelDefinitions.ChannelId String channelId) {
         if (!NotificationProxyUtils.areNotificationsEnabled()) {
             logPotentialBlockedCause();
-            recordHistogram("Mobile.SystemNotification.Blocked", type);
+            recordHistogram("Mobile.SystemNotification.Blocked2", type);
             return;
         }
         if (channelId == null) {
             saveLastShownNotification(type);
-            recordHistogram("Mobile.SystemNotification.Shown", type);
+            recordHistogram("Mobile.SystemNotification.Shown2", type);
+            recordLifecycleEvent(type, SystemNotificationLifecycleEvent.SHOWN);
             return;
         }
 
@@ -771,10 +943,11 @@ public class NotificationUmaTracker {
                 channelId,
                 (blocked) -> {
                     if (blocked) {
-                        recordHistogram("Mobile.SystemNotification.ChannelBlocked", type);
+                        recordHistogram("Mobile.SystemNotification.ChannelBlocked2", type);
                     } else {
                         saveLastShownNotification(type);
-                        recordHistogram("Mobile.SystemNotification.Shown", type);
+                        recordHistogram("Mobile.SystemNotification.Shown2", type);
+                        recordLifecycleEvent(type, SystemNotificationLifecycleEvent.SHOWN);
                     }
                 });
     }
@@ -805,7 +978,7 @@ public class NotificationUmaTracker {
         mSharedPreferences.removeKey(
                 ChromePreferenceKeys.NOTIFICATIONS_LAST_SHOWN_NOTIFICATION_TYPE);
 
-        recordHistogram("Mobile.SystemNotification.BlockedAfterShown", lastType);
+        recordHistogram("Mobile.SystemNotification.BlockedAfterShown2", lastType);
     }
 
     private static void recordHistogram(String name, @SystemNotificationType int type) {
@@ -898,10 +1071,123 @@ public class NotificationUmaTracker {
                 return "Serial";
             case ChannelId.TIPS:
                 return "Tips";
+            case ChannelId.TIPS_V2:
+                return "TipsV2";
+            case ChannelId.CHROME_FINDS:
+                return "ChromeFinds";
             default:
                 // Group all non-recognized channel ids into an aggregate bucket.
                 return "Unknown";
         }
         // LINT.ThenChange(//chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/channels/ChromeChannelDefinitions.java:ChannelId)
+    }
+
+    private static @Nullable String notificationTypeToLifecycleSuffix(
+            @SystemNotificationType int type) {
+        // LINT.IfChange(SystemNotificationTypeSuffix)
+        switch (type) {
+            case SystemNotificationType.UNKNOWN:
+                return "Unknown";
+            case SystemNotificationType.DOWNLOAD_FILES:
+                return "DownloadFiles";
+            case SystemNotificationType.DOWNLOAD_PAGES:
+                return "DownloadPages";
+            case SystemNotificationType.CLOSE_INCOGNITO:
+                return "CloseIncognito";
+            case SystemNotificationType.CONTENT_SUGGESTION:
+                return "ContentSuggestion";
+            case SystemNotificationType.MEDIA_CAPTURE:
+                return "MediaCapture";
+            case SystemNotificationType.PHYSICAL_WEB:
+                return "PhysicalWeb";
+            case SystemNotificationType.MEDIA:
+                return "Media";
+            case SystemNotificationType.SITES:
+                return "Sites";
+            case SystemNotificationType.SYNC:
+                return "Sync";
+            case SystemNotificationType.WEBAPK:
+                return "WebApk";
+            case SystemNotificationType.BROWSER_ACTIONS:
+                return "BrowserActions";
+            case SystemNotificationType.WEBAPP_ACTIONS:
+                return "WebappActions";
+            case SystemNotificationType.OFFLINE_CONTENT_SUGGESTION:
+                return "OfflineContentSuggestion";
+            case SystemNotificationType.TRUSTED_WEB_ACTIVITY_SITES:
+                return "TrustedWebActivitySites";
+            case SystemNotificationType.OFFLINE_PAGES:
+                return "OfflinePages";
+            case SystemNotificationType.SEND_TAB_TO_SELF:
+                return "SendTabToSelf";
+            case SystemNotificationType.UPDATES:
+                return "Updates";
+            case SystemNotificationType.CLICK_TO_CALL:
+                return "ClickToCall";
+            case SystemNotificationType.SHARED_CLIPBOARD:
+                return "SharedClipboard";
+            case SystemNotificationType.PERMISSION_REQUESTS:
+                return "PermissionRequests";
+            case SystemNotificationType.PERMISSION_REQUESTS_HIGH:
+                return "PermissionRequestsHigh";
+            case SystemNotificationType.ANNOUNCEMENT:
+                return "Announcement";
+            case SystemNotificationType.SHARE_SAVE_IMAGE:
+                return "ShareSaveImage";
+            case SystemNotificationType.TWA_DISCLOSURE_INITIAL:
+                return "TwaDisclosureInitial";
+            case SystemNotificationType.TWA_DISCLOSURE_SUBSEQUENT:
+                return "TwaDisclosureSubsequent";
+            case SystemNotificationType.CHROME_REENGAGEMENT_1:
+                return "ChromeReengagement1";
+            case SystemNotificationType.CHROME_REENGAGEMENT_2:
+                return "ChromeReengagement2";
+            case SystemNotificationType.CHROME_REENGAGEMENT_3:
+                return "ChromeReengagement3";
+            case SystemNotificationType.PRICE_DROP_ALERTS:
+                return "PriceDropAlerts";
+            case SystemNotificationType.SMS_FETCHER:
+                return "SmsFetcher";
+            case SystemNotificationType.WEBAPK_INSTALL_IN_PROGRESS:
+                return "WebApkInstallInProgress";
+            case SystemNotificationType.WEBAPK_INSTALL_COMPLETE:
+                return "WebApkInstallComplete";
+            case SystemNotificationType.PRICE_DROP_ALERTS_CHROME_MANAGED:
+                return "PriceDropAlertsChromeManaged";
+            case SystemNotificationType.PRICE_DROP_ALERTS_USER_MANAGED:
+                return "PriceDropAlertsUserManaged";
+            case SystemNotificationType.CHROME_TIPS:
+                return "ChromeTips";
+            case SystemNotificationType.BLUETOOTH:
+                return "Bluetooth";
+            case SystemNotificationType.USB:
+                return "Usb";
+            case SystemNotificationType.UPM_ERROR:
+                return "UpmError";
+            case SystemNotificationType.WEBAPK_INSTALL_FAILED:
+                return "WebApkInstallFailed";
+            case SystemNotificationType.DATA_SHARING:
+                return "DataSharing";
+            case SystemNotificationType.UPM_ACCESS_LOSS_WARNING:
+                return "UpmAccessLossWarning";
+            case SystemNotificationType.TRACING:
+                return "Tracing";
+            case SystemNotificationType.SERIAL:
+                return "Serial";
+            case SystemNotificationType.SAFETY_HUB_UNSUBSCRIBED_NOTIFICATIONS:
+                return "SafetyHubUnsubscribedNotifications";
+            case SystemNotificationType.ACTOR:
+                return "Actor";
+            case SystemNotificationType.CHROME_FINDS:
+                return "ChromeFinds";
+            default:
+                return null;
+        }
+        // clang-format off
+        // LINT.ThenChange(
+        //   //tools/metrics/histograms/metadata/mobile/histograms.xml:SystemNotificationType,
+        //   NotificationUmaTracker.java:SystemNotificationType
+        // )
+        // clang-format on
     }
 }

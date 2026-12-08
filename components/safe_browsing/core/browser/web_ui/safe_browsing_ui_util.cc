@@ -6,21 +6,28 @@
 
 #include "base/base64.h"
 #include "base/base64url.h"
+#include "base/feature_list.h"
 #include "base/i18n/number_formatting.h"
 #include "base/i18n/time_formatting.h"
 #include "base/json/json_writer.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
-#include "components/enterprise/connectors/core/reporting_constants.h"
-#include "components/safe_browsing/core/browser/referring_app_info.h"
+#include "components/enterprise/connectors/core/reporting_event_mappings.h"
+#include "components/safe_browsing/core/browser/referring_app_info/referring_app_info.h"
 #include "components/safe_browsing/core/browser/web_ui/web_ui_info_singleton_event_observer.h"
+#include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/csd.to_value.h"
 #include "components/safe_browsing/core/common/proto/realtimeapi.to_value.h"
 #include "components/safe_browsing/core/common/proto/safebrowsingv5.to_value.h"
+#include "net/base/net_errors.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/strings/escape.h"
 #else
-#include "components/enterprise/common/proto/upload_request_response.to_value.h"  // nogncheck crbug.com/1125897
+#include "components/enterprise/common/proto/upload_request_response.to_value.h"  // nogncheck crbug.com/40147906
 #endif
 
 #if BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
@@ -61,7 +68,7 @@ void TailoredVerdictOverrideData::Clear() {
 #endif  // BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION) &&
         // !BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(SAFE_BROWSING_DB_LOCAL)
+#if BUILDFLAG(SAFE_BROWSING_DB_LOCAL) || BUILDFLAG(IS_IOS)
 
 std::string UserReadableTimeFromMillisSinceEpoch(int64_t time_in_milliseconds) {
   base::Time time =
@@ -85,10 +92,12 @@ void AddStoreInfo(
         base::UTF16ToUTF8(base::FormatNumber(store_info.file_size_bytes())));
   }
 
-  if (store_info.has_update_status()) {
+  if (store_info.has_v4_update_status()) {
     store_info_list.Append(
         "Update status: " +
-        base::UTF16ToUTF8(base::FormatNumber(store_info.update_status())));
+        base::UTF16ToUTF8(base::FormatNumber(store_info.v4_update_status())));
+  } else if (store_info.has_v5_update_status()) {
+    store_info_list.Append("Update status: " + store_info.v5_update_status());
   }
 
   if (store_info.has_last_apply_update_time_millis()) {
@@ -443,6 +452,179 @@ base::DictValue SerializeReportingEvent(const base::DictValue& event) {
   return result;
 }
 
+namespace {
+
+std::string ClientCallbackTypeToString(ClientCallbackType type) {
+  switch (type) {
+    case ClientCallbackType::CHECK_BROWSE_URL:
+      return "CHECK_BROWSE_URL";
+    case ClientCallbackType::CHECK_DOWNLOAD_URLS:
+      return "CHECK_DOWNLOAD_URLS";
+    case ClientCallbackType::CHECK_EXTENSION_IDS:
+      return "CHECK_EXTENSION_IDS";
+    case ClientCallbackType::CHECK_URL_FOR_SUBRESOURCE_FILTER:
+      return "CHECK_URL_FOR_SUBRESOURCE_FILTER";
+    case ClientCallbackType::CHECK_CSD_ALLOWLIST:
+      return "CHECK_CSD_ALLOWLIST";
+    case ClientCallbackType::CHECK_NOTIFICATION_ABUSE:
+      return "CHECK_NOTIFICATION_ABUSE";
+    case ClientCallbackType::CHECK_OTHER:
+      return "CHECK_OTHER";
+  }
+}
+
+std::string SBThreatTypeToString(SBThreatType type) {
+  switch (type) {
+    case SBThreatType::SB_THREAT_TYPE_UNUSED:
+      return "UNUSED";
+    case SBThreatType::SB_THREAT_TYPE_SAFE:
+      return "SAFE";
+    case SBThreatType::SB_THREAT_TYPE_URL_PHISHING:
+      return "URL_PHISHING";
+    case SBThreatType::SB_THREAT_TYPE_URL_MALWARE:
+      return "URL_MALWARE";
+    case SBThreatType::SB_THREAT_TYPE_URL_UNWANTED:
+      return "URL_UNWANTED";
+    case SBThreatType::SB_THREAT_TYPE_URL_BINARY_MALWARE:
+      return "URL_BINARY_MALWARE";
+    case SBThreatType::SB_THREAT_TYPE_URL_CLIENT_SIDE_PHISHING:
+      return "URL_CLIENT_SIDE_PHISHING";
+    case SBThreatType::SB_THREAT_TYPE_EXTENSION:
+      return "EXTENSION";
+    case SBThreatType::DEPRECATED_SB_THREAT_TYPE_URL_CLIENT_SIDE_MALWARE:
+      return "DEPRECATED_URL_CLIENT_SIDE_MALWARE";
+    case SBThreatType::SB_THREAT_TYPE_API_ABUSE:
+      return "API_ABUSE";
+    case SBThreatType::SB_THREAT_TYPE_SUBRESOURCE_FILTER:
+      return "SUBRESOURCE_FILTER";
+    case SBThreatType::SB_THREAT_TYPE_CSD_ALLOWLIST:
+      return "CSD_ALLOWLIST";
+    case SBThreatType::
+        DEPRECATED_SB_THREAT_TYPE_URL_PASSWORD_PROTECTION_PHISHING:
+      return "DEPRECATED_URL_PASSWORD_PROTECTION_PHISHING";
+    case SBThreatType::SB_THREAT_TYPE_SAVED_PASSWORD_REUSE:
+      return "SAVED_PASSWORD_REUSE";
+    case SBThreatType::SB_THREAT_TYPE_SIGNED_IN_SYNC_PASSWORD_REUSE:
+      return "SIGNED_IN_SYNC_PASSWORD_REUSE";
+    case SBThreatType::SB_THREAT_TYPE_SIGNED_IN_NON_SYNC_PASSWORD_REUSE:
+      return "SIGNED_IN_NON_SYNC_PASSWORD_REUSE";
+    case SBThreatType::SB_THREAT_TYPE_AD_SAMPLE:
+      return "AD_SAMPLE";
+    case SBThreatType::SB_THREAT_TYPE_SUSPICIOUS_SITE:
+      return "SUSPICIOUS_SITE";
+    case SBThreatType::SB_THREAT_TYPE_ENTERPRISE_PASSWORD_REUSE:
+      return "ENTERPRISE_PASSWORD_REUSE";
+    case SBThreatType::SB_THREAT_TYPE_BILLING:
+      return "BILLING";
+    case SBThreatType::SB_THREAT_TYPE_APK_DOWNLOAD:
+      return "APK_DOWNLOAD";
+    case SBThreatType::SB_THREAT_TYPE_HIGH_CONFIDENCE_ALLOWLIST:
+      return "HIGH_CONFIDENCE_ALLOWLIST";
+    case SBThreatType::SB_THREAT_TYPE_MANAGED_POLICY_WARN:
+      return "MANAGED_POLICY_WARN";
+    case SBThreatType::SB_THREAT_TYPE_MANAGED_POLICY_BLOCK:
+      return "MANAGED_POLICY_BLOCK";
+    case SBThreatType::SB_THREAT_TYPE_CSD_DOWNLOAD_ALLOWLIST:
+      return "CSD_DOWNLOAD_ALLOWLIST";
+    case SBThreatType::SB_THREAT_TYPE_WARNABLE_SUSPICIOUS_SITE:
+      return "WARNABLE_SUSPICIOUS_SITE";
+    case SBThreatType::DEPRECATED_SB_THREAT_TYPE_BLOCKED_AD_REDIRECT:
+    case SBThreatType::DEPRECATED_SB_THREAT_TYPE_BLOCKED_AD_POPUP:
+      NOTREACHED();
+  }
+}
+
+std::string SubresourceFilterTypeToString(SubresourceFilterType type) {
+  switch (type) {
+    case SubresourceFilterType::ABUSIVE:
+      return "ABUSIVE";
+    case SubresourceFilterType::BETTER_ADS:
+      return "BETTER_ADS";
+  }
+}
+
+std::string SubresourceFilterLevelToString(SubresourceFilterLevel level) {
+  switch (level) {
+    case SubresourceFilterLevel::WARN:
+      return "WARN";
+    case SubresourceFilterLevel::ENFORCE:
+      return "ENFORCE";
+  }
+}
+
+// Appends a key/value dictionary entry to `list`.
+//  - `list`: The list to append the entry to.
+//  - `key`: The key string.
+//  - `value`: The value string.
+void AddKeyValue(base::ListValue& list,
+                 std::string_view key,
+                 std::string value) {
+  base::DictValue entry;
+  entry.Set("key", std::string(key));
+  entry.Set("value", std::move(value));
+  list.Append(std::move(entry));
+}
+
+}  // namespace
+
+base::DictValue SerializeV5GetHashLookup(
+    const V5GetHashProtocolManager::V5GetHashLookup& lookup) {
+  base::DictValue result;
+
+  base::ListValue request_key_values;
+  AddKeyValue(request_key_values, "Check type",
+              ClientCallbackTypeToString(lookup.check_type));
+
+  std::vector<std::string> local_threat_types;
+  local_threat_types.reserve(lookup.local_threat_types.size());
+  for (SBThreatType threat_type : lookup.local_threat_types) {
+    local_threat_types.push_back(SBThreatTypeToString(threat_type));
+  }
+  AddKeyValue(request_key_values, "Local threat types",
+              base::JoinString(local_threat_types, ", "));
+
+  if (!lookup.urls.empty() &&
+      base::FeatureList::IsEnabled(kShowUrlsInV5GetHashLookupsWebUI)) {
+    std::vector<std::string> urls;
+    urls.reserve(lookup.urls.size());
+    for (const auto& url : lookup.urls) {
+      urls.push_back(url.spec());
+    }
+    AddKeyValue(request_key_values, "URLs", base::JoinString(urls, ", "));
+  }
+
+  result.Set("requestKeyValues", std::move(request_key_values));
+  result.Set("requestSearchHashesJson",
+             SerializeJson(ToValue(lookup.request_proto)));
+
+  base::ListValue response_key_values;
+  AddKeyValue(response_key_values, "Response code",
+              base::NumberToString(lookup.response_code));
+  AddKeyValue(response_key_values, "Net error",
+              net::ErrorToString(lookup.net_error));
+  AddKeyValue(response_key_values, "Severest threat type",
+              SBThreatTypeToString(lookup.severest_threat_type));
+
+  if (!lookup.metadata.subresource_filter_match.empty()) {
+    std::vector<std::string> srf_matches;
+    for (const auto& [type, level] : lookup.metadata.subresource_filter_match) {
+      srf_matches.push_back(
+          base::StrCat({SubresourceFilterTypeToString(type), " (",
+                        SubresourceFilterLevelToString(level), ")"}));
+    }
+    AddKeyValue(response_key_values, "Subresource filter",
+                base::JoinString(srf_matches, ", "));
+  }
+  result.Set("responseKeyValues", std::move(response_key_values));
+
+  if (lookup.response_proto.has_value()) {
+    result.Set("responseSearchHashesJson",
+               SerializeJson(ToValue(*lookup.response_proto)));
+  }
+
+  return result;
+}
+
 base::DictValue SerializeUploadEventsRequest(
     const ::chrome::cros::reporting::proto::UploadEventsRequest&
         upload_events_request,
@@ -472,6 +654,15 @@ base::DictValue SerializeUploadEventsRequest(
 }
 
 #if BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
+std::string SerializeRequestHeaders(const net::HttpRequestHeaders& headers) {
+  std::ostringstream string_stream;
+  for (net::HttpRequestHeaders::Iterator it(headers); it.GetNext();) {
+    string_stream << it.name() << ": " << it.value() << "\r\n";
+  }
+
+  return string_stream.str();
+}
+
 std::string SerializeContentAnalysisRequest(
     bool per_profile_request,
     const std::string& access_token_truncated,
@@ -500,6 +691,10 @@ base::DictValue SerializeDeepScanDebugData(const std::string& token,
   if (!data.request_time.is_null()) {
     value.Set("request_time",
               data.request_time.InMillisecondsFSinceUnixEpoch());
+  }
+
+  if (!data.request_headers.IsEmpty()) {
+    value.Set("http_headers", SerializeRequestHeaders(data.request_headers));
   }
 
   if (data.request.has_value()) {

@@ -21,6 +21,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list_threadsafe.h"
 #include "base/observer_list_types.h"
+#include "build/android_buildflags.h"
 #include "components/services/storage/public/mojom/quota_client.mojom.h"
 #include "components/services/storage/public/mojom/service_worker_storage_control.mojom.h"
 #include "content/browser/service_worker/service_worker_info.h"
@@ -35,6 +36,7 @@
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_ancestor_frame_type.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration.mojom-forward.h"
 
 class GURL;
@@ -49,15 +51,15 @@ namespace content {
 class ServiceWorkerContainerHostForClient;
 class ServiceWorkerContextCoreObserver;
 class ServiceWorkerContextWrapper;
+class ServiceWorkerHidDelegateObserver;
 class ServiceWorkerJobCoordinator;
 class ServiceWorkerQuotaClient;
 class ServiceWorkerRegistration;
 struct ServiceWorkerContextSynchronousObserverList;
 
-#if !BUILDFLAG(IS_ANDROID)
-class ServiceWorkerHidDelegateObserver;
+#if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)
 class ServiceWorkerUsbDelegateObserver;
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)
 
 // A smart pointer of `ServiceWorkerClient`.
 //
@@ -260,6 +262,10 @@ class CONTENT_EXPORT ServiceWorkerClientOwner final {
   // `DeleteAndStartOver` but is still always valid and non-null.
   raw_ref<ServiceWorkerContextCore> context_;
 
+  // Whether this owner has started destruction. Used to avoid mutating
+  // `service_worker_clients_by_uuid_` reentrantly while it is being destroyed.
+  bool in_dtor_ = false;
+
   // Owns `ServiceWorkerContainerForClient` (via `ServiceWorkerClient`).
   // `ServiceWorkerContainerForServiceWorker`s are owned by `ServiceWorkerHost`.
   ServiceWorkerClientByClientUUIDMap service_worker_clients_by_uuid_;
@@ -404,6 +410,10 @@ class CONTENT_EXPORT ServiceWorkerContextCore
     return job_coordinator_.get();
   }
 
+  // TODO(crbug.com/537630723): Replace the `requesting_frame_id`, which is a
+  // `GlobalRenderFrameHostId`, with a `WeakDocumentPtr` to avoid referencing a
+  // reused `RenderFrameHost` via the `GlobalRenderFrameHostId`, which can
+  // happen when there is a same-site navigation.
   void RegisterServiceWorker(
       const GURL& script_url,
       const blink::StorageKey& key,
@@ -412,7 +422,9 @@ class CONTENT_EXPORT ServiceWorkerContextCore
           outside_fetch_client_settings_object,
       RegistrationCallback callback,
       const GlobalRenderFrameHostId& requesting_frame_id,
-      const PolicyContainerPolicies& policy_container_policies);
+      const PolicyContainerPolicies& policy_container_policies,
+      blink::mojom::AncestorFrameType ancestor_frame_type =
+          blink::mojom::AncestorFrameType::kNormalFrame);
 
   // If `is_immediate` is true, unregister clears the active worker from the
   // registration without waiting for the controlled clients to unload.
@@ -560,20 +572,20 @@ class CONTENT_EXPORT ServiceWorkerContextCore
     test_version_observers_.RemoveObserver(observer);
   }
 
-#if !BUILDFLAG(IS_ANDROID)
   ServiceWorkerHidDelegateObserver* hid_delegate_observer();
 
   void SetServiceWorkerHidDelegateObserverForTesting(
       std::unique_ptr<ServiceWorkerHidDelegateObserver> hid_delegate_observer);
 
+#if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)
   // In the service worker case, WebUSB is only available in extension service
-  // workers. Since extension isn't available in ANDROID, guard
-  // ServiceWorkerUsbDelegateObserver within non-android platforms.
+  // workers. Limit ServiceWorkerUsbDelegateObserver to platforms that support
+  // extensions.
   ServiceWorkerUsbDelegateObserver* usb_delegate_observer();
 
   void SetServiceWorkerUsbDelegateObserverForTesting(
       std::unique_ptr<ServiceWorkerUsbDelegateObserver> usb_delegate_observer);
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)
 
  private:
   friend class ServiceWorkerContextCoreTest;
@@ -690,10 +702,11 @@ class CONTENT_EXPORT ServiceWorkerContextCore
 
   bool is_processing_warming_up_ = false;
 
-#if !BUILDFLAG(IS_ANDROID)
   std::unique_ptr<ServiceWorkerHidDelegateObserver> hid_delegate_observer_;
+
+#if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)
   std::unique_ptr<ServiceWorkerUsbDelegateObserver> usb_delegate_observer_;
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)
 
   base::ObserverList<TestVersionObserver> test_version_observers_;
 

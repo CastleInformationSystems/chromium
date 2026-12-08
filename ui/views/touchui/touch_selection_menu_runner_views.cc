@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include "ui/aura/window.h"
+#include "ui/base/clipboard/clipboard.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/views/controls/button/label_button.h"
@@ -17,7 +18,7 @@ namespace views {
 TouchSelectionMenuRunnerViews::TestApi::TestApi(
     TouchSelectionMenuRunnerViews* menu_runner)
     : menu_runner_(menu_runner) {
-  DCHECK(menu_runner_);
+  CHECK(menu_runner_, base::NotFatalUntil::M163);
 }
 
 TouchSelectionMenuRunnerViews::TestApi::~TestApi() = default;
@@ -66,23 +67,25 @@ void TouchSelectionMenuRunnerViews::ShowMenu(
 }
 
 bool TouchSelectionMenuRunnerViews::IsMenuAvailable(
-    const ui::TouchSelectionMenuClient* client) const {
-  return TouchSelectionMenuViews::IsMenuAvailable(client);
+    const ui::TouchSelectionMenuClient* client,
+    bool can_paste) const {
+  return TouchSelectionMenuViews::IsMenuAvailable(client, can_paste);
 }
 
 void TouchSelectionMenuRunnerViews::OpenMenu(
     base::WeakPtr<ui::TouchSelectionMenuClient> client,
     const gfx::Rect& anchor_rect,
     const gfx::Size& handle_image_size,
-    aura::Window* context) {
-  DCHECK(client);
+    aura::Window* context,
+    bool can_paste) {
+  CHECK(client, base::NotFatalUntil::M163);
   CloseMenu();
 
-  if (!TouchSelectionMenuViews::IsMenuAvailable(client.get())) {
+  if (!TouchSelectionMenuViews::IsMenuAvailable(client.get(), can_paste)) {
     return;
   }
 
-  menu_ = new TouchSelectionMenuViews(this, client, context);
+  menu_ = new TouchSelectionMenuViews(this, client, context, can_paste);
   menu_->ShowMenu(anchor_rect, handle_image_size);
 }
 
@@ -93,7 +96,7 @@ void TouchSelectionMenuRunnerViews::CloseMenu() {
 
   // Closing the menu sets |menu_| to nullptr and eventually deletes the object.
   menu_->CloseMenu();
-  DCHECK(!menu_);
+  CHECK(!menu_, base::NotFatalUntil::M163);
 }
 
 bool TouchSelectionMenuRunnerViews::IsRunning() const {

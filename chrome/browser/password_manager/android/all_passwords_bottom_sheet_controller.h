@@ -5,27 +5,29 @@
 #ifndef CHROME_BROWSER_PASSWORD_MANAGER_ANDROID_ALL_PASSWORDS_BOTTOM_SHEET_CONTROLLER_H_
 #define CHROME_BROWSER_PASSWORD_MANAGER_ANDROID_ALL_PASSWORDS_BOTTOM_SHEET_CONTROLLER_H_
 
+#include <vector>
+
 #include "base/barrier_callback.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/types/expected.h"
 #include "base/types/pass_key.h"
 #include "base/types/strong_alias.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-forward.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
+#include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "ui/gfx/native_ui_types.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace password_manager {
 class PasswordManagerClient;
 class PasswordManagerDriver;
 }  // namespace password_manager
-
-namespace plus_addresses {
-class PlusAddressService;
-}  // namespace plus_addresses
 
 namespace safe_browsing {
 class PasswordReuseDetectionManagerClient;
@@ -72,9 +74,11 @@ class AllPasswordsBottomSheetController
       const AllPasswordsBottomSheetController&) = delete;
 
   // PasswordStoreConsumer:
-  void OnGetPasswordStoreResults(
-      std::vector<std::unique_ptr<password_manager::PasswordForm>> results)
-      override;
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      password_manager::PasswordStoreInterface* store,
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>
+          results_or_error) override;
 
   // Instructs AllPasswordsBottomSheetView to show the credentials to the user.
   void Show();
@@ -94,12 +98,8 @@ class AllPasswordsBottomSheetController
   // consumes |dismissal_callback|.
   void OnDismiss();
 
-  // Returns the last committed URL of the frame from |driver_|.
-  const GURL& GetFrameUrl();
-
-  // Uses `PlusAddressService` as a source of truth to check if the
-  // `maybe_plus_address` is an existing plus address.
-  bool IsPlusAddress(const std::string& potential_plus_address) const;
+  // Returns the URL of `frame_origin_`.
+  GURL GetFrameOriginUrl();
 
  private:
   // Called when the biometric re-auth completes. |password| is the password
@@ -110,8 +110,7 @@ class AllPasswordsBottomSheetController
   void FillPassword(const std::u16string& password);
 
   void OnResultFromAllStoresReceived(
-      std::vector<std::vector<std::unique_ptr<password_manager::PasswordForm>>>
-          results);
+      std::vector<std::vector<password_manager::PasswordForm>> results);
 
   // The controller takes |view_| ownership.
   std::unique_ptr<AllPasswordsBottomSheetView> view_;
@@ -126,8 +125,7 @@ class AllPasswordsBottomSheetController
   raw_ptr<password_manager::PasswordStoreInterface> account_store_;
 
   // Allows to aggregate GetAllLogins results from multiple stores.
-  base::RepeatingCallback<void(
-      std::vector<std::unique_ptr<password_manager::PasswordForm>>)>
+  base::RepeatingCallback<void(std::vector<password_manager::PasswordForm>)>
       on_password_forms_received_barrier_callback_;
 
   // A callback method will be consumed when the user dismisses the BottomSheet.
@@ -153,9 +151,8 @@ class AllPasswordsBottomSheetController
   raw_ptr<safe_browsing::PasswordReuseDetectionManagerClient>
       password_reuse_detection_manager_client_ = nullptr;
 
-  // `PlusAddressService` is used to check which credentials have a plus address
-  // as a username.
-  raw_ptr<const plus_addresses::PlusAddressService> plus_address_service_;
+  // The origin of the frame at the time this controller was created.
+  url::Origin frame_origin_;
 
   base::WeakPtrFactory<AllPasswordsBottomSheetController> weak_ptr_factory_{
       this};

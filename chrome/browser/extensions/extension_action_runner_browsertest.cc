@@ -15,27 +15,35 @@
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/extensions/blocked_action_waiter.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/profiles/profile.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
+#include "content/public/test/prerender_test_util.h"
 #include "extensions/browser/browsertest_util.h"
 #include "extensions/browser/extension_action.h"
+#include "extensions/browser/extension_frame_host.h"
+#include "extensions/browser/extension_web_contents_observer.h"
 #include "extensions/browser/permissions/active_tab_permission_granter.h"
 #include "extensions/browser/permissions/scripting_permissions_modifier.h"
 #include "extensions/browser/permissions/site_permissions_helper.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_features.h"
+#include "extensions/common/mojom/injection_type.mojom-shared.h"
+#include "extensions/common/mojom/run_location.mojom-shared.h"
 #include "extensions/test/extension_test_message_listener.h"
 #include "extensions/test/permissions_manager_waiter.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -50,14 +58,17 @@ using UserSiteSetting = PermissionsManager::UserSiteSetting;
 constexpr char kAllHostsScheme[] = "*://*/*";
 constexpr char kExplicitHostsScheme[] = "http://127.0.0.1/*";
 constexpr char kBackgroundScript[] =
-    R"("background": {"scripts": ["script.js"], "persistent": true})";
+    R"("background": {"service_worker": "script.js"})";
 
 constexpr char kBackgroundScriptSource[] =
     R"(var listener = function(tabId) {
          chrome.tabs.onUpdated.removeListener(listener);
-         chrome.tabs.executeScript(tabId, {
-           code: "chrome.test.sendMessage('inject succeeded');"
-         });
+         chrome.scripting.executeScript({
+           target: {tabId: tabId},
+           func: () => { chrome.test.sendMessage('inject succeeded'); }
+         // The catch here is used to suppress unrelated JS errors,
+         // and it shouldn't affect whether the tests pass.
+         }).catch(() => {});
        };
        chrome.tabs.onUpdated.addListener(listener);
        chrome.test.sendMessage('ready');)";
@@ -98,7 +109,6 @@ bool DidInjectScript(content::WebContents& web_contents) {
 
 using ContextType = extensions::browser_test_util::ContextType;
 
-// TODO(crbug.com/393179880): Port to desktop Android.
 class ExtensionActionRunnerBrowserTest : public ExtensionBrowserTest {
  public:
   explicit ExtensionActionRunnerBrowserTest(
@@ -142,11 +152,11 @@ const Extension* ExtensionActionRunnerBrowserTest::CreateExtension(
   const char* const permission_scheme =
       host_type == ALL_HOSTS ? kAllHostsScheme : kExplicitHostsScheme;
 
-  std::string permissions =
-      base::StringPrintf(R"("permissions": ["tabs", "%s"])", permission_scheme);
+  std::string permissions = R"("permissions": ["tabs", "scripting"])";
+  std::string host_permissions =
+      base::StringPrintf(R"("host_permissions": ["%s"])", permission_scheme);
 
   std::string scripts;
-  std::string script_source;
   if (injection_type == CONTENT_SCRIPT) {
     scripts = base::StringPrintf(
         R"("content_scripts": [{
@@ -163,19 +173,16 @@ const Extension* ExtensionActionRunnerBrowserTest::CreateExtension(
       R"({
            "name": "%s",
            "version": "1.0",
-           "manifest_version": 2,
+           "manifest_version": 3,
+           %s,
            %s,
            %s
          })",
-      name.c_str(), permissions.c_str(), scripts.c_str());
+      name.c_str(), permissions.c_str(), host_permissions.c_str(),
+      scripts.c_str());
 
   TestExtensionDir dir;
   dir.WriteManifest(manifest);
-#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
-  // TODO(crbug.com/371432155): kBackgroundScriptSource uses chrome.tabs, which
-  // isn't supported yet.
-  CHECK_EQ(injection_type, CONTENT_SCRIPT);
-#endif
   dir.WriteFile(FILE_PATH_LITERAL("script.js"), injection_type == CONTENT_SCRIPT
                                                     ? kContentScriptSource
                                                     : kBackgroundScriptSource);
@@ -260,48 +267,22 @@ void ExtensionActionRunnerBrowserTest::RunActiveScriptsTest(
   EXPECT_FALSE(runner->WantsToRun(extension));
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported. chrome.tabs is used by the EXECUTE_SCRIPT test extension.
-class ExtensionActionRunnerBrowserTestWithContextType
-    : public ExtensionActionRunnerBrowserTest,
-      public testing::WithParamInterface<ContextType> {
- public:
-  ExtensionActionRunnerBrowserTestWithContextType()
-      : ExtensionActionRunnerBrowserTest(GetParam()) {}
-
-  ExtensionActionRunnerBrowserTestWithContextType(
-      const ExtensionActionRunnerBrowserTestWithContextType&) = delete;
-  ExtensionActionRunnerBrowserTestWithContextType& operator=(
-      const ExtensionActionRunnerBrowserTestWithContextType&) = delete;
-};
-
-INSTANTIATE_TEST_SUITE_P(PersistentBackground,
-                         ExtensionActionRunnerBrowserTestWithContextType,
-                         ::testing::Values(ContextType::kPersistentBackground));
-// These tests use chrome.tabs.executeScript, which is not available in MV3 and
-// above. See crbug.com/332328868.
-INSTANTIATE_TEST_SUITE_P(ServiceWorker,
-                         ExtensionActionRunnerBrowserTestWithContextType,
-                         ::testing::Values(ContextType::kServiceWorkerMV2));
-
 // Load up different combinations of extensions, and verify that script
 // injection is properly withheld and indicated to the user.
 // NOTE: Though these could be parameterized test cases, there's enough
 // bits here that just having a helper method is quite a bit more readable.
-IN_PROC_BROWSER_TEST_P(
-    ExtensionActionRunnerBrowserTestWithContextType,
+IN_PROC_BROWSER_TEST_F(
+    ExtensionActionRunnerBrowserTest,
     ActiveScriptsAreDisplayedAndDelayExecution_ExecuteScripts_AllHosts) {
   RunActiveScriptsTest("execute_scripts_all_hosts", ALL_HOSTS, EXECUTE_SCRIPT,
                        WITHHOLD_PERMISSIONS, REQUIRES_CONSENT);
 }
-IN_PROC_BROWSER_TEST_P(
-    ExtensionActionRunnerBrowserTestWithContextType,
+IN_PROC_BROWSER_TEST_F(
+    ExtensionActionRunnerBrowserTest,
     ActiveScriptsAreDisplayedAndDelayExecution_ExecuteScripts_ExplicitHosts) {
   RunActiveScriptsTest("execute_scripts_explicit_hosts", EXPLICIT_HOSTS,
                        EXECUTE_SCRIPT, WITHHOLD_PERMISSIONS, REQUIRES_CONSENT);
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 IN_PROC_BROWSER_TEST_F(
     ExtensionActionRunnerBrowserTest,
@@ -544,25 +525,29 @@ IN_PROC_BROWSER_TEST_F(ExtensionActionRunnerBrowserTest,
                        DONT_WITHHOLD_PERMISSIONS, DOES_NOT_REQUIRE_CONSENT);
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Requires chrome.tabs API.
 IN_PROC_BROWSER_TEST_F(ExtensionActionRunnerBrowserTest,
                        ScriptsExecuteWhenNoPermissionsWithheld_ExecuteScripts) {
   RunActiveScriptsTest("execute_scripts_all_hosts", ALL_HOSTS, EXECUTE_SCRIPT,
                        DONT_WITHHOLD_PERMISSIONS, DOES_NOT_REQUIRE_CONSENT);
 }
-#endif
 
-class ExtensionActionRunnerFencedFrameBrowserTest
+// Tests that script injection requests from prerendered frames are not queued
+// or executed when the user runs an extension action on the primary page.
+class ExtensionActionRunnerPrerenderBrowserTest
     : public ExtensionActionRunnerBrowserTest {
  public:
-  ExtensionActionRunnerFencedFrameBrowserTest() = default;
-  ~ExtensionActionRunnerFencedFrameBrowserTest() override = default;
+  ExtensionActionRunnerPrerenderBrowserTest()
+      : prerender_helper_(base::BindRepeating(
+            &ExtensionActionRunnerPrerenderBrowserTest::GetActiveWebContents,
+            base::Unretained(this))) {}
 
-  ExtensionActionRunnerFencedFrameBrowserTest(
-      const ExtensionActionRunnerFencedFrameBrowserTest&) = delete;
-  ExtensionActionRunnerFencedFrameBrowserTest& operator=(
-      const ExtensionActionRunnerFencedFrameBrowserTest&) = delete;
+  void SetUp() override {
+    prerender_helper_.RegisterServerRequestMonitor(embedded_test_server());
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        &ExtensionActionRunnerPrerenderBrowserTest::HandleRequest,
+        base::Unretained(this)));
+    ExtensionActionRunnerBrowserTest::SetUp();
+  }
 
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");
@@ -571,111 +556,122 @@ class ExtensionActionRunnerFencedFrameBrowserTest
   }
 
  protected:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
+  content::test::PrerenderTestHelper& prerender_helper() {
+    return prerender_helper_;
+  }
+
+ private:
+  std::unique_ptr<net::test_server::HttpResponse> HandleRequest(
+      const net::test_server::HttpRequest& request) {
+    if (request.relative_url == "/page/primary.html") {
+      auto resp = std::make_unique<net::test_server::BasicHttpResponse>();
+      resp->set_code(net::HTTP_OK);
+      resp->set_content_type("text/html");
+      resp->set_content("<!doctype html><title>primary</title>primary");
+      return resp;
+    }
+    if (request.relative_url == "/page/prerender.html") {
+      auto resp = std::make_unique<net::test_server::BasicHttpResponse>();
+      resp->set_code(net::HTTP_OK);
+      resp->set_content_type("text/html");
+      resp->AddCustomHeader("Supports-Loading-Mode", "credentialed-prerender");
+      resp->set_content("<!doctype html><title>prerender</title>prerender");
+      return resp;
+    }
+    return nullptr;
+  }
+
+  content::test::PrerenderTestHelper prerender_helper_;
 };
 
-// Tests that a fenced frame doesn't clear active extensions.
-IN_PROC_BROWSER_TEST_F(ExtensionActionRunnerFencedFrameBrowserTest,
-                       FencedFrameDoesNotClearActiveExtensions) {
-  // Set a situation that |granted_extensions_| of ActiveTabPermissionGranter is
-  // not empty to test a fenced frame doesn't clear active extensions.
-  const Extension* extension = LoadExtension(
-      test_data_dir_.AppendASCII("blocked_actions/content_scripts"));
+IN_PROC_BROWSER_TEST_F(ExtensionActionRunnerPrerenderBrowserTest,
+                       PrerenderedCrossOriginPageDoesNotRunPendingScripts) {
+  TestExtensionDir ext_dir;
+  ext_dir.WriteManifest(R"({
+    "name": "script injection test",
+    "version": "1",
+    "manifest_version": 3,
+    "host_permissions": ["<all_urls>"],
+    "permissions": ["activeTab"],
+    "content_scripts": [{
+      "matches": ["<all_urls>"],
+      "js": ["cs.js"],
+      "run_at": "document_idle"
+    }]
+  })");
+  ext_dir.WriteFile(FILE_PATH_LITERAL("cs.js"),
+                    "document.title = 'INJECTED@' + location.hostname;");
+  const Extension* extension = LoadExtension(ext_dir.UnpackedPath());
   ASSERT_TRUE(extension);
   ScriptingPermissionsModifier(profile(), extension)
       .SetWithholdHostPermissions(true);
 
   content::WebContents* web_contents = GetActiveWebContents();
-  GURL initial_url = embedded_test_server()->GetURL("a.com", "/simple.html");
-  ASSERT_TRUE(NavigateToURL(web_contents, initial_url));
-
+  ASSERT_TRUE(web_contents);
   ExtensionActionRunner* runner =
       ExtensionActionRunner::GetForWebContents(web_contents);
   ASSERT_TRUE(runner);
 
-  auto reload_page_dialog_reset =
-      ReloadPageDialogController::AcceptDialogForTesting(true);
-
-  content::NavigationEntry* entry =
-      web_contents->GetController().GetLastCommittedEntry();
-  ASSERT_TRUE(entry);
-  const int first_nav_id = entry->GetUniqueID();
-
-  runner->RunAction(extension, true);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(content::WaitForLoadStop(web_contents));
-  entry = web_contents->GetController().GetLastCommittedEntry();
-  ASSERT_TRUE(entry);
-  EXPECT_GE(entry->GetUniqueID(), first_nav_id);
-  EXPECT_TRUE(DidInjectScript(*web_contents));
-  EXPECT_FALSE(runner->WantsToRun(extension));
-
-  ActiveTabPermissionGranter* active_tab_granter =
-      ActiveTabPermissionGranter::FromWebContents(web_contents);
-  ASSERT_TRUE(active_tab_granter);
-  EXPECT_EQ(active_tab_granter->granted_extensions_.size(), 1U);
-
-  // The origin of |url| and |fenced_frame_url| should be different because
-  // ActiveTabPermissionGranter::DidFinishNavigation is only able to clear
-  // active extensions when the origins are different.
-  GURL fenced_frame_url =
-      embedded_test_server()->GetURL("b.com", "/fenced_frames/title1.html");
-  // Create a fenced frame and load the test url. Active extensions should not
-  // be cleared by the fenced frame navigation.
-  content::RenderFrameHost* fenced_frame_host =
-      fenced_frame_helper_.CreateFencedFrame(
-          web_contents->GetPrimaryMainFrame(), fenced_frame_url);
-  ASSERT_TRUE(fenced_frame_host);
-  EXPECT_EQ(active_tab_granter->granted_extensions_.size(), 1U);
-
-  // Active extensions should be cleared after navigating a test url on the
-  // primary main frame.
-  GURL test_url = embedded_test_server()->GetURL("c.com", "/simple.html");
-  ASSERT_TRUE(NavigateToURL(web_contents, test_url));
-  EXPECT_EQ(active_tab_granter->granted_extensions_.size(), 0U);
-}
-
-IN_PROC_BROWSER_TEST_F(ExtensionActionRunnerFencedFrameBrowserTest,
-                       DoNotResetExtensionActionRunner) {
-  // Loadup an extension and navigate to test that a fenced frame doesn't reset
-  // ExtensionActionRunner's member variables.
-  const Extension* extension =
-      CreateExtension(ALL_HOSTS, CONTENT_SCRIPT, WITHHOLD_PERMISSIONS);
-  ASSERT_TRUE(extension);
-
-  content::WebContents* web_contents = GetActiveWebContents();
-  ASSERT_TRUE(web_contents);
-  ExtensionActionRunner* action_runner =
-      ExtensionActionRunner::GetForWebContents(web_contents);
-  ASSERT_TRUE(action_runner);
-
-  ExtensionTestMessageListener inject_success_listener(kInjectSucceeded);
-  inject_success_listener.set_extension_id(extension->id());
-
-  GURL url = embedded_test_server()->GetURL("/extensions/test_file.html");
-  ASSERT_TRUE(NavigateToURL(web_contents, url));
-
-  ScriptingPermissionsModifier modifier(profile(), extension);
-  modifier.SetWithholdHostPermissions(false);
+  const GURL primary_url =
+      embedded_test_server()->GetURL("a.test", "/page/primary.html");
+  {
+    BlockedActionWaiter waiter(runner);
+    ASSERT_TRUE(NavigateToURL(web_contents, primary_url));
+    waiter.Wait();
+  }
   EXPECT_TRUE(RunAllPendingInRenderer(web_contents));
+  EXPECT_TRUE(runner->WantsToRun(extension));
+  EXPECT_EQ("primary", content::EvalJs(web_contents->GetPrimaryMainFrame(),
+                                       "document.title"));
 
-  // Create a fenced frame and navigate the fenced frame url.
-  GURL fenced_frame_url =
-      embedded_test_server()->GetURL("/fenced_frames/title1.html");
-  content::RenderFrameHost* fenced_frame_host =
-      fenced_frame_helper_.CreateFencedFrame(
-          web_contents->GetPrimaryMainFrame(), fenced_frame_url);
-  ASSERT_TRUE(fenced_frame_host);
-  // Fenced frame doesn't clear pending script injection requests and the
-  // scripts.
-  EXPECT_EQ(1, action_runner->num_page_requests());
-  EXPECT_EQ(1U, action_runner->pending_scripts_.size());
+  const GURL prerender_url =
+      embedded_test_server()->GetURL("b.a.test", "/page/prerender.html");
+  const int requests_before_prerender = runner->num_page_requests();
+  content::PrerenderHostId host_id =
+      prerender_helper().AddPrerender(prerender_url);
+  EXPECT_FALSE(host_id.is_null());
+  content::RenderFrameHost* prerender_rfh =
+      prerender_helper().GetPrerenderedMainFrameHost(host_id);
+  ASSERT_TRUE(prerender_rfh);
+  EXPECT_NE(url::Origin::Create(primary_url),
+            url::Origin::Create(prerender_url));
+  EXPECT_EQ(runner->num_page_requests(), requests_before_prerender);
+  EXPECT_EQ("prerender", content::EvalJs(prerender_rfh, "document.title"));
 
-  // Navigate again on the primary main frame. Pending script injection requests
-  // and scripts should be cleared.
-  ASSERT_TRUE(NavigateToURL(web_contents, url));
-  EXPECT_EQ(0, action_runner->num_page_requests());
-  EXPECT_EQ(0U, action_runner->pending_scripts_.size());
+  // Verify that even if a renderer in a non-primary main frame attempts to
+  // request script injection permission directly, the browser-side check in
+  // ChromeExtensionFrameHost::RequestScriptInjectionPermission rejects it.
+  auto* extension_frame_host =
+      ExtensionWebContentsObserver::GetForWebContents(web_contents)
+          ->extension_frame_host_for_testing();
+  extension_frame_host->receivers_for_testing().SetCurrentTargetFrameForTesting(
+      prerender_rfh);
+  base::test::TestFuture<bool> permission_future;
+  extension_frame_host->RequestScriptInjectionPermission(
+      extension->id(), mojom::InjectionType::kContentScript,
+      mojom::RunLocation::kDocumentIdle, permission_future.GetCallback());
+  EXPECT_FALSE(permission_future.Get());
+  extension_frame_host->receivers_for_testing().SetCurrentTargetFrameForTesting(
+      nullptr);
+  EXPECT_EQ(runner->num_page_requests(), requests_before_prerender);
+
+  EXPECT_EQ(primary_url, web_contents->GetLastCommittedURL());
+  content::TitleWatcher title_watcher(web_contents, u"INJECTED@a.test");
+  runner->RunAction(extension, /*grant_tab_permissions=*/true);
+
+  // The visible primary page was granted permission, so its script runs.
+  EXPECT_EQ(u"INJECTED@a.test", title_watcher.WaitAndGetTitle());
+
+  // The prerendered cross-origin frame should NOT have run the script.
+  EXPECT_EQ("prerender", content::EvalJs(prerender_rfh, "document.title"));
+
+  // Navigate to activate the prerendered page.
+  prerender_helper().NavigatePrimaryPage(prerender_url);
+  EXPECT_EQ(prerender_url, web_contents->GetLastCommittedURL());
+
+  // Even after activation, the script should not have run on the cross-origin
+  // page.
+  EXPECT_EQ("prerender", content::EvalJs(web_contents->GetPrimaryMainFrame(),
+                                         "document.title"));
 }
-
 }  // namespace extensions

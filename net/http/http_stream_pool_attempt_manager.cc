@@ -10,7 +10,7 @@
 #include <string_view>
 #include <utility>
 
-#include "base/containers/enum_set.h"
+#include "base/containers/flat_set.h"
 #include "base/debug/alias.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
@@ -59,6 +59,7 @@
 #include "net/spdy/spdy_session.h"
 #include "net/spdy/spdy_session_pool.h"
 #include "net/ssl/ssl_cert_request_info.h"
+#include "net/ssl/ssl_config_service.h"
 #include "net/third_party/quiche/src/quiche/quic/core/quic_versions.h"
 
 namespace net {
@@ -228,6 +229,26 @@ HttpStreamPool::AttemptManager::AttemptManager(Group* group, NetLog* net_log)
         http_network_session()->params().ignore_certificate_errors;
     ssl_config.network_anonymization_key =
         stream_key().network_anonymization_key();
+
+    // Prior to HTTP/2 and SPDY, some servers used TLS renegotiation to
+    // request TLS client authentication after the HTTP request was sent.
+    // The initial TLS handshake completes without requesting a client
+    // certificate; the server then sends a HelloRequest to trigger a
+    // renegotiation that includes a CertificateRequest. Allow
+    // renegotiation for only those connections.
+    //
+    // Note that this does NOT implement the provision in
+    // https://http2.github.io/http2-spec/#rfc.section.9.2.1 which allows
+    // the server to request a renegotiation immediately before sending the
+    // connection preface as waiting for the preface would cost the round
+    // trip that False Start otherwise saves.
+    //
+    // TODO(crbug.com/502745043): AttemptManager currently only handles
+    // direct (non-proxied) connections, so renegotiation is unconditionally
+    // allowed. Once HEv3 supports proxied connections, renegotiation must
+    // be disabled for connections tunneled through a proxy.
+    ssl_config.renego_allowed_default = true;
+    ssl_config.renego_allowed_for_protos = {NextProto::kProtoHTTP11};
 
     base_ssl_config_.emplace(std::move(ssl_config));
   }
@@ -747,10 +768,18 @@ void HttpStreamPool::AttemptManager::OnTcpBasedAttemptComplete(
         raw_attempt->ip_endpoint());
   }
 
+  TcpBasedAttemptSlot* slot = raw_attempt->slot();
+  const bool has_other_attempt =
+      (raw_attempt == slot->ipv4_attempt() ? slot->ipv6_attempt() != nullptr
+                                           : slot->ipv4_attempt() != nullptr);
+  const bool slot_extracted = (rv != OK && !has_other_attempt);
   std::unique_ptr<TcpBasedAttempt> tcp_based_attempt =
       ExtractTcpBasedAttempt(raw_attempt, rv);
 
   if (rv != OK) {
+    if (slot_extracted) {
+      pool()->UpdateExpandabilityAfterRelease();
+    }
     HandleTcpBasedAttemptFailure(std::move(tcp_based_attempt), rv);
     return;
   }
@@ -1112,8 +1141,8 @@ void HttpStreamPool::AttemptManager::ResolveServiceEndpoint(
   service_endpoint_request_ =
       http_network_session()->host_resolver()->CreateServiceEndpointRequest(
           stream_key().GetHostToResolve(),
-          stream_key().network_anonymization_key(), net_log(),
-          std::move(parameters));
+          stream_key().network_anonymization_key(),
+          stream_key().target_network(), net_log(), std::move(parameters));
 
   dns_resolution_start_time_ = base::TimeTicks::Now();
   int rv = service_endpoint_request_->Start(this);
@@ -1237,7 +1266,9 @@ QuicChromiumClientSession* HttpStreamPool::AttemptManager::
     QuicChromiumClientSession* quic_session =
         quic_session_pool()->HasMatchingIpSessionForServiceEndpoint(
             quic_session_alias_key(), endpoint,
-            service_endpoint_request_->GetDnsAliasResults(), true);
+            service_endpoint_request_->GetDnsAliasResults(),
+            /*use_dns_aliases=*/true,
+            /*log_negative_result=*/true);
     if (quic_session) {
       return quic_session;
     }
@@ -1421,10 +1452,17 @@ void HttpStreamPool::AttemptManager::CancelTcpBasedAttemptSlot(
   if (reason.has_value()) {
     slot->SetCancelReason(*reason);
   }
+  pool()->UpdateExpandabilityAfterRelease();
 }
 
 bool HttpStreamPool::AttemptManager::IsTcpBasedAttemptReady() {
   CanAttemptResult can_attempt = CanAttemptConnection();
+  if (can_attempt == CanAttemptResult::kAttempt && ShouldRespectLimits()) {
+    pool()->UpdateExpandabilityBeforeAllocation();
+    if (pool()->ReachedMaxStreamLimit()) {
+      can_attempt = CanAttemptResult::kReachedPoolLimit;
+    }
+  }
   // TODO(crbug.com/383606724): Consider removing these trace and net log event
   // once we figure out better endpoint selection algorithm.
   TRACE_EVENT_INSTANT("net.stream", "AttemptManager::IsTcpBasedAttemptReady",
@@ -1469,9 +1507,18 @@ bool HttpStreamPool::AttemptManager::IsTcpBasedAttemptReady() {
       NotifyPreconnectsComplete(ERR_PRECONNECT_MAX_SOCKET_LIMIT);
       return false;
     case CanAttemptResult::kReachedPoolLimit:
-      // If we can't attempt connection due to the pool's limit, try to close an
-      // idle stream in the pool.
-      if (!pool()->CloseOneIdleStreamSocket()) {
+      while (pool()->TotalIdleStreamCount() > 0) {
+        if (!pool()->CloseOneIdleStreamSocket()) {
+          break;
+        }
+        // Check if a new allocation could succeed after releasing an idle
+        // socket. If not, release more idle sockets and try again.
+        pool()->UpdateExpandabilityBeforeAllocation();
+        if (!pool()->ReachedMaxStreamLimit()) {
+          break;
+        }
+      }
+      if (pool()->ReachedMaxStreamLimit()) {
         // Try to close idle SPDY sessions. SPDY sessions never release the
         // underlying sockets immediately on close, so return false anyway.
         spdy_session_pool()->CloseCurrentIdleSessions("Closing idle sessions");
@@ -1785,7 +1832,7 @@ void HttpStreamPool::AttemptManager::OnJobDone(Job* job) {
               [](Job* job, raw_ptr<Job> other_job) { return other_job == job; },
               job))
           .is_null());
-  DCHECK_EQ(preconnect_jobs_.count(job), 0u);
+  DCHECK(!preconnect_jobs_.contains(job));
 
   limit_ignoring_jobs_.erase(job);
   ip_based_pooling_disabling_jobs_.erase(job);
@@ -1855,7 +1902,7 @@ void HttpStreamPool::AttemptManager::MaybeCreateSpdyStreamAndNotify(
   CHECK(spdy_session);
   CHECK(spdy_session->IsAvailable());
 
-  std::set<std::string> dns_aliases =
+  base::flat_set<std::string> dns_aliases =
       http_network_session()->spdy_session_pool()->GetDnsAliasesForSessionKey(
           spdy_session_key());
 
@@ -1884,8 +1931,9 @@ void HttpStreamPool::AttemptManager::MaybeCreateQuicStreamAndNotify(
   CHECK(availability_state_ == AvailabilityState::kAvailable);
   CHECK(quic_session);
 
-  std::set<std::string> dns_aliases = quic_session->GetDnsAliasesForSessionKey(
-      quic_session_alias_key().session_key());
+  base::flat_set<std::string> dns_aliases =
+      quic_session->GetDnsAliasesForSessionKey(
+          quic_session_alias_key().session_key());
 
   std::vector<std::unique_ptr<QuicHttpStream>> streams(request_jobs_.size());
   std::ranges::generate(streams, [&] {
@@ -2023,8 +2071,7 @@ HttpStreamPool::AttemptManager::ExtractTcpBasedAttempt(
     TcpBasedAttempt* raw_attempt,
     int rv) {
   TcpBasedAttemptSlot* slot = raw_attempt->slot();
-  auto it = tcp_based_attempt_slots_.find(slot);
-  CHECK(it != tcp_based_attempt_slots_.end());
+  CHECK(tcp_based_attempt_slots_.contains(slot));
 
   std::unique_ptr<TcpBasedAttempt> attempt = slot->TakeAttempt(raw_attempt);
 
@@ -2160,10 +2207,10 @@ bool HttpStreamPool::AttemptManager::CanUseExistingQuicSession() const {
 }
 
 bool HttpStreamPool::AttemptManager::IsEchEnabled() const {
-  return pool()
-      ->stream_attempt_params()
-      ->ssl_client_context->config()
-      .ech_enabled;
+  SSLClientContext* ssl_client_context =
+      pool()->stream_attempt_params()->ssl_client_context;
+  return ssl_client_context &&
+         ssl_client_context->IsEchEnabled(stream_key().destination().host());
 }
 
 void HttpStreamPool::AttemptManager::MaybeMarkQuicBroken() {

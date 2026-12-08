@@ -5,6 +5,9 @@
 #ifndef CONTENT_BROWSER_RENDERER_HOST_MEDIA_MOCK_VIDEO_CAPTURE_PROVIDER_H_
 #define CONTENT_BROWSER_RENDERER_HOST_MEDIA_MOCK_VIDEO_CAPTURE_PROVIDER_H_
 
+#include <optional>
+#include <vector>
+
 #include "base/functional/callback_forward.h"
 #include "base/token.h"
 #include "content/browser/renderer_host/media/video_capture_provider.h"
@@ -19,24 +22,58 @@ class MockVideoCaptureProvider : public VideoCaptureProvider {
   MockVideoCaptureProvider();
   ~MockVideoCaptureProvider() override;
 
-  MOCK_METHOD(void, GetDeviceInfosAsync, (GetDeviceInfosCallback), (override));
+  MOCK_METHOD(void,
+              DoGetDeviceInfosAsync,
+              (media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
+               GetDeviceInfosCallback result_callback));
+  void GetDeviceInfosAsync(
+      media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
+      GetDeviceInfosCallback result_callback) override;
+  std::optional<media::mojom::VideoCaptureDeviceEnumerationMode>
+  last_enumeration_mode() const {
+    if (enumeration_modes_.empty()) {
+      return std::nullopt;
+    }
+    return enumeration_modes_.back();
+  }
+  const std::vector<media::mojom::VideoCaptureDeviceEnumerationMode>&
+  enumeration_modes() const {
+    return enumeration_modes_;
+  }
+  void clear_enumeration_modes() { enumeration_modes_.clear(); }
   MOCK_METHOD(std::unique_ptr<VideoCaptureDeviceLauncher>,
               CreateDeviceLauncher,
               (),
               (override));
-  MOCK_METHOD(void,
-              OpenNativeScreenCapturePicker,
-              (DesktopMediaID::Type type,
-               base::OnceCallback<void(DesktopMediaID::Id)> created_callback,
-               base::OnceCallback<void(webrtc::DesktopCapturer::Source)>
-                   picker_callback,
-               base::OnceCallback<void()> cancel_callback,
-               base::OnceCallback<void()> error_callback),
-              (override));
+  MOCK_METHOD(
+      void,
+      OpenNativeScreenCapturePicker,
+      (DesktopMediaID::Type type,
+       base::OnceCallback<void(DesktopMediaID::Id)> created_callback,
+       base::OnceCallback<void(webrtc::DesktopCapturer::Source)>
+           picker_callback,
+       base::OnceCallback<void()> cancel_callback,
+       base::OnceCallback<void()> error_callback,
+       base::OnceCallback<void(DesktopMediaID::Id)> stop_audio_callback),
+      (override));
   MOCK_METHOD(void,
               CloseNativeScreenCapturePicker,
               (DesktopMediaID device_id),
               (override));
+#if BUILDFLAG(IS_MAC)
+  MOCK_METHOD(
+      void,
+      GetApplicationAudioCaptureId,
+      (DesktopMediaID::Id session_id,
+       base::OnceCallback<void(
+           const std::optional<desktop_capture::ApplicationAudioCaptureId>&)>
+           callback),
+      (override));
+#endif
+
+ private:
+  std::vector<media::mojom::VideoCaptureDeviceEnumerationMode>
+      enumeration_modes_;
 };
 
 class MockVideoCaptureDeviceLauncher : public VideoCaptureDeviceLauncher {
@@ -82,8 +119,7 @@ class MockLaunchedVideoCaptureDevice : public LaunchedVideoCaptureDevice {
           uint32_t sub_capture_target_version,
           base::OnceCallback<void(media::mojom::ApplySubCaptureTargetResult)>));
   MOCK_METHOD0(RequestRefreshFrame, void());
-  MOCK_METHOD2(DoSetDesktopCaptureWindowId,
-               void(gfx::NativeViewId window_id, base::OnceClosure* done_cb));
+  MOCK_METHOD0(InvalidateBuffers, void());
   MOCK_METHOD1(OnUtilizationReport, void(media::VideoCaptureFeedback));
 
   void GetPhotoState(
@@ -100,11 +136,6 @@ class MockLaunchedVideoCaptureDevice : public LaunchedVideoCaptureDevice {
   void TakePhoto(
       media::VideoCaptureDevice::TakePhotoCallback callback) override {
     DoTakePhoto(&callback);
-  }
-
-  void SetDesktopCaptureWindowIdAsync(gfx::NativeViewId window_id,
-                                      base::OnceClosure done_cb) override {
-    DoSetDesktopCaptureWindowId(window_id, &done_cb);
   }
 };
 

@@ -9,6 +9,7 @@
 
 #import "base/command_line.h"
 #import "base/feature_list.h"
+#import "base/memory/scoped_refptr.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
@@ -18,9 +19,10 @@
 #import "components/keyed_service/core/service_access_type.h"
 #import "components/omnibox/common/omnibox_features.h"
 #import "components/password_manager/core/browser/insecure_credentials_helper.h"
+#import "components/password_manager/core/browser/password_store/password_store_interface.h"
 #import "components/password_manager/core/browser/ui/password_check_referrer.h"
 #import "components/prefs/pref_service.h"
-#import "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
+#import "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
 #import "components/safe_browsing/core/browser/user_population.h"
 #import "components/safe_browsing/core/browser/verdict_cache_manager.h"
 #import "components/safe_browsing/core/common/features.h"
@@ -28,6 +30,7 @@
 #import "components/safe_browsing/core/common/safebrowsing_switches.h"
 #import "components/safe_browsing/core/common/utils.h"
 #import "components/safe_browsing/ios/browser/password_protection/password_protection_request_ios.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/account_managed_status_finder.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/signin/public/identity_manager/signin_constants.h"
@@ -235,7 +238,8 @@ void ChromePasswordProtectionService::MaybeReportPasswordReuseDetected(
     const std::string& username,
     PasswordType password_type,
     bool is_phishing_url,
-    bool warning_shown) {
+    bool warning_shown,
+    const ReferrerChain& referrer_chain) {
   // Enterprise reporting extension not yet supported in iOS.
 }
 
@@ -465,7 +469,7 @@ bool ChromePasswordProtectionService::IsPrimaryAccountSyncingHistory() const {
 }
 
 bool ChromePasswordProtectionService::IsPrimaryAccountSignedIn() const {
-  return !GetAccountInfo().account_id.empty() &&
+  return !GetAccountInfo().GetAccountId().empty() &&
          GetAccountInfo().GetHostedDomain().has_value();
 }
 
@@ -614,7 +618,7 @@ void ChromePasswordProtectionService::StartRequest(
     ShowWarningCallback show_warning_callback) {
   DCHECK_CURRENTLY_ON(web::WebThread::UI);
   scoped_refptr<safe_browsing::PasswordProtectionRequest> request(
-      new safe_browsing::PasswordProtectionRequestIOS(
+      base::MakeRefCounted<safe_browsing::PasswordProtectionRequestIOS>(
           web_state, main_frame_url, web_state->GetContentsMimeType(), username,
           password_type, matching_reused_credentials, trigger_type,
           password_field_exists, this, GetRequestTimeoutInMS()));

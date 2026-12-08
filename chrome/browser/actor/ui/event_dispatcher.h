@@ -5,10 +5,12 @@
 #ifndef CHROME_BROWSER_ACTOR_UI_EVENT_DISPATCHER_H_
 #define CHROME_BROWSER_ACTOR_UI_EVENT_DISPATCHER_H_
 
+#include <string>
+
 #include "base/functional/callback.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/common/actor.mojom-forward.h"
-#include "chrome/common/actor/task_id.h"
+#include "components/actor/core/task_id.h"
 #include "components/tabs/public/tab_interface.h"
 
 namespace actor {
@@ -19,7 +21,8 @@ namespace ui {
 
 class ActorUiStateManagerInterface;
 
-// This object is not thread safe; it expects to be called from a single thread.
+// This object is not thread safe; it expects to be called from a single
+// sequence.
 class UiEventDispatcher {
  public:
   using UiCompleteCallback =
@@ -44,15 +47,23 @@ class UiEventDispatcher {
     ActorTask::State final_state;
     std::string title;
     tabs::TabInterface::Handle last_acted_on_tab_handle;
+    ActorTask::TaskDuration duration;
+    glic::mojom::FeatureMode feature_mode;
   };
 
   struct RemoveTab {
     TaskId task_id;
     tabs::TabInterface::Handle handle;
   };
+
+  // Sent on every step progress update, including a repeated one.
+  struct UpdateTaskStepProgress {
+    TaskId task_id;
+    std::string step_progress;
+  };
   // TODO(crbug.com/425784083): Add tab changes from ActorTask.
-  using ActorTaskSyncChange =
-      std::variant<ChangeTaskState, StopTask, RemoveTab>;
+  using ActorTaskSyncChange = std::
+      variant<ChangeTaskState, StopTask, RemoveTab, UpdateTaskStepProgress>;
 
   virtual ~UiEventDispatcher() = default;
 

@@ -159,6 +159,10 @@ class SearchPrefetchBaseBrowserTest : public InProcessBrowserTest,
       SearchSuggestionTuple("502_on_prefetch",
                             {"502_on_prefetch"},
                             /*prefetch_index=*/0,
+                            /*prerender_index=*/-1),
+      SearchSuggestionTuple("302_on_prefetch",
+                            {"302_on_prefetch"},
+                            /*prefetch_index=*/0,
                             /*prerender_index=*/-1)};
   // TODO(https://crbug.com/423465927): Explore a better approach to make the
   // existing tests run with the prewarm feature enabled.
@@ -183,6 +187,7 @@ class SearchPrefetchBaseBrowserTest : public InProcessBrowserTest,
   raw_ptr<DevToolsWindow> window_ = nullptr;
   // Disable sampling for UKM preloading logs.
   content::test::PreloadingConfigOverride preloading_config_override_;
+  base::test::ScopedFeatureList feature_list_for_dse_preload2_;
 };
 
 #endif  // CHROME_BROWSER_PRELOADING_PREFETCH_SEARCH_PREFETCH_SEARCH_PREFETCH_BROWSER_TEST_BASE_H_

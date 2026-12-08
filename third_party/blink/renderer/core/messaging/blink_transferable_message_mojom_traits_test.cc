@@ -10,7 +10,6 @@
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/null_task_runner.h"
-#include "base/threading/sequence_local_storage_map.h"
 #include "components/viz/test/test_raster_interface.h"
 #include "mojo/public/cpp/base/big_buffer_mojom_traits.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -114,7 +113,7 @@ TEST(BlinkTransferableMessageStructTraitsTest,
   auto backing_store = v8_buffer->GetBackingStore();
   auto* originalContentsData = static_cast<uint8_t*>(backing_store->Data());
   {
-    ArrayBufferContents buffer_contents(backing_store);
+    ArrayBufferContents buffer_contents(std::move(backing_store));
     uint8_t i = 0;
     std::ranges::generate(buffer_contents.ByteSpan(), [&i]() { return i++; });
   }
@@ -229,6 +228,11 @@ class BlinkTransferableMessageStructTraitsWithFakeGpuTest : public Test {
  public:
   void SetUp() override {
     context_provider_ = viz::TestContextProvider::CreateRaster();
+    InitializeSharedGpuContext(context_provider_.get());
+  }
+
+  void TearDown() override {
+    SharedGpuContext::Reset();
   }
 
   gpu::SyncToken GenTestSyncToken(GLbyte id) {
@@ -243,10 +247,12 @@ class BlinkTransferableMessageStructTraitsWithFakeGpuTest : public Test {
     auto client_si = gpu::ClientSharedImage::CreateForTesting(
         gpu::SHARED_IMAGE_USAGE_RASTER_READ);
 
+    // TODO(https://crbug.com/515698973): Test a non-trivial HDR metadata
+    // parameter.
     return MakeGarbageCollected<ImageBitmap>(
         AcceleratedStaticBitmapImage::CreateFromCanvasSharedImage(
             std::move(client_si), GenTestSyncToken(100), kPremul_SkAlphaType,
-            SharedGpuContext::ContextProviderWrapper(),
+            gfx::HDRMetadata(), SharedGpuContext::ContextProviderWrapper(),
             base::PlatformThread::CurrentRef(),
             base::MakeRefCounted<base::NullTaskRunner>(),
             BindOnce(&BlinkTransferableMessageStructTraitsWithFakeGpuTest::
@@ -272,7 +278,6 @@ TEST_F(BlinkTransferableMessageStructTraitsWithFakeGpuTest,
       ->GetTaskRunner(TaskType::kInternalTest)
       ->PostTask(
           FROM_HERE, base::BindLambdaForTesting([&]() {
-            InitializeSharedGpuContext(context_provider_.get());
             ImageBitmap* image_bitmap = CreateAcceleratedStaticImageBitmap();
             v8::Local<v8::Value> wrapper = ToV8Traits<ImageBitmap>::ToV8(
                 scope.GetScriptState(), image_bitmap);
@@ -310,12 +315,6 @@ TEST_F(BlinkTransferableMessageStructTraitsWithFakeGpuTest,
       ->PostTask(FROM_HERE, base::BindLambdaForTesting(
                                 [&]() { EXPECT_TRUE(image_destroyed_); }));
   base::RunLoop().RunUntilIdle();
-
-  scope.GetExecutionContext()
-      ->GetTaskRunner(TaskType::kInternalTest)
-      ->PostTask(FROM_HERE, base::BindLambdaForTesting(
-                                [&]() { SharedGpuContext::Reset(); }));
-  base::RunLoop().RunUntilIdle();
 }
 
 TEST_F(BlinkTransferableMessageStructTraitsWithFakeGpuTest,
@@ -326,7 +325,6 @@ TEST_F(BlinkTransferableMessageStructTraitsWithFakeGpuTest,
       ->GetTaskRunner(TaskType::kInternalTest)
       ->PostTask(
           FROM_HERE, base::BindLambdaForTesting([&]() {
-            InitializeSharedGpuContext(context_provider_.get());
             ImageBitmap* image_bitmap = CreateAcceleratedStaticImageBitmap();
 
             v8::Local<v8::Value> wrapper = ToV8Traits<ImageBitmap>::ToV8(
@@ -356,12 +354,6 @@ TEST_F(BlinkTransferableMessageStructTraitsWithFakeGpuTest,
       ->GetTaskRunner(TaskType::kInternalTest)
       ->PostTask(FROM_HERE, base::BindLambdaForTesting(
                                 [&]() { EXPECT_TRUE(image_destroyed_); }));
-  base::RunLoop().RunUntilIdle();
-
-  scope.GetExecutionContext()
-      ->GetTaskRunner(TaskType::kInternalTest)
-      ->PostTask(FROM_HERE, base::BindLambdaForTesting(
-                                [&]() { SharedGpuContext::Reset(); }));
   base::RunLoop().RunUntilIdle();
 }
 

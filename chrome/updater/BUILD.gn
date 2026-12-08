@@ -9,6 +9,7 @@ import("//build/util/process_version.gni")
 import("//chrome/enterprise_companion/branding.gni")
 import("//chrome/updater/apply_updater_branding.gni")
 import("//chrome/updater/branding.gni")
+import("//chrome/updater/updater.gni")
 import("//components/crx_file/crx3.gni")
 import("//testing/test.gni")
 
@@ -41,7 +42,7 @@ group("updater") {
 
   # These packages have problematic license files that we need to avoid for
   # updater redistribution.
-  assert_no_deps = [ "//third_party/libaom" ]
+  assert_no_deps = updater_assert_no_deps
 }
 
 group("all") {
@@ -74,6 +75,7 @@ if (is_win || is_mac || is_linux) {
     ]
     outputs = [ _trimmed_license_path ]
   }
+
   action("generate_updater_license") {
     script = "//tools/licenses/licenses.py"
     _license_path = "$target_gen_dir/UNTRIMMED_LICENSE.$updater_product_full_name_dashed_lowercase"
@@ -219,6 +221,7 @@ if (is_win || is_mac || is_linux) {
       ":version_header",
       "//base",
       "//base:i18n",
+      "//build:branding_buildflags",
       "//build:chromeos_buildflags",
       "//chrome/enterprise_companion:client",
       "//chrome/enterprise_companion:constants_prod",
@@ -274,6 +277,8 @@ if (is_win || is_mac || is_linux) {
         "mac/setup/mac_setup.mm",
         "mac/setup/wake_task.h",
         "mac/setup/wake_task.mm",
+        "net/chunk_queue.h",
+        "net/chunk_queue.mm",
         "net/fetcher_callback_adapter.cc",
         "net/fetcher_callback_adapter.h",
         "net/network_fetcher_mac.mm",
@@ -361,6 +366,8 @@ if (is_win || is_mac || is_linux) {
         "win/ui/complete_wnd.h",
         "win/ui/l10n_util.cc",
         "win/ui/l10n_util.h",
+        "win/ui/message_loop.cc",
+        "win/ui/message_loop.h",
         "win/ui/owner_draw_controls.cc",
         "win/ui/owner_draw_controls.h",
         "win/ui/progress_wnd.cc",
@@ -373,8 +380,14 @@ if (is_win || is_mac || is_linux) {
         "win/ui/ui_util.h",
         "win/ui/webbrowser.cc",
         "win/ui/webbrowser.h",
+        "win/ui/webview2_progress_wnd.cc",
+        "win/ui/webview2_progress_wnd.h",
+        "win/ui/webview2ui.cc",
+        "win/ui/webview2ui.h",
         "win/ui/webview_progress_wnd.cc",
         "win/ui/webview_progress_wnd.h",
+        "win/ui/window_impl.cc",
+        "win/ui/window_impl.h",
       ]
       deps += [
         "//build:branding_buildflags",
@@ -395,7 +408,8 @@ if (is_win || is_mac || is_linux) {
         "//chrome/windows_services/service_program:delegate",
         "//chrome/windows_services/service_program:lib",
         "//components/winhttp",
-        "//third_party/wtl",
+        "//third_party/webview2:webview2_static",
+        "//ui/gfx",
       ]
 
       configs -= [ "//build/config/win:winver" ]
@@ -405,7 +419,9 @@ if (is_win || is_mac || is_linux) {
       ]
 
       libs = [
+        "comctl32.lib",
         "msxml2.lib",
+        "uxtheme.lib",
         "wtsapi32.lib",
       ]
     }
@@ -552,7 +568,9 @@ if (is_win || is_mac || is_linux) {
 
     visibility = [
       "//chrome/browser",
-      "//chrome/browser/ui",
+      "//chrome/browser/component_updater:unit_tests",
+      "//chrome/browser/ui/webui/help:*",
+      "//chrome/browser/ui/webui/updater:*",
       "//chrome/browser/updater:*",
       "//chrome/enterprise_companion:*",
       "//chrome/enterprise_companion/device_management_storage:*",
@@ -566,11 +584,43 @@ if (is_win || is_mac || is_linux) {
       "certificate_tag.cc",
       "certificate_tag.h",
       "certificate_tag_internal.h",
+      "pkg_tag.cc",
+      "pkg_tag.h",
       "tag.cc",
       "tag.h",
+      "tag_internal.h",
     ]
 
-    deps = [ "//base" ]
+    deps = [
+      "//base",
+      "//crypto",
+      "//services/data_decoder/public/cpp",
+      "//third_party/zlib",
+    ]
+  }
+
+  source_set("public_util") {
+    public = [
+      "updater_scope.h",
+      "util/path_util.h",
+    ]
+    sources = [ "util/path_util.cc" ]
+    if (is_linux) {
+      sources += [ "util/linux_path_util.cc" ]
+    }
+    if (is_mac) {
+      sources += [
+        "util/mac_path_util.h",
+        "util/mac_path_util.mm",
+      ]
+    }
+    if (is_win) {
+      sources += [ "util/win_path_util.cc" ]
+    }
+    deps = [
+      ":branding_header",
+      "//base",
+    ]
   }
 
   source_set("public_sources") {
@@ -578,6 +628,8 @@ if (is_win || is_mac || is_linux) {
       "branded_constants.h",
       "constants.h",
       "enum_traits.h",
+      "get_updater_scope.cc",
+      "get_updater_scope.h",
       "ipc/ipc_names.h",
       "ipc/ipc_support.cc",
       "ipc/ipc_support.h",
@@ -591,11 +643,11 @@ if (is_win || is_mac || is_linux) {
       "service_proxy_factory.h",
       "update_service.cc",
       "update_service.h",
-      "updater_scope.cc",
-      "updater_scope.h",
       "util/util.cc",
       "util/util.h",
     ]
+
+    public_deps = [ ":public_util" ]
 
     deps = [
       ":branding_header",
@@ -633,6 +685,7 @@ if (is_win || is_mac || is_linux) {
         "//chrome/updater/app/server/win:updater_idl",
         "//chrome/updater/app/server/win:updater_internal_idl",
         "//chrome/windows_services/service_program:common",
+        "//components/crash/core/common",
       ]
 
       configs -= [ "//build/config/win:winver" ]
@@ -769,6 +822,7 @@ if (is_win || is_mac || is_linux) {
       _enterprise_companion_app_name =
           "${enterprise_companion_product_full_name}.app"
       _source_bundle_path = "$root_build_dir/EnterpriseCompanionTestApp/${_enterprise_companion_app_name}"
+
       copy("enterprise_companion_test_crx_exe") {
         sources = [ "${_source_bundle_path}/Contents/MacOS/${enterprise_companion_product_full_name}" ]
         outputs = [ "$target_gen_dir/enterprise_companion_test_crx_contents/${_enterprise_companion_app_name}/Contents/MacOS/{{source_file_part}}" ]
@@ -776,6 +830,7 @@ if (is_win || is_mac || is_linux) {
           "//chrome/enterprise_companion/mac:enterprise_companion_bundle_test",
         ]
       }
+
       copy("enterprise_companion_test_crx_pkginfo") {
         sources = [ "${_source_bundle_path}/Contents/PkgInfo" ]
         outputs = [ "$target_gen_dir/enterprise_companion_test_crx_contents/${_enterprise_companion_app_name}/Contents/{{source_file_part}}" ]
@@ -783,6 +838,7 @@ if (is_win || is_mac || is_linux) {
           "//chrome/enterprise_companion/mac:enterprise_companion_bundle_test",
         ]
       }
+
       copy("enterprise_companion_test_crx_plist") {
         sources = [ "${_source_bundle_path}/Contents/Info.plist" ]
         outputs = [ "$target_gen_dir/enterprise_companion_test_crx_contents/${_enterprise_companion_app_name}/Contents/{{source_file_part}}" ]
@@ -871,6 +927,7 @@ if (is_win || is_mac || is_linux) {
       "branded_constants_unittest.cc",
       "certificate_tag_unittest.cc",
       "cleanup_task_unittest.cc",
+      "constants_unittest.cc",
       "enum_traits_unittest.cc",
       "event_history_unittest.cc",
       "event_logger_unittest.cc",
@@ -878,8 +935,10 @@ if (is_win || is_mac || is_linux) {
       "external_constants_builder.h",
       "external_constants_builder_unittest.cc",
       "external_constants_override_unittest.cc",
+      "get_updater_scope_unittest.cc",
       "installer_unittest.cc",
       "net/fallback_net_fetcher_unittest.cc",
+      "net/network_fetcher_unittest.cc",
       "net/network_unittest.cc",
       "out_of_process_unzipper_unittest.cc",
       "persisted_data_unittest.cc",
@@ -900,13 +959,14 @@ if (is_win || is_mac || is_linux) {
       "test/integration_tests_impl.h",
       "test/request_matcher.cc",
       "test/request_matcher.h",
+      "test/request_matcher_unittest.cc",
       "test/server.cc",
       "test/server.h",
+      "test/server_unittest.cc",
       "test/unit_test_util_unittest.cc",
       "update_service_impl_impl_unittest.cc",
       "update_service_impl_inactive_unittest.cc",
       "update_service_unittest.cc",
-      "updater_scope_unittest.cc",
       "updater_unittest.cc",
       "usage_stats_permissions_unittest.cc",
       "util/util_unittest.cc",
@@ -938,11 +998,13 @@ if (is_win || is_mac || is_linux) {
       "//components/policy/proto",
       "//components/prefs:test_support",
       "//components/update_client",
+      "//mojo/public/cpp/platform",
       "//net:test_support",
       "//testing/gmock",
       "//testing/gtest",
       "//third_party/abseil-cpp:absl",
       "//third_party/crashpad/crashpad/client",
+      "//third_party/fuzztest",
       "//third_party/re2",
       "//third_party/zlib/google:compression_utils",
       "//url",
@@ -967,6 +1029,12 @@ if (is_win || is_mac || is_linux) {
       "test/data/tagged_msi/GUH-size-greater-than-max.msi",
       "test/data/tagged_msi/GUH-special-value.msi",
       "test/data/tagged_msi/GUH-untagged.msi",
+      "test/data/tagged_pkg/sample_no_notarization_trailer_brand_tagged.pkg",
+      "test/data/tagged_pkg/sample_no_notarization_trailer_empty_tag.pkg",
+      "test/data/tagged_pkg/sample_no_notarization_trailer_untagged.pkg",
+      "test/data/tagged_pkg/sample_with_notarization_trailer_brand_tagged.pkg",
+      "test/data/tagged_pkg/sample_with_notarization_trailer_empty_tag.pkg",
+      "test/data/tagged_pkg/sample_with_notarization_trailer_untagged.pkg",
     ]
 
     data_deps = [
@@ -984,6 +1052,8 @@ if (is_win || is_mac || is_linux) {
         "app/server/win/com_classes_legacy_unittest.cc",
         "app/server/win/com_classes_util_unittest.cc",
         "auto_run_on_os_upgrade_task_unittest.cc",
+        "ipc/ipc_security_win_unittest.cc",
+        "ipc/update_service_dialer_win_unittest.cc",
         "policy/win/group_policy_manager_unittest.cc",
         "test/integration_tests_win.cc",
         "test/integration_tests_win.h",
@@ -1004,8 +1074,15 @@ if (is_win || is_mac || is_linux) {
         "win/setup/setup_util_unittest.cc",
         "win/task_scheduler_unittest.cc",
         "win/ui/l10n_util_unittest.cc",
+        "win/ui/owner_draw_controls_test_api.h",
+        "win/ui/owner_draw_controls_unittest.cc",
         "win/ui/progress_wnd_unittest.cc",
+        "win/ui/ui_test_util.h",
+        "win/ui/ui_util_unittest.cc",
+        "win/ui/webview2_progress_wnd_unittest.cc",
+        "win/ui/webview2ui_unittest.cc",
         "win/updater_tests.rc",
+        "win/user_info_unittest.cc",
       ]
 
       configs -= [ "//build/config/win:winver" ]
@@ -1015,6 +1092,7 @@ if (is_win || is_mac || is_linux) {
       ]
 
       deps += [
+        ":generate_allowed_imports",
         "app/server/win:updater_idl",
         "app/server/win:updater_internal_idl",
         "app/server/win:updater_legacy_idl",
@@ -1028,13 +1106,16 @@ if (is_win || is_mac || is_linux) {
         "win/test:test_executables",
         "win/test:test_strings",
         "win/ui/resources",
-        "//third_party/wtl",
+        "//components/named_mojo_ipc_server",
+        "//mojo/public/cpp/system",
+        "//ui/gfx/geometry",
       ]
 
       data_deps += [
         "//chrome/enterprise_companion:enterprise_companion_test",
         "//chrome/updater/win:updater",
         "//chrome/updater/win:updater_test",
+        "//chrome/updater/win/installer",
         "//chrome/updater/win/installer:installer_test",
         "//chrome/updater/win/test:updater_test_process",
       ]
@@ -1098,6 +1179,7 @@ if (is_win || is_mac || is_linux) {
         "mac/setup/ks_tickets_unittest.mm",
         "mac/setup/setup_unittest.mm",
         "mac/setup/wake_task_unittest.mm",
+        "net/chunk_queue_unittest.mm",
         "policy/mac/managed_preference_policy_manager_impl_unittest.mm",
         "policy/mac/managed_preference_policy_manager_unittest.cc",
         "test/integration_tests_mac.h",
@@ -1163,6 +1245,7 @@ if (is_win || is_mac || is_linux) {
         "//third_party/updater/chrome_mac_universal_prod/cipd/GoogleUpdater.app/Contents/Helpers/launcher",
         "//third_party/updater/chrome_mac_universal_prod/cipd/GoogleUpdater.app/Contents/Info.plist",
         "//third_party/updater/chrome_mac_universal_prod/cipd/GoogleUpdater.app/Contents/MacOS/GoogleUpdater",
+        "//third_party/updater/chrome_mac_universal_prod/cipd/GoogleUpdater.app/Contents/Resources/app.icns",
         "//third_party/updater/chrome_mac_universal_prod/cipd/GoogleUpdater.app/Contents/_CodeSignature",
       ]
 
@@ -1215,13 +1298,30 @@ if (is_win || is_mac || is_linux) {
     }
 
     if (is_posix) {
-      sources += [ "util/posix_util_unittest.cc" ]
+      sources += [
+        "activity_impl_posix_unittest.cc",
+        "util/posix_util_unittest.cc",
+      ]
 
       deps += [ "//chrome/updater/mojom" ]
     }
   }
 
   if (is_win) {
+    action("generate_allowed_imports") {
+      testonly = true
+      script = "//chrome/test/delayload/generate_allowed_imports.py"
+      sources = [ "//chrome/test/delayload/supported_imports_10.0.10240.txt" ]
+      outputs = [ "$target_gen_dir/supported_imports.inc" ]
+      args = [
+        "--exports-file",
+        rebase_path("//chrome/test/delayload/supported_imports_10.0.10240.txt",
+                    root_build_dir),
+        "--out-file",
+        rebase_path("$target_gen_dir/supported_imports.inc", root_build_dir),
+      ]
+    }
+
     copy("test_service_files") {
       testonly = true
       sources = [
@@ -1239,6 +1339,24 @@ if (is_win || is_mac || is_linux) {
       ]
       outputs = [ "$root_build_dir/test_service/{{source_file_part}}" ]
     }
+  }
+
+  test("updater_fuzztests") {
+    testonly = true
+    sources = [ "tag_fuzztest.cc" ]
+    fuzztests = [
+      "TagFuzzTest.FuzzParseBroad",
+      "TagFuzzTest.FuzzParseShared",
+      "TagFuzzTest.FuzzReadTag",
+    ]
+    deps = [
+      ":base",
+      ":constants_test",
+      ":tagging",
+      "//base",
+      "//base/test:run_all_unittests",
+      "//third_party/fuzztest",
+    ]
   }
 
   # These tests are run serially since they mutate system state.

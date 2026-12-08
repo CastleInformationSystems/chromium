@@ -9,8 +9,10 @@
 #include "base/feature_list.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/find_bar/find_bar.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
@@ -26,8 +28,8 @@
 
 // Helpers --------------------------------------------------------------------
 
-std::unique_ptr<Browser> CreateBrowserWithTestWindowForParams(
-    Browser::CreateParams params) {
+std::unique_ptr<BrowserWindowInterface> CreateBrowserWithTestWindowForParams(
+    BrowserWindowCreateParams params) {
   DCHECK(!params.window);
   auto window = std::make_unique<TestBrowserWindow>();
   window->set_is_minimized(params.initial_show_state ==
@@ -39,12 +41,16 @@ std::unique_ptr<Browser> CreateBrowserWithTestWindowForParams(
       params.initial_show_state != ui::mojom::WindowShowState::kMinimized);
   params.window = window.release();
 
-  return Browser::DeprecatedCreateOwnedForTesting(params);
+  return DeprecatedCreateOwnedBrowserWindowForTesting(std::move(params));
 }
 
 // TestBrowserWindow::TestLocationBar -----------------------------------------
 
 OmniboxView* TestBrowserWindow::TestLocationBar::GetOmniboxView() {
+  return nullptr;
+}
+
+OmniboxPopupView* TestBrowserWindow::TestLocationBar::GetOmniboxPopupView() {
   return nullptr;
 }
 
@@ -62,7 +68,7 @@ ChipController* TestBrowserWindow::TestLocationBar::GetChipController() {
 }
 
 LocationBarTesting*
-    TestBrowserWindow::TestLocationBar::GetLocationBarForTesting() {
+TestBrowserWindow::TestLocationBar::GetLocationBarForTesting() {
   return nullptr;
 }
 
@@ -83,7 +89,11 @@ ui::TrackedElement* TestBrowserWindow::TestLocationBar::GetAnchorOrNull() {
   return nullptr;
 }
 
-Browser* TestBrowserWindow::TestLocationBar::GetBrowser() {
+BrowserWindowInterface* TestBrowserWindow::TestLocationBar::GetBrowser() {
+  return nullptr;
+}
+
+Profile* TestBrowserWindow::TestLocationBar::GetProfile() {
   return nullptr;
 }
 
@@ -107,7 +117,19 @@ bool TestBrowserWindow::TestLocationBar::IsEditingOrEmpty() const {
   return false;
 }
 
+bool TestBrowserWindow::TestLocationBar::IsMouseHovered() const {
+  return false;
+}
+
+bool TestBrowserWindow::TestLocationBar::IsFocusWithin() const {
+  return false;
+}
+
 gfx::Rect TestBrowserWindow::TestLocationBar::Bounds() const {
+  return gfx::Rect();
+}
+
+gfx::Rect TestBrowserWindow::TestLocationBar::BoundsInScreen() const {
   return gfx::Rect();
 }
 
@@ -202,10 +224,6 @@ std::vector<StatusBubble*> TestBrowserWindow::GetStatusBubbles() {
   return {};
 }
 
-bool TestBrowserWindow::CanDockDevTools() const {
-  return true;
-}
-
 gfx::Rect TestBrowserWindow::GetRestoredBounds() const {
   return gfx::Rect();
 }
@@ -232,10 +250,6 @@ bool TestBrowserWindow::IsMinimized() const {
   return is_minimized_;
 }
 
-bool TestBrowserWindow::ShouldHideUIForFullscreen() const {
-  return false;
-}
-
 bool TestBrowserWindow::GetCanResize() {
   return false;
 }
@@ -245,14 +259,6 @@ ui::mojom::WindowShowState TestBrowserWindow::GetWindowShowState() const {
 }
 
 bool TestBrowserWindow::IsFullscreen() const {
-  return false;
-}
-
-bool TestBrowserWindow::IsFullscreenBubbleVisible() const {
-  return false;
-}
-
-bool TestBrowserWindow::IsForceFullscreen() const {
   return false;
 }
 
@@ -266,6 +272,14 @@ bool TestBrowserWindow::IsVisible() const {
 
 LocationBar* TestBrowserWindow::GetLocationBar() const {
   return const_cast<TestLocationBar*>(&location_bar_);
+}
+
+ui::AcceleratorProvider* TestBrowserWindow::GetAcceleratorProvider() {
+  return nullptr;
+}
+
+PinnedToolbarActions* TestBrowserWindow::GetPinnedToolbarActions() {
+  return nullptr;
 }
 
 autofill::AutofillBubbleHandler* TestBrowserWindow::GetAutofillBubbleHandler() {
@@ -283,16 +297,8 @@ bool TestBrowserWindow::HandleKeyboardEvent(
   return false;
 }
 
-bool TestBrowserWindow::IsBookmarkBarVisible() const {
-  return false;
-}
-
-bool TestBrowserWindow::IsBookmarkBarAnimating() const {
-  return false;
-}
-
 bool TestBrowserWindow::IsTabStripEditable() const {
-  return is_tab_strip_editable_;
+  return false;
 }
 
 void TestBrowserWindow::DisableTabStripEditingForTesting() {
@@ -333,52 +339,9 @@ ShowTranslateBubbleResult TestBrowserWindow::ShowTranslateBubble(
   return ShowTranslateBubbleResult::kSuccess;
 }
 
-void TestBrowserWindow::StartPartialTranslate(
-    const std::string& source_language,
-    const std::string& target_language,
-    const std::u16string& text_selection) {}
-
-qrcode_generator::QRCodeGeneratorBubbleView*
-TestBrowserWindow::ShowQRCodeGeneratorBubble(content::WebContents* contents,
-                                             const GURL& url,
-                                             bool show_back_button) {
-  return nullptr;
-}
-
-SharingDialog* TestBrowserWindow::ShowSharingDialog(
-    content::WebContents* web_contents,
-    SharingDialogData data) {
-  return nullptr;
-}
-
-#if !BUILDFLAG(IS_ANDROID)
-sharing_hub::ScreenshotCapturedBubble*
-TestBrowserWindow::ShowScreenshotCapturedBubble(content::WebContents* contents,
-                                                const gfx::Image& image) {
-  return nullptr;
-}
-#endif
-
-send_tab_to_self::SendTabToSelfBubbleView*
-TestBrowserWindow::ShowSendTabToSelfDevicePickerBubble(
-    content::WebContents* contents) {
-  return nullptr;
-}
-
-send_tab_to_self::SendTabToSelfBubbleView*
-TestBrowserWindow::ShowSendTabToSelfPromoBubble(content::WebContents* contents,
-                                                bool show_signin_button) {
-  return nullptr;
-}
-
 #if BUILDFLAG(IS_CHROMEOS)
 void TestBrowserWindow::ToggleMultitaskMenu() {
   return;
-}
-#else
-sharing_hub::SharingHubBubbleView* TestBrowserWindow::ShowSharingHubBubble(
-    share::ShareAttempt attempt) {
-  return nullptr;
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -391,7 +354,7 @@ std::unique_ptr<FindBar> TestBrowserWindow::CreateFindBar() {
 }
 
 web_modal::WebContentsModalDialogHost*
-    TestBrowserWindow::GetWebContentsModalDialogHost() {
+TestBrowserWindow::GetWebContentsModalDialogHost() {
   return nullptr;
 }
 
@@ -427,19 +390,9 @@ void TestBrowserWindow::SetCloseCallback(base::OnceClosure close_callback) {
   close_callback_ = std::move(close_callback);
 }
 
-bool TestBrowserWindow::IsTabModalPopupDeprecated() const {
-  return is_tab_modal_popup_deprecated_;
-}
-
-void TestBrowserWindow::SetIsTabModalPopupDeprecated(
-    bool is_tab_modal_popup_deprecated) {
-  is_tab_modal_popup_deprecated_ = is_tab_modal_popup_deprecated;
-}
-
 void TestBrowserWindow::OnBrowserCreated(BrowserWindowInterface* browser) {
-  Browser* current_browser = browser->GetBrowserForMigrationOnly();
-  if (current_browser->create_params().window == this) {
-    browser_ = current_browser;
+  if (BrowserInitState::From(browser)->create_params().window == this) {
+    browser_ = browser;
     browser_collection_observation_.Reset();
   }
 }

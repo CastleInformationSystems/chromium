@@ -54,6 +54,7 @@ class ExtensionTelemetryReportResponse;
 class ExtensionTelemetryUploader;
 class SafeBrowsingTokenFetcher;
 class SearchHijackingDetector;
+class ActivityLogIngester;
 
 // This class processes extension signals and reports telemetry for a given
 // profile (regular profile only). It is used exclusively on the UI thread.
@@ -98,6 +99,10 @@ class ExtensionTelemetryService : public KeyedService {
 
   ~ExtensionTelemetryService() override;
 
+  base::TimeDelta GetEnterpriseTimerDelayForTesting() const {
+    return enterprise_timer_.GetCurrentDelay();
+  }
+
   // Records the signal type when a signal is:
   // - created externally and passed to extension service using AddSignal OR
   // - created internally by a signal processor from other signals received.
@@ -116,7 +121,7 @@ class ExtensionTelemetryService : public KeyedService {
   bool enabled() const;
 
   // Accepts extension telemetry signals for processing.
-  void AddSignal(std::unique_ptr<ExtensionSignal> signal);
+  virtual void AddSignal(std::unique_ptr<ExtensionSignal> signal);
 
   // Intercepts omnibox search events for processing.
   void OnOmniboxSearch(const AutocompleteMatch& match);
@@ -282,11 +287,15 @@ class ExtensionTelemetryService : public KeyedService {
   // Callback invoked when file data for an extension is completed. The data is
   // saved to Prefs and the next extension file data collection is initiated.
   void OnOffstoreFileDataCollected(
-      base::flat_set<OffstoreExtensionFileDataContext>::iterator context,
+      const OffstoreExtensionFileDataContext& context,
       base::DictValue file_data);
 
   // Stops and clears any offstore file data collection objects/contexts.
   void StopOffstoreFileDataCollection();
+
+  // Updates the state of the extension DOM activity logging based on the
+  // enterprise policy and feature flag.
+  void UpdateDOMActivityLoggingState();
 
   // Stores offstore extension file data retrieved from PrefService.
   struct OffstoreExtensionFileData {
@@ -400,6 +409,9 @@ class ExtensionTelemetryService : public KeyedService {
   // Generates a potential search hijacking signal.
   std::unique_ptr<SearchHijackingDetector> search_hijacking_detector_;
 
+  // Ingests extension activity log events and creates telemetry signals.
+  std::unique_ptr<ActivityLogIngester> activity_log_ingester_;
+
   // Enterprise-specific reporting variables:
   // Keeps track of the state of the service for enterprise telemetry reporting.
   bool enterprise_enabled_ = false;
@@ -425,6 +437,11 @@ class ExtensionTelemetryService : public KeyedService {
   FRIEND_TEST_ALL_PREFIXES(ExtensionTelemetryServiceTest,
                            FileData_EnforcesCollectionDurationLimit);
 
+  // Invalidated when offstore file data collection is stopped or restarted
+  // so that in-flight file processor replies are dropped without affecting
+  // other callbacks bound to `weak_factory_`.
+  base::WeakPtrFactory<ExtensionTelemetryService>
+      offstore_file_data_collection_weak_factory_{this};
   base::WeakPtrFactory<ExtensionTelemetryService> weak_factory_{this};
 };
 

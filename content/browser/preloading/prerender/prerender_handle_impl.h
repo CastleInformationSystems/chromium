@@ -6,6 +6,7 @@
 #define CONTENT_BROWSER_PRELOADING_PRERENDER_PRERENDER_HANDLE_IMPL_H_
 
 #include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "content/browser/preloading/prerender/prerender_host.h"
 #include "content/common/content_export.h"
@@ -30,19 +31,17 @@ class CONTENT_EXPORT PrerenderHandleImpl final
   ~PrerenderHandleImpl() override;
 
   // PrerenderHandle:
-  int32_t GetHandleId() const override;
+  PrerenderHostId GetPrerenderHostId() const override;
   const GURL& GetInitialPrerenderingUrl() const override;
   const std::optional<net::HttpNoVarySearchData>& GetNoVarySearchHint()
       const override;
   base::WeakPtr<PrerenderHandle> GetWeakPtr() override;
   void SetPreloadingAttemptFailureReason(
       PreloadingFailureReason reason) override;
-  void AddActivationCallback(base::OnceClosure activation_callback) override;
-  void AddErrorCallback(base::OnceClosure error_callback) override;
+  void AddObserver(PrerenderHandle::Observer* observer) override;
+  void RemoveObserver(PrerenderHandle::Observer* observer) override;
   bool IsValid() const override;
   bool IsWaitingForResponseHeaders() const override;
-  void AddOnResponseHeadersReceivedCallback(
-      base::OnceClosure callback) override;
 
   // PrerenderHost::Observer:
   void OnActivated() override;
@@ -55,7 +54,6 @@ class CONTENT_EXPORT PrerenderHandleImpl final
   }
 
  private:
-  const int handle_id_;
   const PrerenderHostId prerender_host_id_;
 
   base::WeakPtr<PrerenderHostRegistry> prerender_host_registry_;
@@ -66,9 +64,7 @@ class CONTENT_EXPORT PrerenderHandleImpl final
   enum class State { kLoading, kReady, kActivated, kCanceled };
   State state_ = State::kLoading;
 
-  std::vector<base::OnceClosure> activation_callbacks_;
-  std::vector<base::OnceClosure> error_callbacks_;
-  std::vector<base::OnceClosure> on_headers_received_callbacks_;
+  base::ObserverList<PrerenderHandle::Observer> observers_;
 
   base::ScopedObservation<PrerenderHost, PrerenderHandleImpl> obs_{this};
 

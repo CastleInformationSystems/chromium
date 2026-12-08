@@ -13,6 +13,7 @@ import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Callback;
@@ -22,6 +23,7 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.xsurface.LoggingParameters;
 import org.chromium.chrome.browser.xsurface.PersistentKeyValueCache;
 import org.chromium.chrome.browser.xsurface.SurfaceHeaderOffsetObserver;
+import org.chromium.chrome.browser.xsurface.feed.FeedSurfaceScopeDependencyProvider;
 import org.chromium.chrome.browser.xsurface.feed.ResourceFetcher;
 import org.chromium.url.GURL;
 
@@ -29,15 +31,14 @@ import org.chromium.url.GURL;
 @JNINamespace("feed::android")
 @NullMarked
 public class FeedSurfaceScopeDependencyProviderImpl
-        implements org.chromium.chrome.browser.xsurface.feed.FeedSurfaceScopeDependencyProvider,
-                ScrollListener {
+        implements FeedSurfaceScopeDependencyProvider, ScrollListener {
     public static class NetworkResponse {
         public boolean success;
         public int statusCode;
         public String[] headerNameAndValues;
         public byte @Nullable [] rawData;
 
-        @CalledByNative("NetworkResponse")
+        @CalledByNative
         public NetworkResponse(
                 boolean success,
                 int statusCode,
@@ -135,9 +136,9 @@ public class FeedSurfaceScopeDependencyProviderImpl
     @NativeMethods
     public interface Natives {
         void fetchResource(
-                GURL url,
-                String method,
-                String[] headerNameAndValues,
+                @JniType("GURL") GURL url,
+                @JniType("std::string") String method,
+                @JniType("std::vector<std::string>") String[] headerNameAndValues,
                 byte @Nullable [] postData,
                 Callback<NetworkResponse> callback);
     }

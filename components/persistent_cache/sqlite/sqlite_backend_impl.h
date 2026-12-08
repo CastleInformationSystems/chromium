@@ -11,6 +11,7 @@
 #include <optional>
 
 #include "base/component_export.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/gtest_prod_util.h"
 #include "base/synchronization/lock.h"
@@ -19,6 +20,7 @@
 #include "base/types/pass_key.h"
 #include "components/persistent_cache/backend.h"
 #include "components/persistent_cache/pending_backend.h"
+#include "components/persistent_cache/transaction_error.h"
 #include "components/sqlite_vfs/sqlite_database_vfs_file_set.h"
 #include "components/sqlite_vfs/sqlite_sandboxed_vfs.h"
 #include "sql/database.h"
@@ -34,8 +36,9 @@ class COMPONENT_EXPORT(PERSISTENT_CACHE) SqliteBackendImpl : public Backend {
   // existing databases will be cleared on the first call to `Bind()`.
   static constexpr int kCurrentUserVersion = 3;
 
-  static std::unique_ptr<Backend> Bind(PendingBackend pending_backend,
-                                       Client client);
+  static base::expected<std::unique_ptr<Backend>, TransactionError> Bind(
+      PendingBackend pending_backend,
+      Client client);
 
   using Passkey = base::PassKey<SqliteBackendImpl>;
   ~SqliteBackendImpl() override;
@@ -68,7 +71,10 @@ class COMPONENT_EXPORT(PERSISTENT_CACHE) SqliteBackendImpl : public Backend {
 
   explicit SqliteBackendImpl(sqlite_vfs::SqliteVfsFileSet vfs_file_set,
                              Client client);
-  [[nodiscard]] bool Initialize();
+  [[nodiscard]] base::expected<void, TransactionError> Initialize();
+
+  // Returns a SQLite error code in case of failure.
+  base::expected<void, int> InitializeImpl() EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Returns a SQLite error code in case of failure.
   base::expected<std::optional<EntryMetadata>, int> FindImpl(

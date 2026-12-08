@@ -4,11 +4,15 @@
 
 #include "chrome/browser/accessibility/soda_installer_impl.h"
 
+#include "base/files/file_util.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/test/scoped_path_override.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/component_updater/soda_component_installer.h"
+#include "components/component_updater/component_updater_paths.h"
 #include "components/live_caption/pref_names.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/soda/constants.h"
@@ -16,6 +20,7 @@
 #include "components/soda/soda_installer.h"
 #include "components/update_client/crx_update_item.h"
 #include "components/update_client/update_client.h"
+#include "media/base/media_switches.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -36,11 +41,13 @@ class MockSodaInstallerImpl : public SodaInstallerImpl {
   ~MockSodaInstallerImpl() override = default;
 
   void InstallSoda(PrefService* global_prefs) override {
+    ASSERT_TRUE(base::CreateDirectory(speech::GetSodaDirectory()));
     OnSodaBinaryInstalled();
   }
 
   void InstallLanguage(std::string_view language,
                        PrefService* global_prefs) override {
+    ASSERT_TRUE(base::CreateDirectory(speech::GetSodaLanguagePacksDirectory()));
     SodaInstaller::RegisterLanguage(language, global_prefs);
     OnSodaLanguagePackInstalled(speech::GetLanguageCode(language));
   }
@@ -119,6 +126,8 @@ class SodaInstallerImplTest : public testing::Test {
     soda_installer_impl_->soda_installer_initialized_ = initialized;
   }
 
+  base::ScopedPathOverride component_user_dir_override_{
+      component_updater::DIR_COMPONENT_USER};
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   std::unique_ptr<MockSodaInstallerImpl> soda_installer_impl_;
@@ -279,14 +288,6 @@ TEST_F(SodaInstallerImplTest, ReinstallSoda) {
   ASSERT_TRUE(IsSodaInstalled());
 }
 
-// Tests that SODA is not installed if nothing is using it.
-TEST_F(SodaInstallerImplTest, NotInstalledIfNoConsumers) {
-  SetLiveCaptionEnabled(false);
-  SetHeadlessCaptionEnabled(false);
-  Init();
-  ASSERT_FALSE(IsSodaInstalled());
-}
-
 // Tests that headless captions installs SODA.
 TEST_F(SodaInstallerImplTest, InstalledForHeadlessCaption) {
   SetLiveCaptionEnabled(false);
@@ -334,6 +335,126 @@ TEST_F(SodaInstallerImplProgressTest,
   soda_installer_impl_->OnEvent(item);
   ASSERT_TRUE(last_progress_.has_value());
   EXPECT_EQ(100, last_progress_.value());
+}
+
+TEST_F(SodaInstallerImplTest, PreemptiveDownload) {
+  base::HistogramTester histogram_tester;
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kPreemptiveSodaDownload);
+
+  SetLiveCaptionEnabled(false);
+
+  ASSERT_FALSE(IsSodaInstalled());
+  ASSERT_FALSE(
+      pref_service_->GetBoolean(prefs::kSodaPreemptiveDownloadInitiated));
+
+  Init();
+
+  ASSERT_TRUE(IsSodaInstalled());
+  ASSERT_TRUE(
+      pref_service_->GetBoolean(prefs::kSodaPreemptiveDownloadInitiated));
+
+  histogram_tester.ExpectBucketCount(speech::kSodaPreemptiveDownloadStarted,
+                                     true, 1);
+}
+
+TEST_F(SodaInstallerImplTest, PreemptiveDownloadFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(media::kPreemptiveSodaDownload);
+
+  SetLiveCaptionEnabled(false);
+
+  ASSERT_FALSE(IsSodaInstalled());
+  ASSERT_FALSE(
+      pref_service_->GetBoolean(prefs::kSodaPreemptiveDownloadInitiated));
+
+  Init();
+
+  ASSERT_FALSE(IsSodaInstalled());
+  ASSERT_FALSE(
+      pref_service_->GetBoolean(prefs::kSodaPreemptiveDownloadInitiated));
+}
+
+TEST_F(SodaInstallerImplTest, ExpirationMetricsTest) {
+  base::HistogramTester histogram_tester;
+  Init();
+
+  // English is installed by default upon Init() because of kLiveCaptionEnabled.
+  ASSERT_TRUE(IsLanguagePackInstalled(kEnglishLocale));
+
+  // Disable Live Caption so it is allowed to be uninstalled.
+  SetLiveCaptionEnabled(false);
+
+  // Set the deletion time to the past to simulate expiration.
+  pref_service_->SetTime(prefs::kSodaEnUsScheduledDeletionTime,
+                         base::Time::Now() - base::Days(1));
+
+  // Re-Init to trigger MaybeUninstallSoda.
+  SetSodaInstallerInitialized(false);
+  Init();
+
+  // Verify English was uninstalled.
+  ASSERT_FALSE(IsLanguagePackInstalled(kEnglishLocale));
+
+  // Verify expiration metric was emitted.
+  histogram_tester.ExpectBucketCount(
+      GetUninstalledDueToExpirationMetricForLanguage(
+          GetLanguageName(kEnglishLocale)),
+      true, 1);
+
+  // Now reinstall the language to verify redownload metric.
+  InstallLanguage(speech::GetLanguageName(kEnglishLocale));
+
+  // Verify redownload metric was emitted.
+  histogram_tester.ExpectBucketCount(
+      GetRedownloadedAfterExpirationMetricForLanguage(
+          GetLanguageName(kEnglishLocale)),
+      true, 1);
+}
+
+TEST_F(SodaInstallerImplTest, ReinstallSodaAfterExpiration) {
+  Init();
+  pref_service_->SetFilePath(prefs::kSodaBinaryPath,
+                             base::FilePath(FILE_PATH_LITERAL("soda.so")));
+  ASSERT_TRUE(base::PathExists(speech::GetSodaDirectory()));
+  ASSERT_TRUE(base::PathExists(speech::GetSodaLanguagePacksDirectory()));
+
+  SetLiveCaptionEnabled(false);
+  SetUninstallTimer(kEnglishLocale);
+  SetSodaInstallerInitialized(false);
+  FastForwardBy(kSodaUninstallTime);
+  Init();
+  EXPECT_FALSE(base::PathExists(speech::GetSodaDirectory()));
+  EXPECT_FALSE(base::PathExists(speech::GetSodaLanguagePacksDirectory()));
+  EXPECT_TRUE(pref_service_->GetFilePath(prefs::kSodaBinaryPath).empty());
+
+  // Re-enabling Live Caption in the same session should reinstall SODA without
+  // scheduling another asynchronous directory deletion that wipes the SODA
+  // directories.
+  SetLiveCaptionEnabled(true);
+  Init();
+  EXPECT_TRUE(IsSodaInstalled(kEnglishLocale));
+  EXPECT_TRUE(base::PathExists(speech::GetSodaDirectory()));
+  EXPECT_TRUE(base::PathExists(speech::GetSodaLanguagePacksDirectory()));
+}
+
+TEST_F(SodaInstallerImplTest, PreemptiveDownloadAfterExpiration) {
+  {
+    base::test::ScopedFeatureList disabled_feature;
+    disabled_feature.InitAndDisableFeature(media::kPreemptiveSodaDownload);
+    Init();
+    SetLiveCaptionEnabled(false);
+    SetUninstallTimer(kEnglishLocale);
+    SetSodaInstallerInitialized(false);
+    FastForwardBy(kSodaUninstallTime);
+  }
+
+  base::test::ScopedFeatureList enabled_feature;
+  enabled_feature.InitAndEnableFeature(media::kPreemptiveSodaDownload);
+  Init();
+  EXPECT_TRUE(IsSodaInstalled(kEnglishLocale));
+  EXPECT_TRUE(base::PathExists(speech::GetSodaDirectory()));
+  EXPECT_TRUE(base::PathExists(speech::GetSodaLanguagePacksDirectory()));
 }
 
 }  // namespace speech

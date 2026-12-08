@@ -10,8 +10,6 @@
 
 #include <memory>
 #include <set>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -36,6 +34,8 @@
 #include "cc/tiles/tile_draw_info.h"
 #include "cc/tiles/tile_manager_settings.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "url/gurl.h"
 
 namespace base {
@@ -173,6 +173,10 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
     raster_buffer_provider_ = raster_buffer_provider;
   }
 
+  RasterBufferProvider* raster_buffer_provider_for_testing() {
+    return raster_buffer_provider_;
+  }
+
   void SetPendingRasterQueriesForTesting(
       RasterQueryQueue* pending_raster_queries) {
     pending_raster_queries_ = pending_raster_queries;
@@ -241,6 +245,7 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
 
  protected:
   friend class Tile;
+  friend class FakeTileManager;
   // Must be called by tile during destruction.
   void Release(Tile* tile);
   Tile::Id GetUniqueTileId() { return ++next_tile_id_; }
@@ -291,6 +296,11 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
     // are not necessarily associated with any tile.
     std::vector<DrawImage> extra_prepaint_images;
     CheckerImageTracker::ImageDecodeQueue checker_image_decode_queue;
+    // True if a tile that is required for draw had its state changed (e.g.
+    // resource freed or solid color set) while assigning gpu memory. The
+    // caller should request a redraw once it has finished using the tile and
+    // tiling pointers held by this struct.
+    bool required_for_draw_tile_state_changed = false;
   };
 
   // Frees the resources of all occluded tiles.
@@ -304,7 +314,9 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
 
   // True if tile resources are present and freed.
   void FreeResourcesForTile(Tile* tile);
-  void FreeResourcesForTileAndNotifyClientIfTileWasReadyToDraw(Tile* tile);
+  // Returns true if `tile` is required for draw, in which case the caller
+  // should request a redraw once it has finished iterating tiles.
+  bool FreeResourcesForTileAndNotifyClientIfTileWasReadyToDraw(Tile* tile);
   scoped_refptr<TileTask> CreateRasterTask(
       const PrioritizedTile& prioritized_tile,
       const TargetColorParams& target_color_params,
@@ -314,13 +326,15 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
   FreeTileResourcesUntilUsageIsWithinLimit(
       std::unique_ptr<EvictionTilePriorityQueue> eviction_priority_queue,
       const MemoryUsage& limit,
-      MemoryUsage* usage);
+      MemoryUsage* usage,
+      bool* freed_required_for_draw_tile);
   std::unique_ptr<EvictionTilePriorityQueue>
   FreeTileResourcesWithLowerPriorityUntilUsageIsWithinLimit(
       std::unique_ptr<EvictionTilePriorityQueue> eviction_priority_queue,
       const MemoryUsage& limit,
-      const TilePriority& oother_priority,
-      MemoryUsage* usage);
+      const TilePriority& other_priority,
+      MemoryUsage* usage,
+      bool* freed_required_for_draw_tile);
   bool TilePriorityViolatesMemoryPolicy(const TilePriority& priority);
   bool AreRequiredTilesReadyToDraw(RasterTilePriorityQueue::Type type) const;
   void CheckIfMoreTilesNeedToBePrepared();
@@ -347,7 +361,7 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
       std::vector<DrawImage>* sync_decoded_images,
       std::vector<PaintImage>* checkered_images,
       const gfx::Rect* invalidated_rect,
-      base::flat_map<PaintImage::Id, size_t>* image_to_frame_index = nullptr);
+      scoped_refptr<AnimatedImageFrameIndexMap> image_to_frame_index = nullptr);
   void AddCheckeredImagesToDecodeQueue(
       const PrioritizedTile& prioritized_tile,
       const TargetColorParams& target_color_params,
@@ -394,7 +408,7 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
   bool use_gpu_rasterization_;
   raw_ptr<RasterQueryQueue> pending_raster_queries_ = nullptr;
 
-  std::unordered_map<Tile::Id, raw_ptr<Tile, CtnExperimental>> tiles_;
+  absl::flat_hash_map<Tile::Id, raw_ptr<Tile, CtnExperimental>> tiles_;
 
   bool all_tiles_that_need_to_be_rasterized_are_scheduled_;
   MemoryHistory::Entry memory_stats_from_last_assign_;
@@ -421,14 +435,14 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
   uint64_t prepare_tiles_count_;
   uint64_t next_tile_id_;
 
-  std::unordered_set<raw_ptr<Tile, CtnExperimental>> pending_gpu_work_tiles_;
+  absl::flat_hash_set<raw_ptr<Tile, CtnExperimental>> pending_gpu_work_tiles_;
   uint64_t pending_required_for_activation_callback_id_ = 0;
   uint64_t pending_required_for_draw_callback_id_ = 0;
   // If true, we should re-compute tile requirements in
   // CheckPendingGpuWorkAndIssueSignals.
   bool pending_tile_requirements_dirty_ = false;
 
-  std::unordered_map<Tile::Id, std::vector<DrawImage>> scheduled_draw_images_;
+  absl::flat_hash_map<Tile::Id, std::vector<DrawImage>> scheduled_draw_images_;
   std::vector<scoped_refptr<TileTask>> locked_image_tasks_;
 
   // Number of tiles with a checker-imaged resource or active raster tasks which
@@ -443,7 +457,6 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
   scoped_refptr<base::TaskRunner> task_runner_for_testing_ = nullptr;
   raw_ptr<const base::TickClock> tick_clock_for_testing_ = nullptr;
 
-  base::MetricsSubSampler metrics_sub_sampler_;
   float metrics_sampling_rate_ = .01;
 
   // The callback scheduled to poll whether the GPU side work for pending tiles

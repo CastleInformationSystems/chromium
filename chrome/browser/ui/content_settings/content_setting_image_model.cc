@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/content_settings/content_setting_image_model.h"
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <utility>
 
@@ -24,8 +25,8 @@
 #include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/blocked_content/framebust_block_tab_helper.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
 #include "chrome/browser/ui/content_settings/content_setting_image_model_states.h"
 #include "chrome/browser/ui/layout_constants.h"
@@ -33,19 +34,21 @@
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/features.h"
+#include "components/feature_engagement/public/feature_constants.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_manager.h"
 #include "components/permissions/features.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/vector_icons/vector_icons.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/web_contents.h"
 #include "media/base/media_switches.h"
 #include "net/base/schemeful_site.h"
@@ -63,12 +66,137 @@
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/permissions/system/system_media_capture_permissions_mac.h"
+#include "chrome/browser/ui/web_applications/web_app_notification_recovery_controller_mac.h"
 #include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
 #endif
 
 using content::WebContents;
 using content_settings::PageSpecificContentSettings;
+
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kCookiesIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kImagesIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kJavaScriptIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kPopupsIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kGeolocationIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kMixedScriptIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kProtocolHandlersIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kMediaStreamIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kAdsIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kAutomaticDownloadsIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kMidiSysexIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kSoundIconElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kFramebustElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kSensorsElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kClipboardRWElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kStorageAccessElementId);
+#if BUILDFLAG(ENABLE_SMART_CARD)
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kSmartCardIconElementId);
+#endif
+#if BUILDFLAG(IS_WIN)
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageModel,
+                                      kProtectedMediaElementId);
+#endif
+
+namespace {
+
+using ImageType = ContentSettingImageModel::ImageType;
+
+// The ordering of the models here influences the order in which icons are
+// shown in the omnibox.
+constexpr auto kContentSettingImageOrder = std::to_array<ImageType>({
+    ImageType::kCookies,
+    ImageType::kImages,
+    ImageType::kJavaScript,
+    ImageType::kPopups,
+    ImageType::kGeolocation,
+    ImageType::kMixedScript,
+    ImageType::kProtocolHandlers,
+    ImageType::kMediaStream,
+    ImageType::kSensors,
+    ImageType::kAds,
+    ImageType::kAutomaticDownloads,
+    ImageType::kMidiSysex,
+    ImageType::kSound,
+    ImageType::kFramebust,
+    ImageType::kClipboardReadWrite,
+    ImageType::kNotifications,
+    ImageType::kStorageAccess,
+#if BUILDFLAG(ENABLE_SMART_CARD)
+    ImageType::kSmartCard,
+#endif
+#if BUILDFLAG(IS_WIN)
+    ImageType::kProtectedMediaIdentifier,
+#endif
+});
+
+constexpr ui::ElementIdentifier GetElementIdentifierForType(
+    ImageType image_type) {
+  switch (image_type) {
+    case ImageType::kCookies:
+      return ContentSettingImageModel::kCookiesIconElementId;
+    case ImageType::kImages:
+      return ContentSettingImageModel::kImagesIconElementId;
+    case ImageType::kJavaScript:
+      return ContentSettingImageModel::kJavaScriptIconElementId;
+    case ImageType::kPopups:
+      return ContentSettingImageModel::kPopupsIconElementId;
+    case ImageType::kGeolocation:
+      return ContentSettingImageModel::kGeolocationIconElementId;
+    case ImageType::kMixedScript:
+      return ContentSettingImageModel::kMixedScriptIconElementId;
+    case ImageType::kProtocolHandlers:
+      return ContentSettingImageModel::kProtocolHandlersIconElementId;
+    case ImageType::kMediaStream:
+      return ContentSettingImageModel::kMediaStreamIconElementId;
+    case ImageType::kAds:
+      return ContentSettingImageModel::kAdsIconElementId;
+    case ImageType::kAutomaticDownloads:
+      return ContentSettingImageModel::kAutomaticDownloadsIconElementId;
+    case ImageType::kMidiSysex:
+      return ContentSettingImageModel::kMidiSysexIconElementId;
+    case ImageType::kSound:
+      return ContentSettingImageModel::kSoundIconElementId;
+    case ImageType::kFramebust:
+      return ContentSettingImageModel::kFramebustElementId;
+    case ImageType::kSensors:
+      return ContentSettingImageModel::kSensorsElementId;
+    case ImageType::kClipboardReadWrite:
+      return ContentSettingImageModel::kClipboardRWElementId;
+    case ImageType::kStorageAccess:
+      return ContentSettingImageModel::kStorageAccessElementId;
+    case ImageType::kNotifications:
+      return kNotificationContentSettingImageView;
+#if BUILDFLAG(ENABLE_SMART_CARD)
+    case ImageType::kSmartCard:
+      return ContentSettingImageModel::kSmartCardIconElementId;
+#endif
+#if BUILDFLAG(IS_WIN)
+    case ImageType::kProtectedMediaIdentifier:
+      return ContentSettingImageModel::kProtectedMediaElementId;
+#endif
+  }
+  NOTREACHED();
+}
+
+}  // namespace
 
 // The image models hierarchy:
 //
@@ -117,7 +245,7 @@ class ContentSettingGeolocationImageModel : public ContentSettingImageModel {
 
   std::unique_ptr<ContentSettingBubbleModel> CreateBubbleModelImpl(
       ContentSettingBubbleModel::Delegate* delegate,
-      WebContents* web_contents) override;
+      content::Page& page) override;
 };
 
 class ContentSettingRPHImageModel : public ContentSettingSimpleImageModel {
@@ -193,19 +321,19 @@ class ContentSettingMediaImageModel : public ContentSettingImageModel {
 
   std::unique_ptr<ContentSettingBubbleModel> CreateBubbleModelImpl(
       ContentSettingBubbleModel::Delegate* delegate,
-      WebContents* web_contents) override;
+      content::Page& page) override;
 
  private:
   PageSpecificContentSettings::MicrophoneCameraState state_;
 };
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
 // Image model for displaying media icons in the location bar.
 class ContentSettingSmartCardImageModel
     : public ContentSettingSimpleImageModel {
  public:
   ContentSettingSmartCardImageModel()
-      : ContentSettingSimpleImageModel(ImageType::SMART_CARD,
+      : ContentSettingSimpleImageModel(ImageType::kSmartCard,
                                        ContentSettingsType::SMART_CARD_GUARD) {}
 
   ContentSettingSmartCardImageModel(const ContentSettingSmartCardImageModel&) =
@@ -229,12 +357,12 @@ class ContentSettingSmartCardImageModel
 
   std::unique_ptr<ContentSettingBubbleModel> CreateBubbleModelImpl(
       ContentSettingBubbleModel::Delegate* delegate,
-      WebContents* web_contents) override {
+      content::Page& page) override {
     return std::make_unique<ContentSettingSimpleBubbleModel>(
-        delegate, web_contents, ContentSettingsType::SMART_CARD_GUARD);
+        delegate, page, ContentSettingsType::SMART_CARD_GUARD);
   }
 };
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(ENABLE_SMART_CARD)
 
 class ContentSettingSensorsImageModel : public ContentSettingSimpleImageModel {
  public:
@@ -267,7 +395,7 @@ class ContentSettingNotificationsImageModel
   bool UpdateAndGetVisibility(WebContents* web_contents) override;
   std::unique_ptr<ContentSettingBubbleModel> CreateBubbleModelImpl(
       ContentSettingBubbleModel::Delegate* delegate,
-      WebContents* web_contents) override;
+      content::Page& page) override;
 };
 
 class ContentSettingPopupImageModel : public ContentSettingSimpleImageModel {
@@ -344,84 +472,164 @@ void GetIconChromeRefresh(ContentSettingsType type,
                           raw_ptr<const gfx::VectorIcon>* icon) {
   switch (type) {
     case ContentSettingsType::COOKIES:
-      *icon = blocked ? &vector_icons::kDatabaseOffIcon
-                      : &vector_icons::kDatabaseIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kDatabaseOffIcon
+                              : vector_icons::kDatabaseOffOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kDatabaseIcon
+                              : vector_icons::kDatabaseOldIcon);
       return;
     case ContentSettingsType::IMAGES:
-      *icon = blocked ? &vector_icons::kPhotoOffChromeRefreshIcon
-                      : &vector_icons::kPhotoChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kHideImageIcon
+                              : vector_icons::kPhotoOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kPhotoIcon
+                              : vector_icons::kPhotoChromeRefreshOldIcon);
       return;
     case ContentSettingsType::JAVASCRIPT:
-      *icon = blocked ? &vector_icons::kCodeOffChromeRefreshIcon
-                      : &vector_icons::kCodeChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kCodeOffIcon
+                              : vector_icons::kCodeOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kCodeIcon
+                              : vector_icons::kCodeChromeRefreshOldIcon);
       return;
     case ContentSettingsType::MIXEDSCRIPT:
-      *icon = blocked ? &vector_icons::kNotSecureWarningOffChromeRefreshIcon
-                      : &vector_icons::kNotSecureWarningChromeRefreshIcon;
+      *icon =
+          blocked
+              ? &(features::IsRoundedIconsEnabled()
+                      ? vector_icons::kWarningOffIcon
+                      : vector_icons::kNotSecureWarningOffChromeRefreshOldIcon)
+              : &(features::IsRoundedIconsEnabled()
+                      ? vector_icons::kWarningIcon
+                      : vector_icons::kNotSecureWarningChromeRefreshOldIcon);
       return;
     case ContentSettingsType::SOUND:
-      *icon = blocked ? &vector_icons::kVolumeOffChromeRefreshIcon
-                      : &vector_icons::kVolumeUpChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kVolumeOffIcon
+                              : vector_icons::kVolumeOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kVolumeUpIcon
+                              : vector_icons::kVolumeUpChromeRefreshOldIcon);
       return;
     case ContentSettingsType::ADS:
-      *icon = blocked ? &vector_icons::kAdsOffChromeRefreshIcon
-                      : &vector_icons::kAdsChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kAdOffIcon
+                              : vector_icons::kAdsOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kAdIcon
+                              : vector_icons::kAdsChromeRefreshOldIcon);
       return;
     case ContentSettingsType::GEOLOCATION:
-      *icon = blocked ? &vector_icons::kLocationOffChromeRefreshIcon
-                      : &vector_icons::kLocationOnChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kLocationOffIcon
+                              : vector_icons::kLocationOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kLocationOnIcon
+                              : vector_icons::kLocationOnChromeRefreshOldIcon);
       return;
     case ContentSettingsType::PROTOCOL_HANDLERS:
-      *icon = blocked ? &vector_icons::kProtocolHandlerOffChromeRefreshIcon
-                      : &vector_icons::kProtocolHandlerChromeRefreshIcon;
+      *icon =
+          blocked
+              ? &(features::IsRoundedIconsEnabled()
+                      ? vector_icons::kProtocolHandlerOffIcon
+                      : vector_icons::kProtocolHandlerOffChromeRefreshOldIcon)
+              : &(features::IsRoundedIconsEnabled()
+                      ? vector_icons::kProtocolHandlerIcon
+                      : vector_icons::kProtocolHandlerChromeRefreshOldIcon);
       return;
     case ContentSettingsType::MIDI_SYSEX:
-      *icon = blocked ? &vector_icons::kMidiOffChromeRefreshIcon
-                      : &vector_icons::kMidiChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kPianoOffIcon
+                              : vector_icons::kMidiOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kPianoIcon
+                              : vector_icons::kMidiChromeRefreshOldIcon);
       return;
     case ContentSettingsType::AUTOMATIC_DOWNLOADS:
-      *icon = blocked ? &vector_icons::kFileDownloadOffChromeRefreshIcon
-                      : &vector_icons::kFileDownloadChromeRefreshIcon;
+      *icon = blocked
+                  ? &(features::IsRoundedIconsEnabled()
+                          ? vector_icons::kFileDownloadOffIcon
+                          : vector_icons::kFileDownloadOffChromeRefreshOldIcon)
+                  : &(features::IsRoundedIconsEnabled()
+                          ? vector_icons::kDownloadIcon
+                          : vector_icons::kFileDownloadChromeRefreshOldIcon);
       return;
     case ContentSettingsType::CLIPBOARD_READ_WRITE:
-      *icon = blocked ? &vector_icons::kContentPasteOffIcon
-                      : &vector_icons::kContentPasteIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kContentPasteOffIcon
+                              : vector_icons::kContentPasteOffOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kContentPasteIcon
+                              : vector_icons::kContentPasteOldIcon);
       return;
     case ContentSettingsType::MEDIASTREAM_MIC:
-      *icon = blocked ? &vector_icons::kMicOffChromeRefreshIcon
-                      : &vector_icons::kMicChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kMicOffIcon
+                              : vector_icons::kMicOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kMicIcon
+                              : vector_icons::kMicChromeRefreshOldIcon);
       return;
     case ContentSettingsType::MEDIASTREAM_CAMERA:
-      *icon = blocked ? &vector_icons::kVideocamOffChromeRefreshIcon
-                      : &vector_icons::kVideocamChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kVideocamOffIcon
+                              : vector_icons::kVideocamOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kVideocamIcon
+                              : vector_icons::kVideocamChromeRefreshOldIcon);
       return;
     case ContentSettingsType::NOTIFICATIONS:
-      *icon = blocked ? &vector_icons::kNotificationsOffChromeRefreshIcon
-                      : &vector_icons::kNotificationsChromeRefreshIcon;
+      *icon = blocked
+                  ? &(features::IsRoundedIconsEnabled()
+                          ? vector_icons::kNotificationsOffIcon
+                          : vector_icons::kNotificationsOffChromeRefreshOldIcon)
+                  : &(features::IsRoundedIconsEnabled()
+                          ? vector_icons::kNotificationsIcon
+                          : vector_icons::kNotificationsChromeRefreshOldIcon);
       return;
     case ContentSettingsType::SENSORS:
-      *icon = blocked ? &vector_icons::kSensorsOffChromeRefreshIcon
-                      : &vector_icons::kSensorsChromeRefreshIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kSensorsOffIcon
+                              : vector_icons::kSensorsOffChromeRefreshOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kSensorsIcon
+                              : vector_icons::kSensorsChromeRefreshOldIcon);
       return;
     case ContentSettingsType::STORAGE_ACCESS:
-      *icon = blocked ? &vector_icons::kStorageAccessOffIcon
-                      : &vector_icons::kStorageAccessIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kVr180Create2dOffIcon
+                              : vector_icons::kStorageAccessOffOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kVr180Create2dIcon
+                              : vector_icons::kStorageAccessOldIcon);
       return;
     case ContentSettingsType::POPUPS:
-      *icon =
-          blocked ? &vector_icons::kIframeOffIcon : &vector_icons::kIframeIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kIframeOffIcon
+                              : vector_icons::kIframeOffOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kIframeIcon
+                              : vector_icons::kIframeOldIcon);
       return;
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
     case ContentSettingsType::SMART_CARD_GUARD:
       // Indicator shows only when at least one connection is active, hence no
       // need for the off icon.
-      *icon = &vector_icons::kSmartCardReaderIcon;
+      *icon = &(features::IsRoundedIconsEnabled()
+                    ? vector_icons::kSmartCardReaderIcon
+                    : vector_icons::kSmartCardReaderOldIcon);
       return;
 #endif
 #if BUILDFLAG(IS_WIN)
     case ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER:
-      *icon = blocked ? &vector_icons::kSyncSavedLocallyOffIcon
-                      : &vector_icons::kSyncSavedLocallyIcon;
+      *icon = blocked ? &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kSyncSavedLocallyOffIcon
+                              : vector_icons::kSyncSavedLocallyOffOldIcon)
+                      : &(features::IsRoundedIconsEnabled()
+                              ? vector_icons::kSyncSavedLocallyIcon
+                              : vector_icons::kSyncSavedLocallyOldIcon);
       return;
 #endif  // BUILDFLAG(IS_WIN)
     default:
@@ -457,72 +665,70 @@ ContentSettingSimpleImageModel::ContentSettingSimpleImageModel(
 std::unique_ptr<ContentSettingBubbleModel>
 ContentSettingSimpleImageModel::CreateBubbleModelImpl(
     ContentSettingBubbleModel::Delegate* delegate,
-    WebContents* web_contents) {
+    content::Page& page) {
   return ContentSettingBubbleModel::CreateContentSettingBubbleModel(
-      delegate, web_contents, content_type());
+      delegate, page, content_type());
 }
 
 // static
 std::unique_ptr<ContentSettingImageModel>
 ContentSettingImageModel::CreateForContentType(ImageType image_type) {
   switch (image_type) {
-    case ImageType::COOKIES:
+    case ImageType::kCookies:
       return std::make_unique<ContentSettingBlockedImageModel>(
-          ImageType::COOKIES, ContentSettingsType::COOKIES);
-    case ImageType::IMAGES:
+          ImageType::kCookies, ContentSettingsType::COOKIES);
+    case ImageType::kImages:
       return std::make_unique<ContentSettingBlockedImageModel>(
-          ImageType::IMAGES, ContentSettingsType::IMAGES);
-    case ImageType::JAVASCRIPT:
+          ImageType::kImages, ContentSettingsType::IMAGES);
+    case ImageType::kJavaScript:
       return std::make_unique<ContentSettingBlockedImageModel>(
-          ImageType::JAVASCRIPT, ContentSettingsType::JAVASCRIPT);
-    case ImageType::POPUPS:
+          ImageType::kJavaScript, ContentSettingsType::JAVASCRIPT);
+    case ImageType::kPopups:
       return std::make_unique<ContentSettingPopupImageModel>();
-    case ImageType::GEOLOCATION:
+    case ImageType::kGeolocation:
       return std::make_unique<ContentSettingGeolocationImageModel>();
-    case ImageType::MIXEDSCRIPT:
+    case ImageType::kMixedScript:
       return std::make_unique<ContentSettingBlockedImageModel>(
-          ImageType::MIXEDSCRIPT, ContentSettingsType::MIXEDSCRIPT);
-    case ImageType::PROTOCOL_HANDLERS:
+          ImageType::kMixedScript, ContentSettingsType::MIXEDSCRIPT);
+    case ImageType::kProtocolHandlers:
       return std::make_unique<ContentSettingRPHImageModel>();
-    case ImageType::MEDIASTREAM:
+    case ImageType::kMediaStream:
       return std::make_unique<ContentSettingMediaImageModel>();
-    case ImageType::ADS:
+    case ImageType::kAds:
       return std::make_unique<ContentSettingBlockedImageModel>(
-          ImageType::ADS, ContentSettingsType::ADS);
-    case ImageType::AUTOMATIC_DOWNLOADS:
+          ImageType::kAds, ContentSettingsType::ADS);
+    case ImageType::kAutomaticDownloads:
       return std::make_unique<ContentSettingDownloadsImageModel>();
-    case ImageType::MIDI_SYSEX:
+    case ImageType::kMidiSysex:
       return std::make_unique<ContentSettingMIDISysExImageModel>();
-    case ImageType::SOUND:
+    case ImageType::kSound:
       return std::make_unique<ContentSettingBlockedImageModel>(
-          ImageType::SOUND, ContentSettingsType::SOUND);
-    case ImageType::FRAMEBUST:
+          ImageType::kSound, ContentSettingsType::SOUND);
+    case ImageType::kFramebust:
       return std::make_unique<ContentSettingFramebustBlockImageModel>();
-    case ImageType::CLIPBOARD_READ_WRITE:
+    case ImageType::kClipboardReadWrite:
       return std::make_unique<ContentSettingClipboardReadWriteImageModel>();
-    case ImageType::SENSORS:
+    case ImageType::kSensors:
       return std::make_unique<ContentSettingSensorsImageModel>();
-    case ImageType::STORAGE_ACCESS:
+    case ImageType::kStorageAccess:
       return std::make_unique<ContentSettingStorageAccessImageModel>();
-    case ImageType::NOTIFICATIONS:
+    case ImageType::kNotifications:
       return std::make_unique<ContentSettingNotificationsImageModel>();
-#if BUILDFLAG(IS_CHROMEOS)
-    case ImageType::SMART_CARD:
+#if BUILDFLAG(ENABLE_SMART_CARD)
+    case ImageType::kSmartCard:
       return std::make_unique<ContentSettingSmartCardImageModel>();
 #endif
 #if BUILDFLAG(IS_WIN)
-    case ImageType::PROTECTED_MEDIA_IDENTIFIER:
+    case ImageType::kProtectedMediaIdentifier:
       return std::make_unique<
           ContentSettingProtectedMediaIdentifierImageModel>();
 #endif  // BUILDFLAG(IS_WIN)
-
-    case ImageType::NUM_IMAGE_TYPES:
-      break;
   }
   NOTREACHED();
 }
 
 void ContentSettingImageModel::Update(content::WebContents* contents) {
+  promo_params_.reset();
   bool new_visibility = contents ? UpdateAndGetVisibility(contents) : false;
   is_visible_ = new_visibility;
   if (contents && !is_visible_) {
@@ -532,23 +738,27 @@ void ContentSettingImageModel::Update(content::WebContents* contents) {
       ContentSettingImageModelStates::Get(contents)->SetAccessibilityNotified(
           image_type(), false);
     }
-    if (should_auto_open_bubble_) {
-      ContentSettingImageModelStates::Get(contents)->SetBubbleWasAutoOpened(
-          image_type(), false);
-    }
+    // Note: subclasses reset `should_auto_open_bubble_` at the start of
+    // UpdateAndGetVisibility(), so it can't be used to guard this reset.
+    ContentSettingImageModelStates::Get(contents)->SetBubbleWasAutoOpened(
+        image_type(), false);
+    ContentSettingImageModelStates::Get(contents)->SetIconShownRecorded(
+        image_type(), false);
+    ContentSettingImageModelStates::Get(contents)->SetPromoWasShown(
+        image_type(), false);
   }
 }
 
 bool ContentSettingImageModel::ShouldRunAnimation(
     content::WebContents* contents) {
-  DCHECK(contents);
+  CHECK(contents, base::NotFatalUntil::M162);
   return !ContentSettingImageModelStates::Get(contents)->AnimationHasRun(
       image_type());
 }
 
 void ContentSettingImageModel::SetAnimationHasRun(
     content::WebContents* contents) {
-  DCHECK(contents);
+  CHECK(contents, base::NotFatalUntil::M162);
   ContentSettingImageModelStates::Get(contents)->SetAnimationHasRun(
       image_type(), true);
 }
@@ -580,13 +790,28 @@ void ContentSettingImageModel::SetBubbleWasAutoOpened(
       image_type(), true);
 }
 
+std::optional<user_education::FeaturePromoParams>
+ContentSettingImageModel::TakePromoParams(content::WebContents* contents) {
+  CHECK(contents, base::NotFatalUntil::M162);
+  if (!promo_params_ ||
+      ContentSettingImageModelStates::Get(contents)->PromoWasShown(
+          image_type())) {
+    return std::nullopt;
+  }
+  ContentSettingImageModelStates::Get(contents)->SetPromoWasShown(image_type(),
+                                                                  true);
+  return std::exchange(promo_params_, std::nullopt);
+}
+
 void ContentSettingImageModel::SetIcon(ContentSettingsType type, bool blocked) {
   is_blocked_ = blocked;
   GetIconFromType(type, blocked, &icon_, &icon_badge_);
 }
 
 void ContentSettingImageModel::SetFramebustBlockedIcon() {
-  icon_ = &kOpenInNewOffChromeRefreshIcon;
+  icon_ =
+      &(features::IsRoundedIconsEnabled() ? kOpenInNewOffIcon
+                                          : kOpenInNewOffChromeRefreshOldIcon);
   icon_badge_ = &gfx::VectorIcon::EmptyIcon();
 }
 
@@ -654,7 +879,7 @@ bool ContentSettingBlockedImageModel::UpdateAndGetVisibility(
 
   SetIcon(type, is_blocked);
   set_explanatory_string_id(explanation_id);
-  DCHECK(tooltip_id);
+  CHECK(tooltip_id, base::NotFatalUntil::M162);
   set_tooltip(l10n_util::GetStringUTF16(tooltip_id));
   return true;
 }
@@ -662,7 +887,7 @@ bool ContentSettingBlockedImageModel::UpdateAndGetVisibility(
 // Geolocation -----------------------------------------------------------------
 
 ContentSettingGeolocationImageModel::ContentSettingGeolocationImageModel()
-    : ContentSettingImageModel(ImageType::GEOLOCATION, kNotifyAccessibility) {}
+    : ContentSettingImageModel(ImageType::kGeolocation, kNotifyAccessibility) {}
 
 ContentSettingGeolocationImageModel::~ContentSettingGeolocationImageModel() =
     default;
@@ -736,15 +961,14 @@ bool ContentSettingGeolocationImageModel::UpdateAndGetVisibility(
 std::unique_ptr<ContentSettingBubbleModel>
 ContentSettingGeolocationImageModel::CreateBubbleModelImpl(
     ContentSettingBubbleModel::Delegate* delegate,
-    WebContents* web_contents) {
-  return std::make_unique<ContentSettingGeolocationBubbleModel>(delegate,
-                                                                web_contents);
+    content::Page& page) {
+  return std::make_unique<ContentSettingGeolocationBubbleModel>(delegate, page);
 }
 
 // Protocol handlers -----------------------------------------------------------
 
 ContentSettingRPHImageModel::ContentSettingRPHImageModel()
-    : ContentSettingSimpleImageModel(ImageType::PROTOCOL_HANDLERS,
+    : ContentSettingSimpleImageModel(ImageType::kProtocolHandlers,
                                      ContentSettingsType::PROTOCOL_HANDLERS) {
   SetIcon(ContentSettingsType::PROTOCOL_HANDLERS, /*blocked=*/false);
   set_tooltip(l10n_util::GetStringUTF16(IDS_REGISTER_PROTOCOL_HANDLER_TOOLTIP));
@@ -767,7 +991,7 @@ bool ContentSettingRPHImageModel::UpdateAndGetVisibility(
 // MIDI SysEx ------------------------------------------------------------------
 
 ContentSettingMIDISysExImageModel::ContentSettingMIDISysExImageModel()
-    : ContentSettingSimpleImageModel(ImageType::MIDI_SYSEX,
+    : ContentSettingSimpleImageModel(ImageType::kMidiSysex,
                                      ContentSettingsType::MIDI_SYSEX) {}
 
 bool ContentSettingMIDISysExImageModel::UpdateAndGetVisibility(
@@ -798,7 +1022,7 @@ bool ContentSettingMIDISysExImageModel::UpdateAndGetVisibility(
 // Automatic downloads ---------------------------------------------------------
 
 ContentSettingDownloadsImageModel::ContentSettingDownloadsImageModel()
-    : ContentSettingSimpleImageModel(ImageType::AUTOMATIC_DOWNLOADS,
+    : ContentSettingSimpleImageModel(ImageType::kAutomaticDownloads,
                                      ContentSettingsType::AUTOMATIC_DOWNLOADS) {
 }
 
@@ -834,7 +1058,7 @@ bool ContentSettingDownloadsImageModel::UpdateAndGetVisibility(
 ContentSettingClipboardReadWriteImageModel::
     ContentSettingClipboardReadWriteImageModel()
     : ContentSettingSimpleImageModel(
-          ImageType::CLIPBOARD_READ_WRITE,
+          ImageType::kClipboardReadWrite,
           ContentSettingsType::CLIPBOARD_READ_WRITE) {}
 
 bool ContentSettingClipboardReadWriteImageModel::UpdateAndGetVisibility(
@@ -861,7 +1085,7 @@ bool ContentSettingClipboardReadWriteImageModel::UpdateAndGetVisibility(
 // Media -----------------------------------------------------------------------
 
 ContentSettingMediaImageModel::ContentSettingMediaImageModel()
-    : ContentSettingImageModel(ImageType::MEDIASTREAM, kNotifyAccessibility) {}
+    : ContentSettingImageModel(ImageType::kMediaStream, kNotifyAccessibility) {}
 
 bool ContentSettingMediaImageModel::UpdateAndGetVisibility(
     WebContents* web_contents) {
@@ -970,6 +1194,8 @@ bool ContentSettingMediaImageModel::UpdateAndGetVisibility(
   }
 #endif  // BUILDFLAG(IS_MAC)
 
+  // TODO(crbug.com/580529330): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(IsMicAccessed() || IsCamAccessed());
 
   int id = IDS_CAMERA_BLOCKED;
@@ -1053,20 +1279,34 @@ bool ContentSettingMediaImageModel::IsMicAccessPendingOnSystemLevelPrompt() {
 std::unique_ptr<ContentSettingBubbleModel>
 ContentSettingMediaImageModel::CreateBubbleModelImpl(
     ContentSettingBubbleModel::Delegate* delegate,
-    WebContents* web_contents) {
-  return std::make_unique<ContentSettingMediaStreamBubbleModel>(delegate,
-                                                                web_contents);
+    content::Page& page) {
+  // The mic/camera state may have been cleared after the indicator was shown
+  // (e.g. Safety Hub auto-revoked permission and stopped capture while the
+  // indicator was dismissing). The bubble requires non-empty state (see
+  // ContentSettingMediaStreamBubbleModel's constructor), so return nullptr and
+  // let the caller dismiss the stale indicator.
+  PageSpecificContentSettings* content_settings =
+      PageSpecificContentSettings::GetForPage(page);
+  if (!content_settings ||
+      content_settings->GetMicrophoneCameraState().empty()) {
+    return nullptr;
+  }
+  return std::make_unique<ContentSettingMediaStreamBubbleModel>(delegate, page);
 }
 
 // Blocked Framebust -----------------------------------------------------------
 ContentSettingFramebustBlockImageModel::ContentSettingFramebustBlockImageModel()
-    : ContentSettingImageModel(ImageType::FRAMEBUST) {}
+    : ContentSettingImageModel(ImageType::kFramebust) {}
 
 bool ContentSettingFramebustBlockImageModel::UpdateAndGetVisibility(
     WebContents* web_contents) {
-  // Early exit if no blocked Framebust.
-  if (!FramebustBlockTabHelper::FromWebContents(web_contents)
-           ->HasBlockedUrls()) {
+  // Early exit if no blocked Framebust. Non-tab WebContents have no
+  // FramebustBlockTabHelper.
+  tabs::TabInterface* tab =
+      tabs::TabInterface::MaybeGetFromContents(web_contents);
+  FramebustBlockTabHelper* helper =
+      tab ? FramebustBlockTabHelper::From(tab) : nullptr;
+  if (!helper || !helper->HasBlockedUrls()) {
     return false;
   }
 
@@ -1079,15 +1319,15 @@ bool ContentSettingFramebustBlockImageModel::UpdateAndGetVisibility(
 std::unique_ptr<ContentSettingBubbleModel>
 ContentSettingFramebustBlockImageModel::CreateBubbleModelImpl(
     ContentSettingBubbleModel::Delegate* delegate,
-    WebContents* web_contents) {
-  return std::make_unique<ContentSettingFramebustBlockBubbleModel>(
-      delegate, web_contents);
+    content::Page& page) {
+  return std::make_unique<ContentSettingFramebustBlockBubbleModel>(delegate,
+                                                                   page);
 }
 
 // Sensors ---------------------------------------------------------------------
 
 ContentSettingSensorsImageModel::ContentSettingSensorsImageModel()
-    : ContentSettingSimpleImageModel(ImageType::SENSORS,
+    : ContentSettingSimpleImageModel(ImageType::kSensors,
                                      ContentSettingsType::SENSORS) {}
 
 bool ContentSettingSensorsImageModel::UpdateAndGetVisibility(
@@ -1105,13 +1345,30 @@ bool ContentSettingSensorsImageModel::UpdateAndGetVisibility(
     return false;
   }
 
+  // If no requested sensor is available, hide the icon
+  if (!content_settings->is_any_requested_sensor_available()) {
+    return false;
+  }
+
+  // If allowed but no sensors are actively in use, hide the icon (only if we
+  // are tracking sensor usage, which is tied to the LHS flag).
+  if (allowed && !blocked &&
+      base::FeatureList::IsEnabled(
+          content_settings::features::kLeftHandSideSensorActivityIndicators) &&
+      content_settings->active_available_sensors() == 0) {
+    return false;
+  }
+
   HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(
       Profile::FromBrowserContext(web_contents->GetBrowserContext()));
 
   // Do not show any indicator if sensors are allowed by default and they were
-  // not blocked in this page.
-  if (!blocked && map->GetDefaultContentSetting(content_type(), nullptr) ==
-                      CONTENT_SETTING_ALLOW) {
+  // not blocked in this page, unless the Stage 3 feature flag is enabled.
+  if (!blocked &&
+      map->GetDefaultContentSetting(content_type(), nullptr) ==
+          CONTENT_SETTING_ALLOW &&
+      !base::FeatureList::IsEnabled(
+          features::kSensorsAllowAskBlockPermissionModel)) {
     return false;
   }
 
@@ -1130,7 +1387,7 @@ bool ContentSettingSensorsImageModel::UpdateAndGetVisibility(
 // Popups ---------------------------------------------------------------------
 
 ContentSettingPopupImageModel::ContentSettingPopupImageModel()
-    : ContentSettingSimpleImageModel(ImageType::POPUPS,
+    : ContentSettingSimpleImageModel(ImageType::kPopups,
                                      ContentSettingsType::POPUPS) {}
 
 bool ContentSettingPopupImageModel::UpdateAndGetVisibility(
@@ -1152,7 +1409,7 @@ bool ContentSettingPopupImageModel::UpdateAndGetVisibility(
 // ---------------------------------------------------------------------
 
 ContentSettingStorageAccessImageModel::ContentSettingStorageAccessImageModel()
-    : ContentSettingSimpleImageModel(ImageType::STORAGE_ACCESS,
+    : ContentSettingSimpleImageModel(ImageType::kStorageAccess,
                                      ContentSettingsType::STORAGE_ACCESS) {}
 
 bool ContentSettingStorageAccessImageModel::UpdateAndGetVisibility(
@@ -1184,18 +1441,21 @@ bool ContentSettingStorageAccessImageModel::UpdateAndGetVisibility(
 
 ContentSettingNotificationsImageModel::ContentSettingNotificationsImageModel()
     : ContentSettingSimpleImageModel(
-          ImageType::NOTIFICATIONS,
+          ImageType::kNotifications,
           ContentSettingsType::NOTIFICATIONS,
           true /* image_type_should_notify_accessibility */) {
   SetIcon(ContentSettingsType::NOTIFICATIONS, /*blocked=*/false);
   set_tooltip(
       l10n_util::GetStringUTF16(IDS_NOTIFICATIONS_OFF_EXPLANATORY_TEXT));
+  set_accessibility_string_id(IDS_NOTIFICATIONS_OFF_EXPLANATORY_TEXT);
 }
 
 bool ContentSettingNotificationsImageModel::UpdateAndGetVisibility(
     WebContents* web_contents) {
   set_should_auto_open_bubble(false);
+  set_should_keep_label_expanded(false);
   set_blocked_on_system_level(false);
+  set_explanatory_string_id(0);
 
 #if BUILDFLAG(IS_MAC)
   if (std::optional<webapps::AppId> app_id =
@@ -1206,7 +1466,7 @@ bool ContentSettingNotificationsImageModel::UpdateAndGetVisibility(
         PageSpecificContentSettings::GetForFrame(
             web_contents->GetPrimaryMainFrame());
 
-    const bool is_allowed =
+    const bool are_notifications_allowed =
         content_settings &&
         content_settings->IsContentAllowed(ContentSettingsType::NOTIFICATIONS);
     const bool was_denied_because_of_system_permission =
@@ -1214,21 +1474,74 @@ bool ContentSettingNotificationsImageModel::UpdateAndGetVisibility(
         content_settings
             ->notifications_was_denied_because_of_system_permission();
 
-    const mac_notifications::mojom::PermissionStatus system_permission_status =
-        AppShimRegistry::Get()->GetNotificationPermissionStatusForApp(*app_id);
-
-    // If the system level permission for this app is currently "denied", and
-    // either the chrome level permission was granted (and notifications have
-    // been attempted to be used in this page) or the chrome level permission
-    // just switched from "ask" to "blocked", show the indicator icon.
-    if ((was_denied_because_of_system_permission || is_allowed) &&
+    const AppShimRegistry::NotificationPermissionStatus
+        system_permission_status =
+            AppShimRegistry::Get()->GetNotificationPermissionStatusForApp(
+                *app_id);
+    // `GetNotificationPermissionStatusForApp()` also returns `kNotDetermined`
+    // when no status is stored yet (e.g. for existing installs that have never
+    // requested macOS notification permission). Treat that as `kNotDetermined`
+    // on purpose so the indicator and "Allow" bubble are shown.
+    const bool is_not_determined =
         system_permission_status ==
-            mac_notifications::mojom::PermissionStatus::kDenied) {
+        AppShimRegistry::NotificationPermissionStatus::kNotDetermined;
+    const bool is_unintentional_os_block =
+        system_permission_status ==
+            AppShimRegistry::NotificationPermissionStatus::kPromptPending ||
+        system_permission_status ==
+            AppShimRegistry::NotificationPermissionStatus::kImplicitlyDenied;
+    const bool is_explicit_os_denial =
+        system_permission_status ==
+        AppShimRegistry::NotificationPermissionStatus::kExplicitlyDenied;
+
+    // `are_notifications_allowed` is only set once the current page accesses
+    // notifications (which is when `kExplicitlyDenied` should show a quiet
+    // icon). Check Chrome's origin-level permission directly as well so that:
+    // - for `kNotDetermined` and `is_unintentional_os_block`, the indicator is
+    //   shown before any API call—including in inactive windows and during
+    //   cross-document commits before `PageSpecificContentSettings` is
+    //   populated (avoiding resetting per-tab
+    //   `ContentSettingImageModelStates`); and
+    // - revoking or resetting Chrome-level permission (e.g. via "Don't allow"
+    //   in the bubble or resetting to "Ask" in Page Info / Site Settings)
+    //   immediately hides the indicator even if `are_notifications_allowed` or
+    //   `SetNotificationsWasDeniedBecauseOfSystemPermission()` was set on the
+    //   current page.
+    if ((is_not_determined || is_unintentional_os_block ||
+         (is_explicit_os_denial && (was_denied_because_of_system_permission ||
+                                    are_notifications_allowed))) &&
+        web_app::WebAppNotificationRecoveryController::
+            HasChromeNotificationPermissionForOrigin(web_contents)) {
       SetIcon(ContentSettingsType::NOTIFICATIONS, /*blocked=*/true);
-      // If the chrome level permission was just auto-denied, also popup the
-      // bubble.
-      set_should_auto_open_bubble(was_denied_because_of_system_permission);
+      // UpdateAndGetVisibility() runs on every location bar refresh, and for
+      // multiple models sharing the same tab, so only record once per time
+      // the icon becomes visible in a tab.
+      ContentSettingImageModelStates* states =
+          ContentSettingImageModelStates::Get(web_contents);
+      if (!states->IconShownRecorded(image_type())) {
+        states->SetIconShownRecorded(image_type(), true);
+        base::RecordAction(base::UserMetricsAction(
+            "ContentSettings.Notifications.SystemPermissionIconShown"));
+      }
       set_blocked_on_system_level(true);
+      // If the user explicitly turned off notifications for this app at the
+      // system level (from the system permission prompt or from macOS System
+      // Settings), only show the icon without drawing further attention to it.
+      if (system_permission_status ==
+          AppShimRegistry::NotificationPermissionStatus::kExplicitlyDenied) {
+        return true;
+      }
+      // Otherwise (kNotDetermined, kPromptPending, or kImplicitlyDenied) show
+      // the explanatory label, and keep it expanded until the user has seen the
+      // bubble.
+      // TODO(crbug.com/581969756): Only keep the label expanded and auto-open
+      // the recovery bubble a limited number of times per web app, falling back
+      // to a less aggressive indicator afterwards.
+      set_explanatory_string_id(IDS_NOTIFICATIONS_OFF_EXPLANATORY_TEXT);
+      set_should_keep_label_expanded(true);
+      // If the page was explicitly marked as having notifications blocked by
+      // the system level permission, also popup the bubble.
+      set_should_auto_open_bubble(was_denied_because_of_system_permission);
       return true;
     }
   }
@@ -1240,22 +1553,29 @@ bool ContentSettingNotificationsImageModel::UpdateAndGetVisibility(
   // We shouldn't show the icon unless we're a PWA.
   // TODO(crbug.com/40186737): Allow PermissionRequestManager to identify the
   // correct UI style of a permission prompt.
-  const bool quiet_icon_allowed = web_app::AppBrowserController::IsWebApp(
-      chrome::FindBrowserWithTab(web_contents));
+  const tabs::TabInterface* const tab =
+      tabs::TabInterface::MaybeGetFromContents(web_contents);
+  const BrowserWindowInterface* const browser =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  const web_app::AppBrowserController* const app_controller =
+      browser ? web_app::AppBrowserController::From(browser) : nullptr;
 
-  if (!quiet_icon_allowed || !manager ||
+  // |manager| may be null in tests.
+  if (!app_controller || !manager ||
       !manager->ShouldCurrentRequestUseQuietUI()) {
     return false;
   }
 
-  // |manager| may be null in tests.
   SetIcon(ContentSettingsType::NOTIFICATIONS, /*blocked=*/false);
-  if (permissions::PermissionUiSelector::ShouldSuppressAnimation(
+  // Web app titlebars don't show transient explanatory labels, so rather than
+  // animating in an explanatory label, only show the icon. Unless the quiet UI
+  // was triggered for a reason that calls for minimal UI, also show an
+  // in-product help promo anchored to the icon.
+  if (!permissions::PermissionUiSelector::ShouldSuppressAnimation(
           manager->ReasonForUsingQuietUi())) {
-    set_accessibility_string_id(IDS_NOTIFICATIONS_OFF_EXPLANATORY_TEXT);
-    set_explanatory_string_id(0);
-  } else {
-    set_explanatory_string_id(IDS_NOTIFICATIONS_OFF_EXPLANATORY_TEXT);
+    set_promo_params(user_education::FeaturePromoParams(
+        feature_engagement::kIPHPwaQuietNotificationFeature,
+        app_controller->app_id()));
   }
   return true;
 }
@@ -1263,17 +1583,17 @@ bool ContentSettingNotificationsImageModel::UpdateAndGetVisibility(
 std::unique_ptr<ContentSettingBubbleModel>
 ContentSettingNotificationsImageModel::CreateBubbleModelImpl(
     ContentSettingBubbleModel::Delegate* delegate,
-    WebContents* web_contents) {
+    content::Page& page) {
   if (blocked_on_system_level()) {
 #if BUILDFLAG(IS_MAC)
-    return std::make_unique<ContentSettingNotificationsBubbleModel>(
-        delegate, web_contents);
+    return std::make_unique<ContentSettingNotificationsBubbleModel>(delegate,
+                                                                    page);
 #else
     NOTREACHED();
 #endif
   } else {
-    return std::make_unique<ContentSettingQuietRequestBubbleModel>(
-        delegate, web_contents);
+    return std::make_unique<ContentSettingQuietRequestBubbleModel>(delegate,
+                                                                   page);
   }
 }
 
@@ -1284,7 +1604,7 @@ ContentSettingNotificationsImageModel::CreateBubbleModelImpl(
 ContentSettingProtectedMediaIdentifierImageModel::
     ContentSettingProtectedMediaIdentifierImageModel()
     : ContentSettingSimpleImageModel(
-          ImageType::PROTECTED_MEDIA_IDENTIFIER,
+          ImageType::kProtectedMediaIdentifier,
           ContentSettingsType::PROTECTED_MEDIA_IDENTIFIER,
           /*image_type_should_notify_accessibility=*/true) {}
 
@@ -1327,6 +1647,10 @@ void ContentSettingImageModel::SetIconSize(int icon_size) {
   icon_size_ = icon_size;
 }
 
+ui::ElementIdentifier ContentSettingImageModel::GetElementIdentifier() const {
+  return GetElementIdentifierForType(image_type_);
+}
+
 int ContentSettingImageModel::AccessibilityAnnouncementStringId() const {
   // This method should return `accessibility_string_id_` if it is set.
   // Otherwise `explanatory_string_id_` can be used for an announcement as well.
@@ -1343,49 +1667,23 @@ ContentSettingImageModel::ContentSettingImageModel(
       image_type_should_notify_accessibility_(
           image_type_should_notify_accessibility) {}
 
+ContentSettingImageModel::~ContentSettingImageModel() = default;
+
 std::unique_ptr<ContentSettingBubbleModel>
 ContentSettingImageModel::CreateBubbleModel(
     ContentSettingBubbleModel::Delegate* delegate,
     content::WebContents* web_contents) {
-  DCHECK(web_contents);
-  return CreateBubbleModelImpl(delegate, web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M162);
+  return CreateBubbleModelImpl(delegate, web_contents->GetPrimaryPage());
 }
 
 // static
 std::vector<std::unique_ptr<ContentSettingImageModel>>
 ContentSettingImageModel::GenerateContentSettingImageModels() {
-  // The ordering of the models here influences the order in which icons are
-  // shown in the omnibox.
-  constexpr ImageType kContentSettingImageOrder[] = {
-      ImageType::COOKIES,
-      ImageType::IMAGES,
-      ImageType::JAVASCRIPT,
-      ImageType::POPUPS,
-      ImageType::GEOLOCATION,
-      ImageType::MIXEDSCRIPT,
-      ImageType::PROTOCOL_HANDLERS,
-      ImageType::MEDIASTREAM,
-      ImageType::SENSORS,
-      ImageType::ADS,
-      ImageType::AUTOMATIC_DOWNLOADS,
-      ImageType::MIDI_SYSEX,
-      ImageType::SOUND,
-      ImageType::FRAMEBUST,
-      ImageType::CLIPBOARD_READ_WRITE,
-      ImageType::NOTIFICATIONS,
-      ImageType::STORAGE_ACCESS,
-#if BUILDFLAG(IS_CHROMEOS)
-      ImageType::SMART_CARD,
-#endif
-#if BUILDFLAG(IS_WIN)
-      ImageType::PROTECTED_MEDIA_IDENTIFIER,
-#endif
-  };
-
   std::vector<std::unique_ptr<ContentSettingImageModel>> result;
   for (auto type : kContentSettingImageOrder) {
 #if BUILDFLAG(IS_WIN)
-    if (type == ImageType::PROTECTED_MEDIA_IDENTIFIER &&
+    if (type == ImageType::kProtectedMediaIdentifier &&
         !base::FeatureList::IsEnabled(
             media::kProtectedMediaIdentifierIndicator)) {
       continue;
@@ -1395,6 +1693,18 @@ ContentSettingImageModel::GenerateContentSettingImageModels() {
   }
 
   return result;
+}
+
+// static
+base::span<const ui::ElementIdentifier>
+ContentSettingImageModel::GetAllElementIdentifiers() {
+  static constexpr auto kAllElementIdentifiers = []() consteval {
+    std::array<ui::ElementIdentifier, kContentSettingImageOrder.size()> result;
+    std::ranges::transform(kContentSettingImageOrder, result.begin(),
+                           GetElementIdentifierForType);
+    return result;
+  }();
+  return kAllElementIdentifiers;
 }
 
 // static
@@ -1408,4 +1718,20 @@ size_t ContentSettingImageModel::GetContentSettingImageModelIndexForTesting(
     }
   }
   NOTREACHED();
+}
+
+// static
+bool ContentSettingImageModel::IsLeftHandSideIndicatorEnabled(
+    ImageType image_type) {
+  // Only the permission activity indicators are ever hosted by the dashboard;
+  // every other image type is always a right-hand-side content setting image.
+  switch (image_type) {
+    case ImageType::kMediaStream:
+      return true;
+    case ImageType::kSensors:
+      return base::FeatureList::IsEnabled(
+          content_settings::features::kLeftHandSideSensorActivityIndicators);
+    default:
+      return false;
+  }
 }

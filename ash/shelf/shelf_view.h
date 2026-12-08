@@ -31,7 +31,6 @@
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
-#include "ui/compositor/compositor_metrics_tracker.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/accessible_pane_view.h"
@@ -128,7 +127,7 @@ class ASH_EXPORT ShelfView : public views::AccessiblePaneView,
   int GetSizeOfAppButtons(int count, int button_size);
 
   // Initializes shelf view elements.
-  void Init(views::FocusSearch* focus_search);
+  void Init(std::unique_ptr<views::FocusSearch> focus_search);
 
   // Returns true if we're showing a menu. Note the menu could be either the
   // context menu or the application select menu.
@@ -151,8 +150,9 @@ class ASH_EXPORT ShelfView : public views::AccessiblePaneView,
   bool ShouldShowTooltipForView(const views::View* view) const override;
   bool ShouldHideTooltip(const gfx::Point& cursor_location,
                          views::View* delegate_view) const override;
-  const std::vector<aura::Window*> GetOpenWindowsForView(
-      views::View* view) override;
+  base::expected<aura::Window*, NoPreviewReason> GetPreviewWindowOrShowAppMenu(
+      views::View* view,
+      bool show_app_menu) override;
   std::u16string GetTitleForView(const views::View* view) const override;
   views::View* GetViewForEvent(const ui::Event& event) override;
 
@@ -551,7 +551,8 @@ class ASH_EXPORT ShelfView : public views::AccessiblePaneView,
                 const ShelfID& shelf_id,
                 const gfx::Point& click_point,
                 bool context_menu,
-                ui::mojom::MenuSourceType source_type);
+                ui::mojom::MenuSourceType source_type,
+                bool opened_by_hover = false);
 
   // Callback for MenuRunner.
   // |source| is either a ShelfView or a ShelfAppButton.
@@ -782,16 +783,9 @@ class ASH_EXPORT ShelfView : public views::AccessiblePaneView,
   // be ScrollableShelfView.
   raw_ptr<ShelfButtonDelegate> shelf_button_delegate_ = nullptr;
 
-  // Owned by ScrollableShelfView.
-  raw_ptr<views::FocusSearch, DanglingUntriaged> focus_search_ = nullptr;
+  std::unique_ptr<views::FocusSearch> focus_search_;
 
   std::unique_ptr<FadeInAnimationDelegate> fade_in_animation_delegate_;
-
-  // Tracks the icon move animation.
-  std::optional<ui::ThroughputTracker> move_animation_tracker_;
-
-  // Tracks the icon fade-out animation.
-  std::optional<ui::ThroughputTracker> fade_out_animation_tracker_;
 
   // Called when showing shelf context menu.
   base::RepeatingClosure context_menu_shown_callback_;

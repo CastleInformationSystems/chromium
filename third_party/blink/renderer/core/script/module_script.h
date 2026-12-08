@@ -9,6 +9,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.h"
 #include "third_party/blink/renderer/core/core_export.h"
+#include "third_party/blink/renderer/core/probe/async_task_context.h"
 #include "third_party/blink/renderer/core/script/modulator.h"
 #include "third_party/blink/renderer/core/script/script.h"
 #include "third_party/blink/renderer/platform/bindings/name_client.h"
@@ -67,12 +68,23 @@ class CORE_EXPORT ModuleScript : public Script {
   virtual Vector<ModuleRequest> GetModuleRecordRequests() const;
   virtual ScriptValue Instantiate() const;
 
+  probe::AsyncTaskContext* AsyncTaskContext() { return &async_task_context_; }
+
   [[nodiscard]] ScriptEvaluationResult RunScriptOnScriptStateAndReturnValue(
       ScriptState*,
       ExecuteScriptPolicy =
           ExecuteScriptPolicy::kDoNotExecuteScriptWhenScriptsDisabled,
       V8ScriptRunner::RethrowErrorsOption =
           V8ScriptRunner::RethrowErrorsOption::DoNotRethrow()) override;
+
+  // Evaluates the module with the given import phase. Used by dynamic import
+  // to support import.defer (kDefer phase) which calls V8's
+  // EvaluateForImportDefer instead of Evaluate.
+  [[nodiscard]] ScriptEvaluationResult
+  RunScriptOnScriptStateAndReturnValueWithImportPhase(
+      ScriptState*,
+      V8ScriptRunner::RethrowErrorsOption,
+      v8::ModuleImportPhase phase);
 
   Modulator* SettingsObject() const { return settings_object_.Get(); }
 
@@ -139,6 +151,12 @@ class CORE_EXPORT ModuleScript : public Script {
   WorldSafeV8Reference<v8::Value> error_to_rethrow_;
 
   mutable HashMap<String, KURL> specifier_to_url_cache_;
+
+  // Carries this module's marked `V8ScriptId` (recorded on compilation in
+  // `JSModuleScript::Create` via `DidCompileModuleScript`) to
+  // `ModuleTreeLinker::FetchDescendants`, so descendant static import fetches
+  // inherit this module's provenance in `ScriptAncestryTracker`.
+  probe::AsyncTaskContext async_task_context_;
 };
 
 CORE_EXPORT std::ostream& operator<<(std::ostream&, const ModuleScript&);

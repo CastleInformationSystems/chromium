@@ -39,6 +39,7 @@ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationMetricsUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.OnImageLoadedCallback;
 import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.BackgroundCollection;
 import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.NtpThemeCollectionManager;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -63,7 +64,7 @@ public class NtpThemeMediator {
     private final BottomSheetDelegate mBottomSheetDelegate;
     private final Context mContext;
     private final NtpCustomizationConfigManager mNtpCustomizationConfigManager;
-    private final Callback<@Nullable Bitmap> mOnImageSelectedCallback;
+    private final OnImageLoadedCallback mOnImageSelectedCallback;
     private final NtpThemeDelegate mNtpThemeDelegate;
     private final NtpThemeCollectionManager mNtpThemeCollectionManager;
     private final Profile mProfile;
@@ -79,7 +80,7 @@ public class NtpThemeMediator {
             BottomSheetDelegate delegate,
             NtpCustomizationConfigManager ntpCustomizationConfigManager,
             @Nullable ActivityResultRegistry activityResultRegistry,
-            Callback<@Nullable Bitmap> onImageSelectedCallback,
+            OnImageLoadedCallback onImageSelectedCallback,
             NtpThemeDelegate ntpThemeDelegate,
             NtpThemeCollectionManager ntpThemeCollectionManager) {
         mContext = context;
@@ -123,14 +124,6 @@ public class NtpThemeMediator {
     /** Sets the on click listener for each theme bottom sheet section. */
     @VisibleForTesting
     void setOnClickListenerForAllSection() {
-        if (mActivityResultRegistry != null) {
-            mActivityResultLauncher =
-                    mActivityResultRegistry.register(
-                            UPLOAD_IMAGE_KEY,
-                            new ActivityResultContracts.GetContent(),
-                            this::onUploadImageResult);
-        }
-
         mThemePropertyModel.set(
                 SECTION_ON_CLICK_LISTENER,
                 new Pair<>(DEFAULT, this::handleChromeDefaultSectionClick));
@@ -182,7 +175,7 @@ public class NtpThemeMediator {
             // When a new image is selected, store it and reset any existing crop settings from a
             // previous image.
             NtpCustomizationUtils.getBitmapFromUriAsync(mContext, uri, mOnImageSelectedCallback);
-            mNtpThemeCollectionManager.selectLocalBackgroundImage();
+            mNtpThemeCollectionManager.cancelPendingSelection();
         }
 
         NtpCustomizationMetricsUtils.recordBottomSheetShown(BottomSheetType.UPLOAD_IMAGE);
@@ -191,6 +184,7 @@ public class NtpThemeMediator {
     @VisibleForTesting
     void handleChromeDefaultSectionClick(View view) {
         resetCustomizedTheme();
+        mNtpThemeDelegate.onChromeDefaultClicked();
 
         NtpCustomizationMetricsUtils.recordBottomSheetShown(BottomSheetType.CHROME_DEFAULT);
     }
@@ -199,8 +193,10 @@ public class NtpThemeMediator {
      * Handles clicks on the 'Chrome default' theme section or when the daily update feature is
      * cancelled.
      */
-    private void resetCustomizedTheme() {
-        updateForChoosingDefaultOrChromeColorOption(DEFAULT);
+    @VisibleForTesting
+    void resetCustomizedTheme() {
+        updateTrailingIconVisibilityForSectionType(DEFAULT);
+        mNtpThemeCollectionManager.cancelPendingSelection();
 
         @NtpBackgroundType
         int currentBackgroundType = mNtpCustomizationConfigManager.getBackgroundType();
@@ -208,11 +204,20 @@ public class NtpThemeMediator {
             // We need to update the app's theme when a customized background color is removed.
             mBottomSheetDelegate.onNewColorSelected(/* isDifferentColor= */ true);
         }
-        mNtpCustomizationConfigManager.onBackgroundReset();
+        mNtpCustomizationConfigManager.onBackgroundDataChanged(
+                mContext, /* backgroundData= */ null);
     }
 
     @VisibleForTesting
     void handleUploadAnImageSectionClick(View view) {
+        if (mActivityResultRegistry == null) return;
+
+        mActivityResultLauncher =
+                mActivityResultRegistry.register(
+                        UPLOAD_IMAGE_KEY,
+                        new ActivityResultContracts.GetContent(),
+                        this::onUploadImageResult);
+
         if (mActivityResultLauncher != null) {
             mActivityResultLauncher.launch("image/*");
         }
@@ -241,14 +246,11 @@ public class NtpThemeMediator {
         updateTrailingIconVisibilityForSectionType(imageType);
     }
 
-    /**
-     * Reset custom background info and update trailing icon visibility when the user selects the
-     * default background or a Chrome color.
-     */
+    /** Updates trailing icon visibility when the user selects a Chrome color. */
     @VisibleForTesting
-    void updateForChoosingDefaultOrChromeColorOption(@NtpBackgroundType int sectionType) {
-        updateTrailingIconVisibilityForSectionType(sectionType);
-        mNtpThemeCollectionManager.resetCustomBackground();
+    void onChromeColorSelected() {
+        updateTrailingIconVisibilityForSectionType(CHROME_COLOR);
+        mNtpThemeCollectionManager.cancelPendingSelection();
     }
 
     /**

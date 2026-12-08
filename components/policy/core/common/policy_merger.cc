@@ -7,32 +7,59 @@
 #include <array>
 #include <map>
 #include <set>
+#include <utility>
 
 #include "base/compiler_specific.h"
-#include "build/android_buildflags.h"
 #include "build/build_config.h"
 #include "components/policy/core/common/features.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/policy/policy_constants.h"
 #include "components/strings/grit/components_strings.h"
+#include "extensions/buildflags/buildflags.h"
 
 namespace policy {
 
 namespace {
 
-#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_FUCHSIA) && (!BUILDFLAG(IS_ANDROID) || \
-    BUILDFLAG(IS_DESKTOP_ANDROID))
-constexpr const char* kDictionaryPoliciesToMerge[] = {
+base::flat_set<std::string> GetAllowedDictionaryPolicies() {
+  return {
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+      key::kExtensionSettings,
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #if BUILDFLAG(IS_CHROMEOS)
-    key::kExtensionSettings,       key::kDeviceLoginScreenPowerManagement,
-    key::kKeyPermissions,          key::kPowerManagementIdleSettings,
-    key::kScreenBrightnessPercent, key::kScreenLockDelays,
-#else
-    key::kExtensionSettings,
-#endif  //  BUILDFLAG(IS_CHROMEOS)
-};
-#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_FUCHSIA) &&
-        // (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID))
+      key::kDeviceLoginScreenPowerManagement,
+      key::kKeyPermissions,
+      key::kPowerManagementIdleSettings,
+      key::kScreenBrightnessPercent,
+      key::kScreenLockDelays,
+#endif  // BUILDFLAG(IS_CHROMEOS)
+  };
+}
+
+void FinalizeMergedEntry(PolicyMap::Entry* policy,
+                         base::Value merged_value,
+                         bool allow_user_cloud_policy_merging) {
+  PolicyMap::Entry primary_conflict = policy->DeepCopy();
+  policy->set_value(std::move(merged_value));
+  policy->ClearConflicts();
+  policy->AddConflictingPolicy(std::move(primary_conflict));
+  policy->source = POLICY_SOURCE_MERGED;
+
+  const PolicyMap::Entry& primary_entry = policy->conflicts.back().entry();
+  for (size_t i = 0; i < policy->conflicts.size(); ++i) {
+    PolicyMap::EntryConflict& conflict = policy->conflicts[i];
+    if (conflict.conflict_type() == PolicyMap::ConflictType::Supersede) {
+      continue;
+    }
+    const bool was_merged =
+        (i + 1 == policy->conflicts.size()) ||
+        PolicyMerger::EntriesCanBeMerged(conflict.entry(), primary_entry,
+                                         allow_user_cloud_policy_merging);
+    if (was_merged) {
+      conflict.SetConflictType(PolicyMap::ConflictType::Merged);
+    }
+  }
+}
 
 }  // namespace
 
@@ -41,6 +68,9 @@ bool PolicyMerger::EntriesCanBeMerged(
     const PolicyMap::Entry& entry_1,
     const PolicyMap::Entry& entry_2,
     const bool is_user_cloud_merging_enabled) {
+  if (!entry_1.value_unsafe() || !entry_2.value_unsafe())
+    return false;
+
   if (entry_1.value_unsafe()->type() != entry_2.value_unsafe()->type())
     return false;
 
@@ -145,7 +175,7 @@ void PolicyListMerger::DoMerge(PolicyMap::Entry* policy) const {
   };
   std::set<const base::Value*, decltype(compare_value_ptr)> duplicates(
       compare_value_ptr);
-  bool value_changed = false;
+  bool merged = false;
 
   for (const base::Value& val :
        policy->value(base::Value::Type::LIST)->GetList()) {
@@ -160,6 +190,10 @@ void PolicyListMerger::DoMerge(PolicyMap::Entry* policy) const {
   for (const auto& it : policy->conflicts) {
     if (!PolicyMerger::EntriesCanBeMerged(it.entry(), *policy,
                                           AllowUserCloudPolicyMerging())) {
+      if (!it.entry().value(base::Value::Type::LIST)) {
+        policy->AddMessage(PolicyMap::MessageType::kWarning,
+                           IDS_POLICY_LIST_MERGING_WRONG_POLICY_TYPE_SPECIFIED);
+      }
       continue;
     }
 
@@ -171,34 +205,28 @@ void PolicyListMerger::DoMerge(PolicyMap::Entry* policy) const {
       merged_values.push_back(&val);
     }
 
-    value_changed = true;
+    merged = true;
   }
 
-  auto new_conflict = policy->DeepCopy();
-  if (value_changed) {
-    base::ListValue new_value;
-    for (const base::Value* it : merged_values)
-      new_value.Append(it->Clone());
-
-    policy->set_value(base::Value(std::move(new_value)));
+  if (!merged) {
+    return;
   }
-  policy->ClearConflicts();
-  policy->AddConflictingPolicy(std::move(new_conflict));
-  policy->source = POLICY_SOURCE_MERGED;
+
+  base::ListValue new_value;
+  for (const base::Value* it : merged_values) {
+    new_value.Append(it->Clone());
+  }
+
+  FinalizeMergedEntry(policy, base::Value(std::move(new_value)),
+                      AllowUserCloudPolicyMerging());
 }
 
 PolicyDictionaryMerger::PolicyDictionaryMerger(
     base::flat_set<std::string> policies_to_merge)
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA) || \
-    (BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOP_ANDROID))
-    : policies_to_merge_(std::move(policies_to_merge)){}
-#else
     : policies_to_merge_(std::move(policies_to_merge)),
-      allowed_policies_(std::begin(kDictionaryPoliciesToMerge),
-                        std::end(kDictionaryPoliciesToMerge)) {
-}
-#endif
-      PolicyDictionaryMerger::~PolicyDictionaryMerger() = default;
+      allowed_policies_(GetAllowedDictionaryPolicies()) {}
+
+PolicyDictionaryMerger::~PolicyDictionaryMerger() = default;
 
 void PolicyDictionaryMerger::Merge(PolicyMap* policies) const {
   DCHECK(policies);
@@ -267,13 +295,19 @@ void PolicyDictionaryMerger::DoMerge(PolicyMap::Entry* policy,
       });
 
   base::DictValue merged_dictionary;
-  bool value_changed = false;
+  bool merged = false;
 
   // Merges all the keys from the policies from different sources.
   for (const auto* it : policies) {
     if (it != policy && !PolicyMerger::EntriesCanBeMerged(
-                            *it, *policy, AllowUserCloudPolicyMerging()))
+                            *it, *policy, AllowUserCloudPolicyMerging())) {
+      if (!it->value(base::Value::Type::DICT)) {
+        policy->AddMessage(
+            PolicyMap::MessageType::kWarning,
+            IDS_POLICY_DICTIONARY_MERGING_WRONG_POLICY_TYPE_SPECIFIED);
+      }
       continue;
+    }
 
     const base::DictValue* dict =
         it->value(base::Value::Type::DICT)->GetIfDict();
@@ -285,16 +319,15 @@ void PolicyDictionaryMerger::DoMerge(PolicyMap::Entry* policy,
       merged_dictionary.Set(key, val.Clone());
     }
 
-    value_changed |= it != policy;
+    merged |= it != policy;
   }
 
-  auto new_conflict = policy->DeepCopy();
-  if (value_changed)
-    policy->set_value(base::Value(std::move(merged_dictionary)));
+  if (!merged) {
+    return;
+  }
 
-  policy->ClearConflicts();
-  policy->AddConflictingPolicy(std::move(new_conflict));
-  policy->source = POLICY_SOURCE_MERGED;
+  FinalizeMergedEntry(policy, base::Value(std::move(merged_dictionary)),
+                      AllowUserCloudPolicyMerging());
 }
 
 void PolicyGroupMerger::Merge(PolicyMap* policies) const {

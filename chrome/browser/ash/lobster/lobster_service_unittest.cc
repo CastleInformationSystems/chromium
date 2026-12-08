@@ -9,10 +9,12 @@
 
 #include "ash/constants/ash_pref_names.h"
 #include "ash/public/cpp/lobster/lobster_system_state.h"
+#include "base/files/file_path.h"
 #include "base/test/task_environment.h"
 #include "chrome/browser/ash/lobster/mock/mock_snapper_provider.h"
 #include "chrome/browser/ash/lobster/mock_lobster_system_state_provider.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/test/base/chrome_ash_test_base.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
@@ -20,9 +22,13 @@
 #include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/editor_menu/public/cpp/editor_consent_status.h"
 #include "components/account_id/account_id.h"
+#include "components/metrics/metrics_state_manager.h"
+#include "components/metrics/startup_visibility.h"
+#include "components/metrics/test/test_enabled_state_provider.h"
 #include "components/user_manager/fake_user_manager.h"
 #include "components/user_manager/scoped_user_manager.h"
 #include "components/user_manager/user_names.h"
+#include "components/variations/service/test_variations_service.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
@@ -33,6 +39,18 @@ class LobsterServiceTest : public ChromeAshTestBase {
   ~LobsterServiceTest() override = default;
 
   void SetUp() override {
+    metrics_state_manager_ = metrics::MetricsStateManager::Create(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        &metrics_enabled_state_provider_,
+        /*backup_registry_key=*/std::wstring(),
+        /*user_data_dir=*/base::FilePath(),
+        metrics::StartupVisibility::kUnknown);
+    variations_service_ = std::make_unique<variations::TestVariationsService>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        metrics_state_manager_.get());
+    TestingBrowserProcess::GetGlobal()->SetVariationsService(
+        variations_service_.get());
+
     ChromeAshTestBase::SetUp();
     ASSERT_TRUE(profile_manager_.SetUp());
 
@@ -41,10 +59,10 @@ class LobsterServiceTest : public ChromeAshTestBase {
     testing_profile_ = profile_manager_.CreateTestingProfile("profile");
     ash::AnnotatedAccountId::Set(testing_profile_.get(), user->GetAccountId());
     lobster_service_ = std::make_unique<LobsterService>(
-        std::make_unique<MockSnapperProvider>(), testing_profile_.get(),
-        base::BindRepeating([]() {
-          return TestingBrowserProcess::GetGlobal()->variations_service();
-        }));
+        TestingBrowserProcess::GetGlobal()->variations_service(),
+        testing_profile_.get(),
+        IdentityManagerFactory::GetForProfile(testing_profile_.get()),
+        std::make_unique<MockSnapperProvider>());
   }
 
   void TearDown() override {
@@ -53,6 +71,9 @@ class LobsterServiceTest : public ChromeAshTestBase {
     testing_profile_ = nullptr;
     profile_manager_.DeleteAllTestingProfiles();
     fake_user_manager_.Reset();
+    TestingBrowserProcess::GetGlobal()->SetVariationsService(nullptr);
+    variations_service_.reset();
+    metrics_state_manager_.reset();
   }
 
   TestingProfile* profile() { return testing_profile_; }
@@ -69,6 +90,11 @@ class LobsterServiceTest : public ChromeAshTestBase {
   }
 
  private:
+  metrics::TestEnabledStateProvider metrics_enabled_state_provider_{
+      /*consent=*/false,
+      /*enabled=*/false};
+  std::unique_ptr<metrics::MetricsStateManager> metrics_state_manager_;
+  std::unique_ptr<variations::TestVariationsService> variations_service_;
   raw_ptr<TestingProfile> testing_profile_ = nullptr;
   TestingProfileManager profile_manager_;
   std::unique_ptr<LobsterService> lobster_service_;

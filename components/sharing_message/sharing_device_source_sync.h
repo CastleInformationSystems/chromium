@@ -35,8 +35,7 @@ class SharingDeviceSourceSync : public SharingDeviceSource,
   std::optional<SharingTargetDeviceInfo> GetDeviceByGuid(
       const std::string& guid) override;
   std::vector<SharingTargetDeviceInfo> GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::EnabledFeatures required_feature)
-      override;
+      syncer::DeviceInfo::SharingFeature required_feature) override;
 
   // syncer::DeviceInfoTracker::Observer:
   void OnDeviceInfoChange() override;
@@ -51,17 +50,14 @@ class SharingDeviceSourceSync : public SharingDeviceSource,
   // Called by |local_device_info_provider_| when it is ready.
   void OnLocalDeviceInfoProviderReady();
 
-  // Deduplicates devices based on their full name. For devices with duplicate
-  // full names, only the most recently updated device is returned. All devices
-  // are renamed to either their short name if that one is unique, or their full
-  // name otherwise. The returned list is sorted in (not strictly) descending
-  // order by last_updated_timestamp.
-  std::vector<SharingTargetDeviceInfo> ConvertAndDeduplicateDevices(
+  // Converts `devices` to `SharingTargetDeviceInfo` using their display names,
+  // sorted in descending order by `last_updated_timestamp`.
+  std::vector<SharingTargetDeviceInfo> ConvertDevices(
       std::vector<const syncer::DeviceInfo*> devices) const;
 
   std::vector<const syncer::DeviceInfo*> FilterDeviceCandidates(
       std::vector<const syncer::DeviceInfo*> devices,
-      sync_pb::SharingSpecificFields::EnabledFeatures required_feature) const;
+      syncer::DeviceInfo::SharingFeature required_feature) const;
 
   raw_ptr<syncer::SyncService> sync_service_;
   raw_ptr<syncer::LocalDeviceInfoProvider> local_device_info_provider_;

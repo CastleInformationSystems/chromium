@@ -10,12 +10,12 @@
 
 #include "base/android/jni_string.h"
 #include "base/compiler_specific.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/trace_event/trace_event_impl.h"  // no-presubmit-check
 #include "base/trace_event/trace_id_helper.h"
 #include "base/trace_event/typed_macros.h"
 #include "base/tracing_buildflags.h"
+#include "third_party/jni_zero/default_conversions.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"  // no-presubmit-check nogncheck
 #include "third_party/perfetto/protos/perfetto/config/chrome/chrome_config.gen.h"  // nogncheck
 
@@ -89,10 +89,7 @@ static void JNI_TraceEvent_RegisterEnabledObserver(JNIEnv* env) {
 }
 
 static bool JNI_TraceEvent_ViewHierarchyDumpEnabled(JNIEnv* env) {
-  static const unsigned char* enabled =
-      TRACE_EVENT_API_GET_CATEGORY_GROUP_ENABLED(
-          kAndroidViewHierarchyTraceCategory);
-  return *enabled;
+  return TRACE_EVENT_CATEGORY_ENABLED(kAndroidViewHierarchyTraceCategory);
 }
 
 static void JNI_TraceEvent_InitViewHierarchyDump(
@@ -110,26 +107,24 @@ static void JNI_TraceEvent_InitViewHierarchyDump(
       });
 }
 
-static int64_t JNI_TraceEvent_StartActivityDump(
-    JNIEnv* env,
-    const base::android::JavaRef<jstring>& name,
-    int64_t dump_proto_ptr) {
+static int64_t JNI_TraceEvent_StartActivityDump(JNIEnv* env,
+                                                const std::string& name,
+                                                int64_t dump_proto_ptr) {
   auto* dump = reinterpret_cast<perfetto::protos::pbzero::AndroidViewDump*>(
       dump_proto_ptr);
   auto* activity = dump->add_activity();
-  activity->set_name(ConvertJavaStringToUTF8(env, name));
+  activity->set_name(name);
   return reinterpret_cast<int64_t>(activity);
 }
 
-static void JNI_TraceEvent_AddViewDump(
-    JNIEnv* env,
-    int32_t id,
-    int32_t parent_id,
-    bool is_shown,
-    bool is_dirty,
-    const base::android::JavaRef<jstring>& class_name,
-    const base::android::JavaRef<jstring>& resource_name,
-    int64_t activity_proto_ptr) {
+static void JNI_TraceEvent_AddViewDump(JNIEnv* env,
+                                       int32_t id,
+                                       int32_t parent_id,
+                                       bool is_shown,
+                                       bool is_dirty,
+                                       const std::string& class_name,
+                                       const std::string& resource_name,
+                                       int64_t activity_proto_ptr) {
   auto* activity = reinterpret_cast<perfetto::protos::pbzero::AndroidActivity*>(
       activity_proto_ptr);
   auto* view = activity->add_view();
@@ -137,8 +132,8 @@ static void JNI_TraceEvent_AddViewDump(
   view->set_parent_id(parent_id);
   view->set_is_shown(is_shown);
   view->set_is_dirty(is_dirty);
-  view->set_class_name(ConvertJavaStringToUTF8(env, class_name));
-  view->set_resource_name(ConvertJavaStringToUTF8(env, resource_name));
+  view->set_class_name(class_name);
+  view->set_resource_name(resource_name);
 }
 
 namespace {
@@ -202,8 +197,7 @@ static void JNI_TraceEvent_InstantAndroidIPC(
       });
 }
 
-static void JNI_TraceEvent_InstantAndroidToolbar(JNIEnv* env,
-                                                 int32_t block_reason,
+static void JNI_TraceEvent_InstantAndroidToolbar(int32_t block_reason,
                                                  int32_t allow_reason,
                                                  int32_t snapshot_diff) {
   using AndroidToolbar = perfetto::protos::pbzero::AndroidToolbar;
@@ -227,8 +221,7 @@ static void JNI_TraceEvent_InstantAndroidToolbar(JNIEnv* env,
       });
 }
 
-static void JNI_TraceEvent_WebViewStartupTotalFactoryInit(JNIEnv* env,
-                                                          int64_t start_time_ms,
+static void JNI_TraceEvent_WebViewStartupTotalFactoryInit(int64_t start_time_ms,
                                                           int64_t duration_ms) {
   auto t = perfetto::ThreadTrack::Current();
   TRACE_EVENT_BEGIN("android_webview.timeline",
@@ -238,8 +231,7 @@ static void JNI_TraceEvent_WebViewStartupTotalFactoryInit(JNIEnv* env,
                   TimeTicks() + Milliseconds(start_time_ms + duration_ms));
 }
 
-static void JNI_TraceEvent_WebViewStartupStage1(JNIEnv* env,
-                                                int64_t start_time_ms,
+static void JNI_TraceEvent_WebViewStartupStage1(int64_t start_time_ms,
                                                 int64_t duration_ms) {
   auto t = perfetto::ThreadTrack::Current();
   TRACE_EVENT_BEGIN("android_webview.timeline",
@@ -250,7 +242,6 @@ static void JNI_TraceEvent_WebViewStartupStage1(JNIEnv* env,
 }
 
 static void JNI_TraceEvent_WebViewStartupFirstInstance(
-    JNIEnv* env,
     int64_t start_time_ms,
     int64_t duration_ms,
     bool included_global_startup) {
@@ -271,8 +262,7 @@ static void JNI_TraceEvent_WebViewStartupFirstInstance(
                   TimeTicks() + Milliseconds(start_time_ms + duration_ms));
 }
 
-static void JNI_TraceEvent_WebViewStartupNotFirstInstance(JNIEnv* env,
-                                                          int64_t start_time_ms,
+static void JNI_TraceEvent_WebViewStartupNotFirstInstance(int64_t start_time_ms,
                                                           int64_t duration_ms) {
   auto t = perfetto::ThreadTrack::Current();
   TRACE_EVENT_BEGIN("android_webview.timeline",
@@ -283,7 +273,6 @@ static void JNI_TraceEvent_WebViewStartupNotFirstInstance(JNIEnv* env,
 }
 
 static void JNI_TraceEvent_WebViewStartupStartChromiumLocked(
-    JNIEnv* env,
     int64_t start_time_ms,
     int64_t duration_ms,
     int32_t start_call_site,
@@ -312,8 +301,7 @@ static void JNI_TraceEvent_WebViewStartupStartChromiumLocked(
                   TimeTicks() + Milliseconds(start_time_ms + duration_ms));
 }
 
-static void JNI_TraceEvent_StartupActivityStart(JNIEnv* env,
-                                                int64_t activity_id,
+static void JNI_TraceEvent_StartupActivityStart(int64_t activity_id,
                                                 int64_t start_time_ms) {
   TRACE_EVENT_INSTANT(
       "interactions", "Startup.ActivityStart",
@@ -325,8 +313,7 @@ static void JNI_TraceEvent_StartupActivityStart(JNIEnv* env,
       });
 }
 
-static void JNI_TraceEvent_StartupLaunchCause(JNIEnv* env,
-                                              int64_t activity_id,
+static void JNI_TraceEvent_StartupLaunchCause(int64_t activity_id,
                                               int64_t start_time_ms,
                                               int32_t cause) {
   using Startup = perfetto::protos::pbzero::StartUp;
@@ -401,24 +388,15 @@ static void JNI_TraceEvent_StartupLaunchCause(JNIEnv* env,
       });
 }
 
-static void JNI_TraceEvent_StartupTimeToFirstVisibleContent2(
-    JNIEnv* env,
-    int64_t activity_id,
-    int64_t start_time_ms,
-    int64_t duration_ms) {
+static void JNI_TraceEvent_StartupTimeToFirstFrame2(int64_t start_time_ms,
+                                                    int64_t duration_ms) {
   [[maybe_unused]] const perfetto::Track track(
       base::trace_event::GetNextGlobalTraceId(),
       perfetto::ProcessTrack::Current());
-  TRACE_EVENT_BEGIN(
-      "interactions,startup", "Startup.TimeToFirstVisibleContent2", track,
-      TimeTicks() + Milliseconds(start_time_ms),
-      [&](perfetto::EventContext ctx) {
-        auto* start_up = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>()
-                             ->set_startup();
-        start_up->set_activity_id(activity_id);
-      });
+  TRACE_EVENT_BEGIN("startup", "Startup.Android.Cold.TimeToFirstFrame2", track,
+                    TimeTicks() + Milliseconds(start_time_ms));
 
-  TRACE_EVENT_END("interactions,startup", track,
+  TRACE_EVENT_END("startup", track,
                   TimeTicks() + Milliseconds(start_time_ms + duration_ms));
 }
 
@@ -484,7 +462,7 @@ static void JNI_TraceEvent_BeginToplevel(
       });
 }
 
-static void JNI_TraceEvent_EndToplevel(JNIEnv* env) {
+static void JNI_TraceEvent_EndToplevel() {
   TRACE_EVENT_END(internal::kToplevelTraceCategory);
 }
 
@@ -500,7 +478,7 @@ static void JNI_TraceEvent_StartAsync(
       });
 }
 
-static void JNI_TraceEvent_FinishAsync(JNIEnv* env, int64_t jid) {
+static void JNI_TraceEvent_FinishAsync(int64_t jid) {
   TRACE_EVENT_END(internal::kJavaTraceCategory,
                   perfetto::Track(static_cast<uint64_t>(jid)));
 }

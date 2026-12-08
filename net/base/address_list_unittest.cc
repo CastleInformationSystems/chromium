@@ -144,7 +144,6 @@ TEST(AddressListTest, CreateFromIPAddressList) {
 
   AddressList test_list =
       AddressList::CreateFromIPAddressList(ip_list, std::move(aliases));
-  std::string canonical_name;
   EXPECT_THAT(test_list.dns_aliases(), UnorderedElementsAre(kCanonicalName));
   EXPECT_EQ(std::size(tests), test_list.size());
 }
@@ -274,6 +273,18 @@ TEST(AddressListTest, DeduplicatePreservesOrder) {
     address_list.Deduplicate();
     EXPECT_EQ(address_list.endpoints(), expected);
   } while (std::next_permutation(permutation.begin(), permutation.end()));
+}
+
+TEST(AddressListTest, CopyWithPortPreservesScopeId) {
+  IPEndPoint endpoint(
+      IPAddress(0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1), 0,
+      /*scope_id=*/10);
+  AddressList list(endpoint);
+
+  AddressList copied = AddressList::CopyWithPort(list, 443);
+  ASSERT_EQ(1u, copied.size());
+  EXPECT_EQ(443, copied[0].port());
+  EXPECT_EQ(std::optional<uint32_t>(10), copied[0].scope_id());
 }
 
 }  // namespace

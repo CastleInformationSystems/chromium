@@ -14,6 +14,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -37,6 +38,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_utils.h"
 #include "extensions/browser/extension_host.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/test_extension_registry_observer.h"
@@ -310,31 +312,6 @@ INSTANTIATE_TEST_SUITE_P(All,
                          ExtensionContentSettingsApiTestWithClipboard,
                          ::testing::Bool());
 
-class ExtensionContentSettingsApiTestWithContextType
-    : public ExtensionContentSettingsApiTest,
-      public testing::WithParamInterface<ContextType> {
- public:
-  ExtensionContentSettingsApiTestWithContextType()
-      : ExtensionContentSettingsApiTest(GetParam()) {}
-  ~ExtensionContentSettingsApiTestWithContextType() override = default;
-  ExtensionContentSettingsApiTestWithContextType(
-      const ExtensionContentSettingsApiTestWithContextType&) = delete;
-  ExtensionContentSettingsApiTestWithContextType& operator=(
-      const ExtensionContentSettingsApiTestWithContextType&) = delete;
-};
-
-// Android only supports MV3 and later, therefore don't need to test for
-// persistent background context.
-#if !BUILDFLAG(IS_ANDROID)
-INSTANTIATE_TEST_SUITE_P(PersistentBackground,
-                         ExtensionContentSettingsApiTestWithContextType,
-                         ::testing::Values(ContextType::kPersistentBackground));
-#endif
-
-INSTANTIATE_TEST_SUITE_P(ServiceWorker,
-                         ExtensionContentSettingsApiTestWithContextType,
-                         ::testing::Values(ContextType::kServiceWorker));
-
 IN_PROC_BROWSER_TEST_P(ExtensionContentSettingsApiTestWithClipboard, Standard) {
   CheckContentSettingsDefault();
 
@@ -360,7 +337,26 @@ IN_PROC_BROWSER_TEST_P(ExtensionContentSettingsApiTestWithClipboard, Standard) {
   CheckContentSettingsDefault();
 }
 
-IN_PROC_BROWSER_TEST_P(ExtensionContentSettingsApiTestWithContextType,
+// Tests that content settings controlled by an extension are removed when
+// the extension is blocklisted.
+IN_PROC_BROWSER_TEST_F(ExtensionContentSettingsApiTest,
+                       SettingsRemovedOnBlocklist) {
+  CheckContentSettingsDefault();
+
+  static constexpr char kExtensionPath[] = "content_settings/standard";
+  ASSERT_TRUE(RunExtensionTest(kExtensionPath, {.extension_url = "test.html"}))
+      << message_;
+  CheckContentSettingsSet();
+
+  // Blocklist the extension.
+  extension_registrar()->BlocklistExtensionForTest(last_loaded_extension_id());
+
+  // Content settings should be reset to default while the extension is
+  // blocklisted.
+  CheckContentSettingsDefault();
+}
+
+IN_PROC_BROWSER_TEST_F(ExtensionContentSettingsApiTest,
                        UnsupportedDefaultSettings) {
   const char kExtensionPath[] = "content_settings/unsupporteddefaultsettings";
   EXPECT_TRUE(RunExtensionTest(kExtensionPath)) << message_;
@@ -368,8 +364,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContentSettingsApiTestWithContextType,
 
 // Tests if an extension clearing content settings for one content type leaves
 // the others unchanged.
-IN_PROC_BROWSER_TEST_P(ExtensionContentSettingsApiTestWithContextType,
-                       ClearProperlyGranular) {
+IN_PROC_BROWSER_TEST_F(ExtensionContentSettingsApiTest, ClearProperlyGranular) {
   const char kExtensionPath[] = "content_settings/clearproperlygranular";
   EXPECT_TRUE(RunExtensionTest(kExtensionPath)) << message_;
 }
@@ -416,7 +411,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionContentSettingsApiTest,
       << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(ExtensionContentSettingsApiTestWithContextType,
+IN_PROC_BROWSER_TEST_F(ExtensionContentSettingsApiTest,
                        EmbeddedSettingsMetric) {
   base::HistogramTester histogram_tester;
   const char kExtensionPath[] = "content_settings/embeddedsettingsmetric";

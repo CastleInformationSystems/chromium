@@ -10,16 +10,33 @@
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
+#include "build/build_config.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/ai_mode_button_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/contextual_search/contextual_search_metrics_recorder.h"
 #include "components/contextual_search/contextual_search_service.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
+#include "components/contextual_tasks/public/features.h"
 #include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
+#include "components/lens/lens_features.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
+#include "components/omnibox/common/omnibox_features.h"
+#include "components/prefs/pref_service.h"
+#include "components/search/search.h"
+#include "third_party/blink/public/common/features_generated.h"
+#include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/l10n/l10n_util.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
+#endif
 
 namespace {
 constexpr base::FeatureState DISABLED = base::FEATURE_DISABLED_BY_DEFAULT;
@@ -30,37 +47,155 @@ namespace omnibox {
 
 namespace internal {
 
+// If enabled, shows the omnibox suggestions in the popup in WebUI.
+BASE_FEATURE(kWebUIOmniboxPopup, ENABLED);
+
 // If enabled, Omnibox popup will transition to AI-Mode with the compose-box
 // panel taking up the whole of the popup, covering the location bar completely.
-BASE_FEATURE(kWebUIOmniboxAimPopup, DISABLED);
+BASE_FEATURE(kWebUIOmniboxAimPopup, ENABLED);
+
+// If enabled, the Omnibox Popup will enable a different UI state when on a
+// webpage.
+BASE_FEATURE(kWebUIOmniboxSimplification, ENABLED);
+
+// If enabled, then both the input row and suggestions dropdown (in the Omnibox)
+// will be rendered using the WebUI stack (i.e. the cutout for the location bar
+// will be removed).
+BASE_FEATURE(kWebUIOmniboxFullPopup, DISABLED);
+
+// Safety guard: if enabled, and a screen reader is detected the first time the
+// full WebUI omnibox state is queried (i.e. at startup), the full WebUI omnibox
+// popup is not used for the remainder of the session, even if
+// `kWebUIOmniboxFullPopup` is enabled.
+BASE_FEATURE(kDisableFullWebuiOmniboxForScreenreaderUsers, DISABLED);
+
+bool IsWebUIOmniboxFullPopupEnabled() {
+  if (!base::FeatureList::IsEnabled(internal::kWebUIOmniboxFullPopup)) {
+    return false;
+  }
+  if (base::FeatureList::IsEnabled(
+          internal::kDisableFullWebuiOmniboxForScreenreaderUsers)) {
+    // Latched on first use, so that the full WebUI omnibox state stays
+    // consistent for the whole session even if a screen reader is started or
+    // stopped later on.
+    static const bool kScreenReaderActiveAtStartup =
+        ui::AXPlatform::GetInstance().IsScreenReaderActive();
+    if (kScreenReaderActiveAtStartup) {
+      return false;
+    }
+  }
+  return true;
+}
 
 }  // namespace internal
 
 constexpr base::FeatureParam<AddContextButtonVariant>::Option
     kAddContextButtonVariantOptions[] = {
         {AddContextButtonVariant::kBelowResults, "below_results"},
-        {AddContextButtonVariant::kAboveResults, "above_results"},
         {AddContextButtonVariant::kInline, "inline"}};
 
 // Configures the placement of the "Add Context" button in the Omnibox popup.
 const base::FeatureParam<AddContextButtonVariant>
     kWebUIOmniboxAimPopupAddContextButtonVariantParam{
-        &internal::kWebUIOmniboxAimPopup, "Omnibox_AddContextButtonVariant",
-        AddContextButtonVariant::kBelowResults, &kAddContextButtonVariantOptions};
+        &internal::kWebUIOmniboxSimplification,
+        "Omnibox_AddContextButtonVariant",
+        AddContextButtonVariant::kBelowResults,
+        &kAddContextButtonVariantOptions};
+// If true, hides the "Add Context" button in the "classic" popup.
+const base::FeatureParam<bool> kHideClassicContextButton{
+    &internal::kWebUIOmniboxSimplification, "Omnibox_HideClassicContextButton",
+    false};
+
 // When enabled, clicking aim button in omnibox always navigates directly to
 // g.com/aimode, e.g. instead of opening the AI Mode popup
 // (`omnibox::internal::kWebUIOmniboxAimPopup`).
 BASE_FEATURE(kAiModeEntryPointAlwaysNavigates, DISABLED);
+BASE_FEATURE(kOmniboxEverywhereFre, ENABLED);
+// Controls the maximum number of impressions for Stage 1 (Intro Modal) of the
+// Omnibox Everywhere First Run Experience.
+const base::FeatureParam<int> kOmniboxEverywhereFreMaxIntroImpressionsParam{
+    &kOmniboxEverywhereFre, "MaxIntroImpressions", 2};
+// Controls the maximum number of impressions for Stage 2 (Shortcut Setup Chin)
+// of the Omnibox Everywhere First Run Experience once a hotkey is configured.
+const base::FeatureParam<int>
+    kOmniboxEverywhereFreMaxShortcutSetupImpressionsParam{
+        &kOmniboxEverywhereFre, "MaxShortcutSetupImpressions", 1};
+// Controls the maximum number of impressions for Stage 3 (Shortcut Reminder
+// Chin) of the Omnibox Everywhere First Run Experience.
+const base::FeatureParam<int>
+    kOmniboxEverywhereFreMaxShortcutReminderImpressionsParam{
+        &kOmniboxEverywhereFre, "MaxShortcutReminderImpressions", 3};
 // If enabled, disables caret color animation for the WebUI Omnibox AIM popup.
 BASE_FEATURE(kWebUIOmniboxDisableCaretColorAnimation, ENABLED);
 // If enabled, there will no longer be animation when opening the WebUI Omnibox
 // AIM popup.
 BASE_FEATURE(kWebUIOmniboxAimPopupDisableAnimation, DISABLED);
-// If enabled, removes the cutout for the location bar and fills the entire
-// popup content with the WebUI WebView.
-BASE_FEATURE(kWebUIOmniboxFullPopup, DISABLED);
-// If enabled, shows the omnibox suggestions in the popup in WebUI.
-BASE_FEATURE(kWebUIOmniboxPopup, DISABLED);
+// Enables the double click mechanism of sending selection set by
+// passing click events through the WebView.
+BASE_FEATURE(kWebUIOmniboxFullPopupDoubleClick, ENABLED);
+// If enabled, enables OmniboxEverywhere popup triggered by shortcut.
+BASE_FEATURE(kOmniboxEverywhere, DISABLED);
+// If enabled, defers creating the Omnibox Everywhere status tray icon and
+// context menu during `Profile` initialization until browser startup is
+// complete.
+BASE_FEATURE(kOmniboxEverywhereDeferStatusIcon, ENABLED);
+// Kill switch. If enabled, Omnibox Everywhere drags its window from
+// WebContentsDelegate::PreHandleMouseEvent() on all platforms. If disabled,
+// it falls back to the legacy Aura pre-target handler and macOS HTCAPTION.
+BASE_FEATURE(kOmniboxEverywherePreHandleMouseDrag, ENABLED);
+// If enabled, shows the Send Feedback item in OmniboxEverywhere menus for
+// dogfooders/teamfooders (targeted via g/loomnibox-dogfood and
+// g/loomnibox-teamfood).
+BASE_FEATURE(kOmniboxEverywhereDogfoodFeedback, DISABLED);
+// If enabled, submitting a query with screenshots attached in Omnibox
+// Everywhere opens the result in a new browser window aligned with the
+// Omnibox Everywhere popup.
+BASE_FEATURE(kOmniboxEverywhereScreenshotNewWindow, ENABLED);
+// Controls the width of the new browser window opened for screenshot queries in
+// Omnibox Everywhere.
+const base::FeatureParam<int> kOmniboxEverywhereScreenshotNewWindowWidthParam{
+    &kOmniboxEverywhereScreenshotNewWindow, "WindowWidth", 800};
+// Controls the height of the new browser window opened for screenshot queries
+// in Omnibox Everywhere.
+const base::FeatureParam<int> kOmniboxEverywhereScreenshotNewWindowHeightParam{
+    &kOmniboxEverywhereScreenshotNewWindow, "WindowHeight", 800};
+// Controls the upward vertical offset of the new browser window relative to
+// the Omnibox Everywhere popup's top edge.
+const base::FeatureParam<int>
+    kOmniboxEverywhereScreenshotNewWindowVerticalOffsetParam{
+        &kOmniboxEverywhereScreenshotNewWindow, "VerticalOffset", 200};
+// Controls multiline searchbox support in OmniboxEverywhere.
+const base::FeatureParam<bool> kOmniboxEverywhereMultilineParam{
+    &kOmniboxEverywhere, "Multiline", true};
+// Controls keeping the searchbox single line during inline autocomplete in
+// OmniboxEverywhere.
+const base::FeatureParam<bool>
+    kOmniboxEverywhereSingleLineOnInlineAutocompleteParam{
+        &kOmniboxEverywhere, "SingleLineOnInlineAutocomplete", true};
+// Controls showing the profile picker menu on profile avatar click in
+// OmniboxEverywhere.
+const base::FeatureParam<bool> kOmniboxEverywhereProfilePickerParam{
+    &kOmniboxEverywhere, "ProfilePicker", true};
+// Controls showing most visited tiles in OmniboxEverywhere.
+const base::FeatureParam<bool> kOmniboxEverywhereMostVisitedParam{
+    &kOmniboxEverywhere, "MostVisited", true};
+// Controls whether small Loomnibox (408px width) is enabled.
+const base::FeatureParam<bool> kOmniboxEverywhereSmallLoomniboxParam{
+    &kOmniboxEverywhere, "smallLoomnibox", false};
+// Controls whether dynamic sizing is enabled for OmniboxEverywhere.
+const base::FeatureParam<bool> kOmniboxEverywhereDynamicSizingParam{
+    &kOmniboxEverywhere, "DynamicSizing", true};
+// Controls the expanded content width (680 or 600) when DynamicSizing is
+// enabled.
+const base::FeatureParam<int> kOmniboxEverywhereDynamicSizingWidthParam{
+    &kOmniboxEverywhere, "DynamicSizingWidth", 680};
+// Controls whether small (14px) font size is enabled for OmniboxEverywhere.
+const base::FeatureParam<bool> kOmniboxEverywhereSmallFontParam{
+    &kOmniboxEverywhere, "SmallFont", true};
+
+// Controls showing titles under most visited tiles in OmniboxEverywhere.
+const base::FeatureParam<bool> kOmniboxEverywhereMostVisitedShowTitleParam{
+    &kOmniboxEverywhere, "MostVisitedShowTitle", true};
 // Enables the WebUI for omnibox suggestions without modifying the popup UI.
 BASE_FEATURE(kWebUIOmniboxPopupDebug, DISABLED);
 // Enables side-by-side comparison omnibox suggestions in WebUI and Views.
@@ -69,6 +204,19 @@ const base::FeatureParam<bool> kWebUIOmniboxPopupDebugSxSParam{
 // If enabled, the WebUIOmniboxPopup controls its own selection state instead of
 // following that of the OmniboxEditModel.
 BASE_FEATURE(kWebUIOmniboxPopupSelectionControl, DISABLED);
+
+// If enabled, animates the caret in the omnibox.
+BASE_FEATURE(kOmniboxAnimatedCaret, ENABLED);
+
+// If enabled, enables energy effect in the omnibox.
+BASE_FEATURE(kEnergyEffectInOmnibox, ENABLED);
+
+// If enabled, the Ai Mode button will be dynamically shown in the omnibox.
+BASE_FEATURE(kWebUIOmniboxDynamicAiModeButton, ENABLED);
+
+// If enabled, prevents closing the AIM popup while file chooser is open.
+// Disabled due to focus restoration and popup deactivation issues.
+BASE_FEATURE(kOmniboxKeepOpenOnFileSelection, DISABLED);
 
 // Decodes a proto object from its serialized Base64 string representation.
 // Returns true if decoding and parsing succeed, false otherwise.
@@ -99,24 +247,21 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
   default_config.mutable_entry_point()->set_num_page_load_animations(3);
 
   auto* composebox = default_config.mutable_composebox();
-  composebox->set_close_by_escape(kCloseComposeboxByEscape.Get());
-  composebox->set_close_by_click_outside(kCloseComposeboxByClickOutside.Get());
 
   auto* image_upload = composebox->mutable_image_upload();
-  image_upload->set_enable_webp_encoding(false);
   image_upload->set_downscale_max_image_size(1500000);
   image_upload->set_downscale_max_image_width(1600);
   image_upload->set_downscale_max_image_height(1600);
   image_upload->set_image_compression_quality(40);
   image_upload->set_mime_types_allowed(
       "image/avif,image/bmp,image/jpeg,image/png,image/webp,image/heif,image/"
-      "heic");
+      "heic,.heic,.heif");
 
   auto* attachment_upload = composebox->mutable_attachment_upload();
-  attachment_upload->set_max_size_bytes(200000000);
+  // File upload size limit: 100 MiB.
+  attachment_upload->set_max_size_bytes(100 * 1024 * 1024);
   attachment_upload->set_mime_types_allowed(".pdf,application/pdf");
 
-  composebox->set_max_num_files(kMaxNumFiles.Get());
   composebox->set_input_placeholder_text(
       l10n_util::GetStringUTF8(IDS_NTP_COMPOSE_PLACEHOLDER_TEXT));
   composebox->set_is_pdf_upload_enabled(true);
@@ -183,8 +328,14 @@ bool ShouldShowAimContextMenuOption(Profile* profile) {
 
   const auto* aim_eligibility_service =
       AimEligibilityServiceFactory::GetForProfile(profile);
+  const auto* ai_mode_button_service =
+      AiModeButtonServiceFactory::GetForProfile(profile);
+  const auto* template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile);
   const bool is_aim_entrypoint_enabled =
-      OmniboxFieldTrial::IsAimOmniboxEntrypointEnabled(aim_eligibility_service);
+      OmniboxFieldTrial::IsAimOmniboxEntrypointEnabled(aim_eligibility_service,
+                                                       ai_mode_button_service,
+                                                       template_url_service);
 
   if (is_aim_entrypoint_enabled) {
     return true;
@@ -196,8 +347,75 @@ bool ShouldShowAimContextMenuOption(Profile* profile) {
   return is_aim_context_entrypoint_enabled;
 }
 
+bool IsWebUIOmniboxPopupEnabled() {
+  return base::FeatureList::IsEnabled(internal::kWebUIOmniboxPopup);
+}
+
+bool ShouldUseWebUIOmniboxFullHandler() {
+  return internal::IsWebUIOmniboxFullPopupEnabled() &&
+         base::FeatureList::IsEnabled(
+             omnibox::kWebUISearchboxWithoutModelController);
+}
+
+bool IsWebUIOmniboxInBrowserViewEnabled() {
+  return internal::IsWebUIOmniboxFullPopupEnabled() &&
+         kWebUIOmniboxFullPopupUseBrowserView.Get();
+}
+
+bool ShouldHostUnboundedOmniboxInLocationBar() {
+  // TODO(crbug.com/584371333): WebUILocationBar doesn't host the omnibox in
+  // the location bar yet.
+  // The page needs HTMLElement.showUnboundedElement() to pop its dropdown out
+  // of the location bar. Without it the dropdown would be clipped.
+  return internal::IsWebUIOmniboxFullPopupEnabled() &&
+         kWebUIOmniboxFullPopupHostUnboundedInLocationBar.Get() &&
+         base::FeatureList::IsEnabled(blink::features::kUnboundedElement);
+}
+
 bool IsAimPopupFeatureEnabled() {
   return base::FeatureList::IsEnabled(internal::kWebUIOmniboxAimPopup);
+}
+
+bool IsWebUIOmniboxDynamicAnimationEnabled() {
+  return base::FeatureList::IsEnabled(kWebUIOmniboxDynamicAiModeButton) &&
+         kWebUIOmniboxDynamicAnimation.Get();
+}
+
+bool IsWebUIOmniboxDynamicColorSchemeEnabled() {
+  return base::FeatureList::IsEnabled(kWebUIOmniboxDynamicAiModeButton) &&
+         kWebUIOmniboxDynamicColorScheme.Get();
+}
+
+bool ShouldDrawAimShadowInWebUI() {
+  return internal::IsWebUIOmniboxFullPopupEnabled() &&
+         base::FeatureList::IsEnabled(kOmniboxAimWebUIShadow);
+}
+
+bool ShouldDrawFullPopupShadowInWebUI() {
+  // In the location bar the page fills the location bar, so it reserves no
+  // shadow padding. The popped-out dropdown draws its own shadow in CSS.
+  return base::FeatureList::IsEnabled(kOmniboxFullWebUIShadow) &&
+         !ShouldHostUnboundedOmniboxInLocationBar();
+}
+
+bool ShouldDeferAimShowUntilVisualStateReady() {
+  return base::FeatureList::IsEnabled(
+      internal::IsWebUIOmniboxFullPopupEnabled()
+          ? kOmniboxAimDeferShowUntilVisualStateReadyWithFullWebUI
+          : kOmniboxAimDeferShowUntilVisualStateReady);
+}
+
+bool ShouldApplyAimHeightWorkarounds() {
+  return base::FeatureList::IsEnabled(
+      internal::IsWebUIOmniboxFullPopupEnabled()
+          ? kOmniboxAimHeightWorkaroundsWithFullWebUI
+          : kOmniboxAimHeightWorkarounds);
+}
+
+bool ShouldAimEvictOnHide() {
+  return base::FeatureList::IsEnabled(internal::IsWebUIOmniboxFullPopupEnabled()
+                                          ? kOmniboxAimEvictOnHideWithFullWebUI
+                                          : kOmniboxAimEvictOnHide);
 }
 
 bool IsAimPopupEnabled(Profile* profile) {
@@ -210,7 +428,48 @@ bool IsAimPopupEnabled(Profile* profile) {
   }
 
   auto* aim_service = AimEligibilityServiceFactory::GetForProfile(profile);
-  return aim_service && aim_service->IsFuseboxEligible();
+  return aim_service && aim_service->IsAimEligible() &&
+         aim_service->IsFuseboxEligible();
+}
+
+bool ShouldCreateAimPopupPresenter(Profile* profile) {
+  if (!IsAimPopupFeatureEnabled()) {
+    return false;
+  }
+  if (!base::FeatureList::IsEnabled(kOmniboxAimPopupRequireEligibility)) {
+    return true;
+  }
+  return IsAimPopupEnabled(profile);
+}
+
+bool IsOmniboxEverywhereEligible(Profile* profile) {
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+  if (!profile || profile->IsOffTheRecord()) {
+    return false;
+  }
+
+  if (!base::FeatureList::IsEnabled(kOmniboxEverywhere)) {
+    return false;
+  }
+
+  return search::DefaultSearchProviderIsGoogle(
+      TemplateURLServiceFactory::GetForProfile(profile));
+#else
+  return false;
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+}
+
+bool IsOmniboxEverywhereEnabled(Profile* profile) {
+  if (!IsOmniboxEverywhereEligible(profile)) {
+    return false;
+  }
+
+  if (g_browser_process && g_browser_process->local_state()) {
+    return g_browser_process->local_state()->GetBoolean(
+        omnibox_everywhere::prefs::kOmniboxEverywhereEnabled);
+  }
+
+  return true;
 }
 
 bool IsContentSharingEnabled(
@@ -252,6 +511,33 @@ bool IsDeepSearchEnabled(Profile* profile) {
          aim_eligibility_service->IsDeepSearchEligible();
 }
 
+bool AreContextualTasksEligible(Profile* profile) {
+#if !BUILDFLAG(IS_ANDROID)
+  if (!profile) {
+    return false;
+  }
+
+  if (!lens::features::IsLensSidePanelUnificationEnabled() ||
+      !contextual_tasks::IsContextualTasksUIEnabled()) {
+    return false;
+  }
+
+  if (!lens::features::IsLensSidePanelUnificationAllowSignedOut()) {
+    auto* ui_service =
+        contextual_tasks::ContextualTasksUiServiceFactory::GetForBrowserContext(
+            profile);
+    if (!ui_service || !ui_service->IsSignedInToBrowserWithValidCredentials() ||
+        !ui_service->CookieJarContainsPrimaryAccount()) {
+      return false;
+    }
+  }
+
+  return true;
+#else
+  return false;
+#endif
+}
+
 std::unique_ptr<
     contextual_search::ContextualSearchContextController::ConfigParams>
 CreateQueryControllerConfigParams() {
@@ -263,27 +549,16 @@ CreateQueryControllerConfigParams() {
   return config_params;
 }
 
-const base::FeatureParam<bool> kCloseComposeboxByClickOutside(
-    &internal::kWebUIOmniboxAimPopup,
-    "CloseComposeboxByClickOutside",
-    true);
-const base::FeatureParam<bool> kCloseComposeboxByEscape(
-    &internal::kWebUIOmniboxAimPopup,
-    "CloseComposeboxByEscape",
-    true);
 const base::FeatureParam<std::string>
     kConfigParam(&internal::kWebUIOmniboxAimPopup, "Omnibox_ConfigParam", "");
 const base::FeatureParam<bool> kContextMenuEnableMultiTabSelection(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ContextMenuEnableMultiTabSelection",
-    false);
+    true);
 const base::FeatureParam<int> kContextMenuMaxTabSuggestions(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ContextMenuMaxTabSuggestions",
     3);
-const base::FeatureParam<int> kMaxNumFiles(&internal::kWebUIOmniboxAimPopup,
-                                           "MaxNumFiles",
-                                           10);
 const base::FeatureParam<bool> kShowComposeboxImageSuggestions(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowComposeboxImageSuggestions",
@@ -303,30 +578,19 @@ const base::FeatureParam<bool> kShowContextMenu(
 const base::FeatureParam<bool> kShowContextMenuDescription(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowContextMenuDescription",
-    true);
+    false);
 const base::FeatureParam<bool> kShowContextMenuTabPreviews(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowContextMenuTabPreviews",
     true);
 const base::FeatureParam<bool> kShowLensSearchChip(
-    &internal::kWebUIOmniboxAimPopup,
+    &internal::kWebUIOmniboxSimplification,
     "Omnibox_ShowLensSearchChip",
-    true);
-const base::FeatureParam<bool> kAddTabUploadDelayOnRecentTabChipClick(
-    &internal::kWebUIOmniboxAimPopup,
-    "Omnibox_AddTabUploadDelayOnRecentTabChipClick",
-    true);
-const base::FeatureParam<bool> kShowRecentTabChip(
-    &internal::kWebUIOmniboxAimPopup,
-    "Omnibox_ShowRecentTabChip",
-    true);
+    false);
 const base::FeatureParam<bool> kShowSmartCompose(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowSmartCompose",
-    false);
-const base::FeatureParam<bool> kShowSubmit(&internal::kWebUIOmniboxAimPopup,
-                                           "ShowSubmit",
-                                           true);
+    true);
 const base::FeatureParam<bool> kShowToolsAndModels(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowToolsAndModels",
@@ -335,24 +599,30 @@ const base::FeatureParam<bool> kShowContextMenuHeaders(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowContextMenuHeaders",
     true);
-const base::FeatureParam<bool> kShowVoiceSearchInSteadyComposebox(
-    &internal::kWebUIOmniboxAimPopup,
-    "ShowVoiceSearchInSteadyComposebox",
-    true);
-const base::FeatureParam<bool> kShowVoiceSearchInExpandedComposebox(
-    &internal::kWebUIOmniboxAimPopup,
-    "ShowVoiceSearchInExpandedComposebox",
-    true);
-// TODO(b/481079194): Remove `kAutoSubmitVoiceSearchQuery` and the code that
-// respects its disabled state.
-const base::FeatureParam<bool> kAutoSubmitVoiceSearchQuery(
-    &internal::kWebUIOmniboxAimPopup,
-    "Omnibox_AutoSubmitVoiceSearchQuery",
-    true);
-const base::FeatureParam<bool> kEnableContextDragAndDrop(
-    &internal::kWebUIOmniboxAimPopup,
-    "EnableContextDragAndDrop",
-    true);
+const base::FeatureParam<bool> kContextButtonHasBackground{
+    &internal::kWebUIOmniboxSimplification,
+    "Omnibox_ContextButtonHasBackground", true};
+const base::FeatureParam<bool> kContextButtonShapeIsOblong{
+    &internal::kWebUIOmniboxSimplification,
+    "Omnibox_ContextButtonShapeIsOblong", true};
+const base::FeatureParam<bool> kContextButtonShowSuggestionLabel{
+    &internal::kWebUIOmniboxSimplification,
+    "Omnibox_ContextButtonShowSuggestionLabel", false};
+const base::FeatureParam<bool> kWebUIOmniboxFullPopupUseBrowserView{
+    &internal::kWebUIOmniboxFullPopup, "Omnibox_UseBrowserView", false};
+const base::FeatureParam<bool> kWebUIOmniboxFullPopupHostUnboundedInLocationBar{
+    &internal::kWebUIOmniboxFullPopup, "Omnibox_HostUnboundedInLocationBar",
+    false};
+const base::FeatureParam<bool> kWebUIOmniboxFullPopupMultiline{
+    &internal::kWebUIOmniboxFullPopup, "Omnibox_Multiline", false};
+const base::FeatureParam<bool> kWebUIOmniboxFullPopupDogfoodFeedback{
+    &internal::kWebUIOmniboxFullPopup, "Omnibox_DogfoodFeedback", false};
+const base::FeatureParam<int> kWebUIOmniboxFullPopupSnapshotCacheSize{
+    &internal::kWebUIOmniboxFullPopup, "Omnibox_SnapshotCacheSize", 10};
+const base::FeatureParam<bool> kWebUIOmniboxDynamicAnimation{
+    &kWebUIOmniboxDynamicAiModeButton, "Omnibox_DynamicAnimation", true};
+const base::FeatureParam<bool> kWebUIOmniboxDynamicColorScheme{
+    &kWebUIOmniboxDynamicAiModeButton, "Omnibox_DynamicColorScheme", true};
 
 FeatureConfig::FeatureConfig() : config(GetNTPComposeboxConfig()) {}
 

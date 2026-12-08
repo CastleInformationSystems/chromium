@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/base_paths.h"
 #include "base/bits.h"
 #include "base/check.h"
 #include "base/check_op.h"
@@ -25,11 +26,11 @@
 #include "base/feature_visitor.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/files/memory_mapped_file.h"
 #include "base/lazy_instance.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/path_service.h"
 #include "base/rand_util.h"
@@ -64,7 +65,33 @@ base::MemoryMappedFile* g_mapped_snapshot = nullptr;
 
 #if defined(V8_USE_EXTERNAL_STARTUP_DATA)
 std::optional<gin::V8SnapshotFileType> g_snapshot_file_type;
+#if BUILDFLAG(IS_WIN)
+std::optional<bool> g_use_module_dir_for_v8_files;
 #endif
+#endif
+
+base::debug::CrashKeySize ToCrashKeySize(v8::CrashKeySize size) {
+  switch (size) {
+    case v8::CrashKeySize::Size32:
+      return base::debug::CrashKeySize::Size32;
+    case v8::CrashKeySize::Size64:
+      return base::debug::CrashKeySize::Size64;
+    case v8::CrashKeySize::Size256:
+      return base::debug::CrashKeySize::Size256;
+    case v8::CrashKeySize::Size1024:
+      return base::debug::CrashKeySize::Size1024;
+  }
+  NOTREACHED();
+}
+
+v8::CrashKey AllocateCrashKey(const char key[], v8::CrashKeySize size) {
+  return base::debug::AllocateCrashKeyString(key, ToCrashKeySize(size));
+}
+
+void SetCrashKey(v8::CrashKey key, std::string_view value) {
+  base::debug::SetCrashKeyString(static_cast<base::debug::CrashKeyString*>(key),
+                                 value);
+}
 
 bool GenerateEntropy(unsigned char* buffer, size_t amount) {
   base::RandBytes(
@@ -79,8 +106,8 @@ bool GenerateEntropy(unsigned char* buffer, size_t amount) {
 void GetMappedFileData(base::MemoryMappedFile* mapped_file,
                        v8::StartupData* data) {
   if (mapped_file) {
-    data->data = reinterpret_cast<const char*>(mapped_file->data());
-    data->raw_size = static_cast<int>(mapped_file->length());
+    data->data = reinterpret_cast<const char*>(mapped_file->bytes().data());
+    data->raw_size = static_cast<int>(mapped_file->bytes().size());
   } else {
     data->data = nullptr;
     data->raw_size = 0;
@@ -136,6 +163,26 @@ void GetV8FilePath(const char* file_name, base::FilePath* path_out) {
   base::FilePath data_path;
   bool r = base::PathService::Get(base::DIR_ASSETS, &data_path);
   DCHECK(r);
+
+#if BUILDFLAG(IS_WIN)
+  // When running a dynamically patched module from a subdirectory, DIR_MODULE
+  // differs from DIR_ASSETS. Prefer the snapshot bundled with the module if
+  // present, falling back to the base assets directory otherwise. Cache the
+  // decision so all V8 files in the process resolve from the same directory.
+  base::FilePath module_path;
+  if (base::PathService::Get(base::DIR_MODULE, &module_path)) {
+    if (!g_use_module_dir_for_v8_files.has_value()) {
+      g_use_module_dir_for_v8_files =
+          module_path != data_path &&
+          base::PathExists(module_path.AppendASCII(file_name));
+    }
+    if (*g_use_module_dir_for_v8_files) {
+      *path_out = module_path.AppendASCII(file_name);
+      return;
+    }
+  }
+#endif  // BUILDFLAG(IS_WIN)
+
   *path_out = data_path.AppendASCII(file_name);
 #endif
 }
@@ -230,7 +277,7 @@ class V8FeatureVisitor : public base::FeatureVisitor {
  public:
   void Visit(const std::string& feature_name,
              base::FeatureList::OverrideState override_state,
-             const std::map<std::string, std::string>& params,
+             const base::FieldTrialParams& params,
              const std::string& trial_name,
              const std::string& group_name) override {
     std::string_view feature_name_view(feature_name);
@@ -299,11 +346,7 @@ void SetFlags(IsolateHolder::ScriptMode mode,
 // However, some features must be shipped from the blink side because they add
 // new globals, which requires updating web tests that cannot be skipped (to
 // safeguard against accidentally breaking the web).
-void SetDefaultEnabledFeatureFlags() {
-  SetV8Flags("--js-float16array");
-  SetV8Flags("--js-explicit-resource-management");
-  SetV8Flags("--js-regexp-escape");
-}
+void SetDefaultEnabledFeatureFlags() {}
 
 // Sets feature controlled V8 flags.
 void SetFeatureFlags() {
@@ -385,9 +428,6 @@ void SetFeatureFlags() {
       features::kV8ExperimentalRegexpEngine,
       "--enable-experimental-regexp-engine-on-excessive-backtracks",
       "--no-enable-experimental-regexp-engine-on-excessive-backtracks");
-  SetV8FlagsIfOverridden(features::kV8ExternalMemoryAccountedInGlobalLimit,
-                         "--external-memory-accounted-in-global-limit",
-                         "--no-external-memory-accounted-in-global-limit");
   SetV8FlagsIfOverridden(features::kV8TurboFastApiCalls,
                          "--turbo-fast-api-calls", "--no-turbo-fast-api-calls");
   SetV8FlagsIfOverridden(features::kV8MegaDomIC, "--mega-dom-ic",
@@ -396,6 +436,9 @@ void SetFeatureFlags() {
   SetV8FlagsIfOverridden(features::kV8ConcurrentMaglevHighPriorityThreads,
                          "--concurrent-maglev-high-priority-threads",
                          "--no-concurrent-maglev-high-priority-threads");
+  if (base::FeatureList::IsEnabled(features::kV8MaxValidPolymorphicMapCount)) {
+    SetV8FlagsFormatted("--max-valid-polymorphic-map-count=10");
+  }
   if (base::FeatureList::IsEnabled(features::kV8MemoryReducer)) {
     SetV8FlagsFormatted("--memory-reducer-gc-count=%i",
                         features::kV8MemoryReducerGCCount.Get());
@@ -486,9 +529,7 @@ void SetFeatureFlags() {
       base::FeatureList::IsEnabled(
           features::kV8SlowHistogramsCodeMemoryWriteProtection) ||
       base::FeatureList::IsEnabled(features::kV8SlowHistogramsSparkplug) ||
-      base::FeatureList::IsEnabled(
-          features::kV8SlowHistogramsSparkplugAndroid) ||
-      base::FeatureList::IsEnabled(features::kV8SlowHistogramsNoTurbofan);
+      base::FeatureList::IsEnabled(features::kV8SlowHistogramsSparkplugAndroid);
   if (any_slow_histograms_alias) {
     SetV8Flags("--slow-histograms");
   } else {
@@ -500,25 +541,14 @@ void SetFeatureFlags() {
                          "--ignition-elide-redundant-tdz-checks",
                          "--no-ignition-elide-redundant-tdz-checks");
 
-  SetV8FlagsIfOverridden(features::kV8UseLibmTrigFunctions,
-                         "--use-libm-trig-functions",
-                         "--no-use-libm-trig-functions");
-
   SetV8FlagsIfOverridden(features::kV8UseOriginalMessageForStackTrace,
                          "--use-original-message-for-stack-trace",
                          "--no-use-original-message-for-stack-trace");
 
   // JavaScript language features.
-  SetV8FlagsIfOverridden(features::kJavaScriptRegExpModifiers,
-                         "--js-regexp-modifiers", "--no-js-regexp-modifiers");
   SetV8FlagsIfOverridden(features::kJavaScriptImportAttributes,
                          "--harmony-import-attributes",
                          "--no-harmony-import-attributes");
-  SetV8FlagsIfOverridden(features::kJavaScriptRegExpDuplicateNamedGroups,
-                         "--js-regexp-duplicate-named-groups",
-                         "--no-js-duplicate-named-groups");
-  SetV8FlagsIfOverridden(features::kJavaScriptPromiseTry, "--js-promise-try",
-                         "--no-js-promise-try");
 
   // WebAssembly features (currently none).
 }
@@ -553,6 +583,8 @@ void V8Initializer::Initialize(IsolateHolder::ScriptMode mode,
   // Set this early on as some initialization steps, such as the initialization
   // of the virtual memory cage, already use V8's random number generator.
   v8::V8::SetEntropySource(&GenerateEntropy);
+
+  v8::V8::SetCrashKeyCallbacks(&AllocateCrashKey, &SetCrashKey);
 
 #if defined(V8_USE_EXTERNAL_STARTUP_DATA)
   if (g_mapped_snapshot) {
@@ -606,7 +638,9 @@ void V8Initializer::Initialize(IsolateHolder::ScriptMode mode,
   // The V8 sandbox is guaranteed to be large enough to host the pool.
   CHECK(pool_base);
   partition_alloc::internal::PartitionAddressSpace::InitConfigurablePool(
-      pool_base, pool_size);
+      pool_base, pool_size,
+      sandbox_address_space->ActiveMemoryProtectionKey().value_or(
+          partition_alloc::internal::kInvalidPkey));
   // TODO(saelo) maybe record the size of the Pool into UMA.
 #endif  // V8_ENABLE_SANDBOX
 
@@ -692,6 +726,20 @@ base::FilePath V8Initializer::GetSnapshotFilePath(
   return path;
 }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_WIN)
+// static
+base::FilePath V8Initializer::GetV8FilePathForTesting(const char* file_name) {
+  base::FilePath path;
+  GetV8FilePath(file_name, &path);
+  return path;
+}
+
+// static
+void V8Initializer::ResetV8FilePathForTesting() {
+  g_use_module_dir_for_v8_files.reset();
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 V8SnapshotFileType GetLoadedSnapshotFileType() {
   DCHECK(g_snapshot_file_type.has_value());

@@ -4,6 +4,7 @@
 
 #include "components/services/storage/dom_storage/sqlite/map_entries_table.h"
 
+#include "base/metrics/histogram_functions.h"
 #include "base/types/expected_macros.h"
 #include "components/services/storage/dom_storage/sqlite/sqlite_database_macros.h"
 #include "components/services/storage/dom_storage/sqlite/sqlite_database_utils.h"
@@ -72,7 +73,7 @@ DbStatus MapEntriesTable::UpdateMap(
   // If `clear_all_first` is set, delete all entries for this map.
   if (map_update.clear_all_first) {
     DB_RETURN_IF_ERROR(DeleteMap(map_id));
-  } else {
+  } else if (!map_update.keys_to_delete.empty()) {
     // Delete the specified keys.
     constexpr const char kDeleteEntry[] =
         "DELETE FROM map_entries WHERE map_id = ? AND key = ?";
@@ -88,6 +89,10 @@ DbStatus MapEntriesTable::UpdateMap(
     }
   }
 
+  if (map_update.entries_to_add.empty()) {
+    return DbStatus::OK();
+  }
+
   // Insert or replace entries.
   constexpr const char kInsertOrReplaceEntry[] =
       "INSERT OR REPLACE INTO map_entries("
@@ -98,10 +103,27 @@ DbStatus MapEntriesTable::UpdateMap(
       database_->GetCachedStatement(SQL_FROM_HERE, kInsertOrReplaceEntry));
   insert_statement.BindInt64(0, map_id);
 
-  for (const auto& entry : map_update.entries_to_add) {
+  for (auto& entry : map_update.entries_to_add) {
     insert_statement.BindBlob(1, std::move(entry.key));
 
+    const size_t original_size = entry.value.size();
     CompressedValue compressed = Compress(std::move(entry.value));
+
+    // Record compression histograms only when compression was attempted
+    // (value >= kMinimumCompressionSize).
+    if (original_size >= kMinimumCompressionSize.InBytes()) {
+      base::UmaHistogramPercentage(
+          "Storage.DomStorage.Compression.Ratio",
+          static_cast<int>(100.0 * compressed.data.size() / original_size));
+      base::UmaHistogramCounts10M(
+          compressed.type != CompressionType::kUncompressed
+              ? "Storage.DomStorage.Compression.PrecompressionValueSize."
+                "Compressed"
+              : "Storage.DomStorage.Compression.PrecompressionValueSize."
+                "Uncompressed",
+          original_size);
+    }
+
     insert_statement.BindInt(2, static_cast<int>(compressed.type));
     insert_statement.BindBlob(3, std::move(compressed.data));
 

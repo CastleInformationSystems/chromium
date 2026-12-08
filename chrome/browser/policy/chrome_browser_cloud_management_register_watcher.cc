@@ -37,6 +37,8 @@ ChromeBrowserCloudManagementRegisterWatcher::
 
 RegisterResult ChromeBrowserCloudManagementRegisterWatcher::
     WaitUntilCloudPolicyEnrollmentFinished() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
   BrowserDMTokenStorage* token_storage = BrowserDMTokenStorage::Get();
 
   if (token_storage->RetrieveEnrollmentToken().empty())
@@ -51,7 +53,7 @@ RegisterResult ChromeBrowserCloudManagementRegisterWatcher::
     // |register_result_| has been set only if the enrollment has finished.
     // And it must be failed if it's finished without a DM token which is
     // checked above. Show the error message directly.
-    DCHECK(!register_result_.value());
+    CHECK(!register_result_.value(), base::NotFatalUntil::M162);
 
     if (!token_storage->ShouldDisplayErrorMessageOnFailure()) {
       return RegisterResult::kEnrollmentFailedSilentlyBeforeDialogDisplayed;
@@ -108,11 +110,13 @@ RegisterResult ChromeBrowserCloudManagementRegisterWatcher::
 }
 
 bool ChromeBrowserCloudManagementRegisterWatcher::IsDialogShowing() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return (dialog_ && dialog_->IsShowing()) || run_loop_.running();
 }
 
 void ChromeBrowserCloudManagementRegisterWatcher::
     SetDialogCreationCallbackForTesting(DialogCreationCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   test_create_dialog_callback_ = std::move(callback);
 }
 

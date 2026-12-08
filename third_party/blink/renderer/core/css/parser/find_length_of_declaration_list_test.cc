@@ -109,6 +109,10 @@ TEST_P(FindLengthOfDeclarationListTest, NoSubBlocksAccepted) {
   EXPECT_FALSE(BlockAccepted(".a { --nested-rule: nope; }"));
   EXPECT_FALSE(BlockAccepted("--foo: []"));
   EXPECT_FALSE(BlockAccepted("--foo: {}"));
+  EXPECT_FALSE(BlockAccepted("@apply --m1;"));
+  EXPECT_FALSE(BlockAccepted("@apply --m1 { color: green; }"));
+  // Unquoted @ (e.g. in URLs) is not supported and will cause fallback.
+  EXPECT_FALSE(BlockAccepted("background: url(foo@2x.png)"));
 }
 
 TEST_P(FindLengthOfDeclarationListTest, NoCommentsAccepted) {
@@ -134,6 +138,8 @@ TEST_P(FindLengthOfDeclarationListTest, String) {
   EXPECT_TRUE(BlockAccepted("--foo: '}'"));
   EXPECT_TRUE(BlockAccepted("--foo: '[]'"));
   EXPECT_TRUE(BlockAccepted("--foo: '/* comment */'"));
+  EXPECT_TRUE(BlockAccepted("--foo: \"@apply --m1;\""));
+  EXPECT_TRUE(BlockAccepted("--foo: '@apply --m1;'"));
 
   EXPECT_TRUE(BlockAccepted("--foo: \"this is fine\" 'it really is'"));
   EXPECT_FALSE(BlockAccepted("--foo: \"don't\" } \"accept'this!\""));
@@ -161,31 +167,31 @@ TEST_P(FindLengthOfDeclarationListTest, IgnoringDangerousAfterBlock) {
 TEST_P(FindLengthOfDeclarationListTest, NonASCII) {
   // Non-ASCII long after the block should not matter.
   EXPECT_EQ(10u, FindLengthOfDeclarationList(
-                     String::FromUTF8("--foo: bar}                   ❤️")));
+                     String::FromUtf8("--foo: bar}                   ❤️")));
 
   // We should also support these characters inside the block itself.
-  EXPECT_TRUE(BlockAccepted(String::FromUTF8("--foo: \"❤️\"")));
-  EXPECT_TRUE(BlockAccepted(String::FromUTF8("font-family: 😊")));
+  EXPECT_TRUE(BlockAccepted(String::FromUtf8("--foo: \"❤️\"")));
+  EXPECT_TRUE(BlockAccepted(String::FromUtf8("font-family: 😊")));
 
   // Also make sure we don't simply _ignore_ the top UTF-16 byte;
   // these two characters become 01 7B and 7B 01 depending on
   // endianness, and should _not_ match as { (which is 0x7B).
-  EXPECT_TRUE(BlockAccepted(String::FromUTF8("--fooŻ笁: value")));
+  EXPECT_TRUE(BlockAccepted(String::FromUtf8("--fooŻ笁: value")));
 }
 
 TEST_P(FindLengthOfDeclarationListTest, NewlineInString) {
   // Newlines are invalid in strings (they will produce “bad string tokens”,
   // which immediately ends the string), so we give up here.
-  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: \"\n\"")));
-  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: '\n'")));
-  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: \"\r\"")));
-  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: '\r'")));
-  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: \"\f\"")));
-  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--foo: '\f'")));
-  EXPECT_FALSE(BlockAccepted(String::FromUTF8("--longer-than-16: \"\n\"")));
+  EXPECT_FALSE(BlockAccepted("--foo: \"\n\""));
+  EXPECT_FALSE(BlockAccepted("--foo: '\n'"));
+  EXPECT_FALSE(BlockAccepted("--foo: \"\r\""));
+  EXPECT_FALSE(BlockAccepted("--foo: '\r'"));
+  EXPECT_FALSE(BlockAccepted("--foo: \"\f\""));
+  EXPECT_FALSE(BlockAccepted("--foo: '\f'"));
+  EXPECT_FALSE(BlockAccepted("--longer-than-16: \"\n\""));
 
   // However, newlines in general are allowed.
-  EXPECT_TRUE(BlockAccepted(String::FromUTF8("--foo: 'bar'\n--bar: 'foo'\n")));
+  EXPECT_TRUE(BlockAccepted("--foo: 'bar'\n--bar: 'foo'\n"));
 }
 
 #endif  // SIMD

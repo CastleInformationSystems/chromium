@@ -9,6 +9,7 @@
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/mock_hats_service.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -17,12 +18,17 @@
 #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_version.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/signin/public/base/signin_switches.h"
+#include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/user_education/webui/mock_whats_new_storage_service.h"
 #include "components/user_education/webui/whats_new_registry.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_contents_factory.h"
+#include "content/public/test/web_contents_tester.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -34,22 +40,7 @@ using whats_new::WhatsNewRegistry;
 namespace {
 
 // Modules
-BASE_FEATURE(kTestEdition, "TestEdition", base::FEATURE_DISABLED_BY_DEFAULT);
-
-class MockPage : public whats_new::mojom::Page {
- public:
-  MockPage() = default;
-  ~MockPage() override = default;
-
-  mojo::PendingRemote<whats_new::mojom::Page> BindAndGetRemote() {
-    DCHECK(!receiver_.is_bound());
-    return receiver_.BindNewPipeAndPassRemote();
-  }
-
-  void FlushForTesting() { receiver_.FlushForTesting(); }
-
-  mojo::Receiver<whats_new::mojom::Page> receiver_{this};
-};
+BASE_FEATURE(kTestEdition, base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace
 
@@ -79,11 +70,8 @@ class WhatsNewHandlerTest : public testing::Test {
         std::make_unique<WhatsNewRegistry>(std::move(mock_storage_service));
 
     handler_ = std::make_unique<WhatsNewHandler>(
-        mojo::PendingReceiver<whats_new::mojom::PageHandler>(),
-        mock_page_.BindAndGetRemote(), profile_.get(), web_contents_,
-        base::Time::Now(), whats_new_registry_.get());
-    mock_page_.FlushForTesting();
-    testing::Mock::VerifyAndClearExpectations(&mock_page_);
+        mojo::PendingReceiver<whats_new::mojom::PageHandler>(), profile_.get(),
+        web_contents_, base::Time::Now(), whats_new_registry_.get());
   }
 
   void TearDown() override {
@@ -106,7 +94,6 @@ class WhatsNewHandlerTest : public testing::Test {
   raw_ptr<MockHatsService> mock_hats_service_;
   content::TestWebContentsFactory factory_;
   raw_ptr<content::WebContents> web_contents_;  // Weak. Owned by factory_.
-  testing::NiceMock<MockPage> mock_page_;
   std::unique_ptr<WhatsNewRegistry> whats_new_registry_;
   std::unique_ptr<WhatsNewHandler> handler_;
 };
@@ -114,16 +101,117 @@ class WhatsNewHandlerTest : public testing::Test {
 TEST_F(WhatsNewHandlerTest, GetServerUrl) {
   base::MockCallback<WhatsNewHandler::GetServerUrlCallback> callback;
 
-  const GURL expected_url = GURL(base::StringPrintf(
-      "https://www.google.com/chrome/whats-new/?version=%d&internal=true",
-      CHROME_VERSION_MAJOR));
+  const GURL expected_url =
+      GURL(base::StringPrintf("https://www.google.com/chrome/whats-new/"
+                              "?version=%d&internal=true",
+                              CHROME_VERSION_MAJOR));
 
   EXPECT_CALL(callback, Run).Times(1).WillOnce([&](GURL actual_url) {
     EXPECT_EQ(actual_url, expected_url);
   });
 
   handler_->GetServerUrl(false, callback.Get());
-  mock_page_.FlushForTesting();
+}
+
+TEST_F(WhatsNewHandlerTest, GetServerUrlWithCrossDeviceSigninPromo) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures({switches::kCrossDeviceSigninFromDesktop,
+                             switches::kCrossDeviceSigninFromDesktopFollowup},
+                            {});
+
+  // When signed out, `use-native-mobile-qr` is not added.
+  {
+    base::MockCallback<WhatsNewHandler::GetServerUrlCallback> callback;
+    const GURL expected_url =
+        GURL(base::StringPrintf("https://www.google.com/chrome/whats-new/"
+                                "?version=%d&internal=true",
+                                CHROME_VERSION_MAJOR));
+    EXPECT_CALL(callback, Run(expected_url)).Times(1);
+    handler_->GetServerUrl(false, callback.Get());
+  }
+
+  // When signed in, `use-native-mobile-qr` is added.
+  signin::MakePrimaryAccountAvailable(
+      IdentityManagerFactory::GetForProfile(profile_.get()), "user@gmail.com",
+      signin::ConsentLevel::kSignin);
+  {
+    base::MockCallback<WhatsNewHandler::GetServerUrlCallback> callback;
+    const GURL expected_url =
+        GURL(base::StringPrintf("https://www.google.com/chrome/whats-new/"
+                                "?version=%d&use-native-mobile-qr=true"
+                                "&internal=true",
+                                CHROME_VERSION_MAJOR));
+    EXPECT_CALL(callback, Run(expected_url)).Times(1);
+    handler_->GetServerUrl(false, callback.Get());
+  }
+}
+
+// The page's request to open the native QR bubble is renderer-controlled, so it
+// must be ignored, without crashing, unless the page was told to use it.
+TEST_F(WhatsNewHandlerTest,
+       OpenCrossDeviceSigninQrBubbleIgnoredWhenNotEligible) {
+  constexpr char kOpenedHistogram[] =
+      "Signin.CrossDeviceSigninPromo.OpenedQrCodeBubble";
+
+  // Feature disabled, before and after the page requested its URL.
+  {
+    base::test::ScopedFeatureList features;
+    features.InitAndDisableFeature(switches::kCrossDeviceSigninFromDesktop);
+    handler_->OpenCrossDeviceSigninQrBubble();
+    handler_->GetServerUrl(false, base::DoNothing());
+    handler_->OpenCrossDeviceSigninQrBubble();
+  }
+
+  // Features enabled but signed out.
+  {
+    base::test::ScopedFeatureList features;
+    features.InitWithFeatures({switches::kCrossDeviceSigninFromDesktop,
+                               switches::kCrossDeviceSigninFromDesktopFollowup},
+                              {});
+    handler_->GetServerUrl(false, base::DoNothing());
+    ASSERT_FALSE(handler_->should_show_cross_device_signin_promo_);
+    handler_->OpenCrossDeviceSigninQrBubble();
+  }
+
+  histogram_tester_.ExpectTotalCount(kOpenedHistogram, 0);
+}
+
+TEST_F(WhatsNewHandlerTest, ReloadsOnSignoutWithCrossDeviceSigninPromo) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures({switches::kCrossDeviceSigninFromDesktop,
+                             switches::kCrossDeviceSigninFromDesktopFollowup},
+                            {});
+  content::WebContentsTester::For(web_contents_)
+      ->NavigateAndCommit(GURL(chrome::kChromeUIWhatsNewURL));
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_.get());
+  signin::MakePrimaryAccountAvailable(identity_manager, "user@gmail.com",
+                                      signin::ConsentLevel::kSignin);
+
+  // The page was told to rely on the native QR bubble.
+  handler_->GetServerUrl(false, base::DoNothing());
+  ASSERT_TRUE(handler_->should_show_cross_device_signin_promo_);
+  ASSERT_FALSE(web_contents_->GetController().GetPendingEntry());
+
+  // Signing out reloads the page so that it shows its inline QR code again.
+  signin::ClearPrimaryAccount(identity_manager);
+  EXPECT_FALSE(handler_->should_show_cross_device_signin_promo_);
+  EXPECT_TRUE(web_contents_->GetController().GetPendingEntry());
+}
+
+TEST_F(WhatsNewHandlerTest, NoReloadOnSignoutWithoutCrossDeviceSigninPromo) {
+  // `kCrossDeviceSigninFromDesktopFollowup` is disabled, so the page was not
+  // told to rely on the native QR bubble.
+  content::WebContentsTester::For(web_contents_)
+      ->NavigateAndCommit(GURL(chrome::kChromeUIWhatsNewURL));
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile_.get());
+  signin::MakePrimaryAccountAvailable(identity_manager, "user@gmail.com",
+                                      signin::ConsentLevel::kSignin);
+  handler_->GetServerUrl(false, base::DoNothing());
+
+  signin::ClearPrimaryAccount(identity_manager);
+  EXPECT_FALSE(web_contents_->GetController().GetPendingEntry());
 }
 
 TEST_F(WhatsNewHandlerTest, HistogramsAreEmitted) {
@@ -232,7 +320,6 @@ TEST_F(WhatsNewHandlerTest, SurveyIsTriggered) {
       .Times(1);
 
   handler_->GetServerUrl(false, callback.Get());
-  mock_page_.FlushForTesting();
 }
 
 TEST_F(WhatsNewHandlerTest, SurveyIsTriggeredWithOverride) {
@@ -257,7 +344,6 @@ TEST_F(WhatsNewHandlerTest, SurveyIsTriggeredWithOverride) {
       .Times(1);
 
   handler_->GetServerUrl(false, callback.Get());
-  mock_page_.FlushForTesting();
 }
 
 TEST_F(WhatsNewHandlerTest, SurveyIsNotTriggeredForPreviouslyUsedEdition) {
@@ -285,55 +371,5 @@ TEST_F(WhatsNewHandlerTest, SurveyIsNotTriggeredForPreviouslyUsedEdition) {
       .Times(1);
 
   handler_->GetServerUrl(false, callback.Get());
-  mock_page_.FlushForTesting();
 }
 
-class WhatsNewRefreshHandlerTest : public WhatsNewHandlerTest {
- public:
-  WhatsNewRefreshHandlerTest() = default;
-  ~WhatsNewRefreshHandlerTest() override = default;
-
-  void SetUp() override {
-    WhatsNewHandlerTest::SetUp();
-    features_.InitWithFeaturesAndParameters(
-        {base::test::FeatureRefAndParams(
-             features::kHappinessTrackingSurveysForDesktopWhatsNew,
-             {{"whats-new-time", "20s"}}),
-         {features::kWhatsNewDesktopRefresh,
-          {{"en_site_id", survey_override_id_}}}},
-        {});
-  }
-
- protected:
-  const std::string survey_override_id_ = "my-survey-id";
-  base::test::ScopedFeatureList features_;
-};
-
-TEST_F(WhatsNewRefreshHandlerTest, GetServerUrl) {
-  base::MockCallback<WhatsNewHandler::GetServerUrlCallback> callback;
-
-  const GURL expected_url =
-      GURL(base::StringPrintf("https://www.google.com/chrome/wn-2025/whats-new/"
-                              "?version=%d&internal=true",
-                              CHROME_VERSION_MAJOR));
-
-  EXPECT_CALL(callback, Run).Times(1).WillOnce([&](GURL actual_url) {
-    EXPECT_EQ(actual_url, expected_url);
-  });
-
-  handler_->GetServerUrl(false, callback.Get());
-  mock_page_.FlushForTesting();
-}
-
-TEST_F(WhatsNewRefreshHandlerTest, SurveyIsTriggered) {
-  base::MockCallback<WhatsNewHandler::GetServerUrlCallback> callback;
-  EXPECT_CALL(callback, Run).Times(1);
-  EXPECT_CALL(*mock_hats_service(),
-              LaunchDelayedSurveyForWebContents(
-                  kHatsSurveyTriggerWhatsNew, _, _, _, _, _, _, _,
-                  std::optional<std::string>(survey_override_id_), _))
-      .Times(1);
-
-  handler_->GetServerUrl(false, callback.Get());
-  mock_page_.FlushForTesting();
-}

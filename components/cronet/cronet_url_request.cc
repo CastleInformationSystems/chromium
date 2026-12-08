@@ -7,11 +7,15 @@
 #include <limits>
 #include <utility>
 
+#include "base/android/jni_android.h"
+#include "base/android/jni_string.h"
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/notreached.h"
 #include "build/build_config.h"
+#include "components/cronet/android/cronet_jni_headers/CronetPccAuditLogger_jni.h"
 #include "components/cronet/cronet_context.h"
 #include "components/cronet/metrics_util.h"
 #include "net/base/idempotency.h"
@@ -20,6 +24,7 @@
 #include "net/base/load_states.h"
 #include "net/base/net_error_details.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_server.h"
 #include "net/base/request_priority.h"
@@ -215,7 +220,13 @@ void CronetURLRequest::NetworkTasks::OnReceivedRedirect(
     const net::RedirectInfo& redirect_info,
     bool* defer_redirect) {
   DCHECK_CALLED_ON_VALID_THREAD(network_thread_checker_);
-  received_byte_count_from_redirects_ += request->GetTotalReceivedBytes();
+  received_byte_count_from_redirects_ +=
+      request->GetTotalReceivedBytes().InBytes();
+  {
+    JNIEnv* env = base::android::AttachCurrentThread();
+    cronet::Java_CronetPccAuditLogger_maybeWrite(env,
+                                                 redirect_info.new_url.spec());
+  }
   callback_->OnReceivedRedirect(
       redirect_info.new_url.spec(), redirect_info.status_code,
       request->response_headers()->GetStatusText(), request->response_headers(),
@@ -258,7 +269,8 @@ void CronetURLRequest::NetworkTasks::OnResponseStarted(net::URLRequest* request,
       request->response_headers(), request->response_info().was_cached,
       request->response_info().alpn_negotiated_protocol,
       metrics_util::GetProxy(request->response_info().proxy_chain),
-      received_byte_count_from_redirects_ + request->GetTotalReceivedBytes(),
+      received_byte_count_from_redirects_ +
+          request->GetTotalReceivedBytes().InBytes(),
       metrics_util::IsProxied(request->response_info().proxy_chain));
 }
 
@@ -275,11 +287,11 @@ void CronetURLRequest::NetworkTasks::OnReadCompleted(net::URLRequest* request,
     DCHECK(!error_reported_);
     MaybeReportMetrics();
     callback_->OnSucceeded(received_byte_count_from_redirects_ +
-                           request->GetTotalReceivedBytes());
+                           request->GetTotalReceivedBytes().InBytes());
   } else {
-    callback_->OnReadCompleted(
-        read_buffer_, bytes_read,
-        received_byte_count_from_redirects_ + request->GetTotalReceivedBytes());
+    callback_->OnReadCompleted(read_buffer_, bytes_read,
+                               received_byte_count_from_redirects_ +
+                                   request->GetTotalReceivedBytes().InBytes());
   }
   // Free the read buffer.
   read_buffer_ = nullptr;
@@ -295,8 +307,18 @@ void CronetURLRequest::NetworkTasks::Start(
   VLOG(1) << "Starting chromium request: "
           << initial_url_.possibly_invalid_spec().c_str()
           << " priority: " << RequestPriorityToString(initial_priority_);
-  url_request_ = context->GetURLRequestContext(network_)->CreateRequest(
-      initial_url_, net::DEFAULT_PRIORITY, this, MISSING_TRAFFIC_ANNOTATION);
+  net::URLRequestContext* url_request_context;
+  net::handles::NetworkHandle target_network;
+  if (CronetContext::use_multi_network_v2()) {
+    url_request_context = context->GetURLRequestContext();
+    target_network = network_;
+  } else {
+    url_request_context = context->GetURLRequestContext(network_);
+    target_network = net::handles::kInvalidNetworkHandle;
+  }
+  url_request_ = url_request_context->CreateRequest(
+      initial_url_, net::DEFAULT_PRIORITY, this, MISSING_TRAFFIC_ANNOTATION,
+      target_network);
   url_request_->SetLoadFlags(initial_load_flags_);
   url_request_->set_method(method);
   url_request_->SetExtraRequestHeaders(*request_headers);
@@ -307,7 +329,7 @@ void CronetURLRequest::NetworkTasks::Start(
           .value_or(url_request_->referrer()));
   url_request_->set_referrer_policy(net::ReferrerPolicy::NEVER_CLEAR);
   if (shared_dictionary_) {
-    if (!context->GetURLRequestContext(network_)->enable_brotli()) {
+    if (!url_request_context->enable_brotli()) {
       // Ideally this would be impossible. Unfortunately, due to Cronet's API
       // structure, it is impossible to know within UrlRequest.Builder's API
       // code whether the associated CronetEngine has Brotli enabled or not.
@@ -336,14 +358,14 @@ void CronetURLRequest::NetworkTasks::Start(
   if (upload)
     url_request_->set_upload(std::move(upload));
   if (traffic_stats_tag_set_ || traffic_stats_uid_set_) {
-#if BUILDFLAG(IS_ANDROID)
     url_request_->set_socket_tag(net::SocketTag(
         traffic_stats_uid_set_ ? traffic_stats_uid_ : net::SocketTag::UNSET_UID,
         traffic_stats_tag_set_ ? traffic_stats_tag_
                                : net::SocketTag::UNSET_TAG));
-#else
-    NOTREACHED();
-#endif
+  }
+  {
+    JNIEnv* env = base::android::AttachCurrentThread();
+    cronet::Java_CronetPccAuditLogger_maybeWrite(env, initial_url_.spec());
   }
   url_request_->Start();
 }
@@ -392,13 +414,15 @@ void CronetURLRequest::NetworkTasks::Destroy(CronetURLRequest* request,
   if (send_on_canceled)
     callback_->OnCanceled();
   callback_->OnDestroyed();
-  // Check if the URLRequestContext associated to `network_` has become eligible
-  // for destruction. To simplify MaybeDestroyURLRequestContext's logic: destroy
-  // the underlying URLRequest in advance, so that it has already deregistered
-  // from its URLRequestContext by the time MaybeDestroyURLRequestContext is
-  // called.
-  url_request_.reset();
-  request->context_->MaybeDestroyURLRequestContext(network_);
+  if (!CronetContext::use_multi_network_v2()) {
+    // Check if the URLRequestContext associated to `network_` has become
+    // eligible for destruction. To simplify MaybeDestroyURLRequestContext's
+    // logic: destroy the underlying URLRequest in advance, so that it has
+    // already deregistered from its URLRequestContext by the time
+    // MaybeDestroyURLRequestContext is called.
+    url_request_.reset();
+    request->context_->MaybeDestroyURLRequestContext(network_);
+  }
   // Deleting owner request also deletes `this`.
   delete request;
 }
@@ -418,10 +442,10 @@ void CronetURLRequest::NetworkTasks::ReportError(net::URLRequest* request,
   VLOG(1) << "Error " << net::ErrorToString(net_error)
           << " on chromium request: " << initial_url_.possibly_invalid_spec();
   MaybeReportMetrics();
-  callback_->OnError(
-      net_error, net_error_details.quic_connection_error,
-      net_error_details.source, net::ErrorToString(net_error),
-      received_byte_count_from_redirects_ + request->GetTotalReceivedBytes());
+  callback_->OnError(net_error, net_error_details.quic_connection_error,
+                     net_error_details.source, net::ErrorToString(net_error),
+                     received_byte_count_from_redirects_ +
+                         request->GetTotalReceivedBytes().InBytes());
 }
 
 void CronetURLRequest::NetworkTasks::MaybeReportMetrics() {
@@ -446,9 +470,9 @@ void CronetURLRequest::NetworkTasks::MaybeReportMetrics() {
       metrics.connect_timing.ssl_start, metrics.connect_timing.ssl_end,
       metrics.send_start, metrics.send_end, metrics.push_start,
       metrics.push_end, metrics.receive_headers_end, base::TimeTicks::Now(),
-      metrics.socket_reused, url_request_->GetTotalSentBytes(),
+      metrics.socket_reused, url_request_->GetTotalSentBytes().InBytes(),
       received_byte_count_from_redirects_ +
-          url_request_->GetTotalReceivedBytes(),
+          url_request_->GetTotalReceivedBytes().InBytes(),
       net_error_details.quic_connection_migration_attempted,
       net_error_details.quic_connection_migration_successful);
 }

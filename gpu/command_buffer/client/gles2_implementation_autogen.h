@@ -522,8 +522,6 @@ void ShaderSource(GLuint shader,
                   const GLchar* const* str,
                   const GLint* length) override;
 
-void ShallowFinishCHROMIUM() override;
-
 void OrderingBarrierCHROMIUM() override;
 
 void MultiDrawArraysWEBGL(GLenum mode,
@@ -898,8 +896,6 @@ GLuint GetMaxValueInBufferCHROMIUM(GLuint buffer_id,
                                    GLenum type,
                                    GLuint offset) override;
 
-GLboolean EnableFeatureCHROMIUM(const char* feature) override;
-
 void* MapBufferCHROMIUM(GLuint target, GLenum access) override;
 
 GLboolean UnmapBufferCHROMIUM(GLuint target) override;
@@ -910,17 +906,6 @@ void* MapBufferSubDataCHROMIUM(GLuint target,
                                GLenum access) override;
 
 void UnmapBufferSubDataCHROMIUM(const void* mem) override;
-
-void* MapBufferRange(GLenum target,
-                     GLintptr offset,
-                     GLsizeiptr size,
-                     GLbitfield access) override;
-
-GLboolean UnmapBuffer(GLenum target) override;
-
-void FlushMappedBufferRange(GLenum target,
-                            GLintptr offset,
-                            GLsizeiptr size) override;
 
 void* MapTexSubImage2DCHROMIUM(GLenum target,
                                GLint level,
@@ -1041,6 +1026,11 @@ void FlushDriverCachesCHROMIUM() override;
 GLuint GetLastFlushIdCHROMIUM() override;
 
 void SetActiveURLCHROMIUM(const char* url) override;
+
+void GetBufferSubDataCHROMIUM(GLenum target,
+                              GLintptr offset,
+                              GLsizeiptr size,
+                              void* data) override;
 
 void ContextVisibilityHintCHROMIUM(GLboolean visibility) override;
 
@@ -1204,6 +1194,10 @@ void GetFramebufferPixelLocalStorageParameterfvANGLE(GLint plane,
 void GetFramebufferPixelLocalStorageParameterivANGLE(GLint plane,
                                                      GLenum pname,
                                                      GLint* params) override;
+
+void GetFramebufferPixelLocalStorageParameteruivANGLE(GLint plane,
+                                                      GLenum pname,
+                                                      GLuint* params) override;
 
 void ClipControlEXT(GLenum origin, GLenum depth) override;
 

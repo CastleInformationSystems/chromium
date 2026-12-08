@@ -44,10 +44,7 @@
 #include "net/cookies/cookie_util.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/cookies/unique_cookie_key.h"
-#include "net/first_party_sets/first_party_set_metadata.h"
-#include "net/first_party_sets/first_party_sets_cache_filter.h"
 #include "net/storage_access_api/status.h"
-#include "services/network/ad_heuristic_cookie_overrides.h"
 #include "services/network/cookie_settings.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
@@ -70,23 +67,19 @@ constexpr size_t kMaxCookieCacheCount = 32u;
 
 // TODO(https://crbug.com/375352611): add the check for enabling third-party
 // cookies.
-constexpr uint64_t kAllowedDevToolsCookieSettingOverrides =
-    1u << static_cast<int>(
-        net::CookieSettingOverride::kForceDisableThirdPartyCookies) |
-    1u << static_cast<int>(
-        net::CookieSettingOverride::kForceEnableThirdPartyCookieMitigations) |
-    1u << static_cast<int>(net::CookieSettingOverride::kSkipTPCDMetadataGrant) |
-    1u << static_cast<int>(
-        net::CookieSettingOverride::kSkipTPCDHeuristicsGrant);
+constexpr net::CookieSettingOverrides kAllowedDevToolsCookieSettingOverrides = {
+    net::CookieSettingOverride::kForceDisableThirdPartyCookies};
 
 net::CookieOptions MakeOptionsForSet(
     mojom::RestrictedCookieManagerRole role,
     const GURL& url,
     const net::SiteForCookies& site_for_cookies,
+    const url::Origin& top_frame_origin,
     const CookieSettings& cookie_settings) {
   net::CookieOptions options;
   bool force_ignore_site_for_cookies =
-      cookie_settings.ShouldIgnoreSameSiteRestrictions(url, site_for_cookies);
+      cookie_settings.ShouldIgnoreSameSiteRestrictions(url, site_for_cookies,
+                                                       top_frame_origin);
   if (role == mojom::RestrictedCookieManagerRole::SCRIPT) {
     options.set_exclude_httponly();  // Default, but make it explicit here.
     options.set_same_site_cookie_context(
@@ -107,11 +100,13 @@ net::CookieOptions MakeOptionsForGet(
     mojom::RestrictedCookieManagerRole role,
     const GURL& url,
     const net::SiteForCookies& site_for_cookies,
+    const url::Origin& top_frame_origin,
     const CookieSettings& cookie_settings) {
   // TODO(crbug.com/40611099): Wire initiator here.
   net::CookieOptions options;
   bool force_ignore_site_for_cookies =
-      cookie_settings.ShouldIgnoreSameSiteRestrictions(url, site_for_cookies);
+      cookie_settings.ShouldIgnoreSameSiteRestrictions(url, site_for_cookies,
+                                                       top_frame_origin);
   if (role == mojom::RestrictedCookieManagerRole::SCRIPT) {
     options.set_exclude_httponly();  // Default, but make it explicit here.
     options.set_same_site_cookie_context(
@@ -153,45 +148,24 @@ void HistogramScriptCookieExpiration(const net::CanonicalCookie& cookie) {
   }
 }
 
-void RunCallbackWithResponse(
-    RestrictedCookieManager::SetCookieFromStringCallback callback,
-    uint64_t version,
-    base::ReadOnlySharedMemoryRegion shared_memory_region,
-    const std::string& cookies) {
-  std::move(callback).Run(mojom::CookiesResponse::New(
-      version, std::move(shared_memory_region), cookies));
+bool IsCookieDomainValid(const GURL& url,
+                         const net::CanonicalCookie* cookie,
+                         const net::CookieInclusionStatus& status) {
+  // Don't allow setting cookies on other domains. See crbug.com/996786.
+  if (cookie && !cookie->IsDomainMatch(url.GetHost())) {
+    return false;
+  }
+  if (status.HasExclusionReason(net::CookieInclusionStatus::ExclusionReason::
+                                    EXCLUDE_DOMAIN_MISMATCH)) {
+    return false;
+  }
+  return true;
 }
 
 }  // namespace
 
 RestrictedCookieManager::UmaMetricsUpdater::UmaMetricsUpdater() = default;
 RestrictedCookieManager::UmaMetricsUpdater::~UmaMetricsUpdater() = default;
-
-// static
-void RestrictedCookieManager::ComputeFirstPartySetMetadata(
-    const url::Origin& origin,
-    const net::CookieStore* cookie_store,
-    const net::IsolationInfo& isolation_info,
-    base::OnceCallback<void(net::FirstPartySetMetadata)> callback) {
-  std::pair<base::OnceCallback<void(net::FirstPartySetMetadata)>,
-            base::OnceCallback<void(net::FirstPartySetMetadata)>>
-      callbacks = base::SplitOnceCallback(std::move(callback));
-  std::optional<std::pair<net::FirstPartySetMetadata,
-                          net::FirstPartySetsCacheFilter::MatchInfo>>
-      metadata_and_match_info =
-          net::cookie_util::ComputeFirstPartySetMetadataMaybeAsync(
-              /*request_site=*/net::SchemefulSite(origin), isolation_info,
-              cookie_store->cookie_access_delegate(),
-              base::BindOnce([](net::FirstPartySetMetadata metadata,
-                                net::FirstPartySetsCacheFilter::MatchInfo
-                                    match_info) {
-                return metadata;
-              }).Then(std::move(callbacks.first)));
-  if (metadata_and_match_info.has_value()) {
-    std::move(callbacks.second)
-        .Run(std::move(metadata_and_match_info.value().first));
-  }
-}
 
 bool CookieWithAccessResultComparer::operator()(
     const net::CookieWithAccessResult& cookie_with_access_result1,
@@ -275,7 +249,8 @@ bool RestrictedCookieManager::SkipAccessNotificationForCookieItem(
   return false;
 }
 
-class RestrictedCookieManager::Listener : public base::LinkNode<Listener> {
+class RestrictedCookieManager::Listener
+    : public base::UnsafeLinkNode<Listener> {
  public:
   Listener(net::CookieStore* cookie_store,
            const RestrictedCookieManager* restricted_cookie_manager,
@@ -349,7 +324,6 @@ class RestrictedCookieManager::Listener : public base::LinkNode<Listener> {
     // cookies.
     if (!restricted_cookie_manager_->cookie_settings().IsCookieAccessible(
             change.cookie, url_, site_for_cookies_, top_frame_origin_,
-            restricted_cookie_manager_->first_party_set_metadata_,
             restricted_cookie_manager_->GetCookieSettingOverrides(
                 storage_access_api_status_, /*is_ad_tagged=*/false,
                 /*apply_devtools_overrides=*/false,
@@ -403,8 +377,8 @@ RestrictedCookieManager::RestrictedCookieManager(
     const net::IsolationInfo& isolation_info,
     const net::CookieSettingOverrides& cookie_setting_overrides,
     const net::CookieSettingOverrides& devtools_cookie_setting_overrides,
+    bool prefer_bound_cookie_context,
     mojo::PendingRemote<mojom::CookieAccessObserver> cookie_observer,
-    net::FirstPartySetMetadata first_party_set_metadata,
     UmaMetricsUpdater* metrics_updater)
     : role_(role),
       cookie_store_(cookie_store),
@@ -413,8 +387,8 @@ RestrictedCookieManager::RestrictedCookieManager(
       devtools_cookie_setting_overrides_(devtools_cookie_setting_overrides),
       origin_(origin),
       isolation_info_(isolation_info),
+      prefer_bound_cookie_context_(prefer_bound_cookie_context),
       cookie_observer_(std::move(cookie_observer)),
-      first_party_set_metadata_(std::move(first_party_set_metadata)),
       cookie_partition_key_(net::CookiePartitionKey::FromNetworkIsolationKey(
           isolation_info.network_isolation_key(),
           isolation_info.site_for_cookies(),
@@ -437,9 +411,8 @@ RestrictedCookieManager::RestrictedCookieManager(
   DCHECK(!cookie_setting_overrides_.Has(
       net::CookieSettingOverride::kStorageAccessGrantEligible));
   // Make sure there are not any disallowed devtool cookie setting overrides.
-  CHECK_EQ(devtools_cookie_setting_overrides_.ToEnumBitmask() &
-               ~kAllowedDevToolsCookieSettingOverrides,
-           0u);
+  CHECK(kAllowedDevToolsCookieSettingOverrides.HasAll(
+      devtools_cookie_setting_overrides_));
   if (role == mojom::RestrictedCookieManagerRole::SCRIPT) {
       CHECK(origin_.IsSameOriginWith(isolation_info_.frame_origin().value()));
   }
@@ -454,7 +427,7 @@ RestrictedCookieManager::~RestrictedCookieManager() {
     CallCookiesAccessed();
   }
 
-  base::LinkNode<Listener>* node = listeners_.head();
+  base::UnsafeLinkNode<Listener>* node = listeners_.head();
   while (node != listeners_.end()) {
     Listener* listener_reference = node->value();
     node = node->next();
@@ -497,33 +470,14 @@ void RestrictedCookieManager::IncrementSharedVersion() {
 
 void RestrictedCookieManager::OverrideIsolationInfoForTesting(
     const net::IsolationInfo& new_isolation_info) {
-  base::RunLoop run_loop;
   isolation_info_ = new_isolation_info;
 
   cookie_partition_key_ = net::CookiePartitionKey::FromNetworkIsolationKey(
       isolation_info_.network_isolation_key(),
       isolation_info_.site_for_cookies(), net::SchemefulSite(origin_),
       isolation_info_.IsMainFrameRequest());
-
-  ComputeFirstPartySetMetadata(
-      origin_, cookie_store_, isolation_info_,
-      base::BindOnce(
-          &RestrictedCookieManager::OnGotFirstPartySetMetadataForTesting,
-          weak_ptr_factory_.GetWeakPtr(), run_loop.QuitClosure()));
-  run_loop.Run();
-}
-
-void RestrictedCookieManager::OnGotFirstPartySetMetadataForTesting(
-    base::OnceClosure done_closure,
-    net::FirstPartySetMetadata first_party_set_metadata) {
-  first_party_set_metadata_ = std::move(first_party_set_metadata);
-  cookie_partition_key_ = net::CookiePartitionKey::FromNetworkIsolationKey(
-      isolation_info_.network_isolation_key(),
-      isolation_info_.site_for_cookies(), net::SchemefulSite(origin_),
-      isolation_info_.IsMainFrameRequest());
   cookie_partition_key_collection_ =
       net::CookiePartitionKeyCollection(cookie_partition_key_);
-  std::move(done_closure).Run();
 }
 
 bool RestrictedCookieManager::IsPartitionedCookiesEnabled() const {
@@ -532,8 +486,8 @@ bool RestrictedCookieManager::IsPartitionedCookiesEnabled() const {
 
 void RestrictedCookieManager::GetAllForUrl(
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies,
-    const url::Origin& top_frame_origin,
+    const net::SiteForCookies& renderer_site_for_cookies,
+    const url::Origin& renderer_top_frame_origin,
     net::StorageAccessApiStatus storage_access_api_status,
     mojom::CookieManagerGetOptionsPtr options,
     bool is_ad_tagged,
@@ -542,15 +496,21 @@ void RestrictedCookieManager::GetAllForUrl(
     GetAllForUrlCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  if (!ValidateAccessToCookiesAt(url, site_for_cookies, top_frame_origin)) {
+  if (!ValidateAccessToCookiesAt(url, renderer_site_for_cookies,
+                                 renderer_top_frame_origin)) {
     std::move(callback).Run({});
     return;
   }
 
+  const net::SiteForCookies& site_for_cookies =
+      EffectiveSiteForCookies(renderer_site_for_cookies);
+  const url::Origin& top_frame_origin =
+      EffectiveTopFrameOrigin(renderer_top_frame_origin);
+
   // TODO(morlovich): Try to validate site_for_cookies as well.
 
-  net::CookieOptions net_options =
-      MakeOptionsForGet(role_, url, site_for_cookies, cookie_settings());
+  net::CookieOptions net_options = MakeOptionsForGet(
+      role_, url, site_for_cookies, top_frame_origin, cookie_settings());
   // TODO(crbug.com/40632967): remove set_return_excluded_cookies() once
   // removing deprecation warnings.
   net_options.set_return_excluded_cookies();
@@ -587,8 +547,8 @@ void RestrictedCookieManager::CookieListToGetAllForUrlCallback(
   net::CookieAccessResultList maybe_included_cookies = cookie_list;
   net::CookieAccessResultList excluded_cookies = excluded_list;
   cookie_settings().AnnotateAndMoveUserBlockedCookies(
-      url, site_for_cookies, &top_frame_origin, first_party_set_metadata_,
-      cookie_setting_overrides, maybe_included_cookies, excluded_cookies);
+      url, site_for_cookies, &top_frame_origin, cookie_setting_overrides,
+      maybe_included_cookies, excluded_cookies);
 
   std::vector<net::CookieWithAccessResult> result;
   std::vector<mojom::CookieOrLineWithAccessResultPtr>
@@ -624,7 +584,7 @@ void RestrictedCookieManager::CookieListToGetAllForUrlCallback(
   }
 
   if (!result.empty() && IsPartitionedCookiesEnabled() &&
-      metrics_subsampler_.ShouldSample(net::kHistogramSampleProbability)) {
+      base::ShouldRecordSubsampledMetric(net::kHistogramSampleProbability)) {
     base::UmaHistogramCounts100(
         "Net.RestrictedCookieManager.PartitionedCookiesInScript.Subsampled",
         std::ranges::count_if(result, [](const net::CookieWithAccessResult& c) {
@@ -649,7 +609,10 @@ void RestrictedCookieManager::CookieListToGetAllForUrlCallback(
   for (const auto& cookie_and_access_result : excluded_cookies) {
     if (!cookie_and_access_result.access_result.status.ShouldWarn() &&
         !cookie_and_access_result.access_result.status
-             .ExcludedByUserPreferencesOrTPCD()) {
+             .ExcludedByUserPreferencesOrTPCD() &&
+        !cookie_and_access_result.access_result.status.HasExclusionReason(
+            net::CookieInclusionStatus::ExclusionReason::
+                EXCLUDE_INVALID_HOST)) {
       continue;
     }
 
@@ -723,12 +686,23 @@ void RestrictedCookieManager::UpdateSharedMemoryVersionInvalidationTimer(
 void RestrictedCookieManager::SetCanonicalCookie(
     mojom::RestrictedCanonicalCookieParamsPtr cookie_params,
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies,
-    const url::Origin& top_frame_origin,
+    const net::SiteForCookies& renderer_site_for_cookies,
+    const url::Origin& renderer_top_frame_origin,
     net::StorageAccessApiStatus storage_access_api_status,
     bool is_ad_tagged,
     bool apply_devtools_overrides,
     SetCanonicalCookieCallback callback) {
+  if (!ValidateAccessToCookiesAt(url, renderer_site_for_cookies,
+                                 renderer_top_frame_origin)) {
+    std::move(callback).Run(false);
+    return;
+  }
+
+  const net::SiteForCookies& site_for_cookies =
+      EffectiveSiteForCookies(renderer_site_for_cookies);
+  const url::Origin& top_frame_origin =
+      EffectiveTopFrameOrigin(renderer_top_frame_origin);
+
   std::optional<net::CookiePartitionKey> cookie_partition_key =
       cookie_params->partitioned ==
                   mojom::RestrictedCookiePartition::PARTITIONED ||
@@ -743,8 +717,7 @@ void RestrictedCookieManager::SetCanonicalCookie(
           cookie_params->last_access, cookie_params->secure,
           cookie_params->http_only, cookie_params->same_site,
           cookie_params->priority, cookie_partition_key, &status);
-  if (status.HasExclusionReason(net::CookieInclusionStatus::ExclusionReason::
-                                    EXCLUDE_DOMAIN_MISMATCH)) {
+  if (!IsCookieDomainValid(url, cookie.get(), status)) {
     receiver_.ReportBadMessage(
         "Setting cookies on other domains is disallowed.");
     std::move(callback).Run(false);
@@ -770,17 +743,15 @@ void RestrictedCookieManager::SetCanonicalCookie(
     bool apply_devtools_overrides,
     SetCanonicalCookieCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(ValidateAccessToCookiesAt(url, site_for_cookies, top_frame_origin,
+                                  /*record_metrics=*/false));
+  CHECK(IsCookieDomainValid(url, &cookie, status));
   CHECK(status.IsInclude());
   CHECK((!cookie.IsPartitioned() &&
          !net::CookiePartitionKey::HasNonce(cookie_partition_key_)) ||
         cookie.PartitionKey() == cookie_partition_key_);
   bool collect_metrics =
-      metrics_subsampler_.ShouldSample(net::kHistogramSampleProbability);
-  if (!ValidateAccessToCookiesAt(url, site_for_cookies, top_frame_origin,
-                                 &cookie)) {
-    std::move(callback).Run(false);
-    return;
-  }
+      base::ShouldRecordSubsampledMetric(net::kHistogramSampleProbability);
 
   const net::CookieSettingOverrides cookie_setting_overrides =
       GetCookieSettingOverrides(storage_access_api_status, is_ad_tagged,
@@ -789,8 +760,8 @@ void RestrictedCookieManager::SetCanonicalCookie(
   // Check cookie accessibility with cookie_settings.
   // TODO(morlovich): Try to validate site_for_cookies as well.
   bool blocked = !cookie_settings_->IsCookieAccessible(
-      cookie, url, site_for_cookies, top_frame_origin,
-      first_party_set_metadata_, cookie_setting_overrides, &status);
+      cookie, url, site_for_cookies, top_frame_origin, cookie_setting_overrides,
+      &status);
 
   if (blocked) {
     // Cookie allowed by cookie_settings checks could be blocked explicitly,
@@ -870,8 +841,8 @@ void RestrictedCookieManager::SetCanonicalCookie(
   }
 
   net::CanonicalCookie cookie_copy = *sanitized_cookie;
-  net::CookieOptions options =
-      MakeOptionsForSet(role_, url, site_for_cookies, cookie_settings());
+  net::CookieOptions options = MakeOptionsForSet(
+      role_, url, site_for_cookies, top_frame_origin, cookie_settings());
 
   net::CookieAccessResult cookie_access_result(status);
   cookie_store_->SetCanonicalCookieAsync(
@@ -902,7 +873,9 @@ void RestrictedCookieManager::SetCanonicalCookieResult(
              net::CookieInclusionStatus::ExclusionReason::
                  EXCLUDE_THIRD_PARTY_PHASEOUT));
 
-  if (access_result.status.IsInclude() || access_result.status.ShouldWarn()) {
+  if (access_result.status.IsInclude() || access_result.status.ShouldWarn() ||
+      access_result.status.HasExclusionReason(
+          net::CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_HOST)) {
     if (cookie_observer_) {
       std::vector<mojom::CookieOrLineWithAccessResultPtr> notify;
       notify.push_back(mojom::CookieOrLineWithAccessResult::New(
@@ -919,12 +892,13 @@ void RestrictedCookieManager::SetCanonicalCookieResult(
 
 void RestrictedCookieManager::AddChangeListener(
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies,
-    const url::Origin& top_frame_origin,
+    const net::SiteForCookies& renderer_site_for_cookies,
+    const url::Origin& renderer_top_frame_origin,
     net::StorageAccessApiStatus storage_access_api_status,
     mojo::PendingRemote<mojom::CookieChangeListener> mojo_listener,
     AddChangeListenerCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
   // Speculative fix for crbug.com/488084020; no point in looking for
   // cookies in such a context anyway.
   if (url.is_empty()) {
@@ -932,13 +906,19 @@ void RestrictedCookieManager::AddChangeListener(
     return;
   }
 
-  if (!ValidateAccessToCookiesAt(url, site_for_cookies, top_frame_origin)) {
+  if (!ValidateAccessToCookiesAt(url, renderer_site_for_cookies,
+                                 renderer_top_frame_origin)) {
     std::move(callback).Run();
     return;
   }
 
-  net::CookieOptions net_options =
-      MakeOptionsForGet(role_, url, site_for_cookies, cookie_settings());
+  const net::SiteForCookies& site_for_cookies =
+      EffectiveSiteForCookies(renderer_site_for_cookies);
+  const url::Origin& top_frame_origin =
+      EffectiveTopFrameOrigin(renderer_top_frame_origin);
+
+  net::CookieOptions net_options = MakeOptionsForGet(
+      role_, url, site_for_cookies, top_frame_origin, cookie_settings());
   auto listener = std::make_unique<Listener>(
       cookie_store_, this, url, site_for_cookies, top_frame_origin,
       storage_access_api_status, cookie_partition_key_, net_options,
@@ -959,16 +939,25 @@ void RestrictedCookieManager::AddChangeListener(
 
 void RestrictedCookieManager::SetCookieFromString(
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies,
-    const url::Origin& top_frame_origin,
+    const net::SiteForCookies& renderer_site_for_cookies,
+    const url::Origin& renderer_top_frame_origin,
     net::StorageAccessApiStatus storage_access_api_status,
-    bool get_version_shared_memory,
     bool is_ad_tagged,
     bool apply_devtools_overrides,
-    const std::string& cookie,
-    SetCookieFromStringCallback callback) {
+    const std::string& cookie) {
   TRACE_EVENT("net", "RestrictedCookieManager::SetCookieFromString");
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  if (!ValidateAccessToCookiesAt(url, renderer_site_for_cookies,
+                                 renderer_top_frame_origin)) {
+    return;
+  }
+
+  const net::SiteForCookies& site_for_cookies =
+      EffectiveSiteForCookies(renderer_site_for_cookies);
+  const url::Origin& top_frame_origin =
+      EffectiveTopFrameOrigin(renderer_top_frame_origin);
+
   base::ElapsedTimer timer;
 
   // The cookie is about to be set. Proactively increment the version so it's
@@ -977,22 +966,12 @@ void RestrictedCookieManager::SetCookieFromString(
   // Report that a write is being processed.
   shared_memory_version_controller_.CommitWrite();
 
-  const bool get_cookies_on_set =
-      base::FeatureList::IsEnabled(features::kGetCookiesOnSet);
-
-  base::ReadOnlySharedMemoryRegion shared_memory_region;
-  if (!get_cookies_on_set) {
-    // Unblock the caller before the cookie is actually set.
-    std::move(callback).Run(/*response=*/nullptr);
-  } else if (get_version_shared_memory) {
-    shared_memory_region = GetAndPrepareSharedMemoryRegion(url);
-  }
-
   net::CookieInclusionStatus status;
   std::unique_ptr<net::CanonicalCookie> parsed_cookie =
       net::CanonicalCookie::Create(
           url, cookie, base::Time::Now(), /*server_time=*/std::nullopt,
           cookie_partition_key_, net::CookieSourceType::kScript, &status);
+
   if (!parsed_cookie) {
     if (cookie_observer_) {
       std::vector<network::mojom::CookieOrLineWithAccessResultPtr>
@@ -1011,32 +990,33 @@ void RestrictedCookieManager::SetCookieFromString(
               storage_access_api_status, is_ad_tagged, apply_devtools_overrides,
               /*force_disable_third_party_cookies=*/false)));
     }
-    if (get_cookies_on_set) {
-      // Unblock the caller on failure.
-      std::move(callback).Run(/*response=*/nullptr);
-    }
     return;
   }
-  if (metrics_subsampler_.ShouldSample(net::kHistogramSampleProbability)) {
+
+  if (!IsCookieDomainValid(url, parsed_cookie.get(), status)) {
+    // We don't require the caller to validate `cookie`'s domain before invoking
+    // `SetCookieFromString` since that would involve parsing `cookie`; so we
+    // must not BadMessage the caller if the cookie domain mismatches.
+    //
+    // A mismatch could occur here because GURL does not lowercase the host when
+    // the URL uses a custom scheme, but `CanonicalCookie::Create` *does* ensure
+    // the cookie's domain is lowercased; and CanonicalCookie's domain-matching
+    // logic is case-sensitive. So it is possible for CanonicalCookie to create
+    // a cookie that is not a domain-match for the GURL it was created with,
+    // when the GURL uses a custom scheme and non-lowercase host.
+    return;
+  }
+  if (base::ShouldRecordSubsampledMetric(net::kHistogramSampleProbability)) {
     HistogramScriptCookieExpiration(*parsed_cookie);
   }
-
-  auto on_set = get_cookies_on_set
-                    ? base::BindOnce(
-                          &RestrictedCookieManager::GetCookiesAfterSet,
-                          weak_ptr_factory_.GetWeakPtr(), url, site_for_cookies,
-                          top_frame_origin, storage_access_api_status,
-                          is_ad_tagged, apply_devtools_overrides,
-                          std::move(callback), std::move(shared_memory_region))
-                    : base::DoNothing();
 
   // Further checks (origin_, settings), as well as logging done by
   // SetCanonicalCookie()
   SetCanonicalCookie(*parsed_cookie, url, site_for_cookies, top_frame_origin,
                      storage_access_api_status, status, is_ad_tagged,
-                     apply_devtools_overrides, std::move(on_set));
+                     apply_devtools_overrides, base::DoNothing());
 
-  if (metrics_subsampler_.ShouldSample(net::kHistogramSampleProbability)) {
+  if (base::ShouldRecordSubsampledMetric(net::kHistogramSampleProbability)) {
     base::UmaHistogramCustomMicrosecondsTimes(
         "Net.RestrictedCookieManager.SetCookieFromString.Duration.Subsampled",
         timer.Elapsed(), base::Microseconds(1), base::Milliseconds(128), 100);
@@ -1045,8 +1025,8 @@ void RestrictedCookieManager::SetCookieFromString(
 
 void RestrictedCookieManager::GetCookiesString(
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies,
-    const url::Origin& top_frame_origin,
+    const net::SiteForCookies& renderer_site_for_cookies,
+    const url::Origin& renderer_top_frame_origin,
     net::StorageAccessApiStatus storage_access_api_status,
     bool get_version_shared_memory,
     bool is_ad_tagged,
@@ -1055,8 +1035,15 @@ void RestrictedCookieManager::GetCookiesString(
     GetCookiesStringCallback callback) {
   TRACE_EVENT("net", "RestrictedCookieManager::GetCookiesString");
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  if (!ValidateAccessToCookiesAt(url, renderer_site_for_cookies,
+                                 renderer_top_frame_origin)) {
+    std::move(callback).Run(mojo::shared_memory_version::kInvalidVersion, {},
+                            "");
+    return;
+  }
+
   base::ElapsedTimer timer;
-  // Checks done by GetAllForUrl
 
   if (metrics_updater_) {
     metrics_updater_->OnGetCookiesString();
@@ -1082,7 +1069,7 @@ void RestrictedCookieManager::GetCookiesString(
   auto match_options = mojom::CookieManagerGetOptions::New();
   match_options->name = "";
   match_options->match_type = mojom::CookieMatchType::STARTS_WITH;
-  GetAllForUrl(url, site_for_cookies, top_frame_origin,
+  GetAllForUrl(url, renderer_site_for_cookies, renderer_top_frame_origin,
                storage_access_api_status, std::move(match_options),
                is_ad_tagged, apply_devtools_overrides,
                force_disable_third_party_cookies,
@@ -1091,7 +1078,7 @@ void RestrictedCookieManager::GetCookiesString(
                  return net::CanonicalCookie::BuildCookieLine(cookies);
                }).Then(std::move(bound_callback)));
 
-  if (metrics_subsampler_.ShouldSample(net::kHistogramSampleProbability)) {
+  if (base::ShouldRecordSubsampledMetric(net::kHistogramSampleProbability)) {
     base::UmaHistogramCustomMicrosecondsTimes(
         "Net.RestrictedCookieManager.GetCookiesString.Duration.Subsampled",
         timer.Elapsed(), base::Microseconds(1), base::Milliseconds(128), 100);
@@ -1100,18 +1087,20 @@ void RestrictedCookieManager::GetCookiesString(
 
 void RestrictedCookieManager::CookiesEnabledFor(
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies,
-    const url::Origin& top_frame_origin,
+    const net::SiteForCookies& renderer_site_for_cookies,
+    const url::Origin& renderer_top_frame_origin,
     net::StorageAccessApiStatus storage_access_api_status,
     bool apply_devtools_overrides,
     CookiesEnabledForCallback callback) {
-  if (!ValidateAccessToCookiesAt(url, site_for_cookies, top_frame_origin)) {
+  if (!ValidateAccessToCookiesAt(url, renderer_site_for_cookies,
+                                 renderer_top_frame_origin)) {
     std::move(callback).Run(false);
     return;
   }
 
   std::move(callback).Run(cookie_settings_->IsFullCookieAccessAllowed(
-      url, site_for_cookies, top_frame_origin,
+      url, EffectiveSiteForCookies(renderer_site_for_cookies),
+      EffectiveTopFrameOrigin(renderer_top_frame_origin),
       GetCookieSettingOverrides(
           storage_access_api_status,
           /*is_ad_tagged=*/false,
@@ -1138,44 +1127,43 @@ bool RestrictedCookieManager::ValidateAccessToCookiesAt(
     const GURL& url,
     const net::SiteForCookies& site_for_cookies,
     const url::Origin& top_frame_origin,
-    const net::CanonicalCookie* cookie_being_set) {
+    bool record_metrics) {
   if (origin_.opaque()) {
     receiver_.ReportBadMessage("Access is denied in this context");
     return false;
   }
 
-  bool site_for_cookies_ok =
-      BoundSiteForCookies().IsEquivalent(site_for_cookies);
-  // TODO(crbug.com/402207912): Switch back to a DCEHCK once this condition
-  // always holds again.
-  if (!site_for_cookies_ok) {
-    LOG(ERROR) << "site_for_cookies from renderer='"
-               << site_for_cookies.ToDebugString() << "' from browser='"
-               << BoundSiteForCookies().ToDebugString() << "';";
-  }
+  // With `prefer_bound_cookie_context_` the bound context is used for the
+  // access decision regardless of the renderer-provided values, so a
+  // divergence between the two is expected and carries no signal.
+  if (!prefer_bound_cookie_context_) {
+    bool site_for_cookies_ok =
+        BoundSiteForCookies().IsEquivalent(site_for_cookies);
+    // TODO(crbug.com/402207912): Switch back to a DCEHCK once this condition
+    // always holds again.
+    if (!site_for_cookies_ok) {
+      LOG(ERROR) << "site_for_cookies from renderer='"
+                 << site_for_cookies.ToDebugString() << "' from browser='"
+                 << BoundSiteForCookies().ToDebugString() << "';";
+    }
 
-  bool top_frame_origin_ok = (top_frame_origin == BoundTopFrameOrigin());
-  // TODO(crbug.com/402207912): Switch back to a DCEHCK once this condition
-  // always holds again.
-  if (!top_frame_origin_ok) {
-    LOG(ERROR) << "top_frame_origin from renderer='" << top_frame_origin
-               << "' from browser='" << BoundTopFrameOrigin() << "';";
-  }
+    bool top_frame_origin_ok = (top_frame_origin == BoundTopFrameOrigin());
+    // TODO(crbug.com/402207912): Switch back to a DCEHCK once this condition
+    // always holds again.
+    if (!top_frame_origin_ok) {
+      LOG(ERROR) << "top_frame_origin from renderer='" << top_frame_origin
+                 << "' from browser='" << BoundTopFrameOrigin() << "';";
+    }
 
-  if (metrics_subsampler_.ShouldSample(net::kHistogramSampleProbability)) {
-    base::UmaHistogramBoolean(
-        "Net.RestrictedCookieManager.SiteForCookiesOK.Subsampled",
-        site_for_cookies_ok);
-    base::UmaHistogramBoolean(
-        "Net.RestrictedCookieManager.TopFrameOriginOK.Subsampled",
-        top_frame_origin_ok);
-  }
-
-  // Don't allow setting cookies on other domains. See crbug.com/996786.
-  if (cookie_being_set && !cookie_being_set->IsDomainMatch(url.GetHost())) {
-    receiver_.ReportBadMessage(
-        "Setting cookies on other domains is disallowed.");
-    return false;
+    if (record_metrics &&
+        base::ShouldRecordSubsampledMetric(net::kHistogramSampleProbability)) {
+      base::UmaHistogramBoolean(
+          "Net.RestrictedCookieManager.SiteForCookiesOK.Subsampled",
+          site_for_cookies_ok);
+      base::UmaHistogramBoolean(
+          "Net.RestrictedCookieManager.TopFrameOriginOK.Subsampled",
+          top_frame_origin_ok);
+    }
   }
 
   if (origin_.IsSameOriginWith(url))
@@ -1201,48 +1189,11 @@ net::CookieSettingOverrides RestrictedCookieManager::GetCookieSettingOverrides(
   if (force_disable_third_party_cookies) {
     overrides.Put(net::CookieSettingOverride::kForceDisableThirdPartyCookies);
   }
-  AddAdsHeuristicCookieSettingOverrides(is_ad_tagged, overrides,
-                                        /*emit_metrics=*/true);
 
   if (apply_devtools_overrides) {
     overrides = base::Union(overrides, devtools_cookie_setting_overrides_);
   }
   return overrides;
-}
-
-void RestrictedCookieManager::GetCookiesAfterSet(
-    const GURL& url,
-    const net::SiteForCookies& site_for_cookies,
-    const url::Origin& top_frame_origin,
-    net::StorageAccessApiStatus storage_access_api_status,
-    bool is_ad_tagged,
-    bool apply_devtools_overrides,
-    SetCookieFromStringCallback callback,
-    base::ReadOnlySharedMemoryRegion shared_memory_region,
-    bool succeeded) {
-  if (!succeeded) {
-    std::move(callback).Run(/*response=*/nullptr);
-    return;
-  }
-
-  auto bound_callback =
-      base::BindOnce(&RunCallbackWithResponse, std::move(callback),
-                     shared_memory_version_controller_.GetSharedVersion(),
-                     std::move(shared_memory_region));
-
-  // Match everything.
-  auto match_options = mojom::CookieManagerGetOptions::New();
-  match_options->name = "";
-  match_options->match_type = mojom::CookieMatchType::STARTS_WITH;
-  // The caller will be unblocked by GetAllForUrl.
-  GetAllForUrl(url, site_for_cookies, top_frame_origin,
-               storage_access_api_status, std::move(match_options),
-               is_ad_tagged, apply_devtools_overrides,
-               /*force_disable_third_party_cookies=*/false,
-               base::BindOnce([](const std::vector<net::CookieWithAccessResult>&
-                                     cookies) {
-                 return net::CanonicalCookie::BuildCookieLine(cookies);
-               }).Then(std::move(bound_callback)));
 }
 
 void RestrictedCookieManager::OnCookiesAccessed(

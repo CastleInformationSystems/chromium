@@ -38,11 +38,18 @@ class DesktopWindowTreeHostWinTestApi {
 
   HWNDMessageHandler* GetHwndMessageHandler();
 
+  HWND GetHWND() const;
+
   LRESULT SimulatePenEventForTesting(UINT message,
                                      UINT32 pointer_id,
                                      POINTER_PEN_INFO pointer_pen_info);
 
   void SetMockCursorPositionForTesting(const gfx::Point& position);
+
+  void SetRemoteSessionForTesting(bool is_remote);
+
+  // Resets the display that CheckForMonitorChange() last saw.
+  void ResetLastNearestDisplayForTesting();
 
  private:
   raw_ptr<DesktopWindowTreeHostWin> host_;

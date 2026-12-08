@@ -9,6 +9,8 @@
 #include <stdint.h>
 
 #include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "base/feature_list.h"
@@ -17,6 +19,9 @@
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/synchronization/lock.h"
+#include "base/thread_annotations.h"
+#include "media/base/svc_scalability_mode.h"
+#include "media/base/video_codecs.h"
 #include "media/base/video_decoder_config.h"
 #include "media/media_buildflags.h"
 #include "media/video/video_encode_accelerator.h"
@@ -24,7 +29,13 @@
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/webrtc/api/video/video_bitrate_allocation.h"
+#include "third_party/webrtc/api/video/video_frame.h"
+#include "third_party/webrtc/api/video/video_frame_buffer.h"
+#include "third_party/webrtc/api/video/video_frame_type.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
+#include "third_party/webrtc/api/video_codecs/video_encoder.h"
 #include "third_party/webrtc/modules/video_coding/include/video_codec_interface.h"
+#include "third_party/webrtc/modules/video_coding/svc/simulcast_to_svc_converter.h"
 #include "ui/gfx/geometry/size.h"
 
 #if BUILDFLAG(RTC_USE_H265)
@@ -45,7 +56,6 @@ namespace blink {
 
 namespace features {
 PLATFORM_EXPORT BASE_DECLARE_FEATURE(kWebRtcScreenshareSwEncoding);
-PLATFORM_EXPORT BASE_DECLARE_FEATURE(kForcingSoftwareIncludes360);
 PLATFORM_EXPORT BASE_DECLARE_FEATURE(kKeepEncoderInstanceOnRelease);
 }
 
@@ -62,7 +72,8 @@ class PLATFORM_EXPORT RTCVideoEncoder : public webrtc::VideoEncoder {
                   bool is_constrained_h264,
                   media::GpuVideoAcceleratorFactories* gpu_factories,
                   scoped_refptr<media::MojoVideoEncoderMetricsProviderFactory>
-                      encoder_metrics_provider_factory);
+                      encoder_metrics_provider_factory,
+                  bool is_software_fallback_available);
   RTCVideoEncoder(const RTCVideoEncoder&) = delete;
   RTCVideoEncoder& operator=(const RTCVideoEncoder&) = delete;
   ~RTCVideoEncoder() override;
@@ -95,7 +106,9 @@ class PLATFORM_EXPORT RTCVideoEncoder : public webrtc::VideoEncoder {
   class Impl;
 
   int32_t InitializeEncoder(
-      const media::VideoEncodeAccelerator::Config& vea_config);
+      const media::VideoEncodeAccelerator::Config& vea_config,
+      std::optional<webrtc::SimulcastToSvcConverter>
+          simulcast_to_svc_converter);
   void UpdateEncoderInfo(
       media::VideoEncoderInfo encoder_info,
       std::vector<webrtc::VideoFrameBuffer::Type> preferred_pixel_formats);
@@ -115,6 +128,7 @@ class PLATFORM_EXPORT RTCVideoEncoder : public webrtc::VideoEncoder {
   const media::VideoCodecProfile profile_;
 
   const bool is_constrained_h264_;
+  const bool is_software_fallback_available_;
 
   webrtc::VideoCodec codec_settings_;
 

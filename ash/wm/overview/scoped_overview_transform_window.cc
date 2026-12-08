@@ -8,10 +8,9 @@
 #include <memory>
 #include <utility>
 
-#include "ash/constants/ash_features.h"
 #include "ash/public/cpp/window_properties.h"
 #include "ash/shell.h"
-#include "ash/style/system_shadow.h"
+#include "ash/style/system_decoration.h"
 #include "ash/wm/float/float_controller.h"
 #include "ash/wm/layer_tree_synchronizer.h"
 #include "ash/wm/overview/delayed_animation_observer_impl.h"
@@ -56,7 +55,7 @@
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/wm/core/coordinate_conversion.h"
-#include "ui/wm/core/shadow_controller.h"
+#include "ui/wm/core/decoration_controller.h"
 #include "ui/wm/core/window_animations.h"
 #include "ui/wm/core/window_util.h"
 
@@ -113,38 +112,6 @@ class UndoPropertyObserver : public ui::ImplicitAnimationObserver,
 };
 
 }  // namespace
-
-class ScopedOverviewTransformWindow::LayerCachingAndFilteringObserver
-    : public ui::LayerObserver {
- public:
-  explicit LayerCachingAndFilteringObserver(ui::Layer* layer) : layer_(layer) {
-    layer_->AddObserver(this);
-    layer_->AddCacheRenderSurfaceRequest();
-    layer_->AddTrilinearFilteringRequest();
-  }
-
-  LayerCachingAndFilteringObserver(const LayerCachingAndFilteringObserver&) =
-      delete;
-  LayerCachingAndFilteringObserver& operator=(
-      const LayerCachingAndFilteringObserver&) = delete;
-
-  ~LayerCachingAndFilteringObserver() override {
-    if (layer_) {
-      layer_->RemoveTrilinearFilteringRequest();
-      layer_->RemoveCacheRenderSurfaceRequest();
-      layer_->RemoveObserver(this);
-    }
-  }
-
-  // ui::LayerObserver overrides:
-  void LayerDestroyed(ui::Layer* layer) override {
-    layer_->RemoveObserver(this);
-    layer_ = nullptr;
-  }
-
- private:
-  raw_ptr<ui::Layer> layer_;
-};
 
 ScopedOverviewTransformWindow::TransientInfo::TransientInfo(
     aura::Window* transient)
@@ -274,9 +241,9 @@ void ScopedOverviewTransformWindow::RestoreWindow(bool reset_transform,
                                                   bool animate) {
   base::AutoReset<bool> restoring(&is_restoring_, true);
 
-  // Shadow controller may be null on shutdown.
-  if (auto* shadow_controller = Shell::Get()->shadow_controller()) {
-    shadow_controller->UpdateShadowForWindow(window_);
+  // Decoration controller may be null on shutdown.
+  if (auto* decoration_controller = Shell::Get()->decoration_controller()) {
+    decoration_controller->UpdateDecorationForWindow(window_);
   }
 
   // We will handle clipping here, no need to do anything in the destructor.
@@ -308,16 +275,6 @@ void ScopedOverviewTransformWindow::RestoreWindow(bool reset_transform,
     // Use identity transform directly to reset window's transform when exiting
     // overview.
     window_util::SetTransform(window_, gfx::Transform());
-
-    // Add requests to cache render surface and perform trilinear filtering for
-    // the exit animation of overview mode. The requests will be removed when
-    // the exit animation finishes.
-    if (features::IsTrilinearFilteringEnabled()) {
-      for (auto& settings : animation_settings_list) {
-        settings->CacheRenderSurface();
-        settings->TrilinearFiltering();
-      }
-    }
   }
 
   ScopedOverviewAnimationSettings animation_settings(
@@ -408,8 +365,8 @@ void ScopedOverviewTransformWindow::SetClipping(const gfx::Rect& clip_rect) {
   }
 
   ui::Layer* layer = window_->layer();
-  // TODO: Investigate why we cannot use `ui::Layer::GetTargetClipRect()` here.
-  if (layer->GetAnimator()->GetTargetClipRect() == clip_rect) {
+
+  if (layer->GetTargetClipRect() == clip_rect) {
     return;
   }
 
@@ -515,19 +472,7 @@ bool ScopedOverviewTransformWindow::IsMinimizedOrTucked() const {
 }
 
 void ScopedOverviewTransformWindow::PrepareForOverview() {
-  Shell::Get()->shadow_controller()->UpdateShadowForWindow(window_);
-
-  // Add requests to cache render surface and perform trilinear filtering. The
-  // requests will be removed in dtor. So the requests will be valid during the
-  // enter animation and the whole time during overview mode. For the exit
-  // animation of overview mode, we need to add those requests again.
-  if (features::IsTrilinearFilteringEnabled()) {
-    for (auto* window :
-         window_util::GetVisibleTransientTreeIterator(GetOverviewWindow())) {
-      cached_and_filtered_layer_observers_.push_back(
-          std::make_unique<LayerCachingAndFilteringObserver>(window->layer()));
-    }
-  }
+  Shell::Get()->decoration_controller()->UpdateDecorationForWindow(window_);
 }
 
 void ScopedOverviewTransformWindow::EnsureVisible() {

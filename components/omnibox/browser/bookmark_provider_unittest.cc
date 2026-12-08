@@ -449,7 +449,7 @@ TEST_F(BookmarkProviderTest, InlineAutocompletion) {
     auto relevance_and_bookmark_count =
         provider_->CalculateBookmarkMatchRelevance(bookmark_match);
     const AutocompleteMatch& ac_match = TitledUrlMatchToAutocompleteMatch(
-        bookmark_match, AutocompleteMatchType::BOOKMARK_TITLE,
+        bookmark_match, omnibox::AutocompleteMatchType::kBookmarkTitle,
         relevance_and_bookmark_count.first, relevance_and_bookmark_count.second,
         provider_.get(), classifier_, input, fixed_up_input);
     EXPECT_EQ(query_data[i].allowed_to_be_default_match,
@@ -589,9 +589,7 @@ TEST_F(BookmarkProviderTest, KeywordModeExtractUserInput) {
   AutocompleteInput input4(u"@bookmarks domain",
                            metrics::OmniboxEventProto::OTHER,
                            TestSchemeClassifier());
-  input4.set_prefer_keyword(true);
-  input4.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto_KeywordModeEntryMethod_TAB);
+  input4.set_in_keyword_mode(true);
   provider_->Start(input4, /*minimal_changes=*/false);
 
   matches = provider_->matches();
@@ -619,9 +617,7 @@ TEST_F(BookmarkProviderTest, MaxMatches) {
   EXPECT_EQ(matches.size(), provider_->provider_max_matches());
 
   // Turn keyword mode on. we should be able to get more matches now.
-  input.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto_KeywordModeEntryMethod_TAB);
-  input.set_prefer_keyword(true);
+  input.set_in_keyword_mode(true);
   provider_->Start(input, /*minimal_changes=*/false);
 
   matches = provider_->matches();
@@ -630,9 +626,7 @@ TEST_F(BookmarkProviderTest, MaxMatches) {
   // The provider should not limit the number of suggestions when ML scoring
   // w/increased candidates is enabled. Any matches beyond the limit should be
   // marked as culled_by_provider and have a relevance of 0.
-  input.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto_KeywordModeEntryMethod_INVALID);
-  input.set_prefer_keyword(false);
+  input.set_in_keyword_mode(false);
 
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeaturesAndParameters(

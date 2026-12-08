@@ -9,11 +9,14 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -34,6 +37,9 @@ namespace net {
 
 namespace {
 
+// Standard range unit used by HTTP range headers.
+constexpr std::string_view kBytesUnit = "bytes";
+
 template <typename ConstIterator>
 void TrimLWSImplementation(ConstIterator* begin, ConstIterator* end) {
   // leading whitespace
@@ -51,35 +57,42 @@ void TrimLWSImplementation(ConstIterator* begin, ConstIterator* end) {
 // Duplicates are removed.
 class AcceptLanguageBuilder {
  public:
+  AcceptLanguageBuilder() = default;
+
+  AcceptLanguageBuilder(const AcceptLanguageBuilder&) = delete;
+  AcceptLanguageBuilder& operator=(const AcceptLanguageBuilder&) = delete;
+
   // Adds a language to the string.
   // Duplicates are ignored.
-  void AddLanguageCode(std::string_view language) {
+  void AddLanguageCode(std::string_view language LIFETIME_CAPTURE_BY_THIS) {
     // No Q score supported, only supports ASCII.
     DCHECK_EQ(std::string_view::npos, language.find_first_of("; \0"));
     DCHECK(base::IsStringASCII(language));
-    if (!seen_.contains(language)) {
+
+    auto [_, inserted] = seen_.insert(language);
+    if (inserted) {
       if (str_.empty()) {
         str_.assign(language);
       } else {
         base::StrAppend(&str_, {",", language});
       }
-      seen_.emplace(language);
     }
   }
 
-  // Returns the string constructed up to this point.
-  std::string GetString() const { return str_; }
+  // Returns the final string.
+  std::string TakeString() && { return std::move(str_); }
 
  private:
   // The string that contains the list of languages, comma-separated.
   std::string str_;
-  // Set the remove duplicates.
-  absl::flat_hash_set<std::string> seen_;
+  // Set to remove duplicates.
+  absl::flat_hash_set<std::string_view> seen_;
 };
 
 // Extract the base language code from a language code.
 // If there is no '-' in the code, the original code is returned.
-std::string_view GetBaseLanguageCode(std::string_view language_code) {
+std::string_view GetBaseLanguageCode(
+    std::string_view language_code LIFETIME_BOUND) {
   size_t pos = language_code.find('-');
   if (pos != std::string_view::npos) {
     language_code = language_code.substr(0, pos);
@@ -171,7 +184,7 @@ bool HttpUtil::ParseRangeHeader(std::string_view ranges_specifier,
 
   // "bytes" unit identifier is not found.
   bytes_unit = TrimLWS(bytes_unit);
-  if (!base::EqualsCaseInsensitiveASCII(bytes_unit, "bytes")) {
+  if (!base::EqualsCaseInsensitiveASCII(bytes_unit, kBytesUnit)) {
     return false;
   }
 
@@ -226,6 +239,87 @@ bool HttpUtil::ParseRangeHeader(std::string_view ranges_specifier,
   return !ranges->empty();
 }
 
+// Parses Fetch's "single range header value" for the "bytes" range
+// unit. Optional HTTP tab/space around '=' and '-' is accepted only when
+// allow_whitespace is true. At least one side of the range must contain
+// digits.
+std::optional<HttpByteRange> HttpUtil::ParseFetchSingleRange(
+    std::string_view range_header_value,
+    bool allow_whitespace) {
+  // Fetch requires the range unit to be exactly "bytes".
+  if (!base::StartsWith(range_header_value, kBytesUnit)) {
+    return std::nullopt;
+  }
+  size_t pos = kBytesUnit.size();
+
+  // Returns whether there is still input left to read.
+  auto in_bounds = [&]() { return pos < range_header_value.size(); };
+
+  // Consume spec-allowed whitespace.
+  auto skip_optional_whitespace = [&]() {
+    if (!allow_whitespace) {
+      return;
+    }
+    while (in_bounds() && (range_header_value[pos] == ' ' ||
+                           range_header_value[pos] == '\t')) {
+      ++pos;
+    }
+  };
+
+  // Skip optional whitespace, consume `delimiter`, then skip optional
+  // whitespace. Used for the grammar delimiters '=' and '-'.
+  auto consume_delimiter = [&](char delimiter) {
+    skip_optional_whitespace();
+    if (!in_bounds() || range_header_value[pos] != delimiter) {
+      return false;
+    }
+    ++pos;
+    skip_optional_whitespace();
+    return true;
+  };
+
+  // Values too large for int64_t are saturated to int64_t max.
+  auto parse_decimal_number = [&]() -> std::optional<int64_t> {
+    size_t start = pos;
+    while (in_bounds() && base::IsAsciiDigit(range_header_value[pos])) {
+      ++pos;
+    }
+    if (pos == start) {
+      return std::nullopt;
+    }
+    int64_t parsed = 0;
+    if (!ParseInt64(range_header_value.substr(start, pos - start),
+                    ParseIntFormat::NON_NEGATIVE, &parsed)) {
+      // If parsing fails, the value is larger than int64_t can represent.
+      // Treat it as int64_t max instead of rejecting it.
+      return std::numeric_limits<int64_t>::max();
+    }
+    return parsed;
+  };
+
+  if (!consume_delimiter('=')) {
+    return std::nullopt;
+  }
+  // Parse the range separator.
+  std::optional<int64_t> range_start = parse_decimal_number();
+  if (!consume_delimiter('-')) {
+    return std::nullopt;
+  }
+  std::optional<int64_t> range_end = parse_decimal_number();
+  // Reject trailing input and empty ranges.
+  if (in_bounds() || (!range_start && !range_end)) {
+    return std::nullopt;
+  }
+
+  if (!range_start) {
+    return HttpByteRange::Suffix(*range_end);
+  }
+  if (!range_end) {
+    return HttpByteRange::RightUnbounded(*range_start);
+  }
+  return HttpByteRange::Bounded(*range_start, *range_end);
+}
+
 // static
 // From RFC 2616 14.16:
 // content-range-spec =
@@ -248,7 +342,7 @@ bool HttpUtil::ParseContentRangeHeaderFor206(
 
   // Invalid header if it doesn't contain "bytes-unit".
   if (!base::EqualsCaseInsensitiveASCII(
-          TrimLWS(content_range_spec.substr(0, space_position)), "bytes")) {
+          TrimLWS(content_range_spec.substr(0, space_position)), kBytesUnit)) {
     return false;
   }
 
@@ -328,7 +422,6 @@ const char* const kForbiddenHeaderFields[] = {
     "accept-encoding",
     "access-control-request-headers",
     "access-control-request-method",
-    "access-control-request-private-network",
     "connection",
     "content-length",
     "cookie",
@@ -483,10 +576,21 @@ void HttpUtil::TrimLWS(std::string_view string,
 }
 
 bool HttpUtil::IsTokenChar(char c) {
-  return !(c >= 0x7F || c <= 0x20 || c == '(' || c == ')' || c == '<' ||
-           c == '>' || c == '@' || c == ',' || c == ';' || c == ':' ||
-           c == '\\' || c == '"' || c == '/' || c == '[' || c == ']' ||
-           c == '?' || c == '=' || c == '{' || c == '}');
+  // See RFC 7230 Sec 3.2.6.
+  static constexpr std::array<uint32_t, 8> kIsTokenCharMask = [] {
+    std::array<uint32_t, 8> mask = {};
+    for (int i = 0; i < 256; ++i) {
+      if (!(i >= 0x7F || i <= 0x20 || i == '(' || i == ')' || i == '<' ||
+            i == '>' || i == '@' || i == ',' || i == ';' || i == ':' ||
+            i == '\\' || i == '"' || i == '/' || i == '[' || i == ']' ||
+            i == '?' || i == '=' || i == '{' || i == '}')) {
+        mask[i >> 5] |= (uint32_t{1} << (i & 31));
+      }
+    }
+    return mask;
+  }();
+  uint8_t index = static_cast<uint8_t>(c);
+  return (kIsTokenCharMask[index >> 5] >> (index & 31)) & 1;
 }
 
 // See RFC 7230 Sec 3.2.6 for the definition of |token|.
@@ -781,7 +885,7 @@ std::string HttpUtil::ExpandLanguageList(std::string_view language_prefs) {
     }
   }
 
-  return builder.GetString();
+  return std::move(builder).TakeString();
 }
 
 // TODO(jungshik): This function assumes that the input is a comma separated
@@ -789,23 +893,22 @@ std::string HttpUtil::ExpandLanguageList(std::string_view language_prefs) {
 // a user does not manually edit the preference file, it's the case. Still,
 // we may have to make it more robust.
 std::string HttpUtil::GenerateAcceptLanguageHeader(
-    const std::string& raw_language_list) {
+    std::string_view raw_language_list) {
   // We use integers for qvalue and qvalue decrement that are 10 times
   // larger than actual values to avoid a problem with comparing
   // two floating point numbers.
   const unsigned int kQvalueDecrement10 = 1;
   unsigned int qvalue10 = 10;
-  base::StringTokenizer t(raw_language_list, ",");
+  base::StringViewTokenizer t(raw_language_list, ",");
   std::string lang_list_with_q;
   while (t.GetNext()) {
-    std::string language = t.token();
+    std::string_view language = t.token_piece();
     if (qvalue10 == 10) {
       // q=1.0 is implicit.
       lang_list_with_q = language;
     } else {
       DCHECK_LT(qvalue10, 10U);
-      base::StringAppendF(&lang_list_with_q, ",%s;q=0.%d", language.c_str(),
-                          qvalue10);
+      base::StringAppendF(&lang_list_with_q, ",%s;q=0.%d", language, qvalue10);
     }
     // It does not make sense to have 'q=0'.
     if (qvalue10 > kQvalueDecrement10)
@@ -885,15 +988,19 @@ enum {
 };
 
 // static
-std::vector<int> HttpUtil::GetStatusCodesForHistogram() {
-  std::vector<int> codes;
-  codes.reserve(
-      HISTOGRAM_MAX_HTTP_STATUS_CODE - HISTOGRAM_MIN_HTTP_STATUS_CODE + 2);
-  codes.push_back(0);
-  for (int i = HISTOGRAM_MIN_HTTP_STATUS_CODE;
-       i <= HISTOGRAM_MAX_HTTP_STATUS_CODE; ++i)
-    codes.push_back(i);
-  return codes;
+base::span<const int> HttpUtil::GetStatusCodesForHistogram() {
+  static constexpr auto kCodes = []() {
+    std::array<int, HISTOGRAM_MAX_HTTP_STATUS_CODE -
+                        HISTOGRAM_MIN_HTTP_STATUS_CODE + 2>
+        codes;
+    codes[0] = 0;
+    for (int i = HISTOGRAM_MIN_HTTP_STATUS_CODE;
+         i <= HISTOGRAM_MAX_HTTP_STATUS_CODE; ++i) {
+      codes[i - HISTOGRAM_MIN_HTTP_STATUS_CODE + 1] = i;
+    }
+    return codes;
+  }();
+  return kCodes;
 }
 
 // static

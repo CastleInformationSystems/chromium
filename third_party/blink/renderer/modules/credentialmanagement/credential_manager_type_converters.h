@@ -11,8 +11,8 @@
 #include "third_party/blink/public/mojom/credentialmanagement/credential_manager.mojom-blink.h"
 #include "third_party/blink/public/mojom/webauthn/authenticator.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/webid/digital_identity_request.mojom-blink-forward.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom-blink-forward.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom-blink.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom-blink-forward.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_all_accepted_credentials_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_resolve_redirect_request_method.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_unknown_credential_options.h"
@@ -24,11 +24,10 @@ namespace blink {
 class AllAcceptedCredentialsOptions;
 class AuthenticationExtensionsClientInputs;
 class AuthenticationExtensionsClientOutputs;
+class AuthenticationExtensionsCmtgKeyOutputs;
 class AuthenticationExtensionsPRFInputs;
 class AuthenticationExtensionsPRFValues;
 class AuthenticationExtensionsPaymentOutputs;
-class AuthenticationExtensionsSupplementalPubKeysInputs;
-class AuthenticationExtensionsSupplementalPubKeysOutputs;
 class AuthenticatorSelectionCriteria;
 class Credential;
 class CurrentUserDetailsOptions;
@@ -81,18 +80,18 @@ struct MODULES_EXPORT TypeConverter<
 };
 
 template <>
-struct TypeConverter<blink::AuthenticationExtensionsSupplementalPubKeysOutputs*,
-                     blink::mojom::blink::SupplementalPubKeysResponsePtr> {
-  static blink::AuthenticationExtensionsSupplementalPubKeysOutputs* Convert(
-      const blink::mojom::blink::SupplementalPubKeysResponsePtr&);
-};
-
-template <>
 struct TypeConverter<
     blink::AuthenticationExtensionsPaymentOutputs*,
     blink::mojom::blink::AuthenticationExtensionsPaymentResponsePtr> {
   static blink::AuthenticationExtensionsPaymentOutputs* Convert(
       const blink::mojom::blink::AuthenticationExtensionsPaymentResponsePtr&);
+};
+
+template <>
+struct TypeConverter<blink::AuthenticationExtensionsCmtgKeyOutputs*,
+                     blink::mojom::blink::CmtgKeyResponsePtr> {
+  static blink::AuthenticationExtensionsCmtgKeyOutputs* Convert(
+      const blink::mojom::blink::CmtgKeyResponsePtr&);
 };
 
 // blink::mojom::blink::Authenticator ---------------------------------------
@@ -278,14 +277,6 @@ struct TypeConverter<blink::mojom::blink::IdentityUserInfoPtr,
 };
 
 template <>
-struct TypeConverter<
-    std::optional<blink::mojom::blink::SupplementalPubKeysRequestPtr>,
-    blink::AuthenticationExtensionsSupplementalPubKeysInputs> {
-  static std::optional<blink::mojom::blink::SupplementalPubKeysRequestPtr>
-  Convert(const blink::AuthenticationExtensionsSupplementalPubKeysInputs&);
-};
-
-template <>
 struct TypeConverter<blink::mojom::blink::PRFValuesPtr,
                      blink::AuthenticationExtensionsPRFValues> {
   static StructPtr<blink::mojom::blink::PRFValues> Convert(
@@ -350,13 +341,6 @@ struct MODULES_EXPORT TypeConverter<blink::mojom::blink::LoginStatusOptionsPtr,
                                     blink::LoginStatusOptions> {
   static blink::mojom::blink::LoginStatusOptionsPtr Convert(
       const blink::LoginStatusOptions&);
-};
-
-template <>
-struct MODULES_EXPORT TypeConverter<blink::mojom::blink::FedCmRedirectMethod,
-                                    blink::V8ResolveRedirectRequestMethod> {
-  static blink::mojom::blink::FedCmRedirectMethod Convert(
-      const blink::V8ResolveRedirectRequestMethod&);
 };
 
 }  // namespace mojo

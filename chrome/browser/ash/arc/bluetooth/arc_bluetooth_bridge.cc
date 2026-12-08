@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "ash/constants/ash_pref_names.h"
@@ -24,7 +25,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -32,8 +33,6 @@
 #include "base/time/time.h"
 #include "chrome/browser/ash/arc/bluetooth/arc_bluez_bridge.h"
 #include "chrome/browser/ash/arc/bluetooth/arc_floss_bridge.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/webui/ash/bluetooth/bluetooth_pairing_dialog.h"
 #include "chromeos/ash/experiences/arc/arc_browser_context_keyed_service_factory_base.h"
 #include "chromeos/ash/experiences/arc/bluetooth/bluetooth_type_converters.h"
@@ -42,6 +41,9 @@
 #include "chromeos/ash/experiences/arc/session/arc_bridge_service.h"
 #include "components/device_event_log/device_event_log.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "device/bluetooth/bluetooth_common.h"
 #include "device/bluetooth/bluetooth_device.h"
@@ -55,8 +57,6 @@
 #include "device/bluetooth/floss/bluetooth_gatt_characteristic_floss.h"
 #include "device/bluetooth/floss/floss_features.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
-#include "mojo/public/cpp/platform/platform_handle.h"
-#include "mojo/public/cpp/system/platform_handle.h"
 
 // Enable VLOG level 1.
 #undef ENABLED_VLOG_LEVEL
@@ -152,8 +152,7 @@ arc::mojom::BluetoothGattStatus ConvertGattErrorCodeToStatus(
 // Example of identifier: /org/bluez/hci0/dev_E0_CF_65_8C_86_1A/service001a
 // Convert the last 4 characters of |identifier| to an
 // int, by interpreting them as hexadecimal digits.
-std::optional<uint16_t> ConvertGattIdentifierToId(
-    const std::string& identifier) {
+std::optional<uint16_t> ConvertGattIdentifierToId(std::string_view identifier) {
   uint32_t result;
   if (identifier.size() < 4 ||
       !base::HexStringToUInt(identifier.substr(identifier.size() - 4), &result))
@@ -304,11 +303,12 @@ class ArcBluezBridgeFactory
   static constexpr const char* kName = "ArcBluezBridgeFactory";
 
   static ArcBluezBridgeFactory* GetInstance() {
-    return base::Singleton<ArcBluezBridgeFactory>::get();
+    static base::NoDestructor<ArcBluezBridgeFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcBluezBridgeFactory>;
+  friend base::NoDestructor<ArcBluezBridgeFactory>;
   ArcBluezBridgeFactory() = default;
   ~ArcBluezBridgeFactory() override = default;
 };
@@ -323,11 +323,12 @@ class ArcFlossBridgeFactory
   static constexpr const char* kName = "ArcFlossBridgeFactory";
 
   static ArcFlossBridgeFactory* GetInstance() {
-    return base::Singleton<ArcFlossBridgeFactory>::get();
+    static base::NoDestructor<ArcFlossBridgeFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcFlossBridgeFactory>;
+  friend base::NoDestructor<ArcFlossBridgeFactory>;
   ArcFlossBridgeFactory() = default;
   ~ArcFlossBridgeFactory() override = default;
 };
@@ -373,7 +374,7 @@ ArcBluetoothBridge::~ArcBluetoothBridge() {
 
 void ArcBluetoothBridge::OnAdapterInitialized(
     scoped_refptr<BluetoothAdapter> adapter) {
-  DCHECK(adapter);
+  CHECK(adapter, base::NotFatalUntil::M160);
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   bluetooth_adapter_ = adapter;
@@ -515,8 +516,8 @@ void ArcBluetoothBridge::DevicePairedChanged(BluetoothAdapter* adapter,
   if (!arc_bridge_service_->bluetooth()->IsConnected())
     return;
 
-  DCHECK(adapter);
-  DCHECK(device);
+  CHECK(adapter, base::NotFatalUntil::M160);
+  CHECK(device, base::NotFatalUntil::M160);
 
   mojom::BluetoothAddressPtr addr =
       mojom::BluetoothAddress::From(device->GetAddress());
@@ -599,8 +600,8 @@ void ArcBluetoothBridge::DeviceRemoved(BluetoothAdapter* adapter,
   if (!arc_bridge_service_->bluetooth()->IsConnected())
     return;
 
-  DCHECK(adapter);
-  DCHECK(device);
+  CHECK(adapter, base::NotFatalUntil::M160);
+  CHECK(device, base::NotFatalUntil::M160);
 
   std::string address = device->GetAddress();
   if (gatt_connections_.find(address) != gatt_connections_.end())
@@ -842,12 +843,20 @@ void ArcBluetoothBridge::OnGattAttributeReadRequest(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   auto* bluetooth_instance = ARC_GET_INSTANCE_FOR_METHOD(
       arc_bridge_service_->bluetooth(), RequestGattRead);
+  if (!device) {
+    LOG(WARNING) << __func__ << ": Device is null.";
+    std::move(callback).Run(BluetoothGattService::GattErrorCode::kFailed,
+                            /*value=*/std::vector<uint8_t>());
+    return;
+  }
   if (!bluetooth_instance || !IsGattOffsetValid(offset)) {
     std::move(callback).Run(BluetoothGattService::GattErrorCode::kFailed,
                             /*value=*/std::vector<uint8_t>());
     return;
   }
 
+  // TODO(crbug.com/569776355): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(gatt_handle_.find(attribute->GetIdentifier()) != gatt_handle_.end());
 
   bluetooth_instance->RequestGattRead(
@@ -900,6 +909,11 @@ void ArcBluetoothBridge::OnGattAttributeWriteRequest(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   auto* bluetooth_instance = ARC_GET_INSTANCE_FOR_METHOD(
       arc_bridge_service_->bluetooth(), RequestGattWrite);
+  if (!device) {
+    LOG(WARNING) << __func__ << ": Device is null.";
+    std::move(error_callback).Run();
+    return;
+  }
   if (!bluetooth_instance || !IsGattOffsetValid(offset)) {
     std::move(error_callback).Run();
     return;
@@ -914,6 +928,8 @@ void ArcBluetoothBridge::OnGattAttributeWriteRequest(
                            std::move(error_callback))
           : base::BindOnce(&OnGattServerWrite, std::move(success_callback),
                            std::move(error_callback));
+  // TODO: CHECK-exclusion: Convert to a CHECK once we are confident it won't be
+  // triggered.
   DCHECK(gatt_handle_.find(attribute->GetIdentifier()) != gatt_handle_.end());
   bluetooth_instance->RequestGattWrite(
       mojom::BluetoothAddress::From(device->GetAddress()),
@@ -1048,7 +1064,7 @@ void ArcBluetoothBridge::OnSessionInvalidated(
 }
 
 void ArcBluetoothBridge::EnableAdapter(EnableAdapterCallback callback) {
-  DCHECK(bluetooth_adapter_);
+  CHECK(bluetooth_adapter_, base::NotFatalUntil::M160);
   if (IsPowerChangeInitiatedByLocal(AdapterPowerState::TURN_ON)) {
     BLUETOOTH_LOG(EVENT) << "Received a request to enable adapter (local)";
     DequeueLocalPowerChange(AdapterPowerState::TURN_ON);
@@ -1064,7 +1080,7 @@ void ArcBluetoothBridge::EnableAdapter(EnableAdapterCallback callback) {
 }
 
 void ArcBluetoothBridge::DisableAdapter(DisableAdapterCallback callback) {
-  DCHECK(bluetooth_adapter_);
+  CHECK(bluetooth_adapter_, base::NotFatalUntil::M160);
   if (IsPowerChangeInitiatedByLocal(AdapterPowerState::TURN_OFF)) {
     BLUETOOTH_LOG(EVENT) << "Received a request to disable adapter (local)";
     DequeueLocalPowerChange(AdapterPowerState::TURN_OFF);
@@ -1079,7 +1095,7 @@ void ArcBluetoothBridge::DisableAdapter(DisableAdapterCallback callback) {
 }
 
 void ArcBluetoothBridge::GetAdapterProperty(mojom::BluetoothPropertyType type) {
-  DCHECK(bluetooth_adapter_);
+  CHECK(bluetooth_adapter_, base::NotFatalUntil::M160);
   auto* bluetooth_instance = ARC_GET_INSTANCE_FOR_METHOD(
       arc_bridge_service_->bluetooth(), OnAdapterProperties);
   if (!bluetooth_instance)
@@ -1113,7 +1129,7 @@ void ArcBluetoothBridge::OnSetDiscoverable(bool discoverable,
 // In case of turning on, start timer to turn it back off in |timeout| seconds.
 void ArcBluetoothBridge::SetDiscoverable(bool discoverable, uint32_t timeout) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  DCHECK(bluetooth_adapter_);
+  CHECK(bluetooth_adapter_, base::NotFatalUntil::M160);
 
   bool currently_discoverable = bluetooth_adapter_->IsDiscoverable();
 
@@ -1156,7 +1172,7 @@ void ArcBluetoothBridge::OnSetAdapterProperty(
 
 void ArcBluetoothBridge::SetAdapterProperty(
     mojom::BluetoothPropertyPtr property) {
-  DCHECK(bluetooth_adapter_);
+  CHECK(bluetooth_adapter_, base::NotFatalUntil::M160);
 
   if (property->is_discovery_timeout()) {
     uint32_t discovery_timeout = property->get_discovery_timeout();
@@ -1457,7 +1473,7 @@ void ArcBluetoothBridge::OnGattConnectStateChanged(
   if (!btle_instance)
     return;
 
-  DCHECK(addr);
+  CHECK(addr, base::NotFatalUntil::M160);
 
   btle_instance->OnLEConnectionStateChange(std::move(addr), connected);
 }
@@ -1662,9 +1678,9 @@ BluetoothRemoteGattCharacteristic* ArcBluetoothBridge::FindGattCharacteristic(
     mojom::BluetoothAddressPtr remote_addr,
     mojom::BluetoothGattServiceIDPtr service_id,
     mojom::BluetoothGattIDPtr char_id) const {
-  DCHECK(remote_addr);
-  DCHECK(service_id);
-  DCHECK(char_id);
+  CHECK(remote_addr, base::NotFatalUntil::M160);
+  CHECK(service_id, base::NotFatalUntil::M160);
+  CHECK(char_id, base::NotFatalUntil::M160);
 
   BluetoothDevice* device =
       bluetooth_adapter_->GetDevice(remote_addr->To<std::string>());
@@ -1704,7 +1720,7 @@ void ArcBluetoothBridge::SendBluetoothPoweredStateBroadcast(
   extras.Set("enable", powered == AdapterPowerState::TURN_ON);
   std::string extras_json;
   bool write_success = base::JSONWriter::Write(extras, &extras_json);
-  DCHECK(write_success);
+  CHECK(write_success, base::NotFatalUntil::M160);
 
   BLUETOOTH_LOG(EVENT) << "Sending Android intent to set power: "
                        << (powered == AdapterPowerState::TURN_ON);
@@ -2030,7 +2046,7 @@ void ArcBluetoothBridge::AddCharacteristic(int32_t service_handle,
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   auto gatt_id = gatt_identifier_.find(service_handle);
-  DCHECK(gatt_id != gatt_identifier_.end());
+  CHECK(gatt_id != gatt_identifier_.end(), base::NotFatalUntil::M160);
 
   if (!IsGattServerAttributeHandleAvailable(1)) {
     std::move(callback).Run(kInvalidGattAttributeHandle);
@@ -2064,24 +2080,26 @@ void ArcBluetoothBridge::AddDescriptor(int32_t service_handle,
     return;
   }
 
-  DCHECK(gatt_identifier_.find(service_handle) != gatt_identifier_.end());
+  CHECK(gatt_identifier_.find(service_handle) != gatt_identifier_.end(),
+        base::NotFatalUntil::M160);
   BluetoothLocalGattService* service =
       bluetooth_adapter_->GetGattService(gatt_identifier_[service_handle]);
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M160);
   // Since the Android API does not give information about which characteristic
   // is the parent of the new descriptor, we assume that it would be the last
   // characteristic that was added to the given service. This matches the
   // Android framework code at android/bluetooth/BluetoothGattServer.java#594.
   // https://android.googlesource.com/platform/frameworks/base/+/android-6.0.1_r55/core/java/android/bluetooth/BluetoothGattServer.java#586
-  DCHECK(last_characteristic_.find(service_handle) !=
-         last_characteristic_.end());
+  CHECK(last_characteristic_.find(service_handle) != last_characteristic_.end(),
+        base::NotFatalUntil::M160);
   int32_t last_characteristic_handle = last_characteristic_[service_handle];
 
-  DCHECK(gatt_identifier_.find(last_characteristic_handle) !=
-         gatt_identifier_.end());
+  CHECK(gatt_identifier_.find(last_characteristic_handle) !=
+            gatt_identifier_.end(),
+        base::NotFatalUntil::M160);
   BluetoothLocalGattCharacteristic* characteristic =
       service->GetCharacteristic(gatt_identifier_[last_characteristic_handle]);
-  DCHECK(characteristic);
+  CHECK(characteristic, base::NotFatalUntil::M160);
 
   const auto& [unused, bluez_permissions] =
       floss::BluetoothGattCharacteristicFloss::ConvertPropsAndPermsFromFloss(
@@ -2096,10 +2114,11 @@ void ArcBluetoothBridge::AddDescriptor(int32_t service_handle,
 void ArcBluetoothBridge::StartService(int32_t service_handle,
                                       StartServiceCallback callback) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  DCHECK(gatt_identifier_.find(service_handle) != gatt_identifier_.end());
+  CHECK(gatt_identifier_.find(service_handle) != gatt_identifier_.end(),
+        base::NotFatalUntil::M160);
   BluetoothLocalGattService* service =
       bluetooth_adapter_->GetGattService(gatt_identifier_[service_handle]);
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M160);
 
   auto split_callback = base::SplitOnceCallback(std::move(callback));
   service->Register(
@@ -2110,10 +2129,11 @@ void ArcBluetoothBridge::StartService(int32_t service_handle,
 void ArcBluetoothBridge::StopService(int32_t service_handle,
                                      StopServiceCallback callback) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  DCHECK(gatt_identifier_.find(service_handle) != gatt_identifier_.end());
+  CHECK(gatt_identifier_.find(service_handle) != gatt_identifier_.end(),
+        base::NotFatalUntil::M160);
   BluetoothLocalGattService* service =
       bluetooth_adapter_->GetGattService(gatt_identifier_[service_handle]);
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M160);
 
   auto split_callback = base::SplitOnceCallback(std::move(callback));
   service->Unregister(
@@ -2132,7 +2152,7 @@ void ArcBluetoothBridge::DeleteService(int32_t service_handle,
 
   BluetoothLocalGattService* service =
       bluetooth_adapter_->GetGattService(itr->second);
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M160);
   gatt_identifier_.erase(itr);
   gatt_handle_.erase(service->GetIdentifier());
   service->Delete();
@@ -2793,7 +2813,7 @@ ArcBluetoothBridge::GetAdvertisingData(const BluetoothDevice* device) const {
     service_data->uuid_16bit = *uuid16;
 
     const std::vector<uint8_t>* data = device->GetServiceDataForUUID(uuid);
-    DCHECK(data != nullptr);
+    CHECK(data != nullptr, base::NotFatalUntil::M160);
 
     service_data->data = *data;
 
@@ -2822,12 +2842,16 @@ ArcBluetoothBridge::GetAdvertisingData(const BluetoothDevice* device) const {
 
 void ArcBluetoothBridge::SetPrimaryUserBluetoothPowerSetting(
     bool enabled) const {
-  const user_manager::User* const user =
-      user_manager::UserManager::Get()->GetPrimaryUser();
-  Profile* profile = ash::ProfileHelper::Get()->GetProfileByUser(user);
-  DCHECK(profile);
-  profile->GetPrefs()->SetBoolean(ash::prefs::kUserBluetoothAdapterEnabled,
-                                  enabled);
+  const auto* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
+  CHECK(primary_session, base::NotFatalUntil::M160);
+  user_manager::User* const user =
+      user_manager::UserManager::Get()->FindUserAndModify(
+          primary_session->account_id());
+  CHECK(user, base::NotFatalUntil::M160);
+  PrefService* const prefs = user->GetProfilePrefs();
+  CHECK(prefs, base::NotFatalUntil::M160);
+  prefs->SetBoolean(ash::prefs::kUserBluetoothAdapterEnabled, enabled);
 }
 
 ArcBluetoothBridge::GattConnection::GattConnection(

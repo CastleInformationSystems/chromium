@@ -10,7 +10,9 @@
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/test/bind.h"
@@ -77,10 +79,7 @@ class Request {
   const SkBitmap& bitmap() const { return bitmap_; }
 
  private:
-  void OnRequestDone(base::TimeDelta ignored_decoding_time,
-                     const SkBitmap& result_image) {
-    bitmap_ = result_image;
-  }
+  void OnRequestDone(const SkBitmap& result_image) { bitmap_ = result_image; }
 
   raw_ptr<ImageDecoderImpl> decoder_;
   SkBitmap bitmap_;
@@ -104,6 +103,15 @@ class BlinkInitializer : public blink::Platform {
   BlinkInitializer& operator=(const BlinkInitializer&) = delete;
 
   ~BlinkInitializer() override = default;
+
+  // Required for binders to work, for testing, run on a single thread.
+  scoped_refptr<base::SequencedTaskRunner> MediaThreadTaskRunner() override {
+    return base::SequencedTaskRunner::GetCurrentDefault();
+  }
+
+  scoped_refptr<base::SingleThreadTaskRunner> GetIOTaskRunner() const override {
+    return base::SingleThreadTaskRunner::GetCurrentDefault();
+  }
 };
 
 class ImageDecoderImplTest : public testing::Test {
@@ -127,8 +135,20 @@ class ImageDecoderImplTest : public testing::Test {
 
 }  // namespace
 
+// TODO(crbug.com/585642950): On Android, Blink/V8 setup here conflicts with
+// ProxyResolverV8Test's V8 setup when batched in one process, crashing either.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_DecodeImageSizeLimit DISABLED_DecodeImageSizeLimit
+#define MAYBE_DecodeImageFailed DISABLED_DecodeImageFailed
+#define MAYBE_DecodeAnimationFailed DISABLED_DecodeAnimationFailed
+#else
+#define MAYBE_DecodeImageSizeLimit DecodeImageSizeLimit
+#define MAYBE_DecodeImageFailed DecodeImageFailed
+#define MAYBE_DecodeAnimationFailed DecodeAnimationFailed
+#endif
+
 // Test that DecodeImage() doesn't return image message > (max message size)
-TEST_F(ImageDecoderImplTest, DecodeImageSizeLimit) {
+TEST_F(ImageDecoderImplTest, MAYBE_DecodeImageSizeLimit) {
   // Approx max height for 3:2 image that will fit in the allotted space.
   // 1.5 for width/height ratio, 4 for bytes/pixel.
   int max_height_for_msg = sqrt(kTestMaxImageSize / (1.5 * 4));
@@ -174,18 +194,15 @@ TEST_F(ImageDecoderImplTest, DecodeImageSizeLimit) {
   }
 }
 
-TEST_F(ImageDecoderImplTest, DecodeImageFailed) {
+TEST_F(ImageDecoderImplTest, MAYBE_DecodeImageFailed) {
   // The "jpeg" is just some "random" data;
-  const char kRandomData[] = "u gycfy7xdjkhfgui bdui ";
-  std::vector<unsigned char> jpg(
-      kRandomData, UNSAFE_TODO(kRandomData + sizeof(kRandomData)));
-
+  auto jpg = base::ToVector<unsigned char>("u gycfy7xdjkhfgui bdui ");
   Request request(decoder());
   request.DecodeImage(jpg, false);
   EXPECT_TRUE(request.bitmap().isNull());
 }
 
-TEST_F(ImageDecoderImplTest, DecodeAnimationFailed) {
+TEST_F(ImageDecoderImplTest, MAYBE_DecodeAnimationFailed) {
   auto data = base::as_byte_span("this ASCII text is *defintely* an animation");
 
   std::vector<mojom::AnimationFramePtr> frames;

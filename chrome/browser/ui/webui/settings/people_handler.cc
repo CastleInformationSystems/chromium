@@ -11,7 +11,6 @@
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/time_formatting.h"
@@ -32,6 +31,7 @@
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/signin/account_preview_data_service_factory.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/chrome_signin_pref_names.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
@@ -41,18 +41,16 @@
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/sync/sync_ui_util.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/singleton_tabs.h"
-#include "chrome/browser/ui/webui/signin/login_ui_service.h"
-#include "chrome/browser/ui/webui/signin/login_ui_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/core/browser/signin_error_controller.h"
@@ -75,7 +73,6 @@
 #include "components/unified_consent/unified_consent_metrics.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/browser/web_contents_delegate.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -227,7 +224,7 @@ std::string_view GetSyncErrorAction(SyncStatusActionType action_type) {
 // accounts list.
 base::DictValue GetAccountValue(signin::IdentityManager* identity_manager,
                                 const AccountInfo& account) {
-  DCHECK(!account.IsEmpty());
+  CHECK(!account.IsEmpty(), base::NotFatalUntil::M162);
   auto dict =
       base::DictValue()
           .Set("email", account.GetEmail())
@@ -377,10 +374,13 @@ void PeopleHandler::RegisterMessages() {
       "SyncSetupStartSignIn",
       base::BindRepeating(&PeopleHandler::HandleStartSignin,
                           base::Unretained(this)));
+#endif
+
   web_ui()->RegisterMessageCallback(
       "SyncShowSyncPassphraseDialog",
       base::BindRepeating(&PeopleHandler::HandleShowSyncPassphraseDialog,
                           base::Unretained(this)));
+
   web_ui()->RegisterMessageCallback(
       "ShowAccountSettingsUI",
       base::BindRepeating(&PeopleHandler::HandleShowAccountSettingsUI,
@@ -389,7 +389,6 @@ void PeopleHandler::RegisterMessages() {
       "SetDatatype", base::BindRepeating(&PeopleHandler::HandleSetDatatype,
                                          base::Unretained(this)));
 
-#endif
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   web_ui()->RegisterMessageCallback(
       "SyncSetupSignout", base::BindRepeating(&PeopleHandler::HandleSignout,
@@ -434,6 +433,10 @@ void PeopleHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       "RecordSigninPendingOffered",
       base::BindRepeating(&PeopleHandler::HandleRecordSigninPendingOffered,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "RecordSigninOffered",
+      base::BindRepeating(&PeopleHandler::HandleRecordSigninOffered,
                           base::Unretained(this)));
 #endif
 }
@@ -500,7 +503,8 @@ void PeopleHandler::DisplayGaiaLoginInNewTabOrWindow(
     // Note: this sets the consent level to `signin::ConsentLevel::kSignin`.
     identity_manager->GetPrimaryAccountMutator()->RevokeSyncConsent(
         signin_metrics::ProfileSignout::kRevokeSyncFromSettings);
-    DCHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+    CHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin),
+          base::NotFatalUntil::M162);
   }
 
   // If the identity manager already has a primary account, this is a
@@ -510,7 +514,7 @@ void PeopleHandler::DisplayGaiaLoginInNewTabOrWindow(
       signin_util::IsSigninPending(identity_manager)) {
     SigninErrorController* error_controller =
         SigninErrorControllerFactory::GetForProfile(profile_);
-    DCHECK(error_controller->HasError());
+    CHECK(error_controller->HasError(), base::NotFatalUntil::M162);
     signin_ui_util::ShowReauthForPrimaryAccountWithAuthError(profile_,
                                                              access_point);
     return;
@@ -518,8 +522,8 @@ void PeopleHandler::DisplayGaiaLoginInNewTabOrWindow(
 
   DCHECK(IsChangePrimaryAccountAllowed(profile_, /*email=*/std::string()))
       << "Primary account already set and change is not allowed";
-  signin_ui_util::EnableSyncFromSingleAccountPromo(profile_, CoreAccountInfo(),
-                                                   access_point);
+  signin_ui_util::EnableHistorySyncFromSingleAccountPromo(
+      profile_, CoreAccountInfo(), access_point);
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
@@ -665,7 +669,8 @@ base::ListValue PeopleHandler::GetStoredAccountsList() {
     // If dice is enabled, show all the accounts.
     for (const auto& account : signin_ui_util::GetOrderedAccountsForDisplay(
              identity_manager,
-             /*restrict_to_accounts_eligible_for_sync=*/true)) {
+             AccountPreviewDataServiceFactory::GetForProfile(profile_),
+             /*restrict_to_accounts_eligible_for_signin=*/true)) {
       accounts.Append(GetAccountValue(identity_manager, account));
     }
     return accounts;
@@ -689,8 +694,9 @@ base::ListValue PeopleHandler::GetStoredAccountsList() {
 // TODO(crbug.com/457426419): Rename this method once syncing is removed.
 void PeopleHandler::HandleStartSyncingWithEmail(const base::ListValue& args) {
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  DCHECK(AccountConsistencyModeManager::IsDiceEnabledForProfile(profile_) ||
-         AccountConsistencyModeManager::IsMirrorEnabledForProfile(profile_));
+  CHECK(AccountConsistencyModeManager::IsDiceEnabledForProfile(profile_) ||
+            AccountConsistencyModeManager::IsMirrorEnabledForProfile(profile_),
+        base::NotFatalUntil::M162);
   const base::Value& email = args[0];
   const base::Value& is_default_promo_account = args[1];
 
@@ -699,8 +705,9 @@ void PeopleHandler::HandleStartSyncingWithEmail(const base::ListValue& args) {
   AccountInfo maybe_account =
       IdentityManagerFactory::GetForProfile(profile_)
           ->FindExtendedAccountInfoByEmailAddress(email.GetString());
-  signin_ui_util::EnableSyncFromMultiAccountPromo(
-      profile_, maybe_account, signin_metrics::AccessPoint::kSettings,
+  signin_ui_util::EnableHistorySyncFromMultiAccountPromo(
+      profile_, maybe_account.GetCoreAccountInfo(),
+      signin_metrics::AccessPoint::kSettings,
       is_default_promo_account.GetBool());
 #else
   NOTIMPLEMENTED();
@@ -780,12 +787,11 @@ void PeopleHandler::HandleShowSyncSetupUI(const base::ListValue& args) {
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Mark Sync as requested by the user, in case it was reset via dashboard.
-  if (service) {
+  if (service && (service->HasSyncConsent() ||
+                  !syncer::IsReplaceSyncPromosWithSignInPromosEnabled())) {
     service->GetUserSettings()->ClearSyncFeatureDisabledViaDashboard();
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
-
-  GetLoginUIService()->SetLoginUI(this);
 
   // Observe the web contents for a before unload event.
   Observe(web_ui()->GetWebContents());
@@ -826,8 +832,9 @@ void PeopleHandler::HandleStartSignin(const base::ListValue& args) {
   // Should only be called if the user is not already signed in, has a auth
   // error, or a unrecoverable sync error requiring re-auth.
   syncer::SyncService* service = GetSyncService();
-  DCHECK(IsProfileAuthNeededOrHasErrors() ||
-         (service && service->HasUnrecoverableError()));
+  CHECK(IsProfileAuthNeededOrHasErrors() ||
+            (service && service->HasUnrecoverableError()),
+        base::NotFatalUntil::M162);
   DisplayGaiaLogin(access_point);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -863,11 +870,13 @@ void PeopleHandler::HandleSignout(const base::ListValue& args) {
            "allowed.";
   }
 
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
   if (!browser) {
     return;
   }
-  browser->GetFeatures().signin_view_controller()->SignoutOrReauthWithPrompt(
+  SigninViewController::From(browser)->SignoutOrReauthWithPrompt(
       signin_metrics::AccessPoint::kSettingsSignoutConfirmationPrompt,
       signin_metrics::ProfileSignout::kUserClickedSignoutSettings,
       signin_metrics::SourceForRefreshTokenOperation::kSettings_Signout);
@@ -886,11 +895,13 @@ void PeopleHandler::HandleTurnOffSync(bool delete_profile,
     identity_manager->GetPrimaryAccountMutator()->RevokeSyncConsent(
         signin_metrics::ProfileSignout::kRevokeSyncFromSettings);
   } else {
-    Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+    BrowserWindowInterface* browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            web_ui()->GetWebContents());
     if (browser) {
       // Clearing the primary account isn't sufficient to signout SAML accounts,
-      // see http://crbug.com/1114646.
-      browser->GetFeatures().signin_view_controller()->ShowGaiaLogoutTab(
+      // see http://crbug.com/40710922.
+      SigninViewController::From(browser)->ShowGaiaLogoutTab(
           signin_metrics::SourceForRefreshTokenOperation::kSettings_Signout);
     }
 
@@ -914,9 +925,11 @@ void PeopleHandler::HandleTurnOffSync(bool delete_profile,
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 void PeopleHandler::HandlePauseSync(const base::ListValue& args) {
-  DCHECK(AccountConsistencyModeManager::IsDiceEnabledForProfile(profile_));
+  CHECK(AccountConsistencyModeManager::IsDiceEnabledForProfile(profile_),
+        base::NotFatalUntil::M162);
   auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
-  DCHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
+  CHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync),
+        base::NotFatalUntil::M162);
 
   identity_manager->GetAccountsMutator()
       ->InvalidateRefreshTokenForPrimaryAccount(
@@ -925,18 +938,23 @@ void PeopleHandler::HandlePauseSync(const base::ListValue& args) {
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 void PeopleHandler::HandleStartKeyRetrieval(const base::ListValue& args) {
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
   if (!browser) {
     return;
   }
 
   OpenTabForSyncKeyRetrieval(
-      browser, trusted_vault::TrustedVaultUserActionTriggerForUMA::kSettings);
+      browser,
+      trusted_vault::TrustedVaultUserActionTriggerForUMA::kSettings);
 }
 
 void PeopleHandler::HandleSyncShowBookmarkLimitExceededHelp(
     const base::ListValue& args) {
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
   if (!browser) {
     return;
   }
@@ -945,10 +963,11 @@ void PeopleHandler::HandleSyncShowBookmarkLimitExceededHelp(
       syncer::SyncService::BookmarksLimitExceededHelpClickedSource::kSettings);
 }
 
-#if !BUILDFLAG(IS_CHROMEOS)
 void PeopleHandler::HandleShowSyncPassphraseDialog(
     const base::ListValue& args) {
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
   if (!browser) {
     return;
   }
@@ -957,11 +976,8 @@ void PeopleHandler::HandleShowSyncPassphraseDialog(
 }
 
 void PeopleHandler::HandleShowAccountSettingsUI(const base::ListValue& args) {
-  CHECK(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  CHECK(syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
   AllowJavascript();
-
-  GetLoginUIService()->SetLoginUI(this);
 
   // Observe the web contents for a before unload event.
   Observe(web_ui()->GetWebContents());
@@ -974,8 +990,7 @@ void PeopleHandler::HandleShowAccountSettingsUI(const base::ListValue& args) {
 }
 
 void PeopleHandler::HandleSetDatatype(const base::ListValue& args) {
-  CHECK(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  CHECK(syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
   AllowJavascript();
 
   CHECK_EQ(3U, args.size());
@@ -993,7 +1008,6 @@ void PeopleHandler::HandleSetDatatype(const base::ListValue& args) {
 
   ResolveJavascriptCallback(callback_id, base::Value(kConfigurePageStatus));
 }
-#endif
 
 void PeopleHandler::HandleGetSyncStatus(const base::ListValue& args) {
   AllowJavascript();
@@ -1019,45 +1033,37 @@ void PeopleHandler::CloseSyncSetup() {
   // Stop a timer to handle timeout in waiting for checking network connection.
   engine_start_timer_.reset();
 
-  // LoginUIService can be nullptr if page is brought up in incognito mode
-  // (i.e. if the user is running in guest mode in cros and brings up settings).
-  LoginUIService* service = GetLoginUIService();
-  if (service) {
+  // ChromeOS Ash doesn't support signing out and hence the code below
+  // cannot build (RevokeSyncConsent() doesn't exist). However, the code is
+  // unreachable on Ash because IsInitialSyncFeatureSetupComplete() in the
+  // condition below always returns true.
+#if !BUILDFLAG(IS_CHROMEOS)
+  syncer::SyncService* sync_service = GetSyncService();
+
+  // Don't log a cancel event if the sync setup dialog is being
+  // automatically closed due to an auth error.
+  if (sync_service && configuring_sync_ &&
+      !sync_service->GetUserSettings()->IsInitialSyncFeatureSetupComplete() &&
+      sync_service->GetAuthError().state() == GoogleServiceAuthError::NONE) {
+    DVLOG(1) << "Sync setup aborted by user action";
+
+    // The call to RevokeSyncConsent() below may delete the current browser that
+    // owns `this` if force signin is enabled. Accessing instance members caused
+    // crashes (see https://crbug.com/40266665) which we guard against by
+    // checking a weak pointer to the current instance.
     auto self_weak_ptr = weak_factory_.GetWeakPtr();
 
-    // ChromeOS Ash doesn't support signing out and hence the code below
-    // cannot build (RevokeSyncConsent() doesn't exist). However, the code is
-    // unreachable on Ash because IsInitialSyncFeatureSetupComplete() in the
-    // condition below always returns true.
-#if !BUILDFLAG(IS_CHROMEOS)
-    syncer::SyncService* sync_service = GetSyncService();
+    // Revoke sync consent on desktop Chrome if they click cancel during
+    // initial setup or close sync setup without confirming sync.
+    IdentityManagerFactory::GetForProfile(profile_)
+        ->GetPrimaryAccountMutator()
+        ->RevokeSyncConsent(signin_metrics::ProfileSignout::kAbortSignin);
 
-    // Don't log a cancel event if the sync setup dialog is being
-    // automatically closed due to an auth error.
-    if (service->current_login_ui() == this && sync_service &&
-        configuring_sync_ &&
-        !sync_service->GetUserSettings()->IsInitialSyncFeatureSetupComplete() &&
-        sync_service->GetAuthError().state() == GoogleServiceAuthError::NONE) {
-      DVLOG(1) << "Sync setup aborted by user action";
-
-      // Revoke sync consent on desktop Chrome if they click cancel during
-      // initial setup or close sync setup without confirming sync.
-      IdentityManagerFactory::GetForProfile(profile_)
-          ->GetPrimaryAccountMutator()
-          ->RevokeSyncConsent(signin_metrics::ProfileSignout::kAbortSignin);
-    }
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-
-    service->LoginUIClosed(this);
-
-    // The call to RevokeSyncConsent() above may delete the current browser that
-    // owns `this` if force signin is enabled. Accessing instance members caused
-    // crashes (see https://crbug.com/1441820) which we guard against by
-    // checking a weak pointer to the current instance.
     if (!self_weak_ptr) {
       return;
     }
   }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
   // Alert the sync service anytime the sync setup dialog is closed. This can
   // happen due to the user clicking the OK or Cancel button, or due to the
@@ -1071,7 +1077,7 @@ void PeopleHandler::CloseSyncSetup() {
 }
 
 void PeopleHandler::InitializeSyncBlocker() {
-  DCHECK(web_ui());
+  CHECK(web_ui(), base::NotFatalUntil::M162);
   WebContents* web_contents = web_ui()->GetWebContents();
   if (!web_contents) {
     return;
@@ -1091,18 +1097,13 @@ void PeopleHandler::InitializeSyncBlocker() {
   }
 }
 
-void PeopleHandler::FocusUI() {
-  WebContents* web_contents = web_ui()->GetWebContents();
-  web_contents->GetDelegate()->ActivateContents(web_contents);
-}
-
 void PeopleHandler::OnPrimaryAccountChanged(
     const signin::PrimaryAccountChangeEvent& event) {
   switch (event.GetEventTypeFor(signin::ConsentLevel::kSync)) {
     case signin::PrimaryAccountChangeEvent::Type::kSet: {
       // After a primary account was set, the Sync setup will start soon. Grab a
       // SetupInProgressHandle right now to avoid a temporary "missing Sync
-      // confirmation" error in the avatar menu. See crbug.com/928696.
+      // confirmation" error in the avatar menu. See crbug.com/41439343.
       syncer::SyncService* service = GetSyncService();
       if (service && !sync_blocker_) {
         sync_blocker_ = service->GetSetupInProgressHandle();
@@ -1153,11 +1154,13 @@ void PeopleHandler::OnSyncShutdown(syncer::SyncService* sync_service) {
 
 void PeopleHandler::BeforeUnloadDialogCancelled() {
   // The before unload dialog is only shown during the first sync setup.
-  DCHECK(IdentityManagerFactory::GetForProfile(profile_)->HasPrimaryAccount(
-      signin::ConsentLevel::kSync));
+  CHECK(IdentityManagerFactory::GetForProfile(profile_)->HasPrimaryAccount(
+            signin::ConsentLevel::kSync),
+        base::NotFatalUntil::M162);
   syncer::SyncService* service = GetSyncService();
-  DCHECK(service && service->IsSetupInProgress() &&
-         !service->GetUserSettings()->IsInitialSyncFeatureSetupComplete());
+  CHECK(service && service->IsSetupInProgress() &&
+            !service->GetUserSettings()->IsInitialSyncFeatureSetupComplete(),
+        base::NotFatalUntil::M162);
 
   base::RecordAction(
       base::UserMetricsAction("Signin_Signin_CancelAbortAdvancedSyncSettings"));
@@ -1174,7 +1177,7 @@ base::DictValue PeopleHandler::GetSyncStatusDictionary() const {
   sync_status.Set("supervisedUser", profile_->IsChild());
 
   auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
-  DCHECK(identity_manager);
+  CHECK(identity_manager, base::NotFatalUntil::M162);
 
   if (identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
     CoreAccountInfo primary_account_info =
@@ -1354,10 +1357,6 @@ void PeopleHandler::PushTrustedVaultBannerState() {
                     base::Value(static_cast<int>(state)));
 }
 
-LoginUIService* PeopleHandler::GetLoginUIService() const {
-  return LoginUIServiceFactory::GetForProfile(profile_);
-}
-
 void PeopleHandler::UpdateSyncStatus() {
   FireWebUIListener("sync-status-changed", GetSyncStatusDictionary());
 }
@@ -1392,8 +1391,7 @@ void PeopleHandler::MarkFirstSetupComplete() {
 
   // We're done configuring, so notify SyncService that it is OK to start
   // syncing.
-  service->GetUserSettings()->SetInitialSyncFeatureSetupComplete(
-      syncer::SyncFirstSetupCompleteSource::ADVANCED_FLOW_CONFIRM);
+  service->GetUserSettings()->SetInitialSyncFeatureSetupComplete();
   FireWebUIListener("sync-settings-saved");
 #endif  // BUILDFLAG(IS_CHROMEOS)
 }
@@ -1423,15 +1421,16 @@ base::DictValue PeopleHandler::GetChromeSigninUserChoiceInfo() {
       IdentityManagerFactory::GetForProfile(profile_);
   // Gets the Chrome signed in account or the first signed in account in the
   // cooke jar, refresh token should be available too.
-  AccountInfo account =
-      signin_ui_util::GetSingleAccountForPromos(identity_manager);
+  AccountInfo account = signin_ui_util::GetSingleAccountForPromos(
+      identity_manager,
+      AccountPreviewDataServiceFactory::GetForProfile(profile_));
 
   bool should_show_settings = !account.IsEmpty();
 
   ChromeSigninUserChoice choice =
       should_show_settings
           ? SigninPrefs(*profile_->GetPrefs())
-                .GetChromeSigninInterceptionUserChoice(account.gaia)
+                .GetChromeSigninInterceptionUserChoice(account.GetGaiaId())
           : ChromeSigninUserChoice::kNoChoice;
 
   // Set for metrics purposes.
@@ -1441,7 +1440,7 @@ base::DictValue PeopleHandler::GetChromeSigninUserChoiceInfo() {
   chrome_signin_user_choice_info.Set("shouldShowSettings",
                                      should_show_settings);
   chrome_signin_user_choice_info.Set("choice", static_cast<int>(choice));
-  chrome_signin_user_choice_info.Set("signedInEmail", account.email);
+  chrome_signin_user_choice_info.Set("signedInEmail", account.GetEmail());
 
   return chrome_signin_user_choice_info;
 }
@@ -1470,22 +1469,31 @@ void PeopleHandler::HandleSetChromeSigninUserChoice(
   AccountInfo account =
       IdentityManagerFactory::GetForProfile(profile_)
           ->FindExtendedAccountInfoByEmailAddress(signed_in_email);
+  // The page is refreshed when the signed-in accounts change, but this request
+  // is asynchronous: it can race with the account being removed, and
+  // `signed_in_email` comes from the renderer. Ignore unknown accounts rather
+  // than using an empty `GaiaId`.
+  if (account.IsEmpty()) {
+    return;
+  }
+
   SigninPrefs signin_prefs(*profile_->GetPrefs());
   // Early return to avoid recording histogram settings modifications. Also
   // guarantees that the `user_choice` is from a user modification through the
   // UI since the `SigninPrefs` is not aware of it yet.
   if (user_choice ==
-      signin_prefs.GetChromeSigninInterceptionUserChoice(account.gaia)) {
+      signin_prefs.GetChromeSigninInterceptionUserChoice(account.GetGaiaId())) {
     return;
   }
 
-  signin_prefs.SetChromeSigninInterceptionUserChoice(account.gaia, user_choice);
+  signin_prefs.SetChromeSigninInterceptionUserChoice(account.GetGaiaId(),
+                                                     user_choice);
   // If the user explicitly set the `kDoNotSignin` choice from the settings,
   // suppress any bubble interaction time that could lead to re-prompts.
   if (user_choice == ChromeSigninUserChoice::kDoNotSignin) {
     signin_prefs.ClearChromeSigninInterceptionLastBubbleDeclineTime(
-        account.gaia);
-    signin_prefs.ClearChromeSigninBubbleRepromptCount(account.gaia);
+        account.GetGaiaId());
+    signin_prefs.ClearChromeSigninBubbleRepromptCount(account.GetGaiaId());
   }
 
   // Set for metrics purposes.
@@ -1501,7 +1509,7 @@ void PeopleHandler::UpdateChromeSigninUserChoiceInfo() {
 }
 
 void PeopleHandler::HandleSetChromeSigninUserChoiceForTesting(
-    const std::string& email,
+    std::string_view email,
     ChromeSigninUserChoice choice) {
   base::ListValue args;
   args.Append(static_cast<int>(choice));
@@ -1513,6 +1521,24 @@ void PeopleHandler::HandleRecordSigninPendingOffered(
     const base::ListValue& /*args*/) {
   signin_metrics::LogSigninPendingOffered(
       signin_metrics::AccessPoint::kSettings);
+}
+
+void PeopleHandler::HandleRecordSigninOffered(const base::ListValue& args) {
+  CHECK_EQ(1U, args.size());
+  auto access_point =
+      GetAccessPoint(static_cast<ChromeSigninAccessPoint>(args[0].GetInt()));
+
+  auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
+  signin_metrics::PromoAction promo_action =
+      signin_ui_util::GetSingleAccountForPromos(
+          identity_manager,
+          AccountPreviewDataServiceFactory::GetForProfile(profile_))
+              .IsEmpty()
+          ? signin_metrics::PromoAction::
+                PROMO_ACTION_NEW_ACCOUNT_NO_EXISTING_ACCOUNT
+          : signin_metrics::PromoAction::PROMO_ACTION_WITH_DEFAULT;
+
+  signin_metrics::LogSignInOffered(access_point, promo_action);
 }
 #endif
 

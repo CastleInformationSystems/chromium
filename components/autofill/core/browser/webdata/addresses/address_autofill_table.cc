@@ -4,15 +4,21 @@
 
 #include "components/autofill/core/browser/webdata/addresses/address_autofill_table.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
-#include <memory>
+#include <algorithm>
+#include <array>
 #include <optional>
-#include <ranges>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/check_deref.h"
+#include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
@@ -20,14 +26,21 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
+#include "components/autofill/core/browser/country_type.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/data_model/transliterator.h"
-#include "components/autofill/core/browser/field_type_utils.h"
+#include "components/autofill/core/browser/field_type_util.h"
 #include "components/autofill/core/browser/field_types.h"
-#include "components/autofill/core/browser/webdata/autofill_table_utils.h"
+#include "components/autofill/core/browser/webdata/autofill_table_util.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/webdata/common/web_database.h"
+#include "components/webdata/common/web_database_table.h"
 #include "sql/statement.h"
+#include "sql/statement_id.h"
+#include "sql/table_management_helpers.h"
 #include "sql/transaction.h"
 
 namespace autofill {
@@ -273,8 +286,8 @@ bool AddLegacyAutofillProfileAddressesToProfile(sql::Database* db,
     } else {
       // Remove the structured information from the table for
       // eventual deletion consistency.
-      DeleteWhereColumnEq(db, kAutofillProfileAddressesTable, kGuid,
-                          profile->guid());
+      sql::DeleteWhereColumnEq(*db, kAutofillProfileAddressesTable, kGuid,
+                               profile->guid());
     }
   }
   return s.Succeeded();
@@ -366,12 +379,13 @@ std::string_view GetLegacyProfileTypeTokensTable(
 bool AddProfileMetadataToTable(sql::Database* db,
                                const AutofillProfile& profile) {
   sql::Statement s;
-  InsertBuilder(db, s, kAddressesTable,
-                {kGuid, kRecordType, kUseCount, kUseDate, kDateModified,
-                 kLanguageCode, kLabel, kInitialCreatorId});
+  sql::CachedInsertBuilder(
+      SQL_FROM_HERE, *db, s, kAddressesTable,
+      {kGuid, kRecordType, kUseCount, kUseDate, kDateModified, kLanguageCode,
+       kLabel, kInitialCreatorId});
   int index = 0;
   s.BindString(index++, profile.guid());
-  s.BindInt(index++, static_cast<int>(profile.record_type()));
+  s.BindInt(index++, std::to_underlying(profile.record_type()));
   s.BindInt64(index++, profile.usage_history().use_count());
   s.BindInt64(index++, profile.usage_history().use_date().ToTimeT());
   s.BindInt64(index++, profile.usage_history().modification_date().ToTimeT());
@@ -385,6 +399,10 @@ bool AddProfileMetadataToTable(sql::Database* db,
 // if the write succeeded.
 bool AddProfileTypeTokensToTable(sql::Database* db,
                                  const AutofillProfile& profile) {
+  sql::Statement s;
+  sql::CachedInsertBuilder(
+      SQL_FROM_HERE, *db, s, kAddressTypeTokensTable,
+      {kGuid, kType, kValue, kVerificationStatus, kObservations});
   for (FieldType type : AutofillProfile::kDatabaseStoredTypes) {
     std::u16string value = profile.GetRawInfo(type);
     if (!base::FeatureList::IsEnabled(features::kAutofillUseINAddressModel) &&
@@ -403,26 +421,19 @@ bool AddProfileTypeTokensToTable(sql::Database* db,
     // Alternative names should always be converted to Hiragana for
     // storage.
     if (IsAlternativeNameType(type)) {
-      if (base::FeatureList::IsEnabled(
-              features::kAutofillSupportPhoneticNameForJP)) {
-        value = TransliterateAlternativeName(value);
-      } else {
-        continue;
-      }
+      value = TransliterateAlternativeName(value);
     }
 
-    sql::Statement s;
-    InsertBuilder(db, s, kAddressTypeTokensTable,
-                  {kGuid, kType, kValue, kVerificationStatus, kObservations});
     s.BindString(0, profile.guid());
     s.BindInt(1, type);
     s.BindString16(2, Truncate(value));
-    s.BindInt(3, static_cast<int>(profile.GetVerificationStatus(type)));
+    s.BindInt(3, std::to_underlying(profile.GetVerificationStatus(type)));
     s.BindBlob(
         4, profile.token_quality().SerializeObservationsForStoredType(type));
     if (!s.Run()) {
       return false;
     }
+    s.Reset(/*clear_bound_vars=*/true);
   }
   return true;
 }
@@ -438,9 +449,10 @@ bool AddProfileTypeTokensToTable(sql::Database* db,
 bool AddAutofillProfileToTableVersion113(sql::Database* db,
                                          const AutofillProfile& profile) {
   sql::Statement s;
-  InsertBuilder(db, s, GetLegacyProfileMetadataTable(profile.record_type()),
-                {kGuid, kUseCount, kUseDate, kDateModified, kLanguageCode,
-                 kLabel, kInitialCreatorId, "last_modifier_id"});
+  sql::InsertBuilder(*db, s,
+                     GetLegacyProfileMetadataTable(profile.record_type()),
+                     {kGuid, kUseCount, kUseDate, kDateModified, kLanguageCode,
+                      kLabel, kInitialCreatorId, "last_modifier_id"});
   int index = 0;
   s.BindString(index++, profile.guid());
   s.BindInt64(index++, profile.usage_history().use_count());
@@ -458,12 +470,13 @@ bool AddAutofillProfileToTableVersion113(sql::Database* db,
   // future versions. Due to the flexible layout of the type tokens table, this
   // is not a problem.
   for (FieldType type : AutofillProfile::kDatabaseStoredTypes) {
-    InsertBuilder(db, s, GetLegacyProfileTypeTokensTable(profile.record_type()),
-                  {kGuid, kType, kValue, kVerificationStatus});
+    sql::InsertBuilder(*db, s,
+                       GetLegacyProfileTypeTokensTable(profile.record_type()),
+                       {kGuid, kType, kValue, kVerificationStatus});
     s.BindString(0, profile.guid());
     s.BindInt(1, type);
     s.BindString16(2, Truncate(profile.GetRawInfo(type)));
-    s.BindInt(3, static_cast<int>(profile.GetVerificationStatus(type)));
+    s.BindInt(3, std::to_underlying(profile.GetVerificationStatus(type)));
     if (!s.Run()) {
       return false;
     }
@@ -497,8 +510,8 @@ std::optional<std::vector<FieldTypeData>> ReadProfileTypeTokens(
   std::vector<FieldTypeData> field_type_data;
   // As `SelectByGuid()` already calls `s.Step()`, do-while is used here.
   do {
-    FieldType type = ToSafeFieldType(s.ColumnInt(0), UNKNOWN_TYPE);
-    if (!AutofillProfile::kDatabaseStoredTypes.contains(type)) {
+    std::optional<FieldType> type = ToSafeFieldType(s.ColumnInt(0));
+    if (!type || !AutofillProfile::kDatabaseStoredTypes.contains(*type)) {
       // This is possible in two cases:
       // - The database was tampered with by external means.
       // - The type corresponding to `s.ColumnInt(0)` was deprecated. In this
@@ -508,7 +521,7 @@ std::optional<std::vector<FieldTypeData>> ReadProfileTypeTokens(
       continue;
     }
     base::span<const uint8_t> observations_data = s.ColumnBlob(3);
-    field_type_data.emplace_back(type, s.ColumnString16(1), s.ColumnInt(2),
+    field_type_data.emplace_back(*type, s.ColumnString16(1), s.ColumnInt(2),
                                  std::vector<uint8_t>(observations_data.begin(),
                                                       observations_data.end()));
   } while (s.Step());
@@ -537,25 +550,13 @@ std::optional<AutofillProfile> GetProfileFromMetadataTable(
   int raw_record_type = s.ColumnInt(index++);
   if (raw_record_type < 0 ||
       raw_record_type >
-          static_cast<int>(AutofillProfile::RecordType::kMaxValue)) {
+          std::to_underlying(AutofillProfile::RecordType::kMaxValue)) {
     // Corrupt data read from the disk.
     return std::nullopt;
   }
   AutofillProfile profile(
       guid, static_cast<AutofillProfile::RecordType>(raw_record_type),
       country_code);
-  if (profile.IsHomeAndWorkProfile() &&
-      !base::FeatureList::IsEnabled(
-          features::kAutofillEnableSupportForHomeAndWork)) {
-    // H/W is only received via CONTACT_INFO if the feature flag is enabled.
-    // However, should the feature get rolled back during the rollout, this
-    // check ensures that H/W is dropped.
-    // (Ideally, it should be removed from the database in this case. But for
-    //  simplicity, it's simply omitted from reads. It will get removed during
-    //  the next sign out)
-    return std::nullopt;
-  }
-
   // Populate the `profile` with metadata.
   profile.usage_history().set_use_count(s.ColumnInt64(index++));
   profile.usage_history().set_use_date(
@@ -687,8 +688,9 @@ bool AddressAutofillTable::RemoveAutofillProfile(const std::string& guid) {
   DCHECK(base::Uuid::ParseCaseInsensitive(guid).is_valid());
   sql::Transaction transaction(db());
   return transaction.Begin() &&
-         DeleteWhereColumnEq(db(), kAddressesTable, kGuid, guid) &&
-         DeleteWhereColumnEq(db(), kAddressTypeTokensTable, kGuid, guid) &&
+         sql::DeleteWhereColumnEq(*db(), kAddressesTable, kGuid, guid) &&
+         sql::DeleteWhereColumnEq(*db(), kAddressTypeTokensTable, kGuid,
+                                  guid) &&
          transaction.Commit();
 }
 
@@ -755,12 +757,12 @@ bool AddressAutofillTable::GetAutofillProfiles(
   sql::Statement s;
   const std::string placeholders =
       base::JoinString(std::vector<std::string>(record_types.size(), "?"), ",");
-  SelectBuilder(
-      db(), s, kAddressesTable, {kGuid},
+  sql::SelectBuilder(
+      *db(), s, kAddressesTable, {kGuid},
       base::StrCat({"WHERE ", kRecordType, " IN (", placeholders, ")"}));
   size_t index = 0;
   for (AutofillProfile::RecordType record_type : record_types) {
-    s.BindInt(index++, static_cast<int>(record_type));
+    s.BindInt(index++, std::to_underlying(record_type));
   }
 
   while (s.Step()) {
@@ -832,7 +834,7 @@ bool AddressAutofillTable::GetAutofillProfilesFromLegacyTable(
   profiles.clear();
 
   sql::Statement s;
-  SelectBuilder(db(), s, kAutofillProfilesTable, {kGuid});
+  sql::SelectBuilder(*db(), s, kAutofillProfilesTable, {kGuid});
 
   while (s.Step()) {
     std::string guid = s.ColumnString(0);
@@ -956,36 +958,36 @@ bool AddressAutofillTable::
     MigrateToVersion100RemoveProfileValidityBitfieldColumn() {
   sql::Transaction transaction(db());
   return transaction.Begin() &&
-         DropColumn(db(), kAutofillProfilesTable, "validity_bitfield") &&
-         DropColumn(db(), kAutofillProfilesTable,
-                    "is_client_validity_states_updated") &&
+         sql::DropColumn(*db(), kAutofillProfilesTable, "validity_bitfield") &&
+         sql::DropColumn(*db(), kAutofillProfilesTable,
+                         "is_client_validity_states_updated") &&
          transaction.Commit();
 }
 
 bool AddressAutofillTable::MigrateToVersion102AddAutofillBirthdatesTable() {
-  return CreateTable(db(), kAutofillProfileBirthdatesTable,
-                     {{kGuid, "VARCHAR"},
-                      {kDay, "INTEGER DEFAULT 0"},
-                      {kMonth, "INTEGER DEFAULT 0"},
-                      {kYear, "INTEGER DEFAULT 0"}});
+  return sql::CreateTable(*db(), kAutofillProfileBirthdatesTable,
+                          {{kGuid, "VARCHAR"},
+                           {kDay, "INTEGER DEFAULT 0"},
+                           {kMonth, "INTEGER DEFAULT 0"},
+                           {kYear, "INTEGER DEFAULT 0"}});
 }
 
 bool AddressAutofillTable::MigrateToVersion107AddContactInfoTables() {
   sql::Transaction transaction(db());
   return transaction.Begin() &&
-         CreateTable(db(), kContactInfoTable,
-                     {{kGuid, "VARCHAR PRIMARY KEY"},
-                      {kUseCount, "INTEGER NOT NULL DEFAULT 0"},
-                      {kUseDate, "INTEGER NOT NULL DEFAULT 0"},
-                      {kDateModified, "INTEGER NOT NULL DEFAULT 0"},
-                      {kLanguageCode, "VARCHAR"},
-                      {kLabel, "VARCHAR"}}) &&
-         CreateTable(db(), kContactInfoTypeTokensTable,
-                     {{kGuid, "VARCHAR"},
-                      {kType, "INTEGER"},
-                      {kValue, "VARCHAR"},
-                      {kVerificationStatus, "INTEGER DEFAULT 0"}},
-                     /*composite_primary_key=*/{kGuid, kType}) &&
+         sql::CreateTable(*db(), kContactInfoTable,
+                          {{kGuid, "VARCHAR PRIMARY KEY"},
+                           {kUseCount, "INTEGER NOT NULL DEFAULT 0"},
+                           {kUseDate, "INTEGER NOT NULL DEFAULT 0"},
+                           {kDateModified, "INTEGER NOT NULL DEFAULT 0"},
+                           {kLanguageCode, "VARCHAR"},
+                           {kLabel, "VARCHAR"}}) &&
+         sql::CreateTable(*db(), kContactInfoTypeTokensTable,
+                          {{kGuid, "VARCHAR"},
+                           {kType, "INTEGER"},
+                           {kValue, "VARCHAR"},
+                           {kVerificationStatus, "INTEGER DEFAULT 0"}},
+                          /*composite_primary_key=*/{kGuid, kType}) &&
          transaction.Commit();
 }
 
@@ -1040,7 +1042,7 @@ bool AddressAutofillTable::
         kAutofillProfileNamesTable, kAutofillProfileEmailsTable,
         kAutofillProfilePhonesTable, kAutofillProfileBirthdatesTable}) {
     success = success && (!db()->DoesTableExist(deprecated_table) ||
-                          Delete(db(), deprecated_table));
+                          sql::DeleteAllRows(*db(), deprecated_table));
   }
   return success && transaction.Commit();
 }
@@ -1060,9 +1062,10 @@ bool AddressAutofillTable::MigrateToVersion114DropLegacyAddressTables() {
 bool AddressAutofillTable::MigrateToVersion117AddProfileObservationColumn() {
   sql::Transaction transaction(db());
   return transaction.Begin() &&
-         AddColumn(db(), kContactInfoTypeTokensTable, kObservations, "BLOB") &&
-         AddColumn(db(), kLocalAddressesTypeTokensTable, kObservations,
-                   "BLOB") &&
+         sql::AddColumn(*db(), kContactInfoTypeTokensTable, kObservations,
+                        "BLOB") &&
+         sql::AddColumn(*db(), kLocalAddressesTypeTokensTable, kObservations,
+                        "BLOB") &&
          transaction.Commit();
 }
 
@@ -1077,8 +1080,8 @@ bool AddressAutofillTable::
     MigrateToVersion132AddAdditionalLastUseDateColumns() {
   auto migrate_table = [&](AutofillProfile::RecordType record_type) {
     std::string_view table = GetLegacyProfileMetadataTable(record_type);
-    return AddColumn(db(), table, "use_date2", "INTEGER") &&
-           AddColumn(db(), table, "use_date3", "INTEGER");
+    return sql::AddColumn(*db(), table, "use_date2", "INTEGER") &&
+           sql::AddColumn(*db(), table, "use_date3", "INTEGER");
   };
   sql::Transaction transaction(db());
   return transaction.Begin() &&
@@ -1105,12 +1108,12 @@ bool AddressAutofillTable::
   // and sets a value for existing rows.
   auto migrate_metadata_table = [&](AutofillProfile::RecordType record_type) {
     std::string_view table = GetLegacyProfileMetadataTable(record_type);
-    if (!AddColumn(db(), table, kRecordType, "INTEGER")) {
+    if (!sql::AddColumn(*db(), table, kRecordType, "INTEGER")) {
       return false;
     }
     sql::Statement update_stmt;
-    UpdateBuilder(db(), update_stmt, table, {kRecordType});
-    update_stmt.BindInt(0, static_cast<int>(record_type));
+    sql::UpdateBuilder(*db(), update_stmt, table, {kRecordType});
+    update_stmt.BindInt(0, std::to_underlying(record_type));
     return update_stmt.Run();
   };
   // Bulk inserts the data from `from` into `to` and drops `from`.
@@ -1123,14 +1126,14 @@ bool AddressAutofillTable::
          migrate_metadata_table(AutofillProfile::RecordType::kAccount) &&
          migrate_metadata_table(
              AutofillProfile::RecordType::kLocalOrSyncable) &&
-         RenameTable(db(),
-                     GetLegacyProfileMetadataTable(
-                         AutofillProfile::RecordType::kAccount),
-                     kAddressesTable) &&
-         RenameTable(db(),
-                     GetLegacyProfileTypeTokensTable(
-                         AutofillProfile::RecordType::kAccount),
-                     kAddressTypeTokensTable) &&
+         sql::RenameTable(*db(),
+                          GetLegacyProfileMetadataTable(
+                              AutofillProfile::RecordType::kAccount),
+                          kAddressesTable) &&
+         sql::RenameTable(*db(),
+                          GetLegacyProfileTypeTokensTable(
+                              AutofillProfile::RecordType::kAccount),
+                          kAddressTypeTokensTable) &&
          merge_into(GetLegacyProfileMetadataTable(
                         AutofillProfile::RecordType::kLocalOrSyncable),
                     kAddressesTable) &&
@@ -1143,12 +1146,13 @@ bool AddressAutofillTable::
 bool AddressAutofillTable::MigrateToVersion145DropMultipleUseDates() {
   sql::Transaction transaction(db());
   return transaction.Begin() &&
-         DropColumn(db(), kAddressesTable, "use_date2") &&
-         DropColumn(db(), kAddressesTable, "use_date3") && transaction.Commit();
+         sql::DropColumn(*db(), kAddressesTable, "use_date2") &&
+         sql::DropColumn(*db(), kAddressesTable, "use_date3") &&
+         transaction.Commit();
 }
 
 bool AddressAutofillTable::MigrateToVersion149DropLastModifierId() {
-  return DropColumn(db(), kAddressesTable, "last_modifier_id");
+  return sql::DropColumn(*db(), kAddressesTable, "last_modifier_id");
 }
 
 bool AddressAutofillTable::InitLegacyProfileAddressesTable() {

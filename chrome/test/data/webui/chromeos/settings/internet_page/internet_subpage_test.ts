@@ -165,7 +165,7 @@ suite('<settings-internet-subpage>', () => {
               WIFI_ON_OFF_SETTING}.`);
     });
 
-    test(`Tether`, async () => {
+    test('Tether', async () => {
       createSubpage();
       await initSubpage();
       setNetworksForTest(NetworkType.kTether, [
@@ -275,7 +275,7 @@ suite('<settings-internet-subpage>', () => {
               ADD_ESIM_NETWORK_SETTING}.`);
     });
 
-    test(`Tether plus Cellular`, async () => {
+    test('Tether plus Cellular', async () => {
       createSubpage();
       await initSubpage();
       addCellularNetworks();
@@ -314,7 +314,7 @@ suite('<settings-internet-subpage>', () => {
       internetSubpage.currentRouteChanged(routes.INTERNET_NETWORKS, undefined);
     });
 
-    // Regression test for https://crbug.com/1197342.
+    // Regression test for https://crbug.com/40760096.
     test('pSIM section shows when cellularNetworks present', async () => {
       createSubpage();
       await initSubpage();

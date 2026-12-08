@@ -4,6 +4,8 @@
 
 #include "components/component_updater/component_updater_service.h"
 
+#include <stdint.h>
+
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -26,11 +28,11 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
-#include "build/branding_buildflags.h"
 #include "components/component_updater/component_installer.h"
 #include "components/component_updater/component_updater_service_internal.h"
 #include "components/component_updater/component_updater_utils.h"
 #include "components/component_updater/pref_names.h"
+#include "components/component_updater/required_components_controller.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/update_client/configurator.h"
@@ -68,8 +70,9 @@ ComponentInfo::ComponentInfo(const std::string& id,
       cohort_id(cohort_id) {}
 ComponentInfo::ComponentInfo(const ComponentInfo& other) = default;
 ComponentInfo& ComponentInfo::operator=(const ComponentInfo& other) = default;
-ComponentInfo::ComponentInfo(ComponentInfo&& other) = default;
-ComponentInfo& ComponentInfo::operator=(ComponentInfo&& other) = default;
+ComponentInfo::ComponentInfo(ComponentInfo&& other) noexcept = default;
+ComponentInfo& ComponentInfo::operator=(ComponentInfo&& other) noexcept =
+    default;
 ComponentInfo::~ComponentInfo() = default;
 
 ComponentRegistration::ComponentRegistration(
@@ -104,23 +107,33 @@ ComponentRegistration::ComponentRegistration(
     const ComponentRegistration& other) = default;
 ComponentRegistration& ComponentRegistration::operator=(
     const ComponentRegistration& other) = default;
-ComponentRegistration::ComponentRegistration(ComponentRegistration&& other) =
-    default;
+ComponentRegistration::ComponentRegistration(
+    ComponentRegistration&& other) noexcept = default;
 ComponentRegistration& ComponentRegistration::operator=(
-    ComponentRegistration&& other) = default;
+    ComponentRegistration&& other) noexcept = default;
 ComponentRegistration::~ComponentRegistration() = default;
 
 CrxUpdateService::CrxUpdateService(scoped_refptr<Configurator> config,
                                    std::unique_ptr<UpdateScheduler> scheduler,
                                    scoped_refptr<UpdateClient> update_client,
-                                   const std::string& brand)
+                                   const std::string& brand,
+                                   bool update_checks_disabled)
     : config_(config),
       scheduler_(std::move(scheduler)),
       update_client_(update_client),
-      brand_(brand) {
+      brand_(brand),
+      update_checks_disabled_(update_checks_disabled) {
   update_client->CleanupStaleDownloads(
       base::Time::Now(),
       base::BindOnce([] { VLOG(2) << "CleanupStaleDownloads done"; }));
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  if (auto components = config_->GetRequiredComponents(); !components.empty()) {
+    required_components_controller_ =
+        std::make_unique<RequiredComponentsController>(std::move(components));
+  }
+#endif
+
   AddObserver(this);
 }
 
@@ -166,6 +179,10 @@ base::Version CrxUpdateService::GetMaxPreviousProductVersion(
 
 void CrxUpdateService::Start() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (update_checks_disabled_) {
+    VLOG(1) << "CrxUpdateService update checks are disabled";
+    return;
+  }
   VLOG(1) << "CrxUpdateService starting up. "
           << "First update attempt will take place in "
           << config_->InitialDelay() << " seconds. "
@@ -198,6 +215,9 @@ bool CrxUpdateService::RegisterComponent(
     return false;
   }
 
+  // Cancel any pending unregistration for this component.
+  std::erase(components_pending_unregistration_, component.app_id);
+
   // Update the registration data if the component has been registered before.
   auto it = components_.find(component.app_id);
   if (it != components_.end()) {
@@ -216,6 +236,15 @@ bool CrxUpdateService::RegisterComponent(
   const auto [unused, inserted] =
       component_states_.insert(std::make_pair(component.app_id, item));
   CHECK(inserted);
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  if (required_components_controller_ &&
+      required_components_controller_->RequestComponentUpdate(component)) {
+    OnDemandUpdateInternal(component.app_id,
+                           OnDemandUpdater::Priority::FOREGROUND,
+                           base::DoNothing());
+  }
+#endif
 
   // Start the timer if this is the first component registered. The first timer
   // event occurs after an interval defined by the component update
@@ -286,6 +315,14 @@ OnDemandUpdater& CrxUpdateService::GetOnDemandUpdater() {
   return *this;
 }
 
+#if BUILDFLAG(CHROME_FOR_TESTING)
+void CrxUpdateService::EnsureRequiredComponentsReady(base::TimeDelta timeout) {
+  if (required_components_controller_) {
+    required_components_controller_->EnsureRequiredComponentsReady(timeout);
+  }
+}
+#endif
+
 update_client::CrxComponent CrxUpdateService::ToCrxComponent(
     const ComponentRegistration& component) const {
   update_client::CrxComponent crx;
@@ -311,11 +348,16 @@ update_client::CrxComponent CrxUpdateService::ToCrxComponent(
   // Some components should update even when enterprise policy disables
   // updates.
   bool override_component_updates_enabled =
-    !component.supports_group_policy_enable_component_updates;
+      !component.supports_group_policy_enable_component_updates;
   bool should_update =
       override_component_updates_enabled || component_updates_enabled;
   crx.updates_enabled = component.allow_updates && should_update;
 
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  if (required_components_controller_) {
+    required_components_controller_->ToCrxComponent(component, crx);
+  }
+#endif
   return crx;
 }
 
@@ -352,6 +394,17 @@ void CrxUpdateService::OnDemandUpdate(const std::string& id,
                                       Callback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
+  // Checked before the registration, so that callers get the same answer for
+  // components that are not registered when update checks are disabled.
+  if (update_checks_disabled_) {
+    if (!callback.is_null()) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(callback),
+                                    update_client::Error::UPDATE_DISABLED));
+    }
+    return;
+  }
+
   if (!GetComponent(id)) {
     if (!callback.is_null()) {
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -366,6 +419,9 @@ void CrxUpdateService::OnDemandUpdate(const std::string& id,
 
 bool CrxUpdateService::OnDemandUpdateWithCooldown(const std::string& id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (update_checks_disabled_) {
+    return false;
+  }
 
   // Check if the request is too soon.
   const auto* component_state(GetComponentState(id));
@@ -389,21 +445,20 @@ void CrxUpdateService::OnDemandUpdateInternal(const std::string& id,
   UMA_HISTOGRAM_ENUMERATION("ComponentUpdater.Calls", UPDATE_TYPE_MANUAL,
                             UPDATE_TYPE_COUNT);
 
-  auto crx_data_callback = base::BindOnce(&CrxUpdateService::GetCrxComponents,
-                                          weak_ptr_factory_.GetWeakPtr());
-  auto update_complete_callback = base::BindOnce(
-      &CrxUpdateService::OnUpdateComplete, weak_ptr_factory_.GetWeakPtr(),
-      std::move(callback), base::TimeTicks::Now());
-  switch (priority) {
-    case Priority::FOREGROUND:
-      update_client_->Install(id, std::move(crx_data_callback), {},
-                              std::move(update_complete_callback));
-      break;
-    case Priority::BACKGROUND:
-      update_client_->Update({id}, std::move(crx_data_callback), {}, false,
-                             std::move(update_complete_callback));
-      break;
-  }
+  update_client_->Update(
+      {id},
+      base::BindOnce(&CrxUpdateService::GetCrxComponents,
+                     weak_ptr_factory_.GetWeakPtr()),
+      /*crx_state_change_callback=*/{},
+      /*is_foreground=*/priority == Priority::FOREGROUND,
+      base::BindOnce(&CrxUpdateService::OnUpdateComplete,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                     base::TimeTicks::Now()));
+}
+
+bool CrxUpdateService::Cancel(const std::string& id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return update_client_->Cancel(id);
 }
 
 bool CrxUpdateService::CheckForUpdates(
@@ -477,7 +532,7 @@ void CrxUpdateService::OnUpdateComplete(Callback callback,
                                         const base::TimeTicks& start_time,
                                         update_client::Error error) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  VLOG(1) << "Update completed with error " << static_cast<int>(error);
+  VLOG(1) << "Update completed with error " << std::to_underlying(error);
 
   UMA_HISTOGRAM_BOOLEAN("ComponentUpdater.UpdateCompleteResult",
                         error != update_client::Error::NONE);
@@ -528,6 +583,12 @@ void CrxUpdateService::OnEvent(const CrxUpdateItem& update_item) {
       component_it->second.fingerprint = update_item.next_fp;
     }
   }
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  if (required_components_controller_) {
+    required_components_controller_->OnEvent(update_item);
+  }
+#endif
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -537,12 +598,14 @@ void CrxUpdateService::OnEvent(const CrxUpdateItem& update_item) {
 std::unique_ptr<ComponentUpdateService> ComponentUpdateServiceFactory(
     scoped_refptr<Configurator> config,
     std::unique_ptr<UpdateScheduler> scheduler,
-    const std::string& brand) {
+    const std::string& brand,
+    bool update_checks_disabled) {
   CHECK(config);
   CHECK(scheduler);
   auto update_client = update_client::UpdateClientFactory(config);
   return std::make_unique<CrxUpdateService>(config, std::move(scheduler),
-                                            std::move(update_client), brand);
+                                            std::move(update_client), brand,
+                                            update_checks_disabled);
 }
 
 // Register prefs required by the component update service.

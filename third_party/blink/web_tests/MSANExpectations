@@ -1,4 +1,4 @@
-# tags: [ Android Fuchsia Linux Mac Mac12 Mac12-arm64 Mac13 Mac13-arm64 Mac14 Mac14-arm64 Mac15 Mac15-arm64 Webview Win Win10.20h2 Win11 Win11-arm64 iOS17-simulator ]
+# tags: [ Android Fuchsia Linux Mac Mac13 Mac13-arm64 Mac14 Mac14-arm64 Mac15 Mac15-arm64 Mac26 Mac26-arm64 Webview Win Win10.20h2 Win11 Win11-arm64 iOS17-simulator ]
 # tags: [ Release Debug ]
 # results: [ Timeout Crash Pass Failure Slow Skip ]
 
@@ -21,37 +21,23 @@ crbug.com/420606 [ Linux ] external/wpt/workers/constructors/Worker/Worker-const
 # Flaky under MSan (hang forever).
 crbug.com/422982 [ Linux ] virtual/threaded/* [ Skip ]
 
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.html [ Timeout ]
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.serviceworker.html [ Timeout ]
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.sharedworker.html [ Timeout ]
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.worker.html [ Timeout ]
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.html [ Timeout ]
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.serviceworker.html [ Timeout ]
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.sharedworker.html [ Timeout ]
-crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.worker.html [ Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-small.any.html [ Skip Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-small.any.serviceworker.html [ Skip Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-small.any.sharedworker.html [ Skip Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-small.any.worker.html [ Skip Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-large.any.html [ Skip Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-large.any.serviceworker.html [ Skip Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-large.any.sharedworker.html [ Skip Timeout ]
-crbug.com/708175 [ Linux ] virtual/indexeddb_sqlite/external/wpt/IndexedDB/interleaved-cursors-large.any.worker.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.serviceworker.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.sharedworker.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-small.any.worker.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.serviceworker.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.sharedworker.html [ Skip Timeout ]
+crbug.com/708175 [ Linux ] external/wpt/IndexedDB/interleaved-cursors-large.any.worker.html [ Skip Timeout ]
 
 # Times out on MSAN
 crbug.com/462190 [ Linux ] inspector-protocol/heap-profiler/heap-samples-in-snapshot.js [ Timeout ]
 crbug.com/40255790 [ Linux ] http/tests/inspector-protocol/network/navigate-iframe-out2in.js [ Pass Timeout ]
 
-# These tests use OpenGl, which crashes on MSAN builds due to missing instrumentation
-crbug.com/555703 [ Linux ] virtual/media-gpu-accelerated/* [ Skip ]
-
 # These tests are just a tad bit too slow on MSAN bots and time out. Setting
 # them as "Slow" doesn't seem to help the problem (see discussion on bug), so
 # marking them as "Timeout" while crbug.com/729136 is worked out.
 crbug.com/1400717 [ Linux ] webexposed/element-instance-property-listing.html [ Timeout ]
-
-# Tests timing out on Linux MSAN
-crbug.com/760543 [ Linux ] http/tests/devtools/oopif/oopif-performance-cpu-profiles.js [ Pass Timeout ]
 
 # Memory allocation hooks are disabled on ASAN/MSAN
 crbug.com/803276 inspector-protocol/memory/sampling-native-profile.js [ Skip ]
@@ -73,6 +59,9 @@ crbug.com/931660 [ Linux ] fast/history/replacestate-nocrash.html [ Pass Timeout
 
 
 crbug.com/856601 [ Linux ] external/wpt/compression/compression-stream.any.serviceworker.html [ Pass Timeout ]
+crbug.com/490781032 [ Linux ] external/wpt/compression/compression-stream.any.worker.html [ Pass Timeout ]
+crbug.com/490702367 [ Linux ] external/wpt/compression/compression-stream.any.sharedworker.html [ Pass Timeout ]
+crbug.com/856601 [ Linux ] external/wpt/compression/compression-stream.any.html [ Pass Timeout ]
 
 # Sheriff 2020-02-10
 crbug.com/1050559 [ Linux ] external/wpt/WebCryptoAPI/derive_bits_keys/hkdf.https.any.worker.html?1-1000 [ Skip ]
@@ -143,7 +132,7 @@ crbug.com/378566920 [ Linux ] external/wpt/speculation-rules/prefetch/no-vary-se
 
 # Failing on Linux MSAN
 crbug.com/40667709 [ Linux ] external/wpt/html/canvas/element/manual/fill-and-stroke-styles/canvas_colorsandstyles_createlineargradient_001.htm [ Failure Pass Timeout ]
-crbug.com/40667709 [ Linux ] external/wpt/html/canvas/offscreen/manual/filter/offscreencanvas.filter.w.html [ Failure Pass Timeout ]
+crbug.com/40667709 [ Linux ] external/wpt/html/canvas/offscreen/manual/filter/offscreencanvas.filter.w.html [ Crash Failure Pass Timeout ]
 
 # Gardener 2025-01-08
 crbug.com/388428511 [ Linux ] external/wpt/webrtc/protocol/crypto-suite.https.html [ Failure Pass ]
@@ -178,7 +167,6 @@ crbug.com/459630422 [ Linux ] external/wpt/storage-access-api/requestStorageAcce
 
 # Gardener 2025-11-18.
 crbug.com/457967584 [ Linux ] external/wpt/css/css-anchor-position/anchored-transition-display-none-001.html [ Pass Timeout ]
-crbug.com/457902170 [ Linux ] virtual/run-snapshot-post-layout/external/wpt/css/css-anchor-position/anchored-transition-display-none-001.html [ Pass Timeout ]
 
 # Gardener 2025-12-23
 crbug.com/471103692 [ Linux ] external/wpt/webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html [ Pass Timeout ]
@@ -190,6 +178,13 @@ crbug.com/459235322 [ Linux ] webaudio/OfflineAudioContext/offlineaudiocontext-p
 crbug.com/480249475 [ Linux ] external/wpt/css/css-pseudo/input-element-pseudo-open.optional.html [ Pass Timeout ]
 
 # Flaky on Linux MSan.
-crbug.com/488337157 [ Linux ] external/wpt/css/css-pseudo/input-element-pseudo-open-click.optional.html [ Failure Pass ]
-crbug.com/490381610 [ Linux ] external/wpt/wasm/core/simd/simd_f32x4_arith.wast.js.html [ Failure Pass ]
-crbug.com/446167772 [ Linux ] external/wpt/webcodecs/audio-encoder-codec-specific.https.any.html [ Failure Pass ]
+crbug.com/488337157 [ Linux ] external/wpt/css/css-pseudo/input-element-pseudo-open-click.optional.html [ Pass Timeout Crash ]
+crbug.com/490381610 [ Linux ] external/wpt/wasm/core/simd/simd_f32x4_arith.wast.js.html [ Failure Pass Timeout Crash ]
+crbug.com/446167772 [ Linux ] external/wpt/webcodecs/audio-encoder-codec-specific.https.any.html [ Failure Pass Timeout Crash ]
+
+# Flaky timing out on MSAN.
+crbug.com/487895128 [ Linux ] external/wpt/storage/estimate-indexeddb.https.any.html [ Pass Timeout ]
+crbug.com/487895128 [ Linux ] external/wpt/storage/estimate-indexeddb.https.any.worker.html [ Pass Timeout ]
+
+# Reliably timing out on MSAN
+crbug.com/508089939 [ Linux ] external/wpt/navigation-api/navigate-event/intercept-cross-origin-focus-without-user-activation.html [ Timeout ]

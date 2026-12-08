@@ -63,6 +63,7 @@ build_webui("build") {
   ts_files = [
     "app.html.ts",
     "app.ts",
+    "icons.html.ts",
     "trace_recorder.html.ts",
     "trace_recorder.ts",
     "trace_report.html.ts",
@@ -70,7 +71,6 @@ build_webui("build") {
     "trace_report_list.html.ts",
     "trace_report_list.ts",
     "trace_util.ts",
-    "traces_browser_proxy.ts",
     "tracing_scenario.html.ts",
     "tracing_scenario.ts",
     "tracing_scenarios_config.html.ts",
@@ -86,8 +86,6 @@ build_webui("build") {
     "tracing_scenario.css",
     "tracing_scenarios_config.css",
   ]
-
-  icons_html_files = [ "icons.html" ]
 
   ts_deps = [
     "//third_party/lit/v3_0:build_ts",

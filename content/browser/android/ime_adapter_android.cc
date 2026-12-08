@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "base/android/jni_android.h"
-#include "base/android/jni_array.h"
 #include "base/android/jni_bytebuffer.h"
 #include "base/android/jni_string.h"
 #include "base/android/scoped_java_ref.h"
@@ -28,13 +27,13 @@
 #include "content/browser/renderer_host/render_widget_host_view_android.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/common/content_features.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/mojom/input/ime_host.mojom.h"
 #include "third_party/blink/public/mojom/input/stylus_writing_gesture.mojom.h"
 #include "third_party/blink/public/platform/web_text_input_type.h"
-#include "ui/base/ime/ime_text_span.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "content/public/android/content_jni_headers/ImeAdapterImpl_jni.h"
@@ -74,13 +73,10 @@ input::NativeWebKeyboardEvent NativeWebKeyboardEventFromKeyEvent(
 
 }  // anonymous namespace
 
-static int64_t JNI_ImeAdapterImpl_Init(JNIEnv* env,
-                                       const JavaRef<jobject>& obj,
-                                       const JavaRef<jobject>& jweb_contents) {
-  WebContents* web_contents = WebContents::FromJavaWebContents(jweb_contents);
-  DCHECK(web_contents);
-  auto* ime_adapter = new ImeAdapterAndroid(env, obj, web_contents);
-  ime_adapter->Initialize();
+static int64_t JNI_ImeAdapterImpl_Create(JNIEnv* env,
+                                         WebContents* web_contents) {
+  CHECK(web_contents, base::NotFatalUntil::M159);
+  auto* ime_adapter = new ImeAdapterAndroid(web_contents);
   return reinterpret_cast<intptr_t>(ime_adapter);
 }
 
@@ -92,8 +88,8 @@ static void JNI_ImeAdapterImpl_AppendBackgroundColorSpan(
     int32_t start,
     int32_t end,
     int32_t background_color) {
-  DCHECK_GE(start, 0);
-  DCHECK_GE(end, 0);
+  CHECK_GE(start, 0, base::NotFatalUntil::M159);
+  CHECK_GE(end, 0, base::NotFatalUntil::M159);
   // Do not check |background_color|.
   std::vector<ui::ImeTextSpan>* ime_text_spans =
       reinterpret_cast<std::vector<ui::ImeTextSpan>*>(ime_text_spans_ptr);
@@ -113,8 +109,8 @@ static void JNI_ImeAdapterImpl_AppendForegroundColorSpan(
     int32_t start,
     int32_t end,
     int32_t foreground_color) {
-  DCHECK_GE(start, 0);
-  DCHECK_GE(end, 0);
+  CHECK_GE(start, 0, base::NotFatalUntil::M159);
+  CHECK_GE(end, 0, base::NotFatalUntil::M159);
   // Do not check |foreground_color|.
   std::vector<ui::ImeTextSpan>* ime_text_spans =
       reinterpret_cast<std::vector<ui::ImeTextSpan>*>(ime_text_spans_ptr);
@@ -133,25 +129,25 @@ static void JNI_ImeAdapterImpl_AppendSuggestionSpan(
     int64_t ime_text_spans_ptr,
     int32_t start,
     int32_t end,
-    bool is_misspelling,
+    int32_t type,
     bool remove_on_finish_composing,
     int32_t underline_color,
     int32_t suggestion_highlight_color,
     const JavaRef<jobjectArray>& suggestions,
     bool should_hide_suggestion_menu) {
-  DCHECK_GE(start, 0);
-  DCHECK_GE(end, 0);
+  CHECK_GE(start, 0, base::NotFatalUntil::M159);
+  CHECK_GE(end, 0, base::NotFatalUntil::M159);
 
-  ui::ImeTextSpan::Type type =
-      is_misspelling ? ui::ImeTextSpan::Type::kMisspellingSuggestion
-                     : ui::ImeTextSpan::Type::kSuggestion;
+  ui::ImeTextSpan::Type ui_type =
+      mojo::EnumTraits<ui::mojom::ImeTextSpanType, ui::ImeTextSpan::Type>::
+          FromMojom(static_cast<ui::mojom::ImeTextSpanType>(type));
 
   std::vector<ui::ImeTextSpan>* ime_text_spans =
       reinterpret_cast<std::vector<ui::ImeTextSpan>*>(ime_text_spans_ptr);
   std::vector<std::string> suggestions_vec;
   AppendJavaStringArrayToStringVector(env, suggestions, &suggestions_vec);
   ui::ImeTextSpan ime_text_span = ui::ImeTextSpan(
-      type, static_cast<unsigned>(start), static_cast<unsigned>(end),
+      ui_type, static_cast<unsigned>(start), static_cast<unsigned>(end),
       ui::ImeTextSpan::Thickness::kThick,
       ui::ImeTextSpan::UnderlineStyle::kSolid, SK_ColorTRANSPARENT,
       static_cast<unsigned>(suggestion_highlight_color), suggestions_vec,
@@ -167,8 +163,8 @@ static void JNI_ImeAdapterImpl_AppendUnderlineSpan(JNIEnv*,
                                                    int64_t ime_text_spans_ptr,
                                                    int32_t start,
                                                    int32_t end) {
-  DCHECK_GE(start, 0);
-  DCHECK_GE(end, 0);
+  CHECK_GE(start, 0, base::NotFatalUntil::M159);
+  CHECK_GE(end, 0, base::NotFatalUntil::M159);
   std::vector<ui::ImeTextSpan>* ime_text_spans =
       reinterpret_cast<std::vector<ui::ImeTextSpan>*>(ime_text_spans_ptr);
   ime_text_spans->push_back(ui::ImeTextSpan(
@@ -178,22 +174,21 @@ static void JNI_ImeAdapterImpl_AppendUnderlineSpan(JNIEnv*,
       SK_ColorTRANSPARENT, std::vector<std::string>()));
 }
 
-ImeAdapterAndroid::ImeAdapterAndroid(JNIEnv* env,
-                                     const JavaRef<jobject>& obj,
-                                     WebContents* web_contents)
+ImeAdapterAndroid::ImeAdapterAndroid(WebContents* web_contents)
     : RenderWidgetHostConnector(web_contents), rwhva_(nullptr) {
-  java_ime_adapter_ = JavaObjectWeakGlobalRef(env, obj);
-
-  // Set up mojo client for TextSuggestionHost in advance. Java side is
-  // initialized lazily right before showing the menu first time.
-  TextSuggestionHostAndroid::Create(env, web_contents);
 }
 
 ImeAdapterAndroid::~ImeAdapterAndroid() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
-  if (!obj.is_null())
-    Java_ImeAdapterImpl_onNativeDestroyed(env, obj);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
+  if (!obj.is_null()) {
+    Java_ImeAdapterImpl_destroyFromNative(env, obj);
+  }
+}
+
+base::android::ScopedJavaLocalRef<jobject> ImeAdapterAndroid::GetJavaObject(
+    JNIEnv* env) {
+  return Java_ImeAdapterImpl_get(env, reinterpret_cast<intptr_t>(this));
 }
 
 void ImeAdapterAndroid::UpdateRenderProcessConnection(
@@ -205,7 +200,7 @@ void ImeAdapterAndroid::UpdateRenderProcessConnection(
     new_rwhva->set_ime_adapter(this);
     if (!old_rwhva && new_rwhva) {
       JNIEnv* env = AttachCurrentThread();
-      ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+      ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
       if (!obj.is_null())
         Java_ImeAdapterImpl_onConnectedToRenderProcess(env, obj);
     }
@@ -217,7 +212,7 @@ void ImeAdapterAndroid::UpdateRenderProcessConnection(
 
 void ImeAdapterAndroid::UpdateState(const ui::mojom::TextInputState& state) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null())
     return;
   base::android::ScopedJavaLocalRef<jobjectArray> j_ime_text_spans;
@@ -238,12 +233,12 @@ void ImeAdapterAndroid::UpdateState(const ui::mojom::TextInputState& state) {
       state.composition ? state.composition.value().end() : -1,
       state.reply_to_request,
       static_cast<int>(state.last_vk_visibility_request),
-      static_cast<int>(state.vk_policy), j_ime_text_spans);
+      static_cast<int>(state.vk_policy), state.node_id, j_ime_text_spans);
 }
 
 void ImeAdapterAndroid::UpdateOnTouchDown() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null())
     return;
   Java_ImeAdapterImpl_updateOnTouchDown(env, obj);
@@ -254,7 +249,7 @@ void ImeAdapterAndroid::UpdateFrameInfo(
     float dip_scale,
     float content_offset_ypix) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null())
     return;
 
@@ -280,7 +275,7 @@ void ImeAdapterAndroid::OnRenderFrameMetadataChangedAfterActivation(
     return;
 
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null())
     return;
 
@@ -290,6 +285,10 @@ void ImeAdapterAndroid::OnRenderFrameMetadataChangedAfterActivation(
   old_viewport_size_ = new_viewport_size;
   Java_ImeAdapterImpl_onResizeScrollableViewport(env, obj,
                                                  surface_height_reduced);
+}
+
+void ImeAdapterAndroid::Initialize(JNIEnv* env) {
+  RenderWidgetHostConnector::Initialize();
 }
 
 bool ImeAdapterAndroid::SendKeyEvent(JNIEnv* env,
@@ -378,6 +377,7 @@ void ImeAdapterAndroid::ReplaceText(
     const base::android::JavaRef<jobject>& obj,
     int start,
     int end,
+    const base::android::JavaRef<jobject>& text,
     const base::android::JavaRef<jstring>& text_str,
     int relative_cursor_pos) {
   RenderWidgetHostImpl* rwhi = GetFocusedWidget();
@@ -388,7 +388,7 @@ void ImeAdapterAndroid::ReplaceText(
   std::u16string text16 = ConvertJavaStringToUTF16(env, text_str);
 
   std::vector<ui::ImeTextSpan> ime_text_spans =
-      GetImeTextSpansFromJava(env, obj, text_str, text16);
+      GetImeTextSpansFromJava(env, obj, text, text16);
 
   // relative_cursor_pos is as described in the Android API for
   // InputConnection#commitText, whereas the parameters for
@@ -413,8 +413,16 @@ void ImeAdapterAndroid::FinishComposingText(JNIEnv* env) {
 
 bool ImeAdapterAndroid::InsertMediaFromBytes(
     JNIEnv* env,
+    int render_process_id,
+    int render_frame_id,
     const base::android::JavaRef<jbyteArray>& bytes,
     const base::android::JavaRef<jstring>& extension) {
+  RenderFrameHost* target_rfh =
+      RenderFrameHost::FromID(render_process_id, render_frame_id);
+  if (!target_rfh || GetFocusedFrame() != target_rfh) {
+    return false;
+  }
+
   auto* input_handler = GetFocusedFrameWidgetInputHandler();
   if (!input_handler) {
     return false;
@@ -424,26 +432,28 @@ bool ImeAdapterAndroid::InsertMediaFromBytes(
     return false;
   }
 
-  size_t size = base::android::SafeGetArrayLength(env, bytes);
-
+  size_t size = bytes.GetSize(env);
   if (size == 0) {
     return false;
   }
 
   mojo_base::BigBuffer big_buffer(size);
-  base::android::JavaByteArrayToByteSpan(env, bytes, big_buffer);
+  bytes.CopyTo(env, big_buffer.data(), size);
 
   input_handler->PasteFromImageBytes(
       std::move(big_buffer),
-      base::android::ConvertJavaStringToUTF8(env, extension),
-      base::BindOnce(&ImeAdapterAndroid::OnPasteFromImageBytesCompleted,
-                     weak_factory_.GetWeakPtr()));
+      base::android::ConvertJavaStringToUTF8(env, extension));
   return true;
+}
+
+ScopedJavaLocalRef<jobject> ImeAdapterAndroid::java_ime_adapter_for_testing(
+    JNIEnv* env) {
+  return GetJavaObject(env);
 }
 
 void ImeAdapterAndroid::CancelComposition() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (!obj.is_null())
     Java_ImeAdapterImpl_cancelComposition(env, obj);
 }
@@ -452,7 +462,7 @@ void ImeAdapterAndroid::FocusedNodeChanged(
     bool is_editable_node,
     const gfx::Rect& node_bounds_in_screen) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (!obj.is_null()) {
     Java_ImeAdapterImpl_focusedNodeChanged(
         env, obj, is_editable_node, node_bounds_in_screen.x(),
@@ -463,7 +473,7 @@ void ImeAdapterAndroid::FocusedNodeChanged(
 
 bool ImeAdapterAndroid::ShouldInitiateStylusWriting() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (!obj.is_null()) {
     return Java_ImeAdapterImpl_shouldInitiateStylusWriting(env, obj);
   }
@@ -474,7 +484,7 @@ void ImeAdapterAndroid::OnEditElementFocusedForStylusWriting(
     const gfx::Rect& focused_edit_bounds,
     const gfx::Rect& caret_bounds) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (!obj.is_null()) {
     gfx::Point caret_center = caret_bounds.CenterPoint();
     Java_ImeAdapterImpl_onEditElementFocusedForStylusWriting(
@@ -504,11 +514,21 @@ void ImeAdapterAndroid::HandleStylusWritingGestureAction(
                      weak_factory_.GetWeakPtr(), id));
 }
 
+void ImeAdapterAndroid::CancelPreviewGesture() {
+  blink::mojom::FrameWidgetInputHandler* input_handler =
+      GetFocusedFrameWidgetInputHandler();
+  if (!input_handler) {
+    return;
+  }
+
+  input_handler->CancelStylusGesturePreview();
+}
+
 void ImeAdapterAndroid::OnStylusWritingGestureActionCompleted(
     int id,
     blink::mojom::HandwritingGestureResult result) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (!obj.is_null()) {
     Java_ImeAdapterImpl_onStylusWritingGestureActionCompleted(env, obj, id,
                                                               (int)result);
@@ -520,7 +540,7 @@ void ImeAdapterAndroid::SetImeRenderWidgetHost() {
     return;
   }
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -620,12 +640,12 @@ void ImeAdapterAndroid::RequestCursorUpdate(JNIEnv* env,
 }
 
 RenderWidgetHostImpl* ImeAdapterAndroid::GetFocusedWidget() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   return rwhva_ ? rwhva_->GetFocusedWidget() : nullptr;
 }
 
 RenderFrameHost* ImeAdapterAndroid::GetFocusedFrame() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   // We get the focused frame from the WebContents of the page. Although
   // |rwhva_->GetFocusedWidget()| does a similar thing, there is no direct way
   // to get a RenderFrameHost from its RWH.
@@ -680,7 +700,9 @@ void ImeAdapterAndroid::PerformSpellCheck(JNIEnv* env) {
 void ImeAdapterAndroid::AppendAutocorrectUnderlineSpan(JNIEnv* env,
                                                        int32_t start,
                                                        int32_t end) {
-  if (!base::FeatureList::IsEnabled(features::kAndroidPkAutocorrectUnderline)) {
+  if (!base::FeatureList::IsEnabled(features::kAndroidPkAutocorrectUnderline) &&
+      !base::FeatureList::IsEnabled(
+          features::kAndroidPkAutocorrectUnderlineV2)) {
     return;
   }
   blink::mojom::FrameWidgetInputHandler* input_handler =
@@ -701,7 +723,9 @@ void ImeAdapterAndroid::AppendAutocorrectUnderlineSpan(JNIEnv* env,
 }
 
 void ImeAdapterAndroid::ClearAllAutocorrectUnderlineSpans(JNIEnv* env) {
-  if (!base::FeatureList::IsEnabled(features::kAndroidPkAutocorrectUnderline)) {
+  if (!base::FeatureList::IsEnabled(features::kAndroidPkAutocorrectUnderline) &&
+      !base::FeatureList::IsEnabled(
+          features::kAndroidPkAutocorrectUnderlineV2)) {
     return;
   }
   blink::mojom::FrameWidgetInputHandler* input_handler =
@@ -712,14 +736,6 @@ void ImeAdapterAndroid::ClearAllAutocorrectUnderlineSpans(JNIEnv* env) {
   input_handler->ClearImeTextSpansByType(0,
                                          std::numeric_limits<uint32_t>::max(),
                                          ui::ImeTextSpan::Type::kAutocorrect);
-}
-
-void ImeAdapterAndroid::OnPasteFromImageBytesCompleted(bool success) {
-  JNIEnv* env = base::android::AttachCurrentThread();
-  base::android::ScopedJavaLocalRef<jobject> obj = java_ime_adapter_.get(env);
-  if (!obj.is_null()) {
-    Java_ImeAdapterImpl_onCommitContentResult(env, obj, success);
-  }
 }
 
 }  // namespace content

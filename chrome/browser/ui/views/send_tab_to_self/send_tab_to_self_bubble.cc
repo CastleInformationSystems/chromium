@@ -11,13 +11,10 @@ namespace send_tab_to_self {
 // These methods should only be thin wrappers around
 // SendTabToSelfBubbleController that can be called outside of /views/.
 
-void ShowBubble(content::WebContents* web_contents, bool show_back_button) {
-  return SendTabToSelfBubbleController::CreateOrGetFromWebContents(web_contents)
-      ->ShowBubble(show_back_button);
-}
-
-void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* user_prefs) {
-  SendTabToSelfBubbleController::RegisterProfilePrefs(user_prefs);
+void ShowBubble(content::WebContents* web_contents,
+                ShareEntryPoint entry_point) {
+  SendTabToSelfBubbleController::GetOrCreateForWebContents(web_contents)
+      ->ShowBubble(entry_point);
 }
 
 }  // namespace send_tab_to_self

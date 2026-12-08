@@ -8,7 +8,6 @@ bsazonov@chromium.org
 ckitagawa@chromium.org
 dtrainor@chromium.org
 mthiesse@chromium.org
-nyquist@chromium.org
 peconn@chromium.org
 pnoland@chromium.org
 skavuluru@google.com
@@ -40,3 +39,12 @@ per-file ...RecentlyClosedEntriesManager*=aishwaryarj@google.com
 per-file ...RecentlyClosedEntriesManager*=zheliooo@google.com
 per-file ...RecentlyClosedWindow*=aishwaryarj@google.com
 per-file ...RecentlyClosedWindow*=zheliooo@google.com
+
+# Exclusive Access:
+per-file ...ExclusiveAccess*=file://chrome/browser/ui/exclusive_access/OWNERS
+
+# Keyboard Shortcuts:
+per-file ...KeyboardShortcuts*=aishwaryarj@google.com
+per-file ...KeyboardShortcuts*=jhimawan@google.com
+per-file ...KeyboardShortcuts*=mschillaci@google.com
+per-file ...KeyboardShortcuts*=skavuluru@google.com

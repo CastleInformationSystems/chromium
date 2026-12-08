@@ -45,8 +45,9 @@
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 
 #include <limits>
+#include <ranges>
 
-#include "base/containers/adapters.h"
+#include "base/check.h"
 #include "build/build_config.h"
 #include "cc/input/scroll_snap_data.h"
 #include "partition_alloc/partition_alloc.h"
@@ -89,7 +90,7 @@
 #include "third_party/blink/renderer/core/paint/contoured_border_geometry.h"
 #include "third_party/blink/renderer/core/paint/cull_rect_updater.h"
 #include "third_party/blink/renderer/core/paint/filter_effect_builder.h"
-#include "third_party/blink/renderer/core/paint/fragment_data_iterator.h"
+#include "third_party/blink/renderer/core/paint/fragment_data.h"
 #include "third_party/blink/renderer/core/paint/hit_testing_transform_state.h"
 #include "third_party/blink/renderer/core/paint/object_paint_invalidator.h"
 #include "third_party/blink/renderer/core/paint/paint_info.h"
@@ -227,7 +228,7 @@ void PaintLayer::Destroy() {
   DCHECK(!is_destroyed_);
 #endif
   if (resource_info_) {
-    const ComputedStyle& style = GetLayoutObject().StyleRef();
+    const ComputedStyle& style = GetLayoutObject().Style();
     if (style.HasFilter())
       style.Filter().RemoveClient(*resource_info_);
     if (style.HasBackdropFilter()) {
@@ -291,13 +292,31 @@ const PaintLayer* PaintLayer::ContainingScrollContainerLayer(
 }
 
 void PaintLayer::UpdateTransform() {
-  if (gfx::Transform* transform = Transform()) {
-    const LayoutBox* box = GetLayoutBox();
-    DCHECK(box);
-    transform->MakeIdentity();
+  if (!GetLayoutObject().HasTransform()) {
+    transform_.reset();
+    return;
+  }
+
+  if (!transform_) {
+    transform_ = std::make_unique<gfx::Transform>();
+  } else {
+    transform_->MakeIdentity();
+  }
+  const auto& box_model = To<LayoutBoxModelObject>(GetLayoutObject());
+  if (const auto* element = DynamicTo<Element>(box_model.GetNode())) {
+    if (const auto* canvas_transform = element->GetUsedCanvasTransform()) {
+      gfx::Transform transform = *canvas_transform;
+      float zoom = GetLayoutObject().Style().EffectiveZoom();
+      if (zoom != 1.f) {
+        transform.Zoom(zoom);
+      }
+      transform_->PreConcat(transform);
+    }
+  }
+  if (const auto* box = DynamicTo<LayoutBox>(&box_model)) {
     const PhysicalRect reference_box = ComputeReferenceBox(*box);
-    box->StyleRef().ApplyTransform(
-        *transform, box, reference_box,
+    box->Style().ApplyTransform(
+        *transform_, box, reference_box,
         ComputedStyle::kIncludeTransformOperations,
         ComputedStyle::kIncludeTransformOrigin,
         ComputedStyle::kIncludeMotionPath,
@@ -319,13 +338,6 @@ void PaintLayer::UpdateTransformAfterStyleChange(
     return;
   }
   bool had_3d_transform = Has3DTransform();
-
-  if (has_transform != had_transform) {
-    if (has_transform)
-      transform_ = std::make_unique<gfx::Transform>();
-    else
-      transform_.reset();
-  }
 
   UpdateTransform();
 
@@ -405,7 +417,7 @@ void PaintLayer::UpdateDescendantDependentFlags() {
     }();
 
     for (PaintLayer* child = first_child; child; child = child->NextSibling()) {
-      const ComputedStyle& child_style = child->GetLayoutObject().StyleRef();
+      const ComputedStyle& child_style = child->GetLayoutObject().Style();
 
       child->UpdateDescendantDependentFlags();
 
@@ -446,13 +458,13 @@ void PaintLayer::UpdateDescendantDependentFlags() {
       has_backdrop_filter_descendant_ =
           has_backdrop_filter_descendant_ ||
           child->HasBackdropFilterDescendant() ||
-          child->GetLayoutObject().StyleRef().HasNonInitialBackdropFilter();
+          child->GetLayoutObject().Style().HasNonInitialBackdropFilter();
 
       has_descendant_with_transform_anim_ =
           has_descendant_with_transform_anim_ ||
           child->HasDescendantWithTransformAnim() ||
           child->GetLayoutObject()
-              .StyleRef()
+              .Style()
               .HasCurrentTransformRelatedAnimation();
     }
 
@@ -512,8 +524,8 @@ void PaintLayer::UpdateHasVisibleContent() {
   bool previously_has_visible_content = has_visible_content_;
 
   const LayoutObject& object = GetLayoutObject();
-  if (object.StyleRef().Visibility() == EVisibility::kVisible ||
-      (object.StyleRef().HasReferenceFilter() &&
+  if (object.Style().Visibility() == EVisibility::kVisible ||
+      (object.Style().HasReferenceFilter() &&
        RuntimeEnabledFeatures::SvgFilterPaintsForHiddenContentEnabled())) {
     has_visible_content_ = true;
   } else {
@@ -526,8 +538,8 @@ void PaintLayer::UpdateHasVisibleContent() {
         r = r->NextInPreOrderAfterChildren(&object);
         continue;
       }
-      if (r->StyleRef().Visibility() == EVisibility::kVisible ||
-          (r->StyleRef().HasReferenceFilter() &&
+      if (r->Style().Visibility() == EVisibility::kVisible ||
+          (r->Style().HasReferenceFilter() &&
            RuntimeEnabledFeatures::SvgFilterPaintsForHiddenContentEnabled())) {
         has_visible_content_ = true;
         break;
@@ -769,7 +781,7 @@ void PaintLayer::RemoveChild(PaintLayer* old_child) {
   old_child->DirtyStackingContextZOrderLists();
   MarkAncestorChainForFlagsUpdate();
 
-  if (GetLayoutObject().StyleRef().Visibility() != EVisibility::kVisible) {
+  if (GetLayoutObject().Style().Visibility() != EVisibility::kVisible) {
     DirtyVisibleContentStatus();
   }
 
@@ -881,8 +893,7 @@ bool PaintLayer::RequiresScrollableArea() const {
   if (!box) {
     return false;
   }
-  if (box->Style()->IsInternalOverscrollAreaAuto() ||
-      box->IsScrollContainer()) {
+  if (box->IsScrollContainer() || box->IsOverscrollContainer()) {
     return true;
   }
   // Iframes with the resize property can be resized. This requires
@@ -899,7 +910,7 @@ void PaintLayer::UpdateScrollableArea() {
 
   if (!scrollable_area_) {
     scrollable_area_ = MakeGarbageCollected<PaintLayerScrollableArea>(*this);
-    const ComputedStyle& style = GetLayoutObject().StyleRef();
+    const ComputedStyle& style = GetLayoutObject().Style();
     // A newly created snap container may need to be made aware of snap areas
     // within it which are targeted or contain a targeted element. Such a
     // container may also change the snap areas associated with snap containers
@@ -978,9 +989,10 @@ void PaintLayer::CollectFragments(
   // The inherited offset_from_root does not include any pagination offsets.
   // In the presence of fragmentation, we cannot use it.
   wtf_size_t physical_fragment_idx = 0u;
-  for (FragmentDataIterator iterator(GetLayoutObject()); !iterator.IsDone();
+  const FragmentDataList& fragment_list = GetLayoutObject().FragmentList();
+  for (auto iterator = fragment_list.begin(); iterator != fragment_list.end();
        ++iterator, physical_fragment_idx++) {
-    const FragmentData* fragment_data = iterator.GetFragmentData();
+    const FragmentData* fragment_data = &*iterator;
     const FragmentData* root_fragment_data = nullptr;
     if (root_fragment_arg) {
       DCHECK(this != root_layer);
@@ -999,8 +1011,7 @@ void PaintLayer::CollectFragments(
 
     ClipRectsContext clip_rects_context(
         root_layer, root_fragment_data,
-        kExcludeOverlayScrollbarSizeForHitTesting, respect_overflow_clip,
-        PhysicalOffset());
+        kExcludeOverlayScrollbarSizeForHitTesting, respect_overflow_clip);
 
     Clipper().CalculateRects(clip_rects_context, *fragment_data,
                              fragment.layer_offset, fragment.background_rect,
@@ -1047,7 +1058,7 @@ bool PaintLayer::HitTest(const HitTestLocation& hit_test_location,
 
   HitTestRecursionData recursion_data(hit_test_area, hit_test_location,
                                       hit_test_location);
-  PaintLayer* inside_layer = HitTestLayer(*this, /*container_fragment*/ nullptr,
+  PaintLayer* inside_layer = HitTestLayer(*this, /*container_fragment=*/nullptr,
                                           result, recursion_data);
   if (!inside_layer && IsRootLayer()) {
     bool fallback = false;
@@ -1087,6 +1098,28 @@ bool PaintLayer::HitTest(const HitTestLocation& hit_test_location,
   // Now return whether we were inside this layer (this will always be true for
   // the root layer).
   return inside_layer;
+}
+
+bool PaintLayer::HitTestReplacedNormalFlowInline(
+    HitTestResult& result,
+    const HitTestLocation& hit_test_location) {
+  DCHECK(ShouldPaintReplacedNormalFlowInline());
+
+  PaintLayer* transform_container = Parent();
+  while (transform_container && (!transform_container->GetLayoutObject()
+                                      .CanContainFixedPositionObjects() ||
+                                 !transform_container->GetLayoutObject()
+                                      .CanContainAbsolutePositionObjects())) {
+    transform_container = transform_container->Parent();
+  }
+  if (!transform_container) {
+    return false;
+  }
+
+  HitTestRecursionData recursion_data(hit_test_location.BoundingBox(),
+                                      hit_test_location, hit_test_location);
+  return HitTestLayer(*transform_container, /*container_fragment=*/nullptr,
+                      result, recursion_data) != nullptr;
 }
 
 Node* PaintLayer::EnclosingNode() const {
@@ -1170,10 +1203,9 @@ HitTestingTransformState PaintLayer::CreateLocalTransformState(
   transform_state.Translate(gfx::Vector2dF(local_fragment.PaintOffset()));
 
   if (const auto* properties = local_fragment.PaintProperties()) {
-    for (const TransformPaintPropertyNode* transform :
-         properties->AllCSSTransformPropertiesOutsideToInside()) {
-      if (transform)
-        transform_state.ApplyTransform(*transform);
+    for (const auto* transform :
+         properties->CSSTransformPropertiesOutsideToInside()) {
+      transform_state.ApplyTransform(*transform);
     }
   }
 
@@ -1184,7 +1216,8 @@ static bool IsHitCandidateForDepthOrder(
     const PaintLayer* hit_layer,
     bool can_depth_sort,
     double* z_offset,
-    const HitTestingTransformState* transform_state) {
+    const HitTestingTransformState* transform_state,
+    bool occlusion_hit_test) {
   if (!hit_layer)
     return false;
 
@@ -1201,9 +1234,35 @@ static bool IsHitCandidateForDepthOrder(
   DCHECK(!z_offset || transform_state ||
          hit_layer->GetLayoutObject().IsSVGForeignObject());
   if (z_offset && transform_state) {
-    // This is actually computing our z, but that's OK because the hitLayer is
-    // coplanar with us.
-    double child_z_offset = ComputeZOffset(*transform_state);
+    double child_z_offset;
+    // When performing a hit test for occlusion, we consider a layer to be
+    // occluding if any part of it has a z-axis position greater than or equal
+    // to the z-axis position of the occlusion target. The occlusion target is
+    // assumed not to have a 3D projection, so its z-axis position is uniformly
+    // zero (see the call to target->HasDistortingVisualEffects() in
+    // intersection_geometry.cc). For the layer under test, we compute the
+    // z-axis position at all four corners to find the max.
+    if (occlusion_hit_test && hit_layer->Has3DTransform()) {
+      child_z_offset = -std::numeric_limits<double>::infinity();
+      PhysicalRect rect = hit_layer->GetLayoutObject().VisualOverflowRect();
+      gfx::QuadF local_quad{gfx::RectF(rect)};
+      gfx::PointF pts[4] = {local_quad.p1(), local_quad.p2(), local_quad.p3(),
+                            local_quad.p4()};
+      for (const auto& pt : pts) {
+        gfx::Point3F pt3(pt.x(), pt.y(), 0);
+        pt3 = transform_state->AccumulatedTransform().MapPoint(pt3);
+        if (pt3.z() > child_z_offset) {
+          child_z_offset = pt3.z();
+        }
+      }
+      if (child_z_offset < *z_offset) {
+        return false;
+      }
+    } else {
+      // This is actually computing our z, but that's OK because the hitLayer is
+      // coplanar with us.
+      child_z_offset = ComputeZOffset(*transform_state);
+    }
     if (child_z_offset > *z_offset) {
       *z_offset = child_z_offset;
       return true;
@@ -1287,20 +1346,12 @@ PaintLayer* PaintLayer::HitTestLayer(
     check_position_visibility_scope.emplace(*this);
   }
 
-  // TODO(vmpstr): We need to add a simple document flag which says whether
-  // there is an ongoing transition, since this may be too heavy of a check for
-  // each hit test.
-  if (auto* transition =
-          ViewTransitionUtils::TransitionForParticipantOrScope(layout_object)) {
-    // This means that the contents of the object are drawn elsewhere.
-    if (transition->IsRepresentedViaPseudoElements(layout_object)) {
-      return nullptr;
-    }
-  }
-
   ShouldRespectOverflowClipType clip_behavior = kRespectOverflowClip;
-  if (result.GetHitTestRequest().IgnoreClipping())
+  if (result.GetHitTestRequest().IgnoreClipping() ||
+      (RuntimeEnabledFeatures::UnboundedElementEnabled() &&
+       layout_object.IsInclusiveDescendantOfUnboundedElement())) {
     clip_behavior = kIgnoreOverflowClip;
+  }
 
   // For the global root scroller, hit test the layout viewport scrollbars
   // first, as they are visually presented on top of the content.
@@ -1335,8 +1386,9 @@ PaintLayer* PaintLayer::HitTestLayer(
     if (const auto* properties =
             layout_object.FirstFragment().PaintProperties()) {
       if (properties->HasCSSTransformPropertyNode() ||
-          properties->Perspective())
+          properties->Perspective() || properties->ElementCanvasTransform()) {
         use_transform = true;
+      }
     }
   }
 
@@ -1360,7 +1412,7 @@ PaintLayer* PaintLayer::HitTestLayer(
     return nullptr;
   }
 
-  if (layout_object.StyleRef().HasBorderShape() &&
+  if (!is_occlusion_test && layout_object.Style().HasBorderShape() &&
       layout_object.ShouldClipOverflowAlongBothAxis() &&
       HitTestClippedOutByBorderShape(transform_container,
                                      recursion_data.location)) {
@@ -1379,28 +1431,25 @@ PaintLayer* PaintLayer::HitTestLayer(
     DCHECK(!Preserves3D());
     // We need transform state for the first time, or to offset the container
     // state, so create it here.
-    FragmentDataIterator iterator(layout_object);
-    const FragmentData* local_fragment_for_transform_state =
-        iterator.GetFragmentData();
+    const FragmentData* local_fragment_for_transform_state = nullptr;
     const FragmentData* container_fragment_for_transform_state;
     if (container_fragment_data) {
       container_fragment_for_transform_state = container_fragment_data;
       const auto& container_transform =
           container_fragment_data->ContentsProperties().Transform();
-      while (!iterator.IsDone()) {
+      for (const FragmentData& fragment : layout_object.FragmentList()) {
         // Find the first local fragment that is a descendant of
         // container_fragment.
         if (container_transform.IsAncestorOf(
-                local_fragment_for_transform_state->LocalBorderBoxProperties()
-                    .Transform())) {
+                fragment.LocalBorderBoxProperties().Transform())) {
+          local_fragment_for_transform_state = &fragment;
           break;
         }
-        ++iterator;
-        local_fragment_for_transform_state = iterator.GetFragmentData();
       }
       if (!local_fragment_for_transform_state)
         return nullptr;
     } else {
+      local_fragment_for_transform_state = &layout_object.FirstFragment();
       container_fragment_for_transform_state =
           &container_layout_object.FirstFragment();
     }
@@ -1413,7 +1462,7 @@ PaintLayer* PaintLayer::HitTestLayer(
 
   // Check for hit test on backface if backface-visibility is 'hidden'
   if (local_transform_state &&
-      layout_object.StyleRef().BackfaceVisibility() ==
+      layout_object.Style().BackfaceVisibility() ==
           EBackfaceVisibility::kHidden &&
       local_transform_state->AccumulatedTransform().IsBackFaceVisible()) {
     return nullptr;
@@ -1460,6 +1509,21 @@ PaintLayer* PaintLayer::HitTestLayer(
     }
   }
 
+  // Elements represented via transition pseudos are not hit-tested at their
+  // DOM locations. The scope's transition pseudo subtree is handled above.
+  // TODO(vmpstr): We need to add a simple document flag which says whether
+  // there is an ongoing transition, since this may be too heavy of a check for
+  // each hit test.
+  if (auto* transition =
+          ViewTransitionUtils::TransitionForParticipantOrScope(layout_object)) {
+    if (transition->IsRepresentedViaPseudoElements(layout_object)) {
+      // Transition participants force 3D flattening, so an overlay hit would
+      // have returned above rather than being saved for depth sorting.
+      DCHECK(!candidate_layer);
+      return nullptr;
+    }
+  }
+
   // Collect the fragments. This will compute the clip rectangles for each
   // layer fragment.
   PaintLayerFragments layer_fragments;
@@ -1482,10 +1546,12 @@ PaintLayer* PaintLayer::HitTestLayer(
             recursion_data.location) &&
         GetLayoutBox()->HitTestOverflowControl(
             result, recursion_data.location, layer_fragments[0].layer_offset)) {
-      if (z_offset && local_transform_state) {
-        *z_offset = ComputeZOffset(*local_transform_state);
+      if (!z_offset || !local_transform_state ||
+          IsHitCandidateForDepthOrder(
+              this, false, z_offset, local_transform_state,
+              result.GetHitTestRequest().IsHitTestVisualOverflow())) {
+        return this;
       }
-      return this;
     }
   }
 
@@ -1536,12 +1602,14 @@ PaintLayer* PaintLayer::HitTestLayer(
               RuntimeEnabledFeatures::
                       HitTestContainerTransformStateForPreserve3dEnabled()
                   ? container_transform_state
-                  : local_transform_state) &&
+                  : local_transform_state,
+              temp_result.GetHitTestRequest().IsHitTestVisualOverflow()) &&
           IsHitCandidateForStopNode(GetLayoutObject(), stop_node)) {
-        if (result.GetHitTestRequest().ListBased())
+        if (result.GetHitTestRequest().ListBased()) {
           result.Append(temp_result);
-        else
+        } else {
           result = temp_result;
+        }
         if (!depth_sort_descendants)
           return this;
         // Foreground can depth-sort with descendant layers, so keep this as a
@@ -1580,12 +1648,14 @@ PaintLayer* PaintLayer::HitTestLayer(
             RuntimeEnabledFeatures::
                     HitTestContainerTransformStateForPreserve3dEnabled()
                 ? container_transform_state
-                : local_transform_state) &&
+                : local_transform_state,
+            temp_result.GetHitTestRequest().IsHitTestVisualOverflow()) &&
         IsHitCandidateForStopNode(GetLayoutObject(), stop_node)) {
-      if (result.GetHitTestRequest().ListBased())
+      if (result.GetHitTestRequest().ListBased()) {
         result.Append(temp_result);
-      else
+      } else {
         result = temp_result;
+      }
       return this;
     }
     if (inside_fragment_background_rect &&
@@ -1651,7 +1721,9 @@ bool PaintLayer::HitTestFragmentsWithPhase(
         bounds.HasRadius() &&
         HitTestClippedOutByBorderRadius(transform_container, container_fragment,
                                         hit_test_location, bounds)) {
-      continue;
+      if (!result.GetHitTestRequest().IsHitTestVisualOverflow()) {
+        continue;
+      }
     }
 
     inside_clip_rect = true;
@@ -1710,7 +1782,9 @@ PaintLayer* PaintLayer::HitTestTransformedLayerInFragments(
         HitTestClippedOutByBorderRadius(transform_container, container_fragment,
                                         recursion_data.location,
                                         fragment.background_rect)) {
-      continue;
+      if (!result.GetHitTestRequest().IsHitTestVisualOverflow()) {
+        continue;
+      }
     }
 
     PaintLayer* hit_layer = HitTestLayerByApplyingTransform(
@@ -1827,7 +1901,17 @@ bool PaintLayer::IsReplacedNormalFlowStackingContext() const {
   }
 
   return GetLayoutObject().IsReplacedNormalFlowStackingContext(
-      GetLayoutObject().StyleRef());
+      GetLayoutObject().Style());
+}
+
+bool PaintLayer::ShouldPaintReplacedNormalFlowInline() const {
+  if (!GetLayoutObject().IsSVGForeignObject() &&
+      !RuntimeEnabledFeatures::ReplacedNormalFlowStackingInlinePaintEnabled()) {
+    return false;
+  }
+
+  return IsReplacedNormalFlowStackingContext() &&
+         !GetLayoutObject().IsFloating() && !GetLayoutObject().IsFragmented();
 }
 
 PaintLayer* PaintLayer::HitTestChildren(
@@ -1851,28 +1935,42 @@ PaintLayer* PaintLayer::HitTestChildren(
   }
 
   if (GetLayoutObject().IsCanvas()) {
-    if (!RuntimeEnabledFeatures::CanvasDrawElementEnabled()) {
+    if (!RuntimeEnabledFeatures::CanvasDrawElementEnabled(
+            GetLayoutObject().GetDocument().GetExecutionContext())) {
       return nullptr;
     }
-    if (!To<HTMLCanvasElement>(GetLayoutObject().GetNode())->layoutSubtree()) {
+    if (!To<HTMLCanvasElement>(GetLayoutObject().GetNode())
+             ->IsContentDrawable()) {
+      return nullptr;
+    }
+    if (children_to_visit != kNormalFlowChildren) {
       return nullptr;
     }
   }
 
   const LayoutObject* stop_node = result.GetHitTestRequest().GetStopNode();
-  PaintLayer* stop_layer = stop_node ? stop_node->PaintingLayer() : nullptr;
+  const PaintLayer* stop_layer = result.GetHitTestRequest().GetStopLayer();
 
   PaintLayer* result_layer = nullptr;
-  PaintLayerPaintOrderReverseIterator iterator(this, children_to_visit);
+  PaintLayerPaintOrderIteratorBase* iterator = nullptr;
+  std::optional<PaintLayerPaintOrderReverseIterator> normal_iter;
+  std::optional<CanvasDrawnElementPaintOrderReverseIterator> canvas_iter;
+  if (auto* canvas =
+          DynamicTo<HTMLCanvasElement>(GetLayoutObject().GetNode())) {
+    canvas_iter.emplace(*canvas);
+    iterator = &canvas_iter.value();
+  } else {
+    normal_iter.emplace(this, children_to_visit);
+    iterator = &normal_iter.value();
+  }
 
   // Returns true if the caller should break the loop.
   auto hit_test_child =
       [&](PaintLayer* child_layer, bool overflow_controls_only,
           const HitTestRecursionData& recursion_data) -> bool {
-    // Hit-testing of the whole subtree of an SVG foreignObject, including
-    // stacked children, is handled by LayoutSVGForeignObject, so don't hit
-    // test stacked children here.
-    if (child_layer->GetLayoutObject().IsSVGForeignObject()) {
+    // Replaced normal flow stacking contexts are hit-tested inline by their
+    // respective layout painters to keep hit testing in sync with paint order.
+    if (child_layer->ShouldPaintReplacedNormalFlowInline()) {
       return false;
     }
 
@@ -1905,8 +2003,13 @@ PaintLayer* PaintLayer::HitTestChildren(
       result.Append(temp_result);
     }
 
-    if (IsHitCandidateForDepthOrder(hit_layer, depth_sort_descendants, z_offset,
-                                    local_transform_state)) {
+    if (IsHitCandidateForDepthOrder(
+            hit_layer, depth_sort_descendants, z_offset,
+            RuntimeEnabledFeatures::
+                    HitTestContainerTransformStateForPreserve3dEnabled()
+                ? container_transform_state
+                : local_transform_state,
+            result.GetHitTestRequest().IsHitTestVisualOverflow())) {
       result_layer = hit_layer;
       if (!result.GetHitTestRequest().ListBased())
         result = temp_result;
@@ -1917,14 +2020,14 @@ PaintLayer* PaintLayer::HitTestChildren(
     return false;
   };
 
-  while (PaintLayer* child_layer = iterator.Next()) {
+  while (PaintLayer* child_layer = iterator->Next()) {
     if (stacking_node_) {
       if (const auto* layers_painting_overlay_overflow_controls_after =
               stacking_node_->LayersPaintingOverlayOverflowControlsAfter(
                   child_layer)) {
         bool break_loop = false;
-        for (auto& reparent_overflow_controls_layer :
-             base::Reversed(*layers_painting_overlay_overflow_controls_after)) {
+        for (auto& reparent_overflow_controls_layer : std::views::reverse(
+                 *layers_painting_overlay_overflow_controls_after)) {
           DCHECK(reparent_overflow_controls_layer
                      ->NeedsReorderOverlayOverflowControls());
           if (hit_test_child(reparent_overflow_controls_layer, true,
@@ -1993,19 +2096,14 @@ std::optional<gfx::SizeF> PaintLayer::FilterViewport() const {
 
 gfx::RectF PaintLayer::BackdropFilterReferenceBox() const {
   if (const auto* layout_inline = DynamicTo<LayoutInline>(GetLayoutObject())) {
-    if (RuntimeEnabledFeatures::
-            PaintOffsetTranslationForBackdropFilterWithInlineElementEnabled()) {
-      return gfx::RectF(layout_inline->PhysicalLinesBoundingBox());
-    }
-    return gfx::RectF(
-        gfx::SizeF(layout_inline->PhysicalLinesBoundingBox().size));
+    return gfx::RectF(layout_inline->PhysicalLinesBoundingBox());
   }
   return gfx::RectF(GetLayoutBox()->PhysicalBorderBoxRect());
 }
 
 SkPath PaintLayer::BackdropFilterBounds() const {
   return ContouredBorderGeometry::PixelSnappedContouredBorder(
-             GetLayoutObject().StyleRef(),
+             GetLayoutObject().Style(),
              PhysicalRect::EnclosingRect(BackdropFilterReferenceBox()))
       .GetPath()
       .GetSkPath();
@@ -2028,7 +2126,7 @@ bool PaintLayer::HitTestClippedOutByClipPath(
 bool PaintLayer::HitTestClippedOutByBorderShape(
     const PaintLayer& transform_container,
     const HitTestLocation& hit_test_location) const {
-  DCHECK(GetLayoutObject().StyleRef().HasBorderShape());
+  DCHECK(GetLayoutObject().Style().HasBorderShape());
   DCHECK(GetLayoutObject().ShouldClipOverflowAlongBothAxis());
 
   const LayoutBox* layout_box = GetLayoutBox();
@@ -2048,13 +2146,13 @@ bool PaintLayer::HitTestClippedOutByBorderShape(
     border_rect.Expand(layout_box->BorderOutsetsForClipping());
   }
   std::optional<BorderShapeReferenceRects> border_shape_rects =
-      ComputeBorderShapeReferenceRects(border_rect, layout_box->StyleRef(),
+      ComputeBorderShapeReferenceRects(border_rect, layout_box->Style(),
                                        *layout_box);
   if (!border_shape_rects) {
     return false;
   }
   const Path outer_path = BorderShapePainter::OuterPath(
-      layout_box->StyleRef(), border_shape_rects->outer);
+      layout_box->Style(), border_shape_rects->outer);
   return !location_in_layer.Intersects(outer_path);
 }
 
@@ -2071,12 +2169,11 @@ bool PaintLayer::HitTestClippedOutByBorderRadius(
           ? *container_fragment->fragment_data
           : transform_container.GetLayoutObject().FirstFragment();
   // `hit_test_location` is relative to `transform_container`.
-  const auto& current_transform =
+  const auto& container_transform =
       container_fragment_data.LocalBorderBoxProperties().Transform();
-
-  for (const LayoutObject* current = GetLayoutObject().Container();
-       current &&
-       current->IsDescendantOf(&transform_container.GetLayoutObject());
+  const LayoutObject* container_layout_object =
+      &transform_container.GetLayoutObject();
+  for (const LayoutObject* current = GetLayoutObject().Container(); current;
        current = current->Container()) {
     const auto* properties = current->FirstFragment().PaintProperties();
     if (!properties) {
@@ -2088,11 +2185,17 @@ bool PaintLayer::HitTestClippedOutByBorderRadius(
       continue;
     }
 
-    gfx::RectF mapped_location(hit_test_location.BoundingBox());
-    GeometryMapper::SourceToDestinationRect(
-        current_transform, clip->LocalTransformSpace(), mapped_location);
-    if (!clip->PaintClipRect().IntersectsQuad(gfx::QuadF(mapped_location))) {
+    gfx::RectF hit_rect(hit_test_location.BoundingBox());
+    hit_rect.Offset(gfx::Vector2dF(container_fragment_data.PaintOffset()));
+    const gfx::Transform projection =
+        GeometryMapper::SourceToDestinationProjection(
+            container_transform, clip->LocalTransformSpace());
+    gfx::QuadF mapped_quad = projection.MapQuad(gfx::QuadF(hit_rect));
+    if (!clip->PaintClipRect().IntersectsQuad(mapped_quad)) {
       return true;
+    }
+    if (current == container_layout_object) {
+      break;
     }
   }
   return false;
@@ -2145,7 +2248,8 @@ void PaintLayer::ExpandRectForSelfPaintingDescendants(
     }
 
     PhysicalOffset delta = child_layer->GetLayoutObject().LocalToAncestorPoint(
-        PhysicalOffset(), &GetLayoutObject(), kIgnoreTransforms);
+        PhysicalOffset(), &GetLayoutObject(),
+        {MapCoordinatesMode::kIgnoreTransforms});
     added_rect.Move(delta);
 
     result.Unite(added_rect);
@@ -2160,8 +2264,9 @@ bool PaintLayer::KnownToClipSubtreeToPaddingBox() const {
       return false;
     if (HasFixedPositionDescendant() && !box->CanContainFixedPositionObjects())
       return false;
-    if (box->StyleRef().OverflowClipMargin())
+    if (box->Style().OverflowClipMargin()) {
       return false;
+    }
     // The root frame's clip is special at least in Android WebView.
     if (is_root_layer_ && box->GetFrame()->IsLocalRoot())
       return false;
@@ -2322,13 +2427,13 @@ void PaintLayer::StyleDidChange(StyleDifference diff,
                                 const ComputedStyle* old_style) {
   UpdateScrollableArea();
 
+  // The compositor cannot easily track the filters applied within a layer
+  // (i.e. composited filters) and is unable to expand the damage rect.
+  // See `CompositorMayHaveIncorrectDamageRect`.
   bool had_filter_that_moves_pixels = has_filter_that_moves_pixels_;
   has_filter_that_moves_pixels_ = ComputeHasFilterThatMovesPixels();
   if (had_filter_that_moves_pixels != has_filter_that_moves_pixels_) {
-    // The compositor cannot easily track the filters applied within a layer
-    // (i.e. composited filters) and is unable to expand the damage rect.
     // Force paint invalidation to update any potentially affected animations.
-    // See |CompositorMayHaveIncorrectDamageRect|.
     GetLayoutObject().SetSubtreeShouldDoFullPaintInvalidation();
   }
 
@@ -2392,7 +2497,7 @@ void PaintLayer::StyleDidChange(StyleDifference diff,
   }
 
   // HasNonContainedAbsolutePositionDescendant depends on position changes.
-  const ComputedStyle& new_style = GetLayoutObject().StyleRef();
+  const ComputedStyle& new_style = GetLayoutObject().Style();
   if (!old_style || old_style->GetPosition() != new_style.GetPosition())
     MarkAncestorChainForFlagsUpdate();
 
@@ -2438,21 +2543,29 @@ void PaintLayer::StyleDidChange(StyleDifference diff,
   }
 }
 
-gfx::Vector2d PaintLayer::PixelSnappedScrolledContentOffset() const {
-  if (GetLayoutObject().IsScrollContainer())
-    return GetLayoutBox()->PixelSnappedScrolledContentOffset();
-  return gfx::Vector2d();
-}
-
 PaintLayerClipper PaintLayer::Clipper() const {
   return PaintLayerClipper(this);
 }
 
 FilterOperations PaintLayer::FilterOperationsIncludingReflection() const {
-  const auto& style = GetLayoutObject().StyleRef();
+  const auto& style = GetLayoutObject().Style();
   FilterOperations filter_operations = style.Filter();
   if (GetLayoutObject().HasReflection() && GetLayoutObject().IsBox()) {
     BoxReflection reflection = BoxReflectionForPaintLayer(*this, style);
+
+    if (GetLayoutObject().IsInCanvasSubtree()) {
+      if (const auto* reflect_style = style.BoxReflect()) {
+        if (auto* style_image = reflect_style->Mask().GetImage()) {
+          // Strip the mask image if it is being rendered into a canvas and it
+          // is cross-origin.
+          if (!style_image->IsCorsSameOrigin()) {
+            reflection =
+                BoxReflection(reflection.Direction(), reflection.Offset());
+          }
+        }
+      }
+    }
+
     filter_operations.Operations().push_back(
         MakeGarbageCollected<BoxReflectFilterOperation>(reflection));
   }
@@ -2460,12 +2573,12 @@ FilterOperations PaintLayer::FilterOperationsIncludingReflection() const {
 }
 
 void PaintLayer::UpdateCompositorFilterOperationsForFilter(
-    CompositorFilterOperations& operations) {
+    CompositorFilterOperations& operations) const {
   auto filter = FilterOperationsIncludingReflection();
   gfx::RectF reference_box = FilterReferenceBox();
 
   // CompositorFilter needs the reference box to be unzoomed.
-  const ComputedStyle& style = GetLayoutObject().StyleRef();
+  const ComputedStyle& style = GetLayoutObject().Style();
   float zoom = style.EffectiveZoom();
   if (zoom != 1)
     reference_box.Scale(1 / zoom);
@@ -2478,18 +2591,17 @@ void PaintLayer::UpdateCompositorFilterOperationsForFilter(
   operations =
       FilterEffectBuilder(reference_box, FilterViewport(), zoom,
                           style.VisitedDependentColor(GetCSSPropertyColor()),
-                          style.UsedColorScheme())
+                          style.UsedColorScheme(),
+                          GetLayoutObject().IsInCanvasSubtree())
           .BuildFilterOperations(filter);
-  filter_on_effect_node_dirty_ = false;
 }
 
 void PaintLayer::UpdateCompositorFilterOperationsForBackdropFilter(
     CompositorFilterOperations& operations,
-    SkPath& backdrop_filter_bounds) {
-  const auto& style = GetLayoutObject().StyleRef();
+    SkPath& backdrop_filter_bounds) const {
+  const auto& style = GetLayoutObject().Style();
   if (style.BackdropFilter().IsEmpty()) {
     operations.Clear();
-    backdrop_filter_on_effect_node_dirty_ = false;
     return;
   }
 
@@ -2522,12 +2634,12 @@ void PaintLayer::UpdateCompositorFilterOperationsForBackdropFilter(
   operations =
       FilterEffectBuilder(reference_box, FilterViewport(), zoom,
                           style.VisitedDependentColor(GetCSSPropertyColor()),
-                          style.UsedColorScheme(), nullptr, nullptr)
-          .BuildFilterOperations(filter_operations);
+                          style.UsedColorScheme(),
+                          GetLayoutObject().IsInCanvasSubtree())
+          .BuildFilterOperations(filter_operations, /*contains_backdrop=*/true);
   // Note that |operations| may be empty here, if the |filter_operations| list
   // contains only invalid filters (e.g. invalid reference filters). See
   // https://crbug.com/983157 for details.
-  backdrop_filter_on_effect_node_dirty_ = false;
 }
 
 PaintLayerResourceInfo& PaintLayer::EnsureResourceInfo() {
@@ -2559,12 +2671,28 @@ PhysicalRect PaintLayer::MapRectForFilter(const PhysicalRect& rect) const {
 bool PaintLayer::ComputeHasFilterThatMovesPixels() const {
   if (!HasFilterInducingProperty())
     return false;
-  const ComputedStyle& style = GetLayoutObject().StyleRef();
+  const ComputedStyle& style = GetLayoutObject().Style();
   if (style.HasFilter() && style.Filter().HasFilterThatMovesPixels())
     return true;
   if (GetLayoutObject().HasReflection())
     return true;
   return false;
+}
+
+void PaintLayer::SetIsExcludedForPictureInPictureCaptions(bool is_excluded) {
+  if (is_excluded) {
+    Node* node = GetLayoutObject().GetNode();
+    CHECK(node && node->IsTextTrackContainer());
+    CHECK(IsSelfPaintingLayer());
+    CHECK(GetLayoutObject().IsStackingContext());
+    CHECK(GetLayoutObject().ShouldApplyPaintContainment());
+  }
+  if (is_excluded_for_picture_in_picture_captions_ == is_excluded) {
+    return;
+  }
+
+  is_excluded_for_picture_in_picture_captions_ = is_excluded;
+  GetLayoutObject().SetSubtreeShouldDoFullPaintInvalidation();
 }
 
 void PaintLayer::SetNeedsRepaint() {

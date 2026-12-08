@@ -103,7 +103,7 @@ spdy::SettingsMap GetHttp2Settings(
     return http2_settings;
   }
 
-  for (auto key_value : key_value_pairs) {
+  for (const auto& key_value : key_value_pairs) {
     uint32_t key;
     if (!base::StringToUint(key_value.first, &key))
       continue;
@@ -326,12 +326,6 @@ bool ShouldQuicMigrateSessionsEarlyV2(
       "true");
 }
 
-bool ShouldQuicAllowPortMigration(
-    const VariationParameters& quic_trial_params) {
-  return !base::EqualsCaseInsensitiveASCII(
-      GetVariationParam(quic_trial_params, "allow_port_migration"), "false");
-}
-
 int GetMultiPortProbingInterval(const VariationParameters& quic_trial_params) {
   int value;
   if (base::StringToInt(
@@ -473,9 +467,6 @@ int GetInitialDelayForBrokenAlternativeServiceSeconds(
 
 bool DelayMainJobWithAvailableSpdySession(
     const VariationParameters& quic_trial_params) {
-  if (base::FeatureList::IsEnabled(net::features::kAdditionalDelayMainJob)) {
-    return net::features::kDelayMainJobWithAvailableSpdySession.Get();
-  }
   return base::EqualsCaseInsensitiveASCII(
       GetVariationParam(quic_trial_params,
                         "delay_main_job_with_available_spdy_session"),
@@ -495,6 +486,9 @@ bool IsDnsSkippedWithOriginFrame(const VariationParameters& quic_trial_params) {
 
 bool IgnoreIpMatchingWhenFindingExistingSessions(
     const VariationParameters& quic_trial_params) {
+  if (base::FeatureList::IsEnabled(net::features::kIgnoreIpMatching)) {
+    return net::features::kIgnoreIpMatchingWhenFindingExistingSessions.Get();
+  }
   return base::EqualsCaseInsensitiveASCII(
       GetVariationParam(quic_trial_params,
                         "ignore_ip_matching_when_finding_existing_sessions"),
@@ -654,8 +648,6 @@ void ConfigureQuicParams(const base::CommandLine& command_line,
         ShouldQuicUseNewAlpsCodepoint(quic_trial_params);
     quic_params->migrate_sessions_early_v2 =
         ShouldQuicMigrateSessionsEarlyV2(quic_trial_params);
-    quic_params->allow_port_migration =
-        ShouldQuicAllowPortMigration(quic_trial_params);
     quic_params->retry_on_alternate_network_before_handshake =
         ShouldQuicRetryOnAlternateNetworkBeforeHandshake(quic_trial_params);
     int initial_rtt_for_handshake_milliseconds =

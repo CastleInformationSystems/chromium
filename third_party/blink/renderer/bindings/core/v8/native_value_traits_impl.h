@@ -26,7 +26,6 @@
 #include "third_party/blink/renderer/core/typed_arrays/array_buffer_view_helpers.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_data_view.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_typed_array.h"
-#include "third_party/blink/renderer/platform/bindings/bigint.h"
 #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
 #include "third_party/blink/renderer/platform/heap/heap_traits.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
@@ -157,17 +156,6 @@ struct CORE_EXPORT NativeValueTraits<IDLOptional<IDLBoolean>>
   }
 };
 
-// bigint
-template <>
-struct CORE_EXPORT NativeValueTraits<IDLBigint>
-    : public NativeValueTraitsBase<IDLBigint> {
-  static BigInt NativeValue(v8::Isolate* isolate,
-                            v8::Local<v8::Value> value,
-                            ExceptionState& exception_state) {
-    return ToBigInt(isolate, value, exception_state);
-  }
-};
-
 // Integer types
 #define DEFINE_NATIVE_VALUE_TRAITS_INTEGER_TYPE(T, Func)             \
   template <bindings::IDLIntegerConvMode mode>                       \
@@ -254,13 +242,12 @@ class CORE_EXPORT NativeValueTraitsStringAdapter {
   NativeValueTraitsStringAdapter(const NativeValueTraitsStringAdapter&) =
       delete;
   NativeValueTraitsStringAdapter(NativeValueTraitsStringAdapter&&) = default;
-  explicit NativeValueTraitsStringAdapter(v8::Isolate* isolate,
-                                          v8::Local<v8::String> value)
+  NativeValueTraitsStringAdapter(v8::Isolate* isolate,
+                                 v8::Local<v8::String> value)
       : v8_string_(value), isolate_(isolate) {}
-  explicit NativeValueTraitsStringAdapter(v8::Isolate* isolate,
-                                          const String& value)
+  NativeValueTraitsStringAdapter(v8::Isolate* isolate, const String& value)
       : isolate_(isolate), wtf_string_(value) {}
-  explicit NativeValueTraitsStringAdapter(v8::Isolate* isolate, int32_t value)
+  NativeValueTraitsStringAdapter(v8::Isolate* isolate, int32_t value)
       : isolate_(isolate), wtf_string_(ToBlinkString(value)) {}
 
   NativeValueTraitsStringAdapter& operator=(
@@ -298,20 +285,14 @@ class CORE_EXPORT NativeValueTraitsStringAdapter {
     return StringType(wtf_string_);
   }
 
-  StringView ToStringView() const& {
-    if (!v8_string_.IsEmpty()) [[likely]] {
-      return ToBlinkStringView(isolate_, v8_string_, string_view_backing_store_,
-                               kExternalize);
-    }
-    return wtf_string_;
-  }
+  StringView ToStringView() const&;
 
   // Careful here, ordering some of the members here (mainly the isolate) may
   // be important in the hot path. Having the isolate the second member showed
   // a performance gain on MacOS arm (see crbug.com/1482549).
   v8::Local<v8::String> v8_string_;
   v8::Isolate* isolate_ = nullptr;
-  String wtf_string_;
+  mutable String wtf_string_;
   mutable StringView::StackBackingStore string_view_backing_store_;
 };
 
@@ -797,6 +778,34 @@ struct CORE_EXPORT NativeValueTraits<IDLNullable<IDLObject>>
   }
 };
 
+// For an optional `object` argument without a default value, ES undefined is
+// converted into the "missing" value, which is represented by an empty
+// ScriptObject (see ScriptObject::IsEmpty()).
+template <>
+struct CORE_EXPORT NativeValueTraits<IDLOptional<IDLObject>>
+    : public NativeValueTraitsBase<IDLOptional<IDLObject>> {
+  static ScriptObject NativeValue(v8::Isolate* isolate,
+                                  v8::Local<v8::Value> value,
+                                  ExceptionState& exception_state) {
+    if (value->IsUndefined()) {
+      return ScriptObject();
+    }
+    return NativeValueTraits<IDLObject>::NativeValue(isolate, value,
+                                                     exception_state);
+  }
+
+  static ScriptObject ArgumentValue(v8::Isolate* isolate,
+                                    int argument_index,
+                                    v8::Local<v8::Value> value,
+                                    ExceptionState& exception_state) {
+    if (value->IsUndefined()) {
+      return ScriptObject();
+    }
+    return NativeValueTraits<IDLObject>::ArgumentValue(isolate, argument_index,
+                                                       value, exception_state);
+  }
+};
+
 // IDLNullable<IDLPromise> must not be used.
 template <typename T>
 struct NativeValueTraits<IDLNullable<IDLPromise<T>>>;
@@ -1035,8 +1044,8 @@ NativeValueTraits<IDLSequence<T>>::NativeValue(
   // 3. If method is undefined, throw a TypeError.
   // 4. Return the result of creating a sequence from V and method.
   auto script_iterator = ScriptIterator::FromIterable(
-      isolate, value.As<v8::Object>(), exception_state,
-      ScriptIterator::Kind::kSync);
+      isolate, value.As<v8::Object>(), ScriptIterator::Kind::kSync,
+      exception_state);
   if (exception_state.HadException())
     return ImplType();
   if (script_iterator.IsNull()) {
@@ -1174,14 +1183,19 @@ struct NativeValueTraits<IDLRecord<K, V>>
              .ToLocal(&keys)) {
       return ImplType();
     }
-    if (keys->Length() > ImplType::MaxCapacity()) {
+
+    // Store the length because we use UncheckedAppend() below and we want to
+    // make sure that the length does not change during the loop.
+    uint32_t length = keys->Length();
+
+    if (length > ImplType::MaxCapacity()) {
       exception_state.ThrowRangeError("Array length exceeds supported limit.");
       return ImplType();
     }
 
     // "2. Let result be a new empty instance of record<K, V>."
     ImplType result;
-    result.ReserveInitialCapacity(keys->Length());
+    result.ReserveInitialCapacity(length);
 
     // The conversion algorithm needs a data structure with fast insertion at
     // the end while at the same time requiring fast checks for previous insert
@@ -1189,7 +1203,7 @@ struct NativeValueTraits<IDLRecord<K, V>>
     // the latter part.
     HashMap<String, uint32_t> seen_keys;
 
-    for (uint32_t i = 0; i < keys->Length(); ++i) {
+    for (uint32_t i = 0; i < length; ++i) {
       // "4. Repeat, for each element key of keys in List order:"
       v8::Local<v8::Value> key;
       if (!keys->Get(context, i).ToLocal(&key)) {
@@ -1642,6 +1656,33 @@ struct NativeValueTraits<IDLNullable<IDLOnBeforeUnloadEventHandler>>;
 template <>
 struct NativeValueTraits<IDLNullable<IDLOnErrorEventHandler>>;
 
+namespace bindings {
+bool CORE_EXPORT ThrowIfResizable(v8::Local<v8::ArrayBufferBase> array_buffer,
+                                  ExceptionState& exception_state);
+bool CORE_EXPORT DoesExceedSizeLimitSlow(v8::Isolate* isolate,
+                                         ExceptionState& exception_state);
+
+namespace internal {
+template <PassAsSpanMarkerBase::Flags flags>
+inline base::span<const uint8_t> MaybeVerifySize(
+    v8::Isolate* isolate,
+    base::span<const uint8_t> span,
+    ExceptionState& exception_state) {
+  if constexpr (flags & PassAsSpanMarkerBase::Flags::kAllowUnlimitedSize) {
+    return span;
+  }
+  if (span.size() <=
+      static_cast<size_t>(::partition_alloc::MaxAllocationSize())) [[likely]] {
+    return span;
+  }
+  return DoesExceedSizeLimitSlow(isolate, exception_state)
+             ? base::span<const uint8_t>()
+             : span;
+}
+
+}  // namespace internal
+}  // namespace bindings
+
 template <typename T>
   requires std::derived_from<T, PassAsSpanMarkerBase> && (!T::is_typed)
 struct NativeValueTraits<T> : public NativeValueTraitsBase<T> {
@@ -1649,35 +1690,45 @@ struct NativeValueTraits<T> : public NativeValueTraitsBase<T> {
                           v8::Local<v8::Value> value,
                           ExceptionState& exception_state) = delete;
 
-  static bindings::internal::ByteSpanWithInlineStorage<T::support_reentry>
+  static bindings::internal::ByteSpanWithInlineStorage<T::perform_detach_check>
   ArgumentValue(v8::Isolate* isolate,
                 int argument_index,
                 v8::Local<v8::Value> value,
                 ExceptionState& exception_state) {
-    bindings::internal::ByteSpanWithInlineStorage<T::support_reentry> result;
-    if (value->IsArrayBuffer()) {
-      v8::Local<v8::ArrayBuffer> array_buffer = value.As<v8::ArrayBuffer>();
-      result.MaybeSetBackingStore(array_buffer);
-      result.Assign(bindings::internal::GetArrayData(array_buffer));
-      return result;
-    }
-    if (T::allow_shared && value->IsSharedArrayBuffer()) {
-      result.Assign(
-          bindings::internal::GetArrayData(value.As<v8::SharedArrayBuffer>()));
+    using bindings::internal::GetArrayData;
+    using bindings::internal::MaybeVerifySize;
+    bindings::internal::ByteSpanWithInlineStorage<T::perform_detach_check>
+        result;
+    if (T::allow_shared ? value->IsArrayBufferBase() : value->IsArrayBuffer()) {
+      v8::Local<v8::ArrayBufferBase> array_buffer =
+          value.As<v8::ArrayBufferBase>();
+      if (!bindings::ThrowIfResizable(array_buffer, exception_state))
+          [[unlikely]] {
+        return result;
+      }
+      result.MaybeSetArrayBuffer(array_buffer);
+      result.Assign(MaybeVerifySize<T::flags>(
+          isolate, GetArrayData(array_buffer), exception_state));
       return result;
     }
     if (value->IsArrayBufferView()) {
       v8::Local<v8::ArrayBufferView> view = value.As<v8::ArrayBufferView>();
       if (view->HasBuffer()) {
-        if (!T::allow_shared && view->Buffer()->GetBackingStore()->IsShared())
+        v8::Local<v8::ArrayBufferBase> array_buffer = view->GetBuffer();
+        if (!bindings::ThrowIfResizable(array_buffer, exception_state))
             [[unlikely]] {
+          return result;
+        }
+        if (!T::allow_shared && array_buffer->IsShared()) [[unlikely]] {
           exception_state.ThrowTypeError(
               "The provided ArrayBufferView value must not be shared.");
           return result;
         }
-        result.MaybeSetBackingStore(view->Buffer());
+        result.MaybeSetArrayBuffer(array_buffer);
       }
-      result.Assign(view->GetContents(result.GetInlineStorage()));
+      result.Assign(MaybeVerifySize<T::flags>(
+          isolate, view->GetContents(result.GetInlineStorage()),
+          exception_state));
       return result;
     }
     exception_state.ThrowTypeError(
@@ -1704,15 +1755,21 @@ struct NativeValueTraits<T> : public NativeValueTraitsBase<T> {
     if (Traits::IsViewOfType(value)) [[likely]] {
       v8::Local<v8::ArrayBufferView> view = value.As<v8::ArrayBufferView>();
       if (view->HasBuffer()) {
-        if (!T::allow_shared && view->Buffer()->GetBackingStore()->IsShared())
+        v8::Local<v8::ArrayBufferBase> array_buffer = view->GetBuffer();
+        if (!bindings::ThrowIfResizable(array_buffer, exception_state))
             [[unlikely]] {
+          return result;
+        }
+        if (!T::allow_shared && array_buffer->IsShared()) [[unlikely]] {
           exception_state.ThrowTypeError(
               "The provided ArrayBufferView value must not be shared.");
           return result;
         }
-        result.MaybeSetBackingStore(view->Buffer());
+        result.MaybeSetArrayBuffer(array_buffer);
       }
-      result.Assign(view->GetContents(result.GetInlineStorage()));
+      result.Assign(bindings::internal::MaybeVerifySize<T::flags>(
+          isolate, view->GetContents(result.GetInlineStorage()),
+          exception_state));
       return result;
     }
     if constexpr (T::allow_sequence) {

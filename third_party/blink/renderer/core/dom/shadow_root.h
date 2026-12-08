@@ -34,10 +34,10 @@
 #include "third_party/blink/renderer/core/dom/container_node.h"
 #include "third_party/blink/renderer/core/dom/document_fragment.h"
 #include "third_party/blink/renderer/core/dom/element.h"
-#include "third_party/blink/renderer/core/dom/element_rare_data_field.h"
+#include "third_party/blink/renderer/core/dom/node_rare_data_field.h"
 #include "third_party/blink/renderer/core/dom/tree_scope.h"
-#include "third_party/blink/renderer/core/html/parser/fragment_parser_options.h"
-#include "third_party/blink/renderer/core/trustedtypes/trusted_parser_options.h"
+#include "third_party/blink/renderer/core/html/parser/fragment_parser.h"
+#include "third_party/blink/renderer/core/trustedtypes/trusted_html_parser_options.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
@@ -58,14 +58,11 @@ enum class ShadowRootMode { kOpen, kClosed, kUserAgent };
 
 class CORE_EXPORT ShadowRoot final : public DocumentFragment,
                                      public TreeScope,
-                                     public ElementRareDataField {
+                                     public NodeRareDataField {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
-  ShadowRoot(Document&,
-             ShadowRootMode,
-             SlotAssignmentMode,
-             const Vector<AtomicString>& markers);
+  ShadowRoot(Document&, ShadowRootMode, SlotAssignmentMode);
   ~ShadowRoot() override;
   ShadowRoot(const ShadowRoot&) = delete;
   ShadowRoot& operator=(const ShadowRoot&) = delete;
@@ -99,6 +96,10 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
 
   void ProcessAdoptedStylesheetAttribute(AtomicString value);
 
+  const AtomicString& AdoptedStylesheetsAttributeValue() const {
+    return adopted_stylesheets_attr_value_;
+  }
+
   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
   void RemovedFrom(ContainerNode&) override;
 
@@ -110,9 +111,6 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
 
   void RebuildLayoutTree(WhitespaceAttacher&);
   void DetachLayoutTree(bool performing_reattach) override;
-
-  void RegisterScopedHTMLStyleChild();
-  void UnregisterScopedHTMLStyleChild();
 
   SlotAssignment& GetSlotAssignment() {
     DCHECK(slot_assignment_);
@@ -126,8 +124,6 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
   void DidChangeHostChildSlotName(const AtomicString& old_value,
                                   const AtomicString& new_value);
 
-  void DistributeIfNeeded();
-
   String GetInnerHTMLString() const;
   void SetInnerHTMLWithoutTrustedTypes(const String&,
                                        ExceptionState& = ASSERT_NO_EXCEPTION);
@@ -139,12 +135,9 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
                      SetHTMLUnsafeOptions*,
                      ExceptionState&);
   void setHTMLUnsafe(const V8UnionStringOrTrustedHTML* html,
-                     TrustedParserOptions*,
+                     TrustedHTMLParserOptions*,
                      ExceptionState&);
   void setHTML(const String& html, SetHTMLOptions*, ExceptionState&);
-  void setHTML(const String& html, TrustedParserOptions*, ExceptionState&);
-
-  const Vector<AtomicString>& marker() const { return markers_; }
 
   Node* Clone(Document& factory,
               NodeCloningData& data,
@@ -216,7 +209,7 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
  private:
   friend class ReferenceTargetIdObserver;
 
-  HeapVector<Member<CSSStyleSheet>> GetFetchedStyleSheetsFromModuleMap(
+  HeapVector<Member<CSSStyleSheet>> ResolveAdoptedStyleSheets(
       const AtomicString& shadowrootadoptedstylesheets_attribute_value);
 
   void ChildrenChanged(const ChildrenChange&) override;
@@ -234,6 +227,7 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
                             FragmentParserOptions,
                             Sanitizer::Mode,
                             FragmentParserConfig::ParseDeclarativeShadowRoots,
+                            FragmentParserConfig::ForceHtml,
                             const AtomicString& property_name,
                             ExceptionState&);
 
@@ -247,8 +241,8 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
   }
 
   Member<SlotAssignment> slot_assignment_;
-  Vector<AtomicString> markers_;
   Member<ReferenceTargetIdObserver> reference_target_id_observer_;
+  AtomicString adopted_stylesheets_attr_value_;
   unsigned child_shadow_root_count_ : 16;
   unsigned mode_ : 2;
   unsigned registered_with_parent_shadow_root_ : 1;

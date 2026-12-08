@@ -11,19 +11,24 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Point;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.SystemClock;
 import android.util.Size;
 import android.view.Surface;
 import android.view.View;
 
-import androidx.annotation.IntDef;
-
 import org.chromium.base.Callback;
+import org.chromium.base.FeatureList;
+import org.chromium.base.MemoryPressureLevel;
+import org.chromium.base.memory.MemoryPressureMonitor;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.paint_preview.PaintPreviewCompositorUtils;
+import org.chromium.chrome.browser.share.long_screenshots.LongScreenshotsUtils;
+import org.chromium.chrome.browser.share.long_screenshots.LongScreenshotsUtils.BitmapGeneratorStatus;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.EntryManager;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.EntryManager.BitmapGeneratorObserver;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.LongScreenshotsEntry;
@@ -36,20 +41,6 @@ import org.chromium.content_public.browser.WebContents;
 @NullMarked
 public class ScrollCaptureCallbackDelegate {
     private static final int BITMAP_HEIGHT_THRESHOLD = 20;
-
-    // These values are persisted to logs. Entries should not be renumbered and
-    // numeric values should never be reused.
-    @IntDef({
-        BitmapGeneratorStatus.CAPTURE_COMPLETE,
-        BitmapGeneratorStatus.INSUFFICIENT_MEMORY,
-        BitmapGeneratorStatus.GENERATION_ERROR
-    })
-    private @interface BitmapGeneratorStatus {
-        int CAPTURE_COMPLETE = 0;
-        int INSUFFICIENT_MEMORY = 1;
-        int GENERATION_ERROR = 2;
-        int COUNT = 3;
-    }
 
     /** Wrapper class for {@link EntryManager}. */
     public static class EntryManagerWrapper {
@@ -70,6 +61,9 @@ public class ScrollCaptureCallbackDelegate {
     private float mMinPageScaleFactor;
 
     private long mCaptureStartTime;
+    // Tracks the minimum and maximum Y coordinates captured during a session for metrics.
+    private int mMinCapturedY = Integer.MAX_VALUE;
+    private int mMaxCapturedY = Integer.MIN_VALUE;
 
     public ScrollCaptureCallbackDelegate(EntryManagerWrapper entryManagerWrapper) {
         mEntryManagerWrapper = entryManagerWrapper;
@@ -78,6 +72,33 @@ public class ScrollCaptureCallbackDelegate {
     /** See {@link ScrollCaptureCallback#onScrollCaptureSearch}. */
     public Rect onScrollCaptureSearch(CancellationSignal cancellationSignal) {
         assert mCurrentTab != null;
+
+        int pressure = MemoryPressureMonitor.INSTANCE.getLastReportedPressure();
+        RecordHistogram.recordEnumeratedHistogram(
+                "Sharing.ScrollCapture.MemoryPressureOnSearch",
+                pressure,
+                MemoryPressureLevel.CRITICAL + 1);
+
+        boolean noMemoryCheck = ChromeFeatureList.sLongScreenshotsNoMemoryCheck.isEnabled();
+        boolean useCriticalThreshold =
+                noMemoryCheck
+                        || (FeatureList.isNativeInitialized()
+                                && ChromeFeatureList.isEnabled(
+                                        ChromeFeatureList.LONG_SCREENSHOTS_LENIENT_MEMORY_CHECK));
+        int threshold =
+                useCriticalThreshold ? MemoryPressureLevel.CRITICAL : MemoryPressureLevel.MODERATE;
+
+        // If the system is under memory pressure, don't give the user the option to create
+        // a long screenshot. On Android < 16 (BAKLAVA), ScrollCaptureConnection#startCapture can
+        // throw a NullPointerException when the connection closes or times out under critical
+        // memory pressure (b/278379299, fixed in ag/32423253), so only skip the memory check
+        // entirely on Android 16+.
+        boolean skipMemoryCheck =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && noMemoryCheck;
+        if (!skipMemoryCheck && pressure >= threshold) {
+            return new Rect();
+        }
+
         WebContents webContents = mCurrentTab.getWebContents();
         View view = mCurrentTab.getView();
         if (view == null || webContents == null || mCurrentTab.isFrozen()) {
@@ -102,6 +123,8 @@ public class ScrollCaptureCallbackDelegate {
         assert mCurrentTab != null;
 
         mCaptureStartTime = SystemClock.elapsedRealtime();
+        mMinCapturedY = Integer.MAX_VALUE;
+        mMaxCapturedY = Integer.MIN_VALUE;
         mEntryManager = mEntryManagerWrapper.create(mCurrentTab);
         mEntryManager.addBitmapGeneratorObserver(
                 new BitmapGeneratorObserver() {
@@ -113,15 +136,11 @@ public class ScrollCaptureCallbackDelegate {
                         // Abort if BitmapGenerator is not initialized successfully.
                         if (status != EntryStatus.CAPTURE_COMPLETE) {
                             mEntryManager.removeBitmapGeneratorObserver(this);
-                            mEntryManager.destroy();
-                            signal.cancel();
-                            // The compositor won't be started so stop the pre-warmed compositor.
-                            PaintPreviewCompositorUtils.stopWarmCompositor();
-                            if (status == EntryStatus.INSUFFICIENT_MEMORY) {
-                                logBitmapGeneratorStatus(BitmapGeneratorStatus.INSUFFICIENT_MEMORY);
-                            } else {
-                                logBitmapGeneratorStatus(BitmapGeneratorStatus.GENERATION_ERROR);
-                            }
+                            int bitmapGeneratorStatus =
+                                    (status == EntryStatus.INSUFFICIENT_MEMORY)
+                                            ? BitmapGeneratorStatus.INSUFFICIENT_MEMORY
+                                            : BitmapGeneratorStatus.GENERATION_ERROR;
+                            handleFailedCapture(onReady, bitmapGeneratorStatus);
                         }
                     }
 
@@ -130,9 +149,7 @@ public class ScrollCaptureCallbackDelegate {
                         assumeNonNull(mEntryManager);
                         mEntryManager.removeBitmapGeneratorObserver(this);
                         if (contentSize.getWidth() == 0 || contentSize.getHeight() == 0) {
-                            mEntryManager.destroy();
-                            signal.cancel();
-                            logBitmapGeneratorStatus(BitmapGeneratorStatus.GENERATION_ERROR);
+                            handleFailedCapture(onReady, BitmapGeneratorStatus.GENERATION_ERROR);
                             return;
                         }
 
@@ -155,10 +172,12 @@ public class ScrollCaptureCallbackDelegate {
             CancellationSignal signal,
             Rect captureArea,
             Callback<Rect> onComplete) {
-        assumeNonNull(mContentArea);
         // Reposition the captureArea to the content area coordinates.
         captureArea.offset(0, mInitialYOffset);
-        if (!captureArea.intersect(mContentArea)
+        if (mContentArea == null
+                || signal.isCanceled()
+                || !surface.isValid()
+                || !captureArea.intersect(mContentArea)
                 || captureArea.height() < BITMAP_HEIGHT_THRESHOLD) {
             onComplete.onResult(new Rect());
             return;
@@ -171,16 +190,28 @@ public class ScrollCaptureCallbackDelegate {
                     if (status == EntryStatus.BITMAP_GENERATION_IN_PROGRESS) return;
 
                     Bitmap bitmap = entry.getBitmap();
-                    if (status != EntryStatus.BITMAP_GENERATED || bitmap == null) {
+                    if (status != EntryStatus.BITMAP_GENERATED
+                            || bitmap == null
+                            || signal.isCanceled()
+                            || !surface.isValid()) {
                         onComplete.onResult(new Rect());
                         return;
                     }
 
                     Rect destRect = new Rect(0, 0, captureArea.width(), captureArea.height());
-                    Canvas canvas = surface.lockCanvas(destRect);
-                    canvas.drawColor(Color.WHITE);
-                    canvas.drawBitmap(bitmap, null, destRect, null);
-                    surface.unlockCanvasAndPost(canvas);
+                    try {
+                        Canvas canvas = surface.lockCanvas(destRect);
+                        canvas.drawColor(Color.WHITE);
+                        canvas.drawBitmap(bitmap, null, destRect, null);
+                        surface.unlockCanvasAndPost(canvas);
+                    } catch (IllegalArgumentException
+                            | IllegalStateException
+                            | Surface.OutOfResourcesException e) {
+                        onComplete.onResult(new Rect());
+                        return;
+                    }
+                    mMinCapturedY = Math.min(mMinCapturedY, captureArea.top);
+                    mMaxCapturedY = Math.max(mMaxCapturedY, captureArea.bottom);
                     // Translate the captureArea Rect back to its original coordinates.
                     captureArea.offset(0, -mInitialYOffset);
                     onComplete.onResult(captureArea);
@@ -200,12 +231,39 @@ public class ScrollCaptureCallbackDelegate {
                     "Sharing.ScrollCapture.SuccessfulCaptureDuration",
                     SystemClock.elapsedRealtime() - mCaptureStartTime);
         }
+        if (mMinCapturedY < mMaxCapturedY && mViewportRect != null && mViewportRect.height() > 0) {
+            RecordHistogram.recordLinearCountHistogram(
+                    "Sharing.ScrollCapture.CapturedHeightPercentageOfViewport",
+                    Math.round(100f * (mMaxCapturedY - mMinCapturedY) / mViewportRect.height()),
+                    /* min= */ 1,
+                    /* max= */ 1001,
+                    /* numBuckets= */ 52);
+        }
         mCaptureStartTime = 0;
+        mMinCapturedY = Integer.MAX_VALUE;
+        mMaxCapturedY = Integer.MIN_VALUE;
         mContentArea = null;
         mViewportRect = null;
         mInitialYOffset = 0;
         mMinPageScaleFactor = 1f;
         onReady.run();
+    }
+
+    /**
+     * Respond to a failed scrolling screenshot capture.
+     *
+     * @param onReady Callback to notify the system that the delegate is ready after aborting.
+     * @param status The specific {@link BitmapGeneratorStatus} to be logged.
+     */
+    private void handleFailedCapture(Runnable onReady, @BitmapGeneratorStatus int status) {
+        if (mEntryManager != null) {
+            mEntryManager.destroy();
+            mEntryManager = null;
+        }
+        LongScreenshotsUtils.showErrorMessage(assumeNonNull(mCurrentTab).getContext());
+        onReady.run();
+        PaintPreviewCompositorUtils.stopWarmCompositor();
+        logBitmapGeneratorStatus(status);
     }
 
     void setCurrentTab(@Nullable Tab tab) {

@@ -58,7 +58,7 @@ class JatterMatchPlacementTest : public testing::Test {
   // The search-what-you-typed row; the default match unless said otherwise.
   AutocompleteMatch SearchRow(bool allowed_to_be_default = true) {
     AutocompleteMatch match =
-        Match(search_.get(), AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED,
+        Match(search_.get(), omnibox::AutocompleteMatchType::kSearchWhatYouTyped,
               u"search", "https://search.test/?q=why", kSearchRelevance,
               allowed_to_be_default);
     match.suggestion_group_id = omnibox::GROUP_SEARCH;
@@ -67,7 +67,7 @@ class JatterMatchPlacementTest : public testing::Test {
 
   AutocompleteMatch Suggestion(std::u16string name, int relevance) {
     AutocompleteMatch match =
-        Match(search_.get(), AutocompleteMatchType::SEARCH_SUGGEST, name,
+        Match(search_.get(), omnibox::AutocompleteMatchType::kSearchSuggest, name,
               "https://search.test/?q=" + base::UTF16ToUTF8(name), relevance,
               /*allowed_to_be_default=*/false);
     match.suggestion_group_id = omnibox::GROUP_SEARCH;
@@ -78,12 +78,12 @@ class JatterMatchPlacementTest : public testing::Test {
                                std::string url,
                                int relevance,
                                bool allowed_to_be_default = false) {
-    return Match(history_.get(), AutocompleteMatchType::HISTORY_URL, name, url,
+    return Match(history_.get(), omnibox::AutocompleteMatchType::kHistoryUrl, name, url,
                  relevance, allowed_to_be_default);
   }
 
   AutocompleteMatch AskJatter() {
-    return Match(jatter_.get(), AutocompleteMatchType::SEARCH_OTHER_ENGINE,
+    return Match(jatter_.get(), omnibox::AutocompleteMatchType::kSearchOtherEngine,
                  u"ask", BuildPromptUrl(kQuestion).spec(), /*relevance=*/1,
                  /*allowed_to_be_default=*/false);
   }
@@ -116,13 +116,13 @@ class JatterMatchPlacementTest : public testing::Test {
 
   scoped_refptr<FakeAutocompleteProvider> search_ =
       base::MakeRefCounted<FakeAutocompleteProvider>(
-          AutocompleteProvider::TYPE_SEARCH);
+          AutocompleteProvider::Type::kSearch);
   scoped_refptr<FakeAutocompleteProvider> history_ =
       base::MakeRefCounted<FakeAutocompleteProvider>(
-          AutocompleteProvider::TYPE_HISTORY_URL);
+          AutocompleteProvider::Type::kHistoryUrl);
   scoped_refptr<FakeAutocompleteProvider> jatter_ =
       base::MakeRefCounted<FakeAutocompleteProvider>(
-          AutocompleteProvider::TYPE_JATTER);
+          AutocompleteProvider::Type::kJatter);
   AutocompleteResult result_;
 };
 
@@ -169,7 +169,7 @@ TEST_F(JatterMatchPlacementTest, NeverReplacesInlineAutocompletion) {
 
 TEST_F(JatterMatchPlacementTest, NeverReplacesUrlWhatYouTyped) {
   AutocompleteMatch url_match =
-      Match(history_.get(), AutocompleteMatchType::URL_WHAT_YOU_TYPED,
+      Match(history_.get(), omnibox::AutocompleteMatchType::kUrlWhatYouTyped,
             u"how.com", "https://how.com/", 1400, true);
   SetResult({url_match, SearchRow(), AskJatter()});
 
@@ -193,7 +193,7 @@ TEST_F(JatterMatchPlacementTest, NeverReplacesAnotherEnginesKeyword) {
 TEST_F(JatterMatchPlacementTest, NeverDefaultInKeywordMode) {
   SetResult({SearchRow(), AskJatter()});
   AutocompleteInput input = Input();
-  input.set_keyword_mode_entry_method(metrics::OmniboxEventProto::TAB);
+  input.set_in_keyword_mode(true);
 
   EXPECT_FALSE(PlaceAskJatterMatch(AskJatter(), true, input, result_));
 

@@ -46,9 +46,12 @@
 #include "third_party/blink/renderer/core/css/properties/css_property_ref.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
+#include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/execution_context/agent.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
@@ -57,7 +60,10 @@
 #include "third_party/blink/renderer/platform/animation/compositor_animation.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 
 namespace blink {
@@ -78,14 +84,11 @@ bool ValidatePseudoElement(String& pseudo, ExceptionState& exception_state) {
 
   switch (pseudo_id) {
     case kPseudoIdInvalid:
-    case kPseudoIdNone: {
-      StringBuilder sb;
-      sb.Append(pseudo);
-      sb.Append(" is a syntactically invalid pseudo-element");
-      exception_state.ThrowDOMException(DOMExceptionCode::kSyntaxError,
-                                        sb.ToString());
+    case kPseudoIdNone:
+      exception_state.ThrowDOMException(
+          DOMExceptionCode::kSyntaxError,
+          StrCat({pseudo, " is a syntactically invalid pseudo-element"}));
       return false;
-    }
 
       // From the spec:
       // Syntactically invalid pseudo-elements as well as pseudo-elements for
@@ -99,12 +102,9 @@ bool ValidatePseudoElement(String& pseudo, ExceptionState& exception_state) {
     default:
       // Convert to canonical form.
       if (!pseudo.starts_with("::")) {
-        StringBuilder sb;
-        sb.Append(":");
-        sb.Append(pseudo);
-        pseudo = sb.ToString();
+        pseudo = StrCat({":", pseudo});
       }
-      pseudo = pseudo.LowerASCII();
+      pseudo = pseudo.ToAsciiLower();
       return true;
   }
 }
@@ -286,12 +286,11 @@ KeyframeEffect::KeyframeEffect(Element* target,
   DCHECK(model_);
 
   // fix target for css animations and transitions
-  if (target && target->IsPseudoElement()) {
+  if (auto* pseudo_element = DynamicTo<PseudoElement>(target)) {
     // The |target_element_| is used to target events in script when
     // animating pseudo-elements. This requires using the DOM element that the
     // pseudo-element originates from.
-    target_element_ =
-        &DynamicTo<PseudoElement>(target)->UltimateOriginatingElement();
+    target_element_ = &pseudo_element->UltimateOriginatingElement();
     DCHECK(!target_element_->IsPseudoElement());
     target_pseudo_ = PseudoElement::PseudoElementNameForEvents(target);
   }
@@ -340,6 +339,13 @@ void KeyframeEffect::RefreshTarget() {
     AttachTarget(GetAnimation());
     InvalidateAndNotifyOwner();
   }
+}
+
+void KeyframeEffect::UpdateEffectTarget(PseudoElement* new_effect_target) {
+  DetachTarget(GetAnimation());
+  effect_target_ = new_effect_target;
+  AttachTarget(GetAnimation());
+  InvalidateAndNotifyOwner();
 }
 
 V8CompositeOperation KeyframeEffect::composite() const {
@@ -454,42 +460,40 @@ void KeyframeEffect::NotifySampledEffectRemovedFromEffectStack() {
 CompositorAnimations::FailureReasons
 KeyframeEffect::CheckCanStartAnimationOnCompositor(
     const PaintArtifactCompositor* paint_artifact_compositor,
+    Animation::CompositingDecisionState& state,
     double animation_playback_rate,
-    PropertyHandleSet* unsupported_properties_for_tracing) const {
-  CompositorAnimations::FailureReasons reasons =
-      CompositorAnimations::kNoFailure;
-
+    StartOnCompositorReason start_reason) {
   // There would be no reason to composite an effect that has no keyframes; it
   // has no visual result.
   if (model_->Properties().empty())
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
+    state.disposition |= CompositorAnimations::kInvalidAnimationOrEffect;
 
   // There would be no reason to composite an effect that has no target; it has
   // no visual result.
   if (!effect_target_) {
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
-  } else if (IsCurrent()) {
+    state.disposition |= CompositorAnimations::kInvalidAnimationOrEffect;
+  } else if (IsCurrent() ||
+             start_reason == StartOnCompositorReason::kAnimationTrigger) {
     if (effect_target_->GetComputedStyle() &&
         effect_target_->GetComputedStyle()->HasOffset())
-      reasons |= CompositorAnimations::kTargetHasCSSOffset;
+      state.disposition |= CompositorAnimations::kTargetHasCSSOffset;
 
     // Do not animate a property on the compositor that is marked important.
     if (AffectsImportantProperty())
-      reasons |= CompositorAnimations::kAffectsImportantProperty;
+      state.disposition |= CompositorAnimations::kAffectsImportantProperty;
 
-    reasons |= CompositorAnimations::CheckCanStartAnimationOnCompositor(
+    CompositorAnimations::CheckCanStartAnimationOnCompositor(
         SpecifiedTiming(), NormalizedTiming(), *effect_target_, GetAnimation(),
-        *Model(), paint_artifact_compositor, animation_playback_rate,
-        unsupported_properties_for_tracing);
+        state, *Model(), paint_artifact_compositor, animation_playback_rate);
   }
 
-  return reasons;
+  return state.disposition;
 }
 
 void KeyframeEffect::StartAnimationOnCompositor(
     int group,
     std::optional<double> start_time,
-    base::TimeDelta time_offset,
+    std::optional<base::TimeDelta> hold_time,
     double animation_playback_rate,
     CompositorAnimation* compositor_animation,
     bool is_monotonic_timeline,
@@ -506,7 +510,7 @@ void KeyframeEffect::StartAnimationOnCompositor(
   DCHECK(Model());
 
   CompositorAnimations::StartAnimationOnCompositor(
-      *effect_target_, group, start_time, time_offset, SpecifiedTiming(),
+      *effect_target_, group, start_time, hold_time, SpecifiedTiming(),
       NormalizedTiming(), GetAnimation(), *compositor_animation, *Model(),
       compositor_keyframe_model_ids_, animation_playback_rate,
       is_monotonic_timeline, is_boundary_aligned);
@@ -539,11 +543,11 @@ bool KeyframeEffect::CancelAnimationOnCompositor(
   }
 
   DCHECK(Model());
-  for (const auto& compositor_keyframe_model_id :
-       compositor_keyframe_model_ids_) {
-    CompositorAnimations::CancelAnimationOnCompositor(
-        *effect_target_, compositor_animation, compositor_keyframe_model_id,
-        *Model());
+  if (compositor_animation) {
+    for (const auto& compositor_keyframe_model_id :
+         compositor_keyframe_model_ids_) {
+      compositor_animation->RemoveKeyframeModel(compositor_keyframe_model_id);
+    }
   }
   compositor_keyframe_model_ids_.clear();
   return true;
@@ -558,7 +562,7 @@ void KeyframeEffect::CancelIncompatibleAnimationsOnCompositor() {
 }
 
 void KeyframeEffect::PauseAnimationForTestingOnCompositor(
-    base::TimeDelta pause_time) {
+    base::TimeDelta hold_time) {
   DCHECK(!compositor_keyframe_model_ids_.empty());
   if (!effect_target_ || !effect_target_->GetLayoutObject())
     return;
@@ -568,7 +572,7 @@ void KeyframeEffect::PauseAnimationForTestingOnCompositor(
        compositor_keyframe_model_ids_) {
     CompositorAnimations::PauseAnimationForTestingOnCompositor(
         *effect_target_, *GetAnimation(), compositor_keyframe_model_id,
-        pause_time, *Model());
+        hold_time, *Model());
   }
 }
 
@@ -712,22 +716,9 @@ void KeyframeEffect::ApplyEffects() {
   DCHECK_GE(iteration.value(), 0);
   bool changed = false;
 
-  // Determine if the left or right limit is used when at a discontinuity in
-  // timing function.  The css-easing spec calls for using a "before flag", and
-  // instructions for setting the flag are in the web-animations-1 spec.
-  // The term "before" is somehwat convoluted since the before flag is to be set
-  // to true of in the before phase of the animation and playing forward, or in
-  // the after phase of the animation and playing backwards. Using limit
-  // direction in place of a "before" flag since the ultimate goal is to
-  // determine the one-sided limit to use.
-  // See https://drafts.csswg.org/css-easing/#step-easing-algo
-  // See
-  // https://www.w3.org/TR/web-animations-1/#calculating-the-transformed-progress
-  // TODO(crbug.com/347967022): Fix reversed animation in the after phase.
   TimingFunction::LimitDirection limit_direction =
-      (GetPhase() == Timing::kPhaseBefore)
-          ? TimingFunction::LimitDirection::LEFT
-          : TimingFunction::LimitDirection::RIGHT;
+      TimingCalculations::LimitDirectionForPhase(GetPhase(),
+                                                 IsCurrentDirectionForward());
 
   if (sampled_effect_) {
     changed =
@@ -753,7 +744,7 @@ void KeyframeEffect::ApplyEffects() {
   }
 
   if (changed) {
-    effect_target_->SetNeedsAnimationStyleRecalc();
+    InvalidateEffectTargetStyle();
   }
 }
 
@@ -765,10 +756,65 @@ void KeyframeEffect::ClearEffects() {
   sampled_effect_ = nullptr;
   if (GetAnimation())
     GetAnimation()->RestartAnimationOnCompositor();
-  if (!effect_target_->GetDocument().Lifecycle().InDetach()) {
-    effect_target_->SetNeedsAnimationStyleRecalc();
-  }
+  InvalidateEffectTargetStyle();
   Invalidate();
+}
+
+void KeyframeEffect::InvalidateEffectTargetStyle() {
+  if (!effect_target_) {
+    return;
+  }
+  Document& target_document = effect_target_->GetDocument();
+  if (target_document.Lifecycle().InDetach()) {
+    return;
+  }
+  if (!RuntimeEnabledFeatures::SyncCrossDocumentAnimationTimingEnabled()) {
+    effect_target_->SetNeedsAnimationStyleRecalc();
+    return;
+  }
+
+  // Guard against a change in a cross-document animation synchronously
+  // invalidating the style of a document that has already completed style
+  // recalculation, as it would create a lifecycle violation. If the target
+  // document is already marked as having a clean style (or is rebuilding its
+  // layout tree), defer dirtying the style bit until the next update cycle.
+  bool should_defer = target_document.GetStyleEngine().InRebuildLayoutTree();
+  if (!should_defer && target_document.Lifecycle().GetState() >=
+                           DocumentLifecycle::kStyleClean) {
+    auto should_defer_for_doc = [&target_document](const Document* doc) {
+      if (!doc || doc == &target_document) {
+        return false;
+      }
+      if (doc->Lifecycle().InDetach() || doc->InStyleRecalc() ||
+          !doc->Lifecycle().StateAllowsTreeMutations() ||
+          !doc->GetStyleEngine().MarkStyleDirtyAllowed()) {
+        return true;
+      }
+      return doc->GetFrame() && target_document.GetFrame() &&
+             doc->GetFrame()->Tree().IsDescendantOf(target_document.GetFrame());
+    };
+    Animation* animation = GetAnimation();
+    const Document* animation_document =
+        animation ? animation->GetDocument() : nullptr;
+    const Document* owning_document =
+        (animation && animation->OwningElement())
+            ? &animation->OwningElement()->GetDocument()
+            : nullptr;
+    const Document* timeline_document =
+        (animation && animation->TimelineInternal())
+            ? animation->TimelineInternal()->GetDocument()
+            : nullptr;
+    should_defer = should_defer_for_doc(animation_document) ||
+                   should_defer_for_doc(owning_document) ||
+                   should_defer_for_doc(timeline_document);
+  }
+  if (should_defer) {
+    target_document.GetAgent().event_loop()->EnqueueMicrotask(
+        BindOnce(&Element::SetNeedsAnimationStyleRecalc,
+                 WrapWeakPersistent(effect_target_.Get())));
+    return;
+  }
+  effect_target_->SetNeedsAnimationStyleRecalc();
 }
 
 void KeyframeEffect::UpdateChildrenAndEffects() const {
@@ -797,12 +843,22 @@ void KeyframeEffect::AttachTarget(Animation* animation) {
   if (!effect_target_ || !animation)
     return;
   effect_target_->EnsureElementAnimations().Animations().insert(animation);
-  effect_target_->SetNeedsAnimationStyleRecalc();
+  InvalidateEffectTargetStyle();
 }
 
 void KeyframeEffect::DetachTarget(Animation* animation) {
-  if (effect_target_ && animation)
-    effect_target_->GetElementAnimations()->Animations().erase(animation);
+  if (effect_target_ && animation) {
+    ElementAnimations* element_animations =
+        effect_target_->GetElementAnimations();
+    element_animations->Animations().erase(animation);
+    if (RuntimeEnabledFeatures::SyncCrossDocumentAnimationTimingEnabled() &&
+        animation->GetNativePaintWorkletReasons() !=
+            Animation::kNoPaintWorklet) {
+      element_animations->RecalcCompositedStatus(
+          effect_target_,
+          Animation::CompositorPendingReason::kPendingEffectChange);
+    }
+  }
   // If we have sampled this effect previously, we need to purge that state.
   // ClearEffects takes care of clearing the cached sampled effect, informing
   // the target that it needs to refresh its style, and doing any necessary
@@ -831,11 +887,16 @@ AnimationTimeDelta KeyframeEffect::CalculateTimeToEffectChange(
     case Timing::kPhaseNone:
       return AnimationTimeDelta::Max();
     case Timing::kPhaseBefore:
+      if (!forwards) {
+        // If the animation is reversed and we have a start delay, we need an
+        // additional tick to ensure the finished promise is resolved.
+        return start_time > local_time
+                   ? std::max(local_time.value(), AnimationTimeDelta())
+                   : AnimationTimeDelta::Max();
+      }
       // Return value is clamped at 0 to prevent unexpected results that could
       // be caused by returning negative values.
-      return forwards ? std::max(start_time - local_time.value(),
-                                 AnimationTimeDelta())
-                      : AnimationTimeDelta::Max();
+      return std::max(start_time - local_time.value(), AnimationTimeDelta());
     case Timing::kPhaseActive:
       if (forwards) {
         // Need service to apply fill / fire events.
@@ -919,17 +980,19 @@ bool KeyframeEffect::AffectsImportantProperty() const {
 ActiveInterpolationsMap KeyframeEffect::InterpolationsForCommitStyles() {
   // If the associated animation has been removed, it needs to be temporarily
   // reintroduced to the effect stack in order to be including in the
-  // interpolations map.
-  bool removed = owner_->ReplaceStateRemoved();
-  if (removed)
+  // interpolations map. We also check to see if progress is available, as we
+  // cannot commit styles if the animation was canceled after being removed.
+  bool reapply_effects = owner_->ReplaceStateRemoved() && !!Progress();
+  if (reapply_effects) {
     ApplyEffects();
+  }
 
   ActiveInterpolationsMap results = EffectStack::ActiveInterpolations(
       &target()->GetElementAnimations()->GetEffectStack(),
       /*new_animations=*/nullptr,
       /*suppressed_animations=*/nullptr, kDefaultPriority, this);
 
-  if (removed) {
+  if (reapply_effects) {
     ClearEffects();
   }
 
@@ -950,10 +1013,8 @@ void KeyframeEffect::CountAnimatedProperties() const {
   if (target_element_) {
     Document& document = target_element_->GetDocument();
     for (const auto& property : model_->Properties()) {
-      if (property.IsCSSProperty()) {
-        DCHECK(IsValidCSSPropertyID(property.GetCSSProperty().PropertyID()));
-        document.CountAnimatedProperty(property.GetCSSProperty().PropertyID());
-      }
+      DCHECK(IsValidCSSPropertyID(property.GetCSSProperty().PropertyID()));
+      document.CountAnimatedProperty(property.GetCSSProperty().PropertyID());
     }
   }
 }

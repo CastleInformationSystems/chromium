@@ -7,11 +7,11 @@
 #include "build/build_config.h"
 #include "chrome/browser/ash/app_list/app_sync_ui_state_factory.h"
 #include "chrome/browser/ash/app_list/app_sync_ui_state_observer.h"
-#include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/sync/sync_service_factory.h"
 #include "components/prefs/pref_service.h"
+#include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
+#include "components/sync/service/sync_user_settings.h"
 #include "components/user_manager/user_manager.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/pending_extension_manager.h"
@@ -36,15 +36,13 @@ bool AppSyncUIState::ShouldObserveAppSyncForProfile(Profile* profile) {
   if (!profile || profile->IsOffTheRecord())
     return false;
 
-  if (!SyncServiceFactory::HasSyncService(profile))
-    return false;
-
   return profile->IsNewProfile();
 }
 
-AppSyncUIState::AppSyncUIState(Profile* profile)
+AppSyncUIState::AppSyncUIState(Profile* profile,
+                               syncer::SyncService* sync_service)
     : profile_(profile),
-      sync_service_(nullptr),
+      sync_service_(sync_service),
       status_(STATUS_NORMAL),
       extension_registry_(nullptr) {
   StartObserving();
@@ -52,7 +50,7 @@ AppSyncUIState::AppSyncUIState(Profile* profile)
 
 AppSyncUIState::~AppSyncUIState() {
   // StopObserving() must have been called before (from Shutdown()).
-  DCHECK(!sync_service_);
+  CHECK(!sync_service_, base::NotFatalUntil::M160);
 }
 
 void AppSyncUIState::AddObserver(AppSyncUIStateObserver* observer) {
@@ -68,15 +66,13 @@ void AppSyncUIState::Shutdown() {
 }
 
 void AppSyncUIState::StartObserving() {
-  DCHECK(ShouldObserveAppSyncForProfile(profile_));
-  DCHECK(!sync_service_);
-  DCHECK(!extension_registry_);
+  CHECK(ShouldObserveAppSyncForProfile(profile_), base::NotFatalUntil::M160);
+  CHECK(sync_service_, base::NotFatalUntil::M160);
+  CHECK(!extension_registry_, base::NotFatalUntil::M160);
 
   extension_registry_ = extensions::ExtensionRegistry::Get(profile_);
   extension_registry_->AddObserver(this);
 
-  sync_service_ = SyncServiceFactory::GetForProfile(profile_);
-  CHECK(sync_service_);
   sync_service_->AddObserver(this);
 }
 
@@ -117,7 +113,9 @@ void AppSyncUIState::SetStatus(Status status) {
 }
 
 void AppSyncUIState::CheckAppSync() {
-  if (!sync_service_ || !sync_service_->IsSyncFeatureEnabled()) {
+  if (!sync_service_ ||
+      !sync_service_->GetUserSettings()->GetSelectedOsTypes().Has(
+          syncer::UserSelectableOsType::kOsApps)) {
     return;
   }
 
@@ -129,7 +127,7 @@ void AppSyncUIState::CheckAppSync() {
     return;
   }
 
-  const bool synced = sync_service_->IsSyncFeatureActive();
+  const bool synced = sync_service_->GetActiveDataTypes().Has(syncer::APP_LIST);
   const bool has_pending_extension =
       extensions::PendingExtensionManager::Get(profile_)
           ->HasPendingExtensionFromSync();
@@ -145,7 +143,7 @@ void AppSyncUIState::OnMaxSyncingTimer() {
 }
 
 void AppSyncUIState::OnStateChanged(syncer::SyncService* sync) {
-  DCHECK(sync_service_);
+  CHECK(sync_service_, base::NotFatalUntil::M160);
   CheckAppSync();
 }
 

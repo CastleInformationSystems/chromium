@@ -50,6 +50,7 @@
 #include "net/cert/x509_util.h"
 #include "net/log/net_log_values.h"
 #include "net/log/net_log_with_source.h"
+#include "net/net_buildflags.h"
 #include "third_party/boringssl/src/pki/cert_errors.h"
 #include "third_party/boringssl/src/pki/cert_issuer_source_static.h"
 #include "third_party/boringssl/src/pki/common_cert_errors.h"
@@ -88,12 +89,18 @@ constexpr base::TimeDelta kPerAttemptMinVerificationTimeLimit =
 // The minimum RSA key size for SimplePathBuilderDelegate.
 constexpr size_t kMinRsaModulusLengthBits = 1024;
 
+#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+// CQRP policy allows a maximum of 5 logs.
+constexpr uint16_t kCqrpMaxMtcLogNumber = 5;
+#endif
+
 DEFINE_CERT_ERROR_ID(kCtRequirementsNotMet,
                      "Path does not meet CT requirements");
 DEFINE_CERT_ERROR_ID(kPathLacksEVPolicy, "Path does not have an EV policy");
 DEFINE_CERT_ERROR_ID(kPathLacksQwacPolicy, "Path does not have QWAC policies");
 DEFINE_CERT_ERROR_ID(kChromeRootConstraintsFailed,
                      "Path does not satisfy CRS constraints");
+DEFINE_CERT_ERROR_ID(kCertValidityTooLong, "Cert validity too long");
 
 base::DictValue NetLogCertParams(const CRYPTO_BUFFER* cert_handle,
                                  const bssl::CertErrors& errors) {
@@ -123,9 +130,16 @@ base::DictValue NetLogAdditionalCert(const CRYPTO_BUFFER* cert_handle,
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
 base::DictValue NetLogChromeRootStoreVersion(
     int64_t chrome_root_store_version,
+    std::optional<base::Time> signer_set_timestamp,
     std::optional<base::Time> mtc_metadata_update_time) {
   base::DictValue results;
   results.Set("version_major", NetLogNumberValue(chrome_root_store_version));
+  if (signer_set_timestamp.has_value()) {
+    results.Set(
+        "signer_set_timestamp",
+        NetLogNumberValue(signer_set_timestamp->InMillisecondsSinceUnixEpoch() /
+                          1000));
+  }
   if (mtc_metadata_update_time.has_value()) {
     results.Set(
         "mtc_metadata_update_time",
@@ -313,14 +327,16 @@ bool IsSelfSignedCertOnLocalNetwork(const X509Certificate* cert,
   return X509Certificate::IsSelfSigned(cert->cert_buffer());
 }
 
-// Appends the SubjectPublicKeyInfo hashes for all certificates in
-// |path| to |*hashes|.
-void AppendPublicKeyHashes(const bssl::CertPathBuilderResultPath& path,
-                           std::vector<SHA256HashValue>* hashes) {
+// Returns the SubjectPublicKeyInfo hashes for all certificates in |path|.
+std::vector<SHA256HashValue> CalculatePublicKeyHashes(
+    const bssl::CertPathBuilderResultPath& path) {
+  std::vector<SHA256HashValue> hashes;
+  hashes.reserve(path.certs.size());
   for (const std::shared_ptr<const bssl::ParsedCertificate>& cert :
        path.certs) {
-    hashes->emplace_back(crypto::hash::Sha256(cert->tbs().spki_tlv));
+    hashes.emplace_back(crypto::hash::Sha256(cert->tbs().spki_tlv));
   }
+  return hashes;
 }
 
 // CertVerifyProcTrustStore wraps a SystemTrustStore with additional trust
@@ -360,6 +376,19 @@ class CertVerifyProcTrustStore {
     return system_trust_store_->IsKnownMtcAnchor(anchor);
   }
 
+  bool IsPathIssuedByKnownRoot(
+      const bssl::CertPathBuilderResultPath& path) const {
+    const bssl::ParsedCertificate* trusted_cert = path.GetTrustedCert();
+    if (!trusted_cert) {
+      return false;
+    }
+    if (path.trust_anchor.MTCAnchor()) {
+      return IsKnownMtcAnchor(path.trust_anchor.MTCAnchor().get());
+    } else {
+      return IsKnownRoot(trusted_cert);
+    }
+  }
+
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
   base::span<const ChromeRootCertConstraints> GetChromeRootConstraints(
       const bssl::CertPathBuilderResultPath* path) const {
@@ -367,8 +396,24 @@ class CertVerifyProcTrustStore {
   }
 
   const TrustStoreChrome::MtcAnchorExtraData* GetMTCAnchorData(
-      base::span<const uint8_t> log_id) const {
-    return system_trust_store_->GetMTCAnchorData(log_id);
+      base::span<const uint8_t> ca_id) const {
+    return system_trust_store_->GetMTCAnchorData(ca_id);
+  }
+
+  std::optional<bssl::VerifyCertificateChainDelegate::MTCCosigner>
+  GetMtcMirrorKey(base::span<const uint8_t> cosigner_id) const {
+    return system_trust_store_->GetMtcMirrorKey(cosigner_id);
+  }
+
+  bool IsMtcCosignerPolicySatisfied(
+      const bssl::ParsedCertificate& target_cert,
+      base::Time current_time,
+      const bssl::MTCAnchor* mtc_anchor,
+      base::span<const std::vector<uint8_t>> valid_additional_cosigners,
+      const NetLogWithSource& net_log) const {
+    return system_trust_store_->IsMtcCosignerPolicySatisfied(
+        target_cert, current_time, mtc_anchor, valid_additional_cosigners,
+        net_log);
   }
 
   bool IsNonChromeRootStoreTrustAnchor(
@@ -379,6 +424,15 @@ class CertVerifyProcTrustStore {
 
   bssl::TrustStore* eutl_trust_store() {
     return system_trust_store_->eutl_trust_store();
+  }
+
+  std::optional<int32_t> GetCrsRootIdForCert(
+      const bssl::CertPathBuilderResultPath* path) const {
+    return system_trust_store_->GetCrsRootIdForCert(path);
+  }
+
+  int64_t chrome_root_store_version() const {
+    return system_trust_store_->chrome_root_store_version();
   }
 #endif
 
@@ -397,17 +451,28 @@ enum class VerificationType {
 
 class PathBuilderDelegateDataImpl : public bssl::CertPathBuilderDelegateData {
  public:
+  PathBuilderDelegateDataImpl(bssl::CertPathBuilderResultPath* path,
+                              const CertVerifyProcTrustStore* trust_store)
+      : public_key_hashes(CalculatePublicKeyHashes(*path)),
+        is_issued_by_known_root(trust_store->IsPathIssuedByKnownRoot(*path)) {}
   ~PathBuilderDelegateDataImpl() override = default;
 
-  static const PathBuilderDelegateDataImpl* Get(
+  static PathBuilderDelegateDataImpl* Get(
       const bssl::CertPathBuilderResultPath& path) {
-    return static_cast<PathBuilderDelegateDataImpl*>(path.delegate_data.get());
+    PathBuilderDelegateDataImpl* data =
+        static_cast<PathBuilderDelegateDataImpl*>(path.delegate_data.get());
+    if (data) {
+      CHECK(!data->delegate_data_is_invalidated);
+    }
+    return data;
   }
 
-  static PathBuilderDelegateDataImpl* GetOrCreate(
-      bssl::CertPathBuilderResultPath* path) {
-    if (!path->delegate_data)
-      path->delegate_data = std::make_unique<PathBuilderDelegateDataImpl>();
+  static PathBuilderDelegateDataImpl* Create(
+      bssl::CertPathBuilderResultPath* path,
+      const CertVerifyProcTrustStore* trust_store) {
+    CHECK(!path->delegate_data);
+    path->delegate_data =
+        std::make_unique<PathBuilderDelegateDataImpl>(path, trust_store);
     return static_cast<PathBuilderDelegateDataImpl*>(path->delegate_data.get());
   }
 
@@ -417,6 +482,15 @@ class PathBuilderDelegateDataImpl : public bssl::CertPathBuilderDelegateData {
       ct::CTPolicyCompliance::CT_POLICY_COMPLIANCE_DETAILS_NOT_AVAILABLE;
   ct::CTRequirementsStatus ct_requirement_status =
       ct::CTRequirementsStatus::CT_NOT_REQUIRED;
+  std::vector<SHA256HashValue> public_key_hashes;
+  bool is_issued_by_known_root;
+
+  // When verification is complete, members may be moved out of the
+  // PathBuilderDelegateDataImpl into the CertVerifyResult.
+  // `delegate_data_is_invalidated` should then be set to true so that further
+  // attempts to Get() the same PathBuilderDelegateImpl will cause a CHECK
+  // failure rather than silently operating on invalid data.
+  bool delegate_data_is_invalidated = false;
 };
 
 // TODO(eroman): The path building code in this file enforces its idea of weak
@@ -429,6 +503,7 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
   // requires RSA keys to be at least 1024-bits large, and optionally accepts
   // SHA1 certificates.
   PathBuilderDelegateImpl(
+      const bssl::ParsedCertificate& target,
       std::string_view hostname,
       const CRLSet* crl_set,
       CTVerifier* ct_verifier,
@@ -450,6 +525,7 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
       : bssl::SimplePathBuilderDelegate(
             kMinRsaModulusLengthBits,
             bssl::SimplePathBuilderDelegate::DigestPolicy::kStrong),
+        target_(target),
         hostname_(hostname),
         crl_set_(crl_set),
         ct_verifier_(ct_verifier),
@@ -481,11 +557,49 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
                        [&] { return NetLogPathBuilderResultPath(*path); });
   }
 
+  bool IsCosignatureVerificationResultAcceptable(
+      const bssl::MTCAnchor* mtc_anchor,
+      std::vector<std::vector<uint8_t>> valid_additional_cosigners) override {
+    CHECK(mtc_anchor);
+    // This method is called before CheckPathAfterVerificationImpl, so the
+    // PathBuilderDelegateDataImpl isn't initialized yet. Check
+    // IsKnownMtcAnchor directly.
+    if (!trust_store_->IsKnownMtcAnchor(mtc_anchor)) {
+      // Cosigner policy only applies to publicly trusted MTCs, only a valid CA
+      // signature is required for private PKIs.
+      net_log_->AddEvent(net::NetLogEventType::CERT_MTC_COSIGNER_POLICY_CHECKED,
+                         [&] {
+                           base::DictValue dict;
+                           dict.Set("is_valid", true);
+                           dict.Set("reason", "locally trusted anchor");
+                           return dict;
+                         });
+      return true;
+    }
+
+#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+    return trust_store_->IsMtcCosignerPolicySatisfied(
+        *target_, current_time_, mtc_anchor, valid_additional_cosigners,
+        *net_log_);
+#else
+    return false;
+#endif
+  }
+
+  std::optional<bssl::VerifyCertificateChainDelegate::MTCCosigner>
+  GetMTCCosigner(bssl::Span<const uint8_t> cosigner_id) override {
+#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+    return trust_store_->GetMtcMirrorKey(cosigner_id);
+#else
+    return std::nullopt;
+#endif
+  }
+
  private:
   void CheckPathAfterVerificationImpl(const bssl::CertPathBuilder& path_builder,
                                       bssl::CertPathBuilderResultPath* path) {
     PathBuilderDelegateDataImpl* delegate_data =
-        PathBuilderDelegateDataImpl::GetOrCreate(path);
+        PathBuilderDelegateDataImpl::Create(path, trust_store_);
 
     scoped_refptr<X509Certificate> cert_for_ct_verify;
     // Only check CT if the path ends in a traditional (non-MTC) anchor.
@@ -501,7 +615,6 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
       cert_for_ct_verify = X509Certificate::CreateFromBuffer(
           bssl::UpRef(path->certs[0]->cert_buffer()), std::move(intermediates));
       ct_verifier_->Verify(cert_for_ct_verify.get(),
-                           stapled_leaf_ocsp_response_,
                            sct_list_from_tls_extension_, current_time_,
                            &delegate_data->scts, *net_log_);
     }
@@ -536,9 +649,13 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
 
     // Select an appropriate revocation policy for this chain based on the
     // verifier flags and root.
-    RevocationPolicy policy = ChooseRevocationPolicy(path->certs);
+    RevocationPolicy policy =
+        ChooseRevocationPolicy(path->certs, delegate_data);
 
     // Check for revocations using the CRLSet.
+    // TODO(crbug.com/41392053): CheckChainRevocationUsingCRLSet internally
+    // recalculates the SPKI hashes. Consider refactoring to pass in the
+    // already calculated delegate_data->public_key_hashes.
     switch (
         CheckChainRevocationUsingCRLSet(crl_set_, path->certs, &path->errors)) {
       case CRLSet::Result::REVOKED:
@@ -551,9 +668,14 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
     }
 
     if (path->trust_anchor.MTCAnchor()) {
+      // Check MTC revocation and policies from SignerSet configuration.
+      // (Note that cosigner policy is checked separately by
+      // IsCosignatureVerificationResultAcceptable when necessary.)
+      CheckMTCRevocationAndPolicy(path, delegate_data);
+
       // MTCs don't use traditional revocation checks or certificate
-      // transparency.
-      CheckMTCRevocation(path);
+      // transparency. Return now, any checks past this point are for
+      // traditional certs only.
       return;
     }
 
@@ -565,15 +687,17 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
     // to |policy|. Depending on the policy, errors will be added to the
     // respective certificates, so |errors->ContainsHighSeverityErrors()| will
     // reflect the revocation status of the chain after this call.
-    CheckValidatedChainRevocation(path->certs, policy, deadline_,
-                                  stapled_leaf_ocsp_response_, current_time_,
-                                  net_fetcher_, &path->errors,
-                                  &delegate_data->stapled_ocsp_verify_result);
+    CheckValidatedChainRevocation(
+        path->certs, policy, deadline_, stapled_leaf_ocsp_response_,
+        current_time_, net_fetcher_, /*delegate=*/this, &path->errors,
+        &delegate_data->stapled_ocsp_verify_result);
 
     CheckCertificateTransparency(path, cert_for_ct_verify.get(), delegate_data);
   }
 
-  void CheckMTCRevocation(bssl::CertPathBuilderResultPath* path) {
+  void CheckMTCRevocationAndPolicy(
+      bssl::CertPathBuilderResultPath* path,
+      const PathBuilderDelegateDataImpl* delegate_data) {
     // Revocation information for MTCs is distributed in the PKI Metadata
     // Fastpush component, which is part of the Chrome Root Store. This method
     // should never be reached in the non-CRS case since we also would not have
@@ -581,22 +705,60 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
     // may need to pull the revocation information definitions out of CRS code
     // into a place that can be shared by both.
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+    const bssl::MTCAnchor* mtc_anchor = path->trust_anchor.MTCAnchor().get();
     const TrustStoreChrome::MtcAnchorExtraData* mtc_anchor_data =
-        trust_store_->GetMTCAnchorData(
-            path->trust_anchor.MTCAnchor()->log_id());
+        trust_store_->GetMTCAnchorData(mtc_anchor->ca_id());
     if (!mtc_anchor_data) {
       return;
     }
 
     const auto& leaf = path->certs.front();
-    uint64_t index;
+
+    if (mtc_anchor_data->signer_config.max_cert_lifetime) {
+      base::Time not_before;
+      base::Time not_after;
+      if (!GeneralizedTimeToTime(leaf->tbs().validity_not_before,
+                                 &not_before) ||
+          !GeneralizedTimeToTime(leaf->tbs().validity_not_after, &not_after)) {
+        // It should be impossible to get here with validity times that can't
+        // be converted to base::Time without already having caused an error
+        // somewhere earlier, so kInternalError should be fine.
+        path->errors.GetErrorsForCert(0)->AddError(
+            bssl::cert_errors::kInternalError);
+        return;
+      }
+      if (not_after - not_before >
+          mtc_anchor_data->signer_config.max_cert_lifetime) {
+        path->errors.GetErrorsForCert(0)->AddError(kCertValidityTooLong);
+        return;
+      }
+    }
+
+    uint64_t serial;
     // This method is only called on MTCs that boringssl verified successfully,
     // so the serial number is already known to be valid and we don't need to
     // gracefully handle a failure here.
-    CHECK(bssl::der::ParseUint64(leaf->tbs().serial_number, &index));
+    CHECK(bssl::der::ParseUint64(leaf->tbs().serial_number, &serial));
 
-    auto it = mtc_anchor_data->revoked_indices.upper_bound(index);
-    if (it != mtc_anchor_data->revoked_indices.end() && index >= it->second) {
+    uint16_t log_number = serial >> 48;
+    if (log_number < mtc_anchor_data->signer_config.min_log_number) {
+      path->errors.GetErrorsForCert(0)->AddError(
+          bssl::cert_errors::kCertificateRevoked);
+      return;
+    }
+    // CQRP policy specifies a maximum allowable log number. The
+    // IsKnownMtcAnchor check is probably redundant here since only a known
+    // anchor would have a result in GetMTCAnchorData, but it is more
+    // future-proof to check.
+    if (delegate_data->is_issued_by_known_root &&
+        log_number > kCqrpMaxMtcLogNumber) {
+      path->errors.GetErrorsForCert(0)->AddError(
+          bssl::cert_errors::kCertificateRevoked);
+      return;
+    }
+
+    auto it = mtc_anchor_data->revoked_serials.upper_bound(serial);
+    if (it != mtc_anchor_data->revoked_serials.end() && serial >= it->second) {
       path->errors.GetErrorsForCert(0)->AddError(
           bssl::cert_errors::kCertificateRevoked);
       return;
@@ -621,22 +783,11 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
     delegate_data->ct_policy_compliance = ct_policy_enforcer_->CheckCompliance(
         cert_for_ct_verify, verified_scts, current_time_, *net_log_);
 
-    // TODO(crbug.com/41392053): The SPKI hashes are calculated here, during
-    // CRLSet checks, and in AssignVerifyResult. Calculate once and cache in
-    // delegate_data so that it can be reused.
-    std::vector<SHA256HashValue> public_key_hashes;
-    AppendPublicKeyHashes(*path, &public_key_hashes);
-
-    bool is_issued_by_known_root = false;
-    const bssl::ParsedCertificate* trusted_cert = path->GetTrustedCert();
-    if (trusted_cert) {
-      is_issued_by_known_root = trust_store_->IsKnownRoot(trusted_cert);
-    }
-
     delegate_data->ct_requirement_status =
         RequireCTDelegate::CheckCTRequirements(
-            require_ct_delegate_.get(), hostname_, is_issued_by_known_root,
-            public_key_hashes, cert_for_ct_verify,
+            require_ct_delegate_.get(), hostname_,
+            delegate_data->is_issued_by_known_root,
+            delegate_data->public_key_hashes, cert_for_ct_verify,
             delegate_data->ct_policy_compliance);
 
     switch (delegate_data->ct_requirement_status) {
@@ -645,23 +796,14 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
         break;
       case ct::CTRequirementsStatus::CT_REQUIREMENTS_MET:
         break;
+      case ct::CTRequirementsStatus::CT_REQUIREMENT_OVERRIDDEN:
+      case ct::CTRequirementsStatus::
+          CT_REQUIREMENT_OVERRIDDEN_APPLIES_ACROSS_NAMES:
       case ct::CTRequirementsStatus::CT_NOT_REQUIRED:
         if (flags_ & CertVerifyProc::VERIFY_SXG_CT_REQUIREMENTS) {
           // CT is not required if the certificate does not chain to a publicly
           // trusted root certificate.
-          if (!is_issued_by_known_root) {
-            break;
-          }
-          // For old certificates (issued before 2018-05-01),
-          // CheckCTRequirements() may return CT_NOT_REQUIRED, so we check the
-          // compliance status here.
-          // TODO(crbug.com/40580363): Remove this condition once we require
-          // signing certificates to have CanSignHttpExchanges extension,
-          // because such certificates should be naturally after 2018-05-01.
-          if (delegate_data->ct_policy_compliance ==
-                  net::ct::CTPolicyCompliance::CT_POLICY_COMPLIES_VIA_SCTS ||
-              delegate_data->ct_policy_compliance ==
-                  net::ct::CTPolicyCompliance::CT_POLICY_BUILD_NOT_TIMELY) {
+          if (!delegate_data->is_issued_by_known_root) {
             break;
           }
           // Require CT compliance, by overriding CT_NOT_REQUIRED and treat it
@@ -684,9 +826,7 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
       std::optional<base::Time> disqualification_time =
           ct_policy_enforcer_->GetLogDisqualificationTime(
               sct_and_status.sct->log_id);
-      // TODO(https://crbug.com/40840044): use the same time source here as for
-      // the rest of verification.
-      if (disqualification_time && base::Time::Now() >= disqualification_time) {
+      if (disqualification_time && current_time_ >= disqualification_time) {
         continue;
       }
       valid_scts.push_back(sct_and_status.sct);
@@ -698,7 +838,8 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
       bssl::CertPathBuilderResultPath* path,
       const ChromeRootCertConstraints& constraint) {
     PathBuilderDelegateDataImpl* delegate_data =
-        PathBuilderDelegateDataImpl::GetOrCreate(path);
+        PathBuilderDelegateDataImpl::Get(*path);
+    CHECK(delegate_data);
 
     // TODO(https://crbug.com/40941039): add more specific netlog or CertError
     // logs about which constraint failed exactly? (Note that it could be
@@ -731,7 +872,9 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
       }
     }
 
-    if (ct_policy_enforcer_->IsCtEnabled()) {
+    // Only check SCT-based constraints if an up-to-date log list is being used.
+    if (ct_policy_enforcer_->IsCtEnabled() &&
+        ct_policy_enforcer_->IsLogDataTimely(current_time_)) {
       if (constraint.sct_not_after.has_value()) {
         bool found_matching_sct = false;
         for (const auto& sct : ValidScts(delegate_data->scts)) {
@@ -794,21 +937,21 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
     }
 
     if (path->trust_anchor.MTCAnchor() &&
-        (constraint.index_not_after.has_value() ||
-         constraint.index_after.has_value())) {
+        (constraint.serial_not_after.has_value() ||
+         constraint.serial_after.has_value())) {
       const auto& leaf = path->certs.front();
-      uint64_t index;
-      if (!bssl::der::ParseUint64(leaf->tbs().serial_number, &index)) {
+      uint64_t serial;
+      if (!bssl::der::ParseUint64(leaf->tbs().serial_number, &serial)) {
         return false;
       }
 
-      if (constraint.index_not_after.has_value() &&
-          index > constraint.index_not_after) {
+      if (constraint.serial_not_after.has_value() &&
+          serial > constraint.serial_not_after) {
         return false;
       }
 
-      if (constraint.index_after.has_value() &&
-          index <= constraint.index_after) {
+      if (constraint.serial_after.has_value() &&
+          serial <= constraint.serial_after) {
         return false;
       }
     }
@@ -900,7 +1043,8 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
   // Selects a revocation policy based on the CertVerifier flags and the given
   // certificate chain.
   RevocationPolicy ChooseRevocationPolicy(
-      const bssl::ParsedCertificateList& certs) {
+      const bssl::ParsedCertificateList& certs,
+      const PathBuilderDelegateDataImpl* delegate_data) {
     if (flags_ & CertVerifyProc::VERIFY_DISABLE_NETWORK_FETCHES) {
       // In theory when network fetches are disabled but revocation is enabled
       // we could continue with networking_allowed=false (and
@@ -916,7 +1060,7 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
     // Use hard-fail revocation checking for local trust anchors, if requested
     // by the load flag and the chain uses a non-public root.
     if ((flags_ & CertVerifyProc::VERIFY_REV_CHECKING_REQUIRED_LOCAL_ANCHORS) &&
-        !certs.empty() && !trust_store_->IsKnownRoot(certs.back().get())) {
+        !certs.empty() && !delegate_data->is_issued_by_known_root) {
       RevocationPolicy policy;
       policy.check_revocation = true;
       policy.networking_allowed = true;
@@ -929,18 +1073,17 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
 
     // Use soft-fail revocation checking for VERIFY_REV_CHECKING_ENABLED.
     if (flags_ & CertVerifyProc::VERIFY_REV_CHECKING_ENABLED) {
-      const bool is_known_root =
-          !certs.empty() && trust_store_->IsKnownRoot(certs.back().get());
       RevocationPolicy policy;
       policy.check_revocation = true;
       policy.networking_allowed = true;
       // Publicly trusted certs are required to have OCSP by the Baseline
       // Requirements and CRLs can be quite large, so disable the fallback to
       // CRLs for chains to known roots.
-      policy.crl_allowed = !is_known_root;
+      policy.crl_allowed = !delegate_data->is_issued_by_known_root;
       policy.allow_missing_info = true;
       policy.allow_unable_to_check = true;
-      policy.enforce_baseline_requirements = is_known_root;
+      policy.enforce_baseline_requirements =
+          delegate_data->is_issued_by_known_root;
       return policy;
     }
 
@@ -979,6 +1122,7 @@ class PathBuilderDelegateImpl : public bssl::SimplePathBuilderDelegate {
         NetLogEventType::CERT_VERIFY_PROC_PATH_BUILDER_DEBUG, "debug", msg);
   }
 
+  raw_ref<const bssl::ParsedCertificate> target_;
   std::string_view hostname_;
   raw_ptr<const CRLSet> crl_set_;
   raw_ptr<CTVerifier> ct_verifier_;
@@ -1060,9 +1204,7 @@ class TwoQwacPathBuilderDelegateImpl : public QwacPathBuilderDelegateImpl {
 std::shared_ptr<const bssl::ParsedCertificate> ParseCertificateFromBuffer(
     CRYPTO_BUFFER* cert_handle,
     bssl::CertErrors* errors) {
-  return bssl::ParsedCertificate::Create(
-      bssl::UpRef(cert_handle), x509_util::DefaultParseCertificateOptions(),
-      errors);
+  return x509_util::CreateParsedCertificate(bssl::UpRef(cert_handle), errors);
 }
 
 class CertVerifyProcBuiltin : public CertVerifyProc {
@@ -1098,7 +1240,7 @@ class CertVerifyProcBuiltin : public CertVerifyProc {
   int Verify2Qwac(X509Certificate* input_cert,
                   const std::string& hostname,
                   CertVerifyResult* verify_result,
-                  const NetLogWithSource& net_log) override;
+                  const NetLogWithSource& net_log);
   int Verify2QwacInternal(X509Certificate* input_cert,
                           const std::string& hostname,
                           CertVerifyResult* verify_result,
@@ -1332,6 +1474,10 @@ void MapPathBuilderErrorsToCertStatus(const bssl::CertPathErrors& errors,
     *cert_status |= CERT_STATUS_DATE_INVALID;
   }
 
+  if (errors.ContainsError(kCertValidityTooLong)) {
+    *cert_status |= CERT_STATUS_VALIDITY_TOO_LONG;
+  }
+
   if (errors.ContainsError(bssl::cert_errors::kDistrustedByTrustStore) ||
       errors.ContainsError(bssl::cert_errors::kVerifySignedDataFailed) ||
       errors.ContainsError(bssl::cert_errors::kNoIssuersFound) ||
@@ -1339,6 +1485,17 @@ void MapPathBuilderErrorsToCertStatus(const bssl::CertPathErrors& errors,
       errors.ContainsError(bssl::cert_errors::kDeadlineExceeded) ||
       errors.ContainsError(bssl::cert_errors::kIterationLimitExceeded) ||
       errors.ContainsError(kChromeRootConstraintsFailed)) {
+    *cert_status |= CERT_STATUS_AUTHORITY_INVALID;
+  }
+
+  if (errors.ContainsError(bssl::cert_errors::kMtcLandmarkNotRecognized)) {
+    // TODO(crbug.com/452986180): actually add the new error statuses.
+    *cert_status |= CERT_STATUS_AUTHORITY_INVALID;
+  }
+
+  if (errors.ContainsError(
+          bssl::cert_errors::kMtcUnacceptableCosignatureVerificationResult)) {
+    // TODO(crbug.com/452986180): actually add the new error statuses.
     *cert_status |= CERT_STATUS_AUTHORITY_INVALID;
   }
 
@@ -1423,8 +1580,8 @@ bssl::CertPathBuilder::Result TryBuildPath(
   }
 
   PathBuilderDelegateImpl path_builder_delegate(
-      hostname, crl_set, ct_verifier, ct_policy_enforcer, require_ct_delegate,
-      net_fetcher, verification_type, flags, trust_store,
+      *target, hostname, crl_set, ct_verifier, ct_policy_enforcer,
+      require_ct_delegate, net_fetcher, verification_type, flags, trust_store,
       additional_constraints, ocsp_response, sct_list, ev_metadata, deadline,
       current_time, checked_revocation, net_log);
 
@@ -1483,20 +1640,49 @@ int AssignVerifyResult(
   const bssl::CertPathBuilderResultPath& partial_path =
       *best_path_possibly_invalid;
 
-  AppendPublicKeyHashes(partial_path, &verify_result->public_key_hashes);
+  if (PathBuilderDelegateDataImpl* delegate_data =
+          PathBuilderDelegateDataImpl::Get(partial_path)) {
+    verify_result->ocsp_result = delegate_data->stapled_ocsp_verify_result;
+    verify_result->scts = std::move(delegate_data->scts);
+    verify_result->policy_compliance = delegate_data->ct_policy_compliance;
+    verify_result->ct_requirement_status = delegate_data->ct_requirement_status;
+    verify_result->public_key_hashes =
+        std::move(delegate_data->public_key_hashes);
+    verify_result->is_issued_by_known_root =
+        delegate_data->is_issued_by_known_root;
+    delegate_data->delegate_data_is_invalidated = true;
+    base::UmaHistogramEnumeration("Net.CertVerifier.CTRequirementStatus",
+                                  verify_result->ct_requirement_status);
+  } else {
+    verify_result->public_key_hashes = CalculatePublicKeyHashes(partial_path);
+    verify_result->is_issued_by_known_root =
+        trust_store->IsPathIssuedByKnownRoot(partial_path);
+  }
 
   bool path_is_valid = partial_path.IsValid();
 
+#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
   const bssl::ParsedCertificate* trusted_cert = partial_path.GetTrustedCert();
   if (trusted_cert) {
-    if (partial_path.trust_anchor.MTCAnchor()) {
-      verify_result->is_issued_by_known_root = trust_store->IsKnownMtcAnchor(
-          partial_path.trust_anchor.MTCAnchor().get());
-    } else {
-      verify_result->is_issued_by_known_root =
-          trust_store->IsKnownRoot(trusted_cert);
+    // crs_root_id should only be set when the Chrome Root Store is being used,
+    // which is true when chrome_root_store_version is non-zero.
+    if (trust_store->chrome_root_store_version()) {
+      std::optional<int32_t> crs_root_id =
+          trust_store->GetCrsRootIdForCert(&partial_path);
+      if (crs_root_id.has_value()) {
+        verify_result->crs_root_id = crs_root_id;
+      } else {
+        // If CRS was used but the return was nullopt, it either means this is
+        // a privately trusted root, or that the root store just didn't have an
+        // id set for this anchor.
+        verify_result->crs_root_id =
+            verify_result->is_issued_by_known_root
+                ? CertVerifyResult::kCrsRootIdUnknownId
+                : CertVerifyResult::kCrsRootIdPrivatelyTrustedRoot;
+      }
     }
   }
+#endif
 
   if (path_is_valid && (verification_type == VerificationType::kEV)) {
     verify_result->cert_status |= CERT_STATUS_IS_EV;
@@ -1523,15 +1709,6 @@ int AssignVerifyResult(
   if (!path_is_valid) {
     VLOG(1) << "CertVerifyProcBuiltin for " << hostname << " failed:\n"
             << partial_path.errors.ToDebugString(partial_path.certs);
-  }
-
-  const PathBuilderDelegateDataImpl* delegate_data =
-      PathBuilderDelegateDataImpl::Get(partial_path);
-  if (delegate_data) {
-    verify_result->ocsp_result = delegate_data->stapled_ocsp_verify_result;
-    verify_result->scts = std::move(delegate_data->scts);
-    verify_result->policy_compliance = delegate_data->ct_policy_compliance;
-    verify_result->ct_requirement_status = delegate_data->ct_requirement_status;
   }
 
   if (IsCertStatusError(verify_result->cert_status)) {
@@ -1562,12 +1739,16 @@ void CertVerifyProcBuiltin::LogChromeRootStoreVersion(
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
   int64_t chrome_root_store_version =
       system_trust_store_->chrome_root_store_version();
+  std::optional<base::Time> signer_set_timestamp =
+      system_trust_store_->signer_set_timestamp();
   std::optional<base::Time> mtc_metadata_update_time =
       system_trust_store_->mtc_metadata_update_time();
-  if (chrome_root_store_version != 0 || mtc_metadata_update_time.has_value()) {
+  if (chrome_root_store_version != 0 || signer_set_timestamp.has_value() ||
+      mtc_metadata_update_time.has_value()) {
     net_log.AddEvent(
         NetLogEventType::CERT_VERIFY_PROC_CHROME_ROOT_STORE_VERSION, [&] {
           return NetLogChromeRootStoreVersion(chrome_root_store_version,
+                                              signer_set_timestamp,
                                               mtc_metadata_update_time);
         });
   }
@@ -1728,6 +1909,10 @@ int CertVerifyProcBuiltin::VerifyInternal(X509Certificate* input_cert,
     LogNameNormalizationMetrics(".Builtin", verify_result->verified_cert.get(),
                                 verify_result->is_issued_by_known_root);
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+    if (verify_result->crs_root_id.has_value()) {
+      base::UmaHistogramSparse("Net.Certificate.TrustAnchor2.Verify",
+                               verify_result->crs_root_id.value());
+    }
     if (base::FeatureList::IsEnabled(features::kVerifyQWACs)) {
       MaybeVerify1QWAC(best_path_possibly_invalid,
                        cur_attempt.use_system_time
@@ -1965,8 +2150,8 @@ int CertVerifyProcBuiltin::Verify2QwacInternal(
     }
     verify_result->verified_cert =
         CreateVerifiedCertChain(input_cert, *best_path_possibly_invalid);
-    AppendPublicKeyHashes(*best_path_possibly_invalid,
-                          &verify_result->public_key_hashes);
+    verify_result->public_key_hashes =
+        CalculatePublicKeyHashes(*best_path_possibly_invalid);
     MapPathBuilderErrorsToCertStatus(best_path_possibly_invalid->errors,
                                      &verify_result->cert_status);
   }

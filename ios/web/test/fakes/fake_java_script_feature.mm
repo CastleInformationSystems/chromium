@@ -5,6 +5,7 @@
 #import "ios/web/test/fakes/fake_java_script_feature.h"
 
 #import "base/time/time.h"
+#import "ios/web/public/web_state.h"
 
 namespace web {
 
@@ -74,26 +75,46 @@ FakeJavaScriptFeature::FakeJavaScriptFeature(ContentWorld content_world)
     : FakeJavaScriptFeature(content_world, OriginFilter::kPublic) {}
 FakeJavaScriptFeature::~FakeJavaScriptFeature() = default;
 
-void FakeJavaScriptFeature::ReplaceDivContents(WebFrame* web_frame) {
-  CallJavaScriptFunction(web_frame, kScriptReplaceDivContents, {});
+bool FakeJavaScriptFeature::ReplaceDivContents(WebFrame* web_frame) {
+  return CallJavaScriptFunction(web_frame, kScriptReplaceDivContents, {});
 }
 
-void FakeJavaScriptFeature::ReplyWithPostMessage(
+bool FakeJavaScriptFeature::ReplyWithPostMessage(
     WebFrame* web_frame,
     const base::ListValue& parameters) {
   if (reply_to_messages_) {
-    CallJavaScriptFunction(web_frame, kScriptReplyWithPostMessageAndPostReply,
-                           parameters);
+    return CallJavaScriptFunction(
+        web_frame, kScriptReplyWithPostMessageAndPostReply, parameters);
   } else {
-    CallJavaScriptFunction(web_frame, kScriptReplyWithPostMessage, parameters);
+    return CallJavaScriptFunction(web_frame, kScriptReplyWithPostMessage,
+                                  parameters);
   }
 }
 
-void FakeJavaScriptFeature::GetErrorCount(
+bool FakeJavaScriptFeature::GetErrorCount(
     WebFrame* web_frame,
     base::OnceCallback<void(const base::Value*)> callback) {
-  CallJavaScriptFunction(web_frame, kGetErrorCount, {}, std::move(callback),
-                         base::Seconds(kGetErrorCountTimeout));
+  return CallJavaScriptFunction(web_frame, kGetErrorCount, {},
+                                std::move(callback),
+                                base::Seconds(kGetErrorCountTimeout));
+}
+
+bool FakeJavaScriptFeature::CallAsyncSum(
+    WebFrame* web_frame,
+    int a,
+    int b,
+    ExecuteJavaScriptCallbackWithError callback) {
+  base::DictValue parameters;
+  parameters.Set("a", a);
+  parameters.Set("b", b);
+  return CallAsyncJavaScriptFunction(web_frame,
+                                     "javaScriptFeatureTest.asyncSum",
+                                     parameters, std::move(callback));
+}
+
+bool FakeJavaScriptFeature::ExecuteScript(WebFrame* web_frame,
+                                          const FeatureScript& feature_script) {
+  return ExecuteFeatureScript(web_frame, feature_script);
 }
 
 std::optional<std::string> FakeJavaScriptFeature::GetScriptMessageHandlerName()
@@ -116,8 +137,8 @@ void FakeJavaScriptFeature::SetResponseToNextMessage(std::string response) {
 void FakeJavaScriptFeature::ScriptMessageReceived(
     WebState* web_state,
     const ScriptMessage& message) {
-  last_received_web_state_ = web_state;
-  last_received_message_ = std::make_unique<const ScriptMessage>(message);
+  last_received_web_state_ = web_state->GetWeakPtr();
+  SetLastReceivedMessage(message);
   received_message_count_++;
 }
 
@@ -125,8 +146,8 @@ void FakeJavaScriptFeature::ScriptMessageReceivedWithReply(
     WebState* web_state,
     const ScriptMessage& message,
     ScriptMessageReplyCallback callback) {
-  last_received_web_state_ = web_state;
-  last_received_message_ = std::make_unique<const ScriptMessage>(message);
+  last_received_web_state_ = web_state->GetWeakPtr();
+  SetLastReceivedMessage(message);
   received_message_count_++;
 
   if (response_to_next_message_) {
@@ -136,6 +157,14 @@ void FakeJavaScriptFeature::ScriptMessageReceivedWithReply(
   } else {
     std::move(callback).Run(nullptr, @"Error");
   }
+}
+
+void FakeJavaScriptFeature::SetLastReceivedMessage(
+    const ScriptMessage& message) {
+  last_received_message_ = std::make_unique<const ScriptMessage>(
+      std::make_unique<base::Value>(message.legacy_body()->Clone()),
+      message.is_user_interacting(), message.is_main_frame(),
+      message.request_url(), message.security_origin());
 }
 
 }  // namespace web

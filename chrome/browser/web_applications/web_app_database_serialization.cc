@@ -21,7 +21,6 @@
 #include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/pickle.h"
 #include "base/strings/string_util.h"
@@ -29,10 +28,10 @@
 #include "base/types/expected.h"
 #include "build/build_config.h"
 #include "chrome/browser/web_applications/generated_icon_fix_util.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_integrity_block_data.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolation_data.h"
 #include "chrome/browser/web_applications/model/app_installed_by.h"
 #include "chrome/browser/web_applications/model/display_override.h"
+#include "chrome/browser/web_applications/model/integrity_block_data.h"
+#include "chrome/browser/web_applications/model/isolation_data.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/proto/web_app_launch_handler.pb.h"
@@ -63,6 +62,7 @@
 #include "services/network/public/cpp/permissions_policy/origin_with_possible_wildcards.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/manifest/manifest.h"
+#include "third_party/blink/public/common/manifest/manifest_util.h"
 #include "third_party/blink/public/common/safe_url_pattern.h"
 #include "third_party/protobuf/src/google/protobuf/repeated_ptr_field.h"
 #include "url/gurl.h"
@@ -70,7 +70,7 @@
 
 // TODO(crbug.com/441959098): Consider removing chromeos includes.
 #if BUILDFLAG(IS_CHROMEOS)
-#include "ash/webui/system_apps/public/system_web_app_type.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_data.h"
 #endif
 
@@ -323,7 +323,7 @@ void IsolationDataLocationToProto(const IsolatedWebAppStorageLocation& location,
                 FilePathToProto(bundle.path()));
           },
           [&proto](const IwaStorageProxy& proxy) {
-            DCHECK(!proxy.proxy_url().opaque());
+            CHECK(!proxy.proxy_url().opaque(), base::NotFatalUntil::M162);
             proto->mutable_proxy()->set_proxy_url(
                 proxy.proxy_url().Serialize());
           },
@@ -408,7 +408,7 @@ std::unique_ptr<WebApp> ParseWebAppProto(
     return nullptr;
   }
 
-  const sync_pb::WebAppSpecifics& sync_data = proto.sync_data();
+  sync_pb::WebAppSpecifics sync_data(proto.sync_data());
 
   if (!sync_data.has_start_url()) {
     RecordProtoParseResult(ProtoParseResult::kNoStartUrlInSyncData);
@@ -425,12 +425,12 @@ std::unique_ptr<WebApp> ParseWebAppProto(
   }
 
   if (sync_data.has_migrated_from_manifest_id()) {
-    webapps::ManifestId migrated_from_manifest_id(
-        sync_data.migrated_from_manifest_id());
-    if (!migrated_from_manifest_id.is_valid()) {
+    std::optional<webapps::ManifestId> manifest_id =
+          webapps::ManifestId::Create(sync_data.migrated_from_manifest_id());
+    if (!manifest_id.has_value()) {
       RecordProtoParseResult(ProtoParseResult::kMigratedFromManifestIdInvalid);
       DLOG(ERROR) << "WebApp sync proto migrated from manifest id parse error "
-                  << migrated_from_manifest_id.possibly_invalid_spec();
+                  << sync_data.migrated_from_manifest_id();
       return nullptr;
     }
   }
@@ -499,13 +499,19 @@ std::unique_ptr<WebApp> ParseWebAppProto(
     return nullptr;
   }
 
+  if (start_url.spec() != sync_data.start_url()) {
+    sync_data.clear_start_url();
+    sync_data.set_start_url(start_url.spec());
+  }
+  if (scope.spec() != sync_data.scope()) {
+    sync_data.clear_scope();
+    sync_data.set_scope(scope.spec());
+  }
+
   std::unique_ptr<WebApp> web_app = std::make_unique<WebApp>(sync_data);
   if (proto.has_parent_app_id()) {
     web_app->SetParentAppId(proto.parent_app_id());
   }
-
-  web_app->SetStartUrl(start_url);
-  web_app->SetScope(scope);
 
   if (!sync_data.has_user_display_mode_cros() &&
       !sync_data.has_user_display_mode_default()) {
@@ -690,8 +696,11 @@ std::unique_ptr<WebApp> ParseWebAppProto(
         syncer::ProtoTimeToTime(proto.last_badging_time()));
   }
   if (proto.has_last_launch_time()) {
-    web_app->SetLastLaunchTime(
-        syncer::ProtoTimeToTime(proto.last_launch_time()));
+    base::Time last_launch_time =
+        syncer::ProtoTimeToTime(proto.last_launch_time());
+    if (!last_launch_time.is_null()) {
+      web_app->SetLastLaunchTime(std::move(last_launch_time));
+    }
   }
   if (proto.has_latest_install_source()) {
     int install_source = proto.latest_install_source();
@@ -778,6 +787,13 @@ std::unique_ptr<WebApp> ParseWebAppProto(
                     << file_handler.action;
         return nullptr;
       }
+      // System Web Apps on ChromeOS (e.g. Files app) construct extension-only
+      // file handlers in C++ with an empty `mime_type` (`""`), so only validate
+      // non-empty MIME types when deserializing from the database.
+      if (!accept_entry_proto.mimetype().empty() &&
+          !blink::IsValidFileHandlerMimeType(accept_entry_proto.mimetype())) {
+        continue;
+      }
       apps::FileHandler::AcceptEntry accept_entry;
       accept_entry.mime_type = accept_entry_proto.mimetype();
       for (const auto& file_extension : accept_entry_proto.file_extensions()) {
@@ -792,14 +808,9 @@ std::unique_ptr<WebApp> ParseWebAppProto(
       file_handler.accept.push_back(std::move(accept_entry));
     }
 
-    std::optional<std::vector<apps::IconInfo>> file_handler_icon_infos =
-        ParseAppIconInfos("WebApp", file_handler_proto.downloaded_icons());
-    if (!file_handler_icon_infos) {
-      RecordProtoParseResult(ProtoParseResult::kInvalidIconsInFileHandler);
-      // ParseAppIconInfos() reports any errors.
-      return nullptr;
+    if (file_handler_proto.accept_size() > 0 && file_handler.accept.empty()) {
+      continue;
     }
-    file_handler.downloaded_icons = std::move(file_handler_icon_infos.value());
 
     file_handlers.push_back(std::move(file_handler));
   }
@@ -932,7 +943,7 @@ std::unique_ptr<WebApp> ParseWebAppProto(
     shortcuts_menu_icons_sizes.push_back(std::move(icon_sizes));
   }
   // Due to the bitmaps possibly being not populated (see
-  // https://crbug.com/1427444), we just have empty bitmap data in that case.
+  // https://crbug.com/40899887), we just have empty bitmap data in that case.
   while (shortcuts_menu_icons_sizes.size() < shortcut_menu_item_size) {
     shortcuts_menu_icons_sizes.emplace_back();
   }
@@ -1082,6 +1093,14 @@ std::unique_ptr<WebApp> ParseWebAppProto(
   }
   web_app->SetValidatedScopeExtensions(std::move(valid_scope_extensions));
 
+  if (proto.has_origin_association_last_validation_check_time()) {
+    base::Time time = syncer::ProtoTimeToTime(
+        proto.origin_association_last_validation_check_time());
+    if (!time.is_null()) {
+      web_app->SetOriginAssociationLastValidationCheckTime(std::move(time));
+    }
+  }
+
   if (proto.has_lock_screen_start_url()) {
     web_app->SetLockScreenStartUrl(GURL(proto.lock_screen_start_url()));
   }
@@ -1195,6 +1214,7 @@ std::unique_ptr<WebApp> ParseWebAppProto(
       return nullptr;
     }
 
+    bool isolation_location_dev_mode = location->dev_mode();
     auto isolation_data_builder =
         IsolationData::Builder(*std::move(location), *std::move(iwa_version));
 
@@ -1218,7 +1238,7 @@ std::unique_ptr<WebApp> ParseWebAppProto(
             << pending_location.error();
         return nullptr;
       }
-      if (pending_location->dev_mode() != location->dev_mode()) {
+      if (pending_location->dev_mode() != isolation_location_dev_mode) {
         RecordProtoParseResult(
             ProtoParseResult::kDevModeMismatchInIsolationData);
         DLOG(ERROR) << "WebApp proto isolation_data.pending_update_info "
@@ -1242,10 +1262,9 @@ std::unique_ptr<WebApp> ParseWebAppProto(
         return nullptr;
       }
 
-      std::optional<IsolatedWebAppIntegrityBlockData>
-          pending_integrity_block_data;
+      std::optional<IntegrityBlockData> pending_integrity_block_data;
       if (pending_update_info_proto.has_integrity_block_data()) {
-        auto result = IsolatedWebAppIntegrityBlockData::FromProto(
+        auto result = IntegrityBlockData::FromProto(
             pending_update_info_proto.integrity_block_data());
         if (!result.has_value()) {
           RecordProtoParseResult(
@@ -1266,7 +1285,7 @@ std::unique_ptr<WebApp> ParseWebAppProto(
     }
 
     if (proto.isolation_data().has_integrity_block_data()) {
-      auto result = IsolatedWebAppIntegrityBlockData::FromProto(
+      auto result = IntegrityBlockData::FromProto(
           proto.isolation_data().integrity_block_data());
       if (!result.has_value()) {
         RecordProtoParseResult(ProtoParseResult::kInvalidIntegrityBlockData);
@@ -1528,17 +1547,18 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
 
   // Required fields:
   const GURL start_url = web_app.start_url();
-  DCHECK(start_url.is_valid());
+  CHECK(start_url.is_valid(), base::NotFatalUntil::M162);
 
-  DCHECK(!web_app.app_id().empty());
-  DCHECK(web_app.manifest_id().is_valid());
+  CHECK(!web_app.app_id().empty(), base::NotFatalUntil::M162);
+  CHECK(web_app.manifest_id().is_valid(), base::NotFatalUntil::M162);
 
   // Set sync data to sync proto.
   *(local_data->mutable_sync_data()) = web_app.sync_proto();
 
   local_data->set_name(web_app.untranslated_name());
 
-  DCHECK(!web_app.sources_.empty() || web_app.is_uninstalling());
+  CHECK(!web_app.sources_.empty() || web_app.is_uninstalling(),
+        base::NotFatalUntil::M162);
   local_data->mutable_sources()->set_system(
       web_app.sources_.Has(WebAppManagement::kSystem));
   local_data->mutable_sources()->set_policy(
@@ -1606,9 +1626,9 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
     local_data->set_last_badging_time(
         syncer::TimeToProtoTime(web_app.last_badging_time()));
   }
-  if (!web_app.last_launch_time().is_null()) {
+  if (web_app.last_launch_time().has_value()) {
     local_data->set_last_launch_time(
-        syncer::TimeToProtoTime(web_app.last_launch_time()));
+        syncer::TimeToProtoTime(*web_app.last_launch_time()));
   }
   if (!web_app.first_install_time().is_null()) {
     local_data->set_first_install_time(
@@ -1677,7 +1697,7 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
   for (const auto& file_handler : web_app.file_handlers()) {
     proto::WebAppFileHandler* file_handler_proto =
         local_data->add_file_handlers();
-    DCHECK(file_handler.action.is_valid());
+    CHECK(file_handler.action.is_valid(), base::NotFatalUntil::M162);
     file_handler_proto->set_action(file_handler.action.spec());
     file_handler_proto->set_display_name(
         base::UTF16ToUTF8(file_handler.display_name));
@@ -1692,11 +1712,6 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
       for (const auto& file_extension : accept_entry.file_extensions) {
         accept_entry_proto->add_file_extensions(file_extension);
       }
-    }
-
-    for (const apps::IconInfo& icon_info : file_handler.downloaded_icons) {
-      *(file_handler_proto->add_downloaded_icons()) =
-          AppIconInfoToSyncProto(icon_info);
     }
   }
 
@@ -1756,7 +1771,7 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
             break;
         }
 
-        DCHECK(!icon_info.url.is_empty());
+        CHECK(!icon_info.url.is_empty(), base::NotFatalUntil::M162);
         shortcut_icon_info_proto->set_url(icon_info.url.spec());
         shortcut_icon_info_proto->set_size_in_px(icon_info.square_size_px);
       }
@@ -1781,7 +1796,7 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
 
   for (const auto& additional_search_term : web_app.additional_search_terms()) {
     // Additional search terms should be sanitized before being added here.
-    DCHECK(!additional_search_term.empty());
+    CHECK(!additional_search_term.empty(), base::NotFatalUntil::M162);
     local_data->add_additional_search_terms(additional_search_term);
   }
 
@@ -1794,13 +1809,13 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
 
   for (const auto& allowed_launch_protocols :
        web_app.allowed_launch_protocols()) {
-    DCHECK(!allowed_launch_protocols.empty());
+    CHECK(!allowed_launch_protocols.empty(), base::NotFatalUntil::M162);
     local_data->add_allowed_launch_protocols(allowed_launch_protocols);
   }
 
   for (const auto& disallowed_launch_protocols :
        web_app.disallowed_launch_protocols()) {
-    DCHECK(!disallowed_launch_protocols.empty());
+    CHECK(!disallowed_launch_protocols.empty(), base::NotFatalUntil::M162);
     local_data->add_disallowed_launch_protocols(disallowed_launch_protocols);
   }
 
@@ -1821,6 +1836,12 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
     scope_extension_proto->set_scope(valid_extension.scope.spec());
     scope_extension_proto->set_has_origin_wildcard(
         valid_extension.has_origin_wildcard);
+  }
+
+  if (web_app.origin_association_last_validation_check_time().has_value()) {
+    local_data->set_origin_association_last_validation_check_time(
+        syncer::TimeToProtoTime(
+            *web_app.origin_association_last_validation_check_time()));
   }
 
   if (web_app.lock_screen_start_url().is_valid()) {
@@ -1861,11 +1882,11 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
       management_config_proto->set_is_placeholder(
           external_config.is_placeholder);
       for (const auto& url : external_config.install_urls) {
-        DCHECK(url.is_valid());
+        CHECK(url.is_valid(), base::NotFatalUntil::M162);
         management_config_proto->add_install_urls(url.spec());
       }
       for (const auto& policy_id : external_config.additional_policy_ids) {
-        DCHECK(!policy_id.empty());
+        CHECK(!policy_id.empty(), base::NotFatalUntil::M162);
         management_config_proto->add_additional_policy_ids(policy_id);
       }
     }
@@ -1938,8 +1959,7 @@ std::unique_ptr<proto::WebApp> WebAppToProto(const WebApp& web_app) {
           mutable_data->mutable_pending_update_info();
 
       CHECK_EQ(isolation_data.location().dev_mode(),
-               pending_update_info.location.dev_mode(),
-               base::NotFatalUntil::M138)
+               pending_update_info.location.dev_mode())
           << "IsolationData dev_mode mismatch between current location and "
              "pending update location during serialization.";
 

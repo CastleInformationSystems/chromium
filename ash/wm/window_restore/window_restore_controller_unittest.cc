@@ -5,6 +5,7 @@
 #include "ash/wm/window_restore/window_restore_controller.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "ash/accelerators/accelerator_controller_impl.h"
 #include "ash/app_list/app_list_controller_impl.h"
@@ -29,6 +30,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "chromeos/ui/base/app_types.h"
 #include "chromeos/ui/base/window_properties.h"
@@ -44,6 +46,8 @@
 #include "ui/wm/core/window_util.h"
 
 namespace ash {
+
+using chromeos::AppType;
 
 namespace {
 
@@ -80,13 +84,14 @@ class WindowRestoreControllerTest : public AshTestBase,
   ~WindowRestoreControllerTest() override = default;
 
   // Returns the number of times |window| has been saved to file since the last
-  // ResetSaveWindowsCount call.
-  int GetSaveWindowsCount(aura::Window* window) const {
+  // reset, and resets the count to 0.
+  int GetSaveWindowsCountAndReset(aura::Window* window) {
     const int32_t restore_window_id =
         window->GetProperty(app_restore::kRestoreWindowIdKey);
     if (!fake_window_restore_file_.contains(restore_window_id))
       return 0;
-    return fake_window_restore_file_.at(restore_window_id).call_count;
+    return std::exchange(
+        fake_window_restore_file_.at(restore_window_id).call_count, 0);
   }
 
   // Returns the total number of saves since the last ResetSaveWindowsCount
@@ -143,7 +148,7 @@ class WindowRestoreControllerTest : public AshTestBase,
                        WindowTreeHostManager::GetPrimaryDisplayId(),
                        /*desk_id=*/1);
     return CreateTestWindowRestoredWidgetFromRestoreId(
-        restore_window_id, chromeos::AppType::BROWSER,
+        restore_window_id, AppType::BROWSER,
         /*is_taskless_arc_app=*/false);
   }
 
@@ -152,7 +157,7 @@ class WindowRestoreControllerTest : public AshTestBase,
   // matches `restore_window_id`.
   views::Widget* CreateTestWindowRestoredWidgetFromRestoreId(
       int32_t restore_window_id,
-      chromeos::AppType app_type,
+      AppType app_type,
       bool is_taskless_arc_app) {
     if (!fake_window_restore_file_.contains(restore_window_id))
       return nullptr;
@@ -202,7 +207,7 @@ class WindowRestoreControllerTest : public AshTestBase,
   views::Widget* CreateTestWindowRestoredWidgetFromRestoreId(
       int32_t restore_window_id) {
     return CreateTestWindowRestoredWidgetFromRestoreId(
-        restore_window_id, chromeos::AppType::BROWSER,
+        restore_window_id, AppType::BROWSER,
         /*is_taskless_arc_app=*/false);
   }
 
@@ -274,9 +279,8 @@ class WindowRestoreControllerTest : public AshTestBase,
 
   // aura::EnvObserver:
   void OnWindowInitialized(aura::Window* window) override {
-    std::vector<chromeos::AppType> kSupportedAppTypes = {
-        chromeos::AppType::BROWSER, chromeos::AppType::CHROME_APP,
-        chromeos::AppType::ARC_APP};
+    std::vector<AppType> kSupportedAppTypes = {
+        AppType::BROWSER, AppType::CHROME_APP, AppType::ARC_APP};
     if (!std::ranges::contains(kSupportedAppTypes,
                                window->GetProperty(chromeos::kAppTypeKey))) {
       return;
@@ -318,10 +322,8 @@ class WindowRestoreControllerTest : public AshTestBase,
 // Tests window save with setting on or off.
 TEST_F(WindowRestoreControllerTest, WindowSaveDisabled) {
   auto account_id = Shell::Get()->session_controller()->GetActiveAccountId();
-  auto window1 =
-      CreateAppWindow(gfx::Rect(600, 600), chromeos::AppType::BROWSER);
-  auto window2 =
-      CreateAppWindow(gfx::Rect(600, 600), chromeos::AppType::BROWSER);
+  auto window1 = CreateWindowWithAppType(AppType::BROWSER, {600, 600});
+  auto window2 = CreateWindowWithAppType(AppType::BROWSER, {600, 600});
   ResetSaveWindowsCount();
 
   // Disable window restore.
@@ -334,45 +336,44 @@ TEST_F(WindowRestoreControllerTest, WindowSaveDisabled) {
   // user preference off.
   window1_state->Minimize();
   window2_state->Minimize();
-  EXPECT_EQ(0, GetSaveWindowsCount(window1.get()));
-  EXPECT_EQ(0, GetSaveWindowsCount(window2.get()));
+  EXPECT_EQ(0, GetSaveWindowsCountAndReset(window1.get()));
+  EXPECT_EQ(0, GetSaveWindowsCountAndReset(window2.get()));
 
   // Enable window restore.
   app_restore::AppRestoreInfo::GetInstance()->SetRestorePref(account_id, true);
 
   // Setting the user preference to true should trigger window save
   // immediately.
-  EXPECT_EQ(1, GetSaveWindowsCount(window1.get()));
-  EXPECT_EQ(1, GetSaveWindowsCount(window2.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window1.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window2.get()));
 }
 
 // Tests that data gets saved when changing a window's window state.
 TEST_F(WindowRestoreControllerTest, WindowStateChanged) {
-  auto window =
-      CreateAppWindow(gfx::Rect(600, 600), chromeos::AppType::BROWSER);
+  auto window = CreateWindowWithAppType(AppType::BROWSER, {600, 600});
   ResetSaveWindowsCount();
 
   auto* window_state = WindowState::Get(window.get());
   window_state->Minimize();
-  EXPECT_EQ(1, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 
   window_state->Unminimize();
-  EXPECT_EQ(2, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 
   window_state->Activate();
-  EXPECT_EQ(3, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 
-  // Maximize and restore will invoke two calls to SaveWindows because
+  // Maximize, restore and snap will invoke two calls to SaveWindows because
   // their animations also change the bounds of the window. The actual writing
   // to the database is throttled, so this is ok.
   window_state->Maximize();
-  EXPECT_EQ(5, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(2, GetSaveWindowsCountAndReset(window.get()));
 
   window_state->Restore();
-  EXPECT_EQ(7, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(2, GetSaveWindowsCountAndReset(window.get()));
 
   PerformAcceleratorAction(AcceleratorAction::kWindowCycleSnapLeft, {});
-  EXPECT_EQ(8, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(2, GetSaveWindowsCountAndReset(window.get()));
 }
 
 // Tests that data gets saved when moving a window to another desk.
@@ -382,8 +383,7 @@ TEST_F(WindowRestoreControllerTest, WindowMovedDesks) {
   ASSERT_EQ(0, desks_controller->GetDeskIndex(
                    desks_controller->GetTargetActiveDesk()));
 
-  auto window =
-      CreateAppWindow(gfx::Rect(200, 200), chromeos::AppType::BROWSER);
+  auto window = CreateWindowWithAppType(AppType::BROWSER, {200, 200});
   aura::Window* previous_parent = window->parent();
   ResetSaveWindowsCount();
 
@@ -393,7 +393,7 @@ TEST_F(WindowRestoreControllerTest, WindowMovedDesks) {
       AcceleratorAction::kDesksMoveActiveItemRight,
       {ui::VKEY_OEM_6, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN});
   ASSERT_NE(previous_parent, window->parent());
-  EXPECT_EQ(1, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 }
 
 // Tests that data gets saved correctly when assigning a window to all desks.
@@ -403,14 +403,13 @@ TEST_F(WindowRestoreControllerTest, AssignToAllDesks) {
   ASSERT_EQ(0, desks_controller->GetDeskIndex(
                    desks_controller->GetTargetActiveDesk()));
 
-  auto window =
-      CreateAppWindow(gfx::Rect(100, 100), chromeos::AppType::BROWSER);
+  auto window = CreateWindowWithAppType(AppType::BROWSER, {100, 100});
   ResetSaveWindowsCount();
 
   // Assign |window| to all desks. This should trigger a save.
   window->SetProperty(aura::client::kWindowWorkspaceKey,
                       aura::client::kWindowWorkspaceVisibleOnAllWorkspaces);
-  EXPECT_EQ(1, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 
   // An all desks window should have a populated `desk_id` but not `desk_guid`.
   std::optional<app_restore::WindowInfo> window_info =
@@ -423,7 +422,7 @@ TEST_F(WindowRestoreControllerTest, AssignToAllDesks) {
   // Unassign |window| from all desks. This should trigger a save.
   window->SetProperty(aura::client::kWindowWorkspaceKey,
                       aura::client::kWindowWorkspaceUnassignedWorkspace);
-  EXPECT_EQ(2, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 
   // A non-all desks window should not have a populated `desk_id`.
   std::optional<app_restore::WindowInfo> window_info2 =
@@ -437,8 +436,7 @@ TEST_F(WindowRestoreControllerTest, AssignToAllDesks) {
 TEST_F(WindowRestoreControllerTest, WindowMovedDisplay) {
   UpdateDisplay("800x700,801+0-800x700");
 
-  auto window =
-      CreateAppWindow(gfx::Rect(50, 50, 200, 200), chromeos::AppType::BROWSER);
+  auto window = CreateWindowWithAppType(AppType::BROWSER, {50, 50, 200, 200});
   ResetSaveWindowsCount();
 
   // Move the window to the next display. Test that we save the window in
@@ -447,13 +445,12 @@ TEST_F(WindowRestoreControllerTest, WindowMovedDisplay) {
                            {});
   ASSERT_TRUE(
       gfx::Rect(801, 0, 800, 800).Contains(window->GetBoundsInScreen()));
-  EXPECT_EQ(1, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 }
 
 // Tests that data gets saved when dragging a window.
 TEST_F(WindowRestoreControllerTest, WindowDragged) {
-  auto window =
-      CreateAppWindow(gfx::Rect(400, 400), chromeos::AppType::BROWSER);
+  auto window = CreateWindowWithAppType(AppType::BROWSER, {400, 400});
   ResetSaveWindowsCount();
 
   // Test that even if we move n times, we will only save to file once.
@@ -465,7 +462,7 @@ TEST_F(WindowRestoreControllerTest, WindowDragged) {
     event_generator->MoveMouseBy(15, 15);
   event_generator->ReleaseLeftButton();
 
-  EXPECT_EQ(1, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 }
 
 TEST_F(WindowRestoreControllerTest, TabletModeChange) {
@@ -477,10 +474,8 @@ TEST_F(WindowRestoreControllerTest, TabletModeChange) {
   TabletModeControllerTestApi().LeaveTabletMode();
   EXPECT_EQ(0, GetTotalSaveWindowsCount());
 
-  auto window1 =
-      CreateAppWindow(gfx::Rect(400, 400), chromeos::AppType::BROWSER);
-  auto window2 =
-      CreateAppWindow(gfx::Rect(400, 400), chromeos::AppType::BROWSER);
+  auto window1 = CreateWindowWithAppType(AppType::BROWSER, {400, 400});
+  auto window2 = CreateWindowWithAppType(AppType::BROWSER, {400, 400});
   ResetSaveWindowsCount();
 
   // Tests that we save each window when entering or exiting tablet mode. Due to
@@ -488,20 +483,19 @@ TEST_F(WindowRestoreControllerTest, TabletModeChange) {
   // etc.), we cannot determine exactly how many saves there will be, but there
   // should be more than one per window.
   TabletModeControllerTestApi().EnterTabletMode();
-  EXPECT_GT(GetSaveWindowsCount(window1.get()), 1);
-  EXPECT_GT(GetSaveWindowsCount(window2.get()), 1);
+  EXPECT_GT(GetSaveWindowsCountAndReset(window1.get()), 1);
+  EXPECT_GT(GetSaveWindowsCountAndReset(window2.get()), 1);
 
   ResetSaveWindowsCount();
   TabletModeControllerTestApi().LeaveTabletMode();
-  EXPECT_GT(GetSaveWindowsCount(window1.get()), 1);
-  EXPECT_GT(GetSaveWindowsCount(window2.get()), 1);
+  EXPECT_GT(GetSaveWindowsCountAndReset(window1.get()), 1);
+  EXPECT_GT(GetSaveWindowsCountAndReset(window2.get()), 1);
 }
 
 TEST_F(WindowRestoreControllerTest, DisplayAddRemove) {
   UpdateDisplay("800x700, 800x700");
 
-  auto window =
-      CreateAppWindow(gfx::Rect(800, 0, 400, 400), chromeos::AppType::BROWSER);
+  auto window = CreateWindowWithAppType(AppType::BROWSER, {800, 0, 400, 400});
   ResetSaveWindowsCount();
 
   const int64_t primary_id = WindowTreeHostManager::GetPrimaryDisplayId();
@@ -515,24 +509,21 @@ TEST_F(WindowRestoreControllerTest, DisplayAddRemove) {
   // window and activate it, resulting in a double save.
   std::vector<display::ManagedDisplayInfo> display_info_list;
   display_info_list.push_back(primary_info);
-  EXPECT_EQ(0, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(0, GetSaveWindowsCountAndReset(window.get()));
   display_manager()->OnNativeDisplaysChanged(display_info_list);
-  EXPECT_EQ(2, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(2, GetSaveWindowsCountAndReset(window.get()));
 
   // Reconnect the secondary display. PersistentWindowController will move the
   // window back to the secondary display, so a save should be triggered.
   display_info_list.push_back(second_info);
   display_manager()->OnNativeDisplaysChanged(display_info_list);
-  EXPECT_EQ(3, GetSaveWindowsCount(window.get()));
+  EXPECT_EQ(1, GetSaveWindowsCountAndReset(window.get()));
 }
 
 TEST_F(WindowRestoreControllerTest, Activation) {
-  auto window1 =
-      CreateAppWindow(gfx::Rect(400, 400), chromeos::AppType::BROWSER);
-  auto window2 =
-      CreateAppWindow(gfx::Rect(400, 400), chromeos::AppType::BROWSER);
-  auto window3 =
-      CreateAppWindow(gfx::Rect(400, 400), chromeos::AppType::BROWSER);
+  auto window1 = CreateWindowWithAppType(AppType::BROWSER, {400, 400});
+  auto window2 = CreateWindowWithAppType(AppType::BROWSER, {400, 400});
+  auto window3 = CreateWindowWithAppType(AppType::BROWSER, {400, 400});
   ResetSaveWindowsCount();
 
   // Tests that an activation will save once for each window.
@@ -554,19 +545,22 @@ TEST_F(WindowRestoreControllerTest, Activation) {
 TEST_F(WindowRestoreControllerTest, TestWindowRestoredWidget) {
   const int32_t kActivationIndex = 2;
   views::Widget* widget = CreateTestWindowRestoredWidget(kActivationIndex);
+  aura::Window* window = widget->GetNativeWindow();
   int32_t* activation_index =
-      widget->GetNativeWindow()->GetProperty(app_restore::kActivationIndexKey);
+      window->GetProperty(app_restore::kActivationIndexKey);
   ASSERT_TRUE(activation_index);
   EXPECT_EQ(kActivationIndex, *activation_index);
 
   // Since `widget` is the topmost window, it can be activated.
-  EXPECT_TRUE(wm::CanActivateWindow(widget->GetNativeWindow()));
+  EXPECT_TRUE(wm::CanActivateWindow(window));
   EXPECT_TRUE(widget->IsActive());
 
-  // Activation permissions are restored in a post task. Spin the run loop and
-  // verify.
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(wm::CanActivateWindow(widget->GetNativeWindow()));
+  // Window restore clears the launched-from-restore property in a post task so
+  // showing the widget does not steal activation during setup.
+  ASSERT_TRUE(base::test::RunUntil([window]() {
+    return !window->GetProperty(app_restore::kLaunchedFromAppRestoreKey);
+  }));
+  EXPECT_TRUE(wm::CanActivateWindow(window));
 }
 
 // Tests that widgets are restored to their proper stacking order, even if they
@@ -575,7 +569,7 @@ TEST_F(WindowRestoreControllerTest, Stacking) {
   // Create a window that is a child of the active desk's container.
   auto* desk_container = desks_util::GetActiveDeskContainerForRoot(
       Shell::Get()->GetPrimaryRootWindow());
-  auto non_restored_sibling = CreateTestWindow();
+  auto non_restored_sibling = CreateWindowWithAppType();
   EXPECT_THAT(desk_container->children(),
               ElementsAre(non_restored_sibling.get()));
 
@@ -754,8 +748,7 @@ TEST_F(WindowRestoreControllerTest, ClamshellFloatWindow) {
 TEST_F(WindowRestoreControllerTest, TabletFloatWindow) {
   TabletModeControllerTestApi().EnterTabletMode();
 
-  auto floated_window =
-      CreateAppWindow(gfx::Rect(600, 600), chromeos::AppType::BROWSER);
+  auto floated_window = CreateWindowWithAppType(AppType::BROWSER, {600, 600});
   PressAndReleaseKey(ui::VKEY_F, ui::EF_ALT_DOWN | ui::EF_COMMAND_DOWN);
   ASSERT_TRUE(WindowState::Get(floated_window.get())->IsFloated());
 
@@ -849,10 +842,8 @@ TEST_F(WindowRestoreControllerTest, TabletSplitviewWindow) {
   TabletModeControllerTestApi().EnterTabletMode();
 
   const gfx::Rect bounds(300, 300);
-  auto window1 =
-      CreateAppWindow(gfx::Rect(300, 300), chromeos::AppType::BROWSER);
-  auto window2 =
-      CreateAppWindow(gfx::Rect(300, 300), chromeos::AppType::BROWSER);
+  auto window1 = CreateWindowWithAppType(AppType::BROWSER, {300, 300});
+  auto window2 = CreateWindowWithAppType(AppType::BROWSER, {300, 300});
 
   auto* split_view_controller =
       SplitViewController::Get(Shell::GetPrimaryRootWindow());
@@ -979,16 +970,17 @@ TEST_F(WindowRestoreControllerTest, TabletToClamshell) {
 
   // The tablet mode window manager watches windows when they are added, then
   // tracks them when the window is shown. They must be resizable when tracked,
-  // so we use a views::test::TestWidgetBuilder instead of `CreateTestWindow()`,
-  // which would show the window before we can make it resizable.
+  // so we use a views::test::TestWidgetBuilder instead of
+  // `CreateWindowWithAppType()`, which would
+  // show the window before we can make it resizable.
   const gfx::Rect expected_bounds(300, 300);
-  views::Widget* widget = CreateWidgetBuilderWithDelegate()
-                              .SetBounds(expected_bounds)
-                              .SetContext(Shell::GetPrimaryRootWindow())
-                              .SetShow(false)
-                              .SetWindowProperty(chromeos::kAppTypeKey,
-                                                 chromeos::AppType::CHROME_APP)
-                              .BuildOwnedByNativeWidget();
+  views::Widget* widget =
+      CreateWidgetBuilderWithDelegate()
+          .SetBounds(expected_bounds)
+          .SetContext(Shell::GetPrimaryRootWindow())
+          .SetShow(false)
+          .SetWindowProperty(chromeos::kAppTypeKey, AppType::CHROME_APP)
+          .BuildOwnedByNativeWidget();
   SetResizable(widget);
   widget->Show();
 
@@ -1121,10 +1113,10 @@ TEST_F(WindowRestoreControllerTest, ArcAppWindowCreatedWithoutTask) {
 
   // Restore the window, it should go to the invisible unparented container for
   // now.
-  auto* restored_window = CreateTestWindowRestoredWidgetFromRestoreId(
-                              kRestoreId, chromeos::AppType::ARC_APP,
-                              /*is_taskless_arc_app=*/true)
-                              ->GetNativeWindow();
+  auto* restored_window =
+      CreateTestWindowRestoredWidgetFromRestoreId(kRestoreId, AppType::ARC_APP,
+                                                  /*is_taskless_arc_app=*/true)
+          ->GetNativeWindow();
   EXPECT_EQ(
       Shell::GetContainer(root_window, kShellWindowId_UnparentedContainer),
       restored_window->parent());
@@ -1169,10 +1161,10 @@ TEST_F(WindowRestoreControllerTest,
 
   // Restore the first window, it should go to the invisible unparented
   // container for the secondary display until the ARC task is ready.
-  auto* restored_window1 = CreateTestWindowRestoredWidgetFromRestoreId(
-                               kRestoreId1, chromeos::AppType::ARC_APP,
-                               /*is_taskless_arc_app=*/true)
-                               ->GetNativeWindow();
+  auto* restored_window1 =
+      CreateTestWindowRestoredWidgetFromRestoreId(kRestoreId1, AppType::ARC_APP,
+                                                  /*is_taskless_arc_app=*/true)
+          ->GetNativeWindow();
   EXPECT_EQ(Shell::GetContainer(secondary_root_window,
                                 kShellWindowId_UnparentedContainer),
             restored_window1->parent());
@@ -1184,10 +1176,10 @@ TEST_F(WindowRestoreControllerTest,
 
   // Restore the second window, it should also go to the invisible unparented
   // container for the secondary display.
-  auto* restored_window2 = CreateTestWindowRestoredWidgetFromRestoreId(
-                               kRestoreId2, chromeos::AppType::ARC_APP,
-                               /*is_taskless_arc_app=*/true)
-                               ->GetNativeWindow();
+  auto* restored_window2 =
+      CreateTestWindowRestoredWidgetFromRestoreId(kRestoreId2, AppType::ARC_APP,
+                                                  /*is_taskless_arc_app=*/true)
+          ->GetNativeWindow();
   EXPECT_EQ(Shell::GetContainer(secondary_root_window,
                                 kShellWindowId_UnparentedContainer),
             restored_window2->parent());
@@ -1259,8 +1251,7 @@ TEST_F(WindowRestoreControllerTest, TopmostWindowIsActivatable) {
   // Create a window that is not restored and activate it.
   auto* desk_container = desks_util::GetActiveDeskContainerForRoot(
       Shell::Get()->GetPrimaryRootWindow());
-  auto window =
-      CreateAppWindow(gfx::Rect(100, 100), chromeos::AppType::BROWSER);
+  auto window = CreateWindowWithAppType(AppType::BROWSER, {100, 100});
   wm::ActivateWindow(window.get());
   ASSERT_TRUE(wm::IsActiveWindow(window.get()));
 
@@ -1269,11 +1260,10 @@ TEST_F(WindowRestoreControllerTest, TopmostWindowIsActivatable) {
       /*restore_window_id=*/2, gfx::Rect(200, 200),
       chromeos::WindowStateType::kNormal,
       /*activation_index=*/1, WindowTreeHostManager::GetPrimaryDisplayId());
-  auto* restored_window1 =
-      CreateTestWindowRestoredWidgetFromRestoreId(
-          /*restore_window_id=*/2, chromeos::AppType::CHROME_APP,
-          /*is_taskless_arc_app=*/false)
-          ->GetNativeWindow();
+  auto* restored_window1 = CreateTestWindowRestoredWidgetFromRestoreId(
+                               /*restore_window_id=*/2, AppType::CHROME_APP,
+                               /*is_taskless_arc_app=*/false)
+                               ->GetNativeWindow();
   EXPECT_THAT(desk_container->children(),
               ElementsAre(restored_window1, window.get()));
 
@@ -1313,11 +1303,10 @@ TEST_F(WindowRestoreControllerTest, NextTopmostWindowIsActivatable) {
       /*restore_window_id=*/2, gfx::Rect(200, 200),
       chromeos::WindowStateType::kMinimized,
       /*activation_index=*/2, WindowTreeHostManager::GetPrimaryDisplayId());
-  auto* restored_window2 =
-      CreateTestWindowRestoredWidgetFromRestoreId(
-          /*restore_window_id=*/2, chromeos::AppType::BROWSER,
-          /*is_taskless_arc_app=*/false)
-          ->GetNativeWindow();
+  auto* restored_window2 = CreateTestWindowRestoredWidgetFromRestoreId(
+                               /*restore_window_id=*/2, AppType::BROWSER,
+                               /*is_taskless_arc_app=*/false)
+                               ->GetNativeWindow();
   EXPECT_THAT(desk_container->children(), ElementsAre(restored_window2));
   EXPECT_FALSE(wm::CanActivateWindow(restored_window2));
 
@@ -1328,11 +1317,10 @@ TEST_F(WindowRestoreControllerTest, NextTopmostWindowIsActivatable) {
       /*restore_window_id=*/3, gfx::Rect(200, 200),
       chromeos::WindowStateType::kMinimized,
       /*activation_index=*/3, WindowTreeHostManager::GetPrimaryDisplayId());
-  auto* restored_window3 =
-      CreateTestWindowRestoredWidgetFromRestoreId(
-          /*restore_window_id=*/3, chromeos::AppType::BROWSER,
-          /*is_taskless_arc_app=*/false)
-          ->GetNativeWindow();
+  auto* restored_window3 = CreateTestWindowRestoredWidgetFromRestoreId(
+                               /*restore_window_id=*/3, AppType::BROWSER,
+                               /*is_taskless_arc_app=*/false)
+                               ->GetNativeWindow();
   EXPECT_THAT(desk_container->children(),
               ElementsAre(restored_window3, restored_window2));
   EXPECT_FALSE(wm::CanActivateWindow(restored_window3));
@@ -1346,11 +1334,10 @@ TEST_F(WindowRestoreControllerTest, NextTopmostWindowIsActivatable) {
       /*restore_window_id=*/4, gfx::Rect(200, 200),
       chromeos::WindowStateType::kNormal,
       /*activation_index=*/4, WindowTreeHostManager::GetPrimaryDisplayId());
-  auto* restored_window4 =
-      CreateTestWindowRestoredWidgetFromRestoreId(
-          /*restore_window_id=*/4, chromeos::AppType::BROWSER,
-          /*is_taskless_arc_app=*/false)
-          ->GetNativeWindow();
+  auto* restored_window4 = CreateTestWindowRestoredWidgetFromRestoreId(
+                               /*restore_window_id=*/4, AppType::BROWSER,
+                               /*is_taskless_arc_app=*/false)
+                               ->GetNativeWindow();
   EXPECT_THAT(
       desk_container->children(),
       ElementsAre(restored_window3, restored_window2, restored_window4));
@@ -1380,11 +1367,10 @@ TEST_F(WindowRestoreControllerTest, WindowsOnInactiveDeskAreNotActivatable) {
       chromeos::WindowStateType::kMinimized,
       /*activation_index=*/2, WindowTreeHostManager::GetPrimaryDisplayId(),
       /*desk_id=*/2);
-  auto* restored_window2 =
-      CreateTestWindowRestoredWidgetFromRestoreId(
-          /*restore_window_id=*/2, chromeos::AppType::BROWSER,
-          /*is_taskless_arc_app=*/false)
-          ->GetNativeWindow();
+  auto* restored_window2 = CreateTestWindowRestoredWidgetFromRestoreId(
+                               /*restore_window_id=*/2, AppType::BROWSER,
+                               /*is_taskless_arc_app=*/false)
+                               ->GetNativeWindow();
   EXPECT_FALSE(wm::CanActivateWindow(restored_window2));
 }
 
@@ -1393,8 +1379,8 @@ TEST_F(WindowRestoreControllerTest, WindowsOnInactiveDeskAreNotActivatable) {
 TEST_F(WindowRestoreControllerTest, WindowsSavedInOverview) {
   const gfx::Rect window_bounds(300, 200);
   auto browser_window =
-      CreateAppWindow(window_bounds, chromeos::AppType::BROWSER);
-  auto arc_window = CreateAppWindow(window_bounds, chromeos::AppType::ARC_APP);
+      CreateWindowWithAppType(AppType::BROWSER, window_bounds);
+  auto arc_window = CreateWindowWithAppType(AppType::ARC_APP, window_bounds);
 
   ToggleOverview();
   EXPECT_NE(window_bounds, browser_window->GetBoundsInScreen());
@@ -1423,7 +1409,7 @@ TEST_F(WindowRestoreControllerTest, WindowsRestoredWhileInOverview) {
 
   // Create a restored window. Test that we have exited overview.
   CreateTestWindowRestoredWidgetFromRestoreId(
-      /*restore_window_id=*/1, chromeos::AppType::BROWSER,
+      /*restore_window_id=*/1, AppType::BROWSER,
       /*is_taskless_arc_app=*/false)
       ->GetNativeWindow();
   EXPECT_FALSE(OverviewController::Get()->InOverviewSession());
@@ -1441,11 +1427,10 @@ TEST_F(WindowRestoreControllerTest, WindowsMinimumVisibleArea) {
       /*restore_window_id=*/1,
       gfx::Rect(900, 700, window_length, window_length),
       chromeos::WindowStateType::kNormal);
-  auto* restored_window =
-      CreateTestWindowRestoredWidgetFromRestoreId(
-          /*restore_window_id=*/1, chromeos::AppType::BROWSER,
-          /*is_taskless_arc_app=*/false)
-          ->GetNativeWindow();
+  auto* restored_window = CreateTestWindowRestoredWidgetFromRestoreId(
+                              /*restore_window_id=*/1, AppType::BROWSER,
+                              /*is_taskless_arc_app=*/false)
+                              ->GetNativeWindow();
   const gfx::Rect& bounds_in_screen = restored_window->GetBoundsInScreen();
 
   // Check the intersection of the display bounds and the window bounds in

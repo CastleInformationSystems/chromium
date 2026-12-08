@@ -124,11 +124,13 @@ WebURL WebDocument::Url() const {
 }
 
 WebSecurityOrigin WebDocument::GetSecurityOrigin() const {
-  if (!ConstUnwrap<Document>())
+  if (!ConstUnwrap<Document>()) {
     return WebSecurityOrigin();
+  }
   ExecutionContext* context = ConstUnwrap<Document>()->GetExecutionContext();
-  if (!context)
+  if (!context) {
     return WebSecurityOrigin();
+  }
   return WebSecurityOrigin(context->GetSecurityOrigin());
 }
 
@@ -153,8 +155,9 @@ WebString WebDocument::GetReferrer() const {
 
 std::optional<SkColor> WebDocument::ThemeColor() {
   std::optional<Color> color = Unwrap<Document>()->ThemeColor();
-  if (color)
+  if (color) {
     return color->Rgb();
+  }
   return std::nullopt;
 }
 
@@ -195,12 +198,6 @@ net::SiteForCookies WebDocument::SiteForCookies() const {
   return ConstUnwrap<Document>()->SiteForCookies();
 }
 
-net::StorageAccessApiStatus WebDocument::StorageAccessApiStatus() const {
-  return ConstUnwrap<Document>()
-      ->GetExecutionContext()
-      ->GetStorageAccessApiStatus();
-}
-
 WebSecurityOrigin WebDocument::TopFrameOrigin() const {
   return ConstUnwrap<Document>()->TopFrameOrigin();
 }
@@ -223,8 +220,9 @@ WebString WebDocument::Title() const {
 
 WebString WebDocument::ContentAsTextForTesting() const {
   Element* document_element = ConstUnwrap<Document>()->documentElement();
-  if (!document_element)
+  if (!document_element) {
     return WebString();
+  }
   return document_element->innerText();
 }
 
@@ -262,10 +260,9 @@ WebElement WebDocument::ScrollingElement() {
   return WebElement(Unwrap<Document>()->scrollingElement());
 }
 
-std::vector<WebFormElement> WebDocument::GetTopLevelForms() const {
-  Vector<WebFormElement> web_forms;
+std::vector<WebFormElement> WebDocument::GetOutermostForms() const {
   HeapVector<Member<HTMLFormElement>> forms =
-      const_cast<Document*>(ConstUnwrap<Document>())->GetTopLevelForms();
+      const_cast<Document*>(ConstUnwrap<Document>())->GetOutermostForms();
   return base::ToVector(
       forms, [](HTMLFormElement* element) { return WebFormElement(element); });
 }
@@ -313,8 +310,9 @@ void WebDocument::WatchCSSSelectors(
     const std::vector<WebString>& web_selectors) {
   Document* document = Unwrap<Document>();
   CSSSelectorWatch* watch = CSSSelectorWatch::FromIfExists(*document);
-  if (!watch && web_selectors.empty())
+  if (!watch && web_selectors.empty()) {
     return;
+  }
   CSSSelectorWatch::From(*document).WatchCSSSelectors(
       Vector<String>(web_selectors));
 }
@@ -335,8 +333,9 @@ WebDistillabilityFeatures WebDocument::DistillabilityFeatures() {
 }
 
 void WebDocument::SetShowBeforeUnloadDialog(bool show_dialog) {
-  if (!IsHTMLDocument())
+  if (!IsHTMLDocument()) {
     return;
+  }
 
   Document* doc = Unwrap<Document>();
   doc->SetShowBeforeUnloadDialog(show_dialog);
@@ -400,20 +399,6 @@ WebString WebDocument::OutgoingReferrer() const {
   return WebString(ConstUnwrap<Document>()->domWindow()->OutgoingReferrer());
 }
 
-void WebDocument::InitiatePreview(const WebURL& url) {
-  if (!url.IsValid()) {
-    return;
-  }
-
-  Document* document = blink::To<Document>(private_.Get());
-  if (!document) {
-    return;
-  }
-
-  KURL kurl(url);
-  DocumentSpeculationRules::From(*document).InitiatePreview(kurl);
-}
-
 void WebDocument::SnapshotAccessibilityTree(
     size_t max_nodes,
     base::TimeDelta timeout,
@@ -432,64 +417,108 @@ size_t WebDocument::ActiveResourceRequestCount() const {
   return ConstUnwrap<Document>()->Fetcher()->ActiveRequestCount();
 }
 
-std::optional<uint32_t> WebDocument::ExecuteScriptTool(
+uint64_t WebDocument::CookieModificationCount() const {
+  return ConstUnwrap<Document>()->CookieModificationCount();
+}
+
+namespace {
+
+// Describes `tool_data` to the embedder, which reports it alongside the
+// execution result. If there's no tool, the declaration stays empty, and the
+// execution reports the failure through the result.
+std::unique_ptr<WebScriptToolDeclaration> MakeWebScriptToolDeclaration(
+    const ToolData* tool_data) {
+  auto web_tool_declaration = std::make_unique<WebScriptToolDeclaration>();
+  if (!tool_data) {
+    return web_tool_declaration;
+  }
+  const mojom::blink::ScriptTool& script_tool = tool_data->ScriptTool();
+  web_tool_declaration->description = WebString(script_tool.description);
+  web_tool_declaration->input_schema = WebString(script_tool.input_schema);
+  web_tool_declaration->output_schema = WebString(script_tool.output_schema);
+  if (script_tool.annotations) {
+    web_tool_declaration->read_only = script_tool.annotations->read_only;
+    web_tool_declaration->untrusted_content =
+        script_tool.annotations->untrusted_content;
+    web_tool_declaration->consequential =
+        script_tool.annotations->consequential;
+    web_tool_declaration->debugging = script_tool.annotations->debugging;
+  }
+  return web_tool_declaration;
+}
+
+ScriptToolExecutedCallback ToScriptToolExecutedCallback(
+    WebScriptToolResultCallback tool_result_cb,
+    std::unique_ptr<WebScriptToolDeclaration> web_tool_declaration) {
+  return blink::BindOnce(
+      [](WebScriptToolResultCallback tool_result_cb,
+         std::unique_ptr<WebScriptToolDeclaration> web_tool_declaration,
+         base::expected<String, ScriptToolError> result) {
+        if (result.has_value()) {
+          std::move(tool_result_cb)
+              .Run(std::move(web_tool_declaration),
+                   base::expected<WebString, WebScriptToolError>(
+                       WebString(*result)));
+        } else {
+          std::move(tool_result_cb)
+              .Run(std::move(web_tool_declaration),
+                   base::unexpected(ToWebScriptToolError(result.error())));
+        }
+      },
+      std::move(tool_result_cb), std::move(web_tool_declaration));
+}
+
+}  // namespace
+
+bool WebDocument::ExecuteScriptTool(
+    const ToolInvocationToken& invocation_id,
+    const ScriptToolToken& tool_id,
+    const WebString& input_arguments,
+    WebScriptToolResultCallback tool_result_cb) {
+  auto* model_context =
+      ModelContextSupplement::modelContext(*Unwrap<Document>());
+  auto web_tool_declaration =
+      MakeWebScriptToolDeclaration(model_context->FindToolDataById(tool_id));
+  return model_context->ExecuteTool(
+      invocation_id, tool_id, input_arguments,
+      ToScriptToolExecutedCallback(std::move(tool_result_cb),
+                                   std::move(web_tool_declaration)));
+}
+
+bool WebDocument::ExecuteScriptToolByName(
+    const ToolInvocationToken& invocation_id,
     const WebString& name,
     const WebString& input_arguments,
     WebScriptToolResultCallback tool_result_cb) {
-  if (auto* model_context = ModelContextSupplement::modelContext(
-          *Unwrap<Document>()->domWindow()->navigator())) {
-    auto web_tool_declaration = std::make_unique<WebScriptToolDeclaration>();
-    if (auto script_tool_declaration =
-            model_context->GetScriptToolDeclaration(name)) {
-      web_tool_declaration->description =
-          WebString(script_tool_declaration->description);
-      web_tool_declaration->input_schema =
-          WebString(script_tool_declaration->input_schema);
-      web_tool_declaration->read_only = script_tool_declaration->read_only;
-    }
-    // TODO(481899636): PLUMB SIGNAL TO THE BROWSER SIDE!
-    return model_context->ExecuteTool(
-        name, input_arguments,
-        /* signal= */ nullptr,
-        blink::BindOnce(
-            [](WebScriptToolResultCallback tool_result_cb,
-               std::unique_ptr<WebScriptToolDeclaration> web_tool_declaration,
-               base::expected<String, ScriptToolError> result) {
-              if (result.has_value()) {
-                std::move(tool_result_cb)
-                    .Run(std::move(web_tool_declaration),
-                         base::expected<WebString, WebScriptToolError>(
-                             WebString(*result)));
-              } else {
-                std::move(tool_result_cb)
-                    .Run(
-                        std::move(web_tool_declaration),
-                        base::unexpected(ToWebScriptToolError(result.error())));
-              }
-            },
-            std::move(tool_result_cb), std::move(web_tool_declaration)));
-  }
-  return std::nullopt;
+  auto* model_context =
+      ModelContextSupplement::modelContext(*Unwrap<Document>());
+  auto web_tool_declaration =
+      MakeWebScriptToolDeclaration(model_context->FindToolDataByName(name));
+  return model_context->ExecuteToolByName(
+      invocation_id, name, input_arguments,
+      ToScriptToolExecutedCallback(std::move(tool_result_cb),
+                                   std::move(web_tool_declaration)));
 }
 
-void WebDocument::CancelScriptTool(uint32_t execution_id) {
-  if (auto* model_context = ModelContextSupplement::modelContext(
-          *Unwrap<Document>()->domWindow()->navigator())) {
-    model_context->CancelTool(execution_id);
-  }
+void WebDocument::CancelScriptTool(const ToolInvocationToken& invocation_id) {
+  auto* model_context =
+      ModelContextSupplement::modelContext(*Unwrap<Document>());
+  model_context->CancelTool(invocation_id);
 }
 
 void WebDocument::GetCrossDocumentScriptToolResult(
+    const ToolInvocationToken& invocation_id,
     CrossDocumentScriptToolResultCallback result_callback) {
-  if (auto* model_context = ModelContextSupplement::modelContext(
-          *Unwrap<Document>()->domWindow()->navigator())) {
-    model_context->GetCrossDocumentScriptToolResult(blink::BindOnce(
-        [](CrossDocumentScriptToolResultCallback original_callback,
-           String result) {
-          std::move(original_callback).Run(WebString(result));
-        },
-        std::move(result_callback)));
-  }
+  auto* model_context =
+      ModelContextSupplement::modelContext(*Unwrap<Document>());
+  model_context->GetCrossDocumentScriptToolResult(
+      invocation_id,
+      blink::BindOnce(
+          [](CrossDocumentScriptToolResultCallback original_callback,
+             String result) {
+            std::move(original_callback).Run(WebString(result));
+          },
+          std::move(result_callback)));
 }
 
 bool WebDocument::IsAutofillEventEnabled() const {

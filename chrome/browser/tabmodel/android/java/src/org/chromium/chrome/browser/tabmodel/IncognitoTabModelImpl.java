@@ -4,9 +4,13 @@
 
 package org.chromium.chrome.browser.tabmodel;
 
+import org.jni_zero.JniPtr;
+
 import org.chromium.base.Callback;
 import org.chromium.base.ObserverList;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.Token;
+import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -17,10 +21,14 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
+import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.components.tabs.TabStripCollection;
 
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
@@ -50,8 +58,7 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     private final ObserverList<TabModelObserver> mObservers = new ObserverList<>();
     private final ObserverList<IncognitoTabModelObserver> mIncognitoObservers =
             new ObserverList<>();
-    private final ObserverList<Callback<TabModelInternal>> mDelegateModelObservers =
-            new ObserverList<>();
+    private final ObserverList<TabGroupObserver> mTabGroupObservers = new ObserverList<>();
     private final Callback<@Nullable Tab> mDelegateModelCurrentTabSupplierObserver;
     private final SettableNullableObservableSupplier<Tab> mCurrentTabSupplier =
             ObservableSuppliers.createNullable();
@@ -118,6 +125,7 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
         if (mNativeAndroidBrowserWindow != 0) {
             mDelegateModel.associateWithBrowserWindow(mNativeAndroidBrowserWindow);
         }
+        mDelegateModel.setActive(mActive);
         mDelegateModel
                 .getCurrentTabSupplier()
                 .addSyncObserverAndPostIfNonNull(mDelegateModelCurrentTabSupplierObserver);
@@ -127,8 +135,8 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
         for (TabModelObserver observer : mObservers) {
             mDelegateModel.addObserver(observer);
         }
-        for (Callback<TabModelInternal> delegateModelObserver : mDelegateModelObservers) {
-            delegateModelObserver.onResult(mDelegateModel);
+        for (TabGroupObserver observer : mTabGroupObservers) {
+            mDelegateModel.addTabGroupObserver(observer);
         }
         for (IncognitoTabModelObserver observer : mIncognitoObservers) {
             observer.onIncognitoModelCreated();
@@ -160,9 +168,6 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
         mTabCountSupplier.set(0);
 
         mDelegateModel = EmptyTabModel.getInstance(true);
-        for (Callback<TabModelInternal> delegateModelObserver : mDelegateModelObservers) {
-            delegateModelObserver.onResult(mDelegateModel);
-        }
     }
 
     private boolean isEmpty() {
@@ -276,6 +281,11 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
+    public NextTabPolicySupplier getNextTabPolicySupplier() {
+        return mDelegateModel.getNextTabPolicySupplier();
+    }
+
+    @Override
     public void setIndex(int i, @TabSelectionType int type) {
         mDelegateModel.setIndex(i, type);
     }
@@ -291,11 +301,8 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
-    public void pinTab(
-            int tabId,
-            boolean showUngroupDialog,
-            @Nullable TabModelActionListener tabModelActionListener) {
-        mDelegateModel.pinTab(tabId, showUngroupDialog, tabModelActionListener);
+    public void pinTab(int tabId, boolean showUngroupDialog) {
+        mDelegateModel.pinTab(tabId, showUngroupDialog);
     }
 
     @Override
@@ -304,8 +311,8 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
-    public void destroy() {
-        mDelegateModel.destroy();
+    public @TabDestroyStatus int destroy() {
+        return mDelegateModel.destroy();
     }
 
     @Override
@@ -344,6 +351,13 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
+    public int[] restoreClosedTabsForUndo(UndoClosureSnapshot snapshot, boolean reselect) {
+        int[] result = new int[snapshot.tabs.size()];
+        Arrays.fill(result, Tab.INVALID_TAB_ID);
+        return result;
+    }
+
+    @Override
     public NonNullObservableSupplier<Integer> getTabCountSupplier() {
         return mTabCountSupplier;
     }
@@ -377,14 +391,6 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
-    public void addDelegateModelObserver(Callback<TabModelInternal> delegateModelObserver) {
-        mDelegateModelObservers.addObserver(delegateModelObserver);
-        if (mDelegateModel != null) {
-            delegateModelObserver.onResult(mDelegateModel);
-        }
-    }
-
-    @Override
     public void addIncognitoObserver(IncognitoTabModelObserver observer) {
         mIncognitoObservers.addObserver(observer);
     }
@@ -400,8 +406,14 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
         mDelegateModel.removeTab(tab);
         mCountOfAddingOrClosingTabs--;
         // Call destroyIncognitoIfNecessary() in case the last incognito tab in this model is
-        // reparented to a different activity. See crbug.com/611806.
+        // reparented to a different activity. See crbug.com/40469243.
         destroyIncognitoIfNecessary();
+    }
+
+    @Override
+    public void detachTabForReparenting(Tab tab) {
+        ThreadUtils.assertOnUiThread();
+        mDelegateModel.detachTabForReparenting(tab);
     }
 
     @Override
@@ -423,6 +435,21 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
         if (active) ensureTabModelImpl();
         mDelegateModel.setActive(active);
         if (!active) destroyIncognitoIfNecessary();
+    }
+
+    @Override
+    public void notifyWillActiveStateChange(boolean active) {
+        mDelegateModel.notifyWillActiveStateChange(active);
+    }
+
+    @Override
+    public void notifyDidActiveStateChange(boolean active) {
+        mDelegateModel.notifyDidActiveStateChange(active);
+    }
+
+    @Override
+    public void notifyWillRemoveTabGroup(Token tabGroupId) {
+        mDelegateModel.notifyWillRemoveTabGroup(tabGroupId);
     }
 
     @Override
@@ -449,6 +476,16 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
+    public List<Integer> getOrderedMultiSelectedTabIds() {
+        return mDelegateModel.getOrderedMultiSelectedTabIds();
+    }
+
+    @Override
+    public List<Tab> getOrderedMultiSelectedTabs() {
+        return mDelegateModel.getOrderedMultiSelectedTabs();
+    }
+
+    @Override
     public int findFirstNonPinnedTabIndex() {
         return mDelegateModel.findFirstNonPinnedTabIndex();
     }
@@ -459,8 +496,8 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
-    public @Nullable Integer getNativeSessionIdForTesting() {
-        return mDelegateModel.getNativeSessionIdForTesting();
+    public @Nullable Integer getNativeSessionId() {
+        return mDelegateModel.getNativeSessionId();
     }
 
     @Override
@@ -474,7 +511,7 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
-    public @Nullable TabStripCollection getTabStripCollection() {
+    public @Nullable JniPtr<TabStripCollection> getTabStripCollection() {
         return mDelegateModel.getTabStripCollection();
     }
 
@@ -484,7 +521,206 @@ class IncognitoTabModelImpl implements IncognitoTabModelInternal {
     }
 
     @Override
-    public boolean isClosingAllTabs() {
-        return mDelegateModel.isClosingAllTabs();
+    public void addTabGroupObserver(TabGroupObserver observer) {
+        mTabGroupObservers.addObserver(observer);
+        mDelegateModel.addTabGroupObserver(observer);
+    }
+
+    @Override
+    public void removeTabGroupObserver(TabGroupObserver observer) {
+        mTabGroupObservers.removeObserver(observer);
+        mDelegateModel.removeTabGroupObserver(observer);
+    }
+
+    @Override
+    public List<Tab> getRepresentativeTabList() {
+        return mDelegateModel.getRepresentativeTabList();
+    }
+
+    @Override
+    public int getIndividualTabAndGroupCount() {
+        return mDelegateModel.getIndividualTabAndGroupCount();
+    }
+
+    @Override
+    public @Nullable Tab getRepresentativeTabAt(int index) {
+        return mDelegateModel.getRepresentativeTabAt(index);
+    }
+
+    @Override
+    public int representativeIndexOf(@Nullable Tab tab) {
+        return mDelegateModel.representativeIndexOf(tab);
+    }
+
+    @Override
+    public int getTabGroupCount() {
+        return mDelegateModel.getTabGroupCount();
+    }
+
+    @Override
+    public int getTabCountForGroup(@Nullable Token tabGroupId) {
+        return mDelegateModel.getTabCountForGroup(tabGroupId);
+    }
+
+    @Override
+    public boolean containsTabGroup(@Nullable Token tabGroupId) {
+        return mDelegateModel.containsTabGroup(tabGroupId);
+    }
+
+    @Override
+    public List<Tab> getRelatedTabList(int tabId) {
+        return mDelegateModel.getRelatedTabList(tabId);
+    }
+
+    @Override
+    public List<Tab> getTabsInGroup(@Nullable Token tabGroupId) {
+        return mDelegateModel.getTabsInGroup(tabGroupId);
+    }
+
+    @Override
+    public boolean isTabInTabGroup(Tab tab) {
+        return mDelegateModel.isTabInTabGroup(tab);
+    }
+
+    @Override
+    public int getIndexOfTabInGroup(Tab tab) {
+        return mDelegateModel.getIndexOfTabInGroup(tab);
+    }
+
+    @Override
+    public int getGroupLastShownTabId(@Nullable Token tabGroupId) {
+        return mDelegateModel.getGroupLastShownTabId(tabGroupId);
+    }
+
+    @Override
+    public void moveGroupToIndex(Token tabGroupId, int newIndex) {
+        mDelegateModel.moveGroupToIndex(tabGroupId, newIndex);
+    }
+
+    @Override
+    public void createSingleTabGroup(Tab tab) {
+        mDelegateModel.createSingleTabGroup(tab);
+    }
+
+    @Override
+    public void createTabGroupForTabGroupSync(List<Tab> tabs, Token tabGroupId) {
+        mDelegateModel.createTabGroupForTabGroupSync(tabs, tabGroupId);
+    }
+
+    @Override
+    public void mergeListOfTabsToGroup(
+            List<Tab> tabs, Tab destinationTab, @Nullable Integer indexInGroup, int notify) {
+        mDelegateModel.mergeListOfTabsToGroup(tabs, destinationTab, indexInGroup, notify);
+    }
+
+    @Override
+    public void mergeListOfTabsToExistingGroup(
+            List<Tab> tabs,
+            Token destinationGroupId,
+            @Nullable Integer indexInGroup,
+            @TabGroupMergeNotificationType int notify) {
+        mDelegateModel.mergeListOfTabsToExistingGroup(
+                tabs, destinationGroupId, indexInGroup, notify);
+    }
+
+    @Override
+    public TabUngrouper getTabUngrouper() {
+        return new TabUngrouper() {
+            @Override
+            public void ungroupTabs(
+                    List<Tab> tabs,
+                    boolean trailing,
+                    boolean allowDialog,
+                    @Nullable TabModelActionListener listener) {
+                mDelegateModel.getTabUngrouper().ungroupTabs(tabs, trailing, allowDialog, listener);
+            }
+
+            @Override
+            public void ungroupTabGroup(
+                    Token tabGroupId,
+                    boolean trailing,
+                    boolean allowDialog,
+                    @Nullable TabModelActionListener listener) {
+                mDelegateModel
+                        .getTabUngrouper()
+                        .ungroupTabGroup(tabGroupId, trailing, allowDialog, listener);
+            }
+        };
+    }
+
+    @Override
+    public void performUndoGroupOperation(UndoGroupMetadata undoGroupMetadata) {
+        mDelegateModel.performUndoGroupOperation(undoGroupMetadata);
+    }
+
+    @Override
+    public void undoGroupOperationExpired(UndoGroupMetadata undoGroupMetadata) {
+        mDelegateModel.undoGroupOperationExpired(undoGroupMetadata);
+    }
+
+    @Override
+    public Set<Token> getAllTabGroupIds() {
+        return mDelegateModel.getAllTabGroupIds();
+    }
+
+    @Override
+    public boolean isTabStateInitialized() {
+        return mDelegateModel.isTabStateInitialized();
+    }
+
+    @Override
+    public boolean isTabGroupHiding(@Nullable Token tabGroupId) {
+        return mDelegateModel.isTabGroupHiding(tabGroupId);
+    }
+
+    @Override
+    public LazyOneshotSupplier<Set<Token>> getLazyAllTabGroupIds(
+            List<Tab> tabsToExclude, boolean includePendingClosures) {
+        return mDelegateModel.getLazyAllTabGroupIds(tabsToExclude, includePendingClosures);
+    }
+
+    @Override
+    public String getTabGroupTitle(Token tabGroupId) {
+        return mDelegateModel.getTabGroupTitle(tabGroupId);
+    }
+
+    @Override
+    public void setTabGroupTitle(Token tabGroupId, String title) {
+        mDelegateModel.setTabGroupTitle(tabGroupId, title);
+    }
+
+    @Override
+    public void deleteTabGroupTitle(Token tabGroupId) {
+        mDelegateModel.deleteTabGroupTitle(tabGroupId);
+    }
+
+    @Override
+    public int getTabGroupColor(Token tabGroupId) {
+        return mDelegateModel.getTabGroupColor(tabGroupId);
+    }
+
+    @Override
+    public int getTabGroupColorWithFallback(Token tabGroupId) {
+        return mDelegateModel.getTabGroupColorWithFallback(tabGroupId);
+    }
+
+    @Override
+    public void setTabGroupColor(Token tabGroupId, int color) {
+        mDelegateModel.setTabGroupColor(tabGroupId, color);
+    }
+
+    @Override
+    public boolean getTabGroupCollapsed(Token tabGroupId) {
+        return mDelegateModel.getTabGroupCollapsed(tabGroupId);
+    }
+
+    @Override
+    public void setTabGroupCollapsed(Token tabGroupId, boolean isCollapsed, boolean animate) {
+        mDelegateModel.setTabGroupCollapsed(tabGroupId, isCollapsed, animate);
+    }
+
+    @Override
+    public void moveTabOutOfGroupInDirection(int sourceTabId, boolean trailing) {
+        mDelegateModel.moveTabOutOfGroupInDirection(sourceTabId, trailing);
     }
 }

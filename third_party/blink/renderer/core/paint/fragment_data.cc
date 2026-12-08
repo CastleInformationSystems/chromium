@@ -54,12 +54,11 @@ void FragmentData::SetLayer(PaintLayer* layer) {
 
 const TransformPaintPropertyNodeOrAlias& FragmentData::PreTransform() const {
   if (const auto* properties = PaintProperties()) {
-    for (const TransformPaintPropertyNode* transform :
-         properties->AllCSSTransformPropertiesOutsideToInside()) {
-      if (transform) {
-        DCHECK(transform->Parent());
-        return *transform->Parent();
-      }
+    auto range = properties->CSSTransformPropertiesOutsideToInside();
+    if (range.begin() != range.end()) {
+      const auto* transform = *range.begin();
+      DCHECK(transform->Parent());
+      return *transform->Parent();
     }
   }
   return LocalBorderBoxProperties().Transform();
@@ -68,14 +67,21 @@ const TransformPaintPropertyNodeOrAlias& FragmentData::PreTransform() const {
 const TransformPaintPropertyNodeOrAlias& FragmentData::ContentsTransform()
     const {
   if (const auto* properties = PaintProperties()) {
-    if (properties->TransformIsolationNode())
+    if (properties->TransformIsolationNode()) {
       return *properties->TransformIsolationNode();
-    if (properties->ScrollTranslation())
+    }
+    if (properties->ScrollTranslation()) {
       return *properties->ScrollTranslation();
-    if (properties->ReplacedContentTransform())
+    }
+    if (properties->ReplacedContentTransform()) {
       return *properties->ReplacedContentTransform();
-    if (properties->Perspective())
+    }
+    if (properties->Perspective()) {
       return *properties->Perspective();
+    }
+    if (properties->ContentTranslation()) {
+      return *properties->ContentTranslation();
+    }
   }
   return LocalBorderBoxProperties().Transform();
 }
@@ -93,6 +99,10 @@ const ClipPaintPropertyNodeOrAlias& FragmentData::PreClip() const {
     if (const auto* css_clip = properties->CssClip()) {
       DCHECK(css_clip->Parent());
       return *css_clip->Parent();
+    }
+    if (const auto* line_clamp_float_clip = properties->LineClampFloatClip()) {
+      DCHECK(line_clamp_float_clip->Parent());
+      return *line_clamp_float_clip->Parent();
     }
     if (const auto* clip = properties->PixelMovingFilterClipExpander()) {
       DCHECK(clip->Parent());

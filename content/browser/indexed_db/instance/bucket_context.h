@@ -14,6 +14,7 @@
 #include <tuple>
 
 #include "base/auto_reset.h"
+#include "base/byte_size.h"
 #include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
@@ -26,13 +27,14 @@
 #include "base/trace_event/memory_dump_provider.h"
 #include "components/services/storage/indexed_db/locks/partitioned_lock_manager.h"
 #include "components/services/storage/privileged/cpp/bucket_client_info.h"
-#include "components/services/storage/privileged/mojom/indexed_db_client_state_checker.mojom.h"
 #include "components/services/storage/privileged/mojom/indexed_db_control_test.mojom.h"
 #include "components/services/storage/privileged/mojom/indexed_db_internals_types.mojom.h"
 #include "components/services/storage/public/cpp/buckets/bucket_info.h"
+#include "components/services/storage/public/cpp/inactivity_timer.h"
 #include "components/services/storage/public/cpp/quota_error_or.h"
 #include "components/services/storage/public/mojom/blob_storage_context.mojom.h"
 #include "components/services/storage/public/mojom/file_system_access_context.mojom.h"
+#include "content/browser/indexed_db/indexed_db_client_state_checker.h"
 #include "content/browser/indexed_db/indexed_db_data_loss_info.h"
 #include "content/browser/indexed_db/indexed_db_database_error.h"
 #include "content/browser/indexed_db/indexed_db_external_object.h"
@@ -50,7 +52,6 @@ class QuotaManagerProxy;
 namespace content::indexed_db {
 
 class BackingStore;
-class BucketContextHandle;
 class Database;
 
 // Used as a feature param by `kIdbSqliteOnDiskRollout`. Adding, removing and
@@ -58,18 +59,35 @@ class Database;
 // `kIdbSqliteOnDiskRolloutStages` when adding new values.
 enum class SqliteRolloutStage {
   // Use LevelDB exclusively; delete SQLite stores if found.
+  // All on-disk stores emit metrics to the "OnDisk" variant.
   kUseLevelDbOnly,
-  // Use SQLite for new stores and existing LevelDB stores that are corrupted.
+  // Use LevelDB for new stores and keep existing SQLite stores on SQLite.
+  // All on-disk stores emit metrics to the "OnDisk" variant.
+  kUseLevelDbForNewStores,
+  // Functionally, the same as `kUseLevelDbOnly`.
+  // On-disk stores created during this stage emit metrics to the "Experimental"
+  // variant and previously existing stores emit to the "OnDisk" variant.
+  kUseLevelDbAsControl,
+  // Use SQLite for new stores and corrupted LevelDB stores.
+  // On-disk SQLite stores emit metrics to the "Experimental" variant and
+  // on-disk LevelDB stores emit to the "OnDisk" variant.
   kUseSqliteForNewStores,
   // Use SQLite exclusively; delete LevelDB stores if found.
+  // All on-disk stores emit metrics to the "OnDisk" variant.
   kUseSqliteOnly,
+  // Like kUseSqliteForNewStores, but additionally, will migrate existing
+  // LevelDB-backed stores to SQLite under certain conditions. This migration
+  // happens when the store is being closed (to avoid delays when the store is
+  // first opened/read), and is avoided when the browser is shutting down (to
+  // avoid shutdown slowness/hangs).
+  kMigrateDataToSqliteGentle,
 };
 
 // BucketContext manages the per-bucket IndexedDB state, and other important
 // context like the backing store and lock manager.
 //
 // BucketContext will keep its backing store around while any of these is true:
-// * There are handles referencing the bucket context,
+// * There are `Database` objects,
 // * There are outstanding blob references to this database's blob files, or
 // * The bucket context is in-memory (i.e. an incognito profile).
 //
@@ -93,8 +111,8 @@ class CONTENT_EXPORT BucketContext
   enum class ClosingState {
     // BucketContext isn't closing.
     kNotClosing,
-    // BucketContext is pausing for kBackingStoreGracePeriodSeconds
-    // to allow new references to open before closing the backing store.
+    // BucketContext is pausing to allow new references to open before closing
+    // the backing store.
     kPreCloseGracePeriod,
     // The `pre_close_task_queue` is running any pre-close tasks.
     kRunningPreCloseTasks,
@@ -113,7 +131,7 @@ class CONTENT_EXPORT BucketContext
     Delegate(const Delegate&) = delete;
     Delegate& operator=(const Delegate&) = delete;
 
-    base::OnceClosure on_destroyed;
+    base::ScopedClosureRunner on_destroyed;
 
     // Called when the bucket context is ready to be destroyed. After this is
     // called, the bucket context will no longer accept new IDBFactory
@@ -125,8 +143,6 @@ class CONTENT_EXPORT BucketContext
     // `on_ready_for_destruction`.
     base::RepeatingCallback<void(
         const storage::BucketClientInfo& /*client_info*/,
-        mojo::PendingRemote<storage::mojom::IndexedDBClientStateChecker>
-        /*client_state_checker_remote*/,
         mojo::PendingReceiver<blink::mojom::IDBFactory> /*pending_receiver*/)>
         on_receiver_bounced;
 
@@ -142,6 +158,9 @@ class CONTENT_EXPORT BucketContext
     // the amount of disk space used has completed. The parameter is true for
     // transactions that caused the backing store to flush.
     base::RepeatingCallback<void(bool /*did_sync*/)> on_files_written;
+
+    // Called to check whether a client is active and disallow inactivity.
+    DisallowInactiveClientCallback client_state_checker;
   };
 
   BucketContext(storage::BucketInfo bucket_info,
@@ -175,6 +194,7 @@ class CONTENT_EXPORT BucketContext
   // crbug.com/340398745.
   static void InsertTeardownStepForTesting(base::OnceClosure on_teardown);
 
+  static base::TimeDelta GetBackingStoreGracePeriodForTesting(bool use_sqlite);
   static base::TimeDelta GetIdleTimeoutForTesting();
 
   // Whether the backing store is using SQLite. `CHECK`s that the backing store
@@ -193,8 +213,10 @@ class CONTENT_EXPORT BucketContext
   // Closes the bucket context, i.e. closes the backing store and closes Mojo
   // connections to renderers. When `doom` is true, the directories containing
   // data will also be deleted. Normally, in-memory bucket contexts never close.
-  // If this is called with `doom` set to true, they will close.
-  void ForceClose(bool doom, const std::string& message);
+  // If this is called with `doom` set to true, they will close. Note that if
+  // `doom` is true, it's expected that `this` will be deleted soon after. To
+  // prevent races, `on_ready_for_destruction` is NOT called in this case.
+  void ForceClose(bool doom);
 
   // Starts capturing state data for indexeddb-internals. The data will be
   // returned the next time `StopMetadataRecording()` is invoked.
@@ -210,8 +232,6 @@ class CONTENT_EXPORT BucketContext
 
   ClosingState closing_stage() const { return closing_stage_; }
 
-  void ReportOutstandingBlobs(bool blobs_outstanding);
-
   // Called when `space_requested` bytes are about to be used by committing a
   // transaction. Will invoke `disk_space_check_callback` if this usage is
   // approved, or false if there's insufficient space as per the `QuotaManager`.
@@ -219,7 +239,7 @@ class CONTENT_EXPORT BucketContext
   // response. If it is null, the check is considered a dry-run, which warms up
   // the space cache but doesn't decrement from it.
   void CheckCanUseDiskSpace(
-      int64_t space_requested,
+      base::ByteSizeDelta space_requested,
       base::OnceCallback<void(bool)> disk_space_check_callback);
 
   // Create external objects from |objects| and store the results in
@@ -261,8 +281,6 @@ class CONTENT_EXPORT BucketContext
 
   void AddReceiver(
       const storage::BucketClientInfo& client_info,
-      mojo::PendingRemote<storage::mojom::IndexedDBClientStateChecker>
-          client_state_checker_remote,
       mojo::PendingReceiver<blink::mojom::IDBFactory> pending_receiver);
 
   // blink::mojom::IDBFactory implementation:
@@ -276,7 +294,8 @@ class CONTENT_EXPORT BucketContext
             mojo::PendingAssociatedReceiver<blink::mojom::IDBTransaction>
                 transaction_receiver,
             int64_t transaction_id,
-            int scheduling_priority) override;
+            int scheduling_priority,
+            std::optional<int64_t> shared_connection_id) override;
   void DeleteDatabase(mojo::PendingAssociatedRemote<
                           blink::mojom::IDBFactoryClient> factory_client,
                       const std::u16string& name,
@@ -297,6 +316,7 @@ class CONTENT_EXPORT BucketContext
   void FlushBackingStoreForTesting();
   void BindMockFailureSingletonForTesting(
       mojo::PendingReceiver<storage::mojom::MockFailureInjector> receiver);
+  void PerformAndVerifySqliteMigrationForTesting();
 
   // Called when a fatal error has occurred that should result in tearing down
   // the backing store. `BucketContext` *may* be synchronously destroyed after
@@ -306,9 +326,6 @@ class CONTENT_EXPORT BucketContext
                        Status status,
                        const std::string& message);
 
-  // Called when the backing store has been corrupted.
-  void HandleBackingStoreCorruption(const std::string& error_message);
-
   // base::trace_event::MemoryDumpProvider:
   bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
                     base::trace_event::ProcessMemoryDump* pmd) override;
@@ -316,22 +333,28 @@ class CONTENT_EXPORT BucketContext
   bool in_memory() const { return data_path_.empty(); }
 
  private:
-  friend BucketContextHandle;
   friend class BackingStoreTestBase;
   friend class DatabaseTest;
+  friend class IndexedDBTest;
   friend class IndexedDBTestBase;
+  friend class SqliteBackingStoreRolloutStageTest;
   friend class TransactionTestBase;
 
   FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, CompactionKillSwitchWorks);
+  FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, FactoryForceClose);
+  FRIEND_TEST_ALL_PREFIXES(IndexedDBTest,
+                           ForceCloseOpenDatabasesOnDatabaseError);
+  FRIEND_TEST_ALL_PREFIXES(IndexedDBTestWithBucketType,
+                           ForceCloseOpenDatabasesOnDelete);
+  FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, PreCloseTasksStart);
   FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, TooLongOrigin);
   FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, BasicFactoryCreationAndTearDown);
-  FRIEND_TEST_ALL_PREFIXES(IndexedDBTestWithBucketType,
-                           ChangingEngineDeletesOtherEngineFiles);
-  FRIEND_TEST_ALL_PREFIXES(IndexedDBTestWithBucketType, UseSqliteForNewStores);
+  FRIEND_TEST_ALL_PREFIXES(IndexedDBSqliteTest, BlobReadPutsOffIdleWork);
   FRIEND_TEST_ALL_PREFIXES(BucketContextTest, BucketSpaceDecay);
   FRIEND_TEST_ALL_PREFIXES(BucketContextTest, MetadataRecordingStateHistory);
   FRIEND_TEST_ALL_PREFIXES(BucketContextTest,
                            OverrideShouldUseSqliteForTesting);
+  FRIEND_TEST_ALL_PREFIXES(TransactionTestMode, TaskFails);
 
   // Overrides the rollout stage for this instance only. Must be called before
   // backing store initialization.
@@ -340,10 +363,7 @@ class CONTENT_EXPORT BucketContext
   // The data structure that stores everything bound to the receiver. This will
   // be stored together with the receiver in the `mojo::ReceiverSet`.
   struct ReceiverContext {
-    ReceiverContext(
-        const storage::BucketClientInfo& client_info,
-        mojo::PendingRemote<storage::mojom::IndexedDBClientStateChecker>
-            client_state_checker_remote);
+    explicit ReceiverContext(const storage::BucketClientInfo& client_info);
 
     ~ReceiverContext();
 
@@ -353,26 +373,49 @@ class CONTENT_EXPORT BucketContext
     ReceiverContext& operator=(ReceiverContext&&) = delete;
 
     const storage::BucketClientInfo client_info;
-    mojo::Remote<storage::mojom::IndexedDBClientStateChecker>
-        client_state_checker_remote;
   };
+
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  //
+  // LINT.IfChange(BackingStoreResetReason)
+  enum class BackingStoreResetReason {
+    kContextShutdown = 0,
+    kBucketDeletion = 1,
+    kInternalsPage = 2,
+    kNoConnections = 3,
+    kCorruption = 4,
+    kDatabaseError = 5,
+    kMaxValue = kDatabaseError,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/storage/enums.xml:IndexedDbBackingStoreResetReason)
+
+  void DoForceClose(bool doom, const std::string& message);
 
   Database* CreateAndAddDatabase(const std::u16string& name);
 
-  void OnHandleCreated();
-  void OnHandleDestruction();
-
-  // Returns true if this bucket context can be closed (no references, no blobs,
+  // Returns true if the backing store can be closed (no references, no blobs,
   // and not persisting for incognito).
   bool CanClose();
 
-  void MaybeStartClosing();
-  void StartClosing();
-  void CloseNow();
-  void StartPreCloseTasks();
-  void RunIdleTasks();
+  // This should be called any time `this` begins handling an `IDBFactory`
+  // message. It resets the backing store close timer and prevents the backing
+  // store from closing, then potentially initiates the pre-close period when
+  // the message handler completes.
+  [[nodiscard]] base::ScopedClosureRunner ScopedHandlingRequest();
 
+  // Starts the pre-close grace period for the backing store, if appropriate.
+  void MaybeStartClosing();
+  void MaybeStopClosing();
+  // Queues closing the backing store.
+  void CloseSoon();
+  void StartPreCloseTasks();
   void RunTasks();
+
+  // Called when there is any activity that should reset the idle timer.
+  void OnActivity();
+  // Called after a period of inactivity.
+  void RunIdleTasks(bool long_idle);
 
   void OnGotBucketSpaceRemaining(storage::QuotaErrorOr<int64_t> space_left);
 
@@ -392,8 +435,11 @@ class CONTENT_EXPORT BucketContext
       bool create_if_missing);
 
   // Destroys `backing_store_` and all associated state. If there are no
-  // receivers remaining, it will also destroy `this`.
-  void ResetBackingStore();
+  // receivers remaining, it will also destroy `this`. When `migrate` is true,
+  // the backing store *may* be migrated to SQLite, assuming other conditions
+  // are met.
+  void ResetBackingStore(bool migrate = false);
+  void LogBackingStoreResetReason(BackingStoreResetReason reason);
 
   // Called when a receiver from `receiver_set_` has been disconnected. If there
   // are no receivers left and the backing store is already destroyed, this will
@@ -405,6 +451,13 @@ class CONTENT_EXPORT BucketContext
 
   std::string SanitizeErrorMessage(const std::string& message);
 
+  // Called when the backing store has been corrupted.
+  void HandleBackingStoreCorruption(const std::string& error_message);
+
+  // Called when a Web Blob is being read from SQLite. `final_result` will hold
+  // a value IFF the read operation has completed.
+  void OnSqliteBlobActivity(std::optional<net::Error> final_result);
+
   const storage::BucketInfo bucket_info_;
 
   // Base directory for blobs and backing store files.
@@ -412,17 +465,15 @@ class CONTENT_EXPORT BucketContext
 
   // Set at construction. Can be overridden by
   // `SetSqliteRolloutStageForTesting()`.
-  SqliteRolloutStage sqlite_rollout_stage_;
+  const SqliteRolloutStage sqlite_rollout_stage_;
 
-  // True if there are blobs referencing this backing store that are still
-  // alive. This is used as closing criteria for this object, see CanClose.
-  bool has_blobs_outstanding_ = false;
-  bool skip_closing_sequence_ = false;
+  bool verify_migration_for_testing_ = false;
 
   bool running_tasks_ = false;
 
   ClosingState closing_stage_ = ClosingState::kNotClosing;
-  base::RetainingOneShotTimer idle_timer_;
+  storage::InactivityTimer idle_timer_;
+  storage::InactivityTimer long_idle_timer_;
   std::optional<base::TimeTicks> last_idle_tasks_completion_time_;
   base::OneShotTimer close_timer_;
   std::unique_ptr<PartitionedLockManager> lock_manager_;
@@ -437,10 +488,6 @@ class CONTENT_EXPORT BucketContext
   // Database objects. The backing store may have other databases which
   // have not yet been loaded.
   DBMap databases_;
-  // This is the refcount for the number of BucketContextHandle's given out for
-  // this bucket context using OpenReference. This is used as closing criteria
-  // for this object, see CanClose.
-  int64_t open_handles_ = 0;
 
   // A queue of callbacks representing `CheckCanUseDiskSpace()` requests.
   std::queue<std::tuple<int64_t /*space_requested*/,
@@ -468,9 +515,6 @@ class CONTENT_EXPORT BucketContext
       file_reader_map_;
 
   Delegate delegate_;
-
-  // In-memory contexts will not self-close until this bit is flipped to true.
-  bool is_doomed_ = false;
 
   // True if there's already a task queued to call `RunTasks()`.
   bool task_run_queued_ = false;

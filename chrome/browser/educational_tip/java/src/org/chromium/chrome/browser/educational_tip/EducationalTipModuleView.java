@@ -47,10 +47,9 @@ public class EducationalTipModuleView extends LinearLayout {
         setContentTitleViewOnLayoutChangeListener();
     }
 
-    @VisibleForTesting
-    void setContentTitleViewOnLayoutChangeListener() {
+    private void setContentTitleViewOnLayoutChangeListener() {
         mOnLayoutChangeListener =
-                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                (_, _, _, _, _, _, _, _, _) ->
                         mContentTitleView.post(this::updateContentTitleAndDescriptionMaxLines);
         mContentTitleView.addOnLayoutChangeListener(mOnLayoutChangeListener);
     }
@@ -62,7 +61,7 @@ public class EducationalTipModuleView extends LinearLayout {
      */
     @VisibleForTesting
     void updateContentTitleAndDescriptionMaxLines() {
-        try (TraceEvent e = TraceEvent.scoped(TAG + ".OnContentTitleLayoutChange()")) {
+        try (TraceEvent _ = TraceEvent.scoped(TAG + ".OnContentTitleLayoutChange()")) {
             if (mContentTitleView.getLayout() == null) {
                 return;
             }
@@ -108,16 +107,14 @@ public class EducationalTipModuleView extends LinearLayout {
         SetupListModuleUtils.updateIconWithAnimation(mContentImageView, imageResource);
     }
 
+    void setUseTransparentIconBackground(boolean useTransparentIconBackground) {
+        if (useTransparentIconBackground) {
+            mContentImageView.setBackground(null);
+        }
+    }
+
     void setModuleButtonOnClickListener(View.OnClickListener onClickListener) {
         mModuleButtonView.setOnClickListener(onClickListener);
-    }
-
-    void setContentTitleViewForTesting(TextView contentTitleView) {
-        mContentTitleView = contentTitleView;
-    }
-
-    void setContentDescriptionViewForTesting(TextView contentDescriptionView) {
-        mContentDescriptionView = contentDescriptionView;
     }
 
     boolean getIsTitleSingleLineForTesting() {

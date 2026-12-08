@@ -7,7 +7,6 @@
 #include <memory>
 
 #include "ash/constants/ash_features.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/system/phonehub/app_stream_connection_error_dialog.h"
 #include "ash/system/phonehub/camera_roll_view.h"
 #include "ash/system/phonehub/multidevice_feature_opt_in_view.h"
@@ -70,14 +69,14 @@ PhoneConnectedView::PhoneConnectedView(
   }
 
   auto* camera_roll_manager = phone_hub_manager->GetCameraRollManager();
-  if (features::IsPhoneHubCameraRollEnabled() && camera_roll_manager) {
+  if (camera_roll_manager) {
     AddChildView(std::make_unique<CameraRollView>(
         camera_roll_manager, phone_hub_manager->GetUserActionRecorder()));
   }
 
   auto* recent_apps_handler =
       phone_hub_manager->GetRecentAppsInteractionHandler();
-  if (features::IsEcheSWAEnabled() && recent_apps_handler) {
+  if (recent_apps_handler) {
     AddChildView(std::make_unique<PhoneHubRecentAppsView>(
         recent_apps_handler, phone_hub_manager, this));
   }

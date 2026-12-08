@@ -15,21 +15,18 @@ struct EnumTraits<blink::mojom::ClipboardBuffer, ui::ClipboardBuffer> {
   static blink::mojom::ClipboardBuffer ToMojom(ui::ClipboardBuffer buffer) {
     // We only convert ui::ClipboardBuffer to blink::mojom::ClipboardBuffer
     // in tests, and they use ui::ClipboardBuffer::kCopyPaste.
-    DCHECK(buffer == ui::ClipboardBuffer::kCopyPaste);
+    CHECK(buffer == ui::ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
     return blink::mojom::ClipboardBuffer::kStandard;
   }
 
-  static bool FromMojom(blink::mojom::ClipboardBuffer buffer,
-                        ui::ClipboardBuffer* out) {
+  static ui::ClipboardBuffer FromMojom(blink::mojom::ClipboardBuffer buffer) {
     switch (buffer) {
       case blink::mojom::ClipboardBuffer::kStandard:
-        *out = ui::ClipboardBuffer::kCopyPaste;
-        return true;
+        return ui::ClipboardBuffer::kCopyPaste;
       case blink::mojom::ClipboardBuffer::kSelection:
-        *out = ui::ClipboardBuffer::kSelection;
-        return true;
+        return ui::ClipboardBuffer::kSelection;
     }
-    return false;
+    NOTREACHED();
   }
 };
 

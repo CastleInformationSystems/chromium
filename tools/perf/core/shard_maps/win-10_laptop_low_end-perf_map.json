@@ -1,9 +1,6 @@
 {
     "0": {
         "benchmarks": {
-            "ad_frames.fencedframe": {
-                "abridged": false
-            },
             "blink_perf.accessibility": {
                 "abridged": false
             },
@@ -14,21 +11,29 @@
                 "abridged": false
             },
             "blink_perf.dom": {
-                "end": 3,
+                "abridged": false
+            },
+            "blink_perf.events": {
+                "end": 2,
                 "abridged": false
             },
             "jetstream2": {
                 "abridged": false
             }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
+            }
         }
     },
     "1": {
         "benchmarks": {
-            "blink_perf.dom": {
-                "begin": 3,
-                "abridged": false
-            },
             "blink_perf.events": {
+                "begin": 2,
                 "abridged": false
             },
             "blink_perf.image_decoder": {
@@ -41,21 +46,32 @@
                 "abridged": false
             },
             "blink_perf.parser": {
-                "end": 5,
+                "abridged": false
+            },
+            "blink_perf.service_worker": {
+                "abridged": false
+            },
+            "blink_perf.shadow_dom": {
+                "end": 15,
                 "abridged": false
             },
             "jetstream2": {
                 "abridged": false
             }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
+            }
         }
     },
     "2": {
         "benchmarks": {
-            "blink_perf.parser": {
-                "begin": 5,
-                "abridged": false
-            },
             "blink_perf.shadow_dom": {
+                "begin": 15,
                 "abridged": false
             },
             "blink_perf.webaudio": {
@@ -87,7 +103,16 @@
             },
             "memory.desktop": {
                 "end": 3,
-                "abridged": false
+                "abridged": false,
+                "pageset_repeat": 5
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
@@ -95,7 +120,8 @@
         "benchmarks": {
             "memory.desktop": {
                 "begin": 3,
-                "abridged": false
+                "abridged": false,
+                "pageset_repeat": 5
             },
             "power.desktop": {
                 "abridged": false
@@ -104,135 +130,228 @@
                 "abridged": false
             },
             "rendering.desktop": {
-                "end": 18,
+                "end": 10,
                 "abridged": false
             },
             "jetstream2": {
                 "abridged": false
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "4": {
         "benchmarks": {
             "rendering.desktop": {
-                "begin": 18,
-                "end": 103,
+                "begin": 10,
+                "end": 82,
                 "abridged": false
             },
             "jetstream2": {
                 "abridged": false
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "5": {
         "benchmarks": {
             "rendering.desktop": {
-                "begin": 103,
-                "end": 173,
+                "begin": 82,
+                "end": 160,
                 "abridged": false
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "6": {
         "benchmarks": {
             "rendering.desktop": {
-                "begin": 173,
-                "end": 252,
+                "begin": 160,
+                "end": 233,
                 "abridged": false
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "7": {
         "benchmarks": {
             "rendering.desktop": {
-                "begin": 252,
-                "end": 319,
+                "begin": 233,
+                "end": 288,
                 "abridged": false
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "8": {
         "benchmarks": {
             "rendering.desktop": {
-                "begin": 319,
+                "begin": 288,
+                "end": 337,
+                "abridged": false
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
+            }
+        }
+    },
+    "9": {
+        "benchmarks": {
+            "rendering.desktop": {
+                "begin": 337,
                 "abridged": false
             },
             "rendering.desktop.notracing": {
-                "abridged": false
-            },
-            "speedometer3": {
                 "abridged": false
             },
             "speedometer3-future": {
                 "abridged": false
             },
             "system_health.common_desktop": {
-                "end": 32,
+                "end": 43,
                 "abridged": false
             }
-        }
-    },
-    "9": {
-        "benchmarks": {
-            "system_health.common_desktop": {
-                "begin": 32,
-                "abridged": false
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             },
-            "system_health.memory_desktop": {
-                "end": 15,
-                "abridged": false
+            "speedometer3-future.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-features=V8VmFuture",
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "10": {
         "benchmarks": {
-            "system_health.memory_desktop": {
-                "begin": 15,
-                "end": 53,
+            "system_health.common_desktop": {
+                "begin": 43,
                 "abridged": false
+            },
+            "system_health.memory_desktop": {
+                "end": 14,
+                "abridged": false,
+                "pageset_repeat": 3
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "11": {
         "benchmarks": {
             "system_health.memory_desktop": {
-                "begin": 53,
-                "end": 77,
-                "abridged": false
+                "begin": 14,
+                "end": 45,
+                "abridged": false,
+                "pageset_repeat": 3
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "12": {
         "benchmarks": {
             "system_health.memory_desktop": {
-                "begin": 77,
-                "abridged": false
-            },
-            "v8.browsing_desktop": {
-                "abridged": false
-            },
-            "v8.browsing_desktop-future": {
-                "end": 26,
-                "abridged": false
+                "begin": 45,
+                "end": 67,
+                "abridged": false,
+                "pageset_repeat": 3
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "13": {
         "benchmarks": {
-            "v8.browsing_desktop-future": {
-                "begin": 26,
-                "abridged": false
+            "system_health.memory_desktop": {
+                "begin": 67,
+                "abridged": false,
+                "pageset_repeat": 3
             },
-            "v8.runtime_stats.top_25": {
-                "end": 73,
+            "v8.browsing_desktop": {
+                "end": 15,
                 "abridged": false
+            }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
             }
         }
     },
     "14": {
         "benchmarks": {
-            "v8.runtime_stats.top_25": {
-                "begin": 73,
+            "v8.browsing_desktop": {
+                "begin": 15,
+                "abridged": false
+            },
+            "v8.browsing_desktop-future": {
                 "abridged": false
             },
             "wasmpspdfkit": {
@@ -241,28 +360,36 @@
             "webrtc": {
                 "abridged": false
             }
+        },
+        "crossbench": {
+            "speedometer3.crossbench": {
+                "crossbench_name": "speedometer_3",
+                "arguments": [
+                    "--enable-field-trials=benchmarking"
+                ]
+            }
         }
     },
     "extra_infos": {
-        "num_stories": 1277,
-        "predicted_min_shard_time": 3313.0,
-        "predicted_min_shard_index": 2,
-        "predicted_max_shard_time": 3387.0,
-        "predicted_max_shard_index": 13,
-        "shard #0": 3354.0,
-        "shard #1": 3368.0,
-        "shard #2": 3313.0,
-        "shard #3": 3355.0,
-        "shard #4": 3337.0,
-        "shard #5": 3341.0,
-        "shard #6": 3347.0,
-        "shard #7": 3357.0,
-        "shard #8": 3357.0,
-        "shard #9": 3371.0,
-        "shard #10": 3327.0,
-        "shard #11": 3321.0,
-        "shard #12": 3369.0,
-        "shard #13": 3387.0,
-        "shard #14": 3376.0
+        "num_stories": 1165,
+        "predicted_min_shard_time": 2944.0,
+        "predicted_min_shard_index": 10,
+        "predicted_max_shard_time": 3146.0,
+        "predicted_max_shard_index": 12,
+        "shard #0": 3017.0,
+        "shard #1": 3036.0,
+        "shard #2": 3015.0,
+        "shard #3": 3039.0,
+        "shard #4": 3039.0,
+        "shard #5": 3054.0,
+        "shard #6": 3021.0,
+        "shard #7": 3053.0,
+        "shard #8": 3040.0,
+        "shard #9": 3021.0,
+        "shard #10": 2944.0,
+        "shard #11": 3093.0,
+        "shard #12": 3146.0,
+        "shard #13": 3003.0,
+        "shard #14": 2989.0
     }
 }

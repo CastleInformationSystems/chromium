@@ -73,7 +73,7 @@ EncoderStatus CheckD3D12VideoEncoderCodecConfigurationSupportImpl(
       hr,
       "CheckFeatureSupport for "
       "D3D12_FEATURE_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT failed",
-      EncoderStatus::Codes::kSystemAPICallError);
+      EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!support->IsSupported) {
     return {EncoderStatus::Codes::kEncoderUnsupportedProfile,
             "D3D12VideoEncoder cannot get a valid codec configuration"};
@@ -91,7 +91,7 @@ EncoderStatus CheckD3D12VideoEncoderCodec(
   RETURN_ON_HR_FAILURE(hr,
                        "CheckFeatureSupport for "
                        "D3D12_FEATURE_VIDEO_ENCODER_CODEC failed",
-                       EncoderStatus::Codes::kSystemAPICallError);
+                       EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!codec->IsSupported) {
     return {EncoderStatus::Codes::kEncoderUnsupportedCodec,
             "D3D12VideoEncoder does not support codec"};
@@ -135,10 +135,44 @@ EncoderStatus CheckD3D12VideoEncoderCodecConfigurationSupport(
 #undef CU_SIZE
 #undef TU_SIZE
         };
-    CHECK_EQ(support->CodecSupportLimits.DataSize,
-             sizeof(D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_HEVC));
+    // The variant is discriminated by DataSize, so the two structs must not be
+    // the same size, and HEVC1 must keep the legacy struct as its prefix for
+    // the field-by-field copy below to be a faithful translation.
+    static_assert(
+        sizeof(D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_HEVC1) !=
+            sizeof(D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_HEVC),
+        "HEVC and HEVC1 support structs cannot be told apart by DataSize");
+    static_assert(
+        offsetof(D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_HEVC1,
+                 max_transform_hierarchy_depth_intra) ==
+            offsetof(D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_HEVC,
+                     max_transform_hierarchy_depth_intra),
+        "HEVC1 no longer starts with the legacy HEVC support struct");
+    const bool is_hevc1 =
+        support->CodecSupportLimits.DataSize ==
+        sizeof(D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_HEVC1);
+    CHECK(is_hevc1 ||
+          support->CodecSupportLimits.DataSize ==
+              sizeof(D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_SUPPORT_HEVC));
     for (const auto& config : hevc_common_configurations) {
-      *support->CodecSupportLimits.pHEVCSupport = config;
+      if (is_hevc1) {
+        // The HEVC1 struct extends the legacy one; only the shared prefix
+        // carries the desired configuration, the trailing capability fields
+        // are driver outputs.
+        *support->CodecSupportLimits.pHEVCSupport1 = {
+            .SupportFlags = config.SupportFlags,
+            .MinLumaCodingUnitSize = config.MinLumaCodingUnitSize,
+            .MaxLumaCodingUnitSize = config.MaxLumaCodingUnitSize,
+            .MinLumaTransformUnitSize = config.MinLumaTransformUnitSize,
+            .MaxLumaTransformUnitSize = config.MaxLumaTransformUnitSize,
+            .max_transform_hierarchy_depth_inter =
+                config.max_transform_hierarchy_depth_inter,
+            .max_transform_hierarchy_depth_intra =
+                config.max_transform_hierarchy_depth_intra,
+        };
+      } else {
+        *support->CodecSupportLimits.pHEVCSupport = config;
+      }
       EncoderStatus status =
           CheckD3D12VideoEncoderCodecConfigurationSupportImpl(video_device,
                                                               support);
@@ -161,7 +195,7 @@ EncoderStatus CheckD3D12VideoEncoderInputFormat(
   RETURN_ON_HR_FAILURE(hr,
                        "CheckFeatureSupport for "
                        "D3D12_FEATURE_VIDEO_ENCODER_INPUT_FORMAT failed",
-                       EncoderStatus::Codes::kSystemAPICallError);
+                       EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!input_format->IsSupported) {
     return {EncoderStatus::Codes::kUnsupportedFrameFormat,
             base::StrCat({"D3D12VideoEncoder does not support input format ",
@@ -179,7 +213,7 @@ EncoderStatus CheckD3D12VideoEncoderProfileLevel(
   RETURN_ON_HR_FAILURE(hr,
                        "CheckFeatureSupport for "
                        "D3D12_FEATURE_VIDEO_ENCODER_PROFILE_LEVEL failed",
-                       EncoderStatus::Codes::kSystemAPICallError);
+                       EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!profile_level->IsSupported) {
     return {EncoderStatus::Codes::kEncoderUnsupportedProfile,
             "D3D12VideoEncoder does not support profile"};
@@ -198,7 +232,7 @@ EncoderStatus CheckD3D12VideoEncoderResourceRequirements(
                        "CheckFeatureSupport for "
                        "D3D12_FEATURE_VIDEO_ENCODER_RESOURCE_REQUIREMENTS "
                        "failed",
-                       EncoderStatus::Codes::kSystemAPICallError);
+                       EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!resource_requirements->IsSupported) {
     return {EncoderStatus::Codes::kEncoderUnsupportedConfig,
             "D3D12VideoEncoder does not support resource requirements"};
@@ -214,7 +248,7 @@ EncoderStatus CheckD3D12VideoEncoderSupport(
   RETURN_ON_HR_FAILURE(hr,
                        "CheckFeatureSupport for "
                        "D3D12_FEATURE_VIDEO_ENCODER_SUPPORT failed",
-                       EncoderStatus::Codes::kSystemAPICallError);
+                       EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!(support->SupportFlags &
         D3D12_VIDEO_ENCODER_SUPPORT_FLAG_GENERAL_SUPPORT_OK)) {
     std::stringstream error;
@@ -283,7 +317,7 @@ EncoderStatus CheckD3D12VideoEncoderSupport1(
   RETURN_ON_HR_FAILURE(hr,
                        "CheckFeatureSupport for "
                        "D3D12_FEATURE_VIDEO_ENCODER_SUPPORT1 failed",
-                       EncoderStatus::Codes::kSystemAPICallError);
+                       EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!(support->SupportFlags &
         D3D12_VIDEO_ENCODER_SUPPORT_FLAG_GENERAL_SUPPORT_OK)) {
     std::string error;
@@ -370,7 +404,7 @@ EncoderStatus CheckD3D12VideoEncoderCodecPictureControlSupport(
       hr,
       "CheckFeatureSupport for "
       "D3D12_FEATURE_VIDEO_ENCODER_CODEC_PICTURE_CONTROL_SUPPORT failed",
-      EncoderStatus::Codes::kSystemAPICallError);
+      EncoderStatus::Codes::kD3D12CheckFeatureSupportFailed);
   if (!picture_control_support->IsSupported) {
     return {EncoderStatus::Codes::kEncoderUnsupportedProfile,
             "D3D12VideoEncoder does not support profile"};

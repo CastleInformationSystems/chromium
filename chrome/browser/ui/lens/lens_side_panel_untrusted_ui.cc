@@ -15,6 +15,7 @@
 #include "chrome/browser/ui/lens/lens_search_controller.h"
 #include "chrome/browser/ui/lens/lens_search_feature_flag_utils.h"
 #include "chrome/browser/ui/lens/lens_searchbox_controller.h"
+#include "chrome/browser/ui/webui/cr_components/searchbox/plural_string_provider.h"
 #include "chrome/browser/ui/webui/searchbox/lens_searchbox_handler.h"
 #include "chrome/browser/ui/webui/theme_source.h"
 #include "chrome/common/pref_names.h"
@@ -32,7 +33,9 @@
 #include "content/public/browser/web_ui_data_source.h"
 #include "third_party/lens_server_proto/aim_communication.pb.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/webui/web_ui_util.h"
 #include "ui/webui/resources/cr_components/composebox/composebox.mojom.h"
+#include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
 #include "ui/webui/webui_util.h"
 
 namespace lens {
@@ -46,22 +49,6 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
       content::WebUIDataSource::CreateAndAdd(
           web_ui->GetWebContents()->GetBrowserContext(),
           chrome::kChromeUILensUntrustedSidePanelURL);
-  html_source->AddLocalizedString("backButton", IDS_ACCNAME_BACK);
-  html_source->AddLocalizedString("close", IDS_CLOSE);
-  html_source->AddLocalizedString("dismiss",
-                                  IDS_LENS_OVERLAY_TOAST_DISMISS_MESSAGE);
-  html_source->AddLocalizedString(
-      "networkErrorPageTopLine",
-      IDS_SIDE_PANEL_LENS_OVERLAY_GENERIC_ERROR_PAGE_FIRST_LINE);
-  html_source->AddLocalizedString(
-      "networkErrorPageBottomLine",
-      IDS_SIDE_PANEL_LENS_OVERLAY_GENERIC_ERROR_PAGE_SECOND_LINE);
-  html_source->AddLocalizedString(
-      "protectedErrorPageTopLine",
-      IDS_SIDE_PANEL_LENS_OVERLAY_PROTECTED_PAGE_ERROR_FIRST_LINE);
-  html_source->AddLocalizedString(
-      "protectedErrorPageBottomLine",
-      IDS_SIDE_PANEL_LENS_OVERLAY_PROTECTED_PAGE_ERROR_SECOND_LINE);
   html_source->AddLocalizedString(
       "searchboxGhostLoaderHintTextPrimaryDefault",
       lens::features::ShouldUseAltLoadingHintWeb()
@@ -73,22 +60,9 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
           ? IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY_ALT
           : IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY_PDF);
   html_source->AddLocalizedString(
-      "searchboxGhostLoaderHintTextSecondary",
-      IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_SECONDARY);
-  html_source->AddLocalizedString("searchboxGhostLoaderErrorText",
-                                  IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_ERROR_TEXT);
-  html_source->AddLocalizedString(
-      "searchboxGhostLoaderNoSuggestText",
-      IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_NO_SUGGEST_TEXT);
-  html_source->AddLocalizedString(
       "feedbackToastMessage", lens::features::IsLensUpdatedFeedbackEnabled()
                                   ? IDS_LENS_OVERLAY_FEEDBACK_TOAST_MESSAGE_ALT
                                   : IDS_LENS_OVERLAY_FEEDBACK_TOAST_MESSAGE);
-  html_source->AddLocalizedString("sendFeedbackButtonText",
-                                  IDS_LENS_OVERLAY_SEND_FEEDBACK_BUTTON_LABEL);
-  html_source->AddLocalizedString(
-      "closeFeedbackToastAccessibilityLabel",
-      IDS_LENS_OVERLAY_CLOSE_FEEDBACK_TOAST_ACCESSIBILITY_LABEL);
   const bool dark_mode = lens::LensOverlayShouldUseDarkMode(
       ThemeServiceFactory::GetForProfile(Profile::FromWebUI(web_ui)));
 
@@ -105,11 +79,6 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
   html_source->AddBoolean(
       "showContextualSearchboxLoadingState",
       lens::features::ShowContextualSearchboxGhostLoaderLoadingState());
-  html_source->AddLocalizedString("searchBoxHintContextualDefault",
-                                  IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_CONTEXTUAL);
-  html_source->AddLocalizedString(
-      "searchBoxHintContextualPdf",
-      IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_CONTEXTUAL_PDF);
   html_source->AddBoolean(
       "newFeedbackEnabled",
       lens::features::IsLensSearchSidePanelNewFeedbackEnabled());
@@ -124,9 +93,6 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
   html_source->AddBoolean(
       "enableSummarizeSuggestionHint",
       lens::features::ShouldEnableSummarizeHintForContextualSuggest());
-  html_source->AddBoolean(
-      "enableWebviewResults",
-      lens::features::IsLensSidePanelWebviewResultsEnabled());
   html_source->AddBoolean("enableLensAimSuggestions",
                           lens::features::GetAimSuggestionsEnabled());
   html_source->AddBoolean(
@@ -172,6 +138,8 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
 
   // Support no file types.
   html_source->AddString("composeboxImageFileTypes", "");
+  html_source->AddBoolean("lensSendRawFileMediaTypesEnabled",
+                     lens::features::IsLensSendRawFileMediaTypesEnabled());
   html_source->AddString("composeboxAttachmentFileTypes", "");
   html_source->AddInteger("composeboxFileMaxSize", 0);
   html_source->AddInteger("composeboxFileMaxCount", 0);
@@ -179,7 +147,6 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
   html_source->AddBoolean(
       "composeboxShowTypedSuggest",
       lens::features::IsLensAimTypeAheadSuggestionsEnabled());
-  html_source->AddBoolean("composeboxShowTypedSuggestWithContext", true);
   // Enable ZPS if suggestions are enabled.
   html_source->AddBoolean("composeboxShowZps",
                           lens::features::GetAimSuggestionsEnabled());
@@ -188,21 +155,16 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
   // Disable context menu and related features.
   html_source->AddBoolean("composeboxShowContextMenu", false);
   html_source->AddBoolean("composeboxShowContextMenuDescription", true);
-  // Send event when escape is pressed.
-  html_source->AddBoolean("composeboxCloseByEscape", true);
-  html_source->AddBoolean("composeboxShowLensSearchChip", false);
-  html_source->AddBoolean("composeboxShowRecentTabChip", false);
-  // Enable submit button.
-  html_source->AddBoolean("composeboxShowSubmit", true);
-  // Enables a fix that causes no flickering when transitioning between ZPS and
-  // typed suggestions.
-  html_source->AddBoolean("composeboxNoFlickerSuggestionsFix", true);
   // Specify metrics source.
   html_source->AddString(
       "composeboxSource",
       contextual_search::ContextualSearchMetricsRecorder::
           ContextualSearchSourceToString(
               contextual_search::ContextualSearchSource::kLens));
+
+  // Disabled tab favicon chips because the old side panel composebox lacks a
+  // context menu.
+  html_source->AddBoolean("tabFaviconChipsToCoinsEnabled", false);
 
   // Add strings for post message communication with the remote UI.
   lens::ClientToAimMessage handshake_ping;
@@ -218,8 +180,39 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
   html_source->AddResourcePaths(kLensSharedResources);
 
   // Add required resources for the searchbox.
-  SearchboxHandler::SetupWebUIDataSource(html_source,
-                                         Profile::FromWebUI(web_ui));
+  html_source->AddLocalizedStrings(SearchboxHandler::GetWebUIDataSourceDict(
+      Profile::FromWebUI(web_ui), {.is_lens = true}));
+  static constexpr webui::LocalizedString kLocalizedStrings[] = {
+      {"backButton", IDS_ACCNAME_BACK},
+      {"close", IDS_CLOSE},
+      {"dismiss", IDS_LENS_OVERLAY_TOAST_DISMISS_MESSAGE},
+      {"networkErrorPageTopLine",
+       IDS_SIDE_PANEL_LENS_OVERLAY_GENERIC_ERROR_PAGE_FIRST_LINE},
+      {"networkErrorPageBottomLine",
+       IDS_SIDE_PANEL_LENS_OVERLAY_GENERIC_ERROR_PAGE_SECOND_LINE},
+      {"protectedErrorPageTopLine",
+       IDS_SIDE_PANEL_LENS_OVERLAY_PROTECTED_PAGE_ERROR_FIRST_LINE},
+      {"protectedErrorPageBottomLine",
+       IDS_SIDE_PANEL_LENS_OVERLAY_PROTECTED_PAGE_ERROR_SECOND_LINE},
+      {"searchboxGhostLoaderHintTextSecondary",
+       IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_SECONDARY},
+      {"searchboxGhostLoaderErrorText",
+       IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_ERROR_TEXT},
+      {"searchboxGhostLoaderNoSuggestText",
+       IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_NO_SUGGEST_TEXT},
+      {"sendFeedbackButtonText", IDS_LENS_OVERLAY_SEND_FEEDBACK_BUTTON_LABEL},
+      {"closeFeedbackToastAccessibilityLabel",
+       IDS_LENS_OVERLAY_CLOSE_FEEDBACK_TOAST_ACCESSIBILITY_LABEL},
+      {"searchBoxHintContextualDefault",
+       IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_CONTEXTUAL},
+      {"searchBoxHintContextualPdf",
+       IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_CONTEXTUAL_PDF},
+      {"lensSearchButtonLabel",
+       IDS_TOOLTIP_LENS_REINVOKE_VISUAL_SELECTION_A11Y_LABEL},
+      {"searchBoxHint", IDS_GOOGLE_LENS_SEARCH_BOX_EMPTY_HINT},
+      {"searchBoxHintMultimodal", IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_MULTIMODAL},
+  };
+  html_source->AddLocalizedStrings(kLocalizedStrings);
   html_source->AddString(
       "searchboxDefaultIcon",
       lens::features::GetVisualSelectionUpdatesEnableGradientSuperG()
@@ -228,13 +221,6 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
           ? "//resources/cr_components/searchbox/icons/google_g_cr23.svg"
           : "//resources/cr_components/searchbox/icons/google_g.svg");
   html_source->AddBoolean("reportMetrics", false);
-  html_source->AddLocalizedString(
-      "lensSearchButtonLabel",
-      IDS_TOOLTIP_LENS_REINVOKE_VISUAL_SELECTION_A11Y_LABEL);
-  html_source->AddLocalizedString("searchBoxHint",
-                                  IDS_GOOGLE_LENS_SEARCH_BOX_EMPTY_HINT);
-  html_source->AddLocalizedString("searchBoxHintMultimodal",
-                                  IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_MULTIMODAL);
   html_source->AddBoolean("isLensSearchbox", true);
   html_source->AddBoolean(
       "forceHideEllipsis",
@@ -251,13 +237,7 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
   html_source->AddString(
       "searchboxComposePlaceholder",
       l10n_util::GetStringUTF8(IDS_LENS_COMPOSEBOX_HINT_TEXT));
-  html_source->AddBoolean("composeboxShowPdfUpload", false);
   html_source->AddBoolean("composeboxSmartComposeEnabled", false);
-  html_source->AddBoolean("composeboxShowDeepSearchButton", false);
-  html_source->AddBoolean("composeboxShowCreateImageButton", false);
-  html_source->AddBoolean("composeboxContextDragAndDropEnabled", false);
-  html_source->AddBoolean("steadyComposeboxShowVoiceSearch", false);
-  html_source->AddBoolean("expandedComposeboxShowVoiceSearch", false);
 
   // If the ThemeSource isn't added here, since this WebUI is
   // chrome-untrusted, it will be unable to load stylesheets until a new tab
@@ -266,6 +246,10 @@ LensSidePanelUntrustedUI::LensSidePanelUntrustedUI(content::WebUI* web_ui)
       Profile::FromWebUI(web_ui),
       std::make_unique<ThemeSource>(Profile::FromWebUI(web_ui),
                                     /*serve_untrusted=*/true));
+
+  ui::TrackedElementHandlerDocumentSingleton::Register(
+      this,
+      std::vector<ui::ElementIdentifier>{kLensSidePanelSearchBoxElementId});
 }
 
 void LensSidePanelUntrustedUI::BindInterface(
@@ -283,14 +267,9 @@ void LensSidePanelUntrustedUI::BindInterface(
 }
 
 void LensSidePanelUntrustedUI::BindInterface(
-    mojo::PendingReceiver<searchbox::mojom::PageHandler> receiver) {
-  LensSearchboxController* controller =
-      GetLensSearchController().lens_searchbox_controller();
-
-  auto handler = std::make_unique<LensSearchboxHandler>(
-      std::move(receiver), Profile::FromWebUI(web_ui()),
-      web_ui()->GetWebContents(), /*lens_searchbox_client=*/controller);
-  controller->SetSidePanelSearchboxHandler(std::move(handler));
+    mojo::PendingReceiver<searchbox::mojom::PageHandlerFactory> receiver) {
+  searchbox_page_factory_receiver_.reset();
+  searchbox_page_factory_receiver_.Bind(std::move(receiver));
 }
 
 void LensSidePanelUntrustedUI::BindInterface(
@@ -303,22 +282,39 @@ void LensSidePanelUntrustedUI::BindInterface(
 }
 
 void LensSidePanelUntrustedUI::BindInterface(
+    mojo::PendingReceiver<plural_string::mojom::PluralStringProvider>
+        receiver) {
+  PluralStringProvider::Create(std::move(receiver),
+                               GetSearchboxPluralStringIds());
+}
+
+void LensSidePanelUntrustedUI::BindInterface(
     mojo::PendingReceiver<composebox::mojom::PageHandlerFactory> receiver) {
   composebox_page_handler_factory_receiver_.reset();
   composebox_page_handler_factory_receiver_.Bind(std::move(receiver));
 }
 
 void LensSidePanelUntrustedUI::CreatePageHandler(
-    mojo::PendingRemote<composebox::mojom::Page> pending_page,
+    mojo::PendingRemote<searchbox::mojom::Page> page,
+    mojo::PendingReceiver<searchbox::mojom::PageHandler> receiver) {
+  LensSearchboxController* controller =
+      GetLensSearchController().lens_searchbox_controller();
+
+  auto handler = std::make_unique<LensSearchboxHandler>(
+      std::move(receiver), std::move(page), Profile::FromWebUI(web_ui()),
+      web_ui()->GetWebContents(), /*lens_searchbox_client=*/controller);
+  controller->SetSidePanelSearchboxHandler(std::move(handler));
+}
+
+void LensSidePanelUntrustedUI::CreatePageHandler(
     mojo::PendingReceiver<composebox::mojom::PageHandler> pending_page_handler,
     mojo::PendingRemote<searchbox::mojom::Page> pending_searchbox_page,
     mojo::PendingReceiver<searchbox::mojom::PageHandler>
         pending_searchbox_handler) {
-  DCHECK(pending_page.is_valid());
   auto* controller = GetLensSearchController().lens_composebox_controller();
-  controller->BindComposebox(
-      std::move(pending_page_handler), std::move(pending_page),
-      std::move(pending_searchbox_page), std::move(pending_searchbox_handler));
+  controller->BindComposebox(std::move(pending_page_handler),
+                             std::move(pending_searchbox_page),
+                             std::move(pending_searchbox_handler));
 }
 
 LensSearchController& LensSidePanelUntrustedUI::GetLensSearchController() {
@@ -354,8 +350,9 @@ void LensSidePanelUntrustedUI::CreateHelpBubbleHandler(
     mojo::PendingRemote<help_bubble::mojom::HelpBubbleClient> client,
     mojo::PendingReceiver<help_bubble::mojom::HelpBubbleHandler> handler) {
   help_bubble_handler_ = std::make_unique<user_education::HelpBubbleHandler>(
-      std::move(handler), std::move(client), this,
-      std::vector<ui::ElementIdentifier>{kLensSidePanelSearchBoxElementId});
+      std::move(handler), std::move(client),
+      ui::TrackedElementHandlerDocumentSingleton::GetOrCreate(
+          web_ui()->GetRenderFrameHost()));
 }
 
 LensSidePanelUntrustedUI::~LensSidePanelUntrustedUI() = default;

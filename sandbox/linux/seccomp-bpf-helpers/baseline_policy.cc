@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -83,7 +84,7 @@ bool IsBaselinePolicyWatched(int sysno) {
          SyscallSets::IsKill(sysno) ||
          SyscallSets::IsMessageQueue(sysno) ||
          SyscallSets::IsMisc(sysno) ||
-#if defined(__x86_64__)
+#if defined(__i386__) || defined(__x86_64__)
          SyscallSets::IsNetworkSocketInformation(sysno) ||
 #endif
          SyscallSets::IsNuma(sysno) ||
@@ -257,17 +258,9 @@ ResultExpr EvaluateSyscallImpl(int fs_denied_errno,
         .Else(Error(EPERM));
   }
 
-  // TODO(crbug.com/40528912): should i386 really be in this list?
-#if defined(__i386__) || defined(__x86_64__) || defined(__mips__) || \
-    defined(__aarch64__)
-  if (sysno == __NR_mmap)
-    return RestrictMmapFlags();
-#endif
-
-#if !defined(__LP64__)
-  if (sysno == __NR_mmap2)
-    return RestrictMmapFlags();
-#endif
+  if (SyscallSets::IsMmap(sysno)) {
+    return RestrictMmapFlags(sysno);
+  }
 
   if (sysno == __NR_mprotect || sysno == __NR_pkey_mprotect) {
     // pkey_mprotect is identical to mprotect except for the additional (last)
@@ -277,6 +270,12 @@ ResultExpr EvaluateSyscallImpl(int fs_denied_errno,
 
   if (sysno == __NR_prctl)
     return RestrictPrctl();
+
+#if defined(__x86_64__)
+  if (sysno == __NR_arch_prctl) {
+    return RestrictArchPrctl();
+  }
+#endif
 
   // (Note that i386 may also use socketcall() for this, handled below.)
   if (sysno == __NR_socketpair) {
@@ -321,6 +320,21 @@ ResultExpr EvaluateSyscallImpl(int fs_denied_errno,
     return If(mask == STATX_BASIC_STATS, Error(ENOSYS))
         .Else(Error(fs_denied_errno));
   }
+
+#if defined(__NR_prlimit64)
+  if (sysno == __NR_prlimit64) {
+    // glibc falls back to prlimit64 for getrlimit() on some architectures.
+    return RestrictPrlimitToGetrlimit(current_pid);
+  }
+#endif
+
+#if defined(__NR_setitimer)
+  if (sysno == __NR_setitimer) {
+    // glibc uses setitimer(ITIMER_REAL) to implement alarm().
+    const Arg<int> which(0);
+    return If(which == ITIMER_REAL, Allow()).Else(Error(EPERM));
+  }
+#endif
 
   if (SyscallSets::IsFileSystem(sysno) ||
       SyscallSets::IsCurrentDirectory(sysno)) {

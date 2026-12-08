@@ -12,12 +12,15 @@
 
 #include "base/check.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/process/process_handle.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "ipc/ipc_channel_proxy.h"
@@ -37,7 +40,6 @@
 #include "remoting/host/input_injector.h"
 #include "remoting/host/keyboard_layout_monitor.h"
 #include "remoting/host/mojom/desktop_session.mojom.h"
-#include "remoting/host/mouse_shape_pump.h"
 #include "remoting/host/remote_input_filter.h"
 #include "remoting/host/remote_open_url/url_forwarder_configurator.h"
 #include "remoting/host/webauthn/remote_webauthn_state_change_notifier.h"
@@ -47,10 +49,16 @@
 #include "remoting/proto/event.pb.h"
 #include "remoting/proto/url_forwarder_control.pb.h"
 #include "remoting/protocol/clipboard_stub.h"
+#include "remoting/protocol/clipboard_thread_proxy.h"
 #include "remoting/protocol/input_event_tracker.h"
+#include "third_party/webrtc/modules/desktop_capture/desktop_capturer.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_geometry.h"
 #include "third_party/webrtc/modules/desktop_capture/mouse_cursor.h"
 #include "ui/events/types/event_type.h"
+
+#if BUILDFLAG(IS_POSIX)
+#include "remoting/host/security_key/security_key_auth_handler_posix.h"
+#endif
 
 namespace remoting {
 
@@ -59,37 +67,47 @@ namespace {
 using SetUpUrlForwarderResponse =
     protocol::UrlForwarderControl::SetUpUrlForwarderResponse;
 
-// Routes local clipboard events though the IPC channel to the network process.
-class DesktopSessionClipboardStub : public protocol::ClipboardStub {
+}  // namespace
+
+// Forwards local clipboard events to `OnClipboardEvent()`, which sends them
+// through the IPC channel to the network process. Provides a
+// `WeakPtr<protocol::ClipboardStub>` for `protocol::ClipboardThreadProxy`.
+// Must be created, used and destroyed on `caller_task_runner_` (enforced by
+// `Stop()` and the `DCHECK` in the agent's destructor).
+class DesktopSessionAgent::ClipboardAdapter : public protocol::ClipboardStub {
  public:
-  explicit DesktopSessionClipboardStub(
-      scoped_refptr<DesktopSessionAgent> desktop_session_agent);
+  explicit ClipboardAdapter(DesktopSessionAgent* desktop_session_agent);
 
-  DesktopSessionClipboardStub(const DesktopSessionClipboardStub&) = delete;
-  DesktopSessionClipboardStub& operator=(const DesktopSessionClipboardStub&) =
-      delete;
+  ClipboardAdapter(const ClipboardAdapter&) = delete;
+  ClipboardAdapter& operator=(const ClipboardAdapter&) = delete;
 
-  ~DesktopSessionClipboardStub() override;
+  ~ClipboardAdapter() override;
+
+  base::WeakPtr<protocol::ClipboardStub> GetWeakPtr();
 
   // protocol::ClipboardStub implementation.
   void InjectClipboardEvent(const protocol::ClipboardEvent& event) override;
 
  private:
-  scoped_refptr<DesktopSessionAgent> desktop_session_agent_;
+  raw_ptr<DesktopSessionAgent> desktop_session_agent_;
+  base::WeakPtrFactory<protocol::ClipboardStub> weak_factory_{this};
 };
 
-DesktopSessionClipboardStub::DesktopSessionClipboardStub(
-    scoped_refptr<DesktopSessionAgent> desktop_session_agent)
+DesktopSessionAgent::ClipboardAdapter::ClipboardAdapter(
+    DesktopSessionAgent* desktop_session_agent)
     : desktop_session_agent_(desktop_session_agent) {}
 
-DesktopSessionClipboardStub::~DesktopSessionClipboardStub() = default;
+DesktopSessionAgent::ClipboardAdapter::~ClipboardAdapter() = default;
 
-void DesktopSessionClipboardStub::InjectClipboardEvent(
+base::WeakPtr<protocol::ClipboardStub>
+DesktopSessionAgent::ClipboardAdapter::GetWeakPtr() {
+  return weak_factory_.GetWeakPtr();
+}
+
+void DesktopSessionAgent::ClipboardAdapter::InjectClipboardEvent(
     const protocol::ClipboardEvent& event) {
   desktop_session_agent_->OnClipboardEvent(event);
 }
-
-}  // namespace
 
 DesktopSessionAgent::Delegate::~Delegate() = default;
 
@@ -148,6 +166,7 @@ void DesktopSessionAgent::OnAssociatedInterfaceRequest(
 DesktopSessionAgent::~DesktopSessionAgent() {
   DCHECK(!audio_capturer_);
   DCHECK(!desktop_environment_);
+  DCHECK(!clipboard_adapter_);
   DCHECK(!network_channel_);
   DCHECK(!screen_controls_);
   DCHECK(video_capturers_.IsEmpty());
@@ -214,6 +233,23 @@ void DesktopSessionAgent::OnDesktopDisplayChanged(
   }
 }
 
+void DesktopSessionAgent::OnMicrophoneControl(
+    const protocol::MicrophoneControl& control) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+
+  if (desktop_session_event_handler_) {
+    desktop_session_event_handler_->OnMicrophoneControl(control);
+  }
+}
+
+void DesktopSessionAgent::OnAudioInjectorConsumersChanged(bool has_consumers) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+
+  protocol::MicrophoneControl control;
+  control.set_enable(has_consumers);
+  OnMicrophoneControl(control);
+}
+
 void DesktopSessionAgent::Start(
     const std::string& authenticated_jid,
     const ScreenResolution& resolution,
@@ -245,6 +281,37 @@ void DesktopSessionAgent::Start(
   network_channel_->GetRemoteAssociatedInterface(
       &desktop_session_state_handler_);
 
+#if BUILDFLAG(IS_POSIX)
+  if (options.enable_security_key()) {
+    const base::FilePath& socket_name =
+        SecurityKeyAuthHandlerPosix::GetSecurityKeySocketName();
+    if (!socket_name.empty()) {
+      // Since all socket operations in SecurityKeyAuthHandlerPosix are done on
+      // the caller's sequence, we wrap it with a SequenceBound to run it on the
+      // IO thread.
+      security_key_auth_handler_ =
+          base::SequenceBound<SecurityKeyAuthHandlerPosix>(io_task_runner_);
+
+      // We pass `base::Unretained(this)` as the `client_id` token. This is
+      // safe because the handler only uses it as an opaque key for
+      // comparison and never dereferences it.
+      security_key_auth_handler_
+          .AsyncCall(&SecurityKeyAuthHandler::SetSendMessageCallback)
+          .WithArgs(base::BindPostTaskToCurrentDefault(base::BindRepeating(
+                        &DesktopSessionAgent::OnSecurityKeyMessage,
+                        weak_factory_.GetWeakPtr())),
+                    base::Unretained(this));
+
+      security_key_auth_handler_.AsyncCall(
+          &SecurityKeyAuthHandler::CreateSecurityKeyConnection);
+    } else {
+      LOG(WARNING) << "Security key forwarding is enabled, but the socket name "
+                   << "is empty (e.g. XDG_RUNTIME_DIR is not set). "
+                   << "Forwarding will be disabled.";
+    }
+  }
+#endif
+
   // Create a desktop environment for the new session.
   delegate_->desktop_environment_factory().Create(
       weak_factory_.GetWeakPtr(), /* client_session_events= */ nullptr, options,
@@ -259,17 +326,6 @@ void DesktopSessionAgent::OnMouseCursor(
 
   if (desktop_session_event_handler_) {
     desktop_session_event_handler_->OnMouseCursorChanged(*cursor);
-  }
-
-  video_capturers_.SetMouseCursor(*cursor);
-}
-
-void DesktopSessionAgent::OnMouseCursorPosition(
-    const webrtc::DesktopVector& position) {
-  DCHECK(caller_task_runner_->BelongsToCurrentThread());
-
-  if (!host_cursor_rendered_by_client_) {
-    video_capturers_.SetMouseCursorPosition(position);
   }
 }
 
@@ -320,7 +376,7 @@ mojo::ScopedMessagePipeHandle DesktopSessionAgent::Initialize(
 
   mojo::MessagePipe pipe;
   network_channel_ = IPC::ChannelProxy::Create(
-      pipe.handle0.release(), IPC::Channel::MODE_SERVER, this, io_task_runner_,
+      std::move(pipe.handle0), IPC::Channel::MODE_SERVER, this, io_task_runner_,
       base::SingleThreadTaskRunner::GetCurrentDefault());
   return std::move(pipe.handle1);
 }
@@ -357,9 +413,13 @@ void DesktopSessionAgent::Stop() {
 
     desktop_environment_.reset();
     action_executor_.reset();
+    clipboard_adapter_.reset();
     input_injector_.reset();
     screen_controls_.reset();
     keyboard_layout_monitor_.reset();
+    audio_injector_.reset();
+    security_key_auth_handler_ = {};
+    security_key_remotes_.clear();
 
     // Stop the audio capturer.
     audio_capture_task_runner_->PostTask(
@@ -368,7 +428,7 @@ void DesktopSessionAgent::Stop() {
 
     // Stop the video capturers.
     video_capturers_.Clear();
-    mouse_shape_pump_.reset();
+    mouse_cursor_monitor_.reset();
   }
 }
 
@@ -421,11 +481,6 @@ void DesktopSessionAgent::InjectMouseEvent(const protocol::MouseEvent& event) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
   CHECK(started_);
 
-  if (!host_cursor_rendered_by_client_) {
-    video_capturers_.SetComposeEnabled(event.has_delta_x() ||
-                                       event.has_delta_y());
-  }
-
   // InputStub implementations must verify events themselves, so we don't need
   // verification here. This matches HostEventDispatcher.
   remote_input_filter_->InjectMouseEvent(event);
@@ -465,12 +520,22 @@ void DesktopSessionAgent::OnKeyboardLayoutChange(
 }
 
 void DesktopSessionAgent::SetScreenResolution(
-    const ScreenResolution& resolution) {
+    const ScreenResolution& resolution,
+    std::optional<std::int64_t> screen_id) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
   CHECK(started_);
 
   if (screen_controls_) {
-    screen_controls_->SetScreenResolution(resolution, std::nullopt);
+    screen_controls_->SetScreenResolution(resolution, screen_id);
+  }
+}
+
+void DesktopSessionAgent::SetVideoLayout(const protocol::VideoLayout& layout) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+  CHECK(started_);
+
+  if (screen_controls_) {
+    screen_controls_->SetVideoLayout(layout);
   }
 }
 
@@ -520,18 +585,44 @@ void DesktopSessionAgent::BeginFileWrite(const base::FilePath& file_path,
                                                    std::move(callback));
 }
 
-void DesktopSessionAgent::SetHostCursorRenderedByClient() {
+void DesktopSessionAgent::StartAudioInjector(
+    std::unique_ptr<IpcFifoBufferReader> audio_reader) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 
-  if (host_cursor_rendered_by_client_) {
+  if (audio_injector_) {
     return;
   }
 
-  host_cursor_rendered_by_client_ = true;
-  // Hide the host cursor from the desktop frames.
-  video_capturers_.SetComposeEnabled(false);
-  if (mouse_shape_pump_) {
-    mouse_shape_pump_->SetSendCursorPositionToClient(true);
+  audio_injector_ =
+      desktop_environment_->CreateAudioInjector(std::move(audio_reader));
+  if (!audio_injector_) {
+    LOG(ERROR) << "Cannot start audio injector because it is not supported.";
+    return;
+  }
+  if (pending_audio_sample_info_) {
+    base::OnceCallback<void(bool)> done =
+        pending_audio_sample_info_callback_
+            ? std::move(pending_audio_sample_info_callback_)
+            : base::DoNothing();
+    audio_injector_->SetSampleInfo(*pending_audio_sample_info_,
+                                   std::move(done));
+    pending_audio_sample_info_.reset();
+  }
+  audio_injector_->Start(weak_factory_.GetWeakPtr());
+}
+
+void DesktopSessionAgent::SetAudioInjectorSampleInfo(
+    const protocol::AudioSampleInfo& info,
+    SetAudioInjectorSampleInfoCallback callback) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+  if (audio_injector_) {
+    audio_injector_->SetSampleInfo(info, std::move(callback));
+  } else {
+    if (pending_audio_sample_info_callback_) {
+      std::move(pending_audio_sample_info_callback_).Run(false);
+    }
+    pending_audio_sample_info_ = info;
+    pending_audio_sample_info_callback_ = std::move(callback);
   }
 }
 
@@ -546,7 +637,7 @@ void DesktopSessionAgent::OnDesktopEnvironmentCreated(
 
   // Create the session controller and set the initial screen resolution.
   screen_controls_ = desktop_environment_->CreateScreenControls();
-  SetScreenResolution(resolution);
+  SetScreenResolution(resolution, std::nullopt);
 
   // Create the input injector.
   input_injector_ = desktop_environment_->CreateInputInjector();
@@ -570,12 +661,20 @@ void DesktopSessionAgent::OnDesktopEnvironmentCreated(
   // LocalInputMonitorWin filters out an echo of the injected input before it
   // reaches |remote_input_filter_|.
   remote_input_filter_->SetExpectLocalEcho(false);
-#endif  // BUILDFLAG(IS_WIN)
+#elif BUILDFLAG(IS_LINUX)
+  // LocalMouseInputMonitorX11 filters out XTest-injected input before it
+  // reaches `remote_input_filter_`.
+  if (!webrtc::DesktopCapturer::IsRunningUnderWayland()) {
+    remote_input_filter_->SetExpectLocalEcho(false);
+  }
+#endif
 
-  // Start the input injector.
-  std::unique_ptr<protocol::ClipboardStub> clipboard_stub(
-      new DesktopSessionClipboardStub(this));
-  input_injector_->Start(std::move(clipboard_stub));
+  // Start the input injector. The clipboard may send events from a different
+  // thread (e.g. `ClipboardX11` on the input thread), so wrap the adapter in a
+  // proxy.
+  clipboard_adapter_ = std::make_unique<ClipboardAdapter>(this);
+  input_injector_->Start(std::make_unique<protocol::ClipboardThreadProxy>(
+      clipboard_adapter_->GetWeakPtr(), caller_task_runner_));
 
   // Start the audio capturer.
   if (delegate_->desktop_environment_factory().SupportsAudioCapture()) {
@@ -586,16 +685,8 @@ void DesktopSessionAgent::OnDesktopEnvironmentCreated(
   }
 
   // Start the mouse cursor monitor.
-  mouse_shape_pump_ = std::make_unique<MouseShapePump>(
-      desktop_environment_->CreateMouseCursorMonitor(),
-      /*CursorShapeStub*/ nullptr);
-  mouse_shape_pump_->SetMouseCursorMonitorCallback(this);
-  if (host_cursor_rendered_by_client_) {
-    // Just always send cursor positions to the "client", i.e. the network
-    // process. The MouseShapePump in the network process will decide whether
-    // they should actually be sent to the client.
-    mouse_shape_pump_->SetSendCursorPositionToClient(true);
-  }
+  mouse_cursor_monitor_ = desktop_environment_->CreateMouseCursorMonitor();
+  mouse_cursor_monitor_->Init(this);
 
   // Unretained is sound because callback will never be invoked after
   // |keyboard_layout_monitor_| is destroyed.
@@ -665,4 +756,34 @@ void DesktopSessionAgent::OnUrlForwarderSetUpStateChanged(
   desktop_session_event_handler_->OnUrlForwarderStateChange(mojo_state);
 }
 
+void DesktopSessionAgent::OnSecurityKeyMessage(int connection_id,
+                                               const std::string& data) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+
+  auto& remote = security_key_remotes_[connection_id];
+  if (!remote.is_bound()) {
+    desktop_session_event_handler_->OnSecurityKeyConnection(
+        remote.BindNewPipeAndPassReceiver());
+    remote.set_disconnect_handler(
+        base::BindOnce(&DesktopSessionAgent::OnSecurityKeyRemoteDisconnected,
+                       weak_factory_.GetWeakPtr(), connection_id));
+  }
+
+  remote->OnSecurityKeyRequest(
+      data, base::BindOnce(&DesktopSessionAgent::OnSecurityKeyResponse,
+                           weak_factory_.GetWeakPtr(), connection_id));
+}
+
+void DesktopSessionAgent::OnSecurityKeyResponse(int connection_id,
+                                                const std::string& data) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+  security_key_auth_handler_
+      .AsyncCall(&SecurityKeyAuthHandler::SendClientResponse)
+      .WithArgs(connection_id, data);
+}
+
+void DesktopSessionAgent::OnSecurityKeyRemoteDisconnected(int connection_id) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+  security_key_remotes_.erase(connection_id);
+}
 }  // namespace remoting

@@ -38,12 +38,17 @@ class CORE_EXPORT HTMLMapElement final : public HTMLElement {
   explicit HTMLMapElement(Document&);
   ~HTMLMapElement() override;
 
+  ElementType GetElementType() const final {
+    return ElementType::kHTMLMapElement;
+  }
+
   const AtomicString& GetName() const { return name_; }
 
   HTMLAreaElement* AreaForPoint(const PhysicalOffset&,
                                 const LayoutObject* container_object);
 
   HTMLImageElement* ImageElement();
+  bool MatchesUseMap(const AtomicString& use_map_name_with_hash) const;
   HTMLCollection* areas();
 
  private:

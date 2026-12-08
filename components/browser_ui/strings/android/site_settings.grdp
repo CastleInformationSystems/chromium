@@ -124,9 +124,6 @@
   <message name="IDS_STORAGE_ACCESS_PERMISSION_TITLE" desc="Title of the permission to allow embedded content to access cookies and site data [CHAR_LIMIT=32]">
     Embedded content
   </message>
-  <message name="IDS_LOCAL_NETWORK_ACCESS_PERMISSION_TITLE" desc="Title of the permission for Local Network Access [CHAR_LIMIT=32]">
-    Local network access
-  </message>
   <message name="IDS_LOCAL_NETWORK_PERMISSION_TITLE" desc="Title of the permission for Local Network [CHAR_LIMIT=32]">
     Local network
   </message>
@@ -343,6 +340,9 @@
 
   <message name="IDS_WEBSTORAGE_DELETE_DATA_DIALOG_TITLE" desc="Title of the confirmation dialog when the user ask to delete all data for an origin">
     Delete site data?
+  </message>
+  <message name="IDS_WEBSITE_SETTINGS_SITE_MORE_OPTIONS_A11Y_LABEL" desc="Content description for the more options (three-dots) button next to a site in site settings.">
+    More options for <ph name="SITE_NAME">%1$s<ex>google.com</ex></ph>
   </message>
   <message name="IDS_WEBSTORAGE_DELETE_DATA_CONTENT_DESCRIPTION" desc="Content description for the button that deletes all data for an origin">
     Delete site data? <ph name="SITE_NAME">%1$s<ex>google.com</ex></ph>
@@ -612,10 +612,10 @@
     Sites usually use your video camera for communication features like video chatting
   </message>
   <message name="IDS_WEBSITE_SETTINGS_CAMERA_ASK" desc="Primary text corresponding to the ask button in the camera permission radio button group.">
-    Site can ask for your camera
+    Sites can ask for your camera
   </message>
   <message name="IDS_WEBSITE_SETTINGS_CAMERA_BLOCK" desc="Primary text corresponding to the block button in the camera permission radio button group.">
-    Don't allow sites to see your location
+    Don't allow sites to use your camera
   </message>
   <message name="IDS_WEBSITE_SETTINGS_CAMERA_BLOCK_DESCRIPTION" desc="Description of block camera permission.">
     Features that need a camera won't work
@@ -1120,10 +1120,10 @@
   </message>
 
   <message name="IDS_WEBSITE_SETTINGS_REVOKE_ALL_PERMISSIONS_FOR_DEVICE" desc="Content description for revoking all of the website permissions for a device.">
-    Revoke all permissions for device
+    Revoke all permissions for device <ph name="DEVICE_NAME">%1$s<ex>DualShock 4</ex></ph>
   </message>
-  <message name="IDS_WEBSITE_SETTINGS_REVOKE_DEVICE_PERMISSION" desc="Content description for revoking a website's permission to access a device.">
-    Revoke device permission
+  <message name="IDS_WEBSITE_SETTINGS_REVOKE_DEVICE_PERMISSION" desc="Content description for revoking a website's permission to access a device. NAME can be a website name or a device name.">
+    Revoke device permission for <ph name="NAME">%1$s<ex>example.com</ex></ph>
   </message>
   <message name="IDS_WEBSITE_SETTINGS_USB" desc="Title for USB settings, which control which of the user's USB devices can be accessed from websites.">
     USB
@@ -1218,26 +1218,30 @@
     Don't allow sites to connect to serial ports
   </message>
 
-  <!-- Local Network Access -->
-  <message name="IDS_WEBSITE_SETTINGS_LOCAL_NETWORK_ACCESS_PAGE_DESCRIPTION" desc="Description of the local network access content setting.">
-    Sites can use this feature to look for and connect to any device on your local network
+  <!-- HID Devices -->
+  <message name="IDS_WEBSITE_SETTINGS_CATEGORY_HID_DEVICES_ASK" desc="Summary text explaining that the HID devices permission is set to ask the user for permission to access individual devices. To be shown in the list of permission categories.">
+    Ask before allowing sites to connect to a device (recommended)
   </message>
-  <message name="IDS_WEBSITE_SETTINGS_CATEGORY_LOCAL_NETWORK_ACCESS_ASK" desc="Summary text explaining that sites need to ask for permission before they can connect to any devices on the user's local network.">
-    Sites can ask to connect to any device on your local network
+  <message name="IDS_WEBSITE_SETTINGS_CATEGORY_HID_DEVICES_BLOCKED" desc="Summary text explaining that the HID devices permission is set to block all requests for access to devices. To be shown in the list of permission categories.">
+    Block sites from connecting to devices
   </message>
-  <message name="IDS_WEBSITE_SETTINGS_CATEGORY_LOCAL_NETWORK_ACCESS_BLOCKED" desc="Summary text explaining that sites are blocked from making local network requests.">
-    Don’t allow sites to connect to any device on your local network
+  <message name="IDS_WEBSITE_SETTINGS_CATEGORY_HID_DEVICES_A11Y" desc="The screen reader announcement describing a toggle with two states, controlling sites can request permission to use HID devices. It is important to keep this string as two full sentences terminated by a period.">
+    When on, sites can ask to use HID devices. When off, sites can’t use HID devices.
   </message>
-  <message name="IDS_WEBSITE_SETTINGS_CATEGORY_LOCAL_NETWORK_ACCESS_A11Y" desc="The screen reader announcement describing a toggle with two states, controling whether sites can request permission to connect to devices on the user's local network. It is important to keep this string as two full sentences terminated by a period.">
-    When on, sites can ask to connect to any device on your local network. When off, sites can’t connect to devices on your local network.
+  <message name="IDS_WEBSITE_SETTINGS_HID_DEVICES" desc="Title for HID device settings, which control which of the user's HID devices can be accessed from websites.">
+    HID devices
   </message>
-  <message name="IDS_WEBSITE_SETTINGS_LOCAL_NETWORK_ACCESS_ASK" desc="Primary text corresponding to the ask button in the Local Network Access permission radio button group.">
-    Sites can ask to connect to any device on your local network
+  <message name="IDS_WEBSITE_SETTINGS_HID_DEVICES_PAGE_DESCRIPTION" desc="Description of the HID devices content settings">
+    Sites usually connect to HID devices for features that use uncommon keyboards, game controllers, and other devices
   </message>
-  <message name="IDS_WEBSITE_SETTINGS_LOCAL_NETWORK_ACCESS_BLOCK" desc="Primary text corresponding to the block button in the Local Network Access permission radio button group.">
-    Don’t allow sites to connect to any device on your local network
+  <message name="IDS_WEBSITE_SETTINGS_HID_DEVICES_ASK" desc="Primary text corresponding to the ask button in the HID device permission radio button group.">
+    Sites can ask to connect to HID devices
+  </message>
+  <message name="IDS_WEBSITE_SETTINGS_HID_DEVICES_BLOCK" desc="Primary text corresponding to the block button in the HID device permission radio button group.">
+    Don't allow sites to connect to HID devices
   </message>
 
+  <!-- Local Network Access -->
   <message name="IDS_WEBSITE_SETTINGS_LOCAL_NETWORK_PAGE_DESCRIPTION" desc="Description of the local network content setting.">
     Sites can use this feature to access other devices on your local network
   </message>
@@ -1298,7 +1302,7 @@
 
     <!-- Automatic Picture-in-Picture -->
   <message name="IDS_WEBSITE_SETTINGS_AUTOMATIC_PICTURE_IN_PICTURE_PAGE_DESCRIPTION" desc="Description of the automatic picture-in-picture content setting.">
-    Sites use this feature to enter picture-in-picture automatically. This lets you continue watching a video, while freeing up your screen for other tasks.
+    Sites can enter picture-in-picture automatically. This lets you continue watching a video, while freeing up your screen for other tasks.
   </message>
   <message name="IDS_WEBSITE_SETTINGS_CATEGORY_AUTOMATIC_PICTURE_IN_PICTURE_ALLOWED" desc="Summary text explaining that sites are alllowed to enter picture-in-picture automatically.">
    Sites can enter picture-in-picture automatically
@@ -1324,8 +1328,15 @@
 Manage in <ph name="BEGIN_LINK1">&lt;link_android_advanced_protection&gt;</ph>Android settings<ph name="END_LINK1">&lt;/link_android_advanced_protection&gt;</ph>
 
 Advanced Protection controls these Jatter settings:
-• "Always use secure connections" is on.
-• "JavaScript optimizer" is off. <ph name="BEGIN_LINK2">&lt;link_javascript_optimizer&gt;</ph>Manage Site exceptions<ph name="END_LINK2">&lt;/link_javascript_optimizer&gt;</ph>
+  </message>
+  <message name="IDS_SETTINGS_PRIVACY_AND_SECURITY_ADVANCED_PROTECTION_SECURE_CONNECTIONS_BULLET" desc="Bullet point indicating that Always use secure connections is on when Advanced Protection is on.">
+    "Always use secure connections" is on.
+  </message>
+  <message name="IDS_SETTINGS_PRIVACY_AND_SECURITY_ADVANCED_PROTECTION_JAVASCRIPT_OPTIMIZER_BULLET" desc="Bullet point indicating that JavaScript optimizer is off when Advanced Protection is on.">
+    "JavaScript optimizer" is off. <ph name="BEGIN_LINK2">&lt;link_javascript_optimizer&gt;</ph>Manage Site exceptions<ph name="END_LINK2">&lt;/link_javascript_optimizer&gt;</ph>
+  </message>
+  <message name="IDS_SETTINGS_PRIVACY_AND_SECURITY_ADVANCED_PROTECTION_WEBGPU_DISABLED_BULLET" desc="Bullet point indicating that WebGPU is disabled when Advanced Protection is on.">
+    "WebGPU" is disabled.
   </message>
 
   <!-- Permission result announcement -->

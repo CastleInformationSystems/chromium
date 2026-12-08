@@ -4,12 +4,18 @@
 
 #include "chrome/browser/component_updater/subresource_filter_component_installer.h"
 
+#include <stdint.h>
+
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
+#include "base/logging.h"
 #include "base/memory/ref_counted.h"
 #include "base/path_service.h"
 #include "base/values.h"
@@ -24,21 +30,13 @@
 namespace component_updater {
 
 // The extension id is: gcmjkmgdlgnkkcocmoeiminaijmmjnii
-const uint8_t kSubresourceFilterPublicKeySHA256[32] = {
+constexpr uint8_t kSubresourceFilterPublicKeySHA256[32] = {
     0x62, 0xc9, 0xac, 0x63, 0xb6, 0xda, 0xa2, 0xe2, 0xce, 0x48, 0xc8,
     0xd0, 0x89, 0xcc, 0x9d, 0x88, 0x02, 0x7c, 0x3e, 0x71, 0xcf, 0x5d,
     0x6b, 0xb5, 0xdf, 0x21, 0x65, 0x82, 0x08, 0x97, 0x6a, 0x26};
 
-const char kSubresourceFilterSetFetcherManifestName[] =
+constexpr char kSubresourceFilterSetFetcherManifestName[] =
     "Subresource Filter Rules";
-
-// static
-const char
-    SubresourceFilterComponentInstallerPolicy::kManifestRulesetFormatKey[] =
-        "ruleset_format";
-
-// static
-const int SubresourceFilterComponentInstallerPolicy::kCurrentRulesetFormat = 1;
 
 SubresourceFilterComponentInstallerPolicy::
     SubresourceFilterComponentInstallerPolicy() = default;
@@ -70,7 +68,7 @@ void SubresourceFilterComponentInstallerPolicy::ComponentReady(
     const base::Version& version,
     const base::FilePath& install_dir,
     base::DictValue manifest) {
-  DCHECK(!install_dir.empty());
+  CHECK(!install_dir.empty(), base::NotFatalUntil::M161);
   DVLOG(1) << "Subresource Filter Version Ready: " << install_dir.value();
   std::optional<int> ruleset_format =
       manifest.FindInt(kManifestRulesetFormatKey);
@@ -109,8 +107,7 @@ SubresourceFilterComponentInstallerPolicy::GetRelativeInstallDir() const {
 
 void SubresourceFilterComponentInstallerPolicy::GetHash(
     std::vector<uint8_t>* hash) const {
-  hash->assign(std::begin(kSubresourceFilterPublicKeySHA256),
-               std::end(kSubresourceFilterPublicKeySHA256));
+  hash->assign_range(kSubresourceFilterPublicKeySHA256);
 }
 
 std::string SubresourceFilterComponentInstallerPolicy::GetName() const {

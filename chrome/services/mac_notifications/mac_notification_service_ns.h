@@ -12,7 +12,7 @@
 
 // This class implements the Chromium interface to a deprecated API. It is in
 // the process of being replaced, and warnings about its deprecation are not
-// helpful. https://crbug.com/1127306
+// helpful. https://crbug.com/40148499
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -34,7 +34,8 @@ class MacNotificationServiceNS : public mojom::MacNotificationService {
   ~MacNotificationServiceNS() override;
 
   // mojom::MacNotificationService:
-  void DisplayNotification(mojom::NotificationPtr notification) override;
+  void DisplayNotification(mojom::NotificationPtr notification,
+                           DisplayNotificationCallback callback) override;
   void GetDisplayedNotifications(
       mojom::ProfileIdentifierPtr profile,
       const std::optional<GURL>& origin,

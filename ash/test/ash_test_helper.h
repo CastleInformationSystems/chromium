@@ -8,7 +8,9 @@
 #include <stdint.h>
 
 #include <memory>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "ash/public/cpp/test/test_system_tray_client.h"
 #include "ash/quick_pair/common/quick_pair_browser_delegate.h"
@@ -16,14 +18,18 @@
 #include "ash/session/test_pref_service_provider.h"
 #include "ash/session/test_session_controller_client.h"
 #include "ash/shell_delegate.h"
-#include "ash/system/notification_center/test_notifier_settings_controller.h"
+#include "ash/test/login_info.h"
+#include "base/check_deref.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/scoped_command_line.h"
 #include "base/types/pass_key.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/services/bluetooth_config/scoped_bluetooth_config_test_helper.h"
 #include "components/session_manager/core/session_manager.h"
+#include "components/session_manager/test/user_session_test_environment.h"
 #include "ui/aura/test/aura_test_helper.h"
+#include "ui/base/ime/ash/scoped_input_method_manager_for_testing.h"
 
 class BrowserWithTestWindowTest;
 class PrefService;
@@ -57,6 +63,8 @@ class FakeFwupdDownloadClient;
 class SavedDeskTestHelper;
 class TestKeyboardControllerObserver;
 class TestNewWindowDelegate;
+class FakeFaviconServiceProvider;
+class FakeSyncServiceProvider;
 class TestWallpaperControllerClient;
 class AshTestBase;
 
@@ -76,14 +84,24 @@ class MockInputMethodManagerImpl;
 // root window and an ash::Shell instance with a test delegate.
 class AshTestHelper : public aura::test::AuraTestHelper {
  public:
+  // Parameters for `SetUp()`. This is an aggregate, so designated initializers
+  // can be used, e.g.:
+  //   SetUp({.users = InitParams::DefaultUsers(), .local_state = ...});
   struct InitParams {
-    InitParams();
-    InitParams(InitParams&&);
-    InitParams& operator=(InitParams&&) = default;
-    ~InitParams();
+    // Returns the users to log in by default, i.e., a single user with
+    // `LoginInfo{}`. See `users` below.
+    static std::vector<LoginInfo> DefaultUsers();
 
-    // True if the user should log in.
-    bool start_session = true;
+    // Users to be created and logged in during `SetUp()`.
+    // Users are logged in sequentially in the order they appear in `users`
+    // (i.e., `users.front()` becomes the primary user), and `users.back()`
+    // becomes the active session at the end of `SetUp()`.
+    // Empty by default, i.e. no user session is started during `SetUp()`.
+    // Use `DefaultUsers()` to log in a single default user. When adding
+    // multiple users, explicitly specifying a distinct `LoginInfo::account_id`
+    // for each user is required, as multiple users cannot share the same
+    // `AccountId`.
+    std::vector<LoginInfo> users;
 
     // True if the signin pref services should be created.
     bool create_signin_pref_service = true;
@@ -91,6 +109,14 @@ class AshTestHelper : public aura::test::AuraTestHelper {
     // If this is not set, a TestShellDelegate will be used automatically.
     std::unique_ptr<ShellDelegate> delegate;
     raw_ptr<PrefService> local_state = nullptr;
+
+    // Passed to `UserSessionTestEnvironment` created during `SetUp()`, e.g. to
+    // integrate with ProfileManager. Must not be set if
+    // `UserSessionTestEnvironment` is not created by `AshTestHelper`, i.e.,
+    // when UserManager or SessionManager is already initialized before
+    // `SetUp()`.
+    std::unique_ptr<ash::test::UserSessionTestEnvironment::Delegate>
+        user_session_test_environment_delegate;
 
     // True if a fake global `CrasAudioHandler` should be created.
     bool create_global_cras_audio_handler = true;
@@ -103,6 +129,16 @@ class AshTestHelper : public aura::test::AuraTestHelper {
 
     // Whether or not to destroy the screen in the destructor.
     bool destroy_screen = true;
+
+    // True if a default pinned app shortcut should be added to the Shelf.
+    bool add_default_shelf_icon = true;
+
+    // Callback invoked during TearDown() after Ash subsystems are torn down
+    // (Phase 3) and before low-level environment teardown (Phase 4).
+    // Test harnesses can use this to tear down higher-level dependencies
+    // at the same lifecycle point as in production
+    // (BrowserProcessImpl::StartTearDown() before PostDestroyThreads()).
+    base::OnceClosure post_subsystems_teardown_callback;
   };
 
   // Instantiates/destroys an AshTestHelper. This can happen in a
@@ -115,7 +151,8 @@ class AshTestHelper : public aura::test::AuraTestHelper {
 
   ~AshTestHelper() override;
 
-  // Calls through to SetUp() below, see comments there.
+  // Calls through to SetUp() below with `InitParams::DefaultUsers()` as
+  // `users`, see comments there.
   void SetUp() override;
 
   // Tears down everything but the Screen instance, which some tests access
@@ -138,22 +175,16 @@ class AshTestHelper : public aura::test::AuraTestHelper {
   display::Display GetSecondaryDisplay() const;
 
   // Simulates a user sign-in. It creates and adds a new session based on the
-  // information provided in `login_info`, `account_id` and `pref_service',
-  // switches the active user, then may enter to the active session state if
-  // `LoginInfo.activate_session` is true. It returns AccountId for the new
-  // session.  Please see `TestSessionControllerClient::AddUserSession` for more
-  // details.
-  AccountId SimulateUserLogin(
-      LoginInfo login_info,
-      std::optional<AccountId> account_id,
-      std::unique_ptr<PrefService> pref_service = nullptr);
+  // information provided in `login_info`, switches the active user, then may
+  // enter to the active session state if `activate_session` is true. It returns
+  // AccountId for the new session. Please see
+  // `TestSessionControllerClient::AddUserSession` for more details.
+  AccountId SimulateUserLogin(const LoginInfo& login_info,
+                              bool activate_session = true);
 
   // Stabilizes the variable UI components (such as the battery view).
   void StabilizeUIForPixelTest();
 
-  TestNotifierSettingsController* notifier_settings_controller() {
-    return notifier_settings_controller_.get();
-  }
   TestSystemTrayClient* system_tray_client() {
     return system_tray_client_.get();
   }
@@ -173,16 +204,22 @@ class AshTestHelper : public aura::test::AuraTestHelper {
 
   bluetooth_config::ScopedBluetoothConfigTestHelper*
   bluetooth_config_test_helper() {
-    return &scoped_bluetooth_config_test_helper_;
+    return scoped_bluetooth_config_test_helper_.has_value()
+               ? &scoped_bluetooth_config_test_helper_.value()
+               : nullptr;
   }
 
   SavedDeskTestHelper* saved_desk_test_helper() {
     return saved_desk_test_helper_.get();
   }
 
-  input_method::MockInputMethodManagerImpl* input_method_manager() {
-    return input_method_manager_;
+  FakeSyncServiceProvider* sync_service_provider() {
+    return sync_service_provider_.get();
   }
+
+  // Returns null if the test installed its own InputMethodManager before
+  // SetUp().
+  input_method::MockInputMethodManagerImpl* input_method_manager();
 
   hotspot_config::CrosHotspotConfigTestHelper*
   cros_hotspot_config_test_helper() {
@@ -191,6 +228,10 @@ class AshTestHelper : public aura::test::AuraTestHelper {
 
   FakeDlcserviceClient* dlc_service_client() {
     return dlc_service_client_.get();
+  }
+
+  ash::test::UserSessionTestEnvironment& user_session_test_environment() {
+    return CHECK_DEREF(user_session_test_environment_.get());
   }
 
   template <typename T>
@@ -212,17 +253,21 @@ class AshTestHelper : public aura::test::AuraTestHelper {
   // instance.
   std::unique_ptr<base::SystemMonitor> system_monitor_;
 
-  std::unique_ptr<base::test::ScopedCommandLine> command_line_ =
-      std::make_unique<base::test::ScopedCommandLine>();
-  std::unique_ptr<system::ScopedFakeStatisticsProvider> statistics_provider_ =
-      std::make_unique<system::ScopedFakeStatisticsProvider>();
+  std::unique_ptr<base::test::ScopedCommandLine> command_line_;
+  std::unique_ptr<system::ScopedFakeStatisticsProvider> statistics_provider_;
+
+  // Set up both UserManager and SessionManager. If UserManager already exists
+  // but SessionManager does not yet, user_session_test_environment_ is not used
+  // but session_manager_ is. This is for the workaround during the migration,
+  // and user_session_test_environment_ should be always used after the
+  // completion.
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
+  // TODO(crbug.com/278643115): Remove this after migration.
   std::unique_ptr<session_manager::SessionManager> session_manager_;
+
   std::unique_ptr<TestPrefServiceProvider> prefs_provider_;
-  std::unique_ptr<TestNotifierSettingsController>
-      notifier_settings_controller_ =
-          std::make_unique<TestNotifierSettingsController>();
-  std::unique_ptr<TestSystemTrayClient> system_tray_client_ =
-      std::make_unique<TestSystemTrayClient>();
+  std::unique_ptr<TestSystemTrayClient> system_tray_client_;
   std::unique_ptr<AppListTestHelper> app_list_test_helper_;
   std::unique_ptr<BluezDBusManagerInitializer> bluez_dbus_manager_initializer_;
   std::unique_ptr<FlossDBusManagerInitializer> floss_dbus_manager_initializer_;
@@ -236,6 +281,8 @@ class AshTestHelper : public aura::test::AuraTestHelper {
       test_keyboard_controller_observer_;
   std::unique_ptr<AmbientAshTestHelper> ambient_ash_test_helper_;
   std::unique_ptr<TestWallpaperControllerClient> wallpaper_controller_client_;
+  std::unique_ptr<FakeFaviconServiceProvider> favicon_service_provider_;
+  std::unique_ptr<FakeSyncServiceProvider> sync_service_provider_;
   std::unique_ptr<SavedDeskTestHelper> saved_desk_test_helper_;
   std::unique_ptr<FakeFwupdDownloadClient> fwupd_download_client_;
   std::unique_ptr<quick_pair::Mediator::Factory> quick_pair_mediator_factory_;
@@ -243,14 +290,14 @@ class AshTestHelper : public aura::test::AuraTestHelper {
       quick_pair_browser_delegate_;
   std::unique_ptr<hotspot_config::CrosHotspotConfigTestHelper>
       cros_hotspot_config_test_helper_;
-
-  bluetooth_config::ScopedBluetoothConfigTestHelper
+  std::optional<bluetooth_config::ScopedBluetoothConfigTestHelper>
       scoped_bluetooth_config_test_helper_;
 
-  // InputMethodManager is not owned by this class. It is stored in a
-  // global that is registered via InputMethodManager::Initialize().
-  raw_ptr<input_method::MockInputMethodManagerImpl, DanglingUntriaged>
-      input_method_manager_ = nullptr;
+  // Owns the global InputMethodManager, but only if SetUp() installed it.
+  // Empty if the test installed its own instance before SetUp().
+  std::optional<input_method::ScopedInputMethodManagerForTesting<
+      input_method::MockInputMethodManagerImpl>>
+      scoped_input_method_manager_;
 
   // True if a fake global `CrasAudioHandler` should be created.
   bool create_global_cras_audio_handler_ = true;
@@ -258,6 +305,10 @@ class AshTestHelper : public aura::test::AuraTestHelper {
   bool create_quick_pair_mediator_ = true;
   // True if a screen instance should be destroyed.
   bool destroy_screen_ = true;
+
+  base::OnceClosure post_subsystems_teardown_callback_;
+
+  bool is_set_up_ = false;
 };
 
 }  // namespace ash

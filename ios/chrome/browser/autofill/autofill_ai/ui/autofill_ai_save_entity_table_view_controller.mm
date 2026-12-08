@@ -4,28 +4,35 @@
 
 #import "ios/chrome/browser/autofill/autofill_ai/ui/autofill_ai_save_entity_table_view_controller.h"
 
+#import <vector>
+
 #import "base/apple/foundation_util.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/autofill/core/browser/filling/field_filling_util.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/autofill/autofill_ai/public/autofill_ai_constants.h"
-#import "ios/chrome/browser/autofill/autofill_ai/ui/autofill_ai_save_entity_mutator.h"
-#import "ios/chrome/browser/autofill/ui_bundled/address_editor/cells/autofill_edit_profile_button_footer_item.h"
-#import "ios/chrome/browser/shared/public/commands/autofill_commands.h"
+#import "ios/chrome/browser/autofill/autofill_ai/public/autofill_ai_ui_util.h"
+#import "ios/chrome/browser/net/model/crurl.h"
+#import "ios/chrome/browser/settings/autofill/autofill_ai/utils/autofill_ai_date_util.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_link_header_footer_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_edit_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_header_footer_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_utils.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
-#import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
 
 namespace {
+
+constexpr CGFloat kSaveFormTopPadding = 16.0;
+constexpr CGFloat kUpdateFormSectionSpacing = 32.0;
+
+// 16pt padding between attributes and the footer text.
+constexpr CGFloat kFooterTopExtraPadding = 16.0;
 
 typedef NS_ENUM(NSInteger, SectionIdentifier) {
   SectionIdentifierNewEntity = 0,
   SectionIdentifierOldEntity,
   SectionIdentifierFooter,
-  SectionIdentifierActions,
   SectionCount,
 };
 
@@ -36,12 +43,32 @@ NSArray<TableViewTextEditItem*>* CreateItemsFromEntity(
   std::string locale =
       base::SysNSStringToUTF8([[NSLocale currentLocale] localeIdentifier]);
 
+  NSDateFormatter* dateFormatter = [[NSDateFormatter alloc] init];
+  dateFormatter.dateStyle = NSDateFormatterMediumStyle;
+  dateFormatter.timeStyle = NSDateFormatterNoStyle;
+  dateFormatter.locale =
+      [NSLocale localeWithLocaleIdentifier:base::SysUTF8ToNSString(locale)];
+
   for (const auto& attribute : entity.attributes()) {
     TableViewTextEditItem* item = [[TableViewTextEditItem alloc] init];
     item.fieldNameLabelText =
-        base::SysUTF16ToNSString(attribute.type().GetNameForI18n());
-    item.textFieldValue =
-        base::SysUTF16ToNSString(attribute.GetCompleteInfo(locale));
+        autofill::DisplayNameForAutofillAiAttributeType(attribute.type());
+
+    std::u16string value;
+    if (attribute.type().data_type() ==
+        autofill::AttributeType::DataType::kDate) {
+      NSDate* dateValue = NSDateFromAttributeInstance(attribute);
+      value =
+          base::SysNSStringToUTF16([dateFormatter stringFromDate:dateValue]);
+    } else {
+      value = attribute.GetCompleteInfo(locale);
+    }
+
+    if (attribute.masked()) {
+      // If the attribute is masked, the obfuscated value is shown.
+      value = autofill::GetObfuscatedValue(value, /*visible_suffix_length=*/4);
+    }
+    item.textFieldValue = base::SysUTF16ToNSString(value);
     item.textFieldEnabled = NO;
     item.hideIcon = YES;
     [items addObject:item];
@@ -52,8 +79,6 @@ NSArray<TableViewTextEditItem*>* CreateItemsFromEntity(
 void RegisterCells(UITableView* table_view) {
   RegisterTableViewCell<TableViewTextEditCell>(table_view);
   RegisterTableViewHeaderFooter<TableViewTextHeaderFooterView>(table_view);
-  RegisterTableViewHeaderFooter<AutofillEditProfileButtonFooterCell>(
-      table_view);
   RegisterTableViewHeaderFooter<TableViewLinkHeaderFooterView>(table_view);
 }
 
@@ -80,7 +105,7 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
 }  // namespace
 
 @interface AutofillAISaveEntityTableViewController () <
-    AutofillEditProfileButtonFooterDelegate>
+    TableViewLinkHeaderFooterItemDelegate>
 @end
 
 @implementation AutofillAISaveEntityTableViewController {
@@ -90,8 +115,9 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
   // Old entity to compare against.
   std::optional<autofill::EntityInstance> _oldEntity;
 
-  // User email to display in the footer.
-  std::u16string _userEmail;
+  // Footer text and tappable link URLs pushed by the mediator.
+  NSString* _footerText;
+  NSArray<CrURL*>* _footerURLs;
 
   // Diffable data source for the table view.
   UITableViewDiffableDataSource<NSNumber*, TableViewItem*>* _dataSource;
@@ -101,15 +127,7 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
   [super viewDidLoad];
 
   self.tableView.accessibilityIdentifier = kAutofillAISaveEntityTableViewId;
-
-  // Configure the NavigationBar.
-  UIBarButtonItem* cancelButton = [[UIBarButtonItem alloc]
-      initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
-                           target:self
-                           action:@selector(handleCancelButton)];
-  cancelButton.accessibilityIdentifier = kAutofillAISaveEntityCancelButtonId;
-  self.navigationItem.leftBarButtonItem = cancelButton;
-  self.navigationController.navigationBar.prefersLargeTitles = NO;
+  self.tableView.allowsSelection = NO;
 
   RegisterCells(self.tableView);
 
@@ -121,7 +139,11 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
     return;
   }
 
-  [self setTitle:base::SysUTF16ToNSString(_newEntity->type().GetNameForI18n())];
+  autofill::EntityTypeName typeName = _newEntity->type().name();
+  NSString* title = [self isUpdateDialog]
+                        ? autofill::GetDialogTitleForUpdateEntity(typeName)
+                        : autofill::GetDialogTitleForSaveEntity(typeName);
+  [self setTitle:title];
 
   _dataSource = [[UITableViewDiffableDataSource alloc]
       initWithTableView:self.tableView
@@ -146,28 +168,40 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
 
   AddEntity(snapshot, *_newEntity, SectionIdentifierNewEntity);
 
-  if (_oldEntity.has_value()) {
+  if ([self isUpdateDialog]) {
     AddEntity(snapshot, *_oldEntity, SectionIdentifierOldEntity);
   }
 
   [snapshot appendSectionsWithIdentifiers:@[
     @(SectionIdentifierFooter),
-    @(SectionIdentifierActions),
   ]];
 
   [_dataSource applySnapshot:snapshot animatingDifferences:NO];
 }
 
-#pragma mark - AutofillAISaveEntityConsumer
+#pragma mark - Public Methods
 
 - (void)setNewEntity:(autofill::EntityInstance)newEntity
-           oldEntity:(std::optional<autofill::EntityInstance>)oldEntity
-           userEmail:(const std::u16string&)userEmail {
+           oldEntity:(std::optional<autofill::EntityInstance>)oldEntity {
   _newEntity = std::move(newEntity);
   _oldEntity = std::move(oldEntity);
-  _userEmail = userEmail;
   if (self.viewLoaded) {
     [self loadModel];
+  }
+}
+
+- (void)setFooterText:(NSString*)footerText urls:(NSArray<CrURL*>*)urls {
+  if ((footerText == _footerText || [_footerText isEqualToString:footerText]) &&
+      autofill::AreCrURLArraysEqual(_footerURLs, urls)) {
+    return;
+  }
+  _footerText = [footerText copy];
+  _footerURLs = [urls copy];
+  if (self.viewLoaded && _dataSource) {
+    NSDiffableDataSourceSnapshot<NSNumber*, TableViewItem*>* snapshot =
+        _dataSource.snapshot;
+    [snapshot reloadSectionsWithIdentifiers:@[ @(SectionIdentifierFooter) ]];
+    [_dataSource applySnapshot:snapshot animatingDifferences:NO];
   }
 }
 
@@ -175,7 +209,7 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
 
 - (UIView*)tableView:(UITableView*)tableView
     viewForHeaderInSection:(NSInteger)section {
-  if (!_oldEntity.has_value()) {
+  if (![self isUpdateDialog]) {
     return nil;
   }
 
@@ -198,22 +232,13 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
   SectionIdentifier sectionIdentifier =
       [self sectionIdentifierForSection:section];
 
-  if (sectionIdentifier == SectionIdentifierFooter) {
+  if (sectionIdentifier == SectionIdentifierFooter && _footerText.length > 0) {
     TableViewLinkHeaderFooterView* footer =
         DequeueTableViewHeaderFooter<TableViewLinkHeaderFooterView>(tableView);
-    [footer setText:[self footerText]
-          withColor:[UIColor colorNamed:kTextSecondaryColor]];
-    return footer;
-  }
-
-  if (sectionIdentifier == SectionIdentifierActions) {
-    AutofillEditProfileButtonFooterCell* footer =
-        DequeueTableViewHeaderFooter<AutofillEditProfileButtonFooterCell>(
-            tableView);
     footer.delegate = self;
-    [footer.button setTitle:[self acceptButtonText]
-                   forState:UIControlStateNormal];
-    footer.button.enabled = YES;
+    footer.urls = _footerURLs;
+    [footer setText:_footerText
+          withColor:[UIColor colorNamed:kTextSecondaryColor]];
     return footer;
   }
 
@@ -227,8 +252,13 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
 
   if ((sectionIdentifier == SectionIdentifierNewEntity ||
        sectionIdentifier == SectionIdentifierOldEntity) &&
-      _oldEntity.has_value()) {
+      [self isUpdateDialog]) {
     return UITableViewAutomaticDimension;
+  }
+
+  if (![self isUpdateDialog] &&
+      sectionIdentifier == SectionIdentifierNewEntity) {
+    return kSaveFormTopPadding;
   }
 
   return 0;
@@ -239,26 +269,23 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
   SectionIdentifier sectionIdentifier =
       [self sectionIdentifierForSection:section];
 
-  if (sectionIdentifier == SectionIdentifierFooter ||
-      sectionIdentifier == SectionIdentifierActions) {
+  if (sectionIdentifier == SectionIdentifierFooter) {
     return UITableViewAutomaticDimension;
   }
 
+  if (sectionIdentifier == SectionIdentifierOldEntity) {
+    return kFooterTopExtraPadding;
+  }
+
+  if (sectionIdentifier == SectionIdentifierNewEntity) {
+    if ([self isUpdateDialog]) {
+      return kUpdateFormSectionSpacing;
+    } else {
+      return kFooterTopExtraPadding;
+    }
+  }
+
   return 0;
-}
-
-#pragma mark - Actions
-
-- (void)handleCancelButton {
-  [self.mutator cancelSaving];
-  [self.autofillHandler dismissSaveEntityDialog];
-}
-
-#pragma mark - AutofillEditProfileButtonFooterDelegate
-
-- (void)didTapButton {
-  [self.mutator acceptSaving];
-  [self.autofillHandler dismissSaveEntityDialog];
 }
 
 #pragma mark - Private
@@ -268,26 +295,16 @@ TableViewTextHeaderFooterView* GetHeaderView(UITableView* table_view,
       [_dataSource sectionIdentifierForIndex:section].integerValue);
 }
 
-- (BOOL)isSaveToWallet {
-  return _newEntity.has_value() &&
-         _newEntity->record_type() ==
-             autofill::EntityInstance::RecordType::kServerWallet;
+// Returns if the current dialog is the `Update` dialog. If it returns `NO`, the
+// current dialog is the `Save` dialog.
+- (BOOL)isUpdateDialog {
+  return _oldEntity.has_value();
 }
 
-- (NSString*)footerText {
-  if ([self isSaveToWallet]) {
-    return l10n_util::GetNSStringF(IDS_IOS_AUTOFILL_AI_FOOTER_SAVE_TO_WALLET,
-                                   _userEmail);
-  } else {
-    return l10n_util::GetNSString(IDS_IOS_AUTOFILL_AI_FOOTER_SAVE_TO_DEVICE);
-  }
-}
+#pragma mark - TableViewLinkHeaderFooterItemDelegate
 
-- (NSString*)acceptButtonText {
-  return l10n_util::GetNSString(
-      _oldEntity.has_value()
-          ? IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_OK_BUTTON_LABEL
-          : IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_OK_BUTTON_LABEL);
+- (void)view:(TableViewLinkHeaderFooterView*)view didTapLinkURL:(CrURL*)URL {
+  [self.delegate didTapLinkWithURL:URL];
 }
 
 @end

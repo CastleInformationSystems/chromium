@@ -100,19 +100,7 @@ class PermissionsPolicyTest : public testing::Test {
               network::PermissionsPolicyFeatureDefault::EnableForSelf},
              {kDefaultOffFeature,
               network::PermissionsPolicyFeatureDefault::EnableForNone},
-             {network::mojom::PermissionsPolicyFeature::kBrowsingTopics,
-              network::PermissionsPolicyFeatureDefault::EnableForSelf},
              {network::mojom::PermissionsPolicyFeature::kClientHintDPR,
-              network::PermissionsPolicyFeatureDefault::EnableForSelf},
-             {network::mojom::PermissionsPolicyFeature::kAttributionReporting,
-              network::PermissionsPolicyFeatureDefault::EnableForSelf},
-             {network::mojom::PermissionsPolicyFeature::kJoinAdInterestGroup,
-              network::PermissionsPolicyFeatureDefault::EnableForSelf},
-             {network::mojom::PermissionsPolicyFeature::kSharedStorage,
-              network::PermissionsPolicyFeatureDefault::EnableForSelf},
-             {network::mojom::PermissionsPolicyFeature::kSharedStorageSelectUrl,
-              network::PermissionsPolicyFeatureDefault::EnableForSelf},
-             {network::mojom::PermissionsPolicyFeature::kPrivateAggregation,
               network::PermissionsPolicyFeatureDefault::EnableForSelf},
              {network::mojom::PermissionsPolicyFeature::kLocalNetworkAccess,
               network::PermissionsPolicyFeatureDefault::EnableForSelf},
@@ -231,6 +219,72 @@ TEST_F(PermissionsPolicyTest, TestCanEnableOffFeatureWithSelf) {
                                 /*matches_opaque_src=*/false}}},
                              origin_a_);
   EXPECT_TRUE(policy1->IsFeatureEnabled(kDefaultOffFeature));
+}
+
+TEST_F(PermissionsPolicyTest, CanDelegateFeatureToOriginNoDeclaredPolicy) {
+  // With no declared policy, features with a default allowlist of '*' or
+  // 'self' can be delegated to any origin (including opaque origins), even
+  // though IsFeatureEnabledForOrigin() returns false for 'self' features and
+  // origins other than the document's own origin.
+  url::Origin opaque_origin;
+  std::unique_ptr<PermissionsPolicy> policy =
+      CreateFromParentPolicy(nullptr, /*header_policy=*/{}, origin_a_);
+
+  EXPECT_TRUE(policy->CanDelegateFeatureToOrigin(kDefaultOnFeature, origin_a_));
+  EXPECT_TRUE(policy->CanDelegateFeatureToOrigin(kDefaultOnFeature, origin_b_));
+  EXPECT_TRUE(
+      policy->CanDelegateFeatureToOrigin(kDefaultOnFeature, opaque_origin));
+
+  EXPECT_TRUE(
+      policy->CanDelegateFeatureToOrigin(kDefaultSelfFeature, origin_a_));
+  EXPECT_FALSE(
+      policy->IsFeatureEnabledForOrigin(kDefaultSelfFeature, origin_b_));
+  EXPECT_TRUE(
+      policy->CanDelegateFeatureToOrigin(kDefaultSelfFeature, origin_b_));
+  EXPECT_FALSE(
+      policy->IsFeatureEnabledForOrigin(kDefaultSelfFeature, opaque_origin));
+  EXPECT_TRUE(
+      policy->CanDelegateFeatureToOrigin(kDefaultSelfFeature, opaque_origin));
+
+  EXPECT_FALSE(
+      policy->CanDelegateFeatureToOrigin(kDefaultOffFeature, origin_a_));
+  EXPECT_FALSE(
+      policy->CanDelegateFeatureToOrigin(kDefaultOffFeature, opaque_origin));
+}
+
+TEST_F(PermissionsPolicyTest, CanDelegateFeatureToOriginDeclaredSelfPolicy) {
+  // With a declared `default-self=self` policy, the feature cannot be
+  // delegated to an opaque origin.
+  url::Origin opaque_origin;
+  std::unique_ptr<PermissionsPolicy> policy =
+      CreateFromParentPolicy(nullptr,
+                             {{{kDefaultSelfFeature,
+                                /*allowed_origins=*/{},
+                                /*self_if_matches=*/origin_a_,
+                                /*matches_all_origins=*/false,
+                                /*matches_opaque_src=*/false}}},
+                             origin_a_);
+  EXPECT_TRUE(
+      policy->CanDelegateFeatureToOrigin(kDefaultSelfFeature, origin_a_));
+  EXPECT_FALSE(
+      policy->CanDelegateFeatureToOrigin(kDefaultSelfFeature, origin_b_));
+  EXPECT_FALSE(
+      policy->CanDelegateFeatureToOrigin(kDefaultSelfFeature, opaque_origin));
+}
+
+TEST_F(PermissionsPolicyTest, CanDelegateFeatureToOriginDisabledByInheritance) {
+  // If the feature is disabled in the document by inherited policy, it cannot
+  // be delegated to an opaque origin even without a declared policy.
+  url::Origin opaque_origin;
+  std::unique_ptr<PermissionsPolicy> policy1 =
+      CreateFromParentPolicy(nullptr, /*header_policy=*/{}, origin_a_);
+  std::unique_ptr<PermissionsPolicy> policy2 =
+      CreateFromParentPolicy(policy1.get(), /*header_policy=*/{}, origin_b_);
+  ASSERT_FALSE(policy2->IsFeatureEnabled(kDefaultSelfFeature));
+  EXPECT_FALSE(
+      policy2->CanDelegateFeatureToOrigin(kDefaultSelfFeature, origin_b_));
+  EXPECT_FALSE(
+      policy2->CanDelegateFeatureToOrigin(kDefaultSelfFeature, opaque_origin));
 }
 
 TEST_F(PermissionsPolicyTest, TestInitialSameOriginChildPolicy) {
@@ -1818,11 +1872,7 @@ TEST_F(PermissionsPolicyTest, TestFeatureDelegatedAndAllowed) {
       policy4->IsFeatureEnabledForOrigin(kDefaultSelfFeature, origin_b_));
 }
 
-TEST_F(PermissionsPolicyTest,
-       TestLocalNetworkAccessFeatureDefaultAllowedSplit) {
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kLocalNetworkAccessChecksSplitPermissions);
-
+TEST_F(PermissionsPolicyTest, TestLocalNetworkAccessFeatureDefaultAllowed) {
   // When the old "local-network-access" feature is allowed by default,
   // both new features "local-network" and "loopback-network" should be
   // enabled.
@@ -1836,10 +1886,7 @@ TEST_F(PermissionsPolicyTest,
       network::mojom::PermissionsPolicyFeature::kLoopbackNetwork));
 }
 
-TEST_F(PermissionsPolicyTest, TestLocalNetworkAccessFeatureDisallowedSplit) {
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kLocalNetworkAccessChecksSplitPermissions);
-
+TEST_F(PermissionsPolicyTest, TestLocalNetworkAccessFeatureDisallowed) {
   // When the old "local-network-access" feature is disallowed,
   // none of the LNA features should be enabled.
   std::unique_ptr<PermissionsPolicy> policy1 = CreateFromParentPolicy(
@@ -1858,8 +1905,7 @@ TEST_F(PermissionsPolicyTest, TestLocalNetworkAccessFeatureDisallowedSplit) {
       network::mojom::PermissionsPolicyFeature::kLoopbackNetwork));
 }
 
-TEST_F(PermissionsPolicyTest,
-       TestLocalNetworkAccessFeatureDelegatedSplitAllowed) {
+TEST_F(PermissionsPolicyTest, TestLocalNetworkAccessFeatureDelegatedAllowed) {
   // +--------------------------------------------------+
   // |(1)Origin A                                       |
   // |No Policy                                         |
@@ -1885,9 +1931,6 @@ TEST_F(PermissionsPolicyTest,
   // +--------------------------------------------------+
   // All LNA features should be disabled in frame 2, as the origin does not
   // match. All LNA features should be enabled in the remaining frames.
-
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kLocalNetworkAccessChecksSplitPermissions);
 
   // Frame 1 just has defaults, no header.
   std::unique_ptr<PermissionsPolicy> policy1 =
@@ -1989,9 +2032,6 @@ TEST_F(PermissionsPolicyTest,
   // +--------------------------------------------------+
   // Only "local-network" should be enabled in frame 2.
 
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kLocalNetworkAccessChecksSplitPermissions);
-
   // Main frame just has defaults, no header.
   std::unique_ptr<PermissionsPolicy> policy1 =
       CreateFromParentPolicy(nullptr, {},  // default, no header
@@ -2034,9 +2074,6 @@ TEST_F(PermissionsPolicyTest, TestLocalNetworkAccessOldFeatureOverrides) {
   // +---------------------------------------------------------------------+
   // "local-network" will be enabled in frame 2 despite the allowlist
   // exclusion, since the old "local-network-access" feature takes precedence.
-
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kLocalNetworkAccessChecksSplitPermissions);
 
   // Main frame just has defaults, no header.
   std::unique_ptr<PermissionsPolicy> policy1 =
@@ -2085,9 +2122,6 @@ TEST_F(PermissionsPolicyTest, TestLocalNetworkAccessNewFeatureAdditive) {
   // +---------------------------------------------------------------------+
   // "local-network" will be enabled in frame 2 despite "local-network-access"
   // being set to 'none', as the iframe allowlist bitset is additive.
-
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kLocalNetworkAccessChecksSplitPermissions);
 
   // Main frame just has defaults, no header.
   std::unique_ptr<PermissionsPolicy> policy1 =
@@ -2267,13 +2301,9 @@ TEST_F(PermissionsPolicyTest, TestSandboxedFrameFromHeaderPolicy) {
                                 /*matches_opaque_src=*/false}}},
                              origin_a_);
   url::Origin sandboxed_origin = url::Origin();
-  network::ParsedPermissionsPolicy frame_policy = {
-      {{kDefaultSelfFeature, /*allowed_origins=*/{},
-        /*self_if_matches=*/std::nullopt,
-        /*matches_all_origins=*/false,
-        /*matches_opaque_src=*/true}}};
-  std::unique_ptr<PermissionsPolicy> policy2 = CreateFromParentWithFramePolicy(
-      policy1.get(), /*header_policy=*/{}, frame_policy, sandboxed_origin);
+  std::unique_ptr<PermissionsPolicy> policy2 =
+      CreateFromParentWithFramePolicy(policy1.get(), /*header_policy=*/{},
+                                      /*frame_policy=*/{}, sandboxed_origin);
   EXPECT_FALSE(policy2->IsFeatureEnabled(kDefaultSelfFeature));
   EXPECT_FALSE(policy2->IsFeatureEnabledForOrigin(kDefaultSelfFeature,
                                                   sandboxed_origin));
@@ -2405,161 +2435,6 @@ TEST_F(PermissionsPolicyTest, TestUndefinedFeaturesInFramePolicy) {
       policy2.get(), network::mojom::PermissionsPolicyFeature::kNotFound));
   EXPECT_FALSE(
       PolicyContainsInheritedValue(policy2.get(), kUnavailableFeature));
-}
-
-// For script features that act on behalf of an origin that may be
-// x-origin to the calling context, allow the request if and only if
-// a subframe for the origin with allow=feature would be allowed.
-TEST_F(PermissionsPolicyTest, ProposedTestIsFeatureEnabledForOriginDefaultAll) {
-  const mojom::PermissionsPolicyFeature kJoinFeature =
-      network::mojom::PermissionsPolicyFeature::kSharedStorage;
-
-  {
-    // In these tests, we have a  x-origin js method, `joinAdInterestGroup` that
-    // is backed by permission with default self. Since the method acts on an
-    // owner origin that may be different from the caller, it must check the
-    // destination origin with IsFeatureEnabledInOrigin, and set
-    // override_default_policy_to_all to true since the owner has opted in.
-    // +--------------------------------------------------------+
-    // |(1)Origin A                                             |
-    // |No Policy                                               |
-    // |                                                        |
-    // | joinAdInterestGroup({owner: origin-b})                 |
-    // +--------------------------------------------------------+
-
-    std::unique_ptr<PermissionsPolicy> policy =
-        CreateFromParentPolicy(nullptr, /*header_policy=*/{}, origin_a_);
-
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_a_));
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_a_,
-        /*override_default_policy_to_all=*/true));
-
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_b_));
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_b_,
-        /*override_default_policy_to_all=*/true));
-  }
-
-  {
-    // +--------------------------------------------------------+
-    // |(1)Origin A                                             |
-    // |Permissions-Policy: join-ad-interest-group=(self)       |
-    // |                                                        |
-    // | joinAdInterestGroup({owner: origin-b})                 |
-    // +--------------------------------------------------------+
-
-    std::unique_ptr<PermissionsPolicy> policy =
-        CreateFromParentPolicy(nullptr,
-                               {{{kJoinFeature,
-                                  /*allowed_origins=*/{},
-                                  /*self_if_matches=*/origin_a_,
-                                  /*matches_all_origins=*/false,
-                                  /*matches_opaque_src=*/false}}},
-                               origin_a_);
-
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_a_));
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_a_,
-        /*override_default_policy_to_all=*/true));
-
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_b_));
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_b_,
-        /*override_default_policy_to_all=*/true));
-  }
-
-  {
-    // +--------------------------------------------------------+
-    // |(1)Origin A                                             |
-    // |Permissions-Policy: join-ad-interest-group=(none)       |
-    // |                                                        |
-    // | joinAdInterestGroup({owner: origin-b})                 |
-    // +--------------------------------------------------------+
-
-    std::unique_ptr<PermissionsPolicy> policy =
-        CreateFromParentPolicy(nullptr,
-                               {{{kJoinFeature,
-                                  /*allowed_origins=*/{},
-                                  /*self_if_matches=*/std::nullopt,
-                                  /*matches_all_origins=*/false,
-                                  /*matches_opaque_src=*/false}}},
-                               origin_a_);
-
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_a_));
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_a_,
-        /*override_default_policy_to_all=*/true));
-
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_b_));
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_b_,
-        /*override_default_policy_to_all=*/true));
-  }
-
-  {
-    // +--------------------------------------------------------+
-    // |(1)Origin A                                             |
-    // |Permissions-Policy: join-ad-interest-group=*            |
-    // |                                                        |
-    // | joinAdInterestGroup({owner: origin-b})                 |
-    // +--------------------------------------------------------+
-
-    std::unique_ptr<PermissionsPolicy> policy =
-        CreateFromParentPolicy(nullptr,
-                               {{{kJoinFeature,
-                                  /*allowed_origins=*/{},
-                                  /*self_if_matches=*/std::nullopt,
-                                  /*matches_all_origins=*/true,
-                                  /*matches_opaque_src=*/false}}},
-                               origin_a_);
-
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_a_));
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_a_,
-        /*override_default_policy_to_all=*/true));
-
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_b_));
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_b_,
-        /*override_default_policy_to_all=*/true));
-  }
-
-  {
-    // +--------------------------------------------------------+
-    // |(1)Origin A                                             |
-    // |Permissions-Policy: join-ad-interest-group=(Origin B)   |
-    // |                                                        |
-    // | joinAdInterestGroup({owner: origin-b})                 |
-    // | joinAdInterestGroup({owner: origin-c})                 |
-    // +--------------------------------------------------------+
-
-    std::unique_ptr<PermissionsPolicy> policy =
-        CreateFromParentPolicy(nullptr,
-                               {{{kJoinFeature, /*allowed_origins=*/
-                                  {*network::OriginWithPossibleWildcards::
-                                       FromOriginAndWildcardsForTest(
-                                           origin_b_,
-                                           /*has_subdomain_wildcard=*/false)},
-                                  /*self_if_matches=*/std::nullopt,
-                                  /*matches_all_origins=*/false,
-                                  /*matches_opaque_src=*/false}}},
-                               origin_a_);
-
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_a_));
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_a_ /*override_default_policy_to_all=*/));
-
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_b_));
-    EXPECT_TRUE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_b_,
-        /*override_default_policy_to_all=*/true));
-
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(kJoinFeature, origin_c_));
-    EXPECT_FALSE(policy->IsFeatureEnabledForOrigin(
-        kJoinFeature, origin_c_,
-        /*override_default_policy_to_all=*/true));
-  }
 }
 
 // Tests for proposed algorithm change. These tests construct policies in
@@ -2974,50 +2849,6 @@ TEST_F(PermissionsPolicyTest, CreateFlexibleForFencedFrame) {
       policy1.get(), /*header_policy=*/{}, origin_a_);
   EXPECT_FALSE(policy->IsFeatureEnabled(kDefaultOnFeature));
   EXPECT_FALSE(policy->IsFeatureEnabled(kDefaultSelfFeature));
-  EXPECT_FALSE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kAttributionReporting));
-  EXPECT_TRUE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kSharedStorage));
-  EXPECT_TRUE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kSharedStorageSelectUrl));
-  EXPECT_TRUE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kPrivateAggregation));
-}
-
-TEST_F(PermissionsPolicyTest, CreateForFledgeFencedFrame) {
-  std::vector<network::mojom::PermissionsPolicyFeature>
-      effective_enabled_permissions;
-  effective_enabled_permissions.insert(
-      effective_enabled_permissions.end(),
-      std::begin(network::kFencedFrameFledgeDefaultRequiredFeatures),
-      std::end(network::kFencedFrameFledgeDefaultRequiredFeatures));
-
-  std::unique_ptr<PermissionsPolicy> policy = CreateFixedForFencedFrame(
-      origin_a_, /*header_policy=*/{}, effective_enabled_permissions);
-  EXPECT_FALSE(policy->IsFeatureEnabled(kDefaultOnFeature));
-  EXPECT_FALSE(policy->IsFeatureEnabled(kDefaultSelfFeature));
-  EXPECT_TRUE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kAttributionReporting));
-  EXPECT_TRUE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kSharedStorage));
-}
-
-TEST_F(PermissionsPolicyTest, CreateForSharedStorageFencedFrame) {
-  std::vector<network::mojom::PermissionsPolicyFeature>
-      effective_enabled_permissions;
-  effective_enabled_permissions.insert(
-      effective_enabled_permissions.end(),
-      std::begin(network::kFencedFrameSharedStorageDefaultRequiredFeatures),
-      std::end(network::kFencedFrameSharedStorageDefaultRequiredFeatures));
-
-  std::unique_ptr<PermissionsPolicy> policy = CreateFixedForFencedFrame(
-      origin_a_, /*header_policy=*/{}, effective_enabled_permissions);
-  EXPECT_FALSE(policy->IsFeatureEnabled(kDefaultOnFeature));
-  EXPECT_FALSE(policy->IsFeatureEnabled(kDefaultSelfFeature));
-  EXPECT_TRUE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kAttributionReporting));
-  EXPECT_TRUE(policy->IsFeatureEnabled(
-      network::mojom::PermissionsPolicyFeature::kSharedStorage));
 }
 
 TEST_F(PermissionsPolicyTest, CreateFromParsedPolicy) {
@@ -3435,12 +3266,28 @@ TEST_F(DeprecateUnloadTest, UnloadDeprecationAllowedForOrigin_100Percent) {
 }
 
 // When the rollout is at 0% with an allowlist, no host should be allowed,
-// including the one on the list.
+// except the ones on the list.
 TEST_F(DeprecateUnloadTest,
        UnloadDeprecationAllowedForOrigin_0PercentAndAllowList) {
   base::test::ScopedFeatureList feature_list;
   EnableDeprecateUnloadFeatures(feature_list, /*percent=*/0,
                                 /*bucket=*/0,
+                                /*origin_allowlist=*/http_origin1_.host());
+  EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(http_origin1_));
+  EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(
+      http_origin1_.DeriveNewOpaqueOrigin()));
+  // http_origin2 is not on the allow list.
+  EXPECT_FALSE(network::UnloadDeprecationAllowedForOrigin(http_origin2_));
+}
+
+// When the rollout is at 0% with an allowlist, no host should be allowed,
+// except the ones on the list. The absence of a bucket should make no
+// difference.
+TEST_F(DeprecateUnloadTest,
+       UnloadDeprecationAllowedForOrigin_0PercentAndAllowListWithoutBucket) {
+  base::test::ScopedFeatureList feature_list;
+  EnableDeprecateUnloadFeatures(feature_list, /*percent=*/0,
+                                /*bucket=*/std::nullopt,
                                 /*origin_allowlist=*/http_origin1_.host());
   EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(http_origin1_));
   EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(
@@ -3474,6 +3321,94 @@ TEST_F(DeprecateUnloadTest, Headerless) {
   EXPECT_TRUE(PermissionsPolicy::IsHeaderlessUrl(GURL("about:blank")));
   EXPECT_TRUE(PermissionsPolicy::IsHeaderlessUrl(GURL("data:abc")));
   EXPECT_TRUE(PermissionsPolicy::IsHeaderlessUrl(GURL("blob:abc")));
+}
+
+// Tests for PermissionsPolicy::Allowlist::Contains.
+// Regression test for crbug.com/565859110: Allowlist with matches_all_origins =
+// true must match opaque origins, per W3C Permissions Policy §Allowlist
+// matching algorithm step 1.
+TEST(PermissionsPolicyAllowlistTest, Contains) {
+  const url::Origin kTestOrigin =
+      url::Origin::Create(GURL("https://example.test/"));
+  const url::Origin kOpaqueOrigin = url::Origin();
+
+  // Empty allowlist.
+  PermissionsPolicy::Allowlist empty_allowlist;
+  EXPECT_FALSE(empty_allowlist.Contains(kTestOrigin));
+  EXPECT_FALSE(empty_allowlist.Contains(kOpaqueOrigin));
+
+  // Matches opaque src.
+  PermissionsPolicy::Allowlist opaque_allowlist;
+  opaque_allowlist.AddOpaqueSrc();
+  EXPECT_FALSE(opaque_allowlist.Contains(kTestOrigin));
+  EXPECT_TRUE(opaque_allowlist.Contains(kOpaqueOrigin));
+
+  // Matches all origins (wildcard '*').
+  // Must match both tuple origin and opaque origin.
+  PermissionsPolicy::Allowlist all_allowlist;
+  all_allowlist.AddAll();
+  EXPECT_TRUE(all_allowlist.Contains(kTestOrigin));
+  EXPECT_TRUE(all_allowlist.Contains(kOpaqueOrigin));
+
+  // Matches all origins with RemoveMatchesAll.
+  all_allowlist.RemoveMatchesAll();
+  EXPECT_FALSE(all_allowlist.Contains(kTestOrigin));
+  EXPECT_FALSE(all_allowlist.Contains(kOpaqueOrigin));
+
+  // Matches self.
+  ParsedPermissionsPolicyDeclaration self_decl;
+  self_decl.self_if_matches = kTestOrigin;
+  PermissionsPolicy::Allowlist self_allowlist =
+      PermissionsPolicy::Allowlist::FromDeclaration(self_decl);
+  EXPECT_TRUE(self_allowlist.Contains(kTestOrigin));
+  EXPECT_FALSE(self_allowlist.Contains(kOpaqueOrigin));
+
+  // Matches allowed origins.
+  ParsedPermissionsPolicyDeclaration match_decl;
+  match_decl.allowed_origins.emplace_back(
+      *network::OriginWithPossibleWildcards::FromOrigin(kTestOrigin));
+  PermissionsPolicy::Allowlist match_allowlist =
+      PermissionsPolicy::Allowlist::FromDeclaration(match_decl);
+  EXPECT_TRUE(match_allowlist.Contains(kTestOrigin));
+  EXPECT_FALSE(match_allowlist.Contains(kOpaqueOrigin));
+}
+
+// Verifies that a PermissionsPolicy created from a parsed policy with
+// matches_all_origins = true enables features for an opaque origin.
+TEST_F(PermissionsPolicyTest, MatchesAllEnablesFeatureForOpaqueOrigin) {
+  const url::Origin kOpaqueOrigin = url::Origin();
+
+  // Header policy enabling kDefaultSelfFeature for all origins ('*').
+  network::ParsedPermissionsPolicy header_policy = {
+      {kDefaultSelfFeature,
+       /*allowed_origins=*/{},
+       /*self_if_matches=*/std::nullopt,
+       /*matches_all_origins=*/true,
+       /*matches_opaque_src=*/false}};
+
+  std::unique_ptr<PermissionsPolicy> policy =
+      CreateFromParsedPolicy(header_policy, kOpaqueOrigin);
+  EXPECT_TRUE(policy->IsFeatureEnabled(kDefaultSelfFeature));
+}
+
+// Verifies that an iframe container policy with wildcard '*' allows a feature
+// in a child frame with an opaque origin (e.g. sandboxed iframe or data: URL).
+TEST_F(PermissionsPolicyTest, ContainerPolicyMatchesAllForOpaqueChildFrame) {
+  const url::Origin kOpaqueOrigin = url::Origin();
+
+  std::unique_ptr<PermissionsPolicy> parent =
+      CreateFromParentPolicy(nullptr, /*header_policy=*/{}, origin_a_);
+
+  network::ParsedPermissionsPolicy container_policy = {
+      {kDefaultSelfFeature,
+       /*allowed_origins=*/{},
+       /*self_if_matches=*/std::nullopt,
+       /*matches_all_origins=*/true,
+       /*matches_opaque_src=*/false}};
+
+  std::unique_ptr<PermissionsPolicy> child = CreateFromParentWithFramePolicy(
+      parent.get(), /*header_policy=*/{}, container_policy, kOpaqueOrigin);
+  EXPECT_TRUE(child->IsFeatureEnabled(kDefaultSelfFeature));
 }
 
 }  // namespace network

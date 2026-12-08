@@ -27,6 +27,7 @@
 #include "base/containers/circular_deque.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
+#include "base/containers/hashing_lru_cache.h"
 #include "base/containers/heap_array.h"
 #include "base/containers/linked_list.h"
 #include "base/containers/lru_cache.h"
@@ -140,7 +141,7 @@ template <class T, class A>
 size_t EstimateMemoryUsage(const std::list<T, A>& list);
 
 template <class T>
-size_t EstimateMemoryUsage(const base::LinkedList<T>& list);
+size_t EstimateMemoryUsage(const base::UnsafeLinkedList<T>& list);
 
 template <class T, class C, class A>
 size_t EstimateMemoryUsage(const std::set<T, C, A>& set);
@@ -396,9 +397,9 @@ size_t EstimateMemoryUsage(const std::list<T, A>& list) {
 }
 
 template <class T>
-size_t EstimateMemoryUsage(const base::LinkedList<T>& list) {
+size_t EstimateMemoryUsage(const base::UnsafeLinkedList<T>& list) {
   size_t memory_usage = 0u;
-  for (base::LinkNode<T>* node = list.head(); node != list.end();
+  for (base::UnsafeLinkNode<T>* node = list.head(); node != list.end();
        node = node->next()) {
     // Since we increment by calling node = node->next() we know that node
     // isn't nullptr.
@@ -616,8 +617,8 @@ size_t EstimateMemoryUsage(const LRUCache<K, V, C>& lru_cache) {
   return internal::DoEstimateMemoryUsageForLruCache(lru_cache);
 }
 
-template <class K, class V, class C>
-size_t EstimateMemoryUsage(const HashingLRUCache<K, V, C>& lru_cache) {
+template <class K, class V, class H, class E>
+size_t EstimateMemoryUsage(const HashingLRUCache<K, V, H, E>& lru_cache) {
   return internal::DoEstimateMemoryUsageForLruCache(lru_cache);
 }
 
@@ -626,8 +627,8 @@ size_t EstimateMemoryUsage(const LRUCacheSet<V, C>& lru_cache) {
   return internal::DoEstimateMemoryUsageForLruCache(lru_cache);
 }
 
-template <class V, class C>
-size_t EstimateMemoryUsage(const HashingLRUCacheSet<V, C>& lru_cache) {
+template <class V, class H, class E>
+size_t EstimateMemoryUsage(const HashingLRUCacheSet<V, H, E>& lru_cache) {
   return internal::DoEstimateMemoryUsageForLruCache(lru_cache);
 }
 

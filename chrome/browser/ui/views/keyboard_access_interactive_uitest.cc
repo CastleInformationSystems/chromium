@@ -4,25 +4,32 @@
 
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/app_menu_button_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/toolbar/app_menu.h"
-#include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "chrome/test/interaction/interactive_browser_test.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/test/ui_controls.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -35,58 +42,20 @@ namespace {
 
 // An async version of SendKeyPressSync since we don't get notified when a
 // menu is showing.
-void SendKeyPress(Browser* browser, ui::KeyboardCode key) {
-  ASSERT_TRUE(ui_controls::SendKeyPress(browser->window()->GetNativeWindow(),
+void SendKeyPress(BrowserWindowInterface* browser, ui::KeyboardCode key) {
+  ASSERT_TRUE(ui_controls::SendKeyPress(browser->GetWindow()->GetNativeWindow(),
                                         key, false, false, false, false));
 }
 
-// Helper class that waits until the focus has changed to a view other
-// than the one with the provided view id.
-class ViewFocusChangeWaiter : public views::FocusChangeListener {
- public:
-  ViewFocusChangeWaiter(views::FocusManager* focus_manager,
-                        int previous_view_id)
-      : focus_manager_(focus_manager), previous_view_id_(previous_view_id) {
-    focus_manager_->AddFocusChangeListener(this);
-    // Call the focus change notification once in case the focus has
-    // already changed.
-    OnWillChangeFocus(nullptr, focus_manager_->GetFocusedView());
-  }
-
-  ViewFocusChangeWaiter(const ViewFocusChangeWaiter&) = delete;
-  ViewFocusChangeWaiter& operator=(const ViewFocusChangeWaiter&) = delete;
-
-  ~ViewFocusChangeWaiter() override {
-    focus_manager_->RemoveFocusChangeListener(this);
-  }
-
-  void Wait() { loop_.Run(); }
-
- private:
-  // views::FocusChangeListener:
-  void OnDidChangeFocus(views::View* focused_before,
-                        views::View* focused_now) override {
-    if (focused_now && focused_now->GetID() != previous_view_id_) {
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, loop_.QuitWhenIdleClosure());
-    }
-  }
-
-  raw_ptr<views::FocusManager> focus_manager_;
-  base::RunLoop loop_;
-  int previous_view_id_;
-  base::WeakPtrFactory<ViewFocusChangeWaiter> weak_factory_{this};
-};
-
 class SendKeysMenuListener : public AppMenuButtonObserver {
  public:
-  SendKeysMenuListener(AppMenuButton* app_menu_button,
-                       Browser* browser,
+  SendKeysMenuListener(AppMenuControl* app_menu_control,
+                       BrowserWindowInterface* browser,
                        bool test_dismiss_menu)
       : browser_(browser),
         menu_open_count_(0),
         test_dismiss_menu_(test_dismiss_menu) {
-    observation_.Observe(app_menu_button);
+    observation_.Observe(app_menu_control);
   }
 
   SendKeysMenuListener(const SendKeysMenuListener&) = delete;
@@ -104,7 +73,7 @@ class SendKeysMenuListener : public AppMenuButtonObserver {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
           FROM_HERE, loop_.QuitWhenIdleClosure(), base::Milliseconds(200));
     } else {
-      DCHECK(observation_.IsObserving());
+      CHECK(observation_.IsObserving(), base::NotFatalUntil::M162);
       observation_.Reset();
       if (!views::PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
         // Press DOWN to select the first item, then RETURN to select it. Only
@@ -119,7 +88,7 @@ class SendKeysMenuListener : public AppMenuButtonObserver {
   int menu_open_count() const { return menu_open_count_; }
 
  private:
-  raw_ptr<Browser> browser_;
+  raw_ptr<BrowserWindowInterface> browser_;
   // Keeps track of the number of times the menu was opened.
   int menu_open_count_;
   // If this is set then on receiving a notification that the menu was opened
@@ -130,13 +99,15 @@ class SendKeysMenuListener : public AppMenuButtonObserver {
   // tried removing kNestableTasksAllowed but that failed on trybots.
   base::RunLoop loop_{base::RunLoop::Type::kNestableTasksAllowed};
 
-  base::ScopedObservation<AppMenuButton, AppMenuButtonObserver> observation_{
+  base::ScopedObservation<AppMenuControl, AppMenuButtonObserver> observation_{
       this};
 };
 
 class KeyboardAccessTest : public InProcessBrowserTest {
  public:
-  KeyboardAccessTest() = default;
+  KeyboardAccessTest() {
+    scoped_feature_list_.InitAndDisableFeature(features::kMenuSimplification);
+  }
 
   KeyboardAccessTest(const KeyboardAccessTest&) = delete;
   KeyboardAccessTest& operator=(const KeyboardAccessTest&) = delete;
@@ -155,22 +126,11 @@ class KeyboardAccessTest : public InProcessBrowserTest {
                               bool focus_omnibox);
 
   int GetFocusedViewID() {
-    gfx::NativeWindow window = browser()->window()->GetNativeWindow();
+    gfx::NativeWindow window = browser()->GetWindow()->GetNativeWindow();
     views::Widget* widget = views::Widget::GetWidgetForNativeWindow(window);
     const views::FocusManager* focus_manager = widget->GetFocusManager();
     const views::View* focused_view = focus_manager->GetFocusedView();
     return focused_view ? focused_view->GetID() : -1;
-  }
-
-  void WaitForFocusedViewIDToChange(int original_view_id) {
-    if (GetFocusedViewID() != original_view_id) {
-      return;
-    }
-    gfx::NativeWindow window = browser()->window()->GetNativeWindow();
-    views::Widget* widget = views::Widget::GetWidgetForNativeWindow(window);
-    views::FocusManager* focus_manager = widget->GetFocusManager();
-    ViewFocusChangeWaiter waiter(focus_manager, original_view_id);
-    waiter.Wait();
   }
 
 #if BUILDFLAG(IS_WIN)
@@ -184,6 +144,9 @@ class KeyboardAccessTest : public InProcessBrowserTest {
   // It verifies that the menu when dismissed by sending the ESC key it does
   // not display twice.
   void TestMenuKeyboardAccessAndDismiss();
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 void KeyboardAccessTest::TestMenuKeyboardAccess(bool alternate_key_sequence,
@@ -195,23 +158,23 @@ void KeyboardAccessTest::TestMenuKeyboardAccess(bool alternate_key_sequence,
       ui_test_utils::NavigateToURL(browser(), GURL("chrome://version/")));
 
   // The initial tab index should be 0.
-  ASSERT_EQ(0, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(0, browser()->GetTabStripModel()->active_index());
 
   ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
 
   // Get the focused view ID, then press a key to activate the
-  // page menu, then wait until the focused view changes.
+  // page menu, then wait until the app menu is focused.
   int original_view_id = GetFocusedViewID();
 
   ui_test_utils::TabAddedWaiter tab_add(browser());
 
-  BrowserView* browser_view = static_cast<BrowserView*>(browser()->window());
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
   SendKeysMenuListener menu_listener(
-      browser_view->toolbar_button_provider()->GetAppMenuButton(), browser(),
+      browser_view->toolbar_button_provider()->GetAppMenuControl(), browser(),
       false);
 
   if (focus_omnibox) {
-    browser()->window()->GetLocationBar()->FocusLocation(
+    browser_view->GetLocationBar()->FocusLocation(
         /*is_user_initiated=*/false, /*clear_focus_if_failed=*/false);
   }
 
@@ -233,14 +196,16 @@ void KeyboardAccessTest::TestMenuKeyboardAccess(bool alternate_key_sequence,
     // control keys.
     int new_view_id = GetFocusedViewID();
     ASSERT_EQ(original_view_id, new_view_id);
+    ASSERT_FALSE(browser_view->toolbar()->GetAppMenuFocused());
     return;
   }
-
-  WaitForFocusedViewIDToChange(original_view_id);
 
   // See above comment. Since we already brought up the menu, no need to do this
   // on ChromeOS.
 #if !BUILDFLAG(IS_CHROMEOS)
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return browser_view->toolbar()->GetAppMenuFocused(); }));
+
   if (alternate_key_sequence) {
     SendKeyPress(browser(), ui::VKEY_DOWN);
   } else {
@@ -252,7 +217,7 @@ void KeyboardAccessTest::TestMenuKeyboardAccess(bool alternate_key_sequence,
   tab_add.Wait();
 
   // Make sure that the new tab index is 1.
-  ASSERT_EQ(1, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->active_index());
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -301,7 +266,7 @@ void KeyboardAccessTest::TestSystemMenuWithKeyboard() {
     // Wait for the new tab to appear.
     tab_add.Wait();
     // Make sure that the new tab index is 1.
-    EXPECT_EQ(1, browser()->tab_strip_model()->active_index());
+    EXPECT_EQ(1, browser()->GetTabStripModel()->active_index());
   }
   ::UnhookWindowsHookEx(cbt_hook);
 }
@@ -333,17 +298,17 @@ void KeyboardAccessTest::TestSystemMenuReopenClosedTabWithKeyboard() {
 
   ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("chrome://version/"),
-      WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
-  ASSERT_EQ(1, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->active_index());
   content::WebContents* tab_to_close =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   content::WebContentsDestroyedWatcher destroyed_watcher(tab_to_close);
-  browser()->tab_strip_model()->CloseSelectedTabs();
+  browser()->GetTabStripModel()->CloseSelectedTabs();
   destroyed_watcher.Wait();
-  ASSERT_EQ(1, browser()->tab_strip_model()->count());
-  ASSERT_EQ(0, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->count());
+  ASSERT_EQ(0, browser()->GetTabStripModel()->active_index());
 
   ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
 
@@ -364,7 +329,7 @@ void KeyboardAccessTest::TestSystemMenuReopenClosedTabWithKeyboard() {
     // Wait for the new tab to appear.
     tab_add.Wait();
     // Make sure that the new tab index is 1.
-    EXPECT_EQ(1, browser()->tab_strip_model()->active_index());
+    EXPECT_EQ(1, browser()->GetTabStripModel()->active_index());
   }
 
   ::UnhookWindowsHookEx(cbt_hook);
@@ -375,34 +340,33 @@ void KeyboardAccessTest::TestMenuKeyboardAccessAndDismiss() {
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GURL("chrome://version/")));
 
-  ASSERT_EQ(0, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(0, browser()->GetTabStripModel()->active_index());
 
   ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
 
-  int original_view_id = GetFocusedViewID();
-
-  BrowserView* browser_view = static_cast<BrowserView*>(browser()->window());
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
   SendKeysMenuListener menu_listener(
-      browser_view->toolbar_button_provider()->GetAppMenuButton(), browser(),
+      browser_view->toolbar_button_provider()->GetAppMenuControl(), browser(),
       true);
-  browser()->window()->GetLocationBar()->FocusLocation(
+  browser_view->GetLocationBar()->FocusLocation(
       /*is_user_initiated=*/false, /*clear_focus_if_failed=*/false);
 
   ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_F10, false,
                                               false, false, false));
 
-  WaitForFocusedViewIDToChange(original_view_id);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return browser_view->toolbar()->GetAppMenuFocused(); }));
 
   SendKeyPress(browser(), ui::VKEY_DOWN);
   menu_listener.Wait();
   ASSERT_EQ(1, menu_listener.menu_open_count());
 }
 
-// http://crbug.com/62310.
+// http://crbug.com/41260780.
 #if BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_TestMenuKeyboardAccess DISABLED_TestMenuKeyboardAccess
 #elif BUILDFLAG(IS_MAC)
-// No keyboard shortcut for the Chrome menu on Mac: http://crbug.com/823952
+// No keyboard shortcut for the Chrome menu on Mac: http://crbug.com/41377766
 #define MAYBE_TestMenuKeyboardAccess DISABLED_TestMenuKeyboardAccess
 #else
 #define MAYBE_TestMenuKeyboardAccess TestMenuKeyboardAccess
@@ -412,11 +376,11 @@ IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, MAYBE_TestMenuKeyboardAccess) {
   TestMenuKeyboardAccess(false, false, false);
 }
 
-// http://crbug.com/62310.
+// http://crbug.com/41260780.
 #if BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_TestAltMenuKeyboardAccess DISABLED_TestAltMenuKeyboardAccess
 #elif BUILDFLAG(IS_MAC)
-// No keyboard shortcut for the Chrome menu on Mac: http://crbug.com/823952
+// No keyboard shortcut for the Chrome menu on Mac: http://crbug.com/41377766
 #define MAYBE_TestAltMenuKeyboardAccess DISABLED_TestAltMenuKeyboardAccess
 #else
 #define MAYBE_TestAltMenuKeyboardAccess TestAltMenuKeyboardAccess
@@ -425,7 +389,7 @@ IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, MAYBE_TestAltMenuKeyboardAccess) {
   TestMenuKeyboardAccess(true, false, false);
 }
 
-// If this flakes, use http://crbug.com/62311.
+// If this flakes, use http://crbug.com/40474299.
 #if BUILDFLAG(IS_WIN)
 #define MAYBE_TestShiftAltMenuKeyboardAccess \
   DISABLED_TestShiftAltMenuKeyboardAccess
@@ -463,7 +427,7 @@ IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, TestMenuKeyboardOpenDismiss) {
 // ctrl-t to open a new tab or ctrl-f4 to close a tab.
 // TODO(isherman): This test times out on ChromeOS.  We should merge it with
 // BrowserKeyEventsTest.ReservedAccelerators, but just disable for now.
-// If this flakes, use http://crbug.com/62311.
+// If this flakes, use http://crbug.com/40474299.
 IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, ReserveKeyboardAccelerators) {
   const std::string kBadPage =
       "<html><script>"
@@ -474,17 +438,17 @@ IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, ReserveKeyboardAccelerators) {
       "</script></html>";
   GURL url("data:text/html," + kBadPage);
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_TAB, true,
                                               false, false, false));
-  ASSERT_EQ(0, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(0, browser()->GetTabStripModel()->active_index());
 
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  ASSERT_EQ(2, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(2, browser()->GetTabStripModel()->active_index());
 
   ASSERT_TRUE(ui_test_utils::SendKeyPressSync(
 #if BUILDFLAG(IS_MAC)
@@ -492,7 +456,7 @@ IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, ReserveKeyboardAccelerators) {
 #else
       browser(), ui::VKEY_W, true, false, false, false));
 #endif
-  ASSERT_EQ(0, browser()->tab_strip_model()->active_index());
+  ASSERT_EQ(0, browser()->GetTabStripModel()->active_index());
 }
 
 #if BUILDFLAG(IS_WIN)  // These keys are Windows-only.
@@ -505,7 +469,7 @@ IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, BackForwardKeys) {
   std::u16string before_back;
   ASSERT_TRUE(ui_test_utils::GetCurrentTabTitle(browser(), &before_back));
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
 
   // Navigate back.
   {
@@ -534,5 +498,63 @@ IN_PROC_BROWSER_TEST_F(KeyboardAccessTest, BackForwardKeys) {
   }
 }
 #endif
+
+#if BUILDFLAG(IS_WIN)
+class KeyboardAccessSimplificationKombuchaTest : public InteractiveBrowserTest {
+ public:
+  KeyboardAccessSimplificationKombuchaTest() {
+    scoped_feature_list_.InitAndEnableFeature(features::kMenuSimplification);
+  }
+  ~KeyboardAccessSimplificationKombuchaTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(KeyboardAccessSimplificationKombuchaTest,
+                       TestSystemMenuWithKeyboard) {
+  RunTestSequence(
+      Do([this]() {
+        ASSERT_TRUE(
+            ui_test_utils::NavigateToURL(browser(), GURL("chrome://version/")));
+      }),
+      SendKeyPress(kBrowserViewElementId, ui::KeyboardCode::VKEY_SPACE,
+                   ui::EF_ALT_DOWN),
+      WaitForShow(kSystemMenuNewTabElementId),
+      SelectMenuItem(kSystemMenuNewTabElementId),
+      CheckResult([this]() { return browser()->GetTabStripModel()->count(); },
+                  2),
+      CheckResult(
+          [this]() { return browser()->GetTabStripModel()->active_index(); },
+          1));
+}
+
+IN_PROC_BROWSER_TEST_F(KeyboardAccessSimplificationKombuchaTest,
+                       TestSystemMenuReopenClosedTabWithKeyboard) {
+  RunTestSequence(
+      Do([this]() {
+        ASSERT_TRUE(
+            ui_test_utils::NavigateToURL(browser(), GURL("chrome://version/")));
+        ui_test_utils::NavigateToURLWithDisposition(
+            browser(), GURL("chrome://version/"),
+            ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+            ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+        ASSERT_EQ(1, browser()->GetTabStripModel()->active_index());
+        browser()->GetTabStripModel()->CloseSelectedTabs();
+        ASSERT_EQ(1, browser()->GetTabStripModel()->count());
+        ASSERT_EQ(0, browser()->GetTabStripModel()->active_index());
+      }),
+      SendKeyPress(kBrowserViewElementId, ui::KeyboardCode::VKEY_SPACE,
+                   ui::EF_ALT_DOWN),
+      WaitForShow(kSystemMenuRestoreTabElementId),
+      SelectMenuItem(kSystemMenuRestoreTabElementId),
+      CheckResult([this]() { return browser()->GetTabStripModel()->count(); },
+                  2),
+      CheckResult(
+          [this]() { return browser()->GetTabStripModel()->active_index(); },
+          1));
+}
+
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace

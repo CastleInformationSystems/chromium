@@ -26,6 +26,70 @@ chromium-metrics-reviews@google.com.
 
 <enums>
 
+<!-- LINT.IfChange(AmbientBubbleResolution) -->
+
+<enum name="AmbientBubbleResolution">
+  <int value="0" label="User selected a credential"/>
+  <int value="1" label="User dismissed the bubble"/>
+  <int value="2" label="User ignored the bubble (no interaction)"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/webauthn_metrics_util.h:AmbientBubbleResolution) -->
+
+<!-- LINT.IfChange(AmbientChipOnlyOutcome) -->
+
+<enum name="AmbientChipOnlyOutcome">
+  <int value="0" label="User activated the bubble from the chip"/>
+  <int value="1" label="User ignored the chip"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/webauthn_metrics_util.h:AmbientChipOnlyOutcome) -->
+
+<!-- LINT.IfChange(AmbientCredentialSelectionMethod) -->
+
+<enum name="AmbientCredentialSelectionMethod">
+  <int value="0" label="Clicked sign in without unfolding the bubble"/>
+  <int value="1"
+      label="Unfolded the bubble and clicked the default credential"/>
+  <int value="2"
+      label="Unfolded the bubble and selected a non-default credential"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/webauthn_metrics_util.h:AmbientCredentialSelectionMethod) -->
+
+<!-- LINT.IfChange(AmbientDisplayOutcome) -->
+
+<enum name="AmbientDisplayOutcome">
+  <int value="0" label="UI was shown"/>
+  <int value="1" label="Not shown: no credentials available"/>
+  <int value="2" label="Not shown: requesting page is not primary"/>
+  <int value="3"
+      label="Not shown: no PermissionRequestManager for WebContents"/>
+  <int value="4" label="Not shown: another ambient request is already pending"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/webauthn_metrics_util.h:AmbientDisplayOutcome) -->
+
+<!-- LINT.IfChange(AmbientInitialUiMode) -->
+
+<enum name="AmbientInitialUiMode">
+  <int value="0" label="Bubble shown initially"/>
+  <int value="1" label="Chip-only mode requested by the site"/>
+  <int value="2" label="Chip-only mode because cooldown is active"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/webauthn_metrics_util.h:AmbientInitialUiMode) -->
+
+<!-- LINT.IfChange(AmbientRequestedCredentialTypes) -->
+
+<enum name="AmbientRequestedCredentialTypes">
+  <int value="0" label="Passkeys only"/>
+  <int value="1" label="Passwords only"/>
+  <int value="2" label="Passkeys and passwords"/>
+</enum>
+
+<!-- LINT.ThenChange(//content/browser/webauth/authenticator_common_impl.cc:AmbientRequestedCredentialTypes) -->
+
 <enum name="ChangePinEvent">
   <int value="0" label="A PIN change request is triggered in settings."/>
   <int value="1" label="A PIN change request is triggered in PIN dialog."/>
@@ -42,6 +106,17 @@ chromium-metrics-reviews@google.com.
   <int value="8"
       label="A PIN change request is triggered because the user has no UV"/>
 </enum>
+
+<!-- LINT.IfChange(CmtgDeviceKeysResult) -->
+
+<enum name="CmtgDeviceKeysResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="Network error"/>
+  <int value="2" label="Parse error"/>
+  <int value="3" label="Access token error"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/webauthn/core/browser/cryptauth_cmtg_device_key_provider.h:CmtgDeviceKeysResult) -->
 
 <!-- LINT.IfChange(CombinedSelectorAction) -->
 
@@ -90,6 +165,114 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="prepareGetCredential request failed."/>
 </enum>
 
+<!-- LINT.IfChange(DeviceAuthorizationFetchResult) -->
+
+<enum name="DeviceAuthorizationFetchResult">
+  <int value="0" label="Success: Keys Fetched"/>
+  <int value="1" label="Success: ReAuth Challenge"/>
+  <int value="2" label="Error: Network / Transport / OAuth Failure"/>
+  <int value="3" label="Error: HTTP Non-200 Status"/>
+  <int value="4" label="Error: Proto Parse Failure"/>
+  <int value="5" label="Error: Fetch Already In Progress"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/webauthn/core/browser/device_authorization/device_authorization_metrics.h:DeviceAuthorizationFetchResultForUMA) -->
+
+<!-- LINT.IfChange(EnclaveManagerActionOutcome) -->
+
+<enum name="EnclaveManagerActionOutcome">
+  <int value="0" label="Success"/>
+  <int value="1" label="Generic error"/>
+  <int value="2" label="State machine has been destroyed"/>
+  <int value="3" label="Action has been cancelled"/>
+  <int value="4" label="Error fetching of cert.xml or cert.sig.xml (or both)"/>
+  <int value="5" label="Failure of DoGeneratingKeys"/>
+  <int value="6" label="Trusted vault registration error"/>
+  <int value="7"
+      label="Secret wrapping malformed response in DoJoiningPINToDomain"/>
+  <int value="8"
+      label="Trusted vault registration error in DoJoiningPINToDomain"/>
+  <int value="9"
+      label="Trusted vault registration error in DoJoiningUpdatedPINToDomain"/>
+  <int value="10" label="Renewing PIN while user is not registered"/>
+  <int value="11" label="Setting or updating PIN while user is not registered"/>
+  <int value="12" label="Enclave registration resulted in error response"/>
+  <int value="13" label="Failure of DoRegisteringWithEnclave"/>
+  <int value="14"
+      label="Wrapped member key was invalid during enclave registration"/>
+  <int value="15"
+      label="Enclave reports that the cohort is not yet deprecated"/>
+  <int value="16" label="PIN renewal resulted in error response"/>
+  <int value="17" label="Failure of DoRenewingPIN"/>
+  <int value="18"
+      label="Parsing wrapped PIN from CBOR failed in DoRenewingPIN"/>
+  <int value="19"
+      label="Not renewing PIN because it would result in downgrading the
+             recovery store"/>
+  <int value="20"
+      label="Can not parse wrapped PIN from an enclave CBOR response in
+             DoSettingPIN"/>
+  <int value="21" label="Failure of DoSettingPIN"/>
+  <int value="22" label="PIN change resulted in error response"/>
+  <int value="23"
+      label="No system UV and no GPM PIN during out-of-context retrieval"/>
+  <int value="24"
+      label="Problem while parsing wrapped PIN during out-of-context
+             retrieval"/>
+  <int value="25" label="Already has pin in DoSyncingWithSecurityDomain"/>
+  <int value="26" label="The security domain has been reset"/>
+  <int value="27" label="Tried to change the PIN, but SDS reports no PIN"/>
+  <int value="28"
+      label="Downloading authentication factors registration state resulted
+             in error"/>
+  <int value="29" label="Unregister request resulted in error response"/>
+  <int value="30" label="Failure of DoUnregistering"/>
+  <int value="31"
+      label="Failed to get access token for enclave in
+             DoWaitingForEnclaveTokenForPINWrapping"/>
+  <int value="32"
+      label="Failed to get access token for enclave in
+             DoWaitingForEnclaveTokenForRegistration"/>
+  <int value="33"
+      label="Failed to get access token for enclave in
+             DoWaitingForEnclaveTokenForUnregister"/>
+  <int value="34"
+      label="Failed to get access token for enclave in
+             DoWaitingForEnclaveTokenForWrapping"/>
+  <int value="35" label="Failed to upload to recovery key store"/>
+  <int value="36" label="PIN wrapping resulted in error response"/>
+  <int value="37" label="Failure of DoWrappingPINAndSecret"/>
+  <int value="38"
+      label="Failed to translate response into an UpdateVaultProto"/>
+  <int value="39" label="Failed to store wrapped secrets"/>
+  <int value="40" label="Failed to wrap security domain secrets"/>
+  <int value="41" label="Secrets wrapping resulted in error response"/>
+  <int value="42" label="Enclave response was not a map"/>
+  <int value="43"
+      label="Can not parse a vault and security domain member keys from a
+             CBOR map"/>
+  <int value="44" label="Account mismatch in DoNextAction"/>
+  <int value="45"
+      label="Failed to parse wrapped PIN or PIN invariants check failed in
+             AddDeviceToAccount"/>
+  <int value="46"
+      label="Failed to parse wrapped PIN or PIN invariants check failed in
+             ConsiderSecurityDomainState"/>
+  <int value="47"
+      label="iCloud Keychain recovery not needed because key is already ready
+             in DoNextAction"/>
+  <int value="48"
+      label="Downloading authentication factors registration state resulted
+             in error in StartICloudKeychainRecovery"/>
+  <int value="49"
+      label="No iCloud keys in account in StartICloudKeychainRecovery"/>
+  <int value="50"
+      label="No matching local iCloud key in DoRecoveringWithICloudKeychain"/>
+  <int value="51" label="Decryption failed in DoRecoveringWithICloudKeychain"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/enclave_manager.h:EnclaveManagerActionOutcome) -->
+
 <!-- LINT.IfChange(GmsCoreGetCredentialsResultEnum) -->
 
 <enum name="GmsCoreGetCredentialsResult">
@@ -114,7 +297,7 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//components/webauthn/android/java/src/org/chromium/components/webauthn/GmsCoreGetCredentialsHelper.java:GmsCoreGetCredentialsResult) -->
 
-<!-- LINT.IfChange(GmsCoreCacheSkippedReason) -->
+<!-- LINT.IfChange(GmsCoreSkippedCacheReason) -->
 
 <enum name="GmsCoreSkippedCacheReason">
   <int value="0" label="GoogleRp">The request is for a Google passkey.</int>
@@ -124,8 +307,8 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="ModalAllowListRequest">
     This is a modal WebAuthn request with an allow list.
   </int>
-  <int value="3" label="FeatureDisabled">
-    Use of the metadata cache is disabled in Chrome.
+  <int value="3" label="(obsolete) FeatureDisabled">
+    Use of the metadata cache is disabled in Chrome. Removed in M144.
   </int>
   <int value="4" label="OldGmsCoreVersion">
     The current GMS Core version does not support the metadata cache.
@@ -156,6 +339,18 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/browser/webauthn/enclave_manager_interface.h:GpmPinAvailability) -->
 
+<!-- LINT.IfChange(ICloudRecoveryAccountStateUsage) -->
+
+<enum name="ICloudRecoveryAccountStateUsage">
+  <int value="0" label="No security domain state was provided"/>
+  <int value="1" label="Provided security domain state was used"/>
+  <int value="2"
+      label="Provided security domain state was discarded because the primary
+             account changed"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/enclave_manager.h:ICloudRecoveryAccountStateUsage) -->
+
 <!-- LINT.IfChange(ImportedPasskeyStatus) -->
 
 <enum name="ImportedPasskeyStatus">
@@ -165,6 +360,14 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="User ID too long"/>
   <int value="4" label="Private key missing"/>
   <int value="5" label="RP ID missing"/>
+  <int value="6" label="Private key invalid"/>
+  <int value="7" label="Private key unsupported algorithm"/>
+  <int value="8" label="Encryption failed"/>
+  <int value="9" label="HMAC secret invalid size"/>
+  <int value="10" label="HMAC secret unsupported algorithm"/>
+  <int value="11" label="Large blob required fields missing"/>
+  <int value="12" label="Large blob compressed size too big"/>
+  <int value="13" label="Large blob uncompressed size too big"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/webauthn/core/browser/import/imported_passkey_checker.h:ImportedPasskeyStatus) -->
@@ -189,6 +392,8 @@ chromium-metrics-reviews@google.com.
   <int value="5" label="No password with matching username found"/>
   <int value="6" label="Matching password was not recently used"/>
   <int value="7" label="GPM Enclave error"/>
+  <int value="8" label="Security domain state is stale"/>
+  <int value="9" label="Off the record or guest profile"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/webauthn/passkey_upgrade_request_controller.h:PasskeyUpgradeResult) -->
@@ -246,6 +451,34 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//device/fido/u2f_sign_operation.cc:U2fSignOperationResult) -->
+
+<!-- LINT.IfChange(WebAuthenticationAndroidApiCallEvent) -->
+
+<enum name="WebAuthenticationAndroidApiCallEvent">
+  <int value="0" label="Started">
+    The Android platform or GMSCore API call (or PendingIntent session) was
+    initiated.
+  </int>
+  <int value="1" label="Succeeded">
+    The Android platform or GMSCore API call (or PendingIntent session)
+    completed successfully.
+  </int>
+  <int value="2" label="Cancelled">
+    The Android platform or GMSCore API call (or PendingIntent session) was
+    cancelled by the user, returned a CANCELED status, or reported a result
+    after Chrome had already cancelled the pending WebAuthn request.
+  </int>
+  <int value="3" label="TimedOut">
+    The Android platform or GMSCore API call (or PendingIntent session) timed
+    out (e.g. GMSCore CommonStatusCodes.TIMEOUT or Fido2Api.TIMEOUT_ERR).
+  </int>
+  <int value="4" label="Failed">
+    The Android platform or GMSCore API call (or PendingIntent session) failed
+    with an error other than cancellation or timeout.
+  </int>
+</enum>
+
+<!-- LINT.ThenChange(//components/webauthn/android/java/src/org/chromium/components/webauthn/AndroidApiCallMetrics.java:ApiCallEvent) -->
 
 <enum name="WebAuthenticationCableV2TunnelEvent">
   <int value="0"
@@ -386,6 +619,7 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Cloud-assisted BLE"/>
   <int value="4" label="Internal"/>
   <int value="5" label="Android Accessory (Deprecated)"/>
+  <int value="6" label="Smart Card"/>
 </enum>
 
 <enum name="WebAuthenticationGetAssertionOutcome">
@@ -405,6 +639,7 @@ chromium-metrics-reviews@google.com.
   <int value="13" label="Timeout Occurred"/>
   <int value="14" label="Other Failure"/>
   <int value="15" label="Blocked by actor task"/>
+  <int value="16" label="Cross Device Fallback"/>
 </enum>
 
 <!-- LINT.IfChange(WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent) -->
@@ -440,7 +675,7 @@ chromium-metrics-reviews@google.com.
              because it is redundant)"/>
   <int value="5"
       label="Storing key from opportunistic key retrieval flow (key ignored
-             because no UV available)"/>
+             because no UV available). Deprecated."/>
   <int value="6"
       label="Storing key from opportunistic key retrieval flow (failed when
              adding device to account)"/>
@@ -451,6 +686,34 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/webauthn/webauthn_metrics_util.h:WebAuthenticationGPMRecoveryEvent) -->
+
+<!-- LINT.IfChange(WebAuthenticationHybridPasskeyEngagement) -->
+
+<enum name="WebAuthenticationHybridPasskeyEngagement">
+  <int value="0" label="Scan detected"/>
+  <int value="1" label="No scan detected"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/chrome_authenticator_request_delegate.h:HybridPasskeyEngagement) -->
+
+<!-- LINT.IfChange(WebAuthenticationHybridPasskeyOutcome) -->
+
+<enum name="WebAuthenticationHybridPasskeyOutcome">
+  <int value="0" label="Success"/>
+  <int value="1" label="Cancelled on desktop after BLE advert received"/>
+  <int value="2" label="Cancelled on desktop after phone connected to tunnel"/>
+  <int value="3" label="Cancelled on desktop while waiting for phone"/>
+  <int value="4" label="Failed after BLE advert received"/>
+  <int value="5" label="Failed after phone connected to tunnel"/>
+  <int value="6" label="Failed while waiting for phone"/>
+  <int value="7" label="Cancelled or no passkeys on phone"/>
+  <int value="8" label="Hybrid transport error"/>
+  <int value="9" label="Timed out"/>
+  <int value="10"
+      label="Another authenticator (not the phone) succeeded or failed"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/chrome_authenticator_request_delegate.h:HybridPasskeyOutcome) -->
 
 <!-- LINT.IfChange(WebAuthenticationImmediateMediationRejectionReason) -->
 
@@ -493,6 +756,18 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="IncognitoInterstitialShown">
     The Incognito interstitial warning was shown to the user during passkey
     creation.
+  </int>
+  <int value="7" label="CancelRequested">
+    Page cancelled a WebAuthn credential request via an AbortSignal.
+  </int>
+  <int value="8" label="SignalUnknownCredentialRequested">
+    Page requested a WebAuthn signalUnknownCredential call.
+  </int>
+  <int value="9" label="SignalCurrentUserDetailsRequested">
+    Page requested a WebAuthn signalCurrentUserDetails call.
+  </int>
+  <int value="10" label="SignalAllAcceptedCredentialsRequested">
+    Page requested a WebAuthn signalAllAcceptedCredentials call.
   </int>
 </enum>
 
@@ -542,6 +817,47 @@ chromium-metrics-reviews@google.com.
   <int value="12" label="Successful get() from iCloud Keychain"/>
 </enum>
 
+<!-- LINT.IfChange(WebAuthenticationMacOSPlatformAuthenticatorActionV2) -->
+
+<enum name="WebAuthenticationMacOSPlatformAuthenticatorActionV2">
+  <int value="0"
+      label="Started create() for profile authenticator with iCloud Keychain
+             available"/>
+  <int value="1"
+      label="Started create() for profile authenticator with iCloud Keychain
+             unavailable"/>
+  <int value="2"
+      label="Started create() for iCloud Keychain with iCloud Keychain
+             available"/>
+  <int value="3"
+      label="Started create() for iCloud Keychain with iCloud Keychain
+             unavailable"/>
+  <int value="4"
+      label="Successful create() for profile authenticator with iCloud
+             Keychain available"/>
+  <int value="5"
+      label="Successful create() for profile authenticator with iCloud
+             Keychain unavailable"/>
+  <int value="6"
+      label="Successful create() for iCloud Keychain with iCloud Keychain
+             available"/>
+  <int value="7"
+      label="Successful create() for iCloud Keychain with iCloud Keychain
+             unavailable"/>
+  <int value="8"
+      label="Started get() where the profile authenticator recognised a
+             credential"/>
+  <int value="9"
+      label="Started get() where iCloud Keychain recognised a credential"/>
+  <int value="10"
+      label="Started get() where both the profile authenticator and iCloud
+             Keychain recognised a credential"/>
+  <int value="11" label="Successful get() from the profile authenticator"/>
+  <int value="12" label="Successful get() from iCloud Keychain"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/authenticator_request_dialog_controller.cc:MacOsHistogramValues) -->
+
 <enum name="WebAuthenticationMakeCredentialOutcome">
   <int value="0" label="Success"/>
   <int value="1" label="Security Error"/>
@@ -585,30 +901,6 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="Renewal failed"/>
 </enum>
 
-<!-- LINT.IfChange(WebAuthenticationPinRenewalFailureCause) -->
-
-<enum name="WebAuthenticationPinRenewalFailureCause">
-  <int value="1" label="Renewal failed while downloading XML files"/>
-  <int value="2" label="Renewal failed getting access token"/>
-  <int value="3" label="Renewal failed during enclave request (1)"/>
-  <int value="4" label="Renewal failed during enclave request (2)"/>
-  <int value="5" label="Renewal failed parsing enclave response (1)"/>
-  <int value="6" label="Renewal failed parsing enclave response (2)"/>
-  <int value="7" label="Renewal failed uploading to recovery key store"/>
-  <int value="8" label="Renewal failed joining the PIN to the domain"/>
-  <int value="9" label="Tried to renew but the security domain reports no PIN"/>
-  <int value="10"
-      label="Renewal failed because the security domain has been reset"/>
-  <int value="11"
-      label="Renewal failed because the enclave reports the cohort hasn't
-             been deprecated yet"/>
-  <int value="12"
-      label="Renewal failed because it would result in downgrading the
-             recovery store"/>
-</enum>
-
-<!-- LINT.ThenChange(//chrome/browser/webauthn/enclave_manager.h:PinRenewalFailureCause) -->
-
 <!-- LINT.IfChange(WebAuthenticationRequestMode) -->
 
 <enum name="WebAuthenticationRequestMode">
@@ -635,12 +927,29 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc:WebAuthenticationResidentKeyRequirement) -->
 
+<!-- LINT.IfChange(WebAuthenticationUnexportableKeyProviderType) -->
+
+<enum name="WebAuthenticationUnexportableKeyProviderType">
+  <int value="0" label="None"/>
+  <int value="1" label="Hardware"/>
+  <int value="2" label="Microsoft Software Key Storage Provider"/>
+  <int value="3" label="Software Fallback"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/webauthn/unexportable_key_utils.h:WebAuthenticationUnexportableKeyProviderType) -->
+
+<!-- LINT.IfChange(WindowsForegroundedHelloDialog) -->
+
 <enum name="WindowsForegroundedHelloDialog">
   <int value="0" label="Succeeded"/>
   <int value="1" label="SetForegroundWindow failed"/>
   <int value="2" label="Window not found"/>
   <int value="3" label="Polling cancelled before finding window"/>
 </enum>
+
+<!-- LINT.ThenChange(//crypto/user_verifying_key_win.cc:ForegroundHelloDialogResult) -->
+
+<!-- LINT.IfChange(WindowsKeyCredentialCreateResult) -->
 
 <enum name="WindowsKeyCredentialCreateResult">
   <int value="0" label="Operation succeeded"/>
@@ -653,6 +962,8 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="Invalid credential returned"/>
 </enum>
 
+<!-- LINT.ThenChange(//crypto/user_verifying_key_win.cc:KeyCredentialCreateResult) -->
+
 <enum name="WindowsKeyCredentialManagerSupportResults">
   <int value="0" label="KeyCredentialManager Available"/>
   <int value="1" label="KeyCredentialManager Not Available"/>
@@ -661,6 +972,8 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="PostAsyncHandlers Call Failed"/>
   <int value="5" label="Async Operation Failed"/>
 </enum>
+
+<!-- LINT.IfChange(WindowsKeyCredentialSignResult) -->
 
 <enum name="WindowsKeyCredentialSignResult">
   <int value="0" label="Operation succeeded"/>
@@ -672,6 +985,23 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="Invalid result returned"/>
   <int value="7" label="Invalid signature buffer returned"/>
 </enum>
+
+<!-- LINT.ThenChange(//crypto/user_verifying_key_win.cc:KeyCredentialSignResult) -->
+
+<!-- LINT.IfChange(WindowsKeyCredentialStatus) -->
+
+<enum name="WindowsKeyCredentialStatus">
+  <int value="0" label="Success"/>
+  <int value="1" label="UnknownError"/>
+  <int value="2" label="NotFound"/>
+  <int value="3" label="UserCanceled"/>
+  <int value="4" label="UserPrefersPassword"/>
+  <int value="5" label="CredentialAlreadyExists"/>
+  <int value="6" label="SecurityDeviceLocked"/>
+  <int value="7" label="AlgorithmNotSupported"/>
+</enum>
+
+<!-- LINT.ThenChange(//crypto/user_verifying_key_win.cc:KeyCredentialStatusResult) -->
 
 </enums>
 

@@ -25,6 +25,8 @@
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "build/branding_buildflags.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
 #include "chrome/browser/lens/core/mojom/geometry.mojom.h"
 #include "chrome/browser/lens/core/mojom/lens_side_panel.mojom.h"
 #include "chrome/browser/lens/core/mojom/overlay_object.mojom.h"
@@ -36,9 +38,11 @@
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service.h"
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service_factory.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/lens/lens_help_menu_utils.h"
@@ -65,12 +69,8 @@
 #include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
-#include "chrome/browser/ui/views/interaction/browser_elements_views.h"
-#include "chrome/browser/ui/views/side_panel/side_panel.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_util.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
 #include "chrome/common/pref_names.h"
@@ -86,13 +86,17 @@
 #include "components/lens/lens_overlay_permission_utils.h"
 #include "components/omnibox/browser/lens_suggest_inputs_utils.h"
 #include "components/omnibox/common/logger.h"
+#include "components/omnibox/common/omnibox_features.h"
 #include "components/permissions/permission_request_manager.h"
+#include "components/sessions/core/session_id.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/vector_icons/vector_icons.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "components/zoom/zoom_controller.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/download_request_utils.h"
+#include "content/public/browser/media_session.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
@@ -100,6 +104,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "content/public/browser/web_ui.h"
+#include "mojo/public/cpp/bindings/message.h"
 #include "net/base/network_change_notifier.h"
 #include "pdf/buildflags.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
@@ -110,6 +115,8 @@
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/compositor/compositor.h"
@@ -168,13 +175,6 @@ std::vector<std::string> JSONArrayToVector(const std::string& json_array) {
   return result;
 }
 
-LensOverlayController* GetLensOverlayControllerFromTabInterface(
-    tabs::TabInterface* tab_interface) {
-  return tab_interface
-             ? tab_interface->GetTabFeatures()->lens_overlay_controller()
-             : nullptr;
-}
-
 bool IsVisualSelectionType(lens::LensOverlaySelectionType selection_type) {
   return selection_type == lens::REGION_SEARCH ||
          selection_type == lens::TAP_ON_EMPTY ||
@@ -201,18 +201,23 @@ LensOverlayController::~LensOverlayController() = default;
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(LensOverlayController,
                                       kOverlaySidePanelWebViewId);
 
+// static
+LensOverlayController* LensOverlayController::From(tabs::TabInterface* tab) {
+  LensSearchController* search_controller = LensSearchController::From(tab);
+  return search_controller ? search_controller->lens_overlay_controller()
+                           : nullptr;
+}
+
 // static.
 LensOverlayController* LensOverlayController::FromWebUIWebContents(
     content::WebContents* webui_web_contents) {
-  return GetLensOverlayControllerFromTabInterface(
-      webui::GetTabInterface(webui_web_contents));
+  return From(webui::GetTabInterface(webui_web_contents));
 }
 
 // static.
 LensOverlayController* LensOverlayController::FromTabWebContents(
     content::WebContents* tab_web_contents) {
-  return GetLensOverlayControllerFromTabInterface(
-      tabs::TabInterface::GetFromContents(tab_web_contents));
+  return From(tabs::TabInterface::GetFromContents(tab_web_contents));
 }
 
 void LensOverlayController::CloseUI() {
@@ -238,7 +243,7 @@ void LensOverlayController::CloseUI() {
   page_.reset();
   languages_controller_.reset();
   pending_region_.reset();
-  fullscreen_observation_.Reset();
+  fullscreen_subscription_ = {};
   use_aim_for_visual_search_ = false;
   lens_selection_type_ = lens::UNKNOWN_SELECTION_TYPE;
 
@@ -247,6 +252,9 @@ void LensOverlayController::CloseUI() {
   GetLensSearchboxController()->ResetOverlaySearchboxHandler();
 
   OverlayBaseController::CloseUI();
+
+  // Resume media playback for the tab if it was suspended by the overlay.
+  MaybeResumeMedia();
 
   // A permission prompt may be suspended if the overlay was showing when the
   // permission was queued. Restore the suspended prompt if possible.
@@ -268,7 +276,8 @@ void LensOverlayController::CloseUI() {
       Profile::FromBrowserContext(tab_->GetContents()->GetBrowserContext());
   if (lens::features::IsLensOverlayNonBlockingPrivacyNoticeEnabled() &&
       !lens::DidUserGrantLensOverlayNeededPermissions(profile) &&
-      !user_interacted_without_accepting_privacy_notice) {
+      !user_interacted_without_accepting_privacy_notice &&
+      !ShouldHideNonBlockingPrivacyNotice()) {
     lens::RecordNonBlockingPrivacyNoticeAccepted(
         lens::LensOverlayNonBlockingPrivacyNoticeUserAction::
             kClosedWithoutAccepting,
@@ -282,8 +291,7 @@ const std::u16string LensOverlayController::GetFilenameForURL(const GURL& url) {
     return u"screenshot.png";
   }
 
-  return base::ASCIIToUTF16(
-      base::StrCat({"screenshot_", url.GetHost(), ".png"}));
+  return base::ASCIIToUTF16(base::StrCat({"screenshot_", url.host(), ".png"}));
 }
 
 void LensOverlayController::BindOverlay(
@@ -321,6 +329,12 @@ uint64_t LensOverlayController::GetInvocationTimeSinceEpoch() {
 }
 
 void LensOverlayController::SendText(lens::mojom::TextPtr text) {
+  if (IsSelectedRegionOnlyMode()) {
+    // Suppress text overlays in region-only mode. Bounding box coordinates
+    // returned for the cropped region payload do not map to the full viewport
+    // overlay coordinate frame.
+    return;
+  }
   if (!page_) {
     // Store the text to send once the page is bound.
     pre_initialization_text_ = std::move(text);
@@ -331,34 +345,23 @@ void LensOverlayController::SendText(lens::mojom::TextPtr text) {
 
 void LensOverlayController::SendRegionText(lens::mojom::TextPtr text,
                                            bool is_injected_image) {
+  // In region-only mode, bounding box coordinates returned for the cropped
+  // region are mapped back to the full viewport overlay coordinate frame by
+  // LensQueryFlowRouter / LensOverlayProtoConverter before reaching here.
   if (!page_) {
     return;
   }
   page_->RegionTextReceived(std::move(text), is_injected_image);
 }
 
-lens::mojom::OverlayThemePtr LensOverlayController::CreateTheme(
-    lens::PaletteId palette_id) {
-  CHECK(lens::kPaletteColors.contains(palette_id));
-  const auto& palette = lens::kPaletteColors.at(palette_id);
-  auto theme = lens::mojom::OverlayTheme::New();
-  theme->primary = palette.at(lens::ColorId::kPrimary);
-  theme->shader_layer_1 = palette.at(lens::ColorId::kShaderLayer1);
-  theme->shader_layer_2 = palette.at(lens::ColorId::kShaderLayer2);
-  theme->shader_layer_3 = palette.at(lens::ColorId::kShaderLayer3);
-  theme->shader_layer_4 = palette.at(lens::ColorId::kShaderLayer4);
-  theme->shader_layer_5 = palette.at(lens::ColorId::kShaderLayer5);
-  theme->scrim = palette.at(lens::ColorId::kScrim);
-  theme->surface_container_highest_light =
-      palette.at(lens::ColorId::kSurfaceContainerHighestLight);
-  theme->surface_container_highest_dark =
-      palette.at(lens::ColorId::kSurfaceContainerHighestDark);
-  theme->selection_element = palette.at(lens::ColorId::kSelectionElement);
-  return theme;
-}
-
 void LensOverlayController::SendObjects(
     std::vector<lens::mojom::OverlayObjectPtr> objects) {
+  if (IsSelectedRegionOnlyMode()) {
+    // Suppress object overlays in region-only mode. Bounding box coordinates
+    // returned for the cropped region payload do not map to the full viewport
+    // overlay coordinate frame.
+    return;
+  }
   if (!page_) {
     // Store the objects to send once the page is bound.
     pre_initialization_objects_ = std::move(objects);
@@ -395,6 +398,13 @@ bool LensOverlayController::HasRegionSelection() const {
          !initialization_data_->selected_region_.is_null();
 }
 
+const lens::mojom::CenterRotatedBoxPtr& LensOverlayController::selected_region()
+    const {
+  static const base::NoDestructor<lens::mojom::CenterRotatedBoxPtr> kEmpty;
+  return initialization_data_ ? initialization_data_->selected_region_
+                              : *kEmpty;
+}
+
 void LensOverlayController::IssueLensRegionRequestForTesting(
     lens::mojom::CenterRotatedBoxPtr region,
     bool is_click) {
@@ -416,6 +426,12 @@ void LensOverlayController::
   RecordUkmAndTaskCompletionForLensOverlayInteraction(user_action);
 }
 
+const SkBitmap& LensOverlayController::initial_screenshot() const {
+  static const base::NoDestructor<SkBitmap> kEmptyBitmap;
+  return initialization_data_ ? initialization_data_->initial_screenshot_
+                              : *kEmptyBitmap;
+}
+
 void LensOverlayController::RecordSemanticEventForTesting(
     lens::mojom::SemanticEvent event) {
   RecordLensOverlaySemanticEvent(event);
@@ -424,7 +440,7 @@ void LensOverlayController::RecordSemanticEventForTesting(
 void LensOverlayController::IssueSearchBoxRequestForTesting(
     base::Time query_start_time,
     const std::string& search_box_text,
-    AutocompleteMatchType::Type match_type,
+    omnibox::AutocompleteMatchType match_type,
     bool is_zero_prefix_suggestion,
     std::map<std::string, std::string> additional_query_params) {
   IssueSearchBoxRequest(query_start_time, search_box_text, match_type,
@@ -515,12 +531,19 @@ void LensOverlayController::NotifyOverlayInitialized() {
 }
 
 void LensOverlayController::CopyText(const std::string& text) {
+  if (!tab_->IsActivated()) {
+    return;
+  }
   ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
   clipboard_writer.WriteText(base::UTF8ToUTF16(text));
 }
 
 void LensOverlayController::CopyImage(lens::mojom::CenterRotatedBoxPtr region) {
-  if (initialization_data_->initial_screenshot_.drawsNothing()) {
+  if (!tab_->IsActivated()) {
+    return;
+  }
+  if (!initialization_data_ ||
+      initialization_data_->initial_screenshot_.drawsNothing()) {
     return;
   }
 
@@ -547,6 +570,13 @@ void LensOverlayController::RecordLensOverlaySemanticEvent(
 
 void LensOverlayController::SaveAsImage(
     lens::mojom::CenterRotatedBoxPtr region) {
+  if (!tab_->IsActivated()) {
+    return;
+  }
+  if (!initialization_data_ ||
+      initialization_data_->initial_screenshot_.drawsNothing()) {
+    return;
+  }
   SkBitmap cropped = lens::CropBitmapToRegion(
       initialization_data_->initial_screenshot_, std::move(region));
   const GURL data_url = GURL(webui::GetBitmapDataUrl(cropped));
@@ -591,38 +621,6 @@ void LensOverlayController::SaveAsImage(
   download_manager->DownloadUrl(std::move(params));
 }
 
-void LensOverlayController::MaybeShowTranslateFeaturePromo() {
-  auto* tracker = ui::ElementTracker::GetElementTracker();
-  translate_button_shown_subscription_ =
-      tracker->AddElementShownInAnyContextCallback(
-          kLensOverlayTranslateButtonElementId,
-          base::BindRepeating(
-              &LensOverlayController::TryShowTranslateFeaturePromo,
-              weak_factory_.GetWeakPtr()));
-}
-
-void LensOverlayController::MaybeCloseTranslateFeaturePromo(
-    bool feature_engaged) {
-  if (auto* const interface =
-          BrowserUserEducationInterface::MaybeGetForWebContentsInTab(
-              tab_->GetContents())) {
-    if (!interface->IsFeaturePromoActive(
-            feature_engagement::kIPHLensOverlayTranslateButtonFeature)) {
-      // Do nothing if feature promo is not active.
-      return;
-    }
-
-    if (feature_engaged) {
-      interface->NotifyFeaturePromoFeatureUsed(
-          feature_engagement::kIPHLensOverlayTranslateButtonFeature,
-          FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
-    } else {
-      interface->AbortFeaturePromo(
-          feature_engagement::kIPHLensOverlayTranslateButtonFeature);
-    }
-  }
-}
-
 void LensOverlayController::FetchSupportedLanguages(
     FetchSupportedLanguagesCallback callback) {
   CHECK(languages_controller_);
@@ -631,20 +629,6 @@ void LensOverlayController::FetchSupportedLanguages(
 
 void LensOverlayController::FinishReshowOverlay() {
   FinishReshowOverlayImpl();
-}
-
-void LensOverlayController::TryShowTranslateFeaturePromo(
-    ui::TrackedElement* element) {
-  if (!element) {
-    return;
-  }
-
-  if (auto* const interface =
-          BrowserUserEducationInterface::MaybeGetForWebContentsInTab(
-              tab_->GetContents())) {
-    interface->MaybeShowFeaturePromo(
-        feature_engagement::kIPHLensOverlayTranslateButtonFeature);
-  }
 }
 
 std::string LensOverlayController::GetInvocationSourceString() {
@@ -705,14 +689,19 @@ bool LensOverlayController::IsUrlEligibleForTutorialIPHForTesting(
 
 void LensOverlayController::ShowUI(
     lens::LensOverlayInvocationSource invocation_source) {
+  invocation_source_ = invocation_source;
+
   if (!CanShowModalUI()) {
     return;
   }
 
+  MaybeSuspendMedia();
+
   Profile* profile =
       Profile::FromBrowserContext(tab_->GetContents()->GetBrowserContext());
   if (lens::features::IsLensOverlayNonBlockingPrivacyNoticeEnabled() &&
-      !lens::DidUserGrantLensOverlayNeededPermissions(profile)) {
+      !lens::DidUserGrantLensOverlayNeededPermissions(profile) &&
+      !ShouldHideNonBlockingPrivacyNotice()) {
     lens::RecordNonBlockingPrivacyNoticeToBeShown(invocation_source);
   }
 
@@ -726,9 +715,6 @@ void LensOverlayController::ShowUI(
       pref_service_->GetInteger(prefs::kLensOverlayStartCount);
   pref_service_->SetInteger(prefs::kLensOverlayStartCount,
                             lens_overlay_start_count + 1);
-
-  // Store reference for later use.
-  invocation_source_ = invocation_source;
 
   // Create the languages controller.
   languages_controller_ =
@@ -745,9 +731,12 @@ void LensOverlayController::ShowUI(
     }
   }
   ShowModalUI();
-  fullscreen_observation_.Observe(tab_->GetBrowserWindowInterface()
-                                      ->GetExclusiveAccessManager()
-                                      ->fullscreen_controller());
+  fullscreen_subscription_ =
+      ExclusiveAccessManager::From(tab_->GetBrowserWindowInterface())
+          ->fullscreen_controller()
+          ->RegisterOnFullscreenStateChanged(base::BindRepeating(
+              &LensOverlayController::OnFullscreenStateChanged,
+              base::Unretained(this)));
 
   NotifyUserEducationAboutOverlayUsed();
 
@@ -766,7 +755,7 @@ void LensOverlayController::StartScreenshotFlow() {
 void LensOverlayController::IssueTextSearchRequest(
     std::string query_text,
     std::map<std::string, std::string> additional_query_parameters,
-    AutocompleteMatchType::Type match_type,
+    omnibox::AutocompleteMatchType match_type,
     bool is_zero_prefix_suggestion,
     lens::LensOverlayInvocationSource invocation_source) {
   IssueTextSearchRequestInner(
@@ -779,7 +768,7 @@ void LensOverlayController::IssueTextSearchRequestInner(
     base::Time query_start_time,
     std::string query_text,
     std::map<std::string, std::string> additional_query_parameters,
-    AutocompleteMatchType::Type match_type,
+    omnibox::AutocompleteMatchType match_type,
     bool is_zero_prefix_suggestion,
     lens::LensOverlayInvocationSource invocation_source) {
   // Ignore the request if the overlay is off or closing.
@@ -838,7 +827,7 @@ void LensOverlayController::IssueTextSearchRequestInner(
   }
 
   IssueSearchBoxRequest(query_start_time, query_text,
-                        AutocompleteMatch::Type::SEARCH_SUGGEST,
+                        omnibox::AutocompleteMatchType::kSearchSuggest,
                         /*is_zero_prefix_suggestion=*/false,
                         additional_query_parameters, invocation_source);
 }
@@ -847,6 +836,16 @@ void LensOverlayController::ShowUIWithPendingRegion(
     lens::LensOverlayInvocationSource invocation_source,
     lens::mojom::CenterRotatedBoxPtr region,
     const SkBitmap& region_bitmap) {
+  // In the non-blocking image context menu search flow, the initial query
+  // requires session permissions to be granted, but the query controller will
+  // ensure that the contents of the initial query are restricted.
+  if (lens::features::
+          IsLensOverlayNonBlockingPrivacyNoticeForImageSearchEnabled() &&
+      invocation_source ==
+          lens::LensOverlayInvocationSource::kContentAreaContextMenuImage) {
+    MaybeGrantLensOverlayPermissionsForSession(invocation_source);
+  }
+
   pending_region_ = std::move(region);
   pending_region_bitmap_ = region_bitmap;
   ShowUI(invocation_source);
@@ -921,6 +920,9 @@ void LensOverlayController::OnSearchboxFocusChanged(bool focused) {
     GetLensSessionMetricsLogger()->OnSearchboxFocused();
 
     if (state() == State::kHidden) {
+      if (!lens_search_controller_->IsCurrentTabSameOrigin()) {
+        return;
+      }
       // If the live page is showing and the searchbox becomes focused, showing
       // intent to issue a new query, upload the new page content for
       // contextualization.
@@ -958,8 +960,26 @@ void LensOverlayController::IssueLensRequest(
     initialization_data_->selected_region_bitmap_.reset();
   }
 
+  // On the initial query of the non-blocking image context menu search flow,
+  // the injected image will be sent in place of the screenshot, so set the
+  // region to the entire area for legacy query controllers. When routing to
+  // Contextual Tasks (or in region-only query router flow), the router expects
+  // the actual viewport region so it can remap the response coordinates back to
+  // the viewport.
+  lens::mojom::CenterRotatedBoxPtr server_region = region.Clone();
+  if (!lens_search_controller_->should_route_to_contextual_tasks() &&
+      lens::features::
+          IsLensOverlayNonBlockingPrivacyNoticeForImageSearchEnabled() &&
+      invocation_source_ ==
+          lens::LensOverlayInvocationSource::kContentAreaContextMenuImage &&
+      selection_type == lens::INJECTED_IMAGE) {
+    server_region->box = gfx::RectF(0.5f, 0.5f, 1.0f, 1.0f);
+    server_region->coordinate_type =
+        lens::mojom::CenterRotatedBox_CoordinateType::kNormalized;
+  }
+
   GetLensQueryFlowRouter()->SendRegionSearch(
-      query_start_time, region.Clone(), selection_type,
+      query_start_time, std::move(server_region), selection_type,
       initialization_data_->additional_search_query_params_, region_bytes,
       invocation_source_);
   MaybeOpenSidePanel();
@@ -993,7 +1013,7 @@ void LensOverlayController::IssueMultimodalRequest(
 void LensOverlayController::IssueSearchBoxRequest(
     base::Time query_start_time,
     const std::string& search_box_text,
-    AutocompleteMatchType::Type match_type,
+    omnibox::AutocompleteMatchType match_type,
     bool is_zero_prefix_suggestion,
     std::map<std::string, std::string> additional_query_params,
     std::optional<lens::LensOverlayInvocationSource> invocation_source) {
@@ -1073,13 +1093,11 @@ void LensOverlayController::AddOverlayStateToSearchQuery(
 LensOverlayController::OverlayInitializationData::OverlayInitializationData(
     const SkBitmap& screenshot,
     SkBitmap rgb_screenshot,
-    lens::PaletteId color_palette,
     GURL page_url,
     std::optional<std::string> page_title)
     : initial_screenshot_(screenshot),
       initial_rgb_screenshot_(std::move(rgb_screenshot)),
       updated_screenshot_(screenshot),
-      color_palette_(color_palette),
       page_url_(page_url),
       page_title_(page_title) {}
 LensOverlayController::OverlayInitializationData::~OverlayInitializationData() =
@@ -1111,24 +1129,8 @@ void LensOverlayController::ContinueCreateInitializationData(
     return;
   }
 
-  // Resolve the color palette based on the vibrant screenshot color.
-  lens::PaletteId color_palette = lens::PaletteId::kFallback;
-  if (lens::features::IsDynamicThemeDetectionEnabled()) {
-    std::vector<SkColor> colors;
-    for (const auto& pair : lens::kPalettes) {
-      colors.emplace_back(pair.first);
-    }
-    SkColor screenshot_color = lens::ExtractVibrantOrDominantColorFromImage(
-        screenshot, lens::features::DynamicThemeMinPopulationPct());
-    SkColor theme_color = lens::FindBestMatchedColorOrTransparent(
-        colors, screenshot_color, lens::features::DynamicThemeMinChroma());
-    if (theme_color != SK_ColorTRANSPARENT) {
-      color_palette = lens::kPalettes.at(theme_color);
-    }
-  }
-
   auto initialization_data = std::make_unique<OverlayInitializationData>(
-      screenshot, std::move(rgb_screenshot), color_palette,
+      screenshot, std::move(rgb_screenshot),
       lens_search_controller_->GetPageURL(),
       lens_search_controller_->GetPageTitle());
   initialization_data->significant_region_boxes_ =
@@ -1149,6 +1151,11 @@ void LensOverlayController::StorePageContentAndContinueInitialization(
     std::optional<uint32_t> page_count) {
   if (page_context_start_time.has_value()) {
     lens::RecordTimeToGetPageContext(base::TimeTicks::Now() - invocation_time_);
+  }
+  if (!lens_search_controller_->IsCurrentTabSameOrigin()) {
+    page_contents.clear();
+    primary_content_type = lens::MimeType::kUnknown;
+    page_count = std::nullopt;
   }
   initialization_data->page_contents_ = page_contents;
   initialization_data->primary_content_type_ = primary_content_type;
@@ -1303,7 +1310,6 @@ void LensOverlayController::InitializeOverlayUI(
   CHECK(page_);
   // TODO(b/371593619), it would be more efficent to send all initialization
   // data to the overlay web UI in a single message.
-  page_->ThemeReceived(CreateTheme(init_data.color_palette_));
 
   auto* lens_session_metrics_logger = GetLensSessionMetricsLogger();
 
@@ -1314,7 +1320,7 @@ void LensOverlayController::InitializeOverlayUI(
           : init_data.primary_content_type_);
 
   // Only show the CSB if the results side panel is not open.
-  bool is_side_panel_open = IsResultsSidePanelShowing();
+  bool is_side_panel_open = IsResultsSidePanelShowingOrWillOpen();
   page_->ShouldShowContextualSearchBox(
       !is_side_panel_open && lens_search_controller_->should_show_csb());
   // If should show CSB, and the CSB viewport thumbnail is enabled, send it now.
@@ -1348,6 +1354,18 @@ bool LensOverlayController::IsContextualSearchbox() {
       ->IsContextualSearchbox();
 }
 
+bool LensOverlayController::IsSelectedRegionOnlyMode() {
+  if (lens::features::
+          IsLensOverlayNonBlockingPrivacyNoticeForImageSearchEnabled() &&
+      invocation_source_ ==
+          lens::LensOverlayInvocationSource::kContentAreaContextMenuImage) {
+    return true;
+  }
+  return GetLensQueryFlowRouter() &&
+         GetLensQueryFlowRouter()->context_upload_mode() ==
+             lens::LensQueryFlowRouter::ContextUploadMode::kSelectedRegionOnly;
+}
+
 GURL LensOverlayController::GetInitialURL() {
   return GURL(chrome::kChromeUILensOverlayUntrustedURL);
 }
@@ -1356,11 +1374,11 @@ int LensOverlayController::GetToolResourceId() {
   return IDS_LENS_OVERLAY_RENDERER_LABEL;
 }
 
-ui::ElementIdentifier LensOverlayController::GetViewContainerId() {
+ui::ElementIdentifier LensOverlayController::GetViewContainerId() const {
   return kLensOverlayViewElementId;
 }
 
-SidePanelEntry::PanelType LensOverlayController::GetSidePanelType() {
+SidePanelType LensOverlayController::GetSidePanelType() {
   return GetLensOverlaySidePanelCoordinator()->GetPanelType();
 }
 
@@ -1368,8 +1386,56 @@ bool LensOverlayController::ShouldCloseSidePanel() {
   return true;
 }
 
+bool LensOverlayController::CoBrowsePanelWithLensOverlayEnabled() const {
+  return omnibox::kAskGCoBrowseWithVisualSelection.Get() &&
+         invocation_source_ ==
+             lens::LensOverlayInvocationSource::kOmniboxPageAction;
+}
+
+bool LensOverlayController::ShouldHideNonBlockingPrivacyNotice() const {
+  Profile* const profile =
+      Profile::FromBrowserContext(tab_->GetContents()->GetBrowserContext());
+  if (contextual_tasks::AreContextualTasksUpdatedEntryPointsEnabled(profile) &&
+      (invocation_source_ ==
+           lens::LensOverlayInvocationSource::kContentAreaContextMenuPage ||
+       invocation_source_ == lens::LensOverlayInvocationSource::kAppMenu ||
+       invocation_source_ == lens::LensOverlayInvocationSource::kToolbar)) {
+    return true;
+  }
+  if (lens::features::
+          IsLensOverlayNonBlockingPrivacyNoticeForImageSearchEnabled() &&
+      invocation_source_ ==
+          lens::LensOverlayInvocationSource::kContentAreaContextMenuImage) {
+    return true;
+  }
+  return invocation_source_ ==
+             lens::LensOverlayInvocationSource::kOmniboxPopupButton ||
+         invocation_source_ ==
+             lens::LensOverlayInvocationSource::kContextualTasksComposebox ||
+         CoBrowsePanelWithLensOverlayEnabled();
+}
+
 bool LensOverlayController::ShouldShowPreselectionBubble() {
-  return !pending_region_ && !IsResultsSidePanelShowing();
+  return !pending_region_ && (!IsResultsSidePanelShowing() ||
+                              CoBrowsePanelWithLensOverlayEnabled());
+}
+
+void LensOverlayController::ShowPreselectionBubble() {
+  // Don't show the preselection bubble if the results panel is showing
+  // (unless we are in the CoBrowse visual selection flow).
+  if (IsResultsSidePanelShowing() && !CoBrowsePanelWithLensOverlayEnabled()) {
+    return;
+  }
+  OverlayBaseController::ShowPreselectionBubble();
+}
+
+void LensOverlayController::HideOverlay(bool entering_background) {
+  OverlayBaseController::HideOverlay(entering_background);
+  // Keep media suspended while the tab is in the background, since the overlay
+  // is re-shown when the tab is foregrounded.
+  if (!entering_background) {
+    MaybeResumeMedia();
+  }
 }
 
 bool LensOverlayController::UseOverlayBlur() {
@@ -1412,8 +1478,14 @@ void LensOverlayController::OnFullscreenStateChanged() {
   if (lens::features::GetLensOverlayEnableInFullscreen()) {
     return;
   }
-  // If there is top chrome we can keep the overlay open.
-  if (tab_->GetBrowserWindowInterface()->IsTabStripVisible()) {
+  // If there is top chrome and we are not in tab fullscreen we can keep the
+  // overlay open.
+  auto* const exclusive_access_manager =
+      ExclusiveAccessManager::From(tab_->GetBrowserWindowInterface());
+  if (tab_->GetBrowserWindowInterface()->IsTabStripVisible() &&
+      exclusive_access_manager &&
+      !exclusive_access_manager->fullscreen_controller()
+           ->IsWindowFullscreenForTabOrPending()) {
     return;
   }
   lens_search_controller_->CloseLensSync(
@@ -1481,8 +1553,8 @@ void LensOverlayController::FinishedWaitingForReflow(
   if (state_ == State::kClosingOpenedSidePanel) {
     lens::RecordTimeToCloseOpenedSidePanel(base::TimeTicks::Now() -
                                            reflow_start_time);
-    OverlayBaseController::FinishedWaitingForReflow(reflow_start_time);
   }
+  OverlayBaseController::FinishedWaitingForReflow(reflow_start_time);
 }
 
 void LensOverlayController::NotifyTabForegrounded() {
@@ -1502,9 +1574,25 @@ void LensOverlayController::NotifyTabWillEnterBackground() {
   }
 }
 
+OverlayBaseController::PreselectionUIConfig
+LensOverlayController::GetPreselectionBubbleConfig() {
+  return {
+      .message_string_id = IDS_LENS_OVERLAY_INITIAL_TOAST_MESSAGE_SIMPLIFIED,
+      .bubble_background_color = kColorLensOverlayToastBackground,
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+      .icon = &vector_icons::kGoogleLensMonochromeLogoIcon
+#else
+      .icon = &(features::IsRoundedIconsEnabled()
+                    ? vector_icons::kSearchIcon
+                    : vector_icons::kSearchChromeRefreshOldIcon)
+#endif
+  };
+}
+
 bool LensOverlayController::IsOverlayViewShared() const {
-  // The view that host's Lens's WebUI is a direct child of the BrowserView,
-  // which means it can be shared across different tabs.
+  // The view that hosts Lens's WebUI is a direct child of the BrowserView,
+  // which means it can be shared across different tabs. It also means Lens
+  // WebUI does not support split view at the moment.
   return true;
 }
 
@@ -1520,7 +1608,7 @@ void LensOverlayController::ActivityRequestedByOverlay(
           click_modifiers->middle_button, click_modifiers->alt_key,
           click_modifiers->ctrl_key, click_modifiers->meta_key,
           click_modifiers->shift_key,
-          WindowOpenDisposition::NEW_FOREGROUND_TAB));
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab));
 }
 
 void LensOverlayController::AddBackgroundBlur() {
@@ -1574,7 +1662,7 @@ void LensOverlayController::InfoRequestedByOverlay(
           click_modifiers->middle_button, click_modifiers->alt_key,
           click_modifiers->ctrl_key, click_modifiers->meta_key,
           click_modifiers->shift_key,
-          WindowOpenDisposition::NEW_FOREGROUND_TAB));
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab));
 }
 
 void LensOverlayController::IssueLensRegionRequest(
@@ -1670,7 +1758,7 @@ void LensOverlayController::ClosePreselectionBubble() {
 void LensOverlayController::IssueSearchBoxRequestPart2(
     base::Time query_start_time,
     const std::string& search_box_text,
-    AutocompleteMatchType::Type match_type,
+    omnibox::AutocompleteMatchType match_type,
     bool is_zero_prefix_suggestion,
     std::map<std::string, std::string> additional_query_params,
     std::optional<lens::LensOverlayInvocationSource> invocation_source) {
@@ -1690,7 +1778,8 @@ void LensOverlayController::IssueSearchBoxRequestPart2(
     lens_selection_type_ = lens::UNKNOWN_SELECTION_TYPE;
   } else if (is_zero_prefix_suggestion) {
     lens_selection_type_ = lens::MULTIMODAL_SUGGEST_ZERO_PREFIX;
-  } else if (match_type == AutocompleteMatchType::Type::SEARCH_WHAT_YOU_TYPED) {
+  } else if (match_type ==
+             omnibox::AutocompleteMatchType::kSearchWhatYouTyped) {
     lens_selection_type_ = lens::MULTIMODAL_SEARCH;
   } else {
     lens_selection_type_ = lens::MULTIMODAL_SUGGEST_TYPEAHEAD;
@@ -1709,13 +1798,9 @@ void LensOverlayController::IssueSearchBoxRequestPart2(
         /*is_initial_query=*/state_ == State::kOverlay);
     if (lens_search_controller_->should_route_to_contextual_tasks() &&
         state_ == State::kOverlay) {
-      // Post a task to close the overlay to avoid destroying the searchbox
-      // handler while it is still on the stack.
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&LensSearchController::CloseLensSync,
-                                    lens_search_controller_->GetWeakPtr(),
-                                    lens::LensOverlayDismissalSource::
-                                        kContextualTasksQuerySubmitted));
+      // The overlay will be closed by
+      // LensQueryFlowRouter::OpenContextualTasksPanel when the query is
+      // submitted and the panel is opened.
       return;
     }
   } else if (initialization_data_->selected_region_.is_null()) {
@@ -1738,7 +1823,7 @@ void LensOverlayController::IssueSearchBoxRequestPart2(
   // If we are in the zero state, this request must have come from CSB. In that
   // case, hide the overlay to allow live page to show through.
   if (!IsResultsSidePanelShowing() && state_ == State::kOverlay) {
-    HideOverlay();
+    HideOverlay(/*entering_background=*/false);
     state_ = overlay_view_ ? State::kHidden : State::kOff;
   }
 
@@ -1850,6 +1935,36 @@ void LensOverlayController::HandleInteractionURLResponse(
 void LensOverlayController::HandleInteractionResponse(
     lens::mojom::TextPtr text) {
   const bool is_injected_image = lens_selection_type_ == lens::INJECTED_IMAGE;
+  if (is_injected_image && IsSelectedRegionOnlyMode() &&
+      !lens_search_controller_->should_route_to_contextual_tasks() &&
+      initialization_data_ && initialization_data_->selected_region_ && text &&
+      text->text_layout) {
+    // When routing through the legacy query controller in region-only mode,
+    // the text coordinates returned by the server are normalized to [0, 1] of
+    // the cropped injected image. Remap them to the image's viewport bounding
+    // box.
+    const auto& viewport_box = initialization_data_->selected_region_->box;
+    const float origin_x = viewport_box.x() - viewport_box.width() / 2.0f;
+    const float origin_y = viewport_box.y() - viewport_box.height() / 2.0f;
+    auto remap_geometry = [&](const lens::mojom::GeometryPtr& geometry) {
+      if (geometry && geometry->bounding_box) {
+        auto& box = geometry->bounding_box->box;
+        box.set_origin(gfx::PointF(origin_x + box.x() * viewport_box.width(),
+                                   origin_y + box.y() * viewport_box.height()));
+        box.set_size(gfx::SizeF(box.width() * viewport_box.width(),
+                                box.height() * viewport_box.height()));
+      }
+    };
+    for (const auto& paragraph : text->text_layout->paragraphs) {
+      remap_geometry(paragraph->geometry);
+      for (const auto& line : paragraph->lines) {
+        remap_geometry(line->geometry);
+        for (const auto& word : line->words) {
+          remap_geometry(word->geometry);
+        }
+      }
+    }
+  }
   SendRegionText(std::move(text), is_injected_image);
 }
 
@@ -1881,6 +1996,9 @@ void LensOverlayController::HandlePageContentUploadProgress(uint64_t position,
 }
 
 void LensOverlayController::ReshowOverlay() {
+  if (!lens_search_controller_->IsCurrentTabSameOrigin()) {
+    return;
+  }
   OverlayBaseController::ReshowOverlay();
   use_aim_for_visual_search_ = true;
 
@@ -1960,9 +2078,8 @@ void LensOverlayController::InitializeTutorialIPHUrlMatcher() {
 }
 
 void LensOverlayController::MaybeShowDelayedTutorialIPH(const GURL& url) {
-  auto* entry_point_controller = tab_->GetBrowserWindowInterface()
-                                     ->GetFeatures()
-                                     .lens_overlay_entry_point_controller();
+  auto* entry_point_controller = lens::LensOverlayEntryPointController::From(
+      tab_->GetBrowserWindowInterface());
   if (!entry_point_controller || !entry_point_controller->IsEnabled()) {
     return;
   }
@@ -2035,7 +2152,7 @@ bool LensOverlayController::IsUrlEligibleForTutorialIPH(const GURL& url) {
   // the block matcher. If it does contain blocked words in its path, return
   // false to prevent the IPH from being shown.
   if (page_path_block_matcher_ && !page_path_block_matcher_->IsEmpty() &&
-      page_path_block_matcher_->Match(url.GetPath(), &matches)) {
+      page_path_block_matcher_->Match(url.path(), &matches)) {
     return false;
   }
 
@@ -2050,7 +2167,7 @@ bool LensOverlayController::IsUrlEligibleForTutorialIPH(const GURL& url) {
   // Finally, check if the URL matches any of the allowed patterns. If it
   // doesn't, return false to prevent the IPH from being shown.
   if (page_path_allow_matcher_ && !page_path_allow_matcher_->IsEmpty() &&
-      !page_path_allow_matcher_->Match(url.GetPath(), &matches)) {
+      !page_path_allow_matcher_->Match(url.path(), &matches)) {
     return false;
   }
 
@@ -2079,6 +2196,9 @@ void LensOverlayController::NotifyUserEducationAboutOverlayUsed() {
 }
 
 void LensOverlayController::NotifyPageContentUpdated() {
+  if (!lens_search_controller_->IsCurrentTabSameOrigin()) {
+    return;
+  }
   auto page_content_type = lens::StringMimeTypeToMojoPageContentType(
       tab_->GetContents()->GetContentsMimeType());
   if (page_) {
@@ -2088,9 +2208,7 @@ void LensOverlayController::NotifyPageContentUpdated() {
 }
 
 void LensOverlayController::UpdateEntryPointsState() {
-  tab_->GetBrowserWindowInterface()
-      ->GetFeatures()
-      .lens_overlay_entry_point_controller()
+  lens::LensOverlayEntryPointController::From(tab_->GetBrowserWindowInterface())
       ->UpdateEntryPointsState(
           /*hide_toolbar_entrypoint=*/false);
 }
@@ -2105,6 +2223,7 @@ void LensOverlayController::NotifyIsOverlayShowing(bool is_showing) {
 }
 
 void LensOverlayController::NotifyPageNavigated() {
+  did_suspend_media_ = false;
   if (state() == State::kHidden) {
     UpdateNavigationMetrics();
     NotifyPageContentUpdated();
@@ -2154,7 +2273,7 @@ void LensOverlayController::OnPageContextUpdatedForSuggestion(
     base::Time query_start_time,
     std::string query,
     std::map<std::string, std::string> additional_query_parameters,
-    AutocompleteMatchType::Type match_type,
+    omnibox::AutocompleteMatchType match_type,
     bool is_zero_prefix_suggestion,
     lens::LensOverlayInvocationSource invocation_source) {
   // TODO(crbug.com/404941800): Eventually, this should be a CHECK or removed
@@ -2164,8 +2283,7 @@ void LensOverlayController::OnPageContextUpdatedForSuggestion(
   // what type of query to send (contextual or text only).
   if (state_ == State::kOff) {
     initialization_data_ = std::make_unique<OverlayInitializationData>(
-        SkBitmap(), SkBitmap(), lens::PaletteId::kFallback,
-        lens_search_controller_->GetPageURL(),
+        SkBitmap(), SkBitmap(), lens_search_controller_->GetPageURL(),
         lens_search_controller_->GetPageTitle());
   }
 
@@ -2208,6 +2326,9 @@ void LensOverlayController::OnScreenshotTaken(
 }
 
 void LensOverlayController::ReshowOverlayPart2() {
+  if (!lens_search_controller_->IsCurrentTabSameOrigin()) {
+    return;
+  }
   ReshowScreenshot(GetContextualizationController()->viewport_screenshot(),
                    base::BindOnce(&LensOverlayController::ReshowOverlayPart3,
                                   weak_factory_.GetWeakPtr()));
@@ -2222,7 +2343,13 @@ void LensOverlayController::ReshowOverlayPart3(SkBitmap rgb_screenshot) {
 }
 
 bool LensOverlayController::IsResultsSidePanelShowing() {
-  return GetLensResultsPanelRouter()->IsEntryShowing();
+  auto* router = GetLensResultsPanelRouter();
+  return router && router->IsEntryShowing();
+}
+
+bool LensOverlayController::IsResultsSidePanelShowingOrWillOpen() {
+  return IsResultsSidePanelShowing() || !pending_region_.is_null() ||
+         !pending_contextual_search_request_.is_null();
 }
 
 void LensOverlayController::RequestSyncClose(DismissalSource source) {
@@ -2253,13 +2380,38 @@ void LensOverlayController::MaybeGrantLensOverlayPermissionsForSession(
     GetLensOverlayQueryController()->GrantPermissionForSession();
     GetLensQueryFlowRouter()->MaybeResumeQueryFlow();
     user_interacted_without_accepting_privacy_notice = true;
-    lens::RecordNonBlockingPrivacyNoticeAccepted(
-        lens::LensOverlayNonBlockingPrivacyNoticeUserAction::kLensInteraction,
-        effective_invocation_source);
+
+    if (!ShouldHideNonBlockingPrivacyNotice()) {
+      lens::RecordNonBlockingPrivacyNoticeAccepted(
+          lens::LensOverlayNonBlockingPrivacyNoticeUserAction::kLensInteraction,
+          effective_invocation_source);
+    }
   }
 }
 
 void LensOverlayController::AcceptPrivacyNotice() {
+  if (!lens::features::IsLensOverlayNonBlockingPrivacyNoticeEnabled()) {
+    if (mojo::IsInMessageDispatch()) {
+      receiver_.ReportBadMessage(
+          "AcceptPrivacyNotice called when non-blocking privacy notice is not "
+          "enabled.");
+    }
+    return;
+  }
+
+  views::WebView* overlay_web_view = GetOverlayWebView();
+  content::RenderFrameHost* rfh =
+      overlay_web_view && overlay_web_view->GetWebContents()
+          ? overlay_web_view->GetWebContents()->GetPrimaryMainFrame()
+          : nullptr;
+  if (!rfh || !rfh->HasTransientUserActivation()) {
+    if (mojo::IsInMessageDispatch()) {
+      receiver_.ReportBadMessage(
+          "AcceptPrivacyNotice called without user activation.");
+    }
+    return;
+  }
+
   // Permanently grant permissions, then restart the query flow and upload page
   // content for contextualization.
   Profile* profile =
@@ -2276,6 +2428,14 @@ void LensOverlayController::AcceptPrivacyNotice() {
 }
 
 void LensOverlayController::DismissPrivacyNotice() {
+  if (!lens::features::IsLensOverlayNonBlockingPrivacyNoticeEnabled()) {
+    if (mojo::IsInMessageDispatch()) {
+      receiver_.ReportBadMessage(
+          "DismissPrivacyNotice called when non-blocking privacy notice is not "
+          "enabled.");
+    }
+    return;
+  }
   lens::RecordNonBlockingPrivacyNoticeAccepted(
       lens::LensOverlayNonBlockingPrivacyNoticeUserAction::kDismissed,
       invocation_source_);
@@ -2315,6 +2475,41 @@ LensOverlayController::GetLensSessionMetricsLogger() {
   return lens_search_controller_->lens_session_metrics_logger();
 }
 
+void LensOverlayController::MaybeSuspendMedia() {
+  if (invocation_source_ !=
+      lens::LensOverlayInvocationSource::kContentAreaContextMenuVideo) {
+    return;
+  }
+  auto* media_session = content::MediaSession::GetIfExists(tab_->GetContents());
+  if (!media_session) {
+    return;
+  }
+  media_session::mojom::MediaSessionInfoPtr session_info =
+      media_session->GetMediaSessionInfoSync();
+  if (session_info && session_info->playback_state ==
+                          media_session::mojom::MediaPlaybackState::kPlaying) {
+    media_session->Suspend(content::MediaSession::SuspendType::kUI);
+    did_suspend_media_ = true;
+  }
+}
+
+void LensOverlayController::MaybeResumeMedia() {
+  if (!did_suspend_media_) {
+    return;
+  }
+  did_suspend_media_ = false;
+  auto* media_session = content::MediaSession::GetIfExists(tab_->GetContents());
+  if (!media_session) {
+    return;
+  }
+  media_session::mojom::MediaSessionInfoPtr session_info =
+      media_session->GetMediaSessionInfoSync();
+  if (session_info && session_info->playback_state ==
+                          media_session::mojom::MediaPlaybackState::kPaused) {
+    media_session->Resume(content::MediaSession::SuspendType::kUI);
+  }
+}
+
 void LensOverlayController::StartQueryFlow() {
   if (!GetContextualizationController()->GetCurrentPageContextEligibility()) {
     initialization_data_->initial_screenshot_ = SkBitmap();
@@ -2322,8 +2517,21 @@ void LensOverlayController::StartQueryFlow() {
     initialization_data_->page_title_ = "";
   }
 
+  // In the non-blocking image context menu search flow, set `initial_image` to
+  // `pending_region_bitmap_`. In other flows, `pending_region_bitmap_` will not
+  // be used and `initial_image` will be set to the initial screenshot.
+  const bool send_pending_region_as_initial_image =
+      lens::features::
+          IsLensOverlayNonBlockingPrivacyNoticeForImageSearchEnabled() &&
+      invocation_source_ ==
+          lens::LensOverlayInvocationSource::kContentAreaContextMenuImage &&
+      !pending_region_bitmap_.empty();
+  SkBitmap initial_image = send_pending_region_as_initial_image
+                               ? pending_region_bitmap_
+                               : initialization_data_->initial_screenshot_;
+
   GetLensQueryFlowRouter()->StartQueryFlow(
-      initialization_data_->initial_screenshot_,
+      initialization_data_->initial_screenshot_, initial_image,
       initialization_data_->page_url_, initialization_data_->page_title_,
       std::move(initialization_data_->significant_region_boxes_),
       initialization_data_->page_contents_,

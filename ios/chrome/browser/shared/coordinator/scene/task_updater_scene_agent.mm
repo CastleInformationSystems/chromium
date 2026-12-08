@@ -4,17 +4,19 @@
 
 #import "ios/chrome/browser/shared/coordinator/scene/task_updater_scene_agent.h"
 
+#import "components/signin/public/base/consent_level.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/app/profile/profile_state_observer.h"
 #import "ios/chrome/app/task_orchestrator.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_ui_blocker_state.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 
 @interface TaskUpdaterSceneAgent () <ProfileStateObserver,
-                                     UIBlockerManagerObserver>
+                                     SceneUIBlockerStateObserver>
 @end
 
 @implementation TaskUpdaterSceneAgent {
@@ -26,7 +28,7 @@
 - (void)setSceneState:(SceneState*)sceneState {
   [super setSceneState:sceneState];
   [self.sceneState.profileState addObserver:self];
-  [self.sceneState.profileState addUIBlockerManagerObserver:self];
+  [self.sceneState.uiBlockerState addObserver:self];
 
   [NSNotificationCenter.defaultCenter
       addObserver:self
@@ -55,20 +57,16 @@
   }
 }
 
-#pragma mark - UIBlockerManagerObserver
-
-- (void)currentUIBlockerRemoved {
-  [self maybeUpdateToUIReady];
-}
-
 #pragma mark - SceneStateObserver
 
 - (void)sceneState:(SceneState*)sceneState
     transitionedToActivationLevel:(SceneActivationLevel)level {
-  [self maybeUpdateToUIReady];
-}
-
-- (void)sceneStateDidHideModalOverlay:(SceneState*)sceneState {
+  if (level == SceneActivationLevelDisconnected) {
+    // Clears tasks if the scene disconnects before `UIEnabled` becomes `YES`
+    // (when `-sceneStateDidDisableUI:` is not called).
+    [self clearTasks];
+    return;
+  }
   [self maybeUpdateToUIReady];
 }
 
@@ -78,15 +76,45 @@
 
 - (void)sceneStateDidDisableUI:(SceneState*)sceneState {
   [self updateToStageNone];
+  // The UI is torn down when the scene is disconnected. Since this agent stops
+  // observing the scene below, it won't be notified of the transition to
+  // `SceneActivationLevelDisconnected`, so the tasks are cleared here.
+  if (sceneState.activationLevel == SceneActivationLevelDisconnected) {
+    [self clearTasks];
+  }
   [self.sceneState.profileState removeObserver:self];
   [self.sceneState removeObserver:self];
-  [self.sceneState.profileState removeUIBlockerManagerObserver:self];
+  [self.sceneState.uiBlockerState removeObserver:self];
   [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+// Downgrades the scene from `TaskExecutionUIReady` to
+// `TaskExecutionProfileLoaded` when a sign-in flow starts so UI-ready tasks
+// are deferred until sign-in completes.
+- (void)signinDidStart:(SceneState*)sceneState {
+  if (_didUpdateToUIReady) {
+    [self resetExecutionStage];
+  }
 }
 
 - (void)signinDidEnd:(SceneState*)sceneState {
   // Handle intents after sign-in is done when the forced sign-in policy
   // is enabled.
+  [self maybeUpdateToUIReady];
+}
+
+#pragma mark - SceneUIBlockerStateObserver
+
+// Downgrades the scene from `TaskExecutionUIReady` to
+// `TaskExecutionProfileLoaded` when a modal overlay is presented so UI-ready
+// tasks are deferred while the scene is blocked.
+- (void)willShowModalOverlay {
+  if (_didUpdateToUIReady) {
+    [self resetExecutionStage];
+  }
+}
+
+- (void)didHideModalOverlay {
   [self maybeUpdateToUIReady];
 }
 
@@ -103,14 +131,20 @@
 - (void)updateToStageNone {
   [self.sceneState.profileState.appState.taskOrchestrator
       updateToStage:TaskExecutionStage::TaskExecutionStageNone
-           forScene:self.sceneState.sceneSessionID];
+           forScene:self.sceneState];
+}
+
+// Clears the pending tasks of the scene, which is being disconnected.
+- (void)clearTasks {
+  [self.sceneState.profileState.appState.taskOrchestrator
+      clearTasksForScene:self.sceneState];
 }
 
 // Updates the scene to TaskExecutionProfileLoaded.
 - (void)updateToProfileLoaded {
   [self.sceneState.profileState.appState.taskOrchestrator
       updateToStage:TaskExecutionStage::TaskExecutionProfileLoaded
-           forScene:self.sceneState.sceneSessionID];
+           forScene:self.sceneState];
 }
 
 // Updates the scene to TaskExecutionUIReady if conditions are met.
@@ -125,7 +159,7 @@
 
   [self.sceneState.profileState.appState.taskOrchestrator
       updateToStage:TaskExecutionStage::TaskExecutionUIReady
-           forScene:self.sceneState.sceneSessionID];
+           forScene:self.sceneState];
   _didUpdateToUIReady = YES;
 }
 
@@ -135,13 +169,10 @@
   if (!sceneState.UIEnabled) {
     return NO;
   }
-  if (sceneState.profileState.currentUIBlocker) {
-    return NO;
-  }
   if (sceneState.activationLevel < SceneActivationLevelForegroundActive) {
     return NO;
   }
-  if (sceneState.presentingModalOverlay) {
+  if (sceneState.uiBlockerState.presentingModalOverlay) {
     return NO;
   }
   if (sceneState.profileState.initStage < ProfileInitStage::kFinal) {

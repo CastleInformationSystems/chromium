@@ -11,6 +11,10 @@
 #include "components/regional_capabilities/enums.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
+namespace metrics {
+class ProfileMetricsService;
+}  // namespace metrics
+
 namespace regional_capabilities {
 
 std::string ToString(SearchEngineChoiceScreenConditions condition);
@@ -29,7 +33,8 @@ enum class ActiveRegionalProgram {
   kMixed = 2,
   kWaffle = 3,
   kTaiyaki = 4,
-  kMaxValue = kTaiyaki,
+  kScone = 5,
+  kMaxValue = kScone,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/regional_capabilities/enums.xml:ActiveRegionalProgram)
 
@@ -98,13 +103,16 @@ enum class FunnelStage {
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/regional_capabilities/enums.xml:RegionalCapabilitiesFunnelStage)
 
-void RecordFunnelStage(FunnelStage stage);
+void RecordFunnelStage(FunnelStage stage,
+                       metrics::ProfileMetricsService& profile_metrics_service);
 
 void RecordEligibilityFunnelStageDetails(
-    SearchEngineChoiceScreenConditions conditions);
+    SearchEngineChoiceScreenConditions conditions,
+    metrics::ProfileMetricsService& profile_metrics_service);
 
 void RecordTriggeringFunnelStageDetails(
-    SearchEngineChoiceScreenConditions conditions);
+    SearchEngineChoiceScreenConditions conditions,
+    metrics::ProfileMetricsService& profile_metrics_service);
 
 // Records the histogram for the active regional program, used for UMA
 // filtering.
@@ -113,6 +121,20 @@ void RecordTriggeringFunnelStageDetails(
 // responsible for aggregating these into a single histogram.
 void RecordActiveRegionalProgram(
     const absl::flat_hash_set<ActiveRegionalProgram> programs);
+
+// Records the histogram for the active regional program for a given profile
+// through `profile_metrics_service`, used for UMA filtering.
+void RecordActiveRegionalProgramPerProfile(
+    ActiveRegionalProgram program,
+    metrics::ProfileMetricsService& profile_metrics_service);
+
+// Records, through `profile_metrics_service`, the program that would be active
+// for the profile if the current profile country was used instead of the one
+// persisted at profile creation (i.e. as if the dynamic profile country feature
+// was enabled).
+void RecordDynamicCountryRegionalProgram(
+    ActiveRegionalProgram program,
+    metrics::ProfileMetricsService& profile_metrics_service);
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -126,6 +148,10 @@ enum class ProgramSpecificExclusion {
 // LINT.ThenChange(/tools/metrics/histograms/metadata/regional_capabilities/enums.xml:RegionalProgramSpecificExclusion)
 
 void RecordProgramSpecificExclusion(ProgramSpecificExclusion exclusion);
+
+void RecordDebugTriggeringEligibility(
+    SearchEngineChoiceScreenConditions conditions,
+    bool is_first_run);
 
 }  // namespace regional_capabilities
 

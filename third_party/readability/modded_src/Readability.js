@@ -137,17 +137,47 @@ Readability.prototype = {
   REGEXPS: {
     // NOTE: These two regular expressions are duplicated in
     // Readability-readerable.js. Please keep both copies in sync.
-    unlikelyCandidates:
-      /-ad-|ai2html|banner|breadcrumbs|combx|comment|community|cover-wrap|disqus|extra|footer|gdpr|header|legends|menu|related|remark|replies|rss|shoutbox|sidebar|skyscraper|social|sponsor|supplemental|ad-break|agegate|pagination|pager|popup|yom-remote/i,
-    okMaybeItsACandidate:
-      /and|article|body|column|content|main|mathjax|shadow/i,
+    //
+    // The "ad-break" token is anchored to a token boundary. Unanchored, it
+    // also matches class names that merely end in "ad" followed by "-break",
+    // such as "continue-read-break", which strips real article paragraphs
+    // (crbug.com/554109645). The "_" alternative is needed because \b does not
+    // treat an underscore as a boundary; this mirrors the (\b|_) idiom already
+    // used by shareElements below.
+    unlikelyCandidates: new RegExp(
+      "-ad-|ai2html|banner|breadcrumbs|combx|comment|community|" +
+        "cover-wrap|disqus|extra|footer|gdpr|header|legends|menu|related|" +
+        "remark|replies|rss|shoutbox|sidebar|skyscraper|social|sponsor|" +
+        "shopping|shopper|retailer|supplemental|(?:\\b|_)ad-break|agegate|" +
+        "pagination|pager|popup|yom-remote",
+      "i"
+    ),
+    okMaybeItsACandidate: new RegExp(
+      "and|article|body|column|content|main|mathjax|" +
+        "shadow|recipe|ingredients|instructions|" +
+        "directions|steps",
+      "i"
+    ),
 
-    positive:
-      /article|body|content|entry|hentry|h-entry|main|page|pagination|post|text|blog|story/i,
-    negative:
-      /-ad-|hidden|^hid$| hid$| hid |^hid |banner|combx|comment|com-|contact|footer|gdpr|masthead|media|meta|outbrain|promo|related|scroll|share|shoutbox|sidebar|skyscraper|sponsor|shopping|tags|widget/i,
-    extraneous:
-      /print|archive|comment|discuss|e[\-]?mail|share|reply|all|login|sign|single|utility/i,
+    positive: new RegExp(
+      "article|body|content|entry|hentry|h-entry|" +
+        "main|page|pagination|post|text|blog|story|" +
+        "recipe|ingredients|instructions|" +
+        "directions|steps",
+      "i"
+    ),
+    negative: new RegExp(
+      "-ad-|hidden|^hid$| hid$| hid |^hid |banner|combx|comment|com-|" +
+        "contact|footer|gdpr|masthead|media|meta|outbrain|promo|related|" +
+        "scroll|share|shoutbox|sidebar|skyscraper|sponsor|shopping|" +
+        "tags|widget",
+      "i"
+    ),
+    extraneous: new RegExp(
+      "print|archive|comment|discuss|e[\\-]?mail|share|reply|all|login|" +
+        "sign|single|utility",
+      "i"
+    ),
     byline: /byline|author|dateline|writtenby|p-author/i,
     replaceFonts: /<(\/?)font[^>]*>/gi,
     normalize: /\s{2,}/g,
@@ -377,6 +407,25 @@ Readability.prototype = {
    */
   _someNode(nodeList, fn) {
     return Array.prototype.some.call(nodeList, fn, this);
+  },
+
+  /**
+   * Check if the provided candidate has any significant siblings.
+   *
+   * @param  Element candidate The candidate element.
+   * @param  Number  threshold The content score threshold.
+   * @return Boolean
+   */
+  _hasSignificantSibling(candidate, threshold) {
+    return this._someNode(candidate.parentNode.children, function (sibling) {
+      if (sibling === candidate) {
+        return false;
+      }
+      if (sibling.readability && sibling.readability.contentScore >= threshold) {
+        return true;
+      }
+      return sibling.textContent.trim().length > 25;
+    });
   },
 
   /**
@@ -789,6 +838,22 @@ Readability.prototype = {
       replacement.setAttributeNode(node.attributes[i].cloneNode());
     }
     return replacement;
+  },
+
+  /**
+   * Clone an element node.
+   *
+   * Note: We use createElement and innerHTML instead of cloneNode(true)
+   * because the minimal JSDOMParser implementation that comes with
+   * Readability.js does not implement cloneNode() for Element nodes.
+   *
+   * @param {Element} el - The element to clone.
+   * @return {Element}
+   */
+  _cloneElement(el) {
+    const clone = this._doc.createElement(el.tagName);
+    clone.innerHTML = el.innerHTML;
+    return clone;
   },
 
   /**
@@ -1433,13 +1498,19 @@ Readability.prototype = {
           parentOfTopCandidate = parentOfTopCandidate.parentNode;
         }
 
-        // If the top candidate is the only child, use parent instead. This will help sibling
-        // joining logic when adjacent content is actually located in parent's sibling node.
+        // If the top candidate is the only child (or only child with
+        // significant content), use parent instead. This will help sibling
+        // joining logic when adjacent content is actually located in parent's
+        // sibling node.
         parentOfTopCandidate = topCandidate.parentNode;
-        while (
-          parentOfTopCandidate.tagName != "BODY" &&
-          parentOfTopCandidate.children.length == 1
-        ) {
+        const promotionThreshold = Math.max(
+          10,
+          topCandidate.readability.contentScore * 0.2
+        );
+        while (parentOfTopCandidate.tagName !== "BODY") {
+          if (this._hasSignificantSibling(topCandidate, promotionThreshold)) {
+            break;
+          }
           topCandidate = parentOfTopCandidate;
           parentOfTopCandidate = topCandidate.parentNode;
         }
@@ -1992,12 +2063,14 @@ Readability.prototype = {
 
     let score = 0;
     // Boost element with favorable names.
-    if (el.className.includes('hero') || el.id.includes('hero')) {
+    const className = el.className || '';
+    const id = el.id || '';
+    if (className.includes('hero') || id.includes('hero')) {
       score += 100;
     }
     // Penalize element with unfavorable names.
-    if (this.REGEXPS.negative.test(el.className) ||
-        this.REGEXPS.negative.test(el.id)) {
+    if (this.REGEXPS.negative.test(className) ||
+        this.REGEXPS.negative.test(id)) {
       score -= 50;
     }
 
@@ -2037,10 +2110,21 @@ Readability.prototype = {
    */
   _rateLeadCaptionIn(el) {
     // Prefer <figcaption> since it has  to clear semantic.
-    const figcaption = el.querySelector('figcaption');
+    const figcaption = this._getAllNodesWithTag(el, ['figcaption'])[0];
     if (figcaption) {
       // Return `captionFun` to avoid useless work.
-      return {score: 100, captionFun: () => figcaption.cloneNode(true)};
+      return {score: 100, captionFun: () => this._cloneElement(figcaption)};
+    }
+
+    // Also prefer <cite> as it is often used for image credits/captions.
+    const citeList = Array.from(el.getElementsByTagName('cite'));
+    const citeString = citeList.map((c) => c.textContent).join(' ');
+    if (citeString.length > 0) {
+      return {score: 95, captionFun: () => {
+        const figcaption = this._doc.createElement('figcaption');
+        figcaption.textContent = citeString;
+        return figcaption;
+      }};
     }
 
     // Synthesize caption from <p> tags.
@@ -2051,7 +2135,7 @@ Readability.prototype = {
       if (/\b(credit|source|photo:)\b/i.test(pString)) {
         score = 95;
       }
-      return {score: score, captionFun: () => {
+    return {score: score, captionFun: () => {
         const figcaption = this._doc.createElement('figcaption');
         figcaption.textContent = pString;
         return figcaption;
@@ -2092,11 +2176,11 @@ Readability.prototype = {
     // Second pass: Find the best caption from the relevant slice.
     const captionCandidates = leadCandidates.slice(0, bestImageRatingIndex + 1);
     const captionRatings =
-        captionCandidates.map((el) => this._rateLeadCaptionIn(el));
+      captionCandidates.map((el) => this._rateLeadCaptionIn(el));
     const [bestCaptionRating, bestCaptionRatingIndex] =
         this._argmax(captionRatings, (rating) => rating?.score ?? -1);
 
-    const imageUrl = bestImageRating.bestImg.getAttribute('src');
+    const imageUrl = bestImageRating.bestImg.src;
     const captionHtml = bestCaptionRating?.captionFun().innerHTML;
 
     const affectedElements = new Set();
@@ -2734,7 +2818,7 @@ Readability.prototype = {
       // Handle <label for="id-of-removed-input">.
       if (tag === 'label') {
         const forId = node.getAttribute('for');
-        if (forId && !e.querySelector('#' + CSS.escape(forId))) {
+        if (forId && !this._doc.getElementById(forId)) {
           return true;
         }
       }

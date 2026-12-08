@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "net/http/http_stream_factory.h"
 
 #include <stdint.h>
@@ -16,7 +15,9 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/compiler_specific.h"
+#include "base/containers/flat_set.h"
 #include "base/memory/ptr_util.h"
 #include "base/no_destructor.h"
 #include "base/run_loop.h"
@@ -24,9 +25,11 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "build/buildflag.h"
 #include "net/base/completion_once_callback.h"
 #include "net/base/features.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
 #include "net/base/network_isolation_key.h"
 #include "net/base/port_util.h"
 #include "net/base/privacy_mode.h"
@@ -37,10 +40,13 @@
 #include "net/base/session_usage.h"
 #include "net/base/test_completion_callback.h"
 #include "net/base/test_proxy_delegate.h"
+#include "net/cert/cert_status_flags.h"
 #include "net/cert/mock_cert_verifier.h"
 #include "net/cert/multi_log_ct_verifier.h"
+#include "net/dns/dns_alias_utility.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/dns/public/secure_dns_policy.h"
+#include "net/http/bidirectional_stream.h"
 #include "net/http/bidirectional_stream_impl.h"
 #include "net/http/bidirectional_stream_request_info.h"
 #include "net/http/http_auth_handler_factory.h"
@@ -55,6 +61,7 @@
 #include "net/http/http_stream_pool_test_util.h"
 #include "net/http/transport_security_state.h"
 #include "net/log/net_log_with_source.h"
+#include "net/net_buildflags.h"
 #include "net/proxy_resolution/configured_proxy_resolution_service.h"
 #include "net/proxy_resolution/proxy_info.h"
 #include "net/quic/mock_crypto_client_stream_factory.h"
@@ -164,8 +171,12 @@ class MockWebSocketHandshakeStream : public WebSocketHandshakeStreamBase {
   bool IsConnectionReused() const override { return false; }
   void SetConnectionReused() override {}
   bool CanReuseConnection() const override { return false; }
-  int64_t GetTotalReceivedBytes() const override { return 0; }
-  int64_t GetTotalSentBytes() const override { return 0; }
+  base::ByteSize GetTotalReceivedBytes() const override {
+    return base::ByteSize(0);
+  }
+  base::ByteSize GetTotalSentBytes() const override {
+    return base::ByteSize(0);
+  }
   bool GetLoadTimingInfo(LoadTimingInfo* load_timing_info) const override {
     return false;
   }
@@ -179,11 +190,12 @@ class MockWebSocketHandshakeStream : public WebSocketHandshakeStreamBase {
   }
   void Drain(HttpNetworkSession* session) override {}
   void PopulateNetErrorDetails(NetErrorDetails* details) override { return; }
+  void PopulateLoadTimingInternalInfo(
+      LoadTimingInternalInfo* load_timing_internal_info) const override {}
   void SetPriority(RequestPriority priority) override {}
   std::unique_ptr<HttpStream> RenewStreamForAuth() override { return nullptr; }
-  const std::set<std::string>& GetDnsAliases() const override {
-    static const base::NoDestructor<std::set<std::string>> nullset_result;
-    return *nullset_result;
+  const base::flat_set<std::string>& GetDnsAliases() const override {
+    return dns_alias_utility::EmptyDnsAliases();
   }
   std::string_view GetAcceptChViaAlps() const override { return {}; }
 
@@ -400,12 +412,12 @@ class WebSocketStreamCreateHelper
   }
   std::unique_ptr<WebSocketHandshakeStreamBase> CreateHttp2Stream(
       base::WeakPtr<SpdySession> session,
-      std::set<std::string> dns_aliases) override {
+      base::flat_set<std::string> dns_aliases) override {
     NOTREACHED();
   }
   std::unique_ptr<WebSocketHandshakeStreamBase> CreateHttp3Stream(
       std::unique_ptr<QuicChromiumClientSession::Handle> session,
-      std::set<std::string> dns_aliases) override {
+      base::flat_set<std::string> dns_aliases) override {
     NOTREACHED();
   }
 };
@@ -458,12 +470,14 @@ ClientSocketPool::GroupId GetGroupId(const TestCase& test) {
     return ClientSocketPool::GroupId(
         url::SchemeHostPort(url::kHttpsScheme, "www.google.com", 443),
         PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
   return ClientSocketPool::GroupId(
       url::SchemeHostPort(url::kHttpScheme, "www.google.com", 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 }
 
 HttpStreamKey GetHttpStreamKey(const TestCase& test) {
@@ -476,7 +490,6 @@ class CapturePreconnectsTransportSocketPool : public TransportClientSocketPool {
       const CommonConnectJobParams* common_connect_job_params)
       : TransportClientSocketPool(/*max_sockets=*/0,
                                   /*max_sockets_per_group=*/0,
-                                  SocketPoolAdditionalCapacity::Create(),
                                   base::TimeDelta(),
                                   ProxyChain::Direct(),
                                   /*is_for_websockets=*/false,
@@ -495,7 +508,8 @@ class CapturePreconnectsTransportSocketPool : public TransportClientSocketPool {
         url::SchemeHostPort(url::kHttpsScheme,
                             "unexpected.to.conflict.with.anything.test", 9999),
         PrivacyMode::PRIVACY_MODE_ENABLED, NetworkAnonymizationKey(),
-        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
 
   int RequestSocket(
@@ -518,7 +532,7 @@ class CapturePreconnectsTransportSocketPool : public TransportClientSocketPool {
       scoped_refptr<ClientSocketPool::SocketParams> socket_params,
       const std::optional<NetworkTrafficAnnotationTag>& proxy_annotation_tag,
       size_t num_sockets,
-      CompletionOnceCallback callback,
+      ClientSocketPool::PreconnectCompletionCallback callback,
       const NetLogWithSource& net_log) override {
     last_num_streams_ = num_sockets;
     last_group_id_ = group_id;
@@ -591,18 +605,19 @@ class CapturePreconnectHttpStreamPoolDelegate
 class HttpStreamFactoryTest : public TestWithTaskEnvironment,
                               public ::testing::WithParamInterface<bool> {
  public:
-  HttpStreamFactoryTest() {
+  // TODO(crbug.com/463794414): Enable per-priority task queues for these tests.
+  HttpStreamFactoryTest()
+      : TestWithTaskEnvironment(
+            base::test::TaskEnvironment::TimeSource::DEFAULT,
+            {features::kNetworkServicePerPriorityTaskQueues}) {
     if (HappyEyeballsV3Enabled()) {
-      feature_list_.InitAndEnableFeature(features::kHappyEyeballsV3);
+      AddScopedFeatureList().InitAndEnableFeature(features::kHappyEyeballsV3);
     } else {
-      feature_list_.InitAndDisableFeature(features::kHappyEyeballsV3);
+      AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
     }
   }
 
   bool HappyEyeballsV3Enabled() const { return GetParam(); }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -718,7 +733,8 @@ TEST_P(HttpStreamFactoryTest, PreconnectDirectWithExistingSpdySession) {
                        ProxyChain::Direct(), SessionUsage::kDestination,
                        SocketTag(), NetworkAnonymizationKey(),
                        SecureDnsPolicy::kAllow,
-                       /*disable_cert_verification_network_fetches=*/false);
+                       /*disable_cert_verification_network_fetches=*/false,
+                       handles::kInvalidNetworkHandle);
     std::ignore = CreateFakeSpdySession(session->spdy_session_pool(), key);
 
     if (base::FeatureList::IsEnabled(features::kHappyEyeballsV3)) {
@@ -839,8 +855,7 @@ TEST_P(HttpStreamFactoryTest, PreconnectInvalidUrls) {
 
 // Verify that preconnects use the specified NetworkAnonymizationKey.
 TEST_P(HttpStreamFactoryTest, PreconnectNetworkIsolationKey) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   SpdySessionDependencies session_deps(
@@ -1001,9 +1016,8 @@ TEST_P(HttpStreamFactoryTest, JobNotifiesProxy) {
   const ProxyRetryInfoMap& retry_info =
       session->proxy_resolution_service()->proxy_retry_info();
   EXPECT_EQ(1u, retry_info.size());
-  auto iter = retry_info.find(
-      ProxyChain(ProxyUriToProxyServer("bad:99", ProxyServer::SCHEME_HTTP)));
-  EXPECT_TRUE(iter != retry_info.end());
+  EXPECT_TRUE(retry_info.contains(
+      ProxyChain(ProxyUriToProxyServer("bad:99", ProxyServer::SCHEME_HTTP))));
 }
 
 // This test requests a stream for an https:// URL using an HTTP proxy.
@@ -1059,6 +1073,7 @@ TEST_P(HttpStreamFactoryTest, NoProxyFallbackOnTunnelFail) {
   EXPECT_EQ(0u, retry_info.size());
 }
 
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 // List of errors that are used in the tests related to QUIC proxy.
 const int quic_proxy_test_mock_errors[] = {
     ERR_PROXY_CONNECTION_FAILED,
@@ -1081,9 +1096,8 @@ const int quic_proxy_test_mock_errors[] = {
 // Tests that a bad QUIC proxy is added to the list of bad proxies.
 TEST_P(HttpStreamFactoryTest, QuicProxyMarkedAsBad) {
   for (int quic_proxy_test_mock_error : quic_proxy_test_mock_errors) {
-    auto quic_proxy_chain =
-        ProxyChain::ForIpProtection({ProxyServer::FromSchemeHostAndPort(
-            ProxyServer::SCHEME_QUIC, "bad", 99)});
+    auto quic_proxy_chain = ProxyChain({ProxyServer::FromSchemeHostAndPort(
+        ProxyServer::SCHEME_QUIC, "bad", 99)});
     std::unique_ptr<ProxyResolutionService> proxy_resolution_service =
         ConfiguredProxyResolutionService::CreateFixedFromProxyChainsForTest(
             {quic_proxy_chain, ProxyChain::Direct()},
@@ -1150,10 +1164,11 @@ TEST_P(HttpStreamFactoryTest, QuicProxyMarkedAsBad) {
     EXPECT_EQ(1u, retry_info.size()) << quic_proxy_test_mock_error;
     EXPECT_TRUE(requester.used_proxy_info().is_direct());
 
-    auto iter = retry_info.find(quic_proxy_chain);
-    EXPECT_TRUE(iter != retry_info.end()) << quic_proxy_test_mock_error;
+    EXPECT_TRUE(retry_info.contains(quic_proxy_chain))
+        << quic_proxy_test_mock_error;
   }
 }
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 
 // BidirectionalStreamImpl::Delegate to wait until response headers are
 // received.
@@ -1182,6 +1197,7 @@ class TestBidirectionalDelegate : public BidirectionalStreamImpl::Delegate {
   quiche::HttpHeaderBlock response_headers_;
 };
 
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 struct QuicTestParams {
   QuicTestParams(quic::ParsedQuicVersion quic_version,
                  bool happy_eyeballs_v3_enabled)
@@ -1207,16 +1223,18 @@ std::vector<QuicTestParams> GetTestParams() {
   }
   return params;
 }
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 
 }  // namespace
 
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 TEST_P(HttpStreamFactoryTest, UsePreConnectIfNoZeroRTT) {
   for (int num_streams = 1; num_streams < 3; ++num_streams) {
     GURL url = GURL("https://www.google.com");
 
     SpdySessionDependencies session_deps(
         ConfiguredProxyResolutionService::CreateFixedFromProxyChainsForTest(
-            {ProxyChain::ForIpProtection({ProxyServer::FromSchemeHostAndPort(
+            {ProxyChain({ProxyServer::FromSchemeHostAndPort(
                 ProxyServer::SCHEME_QUIC, "quic_proxy", 443)})},
             TRAFFIC_ANNOTATION_FOR_TESTS));
 
@@ -1244,9 +1262,8 @@ TEST_P(HttpStreamFactoryTest, UsePreConnectIfNoZeroRTT) {
     auto session =
         std::make_unique<HttpNetworkSession>(session_params, session_context);
     HttpNetworkSessionPeer peer(session.get());
-    ProxyChain proxy_chain =
-        ProxyChain::ForIpProtection({ProxyServer::FromSchemeHostAndPort(
-            ProxyServer::SCHEME_QUIC, "quic_proxy", 443)});
+    ProxyChain proxy_chain({ProxyServer::FromSchemeHostAndPort(
+        ProxyServer::SCHEME_QUIC, "quic_proxy", 443)});
     CommonConnectJobParams common_connect_job_params =
         session->CreateCommonConnectJobParams();
     auto http_proxy_pool =
@@ -1261,6 +1278,7 @@ TEST_P(HttpStreamFactoryTest, UsePreConnectIfNoZeroRTT) {
     EXPECT_EQ(num_streams, http_proxy_pool_ptr->last_num_streams());
   }
 }
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 
 namespace {
 
@@ -1289,7 +1307,7 @@ int GetPoolGroupCount(HttpNetworkSession* session,
                       HttpNetworkSession::SocketPoolType pool_type,
                       const ProxyChain& proxy_chain) {
   if (base::FeatureList::IsEnabled(features::kHappyEyeballsV3) &&
-      pool_type == HttpNetworkSession::NORMAL_SOCKET_POOL &&
+      pool_type == HttpNetworkSession::SocketPoolType::kNormal &&
       proxy_chain.is_direct()) {
     return GetHttpStreamPoolGroupCount(session);
   } else {
@@ -1324,7 +1342,7 @@ int GetHandedOutCount(HttpNetworkSession* session,
                       HttpNetworkSession::SocketPoolType pool_type,
                       const ProxyChain& proxy_chain) {
   if (base::FeatureList::IsEnabled(features::kHappyEyeballsV3) &&
-      pool_type == HttpNetworkSession::NORMAL_SOCKET_POOL &&
+      pool_type == HttpNetworkSession::SocketPoolType::kNormal &&
       proxy_chain.is_direct()) {
     return GetHttpStreamPoolHandedOutCount(session);
   } else {
@@ -1367,7 +1385,7 @@ TEST_P(HttpStreamFactoryTest, PrivacyModeUsesDifferentSocketPoolGroup) {
   std::unique_ptr<HttpNetworkSession> session(
       SpdySessionDependencies::SpdyCreateSession(&session_deps));
   ClientSocketPool* ssl_pool = session->GetSocketPool(
-      HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct());
+      HttpNetworkSession::SocketPoolType::kNormal, ProxyChain::Direct());
 
   auto GetGroupCount = [&] {
     if (base::FeatureList::IsEnabled(features::kHappyEyeballsV3)) {
@@ -1437,7 +1455,7 @@ TEST_P(HttpStreamFactoryTest, DisableSecureDnsUsesDifferentSocketPoolGroup) {
   std::unique_ptr<HttpNetworkSession> session(
       SpdySessionDependencies::SpdyCreateSession(&session_deps));
   ClientSocketPool* ssl_pool = session->GetSocketPool(
-      HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct());
+      HttpNetworkSession::SocketPoolType::kNormal, ProxyChain::Direct());
 
   auto GetGroupCount = [&] {
     if (base::FeatureList::IsEnabled(features::kHappyEyeballsV3)) {
@@ -1549,7 +1567,7 @@ TEST_P(HttpStreamFactoryTest, RequestHttpStream) {
 
   EXPECT_EQ(0, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
 }
@@ -1648,7 +1666,7 @@ TEST_P(HttpStreamFactoryTest, RequestHttpStreamOverSSL) {
 
   EXPECT_EQ(0, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
 }
@@ -1685,18 +1703,18 @@ TEST_P(HttpStreamFactoryTest, RequestHttpStreamOverProxy) {
 
   EXPECT_EQ(0, GetSpdySessionCount(session.get()));
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain(ProxyServer::SCHEME_HTTP,
                                             HostPortPair("myproxy", 8888))));
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain(ProxyServer::SCHEME_HTTPS,
                                             HostPortPair("myproxy", 8888))));
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::WEBSOCKET_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kWebSocket,
                                  ProxyChain(ProxyServer::SCHEME_HTTP,
                                             HostPortPair("myproxy", 8888))));
   EXPECT_FALSE(requester.used_proxy_info().is_direct());
@@ -1735,7 +1753,7 @@ TEST_P(HttpStreamFactoryTest, RequestWebSocketBasicHandshakeStream) {
   EXPECT_EQ(MockWebSocketHandshakeStream::kStreamTypeBasic,
             requester.websocket_stream()->type());
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
 }
@@ -1778,7 +1796,7 @@ TEST_P(HttpStreamFactoryTest, RequestWebSocketBasicHandshakeStreamOverSSL) {
   EXPECT_EQ(MockWebSocketHandshakeStream::kStreamTypeBasic,
             requester.websocket_stream()->type());
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
 }
@@ -1819,14 +1837,14 @@ TEST_P(HttpStreamFactoryTest, RequestWebSocketBasicHandshakeStreamOverProxy) {
   EXPECT_EQ(MockWebSocketHandshakeStream::kStreamTypeBasic,
             requester.websocket_stream()->type());
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::WEBSOCKET_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kWebSocket,
                                  ProxyChain::Direct()));
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain(ProxyServer::SCHEME_HTTP,
                                             HostPortPair("myproxy", 8888))));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::WEBSOCKET_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kWebSocket,
                                  ProxyChain(ProxyServer::SCHEME_HTTP,
                                             HostPortPair("myproxy", 8888))));
   EXPECT_FALSE(requester.used_proxy_info().is_direct());
@@ -1869,7 +1887,7 @@ TEST_P(HttpStreamFactoryTest, RequestSpdyHttpStreamHttpsURL) {
 
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
 }
@@ -1921,7 +1939,7 @@ TEST_P(HttpStreamFactoryTest, RequestSpdyHttpStreamHttpURL) {
 
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_FALSE(requester.used_proxy_info().is_direct());
   EXPECT_TRUE(http_server_properties->GetSupportsSpdy(
@@ -1942,8 +1960,7 @@ TEST_P(HttpStreamFactoryTest,
       NetworkAnonymizationKey::CreateSameSite(kSite2);
   const NetworkIsolationKey kNetworkIsolationKey2(kSite1, kSite1);
 
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   url::SchemeHostPort scheme_host_port("http", "myproxy.org", 443);
@@ -1994,7 +2011,7 @@ TEST_P(HttpStreamFactoryTest,
 
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(0, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_FALSE(requester.used_proxy_info().is_direct());
   EXPECT_TRUE(http_server_properties->GetSupportsSpdy(
@@ -2013,8 +2030,7 @@ TEST_P(HttpStreamFactoryTest, NewSpdySessionCloseIdleH2Sockets) {
   // ClientSocketPool. When HappyEyeballsV3 is enabled we immediately create
   // a SpdySession after negotiating to use HTTP/2 so there would be no idle
   // HTTP/2 sockets when the feature is enabled.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   SpdySessionDependencies session_deps(
       ConfiguredProxyResolutionService::CreateDirect());
@@ -2049,12 +2065,12 @@ TEST_P(HttpStreamFactoryTest, NewSpdySessionCloseIdleH2Sockets) {
     ClientSocketPool::GroupId group_id(
         destination, PrivacyMode::PRIVACY_MODE_DISABLED,
         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        /*disable_cert_network_fetches=*/false);
+        /*disable_cert_network_fetches=*/false, handles::kInvalidNetworkHandle);
     int rv = connection->Init(
         group_id, socket_params, std::nullopt /* proxy_annotation_tag */,
         MEDIUM, SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
         callback.callback(), ClientSocketPool::ProxyAuthCallback(),
-        session->GetSocketPool(HttpNetworkSession::NORMAL_SOCKET_POOL,
+        session->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
                                ProxyChain::Direct()),
         NetLogWithSource());
     rv = callback.GetResult(rv);
@@ -2065,7 +2081,7 @@ TEST_P(HttpStreamFactoryTest, NewSpdySessionCloseIdleH2Sockets) {
   handles.clear();
   EXPECT_EQ(kNumIdleSockets,
             session
-                ->GetSocketPool(HttpNetworkSession::NORMAL_SOCKET_POOL,
+                ->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
                                 ProxyChain::Direct())
                 ->IdleSocketCount());
 
@@ -2095,7 +2111,7 @@ TEST_P(HttpStreamFactoryTest, NewSpdySessionCloseIdleH2Sockets) {
 
   // Establishing the SpdySession will close idle H2 sockets.
   EXPECT_EQ(0, session
-                   ->GetSocketPool(HttpNetworkSession::NORMAL_SOCKET_POOL,
+                   ->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
                                    ProxyChain::Direct())
                    ->IdleSocketCount());
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
@@ -2153,7 +2169,7 @@ TEST_P(HttpStreamFactoryTest, TwoSpdyConnects) {
 
   // Establishing the SpdySession will close the extra H2 socket.
   EXPECT_EQ(0, session
-                   ->GetSocketPool(HttpNetworkSession::NORMAL_SOCKET_POOL,
+                   ->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
                                    ProxyChain::Direct())
                    ->IdleSocketCount());
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
@@ -2162,12 +2178,11 @@ TEST_P(HttpStreamFactoryTest, TwoSpdyConnects) {
 }
 
 TEST_P(HttpStreamFactoryTest, RequestBidirectionalStreamImpl) {
-  base::test::ScopedFeatureList scoped_feature_list;
   // Explicitly disable HappyEyeballsV3 because it doesn't support bidirectional
   // streams yet.
   // TODO(crbug.com/346835898): Support bidirectional streams in
   // HappyEyeballsV3.
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   SpdySessionDependencies session_deps(
       ConfiguredProxyResolutionService::CreateDirect());
@@ -2205,11 +2220,12 @@ TEST_P(HttpStreamFactoryTest, RequestBidirectionalStreamImpl) {
   ASSERT_FALSE(requester.stream());
   ASSERT_TRUE(requester.bidirectional_stream_impl());
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
 }
 
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 // Tests for creating an HTTP stream via QUIC.
 class HttpStreamFactoryQuicTest
     : public TestWithTaskEnvironment,
@@ -2402,7 +2418,7 @@ TEST_P(HttpStreamFactoryQuicTest, RequestHttpStreamOverQuicProxy) {
   GURL kRequestUrl("https://www.example.org");
   session_deps().proxy_resolution_service =
       ConfiguredProxyResolutionService::CreateFixedFromProxyChainsForTest(
-          {ProxyChain::ForIpProtection({ProxyServer::FromSchemeHostAndPort(
+          {ProxyChain({ProxyServer::FromSchemeHostAndPort(
               ProxyServer::SCHEME_QUIC, "qproxy.example.org", 8888)})},
           TRAFFIC_ANNOTATION_FOR_TESTS);
 
@@ -2486,6 +2502,7 @@ TEST_P(HttpStreamFactoryQuicTest, RequestHttpStreamOverQuicProxy) {
   proxy_quic_data.ExpectAllWriteDataConsumed();
 }
 
+#if BUILDFLAG(ENABLE_BRACKETED_PROXY_URIS)
 // Check that requesting an HTTP stream over a two QUIC proxies sends the
 // correct set of QUIC packets.
 TEST_P(HttpStreamFactoryQuicTest, RequestHttpStreamOverTwoQuicProxies) {
@@ -2494,7 +2511,7 @@ TEST_P(HttpStreamFactoryQuicTest, RequestHttpStreamOverTwoQuicProxies) {
   session_deps().proxy_resolution_service =
       ConfiguredProxyResolutionService::CreateFixedFromProxyChainsForTest(
           {
-              ProxyChain::ForIpProtection(
+              ProxyChain(
                   {ProxyServer::FromSchemeHostAndPort(
                        ProxyServer::SCHEME_QUIC, "qproxy1.example.org", 8888),
                    ProxyServer::FromSchemeHostAndPort(
@@ -2632,6 +2649,41 @@ TEST_P(HttpStreamFactoryQuicTest, RequestHttpStreamOverTwoQuicProxies) {
   proxy_quic_data.ExpectAllReadDataConsumed();
   proxy_quic_data.ExpectAllWriteDataConsumed();
 }
+#endif  // BUILDFLAG(ENABLE_BRACKETED_PROXY_URIS)
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
+
+// BidirectionalStream::Delegate that waits for response headers or a failure.
+class WaitForHeadersBidirectionalStreamDelegate
+    : public BidirectionalStream::Delegate {
+ public:
+  WaitForHeadersBidirectionalStreamDelegate() = default;
+  ~WaitForHeadersBidirectionalStreamDelegate() override = default;
+
+  // Waits for headers to be received or for the stream to fail. Returns the
+  // error, or OK if headers were received.
+  int WaitForHeaders() {
+    run_loop_.Run();
+    return error_;
+  }
+
+  // BidirectionalStream::Delegate implementation:
+  void OnStreamReady(bool request_headers_sent) override {}
+  void OnHeadersReceived(const quiche::HttpHeaderBlock& response_headers,
+                         const ProxyInfo& used_proxy_info) override {
+    run_loop_.Quit();
+  }
+  void OnDataRead(int bytes_read) override {}
+  void OnDataSent() override {}
+  void OnTrailersReceived(const quiche::HttpHeaderBlock& trailers) override {}
+  void OnFailed(int error) override {
+    error_ = error;
+    run_loop_.Quit();
+  }
+
+ private:
+  base::RunLoop run_loop_;
+  int error_ = OK;
+};
 
 class HttpStreamFactoryBidirectionalQuicTest
     : public TestWithTaskEnvironment,
@@ -2660,7 +2712,7 @@ class HttpStreamFactoryBidirectionalQuicTest
     // bidirectional streams.
     // TODO(crbug.com/346835898): Support bidirectional streams in
     // HappyEyeballsV3.
-    feature_list_.InitAndDisableFeature(features::kHappyEyeballsV3);
+    AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
     FLAGS_quic_enable_http3_grease_randomness = false;
     quic_context_.AdvanceTime(quic::QuicTime::Delta::FromMilliseconds(20));
     quic::QuicEnableVersion(version_);
@@ -2736,8 +2788,77 @@ class HttpStreamFactoryBidirectionalQuicTest
 
   MockHostResolver* host_resolver() { return &host_resolver_; }
 
+  // Certificate verification details used for QUIC connections. Its
+  // `cert_status` may be modified before calling Initialize().
+  ProofVerifyDetailsChromium& verify_details() { return verify_details_; }
+
+  // Seeds a QUIC alternative service on port 443 for `default_url_`, then makes
+  // a BidirectionalStream request over QUIC that receives a response with an
+  // Alt-Svc header advertising HTTP/2 on port 444. Returns the alternative
+  // services for `default_url_` afterwards. Initialize() must not have been
+  // called yet.
+  AlternativeServiceInfoVector SendRequestAndRecieveAltSvcResponseHeader() {
+    MockQuicData mock_quic_data(version());
+    // Use the default priority, so that MakeRequestHeadersPacket() doesn't add
+    // a PRIORITY_UPDATE frame.
+    spdy::SpdyPriority priority =
+        ConvertRequestPriorityToQuicPriority(DEFAULT_PRIORITY);
+    size_t spdy_headers_frame_length;
+    int packet_num = 1;
+    mock_quic_data.AddWrite(
+        SYNCHRONOUS,
+        client_packet_maker().MakeInitialSettingsPacket(packet_num++));
+    mock_quic_data.AddWrite(
+        SYNCHRONOUS,
+        client_packet_maker().MakeRequestHeadersPacket(
+            packet_num++, GetNthClientInitiatedBidirectionalStreamId(0),
+            /*fin=*/true, priority,
+            client_packet_maker().GetRequestHeaders("GET", "https", "/"),
+            &spdy_headers_frame_length));
+    quiche::HttpHeaderBlock response_headers =
+        server_packet_maker().GetResponseHeaders("200");
+    // Advertise HTTP/2 rather than QUIC, since not all QUIC versions can be
+    // advertised via Alt-Svc.
+    response_headers["alt-svc"] = "h2=\":444\"";
+    size_t spdy_response_headers_frame_length;
+    mock_quic_data.AddRead(ASYNC,
+                           server_packet_maker().MakeResponseHeadersPacket(
+                               1, GetNthClientInitiatedBidirectionalStreamId(0),
+                               /*fin=*/true, std::move(response_headers),
+                               &spdy_response_headers_frame_length));
+    mock_quic_data.AddRead(SYNCHRONOUS, ERR_IO_PENDING);  // No more read data.
+    mock_quic_data.AddSocketDataToFactory(&socket_factory());
+
+    // Add hanging data for the HTTP job.
+    StaticSocketDataProvider hanging_data;
+    hanging_data.set_connect_data(MockConnect(SYNCHRONOUS, ERR_IO_PENDING));
+    socket_factory().AddSocketDataProvider(&hanging_data);
+
+    Initialize();
+    AddQuicAlternativeService();
+
+    auto request_info = std::make_unique<BidirectionalStreamRequestInfo>();
+    request_info->method = "GET";
+    request_info->url = default_url_;
+    request_info->end_stream_on_headers = true;
+    request_info->priority = DEFAULT_PRIORITY;
+
+    WaitForHeadersBidirectionalStreamDelegate delegate;
+    auto stream = std::make_unique<BidirectionalStream>(
+        std::move(request_info), session(),
+        /*send_request_headers_automatically=*/true, &delegate);
+    EXPECT_THAT(delegate.WaitForHeaders(), IsOk());
+    EXPECT_EQ(NextProto::kProtoQUIC, stream->GetProtocol());
+
+    // Read the end of the stream, so it's cleanly closed.
+    auto buffer = base::MakeRefCounted<IOBufferWithSize>(1);
+    EXPECT_THAT(stream->ReadData(buffer.get(), 1), IsOk());
+
+    return session()->http_server_properties()->GetAlternativeServiceInfos(
+        url::SchemeHostPort(default_url_), NetworkAnonymizationKey());
+  }
+
  private:
-  base::test::ScopedFeatureList feature_list_;
   quic::test::QuicFlagSaver saver_;
   const quic::ParsedQuicVersion version_;
   MockQuicContext quic_context_;
@@ -2765,12 +2886,11 @@ INSTANTIATE_TEST_SUITE_P(VersionIncludeStreamDependencySequence,
 
 TEST_P(HttpStreamFactoryBidirectionalQuicTest,
        RequestBidirectionalStreamImplQuicAlternative) {
-  base::test::ScopedFeatureList scoped_feature_list;
   // Explicitly disable HappyEyeballsV3 because it doesn't support bidirectional
   // streams yet.
   // TODO(crbug.com/346835898): Support bidirectional streams in
   // HappyEyeballsV3.
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   MockQuicData mock_quic_data(version());
   // Set priority to default value so that
@@ -2852,22 +2972,48 @@ TEST_P(HttpStreamFactoryBidirectionalQuicTest,
   EXPECT_THAT(stream_impl->ReadData(buffer.get(), 1), IsOk());
   EXPECT_EQ(NextProto::kProtoQUIC, stream_impl->GetProtocol());
   EXPECT_EQ("200", delegate.response_headers().find(":status")->second);
-  EXPECT_EQ(0,
-            GetPoolGroupCount(session(), HttpNetworkSession::NORMAL_SOCKET_POOL,
-                              ProxyChain::Direct()));
+  EXPECT_EQ(0, GetPoolGroupCount(session(),
+                                 HttpNetworkSession::SocketPoolType::kNormal,
+                                 ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
+}
+
+// Tests that BidirectionalStreams process Alt-Svc headers received over QUIC.
+TEST_P(HttpStreamFactoryBidirectionalQuicTest,
+       BidirectionalStreamQuicProcessesAltSvcHeader) {
+  AlternativeServiceInfoVector alt_svc_infos =
+      SendRequestAndRecieveAltSvcResponseHeader();
+  // The Alt-Svc header should have replaced the seeded alternative service.
+  ASSERT_EQ(1u, alt_svc_infos.size());
+  EXPECT_EQ(NextProto::kProtoHTTP2,
+            alt_svc_infos[0].alternative_service().protocol);
+  EXPECT_EQ(444, alt_svc_infos[0].alternative_service().port);
+}
+
+// Tests that BidirectionalStreams ignore Alt-Svc headers received over QUIC
+// connections with certificate errors.
+TEST_P(HttpStreamFactoryBidirectionalQuicTest,
+       BidirectionalStreamQuicIgnoresAltSvcHeaderWithCertError) {
+  verify_details().cert_verify_result.cert_status =
+      CERT_STATUS_AUTHORITY_INVALID;
+  AlternativeServiceInfoVector alt_svc_infos =
+      SendRequestAndRecieveAltSvcResponseHeader();
+  // The seeded alternative service should be unchanged.
+  ASSERT_EQ(1u, alt_svc_infos.size());
+  EXPECT_EQ(NextProto::kProtoQUIC,
+            alt_svc_infos[0].alternative_service().protocol);
+  EXPECT_EQ(443, alt_svc_infos[0].alternative_service().port);
 }
 
 // Tests that if Http job fails, but Quic job succeeds, we return
 // BidirectionalStreamQuicImpl.
 TEST_P(HttpStreamFactoryBidirectionalQuicTest,
        RequestBidirectionalStreamImplHttpJobFailsQuicJobSucceeds) {
-  base::test::ScopedFeatureList scoped_feature_list;
   // Explicitly disable HappyEyeballsV3 because it doesn't support bidirectional
   // streams yet.
   // TODO(crbug.com/346835898): Support bidirectional streams in
   // HappyEyeballsV3.
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   // Set up Quic data.
   MockQuicData mock_quic_data(version());
@@ -2952,19 +3098,18 @@ TEST_P(HttpStreamFactoryBidirectionalQuicTest,
   EXPECT_EQ(NextProto::kProtoQUIC, stream_impl->GetProtocol());
   EXPECT_EQ("200", delegate.response_headers().find(":status")->second);
   // There is no Http2 socket pool.
-  EXPECT_EQ(0,
-            GetPoolGroupCount(session(), HttpNetworkSession::NORMAL_SOCKET_POOL,
-                              ProxyChain::Direct()));
+  EXPECT_EQ(0, GetPoolGroupCount(session(),
+                                 HttpNetworkSession::SocketPoolType::kNormal,
+                                 ProxyChain::Direct()));
   EXPECT_TRUE(requester.used_proxy_info().is_direct());
 }
 
 TEST_P(HttpStreamFactoryTest, RequestBidirectionalStreamImplFailure) {
-  base::test::ScopedFeatureList scoped_feature_list;
   // Explicitly disable HappyEyeballsV3 because it doesn't support bidirectional
   // streams yet.
   // TODO(crbug.com/346835898): Support bidirectional streams in
   // HappyEyeballsV3.
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   SpdySessionDependencies session_deps(
       ConfiguredProxyResolutionService::CreateDirect());
@@ -3005,7 +3150,7 @@ TEST_P(HttpStreamFactoryTest, RequestBidirectionalStreamImplFailure) {
   ASSERT_FALSE(requester.stream());
   ASSERT_FALSE(requester.bidirectional_stream_impl());
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 }
 
@@ -3016,8 +3161,7 @@ TEST_P(HttpStreamFactoryTest, RequestBidirectionalStreamImplFailure) {
 TEST_P(HttpStreamFactoryTest, Tag) {
   // SocketTag is not supported yet for HappyEyeballsV3.
   // TODO(crbug.com/346835898): Support SocketTag.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   SpdySessionDependencies session_deps;
   auto socket_factory = std::make_unique<MockTaggingClientSocketFactory>();
@@ -3076,12 +3220,12 @@ TEST_P(HttpStreamFactoryTest, Tag) {
   ASSERT_TRUE(nullptr != requester1.stream());
 
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(1,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(1, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify socket tagged appropriately.
   EXPECT_TRUE(tag1 == socket_factory_ptr->GetLastProducedTCPSocket()->tag());
   EXPECT_TRUE(socket_factory_ptr->GetLastProducedTCPSocket()
@@ -3099,12 +3243,12 @@ TEST_P(HttpStreamFactoryTest, Tag) {
   ASSERT_TRUE(nullptr != requester2.stream());
 
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(2,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(2, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify socket tagged appropriately.
   EXPECT_TRUE(tag2 == socket_factory_ptr->GetLastProducedTCPSocket()->tag());
   EXPECT_TRUE(socket_factory_ptr->GetLastProducedTCPSocket()
@@ -3122,12 +3266,12 @@ TEST_P(HttpStreamFactoryTest, Tag) {
   ASSERT_TRUE(nullptr != requester3.stream());
 
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(2,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(2, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
 }
 
 // Verify HttpStreamFactory::Job passes socket tag along properly to QUIC
@@ -3136,8 +3280,7 @@ TEST_P(HttpStreamFactoryTest, Tag) {
 TEST_P(HttpStreamFactoryBidirectionalQuicTest, Tag) {
   // SocketTag is not supported yet for HappyEyeballsV3.
   // TODO(crbug.com/346835898): Support SocketTag.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   // Prepare mock QUIC data for a first session establishment.
   MockQuicData mock_quic_data(version());
@@ -3269,8 +3412,7 @@ TEST_P(HttpStreamFactoryBidirectionalQuicTest, Tag) {
 TEST_P(HttpStreamFactoryTest, ChangeSocketTag) {
   // SocketTag is not supported yet for HappyEyeballsV3.
   // TODO(crbug.com/346835898): Support SocketTag.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   SpdySessionDependencies session_deps;
   auto socket_factory = std::make_unique<MockTaggingClientSocketFactory>();
@@ -3338,12 +3480,12 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTag) {
   ASSERT_TRUE(requester1.stream());
 
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(1,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(1, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify socket tagged appropriately.
   MockTaggingStreamSocket* socket =
       socket_factory_ptr->GetLastProducedTCPSocket();
@@ -3361,12 +3503,12 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTag) {
   ASSERT_TRUE(requester2.stream());
   // Verify still have just one session.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(1,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(1, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify no new sockets created.
   EXPECT_EQ(socket, socket_factory_ptr->GetLastProducedTCPSocket());
   // Verify socket tag changed.
@@ -3393,12 +3535,12 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTag) {
   ASSERT_TRUE(requester3.stream());
   // Verify still have just one session.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(1,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(1, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify no new sockets created.
   EXPECT_EQ(socket, socket_factory_ptr->GetLastProducedTCPSocket());
   // Verify socket tag changed.
@@ -3425,12 +3567,12 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTag) {
   ASSERT_TRUE(requester4.stream());
   // Verify we now have two sessions.
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(2,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(2, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify a new socket was created.
   MockTaggingStreamSocket* socket2 =
       socket_factory_ptr->GetLastProducedTCPSocket();
@@ -3448,8 +3590,7 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTag) {
 TEST_P(HttpStreamFactoryTest, ChangeSocketTagAvoidOverwrite) {
   // SocketTag is not supported yet for HappyEyeballsV3.
   // TODO(crbug.com/346835898): Support SocketTag.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(features::kHappyEyeballsV3);
+  AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
 
   SpdySessionDependencies session_deps;
   auto socket_factory = std::make_unique<MockTaggingClientSocketFactory>();
@@ -3518,12 +3659,12 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTagAvoidOverwrite) {
   ASSERT_TRUE(requester1.stream());
 
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(1,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(1, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify socket tagged appropriately.
   MockTaggingStreamSocket* socket =
       socket_factory_ptr->GetLastProducedTCPSocket();
@@ -3549,12 +3690,12 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTagAvoidOverwrite) {
   ASSERT_TRUE(requester2.stream());
   // Verify we now have two sessions.
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(2,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(2, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify a new socket was created.
   MockTaggingStreamSocket* socket2 =
       socket_factory_ptr->GetLastProducedTCPSocket();
@@ -3587,12 +3728,12 @@ TEST_P(HttpStreamFactoryTest, ChangeSocketTagAvoidOverwrite) {
   ASSERT_TRUE(requester3.stream());
   // Verify still have two sessions.
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
-  EXPECT_EQ(1,
-            GetSocketPoolGroupCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
-  EXPECT_EQ(2,
-            GetHandedOutSocketCount(session->GetSocketPool(
-                HttpNetworkSession::NORMAL_SOCKET_POOL, ProxyChain::Direct())));
+  EXPECT_EQ(1, GetSocketPoolGroupCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
+  EXPECT_EQ(2, GetHandedOutSocketCount(session->GetSocketPool(
+                   HttpNetworkSession::SocketPoolType::kNormal,
+                   ProxyChain::Direct())));
   // Verify no new sockets created.
   EXPECT_EQ(socket2, socket_factory_ptr->GetLastProducedTCPSocket());
   // Verify socket tag changed.
@@ -3685,10 +3826,10 @@ TEST_P(HttpStreamFactoryTest, MultiIPAliases) {
   // Verify just one session created.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Open another session to same IP but with different privacy mode.
@@ -3704,10 +3845,10 @@ TEST_P(HttpStreamFactoryTest, MultiIPAliases) {
   // Verify two sessions are now open.
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
   EXPECT_EQ(2, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(2, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Open a third session that IP aliases first session.
@@ -3726,10 +3867,10 @@ TEST_P(HttpStreamFactoryTest, MultiIPAliases) {
   // sessions aliasing a single IP.
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
   EXPECT_EQ(2, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(2, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Open a fourth session that IP aliases the second session.
@@ -3747,18 +3888,18 @@ TEST_P(HttpStreamFactoryTest, MultiIPAliases) {
   // the session pool supports multiple sessions aliasing a single IP.
   EXPECT_EQ(2, GetSpdySessionCount(session.get()));
   EXPECT_EQ(2, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(2, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 }
 
 TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   SpdySessionDependencies session_deps;
 
-  const std::set<std::string> kDnsAliasesA({"alias1", "alias2"});
-  const std::set<std::string> kDnsAliasesB({"b.com", "b.org", "b.net"});
+  const base::flat_set<std::string> kDnsAliasesA({"alias1", "alias2"});
+  const base::flat_set<std::string> kDnsAliasesB({"b.com", "b.org", "b.net"});
   const std::string kHostnameC("c.example.org");
 
   session_deps.host_resolver->rules()->AddIPLiteralRuleWithDnsAliases(
@@ -3766,7 +3907,8 @@ TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   session_deps.host_resolver->rules()->AddIPLiteralRuleWithDnsAliases(
       "b.example.org", "127.0.0.1", kDnsAliasesB);
   session_deps.host_resolver->rules()->AddIPLiteralRuleWithDnsAliases(
-      "c.example.org", "127.0.0.1", /*dns_aliases=*/std::set<std::string>());
+      "c.example.org", "127.0.0.1",
+      /*dns_aliases=*/base::flat_set<std::string>());
 
   // Prepare for an HTTPS connect.
   MockRead mock_read(SYNCHRONOUS, ERR_IO_PENDING);
@@ -3812,10 +3954,10 @@ TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   // Verify just one session created.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Open a session that IP aliases first session.
@@ -3835,10 +3977,10 @@ TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   // sessions aliasing a single IP.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Open another session that IP aliases the first session.
@@ -3858,10 +4000,10 @@ TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   // sessions aliasing a single IP.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Clear host resolver rules to ensure that cached values for DNS aliases
@@ -3885,10 +4027,10 @@ TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   // created.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Re-request a resource using `request_info_b`, which had non-default DNS
@@ -3908,11 +4050,11 @@ TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   // created. This will fail unless the session pool supports multiple
   // sessions aliasing a single IP.
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
 
   // Re-request a resource using `request_info_c`, which had only the default
@@ -3933,19 +4075,186 @@ TEST_P(HttpStreamFactoryTest, SpdyIPPoolingWithDnsAliases) {
   // sessions aliasing a single IP.
   EXPECT_EQ(1, GetSpdySessionCount(session.get()));
   EXPECT_EQ(1, GetPoolGroupCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
   EXPECT_EQ(1, GetHandedOutCount(session.get(),
-                                 HttpNetworkSession::NORMAL_SOCKET_POOL,
+                                 HttpNetworkSession::SocketPoolType::kNormal,
                                  ProxyChain::Direct()));
+}
+
+TEST_P(HttpStreamFactoryTest, PreconnectDirectCreatesSpdySession) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      net::features::kEnableErrorCodePropagationForPreconnect);
+
+  SpdySessionDependencies session_deps;
+
+  // Prepare for an HTTPS connect that negotiates H2.
+  MockRead mock_read(ASYNC, OK);
+  SequencedSocketData socket_data(base::span_from_ref(mock_read),
+                                  base::span<MockWrite>());
+  socket_data.set_connect_data(MockConnect(ASYNC, OK));
+  session_deps.socket_factory->AddSocketDataProvider(&socket_data);
+
+  SSLSocketDataProvider ssl_socket_data(ASYNC, OK);
+  ssl_socket_data.next_proto = NextProto::kProtoHTTP2;
+  session_deps.socket_factory->AddSSLSocketDataProvider(&ssl_socket_data);
+
+  std::unique_ptr<HttpNetworkSession> session(
+      SpdySessionDependencies::SpdyCreateSession(&session_deps));
+
+  // Verify initially no sessions exist.
+  EXPECT_EQ(0, GetSpdySessionCount(session.get()));
+
+  // Preconnect 1 stream.
+  PreconnectHelperForURL(1, GURL("https://www.google.com"),
+                         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                         session.get());
+
+  // Verify that a SpdySession was created as a result of the preconnect.
+  EXPECT_EQ(1, GetSpdySessionCount(session.get()));
+  // Since we created a SpdySession, there should be no idle sockets.
+  EXPECT_EQ(0, session
+                   ->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
+                                   ProxyChain::Direct())
+                   ->IdleSocketCount());
+}
+
+TEST_P(HttpStreamFactoryTest, PreconnectDirectNoSpdySessionForHttp1) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      net::features::kEnableErrorCodePropagationForPreconnect);
+  SpdySessionDependencies session_deps;
+
+  // Prepare for an HTTPS connect that negotiates HTTP/1.1.
+  MockRead mock_read(ASYNC, OK);
+  SequencedSocketData socket_data(base::span_from_ref(mock_read),
+                                  base::span<MockWrite>());
+  socket_data.set_connect_data(MockConnect(ASYNC, OK));
+  session_deps.socket_factory->AddSocketDataProvider(&socket_data);
+
+  SSLSocketDataProvider ssl_socket_data(ASYNC, OK);
+  ssl_socket_data.next_proto = NextProto::kProtoHTTP11;
+  session_deps.socket_factory->AddSSLSocketDataProvider(&ssl_socket_data);
+
+  std::unique_ptr<HttpNetworkSession> session(
+      SpdySessionDependencies::SpdyCreateSession(&session_deps));
+
+  EXPECT_EQ(0, GetSpdySessionCount(session.get()));
+
+  // Preconnect 1 stream.
+  PreconnectHelperForURL(1, GURL("https://www.google.com"),
+                         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                         session.get());
+
+  // Verify that a SpdySession was not created as a result of the preconnect.
+  EXPECT_EQ(0, GetSpdySessionCount(session.get()));
+}
+
+TEST_P(HttpStreamFactoryTest,
+       PreconnectDirectCreatesSpdySessionWithFeatureDisabled) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      net::features::kEnableErrorCodePropagationForPreconnect);
+
+  SpdySessionDependencies session_deps;
+
+  // Prepare for an HTTPS connect that negotiates H2.
+  MockRead mock_read(ASYNC, OK);
+  SequencedSocketData socket_data(base::span_from_ref(mock_read),
+                                  base::span<MockWrite>());
+  socket_data.set_connect_data(MockConnect(ASYNC, OK));
+  session_deps.socket_factory->AddSocketDataProvider(&socket_data);
+
+  SSLSocketDataProvider ssl_socket_data(ASYNC, OK);
+  ssl_socket_data.next_proto = NextProto::kProtoHTTP2;
+  session_deps.socket_factory->AddSSLSocketDataProvider(&ssl_socket_data);
+
+  std::unique_ptr<HttpNetworkSession> session(
+      SpdySessionDependencies::SpdyCreateSession(&session_deps));
+
+  // Verify initially no sessions exist.
+  EXPECT_EQ(0, GetSpdySessionCount(session.get()));
+
+  // Set up connection change observer config.
+  class MockConnectionChangeObserver
+      : public ConnectionChangeNotifier::Observer {
+   public:
+    MockConnectionChangeObserver() = default;
+    ~MockConnectionChangeObserver() override = default;
+
+    void OnConnectionEstablished(
+        const ConnectionChangeNotifier::EstablishedConnectionInfo& info)
+        override {
+      connection_established_called_ = true;
+      connection_info_ = info.connection_info;
+    }
+
+    void OnSessionClosed(bool was_ever_used_to_create_streams) override {}
+    void OnConnectionFailed() override {}
+    void OnNetworkEvent(net::NetworkChangeEvent event) override {}
+
+    bool connection_established_called() const {
+      return connection_established_called_;
+    }
+    NextProto connection_info() const { return connection_info_; }
+
+   private:
+    bool connection_established_called_ = false;
+    NextProto connection_info_ = NextProto::kProtoUnknown;
+  };
+
+  MockConnectionChangeObserver observer;
+  ConnectionManagementConfig config;
+  config.connection_change_observer = observer.GetWeakPtr();
+
+  HttpRequestInfo request;
+  request.method = "GET";
+  request.url = GURL("https://www.google.com");
+  request.load_flags = 0;
+  request.traffic_annotation =
+      MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS);
+  request.connection_management_config = config;
+
+  HttpNetworkSessionPeer peer(session.get());
+  auto factory = std::make_unique<HttpStreamFactory>(session.get());
+  peer.SetHttpStreamFactory(std::move(factory));
+
+  base::RunLoop run_loop;
+  session->http_stream_factory()->PreconnectStreams(1, request,
+                                                    run_loop.QuitClosure());
+  run_loop.Run();
+
+  if (HappyEyeballsV3Enabled()) {
+    // Verify that a SpdySession was created as a result of the preconnect.
+    EXPECT_EQ(1, GetSpdySessionCount(session.get()));
+    // Since we created a SpdySession, there should be no idle sockets.
+    EXPECT_EQ(0,
+              session
+                  ->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
+                                  ProxyChain::Direct())
+                  ->IdleSocketCount());
+    // Observer is not notified because HttpStreamPool does not support
+    // ConnectionManagementConfig.
+    EXPECT_FALSE(observer.connection_established_called());
+  } else {
+    // Verify that a SpdySession was NOT created under legacy.
+    EXPECT_EQ(0, GetSpdySessionCount(session.get()));
+    // Socket is kept as idle in the legacy pool.
+    EXPECT_EQ(1,
+              session
+                  ->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
+                                  ProxyChain::Direct())
+                  ->IdleSocketCount());
+    // Connection change observer should not have been notified under legacy
+    // preconnect.
+    EXPECT_FALSE(observer.connection_established_called());
+  }
 }
 
 TEST_P(HttpStreamFactoryBidirectionalQuicTest, QuicIPPoolingWithDnsAliases) {
   const GURL kUrlA("https://a.example.org");
   const GURL kUrlB("https://b.example.org");
   const GURL kUrlC("https://c.example.org");
-  const std::set<std::string> kDnsAliasesA({"alias1", "alias2"});
-  const std::set<std::string> kDnsAliasesB({"b.com", "b.org", "b.net"});
+  const base::flat_set<std::string> kDnsAliasesA({"alias1", "alias2"});
+  const base::flat_set<std::string> kDnsAliasesB({"b.com", "b.org", "b.net"});
 
   host_resolver()->rules()->AddIPLiteralRuleWithDnsAliases(
       kUrlA.GetHost(), "127.0.0.1", kDnsAliasesA);
@@ -3953,7 +4262,7 @@ TEST_P(HttpStreamFactoryBidirectionalQuicTest, QuicIPPoolingWithDnsAliases) {
       kUrlB.GetHost(), "127.0.0.1", kDnsAliasesB);
   host_resolver()->rules()->AddIPLiteralRuleWithDnsAliases(
       kUrlC.GetHost(), "127.0.0.1",
-      /*dns_aliases=*/std::set<std::string>());
+      /*dns_aliases=*/base::flat_set<std::string>());
 
   // Prepare mock QUIC data for a first session establishment.
   MockQuicData mock_quic_data(version());

@@ -7,7 +7,12 @@
 
 #import <Foundation/Foundation.h>
 
-// The fallback height for the minimized detent.
+// Accessibility identifiers for the Assistant Container detents.
+extern NSString* const kAssistantContainerDetentMinimizedIdentifier;
+extern NSString* const kAssistantContainerDetentMediumIdentifier;
+extern NSString* const kAssistantContainerDetentLargeIdentifier;
+
+// Minimized height for the Assistant Container.
 extern const NSInteger kAssistantContainerMinimizedDetentHeight;
 
 // Represents a detent of the Assistant Container.
@@ -21,5 +26,10 @@ enum class AssistantContainerDetent : NSInteger {
   // Large detent (100%).
   kLarge,
 };
+
+// Default largest detent that does not dim the view underneath the Assistant
+// Container.
+inline constexpr AssistantContainerDetent kDefaultLargestUndimmedDetent =
+    AssistantContainerDetent::kMedium;
 
 #endif  // IOS_CHROME_BROWSER_ASSISTANT_UI_ASSISTANT_CONTAINER_DETENT_H_

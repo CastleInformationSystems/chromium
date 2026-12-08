@@ -12,9 +12,9 @@
 #include <string_view>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "build/build_config.h"
@@ -58,10 +58,43 @@ class ScopedPixelUnpackBufferOverride {
   }
 
  private:
-    GLint orig_binding_;
+  GLint orig_binding_;
+};
+
+// Restores both draw and read framebuffer bindings on destruction to prevent
+// driver state desync when GL_READ_FRAMEBUFFER_BINDING is supported.
+// See https://crbug.com/507351786
+class ScopedFramebufferOverride {
+ public:
+  explicit ScopedFramebufferOverride(bool supports_read_framebuffer_binding)
+      : supports_read_framebuffer_binding_(supports_read_framebuffer_binding) {
+    if (supports_read_framebuffer_binding_) {
+      glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_binding_);
+      glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_binding_);
+    } else {
+      glGetIntegerv(GL_FRAMEBUFFER_BINDING, &draw_binding_);
+    }
+  }
+
+  ~ScopedFramebufferOverride() {
+    if (supports_read_framebuffer_binding_) {
+      glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER,
+                           static_cast<GLuint>(draw_binding_));
+      glBindFramebufferEXT(GL_READ_FRAMEBUFFER,
+                           static_cast<GLuint>(read_binding_));
+    } else {
+      glBindFramebufferEXT(GL_FRAMEBUFFER, static_cast<GLuint>(draw_binding_));
+    }
+  }
+
+ private:
+  const bool supports_read_framebuffer_binding_ = false;
+  GLint draw_binding_ = 0;
+  GLint read_binding_ = 0;
 };
 
 bool IsWebGLDrawBuffersSupported(bool webglCompatibilityContext,
+                                 bool supports_read_framebuffer_binding,
                                  GLenum depth_texture_internal_format,
                                  GLenum depth_stencil_texture_internal_format,
                                  GLuint complete_fbo_for_workarounds) {
@@ -74,9 +107,9 @@ bool IsWebGLDrawBuffersSupported(bool webglCompatibilityContext,
     return false;
   }
 
-  GLint fb_binding = 0;
+  ScopedFramebufferOverride scoped_fbo(supports_read_framebuffer_binding);
+
   GLint tex_binding = 0;
-  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb_binding);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_binding);
 
   GLuint fbo;
@@ -163,7 +196,6 @@ bool IsWebGLDrawBuffersSupported(bool webglCompatibilityContext,
   if (complete_fbo_for_workarounds) {
     glBindFramebufferEXT(GL_FRAMEBUFFER, complete_fbo_for_workarounds);
   }
-  glBindFramebufferEXT(GL_FRAMEBUFFER, static_cast<GLuint>(fb_binding));
   glDeleteFramebuffersEXT(1, &fbo);
 
   glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex_binding));
@@ -437,6 +469,28 @@ void FeatureInfo::EnableOESTextureHalfFloatLinear() {
   feature_flags_.enable_texture_half_float_linear = true;
 }
 
+void FeatureInfo::EnableWebGLCompressedTextureETC() {
+  if (!webgl_compressed_texture_etc_available_) {
+    return;
+  }
+  if (!gfx::HasExtension(extensions_, "GL_ANGLE_compressed_texture_etc")) {
+    AddExtensionString("GL_ANGLE_compressed_texture_etc");
+    validators_.UpdateETCCompressedTextureFormats();
+  }
+}
+
+void FeatureInfo::EnableWebGLCompressedTextureETC1() {
+  if (!webgl_compressed_texture_etc1_available_) {
+    return;
+  }
+  if (!feature_flags_.oes_compressed_etc1_rgb8_texture) {
+    AddExtensionString("GL_OES_compressed_ETC1_RGB8_texture");
+    feature_flags_.oes_compressed_etc1_rgb8_texture = true;
+    validators_.compressed_texture_format.AddValue(GL_ETC1_RGB8_OES);
+    validators_.texture_internal_format_storage.AddValue(GL_ETC1_RGB8_OES);
+  }
+}
+
 void FeatureInfo::EnableANGLEInstancedArrayIfPossible(
     const gfx::ExtensionSet& extensions) {
   if (!feature_flags_.angle_instanced_arrays) {
@@ -699,10 +753,9 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
   //
   bool enable_depth_texture = false;
   GLenum depth_texture_format = GL_NONE;
-  if (!workarounds_.disable_depth_texture &&
-      (gfx::HasExtension(extensions, "GL_OES_depth_texture") ||
-       gfx::HasExtension(extensions, "GL_ANGLE_depth_texture"))) {
-    // Note that we don't expose depth_texture extenion on top of ES3 if
+  if (gfx::HasExtension(extensions, "GL_OES_depth_texture") ||
+      gfx::HasExtension(extensions, "GL_ANGLE_depth_texture")) {
+    // Note that we don't expose depth_texture extension on top of ES3 if
     // the depth_texture extension isn't exposed by the ES3 driver.
     // This is because depth textures are filterable under linear mode in
     // ES2 + extension, but not in core ES3.
@@ -758,13 +811,6 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
   if (gl_version_info_->is_es3 ||
       gfx::HasExtension(extensions, "GL_OES_vertex_array_object")) {
     feature_flags_.native_vertex_array_object = true;
-  }
-
-  // If we're using client_side_arrays we have to emulate
-  // vertex array objects since vertex array objects do not work
-  // with client side arrays.
-  if (workarounds_.use_client_side_arrays_for_stream_buffers) {
-    feature_flags_.native_vertex_array_object = false;
   }
 
   if (gl_version_info_->is_es3 ||
@@ -999,24 +1045,22 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
   InitializeFloatAndHalfFloatFeatures(extensions);
 
   // Check for multisample support
-  if (!workarounds_.disable_chromium_framebuffer_multisample) {
-    bool ext_has_multisample =
-        (gfx::HasExtension(extensions, "GL_EXT_framebuffer_multisample") &&
-         gfx::HasExtension(extensions, "GL_EXT_framebuffer_blit")) ||
-        gl_version_info_->is_es3;
-    if (gl_version_info_->is_angle || gl_version_info_->is_swiftshader) {
-      ext_has_multisample |=
-          gfx::HasExtension(extensions, "GL_ANGLE_framebuffer_multisample");
-    }
-    if (ext_has_multisample) {
-      feature_flags_.chromium_framebuffer_multisample = true;
-      validators_.framebuffer_target.AddValue(GL_READ_FRAMEBUFFER);
-      validators_.framebuffer_target.AddValue(GL_DRAW_FRAMEBUFFER);
-      validators_.g_l_state.AddValue(GL_READ_FRAMEBUFFER_BINDING);
-      validators_.g_l_state.AddValue(GL_MAX_SAMPLES_EXT);
-      validators_.render_buffer_parameter.AddValue(GL_RENDERBUFFER_SAMPLES_EXT);
-      AddExtensionString("GL_CHROMIUM_framebuffer_multisample");
-    }
+  bool ext_has_multisample =
+      (gfx::HasExtension(extensions, "GL_EXT_framebuffer_multisample") &&
+       gfx::HasExtension(extensions, "GL_EXT_framebuffer_blit")) ||
+      gl_version_info_->is_es3;
+  if (gl_version_info_->is_angle || gl_version_info_->is_swiftshader) {
+    ext_has_multisample |=
+        gfx::HasExtension(extensions, "GL_ANGLE_framebuffer_multisample");
+  }
+  if (ext_has_multisample) {
+    feature_flags_.chromium_framebuffer_multisample = true;
+    validators_.framebuffer_target.AddValue(GL_READ_FRAMEBUFFER);
+    validators_.framebuffer_target.AddValue(GL_DRAW_FRAMEBUFFER);
+    validators_.g_l_state.AddValue(GL_READ_FRAMEBUFFER_BINDING);
+    validators_.g_l_state.AddValue(GL_MAX_SAMPLES_EXT);
+    validators_.render_buffer_parameter.AddValue(GL_RENDERBUFFER_SAMPLES_EXT);
+    AddExtensionString("GL_CHROMIUM_framebuffer_multisample");
   }
 
   if (gfx::HasExtension(extensions, "GL_EXT_multisampled_render_to_texture")) {
@@ -1090,10 +1134,10 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
   // ANGLE only exposes this extension when it has native support of the
   // GL_ETC1_RGB8 format.
   if (gfx::HasExtension(extensions, "GL_OES_compressed_ETC1_RGB8_texture")) {
-    AddExtensionString("GL_OES_compressed_ETC1_RGB8_texture");
-    feature_flags_.oes_compressed_etc1_rgb8_texture = true;
-    validators_.compressed_texture_format.AddValue(GL_ETC1_RGB8_OES);
-    validators_.texture_internal_format_storage.AddValue(GL_ETC1_RGB8_OES);
+    webgl_compressed_texture_etc1_available_ = true;
+    if (!disallowed_features_.webgl_compressed_texture_etc1) {
+      EnableWebGLCompressedTextureETC1();
+    }
   }
 
   // Expose GL_ANGLE_compressed_texture_etc when ANGLE exposes it directly or
@@ -1101,8 +1145,10 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
   // support of these formats.
   if (gfx::HasExtension(extensions, "GL_ANGLE_compressed_texture_etc") ||
       (gl_version_info_->is_es3 && !gl_version_info_->is_angle)) {
-    AddExtensionString("GL_ANGLE_compressed_texture_etc");
-    validators_.UpdateETCCompressedTextureFormats();
+    webgl_compressed_texture_etc_available_ = true;
+    if (!disallowed_features_.webgl_compressed_texture_etc) {
+      EnableWebGLCompressedTextureETC();
+    }
   }
 
   if (gfx::HasExtension(extensions, "GL_AMD_compressed_ATC_texture")) {
@@ -1213,8 +1259,10 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
       (context_type_ == CONTEXT_TYPE_OPENGLES2 ||
        (context_type_ == CONTEXT_TYPE_WEBGL1 &&
         IsWebGLDrawBuffersSupported(
-            is_webgl_compatibility_context, depth_texture_format,
-            depth_stencil_texture_format, complete_fbo_for_workarounds)));
+            is_webgl_compatibility_context,
+            validators_.g_l_state.IsValid(GL_READ_FRAMEBUFFER_BINDING),
+            depth_texture_format, depth_stencil_texture_format,
+            complete_fbo_for_workarounds)));
   if (have_es2_draw_buffers) {
     AddExtensionString("GL_EXT_draw_buffers");
     feature_flags_.ext_draw_buffers = true;
@@ -1466,6 +1514,10 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
       gfx::HasExtension(extensions, "GL_ANGLE_request_extension");
   feature_flags_.ext_pixel_buffer_object =
       gfx::HasExtension(extensions, "GL_NV_pixel_buffer_object");
+  feature_flags_.nv_pack_subimage =
+      gfx::HasExtension(extensions, "GL_NV_pack_subimage");
+  feature_flags_.ext_unpack_subimage =
+      gfx::HasExtension(extensions, "GL_EXT_unpack_subimage");
 
   if (gfx::HasExtension(extensions, "GL_EXT_debug_marker")) {
     feature_flags_.ext_debug_marker = true;
@@ -1514,29 +1566,9 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
 
   EnableWEBGLMultiDrawIfPossible(extensions);
 
-#if BUILDFLAG(IS_MAC)
+  // Only expose BaseVertex/BaseInstance extensions on passthrough.
   if (is_passthrough_cmd_decoder_ &&
       gfx::HasExtension(extensions, "GL_ANGLE_base_vertex_base_instance")) {
-#else
-  if ((!is_passthrough_cmd_decoder_ &&
-       ((gl_version_info_->IsAtLeastGLES(3, 2) &&
-         gfx::HasExtension(extensions, "GL_EXT_base_instance")))) ||
-      gfx::HasExtension(extensions, "GL_ANGLE_base_vertex_base_instance")) {
-#endif
-    // TODO(shrekshao): change condition to the following after workaround for
-    // Mac AMD and non-native base instance support are implemented, or when
-    // angle is universally used.
-    //
-    // if ((!is_passthrough_cmd_decoder_ &&
-    //      ((gl_version_info_->IsAtLeastGLES(3, 2) ||
-    //        gfx::HasExtension(extensions,
-    //          "GL_OES_draw_elements_base_vertex_base_instance") ||
-    //        gfx::HasExtension(extensions,
-    //          "GL_EXT_draw_elements_base_vertex_base_instance")) ||
-    //       (gl_version_info_->is_desktop_core_profile &&
-    //        gl_version_info_->IsAtLeastGL(3, 2)))) ||
-    //     gfx::HasExtension(extensions, "GL_ANGLE_base_vertex_base_instance"))
-    //     {
     feature_flags_.webgl_draw_instanced_base_vertex_base_instance = true;
     AddExtensionString("GL_WEBGL_draw_instanced_base_vertex_base_instance");
     if (feature_flags_.webgl_multi_draw) {
@@ -1657,6 +1689,12 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
       gfx::HasExtension(extensions, "GL_ANGLE_blob_cache")) {
     if (base::FeatureList::IsEnabled(features::kANGLEPerContextBlobCache)) {
       feature_flags_.angle_blob_cache = true;
+    }
+  }
+
+  if (gfx::HasExtension(extensions, "GL_ANGLE_trim_memory")) {
+    if (base::FeatureList::IsEnabled(features::kANGLETrimMemory)) {
+      feature_flags_.angle_trim_memory = true;
     }
   }
 

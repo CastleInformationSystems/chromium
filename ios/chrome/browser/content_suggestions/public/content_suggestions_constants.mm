@@ -17,6 +17,9 @@ NSString* const kContentSuggestionsMostVisitedAccessibilityIdentifierPrefix =
 NSString* const kContentSuggestionsShortcutsAccessibilityIdentifierPrefix =
     @"contentSuggestionsShortcutsAccessibilityIdentifierPrefix";
 
+NSString* const kContentSuggestionsAIMModuleAccessibilityIdentifier =
+    @"ContentSuggestionsAIMModuleAccessibilityIdentifier";
+
 NSString* const kMagicStackScrollViewAccessibilityIdentifier =
     @"MagicStackScrollViewAccessibilityIdentifier";
 
@@ -35,6 +38,8 @@ const CGFloat kMagicStackWideWidth = 430;
 const CGFloat kMostVisitedBottomMargin = 13;
 
 const CGFloat kMagicStackFaviconWidth = 28;
+
+const NSUInteger kContentSuggestionsMostVisitedTilesMax = 8;
 
 ContentSuggestionsModuleType SetUpListModuleTypeForSetUpListType(
     SetUpListItemType type) {
@@ -63,6 +68,7 @@ bool IsTipsModuleType(ContentSuggestionsModuleType type) {
     case ContentSuggestionsModuleType::kTips:
     case ContentSuggestionsModuleType::kAppBundlePromo:
     case ContentSuggestionsModuleType::kDefaultBrowser:
+    case ContentSuggestionsModuleType::kTipsNTPThemeActionable:
       return true;
     case ContentSuggestionsModuleType::kInvalid:
     case ContentSuggestionsModuleType::kTabResumption:
@@ -73,6 +79,7 @@ bool IsTipsModuleType(ContentSuggestionsModuleType type) {
     case ContentSuggestionsModuleType::kPriceTrackingPromo:
     case ContentSuggestionsModuleType::kSendTabPromo:
     case ContentSuggestionsModuleType::kShopCard:
+    case ContentSuggestionsModuleType::kLevelUp:
       return false;
   }
 }

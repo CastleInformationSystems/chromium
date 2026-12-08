@@ -16,6 +16,7 @@
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_simple_task_runner.h"
 #include "base/threading/thread.h"
 #include "base/time/time.h"
 #include "media/base/audio_bus.h"
@@ -30,6 +31,7 @@
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+#include "mojo/public/cpp/system/functions.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 using ::base::test::RunOnceCallback;
@@ -40,6 +42,19 @@ using ::testing::Return;
 using ::testing::StrictMock;
 
 namespace media {
+
+namespace {
+
+AudioEncoder::Options MakeOptions() {
+  AudioEncoder::Options options;
+  options.codec = AudioCodec::kOpus;
+  options.bitrate = 128000;
+  options.channels = 2;
+  options.sample_rate = 44000;
+  return options;
+}
+
+}  // namespace
 
 // Tests MojoAudioEncoder (client) and MojoAudioEncoderService (service).
 class MojoAudioEncoderTest : public ::testing::Test {
@@ -93,15 +108,6 @@ class MojoAudioEncoderTest : public ::testing::Test {
       std::ranges::fill(channel, seed);
     }
     return result;
-  }
-
-  AudioEncoder::Options MakeOptions() {
-    AudioEncoder::Options options;
-    options.codec = AudioCodec::kOpus;
-    options.bitrate = 128000;
-    options.channels = 2;
-    options.sample_rate = 44000;
-    return options;
   }
 
   base::TimeTicks FromMilliseconds(int ms) {
@@ -473,6 +479,163 @@ TEST_F(MojoAudioEncoderTest, MojoErrorCallsAllDoneCallbacks) {
 
   run_loop.Run();
   EXPECT_EQ(error_count, input_count);
+}
+
+TEST_F(MojoAudioEncoderTest, CustomRunnerDefersCallbacksUntilRun) {
+  mojo_audio_encoder_.reset();
+  service_task_runner_->DeleteSoon(FROM_HERE, std::move(receiver_));
+
+  mojo::PendingRemote<mojom::AudioEncoder> remote_audio_encoder;
+  service_task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&MojoAudioEncoderTest::SetupMojoService,
+                     base::Unretained(this),
+                     remote_audio_encoder.InitWithNewPipeAndPassReceiver()));
+  auto custom_runner = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  mojo_audio_encoder_ = std::make_unique<MojoAudioEncoder>(
+      std::move(remote_audio_encoder), custom_runner);
+
+  AudioEncoder::Options options = MakeOptions();
+  AudioEncoder::OutputCB service_output_cb;
+  base::RunLoop service_init_loop;
+  base::OnceClosure quit_service_init = service_init_loop.QuitClosure();
+  base::RunLoop service_flush_loop;
+  base::OnceClosure quit_service_flush = service_flush_loop.QuitClosure();
+
+  EXPECT_CALL(*mock_audio_encoder_, Initialize(_, _, _))
+      .WillOnce([&](const AudioEncoder::Options&,
+                    AudioEncoder::OutputCB output_cb,
+                    AudioEncoder::EncoderStatusCB done_cb) {
+        service_output_cb = std::move(output_cb);
+        std::move(done_cb).Run(EncoderStatus::Codes::kOk);
+        std::move(quit_service_init).Run();
+      });
+  EXPECT_CALL(*mock_audio_encoder_, Encode(_, _, _))
+      .WillOnce([&](std::unique_ptr<AudioBus> audio_bus,
+                    base::TimeTicks capture_time,
+                    AudioEncoder::EncoderStatusCB done_cb) {
+        AudioParameters params(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                               {CHANNEL_LAYOUT_DISCRETE, audio_bus->channels()},
+                               options.sample_rate, audio_bus->frames());
+        EncodedAudioBuffer output(params, base::HeapArray<uint8_t>::WithSize(4),
+                                  capture_time);
+        service_output_cb.Run(std::move(output), std::nullopt);
+        std::move(done_cb).Run(EncoderStatus::Codes::kOk);
+      });
+  EXPECT_CALL(*mock_audio_encoder_, Flush(_))
+      .WillOnce([&](AudioEncoder::EncoderStatusCB done_cb) {
+        std::move(done_cb).Run(EncoderStatus::Codes::kOk);
+        std::move(quit_service_flush).Run();
+      });
+
+  bool init_done = false;
+  int output_count = 0;
+  bool encode_done = false;
+  bool flush_done = false;
+
+  mojo_audio_encoder_->Initialize(
+      options,
+      base::BindLambdaForTesting(
+          [&](EncodedAudioBuffer,
+              std::optional<AudioEncoder::CodecDescription>) {
+            ++output_count;
+          }),
+      base::BindLambdaForTesting([&](EncoderStatus s) {
+        EXPECT_TRUE(s.is_ok());
+        init_done = true;
+      }));
+
+  service_init_loop.Run();
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(init_done);
+
+  custom_runner->RunUntilIdle();
+  EXPECT_TRUE(init_done);
+
+  mojo_audio_encoder_->Encode(MakeInput(0.5f, options.channels, 1024),
+                              FromMilliseconds(0),
+                              base::BindLambdaForTesting([&](EncoderStatus s) {
+                                EXPECT_TRUE(s.is_ok());
+                                encode_done = true;
+                              }));
+  mojo_audio_encoder_->Flush(base::BindLambdaForTesting([&](EncoderStatus s) {
+    EXPECT_TRUE(s.is_ok());
+    flush_done = true;
+  }));
+
+  service_flush_loop.Run();
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(0, output_count);
+  EXPECT_FALSE(encode_done);
+  EXPECT_FALSE(flush_done);
+
+  custom_runner->RunUntilIdle();
+  EXPECT_EQ(1, output_count);
+  EXPECT_TRUE(encode_done);
+  EXPECT_TRUE(flush_done);
+
+  mojo_audio_encoder_.reset();
+  custom_runner->RunUntilIdle();
+}
+
+TEST(MojoAudioEncoderServiceTest, ServiceRejectsInvalidInputs) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+
+  // Helper to initialize a fresh service instance and verify that sending an
+  // invalid buffer triggers a mojo bad message report.
+  auto test_invalid_buffer = [&](mojom::AudioBufferPtr buffer) {
+    // Boilerplate service setup and initialization.
+    auto mock_encoder = std::make_unique<StrictMock<MockAudioEncoder>>();
+    EXPECT_CALL(*mock_encoder, Initialize(_, _, _))
+        .WillOnce(RunOnceCallback<2>(EncoderStatus::Codes::kOk));
+    EXPECT_CALL(*mock_encoder, OnDestruct());
+
+    auto service =
+        std::make_unique<MojoAudioEncoderService>(std::move(mock_encoder));
+    mojo::Remote<mojom::AudioEncoder> remote;
+    auto receiver = std::make_unique<mojo::Receiver<mojom::AudioEncoder>>(
+        service.get(), remote.BindNewPipeAndPassReceiver());
+
+    mojo::PendingAssociatedRemote<mojom::AudioEncoderClient> client_remote;
+    auto client_receiver = client_remote.InitWithNewEndpointAndPassReceiver();
+    base::RunLoop init_loop;
+    remote->Initialize(std::move(client_remote), MakeOptions(),
+                       base::BindLambdaForTesting([&](const EncoderStatus& s) {
+                         EXPECT_TRUE(s.is_ok());
+                         init_loop.Quit();
+                       }));
+    init_loop.Run();
+
+    // Intercept bad message reports.
+    bool bad_message_received = false;
+    base::RunLoop bad_message_loop;
+    mojo::SetDefaultProcessErrorHandler(
+        base::BindLambdaForTesting([&](const std::string& error) {
+          bad_message_received = true;
+          bad_message_loop.Quit();
+        }));
+
+    // Send the invalid buffer and verify a bad message is reported.
+    remote->Encode(std::move(buffer), base::DoNothing());
+    bad_message_loop.Run();
+    EXPECT_TRUE(bad_message_received);
+
+    mojo::SetDefaultProcessErrorHandler(base::NullCallback());
+  };
+
+  // Test bitstream format input.
+  auto bitstream_buffer = mojom::AudioBuffer::New();
+  bitstream_buffer->sample_format = SampleFormat::kSampleFormatAc3;
+  bitstream_buffer->channel_layout_config = ChannelLayoutConfig::Stereo();
+  bitstream_buffer->sample_rate = 44000;
+  bitstream_buffer->frame_count = 100;
+  bitstream_buffer->data = std::vector<uint8_t>(10);
+  test_invalid_buffer(std::move(bitstream_buffer));
+
+  // Test End-Of-Stream input.
+  auto eos_buffer = mojom::AudioBuffer::New();
+  eos_buffer->end_of_stream = true;
+  test_invalid_buffer(std::move(eos_buffer));
 }
 
 }  // namespace media

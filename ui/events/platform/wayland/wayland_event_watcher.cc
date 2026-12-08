@@ -56,32 +56,6 @@ void wayland_log(const char* fmt, va_list argp) {
   }
 }
 
-std::string GetWaylandProtocolError(int err, wl_display* display) {
-  std::string error_string;
-  if (err == EPROTO) {
-    uint32_t ec, id;
-    const struct wl_interface* intf;
-    ec = wl_display_get_protocol_error(display, &intf, &id);
-    if (intf) {
-      error_string = base::StringPrintf(
-          "Fatal Wayland protocol error %u on interface %s (object %u). "
-          "Shutting down..",
-          ec, intf->name, id);
-    } else {
-      error_string = base::StringPrintf(
-          "Fatal Wayland protocol error %u. Shutting down..", ec);
-    }
-  } else {
-    error_string = base::StringPrintf("Fatal Wayland communication error: %s.",
-                                      std::strerror(err));
-  }
-  LOG(ERROR) << error_string;
-  // Format the error message only after it's printed. Otherwise, object id will
-  // be lost and local development and debugging will be harder to do.
-  FormatErrorMessage(&error_string);
-  return error_string;
-}
-
 void RecordCrashKeys(const std::string& error_string) {
   static crash_reporter::CrashKeyString<256> error("wayland_error");
   error.Set(error_string);
@@ -123,7 +97,7 @@ class WaylandEventWatcherThread : public base::Thread {
   ~WaylandEventWatcherThread() override { Stop(); }
 
   void Init() override {
-    DCHECK(!start_processing_events_cb_.is_null());
+    CHECK(!start_processing_events_cb_.is_null(), base::NotFatalUntil::M163);
     std::move(start_processing_events_cb_).Run();
   }
 
@@ -137,16 +111,16 @@ WaylandEventWatcher::WaylandEventWatcher(wl_display* display,
     : display_(display),
       event_queue_(event_queue),
       use_threaded_polling_(use_threaded_polling) {
-  DCHECK(display_);
+  CHECK(display_, base::NotFatalUntil::M163);
 }
 
 WaylandEventWatcher::~WaylandEventWatcher() {
-  DCHECK(!watching_);
+  CHECK(!watching_, base::NotFatalUntil::M163);
 }
 
 void WaylandEventWatcher::SetShutdownCb(
     base::OnceCallback<void()> shutdown_cb) {
-  DCHECK(shutdown_cb_.is_null());
+  CHECK(shutdown_cb_.is_null(), base::NotFatalUntil::M163);
   shutdown_cb_ = std::move(shutdown_cb);
 }
 
@@ -193,7 +167,7 @@ void WaylandEventWatcher::StartProcessingEventsInternal() {
   // is able to send us nicely formatted error messages.
   wl_log_set_handler_client(wayland_log);
 
-  DCHECK(display_);
+  CHECK(display_, base::NotFatalUntil::M163);
   watching_ = StartWatchingFD(wl_display_get_fd(display_));
   CHECK(watching_) << "Unable to start watching the wl_display's file "
                       "descriptor.";
@@ -358,6 +332,34 @@ void WaylandEventWatcher::WlDisplayCheckForErrors() {
     }
     StopProcessingEvents();
   }
+}
+
+// static
+std::string WaylandEventWatcher::GetWaylandProtocolError(int err,
+                                                         wl_display* display) {
+  std::string error_string;
+  if (err == EPROTO) {
+    uint32_t ec, id;
+    const struct wl_interface* intf;
+    ec = wl_display_get_protocol_error(display, &intf, &id);
+    if (intf) {
+      error_string = base::StringPrintf(
+          "Fatal Wayland protocol error %u on interface %s (object %u). "
+          "Shutting down..",
+          ec, intf->name, id);
+    } else {
+      error_string = base::StringPrintf(
+          "Fatal Wayland protocol error %u. Shutting down..", ec);
+    }
+  } else {
+    error_string = base::StringPrintf("Fatal Wayland communication error: %s.",
+                                      std::strerror(err));
+  }
+  LOG(ERROR) << error_string;
+  // Format the error message only after it's printed. Otherwise, object id will
+  // be lost and local development and debugging will be harder to do.
+  FormatErrorMessage(&error_string);
+  return error_string;
 }
 
 }  // namespace ui

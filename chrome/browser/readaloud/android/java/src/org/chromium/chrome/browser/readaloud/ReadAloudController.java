@@ -7,6 +7,7 @@ package org.chromium.chrome.browser.readaloud;
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.modules.readaloud.PlaybackListener.State.PAUSED;
+import static org.chromium.chrome.modules.readaloud.PlaybackListener.State.PLAYBACK_CREATION;
 import static org.chromium.chrome.modules.readaloud.PlaybackListener.State.PLAYING;
 import static org.chromium.chrome.modules.readaloud.PlaybackListener.State.STOPPED;
 
@@ -51,6 +52,7 @@ import org.chromium.build.annotations.Contract;
 import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.actor.ui.ActorUiTabController;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.device.DeviceConditions;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
@@ -70,6 +72,7 @@ import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.translate.TranslateBridge;
 import org.chromium.chrome.browser.translate.TranslationObserver;
+import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
 import org.chromium.chrome.modules.readaloud.Feedback.FeedbackType;
 import org.chromium.chrome.modules.readaloud.Feedback.NegativeFeedbackReason;
@@ -86,7 +89,9 @@ import org.chromium.chrome.modules.readaloud.ReadAloudPlaybackHooksFactory;
 import org.chromium.chrome.modules.readaloud.contentjs.Extractor;
 import org.chromium.chrome.modules.readaloud.contentjs.Highlighter;
 import org.chromium.chrome.modules.readaloud.contentjs.Highlighter.Mode;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
@@ -101,6 +106,7 @@ import org.chromium.url.GURL;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -142,6 +148,7 @@ public class ReadAloudController
     @Nullable private Player mPlayerCoordinator;
     private final MonotonicObservableSupplier<LayoutManager> mLayoutManagerSupplier;
     private final UserEducationHelper mUserEducationHelper;
+    private final @Nullable OneshotSupplier<SideUiStateProvider> mSideUiStateProviderSupplier;
 
     @Nullable private TabModelTabObserver mTabObserver;
     @Nullable private TabModelTabObserver mIncognitoTabObserver;
@@ -154,6 +161,7 @@ public class ReadAloudController
     private final FullscreenManager.Observer mFullscreenObserver;
 
     private final BottomSheetController mBottomSheetController;
+    private final BottomSheetObserver mBottomSheetObserver;
     private final BottomControlsStacker mBottomControlsStacker;
     private final ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
     @Nullable private ReadAloudReadabilityHooks mReadabilityHooks;
@@ -182,7 +190,12 @@ public class ReadAloudController
     private boolean mIsDestroyed;
     private boolean mIsScreenOnAndUnlocked = true;
     private boolean mKeepScreenOnFlagIsSet;
+    private boolean mIsFullscreen;
+    private boolean mHasBottomSheetThatActsAsBrowserControls;
+    private boolean mHasKeyboardInsets;
+    private boolean mIsInTabSwitcher;
     @Nullable private CallbackController mCallbackController;
+    private final ReadAloudNativeBridge mNativeBridge = new ReadAloudNativeBridge();
 
     @Nullable private List<String> mUrls;
     private int mCurrentUrlIndex;
@@ -236,47 +249,52 @@ public class ReadAloudController
 
   @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
   static class ReadabilityInfo {
-      private final Map<PlaybackArgs.PlaybackMode, ReadAloudReadabilityHooks.ReadabilityResult> mReadabilityInfoPerMode;
+        private final Map<PlaybackArgs.PlaybackMode, ReadAloudReadabilityHooks.ReadabilityResult>
+                mReadabilityInfoPerMode;
       private final long mResponseTimestamp;
 
-      /**
-       * Constructor.
-      *
-      * @param readabilityInfoPerMode Readability info per mode.
-      * @param responseTimestamp Timestamp when readability request responded.
-      */
-      ReadabilityInfo(
-          Map<PlaybackArgs.PlaybackMode, ReadAloudReadabilityHooks.ReadabilityResult>
-              readabilityInfoPerMode,
-          long responseTimestamp) {
+        /**
+         * Constructor.
+         *
+         * @param readabilityInfoPerMode Readability info per mode.
+         * @param responseTimestamp Timestamp when readability request responded.
+         */
+        ReadabilityInfo(
+                Map<PlaybackArgs.PlaybackMode, ReadAloudReadabilityHooks.ReadabilityResult>
+                        readabilityInfoPerMode,
+                long responseTimestamp) {
           mReadabilityInfoPerMode = readabilityInfoPerMode;
           mResponseTimestamp = responseTimestamp;
       }
 
       static ReadabilityInfo entirelyUnsupported(long responseTimestamp) {
-          return new ReadabilityInfo(
-              ImmutableMap.of(
-                  PlaybackArgs.PlaybackMode.CLASSIC,
-                  new ReadAloudReadabilityHooks.ReadabilityResult(false, false),
-                  PlaybackArgs.PlaybackMode.OVERVIEW,
-                      new ReadAloudReadabilityHooks.ReadabilityResult(false, false)),
-                  responseTimestamp);
+            return new ReadabilityInfo(
+                    ImmutableMap.of(
+                            PlaybackArgs.PlaybackMode.CLASSIC,
+                            new ReadAloudReadabilityHooks.ReadabilityResult(false, false),
+                            PlaybackArgs.PlaybackMode.OVERVIEW,
+                            new ReadAloudReadabilityHooks.ReadabilityResult(false, false)),
+                    responseTimestamp);
       }
 
-      static ReadabilityInfo forTimepoints(boolean timepointsSupported, long responseTimestamp) {
-          return new ReadabilityInfo(
-            ImmutableMap.of(
-                PlaybackArgs.PlaybackMode.CLASSIC,
-                new ReadAloudReadabilityHooks.ReadabilityResult(true, timepointsSupported),
-                PlaybackArgs.PlaybackMode.OVERVIEW,
-                new ReadAloudReadabilityHooks.ReadabilityResult(true, timepointsSupported)),
-            responseTimestamp);
+        static ReadabilityInfo forTimepoints(boolean timepointsSupported, long responseTimestamp) {
+            return new ReadabilityInfo(
+                    ImmutableMap.of(
+                            PlaybackArgs.PlaybackMode.CLASSIC,
+                            new ReadAloudReadabilityHooks.ReadabilityResult(
+                                    true, timepointsSupported),
+                            PlaybackArgs.PlaybackMode.OVERVIEW,
+                            new ReadAloudReadabilityHooks.ReadabilityResult(
+                                    true, timepointsSupported)),
+                    responseTimestamp);
       }
 
       boolean isReadable() {
-          // For audio overviews, we don't account for the language in the readability phase (we will check it during playback).
-          return isReadable(PlaybackArgs.PlaybackMode.CLASSIC)
-                  || (isAudioOverviewsAllowed() && isReadable(PlaybackArgs.PlaybackMode.OVERVIEW));
+            // For audio overviews, we don't account for the language in the
+            // readability phase (we will check it during playback).
+            return isReadable(PlaybackArgs.PlaybackMode.CLASSIC)
+                    || (isAudioOverviewsAllowed()
+                            && isReadable(PlaybackArgs.PlaybackMode.OVERVIEW));
       }
 
       boolean isReadable(String tabLanguage) {
@@ -327,6 +345,8 @@ public class ReadAloudController
         // Value of dateModified tag or 0
         private final long mDateModified;
         private final PlaybackData mData;
+        // Word to resume from if the saved playback was a NativePlayback. Always null for legacy.
+        private final NativePlayback.@Nullable WordPosition mNativeWordPosition;
 
         /**
          * Constructor.
@@ -373,6 +393,15 @@ public class ReadAloudController
             } else {
                 mPlaying = data == null ? true : data.state() != PAUSED && data.state() != STOPPED;
             }
+
+            // Only capture from the current playback, not from state re-wrapped from another
+            // activity (see onTabSelected()).
+            boolean isCurrentPlaybackData = data != null && data == mCurrentPlaybackData;
+            if (isCurrentPlaybackData && mPlayback instanceof NativePlayback nativePlayback) {
+                mNativeWordPosition = nativePlayback.getCurrentWordPosition();
+            } else {
+                mNativeWordPosition = null;
+            }
         }
 
         Tab getTab() {
@@ -406,13 +435,23 @@ public class ReadAloudController
                             playback -> {
                                 assumeNonNull(mPlayerCoordinator);
                                 if (mPlaying) {
-                                    mPlayerCoordinator.playbackReady(playback, PLAYING);
+                                    mPlayerCoordinator.playbackReady(
+                                            playback, getInitialPlaybackState(playback));
                                     playback.play();
                                 } else {
                                     mPlayerCoordinator.playbackReady(playback, PAUSED);
                                 }
 
+                                // Native only: mNativeWordPosition is always null for legacy.
+                                // The seek is queued before the text: distillation is async,
+                                // and the utility holds seeks received before the text.
                                 if (restorePlaybackPosition
+                                        && mNativeWordPosition != null
+                                        && playback instanceof NativePlayback nativePlayback) {
+                                    nativePlayback.resumeFromWord(mNativeWordPosition);
+                                }
+                                if (restorePlaybackPosition
+                                        && !(playback instanceof NativePlayback)
                                         && (mParagraphIndex != 0 || mOffsetNanos != 0)) {
                                     playback.seekToParagraph(
                                             mParagraphIndex, /* offsetNanos= */ mOffsetNanos);
@@ -445,6 +484,8 @@ public class ReadAloudController
                     ObservableSuppliers.createNonNull(
                             PlaybackModeSelectionEnablementStatus.FEATURE_DISABLED);
 
+    // Voices populated by the native C++ ReadAloudService, keyed by language code.
+    private final Map<String, List<PlaybackVoice>> mNativeVoiceCatalog = new HashMap<>();
     // Voices to show in voice selection menu.
     private final SettableMonotonicObservableSupplier<List<PlaybackVoice>> mCurrentLanguageVoices =
             ObservableSuppliers.createMonotonic();
@@ -597,11 +638,13 @@ public class ReadAloudController
             ActivityWindowAndroid activityWindowAndroid,
             ActivityLifecycleDispatcher activityLifecycleDispatcher,
             OneshotSupplier<LayoutStateProvider> layoutStateProviderSupplier,
-            FullscreenManager fullscreenManager) {
+            FullscreenManager fullscreenManager,
+            @Nullable OneshotSupplier<SideUiStateProvider> sideUiStateProviderSupplier) {
         sInstances.add(this);
         mCallbackController = new CallbackController();
         mActivity = activity;
         mProfileSupplier = profileSupplier;
+        mSideUiStateProviderSupplier = sideUiStateProviderSupplier;
         new OneShotCallback<>(mProfileSupplier, this::onProfileAvailable);
         mTabModel = tabModel;
         mIncognitoTabModel = incognitoTabModel;
@@ -630,16 +673,36 @@ public class ReadAloudController
                 new FullscreenManager.Observer() {
                     @Override
                     public void onEnterFullscreen(Tab tab, FullscreenOptions options) {
+                        mIsFullscreen = true;
                         maybeHidePlayer();
                     }
 
                     @Override
                     public void onExitFullscreen(Tab tab) {
+                        mIsFullscreen = false;
                         maybeShowPlayer();
                     }
                 };
 
         mFullscreenManager.addObserver(mFullscreenObserver);
+
+        mBottomSheetObserver =
+                new BottomSheetObserver() {
+                    @Override
+                    public void onSheetContentChanged(@Nullable BottomSheetContent newContent) {
+                        if (newContent == null) {
+                            mHasBottomSheetThatActsAsBrowserControls = false;
+                            maybeShowPlayer();
+                        } else if (newContent.actsAsBrowserControls()) {
+                            mHasBottomSheetThatActsAsBrowserControls = true;
+                            pause();
+                            maybeHidePlayer();
+                        } else {
+                            mHasBottomSheetThatActsAsBrowserControls = false;
+                        }
+                    }
+                };
+        mBottomSheetController.addObserver(mBottomSheetObserver);
     }
 
     private void addLayoutStateObserver(LayoutStateProvider layoutStateProvider) {
@@ -648,14 +711,16 @@ public class ReadAloudController
 
                     @Override
                     public void onStartedShowing(@LayoutType int layoutType) {
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
+                            mIsInTabSwitcher = true;
                             maybeHidePlayer();
                         }
                     }
 
                     @Override
                     public void onFinishedHiding(@LayoutType int layoutType) {
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
+                            mIsInTabSwitcher = false;
                             maybeShowPlayer();
                         }
                     }
@@ -666,6 +731,11 @@ public class ReadAloudController
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     public void onProfileAvailable(Profile profile) {
         TraceEvent.begin("ReadAloudController#onProfileAvailable");
+        // Initialize native C++ ReadAloudService binding when native Read Aloud is enabled.
+        if (ReadAloudFeatures.isNativeEnabled()) {
+            mNativeBridge.initialize(profile, this);
+            mNativeBridge.initVoices();
+        }
         ReadAloudReadabilityHooksFactory factory =
                 ServiceLoaderUtil.maybeCreate(ReadAloudReadabilityHooksFactory.class);
         if (factory != null) {
@@ -790,6 +860,15 @@ public class ReadAloudController
                         }
 
                         @Override
+                        public void willCloseTabs(
+                                List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
+                            for (Tab tab : tabs) {
+                                maybeStopPlayback(tab, ReasonForStoppingPlayback.TAB_CLOSED);
+                                removeTranslationObservers(tab);
+                            }
+                        }
+
+                        @Override
                         public void onDestroyed(Tab tab) {
                             // Make sure our translation observers are removed before tab's
                             // WebContents is destroyed.
@@ -845,7 +924,7 @@ public class ReadAloudController
         if (!isAvailable()) {
             return;
         }
-        if (mReadabilityHooks == null) {
+        if (!ReadAloudFeatures.isNativeEnabled() && mReadabilityHooks == null) {
             return;
         }
         if (mProfileSupplier.get() == null || !mProfileSupplier.get().isNativeInitialized()) {
@@ -869,8 +948,15 @@ public class ReadAloudController
             ReadAloudMetrics.recordIsPageReadable(info.isReadable());
             return;
         }
-        mPendingRequests.add(urlSpecHash);
-        mReadabilityHooks.isPageReadable(urlSpec, mReadabilityPerModeCallback);
+        if (ReadAloudFeatures.isNativeEnabled()) {
+            if (mNativeBridge.isInitialized()) {
+                mPendingRequests.add(urlSpecHash);
+                mNativeBridge.checkReadability(url);
+            }
+        } else if (mReadabilityHooks != null) {
+            mPendingRequests.add(urlSpecHash);
+            mReadabilityHooks.isPageReadable(urlSpec, mReadabilityPerModeCallback);
+        }
     }
 
     @Nullable
@@ -930,6 +1016,15 @@ public class ReadAloudController
                 || (tab.isNativePage() && assumeNonNull(tab.getNativePage()).isPdf());
     }
 
+    @Nullable
+    private ReadabilityInfo getReadabilityInfoForTab(@Nullable Tab tab) {
+        if (isTabUnavailableForReadAloud(tab) || !isAvailable()) {
+            return null;
+        }
+        int sanitizedUrlHash = urlToHash(stripUserData(assumeNonNull(tab).getUrl()).getSpec());
+        return getReadabilityInfoIfUnexpired(sanitizedUrlHash);
+    }
+
     /** Returns true if the web contents within current Tab is readable. */
     @Contract("null -> false")
     public boolean isReadable(@Nullable Tab tab) {
@@ -937,21 +1032,33 @@ public class ReadAloudController
             return false;
         }
         Tab nonNullTab = assumeNonNull(tab);
+        if (ReadAloudFeatures.isNativeEnabled()) {
+            ReadabilityInfo info = getReadabilityInfoForTab(nonNullTab);
+            if (info == null || !info.isReadable()) {
+                return false;
+            }
+            // Hide entry points for languages with no available voices.
+            List<PlaybackVoice> voices =
+                    getVoicesForLanguage(getLanguageForNewPlayback(nonNullTab));
+            return voices != null && !voices.isEmpty();
+        }
         TabLanguageStatus tabLanguageStatus = isTabLanguageSupported(nonNullTab);
-        if (tabLanguageStatus.mSupported && isAvailable()) {
-            int sanitizedUrlHash = urlToHash(stripUserData(nonNullTab.getUrl()).getSpec());
-            ReadabilityInfo info = getReadabilityInfoIfUnexpired(sanitizedUrlHash);
+        if (tabLanguageStatus.mSupported) {
+            ReadabilityInfo info = getReadabilityInfoForTab(nonNullTab);
             if (info != null) {
-              if (ReadAloudFeatures.shouldConsiderLanguageInOverviewReadability()) {
-                return info.isReadable(tabLanguageStatus.mLanguage);
-              }
-              return info.isReadable();
+                if (ReadAloudFeatures.shouldConsiderLanguageInOverviewReadability()) {
+                    return info.isReadable(tabLanguageStatus.mLanguage);
+                }
+                return info.isReadable();
             }
         }
         return false;
     }
 
-    /** Returns which mode would be played if the user chooses to listen to this page, or UNSPECIFIED if unsupported. */
+    /**
+     * Returns which mode would be played if the user chooses to listen to this page, or UNSPECIFIED
+     * if unsupported.
+     */
     public PlaybackMode getModeToPlay(@Nullable Tab tab) {
         // If we don't have a valid Profile, playback won't work.
         // TODO(crbug.com/41491180): Remove when valid profile is guaranteed.
@@ -960,13 +1067,20 @@ public class ReadAloudController
         }
 
         Tab nonNullTab = assumeNonNull(tab);
+        if (ReadAloudFeatures.isNativeEnabled()) {
+            return isReadable(nonNullTab) ? PlaybackMode.CLASSIC : PlaybackMode.UNSPECIFIED;
+        }
+
         TabLanguageStatus tabLanguageStatus = isTabLanguageSupported(nonNullTab);
-        if (tabLanguageStatus.mSupported && isAvailable()) {
-            int sanitizedUrlHash = urlToHash(stripUserData(nonNullTab.getUrl()).getSpec());
-            ReadabilityInfo info = getReadabilityInfoIfUnexpired(sanitizedUrlHash);
-            if (info != null && (ReadAloudFeatures.shouldConsiderLanguageInOverviewReadability() ? info.isReadable(tabLanguageStatus.mLanguage) : info.isReadable())) {
-              List<PlaybackMode> playbackModes = getPlaybackModesForNewPlayback(info, tabLanguageStatus.mLanguage);
-              return playbackModes.size() > 0 ? playbackModes.get(0) : PlaybackMode.UNSPECIFIED;
+        if (tabLanguageStatus.mSupported) {
+            ReadabilityInfo info = getReadabilityInfoForTab(nonNullTab);
+            if (info != null
+                    && (ReadAloudFeatures.shouldConsiderLanguageInOverviewReadability()
+                            ? info.isReadable(tabLanguageStatus.mLanguage)
+                            : info.isReadable())) {
+                List<PlaybackMode> playbackModes =
+                        getPlaybackModesForNewPlayback(info, tabLanguageStatus.mLanguage);
+                return playbackModes.size() > 0 ? playbackModes.get(0) : PlaybackMode.UNSPECIFIED;
             }
         }
         return PlaybackMode.UNSPECIFIED;
@@ -1032,7 +1146,8 @@ public class ReadAloudController
         createOverviewPlaybackForUrl(new GURL(url), 0, mEntrypoint)
                 .then(
                         playback -> {
-                            assumeNonNull(mPlayerCoordinator).playbackReady(playback, PLAYING);
+                            assumeNonNull(mPlayerCoordinator)
+                                    .playbackReady(playback, getInitialPlaybackState(playback));
                             playback.play();
                             ReadAloudMetrics.recordPlaybackStarted();
                         },
@@ -1048,6 +1163,24 @@ public class ReadAloudController
      * @param tab Tab to play.
      */
     public void playTab(Tab tab, @Entrypoint int entrypoint) {
+        Callback<Boolean> playTabImplCallback =
+                (confirmed) -> {
+                    if (confirmed) {
+                        playTabImpl(tab, entrypoint);
+                    }
+                };
+        if (mCallbackController != null) {
+            playTabImplCallback = mCallbackController.makeCancelable(playTabImplCallback);
+        }
+
+        ActorUiTabController controller = ActorUiTabController.from(tab);
+        if (controller == null
+                || !controller.showTaskAbortConfirmationDialog(playTabImplCallback)) {
+            playTabImplCallback.onResult(true);
+        }
+    }
+
+    private void playTabImpl(Tab tab, @Entrypoint int entrypoint) {
         if (!isReadable(tab)) {
             ReadAloudMetrics.recordPlaybackWithoutReadabilityCheck(
                     entrypoint, Entrypoint.NUM_ENTRIES);
@@ -1055,6 +1188,7 @@ public class ReadAloudController
                 ReadAloudMetrics.recordEmptyURLPlayback(entrypoint, Entrypoint.NUM_ENTRIES);
             }
         }
+
         // Should rarely ever happen since the profile has to be established for a readability check
         // to show the entrypoint.
         if (mProfileSupplier.get() == null) {
@@ -1093,13 +1227,19 @@ public class ReadAloudController
                                 return;
                             }
                             mDateModified = dateModified;
-                            assumeNonNull(mPlayerCoordinator).playbackReady(playback, PLAYING);
+                            assumeNonNull(mPlayerCoordinator)
+                                    .playbackReady(playback, getInitialPlaybackState(playback));
                             playback.play();
                             ReadAloudMetrics.recordPlaybackStarted();
                         },
                         exception -> {
                             Log.d(TAG, "playTab failed: %s", assumeNonNull(exception).getMessage());
                         });
+    }
+
+    private static @PlaybackListener.State int getInitialPlaybackState(Playback playback) {
+        // Native starts asynchronously; keep loading screen until ready.
+        return playback instanceof NativePlayback ? PLAYBACK_CREATION : PLAYING;
     }
 
     private Promise<Long> extractDateModified(Tab tab) {
@@ -1195,7 +1335,8 @@ public class ReadAloudController
         mPlayingTabTranslationObserver.observeTab(tab);
         mCurrentlyPlayingGurl = tab.getUrl();
 
-        if (!assumeNonNull(mPlaybackHooks).voicesInitialized()) {
+        if (!ReadAloudFeatures.isNativeEnabled()
+                && !assumeNonNull(mPlaybackHooks).voicesInitialized()) {
             mPlaybackHooks.initVoices();
         }
 
@@ -1212,8 +1353,9 @@ public class ReadAloudController
         assumeNonNull(mPlayerCoordinator).playTabRequested(playbackModes.get(0));
 
         boolean isTranslated = isTranslated(tab);
-        var voices = mPlaybackHooks.getVoicesFor(playbackLanguage);
-        // TODO: Don't show entrypoints for unsupported languages
+        var voices = getVoicesForLanguage(playbackLanguage);
+        // Entry points are hidden for unsupported languages, but playback can still be requested
+        // through other paths (e.g. restoring playback), so fail gracefully here.
         if (voices == null || voices.isEmpty()) {
             onCreatePlaybackFailed(entrypoint);
             var promise = new Promise<Playback>();
@@ -1228,8 +1370,11 @@ public class ReadAloudController
                         isTranslated
                                 ? playbackLanguage
                                 : null,
-                        mPlaybackHooks.getPlaybackVoiceList(
-                                ReadAloudPrefs.getVoices(getPrefService())),
+                        ReadAloudFeatures.isNativeEnabled()
+                                ? voices
+                                : assumeNonNull(mPlaybackHooks)
+                                        .getPlaybackVoiceList(
+                                                ReadAloudPrefs.getVoices(getPrefService())),
                         /* dateModifiedMsSinceEpoch= */ dateModified,
                         /* playbackModes= */ playbackModes);
         Log.d(TAG, "Creating playback with args: %s", args);
@@ -1241,7 +1386,12 @@ public class ReadAloudController
                     ReadAloudMetrics.recordTabCreationSuccess(entrypoint, Entrypoint.NUM_ENTRIES);
                     Playback.Metadata metadata = assumeNonNull(playback.getMetadata());
                     mFeedbackType.set(FeedbackType.NONE);
-                    maybeSetUpHighlighter(metadata);
+                    // Native playback has no paragraphs yet: they arrive later via
+                    // onTextChunked(), which sets up the highlighter. Setting it up here would
+                    // lock it to empty metadata, since initialization is one-shot per tab.
+                    if (!(playback instanceof NativePlayback)) {
+                        maybeSetUpHighlighter(metadata);
+                    }
                     updatePlaybackModeSelectionEnabled(readabilityInfo, playbackLanguage, playback, playbackModes);
                     updateVoiceMenu(
                             isTranslated
@@ -1249,6 +1399,10 @@ public class ReadAloudController
                                     : getLanguage(metadata.languageCode()));
                     mPlayback = playback;
                     mPlayback.addListener(ReadAloudController.this);
+                    if (ReadAloudFeatures.isNativeEnabled()
+                            && mPlayback instanceof NativePlayback nativePlayback) {
+                        nativePlayback.initializeSession();
+                    }
                 },
                 exception -> {
                   String message = assumeNonNull(assumeNonNull(exception).getMessage());
@@ -1317,11 +1471,13 @@ public class ReadAloudController
             mCallbackController.destroy();
             mCallbackController = null;
         }
-        sInstances.remove(this);
-        mIsDestroyed = true;
         if (mVoicePreviewPlayback != null) {
             destroyVoicePreview();
         }
+        // Unregister controller delegate from C++ service and reset native pointer.
+        mNativeBridge.destroy();
+        sInstances.remove(this);
+        mIsDestroyed = true;
 
         // Stop playback and hide players.
         if (mPlayerCoordinator != null) {
@@ -1335,6 +1491,7 @@ public class ReadAloudController
         if (mLayoutStateProviderSupplier.get() != null && mLayoutStateObserver != null) {
             mLayoutStateProviderSupplier.get().removeObserver(mLayoutStateObserver);
         }
+        mBottomSheetController.removeObserver(mBottomSheetObserver);
         removeTranslationObservers(null);
 
         mHighlightingEnabled.removeObserver(mHighlightingEnabledObserver);
@@ -1426,7 +1583,9 @@ public class ReadAloudController
 
     /** Pause audio if playing. */
     public void pause() {
-        if (mPlayback != null && assumeNonNull(mCurrentPlaybackData).state() == PLAYING) {
+        if (mPlayback != null
+                && mCurrentPlaybackData != null
+                && mCurrentPlaybackData.state() == PLAYING) {
             mPlayback.pause();
         }
     }
@@ -1518,12 +1677,19 @@ public class ReadAloudController
                 : TranslateBridge.isPageTranslated(tab.getWebContents());
     }
 
-    /** If language string includes locale, strip it */
+    /** If language string includes locale, strip it and map to ReadAloud language code. */
     private String getLanguage(String language) {
         if (language.contains("-")) {
-            return language.split("-")[0];
+            language = language.split("-")[0];
         }
-        return language;
+        // TODO(crbug.com/573188805): Update readaloud_voices.textproto to match the modern ISO 639
+        // language code standard and remove this mapping.
+        // Map ISO 639 language codes returned by TranslateBridge to the codes expected by
+        // ReadAloud.
+        return switch (language) {
+            case "he" -> "iw";
+            default -> language;
+        };
     }
 
     private static boolean isAudioOverviewsAllowed() {
@@ -1581,12 +1747,21 @@ public class ReadAloudController
         mPlaybackModeSelectionEnabled.set(PlaybackModeSelectionEnablementStatus.MODE_SELECTION_DISABLED_CLASSIC_UNAVAILABLE);
     }
 
+    private @Nullable List<PlaybackVoice> getVoicesForLanguage(String language) {
+        return ReadAloudFeatures.isNativeEnabled()
+                ? mNativeVoiceCatalog.get(language)
+                : assumeNonNull(mPlaybackHooks).getVoicesFor(language);
+    }
+
     private void updateVoiceMenu(@Nullable String language) {
         if (language == null) {
             return;
         }
 
-        List<PlaybackVoice> voices = assumeNonNull(mPlaybackHooks).getVoicesFor(language);
+        List<PlaybackVoice> voices = getVoicesForLanguage(language);
+        if (voices == null || voices.isEmpty()) {
+            return;
+        }
         mCurrentLanguageVoices.set(voices);
 
         String selectedVoiceId = ReadAloudPrefs.getVoices(getPrefService()).get(language);
@@ -1594,6 +1769,10 @@ public class ReadAloudController
             selectedVoiceId = voices.get(0).getVoiceId();
         }
         mSelectedVoiceId.set(selectedVoiceId);
+        if (ReadAloudFeatures.isNativeEnabled() && mNativeBridge.isInitialized()) {
+            mNativeBridge.setLanguageCode(language);
+            mNativeBridge.setVoice(selectedVoiceId);
+        }
     }
 
     /**
@@ -1660,6 +1839,11 @@ public class ReadAloudController
         if (mUrls == null || mCurrentUrlIndex == mUrls.size() - 1) return;
         mCurrentUrlIndex++;
         playOverviewForCurrentUrl();
+    }
+
+    @Override
+    public @Nullable OneshotSupplier<SideUiStateProvider> getSideUiStateProviderSupplier() {
+        return mSideUiStateProviderSupplier;
     }
 
     @Override
@@ -1755,6 +1939,10 @@ public class ReadAloudController
                 voice.getVoiceId(),
                 voice.getLanguage());
 
+        if (ReadAloudFeatures.isNativeEnabled() && mNativeBridge.isInitialized()) {
+            return Promise.fulfilled(createNativeVoicePreviewPlayback(voice));
+        }
+
         PlaybackArgs args =
                 new PlaybackArgs(
                         mActivity.getString(R.string.readaloud_voice_preview_message),
@@ -1804,6 +1992,14 @@ public class ReadAloudController
             promise.reject(new Exception("missing profile"));
             return promise;
         }
+
+        // If native C++ Read Aloud is enabled, instantiate a native playback session.
+        // TODO(b/542260163): Support native Overview playback for standalone URLs.
+        if (ReadAloudFeatures.isNativeEnabled() && mNativeBridge.isInitialized()) {
+            promise.fulfill(createNativeArticlePlayback(args));
+            return promise;
+        }
+
         assumeNonNull(mPlaybackHooks)
                 .createPlayback(
                         args,
@@ -1845,6 +2041,55 @@ public class ReadAloudController
                             }
                         });
         return promise;
+    }
+
+    private Playback createNativeArticlePlayback(PlaybackArgs args) {
+        PlaybackMode playbackMode =
+                args.getPlaybackMode() != PlaybackMode.UNSPECIFIED
+                        ? args.getPlaybackMode()
+                        : PlaybackMode.CLASSIC;
+        Tab activeTab = mActivePlaybackTabSupplier.get();
+        WebContents webContents = activeTab != null ? activeTab.getWebContents() : null;
+        // Resolve language from playback arguments, falling back to tab or default language.
+        String language = args.getLanguage();
+        if (language == null || language.isEmpty() || language.equals("und")) {
+            language = activeTab != null ? getLanguageForNewPlayback(activeTab) : "en";
+        }
+        language = getLanguage(language);
+        // Final safety check after locale stripping (e.g., if input was "und-US").
+        if (language.isEmpty() || language.equals("und")) {
+            language = "en";
+        }
+        return new NativePlayback(
+                mNativeBridge, webContents, language, args.getSource(), playbackMode);
+    }
+
+    private Playback createNativeVoicePreviewPlayback(PlaybackVoice voice) {
+        Playback playback =
+                new NativeVoicePreviewPlayback(
+                        mNativeBridge,
+                        voice.getLanguage(),
+                        voice.getVoiceId(),
+                        getPreviewMessage(voice));
+        mVoicePreviewPlayback = playback;
+        playback.addListener(mVoicePreviewPlaybackListener);
+        mVoicePreviewPlayback.play();
+        return playback;
+    }
+
+    /**
+     * Returns the voice preview text localized to the voice's language.
+     *
+     * <p>Falls back to the UI-language string if {@link VoicePreviewMessages} has no translation
+     * for the voice's language.
+     *
+     * @param voice Voice being previewed.
+     */
+    private String getPreviewMessage(PlaybackVoice voice) {
+        String message = VoicePreviewMessages.get(voice.getLanguage());
+        return message != null
+                ? message
+                : mActivity.getString(R.string.readaloud_voice_preview_message);
     }
 
     @Override
@@ -1921,7 +2166,8 @@ public class ReadAloudController
     // InsetObserver.WindowInsetObserver
     @Override
     public void onKeyboardInsetChanged(int inset) {
-        if (inset > 0) {
+        mHasKeyboardInsets = inset > 0;
+        if (mHasKeyboardInsets) {
             maybeHidePlayer();
         } else {
             maybeShowPlayer();
@@ -1934,9 +2180,19 @@ public class ReadAloudController
         notifyReadabilityMayHaveChanged();
     }
 
-    /** Show mini player if there is an active playback. */
+    /** Returns true if the player should be suppressed. */
+    private boolean isSuppressed() {
+        return mIsFullscreen
+                || mIsInTabSwitcher
+                || mHasBottomSheetThatActsAsBrowserControls
+                || mHasKeyboardInsets;
+    }
+
+    /**
+     * Show mini player if there is an active playback add other suppression conditions are not met.
+     */
     public void maybeShowPlayer() {
-        if (mPlayback != null) {
+        if (mPlayback != null && !isSuppressed()) {
             assumeNonNull(mPlayerCoordinator).restorePlayers();
         }
     }
@@ -2177,13 +2433,163 @@ public class ReadAloudController
         mActivePlaybackTabSupplier.set(tab);
     }
 
-    private static class TabLanguageStatus {
-      final String mLanguage;
-      final boolean mSupported;
+    @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
+    public void setPlayback(@Nullable Playback playback) {
+        mPlayback = playback;
+    }
 
-      TabLanguageStatus(String language, boolean supported) {
-        this.mLanguage = language;
-        this.mSupported = supported;
-      }
+    private static class TabLanguageStatus {
+        final String mLanguage;
+        final boolean mSupported;
+
+        TabLanguageStatus(String language, boolean supported) {
+            this.mLanguage = language;
+            this.mSupported = supported;
+        }
+    }
+
+    // ============================================================================
+    // Listener Callbacks (Invoked by ReadAloudNativeBridge)
+    // ============================================================================
+
+    // Called when the active article's metadata (title and publisher) is loaded.
+    void onMetadataAvailable(String title, String publisher) {
+        if (mPlayback instanceof NativePlayback nativePlayback) {
+            nativePlayback.updateMetadata(title, publisher);
+        }
+    }
+
+    // Called periodically to report the current playback progress and total duration.
+    void onPlaybackProgressUpdated(long elapsedNanos, long durationNanos) {
+        if (mPlayback instanceof NativePlayback nativePlayback) {
+            nativePlayback.notifyPlaybackProgressUpdated(elapsedNanos, durationNanos);
+        }
+    }
+
+    // Called when the audio playback state transitions (e.g., playing, paused, stopped).
+    void onPlaybackStateChanged(int playbackState) {
+        if (mPlayback instanceof NativePlayback nativePlayback) {
+            nativePlayback.notifyPlaybackStateChanged(playbackState);
+        }
+    }
+
+    // Called when the active article text is chunked into paragraphs by ReadAloudService.
+    void onTextChunked(@Nullable String @Nullable [] chunks) {
+        if (mPlayback instanceof NativePlayback nativePlayback) {
+            nativePlayback.onTextChunked(chunks);
+            Playback.Metadata metadata = mPlayback.getMetadata();
+            if (nativePlayback.isHighlightingSupported()
+                    && metadata != null
+                    && mActivePlaybackTabSupplier.get() != null) {
+                maybeSetUpHighlighter(metadata);
+            }
+        }
+    }
+
+    // Called when the list of available synthesis voices is loaded or changed.
+    void onVoicesAvailable(
+            String[] voiceIds,
+            String[] voiceDisplayNames,
+            String[] voiceLangs,
+            String[] voiceRegions,
+            int[] voicePitches,
+            int[] voiceTones) {
+        assert voiceIds.length == voiceDisplayNames.length
+                && voiceIds.length == voiceLangs.length
+                && voiceIds.length == voiceRegions.length
+                && voiceIds.length == voicePitches.length
+                && voiceIds.length == voiceTones.length;
+        mNativeVoiceCatalog.clear();
+        for (int i = 0; i < voiceIds.length; i++) {
+            String lang = voiceLangs[i];
+            mNativeVoiceCatalog
+                    .computeIfAbsent(lang, k -> new ArrayList<>())
+                    .add(
+                            new PlaybackVoice(
+                                    lang,
+                                    voiceRegions[i],
+                                    voiceIds[i],
+                                    voiceDisplayNames[i],
+                                    voicePitches[i],
+                                    voiceTones[i]));
+        }
+        // Supported languages may have changed, so entry points need to re-check readability.
+        notifyReadabilityMayHaveChanged();
+    }
+
+    // Called when the active word highlight boundary shifts in the text.
+    void onWordHighlightUpdated(int absoluteStartIndex, int absoluteEndIndex) {
+        if (mPlayback instanceof NativePlayback nativePlayback) {
+            // Painted via onPhraseChanged() if highlighting is supported.
+            nativePlayback.notifyWordHighlightUpdated(absoluteStartIndex, absoluteEndIndex);
+        }
+    }
+
+    // Called to notify if synchronized word highlighting is supported for the current content.
+    void onHighlightingSupported(boolean supported) {
+        if (mPlayback instanceof NativePlayback nativePlayback) {
+            nativePlayback.setHighlightingSupported(supported);
+            if (!supported) {
+                maybeClearHighlights();
+            }
+        }
+    }
+
+    // Called when playback switches to the on-device system TTS engine.
+    void onFallbackEngaged() {
+        // TODO: Update property to toggle fallback state.
+        Log.d(TAG, "onFallbackEngaged");
+    }
+
+    // Called when an unrecoverable playback error occurs.
+    void onPlaybackError(String errorMessage) {
+        Log.e(TAG, "onPlaybackError: errorMessage = %s", errorMessage);
+        resetCurrentPlayback(ReasonForStoppingPlayback.UNKNOWN_REASON);
+        if (mPlayerCoordinator != null) {
+            mPlayerCoordinator.playbackFailed();
+        }
+    }
+
+    // Called when the playback state of a voice preview changes in settings.
+    void onVoicePreviewPlaybackStateChanged(String voiceId, int playbackState) {
+        if (mVoicePreviewPlayback instanceof NativeVoicePreviewPlayback previewPlayback) {
+            // Only update the playback state if the voice ID is empty (global stop) or matches the
+            // currently playing preview voice ID.
+            if (voiceId.isEmpty() || voiceId.equals(previewPlayback.getVoiceId())) {
+                previewPlayback.notifyPlaybackStateChanged(playbackState);
+            }
+        }
+    }
+
+    // Called with the result of an asynchronous page readability check.
+    void onReadabilityResult(@Nullable GURL url, boolean isReadable) {
+        Log.d(
+                TAG,
+                "onReadabilityResult: url = %s, isReadable = %b",
+                url != null ? url.getSpec() : "null",
+                isReadable);
+        if (mIsDestroyed || url == null || GURL.isEmptyOrInvalid(url)) {
+            return;
+        }
+        String urlSpec = stripUserData(url).getSpec();
+        int urlHash = urlToHash(urlSpec);
+        mPendingRequests.remove(urlHash);
+
+        ReadabilityInfo info =
+                isReadable
+                        ? ReadabilityInfo.forTimepoints(true, sClock.currentTimeMillis())
+                        : ReadabilityInfo.entirelyUnsupported(sClock.currentTimeMillis());
+        sReadabilityInfoMap.put(urlHash, info);
+
+        ReadAloudMetrics.recordIsPageReadable(isReadable);
+        // TODO(crbug.com/552605982): Add dedicated UMA telemetry metrics for native ReadAloud page
+        // readability.
+
+        notifyReadabilityMayHaveChanged();
+    }
+
+    // Called immediately before the native service is destroyed.
+    void onNativeDestroyed() {
+        // TODO(b/542628333): Reset active NativePlayback session when NativePlayback is wired up.
     }
 }

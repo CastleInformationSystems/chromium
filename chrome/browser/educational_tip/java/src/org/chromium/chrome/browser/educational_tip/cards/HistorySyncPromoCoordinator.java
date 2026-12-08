@@ -23,7 +23,6 @@ import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
 import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncCoordinator;
 import org.chromium.components.signin.SigninFeatureMap;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
@@ -57,11 +56,7 @@ public class HistorySyncPromoCoordinator
             Runnable removeModuleCallback) {
         mActionDelegate = actionDelegate;
 
-        mRemoveModuleRunnable =
-                callbackController.makeCancelable(
-                        () -> {
-                            removeModuleCallback.run();
-                        });
+        mRemoveModuleRunnable = callbackController.makeCancelable(removeModuleCallback);
 
         if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
             mSignInCoordinator =
@@ -90,9 +85,9 @@ public class HistorySyncPromoCoordinator
                                                         .createHistorySyncBottomSheetConfig());
                             } else {
                                 // removeModuleCallback is passed as a callable to
-                                // ChromeTabbedActivity so that the promo is dismssed only after the
-                                // history sync activity is complete. Otherwise the promo will be
-                                // dismissed too early.
+                                // ChromeTabbedActivity so that the promo is dismissed only after
+                                // the history sync activity is complete. Otherwise the promo will
+                                // be dismissed too early.
                                 mActionDelegate.showHistorySyncOptInLegacy(removeModuleCallback);
                             }
                             onModuleClickedCallback.run();
@@ -156,8 +151,7 @@ public class HistorySyncPromoCoordinator
     /** Implements {@link IdentityManager.Observer}. */
     @Override
     public void onPrimaryAccountChanged(PrimaryAccountChangeEvent eventDetails) {
-        if (eventDetails.getEventTypeFor(ConsentLevel.SIGNIN)
-                == PrimaryAccountChangeEvent.Type.CLEARED) {
+        if (eventDetails.getEventTypeFor() == PrimaryAccountChangeEvent.Type.CLEARED) {
             mRemoveModuleRunnable.run();
         }
     }

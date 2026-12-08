@@ -10,28 +10,30 @@
 #include "third_party/blink/renderer/core/fileapi/blob.h"
 #include "third_party/blink/renderer/modules/clipboard/clipboard_change_event_controller.h"
 #include "third_party/blink/renderer/modules/clipboard/clipboard_item.h"
+#include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/platform/supplementable.h"
 
 namespace blink {
 
 class ExceptionState;
-class Navigator;
+class NavigatorBase;
 class ScriptState;
-class ClipboardReadOptions;
+class ClipboardUnsanitizedFormats;
 
-class Clipboard : public EventTarget, public Supplement<Navigator> {
+class MODULES_EXPORT Clipboard : public EventTarget,
+                                 public Supplement<NavigatorBase> {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
   static const char kSupplementName[];
-  static Clipboard* clipboard(Navigator&);
-  explicit Clipboard(Navigator&);
+  static Clipboard* clipboard(NavigatorBase&);
+  explicit Clipboard(NavigatorBase&);
 
   Clipboard(const Clipboard&) = delete;
   Clipboard& operator=(const Clipboard&) = delete;
 
   ScriptPromise<IDLSequence<ClipboardItem>> read(ScriptState*,
-                                                 ClipboardReadOptions* options,
+                                                 ClipboardUnsanitizedFormats*,
                                                  ExceptionState&);
   ScriptPromise<IDLSequence<ClipboardItem>> read(
       ScriptState* script_state,
@@ -66,7 +68,13 @@ class Clipboard : public EventTarget, public Supplement<Navigator> {
                             const RegisteredEventListener&) override;
 
  private:
+  // Runs post-prerender-activation to perform deferred registration.
+  void OnPrerenderActivatedRegisterController();
+
   Member<ClipboardChangeEventController> clipboard_change_event_controller_;
+
+  // Set while a deferred registration is queued on a prerendering Document.
+  bool register_with_dispatcher_pending_ = false;
 };
 
 }  // namespace blink

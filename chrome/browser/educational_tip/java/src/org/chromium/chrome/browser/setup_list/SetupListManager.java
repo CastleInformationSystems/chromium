@@ -19,9 +19,7 @@ import org.chromium.base.TimeUtils;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType;
-import org.chromium.chrome.browser.password_manager.PasswordManagerHelper;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -29,8 +27,6 @@ import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoUtils;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoUtils.DefaultBrowserPromoDelegate;
-import org.chromium.components.search_engines.SearchEngineChoiceService;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
 import org.chromium.components.sync.SyncService;
@@ -108,13 +104,12 @@ public class SetupListManager
     // Order of modules in the setup list.
     public static final List<Integer> BASE_SETUP_LIST_ORDER =
             Arrays.asList(
-                    ModuleType.DEFAULT_BROWSER_PROMO,
-                    ModuleType.SIGN_IN_PROMO,
                     ModuleType.HISTORY_SYNC_PROMO,
                     ModuleType.ENHANCED_SAFE_BROWSING_PROMO,
-                    ModuleType.SAVE_PASSWORDS_PROMO,
-                    ModuleType.PASSWORD_CHECKUP_PROMO,
                     ModuleType.ADDRESS_BAR_PLACEMENT_PROMO);
+    // TODO(crbug.com/469425754): Deprecate module and cleanup related logic.
+    // ModuleType.DEFAULT_BROWSER_PROMO,
+
     private static final Set<Integer> BASE_SETUP_LIST_SET = new HashSet<>(BASE_SETUP_LIST_ORDER);
 
     private List<Integer> mRankedModules = new ArrayList<>();
@@ -130,6 +125,13 @@ public class SetupListManager
     /** The current UI layout phase of the Setup List. */
     private @SetupListActiveLayout int mActiveLayout = SetupListActiveLayout.SINGLE_CELL;
 
+    /**
+     * Whether the Setup List was active at the start of the session. This is used to maintain a
+     * consistent set of "Setup List modules" for ranking purposes, even if the feature becomes
+     * inactive during the session (e.g., after a celebration).
+     */
+    private final boolean mIsActiveAtStart;
+
     private static final @ModuleType int TWO_CELL_CONTAINER_MODULE_TYPE =
             ModuleType.SETUP_LIST_TWO_CELL_CONTAINER;
 
@@ -141,11 +143,6 @@ public class SetupListManager
 
     @VisibleForTesting
     static final long TWO_CELL_LAYOUT_ACTIVE_WINDOW_MILLIS = TimeUnit.DAYS.toMillis(3);
-
-    @VisibleForTesting
-    static final String ADDRESS_BAR_PLACEMENT_PARAM = "include_address_bar_placement";
-
-    @VisibleForTesting static final String PW_MANAGEMENT_PARAM = "include_pw_management";
 
     private static class ModulePartition {
         final List<Integer> mActiveModules = new ArrayList<>();
@@ -159,8 +156,9 @@ public class SetupListManager
     SetupListManager() {
         initializePrefMapping();
         reconcileState();
+        mIsActiveAtStart = mActiveLayout != SetupListActiveLayout.INACTIVE;
 
-        if (mActiveLayout != SetupListActiveLayout.INACTIVE) {
+        if (mIsActiveAtStart) {
             ContextUtils.getAppSharedPreferences().registerOnSharedPreferenceChangeListener(this);
             DefaultBrowserPromoUtils.setDelegate(this);
         }
@@ -274,8 +272,8 @@ public class SetupListManager
         return LazyHolder.sInstance;
     }
 
-    private boolean isSetupListAllowed() {
-        return ChromeFeatureList.sAndroidSetupList.isEnabled() && !isFirstRunTriggered();
+    private static boolean isSetupListAllowed() {
+        return !isFirstRunTriggered();
     }
 
     /**
@@ -295,7 +293,7 @@ public class SetupListManager
     }
 
     /** Returns the module type list for the two-cell container. */
-    public List<Integer> getTwoCellContainerModuleTypes() {
+    public static List<Integer> getTwoCellContainerModuleTypes() {
         return List.of(TWO_CELL_CONTAINER_MODULE_TYPE);
     }
 
@@ -341,18 +339,9 @@ public class SetupListManager
             return shouldShowCelebratoryPromo();
         }
 
-        if (moduleType == ModuleType.DEFAULT_BROWSER_PROMO) {
-            return !SearchEngineChoiceService.getInstance().isDefaultBrowserPromoSuppressed();
-        }
-
-        if (moduleType == ModuleType.SIGN_IN_PROMO
+        if (moduleType == ModuleType.ADDRESS_BAR_PLACEMENT_PROMO
                 || moduleType == ModuleType.ENHANCED_SAFE_BROWSING_PROMO) {
             return true;
-        }
-
-        if (moduleType == ModuleType.ADDRESS_BAR_PLACEMENT_PROMO) {
-            return ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
-                    ChromeFeatureList.ANDROID_SETUP_LIST, ADDRESS_BAR_PLACEMENT_PARAM, true);
         }
 
         // For modules that require a profile or account state.
@@ -362,26 +351,10 @@ public class SetupListManager
 
         IdentityManager identityManager =
                 IdentityServicesProvider.get().getIdentityManager(profile);
-        boolean isSignedIn =
-                identityManager != null && identityManager.hasPrimaryAccount(ConsentLevel.SIGNIN);
-
-        boolean isPwManagementEnabled =
-                ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
-                        ChromeFeatureList.ANDROID_SETUP_LIST, PW_MANAGEMENT_PARAM, true);
-
-        if (moduleType == ModuleType.SAVE_PASSWORDS_PROMO) {
-            return isPwManagementEnabled && isSignedIn;
-        }
+        boolean isSignedIn = identityManager != null && identityManager.hasPrimaryAccount();
 
         if (moduleType == ModuleType.HISTORY_SYNC_PROMO) {
             return isSignedIn;
-        }
-
-        if (moduleType == ModuleType.PASSWORD_CHECKUP_PROMO) {
-            SyncService syncService = SyncServiceFactory.getForProfile(profile);
-            return isPwManagementEnabled
-                    && isSignedIn
-                    && PasswordManagerHelper.hasChosenToSyncPasswords(syncService);
         }
 
         return false;
@@ -389,7 +362,7 @@ public class SetupListManager
 
     /** Returns whether a given module type is a setup list module. */
     public boolean isSetupListModule(@ModuleType int moduleType) {
-        if (!isSetupListActive()) {
+        if (!mIsActiveAtStart) {
             return false;
         }
         return moduleType == TWO_CELL_CONTAINER_MODULE_TYPE
@@ -408,22 +381,19 @@ public class SetupListManager
      */
     @Nullable
     public Integer getManualRank(@ModuleType int moduleType) {
-        if (!isSetupListActive()) {
+        if (!isSetupListModule(moduleType)) {
             return null;
         }
 
-        switch (mActiveLayout) {
-            case SetupListActiveLayout.CELEBRATION:
-                return moduleType == CELEBRATORY_PROMO_MODULE_TYPE ? SETUP_LIST_RANK_OFFSET : null;
-            case SetupListActiveLayout.TWO_CELL:
-                return moduleType == TWO_CELL_CONTAINER_MODULE_TYPE ? SETUP_LIST_RANK_OFFSET : null;
-            case SetupListActiveLayout.SINGLE_CELL:
-                Integer rank = mModuleRankMap.get(moduleType);
-                return rank != null ? rank + SETUP_LIST_RANK_OFFSET : null;
-            case SetupListActiveLayout.INACTIVE:
-            default:
-                return null;
+        if (moduleType == CELEBRATORY_PROMO_MODULE_TYPE
+                || moduleType == TWO_CELL_CONTAINER_MODULE_TYPE) {
+            return SETUP_LIST_RANK_OFFSET;
         }
+
+        Integer rank = mModuleRankMap.get(moduleType);
+        return rank != null
+                ? rank + SETUP_LIST_RANK_OFFSET
+                : SETUP_LIST_RANK_OFFSET + BASE_SETUP_LIST_ORDER.size();
     }
 
     /**
@@ -452,11 +422,6 @@ public class SetupListManager
 
     @Override
     public void onPrimaryAccountChanged(PrimaryAccountChangeEvent eventDetails) {
-        @PrimaryAccountChangeEvent.Type
-        int eventType = eventDetails.getEventTypeFor(ConsentLevel.SIGNIN);
-        if (eventType == PrimaryAccountChangeEvent.Type.SET) {
-            setModuleCompleted(ModuleType.SIGN_IN_PROMO, /* silent= */ false);
-        }
         reconcileState();
         notifyStateChanged();
     }
@@ -639,9 +604,11 @@ public class SetupListManager
         }
     }
 
+    // TODO(crbug.com/469425754): The suppression logic can be removed from the
+    // DefaultBrowserPromoUtils.
     @Override
     public boolean shouldSuppressPromo() {
-        return isSetupListActive();
+        return false;
     }
 
     public static void setInstanceForTesting(@Nullable SetupListManager instance) {

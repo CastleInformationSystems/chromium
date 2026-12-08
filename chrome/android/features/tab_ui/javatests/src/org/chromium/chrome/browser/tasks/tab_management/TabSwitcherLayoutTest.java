@@ -12,9 +12,7 @@ import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.Visibility.GONE;
 import static androidx.test.espresso.matcher.ViewMatchers.Visibility.VISIBLE;
-import static androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
-import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
 import static androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
@@ -23,9 +21,11 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
 import static org.hamcrest.core.AllOf.allOf;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import static org.chromium.base.test.transit.ViewElement.displayingAtLeastOption;
 import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.closeFirstTabGroupInTabSwitcher;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.closeFirstTabInTabSwitcher;
@@ -37,7 +37,6 @@ import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.g
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.mergeAllNormalTabsToAGroup;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.verifyTabModelTabCount;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.verifyTabSwitcherCardCount;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -68,45 +67,41 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
 import org.chromium.base.supplier.NonNullObservableSupplier;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.night_mode.ChromeNightModeTestUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
-import org.chromium.chrome.browser.tab.TabUtils;
+import org.chromium.chrome.browser.tab_ui.TabCardThemeUtil;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tab_ui.TabThumbnailView;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarController;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabGroupColorUtils;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
-import org.chromium.chrome.browser.undo_tab_close_snackbar.UndoBarController;
-import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.ChromeTriggers;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.util.ActivityTestUtils;
-import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.MenuUtils;
 import org.chromium.components.tab_groups.TabGroupColorId;
 import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.ui.KeyboardVisibilityDelegate;
+import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
@@ -116,7 +111,6 @@ import org.chromium.ui.widget.ViewLookupCachingFrameLayout;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -124,8 +118,7 @@ import java.util.concurrent.ExecutionException;
 /** Tests for the {@link TabSwitcherLayout}. */
 @SuppressWarnings("ConstantConditions")
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
-@Restriction({DeviceFormFactor.PHONE, Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE})
+@Restriction(DeviceFormFactor.PHONE)
 public class TabSwitcherLayoutTest {
     @Rule
     public FreshCtaTransitTestRule mActivityTestRule =
@@ -136,9 +129,7 @@ public class TabSwitcherLayoutTest {
 
     private String mUrl;
     private int mRepeat;
-    private final List<WeakReference<Bitmap>> mAllBitmaps = new ArrayList<>();
-    private final Callback<Bitmap> mBitmapListener =
-            (bitmap) -> mAllBitmaps.add(new WeakReference<>(bitmap));
+
     private NonNullObservableSupplier<ModalDialogManager> mModalDialogManagerSupplier;
     private RegularNewTabPageStation mNtp;
 
@@ -164,9 +155,7 @@ public class TabSwitcherLayoutTest {
     @After
     public void tearDown() {
         ThreadUtils.runOnUiThreadBlocking(
-                ChromeNightModeTestUtils::tearDownNightModeAfterChromeActivityDestroyed);
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> ChromeAccessibilityUtil.get().setAccessibilityEnabledForTesting(null));
+                () -> AccessibilityStateTestHelper.uninitializeForTesting());
         if (mModalDialogManagerSupplier != null) {
             dismissAllModalDialogs();
         }
@@ -214,10 +203,10 @@ public class TabSwitcherLayoutTest {
     public void testThumbnailAspectRatio_default() {
         prepareTabs(2, 0, "about:blank");
         enterTabSwitcher(mActivityTestRule.getActivity());
-        onViewWaiting(tabSwitcherViewMatcher())
+        waitForView(tabSwitcherViewMatcher())
                 .check(
                         ThumbnailAspectRatioAssertion.havingAspectRatio(
-                                TabUtils.getTabThumbnailAspectRatio(
+                                TabCardThemeUtil.getTabThumbnailAspectRatio(
                                         mActivityTestRule.getActivity(),
                                         mActivityTestRule
                                                 .getActivity()
@@ -241,14 +230,12 @@ public class TabSwitcherLayoutTest {
 
         enterTabSwitcher(mActivityTestRule.getActivity());
 
-        onViewWaiting(
-                        allOf(
-                                isDescendantOfA(
-                                        withId(
-                                                TabUiTestHelper.getTabSwitcherAncestorId(
-                                                        mActivityTestRule.getActivity()))),
-                                withId(R.id.tab_thumbnail)))
-                .check(matches(isDisplayed()));
+        waitForView(
+                isDescendantOfA(
+                        withId(
+                                TabUiTestHelper.getTabSwitcherAncestorId(
+                                        mActivityTestRule.getActivity()))),
+                withId(R.id.tab_thumbnail));
 
         histograms.assertExpected();
     }
@@ -257,7 +244,7 @@ public class TabSwitcherLayoutTest {
     @MediumTest
     public void testRecycling_defaultAspectRatio() {
         prepareTabs(10, 0, mUrl);
-        ChromeTabUtils.switchTabInCurrentTabModel(mActivityTestRule.getActivity(), 0);
+        ChromeTriggers.selectTabProgrammatically(mActivityTestRule.getActivity(), 0);
         enterTabSwitcher(mActivityTestRule.getActivity());
         onView(tabSwitcherViewMatcher()).perform(RecyclerViewActions.scrollToPosition(9));
     }
@@ -298,7 +285,7 @@ public class TabSwitcherLayoutTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "Flaky - https://crbug.com/1124041, crbug.com/1061178")
+    @DisabledTest(message = "Flaky - https://crbug.com/40717044, crbug.com/40122331")
     public void testSwipeToDismiss_Gts() {
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         // Create 3 tabs and merge the first two tabs into one group.
@@ -395,10 +382,10 @@ public class TabSwitcherLayoutTest {
                         });
         enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 1);
-        TabGroupModelFilter filter = cta.getTabModelSelector().getCurrentTabGroupModelFilter();
+        TabModel tabModel = cta.getTabModelSelector().getCurrentModel();
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
-                        filter.getTabUngrouper()
+                        tabModel.getTabUngrouper()
                                 .ungroupTabs(
                                         List.of(childTab),
                                         /* trailing= */ true,
@@ -412,7 +399,6 @@ public class TabSwitcherLayoutTest {
                         InstrumentationRegistry.getInstrumentation(), ChromeTabbedActivity.class);
         assertTrue(ColorUtils.inNightMode(ctaNightMode));
         CriteriaHelper.pollUiThread(ctaNightMode.getTabModelSelector()::isTabStateInitialized);
-        enterTabSwitcher(ctaNightMode);
         verifyTabSwitcherCardCount(ctaNightMode, 2);
     }
 
@@ -420,7 +406,7 @@ public class TabSwitcherLayoutTest {
     @MediumTest
     public void testUndoClosure_AccessibilityMode() {
         ThreadUtils.runOnUiThreadBlocking(
-                () -> ChromeAccessibilityUtil.get().setAccessibilityEnabledForTesting(true));
+                () -> AccessibilityStateTestHelper.setAccessibilityEnabledForTesting(true));
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         SnackbarManager snackbarManager = mActivityTestRule.getActivity().getSnackbarManager();
         createTabs(cta, false, 3);
@@ -490,18 +476,13 @@ public class TabSwitcherLayoutTest {
         // Wait until the keyboard is showing.
         KeyboardVisibilityDelegate delegate = cta.getWindowAndroid().getKeyboardDelegate();
         CriteriaHelper.pollUiThread(
-                () -> delegate.isKeyboardShowing(cta.getCompositorViewHolderForTesting()));
+                () -> delegate.isKeyboardObscuring(cta.getCompositorViewHolderForTesting()));
 
         // Change the title.
         editGroupVisualDataDialogTitle(cta, "Test");
         // Change the color.
         String blueColor = cta.getString(R.string.tab_group_color_blue);
-        String notSelectedStringBlue =
-                cta.getString(
-                        R.string
-                                .accessibility_tab_group_color_picker_color_item_not_selected_description,
-                        blueColor);
-        onView(withContentDescription(notSelectedStringBlue)).perform(click());
+        onView(withContentDescription(blueColor)).perform(click());
 
         // Accept the change.
         onView(withId(R.id.positive_button)).perform(click());
@@ -541,18 +522,13 @@ public class TabSwitcherLayoutTest {
         // Wait until the keyboard is showing.
         KeyboardVisibilityDelegate delegate = cta.getWindowAndroid().getKeyboardDelegate();
         CriteriaHelper.pollUiThread(
-                () -> delegate.isKeyboardShowing(cta.getCompositorViewHolderForTesting()));
+                () -> delegate.isKeyboardObscuring(cta.getCompositorViewHolderForTesting()));
 
         // Change the title.
         editGroupVisualDataDialogTitle(cta, "Test");
         // Change the color.
         String blueColor = cta.getString(R.string.tab_group_color_blue);
-        String notSelectedStringBlue =
-                cta.getString(
-                        R.string
-                                .accessibility_tab_group_color_picker_color_item_not_selected_description,
-                        blueColor);
-        onView(withContentDescription(notSelectedStringBlue)).perform(click());
+        onView(withContentDescription(blueColor)).perform(click());
 
         // Decline the change.
         onView(withId(R.id.negative_button)).perform(click());
@@ -889,15 +865,15 @@ public class TabSwitcherLayoutTest {
         verifyTabSwitcherCardCount(cta, 3);
 
         // Get the next suggested color id.
-        TabGroupModelFilter filter = getTabGroupModelFilter();
-        int nextSuggestedColorId = getNextSuggestedColorId(filter);
+        TabModel tabModel = getCurrentModel();
+        int nextSuggestedColorId = getNextSuggestedColorId(tabModel);
 
         // Merge first two tabs into a group.
         TabModel normalTabModel = cta.getTabModelSelector().getModel(false);
         List<Tab> tabGroup = getTabsAtIndices(0, 1);
         createTabGroup(cta, false, tabGroup);
         ThreadUtils.runOnUiThreadBlocking(
-                () -> filter.setTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId(), "Foo"));
+                () -> tabModel.setTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId(), "Foo"));
         verifyTabSwitcherCardCount(cta, 2);
 
         // Assert default color was set properly.
@@ -925,9 +901,9 @@ public class TabSwitcherLayoutTest {
                     assertEquals(tab0.getTabGroupId(), tab1.getTabGroupId());
                     assertEquals(tab0.getTabGroupId(), tab1.getTabGroupId());
                     assertNull(tab2.getTabGroupId());
-                    assertEquals("Foo", filter.getTabGroupTitle(tab1.getTabGroupId()));
+                    assertEquals("Foo", tabModel.getTabGroupTitle(tab1.getTabGroupId()));
                     assertEquals(
-                            nextSuggestedColorId, filter.getTabGroupColor(tab1.getTabGroupId()));
+                            nextSuggestedColorId, tabModel.getTabGroupColor(tab1.getTabGroupId()));
                 });
     }
 
@@ -947,7 +923,7 @@ public class TabSwitcherLayoutTest {
         // Merge tab group of 2 at first index with the 3rd tab.
         mergeAllNormalTabsToAGroup(cta);
 
-        onViewWaiting(withId(R.id.snackbar_button)).check(matches(isCompletelyDisplayed()));
+        waitForView(withId(R.id.snackbar_button), displayingAtLeastOption(100));
 
         String ungroupButtonText = cta.getString(R.string.ungroup_tab_group_menu_item);
         onView(withId(R.id.action_button)).perform(click());
@@ -966,9 +942,8 @@ public class TabSwitcherLayoutTest {
         verifyTabSwitcherCardCount(cta, 5);
 
         // Get the next suggested color id.
-        TabGroupModelFilter filter =
-                cta.getTabModelSelectorSupplier().get().getCurrentTabGroupModelFilter();
-        int nextSuggestedColorId1 = getNextSuggestedColorId(filter);
+        TabModel tabModel = cta.getTabModelSelectorSupplier().get().getCurrentModel();
+        int nextSuggestedColorId1 = getNextSuggestedColorId(tabModel);
 
         // Merge last two tabs into a group.
         TabModel normalTabModel = cta.getTabModelSelector().getModel(false);
@@ -980,7 +955,7 @@ public class TabSwitcherLayoutTest {
         assertEquals(nextSuggestedColorId1, getTabGroupColorForTabAt(4));
 
         // Get the next suggested color id.
-        int nextSuggestedColorId2 = getNextSuggestedColorId(filter);
+        int nextSuggestedColorId2 = getNextSuggestedColorId(tabModel);
 
         // Merge first two tabs into a group.
         List<Tab> tabGroup2 = getTabsAtIndices(0, 1);
@@ -988,8 +963,8 @@ public class TabSwitcherLayoutTest {
         verifyTabSwitcherCardCount(cta, 3);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    filter.setTabGroupTitle(normalTabModel.getTabAt(3).getTabGroupId(), "Foo");
-                    filter.setTabGroupTitle(normalTabModel.getTabAt(1).getTabGroupId(), "Bar");
+                    tabModel.setTabGroupTitle(normalTabModel.getTabAt(3).getTabGroupId(), "Foo");
+                    tabModel.setTabGroupTitle(normalTabModel.getTabAt(1).getTabGroupId(), "Bar");
                 });
 
         // Assert default color 2 was set properly.
@@ -1014,16 +989,16 @@ public class TabSwitcherLayoutTest {
                 () -> {
                     assertEquals(
                             "Foo",
-                            filter.getTabGroupTitle(normalTabModel.getTabAt(4).getTabGroupId()));
+                            tabModel.getTabGroupTitle(normalTabModel.getTabAt(4).getTabGroupId()));
                     assertEquals(
                             "Bar",
-                            filter.getTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId()));
+                            tabModel.getTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId()));
                     assertEquals(
                             nextSuggestedColorId1,
-                            filter.getTabGroupColor(normalTabModel.getTabAt(4).getTabGroupId()));
+                            tabModel.getTabGroupColor(normalTabModel.getTabAt(4).getTabGroupId()));
                     assertEquals(
                             nextSuggestedColorId2,
-                            filter.getTabGroupColor(normalTabModel.getTabAt(0).getTabGroupId()));
+                            tabModel.getTabGroupColor(normalTabModel.getTabAt(0).getTabGroupId()));
                 });
     }
 
@@ -1037,9 +1012,8 @@ public class TabSwitcherLayoutTest {
         verifyTabSwitcherCardCount(cta, 5);
 
         // Get the next suggested color id.
-        TabGroupModelFilter filter =
-                cta.getTabModelSelectorSupplier().get().getCurrentTabGroupModelFilter();
-        int nextSuggestedColorId1 = getNextSuggestedColorId(filter);
+        TabModel tabModel = cta.getTabModelSelectorSupplier().get().getCurrentModel();
+        int nextSuggestedColorId1 = getNextSuggestedColorId(tabModel);
 
         // Merge last two tabs into a group.
         TabModel normalTabModel = cta.getTabModelSelector().getModel(false);
@@ -1051,7 +1025,7 @@ public class TabSwitcherLayoutTest {
         assertEquals(nextSuggestedColorId1, getTabGroupColorForTabAt(4));
 
         // Get the next suggested color id.
-        int nextSuggestedColorId2 = getNextSuggestedColorId(filter);
+        int nextSuggestedColorId2 = getNextSuggestedColorId(tabModel);
 
         // Merge first two tabs into a group.
         List<Tab> tabGroup2 = getTabsAtIndices(0, 1);
@@ -1097,9 +1071,8 @@ public class TabSwitcherLayoutTest {
         verifyTabSwitcherCardCount(cta, 3);
 
         // Get the next suggested color id.
-        TabGroupModelFilter filter =
-                cta.getTabModelSelectorSupplier().get().getCurrentTabGroupModelFilter();
-        int nextSuggestedColorId = getNextSuggestedColorId(filter);
+        TabModel tabModel = cta.getTabModelSelectorSupplier().get().getCurrentModel();
+        int nextSuggestedColorId = getNextSuggestedColorId(tabModel);
 
         // Merge first two tabs into a group.
         TabModel normalTabModel = cta.getTabModelSelector().getModel(false);
@@ -1107,7 +1080,7 @@ public class TabSwitcherLayoutTest {
         createTabGroup(cta, false, tabGroup);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    filter.setTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId(), "Foo");
+                    tabModel.setTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId(), "Foo");
                 });
         verifyTabSwitcherCardCount(cta, 2);
 
@@ -1129,7 +1102,7 @@ public class TabSwitcherLayoutTest {
                 () -> {
                     assertEquals(
                             "Foo",
-                            filter.getTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId()));
+                            tabModel.getTabGroupTitle(normalTabModel.getTabAt(0).getTabGroupId()));
                 });
 
         // Assert color still exists post snackbar dismissal.
@@ -1141,7 +1114,7 @@ public class TabSwitcherLayoutTest {
     public void testUndoClosure_UndoGroupClosure() {
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         SnackbarManager snackbarManager = mActivityTestRule.getActivity().getSnackbarManager();
-        TabGroupModelFilter filter = getTabGroupModelFilter();
+        TabModel tabModel = getCurrentModel();
         createTabs(cta, false, 2);
 
         enterTabSwitcher(cta);
@@ -1149,7 +1122,7 @@ public class TabSwitcherLayoutTest {
         assertNull(snackbarManager.getCurrentSnackbarForTesting());
 
         // Get the next suggested color id.
-        int nextSuggestedColorId = getNextSuggestedColorId(getTabGroupModelFilter());
+        int nextSuggestedColorId = getNextSuggestedColorId(getCurrentModel());
 
         // Merge first two tabs into a group.
         TabModel normalTabModel = cta.getTabModelSelector().getModel(false);
@@ -1182,7 +1155,6 @@ public class TabSwitcherLayoutTest {
     public void testUndoClosure_AcceptGroupClosure() {
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         SnackbarManager snackbarManager = mActivityTestRule.getActivity().getSnackbarManager();
-        TabGroupModelFilter filter = getTabGroupModelFilter();
         createTabs(cta, false, 2);
 
         enterTabSwitcher(cta);
@@ -1190,7 +1162,7 @@ public class TabSwitcherLayoutTest {
         assertNull(snackbarManager.getCurrentSnackbarForTesting());
 
         // Get the next suggested color id.
-        int nextSuggestedColorId = getNextSuggestedColorId(getTabGroupModelFilter());
+        int nextSuggestedColorId = getNextSuggestedColorId(getCurrentModel());
 
         // Merge first two tabs into a group.
         TabModel normalTabModel = cta.getTabModelSelector().getModel(false);
@@ -1202,9 +1174,10 @@ public class TabSwitcherLayoutTest {
         assertEquals(nextSuggestedColorId, getTabGroupColorForTabAt(1));
         ThreadUtils.runOnUiThreadBlocking(() -> snackbarManager.dismissAllSnackbars());
 
-        // Temporarily save the rootID to check during closure.
+        // Check that the tab group ID is set before closure.
         Tab tab2 = ThreadUtils.runOnUiThreadBlocking(() -> normalTabModel.getTabAt(1));
         Token groupId = tab2.getTabGroupId();
+        assertNotNull(groupId);
 
         closeFirstTabGroupInTabSwitcher(cta);
         assertTrue(
@@ -1259,7 +1232,7 @@ public class TabSwitcherLayoutTest {
 
     private void simulateJpegHasCachedWithDefaultAspectRatio() throws IOException {
         simulateJpegHasCachedWithAspectRatio(
-                TabUtils.getTabThumbnailAspectRatio(
+                TabCardThemeUtil.getTabThumbnailAspectRatio(
                         mActivityTestRule.getActivity(),
                         mActivityTestRule.getActivity().getBrowserControlsManager()));
     }
@@ -1303,7 +1276,7 @@ public class TabSwitcherLayoutTest {
         // Wait until the keyboard is showing.
         KeyboardVisibilityDelegate delegate = cta.getWindowAndroid().getKeyboardDelegate();
         CriteriaHelper.pollUiThread(
-                () -> delegate.isKeyboardShowing(cta.getCompositorViewHolderForTesting()));
+                () -> delegate.isKeyboardObscuring(cta.getCompositorViewHolderForTesting()));
         // Dismiss the tab group visual data dialog.
         dismissAllModalDialogs();
         // Verify that the modal dialog is now hidden.
@@ -1318,7 +1291,7 @@ public class TabSwitcherLayoutTest {
         // Wait until the keyboard is hidden to make sure the edit has taken effect.
         KeyboardVisibilityDelegate delegate = cta.getWindowAndroid().getKeyboardDelegate();
         CriteriaHelper.pollUiThread(
-                () -> !delegate.isKeyboardShowing(cta.getCompositorViewHolderForTesting()));
+                () -> !delegate.isKeyboardObscuring(cta.getCompositorViewHolderForTesting()));
     }
 
     private void verifyFirstCardTitle(String title) {
@@ -1363,6 +1336,49 @@ public class TabSwitcherLayoutTest {
                                                             false)),
                                     drawable.getColor());
                         });
+    }
+
+    @Test
+    @MediumTest
+    public void testPinnedTabGroupUngroupRepro() throws Exception {
+        ChromeTabbedActivity cta = mActivityTestRule.getActivity();
+        prepareTabs(3, 0, null);
+        enterTabSwitcher(cta);
+        verifyTabSwitcherCardCount(cta, 3);
+
+        TabModel tabModel = cta.getTabModelSelector().getCurrentModel();
+        Tab tab0 = ThreadUtils.runOnUiThreadBlocking(() -> tabModel.getTabAt(0));
+        Tab tab1 = ThreadUtils.runOnUiThreadBlocking(() -> tabModel.getTabAt(1));
+        Tab tab2 = ThreadUtils.runOnUiThreadBlocking(() -> tabModel.getTabAt(2));
+
+        // Pin all 3 tabs
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    tabModel.pinTab(tab0.getId(), false);
+                    tabModel.pinTab(tab1.getId(), false);
+                    tabModel.pinTab(tab2.getId(), false);
+                });
+
+        int ancestorId = TabUiTestHelper.getTabSwitcherAncestorId(cta);
+
+        // Group Tab 2 (tab1)
+        ThreadUtils.runOnUiThreadBlocking(() -> tabModel.createSingleTabGroup(tab1));
+
+        // Verify Tab 2 (tab1) moved to index 2 (slot 3 outside pinned range) in TabModel
+        assertEquals(
+                tab1.getId(),
+                (int) ThreadUtils.runOnUiThreadBlocking(() -> tabModel.getTabAt(2).getId()));
+
+        // Click 3rd card (index 2) in Tab Switcher (opens tab group dialog)
+        TabUiTestHelper.clickNthCardFromTabSwitcher(cta, 2);
+        TabUiTestHelper.clickFirstTabInDialog(cta);
+
+        // Tab 2 (tab1) should be selected and active
+        assertEquals(
+                tab1.getId(),
+                (int)
+                        ThreadUtils.runOnUiThreadBlocking(
+                                () -> tabModel.getTabAt(tabModel.index()).getId()));
     }
 
     private void verifyModalDialogShowingAnimationCompleteInTabSwitcher() {
@@ -1431,25 +1447,24 @@ public class TabSwitcherLayoutTest {
                 });
     }
 
-    private @TabGroupColorId int getNextSuggestedColorId(TabGroupModelFilter filter) {
+    private @TabGroupColorId int getNextSuggestedColorId(TabModel tabModel) {
         return ThreadUtils.runOnUiThreadBlocking(
-                () -> TabGroupColorUtils.getNextSuggestedColorId(filter));
+                () -> TabGroupColorUtils.getNextSuggestedColorId(tabModel));
     }
 
     private @TabGroupColorId int getTabGroupColorForTabAt(int index) {
         return ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    TabGroupModelFilter filter = getTabGroupModelFilter();
-                    return filter.getTabGroupColor(
-                            filter.getTabModel().getTabAt(index).getTabGroupId());
+                    TabModel tabModel = getCurrentModel();
+                    return tabModel.getTabGroupColor(tabModel.getTabAt(index).getTabGroupId());
                 });
     }
 
-    private TabGroupModelFilter getTabGroupModelFilter() {
+    private TabModel getCurrentModel() {
         return mActivityTestRule
                 .getActivity()
                 .getTabModelSelectorSupplier()
                 .get()
-                .getCurrentTabGroupModelFilter();
+                .getCurrentModel();
     }
 }

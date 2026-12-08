@@ -19,20 +19,25 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_language_model_create_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_language_model_message_role.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_language_model_prompt_options.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_language_model_sampling_mode.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_typedefs.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_union_languagemodelmessagecontentsequence_string.h"
 #include "third_party/blink/renderer/core/dom/events/event_target.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
 #include "third_party/blink/renderer/core/streams/readable_stream.h"
+#include "third_party/blink/renderer/modules/ai/ai_utils.h"
 #include "third_party/blink/renderer/modules/ai/language_model_params.h"
+#include "third_party/blink/renderer/modules/ai/resolver_with_abort_signal.h"
+#include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
 
 namespace blink {
 
 // The class that represents a `LanguageModel` object.
-class LanguageModel final : public EventTarget, public ExecutionContextClient {
+class MODULES_EXPORT LanguageModel final : public EventTarget,
+                                           public ExecutionContextClient {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
@@ -44,8 +49,11 @@ class LanguageModel final : public EventTarget, public ExecutionContextClient {
       ExecutionContext* execution_context,
       mojo::PendingRemote<mojom::blink::AILanguageModel> pending_remote,
       scoped_refptr<base::SequencedTaskRunner> task_runner,
-      mojom::blink::AILanguageModelInstanceInfoPtr info);
+      mojom::blink::AILanguageModelInstanceInfoPtr info,
+      bool has_context = false);
   ~LanguageModel() override = default;
+
+  bool has_context() const { return has_context_; }
 
   void Trace(Visitor* visitor) const override;
 
@@ -98,6 +106,9 @@ class LanguageModel final : public EventTarget, public ExecutionContextClient {
   double inputUsage() const { return info_->input_usage; }
   uint32_t topK() const { return info_->sampling_params->top_k; }
   float temperature() const { return info_->sampling_params->temperature; }
+  std::optional<V8LanguageModelSamplingMode> samplingMode() const {
+    return ConvertSamplingModeToV8(info_->sampling_mode);
+  }
 
   ScriptPromise<LanguageModel> clone(ScriptState* script_state,
                                      const LanguageModelCloneOptions* options,
@@ -138,11 +149,17 @@ class LanguageModel final : public EventTarget, public ExecutionContextClient {
   // Helper to make AILanguageModelProxy::MeasureInputUsage compatible with
   // ConvertPromptInputsToMojo callback.
   void ExecuteMeasureInputUsage(
-      ScriptPromiseResolver<IDLDouble>* resolver,
-      AbortSignal* signal,
+      ResolverWithAbortSignal<IDLDouble>* resolver,
       Vector<mojom::blink::AILanguageModelPromptPtr> prompts);
 
-  // Validates and processed prompt input and returns the processed constraints.
+  // Validates common prompt input and returns true on success.
+  // Returns false and throws exceptions on failure.
+  bool ValidateInput(ScriptState* script_state,
+                     const V8LanguageModelPrompt* input,
+                     AbortSignal* signal,
+                     ExceptionState& exception_state);
+
+  // Validates and processes prompt input and returns the processed constraints.
   // Returns std::nullopt on failure.
   std::optional<on_device_model::mojom::blink::ResponseConstraintPtr>
   ValidateAndProcessPromptInput(ScriptState* script_state,
@@ -156,6 +173,8 @@ class LanguageModel final : public EventTarget, public ExecutionContextClient {
   blink::mojom::blink::AILanguageModelInstanceInfoPtr info_;
   // Tool calls from the current response, populated by HandleToolCalls.
   Vector<mojom::blink::ToolCallPtr> pending_tool_calls_;
+  // Whether the session has any context, including pending requests.
+  bool has_context_ = false;
 };
 
 }  // namespace blink

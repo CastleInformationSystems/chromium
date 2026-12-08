@@ -16,22 +16,27 @@
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "base/strings/sys_string_conversions.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "chrome/browser/apps/app_shim/app_shim_host_bootstrap_mac.h"
 #include "chrome/browser/apps/app_shim/app_shim_host_mac.h"
-#include "chrome/browser/apps/app_shim/code_signature_mac.h"
 #include "chrome/browser/profiles/avatar_menu.h"
+#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+#include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/mac/app_shim.mojom.h"
 #include "chrome/services/mac_notifications/public/mojom/mac_notifications.mojom.h"
-#include "chrome/test/base/test_browser_window.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/content_settings/core/common/content_settings.h"
 #include "components/prefs/testing_pref_service.h"
 #include "content/public/test/browser_task_environment.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
@@ -39,6 +44,10 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/base_window.h"
+#include "ui/base/mojom/window_show_state.mojom.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace apps {
 
@@ -72,6 +81,10 @@ class MockDelegate : public AppShimManager::Delegate {
                std::vector<chrome::mojom::ApplicationDockMenuItemPtr>(
                    Profile*,
                    const std::string&));
+  MOCK_METHOD(std::optional<ContentSetting>,
+              GetChromeNotificationPermission,
+              (Profile*, const std::string&),
+              (override));
 
   // Conditionally mock LaunchShim. Some tests will execute |launch_callback|
   // with a particular value.
@@ -213,6 +226,7 @@ class TestingAppShimHostBootstrap : public AppShimHostBootstrap {
       delete;
 
   void DoTestLaunch(
+      mojo::Remote<chrome::mojom::AppShimHost>& mojo_host,
       chrome::mojom::AppShimLaunchType launch_type,
       const std::vector<base::FilePath>& files,
       const std::vector<GURL>& urls,
@@ -220,7 +234,6 @@ class TestingAppShimHostBootstrap : public AppShimHostBootstrap {
       mojo::PendingReceiver<
           mac_notifications::mojom::MacNotificationActionHandler>
           notification_action_handler) {
-    mojo::Remote<chrome::mojom::AppShimHost> host;
     auto app_shim_info = chrome::mojom::AppShimInfo::New();
     app_shim_info->profile_path = profile_path_;
     app_shim_info->app_id = app_id_;
@@ -234,7 +247,7 @@ class TestingAppShimHostBootstrap : public AppShimHostBootstrap {
     app_shim_info->notification_action_handler =
         std::move(notification_action_handler);
     OnShimConnected(
-        host.BindNewPipeAndPassReceiver(), std::move(app_shim_info),
+        mojo_host.BindNewPipeAndPassReceiver(), std::move(app_shim_info),
         base::BindOnce(&TestingAppShimHostBootstrap::DoTestLaunchDone,
                        launch_result_));
   }
@@ -257,6 +270,7 @@ class TestingAppShimHostBootstrap : public AppShimHostBootstrap {
   const base::FilePath profile_path_;
   const std::string app_id_;
   const bool is_from_bookmark_;
+
   // Note that |launch_result_| is optional so that we can track whether or not
   // the callback to set it has arrived.
   raw_ptr<std::optional<chrome::mojom::AppShimLaunchResult>> launch_result_ =
@@ -284,8 +298,12 @@ class TestAppShim : public chrome::mojom::AppShim,
       mojo::PendingAssociatedReceiver<remote_cocoa::mojom::Application>
           receiver) override {}
   void CreateCommandDispatcherForWidget(uint64_t widget_id) override {}
-  void SetBadgeLabel(const std::string& badge_label) override {
+  void SetBadgeLabel(const std::string& badge_label,
+                     SetBadgeLabelCallback callback) override {
     badge_label_ = badge_label;
+    if (badge_result_.has_value()) {
+      std::move(callback).Run(*badge_result_);
+    }
   }
   void SetUserAttention(
       chrome::mojom::AppShimAttentionType attention_type) override {}
@@ -307,6 +325,9 @@ class TestAppShim : public chrome::mojom::AppShim,
       RequestNotificationPermissionCallback callback) override {
     request_notification_permission_callback_.SetValue(std::move(callback));
   }
+  void SynchronizeNotificationPermissionStatus() override {
+    synchronize_notification_permission_count_++;
+  }
   void BindChildHistogramFetcherFactory(
       mojo::PendingReceiver<metrics::mojom::ChildHistogramFetcherFactory>
           receiver) override {}
@@ -322,10 +343,13 @@ class TestAppShim : public chrome::mojom::AppShim,
   std::vector<chrome::mojom::ProfileMenuItemPtr> profile_menu_items_;
   std::vector<chrome::mojom::ApplicationDockMenuItemPtr> dock_menu_items_;
   std::string badge_label_;
+  std::optional<chrome::mojom::AppShimBadgeResult> badge_result_ =
+      chrome::mojom::AppShimBadgeResult::kSuccess;
   mojo::Receiver<mac_notifications::mojom::MacNotificationProvider>
       notification_provider_receiver_{this};
   base::test::TestFuture<RequestNotificationPermissionCallback>
       request_notification_permission_callback_;
+  int synchronize_notification_permission_count_ = 0;
 };
 
 class TestHost : public AppShimHost {
@@ -375,9 +399,46 @@ class TestHost : public AppShimHost {
   base::WeakPtrFactory<TestHost> test_weak_factory_;
 };
 
+class MockAppBrowserController : public web_app::AppBrowserController {
+ public:
+  MockAppBrowserController(MockBrowserWindowInterface* browser,
+                           webapps::AppId app_id)
+      : web_app::AppBrowserController(ConfigureAppBrowser(browser),
+                                      std::move(app_id)) {
+    ON_CALL(*this, HasMinimalUiButtons).WillByDefault(testing::Return(false));
+    ON_CALL(*this, GetAppShortName).WillByDefault(testing::Return(u""));
+    ON_CALL(*this, GetAppStartUrl)
+        .WillByDefault(testing::ReturnRef(GURL::EmptyGURL()));
+    ON_CALL(*this, IsUrlInAppScope).WillByDefault(testing::Return(false));
+    ON_CALL(*this, CanUserUninstall).WillByDefault(testing::Return(false));
+    ON_CALL(*this, IsInstalled).WillByDefault(testing::Return(true));
+  }
+
+  MOCK_METHOD(bool, HasMinimalUiButtons, (), (const, override));
+  MOCK_METHOD(ui::ImageModel, GetWindowAppIcon, (), (const, override));
+  MOCK_METHOD(ui::ImageModel, GetWindowIcon, (), (const, override));
+  MOCK_METHOD(std::u16string, GetAppShortName, (), (const, override));
+  MOCK_METHOD(std::u16string, GetFormattedUrlOrigin, (), (const, override));
+  MOCK_METHOD(const GURL&, GetAppStartUrl, (), (const, override));
+  MOCK_METHOD(bool, IsUrlInAppScope, (const GURL& url), (const, override));
+  MOCK_METHOD(bool, CanUserUninstall, (), (const, override));
+  MOCK_METHOD(bool, IsInstalled, (), (const, override));
+
+ private:
+  static MockBrowserWindowInterface* ConfigureAppBrowser(
+      MockBrowserWindowInterface* browser) {
+    ON_CALL(*browser, GetType())
+        .WillByDefault(testing::Return(BrowserWindowInterface::TYPE_APP));
+    return browser;
+  }
+};
+
 class AppShimManagerTest : public testing::Test {
  protected:
-  AppShimManagerTest() = default;
+  explicit AppShimManagerTest(
+      base::test::TaskEnvironment::TimeSource time_source =
+          base::test::TaskEnvironment::TimeSource::DEFAULT)
+      : task_environment_(time_source) {}
   AppShimManagerTest(const AppShimManagerTest&) = delete;
   AppShimManagerTest& operator=(const AppShimManagerTest&) = delete;
   ~AppShimManagerTest() override = default;
@@ -432,16 +493,16 @@ class AppShimManagerTest : public testing::Test {
                                          &bootstrap_aa_thethird_result_))
             ->GetWeakPtr();
 
-    host_aa_unique_ = std::make_unique<TestHost>(profile_path_a_, kTestAppIdA,
+    host_aa_unique_ = std::make_unique<TestHost>(base::FilePath(), kTestAppIdA,
                                                  manager_.get());
     host_ab_unique_ = std::make_unique<TestHost>(profile_path_a_, kTestAppIdB,
                                                  manager_.get());
-    host_ba_unique_ = std::make_unique<TestHost>(profile_path_b_, kTestAppIdA,
+    host_ba_unique_ = std::make_unique<TestHost>(base::FilePath(), kTestAppIdA,
                                                  manager_.get());
     host_bb_unique_ = std::make_unique<TestHost>(profile_path_b_, kTestAppIdB,
                                                  manager_.get());
     host_aa_duplicate_unique_ = std::make_unique<TestHost>(
-        profile_path_a_, kTestAppIdA, manager_.get());
+        base::FilePath(), kTestAppIdA, manager_.get());
 
     host_aa_ = host_aa_unique_->GetWeakPtr();
     host_ab_ = host_ab_unique_->GetWeakPtr();
@@ -457,6 +518,8 @@ class AppShimManagerTest : public testing::Test {
 
     EXPECT_CALL(*delegate_, AppUsesRemoteCocoa(_, _))
         .WillRepeatedly(Return(true));
+    EXPECT_CALL(*delegate_, GetChromeNotificationPermission(_, _))
+        .WillRepeatedly(Return(std::nullopt));
 
     {
       auto item_a = chrome::mojom::ProfileMenuItem::New();
@@ -502,6 +565,8 @@ class AppShimManagerTest : public testing::Test {
   }
 
   void TearDown() override {
+    mojo_hosts_.clear();
+
     host_aa_unique_.reset();
     host_ab_unique_.reset();
     host_ba_unique_.reset();
@@ -542,8 +607,11 @@ class AppShimManagerTest : public testing::Test {
     if (host) {
       manager_->SetHostForCreate(std::move(host));
     }
-    bootstrap->DoTestLaunch(launch_type, files, urls, login_item_restore_state,
+    mojo::Remote<chrome::mojom::AppShimHost> mojo_host;
+    bootstrap->DoTestLaunch(mojo_host, launch_type, files, urls,
+                            login_item_restore_state,
                             std::move(notification_action_handler));
+    mojo_hosts_.push_back(std::move(mojo_host));
   }
 
   void NormalLaunch(base::WeakPtr<TestingAppShimHostBootstrap> bootstrap,
@@ -640,6 +708,8 @@ class AppShimManagerTest : public testing::Test {
   base::WeakPtr<TestHost> host_ba_;
   base::WeakPtr<TestHost> host_bb_;
 
+  std::vector<mojo::Remote<chrome::mojom::AppShimHost>> mojo_hosts_;
+
   base::test::ScopedFeatureList scoped_feature_list_;
 
  private:
@@ -677,6 +747,20 @@ TEST_F(AppShimManagerTest, LaunchProfileIsLocked) {
             *bootstrap_aa_result_);
 }
 
+TEST_F(AppShimManagerTest, LaunchInvalidAppIdRejected) {
+  std::optional<chrome::mojom::AppShimLaunchResult> launch_result;
+  base::WeakPtr<TestingAppShimHostBootstrap> bootstrap =
+      (new TestingAppShimHostBootstrap(profile_path_a_, "not_a_valid_crx_id",
+                                       /*is_from_bookmark=*/true,
+                                       &launch_result))
+          ->GetWeakPtr();
+  EXPECT_CALL(*delegate_, LaunchApp(_, _, _, _, _, _, _)).Times(0);
+  NormalLaunch(bootstrap, nullptr);
+  EXPECT_EQ(chrome::mojom::AppShimLaunchResult::kFailedValidation,
+            launch_result);
+  EXPECT_FALSE(bootstrap);
+}
+
 TEST_F(AppShimManagerTest, LaunchAppNotFound) {
   // App not found.
   EXPECT_CALL(*delegate_, AppIsInstalled(&profile_a_, kTestAppIdA))
@@ -697,6 +781,37 @@ TEST_F(AppShimManagerTest, LaunchAppNotEnabled) {
   EXPECT_CALL(*delegate_, EnableExtension(&profile_a_, kTestAppIdA, _))
       .WillOnce(RunOnceCallback<2>());
   NormalLaunch(bootstrap_aa_, std::move(host_aa_unique_));
+}
+
+// Regression test for crbug.com/513128608.
+TEST_F(AppShimManagerTest, DisallowedProtocolCancelsLaunchReentrancy) {
+  // OnAppDeactivated -> apps_.empty() -> MaybeTerminate(). Mock it as a no-op.
+  EXPECT_CALL(*manager_, MaybeTerminate()).Times(testing::AnyNumber());
+
+  // When the delegate's LaunchApp is invoked (synchronously, from inside
+  // LoadAndLaunchApp_OnProfilesAndAppReady), simulate the production
+  // disallowed-protocol fast-path: synchronously call OnAppLaunchCancelled,
+  // which frees the just-created ProfileState before control returns to the
+  // caller that still holds a bare pointer to it.
+  EXPECT_CALL(*delegate_, LaunchApp(&profile_a_, kTestAppIdA, _, _, _, _, _))
+      .WillOnce(WithArgs<6>([this](base::OnceClosure finished) {
+        // Mirrors the following flow: cancel app launch ->
+        // AppShimManager::Get()->OnAppLaunchCancelled()
+        manager_->OnAppLaunchCancelled(&profile_a_, kTestAppIdA);
+        std::move(finished).Run();
+      }));
+
+  // Launch with a non-empty `urls` vector so params.HasFilesOrURLs() is true
+  // and delegate_->LaunchApp is called from
+  // LoadAndLaunchApp_LaunchIfAppropriate.
+  //
+  // ASAN: heap-use-after-free fires inside this call at
+  // OnShimProcessConnectedAndAllLaunchesDone -> profile_state->GetHost().
+  DoShimLaunch(bootstrap_aa_, std::move(host_aa_unique_),
+               chrome::mojom::AppShimLaunchType::kNormal,
+               /*files=*/std::vector<base::FilePath>(),
+               /*urls=*/std::vector<GURL>{GURL("web+evil://x")},
+               chrome::mojom::AppShimLoginItemRestoreState::kNone);
 }
 
 TEST_F(AppShimManagerTest, LaunchAndCloseShim) {
@@ -785,8 +900,9 @@ TEST_F(AppShimManagerTest, AppLaunchCancelled) {
   EXPECT_EQ(host_bb_.get(), manager_->FindHost(&profile_b_, kTestAppIdB));
   EXPECT_CALL(*manager_, MaybeTerminate()).WillOnce(Return());
   manager_->OnAppLaunchCancelled(&profile_b_, kTestAppIdB);
-  EXPECT_FALSE(manager_->FindHost(&profile_b_, kTestAppIdB));
-  EXPECT_EQ(host_bb_.get(), nullptr);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return !host_bb_ && !manager_->FindHost(&profile_b_, kTestAppIdB);
+  }));
 
   // Validate that if a browser is registered during a launch
   // that OnAppLaunchCancelled is an no-op
@@ -794,13 +910,13 @@ TEST_F(AppShimManagerTest, AppLaunchCancelled) {
   EXPECT_EQ(host_aa_.get(), manager_->FindHost(&profile_a_, kTestAppIdA));
 
   // Notify manager that a new browser has been associated with the app.
-  auto browser_window = std::make_unique<TestBrowserWindow>();
-  std::string app_name = web_app::GenerateApplicationNameFromAppId(kTestAppIdA);
-  Browser::CreateParams params = Browser::CreateParams::CreateForApp(
-      app_name, true, browser_window->GetBounds(), &profile_a_, true);
-  params.window = browser_window.release();
-  auto browser = Browser::DeprecatedCreateOwnedForTesting(params);
-  manager_->OnBrowserAdded(browser.get());
+  auto mock_browser = std::make_unique<MockBrowserWindowInterface>();
+  EXPECT_CALL(*mock_browser, GetProfile()).WillRepeatedly(Return(&profile_a_));
+  ui::UnownedUserDataHost user_data_host;
+  ON_CALL(testing::Const(*mock_browser), GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(user_data_host));
+  MockAppBrowserController controller(mock_browser.get(), kTestAppIdA);
+  manager_->OnBrowserCreated(mock_browser.get());
 
   // Validate that OnAppLaunchCancelled does not close the app,
   // and that the state is still valid.
@@ -810,8 +926,10 @@ TEST_F(AppShimManagerTest, AppLaunchCancelled) {
 
   // Removing the browser should close the app.
   EXPECT_CALL(*manager_, MaybeTerminate()).WillOnce(Return());
-  manager_->OnBrowserRemoved(browser.get());
-  EXPECT_EQ(host_aa_.get(), manager_->FindHost(&profile_a_, kTestAppIdA));
+  manager_->OnBrowserClosed(mock_browser.get());
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return !host_aa_ && !manager_->FindHost(&profile_a_, kTestAppIdA);
+  }));
 }
 
 TEST_F(AppShimManagerTest, AppLifetime) {
@@ -1002,6 +1120,27 @@ TEST_F(AppShimManagerTest, FailToLaunch) {
   EXPECT_NE(nullptr, host_aa_.get());
   std::move(launch_callback).Run(base::Process());
   EXPECT_EQ(nullptr, host_aa_.get());
+}
+
+TEST_F(AppShimManagerTest, DontLaunchShimWhileShuttingDown) {
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_a_);
+  TestingBrowserProcess::GetGlobal()->SetShuttingDown(true);
+
+  // Neither the initial launch nor the retry that recreates the shim should
+  // launch a shim process while the browser is shutting down.
+  EXPECT_CALL(*delegate_, DoLaunchShim(_, _, _, _)).Times(0);
+  manager_->SetHostForCreate(std::move(host_aa_unique_));
+  manager_->OnAppActivated(&profile_a_, kTestAppIdA);
+
+  // The launch failure is reported asynchronously.
+  EXPECT_EQ(host_aa_.get(), manager_->FindHost(&profile_a_, kTestAppIdA));
+
+  // Once both launch attempts have failed, the host gives up and is deleted.
+  EXPECT_CALL(*manager_, MaybeTerminate()).WillOnce(Return());
+  EXPECT_TRUE(base::test::RunUntil([&] { return !host_aa_; }));
+
+  TestingBrowserProcess::GetGlobal()->SetShuttingDown(false);
 }
 
 TEST_F(AppShimManagerTest, FailToConnect) {
@@ -1232,9 +1371,7 @@ TEST_F(AppShimManagerTest, NotificationAction) {
   };
 
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // Use SetAppCanCreateHost to simulate the case where there isn't already a
   // loaded profile.
@@ -1296,19 +1433,21 @@ TEST_F(AppShimManagerTest, LoadProfile) {
 // Tests that calls to OnShimFocus, OnShimHide correctly handle a null extension
 // being provided by the extension system.
 TEST_F(AppShimManagerTest, ExtensionUninstalled) {
-  LaunchAndActivate(bootstrap_aa_, std::move(host_aa_unique_), &profile_a_);
+  LaunchAndActivate(bootstrap_ab_, std::move(host_ab_unique_), &profile_a_);
 
-  ShimNormalFocus(host_aa_.get());
-  EXPECT_NE(nullptr, host_aa_.get());
+  EXPECT_CALL(*delegate_, ShowAppWindows(&profile_a_, kTestAppIdB))
+      .WillRepeatedly(Return(false));
+  ShimNormalFocus(host_ab_.get());
+  EXPECT_NE(nullptr, host_ab_.get());
 
   // Set up the mock to return a null extension, as if it were uninstalled.
-  EXPECT_CALL(*delegate_, AppIsInstalled(&profile_a_, kTestAppIdA))
+  EXPECT_CALL(*delegate_, AppIsInstalled(&profile_a_, kTestAppIdB))
       .WillRepeatedly(Return(false));
 
   // Trying to focus will do nothing -- the shim will have to be closed by
   // the user manually.
-  ShimNormalFocus(host_aa_.get());
-  EXPECT_NE(nullptr, host_aa_.get());
+  ShimNormalFocus(host_ab_.get());
+  EXPECT_NE(nullptr, host_ab_.get());
 }
 
 TEST_F(AppShimManagerTest, PreExistingHost) {
@@ -1463,11 +1602,40 @@ TEST_F(AppShimManagerTest, MultiProfileSelectMenu) {
 }
 
 namespace {
-// A helper that records when Show is called on a BrowserWindow to verify
+// A helper that records when Show is called on a BaseWindow to verify
 // activation of existing browser windows.
-class TestBrowserWindowShow : public TestBrowserWindow {
+class TestBaseWindowShow final : public ui::BaseWindow {
  public:
+  ~TestBaseWindowShow() = default;
+
+  bool IsActive() const override { return false; }
+  bool IsMaximized() const override { return false; }
+  bool IsMinimized() const override { return false; }
+  bool IsFullscreen() const override { return false; }
+  gfx::NativeWindow GetNativeWindow() const override {
+    return gfx::NativeWindow();
+  }
+  gfx::Rect GetRestoredBounds() const override { return gfx::Rect(); }
+  ui::mojom::WindowShowState GetRestoredState() const override {
+    return ui::mojom::WindowShowState::kDefault;
+  }
+  gfx::Rect GetBounds() const override { return gfx::Rect(); }
   void Show() override { did_show = true; }
+  void Hide() override {}
+  bool IsVisible() const override { return false; }
+  void ShowInactive() override {}
+  void Close() override {}
+  void Activate() override {}
+  void Deactivate() override {}
+  void Maximize() override {}
+  void Minimize() override {}
+  void Restore() override {}
+  void SetBounds(const gfx::Rect& bounds) override {}
+  void FlashFrame(bool flash) override {}
+  ui::ZOrderLevel GetZOrderLevel() const override {
+    return ui::ZOrderLevel::kNormal;
+  }
+  void SetZOrderLevel(ui::ZOrderLevel order) override {}
 
   bool did_show = false;
 };
@@ -1499,14 +1667,18 @@ TEST_F(AppShimManagerTest, MultiProfileSelectMenu_ShowsBrowser) {
   EXPECT_TRUE(terminated_callback);
 
   // Notify manager that a new browser has been associated with the app.
-  auto browser_window_a = std::make_unique<TestBrowserWindowShow>();
-  TestBrowserWindowShow* browser_window_a_ptr = browser_window_a.get();
-  std::string app_name = web_app::GenerateApplicationNameFromAppId(kTestAppIdA);
-  Browser::CreateParams params_a = Browser::CreateParams::CreateForApp(
-      app_name, true, browser_window_a->GetBounds(), &profile_a_, true);
-  params_a.window = browser_window_a.release();
-  auto browser_a = Browser::DeprecatedCreateOwnedForTesting(params_a);
-  manager_->OnBrowserAdded(browser_a.get());
+  auto browser_window_a = std::make_unique<TestBaseWindowShow>();
+  TestBaseWindowShow* browser_window_a_ptr = browser_window_a.get();
+  auto mock_browser_a = std::make_unique<MockBrowserWindowInterface>();
+  EXPECT_CALL(*mock_browser_a, GetProfile())
+      .WillRepeatedly(Return(&profile_a_));
+  EXPECT_CALL(*mock_browser_a, GetWindow())
+      .WillRepeatedly(Return(browser_window_a.get()));
+  ui::UnownedUserDataHost user_data_host_a;
+  ON_CALL(testing::Const(*mock_browser_a), GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(user_data_host_a));
+  MockAppBrowserController controller_a(mock_browser_a.get(), kTestAppIdA);
+  manager_->OnBrowserCreated(mock_browser_a.get());
 
   // Select profile B from the menu. This should request that the app be
   // launched.
@@ -1518,13 +1690,18 @@ TEST_F(AppShimManagerTest, MultiProfileSelectMenu_ShowsBrowser) {
   manager_->OnAppActivated(&profile_b_, kTestAppIdA);
 
   // Notify manager that a new browser has been associated with the app.
-  auto browser_window_b = std::make_unique<TestBrowserWindowShow>();
-  TestBrowserWindowShow* browser_window_b_ptr = browser_window_b.get();
-  Browser::CreateParams params_b = Browser::CreateParams::CreateForApp(
-      app_name, true, browser_window_b->GetBounds(), &profile_b_, true);
-  params_b.window = browser_window_b.release();
-  auto browser_b = Browser::DeprecatedCreateOwnedForTesting(params_b);
-  manager_->OnBrowserAdded(browser_b.get());
+  auto browser_window_b = std::make_unique<TestBaseWindowShow>();
+  TestBaseWindowShow* browser_window_b_ptr = browser_window_b.get();
+  auto mock_browser_b = std::make_unique<MockBrowserWindowInterface>();
+  EXPECT_CALL(*mock_browser_b, GetProfile())
+      .WillRepeatedly(Return(&profile_b_));
+  EXPECT_CALL(*mock_browser_b, GetWindow())
+      .WillRepeatedly(Return(browser_window_b.get()));
+  ui::UnownedUserDataHost user_data_host_b;
+  ON_CALL(testing::Const(*mock_browser_b), GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(user_data_host_b));
+  MockAppBrowserController controller_b(mock_browser_b.get(), kTestAppIdA);
+  manager_->OnBrowserCreated(mock_browser_b.get());
 
   EXPECT_FALSE(browser_window_a_ptr->did_show);
   EXPECT_FALSE(browser_window_b_ptr->did_show);
@@ -1787,6 +1964,9 @@ TEST_F(AppShimManagerTest, FindProfileFromURL) {
 }
 
 TEST_F(AppShimManagerTest, UpdateAppBadge) {
+  scoped_feature_list_.InitWithFeatures(
+      {features::kAppShimNotificationAttribution}, {});
+
   // Set this app to be installed for profile A and B.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
                                                    profile_path_a_);
@@ -1805,11 +1985,16 @@ TEST_F(AppShimManagerTest, UpdateAppBadge) {
   EXPECT_EQ(host_aa_.get(), manager_->FindHost(&profile_b_, kTestAppIdA));
 
   // And update the badge in either profile, verifying that the combined value
-  // is reflected.
+  // is reflected and metrics are recorded when setting (but not clearing) a
+  // badge.
+  base::HistogramTester histogram_tester;
   EXPECT_EQ("", host_aa_->test_app_shim_->badge_label_);
   manager_->UpdateAppBadge(&profile_a_, kTestAppIdA,
                            badging::BadgeManager::BadgeValue(4));
   EXPECT_EQ("4", host_aa_->test_app_shim_->badge_label_);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult",
+      chrome::mojom::AppShimBadgeResult::kSuccess, 1);
   manager_->UpdateAppBadge(&profile_b_, kTestAppIdA,
                            badging::BadgeManager::BadgeValue(3));
   EXPECT_EQ("7", host_aa_->test_app_shim_->badge_label_);
@@ -1819,10 +2004,44 @@ TEST_F(AppShimManagerTest, UpdateAppBadge) {
   manager_->UpdateAppBadge(&profile_b_, kTestAppIdA,
                            badging::BadgeManager::BadgeValue());
   EXPECT_EQ("•", host_aa_->test_app_shim_->badge_label_);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult",
+      chrome::mojom::AppShimBadgeResult::kSuccess, 4);
   manager_->UpdateAppBadge(&profile_a_, kTestAppIdA, std::nullopt);
   EXPECT_EQ("•", host_aa_->test_app_shim_->badge_label_);
   manager_->UpdateAppBadge(&profile_b_, kTestAppIdA, std::nullopt);
   EXPECT_EQ("", host_aa_->test_app_shim_->badge_label_);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult",
+      chrome::mojom::AppShimBadgeResult::kSuccess, 4);
+
+  host_aa_->test_app_shim_->badge_result_ =
+      chrome::mojom::AppShimBadgeResult::kBlockedByOSPermission;
+  manager_->UpdateAppBadge(&profile_a_, kTestAppIdA,
+                           badging::BadgeManager::BadgeValue(1));
+  EXPECT_EQ("1", host_aa_->test_app_shim_->badge_label_);
+  histogram_tester.ExpectBucketCount(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult",
+      chrome::mojom::AppShimBadgeResult::kBlockedByOSPermission, 1);
+
+  host_aa_->test_app_shim_->badge_result_ =
+      chrome::mojom::AppShimBadgeResult::kNoPermissionService;
+  manager_->UpdateAppBadge(&profile_a_, kTestAppIdA,
+                           badging::BadgeManager::BadgeValue(2));
+  EXPECT_EQ("2", host_aa_->test_app_shim_->badge_label_);
+  histogram_tester.ExpectBucketCount(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult",
+      chrome::mojom::AppShimBadgeResult::kNoPermissionService, 1);
+
+  host_aa_->test_app_shim_->badge_result_ = std::nullopt;
+  manager_->UpdateAppBadge(&profile_a_, kTestAppIdA,
+                           badging::BadgeManager::BadgeValue(3));
+  EXPECT_EQ("3", host_aa_->test_app_shim_->badge_label_);
+  histogram_tester.ExpectBucketCount(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult",
+      chrome::mojom::AppShimBadgeResult::kNoResponse, 1);
+  histogram_tester.ExpectTotalCount(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult", 7);
 }
 
 TEST_F(AppShimManagerTest, UpdateApplicationDockMenu) {
@@ -1889,25 +2108,22 @@ TEST_F(AppShimManagerTest, UpdateApplicationDockMenu) {
   // Validate no application dock menu items have been set yet.
   ValidateDockMenuItems(nullptr, 0);
 
-  // Create browser objects that can be passed via OnBrowserSetLastActive.
-  std::string app_name = web_app::GenerateApplicationNameFromAppId(kTestAppIdA);
-  std::unique_ptr<Browser> browser_profile_a, browser_profile_b;
+  // Create mock browser objects that can be passed via OnBrowserActivated.
+  auto browser_profile_a = std::make_unique<MockBrowserWindowInterface>();
+  EXPECT_CALL(*browser_profile_a, GetProfile())
+      .WillRepeatedly(Return(&profile_a_));
+  ui::UnownedUserDataHost user_data_host_a;
+  ON_CALL(testing::Const(*browser_profile_a), GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(user_data_host_a));
+  MockAppBrowserController controller_a(browser_profile_a.get(), kTestAppIdA);
 
-  {
-    auto browser_window_a = std::make_unique<TestBrowserWindow>();
-    Browser::CreateParams params = Browser::CreateParams::CreateForApp(
-        app_name, true, browser_window_a->GetBounds(), &profile_a_, true);
-    params.window = browser_window_a.release();
-    browser_profile_a = Browser::DeprecatedCreateOwnedForTesting(params);
-  }
-
-  {
-    auto browser_window_b = std::make_unique<TestBrowserWindow>();
-    Browser::CreateParams params = Browser::CreateParams::CreateForApp(
-        app_name, true, browser_window_b->GetBounds(), &profile_b_, true);
-    params.window = browser_window_b.release();
-    browser_profile_b = Browser::DeprecatedCreateOwnedForTesting(params);
-  }
+  auto browser_profile_b = std::make_unique<MockBrowserWindowInterface>();
+  EXPECT_CALL(*browser_profile_b, GetProfile())
+      .WillRepeatedly(Return(&profile_b_));
+  ui::UnownedUserDataHost user_data_host_b;
+  ON_CALL(testing::Const(*browser_profile_b), GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(user_data_host_b));
+  MockAppBrowserController controller_b(browser_profile_b.get(), kTestAppIdA);
 
   // Set profile A browser as last active, and validate the application dock
   // menu items.
@@ -1916,7 +2132,7 @@ TEST_F(AppShimManagerTest, UpdateApplicationDockMenu) {
       .WillOnce(Return(testing::ByMove(
           MakeDockMenuItems(menu_items_profile_a, kNumMenuItemsForProfileA))));
 
-  manager_->OnBrowserSetLastActive(browser_profile_a.get());
+  manager_->OnBrowserActivated(browser_profile_a.get());
   ValidateDockMenuItems(menu_items_profile_a, kNumMenuItemsForProfileA);
 
   // Set profile B browser as last active, and validate the application dock
@@ -1926,94 +2142,13 @@ TEST_F(AppShimManagerTest, UpdateApplicationDockMenu) {
       .WillOnce(Return(testing::ByMove(
           MakeDockMenuItems(menu_items_profile_b, kNumMenuItemsForProfileB))));
 
-  manager_->OnBrowserSetLastActive(browser_profile_b.get());
+  manager_->OnBrowserActivated(browser_profile_b.get());
   ValidateDockMenuItems(menu_items_profile_b, kNumMenuItemsForProfileB);
-}
-
-TEST_F(AppShimManagerTest,
-       BuildAppShimRequirementStringFromFrameworkRequirementStringTest) {
-  EXPECT_TRUE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("identifier \"com.google.Chrome.framework\" and certificate "
-                "leaf = H\"c9a99324ca3fcb23dbcc36bd5fd4f9753305130a\"")));
-  EXPECT_TRUE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("identifier \"com.google.Chrome.framework\" and certificate "
-                "leaf[subject.OU] = \"42HXZ8M8AV\"")));
-
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR(
-              "cdhash H\"daa66a31aeb85125bd2459bebf548b2dff5ee83b\" or cdhash "
-              "H\"a8e5300bf9223510fc5b107b23de0d12f419acac\"")));
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("identifier \"com.google.Chrome.framework\"")));
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("identifier")));
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("malformed")));
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("")));
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("\"\"\"")));
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("\"\"")));
-  EXPECT_FALSE(
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("\"")));
-
-  // Crafted to pass all our requirement checks but fail
-  // SecRequirementCreateWithString().
-  base::apple::ScopedCFTypeRef<CFStringRef> requirement_string =
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("identifier \"com.google.Chrome.framework\" and fail here"));
-  EXPECT_TRUE(requirement_string);
-  EXPECT_FALSE(apps::RequirementFromString(requirement_string.get()));
-  // Missing quote in the post "identifier" portion which is caught by
-  // SecRequirementCreateWithString().
-  requirement_string =
-      manager_->BuildAppShimRequirementStringFromFrameworkRequirementString(
-          CFSTR("identifier \"com.google.Chrome.framework\" and certificate "
-                "leaf = Hc9a99324ca3fcb23dbcc36bd5fd4f9753305130a\""));
-  EXPECT_TRUE(requirement_string);
-  EXPECT_FALSE(apps::RequirementFromString(requirement_string.get()));
-
-  CFStringRef framework_req_string = CFSTR(
-      "identifier \"com.google.Chrome.framework\" and anchor "
-      "apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* "
-      "exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] "
-      "/* exists */ and certificate leaf[subject.OU] = EQHXZ8M8AV");
-  base::apple::ScopedCFTypeRef<SecRequirementRef> got_req(
-      apps::RequirementFromString(
-          manager_
-              ->BuildAppShimRequirementStringFromFrameworkRequirementString(
-                  framework_req_string)
-              .get()));
-  ASSERT_TRUE(got_req);
-  base::apple::ScopedCFTypeRef<CFStringRef> got_req_string;
-  ASSERT_EQ(SecRequirementCopyString(got_req.get(), kSecCSDefaultFlags,
-                                     got_req_string.InitializeInto()),
-            errSecSuccess);
-  CFStringRef want_req_string = CFSTR(
-      "identifier \"app_mode_loader\" and anchor "
-      "apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* "
-      "exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] "
-      "/* exists */ and certificate leaf[subject.OU] = EQHXZ8M8AV");
-  EXPECT_EQ(base::SysCFStringRefToUTF8(got_req_string.get()),
-            base::SysCFStringRefToUTF8(want_req_string));
 }
 
 TEST_F(AppShimManagerTest, LaunchNotificationProviderWithAppRunning) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // This app is installed for profile A throughout this test.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2029,6 +2164,7 @@ TEST_F(AppShimManagerTest, LaunchNotificationProviderWithAppRunning) {
   EXPECT_EQ(host_aa_.get(), manager_->FindHost(&profile_a_, kTestAppIdA));
 
   // Connect to its notification provider.
+  base::HistogramTester histogram_tester;
   mojo::Remote<mac_notifications::mojom::MacNotificationProvider> provider =
       manager_->LaunchNotificationProvider(kTestAppIdA);
   EXPECT_TRUE(provider.is_bound());
@@ -2036,13 +2172,14 @@ TEST_F(AppShimManagerTest, LaunchNotificationProviderWithAppRunning) {
       host_aa_->test_app_shim_->notification_provider_receiver_.is_bound());
   provider.FlushForTesting();
   EXPECT_TRUE(provider.is_connected());
+  histogram_tester.ExpectUniqueSample(
+      "Apps.AppShim.NotificationProvider.Outcome",
+      AppShimManager::NotificationProviderOutcome::kBoundToExistingHost, 1);
 }
 
 TEST_F(AppShimManagerTest, LaunchNotificationProviderWithoutAppRunning) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // This app is installed for profile A throughout this test.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2056,6 +2193,7 @@ TEST_F(AppShimManagerTest, LaunchNotificationProviderWithoutAppRunning) {
                            web_app::LaunchShimUpdateBehavior::kDoNotRecreate,
                            web_app::ShimLaunchMode::kBackground));
 
+  base::HistogramTester histogram_tester;
   mojo::Remote<mac_notifications::mojom::MacNotificationProvider> provider =
       manager_->LaunchNotificationProvider(kTestAppIdA);
   EXPECT_TRUE(provider.is_bound());
@@ -2063,17 +2201,19 @@ TEST_F(AppShimManagerTest, LaunchNotificationProviderWithoutAppRunning) {
       host_aa_->test_app_shim_->notification_provider_receiver_.is_bound());
   provider.FlushForTesting();
   EXPECT_TRUE(provider.is_connected());
+  histogram_tester.ExpectUniqueSample(
+      "Apps.AppShim.NotificationProvider.Outcome",
+      AppShimManager::NotificationProviderOutcome::kLaunchedNewShim, 1);
 }
 
 TEST_F(AppShimManagerTest, LaunchNotificationProviderWithAppNotInstalled) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   EXPECT_CALL(*manager_, ProfileForBackgroundShimLaunch(kTestAppIdA))
       .WillOnce(Return(nullptr));
 
+  base::HistogramTester histogram_tester;
   mojo::Remote<mac_notifications::mojom::MacNotificationProvider> provider =
       manager_->LaunchNotificationProvider(kTestAppIdA);
   // AppShimManager binds `provider` to a dummy implementation if an app can't
@@ -2081,6 +2221,11 @@ TEST_F(AppShimManagerTest, LaunchNotificationProviderWithAppNotInstalled) {
   EXPECT_TRUE(provider.is_bound());
   provider.FlushForTesting();
   EXPECT_TRUE(provider.is_connected());
+  histogram_tester.ExpectUniqueSample(
+      "Apps.AppShim.NotificationProvider.Outcome",
+      AppShimManager::NotificationProviderOutcome::
+          kNoProfileForBackgroundLaunch,
+      1);
 
   // Attempting to bind a notification service on the dummy provider should
   // immediately disconnect.
@@ -2095,11 +2240,33 @@ TEST_F(AppShimManagerTest, LaunchNotificationProviderWithAppNotInstalled) {
   EXPECT_TRUE(provider.is_connected());
 }
 
+TEST_F(AppShimManagerTest, LaunchNotificationProviderWhileShuttingDown) {
+  scoped_feature_list_.InitWithFeatures(
+      {features::kAppShimNotificationAttribution}, {});
+
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_a_);
+  TestingBrowserProcess::GetGlobal()->SetShuttingDown(true);
+
+  // No app shim should be launched in the background while the browser is
+  // shutting down.
+  EXPECT_CALL(*manager_, ProfileForBackgroundShimLaunch(_)).Times(0);
+  EXPECT_CALL(*delegate_, DoLaunchShim(_, _, _, _)).Times(0);
+
+  mojo::Remote<mac_notifications::mojom::MacNotificationProvider> provider =
+      manager_->LaunchNotificationProvider(kTestAppIdA);
+  // Instead `provider` is bound to the dummy implementation.
+  EXPECT_TRUE(provider.is_bound());
+  provider.FlushForTesting();
+  EXPECT_TRUE(provider.is_connected());
+  EXPECT_EQ(nullptr, manager_->FindHost(&profile_a_, kTestAppIdA));
+
+  TestingBrowserProcess::GetGlobal()->SetShuttingDown(false);
+}
+
 TEST_F(AppShimManagerTest, RequestNotificationPermissionWithAppRunning) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // This app is installed for profile A throughout this test.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2131,9 +2298,7 @@ TEST_F(AppShimManagerTest, RequestNotificationPermissionWithAppRunning) {
 
 TEST_F(AppShimManagerTest, RequestNotificationPermissionWithoutAppRunning) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // This app is installed for profile A throughout this test.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2165,9 +2330,7 @@ TEST_F(AppShimManagerTest, RequestNotificationPermissionWithoutAppRunning) {
 TEST_F(AppShimManagerTest,
        RequestNotificationPermissionWithoutAppRunningAndBrowserClosing) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // This app is installed for profile A throughout this test.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2212,9 +2375,7 @@ TEST_F(AppShimManagerTest,
 TEST_F(AppShimManagerTest,
        AppShimFailToConnectForNotificationPermissionAfterBrowserClosed) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // This app is installed for profile A throughout this test.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2253,14 +2414,16 @@ TEST_F(AppShimManagerTest,
   // Report that the process terminated.
   ASSERT_TRUE(terminated_callback);
   std::move(terminated_callback).Run();
+
+  // The relaunch attempt fails since no profiles are loaded anymore, after
+  // which the host gives up.
+  EXPECT_TRUE(base::test::RunUntil([&] { return !host_aa_; }));
 }
 
 TEST_F(AppShimManagerTest,
        RequestNotificationPermissionWithAppShimFailingToLaunch) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // This app is installed for profile A throughout this test.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2293,9 +2456,7 @@ TEST_F(AppShimManagerTest,
 
 TEST_F(AppShimManagerTest, RequestNotificationPermissionWithAppNotInstalled) {
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   EXPECT_CALL(*manager_, ProfileForBackgroundShimLaunch(kTestAppIdA))
       .WillOnce(Return(nullptr));
@@ -2311,10 +2472,9 @@ TEST_F(AppShimManagerTest, RequestNotificationPermissionWithAppNotInstalled) {
 
 TEST_F(AppShimManagerTest, CachedNotificationPermissionStatus) {
   using PermissionStatus = mac_notifications::mojom::PermissionStatus;
+  using RegistryStatus = AppShimRegistry::NotificationPermissionStatus;
   scoped_feature_list_.InitWithFeatures(
-      {features::kAppShimNotificationAttribution,
-       features::kUseAdHocSigningForWebAppShims},
-      {});
+      {features::kAppShimNotificationAttribution}, {});
 
   // Create and launch shim for app A in profile A.
   AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
@@ -2327,7 +2487,7 @@ TEST_F(AppShimManagerTest, CachedNotificationPermissionStatus) {
   manager_->OnAppActivated(&profile_a_, kTestAppIdA);
 
   // Initial cached status should be "not determined".
-  EXPECT_EQ(PermissionStatus::kNotDetermined,
+  EXPECT_EQ(RegistryStatus::kNotDetermined,
             AppShimRegistry::Get()->GetNotificationPermissionStatusForApp(
                 kTestAppIdA));
 
@@ -2337,15 +2497,236 @@ TEST_F(AppShimManagerTest, CachedNotificationPermissionStatus) {
       AppShimRegistry::Get()->RegisterAppChangedCallback(
           app_changed.GetRepeatingCallback());
 
-  for (auto status :
-       {PermissionStatus::kGranted, PermissionStatus::kNotDetermined,
-        PermissionStatus::kPromptPending, PermissionStatus::kDenied}) {
-    host_aa_->NotificationPermissionStatusChanged(status);
+  auto relaunch_shim = [&]() {
+    if (host_aa_) {
+      manager_->OnShimProcessDisconnected(host_aa_.get());
+    }
+    host_aa_unique_ = std::make_unique<TestHost>(profile_path_a_, kTestAppIdA,
+                                                 manager_.get());
+    host_aa_ = host_aa_unique_->GetWeakPtr();
+    manager_->SetHostForCreate(std::move(host_aa_unique_));
+    EXPECT_CALL(*delegate_,
+                DoLaunchShim(&profile_a_, kTestAppIdA,
+                             web_app::LaunchShimUpdateBehavior::kDoNotRecreate,
+                             web_app::ShimLaunchMode::kNormal));
+    manager_->OnAppActivated(&profile_a_, kTestAppIdA);
+    app_changed.Clear();
+  };
+
+  struct TestCase {
+    bool relaunch_shim;
+    PermissionStatus status;
+    RegistryStatus expected_registry_status;
+  };
+  const TestCase kTestCases[] = {
+      // Denied without a previous grant or prompt is implicit.
+      {/*relaunch_shim=*/false, PermissionStatus::kDenied,
+       RegistryStatus::kImplicitlyDenied},
+      {/*relaunch_shim=*/false, PermissionStatus::kGranted,
+       RegistryStatus::kGranted},
+      // Denied after a previous grant while the shim is running (revoked in
+      // macOS System Settings) is explicit.
+      {/*relaunch_shim=*/false, PermissionStatus::kDenied,
+       RegistryStatus::kExplicitlyDenied},
+      {/*relaunch_shim=*/false, PermissionStatus::kGranted,
+       RegistryStatus::kGranted},
+      // Denied after a previous grant when the shim relaunches (revoked in
+      // macOS System Settings while the shim was not running) is also explicit.
+      {/*relaunch_shim=*/true, PermissionStatus::kDenied,
+       RegistryStatus::kExplicitlyDenied},
+      // Explicit denials are preserved if denied is reported again after the
+      // shim relaunches.
+      {/*relaunch_shim=*/true, PermissionStatus::kDenied,
+       RegistryStatus::kExplicitlyDenied},
+      {/*relaunch_shim=*/false, PermissionStatus::kNotDetermined,
+       RegistryStatus::kNotDetermined},
+      {/*relaunch_shim=*/false, PermissionStatus::kPromptPending,
+       RegistryStatus::kPromptPending},
+      // If the shim quits while a prompt is pending and reports denied upon
+      // relaunch, the denial is implicit.
+      {/*relaunch_shim=*/true, PermissionStatus::kDenied,
+       RegistryStatus::kImplicitlyDenied},
+      {/*relaunch_shim=*/false, PermissionStatus::kPromptPending,
+       RegistryStatus::kPromptPending},
+      // Denying the permission prompt while the shim is running is explicit.
+      {/*relaunch_shim=*/false, PermissionStatus::kDenied,
+       RegistryStatus::kExplicitlyDenied},
+  };
+  for (const auto& test_case : kTestCases) {
+    if (test_case.relaunch_shim) {
+      relaunch_shim();
+    }
+    host_aa_->NotificationPermissionStatusChanged(test_case.status);
     EXPECT_EQ(kTestAppIdA, app_changed.Take());
-    EXPECT_EQ(status,
+    EXPECT_EQ(test_case.expected_registry_status,
               AppShimRegistry::Get()->GetNotificationPermissionStatusForApp(
                   kTestAppIdA));
   }
+}
+
+TEST_F(AppShimManagerTest, OnShimFocusMultiProfileWithoutRemoteCocoa) {
+  scoped_feature_list_.InitWithFeatures(
+      {features::kAppShimNotificationAttribution}, {});
+
+  // Simulate a multi-profile web app that opens in a browser tab (does not use
+  // RemoteCocoa).
+  EXPECT_CALL(*delegate_, AppUsesRemoteCocoa(_, kTestAppIdA))
+      .WillRepeatedly(Return(false));
+
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_a_);
+  EXPECT_CALL(*manager_, ProfileForBackgroundShimLaunch(kTestAppIdA))
+      .WillOnce(Return(&profile_a_));
+
+  manager_->SetHostForCreate(std::move(host_aa_unique_));
+  EXPECT_CALL(*delegate_,
+              DoLaunchShim(&profile_a_, kTestAppIdA,
+                           web_app::LaunchShimUpdateBehavior::kDoNotRecreate,
+                           web_app::ShimLaunchMode::kBackground));
+
+  mojo::Remote<mac_notifications::mojom::MacNotificationProvider> provider =
+      manager_->LaunchNotificationProvider(kTestAppIdA);
+  EXPECT_TRUE(provider.is_bound());
+  ASSERT_NE(nullptr, host_aa_.get());
+  EXPECT_FALSE(host_aa_->UsesRemoteViews());
+
+  // Focusing a multi-profile shim that does not use RemoteViews should be a
+  // no-op and must not call GetProfilePath() or ShowAppWindows().
+  EXPECT_CALL(*delegate_, ShowAppWindows(_, _)).Times(0);
+  ShimNormalFocus(host_aa_.get());
+}
+
+class AppShimManagerMockTimeTest : public AppShimManagerTest {
+ protected:
+  AppShimManagerMockTimeTest()
+      : AppShimManagerTest(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
+  }
+};
+
+TEST_F(AppShimManagerMockTimeTest, OSNotificationPermissionStatusMetrics) {
+  using PermissionStatus = mac_notifications::mojom::PermissionStatus;
+  using RegistryStatus = AppShimRegistry::NotificationPermissionStatus;
+
+  // App A is installed in profiles A (ALLOW), B (initially nullopt, then ASK),
+  // and C (initially unloaded, then BLOCK).
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_a_);
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_b_);
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_c_);
+  EXPECT_CALL(*manager_, ProfileForPath(profile_path_c_))
+      .WillRepeatedly(Return(nullptr));
+  EXPECT_CALL(*delegate_,
+              GetChromeNotificationPermission(&profile_a_, kTestAppIdA))
+      .WillRepeatedly(Return(CONTENT_SETTING_ALLOW));
+  EXPECT_CALL(*delegate_,
+              GetChromeNotificationPermission(&profile_b_, kTestAppIdA))
+      .WillRepeatedly(Return(std::nullopt));
+  EXPECT_CALL(*delegate_,
+              GetChromeNotificationPermission(&profile_c_, kTestAppIdA))
+      .WillRepeatedly(Return(CONTENT_SETTING_BLOCK));
+
+  base::HistogramTester histogram_tester;
+
+  // Launch shim and report status (Denied -> ImplicitlyDenied). Only profile A
+  // records; profile B (nullopt) and profile C (unloaded) are skipped, and an
+  // immediate subsequent update does not re-record profile A.
+  manager_->SetHostForCreate(std::move(host_aa_unique_));
+  EXPECT_CALL(*delegate_, DoLaunchShim(&profile_a_, kTestAppIdA, _, _));
+  manager_->OnAppActivated(&profile_a_, kTestAppIdA);
+  host_aa_->NotificationPermissionStatusChanged(PermissionStatus::kDenied);
+  host_aa_->NotificationPermissionStatusChanged(PermissionStatus::kGranted);
+
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeAllow",
+      RegistryStatus::kImplicitlyDenied, 1);
+  histogram_tester.ExpectTotalCount(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeAsk", 0);
+  histogram_tester.ExpectTotalCount(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeBlock", 0);
+
+  // After 23 hours (< 1 day), profile A is still throttled, while profiles B
+  // (now returning ASK) and C (now loaded) each record once.
+  task_environment_.FastForwardBy(base::Hours(23));
+  EXPECT_CALL(*delegate_,
+              GetChromeNotificationPermission(&profile_b_, kTestAppIdA))
+      .WillRepeatedly(Return(CONTENT_SETTING_ASK));
+  EXPECT_CALL(*manager_, ProfileForPath(profile_path_c_))
+      .WillRepeatedly(Return(&profile_c_));
+  host_aa_->NotificationPermissionStatusChanged(PermissionStatus::kDenied);
+
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeAllow",
+      RegistryStatus::kImplicitlyDenied, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeAsk",
+      RegistryStatus::kExplicitlyDenied, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeBlock",
+      RegistryStatus::kExplicitlyDenied, 1);
+
+  // One hour later (24 hours since profile A recorded, 1 hour since B and C
+  // recorded), a transient kPromptPending report is ignored without consuming
+  // profile A's sample, and the subsequent kGranted report re-emits for profile
+  // A while B and C remain throttled.
+  task_environment_.FastForwardBy(base::Hours(1));
+  host_aa_->NotificationPermissionStatusChanged(
+      PermissionStatus::kPromptPending);
+  host_aa_->NotificationPermissionStatusChanged(PermissionStatus::kGranted);
+
+  histogram_tester.ExpectTotalCount(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeAllow", 2);
+  histogram_tester.ExpectBucketCount(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeAllow",
+      RegistryStatus::kGranted, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeAsk",
+      RegistryStatus::kExplicitlyDenied, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Permissions.AppShim.OSStatus.ChromeBlock",
+      RegistryStatus::kExplicitlyDenied, 1);
+}
+
+TEST_F(AppShimManagerTest,
+       SynchronizeNotificationPermissionStatusWithAppRunning) {
+  scoped_feature_list_.InitWithFeatures(
+      {features::kAppShimNotificationAttribution}, {});
+
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_a_);
+
+  manager_->SetHostForCreate(std::move(host_aa_unique_));
+  EXPECT_CALL(*delegate_,
+              DoLaunchShim(&profile_a_, kTestAppIdA,
+                           web_app::LaunchShimUpdateBehavior::kDoNotRecreate,
+                           web_app::ShimLaunchMode::kNormal));
+  manager_->OnAppActivated(&profile_a_, kTestAppIdA);
+
+  manager_->SynchronizeNotificationPermissionStatus(kTestAppIdA);
+  EXPECT_EQ(
+      1, host_aa_->test_app_shim_->synchronize_notification_permission_count_);
+}
+
+TEST_F(AppShimManagerTest,
+       SynchronizeNotificationPermissionStatusWithoutAppRunning) {
+  scoped_feature_list_.InitWithFeatures(
+      {features::kAppShimNotificationAttribution}, {});
+
+  AppShimRegistry::Get()->OnAppInstalledForProfile(kTestAppIdA,
+                                                   profile_path_a_);
+  EXPECT_CALL(*manager_, ProfileForBackgroundShimLaunch(kTestAppIdA))
+      .WillOnce(Return(&profile_a_));
+
+  manager_->SetHostForCreate(std::move(host_aa_unique_));
+  EXPECT_CALL(*delegate_,
+              DoLaunchShim(&profile_a_, kTestAppIdA,
+                           web_app::LaunchShimUpdateBehavior::kDoNotRecreate,
+                           web_app::ShimLaunchMode::kBackground));
+
+  manager_->SynchronizeNotificationPermissionStatus(kTestAppIdA);
+  EXPECT_EQ(
+      1, host_aa_->test_app_shim_->synchronize_notification_permission_count_);
 }
 
 }  // namespace apps

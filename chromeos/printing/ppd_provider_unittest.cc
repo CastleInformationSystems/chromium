@@ -24,6 +24,7 @@
 #include "base/test/simple_test_clock.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_message_loop.h"
+#include "base/time/time.h"
 #include "base/version.h"
 #include "chromeos/printing/fake_printer_config_cache.h"
 #include "chromeos/printing/ppd_cache.h"
@@ -124,7 +125,7 @@ class PpdProviderTest : public ::testing::Test {
   }
 
   // Creates and return a provider for a test that uses the given |options|.
-  scoped_refptr<PpdProvider> CreateProvider(
+  std::unique_ptr<PpdProvider> CreateProvider(
       PpdCacheRunLocation where_ppd_cache_runs) {
     switch (where_ppd_cache_runs) {
       case PpdCacheRunLocation::kOnTestThread:
@@ -141,8 +142,9 @@ class PpdProviderTest : public ::testing::Test {
     auto manager_config_cache = std::make_unique<FakePrinterConfigCache>();
     provider_backdoor_.manager_config_cache = manager_config_cache.get();
 
-    auto manager = PpdMetadataManager::Create(
-        PpdIndexChannel::kProduction, &clock_, std::move(manager_config_cache));
+    auto manager = PpdMetadataManager::Create(PpdIndexChannel::kProduction,
+                                              &clock_, base::Minutes(30),
+                                              std::move(manager_config_cache));
     provider_backdoor_.metadata_manager = manager.get();
 
     auto config_cache = std::make_unique<FakePrinterConfigCache>();
@@ -196,10 +198,12 @@ class PpdProviderTest : public ::testing::Test {
 
   // Capture the result of a ResolvePpd() call.
   void CaptureResolvePpd(PpdProvider::CallbackResultCode code,
-                         const std::string& ppd_contents) {
+                         const std::string& ppd_contents,
+                         const std::string& ppd_name) {
     CapturedResolvePpdResults results;
     results.code = code;
     results.ppd_contents = ppd_contents;
+    results.ppd_name = ppd_name;
     captured_resolve_ppd_.push_back(results);
   }
 
@@ -445,9 +449,9 @@ class PpdProviderTest : public ::testing::Test {
   struct CapturedResolvePpdResults {
     PpdProvider::CallbackResultCode code;
     std::string ppd_contents;
+    std::string ppd_name;
   };
   std::vector<CapturedResolvePpdResults> captured_resolve_ppd_;
-
   struct CapturedResolvePpdReferenceResults {
     PpdProvider::CallbackResultCode code;
     Printer::PpdReference ref;
@@ -741,10 +745,14 @@ TEST_F(PpdProviderTest, ResolveServerKeyPpd) {
       UnorderedElementsAre(
           AllOf(Field(&CapturedResolvePpdResults::code,
                       PpdProvider::CallbackResultCode::SUCCESS),
+                Field(&CapturedResolvePpdResults::ppd_name,
+                      StrEq("printer_b.ppd")),
                 Field(&CapturedResolvePpdResults::ppd_contents,
                       StrEq(kCupsFilter2PpdContents))),
           AllOf(Field(&CapturedResolvePpdResults::code,
                       PpdProvider::CallbackResultCode::SUCCESS),
+                Field(&CapturedResolvePpdResults::ppd_name,
+                      StrEq("printer_c.ppd")),
                 Field(&CapturedResolvePpdResults::ppd_contents, StrEq("c")))));
 }
 
@@ -770,6 +778,7 @@ TEST_F(PpdProviderTest, ResolveUserSuppliedUrlPpdFromFile) {
 
   ASSERT_EQ(1UL, captured_resolve_ppd_.size());
   EXPECT_EQ(PpdProvider::SUCCESS, captured_resolve_ppd_[0].code);
+  EXPECT_EQ("", captured_resolve_ppd_[0].ppd_name);
   EXPECT_EQ(user_ppd_contents, captured_resolve_ppd_[0].ppd_contents);
 }
 

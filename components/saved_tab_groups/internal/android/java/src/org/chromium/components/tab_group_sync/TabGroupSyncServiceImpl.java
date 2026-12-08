@@ -6,6 +6,7 @@ package org.chromium.components.tab_group_sync;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Callback;
@@ -121,8 +122,7 @@ public class TabGroupSyncServiceImpl implements TabGroupSyncService {
             LocalTabGroupId groupId, int tabId, String title, GURL url, int position) {
         if (mNativePtr == 0) return;
         assert groupId != null;
-        TabGroupSyncServiceImplJni.get()
-                .updateTab(mNativePtr, groupId, tabId, title, url, position);
+        TabGroupSyncServiceImplJni.get().updateTab(mNativePtr, groupId, tabId, title, url);
     }
 
     @Override
@@ -164,6 +164,12 @@ public class TabGroupSyncServiceImpl implements TabGroupSyncService {
     }
 
     @Override
+    public int getArchivedGroupCount() {
+        if (mNativePtr == 0) return 0;
+        return TabGroupSyncServiceImplJni.get().getArchivedGroupCount(mNativePtr);
+    }
+
+    @Override
     public void updateLocalTabGroupMapping(
             String syncId, LocalTabGroupId localId, @OpeningSource int openingSource) {
         if (mNativePtr == 0) return;
@@ -184,13 +190,7 @@ public class TabGroupSyncServiceImpl implements TabGroupSyncService {
     @Override
     public List<LocalTabGroupId> getDeletedGroupIds() {
         if (mNativePtr == 0) return new ArrayList<>();
-        List<LocalTabGroupId> deletedIds = new ArrayList<>();
-        Object[] objects = TabGroupSyncServiceImplJni.get().getDeletedGroupIds(mNativePtr);
-        for (Object obj : objects) {
-            assert obj instanceof LocalTabGroupId;
-            deletedIds.add((LocalTabGroupId) obj);
-        }
-        return deletedIds;
+        return TabGroupSyncServiceImplJni.get().getDeletedGroupIds(mNativePtr);
     }
 
     @Override
@@ -252,7 +252,7 @@ public class TabGroupSyncServiceImpl implements TabGroupSyncService {
 
     @Override
     public VersioningMessageController getVersioningMessageController() {
-        return TabGroupSyncServiceImplJni.get().getVersioningMessageController(mNativePtr, this);
+        return TabGroupSyncServiceImplJni.get().getVersioningMessageController(mNativePtr);
     }
 
     @Override
@@ -353,8 +353,7 @@ public class TabGroupSyncServiceImpl implements TabGroupSyncService {
                 LocalTabGroupId groupId,
                 int tabId,
                 String title,
-                GURL url,
-                int position);
+                GURL url);
 
         void removeTab(long nativeTabGroupSyncServiceAndroid, LocalTabGroupId groupId, int tabId);
 
@@ -378,7 +377,10 @@ public class TabGroupSyncServiceImpl implements TabGroupSyncService {
         SavedTabGroup getGroupByLocalGroupId(
                 long nativeTabGroupSyncServiceAndroid, LocalTabGroupId localGroupId);
 
-        Object[] getDeletedGroupIds(long nativeTabGroupSyncServiceAndroid);
+        int getArchivedGroupCount(long nativeTabGroupSyncServiceAndroid);
+
+        @JniType("std::vector<ScopedJavaLocalRef<jobject>>")
+        List<LocalTabGroupId> getDeletedGroupIds(long nativeTabGroupSyncServiceAndroid);
 
         void updateLocalTabGroupMapping(
                 long nativeTabGroupSyncServiceAndroid,
@@ -414,7 +416,7 @@ public class TabGroupSyncServiceImpl implements TabGroupSyncService {
                 boolean archivalStatus);
 
         VersioningMessageController getVersioningMessageController(
-                long nativeTabGroupSyncServiceAndroid, TabGroupSyncServiceImpl caller);
+                long nativeTabGroupSyncServiceAndroid);
 
         void setCollaborationAvailableInFinderForTesting(
                 long nativeTabGroupSyncServiceAndroid, String collaborationId);

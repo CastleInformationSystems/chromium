@@ -5,17 +5,25 @@
 #ifndef CHROME_UPDATER_TAG_H_
 #define CHROME_UPDATER_TAG_H_
 
-#include <cstdint>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <array>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
-#include "base/files/file_path.h"
+#include "base/containers/span.h"
 #include "base/types/expected.h"
 #include "build/build_config.h"
+
+namespace base {
+class FilePath;
+}
 
 namespace updater::tagging {
 namespace internal {
@@ -60,8 +68,8 @@ struct AppArgs {
   ~AppArgs();
   AppArgs(const AppArgs&);
   AppArgs& operator=(const AppArgs&);
-  AppArgs(AppArgs&&);
-  AppArgs& operator=(AppArgs&&);
+  AppArgs(AppArgs&&) noexcept;
+  AppArgs& operator=(AppArgs&&) noexcept;
 
   // An ASCII-encoded lowercase string. Must not be empty.
   std::string app_id;
@@ -103,8 +111,8 @@ struct TagArgs {
   ~TagArgs();
   TagArgs(const TagArgs&);
   TagArgs& operator=(const TagArgs&);
-  TagArgs(TagArgs&&);
-  TagArgs& operator=(TagArgs&&);
+  TagArgs(TagArgs&&) noexcept;
+  TagArgs& operator=(TagArgs&&) noexcept;
 
   std::string bundle_name;
   std::string installation_id;
@@ -276,8 +284,8 @@ ErrorCode Parse(std::string_view tag,
                 std::optional<std::string_view> app_installer_data_args,
                 TagArgs& args);
 
-// Utilities for reading and writing tags to Windows PE and MSI files.
-//
+// Utilities for reading and writing tags to Windows PE (.exe), MSI, and
+// Apple PKG files.
 //
 // The tag specification is as follows:
 //   - The tag area begins with a magic signature 'Gact2.0Omaha'.
@@ -309,18 +317,67 @@ ErrorCode Parse(std::string_view tag,
 std::string BinaryReadTagString(const base::FilePath& file);
 std::optional<tagging::TagArgs> BinaryReadTag(const base::FilePath& file);
 
-// ReadTag extracts the tag string from a region of binary data. This string
-// does not include the magic signature or tag length itself. If no tag can
-// be found, this returns the empty string.
-std::string ReadTag(std::vector<uint8_t>::const_iterator begin,
-                    std::vector<uint8_t>::const_iterator end);
+// Maximum length for the string representation of a tag that can be written
+// into a binary. This is the amount of space that must be reserved in a binary
+// for dynamic tagging, in a file format where tags can only be patched in place
+// rather than inserted, immediately after the magic signature and size bytes.
+// Because binary tag format includes an explicit tag size, no null terminator
+// is included in this count.
+inline constexpr size_t kMaxTagStringBytes = 8192;
+
+inline constexpr auto kTagMagicUtf8 = std::to_array<uint8_t>(
+    {'G', 'a', 'c', 't', '2', '.', '0', 'O', 'm', 'a', 'h', 'a'});
+
+// Length of the binary tag header: the magic signature followed by the 2-byte
+// big-endian tag string length.
+inline constexpr size_t kTagHeaderBytes = kTagMagicUtf8.size() + 2;
+
+// Maximum length for the binary representation of a tag, including its magic
+// signature and length bytes.
+inline constexpr size_t kMaxBinaryTagBytes =
+    kTagHeaderBytes + kMaxTagStringBytes;
+
+// Default length for the binary representation of a tag, including its magic
+// signature and length bytes. Used as the default padded size of the tag space
+// when writing a tag into a binary.
+inline constexpr size_t kDefaultBinaryTagBytes = kMaxBinaryTagBytes;
+static_assert(kDefaultBinaryTagBytes == 8206,
+              "Default binary tag size is not 8206 as expected");
+
+// Returns the tag data from the last Omaha 4 binary tag found inside `buffer`,
+// excluding the signature and length bytes. If no tag is found, returns an
+// empty string.
+std::string ReadTag(base::span<const uint8_t> buffer);
+
+struct NoTagFound {};
+struct InvalidTag {
+  // The offset to the start of the "Gact2.0Omaha" signature.
+  size_t offset;
+};
+struct ValidTag {
+  // The offset to the start of the "Gact2.0Omaha" signature.
+  size_t offset;
+  // The tag data found inside the buffer, excluding the signature and length
+  // bytes.
+  std::string data;
+};
+using ReadTagResult = std::variant<NoTagFound, InvalidTag, ValidTag>;
+
+// Reads the last Omaha 4 tag found inside `buffer` and returns a
+// `ReadTagResult` expressing the outcome.
+ReadTagResult ReadTagAndOffset(base::span<const uint8_t> buffer);
 
 // GetTagFromTagString creates binary tag data from a specified tag string by
 // prefixing it with the signature and length.
 std::vector<uint8_t> GetTagFromTagString(const std::string& tag_string);
 
-// Tags `file` with `tag_string` and writes the result to `file` by default, or
-// to `out_file` if `out_file` is provided.
+// Tags `in_file` with `tag_string` and writes the result to `in_file` by
+// default, or to `out_file` if `out_file` is provided. `padded_length` is the
+// minimum size in bytes to which the injected tag space is padded (padded with
+// zeros if the tag data is smaller; not truncated if larger).
+//
+// If `padded_length` <= 0, then the tag space is shrunk to exactly fit the
+// magic signature, size, and tag string.
 bool BinaryWriteTag(const base::FilePath& in_file,
                     const std::string& tag_string,
                     int padded_length,

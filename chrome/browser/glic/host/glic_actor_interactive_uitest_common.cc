@@ -18,19 +18,27 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
+#include "chrome/browser/actor/actor_metrics.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
 #include "chrome/browser/actor/actor_tab_data.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/glic/host/context/glic_page_context_fetcher.h"
 #include "chrome/browser/glic/host/glic.mojom-shared.h"
+#include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/service/glic_instance_impl.h"
 #include "chrome/browser/glic/test_support/interactive_glic_test.h"
 #include "chrome/browser/glic/test_support/interactive_test_util.h"
 #include "chrome/common/actor/action_result.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/test/interaction/webcontents_interaction_test_util.h"
+#include "components/actor/core/actor_features.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
+#include "components/sessions/core/session_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/dns/mock_host_resolver.h"
@@ -82,9 +90,14 @@ GlicActorUiTest::GlicActorUiTest() {
   scoped_feature_list_.InitWithFeaturesAndParameters(
       /*enabled_features=*/
       {// Increase timeout since tests are timing out with ASAN builds.
-       {features::kGlic, {{"glic-max-loading-time-ms", "30000"}}},
-       {features::kGlicActor,
-        {{features::kGlicActorPolicyControlExemption.name, "true"}}},
+       {features::kGlicWebClientLoadTimes,
+        {{features::kGlicMaxLoadingTimeMs.name, "30000"}}},
+       {features::kGlicActor, {}},
+       {features::kGlicActorPolicyControlExemption, {}},
+       // Decrease the timeout for observation delays to prevent test timeouts
+       // on slow builders.
+       {actor::kActorObservationDelay,
+        {{actor::kActorObservationDelayTimeout.name, "3s"}}},
        {features::kGlicActorToctouValidation, {}},
        {optimization_guide::features::
             kAnnotatedPageContentWithActionableElements,
@@ -96,13 +109,19 @@ GlicActorUiTest::GlicActorUiTest() {
 GlicActorUiTest::~GlicActorUiTest() = default;
 
 void GlicActorUiTest::SetUpOnMainThread() {
+  embedded_test_server()->ServeFilesFromSourceDirectory("components/test/data");
+  embedded_https_test_server().ServeFilesFromSourceDirectory(
+      "components/test/data");
   // Add rule for resolving cross origin host names.
   InteractiveGlicTest::SetUpOnMainThread();
   host_resolver()->AddRule("*", "127.0.0.1");
+  if (!embedded_https_test_server().Started()) {
+    ASSERT_TRUE(embedded_https_test_server().Start());
+  }
 }
 
 const actor::ActorTask* GlicActorUiTest::GetActorTask() {
-  auto* actor_service = actor::ActorKeyedService::Get(browser()->profile());
+  auto* actor_service = actor::ActorKeyedService::Get(browser()->GetProfile());
   return actor_service->GetTask(task_id_);
 }
 
@@ -120,26 +139,10 @@ content::WebContents* GlicActorUiTest::GetGlicHost(actor::TaskId& task_id) {
 
 MultiStep GlicActorUiTest::ExecuteAction(ActionProtoProvider proto_provider,
                                          ExpectedErrorResult expected_result) {
-  static constexpr int kResultSuccess =
-      std::to_underlying(actor::mojom::ActionResultCode::kOk);
-  static constexpr std::string_view kSuccessString = "<Success>";
-
-  const std::string expected_result_string = std::visit(
-      absl::Overload{
-          [](std::monostate) { return std::string(kSuccessString); },
-          [](actor::mojom::ActionResultCode r) {
-            EXPECT_FALSE(actor::IsOk(r));
-            return base::ToString(r);
-          },
-          [](mojom::PerformActionsErrorReason r) { return base::ToString(r); },
-      },
-      expected_result);
-
-  auto result_buffer = std::make_unique<std::optional<int>>();
-  std::optional<int>* buffer_raw = result_buffer.get();
+  auto result_buffer = std::make_unique<std::optional<EvalJsResult>>();
+  std::optional<EvalJsResult>* buffer_raw = result_buffer.get();
   return Steps(
       Do([this, result_out = buffer_raw,
-          actions_result_out = &last_execution_result_,
           proto_provider = std::move(proto_provider)]() mutable {
         content::WebContents* glic_contents = GetGlicContents();
         // Distinguish errors from the action and errors from rejecting
@@ -157,42 +160,74 @@ MultiStep GlicActorUiTest::ExecuteAction(ActionProtoProvider proto_provider,
                         })();
                       )js",
             std::move(proto_provider).Run());
+        *result_out = content::EvalJs(glic_contents, std::move(script));
+      }),
+      CheckExecuteActionsResult(std::move(result_buffer), expected_result));
+}
+
+MultiStep GlicActorUiTest::SendExecuteActions(
+    std::optional<PerformActionsResultHandle>& out_result,
+    ActionProtoProvider proto_provider) {
+  return Steps(CheckResult(
+      [this, &out_result,
+       proto_provider = std::move(proto_provider)]() mutable {
+        content::WebContents* glic_contents = GetGlicContents();
+        std::string script = content::JsReplace(
+            R"js(
+          (() => {
+            window._promises_held_by_test = window._promises_held_by_test || {};
+            window._next_promise_id = (window._next_promise_id || 0) + 1;
+            window._promises_held_by_test[window._next_promise_id] =
+              (async () => {
+                try {
+                  const res = await client.browser.performActions(
+                    Uint8Array.fromBase64($1).buffer);
+                  return new Uint8Array(res).toBase64();
+                } catch (err) {
+                  return err.reason;
+                }
+              })();
+            return window._next_promise_id;
+          })();
+        )js",
+            std::move(proto_provider).Run());
         content::EvalJsResult result =
             content::EvalJs(glic_contents, std::move(script));
-        if (result.is_string()) {
-          auto actions_result =
-              DecodeActionsResultProto(result.ExtractString());
-          if (actions_result) {
-            *result_out = actions_result->action_result();
-            *actions_result_out = actions_result;
-          } else {
-            *result_out = -static_cast<int>(
-                mojom::PerformActionsErrorReason::kInvalidProto);
-          }
-        } else {
-          *result_out = -result.ExtractInt();
+        if (!result.is_ok()) {
+          return result.ExtractError();
         }
-      }),
-      CheckResult(
-          [result_in = std::move(result_buffer)]() {
-            CHECK(result_in->has_value());
+        out_result = PerformActionsResultHandle(result.ExtractInt());
+        return std::string();
+      },
+      "", "Invoking performActions asynchronously failed."));
+}
 
-            int result = result_in->value();
-            if (result == kResultSuccess) {
-              return std::string(kSuccessString);
-            }
-            if (result < 0) {
-              auto result_enum =
-                  static_cast<mojom::PerformActionsErrorReason>(-result);
-              EXPECT_TRUE(mojom::IsKnownEnumValue(result_enum));
-              return base::ToString(result_enum);
-            }
-            auto result_enum =
-                static_cast<actor::mojom::ActionResultCode>(result);
-            EXPECT_TRUE(actor::mojom::IsKnownEnumValue(result_enum));
-            return base::ToString(result_enum);
-          },
-          expected_result_string, "ExecuteAction"));
+MultiStep GlicActorUiTest::CheckExecuteActionsResultHandle(
+    std::optional<PerformActionsResultHandle>& promise_result,
+    ExpectedErrorResult expected_result) {
+  auto result_buffer = std::make_unique<std::optional<EvalJsResult>>();
+  std::optional<EvalJsResult>* buffer_raw = result_buffer.get();
+
+  return Steps(
+      Do([this, &promise_result, result_out = buffer_raw]() mutable {
+        content::WebContents* glic_contents = GetGlicContents();
+        ASSERT_TRUE(promise_result.has_value());
+        std::string script = content::JsReplace(
+            R"js(
+              (async () => {
+                const promise = window._promises_held_by_test[$1];
+                delete window._promises_held_by_test[$1];
+                try {
+                  return await promise;
+                } catch (err) {
+                  return err.reason;
+                }
+              })();
+            )js",
+            promise_result->value());
+        *result_out = content::EvalJs(glic_contents, std::move(script));
+      }),
+      CheckExecuteActionsResult(std::move(result_buffer), expected_result));
 }
 
 MultiStep GlicActorUiTest::ExecuteInGlic(
@@ -258,7 +293,7 @@ MultiStep GlicActorUiTest::CreateTabAction(
     bool foreground,
     ExpectedErrorResult expected_result) {
   // Window_id is passed by value since tests currently only use one window so
-  // this allows using browser()->session_id(). Once tests are exercising
+  // this allows using browser()->GetSessionID(). Once tests are exercising
   // window creation though this will likely need to become a test-step
   // provided ref.
   auto create_tab_provider =
@@ -375,12 +410,15 @@ MultiStep GlicActorUiTest::StartActorTaskInNewTab(
     bool open_in_foreground) {
   return Steps(
       // clang-format off
-      InstrumentNextTab(new_tab_id),
+      Do([this, new_tab_id]() {
+        browser_test_impl().AddInstrumentedWebContents(
+            WebContentsInteractionTestUtil::ForNextTabInAnyBrowser(new_tab_id));
+      }),
       CreateTask(task_id_, ""),
       CreateTabAction(task_id_,
-                      browser()->session_id(),
+                      browser()->GetSessionID(),
                       /*foreground=*/open_in_foreground),
-      WaitForWebContentsReady(new_tab_id),
+      InAnyContext(WaitForWebContentsReady(new_tab_id)),
       InAnyContext(WithElement(new_tab_id, [this](ui::TrackedElement* el) {
         content::WebContents* new_tab_contents =
             AsInstrumentedWebContents(el)->web_contents();
@@ -391,7 +429,7 @@ MultiStep GlicActorUiTest::StartActorTaskInNewTab(
       NavigateAction(task_url,
                      task_id_,
                      tab_handle_),
-      WaitForWebContentsReady(new_tab_id, task_url)
+      InAnyContext(WaitForWebContentsReady(new_tab_id, task_url))
       // clang-format on
   );
 }
@@ -399,7 +437,9 @@ MultiStep GlicActorUiTest::StartActorTaskInNewTab(
 MultiStep GlicActorUiTest::RoundTrip(actor::TaskId& task_id) {
   return Steps(Do([this, &task_id]() {
     ASSERT_TRUE(content::ExecJs(GetGlicContents(), "true;"));
-    ASSERT_TRUE(content::ExecJs(GetGlicHost(task_id), "true;"));
+    if (!glic_service()->IsNoWebviewEnabled()) {
+      ASSERT_TRUE(content::ExecJs(GetGlicHost(task_id), "true;"));
+    }
   }));
 }
 
@@ -604,8 +644,8 @@ MultiStep GlicActorUiTest::InitializeWithOpenGlicWindow() {
 
   // Navigate to ensure the initial tab has some valid content loaded that the
   // Glic window can observe.
-  const GURL start_url =
-      embedded_test_server()->GetURL("/actor/blank.html?start");
+  const GURL start_url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/blank.html?start");
 
   return Steps(InstrumentTab(kCurrentActiveTabId),
                NavigateWebContents(kCurrentActiveTabId, start_url),
@@ -616,34 +656,39 @@ MultiStep GlicActorUiTest::GetPageContextForActorTab() {
   return Steps(Do([&]() {
     base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
 
-    auto options = mojom::GetTabContextOptions::New();
-    options->include_annotated_page_content = true;
-    options->include_viewport_screenshot = include_screenshot_;
+    auto options = mojom::TabContextOptions::New();
+    options->annotated_page_content = true;
+    options->viewport_screenshot = include_screenshot_;
     // TODO (crbug.com/458415347): Look into replacing GetContextFromActorForTab
     // with an AKS::RequestTabObservation
     EXPECT_NE(tab_handle_, TabHandle::Null())
         << "GetPageContextForActorTab must be called after starting a task in "
            "a tab, e.g. using StartActorTaskInNewTab";
-    GetGlicInstance()->host().sharing_manager().GetContextForActorFromTab(
-        tab_handle_, *options.get(),
-        base::BindLambdaForTesting([&](GlicGetContextResult result) {
-          if (result.has_value()) {
-            mojo_base::ProtoWrapper& serialized_apc =
-                *result.value()
-                     ->get_tab_context()
-                     ->annotated_page_data->annotated_page_content;
-            viewport_screenshot_ = std::move(
-                result.value()->get_tab_context()->viewport_screenshot);
-            annotated_page_content_ = std::make_unique<AnnotatedPageContent>(
-                serialized_apc.As<AnnotatedPageContent>().value());
-            actor::ActorTabData* tab_data =
-                actor::ActorTabData::From(tab_handle_.Get());
-            if (tab_data) {
-              tab_data->DidObserveContent(*annotated_page_content_);
-            }
-          }
-          run_loop.Quit();
-        }));
+    GetGlicInstanceImpl()
+        ->host()
+        .GetSharingManagerInternal()
+        .GetContextForActorFromTab(
+            tab_handle_, *options.get(),
+            base::BindLambdaForTesting([&](GlicGetContextResult result) {
+              if (result.has_value()) {
+                mojo_base::ProtoWrapper& serialized_apc =
+                    *result.value()
+                         ->get_tab_context()
+                         ->annotated_page_data->annotated_page_content;
+                viewport_screenshot_ = std::move(
+                    result.value()->get_tab_context()->viewport_screenshot);
+                annotated_page_content_ =
+                    std::make_unique<AnnotatedPageContent>(
+                        serialized_apc.As<AnnotatedPageContent>().value());
+                actor::ActorTabData* tab_data =
+                    actor::ActorTabData::From(tab_handle_.Get());
+                if (tab_data) {
+                  tab_data->DidObserveContent(*annotated_page_content_,
+                                              actor::ApcSource::kActor);
+                }
+              }
+              run_loop.Quit();
+            }));
 
     run_loop.Run();
   }));
@@ -722,6 +767,53 @@ const std::optional<ActionsResult>& GlicActorUiTest::last_execution_result()
     const {
   return last_execution_result_;
 }
+
+MultiStep GlicActorUiTest::CheckExecuteActionsResult(
+    std::unique_ptr<std::optional<EvalJsResult>> result_buffer,
+    ExpectedErrorResult expected_result) {
+  static constexpr std::string_view kSuccessString = "<Success>";
+
+  const std::string expected_result_string = std::visit(
+      absl::Overload{
+          [](std::monostate) { return std::string(kSuccessString); },
+          [](actor::mojom::ActionResultCode r) {
+            EXPECT_FALSE(actor::IsOk(r));
+            return base::ToString(r);
+          },
+          [](mojom::PerformActionsErrorReason r) { return base::ToString(r); },
+      },
+      expected_result);
+  return Steps(CheckResult(
+      [eval_js_result_in = std::move(result_buffer),
+       actions_result_out = &last_execution_result_]() mutable {
+        CHECK(eval_js_result_in->has_value());
+        EvalJsResult eval_js_result = eval_js_result_in->value();
+        if (eval_js_result.is_string()) {
+          auto actions_result =
+              DecodeActionsResultProto(eval_js_result.ExtractString());
+          if (!actions_result) {
+            return base::ToString(
+                mojom::PerformActionsErrorReason::kInvalidProto);
+          }
+          std::optional<int> result = actions_result->action_result();
+          *actions_result_out = actions_result;
+          auto result_enum =
+              static_cast<actor::mojom::ActionResultCode>(*result);
+          if (result_enum == actor::mojom::ActionResultCode::kOk) {
+            return std::string(kSuccessString);
+          }
+          EXPECT_TRUE(actor::mojom::IsKnownEnumValue(result_enum));
+          return base::ToString(result_enum);
+        } else {
+          auto result_enum = static_cast<mojom::PerformActionsErrorReason>(
+              eval_js_result.ExtractInt());
+          EXPECT_TRUE(mojom::IsKnownEnumValue(result_enum));
+          return base::ToString(result_enum);
+        }
+      },
+      expected_result_string, "CheckExecuteActionsResult"));
+}
+
 int32_t GlicActorUiTest::SearchAnnotatedPageContent(std::string_view label) {
   CHECK(annotated_page_content_)
       << "An observation must be made with GetPageContextForActorTab "

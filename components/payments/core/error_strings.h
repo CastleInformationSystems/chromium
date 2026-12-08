@@ -77,6 +77,10 @@ extern const char kProhibitedOrigin[];
 // or kInvalidSslCertificate error.
 extern const char kProhibitedOriginOrInvalidSslExplanation[];
 
+// Mojo call PaymentRequest::UpdateWith() is not allowed for the
+// "secure-payment-confirmation" method once its dialog has been shown.
+extern const char kSecurePaymentConfirmationUpdateWithNotAllowed[];
+
 // The payment handler responded with an invalid shipping address.
 extern const char kShippingAddressInvalid[];
 
@@ -90,10 +94,6 @@ extern const char kShippingOptionIdRequired[];
 // options.
 extern const char kSkipAppForPartialDelegation[];
 
-// Used when rejecting show() with NotSupportedError, because the user did not
-// have all valid autofill data.
-extern const char kStrictBasicCardShowReject[];
-
 // Used when "total": {"label": "Total", "amount": {"currency": "USD", "value":
 // "0.01"}} is required, bot not provided.
 extern const char kTotalRequired[];
@@ -101,9 +101,17 @@ extern const char kTotalRequired[];
 // Used when user dismissed the Payment Request dialog.
 extern const char kUserCancelled[];
 
+// Used when a SecurePaymentConfirmationRequest includes one or more disallowed
+// WebAuthn extensions.
+extern const char kWebAuthnExtensionsNotSupported[];
+
 // Used when user cancels authentication or when there are no matching
 // credentials
 extern const char kWebAuthnOperationTimedOutOrNotAllowed[];
+
+// Used when SPC is passed a list of locales and none match against the browser
+// locale.
+extern const char kSpcLocaleDoesNotMatch[];
 
 // Used when the user opts out of SPC for a given RP.
 extern const char kSpcUserOptedOut[];

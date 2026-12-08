@@ -6,12 +6,15 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "base/barrier_closure.h"
 #include "base/base64.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -23,16 +26,21 @@
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/webid/flags.h"
 #include "content/browser/webid/identity_provider_info.h"
+#include "content/browser/webid/idp_accounts_parser.h"
 #include "content/browser/webid/mappers.h"
 #include "content/browser/webid/metrics.h"
 #include "content/browser/webid/network_request_manager.h"
+#include "content/browser/webid/url_computations.h"
 #include "content/browser/webid/webid_utils.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/webid/constants.h"
 #include "content/public/browser/webid/federated_identity_permission_context_delegate.h"
 #include "content/public/browser/webid/identity_request_dialog_controller.h"
+#include "content/public/browser/webid/native_idp_fetcher.h"
 #include "content/public/common/color_parser.h"
 #include "crypto/hash.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -45,7 +53,6 @@
 #include "net/cookies/site_for_cookies.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_status_code.h"
-#include "services/data_decoder/public/cpp/data_decoder.h"
 #include "services/data_decoder/public/cpp/decode_image.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -55,16 +62,13 @@
 #include "services/network/public/mojom/client_security_state.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/manifest/manifest_icon_selector.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/image/image.h"
 #include "url/origin.h"
 
 namespace content {
-
-using LoginState = IdentityRequestAccount::LoginState;
-using TokenError = IdentityCredentialTokenError;
 
 namespace webid {
 
@@ -74,6 +78,9 @@ using ClientMetadata = IdpNetworkRequestManager::ClientMetadata;
 using Endpoints = IdpNetworkRequestManager::Endpoints;
 using ErrorDialogType = IdpNetworkRequestManager::FedCmErrorDialogType;
 using ErrorUrlType = IdpNetworkRequestManager::FedCmErrorUrlType;
+using IdentityRequestAccountPtr = scoped_refptr<IdentityRequestAccount>;
+using LoginState = IdentityRequestAccount::LoginState;
+using TokenError = IdentityCredentialTokenError;
 using TokenResponseType = IdpNetworkRequestManager::FedCmTokenResponseType;
 using TokenResult = IdpNetworkRequestManager::TokenResult;
 
@@ -86,6 +93,7 @@ constexpr char kWellKnownPath[] = "/.well-known/web-identity";
 constexpr char kProviderUrlListKey[] = "provider_urls";
 
 // fedcm.json configuration keys.
+constexpr char kIdpBrandingKey[] = "branding";
 constexpr char kIdAssertionEndpoint[] = "id_assertion_endpoint";
 constexpr char kVcIssuanceEndpoint[] = "vc_issuance_endpoint";
 constexpr char kClientMetadataEndpointKey[] = "client_metadata_endpoint";
@@ -94,6 +102,9 @@ constexpr char kDisconnectEndpoint[] = "disconnect_endpoint";
 constexpr char kTypesKey[] = "types";
 constexpr char kFormatsKey[] = "formats";
 constexpr char kAccountLabelKey[] = "account_label";
+constexpr char kIdpAccountManagementUrlKey[] = "account_management_url";
+constexpr char kIdpPrivacyPolicyKey[] = "privacy_policy_url";
+constexpr char kIdpTermsOfServiceKey[] = "terms_of_service_url";
 
 // Keys in the specific mode dictionary.
 constexpr char kSupportsUseOtherAccountKey[] = "supports_use_other_account";
@@ -111,10 +122,6 @@ constexpr char kPrivacyPolicyKey[] = "privacy_policy_url";
 constexpr char kTermsOfServiceKey[] = "terms_of_service_url";
 constexpr char kClientIsThirdPartyToTopFrameOriginKey[] =
     "client_is_third_party_to_top_frame_origin";
-
-// Accounts endpoint response keys.
-constexpr char kAccountsKey[] = "accounts";
-constexpr char kIdpBrandingKey[] = "branding";
 
 // Keys in 'branding' 'icons' dictionary in config for the IDP icon and client
 // metadata endpoint for the RP icon.
@@ -159,17 +166,6 @@ constexpr char kDisconnectAccountId[] = "account_id";
 // response size that is a part of this protocol.
 constexpr int maxResponseSizeInKiB = 1024;
 
-// Returns true for nullptr for easy use with Dict::FindString.
-bool IsEmptyOrWhitespace(const std::string* input) {
-  if (!input) {
-    return true;
-  }
-
-  auto trimmed_string =
-      base::TrimWhitespace(base::UTF8ToUTF16(*input), base::TRIM_ALL);
-  return trimmed_string.empty();
-}
-
 GURL ExtractUrl(const base::DictValue& response, const char* key) {
   const std::string* response_url = response.FindString(key);
   if (!response_url) {
@@ -188,158 +184,6 @@ std::string ExtractString(const base::DictValue& response, const char* key) {
     return "";
   }
   return *str;
-}
-
-IdentityRequestAccountPtr ParseAccount(const base::DictValue& account,
-                                       const std::string& client_id) {
-  auto* id = account.FindString(webid::kAccountIdKey);
-  auto* email = account.FindString(webid::kAccountEmailKey);
-  auto* name = account.FindString(webid::kAccountNameKey);
-  auto* phone = account.FindString(webid::kAccountPhoneNumberKey);
-  auto* username = account.FindString(webid::kAccountUsernameKey);
-  auto* given_name = account.FindString(webid::kAccountGivenNameKey);
-  auto* picture = account.FindString(webid::kAccountPictureKey);
-  auto* approved_clients = account.FindList(webid::kAccountApprovedClientsKey);
-  auto* potentially_approved_site_hashes =
-      account.FindList(webid::kPotentiallyApprovedSiteHashes);
-  std::vector<std::string> account_hints;
-  auto* hints = account.FindList(webid::kHintsKey);
-  if (hints) {
-    for (const base::Value& entry : *hints) {
-      if (entry.is_string()) {
-        account_hints.emplace_back(entry.GetString());
-      }
-    }
-  }
-  std::vector<std::string> domain_hints;
-  auto* domain_hints_list = account.FindList(webid::kDomainHintsKey);
-  if (domain_hints_list) {
-    for (const base::Value& entry : *domain_hints_list) {
-      if (entry.is_string()) {
-        domain_hints.emplace_back(entry.GetString());
-      }
-    }
-  }
-
-  std::vector<std::string> labels;
-  const base::ListValue* labels_list = labels_list =
-      account.FindList(webid::kLabelHintsKey);
-  if (labels_list) {
-    for (const base::Value& entry : *labels_list) {
-      if (entry.is_string()) {
-        labels.emplace_back(entry.GetString());
-      }
-    }
-  }
-
-  if (!id) {
-    return nullptr;
-  }
-
-  std::string display_identifier;
-  std::string display_name;
-  std::string empty_string;
-
-  std::vector<std::string_view> identifiers;
-  if (!IsEmptyOrWhitespace(name)) {
-    identifiers.emplace_back(*name);
-  } else {
-    name = &empty_string;
-  }
-  if (!IsEmptyOrWhitespace(username)) {
-    identifiers.emplace_back(*username);
-  }
-  if (!IsEmptyOrWhitespace(email)) {
-    // TODO(crbug.com/40849405): validate email address.
-    identifiers.emplace_back(*email);
-  } else {
-    email = &empty_string;
-  }
-  if (!IsEmptyOrWhitespace(phone)) {
-    identifiers.emplace_back(*phone);
-  }
-  if (identifiers.empty()) {
-    return nullptr;
-  }
-  display_name = identifiers[0];
-  if (identifiers.size() > 1) {
-    display_identifier = identifiers[1];
-  }
-
-  webid::RecordApprovedClientsExistence(approved_clients != nullptr);
-
-  std::optional<LoginState> approved_value;
-  if (approved_clients) {
-    for (const base::Value& entry : *approved_clients) {
-      if (entry.is_string() && entry.GetString() == client_id) {
-        approved_value = LoginState::kSignIn;
-        break;
-      }
-    }
-    if (!approved_value) {
-      // We did get an approved_clients list, but the client ID was not found.
-      // This means we are certain that the client is not approved; set to
-      // kSignUp instead of leaving as nullopt.
-      approved_value = LoginState::kSignUp;
-    }
-    webid::RecordApprovedClientsSize(approved_clients->size());
-  }
-
-  std::vector<std::string> potentially_approved_site_hashes_vector;
-  if (IsEmbedderInitiatedLoginEnabled() && potentially_approved_site_hashes) {
-    for (const base::Value& entry : *potentially_approved_site_hashes) {
-      if (entry.is_string()) {
-        potentially_approved_site_hashes_vector.push_back(entry.GetString());
-      }
-    }
-  }
-
-  return base::MakeRefCounted<IdentityRequestAccount>(
-      *id, display_identifier, display_name, *email, *name,
-      given_name ? *given_name : "", picture ? GURL(*picture) : GURL(),
-      phone ? *phone : "", username ? *username : "",
-      std::move(potentially_approved_site_hashes_vector),
-      std::move(account_hints), std::move(domain_hints), std::move(labels),
-      approved_value,
-      /*browser_trusted_login_state=*/LoginState::kSignUp);
-}
-
-// Parses accounts from given Value. Returns true if parse is successful and
-// adds parsed accounts to the |account_list|.
-bool ParseAccounts(const base::ListValue& accounts,
-                   std::vector<IdentityRequestAccountPtr>& account_list,
-                   const std::string& client_id,
-                   bool from_accounts_push,
-                   AccountsResponseInvalidReason& parsing_error) {
-  DCHECK(account_list.empty());
-
-  base::flat_set<std::string> account_ids;
-  for (auto& account : accounts) {
-    const base::DictValue* account_dict = account.GetIfDict();
-    if (!account_dict) {
-      parsing_error = AccountsResponseInvalidReason::kAccountIsNotDict;
-      return false;
-    }
-
-    IdentityRequestAccountPtr parsed_account =
-        ParseAccount(*account_dict, client_id);
-    if (parsed_account) {
-      if (account_ids.count(parsed_account->id)) {
-        parsing_error = AccountsResponseInvalidReason::kAccountsShareSameId;
-        return false;
-      }
-      parsed_account->from_accounts_push = from_accounts_push;
-      account_ids.insert(parsed_account->id);
-      account_list.push_back(std::move(parsed_account));
-    } else {
-      parsing_error =
-          AccountsResponseInvalidReason::kAccountMissesRequiredField;
-      return false;
-    }
-  }
-
-  DCHECK(!account_list.empty());
-  return true;
 }
 
 std::optional<SkColor> ParseCssColor(const std::string* value) {
@@ -395,6 +239,10 @@ GURL FindBestMatchingIconUrl(const base::ListValue* icons_value,
   params.ideal_icon_size_in_px = brand_icon_ideal_size;
   params.minimum_icon_size_in_px = brand_icon_minimum_size;
   params.purpose = blink::mojom::ManifestImageResource_Purpose::MASKABLE;
+  // FedCM icons don't specify a `type`, and some icon URLs (e.g. RP icons
+  // served from image CDNs) have no file extension to infer one from. Don't
+  // reject those; the downloaded bytes are validated by DecodeImageIsolated().
+  params.allow_icons_with_unknown_type = true;
   auto result =
       blink::ManifestIconSelector::FindBestMatchingIcon(icons, params);
   return result ? result->icon_url : GURL();
@@ -426,7 +274,7 @@ void OnWellKnownParsed(
     IdpNetworkRequestManager::FetchWellKnownCallback callback,
     const GURL& well_known_url,
     FetchStatus fetch_status,
-    data_decoder::DataDecoder::ValueOrError result) {
+    std::optional<base::DictValue> result) {
   if (callback.IsCancelled())
     return;
 
@@ -437,22 +285,15 @@ void OnWellKnownParsed(
     return;
   }
 
-  const base::DictValue* dict = result->GetIfDict();
-  if (!dict) {
-    std::move(callback).Run(
-        {ParseStatus::kInvalidResponseError, fetch_status.response_code},
-        std::move(well_known));
-    return;
-  }
   well_known.accounts =
-      ExtractEndpoint(well_known_url, *dict, kAccountsEndpointKey);
-  well_known.login_url = ExtractEndpoint(well_known_url, *dict, kLoginUrlKey);
+      ExtractEndpoint(well_known_url, *result, kAccountsEndpointKey);
+  well_known.login_url = ExtractEndpoint(well_known_url, *result, kLoginUrlKey);
   if (!well_known.accounts.is_empty() && !well_known.login_url.is_empty() &&
-      !dict->Find(kProviderUrlListKey)) {
+      !result->Find(kProviderUrlListKey)) {
     std::move(callback).Run(fetch_status, std::move(well_known));
     return;
   }
-  const base::ListValue* list = dict->FindList(kProviderUrlListKey);
+  const base::ListValue* list = result->FindList(kProviderUrlListKey);
   if (!list) {
     std::move(callback).Run(
         {ParseStatus::kInvalidResponseError, fetch_status.response_code},
@@ -488,33 +329,45 @@ void OnWellKnownParsed(
                           std::move(well_known));
 }
 
+// Returns true if the subdomain well-known fetch result is acceptable.
+// Falls back to the apex URL when the subdomain fetch failed (non-success
+// ParseStatus from network error, malformed JSON, or non-dictionary
+// response) or provider_urls contains more than one entry.
+bool IsSubdomainWellKnownAcceptable(
+    FetchStatus fetch_status,
+    const IdpNetworkRequestManager::WellKnown& well_known) {
+  if (fetch_status.parse_status != ParseStatus::kSuccess) {
+    return false;
+  }
+  if (well_known.provider_urls.size() > 1u) {
+    return false;
+  }
+  return true;
+}
+
 void OnConfigParsed(const GURL& provider,
                     int idp_brand_icon_ideal_size,
                     int idp_brand_icon_minimum_size,
                     IdpNetworkRequestManager::FetchConfigCallback callback,
                     FetchStatus fetch_status,
-                    data_decoder::DataDecoder::ValueOrError result) {
+                    std::optional<base::DictValue> result) {
   if (fetch_status.parse_status != ParseStatus::kSuccess) {
     std::move(callback).Run(fetch_status, Endpoints(),
                             IdentityProviderMetadata());
     return;
   }
 
-  const base::DictValue& response = result->GetDict();
-
   Endpoints endpoints;
-  endpoints.token = ExtractEndpoint(provider, response, kIdAssertionEndpoint);
-  endpoints.accounts =
-      ExtractEndpoint(provider, response, kAccountsEndpointKey);
+  endpoints.token = ExtractEndpoint(provider, *result, kIdAssertionEndpoint);
+  endpoints.accounts = ExtractEndpoint(provider, *result, kAccountsEndpointKey);
   endpoints.client_metadata =
-      ExtractEndpoint(provider, response, kClientMetadataEndpointKey);
-  endpoints.metrics = ExtractEndpoint(provider, response, kMetricsEndpoint);
+      ExtractEndpoint(provider, *result, kClientMetadataEndpointKey);
+  endpoints.metrics = ExtractEndpoint(provider, *result, kMetricsEndpoint);
   endpoints.disconnect =
-      ExtractEndpoint(provider, response, kDisconnectEndpoint);
-  endpoints.issuance = ExtractEndpoint(provider, response, kVcIssuanceEndpoint);
+      ExtractEndpoint(provider, *result, kDisconnectEndpoint);
+  endpoints.issuance = ExtractEndpoint(provider, *result, kVcIssuanceEndpoint);
 
-  const base::DictValue* idp_metadata_value =
-      response.FindDict(kIdpBrandingKey);
+  const base::DictValue* idp_metadata_value = result->FindDict(kIdpBrandingKey);
   IdentityProviderMetadata idp_metadata;
   idp_metadata.config_url = provider;
   if (idp_metadata_value) {
@@ -522,11 +375,16 @@ void OnConfigParsed(const GURL& provider,
                                   idp_brand_icon_ideal_size,
                                   idp_brand_icon_minimum_size, idp_metadata);
   }
-  idp_metadata.idp_login_url =
-      ExtractEndpoint(provider, response, kLoginUrlKey);
+  idp_metadata.idp_login_url = ExtractEndpoint(provider, *result, kLoginUrlKey);
+  idp_metadata.account_management_url =
+      ExtractEndpoint(provider, *result, kIdpAccountManagementUrlKey);
+  idp_metadata.privacy_policy_url =
+      ExtractEndpoint(provider, *result, kIdpPrivacyPolicyKey);
+  idp_metadata.terms_of_service_url =
+      ExtractEndpoint(provider, *result, kIdpTermsOfServiceKey);
 
-  if (webid::IsDelegationEnabled()) {
-    const base::ListValue* formats = response.FindList(kFormatsKey);
+  if (IsDelegationEnabled()) {
+    const base::ListValue* formats = result->FindList(kFormatsKey);
     if (formats) {
       for (const auto& format : *formats) {
         if (format.is_string()) {
@@ -536,8 +394,8 @@ void OnConfigParsed(const GURL& provider,
     }
   }
 
-  if (webid::IsIdPRegistrationEnabled()) {
-    const base::ListValue* types = response.FindList(kTypesKey);
+  if (IsIdPRegistrationEnabled()) {
+    const base::ListValue* types = result->FindList(kTypesKey);
     if (types) {
       for (const auto& type : *types) {
         if (type.is_string()) {
@@ -547,13 +405,13 @@ void OnConfigParsed(const GURL& provider,
     }
   }
 
-  const std::string* requested_label = response.FindString(kAccountLabelKey);
+  const std::string* requested_label = result->FindString(kAccountLabelKey);
   if (requested_label) {
     idp_metadata.requested_label = *requested_label;
   }
 
   std::optional<bool> supports_add_account =
-      response.FindBool(kSupportsUseOtherAccountKey);
+      result->FindBool(kSupportsUseOtherAccountKey);
   if (supports_add_account) {
     idp_metadata.supports_add_account = *supports_add_account;
   }
@@ -567,18 +425,17 @@ void OnClientMetadataParsed(
     int rp_brand_icon_minimum_size,
     IdpNetworkRequestManager::FetchClientMetadataCallback callback,
     FetchStatus fetch_status,
-    data_decoder::DataDecoder::ValueOrError result) {
+    std::optional<base::DictValue> result) {
   if (fetch_status.parse_status != ParseStatus::kSuccess) {
     std::move(callback).Run(fetch_status, ClientMetadata());
     return;
   }
 
   IdpNetworkRequestManager::ClientMetadata data;
-  const base::DictValue& response = result->GetDict();
-  data.privacy_policy_url = ExtractUrl(response, kPrivacyPolicyKey);
-  data.terms_of_service_url = ExtractUrl(response, kTermsOfServiceKey);
+  data.privacy_policy_url = ExtractUrl(*result, kPrivacyPolicyKey);
+  data.terms_of_service_url = ExtractUrl(*result, kTermsOfServiceKey);
   if (is_cross_site_iframe) {
-    auto value = response.FindBool(kClientIsThirdPartyToTopFrameOriginKey);
+    auto value = result->FindBool(kClientIsThirdPartyToTopFrameOriginKey);
     CrossSiteIframeType type_for_metrics;
     if (!value) {
       type_for_metrics = CrossSiteIframeType::kNoValueReceived;
@@ -591,7 +448,7 @@ void OnClientMetadataParsed(
     data.client_is_third_party_to_top_frame_origin = value.value_or(false);
   }
 
-  const base::ListValue* icons_value = response.FindList(kBrandingIconsKey);
+  const base::ListValue* icons_value = result->FindList(kBrandingIconsKey);
   if (icons_value) {
     data.brand_icon_url =
         FindBestMatchingIconUrl(icons_value, rp_brand_icon_ideal_size,
@@ -603,88 +460,45 @@ void OnClientMetadataParsed(
 }
 
 void OnAccountsRequestParsed(
-    std::string client_id,
     IdpNetworkRequestManager::AccountsRequestCallback callback,
     FetchStatus fetch_status,
-    data_decoder::DataDecoder::ValueOrError result) {
-  IdpNetworkRequestManager::AccountsResponse response;
+    std::optional<base::DictValue> result) {
   if (fetch_status.parse_status != ParseStatus::kSuccess) {
-    webid::RecordAccountsResponseInvalidReason(
+    RecordAccountsResponseInvalidReason(
         AccountsResponseInvalidReason::kResponseIsNotJsonOrDict);
-    std::move(callback).Run(fetch_status, std::move(response));
+    std::move(callback).Run(fetch_status,
+                            IdpNetworkRequestManager::AccountsResponse());
     return;
   }
 
-  const base::DictValue& response_dict = result->GetDict();
-  const base::ListValue* accounts = response_dict.FindList(kAccountsKey);
-
-  if (!accounts) {
-    webid::RecordAccountsResponseInvalidReason(
-        AccountsResponseInvalidReason::kNoAccountsKey);
-    std::move(callback).Run(
-        {ParseStatus::kInvalidResponseError, fetch_status.response_code},
-        std::move(response));
-    return;
-  }
-
-  if (accounts->empty()) {
-    webid::RecordAccountsResponseInvalidReason(
-        AccountsResponseInvalidReason::kAccountListIsEmpty);
-    std::move(callback).Run(
-        {ParseStatus::kEmptyListError, fetch_status.response_code},
-        std::move(response));
-    return;
-  }
-
-  AccountsResponseInvalidReason parsing_error =
-      AccountsResponseInvalidReason::kResponseIsNotJsonOrDict;
-  bool accounts_valid =
-      ParseAccounts(*accounts, response.accounts, client_id,
-                    fetch_status.from_accounts_push, parsing_error);
-
-  if (!accounts_valid) {
-    CHECK_NE(parsing_error,
+  auto response_result = IdpAccountsParser::ParseAccountsResponse(*result);
+  if (!response_result.has_value()) {
+    AccountsResponseInvalidReason parse_error = response_result.error();
+    CHECK_NE(parse_error,
              AccountsResponseInvalidReason::kResponseIsNotJsonOrDict);
-    webid::RecordAccountsResponseInvalidReason(parsing_error);
-
-    std::move(callback).Run(
-        {ParseStatus::kInvalidResponseError, fetch_status.response_code},
-        IdpNetworkRequestManager::AccountsResponse());
+    RecordAccountsResponseInvalidReason(parse_error);
+    ParseStatus parse_status = ParseStatus::kInvalidResponseError;
+    if (parse_error == AccountsResponseInvalidReason::kAccountListIsEmpty) {
+      parse_status = ParseStatus::kEmptyListError;
+    } else if (parse_error ==
+               AccountsResponseInvalidReason::kUseNativeUiDelegation) {
+      parse_status = ParseStatus::kUseNativeUiDelegation;
+    }
+    std::move(callback).Run({parse_status, fetch_status.response_code},
+                            IdpNetworkRequestManager::AccountsResponse());
     return;
   }
 
-  const std::string* site_salt = response_dict.FindString(kSiteSaltKey);
-  if (IsEmbedderInitiatedLoginEnabled() && site_salt) {
-    response.site_salt = *site_salt;
+  IdpNetworkRequestManager::AccountsResponse response =
+      std::move(*response_result);
+  if (fetch_status.from_accounts_push) {
+    for (auto& account : response.accounts) {
+      account->from_accounts_push = true;
+    }
   }
 
   std::move(callback).Run({ParseStatus::kSuccess, fetch_status.response_code},
                           std::move(response));
-}
-
-std::pair<GURL, std::optional<ErrorUrlType>> GetErrorUrlAndType(
-    const std::string* url,
-    const GURL& idp_url) {
-  if (!url || url->empty()) {
-    return std::make_pair(GURL(), std::nullopt);
-  }
-
-  GURL error_url = idp_url.Resolve(*url);
-  if (!error_url.is_valid()) {
-    return std::make_pair(GURL(), std::nullopt);
-  }
-
-  url::Origin error_origin = url::Origin::Create(error_url);
-  url::Origin idp_origin = url::Origin::Create(idp_url);
-  if (error_origin == idp_origin) {
-    return std::make_pair(error_url, ErrorUrlType::kSameOrigin);
-  }
-
-  if (!net::SchemefulSite::IsSameSite(error_origin, idp_origin)) {
-    return std::make_pair(GURL(), ErrorUrlType::kCrossSite);
-  }
-
-  return std::make_pair(error_url, ErrorUrlType::kCrossOriginSameSite);
 }
 
 ErrorDialogType GetErrorDialogType(const std::string& code, const GURL& url) {
@@ -716,37 +530,11 @@ TokenResponseType GetTokenResponseType(const base::Value* token,
                                        const std::string* continue_on,
                                        const base::Value* redirect_to,
                                        const base::DictValue* error) {
-  // TODO(crbug.com/474120843): break down the TokenResponseType further so that
-  // we can log the distinction between the continue_on and the redirect_to
-  // cases.
-  bool has_continuation = continue_on || redirect_to;
-  if (token && error && !has_continuation) {
-    return TokenResponseType::
-        kTokenReceivedAndErrorReceivedAndContinueOnNotReceived;
-  } else if (token && !error && !has_continuation) {
-    return TokenResponseType::
-        kTokenReceivedAndErrorNotReceivedAndContinueOnNotReceived;
-  } else if (!token && error && !has_continuation) {
-    return TokenResponseType::
-        kTokenNotReceivedAndErrorReceivedAndContinueOnNotReceived;
-  } else if (token && !error && has_continuation) {
-    return TokenResponseType::
-        kTokenReceivedAndErrorNotReceivedAndContinueOnReceived;
-  } else if (token && error && has_continuation) {
-    return TokenResponseType::
-        kTokenReceivedAndErrorReceivedAndContinueOnReceived;
-  } else if (!token && !error && has_continuation) {
-    return TokenResponseType::
-        kTokenNotReceivedAndErrorNotReceivedAndContinueOnReceived;
-  } else if (!token && error && has_continuation) {
-    return TokenResponseType::
-        kTokenNotReceivedAndErrorReceivedAndContinueOnReceived;
-  }
-  DCHECK(!token);
-  DCHECK(!error);
-  DCHECK(!has_continuation);
-  return TokenResponseType::
-      kTokenNotReceivedAndErrorNotReceivedAndContinueOnNotReceived;
+  // Record all combinations of the four signals: token, error, continue_on, and
+  // redirect_to.
+  int type = (token ? 0 : 2) | (error ? 1 : 0) | (continue_on ? 4 : 0) |
+             (redirect_to ? 8 : 0);
+  return static_cast<TokenResponseType>(type);
 }
 
 bool IsOkResponseCode(int response_code) {
@@ -775,11 +563,11 @@ void OnTokenRequestParsed(
         record_error_metrics_callback,
     const GURL& token_url,
     FetchStatus fetch_status,
-    data_decoder::DataDecoder::ValueOrError result) {
+    std::optional<base::DictValue> result) {
   TokenResult token_result;
 
   bool parse_succeeded = fetch_status.parse_status == ParseStatus::kSuccess;
-  DCHECK(!parse_succeeded || result.has_value());
+  CHECK(!parse_succeeded || result.has_value(), base::NotFatalUntil::M158);
 
   // We need to handle a number of cases, in order:
   // 1) Result has a custom error field - return error
@@ -789,17 +577,12 @@ void OnTokenRequestParsed(
   // 5) Result has continue_on URL - return success
   // 6) Neither token nor continue_on nor HTTP error - return error
 
-  const base::DictValue* response =
-      parse_succeeded ? &result->GetDict() : nullptr;
+  const base::DictValue* response = parse_succeeded ? &*result : nullptr;
   bool can_use_response =
       response && IsOkResponseCode(fetch_status.response_code);
 
   const base::Value* token_value =
       can_use_response ? response->Find(kTokenKey) : nullptr;
-  if (!webid::IsNonStringTokenEnabled() && token_value &&
-      !token_value->is_string()) {
-    token_value = nullptr;
-  }
 
   const std::string* issuance_token =
       can_use_response ? response->FindString(kIssuanceTokenKey) : nullptr;
@@ -818,10 +601,7 @@ void OnTokenRequestParsed(
       token_value, continue_on, redirect_to, response_error);
 
   if (response_error) {
-    std::string error_code;
-    if (webid::IsErrorAttributeEnabled()) {
-      error_code = ExtractString(*response_error, kErrorKey);
-    }
+    std::string error_code = ExtractString(*response_error, kErrorKey);
     if (error_code.empty()) {
       error_code = ExtractString(*response_error, kErrorCodeKey);
     }
@@ -850,9 +630,9 @@ void OnTokenRequestParsed(
     std::move(callback).Run(fetch_status, std::move(token_result));
     return;
   }
-  DCHECK(response);
+  CHECK(response, base::NotFatalUntil::M158);
 
-  if (issuance_token && webid::IsDelegationEnabled()) {
+  if (issuance_token && IsDelegationEnabled()) {
     token_result.token = base::Value(*issuance_token);
     std::move(record_error_metrics_callback)
         .Run(token_response_type, /*error_dialog_type=*/std::nullopt,
@@ -888,29 +668,31 @@ void OnTokenRequestParsed(
 
   if (redirect_to) {
     GURL url;
-    blink::mojom::FedCmRedirectMethod method =
-        blink::mojom::FedCmRedirectMethod::kGet;
+    blink::mojom::RedirectParams::Tag method =
+        blink::mojom::RedirectParams::Tag::kGet;
     std::string request_body;
 
-    if (redirect_to->is_string()) {
-      url = token_url.Resolve(redirect_to->GetString());
-    } else if (redirect_to->is_dict()) {
-      const base::DictValue& redirect_dict = redirect_to->GetDict();
-      const std::string* url_string = redirect_dict.FindString(kRedirectUrlKey);
+    if (const std::string* redirect_string = redirect_to->GetIfString()) {
+      url = token_url.Resolve(*redirect_string);
+    } else if (const base::DictValue* redirect_dict =
+                   redirect_to->GetIfDict()) {
+      const std::string* url_string =
+          redirect_dict->FindString(kRedirectUrlKey);
       if (url_string) {
         url = token_url.Resolve(*url_string);
       }
       const std::string* method_string =
-          redirect_dict.FindString(kRedirectMethodKey);
+          redirect_dict->FindString(kRedirectMethodKey);
       if (method_string && *method_string == "POST") {
-        method = blink::mojom::FedCmRedirectMethod::kPost;
+        method = blink::mojom::RedirectParams::Tag::kPost;
       }
       const std::string* body_string =
-          redirect_dict.FindString(kRedirectBodyKey);
+          redirect_dict->FindString(kRedirectBodyKey);
       if (body_string) {
         request_body = *body_string;
       }
     }
+
     if (url.is_valid()) {
       std::move(record_error_metrics_callback)
           .Run(token_response_type, /*error_dialog_type=*/std::nullopt,
@@ -931,25 +713,16 @@ void OnTokenRequestParsed(
       std::move(token_result));
 }
 
-void OnLogoutCompleted(IdpNetworkRequestManager::LogoutCallback callback,
-                       std::optional<std::string> response_body,
-                       int response_code,
-                       const std::string& mime_type,
-                       bool cors_error) {
-  std::move(callback).Run();
-}
-
 void OnDisconnectResponseParsed(
     IdpNetworkRequestManager::DisconnectCallback callback,
     FetchStatus fetch_status,
-    data_decoder::DataDecoder::ValueOrError result) {
+    std::optional<base::DictValue> result) {
   if (fetch_status.parse_status != ParseStatus::kSuccess) {
     std::move(callback).Run(fetch_status, /*account_id=*/"");
     return;
   }
 
-  const base::DictValue& response = result->GetDict();
-  const std::string* account_id = response.FindString(kDisconnectAccountId);
+  const std::string* account_id = result->FindString(kDisconnectAccountId);
 
   if (account_id && !account_id->empty()) {
     std::move(callback).Run(fetch_status, *account_id);
@@ -1026,7 +799,8 @@ std::unique_ptr<IdpNetworkRequestManager> IdpNetworkRequestManager::Create(
       host->GetMainFrame()->GetLastCommittedOrigin(),
       host->GetStoragePartition()->GetURLLoaderFactoryForBrowserProcess(),
       host->GetBrowserContext()->GetFederatedIdentityPermissionContext(),
-      host->BuildClientSecurityState(), host->GetFrameTreeNodeId());
+      host->BuildClientSecurityState(), host->GetFrameTreeNodeId(),
+      host->GetWeakDocumentPtr());
 }
 
 IdpNetworkRequestManager::IdpNetworkRequestManager(
@@ -1035,15 +809,17 @@ IdpNetworkRequestManager::IdpNetworkRequestManager(
     scoped_refptr<network::SharedURLLoaderFactory> loader_factory,
     FederatedIdentityPermissionContextDelegate* permission_delegate,
     network::mojom::ClientSecurityStatePtr client_security_state,
-    content::FrameTreeNodeId frame_tree_node_id)
+    FrameTreeNodeId frame_tree_node_id,
+    WeakDocumentPtr initiator_document)
     : NetworkRequestManager(relying_party_origin,
                             loader_factory,
                             std::move(client_security_state),
                             network::mojom::RequestDestination::kWebIdentity,
-                            frame_tree_node_id),
+                            frame_tree_node_id,
+                            std::move(initiator_document)),
       rp_embedding_origin_(rp_embedding_origin),
       permission_delegate_(permission_delegate) {
-  DCHECK(client_security_state_);
+  CHECK(client_security_state_, base::NotFatalUntil::M158);
   // If COEP:credentialless was used, this would break FedCM credentialled
   // requests. We clear the Cross-Origin-Embedder-Policy because FedCM responses
   // are not really embedded in the page. They do not enter the renderer
@@ -1092,28 +868,78 @@ IdpNetworkRequestManager::CreateTrafficAnnotation() {
 
 void IdpNetworkRequestManager::FetchWellKnown(const GURL& provider,
                                               FetchWellKnownCallback callback) {
-  std::optional<GURL> well_known_url =
+  std::optional<GURL> apex_well_known_url =
       ComputeWellKnownUrl(provider, kWellKnownPath);
 
-  if (!well_known_url) {
+  if (!apex_well_known_url) {
     // Pass net::HTTP_OK as the |response_code| so we do not add a console error
     // message about a fetch we didn't even attempt.
     FetchStatus fetch_status = {ParseStatus::kHttpNotFoundError, net::HTTP_OK};
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&OnWellKnownParsed, std::move(callback),
-                                  /*well_known_url=*/GURL(), fetch_status,
-                                  data_decoder::DataDecoder::ValueOrError()));
+        FROM_HERE,
+        base::BindOnce(&OnWellKnownParsed, std::move(callback),
+                       /*well_known_url=*/GURL(), fetch_status, std::nullopt));
     return;
   }
 
+  // If FedCmWebIdentitySubdomain is enabled, try the "web-identity.well-known."
+  // subdomain first and fall back to the apex URL if the fetch fails, returns
+  // a malformed response, or yields more than one provider_urls entry.
+  if (IsWebIdentitySubdomainEnabled()) {
+    std::optional<GURL> subdomain_well_known_url =
+        ComputeWebIdentitySubdomainWellKnownUrl(provider, kWellKnownPath);
+    if (subdomain_well_known_url) {
+      FetchWellKnownCallback fallback_callback = base::BindOnce(
+          &IdpNetworkRequestManager::OnSubdomainWellKnownAttempted,
+          weak_ptr_factory_.GetWeakPtr(), *apex_well_known_url,
+          std::move(callback));
+      std::unique_ptr<network::ResourceRequest> resource_request =
+          CreateUncredentialedResourceRequest(*subdomain_well_known_url,
+                                              /*send_origin=*/false,
+                                              /*follow_redirects=*/true);
+      DownloadJsonAndParse(
+          std::move(resource_request),
+          /*url_encoded_post_data=*/std::nullopt,
+          base::BindOnce(&OnWellKnownParsed, std::move(fallback_callback),
+                         *subdomain_well_known_url));
+      return;
+    }
+  }
+
   std::unique_ptr<network::ResourceRequest> resource_request =
-      CreateUncredentialedResourceRequest(*well_known_url,
+      CreateUncredentialedResourceRequest(*apex_well_known_url,
                                           /*send_origin=*/false,
                                           /* follow_redirects= */ true);
-  DownloadJsonAndParse(
-      std::move(resource_request),
-      /*url_encoded_post_data=*/std::nullopt,
-      base::BindOnce(&OnWellKnownParsed, std::move(callback), *well_known_url));
+  DownloadJsonAndParse(std::move(resource_request),
+                       /*url_encoded_post_data=*/std::nullopt,
+                       base::BindOnce(&OnWellKnownParsed, std::move(callback),
+                                      *apex_well_known_url));
+}
+
+void IdpNetworkRequestManager::OnSubdomainWellKnownAttempted(
+    const GURL& apex_well_known_url,
+    FetchWellKnownCallback callback,
+    FetchStatus fetch_status,
+    const WellKnown& subdomain_well_known) {
+  if (IsSubdomainWellKnownAcceptable(fetch_status, subdomain_well_known)) {
+    base::UmaHistogramBoolean(
+        "Blink.FedCm.WebIdentitySubdomain.DiscoverySucceeded", true);
+    std::move(callback).Run(fetch_status, subdomain_well_known);
+    return;
+  }
+
+  base::UmaHistogramBoolean(
+      "Blink.FedCm.WebIdentitySubdomain.DiscoverySucceeded", false);
+
+  // Fall back to apex.
+  std::unique_ptr<network::ResourceRequest> resource_request =
+      CreateUncredentialedResourceRequest(apex_well_known_url,
+                                          /*send_origin=*/false,
+                                          /*follow_redirects=*/true);
+  DownloadJsonAndParse(std::move(resource_request),
+                       /*url_encoded_post_data=*/std::nullopt,
+                       base::BindOnce(&OnWellKnownParsed, std::move(callback),
+                                      apex_well_known_url));
 }
 
 void IdpNetworkRequestManager::FetchConfig(const GURL& provider,
@@ -1133,9 +959,8 @@ void IdpNetworkRequestManager::FetchConfig(const GURL& provider,
 bool IdpNetworkRequestManager::SendAccountsRequest(
     const url::Origin& idp_origin,
     const GURL& accounts_url,
-    const std::string& client_id,
     AccountsRequestCallback callback) {
-  if (webid::IsLightweightModeEnabled()) {
+  if (IsLightweightModeEnabled()) {
     base::ListValue accounts = permission_delegate_->GetAccounts(idp_origin);
     FetchStatus success_status = {
         .parse_status = ParseStatus::kSuccess,
@@ -1145,9 +970,9 @@ bool IdpNetworkRequestManager::SendAccountsRequest(
 
     if (accounts.size() > 0) {
       OnAccountsRequestParsed(
-          client_id, std::move(callback), success_status,
-          data_decoder::DataDecoder::ValueOrError(
-              base::DictValue().Set(kAccountsKey, std::move(accounts))));
+          std::move(callback), success_status,
+          base::DictValue().Set(IdpAccountsParser::kAccountsKey,
+                                std::move(accounts)));
       return false;
     }
 
@@ -1155,9 +980,9 @@ bool IdpNetworkRequestManager::SendAccountsRequest(
     // behave as though we received an empty accounts_endpoint response.
     if (accounts_url.is_empty()) {
       OnAccountsRequestParsed(
-          client_id, std::move(callback), success_status,
-          data_decoder::DataDecoder::ValueOrError(
-              base::DictValue().Set(kAccountsKey, base::ListValue())));
+          std::move(callback), success_status,
+          base::DictValue().Set(IdpAccountsParser::kAccountsKey,
+                                base::ListValue()));
       return false;
     }
   }
@@ -1168,7 +993,7 @@ bool IdpNetworkRequestManager::SendAccountsRequest(
   DownloadJsonAndParse(
       std::move(resource_request),
       /*url_encoded_post_data=*/std::nullopt,
-      base::BindOnce(&OnAccountsRequestParsed, client_id, std::move(callback)));
+      base::BindOnce(&OnAccountsRequestParsed, std::move(callback)));
   return true;
 }
 
@@ -1181,6 +1006,23 @@ void IdpNetworkRequestManager::SendTokenRequest(
     ContinueOnCallback continue_on,
     RedirectToCallback redirect_to,
     RecordErrorMetricsCallback record_error_metrics_callback) {
+  if (IsFedCmNativeIdPsEnabled()) {
+    NativeIdpFetcher* fetcher =
+        GetNativeIdpFetcher(url::Origin::Create(token_url));
+    if (fetcher) {
+      NativeIdpFetcher::RequestParams params;
+      params.url = token_url;
+      params.body = url_encoded_post_data;
+      fetcher->Fetch(
+          params,
+          base::BindOnce(&IdpNetworkRequestManager::OnNativeTokenFetched,
+                         weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                         std::move(continue_on), std::move(redirect_to),
+                         std::move(record_error_metrics_callback), token_url));
+      return;
+    }
+  }
+
   std::unique_ptr<network::ResourceRequest> resource_request =
       CreateCredentialedResourceRequest(
           token_url, idp_blindness
@@ -1189,7 +1031,7 @@ void IdpNetworkRequestManager::SendTokenRequest(
 
   if (idp_blindness) {
     // IdP blindness can only be used when the feature is enabled.
-    DCHECK(webid::IsDelegationEnabled());
+    CHECK(IsDelegationEnabled(), base::NotFatalUntil::M158);
     // We have to set this to a Origin: null because the underlying loader
     // will  not let us send a request without Origin header if the request
     // method is POST.
@@ -1205,6 +1047,76 @@ void IdpNetworkRequestManager::SendTokenRequest(
       // even if the response code is non-2xx because the server may include the
       // error details with the Error API.
       /*allow_http_error_results=*/true);
+}
+
+void IdpNetworkRequestManager::OnNativeTokenFetched(
+    TokenRequestCallback callback,
+    ContinueOnCallback continue_on_callback,
+    RedirectToCallback redirect_to_callback,
+    RecordErrorMetricsCallback record_error_metrics_callback,
+    const GURL& token_url,
+    NativeIdpFetcher::FetchResult fetch_result) {
+  if (!fetch_result.has_value()) {
+    OnTokenRequestParsed(
+        std::move(callback), std::move(continue_on_callback),
+        std::move(redirect_to_callback),
+        std::move(record_error_metrics_callback), token_url,
+        FetchStatus{ParseStatus::kNoResponseError, net::ERR_FAILED},
+        /*result=*/std::nullopt);
+    return;
+  }
+
+  std::optional<base::DictValue> dict =
+      base::JSONReader::ReadDict(fetch_result.value(), base::JSON_PARSE_RFC);
+  if (!dict) {
+    OnTokenRequestParsed(
+        std::move(callback), std::move(continue_on_callback),
+        std::move(redirect_to_callback),
+        std::move(record_error_metrics_callback), token_url,
+        FetchStatus{ParseStatus::kInvalidResponseError, net::HTTP_OK},
+        /*result=*/std::nullopt);
+    return;
+  }
+
+  OnTokenRequestParsed(std::move(callback), std::move(continue_on_callback),
+                       std::move(redirect_to_callback),
+                       std::move(record_error_metrics_callback), token_url,
+                       FetchStatus{ParseStatus::kSuccess, net::HTTP_OK},
+                       std::move(dict));
+}
+
+NativeIdpFetcher* IdpNetworkRequestManager::GetOrCreateNativeIdpFetcher(
+    const url::Origin& idp_origin) {
+  auto fetcher_it = native_idp_fetchers_.find(idp_origin);
+  if (fetcher_it != native_idp_fetchers_.end()) {
+    return fetcher_it->second.get();
+  }
+  if (!GetContentClient() || !GetContentClient()->browser()) {
+    return nullptr;
+  }
+  std::unique_ptr<NativeIdpFetcher> fetcher =
+      GetContentClient()->browser()->CreateNativeIdpFetcher(idp_origin);
+  if (!fetcher) {
+    return nullptr;
+  }
+  NativeIdpFetcher* raw_fetcher = fetcher.get();
+  native_idp_fetchers_.emplace(idp_origin, std::move(fetcher));
+  return raw_fetcher;
+}
+
+NativeIdpFetcher* IdpNetworkRequestManager::GetNativeIdpFetcher(
+    const url::Origin& idp_origin) const {
+  auto fetcher_it = native_idp_fetchers_.find(idp_origin);
+  if (fetcher_it != native_idp_fetchers_.end()) {
+    return fetcher_it->second.get();
+  }
+  return nullptr;
+}
+
+void IdpNetworkRequestManager::SetNativeIdpFetcherForTesting(  // IN-TEST
+    const url::Origin& idp_origin,
+    std::unique_ptr<NativeIdpFetcher> fetcher) {
+  native_idp_fetchers_[idp_origin] = std::move(fetcher);
 }
 
 void IdpNetworkRequestManager::SendSuccessfulTokenRequestMetrics(
@@ -1241,7 +1153,7 @@ void IdpNetworkRequestManager::SendSuccessfulTokenRequestMetrics(
 void IdpNetworkRequestManager::SendFailedTokenRequestMetrics(
     const GURL& metrics_endpoint_url,
     bool did_show_ui,
-    webid::MetricsEndpointErrorCode error_code) {
+    MetricsEndpointErrorCode error_code) {
   std::string url_encoded_post_data = base::StringPrintf(
       "outcome=failure&error_code=%d&did_show_ui=%s",
       static_cast<int>(error_code), base::ToString(did_show_ui));
@@ -1258,21 +1170,6 @@ void IdpNetworkRequestManager::SendFailedTokenRequestMetrics(
               DownloadCallback(), maxResponseSizeInKiB * 1024);
 }
 
-void IdpNetworkRequestManager::SendLogout(const GURL& logout_url,
-                                          LogoutCallback callback) {
-  // TODO(kenrb): Add browser test verifying that the response to this can
-  // clear cookies. https://crbug.com/1155312.
-
-  auto resource_request = CreateCredentialedResourceRequest(
-      logout_url, CredentialedResourceRequestType::kNoOrigin);
-  resource_request->headers.SetHeader(net::HttpRequestHeaders::kAccept, "*/*");
-
-  DownloadUrl(std::move(resource_request),
-              /*url_encoded_post_data=*/std::nullopt,
-              base::BindOnce(&OnLogoutCompleted, std::move(callback)),
-              maxResponseSizeInKiB * 1024);
-}
-
 void IdpNetworkRequestManager::SendDisconnectRequest(
     const GURL& disconnect_url,
     const std::string& account_hint,
@@ -1280,8 +1177,11 @@ void IdpNetworkRequestManager::SendDisconnectRequest(
     DisconnectCallback callback) {
   auto resource_request = CreateCredentialedResourceRequest(
       disconnect_url, CredentialedResourceRequestType::kOriginWithCORS);
+  // Generate the request body and make sure to escape all JavaScript-provided
+  // data in case it includes characters like &.
   std::string url_encoded_post_data =
-      "client_id=" + client_id + "&account_hint=" + account_hint;
+      "client_id=" + base::EscapeUrlEncodedData(client_id, true) +
+      "&account_hint=" + base::EscapeUrlEncodedData(account_hint, true);
   DownloadJsonAndParse(
       std::move(resource_request), url_encoded_post_data,
       base::BindOnce(&OnDisconnectResponseParsed, std::move(callback)));
@@ -1323,7 +1223,7 @@ void IdpNetworkRequestManager::FetchAccountPicturesAndBrandIcons(
                      std::move(idp_info), accounts, rp_brand_icon_url));
 
   for (const auto& account : accounts.accounts) {
-    if (webid::IsLightweightModeEnabled() && account->from_accounts_push) {
+    if (IsLightweightModeEnabled() && account->from_accounts_push) {
       FetchCachedAccountImage(url::Origin::Create(config_url), account->picture,
                               barrier_callback);
     } else {
@@ -1506,7 +1406,7 @@ IdpNetworkRequestManager::CreateCachedAccountPictureRequest(
       /*frame_origin=*/url::Origin::Create(target_url), net::SiteForCookies(),
       /*nonce=*/std::nullopt,
       net::NetworkIsolationPartition::kFedCmUncredentialedRequests);
-  DCHECK(client_security_state_);
+  CHECK(client_security_state_, base::NotFatalUntil::M158);
   resource_request->trusted_params->client_security_state =
       client_security_state_.Clone();
 

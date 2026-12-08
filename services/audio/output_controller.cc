@@ -12,12 +12,15 @@
 #include <utility>
 
 #include "base/compiler_specific.h"
+#include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/power_monitor/power_monitor.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/to_string.h"
 #include "base/threading/platform_thread.h"
@@ -25,7 +28,6 @@
 #include "build/build_config.h"
 #include "media/audio/audio_device_description.h"
 #include "media/base/audio_timestamp_helper.h"
-#include "media/base/media_switches.h"
 #include "media/media_buildflags.h"
 #include "services/audio/device_listener_output_stream.h"
 
@@ -41,6 +43,10 @@ BASE_FEATURE(kAudioOutputControllerRequestBeforeRead,
 
 // Time in seconds between two successive measurements of audio power levels.
 constexpr base::TimeDelta kPowerMonitorLogInterval = base::Seconds(15);
+
+// Maximum time since the last `power_monitor_.Scan()` call before the cached
+// power reading is considered stale and silence is reported instead.
+constexpr base::TimeDelta kPowerMonitorStaleThreshold = base::Seconds(1);
 
 // Time in seconds between two successive glitch stat logs.
 constexpr base::TimeDelta kGlitchStatsLogInterval = base::Seconds(15);
@@ -76,9 +82,7 @@ const char* ErrorTypeToString(
 }
 
 bool ShouldMonitorAudioLevels() {
-#if BUILDFLAG(IS_ANDROID)
-  return base::FeatureList::IsEnabled(media::kEnableAudioMonitoringOnAndroid);
-#elif BUILDFLAG(IS_IOS)
+#if BUILDFLAG(IS_IOS)
   return false;
 #else
   return true;
@@ -92,7 +96,9 @@ OutputController::ErrorStatisticsTracker::ErrorStatisticsTracker(
     : controller_(controller),
       start_time_(base::TimeTicks::Now()),
       last_periodic_log_time_(start_time_),
-      on_more_io_data_called_(0) {
+      on_more_io_data_called_(0),
+      task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()) {
+  weak_this_ = weak_ptr_factory_.GetWeakPtr();
   // WedgeCheck() will look to see if |on_more_io_data_called_| is true after
   // the timeout expires and log this as a UMA stat. If the stream is
   // paused/closed before the timer fires, nothing is logged.
@@ -107,7 +113,7 @@ OutputController::ErrorStatisticsTracker::~ErrorStatisticsTracker() {
   UMA_HISTOGRAM_BOOLEAN("Media.AudioOutputController.CallbackError",
                         error_during_callback_);
   if (controller_) {
-    LogGlitchStats("StopStream", now);
+    LogGlitchStats("StopStream", now, /*post_to_task_runner=*/false);
     controller_->SendLogMessage(
         base::StringPrintf("StopStream => (error_during_callback=%s)",
                            base::ToString(error_during_callback_).c_str()));
@@ -131,7 +137,7 @@ void OutputController::ErrorStatisticsTracker::OnMoreDataCalled(
   base::TimeTicks now = base::TimeTicks::Now();
   if (controller_ && now - last_periodic_log_time_ >= kGlitchStatsLogInterval) {
     last_periodic_log_time_ = now;
-    LogGlitchStats("OnMoreData", now);
+    LogGlitchStats("OnMoreData", now, /*post_to_task_runner=*/true);
   }
 }
 
@@ -144,19 +150,37 @@ void OutputController::ErrorStatisticsTracker::WedgeCheck() {
   }
 }
 void OutputController::ErrorStatisticsTracker::LogGlitchStats(
-    const std::string& call_name,
-    base::TimeTicks now) {
+    const char* call_name,
+    base::TimeTicks now,
+    bool post_to_task_runner) {
   const base::TimeDelta total_duration = now - start_time_;
   const double glitch_percentage =
       total_duration.is_zero()
           ? 0
           : glitch_info_.duration.InSecondsF() / total_duration.InSecondsF();
+  if (!post_to_task_runner) {
+    DCHECK(task_runner_->BelongsToCurrentThread());
+    DoLogGlitchStats(call_name, total_duration, glitch_info_,
+                     glitch_percentage);
+    return;
+  }
+  task_runner_->PostTask(
+      FROM_HERE, base::BindOnce(&ErrorStatisticsTracker::DoLogGlitchStats,
+                                weak_this_, call_name, total_duration,
+                                glitch_info_, glitch_percentage));
+}
+
+void OutputController::ErrorStatisticsTracker::DoLogGlitchStats(
+    const char* call_name,
+    base::TimeDelta total_duration,
+    media::AudioGlitchInfo glitch_info,
+    double glitch_percentage) {
   controller_->SendLogMessage(
-      base::StringPrintf("%s => (duration=%" PRId64 " sec)", call_name.c_str(),
+      base::StringPrintf("%s => (duration=%" PRId64 " sec)", call_name,
                          total_duration.InSeconds()));
   controller_->SendLogMessage(base::StringPrintf(
-      "%s => (glitches=[%s], glitch_percentage=%.3f%%)", call_name.c_str(),
-      glitch_info_.ToString().c_str(), glitch_percentage * 100));
+      "%s => (glitches=[%s], glitch_percentage=%.3f%%)", call_name,
+      glitch_info.ToString().c_str(), glitch_percentage * 100));
 }
 
 OutputController::OutputController(
@@ -167,7 +191,8 @@ OutputController::OutputController(
     SyncReader* sync_reader,
     ManagedDeviceOutputStreamCreateCallback
         managed_device_output_stream_create_callback)
-    : audio_manager_(audio_manager),
+    : id_(base::UnguessableToken::Create()),
+      audio_manager_(audio_manager),
       params_(params),
       managed_device_output_stream_create_callback_(
           std::move(managed_device_output_stream_create_callback)),
@@ -189,20 +214,26 @@ OutputController::OutputController(
   DCHECK(audio_manager);
   DCHECK(handler_);
   DCHECK(sync_reader_);
-  DCHECK(task_runner_.get());
+  DCHECK(task_runner_);
 }
 
 OutputController::~OutputController() {
   DCHECK(task_runner_->BelongsToCurrentThread());
   DCHECK_EQ(kClosed, state_);
   DCHECK_EQ(nullptr, stream_);
-  DCHECK(snoopers_.empty());
+#if DCHECK_IS_ON()
+  {
+    base::AutoLock lock(snooper_lock_);
+    DCHECK(snoopers_.empty());
+  }
+#endif
   UMA_HISTOGRAM_LONG_TIMES("Media.AudioOutputController.LifeTime",
                            base::TimeTicks::Now() - construction_time_);
 }
 
 bool OutputController::CreateStream() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  SCOPED_UMA_HISTOGRAM_TIMER("Media.AudioOutputController.CreateTime");
   SendLogMessage(
       base::StringPrintf("%s([state=%s])", __func__, StateToString(state_)));
   RecreateStream(RecreateReason::INITIAL_STREAM);
@@ -267,8 +298,9 @@ void OutputController::RecreateStream(OutputController::RecreateReason reason) {
   DCHECK_EQ(kEmpty, state_);
 
   if (disable_local_output_) {
+    TRACE_EVENT0("audio", "OutputController::RecreateStream_FakeAllocation");
     SendLogMessage(base::StringPrintf(
-        "%s => (WARNING: local output disabed, using a fake stream)",
+        "%s => (WARNING: local output disabled, using a fake stream)",
         __func__));
     // Create a fake AudioOutputStream that will continue pumping the audio
     // data, but does not play it out anywhere. Pumping the audio data is
@@ -280,11 +312,13 @@ void OutputController::RecreateStream(OutputController::RecreateReason reason) {
         mute_params, std::string(),
         /*log_callback, not used*/ base::DoNothing());
   } else if (managed_device_output_stream_create_callback_) {
+    TRACE_EVENT0("audio", "OutputController::RecreateStream_ManagedAllocation");
     stream_ = managed_device_output_stream_create_callback_.Run(
         output_device_id_, params_,
         base::BindRepeating(&OutputController::ProcessDeviceChange,
                             base::Unretained(this)));
   } else {
+    TRACE_EVENT0("audio", "OutputController::RecreateStream_ProxyAllocation");
     media::AudioOutputStream* stream =
         audio_manager_->MakeAudioOutputStreamProxy(params_, output_device_id_);
     if (stream) {
@@ -305,7 +339,13 @@ void OutputController::RecreateStream(OutputController::RecreateReason reason) {
     return;
   }
 
-  if (!stream_->Open()) {
+  bool open_success = false;
+  {
+    TRACE_EVENT0("audio", "OutputController::RecreateStream_Open");
+    open_success = stream_->Open();
+  }
+
+  if (!open_success) {
     SendLogMessage(base::StringPrintf(
         "%s => (ERROR: failed to open the created output stream)", __func__));
     StopCloseAndClearStream();
@@ -328,6 +368,7 @@ void OutputController::RecreateStream(OutputController::RecreateReason reason) {
 
 void OutputController::Play() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  SCOPED_UMA_HISTOGRAM_TIMER("Media.AudioOutputController.PlayTime");
   TRACE_EVENT0("audio", "OutputController::Play");
   SendLogMessage(
       base::StringPrintf("%s([state=%s])", __func__, StateToString(state_)));
@@ -341,6 +382,8 @@ void OutputController::Play() {
 
 void OutputController::StartStream() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  SCOPED_UMA_HISTOGRAM_TIMER("Media.AudioOutputController.StartStreamTime");
+  TRACE_EVENT0("audio", "OutputController::StartStream");
   DCHECK(state_ == kCreated || state_ == kPaused);
 
   if (!request_before_read_) {
@@ -365,6 +408,8 @@ void OutputController::StartStream() {
 
 void OutputController::StopStream() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  SCOPED_UMA_HISTOGRAM_TIMER("Media.AudioOutputController.StopStreamTime");
+  TRACE_EVENT0("audio", "OutputController::StopStream");
 
   if (state_ == kPlaying) {
     stream_->Stop();
@@ -378,6 +423,10 @@ void OutputController::StopStream() {
     // A stopped stream is silent, and power_montior_.Scan() is no longer being
     // called; so we must reset the power monitor.
     power_monitor_.Reset();
+    {
+      base::AutoLock lock(power_lock_);
+      last_power_monitor_scan_time_ = base::TimeTicks();
+    }
 
     state_ = kPaused;
   }
@@ -385,6 +434,7 @@ void OutputController::StopStream() {
 
 void OutputController::Pause() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  SCOPED_UMA_HISTOGRAM_TIMER("Media.AudioOutputController.PauseTime");
   TRACE_EVENT0("audio", "OutputController::Pause");
   SendLogMessage(
       base::StringPrintf("%s([state=%s])", __func__, StateToString(state_)));
@@ -420,6 +470,7 @@ void OutputController::Flush() {
 
 void OutputController::Close() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  SCOPED_UMA_HISTOGRAM_TIMER("Media.AudioOutputController.CloseTime");
   TRACE_EVENT0("audio", "OutputController::Close");
   SendLogMessage(
       base::StringPrintf("%s([state=%s])", __func__, StateToString(state_)));
@@ -518,6 +569,10 @@ int OutputController::OnMoreData(base::TimeDelta delay,
     power_monitor_.Scan(*dest, frames);
 
     const auto now = base::TimeTicks::Now();
+    {
+      base::AutoLock lock(power_lock_);
+      last_power_monitor_scan_time_ = now;
+    }
     if ((now - last_audio_level_log_time_) > kPowerMonitorLogInterval) {
       LogAudioPowerLevel(__func__);
       last_audio_level_log_time_ = now;
@@ -528,11 +583,11 @@ int OutputController::OnMoreData(base::TimeDelta delay,
 }
 
 void OutputController::SendLogMessage(const std::string& message) {
-  if (!handler_)
+  if (!handler_) {
     return;
-  handler_->OnLog(base::StringPrintf("AOC::%s [this=0x%" PRIXPTR "]",
-                                     message.c_str(),
-                                     reinterpret_cast<uintptr_t>(this)));
+  }
+  handler_->OnLog(base::StringPrintf("AOC::%s [id=%s]", message.c_str(),
+                                     id_.ToString().c_str()));
 }
 
 void OutputController::LogAudioPowerLevel(const char* call_name) {
@@ -547,7 +602,8 @@ void OutputController::OnError(ErrorType type) {
   SendLogMessage(base::StringPrintf("%s({type=%s} [state=%s])", __func__,
                                     ErrorTypeToString(type),
                                     StateToString(state_)));
-  TRACE_EVENT0("audio", "OutputController::OnError");
+  TRACE_EVENT1("audio", "OutputController::OnError", "type",
+               ErrorTypeToString(type));
   DLOG(ERROR) << "OutputController::OnError";
   if (state_ != kClosed) {
     if (stats_tracker_)
@@ -558,6 +614,7 @@ void OutputController::OnError(ErrorType type) {
 
 void OutputController::StopCloseAndClearStream() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  TRACE_EVENT0("audio", "OutputController::StopCloseAndClearStream");
 
   // Allow calling unconditionally and bail if we don't have a stream_ to close.
   if (stream_) {
@@ -579,8 +636,8 @@ void OutputController::StartSnooping(Snooper* snooper) {
 
   // The list will only update on this thread, and only be read on the realtime
   // audio thread.
-  DCHECK(!std::ranges::contains(snoopers_, snooper));
   base::AutoLock lock(snooper_lock_);
+  DCHECK(!std::ranges::contains(snoopers_, snooper));
   snoopers_.push_back(snooper);
 }
 
@@ -589,10 +646,10 @@ void OutputController::StopSnooping(Snooper* snooper) {
 
   // The list will only update on this thread, and only be read on the realtime
   // audio thread.
-  const auto it = std::ranges::find(snoopers_, snooper);
-  CHECK(it != snoopers_.end());
   // We also don't care about ordering, so swap and pop rather than erase.
   base::AutoLock lock(snooper_lock_);
+  const auto it = std::ranges::find(snoopers_, snooper);
+  CHECK(it != snoopers_.end());
   *it = snoopers_.back();
   snoopers_.pop_back();
 }
@@ -619,6 +676,8 @@ void OutputController::StopMuting() {
 
 void OutputController::ToggleLocalOutput() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  SCOPED_UMA_HISTOGRAM_TIMER(
+      "Media.AudioOutputController.ToggleLocalOutputTime");
 
   disable_local_output_ = !disable_local_output_;
 
@@ -638,6 +697,7 @@ void OutputController::ToggleLocalOutput() {
 
 void OutputController::ProcessDeviceChange() {
   DCHECK(task_runner_->BelongsToCurrentThread());
+  const base::TimeTicks start_time = base::TimeTicks::Now();
   SendLogMessage(
       base::StringPrintf("%s([state=%s])", __func__, StateToString(state_)));
   TRACE_EVENT0("audio", "OutputController::ProcessDeviceChange");
@@ -652,10 +712,48 @@ void OutputController::ProcessDeviceChange() {
   RecreateStream(RecreateReason::DEVICE_CHANGE);
   if (state_ == kCreated && restore_playback)
     StartStream();
+
+  // Device changes can coincide with system sleep/wake (e.g. closing a laptop
+  // lid or unplugging a dock). Field traces show that ProcessDeviceChange can
+  // start just before suspend or after suspend has already been initiated (e.g.
+  // during a ThreadController::Suspended interval), freezing the audio thread
+  // mid-operation until the machine resumes.
+  //
+  // Because TimeTicks advances during sleep, the elapsed duration accumulates
+  // the entire sleep period. Comparing GetLastSystemResumeTime() > `start_time`
+  // detects that the operation spanned a suspend/resume cycle:
+  // - If still suspended, GetLastSystemResumeTime() returns TimeTicks::Max().
+  // - Once resumed, it returns the wake timestamp (which is > `start_time`).
+  // - If no system suspend/resume was observed, it returns an empty time.
+  bool was_suspended = false;
+  if (base::PowerMonitor::GetInstance()->IsInitialized()) {
+    was_suspended =
+        base::PowerMonitor::GetInstance()->GetLastSystemResumeTime() >
+        start_time;
+  }
+
+  // Record execution latency excluding intervals where the machine entered
+  // system sleep / suspend.
+  const base::TimeDelta elapsed = base::TimeTicks::Now() - start_time;
+  if (!was_suspended) {
+    base::UmaHistogramMediumTimes(
+        "Media.AudioOutputController.ProcessDeviceChangeTime2", elapsed);
+  }
 }
 
 std::pair<float, bool> OutputController::ReadCurrentPowerAndClip() {
   DCHECK(will_monitor_audio_levels_);
+  base::TimeTicks last_scan;
+  {
+    base::AutoLock lock(power_lock_);
+    last_scan = last_power_monitor_scan_time_;
+  }
+  const base::TimeDelta stale_threshold =
+      std::max(params_.GetBufferDuration() * 2, kPowerMonitorStaleThreshold);
+  if (last_scan.is_null() ||
+      (base::TimeTicks::Now() - last_scan) > stale_threshold) {
+    return {media::AudioPowerMonitor::zero_power(), false};
+  }
   return power_monitor_.ReadCurrentPowerAndClip();
 }
 

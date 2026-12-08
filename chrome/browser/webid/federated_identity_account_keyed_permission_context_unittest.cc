@@ -304,9 +304,9 @@ TEST_F(FederatedIdentityAccountKeyedPermissionContextTest,
 }
 
 // Test that FederatedIdentityAccountKeyedPermissionContext can recover from
-// crbug.com/1381130
+// crbug.com/40245060
 TEST_F(FederatedIdentityAccountKeyedPermissionContextTest, RecoverFrom1381130) {
-  // crbug.com/1381130 only occurred when RP=IDP.
+  // crbug.com/40245060 only occurred when RP=IDP.
   const url::Origin site = url::Origin::Create(GURL("https://example.com"));
   std::string account{"conestogo"};
 
@@ -442,9 +442,6 @@ TEST_F(FederatedIdentityAccountKeyedPermissionContextTest,
   const std::string account_c("wellesley");
 
   // Add a couple of accounts without timestamps.
-  std::string key =
-      base::StringPrintf("%s<%s", identity_provider.Serialize().c_str(),
-                         relying_party_embedder.Serialize().c_str());
 
   base::DictValue new_object;
   new_object.Set("rp-requester", relying_party_requester.Serialize());

@@ -7,6 +7,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #import <string>
+#import <utility>
 
 #import "base/containers/span.h"
 #import "base/functional/bind.h"
@@ -22,6 +23,7 @@
 #import "components/favicon_base/favicon_types.h"
 #import "crypto/hash.h"
 #import "ios/chrome/app/spotlight/spotlight_logger.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "net/base/apple/url_conversions.h"
 #import "skia/ext/skia_utils_ios.h"
@@ -40,11 +42,39 @@ const CGFloat kFallbackIconSize = 180;
 // Radius of the rounded corner of the fallback icon.
 const CGFloat kFallbackRoundedCorner = 8;
 
-// Create an image with a rounded square with color `backgroundColor` and
-// `string` centered in color `textColor`.
-UIImage* GetFallbackImageWithStringAndColor(NSString* string,
-                                            UIColor* backgroundColor,
-                                            UIColor* textColor) {
+UIImage* CreateFallbackImageWithStringAndColorViaGraphicsImageRenderer(
+    NSString* string,
+    UIColor* backgroundColor,
+    UIColor* textColor) {
+  CGRect rect = CGRectMake(0, 0, kFallbackIconSize, kFallbackIconSize);
+  UIGraphicsImageRenderer* renderer =
+      [[UIGraphicsImageRenderer alloc] initWithSize:rect.size];
+  return [renderer imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+    [backgroundColor setFill];
+    UIBezierPath* rounded =
+        [UIBezierPath bezierPathWithRoundedRect:rect
+                                   cornerRadius:kFallbackRoundedCorner];
+    [rounded fill];
+    UIFont* font = [UIFont systemFontOfSize:(kFallbackIconSize / 2)
+                                     weight:UIFontWeightRegular];
+    CGRect textRect = CGRectMake(0, (kFallbackIconSize - [font lineHeight]) / 2,
+                                 kFallbackIconSize, [font lineHeight]);
+    NSMutableParagraphStyle* paragraphStyle =
+        [[NSMutableParagraphStyle alloc] init];
+    [paragraphStyle setAlignment:NSTextAlignmentCenter];
+    NSDictionary* attributes = @{
+      NSFontAttributeName : font,
+      NSForegroundColorAttributeName : textColor,
+      NSParagraphStyleAttributeName : paragraphStyle
+    };
+    [string drawInRect:textRect withAttributes:attributes];
+  }];
+}
+
+UIImage* CreateFallbackImageWithStringAndColorViaLegacyCGContext(
+    NSString* string,
+    UIColor* backgroundColor,
+    UIColor* textColor) {
   CGRect rect = CGRectMake(0, 0, kFallbackIconSize, kFallbackIconSize);
   UIGraphicsBeginImageContext(rect.size);
   CGContextRef context = UIGraphicsGetCurrentContext();
@@ -70,6 +100,21 @@ UIImage* GetFallbackImageWithStringAndColor(NSString* string,
   UIImage* image = UIGraphicsGetImageFromCurrentImageContext();
   UIGraphicsEndImageContext();
   return image;
+}
+
+// Create an image with a rounded square with color `backgroundColor` and
+// `string` centered in color `textColor`.
+UIImage* GetFallbackImageWithStringAndColor(NSString* string,
+                                            UIColor* backgroundColor,
+                                            UIColor* textColor) {
+  if (base::FeatureList::IsEnabled(
+          kUseUIGraphicsImageRendererForFallbackIcons)) {
+    return CreateFallbackImageWithStringAndColorViaGraphicsImageRenderer(
+        string, backgroundColor, textColor);
+  } else {
+    return CreateFallbackImageWithStringAndColorViaLegacyCGContext(
+        string, backgroundColor, textColor);
+  }
 }
 
 }  // namespace
@@ -127,8 +172,8 @@ UIImage* GetFallbackImageWithStringAndColor(NSString* string,
       URLToRefresh, kMinIconSize * [UIScreen mainScreen].scale,
       kIconSize * [UIScreen mainScreen].scale,
       base::BindOnce(
-          ^(const GURL& itemURL, const favicon_base::LargeIconResult& result) {
-            [weakSelf largeIconResult:result
+          ^(const GURL& itemURL, favicon_base::LargeIconResult result) {
+            [weakSelf largeIconResult:std::move(result)
                               itemURL:itemURL
                                 title:title
                    additionalKeywords:keywords
@@ -176,20 +221,24 @@ UIImage* GetFallbackImageWithStringAndColor(NSString* string,
 
 // Calls a completion handler after creating a searchable item with
 // url,title,keywords and a favicon.
-- (void)largeIconResult:(const favicon_base::LargeIconResult&)largeIconResult
+- (void)largeIconResult:(favicon_base::LargeIconResult)largeIconResult
                 itemURL:(const GURL&)itemURL
                   title:(NSString*)title
      additionalKeywords:(NSArray<NSString*>*)keywords
       completionHandler:(void (^)(CSSearchableItem*))completionHandler {
-  UIImage* favicon;
+  UIImage* favicon = nil;
 
   if (largeIconResult.bitmap.is_valid()) {
     scoped_refptr<base::RefCountedMemory> data =
         largeIconResult.bitmap.bitmap_data;
-    favicon = [UIImage imageWithData:[NSData dataWithBytes:data->front()
-                                                    length:data->size()]
-                               scale:[UIScreen mainScreen].scale];
-  } else {
+    if (data && data->size() && data->front()) {
+      favicon = [UIImage imageWithData:[NSData dataWithBytes:data->front()
+                                                      length:data->size()]
+                                 scale:[UIScreen mainScreen].scale];
+    }
+  }
+
+  if (!favicon) {
     NSString* iconText =
         base::SysUTF16ToNSString(favicon::GetFallbackIconText(itemURL));
     UIColor* backgroundColor = skia::UIColorFromSkColor(
@@ -248,7 +297,9 @@ UIImage* GetFallbackImageWithStringAndColor(NSString* string,
   [attributeSet setURL:nsURL];
   [attributeSet setContentURL:nsURL];
   [attributeSet setContentDescription:base::SysUTF8ToNSString(description)];
-  [attributeSet setThumbnailData:UIImagePNGRepresentation(favicon)];
+  if (favicon) {
+    [attributeSet setThumbnailData:UIImagePNGRepresentation(favicon)];
+  }
 
   NSString* itemID = self.useTitleInIdentifiers
                          ? [self spotlightIDForURL:indexedURL

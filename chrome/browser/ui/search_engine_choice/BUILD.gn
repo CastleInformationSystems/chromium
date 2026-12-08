@@ -17,9 +17,11 @@ if (!is_android) {
     deps = [
       ":search_engine_choice",
       "//base",
+      "//chrome/browser/first_run",
       "//chrome/browser/profiles",
       "//chrome/browser/profiles:profile",
       "//chrome/browser/search_engine_choice",
+      "//chrome/browser/ui/browser_window",
       "//components/regional_capabilities",
       "//components/search_engines",
       "//content/public/browser",
@@ -27,6 +29,5 @@ if (!is_android) {
     if (is_chromeos) {
       deps += [ "//chromeos/components/kiosk" ]
     }
-    public_deps = [ "//chrome/browser:browser_public_dependencies" ]
   }
 }

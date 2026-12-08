@@ -19,6 +19,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_multi_source_observation.h"
+#include "base/scoped_observation.h"
 #include "base/uuid.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/devtools_agent_host_observer.h"
@@ -106,8 +107,10 @@ class ProcessManager : public KeyedService,
   // Workers.
   void StartTrackingServiceWorkerRunningInstance(const WorkerId& worker_id);
   void StopTrackingServiceWorkerRunningInstance(const WorkerId& worker_id);
-  void StopTrackingServiceWorkerRunningInstance(const ExtensionId& extension_id,
-                                                int64_t worker_version_id);
+  void StopTrackingServiceWorkerRunningInstance(
+      const ExtensionId& extension_id,
+      int64_t worker_version_id,
+      const blink::ServiceWorkerToken& service_worker_token);
 
   using FrameSet = std::set<content::RenderFrameHost*>;
   const FrameSet GetAllFrames() const;
@@ -170,7 +173,11 @@ class ProcessManager : public KeyedService,
   void IncrementLazyKeepaliveCount(const Extension* extension,
                                    Activity::Type activity_type,
                                    const std::string& extra_data);
-  void DecrementLazyKeepaliveCount(const Extension* extension,
+
+  // Decrements the keepalive count. Returns true if the specified activity was
+  // successfully matched and decremented; returns false if the activity was
+  // not found or if the keepalive count was already zero.
+  bool DecrementLazyKeepaliveCount(const Extension* extension,
                                    Activity::Type activity_type,
                                    const std::string& extra_data);
 
@@ -273,6 +280,9 @@ class ProcessManager : public KeyedService,
   }
 
   std::vector<WorkerId> GetAllWorkersIdsForTesting();
+  void ReleaseLazyKeepaliveCountForFrameForTesting(
+      content::RenderFrameHost* render_frame_host);
+  void CloseLazyBackgroundPageNowForTesting(const ExtensionId& extension_id);
 
  protected:
   // Not owned. Also used by IncognitoProcessManager.
@@ -290,6 +300,10 @@ class ProcessManager : public KeyedService,
   void RenderProcessExited(
       content::RenderProcessHost* host,
       const content::ChildProcessTerminationInfo& info) override;
+  void RenderProcessHostDestroyed(content::RenderProcessHost* host) override;
+
+  // Stops observing `host` and cleans up any service workers tracked for it.
+  void UntrackRenderProcessForWorkers(content::RenderProcessHost* host);
 
   // ExtensionHostObserver:
   void OnExtensionHostDestroyed(ExtensionHost* host) override;
@@ -328,7 +342,7 @@ class ProcessManager : public KeyedService,
   // Internal implementation of DecrementLazyKeepaliveCount with an
   // `extension_id` known to have a lazy background page.
   void DecrementLazyKeepaliveCount(const ExtensionId& extension_id);
-  void DecrementLazyKeepaliveCount(const ExtensionId& extension_id,
+  bool DecrementLazyKeepaliveCount(const ExtensionId& extension_id,
                                    Activity::Type activity_type,
                                    const std::string& extra_data);
 
@@ -412,6 +426,9 @@ class ProcessManager : public KeyedService,
   // start notification. In that case we want to avoid decrementing keepalive.
   std::map<int, raw_ptr<ExtensionHost, CtnExperimental>>
       pending_network_requests_;
+
+  base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
+      extension_registry_observation_{this};
 
   // Observers of Service Worker RPH this ProcessManager manages.
   base::ScopedMultiSourceObservation<content::RenderProcessHost,

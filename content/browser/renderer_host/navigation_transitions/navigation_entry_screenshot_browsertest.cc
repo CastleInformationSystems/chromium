@@ -17,6 +17,7 @@
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/test_future.h"
 #include "base/test/test_simple_task_runner.h"
+#include "build/build_config.h"
 #include "cc/test/pixel_test_utils.h"
 #include "components/viz/host/host_frame_sink_manager.h"
 #include "content/browser/browser_context_impl.h"
@@ -965,13 +966,11 @@ IN_PROC_BROWSER_TEST_P(NavigationEntryScreenshotBrowserTest,
             GURL(url::kAboutBlankURL));
 
   // Navigates away from about:blank.
-  ASSERT_TRUE(NavigateToURL(tab, GetNextUrl("/green.html")));
-  WaitForCopyableViewInWebContents(tab);
-  // Captured.
+  NavigateTabAndWaitForScreenshotCached(tab, controller,
+                                        GetNextUrl("/green.html"));
   AssertOrderedScreenshotsAre(controller, {SK_ColorWHITE, std::nullopt});
 
   HistoryNavigateTabAndWaitForScreenshotCached(tab, controller, -1);
-  // Captured.
   AssertOrderedScreenshotsAre(controller, {std::nullopt, SK_ColorGREEN});
 }
 
@@ -2403,7 +2402,7 @@ IN_PROC_BROWSER_TEST_P(NavigationEntryScreenshotCacheHitOrMissReasonBrowserTest,
     TestFrameNavigationObserver nav_observer(tab->GetPrimaryMainFrame());
     ScopedScreenshotCapturedObserverForTesting screenshot_observer(
         controller.GetLastCommittedEntryIndex());
-    EXPECT_THAT(EvalJs(tab, "history.back();"), EvalJsResult::IsOk());
+    EXPECT_TRUE(ExecJs(tab, "history.back();"));
 
     // Wait for screenshot to be pending.
     screenshot_observer.Wait();

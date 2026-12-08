@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/notreached.h"
 #include "components/country_codes/country_codes.h"
@@ -15,8 +16,6 @@
 
 namespace regional_capabilities {
 namespace {
-
-constexpr country_codes::CountryId kTaiyakiCountry("JP");
 
 constexpr ProgramSettings kWaffleSettings{
     .program = Program::kWaffle,
@@ -43,10 +42,12 @@ constexpr ProgramSettings kWaffleWithLocationRestrictionSettings = []() {
   return ret;
 }();
 
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+constexpr country_codes::CountryId kTaiyakiCountry("JP");
+
 constexpr ProgramSettings kTaiyakiSettings{
     .program = Program::kTaiyaki,
-    .associated_countries =
-        base::raw_span<const country_codes::CountryId>(&kTaiyakiCountry, 1u),
+    .associated_countries = base::span_from_ref(kTaiyakiCountry),
     .search_engine_list_type = SearchEngineListType::kShuffled,
     .selection_from_settings_counts_as_choice_screen_choice = false,
     .choice_screen_eligibility_config =
@@ -60,13 +61,6 @@ constexpr ProgramSettings kTaiyakiSettings{
             .highlight_current_default = true,
         },
 };
-
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-constexpr ProgramSettings kTaiyakiSettingsFreOnly = []() {
-  ProgramSettings ret = kTaiyakiSettings;
-  ret.choice_screen_eligibility_config->restrict_surfaces_to_fre_only = true;
-  return ret;
-}();
 #endif  // BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
 
 constexpr ProgramSettings kDefaultSettings{
@@ -77,13 +71,12 @@ constexpr ProgramSettings kDefaultSettings{
     .choice_screen_eligibility_config = std::nullopt,
 };
 
-// "Fake" program used for baseline checks. Announces itself as Taiyaki, but
-// actually behaves like Default. Used when the `switches::kTaiyaki` feature is
-// disabled.
-constexpr ProgramSettings kNoOpTaiyakiSettings = []() {
+constexpr country_codes::CountryId kSconeCountry("GB");
+
+constexpr ProgramSettings kNoOpSconeSettings = []() {
   ProgramSettings ret = kDefaultSettings;
-  ret.program = kTaiyakiSettings.program;
-  ret.associated_countries = kTaiyakiSettings.associated_countries;
+  ret.program = Program::kScone;
+  ret.associated_countries = base::span_from_ref(kSconeCountry);
   return ret;
 }();
 
@@ -98,6 +91,7 @@ bool IsValidSerializedProgram(int serialized_program) {
     case Program::kDefault:
     case Program::kTaiyaki:
     case Program::kWaffle:
+    case Program::kScone:
       return true;
   }
 
@@ -132,6 +126,7 @@ bool IsClientCompatibleWithProgram(Program program) {
 #endif
       return false;
     case Program::kWaffle:
+    case Program::kScone:
     case Program::kDefault:
       return true;
   }
@@ -142,22 +137,9 @@ const ProgramSettings& GetSettingsForProgram(Program program) {
   switch (program) {
     case Program::kTaiyaki:
 #if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-      if (!base::FeatureList::IsEnabled(switches::kTaiyaki)) {
-        return kNoOpTaiyakiSettings;
-      }
-
-      switch (switches::kTaiyakiChoiceScreenSurface.Get()) {
-        case switches::RegionalCapabilitiesChoiceScreenSurface::kInFreOnly:
-          return kTaiyakiSettingsFreOnly;
-        case switches::RegionalCapabilitiesChoiceScreenSurface::kAll:
-          return kTaiyakiSettings;
-      }
-      NOTREACHED() << "Unknown choice screen surface: "
-                   << static_cast<int>(
-                          switches::kTaiyakiChoiceScreenSurface.Get());
-
+      return kTaiyakiSettings;
 #else
-      return kNoOpTaiyakiSettings;
+      NOTREACHED();
 #endif
     case Program::kWaffle:
       if (base::FeatureList::IsEnabled(
@@ -165,6 +147,8 @@ const ProgramSettings& GetSettingsForProgram(Program program) {
         return kWaffleWithLocationRestrictionSettings;
       }
       return kWaffleSettings;
+    case Program::kScone:
+      return kNoOpSconeSettings;
     case Program::kDefault:
       return kDefaultSettings;
   }

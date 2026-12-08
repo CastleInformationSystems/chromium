@@ -38,7 +38,7 @@ gpu::CommandBufferStub* GetCommandBufferStub(
     base::WeakPtr<MediaGpuChannelManager> media_gpu_channel_manager,
     base::UnguessableToken channel_token,
     int32_t route_id) {
-  DCHECK(gpu_task_runner->BelongsToCurrentThread());
+  CHECK(gpu_task_runner->BelongsToCurrentThread(), base::NotFatalUntil::M163);
   if (!media_gpu_channel_manager)
     return nullptr;
 
@@ -51,16 +51,19 @@ gpu::CommandBufferStub* GetCommandBufferStub(
   if (!stub)
     return nullptr;
 
-#if !BUILDFLAG(IS_ANDROID)
-  // Only allow stubs that have a ContextGroup, that is, the GLES2 ones. Later
-  // code assumes the ContextGroup is valid. ContextGroup is used only by the
-  // legacy VDA implementation, which is not supported on Android.
-  if (!stub->decoder_context()->GetContextGroup()) {
-    return nullptr;
-  }
-#endif
-
   return stub;
+}
+
+bool IsAcceleratedDecodingDisabled(
+    const gpu::GpuPreferences& gpu_preferences,
+    const gpu::GpuFeatureInfo& gpu_feature_info) {
+  return gpu_preferences.disable_accelerated_video_decode ||
+         gpu_feature_info.status_values
+                 [gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_DECODE] !=
+             gpu::kGpuFeatureStatusEnabled ||
+         // For some reason the GpuPreferences and GpuFeatureInfo may not be
+         // up to date in this case.
+         gl::GetGLImplementation() == gl::kGLImplementationDisabled;
 }
 
 }  // namespace
@@ -106,11 +109,12 @@ GpuMojoMediaClientTraits::GpuMojoMediaClientTraits(
 
 std::unique_ptr<GpuMojoMediaClient> GpuMojoMediaClient::Create(
     GpuMojoMediaClientTraits& traits) {
-  DCHECK(!traits.gpu_task_runner ||
-         traits.gpu_task_runner->BelongsToCurrentThread());
+  CHECK(!traits.gpu_task_runner ||
+            traits.gpu_task_runner->BelongsToCurrentThread(),
+        base::NotFatalUntil::M163);
 
   auto client = CreateGpuMediaService(traits);
-  DCHECK(client);
+  CHECK(client, base::NotFatalUntil::M163);
   return client;
 }
 
@@ -153,10 +157,7 @@ GpuMojoMediaClient::GetSupportedVideoDecoderConfigs() {
   if (!supported_config_cache_) {
     // Only bother to query if accelerated video decoding is enabled.
     // (RenderMediaClient does not know about GPU features before it asks.)
-    if (gpu_preferences_.disable_accelerated_video_decode ||
-        (gpu_feature_info_
-             .status_values[gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_DECODE] !=
-         gpu::kGpuFeatureStatusEnabled)) {
+    if (IsAcceleratedDecodingDisabled(gpu_preferences_, gpu_feature_info_)) {
       supported_config_cache_ = SupportedVideoDecoderConfigs();
     } else {
       supported_config_cache_ = GetPlatformSupportedVideoDecoderConfigs();
@@ -200,13 +201,13 @@ GpuMojoMediaClient::GetSupportedVideoDecoderConfigs() {
   return supported_config_cache_.value_or(SupportedVideoDecoderConfigs{});
 }
 
-#if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
+#if BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
 void GpuMojoMediaClient::NotifyDecoderSupportKnown(
     mojo::PendingRemote<mojom::VideoDecoder> oop_video_decoder,
     base::OnceCallback<void(mojo::PendingRemote<mojom::VideoDecoder>)> cb) {
   NotifyPlatformDecoderSupport(std::move(oop_video_decoder), std::move(cb));
 }
-#endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
+#endif  // BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
 
 std::unique_ptr<VideoDecoder> GpuMojoMediaClient::CreateVideoDecoder(
     scoped_refptr<base::SequencedTaskRunner> task_runner,
@@ -215,11 +216,7 @@ std::unique_ptr<VideoDecoder> GpuMojoMediaClient::CreateVideoDecoder(
     RequestOverlayInfoCB request_overlay_info_cb,
     const gfx::ColorSpace& target_color_space,
     mojo::PendingRemote<mojom::VideoDecoder> oop_video_decoder) {
-  // Always respect GPU features.
-  if (gpu_preferences_.disable_accelerated_video_decode ||
-      (gpu_feature_info_
-           .status_values[gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_DECODE] !=
-       gpu::kGpuFeatureStatusEnabled)) {
+  if (IsAcceleratedDecodingDisabled(gpu_preferences_, gpu_feature_info_)) {
     return nullptr;
   }
   // All implementations require a command buffer.

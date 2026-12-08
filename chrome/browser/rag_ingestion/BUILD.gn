@@ -51,7 +51,13 @@ source_set("rag_ingestion_ui") {
     ]
     
     deps += [
-      "//chrome/browser/ui",
+      # TODO(jatter-m159): 159 removed the //chrome/browser/ui target this
+      # depended on. The bubble includes chrome/browser/ui/views headers and
+      # rag_ingestion_page_action_controller.h (now in //chrome/browser:core,
+      # which depends on this target, and which includes this bubble back).
+      # Depending on //chrome/browser/ui/views here would make a cycle; fix the
+      # target layout when making it build (Phase 3).
+      "//chrome/app/vector_icons",
       "//components/jatter/core",
       "//components/strings:components_strings_grit",
       "//ui/base",

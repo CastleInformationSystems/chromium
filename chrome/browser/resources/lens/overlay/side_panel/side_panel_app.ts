@@ -9,17 +9,15 @@ import '/strings.m.js';
 import '/lens/shared/searchbox_ghost_loader.js';
 import '/lens/shared/searchbox_shared_style.css.js';
 import '//resources/cr_components/composebox/composebox.js';
-import '//resources/cr_components/searchbox/searchbox.js';
 import '//resources/cr_elements/cr_button/cr_button.js';
 import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import '//resources/cr_elements/cr_icons.css.js';
 import '//resources/cr_elements/cr_toast/cr_toast.js';
+import '/lens/shared/searchbox/lens_searchbox.js';
 
 import {ColorChangeUpdater} from '//resources/cr_components/color_change_listener/colors_css_updater.js';
 import type {ComposeboxElement} from '//resources/cr_components/composebox/composebox.js';
-import {HelpBubbleMixin} from '//resources/cr_components/help_bubble/help_bubble_mixin.js';
 import {GlowAnimationState} from '//resources/cr_components/search/constants.js';
-import type {SearchboxElement} from '//resources/cr_components/searchbox/searchbox.js';
 import type {CrButtonElement} from '//resources/cr_elements/cr_button/cr_button.js';
 import type {CrToastElement} from '//resources/cr_elements/cr_toast/cr_toast.js';
 import {I18nMixin} from '//resources/cr_elements/i18n_mixin.js';
@@ -28,18 +26,18 @@ import {EventTracker} from '//resources/js/event_tracker.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import type {Url} from '//resources/mojo/url/mojom/url.mojom-webui.js';
 import {PolymerElement} from '//resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import type {LensSearchboxElement} from '/lens/shared/searchbox/lens_searchbox.js';
 import type {SearchboxGhostLoaderElement} from '/lens/shared/searchbox_ghost_loader.js';
 
-import {SidePanelResultStatus} from '../lens_side_panel.mojom-webui.js';
-import type {LensSidePanelPageHandlerInterface} from '../lens_side_panel.mojom-webui.js';
+import {HelpBubbleMixin} from '../help_bubble_mixin.js';
+import {browserProxyFactory, SidePanelResultStatus} from '../lens_side_panel.mojom-webui.js';
+import type {BrowserProxy as SidePanelBrowserProxy, LensSidePanelPageHandlerInterface} from '../lens_side_panel.mojom-webui.js';
 import {PageContentType} from '../page_content_type.mojom-webui.js';
 import {handleEscapeSearchbox} from '../searchbox_utils.js';
 
 import type {FeedbackToastElement} from './feedback_toast.js';
 import {PostMessageReceiver} from './post_message_communication.js';
 import {getTemplate} from './side_panel_app.html.js';
-import {SidePanelBrowserProxyImpl} from './side_panel_browser_proxy.js';
-import type {SidePanelBrowserProxy} from './side_panel_browser_proxy.js';
 import type {SidePanelErrorPageElement} from './side_panel_error_page.js';
 import type {SidePanelGhostLoaderElement} from './side_panel_ghost_loader.js';
 
@@ -61,8 +59,7 @@ export interface LensSidePanelAppElement {
     messageToastDismissButton: CrButtonElement,
     errorPage: SidePanelErrorPageElement,
     results: HTMLIFrameElement,
-    resultsWebview: chrome.webviewTag.WebView,
-    searchbox: SearchboxElement,
+    searchbox: LensSearchboxElement,
     searchboxContainer: HTMLElement,
     searchboxGhostLoader: SearchboxGhostLoaderElement,
     uploadProgressBar: HTMLElement,
@@ -101,10 +98,6 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
         type: Boolean,
         value: () => loadTimeData.getBoolean('enableClientSideAimHeader'),
       },
-      enableWebviewResults: {
-        type: Boolean,
-        value: () => loadTimeData.getBoolean('enableWebviewResults'),
-      },
       enableLensAimSuggestions: {
         reflectToAttribute: true,
         type: Boolean,
@@ -136,7 +129,8 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
         value: false,
         reflectToAttribute: true,
       },
-      /* Used to decide whether to show back arrow onFocusOut in searchbox. */
+      /* Used to decide whether to show back arrow onFocusOut in
+         searchbox. */
       wasBackArrowAvailable: {
         type: Boolean,
         value: false,
@@ -195,18 +189,14 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
         value: () => loadTimeData.getBoolean('showLensButton'),
         reflectToAttribute: true,
       },
-      showSubmitButton: {
-        type: Boolean,
-        value: () => loadTimeData.getBoolean('composeboxShowSubmit'),
-        reflectToAttribute: true,
-      },
       pageContentType: {
         type: Number,
         value: PageContentType.kUnknown,
       },
       /* TODO(385183449): Once WebUI preloading is implemented in the
        * side panel, update the loadTimeData for searchBoxHint in the side
-       * panel WebUI constructor insteading of passing it to the searchbox. */
+       * panel WebUI constructor insteading of passing it to the
+       * searchbox. */
       placeholderText: {
         type: String,
         computed:
@@ -279,8 +269,6 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
   declare showErrorState: boolean;
   // Whether the lens button should be shown in the searchbox.
   declare private showLensButton: boolean;
-  // Whether the submit button should be shown in the searchbox.
-  declare private showSubmitButton: boolean;
   declare private showUploadProgress: boolean;
   // The current progress of the page content upload.
   declare uploadProgressPercentage: number;
@@ -296,8 +284,6 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
   declare private enableFloatingGForHeader: boolean;
   // Whether the client side header is enabled via feature flag.
   declare private enableClientSideAimHeader: boolean;
-  // Whether the webview results container is enabled via feature flag.
-  declare private enableWebviewResults: boolean;
   declare private enableLensAimSuggestions: boolean;
   // Whether the gradient background for AIM suggestions is enabled via feature
   // flag.
@@ -329,7 +315,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
   private feedbackToastShowAfterDelayTimeoutId = -1;
 
   private browserProxy: SidePanelBrowserProxy =
-      SidePanelBrowserProxyImpl.getInstance();
+      browserProxyFactory.getInstance();
   declare private darkMode: boolean;
   private listenerIds: number[];
   private pageHandler: LensSidePanelPageHandlerInterface;
@@ -360,7 +346,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
         ({isContextualSearchbox}) => {
           this.isContextualSearchbox = isContextualSearchbox;
         });
-    this.pageHandler = SidePanelBrowserProxyImpl.getInstance().handler;
+    this.pageHandler = browserProxyFactory.getInstance().handler;
     ColorChangeUpdater.forDocument().start();
   }
 
@@ -430,7 +416,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
 
     // Start listening to postMessages on the window.
     this.postMessageReceiver = new PostMessageReceiver(
-        SidePanelBrowserProxyImpl.getInstance(), this.getResults());
+        browserProxyFactory.getInstance(), this.$.results);
 
     // If the composebox is enabled, start listening to resize events to update
     // the composebox height.
@@ -442,11 +428,11 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
       });
       this.composeboxDropdownResizeObserver_ = new ResizeObserver(() => {
         this.composeboxDropdownHeight_ =
-            composebox.getMatchesElement().offsetHeight;
+            composebox.getDropdownElement().offsetHeight;
       });
       this.composeboxResizeObserver_.observe(composebox);
       this.composeboxDropdownResizeObserver_.observe(
-          composebox.getMatchesElement());
+          composebox.getDropdownElement());
     }
   }
 
@@ -547,7 +533,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
 
   private loadResultsInFrame(resultsUrl: Url) {
     const url = new URL(resultsUrl);
-    const resultsBoundingRect = this.getResults().getBoundingClientRect();
+    const resultsBoundingRect = this.$.results.getBoundingClientRect();
     if (resultsBoundingRect.width > 0) {
       url.searchParams.set(
           VIEWPORT_WIDTH_KEY, resultsBoundingRect.width.toString());
@@ -559,17 +545,14 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
     // The src needs to be reset explicitly every time this function is called
     // to force a reload. We cannot get the currently displayed URL from the
     // frame because of cross-origin restrictions.
-    this.getResults().src = url.href;
+    this.$.results.src = url.href;
     // Remove focus from the input when results are loaded. Does not have
     // any effect if input is not focused.
     this.blurSearchbox();
   }
 
   private blurSearchbox() {
-    this.shadowRoot!.querySelector<HTMLElement>('cr-searchbox')
-        ?.shadowRoot!.querySelector<HTMLElement>('input')
-        ?.blur();
-
+    this.$.searchbox.blurInput();
     this.$.composebox.blur();
   }
 
@@ -617,7 +600,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
     // Setup a listener on the suggestions container to adjust the ghost loader
     // number of suggestions.
     this.searchboxBoundingClientRectObserver.observe(
-        this.$.searchbox.getSuggestionsElement());
+        this.$.searchbox.getDropdownElement());
   }
 
   private onSearchboxFocusOut_(event: FocusEvent) {
@@ -641,7 +624,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
 
   private onSearchboxBoundsChanged() {
     this.searchboxSuggestionCount =
-        this.$.searchbox.getSuggestionsElement().selectableMatchElements.length;
+        this.$.searchbox.getDropdownElement().selectableMatchElements.length;
   }
 
   private computeShowGhostLoader(): boolean {
@@ -750,7 +733,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
       this.hideAndReshowFeedbackToast();
     }
 
-    this.getResults().focus();
+    this.$.results.focus();
   }
 
   private focusSearchbox() {
@@ -758,7 +741,7 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
       this.$.composebox.focusInput();
       return;
     }
-    this.$.searchbox.focus();
+    this.$.searchbox.focusInput();
   }
 
   private async showToast(toast: CrToastElement, message?: string) {
@@ -783,15 +766,6 @@ export class LensSidePanelAppElement extends LensSidePanelAppElementBase {
       clearTimeout(this.feedbackToastReshowTimeoutId);
       this.showFeedbackToast();
     }
-  }
-
-  // Returns the container housing the results. Can either be the results
-  // iframe or webview.
-  private getResults(): HTMLIFrameElement|chrome.webviewTag.WebView {
-    if (this.enableWebviewResults) {
-      return this.$.resultsWebview;
-    }
-    return this.$.results;
   }
 
   private hideAndReshowFeedbackToast() {

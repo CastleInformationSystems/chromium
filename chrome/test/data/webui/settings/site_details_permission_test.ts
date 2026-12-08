@@ -408,10 +408,9 @@ suite('SiteDetailsPermission', function() {
 
         browserProxy.resetResolver('openSystemPermissionSettings');
         linkElement.dispatchEvent(new MouseEvent('click'));
-        await browserProxy.whenCalled('openSystemPermissionSettings')
-            .then((contentType: string) => {
-              assertEquals(category, contentType);
-            });
+        const contentType =
+            await browserProxy.whenCalled('openSystemPermissionSettings');
+        assertEquals(category, contentType);
       }
     }
   });
@@ -553,7 +552,7 @@ suite('SiteDetailsPermission', function() {
                                         '#block')!.hidden);
       });
 
-  // <if expr="is_chromeos">
+  // <if expr="enable_smart_card">
   test(
       'Smart Card Readers: ASK/BLOCK can be chosen as a preference by users',
       function() {

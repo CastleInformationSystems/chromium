@@ -22,7 +22,6 @@
 #include "ash/test/ash_test_util.h"
 #include "ash/test/view_drawn_waiter.h"
 #include "base/compiler_specific.h"
-#include "base/containers/adapters.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
@@ -31,19 +30,19 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/repeating_test_future.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/ash/login/lock/screen_locker_tester.h"
 #include "chrome/browser/ash/login/login_manager_test.h"
 #include "chrome/browser/ash/login/test/login_manager_mixin.h"
-#include "chrome/browser/ash/login/test/session_manager_state_waiter.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
 #include "chrome/browser/ui/ash/login/user_adding_screen.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
-#include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/experiences/clipboard/clipboard_history_test_util.h"
 #include "chromeos/ui/clipboard_history/clipboard_history_types.h"
 #include "components/user_manager/user_manager.h"
@@ -1196,7 +1195,7 @@ class ClipboardHistoryTextfieldBrowserTest
 };
 
 // Verifies that the clipboard history menu responses to the gesture tap
-// correctly (https://crbug.com/1142088).
+// correctly (https://crbug.com/40727504).
 IN_PROC_BROWSER_TEST_F(ClipboardHistoryTextfieldBrowserTest,
                        VerifyResponseToGestures) {
   base::HistogramTester histogram_tester;
@@ -1366,8 +1365,7 @@ IN_PROC_BROWSER_TEST_F(ClipboardHistoryTextfieldBrowserTest,
   EXPECT_FALSE(GetClipboardHistoryController()->IsMenuShowing());
 
   // Lock the screen.
-  ash::SessionManagerClient::Get()->RequestLockScreen();
-  ash::SessionStateWaiter(session_manager::SessionState::LOCKED).Wait();
+  ash::ScreenLockerTester().Lock();
 
   // Verify that the item was not pasted.
   WaitForOperationConfirmed(/*success_expected=*/false);
@@ -1438,6 +1436,10 @@ class FakeDataTransferPolicyController
   FakeDataTransferPolicyController() : allowed_url_(GURL(kUrlString)) {}
   ~FakeDataTransferPolicyController() override = default;
 
+  void SetReadBlockedCallback(base::OnceClosure callback) {
+    read_blocked_callback_ = std::move(callback);
+  }
+
   // ui::DataTransferPolicyController:
   bool IsClipboardReadAllowed(
       base::optional_ref<const ui::DataTransferEndpoint> data_src,
@@ -1451,8 +1453,12 @@ class FakeDataTransferPolicyController
 
     // For other data destinations, only the data from `allowed_url_`
     // should be accessible.
-    return data_src.has_value() && data_src->IsUrlType() &&
-           (*data_src->GetURL() == allowed_url_);
+    const bool allowed = data_src.has_value() && data_src->IsUrlType() &&
+                         (*data_src->GetURL() == allowed_url_);
+    if (!allowed && read_blocked_callback_) {
+      std::move(read_blocked_callback_).Run();
+    }
+    return allowed;
   }
 
   void PasteIfAllowed(
@@ -1469,6 +1475,7 @@ class FakeDataTransferPolicyController
 
  private:
   const GURL allowed_url_;
+  base::OnceClosure read_blocked_callback_;
 };
 
 // The browser test equipped with the custom policy controller.
@@ -1479,6 +1486,11 @@ class ClipboardHistoryWithMockDLPBrowserTest
       : data_transfer_policy_controller_(
             std::make_unique<FakeDataTransferPolicyController>()) {}
   ~ClipboardHistoryWithMockDLPBrowserTest() override = default;
+
+  void SetReadBlockedCallback(base::OnceClosure callback) {
+    data_transfer_policy_controller_->SetReadBlockedCallback(
+        std::move(callback));
+  }
 
   // Write text into the clipboard buffer and it should be inaccessible from
   // the multipaste menu, meaning that the clipboard data item created from
@@ -1541,8 +1553,10 @@ IN_PROC_BROWSER_TEST_F(ClipboardHistoryWithMockDLPBrowserTest, Basics) {
       GetMenuItemViewForClipboardHistoryItemAtIndex(/*index=*/0u);
   GetEventGenerator()->MoveMouseTo(
       inaccessible_menu_item_view->GetBoundsInScreen().CenterPoint());
+  base::test::TestFuture<void> read_blocked;
+  SetReadBlockedCallback(read_blocked.GetCallback());
   GetEventGenerator()->ClickLeftButton();
-  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(read_blocked.Wait());
 
   // Verify that the text is not pasted and menu is closed after click.
   EXPECT_EQ("", base::UTF16ToUTF8(textfield_->GetText()));
@@ -1826,7 +1840,7 @@ IN_PROC_BROWSER_TEST_F(ClipboardHistoryRefreshAshBrowserTest,
 }
 
 // Verifies that the delete button should show after its host item view is under
-// gesture press for enough long time (https://crbug.com/1147584).
+// gesture press for enough long time (https://crbug.com/40156682).
 IN_PROC_BROWSER_TEST_F(ClipboardHistoryRefreshAshBrowserTest,
                        DeleteButtonShowAfterLongPress) {
   SetClipboardText("A");

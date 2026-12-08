@@ -10,10 +10,12 @@
 #include "base/metrics/histogram_functions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/views/frame/app_menu_button.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/grit/branded_strings.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/default_search_manager.h"
@@ -25,10 +27,15 @@
 #include "services/preferences/tracked/pref_hash_filter.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/dialog_model.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
 #include "ui/views/controls/link.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 namespace search_engines {
 
@@ -38,13 +45,14 @@ namespace {
 const char kDefaultSearchEngineResetNotificationShown[] =
     "Search.DefaultSearchEngineResetNotificationShown";
 
-void OpenLearnMoreLink(Browser* browser, const ui::Event& event) {
+void OpenLearnMoreLink(BrowserWindowInterface* browser,
+                       const ui::Event& event) {
   const GURL kLearnMoreUrl(
       "https://support.google.com/chrome?p=chrome_reset_settings");
   browser->OpenURL(
-      content::OpenURLParams(kLearnMoreUrl, content::Referrer(),
-                             WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                             ui::PAGE_TRANSITION_LINK, false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          kLearnMoreUrl, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK),
       {});
 }
 
@@ -81,7 +89,7 @@ bool NeedsDseResetNotification(Profile* profile,
 }
 
 void ShowSearchEngineResetNotification(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     DefaultSearchManager* default_search_manager) {
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
   if (!browser_view) {
@@ -89,8 +97,9 @@ void ShowSearchEngineResetNotification(
   }
   base::UmaHistogramBoolean(kDefaultSearchEngineResetNotificationShown, true);
 
-  views::View* anchor_view =
-      browser_view->toolbar_button_provider()->GetAppMenuButton();
+  auto* control = browser_view->toolbar_button_provider()->GetAppMenuControl();
+  views::BubbleAnchor anchor =
+      control ? control->GetAnchor() : views::BubbleAnchor();
 
   auto bubble_delegate_unique = std::make_unique<ui::DialogModelDelegate>();
 
@@ -99,14 +108,17 @@ void ShowSearchEngineResetNotification(
   dialog_builder
       .SetTitle(l10n_util::GetStringUTF16(
           IDS_DEFAULT_SEARCH_ENGINE_RESET_NOTIFICATION_TITLE))
-      .AddParagraph(ui::DialogModelLabel(
-                        l10n_util::GetStringUTF16(
-                            IDS_DEFAULT_SEARCH_ENGINE_RESET_NOTIFICATION_BODY))
-                        .set_is_secondary())
-      .AddExtraButton(
-          base::BindRepeating(&OpenLearnMoreLink, browser),
+      .AddParagraph(
+          ui::DialogModelLabel::CreateWithReplacement(
+              IDS_DEFAULT_SEARCH_ENGINE_RESET_NOTIFICATION_BODY,
+              ui::DialogModelLabel::CreateLink(
+                  IDS_DEFAULT_SEARCH_ENGINE_RESET_NOTIFICATION_LEARN_MORE_BUTTON,
+                  base::BindRepeating(&OpenLearnMoreLink, browser)))
+              .set_is_secondary())
+      .AddCancelButton(
+          base::BindOnce(&chrome::ShowSearchEngineSettings, browser),
           ui::DialogModel::Button::Params().SetLabel(l10n_util::GetStringUTF16(
-              IDS_DEFAULT_SEARCH_ENGINE_RESET_NOTIFICATION_LEARN_MORE_BUTTON)))
+              IDS_DEFAULT_SEARCH_ENGINE_RESET_NOTIFICATION_SEARCH_SETTINGS_BUTTON)))
       .AddOkButton(
           base::DoNothing(),
           ui::DialogModel::Button::Params()
@@ -117,9 +129,11 @@ void ShowSearchEngineResetNotification(
       .SetIsAlertDialog();
 
   auto bubble = std::make_unique<views::BubbleDialogModelHost>(
-      dialog_builder.Build(), anchor_view, views::BubbleBorder::TOP_RIGHT);
+      dialog_builder.Build(), anchor, views::BubbleBorder::TOP_RIGHT);
 
-  views::BubbleDialogDelegate::CreateBubble(std::move(bubble))->Show();
+  views::BubbleDialogDelegate::CreateBubbleDeprecated(
+      std::move(bubble), views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET)
+      ->Show();
 
   // Don't show this notification again.
   default_search_manager->SetUnacknowledgedDefaultSearchEngineReset(false);
@@ -129,8 +143,8 @@ void ShowSearchEngineResetNotification(
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 void MaybeShowSearchEngineResetNotification(
-    Browser* browser,
-    AutocompleteMatch::Type match_type) {
+    BrowserWindowInterface* browser,
+    omnibox::AutocompleteMatchType match_type) {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
   // Ensure it is a non-navigation search query.
   if (!AutocompleteMatch::IsSearchType(match_type)) {
@@ -142,7 +156,7 @@ void MaybeShowSearchEngineResetNotification(
     return;
   }
 
-  Profile* profile = browser->profile();
+  Profile* profile = browser->GetProfile();
   TemplateURLService* template_url_service =
       TemplateURLServiceFactory::GetForProfile(profile);
   DefaultSearchManager* default_search_engine =

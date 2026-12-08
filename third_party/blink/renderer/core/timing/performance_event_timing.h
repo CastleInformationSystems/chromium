@@ -6,6 +6,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_TIMING_PERFORMANCE_EVENT_TIMING_H_
 
 #include "third_party/blink/public/common/input/pointer_id.h"
+#include "third_party/blink/public/common/responsiveness_metrics/user_interaction_latency.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/dom_high_res_time_stamp.h"
 #include "third_party/blink/renderer/core/timing/performance.h"
@@ -93,13 +94,20 @@ class CORE_EXPORT PerformanceEventTiming final : public PerformanceEntry {
     // dispatched with the input events, beforeinput event's processing time is
     // nested under keypress event.
     bool is_processing_fully_nested_in_another_event = false;
+
+    // True when the EventTiming was recorded in a main frame.
+    bool is_main_frame = false;
+
+    // True when the input handling frame (e.g. local root in
+    // MouseEventManager/PointerEventManager) differed from the hit-test target
+    // node's frame (i.e. a same-process subframe target).
+    bool is_cross_frame_target = false;
   };
 
   static PerformanceEventTiming* Create(
       const AtomicString& event_type,
       EventTimingReportingInfo,
       bool cancelable,
-      EventTarget*,
       DOMWindow*,
       uint64_t navigation_id,
       std::optional<PerformanceTimelineEntryIdInfo> interaction_id =
@@ -114,7 +122,6 @@ class CORE_EXPORT PerformanceEventTiming final : public PerformanceEntry {
                          const AtomicString& entry_type,
                          EventTimingReportingInfo,
                          bool cancelable,
-                         EventTarget*,
                          DOMWindow*,
                          uint64_t navigation_id,
                          std::optional<PerformanceTimelineEntryIdInfo>
@@ -124,6 +131,7 @@ class CORE_EXPORT PerformanceEventTiming final : public PerformanceEntry {
 
   const AtomicString& entryType() const override { return entry_type_; }
   PerformanceEntryType EntryTypeEnum() const override;
+  bool IsReadyForReporting() const override;
 
   bool cancelable() const { return cancelable_; }
 
@@ -133,8 +141,10 @@ class CORE_EXPORT PerformanceEventTiming final : public PerformanceEntry {
   Node* target() const;
 
   void SetTarget(EventTarget* target);
+  void SetTargetSelector(const AtomicString& selector);
 
   uint64_t interactionId() const;
+  UserInteractionType InteractionType() const;
 
   std::optional<PerformanceTimelineEntryIdInfo> GetInteractionIdInfo() const {
     if (reporting_info_.prevent_counting_as_interaction) {
@@ -147,8 +157,8 @@ class CORE_EXPORT PerformanceEventTiming final : public PerformanceEntry {
     interaction_id_ = interaction_id;
   }
 
-  bool HasKnownInteractionID() const;
-  bool IsKnownToBeAnInteraction() const {
+  bool HasInteractionId() const;
+  bool IsInteraction() const {
     return GetInteractionIdInfo().has_value() &&
            GetInteractionIdInfo() != PerformanceTimelineEntryIdInfo::kNone;
   }
@@ -156,13 +166,6 @@ class CORE_EXPORT PerformanceEventTiming final : public PerformanceEntry {
   const AtomicString& targetSelector() const;
 
   bool HasKnownEndTime() const;
-
-  bool IsReadyForReporting() const;
-
-  // TODO(crbug.com/328902994): Temporary method for kill-switch purposes.
-  // Returns true if the entry has an end time, even if interactionId is not yet
-  // assigned.
-  bool IsReadyForReportingForIssue328902994() const;
 
   base::TimeTicks GetStartTime() const;
   base::TimeTicks GetEndTime() const;

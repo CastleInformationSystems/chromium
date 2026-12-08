@@ -55,12 +55,11 @@ using media_feature_names::kMaxDeviceAspectRatioMediaFeature;
 using media_feature_names::kMaxDevicePixelRatioMediaFeature;
 using media_feature_names::kMinDeviceAspectRatioMediaFeature;
 
-static inline bool FeatureWithValidIdent(const String& media_feature,
+static inline bool FeatureWithValidIdent(const AtomicString& media_feature,
                                          CSSValueID ident,
                                          const CSSParserContext& context) {
   if (media_feature == media_feature_names::kDisplayModeMediaFeature) {
-    return ident == CSSValueID::kFullscreen ||
-           ident == CSSValueID::kBorderless || ident == CSSValueID::kUnframed ||
+    return ident == CSSValueID::kFullscreen || ident == CSSValueID::kUnframed ||
            ident == CSSValueID::kStandalone ||
            ident == CSSValueID::kMinimalUi ||
            ident == CSSValueID::kWindowControlsOverlay ||
@@ -261,7 +260,7 @@ static inline bool FeatureWithValidIdent(const String& media_feature,
   return false;
 }
 
-static inline bool FeatureWithValidLength(const String& media_feature,
+static inline bool FeatureWithValidLength(const AtomicString& media_feature,
                                           const CSSPrimitiveValue* value) {
   if (!(value->IsLength() ||
         (value->IsNumber() && value->GetValueIfKnown() == 0.0))) {
@@ -288,7 +287,7 @@ static inline bool FeatureWithValidLength(const String& media_feature,
          media_feature == media_feature_names::kMaxDeviceWidthMediaFeature;
 }
 
-static inline bool FeatureWithValidDensity(const String& media_feature,
+static inline bool FeatureWithValidDensity(const AtomicString& media_feature,
                                            const CSSPrimitiveValue* value) {
   // NOTE: The allowed range of <resolution> values always excludes negative
   // values, in addition to any explicit ranges that might be specified.
@@ -303,7 +302,7 @@ static inline bool FeatureWithValidDensity(const String& media_feature,
          media_feature == media_feature_names::kMaxResolutionMediaFeature;
 }
 
-static inline bool FeatureExpectingInteger(const String& media_feature,
+static inline bool FeatureExpectingInteger(const AtomicString& media_feature,
                                            const CSSParserContext& context) {
   if (media_feature == media_feature_names::kColorMediaFeature ||
       media_feature == media_feature_names::kMaxColorMediaFeature ||
@@ -330,7 +329,7 @@ static inline bool FeatureExpectingInteger(const String& media_feature,
   return false;
 }
 
-static inline bool FeatureWithInteger(const String& media_feature,
+static inline bool FeatureWithInteger(const AtomicString& media_feature,
                                       const CSSPrimitiveValue* value,
                                       const CSSParserContext& context) {
   if (!value->IsInteger()) {
@@ -339,7 +338,7 @@ static inline bool FeatureWithInteger(const String& media_feature,
   return FeatureExpectingInteger(media_feature, context);
 }
 
-static inline bool FeatureWithNumber(const String& media_feature,
+static inline bool FeatureWithNumber(const AtomicString& media_feature,
                                      const CSSPrimitiveValue* value) {
   if (!value->IsNumber()) {
     return false;
@@ -351,7 +350,7 @@ static inline bool FeatureWithNumber(const String& media_feature,
          media_feature == media_feature_names::kMinDevicePixelRatioMediaFeature;
 }
 
-static inline bool FeatureWithZeroOrOne(const String& media_feature,
+static inline bool FeatureWithZeroOrOne(const AtomicString& media_feature,
                                         const CSSPrimitiveValue* value) {
   if (!value->IsInteger() ||
       (value->GetValueIfKnown().has_value() &&
@@ -362,7 +361,7 @@ static inline bool FeatureWithZeroOrOne(const String& media_feature,
   return media_feature == media_feature_names::kGridMediaFeature;
 }
 
-static inline bool FeatureWithAspectRatio(const String& media_feature) {
+static inline bool FeatureWithAspectRatio(const AtomicString& media_feature) {
   return media_feature == media_feature_names::kAspectRatioMediaFeature ||
          media_feature == media_feature_names::kDeviceAspectRatioMediaFeature ||
          media_feature == media_feature_names::kMinAspectRatioMediaFeature ||
@@ -460,13 +459,13 @@ MediaQueryExp::MediaQueryExp(const MediaQueryExp& other)
       reference_value_(other.reference_value_),
       bounds_(other.bounds_) {}
 
-MediaQueryExp::MediaQueryExp(const String& media_feature,
+MediaQueryExp::MediaQueryExp(const AtomicString& media_feature,
                              const MediaQueryExpValue& value)
     : MediaQueryExp(media_feature,
                     MediaQueryExpBounds(MediaQueryExpComparison(value)),
                     Type::kMediaFeature) {}
 
-MediaQueryExp::MediaQueryExp(const String& media_feature,
+MediaQueryExp::MediaQueryExp(const AtomicString& media_feature,
                              const MediaQueryExpBounds& bounds,
                              Type type)
     : type_(type), media_feature_(media_feature), bounds_(bounds) {}
@@ -490,7 +489,7 @@ MediaQueryExp MediaQueryExp::Create(const AtomicString& media_feature,
 }
 
 std::optional<MediaQueryExpValue> MediaQueryExpValue::Consume(
-    const String& media_feature,
+    const AtomicString& media_feature,
     CSSParserTokenStream& stream,
     const CSSParserContext& context,
     bool supports_element_dependent) {
@@ -512,7 +511,7 @@ std::optional<MediaQueryExpValue> MediaQueryExpValue::Consume(
     return std::nullopt;
   }
 
-  DCHECK_EQ(media_feature, media_feature.LowerASCII())
+  DCHECK_EQ(media_feature, media_feature.ToAsciiLower())
       << "Under the assumption that custom properties in style() container "
          "queries are currently the only case sensitive features";
 
@@ -521,15 +520,20 @@ std::optional<MediaQueryExpValue> MediaQueryExpValue::Consume(
   CSSParserLocalContext local_context =
       CSSParserLocalContext::CreateWithoutPropertyForAtRules();
   if (media_feature == media_feature_names::kFallbackMediaFeature) {
-    if (CSSValue* fallback_value =
+    if (const CSSValue* fallback_value =
             css_parsing_utils::ConsumeAnchoredFallbackQueryValue(
                 stream, context, local_context)) {
+      // Make sure the fallback_value does not have needs_tree_scope_population_
+      // set to true. The evaluation code uses the StyleBuilderConverter which
+      // checks that all values have been properly populated with tree-scopes.
+      // anchored(fallback: --foo) matches --foo in any tree-scope, so use
+      // nullptr here for simplicity.
+      fallback_value = &fallback_value->EnsureScopedValue(nullptr);
       return MediaQueryExpValue(*fallback_value);
     }
   }
-  CSSPrimitiveValue* value = css_parsing_utils::ConsumeInteger(
-      stream, context, local_context,
-      -std::numeric_limits<double>::max() /* minimum_value */);
+  CSSPrimitiveValue* value =
+      css_parsing_utils::ConsumeInteger(stream, context, local_context);
   if (!value && !FeatureExpectingInteger(media_feature, context)) {
     value = css_parsing_utils::ConsumeNumber(
         stream, context, local_context, CSSPrimitiveValue::ValueRange::kAll);
@@ -660,7 +664,7 @@ String MediaQueryExp::Serialize() const {
   // <mf-plain>  e.g. (width: 100px)
   if (!bounds_.IsRange()) {
     if (HasMediaFeature() || IsCustomMedia()) {
-      result.Append(media_feature_);
+      SerializeIdentifier(media_feature_, result);
     } else {
       result.Append(reference_value_->CssText());
     }
@@ -678,7 +682,7 @@ String MediaQueryExp::Serialize() const {
       result.Append(" ");
     }
     if (HasMediaFeature()) {
-      result.Append(media_feature_);
+      SerializeIdentifier(media_feature_, result);
     } else {
       result.Append(reference_value_->CssText());
     }
@@ -744,9 +748,12 @@ unsigned MediaQueryExpValue::GetUnitFlags() const {
       length_type_flags.test(CSSPrimitiveValue::kUnitTypeZeroCharacterWidth) ||
       length_type_flags.test(CSSPrimitiveValue::kUnitTypeFontCapitalHeight) ||
       length_type_flags.test(
-          CSSPrimitiveValue::kUnitTypeIdeographicFullWidth) ||
-      length_type_flags.test(CSSPrimitiveValue::kUnitTypeLineHeight)) {
+          CSSPrimitiveValue::kUnitTypeIdeographicFullWidth)) {
     unit_flags |= UnitFlags::kFontRelative;
+  }
+
+  if (length_type_flags.test(CSSPrimitiveValue::kUnitTypeLineHeight)) {
+    unit_flags |= UnitFlags::kLineHeightRelative;
   }
 
   if (length_type_flags.test(CSSPrimitiveValue::kUnitTypeRootFontSize) ||
@@ -758,7 +765,7 @@ unsigned MediaQueryExpValue::GetUnitFlags() const {
       length_type_flags.test(
           CSSPrimitiveValue::kUnitTypeRootFontIdeographicFullWidth) ||
       length_type_flags.test(CSSPrimitiveValue::kUnitTypeRootLineHeight)) {
-    unit_flags |= UnitFlags::kRootFontRelative;
+    unit_flags |= UnitFlags::kRootRelative;
   }
 
   if (CSSPrimitiveValue::HasDynamicViewportUnits(length_type_flags)) {

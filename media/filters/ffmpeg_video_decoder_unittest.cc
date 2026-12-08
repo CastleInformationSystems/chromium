@@ -53,17 +53,17 @@ ACTION_P(ReturnBuffer, buffer) {
 }
 
 MATCHER(ContainsFailedToSendLog, "") {
-  return CONTAINS_STRING(arg, "Failed to send");
+  return arg.contains("Failed to send");
 }
 
 MATCHER(ContainsFailedToDecode, "") {
-  return CONTAINS_STRING(arg, "failed to decode");
+  return arg.contains("failed to decode");
 }
 
 class FFmpegVideoDecoderTest : public testing::Test {
  public:
   FFmpegVideoDecoderTest()
-      : decoder_(std::make_unique<FFmpegVideoDecoder>(&media_log_)) {
+      : decoder_(std::make_unique<FFmpegVideoDecoder>(media_log_.Clone())) {
     // Initialize various test buffers.
     end_of_stream_buffer_ = DecoderBuffer::CreateEOSBuffer();
     i_frame_buffer_ = ReadTestDataFile("h264-320x180-frame-0");
@@ -233,6 +233,8 @@ TEST_F(FFmpegVideoDecoderTest, DecodeFrame_Normal) {
   // Simulate decoding a single frame.
   EXPECT_TRUE(DecodeSingleFrame(i_frame_buffer_).is_ok());
   ASSERT_EQ(1U, output_frames_.size());
+  EXPECT_EQ(kCodedSize, output_frames_[0]->coded_size());
+  EXPECT_EQ(kVisibleRect, output_frames_[0]->visible_rect());
 }
 
 TEST_F(FFmpegVideoDecoderTest, DecodeFrame_OOM) {
@@ -289,7 +291,9 @@ TEST_F(FFmpegVideoDecoderTest, DecodeFrame_Smaller) {
   ASSERT_EQ(2u, output_frames_.size());
 
   constexpr gfx::Size kExpectedSize(320, 192);
+  EXPECT_EQ(kExpectedSize, output_frames_[0]->coded_size());
   EXPECT_EQ(kExpectedSize, output_frames_[0]->visible_rect().size());
+  EXPECT_EQ(kCodedSize, output_frames_[1]->coded_size());
   EXPECT_EQ(kVisibleRect.size(), output_frames_[1]->visible_rect().size());
 }
 
@@ -309,9 +313,11 @@ TEST_F(FFmpegVideoDecoderTest, DecodeFrame_Larger) {
   EXPECT_TRUE(status.is_ok());
   ASSERT_EQ(2u, output_frames_.size());
 
+  EXPECT_EQ(kCodedSize, output_frames_[0]->coded_size());
   EXPECT_EQ(kVisibleRect.size(), output_frames_[0]->visible_rect().size());
 
   constexpr gfx::Size kExpectedSize(320, 192);
+  EXPECT_EQ(kExpectedSize, output_frames_[1]->coded_size());
   EXPECT_EQ(kExpectedSize, output_frames_[1]->visible_rect().size());
 }
 

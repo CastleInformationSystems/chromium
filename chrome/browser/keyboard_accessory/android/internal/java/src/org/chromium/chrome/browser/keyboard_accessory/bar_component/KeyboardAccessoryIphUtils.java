@@ -12,12 +12,11 @@ import androidx.annotation.StringRes;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.keyboard_accessory.R;
-import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
+import org.chromium.components.browser_ui.widget.chips.ChipView;
 import org.chromium.components.browser_ui.widget.textbubble.TextBubble;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.feature_engagement.Tracker;
-import org.chromium.components.feature_engagement.TriggerState;
 import org.chromium.ui.widget.RectProvider;
 import org.chromium.ui.widget.ViewRectProvider;
 
@@ -27,22 +26,30 @@ import org.chromium.ui.widget.ViewRectProvider;
  * keep any state or perform any logic.
  */
 @NullMarked
-class KeyboardAccessoryIphUtils {
+public class KeyboardAccessoryIphUtils {
     /**
      * Emits a filling event that matches the given feature. Noop if no tracker is available yet.
      *
      * @param tracker The {@link Tracker} associated with the current session.
      * @param feature The feature to emit a filling event for. Fails if no event to emit.
      */
-    static void emitFillingEvent(Tracker tracker, String feature) {
+    public static void emitFillingEvent(Tracker tracker, String feature) {
         if (!tracker.isInitialized()) return;
         switch (feature) {
+            case FeatureConstants.KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE:
+                tracker.notifyEvent(EventConstants.KEYBOARD_ACCESSORY_AT_MEMORY_USED);
+                return;
+            case FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_FEATURE:
+                tracker.notifyEvent(
+                        EventConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_USED);
+                return;
+            case FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_VALUABLES_FEATURE:
+                tracker.notifyEvent(
+                        EventConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_VALUABLES_AUTOFILLED);
+                return;
             case FeatureConstants.KEYBOARD_ACCESSORY_ACCOUNT_NAME_EMAIL_SUGGESTION_FEATURE:
                 tracker.notifyEvent(
                         EventConstants.KEYBOARD_ACCESSORY_ACCOUNT_NAME_EMAIL_AUTOFILLED);
-                return;
-            case FeatureConstants.KEYBOARD_ACCESSORY_ADDRESS_FILL_FEATURE:
-                tracker.notifyEvent(EventConstants.KEYBOARD_ACCESSORY_ADDRESS_AUTOFILLED);
                 return;
             case FeatureConstants.KEYBOARD_ACCESSORY_ENABLE_LOYALTY_CARDS_FEATURE:
                 tracker.notifyEvent(EventConstants.KEYBOARD_ACCESSORY_LOYALTY_CARDS_AUTOFILLED);
@@ -51,14 +58,10 @@ class KeyboardAccessoryIphUtils {
                 tracker.notifyEvent(
                         EventConstants.KEYBOARD_ACCESSORY_HOME_AND_WORK_ADDRESS_AUTOFILLED);
                 return;
-            case FeatureConstants.KEYBOARD_ACCESSORY_PASSWORD_FILLING_FEATURE:
-                tracker.notifyEvent(EventConstants.KEYBOARD_ACCESSORY_PASSWORD_AUTOFILLED);
-                return;
             case FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_CARD_INFO_RETRIEVAL_FEATURE:
                 tracker.notifyEvent(
                         EventConstants.KEYBOARD_ACCESSORY_PAYMENT_CARD_INFO_RETRIEVAL_AUTOFILLED);
                 return;
-            case FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_FILLING_FEATURE:
             case FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_OFFER_FEATURE:
             case FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_VIRTUAL_CARD_DISABLED_FEATURE:
             case FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_VIRTUAL_CARD_FEATURE:
@@ -68,41 +71,8 @@ class KeyboardAccessoryIphUtils {
             case FeatureConstants.KEYBOARD_ACCESSORY_EXTERNAL_ACCOUNT_PROFILE_FEATURE:
                 // Noop as the event is triggered in native AutofillKeyboardAccessoryControllerImpl.
                 return;
-            case FeatureConstants.KEYBOARD_ACCESSORY_PLUS_ADDRESS_CREATE_SUGGESTION:
-                tracker.notifyEvent(
-                        EventConstants.KEYBOARD_ACCESSORY_PLUS_ADDRESS_CREATE_SUGGESTION);
-                return;
         }
         assert false : "No filling event emitted for feature: " + feature;
-    }
-
-    /**
-     * Emits a scrolling event recording user's familiarity. Noop if no tracker is available yet.
-     *
-     * @param tracker The {@link Tracker} associated with the current session.
-     */
-    static void emitScrollingEvent(Tracker tracker) {
-        if (!tracker.isInitialized()) return;
-        tracker.notifyEvent(EventConstants.KEYBOARD_ACCESSORY_BAR_SWIPED);
-    }
-
-    /**
-     * Used to check that filling IPH has priority over IPH that only supports filling, like the IPH
-     * promoting the swipeability of the suggestions.
-     *
-     * @param tracker The {@link Tracker} associated with the current session.
-     * @return True iff any IPH prompting to use a chip was shown before.
-     */
-    static boolean hasShownAnyAutofillIphBefore(@Nullable Tracker tracker) {
-        if (tracker == null || !tracker.isInitialized()) return false;
-        return tracker.getTriggerState(FeatureConstants.KEYBOARD_ACCESSORY_ADDRESS_FILL_FEATURE)
-                        == TriggerState.HAS_BEEN_DISPLAYED
-                || tracker.getTriggerState(
-                                FeatureConstants.KEYBOARD_ACCESSORY_PASSWORD_FILLING_FEATURE)
-                        == TriggerState.HAS_BEEN_DISPLAYED
-                || tracker.getTriggerState(
-                                FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_FILLING_FEATURE)
-                        == TriggerState.HAS_BEEN_DISPLAYED;
     }
 
     /**
@@ -123,9 +93,11 @@ class KeyboardAccessoryIphUtils {
             String feature,
             RectProvider rectProvider,
             Context context,
-            View rootView) {
+            View rootView,
+            Runnable dismissCallback) {
         TextBubble helpBubble =
-                createBubble(tracker, feature, rectProvider, context, rootView, null);
+                createBubble(
+                        tracker, feature, rectProvider, context, rootView, null, dismissCallback);
         if (helpBubble != null) helpBubble.show();
         return helpBubble != null;
     }
@@ -148,7 +120,8 @@ class KeyboardAccessoryIphUtils {
             String feature,
             View view,
             View rootView,
-            @Nullable String helpText) {
+            @Nullable String helpText,
+            Runnable dismissCallback) {
         TextBubble helpBubble =
                 createBubble(
                         tracker,
@@ -156,7 +129,8 @@ class KeyboardAccessoryIphUtils {
                         new ViewRectProvider(view),
                         view.getContext(),
                         rootView,
-                        helpText);
+                        helpText,
+                        dismissCallback);
         if (helpBubble == null) return false;
         // To emphasize which chip is pointed to, set selected to true for the built-in highlight.
         // Prefer ViewHighlighter for views without a LayerDrawable background.
@@ -175,37 +149,39 @@ class KeyboardAccessoryIphUtils {
             RectProvider rectProvider,
             Context context,
             View rootView,
-            @Nullable String helpText) {
+            @Nullable String helpText,
+            Runnable dismissCallback) {
         if (tracker == null) return null;
         if (!tracker.isInitialized()) return null;
         if (!tracker.shouldTriggerHelpUi(feature)) return null; // This call records the IPH intent.
+        int maxWidthPx =
+                context.getResources()
+                        .getDimensionPixelSize(R.dimen.keyboard_accessory_iph_bubble_max_width);
         TextBubble helpBubble;
         // If the help text is provided, then use it directly to generate the text bubble.
         if (helpText != null && !helpText.isEmpty()) {
             helpBubble =
-                    new TextBubble(
-                            context,
-                            rootView,
-                            helpText,
-                            helpText,
-                            /* showArrow= */ true,
-                            rectProvider,
-                            ChromeAccessibilityUtil.get().isAccessibilityEnabled());
+                    new TextBubble.Builder(context, rootView, rectProvider, helpText, helpText)
+                            .setShowArrow(true)
+                            .setMaxWidth(maxWidthPx)
+                            .build();
         } else {
             @StringRes int helpTextResourceId = getHelpTextForFeature(feature);
             helpBubble =
-                    new TextBubble(
-                            context,
-                            rootView,
-                            helpTextResourceId,
-                            helpTextResourceId,
-                            rectProvider,
-                            ChromeAccessibilityUtil.get().isAccessibilityEnabled());
+                    new TextBubble.Builder(
+                                    context,
+                                    rootView,
+                                    rectProvider,
+                                    helpTextResourceId,
+                                    helpTextResourceId)
+                            .setMaxWidth(maxWidthPx)
+                            .build();
         }
         helpBubble.setDismissOnTouchInteraction(true);
         helpBubble.addOnDismissListener(
                 () -> {
                     tracker.dismissed(feature);
+                    dismissCallback.run();
                 });
         return helpBubble;
     }
@@ -218,12 +194,8 @@ class KeyboardAccessoryIphUtils {
      */
     private static @StringRes int getHelpTextForFeature(@FeatureConstants String feature) {
         switch (feature) {
-            case FeatureConstants.KEYBOARD_ACCESSORY_ADDRESS_FILL_FEATURE:
-            case FeatureConstants.KEYBOARD_ACCESSORY_PASSWORD_FILLING_FEATURE:
-            case FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_FILLING_FEATURE:
-                return R.string.iph_keyboard_accessory_fill_with_chrome;
-            case FeatureConstants.KEYBOARD_ACCESSORY_BAR_SWIPING_FEATURE:
-                return R.string.iph_keyboard_accessory_swipe_for_more;
+            case FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_FEATURE:
+                return R.string.iph_keyboard_accessory_autofill_ai_spii_disclaimer;
             case FeatureConstants.KEYBOARD_ACCESSORY_HOME_WORK_PROFILE_SUGGESTION_FEATURE:
                 return R.string.iph_keyboard_accessory_home_work_profile_suggestion;
             case FeatureConstants.KEYBOARD_ACCESSORY_PAYMENT_VIRTUAL_CARD_FEATURE:
@@ -236,12 +208,14 @@ class KeyboardAccessoryIphUtils {
                 return R.string.autofill_iph_external_account_profile_suggestion;
             case FeatureConstants.KEYBOARD_ACCESSORY_VIRTUAL_CARD_CVC_FILL_FEATURE:
                 return R.string.iph_keyboard_accessory_virtual_card_cvc_fill_feature;
-            case FeatureConstants.KEYBOARD_ACCESSORY_PLUS_ADDRESS_CREATE_SUGGESTION:
-                return R.string.plus_address_create_suggestion_iph_android;
             case FeatureConstants.KEYBOARD_ACCESSORY_ENABLE_LOYALTY_CARDS_FEATURE:
                 return R.string.iph_keyboard_accessory_enable_loyalty_cards;
             case FeatureConstants.KEYBOARD_ACCESSORY_ACCOUNT_NAME_EMAIL_SUGGESTION_FEATURE:
                 return R.string.iph_keyboard_accessory_account_name_email_suggestion;
+            case FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_VALUABLES_FEATURE:
+                return R.string.iph_keyboard_accessory_autofill_ai_valuables_iph;
+            case FeatureConstants.KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE:
+                return R.string.iph_keyboard_accessory_at_memory;
         }
         assert false : "Unknown help text for feature: " + feature;
         return 0;
@@ -262,7 +236,8 @@ class KeyboardAccessoryIphUtils {
             @Nullable Tracker tracker,
             KeyboardAccessoryProperties.AutofillBarItem item,
             View chipView,
-            View rootView) {
+            View rootView,
+            Runnable dismissCallback) {
         String iphFeature = item.getFeatureForIph();
         if (tracker == null) return false;
         if (iphFeature == null) return false;
@@ -275,10 +250,10 @@ class KeyboardAccessoryIphUtils {
             return showHelpBubble(
                     tracker,
                     iphFeature,
-                    ((org.chromium.components.browser_ui.widget.chips.ChipView) chipView)
-                            .getStartIconViewRect(),
+                    ((ChipView) chipView).getStartIconViewRect(),
                     chipView.getContext(),
-                    rootView);
+                    rootView,
+                    dismissCallback);
         }
 
         if (iphFeature.equals(
@@ -288,9 +263,10 @@ class KeyboardAccessoryIphUtils {
                     iphFeature,
                     chipView,
                     rootView,
-                    item.getSuggestion().getIphDescriptionText());
+                    item.getSuggestion().getIphDescriptionText(),
+                    dismissCallback);
         }
 
-        return showHelpBubble(tracker, iphFeature, chipView, rootView, null);
+        return showHelpBubble(tracker, iphFeature, chipView, rootView, null, dismissCallback);
     }
 }

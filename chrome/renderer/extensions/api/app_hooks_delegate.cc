@@ -34,7 +34,7 @@ namespace {
 
 void EmptySetterCallback(v8::Local<v8::Name> name,
                          v8::Local<v8::Value> value,
-                         const v8::PropertyCallbackInfo<void>& info) {
+                         const v8::PropertyCallbackInfo<v8::Boolean>& info) {
   // Empty setter is required to keep the native data property in "accessor"
   // state even in case the value is updated by user code.
 }
@@ -57,7 +57,7 @@ void AppHooksDelegate::IsInstalledGetterCallback(
     return;
 
   auto* hooks_delegate = static_cast<AppHooksDelegate*>(
-      info.Data().As<v8::External>()->Value(gin::kAppHooksDelegateTag));
+      info.DataV2().As<v8::External>()->Value(gin::kAppHooksDelegateTag));
   // Since this is more-or-less an API, log it as an API call.
   APIActivityLogger::LogAPICall(hooks_delegate->ipc_sender_, context,
                                 "app.getIsInstalled",

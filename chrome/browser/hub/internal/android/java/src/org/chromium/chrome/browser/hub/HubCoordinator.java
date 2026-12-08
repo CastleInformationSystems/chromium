@@ -25,10 +25,13 @@ import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
-import org.chromium.chrome.browser.hub.HubPaneHostView.OnPaneSwipeListener;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.hub.HubColorMixer.ColorBlendProgress;
+import org.chromium.chrome.browser.hub.HubPaneHostView.PaneViewProvider;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab.Tab;
@@ -44,7 +47,7 @@ import java.util.List;
 
 /** Root coordinator of the Hub. */
 @NullMarked
-public class HubCoordinator implements PaneHubController, BackPressHandler, OnPaneSwipeListener {
+public class HubCoordinator implements PaneHubController, BackPressHandler, PaneViewProvider {
     private final FrameLayout mContainerView;
     private final ViewGroup mMainHubParent;
     private final PaneManager mPaneManager;
@@ -53,8 +56,13 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
     private final HubPaneHostCoordinator mHubPaneHostCoordinator;
     private final SingleChildViewManager mOverlayViewManager;
     private final HubLayoutController mHubLayoutController;
+    private final SettableNullableObservableSupplier<ColorBlendProgress>
+            mSwipeAnimationProgressSupplier;
+    private final SettableNullableObservableSupplier<PaneTransitionProgress>
+            mPaneTransitionProgressSupplier = ObservableSuppliers.createNullable();
     private final SettableNonNullObservableSupplier<Boolean> mHandleBackPressSupplier =
             ObservableSuppliers.createNonNull(false);
+    private final boolean mShouldAnimateSearchBox;
 
     private final HubSearchBoxBackgroundCoordinator mHubSearchBoxBackgroundCoordinator;
 
@@ -73,6 +81,8 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
     private final PaneBackStackHandler mPaneBackStackHandler;
     private final NullableObservableSupplier<Tab> mCurrentTabSupplier;
     private @Nullable EdgeToEdgePadAdjuster mEdgeToEdgePadAdjuster;
+    // The pane a swipe is previewing. It goes back to WARM when the swipe ends, unless focused.
+    private @Nullable @PaneId Integer mPreviewPaneId;
 
     /**
      * Creates the {@link HubCoordinator}.
@@ -87,6 +97,7 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
      * @param edgeToEdgeSupplier The supplier of {@link EdgeToEdgeController}.
      * @param searchActivityClient A client for the search activity, used to launch search.
      * @param hubColorMixer Mixes the Hub Overview Color.
+     * @param swipeAnimationProgressSupplier Supplies current swipe transition progress.
      * @param xrSpaceModeObservableSupplier Supplies current XR space mode status. True for XR full
      *     space mode, false otherwise.
      * @param defaultPaneId The default pane's Id.
@@ -102,11 +113,16 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
             SearchActivityClient searchActivityClient,
             MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
             HubColorMixer hubColorMixer,
+            SettableNullableObservableSupplier<ColorBlendProgress> swipeAnimationProgressSupplier,
             NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier,
             @PaneId int defaultPaneId) {
+        mSwipeAnimationProgressSupplier = swipeAnimationProgressSupplier;
         Context context = containerView.getContext();
         mBackPressStateChangeCallback = (ignored) -> updateHandleBackPressSupplier();
         mPaneManager = paneManager;
+        mShouldAnimateSearchBox =
+                ChromeFeatureList.sEnableSwipeToSwitchPane.isEnabled()
+                        && ChromeFeatureList.sSwipeToSwitchPaneAnimateSearchBox.getValue();
         mFocusedPaneHandleBackPressSupplier =
                 paneManager
                         .getFocusedPaneSupplier()
@@ -132,7 +148,8 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
 
         // Get bottom toolbar delegate and visibility supplier
         HubBottomToolbarDelegate bottomToolbarDelegate =
-                HubBottomToolbarDelegateFactory.createDelegate();
+                HubBottomToolbarDelegateFactory.createDelegate(
+                        activity, currentTabSupplier, hubLayoutController.getIsHidingSupplier());
         NonNullObservableSupplier<Boolean> bottomToolbarVisibilitySupplier =
                 bottomToolbarDelegate != null
                         ? bottomToolbarDelegate.getBottomToolbarVisibilitySupplier()
@@ -150,10 +167,8 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
                         userEducationHelper,
                         hubLayoutController.getIsAnimatingSupplier(),
                         bottomToolbarVisibilitySupplier,
-                        () -> {
-                            RecordUserAction.record("Hub.BackButtonPressed");
-                            selectCurrentTabAndHideHub();
-                        });
+                        this::onToolbarCloseButtonPressed,
+                        mPaneTransitionProgressSupplier);
 
         // Dynamically add bottom toolbar if delegate is available and enabled
         if (bottomToolbarDelegate != null && bottomToolbarDelegate.isBottomToolbarEnabled()) {
@@ -165,21 +180,23 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
                             paneManager,
                             hubColorMixer,
                             bottomToolbarDelegate,
-                            edgeToEdgeSupplier);
+                            edgeToEdgeSupplier,
+                            currentTabSupplier,
+                            hubLayoutController.getIsHidingSupplier());
         } else {
             mHubBottomToolbarCoordinator = null;
         }
 
         HubPaneHostView hubPaneHostView = mContainerView.findViewById(R.id.hub_pane_host);
         hubPaneHostView.setXrSpaceModeObservableSupplier(xrSpaceModeObservableSupplier);
-        hubPaneHostView.setOnPaneSwipeListener(this);
 
         mHubPaneHostCoordinator =
                 new HubPaneHostCoordinator(
                         hubPaneHostView,
                         paneManager.getFocusedPaneSupplier(),
                         hubColorMixer,
-                        defaultPaneId);
+                        /* defaultPaneId= */ defaultPaneId,
+                        this);
 
         NullableObservableSupplier<View> overlayViewSupplier =
                 mPaneManager
@@ -218,6 +235,7 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
     /** Removes the hub from the layout tree and cleans up resources. */
     @SuppressWarnings("NullAway")
     public void destroy() {
+        endPreview();
         mContainerView.removeView(mMainHubParent);
 
         mFocusedPaneHandleBackPressSupplier.removeObserver(
@@ -309,50 +327,119 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
     }
 
     @Override
-    public void onPaneSwipe(boolean isSwipeLeft) {
+    public @Nullable View prepareAndGetAdjacentPaneView(boolean isSwipeLeft) {
+        Pane nextPane = getAdjacentPane(isSwipeLeft);
+        if (nextPane == null) return null;
+
+        @PaneId int nextPaneId = nextPane.getPaneId();
+        // A new swipe can start while the last one is settling, so end that preview first.
+        if (mPreviewPaneId != null && mPreviewPaneId != nextPaneId) endPreview();
+        mPreviewPaneId = nextPaneId;
+        // This drops any hint still queued for the pane, which would otherwise end the preview
+        // mid-swipe.
+        mPaneManager.notifyLoadHint(nextPaneId, LoadHint.PREVIEW);
+        return nextPane.getRootView();
+    }
+
+    @Override
+    public void onSwipeSwitchComplete(boolean isSwipeLeft) {
+        mHubToolbarCoordinator.setBlockTabSelectionCallback(false);
+        mSwipeAnimationProgressSupplier.set(null);
+
+        Pane nextPane = getAdjacentPane(isSwipeLeft);
+        if (nextPane == null) {
+            endPreview();
+            mPaneTransitionProgressSupplier.set(null);
+            return;
+        }
+
         Pane currentPane = getFocusedPane();
-        if (currentPane == null) return;
+        if (currentPane != null) {
+            RecordUserAction.record("Android.Hub.PaneSwiped");
+            String direction = isSwipeLeft ? "Left" : "Right";
+            RecordHistogram.recordEnumeratedHistogram(
+                    "Android.Hub.PaneSwiped." + direction, currentPane.getPaneId(), PaneId.COUNT);
+        }
 
-        RecordUserAction.record("Android.Hub.PaneSwiped");
-        String direction = isSwipeLeft ? "Left" : "Right";
-        RecordHistogram.recordEnumeratedHistogram(
-                "Android.Hub.PaneSwiped." + direction, currentPane.getPaneId(), PaneId.COUNT);
+        mPaneManager.focusPane(nextPane.getPaneId());
+        endPreview();
+        // End the transition only after the focus change so the toolbar settles on the new pane's
+        // search box state without animating it.
+        mPaneTransitionProgressSupplier.set(null);
+    }
 
-        List<Integer> orderedPaneIds =
-                mPaneManager.getPaneOrderController().getPaneOrder().asList();
-        int currentPaneIndex = orderedPaneIds.indexOf(currentPane.getPaneId());
-        if (currentPaneIndex == INVALID_PANE_SWITCHER_INDEX) return;
+    @Override
+    public void onSwipeSwitchCancel(boolean isSwipeLeft) {
+        endPreview();
+        mHubToolbarCoordinator.setBlockTabSelectionCallback(false);
+        mSwipeAnimationProgressSupplier.set(null);
+        mPaneTransitionProgressSupplier.set(null);
+    }
 
-        int nextPaneIndex =
-                getAdjacentActivePaneIndex(currentPaneIndex, isSwipeLeft, orderedPaneIds);
+    @Override
+    public void onSwipeDragProgress(float progress, boolean isSwipeLeft) {
+        Pane currentPane = getFocusedPane();
+        Pane nextPane = getAdjacentPane(isSwipeLeft);
+        if (currentPane == null || nextPane == null) return;
 
-        if (nextPaneIndex != INVALID_PANE_SWITCHER_INDEX) {
-            @PaneId int nextPaneId = orderedPaneIds.get(nextPaneIndex);
-            mPaneManager.focusPane(nextPaneId);
+        mHubToolbarCoordinator.setBlockTabSelectionCallback(true);
+
+        if (mShouldAnimateSearchBox) {
+            mPaneTransitionProgressSupplier.set(
+                    new PaneTransitionProgress(
+                            currentPane.getPaneId(), nextPane.getPaneId(), progress, isSwipeLeft));
+        }
+
+        List<Integer> activePaneIds = mPaneManager.getActivePaneOrder();
+        int currentActiveIndex = activePaneIds.indexOf(currentPane.getPaneId());
+        int nextActiveIndex = activePaneIds.indexOf(nextPane.getPaneId());
+        if (currentActiveIndex == INVALID_PANE_SWITCHER_INDEX
+                || nextActiveIndex == INVALID_PANE_SWITCHER_INDEX) {
+            return;
+        }
+
+        int targetActiveIndex = currentActiveIndex + (isSwipeLeft ? 1 : -1);
+        if (nextActiveIndex == targetActiveIndex) {
+            @HubColorScheme int startScheme = currentPane.getColorScheme();
+            @HubColorScheme int endScheme = nextPane.getColorScheme();
+            if (startScheme != endScheme) {
+                mSwipeAnimationProgressSupplier.set(
+                        new ColorBlendProgress(startScheme, endScheme, progress));
+            }
+
+            float absoluteScroll = currentActiveIndex + (isSwipeLeft ? progress : -progress);
+            int scrollPosition = (int) absoluteScroll;
+            float scrollOffset = absoluteScroll - scrollPosition;
+            mHubToolbarCoordinator.setPaneSwitcherScrollPosition(scrollPosition, scrollOffset);
         }
     }
 
-    private int getAdjacentActivePaneIndex(
-            int currentPaneIndex, boolean isSwipeLeft, List<Integer> orderedPaneIds) {
-        int paneCount = orderedPaneIds.size();
-        if (paneCount <= 1) return INVALID_PANE_SWITCHER_INDEX;
+    @Override
+    public void onSlideTransitionProgress(
+            @PaneId int fromPaneId, @PaneId int toPaneId, float progress, boolean isSwipeLeft) {
+        if (!mShouldAnimateSearchBox) return;
 
-        // Find the next available pane to switch to.
-        for (int i = 1; i < paneCount; i++) {
-            int nextPaneIndex;
-            if (isSwipeLeft) {
-                nextPaneIndex = (currentPaneIndex + i) % paneCount;
-            } else {
-                nextPaneIndex = (currentPaneIndex - i + paneCount) % paneCount;
-            }
+        mPaneTransitionProgressSupplier.set(
+                new PaneTransitionProgress(fromPaneId, toPaneId, progress, isSwipeLeft));
+    }
 
-            @PaneId int nextPaneId = orderedPaneIds.get(nextPaneIndex);
-            Pane pane = mPaneManager.getPaneForId(nextPaneId);
-            if (pane != null && pane.getReferenceButtonDataSupplier().get() != null) {
-                return nextPaneIndex;
-            }
+    @Override
+    public void onSlideTransitionEnd() {
+        mPaneTransitionProgressSupplier.set(null);
+    }
+
+    private void onToolbarCloseButtonPressed() {
+        RecordUserAction.record("Hub.CloseButtonPressed");
+        if (selectCurrentTabAndHideHub()) {
+            return;
         }
-        return INVALID_PANE_SWITCHER_INDEX;
+
+        // When there is no current tab to select, explicitly create a new tab in the tab switcher
+        // pane.
+        Pane tabSwitcherPane = mPaneManager.getPaneForId(PaneId.TAB_SWITCHER);
+        if (tabSwitcherPane != null) {
+            tabSwitcherPane.createNewTab();
+        }
     }
 
     private boolean selectCurrentTabAndHideHub() {
@@ -369,6 +456,65 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
         return mHubPaneHostCoordinator.getSnackbarContainer();
     }
 
+    /** Attaches the provided bottom bar view to the container. */
+    public void attachBottomBarView(View view) {
+        if (mHubBottomToolbarCoordinator != null) {
+            mHubBottomToolbarCoordinator.attachBottomBarView(view);
+        }
+    }
+
+    /** Returns whether the hub has a bottom toolbar. */
+    public boolean hasBottomToolbar() {
+        return mHubBottomToolbarCoordinator != null;
+    }
+
+    private @Nullable Pane getAdjacentPane(boolean isSwipeLeft) {
+        Pane currentPane = getFocusedPane();
+        if (currentPane == null) return null;
+
+        List<Integer> orderedPaneIds =
+                mPaneManager.getPaneOrderController().getPaneOrder().asList();
+        int currentPaneIndex = orderedPaneIds.indexOf(currentPane.getPaneId());
+        if (currentPaneIndex == INVALID_PANE_SWITCHER_INDEX) return null;
+
+        int nextPaneIndex =
+                getAdjacentActivePaneIndex(currentPaneIndex, isSwipeLeft, orderedPaneIds);
+        if (nextPaneIndex == INVALID_PANE_SWITCHER_INDEX) return null;
+
+        @PaneId int nextPaneId = orderedPaneIds.get(nextPaneIndex);
+        return mPaneManager.getPaneForId(nextPaneId);
+    }
+
+    private int getAdjacentActivePaneIndex(
+            int currentPaneIndex, boolean isSwipeLeft, List<Integer> orderedPaneIds) {
+        int paneCount = orderedPaneIds.size();
+        if (paneCount <= 1) return INVALID_PANE_SWITCHER_INDEX;
+
+        int step = isSwipeLeft ? 1 : -1;
+        for (int nextPaneIndex = currentPaneIndex + step;
+                nextPaneIndex >= 0 && nextPaneIndex < paneCount;
+                nextPaneIndex += step) {
+            @PaneId int nextPaneId = orderedPaneIds.get(nextPaneIndex);
+            Pane pane = mPaneManager.getPaneForId(nextPaneId);
+            if (pane != null && pane.getReferenceButtonDataSupplier().get() != null) {
+                return nextPaneIndex;
+            }
+        }
+        return INVALID_PANE_SWITCHER_INDEX;
+    }
+
+    /** Sends {@link LoadHint#WARM} to the pane a swipe previewed, unless the swipe focused it. */
+    private void endPreview() {
+        if (mPreviewPaneId == null) return;
+
+        @PaneId int paneId = mPreviewPaneId;
+        mPreviewPaneId = null;
+        Pane focusedPane = getFocusedPane();
+        if (focusedPane != null && focusedPane.getPaneId() == paneId) return;
+
+        mPaneManager.notifyLoadHint(paneId, LoadHint.WARM);
+    }
+
     private @Nullable Pane getFocusedPane() {
         return mPaneManager.getFocusedPaneSupplier().get();
     }
@@ -381,12 +527,17 @@ public class HubCoordinator implements PaneHubController, BackPressHandler, OnPa
         mHandleBackPressSupplier.set(shouldHandleBackPress);
     }
 
-    @SuppressWarnings("NullAway")
+    @SuppressWarnings({"NullAway", "unchecked"}) // Unavoidable raw -> parameterized Callback cast.
     private <T> Callback<T> castCallback(Callback callback) {
         return (Callback<T>) callback;
     }
 
     @Nullable HubBottomToolbarCoordinator getHubBottomToolbarCoordinatorForTesting() {
         return mHubBottomToolbarCoordinator;
+    }
+
+    NullableObservableSupplier<PaneTransitionProgress>
+            getPaneTransitionProgressSupplierForTesting() {
+        return mPaneTransitionProgressSupplier;
     }
 }

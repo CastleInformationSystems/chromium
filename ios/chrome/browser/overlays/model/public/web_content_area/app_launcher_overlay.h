@@ -17,6 +17,8 @@ enum class AppLaunchConfirmationRequestCause {
   kOpenFromIncognito,
   kNoUserInteraction,
   kAppLaunchFailed,
+  kShortcutsURL,
+  kOpenAppStoreFromIncognito,
 };
 
 // Configuration object for OverlayRequests for alerts notifying the user that

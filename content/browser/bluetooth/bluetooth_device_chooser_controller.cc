@@ -11,10 +11,10 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/types/optional_util.h"
 #include "content/browser/bluetooth/bluetooth_blocklist.h"
 #include "content/browser/bluetooth/bluetooth_metrics.h"
@@ -171,7 +171,7 @@ bool MatchesFilters(
     const ManufacturerDataMap& device_manufacturer_data,
     const std::optional<std::vector<blink::mojom::WebBluetoothLeScanFilterPtr>>&
         filters) {
-  DCHECK(HasValidFilter(filters));
+  CHECK(HasValidFilter(filters), base::NotFatalUntil::M160);
   for (const auto& filter : filters.value()) {
     if (MatchesFilter(device_name, device_uuids, device_manufacturer_data,
                       filter)) {
@@ -264,10 +264,10 @@ BluetoothDeviceChooserController::~BluetoothDeviceChooserController() {
 void BluetoothDeviceChooserController::GetDevice(
     blink::mojom::WebBluetoothRequestDeviceOptionsPtr options,
     Callback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   // GetDevice should only be called once.
-  DCHECK(callback_.is_null());
+  CHECK(callback_.is_null(), base::NotFatalUntil::M160);
 
   callback_ = std::move(callback);
   options_ = std::move(options);
@@ -312,13 +312,26 @@ void BluetoothDeviceChooserController::GetDevice(
 
   BluetoothChooser::EventHandler chooser_event_handler = base::BindRepeating(
       &BluetoothDeviceChooserController::OnBluetoothChooserEvent,
-      base::Unretained(this));
+      weak_ptr_factory_.GetWeakPtr());
 
+  // The delegate's chooser implementation may spin a nested message loop (e.g.
+  // to drop fullscreen), during which the frame may be detached and the
+  // controller destroyed. In addition, the chooser event handler could be
+  // invoked synchronously. Check that the controller is still alive and that
+  // the request hasn't already completed before assigning `chooser_`.
+  base::WeakPtr<BluetoothDeviceChooserController> weak_this =
+      weak_ptr_factory_.GetWeakPtr();
+  std::unique_ptr<BluetoothChooser> chooser;
   if (auto* delegate = GetContentClient()->browser()->GetBluetoothDelegate()) {
-    chooser_ = delegate->RunBluetoothChooser(&*render_frame_host_,
-                                             std::move(chooser_event_handler));
+    chooser = delegate->RunBluetoothChooser(&*render_frame_host_,
+                                            std::move(chooser_event_handler));
   }
 
+  if (!weak_this || !callback_) {
+    return;
+  }
+
+  chooser_ = std::move(chooser);
   if (!chooser_) {
     PostErrorCallback(WebBluetoothResult::WEB_BLUETOOTH_NOT_SUPPORTED);
     return;
@@ -455,7 +468,7 @@ void BluetoothDeviceChooserController::PopulateConnectedDevices() {
 }
 
 void BluetoothDeviceChooserController::StartDeviceDiscovery() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (discovery_session_.get() && discovery_session_->IsActive()) {
     // Already running; just increase the timeout.
@@ -475,7 +488,7 @@ void BluetoothDeviceChooserController::StartDeviceDiscovery() {
 }
 
 void BluetoothDeviceChooserController::StopDeviceDiscovery() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   StopDiscoverySession(std::move(discovery_session_));
   if (chooser_) {
@@ -485,7 +498,7 @@ void BluetoothDeviceChooserController::StopDeviceDiscovery() {
 
 void BluetoothDeviceChooserController::OnStartDiscoverySessionSuccess(
     std::unique_ptr<device::BluetoothDiscoverySession> discovery_session) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
   DVLOG(1) << "Started discovery session.";
   if (chooser_) {
     discovery_session_ = std::move(discovery_session);
@@ -505,12 +518,12 @@ void BluetoothDeviceChooserController::OnStartDiscoverySessionFailed() {
 void BluetoothDeviceChooserController::OnBluetoothChooserEvent(
     BluetoothChooserEvent event,
     const std::string& device_address) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   switch (event) {
     case BluetoothChooserEvent::RESCAN:
       device_ids_.clear();
-      DCHECK(chooser_);
+      CHECK(chooser_, base::NotFatalUntil::M160);
       CheckAdapterAndStartGettingDevices();
       // No need to close the chooser so we return.
       return;
@@ -543,6 +556,8 @@ void BluetoothDeviceChooserController::OnBluetoothChooserEvent(
 
 void BluetoothDeviceChooserController::PostSuccessCallback(
     const std::string& device_address) {
+  // TODO(crbug.com/578149381): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(callback_);
 
   if (!base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -555,6 +570,8 @@ void BluetoothDeviceChooserController::PostSuccessCallback(
 
 void BluetoothDeviceChooserController::PostErrorCallback(
     WebBluetoothResult error) {
+  // TODO(crbug.com/579165504): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(callback_);
 
   if (!base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(

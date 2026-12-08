@@ -4,7 +4,7 @@
 
 package org.chromium.chrome.browser.keyboard_accessory.sheet_tabs;
 
-import static org.chromium.components.embedder_support.util.UrlUtilities.stripScheme;
+import static org.chromium.build.NullUtil.assertNonNull;
 
 import android.content.Context;
 import android.graphics.drawable.Drawable;
@@ -15,26 +15,33 @@ import android.view.ViewGroup;
 import androidx.appcompat.content.res.AppCompatResources;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.autofill.helpers.FaviconHelper;
 import org.chromium.chrome.browser.keyboard_accessory.R;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData;
 import org.chromium.chrome.browser.keyboard_accessory.data.UserInfoField;
 import org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece;
 import org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabViewBinder.ElementViewHolder;
-import org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AddressAccessorySheetViewBinder.PlusAddressInfoViewHolder;
 import org.chromium.chrome.browser.keyboard_accessory.utils.InsecureFillingDialogUtils;
 import org.chromium.components.browser_ui.widget.chips.ChipView;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.ui.modelutil.ListModel;
 
 /**
  * This stateless class provides methods to bind a {@link ListModel<AccessorySheetDataPiece>} to the
  * {@link RecyclerView} used as view of a tab for the accessory sheet component.
  */
+@NullMarked
 class PasswordAccessorySheetViewBinder {
     /** Generic UI Configurations that help to transform specific model data. */
     static class UiConfiguration {
         /** Supports loading favicons for accessory data. */
-        public FaviconHelper faviconHelper;
+        public final FaviconHelper faviconHelper;
+
+        UiConfiguration(FaviconHelper faviconHelper) {
+            this.faviconHelper = faviconHelper;
+        }
     }
 
     static ElementViewHolder create(
@@ -42,8 +49,6 @@ class PasswordAccessorySheetViewBinder {
             @AccessorySheetDataPiece.Type int viewType,
             UiConfiguration uiConfiguration) {
         switch (viewType) {
-            case AccessorySheetDataPiece.Type.PLUS_ADDRESS_SECTION:
-                return new PlusAddressInfoViewHolder(parent, uiConfiguration.faviconHelper);
             case AccessorySheetDataPiece.Type.PASSKEY_SECTION:
                 return new PasskeyChipViewHolder(parent);
             case AccessorySheetDataPiece.Type.PASSWORD_INFO:
@@ -56,7 +61,7 @@ class PasswordAccessorySheetViewBinder {
                 return AccessorySheetTabViewBinder.create(parent, viewType);
         }
         assert false : "Unhandled type of data piece: " + viewType;
-        return null;
+        return assertNonNull(null);
     }
 
     /** Holds a clickable {@link ChipView} that represents a Passkey. */
@@ -72,7 +77,7 @@ class PasswordAccessorySheetViewBinder {
             chip.getPrimaryTextView().setText(passkeySection.getDisplayName());
             chip.getPrimaryTextView().setContentDescription(passkeySection.getDisplayName());
             chip.getSecondaryTextView().setText(R.string.password_accessory_passkey_label);
-            chip.setOnClickListener((unused) -> passkeySection.triggerSelection());
+            chip.setOnClickListener(_ -> passkeySection.triggerSelection());
         }
     }
 
@@ -80,7 +85,7 @@ class PasswordAccessorySheetViewBinder {
     static class PasswordInfoViewHolder
             extends ElementViewHolder<KeyboardAccessoryData.UserInfo, PasswordAccessoryInfoView> {
         private final FaviconHelper mFaviconHelper;
-        String mFaviconRequestOrigin;
+        @Nullable String mFaviconRequestOrigin;
 
         PasswordInfoViewHolder(ViewGroup parent, FaviconHelper faviconHelper) {
             super(parent, R.layout.keyboard_accessory_sheet_tab_password_info);
@@ -105,8 +110,11 @@ class PasswordAccessorySheetViewBinder {
                                         R.string
                                                 .recovery_password_accessory_sheet_content_description));
             } else {
-                // Strip the trailing slash (for aesthetic reasons):
-                view.getTitle().setText(stripScheme(info.getOrigin()).replaceFirst("/$", ""));
+                // Strip the scheme and trailing slash (for aesthetic reasons).
+                view.getTitle()
+                        .setText(
+                                UrlUtilities.stripTrailingSlash(
+                                        UrlUtilities.stripScheme(info.getOrigin())));
                 view.setContentDescription(
                         view.getResources()
                                 .getString(R.string.password_accessory_sheet_content_description));

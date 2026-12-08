@@ -10,6 +10,7 @@
 #include "base/containers/to_vector.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -17,10 +18,10 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/test_future.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/apps/platform_apps/app_browsertest_util.h"
-#include "chrome/browser/extensions/api/permissions/permissions_api.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
@@ -29,13 +30,13 @@
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/embedder_support/switches.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
@@ -48,19 +49,23 @@
 #include "content/public/browser/service_worker_context.h"
 #include "content/public/browser/service_worker_context_observer.h"
 #include "content/public/browser/shared_cors_origin_access_list.h"
+#include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id_util.h"
 #include "content/public/common/content_client.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/resource_load_observer.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/url_loader_interceptor.h"
+#include "extensions/browser/api/permissions/permissions_api.h"
 #include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/browsertest_util.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/browser/permissions/active_tab_permission_granter.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/service_worker/service_worker_test_utils.h"
 #include "extensions/browser/url_loader_factory_manager.h"
@@ -72,6 +77,7 @@
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/expectation_handler.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "services/network/public/cpp/cors/origin_access_list.h"
 #include "services/network/public/cpp/features.h"
@@ -80,6 +86,8 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -217,6 +225,7 @@ class OrbAndCorsExtensionBrowserTest : public OrbAndCorsExtensionTestBase {
           "version": "1.0",
           "manifest_version": 2,
           "permissions": [
+              "activeTab",
               "tabs",
               "*://fetch-initiator.com/*",
               "*://127.0.0.1/*",
@@ -264,7 +273,7 @@ class OrbAndCorsExtensionBrowserTest : public OrbAndCorsExtensionTestBase {
         });
 
     // We allow more than 1 console message, because the test might flakily see
-    // extra console messages - see https://crbug.com/1085629.
+    // extra console messages - see https://crbug.com/40693726.
     EXPECT_THAT(messages, testing::Contains(testing::HasSubstr(
                               "has been blocked by CORS policy")));
   }
@@ -304,6 +313,7 @@ class OrbAndCorsExtensionBrowserTest : public OrbAndCorsExtensionTestBase {
     // The test must setup resource_load_observer_ for the appropriate web
     // contents before calling this method.
     EXPECT_TRUE(resource_load_observer_);
+    resource_load_observer_->WaitForResourceCompletion(url);
     EXPECT_TRUE(resource_load_observer_->GetResource(url));
 
     // Non-cors requests may return an opaque response. The ResourceLoadObserver
@@ -437,9 +447,9 @@ class OrbAndCorsExtensionBrowserTest : public OrbAndCorsExtensionTestBase {
   // Returns the body of the response.
   std::string FetchViaBackgroundPage(const GURL& url,
                                      const Extension* extension,
-                                     Browser* browser) {
+                                     BrowserWindowInterface* browser) {
     content::WebContents* background_web_contents =
-        ProcessManager::Get(browser->profile())
+        ProcessManager::Get(browser->GetProfile())
             ->GetBackgroundHostForExtension(extension->id())
             ->host_contents();
     return FetchViaFrame(url, background_web_contents);
@@ -976,7 +986,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
 }
 // Verification that granting file access to extensions doesn't relax CORS in
 // case of requests to file: URLs (even from content scripts of extensions with
-// <all_urls> permission).  See also https://crbug.com/1049604#c14.
+// <all_urls> permission).  See also https://crbug.com/40672635#comment15.
 IN_PROC_BROWSER_TEST_F(
     OrbAndCorsExtensionBrowserTest,
     FromProgrammaticContentScript_PermissionToAllUrls_FileUrls) {
@@ -1040,7 +1050,8 @@ IN_PROC_BROWSER_TEST_F(
   //
   // The script below uses the XMLHttpRequest API, rather than fetch API,
   // because the fetch API doesn't support file: requests currently
-  // (see https://crbug.com/1051594#c9 and https://crbug.com/1051597#c19).
+  // (see https://crbug.com/40673850#comment10 and
+  // https://crbug.com/40673851#comment20).
   {
     content::WebContentsConsoleObserver console_observer(active_web_contents());
     ObserveResourceLoads();
@@ -1097,7 +1108,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
 // Test that verifies the current, baked-in (but not necessarily desirable
 // behavior) where a content script injected by an extension can bypass
 // CORS (and ORB) for any hosts the extension has access to.
-// See also https://crbug.com/1034408 and https://crbug.com/40577839.
+// See also https://crbug.com/40111762 and https://crbug.com/40577839.
 IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
                        FromProgrammaticContentScript_RedirectToNoSniffXml) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -1502,7 +1513,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
 }
 
 // Test that requests from an extension background page use relaxed ORB
-// processing in `no-cors` mode.  See also https://crbug.com/1252173.
+// processing in `no-cors` mode.  See also https://crbug.com/40793005.
 IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
                        FromBackgroundPage_NoSniffXml_NoCors) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -1529,7 +1540,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
 
   // Verify that no blocking occurred (this is a bit unusual, as "no-cors"
   // responses are normally "opaque" - their body is normally not exposed to
-  // Javascript).  See also https://crbug.com/1252173.
+  // Javascript).  See also https://crbug.com/40793005.
   EXPECT_EQ("nosniff.xml - body\n", fetch_result);
 }
 
@@ -1576,7 +1587,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
 
   // Open an incognito window.  (The incognito-specific background host for the
   // extension will be created after creating a window.)
-  Browser* incognito_browser = nullptr;
+  BrowserWindowInterface* incognito_browser = nullptr;
   {
     ExtensionTestMessageListener listener("Ready: incognito");
     incognito_browser = CreateIncognitoBrowser();
@@ -1770,9 +1781,10 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   content::WebContents* incognito_contents = nullptr;
   {
     GURL http_test_page = GetTestPageUrl("fetch-initiator.com");
-    Browser* incognito_browser = OpenURLOffTheRecord(profile(), http_test_page);
+    BrowserWindowInterface* incognito_browser =
+        OpenURLOffTheRecord(profile(), http_test_page);
     incognito_contents =
-        incognito_browser->tab_strip_model()->GetActiveWebContents();
+        incognito_browser->GetTabStripModel()->GetActiveWebContents();
     ASSERT_EQ(http_test_page, incognito_contents->GetLastCommittedURL());
 
     // Open an extension *subframe*.  Spanning-mode extensions cannot load in
@@ -1872,10 +1884,11 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   // window.
   GURL extension_page = extension->GetResourceURL("page.html");
   content::WebContents* regular_contents = active_web_contents();
-  Browser* incognito_browser = OpenURLOffTheRecord(profile(), extension_page);
+  BrowserWindowInterface* incognito_browser =
+      OpenURLOffTheRecord(profile(), extension_page);
   ASSERT_TRUE(NavigateToURL(regular_contents, extension_page));
   content::WebContents* incognito_contents =
-      incognito_browser->tab_strip_model()->GetActiveWebContents();
+      incognito_browser->GetTabStripModel()->GetActiveWebContents();
   ASSERT_EQ(extension->origin(),
             regular_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin());
   ASSERT_EQ(
@@ -1996,8 +2009,8 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
     BUILDFLAG(IS_MAC)
-// Flaky on Linux, especially under sanitizers: https://crbug.com/1073052
-// Flaky UAF on Mac under ASAN: https://crbug.com/1082355
+// Flaky on Linux, especially under sanitizers: https://crbug.com/40127384
+// Flaky UAF on Mac under ASAN: https://crbug.com/40691871
 #define MAYBE_FromBackgroundServiceWorker_NoSniffXml \
   DISABLED_FromBackgroundServiceWorker_NoSniffXml
 #else
@@ -2130,7 +2143,8 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
     NavigateParams nav_params(
         browser(), web_ui_url,
         ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED));
-    nav_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    nav_params.disposition =
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     content::WebContentsAddedObserver new_web_contents_observer;
     Navigate(&nav_params);
 
@@ -2204,6 +2218,9 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   EXPECT_EQ("LOADED", content::EvalJs(active_web_contents(), kScript));
 }
 
+// The following test is executed as Chrome App, which is only supported on
+// ChromeOS.
+#if BUILDFLAG(IS_CHROMEOS)
 class OrbAndCorsAppBrowserTest : public PlatformAppBrowserTest {
  public:
   OrbAndCorsAppBrowserTest() = default;
@@ -2305,14 +2322,16 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsAppBrowserTest, WebViewContentScript) {
     EXPECT_EQ("nosniff.xml - body\n", fetch_result);
   }
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 using OriginHeaderExtensionBrowserTest = OrbAndCorsExtensionBrowserTest;
 
 IN_PROC_BROWSER_TEST_F(OriginHeaderExtensionBrowserTest,
                        OriginHeaderInCrossOriginGetRequest) {
   const char kResourcePath[] = "/simulated-resource";
-  net::test_server::ControllableHttpResponse http_request(
-      embedded_test_server(), kResourcePath);
+  net::test_server::ExpectationHandler handler(embedded_test_server());
+  base::test::TestFuture<net::test_server::HttpRequest> request_future;
+  handler.OnRequest(kResourcePath).RespondWith().SetValue(request_future);
   ASSERT_TRUE(embedded_test_server()->Start());
   ASSERT_TRUE(InstallExtension());
 
@@ -2341,9 +2360,9 @@ IN_PROC_BROWSER_TEST_F(OriginHeaderExtensionBrowserTest,
       content::JsReplace(kScriptTemplate, cross_site_resource));
 
   // Extract the Origin header.
-  http_request.WaitForRequest();
+  const net::test_server::HttpRequest& captured_request = request_future.Get();
   std::string actual_origin_header = "<none>";
-  const auto& headers_map = http_request.http_request()->headers;
+  const auto& headers_map = captured_request.headers;
   auto it = headers_map.find("Origin");
   if (it != headers_map.end()) {
     actual_origin_header = it->second;
@@ -2744,7 +2763,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   constexpr char kActiveTabHost[] = "active-tab.example";
   GURL original_document_url =
       embedded_test_server()->GetURL(kActiveTabHost, "/title1.html");
-  Browser* incognito_browser =
+  BrowserWindowInterface* incognito_browser =
       OpenURLOffTheRecord(profile(), original_document_url);
 
   // CORS exception shouldn't be initially granted based on ActiveTab.
@@ -2770,7 +2789,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   // extension access to the tab's origin, but only in the incognito profile
   // (since the extension uses "split" mode).
   ExtensionActionRunner::GetForWebContents(
-      incognito_browser->tab_strip_model()->GetActiveWebContents())
+      incognito_browser->GetTabStripModel()->GetActiveWebContents())
       ->RunAction(extension, true);
   {
     SCOPED_TRACE("TEST STEP 2: After granting ActiveTab access.");
@@ -2816,7 +2835,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
 // Similar to FromBackgroundPage_ActiveTabPermission_SplitMode, but goes through
 // steps that (at one point) forced additional, persistent leaking of incognito
 // permission into the regular profile's background page.  See also
-// https://crbug.com/1167262.
+// https://crbug.com/40742611.
 IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
                        FromBackgroundPage_ActiveTabPermission_SplitMode2) {
   TestExtensionDir extension_dir;
@@ -2854,7 +2873,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
       embedded_test_server()->GetURL(kRegularHost, "/title2.html");
   GURL regular_resource_url =
       embedded_test_server()->GetURL(kRegularHost, "/nosniff.xml");
-  Browser* incognito_browser =
+  BrowserWindowInterface* incognito_browser =
       OpenURLOffTheRecord(profile(), incognito_page_url);
   ASSERT_TRUE(NavigateToURL(active_web_contents(), regular_page_url));
 
@@ -2880,7 +2899,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   // extension access to the tab's origin, but only in the incognito profile
   // (since the extension uses "split" mode).
   ExtensionActionRunner::GetForWebContents(
-      incognito_browser->tab_strip_model()->GetActiveWebContents())
+      incognito_browser->GetTabStripModel()->GetActiveWebContents())
       ->RunAction(extension, true);
   {
     SCOPED_TRACE("TEST STEP 2: After granting 'incognito' ActiveTab access.");
@@ -2931,7 +2950,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   // still have no access to the `kIncognitoHost` (or, hopefully, the potential
   // leaks of permissions from the previous steps should be fixed/recovered-from
   // at this point).
-  incognito_browser->tab_strip_model()->GetActiveWebContents()->Close();
+  incognito_browser->GetTabStripModel()->GetActiveWebContents()->Close();
   {
     SCOPED_TRACE("TEST STEP 4: After closing the incognito tab.");
     {
@@ -2978,7 +2997,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   constexpr char kActiveTabHost[] = "active-tab.example";
   GURL original_document_url =
       embedded_test_server()->GetURL(kActiveTabHost, "/title1.html");
-  Browser* incognito_browser =
+  BrowserWindowInterface* incognito_browser =
       OpenURLOffTheRecord(profile(), original_document_url);
 
   // CORS exception shouldn't be initially granted based on ActiveTab.
@@ -2997,7 +3016,7 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
   // Granting ActiveTab permission in the incognito window should give the
   // extension access to the tab's origin.
   ExtensionActionRunner::GetForWebContents(
-      incognito_browser->tab_strip_model()->GetActiveWebContents())
+      incognito_browser->GetTabStripModel()->GetActiveWebContents())
       ->RunAction(extension, true);
   {
     SCOPED_TRACE("TEST STEP 2: After granting ActiveTab access.");
@@ -3023,6 +3042,148 @@ IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
     EXPECT_EQ(kCorsErrorWhenFetching, fetch_result);
 
     // There is no separate incognito background page in "spanning" mode.
+  }
+}
+
+// Test that "active tab" permission allows bypassing ORB, but only for granted
+// origins.
+IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
+                       ActiveTabPersmissionVsOrb) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(InstallExtension());
+
+  // 1. Navigate a tab to an http origin
+  GURL tab_url = embedded_test_server()->GetURL("bar.com", "/title1.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), tab_url));
+
+  // 2. Grant active tab permission to that tab.
+  // This is now asynchronous (it waits for Network Service to be updated).
+  PermissionsManagerWaiter waiter(
+      PermissionsManager::Get(browser()->GetProfile()));
+  ActiveTabPermissionGranter* granter =
+      ActiveTabPermissionGranter::FromWebContents(active_web_contents());
+  ASSERT_TRUE(granter);
+  granter->GrantIfRequested(extension(), base::DoNothing());
+  waiter.WaitForActiveTabPermissionGranted(extension()->id());
+
+  // 3. Navigate a separate, new tab to an extension origin.
+  GURL extension_resource = GetExtensionResource("page.html");
+  content::WebContents* extension_web_contents = nullptr;
+  {
+    NavigateParams nav_params(
+        browser(), extension_resource,
+        ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED));
+    nav_params.disposition =
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    content::WebContentsAddedObserver new_web_contents_observer;
+    Navigate(&nav_params);
+    extension_web_contents = new_web_contents_observer.GetWebContents();
+    content::TestNavigationObserver navigation_observer(extension_web_contents,
+                                                        1);
+    navigation_observer.Wait();
+    EXPECT_EQ(extension_web_contents->GetLastCommittedURL(),
+              extension_resource);
+  }
+
+  // 4. Monitor resource loads in the extension page.
+  ObserveResourceLoads(extension_web_contents);
+
+  // 5. In the extension page do a no-cors fetch of a resource for which the
+  // extension has gained access via ActiveTab permission.
+  //
+  // TODO(https://crbug.com/502415811): Remove `console.log` after debugging
+  // and fixing the issue.
+  const char kScript[] = R"(
+      fetch($1, {mode: 'no-cors'})
+        .then(r => r.text())
+        .then(() => 'LOADED')
+        .catch(e => 'ERROR: ' + e);
+  )";
+  GURL active_tab_origin_url =
+      embedded_test_server()->GetURL("bar.com", "/nosniff.xml");
+  std::ignore =
+      content::EvalJs(extension_web_contents,
+                      content::JsReplace(kScript, active_tab_origin_url));
+
+  // 5b. Verify that ORB didn't block the response.
+  VerifyFetchWasAllowedByOrb(active_tab_origin_url);
+
+  // 6. Same as step 5, but for an origin that hasn't been granted ActiveTab
+  // permission.
+  GURL other_url = embedded_test_server()->GetURL("other.com", "/nosniff.xml");
+  std::ignore = content::EvalJs(extension_web_contents,
+                                content::JsReplace(kScript, other_url));
+
+  // 6b. Verify that ORB blocked the last response.
+  VerifyFetchWasBlockedByOrb(other_url);
+}
+
+// Tests that process-isolated sandboxed frames do not receive extension factory
+// privileges (defense-in-depth against a compromised renderer).
+IN_PROC_BROWSER_TEST_F(OrbAndCorsExtensionBrowserTest,
+                       FromProcessIsolatedSandboxedPage_FactoryParams) {
+  static constexpr char kManifest[] =
+      R"({
+           "name": "Sandboxed Page Factory Params Test",
+           "version": "1.0",
+           "manifest_version": 3,
+           "sandbox": {
+             "pages": [ "sandboxed.html" ]
+           }
+         })";
+  dir_.WriteManifest(kManifest);
+  dir_.WriteFile(FILE_PATH_LITERAL("sandboxed.html"), "<html>Sandboxed</html>");
+  dir_.WriteFile(FILE_PATH_LITERAL("page.html"),
+                 "<html><iframe src=\"sandboxed.html\"></iframe></html>");
+  const Extension* extension = LoadExtension(dir_.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  ASSERT_TRUE(NavigateToURL(active_web_contents(),
+                            extension->GetResourceURL("page.html")));
+  content::RenderFrameHost* main_frame =
+      active_web_contents()->GetPrimaryMainFrame();
+  content::RenderFrameHost* sandboxed_frame =
+      content::ChildFrameAt(main_frame, 0);
+  ASSERT_TRUE(sandboxed_frame);
+
+  // Test factory parameters for the main extension frame.
+  network::mojom::URLLoaderFactoryParamsPtr main_frame_params =
+      network::mojom::URLLoaderFactoryParams::New();
+  main_frame_params->process_id =
+      content::ToOriginatingProcessId(main_frame->GetProcess()->GetID());
+  main_frame_params->is_trusted = false;
+  main_frame_params->unsafe_non_webby_initiator = false;
+
+  extensions::URLLoaderFactoryManager::OverrideURLLoaderFactoryParams(
+      active_web_contents()->GetBrowserContext(),
+      main_frame->GetLastCommittedOrigin(),
+      /*is_for_isolated_world=*/false,
+      /*is_for_service_worker=*/false, main_frame_params.get());
+
+  EXPECT_TRUE(main_frame_params->unsafe_non_webby_initiator);
+
+  // Test factory parameters for the manifest-sandboxed subframe.
+  network::mojom::URLLoaderFactoryParamsPtr sandboxed_params =
+      network::mojom::URLLoaderFactoryParams::New();
+  sandboxed_params->process_id =
+      content::ToOriginatingProcessId(sandboxed_frame->GetProcess()->GetID());
+  sandboxed_params->is_trusted = false;
+  sandboxed_params->unsafe_non_webby_initiator = false;
+
+  extensions::URLLoaderFactoryManager::OverrideURLLoaderFactoryParams(
+      active_web_contents()->GetBrowserContext(),
+      sandboxed_frame->GetLastCommittedOrigin(),
+      /*is_for_isolated_world=*/false,
+      /*is_for_service_worker=*/false, sandboxed_params.get());
+
+  // Under Site Isolation, verify the frame lacks extension factory privileges.
+  // Without isolation, the frame shares the process and inherits privileges.
+  if (content::SiteIsolationPolicy::AreIsolatedSandboxedIframesEnabled()) {
+    EXPECT_NE(main_frame->GetProcess(), sandboxed_frame->GetProcess());
+    EXPECT_FALSE(sandboxed_params->unsafe_non_webby_initiator);
+  } else {
+    EXPECT_EQ(main_frame->GetProcess(), sandboxed_frame->GetProcess());
+    EXPECT_TRUE(sandboxed_params->unsafe_non_webby_initiator);
   }
 }
 

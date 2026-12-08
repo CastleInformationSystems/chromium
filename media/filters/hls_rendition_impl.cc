@@ -119,7 +119,7 @@ void HlsRenditionImpl::CheckState(
 
   // Consider re-requesting.
   if (ranges.empty() && segments_->Exhausted()) {
-    MaybeFetchManifestUpdates(std::move(time_remaining_cb), base::Seconds(0));
+    MaybeFetchManifestUpdates(std::move(time_remaining_cb), std::nullopt);
     return;
   }
 
@@ -239,7 +239,7 @@ void HlsRenditionImpl::TryFillingBuffers(ManifestDemuxer::DelayCallback delay,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Live content should fetch an update if the segment queue is exhausted.
   if (IsLive() && segments_->Exhausted()) {
-    FetchManifestUpdates(std::move(delay), base::Seconds(0));
+    MaybeFetchManifestUpdates(std::move(delay), std::nullopt);
     return;
   }
 
@@ -277,7 +277,7 @@ void HlsRenditionImpl::OnManifestUpdate(ManifestDemuxer::DelayCallback cb,
 
 void HlsRenditionImpl::MaybeFetchManifestUpdates(
     ManifestDemuxer::DelayCallback cb,
-    base::TimeDelta delay) {
+    std::optional<base::TimeDelta> delay) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!is_stopped_for_shutdown_);
   // Section 6.3.4 of the spec states that:
@@ -285,12 +285,22 @@ void HlsRenditionImpl::MaybeFetchManifestUpdates(
   // to reload the Playlist file again, measured from the last time the client
   // began loading the Playlist file.
   auto since_last_manifest = base::TimeTicks::Now() - last_download_time_;
-  auto update_after = segments_->QueueSize() * segments_->GetMaxDuration();
+  auto update_after =
+      std::max(size_t{1}, segments_->QueueSize()) * segments_->GetMaxDuration();
   if (since_last_manifest > update_after) {
-    FetchManifestUpdates(std::move(cb), delay);
+    FetchManifestUpdates(std::move(cb), delay.value_or(base::Seconds(0)));
     return;
   }
-  std::move(cb).Run(delay);
+
+  // If we tried to update the manifest with a pending "manifest_delay" (the
+  // we have until the next data is required), just use that as the delay - the
+  // manifest update is less important than the segment append, and it'll get
+  // sorted out _after_ that next segment is appended, if it's needed. If there
+  // is no pending manifest delay, then we are probably going to underflow, but
+  // the spec is pretty clear that we can't just keep hitting the manifest uri
+  // for updates too quickly - so calculate the soonest time we can, and delay
+  // until then.
+  std::move(cb).Run(delay.value_or(update_after - since_last_manifest));
 }
 
 base::TimeDelta HlsRenditionImpl::GetIdealBufferSize() const {
@@ -308,7 +318,7 @@ ManifestDemuxer::SeekResponse HlsRenditionImpl::Seek(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (is_stopped_for_shutdown_) {
-    return PIPELINE_ERROR_ABORT;
+    return base::unexpected(PIPELINE_ERROR_ABORT);
   }
 
   if (set_stream_end_) {
@@ -323,7 +333,6 @@ ManifestDemuxer::SeekResponse HlsRenditionImpl::Seek(
     return ManifestDemuxer::SeekState::kIsReady;
   }
 
-  key_.clear();
   last_discontinuity_sequence_num_ = std::nullopt;
 
   if (IsLive()) {
@@ -402,7 +411,18 @@ void HlsRenditionImpl::Stop() {
 
 void HlsRenditionImpl::UpdatePlaylist(
     scoped_refptr<hls::MediaPlaylist> playlist) {
+  std::optional<base::TimeDelta> new_duration;
+  if (!playlist->HasMediaSequenceTag() ||
+      (playlist->IsEndList() && !playlist->GetSegments().empty())) {
+    new_duration = playlist->GetComputedDuration();
+  }
+
   segments_->SetNewPlaylist(std::move(playlist));
+
+  if (new_duration.has_value()) {
+    duration_ = new_duration;
+    segments_->SetSeekable(true);
+  }
 }
 
 void HlsRenditionImpl::UpdatePlaylistURI(const GURL& playlist_uri) {
@@ -494,8 +514,7 @@ void HlsRenditionImpl::OnSegmentData(
     // Drop |cb| here, and let the abort handler pick up the pieces.
     // TODO(crbug.com/40057824): If a seek abort interrupts us, we want to not
     // bubble the error upwards.
-    rendition_host_->Quit(HlsDemuxerStatusTraits::FromReadStatus(
-        std::move(result).error().AddHere()));
+    rendition_host_->Quit(std::move(result).error().AddHere());
     return;
   }
 

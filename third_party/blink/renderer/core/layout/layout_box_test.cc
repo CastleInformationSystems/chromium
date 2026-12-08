@@ -6,8 +6,10 @@
 
 #include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/web/web_print_params.h"
 #include "third_party/blink/renderer/core/dom/dom_token_list.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/layout/layout_image.h"
@@ -16,8 +18,18 @@
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/platform/graphics/test/stub_image.h"
 #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
+#include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
 
 namespace blink {
+
+namespace {
+const bool kOverscrollShiftsContent =
+#if BUILDFLAG(IS_ANDROID)
+    false;
+#else
+    true;
+#endif
+}  // namespace
 
 class LayoutBoxTest : public RenderingTest {
  public:
@@ -462,10 +474,9 @@ TEST_F(LayoutBoxTest, ControlClip) {
     <input id='target' type='button' value='some text'/>
   )HTML");
   LayoutBox* target = GetLayoutBoxByElementId("target");
-  EXPECT_TRUE(target->HasControlClip());
   EXPECT_TRUE(target->HasClipRelatedProperty());
   EXPECT_TRUE(target->ShouldClipOverflowAlongEitherAxis());
-  EXPECT_EQ(PhysicalRect(2, 2, 96, 46), target->ClippingRect(PhysicalOffset()));
+  EXPECT_EQ(PhysicalRect(2, 2, 96, 46), target->ClippingRect());
 }
 
 TEST_F(LayoutBoxTest, VisualOverflowRectWithBlockChild) {
@@ -643,18 +654,9 @@ TEST_F(LayoutBoxTest, VisualOverflowRectWithOverflowClipMargin) {
   EXPECT_EQ(PhysicalRect(0, 0, 110, 55), clip3->VisualOverflowRect());
 }
 
-// |InkOverflow| stopped storing visual overflow contained by |BorderBoxRect|
-// because they are not useful, and they are inconsistent when fully contained
-// and partially contained.
-// TODO(crbug.com/1144203): Change this to "if (NG)" when NG always use
-// fragment-based ink overflow. Then, remove this when legacy is gone.
-#define EXPECT_CONTENTS_VISUAL_OVERFLOW(rect, layout_box)           \
-  if (layout_box->CanUseFragmentsForVisualOverflow()) {             \
-    EXPECT_EQ(UnionRect(rect, layout_box->PhysicalBorderBoxRect()), \
-              layout_box->ContentsVisualOverflowRect());            \
-  } else {                                                          \
-    EXPECT_EQ(rect, layout_box->ContentsVisualOverflowRect());      \
-  }
+#define EXPECT_CONTENTS_VISUAL_OVERFLOW(rect, layout_box)         \
+  EXPECT_EQ(UnionRect(rect, layout_box->PhysicalBorderBoxRect()), \
+            layout_box->ContentsVisualOverflowRect());
 
 TEST_F(LayoutBoxTest, ContentsVisualOverflowPropagation) {
   SetBodyInnerHTML(R"HTML(
@@ -752,8 +754,7 @@ TEST_F(LayoutBoxTest, OverflowRectsContainPaint) {
   EXPECT_EQ(PhysicalRect(0, 0, 120, 220), container->VisualOverflowRect());
   EXPECT_EQ(PhysicalRect(0, 0, 120, 220), container->SelfVisualOverflowRect());
   EXPECT_CONTENTS_VISUAL_OVERFLOW(PhysicalRect(10, 10, 300, 400), container);
-  EXPECT_EQ(PhysicalRect(10, 10, 100, 200),
-            container->OverflowClipRect(PhysicalOffset()));
+  EXPECT_EQ(PhysicalRect(10, 10, 100, 200), container->OverflowClipRect());
 }
 
 TEST_F(LayoutBoxTest, OverflowRectsOverflowHidden) {
@@ -771,8 +772,7 @@ TEST_F(LayoutBoxTest, OverflowRectsOverflowHidden) {
   EXPECT_EQ(PhysicalRect(0, 0, 120, 220), container->VisualOverflowRect());
   EXPECT_EQ(PhysicalRect(0, 0, 120, 220), container->SelfVisualOverflowRect());
   EXPECT_CONTENTS_VISUAL_OVERFLOW(PhysicalRect(10, 10, 300, 400), container);
-  EXPECT_EQ(PhysicalRect(10, 10, 100, 200),
-            container->OverflowClipRect(PhysicalOffset()));
+  EXPECT_EQ(PhysicalRect(10, 10, 100, 200), container->OverflowClipRect());
 }
 
 TEST_F(LayoutBoxTest, SetTextFieldIntrinsicInlineSize) {
@@ -854,8 +854,7 @@ TEST_F(LayoutBoxTest, DelayedInvalidationLayoutViewScrolled) {
 
   // The background-image will be painted by the LayoutView. Get a reference to
   // it from there.
-  auto* background_image =
-      layout_view->StyleRef().BackgroundLayers().GetImage();
+  auto* background_image = layout_view->Style().BackgroundLayers().GetImage();
   ASSERT_TRUE(background_image);
   auto* image_resource_content = background_image->CachedImage();
   ASSERT_TRUE(image_resource_content);
@@ -1416,15 +1415,15 @@ TEST_F(LayoutBoxTest, GeometriesWithScrollbarsNonScrollable) {
     </div>
   )HTML");
 
-#define EXPECT_ZERO_SCROLL(box)                                            \
-  do {                                                                     \
-    EXPECT_EQ(PhysicalOffset(), box->ScrolledContentOffset());             \
-    const auto* scrollable_area = box->GetScrollableArea();                \
-    EXPECT_EQ(gfx::Vector2d(), scrollable_area->ScrollOffsetInt());        \
-    EXPECT_EQ(gfx::Point(), scrollable_area->ScrollOrigin());              \
-    EXPECT_EQ(gfx::PointF(), scrollable_area->ScrollPosition());           \
-    EXPECT_EQ(gfx::Vector2d(), scrollable_area->MaximumScrollOffsetInt()); \
-    EXPECT_EQ(gfx::Vector2d(), scrollable_area->MinimumScrollOffsetInt()); \
+#define EXPECT_ZERO_SCROLL(box)                                              \
+  do {                                                                       \
+    EXPECT_EQ(PhysicalOffset(), box->ScrolledContentOffset());               \
+    const auto* scrollable_area = box->GetScrollableArea();                  \
+    EXPECT_EQ(gfx::Vector2d(), scrollable_area->PixelSnappedScrollOffset()); \
+    EXPECT_EQ(gfx::Point(), scrollable_area->ScrollOrigin());                \
+    EXPECT_EQ(gfx::PointF(), scrollable_area->ScrollPosition());             \
+    EXPECT_EQ(gfx::Vector2d(), scrollable_area->MaximumScrollOffsetInt());   \
+    EXPECT_EQ(gfx::Vector2d(), scrollable_area->MinimumScrollOffsetInt());   \
   } while (false)
 
   const auto* normal = GetLayoutBoxByElementId("normal");
@@ -1518,7 +1517,7 @@ TEST_F(LayoutBoxTest, GeometriesWithScrollbarsScrollable) {
   const auto* scrollable_area = normal->GetScrollableArea();
   EXPECT_EQ(PhysicalOffset(), normal->ScrolledContentOffset());
   EXPECT_EQ(gfx::Vector2d(), normal->OriginAdjustmentForScrollbars());
-  EXPECT_EQ(gfx::Vector2d(), scrollable_area->ScrollOffsetInt());
+  EXPECT_EQ(gfx::Vector2d(), scrollable_area->PixelSnappedScrollOffset());
   EXPECT_EQ(PhysicalRect(50, 20, 2060, 1040), normal->ScrollableOverflowRect());
   EXPECT_EQ(gfx::Vector2d(1615, 716),
             scrollable_area->MaximumScrollOffsetInt());
@@ -1534,7 +1533,7 @@ TEST_F(LayoutBoxTest, GeometriesWithScrollbarsScrollable) {
   scrollable_area = vlr->GetScrollableArea();
   EXPECT_EQ(PhysicalOffset(), vlr->ScrolledContentOffset());
   EXPECT_EQ(gfx::Vector2d(), vlr->OriginAdjustmentForScrollbars());
-  EXPECT_EQ(gfx::Vector2d(), scrollable_area->ScrollOffsetInt());
+  EXPECT_EQ(gfx::Vector2d(), scrollable_area->PixelSnappedScrollOffset());
   EXPECT_EQ(PhysicalRect(50, 20, 2060, 1040), vlr->ScrollableOverflowRect());
   EXPECT_EQ(gfx::Vector2d(1615, 716),
             scrollable_area->MaximumScrollOffsetInt());
@@ -1550,7 +1549,7 @@ TEST_F(LayoutBoxTest, GeometriesWithScrollbarsScrollable) {
   scrollable_area = vrl->GetScrollableArea();
   EXPECT_EQ(PhysicalOffset(), vrl->ScrolledContentOffset());
   EXPECT_EQ(gfx::Vector2d(), vrl->OriginAdjustmentForScrollbars());
-  EXPECT_EQ(gfx::Vector2d(), scrollable_area->ScrollOffsetInt());
+  EXPECT_EQ(gfx::Vector2d(), scrollable_area->PixelSnappedScrollOffset());
   // Same as "vlr" except for flipping.
   EXPECT_EQ(PhysicalRect(-1565, 20, 2060, 1040), vrl->ScrollableOverflowRect());
   EXPECT_EQ(gfx::Vector2d(0, 716), scrollable_area->MaximumScrollOffsetInt());
@@ -1566,7 +1565,7 @@ TEST_F(LayoutBoxTest, GeometriesWithScrollbarsScrollable) {
   scrollable_area = rtl->GetScrollableArea();
   EXPECT_EQ(PhysicalOffset(), rtl->ScrolledContentOffset());
   EXPECT_EQ(gfx::Vector2d(15, 0), rtl->OriginAdjustmentForScrollbars());
-  EXPECT_EQ(gfx::Vector2d(), scrollable_area->ScrollOffsetInt());
+  EXPECT_EQ(gfx::Vector2d(), scrollable_area->PixelSnappedScrollOffset());
   EXPECT_EQ(PhysicalRect(-1550, 20, 2060, 1040), rtl->ScrollableOverflowRect());
   EXPECT_EQ(gfx::Vector2d(0, 716), scrollable_area->MaximumScrollOffsetInt());
   EXPECT_EQ(gfx::Vector2d(-1615, 0), scrollable_area->MinimumScrollOffsetInt());
@@ -1581,7 +1580,7 @@ TEST_F(LayoutBoxTest, GeometriesWithScrollbarsScrollable) {
   scrollable_area = rtl_vlr->GetScrollableArea();
   EXPECT_EQ(PhysicalOffset(), rtl_vlr->ScrolledContentOffset());
   EXPECT_EQ(gfx::Vector2d(), rtl_vlr->OriginAdjustmentForScrollbars());
-  EXPECT_EQ(gfx::Vector2d(), scrollable_area->ScrollOffsetInt());
+  EXPECT_EQ(gfx::Vector2d(), scrollable_area->PixelSnappedScrollOffset());
   EXPECT_EQ(PhysicalRect(50, -696, 2060, 1040),
             rtl_vlr->ScrollableOverflowRect());
   EXPECT_EQ(gfx::Vector2d(1615, 0), scrollable_area->MaximumScrollOffsetInt());
@@ -1597,7 +1596,7 @@ TEST_F(LayoutBoxTest, GeometriesWithScrollbarsScrollable) {
   scrollable_area = rtl_vrl->GetScrollableArea();
   EXPECT_EQ(PhysicalOffset(), rtl_vrl->ScrolledContentOffset());
   EXPECT_EQ(gfx::Vector2d(), rtl_vrl->OriginAdjustmentForScrollbars());
-  EXPECT_EQ(gfx::Vector2d(), scrollable_area->ScrollOffsetInt());
+  EXPECT_EQ(gfx::Vector2d(), scrollable_area->PixelSnappedScrollOffset());
   // Same as "vlr" except for flipping.
   EXPECT_EQ(PhysicalRect(-1565, -696, 2060, 1040),
             rtl_vrl->ScrollableOverflowRect());
@@ -2022,6 +2021,178 @@ TEST_F(LayoutBoxTest,
   EXPECT_EQ(PhysicalRect(-2, -2, 4, 4), span->VisualOverflowRect());
 }
 
+TEST_F(LayoutBoxTest, ContentBoxFragmentedHtb) {
+  SetBodyInnerHTML(R"HTML(
+<div style="columns:3; column-fill:auto; block-size:100px; writing-mode:horizontal-tb;">
+  <div id="elm" style="border:solid; border-width:1px 2px 3px 4px; padding:5px 10px 15px 20px; inline-size:50px; block-size:200px;">
+    <div style="block-size:1000px;"></div>
+  </div>
+</div>
+)HTML");
+  const LayoutBox* box = GetLayoutBoxByElementId("elm");
+  EXPECT_EQ(box->PhysicalContentBoxRect(), PhysicalRect(24, 6, 50, 200));
+}
+
+TEST_F(LayoutBoxTest, ContentBoxFragmentedVlr) {
+  SetBodyInnerHTML(R"HTML(
+<div style="columns:3; column-fill:auto; block-size:100px; writing-mode:vertical-lr;">
+  <div id="elm" style="border:solid; border-width:1px 2px 3px 4px; padding:5px 10px 15px 20px; inline-size:50px; block-size:200px;">
+    <div style="block-size:1000px;"></div>
+  </div>
+</div>
+)HTML");
+  const LayoutBox* box = GetLayoutBoxByElementId("elm");
+  EXPECT_EQ(box->PhysicalContentBoxRect(), PhysicalRect(24, 6, 200, 50));
+}
+
+TEST_F(LayoutBoxTest, ContentBoxFragmentedVrl) {
+  SetBodyInnerHTML(R"HTML(
+<div style="columns:3; column-fill:auto; block-size:100px; writing-mode:vertical-rl;">
+  <div id="elm" style="border:solid; border-width:1px 2px 3px 4px; padding:5px 10px 15px 20px; inline-size:50px; block-size:200px;">
+    <div style="block-size:1000px;"></div>
+  </div>
+</div>
+)HTML");
+  const LayoutBox* box = GetLayoutBoxByElementId("elm");
+  EXPECT_EQ(box->PhysicalContentBoxRect(), PhysicalRect(24, 6, 200, 50));
+}
+
+TEST_F(LayoutBoxTest, StitchedBlockSize) {
+  SetBodyInnerHTML(R"HTML(
+<div style="columns:3; column-fill:auto; block-size:100px;">
+  <div id="outer" style="block-size:90px;">
+    <div id="middle" style="block-size:100px;">
+      <div id="inner" style="block-size:350px;"></div>
+    </div>
+  </div>
+</div>
+)HTML");
+  const LayoutBox* outer = GetLayoutBoxByElementId("outer");
+  EXPECT_EQ(outer->StitchedBlockSize(), LayoutUnit(90));
+  const LayoutBox* middle = GetLayoutBoxByElementId("middle");
+  EXPECT_EQ(middle->StitchedBlockSize(), LayoutUnit(100));
+  const LayoutBox* inner = GetLayoutBoxByElementId("inner");
+  EXPECT_EQ(inner->StitchedBlockSize(), LayoutUnit(350));
+}
+
+TEST_F(LayoutBoxTest, StitchedBlockSizeVrl) {
+  SetBodyInnerHTML(R"HTML(
+<div style="columns:3; column-fill:auto; block-size:100px; writing-mode:vertical-rl;">
+  <div id="outer" style="block-size:90px;">
+    <div id="middle" style="block-size:100px;">
+      <div id="inner" style="block-size:350px;"></div>
+    </div>
+  </div>
+</div>
+)HTML");
+  const LayoutBox* outer = GetLayoutBoxByElementId("outer");
+  EXPECT_EQ(outer->StitchedBlockSize(), LayoutUnit(90));
+  const LayoutBox* middle = GetLayoutBoxByElementId("middle");
+  EXPECT_EQ(middle->StitchedBlockSize(), LayoutUnit(100));
+  const LayoutBox* inner = GetLayoutBoxByElementId("inner");
+  EXPECT_EQ(inner->StitchedBlockSize(), LayoutUnit(350));
+}
+
+TEST_F(LayoutBoxTest, StitchedSizeWithOverflow) {
+  SetBodyInnerHTML(R"HTML(
+    <div style="columns:3; column-gap:0; column-fill:auto;
+                inline-size:300px; block-size:100px;">
+      <div id="outer" style="block-size:90px;">
+        <div id="middle" style="block-size:100px;">
+          <div id="inner" style="block-size:350px;"></div>
+        </div>
+      </div>
+    </div>
+  )HTML");
+  EXPECT_EQ(PhysicalSize(100, 90),
+            GetLayoutBoxByElementId("outer")->StitchedSize());
+  EXPECT_EQ(PhysicalSize(100, 100),
+            GetLayoutBoxByElementId("middle")->StitchedSize());
+  EXPECT_EQ(PhysicalSize(100, 350),
+            GetLayoutBoxByElementId("inner")->StitchedSize());
+}
+
+TEST_F(LayoutBoxTest, StitchedSizeWithOverflowVrl) {
+  SetBodyInnerHTML(R"HTML(
+    <div style="columns:3; column-gap:0; column-fill:auto;
+                inline-size:300px; block-size:100px; writing-mode:vertical-rl;">
+      <div id="outer" style="block-size:90px;">
+        <div id="middle" style="block-size:100px;">
+          <div id="inner" style="block-size:350px;"></div>
+        </div>
+      </div>
+    </div>
+  )HTML");
+  EXPECT_EQ(PhysicalSize(90, 100),
+            GetLayoutBoxByElementId("outer")->StitchedSize());
+  EXPECT_EQ(PhysicalSize(100, 100),
+            GetLayoutBoxByElementId("middle")->StitchedSize());
+  EXPECT_EQ(PhysicalSize(350, 100),
+            GetLayoutBoxByElementId("inner")->StitchedSize());
+}
+
+TEST_F(LayoutBoxTest, StitchedSizeAfterRelayout) {
+  SetBodyInnerHTML(R"HTML(
+    <div style="columns:3; column-gap:0; column-fill:auto;
+                width:300px; height:100px;">
+      <div id="target" style="height:250px;"></div>
+    </div>
+  )HTML");
+  auto* target = GetElementById("target");
+  auto* box = target->GetLayoutBox();
+  ASSERT_EQ(3u, box->PhysicalFragmentCount());
+  EXPECT_EQ(PhysicalSize(100, 250), box->StitchedSize());
+
+  target->setAttribute(html_names::kStyleAttr, AtomicString("height:50px"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(1u, box->PhysicalFragmentCount());
+  EXPECT_EQ(PhysicalSize(100, 50), box->StitchedSize());
+
+  target->setAttribute(html_names::kStyleAttr, AtomicString("height:150px"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(2u, box->PhysicalFragmentCount());
+  EXPECT_EQ(PhysicalSize(100, 150), box->StitchedSize());
+}
+
+TEST_F(LayoutBoxTest, StitchedSizeRepeatedWhenPrinting) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @page { size:100px 100px; margin:0; }
+      body { margin:0; }
+    </style>
+    <div style="height:250px;"></div>
+    <div id="target"
+         style="position:fixed; top:0; left:0; width:20px; height:30px;"></div>
+  )HTML");
+  GetFrame().StartPrinting(WebPrintParams(gfx::SizeF(100, 100)));
+  GetDocument().View()->UpdateLifecyclePhasesForPrinting();
+  const auto* box = GetLayoutBoxByElementId("target");
+  EXPECT_EQ(3u, box->PhysicalFragmentCount());
+  EXPECT_EQ(PhysicalSize(20, 30), box->StitchedSize());
+  GetFrame().EndPrinting();
+}
+
+class ElasticOverscrollTestingPlatformSupport : public TestingPlatformSupport {
+ public:
+  bool IsElasticOverscrollEnabledOnRoot() override {
+    return elastic_overscroll_enabled_on_root_;
+  }
+  void SetElasticOverscrollEnabledOnRoot(bool supported) {
+    elastic_overscroll_enabled_on_root_ = supported;
+  }
+
+  bool IsElasticOverscrollEnabledForSubscroll() override {
+    return elastic_overscroll_enabled_for_subscroll_;
+  }
+  void SetElasticOverscrollEnabledForSubscroll(bool enabled) {
+    elastic_overscroll_enabled_for_subscroll_ = enabled;
+  }
+
+ private:
+  bool elastic_overscroll_enabled_on_root_ = false;
+  bool elastic_overscroll_enabled_for_subscroll_ = false;
+};
+
 class LayoutBoxBackgroundPaintLocationTest : public RenderingTest,
                                              public PaintTestConfigurations {
  protected:
@@ -2324,6 +2495,118 @@ TEST_P(LayoutBoxBackgroundPaintLocationTest, BorderImage) {
 
   EXPECT_EQ(kBackgroundPaintInBorderBoxSpace,
             ScrollerBackgroundPaintLocation());
+}
+
+TEST_P(LayoutBoxBackgroundPaintLocationTest,
+       ElasticOverscrollEnabledForSubscroll) {
+  ScopedTestingPlatformSupport<ElasticOverscrollTestingPlatformSupport>
+      platform;
+
+  SetBodyInnerHTML(kCommonStyle + R"HTML(
+    <div id='scroller' style='background: white;'>
+      <div class='spacer'></div>
+    </div>
+  )HTML");
+
+  // By default, it should be in contents space.
+  EXPECT_EQ(kBackgroundPaintInContentsSpace, ScrollerBackgroundPaintLocation());
+
+  // Enable elastic overscroll mock.
+  platform->SetElasticOverscrollEnabledForSubscroll(true);
+  GetLayoutBoxByElementId("scroller")->SetNeedsPaintPropertyUpdate();
+  UpdateAllLifecyclePhasesForTest();
+
+  // With setting enabled, opaque non-local background is in BothSpaces
+  // when elastic overscroll shifts content.
+  EXPECT_EQ(kOverscrollShiftsContent ? kBackgroundPaintInBothSpaces
+                                     : kBackgroundPaintInContentsSpace,
+            ScrollerBackgroundPaintLocation());
+
+  // Semi-transparent non-local background is downgraded to BorderBoxSpace
+  // for content shifting elastic overscroll.
+  SetBodyInnerHTML(kCommonStyle + R"HTML(
+    <div id='scroller' style='background: rgba(255, 255, 255, 0.5);'>
+      <div class='spacer'></div>
+    </div>
+  )HTML");
+  GetLayoutBoxByElementId("scroller")->SetNeedsPaintPropertyUpdate();
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(kOverscrollShiftsContent ? kBackgroundPaintInBorderBoxSpace
+                                     : kBackgroundPaintInContentsSpace,
+            ScrollerBackgroundPaintLocation());
+
+  // Local background should STILL be in contents space.
+  SetBodyInnerHTML(kCommonStyle + R"HTML(
+    <div id='scroller' style='background: white local;'>
+      <div class='spacer'></div>
+    </div>
+  )HTML");
+  GetLayoutBoxByElementId("scroller")->SetNeedsPaintPropertyUpdate();
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(kBackgroundPaintInContentsSpace, ScrollerBackgroundPaintLocation());
+}
+
+TEST_P(LayoutBoxBackgroundPaintLocationTest,
+       ElasticOverscrollSupportedForLayoutView) {
+  ScopedTestingPlatformSupport<ElasticOverscrollTestingPlatformSupport>
+      platform;
+  GetDocument().GetSettings()->SetLCDTextPreference(
+      LCDTextPreference::kIgnored);
+
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      html {
+        background: white fixed;
+      }
+    </style>
+  )HTML");
+
+  // By default, LayoutView background paint location should be in contents
+  // space.
+  EXPECT_EQ(kBackgroundPaintInContentsSpace,
+            GetLayoutView().GetBackgroundPaintLocation());
+
+  // Enable IsElasticOverscrollSupported mock.
+  platform->SetElasticOverscrollEnabledOnRoot(true);
+  GetLayoutView().SetNeedsPaintPropertyUpdate();
+  UpdateAllLifecyclePhasesForTest();
+
+  // With root elastic overscroll shifting content, opaque background upgrades
+  // to BothSpaces.
+  EXPECT_EQ(kOverscrollShiftsContent ? kBackgroundPaintInBothSpaces
+                                     : kBackgroundPaintInContentsSpace,
+            GetLayoutView().GetBackgroundPaintLocation());
+
+  // Semi-transparent root background falls back to BorderBoxSpace.
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      html {
+        background: rgba(255, 255, 255, 0.5) fixed;
+      }
+    </style>
+  )HTML");
+
+  // Translucent backgrounds must paint into the correct space if elastic
+  // overscroll shifts content.
+  EXPECT_EQ(kOverscrollShiftsContent ? kBackgroundPaintInBorderBoxSpace
+                                     : kBackgroundPaintInContentsSpace,
+            GetLayoutView().GetBackgroundPaintLocation());
+
+  // Setting overscroll-behavior: none prevents elastic overscroll from
+  // applying.
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      html {
+        background: rgba(255, 255, 255, 0.5) fixed;
+        overscroll-behavior: none;
+      }
+    </style>
+  )HTML");
+
+  EXPECT_EQ(kBackgroundPaintInContentsSpace,
+            GetLayoutView().GetBackgroundPaintLocation());
 }
 
 }  // namespace blink

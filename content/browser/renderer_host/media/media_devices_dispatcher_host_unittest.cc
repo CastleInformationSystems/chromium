@@ -20,6 +20,8 @@
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/gmock_callback_support.h"
+#include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "build/build_config.h"
@@ -53,6 +55,7 @@
 #include "media/capture/video/video_capture_system_impl.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
+#include "mojo/public/cpp/system/functions.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features_generated.h"
@@ -62,7 +65,6 @@
 using blink::mojom::MediaDeviceType;
 using testing::_;
 using testing::SaveArg;
-using testing::InvokeWithoutArgs;
 
 namespace content {
 
@@ -77,16 +79,6 @@ const char kDefaultAudioDeviceID[] = "fake_audio_input_2";
 const char kHashedDeviceId[] =
     "6e8234b71bf42fc1be87430dd3305da590577819e2bacef805b2cab540fd291e";
 const char kRawDeviceId[] = "Speaker (High Definition Audio)";
-
-// testing::InvokeArgument<N> does not work with base::OnceCallback. Use this
-// gmock action template to invoke base::OnceCallback. `k` is the k-th argument
-// and `T` is the callback's type.
-ACTION_TEMPLATE(InvokeCallbackArgument,
-                HAS_2_TEMPLATE_PARAMS(int, k, typename, T),
-                AND_4_VALUE_PARAMS(status, param, device_id, renderer)) {
-  std::move(const_cast<T&>(std::get<k>(args)))
-      .Run(status, param, device_id, renderer);
-}
 
 void PhysicalDevicesEnumerated(base::OnceClosure quit_closure,
                                MediaDeviceEnumeration* out,
@@ -167,16 +159,16 @@ class FakeContentBrowserClient : public ContentBrowserClient {
 class MockAudioOutputAuthorizationHandler
     : public AudioOutputAuthorizationHandler {
  public:
-  explicit MockAudioOutputAuthorizationHandler(
-      MediaStreamManager* media_stream_manager)
+  MockAudioOutputAuthorizationHandler(
+      MediaStreamManager* media_stream_manager,
+      GlobalRenderFrameHostId render_frame_host_id)
       : AudioOutputAuthorizationHandler(/*media::AudioSystem*=*/nullptr,
                                         media_stream_manager,
-                                        /*render_process_id=*/0) {}
+                                        render_frame_host_id) {}
   ~MockAudioOutputAuthorizationHandler() override = default;
   MOCK_METHOD(void,
               RequestDeviceAuthorization,
-              (int,
-               const base::UnguessableToken&,
+              (const base::UnguessableToken&,
                const std::string&,
                AudioOutputAuthorizationHandler::AuthorizationCompletedCallback),
               (const, override));
@@ -217,7 +209,8 @@ class MediaDevicesDispatcherHostTest
     InitializeRenderFrameHost();
     host_ = std::make_unique<MediaDevicesDispatcherHost>(
         render_frame_host_->GetMainFrame()->GetGlobalFrameToken(),
-        render_frame_host_->GetGlobalId(), media_stream_manager_.get());
+        render_frame_host_->GetGlobalId(), media_stream_manager_.get(),
+        true /* is_outermost_main_frame */);
     media_stream_manager_->media_devices_manager()
         ->set_get_salt_and_origin_cb_for_testing(base::BindRepeating(
             &MediaDevicesDispatcherHostTest::GetSaltAndOrigin,
@@ -279,6 +272,8 @@ class MediaDevicesDispatcherHostTest
         MediaDeviceType::kMediaVideoInput)] = true;
     devices_to_enumerate[static_cast<size_t>(
         MediaDeviceType::kMediaAudioOutput)] = true;
+    media_stream_manager_->media_devices_manager()
+        ->SetVideoEnumerationModeToDevicesWithCapabilities();
     media_stream_manager_->media_devices_manager()->EnumerateDevices(
         devices_to_enumerate,
         base::BindOnce(&PhysicalDevicesEnumerated, run_loop.QuitClosure(),
@@ -785,7 +780,7 @@ TEST_P(MediaDevicesDispatcherHostTest, SubscribeDeviceChangeNoAccess) {
 TEST_P(MediaDevicesDispatcherHostTest, GetVideoInputCapabilities) {
   base::RunLoop run_loop;
   EXPECT_CALL(*this, MockVideoInputCapabilitiesCallback())
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
   host_->GetVideoInputCapabilities(base::BindOnce(
       &MediaDevicesDispatcherHostTest::VideoInputCapabilitiesCallback,
       base::Unretained(this)));
@@ -795,7 +790,7 @@ TEST_P(MediaDevicesDispatcherHostTest, GetVideoInputCapabilities) {
 TEST_P(MediaDevicesDispatcherHostTest, GetAudioInputCapabilities) {
   base::RunLoop run_loop;
   EXPECT_CALL(*this, MockAudioInputCapabilitiesCallback())
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
   host_->GetAudioInputCapabilities(base::BindOnce(
       &MediaDevicesDispatcherHostTest::AudioInputCapabilitiesCallback,
       base::Unretained(this)));
@@ -805,7 +800,7 @@ TEST_P(MediaDevicesDispatcherHostTest, GetAudioInputCapabilities) {
 TEST_P(MediaDevicesDispatcherHostTest, GetAllVideoInputDeviceFormats) {
   base::RunLoop run_loop;
   EXPECT_CALL(*this, MockAllVideoInputDeviceFormatsCallback())
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
   base::test::TestFuture<const MediaDeviceSaltAndOrigin&> future;
   GetMediaDeviceSaltAndOrigin(GlobalRenderFrameHostId(-1, -1),
                               future.GetCallback());
@@ -821,7 +816,7 @@ TEST_P(MediaDevicesDispatcherHostTest, GetAllVideoInputDeviceFormats) {
 TEST_P(MediaDevicesDispatcherHostTest, GetAvailableVideoInputDeviceFormats) {
   base::RunLoop run_loop;
   EXPECT_CALL(*this, MockAvailableVideoInputDeviceFormatsCallback())
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
   base::test::TestFuture<const MediaDeviceSaltAndOrigin&> future;
   GetMediaDeviceSaltAndOrigin(GlobalRenderFrameHostId(-1, -1),
                               future.GetCallback());
@@ -922,7 +917,7 @@ TEST_P(MediaDevicesDispatcherHostTest,
   // Expect an empty list of supported formats for an unfound device.
   ExpectVideoCaptureFormats({});
   EXPECT_CALL(*this, MockAvailableVideoInputDeviceFormatsCallback())
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
   host_->GetAvailableVideoInputDeviceFormats(
       "UnknownHashedDeviceId",
       base::BindOnce(&MediaDevicesDispatcherHostTest::
@@ -937,7 +932,7 @@ TEST_P(MediaDevicesDispatcherHostTest,
   // Expect an empty list of supported formats for an unfound device.
   ExpectVideoCaptureFormats({});
   EXPECT_CALL(*this, MockAvailableVideoInputDeviceFormatsCallback())
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
   host_->GetAllVideoInputDeviceFormats(
       "UnknownHashedDeviceId",
       base::BindOnce(&MediaDevicesDispatcherHostTest::
@@ -953,6 +948,7 @@ TEST_P(MediaDevicesDispatcherHostTest,
     MediaDevicesDispatcherHost::Create(
         render_frame_host_->GetMainFrame()->GetGlobalFrameToken(),
         render_frame_host_->GetGlobalId(), media_stream_manager_.get(),
+        true /* is_outermost_main_frame */,
         client.BindNewPipeAndPassReceiver());
     EXPECT_TRUE(client.is_bound());
     EXPECT_EQ(media_stream_manager_->media_devices_manager()
@@ -976,6 +972,34 @@ TEST_P(MediaDevicesDispatcherHostTest, SetPreferredSinkIdNoFeature) {
                   render_frame_host_->GetGlobalId().child_id,
                   bad_message::MDDH_SET_PREFERRED_SINK_ID_WITHOUT_FEATURE));
   host_->SetPreferredSinkId(kDefaultAudioDeviceID, base::DoNothing());
+}
+
+TEST_P(MediaDevicesDispatcherHostTest, SetPreferredSinkIdNotMainFrame) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      blink::features::kPreferredAudioOutputDevices);
+
+  std::string received_error;
+  mojo::SetDefaultProcessErrorHandler(base::BindLambdaForTesting(
+      [&](const std::string& error) { received_error = error; }));
+
+  mojo::Remote<blink::mojom::MediaDevicesDispatcherHost> client;
+  MediaDevicesDispatcherHost::Create(
+      render_frame_host_->GetMainFrame()->GetGlobalFrameToken(),
+      render_frame_host_->GetGlobalId(), media_stream_manager_.get(),
+      /*is_outermost_main_frame=*/false, client.BindNewPipeAndPassReceiver());
+
+  base::test::TestFuture<media::OutputDeviceStatus> future;
+  client->SetPreferredSinkId(kDefaultAudioDeviceID, future.GetCallback());
+
+  EXPECT_EQ(
+      future.Get(),
+      media::OutputDeviceStatus::OUTPUT_DEVICE_STATUS_ERROR_NOT_AUTHORIZED);
+  EXPECT_EQ(
+      received_error,
+      "setPreferredSinkId can only be called from the top-level document.");
+
+  mojo::SetDefaultProcessErrorHandler(base::NullCallback());
 }
 
 TEST_P(MediaDevicesDispatcherHostTest, SelectAudioOutputNoFeature) {
@@ -1053,6 +1077,65 @@ TEST_P(SelectAudioOutputTest, SelectAudioOutputSuccess) {
   EXPECT_EQ(result->device_info.device_id, last_audio_output_device_id);
 }
 
+TEST_P(SelectAudioOutputTest, SelectAudioOutputForwardsRequestToUIProxy) {
+  // When no authorized device ID is provided, MediaDevicesDispatcherHost
+  // delegates the selection request to MediaStreamUIProxy on the UI thread.
+  //
+  // To avoid cross-thread Use-After-Free races where the host is destroyed on
+  // the IO thread while the UI thread executes the callback, the reply must be
+  // posted back to the IO task runner via BindPostTaskToCurrentDefault rather
+  // than executed synchronously within the UI proxy's call stack.
+  //
+  // In this single-threaded test harness, we verify this asynchronous contract:
+  // We post a probe task to the task runner during the salt/origin lookup. At
+  // that moment, the SelectAudioOutput result must NOT be ready yet (it should
+  // only arrive after subsequent posted tasks run).
+  render_frame_host_->SimulateUserActivation();
+  base::test::ScopedCommandLine scoped_command_line;
+  scoped_command_line.GetProcessCommandLine()->AppendSwitch(
+      switches::kUseFakeUIForMediaStream);
+
+  MediaDevicesManager* const devices_manager =
+      media_stream_manager_->media_devices_manager();
+  devices_manager->SetPermissionChecker(
+      std::make_unique<MediaDevicesPermissionChecker>(true));
+
+  base::test::TestFuture<blink::mojom::SelectAudioOutputResultPtr> future;
+  std::optional<bool> result_ready_before_reply;
+
+  // Intercept the salt/origin lookup—the earliest asynchronous checkpoint in
+  // device selection—to schedule a probe task into the sequence queue ahead
+  // of any posted reply from the UI proxy.
+  devices_manager->set_get_salt_and_origin_cb_for_testing(
+      base::BindLambdaForTesting(
+          [&](GlobalRenderFrameHostId, MediaDeviceSaltAndOriginCallback cb) {
+            // 1. Complete the expected salt and origin lookup.
+            GetMediaDeviceSaltAndOrigin(GlobalRenderFrameHostId(-1, -1),
+                                        std::move(cb));
+
+            // 2. Post a probe task to check if the SelectAudioOutput result was
+            //    delivered synchronously.
+            auto check_readiness = base::BindLambdaForTesting([&]() {
+              result_ready_before_reply = future.IsReady();
+            });
+
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, std::move(check_readiness));
+          }));
+
+  // Trigger the audio output selection request.
+  host_->SelectAudioOutput(std::string(), future.GetCallback());
+
+  // Wait for the result and verify the async contract and outcome.
+  blink::mojom::SelectAudioOutputResultPtr result = future.Take();
+  EXPECT_EQ(result->status, blink::mojom::AudioOutputStatus::kNoPermission);
+  EXPECT_TRUE(result->device_info.device_id.empty());
+
+  // Confirm that the result was delivered via posted task (not synchronously).
+  ASSERT_TRUE(result_ready_before_reply.has_value());
+  EXPECT_FALSE(*result_ready_before_reply);
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          SelectAudioOutputTest,
                          testing::Values(std::string(), "https://test.com"));
@@ -1083,19 +1166,16 @@ TEST_P(SetPreferredSinkIdTest, DispatchPreferredAudioOutputDeviceManager) {
 
   auto authorization_handler =
       std::make_unique<MockAudioOutputAuthorizationHandler>(
-          media_stream_manager_.get());
+          media_stream_manager_.get(), render_frame_host_->GetGlobalId());
   MockAudioOutputAuthorizationHandler* mock_authorization_handler =
       authorization_handler.get();
   SetAuthorizationHandler(std::move(authorization_handler));
 
   EXPECT_CALL(*mock_authorization_handler,
-              RequestDeviceAuthorization(_, _, kHashedDeviceId, _))
-      .WillOnce(
-          InvokeCallbackArgument<
-              3,
-              AudioOutputAuthorizationHandler::AuthorizationCompletedCallback>(
-              media::OutputDeviceStatus::OUTPUT_DEVICE_STATUS_OK,
-              media::AudioParameters(), kRawDeviceId, ""));
+              RequestDeviceAuthorization(_, kHashedDeviceId, _))
+      .WillOnce(base::test::RunOnceCallback<2>(
+          media::OutputDeviceStatus::OUTPUT_DEVICE_STATUS_OK,
+          media::AudioParameters(), kRawDeviceId, ""));
 
   EXPECT_CALL(*manager, SetPreferredSinkId(_, kRawDeviceId, _)).Times(1);
   host_->SetPreferredSinkId(kHashedDeviceId, base::DoNothing());
@@ -1113,15 +1193,14 @@ TEST_P(SetPreferredSinkIdTest,
 
   auto authorization_handler =
       std::make_unique<MockAudioOutputAuthorizationHandler>(
-          media_stream_manager_.get());
+          media_stream_manager_.get(), render_frame_host_->GetGlobalId());
   MockAudioOutputAuthorizationHandler* mock_authorization_handler =
       authorization_handler.get();
   SetAuthorizationHandler(std::move(authorization_handler));
 
   EXPECT_CALL(*mock_authorization_handler,
-              RequestDeviceAuthorization(_, _, kHashedDeviceId, _))
-      .WillOnce(InvokeCallbackArgument<3, AudioOutputAuthorizationHandler::
-                                              AuthorizationCompletedCallback>(
+              RequestDeviceAuthorization(_, kHashedDeviceId, _))
+      .WillOnce(base::test::RunOnceCallback<2>(
           media::OutputDeviceStatus::OUTPUT_DEVICE_STATUS_ERROR_NOT_AUTHORIZED,
           media::AudioParameters(), kRawDeviceId, ""));
 

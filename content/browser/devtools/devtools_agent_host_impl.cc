@@ -16,18 +16,15 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_view_util.h"
-#include "content/browser/devtools/auction_worklet_devtools_agent_host.h"
 #include "content/browser/devtools/dedicated_worker_devtools_agent_host.h"
 #include "content/browser/devtools/devtools_http_handler.h"
 #include "content/browser/devtools/devtools_manager.h"
 #include "content/browser/devtools/devtools_pipe_handler.h"
 #include "content/browser/devtools/devtools_stream_file.h"
 #include "content/browser/devtools/forwarding_agent_host.h"
-#include "content/browser/devtools/mojom_devtools_agent_host.h"
 #include "content/browser/devtools/render_frame_devtools_agent_host.h"
 #include "content/browser/devtools/service_worker_devtools_agent_host.h"
 #include "content/browser/devtools/service_worker_devtools_manager.h"
-#include "content/browser/devtools/shared_storage_worklet_devtools_manager.h"
 #include "content/browser/devtools/shared_worker_devtools_agent_host.h"
 #include "content/browser/devtools/shared_worker_devtools_manager.h"
 #include "content/browser/devtools/web_contents_devtools_agent_host.h"
@@ -38,7 +35,6 @@
 #include "content/public/browser/devtools_external_agent_proxy_delegate.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/browser/devtools_socket_factory.h"
-#include "content/public/browser/mojom_devtools_agent_host_delegate.h"
 #include "content/public/common/content_switches.h"
 #include "net/base/ip_endpoint.h"
 #include "services/network/public/mojom/network_context.mojom.h"
@@ -148,8 +144,6 @@ const char DevToolsAgentHost::kTypeDedicatedWorker[] = "worker";
 const char DevToolsAgentHost::kTypeSharedWorker[] = "shared_worker";
 const char DevToolsAgentHost::kTypeServiceWorker[] = "service_worker";
 const char DevToolsAgentHost::kTypeWorklet[] = "worklet";
-const char DevToolsAgentHost::kTypeSharedStorageWorklet[] =
-    "shared_storage_worklet";
 const char DevToolsAgentHost::kTypeBrowser[] = "browser";
 const char DevToolsAgentHost::kTypeGuest[] = "webview";
 const char DevToolsAgentHost::kTypeOther[] = "other";
@@ -194,14 +188,9 @@ DevToolsAgentHost::List DevToolsAgentHost::GetOrCreateAll() {
   for (const auto& host : service_list)
     result.push_back(host);
 
-  SharedStorageWorkletDevToolsManager::GetInstance()->AddAllAgentHosts(&result);
-
   DedicatedWorkerDevToolsAgentHost::AddAllAgentHosts(&result);
   RenderFrameDevToolsAgentHost::AddAllAgentHosts(&result);
   WebContentsDevToolsAgentHost::AddAllAgentHosts(&result);
-
-  AuctionWorkletDevToolsAgentHostManager::GetInstance().GetAll(&result);
-  MojomDevToolsAgentHost::GetAll(&result);
 
 #if DCHECK_IS_ON()
   for (auto it : result) {
@@ -298,27 +287,38 @@ scoped_refptr<DevToolsAgentHost> DevToolsAgentHost::Forward(
   return new ForwardingAgentHost(id, std::move(delegate));
 }
 
-// static
-scoped_refptr<DevToolsAgentHost> DevToolsAgentHost::CreateForMojomDelegate(
-    const std::string& id,
-    std::unique_ptr<MojomDevToolsAgentHostDelegate> delegate) {
-  scoped_refptr<DevToolsAgentHost> result = DevToolsAgentHost::GetForId(id);
-  if (result) {
-    return result;
-  }
-  return new MojomDevToolsAgentHost(id, std::move(delegate));
-}
-
 DevToolsSession* DevToolsAgentHostImpl::SessionByClient(
     DevToolsAgentHostClient* client) {
   auto it = session_by_client_.find(client);
   return it == session_by_client_.end() ? nullptr : it->second.get();
 }
 
+DevToolsSession* DevToolsAgentHostImpl::GetSessionByIdForTesting(
+    const std::string& session_id) {
+  DevToolsSession* session = nullptr;
+  if (session_id.empty()) {
+    session = sessions_.empty() ? nullptr : sessions_.front();
+  } else {
+    for (DevToolsSession* root_session : sessions_) {
+      if (root_session->HasChildSession(session_id)) {
+        session = root_session->GetSessionById(session_id);
+        break;
+      }
+    }
+  }
+  CHECK(session) << "Session not found: " << session_id;
+  return session;
+}
+
 bool DevToolsAgentHostImpl::AttachInternal(
     std::unique_ptr<DevToolsSession> session_owned) {
   scoped_refptr<DevToolsAgentHostImpl> protect(this);
   DevToolsSession* session = session_owned.get();
+  DevToolsManager* manager = DevToolsManager::GetInstance();
+  if (manager->delegate() &&
+      !manager->delegate()->AllowInspectingTarget(this)) {
+    return false;
+  }
   session->SetAgentHost(this);
   if (!AttachSession(session)) {
     return false;
@@ -329,7 +329,6 @@ bool DevToolsAgentHostImpl::AttachInternal(
   session_by_client_.emplace(session->GetClient(), std::move(session_owned));
   if (sessions_.size() == 1)
     NotifyAttached();
-  DevToolsManager* manager = DevToolsManager::GetInstance();
   if (manager->delegate())
     manager->delegate()->ClientAttached(session);
   return true;

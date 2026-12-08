@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
@@ -196,7 +195,8 @@ void ResourcePrefetchPredictorTables::CreateOrClearTablesIfNecessary() {
   // classes could probably share a common implementation wrapping
   // sql::MetaTable.
 
-  DCHECK(GetTaskRunner()->RunsTasksInCurrentSequence());
+  CHECK(GetTaskRunner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M162);
   if (CantAccessDatabase())
     return;
 
@@ -224,7 +224,8 @@ void ResourcePrefetchPredictorTables::CreateOrClearTablesIfNecessary() {
 }
 
 void ResourcePrefetchPredictorTables::LogDatabaseStats() {
-  DCHECK(GetTaskRunner()->RunsTasksInCurrentSequence());
+  CHECK(GetTaskRunner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M162);
   if (CantAccessDatabase())
     return;
 

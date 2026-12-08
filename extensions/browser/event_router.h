@@ -5,6 +5,7 @@
 #ifndef EXTENSIONS_BROWSER_EVENT_ROUTER_H_
 #define EXTENSIONS_BROWSER_EVENT_ROUTER_H_
 
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -16,15 +17,18 @@
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "base/values.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/render_process_host_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/browser/event_listener_map.h"
 #include "extensions/browser/events/event_ack_data.h"
 #include "extensions/browser/events/lazy_event_dispatch_util.h"
+#include "extensions/browser/events/listener_registration_phase_map.h"
 #include "extensions/browser/extension_event_histogram_value.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
@@ -32,6 +36,7 @@
 #include "extensions/browser/process_manager_observer.h"
 #include "extensions/browser/service_worker/worker_id.h"
 #include "extensions/common/constants.h"
+#include "extensions/common/event_args.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/features/feature.h"
 #include "extensions/common/mojom/context_type.mojom-forward.h"
@@ -118,6 +123,9 @@ class EventRouter : public KeyedService,
     virtual void OnListenerAdded(const EventListenerInfo& details) {}
     // Called when a listener is removed.
     virtual void OnListenerRemoved(const EventListenerInfo& details) {}
+    // Called when an existing listener's filter is updated. The listener is
+    // neither added nor removed; only its filter changed.
+    virtual void OnListenerUpdated(const EventListenerInfo& details) {}
 
    protected:
     ~Observer() override = default;
@@ -131,6 +139,7 @@ class EventRouter : public KeyedService,
     virtual void OnDidDispatchEventToProcess(const Event& event,
                                              int process_id) = 0;
     virtual void OnNonExtensionEventDispatched(const std::string& event_name) {}
+    virtual void OnWillBroadcastEvent(const Event& event) {}
   };
 
   // Gets the EventRouter for `browser_context`.
@@ -139,6 +148,10 @@ class EventRouter : public KeyedService,
   // Converts event names like "foo.onBar/123" into "foo.onBar". Event names
   // without a "/" are returned unchanged.
   static std::string GetBaseEventName(const std::string& full_event_name);
+
+  // Returns true if `event` is a sub-event name (e.g.
+  // "webRequest.onBeforeRequest/s1").
+  static bool IsSubEventName(std::string_view event);
 
   // Sends an event via ipc_sender to the given extension. Can be called on any
   // thread.
@@ -156,14 +169,14 @@ class EventRouter : public KeyedService,
                              const std::string& event_name,
                              int worker_thread_id,
                              int64_t service_worker_version_id,
-                             base::ListValue event_args,
+                             scoped_refptr<const EventArgs> event_args,
                              mojom::EventFilteringInfoPtr info);
 
   static void BindForRenderer(
-      int process_id,
+      content::ChildProcessId process_id,
       mojo::PendingAssociatedReceiver<mojom::EventRouter> receiver);
 
-  void SwapReceiverForTesting(int render_process_id,
+  void SwapReceiverForTesting(content::ChildProcessId render_process_id,
                               mojom::EventRouter* new_impl);
 
   // An EventRouter is shared between `browser_context` and its associated
@@ -181,7 +194,8 @@ class EventRouter : public KeyedService,
       mojom::EventListenerPtr event_listener) override;
 
   void AddListenerForServiceWorker(
-      mojom::EventListenerPtr event_listener) override;
+      mojom::EventListenerPtr event_listener,
+      mojom::ServiceWorkerContextPtr service_worker_context) override;
 
   void AddLazyListenerForMainThread(const ExtensionId& extension_id,
                                     const std::string& name) override;
@@ -207,7 +221,8 @@ class EventRouter : public KeyedService,
       mojom::EventListenerPtr event_listener) override;
 
   void RemoveListenerForServiceWorker(
-      mojom::EventListenerPtr event_listener) override;
+      mojom::EventListenerPtr event_listener,
+      mojom::ServiceWorkerContextPtr service_worker_context) override;
 
   void RemoveLazyListenerForMainThread(const ExtensionId& extension_id,
                                        const std::string& name) override;
@@ -237,8 +252,11 @@ class EventRouter : public KeyedService,
   void RemoveEventListener(const std::string& event_name,
                            content::RenderProcessHost* process,
                            const ExtensionId& extension_id);
-  void RemoveServiceWorkerEventListener(mojom::EventListenerPtr event_listener,
-                                        content::RenderProcessHost* process);
+  void RemoveServiceWorkerEventListener(
+      const ExtensionId& extension_id,
+      const std::string& event_name,
+      const mojom::ServiceWorkerContext& service_worker_context,
+      content::RenderProcessHost* process);
 
   // Add or remove a URL as an event listener for `event_name`.
   void AddEventListenerForURL(const std::string& event_name,
@@ -261,6 +279,9 @@ class EventRouter : public KeyedService,
   // Adds/removes test observers.
   void AddObserverForTesting(TestObserver* observer);
   void RemoveObserverForTesting(TestObserver* observer);
+  void AddEventListenerForTesting(const std::string& event_name,
+                                  content::RenderProcessHost* process,
+                                  const ExtensionId& extension_id);
 
   // If `add_lazy_listener` is true also add the lazy version of this listener.
   void AddFilteredEventListener(
@@ -283,6 +304,11 @@ class EventRouter : public KeyedService,
 
   // Returns true if there is at least one listener for the given event.
   bool HasEventListener(const std::string& event_name) const;
+
+  // Returns `true` if there is at least one listener for the given event
+  // outside `process_id`. `process_id` must be valid (`!process_id.is_null()`).
+  bool HasEventListenerOutsideProcess(const std::string& event_name,
+                                      content::ChildProcessId process_id) const;
 
   // Returns true if the extension is listening to the given event.
   // (virtual for testing only.)
@@ -338,10 +364,25 @@ class EventRouter : public KeyedService,
 
   EventAckData* event_ack_data() { return &event_ack_data_; }
 
+  // Tracks listener registration phases for service workers using
+  // `background.async_listener_registration`. Driven by
+  // ServiceWorkerTaskQueue.
+  ListenerRegistrationPhaseMap& listener_registration_phases() {
+    return listener_registration_phases_;
+  }
+
   // Returns true if there is a registered lazy/non-lazy listener for the given
   // `event_name`.
   bool HasLazyEventListenerForTesting(const std::string& event_name);
   bool HasNonLazyEventListenerForTesting(const std::string& event_name);
+
+  // Returns true if there is a registered lazy listener for `event_name` whose
+  // filter matches `filter`.
+  bool HasLazyEventListenerWithFilterForTesting(const std::string& event_name,
+                                                const base::DictValue& filter);
+
+  // Flushes all pending `mojom::EventRouter` IPC messages across all receivers.
+  void FlushForTesting() { receivers_.FlushForTesting(); }
 
   void BindServiceWorkerEventDispatcher(
       int render_process_id,
@@ -354,6 +395,7 @@ class EventRouter : public KeyedService,
 
  private:
   friend class BookmarksApiEventsTest;
+  friend class EventRouterAsyncListenerRegistrationTest;
   friend class EventRouterFilterTest;
   friend class EventRouterTest;
   friend class ash::file_system_provider::
@@ -363,10 +405,15 @@ class EventRouter : public KeyedService,
   friend class SystemInfoAPITest;
   FRIEND_TEST_ALL_PREFIXES(EventRouterTest,
                            AddLazyListenerForUnloadedExtension);
+  FRIEND_TEST_ALL_PREFIXES(EventRouterTest, RemovesOrphanedWebRequestEvents);
   FRIEND_TEST_ALL_PREFIXES(EventRouterTest, MultipleEventRouterObserver);
   FRIEND_TEST_ALL_PREFIXES(EventRouterTest, DispatchPendingEvent_NullContext);
   FRIEND_TEST_ALL_PREFIXES(EventRouterDispatchTest, TestDispatch);
   FRIEND_TEST_ALL_PREFIXES(EventRouterDispatchTest, TestDispatchCallback);
+  FRIEND_TEST_ALL_PREFIXES(EventRouterDispatchTest,
+                           ActiveDispatchTargetRestrictsToWorker);
+  FRIEND_TEST_ALL_PREFIXES(EventRouterDispatchTest,
+                           ActiveDispatchTargetMissingFiresCannotDispatch);
   FRIEND_TEST_ALL_PREFIXES(EventRouterFilterTest,
                            AddFilteredLazyListenerForUnloadedExtension);
   FRIEND_TEST_ALL_PREFIXES(
@@ -409,9 +456,9 @@ class EventRouter : public KeyedService,
       const mojom::HostID& host_id,
       int event_id,
       const std::string& event_name,
-      base::ListValue event_args,
+      scoped_refptr<const EventArgs> event_args,
       UserGestureState user_gesture,
-      extensions::mojom::EventFilteringInfoPtr info,
+      mojom::EventFilteringInfoPtr info,
       mojom::EventDispatcher::DispatchEventCallback callback);
 
   void ObserveProcess(content::RenderProcessHost* process);
@@ -419,6 +466,53 @@ class EventRouter : public KeyedService,
 
   // Returns true if the extension with the given ID is enabled.
   bool IsExtensionEnabled(const ExtensionId& extension_id) const;
+
+  // Returns true if a renderer-originated listener message should be ignored
+  // because the extension may have unloaded before the renderer shut down.
+  bool ShouldIgnoreListenerMessageForUnloadedExtension(
+      const ExtensionId& extension_id) const;
+
+  // Returns true if `process` may add or remove active main-thread listeners
+  // for `extension_id`, including content and user script processes.
+  bool IsProcessAuthorizedForMainThreadExtensionListener(
+      const ExtensionId& extension_id,
+      content::RenderProcessHost& process) const;
+
+  // Returns true if `process` is an extension process for `extension_id`.
+  bool IsProcessAuthorizedForExtensionProcessListener(
+      const ExtensionId& extension_id,
+      content::RenderProcessHost& process) const;
+
+  // Returns true if `process` is allowed to access data for `url`'s origin.
+  bool CanProcessAccessOrigin(content::RenderProcessHost& process,
+                              const GURL& url) const;
+
+  // Reports a bad message when `process` is not authorized for `extension_id`,
+  // recording crash keys to help diagnose unexpected renderer kills.
+  // `event_name` is the event whose listener was being updated.
+  void ReportUnauthorizedExtensionProcess(const ExtensionId& extension_id,
+                                          std::string_view event_name,
+                                          content::RenderProcessHost& process);
+
+  // Validates a main-thread listener owner from a renderer-originated message.
+  // If `require_extension_process` is true, content and user script processes
+  // are rejected. Returns true if the listener owner is valid and authorized.
+  // Returns false if the message should be ignored (e.g., for an unloaded
+  // extension) or if it is unauthorized (in which case a bad message is
+  // reported).
+  bool ValidateMainThreadListenerOwner(
+      const mojom::EventListenerOwner& listener_owner,
+      std::string_view event_name,
+      content::RenderProcessHost& process,
+      bool require_extension_process);
+
+  // Validates that a renderer-originated service worker listener message is
+  // acting for an extension-owned worker scope that `process` may host.
+  bool ValidateServiceWorkerListenerForExtension(
+      const ExtensionId& extension_id,
+      std::string_view event_name,
+      const GURL& worker_scope_url,
+      content::RenderProcessHost& process);
 
   // Adds an extension as an event listener for `event_name`.
   //
@@ -428,8 +522,11 @@ class EventRouter : public KeyedService,
   void AddEventListener(const std::string& event_name,
                         content::RenderProcessHost* process,
                         const ExtensionId& extension_id);
-  void AddServiceWorkerEventListener(mojom::EventListenerPtr event_listener,
-                                     content::RenderProcessHost* process);
+  void AddServiceWorkerEventListener(
+      const ExtensionId& extension_id,
+      const std::string& event_name,
+      const mojom::ServiceWorkerContext& service_worker_context,
+      content::RenderProcessHost* process);
 
   // Returns or sets the list of events for which the given extension has
   // registered.
@@ -438,6 +535,11 @@ class EventRouter : public KeyedService,
   void SetRegisteredEvents(const ExtensionId& extension_id,
                            const std::set<std::string>& events,
                            RegisteredEventType type);
+
+  // TODO(crbug.com/474558883): Remove this in M157.
+  void RemoveOrphanedWebRequestEvents(const ExtensionId& extension_id,
+                                      std::set<std::string>& events,
+                                      RegisteredEventType type);
 
   // ExtensionRegistryObserver implementation.
   void OnExtensionLoaded(content::BrowserContext* browser_context,
@@ -448,12 +550,81 @@ class EventRouter : public KeyedService,
 
   // ProcessManagerObserver:
   void OnStoppedTrackingServiceWorkerInstance(
+      content::BrowserContext& browser_context,
       const WorkerId& worker_id) override;
 
-  void AddLazyEventListenerImpl(std::unique_ptr<EventListener> listener,
-                                RegisteredEventType type);
-  void RemoveLazyEventListenerImpl(std::unique_ptr<EventListener> listener,
-                                   RegisteredEventType type);
+  // Adds/removes lazy listeners after the Mojo handlers have validated the
+  // message (tests also call these directly). For service workers,
+  // `browser_context` is the context associated with the worker.
+  void AddLazyListenerForMainThreadImpl(const ExtensionId& extension_id,
+                                        const std::string& event_name);
+  void AddLazyListenerForServiceWorkerImpl(
+      content::BrowserContext& browser_context,
+      const ExtensionId& extension_id,
+      const GURL& worker_scope_url,
+      const std::string& event_name);
+  void RemoveLazyListenerForMainThreadImpl(const ExtensionId& extension_id,
+                                           const std::string& event_name);
+  void RemoveLazyListenerForServiceWorkerImpl(
+      content::BrowserContext& browser_context,
+      const ExtensionId& extension_id,
+      const GURL& worker_scope_url,
+      const std::string& event_name);
+
+  // Adds or removes a lazy `listener` in memory and in prefs. When the service
+  // worker has a registration phase, updates are recorded in that phase and
+  // only written to prefs once it has committed; on removal, the listener also
+  // stays in memory if it is still in prefs or in an in-progress phase of the
+  // other split-mode worker.
+  //
+  // For a service worker, `browser_context` is the context associated with the
+  // worker, used to look up its phase. It can differ from
+  // `listener->browser_context()`, since `CreateLazyListener()` callers pass
+  // the original context even for incognito workers. Non-service-worker
+  // listeners ignore `browser_context`.
+  void AddLazyEventListenerImpl(content::BrowserContext& browser_context,
+                                std::unique_ptr<EventListener> listener);
+  void RemoveLazyEventListenerImpl(content::BrowserContext& browser_context,
+                                   std::unique_ptr<EventListener> listener);
+
+  // Adds or removes a single lazy `listener` in prefs (used when no
+  // registration phase applies). Assumes `listener` is not already in prefs
+  // when adding (so filtered events aren't duplicated), and is in prefs when
+  // removing.
+  void AddLazyListenerToPrefs(const EventListener& listener);
+  void RemoveLazyListenerFromPrefs(const EventListener& listener);
+
+  // Called when a worker's listener registration phase finishes (`state` is
+  // `kCommitted` or `kAborted`).
+  void OnListenerRegistrationPhaseFinished(
+      const ExtensionId& extension_id,
+      content::BrowserContext& browser_context,
+      ListenerRegistrationPhaseMap::State state);
+
+  // Returns true if the lazy service worker `listener` is still in prefs or
+  // registered in an in-progress phase of the other split-mode worker
+  // (`browser_context` is the calling worker's context).
+  bool IsLazyListenerPersistedOrPending(
+      content::BrowserContext& browser_context,
+      const EventListener& listener);
+
+  // Writes `extension_id`'s lazy service worker listeners to prefs from the
+  // committed phase in `browser_context` (including any post-commit updates).
+  // In split mode, also preserves any listeners that may belong to the other
+  // worker while its context exists.
+  void PersistCommittedListeners(const ExtensionId& extension_id,
+                                 content::BrowserContext& browser_context);
+
+  // Returns the persisted lazy service worker listeners for `extension_id`.
+  ListenerRegistrationPhaseMap::ListenerSet GetPersistedListeners(
+      const ExtensionId& extension_id);
+
+  // Syncs `extension_id`'s in-memory lazy service worker listeners with prefs
+  // and any in-progress registration phase (in `browser_context` or its
+  // split-mode counterpart). No-op if the extension is unloaded.
+  void ResetLazyServiceWorkerListeners(
+      const ExtensionId& extension_id,
+      content::BrowserContext& browser_context);
 
   // Shared by all event dispatch methods. If `restrict_to_extension_id`  and
   // `restrict_to_url` is empty, the event is broadcast.  An event that just
@@ -516,7 +687,7 @@ class EventRouter : public KeyedService,
   void RouteDispatchEvent(
       content::RenderProcessHost* rph,
       mojom::DispatchEventParamsPtr params,
-      base::ListValue event_args,
+      scoped_refptr<const EventArgs> event_args,
       mojom::EventDispatcher::DispatchEventCallback callback);
 
   void DispatchPendingEvent(
@@ -526,6 +697,7 @@ class EventRouter : public KeyedService,
   // Implementation of EventListenerMap::Delegate.
   void OnListenerAdded(const EventListener* listener) override;
   void OnListenerRemoved(const EventListener* listener) override;
+  void OnListenerUpdated(const EventListener* listener) override;
 
   // RenderProcessHostObserver implementation.
   void RenderProcessExited(
@@ -568,9 +740,12 @@ class EventRouter : public KeyedService,
                mojo::AssociatedRemote<mojom::EventDispatcher>>;
   std::map<content::RenderProcessHost*, DispatcherMap> rph_dispatcher_map_;
 
+  // Listener registration phases for service worker instances.
+  ListenerRegistrationPhaseMap listener_registration_phases_;
+
   // All the Mojo receivers for the EventRouter. Keeps track of the render
   // process id.
-  mojo::AssociatedReceiverSet<mojom::EventRouter, int /*render_process_id*/>
+  mojo::AssociatedReceiverSet<mojom::EventRouter, content::ChildProcessId>
       receivers_;
 
   base::WeakPtrFactory<EventRouter> weak_factory_{this};
@@ -610,8 +785,11 @@ struct Event {
   // The event to dispatch.
   const std::string event_name;
 
-  // Arguments to send to the event listener.
-  base::ListValue event_args;
+  // Returns a reference to the event arguments for read-only access.
+  // The reference is valid only for the lifetime of the current arguments
+  // on this Event. Use `args_ptr()` if retaining ownership is needed.
+  const base::ListValue& args() const { return event_args_->data; }
+  const scoped_refptr<const EventArgs>& args_ptr() const { return event_args_; }
 
   // If non-null, then the event will not be sent to other BrowserContexts
   // unless the extension has permission (e.g. incognito tab update -> normal
@@ -624,6 +802,24 @@ struct Event {
 
   // If present, then the event will only be sent to this context type.
   const std::optional<mojom::ContextType> restrict_to_context_type;
+
+  // Identifies a single renderer-side target for `restrict_to_dispatch_target`.
+  struct DispatchTarget {
+    content::ChildProcessId render_process_id;
+    int worker_thread_id = kMainThreadId;
+    int64_t service_worker_version_id =
+        blink::mojom::kInvalidServiceWorkerVersionId;
+
+    bool IsLazy() const { return render_process_id.is_null(); }
+
+    friend bool operator==(const DispatchTarget&,
+                           const DispatchTarget&) = default;
+  };
+
+  // If set, the event is delivered only to the identified target. Only
+  // meaningful with extension-scoped dispatch (`DispatchEventToExtension()`).
+  // If no matching listener handles it, `cannot_dispatch_callback` fires.
+  std::optional<DispatchTarget> restrict_to_dispatch_target;
 
   // If not empty, the event is only sent to extensions with host permissions
   // for this url.
@@ -638,6 +834,12 @@ struct Event {
   // workers), it is unused for persistent background pages. Used in UMA
   // histograms.
   bool lazy_background_active_on_dispatch;
+
+  // If valid, the event will not be dispatched to this process. This can be
+  // helpful for events that want to be dispatched to other renderer context's
+  // but don't want to receive that event themselves even if they have a
+  // listener for it.
+  content::ChildProcessId exclude_process_id;
 
   // Whether a user gesture triggered the event.
   EventRouter::UserGestureState user_gesture;
@@ -667,10 +869,11 @@ struct Event {
   // If specified, this is called after dispatching an event to each target.
   DidDispatchCallback did_dispatch_callback;
 
-  // Called if the event cannot be dispatched to a lazy listener. This happens
-  // if e.g. the extension registers an event listener from a lazy context
-  // asynchronously, which results in the active listener not being registered
-  // at the time the lazy context is spun back up.
+  // Called when the event cannot be delivered to a matching listener. This can
+  // happen if no matching listener is registered when dispatch begins, or if a
+  // lazy listener's context fails to start or starts without that listener
+  // still registered, e.g. because the extension registers event listeners
+  // asynchronously from the lazy context.
   CannotDispatchCallback cannot_dispatch_callback;
 
   // TODO(lazyboy): This sets `restrict_to_browser_context` to nullptr, this
@@ -680,18 +883,18 @@ struct Event {
   // related browser_contexts. See https://crbug.com/40522431.
   Event(events::HistogramValue histogram_value,
         std::string_view event_name,
-        base::ListValue event_args);
+        scoped_refptr<const EventArgs> event_args);
 
   Event(events::HistogramValue histogram_value,
         std::string_view event_name,
-        base::ListValue event_args,
+        scoped_refptr<const EventArgs> event_args,
         content::BrowserContext* restrict_to_browser_context,
         std::optional<mojom::ContextType> restrict_to_context_type =
             std::nullopt);
 
   Event(events::HistogramValue histogram_value,
         std::string_view event_name,
-        base::ListValue event_args,
+        scoped_refptr<const EventArgs> event_args,
         content::BrowserContext* restrict_to_browser_context,
         std::optional<mojom::ContextType> restrict_to_context_type,
         const GURL& event_url,
@@ -702,15 +905,20 @@ struct Event {
 
   ~Event();
 
-  // Creates a copy of this event, selectively choosing whether to also copy the
-  // event arguments and filtering info.
-  // If `copy_event_args` or `copy_filter_info` are false, the respective
-  // members will be initialized to empty values.
-  std::unique_ptr<Event> CopySelectively(bool copy_event_args,
-                                         bool copy_filter_info) const;
+  // Creates a copy of this event, optionally overriding event arguments or
+  // filtering info. If `modified_event_args` is nullopt, the existing arguments
+  // reference is reused (or cloned if sharing is disabled). If
+  // `modified_filter_info` is null, the existing filter info is cloned.
+  std::unique_ptr<Event> CopySelectively(
+      std::optional<base::ListValue> modified_event_args = std::nullopt,
+      mojom::EventFilteringInfoPtr modified_filter_info = nullptr) const;
 
-  // Makes a deep copy of this instance.
-  std::unique_ptr<Event> DeepCopy() const;
+  // Makes a copy of this instance, sharing the ref-counted event arguments when
+  // the `kShareEventArgsOnDispatch` experiment is enabled.
+  std::unique_ptr<Event> Clone() const;
+
+ private:
+  scoped_refptr<const EventArgs> event_args_;
 };
 
 struct EventListenerInfo {
@@ -727,7 +935,7 @@ struct EventListenerInfo {
                     const GURL& listener_url,
                     const base::DictValue* filter,
                     content::BrowserContext* browser_context,
-                    int render_process_id,
+                    content::ChildProcessId render_process_id,
                     int worker_thread_id,
                     int64_t service_worker_version_id,
                     bool is_lazy);
@@ -741,7 +949,7 @@ struct EventListenerInfo {
   const GURL listener_url;
   const std::optional<base::DictValue> filter;
   const raw_ptr<content::BrowserContext> browser_context;
-  const int render_process_id;
+  const content::ChildProcessId render_process_id;
   const int worker_thread_id;
   const int64_t service_worker_version_id;
   const bool is_lazy;

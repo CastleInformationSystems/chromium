@@ -11,8 +11,8 @@
 #import "ios/chrome/browser/settings/ui_bundled/password/reauthentication/local_reauthentication_coordinator.h"
 
 @interface PasswordsInOtherAppsCoordinator () <
-    PasswordsInOtherAppsPresenter,
-    LocalReauthenticationCoordinatorDelegate>
+    LocalReauthenticationCoordinatorDelegate,
+    PasswordsInOtherAppsPresenter>
 
 // Main mediator for this coordinator.
 @property(nonatomic, strong) PasswordsInOtherAppsMediator* mediator;
@@ -61,6 +61,7 @@
 }
 
 - (void)stop {
+  [self.mediator disconnect];
   self.mediator = nil;
   self.viewController = nil;
   [_reauthCoordinator stop];
@@ -101,7 +102,6 @@
   _reauthCoordinator = [[LocalReauthenticationCoordinator alloc]
       initWithBaseNavigationController:_baseNavigationController
                                browser:self.browser
-                reauthenticationModule:nil
                            authOnStart:NO];
   _reauthCoordinator.delegate = self;
   [_reauthCoordinator start];

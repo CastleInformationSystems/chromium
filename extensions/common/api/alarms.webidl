@@ -14,11 +14,17 @@ dictionary Alarm {
   // If not null, the alarm is a repeating alarm and will fire again in
   // <var>periodInMinutes</var> minutes.
   double periodInMinutes;
+
+  // Whether the alarm should persist across sessions (browser restarts).
+  required boolean persistAcrossSessions;
 };
 
 // TODO(mpcomplete): rename to CreateInfo when http://crbug.com/123073 is
 // fixed.
 dictionary AlarmCreateInfo {
+  // Name of this alarm.
+  DOMString name;
+
   // Time at which the alarm should fire, in milliseconds past the epoch
   // (e.g. <code>Date.now() + n</code>).
   double when;
@@ -35,6 +41,11 @@ dictionary AlarmCreateInfo {
   //
   // <!-- TODO: need minimum=0 -->
   double periodInMinutes;
+
+  // Whether the alarm should persist across sessions (browser restarts). In
+  // Chrome, this defaults to true to match historical behavior, but you should
+  // set this explicitly to maximize compatibility across browsers.
+  boolean persistAcrossSessions;
 };
 
 // Listener callback for the onAlarm event.
@@ -56,15 +67,12 @@ interface Alarms {
   // replaced by this alarm.
   //
   // In order to reduce the load on the user's machine, Chrome limits alarms
-  // to at most once every 30 seconds but may delay them an arbitrary amount
+  // to at most once every second but may delay them an arbitrary amount
   // more.  That is, setting <code>delayInMinutes</code> or
-  // <code>periodInMinutes</code> to less than <code>0.5</code> will not be
-  // honored and will cause a warning.  <code>when</code> can be set to less
-  // than 30 seconds after "now" without warning but won't actually cause the
-  // alarm to fire for at least 30 seconds.
-  //
-  // To help you debug your app or extension, when you've loaded it unpacked,
-  // there's no limit to how often the alarm can fire.
+  // <code>periodInMinutes</code> to less than 1 second will not be honored
+  // and will cause a warning.  <code>when</code> can be set to less than 1
+  // second after "now" without warning but won't actually cause the alarm to
+  // fire for at least 1 second.
   //
   // |name|: Optional name to identify this alarm. Defaults to the empty
   // string.
@@ -83,11 +91,11 @@ interface Alarms {
   // Retrieves details about the specified alarm.
   // |name|: The name of the alarm to get. Defaults to the empty string.
   // |PromiseValue|: alarm
-  [requiredCallback] static Promise<Alarm?> get(optional DOMString name);
+  static Promise<Alarm?> get(optional DOMString name);
 
   // Gets an array of all the alarms.
   // |PromiseValue|: alarms
-  [requiredCallback] static Promise<sequence<Alarm>> getAll();
+  static Promise<sequence<Alarm>> getAll();
 
   // Clears the alarm with the given name.
   // |name|: The name of the alarm to clear. Defaults to the empty string.
@@ -96,7 +104,7 @@ interface Alarms {
 
   // Clears all alarms.
   // |PromiseValue|: wasCleared
-  static Promise<boolean> clearAll();
+  static Promise<boolean?> clearAll();
 
   // Fired when an alarm has elapsed. Useful for event pages.
   static attribute OnAlarmEvent onAlarm;

@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/autofill/autofill_popup_controller.h"
+
 #include <memory>
 #include <utility>
 
@@ -9,12 +11,12 @@
 #include "build/build_config.h"
 #include "chrome/browser/autofill/autofill_uitest_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/autofill/autofill_popup_controller.h"
 #include "chrome/browser/ui/autofill/autofill_popup_view.h"
 #include "chrome/browser/ui/autofill/autofill_suggestion_controller.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -22,7 +24,7 @@
 #include "components/autofill/content/browser/content_autofill_driver_factory.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager_test_api.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/ui/test_autofill_external_delegate.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -76,7 +78,7 @@ class AutofillPopupControllerBrowserTest : public InProcessBrowserTest {
 
  protected:
   content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   content::RenderFrameHost* main_rfh() {
@@ -92,7 +94,7 @@ class AutofillPopupControllerBrowserTest : public InProcessBrowserTest {
         autofill_driver().GetAutofillManager());
   }
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   TestAutofillExternalDelegate& autofill_external_delegate() {
     return static_cast<TestAutofillExternalDelegate&>(
@@ -110,8 +112,9 @@ IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest,
                                         /*expect_popup_to_be_shown=*/true));
 
   // Move the window, which should close the popup.
-  gfx::Rect new_bounds = browser()->window()->GetBounds() - gfx::Vector2d(1, 1);
-  browser()->window()->SetBounds(new_bounds);
+  gfx::Rect new_bounds =
+      browser()->GetWindow()->GetBounds() - gfx::Vector2d(1, 1);
+  browser()->GetWindow()->SetBounds(new_bounds);
 
   autofill_external_delegate().WaitForPopupHidden();
   EXPECT_TRUE(autofill_external_delegate().popup_hidden());
@@ -123,61 +126,59 @@ IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest,
                                         /*expect_popup_to_be_shown=*/true));
 
   // Resize the window, which should cause the popup to hide.
-  gfx::Rect new_bounds = browser()->window()->GetBounds();
+  gfx::Rect new_bounds = browser()->GetWindow()->GetBounds();
   new_bounds.Inset(1);
-  browser()->window()->SetBounds(new_bounds);
+  browser()->GetWindow()->SetBounds(new_bounds);
 
   autofill_external_delegate().WaitForPopupHidden();
   EXPECT_TRUE(autofill_external_delegate().popup_hidden());
 }
 
+// Tests that if there is no space for the Autofill popup, the popup is not
+// displayed.
 IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest,
                        DoNotShowIfNotEnoughSpace) {
-  constexpr float kSize = 100.0f;
-  // Set to smallest possible size. The actual minimum size is larger and
-  // platform dependent.
-  browser()->window()->SetBounds(gfx::Rect(1, 1));
-  gfx::Rect window_bounds = browser()->window()->GetBounds();
-  // Position the popup in the lower right corner so that there is not enough
-  // space to display it.
-  EXPECT_TRUE(GenerateTestAutofillPopup(
-      autofill_driver(), profile(),
-      /*expect_popup_to_be_shown=*/false, /*element_bounds=*/
-      gfx::RectF(window_bounds.x() - kSize, window_bounds.y() - kSize, kSize,
-                 kSize)));
+  // Let the field occupy the whole viewport so that there's no space left for
+  // the popup.
+  const gfx::RectF field_bounds(gfx::Rect({}, web_contents()->GetSize()));
+  EXPECT_TRUE(GenerateTestAutofillPopup(autofill_driver(), profile(),
+                                        /*expect_popup_to_be_shown=*/false,
+                                        /*element_bounds=*/field_bounds));
 }
 
 // Tests that entering fullscreen hides the popup and, in particular, does not
-// crash (crbug.com/1267047).
+// crash (crbug.com/40204318).
 IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest,
                        HidePopupOnWindowEnterFullscreen) {
   EXPECT_TRUE(GenerateTestAutofillPopup(autofill_driver(), profile(),
                                         /*expect_popup_to_be_shown=*/true));
 
   // Enter fullscreen, which should cause the popup to hide.
-  ASSERT_FALSE(browser()->window()->IsFullscreen());
-  content::WebContentsDelegate* wcd = browser();
+  ASSERT_FALSE(browser()->GetWindow()->IsFullscreen());
+  content::WebContentsDelegate* wcd =
+      BrowserWebContentsDelegate::From(browser());
   wcd->EnterFullscreenModeForTab(main_rfh(), {});
-  ASSERT_TRUE(browser()->window()->IsFullscreen());
+  ASSERT_TRUE(browser()->GetWindow()->IsFullscreen());
 
   autofill_external_delegate().WaitForPopupHidden();
   EXPECT_TRUE(autofill_external_delegate().popup_hidden());
 }
 
 // Tests that exiting fullscreen hides the popup and, in particular, does not
-// crash (crbug.com/1267047).
+// crash (crbug.com/40204318).
 IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest,
                        HidePopupOnWindowExitFullscreen) {
-  content::WebContentsDelegate* wcd = browser();
+  content::WebContentsDelegate* wcd =
+      BrowserWebContentsDelegate::From(browser());
   wcd->EnterFullscreenModeForTab(main_rfh(), {});
 
   EXPECT_TRUE(GenerateTestAutofillPopup(autofill_driver(), profile(),
                                         /*expect_popup_to_be_shown=*/true));
 
   // Exit fullscreen, which should cause the popup to hide.
-  ASSERT_TRUE(browser()->window()->IsFullscreen());
+  ASSERT_TRUE(browser()->GetWindow()->IsFullscreen());
   wcd->ExitFullscreenModeForTab(web_contents());
-  ASSERT_FALSE(browser()->window()->IsFullscreen());
+  ASSERT_FALSE(browser()->GetWindow()->IsFullscreen());
 
   autofill_external_delegate().WaitForPopupHidden();
   EXPECT_TRUE(autofill_external_delegate().popup_hidden());
@@ -192,20 +193,20 @@ IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest,
 
   // Delete the external delegate here so that is gets deleted before popup is
   // hidden. This can happen if the web_contents are destroyed before the popup
-  // is hidden. See http://crbug.com/232475.
+  // is hidden. See http://crbug.com/40077420.
   // To do that, simulate that the RFH is deleted. This causes driver deletion,
   // which deletes the AutofillManager, which deletes the ExternalDelegate.
   ContentAutofillDriverFactory::FromWebContents(web_contents())
       ->RenderFrameDeleted(main_rfh());
 }
 
-// crbug.com/965025
+// crbug.com/40095103
 IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest, ResetSelectedLine) {
   EXPECT_TRUE(GenerateTestAutofillPopup(autofill_driver(), profile(),
                                         /*expect_popup_to_be_shown=*/true));
 
   auto* client =
-      autofill::ChromeAutofillClient::FromWebContentsForTesting(web_contents());
+      ChromeAutofillClient::FromWebContentsForTesting(web_contents());
   base::WeakPtr<AutofillSuggestionController> controller =
       client->suggestion_controller_for_testing();
   ASSERT_TRUE(controller);
@@ -215,13 +216,13 @@ IN_PROC_BROWSER_TEST_F(AutofillPopupControllerBrowserTest, ResetSelectedLine) {
                                     {u"suggestion2", u"suggestion2"},
                                     {u"suggestion3", u"suggestion3"},
                                     {u"suggestion4", u"suggestion4"}};
-  client->UpdateAutofillDataListValues(rows);
+  client->UpdateAutofillDataListValues(controller->GetAnchorFrameToken(), rows);
   int original_suggestions_count = controller->GetLineCount();
   static_cast<AutofillPopupController&>(*controller).SelectSuggestion(3);
 
   // Replace the list with the smaller one.
   rows = {{u"suggestion1", u"suggestion1"}};
-  client->UpdateAutofillDataListValues(rows);
+  client->UpdateAutofillDataListValues(controller->GetAnchorFrameToken(), rows);
   // Make sure that previously selected line #3 doesn't exist.
   ASSERT_LT(controller->GetLineCount(), original_suggestions_count);
   // Selecting a new line should not crash.

@@ -22,12 +22,16 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
+#include "components/vrp_flags/buildflags.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/address_list.h"
 #include "net/base/schemeful_site.h"
@@ -35,14 +39,12 @@
 #include "net/dns/host_resolver_manager.h"
 #include "net/dns/public/dns_over_https_config.h"
 #include "net/dns/public/secure_dns_mode.h"
-#include "net/first_party_sets/global_first_party_sets.h"
-#include "net/http/transport_security_state.h"
 #include "net/log/net_log.h"
 #include "net/log/trace_net_log_observer.h"
+#include "net/net_buildflags.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/devtools_durable_msg_collector.h"
 #include "services/network/devtools_durable_msg_collector_manager.h"
-#include "services/network/first_party_sets/first_party_sets_manager.h"
 #include "services/network/keepalive_statistics_recorder.h"
 #include "services/network/multiple_durable_message_writer_impl.h"
 #include "services/network/network_change_manager.h"
@@ -50,7 +52,6 @@
 #include "services/network/public/cpp/network_service_buildflags.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/host_resolver.mojom.h"
-#include "services/network/public/mojom/key_pinning.mojom.h"
 #include "services/network/public/mojom/net_log.mojom.h"
 #include "services/network/public/mojom/network_annotation_monitor.mojom.h"
 #include "services/network/public/mojom/network_change_manager.mojom.h"
@@ -63,7 +64,6 @@
 #include "services/network/public/mojom/trust_tokens.mojom.h"
 #include "services/network/public/mojom/url_loader_network_service_observer.mojom.h"
 #include "services/network/restricted_cookie_manager.h"
-#include "services/network/tpcd/metadata/manager.h"
 #include "services/network/trust_tokens/trust_token_key_commitments.h"
 #include "services/service_manager/public/cpp/binder_registry.h"
 
@@ -71,8 +71,14 @@
 #include "services/network/public/mojom/ct_log_info.mojom.h"
 #endif  // BUILDFLAG(IS_CT_SUPPORTED)
 
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+#include "net/http/transport_security_state.h"
+#include "services/network/public/mojom/key_pinning.mojom.h"
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+
 namespace net {
 class FileNetLogObserver;
+enum class NetLogFileFormat;
 class HostResolverManager;
 class HttpAuthHandlerFactory;
 class IPEndPoint;
@@ -92,10 +98,9 @@ class NetworkService;
 class SCTAuditingCache;
 
 class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
-    : public mojom::NetworkService {
+    : public mojom::NetworkService,
+      public mojom::NetworkContextCreator {
  public:
-  static const base::TimeDelta kInitialDohProbeTimeout;
-
   explicit NetworkService(
       std::unique_ptr<service_manager::BinderRegistry> registry,
       mojo::PendingReceiver<mojom::NetworkService> receiver =
@@ -161,6 +166,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   void StartNetLog(base::File file,
                    uint64_t max_total_size,
                    net::NetLogCaptureMode capture_mode,
+                   net::NetLogFileFormat file_format,
                    base::DictValue constants,
                    std::optional<base::TimeDelta> duration) override;
   void AttachNetLogProxy(
@@ -170,8 +176,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   void CreateNetworkContext(
       mojo::PendingReceiver<mojom::NetworkContext> receiver,
       mojom::NetworkContextParamsPtr params) override;
+  void BindNetworkContextCreator(
+      mojo::PendingReceiver<mojom::NetworkContextCreator> receiver) override;
   void ConfigureStubHostResolver(
-      bool insecure_dns_client_enabled,
+      net::InsecureDnsMode insecure_dns_mode,
       bool happy_eyeballs_v3_enabled,
       net::SecureDnsMode secure_dns_mode,
       const net::DnsOverHttpsConfig& dns_over_https_config,
@@ -184,7 +192,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
       mojom::HttpAuthDynamicParamsPtr http_auth_dynamic_params) override;
   void SetRawHeadersAccess(network::RendererProcessId process_id,
                            const std::vector<url::Origin>& origins) override;
-  void SetMaxConnectionsPerProxyChain(uint32_t max_connections) override;
+  void SetMaxConnectionsPerProxyChain(
+      std::optional<uint32_t> max_connection_normal,
+      std::optional<uint32_t> max_connection_websocket,
+      bool allow_size_randomization) override;
   void GetNetworkChangeManager(
       mojo::PendingReceiver<mojom::NetworkChangeManager> receiver) override;
   void GetNetworkQualityEstimatorManager(
@@ -197,7 +208,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
       mojom::NetworkService::GetNetworkListCallback callback) override;
   void OnTrustStoreChanged() override;
   void OnClientCertStoreChanged() override;
-  void SetEncryptionKey(const std::string& encryption_key) override;
   void OnPeerToPeerConnectionsCountChange(uint32_t count) override;
 #if BUILDFLAG(IS_ANDROID)
   void OnApplicationStateChange(base::android::ApplicationState state) override;
@@ -223,18 +233,17 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
       SetCtEnforcementEnabledCallback callback) override;
 #endif  // BUILDFLAG(IS_CT_SUPPORTED)
 
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
   void UpdateKeyPinsList(mojom::PinListPtr pin_list,
-                         base::Time update_time) override;
+                         base::Time update_time,
+                         UpdateKeyPinsListCallback callback) override;
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 
 #if BUILDFLAG(IS_ANDROID)
   void DumpWithoutCrashing(base::Time dump_request_time) override;
 #endif  // BUILDFLAG(IS_ANDROID)
   void BindTestInterfaceForTesting(
       mojo::PendingReceiver<mojom::NetworkServiceTest> receiver) override;
-  void SetFirstPartySets(net::GlobalFirstPartySets sets) override;
-
-  void SetTpcdMetadataGrants(
-      const std::vector<ContentSettingPatternSource>& settings) override;
 
   void SetExplicitlyAllowedPorts(const std::vector<uint16_t>& ports) override;
 #if BUILDFLAG(IS_LINUX)
@@ -279,9 +288,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
       mojo::PendingRemote<mojom::URLLoaderClient> client_remote) override;
 #endif
 
+#if BUILDFLAG(ENABLE_VRP_FLAGS)
+  void GetVrpFlags(GetVrpFlagsCallback callback) override;
+#endif
+
   void StartNetLogBounded(base::File file,
                           uint64_t max_total_size,
                           net::NetLogCaptureMode capture_mode,
+                          net::NetLogFileFormat file_format,
                           base::DictValue client_constants);
 
   // Called after StartNetLogBounded() finishes creating a scratch dir.
@@ -289,11 +303,13 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
       base::File file,
       uint64_t max_total_size,
       net::NetLogCaptureMode capture_mode,
+      net::NetLogFileFormat file_format,
       base::DictValue constants,
       const base::FilePath& in_progress_dir_path);
 
   void StartNetLogUnbounded(base::File file,
                             net::NetLogCaptureMode capture_mode,
+                            net::NetLogFileFormat file_format,
                             base::DictValue client_constants);
 
   // Returns an HttpAuthHandlerFactory for the given NetworkContext.
@@ -326,14 +342,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
     return http_auth_cache_proxy_copier_.get();
   }
 
-  FirstPartySetsManager* first_party_sets_manager() const {
-    return first_party_sets_manager_.get();
-  }
-
-  network::tpcd::metadata::Manager* tpcd_metadata_manager() const {
-    return tpcd_metadata_manager_.get();
-  }
-
   void set_host_resolver_factory_for_testing(
       std::unique_ptr<net::HostResolver::Factory> host_resolver_factory) {
     host_resolver_factory_ = std::move(host_resolver_factory);
@@ -357,6 +365,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   }
 #endif  // BUILDFLAG(IS_CT_SUPPORTED)
 
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
   bool pins_list_updated() const { return pins_list_updated_; }
 
   const std::vector<net::TransportSecurityState::PinSet>& pinsets() const {
@@ -369,6 +378,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   }
 
   base::Time pins_list_update_time() const { return pins_list_update_time_; }
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 
   bool data_use_updates_enabled() const { return data_use_updates_enabled_; }
 
@@ -380,9 +390,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   mojom::URLLoaderNetworkServiceObserver*
   GetDefaultURLLoaderNetworkServiceObserver();
 
-  RestrictedCookieManager::UmaMetricsUpdater* metrics_updater() const {
-    return metrics_updater_.get();
-  }
+  RestrictedCookieManager::UmaMetricsUpdater* GetMetricsUpdater();
 
   // For tests to clear the metrics updater to avoid time out due to its poor
   // interaction with TaskEnvironment::FastForward*() methods with long delays.
@@ -397,6 +405,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   }
 
   static NetworkService* GetNetworkServiceForTesting();
+
+  // Forces processing of shared cache eligible entries across all network
+  // contexts and invokes `callback` when done.
+  void ProcessSharedCacheEligibleEntriesForTesting(base::OnceClosure callback);
 
   std::unique_ptr<DevtoolsDurableMessageWriter> MaybeCreateDurableMessageWriter(
       const base::UnguessableToken& throttling_profile_id,
@@ -426,9 +438,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   // Called by a NetworkContext when its mojo pipe is closed. Deletes the
   // context.
   void OnNetworkContextConnectionClosed(NetworkContext* network_context);
-
-  // Sets First-Party Set data after having read it from a file.
-  void OnReadFirstPartySetsFile(const std::string& raw_sets);
 
   void SetSystemDnsResolver(
       mojo::PendingRemote<mojom::SystemDnsResolver> override_remote);
@@ -473,16 +482,28 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
 
   std::unique_ptr<service_manager::BinderRegistry> registry_;
 
-  // Globally-scoped state for First-Party Sets.
-  std::unique_ptr<FirstPartySetsManager> first_party_sets_manager_;
-
   mojo::Receiver<mojom::NetworkService> receiver_{this};
+
+  // Receivers for NetworkContextCreator connections, used to allow
+  // calling CreateNetworkContext from background threads.
+  mojo::ReceiverSet<mojom::NetworkContextCreator> context_creator_receiver_set_;
+
+  // Timer to measure the time from NetworkService creation to the first
+  // CreateNetworkContext call. Reset after the metric is recorded.
+  std::optional<base::ElapsedTimer> time_to_first_context_timer_;
 
   mojo::Remote<mojom::URLLoaderNetworkServiceObserver>
       default_url_loader_network_service_observer_;
 
   std::unique_ptr<NetworkQualityEstimatorManager>
       network_quality_estimator_manager_;
+
+  // Raises the type of the thread the network service runs on (the IO thread
+  // of the network utility process) while there is at least one active
+  // peer-to-peer connection. Only engaged when
+  // webrtc::features::kWebRTCBoostMediaIOThreads is enabled.
+  std::optional<base::PlatformThread::RaiseThreadTypeLease>
+      io_thread_type_lease_;
 
   std::unique_ptr<DnsConfigChangeManager> dns_config_change_manager_;
 
@@ -561,6 +582,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   bool ct_enforcement_enabled_ = true;
 #endif  // BUILDFLAG(IS_CT_SUPPORTED)
 
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
   bool pins_list_updated_ = false;
 
   std::vector<net::TransportSecurityState::PinSet> pinsets_;
@@ -568,6 +590,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   std::vector<net::TransportSecurityState::PinSetInfo> host_pins_;
 
   base::Time pins_list_update_time_;
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 
   bool data_use_updates_enabled_ = false;
 
@@ -579,7 +602,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   mojo::Remote<mojom::GssapiLibraryLoadObserver> gssapi_library_load_observer_;
 #endif  // BUILDFLAG(IS_LINUX)
 
-  std::unique_ptr<network::tpcd::metadata::Manager> tpcd_metadata_manager_;
 
   bool exclusive_cookie_database_locking_ = true;
 

@@ -128,7 +128,7 @@ UkmDatabaseBackend::~UkmDatabaseBackend() {
 }
 
 bool UkmDatabaseBackend::InitDatabase() {
-  SCOPED_UMA_HISTOGRAM_TIMER("SegmentationPlatform.UkmDatabase.InitTime");
+  SCOPED_UMA_HISTOGRAM_TIMER("SegmentationPlatform.Database.InitDatabase");
   base::File::Error error{};
   bool result = true;
   if (in_memory_) {
@@ -144,13 +144,21 @@ bool UkmDatabaseBackend::InitDatabase() {
     result = false;
   }
   if (result) {
+    std::optional<sql::Transaction> transaction;
+    if (inhibit_transaction_ && !transaction.emplace(&db_).Begin()) {
+      status_ = Status::INIT_FAILED;
+      return false;
+    }
     result = metrics_table_.InitTable() && url_table_.InitTable() &&
              uma_metrics_table_.InitTable();
+    if (transaction && result) {
+      result = transaction->Commit();
+    }
   }
   status_ = result ? Status::INIT_SUCCESS : Status::INIT_FAILED;
 
   if (status_ == Status::INIT_SUCCESS) {
-    RestartTransaction();
+    RestartTransaction(/*purge_stale_data=*/false);
   }
   return result;
 }
@@ -158,6 +166,11 @@ bool UkmDatabaseBackend::InitDatabase() {
 void UkmDatabaseBackend::StoreUkmEntry(ukm::mojom::UkmEntryPtr entry) {
   SCOPED_UMA_HISTOGRAM_TIMER("SegmentationPlatform.Database.StoreUkmEntry");
   if (status_ != Status::INIT_SUCCESS) {
+    return;
+  }
+
+  std::optional<sql::Transaction> transaction;
+  if (inhibit_transaction_ && !transaction.emplace(&db_).Begin()) {
     return;
   }
 
@@ -181,6 +194,11 @@ void UkmDatabaseBackend::StoreUkmEntry(ukm::mojom::UkmEntryPtr entry) {
     row.metric_value = metric_and_value.second;
     metrics_table_.AddUkmEvent(row);
   }
+
+  if (transaction) {
+    transaction->Commit();
+  }
+
   TrackChangesInTransaction(entry->metrics.size());
 }
 
@@ -191,6 +209,11 @@ void UkmDatabaseBackend::UpdateUrlForUkmSource(ukm::SourceId source_id,
   SCOPED_UMA_HISTOGRAM_TIMER(
       "SegmentationPlatform.Database.UpdateUrlForUkmSource");
   if (status_ != Status::INIT_SUCCESS) {
+    return;
+  }
+
+  std::optional<sql::Transaction> transaction;
+  if (inhibit_transaction_ && !transaction.emplace(&db_).Begin()) {
     return;
   }
 
@@ -215,11 +238,16 @@ void UkmDatabaseBackend::UpdateUrlForUkmSource(ukm::SourceId source_id,
   // Update all entries in metrics table with the URL ID.
   metrics_table_.UpdateUrlIdForSource(source_id, url_id);
 
+  if (transaction) {
+    transaction->Commit();
+  }
+
   TrackChangesInTransaction(2);  // 2 updates above.
 }
 
 void UkmDatabaseBackend::OnUrlValidated(const GURL& url,
                                         const std::string& profile_id) {
+  SCOPED_UMA_HISTOGRAM_TIMER("SegmentationPlatform.Database.OnUrlValidated");
   if (status_ != Status::INIT_SUCCESS) {
     return;
   }
@@ -245,6 +273,11 @@ void UkmDatabaseBackend::RemoveUrls(const std::vector<GURL>& urls,
     return;
   }
 
+  std::optional<sql::Transaction> transaction;
+  if (inhibit_transaction_ && !transaction.emplace(&db_).Begin()) {
+    return;
+  }
+
   std::vector<UrlId> url_ids;
   for (const GURL& url : urls) {
     UrlId id = UkmUrlTable::GenerateUrlId(url);
@@ -257,8 +290,13 @@ void UkmDatabaseBackend::RemoveUrls(const std::vector<GURL>& urls,
   url_table_.RemoveUrls(url_ids);
   metrics_table_.DeleteEventsForUrls(url_ids);
 
-  // Force commit so that we don't store URLs longer than needed.
-  RestartTransaction();
+  if (transaction) {
+    transaction->Commit();
+  }
+
+  // Force commit and truncate the WAL to physically remove deleted data
+  // from disk to satisfy privacy requirements.
+  RestartTransaction(/*purge_stale_data=*/true);
 }
 
 void UkmDatabaseBackend::AddUmaMetric(const std::string& profile_id,
@@ -268,6 +306,7 @@ void UkmDatabaseBackend::AddUmaMetric(const std::string& profile_id,
     return;
   }
   uma_metrics_table_.AddUmaMetric(profile_id, row);
+  TrackChangesInTransaction(/*change_count=*/1);
 }
 
 std::optional<processing::IndexedTensors>
@@ -278,6 +317,11 @@ UkmDatabaseBackend::RunReadOnlyQueries(UkmDatabase::QueryList queries) {
   if (status_ != Status::INIT_SUCCESS) {
     return std::nullopt;
   }
+
+  // This function is read-only and therefore doesn't require a transaction.
+  // Since the database was opened in exclusive locking mode and the database
+  // operations are sequence-bound, the table cannot be modified concurrently
+  // while this function runs.
 
   processing::IndexedTensors result;
   for (const auto& index_and_query : queries) {
@@ -312,12 +356,19 @@ UkmDatabaseBackend::RunReadOnlyQueries(UkmDatabase::QueryList queries) {
               << " Result: " << outputs;
     }
   }
+
   return result;
 }
 
 void UkmDatabaseBackend::CleanupOldEntries(base::Time ukm_time_limit,
                                            base::Time uma_time_limit) {
+  SCOPED_UMA_HISTOGRAM_TIMER("SegmentationPlatform.Database.CleanupOldEntries");
   if (status_ != Status::INIT_SUCCESS) {
+    return;
+  }
+
+  std::optional<sql::Transaction> transaction;
+  if (inhibit_transaction_ && !transaction.emplace(&db_).Begin()) {
     return;
   }
 
@@ -327,13 +378,24 @@ void UkmDatabaseBackend::CleanupOldEntries(base::Time ukm_time_limit,
   url_table_.DeleteUrlsBeforeTimestamp(ukm_time_limit);
   uma_metrics_table_.DeleteEventsBeforeTimestamp(uma_time_limit);
 
-  // Force commit so that we don't store URLs longer than needed.
-  RestartTransaction();
+  if (transaction) {
+    transaction->Commit();
+  }
+
+  // Force commit and truncate the WAL to physically remove deleted data
+  // from disk to satisfy privacy requirements.
+  RestartTransaction(/*purge_stale_data=*/true);
 }
 
 void UkmDatabaseBackend::CleanupItems(const std::string& profile_id,
                                       std::vector<CleanupItem> cleanup_items) {
+  SCOPED_UMA_HISTOGRAM_TIMER("SegmentationPlatform.Database.CleanupItems");
   if (status_ != Status::INIT_SUCCESS) {
+    return;
+  }
+
+  std::optional<sql::Transaction> transaction;
+  if (inhibit_transaction_ && !transaction.emplace(&db_).Begin()) {
     return;
   }
 
@@ -342,11 +404,18 @@ void UkmDatabaseBackend::CleanupItems(const std::string& profile_id,
   std::erase_if(cleanup_items,
                 [](const CleanupItem& item) { return !item.IsUma(); });
   uma_metrics_table_.CleanupItems(profile_id, cleanup_items);
-  TrackChangesInTransaction(cleanup_items.size());
+
+  if (transaction) {
+    transaction->Commit();
+  }
+
+  // Force commit and truncate the WAL to physically remove deleted data
+  // from disk to satisfy privacy requirements.
+  RestartTransaction(/*purge_stale_data=*/true);
 }
 
 void UkmDatabaseBackend::CommitTransactionForTesting() {
-  RestartTransaction();
+  RestartTransaction(/*purge_stale_data=*/false);
 }
 
 void UkmDatabaseBackend::RollbackTransactionForTesting() {
@@ -356,7 +425,13 @@ void UkmDatabaseBackend::RollbackTransactionForTesting() {
 }
 
 void UkmDatabaseBackend::DeleteAllUrls() {
+  SCOPED_UMA_HISTOGRAM_TIMER("SegmentationPlatform.Database.DeleteAllUrls");
   CHECK_EQ(status_, Status::INIT_SUCCESS);
+
+  std::optional<sql::Transaction> transaction;
+  if (inhibit_transaction_ && !transaction.emplace(&db_).Begin()) {
+    return;
+  }
 
   // Remove all metrics associated with any URL, but retain the metrics that are
   // not keyed on URL.
@@ -367,7 +442,14 @@ void UkmDatabaseBackend::DeleteAllUrls() {
   success = success && db_.Execute("DROP TABLE urls");
   success = success && url_table_.InitTable();
   DCHECK(success);
-  RestartTransaction();
+
+  if (transaction && success) {
+    transaction->Commit();
+  }
+
+  // Force commit and truncate the WAL to physically remove deleted data
+  // from disk to satisfy privacy requirements.
+  RestartTransaction(/*purge_stale_data=*/true);
 }
 
 void UkmDatabaseBackend::TrackChangesInTransaction(int change_count) {
@@ -377,7 +459,7 @@ void UkmDatabaseBackend::TrackChangesInTransaction(int change_count) {
 
   // No transaction has begun, begin one.
   if (!current_transaction_) {
-    RestartTransaction();
+    RestartTransaction(/*purge_stale_data=*/false);
     // Ignore change_count since no transaction has begun yet.
     return;
   }
@@ -386,28 +468,30 @@ void UkmDatabaseBackend::TrackChangesInTransaction(int change_count) {
 
   // If enough changes are made, commit them and begin a new transaction.
   if (change_count_ > kChangeCountToCommit) {
-    RestartTransaction();
+    RestartTransaction(/*purge_stale_data=*/false);
   }
 }
 
-void UkmDatabaseBackend::RestartTransaction() {
-  if (inhibit_transaction_) {
-    return;
-  }
-
+void UkmDatabaseBackend::RestartTransaction(bool purge_stale_data) {
   if (current_transaction_) {
     current_transaction_->Commit();
     current_transaction_.reset();
   }
 
   change_count_ = 0;
-  current_transaction_ = std::make_unique<sql::Transaction>(&db_);
-  if (!current_transaction_->Begin()) {
-    current_transaction_.reset();
+
+  if (purge_stale_data) {
+    // Truncate the WAL file so that stale data is removed from disk
+    // immediately.
+    db_.CheckpointDatabase(/*truncate=*/true);
   }
 
-  // Forces the wal file to be in sync with the main database.
-  std::ignore = db_.Execute("PRAGMA wal_checkpoint(TRUNCATE)");
+  if (!inhibit_transaction_) {
+    current_transaction_ = std::make_unique<sql::Transaction>(&db_);
+    if (!current_transaction_->Begin()) {
+      current_transaction_.reset();
+    }
+  }
 }
 
 }  // namespace segmentation_platform

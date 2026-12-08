@@ -63,6 +63,7 @@ class InterceptingRendererStartupHelper : public RendererStartupHelper,
   // mojom::Renderer implementation:
   void ActivateExtension(const ExtensionId& extension_id) override {}
   void SetActivityLoggingEnabled(bool enabled) override {}
+  void SetPolicyActivityLoggingEnabled(bool enabled) override {}
   void LoadExtensions(
       std::vector<mojom::ExtensionLoadedParamsPtr> loaded_extensions) override {
   }
@@ -324,7 +325,6 @@ TEST_F(DeclarativeContentCssConditionTrackerTest,
   EXPECT_EQ(0, delegate_.evaluation_requests());
 
   // Add the first predicate and expect a WatchPages message.
-  std::string error;
   std::unique_ptr<const ContentPredicate> predicate1 =
       CreatePredicate("[\"a\"]");
 

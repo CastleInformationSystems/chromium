@@ -33,7 +33,6 @@
 #include "third_party/blink/renderer/core/editing/forward.h"
 #include "third_party/blink/renderer/core/editing/serializers/create_markup_options.h"
 #include "third_party/blink/renderer/core/editing/serializers/html_interchange.h"
-#include "third_party/blink/renderer/core/html/parser/fragment_parser_options.h"
 #include "third_party/blink/renderer/core/trustedtypes/trusted_types_names.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
@@ -44,7 +43,6 @@ namespace blink {
 class ContainerNode;
 class Document;
 class DocumentFragment;
-class Element;
 class ExceptionState;
 class Node;
 class CSSPropertyValueSet;
@@ -85,41 +83,28 @@ DocumentFragment* CreateFragmentFromMarkup(
     ParserContentPolicy = kAllowScriptingContent);
 DocumentFragment* CreateFragmentFromMarkupWithContext(Document&,
                                                       const String& markup,
-                                                      unsigned fragment_start,
-                                                      unsigned fragment_end,
+                                                      wtf_size_t fragment_start,
+                                                      wtf_size_t fragment_end,
                                                       const String& base_url,
                                                       ParserContentPolicy);
-DocumentFragment* ParseHTMLFragment(const String& html,
-                                    const FragmentParserConfig& config,
-                                    FragmentParserOptions options,
-                                    ExceptionState& exception_state);
-FragmentParserConfig GetFragmentParserConfig(Sanitizer::Mode mode,
-                                             const AtomicString& interface_name,
-                                             const AtomicString& property_name,
-                                             ContainerNode* context);
-
 DocumentFragment* CreateFragmentForTransformToFragment(
     const String&,
     const String& source_mime_type,
     Document& output_doc);
 
-DocumentFragment* CreateContextualFragment(const String& html,
-                                           Element*,
-                                           ExceptionState&);
-
 bool IsPlainTextMarkup(Node*);
 
 // These methods are used by HTMLElement & ShadowRoot to replace the
 // children with respected fragment/text.
-void ReplaceChildrenWithFragment(ContainerNode*,
-                                 DocumentFragment*,
-                                 ExceptionState&);
+CORE_EXPORT void ReplaceChildrenWithFragment(ContainerNode*,
+                                             DocumentFragment*,
+                                             ExceptionState&);
 void ReplaceChildrenWithText(ContainerNode*, const String&, ExceptionState&);
 
 CORE_EXPORT String
 CreateMarkup(const Node*,
              ChildrenOnly = kIncludeNode,
-             AbsoluteURLs = kDoNotResolveURLs,
+             ResolveUrls = ResolveUrls::kNone,
              const ShadowRootInclusion& = ShadowRootInclusion());
 
 CORE_EXPORT String
@@ -139,8 +124,8 @@ CreateMarkup(const PositionInFlatTree& start,
 CORE_EXPORT DocumentFragment*
 CreateStrictlyProcessedFragmentFromMarkupWithContext(Document&,
                                                      const String& raw_markup,
-                                                     unsigned fragment_start,
-                                                     unsigned fragment_end,
+                                                     wtf_size_t fragment_start,
+                                                     wtf_size_t fragment_end,
                                                      const String& base_url);
 
 // Processes the HTML string and strips out certain security sensitive tags if
@@ -153,14 +138,18 @@ CreateStrictlyProcessedFragmentFromMarkupWithContext(Document&,
 CORE_EXPORT String CreateStrictlyProcessedMarkupWithContext(
     Document&,
     const String& raw_markup,
-    unsigned fragment_start,
-    unsigned fragment_end,
+    wtf_size_t fragment_start,
+    wtf_size_t fragment_end,
     const String& base_url,
     ChildrenOnly = kIncludeNode,
-    AbsoluteURLs = kDoNotResolveURLs,
+    ResolveUrls = ResolveUrls::kNone,
     const ShadowRootInclusion& = ShadowRootInclusion());
 
 void MergeWithNextTextNode(Text*, ExceptionState&);
+
+// Returns true if |node| or any of its ancestors is in a non-HTML namespace
+// (such as MathML or SVG) or has a "math" or "svg" tag name.
+CORE_EXPORT bool IsInForeignContentForSerialization(const Node& node);
 
 bool PropertyMissingOrEqualToNone(CSSPropertyValueSet*, CSSPropertyID);
 

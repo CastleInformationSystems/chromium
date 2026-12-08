@@ -47,8 +47,7 @@ LayoutImageResourceStyleImage::~LayoutImageResourceStyleImage() {
 void LayoutImageResourceStyleImage::Initialize(LayoutObject* layout_object) {
   LayoutImageResource::Initialize(layout_object);
 
-  if (style_image_->IsImageResource())
-    cached_image_ = To<StyleFetchedImage>(style_image_.Get())->CachedImage();
+  cached_image_ = style_image_->CachedImage();
 
   style_image_->AddClient(layout_object_);
 }
@@ -70,8 +69,12 @@ scoped_refptr<Image> LayoutImageResourceStyleImage::GetImage(
   if (!node) {
     node = &layout_object_->GetDocument();
   }
-  return style_image_->GetImage(*layout_object_, *node,
-                                layout_object_->StyleRef(), size);
+  return style_image_->GetImage(*layout_object_, *node, layout_object_->Style(),
+                                size);
+}
+
+bool LayoutImageResourceStyleImage::IsCorsSameOrigin() const {
+  return style_image_->IsCorsSameOrigin();
 }
 
 NaturalSizingInfo LayoutImageResourceStyleImage::GetNaturalDimensions(
@@ -86,7 +89,7 @@ RespectImageOrientationEnum LayoutImageResourceStyleImage::ImageOrientation()
   // Always respect the orientation of opaque origin images to avoid leaking
   // image data. Otherwise pull orientation from the layout object's style.
   RespectImageOrientationEnum respect_orientation =
-      layout_object_->StyleRef().ImageOrientation();
+      layout_object_->Style().ImageOrientation();
   return style_image_->ForceOrientationIfNecessary(respect_orientation);
 }
 

@@ -9,6 +9,7 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "build/build_config.h"
 #include "chrome/browser/enterprise/connectors/connectors_manager.h"
 #include "chrome/browser/profiles/profile.h"
@@ -18,11 +19,6 @@
 #include "components/keyed_service/content/browser_context_keyed_service_factory.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/browser_context.h"
-
-namespace base {
-template <typename T>
-struct DefaultSingletonTraits;
-}
 
 namespace storage {
 class FileSystemURL;
@@ -49,11 +45,6 @@ class ConnectorsService : public ConnectorsServiceBase, public KeyedService {
       AnalysisConnector connector);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-  // Returns the profile email if real-time URL check is set for the profile,
-  // the device ID if it is set for the device, or an empty string if it is
-  // unset.
-  std::string GetRealTimeUrlCheckIdentifier() const;
-
   // Returns the CBCM domain or profile domain that enables connector policies.
   // If both set Connector policies, the CBCM domain is returned as it has
   // precedence.
@@ -65,6 +56,8 @@ class ConnectorsService : public ConnectorsServiceBase, public KeyedService {
 
  private:
   FRIEND_TEST_ALL_PREFIXES(ConnectorsServiceProfileTypeBrowserTest, IsEnabled);
+  FRIEND_TEST_ALL_PREFIXES(ConnectorsServiceProfileTypeBrowserTest,
+                           GetProfileEmail);
   FRIEND_TEST_ALL_PREFIXES(ConnectorsServiceReportingFeatureTest,
                            ChromeOsManagedGuestSessionFlagSetInMgs);
   FRIEND_TEST_ALL_PREFIXES(ConnectorsServiceReportingFeatureTest,
@@ -78,6 +71,9 @@ class ConnectorsService : public ConnectorsServiceBase, public KeyedService {
   policy::CloudPolicyManager* GetManagedUserCloudPolicyManager() const override;
   bool IsURLExemptFromAnalysis(const GURL& url,
                                AnalysisConnector connector) override;
+  bool IsProfileAffiliated() const override;
+  std::string GetProfileEmail() const override;
+  std::string GetDeviceClientId() const override;
 
   // Returns the policy::PolicyScope stored in the given |scope_pref|.
   policy::PolicyScope GetPolicyScope(const char* scope_pref) const override;
@@ -97,7 +93,7 @@ class ConnectorsServiceFactory : public BrowserContextKeyedServiceFactory {
  private:
   ConnectorsServiceFactory();
   ~ConnectorsServiceFactory() override;
-  friend struct base::DefaultSingletonTraits<ConnectorsServiceFactory>;
+  friend base::NoDestructor<ConnectorsServiceFactory>;
 
   // BrowserContextKeyedServiceFactory:
   std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(

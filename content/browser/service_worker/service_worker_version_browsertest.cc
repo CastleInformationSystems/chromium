@@ -25,6 +25,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/values_test_util.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
@@ -40,6 +41,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/storage_partition.h"
@@ -80,24 +82,11 @@ using ::testing::Pointee;
 const int kV8CacheTimeStampDataSize =
     sizeof(uint32_t) + sizeof(uint32_t) + sizeof(double);
 
-size_t BlobSideDataLength(blink::mojom::Blob* actual_blob) {
-  size_t result = 0;
-  base::RunLoop run_loop;
-  actual_blob->ReadSideData(base::BindOnce(
-      [](size_t* result, base::OnceClosure continuation,
-         const std::optional<mojo_base::BigBuffer> data) {
-        *result = data ? data->size() : 0;
-        std::move(continuation).Run();
-      },
-      &result, run_loop.QuitClosure()));
-  run_loop.Run();
-  return result;
-}
-
 struct FetchResult {
   blink::ServiceWorkerStatusCode status;
   ServiceWorkerFetchDispatcher::FetchEventResult result;
   blink::mojom::FetchAPIResponsePtr response;
+  blink::mojom::ServiceWorkerFetchHandlerErrorsPtr errors;
 };
 
 void RunWithDelay(base::OnceClosure closure, base::TimeDelta delay) {
@@ -405,15 +394,17 @@ class ServiceWorkerVersionBrowserTest : public ContentBrowserTest {
   void FetchOnRegisteredWorker(
       const std::string& path,
       ServiceWorkerFetchDispatcher::FetchEventResult* result,
-      blink::mojom::FetchAPIResponsePtr* response) {
-    FetchOnRegisteredWorker(path, "", result, response);
+      blink::mojom::FetchAPIResponsePtr* response,
+      blink::mojom::ServiceWorkerFetchHandlerErrorsPtr* errors = nullptr) {
+    FetchOnRegisteredWorker(path, "", result, response, errors);
   }
 
   void FetchOnRegisteredWorker(
       const std::string& path,
       const std::string& range_header,
       ServiceWorkerFetchDispatcher::FetchEventResult* result,
-      blink::mojom::FetchAPIResponsePtr* response) {
+      blink::mojom::FetchAPIResponsePtr* response,
+      blink::mojom::ServiceWorkerFetchHandlerErrorsPtr* errors = nullptr) {
     bool prepare_result = false;
     FetchResult fetch_result;
     fetch_result.status = blink::ServiceWorkerStatusCode::kErrorFailed;
@@ -424,6 +415,9 @@ class ServiceWorkerVersionBrowserTest : public ContentBrowserTest {
     ASSERT_TRUE(prepare_result);
     *result = fetch_result.result;
     *response = std::move(fetch_result.response);
+    if (errors) {
+      *errors = std::move(fetch_result.errors);
+    }
     ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk, fetch_result.status);
   }
 
@@ -692,6 +686,7 @@ class ServiceWorkerVersionBrowserTest : public ContentBrowserTest {
       blink::mojom::FetchAPIResponsePtr actual_response,
       blink::mojom::ServiceWorkerStreamHandlePtr /* stream */,
       blink::mojom::ServiceWorkerFetchEventTimingPtr /* timing */,
+      blink::mojom::ServiceWorkerFetchHandlerErrorsPtr actual_errors,
       scoped_refptr<ServiceWorkerVersion> worker) {
     ASSERT_TRUE(BrowserThread::CurrentlyOn(BrowserThread::UI));
     ASSERT_TRUE(fetch_dispatcher_);
@@ -699,6 +694,7 @@ class ServiceWorkerVersionBrowserTest : public ContentBrowserTest {
     out_result->status = actual_status;
     out_result->result = actual_result;
     out_result->response = std::move(actual_response);
+    out_result->errors = std::move(actual_errors);
     if (quit)
       std::move(quit).Run();
   }
@@ -1285,7 +1281,9 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerVersionBrowserTest,
   ConsoleListener console_listener;
   version_->embedded_worker()->AddObserver(&console_listener);
 
-  FetchOnRegisteredWorker("/service_worker/empty.html", &result, &response);
+  blink::mojom::ServiceWorkerFetchHandlerErrorsPtr errors;
+  FetchOnRegisteredWorker("/service_worker/empty.html", &result, &response,
+                          &errors);
   const std::u16string expected1 =
       u"resulted in a network error response: the promise was rejected.";
   const std::u16string expected2 =
@@ -1299,8 +1297,31 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerVersionBrowserTest,
   ASSERT_EQ(ServiceWorkerFetchDispatcher::FetchEventResult::kGotResponse,
             result);
   EXPECT_EQ(0, response->status_code);
+  EXPECT_TRUE(!errors || (!errors->race_fetch_error_code.has_value() &&
+                          !errors->regular_fetch_error_code.has_value()));
 
   EXPECT_FALSE(response->blob);
+}
+
+IN_PROC_BROWSER_TEST_F(ServiceWorkerVersionBrowserTest,
+                       FetchEvent_respondWithFetchError) {
+  StartServerAndNavigateToSetup();
+  ServiceWorkerFetchDispatcher::FetchEventResult result;
+  blink::mojom::FetchAPIResponsePtr response;
+  ASSERT_EQ(Install("/service_worker/fetch_event_respond_with_fetch.js"),
+            blink::ServiceWorkerStatusCode::kOk);
+  EXPECT_EQ(Activate(), blink::ServiceWorkerStatusCode::kOk);
+
+  blink::mojom::ServiceWorkerFetchHandlerErrorsPtr errors;
+  FetchOnRegisteredWorker("/close-socket", &result, &response, &errors);
+
+  ASSERT_EQ(ServiceWorkerFetchDispatcher::FetchEventResult::kGotResponse,
+            result);
+  EXPECT_EQ(0, response->status_code);
+  ASSERT_TRUE(errors);
+  EXPECT_FALSE(errors->race_fetch_error_code.has_value());
+  ASSERT_TRUE(errors->regular_fetch_error_code.has_value());
+  EXPECT_NE(0, *errors->regular_fetch_error_code);
 }
 
 // Tests that the browser cache is bypassed on update checks after 24 hours
@@ -1335,6 +1356,7 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerVersionBrowserTest,
   observer->Init();
   public_context()->RegisterServiceWorker(
       embedded_test_server()->GetURL(kWorkerUrl), key, options,
+      GlobalRenderFrameHostId(),
       base::BindOnce(&ExpectRegisterResultAndRun,
                      blink::ServiceWorkerStatusCode::kOk, base::DoNothing()));
   observer->Wait();
@@ -1408,6 +1430,7 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerVersionBrowserTest,
   observer->Init();
   public_context()->RegisterServiceWorker(
       embedded_test_server()->GetURL(kWorkerUrl), key, options,
+      GlobalRenderFrameHostId(),
       base::BindOnce(&ExpectRegisterResultAndRun,
                      blink::ServiceWorkerStatusCode::kOk, base::DoNothing()));
   observer->Wait();
@@ -1558,6 +1581,10 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerVersionBrowserTest,
   }
 }
 
+// In Fuchsia size-optimized builds, the V8 code cache is explicitly disabled
+// to save storage space. Therefore, tests verifying full code cache storage
+// behavior for service workers are skipped on these builds.
+#if !BUILDFLAG(IS_FUCHSIA) || !defined(__OPTIMIZE_SIZE__)
 class ServiceWorkerVersionBrowserV8FullCodeCacheTest
     : public ServiceWorkerVersionBrowserTest,
       public ServiceWorkerVersion::Observer {
@@ -1617,6 +1644,7 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerVersionBrowserV8FullCodeCacheTest,
   // Stop the worker.
   StopWorker();
 }
+#endif  // !BUILDFLAG(IS_FUCHSIA) || !defined(__OPTIMIZE_SIZE__)
 
 class CacheStorageEagerReadingTest : public ServiceWorkerVersionBrowserTest {
  public:
@@ -1650,8 +1678,11 @@ class CacheStorageEagerReadingTest : public ServiceWorkerVersionBrowserTest {
     EXPECT_EQ(storage::BlobToString(blob.get()).length(), 1075u);
 
     // Since this js response was stored in the install event it should have
-    // code cache stored in the blob side data.
-    EXPECT_GT(BlobSideDataLength(blob.get()),
+    // code cache stored in the cached metadata blob.
+    ASSERT_TRUE(response->cached_metadata);
+    mojo::Remote<blink::mojom::Blob> cached_metadata(
+        std::move(response->cached_metadata->blob));
+    EXPECT_GT(storage::BlobToString(cached_metadata.get()).size(),
               static_cast<size_t>(kV8CacheTimeStampDataSize));
   }
 
@@ -1665,14 +1696,15 @@ class CacheStorageEagerReadingTest : public ServiceWorkerVersionBrowserTest {
     // surfaced here in this test.
     EXPECT_FALSE(response->blob);
 
-    // An eagerly read response should still have a side_data_blob, though.
+    // An eagerly read response should still have cached_metadata, though.
     // This is provided so that js resources can still load code cache.
-    mojo::Remote<blink::mojom::Blob> side_data_blob(
-        std::move(response->side_data_blob->blob));
+    ASSERT_TRUE(response->cached_metadata);
+    mojo::Remote<blink::mojom::Blob> cached_metadata(
+        std::move(response->cached_metadata->blob));
 
     // Since this js response was stored in the install event it should have
-    // code cache stored in the blob side data.
-    EXPECT_GT(BlobSideDataLength(side_data_blob.get()),
+    // code cache stored in the cached metadata blob.
+    EXPECT_GT(storage::BlobToString(cached_metadata.get()).size(),
               static_cast<size_t>(kV8CacheTimeStampDataSize));
   }
 

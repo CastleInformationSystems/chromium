@@ -10,14 +10,23 @@
 #include <string>
 
 #include "base/containers/span.h"
+#include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/types/expected.h"
 #include "content/common/content_export.h"
+#include "content/public/browser/desktop_media_id.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "url/gurl.h"
+
+namespace base {
+class DictValue;
+}  // namespace base
 
 namespace content {
 
 class DevToolsAgentHostClientChannel;
+class MediaStreamUI;
 class RenderFrameHost;
 class WebContents;
 
@@ -70,6 +79,11 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
   // Returns DevToolsAgentHost title to use for given |web_contents| target.
   virtual std::string GetTargetDescription(WebContents* web_contents);
 
+  // Returns embedder-specific metadata to include in TargetInfo for
+  // `agent_host`.
+  virtual std::unique_ptr<base::DictValue> GetTargetEmbedderData(
+      DevToolsAgentHost* agent_host);
+
   // Returns whether embedder allows to inspect given |rfh|.
   virtual bool AllowInspectingRenderFrameHost(RenderFrameHost* rfh);
 
@@ -103,7 +117,8 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
   enum TargetType { kFrame, kTab };
 
   // Returns all targets embedder would like to report as debuggable remotely.
-  virtual DevToolsAgentHost::List RemoteDebuggingTargets(TargetType target_type);
+  virtual DevToolsAgentHost::List RemoteDebuggingTargets(
+      TargetType target_type);
 
   // Creates new inspectable target given the |url|.
   // |new_window| is currently only used on Android - Desktop platforms handle
@@ -113,11 +128,18 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
   virtual scoped_refptr<DevToolsAgentHost>
   CreateNewTarget(const GURL& url, TargetType target_type, bool new_window);
 
-  // Get all live browser contexts created by CreateBrowserContext() method.
-  virtual std::vector<BrowserContext*> GetBrowserContexts();
+  // Returns the list of browser contexts exposed to browser automation. This
+  // MUST include contexts previously created via CreateBrowserContext(), but
+  // embedder may choose to omit some contexts that were not created via
+  // DevTools. In particular, default contexts are not exposed by some
+  // embedders at the moment, but this may eventually be revisited.
+  virtual std::vector<base::WeakPtr<BrowserContext>> GetBrowserContexts();
 
   // Get default browser context. May return null if not supported.
   virtual BrowserContext* GetDefaultBrowserContext();
+
+  // Get browser context by its unique id. May return null if not found.
+  virtual BrowserContext* GetBrowserContext(const std::string& context_id);
 
   // Create new browser context. May return null if not supported or not
   // possible. Delegate must take ownership of the created browser context, and
@@ -134,9 +156,12 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
   virtual void ClientAttached(DevToolsAgentHostClientChannel* channel);
   virtual void ClientDetached(DevToolsAgentHostClientChannel* channel);
 
+  // Returns whether embedder allows to inspect given |agent_host|.
+  virtual bool AllowInspectingTarget(DevToolsAgentHost* agent_host);
+
   // Call callback if command was not handled.
   using NotHandledCallback =
-      base::OnceCallback<void(base::span<const uint8_t>)>;
+      base::RepeatingCallback<void(base::span<const uint8_t>)>;
   virtual void HandleCommand(DevToolsAgentHostClientChannel* channel,
                              base::span<const uint8_t> message,
                              NotHandledCallback callback);
@@ -156,6 +181,41 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
   // the Lab testing). If you want to return true here, please get security
   // clearance from the devtools owners.
   virtual bool IsBrowserTargetDiscoverable();
+
+  // Describes the video capture device that Page.startScreenRecording uses
+  // when the client sets `captureArea` to `browserWindow`.
+  struct CONTENT_EXPORT BrowserWindowCaptureDevice {
+    // Out of line, because `MediaStreamUI` is only forward-declared here.
+    BrowserWindowCaptureDevice();
+    BrowserWindowCaptureDevice(BrowserWindowCaptureDevice&& other);
+    BrowserWindowCaptureDevice& operator=(BrowserWindowCaptureDevice&& other);
+    ~BrowserWindowCaptureDevice();
+
+    // The surface to capture, as in a getDisplayMedia() response. Content
+    // launches the capture device for it like for getDisplayMedia().
+    DesktopMediaID media_id;
+    // Shows that the window is captured (for example a screen sharing
+    // notification with a Stop button). It is null if the embedder shows no
+    // UI.
+    std::unique_ptr<MediaStreamUI> ui;
+  };
+  using BrowserWindowCaptureDeviceCallback = base::OnceCallback<void(
+      base::expected<BrowserWindowCaptureDevice, std::string>)>;
+
+  // The error message for a target whose browser window cannot be recorded.
+  static constexpr char kBrowserWindowRecordingNotSupportedError[] =
+      "Recording the browser window is not supported for this target.";
+
+  // Gets the video capture device for the browser window that shows
+  // `web_contents`, for example the window of a docked DevTools window with
+  // the inspected page. Runs `callback` with an error message if the
+  // embedder does not support it. The default implementation always fails.
+  // The device records the window and not `web_contents`: if `web_contents`
+  // is in a background tab, or if the user selects another tab during the
+  // recording, the recording shows the tab that the window shows.
+  virtual void GetBrowserWindowCaptureDevice(
+      WebContents* web_contents,
+      BrowserWindowCaptureDeviceCallback callback);
 
   using AcceptCallback =
       base::OnceCallback<void(DevToolsManagerDelegate::AcceptConnectionResult)>;

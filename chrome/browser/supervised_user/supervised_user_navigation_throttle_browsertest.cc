@@ -23,7 +23,7 @@
 #include "chrome/browser/supervised_user/supervised_user_navigation_observer.h"
 #include "chrome/browser/supervised_user/supervised_user_service_factory.h"
 #include "chrome/browser/supervised_user/supervised_user_test_util.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
@@ -43,13 +43,15 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_paths.h"
 #include "content/public/common/page_type.h"
+#include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "content/public/test/test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/page_transition_types.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/shell.h"
@@ -199,17 +201,17 @@ class SupervisedUserNavigationThrottleTestBase
   void SetUpOnMainThread() override;
 
   void BlockHost(const std::string& host) {
-    supervised_user_test_util::SetManualFilterForHost(browser()->profile(),
+    supervised_user_test_util::SetManualFilterForHost(browser()->GetProfile(),
                                                       host,
                                                       /*allowlist=*/false);
   }
 
   void AllowlistHost(const std::string& host) {
-    supervised_user_test_util::SetManualFilterForHost(browser()->profile(),
+    supervised_user_test_util::SetManualFilterForHost(browser()->GetProfile(),
                                                       host, /*allowlist=*/true);
   }
 
-  bool IsInterstitialBeingShownInMainFrame(Browser* browser);
+  bool IsInterstitialBeingShownInMainFrame(BrowserWindowInterface* browser);
 
   content::test::PrerenderTestHelper& prerender_helper() {
     return prerender_helper_;
@@ -223,14 +225,19 @@ class SupervisedUserNavigationThrottleTestBase
     return supervision_mixin_.api_mock_setup_mixin().api_mock();
   }
 
+  SupervisedUserNavigationObserver* supervised_user_navigation_observer() {
+    return SupervisedUserNavigationObserver::From(
+        browser()->GetTabStripModel()->GetActiveTab());
+  }
+
  private:
   supervised_user::SupervisionMixin supervision_mixin_;
   content::test::PrerenderTestHelper prerender_helper_;
 };
 
 bool SupervisedUserNavigationThrottleTestBase::
-    IsInterstitialBeingShownInMainFrame(Browser* browser) {
-  WebContents* tab = browser->tab_strip_model()->GetActiveWebContents();
+    IsInterstitialBeingShownInMainFrame(BrowserWindowInterface* browser) {
+  WebContents* tab = browser->GetTabStripModel()->GetActiveWebContents();
   std::u16string title;
   ui_test_utils::GetCurrentTabTitle(browser, &title);
   return tab->GetController().GetLastCommittedEntry()->GetPageType() ==
@@ -264,10 +271,26 @@ class SupervisedUserNavigationThrottleWithPrerenderingTest
  protected:
   SupervisedUserNavigationThrottleWithPrerenderingTest()
       : SupervisedUserNavigationThrottleTestBase(
-            supervised_user::SupervisionMixin::SignInMode::kSupervised) {}
+            supervised_user::SupervisionMixin::SignInMode::kSupervised),
+        prerender_test_helper_(base::BindRepeating(
+            &SupervisedUserNavigationThrottleWithPrerenderingTest::web_contents,
+            base::Unretained(this))) {
+    // Disable prefetch ahead of prerender, as it's slightly hard to wait
+    // prefetch load completion outside //content and avoid flakiness. The
+    // behavior difference is that the prefetch ahead of prerender makes
+    // `GetRequestCount()` 1. See a similar case
+    // `PrerenderBrowserTestFallbackEnabledDisabled.CrossSiteRedirection`.
+    //
+    // TODO(crbug.com/491911980): Improve a waiter to wait SpeculationRules
+    // prefetch outside //content.
+    prerender_test_helper_.DisablePrerender2FallbackPrefetchSpecRules();
+  }
   ~SupervisedUserNavigationThrottleWithPrerenderingTest() override = default;
 
   static std::string GetTargetHint() { return GetParam(); }
+
+ private:
+  content::test::PrerenderTestHelper prerender_test_helper_;
 };
 
 INSTANTIATE_TEST_SUITE_P(,
@@ -321,7 +344,7 @@ IN_PROC_BROWSER_TEST_P(SupervisedUserNavigationThrottleWithPrerenderingTest,
 // SupervisedUserNavigationObserver.
 IN_PROC_BROWSER_TEST_F(SupervisedUserNavigationThrottleTest,
                        NoNavigationObserverBlock) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   supervised_user_test_util::SetWebFilterType(
       profile, supervised_user::WebFilterType::kCertainSites);
 
@@ -360,8 +383,6 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserNavigationThrottleTest,
   BlockHost(kExampleHost2);
   BlockHost(kIframeHost2);
 
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-
   GURL allowed_url_with_iframes = embedded_test_server()->GetURL(
       kExampleHost, "/supervised_user/with_iframes.html");
 
@@ -373,8 +394,8 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserNavigationThrottleTest,
   // Both iframes (from allowed host iframe1.com as well as from blocked host
   // iframe2.com) should be loaded normally, since we don't filter iframes
   // (yet) - see crbug.com/41277984.
-  EXPECT_TRUE(content::EvalJs(tab, "loaded1()").ExtractBool());
-  EXPECT_TRUE(content::EvalJs(tab, "loaded2()").ExtractBool());
+  EXPECT_TRUE(content::EvalJs(web_contents(), "loaded1()").ExtractBool());
+  EXPECT_TRUE(content::EvalJs(web_contents(), "loaded2()").ExtractBool());
 }
 
 IN_PROC_BROWSER_TEST_F(SupervisedUserNavigationThrottleTest,
@@ -390,11 +411,7 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserNavigationThrottleTest,
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), kFamiliesDotGoogleDotComUrl));
 
-  // Get the top level WebContents.
-  content::WebContents* contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-
-  EXPECT_EQ(contents->GetLastCommittedURL(), kFamiliesDotGoogleDotComUrl);
+  EXPECT_EQ(web_contents()->GetLastCommittedURL(), kFamiliesDotGoogleDotComUrl);
 
   // families.google.com should not be blocked.
   EXPECT_FALSE(IsInterstitialBeingShownInMainFrame(browser()));
@@ -447,10 +464,11 @@ void SupervisedUserIframeFilterTest::SetUpOnMainThread() {
   SupervisedUserNavigationThrottleTestBase::SetUpOnMainThread();
 
   supervised_user::SupervisedUserService* service =
-      SupervisedUserServiceFactory::GetForProfile(browser()->profile());
+      supervised_user::SupervisedUserServiceFactory::GetForProfile(
+          browser()->GetProfile());
   supervised_user::FamilyLinkSettingsService* family_link_settings_service =
       supervised_user::FamilyLinkSettingsServiceFactory::GetForKey(
-          browser()->profile()->GetProfileKey());
+          browser()->GetProfile()->GetProfileKey());
   CHECK(family_link_settings_service);
   std::unique_ptr<supervised_user::PermissionRequestCreator> creator =
       std::make_unique<supervised_user::PermissionRequestCreatorMock>(
@@ -463,8 +481,7 @@ void SupervisedUserIframeFilterTest::SetUpOnMainThread() {
   service->remote_web_approvals_manager().AddApprovalRequestCreator(
       std::move(creator));
 
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-  tracker_ = std::make_unique<RenderFrameTracker>(tab);
+  tracker_ = std::make_unique<RenderFrameTracker>(web_contents());
 }
 
 void SupervisedUserIframeFilterTest::TearDownOnMainThread() {
@@ -474,10 +491,8 @@ void SupervisedUserIframeFilterTest::TearDownOnMainThread() {
 
 std::vector<content::FrameTreeNodeId>
 SupervisedUserIframeFilterTest::GetBlockedFrames() {
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-  auto* navigation_observer =
-      SupervisedUserNavigationObserver::FromWebContents(tab);
-  const auto& interstitials = navigation_observer->interstitials_for_test();
+  const auto& interstitials =
+      supervised_user_navigation_observer()->interstitials_for_test();
 
   std::vector<content::FrameTreeNodeId> blocked_frames;
   blocked_frames.reserve(interstitials.size());
@@ -491,10 +506,8 @@ SupervisedUserIframeFilterTest::GetBlockedFrames() {
 
 GURL SupervisedUserIframeFilterTest::GetBlockedFrameURL(
     content::FrameTreeNodeId frame_id) {
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-  auto* navigation_observer =
-      SupervisedUserNavigationObserver::FromWebContents(tab);
-  const auto& interstitials = navigation_observer->interstitials_for_test();
+  const auto& interstitials =
+      supervised_user_navigation_observer()->interstitials_for_test();
   DCHECK(interstitials.contains(frame_id));
   return interstitials.at(frame_id)->filtering_result().url;
 }
@@ -571,8 +584,7 @@ void SupervisedUserIframeFilterTest::SendCommandToFrame(
 void SupervisedUserIframeFilterTest::WaitForNavigationFinished(
     content::FrameTreeNodeId frame_id,
     const GURL& url) {
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-  NavigationFinishedWaiter waiter(tab, frame_id, url);
+  NavigationFinishedWaiter waiter(web_contents(), frame_id, url);
   waiter.Wait();
 }
 
@@ -581,11 +593,8 @@ bool SupervisedUserIframeFilterTest::RunCommandAndGetBooleanFromFrame(
     const std::string& command) {
   // First check that SupervisedUserNavigationObserver believes that there is
   // an error page in the frame with frame tree node id |frame_id|.
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-  auto* navigation_observer =
-      SupervisedUserNavigationObserver::FromWebContents(tab);
-  auto& interstitials = navigation_observer->interstitials_for_test();
-
+  auto& interstitials =
+      supervised_user_navigation_observer()->interstitials_for_test();
   if (!interstitials.contains(frame_id)) {
     return false;
   }
@@ -676,8 +685,6 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest, BlockMultipleSubFrames) {
 
   EXPECT_TRUE(IsInterstitialBeingShownInFrame(blocked_frame_id_1));
 
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-
   permission_creator()->SetPermissionResult(true);
   permission_creator()->DelayHandlingForNextRequests();
 
@@ -688,9 +695,9 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest, BlockMultipleSubFrames) {
   EXPECT_EQ(permission_creator()->url_requests()[0], GURL(blocked_frame_url_1));
   EXPECT_EQ(permission_creator()->url_requests()[1], GURL(blocked_frame_url_2));
 
-  NavigationFinishedWaiter waiter1(tab, blocked_frame_id_1,
+  NavigationFinishedWaiter waiter1(web_contents(), blocked_frame_id_1,
                                    blocked_frame_url_1);
-  NavigationFinishedWaiter waiter2(tab, blocked_frame_id_2,
+  NavigationFinishedWaiter waiter2(web_contents(), blocked_frame_id_2,
                                    blocked_frame_url_2);
 
   permission_creator()->HandleDelayedRequests();
@@ -904,12 +911,6 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest,
   // Expect that the local approvals button is shown if the flag is enabled.
   EXPECT_EQ(IsLocalWebApprovalsEnabled(),
             IsLocalApprovalsButtonBeingShown(blocked_frames[0]));
-  if (!base::FeatureList::IsEnabled(
-          supervised_user::kSupervisedUserBlockInterstitialV3)) {
-    // Expect that the "Block reason" is shown if we are in interstitial
-    // version 2. The field does not exist in interstitial version 3.
-    EXPECT_TRUE(IsBlockReasonBeingShown(blocked_frames[0]));
-  }
 
   // Delay approval/denial by parent.
   permission_creator()->SetPermissionResult(true);
@@ -937,31 +938,22 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest,
   // flag is enabled.
   EXPECT_EQ(IsLocalWebApprovalsEnabled(),
             IsLocalApprovalsInsteadButtonBeingShown(blocked_frames[0]));
-  if (!base::FeatureList::IsEnabled(
-          supervised_user::kSupervisedUserBlockInterstitialV3)) {
-    // Expect that the "Block reason" is not shown if we are in interstitial
-    // version 2. The field does not exist in interstitial version 3.
-    EXPECT_FALSE(IsBlockReasonBeingShown(blocked_frames[0]));
-  }
 
-  content::WebContents* active_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  SupervisedUserNavigationObserver* navigation_observer =
-      SupervisedUserNavigationObserver::FromWebContents(active_contents);
-  ASSERT_NE(navigation_observer, nullptr);
+  ASSERT_NE(supervised_user_navigation_observer(), nullptr);
 
-  EXPECT_TRUE(
-      navigation_observer->requested_hosts_for_test().contains(kExampleHost));
+  EXPECT_TRUE(supervised_user_navigation_observer()
+                  ->requested_hosts_for_test()
+                  .contains(kExampleHost));
 
   NavigationFinishedWaiter waiter(
-      active_contents,
-      active_contents->GetPrimaryMainFrame()->GetFrameTreeNodeId(),
-      blocked_url);
+      web_contents(),
+      web_contents()->GetPrimaryMainFrame()->GetFrameTreeNodeId(), blocked_url);
   permission_creator()->HandleDelayedRequests();
   waiter.Wait();
 
-  EXPECT_FALSE(
-      navigation_observer->requested_hosts_for_test().contains(kExampleHost));
+  EXPECT_FALSE(supervised_user_navigation_observer()
+                   ->requested_hosts_for_test()
+                   .contains(kExampleHost));
 
   EXPECT_FALSE(IsInterstitialBeingShownInMainFrame(browser()));
 }
@@ -969,7 +961,7 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest,
 IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest,
                        IFramesWithSameDomainAsMainFrameAllowed) {
   supervised_user_test_util::SetWebFilterType(
-      browser()->profile(), supervised_user::WebFilterType::kCertainSites);
+      browser()->GetProfile(), supervised_user::WebFilterType::kCertainSites);
 
   base::RunLoop().RunUntilIdle();
 
@@ -988,6 +980,97 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest,
   EXPECT_EQ(blocked_frames.size(), 1u);
   EXPECT_EQ(GetBlockedFrameURL(blocked_frames[0]).GetHost(),
             "www.c.example2.com");
+}
+
+// The same-domain relaxation for subframes must be evaluated against the
+// committed document that embeds the subframe, not against the URL of a
+// pending main frame navigation (which `WebContents::GetVisibleURL()` returns
+// for browser-initiated navigations before they commit).
+IN_PROC_BROWSER_TEST_F(SupervisedUserIframeFilterTest,
+                       IFrameSameDomainCheckIgnoresPendingMainFrameNavigation) {
+  supervised_user_test_util::SetWebFilterType(
+      browser()->GetProfile(), supervised_user::WebFilterType::kCertainSites);
+
+  base::RunLoop().RunUntilIdle();
+
+  // Only `www.example.com` and `www.a.example2.com` are allowed; every other
+  // host is blocked by default. Anything that reaches the async checker is
+  // classified as allowed.
+  AllowlistHost(kExampleHost);
+  AllowlistHost("www.a.example2.com");
+  kids_management_api_mock().AllowSubsequentClassifyUrl();
+
+  GURL committed_url = embedded_test_server()->GetURL(
+      kExampleHost, "/supervised_user/simple.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), committed_url));
+  EXPECT_FALSE(IsInterstitialBeingShownInMainFrame(browser()));
+
+  // Start a browser-initiated main frame navigation to another domain and
+  // hold it before it commits. While it is pending, the visible URL reflects
+  // the pending entry, but the previously committed page still hosts (and can
+  // create) subframes.
+  GURL pending_url = embedded_test_server()->GetURL(
+      "www.a.example2.com", "/supervised_user/simple.html");
+  content::TestNavigationManager main_frame_navigation(web_contents(),
+                                                       pending_url);
+  web_contents()->GetController().LoadURL(pending_url, content::Referrer(),
+                                          ui::PAGE_TRANSITION_TYPED,
+                                          std::string());
+  ASSERT_TRUE(main_frame_navigation.WaitForRequestStart());
+  ASSERT_EQ(pending_url, web_contents()->GetVisibleURL());
+  ASSERT_EQ(committed_url, web_contents()->GetLastCommittedURL());
+
+  // A default-blocked subframe that shares a domain with the pending
+  // navigation, but not with the committed page, must be blocked.
+  GURL cross_domain_frame_url = embedded_test_server()->GetURL(
+      "www.b.example2.com", "/supervised_user/simple.html");
+  {
+    content::TestNavigationObserver observer(cross_domain_frame_url);
+    observer.WatchExistingWebContents();
+    ASSERT_TRUE(content::ExecJs(
+        web_contents(),
+        content::JsReplace("const frame = document.createElement('iframe');"
+                           "frame.src = $1;"
+                           "document.body.appendChild(frame);",
+                           cross_domain_frame_url),
+        content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+    observer.WaitForNavigationFinished();
+    EXPECT_FALSE(observer.last_navigation_succeeded());
+  }
+  // The main frame navigation must still be pending.
+  ASSERT_EQ(pending_url, web_contents()->GetVisibleURL());
+  ASSERT_EQ(committed_url, web_contents()->GetLastCommittedURL());
+
+  std::vector<content::FrameTreeNodeId> blocked_frames = GetBlockedFrames();
+  ASSERT_EQ(blocked_frames.size(), 1u);
+  EXPECT_EQ(GetBlockedFrameURL(blocked_frames[0]).GetHost(),
+            "www.b.example2.com");
+
+  // A default-blocked subframe that shares a domain with the committed page is
+  // still eligible for the same-domain relaxation while the navigation to
+  // another domain is pending.
+  GURL same_domain_frame_url = embedded_test_server()->GetURL(
+      "www.a.example.com", "/supervised_user/simple.html");
+  {
+    content::TestNavigationObserver observer(same_domain_frame_url);
+    observer.WatchExistingWebContents();
+    ASSERT_TRUE(content::ExecJs(
+        web_contents(),
+        content::JsReplace("const frame = document.createElement('iframe');"
+                           "frame.src = $1;"
+                           "document.body.appendChild(frame);",
+                           same_domain_frame_url),
+        content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+    observer.WaitForNavigationFinished();
+    EXPECT_TRUE(observer.last_navigation_succeeded());
+  }
+  EXPECT_EQ(GetBlockedFrames().size(), 1u);
+  // The main frame navigation must still be pending.
+  ASSERT_EQ(pending_url, web_contents()->GetVisibleURL());
+  ASSERT_EQ(committed_url, web_contents()->GetLastCommittedURL());
+
+  // Let the pending main frame navigation complete.
+  ASSERT_TRUE(main_frame_navigation.WaitForNavigationFinished());
 }
 
 // The switches::kHostWindowBounds commandline flag doesn't appear to work
@@ -1028,9 +1111,7 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserNarrowWidthIframeFilterTest,
             IsLocalApprovalsButtonBeingShown(blocked_frames[0]));
   // Expect that the "Details" link is no longer available for the new
   // interstitial UI.
-  EXPECT_NE(IsDetailsLinkAvailable(blocked_frames[0]),
-            base::FeatureList::IsEnabled(
-                supervised_user::kSupervisedUserBlockInterstitialV3));
+  EXPECT_FALSE(IsDetailsLinkAvailable(blocked_frames[0]));
 
   // Delay approval/denial by parent.
   permission_creator()->SetPermissionResult(true);
@@ -1060,24 +1141,21 @@ IN_PROC_BROWSER_TEST_F(SupervisedUserNarrowWidthIframeFilterTest,
   EXPECT_EQ(IsLocalWebApprovalsEnabled(),
             IsLocalApprovalsInsteadButtonBeingShown(blocked_frames[0]));
 
-  content::WebContents* active_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  SupervisedUserNavigationObserver* navigation_observer =
-      SupervisedUserNavigationObserver::FromWebContents(active_contents);
-  ASSERT_NE(navigation_observer, nullptr);
+  ASSERT_NE(supervised_user_navigation_observer(), nullptr);
 
-  EXPECT_TRUE(
-      navigation_observer->requested_hosts_for_test().contains(kExampleHost));
+  EXPECT_TRUE(supervised_user_navigation_observer()
+                  ->requested_hosts_for_test()
+                  .contains(kExampleHost));
 
   NavigationFinishedWaiter waiter(
-      active_contents,
-      active_contents->GetPrimaryMainFrame()->GetFrameTreeNodeId(),
-      blocked_url);
+      web_contents(),
+      web_contents()->GetPrimaryMainFrame()->GetFrameTreeNodeId(), blocked_url);
   permission_creator()->HandleDelayedRequests();
   waiter.Wait();
 
-  EXPECT_FALSE(
-      navigation_observer->requested_hosts_for_test().contains(kExampleHost));
+  EXPECT_FALSE(supervised_user_navigation_observer()
+                   ->requested_hosts_for_test()
+                   .contains(kExampleHost));
 
   EXPECT_FALSE(IsInterstitialBeingShownInMainFrame(browser()));
 }
@@ -1321,61 +1399,183 @@ IN_PROC_BROWSER_TEST_P(
                 supervised_user::SupervisionMixin::SignInMode::kSupervised);
 }
 
-class SupervisedUserNavigationThrottleFencedFramesTest
-    : public SupervisedUserNavigationThrottleTestBase {
- public:
-  SupervisedUserNavigationThrottleFencedFramesTest()
-      : SupervisedUserNavigationThrottleTestBase(
-            supervised_user::SupervisionMixin::SignInMode::kSupervised) {}
-  ~SupervisedUserNavigationThrottleFencedFramesTest() override = default;
-  SupervisedUserNavigationThrottleFencedFramesTest(
-      const SupervisedUserNavigationThrottleFencedFramesTest&) = delete;
 
-  SupervisedUserNavigationThrottleFencedFramesTest& operator=(
-      const SupervisedUserNavigationThrottleFencedFramesTest&) = delete;
 
-  content::test::FencedFrameTestHelper& fenced_frame_test_helper() {
-    return fenced_frame_helper_;
+
+
+struct SupervisedUserBFCacheIframeTestParam {
+  using RequestUrlAccessMethod =
+      void (supervised_user::mojom::SupervisedUserCommands::*)(
+          base::OnceCallback<void(bool)>);
+
+  std::string test_name;
+  // References either local or remote url access method, which have different
+  // function behavior but identical signatures and semantic meaning.
+  RequestUrlAccessMethod request_url_access_method;
+};
+
+// Security regression test: verifies that a blocked subframe that has been
+// placed into the Back/Forward Cache cannot drive RequestUrlAccessRemote /
+// RequestUrlAccessLocal on behalf of an unrelated, currently-active page, but
+// once restored from the Back/Forward Cache, the active frame can successfully
+// drive the request.
+class SupervisedUserBFCacheIframeTest
+    : public SupervisedUserIframeFilterTest,
+      public testing::WithParamInterface<SupervisedUserBFCacheIframeTestParam> {
+ protected:
+  SupervisedUserBFCacheIframeTest() {
+    bfcache_feature_list_.InitWithFeaturesAndParameters(
+        content::GetDefaultEnabledBackForwardCacheFeaturesForTesting(),
+        content::GetDefaultDisabledBackForwardCacheFeaturesForTesting());
   }
 
  private:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
+  base::test::ScopedFeatureList bfcache_feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(SupervisedUserNavigationThrottleFencedFramesTest,
-                       BlockFencedFrame) {
+// Tests if BFCached subframes are blocked from issuing approval requests unless
+// they are successfully restored.
+IN_PROC_BROWSER_TEST_P(SupervisedUserBFCacheIframeTest,
+                       BFCachedSubframeCantIssueApprovalRequest) {
+  // Step 1: block one iframe host, load an allowed top-level page that embeds
+  // it. The browser stores a SupervisedUserInterstitial for the subframe.
   BlockHost(kIframeHost2);
-  const GURL kInitialUrl = embedded_test_server()->GetURL(
-      kExampleHost, "/supervised_user/simple.html");
+  GURL allowed_url_with_iframes = embedded_test_server()->GetURL(
+      kExampleHost, "/supervised_user/with_iframes.html");
 
   kids_management_api_mock().AllowSubsequentClassifyUrl();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), kInitialUrl));
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), allowed_url_with_iframes));
+  ASSERT_FALSE(IsInterstitialBeingShownInMainFrame(browser()));
 
-  // Same origin fenced frame is not blocked, and therefore must be allowed.
-  const GURL kSameOriginFencedFrameUrl = embedded_test_server()->GetURL(
-      kExampleHost, "/supervised_user/fenced_frame.html");
-  content::RenderFrameHost* rfh_same_origin =
-      fenced_frame_test_helper().CreateFencedFrame(
-          web_contents()->GetPrimaryMainFrame(), kSameOriginFencedFrameUrl);
-  EXPECT_TRUE(rfh_same_origin);
+  std::vector<content::FrameTreeNodeId> blocked = GetBlockedFrames();
+  ASSERT_EQ(blocked.size(), 1u);
+  content::FrameTreeNodeId blocked_frame_id = blocked[0];
+  content::RenderFrameHost* blocked_rfh = tracker()->GetHost(blocked_frame_id);
+  ASSERT_TRUE(blocked_rfh);
+  ASSERT_TRUE(blocked_rfh->IsActive());
+  content::RenderFrameHostWrapper blocked_rfh_wrapper(blocked_rfh);
 
-  // Host1 is not blocked, and therefore must be allowed.
-  const GURL kHost1FencedFrameUrl = embedded_test_server()->GetURL(
-      kIframeHost1, "/supervised_user/fenced_frame.html");
-  content::RenderFrameHost* rfh_host1 =
-      fenced_frame_test_helper().CreateFencedFrame(
-          web_contents()->GetPrimaryMainFrame(), kHost1FencedFrameUrl);
-  EXPECT_TRUE(rfh_host1);
+  // Step 2: navigate the main frame cross-origin so the original page (and
+  // its blocked subframe) becomes eligible for BFCache.
+  GURL second_page = embedded_test_server()->GetURL(
+      kExampleHost2, "/supervised_user/simple.html");
+  kids_management_api_mock().AllowSubsequentClassifyUrl();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), second_page));
+  ASSERT_FALSE(IsInterstitialBeingShownInMainFrame(browser()));
 
-  // Host2 is blocked, and therefore should result in a interstitial being
-  // shown, which is validated by the expectation of net::Error::ERR_FAILED.
-  const GURL kHost2FencedFrameUrl = embedded_test_server()->GetURL(
-      kIframeHost2, "/supervised_user/fenced_frame.html");
-  content::RenderFrameHost* rfh_host2 =
-      fenced_frame_test_helper().CreateFencedFrame(
-          web_contents()->GetPrimaryMainFrame(), kHost2FencedFrameUrl,
-          net::Error::ERR_FAILED);
-  EXPECT_TRUE(rfh_host2);
+  // Step 3: confirm the page actually entered BFCache and the subframe RFH
+  // was *not* deleted. This validates that FrameDeleted() never fired for it.
+  ASSERT_FALSE(blocked_rfh_wrapper.IsDestroyed())
+      << "Subframe RFH was destroyed; page did not enter BFCache.";
+  ASSERT_EQ(blocked_rfh_wrapper->GetLifecycleState(),
+            content::RenderFrameHost::LifecycleState::kInBackForwardCache);
+  ASSERT_FALSE(blocked_rfh_wrapper->IsActive());
+
+  // Step 4: the interstitial entry for the BFCached subframe is still
+  // present. DidFinishNavigation() only clears the entry whose
+  // FrameTreeNodeId matches the navigating frame (the *main* frame here), so
+  // the subframe entry leaks.
+  ASSERT_TRUE(
+      supervised_user_navigation_observer()->interstitials_for_test().contains(
+          blocked_frame_id))
+      << "Interstitial map was cleared on BFCache entry; bug not reachable.";
+
+  // Step 5: simulate a compromised renderer sending RequestUrlAccessRemote()
+  // from the inactive (BFCached) frame. RenderFrameHostReceiverSet does not
+  // drop messages from BFCached RFHs, so a real renderer-controlled pipe
+  // could do exactly this. We use SetCurrentTargetFrameForTesting() to model
+  // that dispatch context without needing to actually run JS in a frozen
+  // renderer.
+  permission_creator()->SetPermissionResult(true);
+  supervised_user_navigation_observer()
+      ->receivers_for_test()
+      .SetCurrentTargetFrameForTesting(blocked_rfh_wrapper.get());
+
+  base::RunLoop run_loop;
+  bool request_issued = false;
+
+  supervised_user::mojom::SupervisedUserCommands* commands =
+      static_cast<supervised_user::mojom::SupervisedUserCommands*>(
+          supervised_user_navigation_observer());
+
+  (commands->*(GetParam().request_url_access_method))(base::BindOnce(
+      [](base::OnceClosure quit, bool* out, bool issued) {
+        *out = issued;
+        std::move(quit).Run();
+      },
+      run_loop.QuitClosure(), &request_issued));
+  run_loop.Run();
+
+  supervised_user_navigation_observer()
+      ->receivers_for_test()
+      .SetCurrentTargetFrameForTesting(nullptr);
+
+  // Request should have been rejected.
+  EXPECT_FALSE(request_issued)
+      << "Handler should have rejected the inactive-frame call.";
+  EXPECT_EQ(permission_creator()->url_requests().size(), 0u);
+  if (!permission_creator()->url_requests().empty()) {
+    EXPECT_EQ(permission_creator()->url_requests()[0].GetHost(), kIframeHost2);
+  }
+
+  // Step 6: Navigate back to the original page from BFCache.
+  ASSERT_TRUE(content::HistoryGoBack(web_contents()));
+
+  // The page and subframe are restored to active state.
+  ASSERT_FALSE(blocked_rfh_wrapper.IsDestroyed());
+  ASSERT_EQ(blocked_rfh_wrapper->GetLifecycleState(),
+            content::RenderFrameHost::LifecycleState::kActive);
+  ASSERT_TRUE(blocked_rfh_wrapper->IsActive());
+
+  // Step 7: Now that the frame is restored and active, the user can
+  // successfully re-trigger the URL approval request.
+  supervised_user_navigation_observer()
+      ->receivers_for_test()
+      .SetCurrentTargetFrameForTesting(blocked_rfh_wrapper.get());
+
+  base::RunLoop run_loop_after_restore;
+  bool request_issued_after_restore = false;
+
+  (commands->*(GetParam().request_url_access_method))(base::BindOnce(
+      [](base::OnceClosure quit, bool* out, bool issued) {
+        *out = issued;
+        std::move(quit).Run();
+      },
+      run_loop_after_restore.QuitClosure(), &request_issued_after_restore));
+  run_loop_after_restore.Run();
+
+  supervised_user_navigation_observer()
+      ->receivers_for_test()
+      .SetCurrentTargetFrameForTesting(nullptr);
+
+  EXPECT_TRUE(request_issued_after_restore)
+      << "Handler should have processed the request from the restored active "
+         "frame.";
+  if (GetParam().test_name == "RequestUrlAccessRemote") {
+    EXPECT_EQ(permission_creator()->url_requests().size(), 1u);
+    if (!permission_creator()->url_requests().empty()) {
+      EXPECT_EQ(permission_creator()->url_requests()[0].GetHost(),
+                kIframeHost2);
+    }
+  }
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SupervisedUserBFCacheIframeTest,
+    testing::Values(
+        SupervisedUserBFCacheIframeTestParam{
+            .test_name = "RequestUrlAccessRemote",
+            .request_url_access_method =
+                &supervised_user::mojom::SupervisedUserCommands::
+                    RequestUrlAccessRemote},
+        SupervisedUserBFCacheIframeTestParam{
+            .test_name = "RequestUrlAccessLocal",
+            .request_url_access_method =
+                &supervised_user::mojom::SupervisedUserCommands::
+                    RequestUrlAccessLocal}),
+    [](const testing::TestParamInfo<SupervisedUserBFCacheIframeTestParam>&
+           info) { return info.param.test_name; });
 
 }  // namespace

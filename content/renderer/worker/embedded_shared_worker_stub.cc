@@ -23,6 +23,7 @@
 #include "third_party/blink/public/mojom/browser_interface_broker.mojom.h"
 #include "third_party/blink/public/mojom/devtools/devtools_agent.mojom.h"
 #include "third_party/blink/public/mojom/renderer_preference_watcher.mojom.h"
+#include "third_party/blink/public/mojom/security_context/outside_context_csp_violation_reporter.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_object.mojom.h"
 #include "third_party/blink/public/mojom/worker/worker_content_settings_proxy.mojom.h"
 #include "third_party/blink/public/platform/child_url_loader_factory_bundle.h"
@@ -127,21 +128,21 @@ EmbeddedSharedWorkerStub::EmbeddedSharedWorkerStub(
 
   impl_ = blink::WebSharedWorker::CreateAndStart(
       token, info->url, info->options->type, info->options->credentials,
-      blink::WebString::FromUTF8(info->options->name),
+      blink::WebString::FromUtf8(info->options->name),
       blink::WebSecurityOrigin(constructor_key.origin()),
       blink::WebSecurityOrigin(origin), is_constructor_secure_context,
-      blink::WebString::FromUTF8(user_agent), ua_metadata,
+      blink::WebString::FromUtf8(user_agent), ua_metadata,
       ToWebContentSecurityPolicies(info->content_security_policies),
       FetchClientSettingsObjectFromMojomToWeb(
           info->outside_fetch_client_settings_object),
-      devtools_worker_token, std::move(content_settings),
-      std::move(browser_interface_broker), pause_on_start,
-      std::move(worker_main_script_load_params),
+      std::move(info->outside_settings_reporter), devtools_worker_token,
+      std::move(content_settings), std::move(browser_interface_broker),
+      pause_on_start, std::move(worker_main_script_load_params),
       ToWebPolicyContainer(std::move(policy_container)),
       std::move(web_worker_fetch_context), std::move(host), this, ukm_source_id,
       require_cross_site_request_for_cookies,
       std::move(coep_reporting_observer), std::move(dip_reporting_observer),
-      cross_origin_isolated);
+      cross_origin_isolated, info->permissions_policy);
 
   // If the host drops its connection, then self-destruct.
   receiver_.set_disconnect_handler(base::BindOnce(

@@ -35,7 +35,6 @@
 #include "remoting/signaling/iq_sender.h"
 #include "remoting/signaling/jingle_data_structures.h"
 #include "remoting/signaling/jingle_message_xml_converter.h"
-#include "remoting/signaling/session_config.h"
 #include "third_party/webrtc/api/candidate.h"
 
 namespace remoting::protocol {
@@ -277,25 +276,10 @@ void JingleSession::InitializeIncomingConnection(
   message_queue_->SetInitialId(initiate_message.message_id);
 
   SetState(ACCEPTING);
-
-  config_ =
-      SessionConfig::SelectCommon(initiate_message.description->config(),
-                                  session_manager_->protocol_config_.get());
-  if (!config_) {
-    Close(ErrorCode::INCOMPATIBLE_PROTOCOL,
-          base::StringPrintf("Rejecting connection from %s because no "
-                             "compatible configuration has "
-                             "been found.",
-                             peer_address_.id()),
-          FROM_HERE);
-    return;
-  }
 }
 
 void JingleSession::AcceptIncomingConnection(
     const JingleMessage& initiate_message) {
-  DCHECK(config_);
-
   ProcessIncomingPluginMessage(initiate_message);
   // Process the first authentication message.
   const JingleAuthentication& first_auth_message =
@@ -334,8 +318,7 @@ void JingleSession::ContinueAcceptIncomingConnection() {
     auth_message = authenticator_->GetNextMessage();
   }
 
-  message->description = std::make_unique<ContentDescription>(
-      CandidateSessionConfig::CreateFrom(*config_), auth_message);
+  message->description = std::make_unique<ContentDescription>(auth_message);
   SendMessage(std::move(message));
 
   // Update state.
@@ -356,11 +339,6 @@ const std::string& JingleSession::jid() {
   return peer_address_.id();
 }
 
-const SessionConfig& JingleSession::config() {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  return *config_;
-}
-
 const Authenticator& JingleSession::authenticator() const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   return *authenticator_;
@@ -371,6 +349,9 @@ void JingleSession::SetTransport(Transport* transport) {
   DCHECK(!transport_);
   DCHECK(transport);
   transport_ = transport;
+  if (state_ == AUTHENTICATED) {
+    StartTransport();
+  }
 }
 
 void JingleSession::SendTransportInfo(
@@ -780,24 +761,6 @@ bool JingleSession::InitializeConfigFromDescription(
     std::string& error_details,
     base::Location& error_location) {
   DCHECK(description);
-  config_ = SessionConfig::GetFinalConfig(description->config());
-  if (!config_) {
-    error_code = ErrorCode::INVALID_ARGUMENT;
-    error_details =
-        "Received session-accept message does not specify the session "
-        "configuration.";
-    error_location = FROM_HERE;
-    return false;
-  }
-  if (!session_manager_->protocol_config_->IsSupported(*config_)) {
-    error_code = ErrorCode::INCOMPATIBLE_PROTOCOL;
-    error_details =
-        "Received session-accept message specifies an invalid session "
-        "configuration.";
-    error_location = FROM_HERE;
-    return false;
-  }
-
   return true;
 }
 
@@ -812,6 +775,14 @@ void JingleSession::ProcessAuthenticationStep() {
     return;
   }
 
+  if (authenticator_->started()) {
+    base::WeakPtr<JingleSession> self = weak_factory_.GetWeakPtr();
+    SetState(AUTHENTICATING);
+    if (!self || !is_session_active()) {
+      return;
+    }
+  }
+
   if (authenticator_->state() == Authenticator::MESSAGE_READY) {
     auto message = std::make_unique<JingleMessage>(peer_address_, SessionInfo(),
                                                    session_id_);
@@ -821,14 +792,6 @@ void JingleSession::ProcessAuthenticationStep() {
     SendMessage(std::move(message));
   }
   DCHECK_NE(authenticator_->state(), Authenticator::MESSAGE_READY);
-
-  if (authenticator_->started()) {
-    base::WeakPtr<JingleSession> self = weak_factory_.GetWeakPtr();
-    SetState(AUTHENTICATING);
-    if (!self) {
-      return;
-    }
-  }
 
   if (authenticator_->state() == Authenticator::ACCEPTED) {
     OnAuthenticated();
@@ -841,7 +804,25 @@ void JingleSession::ProcessAuthenticationStep() {
 }
 
 void JingleSession::OnAuthenticated() {
-  transport_->Start(authenticator_.get(),
+  base::WeakPtr<JingleSession> self = weak_factory_.GetWeakPtr();
+  if (transport_) {
+    StartTransport();
+    if (!self) {
+      return;
+    }
+  }
+
+  SetState(AUTHENTICATED);
+}
+
+void JingleSession::StartTransport() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  if (transport_started_ || !transport_) {
+    return;
+  }
+  transport_started_ = true;
+
+  transport_->Start(authenticator_->GetAuthKey(),
                     base::BindRepeating(&JingleSession::SendTransportInfo,
                                         weak_factory_.GetWeakPtr()));
 
@@ -859,8 +840,6 @@ void JingleSession::OnAuthenticated() {
       return;
     }
   }
-
-  SetState(AUTHENTICATED);
 }
 
 void JingleSession::SetState(State new_state) {
@@ -919,8 +898,7 @@ void JingleSession::SendSessionInitiateMessage() {
     auth_message = authenticator_->GetNextMessage();
   }
 
-  message->description = std::make_unique<ContentDescription>(
-      session_manager_->protocol_config_->Clone(), auth_message);
+  message->description = std::make_unique<ContentDescription>(auth_message);
   SendMessage(std::move(message));
 }
 

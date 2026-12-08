@@ -5,16 +5,37 @@
 import("//build/config/android/rules.gni")
 import("//third_party/jni_zero/jni_zero.gni")
 
+source_set("logo") {
+  sources = [
+    "logo_bridge.cc",
+    "logo_bridge.h",
+  ]
+  deps = [
+    "//base",
+    "//chrome/browser/profiles",
+    "//chrome/browser/search_provider_logos",
+    "//chrome/browser/ui/android/logo:jni_headers",
+    "//components/search_provider_logos",
+    "//content/public/browser",
+    "//net",
+    "//services/network/public/cpp",
+    "//skia",
+    "//ui/gfx",
+    "//url",
+  ]
+}
+
 android_library("java") {
   srcjar_deps = [ ":jni_headers" ]
   sources = [
     "java/src/org/chromium/chrome/browser/logo/DoodleCache.java",
     "java/src/org/chromium/chrome/browser/logo/LogoBridge.java",
+    "java/src/org/chromium/chrome/browser/logo/LogoContainerView.java",
+    "java/src/org/chromium/chrome/browser/logo/LogoContainerViewBinder.java",
     "java/src/org/chromium/chrome/browser/logo/LogoCoordinator.java",
     "java/src/org/chromium/chrome/browser/logo/LogoMediator.java",
     "java/src/org/chromium/chrome/browser/logo/LogoProperties.java",
     "java/src/org/chromium/chrome/browser/logo/LogoView.java",
-    "java/src/org/chromium/chrome/browser/logo/LogoViewBinder.java",
   ]
 
   deps = [
@@ -22,19 +43,17 @@ android_library("java") {
     ":utils_java",
     "//base:base_java",
     "//build/android:build_java",
+    "//chrome/android:new_tab_page_utils_java",
     "//chrome/browser/flags:java",
     "//chrome/browser/ntp_customization:java",
-    "//chrome/browser/preferences:java",
     "//chrome/browser/profiles/android:java",
     "//chrome/browser/search_engines/android:java",
-    "//components/cached_flags:java",
     "//components/embedder_support/android:simple_factory_key_java",
     "//components/image_fetcher:java",
     "//components/search_engines/android:java",
     "//content/public/android:content_full_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/androidx:androidx_core_core_java",
-    "//third_party/gif_player:gif_player_java",
     "//third_party/jni_zero:jni_zero_java",
     "//ui/android:ui_no_recycler_view_java",
   ]
@@ -52,7 +71,7 @@ android_library("utils_java") {
   deps = [
     ":java_resources",
     "//base:base_java",
-    "//chrome/browser/flags:java",
+    "//chrome/android:new_tab_page_utils_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/androidx:androidx_core_core_java",
   ]
@@ -62,10 +81,12 @@ android_library("utils_java") {
 
 android_resources("java_resources") {
   sources = [
-    "java/res/drawable-sw600dp/ic_google_logo.xml",
     "java/res/drawable/ic_google_logo.xml",
+    "java/res/layout/logo_view_layout.xml",
+    "java/res/values-land/dimens.xml",
     "java/res/values-sw600dp/dimens.xml",
     "java/res/values/dimens.xml",
+    "java/res/values/ids.xml",
   ]
 
   deps = [ "//chrome/browser/ui/android/strings:ui_strings_grd" ]
@@ -75,10 +96,10 @@ robolectric_library("junit") {
   resources_package = "org.chromium.chrome.browser.logo"
   sources = [
     "java/src/org/chromium/chrome/browser/logo/DoodleCacheUnitTest.java",
+    "java/src/org/chromium/chrome/browser/logo/LogoContainerViewBinderUnitTest.java",
     "java/src/org/chromium/chrome/browser/logo/LogoCoordinatorUnitTest.java",
     "java/src/org/chromium/chrome/browser/logo/LogoMediatorUnitTest.java",
     "java/src/org/chromium/chrome/browser/logo/LogoUtilsUnitTest.java",
-    "java/src/org/chromium/chrome/browser/logo/LogoViewBinderUnitTest.java",
     "java/src/org/chromium/chrome/browser/logo/LogoViewTest.java",
   ]
 
@@ -90,6 +111,7 @@ robolectric_library("junit") {
     "//base:base_java_test_support_uncommon",
     "//base:base_junit_test_support",
     "//chrome/android:chrome_java",
+    "//chrome/android:new_tab_page_utils_java",
     "//chrome/browser/flags:java",
     "//chrome/browser/ntp_customization:java",
     "//chrome/browser/preferences:java",
@@ -104,8 +126,6 @@ robolectric_library("junit") {
     "//third_party/androidx:androidx_core_core_java",
     "//third_party/androidx:androidx_test_core_java",
     "//third_party/androidx:androidx_test_ext_junit_java",
-    "//third_party/androidx:androidx_test_runner_java",
-    "//third_party/gif_player:gif_player_java",
     "//third_party/jni_zero:jni_zero_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",

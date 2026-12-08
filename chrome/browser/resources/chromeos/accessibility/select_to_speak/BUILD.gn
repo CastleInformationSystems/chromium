@@ -2,7 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
 import(
     "//chrome/browser/resources/chromeos/accessibility/tools/run_jsbundler.gni")
 import("//chrome/common/features.gni")
@@ -173,7 +172,8 @@ js2gtest("select_to_speak_extjs_tests") {
     "select_to_speak_prefs_test.js",
   ]
 
-  # These are unit tests run under an extension environment to get ES6 module support.
+  # These are unit tests run under an extension environment to get ES6 module
+  # support.
   sources += [
     "select_to_speak_unittest.js",
     "tts_manager_unittest.js",
@@ -194,12 +194,13 @@ js2gtest("select_to_speak_extjs_tests") {
   # The test base classes generate C++ code with these deps.
   deps = [
     "//ash",
+    "//ash/constants",
     "//ash/keyboard/ui",
     "//base",
     "//chrome/browser/ash/accessibility",
-    "//chrome/browser/ash/crosapi",
     "//chrome/browser/ash/system_web_apps",
-    "//chrome/common",
+    "//chrome/test/base:cros_extension_js_browser_test",
+    "//extensions/common",
   ]
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
 }

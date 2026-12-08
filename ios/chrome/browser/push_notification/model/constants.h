@@ -55,7 +55,8 @@ enum class NotificationOptInAccessPoint {
   kSafetyCheck = 4,
   kFeed = 5,
   kSettings = 6,
-  kMaxValue = kSettings,
+  kPriceTrackingMagicStackPromo = 7,
+  kMaxValue = kPriceTrackingMagicStackPromo,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/ios/enums.xml)
 
@@ -302,6 +303,15 @@ extern NSString* const kOriginatingProfileNameKey;
 // that originated the remote notification. Used for mapping remote
 // notifications to the correct Profile on the device.
 extern NSString* const kOriginatingGaiaIDKey;
+
+// Key for the pre-rendered payload from Chime.
+extern NSString* const kSerializedChimePayloadKey;
+
+// Key for the target user's Gaia ID inside the Chime payload.
+extern NSString* const kChimeNotificationGaiaIDKey;
+
+// Key for the client id in the Chime payload.
+extern NSString* const kChimeNotificationClientIdKey;
 
 // Returns the string representation of the given `client_id`. This string is
 // used to store the client's push notification permission settings in the pref

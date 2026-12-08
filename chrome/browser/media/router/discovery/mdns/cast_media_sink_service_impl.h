@@ -21,6 +21,7 @@
 #include "components/media_router/common/providers/cast/channel/cast_channel_enum.h"
 #include "components/media_router/common/providers/cast/channel/cast_socket.h"
 #include "net/base/backoff_entry.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/openscreen/src/cast/common/channel/proto/cast_channel.pb.h"
 
 namespace cast_channel {
@@ -33,7 +34,15 @@ namespace media_router {
 // also observes DialMediaSinkServiceImpl for sinks to connect to (also known
 // as dual discovery). It is indirectly owned by a singleton that is never
 // freed. It may be created on any thread. All methods, unless otherwise
-// noted, must be invoked on the SequencedTaskRunner given by |task_runner_|.
+// noted, must be invoked on the SequencedTaskRunner given by `task_runner_`.
+//
+// Note that `task_runner_` is not chosen by this class: it is inherited from
+// CastSocketService, because this class opens Cast channels through it and
+// observes them as a CastSocket::Observer. Changing the sequence that
+// CastSocketService runs on therefore moves this class too.
+//
+// Dual discovery calls into DialMediaSinkServiceImpl directly rather than by
+// posting tasks, so DialMediaSinkServiceImpl must run on this same sequence.
 class CastMediaSinkServiceImpl : public MediaSinkServiceBase,
                                  public cast_channel::CastSocket::Observer,
                                  public DiscoveryNetworkMonitor::Observer,
@@ -47,8 +56,8 @@ class CastMediaSinkServiceImpl : public MediaSinkServiceBase,
   static constexpr int kMaxDialSinkFailureCount = 10;
 
   // Returns a Cast MediaSink ID from a DIAL MediaSink ID, and vice versa.
-  static MediaSink::Id GetCastSinkIdFromDial(const MediaSink::Id& dial_sink_id);
-  static MediaSink::Id GetDialSinkIdFromCast(const MediaSink::Id& cast_sink_id);
+  static MediaSink::Id GetCastSinkIdFromDial(MediaSink::IdView dial_sink_id);
+  static MediaSink::Id GetDialSinkIdFromCast(MediaSink::IdView cast_sink_id);
 
   // |callback|: Callback passed to MediaSinkServiceBase.
   // |observer|: Observer to invoke on sink updates. Can be nullptr.
@@ -214,9 +223,16 @@ class CastMediaSinkServiceImpl : public MediaSinkServiceBase,
     // Connect timeout value when opening a Cast socket.
     int connect_timeout_in_seconds = 10;
 
-    // Dynamic time out delta for connect timeout. If previous channel open
-    // operation fails, next channel open will have parameters
-    // (connect timeout + delta).
+    // Amount of idle time to wait before pinging the Cast device.
+    int ping_interval_in_seconds = 5;
+
+    // Amount of idle time to wait before disconnecting.
+    int liveness_timeout_in_seconds = 10;
+
+    // Dynamic time out delta for connect timeout and liveness timeout. If
+    // previous channel open operation with opening parameters (liveness
+    // timeout, connect timeout) fails, next channel open will have parameters
+    // (liveness timeout + delta, connect timeout + delta).
     int dynamic_timeout_delta_in_seconds = 0;
   };
 
@@ -342,7 +358,7 @@ class CastMediaSinkServiceImpl : public MediaSinkServiceBase,
   std::string current_network_id_ = DiscoveryNetworkMonitor::kNetworkIdUnknown;
 
   // Cache of known sinks by network ID.
-  std::map<std::string, std::vector<MediaSinkInternal>> sink_cache_;
+  absl::flat_hash_map<std::string, std::vector<MediaSinkInternal>> sink_cache_;
 
   CastDeviceCountMetrics metrics_;
 

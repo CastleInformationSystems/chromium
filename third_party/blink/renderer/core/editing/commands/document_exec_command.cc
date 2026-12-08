@@ -55,9 +55,10 @@ EditorCommand GetCommand(Document* document, const String& command_name) {
   if (!frame || frame->GetDocument() != document)
     return EditorCommand();
 
+  EditorCommand command =
+      frame->GetEditor().CreateCommand(command_name, EditorCommandSource::kDom);
   document->UpdateStyleAndLayoutTree();
-  return frame->GetEditor().CreateCommand(command_name,
-                                          EditorCommandSource::kDOM);
+  return command;
 }
 
 // Trusted Types requires that HTML (or Script, or script URLs) to be
@@ -82,8 +83,9 @@ String TrustedTypesCheck(Document* document,
   // We received a plain string. Most editor commands won't read the value as
   // HTML. Those commands can pass.
   DCHECK(value->IsString());
-  if (!editor_command.IsValueInterpretedAsHTML())
+  if (!editor_command.IsValueInterpretedAsHtml()) {
     return value->GetAsString();
+  }
 
   // We received plain string, and it's one of the commands of interest.
   // Run the TT check.
@@ -136,7 +138,7 @@ bool Document::execCommand(const String& command_name,
   // Postpone synchronous events, which can execute scripts and change
   // DOM tree against implementation assumption.
   EventQueueScope event_queue_scope;
-  TidyUpHTMLStructure(*this);
+  TidyUpHtmlStructure(*this);
   const EditorCommand editor_command = GetCommand(this, command_name);
 
   String checked_value =

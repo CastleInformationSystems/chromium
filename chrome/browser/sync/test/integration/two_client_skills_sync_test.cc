@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
@@ -15,7 +16,6 @@
 #include "components/skills/features.h"
 #include "components/skills/public/skill.h"
 #include "components/skills/public/skills_service.h"
-#include "components/sync/base/features.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -25,7 +25,7 @@ class SkillsMatchChecker : public StatusChangeChecker,
                            public skills::SkillsService::Observer {
  public:
   explicit SkillsMatchChecker(
-      const std::vector<skills::SkillsService*>& services)
+      const std::vector<raw_ptr<skills::SkillsService>>& services)
       : services_(services) {
     for (skills::SkillsService* service : services_) {
       CHECK(service);
@@ -42,6 +42,8 @@ class SkillsMatchChecker : public StatusChangeChecker,
                       bool is_position_changed) override {
     CheckExitCondition();
   }
+
+  bool Require1PSkillRefresh() override { return false; }
 
   // StatusChangeChecker:
   bool IsExitConditionSatisfied(std::ostream* os) override {
@@ -102,7 +104,7 @@ class SkillsMatchChecker : public StatusChangeChecker,
     return true;
   }
 
-  const std::vector<skills::SkillsService*> services_;
+  const std::vector<raw_ptr<skills::SkillsService>> services_;
   std::vector<
       std::unique_ptr<base::ScopedObservation<skills::SkillsService,
                                               skills::SkillsService::Observer>>>
@@ -114,12 +116,7 @@ class TwoClientSkillsSyncTest
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
   TwoClientSkillsSyncTest() : SyncTest(TWO_CLIENT) {
-    std::vector<base::test::FeatureRef> enabled_features = {
-        features::kSkillsEnabled};
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      enabled_features.push_back(syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-    feature_overrides_.InitWithFeatures(enabled_features, {});
+    feature_overrides_.InitAndEnableFeature(features::kSkillsEnabled);
   }
   ~TwoClientSkillsSyncTest() override = default;
 
@@ -138,8 +135,8 @@ class TwoClientSkillsSyncTest
     return GetSkillsService(index).GetSkills().size();
   }
 
-  std::vector<skills::SkillsService*> GetSkillsServices() {
-    std::vector<skills::SkillsService*> services;
+  std::vector<raw_ptr<skills::SkillsService>> GetSkillsServices() {
+    std::vector<raw_ptr<skills::SkillsService>> services;
     for (Profile* profile : GetAllProfiles()) {
       skills::SkillsService* service =
           skills::SkillsServiceFactory::GetForProfile(profile);

@@ -23,6 +23,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/repeating_test_future.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_file_util.h"
 #include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
@@ -34,9 +35,9 @@
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/download/save_package_file_picker.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
@@ -44,6 +45,7 @@
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/download/public/common/download_features.h"
 #include "components/download/public/common/download_item.h"
 #include "components/history/core/browser/download_constants.h"
 #include "components/history/core/browser/download_row.h"
@@ -66,6 +68,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/shell_dialogs/fake_select_file_dialog.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -118,9 +121,14 @@ class DownloadPersistedObserver : public DownloadHistory::Observer {
       : profile_(profile),
         filter_(filter),
         persisted_(false) {
-    DownloadCoreServiceFactory::GetForBrowserContext(profile_)
-        ->GetDownloadHistory()
-        ->AddObserver(this);
+    DownloadCoreService* service =
+        DownloadCoreServiceFactory::GetForBrowserContext(profile_);
+    if (service) {
+      service->InitializeHistory();
+      if (service->GetDownloadHistory()) {
+        service->GetDownloadHistory()->AddObserver(this);
+      }
+    }
   }
 
   DownloadPersistedObserver(const DownloadPersistedObserver&) = delete;
@@ -329,23 +337,22 @@ class SavePageBrowserTest : public InProcessBrowserTest {
     *dir = GetSaveDir().AppendASCII(prefix + "_files");
   }
 
-  WebContents* GetCurrentTab(Browser* browser) const {
+  WebContents* GetCurrentTab(BrowserWindowInterface* browser) const {
     WebContents* current_tab =
-        browser->tab_strip_model()->GetActiveWebContents();
+        browser->GetTabStripModel()->GetActiveWebContents();
     EXPECT_TRUE(current_tab);
     return current_tab;
   }
 
   // Returns true if and when there was a single download created, and its url
   // is |expected_url|.
-  bool VerifySavePackageExpectations(
-      Browser* browser,
-      const GURL& expected_url) const {
+  bool VerifySavePackageExpectations(BrowserWindowInterface* browser,
+                                     const GURL& expected_url) const {
     // Generally, there should only be one download item created
     // in all of these tests.  If it's already here, grab it; if not,
     // wait for it to show up.
     std::vector<raw_ptr<DownloadItem, VectorExperimental>> items;
-    DownloadManager* manager = browser->profile()->GetDownloadManager();
+    DownloadManager* manager = browser->GetProfile()->GetDownloadManager();
     manager->GetAllDownloads(&items);
     if (items.empty())
       DownloadItemCreatedObserver(manager).WaitForDownloadItem(&items);
@@ -367,13 +374,13 @@ class SavePageBrowserTest : public InProcessBrowserTest {
     GetDestinationPaths(prefix_for_output_files, main_file_name, output_dir,
                         save_page_type);
     DownloadPersistedObserver persisted(
-        browser()->profile(),
+        browser()->GetProfile(),
         base::BindRepeating(&DownloadStoredProperly, url, *main_file_name,
                             expected_number_of_files,
                             history::DownloadState::COMPLETE));
     base::RunLoop run_loop;
     content::SavePackageFinishedObserver observer(
-        browser()->profile()->GetDownloadManager(), run_loop.QuitClosure());
+        browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
     ASSERT_TRUE(GetCurrentTab(browser())
                     ->SavePage(*main_file_name, *output_dir, save_page_type));
 
@@ -395,7 +402,7 @@ class SavePageBrowserTest : public InProcessBrowserTest {
   // persisted.
 
   DownloadManager* GetDownloadManager() const {
-    auto* download_manager = browser()->profile()->GetDownloadManager();
+    auto* download_manager = browser()->GetProfile()->GetDownloadManager();
     EXPECT_TRUE(download_manager);
     return download_manager;
   }
@@ -407,7 +414,7 @@ class SavePageBrowserTest : public InProcessBrowserTest {
   }
 
   base::FilePath GetSaveDir() {
-    return DownloadPrefs(browser()->profile()).DownloadPath();
+    return DownloadPrefs(browser()->GetProfile()).DownloadPath();
   }
 
   // Path to directory containing test data.
@@ -486,7 +493,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, MAYBE_SaveHTMLOnlyCancel) {
   GetDestinationPaths("a", &full_file_name, &dir);
   DownloadItemCreatedObserver creation_observer(manager);
   DownloadPersistedObserver persisted(
-      browser()->profile(),
+      browser()->GetProfile(),
       base::BindRepeating(&DownloadStoredProperly, url, full_file_name, -1,
                           history::DownloadState::CANCELLED));
   // -1 to disable number of files check; we don't update after cancel, and
@@ -511,7 +518,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, MAYBE_SaveHTMLOnlyCancel) {
 
 // Test that saving an HTML file with long (i.e. > 65536 bytes) text content
 // does not crash the browser despite the renderer requiring more than one
-// "pass" to serialize the HTML content (see crash from crbug.com/1085721).
+// "pass" to serialize the HTML content (see crash from crbug.com/40693777).
 IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveHTMLWithLongTextContent) {
   GURL url =
       embedded_test_server()->GetURL("/save_page/long-text-content.html");
@@ -558,11 +565,11 @@ class DelayingDownloadManagerDelegate : public ChromeDownloadManagerDelegate {
 // Disabled on multiple platforms due to flakiness. crbug.com/41236339
 IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, DISABLED_SaveHTMLOnlyTabDestroy) {
   GURL url = NavigateToMockURL("a");
-  auto delaying_delegate =
-      std::make_unique<DelayingDownloadManagerDelegate>(browser()->profile());
+  auto delaying_delegate = std::make_unique<DelayingDownloadManagerDelegate>(
+      browser()->GetProfile());
   delaying_delegate->GetDownloadIdReceiverCallback().Run(
       download::DownloadItem::kInvalidId + 1);
-  DownloadCoreServiceFactory::GetForBrowserContext(browser()->profile())
+  DownloadCoreServiceFactory::GetForBrowserContext(browser()->GetProfile())
       ->SetDownloadManagerDelegateForTesting(std::move(delaying_delegate));
   DownloadManager* manager = GetDownloadManager();
   std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
@@ -636,18 +643,18 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveCompleteHTML) {
 IN_PROC_BROWSER_TEST_F(SavePageBrowserTest,
                        SaveDuringInitialNavigationIncognito) {
   // Open an Incognito window.
-  Browser* incognito = CreateIncognitoBrowser();  // Waits.
+  BrowserWindowInterface* incognito = CreateIncognitoBrowser();  // Waits.
   ASSERT_TRUE(incognito);
 
   // Create a download item creation waiter on that window.
   DownloadItemCreatedObserver creation_observer(
-      incognito->profile()->GetDownloadManager());
+      incognito->GetProfile()->GetDownloadManager());
 
   // Navigate, unblocking with new tab.
   GURL url = embedded_test_server()->GetURL("/save_page/b.htm");
-  NavigateToURLWithDisposition(incognito, url,
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                               ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB);
+  NavigateToURLWithDisposition(
+      incognito, url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB);
 
   // Save the page before completion.
   base::FilePath full_file_name, dir;
@@ -655,7 +662,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest,
 
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
-      incognito->profile()->GetDownloadManager(), run_loop.QuitClosure());
+      incognito->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
   ASSERT_TRUE(GetCurrentTab(incognito)->SavePage(
       full_file_name, dir, content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML));
 
@@ -683,12 +690,12 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, FileNameFromPageTitle) {
   base::FilePath dir =
       GetSaveDir().AppendASCII("Test page for saving page feature_files");
   DownloadPersistedObserver persisted(
-      browser()->profile(),
+      browser()->GetProfile(),
       base::BindRepeating(&DownloadStoredProperly, url, full_file_name, 3,
                           history::DownloadState::COMPLETE));
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
-      browser()->profile()->GetDownloadManager(), run_loop.QuitClosure());
+      browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
   ASSERT_TRUE(GetCurrentTab(browser())->SavePage(
       full_file_name, dir, content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML));
 
@@ -723,7 +730,8 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, RemoveFromList) {
   manager->GetAllDownloads(&downloads);
   ASSERT_EQ(1UL, downloads.size());
 
-  DownloadRemovedObserver removed(browser()->profile(), downloads[0]->GetId());
+  DownloadRemovedObserver removed(browser()->GetProfile(),
+                                  downloads[0]->GetId());
   downloads[0]->Remove();
   removed.WaitForRemoved();
 
@@ -753,7 +761,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, CleanFilenameFromPageTitle) {
   SavePackageFilePicker::SetShouldPromptUser(false);
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
-      browser()->profile()->GetDownloadManager(), run_loop.QuitClosure());
+      browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
   chrome::SavePage(browser());
   run_loop.Run();
 
@@ -776,7 +784,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SecurityLevelHistogram) {
 }
 
 // Tests that a page can be saved as MHTML.
-// Flaky on Windows, crbug.com/1048100
+// Flaky on Windows, crbug.com/40671774
 #if BUILDFLAG(IS_WIN)
 #define MAYBE_SavePageAsMHTML DISABLED_SavePageAsMHTML
 #else
@@ -792,7 +800,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, MAYBE_SavePageAsMHTML) {
 
   SavePackageFilePicker::SetShouldPromptUser(true);
   DownloadPersistedObserver persisted(
-      browser()->profile(),
+      browser()->GetProfile(),
       base::BindRepeating(&DownloadStoredProperly, url, full_file_name, -1,
                           history::DownloadState::COMPLETE));
 
@@ -818,7 +826,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, MAYBE_SavePageAsMHTML) {
   // Save the file as MHTML. Run until save completes.
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
-      browser()->profile()->GetDownloadManager(), run_loop.QuitClosure());
+      browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
   ASSERT_TRUE(select_file_dialog_factory->GetLastDialog()->CallFileSelected(
       full_file_name, "mhtml"));
   run_loop.Run();
@@ -871,7 +879,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest,
   EXPECT_EQ(received_params.save_type, content::SAVE_PAGE_TYPE_AS_MHTML);
 }
 
-// Flaky on Windows: https://crbug.com/1247404.
+// Flaky on Windows: https://crbug.com/40789916.
 #if BUILDFLAG(IS_WIN)
 #define MAYBE_SavePageBrowserTest_NonMHTML DISABLED_SavePageBrowserTest_NonMHTML
 #else
@@ -884,7 +892,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
-      browser()->profile()->GetDownloadManager(), run_loop.QuitClosure());
+      browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
   chrome::SavePage(browser());
   run_loop.Run();
   base::FilePath download_dir = DownloadPrefs::FromDownloadManager(
@@ -916,7 +924,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, DangerousSubresources) {
 }
 
 // Test that we don't crash when the page contains an iframe that
-// was handled as a download (http://crbug.com/42212).
+// was handled as a download (http://crbug.com/41136499).
 IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveDownloadableIFrame) {
   GURL url =
       embedded_test_server()->GetURL("/downloads/iframe-src-is-a-download.htm");
@@ -927,7 +935,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveDownloadableIFrame) {
     GURL download_url =
         embedded_test_server()->GetURL("/downloads/thisdayinhistory.xls");
     DownloadPersistedObserver persisted(
-        browser()->profile(),
+        browser()->GetProfile(),
         base::BindRepeating(&DownloadStoredProperly, download_url,
                             base::FilePath(), -1,
                             history::DownloadState::COMPLETE));
@@ -991,7 +999,9 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveUnauthorizedResource) {
 
 #if BUILDFLAG(IS_WIN)
 // Save a file and confirm that the file is correctly quarantined.
-IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveURLQuarantine) {
+// TODO(https://crbug.com/502209268): Test has started failing on win11-arm64,
+// likely after an OS update, because the file does not report as quarantined.
+IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, DISABLED_SaveURLQuarantine) {
   GURL url = embedded_test_server()->GetURL("/save_page/text.txt");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
@@ -1007,6 +1017,32 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveURLQuarantine) {
   EXPECT_TRUE(quarantine::IsFileQuarantined(full_file_name, url, GURL()));
 }
 #endif
+
+class SavePageDeferredDownloadHistoryBrowserTest : public SavePageBrowserTest {
+ public:
+  SavePageDeferredDownloadHistoryBrowserTest() {
+    feature_list_.InitAndEnableFeature(
+        download::features::kDeferredDownloadHistoryLoading);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SavePageDeferredDownloadHistoryBrowserTest,
+                       SaveHTMLOnly) {
+  GURL url = NavigateToMockURL("a");
+
+  base::FilePath full_file_name, dir;
+  SaveCurrentTab(url, content::SAVE_PAGE_TYPE_AS_ONLY_HTML, "a", 1, &dir,
+                 &full_file_name);
+  ASSERT_FALSE(HasFailure());
+
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  EXPECT_TRUE(base::PathExists(full_file_name));
+  EXPECT_FALSE(base::PathExists(dir));
+  EXPECT_TRUE(base::ContentsEqual(GetTestDirFile("a.htm"), full_file_name));
+}
 
 // Test suite that allows testing --site-per-process against cross-site frames.
 // See http://dev.chromium.org/developers/design-documents/site-isolation.
@@ -1098,7 +1134,7 @@ IN_PROC_BROWSER_TEST_F(SavePageSitePerProcessBrowserTest, SaveAsCompleteHtml) {
 }
 
 // Test for crbug.com/40438557.
-// Disabled on Mac due to excessive flakiness. https://crbug.com/1271741
+// Disabled on Mac due to excessive flakiness. https://crbug.com/40805746
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_SaveAsMHTML DISABLED_SaveAsMHTML
 #else
@@ -1194,6 +1230,48 @@ IN_PROC_BROWSER_TEST_F(SavePageSitePerProcessBrowserTest,
   EXPECT_TRUE(base::PathExists(full_file_name));
 }
 
+class SavePageSitePerProcessDeferredDownloadHistoryBrowserTest
+    : public SavePageSitePerProcessBrowserTest {
+ public:
+  SavePageSitePerProcessDeferredDownloadHistoryBrowserTest() {
+    feature_list_.InitAndEnableFeature(
+        download::features::kDeferredDownloadHistoryLoading);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SavePageSitePerProcessDeferredDownloadHistoryBrowserTest,
+                       SaveAsCompleteHtml) {
+  GURL url(
+      embedded_test_server()->GetURL("a.com", "/save_page/frames-xsite.htm"));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  base::FilePath full_file_name, dir;
+  SaveCurrentTab(url, content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML,
+                 "frames-xsite-complete-html", 5, &dir, &full_file_name);
+  ASSERT_FALSE(HasFailure());
+
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  EXPECT_TRUE(base::DirectoryExists(dir));
+  base::FilePath expected_files[] = {
+      full_file_name,
+      dir.AppendASCII("a.html"),
+      dir.AppendASCII("b.html"),
+      dir.AppendASCII("1.css"),
+      dir.AppendASCII("1.png"),
+  };
+  for (auto file_path : expected_files) {
+    EXPECT_TRUE(base::PathExists(file_path))
+        << "Does " << file_path.value() << " exist?";
+    std::optional<int64_t> actual_file_size = base::GetFileSize(file_path);
+    ASSERT_TRUE(actual_file_size.has_value());
+    EXPECT_NE(0, actual_file_size.value())
+        << "Is " << file_path.value() << " non-empty?";
+  }
+}
+
 // Test suite that verifies that the frame tree "looks" the same before
 // and after a save-page-as.
 class SavePageOriginalVsSavedComparisonTest
@@ -1259,7 +1337,7 @@ class SavePageOriginalVsSavedComparisonTest
     // See https://crbug.com/41450468.
     ASSERT_TRUE(
         ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,foo")));
-    chrome::GoBack(browser(), WindowOpenDisposition::CURRENT_TAB);
+    chrome::GoBack(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
     EXPECT_TRUE(content::WaitForLoadStop(GetCurrentTab(browser())));
     DLOG(INFO) << "Verifying test expectations after history navigation...";
     AssertExpectationsAboutCurrentTab(expected_number_of_frames_in_saved_page,
@@ -1324,10 +1402,10 @@ class SavePageOriginalVsSavedComparisonTest
           << "Verifying that \"" << expected_substring << "\" appears "
           << "exactly once in the text of web contents";
 
-      // TODO(lukasza): https://crbug.com/1070597 and https://crbug.com/1070886:
-      // Remove the extra test assertions below (and maybe also the
-      // |save_page_type| parameter) after we get a better understanding of the
-      // root cause of test flakiness.
+      // TODO(lukasza): https://crbug.com/40684650 and
+      // https://crbug.com/40684809: Remove the extra test assertions below (and
+      // maybe also the |save_page_type| parameter) after we get a better
+      // understanding of the root cause of test flakiness.
       if (expected_substring == "a.htm: 1b8aae2b-e164-462f-bd5b-98aa366205f2" &&
           save_page_type == content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML) {
         DLOG(INFO) << "Verifying that a.htm frame has fully loaded...";
@@ -1396,7 +1474,7 @@ IN_PROC_BROWSER_TEST_P(SavePageOriginalVsSavedComparisonTest, CrossSite) {
 
 // Test compares original-vs-saved for a page with <object> elements.
 // (see crbug.com/41216547).
-// crbug.com/1070886: disabled because of flakiness.
+// crbug.com/40684809: disabled because of flakiness.
 IN_PROC_BROWSER_TEST_P(SavePageOriginalVsSavedComparisonTest,
                        DISABLED_ObjectElementsViaHttp) {
   GURL url(
@@ -1566,7 +1644,7 @@ IN_PROC_BROWSER_TEST_P(SavePageOriginalVsSavedComparisonTest, BrokenImage) {
 }
 
 // Test for saving a page with a cross-site <object> element.
-// Disabled on Windows due to flakiness. crbug.com/1070597.
+// Disabled on Windows due to flakiness. crbug.com/40684650.
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 #define MAYBE_CrossSiteObject DISABLED_CrossSiteObject
 #else
@@ -1640,14 +1718,14 @@ class BlockingDownloadManagerDelegate : public ChromeDownloadManagerDelegate {
 IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveOnlyHTMLBlocked) {
   GURL url = NavigateToMockURL("a");
 
-  auto blocking_delegate =
-      std::make_unique<BlockingDownloadManagerDelegate>(browser()->profile());
+  auto blocking_delegate = std::make_unique<BlockingDownloadManagerDelegate>(
+      browser()->GetProfile());
   blocking_delegate->GetDownloadIdReceiverCallback().Run(
       download::DownloadItem::kInvalidId + 1);
-  DownloadCoreServiceFactory::GetForBrowserContext(browser()->profile())
+  DownloadCoreServiceFactory::GetForBrowserContext(browser()->GetProfile())
       ->SetDownloadManagerDelegateForTesting(std::move(blocking_delegate));
   auto* delegate = static_cast<BlockingDownloadManagerDelegate*>(
-      DownloadCoreServiceFactory::GetForBrowserContext(browser()->profile())
+      DownloadCoreServiceFactory::GetForBrowserContext(browser()->GetProfile())
           ->GetDownloadManagerDelegate());
 
   base::FilePath full_file_name, dir;
@@ -1655,7 +1733,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveOnlyHTMLBlocked) {
                       content::SAVE_PAGE_TYPE_AS_ONLY_HTML);
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
-      browser()->profile()->GetDownloadManager(), run_loop.QuitClosure());
+      browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
   ASSERT_TRUE(GetCurrentTab(browser())->SavePage(
       full_file_name, dir, content::SAVE_PAGE_TYPE_AS_ONLY_HTML));
 
@@ -1672,14 +1750,14 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveOnlyHTMLBlocked) {
 IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveCompleteHTMLBlocked) {
   GURL url = NavigateToMockURL("b");
 
-  auto blocking_delegate =
-      std::make_unique<BlockingDownloadManagerDelegate>(browser()->profile());
+  auto blocking_delegate = std::make_unique<BlockingDownloadManagerDelegate>(
+      browser()->GetProfile());
   blocking_delegate->GetDownloadIdReceiverCallback().Run(
       download::DownloadItem::kInvalidId + 1);
-  DownloadCoreServiceFactory::GetForBrowserContext(browser()->profile())
+  DownloadCoreServiceFactory::GetForBrowserContext(browser()->GetProfile())
       ->SetDownloadManagerDelegateForTesting(std::move(blocking_delegate));
   auto* delegate = static_cast<BlockingDownloadManagerDelegate*>(
-      DownloadCoreServiceFactory::GetForBrowserContext(browser()->profile())
+      DownloadCoreServiceFactory::GetForBrowserContext(browser()->GetProfile())
           ->GetDownloadManagerDelegate());
 
   base::FilePath full_file_name, dir;
@@ -1687,7 +1765,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveCompleteHTMLBlocked) {
                       content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML);
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
-      browser()->profile()->GetDownloadManager(), run_loop.QuitClosure());
+      browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
   ASSERT_TRUE(GetCurrentTab(browser())->SavePage(
       full_file_name, dir, content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML));
 
@@ -1779,5 +1857,35 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, SaveMHTMLWithDlp) {
 }
 
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+IN_PROC_BROWSER_TEST_F(SavePageBrowserTest,
+                       SavePageAsBlocksConcurrentFullscreen) {
+  NavigateToMockURL("a");
+  WebContents* web_contents = GetCurrentTab(browser());
+  auto request_fullscreen = [&]() {
+    return content::EvalJs(web_contents,
+                           "document.documentElement.requestFullscreen()"
+                           ".then(() => 'entered', () => 'rejected')");
+  };
+
+  SavePackageFilePicker::SetShouldPromptUser(true);
+  FakeSelectFileDialog::Factory* dialog_factory =
+      FakeSelectFileDialog::RegisterFactory();
+  base::ScopedClosureRunner reset_factory(
+      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+
+  base::RunLoop run_loop;
+  dialog_factory->SetOpenCallback(run_loop.QuitClosure());
+  chrome::SavePage(browser());
+  run_loop.Run();
+
+  EXPECT_EQ("rejected", request_fullscreen());
+  EXPECT_FALSE(web_contents->IsFullscreen());
+
+  ASSERT_NE(nullptr, dialog_factory->GetLastDialog());
+  dialog_factory->GetLastDialog()->CallFileSelectionCanceled();
+
+  EXPECT_EQ("entered", request_fullscreen());
+}
 
 }  // namespace

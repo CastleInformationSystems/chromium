@@ -4,9 +4,12 @@
 
 #include "chrome/browser/ui/views/web_apps/web_app_integration_test_driver.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <ios>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <ostream>
@@ -14,8 +17,8 @@
 #include <string_view>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
 #include "base/containers/extend.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
@@ -39,7 +42,9 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -51,39 +56,42 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/shell_integration.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/intent_picker_tab_helper.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/startup/startup_browser_creator.h"
 #include "chrome/browser/ui/startup/web_app_startup_utils.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/create_application_shortcut_view_test_support.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/intent_picker_bubble_view.h"
 #include "chrome/browser/ui/views/location_bar/custom_tab_bar_view.h"
-#include "chrome/browser/ui/views/location_bar/intent_chip_button.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
 #include "chrome/browser/ui/views/page_action/page_action_view.h"
+#include "chrome/browser/ui/views/page_action/test_support/page_action_test_accessor.h"
 #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
 #include "chrome/browser/ui/views/page_info/page_info_view_factory.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/ui/views/web_apps/file_handler_launch_dialog_view.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_toolbar_button_container.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/window_controls_overlay_toggle_button.h"
-#include "chrome/browser/ui/views/web_apps/sub_apps_install_dialog_controller.h"
+#include "chrome/browser/ui/views/web_apps/sub_apps/sub_apps_install_dialog_controller.h"
+#include "chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.h"
 #include "chrome/browser/ui/views/web_apps/web_app_link_capturing_test_utils.h"
 #include "chrome/browser/ui/views/web_apps/web_app_update_review_dialog.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
@@ -102,7 +110,6 @@
 #include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_install_source.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_trust_checker.h"
 #include "chrome/browser/web_applications/link_capturing_features.h"
-#include "chrome/browser/web_applications/manifest_update_manager.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/os_integration/web_app_file_handler_registration.h"
 #include "chrome/browser/web_applications/os_integration/web_app_shortcut.h"
@@ -115,15 +122,14 @@
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/browser/web_applications/test/web_app_icon_test_utils.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/browser/web_applications/test/web_app_page_waiter.h"
 #include "chrome/browser/web_applications/test/web_app_test_observers.h"
-#include "chrome/browser/web_applications/web_app_callback_app_identity.h"
 #include "chrome/browser/web_applications/web_app_command_manager.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_icon_generator.h"
-#include "chrome/browser/web_applications/web_app_install_finalizer.h"
 #include "chrome/browser/web_applications/web_app_management_type.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
@@ -135,18 +141,20 @@
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/webapps/browser/features.h"
 #include "components/webapps/browser/install_result_code.h"
 #include "components/webapps/browser/installable/installable_metrics.h"
 #include "components/webapps/browser/uninstall_result_code.h"
+#include "components/webapps/browser/web_app_url_config.h"
 #include "components/webapps/common/web_app_id.h"
 #include "components/webapps/isolated_web_apps/test_support/test_signed_web_bundle_builder.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/page_manifest_manager.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "content/public/browser/web_ui_data_source.h"
@@ -168,17 +176,21 @@
 #include "third_party/re2/src/re2/re2.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_action_data.h"
+#include "ui/base/interaction/element_tracker.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/events/test/test_event.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/test/button_test_api.h"
 #include "ui/views/test/dialog_test.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/widget/widget.h"
-#include "ui/views/widget/widget_interactive_uitest_utils.h"
+#include "ui/views/window/dialog_delegate.h"
 #include "ui/webui/resources/cr_components/app_management/app_management.mojom-forward.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
@@ -290,19 +302,27 @@ void FlushShortcutTasks() {
   }
 }
 
+// Literal types only, so the table below is constexpr and has no exit-time
+// destructor.
 struct SiteConfig {
-  std::string relative_url;
-  std::string relative_manifest_id;
-  std::string app_name;
-  std::u16string wco_not_enabled_title;
+  std::string_view relative_url;
+  std::string_view relative_manifest_id;
+  std::string_view app_name;
+  std::u16string_view wco_not_enabled_title;
   SkColor icon_color;
-  base::flat_set<std::string> alternate_titles;
-  std::string base_url;  // if not specified, use GetTestServerForSiteMode
+  std::array<std::string_view, 2> alternate_titles = {};
+  // If set, the base URL is this WebUI host instead of the test server.
+  std::string_view webui_host;
   std::optional<Site> parent_site;
   bool is_isolated = false;
 };
 
-base::flat_map<Site, SiteConfig> g_site_configs = {
+struct SiteConfigEntry {
+  Site site;
+  SiteConfig config;
+};
+
+constexpr SiteConfigEntry kSiteConfigs[] = {
     {Site::kStandalone,
      {.relative_url = "/webapps_integration/standalone/basic.html",
       .relative_manifest_id = "webapps_integration/standalone/basic.html",
@@ -358,7 +378,8 @@ base::flat_map<Site, SiteConfig> g_site_configs = {
       .relative_manifest_id = "webapps_integration/not_promotable/basic.html",
       .app_name = "Site C",
       .wco_not_enabled_title = u"Site C",
-      .icon_color = SK_ColorTRANSPARENT}},
+      .icon_color = SK_ColorTRANSPARENT,
+      .alternate_titles = {"Site C - Updated name"}}},
     {Site::kWco,
      {.relative_url = "/webapps_integration/wco/basic.html",
       .relative_manifest_id = "webapps_integration/wco/basic.html",
@@ -446,7 +467,7 @@ base::flat_map<Site, SiteConfig> g_site_configs = {
       .wco_not_enabled_title = u"Site A",
       .icon_color = SK_ColorGREEN,
       .alternate_titles = {"Site A - Updated name"},
-      .base_url = content::GetWebUIURLString("webapps_integration_tests")}},
+      .webui_host = "webapps_integration_tests"}},
     {Site::kStandaloneMigratedSuggested,
      {.relative_url =
           "/webapps_integration/standalone/migrated_suggested/basic.html",
@@ -471,69 +492,55 @@ base::flat_map<Site, SiteConfig> g_site_configs = {
       .alternate_titles = {"Site A Forced"}}},
 };
 
-SiteConfig GetSiteConfiguration(Site site) {
-  CHECK(g_site_configs.contains(site));
-  return g_site_configs.find(site)->second;
+const SiteConfig& GetSiteConfiguration(Site site) {
+  const SiteConfigEntry* entry =
+      std::ranges::find(kSiteConfigs, site, &SiteConfigEntry::site);
+  CHECK(entry != std::end(kSiteConfigs));
+  return entry->config;
 }
 
-struct DisplayConfig {
-  std::string manifest_url_param;
-};
-
-base::flat_map<Display, DisplayConfig> g_display_configs = {
-    {Display::kBrowser,
-     {.manifest_url_param = "?manifest=manifest_browser.json"}},
-    {Display::kMinimalUi,
-     {.manifest_url_param = "?manifest=manifest_minimal_ui.json"}},
-    {Display::kTabbed,
-     {.manifest_url_param = "?manifest=manifest_tabbed.json"}},
-    {Display::kStandalone, {.manifest_url_param = "?manifest=basic.json"}},
-    {Display::kWco,
-     {.manifest_url_param =
-          "?manifest=manifest_window_controls_overlay.json"}}};
-
-DisplayConfig GetDisplayUpdateConfiguration(Display display) {
-  CHECK(g_display_configs.contains(display));
-  return g_display_configs.find(display)->second;
+// The manifest URL parameters used to update an app's display mode, scope or
+// migration target.
+std::string_view GetDisplayUpdateManifestParam(Display display) {
+  switch (display) {
+    case Display::kBrowser:
+      return "?manifest=manifest_browser.json";
+    case Display::kMinimalUi:
+      return "?manifest=manifest_minimal_ui.json";
+    case Display::kTabbed:
+      return "?manifest=manifest_tabbed.json";
+    case Display::kStandalone:
+      return "?manifest=basic.json";
+    case Display::kWco:
+      return "?manifest=manifest_window_controls_overlay.json";
+  }
+  NOTREACHED();
 }
 
-struct ScopeConfig {
-  std::string manifest_url_param;
-};
-
-base::flat_map<Site, ScopeConfig> g_scope_configs = {
-    {Site::kStandalone,
-     {.manifest_url_param = "?manifest=manifest_scope_Standalone.json"}}};
-
-ScopeConfig GetScopeUpdateConfiguration(Site scope) {
-  CHECK(g_scope_configs.contains(scope));
-  return g_scope_configs.find(scope)->second;
+std::string_view GetScopeUpdateManifestParam(Site scope) {
+  CHECK(scope == Site::kStandalone);
+  return "?manifest=manifest_scope_Standalone.json";
 }
 
-struct MigrateToConfig {
-  std::string manifest_url_param;
-};
-
-base::flat_map<Site, MigrateToConfig> g_migrate_to_configs = {
-    {Site::kStandaloneMigratedSuggested,
-     {.manifest_url_param = "?manifest=manifest_migrate_suggested.json"}},
-    {Site::kStandaloneMigratedForced,
-     {.manifest_url_param = "?manifest=manifest_migrate_forced.json"}},
-};
-
-MigrateToConfig GetMigrateToConfiguration(Site site) {
-  CHECK(g_migrate_to_configs.contains(site));
-  return g_migrate_to_configs.find(site)->second;
+std::string_view GetMigrateToManifestParam(Site site) {
+  switch (site) {
+    case Site::kStandaloneMigratedSuggested:
+      return "?manifest=manifest_migrate_suggested.json";
+    case Site::kStandaloneMigratedForced:
+      return "?manifest=manifest_migrate_forced.json";
+    default:
+      NOTREACHED();
+  }
 }
 
 std::string GetRelativeSubAppPath(Site sub_app) {
-  SiteConfig sub_app_config = GetSiteConfiguration(sub_app);
+  const SiteConfig& sub_app_config = GetSiteConfiguration(sub_app);
   std::optional<Site> parent_site = sub_app_config.parent_site;
   CHECK(parent_site);
-  std::string parent_app_path =
-      GetSiteConfiguration(parent_site.value()).relative_url;
+  std::string parent_app_path(
+      GetSiteConfiguration(parent_site.value()).relative_url);
   parent_app_path.erase(parent_app_path.find_last_of("/"));
-  std::string sub_app_path = sub_app_config.relative_url;
+  std::string sub_app_path(sub_app_config.relative_url);
   sub_app_path.erase(0, parent_app_path.length());
   return sub_app_path;
 }
@@ -565,19 +572,14 @@ std::string GetFileExtension(FileExtension file_extension) {
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS)
-SiteConfig GetSiteConfigurationFromAppName(const std::string& app_name) {
-  SiteConfig config;
-  bool is_app_found = false;
-  for (auto const& [site, check_config] : g_site_configs) {
-    if (check_config.app_name == app_name ||
-        check_config.alternate_titles.contains(app_name)) {
-      config = check_config;
-      is_app_found = true;
-      break;
+const SiteConfig& GetSiteConfigurationFromAppName(const std::string& app_name) {
+  for (const SiteConfigEntry& entry : kSiteConfigs) {
+    if (entry.config.app_name == app_name ||
+        std::ranges::contains(entry.config.alternate_titles, app_name)) {
+      return entry.config;
     }
   }
-  CHECK(is_app_found) << "Could not find " << app_name;
-  return config;
+  NOTREACHED() << "Could not find " << app_name;
 }
 #endif
 
@@ -594,18 +596,18 @@ class BrowserAddedWaiter final : public BrowserCollectionObserver {
 
   // BrowserCollectionObserver
   void OnBrowserCreated(BrowserWindowInterface* browser) override {
-    browser_added_ = browser->GetBrowserForMigrationOnly();
+    browser_added_ = browser;
     browser_collection_observation_.Reset();
     // Post a task to ensure the Remove event has been dispatched to all
     // observers.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, run_loop_.QuitClosure());
   }
-  Browser* browser_added() const { return browser_added_; }
+  BrowserWindowInterface* browser_added() const { return browser_added_; }
 
  private:
   base::RunLoop run_loop_;
-  raw_ptr<Browser> browser_added_ = nullptr;
+  raw_ptr<BrowserWindowInterface> browser_added_ = nullptr;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_collection_observation_{this};
 };
@@ -702,10 +704,10 @@ class UninstallCompleteWaiter final : public BrowserCollectionObserver,
     if (app_browser != nullptr) {
       LOG(INFO) << base::StringPrintf(
           "An app browser is still open at %p: IsAttemptingToClose(): %v, "
-          "is_delete_scheduled(): %v",
+          "IsDeleteScheduled(): %v",
           app_browser,
           app_browser->capabilities()->IsAttemptingToCloseBrowser(),
-          app_browser->GetBrowserForMigrationOnly()->is_delete_scheduled());
+          app_browser->IsDeleteScheduled());
       return;
     }
 
@@ -740,9 +742,10 @@ std::optional<ProfileState> GetStateForProfile(StateSnapshot* state_snapshot,
              : std::make_optional<ProfileState>(it->second);
 }
 
-std::optional<BrowserState> GetStateForBrowser(StateSnapshot* state_snapshot,
-                                               Profile* profile,
-                                               Browser* browser) {
+std::optional<BrowserState> GetStateForBrowser(
+    StateSnapshot* state_snapshot,
+    Profile* profile,
+    BrowserWindowInterface* browser) {
   std::optional<ProfileState> profile_state =
       GetStateForProfile(state_snapshot, profile);
   if (!profile_state) {
@@ -781,27 +784,27 @@ std::optional<AppState> GetStateForAppId(StateSnapshot* state_snapshot,
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
-WebAppSettingsPageHandler CreateAppManagementPageHandler(Profile* profile) {
-  mojo::PendingReceiver<app_management::mojom::Page> page;
-  mojo::Remote<app_management::mojom::PageHandler> handler;
-  static auto delegate =
-      WebAppSettingsUI::CreateAppManagementPageHandlerDelegate(profile);
-  return WebAppSettingsPageHandler(handler.BindNewPipeAndPassReceiver(),
-                                   page.InitWithNewPipeAndPassRemote(), profile,
-                                   *delegate);
-}
-#endif
+// An app management page handler together with the delegate it keeps a
+// reference to. The delegate is declared first, so it outlives the handler.
+class AppManagementPageHandlerForTesting {
+ public:
+  explicit AppManagementPageHandlerForTesting(Profile* profile)
+      : delegate_(
+            WebAppSettingsUI::CreateAppManagementPageHandlerDelegate(profile)),
+        handler_(mojo::Remote<app_management::mojom::PageHandler>()
+                     .BindNewPipeAndPassReceiver(),
+                 mojo::PendingReceiver<app_management::mojom::Page>()
+                     .InitWithNewPipeAndPassRemote(),
+                 profile,
+                 *delegate_) {}
 
-void WaitForAndAcceptInstallDialogForSite(Site site) {
-  std::string widget_name =
-      (site == Site::kScreenshots)     ? "WebAppDetailedInstallDialog"
-      : (site == Site::kNotPromotable) ? "WebAppDiyInstallDialog"
-                                       : "WebAppSimpleInstallDialog";
-  views::NamedWidgetShownWaiter waiter(views::test::AnyWidgetTestPasskey{},
-                                       widget_name);
-  views::Widget* widget = waiter.WaitIfNeededAndGet();
-  views::test::AcceptDialog(widget);
-}
+  WebAppSettingsPageHandler* operator->() { return &handler_; }
+
+ private:
+  std::unique_ptr<AppManagementPageHandlerBase::Delegate> delegate_;
+  WebAppSettingsPageHandler handler_;
+};
+#endif
 
 // Determines whether, when attempting to load a path, we want to, instead of
 // using the regular handler, load it from a file on disk.
@@ -821,11 +824,11 @@ bool ShouldLoadResponseFromDisk(const base::FilePath& root,
 
 void LoadFileFromDisk(const base::FilePath& path,
                       content::WebUIDataSource::GotDataCallback callback) {
-  std::string result;
-  CHECK(base::ReadFileToString(path, &result));
+  std::optional<std::vector<uint8_t>> result = base::ReadFileToBytes(path);
+  CHECK(result.has_value());
 
   std::move(callback).Run(
-      new base::RefCountedBytes(base::as_byte_span(result)));
+      base::MakeRefCounted<base::RefCountedBytes>(std::move(result.value())));
 }
 
 void LoadResponseFromDisk(const base::FilePath& root,
@@ -841,10 +844,14 @@ void LoadResponseFromDisk(const base::FilePath& root,
 // or not in the web app window, passed in via `should_expect_expanded`.
 class MenuButtonUpdateListener {
  public:
-  MenuButtonUpdateListener(Browser& app_browser, bool should_expect_expanded) {
-    BrowserView& browser_view = app_browser.GetBrowserView();
+  MenuButtonUpdateListener(BrowserWindowInterface& app_browser,
+                           bool should_expect_expanded) {
+    BrowserView* browser_view =
+        BrowserView::GetBrowserViewForBrowser(&app_browser);
     WebAppMenuButton* menu_button = views::AsViewClass<WebAppMenuButton>(
-        browser_view.toolbar_button_provider()->GetAppMenuButton());
+        views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+            kToolbarAppMenuButtonElementId,
+            views::ElementTrackerViews::GetContextForView(browser_view)));
     if (menu_button->IsLabelPresentAndVisible() == should_expect_expanded) {
       return;
     }
@@ -868,10 +875,31 @@ class MenuButtonUpdateListener {
   base::test::TestFuture<void> menu_update_future_;
 };
 
+// Returns true if any browser window uses an off-the-record profile related
+// to `profile`. Inlined from the previous chrome::IsOffTheRecordBrowserInUse
+// helper in chrome/browser/ui/browser_finder.h.
+bool IsOffTheRecordBrowserInUse(Profile* profile) {
+  if (!profile) {
+    return false;
+  }
+
+  bool off_the_record_in_use = false;
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [&](BrowserWindowInterface* browser) {
+        Profile* window_profile = browser->GetProfile();
+        if (window_profile && window_profile->IsSameOrParent(profile) &&
+            window_profile->IsOffTheRecord()) {
+          off_the_record_in_use = true;
+        }
+        return !off_the_record_in_use;
+      });
+  return off_the_record_in_use;
+}
+
 }  // anonymous namespace
 
 BrowserState::BrowserState(
-    Browser* browser_ptr,
+    BrowserWindowInterface* browser_ptr,
     base::flat_map<content::WebContents*, TabState> tab_state,
     content::WebContents* active_web_contents,
     const webapps::AppId& app_id,
@@ -921,8 +949,9 @@ bool AppState::operator==(const AppState& other) const {
          is_shortcut_created == other.is_shortcut_created;
 }
 
-ProfileState::ProfileState(base::flat_map<Browser*, BrowserState> browser_state,
-                           base::flat_map<webapps::AppId, AppState> app_state)
+ProfileState::ProfileState(
+    base::flat_map<BrowserWindowInterface*, BrowserState> browser_state,
+    base::flat_map<webapps::AppId, AppState> app_state)
     : browsers(std::move(browser_state)), apps(std::move(app_state)) {}
 ProfileState::~ProfileState() = default;
 ProfileState::ProfileState(const ProfileState&) = default;
@@ -980,8 +1009,10 @@ std::ostream& operator<<(std::ostream& os, const StateSnapshot& snapshot) {
       app_dict.Set("name", app.name);
       app_dict.Set("effective_display_mode",
                    static_cast<int>(app.effective_display_mode));
-      app_dict.Set("user_display_mode",
-                   static_cast<int>(app.effective_display_mode));
+      if (app.user_display_mode.has_value()) {
+        app_dict.Set("user_display_mode",
+                     static_cast<int>(app.user_display_mode.value()));
+      }
       app_dict.Set("manifest_launcher_icon_filename",
                    app.manifest_launcher_icon_filename);
       app_dict.Set("install_state", app.install_state);
@@ -1021,10 +1052,10 @@ void WebAppIntegrationTestDriver::SetUpOnMainThread() {
   // Add chrome://webapps_integration_tests/ date source.
   auto root_path = base::PathService::CheckedGet(chrome::DIR_TEST_DATA);
   content::WebUIDataSource* data_source =
-      content::WebUIDataSource::CreateAndAdd(browser()->profile(),
+      content::WebUIDataSource::CreateAndAdd(browser()->GetProfile(),
                                              "webapps_integration_tests");
   valid_chrome_url_for_webapps_registration_ =
-      AddValidWebAppChromeUrlHostForTesting("webapps_integration_tests");
+      webapps::AddValidChromeUrlHostForTesting("webapps_integration_tests");
   data_source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::DefaultSrc,
       "default-src * 'unsafe-eval' 'unsafe-inline'; ");
@@ -1037,7 +1068,7 @@ void WebAppIntegrationTestDriver::SetUpOnMainThread() {
       base::BindRepeating(LoadResponseFromDisk, root_path));
 
   web_app::test::WaitUntilReady(
-      web_app::WebAppProvider::GetForTest(browser()->profile()));
+      web_app::WebAppProvider::GetForTest(browser()->GetProfile()));
 }
 
 void WebAppIntegrationTestDriver::TearDownOnMainThread() {
@@ -1106,6 +1137,41 @@ void WebAppIntegrationTestDriver::TearDownOnMainThread() {
   override_registration_.reset();
 
   LOG(INFO) << "TearDownOnMainThread: Complete.";
+}
+
+void WebAppIntegrationTestDriver::WaitForAndAcceptInstallDialogForSite(
+    Site site) {
+  if (base::FeatureList::IsEnabled(features::kWebAppInstallDialog)) {
+    views::NamedWidgetShownWaiter waiter(views::test::AnyWidgetTestPasskey{},
+                                         "WebAppInstallFlowDialog");
+    views::Widget* widget = waiter.WaitIfNeededAndGet();
+    ASSERT_TRUE(widget != nullptr);
+    views::test::WidgetDestroyedWaiter destroyed_waiter(widget);
+    views::DialogDelegate* dialog_delegate =
+        widget->widget_delegate()->AsDialogDelegate();
+    ASSERT_TRUE(dialog_delegate != nullptr);
+    // Install or move to install options.
+    dialog_delegate->AcceptDialog();
+    // Accept options if they are shown to install (we don't show on Linux)
+    if (ui::ElementTracker::GetElementTracker()->GetElementInAnyContext(
+            WebAppInstallFlowDialogDelegate::kOptionsViewId)) {
+      dialog_delegate->AcceptDialog();
+    }
+    // Wait for the install to finish happening.
+    provider()->command_manager().AwaitAllCommandsCompleteForTesting();
+    // Finally, accept the last view, which should launch the app.
+    dialog_delegate->AcceptDialog();
+    destroyed_waiter.Wait();
+  } else {
+    std::string widget_name =
+        (site == Site::kScreenshots)     ? "WebAppDetailedInstallDialog"
+        : (site == Site::kNotPromotable) ? "WebAppDiyInstallDialog"
+                                         : "WebAppSimpleInstallDialog";
+    views::NamedWidgetShownWaiter waiter(views::test::AnyWidgetTestPasskey{},
+                                         widget_name);
+    views::Widget* widget = waiter.WaitIfNeededAndGet();
+    views::test::AcceptDialog(widget);
+  }
 }
 
 void WebAppIntegrationTestDriver::OnWidgetShown(views::Widget* widget) {
@@ -1238,7 +1304,7 @@ void WebAppIntegrationTestDriver::ClosePwa() {
 
   ui_test_utils::BrowserDestroyedObserver browser_destroyed_observer(
       app_browser());
-  app_browser()->window()->Close();
+  app_browser()->GetWindow()->Close();
   browser_destroyed_observer.Wait();
   app_browser_ = nullptr;
 
@@ -1264,8 +1330,8 @@ void WebAppIntegrationTestDriver::DisableRunOnOsLoginFromAppSettings(
   ASSERT_TRUE(provider()->registrar_unsafe().GetAppById(app_id))
       << "No app installed for site: " << static_cast<int>(site);
 #if !BUILDFLAG(IS_CHROMEOS)
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile());
-  app_management_page_handler.SetRunOnOsLoginMode(
+  AppManagementPageHandlerForTesting app_management_page_handler(profile());
+  app_management_page_handler->SetRunOnOsLoginMode(
       app_id, apps::RunOnOsLoginMode::kNotRun);
 #endif
   AfterStateChangeAction();
@@ -1281,7 +1347,7 @@ void WebAppIntegrationTestDriver::DisableRunOnOsLoginFromAppHome(Site site) {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -1299,8 +1365,8 @@ void WebAppIntegrationTestDriver::EnableRunOnOsLoginFromAppSettings(Site site) {
   ASSERT_TRUE(provider()->registrar_unsafe().GetAppById(app_id))
       << "No app installed for site: " << static_cast<int>(site);
 #if !BUILDFLAG(IS_CHROMEOS)
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile());
-  app_management_page_handler.SetRunOnOsLoginMode(
+  AppManagementPageHandlerForTesting app_management_page_handler(profile());
+  app_management_page_handler->SetRunOnOsLoginMode(
       app_id, apps::RunOnOsLoginMode::kWindowed);
 #endif
   AfterStateChangeAction();
@@ -1316,7 +1382,7 @@ void WebAppIntegrationTestDriver::EnableRunOnOsLoginFromAppHome(Site site) {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -1330,10 +1396,8 @@ void WebAppIntegrationTestDriver::EnterFullScreenApp() {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
-  FullscreenController* fullscreen_controller = app_browser()
-                                                    ->GetFeatures()
-                                                    .exclusive_access_manager()
-                                                    ->fullscreen_controller();
+  FullscreenController* fullscreen_controller =
+      ExclusiveAccessManager::From(app_browser())->fullscreen_controller();
   ASSERT_FALSE(fullscreen_controller->IsFullscreenForBrowser());
   ui_test_utils::ToggleFullscreenModeAndWait(app_browser());
   ASSERT_TRUE(fullscreen_controller->IsFullscreenForBrowser());
@@ -1344,10 +1408,8 @@ void WebAppIntegrationTestDriver::ExitFullScreenApp() {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
-  FullscreenController* fullscreen_controller = app_browser()
-                                                    ->GetFeatures()
-                                                    .exclusive_access_manager()
-                                                    ->fullscreen_controller();
+  FullscreenController* fullscreen_controller =
+      ExclusiveAccessManager::From(app_browser())->fullscreen_controller();
   ASSERT_TRUE(fullscreen_controller->IsFullscreenForBrowser());
   ui_test_utils::ToggleFullscreenModeAndWait(app_browser());
   ASSERT_FALSE(fullscreen_controller->IsFullscreenForBrowser());
@@ -1378,17 +1440,30 @@ void WebAppIntegrationTestDriver::CreateShortcut(Site site,
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
+  if (open_in_window && browser()->GetTabStripModel()->count() == 1) {
+    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+        browser(), GURL(url::kAboutBlankURL),
+        ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  }
   MaybeNavigateTabbedBrowserInScope(site);
 
-  SetAutoAcceptWebAppDialogForTesting(
-      /*auto_accept=*/true,
-      /*auto_open_in_window=*/open_in_window);
   WebAppTestInstallWithOsHooksObserver observer(profile());
   observer.BeginListening();
   BrowserAddedWaiter browser_added_waiter;
-  CHECK(chrome::ExecuteCommand(browser(), IDC_CREATE_SHORTCUT));
-  active_app_id_ = observer.Wait();
-  SetAutoAcceptWebAppDialogForTesting(false, false);
+  {
+    std::optional<base::AutoReset<CreateShortcutDialogCheckState>> auto_check;
+    if (open_in_window) {
+      auto_check.emplace(
+          SetCreateShortcutDialogCheckStateForTesting(  // IN-TEST
+              CreateShortcutDialogCheckState::kChecked));
+    }
+    base::AutoReset<InstallDialogTestResponse> auto_accept =
+        SetPwaInstallationAutoRespondForTesting(  // IN-TEST
+            InstallDialogTestResponse::kAcceptAndLaunch);
+    CHECK(chrome::ExecuteCommand(browser(), IDC_CREATE_SHORTCUT));
+    active_app_id_ = observer.Wait();
+  }
   if (open_in_window) {
     browser_added_waiter.Wait();
     app_browser_ = browser_added_waiter.browser_added();
@@ -1403,12 +1478,23 @@ void WebAppIntegrationTestDriver::InstallMenuOption(Site site) {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
+  // Ensure the tabbed browser retains an about:blank tab when the active tab is
+  // reparented into the new app window, avoiding a costly chrome://newtab/ load
+  // triggered by ReparentWebContentsIntoAppBrowser when tab count is 1.
+  if (browser()->GetTabStripModel()->count() == 1) {
+    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+        browser(), GURL(url::kAboutBlankURL),
+        ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  }
   MaybeNavigateTabbedBrowserInScope(site);
   BrowserAddedWaiter browser_added_waiter;
   WebAppTestInstallWithOsHooksObserver install_observer(profile());
   install_observer.BeginListening();
-  auto dont_close_bubble_on_deactivate =
-      web_app::SetDontCloseOnDeactivateForTesting();
+  base::AutoReset<web_app::InstallDialogDeactivateAction>
+      dont_close_bubble_on_deactivate =
+          web_app::SetPwaInstallationDialogDeactivateActionForTesting(
+              web_app::InstallDialogDeactivateAction::kKeepOpen);
 
   CHECK(chrome::ExecuteCommand(browser(), IDC_INSTALL_PWA));
 
@@ -1432,7 +1518,7 @@ void WebAppIntegrationTestDriver::InstallLocally(Site site) {
       << "No app installed for site: " << static_cast<int>(site);
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -1450,6 +1536,15 @@ void WebAppIntegrationTestDriver::InstallOmniboxIcon(InstallableSite site) {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
+  // Ensure the tabbed browser retains an about:blank tab when the active tab is
+  // reparented into the new app window, avoiding a costly chrome://newtab/ load
+  // triggered by ReparentWebContentsIntoAppBrowser when tab count is 1.
+  if (browser()->GetTabStripModel()->count() == 1) {
+    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+        browser(), GURL(url::kAboutBlankURL),
+        ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  }
   MaybeNavigateTabbedBrowserInScope(InstallableSiteToSite(site));
 
   auto* app_banner_manager =
@@ -1466,27 +1561,20 @@ void WebAppIntegrationTestDriver::InstallOmniboxIcon(InstallableSite site) {
         run_loop.Quit();
       }));
 
-  auto dont_close_bubble_on_deactivate =
-      web_app::SetDontCloseOnDeactivateForTesting();
+  base::AutoReset<web_app::InstallDialogDeactivateAction>
+      dont_close_bubble_on_deactivate =
+          web_app::SetPwaInstallationDialogDeactivateActionForTesting(
+              web_app::InstallDialogDeactivateAction::kKeepOpen);
 
   BrowserAddedWaiter browser_added_waiter;
-  views::test::PropertyWaiter(
-      base::BindRepeating(&views::View::GetVisible,
-                          base::Unretained(pwa_install_view())),
-      /*expected_value=*/true)
-      .Wait();
-  ASSERT_TRUE(pwa_install_view()->GetVisible());
+  ASSERT_TRUE(
+      base::test::RunUntil([this]() { return IsPwaInstallIconVisible(); }));
   WebAppTestInstallWithOsHooksObserver install_observer(profile());
   install_observer.BeginListening();
-  if (IsPageActionMigrated(PageActionIconType::kPwaInstall)) {
-    actions::ActionManager::Get()
-        .FindAction(kActionInstallPwa,
-                    browser()->GetActions()->root_action_item())
-        ->InvokeAction();
-  } else {
-    browser()->window()->ExecutePageActionIconForTesting(
-        PageActionIconType::kPwaInstall);
-  }
+  actions::ActionManager::Get()
+      .FindAction(kActionInstallPwa,
+                  BrowserActions::From(browser())->root_action_item())
+      ->InvokeAction();
 
   WaitForAndAcceptInstallDialogForSite(InstallableSiteToSite(site));
 
@@ -1591,7 +1679,7 @@ void WebAppIntegrationTestDriver::InstallIsolatedApp(Site site) {
   }
 
   LaunchWebAppBrowserAndWait(profile(), app_id,
-                             WindowOpenDisposition::NEW_WINDOW);
+                             ui::mojom::WindowOpenDisposition::kNewWindow);
   active_app_id_ = app_id;
   AfterStateChangeAction();
 }
@@ -1618,24 +1706,23 @@ void WebAppIntegrationTestDriver::InstallSubApp(
 
   std::string sub_url = GetRelativeSubAppPath(sub_app);
 
-  // The argument of add() is a dictionary-valued dictionary:
-  // { $manifest_id : {'installURL' : $installURL} }
-  // In our case, both $manifest_id and $installURL are sub_url.
-  base::DictValue inner_dict;
-  inner_dict.Set("installURL", sub_url);
-  base::DictValue outer_dict;
-  outer_dict.Set(sub_url, std::move(inner_dict));
+  base::ListValue install_urls;
+  install_urls.Append(sub_url);
 
   std::string script =
-      content::JsReplace("navigator.subApps.add($1)", std::move(outer_dict));
+      content::JsReplace("window.subApps.add($1)", std::move(install_urls));
   const content::EvalJsResult add_result =
       content::EvalJs(web_contents, script);
 
   if (option == SubAppInstallDialogOptions::kUserDeny) {
     EXPECT_FALSE(add_result.is_ok());
   } else {
+    base::DictValue expected_installed;
+    expected_installed.Set(sub_url, sub_url);
+
     base::DictValue expected_output;
-    expected_output.Set(sub_url, "success");
+    expected_output.Set("installedApps", std::move(expected_installed));
+    expected_output.Set("failedApps", base::DictValue());
     EXPECT_EQ(expected_output, add_result);
   }
 
@@ -1653,11 +1740,14 @@ void WebAppIntegrationTestDriver::RemoveSubApp(Site parent_app, Site sub_app) {
   std::string sub_url = GetRelativeSubAppPath(sub_app);
 
   const content::EvalJsResult remove_result = content::EvalJs(
-      web_contents,
-      content::JsReplace("navigator.subApps.remove([$1])", sub_url));
+      web_contents, content::JsReplace("window.subApps.remove([$1])", sub_url));
+
+  base::ListValue expected_removed;
+  expected_removed.Append(sub_url);
 
   base::DictValue expected_output;
-  expected_output.Set(sub_url, "success");
+  expected_output.Set("removedApps", std::move(expected_removed));
+  expected_output.Set("failedApps", base::DictValue());
   EXPECT_EQ(expected_output, remove_result);
 
   AfterStateChangeAction();
@@ -1673,7 +1763,8 @@ void WebAppIntegrationTestDriver::EnableWindowControlsOverlay(Site site) {
   ASSERT_FALSE(app_view->IsWindowControlsOverlayEnabled());
   content::TitleWatcher title_watcher(
       app_view->GetActiveWebContents(),
-      GetSiteConfiguration(site).wco_not_enabled_title + u": WCO Enabled");
+      base::StrCat({GetSiteConfiguration(site).wco_not_enabled_title,
+                    u": WCO Enabled"}));
   base::test::TestFuture<void> future;
   app_view->ToggleWindowControlsOverlayEnabled(future.GetCallback());
   EXPECT_TRUE(future.Wait());
@@ -1692,7 +1783,7 @@ void WebAppIntegrationTestDriver::DisableWindowControlsOverlay(Site site) {
   ASSERT_TRUE(app_view->IsWindowControlsOverlayEnabled());
   content::TitleWatcher title_watcher(
       app_view->GetActiveWebContents(),
-      GetSiteConfiguration(site).wco_not_enabled_title);
+      std::u16string(GetSiteConfiguration(site).wco_not_enabled_title));
   base::test::TestFuture<void> future;
   app_view->ToggleWindowControlsOverlayEnabled(future.GetCallback());
   EXPECT_TRUE(future.Wait());
@@ -1756,6 +1847,8 @@ void WebAppIntegrationTestDriver::LaunchFileExpectDialog(
     return;
   }
   webapps::AppId app_id = GetAppIdBySiteMode(site);
+  const bool is_open_in_app_browser = provider()->registrar_unsafe().AppMatches(
+      app_id, WebAppFilter::OpensInDedicatedWindow());
   views::NamedWidgetShownWaiter waiter(views::test::AnyWidgetTestPasskey{},
                                        "FileHandlerLaunchDialogView");
   FileHandlerLaunchDialogView::SetDefaultRememberSelectionForTesting(
@@ -1763,6 +1856,7 @@ void WebAppIntegrationTestDriver::LaunchFileExpectDialog(
 
   base::RunLoop run_loop;
   BrowserAddedWaiter browser_added_waiter;
+  ui_test_utils::AllBrowserTabAddedWaiter tab_added_waiter;
 #if BUILDFLAG(IS_MAC)
   apps::SetMacShimStartupDoneCallbackForTesting(run_loop.QuitClosure());
 #else
@@ -1792,11 +1886,30 @@ void WebAppIntegrationTestDriver::LaunchFileExpectDialog(
 
   // TODO(cliffordcheng): Wait for multiple browsers and
   //                      support multiple client file handling.
-  if (provider()->registrar_unsafe().AppMatches(
-          app_id, WebAppFilter::OpensInDedicatedWindow()) &&
-      allow_deny != AllowDenyOptions::kDeny) {
-    browser_added_waiter.Wait();
-    app_browser_ = browser_added_waiter.browser_added();
+  if (allow_deny != AllowDenyOptions::kDeny) {
+    content::WebContents* target_contents = nullptr;
+    if (is_open_in_app_browser) {
+      browser_added_waiter.Wait();
+      app_browser_ = browser_added_waiter.browser_added();
+      active_app_id_ = app_id;
+      target_contents =
+          app_browser_->GetTabStripModel()->GetActiveWebContents();
+    } else {
+      target_contents = tab_added_waiter.Wait();
+    }
+    ASSERT_TRUE(target_contents);
+
+    base::flat_set<GURL> valid_urls = {
+        delegate_->EmbeddedTestServer()->GetURL(
+            "/webapps_integration/file_handler/bar_handler.html"),
+        delegate_->EmbeddedTestServer()->GetURL(
+            "/webapps_integration/file_handler/foo_handler.html")
+
+    };
+    ASSERT_TRUE(test::WebAppPageWaiter(target_contents)
+                    .ExpectAnyUrl(valid_urls)
+                    .ManifestOrLoadedNoManifest()
+                    .WaitAndFlushCommands());
   }
 
   AfterStateChangeAction();
@@ -1809,8 +1922,11 @@ void WebAppIntegrationTestDriver::LaunchFileExpectNoDialog(
     return;
   }
   webapps::AppId app_id = GetAppIdBySiteMode(site);
+  const bool is_open_in_app_browser = provider()->registrar_unsafe().AppMatches(
+      app_id, WebAppFilter::OpensInDedicatedWindow());
   base::RunLoop run_loop;
   BrowserAddedWaiter browser_added_waiter;
+  ui_test_utils::AllBrowserTabAddedWaiter tab_added_waiter;
 #if BUILDFLAG(IS_MAC)
   apps::SetMacShimStartupDoneCallbackForTesting(run_loop.QuitClosure());
 #else
@@ -1827,11 +1943,35 @@ void WebAppIntegrationTestDriver::LaunchFileExpectNoDialog(
 
   // TODO(cliffordcheng): Wait for multiple browsers and
   //                      support multiple client file handling.
-  if (provider()->registrar_unsafe().AppMatches(
-          app_id, WebAppFilter::OpensInDedicatedWindow())) {
+  content::WebContents* target_contents = nullptr;
+  if (is_open_in_app_browser) {
     browser_added_waiter.Wait();
     app_browser_ = browser_added_waiter.browser_added();
+    active_app_id_ = app_id;
+    target_contents = app_browser_->GetTabStripModel()->GetActiveWebContents();
+  } else {
+    target_contents = tab_added_waiter.Wait();
   }
+  ASSERT_TRUE(target_contents);
+  bool is_denied = site_remember_deny_open_file_.contains(site);
+  std::string expected_fallback_path(GetSiteConfiguration(site).relative_url);
+
+  base::flat_set<GURL> valid_urls;
+  if (is_denied) {
+    valid_urls = {
+        delegate_->EmbeddedTestServer()->GetURL(expected_fallback_path)};
+  } else {
+    valid_urls = {delegate_->EmbeddedTestServer()->GetURL(
+                      "/webapps_integration/file_handler/bar_handler.html"),
+                  delegate_->EmbeddedTestServer()->GetURL(
+                      "/webapps_integration/file_handler/foo_handler.html")
+
+    };
+  }
+  ASSERT_TRUE(test::WebAppPageWaiter(target_contents)
+                  .ExpectAnyUrl(valid_urls)
+                  .ManifestOrLoadedNoManifest()
+                  .WaitAndFlushCommands());
 
   AfterStateChangeAction();
 }
@@ -1860,7 +2000,7 @@ void WebAppIntegrationTestDriver::LaunchFromChromeApps(Site site) {
 #else
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   webapps::AppHomePageHandler app_home_page_handler =
@@ -1908,9 +2048,9 @@ void WebAppIntegrationTestDriver::LaunchFromLaunchIcon(Site site) {
   browser_added_waiter.Wait();
   app_browser_ = browser_added_waiter.browser_added();
   ASSERT_TRUE(app_browser_);
-  ASSERT_TRUE(app_browser_->is_type_app());
+  ASSERT_EQ(app_browser_->GetType(), BrowserWindowInterface::Type::TYPE_APP);
   ASSERT_TRUE(AppBrowserController::IsForWebApp(app_browser_, app_id));
-  active_app_id_ = app_browser()->app_controller()->app_id();
+  active_app_id_ = web_app::AppBrowserController::From(app_browser())->app_id();
 
 #if !BUILDFLAG(IS_CHROMEOS)
   // In certain tests where window controls overlay is being tested, if the app
@@ -1919,7 +2059,7 @@ void WebAppIntegrationTestDriver::LaunchFromLaunchIcon(Site site) {
   // using the integration testing framework do not interact with that UI, close
   // it to prevent WCO related tests from flaking.
   apps::EnableLinkCapturingInfoBarDelegate::RemoveInfoBar(
-      app_browser_->tab_strip_model()->GetActiveWebContents());
+      app_browser_->GetTabStripModel()->GetActiveWebContents());
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
   AfterStateChangeAction();
@@ -1943,7 +2083,8 @@ void WebAppIntegrationTestDriver::LaunchFromMenuOption(Site site) {
   active_app_id_ = app_id;
 
   ASSERT_TRUE(AppBrowserController::IsForWebApp(app_browser(), active_app_id_));
-  EXPECT_EQ(app_browser()->app_controller()->app_id(), app_id);
+  EXPECT_EQ(web_app::AppBrowserController::From(app_browser())->app_id(),
+            app_id);
   AfterStateChangeAction();
 }
 
@@ -1971,8 +2112,7 @@ void WebAppIntegrationTestDriver::LaunchFromPlatformShortcut(Site site) {
     // If there already is an open app browser for this app the launch is not
     // expected to open a new one, so only wait for a new browser to be added
     // if there wasn't an open one already.
-    BrowserWindowInterface* bwi = GetAppBrowserForAppId(profile(), app_id);
-    app_browser_ = bwi ? bwi->GetBrowserForMigrationOnly() : nullptr;
+    app_browser_ = GetAppBrowserForAppId(profile(), app_id);
     bool had_open_browsers = false;
     for (auto* profile : GetAllProfiles()) {
       auto* provider = GetProviderForProfile(profile);
@@ -2017,6 +2157,8 @@ void WebAppIntegrationTestDriver::LaunchFromPlatformShortcut(Site site) {
     run_loop.Run();
   }
 #else
+  GURL launch_url = provider()->registrar_unsafe().GetAppLaunchUrl(app_id);
+  content::WebContents* web_contents = nullptr;
   if (is_open_in_app_browser) {
     BrowserAddedWaiter browser_added_waiter;
     LaunchAppStartupBrowserCreator(app_id);
@@ -2024,9 +2166,16 @@ void WebAppIntegrationTestDriver::LaunchFromPlatformShortcut(Site site) {
     app_browser_ = browser_added_waiter.browser_added();
     active_app_id_ = app_id;
     EXPECT_TRUE(AppBrowserController::IsForWebApp(app_browser(), app_id));
+    web_contents = app_browser_->GetTabStripModel()->GetActiveWebContents();
   } else {
+    ui_test_utils::AllBrowserTabAddedWaiter tab_added_waiter;
     LaunchAppStartupBrowserCreator(app_id);
+    web_contents = tab_added_waiter.Wait();
   }
+  CHECK(web_contents);
+  test::WebAppPageWaiter waiter(web_contents);
+  waiter.ExpectUrl(launch_url).ManifestOrLoadedNoManifest();
+  ASSERT_TRUE(waiter.WaitAndFlushCommands());
 #endif
   AfterStateChangeAction();
 #endif
@@ -2049,6 +2198,10 @@ void WebAppIntegrationTestDriver::LaunchFromAppShimFallback(Site site) {
   command_line.AppendSwitchASCII(switches::kTestType, "browser");
   command_line.AppendSwitchASCII(switches::kProfileDirectory, "");
 
+  ui_test_utils::AllBrowserTabAddedWaiter tab_added_waiter;
+  GURL launch_url = provider()->registrar_unsafe().GetAppLaunchUrl(app_id);
+  content::WebContents* target_contents = nullptr;
+
   if (is_open_in_app_browser) {
     BrowserAddedWaiter browser_added_waiter;
     // This should have similar logic to the IS_MAC branch in
@@ -2062,11 +2215,17 @@ void WebAppIntegrationTestDriver::LaunchFromAppShimFallback(Site site) {
     app_browser_ = browser_added_waiter.browser_added();
     active_app_id_ = app_id;
     EXPECT_TRUE(AppBrowserController::IsForWebApp(app_browser(), app_id));
+    target_contents = app_browser_->GetTabStripModel()->GetActiveWebContents();
   } else {
     ASSERT_TRUE(ChromeBrowserMainParts::ProcessSingletonNotificationForTesting(
         command_line));
     provider()->command_manager().AwaitAllCommandsCompleteForTesting();
+    target_contents = tab_added_waiter.Wait();
   }
+  ASSERT_TRUE(target_contents);
+  test::WebAppPageWaiter waiter(target_contents);
+  waiter.ExpectUrl(launch_url).ManifestOrLoadedNoManifest();
+  ASSERT_TRUE(waiter.WaitAndFlushCommands());
   AfterStateChangeAction();
 }
 #endif
@@ -2078,7 +2237,7 @@ void WebAppIntegrationTestDriver::OpenAppSettingsFromAppMenu(Site site) {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
-  Browser* app_browser = GetAppBrowserForSite(site);
+  BrowserWindowInterface* app_browser = GetAppBrowserForSite(site);
   ASSERT_TRUE(app_browser);
 
   // Click App info from app browser.
@@ -2088,7 +2247,9 @@ void WebAppIntegrationTestDriver::OpenAppSettingsFromAppMenu(Site site) {
 
   // Click settings from page info bubble.
   views::Widget* page_info_bubble =
-      PageInfoBubbleView::GetPageInfoBubbleForTesting()->GetWidget();
+      PageInfoBubbleView::GetPageInfoBubbleForTesting(
+          app_browser->GetTabStripModel()->GetActiveWebContents())
+          ->GetWidget();
   EXPECT_TRUE(page_info_bubble);
 
   views::View* settings_button = page_info_bubble->GetRootView()->GetViewByID(
@@ -2118,7 +2279,7 @@ void WebAppIntegrationTestDriver::OpenAppSettingsFromChromeApps(Site site) {
 
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   ASSERT_TRUE(web_contents);
   test_web_ui.set_web_contents(web_contents);
   webapps::AppHomePageHandler app_home_page_handler =
@@ -2138,7 +2299,7 @@ void WebAppIntegrationTestDriver::OpenAppSettingsFromCommand(Site site) {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
-  Browser* app_browser = GetAppBrowserForSite(site);
+  BrowserWindowInterface* app_browser = GetAppBrowserForSite(site);
   ASSERT_TRUE(app_browser);
 
   content::WebContentsAddedObserver nav_observer;
@@ -2163,7 +2324,7 @@ void WebAppIntegrationTestDriver::CreateShortcutsFromList(Site site) {
       << "No app installed for site: " << static_cast<int>(site);
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   ASSERT_TRUE(web_contents);
   test_web_ui.set_web_contents(web_contents);
   webapps::AppHomePageHandler app_home_page_handler =
@@ -2213,10 +2374,10 @@ void WebAppIntegrationTestDriver::CheckAppSettingsAppState(
 #if BUILDFLAG(IS_CHROMEOS)
   NOTREACHED() << "Not implemented on Chrome OS.";
 #else
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile);
+  AppManagementPageHandlerForTesting app_management_page_handler(profile);
 
   app_management::mojom::AppPtr app;
-  app_management_page_handler.GetApp(
+  app_management_page_handler->GetApp(
       app_state.id,
       base::BindLambdaForTesting([&](app_management::mojom::AppPtr result) {
         app = std::move(result);
@@ -2315,13 +2476,13 @@ void WebAppIntegrationTestDriver::NavigateAppHome() {
     return;
   }
   GURL app_home_url = GURL(chrome::kChromeUIAppsURL);
-  WindowOpenDisposition win_disposition;
+  ui::mojom::WindowOpenDisposition win_disposition;
   content::TestNavigationObserver url_observer(app_home_url);
-  if (chrome::IsOffTheRecordBrowserInUse(browser()->profile())) {
-    win_disposition = WindowOpenDisposition::OFF_THE_RECORD;
+  if (IsOffTheRecordBrowserInUse(browser()->GetProfile())) {
+    win_disposition = ui::mojom::WindowOpenDisposition::kOffTheRecord;
     url_observer.StartWatchingNewWebContents();
   } else {
-    win_disposition = WindowOpenDisposition::CURRENT_TAB;
+    win_disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
     url_observer.WatchExistingWebContents();
   }
   ui_test_utils::NavigateToURLWithDisposition(
@@ -2368,7 +2529,7 @@ void WebAppIntegrationTestDriver::NewAppTab(Site site) {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
-  chrome::NewTab(GetAppBrowserForSite(site));
+  chrome::NewTab(GetAppBrowserForSite(site), NewTabTypes::kNoUserAction);
   AfterStateChangeAction();
 }
 
@@ -2418,12 +2579,14 @@ void WebAppIntegrationTestDriver::ManifestUpdateTitle(Site site, Title title) {
   if (!BeforeStateChangeAction(__FUNCTION__)) {
     return;
   }
-  ASSERT_EQ(Site::kStandalone, site)
-      << "Only site mode of 'Standalone' is supported";
-  ASSERT_EQ(Title::kStandaloneUpdated, title)
-      << "Only site mode of 'kStandaloneUpdated' is supported";
+  ASSERT_TRUE(site == Site::kStandalone || site == Site::kNotPromotable)
+      << "Only site modes of 'Standalone' and 'NotPromotable' are supported";
+  ASSERT_TRUE(
+      (site == Site::kStandalone && title == Title::kStandaloneUpdated) ||
+      (site == Site::kNotPromotable && title == Title::kNotPromotableUpdated))
+      << "Only supported title updates are Standalone->StandaloneUpdated and "
+         "NotPromotable->NotPromotableUpdated";
 
-  auto relative_url_path = GetSiteConfiguration(site).relative_url;
   GURL url = GetUrlForSite(site, "?manifest=manifest_title.json");
   webapps::AppId app_id = GetAppIdBySiteMode(site);
 
@@ -2441,10 +2604,8 @@ void WebAppIntegrationTestDriver::ManifestUpdateDisplay(Site site,
     return;
   }
 
-  std::string relative_url_path = GetSiteConfiguration(site).relative_url;
-  std::string manifest_url_param =
-      GetDisplayUpdateConfiguration(display).manifest_url_param;
-  GURL url = GetUrlForSite(site, manifest_url_param);
+  std::string_view manifest_url_param = GetDisplayUpdateManifestParam(display);
+  GURL url = GetUrlForSite(site, std::string(manifest_url_param));
 
   ForceUpdateManifestContents(site, url,
                               /*wait_for_pending_updates_to_arrive=*/false);
@@ -2459,9 +2620,8 @@ void WebAppIntegrationTestDriver::ManifestUpdateScopeTo(Site app, Site scope) {
   // The `scope_mode` would be changing the scope set in the manifest file. For
   // simplicity, right now only Standalone is supported, so that is just
   // hardcoded in manifest_scope_Standalone.json, which is specified in the URL.
-  auto relative_url_path = GetSiteConfiguration(app).relative_url;
   GURL url =
-      GetUrlForSite(app, GetScopeUpdateConfiguration(scope).manifest_url_param);
+      GetUrlForSite(app, std::string(GetScopeUpdateManifestParam(scope)));
   ForceUpdateManifestContents(app, url,
                               /*wait_for_pending_updates_to_arrive=*/false);
   AfterStateChangeAction();
@@ -2474,8 +2634,7 @@ void WebAppIntegrationTestDriver::ManifestUpdateAddMigrateTo(Site app,
   }
 
   webapps::AppId app_id = GetAppIdBySiteMode(app);
-  GURL url =
-      GetUrlForSite(app, GetMigrateToConfiguration(to).manifest_url_param);
+  GURL url = GetUrlForSite(app, std::string(GetMigrateToManifestParam(to)));
   ForceUpdateManifestContents(
       app, url,
       /*wait_for_pending_updates_to_arrive=*/
@@ -2490,7 +2649,8 @@ void WebAppIntegrationTestDriver::OpenInChrome() {
     return;
   }
   ASSERT_TRUE(IsBrowserOpen(app_browser())) << "No current app browser.";
-  webapps::AppId app_id = app_browser()->app_controller()->app_id();
+  webapps::AppId app_id =
+      web_app::AppBrowserController::From(app_browser())->app_id();
   GURL app_url = GetCurrentTab(app_browser())->GetURL();
   ASSERT_TRUE(AppBrowserController::IsForWebApp(app_browser(), app_id));
   ui_test_utils::BrowserDestroyedObserver observer(app_browser());
@@ -2519,7 +2679,7 @@ void WebAppIntegrationTestDriver::SetOpenInTabFromAppHome(Site site) {
 #else
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -2544,8 +2704,9 @@ void WebAppIntegrationTestDriver::SetOpenInTabFromAppSettings(Site site) {
   apps::AppWindowModeWaiter(profile(), app_id, apps::WindowMode::kBrowser)
       .Await();
 #else
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile());
-  app_management_page_handler.SetWindowMode(app_id, apps::WindowMode::kBrowser);
+  AppManagementPageHandlerForTesting app_management_page_handler(profile());
+  app_management_page_handler->SetWindowMode(app_id,
+                                             apps::WindowMode::kBrowser);
 #endif
   AfterStateChangeAction();
 }
@@ -2567,7 +2728,7 @@ void WebAppIntegrationTestDriver::SetOpenInWindowFromAppHome(Site site) {
 #else
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -2594,8 +2755,8 @@ void WebAppIntegrationTestDriver::SetOpenInWindowFromAppSettings(Site site) {
   apps::AppWindowModeWaiter(profile(), app_id, apps::WindowMode::kWindow)
       .Await();
 #else
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile());
-  app_management_page_handler.SetWindowMode(app_id, apps::WindowMode::kWindow);
+  AppManagementPageHandlerForTesting app_management_page_handler(profile());
+  app_management_page_handler->SetWindowMode(app_id, apps::WindowMode::kWindow);
 #endif
   AfterStateChangeAction();
 }
@@ -2606,12 +2767,14 @@ void WebAppIntegrationTestDriver::SwitchIncognitoProfile() {
   }
   BrowserAddedWaiter browser_added_waiter;
   CHECK(chrome::ExecuteCommand(browser(), IDC_NEW_INCOGNITO_WINDOW));
-  ASSERT_EQ(1U, chrome::GetIncognitoBrowserCount());
+  ASSERT_EQ(1U,
+            GlobalBrowserCollection::GetInstance()->GetIncognitoBrowserCount());
   browser_added_waiter.Wait();
-  Browser* incognito_browser = browser_added_waiter.browser_added();
+  BrowserWindowInterface* incognito_browser =
+      browser_added_waiter.browser_added();
   ASSERT_TRUE(incognito_browser);
   content::WebContents* active_contents =
-      incognito_browser->tab_strip_model()->GetActiveWebContents();
+      incognito_browser->GetTabStripModel()->GetActiveWebContents();
   if (active_contents) {
     content::WaitForLoadStop(active_contents);
   }
@@ -2629,7 +2792,6 @@ void WebAppIntegrationTestDriver::SwitchProfileClients(ProfileClient client) {
   active_profile_ = delegate_->GetProfileClient(client);
   CHECK(active_profile_)
       << "Cannot switch profile clients if delegate only supports one profile";
-  delegate_->AwaitWebAppQuiescence();
   AfterStateChangeAction();
 }
 
@@ -2641,8 +2803,8 @@ void WebAppIntegrationTestDriver::SwitchActiveProfile(
   active_profile_ = GetOrCreateProfile(profile_name);
   // Make sure the profile has at least one browser by creating one if one
   // doesn't exist already.
-  if (!chrome::FindTabbedBrowser(active_profile_,
-                                 /*match_original_profiles=*/false)) {
+  if (!ProfileBrowserCollection::GetForProfile(active_profile_)
+           ->FindTabbedBrowser()) {
     delegate_->CreateBrowser(active_profile_);
   }
   AfterStateChangeAction();
@@ -2706,7 +2868,7 @@ void WebAppIntegrationTestDriver::UninstallFromList(Site site) {
 #else
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -2732,20 +2894,20 @@ void WebAppIntegrationTestDriver::UninstallFromAppSettings(Site site) {
 
   UninstallCompleteWaiter uninstall_waiter(profile(), app_id);
 
-  auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
   if (web_contents->GetURL() !=
       GURL(chrome::kChromeUIWebAppSettingsURL + app_id)) {
     OpenAppSettingsFromChromeApps(site);
     CheckBrowserNavigationIsAppSettings(site);
   }
 
-  web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
   content::WebContentsDestroyedWatcher destroyed_watcher(web_contents);
 
   extensions::ScopedTestDialogAutoConfirm auto_confirm(
       extensions::ScopedTestDialogAutoConfirm::ACCEPT);
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile());
-  app_management_page_handler.Uninstall(app_id);
+  AppManagementPageHandlerForTesting app_management_page_handler(profile());
+  app_management_page_handler->Uninstall(app_id);
 
   uninstall_waiter.Wait();
 
@@ -2769,7 +2931,7 @@ void WebAppIntegrationTestDriver::UninstallFromMenu(Site site) {
   UninstallCompleteWaiter uninstall_waiter(profile(), app_id);
   extensions::ScopedTestDialogAutoConfirm auto_confirm(
       extensions::ScopedTestDialogAutoConfirm::ACCEPT);
-  Browser* app_browser = GetAppBrowserForSite(site);
+  BrowserWindowInterface* app_browser = GetAppBrowserForSite(site);
   ASSERT_TRUE(app_browser);
   auto app_menu_model =
       std::make_unique<WebAppMenuModel>(/*provider=*/nullptr, app_browser);
@@ -2875,7 +3037,7 @@ void WebAppIntegrationTestDriver::CorruptAppShim(Site site,
   }
   base::ScopedAllowBlockingForTesting allow_blocking;
   webapps::AppId app_id = GetAppIdBySiteMode(site);
-  std::string app_name = GetSiteConfiguration(site).app_name;
+  std::string app_name(GetSiteConfiguration(site).app_name);
   base::FilePath app_path = GetShortcutPath(
       override_registration_->test_override().chrome_apps_folder(), app_name,
       app_id);
@@ -2917,7 +3079,7 @@ void WebAppIntegrationTestDriver::QuitAppShim(Site site) {
     return;
   }
   webapps::AppId app_id = GetAppIdBySiteMode(site);
-  std::string app_name = GetSiteConfiguration(site).app_name;
+  std::string app_name(GetSiteConfiguration(site).app_name);
   base::FilePath app_path = GetShortcutPath(
       override_registration_->test_override().chrome_apps_folder(), app_name,
       app_id);
@@ -2960,8 +3122,8 @@ void WebAppIntegrationTestDriver::CheckUpdateDialogIsShowing() {
   WaitForAppIdentityUpdateDialogToShow();
   ASSERT_TRUE(active_update_dialog_widget_);
   ASSERT_TRUE(app_browser());
-  EXPECT_TRUE(app_browser()->GetBrowserView().GetProperty(
-      kIsPwaUpdateDialogShowingKey));
+  EXPECT_TRUE(BrowserView::GetBrowserViewForBrowser(app_browser())
+                  ->GetProperty(kIsPwaUpdateDialogShowingKey));
   AfterStateCheckAction();
 }
 
@@ -2985,7 +3147,7 @@ void WebAppIntegrationTestDriver::CheckAppListEmpty() {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -3007,7 +3169,7 @@ void WebAppIntegrationTestDriver::CheckAppInListIconCorrect(Site site) {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -3025,7 +3187,7 @@ void WebAppIntegrationTestDriver::CheckAppInListIconCorrect(Site site) {
 
   NavigateTabbedBrowserToSite(icon_url, NavigationMode::kNewTab);
   content::WebContents* web_contents_active =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
 
   web_contents_active->DownloadImage(
       icon_url, false, gfx::Size(), 0, false,
@@ -3062,7 +3224,7 @@ void WebAppIntegrationTestDriver::CheckAppInListNotLocallyInstalled(Site site) {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -3088,7 +3250,7 @@ void WebAppIntegrationTestDriver::CheckAppInListWindowed(Site site) {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -3114,7 +3276,7 @@ void WebAppIntegrationTestDriver::CheckAppInListTabbed(Site site) {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -3133,8 +3295,10 @@ void WebAppIntegrationTestDriver::CheckAppNavigation(Site site) {
     return;
   }
   ASSERT_TRUE(app_browser());
-  GURL url =
-      app_browser()->tab_strip_model()->GetActiveWebContents()->GetVisibleURL();
+  GURL url = app_browser()
+                 ->GetTabStripModel()
+                 ->GetActiveWebContents()
+                 ->GetVisibleURL();
   EXPECT_EQ(GetUrlForSite(site), url);
   AfterStateCheckAction();
 }
@@ -3145,8 +3309,10 @@ void WebAppIntegrationTestDriver::CheckAppNavigationIsStartUrl() {
   }
   ASSERT_FALSE(active_app_id_.empty());
   ASSERT_TRUE(app_browser());
-  GURL url =
-      app_browser()->tab_strip_model()->GetActiveWebContents()->GetVisibleURL();
+  GURL url = app_browser()
+                 ->GetTabStripModel()
+                 ->GetActiveWebContents()
+                 ->GetVisibleURL();
   EXPECT_EQ(url, provider()->registrar_unsafe().GetAppStartUrl(active_app_id_));
   AfterStateCheckAction();
 }
@@ -3157,9 +3323,9 @@ void WebAppIntegrationTestDriver::CheckAppTabIsSite(Site site, Number number) {
   }
   ASSERT_TRUE(app_browser());
   ASSERT_TRUE(
-      app_browser()->tab_strip_model()->ContainsIndex(NumberToInt(number)));
+      app_browser()->GetTabStripModel()->ContainsIndex(NumberToInt(number)));
   GURL url = app_browser()
-                 ->tab_strip_model()
+                 ->GetTabStripModel()
                  ->GetWebContentsAt(NumberToInt(number))
                  ->GetURL();
   EXPECT_EQ(url, GetUrlForSite(site));
@@ -3189,7 +3355,7 @@ void WebAppIntegrationTestDriver::CheckBrowserNavigation(Site site) {
     return;
   }
   ASSERT_TRUE(browser());
-  GURL url = browser()->tab_strip_model()->GetActiveWebContents()->GetURL();
+  GURL url = browser()->GetTabStripModel()->GetActiveWebContents()->GetURL();
   EXPECT_EQ(url, GetUrlForSite(site));
   AfterStateCheckAction();
 }
@@ -3208,7 +3374,7 @@ void WebAppIntegrationTestDriver::CheckBrowserNavigationIsAppSettings(
   ;
 
   ASSERT_TRUE(browser());
-  GURL url = browser()->tab_strip_model()->GetActiveWebContents()->GetURL();
+  GURL url = browser()->GetTabStripModel()->GetActiveWebContents()->GetURL();
   EXPECT_EQ(url, GURL(chrome::kChromeUIWebAppSettingsURL + app_id));
   AfterStateCheckAction();
 #endif
@@ -3219,7 +3385,7 @@ void WebAppIntegrationTestDriver::CheckBrowserNotAtAppHome() {
     return;
   }
   GURL current_url =
-      browser()->tab_strip_model()->GetWebContentsAt(0)->GetURL();
+      browser()->GetTabStripModel()->GetWebContentsAt(0)->GetURL();
   EXPECT_NE(current_url, GURL(chrome::kChromeUIAppsURL));
   AfterStateCheckAction();
 }
@@ -3236,7 +3402,7 @@ void WebAppIntegrationTestDriver::CheckAppNotInList(Site site) {
 #if !BUILDFLAG(IS_CHROMEOS)
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -3366,6 +3532,12 @@ void WebAppIntegrationTestDriver::CheckAppTitle(Site site, Title title) {
   ASSERT_TRUE(app_state);
   std::string expected;
   switch (title) {
+    case Title::kNotPromotableOriginal:
+      expected = "Site C";
+      break;
+    case Title::kNotPromotableUpdated:
+      expected = "Site C - Updated name";
+      break;
     case Title::kStandaloneOriginal:
       expected = "Site A";
       break;
@@ -3434,7 +3606,6 @@ void WebAppIntegrationTestDriver::CheckFilesLoadedInSite(
         const TabStripModel* const tab_strip_model =
             browser->GetTabStripModel();
         for (int i = 0; i < tab_strip_model->count(); i++) {
-          auto site_config = GetSiteConfiguration(site);
           content::WebContents* const web_contents =
               tab_strip_model->GetWebContentsAt(i);
 
@@ -3442,8 +3613,8 @@ void WebAppIntegrationTestDriver::CheckFilesLoadedInSite(
             continue;
           }
 
-          static const std::string kFooHandler = "foo_handler.html";
-          static const std::string kBarHandler = "bar_handler.html";
+          static constexpr std::string_view kFooHandler = "foo_handler.html";
+          static constexpr std::string_view kBarHandler = "bar_handler.html";
           const webapps::AppId app_id =
               *WebAppTabHelper::GetAppId(web_contents);
           const std::string url_str = web_contents->GetURL().spec();
@@ -3483,17 +3654,14 @@ void WebAppIntegrationTestDriver::CheckInstallIconShown() {
     return;
   }
   content::WebContents* web_contents = GetCurrentTab(browser());
-  if (webapps::AppBannerManagerDesktop::FromWebContents(web_contents)) {
+  if (webapps::AppBannerManagerDesktop::From(
+          tabs::TabInterface::GetFromContents(web_contents))) {
     auto* app_banner_manager =
         webapps::TestAppBannerManagerDesktop::FromWebContents(web_contents);
     app_banner_manager->WaitForInstallableCheck();
   }
-  views::test::PropertyWaiter(
-      base::BindRepeating(&views::View::GetVisible,
-                          base::Unretained(pwa_install_view())),
-      /*expected_value=*/true)
-      .Wait();
-  EXPECT_TRUE(pwa_install_view()->GetVisible());
+  EXPECT_TRUE(
+      base::test::RunUntil([this]() { return IsPwaInstallIconVisible(); }));
   AfterStateCheckAction();
 }
 
@@ -3504,12 +3672,13 @@ void WebAppIntegrationTestDriver::CheckInstallIconNotShown() {
     return;
   }
   content::WebContents* web_contents = GetCurrentTab(browser());
-  if (webapps::AppBannerManagerDesktop::FromWebContents(web_contents)) {
+  if (webapps::AppBannerManagerDesktop::From(
+          tabs::TabInterface::GetFromContents(web_contents))) {
     auto* app_banner_manager =
         webapps::TestAppBannerManagerDesktop::FromWebContents(web_contents);
     app_banner_manager->WaitForInstallableCheck();
   }
-  EXPECT_FALSE(pwa_install_view()->GetVisible());
+  EXPECT_FALSE(IsPwaInstallIconVisible());
   AfterStateCheckAction();
 }
 
@@ -3588,7 +3757,8 @@ void WebAppIntegrationTestDriver::CheckCustomToolbar() {
     return;
   }
   ASSERT_TRUE(app_browser());
-  EXPECT_TRUE(app_browser()->app_controller()->ShouldShowCustomTabBar());
+  EXPECT_TRUE(web_app::AppBrowserController::From(app_browser())
+                  ->ShouldShowCustomTabBar());
   BrowserView* app_view = BrowserView::GetBrowserViewForBrowser(app_browser());
   EXPECT_TRUE(app_view->toolbar()
                   ->custom_tab_bar()
@@ -3602,7 +3772,8 @@ void WebAppIntegrationTestDriver::CheckNoToolbar() {
     return;
   }
   ASSERT_TRUE(app_browser());
-  EXPECT_FALSE(app_browser()->app_controller()->ShouldShowCustomTabBar());
+  EXPECT_FALSE(web_app::AppBrowserController::From(app_browser())
+                   ->ShouldShowCustomTabBar());
   BrowserView* app_view = BrowserView::GetBrowserViewForBrowser(app_browser());
   EXPECT_FALSE(app_view->toolbar()->custom_tab_bar()->GetVisible());
   AfterStateCheckAction();
@@ -3657,7 +3828,7 @@ void WebAppIntegrationTestDriver::CheckSiteHandlesFile(
     return;
   }
   webapps::AppId app_id = GetAppIdBySiteMode(site);
-  std::string app_name = GetSiteConfiguration(site).app_name;
+  std::string app_name(GetSiteConfiguration(site).app_name);
   std::string file_extension_str = "." + GetFileExtension(file_extension);
   ASSERT_TRUE(override_registration_->test_override().IsFileExtensionHandled(
       profile(), app_id, app_name, file_extension_str));
@@ -3673,7 +3844,7 @@ void WebAppIntegrationTestDriver::CheckSiteNotHandlesFile(
     return;
   }
   webapps::AppId app_id = GetAppIdBySiteMode(site);
-  std::string app_name = GetSiteConfiguration(site).app_name;
+  std::string app_name(GetSiteConfiguration(site).app_name);
   std::string file_extension_str = "." + GetFileExtension(file_extension);
   ASSERT_FALSE(override_registration_->test_override().IsFileExtensionHandled(
       profile(), app_id, app_name, file_extension_str));
@@ -3692,10 +3863,10 @@ void WebAppIntegrationTestDriver::CheckUserCannotSetRunOnOsLoginAppSettings(
   std::optional<AppState> app_state =
       GetAppBySiteMode(after_state_change_action_state_.get(), profile(), site);
   ASSERT_TRUE(app_state);
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile());
+  AppManagementPageHandlerForTesting app_management_page_handler(profile());
 
   app_management::mojom::AppPtr app;
-  app_management_page_handler.GetApp(
+  app_management_page_handler->GetApp(
       app_state->id,
       base::BindLambdaForTesting([&](app_management::mojom::AppPtr result) {
         app = std::move(result);
@@ -3727,7 +3898,7 @@ void WebAppIntegrationTestDriver::CheckUserCannotSetRunOnOsLoginAppHome(
   ASSERT_TRUE(app_state);
   content::TestWebUI test_web_ui;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   CHECK(web_contents);
   test_web_ui.set_web_contents(web_contents);
   auto app_home_page_handler = GetTestAppHomePageHandler(&test_web_ui);
@@ -3877,8 +4048,13 @@ void WebAppIntegrationTestDriver::CheckWindowControlsOverlayToggle(
   ASSERT_TRUE(app_browser());
   EXPECT_TRUE(AppBrowserController::IsForWebApp(app_browser(),
                                                 GetAppIdBySiteMode(site)));
-  EXPECT_EQ(app_browser()->app_controller()->AppUsesWindowControlsOverlay(),
-            is_shown == IsShown::kShown);
+
+  bool expected_toggle_shown =
+      web_app::AppBrowserController::From(app_browser())
+          ->AppUsesWindowControlsOverlay() &&
+      !base::FeatureList::IsEnabled(
+          features::kDesktopPWAsWindowControlsOverlayWithNoToggle);
+  EXPECT_EQ(expected_toggle_shown, is_shown == IsShown::kShown);
   WebAppFrameToolbarView* toolbar =
       BrowserView::GetBrowserViewForBrowser(app_browser())
           ->web_app_frame_toolbar_for_testing();
@@ -3931,14 +4107,14 @@ void WebAppIntegrationTestDriver::CheckWindowDisplayMinimal() {
   }
   ASSERT_TRUE(app_browser());
   web_app::AppBrowserController* app_controller =
-      app_browser()->app_controller();
+      web_app::AppBrowserController::From(app_browser());
   ASSERT_TRUE(app_controller->AsWebAppBrowserController());
   std::optional<AppState> app_state = GetStateForAppId(
       after_state_change_action_state_.get(), profile(), active_app_id_);
   ASSERT_TRUE(app_state.has_value());
 
   content::WebContents* web_contents =
-      app_browser()->tab_strip_model()->GetActiveWebContents();
+      app_browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
   DisplayMode window_display_mode =
       web_contents->GetDelegate()->GetDisplayMode(web_contents);
@@ -3959,14 +4135,14 @@ void WebAppIntegrationTestDriver::CheckWindowDisplayTabbed() {
   ASSERT_TRUE(app_browser());
 
   web_app::AppBrowserController* app_controller =
-      app_browser()->app_controller();
+      web_app::AppBrowserController::From(app_browser());
   ASSERT_TRUE(app_controller->AsWebAppBrowserController());
   std::optional<AppState> app_state = GetStateForAppId(
       after_state_change_action_state_.get(), profile(), active_app_id_);
   ASSERT_TRUE(app_state.has_value());
 
   content::WebContents* web_contents =
-      app_browser()->tab_strip_model()->GetActiveWebContents();
+      app_browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
   DisplayMode window_display_mode =
       web_contents->GetDelegate()->GetDisplayMode(web_contents);
@@ -3987,14 +4163,14 @@ void WebAppIntegrationTestDriver::CheckWindowDisplayStandalone() {
   ASSERT_TRUE(app_browser());
 
   web_app::AppBrowserController* app_controller =
-      app_browser()->app_controller();
+      web_app::AppBrowserController::From(app_browser());
   ASSERT_TRUE(app_controller->AsWebAppBrowserController());
   std::optional<AppState> app_state = GetStateForAppId(
       after_state_change_action_state_.get(), profile(), active_app_id_);
   ASSERT_TRUE(app_state.has_value());
 
   content::WebContents* web_contents =
-      app_browser()->tab_strip_model()->GetActiveWebContents();
+      app_browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
   DisplayMode window_display_mode =
       web_contents->GetDelegate()->GetDisplayMode(web_contents);
@@ -4022,7 +4198,7 @@ void WebAppIntegrationTestDriver::CheckHasSubApp(Site parent_app,
   std::string sub_app_url = GetRelativeSubAppPath(sub_app);
 
   const content::EvalJsResult list_result =
-      content::EvalJs(web_contents, "navigator.subApps.list()");
+      content::EvalJs(web_contents, "window.subApps.list()");
 
   const base::DictValue& list_result_dict = list_result.ExtractDict();
 
@@ -4046,7 +4222,7 @@ void WebAppIntegrationTestDriver::CheckNotHasSubApp(Site parent_app,
   std::string sub_app_url = GetRelativeSubAppPath(sub_app);
 
   const content::EvalJsResult list_result =
-      content::EvalJs(web_contents, "navigator.subApps.list()");
+      content::EvalJs(web_contents, "window.subApps.list()");
 
   const base::DictValue& list_result_dict = list_result.ExtractDict();
 
@@ -4067,7 +4243,7 @@ void WebAppIntegrationTestDriver::CheckNoSubApps(Site parent_app) {
       << "No open tab or window for the parent app was found.";
 
   const content::EvalJsResult result =
-      content::EvalJs(web_contents, "navigator.subApps.list()");
+      content::EvalJs(web_contents, "window.subApps.list()");
 
   // Check that list() returned an empty dictionary.
   EXPECT_EQ(base::Value(base::Value::Type::DICT), result);
@@ -4142,9 +4318,12 @@ void WebAppIntegrationTestDriver::CheckMenuButtonPendingUpdate(
       state == MenuButtonState::kExpandedUpdateAvailable;
   MenuButtonUpdateListener(*app_browser(), should_expect_expanded).Await();
 
-  BrowserView& app_browser_view = app_browser()->GetBrowserView();
+  BrowserView* app_browser_view =
+      BrowserView::GetBrowserViewForBrowser(app_browser());
   WebAppMenuButton* const menu_button = views::AsViewClass<WebAppMenuButton>(
-      app_browser_view.toolbar_button_provider()->GetAppMenuButton());
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(app_browser_view)));
   EXPECT_EQ(should_expect_expanded, menu_button->IsLabelPresentAndVisible());
   AfterStateCheckAction();
 }
@@ -4176,6 +4355,10 @@ bool WebAppIntegrationTestDriver::BeforeStateChangeAction(
 void WebAppIntegrationTestDriver::AfterStateChangeAction() {
   CHECK(executing_action_level_ > 0);
   --executing_action_level_;
+  if (delegate_->IsSyncTest()) {
+    delegate_->AwaitWebAppQuiescence();
+  }
+  FlushShortcutTasks();
 #if BUILDFLAG(IS_MAC)
   std::map<webapps::AppId, size_t> open_browsers_per_app;
   for (auto* profile : GetAllProfiles()) {
@@ -4211,17 +4394,16 @@ void WebAppIntegrationTestDriver::AfterStateChangeAction() {
     base::FilePath app_path = GetShortcutPath(
         override_registration_->test_override().chrome_apps_folder(), app_name,
         app_id);
-    WaitForShimToQuitForTesting(app_path, app_id);
+    if (!app_path.empty()) {
+      WaitForShimToQuitForTesting(app_path, app_id);
+    }
   }
 #endif
-  if (delegate_->IsSyncTest()) {
-    delegate_->AwaitWebAppQuiescence();
-  }
-  FlushShortcutTasks();
   if (provider()) {
     provider()->command_manager().AwaitAllCommandsCompleteForTesting();
   }
   web_app::test::CompletePageLoadForAllWebContents();
+
   // Updates are triggered by the page load completing, so wait for them to
   // finish.
   if (provider()) {
@@ -4230,8 +4412,9 @@ void WebAppIntegrationTestDriver::AfterStateChangeAction() {
   after_state_change_action_state_ = ConstructStateSnapshot();
 }
 
-bool WebAppIntegrationTestDriver::BeforeStateCheckAction(const char* function) {
-  UNSAFE_TODO(CHECK(strstr(function, "Check") != nullptr)) << function;
+bool WebAppIntegrationTestDriver::BeforeStateCheckAction(
+    std::string_view function) {
+  CHECK(function.contains("Check")) << function;
   if (testing::Test::HasFatalFailure() && !in_tear_down_) {
     return false;
   }
@@ -4260,29 +4443,11 @@ void WebAppIntegrationTestDriver::AfterStateCheckAction() {
 void WebAppIntegrationTestDriver::AwaitManifestUpdateStartedPostNavigation(
     content::WebContents* web_contents) {
   CHECK(provider());
-
-  // Wait till pending manifest update processes have finished loading the page
-  // to start the manifest update.
-  ManifestUpdateManager& manifest_update_manager =
-      provider()->manifest_update_manager();
-  WebAppCommandManager& command_manager = provider()->command_manager();
-  // TODO(crbug.com/40873503): Figure out a better way of streamlining
-  //  the waiting instead of doing it separately for manifest updates
-  //  and commands. This fails WebAppIntegrationTestDriver::CloseCustomToolbar()
-  //  because DidFinishLoad() is not triggered for a backwards navigation, thus
-  //  a manifest update is triggered but is stuck.
-  while (manifest_update_manager.HasUpdatesPendingLoadFinishForTesting()) {
-    base::RunLoop loop_for_load_finish;
-    manifest_update_manager.SetLoadFinishedCallbackForTesting(
-        loop_for_load_finish.QuitClosure());
-    loop_for_load_finish.Run();
-  }
   test::WaitForLoadCompleteAndMaybeManifestSeen(*web_contents);
-
   // Wait till all manifest silent update command has completed. This will
   // either cause an update to happen, or the pending update to be stored on
   // the web app.
-  command_manager.AwaitAllCommandsCompleteForTesting();
+  provider()->command_manager().AwaitAllCommandsCompleteForTesting();
 }
 
 webapps::AppId GetAppIdForIsolatedSite(Site site) {
@@ -4311,12 +4476,11 @@ webapps::AppId WebAppIntegrationTestDriver::GetAppIdBySiteMode(Site site) {
     return GetAppIdForIsolatedSite(site);
   }
 
-  std::string manifest_id = site_config.relative_manifest_id;
+  std::string manifest_id(site_config.relative_manifest_id);
   GURL start_url = GetUrlForSite(site);
   CHECK(start_url.is_valid());
 
   if (site_config.parent_site) {
-    auto parent_site = GetSiteConfiguration(site_config.parent_site.value());
     return GenerateAppId(manifest_id, start_url);
   } else {
     return GenerateAppId(manifest_id, start_url);
@@ -4332,13 +4496,14 @@ GURL WebAppIntegrationTestDriver::GetUrlForSite(Site site,
     return it->second;
   }
 
-  auto site_config = GetSiteConfiguration(site);
-  if (site_config.base_url.empty()) {
+  const SiteConfig& site_config = GetSiteConfiguration(site);
+  if (site_config.webui_host.empty()) {
     return GetTestServerForSiteMode(site).GetURL(
         base::StrCat({site_config.relative_url, suffix}));
   }
-  return GURL(
-      base::StrCat({site_config.base_url, site_config.relative_url, suffix}));
+  return GURL(base::StrCat(
+      {content::GetWebUIURLString(std::string(site_config.webui_host)),
+       site_config.relative_url, suffix}));
 }
 
 std::optional<AppState> WebAppIntegrationTestDriver::GetAppBySiteMode(
@@ -4367,7 +4532,7 @@ std::unique_ptr<StateSnapshot>
 WebAppIntegrationTestDriver::ConstructStateSnapshot() {
   base::flat_map<Profile*, ProfileState> profile_state_map;
   for (Profile* profile : GetAllProfiles()) {
-    base::flat_map<Browser*, BrowserState> browser_state;
+    base::flat_map<BrowserWindowInterface*, BrowserState> browser_state;
     ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
         [profile, &browser_state](BrowserWindowInterface* browser) {
           Profile* browser_profile = browser->GetProfile();
@@ -4390,9 +4555,7 @@ WebAppIntegrationTestDriver::ConstructStateSnapshot() {
           if (!is_app_browser && active_tab_contents != nullptr) {
             EXPECT_TRUE(AwaitIntentPickerTabHelperIconUpdateComplete(
                 active_tab_contents));
-            launch_icon_shown =
-                GetIntentPickerButton(browser->GetBrowserForMigrationOnly())
-                    ->GetVisible();
+            launch_icon_shown = GetIntentPickerButton(browser).GetVisible();
           }
 
           webapps::AppId app_id;
@@ -4400,11 +4563,9 @@ WebAppIntegrationTestDriver::ConstructStateSnapshot() {
             app_id = web_app::AppBrowserController::From(browser)->app_id();
           }
 
-          Browser* const raw_browser = browser->GetBrowserForMigrationOnly();
           browser_state.emplace(
-              raw_browser,
-              BrowserState(raw_browser, tab_state_map, active_tab_contents,
-                           app_id, launch_icon_shown));
+              browser, BrowserState(browser, tab_state_map, active_tab_contents,
+                                    app_id, launch_icon_shown));
           return true;
         });
 
@@ -4471,8 +4632,8 @@ Profile* WebAppIntegrationTestDriver::GetOrCreateProfile(
 }
 
 content::WebContents* WebAppIntegrationTestDriver::GetCurrentTab(
-    Browser* browser) {
-  return browser->tab_strip_model()->GetActiveWebContents();
+    BrowserWindowInterface* browser) {
+  return browser->GetTabStripModel()->GetActiveWebContents();
 }
 
 GURL WebAppIntegrationTestDriver::GetInScopeURL(Site site) {
@@ -4611,7 +4772,7 @@ void WebAppIntegrationTestDriver::ForceUpdateManifestContents(
     EXPECT_TRUE(ui_test_utils::NavigateToURL(app_browser(),
                                              app_url_with_manifest_param));
     AwaitManifestUpdateStartedPostNavigation(
-        app_browser()->tab_strip_model()->GetActiveWebContents());
+        app_browser()->GetTabStripModel()->GetActiveWebContents());
     MenuButtonUpdateListener(*app_browser(), wait_for_pending_updates_to_arrive)
         .Await();
   } else {
@@ -4620,7 +4781,7 @@ void WebAppIntegrationTestDriver::ForceUpdateManifestContents(
     EXPECT_TRUE(
         ui_test_utils::NavigateToURL(browser(), app_url_with_manifest_param));
     AwaitManifestUpdateStartedPostNavigation(
-        browser()->tab_strip_model()->GetActiveWebContents());
+        browser()->GetTabStripModel()->GetActiveWebContents());
   }
   post_update_start_urls_[site] = app_url_with_manifest_param;
 }
@@ -4640,9 +4801,12 @@ void WebAppIntegrationTestDriver::NavigateTabbedBrowserToSite(
   content::TestNavigationObserver url_observer(url);
   if (mode == NavigationMode::kNewTab) {
     url_observer.StartWatchingNewWebContents();
-    chrome::NewTab(browser());
     ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-        browser(), GURL(url), WindowOpenDisposition::CURRENT_TAB,
+        browser(), GURL(url::kAboutBlankURL),
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+    ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+        browser(), GURL(url), ui::mojom::WindowOpenDisposition::kCurrentTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
   } else {
     url_observer.WatchExistingWebContents();
@@ -4651,7 +4815,7 @@ void WebAppIntegrationTestDriver::NavigateTabbedBrowserToSite(
   url_observer.Wait();
 }
 
-Browser* WebAppIntegrationTestDriver::GetAppBrowserForSite(
+BrowserWindowInterface* WebAppIntegrationTestDriver::GetAppBrowserForSite(
     Site site,
     bool launch_if_not_open) {
   StateSnapshot* state = after_state_change_action_state_
@@ -4678,10 +4842,7 @@ Browser* WebAppIntegrationTestDriver::GetAppBrowserForSite(
   if (!launch_if_not_open) {
     return nullptr;
   }
-  Browser* browser = LaunchWebAppBrowserAndWait(profile(), app_state->id);
-  provider()->manifest_update_manager().ResetManifestThrottleForTesting(
-      GetAppIdBySiteMode(site));
-  return browser;
+  return LaunchWebAppBrowserAndWait(profile(), app_state->id);
 }
 
 bool WebAppIntegrationTestDriver::IsShortcutAndIconCreated(
@@ -4760,8 +4921,8 @@ void WebAppIntegrationTestDriver::SetFileHandlingEnabled(Site site,
   webapps::AppId app_id = GetAppIdBySiteMode(site);
   ASSERT_TRUE(provider()->registrar_unsafe().GetAppById(app_id))
       << "No app installed for site: " << static_cast<int>(site);
-  auto app_management_page_handler = CreateAppManagementPageHandler(profile());
-  app_management_page_handler.SetFileHandlingEnabled(app_id, enabled);
+  AppManagementPageHandlerForTesting app_management_page_handler(profile());
+  app_management_page_handler->SetFileHandlingEnabled(app_id, enabled);
 #endif
 }
 
@@ -4787,7 +4948,6 @@ void WebAppIntegrationTestDriver::LaunchFile(Site site,
   }
   browser_creator.Start(command_line, profile()->GetPath(),
                         {profile(), StartupProfileMode::kBrowserWindow}, {});
-  provider()->command_manager().AwaitAllCommandsCompleteForTesting();
 #endif
 }
 
@@ -4798,7 +4958,7 @@ void WebAppIntegrationTestDriver::LaunchAppStartupBrowserCreator(
   command_line.AppendSwitchASCII(switches::kTestType, "browser");
   ASSERT_TRUE(StartupBrowserCreator().ProcessCmdLineImpl(
       command_line, base::FilePath(), chrome::startup::IsProcessStartup::kNo,
-      {browser()->profile(), StartupProfileMode::kBrowserWindow}, {}));
+      {browser()->GetProfile(), StartupProfileMode::kBrowserWindow}, {}));
   provider()->command_manager().AwaitAllCommandsCompleteForTesting();
 }
 
@@ -4887,7 +5047,7 @@ bool WebAppIntegrationTestDriver::LaunchFromAppShim(
     const std::vector<GURL>& urls,
     bool wait_for_complete_launch) {
   webapps::AppId app_id = GetAppIdBySiteMode(site);
-  std::string app_name = GetSiteConfiguration(site).app_name;
+  std::string app_name(GetSiteConfiguration(site).app_name);
   base::FilePath app_path = GetShortcutPath(
       override_registration_->test_override().chrome_apps_folder(), app_name,
       app_id);
@@ -4914,12 +5074,12 @@ bool WebAppIntegrationTestDriver::LaunchFromAppShim(
 }
 #endif
 
-Browser* WebAppIntegrationTestDriver::browser() {
-  Browser* browser =
-      chrome::FindTabbedBrowser(profile(), /*match_original_profiles=*/false);
-  CHECK(browser);
-  CHECK(browser->tab_strip_model()->count());
-  return browser;
+BrowserWindowInterface* WebAppIntegrationTestDriver::browser() {
+  BrowserWindowInterface* browser_window_interface =
+      ProfileBrowserCollection::GetForProfile(profile())->FindTabbedBrowser();
+  CHECK(browser_window_interface);
+  CHECK(browser_window_interface->GetTabStripModel()->count());
+  return browser_window_interface;
 }
 
 Profile* WebAppIntegrationTestDriver::profile() {
@@ -4941,13 +5101,16 @@ std::vector<Profile*> WebAppIntegrationTestDriver::GetAllProfiles() {
   return profiles;
 }
 
-IconLabelBubbleView* WebAppIntegrationTestDriver::pwa_install_view() {
-  IconLabelBubbleView* pwa_install_view =
-      BrowserView::GetBrowserViewForBrowser(browser())
-          ->toolbar_button_provider()
-          ->GetPageActionView(kActionInstallPwa);
-  CHECK(pwa_install_view);
-  return pwa_install_view;
+page_actions::PageActionViewInterface*
+WebAppIntegrationTestDriver::pwa_install_view() {
+  return BrowserView::GetBrowserViewForBrowser(browser())
+      ->toolbar_button_provider()
+      ->GetPageActionViewInterface(kActionInstallPwa);
+}
+
+bool WebAppIntegrationTestDriver::IsPwaInstallIconVisible() {
+  return page_actions::PageActionTestAccessor(browser(), kActionInstallPwa)
+      .GetVisible();
 }
 
 const net::EmbeddedTestServer&
@@ -4969,6 +5132,7 @@ WebAppIntegrationTestDriver::GetTestAppHomePageHandler(
 
 WebAppIntegrationTest::WebAppIntegrationTest() : helper_(this) {
   std::vector<base::test::FeatureRef> enabled_features;
+  std::vector<base::test::FeatureRef> disabled_features;
   enabled_features.push_back(blink::features::kSubApps);
   enabled_features.push_back(blink::features::kDesktopPWAsTabStrip);
   enabled_features.push_back(features::kDesktopPWAsTabStripSettings);
@@ -4980,10 +5144,12 @@ WebAppIntegrationTest::WebAppIntegrationTest() : helper_(this) {
   // TODO(b/313492499): Update test driver to work with new intent picker UI.
   enabled_features.push_back(features::kPwaNavigationCapturing);
 #endif  // !BUILDFLAG(IS_CHROMEOS)
-  enabled_features.push_back(features::kWebAppPredictableAppUpdating);
-  enabled_features.push_back(blink::features::kWebAppMigrationApi);
+  enabled_features.push_back(features::kWebAppInstallDialog);
+  disabled_features.push_back(
+      features::kDesktopPWAsWindowControlsOverlayWithNoToggle);
+  disabled_features.push_back(features::kPreloadTopChromeWebUI);
 
-  scoped_feature_list_.InitWithFeatures(enabled_features, {});
+  scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
 }
 
 WebAppIntegrationTest::~WebAppIntegrationTest() = default;
@@ -5004,15 +5170,17 @@ void WebAppIntegrationTest::SetUpCommandLine(base::CommandLine* command_line) {
   ASSERT_TRUE(embedded_test_server()->Start());
 }
 
-Browser* WebAppIntegrationTest::CreateBrowser(Profile* profile) {
+BrowserWindowInterface* WebAppIntegrationTest::CreateBrowser(Profile* profile) {
   return InProcessBrowserTest::CreateBrowser(profile);
 }
 
-void WebAppIntegrationTest::CloseBrowserSynchronously(Browser* browser) {
+void WebAppIntegrationTest::CloseBrowserSynchronously(
+    BrowserWindowInterface* browser) {
   InProcessBrowserTest::CloseBrowserSynchronously(browser);
 }
 
-void WebAppIntegrationTest::AddBlankTabAndShow(Browser* browser) {
+void WebAppIntegrationTest::AddBlankTabAndShow(
+    BrowserWindowInterface* browser) {
   InProcessBrowserTest::AddBlankTabAndShow(browser);
 }
 
@@ -5022,7 +5190,7 @@ const net::EmbeddedTestServer* WebAppIntegrationTest::EmbeddedTestServer()
 }
 
 Profile* WebAppIntegrationTest::GetDefaultProfile() {
-  return browser()->profile();
+  return browser()->GetProfile();
 }
 
 bool WebAppIntegrationTest::IsSyncTest() {

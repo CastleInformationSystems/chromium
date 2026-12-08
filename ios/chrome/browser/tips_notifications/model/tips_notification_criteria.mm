@@ -118,8 +118,7 @@ bool TipsNotificationCriteria::ShouldSendNotification(
 bool TipsNotificationCriteria::CanSignIn(ProfileIOS* profile) {
   AuthenticationService* auth_service =
       AuthenticationServiceFactory::GetForProfile(profile);
-  return auth_service->SigninEnabled() &&
-         !auth_service->HasPrimaryIdentity(signin::ConsentLevel::kSignin);
+  return auth_service->SigninEnabled() && !auth_service->HasPrimaryIdentity();
 }
 
 bool TipsNotificationCriteria::ShouldSendDefaultBrowser() {
@@ -165,9 +164,7 @@ bool TipsNotificationCriteria::ShouldSendSetUpListContinuation() {
 }
 
 bool TipsNotificationCriteria::ShouldSendDocking() {
-  return !FETHasEverTriggered(feature_engagement::kIPHiOSDockingPromoFeature) &&
-         !FETHasEverTriggered(
-             feature_engagement::kIPHiOSDockingPromoRemindMeLaterFeature);
+  return !FETHasEverTriggered(feature_engagement::kIPHiOSDockingPromoFeature);
 }
 
 bool TipsNotificationCriteria::ShouldSendOmniboxPosition() {
@@ -196,7 +193,7 @@ bool TipsNotificationCriteria::ShouldSendLens() {
 }
 
 bool TipsNotificationCriteria::ShouldSendEnhancedSafeBrowsing() {
-  return profile_prefs_->GetBoolean(prefs::kAdvancedProtectionAllowed) &&
+  return !safe_browsing::IsSafeBrowsingPolicyManaged(*profile_prefs_) &&
          !safe_browsing::IsEnhancedProtectionEnabled(*profile_prefs_);
 }
 

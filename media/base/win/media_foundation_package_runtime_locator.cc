@@ -240,7 +240,7 @@ bool MediaFoundationPackageRuntimeLocator::LoadModule(
 
 std::optional<MediaFoundationCodecPackage>
 AudioCodecToMediaFoundationCodecPackage(AudioCodec codec) {
-  std::optional<MediaFoundationCodecPackage> package_type{std::nullopt};
+  std::optional<MediaFoundationCodecPackage> package_type;
   switch (codec) {
     case AudioCodec::kAC3:
     case AudioCodec::kEAC3:

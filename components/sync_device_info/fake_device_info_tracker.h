@@ -14,11 +14,6 @@
 #include "base/observer_list.h"
 #include "components/sync_device_info/device_info_tracker.h"
 
-namespace sync_pb {
-enum SharingSpecificFields_EnabledFeatures : int;
-enum SyncEnums_DeviceType : int;
-}  // namespace sync_pb
-
 namespace syncer {
 
 class DeviceInfo;
@@ -35,7 +30,8 @@ class FakeDeviceInfoTracker : public DeviceInfoTracker {
 
   // DeviceInfoTracker
   bool IsSyncing() const override;
-  const DeviceInfo* GetDeviceInfo(const std::string& client_id) const override;
+  const DeviceInfo* GetChromeDeviceInfo(
+      const std::string& client_id) const override;
   std::vector<const DeviceInfo*> GetAllDeviceInfo() const override;
   std::vector<const DeviceInfo*> GetAllChromeDeviceInfo() const override;
   void AddObserver(Observer* observer) override;

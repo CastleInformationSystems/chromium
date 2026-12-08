@@ -12,7 +12,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/web_share_target/target_util.h"
 #include "components/services/app_service/public/cpp/intent_util.h"
 #include "components/services/app_service/public/cpp/share_target.h"
@@ -24,6 +24,7 @@
 #include "storage/browser/file_system/file_system_url.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/file_manager/fileapi_util.h"
@@ -64,12 +65,19 @@ std::vector<SharedField> ExtractSharedFields(
 }
 
 NavigateParams NavigateParamsForShareTarget(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     const apps::ShareTarget& share_target,
     const apps::Intent& intent,
     const std::vector<base::FilePath>& launch_files) {
   NavigateParams nav_params(browser, share_target.action,
                             ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+  // The share target action is always within the app's scope, so the app is
+  // the initiator of this navigation. Attributing the navigation to it makes
+  // the network stack evaluate SameSite as it would for a form submission by
+  // the app; an unattributed navigation would instead be treated like a
+  // user-typed URL and attach SameSite=Strict/Lax cookies even after a
+  // server-side redirect to a cross-site URL.
+  nav_params.initiator_origin = url::Origin::Create(share_target.action);
 
 #if BUILDFLAG(IS_CHROMEOS)
   std::vector<std::string> names;
@@ -80,7 +88,8 @@ NavigateParams NavigateParamsForShareTarget(
 
   if (intent.mime_type.has_value() && !intent.files.empty()) {
     if (!launch_files.empty()) {
-      DCHECK_EQ(launch_files.size(), intent.files.size());
+      CHECK_EQ(launch_files.size(), intent.files.size(),
+               base::NotFatalUntil::M162);
     }
 
     // Files for Web Share intents are created by the browser in
@@ -114,7 +123,7 @@ NavigateParams NavigateParamsForShareTarget(
 #if BUILDFLAG(IS_CHROMEOS)
       storage::FileSystemContext* file_system_context =
           file_manager::util::GetFileManagerFileSystemContext(
-              browser->profile());
+              browser->GetProfile());
       file_system_url =
           file_system_context->CrackURLInFirstPartyContext(file->url);
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -147,7 +156,7 @@ NavigateParams NavigateParamsForShareTarget(
   std::vector<SharedField> shared_fields =
       ExtractSharedFields(share_target, intent);
   for (const auto& shared_field : shared_fields) {
-    DCHECK(!shared_field.value.empty());
+    CHECK(!shared_field.value.empty(), base::NotFatalUntil::M162);
     names.push_back(shared_field.name);
     values.push_back(shared_field.value);
     is_value_file_uris.push_back(false);

@@ -58,7 +58,8 @@ std::string UiaIdentifierToCondensedString(int32_t id) {
 void GetUIARuntimeId(IUIAutomationElement* first_child,
                      IRawElementProviderFragment* start_fragment,
                      SAFEARRAY** runtime_id_out) {
-  DCHECK(first_child && start_fragment && runtime_id_out);
+  CHECK(first_child && start_fragment && runtime_id_out,
+        base::NotFatalUntil::M163);
   std::array<int, 3> internal_id;
   {
     // Get the internal runtime id from the IRawElementProviderFragment based
@@ -446,13 +447,6 @@ void AXTreeFormatterUia::AddDefaultFilters(
                     AXPropertyFilter::DENY);
   // UIA_WindowPatternId
   AddPropertyFilter(property_filters, "Window.IsModal=*");
-
-  // Custom properties.
-  AddPropertyFilter(
-      property_filters,
-      GetPropertyName(
-          UiaRegistrarWin::GetInstance().GetVirtualContentPropertyId()) +
-          "=*");
 }
 
 base::DictValue AXTreeFormatterUia::BuildTree(
@@ -489,7 +483,7 @@ base::DictValue AXTreeFormatterUia::BuildTree(
     root->FindFirst(TreeScope_Subtree, not_is_pane_condition.Get(),
                     &non_pane_descendant);
 
-    DCHECK(non_pane_descendant.Get());
+    CHECK(non_pane_descendant.Get(), base::NotFatalUntil::M163);
     RecursiveBuildTree(non_pane_descendant.Get(), root_bounds.left,
                        root_bounds.top, &tree);
   }
@@ -926,8 +920,9 @@ void AXTreeFormatterUia::AddCustomProperties(IUIAutomationElement* node,
   // Custom properties need to be added separately.
   for (const auto& property : GetCustomPropertiesMap()) {
     base::win::ScopedVariant variant;
-    if (SUCCEEDED(
-            node->GetCurrentPropertyValue(property.first, variant.Receive()))) {
+    HRESULT hr =
+        node->GetCurrentPropertyValue(property.first, variant.Receive());
+    if (SUCCEEDED(hr)) {
       WriteProperty(property.first, variant, dict);
     }
   }
@@ -988,6 +983,9 @@ void AXTreeFormatterUia::WriteProperty(long propertyId,
     case VT_UNKNOWN:
       WriteUnknownProperty(propertyId, var.ptr()->punkVal, dict);
       break;
+    case VT_ARRAY | VT_UNKNOWN:
+      WriteRawElementArray(propertyId, var.ptr()->parray, dict);
+      break;
     default:
       switch (propertyId) {
         case UIA_BoundingRectanglePropertyId:
@@ -1023,6 +1021,67 @@ void AXTreeFormatterUia::WriteI4Property(long propertyId,
   }
 }
 
+void AXTreeFormatterUia::WriteRawElementArray(long propertyId,
+                                              SAFEARRAY* sa,
+                                              base::DictValue* dict) const {
+  // UIA may return custom UIAutomationType_ElementArray properties as a
+  // raw SAFEARRAY of IUnknown rather than wrapping them in an
+  // IUIAutomationElementArray. Handle that case by iterating the array
+  // and extracting element names directly.
+  if (!sa) {
+    return;
+  }
+  LONG lower_bound = 0;
+  LONG upper_bound = -1;
+  if (FAILED(SafeArrayGetLBound(sa, 1, &lower_bound)) ||
+      FAILED(SafeArrayGetUBound(sa, 1, &upper_bound))) {
+    return;
+  }
+  std::u16string element_list;
+  for (LONG i = lower_bound; i <= upper_bound; i++) {
+    IUnknown* raw_element = nullptr;
+    if (FAILED(SafeArrayGetElement(sa, &i, &raw_element)) || !raw_element) {
+      continue;
+    }
+    Microsoft::WRL::ComPtr<IUnknown> element;
+    element.Attach(raw_element);
+
+    std::u16string name;
+    // Try client-side IUIAutomationElement first.
+    Microsoft::WRL::ComPtr<IUIAutomationElement> uia_element;
+    if (SUCCEEDED(element.As(&uia_element))) {
+      name = GetNodeName(uia_element.Get());
+      if (name.empty()) {
+        base::win::ScopedBstr role;
+        uia_element->get_CurrentAriaRole(role.Receive());
+        if (role.Get()) {
+          name = u"{" + base::WideToUTF16(role.Get()) + u"}";
+        }
+      }
+    } else {
+      // Fall back to provider-side IRawElementProviderSimple.
+      Microsoft::WRL::ComPtr<IRawElementProviderSimple> provider;
+      if (SUCCEEDED(element.As(&provider))) {
+        base::win::ScopedVariant name_var;
+        if (SUCCEEDED(provider->GetPropertyValue(UIA_NamePropertyId,
+                                                 name_var.Receive())) &&
+            name_var.type() == VT_BSTR && name_var.ptr()->bstrVal) {
+          name = base::WideToUTF16(name_var.ptr()->bstrVal);
+        }
+      }
+    }
+    if (!name.empty()) {
+      if (!element_list.empty()) {
+        element_list += u", ";
+      }
+      element_list += name;
+    }
+  }
+  if (!element_list.empty()) {
+    dict->SetByDottedPath(GetPropertyName(propertyId), element_list);
+  }
+}
+
 void AXTreeFormatterUia::WriteUnknownProperty(long propertyId,
                                               IUnknown* unk,
                                               base::DictValue* dict) const {
@@ -1045,6 +1104,14 @@ void AXTreeFormatterUia::WriteUnknownProperty(long propertyId,
       break;
     }
     default:
+      // Custom properties use dynamic IDs that can't appear in case labels.
+      if (propertyId ==
+          UiaRegistrarWin::GetInstance().GetAriaActionsPropertyId()) {
+        Microsoft::WRL::ComPtr<IUIAutomationElementArray> array;
+        if (unk && SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(&array)))) {
+          WriteElementArray(propertyId, array.Get(), dict);
+        }
+      }
       break;
   }
 }
@@ -1105,9 +1172,12 @@ std::u16string AXTreeFormatterUia::GetNodeName(
   // Update the cache for this node.
   if (uncached_node) {
     Microsoft::WRL::ComPtr<IUIAutomationElement> node;
-    uncached_node->BuildUpdatedCache(element_cache_request_.Get(), &node);
+    if (FAILED(uncached_node->BuildUpdatedCache(element_cache_request_.Get(),
+                                                &node)) ||
+        !node) {
+      return std::u16string();
+    }
 
-    base::win::ScopedBstr name;
     base::win::ScopedVariant variant;
     if (SUCCEEDED(node->GetCachedPropertyValue(UIA_NamePropertyId,
                                                variant.Receive())) &&
@@ -1156,10 +1226,10 @@ void AXTreeFormatterUia::BuildCacheRequests() {
 
 void AXTreeFormatterUia::BuildCustomPropertiesMap() {
   GetCustomPropertiesMap().insert(
-      {UiaRegistrarWin::GetInstance().GetVirtualContentPropertyId(),
-       "VirtualContent"});
-  GetCustomPropertiesMap().insert(
       {UiaRegistrarWin::GetInstance().GetMathMLPropertyId(), "MathML"});
+  GetCustomPropertiesMap().insert(
+      {UiaRegistrarWin::GetInstance().GetAriaActionsPropertyId(),
+       "AccessibleActions"});
 }
 
 std::string AXTreeFormatterUia::ProcessTreeForOutput(

@@ -15,7 +15,7 @@ buildflag_header("buildflags") {
   flags = [ "REMOTING_INTERNAL=$remoting_internal" ]
 }
 
-source_set("common") {
+static_library("common") {
   sources = [
     "daemon_controller.cc",
     "daemon_controller.h",
@@ -27,10 +27,7 @@ source_set("common") {
     "test_util.h",
   ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//remoting/build/config:version",
-  ]
+  configs += [ "//remoting/build/config:version" ]
 
   deps = [
     "//base",
@@ -40,6 +37,7 @@ source_set("common") {
     "//remoting/base",
     "//remoting/base:authorization",
     "//remoting/host:common",
+    "//remoting/host:elevated_native_messaging_host",
     "//remoting/host:resources",
     "//remoting/host/native_messaging",
     "//remoting/protocol",
@@ -47,11 +45,15 @@ source_set("common") {
     "//services/network/public/mojom",
   ]
 
-  if (is_linux || is_chromeos) {
+  if (is_linux) {
     sources += [
-      "daemon_controller_delegate_linux.cc",
-      "daemon_controller_delegate_linux.h",
+      "daemon_controller_delegate_linux_multi_process.cc",
+      "daemon_controller_delegate_linux_multi_process.h",
+      "daemon_controller_delegate_linux_single_process.cc",
+      "daemon_controller_delegate_linux_single_process.h",
+      "daemon_controller_linux.cc",
     ]
+    deps += [ "//remoting/host/linux:host_types" ]
   }
 
   if (is_mac) {
@@ -76,7 +78,6 @@ source_set("common") {
       "daemon_controller_delegate_win.h",
     ]
     deps += [
-      "//remoting/host/win:elevated_native_messaging_host",
       "//remoting/host/win:remoting_lib_idl",
       "//remoting/host/win:security_descriptor",
     ]
@@ -88,7 +89,7 @@ source_set("start_host_main_headers") {
   deps = [ "//remoting/host:host_main_headers" ]
 }
 
-source_set("start_host_common") {
+static_library("start_host_common") {
   sources = [
     "host_starter.cc",
     "host_starter.h",
@@ -120,13 +121,6 @@ source_set("start_host_main") {
     "start_host_main.cc",
   ]
 
-  if (is_linux) {
-    sources += [
-      "start_host_as_root.cc",
-      "start_host_as_root.h",
-    ]
-  }
-
   deps = [
     ":buildflags",
     ":start_host_common",
@@ -145,6 +139,14 @@ source_set("start_host_main") {
     "//third_party/webrtc_overrides:webrtc_component",
   ]
 
+  if (is_linux) {
+    sources += [
+      "start_host_as_root.cc",
+      "start_host_as_root.h",
+    ]
+    deps += [ "//remoting/host/linux:host_types" ]
+  }
+
   if (remoting_internal) {
     deps += [ "//remoting/internal/proto" ]
   } else {
@@ -152,7 +154,6 @@ source_set("start_host_main") {
   }
 
   configs += [
-    "//build/config/compiler:wexit_time_destructors",
     "//remoting/build/config:host_implementation",
     "//remoting/build/config:version",
   ]
@@ -165,7 +166,6 @@ source_set("native_messaging_host_main_headers") {
 
 source_set("native_messaging_host_main") {
   configs += [
-    "//build/config/compiler:wexit_time_destructors",
     "//remoting/build/config:host_implementation",
     "//remoting/build/config:version",
   ]

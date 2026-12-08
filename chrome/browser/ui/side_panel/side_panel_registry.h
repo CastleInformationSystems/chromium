@@ -36,8 +36,8 @@ class SidePanelRegistry final : public SidePanelEntryObserver,
   ~SidePanelRegistry() override;
 
   // The tab-scoped registry should be obtained from the tab, e.g.
-  // tab->GetTabFeatures()->side_panel_registry(). This is the fallback for old
-  // code that is conceptually tab-scoped but does not use TabInterface.
+  // SidePanelRegistry::From(tab). This is the fallback for old code that is
+  // conceptually tab-scoped but does not use TabInterface.
   //
   // Gets the contextual registry for the tab associated with |web_contents|.
   // Can return null for non-tab contents.
@@ -46,11 +46,14 @@ class SidePanelRegistry final : public SidePanelEntryObserver,
   static SidePanelRegistry* From(
       BrowserWindowInterface* browser_window_interface);
 
-  SidePanelEntry* GetEntryForKey(const SidePanelEntry::Key& entry_key);
-  void ResetActiveEntryFor(SidePanelEntry::PanelType type);
+  static SidePanelRegistry* From(tabs::TabInterface* tab_interface);
 
-  // Clear cached view for all owned entries with the corresponding panel type.
-  void ClearCachedEntryViews(SidePanelEntry::PanelType type);
+  SidePanelEntry* GetEntryForKey(const SidePanelEntry::Key& entry_key);
+  void ResetActiveEntry();
+
+  // Clear cached view for owned entries. If `include_active_entry` is false,
+  // the active entry's cached view is preserved.
+  void ClearCachedEntryViews(bool include_active_entry = false);
 
   // Registers a SidePanelEntry. Returns true if the entry is successfully
   // registered and false if a SidePanelEntry already exists in the registry for
@@ -61,12 +64,10 @@ class SidePanelRegistry final : public SidePanelEntryObserver,
   // successful and false if there is no entry registered for the `key`.
   bool Deregister(const SidePanelEntry::Key& key);
 
-  // Set the active entry in the side panel to be |entry| for the entry's
-  // PanelType.
+  // Set the active entry in the side panel to be |entry|.
   void SetActiveEntry(SidePanelEntry* entry);
 
-  std::optional<SidePanelEntry*> GetActiveEntryFor(
-      SidePanelEntry::PanelType type);
+  std::optional<SidePanelEntry*> GetActiveEntry();
   std::vector<std::unique_ptr<SidePanelEntry>>& entries() { return entries_; }
 
   // SidePanelEntryObserver:
@@ -81,14 +82,15 @@ class SidePanelRegistry final : public SidePanelEntryObserver,
   // should be visible. This is reset by the coordinator when the panel is
   // closed. When there are multiple registries, this may not be the entry
   // currently visible in the side panel.
-  std::map<SidePanelEntry::PanelType, std::optional<SidePanelEntry*>>
-      active_entries_;
+  std::optional<SidePanelEntry*> active_entry_;
 
   std::vector<std::unique_ptr<SidePanelEntry>> entries_;
 
-  const std::variant<tabs::TabInterface*, BrowserWindowInterface*> owner_;
+  const std::variant<raw_ptr<tabs::TabInterface>,
+                     raw_ptr<BrowserWindowInterface>>
+      owner_;
 
-  std::optional<SidePanelEntryKey> deregistering_entry_key_ = std::nullopt;
+  std::optional<SidePanelEntryKey> deregistering_entry_key_;
 
   ui::ScopedUnownedUserData<SidePanelRegistry> scoped_unowned_user_data_;
 };

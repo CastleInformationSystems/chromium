@@ -30,27 +30,27 @@
 #include "base/system/sys_info.h"
 #include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
-#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/ash/camera_mic/vm_camera_mic_manager.h"
 #include "chrome/browser/ash/extensions/media_player_api.h"
 #include "chrome/browser/ash/extensions/media_player_event_router.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
-#include "chrome/browser/notifications/system_notification_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"
 #include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
 #include "components/account_id/account_id.h"
 #include "components/services/app_service/public/cpp/app_capability_access_cache.h"
 #include "components/services/app_service/public/cpp/app_capability_access_cache_wrapper.h"
 #include "components/services/app_service/public/cpp/app_registry_cache.h"
 #include "components/services/app_service/public/cpp/app_registry_cache_wrapper.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/user_manager/user_manager.h"
-#include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/video_capture_service.h"
@@ -59,9 +59,11 @@
 #include "extensions/browser/app_window/app_window_registry.h"
 #include "extensions/browser/process_manager.h"
 #include "media/capture/video/chromeos/public/cros_features.h"
+#include "media/capture/video/video_capture_device_enumeration_mode_util.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
 #include "services/video_capture/public/mojom/video_capture_service.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/notification.h"
 #include "ui/message_center/public/cpp/notification_types.h"
 
@@ -70,33 +72,6 @@ using ash::MediaCaptureState;
 namespace {
 
 MediaClientImpl* g_media_client = nullptr;
-
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-enum class CameraPrivacySwitchEvent {
-  kSwitchOn = 0,
-  kSwitchOff = 1,
-  kSwitchOnNotificationShown = 2,
-  kMaxValue = kSwitchOnNotificationShown
-};
-
-// The name for the histogram used to record camera privacy switch related
-// events.
-constexpr char kCameraPrivacySwitchEventsHistogramName[] =
-    "Ash.Media.CameraPrivacySwitch.Event";
-
-// The name for the histogram used to record delay (in seconds) after a
-// notification about camera privacy switch being on before the user turns
-// the camera privacy switch off.
-constexpr char kCameraPrivacySwitchTimeToTurnOffHistogramName[] =
-    "Ash.Media.CameraPrivacySwitch.TimeFromNotificationToOff";
-
-// The max recorded value for `kCameraPrivacySwitchTimeToTurnOffHistogramName`.
-constexpr int kMaxRecordedTimeInSeconds = 60;
-
-// The granularity used for
-// reporting`kCameraPrivacySwitchToTurnOffHistogramName`.
-constexpr int kRecordedTimeGranularityInSeconds = 5;
 
 // The prefix of ID of the notification shown when the user tries to use a
 // camera while the camera privacy switch is on.
@@ -275,7 +250,7 @@ MediaClientImpl::MediaClientImpl()
   notification_.builder().SetNotifierId(
       notification_.builder().GetNotifierId());
 
-  DCHECK(!g_media_client);
+  CHECK(!g_media_client, base::NotFatalUntil::M162);
   g_media_client = this;
 }
 
@@ -305,14 +280,14 @@ MediaClientImpl* MediaClientImpl::Get() {
 }
 
 void MediaClientImpl::Init() {
-  DCHECK(!media_controller_);
+  CHECK(!media_controller_, base::NotFatalUntil::M162);
 
   media_controller_ = ash::MediaController::Get();
   media_controller_->SetClient(this);
 }
 
 void MediaClientImpl::InitForTesting(ash::MediaController* controller) {
-  DCHECK(!media_controller_);
+  CHECK(!media_controller_, base::NotFatalUntil::M162);
 
   media_controller_ = controller;
   media_controller_->SetClient(this);
@@ -355,12 +330,13 @@ void MediaClientImpl::RequestCaptureState() {
   auto* manager = user_manager::UserManager::Get();
   for (user_manager::User* user : manager->GetLRULoggedInUsers()) {
     capture_states[user->GetAccountId()] = GetMediaCaptureStateOfAllWebContents(
-        ash::ProfileHelper::Get()->GetProfileByUser(user));
+        ash::BrowserContextHelper::Get()->GetBrowserContextByUser(user));
   }
 
-  const user_manager::User* primary_user = manager->GetPrimaryUser();
-  if (primary_user) {
-    capture_states[primary_user->GetAccountId()] |= vm_media_capture_state_;
+  const session_manager::Session* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
+  if (primary_session) {
+    capture_states[primary_session->account_id()] |= vm_media_capture_state_;
   }
 
   media_controller_->NotifyCaptureState(std::move(capture_states));
@@ -378,7 +354,7 @@ void MediaClientImpl::OnRequestUpdate(int render_process_id,
                                       int render_frame_id,
                                       blink::mojom::MediaStreamType stream_type,
                                       const content::MediaRequestState state) {
-  DCHECK(base::CurrentUIThread::IsSet());
+  CHECK(base::CurrentUIThread::IsSet(), base::NotFatalUntil::M162);
   // The PostTask is necessary because the state of MediaStreamCaptureIndicator
   // gets updated after this.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -387,7 +363,7 @@ void MediaClientImpl::OnRequestUpdate(int render_process_id,
 }
 
 void MediaClientImpl::OnBrowserActivated(ash::BrowserDelegate* browser) {
-  active_context_ = browser->GetBrowser().profile();
+  active_context_ = browser->GetBrowser().GetProfile();
   UpdateForceMediaClientKeyHandling();
 }
 
@@ -414,9 +390,11 @@ void MediaClientImpl::OnCameraHWPrivacySwitchStateChanged(
     const std::string& device_id,
     cros::mojom::CameraPrivacySwitchState state) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  video_source_provider_remote_->GetSourceInfos(base::BindOnce(
-      &MediaClientImpl::OnGetSourceInfosByCameraHWPrivacySwitchStateChanged,
-      weak_ptr_factory_.GetWeakPtr(), device_id, state));
+  video_source_provider_remote_->GetSourceInfos(
+      media::GetDefaultVideoEnumerationMode(),
+      base::BindOnce(
+          &MediaClientImpl::OnGetSourceInfosByCameraHWPrivacySwitchStateChanged,
+          weak_ptr_factory_.GetWeakPtr(), device_id, state));
 }
 
 void MediaClientImpl::OnCameraSWPrivacySwitchStateChanged(
@@ -425,9 +403,11 @@ void MediaClientImpl::OnCameraSWPrivacySwitchStateChanged(
   camera_sw_privacy_switch_state_ = state;
   if (state == cros::mojom::CameraPrivacySwitchState::OFF) {
     // The software switch is OFF. Display hardware switch notifications if any.
-    video_source_provider_remote_->GetSourceInfos(base::BindOnce(
-        &MediaClientImpl::OnGetSourceInfosByCameraSWPrivacySwitchStateChanged,
-        weak_ptr_factory_.GetWeakPtr()));
+    video_source_provider_remote_->GetSourceInfos(
+        media::GetDefaultVideoEnumerationMode(),
+        base::BindOnce(&MediaClientImpl::
+                           OnGetSourceInfosByCameraSWPrivacySwitchStateChanged,
+                       weak_ptr_factory_.GetWeakPtr()));
   } else if (state == cros::mojom::CameraPrivacySwitchState::ON) {
     // The software switch is ON. Clear all hardware switch notifications.
     for (auto it = devices_having_visible_notification_.begin();
@@ -444,7 +424,7 @@ void MediaClientImpl::OnActiveClientChange(
   if (is_new_active_client) {
     active_camera_client_count_++;
   } else if (active_device_ids.empty()) {
-    DCHECK(active_camera_client_count_ > 0);
+    CHECK(active_camera_client_count_ > 0, base::NotFatalUntil::M162);
     active_camera_client_count_--;
   }
 
@@ -475,7 +455,8 @@ void MediaClientImpl::OnActiveClientChange(
 
 void MediaClientImpl::ProcessSourceInfos(GetSourceCallback callback) {
   hw_switch_toasts_disabled_ = false;
-  video_source_provider_remote_->GetSourceInfos(std::move(callback));
+  video_source_provider_remote_->GetSourceInfos(
+      media::GetDefaultVideoEnumerationMode(), std::move(callback));
 }
 
 void MediaClientImpl::EnableCustomMediaKeyHandler(
@@ -483,7 +464,9 @@ void MediaClientImpl::EnableCustomMediaKeyHandler(
     ui::MediaKeysListener::Delegate* delegate) {
   auto it = media_key_delegates_.find(context);
 
-  DCHECK(!media_key_delegates_.contains(context) || it->second == delegate);
+  // TODO(crbug.com/580075349): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(it == media_key_delegates_.end() || it->second == delegate);
 
   media_key_delegates_.emplace(context, delegate);
 
@@ -498,6 +481,8 @@ void MediaClientImpl::DisableCustomMediaKeyHandler(
   }
 
   auto it = media_key_delegates_.find(context);
+  // TODO(crbug.com/583058611): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_EQ(it->second, delegate);
 
   media_key_delegates_.erase(it);
@@ -587,12 +572,6 @@ void MediaClientImpl::ShowCameraOffNotification(const std::string& device_id,
     return;
   }
 
-  base::UmaHistogramEnumeration(
-      kCameraPrivacySwitchEventsHistogramName,
-      CameraPrivacySwitchEvent::kSwitchOnNotificationShown);
-
-  camera_switch_notification_shown_timestamp_ = base::TimeTicks::Now();
-
   const std::u16string device_name_u16 = base::UTF8ToUTF16(device_name);
 
   if (resurface) {
@@ -603,14 +582,14 @@ void MediaClientImpl::ShowCameraOffNotification(const std::string& device_id,
   }
 
   // Creating/updating the notification.
-  SystemNotificationHelper::GetInstance()->Display(
+  message_center::MessageCenter::Get()->AddNotification(
       notification_.builder()
           .SetId(PrivacySwitchOnNotificationIdForDevice(device_id))
           .SetTitleWithArgs(IDS_CAMERA_PRIVACY_SWITCH_ON_NOTIFICATION_TITLE,
                             {device_name_u16})
           .SetMessageWithArgs(IDS_CAMERA_PRIVACY_SWITCH_ON_NOTIFICATION_MESSAGE,
                               {device_name_u16})
-          .Build(false));
+          .BuildPtr(false));
   devices_having_visible_notification_.insert(device_id);
 }
 
@@ -619,8 +598,9 @@ MediaClientImpl::RemoveCameraOffNotificationForDevice(
     const std::string& device_id) {
   auto it = devices_having_visible_notification_.find(device_id);
   if (it != devices_having_visible_notification_.end()) {
-    SystemNotificationHelper::GetInstance()->Close(
-        PrivacySwitchOnNotificationIdForDevice(device_id));
+    message_center::MessageCenter::Get()->RemoveNotification(
+        PrivacySwitchOnNotificationIdForDevice(device_id),
+        /*by_user=*/false);
     return devices_having_visible_notification_.erase(it);
   }
   return it;
@@ -651,11 +631,6 @@ void MediaClientImpl::OnGetSourceInfosByCameraHWPrivacySwitchStateChanged(
     case cros::mojom::CameraPrivacySwitchState::UNKNOWN:
       break;
     case cros::mojom::CameraPrivacySwitchState::ON: {
-      if (old_state != cros::mojom::CameraPrivacySwitchState::UNKNOWN) {
-        base::UmaHistogramEnumeration(kCameraPrivacySwitchEventsHistogramName,
-                                      CameraPrivacySwitchEvent::kSwitchOn);
-      }
-
       if (hw_switch_toasts_disabled_) {
         break;
       }
@@ -671,24 +646,6 @@ void MediaClientImpl::OnGetSourceInfosByCameraHWPrivacySwitchStateChanged(
       break;
     }
     case cros::mojom::CameraPrivacySwitchState::OFF: {
-      if (old_state != cros::mojom::CameraPrivacySwitchState::UNKNOWN) {
-        base::UmaHistogramEnumeration(kCameraPrivacySwitchEventsHistogramName,
-                                      CameraPrivacySwitchEvent::kSwitchOff);
-      }
-
-      // Record the time since the time notification that the privacy switch was
-      // on was shown.
-      if (!camera_switch_notification_shown_timestamp_.is_null()) {
-        base::TimeDelta time_from_notification =
-            base::TimeTicks::Now() -
-            camera_switch_notification_shown_timestamp_;
-        int64_t seconds_from_notification = time_from_notification.InSeconds();
-        base::UmaHistogramExactLinear(
-            kCameraPrivacySwitchTimeToTurnOffHistogramName,
-            seconds_from_notification / kRecordedTimeGranularityInSeconds,
-            kMaxRecordedTimeInSeconds / kRecordedTimeGranularityInSeconds);
-        camera_switch_notification_shown_timestamp_ = base::TimeTicks();
-      }
       // Only show the "Camera is on" toast if the privacy switch state changed
       // from ON (avoiding the toast when the state changes from UNKNOWN).
       if (old_state != cros::mojom::CameraPrivacySwitchState::ON) {

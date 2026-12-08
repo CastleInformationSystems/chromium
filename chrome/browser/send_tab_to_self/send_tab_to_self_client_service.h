@@ -6,23 +6,22 @@
 #define CHROME_BROWSER_SEND_TAB_TO_SELF_SEND_TAB_TO_SELF_CLIENT_SERVICE_H_
 
 #include <string>
-#include <vector>
 
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
-#include "chrome/browser/send_tab_to_self/receiving_ui_handler.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/send_tab_to_self/receiving_ui_handler.h"
 #include "components/send_tab_to_self/send_tab_to_self_model.h"
 #include "components/send_tab_to_self/send_tab_to_self_model_observer.h"
 
 namespace send_tab_to_self {
 
-class ReceivingUiHandler;
-class SendTabToSelfEntry;
-class SendTabToSelfModel;
-
 // Service that listens for SendTabToSelf model changes and calls UI
 // handlers to update the UI accordingly.
+// TODO(crbug.com/519101926): Consider moving this service to
+// components/send_tab_to_self to allow iOS to use it and unify the receiving
+// flow.
 class SendTabToSelfClientService : public KeyedService,
                                    public SendTabToSelfModelObserver {
  public:
@@ -40,16 +39,13 @@ class SendTabToSelfClientService : public KeyedService,
 
   void Shutdown() override;
 
-  // Keeps track of when the model is loaded so that updates to the
-  // model can be pushed afterwards.
-  void SendTabToSelfModelLoaded() override;
-  // Updates the UI to reflect the new entries. Calls the handlers
-  // registered through ReceivingUIRegistry.
-  void EntriesAddedRemotely(
-      const std::vector<const SendTabToSelfEntry*>& new_entries) override;
-  // Updates the UI to reflect the removal of entries. Calls the handlers
-  // registered through ReceivingUIRegistry.
-  void EntriesRemovedRemotely(const std::vector<std::string>& guids) override;
+  // Updates the UI to reflect the new entries. Calls the `ReceivingUiHandler`
+  // owned by this service.
+  void OnEntriesAddedRemotely(
+      base::span<const SendTabToSelfEntry* const> new_entries) override;
+  // Updates the UI to reflect the removal of entries. Calls the
+  // `ReceivingUiHandler` owned by this service.
+  void OnEntriesRemovedRemotely(base::span<const std::string> guids) override;
 
   // Returns the registered ReceivingUiHandler.
   ReceivingUiHandler* GetReceivingUiHandler() const;

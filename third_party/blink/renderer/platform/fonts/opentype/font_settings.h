@@ -80,7 +80,7 @@ class FontSettings {
       builder.Append("=");
       builder.AppendNumber(at(i).Value());
     }
-    return builder.ToString();
+    return builder.ReleaseString();
   }
 
   bool FindPair(uint32_t tag, T* found_pair) const {
@@ -137,7 +137,7 @@ class PLATFORM_EXPORT FontVariationSettings
   FontVariationSettings(const FontVariationSettings&) = delete;
   FontVariationSettings& operator=(const FontVariationSettings&) = delete;
 
-  unsigned GetHash() const;
+  uint32_t GetHash() const;
 
  private:
   FontVariationSettings() = default;

@@ -16,8 +16,8 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_proofread_result.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_proofreader_create_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_proofreader_proofread_options.h"
-#include "third_party/blink/renderer/core/dom/abort_controller.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
+#include "third_party/blink/renderer/modules/ai/abort_manager.h"
 #include "third_party/blink/renderer/modules/ai/ai_metrics.h"
 #include "third_party/blink/renderer/modules/ai/ai_utils.h"
 #include "third_party/blink/renderer/modules/ai/availability.h"
@@ -47,7 +47,8 @@ class Proofreader final : public ScriptWrappable,
   Proofreader(ScriptState* script_state,
               scoped_refptr<base::SequencedTaskRunner> task_runner,
               mojo::PendingRemote<mojom::blink::AIProofreader> pending_remote,
-              ProofreaderCreateOptions* options);
+              ProofreaderCreateOptions* options,
+              uint64_t context_window);
 
   void Trace(Visitor* visitor) const override;
 
@@ -84,15 +85,10 @@ class Proofreader final : public ScriptWrappable,
   }
 
   String correctionExplanationLanguage() const {
-    return options_->getCorrectionExplanationLanguageOr(g_empty_string);
+    return options_->getCorrectionExplanationLanguageOr(String());
   }
 
  private:
-  void DestroyImpl();
-  void OnCreateAbortSignalAborted(ScriptState* script_state);
-  AbortSignal* CreateCompositeSignal(
-      ScriptState* script_state,
-      const ProofreaderProofreadOptions* options);
   static bool ValidateAndCanonicalizeOptionLanguages(
       v8::Isolate* isolate,
       ProofreaderCreateCoreOptions* options);
@@ -113,33 +109,26 @@ class Proofreader final : public ScriptWrappable,
                         AbortSignal* signal,
                         ScriptState* script_state);
 
-  // Recursively fetch correction type labels for all corrections.
-  // `correction_index` is the next correction to fetch the label for.
-  // `raw_corrections` is passed to help annotate the error and correction from
-  // the original input and the corrected input.
-  void GetCorrectionTypes(ScriptPromiseResolver<ProofreadResult>* resolver,
-                          ScriptState* script_state,
-                          AbortSignal* signal,
-                          ProofreadResult* proofread_result,
-                          Vector<Correction> raw_corrections,
-                          const String& input,
-                          uint32_t correction_index);
+  // Fetch correction type labels for all corrections.
+  void GetCorrectionsTypes(ScriptPromiseResolver<ProofreadResult>* resolver,
+                           ScriptState* script_state,
+                           AbortSignal* signal,
+                           ProofreadResult* proofread_result,
+                           Vector<Correction> corrections,
+                           const String& input);
 
-  void OnLabelComplete(ScriptPromiseResolver<ProofreadResult>* resolver,
-                       ScriptState* script_state,
-                       AbortSignal* signal,
-                       ProofreadResult* result,
-                       Vector<Correction> raw_corrections,
-                       const String& input,
-                       uint32_t correction_index,
-                       const String& label,
-                       mojom::blink::ModelExecutionContextInfoPtr context_info);
+  void OnLabelsComplete(
+      ScriptPromiseResolver<ProofreadResult>* resolver,
+      ScriptState* script_state,
+      AbortSignal* signal,
+      ProofreadResult* result,
+      Vector<Correction> corrections,
+      const String& labels,
+      mojom::blink::ModelExecutionContextInfoPtr context_info);
 
   HeapMojoRemote<mojom::blink::AIProofreader> remote_;
   Member<ProofreaderCreateOptions> options_;
-  Member<AbortController> destruction_abort_controller_;
-  Member<AbortSignal> create_abort_signal_;
-  Member<AbortSignal::AlgorithmHandle> create_abort_handle_;
+  AbortManager abort_manager_;
   scoped_refptr<base::SequencedTaskRunner> task_runner_;
 };
 

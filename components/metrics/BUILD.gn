@@ -27,10 +27,7 @@ source_set("library_support") {
     "library_support/histogram_manager.cc",
   ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 
   deps = [
     "//base",
@@ -55,7 +52,7 @@ if (!is_cronet_build && is_android) {
   java_cpp_strings("java_switches_srcjar") {
     # External code should depend on ":metrics_java" instead.
     visibility = [ ":*" ]
-    sources = [ "//components/metrics/metrics_switches.cc" ]
+    sources = [ "metrics_switches.h" ]
     class_name = "org.chromium.components.metrics.MetricsSwitches"
   }
 
@@ -74,12 +71,22 @@ if (!is_cronet_build && is_android) {
       ":java_switches_srcjar",
     ]
     sources = [
+      "android/java/src/org/chromium/components/metrics/LimitedEntropyRandomizationSource.java",
       "android/java/src/org/chromium/components/metrics/LowEntropySource.java",
     ]
     deps = [
       "//base:base_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
       "//third_party/jni_zero:jni_zero_java",
+    ]
+  }
+
+  robolectric_library("components_metrics_junit_tests") {
+    sources = [ "android/junit/src/org/chromium/components/metrics/LimitedEntropyRandomizationSourceTest.java" ]
+    deps = [
+      ":metrics_java",
+      "//base:base_junit_test_support",
+      "//third_party/junit",
     ]
   }
 }
@@ -90,26 +97,21 @@ source_set("client_info") {
     "client_info.cc",
     "client_info.h",
   ]
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 }
 
 # Used by the Chrome installer, which doesn't need the whole metrics library.
 source_set("metrics_pref_names") {
   sources = [ "metrics_pref_names.h" ]
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 }
 
 if (!is_cronet_build || is_ios) {
   # These files contain singletons. If they were be part of a static library
-  # linked into multiple components (such as //content and //chrome), each component would get
-  # their own copy of these singletons, causing issues. For that reason make sure they are part of
-  # a component that can be linked to by multiple other components.
+  # linked into multiple components (such as //content and //chrome), each
+  # component would get their own copy of these singletons, causing issues. For
+  # that reason make sure they are part of a component that can be linked to by
+  # multiple other components.
   component("metrics_component") {
     sources = [
       "android_metrics_helper.cc",
@@ -119,10 +121,7 @@ if (!is_cronet_build || is_ios) {
       "histogram_controller.h",
       "histogram_subscriber.h",
     ]
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
 
     deps = [
       "//base",
@@ -142,7 +141,14 @@ if (!is_cronet_build || is_ios) {
     }
   }
 
-  static_library("metrics") {
+  source_set("system_profile_user_stream") {
+    public = [ "system_profile_user_stream.h" ]
+    sources = [ "system_profile_user_stream.cc" ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
+    public_deps = [ "//base" ]
+  }
+
+  source_set("metrics") {
     sources = [
       "call_stacks/call_stack_profile_metrics_provider.cc",
       "child_histogram_fetcher_impl.cc",
@@ -154,6 +160,7 @@ if (!is_cronet_build || is_ios) {
       "date_changed_helper.cc",
       "delegating_provider.cc",
       "drive_metrics_provider.cc",
+      "early_metrics_guard.cc",
       "enabled_state_provider.cc",
       "entropy_state.cc",
       "entropy_state_provider.cc",
@@ -170,6 +177,7 @@ if (!is_cronet_build || is_ios) {
       "metrics_log_store.cc",
       "metrics_logs_event_manager.cc",
       "metrics_provider.cc",
+      "metrics_reporting_choice_service.cc",
       "metrics_reporting_default_state.cc",
       "metrics_reporting_service.cc",
       "metrics_rotation_scheduler.cc",
@@ -214,6 +222,8 @@ if (!is_cronet_build || is_ios) {
       "date_changed_helper.h",
       "delegating_provider.h",
       "drive_metrics_provider.h",
+      "early_metrics_guard.h",
+      "early_safe_metrics_provider.h",
       "enabled_state_provider.h",
       "entropy_state.h",
       "entropy_state_provider.h",
@@ -232,7 +242,9 @@ if (!is_cronet_build || is_ios) {
       "metrics_log_store.h",
       "metrics_log_uploader.h",
       "metrics_logs_event_manager.h",
+      "metrics_profile_pref_names.h",
       "metrics_provider.h",
+      "metrics_reporting_choice_service.h",
       "metrics_reporting_default_state.h",
       "metrics_rotation_scheduler.h",
       "metrics_scheduler.h",
@@ -254,6 +266,7 @@ if (!is_cronet_build || is_ios) {
       "server_urls.h",
       "stability_metrics_helper.h",
       "stability_metrics_provider.h",
+      "startup_visibility.h",
       "ukm_demographic_metrics_provider.h",
       "unsent_log_store.h",
       "unsent_log_store_metrics.h",
@@ -261,10 +274,7 @@ if (!is_cronet_build || is_ios) {
       "version_utils.h",
     ]
 
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
 
     public_deps = [
       ":metrics_component",
@@ -285,6 +295,7 @@ if (!is_cronet_build || is_ios) {
       "//base:build_time",
       "//base:i18n",
       "//build:branding_buildflags",
+      "//build:ios_buildflags",
       "//components/background_task_scheduler",
       "//components/keyed_service/core",
       "//components/metrics/public/mojom:call_stack_mojo_bindings",
@@ -307,11 +318,14 @@ if (!is_cronet_build || is_ios) {
       sources += [
         "android_metrics_provider.cc",
         "android_metrics_provider.h",
+        "android_unconditional_persistent_histograms_field_trial.cc",
+        "android_unconditional_persistent_histograms_field_trial.h",
         "gms_metrics_provider.cc",
         "gms_metrics_provider.h",
       ]
       public += [
         "android_metrics_provider.h",
+        "android_unconditional_persistent_histograms_field_trial.h",
         "gms_metrics_provider.h",
       ]
       deps += [ ":jni_headers" ]
@@ -383,10 +397,7 @@ if (!is_cronet_build) {
       "component_metrics_provider.h",
     ]
 
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
 
     public_deps = [ "//third_party/metrics_proto" ]
 
@@ -412,10 +423,7 @@ if (!is_cronet_build) {
         "content/subprocess_metrics_provider.cc",
         "content/subprocess_metrics_provider.h",
       ]
-      configs += [
-        "//build/config/compiler:wexit_time_destructors",
-        "//build/config/compiler:wglobal_constructors",
-      ]
+      configs += [ "//build/config/compiler:wglobal_constructors" ]
       public_deps = [ ":metrics" ]
       deps = [
         "//base",
@@ -441,13 +449,9 @@ if (!is_cronet_build) {
       "net/network_metrics_provider.h",
     ]
 
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
 
     public_deps = [ ":metrics" ]
-    allow_circular_includes_from = [ ":metrics" ]
 
     deps = [
       "//base",
@@ -471,10 +475,7 @@ if (!is_cronet_build) {
       "ui/screen_info_metrics_provider.h",
     ]
 
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
 
     public_deps = [ ":metrics" ]
     deps = [
@@ -510,10 +511,7 @@ if (!is_cronet_build) {
     public = [ "call_stacks/call_stack_profile_encoding.h" ]
     sources = [ "call_stacks/call_stack_profile_encoding.cc" ]
 
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
 
     deps = [
       "//base",
@@ -534,10 +532,7 @@ if (!is_cronet_build) {
       "call_stacks/call_stack_profile_metadata.cc",
       "call_stacks/child_call_stack_profile_collector.cc",
     ]
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
     public_deps = [ ":call_stack_profile_encoding" ]
     deps = [
       "//base",
@@ -547,8 +542,8 @@ if (!is_cronet_build) {
       "//third_party/metrics_proto",
     ]
 
-    # This target must not depend on :metrics because that code is intended solely
-    # for use in the browser process.
+    # This target must not depend on :metrics because that code is intended
+    # solely for use in the browser process.
     assert_no_deps = [ ":metrics" ]
   }
 
@@ -565,10 +560,7 @@ if (!is_cronet_build) {
       "call_stacks/call_stack_profile_collector.cc",
       "call_stacks/call_stack_profile_collector.h",
     ]
-    configs += [
-      "//build/config/compiler:wexit_time_destructors",
-      "//build/config/compiler:wglobal_constructors",
-    ]
+    configs += [ "//build/config/compiler:wglobal_constructors" ]
     deps = [
       ":metrics",
       "//components/metrics/public/mojom:call_stack_mojo_bindings",
@@ -601,6 +593,8 @@ if (!is_cronet_build) {
       "daily_event_unittest.cc",
       "data_use_tracker_unittest.cc",
       "date_changed_helper_unittest.cc",
+      "drive_metrics_provider_unittest.cc",
+      "early_metrics_guard_unittest.cc",
       "entropy_state_provider_unittest.cc",
       "entropy_state_unittest.cc",
       "environment_recorder_unittest.cc",
@@ -611,8 +605,10 @@ if (!is_cronet_build) {
       "library_support/histogram_manager_unittest.cc",
       "log_decoder_unittest.cc",
       "metrics_data_validation_unittest.cc",
+      "metrics_features_unittest.cc",
       "metrics_log_store_unittest.cc",
       "metrics_log_unittest.cc",
+      "metrics_reporting_choice_service_unittest.cc",
       "metrics_service_client_unittest.cc",
       "metrics_service_observer_unittest.cc",
       "metrics_service_unittest.cc",
@@ -627,6 +623,7 @@ if (!is_cronet_build) {
       "single_sample_metrics_factory_impl_unittest.cc",
       "stability_metrics_helper_unittest.cc",
       "stability_metrics_provider_unittest.cc",
+      "system_profile_user_stream_unittest.cc",
       "ui/form_factor_metrics_provider_unittest.cc",
       "ui/screen_info_metrics_provider_unittest.cc",
       "unsent_log_store_metrics_impl_unittest.cc",
@@ -640,6 +637,7 @@ if (!is_cronet_build) {
       ":metrics",
       ":net",
       ":single_sample_metrics",
+      ":system_profile_user_stream",
       ":test_support",
       ":ui",
       "//base",
@@ -648,6 +646,7 @@ if (!is_cronet_build) {
       "//build:branding_buildflags",
       "//components/component_updater:test_support",
       "//components/encrypted_messages:encrypted_message_proto",
+      "//components/metrics/debug:unit_tests",
       "//components/metrics/mapping:unit_tests",
       "//components/metrics/private_metrics",
       "//components/metrics/public/mojom:call_stack_mojo_bindings",
@@ -727,10 +726,6 @@ if (!is_cronet_build) {
     if (is_win || is_linux) {
       sources += [ "motherboard_metrics_provider_unittest.cc" ]
     }
-
-    # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-    # enable the diagnostic by removing this line.
-    configs += [ "//build/config/compiler:no_exit_time_destructors" ]
   }
 
   # Convenience testing target

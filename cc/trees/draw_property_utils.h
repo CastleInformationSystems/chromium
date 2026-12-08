@@ -13,6 +13,7 @@
 #include "cc/layers/layer_collections.h"
 
 namespace gfx {
+class Rect;
 class Transform;
 class Vector2dF;
 }  // namespace gfx
@@ -32,7 +33,7 @@ struct ViewportPropertyIds;
 
 namespace draw_property_utils {
 
-void CC_EXPORT ConcatInverseSurfaceContentsScale(const EffectNode* effect_node,
+void CC_EXPORT ConcatInverseSurfaceContentsScale(const EffectNode& effect_node,
                                                  gfx::Transform* transform);
 
 // Computes combined (screen space) transforms for every node in the transform
@@ -41,8 +42,10 @@ void CC_EXPORT
 ComputeTransforms(TransformTree* transform_tree,
                   const ViewportPropertyIds& viewport_property_ids);
 
-// Computes screen space opacity for every node in the opacity tree.
-void CC_EXPORT ComputeEffects(EffectTree* effect_tree);
+// Computes effect properties, including surface scales, for every effect node.
+// The caller must invalidate the effect tree when external scale changes.
+void CC_EXPORT ComputeEffects(EffectTree* effect_tree,
+                              float external_page_scale_factor);
 
 void CC_EXPORT UpdatePropertyTrees(LayerTreeHost* layer_tree_host);
 
@@ -53,9 +56,8 @@ UpdatePropertyTreesAndRenderSurfaces(LayerTreeImpl* layer_tree_impl,
 void CC_EXPORT FindLayersThatNeedUpdates(LayerTreeHost* layer_tree_host,
                                          LayerList* update_layer_list);
 
-void CC_EXPORT
-FindLayersThatNeedUpdates(LayerTreeImpl* layer_tree_impl,
-                          std::vector<LayerImpl*>* visible_layer_list);
+void CC_EXPORT FindLayersThatNeedUpdates(LayerTreeImpl* layer_tree_impl,
+                                         LayerImplList* visible_layer_list);
 
 gfx::Transform CC_EXPORT DrawTransform(const LayerImpl* layer,
                                        const TransformTree& transform_tree,
@@ -65,6 +67,9 @@ gfx::Transform CC_EXPORT ScreenSpaceTransform(const Layer* layer,
                                               const TransformTree& tree);
 gfx::Transform CC_EXPORT ScreenSpaceTransform(const LayerImpl* layer,
                                               const TransformTree& tree);
+
+gfx::Rect CC_EXPORT LayerVisibleRect(const LayerImpl* layer,
+                                     PropertyTrees* property_trees);
 
 void CC_EXPORT UpdatePageScaleFactor(PropertyTrees* property_trees,
                                      TransformNode* page_scale_node,

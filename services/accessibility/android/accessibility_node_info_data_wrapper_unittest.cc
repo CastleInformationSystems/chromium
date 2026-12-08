@@ -8,8 +8,9 @@
 #include <memory>
 #include <utility>
 
+#include "ash/strings/grit/ash_strings.h"
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
-#include "chrome/grit/generated_resources.h"
 #include "services/accessibility/android/accessibility_window_info_data_wrapper.h"
 #include "services/accessibility/android/android_accessibility_util.h"
 #include "services/accessibility/android/ax_tree_source_android.h"
@@ -879,6 +880,30 @@ TEST_F(AccessibilityNodeInfoDataWrapperTest, EditTextRole) {
   EXPECT_EQ(ax::mojom::Role::kGenericContainer, data.role);
 }
 
+TEST_F(AccessibilityNodeInfoDataWrapperTest, CheckedTextViewRole) {
+  AXNodeInfoData node;
+  node.id = 1;
+  AccessibilityNodeInfoDataWrapper wrapper(tree_source(), &node);
+
+  // CheckedTextView maps to staticText by class name, even without text.
+  SetProperty(node, AXStringProperty::CLASS_NAME,
+              "android.widget.CheckedTextView");
+
+  ui::AXNodeData data = CallSerialize(wrapper);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, data.role);
+
+  // It stays staticText when it has children.
+  SetProperty(node, AXIntListProperty::CHILD_NODE_IDS, std::vector<int>({2}));
+  AXNodeInfoData child;
+  child.id = 2;
+  AccessibilityNodeInfoDataWrapper child_wrapper(tree_source(), &child);
+  SetIdToWrapper(&child_wrapper);
+  SetParentId(child.id, node.id);
+
+  data = CallSerialize(wrapper);
+  EXPECT_EQ(ax::mojom::Role::kStaticText, data.role);
+}
+
 TEST_F(AccessibilityNodeInfoDataWrapperTest, StateDescription) {
   AXNodeInfoData node;
   AccessibilityNodeInfoDataWrapper wrapper(tree_source(), &node);
@@ -1115,12 +1140,12 @@ TEST_F(AccessibilityNodeInfoDataWrapperTest, CustomActions) {
   EXPECT_TRUE(data.HasAction(ax::mojom::Action::kCustomAction));
   EXPECT_TRUE(
       data.HasIntListAttribute(ax::mojom::IntListAttribute::kCustomActionIds));
-  const std::vector<int>& result_ids =
+  base::span<const int32_t> result_ids =
       data.GetIntListAttribute(ax::mojom::IntListAttribute::kCustomActionIds);
-  EXPECT_EQ(std::vector<int>({300}), result_ids);
+  EXPECT_EQ(std::vector<int32_t>({300}), result_ids);
   EXPECT_TRUE(data.HasStringListAttribute(
       ax::mojom::StringListAttribute::kCustomActionDescriptions));
-  const std::vector<std::string>& result_labels = data.GetStringListAttribute(
+  base::span<const std::string> result_labels = data.GetStringListAttribute(
       ax::mojom::StringListAttribute::kCustomActionDescriptions);
   EXPECT_EQ(std::vector<std::string>({"This is label"}), result_labels);
 }
@@ -1156,5 +1181,40 @@ TEST_F(AccessibilityNodeInfoDataWrapperTest, InvalidChromeRole) {
 
   ui::AXNodeData data = CallSerialize(wrapper);
   // This test makes sure that an invalid role name won't make Chrome crash.
+}
+
+// Regression test for crbug.com/501572586.
+TEST_F(AccessibilityNodeInfoDataWrapperTest, TypeConfusionRegression) {
+  AXNodeInfoData root;
+  root.id = 10;
+  AccessibilityNodeInfoDataWrapper root_wrapper(tree_source(), &root);
+  SetIdToWrapper(&root_wrapper);
+
+  // Add a Node and a Window as children.
+  // In a malicious scenario, CHILD_NODE_IDS might contain an ID that resolves
+  // to a Window.
+  SetProperty(root, AXIntListProperty::CHILD_NODE_IDS,
+              std::vector<int>({1, 2}));
+
+  AXNodeInfoData child_node;
+  child_node.id = 1;
+  AccessibilityNodeInfoDataWrapper child_node_wrapper(tree_source(),
+                                                      &child_node);
+  SetIdToWrapper(&child_node_wrapper);
+
+  mojom::AccessibilityWindowInfoData child_window;
+  child_window.window_id = 2;
+  AccessibilityWindowInfoDataWrapper child_window_wrapper(tree_source(),
+                                                          &child_window);
+  SetIdToWrapper(&child_window_wrapper);
+
+  std::vector<raw_ptr<AccessibilityInfoDataWrapper, VectorExperimental>>
+      children;
+  root_wrapper.GetChildren(&children);
+
+  // GetChildren should only return the node child.
+  ASSERT_EQ(1U, children.size());
+  EXPECT_EQ(1, children[0]->GetId());
+  EXPECT_TRUE(children[0]->IsNode());
 }
 }  // namespace ax::android

@@ -54,7 +54,6 @@ static_library("common") {
     "password_form_generation_data.h",
     "password_generation_util.cc",
     "password_generation_util.h",
-    "plus_address_survey_type.h",
     "save_password_progress_logger.cc",
     "save_password_progress_logger.h",
     "signatures.cc",
@@ -83,8 +82,6 @@ static_library("common") {
     "//ui/gfx/geometry",
     "//url",
   ]
-
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 static_library("credit_card_number_validation") {
@@ -98,6 +95,7 @@ static_library("credit_card_number_validation") {
     ":autofill_regex",
     ":features",
     "//base",
+    "//base:i18n",
   ]
 }
 
@@ -126,17 +124,17 @@ component("features") {
   ]
 
   deps = [ "//base" ]
-
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 static_library("test_support") {
   testonly = true
   sources = [
-    "autofill_test_utils.cc",
-    "autofill_test_utils.h",
+    "autofill_test_util.cc",
+    "autofill_test_util.h",
     "form_data_test_api.h",
     "test_matchers.h",
+    "test_utils/autofill_form_test_util.cc",
+    "test_utils/autofill_form_test_util.h",
   ]
   deps = [
     "//base",
@@ -153,6 +151,7 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "autocomplete_parsing_util_unittest.cc",
+    "autofill_data_validation_unittest.cc",
     "autofill_internals/log_message_unittest.cc",
     "autofill_internals/logging_scope_unittest.cc",
     "autofill_prefs_unittest.cc",

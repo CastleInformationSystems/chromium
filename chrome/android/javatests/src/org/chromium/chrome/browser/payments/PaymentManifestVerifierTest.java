@@ -23,11 +23,11 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
-import org.chromium.chrome.test.ChromeBrowserTestRule;
 import org.chromium.components.payments.CSPChecker;
 import org.chromium.components.payments.PackageManagerDelegate;
 import org.chromium.components.payments.PaymentManifestDownloader;
 import org.chromium.components.payments.PaymentManifestParser;
+import org.chromium.components.payments.PaymentManifestParser.PaymentMethodManifest;
 import org.chromium.components.payments.PaymentManifestVerifier;
 import org.chromium.components.payments.PaymentManifestVerifier.ManifestVerifyCallback;
 import org.chromium.components.payments.WebAppManifestSection;
@@ -96,7 +96,6 @@ public class PaymentManifestVerifierTest {
     public static final Signature BOB_PAY_SIGNATURE = new Signature("01020304050607080900");
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
-    @Rule public ChromeBrowserTestRule mTestRule = new ChromeBrowserTestRule();
 
     @Mock private WebPaymentsWebDataService mWebDataService;
     @Mock private PackageManagerDelegate mPackageManagerDelegate;
@@ -157,17 +156,14 @@ public class PaymentManifestVerifierTest {
         mParser =
                 new PaymentManifestParser() {
                     @Override
-                    public void parsePaymentMethodManifest(
-                            GURL paymentMethodManifestUrl,
-                            String content,
-                            ManifestParseCallback callback) {
-                        callback.onPaymentMethodManifestParseSuccess(
+                    public PaymentMethodManifest parsePaymentMethodManifest(
+                            GURL paymentMethodManifestUrl, String content) {
+                        return new PaymentMethodManifest(
                                 new GURL[] {new GURL("https://bobpay.test/app.json")}, new GURL[0]);
                     }
 
                     @Override
-                    public void parseWebAppManifest(
-                            String content, ManifestParseCallback callback) {
+                    public WebAppManifestSection[] parseWebAppManifest(String content) {
                         WebAppManifestSection[] manifest = new WebAppManifestSection[1];
                         int minVersion = 10;
                         manifest[0] =
@@ -175,7 +171,7 @@ public class PaymentManifestVerifierTest {
                                         "com.bobpay.app",
                                         minVersion,
                                         BOB_PAY_SIGNATURE_FINGERPRINTS);
-                        callback.onWebAppManifestParseSuccess(manifest);
+                        return manifest;
                     }
                 };
 
@@ -230,6 +226,7 @@ public class PaymentManifestVerifierTest {
 
         Mockito.verify(mCallback, Mockito.never())
                 .onValidDefaultPaymentApp(Mockito.any(GURL.class), Mockito.any(ResolveInfo.class));
+        Mockito.verify(mCallback).onVerificationError(mMethodName, ERROR_MESSAGE);
     }
 
     @SmallTest
@@ -277,6 +274,8 @@ public class PaymentManifestVerifierTest {
 
         Mockito.verify(mCallback, Mockito.never())
                 .onValidDefaultPaymentApp(Mockito.any(GURL.class), Mockito.any(ResolveInfo.class));
+        Mockito.verify(mCallback, Mockito.never())
+                .onVerificationError(Mockito.any(), Mockito.any());
         Mockito.verify(mCallback).onFinishedVerification();
         Mockito.verify(mCallback).onFinishedUsingResources();
     }
@@ -294,11 +293,9 @@ public class PaymentManifestVerifierTest {
                         mDownloader,
                         new PaymentManifestParser() {
                             @Override
-                            public void parsePaymentMethodManifest(
-                                    GURL paymentMethodManifestUrl,
-                                    String content,
-                                    ManifestParseCallback callback) {
-                                callback.onManifestParseFailure();
+                            public PaymentMethodManifest parsePaymentMethodManifest(
+                                    GURL paymentMethodManifestUrl, String content) {
+                                return null;
                             }
                         },
                         mPackageManagerDelegate,
@@ -325,19 +322,16 @@ public class PaymentManifestVerifierTest {
                         mDownloader,
                         new PaymentManifestParser() {
                             @Override
-                            public void parsePaymentMethodManifest(
-                                    GURL paymentMethodManifestUrl,
-                                    String content,
-                                    ManifestParseCallback callback) {
-                                callback.onPaymentMethodManifestParseSuccess(
+                            public PaymentMethodManifest parsePaymentMethodManifest(
+                                    GURL paymentMethodManifestUrl, String content) {
+                                return new PaymentMethodManifest(
                                         new GURL[] {new GURL("https://alicepay.test/app.json")},
                                         new GURL[0]);
                             }
 
                             @Override
-                            public void parseWebAppManifest(
-                                    String content, ManifestParseCallback callback) {
-                                callback.onManifestParseFailure();
+                            public WebAppManifestSection[] parseWebAppManifest(String content) {
+                                return null;
                             }
                         },
                         mPackageManagerDelegate,
@@ -389,11 +383,9 @@ public class PaymentManifestVerifierTest {
         CountingParser parser =
                 new CountingParser() {
                     @Override
-                    public void parsePaymentMethodManifest(
-                            GURL paymentMethodManifestUrl,
-                            String content,
-                            ManifestParseCallback callback) {
-                        callback.onPaymentMethodManifestParseSuccess(
+                    public PaymentMethodManifest parsePaymentMethodManifest(
+                            GURL paymentMethodManifestUrl, String content) {
+                        return new PaymentMethodManifest(
                                 new GURL[] {
                                     new GURL("https://alicepay.test/app.json"),
                                     new GURL("https://bobpay.test/app.json")
@@ -402,10 +394,9 @@ public class PaymentManifestVerifierTest {
                     }
 
                     @Override
-                    public void parseWebAppManifest(
-                            String content, ManifestParseCallback callback) {
+                    public WebAppManifestSection[] parseWebAppManifest(String content) {
                         mParseWebAppManifestCounter++;
-                        callback.onManifestParseFailure();
+                        return null;
                     }
                 };
 
@@ -460,11 +451,9 @@ public class PaymentManifestVerifierTest {
         CountingParser parser =
                 new CountingParser() {
                     @Override
-                    public void parsePaymentMethodManifest(
-                            GURL paymentMethodManifestUrl,
-                            String content,
-                            ManifestParseCallback callback) {
-                        callback.onPaymentMethodManifestParseSuccess(
+                    public PaymentMethodManifest parsePaymentMethodManifest(
+                            GURL paymentMethodManifestUrl, String content) {
+                        return new PaymentMethodManifest(
                                 new GURL[] {
                                     new GURL("https://alicepay.test/app.json"),
                                     new GURL("https://bobpay.test/app.json")
@@ -473,12 +462,11 @@ public class PaymentManifestVerifierTest {
                     }
 
                     @Override
-                    public void parseWebAppManifest(
-                            String content, ManifestParseCallback callback) {
+                    public WebAppManifestSection[] parseWebAppManifest(String content) {
                         if (mParseWebAppManifestCounter++ == 0) {
-                            callback.onManifestParseFailure();
+                            return null;
                         } else {
-                            callback.onWebAppManifestParseSuccess(new WebAppManifestSection[0]);
+                            return new WebAppManifestSection[0];
                         }
                     }
                 };

@@ -8,7 +8,6 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/chrome_webui_url_constants.h"
-#include "ash/constants/personalization_entry_point.h"
 #include "ash/public/cpp/resources/grit/ash_public_unscaled_resources.h"
 #include "ash/webui/personalization_app/personalization_app_url_constants.h"
 #include "base/check_deref.h"
@@ -19,24 +18,23 @@
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/ash/policy/handlers/minimum_version_policy_handler.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/browser_process.h"
-#include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/webui/ash/settings/os_settings_features_util.h"
-#include "chrome/browser/ui/webui/ash/settings/pages/main/os_settings_hats_handler.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/main/send_search_feedback_handler.h"
 #include "chrome/browser/ui/webui/ash/settings/search/search_tag_registry.h"
 #include "chrome/browser/ui/webui/metrics_handler.h"
 #include "chrome/browser/ui/webui/plural_string_handler.h"
 #include "chrome/browser/ui/webui/policy_indicator_localized_strings_provider.h"
 #include "chrome/browser/ui/webui/settings/browser_lifetime_handler.h"
-#include "chrome/grit/branded_strings.h"
-#include "chrome/grit/browser_resources.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/os_settings_resources.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/install_attributes/install_attributes.h"
+#include "chromeos/ash/experiences/settings_ui/resources/grit/ash_settings_strings.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -73,12 +71,12 @@ void AddSearchInSettingsStrings(content::WebUIDataSource* html_source) {
                          personalization_app::kAmbientSubpageRelativeUrl);
 }
 
-void AddUpdateRequiredEolStrings(content::WebUIDataSource* html_source) {
-  policy::BrowserPolicyConnectorAsh* connector =
-      g_browser_process->platform_part()->browser_policy_connector_ash();
+void AddUpdateRequiredEolStrings(policy::BrowserPolicyConnectorAsh& connector,
+                                 content::WebUIDataSource* html_source) {
   policy::MinimumVersionPolicyHandler* handler =
-      connector->GetMinimumVersionPolicyHandler();
-  bool device_managed = connector->IsDeviceEnterpriseManaged();
+      connector.GetMinimumVersionPolicyHandler();
+  const bool device_managed =
+      ash::InstallAttributes::Get()->IsEnterpriseManaged();
 
   // |eol_return_banner_text| contains the update required end of life banner
   // text which is left empty when the banner should not be shown.
@@ -92,7 +90,7 @@ void AddUpdateRequiredEolStrings(content::WebUIDataSource* html_source) {
       // deadline.
       int days_remaining = days.value() ? days.value() : 1;
       std::u16string domain_name =
-          base::UTF8ToUTF16(connector->GetEnterpriseDomainManager());
+          base::UTF8ToUTF16(connector.GetEnterpriseDomainManager());
       std::u16string link_url = ash::chrome_urls::kChromeUIManagementURL16;
       if (days_remaining == 7) {
         eol_return_banner_text = l10n_util::GetStringFUTF16(
@@ -104,7 +102,7 @@ void AddUpdateRequiredEolStrings(content::WebUIDataSource* html_source) {
                 l10n_util::GetStringUTF16(
                     IDS_SETTINGS_UPDATE_REQUIRED_EOL_BANNER_DAYS),
                 days_remaining,
-                base::UTF8ToUTF16(connector->GetEnterpriseDomainManager()),
+                base::UTF8ToUTF16(connector.GetEnterpriseDomainManager()),
                 ui::GetChromeOSDeviceName(),
                 std::u16string(ash::chrome_urls::kChromeUIManagementURL16));
       }
@@ -115,9 +113,13 @@ void AddUpdateRequiredEolStrings(content::WebUIDataSource* html_source) {
 
 }  // namespace
 
-MainSection::MainSection(Profile* profile,
-                         SearchTagRegistry* search_tag_registry)
-    : OsSettingsSection(profile, search_tag_registry) {}
+MainSection::MainSection(
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    Profile* profile,
+    SearchTagRegistry* search_tag_registry)
+    : OsSettingsSection(profile, search_tag_registry),
+      browser_policy_connector_ash_(CHECK_DEREF(browser_policy_connector_ash)) {
+}
 
 MainSection::~MainSection() = default;
 
@@ -196,18 +198,9 @@ void MainSection::AddLoadTimeData(content::WebUIDataSource* html_source) {
   // Add the System Web App resources for Settings.
   html_source->AddResourcePath("icon-192.png", IDR_SETTINGS_LOGO_192);
 
-  // Add Entry Point resources used for recording entry point metric
-  // to Personalization Hub though Settings search.
-  html_source->AddInteger(
-      "settingsSearchEntryPoint",
-      static_cast<int>(PersonalizationEntryPoint::kSettingsSearch));
-  html_source->AddInteger(
-      "entryPointEnumSize",
-      static_cast<int>(PersonalizationEntryPoint::kMaxValue) + 1);
-
   AddSearchInSettingsStrings(html_source);
   AddChromeOSUserStrings(html_source);
-  AddUpdateRequiredEolStrings(html_source);
+  AddUpdateRequiredEolStrings(browser_policy_connector_ash_.get(), html_source);
 
   policy_indicator::AddLocalizedStrings(html_source);
 }
@@ -222,8 +215,6 @@ void MainSection::AddHandlers(content::WebUI* web_ui) {
   web_ui->AddMessageHandler(CreatePluralStringHandler());
 
   web_ui->AddMessageHandler(std::make_unique<SendSearchFeedbackHandler>());
-
-  web_ui->AddMessageHandler(std::make_unique<OsSettingsHatsHandler>(profile()));
 }
 
 int MainSection::GetSectionNameMessageId() const {
@@ -260,16 +251,18 @@ void MainSection::RegisterHierarchy(HierarchyGenerator* generator) const {
 void MainSection::AddChromeOSUserStrings(
     content::WebUIDataSource* html_source) {
   const user_manager::User* user =
-      ProfileHelper::Get()->GetUserByProfile(profile());
-  const user_manager::User* primary_user =
-      user_manager::UserManager::Get()->GetPrimaryUser();
-  std::string primary_user_email = primary_user->GetDisplayEmail();
+      BrowserContextHelper::Get()->GetUserByBrowserContext(profile());
+  const AccountId& primary_account_id =
+      CHECK_DEREF(session_manager::SessionManager::Get()->GetPrimarySession())
+          .account_id();
+  const user_manager::User& primary_user = CHECK_DEREF(
+      user_manager::UserManager::Get()->FindUser(primary_account_id));
+  std::string primary_user_email = primary_user.GetDisplayEmail();
 
   html_source->AddString("primaryUserEmail", primary_user_email);
 
-  html_source->AddBoolean(
-      "isSecondaryUser",
-      user && user->GetAccountId() != primary_user->GetAccountId());
+  html_source->AddBoolean("isSecondaryUser",
+                          user && user->GetAccountId() != primary_account_id);
   html_source->AddString(
       "secondaryUserBannerText",
       l10n_util::GetStringFUTF16(IDS_SETTINGS_SECONDARY_USER_BANNER,

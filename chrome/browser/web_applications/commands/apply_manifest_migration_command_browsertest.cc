@@ -5,13 +5,14 @@
 #include "chrome/browser/web_applications/commands/apply_manifest_migration_command.h"
 
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
 #include "chrome/browser/ui/web_applications/web_app_menu_model.h"
 #include "chrome/browser/web_applications/scheduler/apply_manifest_migration_result.h"
+#include "chrome/browser/web_applications/test/web_app_page_waiter.h"
 #include "chrome/browser/web_applications/web_app_command_manager.h"
 #include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
@@ -21,7 +22,6 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/common/features.h"
 #include "ui/views/test/dialog_test.h"
 #include "ui/views/widget/any_widget_observer.h"
 
@@ -43,7 +43,8 @@ class ApplyManifestMigrationCommandBrowserTest : public WebAppBrowserTestBase {
   ApplyManifestMigrationCommandBrowserTest() = default;
   ~ApplyManifestMigrationCommandBrowserTest() override = default;
 
-  testing::AssertionResult WaitForAndApproveMigration(Browser* app_browser) {
+  testing::AssertionResult WaitForAndApproveMigration(
+      BrowserWindowInterface* app_browser) {
     auto app_menu_model = std::make_unique<WebAppMenuModel>(
         /*provider=*/nullptr, app_browser);
     app_menu_model->Init();
@@ -72,23 +73,23 @@ class ApplyManifestMigrationCommandBrowserTest : public WebAppBrowserTestBase {
     return testing::AssertionSuccess();
   }
 
-  base::test::ScopedFeatureList scoped_feature_list_{
-      blink::features::kWebAppMigrationApi};
-
   base::HistogramTester histogram_tester_;
 };
 
 IN_PROC_BROWSER_TEST_F(ApplyManifestMigrationCommandBrowserTest,
                        MigrateFromSuggestedLaunchSuccess) {
-  Browser* app_browser = InstallWebAppFromPageGetBrowser(
-      browser(), https_server()->GetURL(kMigrateFromInstallUrl));
+  BrowserWindowInterface* app_browser = InstallWebAppFromPageGetBrowser(
+      browser(), embedded_https_test_server().GetURL(kMigrateFromInstallUrl));
 
   // This should register the migration:
-  EXPECT_TRUE(ui_test_utils::NavigateToURL(
-      browser(), https_server()->GetURL(kMigrateToWithSuggestMigrationUrl)));
-  test::WaitForLoadCompleteAndMaybeManifestSeen(
-      *browser()->tab_strip_model()->GetActiveWebContents());
-  provider().command_manager().AwaitAllCommandsCompleteForTesting();
+  GURL migrate_to_url =
+      embedded_https_test_server().GetURL(kMigrateToWithSuggestMigrationUrl);
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), migrate_to_url));
+  EXPECT_TRUE(test::WebAppPageWaiter(
+                  browser()->tab_strip_model()->GetActiveWebContents())
+                  .ExpectUrl(migrate_to_url)
+                  .ManifestOrLoadedNoManifest()
+                  .WaitAndFlushCommands());
 
   // Approve the migration, waiting for the old browser to be closed and new one
   // to be created.
@@ -97,20 +98,20 @@ IN_PROC_BROWSER_TEST_F(ApplyManifestMigrationCommandBrowserTest,
   ui_test_utils::BrowserCreatedObserver browser_created_observer;
   ASSERT_TRUE(WaitForAndApproveMigration(app_browser));
   browser_destroyed_observer.Wait();
-  Browser* new_app_browser = browser_created_observer.Wait();
+  BrowserWindowInterface* new_app_browser = browser_created_observer.Wait();
 
   EXPECT_TRUE(AppBrowserController::IsWebApp(new_app_browser));
 
-  webapps::ManifestId migrate_to_manifest_id =
-      webapps::ManifestId(https_server()->GetURL(kMigrateToManifestId));
+  webapps::ManifestId migrate_to_manifest_id = webapps::ManifestId(
+      embedded_https_test_server().GetURL(kMigrateToManifestId));
 
   EXPECT_TRUE(provider().registrar_unsafe().AppMatches(
       GenerateAppIdFromManifestId(migrate_to_manifest_id),
       WebAppFilter::InstalledInOperatingSystemForTesting()));
 
   // Old app should be uninstalled.
-  webapps::ManifestId migrate_from_manifest_id =
-      webapps::ManifestId(https_server()->GetURL(kMigrateFromManifestId));
+  webapps::ManifestId migrate_from_manifest_id = webapps::ManifestId(
+      embedded_https_test_server().GetURL(kMigrateFromManifestId));
   EXPECT_FALSE(provider().registrar_unsafe().AppMatches(
       GenerateAppIdFromManifestId(migrate_from_manifest_id),
       WebAppFilter::InstalledInOperatingSystemForTesting()));

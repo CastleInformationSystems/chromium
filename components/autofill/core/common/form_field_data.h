@@ -16,11 +16,11 @@
 #include <vector>
 
 #include "base/i18n/rtl.h"
+#include "base/time/time.h"
 #include "base/types/optional_ref.h"
 #include "build/build_config.h"
 #include "components/autofill/core/common/autocomplete_parsing_util.h"
 #include "components/autofill/core/common/dense_set.h"
-#include "components/autofill/core/common/html_field_types.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
@@ -33,6 +33,16 @@ class PickleIterator;
 }  // namespace base
 
 namespace autofill {
+
+// Represents a form field modification performed by custom JavaScript autofill.
+struct JavaScriptFieldModification {
+  FieldGlobalId field_id;
+  mojom::JavaScriptModificationType modification_type;
+  base::TimeTicks timestamp;
+
+  friend bool operator==(const JavaScriptFieldModification&,
+                         const JavaScriptFieldModification&) = default;
+};
 
 class LogBuffer;
 
@@ -103,7 +113,6 @@ LogBuffer& operator<<(LogBuffer& buffer, FormControlType type);
 // at FormData.
 class FormFieldData {
  public:
-  using CheckStatus = mojom::FormFieldData_CheckStatus;
   using RoleAttribute = mojom::FormFieldData_RoleAttribute;
   using LabelSource = mojom::FormFieldData_LabelSource;
 
@@ -191,10 +200,6 @@ class FormFieldData {
   // <select> elements.
   bool IsSelectElement() const;
 
-  // Returns true if the field is focusable to the user.
-  // This is an approximation of visibility with false positives.
-  bool IsFocusable() const;
-
   // The name by which autofill knows this field. This is generally either the
   // name attribute or the id_attribute value, which-ever is non-empty with
   // priority given to the name_attribute. This value is used when computing
@@ -235,7 +240,7 @@ class FormFieldData {
   //   FormFieldData::value() may not be the ideal human-readable representation
   //   of a <select> element. The selected option's text is usually the better
   //   string to display to the user (e.g., during form import). For further
-  //   details, see SelectOption and FormFieldData::selected_option().
+  //   details, see `SelectOption` documentation.
   //
   // Truncated at `kMaxStringLength`.
   // TODO(crbug.com/40941640): Extract the value of contenteditables on iOS.
@@ -257,12 +262,6 @@ class FormFieldData {
   //   `SelectOption::value` and `SelectOption::text` (see `SelectOption`
   //   documentation for more details).
   //
-  // * vs. `selected_option()`: `selected_option()` searches for a
-  //   `SelectOption` object representing the approximated matched option from
-  //   the `options()` list (combining both value and text).
-  //   `selected_option_text()` is simply the standalone string extracted from
-  //   the DOM.
-  //
   // * vs. `selected_text()`: `selected_text()` refers to the string of text
   //   actively highlighted by the user's cursor within a text field or
   //   contenteditable. `selected_option_text()` strictly refers to the label
@@ -273,22 +272,6 @@ class FormFieldData {
   void set_selected_option_text(std::u16string selected_option_text) {
     selected_option_text_ = std::move(selected_option_text);
   }
-
-  // Returns an approximation to the (first) selected option. Returns
-  // `std::nullopt` if none is found.
-  //
-  // This is an approximation since <select> elements can have duplicate options
-  // (which means options having both the same value and text, which are the
-  // only attributes extracted by Autofill) and Autofill does not have enough
-  // information to be able to tell them apart. Hence it returns the first
-  // option that matches its data the most or `std::nullopt` if none do.
-  //
-  // The only field types that come with options are FormControlType::kSelect*
-  // and FormControlType::kInput* with a datalist. But even their `value()` may
-  // mismatch all `options()`, e.g., when JavaScript set the value to a
-  // different value or when the number or string length of the options exceeded
-  // limits during extraction.
-  base::optional_ref<const SelectOption> selected_option() const LIFETIME_BOUND;
 
   // The selected (highlighted text in a text input element or contenteditable)
   // text, or the empty string if no text is selected.
@@ -321,15 +304,28 @@ class FormFieldData {
     parsed_autocomplete_ = std::move(parsed_autocomplete);
   }
 
-  // The value of the form control element's "pattern" attribute. The string
+  // The value of the form control element's `pattern` attribute. The string
   // comes from the renderer without any further validation. There are no
   // guarantees about the format of the string.
   const std::u16string& pattern() const { return pattern_; }
   void set_pattern(std::u16string pattern) { pattern_ = std::move(pattern); }
 
+  // The value of the form control element's `placeholder` attribute. The value
+  // might be inferred from other elements if the value of the placeholder is
+  // missing or is of low quality. Do not take a dependency on the value
+  // matching the placeholder HTML attribute.
+  // If that's needed, use `placeholder_attribute` instead.
   const std::u16string& placeholder() const { return placeholder_; }
   void set_placeholder(std::u16string placeholder) {
     placeholder_ = std::move(placeholder);
+  }
+
+  // The value of the form control element's `placeholder` attribute.
+  const std::u16string& placeholder_attribute() const {
+    return placeholder_attribute_;
+  }
+  void set_placeholder_attribute(std::u16string placeholder_attribute) {
+    placeholder_attribute_ = std::move(placeholder_attribute);
   }
   const std::u16string& css_classes() const { return css_classes_; }
   void set_css_classes(std::u16string css_classes) {
@@ -381,6 +377,17 @@ class FormFieldData {
     host_form_signature_ = host_form_signature;
   }
 
+  // The structural signature of the field's renderer form, that is, the
+  // structural signature of the FormData that contained this field when it was
+  // received by the AutofillDriver.
+  FormSignature host_form_structural_signature() const {
+    return host_form_structural_signature_;
+  }
+  void set_host_form_structural_signature(
+      FormSignature host_form_structural_signature) {
+    host_form_structural_signature_ = host_form_structural_signature;
+  }
+
   // The origin of the frame that hosts the field.
   const url::Origin& origin() const { return origin_; }
   void set_origin(url::Origin origin) { origin_ = std::move(origin); }
@@ -392,9 +399,9 @@ class FormFieldData {
   }
 
   // The default value for text fields that have no maxlength attribute
-  // specified. We choose the maximum 32 bit, rather than 64 bit, number because
-  // so we don't need to worry about integer overflows when doing arithmetic
-  // with FormFieldData::max_length.
+  // specified. We choose the maximum 32 bit, rather than 64 bit, number so we
+  // don't need to worry about integer overflows when doing arithmetic with
+  // FormFieldData::max_length.
   static constexpr size_t kDefaultMaxLength =
       std::numeric_limits<uint32_t>::max();
 
@@ -422,10 +429,6 @@ class FormFieldData {
     is_autofilled_according_to_renderer_ = is_autofilled_according_to_renderer;
   }
 
-  CheckStatus check_status() const { return check_status_; }
-  void set_check_status(CheckStatus check_status) {
-    check_status_ = check_status;
-  }
   bool is_focusable() const { return is_focusable_; }
   void set_is_focusable(bool is_focusable) { is_focusable_ = is_focusable; }
   bool is_visible() const { return is_visible_; }
@@ -482,9 +485,11 @@ class FormFieldData {
     label_source_ = label_source;
   }
 
-  // The bounds of this field in current frame coordinates at the
-  // form-extraction time. It is valid if not empty, will not be synced to the
-  // server side or be used for field comparison and isn't in serialize methods.
+  // The bounds of the field
+  // - in the browser process: in the outermost main frame's coordinate system;
+  // - in the renderer process: in the field's host frame's coordinate system.
+  // (The conversion happens in AutofillDriver.)
+  // It is not populated on Bling.
   const gfx::RectF& bounds() const { return bounds_; }
   void set_bounds(gfx::RectF bounds) { bounds_ = std::move(bounds); }
 
@@ -522,6 +527,7 @@ class FormFieldData {
   std::optional<AutocompleteParsingResult> parsed_autocomplete_;
   std::u16string pattern_;
   std::u16string placeholder_;
+  std::u16string placeholder_attribute_;
   std::u16string css_classes_;
   std::u16string aria_label_;
   std::u16string aria_description_;
@@ -530,11 +536,11 @@ class FormFieldData {
   FieldRendererId renderer_id_;
   FormRendererId host_form_id_;
   FormSignature host_form_signature_;
+  FormSignature host_form_structural_signature_;
   url::Origin origin_;
   int32_t form_control_ax_id_ = 0;
-  uint64_t max_length_ = std::numeric_limits<uint32_t>::max();
+  uint64_t max_length_ = kDefaultMaxLength;
   bool is_autofilled_according_to_renderer_ = false;
-  CheckStatus check_status_ = CheckStatus::kNotCheckable;
   bool is_focusable_ = true;
   bool is_visible_ = true;
   bool should_autocomplete_ = true;
@@ -550,7 +556,8 @@ class FormFieldData {
   gfx::RectF bounds_;
   std::vector<SelectOption> datalist_options_;
   bool force_override_ = false;
-  // LINT.ThenChange(form_field_data.cc:IdenticalAndEquivalentDomElements)
+  // LINT.ThenChange(form_field_data.cc:IdenticalAndEquivalentDomElements,
+  // autofill_test_util.cc:FormFieldDataEq)
 };
 
 // Structure containing necessary information to be sent from the browser to the

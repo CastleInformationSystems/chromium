@@ -10,15 +10,21 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
+#include <vector>
 
+#include "base/auto_reset.h"
 #include "base/check_op.h"
+#include "base/containers/extend.h"
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/numerics/angle_conversions.h"
 #include "base/numerics/safe_math.h"
 #include "base/strings/string_number_conversions.h"
@@ -50,9 +56,11 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size_f.h"
+#include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/geometry/vector2d_f.h"
 #include "ui/gfx/range/range.h"
+#include "url/gurl.h"
 
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -74,6 +82,38 @@ constexpr float k360DegreesInRadians = base::DegToRad(360.0f);
 
 constexpr float kPointsToPixels = static_cast<float>(printing::kPixelsPerInch) /
                                   static_cast<float>(printing::kPointsPerInch);
+
+constexpr float kFontSizeMinimumFactor = 3.0f;
+
+// Caps recursion into nested Form XObjects, which malformed PDFs can nest
+// arbitrarily deep. Real documents rarely nest more than a few levels.
+constexpr int kMaxFormDepth = 32;
+
+// Caps to avoid slowing down on complex vector drawings like maps or CAD
+// schematics. Generous enough for a single path that draws a full table grid.
+constexpr int kMaxSegmentsPerPath = 2000;
+constexpr int kMaxSegmentsPerPage = 10000;
+
+// Which paint operation a path object uses.
+enum class PathPaint : bool {
+  // Stroked, whether or not it is also filled.
+  kStroke,
+  // Filled but not stroked. Paths that are both stroked and filled are
+  // `kStroke`.
+  kFillOnly,
+};
+
+// A straight edge of a path object, in page coordinates.
+struct PathEdge {
+  gfx::PointF start;
+  gfx::PointF end;
+};
+
+// A subpath of a path object.
+struct Subpath {
+  std::vector<PathEdge> straight_edges;
+  bool has_curve = false;
+};
 
 gfx::SizeF GetPageSizeInPoints(FPDF_PAGE page) {
   return gfx::SizeF(FPDF_GetPageWidthF(page), FPDF_GetPageHeightF(page));
@@ -115,6 +155,59 @@ gfx::RectF FloatPageRectToPixelRect(FPDF_PAGE page, const gfx::RectF& input) {
       ConvertUnitFloat(width, kPointsPerInch, kPixelsPerInch),
       ConvertUnitFloat(height, kPointsPerInch, kPixelsPerInch));
   return output_rect;
+}
+
+gfx::PointF FloatPagePointToPixelPoint(FPDF_PAGE page,
+                                       const gfx::PointF& input) {
+  int output_width = FPDF_GetPageWidthF(page);
+  int output_height = FPDF_GetPageHeightF(page);
+
+  int x;
+  int y;
+  if (!FPDF_PageToDevice(page, 0, 0, output_width, output_height, 0, input.x(),
+                         input.y(), &x, &y)) {
+    return gfx::PointF();
+  }
+  return gfx::PointF(ConvertUnitFloat(x, kPointsPerInch, kPixelsPerInch),
+                     ConvertUnitFloat(y, kPointsPerInch, kPixelsPerInch));
+}
+
+// Returns the transform from page coordinates to the pixel coordinates of
+// FloatPagePointToPixelPoint(), without rounding to whole points. Lets callers
+// convert many points without calling into PDFium for each one.
+std::optional<gfx::Transform> GetPageToPixelTransform(FPDF_PAGE page) {
+  const int width = FPDF_GetPageWidthF(page);
+  const int height = FPDF_GetPageHeightF(page);
+  if (width <= 0 || height <= 0) {
+    return std::nullopt;
+  }
+
+  // FPDF_PageToDevice() rounds to whole points, so map the device corners back
+  // to the page instead, and invert.
+  double origin_x;
+  double origin_y;
+  double right_x;
+  double right_y;
+  double bottom_x;
+  double bottom_y;
+  if (!FPDF_DeviceToPage(page, 0, 0, width, height, /*rotate=*/0, 0, 0,
+                         &origin_x, &origin_y) ||
+      !FPDF_DeviceToPage(page, 0, 0, width, height, /*rotate=*/0, width, 0,
+                         &right_x, &right_y) ||
+      !FPDF_DeviceToPage(page, 0, 0, width, height, /*rotate=*/0, 0, height,
+                         &bottom_x, &bottom_y)) {
+    return std::nullopt;
+  }
+  const gfx::Transform device_to_page = gfx::Transform::Affine(
+      (right_x - origin_x) / width, (right_y - origin_y) / width,
+      (bottom_x - origin_x) / height, (bottom_y - origin_y) / height, origin_x,
+      origin_y);
+  gfx::Transform page_to_pixel;
+  if (!device_to_page.GetInverse(&page_to_pixel)) {
+    return std::nullopt;
+  }
+  page_to_pixel.PostScale(kPointsToPixels);
+  return page_to_pixel;
 }
 
 gfx::RectF GetFloatCharRectInPixels(FPDF_PAGE page,
@@ -220,25 +313,29 @@ bool FloatAtLeastHalf(float f1, float f2) {
   return ratio >= 0.5f;
 }
 
-bool IsRadioButtonOrCheckBox(int button_type) {
-  return button_type == FPDF_FORMFIELD_CHECKBOX ||
-         button_type == FPDF_FORMFIELD_RADIOBUTTON;
-}
-
 template <typename T>
 bool CompareTextRuns(const T& a, const T& b) {
   return a.text_range.index < b.text_range.index;
 }
 
-// Set text run style information based on the `text_object` associated with a
-// character of the text run.
-AccessibilityTextStyleInfo CalculateTextRunStyleInfo(
-    FPDF_PAGEOBJECT text_object) {
+// Set text run style information based on the text_object associated with the
+// given `text_page` at the given `char_index` of the text run.
+AccessibilityTextStyleInfo CalculateTextRunStyleInfo(FPDF_TEXTPAGE text_page,
+                                                     int char_index) {
   AccessibilityTextStyleInfo style_info;
-
   float font_size;
+  FPDF_PAGEOBJECT text_object = FPDFText_GetTextObject(text_page, char_index);
   if (FPDFTextObj_GetFontSize(text_object, &font_size)) {
-    style_info.font_size = font_size;
+    FS_MATRIX matrix;
+    if (::features::IsPdfAccessibilityHeuristicEnhancementsEnabled() &&
+        FPDFText_GetMatrix(text_page, char_index, &matrix)) {
+      // Scale the font size with the font matrix to get a more accurate size.
+      // Font size is based only on the vertical height, which corresponds to
+      // c & d in the matrix.
+      style_info.font_size = font_size * std::hypot(matrix.c, matrix.d);
+    } else {
+      style_info.font_size = font_size;
+    }
   }
 
   FPDF_FONT font = FPDFTextObj_GetFont(text_object);
@@ -259,12 +356,9 @@ AccessibilityTextStyleInfo CalculateTextRunStyleInfo(
     style_info.is_italic = (font_flags & kFlagItalic);
   }
 
-  // Bold text is considered bold when greater than or equal to 700.
-  constexpr int kStandardBoldValue = 700;
   int font_weight = FPDFFont_GetWeight(font);
   if (font_weight != -1) {
     style_info.font_weight = font_weight;
-    style_info.is_bold = style_info.font_weight >= kStandardBoldValue;
   }
 
   unsigned int fill_r;
@@ -299,14 +393,31 @@ AccessibilityTextStyleInfo CalculateTextRunStyleInfo(
   return style_info;
 }
 
-// Returns true if the `text_object` associated with a given character has the
-// same text style as the text run. `is_searchified` indicates that the text
-// and style are from searchify.
-bool AreTextStyleEqual(FPDF_PAGEOBJECT text_object,
+// Returns the natural language specified by the innermost marked-content
+// sequence containing `page_object`, or an empty string if none is specified.
+std::string GetPageObjectLanguage(FPDF_PAGEOBJECT page_object) {
+  CHECK(::features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  int mark_count = FPDFPageObj_CountMarks(page_object);
+  for (int i = mark_count - 1; i >= 0; --i) {
+    FPDF_PAGEOBJECTMARK mark = FPDFPageObj_GetMark(page_object, i);
+    std::optional<std::u16string> lang =
+        GetPageObjectMarkStringParam(mark, "Lang");
+    if (lang.has_value()) {
+      return base::UTF16ToUTF8(lang.value());
+    }
+  }
+  return std::string();
+}
+
+// Returns true if the text_object on the given `text_page` at the given
+// `char_index` has the same text style as the text run. `is_searchified`
+// indicates that the text and style are from searchify.
+bool AreTextStyleEqual(FPDF_TEXTPAGE text_page,
+                       int char_index,
                        const AccessibilityTextStyleInfo& style,
                        bool is_searchified) {
   AccessibilityTextStyleInfo char_style =
-      CalculateTextRunStyleInfo(text_object);
+      CalculateTextRunStyleInfo(text_page, char_index);
 
   // Font size of the searchify text is set based on the height of the bounding
   // box around each word. Therefore the font size depends on whether that word
@@ -324,8 +435,7 @@ bool AreTextStyleEqual(FPDF_PAGEOBJECT text_object,
          char_style.render_mode == style.render_mode &&
          char_style.fill_color == style.fill_color &&
          char_style.stroke_color == style.stroke_color &&
-         char_style.is_italic == style.is_italic &&
-         char_style.is_bold == style.is_bold;
+         char_style.is_italic == style.is_italic;
 }
 
 gfx::RectF GetRotatedRectF(PageRotation rotation,
@@ -427,6 +537,275 @@ std::vector<UnassociatedTextRunRange> FindUnassociatedTextRunRanges(
   return ranges;
 }
 
+// Returns the range of page text that a link covers, given the link's
+// `start_char_index` and `char_count`. Returns an empty range if the link is
+// not over any text. A link that is over text always covers at least one
+// character, so the returned range is never empty in that case.
+gfx::Range GetLinkTextRange(int32_t start_char_index, int32_t char_count) {
+  if (start_char_index < 0 || char_count <= 0) {
+    return gfx::Range();
+  }
+  return gfx::Range(start_char_index, start_char_index + char_count);
+}
+
+// Recursively checks whether `form_object` contains both visible text and at
+// least one graphical primitive (path, image, or shading).
+void CheckFormObjectContentsForGraphics(
+    FPDF_PAGEOBJECT form_object,
+    std::set<FPDF_PAGEOBJECT>& visited_forms,
+    int depth,
+    bool* has_visible_text,
+    bool* has_graphics) {
+  if (depth >= kMaxFormDepth) {
+    return;
+  }
+
+  CHECK(form_object);
+  if (!visited_forms.insert(form_object).second) {
+    return;
+  }
+
+  int count = FPDFFormObj_CountObjects(form_object);
+  for (int i = 0; i < count && (!*has_visible_text || !*has_graphics); ++i) {
+    FPDF_PAGEOBJECT child = FPDFFormObj_GetObject(form_object, i);
+    if (!child) {
+      continue;
+    }
+
+    switch (FPDFPageObj_GetType(child)) {
+      case FPDF_PAGEOBJ_TEXT:
+        if (FPDFTextObj_GetTextRenderMode(child) !=
+            FPDF_TEXTRENDERMODE_INVISIBLE) {
+          *has_visible_text = true;
+        }
+        break;
+      case FPDF_PAGEOBJ_PATH:
+      case FPDF_PAGEOBJ_IMAGE:
+      case FPDF_PAGEOBJ_SHADING:
+        *has_graphics = true;
+        break;
+      case FPDF_PAGEOBJ_FORM:
+        CheckFormObjectContentsForGraphics(child, visited_forms, depth + 1,
+                                           has_visible_text, has_graphics);
+        break;
+    }
+  }
+}
+
+// Calls `append` for each visible top-level path object on `page` that is
+// painted with `paint` and has at least `min_segment_count` segments. To avoid
+// freezing on dense artwork, skips paths with too many segments and stops once
+// the page has too many segments in total.
+void ForEachPathObject(FPDF_PAGE page,
+                       PathPaint paint,
+                       int min_segment_count,
+                       base::FunctionRef<void(FPDF_PAGEOBJECT)> append) {
+  CHECK(::features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  const int page_object_count = FPDFPage_CountObjects(page);
+  int total_segments = 0;
+  for (int i = 0; i < page_object_count; ++i) {
+    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page, i);
+    if (FPDFPageObj_GetType(page_object) != FPDF_PAGEOBJ_PATH) {
+      continue;
+    }
+
+    int fill_mode;
+    FPDF_BOOL stroke;
+    if (!FPDFPath_GetDrawMode(page_object, &fill_mode, &stroke)) {
+      continue;
+    }
+    const bool painted = paint == PathPaint::kStroke
+                             ? stroke
+                             : !stroke && fill_mode != FPDF_FILLMODE_NONE;
+    if (!painted) {
+      continue;
+    }
+
+    // Ignore transparent paths.
+    unsigned int r;
+    unsigned int g;
+    unsigned int b;
+    unsigned int a;
+    const bool has_color =
+        paint == PathPaint::kStroke
+            ? FPDFPageObj_GetStrokeColor(page_object, &r, &g, &b, &a)
+            : FPDFPageObj_GetFillColor(page_object, &r, &g, &b, &a);
+    if (has_color && a == 0) {
+      continue;
+    }
+
+    const int segment_count = FPDFPath_CountSegments(page_object);
+    if (segment_count < min_segment_count ||
+        segment_count > kMaxSegmentsPerPath) {
+      continue;
+    }
+
+    total_segments += segment_count;
+    if (total_segments > kMaxSegmentsPerPage) {
+      break;
+    }
+
+    append(page_object);
+  }
+}
+
+// Returns the subpaths of `path`, with edges transformed by the object's matrix
+// into page coordinates. Closed subpaths include their closing edge. Skips
+// segments PDFium can't read.
+std::vector<Subpath> GetSubpaths(FPDF_PAGEOBJECT path) {
+  CHECK(::features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  FS_MATRIX matrix;
+  if (!FPDFPageObj_GetMatrix(path, &matrix)) {
+    return {};
+  }
+  // Starts with a subpath for any edges before the first move in a malformed
+  // path. Callers skip empty subpaths.
+  std::vector<Subpath> subpaths(1);
+  std::optional<gfx::PointF> current_point;
+  std::optional<gfx::PointF> subpath_start;
+  const int segment_count = FPDFPath_CountSegments(path);
+  for (int i = 0; i < segment_count; ++i) {
+    FPDF_PATHSEGMENT segment = FPDFPath_GetPathSegment(path, i);
+    if (!segment) {
+      continue;
+    }
+    float x;
+    float y;
+    if (!FPDFPathSegment_GetPoint(segment, &x, &y)) {
+      continue;
+    }
+    const gfx::PointF point(matrix.a * x + matrix.c * y + matrix.e,
+                            matrix.b * x + matrix.d * y + matrix.f);
+    switch (FPDFPathSegment_GetType(segment)) {
+      case FPDF_SEGMENT_MOVETO:
+        subpaths.emplace_back();
+        subpath_start = point;
+        break;
+      case FPDF_SEGMENT_LINETO:
+        if (current_point) {
+          subpaths.back().straight_edges.push_back(
+              {.start = *current_point, .end = point});
+        }
+        break;
+      case FPDF_SEGMENT_BEZIERTO:
+        subpaths.back().has_curve = true;
+        break;
+      default:
+        // PDFium only returns FPDF_SEGMENT_UNKNOWN for a null `segment`, which
+        // is skipped above.
+        NOTREACHED();
+    }
+    // Ignore a close before any move, which a malformed PDF may have.
+    if (subpath_start && FPDFPathSegment_GetClose(segment)) {
+      subpaths.back().straight_edges.push_back(
+          {.start = point, .end = *subpath_start});
+      // Any further segments before the next move start a new subpath from
+      // the same start point.
+      subpaths.emplace_back();
+      current_point = subpath_start;
+    } else {
+      current_point = point;
+    }
+  }
+  return subpaths;
+}
+
+// Appends the straight edges of `path` to `line_segments`, converted to pixels
+// by `page_to_pixel`. Skips zero-length edges.
+void AppendLineSegmentsFromPath(
+    const gfx::Transform& page_to_pixel,
+    FPDF_PAGEOBJECT path,
+    std::vector<AccessibilityLineSegment>& line_segments) {
+  CHECK(::features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  for (const Subpath& subpath : GetSubpaths(path)) {
+    for (const PathEdge& edge : subpath.straight_edges) {
+      const gfx::PointF start = page_to_pixel.MapPoint(edge.start);
+      const gfx::PointF end = page_to_pixel.MapPoint(edge.end);
+      if (start != end) {
+        line_segments.push_back({.start = start, .end = end});
+      }
+    }
+  }
+}
+
+// Returns whether `point` lies strictly between `prev` and `next` on a
+// horizontal or vertical line, so dropping it does not change the path shape.
+bool IsBetweenOnAxisAlignedLine(const gfx::PointF& prev,
+                                const gfx::PointF& point,
+                                const gfx::PointF& next) {
+  if (prev.y() == point.y() && point.y() == next.y()) {
+    return (prev.x() < point.x() && point.x() < next.x()) ||
+           (prev.x() > point.x() && point.x() > next.x());
+  }
+  if (prev.x() == point.x() && point.x() == next.x()) {
+    return (prev.y() < point.y() && point.y() < next.y()) ||
+           (prev.y() > point.y() && point.y() > next.y());
+  }
+  return false;
+}
+
+// Appends the bounds of the subpaths of `path` that form non-empty axis-aligned
+// rectangles to `filled_rects`, converted to pixels by `page_to_pixel`. Skips
+// subpaths with curves.
+void AppendFilledRectsFromPath(const gfx::Transform& page_to_pixel,
+                               FPDF_PAGEOBJECT path,
+                               std::vector<gfx::RectF>& filled_rects) {
+  CHECK(::features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  for (const Subpath& subpath : GetSubpaths(path)) {
+    const std::vector<PathEdge>& edges = subpath.straight_edges;
+    if (edges.empty() || subpath.has_curve) {
+      continue;
+    }
+
+    // Drop repeated and collinear points along edges, including a final point
+    // back at the start.
+    std::vector<gfx::PointF> corners = {edges.front().start};
+    for (const PathEdge& edge : edges) {
+      if (corners.back() == edge.end) {
+        continue;
+      }
+      if (corners.size() >= 2 &&
+          IsBetweenOnAxisAlignedLine(corners[corners.size() - 2],
+                                     corners.back(), edge.end)) {
+        corners.back() = edge.end;
+      } else {
+        corners.push_back(edge.end);
+      }
+    }
+    if (corners.size() > 1 && corners.back() == corners.front()) {
+      corners.pop_back();
+    }
+    // Fills implicitly close the subpath, so also drop a final point along the
+    // closing edge.
+    if (corners.size() >= 3 &&
+        IsBetweenOnAxisAlignedLine(corners[corners.size() - 2], corners.back(),
+                                   corners.front())) {
+      corners.pop_back();
+    }
+    if (corners.size() != 4 || corners[0] == corners[2] ||
+        corners[1] == corners[3]) {
+      continue;
+    }
+    bool has_rect_corners = true;
+    for (size_t i = 0; i < corners.size(); ++i) {
+      const gfx::PointF& next = corners[(i + 1) % corners.size()];
+      if (corners[i].x() != next.x() && corners[i].y() != next.y()) {
+        has_rect_corners = false;
+        break;
+      }
+    }
+    if (!has_rect_corners) {
+      continue;
+    }
+
+    const gfx::RectF rect =
+        page_to_pixel.MapRect(gfx::BoundingRect(corners[0], corners[2]));
+    if (!rect.IsEmpty()) {
+      filled_rects.push_back(rect);
+    }
+  }
+}
+
 }  // namespace
 
 PDFiumPage::LinkTarget::LinkTarget() : page(-1) {}
@@ -438,17 +817,26 @@ PDFiumPage::LinkTarget::~LinkTarget() = default;
 PDFiumPage::PDFiumPage(PDFiumEngine* engine, uint32_t i)
     : engine_(engine), index_(i) {}
 
-PDFiumPage::PDFiumPage(PDFiumPage&& that) = default;
-
 PDFiumPage::~PDFiumPage() {
-  DCHECK_EQ(0, preventing_unload_count_);
+  DCHECK_EQ(0, preventing_page_unload_count_);
+  DCHECK_EQ(0, preventing_text_page_unload_count_);
 }
 
-void PDFiumPage::Unload() {
+bool PDFiumPage::Unload() {
   // Do not unload while in the middle of a load, or if some external source
   // expects `this` to stay loaded.
-  if (preventing_unload_count_)
-    return;
+  if (preventing_page_unload_count_ || preventing_text_page_unload_count_) {
+    return false;
+  }
+
+  // Also do not unload when already unloading.
+  if (is_unloading_) {
+    return false;
+  }
+
+  base::AutoReset scoped_is_unloading(&is_unloading_, true);
+  // Also mark `this` as unavailable for the duration of Unload().
+  base::AutoReset scoped_unavailable(&available_, false);
 
   text_page_.reset();
 
@@ -458,6 +846,7 @@ void PDFiumPage::Unload() {
     }
     page_.reset();
   }
+  return true;
 }
 
 FPDF_PAGE PDFiumPage::GetPage() {
@@ -465,7 +854,7 @@ FPDF_PAGE PDFiumPage::GetPage() {
   if (!available_)
     return nullptr;
   if (!page_) {
-    ScopedUnloadPreventer scoped_unload_preventer(this);
+    ScopedPageUnloadPreventer scoped_unload_preventer(this);
     page_.reset(FPDF_LoadPage(engine_->doc(), index_));
     if (page_) {
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
@@ -483,15 +872,30 @@ FPDF_TEXTPAGE PDFiumPage::GetTextPage() {
   if (!available_)
     return nullptr;
   if (!text_page_) {
-    ScopedUnloadPreventer scoped_unload_preventer(this);
+    ScopedPageUnloadPreventer scoped_page_unload_preventer(this);
+    ScopedTextPageUnloadPreventer scoped_text_page_unload_preventer(this);
     text_page_.reset(FPDFText_LoadPage(GetPage()));
   }
   return text_page();
 }
 
 void PDFiumPage::ReloadTextPage() {
-  CHECK_EQ(preventing_unload_count_, 0);
+  CHECK_EQ(preventing_text_page_unload_count_, 0);
   text_page_.reset();
+
+  // Reset cached state that depends on `text_page_`.
+  calculated_text_runs_ = false;
+  text_runs_.clear();
+  marked_content_id_to_text_runs_map_.clear();
+  associated_text_run_indices_.clear();
+  calculated_links_ = false;
+  links_.clear();
+  calculated_graphics_ = false;
+  graphics_.clear();
+  calculated_annotations_ = false;
+  highlights_.clear();
+  calculated_page_object_text_run_breaks_ = false;
+  page_object_text_run_breaks_.clear();
   GetTextPage();
 }
 
@@ -526,6 +930,24 @@ void PDFiumPage::CalculatePageObjectTextRunBreaks() {
       // Don't insert a break if the highlight is at the end of the page text.
       if (next_text_run_break_index < chars_count) {
         page_object_text_run_breaks_.insert(next_text_run_break_index);
+      }
+    }
+  }
+
+  // Split text runs at graphic boundaries so surrounding text is not merged
+  // with text inside a graphic.
+  if (::features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+    CalculateGraphics();
+    for (const auto& graphic : graphics_) {
+      if (graphic.start_char_index >= 0 &&
+          graphic.start_char_index < chars_count) {
+        page_object_text_run_breaks_.insert(graphic.start_char_index);
+        int next_text_run_break_index =
+            graphic.start_char_index + graphic.char_count;
+        // Don't insert a break if the graphic is at the end of the page text.
+        if (next_text_run_break_index < chars_count) {
+          page_object_text_run_breaks_.insert(next_text_run_break_index);
+        }
       }
     }
   }
@@ -709,6 +1131,10 @@ std::unique_ptr<AccessibilityStructureElement> PDFiumPage::GetStructureSubtree(
   tree_node->language = base::UTF16ToUTF8(CallPDFiumWideStringBufferApi(
       base::BindRepeating(&FPDF_StructElement_GetLang, element),
       /*check_expected_size=*/true));
+  tree_node->abbreviation_expansion =
+      base::UTF16ToUTF8(CallPDFiumWideStringBufferApi(
+          base::BindRepeating(&FPDF_StructElement_GetExpansion, element),
+          /*check_expected_size=*/true));
 
   AssociateMarkedContentWithStructureElement(element, tree_node.get());
 
@@ -732,6 +1158,16 @@ uint32_t PDFiumPage::GetCharUnicode(int char_index) {
   // If this page is unavailable, GetTextPage() returns nullptr and
   // FPDFText_GetUnicode() naturally returns 0.
   return FPDFText_GetUnicode(GetTextPage(), char_index);
+}
+
+bool PDFiumPage::IsSynthesizedNewline(int char_index) {
+  CHECK(IsCharIndexInBounds(char_index));
+  if (FPDFText_IsGenerated(GetTextPage(), char_index) != 1) {
+    return false;
+  }
+
+  uint32_t char_code = GetCharUnicode(char_index);
+  return char_code == '\r' || char_code == '\n';
 }
 
 gfx::RectF PDFiumPage::GetCharBounds(int char_index) {
@@ -862,8 +1298,13 @@ std::optional<AccessibilityTextRunInfo> PDFiumPage::GetTextRunInfoAt(
   // start index of 0 and char index bounds have already been checked.
   CHECK(it != text_runs_.begin());
 
-  // The previous text run will include `char_index`.
-  return *std::prev(it);
+  // The previous text run will include `char_index`. Verify that `char_index`
+  // is within the text run's range, which would fail if `text_runs_` is out of
+  // sync with `text_page_`.
+  auto prev_it = std::prev(it);
+  CHECK_LT(static_cast<uint32_t>(char_index),
+           prev_it->start_index + prev_it->len);
+  return *prev_it;
 }
 
 std::vector<AccessibilityLinkInfo> PDFiumPage::GetLinkInfo() {
@@ -955,8 +1396,8 @@ bool PDFiumPage::IsPageSearchified() const {
   return has_searchify_added_text_.has_value();
 }
 
-bool PDFiumPage::PageCanBeUnloaded() const {
-  return preventing_unload_count_ == 0;
+bool PDFiumPage::CanReloadTextPage() const {
+  return preventing_text_page_unload_count_ == 0;
 }
 #endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 
@@ -988,33 +1429,49 @@ std::vector<AccessibilityHighlightInfo> PDFiumPage::GetHighlightInfo() {
   return highlight_info;
 }
 
-std::vector<AccessibilityTextFieldInfo> PDFiumPage::GetTextFieldInfo() {
-  std::vector<AccessibilityTextFieldInfo> text_field_info;
-  if (!available_)
-    return text_field_info;
+std::vector<AccessibilityFormGraphicInfo> PDFiumPage::GetFormGraphicInfo() {
+  std::vector<AccessibilityFormGraphicInfo> graphic_info;
+  if (!::features::IsPdfAccessibilityHeuristicEnhancementsEnabled() ||
+      !available_) {
+    return graphic_info;
+  }
 
   CalculateTextRuns();
-  PopulateAnnotations();
+  CalculateGraphics();
 
-  text_field_info.reserve(text_fields_.size());
-  for (size_t i = 0; i < text_fields_.size(); ++i) {
-    const TextField& text_field = text_fields_[i];
-    AccessibilityTextFieldInfo cur_info;
-    cur_info.name = text_field.name;
-    cur_info.value = text_field.value;
-    cur_info.index_in_page = i;
-    cur_info.is_read_only = !!(text_field.flags & FPDF_FORMFLAG_READONLY);
-    cur_info.is_required = !!(text_field.flags & FPDF_FORMFLAG_REQUIRED);
-    cur_info.is_password = !!(text_field.flags & FPDF_FORMFLAG_TEXT_PASSWORD);
-    // TODO(crbug.com/40661774): Update text run index to nearest text run to
-    // text field bounds.
-    cur_info.text_run_index = text_runs_.size();
-    cur_info.bounds = gfx::RectF(
-        text_field.bounding_rect.x(), text_field.bounding_rect.y(),
-        text_field.bounding_rect.width(), text_field.bounding_rect.height());
-    text_field_info.push_back(std::move(cur_info));
+  graphic_info.reserve(graphics_.size());
+  for (const Graphic& graphic : graphics_) {
+    graphic_info.push_back(
+        {.bounds = gfx::RectF(graphic.bounding_rect),
+         .text_range = GetEnclosingTextRunRangeForCharRange(
+             text_runs_, graphic.start_char_index, graphic.char_count)});
   }
-  return text_field_info;
+
+  std::ranges::sort(graphic_info,
+                    CompareTextRuns<AccessibilityFormGraphicInfo>);
+  return graphic_info;
+}
+
+std::vector<AccessibilityLineSegment> PDFiumPage::GetLineSegmentInfo() {
+  if (!::features::IsPdfAccessibilityHeuristicEnhancementsEnabled() ||
+      !available_) {
+    return {};
+  }
+  if (!line_segments_) {
+    line_segments_ = CalculateLineSegments();
+  }
+  return *line_segments_;
+}
+
+std::vector<gfx::RectF> PDFiumPage::GetFilledRectInfo() {
+  if (!::features::IsPdfAccessibilityHeuristicEnhancementsEnabled() ||
+      !available_) {
+    return {};
+  }
+  if (!filled_rects_) {
+    filled_rects_ = CalculateFilledRects();
+  }
+  return *filled_rects_;
 }
 
 PDFiumPage::Area PDFiumPage::GetLinkTargetAtIndex(int link_index,
@@ -1222,9 +1679,7 @@ gfx::PointF PDFiumPage::TransformPageToScreenXY(const gfx::PointF& xy) {
   if (!available_)
     return gfx::PointF();
 
-  gfx::RectF page_rect(xy.x(), xy.y(), 0, 0);
-  gfx::RectF pixel_rect(FloatPageRectToPixelRect(GetPage(), page_rect));
-  return gfx::PointF(pixel_rect.x(), pixel_rect.y());
+  return FloatPagePointToPixelPoint(GetPage(), xy);
 }
 
 float PDFiumPage::TransformPageToScreenX(float x) {
@@ -1306,17 +1761,28 @@ AccessibilityTextRunInfo PDFiumPage::CalculateTextRunInfoAt(
   // If the first character in a text run is a space, we need to start
   // `text_run_bounds` from the space character instead of the first
   // non-space unicode character.
+  bool include_leading_whitespace = actual_start_char_index > start_char_index;
+
+  // With heuristic enhancements, skip leading whitespace that ends the previous
+  // line, such as the space after a footnote link at the end of a line.
+  // Otherwise, the bounds would span both lines.
+  //
+  // This only changes the bounds. The run still starts at `start_char_index`.
+  if (::features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+    for (uint32_t i = start_char_index; i < actual_start_char_index; ++i) {
+      include_leading_whitespace &= !IsSynthesizedNewline(i);
+    }
+  }
+
   FPDF_PAGE page = GetPage();
   gfx::RectF text_run_bounds =
-      actual_start_char_index > start_char_index
+      include_leading_whitespace
           ? GetFloatCharRectInPixels(page, text_page, start_char_index)
           : gfx::RectF();
 
   uint32_t char_index = actual_start_char_index;
 
-  // Set text run's style info from the first character of the text run.
-  FPDF_PAGEOBJECT text_object = FPDFText_GetTextObject(text_page, char_index);
-  info.style = CalculateTextRunStyleInfo(text_object);
+  info.style = CalculateTextRunStyleInfo(text_page, char_index);
 
   gfx::RectF start_char_rect =
       GetFloatCharRectInPixels(page, text_page, char_index);
@@ -1327,12 +1793,7 @@ AccessibilityTextRunInfo PDFiumPage::CalculateTextRunInfoAt(
   // Without it, if a text run starts with a '.', its small bounding box could
   // lead to a break in the text run after only one space. Ex: ". Hello World"
   // would be split in two runs: "." and "Hello World".
-  float font_size_minimum;
-  if (FPDFTextObj_GetFontSize(text_object, &font_size_minimum)) {
-    font_size_minimum /= 3.0f;
-  } else {
-    font_size_minimum = 0.0f;
-  }
+  float font_size_minimum = info.style.font_size / kFontSizeMinimumFactor;
   gfx::SizeF avg_char_size(font_size_minimum, font_size_minimum);
   int non_whitespace_chars_count = 1;
   AddCharSizeToAverageCharSize(start_char_rect.size(), &avg_char_size,
@@ -1368,6 +1829,12 @@ AccessibilityTextRunInfo PDFiumPage::CalculateTextRunInfoAt(
   float character_distance_break_threshold_ratio =
       info.is_searchified ? 5.0f : 2.5f;
 
+  FPDF_PAGEOBJECT text_object =
+      FPDFText_GetTextObject(text_page, actual_start_char_index);
+  if (::features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+    info.language = GetPageObjectLanguage(text_object);
+  }
+
   // Continue adding characters until heuristics indicate we should end the text
   // run.
   while (char_index < chars_count) {
@@ -1382,16 +1849,27 @@ AccessibilityTextRunInfo PDFiumPage::CalculateTextRunInfoAt(
         GetFloatCharRectInPixels(page, text_page, char_index);
 
     if (!base::IsUnicodeWhitespace(character)) {
-      // Heuristic: End the text run if the text style of the current character
-      // is different from the text run's style. The style can only be different
-      // if the FPDF_PAGEOBJECTs are different, so check the FPDF_PAGEOBJECTs
-      // first to make the comparison faster.
+      // Heuristic: End the text run if the text style or language of the
+      // current character is different from the text run's style. The style and
+      // language can only be different if the FPDF_PAGEOBJECTs are different,
+      // so check the FPDF_PAGEOBJECTs first to make the comparison faster.
       FPDF_PAGEOBJECT current_text_object =
           FPDFText_GetTextObject(text_page, char_index);
-      if (current_text_object != text_object &&
-          !AreTextStyleEqual(current_text_object, info.style,
-                             info.is_searchified)) {
-        break;
+      if (current_text_object != text_object) {
+        if (!AreTextStyleEqual(text_page, char_index, info.style,
+                               info.is_searchified)) {
+          break;
+        }
+
+        if (::features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+          if (GetPageObjectLanguage(current_text_object) != info.language) {
+            break;
+          }
+
+          // Update `text_object` to avoid re-checking style and language for
+          // remaining characters in `current_text_object`.
+          text_object = current_text_object;
+        }
       }
 
       // Heuristic: End text run if character isn't going in the same direction.
@@ -1458,13 +1936,25 @@ AccessibilityTextRunInfo PDFiumPage::CalculateTextRunInfoAt(
   info.len = char_index - start_char_index;
   info.style.font_size = text_run_font_size;
   info.bounds = text_run_bounds;
-  // Infer text direction from first and last character of the text run. We
-  // can't base our decision on the character direction, since a character of a
-  // RTL language will have an angle of 0 when not rotated, just like a
-  // character in a LTR language.
-  info.direction = char_index - actual_start_char_index > 1
-                       ? GetDirectionFromAngle(text_run_angle)
-                       : AccessibilityTextDirection::kNone;
+  // Infer text direction for the run:
+  // - If the characters are rotated (`char_direction != kLeftToRight`), use
+  //   `char_direction`.
+  // - If the characters are unrotated (`char_direction == kLeftToRight`), they
+  //   can be either LTR or RTL. Only use `text_run_angle` when it indicates
+  //   `kRightToLeft`; otherwise use `char_direction` (`kLeftToRight`) so height
+  //   differences between adjacent characters (e.g. "1.") do not skew the
+  //   direction to vertical.
+  const AccessibilityTextDirection angle_direction =
+      GetDirectionFromAngle(text_run_angle);
+  if (char_index - actual_start_char_index <= 1) {
+    info.direction = AccessibilityTextDirection::kNone;
+  } else if (::features::IsPdfAccessibilityHeuristicEnhancementsEnabled() &&
+             (char_direction != AccessibilityTextDirection::kLeftToRight ||
+              angle_direction != AccessibilityTextDirection::kRightToLeft)) {
+    info.direction = char_direction;
+  } else {
+    info.direction = angle_direction;
+  }
   return info;
 }
 
@@ -1568,12 +2058,14 @@ void PDFiumPage::PopulateAnnotationLinks() {
   int start_pos = 0;
   FPDF_LINK link_annot;
   FPDF_PAGE page = GetPage();
+  // Make sure `page` stays valid for the duration of the loop.
+  ScopedPageUnloadPreventer scoped_unload_preventer(this);
+  // Collect the annotation links separately, since a single annotation link
+  // may wrap across multiple lines and thus be enumerated as several links
+  // with the same URL. Appending them to `links_` only after all the
+  // deletions below prevents one of them from erasing another.
+  std::vector<Link> annotation_links;
   while (FPDFLink_Enumerate(page, &start_pos, &link_annot)) {
-    Link link;
-    Area area = GetLinkTarget(link_annot, &link.target);
-    if (area == NONSELECTABLE_AREA)
-      continue;
-
     PdfRect link_rect;
     if (!FPDFLink_GetAnnotRect(link_annot, &FsRectFFromPdfRect(link_rect))) {
       continue;
@@ -1583,6 +2075,7 @@ void PDFiumPage::PopulateAnnotationLinks() {
     // flipped. Swap the coordinates before further processing.
     link_rect.Normalize();
 
+    Link link;
     int quad_point_count = FPDFLink_CountQuadPoints(link_annot);
     // Calculate the bounds of link using the quad points data.
     // If quad points for link is not present then use
@@ -1603,13 +2096,54 @@ void PDFiumPage::PopulateAnnotationLinks() {
                                                  PageOrientation::kOriginal));
     }
 
+    // WARNING: Do not use `link_annot` after this call. It may have been
+    // invalidated.
+    Area area = GetLinkTarget(link_annot, &link.target);
+    if (area == NONSELECTABLE_AREA) {
+      // It is unfortunate that all the work above may get thrown away due to
+      // how `link_annot` access have to be arranged to be safe.
+      continue;
+    }
+
     // Calculate underlying text range of link.
     GetUnderlyingTextRangeForRect(
         gfx::RectF(link_rect.left(), link_rect.bottom(), link_rect.width(),
                    link_rect.height()),
         &link.start_char_index, &link.char_count);
-    links_.emplace_back(link);
+
+    // Remove web links that this annotation link already covers, so the same
+    // URL does not appear twice. Compare the character ranges with an overlap
+    // test rather than for equality, since the annotation range is derived
+    // geometrically from the annotation rect and need not match the range the
+    // text scanner produced for the web link.
+    if (::features::IsPdfAccessibilityHeuristicEnhancementsEnabled() &&
+        !link.target.url.empty()) {
+      const gfx::Range annot_text_range =
+          GetLinkTextRange(link.start_char_index, link.char_count);
+      if (!annot_text_range.is_empty()) {
+        // Compare the URLs as GURLs, not as strings, so that two spellings of
+        // the same destination still count as duplicates. The web link's URL
+        // comes from the page text, while the annotation's URL comes from its
+        // /URI entry, and the two don't always agree character for character.
+        // e.g. text that reads "http://example.com" paired with an annotation
+        // pointing at "http://example.com/".
+        const GURL annot_url(link.target.url);
+        auto is_duplicate_web_link = [&annot_text_range,
+                                      &annot_url](const Link& web_link) {
+          const gfx::Range web_text_range =
+              GetLinkTextRange(web_link.start_char_index, web_link.char_count);
+          return !web_text_range.is_empty() &&
+                 web_text_range.Intersects(annot_text_range) &&
+                 GURL(web_link.target.url) == annot_url;
+        };
+        std::erase_if(links_, is_duplicate_web_link);
+      }
+    }
+
+    annotation_links.emplace_back(std::move(link));
   }
+
+  base::Extend(links_, std::move(annotation_links));
 }
 
 void PDFiumPage::CalculateImages() {
@@ -1652,6 +2186,89 @@ void PDFiumPage::CalculateImages() {
     }
     images_.push_back(image);
   }
+}
+
+void PDFiumPage::CalculateGraphics() {
+  if (!::features::IsPdfAccessibilityHeuristicEnhancementsEnabled() ||
+      calculated_graphics_) {
+    return;
+  }
+
+  calculated_graphics_ = true;
+  FPDF_PAGE page = GetPage();
+  int page_object_count = FPDFPage_CountObjects(page);
+  for (int i = 0; i < page_object_count; ++i) {
+    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page, i);
+    if (FPDFPageObj_GetType(page_object) != FPDF_PAGEOBJ_FORM) {
+      continue;
+    }
+
+    const PdfRect bounds = GetPageObjectBounds(page_object).value_or(PdfRect());
+    if (bounds.IsEmpty()) {
+      continue;
+    }
+
+    // Only treat the form as a graphic if it combines graphical primitives with
+    // visible text (excluding text-only forms and decorative shapes).
+    bool has_visible_text = false;
+    bool has_graphics = false;
+    std::set<FPDF_PAGEOBJECT> visited_forms;
+    CheckFormObjectContentsForGraphics(page_object, visited_forms, /*depth=*/0,
+                                       &has_visible_text, &has_graphics);
+    if (!has_visible_text || !has_graphics) {
+      continue;
+    }
+
+    // Calculate underlying text range of graphic.
+    Graphic graphic;
+    if (GetUnderlyingTextRangeForRect(bounds.AsGfxRectF(),
+                                      &graphic.start_char_index,
+                                      &graphic.char_count)) {
+      graphic.bounding_rect = PageToScreen(gfx::Point(), /*zoom=*/1.0, bounds,
+                                           PageOrientation::kOriginal);
+      graphics_.push_back(std::move(graphic));
+    }
+  }
+}
+
+// Extracts straight line segments from the top-level stroked path objects on
+// the page.
+std::vector<AccessibilityLineSegment> PDFiumPage::CalculateLineSegments() {
+  CHECK(::features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  std::vector<AccessibilityLineSegment> line_segments;
+  FPDF_PAGE page = GetPage();
+  const std::optional<gfx::Transform> page_to_pixel =
+      GetPageToPixelTransform(page);
+  if (!page_to_pixel) {
+    return line_segments;
+  }
+  // A line segment needs a start and an end point.
+  ForEachPathObject(page, PathPaint::kStroke, /*min_segment_count=*/2,
+                    [&](FPDF_PAGEOBJECT path) {
+                      AppendLineSegmentsFromPath(*page_to_pixel, path,
+                                                 line_segments);
+                    });
+  return line_segments;
+}
+
+// Extracts the bounds of axis-aligned rectangles filled by the top-level
+// fill-only path objects on the page.
+std::vector<gfx::RectF> PDFiumPage::CalculateFilledRects() {
+  CHECK(::features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  std::vector<gfx::RectF> filled_rects;
+  FPDF_PAGE page = GetPage();
+  const std::optional<gfx::Transform> page_to_pixel =
+      GetPageToPixelTransform(page);
+  if (!page_to_pixel) {
+    return filled_rects;
+  }
+  // A rectangle needs at least 4 corners.
+  ForEachPathObject(page, PathPaint::kFillOnly, /*min_segment_count=*/4,
+                    [&](FPDF_PAGEOBJECT path) {
+                      AppendFilledRectsFromPath(*page_to_pixel, path,
+                                                filled_rects);
+                    });
+  return filled_rects;
 }
 
 void PDFiumPage::PopulateTextRunTypeAndImageAltText() {
@@ -1716,26 +2333,25 @@ void PDFiumPage::PopulateTextRunTypeAndImageAltTextForStructElement(
 }
 
 void PDFiumPage::PopulateAnnotations() {
-  if (calculated_annotations_)
+  if (calculated_annotations_) {
     return;
+  }
 
   FPDF_PAGE page = GetPage();
-  if (!page)
+  if (!page) {
     return;
+  }
 
   int annotation_count = FPDFPage_GetAnnotCount(page);
   for (int i = 0; i < annotation_count; ++i) {
     ScopedFPDFAnnotation annot(FPDFPage_GetAnnot(page, i));
-    DCHECK(annot);
-    FPDF_ANNOTATION_SUBTYPE subtype = FPDFAnnot_GetSubtype(annot.get());
+    if (!annot) {
+      continue;
+    }
 
-    switch (subtype) {
+    switch (FPDFAnnot_GetSubtype(annot.get())) {
       case FPDF_ANNOT_HIGHLIGHT: {
         PopulateHighlight(annot.get());
-        break;
-      }
-      case FPDF_ANNOT_WIDGET: {
-        PopulateFormField(annot.get());
         break;
       }
       default:
@@ -1789,122 +2405,6 @@ void PDFiumPage::PopulateHighlight(FPDF_ANNOTATION annot) {
       /*check_expected_size=*/true));
 
   highlights_.push_back(std::move(highlight));
-}
-
-void PDFiumPage::PopulateTextField(FPDF_ANNOTATION annot) {
-  DCHECK(annot);
-  FPDF_FORMHANDLE form_handle = engine_->form();
-  DCHECK_EQ(FPDFAnnot_GetFormFieldType(form_handle, annot),
-            FPDF_FORMFIELD_TEXTFIELD);
-
-  TextField text_field;
-  if (!PopulateFormFieldProperties(annot, &text_field))
-    return;
-
-  text_field.value = base::UTF16ToUTF8(CallPDFiumWideStringBufferApi(
-      base::BindRepeating(&FPDFAnnot_GetFormFieldValue, form_handle, annot),
-      /*check_expected_size=*/true));
-  text_fields_.push_back(std::move(text_field));
-}
-
-void PDFiumPage::PopulateChoiceField(FPDF_ANNOTATION annot) {
-  DCHECK(annot);
-  FPDF_FORMHANDLE form_handle = engine_->form();
-  int form_field_type = FPDFAnnot_GetFormFieldType(form_handle, annot);
-  DCHECK(form_field_type == FPDF_FORMFIELD_LISTBOX ||
-         form_field_type == FPDF_FORMFIELD_COMBOBOX);
-
-  ChoiceField choice_field;
-  if (!PopulateFormFieldProperties(annot, &choice_field))
-    return;
-
-  int options_count = FPDFAnnot_GetOptionCount(form_handle, annot);
-  if (options_count < 0)
-    return;
-
-  choice_field.options.resize(options_count);
-  for (int i = 0; i < options_count; ++i) {
-    choice_field.options[i].name =
-        base::UTF16ToUTF8(CallPDFiumWideStringBufferApi(
-            base::BindRepeating(&FPDFAnnot_GetOptionLabel, form_handle, annot,
-                                i),
-            /*check_expected_size=*/true));
-    choice_field.options[i].is_selected =
-        FPDFAnnot_IsOptionSelected(form_handle, annot, i);
-  }
-  choice_fields_.push_back(std::move(choice_field));
-}
-
-void PDFiumPage::PopulateButton(FPDF_ANNOTATION annot) {
-  DCHECK(annot);
-  FPDF_FORMHANDLE form_handle = engine_->form();
-  int button_type = FPDFAnnot_GetFormFieldType(form_handle, annot);
-  DCHECK(button_type == FPDF_FORMFIELD_PUSHBUTTON ||
-         IsRadioButtonOrCheckBox(button_type));
-
-  Button button;
-  if (!PopulateFormFieldProperties(annot, &button))
-    return;
-
-  button.type = button_type;
-  if (IsRadioButtonOrCheckBox(button_type)) {
-    button.control_count = FPDFAnnot_GetFormControlCount(form_handle, annot);
-    if (button.control_count <= 0)
-      return;
-
-    button.control_index = FPDFAnnot_GetFormControlIndex(form_handle, annot);
-    button.value = base::UTF16ToUTF8(CallPDFiumWideStringBufferApi(
-        base::BindRepeating(&FPDFAnnot_GetFormFieldExportValue, form_handle,
-                            annot),
-        /*check_expected_size=*/true));
-    button.is_checked = FPDFAnnot_IsChecked(form_handle, annot);
-  }
-  buttons_.push_back(std::move(button));
-}
-
-void PDFiumPage::PopulateFormField(FPDF_ANNOTATION annot) {
-  DCHECK_EQ(FPDFAnnot_GetSubtype(annot), FPDF_ANNOT_WIDGET);
-  int form_field_type = FPDFAnnot_GetFormFieldType(engine_->form(), annot);
-
-  // TODO(crbug.com/40661774): Populate other types of form fields too.
-  switch (form_field_type) {
-    case FPDF_FORMFIELD_PUSHBUTTON:
-    case FPDF_FORMFIELD_CHECKBOX:
-    case FPDF_FORMFIELD_RADIOBUTTON: {
-      PopulateButton(annot);
-      break;
-    }
-    case FPDF_FORMFIELD_COMBOBOX:
-    case FPDF_FORMFIELD_LISTBOX: {
-      PopulateChoiceField(annot);
-      break;
-    }
-    case FPDF_FORMFIELD_TEXTFIELD: {
-      PopulateTextField(annot);
-      break;
-    }
-    default:
-      break;
-  }
-}
-
-bool PDFiumPage::PopulateFormFieldProperties(FPDF_ANNOTATION annot,
-                                             FormField* form_field) {
-  DCHECK(annot);
-  const std::optional<PdfRect> maybe_rect = GetAnnotRect(annot);
-  if (!maybe_rect.has_value()) {
-    return false;
-  }
-
-  // We use the bounding box of the form field as the bounding rect.
-  form_field->bounding_rect = PageToScreen(
-      gfx::Point(), 1.0, maybe_rect.value(), PageOrientation::kOriginal);
-  FPDF_FORMHANDLE form_handle = engine_->form();
-  form_field->name = base::UTF16ToUTF8(CallPDFiumWideStringBufferApi(
-      base::BindRepeating(&FPDFAnnot_GetFormFieldName, form_handle, annot),
-      /*check_expected_size=*/true));
-  form_field->flags = FPDFAnnot_GetFormFieldFlags(form_handle, annot);
-  return true;
 }
 
 bool PDFiumPage::GetUnderlyingTextRangeForRect(const gfx::RectF& rect,
@@ -2037,6 +2537,9 @@ Thumbnail PDFiumPage::GenerateThumbnail(float device_pixel_ratio) {
   DCHECK(available());
 
   FPDF_PAGE page = GetPage();
+  // Make sure `page` stays valid for the duration of this function.
+  ScopedPageUnloadPreventer scoped_unload_preventer(this);
+
   const bool has_alpha = !!FPDFPage_HasTransparency(page);
   const int format = has_alpha ? FPDFBitmap_BGRA : FPDFBitmap_BGRx;
 
@@ -2074,21 +2577,16 @@ Thumbnail PDFiumPage::GenerateThumbnail(float device_pixel_ratio) {
   return thumbnail;
 }
 
-#if BUILDFLAG(ENABLE_PDF_INK2)
-gfx::Size PDFiumPage::GetThumbnailSize(float device_pixel_ratio) {
-  CHECK(available());
-  FPDF_PAGE page = GetPage();
-  return Thumbnail::CalculateImageSize(GetPageSizeInPoints(page),
-                                       device_pixel_ratio);
-}
-#endif
-
 void PDFiumPage::GenerateAndSendThumbnail(float device_pixel_ratio,
                                           SendThumbnailCallback send_callback) {
   std::move(send_callback).Run(GenerateThumbnail(device_pixel_ratio));
 }
 
 void PDFiumPage::MarkAvailable() {
+  if (is_unloading_) {
+    return;
+  }
+
   available_ = true;
 
   // Fulfill pending thumbnail request.
@@ -2096,27 +2594,39 @@ void PDFiumPage::MarkAvailable() {
     std::move(thumbnail_callback_).Run();
 }
 
-PDFiumPage::ScopedUnloadPreventer::ScopedUnloadPreventer(PDFiumPage* page)
+PDFiumPage::ScopedPageUnloadPreventer::ScopedPageUnloadPreventer(
+    PDFiumPage* page)
     : page_(page) {
-  page_->preventing_unload_count_++;
+  page_->preventing_page_unload_count_++;
 }
 
-PDFiumPage::ScopedUnloadPreventer::ScopedUnloadPreventer(
-    const ScopedUnloadPreventer& that)
-    : ScopedUnloadPreventer(that.page_) {}
+PDFiumPage::ScopedPageUnloadPreventer::ScopedPageUnloadPreventer(
+    const ScopedPageUnloadPreventer& that)
+    : ScopedPageUnloadPreventer(that.page_) {}
 
-PDFiumPage::ScopedUnloadPreventer& PDFiumPage::ScopedUnloadPreventer::operator=(
-    const ScopedUnloadPreventer& that) {
+PDFiumPage::ScopedPageUnloadPreventer&
+PDFiumPage::ScopedPageUnloadPreventer::operator=(
+    const ScopedPageUnloadPreventer& that) {
   if (page_ != that.page_) {
-    page_->preventing_unload_count_--;
+    page_->preventing_page_unload_count_--;
     page_ = that.page_;
-    page_->preventing_unload_count_++;
+    page_->preventing_page_unload_count_++;
   }
   return *this;
 }
 
-PDFiumPage::ScopedUnloadPreventer::~ScopedUnloadPreventer() {
-  page_->preventing_unload_count_--;
+PDFiumPage::ScopedPageUnloadPreventer::~ScopedPageUnloadPreventer() {
+  page_->preventing_page_unload_count_--;
+}
+
+PDFiumPage::ScopedTextPageUnloadPreventer::ScopedTextPageUnloadPreventer(
+    PDFiumPage* page)
+    : page_(page) {
+  page_->preventing_text_page_unload_count_++;
+}
+
+PDFiumPage::ScopedTextPageUnloadPreventer::~ScopedTextPageUnloadPreventer() {
+  page_->preventing_text_page_unload_count_--;
 }
 
 PDFiumPage::Link::Link() = default;
@@ -2136,36 +2646,5 @@ PDFiumPage::Highlight::Highlight() = default;
 PDFiumPage::Highlight::Highlight(const Highlight& that) = default;
 
 PDFiumPage::Highlight::~Highlight() = default;
-
-PDFiumPage::FormField::FormField() = default;
-
-PDFiumPage::FormField::FormField(const FormField& that) = default;
-
-PDFiumPage::FormField::~FormField() = default;
-
-PDFiumPage::TextField::TextField() = default;
-
-PDFiumPage::TextField::TextField(const TextField& that) = default;
-
-PDFiumPage::TextField::~TextField() = default;
-
-PDFiumPage::ChoiceFieldOption::ChoiceFieldOption() = default;
-
-PDFiumPage::ChoiceFieldOption::ChoiceFieldOption(
-    const ChoiceFieldOption& that) = default;
-
-PDFiumPage::ChoiceFieldOption::~ChoiceFieldOption() = default;
-
-PDFiumPage::ChoiceField::ChoiceField() = default;
-
-PDFiumPage::ChoiceField::ChoiceField(const ChoiceField& that) = default;
-
-PDFiumPage::ChoiceField::~ChoiceField() = default;
-
-PDFiumPage::Button::Button() = default;
-
-PDFiumPage::Button::Button(const Button& that) = default;
-
-PDFiumPage::Button::~Button() = default;
 
 }  // namespace chrome_pdf

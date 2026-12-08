@@ -9,7 +9,6 @@
 
 #include "base/check.h"
 #include "base/functional/callback.h"
-#include "components/plus_addresses/core/common/features.h"
 #include "components/signin/public/identity_manager/primary_account_change_event.h"
 #include "components/version_info/channel.h"
 #include "google_apis/gaia/gaia_auth_fetcher.h"
@@ -22,17 +21,39 @@ namespace {
 
 class TestOAuthConsumerRegistry : public signin::OAuthConsumerRegistry {
  protected:
-  signin::OAuthConsumer GetOAuthConsumerForEnterprisePlusAddress()
-      const override {
-    CHECK(base::FeatureList::IsEnabled(
-        plus_addresses::features::kPlusAddressesEnabled));
-    return signin::OAuthConsumer(
-        signin::oauth_consumer_name::kEnterprisePlusAddressName,
-        {plus_addresses::features::kEnterprisePlusAddressOAuthScope.Get()});
-  }
-
   signin::OAuthConsumer GetOAuthConsumerForGlicUserStatus() const override {
     NOTREACHED();
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForGlicInvokeApi() const override {
+    NOTREACHED();
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForContextualTasks() const override {
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kContextualTasksName, {});
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForIndigo() const override {
+    NOTREACHED();
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForSkillsService() const override {
+    return signin::OAuthConsumer("skills_service", {"test_scope"});
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForDrivePickerHost() const override {
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kDrivePickerHostName, {});
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForBrowserActuator() const override {
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kBrowserActuatorName, {});
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForSiteTokenProvider() const override {
+    return signin::OAuthConsumer("site_token_provider", {"test_scope"});
   }
 };
 
@@ -94,6 +115,19 @@ network::mojom::CookieManager* TestSigninClient::GetCookieManager() {
     cookie_manager_ = std::make_unique<network::TestCookieManager>();
   }
   return cookie_manager_.get();
+}
+
+network::mojom::DeviceBoundSessionManager*
+TestSigninClient::GetDeviceBoundSessionManager() const {
+  return device_bound_session_manager_;
+}
+
+std::unique_ptr<signin::BoundSessionOAuthMultiLoginDelegate>
+TestSigninClient::CreateBoundSessionOAuthMultiloginDelegate() const {
+  if (bound_session_oauth_multilogin_delegate_factory_) {
+    return bound_session_oauth_multilogin_delegate_factory_.Run();
+  }
+  return nullptr;
 }
 
 network::mojom::NetworkContext* TestSigninClient::GetNetworkContext() {
@@ -166,4 +200,9 @@ void TestSigninClient::OnPrimaryAccountChanged(
 signin::OAuthConsumer TestSigninClient::GetOAuthConsumerFromId(
     signin::OAuthConsumerId oauth_consumer_id) const {
   return oauth_consumer_registry_->GetOAuthConsumerFromId(oauth_consumer_id);
+}
+
+bool TestSigninClient::IsAccountSignedInOnOtherProfile(
+    const GaiaId& gaia_id) const {
+  return accounts_signed_in_on_other_profiles_.contains(gaia_id);
 }

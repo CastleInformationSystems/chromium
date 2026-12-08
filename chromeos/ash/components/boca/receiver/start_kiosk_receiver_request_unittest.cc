@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
@@ -41,6 +42,18 @@ TEST(StartKioskReceiverRequestTest, RelativeUrl) {
       std::string(kInitiatorDeviceId), std::string(kPresenterDeviceId),
       std::string(kConnectionCode), std::string(kSessionId), base::DoNothing());
   EXPECT_EQ(request.GetRelativeUrl(), "/v1/receivers/receiver_id:start");
+}
+
+TEST(StartKioskReceiverRequestTest, RelativeUrlWithEscapedReceiverId) {
+  ::boca::UserIdentity initiator;
+  ::boca::UserIdentity presenter;
+  StartKioskReceiverRequest request(
+      "../teachers/111/sessions/222:updateConfig?", initiator, presenter,
+      std::string(kInitiatorDeviceId), std::string(kPresenterDeviceId),
+      std::string(kConnectionCode), std::string(kSessionId), base::DoNothing());
+  EXPECT_EQ(request.GetRelativeUrl(),
+            "/v1/receivers/"
+            "..%2Fteachers%2F111%2Fsessions%2F222%3AupdateConfig%3F:start");
 }
 
 TEST(StartKioskReceiverRequestTest, GetRequestBody) {

@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 
+#include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
@@ -19,6 +21,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_mock_time_message_loop_task_runner.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
 #include "chrome/browser/ash/drive/drive_integration_service_factory.h"
@@ -29,21 +32,15 @@
 #include "chrome/browser/ash/policy/skyvault/migration_notification_manager.h"
 #include "chrome/browser/ash/policy/skyvault/policy_utils.h"
 #include "chrome/browser/ash/policy/skyvault/test/skyvault_test_utils.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/cleanup/files_cleanup_handler.h"
 #include "chrome/browser/download/download_dir_util.h"
 #include "chrome/browser/policy/policy_test_utils.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/common/chrome_features.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chromeos/ash/components/dbus/userdataauth/fake_userdataauth_client.h"
 #include "chromeos/ash/components/dbus/userdataauth/mock_userdataauth_client.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/policy/core/common/policy_map.h"
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
@@ -107,9 +104,9 @@ class LocalFilesMigrationManagerTest : public policy::PolicyTest {
  public:
   LocalFilesMigrationManagerTest() {
     scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/{features::kSkyVault, features::kSkyVaultV2,
-                              features::kSkyVaultV3,
-                              chromeos::features::kUploadOfficeToCloud},
+        /*enabled_features=*/{ash::features::kSkyVault,
+                              ash::features::kSkyVaultV2,
+                              ash::features::kSkyVaultV3},
         /*disabled_features=*/{});
   }
   ~LocalFilesMigrationManagerTest() override = default;
@@ -118,7 +115,7 @@ class LocalFilesMigrationManagerTest : public policy::PolicyTest {
     policy::PolicyTest::SetUpOnMainThread();
 
     browser()
-        ->profile()
+        ->GetProfile()
         ->GetProfilePolicyConnector()
         ->OverrideIsManagedForTesting(true);
     SetOneDrivePolicy("allowed");
@@ -132,7 +129,7 @@ class LocalFilesMigrationManagerTest : public policy::PolicyTest {
     manager()->AddObserver(&observer_);
 
     notification_manager_ = std::make_unique<MockMigrationNotificationManager>(
-        browser()->profile());
+        browser()->GetProfile());
     manager()->SetNotificationManagerForTesting(notification_manager_.get());
 
     ash::UserDataAuthClient::OverrideGlobalInstanceForTesting(&userdataauth_);
@@ -144,7 +141,7 @@ class LocalFilesMigrationManagerTest : public policy::PolicyTest {
 
     manager()->SetNotificationManagerForTesting(
         MigrationNotificationManagerFactory::GetInstance()
-            ->GetForBrowserContext(browser()->profile()));
+            ->GetForBrowserContext(browser()->GetProfile()));
     notification_manager_.reset();
 
     policy::PolicyTest::TearDownOnMainThread();
@@ -174,19 +171,19 @@ class LocalFilesMigrationManagerTest : public policy::PolicyTest {
 
   // Creates mount point for My files and registers local filesystem.
   void SetUpMyFiles() {
-    my_files_dir_ = GetMyFilesPath(browser()->profile());
+    my_files_dir_ = GetMyFilesPath(browser()->GetProfile());
     {
       base::ScopedAllowBlockingForTesting allow_blocking;
       ASSERT_TRUE(base::CreateDirectory(my_files_dir_));
     }
     std::string mount_point_name =
-        file_manager::util::GetDownloadsMountPointName(browser()->profile());
+        file_manager::util::GetDownloadsMountPointName(browser()->GetProfile());
     storage::ExternalMountPoints::GetSystemInstance()->RevokeFileSystem(
         mount_point_name);
     CHECK(storage::ExternalMountPoints::GetSystemInstance()->RegisterFileSystem(
         mount_point_name, storage::kFileSystemTypeLocal,
         storage::FileSystemMountOption(), my_files_dir_));
-    file_manager::VolumeManager::Get(browser()->profile())
+    file_manager::VolumeManager::Get(browser()->GetProfile())
         ->RegisterDownloadsDirectoryForTesting(my_files_dir_);
   }
 
@@ -214,7 +211,7 @@ class LocalFilesMigrationManagerTest : public policy::PolicyTest {
 
   LocalFilesMigrationManager* manager() {
     return LocalFilesMigrationManagerFactory::GetInstance()
-        ->GetForBrowserContext(browser()->profile());
+        ->GetForBrowserContext(browser()->GetProfile());
   }
 
   base::test::ScopedFeatureList scoped_feature_list_;
@@ -259,7 +256,7 @@ IN_PROC_BROWSER_TEST_P(LocalFilesMigrationManagerLocationTest,
       .Times(2);
 
   std::unique_ptr<MockMigrationCoordinator> coordinator =
-      std::make_unique<MockMigrationCoordinator>(browser()->profile());
+      std::make_unique<MockMigrationCoordinator>(browser()->GetProfile());
 
   EXPECT_CALL(*coordinator.get(),
               Run(GetCloudProvider(GetMigrationDestination()),
@@ -331,7 +328,7 @@ IN_PROC_BROWSER_TEST_P(LocalFilesMigrationManagerLocationTest,
       });
 
   std::unique_ptr<MockMigrationCoordinator> coordinator =
-      std::make_unique<MockMigrationCoordinator>(browser()->profile());
+      std::make_unique<MockMigrationCoordinator>(browser()->GetProfile());
 
   EXPECT_CALL(*coordinator.get(),
               Run(GetCloudProvider(GetMigrationDestination()),
@@ -381,7 +378,7 @@ IN_PROC_BROWSER_TEST_P(LocalFilesMigrationManagerLocationTest,
       });
 
   std::unique_ptr<MockMigrationCoordinator> coordinator =
-      std::make_unique<MockMigrationCoordinator>(browser()->profile());
+      std::make_unique<MockMigrationCoordinator>(browser()->GetProfile());
 
   EXPECT_CALL(*coordinator.get(),
               Run(GetCloudProvider(GetMigrationDestination()),
@@ -451,7 +448,8 @@ IN_PROC_BROWSER_TEST_P(LocalFilesMigrationManagerLocationTest,
   MigrationDestination provider;
   // Disable the cloud storage before setting SkyVault policies.
   if (destination == download_dir_util::kLocationGoogleDrive) {
-    drive::DriveIntegrationServiceFactory::FindForProfile(browser()->profile())
+    drive::DriveIntegrationServiceFactory::FindForProfile(
+        browser()->GetProfile())
         ->SetEnabled(false);
     provider = MigrationDestination::kGoogleDrive;
   } else {
@@ -517,7 +515,7 @@ IN_PROC_BROWSER_TEST_F(LocalFilesMigrationManagerTest,
   base::ScopedMockTimeMessageLoopTaskRunner task_runner;
 
   std::unique_ptr<MockMigrationCoordinator> coordinator =
-      std::make_unique<MockMigrationCoordinator>(browser()->profile());
+      std::make_unique<MockMigrationCoordinator>(browser()->GetProfile());
   {
     testing::InSequence s;
     EXPECT_CALL(*coordinator.get(),
@@ -559,7 +557,7 @@ IN_PROC_BROWSER_TEST_F(LocalFilesMigrationManagerTest,
   EXPECT_CALL(observer_, OnMigrationSucceeded).Times(1);
 
   std::unique_ptr<MockMigrationCoordinator> coordinator =
-      std::make_unique<MockMigrationCoordinator>(browser()->profile());
+      std::make_unique<MockMigrationCoordinator>(browser()->GetProfile());
   {
     testing::InSequence s;
     EXPECT_CALL(*coordinator.get(), Run(MigrationDestination::kOneDrive, _,
@@ -614,7 +612,7 @@ IN_PROC_BROWSER_TEST_F(LocalFilesMigrationManagerTest,
   base::ScopedMockTimeMessageLoopTaskRunner task_runner;
 
   std::unique_ptr<MockMigrationCoordinator> coordinator =
-      std::make_unique<MockMigrationCoordinator>(browser()->profile());
+      std::make_unique<MockMigrationCoordinator>(browser()->GetProfile());
   {
     testing::InSequence s;
     EXPECT_CALL(*coordinator.get(), Run(MigrationDestination::kOneDrive, _,

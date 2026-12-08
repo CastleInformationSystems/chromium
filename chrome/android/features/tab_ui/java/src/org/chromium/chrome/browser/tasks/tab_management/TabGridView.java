@@ -13,6 +13,7 @@ import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Drawable;
@@ -25,6 +26,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
 import android.widget.TextView;
 
+import androidx.annotation.DrawableRes;
 import androidx.annotation.IntDef;
 import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.core.content.ContextCompat;
@@ -34,8 +36,8 @@ import androidx.vectordrawable.graphics.drawable.AnimatedVectorDrawableCompat;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.actor.ui.InnerGlowDrawable;
 import org.chromium.chrome.browser.quick_delete.QuickDeleteAnimationGradientDrawable;
-import org.chromium.chrome.browser.tab.MediaState;
 import org.chromium.chrome.browser.tab.TabUtils;
 import org.chromium.chrome.browser.tab_ui.TabThumbnailView;
 import org.chromium.chrome.browser.tab_ui.TabThumbnailView.ThumbnailViewState;
@@ -43,8 +45,10 @@ import org.chromium.chrome.browser.tasks.tab_management.TabActionButtonData.TabA
 import org.chromium.chrome.browser.tasks.tab_management.TabListModel.AnimationStatus;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.TabActionState;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.TabCardHighlightState;
+import org.chromium.chrome.browser.tasks.tab_management.labels.TabCardHighlightHandler;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectableItemViewBase;
+import org.chromium.components.tabs.TabAlert;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -205,7 +209,17 @@ public class TabGridView extends SelectableItemViewBase<TabListEditorItemSelecti
 
     void setTabActionButtonTint(ColorStateList actionButtonTint) {
         mActionButtonTint = actionButtonTint;
-        setTabActionButtonDrawable();
+        applyActionButtonTint();
+    }
+
+    void updateActionButtonBackground(boolean isSelected, boolean isIncognito) {
+        if (mTabActionState != TabActionState.CLOSABLE) return;
+        if (mTabActionButtonType == TabActionButtonType.PIN) return;
+
+        mActionButton.setBackgroundResource(
+                isSelected && !isIncognito
+                        ? R.drawable.small_icon_background_on_primary
+                        : R.drawable.small_icon_background);
     }
 
     void setTabActionState(@TabActionState int tabActionState) {
@@ -227,38 +241,28 @@ public class TabGridView extends SelectableItemViewBase<TabListEditorItemSelecti
         mTabCardHighlightHandler.maybeAnimateForHighlightState(highlightState, isIncognito);
     }
 
-    void setMediaIndicator(@MediaState int mediaState) {
-        TextView tabTitle = findViewById(R.id.tab_title);
-        ImageView tabMediaIndicator = findViewById(R.id.media_indicator_icon);
-        tabMediaIndicator.setImageResource(TabUtils.getMediaIndicatorDrawable(mediaState));
+    void setAlertState(@TabAlert int alertState) {
+        TextView tabTitle = fastFindViewById(R.id.tab_title);
+        ImageView tabAlertIndicator = fastFindViewById(R.id.alert_indicator_icon);
+        @DrawableRes int iconRes = TabUtils.getTabAlertDrawable(alertState);
+        tabAlertIndicator.setImageResource(iconRes);
         ConstraintLayout.LayoutParams titleParams =
                 (ConstraintLayout.LayoutParams) tabTitle.getLayoutParams();
 
         // Default values when no indicator is shown.
-        int mediaIndicatorVisibility = View.GONE;
+        int alertIndicatorVisibility = View.GONE;
         int marginResId = R.dimen.tab_grid_card_title_end_margin;
 
-        switch (mediaState) {
-            case MediaState.AUDIBLE:
-            case MediaState.MUTED:
-            case MediaState.RECORDING:
-            case MediaState.SHARING:
-            case MediaState.PICTURE_IN_PICTURE:
-                marginResId = R.dimen.tab_grid_card_title_end_margin_media_indicator;
-                mediaIndicatorVisibility = View.VISIBLE;
-                break;
-            case MediaState.NONE:
-                break;
-            default:
-                assert false : "Invalid media state";
-                break;
+        if (iconRes != Resources.ID_NULL) {
+            marginResId = R.dimen.tab_grid_card_title_end_margin_alert_indicator;
+            alertIndicatorVisibility = View.VISIBLE;
         }
 
         int endMargin = getResources().getDimensionPixelSize(marginResId);
 
         titleParams.setMarginEnd(endMargin);
         tabTitle.setLayoutParams(titleParams);
-        tabMediaIndicator.setVisibility(mediaIndicatorVisibility);
+        tabAlertIndicator.setVisibility(alertIndicatorVisibility);
     }
 
     void clearHighlight() {
@@ -296,6 +300,7 @@ public class TabGridView extends SelectableItemViewBase<TabListEditorItemSelecti
         mActionButton.setImageDrawable(
                 ResourcesCompat.getDrawable(
                         getResources(), R.drawable.ic_more_vert_24dp, getContext().getTheme()));
+        mActionButton.setBackgroundResource(R.drawable.small_icon_background);
         mActionButton.setFocusable(true);
     }
 
@@ -329,29 +334,36 @@ public class TabGridView extends SelectableItemViewBase<TabListEditorItemSelecti
     }
 
     private void setTabActionButtonDrawable() {
+        int accessibilityMode = IMPORTANT_FOR_ACCESSIBILITY_YES;
         if (mTabActionButtonType == TabActionButtonType.OVERFLOW) {
             setTabActionButtonOverflowDrawable();
         } else if (mTabActionButtonType == TabActionButtonType.PIN) {
             setTabActionButtonPinDrawable();
+            accessibilityMode = IMPORTANT_FOR_ACCESSIBILITY_NO;
         } else {
             setTabActionButtonCloseDrawable();
         }
 
         applyActionButtonTint();
+        mActionButton.setImportantForAccessibility(accessibilityMode);
     }
 
     private @Nullable View getActorUi(boolean inflateIfMissing) {
         View actorContainer = fastFindViewById(R.id.actor_ui_container);
 
         if (actorContainer == null && inflateIfMissing) {
-            LayoutInflater.from(getContext()).inflate(R.layout.actor_gts_tab_indicator, this, true);
+            ViewGroup contentView = (ViewGroup) fastFindViewById(R.id.content_view);
+            if (contentView == null) return null;
+
+            LayoutInflater.from(getContext())
+                    .inflate(R.layout.actor_gts_tab_indicator, contentView, true);
 
             actorContainer = fastFindViewById(R.id.actor_ui_container);
 
-            assumeNonNull(actorContainer)
-                    .setLayoutParams(
-                            new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-            bringChildToFront(actorContainer);
+            assumeNonNull(actorContainer);
+            ImageView thumbnailOverlay = actorContainer.findViewById(R.id.actor_thumbnail_overlay);
+            thumbnailOverlay.setImageDrawable(InnerGlowDrawable.createGtsPreviewGlow(getContext()));
+            contentView.bringChildToFront(actorContainer);
         }
         return actorContainer;
     }

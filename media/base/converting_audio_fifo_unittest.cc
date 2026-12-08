@@ -9,6 +9,7 @@
 
 #include "media/base/audio_bus.h"
 #include "media/base/audio_parameters.h"
+#include "media/base/audio_timestamp_helper.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace media {
@@ -190,6 +191,11 @@ TEST_P(ConvertingAudioFifoTest, Push_NotEnoughFrames) {
     total_frames_pushed += frames_to_push;
     DrainAndVerifyOutputs();
     EXPECT_EQ(0, number_outputs());
+    EXPECT_NEAR(fifo()->GetBufferedInputDuration().InSecondsF(),
+                AudioTimestampHelper::FramesToTime(total_frames_pushed,
+                                                   kInputSampleRate)
+                    .InSecondsF(),
+                0.001);
     EXPECT_EQ(current_frames_in_fifo(), total_frames_pushed);
   }
 
@@ -322,5 +328,180 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(testing::ValuesIn(kTestChannels),
                      testing::ValuesIn(kTestSampleRates),
                      testing::ValuesIn(kTestOutputFrames)));
+
+class ConvertingAudioFifoInputPoolTest : public ::testing::Test {
+ public:
+  ConvertingAudioFifoInputPoolTest() = default;
+  ConvertingAudioFifoInputPoolTest(const ConvertingAudioFifoInputPoolTest&) =
+      delete;
+  ConvertingAudioFifoInputPoolTest& operator=(
+      const ConvertingAudioFifoInputPoolTest&) = delete;
+  ~ConvertingAudioFifoInputPoolTest() override = default;
+
+  void SetUp() override {
+    fifo_ = std::make_unique<ConvertingAudioFifo>(
+        kDefaultParams, kDefaultParams, /*use_input_bus_pool=*/true);
+  }
+
+ protected:
+  std::unique_ptr<ConvertingAudioFifo> fifo_;
+};
+
+TEST_F(ConvertingAudioFifoInputPoolTest, ReusesInputBuses) {
+  auto bus1 = fifo_->GetInputAudioBus();
+  EXPECT_TRUE(bus1);
+  EXPECT_EQ(bus1->channels(), kDefaultParams.channels());
+  EXPECT_EQ(bus1->frames(), kDefaultParams.frames_per_buffer());
+
+  AudioBus* bus1_ptr = bus1.get();
+
+  // Push the bus into the FIFO.
+  fifo_->Push(std::move(bus1));
+
+  // Flush to force the FIFO to process the input and pop it.
+  fifo_->Flush();
+
+  // Pop the output to ensure the input is consumed.
+  while (fifo_->HasOutput()) {
+    fifo_->PopOutput();
+  }
+
+  // Get another bus from the pool. It should reuse the same underlying memory.
+  auto bus2 = fifo_->GetInputAudioBus();
+  EXPECT_EQ(bus2.get(), bus1_ptr);
+}
+
+TEST_F(ConvertingAudioFifoInputPoolTest, VaryingFramesAreNotPooled) {
+  auto pool_bus = fifo_->GetInputAudioBus();
+  AudioBus* pool_bus_ptr = pool_bus.get();
+  fifo_->Push(std::move(pool_bus));
+
+  // Push a custom bus with a different frame count to test the rejection logic
+  // in PopInput() and ensure the pool doesn't ingest mis-sized buses.
+  const int different_frames = kDefaultParams.frames_per_buffer() / 2;
+  auto small_bus =
+      AudioBus::Create(kDefaultParams.channels(), different_frames);
+  fifo_->Push(std::move(small_bus));
+
+  fifo_->Flush();
+  while (fifo_->HasOutput()) {
+    fifo_->PopOutput();
+  }
+
+  // The standard bus should be recycled, but the mis-sized bus should be
+  // dropped.
+  auto recycled_bus = fifo_->GetInputAudioBus();
+  EXPECT_EQ(recycled_bus.get(), pool_bus_ptr);
+
+  // `small_bus` should not be reused. Note that this is not necessarily unequal
+  // to `small_bus_ptr`, as the same memory may be reused by the system's heap
+  // allocator. We can however check that the frames are correct.
+  auto newly_allocated_bus = fifo_->GetInputAudioBus();
+  EXPECT_EQ(newly_allocated_bus->frames(), kDefaultParams.frames_per_buffer());
+}
+
+TEST_P(ConvertingAudioFifoTest, FlushDiscardAll) {
+  CreateFifo(TestOutputParams());
+
+  // Push enough frames to produce pending output and leave buffered input.
+  PushFrames(/*frames=*/min_number_input_frames_needed() * 2 + 1);
+  EXPECT_TRUE(fifo()->HasOutput());
+  EXPECT_GT(current_frames_in_fifo(), 0);
+  EXPECT_LT(current_frames_in_fifo(), min_number_input_frames_needed());
+
+  // Discard all buffered inputs and pending outputs.
+  fifo()->Flush(ConvertingAudioFifo::FlushMode::kDiscardAll);
+  EXPECT_FALSE(fifo()->HasOutput());
+  EXPECT_EQ(current_frames_in_fifo(), 0);
+  EXPECT_TRUE(fifo()->GetBufferedInputDuration().is_zero());
+
+  // Calling DrainAndVerifyOutputs() should find zero outputs to consume,
+  // confirming all buffered outputs were discarded and leaving
+  // `number_outputs()` at 0.
+  DrainAndVerifyOutputs();
+  EXPECT_EQ(number_outputs(), 0);
+
+  // Subsequent pushes should process normally.
+  PushFrames(/*frames=*/min_number_input_frames_needed());
+  DrainAndVerifyOutputs();
+  // `number_outputs()` is exactly 1 because all prior pending outputs were
+  // discarded by Flush(kDiscardAll) above, and pushing exactly
+  // `min_number_input_frames_needed()` produces a single converted output
+  // buffer.
+  EXPECT_EQ(number_outputs(), 1);
+}
+
+TEST_P(ConvertingAudioFifoTest, FlushConvertAndRetainOutputs) {
+  CreateFifo(TestOutputParams());
+
+  // Push enough frames to leave residual input frames in the FIFO.
+  PushFrames(/*frames=*/min_number_input_frames_needed() * 2 + 1);
+  EXPECT_TRUE(fifo()->HasOutput());
+  EXPECT_GT(current_frames_in_fifo(), 0);
+  EXPECT_LT(current_frames_in_fifo(), min_number_input_frames_needed());
+
+  // Flush in kConvertAndRetainOutputs mode: remaining inputs should be
+  // converted into pending outputs.
+  fifo()->Flush(ConvertingAudioFifo::FlushMode::kConvertAndRetainOutputs);
+  EXPECT_EQ(current_frames_in_fifo(), 0);
+  EXPECT_TRUE(fifo()->GetBufferedInputDuration().is_zero());
+  EXPECT_TRUE(fifo()->HasOutput());
+
+  // Drain all outputs and verify they are valid.
+  DrainAndVerifyOutputs();
+  EXPECT_GT(number_outputs(), 0);
+  EXPECT_FALSE(fifo()->HasOutput());
+
+  // Subsequent pushes should process normally.
+  PushFrames(/*frames=*/min_number_input_frames_needed());
+  DrainAndVerifyOutputs();
+}
+
+TEST_P(ConvertingAudioFifoTest, FlushDiscardAllWithPendingOutputs) {
+  CreateFifo(TestOutputParams());
+
+  // Push frames to generate pending outputs and drain none.
+  PushFrames(/*frames=*/min_number_input_frames_needed());
+  EXPECT_TRUE(fifo()->HasOutput());
+
+  // Discard all pending outputs.
+  fifo()->Flush(ConvertingAudioFifo::FlushMode::kDiscardAll);
+  EXPECT_FALSE(fifo()->HasOutput());
+  EXPECT_EQ(current_frames_in_fifo(), 0);
+  EXPECT_TRUE(fifo()->GetBufferedInputDuration().is_zero());
+
+  // Verify that an empty FIFO handles Flush(kDiscardAll) gracefully without
+  // crashing or corrupting internal converter state.
+  fifo()->Flush(ConvertingAudioFifo::FlushMode::kDiscardAll);
+  EXPECT_FALSE(fifo()->HasOutput());
+  EXPECT_EQ(current_frames_in_fifo(), 0);
+
+  // Subsequent pushes should continue to work normally. Draining after Flush()
+  // must find no outputs.
+  DrainAndVerifyOutputs();
+  EXPECT_EQ(number_outputs(), 0);
+  PushFrames(/*frames=*/min_number_input_frames_needed());
+  EXPECT_TRUE(fifo()->HasOutput());
+  DrainAndVerifyOutputs();
+  EXPECT_EQ(number_outputs(), 1);
+}
+
+TEST_F(ConvertingAudioFifoInputPoolTest, FlushDiscardAllRecyclesInputBuses) {
+  std::unique_ptr<AudioBus> bus1 = fifo_->GetInputAudioBus();
+  ASSERT_TRUE(bus1);
+  AudioBus* const bus1_ptr = bus1.get();
+
+  // Push the bus into the FIFO and immediately discard all buffers.
+  fifo_->Push(std::move(bus1));
+  fifo_->Flush(ConvertingAudioFifo::FlushMode::kDiscardAll);
+
+  EXPECT_FALSE(fifo_->HasOutput());
+  EXPECT_TRUE(fifo_->GetBufferedInputDuration().is_zero());
+
+  // Requesting another input bus should return the recycled buffer from the
+  // pool without new heap allocations.
+  std::unique_ptr<AudioBus> bus2 = fifo_->GetInputAudioBus();
+  EXPECT_EQ(bus2.get(), bus1_ptr);
+}
 
 }  // namespace media

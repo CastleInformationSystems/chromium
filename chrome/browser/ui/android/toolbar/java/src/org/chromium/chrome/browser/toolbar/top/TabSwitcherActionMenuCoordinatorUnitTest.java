@@ -9,7 +9,6 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
@@ -17,7 +16,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Context;
-import android.content.res.Resources;
 import android.view.View.OnLongClickListener;
 
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
@@ -42,10 +40,11 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.toolbar.R;
+import org.chromium.chrome.browser.toolbar.top.TabSwitcherActionMenuCoordinator.MenuItemType;
+import org.chromium.chrome.browser.toolbar.top.TabSwitcherActionMenuCoordinator.TabGroupExistenceChecker;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.listmenu.ListMenuButton;
@@ -58,8 +57,6 @@ import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 @RunWith(BaseRobolectricTestRunner.class)
 @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
 public class TabSwitcherActionMenuCoordinatorUnitTest {
-    private static final int PADDING_PX = 10;
-
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Rule
@@ -70,15 +67,13 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     @Mock private TabModelSelector mTabModelSelector;
     @Mock private TabModel mIncognitoTabModel;
     @Mock private TabModel mNormalTabModel;
-    @Mock private Resources mResources;
-    @Mock private ListMenuButton mAnchorView;
-    @Mock private ListMenuButton mRootView;
     @Mock private Callback<Integer> mOnItemClickedCallback;
     @Mock private Tracker mTracker;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
     @Mock private Tab mTab;
+    @Mock private TabGroupExistenceChecker mTabGroupExistenceChecker;
 
     private Context mContext;
+    private ListMenuButton mAnchorView;
     private final SettableMonotonicObservableSupplier<TabModelSelector> mTabModelSelectorSupplier =
             ObservableSuppliers.createMonotonic();
     private final SettableMonotonicObservableSupplier<Tab> mCurrentTabSupplier =
@@ -89,7 +84,15 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     public void setUp() {
         mTabModelSelectorSupplier.set(mTabModelSelector);
         mCurrentTabSupplier.set(mTab);
-        mActivityScenario.getScenario().onActivity(activity -> mContext = spy(activity));
+        mActivityScenario
+                .getScenario()
+                .onActivity(
+                        activity -> {
+                            activity.setTheme(R.style.Theme_BrowserUI_DayNight);
+                            mContext = activity;
+                            mAnchorView = new ListMenuButton(activity, null);
+                            activity.setContentView(mAnchorView);
+                        });
 
         TrackerFactory.setTrackerForTests(mTracker);
         IncognitoUtils.setEnabledForTesting(true);
@@ -97,27 +100,25 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
 
         when(mTabModelSelector.getModel(true)).thenReturn(mIncognitoTabModel);
         when(mTabModelSelector.getModel(false)).thenReturn(mNormalTabModel);
-        when(mTabModelSelector.getCurrentTabGroupModelFilter()).thenReturn(mTabGroupModelFilter);
+        when(mTabModelSelector.getCurrentModel()).thenReturn(mNormalTabModel);
         when(mTabModelSelector.getCurrentTabSupplier()).thenReturn(mCurrentTabSupplier);
 
-        when(mContext.getResources()).thenReturn(mResources);
-        when(mResources.getDimensionPixelOffset(anyInt())).thenReturn(PADDING_PX);
-
-        when(mAnchorView.getResources()).thenReturn(mResources);
-        when(mAnchorView.getRootView()).thenReturn(mRootView);
-        when(mAnchorView.getContext()).thenReturn(mContext);
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(true);
 
-        mCoordinator = new TabSwitcherActionMenuCoordinator(mProfile, mTabModelSelectorSupplier);
+        mCoordinator =
+                new TabSwitcherActionMenuCoordinator(
+                        mProfile, mTabModelSelectorSupplier, mTabGroupExistenceChecker);
     }
 
     @Test
     public void testCreateOnLongClickListener() {
-        // Can't use dependency injection with this overload.
         OnLongClickListener listener =
                 TabSwitcherActionMenuCoordinator.createOnLongClickListener(
-                        mOnItemClickedCallback, mProfile, mTabModelSelectorSupplier);
+                        mOnItemClickedCallback,
+                        mProfile,
+                        mTabModelSelectorSupplier,
+                        mTabGroupExistenceChecker);
         assertNotNull(listener);
 
         mCoordinator = spy(mCoordinator);
@@ -140,7 +141,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
         ModelList modelList = new ModelList();
         mCoordinator.displayMenu(mContext, mAnchorView, modelList, mOnItemClickedCallback);
         assertNotNull(mCoordinator.getContentView());
-        verify(mAnchorView).showMenu();
+        assertTrue(mAnchorView.getHost().isMenuShowing());
     }
 
     @Test
@@ -148,14 +149,14 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     public void testBuildMenuItems_NormalMode_NoIncognitoTabs_NoGroups() {
         when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
         when(mIncognitoTabModel.getCount()).thenReturn(0);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(0);
+        when(mNormalTabModel.getTabGroupCount()).thenReturn(0);
 
         ModelList items = mCoordinator.buildMenuItems();
         assertEquals(5, items.size());
 
         // Close, Divider, New Tab, New Incognito
         assertEquals(R.id.close_tab, getMenuItemId(items, 0));
-        assertEquals(TabSwitcherActionMenuCoordinator.MenuItemType.DIVIDER, items.get(1).type);
+        assertEquals(MenuItemType.DIVIDER, items.get(1).type);
         assertEquals(R.id.new_tab_menu_id, getMenuItemId(items, 2));
         assertEquals(R.id.new_incognito_tab_menu_id, getMenuItemId(items, 3));
         assertEquals(R.id.add_tab_to_new_group_menu_id, getMenuItemId(items, 4));
@@ -166,14 +167,14 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     public void testBuildMenuItems_NormalMode_WithIncognitoTabs_NoGroups_MigrationOff() {
         when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
         when(mIncognitoTabModel.getCount()).thenReturn(1);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(0);
+        when(mNormalTabModel.getTabGroupCount()).thenReturn(0);
 
         ModelList items = mCoordinator.buildMenuItems();
         assertEquals(5, items.size());
 
         // Close, Divider, New Tab, New Incognito
         assertEquals(R.id.close_tab, getMenuItemId(items, 0));
-        assertEquals(TabSwitcherActionMenuCoordinator.MenuItemType.DIVIDER, items.get(1).type);
+        assertEquals(MenuItemType.DIVIDER, items.get(1).type);
         assertEquals(R.id.new_tab_menu_id, getMenuItemId(items, 2));
         assertEquals(R.id.new_incognito_tab_menu_id, getMenuItemId(items, 3));
         assertEquals(R.id.add_tab_to_new_group_menu_id, getMenuItemId(items, 4));
@@ -184,14 +185,14 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     public void testBuildMenuItems_IncognitoMode_WithIncognitoTabs_NoGroups_MigrationOff() {
         when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(true);
         when(mIncognitoTabModel.getCount()).thenReturn(1);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(0);
+        when(mNormalTabModel.getTabGroupCount()).thenReturn(0);
 
         ModelList items = mCoordinator.buildMenuItems();
 
         // Close tab, Divider, New tab, New Incognito tab, Add tab to new group
         assertEquals(5, items.size());
         assertEquals(R.id.close_tab, getMenuItemId(items, 0));
-        assertEquals(TabSwitcherActionMenuCoordinator.MenuItemType.DIVIDER, items.get(1).type);
+        assertEquals(MenuItemType.DIVIDER, items.get(1).type);
         assertEquals(R.id.new_tab_menu_id, getMenuItemId(items, 2));
         assertEquals(R.id.new_incognito_tab_menu_id, getMenuItemId(items, 3));
         assertEquals(R.id.add_tab_to_new_group_menu_id, getMenuItemId(items, 4));
@@ -201,7 +202,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     public void testBuildMenuItems_IncognitoMode_WithIncognitoTabs_NoGroups_MigrationOn() {
         when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(true);
         when(mIncognitoTabModel.getCount()).thenReturn(1);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(0);
+        when(mNormalTabModel.getTabGroupCount()).thenReturn(0);
 
         ModelList items = mCoordinator.buildMenuItems();
 
@@ -210,7 +211,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
         assertEquals(7, items.size());
         assertEquals(R.id.close_tab, getMenuItemId(items, 0));
         assertEquals(R.id.close_all_incognito_tabs_menu_id, getMenuItemId(items, 1));
-        assertEquals(TabSwitcherActionMenuCoordinator.MenuItemType.DIVIDER, items.get(2).type);
+        assertEquals(MenuItemType.DIVIDER, items.get(2).type);
         assertEquals(R.id.new_incognito_tab_menu_id, getMenuItemId(items, 3));
         assertEquals(R.id.new_window_menu_id, getMenuItemId(items, 4));
         assertEquals(R.id.new_incognito_window_menu_id, getMenuItemId(items, 5));
@@ -218,70 +219,133 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.TAB_MODEL_INIT_FIXES})
     @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
     public void testBuildMenuItems_NormalMode_TabGroupsExist() {
         when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
         when(mIncognitoTabModel.getCount()).thenReturn(0);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(1);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mNormalTabModel.getTabGroupCount()).thenReturn(1);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(true);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mNormalTabModel, null)).thenReturn(true);
 
         ModelList items = mCoordinator.buildMenuItems();
 
         // Close, Divider, New Tab, New Incognito, Add to Group.
         assertEquals(5, items.size());
         assertEquals(R.id.add_tab_to_group_menu_id, getMenuItemId(items, 4));
+        verify(mTabGroupExistenceChecker).hasOtherTabGroups(mNormalTabModel, null);
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.TAB_MODEL_INIT_FIXES})
+    @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
+    public void testBuildMenuItems_HasOtherTabGroupsFalse_AddsToNewGroup() {
+        when(mTab.getTabGroupId()).thenReturn(null);
+        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(true);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mNormalTabModel, null)).thenReturn(false);
+
+        ModelList items = mCoordinator.buildMenuItems();
+
+        assertEquals(5, items.size());
+        assertEquals(R.id.add_tab_to_new_group_menu_id, getMenuItemId(items, 4));
+        assertEquals(
+                R.string.menu_add_tab_to_new_group,
+                items.get(4).model.get(ListMenuItemProperties.TITLE_ID));
+        verify(mTabGroupExistenceChecker).hasOtherTabGroups(mNormalTabModel, null);
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
+    public void testBuildMenuItems_HasOtherTabGroupsTrue_TabNotInGroup_AddsToGroup() {
+        when(mTab.getTabGroupId()).thenReturn(null);
+        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(true);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mNormalTabModel, null)).thenReturn(true);
+
+        ModelList items = mCoordinator.buildMenuItems();
+
+        assertEquals(5, items.size());
+        assertEquals(R.id.add_tab_to_group_menu_id, getMenuItemId(items, 4));
+        assertEquals(
+                R.string.menu_add_tab_to_group,
+                items.get(4).model.get(ListMenuItemProperties.TITLE_ID));
+        verify(mTabGroupExistenceChecker).hasOtherTabGroups(mNormalTabModel, null);
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
+    public void testBuildMenuItems_HasOtherTabGroupsTrue_TabInGroup_MovesTabToGroup() {
+        Token groupId = Token.createRandom();
+        when(mTab.getTabGroupId()).thenReturn(groupId);
+        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(true);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mNormalTabModel, groupId))
+                .thenReturn(true);
+
+        ModelList items = mCoordinator.buildMenuItems();
+
+        assertEquals(5, items.size());
+        assertEquals(R.id.add_tab_to_group_menu_id, getMenuItemId(items, 4));
+        assertEquals(
+                R.string.menu_move_tab_to_group,
+                items.get(4).model.get(ListMenuItemProperties.TITLE_ID));
+        verify(mTabGroupExistenceChecker).hasOtherTabGroups(mNormalTabModel, groupId);
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
+    public void testBuildMenuItems_SingleGroup_TabInGroup_HasOtherTabGroupsFalse_AddsToNewGroup() {
+        Token groupId = Token.createRandom();
+        when(mTab.getTabGroupId()).thenReturn(groupId);
+        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(true);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mNormalTabModel, groupId))
+                .thenReturn(false);
+
+        ModelList items = mCoordinator.buildMenuItems();
+
+        assertEquals(5, items.size());
+        assertEquals(R.id.add_tab_to_new_group_menu_id, getMenuItemId(items, 4));
+        assertEquals(
+                R.string.menu_add_tab_to_new_group,
+                items.get(4).model.get(ListMenuItemProperties.TITLE_ID));
+        verify(mTabGroupExistenceChecker).hasOtherTabGroups(mNormalTabModel, groupId);
+    }
+
+    @Test
     @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
     public void testBuildMenuItems_NormalMode_NoTabGroups() {
         when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
         when(mIncognitoTabModel.getCount()).thenReturn(0);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(0);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mNormalTabModel.getTabGroupCount()).thenReturn(0);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(true);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mNormalTabModel, null)).thenReturn(false);
 
         ModelList items = mCoordinator.buildMenuItems();
 
         // Close, Divider, New Tab, New Incognito, Add to New Group.
         assertEquals(5, items.size());
         assertEquals(R.id.add_tab_to_new_group_menu_id, getMenuItemId(items, 4));
+        verify(mTabGroupExistenceChecker).hasOtherTabGroups(mNormalTabModel, null);
     }
 
     @Test
-    @DisableFeatures({
-        ChromeFeatureList.TAB_MODEL_INIT_FIXES,
-        ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW
-    })
-    public void testBuildMenuItems_NormalMode_WithoutInitFixes() {
-        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
-        when(mTabModelSelector.isTabStateInitialized()).thenReturn(false);
-        when(mIncognitoTabModel.getCount()).thenReturn(0);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(-1);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(false);
-
-        ModelList items = mCoordinator.buildMenuItems();
-
-        // Close, Divider, New Tab, New Incognito, Add to New Group.
-        assertEquals(5, items.size());
-        // Note this is likely a bug that add_tab_to_group_menu_id is used instead of
-        // add_tab_to_new_group_menu_id because pre-init, the filter claims -1 groups, and -1 != 0.
-        // But this whole path should be deleted after init fixes launches.
-        assertEquals(R.id.add_tab_to_group_menu_id, getMenuItemId(items, 4));
-    }
-
-    @Test
-    @EnableFeatures({ChromeFeatureList.TAB_MODEL_INIT_FIXES})
     @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
     public void testBuildMenuItems_NormalMode_BeforeTabModelInit() {
         when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(false);
         when(mIncognitoTabModel.getCount()).thenReturn(0);
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(-1);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(false);
+        when(mNormalTabModel.getTabGroupCount()).thenReturn(-1);
+        when(mNormalTabModel.isTabStateInitialized()).thenReturn(false);
 
         ModelList items = mCoordinator.buildMenuItems();
 
@@ -291,27 +355,21 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
 
     @Test
     public void testBuildListItemByMenuItemType_CloseTab() {
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.CLOSE_TAB);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.CLOSE_TAB);
         assertEquals(R.string.close_tab, item.model.get(ListMenuItemProperties.TITLE_ID));
         assertEquals(R.id.close_tab, item.model.get(ListMenuItemProperties.MENU_ITEM_ID));
     }
 
     @Test
     public void testBuildListItemByMenuItemType_NewTab() {
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.NEW_TAB);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.NEW_TAB);
         assertEquals(R.string.menu_new_tab, item.model.get(ListMenuItemProperties.TITLE_ID));
         assertEquals(R.id.new_tab_menu_id, item.model.get(ListMenuItemProperties.MENU_ITEM_ID));
     }
 
     @Test
     public void testBuildListItemByMenuItemType_NewIncognitoTab_Enabled() {
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.NEW_INCOGNITO_TAB);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.NEW_INCOGNITO_TAB);
         assertEquals(
                 R.string.menu_new_incognito_tab, item.model.get(ListMenuItemProperties.TITLE_ID));
         assertEquals(
@@ -323,9 +381,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     @Test
     public void testBuildListItemByMenuItemType_NewIncognitoTab_Disabled() {
         IncognitoUtils.setEnabledForTesting(false);
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.NEW_INCOGNITO_TAB);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.NEW_INCOGNITO_TAB);
         assertEquals(
                 R.string.menu_new_incognito_tab, item.model.get(ListMenuItemProperties.TITLE_ID));
         assertEquals(
@@ -337,8 +393,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     @Test
     public void testBuildListItemByMenuItemType_CloseAllIncognito() {
         ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.CLOSE_ALL_INCOGNITO_TABS);
+                mCoordinator.buildListItemByMenuItemType(MenuItemType.CLOSE_ALL_INCOGNITO_TABS);
         assertEquals(
                 R.string.menu_close_all_incognito_tabs,
                 item.model.get(ListMenuItemProperties.TITLE_ID));
@@ -351,9 +406,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     public void testBuildListItemByMenuItemType_AddToGroup() {
         when(mTab.getTabGroupId()).thenReturn(null);
 
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.ADD_TAB_TO_GROUP);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.ADD_TAB_TO_GROUP);
         assertEquals(
                 R.string.menu_add_tab_to_group, item.model.get(ListMenuItemProperties.TITLE_ID));
         assertEquals(
@@ -364,9 +417,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     public void testBuildListItemByMenuItemType_MoveTabToGroup() {
         when(mTab.getTabGroupId()).thenReturn(Token.createRandom());
 
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.ADD_TAB_TO_GROUP);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.ADD_TAB_TO_GROUP);
         assertEquals(
                 R.string.menu_move_tab_to_group, item.model.get(ListMenuItemProperties.TITLE_ID));
         assertEquals(
@@ -375,9 +426,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
 
     @Test
     public void testBuildListItemByMenuItemType_AddToNewGroup() {
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.ADD_TAB_TO_NEW_GROUP);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.ADD_TAB_TO_NEW_GROUP);
         assertEquals(
                 R.string.menu_add_tab_to_new_group,
                 item.model.get(ListMenuItemProperties.TITLE_ID));
@@ -389,9 +438,7 @@ public class TabSwitcherActionMenuCoordinatorUnitTest {
     @Test
     public void testBuildListItemByMenuItemType_Divider() {
         when(mProfile.isIncognitoBranded()).thenReturn(false);
-        ListItem item =
-                mCoordinator.buildListItemByMenuItemType(
-                        TabSwitcherActionMenuCoordinator.MenuItemType.DIVIDER);
+        ListItem item = mCoordinator.buildListItemByMenuItemType(MenuItemType.DIVIDER);
         item.model.containsKey(ListSectionDividerProperties.COLOR_ID);
     }
 

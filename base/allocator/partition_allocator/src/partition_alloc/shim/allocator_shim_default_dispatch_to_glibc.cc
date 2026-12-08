@@ -33,7 +33,7 @@ using allocator_shim::AllocatorDispatch;
 // most platforms), and tests expect that.
 constexpr size_t kMaxAllowedSize = std::numeric_limits<int>::max() - (1 << 12);
 
-void* GlibcMalloc(size_t size, AllocToken, void* context) {
+void* GlibcMalloc(size_t size, allocator_shim::AllocToken, void* context) {
   // Cannot force glibc's malloc() to crash when a large size is requested, do
   // it in the shim instead.
   if (size >= kMaxAllowedSize) [[unlikely]] {
@@ -43,7 +43,9 @@ void* GlibcMalloc(size_t size, AllocToken, void* context) {
   return __libc_malloc(size);
 }
 
-void* GlibcUncheckedMalloc(size_t size, AllocToken, void* context) {
+void* GlibcUncheckedMalloc(size_t size,
+                           allocator_shim::AllocToken,
+                           void* context) {
   if (size >= kMaxAllowedSize) [[unlikely]] {
     return nullptr;
   }
@@ -51,7 +53,10 @@ void* GlibcUncheckedMalloc(size_t size, AllocToken, void* context) {
   return __libc_malloc(size);
 }
 
-void* GlibcCalloc(size_t n, size_t size, AllocToken, void* context) {
+void* GlibcCalloc(size_t n,
+                  size_t size,
+                  allocator_shim::AllocToken,
+                  void* context) {
   const auto total = partition_alloc::internal::base::CheckMul(n, size);
   if (!total.IsValid() || total.ValueOrDie() >= kMaxAllowedSize) [[unlikely]] {
     partition_alloc::TerminateBecauseOutOfMemory(size * n);
@@ -60,7 +65,10 @@ void* GlibcCalloc(size_t n, size_t size, AllocToken, void* context) {
   return __libc_calloc(n, size);
 }
 
-void* GlibcUncheckedCalloc(size_t n, size_t size, AllocToken, void* context) {
+void* GlibcUncheckedCalloc(size_t n,
+                           size_t size,
+                           allocator_shim::AllocToken,
+                           void* context) {
   const auto total = partition_alloc::internal::base::CheckMul(n, size);
   if (!total.IsValid() || total.ValueOrDie() >= kMaxAllowedSize) [[unlikely]] {
     return nullptr;
@@ -69,7 +77,10 @@ void* GlibcUncheckedCalloc(size_t n, size_t size, AllocToken, void* context) {
   return __libc_calloc(n, size);
 }
 
-void* GlibcRealloc(void* address, size_t size, AllocToken, void* context) {
+void* GlibcRealloc(void* address,
+                   size_t size,
+                   allocator_shim::AllocToken,
+                   void* context) {
   if (size >= kMaxAllowedSize) [[unlikely]] {
     partition_alloc::TerminateBecauseOutOfMemory(size);
   }
@@ -79,7 +90,7 @@ void* GlibcRealloc(void* address, size_t size, AllocToken, void* context) {
 
 void* GlibcUncheckedRealloc(void* address,
                             size_t size,
-                            AllocToken,
+                            allocator_shim::AllocToken,
                             void* context) {
   if (size >= kMaxAllowedSize) [[unlikely]] {
     return nullptr;
@@ -88,9 +99,23 @@ void* GlibcUncheckedRealloc(void* address,
   return __libc_realloc(address, size);
 }
 
-void* GlibcMemalign(size_t alignment, size_t size, AllocToken, void* context) {
+void* GlibcMemalign(size_t alignment,
+                    size_t size,
+                    allocator_shim::AllocToken,
+                    void* context) {
   if (size >= kMaxAllowedSize) [[unlikely]] {
     partition_alloc::TerminateBecauseOutOfMemory(size);
+  }
+
+  return __libc_memalign(alignment, size);
+}
+
+void* GlibcUncheckedMemalign(size_t alignment,
+                             size_t size,
+                             allocator_shim::AllocToken,
+                             void* context) {
+  if (size >= kMaxAllowedSize) [[unlikely]] {
+    return nullptr;
   }
 
   return __libc_memalign(alignment, size);
@@ -132,15 +157,16 @@ size_t GlibcGetSizeEstimate(void* address, void* context) {
 }  // namespace
 
 const AllocatorDispatch AllocatorDispatch::default_dispatch = {
-    &GlibcMalloc,           /* alloc_function */
-    &GlibcUncheckedMalloc,  /* alloc_unchecked_function */
-    &GlibcCalloc,           /* alloc_zero_initialized_function */
-    &GlibcUncheckedCalloc,  /* alloc_zero_initialized_unchecked_function */
-    &GlibcMemalign,         /* alloc_aligned_function */
-    &GlibcRealloc,          /* realloc_function */
-    &GlibcUncheckedRealloc, /* realloc_unchecked_function */
-    &GlibcFree,             /* free_function */
-    GlibcFreeWithSize,      /* free_with_size_function */
+    &GlibcMalloc,            /* alloc_function */
+    &GlibcUncheckedMalloc,   /* alloc_unchecked_function */
+    &GlibcCalloc,            /* alloc_zero_initialized_function */
+    &GlibcUncheckedCalloc,   /* alloc_zero_initialized_unchecked_function */
+    &GlibcMemalign,          /* alloc_aligned_function */
+    &GlibcUncheckedMemalign, /* alloc_aligned_unchecked_function */
+    &GlibcRealloc,           /* realloc_function */
+    &GlibcUncheckedRealloc,  /* realloc_unchecked_function */
+    &GlibcFree,              /* free_function */
+    GlibcFreeWithSize,       /* free_with_size_function */
     GlibcFreeWithAlignment,
     /* free_with_alignment_function */
     GlibcFreeWithSizeAndAlignment,
@@ -153,6 +179,7 @@ const AllocatorDispatch AllocatorDispatch::default_dispatch = {
     nullptr,               /* try_free_default_function */
     nullptr,               /* aligned_malloc_function */
     nullptr,               /* aligned_malloc_unchecked_function */
+    nullptr,               /* aligned_calloc_unchecked_function */
     nullptr,               /* aligned_realloc_function */
     nullptr,               /* aligned_realloc_unchecked_function */
     nullptr,               /* aligned_free_function */

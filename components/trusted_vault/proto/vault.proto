@@ -90,6 +90,7 @@ message SecurityDomainMember {
     MEMBER_TYPE_UNSPECIFIED = 0;
     MEMBER_TYPE_PHYSICAL_DEVICE = 1;
     MEMBER_TYPE_LOCKSCREEN_KNOWLEDGE_FACTOR = 2;
+    MEMBER_TYPE_GAIA_PASSWORD = 3;
     MEMBER_TYPE_ICLOUD_KEYCHAIN = 4;
     MEMBER_TYPE_GOOGLE_PASSWORD_MANAGER_PIN = 5;
   }
@@ -126,6 +127,31 @@ message JoinSecurityDomainsErrorDetail {
 message ListSecurityDomainMembersResponse {
   repeated SecurityDomainMember security_domain_members = 1;
   string next_page_token = 2;
+}
+
+message RotatedSharedMemberKey {
+  string security_domain_member = 1;
+  bytes wrapped_key = 2;
+  bytes member_proof = 3;
+}
+
+message RotateSharedKeyRequest {
+  string security_domain = 1;
+  int32 base_epoch = 2;
+  repeated RotatedSharedMemberKey rotated_shared_member_keys = 3;
+  bytes rotation_proof = 4;
+}
+
+message RotateSharedKeyResponse {
+  int32 new_epoch = 1;
+}
+
+message GaiaPasswordEncryptionKeyData {
+  bytes public_key = 1;
+}
+
+message GetCurrentGaiaPasswordEncryptionKeyDataResponse {
+  GaiaPasswordEncryptionKeyData current_gaia_password_encryption_key_data = 1;
 }
 
 // There is no way to google.protobuf.Any directly in this codebase, so this

@@ -9,14 +9,38 @@
 #include <vector>
 
 #include "base/containers/span.h"
-#include "crypto/signature_verifier.h"
+#include "crypto/sign.h"
 #include "net/base/net_export.h"
 #include "net/device_bound_sessions/session.h"
+#include "net/device_bound_sessions/session_params.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/structured_headers.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace net::device_bound_sessions {
+
+// Encapsulates parameters specific to a session registration initiated by an
+// Identity Provider (IdP). This can be used for:
+// - Single Sign-On (SSO): where the IdP pre-generates an attested key for a
+//   Relying Party (RP).
+// - Federated sessions: where the RP reuses the same key and session from the
+//   IdP.
+// TODO(crbug.com/481629977): DBSC-SSO registrations only need `provider_key`.
+// Pass it as a plain string and keep this struct for federated registrations.
+struct NET_EXPORT ProviderRegistrationParams {
+  std::string provider_key;
+  // `provider_url` is only set for federated session registrations. DBSC-SSO
+  // registrations ignore it and leave it empty.
+  GURL provider_url;
+  // `provider_session_id` is populated only during federated session
+  // registrations when an RP reuses the same key as the IdP. It should be
+  // empty for DBSC-SSO flows when an IdP pre-generates an attested key for
+  // an RP.
+  std::optional<Session::Id> provider_session_id;
+
+  bool operator==(const ProviderRegistrationParams&) const = default;
+};
 
 // Class to parse Secure-Session-Registration header.
 // See explainer for details:
@@ -51,18 +75,21 @@ class NET_EXPORT RegistrationFetcherParam {
   // Convenience constructor for testing.
   static RegistrationFetcherParam CreateInstanceForTesting(
       GURL registration_endpoint,
-      std::vector<crypto::SignatureVerifier::SignatureAlgorithm>
-          supported_algos,
+      std::vector<crypto::sign::SignatureKind> supported_algos,
       std::optional<std::string> challenge,
       std::optional<std::string> authorization,
-      std::optional<std::string> provider_key = std::nullopt,
-      std::optional<GURL> provider_url = std::nullopt,
-      std::optional<Session::Id> provider_session_id = std::nullopt);
+      std::optional<ProviderRegistrationParams> provider_params = std::nullopt,
+      AttestationMode attestation_mode = AttestationMode::kNone,
+      std::optional<url::Origin> maybe_referring_origin = std::nullopt);
 
   const GURL& registration_endpoint() const { return registration_endpoint_; }
 
-  base::span<const crypto::SignatureVerifier::SignatureAlgorithm>
-  supported_algos() const {
+  // The origin of the response that supplied the registration header. May
+  // differ from the origin of `registration_endpoint()` when the header
+  // specified a different origin within the same site.
+  const url::Origin& referring_origin() const { return referring_origin_; }
+
+  base::span<const crypto::sign::SignatureKind> supported_algos() const {
     return supported_algos_;
   }
 
@@ -72,17 +99,14 @@ class NET_EXPORT RegistrationFetcherParam {
     return authorization_;
   }
 
-  const std::optional<std::string>& provider_key() const {
-    return provider_key_;
+  const std::optional<ProviderRegistrationParams>& provider_params() const {
+    return provider_params_;
   }
 
-  const std::optional<GURL>& provider_url() const { return provider_url_; }
-
-  const std::optional<Session::Id>& provider_session_id() const {
-    return provider_session_id_;
-  }
+  AttestationMode attestation_mode() const { return attestation_mode_; }
 
   GURL TakeRegistrationEndpoint() { return std::move(registration_endpoint_); }
+  url::Origin TakeReferringOrigin() { return std::move(referring_origin_); }
 
   std::optional<std::string> TakeChallenge() { return std::move(challenge_); }
 
@@ -93,25 +117,24 @@ class NET_EXPORT RegistrationFetcherParam {
  private:
   RegistrationFetcherParam(
       GURL registration_endpoint,
-      std::vector<crypto::SignatureVerifier::SignatureAlgorithm>
-          supported_algos,
+      url::Origin referring_origin,
+      std::vector<crypto::sign::SignatureKind> supported_algos,
       std::optional<std::string> challenge,
       std::optional<std::string> authorization,
-      std::optional<std::string> provider_key,
-      std::optional<GURL> provider_url,
-      std::optional<Session::Id> provider_session_id);
+      std::optional<ProviderRegistrationParams> provider_params,
+      AttestationMode attestation_mode);
 
   static std::optional<RegistrationFetcherParam> ParseItem(
       const GURL& request_url,
       const structured_headers::ParameterizedMember& session_registration);
 
   GURL registration_endpoint_;
-  std::vector<crypto::SignatureVerifier::SignatureAlgorithm> supported_algos_;
+  url::Origin referring_origin_;
+  std::vector<crypto::sign::SignatureKind> supported_algos_;
   std::optional<std::string> challenge_;
   std::optional<std::string> authorization_;
-  std::optional<std::string> provider_key_;
-  std::optional<GURL> provider_url_;
-  std::optional<Session::Id> provider_session_id_;
+  std::optional<ProviderRegistrationParams> provider_params_;
+  AttestationMode attestation_mode_ = AttestationMode::kNone;
 };
 
 }  // namespace net::device_bound_sessions

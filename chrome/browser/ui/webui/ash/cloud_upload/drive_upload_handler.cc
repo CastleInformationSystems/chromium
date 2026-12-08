@@ -4,11 +4,12 @@
 
 #include "chrome/browser/ui/webui/ash/cloud_upload/drive_upload_handler.h"
 
+#include <algorithm>
+
 #include "base/check_op.h"
 #include "base/files/file_path.h"
 #include "base/i18n/message_formatter.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -44,14 +45,16 @@ const int kAlternateUrlPollInterval = 200;
 
 std::string GetTargetAppName(base::FilePath file_path) {
   const std::string extension = base::ToLowerASCII(file_path.FinalExtension());
-  if (file_manager::file_tasks::WordGroupExtensions().contains(extension)) {
+  if (std::ranges::contains(file_manager::file_tasks::WordGroupExtensions(),
+                            extension)) {
     return l10n_util::GetStringUTF8(IDS_OFFICE_FILE_HANDLER_APP_GOOGLE_DOCS);
   }
-  if (file_manager::file_tasks::ExcelGroupExtensions().contains(extension)) {
+  if (std::ranges::contains(file_manager::file_tasks::ExcelGroupExtensions(),
+                            extension)) {
     return l10n_util::GetStringUTF8(IDS_OFFICE_FILE_HANDLER_APP_GOOGLE_SHEETS);
   }
-  if (file_manager::file_tasks::PowerPointGroupExtensions().contains(
-          extension)) {
+  if (std::ranges::contains(
+          file_manager::file_tasks::PowerPointGroupExtensions(), extension)) {
     return l10n_util::GetStringUTF8(IDS_OFFICE_FILE_HANDLER_APP_GOOGLE_SLIDES);
   }
   return l10n_util::GetStringUTF8(IDS_OFFICE_FILE_HANDLER_APP_GOOGLE_DOCS);
@@ -89,7 +92,7 @@ DriveUploadHandler::DriveUploadHandler(
 DriveUploadHandler::~DriveUploadHandler() = default;
 
 void DriveUploadHandler::Run() {
-  DCHECK(callback_);
+  CHECK(callback_, base::NotFatalUntil::M162);
 
   if (!profile_) {
     LOG(ERROR) << "No profile";
@@ -128,7 +131,7 @@ void DriveUploadHandler::Run() {
   io_task_controller_observer_.Observe(io_task_controller_);
 
   // Observe Drive updates.
-  drive::DriveIntegrationService::Observer::Observe(drive_integration_service_);
+  drive_observation_.Observe(drive_integration_service_);
   drivefs::DriveFsHost::Observer::Observe(
       drive_integration_service_->GetDriveFsHost());
 
@@ -286,8 +289,8 @@ void DriveUploadHandler::OnCopyStatus(
       UpdateProgressNotification();
       if (observed_relative_drive_path_.empty()) {
         // TODO (b/242685536) Define multiple-file handling.
-        DCHECK_EQ(status.sources.size(), 1u);
-        DCHECK_EQ(status.outputs.size(), 1u);
+        CHECK_EQ(status.sources.size(), 1u, base::NotFatalUntil::M162);
+        CHECK_EQ(status.outputs.size(), 1u, base::NotFatalUntil::M162);
 
         if (!drive_integration_service_) {
           LOG(ERROR) << "No Drive integration service";
@@ -313,7 +316,7 @@ void DriveUploadHandler::OnCopyStatus(
       move_progress_ = 100;
       notification_manager_->SetDestinationPath(status.outputs[0].url.path());
       UpdateProgressNotification();
-      DCHECK_EQ(status.outputs.size(), 1u);
+      CHECK_EQ(status.outputs.size(), 1u, base::NotFatalUntil::M162);
       return;
     case file_manager::io_task::State::kCancelled:
       LOG(ERROR) << "Upload to Google Drive cancelled";
@@ -498,6 +501,10 @@ void DriveUploadHandler::OnDriveConnectionStatusChanged(
   }
 }
 
+void DriveUploadHandler::OnDriveIntegrationServiceDestroyed() {
+  drive_observation_.Reset();
+}
+
 void DriveUploadHandler::OnGetDriveMetadata(
     bool timed_out,
     drive::FileError error,
@@ -530,9 +537,9 @@ void DriveUploadHandler::OnGetDriveMetadata(
 
   // URLs for editing Office files in Web Drive all have a "docs.google.com"
   // host.
-  if (hosted_url.GetHost() != "docs.google.com") {
+  if (hosted_url.host() != "docs.google.com") {
     if (timed_out) {
-      if (hosted_url.GetHost() == "drive.google.com" &&
+      if (hosted_url.host() == "drive.google.com" &&
           !file_manager::file_tasks::IsOfficeFileMimeType(
               metadata->content_mime_type)) {
         // The drive.google.com will appear if an uploaded file has an Office
@@ -543,7 +550,7 @@ void DriveUploadHandler::OnGetDriveMetadata(
                   base::unexpected(GetNotAValidDocumentErrorMessage()));
       } else {
         LOG(ERROR) << "Unexpected alternate URL - Drive editing unavailable: "
-                   << hosted_url.GetHost();
+                   << hosted_url.host();
         OnEndCopy(OfficeFilesUploadResult::kUnexpectedAlternateUrlHost);
       }
     } else {

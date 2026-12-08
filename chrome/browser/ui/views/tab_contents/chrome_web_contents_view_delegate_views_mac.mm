@@ -8,9 +8,8 @@
 #include <optional>
 
 #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h"
 #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_remote_cocoa.h"
 #include "chrome/browser/ui/cocoa/tab_contents/web_drag_bookmark_handler_mac.h"
@@ -25,8 +24,11 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/user_browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/drop_data.h"
+#include "third_party/blink/public/common/context_menu_data/edit_flags.h"
+#include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
 #include "ui/views/widget/widget.h"
@@ -43,8 +45,10 @@ ChromeWebContentsViewDelegateViewsMac::
     ~ChromeWebContentsViewDelegateViewsMac() = default;
 
 gfx::NativeWindow ChromeWebContentsViewDelegateViewsMac::GetNativeWindow() {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents_);
-  return browser ? browser->window()->GetNativeWindow() : gfx::NativeWindow();
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+  return browser ? browser->GetWindow()->GetNativeWindow()
+                 : gfx::NativeWindow();
 }
 
 NSObject<RenderWidgetHostViewMacDelegate>*
@@ -68,6 +72,17 @@ ChromeWebContentsViewDelegateViewsMac::GetDragDestDelegate() {
 void ChromeWebContentsViewDelegateViewsMac::ShowContextMenu(
     content::RenderFrameHost& render_frame_host,
     const content::ContextMenuParams& params) {
+  BuildMenuAsync(
+      render_frame_host, params,
+      base::BindOnce(&ChromeWebContentsViewDelegateViewsMac::ShowMenu,
+                     weak_ptr_factory_.GetWeakPtr()));
+}
+
+void ChromeWebContentsViewDelegateViewsMac::BuildMenuAsync(
+    content::RenderFrameHost& render_frame_host,
+    const content::ContextMenuParams& params,
+    base::OnceCallback<void(std::unique_ptr<RenderViewContextMenuBase>)>
+        callback) {
   // MacOS doesn't activate the `WebContents` on click by default so it must be
   // manually configured.
   tabs::TabInterface* tab_interface =
@@ -76,38 +91,79 @@ void ChromeWebContentsViewDelegateViewsMac::ShowContextMenu(
     web_contents_->Focus();
   }
 
+  const uint64_t request_id = ++context_menu_request_id_;
+  const content::ContextMenuParams enriched_params =
+      AddContextMenuParamsPropertiesFromPreferences(web_contents_, params);
+  if (!(enriched_params.edit_flags &
+        blink::ContextMenuDataEditFlags::kCanPaste)) {
+    is_paste_enabled_ = false;
+    is_paste_and_match_style_enabled_ = false;
+    std::move(callback).Run(BuildMenu(render_frame_host, enriched_params));
+    return;
+  }
+
   std::optional<ui::DataTransferEndpoint> data_dst;
   if (params.page_url.is_valid()) {
     data_dst.emplace(
         params.page_url,
         ui::DataTransferEndpointOptions{
             .notify_if_restricted = false,
-            .off_the_record =
-                web_contents_->GetBrowserContext()->IsOffTheRecord(),
+            .off_the_record = content::GetUserBrowserContext(*web_contents_)
+                                  ->IsOffTheRecord(),
         });
   }
   ui::Clipboard::GetForCurrentThread()->ReadAvailableTypes(
-      ui::ClipboardBuffer::kCopyPaste, std::move(data_dst),
+      ui::ClipboardBuffer::kCopyPaste, data_dst,
       base::BindOnce(
           &ChromeWebContentsViewDelegateViewsMac::OnReadAvailableTypes,
-          weak_ptr_factory_.GetWeakPtr(), render_frame_host.GetGlobalId(),
-          AddContextMenuParamsPropertiesFromPreferences(web_contents_,
-                                                        params)));
+          weak_ptr_factory_.GetWeakPtr(), request_id,
+          render_frame_host.GetGlobalId(), enriched_params, data_dst,
+          std::move(callback)));
 }
 
 void ChromeWebContentsViewDelegateViewsMac::OnReadAvailableTypes(
+    uint64_t request_id,
     content::GlobalRenderFrameHostId render_frame_host_id,
     const content::ContextMenuParams& params,
+    std::optional<ui::DataTransferEndpoint> data_dst,
+    base::OnceCallback<void(std::unique_ptr<RenderViewContextMenuBase>)>
+        callback,
     std::vector<std::u16string> types) {
-  is_paste_enabled_ = !types.empty();
+  if (request_id != context_menu_request_id_) {
+    return;
+  }
+
+  ui::Clipboard::GetForCurrentThread()->GetAllAvailableFormats(
+      ui::ClipboardBuffer::kCopyPaste, std::move(data_dst),
+      base::BindOnce(
+          &ChromeWebContentsViewDelegateViewsMac::OnGetAllAvailableFormats,
+          weak_ptr_factory_.GetWeakPtr(), request_id, render_frame_host_id,
+          params, std::move(callback), !types.empty()));
+}
+
+void ChromeWebContentsViewDelegateViewsMac::OnGetAllAvailableFormats(
+    uint64_t request_id,
+    content::GlobalRenderFrameHostId render_frame_host_id,
+    const content::ContextMenuParams& params,
+    base::OnceCallback<void(std::unique_ptr<RenderViewContextMenuBase>)>
+        callback,
+    bool is_paste_enabled,
+    base::flat_set<ui::ClipboardFormatType> formats) {
+  if (request_id != context_menu_request_id_) {
+    return;
+  }
 
   content::RenderFrameHost* render_frame_host =
       content::RenderFrameHost::FromID(render_frame_host_id);
   if (!render_frame_host) {
+    std::move(callback).Run(nullptr);
     return;
   }
 
-  ShowMenu(BuildMenu(*render_frame_host, params));
+  is_paste_enabled_ = is_paste_enabled;
+  is_paste_and_match_style_enabled_ =
+      formats.contains(ui::ClipboardFormatType::PlainTextType());
+  std::move(callback).Run(BuildMenu(*render_frame_host, params));
 }
 
 void ChromeWebContentsViewDelegateViewsMac::StoreFocus() {
@@ -144,13 +200,13 @@ ChromeWebContentsViewDelegateViewsMac::BuildMenu(
   if (remote_cocoa::IsWindowRemote(GetNativeWindow())) {
     menu = std::make_unique<RenderViewContextMenuMacRemoteCocoa>(
         render_frame_host, params, is_paste_enabled_,
-        GetActiveRenderWidgetHostView());
+        is_paste_and_match_style_enabled_, GetActiveRenderWidgetHostView());
   } else {
     gfx::NativeView parent_view =
         GetActiveRenderWidgetHostView()->GetNativeView();
     menu = std::make_unique<RenderViewContextMenuMacCocoa>(
         render_frame_host, params, is_paste_enabled_,
-        parent_view.GetNativeNSView());
+        is_paste_and_match_style_enabled_, parent_view.GetNativeNSView());
   }
 
   menu->Init();
@@ -188,7 +244,7 @@ ChromeWebContentsViewFocusHelper*
 ChromeWebContentsViewDelegateViewsMac::GetFocusHelper() const {
   ChromeWebContentsViewFocusHelper* helper =
       ChromeWebContentsViewFocusHelper::FromWebContents(web_contents_);
-  DCHECK(helper);
+  CHECK(helper, base::NotFatalUntil::M162);
   return helper;
 }
 

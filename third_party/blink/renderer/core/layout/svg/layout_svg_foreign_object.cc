@@ -7,9 +7,11 @@
 #include "third_party/blink/renderer/core/layout/block_node.h"
 #include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
 #include "third_party/blink/renderer/core/layout/geometry/axis.h"
+#include "third_party/blink/renderer/core/layout/geometry/physical_rect.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/layout_result.h"
 #include "third_party/blink/renderer/core/layout/svg/svg_layout_info.h"
+#include "third_party/blink/renderer/core/layout/svg/svg_layout_support.h"
 #include "third_party/blink/renderer/core/layout/svg/svg_resources.h"
 #include "third_party/blink/renderer/core/layout/svg/transformed_hit_test_location.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
@@ -70,7 +72,7 @@ AffineTransform LayoutSVGForeignObject::LocalToSVGParentTransform() const {
   // have that removed when moving into the <fO> ancestors chain (the SVG root
   // will then reapply the zoom again if that boundary is crossed).
   AffineTransform transform = local_transform_;
-  transform.Scale(1 / StyleRef().EffectiveZoom());
+  transform.Scale(1 / Style().EffectiveZoom());
   return transform;
 }
 
@@ -110,7 +112,7 @@ SVGLayoutResult LayoutSVGForeignObject::UpdateSVGLayout(
   // Resolve the viewport in the local coordinate space - this does not include
   // zoom.
   const SVGViewportResolver viewport_resolver(*this);
-  const ComputedStyle& style = StyleRef();
+  const ComputedStyle& style = Style();
   viewport_.set_origin(
       PointForLengthPair(style.X(), style.Y(), viewport_resolver, style));
   gfx::Vector2dF size = VectorForLengthPair(style.Width(), style.Height(),
@@ -139,9 +141,9 @@ SVGLayoutResult LayoutSVGForeignObject::UpdateSVGLayout(
   // specifying them through CSS.
   overridden_location_ = PhysicalOffset::FromPointFFloor(zoomed_location);
 
-  ConstraintSpaceBuilder builder(
-      style.GetWritingMode(), style.GetWritingDirection(),
-      /* is_new_fc */ true, /* adjust_inline_size_if_needed */ false);
+  ConstraintSpaceBuilder builder(style.GetWritingMode(),
+                                 style.GetWritingDirection(),
+                                 /* is_new_fc */ true);
   builder.SetAvailableSize(zoomed_size);
   builder.SetIsFixedInlineSize(true);
   builder.SetIsFixedBlockSize(true);
@@ -185,22 +187,6 @@ bool LayoutSVGForeignObject::UpdateAfterSVGLayout(
   return UpdateTransformAfterLayout(layout_info, bounds_changed);
 }
 
-void LayoutSVGForeignObject::StyleDidChange(
-    StyleDifference diff,
-    const ComputedStyle* old_style,
-    const StyleChangeContext& style_change_context) {
-  NOT_DESTROYED();
-  LayoutSVGBlock::StyleDidChange(diff, old_style, style_change_context);
-
-  float old_zoom = old_style ? old_style->EffectiveZoom()
-                             : ComputedStyleInitialValues::InitialZoom();
-  if (StyleRef().EffectiveZoom() != old_zoom) {
-    // `LocalToSVGParentTransform` has a dependency on zoom which is used for
-    // the transform paint property.
-    SetNeedsPaintPropertyUpdate();
-  }
-}
-
 bool LayoutSVGForeignObject::NodeAtPointFromSVG(
     HitTestResult& result,
     const HitTestLocation& hit_test_location,
@@ -212,6 +198,20 @@ bool LayoutSVGForeignObject::NodeAtPointFromSVG(
                                             LocalToSVGParentTransform());
   if (!local_location) {
     return false;
+  }
+
+  if (result.GetHitTestRequest().IsHitTestVisualOverflow()) [[unlikely]] {
+    gfx::RectF bounds =
+        SVGLayoutSupport::ApplyFiltersToRect(*this, DecoratedBoundingBox());
+    if (local_location->Intersects(bounds)) {
+      UpdateHitTestResult(result, PhysicalOffset::FromPointFRound(
+                                      local_location->TransformedPoint()));
+      if (result.AddNodeToListBasedTestResult(
+              GetElement(), *local_location,
+              PhysicalRect::EnclosingRect(bounds)) == kStopHitTesting) {
+        return true;
+      }
+    }
   }
 
   // |local_location| already includes the offset of the <foreignObject>

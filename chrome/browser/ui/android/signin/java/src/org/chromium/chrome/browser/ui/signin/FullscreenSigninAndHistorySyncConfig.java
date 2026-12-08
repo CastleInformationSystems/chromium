@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.ui.signin;
 
+import android.text.TextUtils;
+
 import androidx.annotation.DrawableRes;
 
 import org.chromium.build.annotations.NullMarked;
@@ -19,6 +21,7 @@ public final class FullscreenSigninAndHistorySyncConfig {
     public final FullscreenSigninConfig signinConfig;
     public final HistorySyncConfig historySyncConfig;
     public final @HistorySyncConfig.OptInMode int historyOptInMode;
+    public final boolean shouldCallTrackerDismissed;
 
     /**
      * Builder for {@link FullscreenSigninAndHistorySyncConfig} which contains resources for the
@@ -34,8 +37,12 @@ public final class FullscreenSigninAndHistorySyncConfig {
         private final String mHistorySyncSubtitle;
         private @HistorySyncConfig.OptInMode int mHistoryOptInMode =
                 HistorySyncConfig.OptInMode.OPTIONAL;
+        private @Nullable String mSelectedAccountEmail;
+        private @SigninAndHistorySyncCoordinator.SigninFlow int mSigninFlow =
+                SigninAndHistorySyncCoordinator.SigninFlow.DEFAULT_SIGNIN;
+        private boolean mShouldCallTrackerDismissed;
 
-        public Builder(
+        private Builder(
                 String signinTitle,
                 String signinSubtitle,
                 String signinDismissText,
@@ -67,6 +74,27 @@ public final class FullscreenSigninAndHistorySyncConfig {
             return this;
         }
 
+        public Builder selectedAccountEmail(@Nullable String selectedAccountEmail) {
+            mSelectedAccountEmail = selectedAccountEmail;
+            return this;
+        }
+
+        public Builder signinFlow(@SigninAndHistorySyncCoordinator.SigninFlow int signinFlow) {
+            mSigninFlow = signinFlow;
+            return this;
+        }
+
+        /**
+         * Sets whether {@link FullscreenSigninAndHistorySyncCoordinator#destroy()} should call
+         * {@link org.chromium.components.feature_engagement.Tracker#dismissed} when the promo is
+         * dismissed (because this flow was gated by {@link
+         * org.chromium.components.feature_engagement.Tracker#shouldTriggerHelpUi}).
+         */
+        public Builder shouldCallTrackerDismissed(boolean shouldCallTrackerDismissed) {
+            mShouldCallTrackerDismissed = shouldCallTrackerDismissed;
+            return this;
+        }
+
         public FullscreenSigninAndHistorySyncConfig build() {
             final FullscreenSigninConfig signinConfig =
                     new FullscreenSigninConfig(
@@ -75,23 +103,67 @@ public final class FullscreenSigninAndHistorySyncConfig {
                             /* dismissText= */ mSigninDismissText,
                             /* logoId= */ mSigninLogoId,
                             /* shouldDisableSignin= */ mShouldDisableSignin,
-                            /* surveyType= */ null);
+                            /* surveyType= */ null,
+                            /* selectedAccountEmail= */ mSelectedAccountEmail,
+                            /* signinFlow= */ mSigninFlow);
             final HistorySyncConfig historySyncConfig =
                     new HistorySyncConfig(
                             /* title= */ mHistorySyncTitle, /* subtitle= */ mHistorySyncSubtitle);
 
             return new FullscreenSigninAndHistorySyncConfig(
-                    signinConfig, historySyncConfig, mHistoryOptInMode);
+                    signinConfig,
+                    historySyncConfig,
+                    mHistoryOptInMode,
+                    mShouldCallTrackerDismissed);
         }
     }
 
     private FullscreenSigninAndHistorySyncConfig(
             FullscreenSigninConfig signinConfig,
             HistorySyncConfig historySyncConfig,
-            @HistorySyncConfig.OptInMode int historyOptInMode) {
+            @HistorySyncConfig.OptInMode int historyOptInMode,
+            boolean shouldCallTrackerDismissed) {
         this.signinConfig = signinConfig;
         this.historySyncConfig = historySyncConfig;
         this.historyOptInMode = historyOptInMode;
+        this.shouldCallTrackerDismissed = shouldCallTrackerDismissed;
+    }
+
+    /** Creates a builder for the fresh sign-in flow. */
+    public static Builder builder(
+            String signinTitle,
+            String signinSubtitle,
+            String signinDismissText,
+            String historySyncTitle,
+            String historySyncSubtitle) {
+        return new Builder(
+                signinTitle,
+                signinSubtitle,
+                signinDismissText,
+                historySyncTitle,
+                historySyncSubtitle);
+    }
+
+    /** Creates a builder for the switch account flow. */
+    public static Builder builderForSwitchAccountFlow(
+            String signinTitle,
+            String signinSubtitle,
+            String signinDismissText,
+            String historySyncTitle,
+            String historySyncSubtitle,
+            String selectedAccountEmail) {
+        Builder builder =
+                new Builder(
+                        signinTitle,
+                        signinSubtitle,
+                        signinDismissText,
+                        historySyncTitle,
+                        historySyncSubtitle);
+        assert !TextUtils.isEmpty(selectedAccountEmail)
+                : "Selected account email cannot be null or empty!";
+        builder.mSelectedAccountEmail = selectedAccountEmail;
+        builder.mSigninFlow = SigninAndHistorySyncCoordinator.SigninFlow.SWITCH_ACCOUNT;
+        return builder;
     }
 
     @Override
@@ -103,11 +175,13 @@ public final class FullscreenSigninAndHistorySyncConfig {
         FullscreenSigninAndHistorySyncConfig other = (FullscreenSigninAndHistorySyncConfig) object;
         return signinConfig.equals(other.signinConfig)
                 && historySyncConfig.equals(other.historySyncConfig)
-                && historyOptInMode == other.historyOptInMode;
+                && historyOptInMode == other.historyOptInMode
+                && shouldCallTrackerDismissed == other.shouldCallTrackerDismissed;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(signinConfig, historySyncConfig, historyOptInMode);
+        return Objects.hash(
+                signinConfig, historySyncConfig, historyOptInMode, shouldCallTrackerDismissed);
     }
 }

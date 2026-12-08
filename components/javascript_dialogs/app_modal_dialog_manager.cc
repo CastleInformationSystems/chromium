@@ -5,10 +5,13 @@
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
 
 #include <algorithm>
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager_delegate.h"
@@ -52,7 +55,8 @@ bool ShouldDisplaySuppressCheckbox(
 
 // static
 AppModalDialogManager* AppModalDialogManager::GetInstance() {
-  return base::Singleton<AppModalDialogManager>::get();
+  static base::NoDestructor<AppModalDialogManager> instance;
+  return instance.get();
 }
 
 void AppModalDialogManager::SetNativeDialogFactory(
@@ -121,15 +125,16 @@ void AppModalDialogManager::RunJavaScriptDialog(
 
   extensions_client_->OnDialogOpened(web_contents);
 
-  AppModalDialogQueue::GetInstance()->AddDialog(new AppModalDialogController(
-      web_contents, &javascript_dialog_extra_data_, dialog_title, dialog_type,
-      message_text, default_prompt_text,
-      ShouldDisplaySuppressCheckbox(extra_data),
-      false,  // is_before_unload_dialog
-      false,  // is_reload
-      base::BindOnce(&AppModalDialogManager::OnDialogClosed,
-                     base::Unretained(this), web_contents,
-                     std::move(callback))));
+  AppModalDialogQueue::GetInstance()->AddDialog(
+      std::make_unique<AppModalDialogController>(
+          web_contents, &javascript_dialog_extra_data_, dialog_title,
+          dialog_type, message_text, default_prompt_text,
+          ShouldDisplaySuppressCheckbox(extra_data),
+          /*is_before_unload_dialog=*/false,
+          /*is_reload=*/false,
+          base::BindOnce(&AppModalDialogManager::OnDialogClosed,
+                         base::Unretained(this), web_contents,
+                         std::move(callback))));
 }
 
 void AppModalDialogManager::RunBeforeUnloadDialog(
@@ -184,16 +189,16 @@ void AppModalDialogManager::RunBeforeUnloadDialogWithOptions(
 
   extensions_client_->OnDialogOpened(web_contents);
 
-  AppModalDialogQueue::GetInstance()->AddDialog(new AppModalDialogController(
-      web_contents, &javascript_dialog_extra_data_, title,
-      content::JAVASCRIPT_DIALOG_TYPE_CONFIRM, message,
-      std::u16string(),  // default_prompt_text
-      ShouldDisplaySuppressCheckbox(extra_data),
-      true,  // is_before_unload_dialog
-      is_reload,
-      base::BindOnce(&AppModalDialogManager::OnDialogClosed,
-                     base::Unretained(this), web_contents,
-                     std::move(callback))));
+  AppModalDialogQueue::GetInstance()->AddDialog(
+      std::make_unique<AppModalDialogController>(
+          web_contents, &javascript_dialog_extra_data_, title,
+          content::JAVASCRIPT_DIALOG_TYPE_CONFIRM, message,
+          /*default_prompt_text=*/std::u16string(),
+          ShouldDisplaySuppressCheckbox(extra_data),
+          /*is_before_unload_dialog=*/true, is_reload,
+          base::BindOnce(&AppModalDialogManager::OnDialogClosed,
+                         base::Unretained(this), web_contents,
+                         std::move(callback))));
 }
 
 bool AppModalDialogManager::HandleJavaScriptDialog(
@@ -217,8 +222,9 @@ bool AppModalDialogManager::HandleJavaScriptDialog(
   }
 
   if (accept) {
-    if (prompt_override)
+    if (prompt_override) {
       dialog->SetOverridePromptText(*prompt_override);
+    }
     dialog->view()->AcceptAppModalDialog();
   } else {
     dialog->view()->CancelAppModalDialog();
@@ -229,16 +235,43 @@ bool AppModalDialogManager::HandleJavaScriptDialog(
 void AppModalDialogManager::CancelDialogs(content::WebContents* web_contents,
                                           bool reset_state) {
   AppModalDialogQueue* queue = AppModalDialogQueue::GetInstance();
-  for (auto* dialog : *queue) {
-    if (dialog->web_contents() == web_contents)
-      dialog->Invalidate();
-  }
-  AppModalDialogController* active_dialog = queue->active_dialog();
-  if (active_dialog && active_dialog->web_contents() == web_contents)
-    active_dialog->Invalidate();
 
-  if (reset_state)
+  // `AppModalDialogController::Invalidate()` runs the dialog's closed callback,
+  // which can synchronously re-enter this method and the dialog queue. That
+  // re-entrancy can both mutate `queue` (invalidating the iterators used here)
+  // and destroy the queued dialogs, since
+  // `AppModalDialogQueue::GetNextDialog()` deletes invalidated dialogs as it
+  // drains the queue. So collect weak pointers to the dialogs to cancel up
+  // front, and re-check each one before using it.
+  // See https://crbug.com/560439699.
+  std::vector<base::WeakPtr<AppModalDialogController>> dialogs_to_cancel;
+  for (auto& dialog : *queue) {
+    if (dialog->web_contents() == web_contents) {
+      dialogs_to_cancel.push_back(dialog->GetWeakPtr());
+    }
+  }
+  for (base::WeakPtr<AppModalDialogController>& dialog : dialogs_to_cancel) {
+    // `dialog` is null if it was already destroyed by the re-entrant cancelling
+    // triggered by an earlier dialog in this loop.
+    if (dialog) {
+      dialog->Invalidate();
+    }
+  }
+
+  // The active dialog is deliberately looked up after the loop above: closing
+  // the queued dialogs can have shown a different dialog in the meantime.
+  // `Invalidate()` may destroy `active_dialog` (it closes its view, which owns
+  // it), so nothing may be done with the pointer afterwards.
+  AppModalDialogController* active_dialog = queue->active_dialog();
+  if (active_dialog && active_dialog->web_contents() == web_contents) {
+    active_dialog->Invalidate();
+  }
+
+  // Note: no weak pointer is needed for `this`: `AppModalDialogManager` is a
+  // `base::NoDestructor` singleton, so it outlives any re-entrant call above.
+  if (reset_state) {
     javascript_dialog_extra_data_.erase(web_contents);
+  }
 }
 
 void AppModalDialogManager::OnDialogClosed(content::WebContents* web_contents,

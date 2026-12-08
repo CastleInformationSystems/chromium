@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("optin") {
@@ -19,18 +17,28 @@ static_library("optin") {
     "arc_terms_of_service_oobe_negotiator.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//ash",
     "//ash/constants",
     "//base",
     "//chrome/browser/ash/settings",
+    "//chrome/browser/metrics",
+    "//chrome/browser/profiles:profile",
+    "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/experiences/arc",
     "//components/metrics",
     "//components/prefs",
+    "//components/session_manager/core",
+    "//components/user_manager",
     "//third_party/nearby:presence_types",
     "//third_party/private_membership",
+  ]
+
+  # b/512185168: Transitive Dep and Circular Dependency Workaround for
+  # //chrome/browser/ash/login
+  deps += [
+    "//ash/webui/common/mojom:webui_syslog_emitter",
+    "//chrome/browser/ash/login/fjord_oobe/proto",
   ]
 }
 
@@ -43,6 +51,7 @@ source_set("unit_tests") {
     ":optin",
     "//ash",
     "//ash/constants",
+    "//ash/strings",
     "//base",
     "//chrome/browser",
     "//chrome/browser/ash/arc",
@@ -53,8 +62,9 @@ source_set("unit_tests") {
     "//chrome/browser/ash/settings:test_support",
     "//chrome/browser/consent_auditor",
     "//chrome/browser/consent_auditor:test_support",
-    "//chrome/browser/signin",
     "//chrome/test:test_support",
+    "//chrome/test/base:browser_with_test_window_test",
+    "//chrome/test/base:testing_browser_process",
     "//chromeos/ash/components/policy/device_policy:test_support",
     "//chromeos/ash/experiences/arc",
     "//components/consent_auditor:test_support",

@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "ash/metrics/user_metrics_recorder.h"
@@ -72,6 +73,9 @@ class DemoSessionMetricsRecorderTest : public AshTestBase {
   }
 
   void TearDown() override {
+    histogram_tester_.reset();
+    // mock_timer owned by metrics_recorder_
+    mock_timer_ = nullptr;
     metrics_recorder_.reset();
     AshTestBase::TearDown();
   }
@@ -185,12 +189,12 @@ class DemoSessionMetricsRecorderTest : public AshTestBase {
     generator.GestureTapAt(gfx::Point(0, 0));
   }
 
-  void MockOnAppCreation(const std::string& app_id_or_package,
+  void MockOnAppCreation(std::string_view app_id_or_package,
                          const bool is_arc_app) {
     metrics_recorder_->OnAppCreation(app_id_or_package, is_arc_app);
   }
 
-  void MockOnAppDestruction(const std::string& app_id_or_package,
+  void MockOnAppDestruction(std::string_view app_id_or_package,
                             const bool is_arc_app) {
     metrics_recorder_->OnAppDestruction(app_id_or_package, is_arc_app);
   }
@@ -205,7 +209,7 @@ class DemoSessionMetricsRecorderTest : public AshTestBase {
   std::unique_ptr<DemoSessionMetricsRecorder> metrics_recorder_;
 
   // Owned by metics_recorder_.
-  raw_ptr<base::MockRepeatingTimer, DanglingUntriaged> mock_timer_ = nullptr;
+  raw_ptr<base::MockRepeatingTimer> mock_timer_ = nullptr;
 };
 
 // Verify samples are correct when one app window is active.
@@ -898,7 +902,8 @@ TEST_F(DemoSessionMetricsRecorderTest,
 TEST_F(DemoSessionMetricsRecorderTest, UserActivelyExitsMGS) {
   // Simulate to enter the demo MGS.
   ClearLogin();
-  SimulateUserLogin({kUserEmail, user_manager::UserType::kPublicAccount});
+  SimulateUserLogin({.account_id = AccountId::FromUserEmail(kUserEmail),
+                     .user_type = user_manager::UserType::kPublicAccount});
 
   DemoSessionMetricsRecorder::RecordExitSessionAction(
       DemoSessionMetricsRecorder::ExitSessionFrom::kShelf);
@@ -932,7 +937,7 @@ TEST_F(DemoSessionMetricsRecorderTest, UserActivelyExitsSignedInSession) {
       DemoSessionMetricsRecorder::SessionType::kSignedInDemoSession);
 
   // Simulate to sign in the session with a regular user.
-  SimulateUserLogin({kUserEmail});
+  SimulateUserLogin(AccountId::FromUserEmail(kUserEmail));
 
   // Even though it's signed-in, the generic exit demo session user actions are
   // still recorded.

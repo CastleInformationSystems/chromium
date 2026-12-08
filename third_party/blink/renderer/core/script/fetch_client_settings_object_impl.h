@@ -13,7 +13,6 @@
 #include "third_party/blink/renderer/platform/loader/fetch/https_state.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier.h"
 
 namespace blink {
 
@@ -38,7 +37,7 @@ class CORE_EXPORT FetchClientSettingsObjectImpl final
   const mojom::blink::PolicyContainerPolicies& GetPolicyContainerPolicies()
       const override;
 
-  const String GetOutgoingReferrer() const override;
+  KURL GetOutgoingReferrerUrl() const override;
 
   HttpsState GetHttpsState() const override;
 

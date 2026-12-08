@@ -73,9 +73,10 @@ VideoCaptureProviderSwitcher::VideoCaptureProviderSwitcher(
 VideoCaptureProviderSwitcher::~VideoCaptureProviderSwitcher() = default;
 
 void VideoCaptureProviderSwitcher::GetDeviceInfosAsync(
+    media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
     GetDeviceInfosCallback result_callback) {
   media_device_capture_provider_->GetDeviceInfosAsync(
-      std::move(result_callback));
+      enumeration_mode, std::move(result_callback));
 }
 
 std::unique_ptr<VideoCaptureDeviceLauncher>
@@ -85,20 +86,43 @@ VideoCaptureProviderSwitcher::CreateDeviceLauncher() {
       other_types_capture_provider_->CreateDeviceLauncher());
 }
 
+std::unique_ptr<VideoCaptureDeviceLauncher>
+VideoCaptureProviderSwitcher::CreateDeviceLauncherWithSharedMemoryBuffers() {
+  // Only the provider for other types launches screen, window, and tab
+  // capture devices.
+  return std::make_unique<VideoCaptureDeviceLauncherSwitcher>(
+      media_device_capture_provider_->CreateDeviceLauncher(),
+      other_types_capture_provider_
+          ->CreateDeviceLauncherWithSharedMemoryBuffers());
+}
+
 void VideoCaptureProviderSwitcher::OpenNativeScreenCapturePicker(
     DesktopMediaID::Type type,
     base::OnceCallback<void(DesktopMediaID::Id)> created_callback,
     base::OnceCallback<void(webrtc::DesktopCapturer::Source)> picker_callback,
     base::OnceCallback<void()> cancel_callback,
-    base::OnceCallback<void()> error_callback) {
+    base::OnceCallback<void()> error_callback,
+    base::OnceCallback<void(DesktopMediaID::Id)> stop_audio_callback) {
   other_types_capture_provider_->OpenNativeScreenCapturePicker(
       type, std::move(created_callback), std::move(picker_callback),
-      std::move(cancel_callback), std::move(error_callback));
+      std::move(cancel_callback), std::move(error_callback),
+      std::move(stop_audio_callback));
 }
 
 void VideoCaptureProviderSwitcher::CloseNativeScreenCapturePicker(
     DesktopMediaID device_id) {
   other_types_capture_provider_->CloseNativeScreenCapturePicker(device_id);
 }
+
+#if BUILDFLAG(IS_MAC)
+void VideoCaptureProviderSwitcher::GetApplicationAudioCaptureId(
+    DesktopMediaID::Id session_id,
+    base::OnceCallback<
+        void(const std::optional<desktop_capture::ApplicationAudioCaptureId>&)>
+        callback) {
+  other_types_capture_provider_->GetApplicationAudioCaptureId(
+      session_id, std::move(callback));
+}
+#endif
 
 }  // namespace content

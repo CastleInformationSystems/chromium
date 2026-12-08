@@ -54,6 +54,8 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+#include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
+#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/anchor_element_viewport_position_tracker.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
@@ -66,10 +68,9 @@
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/paint/text_overflow_post_layout_snapshot.h"
-#include "third_party/blink/renderer/core/paint/timing/paint_timing_detector.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
 #include "third_party/blink/renderer/core/scroll/mac_scrollbar_animator.h"
 #include "third_party/blink/renderer/core/scroll/programmatic_scroll_animator.h"
-#include "third_party/blink/renderer/core/scroll/scoped_scroll_promise_resolver.h"
 #include "third_party/blink/renderer/core/scroll/scroll_alignment.h"
 #include "third_party/blink/renderer/core/scroll/scroll_animator_base.h"
 #include "third_party/blink/renderer/core/scroll/scroll_into_view_util.h"
@@ -200,13 +201,6 @@ ProgrammaticScrollAnimator& ScrollableArea::GetProgrammaticScrollAnimator()
   return *programmatic_scroll_animator_;
 }
 
-ScrollbarOrientation ScrollableArea::ScrollbarOrientationFromDirection(
-    ScrollDirectionPhysical direction) const {
-  return (direction == kScrollUp || direction == kScrollDown)
-             ? kVerticalScrollbar
-             : kHorizontalScrollbar;
-}
-
 float ScrollableArea::ScrollStep(ui::ScrollGranularity granularity,
                                  ScrollbarOrientation orientation) const {
   switch (granularity) {
@@ -288,7 +282,7 @@ bool ScrollableArea::SetScrollOffset(const ScrollOffset& offset,
                                      mojom::blink::ScrollBehavior behavior,
                                      bool targeted_scroll) {
   return SetScrollOffsetInternal(offset, scroll_type, source_type, behavior,
-                                 targeted_scroll);
+                                 targeted_scroll, /*scroll_tracker=*/nullptr);
 }
 
 bool ScrollableArea::SetScrollOffsetInternal(
@@ -296,7 +290,9 @@ bool ScrollableArea::SetScrollOffsetInternal(
     mojom::blink::ScrollType scroll_type,
     cc::ScrollSourceType source_type,
     mojom::blink::ScrollBehavior behavior,
-    bool targeted_scroll) {
+    bool targeted_scroll,
+    std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>
+        scroll_tracker) {
   bool filter_scroll = false;
   if (active_smooth_scroll_type_.has_value()) {
     filter_scroll = ShouldFilterIncomingScroll(scroll_type);
@@ -306,12 +302,12 @@ bool ScrollableArea::SetScrollOffsetInternal(
     return false;
   }
 
-  // TODO(https://crbug.com/40712058): We should interrupt scroll promises here
-  // by calling `SettlePendingPromiseHandler()` correctly. We know that we will
-  // need to skip this call for ScrollType::kNone (because in this case we don't
-  // have a latched scroller, implying this is not the direct result of a user
-  // scroll). The main challenge is that a single programmatic scroll request
-  // results in multiple calls to that method (apparently one per frame) with
+  // TODO(https://crbug.com/40712058): We should interrupt `scroll_tracker`
+  // here for user scroll. We know that we will need to skip this call for
+  // ScrollType::kNone (because in this case we don't have a latched scroller,
+  // implying this is not the direct result of a user scroll). The main
+  // challenge is that a single programmatic scroll request results in multiple
+  // calls to that method (apparently one per frame) with
   // ScrollType::kCompositor, and we currently have no way to isolate those
   // calls!
 
@@ -333,15 +329,13 @@ bool ScrollableArea::SetScrollOffsetInternal(
 
   TRACE_EVENT("blink", "ScrollableArea::SetScrollOffset", "offset",
               offset.ToString());
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("blink.debug"),
-                       "SetScrollOffset", TRACE_EVENT_SCOPE_THREAD,
-                       "current_offset", GetScrollOffset().ToString());
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("blink.debug"),
-                       "SetScrollOffset", TRACE_EVENT_SCOPE_THREAD, "type",
-                       scroll_type);
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("blink.debug"),
-                       "SetScrollOffset", TRACE_EVENT_SCOPE_THREAD, "behavior",
-                       behavior);
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("blink.debug"),
+                      "SetScrollOffset", "current_offset",
+                      GetScrollOffset().ToString());
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("blink.debug"),
+                      "SetScrollOffset", "type", scroll_type);
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("blink.debug"),
+                      "SetScrollOffset", "behavior", behavior);
 
   if (behavior == mojom::blink::ScrollBehavior::kAuto) {
     behavior = ScrollBehaviorStyle();
@@ -355,6 +349,11 @@ bool ScrollableArea::SetScrollOffsetInternal(
   if (IsExplicitScrollType(scroll_type)) {
     StopApplyingScrollStart();
   }
+
+  // A non-null `promise_reolver` can be passed to this method only from JS
+  // scroll requests (using Window and Element scroll methods).
+  CHECK(!scroll_tracker ||
+        scroll_type == mojom::blink::ScrollType::kProgrammatic);
 
   switch (scroll_type) {
     case mojom::blink::ScrollType::kCompositor:
@@ -383,12 +382,14 @@ bool ScrollableArea::SetScrollOffsetInternal(
 
     case mojom::blink::ScrollType::kProgrammatic:
       return InitiateScrollAnimation(clamped_offset, scroll_type, behavior,
-                                     animation_adjustment, source_type);
+                                     animation_adjustment, source_type,
+                                     std::move(scroll_tracker));
 
     case mojom::blink::ScrollType::kUser:
       if (behavior == mojom::blink::ScrollBehavior::kSmooth) {
         return InitiateScrollAnimation(clamped_offset, scroll_type, behavior,
-                                       animation_adjustment, source_type);
+                                       animation_adjustment, source_type,
+                                       nullptr);
       }
       UserScrollHelper(clamped_offset, behavior, source_type);
       break;
@@ -406,18 +407,15 @@ bool ScrollableArea::SetProgrammaticScrollOffset(
     const ScrollOffset& offset,
     cc::ScrollSourceType source_type,
     mojom::blink::ScrollBehavior behavior,
-    std::unique_ptr<ScopedScrollPromiseResolver> resolver) {
-  // If the last `promise_resolver_` is pending, it has been passed on to
-  // `ProgrammaticScrollAnimator` already and the `SetScrollOffsetInternal` call
-  // below "interrupts" the animator to resolve the pending promise.
-  promise_resolver_ = std::move(resolver);
-
-  if (!SetScrollOffsetInternal(offset, mojom::blink::ScrollType::kProgrammatic,
-                               source_type, behavior, false)) {
-    promise_resolver_ = nullptr;
-    return false;
-  }
-  return true;
+    std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>
+        scroll_tracker) {
+  // The last `scroll_tracker` for this `ScrollableArea` could still be in a
+  // pending state while being owner by `ProgrammaticScrollAnimator`. The
+  // `SetScrollOffsetInternal` call below "interrupts" the animator which
+  // resolves the pending state.
+  return SetScrollOffsetInternal(
+      offset, mojom::blink::ScrollType::kProgrammatic, source_type, behavior,
+      false, std::move(scroll_tracker));
 }
 
 const LayoutObject* ScrollableArea::GetScrollInitialTarget() const {
@@ -441,7 +439,7 @@ void ScrollableArea::ScrollToScrollInitialTarget(
     return;
   }
   cc::ScrollSnapAlign snap_alignment =
-      scroll_initial_target->Style()->GetScrollSnapAlign();
+      scroll_initial_target->Style().GetScrollSnapAlign();
   switch (snap_alignment.alignment_block) {
     case cc::SnapAlignment::kStart:
       align_y = ScrollAlignment::TopAlways();
@@ -477,7 +475,7 @@ void ScrollableArea::ScrollToScrollInitialTarget(
   params->behavior = mojom::blink::ScrollBehavior::kInstant;
   params->type = mojom::blink::ScrollType::kScrollStart;
   ScrollIntoView(target_box->AbsoluteBoundingBoxRectForScrollIntoView(),
-                 PhysicalBoxStrut(), params);
+                 PhysicalBoxStrut(), params, nullptr);
 }
 
 void ScrollableArea::ApplyScrollStart() {
@@ -507,7 +505,9 @@ bool ScrollableArea::InitiateScrollAnimation(
     mojom::blink::ScrollType scroll_type,
     mojom::blink::ScrollBehavior scroll_behavior,
     gfx::Vector2d animation_adjustment,
-    cc::ScrollSourceType source_type) {
+    cc::ScrollSourceType source_type,
+    std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>
+        scroll_tracker) {
   bool should_use_animation =
       scroll_behavior == mojom::blink::ScrollBehavior::kSmooth &&
       ScrollAnimatorEnabled();
@@ -519,22 +519,30 @@ bool ScrollableArea::InitiateScrollAnimation(
   }
 
   if (ScrollOffsetIsNoop(offset)) {
+    // TODO(https://crbug.com/40712058): Why is this cancellation only for no-op
+    // scrolls, instead of all scrolls with `scroll_type` programmatic?
     CancelProgrammaticScrollAnimation();
     return false;
   }
 
   ScrollCallback callback = ScrollCallback(blink::BindOnce(
       [](WeakPersistent<ScrollableArea> area,
-         std::unique_ptr<ScopedScrollPromiseResolver> promise_resolver,
+         std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>
+             scroll_tracker_in_callback,
          ScrollCompletionMode mode) {
         if (area) {
           area->OnScrollFinished(/*enqueue_scrollend=*/mode ==
                                  ScrollCompletionMode::kFinished);
         }
-        // The promise in `promise_resolver` is implicitly resolved when this
-        // callback is destroyed.
+        // When this callback is done or destroyed, `scroll_tracker_in_callback`
+        // gets released, signaling `ScrollPromiseResolver` to resolve the
+        // promise if needed.
+        if (scroll_tracker_in_callback &&
+            mode == ScrollCompletionMode::kInterruptedByScroll) {
+          scroll_tracker_in_callback->MarkInterrupted();
+        }
       },
-      WrapWeakPersistent(this), std::move(promise_resolver_)));
+      WrapWeakPersistent(this), std::move(scroll_tracker)));
 
   // Enqueue scrollsnapchanging if necessary.
   if (auto* snap_container = GetSnapContainerData()) {
@@ -593,7 +601,9 @@ void ScrollableArea::UserScrollHelper(
 PhysicalRect ScrollableArea::ScrollIntoView(
     const PhysicalRect& rect_in_absolute,
     const PhysicalBoxStrut& scroll_margin,
-    const mojom::blink::ScrollIntoViewParamsPtr& params) {
+    const mojom::blink::ScrollIntoViewParamsPtr& params,
+    std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>
+        scroll_tracker) {
   // TODO(bokan): This should really be implemented here but ScrollAlignment is
   // in Core which is a dependency violation.
   NOTREACHED();
@@ -604,8 +614,7 @@ void ScrollableArea::ScrollOffsetChanged(const ScrollOffset& offset,
                                          cc::ScrollSourceType source_type) {
   TRACE_EVENT2("input", "ScrollableArea::scrollOffsetChanged", "x", offset.x(),
                "y", offset.y());
-  TRACE_EVENT_INSTANT1("input", "Type", TRACE_EVENT_SCOPE_THREAD, "type",
-                       scroll_type);
+  TRACE_EVENT_INSTANT("input", "Type", "type", scroll_type);
 
   ScrollOffset old_offset = GetScrollOffset();
   ScrollOffset truncated_offset =
@@ -639,14 +648,8 @@ void ScrollableArea::ScrollOffsetChanged(const ScrollOffset& offset,
     GetMacScrollbarAnimator()->DidChangeUserVisibleScrollOffset(delta);
   }
 
-  if (GetLayoutBox()) {
-    if (offset_changed && GetLayoutBox()->GetFrameView()) {
-      GetLayoutBox()->GetFrameView()->GetPaintTimingDetector().NotifyScroll(
-          scroll_type);
-    }
-  }
-
   if (offset_changed && GetLayoutBox() && GetLayoutBox()->GetFrameView()) {
+    PaintTiming::From(GetLayoutBox()->GetDocument()).NotifyScroll(scroll_type);
     GetLayoutBox()->GetFrameView()->GetLayoutShiftTracker().NotifyScroll(
         scroll_type, delta);
     // FrameSelection caches visual selection information which needs to be
@@ -759,7 +762,7 @@ void ScrollableArea::RecalculateOverlayScrollbarColorScheme() {
   // If there is a background color set on the scroller, use the lightness of
   // the background color for the scrollbar overlay color theme.
   if (GetLayoutBox()) {
-    Color background_color = GetLayoutBox()->StyleRef().VisitedDependentColor(
+    Color background_color = GetLayoutBox()->Style().VisitedDependentColor(
         GetCSSPropertyBackgroundColor());
     if (!background_color.IsFullyTransparent()) {
       const float lightness =
@@ -787,15 +790,8 @@ void ScrollableArea::SetScrollbarNeedsPaintInvalidation(
     if (auto* scrollbar = GetScrollbar(orientation)) {
       if (auto* compositor =
               box->GetFrameView()->GetPaintArtifactCompositor()) {
-        CompositorElementId element_id = GetScrollbarElementId(orientation);
-        if (scrollbar->IsSolidColor()) {
-          // This will call SetNeedsDisplay() if the color changes (which is
-          // the only reason for a SolidColorScrollbarLayer to update display).
-          if (compositor->SetScrollbarSolidColor(
-                  element_id, scrollbar->GetTheme().ThumbColor(*scrollbar))) {
-            scrollbar->ClearNeedsUpdateDisplay();
-          }
-        } else if (compositor->SetScrollbarNeedsDisplay(element_id)) {
+        if (compositor->SetScrollbarNeedsDisplay(
+                GetScrollbarElementId(orientation))) {
           scrollbar->ClearNeedsUpdateDisplay();
         }
       }
@@ -922,11 +918,41 @@ void ScrollableArea::SetScrollbarsHiddenIfOverlayInternal(bool hidden) {
   ScrollbarVisibilityChanged();
 }
 
+bool ScrollableArea::UsesCompositedOverlayScrollbars() const {
+  if (!GetPageScrollbarTheme().UsesOverlayScrollbars()) {
+    return false;
+  }
+  if (!RuntimeEnabledFeatures::RasterInducingScrollEnabled() &&
+      !UsesCompositedScrolling()) {
+    return false;
+  }
+  if (const auto* box = GetLayoutBox()) {
+    // Some overlay scrollbar themes (e.g. Aura) needs the non-composited code
+    // path to initially show overlay scrollbars before the actual composited
+    // scrollbar is created. Only observed a difference in browser test
+    // SitePerProcessHitTestBrowserTest.CrossProcessMouseCapture on ChromeOS,
+    // but this is a safe check to have in place.
+    if (!box->GetFrameView()->GetPaintArtifactCompositor()) {
+      return false;
+    }
+  }
+  if (const auto* scrollbar = HorizontalScrollbar()) {
+    if (MayCompositeScrollbar(*scrollbar)) {
+      return true;
+    }
+  }
+  if (const auto* scrollbar = VerticalScrollbar()) {
+    if (MayCompositeScrollbar(*scrollbar)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void ScrollableArea::FadeOverlayScrollbarsTimerFired(TimerBase*) {
   // Scrollbars can become composited in the time it takes the timer set in
   // ShowNonMacOverlayScrollbars to be fired.
-  if (RuntimeEnabledFeatures::RasterInducingScrollEnabled() ||
-      UsesCompositedScrolling()) {
+  if (UsesCompositedOverlayScrollbars()) {
     return;
   }
   SetScrollbarsHiddenIfOverlay(true);
@@ -939,11 +965,7 @@ void ScrollableArea::ShowNonMacOverlayScrollbars() {
 
   // Don't do this for composited scrollbars. These scrollbars are handled
   // by separate code in cc::ScrollbarAnimationController.
-  // TODO(crbug.com/1229864): We may want to always composite overlay
-  // scrollbars to avoid the bug and the duplicated code for composited and
-  // non-composited overlay scrollbars.
-  if (RuntimeEnabledFeatures::RasterInducingScrollEnabled() ||
-      UsesCompositedScrolling()) {
+  if (UsesCompositedOverlayScrollbars()) {
     return;
   }
 
@@ -1002,6 +1024,26 @@ const Document* ScrollableArea::GetDocument() const {
   if (auto* box = GetLayoutBox())
     return &box->GetDocument();
   return nullptr;
+}
+
+bool ScrollableArea::IsLatchedForGestureScroll() const {
+  const Document* document = GetDocument();
+  if (!document) {
+    return false;
+  }
+  LocalFrame* frame = document->GetFrame();
+  if (!frame) {
+    return false;
+  }
+  auto* web_frame = WebLocalFrameImpl::FromFrame(frame);
+  if (!web_frame) {
+    return false;
+  }
+  WebFrameWidgetImpl* widget = web_frame->LocalRootFrameWidget();
+  if (!widget) {
+    return false;
+  }
+  return widget->ScrollLatchedElementId() == GetScrollElementId();
 }
 
 gfx::Vector2d ScrollableArea::ClampScrollOffset(
@@ -1063,9 +1105,10 @@ int ScrollableArea::HorizontalScrollbarHeight(
   return 0;
 }
 
-gfx::QuadF ScrollableArea::LocalToVisibleContentQuad(const gfx::QuadF& quad,
-                                                     const LayoutObject*,
-                                                     unsigned) const {
+gfx::QuadF ScrollableArea::LocalToVisibleContentQuad(
+    const gfx::QuadF& quad,
+    const LayoutObject*,
+    MapCoordinatesFlags) const {
   return quad - GetScrollOffset();
 }
 
@@ -1161,13 +1204,6 @@ void ScrollableArea::OnScrollFinished(bool enqueue_scrollend) {
       .MarkHoverStateDirty();
 }
 
-void ScrollableArea::SnapAfterScrollbarScrolling(
-    ScrollbarOrientation orientation,
-    cc::ScrollSourceType source_type) {
-  SnapAtCurrentPosition(orientation == kHorizontalScrollbar,
-                        orientation == kVerticalScrollbar, source_type);
-}
-
 bool ScrollableArea::SnapAtCurrentPosition(bool scrolled_x,
                                            bool scrolled_y,
                                            cc::ScrollSourceType source_type) {
@@ -1189,7 +1225,8 @@ bool ScrollableArea::SnapForEndPosition(const gfx::PointF& end_position,
                          /*preserve_pinned_marker=*/false);
 }
 
-bool ScrollableArea::SnapForDirection(ScrollDirectionPhysical direction) {
+bool ScrollableArea::SnapForDirection(
+    mojom::blink::ScrollDirectionPhysical direction) {
   DCHECK(IsRootFrameViewport() || !GetLayoutBox()->IsGlobalRootScroller());
   ScrollOffset delta = ToScrollDelta(direction, 1);
   delta.Scale(LineStep(kHorizontalScrollbar), LineStep(kVerticalScrollbar));
@@ -1206,7 +1243,8 @@ bool ScrollableArea::SnapForDirection(ScrollDirectionPhysical direction) {
                          /*preserve_pinned_marker=*/false);
 }
 
-bool ScrollableArea::SnapForPageScroll(ScrollDirectionPhysical direction) {
+bool ScrollableArea::SnapForPageScroll(
+    mojom::blink::ScrollDirectionPhysical direction) {
   DCHECK(IsRootFrameViewport() || !GetLayoutBox()->IsGlobalRootScroller());
   std::unique_ptr<cc::SnapSelectionStrategy> strategy =
       PageScrollSnapStrategy(direction);
@@ -1217,13 +1255,16 @@ bool ScrollableArea::SnapForPageScroll(ScrollDirectionPhysical direction) {
                          /*preserve_pinned_marker=*/false);
 }
 
-bool ScrollableArea::SnapForDocumentScroll(ScrollDirectionPhysical direction) {
+bool ScrollableArea::SnapForDocumentScroll(
+    mojom::blink::ScrollDirectionPhysical direction) {
   ScrollOffset delta = ToScrollDelta(direction, 1);
   delta.Scale(DocumentStep(kHorizontalScrollbar),
               DocumentStep(kVerticalScrollbar));
   gfx::PointF end_position = ScrollPosition() + delta;
-  bool scrolled_x = direction == kScrollLeft || direction == kScrollRight;
-  bool scrolled_y = direction == kScrollUp || direction == kScrollDown;
+  bool scrolled_x = direction == mojom::blink::ScrollDirectionPhysical::kLeft ||
+                    direction == mojom::blink::ScrollDirectionPhysical::kRight;
+  bool scrolled_y = direction == mojom::blink::ScrollDirectionPhysical::kUp ||
+                    direction == mojom::blink::ScrollDirectionPhysical::kDown;
   // Only called for Home/End key press scrolls, which are absolute scrolls.
   // https://drafts.csswg.org/css-scroll-snap-1/#scroll-types
   return SnapForEndPosition(end_position, scrolled_x, scrolled_y,
@@ -1232,7 +1273,7 @@ bool ScrollableArea::SnapForDocumentScroll(ScrollDirectionPhysical direction) {
 
 std::unique_ptr<cc::SnapSelectionStrategy>
 ScrollableArea::PageScrollSnapStrategy(
-    ScrollDirectionPhysical direction) const {
+    mojom::blink::ScrollDirectionPhysical direction) const {
   return cc::SnapSelectionStrategy::CreateForPageScroll(
       ScrollPosition(), ToScrollDelta(direction, 1), PageSize(),
       RuntimeEnabledFeatures::FractionalScrollOffsetsEnabled());
@@ -1295,6 +1336,19 @@ bool ScrollableArea::PerformSnapping(const cc::SnapSelectionStrategy& strategy,
       SelectScrollBehaviorForSnapReason(
           reason, previous_snap_targets,
           GetSnapContainerData()->GetTargetSnapAreaElementIds());
+
+  ScrollOffset target_offset = ScrollPositionToOffset(snap_point.value());
+
+  // If we're targeting the same offset in an existing animation, then we
+  // should just continue running that animation. Otherwise, we will cancel the
+  // animation but not set the scroll offset (due to a same-target early out in
+  // ProgrammaticScrollAnimator).
+  if (scroll_behavior == mojom::blink::ScrollBehavior::kSmooth &&
+      ExistingProgrammaticScrollAnimator() &&
+      ExistingProgrammaticScrollAnimator()->HasRunningAnimation() &&
+      ExistingProgrammaticScrollAnimator()->TargetOffset() == target_offset) {
+    return true;
+  }
 
   // We should set the scrollsnapchanging targets of a snap container the first
   // time it is laid out to avoid a spurious scrollsnapchanging event firing the
@@ -1423,16 +1477,6 @@ void ScrollableArea::EnqueueScrollSnapChangingEvent() const {
       target_node, block_target, inline_target);
 }
 
-ScrollOffset ScrollableArea::GetWebExposedScrollOffset() const {
-  ScrollOffset scroll_offset =
-      SnapScrollOffsetToPhysicalPixels(GetScrollOffset());
-
-  // Ensure that, if fractional scroll offsets are not enabled, the scroll
-  // offset is an floored value.
-  CHECK_EQ(gfx::ToRoundedVector2d(scroll_offset), scroll_offset);
-  return scroll_offset;
-}
-
 ScrollOffset ScrollableArea::GetScrollOffsetForScrollMarkerUpdate() {
   ScrollOffset offset_for_scroll_marker_update = GetScrollOffset();
   if (GetScrollAnimator().HasRunningAnimation()) {
@@ -1453,7 +1497,7 @@ LayoutBox* GetEnclosingLayoutBoxCrossingDocumentBoundary(
   return IsA<LayoutView>(layout_box)
              ? static_cast<LayoutBox*>(
                    layout_box->GetFrame()->OwnerLayoutObject())
-             : static_cast<LayoutBox*>(layout_box->ContainingBlock());
+             : layout_box->ContainingBox();
 }
 
 ScrollableArea* GetNearestScrollableArea(LayoutBox* current_box) {
@@ -1471,7 +1515,8 @@ ScrollableArea* GetNearestScrollableArea(LayoutBox* current_box) {
         (next_box->IsScrollContainer() &&
          (next_box->GetScrollableArea()->ScrollsOverflow() ||
           !next_box->GetScrollableArea()->CanPropagateScroll())) ||
-        next_box->IsOverscrollContainer()) {
+        next_box->IsOverscrollContainer() ||
+        next_box->IsOverscrollAreaParent()) {
       CHECK(next_box->GetScrollableArea());
       return next_box->GetScrollableArea();
     }

@@ -4,9 +4,10 @@
 #include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/views/bubble/bubble_anchor.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
 
-class Browser;
+class BrowserWindowInterface;
 class RagIngestionPageActionController;
 
 class RagIngestionBubbleView : public LocationBarBubbleDelegateView,
@@ -15,7 +16,7 @@ class RagIngestionBubbleView : public LocationBarBubbleDelegateView,
 
  public:
   // Static method to create and show the bubble
-  static void Show(Browser* browser, 
+  static void Show(BrowserWindowInterface* browser,
                    RagIngestionPageActionController* controller, 
                    bool show_management_ui);
 
@@ -29,7 +30,7 @@ class RagIngestionBubbleView : public LocationBarBubbleDelegateView,
 
  private:
   // [UPDATED] Private constructor
-  RagIngestionBubbleView(views::View* anchor_view,
+  RagIngestionBubbleView(views::BubbleAnchor anchor,
                          content::WebContents* web_contents,
                          bool show_management_ui);
 

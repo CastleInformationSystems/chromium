@@ -10,16 +10,17 @@
 #include "chrome/browser/extensions/browsertest_util.h"
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/result_codes.h"
 #include "content/public/common/url_constants.h"
@@ -37,6 +38,8 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/base_window.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 using content::OpenURLParams;
 using content::Referrer;
@@ -65,7 +68,7 @@ class WindowOpenApiTest : public ExtensionApiTest {
   }
 };
 
-bool WaitForTabsPopupsApps(Browser* browser,
+bool WaitForTabsPopupsApps(BrowserWindowInterface* browser,
                            int num_tabs,
                            int num_popups,
                            int num_app_popups) {
@@ -80,8 +83,8 @@ bool WaitForTabsPopupsApps(Browser* browser,
   base::TimeTicks end_time = base::TimeTicks::Now() + kWaitTime;
   while (base::TimeTicks::Now() < end_time) {
     if (extensions::browsertest_util::GetWindowControllerCountInProfile(
-            browser->profile()) == num_browsers &&
-        browser->tab_strip_model()->count() == num_tabs) {
+            browser->GetProfile()) == num_browsers &&
+        browser->GetTabStripModel()->count() == num_tabs) {
       break;
     }
 
@@ -90,8 +93,8 @@ bool WaitForTabsPopupsApps(Browser* browser,
 
   EXPECT_EQ(num_browsers,
             extensions::browsertest_util::GetWindowControllerCountInProfile(
-                browser->profile()));
-  EXPECT_EQ(num_tabs, browser->tab_strip_model()->count());
+                browser->GetProfile()));
+  EXPECT_EQ(num_tabs, browser->GetTabStripModel()->count());
 
   EXPECT_EQ(num_popups, WindowOpenApiTest::CountBrowsersForType(
                             BrowserWindowInterface::TYPE_POPUP));
@@ -100,8 +103,8 @@ bool WaitForTabsPopupsApps(Browser* browser,
 
   return ((num_browsers ==
            extensions::browsertest_util::GetWindowControllerCountInProfile(
-               browser->profile())) &&
-          (num_tabs == browser->tab_strip_model()->count()) &&
+               browser->GetProfile())) &&
+          (num_tabs == browser->GetTabStripModel()->count()) &&
           (num_popups == WindowOpenApiTest::CountBrowsersForType(
                              BrowserWindowInterface::TYPE_POPUP)) &&
           (num_app_popups == WindowOpenApiTest::CountBrowsersForType(
@@ -192,14 +195,16 @@ IN_PROC_BROWSER_TEST_F(WindowOpenApiTest, PopupBlockingHostedApp) {
                         ->GetURL(popup_app_contents_path + "open_popup.html")
                         .ReplaceComponents(replace_host);
 
-  browser()->OpenURL(OpenURLParams(open_tab, Referrer(),
-                                   WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                                   ui::PAGE_TRANSITION_TYPED, false),
-                     /*navigation_handle_callback=*/{});
-  browser()->OpenURL(OpenURLParams(open_popup, Referrer(),
-                                   WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                                   ui::PAGE_TRANSITION_TYPED, false),
-                     /*navigation_handle_callback=*/{});
+  browser()->OpenURL(
+      OpenURLParams::CreateBrowserInitiated(
+          open_tab, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_TYPED),
+      /*navigation_handle_callback=*/{});
+  browser()->OpenURL(
+      OpenURLParams::CreateBrowserInitiated(
+          open_popup, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_TYPED),
+      /*navigation_handle_callback=*/{});
 
   EXPECT_TRUE(WaitForTabsPopupsApps(browser(), 3, 1, 0));
 }
@@ -222,17 +227,42 @@ IN_PROC_BROWSER_TEST_F(WindowOpenApiTest, WindowOpenSized) {
 // Tests that an extension page can call window.open to an extension URL and
 // the new window has extension privileges.
 IN_PROC_BROWSER_TEST_F(ExtensionBrowserTest, WindowOpenExtension) {
-  ASSERT_TRUE(LoadExtension(
-      test_data_dir_.AppendASCII("uitest").AppendASCII("window_open")));
+  const extensions::Extension* extension = LoadExtension(
+      test_data_dir_.AppendASCII("uitest").AppendASCII("window_open"));
+  ASSERT_TRUE(extension);
 
-  GURL start_url(std::string(extensions::kExtensionScheme) +
-                     url::kStandardSchemeSeparator +
-                     last_loaded_extension_id() + "/test.html");
+  GURL start_url = extension->GetResourceURL("test.html");
   auto* web_contents = GetActiveWebContents();
   ASSERT_TRUE(NavigateToURL(web_contents, start_url));
   WebContents* newtab = nullptr;
-  ASSERT_NO_FATAL_FAILURE(OpenWindow(
-      web_contents, start_url.Resolve("newtab.html"), true, true, &newtab));
+  ASSERT_NO_FATAL_FAILURE(OpenWindow(web_contents,
+                                     extension->GetResourceURL("newtab.html"),
+                                     true, true, &newtab));
+
+  EXPECT_EQ(true, content::EvalJs(newtab, "testExtensionApi()"));
+}
+
+// Tests that an extension page can call window.open without a user gesture
+// and the new window is opened (bypassing the popup blocker) with extension
+// privileges.
+IN_PROC_BROWSER_TEST_F(ExtensionBrowserTest,
+                       WindowOpenExtensionWithoutUserGesture) {
+  const extensions::Extension* extension = LoadExtension(
+      test_data_dir_.AppendASCII("uitest").AppendASCII("window_open"));
+  ASSERT_TRUE(extension);
+
+  GURL start_url = extension->GetResourceURL("test.html");
+  auto* web_contents = GetActiveWebContents();
+  ASSERT_TRUE(NavigateToURL(web_contents, start_url));
+
+  content::WebContentsAddedObserver tab_added_observer;
+  ASSERT_TRUE(content::ExecJs(
+      web_contents,
+      "window.open('" + extension->GetResourceURL("newtab.html").spec() + "');",
+      content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  content::WebContents* newtab = tab_added_observer.GetWebContents();
+  ASSERT_TRUE(newtab);
+  EXPECT_TRUE(content::WaitForLoadStop(newtab));
 
   EXPECT_EQ(true, content::EvalJs(newtab, "testExtensionApi()"));
 }
@@ -307,9 +337,10 @@ IN_PROC_BROWSER_TEST_F(ExtensionBrowserTest,
             newtab->GetController().GetLastCommittedEntry()->GetPageType());
   EXPECT_EQ(extension_url,
             newtab->GetPrimaryMainFrame()->GetLastCommittedURL());
-  EXPECT_FALSE(
-      newtab->GetPrimaryMainFrame()->GetSiteInstance()->GetSiteURL().SchemeIs(
-          extensions::kExtensionScheme));
+  EXPECT_FALSE(newtab->GetPrimaryMainFrame()
+                   ->GetSiteInstance()
+                   ->GetSecurityPrincipal()
+                   .SchemeIs(extensions::kExtensionScheme));
 }
 
 // Test that navigating to an extension URL is allowed on chrome://.

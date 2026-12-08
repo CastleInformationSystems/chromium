@@ -13,7 +13,6 @@
 #import "base/functional/callback.h"
 #import "base/memory/raw_ptr.h"
 #import "base/test/metrics/histogram_tester.h"
-#import "base/test/scoped_feature_list.h"
 #import "components/metrics/metrics_pref_names.h"
 #import "components/policy/core/common/mock_policy_service.h"
 #import "components/regional_capabilities/regional_capabilities_metrics.h"
@@ -240,79 +239,35 @@ TEST_F(SearchEngineChoiceUtilTest,
       regional_capabilities::FunnelStage::kNotEligible, 1);
 }
 
-struct TayiakiTestParam {
+struct TaiyakiTestParam {
   std::string test_name;
-  // see switches::RegionalCapabilitiesChoiceScreenSurface
-  std::optional<std::string> allowed_surface;
   // Triggering surface that calls ShouldDisplaySearchEngineChoiceScreen
   bool is_first_run_entrypoint;
-  // Whether the choice screen is expected to be shown
-  bool expected_should_display_choice_screen_output;
 };
 
-// Verifies if the search engine choice screen is shown for Tayiaki in various
-// flag configurations.
+// Verifies if the search engine choice screen is shown for Taiyaki on various
+// surfaces.
 class SearchEngineChoiceUtilShouldDisplayChoiceScreenTest
     : public SearchEngineChoiceUtilTest,
-      public ::testing::WithParamInterface<TayiakiTestParam> {
+      public ::testing::WithParamInterface<TaiyakiTestParam> {
  public:
   SearchEngineChoiceUtilShouldDisplayChoiceScreenTest()
-      : SearchEngineChoiceUtilTest("JP") {
-    if (GetParam().allowed_surface.has_value()) {
-      feature_list_.InitAndEnableFeatureWithParameters(
-          switches::kTaiyaki,
-          {{"choice_screen_surface", *GetParam().allowed_surface}});
-    } else {
-      feature_list_.InitAndDisableFeature(switches::kTaiyaki);
-    }
-  }
+      : SearchEngineChoiceUtilTest("JP") {}
 
   void SetUp() override {
     if (ui::GetDeviceFormFactor() != ui::DEVICE_FORM_FACTOR_PHONE) {
-      GTEST_SKIP() << "Tayiaki is only enabled for phone form factors.";
+      GTEST_SKIP() << "Taiyaki is only enabled for phone form factors.";
     }
     SearchEngineChoiceUtilTest::SetUp();
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 TEST_P(SearchEngineChoiceUtilShouldDisplayChoiceScreenTest,
        SurfacesChoiceScreen) {
-  EXPECT_EQ(GetParam().expected_should_display_choice_screen_output,
-            ShouldDisplaySearchEngineChoiceScreen(
-                profile(), GetParam().is_first_run_entrypoint,
-                /*app_started_via_external_intent=*/false));
+  EXPECT_TRUE(ShouldDisplaySearchEngineChoiceScreen(
+      profile(), GetParam().is_first_run_entrypoint,
+      /*app_started_via_external_intent=*/false));
 
-  // Use histogram tester to verify the exact reason for not showing the
-  // choice screen.
-  if (!GetParam().allowed_surface.has_value()) {
-    // Disabled Taiyaki case:
-    histogram_tester().ExpectUniqueSample(
-        "RegionalCapabilities.FunnelStage.Eligibility",
-        SearchEngineChoiceScreenConditions::kNotInRegionalScope, 1);
-    return;
-  }
-
-  if (GetParam().allowed_surface == "fre_only" &&
-      !GetParam().is_first_run_entrypoint) {
-    // Tayiaki is only enabled for FRE entrypoint, but choice screen was called
-    // from non-FRE entrypoint.
-    histogram_tester().ExpectUniqueSample(
-        "RegionalCapabilities.FunnelStage.Triggering",
-        SearchEngineChoiceScreenConditions::kIneligibleSurface, 1);
-    histogram_tester().ExpectUniqueSample(
-        "RegionalCapabilities.FunnelStage.Eligibility",
-        SearchEngineChoiceScreenConditions::kEligible, 1);
-    return;
-  }
-
-  // Tayiaki is enabled either everywhere or only for FRE, but the choice screen
-  // was called from the allowed entrypoint.
-  CHECK(GetParam().allowed_surface == "all" ||
-        (GetParam().allowed_surface == "fre_only" &&
-         GetParam().is_first_run_entrypoint));
   histogram_tester().ExpectUniqueSample(
       "RegionalCapabilities.FunnelStage.Eligibility",
       SearchEngineChoiceScreenConditions::kEligible, 1);
@@ -324,32 +279,12 @@ TEST_P(SearchEngineChoiceUtilShouldDisplayChoiceScreenTest,
 INSTANTIATE_TEST_SUITE_P(
     ,
     SearchEngineChoiceUtilShouldDisplayChoiceScreenTest,
-    ::testing::ValuesIn<TayiakiTestParam>({
-        {.test_name = "TayiakiEverywhere_FirstRunSurface",
-         .allowed_surface = "all",
-         .is_first_run_entrypoint = true,
-         .expected_should_display_choice_screen_output = true},
-        {.test_name = "TayiakiEverywhere_NonFirstRunSurface",
-         .allowed_surface = "all",
-         .is_first_run_entrypoint = false,
-         .expected_should_display_choice_screen_output = true},
-        {.test_name = "TaiyakiInFirstRunOnly_FirstRunSurface",
-         .allowed_surface = "fre_only",
-         .is_first_run_entrypoint = true,
-         .expected_should_display_choice_screen_output = true},
-        {.test_name = "TaiyakiInFirstRunOnly_NonFirstRunSurface",
-         .allowed_surface = "fre_only",
-         .is_first_run_entrypoint = false,
-         .expected_should_display_choice_screen_output = false},
-        {.test_name = "TayiakiDisabled_FirstRunSurface",
-         .allowed_surface = std::nullopt,
-         .is_first_run_entrypoint = true,
-         .expected_should_display_choice_screen_output = false},
-        {.test_name = "TayiakiDisabled_NonFirstRunSurface",
-         .allowed_surface = std::nullopt,
-         .is_first_run_entrypoint = false,
-         .expected_should_display_choice_screen_output = false},
+    ::testing::ValuesIn<TaiyakiTestParam>({
+        {.test_name = "TaiyakiEverywhere_FirstRunSurface",
+         .is_first_run_entrypoint = true},
+        {.test_name = "TaiyakiEverywhere_NonFirstRunSurface",
+         .is_first_run_entrypoint = false},
     }),
-    [](const ::testing::TestParamInfo<TayiakiTestParam>& info) {
+    [](const ::testing::TestParamInfo<TaiyakiTestParam>& info) {
       return info.param.test_name;
     });

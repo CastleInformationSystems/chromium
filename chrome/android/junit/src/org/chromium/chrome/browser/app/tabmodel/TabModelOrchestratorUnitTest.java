@@ -12,8 +12,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -23,6 +21,7 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.TriState;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -71,7 +70,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"TabStripPerformance"})
     public void testTabModelStartupInfo() {
         // Send test tab model info.
@@ -99,7 +97,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"TabStripPerformance"})
     public void testTabModelStartupInfo_FromMerge() {
         // Send test tab model info.
@@ -127,11 +124,74 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
+    @Feature({"TabStripPerformance"})
+    public void testTabModelStartupInfo_IgnoreRegular() {
+        mTabModelOrchestrator.loadState(
+                /* ignoreIncognitoFiles= */ false,
+                /* ignoreRegularFiles= */ true,
+                /* onStandardActiveIndexRead= */ null);
+        verify(mMockShadowPersistentStore)
+                .loadState(/* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ true);
+
+        // Send test tab model info.
+        int numIncognitoTabs = 2;
+        int numStandardTabs = 3;
+        int incognitoIndex = 1;
+        int standardIndex = 2;
+        boolean fromMerge = false;
+        readTabState(numStandardTabs, numIncognitoTabs, standardIndex, incognitoIndex, fromMerge);
+
+        // Verify that the {@link TabModelStartupInfo} is as expected.
+        TabModelStartupInfo startupInfo = mTabModelStartupInfoSupplier.get();
+
+        assertEquals("Unexpected standard tab count.", 0, startupInfo.standardCount);
+        assertEquals(
+                "Unexpected incognito tab count.", numIncognitoTabs, startupInfo.incognitoCount);
+        assertEquals(
+                "Unexpected standard active tab index.",
+                TabModel.INVALID_TAB_INDEX,
+                startupInfo.standardActiveIndex);
+        assertEquals(
+                "Unexpected incognito active tab index.",
+                incognitoIndex,
+                startupInfo.incognitoActiveIndex);
+    }
+
+    @Test
+    @Feature({"TabStripPerformance"})
+    public void testTabModelStartupInfo_NoIgnoreRegular() {
+        mTabModelOrchestrator.loadState(
+                /* ignoreIncognitoFiles= */ false,
+                /* ignoreRegularFiles= */ false,
+                /* onStandardActiveIndexRead= */ null);
+        verify(mMockShadowPersistentStore)
+                .loadState(/* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ false);
+
+        // Send test tab model info.
+        int numIncognitoTabs = 2;
+        int numStandardTabs = 3;
+        int incognitoIndex = 1;
+        int standardIndex = 2; // Active standard tab is at index 2 (of [0, 1, 2])
+        boolean fromMerge = false;
+        readTabState(numStandardTabs, numIncognitoTabs, standardIndex, incognitoIndex, fromMerge);
+
+        // Verify that the {@link TabModelStartupInfo} is as expected.
+        TabModelStartupInfo startupInfo = mTabModelStartupInfoSupplier.get();
+
+        assertEquals("Unexpected standard tab count.", numStandardTabs, startupInfo.standardCount);
+        assertEquals(
+                "Unexpected incognito tab count.", numIncognitoTabs, startupInfo.incognitoCount);
+        assertEquals(
+                "Unexpected standard active tab index.",
+                standardIndex,
+                startupInfo.standardActiveIndex);
+    }
+
+    @Test
     @Feature({"TabStripPerformance"})
     public void testTabModelStartupInfo_IgnoreIncognito() {
-        mTabModelOrchestrator.loadState(true, null);
-        verify(mMockShadowPersistentStore).loadState(true);
+        mTabModelOrchestrator.loadState(true, false, null);
+        verify(mMockShadowPersistentStore).loadState(true, false);
 
         // Send test tab model info.
         int numIncognitoTabs = 2;
@@ -157,7 +217,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testSaveState() {
         mTabModelOrchestrator.saveState();
         verify(mMockTabPersistentStore).saveState();
@@ -165,7 +224,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testMergeState() {
         mTabModelOrchestrator.mergeState();
         verify(mMockTabPersistentStore).mergeState();
@@ -173,7 +231,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testClearState() {
         when(mMockTabModel.getProfile()).thenReturn(mock());
         TabStateStorageServiceFactory.setForTesting(mock());
@@ -187,7 +244,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testTryToRestoreTabStateForUrl() {
         when(mMockTabModelSelectorBase.isTabStateInitialized()).thenReturn(false);
 
@@ -199,7 +255,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testTryToRestoreTabStateForId() {
         when(mMockTabModelSelectorBase.isTabStateInitialized()).thenReturn(false);
 
@@ -211,7 +266,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testDestroy() {
         mTabModelOrchestrator.destroy();
         verify(mMockTabPersistentStore).destroy();
@@ -220,7 +274,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testDestroyTabPersistentStore() {
         mTabModelOrchestrator.destroyTabPersistentStore();
         verify(mMockTabPersistentStore).destroy();
@@ -228,7 +281,19 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
+    public void testDestroyTabPersistentStore_Idempotent() {
+        mTabModelOrchestrator.destroyTabPersistentStore();
+        mTabModelOrchestrator.destroyTabPersistentStore();
+        verify(mMockTabPersistentStore).destroy();
+        verify(mMockShadowPersistentStore).destroy();
+
+        mTabModelOrchestrator.destroy();
+        mTabModelOrchestrator.destroyTabPersistentStore();
+        verify(mMockTabPersistentStore).destroy();
+        verify(mMockShadowPersistentStore).destroy();
+    }
+
+    @Test
     public void testDestroyAfterDestroyTabPersistentStore() {
         mTabModelOrchestrator.destroyTabPersistentStore();
         verify(mMockTabPersistentStore).destroy();
@@ -241,7 +306,6 @@ public class TabModelOrchestratorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testMethodsNotCalledAfterEarlyDestroy() {
         mTabModelOrchestrator.destroyTabPersistentStore();
         verify(mMockTabPersistentStore).destroy();
@@ -260,6 +324,23 @@ public class TabModelOrchestratorUnitTest {
         verify(mMockShadowPersistentStore).destroy();
     }
 
+    @Test
+    public void testInitForTesting_DestroysPreviousStores() {
+        TabPersistentStore replacementStore = mock(TabPersistentStore.class);
+        TabPersistentStore replacementShadowStore = mock(TabPersistentStore.class);
+
+        mTabModelOrchestrator.initForTesting(
+                mMockTabModelSelectorBase,
+                replacementStore,
+                mTabPersistencePolicy,
+                replacementShadowStore);
+
+        verify(mMockTabPersistentStore).destroy();
+        verify(mMockShadowPersistentStore).destroy();
+        verify(replacementStore, never()).destroy();
+        verify(replacementShadowStore, never()).destroy();
+    }
+
     private void readTabState(
             int numStandardTabs,
             int numIncognitoTabs,
@@ -271,13 +352,25 @@ public class TabModelOrchestratorUnitTest {
 
         for (int i = 0; i < numIncognitoTabs; i++) {
             observer.onDetailsRead(
-                    index, index, "Tab " + index, false, i == incognitoIndex, true, fromMerge);
+                    index,
+                    index,
+                    "Tab " + index,
+                    false,
+                    i == incognitoIndex,
+                    TriState.TRUE,
+                    fromMerge);
             index++;
         }
 
         for (int i = 0; i < numStandardTabs; i++) {
             observer.onDetailsRead(
-                    index, index, "Tab " + index, i == standardIndex, false, false, fromMerge);
+                    index,
+                    index,
+                    "Tab " + index,
+                    i == standardIndex,
+                    false,
+                    TriState.FALSE,
+                    fromMerge);
             index++;
         }
 

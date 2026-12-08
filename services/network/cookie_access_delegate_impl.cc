@@ -4,27 +4,16 @@
 
 #include "services/network/cookie_access_delegate_impl.h"
 
-#include <optional>
-#include <set>
-
-#include "base/containers/flat_map.h"
-#include "base/containers/flat_set.h"
-#include "net/base/schemeful_site.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_util.h"
-#include "net/first_party_sets/first_party_set_metadata.h"
-#include "net/first_party_sets/first_party_sets_cache_filter.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 
 namespace network {
 
 CookieAccessDelegateImpl::CookieAccessDelegateImpl(
     mojom::CookieAccessDelegateType type,
-    FirstPartySetsAccessDelegate* const first_party_sets_access_delegate,
     const CookieSettings* cookie_settings)
-    : type_(type),
-      cookie_settings_(cookie_settings),
-      first_party_sets_access_delegate_(first_party_sets_access_delegate) {
+    : type_(type), cookie_settings_(cookie_settings) {
   if (type == mojom::CookieAccessDelegateType::USE_CONTENT_SETTINGS) {
     DCHECK(cookie_settings);
   }
@@ -60,39 +49,13 @@ net::CookieScopeSemantics CookieAccessDelegateImpl::GetScopeSemantics(
 
 bool CookieAccessDelegateImpl::ShouldIgnoreSameSiteRestrictions(
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies) const {
+    const net::SiteForCookies& site_for_cookies,
+    const url::Origin& top_level_origin) const {
   if (cookie_settings_) {
-    return cookie_settings_->ShouldIgnoreSameSiteRestrictions(url,
-                                                              site_for_cookies);
+    return cookie_settings_->ShouldIgnoreSameSiteRestrictions(
+        url, site_for_cookies, top_level_origin);
   }
   return false;
-}
-
-std::optional<std::pair<net::FirstPartySetMetadata,
-                        net::FirstPartySetsCacheFilter::MatchInfo>>
-CookieAccessDelegateImpl::ComputeFirstPartySetMetadataMaybeAsync(
-    const net::SchemefulSite& site,
-    const net::SchemefulSite* top_frame_site,
-    base::OnceCallback<void(net::FirstPartySetMetadata,
-                            net::FirstPartySetsCacheFilter::MatchInfo)>
-        callback) const {
-  if (!first_party_sets_access_delegate_) {
-    return std::make_pair(net::FirstPartySetMetadata(),
-                          net::FirstPartySetsCacheFilter::MatchInfo());
-  }
-  return first_party_sets_access_delegate_->ComputeMetadata(
-      site, top_frame_site, std::move(callback));
-}
-
-std::optional<FirstPartySetsAccessDelegate::EntriesResult>
-CookieAccessDelegateImpl::FindFirstPartySetEntries(
-    const base::flat_set<net::SchemefulSite>& sites,
-    base::OnceCallback<void(FirstPartySetsAccessDelegate::EntriesResult)>
-        callback) const {
-  if (!first_party_sets_access_delegate_)
-    return FirstPartySetsAccessDelegate::EntriesResult();
-  return first_party_sets_access_delegate_->FindEntries(sites,
-                                                        std::move(callback));
 }
 
 }  // namespace network

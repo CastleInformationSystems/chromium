@@ -11,15 +11,15 @@
 #include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+#include "chrome/browser/ui/views/toolbar/pinned_action_test_accessor.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/media_router/browser/test/mock_media_router.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
-#include "ui/views/layout/animating_layout_manager_test_util.h"
 
 using media_router::MediaRoute;
 using testing::NiceMock;
@@ -36,7 +36,7 @@ class CastToolbarButtonControllerBrowserTest : public InProcessBrowserTest {
   void SetUpOnMainThread() override {
     router_ = std::make_unique<NiceMock<media_router::MockMediaRouter>>();
     controller_ = std::make_unique<CastToolbarButtonController>(
-        browser()->profile(), router_.get());
+        browser()->GetProfile(), router_.get());
 
     local_mirroring_route_ = MediaRoute("routeId1", mirroring_source_,
                                         "sinkId1", "description", true);
@@ -52,14 +52,8 @@ class CastToolbarButtonControllerBrowserTest : public InProcessBrowserTest {
   }
 
   bool IsIconShown() const {
-    views::test::WaitForAnimatingLayoutManager(
-        BrowserView::GetBrowserViewForBrowser(browser())
-            ->toolbar()
-            ->pinned_toolbar_actions_container());
-    auto* cast_button = BrowserView::GetBrowserViewForBrowser(browser())
-                            ->toolbar()
-                            ->GetCastButton();
-    return cast_button && cast_button->GetVisible();
+    PinnedActionTestAccessor::WaitForAnimation(browser());
+    return PinnedActionTestAccessor(browser(), kActionRouteMedia).GetVisible();
   }
 
   void UpdateRoutesAndExpectIconShown(
@@ -77,7 +71,7 @@ class CastToolbarButtonControllerBrowserTest : public InProcessBrowserTest {
   }
 
   void SetAlwaysShowActionPref(bool always_show) {
-    PinnedToolbarActionsModel::Get(browser()->profile())
+    PinnedToolbarActionsModel::Get(browser()->GetProfile())
         ->UpdatePinnedState(kActionRouteMedia, always_show);
   }
 

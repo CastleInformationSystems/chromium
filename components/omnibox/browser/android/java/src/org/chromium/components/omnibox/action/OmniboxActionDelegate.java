@@ -9,7 +9,7 @@ import android.content.Intent;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.settings.SettingsNavigation.SettingsFragment;
-import org.chromium.components.omnibox.AutocompleteInput;
+import org.chromium.components.omnibox.AutocompleteInput.SiteSearchData;
 import org.chromium.url.GURL;
 
 /** An interface for handling interactions for Omnibox Action Chips. */
@@ -55,6 +55,27 @@ public interface OmniboxActionDelegate {
      */
     boolean switchToTab(int tabId, GURL url);
 
-    /** Returns the AutocompleteInput instance that is currently live. */
-    @Nullable AutocompleteInput getAutocompleteInput();
+    /**
+     * Enters the keyword mode (Site Search) for the specified keyword.
+     *
+     * @param siteSearchData the site search data.
+     */
+    void setSiteSearchData(@Nullable SiteSearchData siteSearchData);
+
+    /**
+     * Triggered when the user taps the "Ask Google about this page" suggestion in the Omnibox. This
+     * starts the Lens Overlay experience for the current active tab.
+     */
+    void openLensOverlay();
+
+    /**
+     * Triggered when the user taps a contextual (zero-prefix) search suggestion whose takeover
+     * action fulfills the query with the current active tab attached as context (e.g. in the
+     * Contextual Tasks side panel on Desktop Android).
+     *
+     * @param url the search URL of the suggestion; its query text and params are used to build the
+     *     contextual request. Embedders that cannot fulfill the query contextually should load this
+     *     URL in the current tab.
+     */
+    void issueContextualSearchQuery(GURL url);
 }

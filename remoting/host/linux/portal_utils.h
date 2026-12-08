@@ -9,7 +9,7 @@
 
 #include "base/strings/stringprintf.h"
 #include "base/types/expected.h"
-#include "remoting/host/base/loggable.h"
+#include "remoting/base/loggable.h"
 #include "remoting/host/linux/gdbus_connection_ref.h"
 #include "remoting/host/linux/gvariant_ref.h"
 
@@ -19,6 +19,8 @@ inline constexpr char kPortalBusName[] = "org.freedesktop.portal.Desktop";
 
 inline constexpr gvariant::ObjectPathCStr kPortalObjectPath =
     "/org/freedesktop/portal/desktop";
+
+inline constexpr char kPortalApplicationId[] = "com.google.ChromeRemoteDesktop";
 
 // Generate a random token that is in the form of `${prefix}_${random_number}`.
 std::string GeneratePortalToken(std::string_view prefix);

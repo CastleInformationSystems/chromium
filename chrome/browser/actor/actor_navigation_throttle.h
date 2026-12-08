@@ -5,16 +5,21 @@
 #ifndef CHROME_BROWSER_ACTOR_ACTOR_NAVIGATION_THROTTLE_H_
 #define CHROME_BROWSER_ACTOR_ACTOR_NAVIGATION_THROTTLE_H_
 
+#include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/types/pass_key.h"
-#include "chrome/browser/actor/aggregated_journal.h"
 #include "chrome/browser/actor/site_policy.h"
-#include "chrome/common/actor/task_id.h"
-#include "chrome/common/actor_webui.mojom-forward.h"
+#include "components/actor/core/aggregated_journal.h"
+#include "components/actor/core/task_id.h"
 #include "content/public/browser/navigation_throttle.h"
+#include "url/gurl.h"
 
 namespace content {
 class NavigationThrottleRegistry;
+}
+
+namespace tabs {
+class TabInterface;
 }
 
 class Profile;
@@ -30,6 +35,29 @@ class ExecutionEngine;
 // intercepted here.
 class ActorNavigationThrottle : public content::NavigationThrottle {
  public:
+  class Delegate {
+   public:
+    // Callback invoked to confirm or cancel the deferred navigation.
+    // If the argument is `true`, the user accepted to navigate away, and the
+    // navigation will continue. The task will be canceled. If `false`,
+    // the navigation is canceled, and the task will continue running.
+    using NavigationConfirmedCallback = base::OnceCallback<void(bool)>;
+
+    virtual ~Delegate() = default;
+
+    // Called when a user initiated navigation is detected while a tab is under
+    // actor control to show a confirmation UI. If `MaybeDeferNavigation`
+    // returns `true` then the navigation to url will be deferred until
+    // `callback` is invoked.
+    virtual bool MaybeDeferNavigation(tabs::TabInterface* tab,
+                                      const GURL& url,
+                                      NavigationConfirmedCallback callback) = 0;
+
+    // Closes the confirmation pending on `tab`, if any. Called when a
+    // navigation that needs no confirmation replaces the deferred one.
+    virtual void CancelNavigationConfirmation(tabs::TabInterface* tab) {}
+  };
+
   static ActorNavigationThrottle CreateForTesting(
       content::NavigationThrottleRegistry& registry,
       const ActorTask& task);
@@ -49,6 +77,8 @@ class ActorNavigationThrottle : public content::NavigationThrottle {
       override;
   content::NavigationThrottle::ThrottleCheckResult WillProcessResponse()
       override;
+  content::NavigationThrottle::ThrottleCheckResult WillCommitWithoutUrlLoader()
+      override;
   const char* GetNameForLogging() override;
 
  private:
@@ -56,19 +86,27 @@ class ActorNavigationThrottle : public content::NavigationThrottle {
   content::NavigationThrottle::ThrottleCheckResult WillStartOrRedirectRequest(
       bool is_redirection);
 
-  void OnMayActOnUrlResult(
+  void OnIsAcceptableNavigationDestinationResult(
       std::unique_ptr<AggregatedJournal::PendingAsyncEntry> journal_entry,
       MayActOnUrlBlockReason block_reason);
 
-  // Adds to the journal and resumes/cancels the navigation if needed. Must not
+  // Adds to the journal and resumes/cancels the navigation as needed. Must not
   // be called for prerendered main frame navigations.
-  void OnNavigationConfirmationDecision(bool was_deferred, bool may_continue);
+  void OnNavigationConfirmationDecision(MayActOnUrlBlockReason block_reason);
+
+  // Decision handlers for navigation throttle outcomes.
+  void OnUserLeaveDialogDecision(bool may_continue);
 
   Profile* GetProfile();
   AggregatedJournal& GetJournal();
 
   TaskId task_id_;
   base::WeakPtr<ExecutionEngine> execution_engine_;
+
+  // This flag is set to true when the user confirms navigation away from the
+  // current page. It's used to prevent the throttle from deferring the
+  // navigation again.
+  bool was_user_confirmed_leave_ = false;
 
   base::WeakPtrFactory<ActorNavigationThrottle> weak_factory_{this};
 };

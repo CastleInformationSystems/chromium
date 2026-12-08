@@ -6,16 +6,12 @@
 
 #include <cstddef>
 #include <optional>
-#include <tuple>
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
@@ -228,7 +224,7 @@ bool CronetBidirectionalStreamAdapter::WritevData(
       new PendingWriteData(env, jbyte_buffers, jbyte_buffers_pos,
                            jbyte_buffers_limit, jend_of_stream));
   for (size_t i = 0; i < buffers_array_size; ++i) {
-    auto jbuffer = ScopedJavaLocalRef<jobject>::Adopt(
+    auto jbuffer = jni_zero::AdoptRef(
         env, env->GetObjectArrayElement(
                  pending_write_data->jwrite_buffer_list.obj(), i));
     void* data = env->GetDirectBufferAddress(jbuffer.obj());
@@ -241,7 +237,8 @@ bool CronetBidirectionalStreamAdapter::WritevData(
     env->GetIntArrayRegion(pending_write_data->jwrite_buffer_limit_list.obj(),
                            i, 1, &limit);
     auto write_buffer = base::MakeRefCounted<net::WrappedIOBuffer>(
-        base::span(static_cast<char*>(data), base::checked_cast<size_t>(limit))
+        UNSAFE_TODO(base::span(static_cast<char*>(data),
+                               base::checked_cast<size_t>(limit)))
             .subspan(base::checked_cast<size_t>(pos)));
     pending_write_data->write_buffer_list.push_back(write_buffer);
     pending_write_data->write_buffer_len_list.push_back(write_buffer->size());
@@ -372,17 +369,22 @@ void CronetBidirectionalStreamAdapter::StartOnNetworkThread(
           ->bidi_stream_detect_broken_connection();
   request_info->heartbeat_interval =
       context_->cronet_url_request_context()->heartbeat_interval();
+
+  net::URLRequestContext* url_request_context;
+  if (CronetContext::use_multi_network_v2()) {
+    url_request_context = context_->GetURLRequestContext();
+    request_info->target_network = network_;
+  } else {
+    url_request_context = context_->GetURLRequestContext(network_);
+  }
+
   request_info->extra_headers.SetHeaderIfMissing(
       net::HttpRequestHeaders::kUserAgent,
-      context_->GetURLRequestContext(network_)
-          ->http_user_agent_settings()
-          ->GetUserAgent());
-  bidi_stream_.reset(
-      new net::BidirectionalStream(std::move(request_info),
-                                   context_->GetURLRequestContext(network_)
-                                       ->http_transaction_factory()
-                                       ->GetSession(),
-                                   send_request_headers_automatically_, this));
+      url_request_context->http_user_agent_settings()->GetUserAgent());
+  bidi_stream_.reset(new net::BidirectionalStream(
+      std::move(request_info),
+      url_request_context->http_transaction_factory()->GetSession(),
+      send_request_headers_automatically_, this));
 }
 
 void CronetBidirectionalStreamAdapter::SendRequestHeadersOnNetworkThread() {

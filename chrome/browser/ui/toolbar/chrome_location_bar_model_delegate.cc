@@ -6,7 +6,6 @@
 
 #include "base/check.h"
 #include "base/feature_list.h"
-#include "base/metrics/histogram_macros.h"
 #include "build/build_config.h"
 #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
@@ -15,6 +14,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/ui/login/login_tab_helper.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
@@ -30,7 +30,6 @@
 #include "components/safe_browsing/core/common/features.h"
 #include "components/search/ntp_features.h"
 #include "components/security_interstitials/content/security_interstitial_tab_helper.h"
-#include "components/security_state/content/security_state_tab_helper.h"
 #include "components/security_state/core/security_state.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -38,9 +37,11 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
 #include "extensions/common/constants.h"
+#include "ui/base/ui_base_features.h"
 #include "url/gurl.h"
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/extensions/extension_ui_util.h"
 #include "components/omnibox/browser/vector_icons.h"  // nogncheck
 #include "components/vector_icons/vector_icons.h"     // nogncheck
 #endif
@@ -69,7 +70,7 @@ ChromeLocationBarModelDelegate::FormattedStringWithEquivalentMeaning(
 }
 
 bool ChromeLocationBarModelDelegate::GetURL(GURL* url) const {
-  DCHECK(url);
+  CHECK(url, base::NotFatalUntil::M162);
   content::NavigationEntry* entry = GetNavigationEntry();
   if (!entry || entry->IsInitialEntry()) {
     return false;
@@ -121,16 +122,19 @@ bool ChromeLocationBarModelDelegate::ShouldDisplayURL() const {
   }
 
   const auto is_ntp = [](const GURL& url) {
-    return (url.SchemeIs(content::kChromeUIScheme) &&
-            url.GetHost() == chrome::kChromeUINewTabHost) ||
-           url.spec() == chrome::kChromeUISplitViewNewTabPageURL;
+    return search::IsNewTabOrigin(url) || search::IsSplitViewNewTabPage(url);
   };
 
   GURL url = entry->GetURL();
-  if (is_ntp(entry->GetVirtualURL()) || is_ntp(url) ||
-      IsContextualTasksPage()) {
+  if (is_ntp(entry->GetVirtualURL()) || is_ntp(url)) {
     return false;
   }
+
+#if !BUILDFLAG(IS_ANDROID)
+  if (IsContextualTasksPage()) {
+    return false;
+  }
+#endif
 
   Profile* profile = GetProfile();
   return !profile || !search::IsInstantNTPURL(url, profile);
@@ -144,8 +148,7 @@ security_state::SecurityLevel ChromeLocationBarModelDelegate::GetSecurityLevel()
   if (!web_contents) {
     return security_state::NONE;
   }
-  auto* helper = SecurityStateTabHelper::FromWebContents(web_contents);
-  return helper->GetSecurityLevel();
+  return chrome_security_state::GetSecurityLevel(web_contents);
 }
 
 net::CertStatus ChromeLocationBarModelDelegate::GetCertStatus() const {
@@ -155,8 +158,8 @@ net::CertStatus ChromeLocationBarModelDelegate::GetCertStatus() const {
   if (!web_contents) {
     return 0;
   }
-  auto* helper = SecurityStateTabHelper::FromWebContents(web_contents);
-  return helper->GetVisibleSecurityState()->cert_status;
+  return chrome_security_state::GetVisibleSecurityState(web_contents)
+      ->cert_status;
 }
 
 std::unique_ptr<security_state::VisibleSecurityState>
@@ -167,8 +170,7 @@ ChromeLocationBarModelDelegate::GetVisibleSecurityState() const {
   if (!web_contents) {
     return std::make_unique<security_state::VisibleSecurityState>();
   }
-  auto* helper = SecurityStateTabHelper::FromWebContents(web_contents);
-  return helper->GetVisibleSecurityState();
+  return chrome_security_state::GetVisibleSecurityState(web_contents);
 }
 
 scoped_refptr<net::X509Certificate>
@@ -191,11 +193,20 @@ const gfx::VectorIcon* ChromeLocationBarModelDelegate::GetVectorIconOverride()
   }
 
   if (url.SchemeIs(content::kChromeUIScheme)) {
-    return &omnibox::kProductChromeRefreshIcon;
+    return &(features::IsRoundedIconsEnabled()
+                 ? omnibox::kChromeProductIcon
+                 : omnibox::kProductChromeRefreshOldIcon);
   }
 
-  if (url.SchemeIs(extensions::kExtensionScheme)) {
-    return &vector_icons::kExtensionChromeRefreshIcon;
+  // If there is no active WebContents (which can happen during toolbar
+  // initialization), no extension chip is shown.
+  content::WebContents* web_contents = GetActiveWebContents();
+  if (web_contents &&
+      !extensions::ui_util::GetEnabledExtensionNameForUrl(url, *web_contents)
+           .empty()) {
+    return &(features::IsRoundedIconsEnabled()
+                 ? vector_icons::kChromeExtensionIcon
+                 : vector_icons::kExtensionChromeRefreshOldIcon);
   }
 #endif
 
@@ -228,13 +239,11 @@ bool ChromeLocationBarModelDelegate::IsNewTabPage() const {
     return false;
   }
 
-  GURL ntp_url(chrome::kChromeUINewTabPageURL);
-  return ntp_url.scheme() == entry->GetURL().scheme() &&
-         ntp_url.host() == entry->GetURL().host();
+  return search::IsNewTabPageOrigin(entry->GetURL());
 }
 
 bool ChromeLocationBarModelDelegate::IsNewTabPageURL(const GURL& url) const {
-  return url.spec() == chrome::kChromeUINewTabURL;
+  return search::IsNewTabOrigin(url);
 }
 
 bool ChromeLocationBarModelDelegate::IsHomePage(const GURL& url) const {

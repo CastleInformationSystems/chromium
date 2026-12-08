@@ -8,6 +8,7 @@
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial.h"
+#include "base/strings/string_util.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_command_line.h"
@@ -19,6 +20,7 @@
 #include "components/variations/client_filterable_state.h"
 #include "components/variations/entropy_provider.h"
 #include "components/variations/fuzzers/create_trials_from_seed_test_case.pb.h"
+#include "components/variations/fuzzers/create_trials_from_seed_test_case_fuzzable.pb.h"
 #include "components/variations/proto/study.pb.h"
 #include "components/variations/service/limited_entropy_randomization.h"
 #include "components/variations/variations_layers.h"
@@ -47,6 +49,10 @@ std::unique_ptr<ClientFilterableState> CreateClientFilterableState(
       base::BindLambdaForTesting([spec]() {
         return base::flat_set<uint64_t>(spec.google_groups().begin(),
                                         spec.google_groups().end());
+      }),
+      base::BindLambdaForTesting([spec]() {
+        return base::flat_set<std::string>(spec.enterprise_groups().begin(),
+                                           spec.enterprise_groups().end());
       }));
 
   if (spec.has_locale()) {
@@ -150,6 +156,21 @@ void CreateTrialsFromSeedFuzzer(
       test_case.has_entropy()
           ? test_case.entropy()
           : variations::CreateTrialsFromSeedTestCase::EntropyValues();
+  // `CreateTrialsFromSeedTestCase` is a proto2 message, so its `string` fields
+  // are not validated to be UTF-8 when parsed. `PrefService::SetString()`
+  // constructs a `base::Value`, which `DCHECK`s
+  // `base::IsStringUTF8AllowingNoncharacters()`. In production, `Local State`
+  // prefs are loaded from disk via `JsonPrefStore` (`base::JSONReader`), which
+  // enforces this exact UTF-8 invariant (failing to parse the JSON file on
+  // invalid UTF-8 while allowing valid non-ASCII UTF-8 strings into
+  // `PrefService`). Using `base::IsStringUTF8AllowingNoncharacters()` here
+  // mimics that production boundary while still allowing `MetricsStateManager`
+  // and `EntropyState` to be fuzzed against valid non-ASCII UTF-8 strings.
+  if (!base::IsStringUTF8AllowingNoncharacters(entropy_values.client_id()) ||
+      !base::IsStringUTF8AllowingNoncharacters(
+          entropy_values.limited_entropy_randomization_source())) {
+    return;
+  }
   auto state_manager = CreateMetricsStateManagerForFuzzer(
       entropy_values, pref_service, enabled_state_provider);
   auto entropy_providers = state_manager->CreateEntropyProviders(
@@ -181,9 +202,14 @@ void CreateTrialsFromSeedFuzzer(
 
 }  // namespace
 
-DEFINE_PROTO_FUZZER(const variations::CreateTrialsFromSeedTestCase& test_case) {
+DEFINE_PROTO_FUZZER(
+    const fuzzable::variations::CreateTrialsFromSeedTestCase& test_case) {
+  variations::CreateTrialsFromSeedTestCase lite_test_case;
+  if (!lite_test_case.ParseFromString(test_case.SerializeAsString())) {
+    return;
+  }
   static Environment env;
-  CreateTrialsFromSeedFuzzer(test_case, &env.pref_service,
+  CreateTrialsFromSeedFuzzer(lite_test_case, &env.pref_service,
                              &env.enabled_state_provider);
 }
 

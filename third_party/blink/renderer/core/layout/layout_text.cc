@@ -47,7 +47,6 @@
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/layout/geometry/logical_rect.h"
 #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
-#include "third_party/blink/renderer/core/layout/inline/abstract_inline_text_box.h"
 #include "third_party/blink/renderer/core/layout/inline/fragment_item.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_item_span.h"
@@ -60,7 +59,6 @@
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_inline_text.h"
-#include "third_party/blink/renderer/core/layout/text_autosizer.h"
 #include "third_party/blink/renderer/core/paint/object_paint_invalidator.h"
 #include "third_party/blink/renderer/platform/fonts/character_range.h"
 #include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
@@ -156,15 +154,12 @@ class SelectionDisplayItemClient
 };
 
 using SelectionDisplayItemClientMap =
-    HeapHashMap<WeakMember<const LayoutText>,
-                Member<SelectionDisplayItemClient>>;
+    GCedHeapHashMap<WeakMember<const LayoutText>,
+                    Member<SelectionDisplayItemClient>>;
 SelectionDisplayItemClientMap& GetSelectionDisplayItemClientMap() {
-  using SelectionDisplayItemClientMapHolder =
-      DisallowNewWrapper<SelectionDisplayItemClientMap>;
-  DEFINE_STATIC_LOCAL(
-      Persistent<SelectionDisplayItemClientMapHolder>, holder,
-      (MakeGarbageCollected<SelectionDisplayItemClientMapHolder>()));
-  return holder->Value();
+  DEFINE_STATIC_LOCAL(Persistent<SelectionDisplayItemClientMap>, holder,
+                      (MakeGarbageCollected<SelectionDisplayItemClientMap>()));
+  return *holder;
 }
 
 }  // anonymous namespace
@@ -174,7 +169,6 @@ LayoutText::LayoutText(Node* node, String str)
       valid_ng_items_(false),
       has_bidi_control_items_(false),
       is_text_fragment_(false),
-      has_abstract_inline_text_box_(false),
       text_(std::move(str)) {
   DCHECK(text_);
   DCHECK(!node || !node->IsDocumentNode());
@@ -188,10 +182,10 @@ void LayoutText::Trace(Visitor* visitor) const {
   LayoutObject::Trace(visitor);
 }
 
-LayoutText* LayoutText::CreateEmptyAnonymous(Document& doc,
-                                             const ComputedStyle* style) {
+LayoutText* LayoutText::CreateEmptyAnonymous(Document& document,
+                                             const ComputedStyle& style) {
   auto* text = MakeGarbageCollected<LayoutText>(nullptr, StringImpl::empty_);
-  text->SetDocumentForAnonymous(&doc);
+  text->SetDocumentForAnonymous(document);
   text->SetStyle(style);
   return text;
 }
@@ -201,25 +195,10 @@ bool LayoutText::IsWordBreak() const {
   return false;
 }
 
-void LayoutText::StyleWillChange(StyleDifference diff,
-                                 const ComputedStyle& new_style,
-                                 StyleChangeContext& style_change_context) {
-  NOT_DESTROYED();
-
-  if (const ComputedStyle* current_style = Style()) {
-    // Process accessibility for style changes that affect text.
-    if (current_style->Visibility() != new_style.Visibility() ||
-        current_style->IsInert() != new_style.IsInert()) {
-      if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
-        cache->StyleChanged(this, /*visibility_or_inertness_changed*/ true);
-      }
-    }
-  }
-}
-
 void LayoutText::StyleDidChange(
     StyleDifference diff,
     const ComputedStyle* old_style,
+    const ComputedStyle& new_style,
     const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
   // There is no need to ever schedule paint invalidations from a style change
@@ -230,8 +209,6 @@ void LayoutText::StyleDidChange(
     SetNeedsLayoutAndIntrinsicWidthsRecalc(
         layout_invalidation_reason::kStyleChange);
   }
-
-  const ComputedStyle& new_style = StyleRef();
   ETextTransform old_transform =
       old_style ? old_style->TextTransform() : ETextTransform::kNone;
   ETextSecurity old_security =
@@ -250,36 +227,25 @@ void LayoutText::StyleDidChange(
     new_style.GetFont()->WillUseFontData(TransformedText());
   }
 
-  TextAutosizer* text_autosizer = GetDocument().GetTextAutosizer();
-  if (!old_style && text_autosizer)
-    text_autosizer->Record(this);
-
   if (diff.needs_reshape) {
     valid_ng_items_ = false;
     SetNeedsCollectInlines();
   }
 
-  SetHorizontalWritingMode(new_style.IsHorizontalWritingMode());
-}
-
-void LayoutText::RemoveAndDestroyTextBoxes() {
-  NOT_DESTROYED();
-
-  if (FirstInlineFragmentItemIndex()) {
-    DetachAxHooksIfNeeded();
-    FragmentItems::LayoutObjectWillBeDestroyed(*this);
-    ClearFirstInlineFragmentItemIndex();
+  if (diff.ax_visibility_or_inert_changed) {
+    if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
+      cache->StyleChanged(this, /*visibility_or_inertness_changed*/ true);
+    }
   }
-  DeleteTextBoxes();
+
+  SetIsHorizontalWritingMode(new_style.IsHorizontalWritingMode());
 }
 
-void LayoutText::WillBeDestroyed() {
+void LayoutText::WillBeDestroyed(const ComputedStyle* style) {
   NOT_DESTROYED();
 
   if (SecureTextTimer* timer = GetSecureTextTimers().Take(this))
     timer->Stop();
-
-  GetSelectionDisplayItemClientMap().erase(this);
 
   if (node_id_ != kInvalidDOMNodeId) {
     if (auto* manager = GetOrResetContentCaptureManager())
@@ -287,7 +253,10 @@ void LayoutText::WillBeDestroyed() {
     node_id_ = kInvalidDOMNodeId;
   }
 
-  RemoveAndDestroyTextBoxes();
+  if (FirstInlineFragmentItemIndex()) {
+    FragmentItems::LayoutObjectWillBeDestroyed(*this);
+    ClearFirstInlineFragmentItemIndex();
+  }
 
   valid_ng_items_ = false;
 
@@ -301,28 +270,10 @@ void LayoutText::WillBeDestroyed() {
 #endif
 }
 
-void LayoutText::DeleteTextBoxes() {
+void LayoutText::ClearAccessibilityCacheIfNeeded() {
   NOT_DESTROYED();
-  DetachAxHooksIfNeeded();
-}
+  DCHECK(IsInLayoutNGInlineFormattingContext());
 
-void LayoutText::DetachAxHooks() {
-  NOT_DESTROYED();
-  // TODO(layout-dev): Because We should call |WillDestroy()| once for
-  // associated fragments, when you reuse fragments, you should construct
-  // AbstractInlineTextBox for them.
-  DCHECK(has_abstract_inline_text_box_);
-  has_abstract_inline_text_box_ = false;
-  // TODO(yosin): Make sure we call this function within valid containg block
-  // of |this|.
-  InlineCursor cursor;
-  for (cursor.MoveTo(*this); cursor; cursor.MoveToNextForSameLayoutObject()) {
-    AbstractInlineTextBox::WillDestroy(cursor);
-  }
-}
-
-void LayoutText::ClearBlockFlowCachedData() {
-  NOT_DESTROYED();
   if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
     cache->ClearBlockFlowCachedData(this);
     cache->InlineTextBoxesUpdated(this);
@@ -332,20 +283,18 @@ void LayoutText::ClearBlockFlowCachedData() {
 void LayoutText::ClearFirstInlineFragmentItemIndex() {
   NOT_DESTROYED();
   CHECK(IsInLayoutNGInlineFormattingContext()) << *this;
-  DetachAxHooksIfNeeded();
+  ClearAccessibilityCacheIfNeeded();
   first_fragment_item_index_ = 0u;
 }
 
 void LayoutText::SetFirstInlineFragmentItemIndex(wtf_size_t index) {
   NOT_DESTROYED();
   CHECK(IsInLayoutNGInlineFormattingContext());
-  // TODO(yosin): Call |AbstractInlineTextBox::WillDestroy()|.
   DCHECK_NE(index, 0u);
-  DetachAxHooksIfNeeded();
-  // Changing the first fragment item index causes
-  // LayoutText::FirstAbstractInlineTextBox to return a box,
-  // so notify the AX object for this LayoutText that it might need to
-  // recompute its text child.
+  ClearAccessibilityCacheIfNeeded();
+  // Changing the first fragment item index means this `LayoutText` now has an
+  // inline fragment item, so notify the AX object for this `LayoutText` that
+  // it might need to recompute its text child.
   if (index > 0 && first_fragment_item_index_ == 0) {
     if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
       cache->TextChanged(this);
@@ -356,14 +305,9 @@ void LayoutText::SetFirstInlineFragmentItemIndex(wtf_size_t index) {
 
 void LayoutText::InLayoutNGInlineFormattingContextWillChange(bool new_value) {
   NOT_DESTROYED();
-  if (IsInLayoutNGInlineFormattingContext())
+  if (IsInLayoutNGInlineFormattingContext()) {
     ClearFirstInlineFragmentItemIndex();
-  else
-    DeleteTextBoxes();
-
-  // Because there are no inline boxes associated to this text, we should not
-  // have abstract inline text boxes too.
-  DCHECK(!has_abstract_inline_text_box_);
+  }
 }
 
 Vector<LayoutText::TextBoxInfo> LayoutText::GetTextBoxInfo() const {
@@ -373,16 +317,16 @@ Vector<LayoutText::TextBoxInfo> LayoutText::GetTextBoxInfo() const {
 
   Vector<TextBoxInfo> results;
   if (const OffsetMapping* mapping = GetOffsetMapping()) {
-    bool in_hidden_for_paint = false;
+    bool is_hidden_due_to_layout = false;
     InlineCursor cursor;
     cursor.MoveTo(*this);
     for (; cursor; cursor.MoveToNextForSameLayoutObject()) {
       // TODO(yosin): We should introduce |FragmentItem::IsTruncated()| to
-      // skip them instead of using |IsHiddenForPaint()| with ordering of
+      // skip them instead of using |IsHiddenDueToLayout()| with ordering of
       // fragments.
-      if (cursor.Current().IsHiddenForPaint()) {
-        in_hidden_for_paint = true;
-      } else if (in_hidden_for_paint) {
+      if (cursor.Current().IsHiddenDueToLayout()) {
+        is_hidden_due_to_layout = true;
+      } else if (is_hidden_due_to_layout) {
         // Because of we finished original fragments (not painted), we should
         // ignore truncated fragments (actually painted).
         break;
@@ -487,14 +431,13 @@ String LayoutText::PlainText() const {
     // Append a trailing space of the last |text_box| if it was collapsed.
     const unsigned end_offset = text_box.dom_start_offset + text_box.dom_length;
     if (last_end_offset && text_box.dom_start_offset > last_end_offset &&
-        !IsASCIISpace(text_[end_offset - 1])) {
+        !IsAsciiSpace(text_[end_offset - 1])) {
       plain_text_builder.Append(uchar::kSpace);
     }
     last_end_offset = end_offset;
 
-    String text =
-        text_.Substring(text_box.dom_start_offset, text_box.dom_length)
-            .SimplifyWhiteSpace(kDoNotStripWhiteSpace);
+    String text = text_.substr(text_box.dom_start_offset, text_box.dom_length)
+                      .SimplifyWhiteSpace(kDoNotStripWhiteSpace);
     plain_text_builder.Append(text);
   }
   return plain_text_builder.ToString();
@@ -510,8 +453,9 @@ void LayoutText::CollectLineBoxRects(const PhysicalRectCollector& yield,
     for (; cursor; cursor.MoveToNextForSameLayoutObject()) {
       if (option != ClippingOption::kNoClipping) [[unlikely]] {
         DCHECK_EQ(option, ClippingOption::kClipToEllipsis);
-        if (cursor.Current().IsHiddenForPaint())
+        if (cursor.Current().IsHiddenDueToLayout()) {
           continue;
+        }
       }
       yield(cursor.Current().RectInContainerFragment());
     }
@@ -521,7 +465,8 @@ void LayoutText::CollectLineBoxRects(const PhysicalRectCollector& yield,
 
 void LayoutText::QuadsInAncestorInternal(Vector<gfx::QuadF>& quads,
                                          const LayoutBoxModelObject* ancestor,
-                                         MapCoordinatesFlags mode) const {
+                                         MapCoordinatesFlags mode,
+                                         BoxQuadType) const {
   NOT_DESTROYED();
   CollectLineBoxRects([this, &quads, ancestor, mode](const PhysicalRect& r) {
     quads.push_back(LocalRectToAncestorQuad(r, ancestor, mode));
@@ -697,8 +642,9 @@ PositionWithAffinity LayoutText::PositionForPoint(
     DCHECK(containing_block_flow);
     PhysicalOffset point_in_contents = point;
     if (containing_block_flow->IsScrollContainer()) {
-      point_in_contents += PhysicalOffset(
-          containing_block_flow->PixelSnappedScrolledContentOffset());
+      point_in_contents +=
+          PhysicalOffset(containing_block_flow->GetScrollableArea()
+                             ->PixelSnappedScrollOffset());
     }
     const auto* const text_combine = DynamicTo<LayoutTextCombine>(Parent());
     const PhysicalBoxFragment* container_fragment = nullptr;
@@ -743,7 +689,7 @@ bool LayoutText::IsAllCollapsibleWhitespace() const {
     return true;
   }
 
-  const ComputedStyle& style = StyleRef();
+  const ComputedStyle& style = Style();
   return VisitCharacters(text_, [&style](auto chars) {
     return std::ranges::all_of(
         chars, [&style](auto ch) { return style.IsCollapsibleWhiteSpace(ch); });
@@ -757,7 +703,7 @@ UChar32 LayoutText::FirstCharacterAfterWhitespaceCollapsing() const {
     cursor.MoveTo(*this);
     if (cursor) {
       const StringView text = cursor.Current().Text(cursor);
-      return text.length() ? text.CodepointAt(0) : 0;
+      return text.length() ? text.CodePointAt(0) : 0;
     }
   }
   return 0;
@@ -770,7 +716,7 @@ UChar32 LayoutText::LastCharacterAfterWhitespaceCollapsing() const {
     cursor.MoveTo(*this);
     if (cursor) {
       const StringView text = cursor.Current().Text(cursor);
-      return text.length() ? text.CodepointAt(text.length() - 1) : 0;
+      return text.length() ? text.CodePointAt(text.length() - 1) : 0;
     }
   }
   return 0;
@@ -803,22 +749,22 @@ void LayoutText::LogicalStartingPointAndHeight(
       return;
     PhysicalOffset physical_offset =
         cursor.Current().OffsetInContainerFragment();
-    if (StyleRef().GetWritingDirection().IsHorizontalLtr()) {
+    if (Style().GetWritingDirection().IsHorizontalLtr()) {
       cursor.MoveToLastForSameLayoutObject();
       logical_height = cursor.Current().RectInContainerFragment().Bottom() -
                        physical_offset.top;
       logical_starting_point = {physical_offset.left, physical_offset.top};
       return;
     }
-    PhysicalSize outer_size = ContainingBlock()->StitchedSize();
+    PhysicalSize outer_size = ContainingBox()->StitchedSize();
     logical_starting_point =
-        WritingModeConverter(StyleRef().GetWritingDirection(), outer_size)
+        WritingModeConverter(Style().GetWritingDirection(), outer_size)
             .ToLogical(physical_offset, cursor.Current().Size());
     cursor.MoveToLastForSameLayoutObject();
     PhysicalRect last_physical_rect =
         cursor.Current().RectInContainerFragment();
     LogicalOffset logical_ending_point =
-        WritingModeConverter(StyleRef().GetWritingDirection(), outer_size)
+        WritingModeConverter(Style().GetWritingDirection(), outer_size)
             .ToLogical(last_physical_rect)
             .EndOffset();
     logical_height =
@@ -871,7 +817,7 @@ static inline bool IsInlineFlowOrEmptyText(const LayoutObject* o) {
   return To<LayoutText>(o)->HasEmptyText();
 }
 
-UChar LayoutText::PreviousCharacter() const {
+UChar32 LayoutText::PreviousCharacter() const {
   NOT_DESTROYED();
   // find previous text layoutObject if one exists
   const LayoutObject* previous_text = PreviousInPreOrder();
@@ -883,11 +829,19 @@ UChar LayoutText::PreviousCharacter() const {
       break;
     }
   }
-  UChar prev = uchar::kSpace;
+  UChar32 prev = uchar::kSpace;
   if (previous_text && previous_text->IsText()) {
     if (const String& previous_string =
             To<LayoutText>(previous_text)->TransformedText()) {
-      prev = previous_string[previous_string.length() - 1];
+      if (RuntimeEnabledFeatures::
+              CapitalizeAfterSupplementaryCharacterFixEnabled()) {
+        if (!previous_string.empty()) {
+          wtf_size_t offset = previous_string.length();
+          prev = previous_string.CodePointAtAndPrevious(0, offset);
+        }
+      } else {
+        prev = previous_string[previous_string.length() - 1];
+      }
     }
   }
   return prev;
@@ -905,35 +859,34 @@ void LayoutText::SetTextInternal(String text) {
 String LayoutText::TransformAndSecureText(const String& original,
                                           TextOffsetMap& offset_map) const {
   NOT_DESTROYED();
-  if (const ComputedStyle* style = Style()) {
-    String transformed =
-        style->ApplyTextTransform(original, PreviousCharacter(), &offset_map);
 
-    UChar mask = 0;
-    // We use the same characters here as for list markers.
-    // See CollectUACounterStyleRules() in ua_counter_style_map.cc.
-    switch (style->TextSecurity()) {
-      case ETextSecurity::kNone:
-        return transformed;
-      case ETextSecurity::kCircle:
-        mask = uchar::kWhiteBullet;
-        break;
-      case ETextSecurity::kDisc:
-        mask = uchar::kBullet;
-        break;
-      case ETextSecurity::kSquare:
-        mask = uchar::kBlackSquare;
-        break;
-    }
-    auto [masked, secure_map] = SecureText(transformed, mask);
-    if (!secure_map.IsEmpty()) {
-      offset_map =
-          TextOffsetMap(original.length(), offset_map, transformed.length(),
-                        secure_map, masked.length());
-    }
-    return masked;
+  const ComputedStyle& style = Style();
+  String transformed =
+      style.ApplyTextTransform(original, PreviousCharacter(), &offset_map);
+
+  UChar mask = 0;
+  // We use the same characters here as for list markers.
+  // See CollectUACounterStyleRules() in ua_counter_style_map.cc.
+  switch (style.TextSecurity()) {
+    case ETextSecurity::kNone:
+      return transformed;
+    case ETextSecurity::kCircle:
+      mask = uchar::kWhiteBullet;
+      break;
+    case ETextSecurity::kDisc:
+      mask = uchar::kBullet;
+      break;
+    case ETextSecurity::kSquare:
+      mask = uchar::kBlackSquare;
+      break;
   }
-  return original;
+  auto [masked, secure_map] = SecureText(transformed, mask);
+  if (!secure_map.IsEmpty()) {
+    offset_map =
+        TextOffsetMap(original.length(), offset_map, transformed.length(),
+                      secure_map, masked.length());
+  }
+  return masked;
 }
 
 std::pair<String, TextOffsetMap> LayoutText::SecureText(const String& plain,
@@ -941,6 +894,17 @@ std::pair<String, TextOffsetMap> LayoutText::SecureText(const String& plain,
   NOT_DESTROYED();
   if (!plain.length()) {
     return std::make_pair(plain, TextOffsetMap());
+  }
+
+  if (Node* node = GetNode()) {
+    auto ancestors = FlatTreeTraversal::InclusiveAncestorsOf(*node);
+    auto it = std::ranges::find_if(ancestors, [](Node& n) {
+      return n.IsElementNode() && !n.IsInUserAgentShadowRoot();
+    });
+
+    if (it != ancestors.end()) {
+      To<Element>(*it).SetHasBeenHeuristicCustomPasswordCSS();
+    }
   }
 
   int last_typed_character_offset_to_reveal = -1;
@@ -1071,10 +1035,6 @@ void LayoutText::TextDidChangeWithoutInvalidation() {
   if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache())
     cache->TextChanged(this);
 
-  TextAutosizer* text_autosizer = GetDocument().GetTextAutosizer();
-  if (text_autosizer)
-    text_autosizer->Record(this);
-
   if (HasNodeId()) {
     if (auto* content_capture_manager = GetOrResetContentCaptureManager())
       content_capture_manager->OnNodeTextChanged(*GetNode());
@@ -1133,8 +1093,9 @@ PhysicalRect LayoutText::LocalSelectionVisualRect() const {
     PhysicalRect rect;
     InlineCursor cursor(*FragmentItemsContainer());
     for (cursor.MoveTo(*this); cursor; cursor.MoveToNextForSameLayoutObject()) {
-      if (cursor.Current().IsHiddenForPaint())
+      if (cursor.Current().IsHiddenDueToLayout()) {
         continue;
+      }
       const LayoutSelectionStatus status =
           frame_selection.ComputeLayoutSelectionStatus(cursor);
       if (status.start == status.end)
@@ -1190,8 +1151,9 @@ Position LayoutText::PositionForCaretOffset(unsigned offset) const {
   // TODO(layout-dev): Support offset change due to text-transform.
 #if DCHECK_IS_ON()
   // Ensures that the clamping hack kicks in only with text-transform.
-  if (StyleRef().TextTransform() == ETextTransform::kNone)
+  if (Style().TextTransform() == ETextTransform::kNone) {
     DCHECK_LE(offset, text_node->length());
+  }
 #endif
   const unsigned clamped_offset = std::min(offset, text_node->length());
   return Position(node, clamped_offset);
@@ -1214,13 +1176,11 @@ std::optional<unsigned> LayoutText::CaretOffsetForPosition(
   if (position.IsAfterAnchor())
     return OriginalTextLength();
   DCHECK(position.IsOffsetInAnchor()) << position;
-  DCHECK_LE(position.OffsetInContainerNode(),
-            static_cast<int>(OriginalTextLength()))
-      << position;
+  DCHECK_LE(position.OffsetInContainerNode(), OriginalTextLength()) << position;
   return position.OffsetInContainerNode();
 }
 
-int LayoutText::CaretMinOffset() const {
+wtf_size_t LayoutText::CaretMinOffset() const {
   NOT_DESTROYED();
   DCHECK(!GetDocument().NeedsLayoutTreeUpdate());
 
@@ -1240,7 +1200,7 @@ int LayoutText::CaretMinOffset() const {
   return 0;
 }
 
-int LayoutText::CaretMaxOffset() const {
+wtf_size_t LayoutText::CaretMaxOffset() const {
   NOT_DESTROYED();
   DCHECK(!GetDocument().NeedsLayoutTreeUpdate());
 
@@ -1375,14 +1335,6 @@ void LayoutText::MomentarilyRevealLastTypedCharacter(
   secure_text_timer->RestartWithNewText(last_typed_character_offset);
 }
 
-AbstractInlineTextBox* LayoutText::FirstAbstractInlineTextBox() {
-  NOT_DESTROYED();
-  DCHECK(IsInLayoutNGInlineFormattingContext());
-  InlineCursor cursor;
-  cursor.MoveTo(*this);
-  return AbstractInlineTextBox::GetOrCreate(cursor);
-}
-
 void LayoutText::InvalidatePaint(const PaintInvalidatorContext& context) const {
   NOT_DESTROYED();
   if (ShouldInvalidateSelection() && !IsSelected())
@@ -1422,14 +1374,16 @@ const DisplayItemClient* LayoutText::GetSelectionDisplayItemClient() const {
       [[unlikely]] {
     return text_combine;
   }
-  if (!IsSelected())
+  if (!IsSelected()) {
     return nullptr;
-  auto it = GetSelectionDisplayItemClientMap().find(this);
-  if (it != GetSelectionDisplayItemClientMap().end())
-    return &*it->value;
-  return GetSelectionDisplayItemClientMap()
-      .insert(this, MakeGarbageCollected<SelectionDisplayItemClient>())
-      .stored_value->value.Get();
+  }
+
+  auto result = GetSelectionDisplayItemClientMap().insert(this, nullptr);
+  if (result.is_new_entry) {
+    result.stored_value->value =
+        MakeGarbageCollected<SelectionDisplayItemClient>();
+  }
+  return result.stored_value->value.Get();
 }
 
 PhysicalRect LayoutText::DebugRect() const {
@@ -1495,15 +1449,12 @@ const InlineItemSpan& LayoutText::InlineItems() const {
 
 #if DCHECK_IS_ON()
 void LayoutText::RecalcVisualOverflow() {
+  NOT_DESTROYED();
   // We should never reach here, because |PaintLayer| calls
   // |RecalcVisualOverflow| for each layer, and the containing |LayoutObject|
   // should recalculate its |FragmentItem|s without traversing descendant
   // |LayoutObject|s.
-  if (IsInline() && IsInLayoutNGInlineFormattingContext()) {
-    NOTREACHED();
-  }
-
-  LayoutObject::RecalcVisualOverflow();
+  NOTREACHED();
 }
 #endif
 

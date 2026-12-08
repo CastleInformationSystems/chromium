@@ -8,8 +8,6 @@
 #include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -40,7 +38,7 @@ RelaunchNotificationControllerPlatformImpl::
 
 RelaunchNotificationControllerPlatformImpl::
     ~RelaunchNotificationControllerPlatformImpl() {
-  DCHECK(!widget_);
+  CHECK(!widget_, base::NotFatalUntil::M162);
   CHECK(!WidgetObserver::IsInObserverList());
 }
 
@@ -75,9 +73,10 @@ void RelaunchNotificationControllerPlatformImpl::NotifyRelaunchRequired(
   }
 
   // Show the dialog in the active tabbed browser window.
-  Browser* browser = chrome::FindBrowserWithActiveWindow();
-  if (browser && browser->is_type_normal()) {
-    DCHECK(!on_visible_);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
+  if (browser && browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+    CHECK(!on_visible_, base::NotFatalUntil::M162);
     ShowRequiredNotification(browser, deadline,
                              is_notification_style_ap_required);
     return;
@@ -136,7 +135,7 @@ bool RelaunchNotificationControllerPlatformImpl::IsRequiredNotificationShown()
 
 void RelaunchNotificationControllerPlatformImpl::OnWidgetDestroying(
     views::Widget* widget) {
-  DCHECK_EQ(widget, widget_);
+  CHECK_EQ(widget, widget_, base::NotFatalUntil::M162);
   widget->RemoveObserver(this);
   widget_ = nullptr;
 }
@@ -152,7 +151,7 @@ void RelaunchNotificationControllerPlatformImpl::OnBrowserActivated(
 
   base::Time new_deadline =
       has_shown_ ? last_relaunch_deadline_ : std::move(on_visible_).Run();
-  DCHECK(!new_deadline.is_null());
+  CHECK(!new_deadline.is_null(), base::NotFatalUntil::M162);
 
   on_visible_.Reset();
   last_relaunch_deadline_ = base::Time();

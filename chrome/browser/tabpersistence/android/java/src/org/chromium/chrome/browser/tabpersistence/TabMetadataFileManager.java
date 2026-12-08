@@ -10,6 +10,8 @@ import androidx.annotation.VisibleForTesting;
 import androidx.core.util.AtomicFile;
 
 import org.chromium.base.Log;
+import org.chromium.base.TriState;
+import org.chromium.base.TriStateUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tabmodel.TabModel;
@@ -106,8 +108,8 @@ public class TabMetadataFileManager {
          * @param index The index out of all tabs for the current tab read.
          * @param id The id for the current tab read.
          * @param url The url for the current tab read.
-         * @param isIncognito Whether the Tab is definitely Incognito, or null if it couldn't be
-         *     determined because we didn't know how many Incognito tabs were saved out.
+         * @param isIncognito Whether the Tab is definitely Incognito, or TriState.NOT_SET if it
+         *     couldn't be determined because we didn't know how many Incognito tabs were saved out.
          * @param isStandardActiveIndex Whether the current tab read is the normal active tab.
          * @param isIncognitoActiveIndex Whether the current tab read is the incognito active tab.
          */
@@ -115,7 +117,7 @@ public class TabMetadataFileManager {
                 int index,
                 int id,
                 String url,
-                @Nullable Boolean isIncognito,
+                @TriState int isIncognito,
                 boolean isStandardActiveIndex,
                 boolean isIncognitoActiveIndex);
     }
@@ -166,7 +168,9 @@ public class TabMetadataFileManager {
             if (id >= nextId) nextId = id + 1;
             if (tabIds != null) tabIds.append(id, true);
 
-            Boolean isIncognito = (incognitoCount < 0) ? null : i < incognitoCount;
+            @TriState
+            int isIncognito =
+                    incognitoCount < 0 ? TriState.NOT_SET : TriStateUtils.from(i < incognitoCount);
 
             if (callback != null) {
                 callback.onDetailsRead(
@@ -189,7 +193,7 @@ public class TabMetadataFileManager {
      */
     public static void saveListToFile(File metadataFile, TabModelSelectorMetadata metadata) {
         synchronized (SAVE_LIST_LOCK) {
-            androidx.core.util.AtomicFile file = new AtomicFile(metadataFile);
+            AtomicFile file = new AtomicFile(metadataFile);
             FileOutputStream output = null;
             try {
                 output = file.startWrite();
@@ -199,7 +203,7 @@ public class TabMetadataFileManager {
 
                 // Determine how many Tabs there are.
                 int numTabsTotal = incognitoCount + standardCount;
-                Log.d(TAG, "Persisting tab lists; " + standardCount + ", " + incognitoCount);
+                Log.d(TAG, "Persisting tab lists; %d, %d", standardCount, incognitoCount);
 
                 // Save the index file containing the list of tabs to restore. Wrap a
                 // BufferedOutputStream to batch/buffer actual writes. Most urls are far smaller
@@ -228,6 +232,19 @@ public class TabMetadataFileManager {
             } catch (IOException e) {
                 if (output != null) file.failWrite(output);
             }
+        }
+    }
+
+    /**
+     * Deletes the given metadata file with thread safety.
+     *
+     * @param file File to be deleted.
+     */
+    public static void deleteMetadataFile(File file) {
+        if (!isMetadataFile(file.getName())) return;
+
+        synchronized (SAVE_LIST_LOCK) {
+            new AtomicFile(file).delete();
         }
     }
 

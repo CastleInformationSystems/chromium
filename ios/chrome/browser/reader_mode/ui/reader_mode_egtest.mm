@@ -6,12 +6,12 @@
 
 #import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
-#import "components/dom_distiller/core/dom_distiller_features.h"
-#import "components/dom_distiller/core/mojom/distilled_page_prefs.mojom.h"
-#import "components/dom_distiller/core/pref_names.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/signin/internal/identity_manager/account_capabilities_constants.h"
 #import "components/translate/core/browser/translate_pref_names.h"
+#import "components/web_distiller/core/mojom/distilled_page_prefs.mojom.h"
+#import "components/web_distiller/core/pref_names.h"
+#import "components/web_distiller/core/web_distiller_features.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_constants.h"
 #import "ios/chrome/browser/flags/chrome_switches.h"
@@ -22,7 +22,6 @@
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_test_app_interface.h"
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
 #import "ios/chrome/browser/reader_mode/model/constants.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/test/reader_mode_app_interface.h"
 #import "ios/chrome/browser/reader_mode/ui/constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
@@ -36,9 +35,13 @@
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
+#import "ios/chrome/test/scoped_eg_synchronization_disabler.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ios/testing/earl_grey/matchers.h"
+#import "ios/testing/test_tag_registry.h"
 #import "net/test/embedded_test_server/default_handlers.h"
+#import "net/test/embedded_test_server/http_request.h"
+#import "net/test/embedded_test_server/http_response.h"
 #import "testing/gmock/include/gmock/gmock-matchers.h"
 #import "ui/base/l10n/l10n_util.h"
 
@@ -46,19 +49,22 @@ using testing::HasSubstr;
 
 namespace {
 
-// Returns the badge used to open Reader Mode customization UI.
-id<GREYMatcher> ReaderModeCustomizationBadge() {
-  NSString* const badgeIdentifier =
+using ::chrome_test_util::PrimaryToolbar;
+
+// Returns a matcher for the Reader Mode badge button that is sufficiently
+// visible.
+id<GREYMatcher> ReaderModeBadge() {
+  NSString* const badge_identifier =
       [ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]
           ? kBadgeButtonReaderModeAccessibilityIdentifier
           : kReaderModeChipViewAccessibilityIdentifier;
-  return grey_allOf(grey_accessibilityID(badgeIdentifier), grey_interactable(),
-                    nil);
+  return grey_allOf(grey_accessibilityID(badge_identifier),
+                    grey_sufficientlyVisible(), nil);
 }
 
 // Base font size for Reader Mode, in pixels. This is the font size that is
 // multiplied by the font scale multipliers. This value is defined in
-// components/dom_distiller/core/javascript/font_size_slider.js.
+// components/web_distiller/core/javascript/font_size_slider.js.
 constexpr double kReaderModeBaseFontSize = 16.0;
 
 // Return the number of links on the page.
@@ -111,9 +117,7 @@ id<GREYMatcher> VisibleContextMenuItem(int message_id) {
 
 // Returns the Contextual Panel's entrypoint view GREY matcher.
 id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
-  // TODO(crbug.com/457880049): Clean up when feature is enabled by default.
-  if ([ChromeEarlGrey isAskGeminiChipEnabled] ||
-      [ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]) {
+  if ([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]) {
     return grey_allOf(
         grey_accessibilityID(kLocationBarBadgeImageViewIdentifier),
         grey_interactable(), nil);
@@ -121,6 +125,27 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   return grey_allOf(
       grey_accessibilityID(@"ContextualPanelEntrypointImageViewAXID"),
       grey_interactable(), nil);
+}
+
+// Handles requests for Reader Mode link navigation test case.
+std::unique_ptr<net::test_server::HttpResponse> HandleReaderModeTestRequests(
+    const net::test_server::HttpRequest& request) {
+  if (request.GetURL().path() == "/distillable_page") {
+    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+    response->set_code(net::HTTP_OK);
+    response->set_content(
+        "<!DOCTYPE html><html><body><article>"
+        "<h1>Distillable Article Title</h1>"
+        "<p>Here is some paragraph text that makes this page look like a "
+        "real article to the DOM Distiller.</p>"
+        "<a id='spoof' href='/victim'>Link to hung victim page</a>"
+        "</article></body></html>");
+    return response;
+  }
+  if (request.GetURL().path() == "/victim") {
+    return std::make_unique<net::test_server::HungResponse>();
+  }
+  return nullptr;
 }
 
 }  // namespace
@@ -141,6 +166,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                    forUserPref:translate::prefs::kOfferTranslateEnabled];
   [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kIOSBwgConsent];
 
+  self.testServer->RegisterRequestHandler(
+      base::BindRepeating(&HandleReaderModeTestRequests));
   net::test_server::RegisterDefaultHandlers(self.testServer);
   GREYAssertTrue(self.testServer->Start(), @"Server did not start.");
 
@@ -172,82 +199,47 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   config.iph_feature_enabled =
       feature_engagement::kIPHiOSReaderModeLargeOmniboxEntrypointFeature.name;
-  config.features_enabled_and_params.push_back({kEnableReaderModeInUS, {}});
 
   if ([self isRunningTest:@selector(testTurnOnReaderModeViaPageActionMenu)] ||
+      [self isRunningTest:@selector(testReaderModeDistillationFailure)] ||
+      [self isRunningTest:@selector(testReaderModeDistillationTimeout)] ||
       [self isRunningTest:@selector(testReaderModeChipShowsAIHubIfAvailable)] ||
-#if TARGET_OS_SIMULATOR
-      [self isRunningTest:@selector
-            (testSampleContextualChipVisibleInReaderMode)] ||
-#else
-      [self isRunningTest:@selector
-            (FLAKY_testSampleContextualChipVisibleInReaderMode)] ||
-#endif
-      [self isRunningTest:@selector(testReaderModeChipHiddenInReaderMode)]) {
-    config.features_enabled_and_params.push_back({kPageActionMenu, {}});
-    config.features_enabled_and_params.push_back(
-        {kProactiveSuggestionsFramework, {}});
+      [self isRunningTest:@selector(
+                              testPageActionMenuDismissedOnReaderModeHide)] ||
+      [self isRunningTest:@selector(
+                              testSampleContextualChipVisibleInReaderMode)]) {
+    config.features_enabled.push_back(kPageActionMenu);
+    config.features_enabled.push_back(kProactiveSuggestionsFramework);
   } else {
     // Force an app restart before any tests that require the Gemini kill
     // switch. This is required to ensure that
-    // BWGServiceFactory::BuildBwgService is re-evaluated for the new flag
-    // configuration, otherwise a cached BWGService instance may be used.
+    // GeminiServiceFactory::BuildGeminiService is re-evaluated for the new flag
+    // configuration, otherwise a cached GeminiService instance may be used.
     config.relaunch_policy = ForceRelaunchByCleanShutdown;
     config.features_disabled.push_back(kPageActionMenu);
-    config.features_enabled_and_params.push_back({kGeminiKillSwitch, {}});
-  }
-  if ([self isRunningTest:@selector(testOmniboxEntryPointDisabled)]) {
-    config.features_disabled.push_back(kEnableReaderModeOmniboxEntryPointInUS);
-  } else {
-    config.features_enabled_and_params.push_back(
-        {kEnableReaderModeOmniboxEntryPointInUS, {}});
+    config.features_enabled.push_back(kGeminiKillSwitch);
   }
 
-  if ([self isRunningTest:@selector(testReaderModeContentSettingsOldToggle)]) {
-    config.features_disabled.push_back(kEnableContentSettingsOptionForLinks);
-  }
-  if ([self isRunningTest:@selector(testReaderModeContentSettingsNewOptions)]) {
-    config.features_enabled_and_params.push_back(
-        {kEnableContentSettingsOptionForLinks, {}});
+  // TODO(crbug.com/517120013): Fix or clean up legacy contextual panel and
+  // incognito badge tests under Chrome Next.
+  if ([self isRunningTest:@selector(testReaderModeDistillationFailure)] ||
+      [self isRunningTest:@selector(testReaderModeDistillationTimeout)] ||
+      [self isRunningTest:@selector(testTurnOnReaderModeViaPageActionMenu)] ||
+      [self isRunningTest:
+                @selector(
+                    testToggleReaderModeForDistillablePageInIncognitoMode)] ||
+      [self isRunningTest:@selector(testReaderModeBadgeVisibleInIncognito)]) {
+    config.features_disabled.push_back(kChromeNextIa);
   }
 
   if ([self isRunningTest:@selector(testReaderModeDistillationTimeout)]) {
     config.additional_args.push_back(
         "--" + std::string(switches::kForceReaderModeDistillationTimeout));
   }
-  if ([self isRunningTest:@selector(testReaderModeChipHiddenInReaderMode)] ||
-#if TARGET_OS_SIMULATOR
-      [self
-          isRunningTest:@selector(testSampleContextualChipVisibleInReaderMode)]
-#else
-      [self isRunningTest:@selector
-            (FLAKY_testSampleContextualChipVisibleInReaderMode)]
-#endif
-  ) {
-    config.features_enabled_and_params.push_back(
-        {kProactiveSuggestionsFramework, {}});
-    config.features_enabled_and_params.push_back({kAskGeminiChip, {}});
-  }
-#if TARGET_OS_SIMULATOR
-  if ([self isRunningTest:@selector
-            (testReaderModeChipVisibleWhenLeavingReaderModeWithPSFDisabled)]) {
-#else
-  if ([self
-          isRunningTest:@selector
-          (FLAKY_testReaderModeChipVisibleWhenLeavingReaderModeWithPSFDisabled)]) {
-#endif
-    config.features_disabled.push_back(kProactiveSuggestionsFramework);
-    config.features_disabled.push_back(kAskGeminiChip);
-  }
-#if TARGET_OS_SIMULATOR
-  if ([self isRunningTest:@selector
-            (testSampleContextualChipVisibleInReaderMode)]) {
-#else
-  if ([self isRunningTest:@selector
-            (FLAKY_testSampleContextualChipVisibleInReaderMode)]) {
-#endif
-    config.features_enabled_and_params.push_back(
-        {kContextualPanelForceShowEntrypoint, {}});
+  if ([self isRunningTest:@selector(
+                              testSampleContextualChipVisibleInReaderMode)]) {
+    config.features_enabled.push_back(kProactiveSuggestionsFramework);
+    config.features_enabled.push_back(kContextualPanelForceShowEntrypoint);
   }
   return config;
 }
@@ -331,8 +323,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [ChromeEarlGrey
       waitForUIElementToAppearWithMatcher:
           grey_accessibilityID(kReaderModeViewAccessibilityIdentifier)];
-  [ChromeEarlGrey
-      waitForUIElementToAppearWithMatcher:ReaderModeCustomizationBadge()];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ReaderModeBadge()];
 }
 
 // Asserts that the Reader Mode UI attributes, the distilled page and the
@@ -341,7 +332,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [ChromeEarlGrey
       waitForUIElementToDisappearWithMatcher:
           grey_accessibilityID(kReaderModeViewAccessibilityIdentifier)];
-  [[EarlGrey selectElementWithMatcher:ReaderModeCustomizationBadge()]
+  [[EarlGrey selectElementWithMatcher:ReaderModeBadge()]
       assertWithMatcher:grey_not(grey_sufficientlyVisible())];
 }
 
@@ -349,11 +340,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 - (void)openReaderModeCustomizationOptions {
   if ([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]) {
     // Tap the Reader Mode chip.
-    [[EarlGrey
-        selectElementWithMatcher:
-            grey_allOf(grey_accessibilityID(
-                           kBadgeButtonReaderModeAccessibilityIdentifier),
-                       grey_interactable(), nil)] performAction:grey_tap()];
+    [[EarlGrey selectElementWithMatcher:ReaderModeBadge()]
+        performAction:grey_tap()];
 
     // Verify the bottom sheet appears.
     id<GREYMatcher> bottomSheet =
@@ -370,9 +358,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
         performAction:grey_tap()];
   } else {
     // Tap the Reader Mode chip.
-    [[EarlGrey
-        selectElementWithMatcher:
-            grey_accessibilityID(kReaderModeChipViewAccessibilityIdentifier)]
+    [[EarlGrey selectElementWithMatcher:ReaderModeBadge()]
         performAction:grey_tap()];
   }
 
@@ -385,6 +371,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 #pragma mark - Tests
 
 // Tests that Reader Mode is shown / hidden for a distillable page.
+TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
 - (void)testToggleReaderModeForDistillablePage {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
@@ -410,9 +397,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   GREYAssertTrue(
       [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
       @"Reader mode content could not be loaded");
-  [ChromeEarlGrey
-      waitForUIElementToAppearWithMatcher:
-          grey_accessibilityID(kReaderModeChipViewAccessibilityIdentifier)];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ReaderModeBadge()];
 
   [ChromeEarlGrey
       waitForSufficientlyVisibleElementWithMatcher:
@@ -453,8 +438,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [ChromeEarlGrey loadURL:nonReaderModeURL];
 
   // Side swipe on the toolbar.
-  [[EarlGrey
-      selectElementWithMatcher:grey_kindOfClassName(@"PrimaryToolbarView")]
+  [[EarlGrey selectElementWithMatcher:PrimaryToolbar()]
       performAction:grey_swipeSlowInDirection(kGREYDirectionRight)];
 
   // Reader Mode view is visible.
@@ -465,8 +449,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                   @"Did not navigate to Reader Mode url.");
 
   // Side swipe back to the non-Reader mode page on the toolbar.
-  [[EarlGrey
-      selectElementWithMatcher:grey_kindOfClassName(@"PrimaryToolbarView")]
+  [[EarlGrey selectElementWithMatcher:PrimaryToolbar()]
       performAction:grey_swipeSlowInDirection(kGREYDirectionLeft)];
 
   // Non-Reader Mode view is visible.
@@ -475,23 +458,6 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   // Verifies that the navigation to the destination page happened.
   GREYAssertEqual(nonReaderModeURL, [ChromeEarlGrey webStateVisibleURL],
                   @"Did not navigate to non-Reader Mode url.");
-}
-
-// Tests that the user can show Reader Mode from the contextual panel entrypoint
-// on an eligible web page.
-- (void)testToggleReaderModeInContextualPanelEntrypointForDistillablePage {
-  [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
-  [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
-                                              "/article.html")];
-
-  // Open Reader Mode UI.
-  [self openReaderModeWithBadgeEntrypoint];
-  [self assertReaderModePageIsVisible];
-
-  // Check that the chip is a button with the expected accessibility label.
-  [[EarlGrey selectElementWithMatcher:ReaderModeCustomizationBadge()]
-      assertWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
-                            IDS_IOS_READER_MODE_CHIP_ACCESSIBILITY_LABEL)];
 }
 
 // Tests that theme change is applied to the Reading Mode web page.
@@ -504,8 +470,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   ExpectBodyHasThemeAndFont("light", "sans-serif");
 
-  [ChromeEarlGrey setIntegerValue:(int)dom_distiller::mojom::Theme::kDark
-                      forUserPref:dom_distiller::prefs::kTheme];
+  [ChromeEarlGrey setIntegerValue:(int)web_distiller::mojom::Theme::kDark
+                      forUserPref:web_distiller::prefs::kTheme];
 
   ExpectBodyHasThemeAndFont("dark", "sans-serif");
 }
@@ -520,8 +486,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       @"Reader mode content could not be loaded");
 
   // Set the user-selected preference to Dark theme.
-  [ChromeEarlGrey setIntegerValue:(int)dom_distiller::mojom::Theme::kDark
-                      forUserPref:dom_distiller::prefs::kTheme];
+  [ChromeEarlGrey setIntegerValue:(int)web_distiller::mojom::Theme::kDark
+                      forUserPref:web_distiller::prefs::kTheme];
 
   // Open Reading Mode options view.
   [self openReaderModeCustomizationOptions];
@@ -566,13 +532,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 }
 
 // Tests that font change is applied to the Reading Mode web page.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testUpdateReaderModeFont testUpdateReaderModeFont
-#else
-#define MAYBE_testUpdateReaderModeFont FLAKY_testUpdateReaderModeFont
-#endif
-- (void)MAYBE_testUpdateReaderModeFont {
+- (void)testUpdateReaderModeFont {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
   GREYAssertTrue(
@@ -590,8 +550,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   // Change the font family to Monospace.
   [ChromeEarlGrey
-      setIntegerValue:(int)dom_distiller::mojom::FontFamily::kMonospace
-          forUserPref:dom_distiller::prefs::kFont];
+      setIntegerValue:(int)web_distiller::mojom::FontFamily::kMonospace
+          forUserPref:web_distiller::prefs::kFont];
   ExpectBodyHasThemeAndFont("light", "monospace");
   [[EarlGrey selectElementWithMatcher:
                  chrome_test_util::ButtonWithAccessibilityLabelId(
@@ -599,8 +559,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       assertWithMatcher:grey_notNil()];
 
   // Change the font family to Serif.
-  [ChromeEarlGrey setIntegerValue:(int)dom_distiller::mojom::FontFamily::kSerif
-                      forUserPref:dom_distiller::prefs::kFont];
+  [ChromeEarlGrey setIntegerValue:(int)web_distiller::mojom::FontFamily::kSerif
+                      forUserPref:web_distiller::prefs::kFont];
   ExpectBodyHasThemeAndFont("light", "serif");
   [[EarlGrey selectElementWithMatcher:
                  chrome_test_util::ButtonWithAccessibilityLabelId(
@@ -609,15 +569,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 }
 
 // Tests that tapping the reader mode chip shows the Reader mode options view.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testTapReaderModeChipShowsOptionsView \
-  testTapReaderModeChipShowsOptionsView
-#else
-#define MAYBE_testTapReaderModeChipShowsOptionsView \
-  FLAKY_testTapReaderModeChipShowsOptionsView
-#endif
-- (void)MAYBE_testTapReaderModeChipShowsOptionsView {
+- (void)testTapReaderModeChipShowsOptionsView {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
   // Open Reader Mode UI.
@@ -655,8 +607,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                  VisibleContextMenuItem(
                      IDS_IOS_READER_MODE_OPTIONS_FONT_FAMILY_SERIF_LABEL)]
       performAction:grey_tap()];
-  GREYAssertEqual([ChromeEarlGrey userIntegerPref:dom_distiller::prefs::kFont],
-                  static_cast<int>(dom_distiller::mojom::FontFamily::kSerif),
+  GREYAssertEqual([ChromeEarlGrey userIntegerPref:web_distiller::prefs::kFont],
+                  static_cast<int>(web_distiller::mojom::FontFamily::kSerif),
                   @"Pref should be updated to Serif");
   ExpectBodyHasThemeAndFont("light", "serif");
 
@@ -670,8 +622,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                      IDS_IOS_READER_MODE_OPTIONS_FONT_FAMILY_MONOSPACE_LABEL)]
       performAction:grey_tap()];
   GREYAssertEqual(
-      [ChromeEarlGrey userIntegerPref:dom_distiller::prefs::kFont],
-      static_cast<int>(dom_distiller::mojom::FontFamily::kMonospace),
+      [ChromeEarlGrey userIntegerPref:web_distiller::prefs::kFont],
+      static_cast<int>(web_distiller::mojom::FontFamily::kMonospace),
       @"Pref should be updated to Monospace");
   ExpectBodyHasThemeAndFont("light", "monospace");
 
@@ -685,25 +637,17 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                      IDS_IOS_READER_MODE_OPTIONS_FONT_FAMILY_SANS_SERIF_LABEL)]
       performAction:grey_tap()];
   GREYAssertEqual(
-      [ChromeEarlGrey userIntegerPref:dom_distiller::prefs::kFont],
-      static_cast<int>(dom_distiller::mojom::FontFamily::kSansSerif),
+      [ChromeEarlGrey userIntegerPref:web_distiller::prefs::kFont],
+      static_cast<int>(web_distiller::mojom::FontFamily::kSansSerif),
       @"Pref should be updated to Sans-Serif");
   ExpectBodyHasThemeAndFont("light", "sans-serif");
 }
 
 // Tests that font size can be changed from the options view.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testChangeReaderModeFontSizeFromOptionsView \
-  testChangeReaderModeFontSizeFromOptionsView
-#else
-#define MAYBE_testChangeReaderModeFontSizeFromOptionsView \
-  FLAKY_testChangeReaderModeFontSizeFromOptionsView
-#endif
-- (void)MAYBE_testChangeReaderModeFontSizeFromOptionsView {
+- (void)testChangeReaderModeFontSizeFromOptionsView {
   std::vector<double> multipliers = ReaderModeFontScaleMultipliers();
   [ChromeEarlGrey setDoubleValue:multipliers[0]
-                     forUserPref:dom_distiller::prefs::kFontScale];
+                     forUserPref:web_distiller::prefs::kFontScale];
 
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
@@ -731,7 +675,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                 kReaderModeOptionsIncreaseFontSizeButtonAccessibilityIdentifier)]
         performAction:grey_tap()];
     GREYAssertEqual(
-        [ChromeEarlGrey userDoublePref:dom_distiller::prefs::kFontScale],
+        [ChromeEarlGrey userDoublePref:web_distiller::prefs::kFontScale],
         multipliers[i], @"Pref should be updated to next multiplier");
     ExpectFontSize(multipliers[i] * kReaderModeBaseFontSize);
     // Decrease button should be enabled.
@@ -757,7 +701,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                 kReaderModeOptionsDecreaseFontSizeButtonAccessibilityIdentifier)]
         performAction:grey_tap()];
     GREYAssertEqual(
-        [ChromeEarlGrey userDoublePref:dom_distiller::prefs::kFontScale],
+        [ChromeEarlGrey userDoublePref:web_distiller::prefs::kFontScale],
         multipliers[i], @"Pref should be updated to previous multiplier");
     ExpectFontSize(multipliers[i] * kReaderModeBaseFontSize);
     // Increase button should be enabled.
@@ -770,17 +714,9 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 }
 
 // Tests that color theme can be changed from the options view.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testChangeReaderModeThemeFromOptionsView \
-  testChangeReaderModeThemeFromOptionsView
-#else
-#define MAYBE_testChangeReaderModeThemeFromOptionsView \
-  FLAKY_testChangeReaderModeThemeFromOptionsView
-#endif
-- (void)MAYBE_testChangeReaderModeThemeFromOptionsView {
-  [ChromeEarlGrey setIntegerValue:(int)dom_distiller::mojom::Theme::kLight
-                      forUserPref:dom_distiller::prefs::kTheme];
+- (void)testChangeReaderModeThemeFromOptionsView {
+  [ChromeEarlGrey setIntegerValue:(int)web_distiller::mojom::Theme::kLight
+                      forUserPref:web_distiller::prefs::kTheme];
 
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
@@ -798,8 +734,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                  grey_accessibilityID(
                      kReaderModeOptionsDarkThemeButtonAccessibilityIdentifier)]
       performAction:grey_tap()];
-  GREYAssertEqual([ChromeEarlGrey userIntegerPref:dom_distiller::prefs::kTheme],
-                  static_cast<int>(dom_distiller::mojom::Theme::kDark),
+  GREYAssertEqual([ChromeEarlGrey userIntegerPref:web_distiller::prefs::kTheme],
+                  static_cast<int>(web_distiller::mojom::Theme::kDark),
                   @"Pref should be updated to dark");
   ExpectBodyHasThemeAndFont("dark", "sans-serif");
 
@@ -808,8 +744,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                  grey_accessibilityID(
                      kReaderModeOptionsSepiaThemeButtonAccessibilityIdentifier)]
       performAction:grey_tap()];
-  GREYAssertEqual([ChromeEarlGrey userIntegerPref:dom_distiller::prefs::kTheme],
-                  static_cast<int>(dom_distiller::mojom::Theme::kSepia),
+  GREYAssertEqual([ChromeEarlGrey userIntegerPref:web_distiller::prefs::kTheme],
+                  static_cast<int>(web_distiller::mojom::Theme::kSepia),
                   @"Pref should be updated to sepia");
   ExpectBodyHasThemeAndFont("sepia", "sans-serif");
 
@@ -818,21 +754,14 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                  grey_accessibilityID(
                      kReaderModeOptionsLightThemeButtonAccessibilityIdentifier)]
       performAction:grey_tap()];
-  GREYAssertEqual([ChromeEarlGrey userIntegerPref:dom_distiller::prefs::kTheme],
-                  static_cast<int>(dom_distiller::mojom::Theme::kLight),
+  GREYAssertEqual([ChromeEarlGrey userIntegerPref:web_distiller::prefs::kTheme],
+                  static_cast<int>(web_distiller::mojom::Theme::kLight),
                   @"Pref should be updated to light");
   ExpectBodyHasThemeAndFont("light", "sans-serif");
 }
 
 // Tests that tapping the close button in the options view dismisses the view.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testTapCloseButtonInOptionsView testTapCloseButtonInOptionsView
-#else
-#define MAYBE_testTapCloseButtonInOptionsView \
-  FLAKY_testTapCloseButtonInOptionsView
-#endif
-- (void)MAYBE_testTapCloseButtonInOptionsView {
+- (void)testTapCloseButtonInOptionsView {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
   // Open Reader Mode UI.
@@ -858,15 +787,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
 // Tests that tapping the "Turn Off" button in the options view dismisses the
 // view and deactivates Reader mode.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testTapTurnOffButtonInOptionsView \
-  testTapTurnOffButtonInOptionsView
-#else
-#define MAYBE_testTapTurnOffButtonInOptionsView \
-  FLAKY_testTapTurnOffButtonInOptionsView
-#endif
-- (void)MAYBE_testTapTurnOffButtonInOptionsView {
+- (void)testTapTurnOffButtonInOptionsView {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
   // Open Reader Mode UI.
@@ -903,15 +824,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 }
 
 // Tests that tapping outside of the options view dismisses it.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testTapOutsideOptionsViewDismissesIt \
-  testTapOutsideOptionsViewDismissesIt
-#else
-#define MAYBE_testTapOutsideOptionsViewDismissesIt \
-  FLAKY_testTapOutsideOptionsViewDismissesIt
-#endif
-- (void)MAYBE_testTapOutsideOptionsViewDismissesIt {
+- (void)testTapOutsideOptionsViewDismissesIt {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
   // Open Reader Mode UI.
@@ -944,29 +857,23 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [self assertReaderModePageIsVisible];
 
   // Tap the chip to open the options view.
-  [[EarlGrey selectElementWithMatcher:ReaderModeCustomizationBadge()]
+  [[EarlGrey selectElementWithMatcher:ReaderModeBadge()]
       performAction:grey_tap()];
 
   [ChromeEarlGrey verifyAccessibilityForCurrentScreen];
 }
 
-// Tests that the contextual panel entrypoint disappears and a failure snackbar
-// is presented when distillation fails.
+// Tests that a failure snackbar is presented when distillation fails.
 - (void)testReaderModeDistillationFailure {
   [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
                                               "/article.html")];
 
-  // Wait for the contextual panel entrypoint to appear.
-  id<GREYMatcher> entrypoint = chrome_test_util::ButtonWithAccessibilityLabelId(
-      IDS_IOS_CONTEXTUAL_PANEL_READER_MODE_MODEL_ENTRYPOINT_MESSAGE);
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:entrypoint];
-
   // Make the page not distillable.
   [ChromeEarlGrey
       evaluateJavaScriptForSideEffect:@"document.body.outerHTML = ''"];
 
-  // Tap the entrypoint to trigger distillation.
+  // Trigger distillation.
   [self openReaderModeWithBadgeEntrypoint];
 
   // A snackbar should be displayed with a failure message.
@@ -978,8 +885,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:snackbarMatcher];
 }
 
-// Tests that the contextual panel entrypoint disappears and a failure snackbar
-// is presented when distillation times out.
+// Tests that a failure snackbar is presented when distillation times out.
 - (void)testReaderModeDistillationTimeout {
   [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
@@ -1011,17 +917,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   EXPECT_EQ(1, CountNumLinks());
 }
 
-// Tests that a sample contextual chip stays visible inside Reader mode if
-// kAskGeminiChip is enabled.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testSampleContextualChipVisibleInReaderMode \
-  testSampleContextualChipVisibleInReaderMode
-#else
-#define MAYBE_testSampleContextualChipVisibleInReaderMode \
-  FLAKY_testSampleContextualChipVisibleInReaderMode
-#endif
-- (void)MAYBE_testSampleContextualChipVisibleInReaderMode {
+// Tests that a sample contextual chip stays visible inside Reader mode.
+- (void)testSampleContextualChipVisibleInReaderMode {
   [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
@@ -1037,34 +934,6 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
-// Tests that the Reader mode contextual chip is hidden inside Reader mode if
-// kAskGeminiChip is enabled.
-- (void)testReaderModeChipHiddenInReaderMode {
-  [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
-  [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
-                                              "/article.html")];
-
-  // Wait for the Reader Mode contextual entrypoint to appear.
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      ContextualPanelEntrypointImageViewMatcher()];
-
-  // Open Reader Mode UI.
-  GREYAssertTrue(
-      [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
-      @"Reader mode content could not be loaded");
-  [self assertReaderModePageIsVisible];
-
-  // The Reader Mode contextual entrypoint should be hidden.
-  [[EarlGrey
-      selectElementWithMatcher:ContextualPanelEntrypointImageViewMatcher()]
-      assertWithMatcher:grey_notVisible()];
-  // The Reader mode badge button should be visible instead.
-  [[EarlGrey
-      selectElementWithMatcher:
-          grey_accessibilityID(kBadgeButtonReaderModeAccessibilityIdentifier)]
-      assertWithMatcher:grey_sufficientlyVisible()];
-}
-
 // Tests that the user can turn on Reader Mode from the page action menu.
 - (void)testTurnOnReaderModeViaPageActionMenu {
   GREYAssertTrue([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled],
@@ -1073,13 +942,6 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
                                               "/article.html")];
-
-  // Wait for the contextual chip to appear and then disappear.
-  id<GREYMatcher> entrypoint = chrome_test_util::ButtonWithAccessibilityLabelId(
-      IDS_IOS_CONTEXTUAL_PANEL_READER_MODE_MODEL_ENTRYPOINT_MESSAGE);
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:entrypoint];
-  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:entrypoint
-                                                 timeout:base::Seconds(10)];
 
   [self openReaderModeWithBadgeEntrypoint];
 
@@ -1099,7 +961,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [self assertReaderModePageIsVisible];
 
   // Tap the Reader mode customization badge.
-  [[EarlGrey selectElementWithMatcher:grey_allOf(ReaderModeCustomizationBadge(),
+  [[EarlGrey selectElementWithMatcher:grey_allOf(ReaderModeBadge(),
                                                  grey_interactable(), nil)]
       performAction:grey_tap()];
 
@@ -1140,6 +1002,45 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [self assertReaderModePageIsHidden];
 }
 
+// Tests that opening the Page Action Menu while in Reader Mode and then
+// programmatically hiding Reader Mode automatically dismisses the Page Action
+// Menu.
+- (void)testPageActionMenuDismissedOnReaderModeHide {
+  [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
+
+  // Open Reader Mode UI.
+  GREYAssertTrue(
+      [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
+      @"Reader mode content could not be loaded");
+  [self assertReaderModePageIsVisible];
+
+  // Tap the Reader mode customization badge to open the Page Action Menu.
+  [[EarlGrey selectElementWithMatcher:grey_allOf(ReaderModeBadge(),
+                                                 grey_interactable(), nil)]
+      performAction:grey_tap()];
+
+  // Verify the Page Action Menu bottom sheet appears and is interactable.
+  id<GREYMatcher> bottomSheet =
+      grey_accessibilityID(kAIHubBottomSheetAccessibilityIdentifier);
+  id<GREYMatcher> readingModeOptionsButton =
+      chrome_test_util::ButtonWithAccessibilityLabelId(
+          IDS_IOS_AI_HUB_READER_MODE_OPTIONS_BUTTON_TITLE);
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:grey_allOf(
+                                                       grey_ancestor(
+                                                           bottomSheet),
+                                                       readingModeOptionsButton,
+                                                       grey_interactable(),
+                                                       nil)];
+
+  // Programmatically hide Reader mode.
+  [ChromeEarlGrey hideReaderMode];
+
+  // Verify the Page Action Menu bottom sheet automatically disappears.
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:bottomSheet];
+}
+
 // Tests that the text zoom UI can be opened from reader mode and that it
 // controls the reader mode font size.
 - (void)testTextZoomInReaderMode {
@@ -1151,7 +1052,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   std::vector<double> multipliers = ReaderModeFontScaleMultipliers();
   [ChromeEarlGrey setDoubleValue:multipliers[2]
-                     forUserPref:dom_distiller::prefs::kFontScale];
+                     forUserPref:web_distiller::prefs::kFontScale];
 
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
 
@@ -1176,7 +1077,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
           grey_accessibilityID(kTextZoomIncreaseButtonAccessibilityIdentifier)]
       performAction:grey_tap()];
   GREYAssertEqual(
-      [ChromeEarlGrey userDoublePref:dom_distiller::prefs::kFontScale],
+      [ChromeEarlGrey userDoublePref:web_distiller::prefs::kFontScale],
       multipliers[3], @"Pref should be updated to next multiplier");
   ExpectFontSize(multipliers[3] * kReaderModeBaseFontSize);
 
@@ -1186,7 +1087,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
           grey_accessibilityID(kTextZoomDecreaseButtonAccessibilityIdentifier)]
       performAction:grey_tap()];
   GREYAssertEqual(
-      [ChromeEarlGrey userDoublePref:dom_distiller::prefs::kFontScale],
+      [ChromeEarlGrey userDoublePref:web_distiller::prefs::kFontScale],
       multipliers[2], @"Pref should be updated to previous multiplier");
   ExpectFontSize(multipliers[2] * kReaderModeBaseFontSize);
 
@@ -1196,7 +1097,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                                    kTextZoomResetButtonAccessibilityIdentifier)]
       performAction:grey_tap()];
   GREYAssertEqual(
-      [ChromeEarlGrey userDoublePref:dom_distiller::prefs::kFontScale], 1.0,
+      [ChromeEarlGrey userDoublePref:web_distiller::prefs::kFontScale], 1.0,
       @"Pref should be updated to 1.0");
   ExpectFontSize(1.0 * kReaderModeBaseFontSize);
 }
@@ -1213,9 +1114,7 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       @"Reader mode content could not be loaded");
 
   // Reader mode and incognito badge should be visible.
-  [ChromeEarlGrey
-      waitForUIElementToAppearWithMatcher:
-          grey_accessibilityID(kReaderModeChipViewAccessibilityIdentifier)];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ReaderModeBadge()];
   [ChromeEarlGrey
       waitForSufficientlyVisibleElementWithMatcher:
           grey_accessibilityID(kBadgeButtonIncognitoAccessibilityIdentifier)];
@@ -1259,18 +1158,6 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [self assertReaderModePageIsVisible];
 }
 
-// Tests that the killswitch to disable the omnibox entrypoint does not
-// interfere with other Reading Mode entrypoints.
-- (void)testOmniboxEntryPointDisabled {
-  [ChromeEarlGrey loadURL:self.testServer->GetURL("/article.html")];
-
-  // Verify that the omnibox entrypoint is disabled and the tools menu
-  // entrypoint is still available.
-  [self assertReaderModePageIsHidden];
-  [self assertReaderModeInToolsMenuWithMatcher:
-            grey_not(grey_accessibilityTrait(UIAccessibilityTraitNotEnabled))];
-}
-
 // Tests that the share menu is accessible via Reader Mode and records the
 // expected metrics.
 - (void)testShareMenuInReaderMode {
@@ -1308,89 +1195,11 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   }
 }
 
-// Tests that the Reader mode chip is visible when leaving Reader mode if
-// PSF is disabled.
-// TODO(crbug.com/467908483): Remove this test once PSF is launched with
-// Reading Mode.
-// TODO(crbug.com/481633359): Deflake this test.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testReaderModeChipVisibleWhenLeavingReaderModeWithPSFDisabled \
-  testReaderModeChipVisibleWhenLeavingReaderModeWithPSFDisabled
-#else
-#define MAYBE_testReaderModeChipVisibleWhenLeavingReaderModeWithPSFDisabled \
-  FLAKY_testReaderModeChipVisibleWhenLeavingReaderModeWithPSFDisabled
-#endif
-- (void)MAYBE_testReaderModeChipVisibleWhenLeavingReaderModeWithPSFDisabled {
-  [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
-                                              "/article.html")];
-
-  // Wait for the Reader mode contextual panel entry point chip to be visible.
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      ContextualPanelEntrypointImageViewMatcher()];
-
-  // Open Reader Mode UI.
-  GREYAssertTrue(
-      [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
-      @"Reader mode content could not be loaded");
-  [self assertReaderModePageIsVisible];
-
-  // Close Reader Mode UI.
-  [ChromeEarlGrey hideReaderMode];
-
-  [self assertReaderModePageIsHidden];
-
-  // Wait for the Reader mode contextual panel entry point chip to be visible.
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      ContextualPanelEntrypointImageViewMatcher()];
-}
-
-// Tests that disabling kEnableContentSettingsOptionForLinks shows the old
-// Reading Mode toggle in Content Settings.
-- (void)testReaderModeContentSettingsOldToggle {
-  [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
-                                              "/article.html")];
-
-  // Wait for the contextual panel entrypoint to appear.
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      ContextualPanelEntrypointImageViewMatcher()];
-
-  // Open Content Settings.
-  [ChromeEarlGreyUI openSettingsMenu];
-  [ChromeEarlGreyUI
-      tapSettingsMenuButton:chrome_test_util::ContentSettingsButton()];
-
-  // Check that the Reading Mode toggle is visible.
-  id<GREYMatcher> readingModeToggleMatcher =
-      chrome_test_util::TableViewSwitchCell(
-          kSettingsShowReadingModeAvailableCellId, YES);
-  [[EarlGrey selectElementWithMatcher:readingModeToggleMatcher]
-      assertWithMatcher:grey_sufficientlyVisible()];
-
-  // Toggle it OFF.
-  [[EarlGrey selectElementWithMatcher:readingModeToggleMatcher]
-      performAction:chrome_test_util::TurnTableViewSwitchOn(NO)];
-
-  // Go back to the page.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::SettingsDoneButton()]
-      performAction:grey_tap()];
-
-  // Reload the page to ensure the contextual panel entrypoint is updated.
-  [ChromeEarlGrey reload];
-
-  // The contextual panel entrypoint should be hidden.
-  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
-                      ContextualPanelEntrypointImageViewMatcher()];
-}
-
-// Tests that enabling kEnableContentSettingsOptionForLinks shows the new
-// Reading Mode section in Content Settings with multiple options.
+// Tests that the Reading Mode section in Content Settings shows multiple
+// options.
 - (void)testReaderModeContentSettingsNewOptions {
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
                                               "/article.html")];
-
-  // Wait for the contextual panel entrypoint to appear.
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      ContextualPanelEntrypointImageViewMatcher()];
 
   // Open Content Settings.
   [ChromeEarlGreyUI openSettingsMenu];
@@ -1425,13 +1234,6 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   [[EarlGrey selectElementWithMatcher:chrome_test_util::SettingsDoneButton()]
       performAction:grey_tap()];
 
-  // Reload the page to ensure the contextual panel entrypoint is updated.
-  [ChromeEarlGrey reload];
-
-  // The contextual panel entrypoint should be hidden.
-  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
-                      ContextualPanelEntrypointImageViewMatcher()];
-
   // Open Reader Mode UI to check for links-hidden class.
   GREYAssertTrue(
       [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
@@ -1455,6 +1257,49 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   [ChromeTestCase removeAnyOpenMenusAndInfoBars];
   [self assertReaderModePageIsVisible];
+}
+
+// Tests that the escape key can be used to exit Reader mode.
+- (void)testReaderModeEscapeKey {
+  const GURL readerModeURL = self.testServer->GetURL("/article.html");
+  [ChromeEarlGrey loadURL:readerModeURL];
+
+  // Open Reader Mode UI.
+  GREYAssertTrue(
+      [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
+      @"Reader mode content could not be loaded");
+  [self assertReaderModePageIsVisible];
+
+  [ChromeEarlGrey simulatePhysicalKeyboardEvent:@"escape" flags:0];
+  [self assertReaderModePageIsHidden];
+}
+
+// Tests that tapping a link inside Reader mode results in a renderer-initiated
+// navigation that does not display a pending navigation in the omnibox.
+- (void)testReaderModeLinkNavigationRendererInitiated {
+  GURL distillableURL = self.testServer->GetURL("/distillable_page");
+
+  // Navigate to the distillable page and mark it eligible via optimization
+  // guide.
+  [self loadURLWithOptimizationGuideHints:distillableURL];
+
+  // Open Reader Mode UI.
+  GREYAssertTrue(
+      [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
+      @"Reader mode content could not be loaded");
+  [self assertReaderModePageIsVisible];
+
+  // Disable EarlGrey synchronization because the navigation to /victim hangs.
+  ScopedSynchronizationDisabler disabler;
+
+  // Tap the spoof link inside the distilled Reader view.
+  [ChromeEarlGrey tapWebStateElementWithID:@"spoof"];
+
+  // Immediately verify that the pending navigation item's URL (the victim page)
+  // is NOT visible in the omnibox, i.e. webStateVisibleURL remains the
+  // distillable page.
+  GREYAssertEqual([ChromeEarlGrey webStateVisibleURL], distillableURL,
+                  @"Visible URL should remain the distillable page.");
 }
 
 @end

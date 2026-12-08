@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/bindings/modules/v8/serialization/v8_script_value_serializer_for_modules.h"
 
+#include <algorithm>
+
 #include "base/containers/to_vector.h"
 #include "base/functional/callback_helpers.h"
 #include "base/notreached.h"
@@ -25,22 +27,30 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_dom_rect_read_only.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_typedefs.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybuffer_arraybufferview.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_writable_stream.h"
 #include "third_party/blink/renderer/bindings/modules/v8/serialization/v8_script_value_deserializer_for_modules.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_data.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_data_copy_to_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_browser_capture_media_stream_track.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_crop_target.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_crypto_key.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_crypto_key_pair.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_dom_file_system.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_media_stream_track.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_restriction_target.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_certificate.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_data_channel.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_data_channel_state.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_union_arraybuffer_jsonwebkey.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_union_cryptokey_cryptokeypair.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_video_frame.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_web_transport_datagrams_writable.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_web_transport_error.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/loader/empty_clients.h"
+#include "third_party/blink/renderer/core/streams/underlying_sink_base.h"
+#include "third_party/blink/renderer/core/streams/writable_stream.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_typed_array.h"
 #include "third_party/blink/renderer/modules/crypto/crypto_key.h"
@@ -66,6 +76,8 @@
 #include "third_party/blink/renderer/modules/webcodecs/audio_data_transfer_list.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_transfer_list.h"
+#include "third_party/blink/renderer/modules/webtransport/web_transport_datagrams_writable.h"
+#include "third_party/blink/renderer/modules/webtransport/web_transport_error.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_audio_source.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_audio_track.h"
@@ -83,7 +95,44 @@ using testing::UnorderedElementsAre;
 namespace blink {
 namespace {
 
-v8::Local<v8::Value> RoundTripForModules(
+class NoopUnderlyingSink final : public UnderlyingSinkBase {
+ public:
+  ScriptPromise<IDLUndefined> start(ScriptState* script_state,
+                                    WritableStreamDefaultController*,
+                                    ExceptionState&) override {
+    return ToResolvedUndefinedPromise(script_state);
+  }
+
+  ScriptPromise<IDLUndefined> write(ScriptState* script_state,
+                                    ScriptValue,
+                                    WritableStreamDefaultController*,
+                                    ExceptionState&) override {
+    return ToResolvedUndefinedPromise(script_state);
+  }
+
+  ScriptPromise<IDLUndefined> close(ScriptState* script_state,
+                                    ExceptionState&) override {
+    return ToResolvedUndefinedPromise(script_state);
+  }
+
+  ScriptPromise<IDLUndefined> abort(ScriptState* script_state,
+                                    ScriptValue,
+                                    ExceptionState&) override {
+    return ToResolvedUndefinedPromise(script_state);
+  }
+};
+
+WebTransportDatagramsWritable* CreateWebTransportDatagramsWritable(
+    ScriptState* script_state) {
+  auto* stream = MakeGarbageCollected<WebTransportDatagramsWritable>(
+      script_state, /*transport=*/nullptr, /*client=*/nullptr,
+      /*send_group=*/nullptr, /*send_order=*/0);
+  stream->Init(script_state, MakeGarbageCollected<NoopUnderlyingSink>(),
+               ASSERT_NO_EXCEPTION);
+  return stream;
+}
+
+scoped_refptr<SerializedScriptValue> SerializeForModules(
     v8::Local<v8::Value> value,
     V8TestingScope& scope,
     Transferables* transferables = nullptr) {
@@ -97,11 +146,33 @@ v8::Local<v8::Value> RoundTripForModules(
           .Serialize(value, exception_state);
   DCHECK_EQ(!serialized_script_value, exception_state.HadException());
   EXPECT_TRUE(serialized_script_value);
+  return serialized_script_value;
+}
+
+v8::Local<v8::Value> RoundTripForModules(
+    v8::Local<v8::Value> value,
+    V8TestingScope& scope,
+    Transferables* transferables = nullptr) {
+  scoped_refptr<SerializedScriptValue> serialized_script_value =
+      SerializeForModules(value, scope, transferables);
   if (!serialized_script_value)
     return v8::Local<v8::Value>();
-  return V8ScriptValueDeserializerForModules(script_state,
+  return V8ScriptValueDeserializerForModules(scope.GetScriptState(),
                                              serialized_script_value)
       .Deserialize();
+}
+
+WebTransportError* RoundTripWebTransportError(
+    std::optional<uint32_t> stream_error_code,
+    const String& message,
+    V8WebTransportErrorSource::Enum source,
+    V8TestingScope& scope) {
+  ScriptState* script_state = scope.GetScriptState();
+  auto* error = WebTransportError::Create(stream_error_code, message, source);
+  v8::Local<v8::Value> wrapper =
+      ToV8Traits<WebTransportError>::ToV8(script_state, error);
+  return V8WebTransportError::ToWrappable(scope.GetIsolate(),
+                                          RoundTripForModules(wrapper, scope));
 }
 
 // Checks for a DOM exception, including a rethrown one.
@@ -120,6 +191,181 @@ testing::AssertionResult HadDOMExceptionInModulesTest(const StringView& name,
   if (dom_exception->name() != name)
     return testing::AssertionFailure() << "was " << dom_exception->name();
   return testing::AssertionSuccess();
+}
+
+TEST(V8ScriptValueSerializerForModulesTest,
+     TransferWebTransportDatagramsWritableAsWritableStream) {
+  test::TaskEnvironment task_environment;
+  ScopedWebTransportDatagramsWritableForTest scoped_feature(true);
+  V8TestingScope scope;
+  ScriptState* script_state = scope.GetScriptState();
+
+  auto* stream = CreateWebTransportDatagramsWritable(script_state);
+
+  v8::Local<v8::Value> wrapper =
+      ToV8Traits<WebTransportDatagramsWritable>::ToV8(script_state, stream);
+  HeapVector<ScriptObject> transfer_list = {
+      ScriptObject(scope.GetIsolate(), wrapper)};
+  Transferables transferables;
+  ASSERT_TRUE(SerializedScriptValue::ExtractTransferables(
+      scope.GetIsolate(), transfer_list, transferables, ASSERT_NO_EXCEPTION));
+  v8::Local<v8::Value> result =
+      RoundTripForModules(wrapper, scope, &transferables);
+
+  ASSERT_FALSE(result.IsEmpty());
+  EXPECT_TRUE(stream->locked());
+  EXPECT_TRUE(V8WritableStream::ToWrappable(scope.GetIsolate(), result));
+  EXPECT_FALSE(
+      V8WebTransportDatagramsWritable::ToWrappable(scope.GetIsolate(), result));
+}
+
+TEST(V8ScriptValueSerializerForModulesTest, RoundTripWebTransportError) {
+  test::TaskEnvironment task_environment;
+  ScopedWebTransportErrorSerializationForTest scoped_feature(true);
+  V8TestingScope scope(KURL("https://secure.context/"));
+
+  WebTransportError* cloned = RoundTripWebTransportError(
+      70000, "boom", V8WebTransportErrorSource::Enum::kSession, scope);
+
+  ASSERT_TRUE(cloned);
+  EXPECT_EQ(cloned->name(), "WebTransportError");
+  EXPECT_EQ(cloned->message(), "boom");
+  EXPECT_EQ(cloned->source(), V8WebTransportErrorSource::Enum::kSession);
+  EXPECT_EQ(cloned->streamErrorCode(), 70000u);
+}
+
+TEST(V8ScriptValueSerializerForModulesTest,
+     RoundTripWebTransportErrorDistinguishesZeroFromNull) {
+  test::TaskEnvironment task_environment;
+  ScopedWebTransportErrorSerializationForTest scoped_feature(true);
+  V8TestingScope scope(KURL("https://secure.context/"));
+
+  WebTransportError* null_code = RoundTripWebTransportError(
+      std::nullopt, g_empty_string, V8WebTransportErrorSource::Enum::kStream,
+      scope);
+  ASSERT_TRUE(null_code);
+  EXPECT_EQ(null_code->streamErrorCode(), std::nullopt);
+
+  WebTransportError* zero_code = RoundTripWebTransportError(
+      0, g_empty_string, V8WebTransportErrorSource::Enum::kStream, scope);
+  ASSERT_TRUE(zero_code);
+  EXPECT_EQ(zero_code->streamErrorCode(), 0u);
+}
+
+TEST(V8ScriptValueSerializerForModulesTest,
+     RoundTripWebTransportErrorPreservesUnicode) {
+  test::TaskEnvironment task_environment;
+  ScopedWebTransportErrorSerializationForTest scoped_feature(true);
+  V8TestingScope scope(KURL("https://secure.context/"));
+  const String message(Vector<UChar>{0x00E9, 0xD83D, 0xDE80});
+
+  WebTransportError* cloned = RoundTripWebTransportError(
+      1, message, V8WebTransportErrorSource::Enum::kStream, scope);
+  ASSERT_TRUE(cloned);
+  EXPECT_EQ(cloned->message(), message);
+}
+
+static const uint8_t kWebTransportErrorEncoded[] = {
+    0xff, 0x15, 0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1a,
+    0x00, 0x00, 0x00, 0x06, 0xff, 0x10, 0x5c, 0x50, 0x01, 0x01, 0x78,
+    0x00, 0x01, 0x01, 0x07, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x50};
+
+static const uint8_t kWebTransportErrorPayload[] = {0x50, 0x01, 0x01, 0x78,
+                                                    0x00, 0x01, 0x01, 0x07};
+
+TEST(V8ScriptValueSerializerForModulesTest, WebTransportErrorWireFormat) {
+  test::TaskEnvironment task_environment;
+  ScopedWebTransportErrorSerializationForTest scoped_feature(true);
+  V8TestingScope scope(KURL("https://secure.context/"));
+  ScriptState* script_state = scope.GetScriptState();
+
+  auto* error = WebTransportError::Create(
+      7, "x", V8WebTransportErrorSource::Enum::kSession);
+  v8::Local<v8::Value> wrapper =
+      ToV8Traits<WebTransportError>::ToV8(script_state, error);
+  scoped_refptr<SerializedScriptValue> serialized =
+      V8ScriptValueSerializerForModules(script_state, {})
+          .Serialize(wrapper, scope.GetExceptionState());
+
+  ASSERT_TRUE(serialized);
+  base::span<const uint8_t> wire_data = serialized->GetWireData();
+  auto tag = std::ranges::find(wire_data, kWebTransportErrorTag);
+  ASSERT_NE(tag, wire_data.end());
+  const size_t tag_offset =
+      static_cast<size_t>(std::distance(wire_data.begin(), tag));
+  ASSERT_GE(wire_data.size() - tag_offset,
+            std::size(kWebTransportErrorPayload));
+  EXPECT_THAT(
+      wire_data.subspan(tag_offset, std::size(kWebTransportErrorPayload)),
+      ElementsAreArray(kWebTransportErrorPayload));
+}
+
+TEST(V8ScriptValueSerializerForModulesTest,
+     WebTransportErrorSerializationCanBeDisabled) {
+  test::TaskEnvironment task_environment;
+  ScopedWebTransportErrorSerializationForTest scoped_feature(false);
+  V8TestingScope scope(KURL("https://secure.context/"));
+  ScriptState* script_state = scope.GetScriptState();
+
+  auto* error = WebTransportError::Create(
+      7, "x", V8WebTransportErrorSource::Enum::kSession);
+  v8::Local<v8::Value> wrapper =
+      ToV8Traits<WebTransportError>::ToV8(script_state, error);
+  scoped_refptr<SerializedScriptValue> serialized =
+      V8ScriptValueSerializerForModules(script_state, {})
+          .Serialize(wrapper, scope.GetExceptionState());
+
+  EXPECT_FALSE(serialized);
+  EXPECT_TRUE(scope.GetExceptionState().HadException());
+}
+
+TEST(V8ScriptValueSerializerForModulesTest, DecodeWebTransportError) {
+  test::TaskEnvironment task_environment;
+  ScopedWebTransportErrorSerializationForTest scoped_feature(false);
+  V8TestingScope scope(KURL("https://secure.context/"));
+  scoped_refptr<SerializedScriptValue> input =
+      SerializedValue(ToVector(kWebTransportErrorEncoded));
+
+  v8::Local<v8::Value> result =
+      V8ScriptValueDeserializerForModules(scope.GetScriptState(), input)
+          .Deserialize();
+  WebTransportError* error =
+      V8WebTransportError::ToWrappable(scope.GetIsolate(), result);
+
+  ASSERT_TRUE(error);
+  EXPECT_EQ(error->message(), "x");
+  EXPECT_EQ(error->source(), V8WebTransportErrorSource::Enum::kSession);
+  EXPECT_EQ(error->streamErrorCode(), 7u);
+}
+
+TEST(V8ScriptValueSerializerForModulesTest, DecodeInvalidWebTransportError) {
+  test::TaskEnvironment task_environment;
+  V8TestingScope scope(KURL("https://secure.context/"));
+
+  auto expect_invalid = [&](Vector<uint8_t> encoded) {
+    scoped_refptr<SerializedScriptValue> input =
+        SerializedValue(std::move(encoded));
+    v8::Local<v8::Value> result =
+        V8ScriptValueDeserializerForModules(scope.GetScriptState(), input)
+            .Deserialize();
+    EXPECT_TRUE(result->IsNull());
+  };
+
+  Vector<uint8_t> unsupported_version = ToVector(kWebTransportErrorEncoded);
+  unsupported_version[19] = 2;
+  expect_invalid(std::move(unsupported_version));
+
+  Vector<uint8_t> invalid_source = ToVector(kWebTransportErrorEncoded);
+  invalid_source[23] = 2;
+  expect_invalid(std::move(invalid_source));
+
+  Vector<uint8_t> invalid_code_presence = ToVector(kWebTransportErrorEncoded);
+  invalid_code_presence[24] = 2;
+  expect_invalid(std::move(invalid_code_presence));
+
+  Vector<uint8_t> truncated = ToVector(kWebTransportErrorEncoded);
+  truncated.resize(25);
+  expect_invalid(std::move(truncated));
 }
 
 static const char kEcdsaPrivateKey[] =
@@ -211,8 +457,8 @@ TEST(V8ScriptValueSerializerForModulesTest, RoundTripRTCCertificate) {
 
   // Make a certificate with the existing key above.
   webrtc::scoped_refptr<webrtc::RTCCertificate> web_certificate =
-      certificate_generator->FromPEM(WebString::FromUTF8(kEcdsaPrivateKey),
-                                     WebString::FromUTF8(kEcdsaCertificate));
+      certificate_generator->FromPEM(WebString::FromUtf8(kEcdsaPrivateKey),
+                                     WebString::FromUtf8(kEcdsaCertificate));
   ASSERT_TRUE(web_certificate);
   RTCCertificate* certificate =
       MakeGarbageCollected<RTCCertificate>(std::move(web_certificate));
@@ -276,44 +522,13 @@ TEST(V8ScriptValueSerializerForModulesTest, DecodeInvalidRTCCertificate) {
 // A bunch of voodoo which allows the asynchronous WebCrypto operations to be
 // called synchronously, with the resulting JavaScript values extracted.
 
-using CryptoKeyPair = std::pair<CryptoKey*, CryptoKey*>;
-
 template <typename T>
-T ConvertCryptoResult(v8::Isolate*, const ScriptValue&);
-template <>
-CryptoKey* ConvertCryptoResult<CryptoKey*>(v8::Isolate* isolate,
-                                           const ScriptValue& value) {
-  return V8CryptoKey::ToWrappable(isolate, value.V8Value());
-}
-template <>
-CryptoKeyPair ConvertCryptoResult<CryptoKeyPair>(v8::Isolate* isolate,
-                                                 const ScriptValue& value) {
-  Dictionary dictionary(isolate, value.V8Value(), ASSERT_NO_EXCEPTION);
-  v8::Local<v8::Value> private_key, public_key;
-  EXPECT_TRUE(dictionary.Get("publicKey", public_key));
-  EXPECT_TRUE(dictionary.Get("privateKey", private_key));
-  return std::make_pair(V8CryptoKey::ToWrappable(isolate, public_key),
-                        V8CryptoKey::ToWrappable(isolate, private_key));
-}
+T ConvertCryptoResult(v8::Isolate* isolate, const ScriptValue& value);
+
 template <>
 DOMException* ConvertCryptoResult<DOMException*>(v8::Isolate* isolate,
                                                  const ScriptValue& value) {
   return V8DOMException::ToWrappable(isolate, value.V8Value());
-}
-template <>
-std::vector<unsigned char> ConvertCryptoResult<std::vector<unsigned char>>(
-    v8::Isolate* isolate,
-    const ScriptValue& value) {
-  DummyExceptionStateForTesting exception_state;
-  if (DOMArrayBuffer* buffer = NativeValueTraits<DOMArrayBuffer>::NativeValue(
-          isolate, value.V8Value(), exception_state)) {
-    return base::ToVector(buffer->ByteSpan());
-  }
-  return {};
-}
-template <>
-bool ConvertCryptoResult<bool>(v8::Isolate*, const ScriptValue& value) {
-  return value.V8Value()->IsTrue();
 }
 
 template <typename IDLType, typename T>
@@ -329,6 +544,11 @@ class WebCryptoResultAdapter
     function_.Run(ConvertCryptoResult<T>(script_state->GetIsolate(), value));
   }
   template <typename I = IDLType>
+    requires(std::is_same_v<I, IDLBoolean>)
+  void React(ScriptState* script_state, bool value) {
+    function_.Run(value);
+  }
+  template <typename I = IDLType>
     requires(std::is_same_v<I, CryptoKey>)
   void React(ScriptState* script_state, CryptoKey* crypto_key) {
     function_.Run(crypto_key);
@@ -337,6 +557,23 @@ class WebCryptoResultAdapter
     requires(std::is_same_v<I, DOMArrayBuffer>)
   void React(ScriptState* script_state, DOMArrayBuffer* buffer) {
     function_.Run(base::ToVector(buffer->ByteSpan()));
+  }
+  template <typename I = IDLType>
+    requires(std::is_same_v<I, V8UnionCryptoKeyOrCryptoKeyPair>)
+  void React(ScriptState* script_state,
+             V8UnionCryptoKeyOrCryptoKeyPair* crypto_union) {
+    function_.Run(crypto_union);
+  }
+  template <typename I = IDLType>
+    requires(std::is_same_v<I, V8UnionArrayBufferOrJsonWebKey>)
+  void React(ScriptState* script_state,
+             V8UnionArrayBufferOrJsonWebKey* union_value) {
+    if (union_value->IsArrayBuffer()) {
+      function_.Run(
+          base::ToVector(union_value->GetAsArrayBuffer()->ByteSpan()));
+    } else {
+      NOTREACHED();
+    }
   }
 
  private:
@@ -376,7 +613,8 @@ T SubtleCryptoSync(V8TestingScope& scope, PMF func, Args&&... args) {
                 *out = result;
                 std::move(quit_closure).Run();
               },
-              Unretained(&result), run_loop.QuitClosure())),
+              blink::subtle::UnretainedException(&result),
+              run_loop.QuitClosure())),
       scheduler::GetSingleThreadTaskRunnerForTesting());
   // The promise may resolve synchronously.
   scope.PerformMicrotaskCheckpoint();
@@ -384,19 +622,13 @@ T SubtleCryptoSync(V8TestingScope& scope, PMF func, Args&&... args) {
   return result;
 }
 
-CryptoKey* SyncGenerateKey(V8TestingScope& scope,
-                           const WebCryptoAlgorithm& algorithm,
-                           bool extractable,
-                           WebCryptoKeyUsageMask usages) {
-  return SubtleCryptoSync<CryptoKey*, IDLAny>(scope, &WebCrypto::GenerateKey,
-                                              algorithm, extractable, usages);
-}
-
-CryptoKeyPair SyncGenerateKeyPair(V8TestingScope& scope,
-                                  const WebCryptoAlgorithm& algorithm,
-                                  bool extractable,
-                                  WebCryptoKeyUsageMask usages) {
-  return SubtleCryptoSync<CryptoKeyPair, IDLAny>(
+V8UnionCryptoKeyOrCryptoKeyPair* SyncGenerateKey(
+    V8TestingScope& scope,
+    const WebCryptoAlgorithm& algorithm,
+    bool extractable,
+    WebCryptoKeyUsageMask usages) {
+  return SubtleCryptoSync<V8UnionCryptoKeyOrCryptoKeyPair*,
+                          V8UnionCryptoKeyOrCryptoKeyPair>(
       scope, &WebCrypto::GenerateKey, algorithm, extractable, usages);
 }
 
@@ -414,7 +646,7 @@ CryptoKey* SyncImportKey(V8TestingScope& scope,
 std::vector<uint8_t> SyncExportKey(V8TestingScope& scope,
                                    WebCryptoKeyFormat format,
                                    const WebCryptoKey& key) {
-  return SubtleCryptoSync<std::vector<uint8_t>, IDLAny>(
+  return SubtleCryptoSync<std::vector<uint8_t>, V8UnionArrayBufferOrJsonWebKey>(
       scope, &WebCrypto::ExportKey, format, key);
 }
 
@@ -422,7 +654,7 @@ std::vector<uint8_t> SyncEncrypt(V8TestingScope& scope,
                                  const WebCryptoAlgorithm& algorithm,
                                  const WebCryptoKey& key,
                                  std::vector<unsigned char> data) {
-  return SubtleCryptoSync<std::vector<uint8_t>, IDLAny>(
+  return SubtleCryptoSync<std::vector<uint8_t>, DOMArrayBuffer>(
       scope, &WebCrypto::Encrypt, algorithm, key, data);
 }
 
@@ -430,7 +662,7 @@ std::vector<uint8_t> SyncDecrypt(V8TestingScope& scope,
                                  const WebCryptoAlgorithm& algorithm,
                                  const WebCryptoKey& key,
                                  std::vector<unsigned char> data) {
-  return SubtleCryptoSync<std::vector<uint8_t>, IDLAny>(
+  return SubtleCryptoSync<std::vector<uint8_t>, DOMArrayBuffer>(
       scope, &WebCrypto::Decrypt, algorithm, key, data);
 }
 
@@ -438,7 +670,7 @@ std::vector<uint8_t> SyncSign(V8TestingScope& scope,
                               const WebCryptoAlgorithm& algorithm,
                               const WebCryptoKey& key,
                               std::vector<unsigned char> message) {
-  return SubtleCryptoSync<std::vector<uint8_t>, IDLAny>(
+  return SubtleCryptoSync<std::vector<uint8_t>, DOMArrayBuffer>(
       scope, &WebCrypto::Sign, algorithm, key, message);
 }
 
@@ -447,8 +679,8 @@ bool SyncVerifySignature(V8TestingScope& scope,
                          const WebCryptoKey& key,
                          std::vector<unsigned char> signature,
                          std::vector<unsigned char> message) {
-  return SubtleCryptoSync<bool, IDLAny>(scope, &WebCrypto::VerifySignature,
-                                        algorithm, key, signature, message);
+  return SubtleCryptoSync<bool, IDLBoolean>(scope, &WebCrypto::VerifySignature,
+                                            algorithm, key, signature, message);
 }
 
 std::vector<uint8_t> SyncDeriveBits(V8TestingScope& scope,
@@ -470,7 +702,8 @@ TEST(V8ScriptValueSerializerForModulesTest, RoundTripCryptoKeyAES) {
   WebCryptoAlgorithm algorithm(kWebCryptoAlgorithmIdAesCbc, std::move(params));
   CryptoKey* key =
       SyncGenerateKey(scope, algorithm, true,
-                      kWebCryptoKeyUsageEncrypt | kWebCryptoKeyUsageDecrypt);
+                      kWebCryptoKeyUsageEncrypt | kWebCryptoKeyUsageDecrypt)
+          ->GetAsCryptoKey();
 
   // Round trip it and check the visible attributes.
   v8::Local<v8::Value> wrapper =
@@ -545,7 +778,8 @@ TEST(V8ScriptValueSerializerForModulesTest, RoundTripCryptoKeyHMAC) {
                                             std::move(generate_key_params));
   CryptoKey* key =
       SyncGenerateKey(scope, generate_key_algorithm, true,
-                      kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify);
+                      kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify)
+          ->GetAsCryptoKey();
 
   // Round trip it and check the visible attributes.
   v8::Local<v8::Value> wrapper =
@@ -618,11 +852,12 @@ TEST(V8ScriptValueSerializerForModulesTest, RoundTripCryptoKeyRSAHashed) {
       new WebCryptoRsaHashedKeyGenParams(hash, 1024, {1, 0, 1}));
   WebCryptoAlgorithm generate_key_algorithm(kWebCryptoAlgorithmIdRsaPss,
                                             std::move(generate_key_params));
-  CryptoKey* public_key;
-  CryptoKey* private_key;
-  std::tie(public_key, private_key) =
-      SyncGenerateKeyPair(scope, generate_key_algorithm, true,
-                          kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify);
+  CryptoKeyPair* key_pair =
+      SyncGenerateKey(scope, generate_key_algorithm, true,
+                      kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify)
+          ->GetAsCryptoKeyPair();
+  CryptoKey* public_key = key_pair->publicKey();
+  CryptoKey* private_key = key_pair->privateKey();
 
   // Round trip the private key and check the visible attributes.
   v8::Local<v8::Value> wrapper =
@@ -713,11 +948,12 @@ TEST(V8ScriptValueSerializerForModulesTest, RoundTripCryptoKeyEC) {
       new WebCryptoEcKeyGenParams(kWebCryptoNamedCurveP256));
   WebCryptoAlgorithm generate_key_algorithm(kWebCryptoAlgorithmIdEcdsa,
                                             std::move(generate_key_params));
-  CryptoKey* public_key;
-  CryptoKey* private_key;
-  std::tie(public_key, private_key) =
-      SyncGenerateKeyPair(scope, generate_key_algorithm, true,
-                          kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify);
+  CryptoKeyPair* key_pair =
+      SyncGenerateKey(scope, generate_key_algorithm, true,
+                      kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify)
+          ->GetAsCryptoKeyPair();
+  CryptoKey* public_key = key_pair->publicKey();
+  CryptoKey* private_key = key_pair->privateKey();
 
   // Round trip the private key and check the visible attributes.
   v8::Local<v8::Value> wrapper =
@@ -798,11 +1034,12 @@ TEST(V8ScriptValueSerializerForModulesTest, RoundTripCryptoKeyEd25519) {
   // Generate an Ed25519 key pair.
   WebCryptoAlgorithm generate_key_algorithm(kWebCryptoAlgorithmIdEd25519,
                                             nullptr);
-  CryptoKey* public_key;
-  CryptoKey* private_key;
-  std::tie(public_key, private_key) =
-      SyncGenerateKeyPair(scope, generate_key_algorithm, true,
-                          kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify);
+  CryptoKeyPair* key_pair =
+      SyncGenerateKey(scope, generate_key_algorithm, true,
+                      kWebCryptoKeyUsageSign | kWebCryptoKeyUsageVerify)
+          ->GetAsCryptoKeyPair();
+  CryptoKey* public_key = key_pair->publicKey();
+  CryptoKey* private_key = key_pair->privateKey();
 
   // Round trip the private key and check the visible attributes.
   v8::Local<v8::Value> wrapper =
@@ -878,9 +1115,12 @@ TEST(V8ScriptValueSerializerForModulesTest, RoundTripCryptoKeyX25519) {
   // Generate an X25519 key pair.
   WebCryptoAlgorithm generate_key_algorithm(kWebCryptoAlgorithmIdX25519,
                                             nullptr);
-  auto [public_key, private_key] = SyncGenerateKeyPair(
-      scope, generate_key_algorithm, true,
-      kWebCryptoKeyUsageDeriveKey | kWebCryptoKeyUsageDeriveBits);
+  CryptoKeyPair* key_pair = SyncGenerateKey(scope, generate_key_algorithm, true,
+                                            kWebCryptoKeyUsageDeriveKey |
+                                                kWebCryptoKeyUsageDeriveBits)
+                                ->GetAsCryptoKeyPair();
+  CryptoKey* public_key = key_pair->publicKey();
+  CryptoKey* private_key = key_pair->privateKey();
 
   // Round trip the private key and check the visible attributes.
   v8::Local<v8::Value> wrapper =

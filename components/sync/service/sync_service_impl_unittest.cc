@@ -12,18 +12,21 @@
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
-#include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/os_crypt/async/browser/test_utils.h"
+#include "components/os_crypt/async/common/encryptor.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/signin/public/base/gaia_id_hash.h"
 #include "components/signin/public/base/signin_pref_names.h"
@@ -32,13 +35,15 @@
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/sync/base/command_line_switches.h"
+#include "components/sync/base/custom_passphrase_bootstrap_token.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/base/sync_util.h"
 #include "components/sync/base/user_selectable_type.h"
-#include "components/sync/engine/nigori/key_derivation_params.h"
 #include "components/sync/engine/sync_status.h"
+#include "components/sync/model/crypto/key_derivation_params.h"
+#include "components/sync/nigori/required_passphrase_verifier_impl.h"
 #include "components/sync/service/bookmark_sync_error_state.h"
 #include "components/sync/service/sync_service_observer.h"
 #include "components/sync/service/sync_token_status.h"
@@ -70,6 +75,11 @@ using testing::NotNull;
 using testing::Pair;
 using testing::Return;
 using testing::UnorderedElementsAre;
+
+MATCHER_P(MatchesToken, expected_token, "") {
+  return arg.ToProto().SerializeAsString() ==
+         expected_token.ToProto().SerializeAsString();
+}
 
 namespace syncer {
 
@@ -259,7 +269,8 @@ class SyncServiceImplTest : public ::testing::Test {
 
   void TriggerPassphraseRequired() {
     service_->GetEncryptionObserverForTest()->OnPassphraseRequired(
-        KeyDerivationParams::CreateForPbkdf2(), sync_pb::EncryptedData());
+        std::make_unique<RequiredPassphraseVerifierImpl>(
+            KeyDerivationParams::CreateForPbkdf2(), sync_pb::EncryptedData()));
   }
 
   void RunUntilSyncTransportState(SyncService::TransportState expected_state) {
@@ -502,8 +513,7 @@ TEST_F(SyncServiceImplTest, DisabledByPolicyBeforeInitThenPolicyRemoved) {
   // manually.
   ASSERT_FALSE(
       service()->GetUserSettings()->IsInitialSyncFeatureSetupComplete());
-  service()->GetUserSettings()->SetInitialSyncFeatureSetupComplete(
-      syncer::SyncFirstSetupCompleteSource::BASIC_FLOW);
+  service()->GetUserSettings()->SetInitialSyncFeatureSetupComplete();
   base::RunLoop().RunUntilIdle();
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -514,6 +524,51 @@ TEST_F(SyncServiceImplTest, DisabledByPolicyBeforeInitThenPolicyRemoved) {
   EXPECT_TRUE(service()->IsSyncFeatureEnabled());
   EXPECT_TRUE(service()->IsSyncFeatureActive());
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+TEST_F(SyncServiceImplTest,
+       DisabledByPolicyBeforeInit_DisablesOsTypesWithoutSyncConsent) {
+  prefs()->SetManagedPref(prefs::internal::kSyncManaged, base::Value(true));
+  SignInWithoutSyncConsent();
+
+  InitializeService();
+  base::RunLoop().RunUntilIdle();
+
+  // Sync was disabled due to the policy.
+  ASSERT_EQ(SyncService::DisableReasonSet(
+                {SyncService::DISABLE_REASON_ENTERPRISE_POLICY}),
+            service()->GetDisableReasons());
+
+  // It should NOT set SyncFeatureDisabledViaDashboard.
+  EXPECT_FALSE(
+      service()->GetUserSettings()->IsSyncFeatureDisabledViaDashboard());
+
+  // But it should disable OS types.
+  EXPECT_FALSE(service()->GetUserSettings()->IsSyncAllOsTypesEnabled());
+  EXPECT_TRUE(service()->GetUserSettings()->GetSelectedOsTypes().empty());
+}
+
+TEST_F(SyncServiceImplTest,
+       DisabledByPolicyBeforeInit_DoesNotDisableOsTypesWithSyncConsent) {
+  prefs()->SetManagedPref(prefs::internal::kSyncManaged, base::Value(true));
+  SignInWithSyncConsent();
+
+  InitializeService();
+  base::RunLoop().RunUntilIdle();
+
+  // Sync was disabled due to the policy.
+  ASSERT_EQ(SyncService::DisableReasonSet(
+                {SyncService::DISABLE_REASON_ENTERPRISE_POLICY}),
+            service()->GetDisableReasons());
+
+  // It should set SyncFeatureDisabledViaDashboard.
+  EXPECT_TRUE(
+      service()->GetUserSettings()->IsSyncFeatureDisabledViaDashboard());
+
+  // But it should NOT disable OS types.
+  EXPECT_TRUE(service()->GetUserSettings()->IsSyncAllOsTypesEnabled());
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 // Verify that disable by enterprise policy works even after the backend has
 // been initialized.
@@ -657,7 +712,9 @@ TEST_F(SyncServiceImplTest, SignInWhilePausedClearsCachedPersistentAuthError) {
   identity_test_env()->SetAutomaticIssueOfAccessTokens(false);
   identity_test_env()->SetRefreshTokenForPrimaryAccount();
   identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_CLIENT));
   ASSERT_EQ(SyncService::TransportState::PAUSED,
             service()->GetTransportState());
   EXPECT_TRUE(service()->HasCachedPersistentAuthErrorForMetrics());
@@ -691,7 +748,9 @@ TEST_F(SyncServiceImplTest, SignOutWhilePausedClearsCachedPersistentAuthError) {
   identity_test_env()->SetAutomaticIssueOfAccessTokens(false);
   identity_test_env()->SetRefreshTokenForPrimaryAccount();
   identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_CLIENT));
   ASSERT_EQ(SyncService::TransportState::PAUSED,
             service()->GetTransportState());
   EXPECT_TRUE(service()->HasCachedPersistentAuthErrorForMetrics());
@@ -737,12 +796,10 @@ TEST_F(SyncServiceImplTest,
 TEST_F(
     SyncServiceImplTest,
     AddressesSyncShouldBeDisabledForNewlySigninUsersWithAlreadyCustomPassphraseSet) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {syncer::kReplaceSyncPromosWithSignInPromos,
-       syncer::kSyncEnableContactInfoDataTypeForCustomPassphraseUsers},
-      /*disabled_features=*/{});
+#if BUILDFLAG(IS_CHROMEOS)
+  base::test::ScopedFeatureList scoped_feature_list{
+      syncer::kSyncEnableContactInfoDataTypeForCustomPassphraseUsers};
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Sign-in.
   SignInWithoutSyncConsent();
@@ -769,7 +826,7 @@ TEST_F(
   // This call represents the initial passphrase type coming in from the server.
   service()->PassphraseTypeChanged(PassphraseType::kCustomPassphrase);
 
-#if !(BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX))
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
   // UserSelectableType::kAutofill should have been disabled.
   EXPECT_FALSE(service()->GetUserSettings()->GetSelectedTypes().Has(
       UserSelectableType::kAutofill));
@@ -796,13 +853,6 @@ TEST_F(
 TEST_F(
     SyncServiceImplTest,
     AddressesSyncValueShouldRemainUnchangedForCustomPassphraseUsersAfterTheirInitialSignin) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {syncer::kReplaceSyncPromosWithSignInPromos,
-       syncer::kSyncEnableContactInfoDataTypeForCustomPassphraseUsers},
-      /*disabled_features=*/{});
-
   // Sign-in.
   SignInWithoutSyncConsent();
   // Registering CONTACT_INFO which includes addresses.
@@ -820,7 +870,7 @@ TEST_F(
   // This call represents the initial passphrase type coming in from the server.
   service()->PassphraseTypeChanged(PassphraseType::kCustomPassphrase);
 
-#if !(BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX))
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
   // UserSelectableType::kAutofill should have been disabled.
   EXPECT_FALSE(service()->GetUserSettings()->GetSelectedTypes().Has(
       UserSelectableType::kAutofill));
@@ -862,13 +912,6 @@ TEST_F(
 TEST_F(
     SyncServiceImplTest,
     AddressesSyncShouldNotBeDisabledForSignedInUsersWithNewlyCustomPassphraseSet) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {syncer::kReplaceSyncPromosWithSignInPromos,
-       syncer::kSyncEnableContactInfoDataTypeForCustomPassphraseUsers},
-      /*disabled_features=*/{});
-
   // Sign-in.
   SignInWithoutSyncConsent();
 
@@ -904,9 +947,6 @@ TEST_F(
 
 class SyncServiceImplBookmarksLimitExceededErrorTest
     : public SyncServiceImplTest {
- private:
-  base::test::ScopedFeatureList feature_list_{
-      kSyncShowBookmarksLimitExceededError};
 };
 
 TEST_F(SyncServiceImplBookmarksLimitExceededErrorTest,
@@ -1061,7 +1101,7 @@ TEST_F(SyncServiceImplTest, RevokeAccessTokenFromTokenService) {
   AccountInfo secondary_account_info =
       identity_test_env()->MakeAccountAvailable("test_user2@gmail.com");
   identity_test_env()->RemoveRefreshTokenForAccount(
-      secondary_account_info.account_id);
+      secondary_account_info.GetAccountId());
   EXPECT_FALSE(service()->GetAccessTokenForTest().empty());
 
   identity_test_env()->RemoveRefreshTokenForPrimaryAccount();
@@ -1251,7 +1291,9 @@ TEST_F(SyncServiceImplTest, CredentialErrorReturned) {
   // signs out of the content area.
   identity_test_env()->SetRefreshTokenForPrimaryAccount();
   identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_CLIENT));
 
   // Check that the invalid token is returned from sync.
   EXPECT_EQ(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS,
@@ -1336,7 +1378,9 @@ TEST_F(SyncServiceImplTest, CredentialErrorClearsOnNewToken) {
   // Wait for SyncServiceImpl to be notified of the changed credentials and
   // send a new access token request.
   identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_CLIENT));
 
   // Check that the invalid token is returned from sync.
   ASSERT_EQ(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS,
@@ -1526,6 +1570,38 @@ TEST_F(SyncServiceImplTest,
       /*expected_bucket_count=*/1);
 }
 
+// Checks that syncing preferences are being copied to transport mode upon
+// `DISABLE_SYNC_ON_CLIENT` error. Regression test for
+// https://crbug.com/534244680.
+TEST_F(SyncServiceImplTest,
+       DisableSyncOnClientCopiesSyncPreferencesToTransportMode) {
+  PopulatePrefsForInitialSyncFeatureSetupComplete();
+  SignInWithSyncConsent();
+  std::vector<FakeControllerInitParams> params;
+  params.emplace_back(PASSWORDS, /*enable_transport_mode=*/true);
+  InitializeService(std::move(params));
+  base::RunLoop().RunUntilIdle();
+
+  ASSERT_TRUE(service()->IsSyncFeatureEnabled());
+  // Disabling password syncing in Sync-the-feature mode.
+  UserSelectableTypeSet enabled_types =
+      service()->GetUserSettings()->GetSelectedTypes();
+  enabled_types.Remove(UserSelectableType::kPasswords);
+  service()->GetUserSettings()->SetSelectedTypes(/*sync_everything=*/false,
+                                                 enabled_types);
+  ASSERT_FALSE(service()->GetUserSettings()->GetSelectedTypes().Has(
+      UserSelectableType::kPasswords));
+
+  // Simulating a Sync error that causes switching to Sync-the-transport mode.
+  SyncProtocolError client_cmd;
+  client_cmd.action = DISABLE_SYNC_ON_CLIENT;
+  service()->OnActionableProtocolError(client_cmd);
+
+  ASSERT_FALSE(service()->IsSyncFeatureEnabled());
+  EXPECT_FALSE(service()->GetUserSettings()->GetSelectedTypes().Has(
+      UserSelectableType::kPasswords));
+}
+
 TEST_F(SyncServiceImplTest,
        DisableSyncOnClientLogsPassphraseTypeForEncryptionObsolete) {
   const PassphraseType kPassphraseType = PassphraseType::kKeystorePassphrase;
@@ -1579,8 +1655,15 @@ TEST_F(SyncServiceImplTest, DisableSyncOnClientClearsPassphrasePrefForAccount) {
       identity_manager()
           ->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
           .gaia;
-  sync_prefs.SetEncryptionBootstrapTokenForAccount("token", gaia_id);
-  ASSERT_EQ("token", sync_prefs.GetEncryptionBootstrapTokenForAccount(gaia_id));
+  scoped_refptr<os_crypt_async::Encryptor> encryptor =
+      os_crypt_async::GetTestEncryptorForTesting();
+  CustomPassphraseBootstrapToken token =
+      CustomPassphraseBootstrapToken::CreateFakeForTesting(1);
+
+  sync_prefs.SetEncryptionBootstrapTokenForAccount(token, *encryptor, gaia_id);
+  ASSERT_THAT(
+      sync_prefs.GetEncryptionBootstrapTokenForAccount(*encryptor, gaia_id),
+      MatchesToken(token));
 
   // Clear sync from the dashboard.
   SyncProtocolError client_cmd;
@@ -1591,7 +1674,8 @@ TEST_F(SyncServiceImplTest, DisableSyncOnClientClearsPassphrasePrefForAccount) {
   // The passphrase for account pref cleared when sync is cleared from
   // dashboard.
   EXPECT_TRUE(
-      sync_prefs.GetEncryptionBootstrapTokenForAccount(gaia_id).empty());
+      sync_prefs.GetEncryptionBootstrapTokenForAccount(*encryptor, gaia_id)
+          .IsEmpty());
 }
 
 TEST_F(SyncServiceImplTest,
@@ -1616,8 +1700,15 @@ TEST_F(SyncServiceImplTest,
       identity_manager()
           ->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
           .gaia;
-  sync_prefs.SetEncryptionBootstrapTokenForAccount("token", gaia_id);
-  ASSERT_EQ("token", sync_prefs.GetEncryptionBootstrapTokenForAccount(gaia_id));
+  scoped_refptr<os_crypt_async::Encryptor> encryptor =
+      os_crypt_async::GetTestEncryptorForTesting();
+  CustomPassphraseBootstrapToken token =
+      CustomPassphraseBootstrapToken::CreateFakeForTesting(1);
+
+  sync_prefs.SetEncryptionBootstrapTokenForAccount(token, *encryptor, gaia_id);
+  ASSERT_THAT(
+      sync_prefs.GetEncryptionBootstrapTokenForAccount(*encryptor, gaia_id),
+      MatchesToken(token));
 
   // Clear sync from the dashboard.
   SyncProtocolError client_cmd;
@@ -1628,7 +1719,8 @@ TEST_F(SyncServiceImplTest,
   // The passphrase for account pref cleared when sync is cleared from
   // dashboard.
   EXPECT_TRUE(
-      sync_prefs.GetEncryptionBootstrapTokenForAccount(gaia_id).empty());
+      sync_prefs.GetEncryptionBootstrapTokenForAccount(*encryptor, gaia_id)
+          .IsEmpty());
 }
 
 TEST_F(SyncServiceImplTest, EncryptionObsoleteClearsPassphrasePrefForAccount) {
@@ -1651,8 +1743,15 @@ TEST_F(SyncServiceImplTest, EncryptionObsoleteClearsPassphrasePrefForAccount) {
       identity_manager()
           ->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
           .gaia;
-  sync_prefs.SetEncryptionBootstrapTokenForAccount("token", gaia_id);
-  ASSERT_EQ("token", sync_prefs.GetEncryptionBootstrapTokenForAccount(gaia_id));
+  scoped_refptr<os_crypt_async::Encryptor> encryptor =
+      os_crypt_async::GetTestEncryptorForTesting();
+  CustomPassphraseBootstrapToken token =
+      CustomPassphraseBootstrapToken::CreateFakeForTesting(1);
+
+  sync_prefs.SetEncryptionBootstrapTokenForAccount(token, *encryptor, gaia_id);
+  ASSERT_THAT(
+      sync_prefs.GetEncryptionBootstrapTokenForAccount(*encryptor, gaia_id),
+      MatchesToken(token));
 
   SyncProtocolError client_cmd;
   client_cmd.action = DISABLE_SYNC_ON_CLIENT;
@@ -1661,7 +1760,8 @@ TEST_F(SyncServiceImplTest, EncryptionObsoleteClearsPassphrasePrefForAccount) {
 
   // The passphrase for account pref should be cleared.
   EXPECT_TRUE(
-      sync_prefs.GetEncryptionBootstrapTokenForAccount(gaia_id).empty());
+      sync_prefs.GetEncryptionBootstrapTokenForAccount(*encryptor, gaia_id)
+          .IsEmpty());
 }
 
 // Verify a that local sync mode isn't impacted by sync being disabled.
@@ -1812,7 +1912,12 @@ TEST_F(SyncServiceImplTest,
 }
 #endif
 
+#if BUILDFLAG(IS_ANDROID)
 TEST_F(SyncServiceImplTest, ShouldEnableAndDisableInvalidationsForSessions) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kAlwaysRegisterSessionsInvalidationsAndroid);
+
   PopulatePrefsForInitialSyncFeatureSetupComplete();
   SignInWithSyncConsent();
   std::vector<FakeControllerInitParams> params;
@@ -1828,6 +1933,44 @@ TEST_F(SyncServiceImplTest, ShouldEnableAndDisableInvalidationsForSessions) {
               SetInterestedDataTypes(Not(ContainsDataType(SESSIONS))));
   service()->SetInvalidationsForSessionsEnabled(false);
 }
+
+TEST_F(SyncServiceImplTest,
+       ShouldAlwaysSubscribeToSessionsListingsIfFeatureEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      kAlwaysRegisterSessionsInvalidationsAndroid);
+
+  AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
+      kTestUser, signin::ConsentLevel::kSignin);
+  SyncPrefs(prefs()).SetSelectedTypeForAccount(UserSelectableType::kTabs, true,
+                                               account_info.GetGaiaId());
+
+  std::vector<FakeControllerInitParams> params;
+  params.emplace_back(DEVICE_INFO, /*enable_transport_mode=*/true);
+  params.emplace_back(SESSIONS, /*enable_transport_mode=*/true);
+  InitializeService(std::move(params));
+
+  // SESSIONS should be included regardless of
+  // SetInvalidationsForSessionsEnabled.
+  EXPECT_CALL(*sync_invalidations_service(),
+              SetInterestedDataTypes(ContainsDataType(SESSIONS)));
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return service()->GetTransportState() ==
+           SyncService::TransportState::ACTIVE;
+  }));
+
+  // Calling with false should not trigger an update or remove SESSIONS.
+  EXPECT_CALL(*sync_invalidations_service(),
+              SetInterestedDataTypes(Not(ContainsDataType(SESSIONS))))
+      .Times(0);
+
+  service()->SetInvalidationsForSessionsEnabled(false);
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return service()->GetTransportState() ==
+           SyncService::TransportState::ACTIVE;
+  }));
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 TEST_F(SyncServiceImplTest, ShouldNotSubscribeToProxyTypes) {
   PopulatePrefsForInitialSyncFeatureSetupComplete();
@@ -1900,6 +2043,29 @@ TEST_F(SyncServiceImplTest, ShouldSubscribeToStopAndKeepDataTypes) {
   EXPECT_CALL(*sync_invalidations_service(),
               SetInterestedDataTypes(AllOf(ContainsDataType(DEVICE_INFO),
                                            ContainsDataType(BOOKMARKS))));
+  base::RunLoop().RunUntilIdle();
+}
+
+// Verifies that data types with crypto errors remain subscribed to
+// invalidations, unlike data types with permanent errors.
+TEST_F(SyncServiceImplTest, ShouldSubscribeToDataTypesWithCryptoErrors) {
+  PopulatePrefsForInitialSyncFeatureSetupComplete();
+  SignInWithSyncConsent();
+  std::vector<FakeControllerInitParams> params;
+  params.emplace_back(BOOKMARKS, /*enable_transport_mode=*/false);
+  params.emplace_back(DEVICE_INFO, /*enable_transport_mode=*/true);
+  InitializeService(std::move(params));
+  EXPECT_CALL(*sync_invalidations_service(),
+              SetInterestedDataTypes(AllOf(ContainsDataType(DEVICE_INFO),
+                                           ContainsDataType(BOOKMARKS))));
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_CALL(*sync_invalidations_service(),
+              SetInterestedDataTypes(AllOf(ContainsDataType(DEVICE_INFO),
+                                           ContainsDataType(BOOKMARKS))));
+  service()->GetEncryptionObserverForTest()->OnEncryptedTypesChanged(
+      EncryptableUserTypes(), /*encrypt_everything=*/true);
+  TriggerPassphraseRequired();
   base::RunLoop().RunUntilIdle();
 }
 
@@ -2260,8 +2426,7 @@ TEST_F(SyncServiceImplTest,
   base::RunLoop().RunUntilIdle();
   SignInWithSyncConsent();
 
-  service()->GetUserSettings()->SetInitialSyncFeatureSetupComplete(
-      syncer::SyncFirstSetupCompleteSource::BASIC_FLOW);
+  service()->GetUserSettings()->SetInitialSyncFeatureSetupComplete();
 
   ASSERT_EQ(SyncService::TransportState::INITIALIZING,
             service()->GetTransportState());
@@ -2774,8 +2939,7 @@ TEST_F(SyncServiceImplTest, ShouldCacheTrustedVaultAutoUpgradeDebugInfo) {
   ASSERT_TRUE(
       service()->GetUserSettings()->IsInitialSyncFeatureSetupComplete());
 #else   // BUILDFLAG(IS_CHROMEOS)
-  service()->GetUserSettings()->SetInitialSyncFeatureSetupComplete(
-      syncer::SyncFirstSetupCompleteSource::BASIC_FLOW);
+  service()->GetUserSettings()->SetInitialSyncFeatureSetupComplete();
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   base::RunLoop().RunUntilIdle();
@@ -2851,9 +3015,6 @@ TEST_F(SyncServiceImplTest, ShouldCacheTrustedVaultAutoUpgradeDebugInfo) {
 
 #if !BUILDFLAG(IS_CHROMEOS)
 TEST_F(SyncServiceImplTest, ShouldRecordHistoryOptInStateOnSignin) {
-  // Allow UserSelectableType::kHistory in transport mode.
-  base::test::ScopedFeatureList features{kReplaceSyncPromosWithSignInPromos};
-
   {
     base::HistogramTester histogram_tester;
 
@@ -3008,6 +3169,105 @@ TEST_F(SyncServiceImplTest, ShouldQueueTaskUntilEngineInitialized) {
   EXPECT_CALL(mock_task2, Run()).Times(1);
   service()->RunOrQueueTaskOnEngineInitializedForTest(mock_task2.Get());
 }
+
+TEST_F(SyncServiceImplTest, AvoidCachingCredentialsInEngineWhenFeatureEnabled) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  PopulatePrefsForInitialSyncFeatureSetupComplete();
+  SignInWithSyncConsent();
+  InitializeService();
+  base::RunLoop().RunUntilIdle();
+
+  ASSERT_FALSE(service()->GetAccessTokenForTest().empty());
+  EXPECT_FALSE(engine()->last_credentials().has_value());
+}
+
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+TEST_F(SyncServiceImplTest, ShouldReturnPasskeysLockedErrorAndRecordHistogram) {
+  base::HistogramTester histogram_tester;
+  PopulatePrefsForInitialSyncFeatureSetupComplete();
+  SignInWithSyncConsent();
+  std::vector<FakeControllerInitParams> params;
+  params.emplace_back(WEBAUTHN_CREDENTIAL, /*enable_transport_mode=*/true);
+  InitializeService(std::move(params));
+  RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+  ASSERT_TRUE(service()->GetActiveDataTypes().Has(WEBAUTHN_CREDENTIAL));
+  ASSERT_EQ(SyncService::UserActionableError::kNone,
+            service()->GetUserActionableError());
+
+  testing::NiceMock<MockSyncServiceObserver> mock_sync_service_observer;
+  service()->AddObserver(&mock_sync_service_observer);
+
+  EXPECT_CALL(mock_sync_service_observer, OnStateChanged(service())).Times(0);
+  service()->SetPasskeysLocked(false);
+
+  EXPECT_CALL(mock_sync_service_observer, OnStateChanged(service()));
+  service()->SetPasskeysLocked(true);
+
+  EXPECT_EQ(SyncService::UserActionableError::kPasskeysLocked,
+            service()->GetUserActionableError());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.UserActionableError",
+      SyncService::UserActionableError::kPasskeysLocked, 1);
+
+  EXPECT_CALL(mock_sync_service_observer, OnStateChanged(service())).Times(0);
+  service()->SetPasskeysLocked(true);
+
+  EXPECT_CALL(mock_sync_service_observer, OnStateChanged(service()));
+  service()->SetPasskeysLocked(false);
+
+  EXPECT_EQ(SyncService::UserActionableError::kNone,
+            service()->GetUserActionableError());
+  service()->RemoveObserver(&mock_sync_service_observer);
+}
+
+TEST_F(SyncServiceImplTest,
+       ShouldNotReturnPasskeysLockedErrorWhenWebauthnCredentialNotActive) {
+  PopulatePrefsForInitialSyncFeatureSetupComplete();
+  SignInWithSyncConsent();
+  InitializeService();
+  RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+  ASSERT_FALSE(service()->GetActiveDataTypes().Has(WEBAUTHN_CREDENTIAL));
+
+  service()->SetPasskeysLocked(true);
+  EXPECT_EQ(SyncService::UserActionableError::kNone,
+            service()->GetUserActionableError());
+}
+
+TEST_F(SyncServiceImplTest, PasskeysLockedErrorPriority) {
+  PopulatePrefsForInitialSyncFeatureSetupComplete();
+  SignInWithSyncConsent();
+  std::vector<FakeControllerInitParams> params;
+  params.emplace_back(PASSWORDS, /*enable_transport_mode=*/true);
+  params.emplace_back(WEBAUTHN_CREDENTIAL, /*enable_transport_mode=*/true);
+  InitializeService(std::move(params));
+  RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+  ASSERT_TRUE(service()->GetActiveDataTypes().Has(WEBAUTHN_CREDENTIAL));
+
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kTrustedVaultPassphrase, base::Time());
+
+  // Degraded recoverability is reported when passkeys are not locked.
+  trusted_vault_client()->SetIsRecoveryMethodRequired(true);
+  ASSERT_TRUE(trusted_vault_client()->CompleteAllPendingRequests());
+  ASSERT_EQ(SyncService::UserActionableError::
+                kTrustedVaultRecoverabilityDegradedForPasswords,
+            service()->GetUserActionableError());
+
+  // `kPasskeysLocked` takes priority over degraded recoverability.
+  service()->SetPasskeysLocked(true);
+  EXPECT_EQ(SyncService::UserActionableError::kPasskeysLocked,
+            service()->GetUserActionableError());
+
+  // `kNeedsTrustedVaultKeyForPasswords` takes priority over `kPasskeysLocked`.
+  trusted_vault_client()->SetIsRecoveryMethodRequired(false);
+  ASSERT_TRUE(trusted_vault_client()->CompleteAllPendingRequests());
+  service()->GetEncryptionObserverForTest()->OnTrustedVaultKeyRequired();
+  ASSERT_TRUE(trusted_vault_client()->CompleteAllPendingRequests());
+  EXPECT_EQ(SyncService::UserActionableError::kNeedsTrustedVaultKeyForPasswords,
+            service()->GetUserActionableError());
+}
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 }  // namespace syncer

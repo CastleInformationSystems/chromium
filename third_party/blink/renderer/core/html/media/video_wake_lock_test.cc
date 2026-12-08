@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/memory/raw_ptr.h"
 #include "cc/layers/layer.h"
 #include "media/mojo/mojom/media_player.mojom-blink.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
@@ -27,6 +28,7 @@
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/testing/wait_for_event.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/media/media_player_client.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_descriptor.h"
 #include "third_party/blink/renderer/platform/testing/empty_web_media_player.h"
@@ -86,6 +88,8 @@ class VideoWakeLockPictureInPictureService final
       bool,
       mojo::PendingRemote<mojom::blink::PictureInPictureSessionObserver>,
       const gfx::Rect&,
+      bool,
+      const media::VideoSpatialFormat&,
       StartSessionCallback callback) override {
     mojo::PendingRemote<mojom::blink::PictureInPictureSession> session_remote;
     session_ = std::make_unique<VideoWakeLockPictureInPictureSession>(
@@ -164,7 +168,7 @@ class VideoWakeLockTestWebFrameClient
   }
 
  private:
-  MediaPlayerClient* media_player_client_ = nullptr;
+  Persistent<MediaPlayerClient> media_player_client_ = nullptr;
   std::unique_ptr<WebMediaPlayer> web_media_player_;
 };
 
@@ -309,7 +313,8 @@ class VideoWakeLockTest : public testing::Test {
   Persistent<HTMLVideoElement> video_;
   Persistent<VideoWakeLock> video_wake_lock_;
 
-  VideoWakeLockMediaPlayer* media_player_ = nullptr;
+  raw_ptr<VideoWakeLockMediaPlayer, UnprotectedInRelease | DanglingUntriaged>
+      media_player_ = nullptr;
   scoped_refptr<cc::Layer> fake_layer_;
 
   VideoWakeLockPictureInPictureService pip_service_;
@@ -707,6 +712,20 @@ TEST_F(VideoWakeLockTest, VideoOnlyMediaStreamAlwaysTakesLock) {
   GetMediaPlayer()->SetSize(kSmallVideoSize);
   GetMediaPlayerClient()->SizeChanged();
   UpdateObservers();
+  EXPECT_TRUE(HasWakeLock());
+
+  // Move the video offscreen and ensure the wake lock is still held.
+  SetDivHeight(kWindowSize.height());
+  UpdateObservers();
+  EXPECT_TRUE(HasWakeLock());
+
+  // Hiding the page should release the lock, and showing it again should
+  // re-acquire the lock even while the MediaStream is small and offscreen.
+  GetPage().SetVisibilityState(mojom::blink::PageVisibilityState::kHidden,
+                               false);
+  EXPECT_FALSE(HasWakeLock());
+  GetPage().SetVisibilityState(mojom::blink::PageVisibilityState::kVisible,
+                               false);
   EXPECT_TRUE(HasWakeLock());
 
   // Ensure normal wake lock release.

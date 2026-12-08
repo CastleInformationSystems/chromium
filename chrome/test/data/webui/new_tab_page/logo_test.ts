@@ -2,18 +2,19 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'chrome://new-tab-page/lazy_load.js';
+
 import type {SkColor} from '//resources/mojo/skia/public/mojom/skcolor.mojom-webui.js';
-import type {IframeElement, LogoElement} from 'chrome://new-tab-page/new_tab_page.js';
-import {$$, NewTabPageProxy, WindowProxy} from 'chrome://new-tab-page/new_tab_page.js';
-import type {Doodle, Theme} from 'chrome://new-tab-page/new_tab_page.mojom-webui.js';
-import {DoodleImageType, DoodleShareChannel, PageCallbackRouter, PageHandlerRemote} from 'chrome://new-tab-page/new_tab_page.mojom-webui.js';
+import type {Doodle, LogoElement, Theme} from 'chrome://new-tab-page/new_tab_page.js';
+import {$$, DoodleImageType, DoodleShareChannel, newTabPageProxyFactory, PageHandlerRemote, WindowProxy} from 'chrome://new-tab-page/new_tab_page.js';
 import {hexColorToSkColor} from 'chrome://resources/js/color_utils.js';
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PromiseResolver} from 'chrome://resources/js/promise_resolver.js';
-import {assertDeepEquals, assertEquals, assertFalse, assertGE, assertLE, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertFalse, assertGE, assertLE, assertNear, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {TestMock} from 'chrome://webui-test/test_mock.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {assertNotStyle, assertStyle, createTheme, installMock, keydown} from './test_support.js';
+import {assertNotStyle, assertStyle, createBackgroundImage, createTheme, installMock, keydown, LAYOUT_TOLERANCE_PX} from './test_support.js';
 
 const imageOffsetHeight = 168;
 const imageOffsetWidth = 336;
@@ -94,9 +95,11 @@ suite('NewTabPageLogoTest', () => {
 
     windowProxy = installMock(WindowProxy);
     windowProxy.setResultFor('createIframeSrc', '');
+    windowProxy.setPromiseResolveFor('ensureLazyLoaded');
     handler = installMock(
         PageHandlerRemote,
-        mock => NewTabPageProxy.setInstance(mock, new PageCallbackRouter()));
+        mock => newTabPageProxyFactory.setInstance(
+            newTabPageProxyFactory.createForTest(mock).instance));
     handler.setPromiseResolveFor('onDoodleImageRendered', {
       imageClickParams: '',
       interactionLogUrl: null,
@@ -136,12 +139,39 @@ suite('NewTabPageLogoTest', () => {
     });
   });
 
+  test('background image with doodle is boxed', async () => {
+    // Arrange.
+    const theme = createTheme();
+    theme.backgroundImage = createBackgroundImage('https://img.png');
+
+    // Act.
+    const logo = await createLogo(createImageDoodle(), theme);
+
+    // Assert.
+    assertTrue(!!$$(logo, '#doodle'));
+    assertTrue(logo.hasAttribute('doodle-boxed_'));
+  });
+
+  test('background image without doodle is not boxed', async () => {
+    // Arrange.
+    const theme = createTheme();
+    theme.backgroundImage = createBackgroundImage('https://img.png');
+
+    // Act.
+    const logo = await createLogo(null, theme);
+
+    // Assert.
+    assertTrue(!!$$(logo, '#logo'));
+    assertFalse(logo.hasAttribute('doodle-boxed_'));
+  });
+
   [null, '#ff0000'].forEach(color => {
     test(`${color || 'no'} background color shows box`, async () => {
       // Arrange.
       const doodle = createImageDoodle();
       assertTrue(!!doodle.image);
       doodle.image.light.backgroundColor.value = 0xff0000ff;
+      loadTimeData.overrideValues({animatedDoodlesEnabled: true});
 
       // Act.
       const logo = await createLogo(
@@ -150,9 +180,37 @@ suite('NewTabPageLogoTest', () => {
             backgroundColor: color ? hexColorToSkColor(color) : undefined,
           }));
       // Assert.
-      assertStyle($$(logo, '#imageDoodle')!, 'padding', '16px 24px');
+      assertStyle($$(logo, '#imageDoodle')!, 'padding', '16px');
+      assertStyle($$(logo, '#imageDoodle')!, 'border-radius', '28px');
       assertStyle(
           $$(logo, '#imageDoodle')!, 'background-color', 'rgb(0, 0, 255)');
+    });
+  });
+
+  [true, false].forEach(isAnimated => {
+    const animatedStr = isAnimated ? 'animated' : 'static';
+    test(`${animatedStr} doodle uses correct boxed properties`, async () => {
+      // Arrange.
+      const doodle = createImageDoodle();
+      assertTrue(!!doodle.image);
+      doodle.image.light.animationUrl =
+          isAnimated ? 'https://animated_doodle.com' : null;
+      const expectedPadding = isAnimated ? '16px' : '16px 24px';
+      const expectedBorderRadius = isAnimated ? '28px' : '20px';
+      loadTimeData.overrideValues({animatedDoodlesEnabled: isAnimated});
+
+      // Act.
+      const logo = await createLogo(
+          doodle, createTheme({
+            isDark: false,
+            // Note: Doodle boxing is not applied to default light mode, so we
+            // use a different color to enable boxing.
+            backgroundColor: hexColorToSkColor('#ff0000'),
+          }));
+      // Assert.
+      assertStyle($$(logo, '#imageDoodle')!, 'padding', expectedPadding);
+      assertStyle(
+          $$(logo, '#imageDoodle')!, 'border-radius', expectedBorderRadius);
     });
   });
 
@@ -170,7 +228,7 @@ suite('NewTabPageLogoTest', () => {
       assertGE(200, $$<HTMLElement>(logo, '#image')!.offsetHeight);
       const pos = getRelativePosition($$(logo, '#imageDoodle')!, logo);
       assertLE(0, pos.top);
-      assertEquals(0, pos.bottom);
+      assertNear(0, pos.bottom, LAYOUT_TOLERANCE_PX);
     });
 
     test(`${width}x${height} boxed doodle aligned correctly`, async () => {
@@ -185,7 +243,7 @@ suite('NewTabPageLogoTest', () => {
       assertGE(160, $$<HTMLElement>(logo, '#image')!.offsetHeight);
       const pos = getRelativePosition($$(logo, '#imageDoodle')!, logo);
       assertGE(pos.top, 8);
-      assertEquals(0, pos.bottom);
+      assertNear(0, pos.bottom, LAYOUT_TOLERANCE_PX);
     });
   });
 
@@ -232,9 +290,8 @@ suite('NewTabPageLogoTest', () => {
     // Assert.
     assertNotStyle($$(logo, '#doodle')!, 'display', 'none');
     assertEquals($$(logo, '#logo'), null);
-    assertEquals($$<IframeElement>(logo, '#image')!.src, 'data:foo');
+    assertEquals($$<HTMLImageElement>(logo, '#image')!.src, 'data:foo');
     assertNotStyle($$(logo, '#image')!, 'display', 'none');
-    assertStyle($$(logo, '#animation')!, 'display', 'none');
   });
 
   test('before doodle loaded shows nothing', () => {
@@ -257,37 +314,60 @@ suite('NewTabPageLogoTest', () => {
     assertEquals($$(logo, '#doodle'), null);
   });
 
-  test('not setting-single colored shows multi-colored logo', async () => {
-    // Act.
-    const logo = await createLogo();
+  [true, false].forEach(useGoogleLogo26 => {
+    const logoName = useGoogleLogo26 ? '2026' : 'legacy';
+    const logoUrl = useGoogleLogo26 ?
+        'chrome://resources/cr_components/searchbox/icons/google_logo_26/' +
+            'google_logo.svg' :
+        'chrome://resources/cr_components/searchbox/icons/google_logo.svg';
 
-    // Assert.
-    assertNotStyle($$(logo, '#logo')!, 'background-image', '');
-    assertStyle($$(logo, '#logo')!, '-webkit-mask-image', 'none');
-    assertStyle($$(logo, '#logo')!, 'background-color', 'rgba(0, 0, 0, 0)');
-  });
+    test(`${logoName} Google logo multi-colored render path`, async () => {
+      // Arrange.
+      loadTimeData.overrideValues({useGoogleLogo26});
 
-  test('setting single-colored shows single-colored logo', async () => {
-    // Act.
-    const logo = await createLogo();
-    logo.singleColored = true;
-    logo.style.setProperty('--ntp-logo-color', 'red');
-    await microtasksFinished();
+      // Act.
+      const logo = await createLogo();
 
-    // Assert.
-    assertNotStyle($$(logo, '#logo')!, '-webkit-mask-image', 'none');
-    assertStyle($$(logo, '#logo')!, 'background-color', 'rgb(255, 0, 0)');
-    assertStyle($$(logo, '#logo')!, 'background-image', 'none');
-  });
+      // Assert.
+      assertStyle($$(logo, '#logo')!, 'background-image', `url("${logoUrl}")`);
+      assertStyle($$(logo, '#logo')!, '-webkit-mask-image', 'none');
+      assertStyle($$(logo, '#logo')!, 'background-color', 'rgba(0, 0, 0, 0)');
+    });
 
-  test('logo aligned correctly', async () => {
-    // Act.
-    const logo = await createLogo();
+    test(`${logoName} Google logo single-colored render path`, async () => {
+      // Arrange.
+      loadTimeData.overrideValues({useGoogleLogo26});
 
-    // Assert.
-    const pos = getRelativePosition($$(logo, '#logo')!, logo);
-    assertEquals(0, pos.bottom);
-    assertEquals(92, $$<HTMLElement>(logo, '#logo')!.offsetHeight);
+      // Act.
+      const logo = await createLogo();
+      logo.singleColored = true;
+      logo.style.setProperty('--ntp-logo-color', 'red');
+      await microtasksFinished();
+
+      // Assert.
+      assertStyle(
+          $$(logo, '#logo')!, '-webkit-mask-image', `url("${logoUrl}")`);
+      assertStyle($$(logo, '#logo')!, 'background-color', 'rgb(255, 0, 0)');
+      assertStyle($$(logo, '#logo')!, 'background-image', 'none');
+    });
+
+    test(`${logoName} Google logo aligned correctly`, async () => {
+      // Arrange.
+      loadTimeData.overrideValues({useGoogleLogo26});
+
+      // Act.
+      const logo = await createLogo();
+
+      // Assert.
+      const pos = getRelativePosition($$(logo, '#logo')!, logo);
+      assertNear(0, pos.bottom, LAYOUT_TOLERANCE_PX);
+      assertEquals(
+          useGoogleLogo26 ? 82 : 92,
+          $$<HTMLElement>(logo, '#logo')!.offsetHeight);
+      assertEquals(
+          useGoogleLogo26 ? 270 : 272,
+          $$<HTMLElement>(logo, '#logo')!.offsetWidth);
+    });
   });
 
   test('doodle aligned correctly', async () => {
@@ -297,7 +377,7 @@ suite('NewTabPageLogoTest', () => {
 
     // Assert.
     const pos = getRelativePosition($$(logo, '#doodle')!, logo);
-    assertEquals(0, pos.bottom);
+    assertNear(0, pos.bottom, LAYOUT_TOLERANCE_PX);
   });
 
   [true, false].forEach(hasUrl => {
@@ -317,7 +397,7 @@ suite('NewTabPageLogoTest', () => {
         assertEquals('https://foo.com/', windowProxy.getArgs('open')[0]);
       }
       assertEquals(
-          hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageDoodle')!.tabIndex);
+          hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageContainer')!.tabIndex);
     });
 
     [' ', 'Enter'].forEach(key => {
@@ -336,60 +416,24 @@ suite('NewTabPageLogoTest', () => {
           assertEquals('https://foo.com/', windowProxy.getArgs('open')[0]);
         }
         assertEquals(
-            hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageDoodle')!.tabIndex);
+            hasUrl ? 0 : -1,
+            $$<HTMLElement>(logo, '#imageContainer')!.tabIndex);
       });
     });
 
-    test(`animated doodle starts and stops ${withOut} URL`, async () => {
+    test(`animated doodle opens ${withOut} URL`, async () => {
       // Arrange.
       const doodle = createImageDoodle();
       assertTrue(!!doodle.image);
       doodle.image.light.animationUrl = 'https://foo.com';
       doodle.image.onClickUrl = hasUrl ? 'https://bar.com' : null;
       const logo = await createLogo(doodle, createTheme({isDark: false}));
-      assertEquals(0, $$<HTMLElement>(logo, '#imageDoodle')!.tabIndex);
+      assertEquals(
+          hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageContainer')!.tabIndex);
 
-      // Act (start animation).
+      // Act (click).
       $$<HTMLElement>(logo, '#image')!.click();
       await microtasksFinished();
-
-      // Assert (animation started).
-      assertEquals(windowProxy.getCallCount('open'), 0);
-      assertNotStyle($$(logo, '#image')!, 'display', 'none');
-      assertNotStyle($$(logo, '#animation')!, 'display', 'none');
-      assertEquals(
-          $$<IframeElement>(logo, '#animation')!.src,
-          'chrome-untrusted://new-tab-page/image?https://foo.com');
-      assertDeepEquals(
-          $$(logo, '#image')!.getBoundingClientRect(),
-          $$(logo, '#animation')!.getBoundingClientRect());
-      assertEquals(
-          hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageDoodle')!.tabIndex);
-
-      // Act (switch mode).
-      logo.theme = createTheme({isDark: true});
-      await microtasksFinished();
-
-      // Assert (animation stopped).
-      assertNotStyle($$(logo, '#image')!, 'display', 'none');
-      assertStyle($$(logo, '#animation')!, 'display', 'none');
-      assertEquals(
-          hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageDoodle')!.tabIndex);
-    });
-
-    test(`clicking animation of animated doodle ${withOut} URL`, async () => {
-      // Arrange.
-      const doodle = createImageDoodle();
-      assertTrue(!!doodle.image);
-      assertTrue(!!doodle.image.light);
-      doodle.image.light.animationUrl = 'https://foo.com';
-      doodle.image.onClickUrl = hasUrl ? 'https://bar.com' : null;
-      const logo = await createLogo(doodle, createTheme({isDark: false}));
-      $$<HTMLElement>(logo, '#image')!.click();
-      await microtasksFinished();
-
-      // Act.
-      $$<HTMLElement>(logo, '#animation')!.click();
 
       // Assert.
       assertEquals(hasUrl ? 1 : 0, windowProxy.getCallCount('open'));
@@ -397,7 +441,7 @@ suite('NewTabPageLogoTest', () => {
         assertEquals('https://bar.com/', windowProxy.getArgs('open')[0]);
       }
       assertEquals(
-          hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageDoodle')!.tabIndex);
+          hasUrl ? 0 : -1, $$<HTMLElement>(logo, '#imageContainer')!.tabIndex);
     });
   });
 
@@ -411,11 +455,22 @@ suite('NewTabPageLogoTest', () => {
 
   test('clicking share button adds share dialog', async () => {
     // Arrange.
+    const lazyLoadResolver = new PromiseResolver<void>();
+    windowProxy.resetResolver('ensureLazyLoaded');
+    windowProxy.setResultFor('ensureLazyLoaded', lazyLoadResolver.promise);
     const doodle = createImageDoodle();
     const logo = await createLogo(doodle, createTheme({isDark: false}));
 
     // Act.
     $$<HTMLElement>(logo, '#shareButton')!.click();
+    await microtasksFinished();
+
+    // Assert: dialog is not stamped until ensureLazyLoaded resolves.
+    assertEquals(1, windowProxy.getCallCount('ensureLazyLoaded'));
+    assertFalse(!!logo.shadowRoot.querySelector('ntp-doodle-share-dialog'));
+
+    // Act.
+    lazyLoadResolver.resolve();
     await microtasksFinished();
 
     // Assert.
@@ -441,6 +496,24 @@ suite('NewTabPageLogoTest', () => {
 
     // Assert.
     assertFalse(!!logo.shadowRoot.querySelector('ntp-doodle-share-dialog'));
+  });
+
+  [true, false].forEach(roundedIcons => {
+    test(`share button icon with rounded icons ${roundedIcons}`, async () => {
+      // Arrange.
+      loadTimeData.overrideValues({webuiRoundedIconsEnabled: roundedIcons});
+
+      // Act.
+      const logo =
+          await createLogo(createImageDoodle(), createTheme({isDark: false}));
+
+      // Assert.
+      const shareButtonIcon = $$(logo, '#shareButtonIcon');
+      assertTrue(!!shareButtonIcon);
+      assertEquals(
+          roundedIcons ? 'ntp-doodle:share' : 'ntp-doodle:share-old',
+          shareButtonIcon.getAttribute('icon'));
+    });
   });
 
   [true, false].forEach(dark => {
@@ -507,9 +580,9 @@ suite('NewTabPageLogoTest', () => {
       document.body.appendChild(logo);
       logo.theme = createTheme({isDark: dark});
       handler.setPromiseResolveFor('onDoodleImageRendered', {
-        imageClickParams: '',
+        imageClickParams: 'foo=bar&hello=world',
         interactionLogUrl: 'https://interaction.com',
-        shareId: '',
+        shareId: '123',
       });
       const doodle = createImageDoodle();
       assertTrue(!!doodle.image);
@@ -524,60 +597,43 @@ suite('NewTabPageLogoTest', () => {
           'https://dark_animation_log.com';
       const imageDoodle = dark ? doodle.image.dark : doodle.image.light;
 
-      // Act (CTA load).
+      // Act (load).
       doodleResolver.resolve({doodle});
       await microtasksFinished();
 
-      // Assert (CTA load).
+      // Assert (load).
       const [type, _, logUrl] =
           await handler.whenCalled('onDoodleImageRendered');
-      assertEquals(DoodleImageType.kCta, type);
+      assertEquals(DoodleImageType.kAnimation, type);
       assertEquals(imageDoodle.imageImpressionLogUrl, logUrl);
 
-      // Act (CTA click).
+      // Act (click).
       handler.resetResolver('onDoodleImageRendered');
       handler.setPromiseResolveFor('onDoodleImageRendered', {
         imageClickParams: 'foo=bar&hello=world',
-        interactionLogUrl: null,
+        interactionLogUrl: 'https://interaction.com',
         shareId: '123',
       });
       $$<HTMLElement>(logo, '#image')!.click();
 
-      // Assert (CTA click).
+      // Assert (click).
       const [type2, interactionLogUrl] =
           await handler.whenCalled('onDoodleImageClicked');
-      assertEquals(DoodleImageType.kCta, type2);
+      assertEquals(DoodleImageType.kAnimation, type2);
       assertEquals('https://interaction.com', interactionLogUrl);
-
-      // Assert (animation load). Also triggered by clicking #image.
-      const [type3, __, logUrl2] =
-          await handler.whenCalled('onDoodleImageRendered');
-      assertEquals(DoodleImageType.kAnimation, type3);
-      assertEquals(imageDoodle.animationImpressionLogUrl!, logUrl2);
-
-      // Act (animation click).
-      handler.resetResolver('onDoodleImageClicked');
-      $$<HTMLElement>(logo, '#animation')!.click();
-
-      // Assert (animation click).
-      const [type4, ___] = await handler.whenCalled('onDoodleImageClicked');
-      const onClickUrl = await windowProxy.whenCalled('open');
-      assertEquals(DoodleImageType.kAnimation, type4);
-      assertEquals(
-          'https://click.com/?ct=supi&foo=bar&hello=world', onClickUrl);
 
       // Act (share).
       $$<HTMLElement>(logo, '#shareButton')!.click();
       await microtasksFinished();
       ($$(logo, 'ntp-doodle-share-dialog')!
        ).dispatchEvent(new CustomEvent('share', {
-        detail: DoodleShareChannel.kTwitter,
+        detail: DoodleShareChannel.kFacebook,
       }));
 
       // Assert (share).
       const [channel, doodleId, shareId] =
           await handler.whenCalled('onDoodleShared');
-      assertEquals(DoodleShareChannel.kTwitter, channel);
+      assertEquals(DoodleShareChannel.kFacebook, channel);
       assertEquals('supi', doodleId);
       assertEquals('123', shareId);
     });

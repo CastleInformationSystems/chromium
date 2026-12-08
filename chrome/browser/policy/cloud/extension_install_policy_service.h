@@ -13,10 +13,9 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ref.h"
 #include "base/observer_list.h"
+#include "build/build_config.h"
 #include "components/keyed_service/core/keyed_service.h"
-#include "components/policy/core/common/cloud/cloud_policy_client.h"
 #include "components/policy/core/common/cloud/cloud_policy_client_types.h"
-#include "components/policy/core/common/cloud/cloud_policy_core.h"
 #include "components/policy/core/common/policy_service.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "extensions/browser/disable_reason.h"
@@ -40,6 +39,7 @@ class ExtensionInstallPolicyService
  public:
   class Observer : public base::CheckedObserver {
    public:
+    virtual void OnManagerInitializationComplete(CloudPolicyManager* manager);
     virtual void OnExtensionInstallPolicyUpdated() = 0;
   };
 
@@ -53,7 +53,7 @@ class ExtensionInstallPolicyService
   // as "id@version".
   virtual void CanInstallExtension(
       const ExtensionIdAndVersion& extension_id_and_version,
-      base::OnceCallback<void(bool)>) const = 0;
+      base::OnceCallback<void(bool, std::u16string blocked_message)>) const = 0;
 
   virtual std::optional<bool> IsExtensionAllowed(
       const ExtensionIdAndVersion& extension_id_and_version) const = 0;
@@ -76,7 +76,8 @@ class ExtensionInstallPolicyServiceImpl
   // ExtensionInstallPolicyService impl:
   void CanInstallExtension(
       const ExtensionIdAndVersion& extension_id_and_version,
-      base::OnceCallback<void(bool)>) const override;
+      base::OnceCallback<void(bool, std::u16string blocked_message)>)
+      const override;
   std::optional<bool> IsExtensionAllowed(
       const ExtensionIdAndVersion& extension_id_and_version) const override;
 
@@ -103,6 +104,8 @@ class ExtensionInstallPolicyServiceImpl
       ExtensionInstallPolicyService::Observer* observer) override;
 
   // PolicyService::Observer impl:
+  void OnPolicyServiceInitialized(PolicyDomain domain) override;
+  void OnFirstPoliciesLoaded(PolicyDomain domain) override;
   void OnPolicyUpdated(const PolicyNamespace& ns,
                        const PolicyMap& previous,
                        const PolicyMap& current) override;
@@ -120,6 +123,8 @@ class ExtensionInstallPolicyServiceImpl
 
   std::vector<PolicyManagerInfo> GetPolicyManagerInfos() const;
   std::vector<PolicyManagerInfo> GetConnectedPolicyManagerInfos() const;
+
+  bool IsPolicyChecksEnabled(const PolicyManagerInfo& info) const;
 
   // Adds or removes from CloudPolicyClient::types_to_fetch_ based on
   // the current value of the pref
@@ -139,7 +144,9 @@ class ExtensionInstallPolicyServiceImpl
       initialization_waiters_;
 
   PrefChangeRegistrar pref_change_registrar_;
+#if !BUILDFLAG(IS_CHROMEOS)
   PrefChangeRegistrar local_state_change_registrar_;
+#endif
 };
 
 }  // namespace policy

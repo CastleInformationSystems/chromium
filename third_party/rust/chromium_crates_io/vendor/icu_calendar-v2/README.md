@@ -27,13 +27,13 @@ for working with dates, encompassing information about the day, month, year,
 as well as the calendar type.
 
 ```rust
-use icu::calendar::{types::Weekday, Date};
+use icu::calendar::{Date, types::Weekday};
 
 // Creating ISO date: 1992-09-02.
 let mut date_iso = Date::try_new_iso(1992, 9, 2)
     .expect("Failed to initialize ISO Date instance.");
 
-assert_eq!(date_iso.day_of_week(), Weekday::Wednesday);
+assert_eq!(date_iso.weekday(), Weekday::Wednesday);
 assert_eq!(date_iso.era_year().year, 1992);
 assert_eq!(date_iso.month().ordinal, 9);
 assert_eq!(date_iso.day_of_month().0, 2);
@@ -46,8 +46,8 @@ assert_eq!(date_iso.days_in_month(), 30);
 Example of converting an ISO date across Indian and Buddhist calendars.
 
 ```rust
-use icu::calendar::cal::{Buddhist, Indian};
 use icu::calendar::Date;
+use icu::calendar::cal::{Buddhist, Indian};
 
 // Creating ISO date: 1992-09-02.
 let mut date_iso = Date::try_new_iso(1992, 9, 2)

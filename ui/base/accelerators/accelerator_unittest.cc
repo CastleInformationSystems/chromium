@@ -36,13 +36,9 @@ TEST(AcceleratorTest, TimeStamp) {
   EXPECT_EQ(event_time, accelerator_b.time_stamp());
 }
 
-// Crash on Android builders. https://crbug.com/980267
-#if BUILDFLAG(IS_ANDROID)
-#define MAYBE_GetShortcutText DISABLED_GetShortcutText
-#else
-#define MAYBE_GetShortcutText GetShortcutText
-#endif
-TEST(AcceleratorTest, MAYBE_GetShortcutText) {
+// Verifies that `Accelerator::GetShortcutText()` formats key codes and
+// modifiers into the expected platform-specific shortcut strings.
+TEST(AcceleratorTest, GetShortcutText) {
   struct {
     KeyboardCode code;
     int modifiers;
@@ -103,7 +99,9 @@ TEST(AcceleratorTest, ConversionFromKeyEvent) {
 class AcceleratorTestMac : public testing::Test {
  public:
   AcceleratorTestMac() = default;
-  ~AcceleratorTestMac() override = default;
+  ~AcceleratorTestMac() override {
+    Accelerator::ClearMacKeyboardHasGlobeKeyForTesting();
+  }
 
   // Returns a "short" vector representation of the modifier flags in
   // |modifier_mask|.
@@ -113,6 +111,14 @@ class AcceleratorTestMac : public testing::Test {
     Accelerator accelerator(key_event);
 
     return accelerator.GetShortFormModifiers();
+  }
+
+  std::u16string ShortcutTextForModifiers(int modifier_flags) {
+    return Accelerator(ui::VKEY_F, modifier_flags).GetShortcutText();
+  }
+
+  void SetMacKeyboardHasGlobeKeyForTesting(bool has_globe_key) {
+    Accelerator::SetMacKeyboardHasGlobeKeyForTesting(has_globe_key);
   }
 };
 
@@ -130,6 +136,18 @@ TEST_F(AcceleratorTestMac, ModifierFlagsShortFormRepresentation) {
     }
     modifier_flag <<= 1;
   }
+}
+
+TEST_F(AcceleratorTestMac, FunctionModifierUsesFnWhenGlobeKeyUnavailable) {
+  SetMacKeyboardHasGlobeKeyForTesting(false);
+
+  EXPECT_EQ(u"(fn) F", ShortcutTextForModifiers(EF_FUNCTION_DOWN));
+}
+
+TEST_F(AcceleratorTestMac, FunctionModifierUsesGlobeWhenGlobeKeyAvailable) {
+  SetMacKeyboardHasGlobeKeyForTesting(true);
+
+  EXPECT_EQ(u"\U0001F310\uFE0EF", ShortcutTextForModifiers(EF_FUNCTION_DOWN));
 }
 #endif
 

@@ -27,9 +27,11 @@
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
-#include "components/autofill/core/browser/data_manager/personal_data_manager_test_utils.h"
+#include "components/autofill/core/browser/data_manager/personal_data_manager_test_util.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_table.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
@@ -93,7 +95,8 @@ void RemoveKeyDontBlockForSync(int profile, const AutocompleteKey& key) {
   wds->GetDBTaskRunner()->PostTask(
       FROM_HERE, base::BindOnce(add_observer_func, wds, &mock_observer));
 
-  wds->RemoveFormValueForElementName(key.name(), key.value());
+  wds->RemoveFormValueForElementNameAndLabel(key.name(), /*label=*/u"",
+                                             key.value());
   done_event.Wait();
 
   void (AutofillWebDataService::*remove_observer_func)(
@@ -106,7 +109,8 @@ void RemoveKeyDontBlockForSync(int profile, const AutocompleteKey& key) {
 void GetAllAutocompleteEntriesOnDBSequence(
     AutofillWebDataService* wds,
     std::vector<AutocompleteEntry>* entries) {
-  DCHECK(wds->GetDBTaskRunner()->RunsTasksInCurrentSequence());
+  CHECK(wds->GetDBTaskRunner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M163);
   autofill::AutocompleteTable::FromWebDatabase(wds->GetDatabase())
       ->GetAllAutocompleteEntries(entries);
 }
@@ -340,11 +344,6 @@ bool KeysMatch(int profile_a, int profile_b) {
   return GetAllKeys(profile_a) == GetAllKeys(profile_b);
 }
 
-void SetCreditCards(int profile, std::vector<CreditCard>* credit_cards) {
-  GetPersonalDataManager(profile)->payments_data_manager().SetCreditCards(
-      credit_cards);
-}
-
 void AddProfile(int profile, const AutofillProfile& autofill_profile) {
   PersonalDataManager* pdm = GetPersonalDataManager(profile);
   autofill::PersonalDataChangedWaiter waiter(*pdm);
@@ -369,7 +368,25 @@ void UpdateProfile(int profile,
       pdm->address_data_manager().GetProfileByGUID(guid);
   ASSERT_TRUE(pdm_profile);
   AutofillProfile updated_profile = *pdm_profile;
+  // Changing the value of a name subcomponent leaves `NAME_FULL` stale. The
+  // resulting invalid name structure would be wiped by `FinalizeAfterImport()`
+  // (which also runs when the profile is read from the database), discarding
+  // the update. Clear `NAME_FULL`, which may also clear its subcomponents, and
+  // restore them, so that the full name is re-formatted from the updated
+  // subcomponents.
+  constexpr autofill::FieldTypeSet kNameSubcomponents = {
+      autofill::NAME_FIRST, autofill::NAME_MIDDLE, autofill::NAME_LAST};
+  if (kNameSubcomponents.contains(type) &&
+      pdm_profile->GetRawInfo(type) != value) {
+    updated_profile.ClearFields({autofill::NAME_FULL});
+    for (autofill::FieldType name_type : kNameSubcomponents) {
+      updated_profile.SetRawInfoWithVerificationStatus(
+          name_type, pdm_profile->GetRawInfo(name_type),
+          pdm_profile->GetVerificationStatus(name_type));
+    }
+  }
   updated_profile.SetRawInfoWithVerificationStatus(type, value, status);
+  updated_profile.FinalizeAfterImport();
   autofill::PersonalDataChangedWaiter waiter(*pdm);
   pdm->address_data_manager().UpdateProfile(updated_profile);
   std::move(waiter).Wait();

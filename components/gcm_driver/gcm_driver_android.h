@@ -7,6 +7,10 @@
 
 #include <jni.h>
 
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "base/android/scoped_java_ref.h"
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
@@ -17,7 +21,7 @@
 namespace base {
 class FilePath;
 class SequencedTaskRunner;
-}
+}  // namespace base
 
 namespace gcm {
 
@@ -35,46 +39,33 @@ class GCMDriverAndroid : public GCMDriver,
   ~GCMDriverAndroid() override;
 
   // Methods called from Java via JNI:
-  void OnRegisterFinished(
-      JNIEnv* env,
-      const base::android::JavaRef<jstring>& app_id,
-      const base::android::JavaRef<jstring>& registration_id,
-      bool success);
+  void OnRegisterFinished(JNIEnv* env,
+                          const std::string& app_id,
+                          const std::string& registration_id,
+                          bool success);
   void OnUnregisterFinished(JNIEnv* env,
-                            const base::android::JavaRef<jstring>& app_id,
+                            const std::string& app_id,
                             bool success);
   void OnMessageReceived(
       JNIEnv* env,
-      const base::android::JavaRef<jstring>& app_id,
-      const base::android::JavaRef<jstring>& sender_id,
-      const base::android::JavaRef<jstring>& j_message_id,
-      const base::android::JavaRef<jstring>& collapse_key,
-      const base::android::JavaRef<jbyteArray>& raw_data,
-      const base::android::JavaRef<jobjectArray>& data_keys_and_values);
+      const std::string& app_id,
+      const std::string& sender_id,
+      const std::optional<std::string>& message_id,
+      const std::optional<std::string>& collapse_key,
+      const std::optional<std::vector<uint8_t>>& raw_data,
+      const std::optional<std::vector<std::string>>& data_keys_and_values);
 
   // GCMDriver implementation:
   void ValidateRegistration(const std::string& app_id,
                             const std::vector<std::string>& sender_ids,
                             const std::string& registration_id,
                             ValidateRegistrationCallback callback) override;
-  void AddConnectionObserver(GCMConnectionObserver* observer) override;
-  void RemoveConnectionObserver(GCMConnectionObserver* observer) override;
   GCMClient* GetGCMClientForTesting() const override;
-  bool IsStarted() const override;
-  bool IsConnected() const override;
   void GetGCMStatistics(GetGCMStatisticsCallback callback,
                         ClearActivityLogs clear_logs) override;
   void SetGCMRecording(const GCMStatisticsRecordingCallback& callback,
                        bool recording) override;
-  void SetAccountTokens(
-      const std::vector<GCMClient::AccountTokenInfo>& account_tokens) override;
-  void UpdateAccountMapping(const AccountMapping& account_mapping) override;
-  void RemoveAccountMapping(const CoreAccountId& account_id) override;
-  base::Time GetLastTokenFetchTime() override;
-  void SetLastTokenFetchTime(const base::Time& time) override;
   InstanceIDHandler* GetInstanceIDHandlerInternal() override;
-  void AddHeartbeatInterval(const std::string& scope, int interval_ms) override;
-  void RemoveHeartbeatInterval(const std::string& scope) override;
   void AddAppHandler(const std::string& app_id,
                      GCMAppHandler* handler) override;
 
@@ -93,7 +84,7 @@ class GCMDriverAndroid : public GCMDriver,
                 const std::string& receiver_id,
                 const OutgoingMessage& message) override;
   void RecordDecryptionFailure(const std::string& app_id,
-                               GCMDecryptionResult result) override;
+                               fcm::FcmDecryptionResult result) override;
 
  private:
   base::android::ScopedJavaGlobalRef<jobject> java_ref_;

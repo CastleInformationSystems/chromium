@@ -51,6 +51,7 @@
 #include "base/task/thread_pool.h"
 #include "base/threading/simple_thread.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/time/time.h"
 #include "base/trace_event/memory_dump_manager.h"
 #include "base/trace_event/memory_pressure_level_proto.h"
 #include "base/trace_event/trace_event.h"
@@ -86,6 +87,7 @@
 #include "content/public/common/url_constants.h"
 #include "content/public/renderer/content_renderer_client.h"
 #include "content/public/renderer/render_frame.h"
+#include "content/public/renderer/render_frame_visitor.h"
 #include "content/public/renderer/render_thread_observer.h"
 #include "content/renderer/agent_scheduling_group.h"
 #include "content/renderer/browser_exposed_renderer_interfaces.h"
@@ -93,6 +95,7 @@
 #include "content/renderer/media/media_factory.h"
 #include "content/renderer/media/render_media_client.h"
 #include "content/renderer/net_info_helper.h"
+#include "content/renderer/render_frame_impl.h"
 #include "content/renderer/render_process_impl.h"
 #include "content/renderer/renderer_blink_platform_impl.h"
 #include "content/renderer/service_worker/service_worker_context_client.h"
@@ -112,7 +115,6 @@
 #include "gpu/ipc/client/command_buffer_proxy_impl.h"
 #include "gpu/ipc/client/gpu_channel_host.h"
 #include "ipc/ipc_channel.h"
-#include "ipc/ipc_channel_factory.h"
 #include "media/base/decoder_factory.h"
 #include "media/base/media.h"
 #include "media/base/media_switches.h"
@@ -125,6 +127,7 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+#include "mojo/public/cpp/system/invitation.h"
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "net/base/net_errors.h"
 #include "net/base/port_util.h"
@@ -139,6 +142,7 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/origin_trials/origin_trials_settings_provider.h"
 #include "third_party/blink/public/common/page/launching_process_state.h"
+#include "third_party/blink/public/common/scheme_registry.h"
 #include "third_party/blink/public/common/switches.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
 #include "third_party/blink/public/mojom/cpu_performance.mojom.h"
@@ -161,6 +165,7 @@
 #include "third_party/blink/public/web/web_v8_features.h"
 #include "third_party/blink/public/web/web_view.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "third_party/skia/include/core/SkFontMgr.h"
 #include "third_party/skia/include/core/SkGraphics.h"
 #include "ui/base/ui_base_switches.h"
@@ -171,12 +176,15 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include <cpu-features.h>
+
 #include "media/base/android/media_codec_util.h"
+#include "third_party/blink/public/web/web_memory_features.h"
 #endif
 
 #if BUILDFLAG(IS_MAC)
 #include "base/mac/mac_util.h"
 #include "content/renderer/theme_helper_mac.h"
+#include "third_party/blink/public/platform/mac/web_scrollbar_theme.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -292,6 +300,17 @@ bool IsBackgrounded(std::optional<base::Process::Priority> process_priority) {
     case base::Process::Priority::kUserVisible:
     case base::Process::Priority::kUserBlocking:
       return false;
+  }
+}
+
+// Helper function to update the content and media clients when the
+// GpuChannelHost may have been updated.
+void OnPotentialNewGpuChannelHost(gpu::GpuChannelHost* host) {
+  if (host) {
+    RenderMediaClient::SetGpuFeatureInfo(host->gpu_feature_info());
+    GetContentClient()->SetGpuInfo(host->gpu_info());
+  } else {
+    RenderMediaClient::SetGpuFeatureInfo(gpu::GpuFeatureInfo());
   }
 }
 
@@ -477,16 +496,65 @@ void RenderThreadImpl::Init() {
 
   mojo::PendingRemote<viz::mojom::Gpu> remote_gpu;
   BindHostReceiver(remote_gpu.InitWithNewPipeAndPassReceiver());
-  gpu_ = viz::Gpu::Create(std::move(remote_gpu), GetIOTaskRunner());
+  base::TimeTicks init_start_time = base::TimeTicks::Now();
+  const base::CommandLine& command_line =
+      *base::CommandLine::ForCurrentProcess();
+  std::optional<base::TimeTicks> gpu_request_start_time;
+  if (command_line.HasSwitch(switches::kGpuChannelRequestStartTimeTicks)) {
+    int64_t start_time_internal = 0;
+    if (base::StringToInt64(command_line.GetSwitchValueASCII(
+                                switches::kGpuChannelRequestStartTimeTicks),
+                            &start_time_internal)) {
+      gpu_request_start_time =
+          base::TimeTicks() + base::Microseconds(start_time_internal);
+    }
+  }
 
-  // Establish the GPU channel now, so its ready when needed and we don't have
-  // to wait on a sync call.
-  gpu_->EstablishGpuChannel(
-      base::BindOnce([](scoped_refptr<gpu::GpuChannelHost> host) {
+  auto gpu_channel_established_callback = base::BindOnce(
+      [](base::TimeTicks init_start_time,
+         std::optional<base::TimeTicks> gpu_request_start_time,
+         scoped_refptr<gpu::GpuChannelHost> host) {
+        // We don't call OnPotentialNewGpuChannelHost() here since this occurs
+        // before the RenderMediaClient has been initialized.
         if (host) {
           GetContentClient()->SetGpuInfo(host->gpu_info());
         }
-      }));
+        base::UmaHistogramBoolean("GPU.InitialChannelEstablishmentSucceeded",
+                                  host != nullptr);
+        base::TimeTicks now = base::TimeTicks::Now();
+        base::UmaHistogramTimes("GPU.EstablishGpuChannel.InitialChannelLatency",
+                                now - init_start_time);
+        if (gpu_request_start_time) {
+          base::UmaHistogramTimes(
+              "GPU.EstablishGpuChannel.InitialChannelBrowserToRendererLatency",
+              now - gpu_request_start_time.value());
+        }
+      },
+      init_start_time, gpu_request_start_time);
+
+  mojo::ScopedMessagePipeHandle initial_gpu_channel = TakeInitialGPUChannel();
+  const bool use_early_channel =
+      base::FeatureList::IsEnabled(features::kSendGPUChannelEarly) &&
+      command_line.HasSwitch(switches::kGpuClientId) &&
+      initial_gpu_channel.is_valid();
+  if (use_early_channel) {
+    // In the early channel path, we use the pre-allocated pipe passed from the
+    // browser.
+    int client_id = 0;
+    CHECK(base::StringToInt(
+        command_line.GetSwitchValueASCII(switches::kGpuClientId), &client_id));
+    gpu_ = viz::Gpu::CreateWithMessagePipe(
+        std::move(remote_gpu), GetIOTaskRunner(), client_id,
+        viz::mojom::GpuClientType::kRenderer, std::move(initial_gpu_channel),
+        std::move(gpu_channel_established_callback));
+  } else {
+    // In the standard path, we create a new pipe and ask the browser to
+    // connect it on demand.
+    gpu_ = viz::Gpu::Create(std::move(remote_gpu), GetIOTaskRunner());
+    // Establish the GPU channel now, so its ready when needed and we don't have
+    // to wait on a sync call.
+    gpu_->EstablishGpuChannel(std::move(gpu_channel_established_callback));
+  }
 
   // NOTE: Do not add interfaces to |binders| within this method. Instead,
   // modify the definition of |ExposeRendererInterfacesToBrowser()| to ensure
@@ -508,8 +576,6 @@ void RenderThreadImpl::Init() {
       base::BindRepeating(&RenderThreadImpl::OnRendererInterfaceReceiver,
                           base::Unretained(this)));
 
-  const base::CommandLine& command_line =
-      *base::CommandLine::ForCurrentProcess();
 
 #if defined(ENABLE_IPC_FUZZER)
   if (command_line.HasSwitch(switches::kIpcDumpDirectory)) {
@@ -553,16 +619,12 @@ void RenderThreadImpl::Init() {
   // been initialized by the Zygote before this instance became a Renderer.
   media::InitializeMediaLibrary();
 
-  // In tests or in single-process mode, the render thread does not live on the
-  // main thread of the process, so we can't register a sync listener.
-  if (base::SingleThreadTaskRunner::GetMainThreadDefault()
-          ->BelongsToCurrentThread()) {
-    memory_pressure_listener_registration_ =
-        std::make_unique<base::MemoryPressureListenerRegistration>(
-            base::MemoryPressureListenerTag::kRenderThreadImpl, this);
-  }
-
-  discardable_memory_allocator_ = CreateDiscardableMemoryAllocator();
+  mojo::PendingRemote<discardable_memory::mojom::DiscardableSharedMemoryManager>
+      manager_remote;
+  BindHostReceiver(manager_remote.InitWithNewPipeAndPassReceiver());
+  discardable_memory_allocator_ = base::MakeRefCounted<
+      discardable_memory::ClientDiscardableSharedMemoryManager>(
+      std::move(manager_remote), GetIOTaskRunner());
 
   // TODO(boliu): In single process, browser main loop should set up the
   // discardable memory manager, and should skip this if kSingleProcess.
@@ -594,8 +656,6 @@ void RenderThreadImpl::Init() {
   if (use_cached_routing_table_) {
     RequestNewItemsForFrameRoutingCache();
   }
-
-  blink::WebV8Features::InitializeMojoJSAllowedProtectedMemory();
 }
 
 RenderThreadImpl::~RenderThreadImpl() {
@@ -646,7 +706,7 @@ bool RenderThreadImpl::ShouldBeDestroyed() {
   return false;
 }
 
-IPC::SyncChannel* RenderThreadImpl::GetChannel() {
+IPC::ChannelProxy* RenderThreadImpl::GetChannel() {
   return channel();
 }
 
@@ -762,8 +822,12 @@ void RenderThreadImpl::InitializeWebKit(mojo::BinderMap* binders) {
     gin::Debug::SetJitCodeEventHandler(vTune::GetVtuneCodeEventHandler());
 #endif
 
-  blink_platform_impl_ =
-      std::make_unique<RendererBlinkPlatformImpl>(main_thread_scheduler_.get());
+  blink_platform_impl_ = std::make_unique<RendererBlinkPlatformImpl>(
+      main_thread_scheduler_.get(), GetIOTaskRunner());
+  // Whether this process may enable MojoJS is tracked in protected memory,
+  // which has to be initialized before anything enables or queries the MojoJS
+  // runtime features below.
+  blink::WebRuntimeFeatures::InitializeMojoJSPermissions();
   // This, among other things, enables any feature marked "test" in
   // runtime_enabled_features. It is run before
   // SetRuntimeFeaturesDefaultsAndUpdateFromArgs() so that command line
@@ -801,7 +865,7 @@ void RenderThreadImpl::InitializeRenderer(
               perfetto::TerminatingFlow::Global(trace_id));
   DCHECK(user_agent_.IsNull());
 
-  user_agent_ = WebString::FromUTF8(user_agent);
+  user_agent_ = WebString::FromUtf8(user_agent);
   GetContentClient()->renderer()->DidSetUserAgent(user_agent);
   user_agent_metadata_ = user_agent_metadata;
   cors_exempt_header_list_ = cors_exempt_header_list;
@@ -823,28 +887,16 @@ void RenderThreadImpl::InitializeRenderer(
 
 void RenderThreadImpl::RegisterSchemes() {
   // chrome:
-  WebString chrome_scheme(WebString::FromASCII(kChromeUIScheme));
+  WebString chrome_scheme(WebString::FromAscii(kChromeUIScheme));
   WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(chrome_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs(
       chrome_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsWebUI(chrome_scheme);
 
-  // Service workers for chrome://
-  if (base::FeatureList::IsEnabled(
-          features::kEnableServiceWorkersForChromeScheme)) {
-    WebSecurityPolicy::RegisterURLSchemeAsAllowingServiceWorkers(chrome_scheme);
-  }
-
   WebString chrome_untrusted_scheme(
-      WebString::FromASCII(kChromeUIUntrustedScheme));
+      WebString::FromAscii(kChromeUIUntrustedScheme));
 
   // chrome-untrusted:
-  // Service workers for chrome-untrusted://
-  if (base::FeatureList::IsEnabled(
-          features::kEnableServiceWorkersForChromeUntrusted)) {
-    WebSecurityPolicy::RegisterURLSchemeAsAllowingServiceWorkers(
-        chrome_untrusted_scheme);
-  }
   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs(
       chrome_untrusted_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsSupportingFetchAPI(
@@ -852,10 +904,22 @@ void RenderThreadImpl::RegisterSchemes() {
   WebSecurityPolicy::RegisterURLSchemeAsAllowingWasmEvalCSP(
       chrome_untrusted_scheme);
 
+  const base::CommandLine& command_line =
+      *base::CommandLine::ForCurrentProcess();
+  if (command_line.HasSwitch(switches::kAllowFileAccessFromFiles)) {
+    WebSecurityPolicy::RegisterURLSchemeAsSupportingFetchAPI(
+        WebString::FromAscii(url::kFileScheme));
+  }
+
   if (base::FeatureList::IsEnabled(features::kWebUICodeCache)) {
     WebSecurityPolicy::RegisterURLSchemeAsCodeCacheWithHashing(chrome_scheme);
     WebSecurityPolicy::RegisterURLSchemeAsCodeCacheWithHashing(
         chrome_untrusted_scheme);
+  }
+  for (const std::string& scheme :
+       blink::CommonSchemeRegistry::CodeCacheAllowedSchemes()) {
+    WebSecurityPolicy::RegisterURLSchemeAsCodeCacheWithHashing(
+        WebString::FromAscii(scheme));
   }
 
   if (base::FeatureList::IsEnabled(features::kWebUIBundledCodeCache)) {
@@ -865,24 +929,24 @@ void RenderThreadImpl::RegisterSchemes() {
   }
 
   // devtools:
-  WebString devtools_scheme(WebString::FromASCII(kChromeDevToolsScheme));
+  WebString devtools_scheme(WebString::FromAscii(kChromeDevToolsScheme));
   WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(devtools_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsSupportingFetchAPI(devtools_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs(
       devtools_scheme);
 
   // view-source:
-  WebString view_source_scheme(WebString::FromASCII(kViewSourceScheme));
+  WebString view_source_scheme(WebString::FromAscii(kViewSourceScheme));
   WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(view_source_scheme);
 
   // chrome-error:
-  WebString error_scheme(WebString::FromASCII(kChromeErrorScheme));
+  WebString error_scheme(WebString::FromAscii(kChromeErrorScheme));
   WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(error_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs(error_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsError(error_scheme);
 
   // googlechrome:
-  WebString google_chrome_scheme(WebString::FromASCII(kGoogleChromeScheme));
+  WebString google_chrome_scheme(WebString::FromAscii(kGoogleChromeScheme));
   WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(google_chrome_scheme);
 }
 
@@ -924,11 +988,13 @@ media::GpuVideoAcceleratorFactories* RenderThreadImpl::GetGpuFactories() {
   if (is_gpu_compositing_disabled_)
     return nullptr;
 
-  auto media_context_provider = viz::ContextProviderCommandBuffer::CreateForGL(
-      gpu_channel_host, kGpuStreamIdMedia, kGpuStreamPriorityMedia,
-      GURL("chrome://gpu/RenderThreadImpl::CreateOffscreenContext/Media"),
-      viz::command_buffer_metrics::ContextType::MEDIA,
-      /*lose_context_when_out_of_memory=*/true);
+  auto media_context_provider =
+      viz::ContextProviderCommandBuffer::CreateForRaster(
+          gpu_channel_host, kGpuStreamIdMedia, kGpuStreamPriorityMedia,
+          GURL("chrome://gpu/RenderThreadImpl::CreateOffscreenContext/Media"),
+          /*automatic_flushes=*/false, /*support_locking=*/false,
+          gpu::SharedMemoryLimits::ForMailboxContext(),
+          viz::command_buffer_metrics::ContextType::MEDIA);
 
   const bool enable_video_decode_accelerator =
 #if BUILDFLAG(IS_LINUX)
@@ -1012,9 +1078,7 @@ RenderThreadImpl::GetVideoFrameCompositorContextProvider(
           GURL("chrome://gpu/RenderThreadImpl::CreateOffscreenContext/"
                "RenderCompositor"),
           /*automatic_flushes=*/false, /*support_locking=*/false, limits,
-          viz::command_buffer_metrics::ContextType::RENDERER_COMPOSITOR,
-          /*lose_context_when_out_of_memory=*/true);
-
+          viz::command_buffer_metrics::ContextType::RENDERER_COMPOSITOR);
   return video_frame_compositor_context_provider_;
 }
 
@@ -1062,16 +1126,23 @@ RenderThreadImpl::SharedMainThreadContextProvider() {
     return nullptr;
   }
 
+  // Use kGpuStreamPriorityUI for Initial WebUI, otherwise Default.
+  gpu::SchedulingPriority stream_priority =
+      (base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+       features::kInitialWebUIHighStreamPriority.Get() &&
+       base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kTopChromeWebUI))
+          ? kGpuStreamPriorityUI
+          : kGpuStreamPriorityDefault;
+
   shared_main_thread_contexts_ =
       viz::ContextProviderCommandBuffer::CreateForRaster(
-          std::move(gpu_channel_host), kGpuStreamIdDefault,
-          kGpuStreamPriorityDefault,
+          std::move(gpu_channel_host), kGpuStreamIdDefault, stream_priority,
           GURL("chrome://gpu/RenderThreadImpl::CreateOffscreenContext/"
                "RendererMainThread"),
           /*automatic_flushes=*/true, /*support_locking=*/false,
           gpu::SharedMemoryLimits(),
-          viz::command_buffer_metrics::ContextType::RENDERER_MAIN_THREAD,
-          /*lose_context_when_out_of_memory=*/true);
+          viz::command_buffer_metrics::ContextType::RENDERER_MAIN_THREAD);
 
   auto result = shared_main_thread_contexts_->BindToCurrentSequence();
   if (result != gpu::ContextResult::kSuccess) {
@@ -1294,27 +1365,27 @@ scoped_refptr<gpu::GpuChannelHost> RenderThreadImpl::EstablishGpuChannelSync() {
 
   scoped_refptr<gpu::GpuChannelHost> gpu_channel =
       gpu_->EstablishGpuChannelSync();
-  if (gpu_channel)
-    GetContentClient()->SetGpuInfo(gpu_channel->gpu_info());
+  OnPotentialNewGpuChannelHost(gpu_channel.get());
   return gpu_channel;
 }
 
 void RenderThreadImpl::EstablishGpuChannel(
     EstablishGpuChannelCallback callback) {
-  TRACE_EVENT_BEGIN("gpu", "RenderThreadImpl::EstablishGpuChannel",
-                    perfetto::Track::FromPointer(this));
+  TRACE_EVENT_INSTANT("gpu", "RenderThreadImpl::EstablishGpuChannel",
+                      perfetto::Flow::FromPointer(this));
   gpu_->EstablishGpuChannel(base::BindOnce(
       [](EstablishGpuChannelCallback callback, RenderThreadImpl* thread,
+         perfetto::TerminatingFlow flow,
          scoped_refptr<gpu::GpuChannelHost> host) {
-        TRACE_EVENT_END("gpu", perfetto::Track::FromPointer(thread));
-        if (host)
-          GetContentClient()->SetGpuInfo(host->gpu_info());
+        TRACE_EVENT_INSTANT(
+            "gpu", "RenderThreadImpl::EstablishGpuChannel callback", flow);
+        OnPotentialNewGpuChannelHost(host.get());
         std::move(callback).Run(std::move(host));
       },
       // The GPU process can crash; in that case, run the callback with no host
       // to signal the compositor to wait and try again.
       mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), nullptr),
-      this));
+      this, perfetto::TerminatingFlow::FromPointer(this)));
 }
 
 blink::AssociatedInterfaceRegistry*
@@ -1407,8 +1478,7 @@ void RenderThreadImpl::UpdateScrollbarTheme(
     mojom::UpdateScrollbarThemeParamsPtr params) {
   blink::WebScrollbarTheme::UpdateScrollbarsWithNSDefaults(
       params->initial_button_delay, params->autoscroll_button_delay,
-      params->preferred_scroller_style, params->redraw,
-      params->jump_on_track_click);
+      params->redraw, params->jump_on_track_click);
   is_elastic_overscroll_enabled_on_root_ = params->scroll_view_rubber_banding;
   is_elastic_overscroll_supported_ = params->scroll_view_rubber_banding;
 }
@@ -1417,6 +1487,10 @@ void RenderThreadImpl::OnSystemColorsChanged(int32_t aqua_color_variant) {
   // Let blink know it should invalidate and recalculate styles for elements
   // that rely on system colors, such as the accent and highlight colors.
   blink::SystemColorsChanged();
+}
+
+void RenderThreadImpl::OnRegisteredFontsChanged() {
+  blink::RegisteredFontsChanged();
 }
 #endif
 
@@ -1520,6 +1594,7 @@ RenderThreadImpl::SharedCompositorWorkerContextProvider(
   auto shared_memory_limits =
       support_gpu_rasterization ? gpu::SharedMemoryLimits::ForGPURasterContext()
                                 : gpu::SharedMemoryLimits();
+  base::TimeTicks create_start_time = base::TimeTicks::Now();
   shared_worker_context_provider_ =
       viz::ContextProviderCommandBuffer::CreateForRaster(
           std::move(gpu_channel_host), kGpuStreamIdWorker,
@@ -1528,16 +1603,78 @@ RenderThreadImpl::SharedCompositorWorkerContextProvider(
                "RenderWorker"),
           /*automatic_flushes=*/false, /*support_locking=*/true,
           shared_memory_limits,
-          viz::command_buffer_metrics::ContextType::RENDERER_RASTER_WORKER,
-          /*lose_context_when_out_of_memory=*/true);
+          viz::command_buffer_metrics::ContextType::RENDERER_RASTER_WORKER);
 
   auto result = shared_worker_context_provider_->BindToCurrentSequence();
+  const base::TimeDelta elapsed = base::TimeTicks::Now() - create_start_time;
   if (result != gpu::ContextResult::kSuccess) {
+    base::UmaHistogramTimes(
+        "GPU.CreateSharedWorkerContextProvider.Duration.Failure", elapsed);
     shared_worker_context_provider_ = nullptr;
     return nullptr;
   }
+  base::UmaHistogramTimes(
+      "GPU.CreateSharedWorkerContextProvider.Duration.Success", elapsed);
 
   return shared_worker_context_provider_;
+}
+
+void RenderThreadImpl::SharedMediaContextProvider(
+    base::OnceCallback<void(scoped_refptr<viz::RasterContextProvider>)>
+        callback) {
+  DCHECK(IsMainThread());
+  // Try to reuse existing shared worker context provider.
+  if (shared_media_context_provider_) {
+    // Note: If context is lost, delete reference after releasing the lock.
+    viz::RasterContextProvider::ScopedRasterContextLock lock(
+        shared_media_context_provider_.get());
+    if (lock.RasterInterface()->GetGraphicsResetStatusKHR() == GL_NO_ERROR) {
+      std::move(callback).Run(shared_media_context_provider_);
+      return;
+    }
+  }
+
+  scoped_refptr<gpu::GpuChannelHost> gpu_channel_host(
+      EstablishGpuChannelSync());
+  if (!gpu_channel_host) {
+    shared_media_context_provider_ = nullptr;
+    std::move(callback).Run(shared_media_context_provider_);
+    return;
+  }
+
+  auto shared_memory_limits = gpu::SharedMemoryLimits::ForGPURasterContext();
+
+  auto context_provider = viz::ContextProviderCommandBuffer::CreateForRaster(
+      std::move(gpu_channel_host), kGpuStreamIdWorker, kGpuStreamPriorityWorker,
+      GURL("chrome://gpu/RenderThreadImpl::CreateOffscreenContext/"
+           "MediaWorker"),
+      /*automatic_flushes=*/false, /*support_locking=*/true,
+      shared_memory_limits,
+      viz::command_buffer_metrics::ContextType::RENDERER_MEDIA_WORKER);
+
+  GetMediaSequencedTaskRunner()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&RenderThreadImpl::BindMediaContextProviderOnMediaThread,
+                     base::Unretained(this), std::move(context_provider)),
+      base::BindOnce(&RenderThreadImpl::SetMediaContextProviderOnMainThread,
+                     base::Unretained(this), std::move(callback)));
+}
+
+scoped_refptr<viz::RasterContextProvider>
+RenderThreadImpl::BindMediaContextProviderOnMediaThread(
+    scoped_refptr<viz::RasterContextProvider> rcp) {
+  if (rcp->BindToCurrentSequence() != gpu::ContextResult::kSuccess) {
+    return nullptr;
+  }
+  return rcp;
+}
+
+void RenderThreadImpl::SetMediaContextProviderOnMainThread(
+    base::OnceCallback<void(scoped_refptr<viz::RasterContextProvider>)>
+        callback,
+    scoped_refptr<viz::RasterContextProvider> rcp) {
+  shared_media_context_provider_ = rcp;
+  std::move(callback).Run(rcp);
 }
 
 bool RenderThreadImpl::RendererIsHidden() const {
@@ -1552,6 +1689,9 @@ void RenderThreadImpl::OnRendererHidden() {
   }
 
   blink_isolates_pressure_listener_.OnRendererHidden();
+#if BUILDFLAG(IS_ANDROID)
+  blink::WebMemoryFeatures::SetRendererVisible(false);
+#endif
 }
 
 void RenderThreadImpl::OnRendererVisible() {
@@ -1561,6 +1701,9 @@ void RenderThreadImpl::OnRendererVisible() {
         base::Process::Priority::kUserBlocking);
   }
   blink_isolates_pressure_listener_.OnRendererVisible();
+#if BUILDFLAG(IS_ANDROID)
+  blink::WebMemoryFeatures::SetRendererVisible(true);
+#endif
 }
 
 bool RenderThreadImpl::RendererIsBackgrounded() const {
@@ -1583,18 +1726,6 @@ void RenderThreadImpl::OnRendererForegrounded() {
       MainFrameCounter::has_main_frame());
   blink::OnProcessForegrounded();
   process_foregrounded_count_++;
-}
-
-void RenderThreadImpl::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  TRACE_EVENT(
-      "memory", "RenderThreadImpl::OnMemoryPressure",
-      [&](perfetto::EventContext ctx) {
-        auto* event = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
-        auto* data = event->set_chrome_memory_pressure_notification();
-        data->set_level(base::trace_event::MemoryPressureLevelToTraceEnum(
-            memory_pressure_level));
-      });
 }
 
 void RenderThreadImpl::OnRendererInterfaceReceiver(

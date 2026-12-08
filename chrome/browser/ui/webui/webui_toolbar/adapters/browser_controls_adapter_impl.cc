@@ -12,8 +12,11 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/webui/webui_toolbar/utils/split_tabs_utils.h"
+#include "chrome/browser/ui/webui/webui_toolbar/utils/toolbar_button_utils.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace browser_controls_api {
 
@@ -25,44 +28,54 @@ BrowserControlsAdapterImpl::BrowserControlsAdapterImpl(
 
 BrowserControlsAdapterImpl::~BrowserControlsAdapterImpl() {}
 
-void BrowserControlsAdapterImpl::Reload(bool bypass_cache,
-                                        WindowOpenDisposition disposition) {
+void BrowserControlsAdapterImpl::Reload(
+    bool bypass_cache,
+    ui::mojom::WindowOpenDisposition disposition) {
   command_updater_->ExecuteCommandWithDisposition(
       bypass_cache ? IDC_RELOAD_BYPASSING_CACHE : IDC_RELOAD, disposition);
 }
 
 void BrowserControlsAdapterImpl::Stop() {
   command_updater_->ExecuteCommandWithDisposition(
-      IDC_STOP, WindowOpenDisposition::CURRENT_TAB);
+      IDC_STOP, ui::mojom::WindowOpenDisposition::kCurrentTab);
 }
 
-void BrowserControlsAdapterImpl::Back(WindowOpenDisposition disposition) {
+void BrowserControlsAdapterImpl::Back(
+    ui::mojom::WindowOpenDisposition disposition) {
   command_updater_->ExecuteCommandWithDisposition(IDC_BACK, disposition);
 }
 
-void BrowserControlsAdapterImpl::Forward(WindowOpenDisposition disposition) {
+void BrowserControlsAdapterImpl::Forward(
+    ui::mojom::WindowOpenDisposition disposition) {
   command_updater_->ExecuteCommandWithDisposition(IDC_FORWARD, disposition);
 }
 
 void BrowserControlsAdapterImpl::BackButtonHovered() {
-  browser_.get().GetActiveTabInterface()->GetContents()->BackNavigationLikely(
-      chrome_preloading_predictor::kBackButtonHover,
-      WindowOpenDisposition::CURRENT_TAB);
+  auto* const active_tab = browser_.get().GetActiveTabInterface();
+  if (!active_tab) {
+    return;
+  }
+  auto* const contents = active_tab->GetContents();
+  if (!contents) {
+    return;
+  }
+  contents->BackNavigationLikely(chrome_preloading_predictor::kBackButtonHover,
+                                 ui::mojom::WindowOpenDisposition::kCurrentTab);
 }
 
 void BrowserControlsAdapterImpl::CreateNewSplitTab() {
-  chrome::NewSplitTab(&browser_.get(),
+  chrome::NewSplitTab(&browser_.get(), split_tabs::SplitTabLayout::kSideBySide,
                       split_tabs::SplitTabCreatedSource::kToolbarButton);
+}
+
+void BrowserControlsAdapterImpl::NavigateHome(
+    ui::mojom::WindowOpenDisposition disposition) {
+  command_updater_->ExecuteCommandWithDisposition(IDC_HOME, disposition);
 }
 
 webui_toolbar::TabSplitStatus
 BrowserControlsAdapterImpl::ComputeSplitTabStatus() {
   return webui_toolbar::ComputeTabSplitStatus(&browser_.get());
-}
-
-bool BrowserControlsAdapterImpl::IsButtonPinned(
-    toolbar_ui_api::mojom::ToolbarButtonType type) {
-  return webui_toolbar::IsButtonPinned(&browser_.get(), type);
 }
 
 }  // namespace browser_controls_api

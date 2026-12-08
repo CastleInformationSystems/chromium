@@ -4,9 +4,12 @@
 
 #include "media/remoting/stream_provider.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/run_until.h"
 #include "base/test/task_environment.h"
 #include "media/base/audio_decoder_config.h"
 #include "media/base/demuxer_stream.h"
@@ -329,6 +332,75 @@ TEST_F(StreamProviderTest, FlushUntil) {
 
   EXPECT_EQ(GetAudioCurrentFrameCount(), flush_audio_count);
   EXPECT_EQ(GetVideoCurrentFrameCount(), flush_video_count);
+}
+
+TEST_F(StreamProviderTest, DuplicateAcquireDemuxer) {
+  InitializeDemuxer();
+  SendRpcAcquireDemuxer();
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(stream_provider_initialized_);
+
+  // Cache raw pointers.
+  std::vector<raw_ptr<DemuxerStream>> streams =
+      stream_provider_->GetAllStreams();
+  ASSERT_EQ(streams.size(), 2u);
+  DemuxerStream* cached_audio =
+      streams[0]->type() == DemuxerStream::AUDIO ? streams[0] : streams[1];
+
+  // Second acquisition.
+  SendRpcAcquireDemuxer();
+  task_environment_.RunUntilIdle();
+
+  // The first streams should still be valid and not destroyed.
+  // If they were destroyed, this call would trigger a UAF.
+  cached_audio->Read(1, base::DoNothing());
+  task_environment_.RunUntilIdle();
+}
+
+TEST_F(StreamProviderTest, StopReleasesResourcesAndInvalidatesCallbacks) {
+  InitializeDemuxer();
+  SendRpcAcquireDemuxer();
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return stream_provider_initialized_; }));
+  EXPECT_EQ(2u, stream_provider_->GetAllStreams().size());
+
+  stream_provider_->Stop();
+  // Clear unowned pointers in the test fixture since the streams were released.
+  audio_stream_ = nullptr;
+  video_stream_ = nullptr;
+  // Streams should be released immediately.
+  EXPECT_TRUE(stream_provider_->GetAllStreams().empty());
+
+  // Further RPC messages should be ignored.
+  SendRpcAcquireDemuxer();
+  base::RunLoop run_loop;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+  EXPECT_TRUE(stream_provider_->GetAllStreams().empty());
+
+  // Calling Stop() again should be a safe no-op.
+  stream_provider_->Stop();
+}
+
+TEST_F(StreamProviderTest, StopAbortsPendingInitialize) {
+  PipelineStatus status = PIPELINE_OK;
+  stream_provider_->Initialize(
+      nullptr, base::BindOnce([](PipelineStatus* out_status,
+                                 PipelineStatus s) { *out_status = s; },
+                              &status));
+  stream_provider_->Stop();
+  EXPECT_EQ(PIPELINE_ERROR_ABORT, status);
+}
+
+TEST_F(StreamProviderTest, DestructorCallsStopIfNotStopped) {
+  PipelineStatus status = PIPELINE_OK;
+  stream_provider_->Initialize(
+      nullptr, base::BindOnce([](PipelineStatus* out_status,
+                                 PipelineStatus s) { *out_status = s; },
+                              &status));
+  stream_provider_.reset();
+  EXPECT_EQ(PIPELINE_ERROR_ABORT, status);
 }
 
 }  // namespace remoting

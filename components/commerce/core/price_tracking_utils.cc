@@ -7,7 +7,6 @@
 #include <memory>
 #include <unordered_set>
 
-#include "base/feature_list.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -26,7 +25,6 @@
 #include "components/power_bookmarks/core/proto/shopping_specifics.pb.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/sync/base/features.h"
 #include "ui/base/l10n/l10n_util.h"
 
 namespace commerce {
@@ -521,7 +519,7 @@ std::optional<std::u16string> GetBookmarkParentName(
 const bookmarks::BookmarkNode* GetShoppingCollectionBookmarkFolder(
     bookmarks::BookmarkModel* model,
     bool create_if_needed) {
-  if (!model) {
+  if (!model || !model->loaded()) {
     return nullptr;
   }
 
@@ -529,9 +527,7 @@ const bookmarks::BookmarkNode* GetShoppingCollectionBookmarkFolder(
       base::Uuid::ParseLowercase(bookmarks::kShoppingCollectionUuid);
 
   // Only try to use account nodes if the user is not syncing.
-  bool use_account_nodes = base::FeatureList::IsEnabled(
-                               syncer::kReplaceSyncPromosWithSignInPromos) &&
-                           model->IsLocalOnlyNode(*model->other_node());
+  bool use_account_nodes = model->IsLocalOnlyNode(*model->other_node());
 
   const auto node_type_for_lookup =
       use_account_nodes

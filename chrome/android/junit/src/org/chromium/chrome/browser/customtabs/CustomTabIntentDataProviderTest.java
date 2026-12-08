@@ -25,9 +25,10 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
+import static org.chromium.chrome.browser.app.tab_activity_glue.PopupCreatorImpl.EXTRA_REQUESTED_WINDOW_FEATURES;
 import static org.chromium.chrome.browser.customtabs.CustomTabIntentDataProvider.ACTIVITY_SIDE_SHEET_SLIDE_IN_FROM_SIDE;
 
 import android.app.Activity;
@@ -35,12 +36,13 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
 import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Parcel;
 import android.view.ContextThemeWrapper;
 import android.view.WindowManager;
 
@@ -56,6 +58,7 @@ import androidx.browser.trusted.LaunchHandlerClientMode;
 import androidx.browser.trusted.ScreenOrientation;
 import androidx.browser.trusted.TrustedWebActivityDisplayMode;
 import androidx.browser.trusted.TrustedWebActivityIntentBuilder;
+import androidx.browser.trusted.sharing.ShareData;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.Assert;
@@ -63,43 +66,47 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mockito;
-import org.robolectric.Shadows;
+import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 
-import org.chromium.base.DeviceInfo;
 import org.chromium.base.IntentUtils;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.blink.mojom.DisplayMode;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
-import org.chromium.chrome.browser.app.tab_activity_glue.PopupCreator;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
 import org.chromium.chrome.browser.browserservices.intents.ColorProvider;
 import org.chromium.chrome.browser.browserservices.intents.CustomButtonParams;
 import org.chromium.chrome.browser.browserservices.intents.CustomButtonParams.ButtonType;
+import org.chromium.chrome.browser.browserservices.intents.CustomTabIntentDataHolder;
 import org.chromium.chrome.browser.customtabs.CustomTabIntentDataProvider.BackgroundInteractBehavior;
+import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabProvider;
+import org.chromium.chrome.browser.customtabs.content.CustomTabIntentHandler;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarCoordinator;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.firstrun.FirstRunStatus;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.flags.CustomTabProfileType;
+import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.google_bottom_bar.proto.IntentParams.GoogleBottomBarIntentParams;
 import org.chromium.chrome.browser.ui.google_bottom_bar.proto.IntentParams.GoogleBottomBarIntentParams.VariantLayoutType;
 import org.chromium.chrome.browser.util.WindowFeatures;
+import org.chromium.components.browser_ui.widget.TintedDrawable;
 import org.chromium.device.mojom.ScreenOrientationLockType;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
 /** Tests for {@link CustomTabIntentDataProvider}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Batch(Batch.UNIT_TESTS)
-@Config(manifest = Config.NONE)
-@DisableFeatures({ChromeFeatureList.CCT_ADAPTIVE_BUTTON})
 public class CustomTabIntentDataProviderTest {
 
     private static final String BUTTON_DESCRIPTION = "buttonDescription";
@@ -246,7 +253,10 @@ public class CustomTabIntentDataProviderTest {
     @Test
     public void shareStateOn_buttonInToolbar_hasShareItemInMenu() {
         ArrayList<Bundle> buttons =
-                new ArrayList<>(Collections.singleton(createActionButtonInToolbarBundle()));
+                new ArrayList<>(
+                        Arrays.asList(
+                                createCustomActionButtonBundleWithId(1),
+                                createCustomActionButtonBundleWithId(2)));
         Intent intent =
                 new Intent()
                         .putExtra(
@@ -270,11 +280,7 @@ public class CustomTabIntentDataProviderTest {
                                 createCustomActionButtonBundleWithId(100),
                                 createCustomActionButtonBundleWithId(1)));
 
-        Intent intent =
-                new Intent()
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
+        Intent intent = new Intent().putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
 
         CustomTabIntentDataProvider dataProvider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -296,11 +302,7 @@ public class CustomTabIntentDataProviderTest {
                                 createCustomActionButtonBundleWithId(100),
                                 createCustomActionButtonBundleWithId(1)));
 
-        Intent intent =
-                new Intent()
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
+        Intent intent = new Intent().putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
 
         CustomTabIntentDataProvider dataProvider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -322,11 +324,7 @@ public class CustomTabIntentDataProviderTest {
                                 createCustomActionButtonBundleWithId(1),
                                 createCustomActionButtonBundleWithId(2)));
 
-        Intent intent =
-                new Intent()
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
+        Intent intent = new Intent().putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
 
         CustomTabIntentDataProvider dataProvider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -358,11 +356,7 @@ public class CustomTabIntentDataProviderTest {
                                 createCustomActionButtonBundleWithId(100),
                                 createCustomActionButtonBundleWithId(1)));
 
-        Intent intent =
-                new Intent()
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
+        Intent intent = new Intent().putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
 
         CustomTabIntentDataProvider dataProvider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -409,11 +403,7 @@ public class CustomTabIntentDataProviderTest {
                                 createCustomActionButtonBundleWithId(101), // SHARE
                                 createCustomActionButtonBundleWithId(1)));
 
-        Intent intent =
-                new Intent()
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
+        Intent intent = new Intent().putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
 
         CustomTabIntentDataProvider dataProvider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -461,11 +451,7 @@ public class CustomTabIntentDataProviderTest {
                                 createCustomActionButtonBundleWithId(101), // SHARE
                                 createCustomActionButtonBundleWithId(1)));
 
-        Intent intent =
-                new Intent()
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
+        Intent intent = new Intent().putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
 
         CustomTabIntentDataProvider dataProvider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -613,7 +599,10 @@ public class CustomTabIntentDataProviderTest {
     @Test
     public void shareStateOn_buttonInToolbarAndCustomMenuItems_hasShareItemInMenu() {
         ArrayList<Bundle> buttons =
-                new ArrayList<>(Collections.singleton(createActionButtonInToolbarBundle()));
+                new ArrayList<>(
+                        Arrays.asList(
+                                createCustomActionButtonBundleWithId(1),
+                                createCustomActionButtonBundleWithId(2)));
         Intent intent =
                 new Intent()
                         .putExtra(
@@ -895,11 +884,11 @@ public class CustomTabIntentDataProviderTest {
         assertEquals(
                 "extra.activity.referrer",
                 CustomTabIntentDataProvider.getAppIdFromReferrer(
-                        buildMockActivity("android-app://extra.activity.referrer")));
+                        buildActivityWithReferrer("android-app://extra.activity.referrer")));
         assertEquals(
                 "co.abc.xyz",
                 CustomTabIntentDataProvider.getAppIdFromReferrer(
-                        buildMockActivity("android-app://co.abc.xyz")));
+                        buildActivityWithReferrer("android-app://co.abc.xyz")));
 
         assertNonPackageUriReferrer("");
         assertNonPackageUriReferrer("invalid");
@@ -971,6 +960,47 @@ public class CustomTabIntentDataProviderTest {
 
         intent.putExtra(IntentHandler.EXTRA_CALLING_ACTIVITY_PACKAGE, "com.foo.bar");
         Assert.assertTrue(CustomTabIntentDataProvider.isTrustedCustomTab(intent, null));
+    }
+
+    @Test
+    public void testConfigureIntentForResizableCustomTab_regularCCT_transparentTheme() {
+        Intent intent = Mockito.mock(Intent.class);
+
+        // Regular CCT won't get the transparent activity theme.
+        CustomTabIntentDataProvider.configureIntentForResizableCustomTab(mContext, intent);
+        Mockito.verify(intent, never())
+                .setClassName(eq(mContext), eq(TranslucentCustomTabActivity.class.getName()));
+        Mockito.clearInvocations(intent);
+
+        // Regular CCT with translucency extra gets the transparent activity theme.
+        when(intent.hasExtra(eq(CustomTabIntentDataProvider.EXTRA_TRANSLUCENT_BACKGROUND)))
+                .thenReturn(true);
+        CustomTabIntentDataProvider.configureIntentForResizableCustomTab(mContext, intent);
+        Mockito.verify(intent)
+                .setClassName(eq(mContext), eq(TranslucentCustomTabActivity.class.getName()));
+    }
+
+    @Test
+    public void testConfigureIntentForResizableCustomTab_partialCCT_transparentTheme() {
+        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
+        when(connection.getClientPackageNameForSession(any())).thenReturn(null);
+        when(connection.isFirstParty(eq("com.foo.bar"))).thenReturn(true);
+        CustomTabsConnection.setInstanceForTesting(connection);
+        Intent intent = Mockito.mock(Intent.class);
+
+        // Partial CCT gets the transparent activity theme.
+        when(intent.getStringExtra(eq(IntentHandler.EXTRA_CALLING_ACTIVITY_PACKAGE)))
+                .thenReturn("com.foo.bar");
+        when(intent.getIntExtra(eq(CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_HEIGHT_PX), eq(0)))
+                .thenReturn(50);
+
+        // Partial CCT with translucency extra also gets the transparent activity theme.
+        when(intent.hasExtra(eq(CustomTabIntentDataProvider.EXTRA_TRANSLUCENT_BACKGROUND)))
+                .thenReturn(true);
+        CustomTabIntentDataProvider.configureIntentForResizableCustomTab(mContext, intent);
+        Mockito.verify(intent)
+                .setClassName(eq(mContext), eq(TranslucentCustomTabActivity.class.getName()));
+        Mockito.clearInvocations(intent);
     }
 
     @Test
@@ -1233,84 +1263,9 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
-    public void isInteractiveOmniboxEnabled_flagEnabled() {
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-
-        when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
-        assertTrue(dataProvider.isInteractiveOmniboxEnabled());
-
-        when(connection.getClientPackageNameForSession(any())).thenReturn(null);
-        assertTrue(dataProvider.isInteractiveOmniboxEnabled());
-    }
-
-    @Test
-    @DisableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
-    public void isInteractiveOmniboxEnabled_flagDisabled() {
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-
-        when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
-        assertFalse(dataProvider.isInteractiveOmniboxEnabled());
-
-        when(connection.getClientPackageNameForSession(any())).thenReturn(null);
-        assertFalse(dataProvider.isInteractiveOmniboxEnabled());
-    }
-
-    @Test
-    public void searchInCct_notAllowedInOffTheRecordMode() {
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        var dataProvider =
-                spy(new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT));
-        when(dataProvider.isOffTheRecord()).thenReturn(true);
-
-        assertFalse(dataProvider.isInteractiveOmniboxAllowed());
-    }
-
-    @Test
-    public void searchInCct_notAllowedOnPartialCcts() {
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        var dataProvider =
-                spy(new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT));
-        when(dataProvider.isPartialCustomTab()).thenReturn(true);
-
-        assertFalse(dataProvider.isInteractiveOmniboxAllowed());
-    }
-
-    @Test
-    public void searchInCct_notAllowedOnAutomotive() {
-        var shadowPkgMgr = Shadows.shadowOf(mContext.getPackageManager());
-        shadowPkgMgr.setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, /* supported= */ true);
-        assertTrue(DeviceInfo.isAutomotive());
-
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-
-        assertFalse(dataProvider.isInteractiveOmniboxAllowed());
-    }
-
-    @Test
-    @EnableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
     public void addShareOption_conventionalCct_defaultState() {
         CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
         CustomTabsConnection.setInstanceForTesting(connection);
-        when(connection.shouldEnableOmniboxForIntent(any())).thenReturn(false);
         when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
 
         Intent intent = new CustomTabsIntent.Builder().build().intent;
@@ -1325,11 +1280,9 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
     public void addShareOption_conventionalCct_disabledState() {
         CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
         CustomTabsConnection.setInstanceForTesting(connection);
-        when(connection.shouldEnableOmniboxForIntent(any())).thenReturn(false);
         when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
 
         Intent intent = new CustomTabsIntent.Builder().build().intent;
@@ -1343,74 +1296,9 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
-    public void addShareOption_searchInCct_enabledState() {
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-        when(connection.shouldEnableOmniboxForIntent(any())).thenReturn(true);
-        when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        intent.putExtra(CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON);
-
-        // Buttons are initialized as part of the Constructor logic.
-        // Expect only the Open in Browser button, as the Share button is gated by empty Toolbar.
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var buttons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals(1, buttons.size());
-        assertEquals(
-                CustomButtonParams.ButtonType.CCT_OPEN_IN_BROWSER_BUTTON, buttons.get(0).getType());
-    }
-
-    @Test
-    @EnableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
-    public void addOpenInBrowserOption_searchInCct_defaultState() {
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-        when(connection.shouldEnableOmniboxForIntent(any())).thenReturn(true);
-        when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-
-        // Buttons are initialized as part of the Constructor logic.
-        // Since we're simulating an Omnibox-enabled CCT, expect the default button to be the Open
-        // in Browser.
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var buttons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals(1, buttons.size());
-        var button = buttons.get(0);
-        assertEquals(CustomButtonParams.ButtonType.CCT_OPEN_IN_BROWSER_BUTTON, button.getType());
-    }
-
-    @Test
-    @EnableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
-    public void addOpenInBrowserOption_searchInCct_disabledState() {
-        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
-        CustomTabsConnection.setInstanceForTesting(connection);
-        when(connection.shouldEnableOmniboxForIntent(any())).thenReturn(true);
-        when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
-
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_OPEN_IN_BROWSER_STATE,
-                CustomTabIntentDataProvider.CustomTabsButtonState.BUTTON_STATE_OFF);
-
-        // Buttons are initialized as part of the Constructor logic.
-        // Since we explicitly disabled the Open in Browser button, we should pick the implicitly
-        // added Share button.
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var buttons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals(1, buttons.size());
-        var button = buttons.get(0);
-        assertEquals(CustomButtonParams.ButtonType.CCT_SHARE_BUTTON, button.getType());
-    }
-
-    @Test
-    @EnableFeatures({ChromeFeatureList.SEARCH_IN_CCT})
     public void addOpenInBrowserOption_conventionalCct_enabledState() {
         CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
         CustomTabsConnection.setInstanceForTesting(connection);
-        when(connection.shouldEnableOmniboxForIntent(any())).thenReturn(false);
         when(connection.getClientPackageNameForSession(any())).thenReturn("com.a.b.c");
 
         Intent intent = new CustomTabsIntent.Builder().build().intent;
@@ -1425,6 +1313,37 @@ public class CustomTabIntentDataProviderTest {
         assertEquals(1, buttons.size());
         assertEquals(
                 CustomButtonParams.ButtonType.CCT_OPEN_IN_BROWSER_BUTTON, buttons.get(0).getType());
+    }
+
+    /**
+     * A Trusted Web Activity is not an open-in-browser eligible UI type, so the state requested by
+     * the embedder is overridden.
+     *
+     * <p>Regression test: the UI type used to be resolved twice, and the open-in-browser state was
+     * derived from the first value, which was computed before the Trusted Web Activity state was
+     * known. A TWA was therefore evaluated as if it were a {@link CustomTabsUiType#DEFAULT} Custom
+     * Tab and kept the embedder's state.
+     */
+    @Test
+    public void openInBrowserState_trustedWebActivity_isDisabled() {
+        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
+        CustomTabsConnection.setInstanceForTesting(connection);
+
+        CustomTabsSession session =
+                CustomTabsSession.createMockSessionForTesting(
+                        new ComponentName(mContext, ChromeLauncherActivity.class));
+        Intent intent =
+                new TrustedWebActivityIntentBuilder(getLaunchingUrl()).build(session).getIntent();
+        intent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_OPEN_IN_BROWSER_STATE,
+                CustomTabIntentDataProvider.CustomTabsButtonState.BUTTON_STATE_ON);
+
+        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+
+        assertEquals(CustomTabsUiType.TRUSTED_WEB_ACTIVITY, dataProvider.getUiType());
+        assertEquals(
+                CustomTabIntentDataProvider.CustomTabsButtonState.BUTTON_STATE_OFF,
+                dataProvider.getOpenInBrowserButtonState());
     }
 
     @Test
@@ -1594,14 +1513,13 @@ public class CustomTabIntentDataProviderTest {
     private void assertNonPackageUriReferrer(String referrerStr) {
         assertEquals(
                 referrerStr,
-                CustomTabIntentDataProvider.getAppIdFromReferrer(buildMockActivity(referrerStr)));
+                CustomTabIntentDataProvider.getAppIdFromReferrer(
+                        buildActivityWithReferrer(referrerStr)));
     }
 
-    private Activity buildMockActivity(String referrer) {
-        Activity mockActivity = Mockito.mock(Activity.class);
-        Mockito.doReturn(new Intent()).when(mockActivity).getIntent();
-        Mockito.doReturn(Uri.parse(referrer)).when(mockActivity).getReferrer();
-        return mockActivity;
+    private Activity buildActivityWithReferrer(String referrer) {
+        Intent intent = new Intent().putExtra(Intent.EXTRA_REFERRER, Uri.parse(referrer));
+        return Robolectric.buildActivity(Activity.class, intent).get();
     }
 
     @Test
@@ -1609,16 +1527,15 @@ public class CustomTabIntentDataProviderTest {
         CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
         CustomTabsConnection.setInstanceForTesting(connection);
         Network network = Mockito.mock(Network.class);
+        when(connection.extractTargetNetwork(any(), any())).thenReturn(network);
 
         Intent intent = new CustomTabsIntent.Builder().build().intent;
+        intent.putExtra(CustomTabsIntent.EXTRA_NETWORK, network);
         intent.putExtra(
-                CustomTabsIntent.EXTRA_NETWORK,
-                network);
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_UI_TYPE,
-                CustomTabsUiType.NETWORK_BOUND_TAB);
+                CustomTabIntentDataProvider.EXTRA_UI_TYPE, CustomTabsUiType.NETWORK_BOUND_TAB);
 
         var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(dataProvider.hasTargetNetwork());
         assertEquals(CustomTabsUiType.NETWORK_BOUND_TAB, dataProvider.getUiType());
     }
 
@@ -1634,6 +1551,37 @@ public class CustomTabIntentDataProviderTest {
 
         var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
         assertEquals(CustomTabsUiType.DEFAULT, dataProvider.getUiType());
+    }
+
+    @Test
+    public void targetNetwork_strippedWhenCallerLacksPermission() {
+        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
+        CustomTabsConnection.setInstanceForTesting(connection);
+        when(connection.extractTargetNetwork(any(), any())).thenReturn(null);
+
+        Network network = Mockito.mock(Network.class);
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        intent.putExtra(CustomTabsIntent.EXTRA_NETWORK, network);
+        intent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_UI_TYPE, CustomTabsUiType.NETWORK_BOUND_TAB);
+
+        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(dataProvider.hasTargetNetwork());
+        assertEquals(CustomTabsUiType.DEFAULT, dataProvider.getUiType());
+    }
+
+    @Test
+    public void targetNetwork_strippedWhenNoSession() {
+        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
+        CustomTabsConnection.setInstanceForTesting(connection);
+        when(connection.extractTargetNetwork(any(), any())).thenReturn(null);
+
+        Network network = Mockito.mock(Network.class);
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        intent.putExtra(CustomTabsIntent.EXTRA_NETWORK, network);
+
+        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(dataProvider.hasTargetNetwork());
     }
 
     @Test
@@ -1782,14 +1730,14 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.VANILLA_ICE_CREAM, 36})
+    @Config(sdk = {BaseRobolectricTestRunner.MAX_SDK})
     public void testTwaBrowserModeWithEnabledMinUI_ResolveToMinimalUi() {
         checkResolvedDisplayMode(
                 new TrustedWebActivityDisplayMode.BrowserMode(), null, DisplayMode.MINIMAL_UI);
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.VANILLA_ICE_CREAM, 36})
+    @Config(sdk = {BaseRobolectricTestRunner.MAX_SDK})
     public void testTwaBrowserModeWithEnabledMinUI_ResolveDisplayOverrideToMinimalUi() {
         checkResolvedDisplayMode(
                 null,
@@ -1798,7 +1746,7 @@ public class CustomTabIntentDataProviderTest {
     }
 
     // Pinned to SDK 29 and 34 because it tests behavior specific to < SDK 35.
-    @Config(sdk = {29, 34})
+    @Config(sdk = {BaseRobolectricTestRunner.MIN_SDK, 34})
     @Test
     public void testTwaBrowserModeWithEnabledMinUiPreSdk35_ResolveToMinimalUi() {
         checkResolvedDisplayMode(
@@ -1806,20 +1754,8 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.VANILLA_ICE_CREAM, 36})
-    @DisableFeatures({ChromeFeatureList.ANDROID_WINDOW_CONTROLS_OVERLAY})
-    public void testTwaBrowserModeWithDisabledWindowControlsOverlay_ResolveToStandalone() {
-        checkResolvedDisplayMode(
-                null,
-                Collections.singletonList(
-                        new TrustedWebActivityDisplayMode.WindowControlsOverlayMode()),
-                DisplayMode.STANDALONE);
-    }
-
-    @Test
-    @Config(sdk = {Build.VERSION_CODES.VANILLA_ICE_CREAM, 36})
-    @EnableFeatures({ChromeFeatureList.ANDROID_WINDOW_CONTROLS_OVERLAY})
-    public void testTwaBrowserModeWithEnableWindowControlsOverlay_ResolveToWindowControlsOverlay() {
+    @Config(sdk = {BaseRobolectricTestRunner.MAX_SDK})
+    public void testTwaBrowserMode_ResolveToWindowControlsOverlay() {
         checkResolvedDisplayMode(
                 null,
                 Collections.singletonList(
@@ -1828,10 +1764,8 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.VANILLA_ICE_CREAM, 36})
-    @EnableFeatures({ChromeFeatureList.ANDROID_WINDOW_CONTROLS_OVERLAY})
-    public void
-            testTwaBrowserModeWithEnableWindowControlsOverlay_IgnoreWindowControlsOverlayNotInDisplayOverride() {
+    @Config(sdk = {BaseRobolectricTestRunner.MAX_SDK})
+    public void testTwaBrowserMode_IgnoreWindowControlsOverlayNotInDisplayOverride() {
         checkResolvedDisplayMode(
                 new TrustedWebActivityDisplayMode.WindowControlsOverlayMode(),
                 null,
@@ -1903,7 +1837,9 @@ public class CustomTabIntentDataProviderTest {
                 0,
                 dataProvider.getCustomButtonsOnToolbar().size());
 
-        assertFalse("The close button should be disabled", dataProvider.isCloseButtonEnabled());
+        assertTrue("The close button should be enabled", dataProvider.isCloseButtonEnabled());
+        assertNotNull(
+                "The close button icon should be present", dataProvider.getCloseButtonDrawable());
 
         IntentUtils.setForceIsTrustedIntentForTesting(false);
     }
@@ -1931,13 +1867,15 @@ public class CustomTabIntentDataProviderTest {
                 0,
                 dataProvider.getCustomButtonsOnToolbar().size());
 
-        assertFalse("The close button should be disabled", dataProvider.isCloseButtonEnabled());
+        assertTrue("The close button should be enabled", dataProvider.isCloseButtonEnabled());
+        assertNotNull(
+                "The close button icon should be present", dataProvider.getCloseButtonDrawable());
 
         IntentUtils.setForceIsTrustedIntentForTesting(false);
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.VANILLA_ICE_CREAM, 36})
+    @Config(sdk = {BaseRobolectricTestRunner.MAX_SDK})
     public void uiTypeTwa_withExperimentFlag_returnsWebAppMenu() {
         CustomTabsSession session =
                 CustomTabsSession.createMockSessionForTesting(
@@ -2077,8 +2015,7 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
-    public void testIsOptionalButtonSupported_featureEnabled() {
+    public void testIsOptionalButtonSupported_normalCct() {
         Intent intent = new CustomTabsIntent.Builder().build().intent;
         var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
         assertTrue(
@@ -2087,17 +2024,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
-    public void testIsOptionalButtonSupported_featureDisabled() {
-        Intent intent = new CustomTabsIntent.Builder().build().intent;
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        assertFalse(
-                "Should not support optional button if feature is disabled",
-                dataProvider.isOptionalButtonSupported());
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
     public void testIsOptionalButtonSupported_trustedWebActivity() {
         CustomTabsSession session =
                 CustomTabsSession.createMockSessionForTesting(
@@ -2111,18 +2037,32 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
     public void testIsOptionalButtonSupported_ephemeralCct() {
         Intent intent = new CustomTabsIntent.Builder().build().intent;
-        var dataProvider =
-                new EphemeralCustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        intent.putExtra(CustomTabsIntent.EXTRA_ENABLE_EPHEMERAL_BROWSING, true);
+        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
         assertFalse(
                 "eCCT should NOT support optional button",
                 dataProvider.isOptionalButtonSupported());
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
+    public void testEphemeralTabIntentData() {
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        intent.putExtra(CustomTabsIntent.EXTRA_ENABLE_EPHEMERAL_BROWSING, true);
+        intent.putExtra(IntentHandler.EXTRA_LAUNCHED_FROM_PACKAGE, "com.example.app");
+        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(CustomTabIntentDataProvider.isValidEphemeralTabIntent(intent));
+        assertEquals(CustomTabProfileType.EPHEMERAL, dataProvider.getCustomTabMode());
+        assertTrue(dataProvider.isOffTheRecord());
+        assertEquals(
+                BrowserServicesIntentDataProvider.IncognitoCctCallerId.EPHEMERAL_TAB,
+                dataProvider.getFeatureIdForMetricsCollection());
+        assertNull(dataProvider.getClientPackageNameIdentitySharing());
+        assertTrue(dataProvider.getCustomButtonsOnGoogleBottomBar().isEmpty());
+    }
+
+    @Test
     public void testIsOptionalButtonSupported_incognitoCct() {
         Intent intent = new CustomTabsIntent.Builder().build().intent;
         intent.setData(Uri.parse("http://www.example.com"));
@@ -2134,9 +2074,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(
-            ChromeFeatureList.CCT_ADAPTIVE_BUTTON
-                    + ":open_in_browser/true/default_variant/15/contextual_only/true")
     public void testCustomActionButtonsLimitUpTo2() {
         ArrayList<Bundle> buttons =
                 new ArrayList<>(
@@ -2162,135 +2099,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(
-            ChromeFeatureList.CCT_ADAPTIVE_BUTTON
-                    + ":open_in_browser/true/default_variant/15/contextual_only/true")
-    public void testMtbCct_CpaOib_noCustomAction() {
-        // No custom action + all default -> Share
-        // The other slot available for MTB/CPA, showing OIB as default
-        Intent intent = new Intent();
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var buttons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals("There should be a single action.", 1, buttons.size());
-        assertEquals("Chrome share action", ButtonType.CCT_SHARE_BUTTON, buttons.get(0).getType());
-    }
-
-    @Test
-    @EnableFeatures(
-            ChromeFeatureList.CCT_ADAPTIVE_BUTTON
-                    + ":open_in_browser/true/default_variant/15/contextual_only/true")
-    public void testMtbCct_CpaOib_customAction() {
-        // Custom action -> custom action
-        // The other slot available for MTB/CPA, showing OIB as default
-        int customId = 100;
-        var buttons = new ArrayList<Bundle>();
-        buttons.add(createCustomActionButtonBundleWithId(customId)); // One custom action
-        Intent intent = new Intent().putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons);
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var actionButtons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals("There should be a single action.", 1, actionButtons.size());
-        assertEquals("Custom action ID (100).", customId, actionButtons.get(0).getId());
-    }
-
-    @Test
-    @EnableFeatures(
-            ChromeFeatureList.CCT_ADAPTIVE_BUTTON
-                    + ":open_in_browser/true/default_variant/15/contextual_only/true")
-    public void testMtbCct_CpaOib_customAction_oib() {
-        // Custom action + OIB on -> custom action + OIB
-        // No MTB/CPA
-        int customId = 100;
-        var buttons = new ArrayList<Bundle>();
-        buttons.add(createCustomActionButtonBundleWithId(customId)); // One custom action
-        Intent intent =
-                new Intent()
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons)
-                        .putExtra(
-                                CustomTabIntentDataProvider.EXTRA_OPEN_IN_BROWSER_STATE,
-                                CustomTabIntentDataProvider.CustomTabsButtonState.BUTTON_STATE_ON);
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var actionButtons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals("There should be 2 actions.", 2, actionButtons.size());
-        assertEquals("Custom action ID (100).", customId, actionButtons.get(0).getId());
-        assertEquals(
-                "Chrome OIB.",
-                ButtonType.CCT_OPEN_IN_BROWSER_BUTTON,
-                actionButtons.get(1).getType());
-    }
-
-    @Test
-    @EnableFeatures(
-            ChromeFeatureList.CCT_ADAPTIVE_BUTTON
-                    + ":open_in_browser/true/default_variant/15/contextual_only/true")
-    public void testMtbCct_CpaOib_customAction_share() {
-        // Custom action + share on -> custom action + share
-        // No MTB/CPA
-        int customId = 100;
-        var buttons = new ArrayList<Bundle>();
-        buttons.add(createCustomActionButtonBundleWithId(customId)); // One custom action
-        Intent intent =
-                new Intent()
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons)
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE,
-                                CustomTabsIntent.SHARE_STATE_ON);
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var actionButtons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals("There should be 2 actions.", 2, actionButtons.size());
-        assertEquals("Custom action ID (100).", customId, actionButtons.get(0).getId());
-        assertEquals("Chrome Share.", ButtonType.CCT_SHARE_BUTTON, actionButtons.get(1).getType());
-    }
-
-    @Test
-    @EnableFeatures(
-            ChromeFeatureList.CCT_ADAPTIVE_BUTTON
-                    + ":open_in_browser/true/default_variant/15/contextual_only/true")
-    public void testMtbCct_CpaOib_customAction_share_oib() {
-        // Custom + Share on + OIB on -> Custom + Share
-        // No MTB/CPA
-        int customId = 100;
-        var buttons = new ArrayList<Bundle>();
-        buttons.add(createCustomActionButtonBundleWithId(customId));
-        Intent intent =
-                new Intent()
-                        .putExtra(CustomTabsIntent.EXTRA_TOOLBAR_ITEMS, buttons)
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(
-                                CustomTabIntentDataProvider.EXTRA_OPEN_IN_BROWSER_STATE,
-                                CustomTabIntentDataProvider.CustomTabsButtonState.BUTTON_STATE_ON);
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var actionButtons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals("There should be 2 actions.", 2, actionButtons.size());
-        assertEquals("Custom action ID (100).", customId, actionButtons.get(0).getId());
-        assertEquals("Chrome Share.", ButtonType.CCT_SHARE_BUTTON, actionButtons.get(1).getType());
-    }
-
-    @Test
-    @EnableFeatures(
-            ChromeFeatureList.CCT_ADAPTIVE_BUTTON
-                    + ":open_in_browser/true/default_variant/15/contextual_only/true")
-    public void testMtbCct_CpaOib_Share_Oib() {
-        // Share on + OIB on -> Share + OIB
-        Intent intent =
-                new Intent()
-                        .putExtra(
-                                CustomTabsIntent.EXTRA_SHARE_STATE, CustomTabsIntent.SHARE_STATE_ON)
-                        .putExtra(
-                                CustomTabIntentDataProvider.EXTRA_OPEN_IN_BROWSER_STATE,
-                                CustomTabIntentDataProvider.CustomTabsButtonState.BUTTON_STATE_ON);
-        var dataProvider = new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
-        var actionButtons = dataProvider.getCustomButtonsOnToolbar();
-        assertEquals("There should be 2 actions.", 2, actionButtons.size());
-        assertEquals(
-                "Chrome OIB.",
-                ButtonType.CCT_OPEN_IN_BROWSER_BUTTON,
-                actionButtons.get(0).getType());
-        assertEquals("Chrome Share.", ButtonType.CCT_SHARE_BUTTON, actionButtons.get(1).getType());
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
     public void testMtbCct_otherConfig_customAction() {
         // Custom -> Custom
         // The other slot available for MTB/CPA
@@ -2305,7 +2113,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
     public void testMtbCct_otherConfig_customAction_Oib() {
         // Custom action + OIB on -> custom action + OIB
         // No MTB/CPA
@@ -2329,7 +2136,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
     public void testMtbCct_otherConfig_customAction_Share() {
         // Custom action + share on -> custom action + share
         // No MTB/CPA
@@ -2349,7 +2155,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
     public void testMtbCct_otherConfig_customAction_Share_Oib() {
         // Custom action + share on + OIB on -> custom action + share
         // No MTB/CPA
@@ -2372,7 +2177,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
     public void testMtbCct_otherConfig_Share_Oib() {
         // Share on + OIB on -> share + OIB
         // No MTB/CPA
@@ -2398,9 +2202,7 @@ public class CustomTabIntentDataProviderTest {
         final WindowFeatures windowFeatures = new WindowFeatures(12, 34, 56, null);
         Intent intent =
                 new Intent()
-                        .putExtra(
-                                PopupCreator.EXTRA_REQUESTED_WINDOW_FEATURES,
-                                windowFeatures.toBundle())
+                        .putExtra(EXTRA_REQUESTED_WINDOW_FEATURES, windowFeatures.toBundle())
                         .putExtra(
                                 CustomTabIntentDataProvider.EXTRA_UI_TYPE, CustomTabsUiType.POPUP);
         IntentUtils.setForceIsTrustedIntentForTesting(true);
@@ -2421,9 +2223,7 @@ public class CustomTabIntentDataProviderTest {
         final WindowFeatures windowFeatures = new WindowFeatures(12, 34, 56, null);
         final Intent intent =
                 new Intent()
-                        .putExtra(
-                                PopupCreator.EXTRA_REQUESTED_WINDOW_FEATURES,
-                                windowFeatures.toBundle())
+                        .putExtra(EXTRA_REQUESTED_WINDOW_FEATURES, windowFeatures.toBundle())
                         .putExtra(
                                 CustomTabIntentDataProvider.EXTRA_UI_TYPE, CustomTabsUiType.POPUP);
         IntentUtils.setForceIsTrustedIntentForTesting(true);
@@ -2482,9 +2282,7 @@ public class CustomTabIntentDataProviderTest {
         final WindowFeatures windowFeatures = new WindowFeatures(12, 34, 56, null);
         Intent intent =
                 new Intent()
-                        .putExtra(
-                                PopupCreator.EXTRA_REQUESTED_WINDOW_FEATURES,
-                                windowFeatures.toBundle())
+                        .putExtra(EXTRA_REQUESTED_WINDOW_FEATURES, windowFeatures.toBundle())
                         .putExtra(
                                 CustomTabIntentDataProvider.EXTRA_UI_TYPE,
                                 CustomTabsUiType.DEFAULT);
@@ -2506,9 +2304,7 @@ public class CustomTabIntentDataProviderTest {
         final WindowFeatures windowFeatures = new WindowFeatures(12, 34, 56, null);
         final Intent intent =
                 new Intent()
-                        .putExtra(
-                                PopupCreator.EXTRA_REQUESTED_WINDOW_FEATURES,
-                                windowFeatures.toBundle())
+                        .putExtra(EXTRA_REQUESTED_WINDOW_FEATURES, windowFeatures.toBundle())
                         .putExtra(
                                 CustomTabIntentDataProvider.EXTRA_UI_TYPE,
                                 CustomTabsUiType.DEFAULT);
@@ -2557,7 +2353,6 @@ public class CustomTabIntentDataProviderTest {
         assertEquals(stateOff, getOibStateForType(CustomTabsUiType.AUTH_TAB));
         assertEquals(stateOff, getOibStateForType(CustomTabsUiType.MEDIA_VIEWER));
         assertEquals(stateOff, getOibStateForType(CustomTabsUiType.POPUP));
-        assertEquals(stateOff, getOibStateForType(CustomTabsUiType.READER_MODE));
         assertEquals(stateOff, getOibStateForType(CustomTabsUiType.OFFLINE_PAGE));
     }
 
@@ -2574,6 +2369,115 @@ public class CustomTabIntentDataProviderTest {
     public void uiTypes_openInBrowserButtonState_twa() {
         final int stateOff = CustomTabsIntent.OPEN_IN_BROWSER_STATE_OFF;
         assertEquals(stateOff, getOibStateForType(CustomTabsUiType.TRUSTED_WEB_ACTIVITY));
+    }
+
+    @Test
+    public void testMaybeAddAdditionalContentExtrasToOutboundIntent() {
+        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
+        CustomTabsConnection.setInstanceForTesting(connection);
+
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        CustomTabIntentDataProvider dataProvider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+
+        Intent outboundIntent = new Intent();
+        Supplier<Tab> tabProvider = SupplierUtils.ofNull();
+        int viewId = 123;
+
+        dataProvider.maybeAddAdditionalContentExtrasToOutboundIntent(
+                tabProvider, outboundIntent, viewId);
+
+        Mockito.verify(connection)
+                .maybeAddAdditionalContentExtrasToOutboundIntent(
+                        eq(tabProvider), eq(dataProvider), eq(outboundIntent), eq(viewId));
+    }
+
+    @Test
+    @DisableFeatures({
+        ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER,
+        ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER
+    })
+    public void isTabbedCctEnabled_bothFlagsDisabled_returnsFalse() {
+        Intent intent = new Intent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, true);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
+    @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
+    public void isTabbedCctEnabled_embedderFlagEnabled_intentExtraEnabled_returnsTrue() {
+        Intent intent = new Intent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
+    @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
+    public void isTabbedCctEnabled_embedderFlagEnabled_intentExtraDisabled_returnsFalse() {
+        Intent intent = new Intent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, true);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, false);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
+    @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
+    public void isTabbedCctEnabled_chromeFlagEnabled_intentExtraEnabled_returnsTrue() {
+        Intent intent = new Intent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, true);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
+    @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
+    public void isTabbedCctEnabled_chromeFlagEnabled_intentExtraDisabled_returnsFalse() {
+        Intent intent = new Intent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, false);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER,
+        ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER
+    })
+    public void isTabbedCctEnabled_bothFlagsEnabled_eitherExtraEnabled_returnsTrue() {
+        Intent intent = new Intent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, false);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER,
+        ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER
+    })
+    public void isTabbedCctEnabled_bothFlagsEnabled_bothExtrasDisabled_returnsFalse() {
+        Intent intent = new Intent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, false);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, false);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(provider.isTabbedCctEnabled());
     }
 
     private int getOibStateForType(int type) {
@@ -2607,5 +2511,301 @@ public class CustomTabIntentDataProviderTest {
         when(connection.isFirstParty(eq(PACKAGE))).thenReturn(true);
         CustomTabsConnection.setInstanceForTesting(connection);
         intent.putExtra(IntentHandler.EXTRA_CALLING_ACTIVITY_PACKAGE, PACKAGE);
+    }
+
+    @Test
+    public void testGetShareData() {
+        Intent intent = new Intent();
+        Uri fileUri = Uri.parse("content://com.example/file.jpg");
+        ShareData rawData = new ShareData("title", "text", Arrays.asList(fileUri));
+        intent.putExtra(TrustedWebActivityIntentBuilder.EXTRA_SHARE_DATA, rawData.toBundle());
+
+        CustomTabIntentDataProvider dataProvider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+
+        ShareData result = dataProvider.getShareData();
+        assertNotNull(result);
+        assertEquals("title", result.title);
+        assertEquals(fileUri, result.uris.get(0));
+    }
+
+    @Test
+    public void testGetShareData_NullWhenMissing() {
+        Intent intent = new Intent();
+        CustomTabIntentDataProvider dataProvider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertNull(dataProvider.getShareData());
+    }
+
+    @Test
+    public void testReconstructFromSavedDataHolder() {
+        CustomTabColorSchemeParams light =
+                new CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(0xFF112233)
+                        .setSecondaryToolbarColor(0xFF445566)
+                        .setNavigationBarColor(0xFF778899)
+                        .setNavigationBarDividerColor(0xFFAABBCC)
+                        .build();
+        CustomTabColorSchemeParams dark =
+                new CustomTabColorSchemeParams.Builder().setToolbarColor(0xFF000001).build();
+        int iconHeight = mContext.getResources().getDimensionPixelSize(R.dimen.toolbar_icon_height);
+        Bitmap iconFittingToolbar =
+                Bitmap.createBitmap(iconHeight, iconHeight, Bitmap.Config.ARGB_8888);
+        PendingIntent actionPi =
+                PendingIntent.getBroadcast(
+                        mContext,
+                        1,
+                        new Intent("action"),
+                        IntentUtils.getPendingIntentMutabilityFlag(true));
+
+        Intent intent =
+                new CustomTabsIntent.Builder()
+                        .setDefaultColorSchemeParams(light)
+                        .setColorSchemeParams(COLOR_SCHEME_DARK, dark)
+                        .setActionButton(
+                                iconFittingToolbar, "action", actionPi, /* shouldTint= */ true)
+                        .build()
+                        .intent;
+        setIsTrustedCustomTab(intent);
+        intent.putExtra(CustomTabsIntent.EXTRA_ENABLE_EPHEMERAL_BROWSING, true);
+        intent.putExtra(
+                CustomTabsIntent.EXTRA_TITLE_VISIBILITY_STATE, CustomTabsIntent.SHOW_PAGE_TITLE);
+        intent.putExtra(CustomTabsIntent.EXTRA_ENABLE_URLBAR_HIDING, false);
+        intent.putExtra(CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_HEIGHT_PX, 300);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_INITIAL_BACKGROUND_COLOR, 0xFF123456);
+
+        CustomTabIntentDataProvider originalProvider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        CustomTabIntentDataHolder holder = originalProvider.getCustomTabIntentDataHolder();
+        assertNotNull(holder);
+
+        Parcel parcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredHolder;
+        try {
+            holder.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            restoredHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+
+        // Reconstruct with an empty Intent to verify values come from restoredHolder.
+        CustomTabIntentDataProvider restoredProvider =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, restoredHolder);
+        CustomTabIntentDataProvider restoredLight = restoredProvider;
+        CustomTabIntentDataProvider restoredDark =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_DARK, restoredHolder);
+        assertEquals(originalProvider.getSession(), restoredProvider.getSession());
+        assertEquals(
+                originalProvider.getClientPackageName(), restoredProvider.getClientPackageName());
+        assertEquals(originalProvider.isTrustedIntent(), restoredProvider.isTrustedIntent());
+        assertEquals(originalProvider.getCustomTabMode(), restoredProvider.getCustomTabMode());
+        assertEquals(
+                originalProvider.getTitleVisibilityState(),
+                restoredProvider.getTitleVisibilityState());
+        assertEquals(
+                originalProvider.shouldEnableUrlBarHiding(),
+                restoredProvider.shouldEnableUrlBarHiding());
+        assertEquals(
+                originalProvider.getInitialActivityHeight(),
+                restoredProvider.getInitialActivityHeight());
+
+        // Colors (LIGHT + DARK + initial background).
+        assertEquals(0xFF112233, restoredLight.getColorProvider().getToolbarColor());
+        assertEquals(0xFF445566, restoredLight.getColorProvider().getBottomBarColor());
+        assertEquals(
+                Integer.valueOf(0xFF778899),
+                restoredLight.getColorProvider().getNavigationBarColor());
+        assertEquals(
+                Integer.valueOf(0xFFAABBCC),
+                restoredLight.getColorProvider().getNavigationBarDividerColor());
+        assertTrue(restoredLight.getColorProvider().hasCustomToolbarColor());
+        assertEquals(0xFF123456, restoredLight.getColorProvider().getInitialBackgroundColor());
+        assertEquals(0xFF000001, restoredDark.getColorProvider().getToolbarColor());
+        assertEquals(0xFF123456, restoredDark.getColorProvider().getInitialBackgroundColor());
+        assertEquals(
+                originalProvider.getColorProvider().getToolbarColor(),
+                restoredLight.getColorProvider().getToolbarColor());
+        assertEquals(
+                originalProvider.getColorProvider().getBottomBarColor(),
+                restoredLight.getColorProvider().getBottomBarColor());
+        assertEquals(
+                originalProvider.getColorProvider().getInitialBackgroundColor(),
+                restoredLight.getColorProvider().getInitialBackgroundColor());
+
+        // Custom buttons.
+        assertEquals(1, originalProvider.getAllCustomButtons().size());
+        assertEquals(
+                originalProvider.getAllCustomButtons().size(),
+                restoredLight.getAllCustomButtons().size());
+        CustomButtonParams restoredButton = restoredLight.getAllCustomButtons().get(0);
+        assertEquals(CustomTabsIntent.TOOLBAR_ACTION_BUTTON_ID, restoredButton.getId());
+        assertEquals("action", restoredButton.getDescription());
+        assertEquals(actionPi, restoredButton.getPendingIntent());
+        assertTrue(restoredButton.showOnToolbar());
+        assertEquals(ButtonType.OTHER, restoredButton.getType());
+        assertTrue(restoredButton.getIcon(mContext) instanceof TintedDrawable);
+        Bitmap originalIconBitmap =
+                ((BitmapDrawable) originalProvider.getAllCustomButtons().get(0).getIcon(mContext))
+                        .getBitmap();
+        Bitmap restoredIconBitmap = ((BitmapDrawable) restoredButton.getIcon(mContext)).getBitmap();
+        assertEquals(originalIconBitmap.getWidth(), restoredIconBitmap.getWidth());
+        assertEquals(originalIconBitmap.getHeight(), restoredIconBitmap.getHeight());
+        assertEquals(
+                originalProvider.getCustomButtonsOnToolbar().size(),
+                restoredLight.getCustomButtonsOnToolbar().size());
+        assertTrue(restoredHolder.mCustomButtonParams.get(0) instanceof CustomButtonParamsImpl);
+    }
+
+    @Test
+    public void testReconstructFromSavedDataHolder_customButtonUpdateSurvives() {
+        int iconHeight = mContext.getResources().getDimensionPixelSize(R.dimen.toolbar_icon_height);
+        Bitmap initialIcon = Bitmap.createBitmap(iconHeight, iconHeight, Bitmap.Config.ARGB_8888);
+        Bitmap updatedIcon =
+                Bitmap.createBitmap(iconHeight * 2, iconHeight, Bitmap.Config.ARGB_8888);
+        PendingIntent actionPi =
+                PendingIntent.getBroadcast(
+                        mContext,
+                        1,
+                        new Intent("action"),
+                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        Intent intent =
+                new CustomTabsIntent.Builder()
+                        .setActionButton(initialIcon, "initial", actionPi, /* shouldTint= */ false)
+                        .build()
+                        .intent;
+
+        CustomTabIntentDataProvider originalProvider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        originalProvider.getAllCustomButtons().get(0).update(updatedIcon, "updated");
+
+        CustomTabIntentDataHolder holder = originalProvider.getCustomTabIntentDataHolder();
+        Parcel parcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredHolder;
+        try {
+            holder.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            restoredHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+
+        CustomTabIntentDataProvider restoredProvider =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, restoredHolder);
+        CustomButtonParams restoredButton = restoredProvider.getAllCustomButtons().get(0);
+        assertEquals("updated", restoredButton.getDescription());
+        assertTrue(restoredButton.showOnToolbar());
+        assertEquals(1, restoredProvider.getCustomButtonsOnToolbar().size());
+        assertFalse(restoredButton.getIcon(mContext) instanceof TintedDrawable);
+        Bitmap restoredBitmap = ((BitmapDrawable) restoredButton.getIcon(mContext)).getBitmap();
+        assertEquals(iconHeight * 2, restoredBitmap.getWidth());
+        assertEquals(iconHeight, restoredBitmap.getHeight());
+
+        // An oversized/undersized icon rejected by the toolbar is demoted on restore.
+        restoredButton.update(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888), "too_small");
+        CustomTabIntentDataProvider restoredAfterSmallIcon =
+                new CustomTabIntentDataProvider(
+                        new Intent(),
+                        mContext,
+                        COLOR_SCHEME_LIGHT,
+                        restoredProvider.getCustomTabIntentDataHolder());
+        assertFalse(restoredAfterSmallIcon.getAllCustomButtons().get(0).showOnToolbar());
+        assertEquals(1, restoredAfterSmallIcon.getCustomButtonsOnBottombar().size());
+        assertEquals(
+                "too_small",
+                restoredAfterSmallIcon.getCustomButtonsOnBottombar().get(0).getDescription());
+        assertEquals(
+                ButtonType.CCT_SHARE_BUTTON,
+                restoredAfterSmallIcon.getCustomButtonsOnToolbar().get(0).getType());
+    }
+
+    @Test
+    public void testSessionHandlerUpdateCustomButton_invalidToolbarIconDoesNotMutateParams() {
+        int iconHeight = mContext.getResources().getDimensionPixelSize(R.dimen.toolbar_icon_height);
+        Bitmap validIcon = Bitmap.createBitmap(iconHeight, iconHeight, Bitmap.Config.ARGB_8888);
+        Bitmap invalidIcon = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+        PendingIntent actionPi =
+                PendingIntent.getBroadcast(
+                        mContext,
+                        1,
+                        new Intent("action"),
+                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        Intent intent =
+                new CustomTabsIntent.Builder()
+                        .setActionButton(validIcon, "initial", actionPi, /* shouldTint= */ false)
+                        .build()
+                        .intent;
+
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        activity.setTheme(R.style.Theme_BrowserUI_DayNight);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, activity, COLOR_SCHEME_LIGHT);
+        CustomTabToolbarCoordinator toolbarCoordinator =
+                Mockito.mock(CustomTabToolbarCoordinator.class);
+        when(toolbarCoordinator.updateCustomButton(any())).thenReturn(true);
+        CustomTabBottomBarDelegate bottomBarDelegate =
+                Mockito.mock(CustomTabBottomBarDelegate.class);
+        CustomTabSessionHandler sessionHandler =
+                new CustomTabSessionHandler(
+                        provider,
+                        Mockito.mock(CustomTabActivityTabProvider.class),
+                        () -> toolbarCoordinator,
+                        () -> bottomBarDelegate,
+                        Mockito.mock(CustomTabIntentHandler.class),
+                        activity,
+                        Mockito.mock(ActivityLifecycleDispatcher.class));
+
+        assertFalse(
+                sessionHandler.updateCustomButton(
+                        CustomTabsIntent.TOOLBAR_ACTION_BUTTON_ID, invalidIcon, "rejected"));
+        CustomButtonParams button = provider.getAllCustomButtons().get(0);
+        assertEquals("initial", button.getDescription());
+        assertTrue(button.doesIconFitToolbar(activity));
+
+        Bitmap validUpdatedIcon =
+                Bitmap.createBitmap(iconHeight * 2, iconHeight, Bitmap.Config.ARGB_8888);
+        assertTrue(
+                sessionHandler.updateCustomButton(
+                        CustomTabsIntent.TOOLBAR_ACTION_BUTTON_ID, validUpdatedIcon, "accepted"));
+        assertEquals("accepted", button.getDescription());
+    }
+
+    @Test
+    public void testReconstructIncognitoFromSavedDataHolder() {
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        setIsTrustedCustomTab(intent);
+        intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, true);
+        intent.putExtra(
+                CustomTabsIntent.EXTRA_TITLE_VISIBILITY_STATE, CustomTabsIntent.SHOW_PAGE_TITLE);
+
+        IncognitoCustomTabIntentDataProvider originalProvider =
+                new IncognitoCustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        CustomTabIntentDataHolder holder = originalProvider.getCustomTabIntentDataHolder();
+        assertNotNull(holder);
+
+        Parcel parcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredHolder;
+        try {
+            holder.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            restoredHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+
+        IncognitoCustomTabIntentDataProvider restoredProvider =
+                new IncognitoCustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, restoredHolder);
+        assertEquals(originalProvider.getSession(), restoredProvider.getSession());
+        assertEquals(
+                originalProvider.getClientPackageName(), restoredProvider.getClientPackageName());
+        assertEquals(originalProvider.isTrustedIntent(), restoredProvider.isTrustedIntent());
+        assertEquals(originalProvider.getCustomTabMode(), restoredProvider.getCustomTabMode());
+        assertEquals(
+                originalProvider.getTitleVisibilityState(),
+                restoredProvider.getTitleVisibilityState());
     }
 }

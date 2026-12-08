@@ -5,19 +5,21 @@
 #ifndef COMPONENTS_PAGE_CONTENT_ANNOTATIONS_CONTENT_PAGE_EMBEDDINGS_SERVICE_H_
 #define COMPONENTS_PAGE_CONTENT_ANNOTATIONS_CONTENT_PAGE_EMBEDDINGS_SERVICE_H_
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
-#include "base/scoped_observation.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/page_content_annotations/content/page_content_extraction_service.h"
+#include "components/page_content_annotations/content/producer.h"
 #include "components/page_content_annotations/core/page_embeddings_common.h"
 #include "components/passage_embeddings/core/passage_embeddings_types.h"
 #include "content/public/browser/page.h"
@@ -33,7 +35,7 @@ namespace page_content_annotations {
 class PageContentExtractionService;
 
 class PageEmbeddingsService : public KeyedService,
-                              public PageContentExtractionService::Observer {
+                              public Producer<std::vector<PassageEmbedding>> {
  public:
   // The priority to use when computing embeddings. Higher priorities imply more
   // performance overhead.
@@ -103,8 +105,10 @@ class PageEmbeddingsService : public KeyedService,
   // `page_content_passages_to_generate` most useful passages.
   using EmbeddingCandidatesGenerator = base::RepeatingCallback<
       std::vector<std::pair<std::string, EmbeddingPassageType>>(
-          const optimization_guide::proto::AnnotatedPageContent&,
-          int page_content_passages_to_generate)>;
+          const PageContent&,
+          size_t page_content_passages_to_generate,
+          const std::string& title,
+          const std::string& url)>;
 
   PageEmbeddingsService(
       EmbeddingCandidatesGenerator candidates_generator,
@@ -118,6 +122,10 @@ class PageEmbeddingsService : public KeyedService,
   virtual void AddObserver(Observer* observer);
   virtual void RemoveObserver(Observer* observer);
 
+  // Producer<std::vector<PassageEmbedding>>:
+  base::CallbackListSubscription Subscribe(
+      ConsumerCallback<std::vector<PassageEmbedding>> callback) override;
+
   ScopedPriority RaisePriority(Observer* observer, Priority priority);
 
   // In on demand mode PageEmbeddingsService computes embeddings lazily for the
@@ -125,6 +133,18 @@ class PageEmbeddingsService : public KeyedService,
   // tab's embeddings to be processed for kOnDemand observers. Has no effect for
   // kContinuous observers. Virtual for testing.
   virtual void ProcessEmbeddingsOnDemand();
+
+  // Asynchronously fetches cached page content from disk for `web_contents` and
+  // computes embeddings immediately once fetched, even when operating in
+  // `kOnDemand` mode. If embeddings are already loaded, restoring, or pending in
+  // memory, this is a no-op.
+  //
+  // Because disk I/O and embedding computation are heavyweight operations, this
+  // is intended for targeted warm-up rather than automatic use across all tabs
+  // at session restore.
+  virtual void WarmupEmbeddingsForRestoredTab(
+      content::WebContents* web_contents,
+      int64_t tab_id);
 
   // Retrieves the embeddings for page. Returns the empty vector if
   // embeddings have not yet been computed.
@@ -135,21 +155,26 @@ class PageEmbeddingsService : public KeyedService,
   // Returns the provider for embedder metadata.
   passage_embeddings::EmbedderMetadataProvider* GetEmbedderMetadataProvider();
 
-  // PageContentExtractionService:
-  void OnPageContentExtracted(
-      content::Page& page,
-      scoped_refptr<const RefCountedAnnotatedPageContent> page_content)
-      override;
+  void OnPageContentExtracted(content::Page& page,
+                              const PageContent& page_content);
 
  private:
+  friend class PageEmbeddingsServiceTest;
   class WebContentsEventsObserver;
 
+  struct Restoring;
   struct Pending;
   struct Computing;
   struct Available;
   struct Unavailable;
 
   struct WebContentsState;
+
+  // Producer<std::vector<PassageEmbedding>>:
+  void OnDemandChanged() override;
+
+  void UpdatePageContentExtractionRegistration();
+  void UpdateUsageMode();
 
   // Computes embeddings for the page. Expects that the embeddings state is
   // Pending, i.e. we have already received passages for the page.
@@ -162,8 +187,13 @@ class PageEmbeddingsService : public KeyedService,
       base::WeakPtr<content::Page> page,
       std::vector<std::string> passage_strings,
       std::vector<passage_embeddings::Embedding> embeddings,
-      passage_embeddings::Embedder::TaskId task_id,
+      uint64_t job_id,
       passage_embeddings::ComputeEmbeddingsStatus status);
+
+  void OnRestoredPageContentFetched(
+      base::WeakPtr<content::WebContents> web_contents,
+      base::WeakPtr<content::Page> page,
+      std::optional<optimization_guide::proto::PageContext> page_context);
 
   static Priority GetActivePriority(
       const base::ObserverList<Observer>& observers,
@@ -172,7 +202,8 @@ class PageEmbeddingsService : public KeyedService,
   void UpdateTaskPriorities(Priority priority);
 
   static UsageMode GetActiveUsageMode(
-      const base::ObserverList<Observer>& observers);
+      const base::ObserverList<Observer>& observers,
+      bool has_subscribers);
 
   const EmbeddingCandidatesGenerator candidates_generator_;
 
@@ -182,10 +213,11 @@ class PageEmbeddingsService : public KeyedService,
       embedder_metadata_provider_;
 
   raw_ptr<PageContentExtractionService> page_content_extraction_service_;
-  base::ScopedObservation<PageContentExtractionService, PageEmbeddingsService>
-      page_content_extraction_observation_{this};
+  std::optional<base::CallbackListSubscription>
+      page_content_extraction_subscription_;
 
   base::ObserverList<Observer> observers_;
+  SubscriberRegistry<std::vector<PassageEmbedding>> subscriber_registry_{*this};
   std::map<Observer*, Priority> temporary_priority_;
 
   Priority current_priority_ = kDefault;

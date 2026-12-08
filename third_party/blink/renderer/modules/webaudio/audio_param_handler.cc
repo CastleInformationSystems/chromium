@@ -95,9 +95,8 @@ bool IsNonNegativeAudioParamTime(double time,
     return true;
   }
 
-  exception_state.ThrowRangeError(StrCat(
-      {message,
-       " must be a finite non-negative number: ", String::Number(time)}));
+  exception_state.ThrowRangeError(
+      Format("{} must be a finite non-negative number: {:g}", message, time));
   return false;
 }
 
@@ -108,8 +107,8 @@ bool IsPositiveAudioParamTime(double time,
     return true;
   }
 
-  exception_state.ThrowRangeError(StrCat(
-      {message, " must be a finite positive number: ", String::Number(time)}));
+  exception_state.ThrowRangeError(
+      Format("{} must be a finite positive number: {:g}", message, time));
   return false;
 }
 
@@ -190,7 +189,7 @@ float ValueCurveAtTime(double t,
 AudioParamHandler::AudioParamHandler(BaseAudioContext& context,
                                      AudioParamType param_type,
                                      double default_value,
-                                     AutomationRate rate,
+                                     V8AutomationRate::Enum rate,
                                      AutomationRateMode rate_mode,
                                      float min_value,
                                      float max_value)
@@ -208,8 +207,9 @@ AudioParamHandler::AudioParamHandler(BaseAudioContext& context,
   // null.  However, if the destination is gone, the AudioParam will never get
   // pulled, so this is ok.  We have checks for the destination handler existing
   // when the AudioParam want to use it.
-  if (context.destination()) {
-    destination_handler_ = &context.destination()->GetAudioDestinationHandler();
+  if (context.destinationNode()) {
+    destination_handler_ =
+        &context.destinationNode()->GetAudioDestinationHandler();
   }
 }
 
@@ -219,7 +219,7 @@ AudioDestinationHandler& AudioParamHandler::DestinationHandler() const {
 }
 
 void AudioParamHandler::SetCustomParamName(const String name) {
-  DCHECK(param_type_ == AudioParamType::kParamTypeAudioWorklet);
+  DCHECK_EQ(param_type_, AudioParamType::kParamTypeAudioWorklet);
   custom_param_name_ = name;
 }
 
@@ -309,7 +309,7 @@ float AudioParamHandler::Value() {
   }
 
   SetValue(v);
-  return v;
+  return IntrinsicValue();
 }
 
 void AudioParamHandler::SetValue(float value) {
@@ -366,8 +366,8 @@ void AudioParamHandler::CalculateFinalValues(base::span<float> values,
     // If we're not sample accurate, we only need one value, so make the summing
     // bus have length 1.  When the connections are added in, only the first
     // value will be added.  Which is exactly what we want.
-    summing_bus_->SetChannelMemory(0, values.data(),
-                                   sample_accurate ? values.size() : 1);
+    summing_bus_->SetChannelMemory(
+        0, values.first(sample_accurate ? values.size() : 1u));
 
     for (unsigned i = 0; i < NumberOfRenderingConnections(); ++i) {
       AudioNodeOutput* output = RenderingOutput(i);
@@ -401,7 +401,11 @@ void AudioParamHandler::CalculateFinalValues(base::span<float> values,
       HandleNaNValues(values, DefaultValue());
     }
 
-    vector_math::Vclip(values, 1, &min_value, &max_value, values, 1);
+    vector_math::Vclip(values, min_value, max_value, values);
+
+    // Clear the channel memory to avoid holding a reference to the external
+    // `values` buffer, which may be garbage collected.
+    summing_bus_->SetChannelMemory(0, base::span<float>());
   }
 }
 
@@ -427,8 +431,7 @@ double AudioParamHandler::ClampedToCurrentTime(double time) {
 String AudioParamHandler::EventToString(const ParamEvent& event) const {
   // The default arguments for most automation methods is the value and the
   // time.
-  String args = StrCat(
-      {String::Number(event.Value()), ", ", String::Number(event.Time(), 16)});
+  String args = Format("{:g}, {:.16g}", event.Value(), event.Time());
 
   // Get a nice printable name for the event and update the args if necessary.
   String s;
@@ -445,13 +448,12 @@ String AudioParamHandler::EventToString(const ParamEvent& event) const {
     case ParamEvent::Type::kSetTarget:
       s = "setTargetAtTime";
       // This has an extra time constant arg
-      args = StrCat({args, ", ", String::Number(event.TimeConstant(), 16)});
+      args = Format("{}, {:.16g}", args, event.TimeConstant());
       break;
     case ParamEvent::Type::kSetValueCurve:
       s = "setValueCurveAtTime";
       // Replace the default arg, using "..." to denote the curve argument.
-      args = StrCat({"..., ", String::Number(event.Time(), 16), ", ",
-                     String::Number(event.Duration(), 16)});
+      args = Format("..., {:.16g}, {:.16g}", event.Time(), event.Duration());
       break;
     case ParamEvent::Type::kCancelValues:
     case ParamEvent::Type::kSetValueCurveEnd:
@@ -755,11 +757,11 @@ void AudioParamHandler::ExponentialRampToValueAtTime(
   }
 
   if (!value) {
-    exception_state.ThrowRangeError(StrCat(
-        {"The float target value provided (", String::Number(value),
-         ") should not be in the range (",
-         String::Number(-std::numeric_limits<float>::denorm_min()), ", ",
-         String::Number(std::numeric_limits<float>::denorm_min()), ")."}));
+    exception_state.ThrowRangeError(
+        Format("The float target value provided ({:g}) should not be in the "
+               "range ({:g}, {:g}).",
+               value, -std::numeric_limits<float>::denorm_min(),
+               std::numeric_limits<float>::denorm_min()));
     return;
   }
 
@@ -855,6 +857,31 @@ bool AudioParamHandler::InsertEvent(std::unique_ptr<ParamEvent> event,
 
   double insert_time = event->Time();
 
+  // Prune old events to prevent memory leaks in disconnected nodes
+  // where the audio thread is not running to trigger normal pruning.
+  const wtf_size_t number_of_events = events_.size();
+  if (number_of_events > 0) {
+    const auto& destination_handler = DestinationHandler();
+    const size_t current_sample_frame =
+        destination_handler.CurrentSampleFrame();
+    const double sample_rate = destination_handler.SampleRate();
+    wtf_size_t skipped_event_count = 0;
+    ParamEvent* next_event = events_[0].get();
+    for (wtf_size_t i = 0; i < number_of_events; ++i) {
+      const ParamEvent* this_event = next_event;
+      next_event = i < number_of_events - 1 ? events_[i + 1].get() : nullptr;
+      if (IsEventCurrent(this_event, next_event, current_sample_frame,
+                         sample_rate)) {
+        break;
+      } else {
+        skipped_event_count++;
+      }
+    }
+    if (skipped_event_count > 0) {
+      RemoveOldEvents(skipped_event_count);
+    }
+  }
+
   if (events_.empty() &&
       (event->GetType() == ParamEvent::Type::kLinearRampToValue ||
        event->GetType() == ParamEvent::Type::kExponentialRampToValue)) {
@@ -943,7 +970,8 @@ bool AudioParamHandler::InsertEvent(std::unique_ptr<ParamEvent> event,
         break;
       }
     }
-  } else {
+  } else if (event->GetType() != ParamEvent::Type::kSetValueCurveEnd &&
+             event->GetType() != ParamEvent::Type::kCancelValues) {
     // Not a `SetValueCurve` new event. Make sure this new event doesn't overlap
     // any existing `SetValueCurve` event.
     for (int i = ub; i >= 0; i--) {
@@ -955,8 +983,7 @@ bool AudioParamHandler::InsertEvent(std::unique_ptr<ParamEvent> event,
       }
       if (test_type == ParamEvent::Type::kSetValueCurve) {
         double end_time = events_[i]->Time() + events_[i]->Duration();
-        if (event->GetType() != ParamEvent::Type::kSetValueCurveEnd &&
-            event->Time() >= events_[i]->Time() && event->Time() < end_time) {
+        if (event->Time() >= events_[i]->Time() && event->Time() < end_time) {
           exception_state.ThrowDOMException(
               DOMExceptionCode::kNotSupportedError,
               StrCat({EventToString(*event), " overlaps ",
@@ -1251,7 +1278,7 @@ std::tuple<bool, float> AudioParamHandler::ValueForContextTime(
   }
 
   // Ask for just a single value.
-  float value;
+  float value = 0.0f;
   double sample_rate = audio_destination.SampleRate();
   size_t start_frame = audio_destination.CurrentSampleFrame();
   // One parameter change per render quantum.
@@ -1275,21 +1302,21 @@ float AudioParamHandler::ValuesForFrameRange(size_t start_frame,
   // We can't contend the lock in the realtime audio thread.
   base::AutoTryLock try_locker(events_lock_);
   if (!try_locker.is_acquired()) {
+    default_value = ClampTo(default_value, min_value, max_value);
     std::ranges::fill(values, default_value);
     return default_value;
   }
 
-  float last_value =
-      ValuesForFrameRangeImpl(start_frame, end_frame, default_value, values,
-                              sample_rate, control_rate, render_quantum_frames);
+  ValuesForFrameRangeImpl(start_frame, end_frame, default_value, values,
+                          sample_rate, control_rate, render_quantum_frames);
 
   // Clamp the values now to the nominal range
-  vector_math::Vclip(values, 1, &min_value, &max_value, values, 1);
+  vector_math::Vclip(values, min_value, max_value, values);
 
-  return last_value;
+  return values.back();
 }
 
-float AudioParamHandler::ValuesForFrameRangeImpl(
+void AudioParamHandler::ValuesForFrameRangeImpl(
     const size_t start_frame,
     const size_t end_frame,
     float default_value,
@@ -1303,10 +1330,10 @@ float AudioParamHandler::ValuesForFrameRangeImpl(
   // range.
   if (!events_.size() || (end_frame / sample_rate <= events_[0]->Time())) {
     std::ranges::fill(values, default_value);
-    return default_value;
+    return;
   }
 
-  int number_of_events = events_.size();
+  wtf_size_t number_of_events = events_.size();
 
   // MUST clamp event before `events_` is possibly mutated because
   // `new_events_` has raw pointers to objects in `events_`.  Clamping
@@ -1315,7 +1342,7 @@ float AudioParamHandler::ValuesForFrameRangeImpl(
   //
   // TODO(rtoy): Consider making `events_` be scoped_refptr instead of
   // unique_ptr.
-  if (new_events_.size() > 0) {
+  if (!new_events_.empty()) {
     ClampNewEventsToCurrentTime(start_frame / sample_rate);
   }
 
@@ -1324,7 +1351,7 @@ float AudioParamHandler::ValuesForFrameRangeImpl(
 
     if (HandleAllEventsInThePast(current_time, sample_rate, default_value,
                                  values, render_quantum_frames)) {
-      return default_value;
+      return;
     }
   }
 
@@ -1339,8 +1366,9 @@ float AudioParamHandler::ValuesForFrameRangeImpl(
 
   // Go through each event and render the value buffer where the times overlap,
   // stopping when we've rendered all the requested values.
-  int last_skipped_event_index = 0;
-  for (int i = 0; i < number_of_events && write_index < values.size(); ++i) {
+  wtf_size_t skipped_event_count = 0;
+  for (wtf_size_t i = 0; i < number_of_events && write_index < values.size();
+       ++i) {
     ParamEvent* event = events_[i].get();
     ParamEvent* next_event =
         i < number_of_events - 1 ? events_[i + 1].get() : nullptr;
@@ -1351,7 +1379,7 @@ float AudioParamHandler::ValuesForFrameRangeImpl(
       // in the past. We can skip processing of this event since it's
       // in past. We keep track of this event in lastSkippedEventIndex
       // to note what events we've skipped.
-      last_skipped_event_index = i;
+      skipped_event_count++;
       continue;
     }
 
@@ -1472,31 +1500,27 @@ float AudioParamHandler::ValuesForFrameRangeImpl(
   // remove them so we don't have to check them ever again.  (This MUST be
   // running with the m_events lock so we can safely modify the m_events
   // array.)
-  if (last_skipped_event_index > 0) {
+  if (skipped_event_count > 0) {
     // `new_events_` should be empty here so we don't have to
     // do any updates due to this mutation of `events_`.
     DCHECK_EQ(new_events_.size(), 0u);
 
-    RemoveOldEvents(last_skipped_event_index - 1);
+    RemoveOldEvents(skipped_event_count);
   }
 
   // If there's any time left after processing the last event then just
   // propagate the last value to the end of the values buffer.
   std::ranges::fill(values.subspan(write_index), value);
-
-  // This value is used to set the `.value` attribute of the AudioParam.  it
-  // should be the last computed value.
-  return values.back();
 }
 
-std::tuple<size_t, unsigned> AudioParamHandler::HandleFirstEvent(
+std::tuple<size_t, size_t> AudioParamHandler::HandleFirstEvent(
     base::span<float> values,
     float default_value,
     size_t start_frame,
     size_t end_frame,
     double sample_rate,
     size_t current_frame,
-    unsigned write_index) {
+    size_t write_index) {
   double first_event_time = events_[0]->Time();
   if (first_event_time > start_frame / sample_rate) {
     // `fill_to_frame` is an exclusive upper bound, so use ceil() to compute the
@@ -1535,35 +1559,43 @@ bool AudioParamHandler::IsEventCurrent(const ParamEvent* event,
   // just past `current_time`/`sample_rate`.  Then `SetValueCurveAtTime()` will
   // be processed again before advancing to `SetValueAtTime()`.  The number of
   // frames to be processed should be zero in this case.
-  if (next_event && next_event->Time() < current_frame / sample_rate) {
-    // But if the current event is a SetValue event and the event time is
-    // between currentFrame - 1 and currentFrame (in time). we don't want to
-    // skip it.  If we do skip it, the SetValue event is completely skipped
-    // and not applied, which is wrong.  Other events don't have this problem.
-    // (Because currentFrame is unsigned, we do the time check in this funny,
-    // but equivalent way.)
-    double event_frame = event->Time() * sample_rate;
-
-    // Condition is currentFrame - 1 < eventFrame <= currentFrame, but
-    // currentFrame is unsigned and could be 0, so use
-    // currentFrame < eventFrame + 1 instead.
-    if (!(((event->GetType() == ParamEvent::Type::kSetValue ||
-            event->GetType() == ParamEvent::Type::kSetValueCurveEnd) &&
-           (event_frame <= current_frame) &&
-           (current_frame < event_frame + 1)))) {
-      // This is not the special SetValue event case, and nextEvent is
-      // in the past. We can skip processing of this event since it's
-      // in past.
-      return false;
-    }
+  if (!next_event) {
+    return true;
   }
-  return true;
+
+  if (next_event->Time() * sample_rate >= current_frame) {
+    return true;
+  }
+
+  // But if the current event is a SetValue event and the event time is
+  // between currentFrame - 1 and currentFrame (in time). we don't want to
+  // skip it.  If we do skip it, the SetValue event is completely skipped
+  // and not applied, which is wrong.  Other events don't have this problem.
+  // (Because currentFrame is unsigned, we do the time check in this funny,
+  // but equivalent way.)
+  const double event_frame = event->Time() * sample_rate;
+
+  // If this is not the special SetValue event case and nextEvent is in the past
+  // we can skip processing of this event since it's in past.
+  //
+  // Condition is currentFrame - 1 < eventFrame <= currentFrame, but
+  // currentFrame is unsigned and could be 0, so use
+  // currentFrame < eventFrame + 1 instead.
+  return (event->GetType() == ParamEvent::Type::kSetValue ||
+          event->GetType() == ParamEvent::Type::kSetValueCurveEnd) &&
+         (event_frame <= current_frame) && (current_frame < event_frame + 1);
 }
 
 void AudioParamHandler::ClampNewEventsToCurrentTime(double current_time) {
   bool clamped_some_event_time = false;
 
   for (auto* event : new_events_) {
+    // Clamping SetValueCurve start times would shift the curve past its end
+    // event. ProcessSetValueCurve already handles start times in the past.
+    if (event->GetType() == ParamEvent::Type::kSetValueCurve ||
+        event->GetType() == ParamEvent::Type::kSetValueCurveEnd) {
+      continue;
+    }
     if (event->Time() < current_time) {
       event->SetTime(current_time);
       clamped_some_event_time = true;
@@ -1630,7 +1662,7 @@ bool AudioParamHandler::HandleAllEventsInThePast(
 }
 
 void AudioParamHandler::ProcessSetTargetFollowedByRamp(
-    int event_index,
+    wtf_size_t event_index,
     ParamEvent*& event,
     ParamEvent::Type next_event_type,
     size_t current_frame,
@@ -1778,7 +1810,7 @@ AudioParamHandler::HandleCancelValues(const ParamEvent* current_event,
   return std::make_tuple(value2, time2, next_event_type);
 }
 
-std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessLinearRamp(
+std::tuple<size_t, float, size_t> AudioParamHandler::ProcessLinearRamp(
     const size_t fill_to_frame,
     const double time1,
     const double time2,
@@ -1788,7 +1820,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessLinearRamp(
     base::span<float> values,
     size_t current_frame,
     float value,
-    unsigned write_index) {
+    size_t write_index) {
   double delta_time = time2 - time1;
   DCHECK_GE(delta_time, 0);
   // Since delta_time is a double, 1/delta_time can easily overflow a float.
@@ -1818,7 +1850,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessLinearRamp(
     __m128 v_inc = _mm_set_ps1(4 / sample_rate * k * value_delta);
 
     // Truncate loop steps to multiple of 4.
-    unsigned fill_to_frame_trunc =
+    size_t fill_to_frame_trunc =
         write_index + ((fill_to_frame - write_index) / 4) * 4;
     // `fill_to_frame_trunc` should be less than or equal to `fill_to_frame`.
     CHECK_LE(fill_to_frame_trunc, fill_to_frame);
@@ -1853,7 +1885,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessLinearRamp(
   return std::make_tuple(current_frame, value, fill_to_frame);
 }
 
-std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessExponentialRamp(
+std::tuple<size_t, float, size_t> AudioParamHandler::ProcessExponentialRamp(
     const size_t fill_to_frame,
     const double time1,
     const double time2,
@@ -1863,7 +1895,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessExponentialRamp(
     base::span<float> values,
     size_t current_frame,
     float value,
-    unsigned write_index) {
+    size_t write_index) {
   DCHECK_GE(fill_to_frame, write_index);
   if (value1 * value2 <= 0 || time1 >= time2) {
     // It's an error 1) if `value1` and `value2` have opposite signs or if one
@@ -1924,7 +1956,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessExponentialRamp(
   return std::make_tuple(current_frame, value, write_index);
 }
 
-std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetTarget(
+std::tuple<size_t, float, size_t> AudioParamHandler::ProcessSetTarget(
     const size_t fill_to_frame,
     const double time1,
     const float value1,
@@ -1935,7 +1967,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetTarget(
     base::span<float> values,
     size_t current_frame,
     float value,
-    unsigned write_index) {
+    size_t write_index) {
   DCHECK_GE(fill_to_frame, write_index);
 
   // Exponential approach to target value with given time constant.
@@ -1996,12 +2028,12 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetTarget(
       const float c2 = c0 * ((c0 - 3) * c0 + 3);
       const float c3 = c0 * (c0 * ((4 - c0) * c0 - 6) + 4);
 
-      float delta;
+      float delta = 0.0f;
       __m128 v_c = _mm_set_ps(c2, c1, c0, 0);
       __m128 v_delta, v_value, v_result;
 
       // Process 4 loop steps.
-      unsigned fill_to_frame_trunc =
+      size_t fill_to_frame_trunc =
           write_index + ((fill_to_frame - write_index) / 4) * 4;
       // `fill_to_frame_trunc` should be less than or equal to `fill_to_frame`.
       CHECK_LE(fill_to_frame_trunc, fill_to_frame);
@@ -2039,7 +2071,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetTarget(
   return std::make_tuple(current_frame, value, write_index);
 }
 
-std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetValueCurve(
+std::tuple<size_t, float, size_t> AudioParamHandler::ProcessSetValueCurve(
     size_t fill_to_frame,
     const double time1,
     const double sample_rate,
@@ -2050,7 +2082,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetValueCurve(
     base::span<float> values,
     size_t current_frame,
     float value,
-    unsigned write_index) {
+    size_t write_index) {
   DCHECK_GE(fill_to_frame, write_index);
 
   base::span<const float> curve_data(event->Curve());
@@ -2094,10 +2126,10 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetValueCurve(
   // has not yet started. In this case, `fill_to_frame` is clipped to
   // `time1`+`duration` above, but `start_frame` will keep increasing
   // (because the current time is increasing).
-  fill_to_frame = (fill_to_end_frame < start_frame)
-                      ? 0
-                      : static_cast<unsigned>(fill_to_end_frame - start_frame);
-  fill_to_frame = std::min(fill_to_frame, values.size());
+  fill_to_frame =
+      (fill_to_end_frame < start_frame) ? 0 : (fill_to_end_frame - start_frame);
+  fill_to_frame =
+      std::min({fill_to_frame, values.size(), next_event_fill_to_frame});
 
   // Index into the curve data using a floating-point value.
   // We're scaling the number of curve points by the duration (see
@@ -2117,7 +2149,7 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetValueCurve(
   // Render the stretched curve data using linear interpolation.
   // Oversampled curve data can be provided if sharp discontinuities are
   // desired.
-  unsigned k = 0;
+  size_t k = 0;
 #if defined(ARCH_CPU_X86_FAMILY)
   if (fill_to_frame > write_index) {
     const __m128 v_curve_virtual_index = _mm_set_ps1(curve_virtual_index);
@@ -2132,8 +2164,8 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetValueCurve(
     int a_curve_index1[4];
 
     // Truncate loop steps to multiple of 4
-    unsigned truncated_steps = ((fill_to_frame - write_index) / 4) * 4;
-    unsigned fill_to_frame_trunc = write_index + truncated_steps;
+    size_t truncated_steps = ((fill_to_frame - write_index) / 4) * 4;
+    size_t fill_to_frame_trunc = write_index + truncated_steps;
     // `fill_to_frame_trunc` should be less than or equal to `fill_to_frame`.
     CHECK_LE(fill_to_frame_trunc, fill_to_frame);
 
@@ -2190,11 +2222,11 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetValueCurve(
         // occurred by incrementing the index by curvePointsPerFrame.
         double current_virtual_index =
             curve_virtual_index + k * curve_points_per_frame;
-        size_t curve_index0;
+        size_t curve_index0 = 0;
 
         // Clamp index to the last element of the array.
         if (current_virtual_index < curve_data.size()) {
-          curve_index0 = static_cast<unsigned>(current_virtual_index);
+          curve_index0 = static_cast<size_t>(current_virtual_index);
         } else {
           curve_index0 = curve_data.size() - 1;
         }
@@ -2236,18 +2268,18 @@ std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessSetValueCurve(
   return std::make_tuple(current_frame, value, write_index);
 }
 
-std::tuple<size_t, float, unsigned> AudioParamHandler::ProcessCancelValues(
+std::tuple<size_t, float, size_t> AudioParamHandler::ProcessCancelValues(
     const size_t fill_to_frame,
     const double time1,
     const double sample_rate,
     const double control_rate,
     const size_t fill_to_end_frame,
     const ParamEvent* const event,
-    const int event_index,
+    const wtf_size_t event_index,
     base::span<float> values,
     size_t current_frame,
     float value,
-    unsigned write_index) {
+    size_t write_index) {
   DCHECK_GE(fill_to_frame, write_index);
 
   // If the previous event was a SetTarget or ExponentialRamp
@@ -2285,7 +2317,7 @@ void AudioParamHandler::RemoveCancelledEvents(
     wtf_size_t first_event_to_remove) {
   // For all the events that are being removed, also remove that event
   // from `new_events_`.
-  if (new_events_.size() > 0) {
+  if (!new_events_.empty()) {
     for (wtf_size_t k = first_event_to_remove; k < events_.size(); ++k) {
       new_events_.erase(events_[k].get());
     }
@@ -2297,12 +2329,20 @@ void AudioParamHandler::RemoveCancelledEvents(
 }
 
 void AudioParamHandler::RemoveOldEvents(wtf_size_t event_count) {
-  wtf_size_t n_events = events_.size();
-  DCHECK(event_count <= n_events);
+  const wtf_size_t n_events = events_.size();
+  DCHECK_LE(event_count, n_events);
 
   // Always leave at least one event in the event list!
   if (n_events > 1) {
-    events_.EraseAt(0, std::min(event_count, n_events - 1));
+    const wtf_size_t to_remove = std::min(event_count, n_events - 1);
+    // Clean up `new_events_` to prevent dangling pointers and memory leaks
+    // when pruning disconnected nodes from the main thread.
+    if (new_events_.size() > 0) {
+      for (wtf_size_t k = 0; k < to_remove; ++k) {
+        new_events_.erase(events_[k].get());
+      }
+    }
+    events_.EraseAt(0, to_remove);
   }
 }
 

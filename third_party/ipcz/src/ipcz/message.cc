@@ -8,6 +8,7 @@
 #include <cstring>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "ipcz/driver_object.h"
 #include "ipcz/driver_transport.h"
 #include "ipcz/ipcz.h"
@@ -17,7 +18,6 @@
 #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
 #include "third_party/abseil-cpp/absl/types/span.h"
 #include "util/safe_math.h"
-#include "util/unsafe_buffers.h"
 
 namespace ipcz {
 
@@ -131,6 +131,20 @@ DriverObject DeserializeDriverObject(
     return {};
   }
 
+  // If any driver handles have already claimed, the message is invalid.
+  for (auto i = object_data.first_driver_handle;
+       i < object_data.first_driver_handle + object_data.num_driver_handles;
+       ++i) {
+    if (is_handle_consumed[i]) {
+      return {};
+    }
+  }
+
+  // These two loops cannot be merged: returning early if some handles are
+  // already consumed can result in a handle marked as consumed even though it
+  // was never passed to `DriverObject::Deserialize()`. The cleanup logic in
+  // `DeserializeUnknownType()` would also skip the already-marked handle,
+  // leaking the object's resources.
   for (auto i = object_data.first_driver_handle;
        i < object_data.first_driver_handle + object_data.num_driver_handles;
        ++i) {
@@ -349,7 +363,7 @@ bool Message::CopyDataAndValidateHeader(absl::Span<const uint8_t> data) {
   // Copy the data into a local message object to avoid any TOCTOU issues in
   // case `data` is in unsafe shared memory.
   received_data_.emplace(data.size());
-  IPCZ_UNSAFE_TODO(memcpy(received_data_->data(), data.data(), data.size()));
+  UNSAFE_TODO(memcpy(received_data_->data(), data.data(), data.size()));
   data_ = received_data_->bytes();
 
   // The message must at least be large enough to encode a v0 MessageHeader.

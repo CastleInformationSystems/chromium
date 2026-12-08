@@ -180,18 +180,23 @@ public class DropdownFieldView implements FieldView {
         mDropdown.setSelection(mSelectedIndex);
 
         // Set up accessibility content description dynamically.
-        mDropdown.setContentDescription(
-                mLabel.getText()
-                        + "/"
-                        + assumeNonNull(mAdapter.getItem(mSelectedIndex)).toString());
+        String selectedValue = assumeNonNull(mAdapter.getItem(mSelectedIndex)).toString();
+        String labelOrHint =
+                TextUtils.isEmpty(mLabel.getText()) ? mHint : mLabel.getText().toString();
+        // If the user has selected the initial hint, use it as the content description.
+        if (selectedValue.equals(mHint)) {
+            mDropdown.setContentDescription(selectedValue);
+        } else {
+            mDropdown.setContentDescription(labelOrHint + " " + selectedValue);
+        }
     }
 
     public void setErrorMessage(@Nullable String errorMessage) {
         View view = mDropdown.getSelectedView();
-        if (errorMessage == null) {
+        if (TextUtils.isEmpty(errorMessage)) {
             // {@link Spinner#getSelectedView()} is null in JUnit tests.
-            if (view != null && view instanceof TextView) {
-                ((TextView) view).setError(null);
+            if (view != null && view instanceof TextView textView) {
+                textView.setError(null);
             }
             mUnderline.setBackgroundColor(mContext.getColor(R.color.baseline_neutral_40));
             mErrorLabel.setText(null);
@@ -201,11 +206,11 @@ public class DropdownFieldView implements FieldView {
 
         Drawable drawable =
                 TraceEventVectorDrawableCompat.create(
-                        mContext.getResources(), R.drawable.ic_error, mContext.getTheme());
+                        mContext.getResources(), R.drawable.ic_error_24dp, mContext.getTheme());
         assumeNonNull(drawable);
         drawable.setBounds(0, 0, drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight());
-        if (view != null && view instanceof TextView) {
-            ((TextView) view).setError(errorMessage, drawable);
+        if (view != null && view instanceof TextView textView) {
+            textView.setError(errorMessage, drawable);
         }
         mUnderline.setBackgroundColor(mContext.getColor(R.color.default_text_color_error));
         mErrorLabel.setText(errorMessage);
@@ -271,7 +276,7 @@ public class DropdownFieldView implements FieldView {
     }
 
     private void requestFocusAndHideKeyboard() {
-        // Clear 'focused' bit because dropdown is not focusable. (crbug.com/1474419)
+        // Clear 'focused' bit because dropdown is not focusable. (crbug.com/40279312)
         mFieldModel.set(FOCUSED, false);
 
         KeyboardVisibilityDelegate.getInstance().hideKeyboard(mDropdown);

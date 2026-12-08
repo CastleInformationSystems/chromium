@@ -6,7 +6,7 @@ include_rules = [
   "+components/filename_generation/filename_generation.h",
   "+components/leveldb_proto",
   "+components/safe_browsing/buildflags.h",
-  "+components/safe_browsing/content/common",
+  "+components/safe_browsing/content/common/file_type_policies",
   "+components/services/quarantine/quarantine.h",
   "+components/services/quarantine/public",
   "+components/ukm/test_ukm_recorder.h",
@@ -36,3 +36,10 @@ include_rules = [
   "+services/network/public/mojom",
   "+services/service_manager/public/cpp",
 ]
+
+specific_include_rules = {
+  ".*_unittest\\.cc": [
+    "+net/url_request/redirect_info.h",
+  ],
+}
+

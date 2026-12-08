@@ -2,17 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/metal_util/hdr_copier_layer.h"
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreVideo/CoreVideo.h>
 #include <Metal/Metal.h>
 #include <MetalKit/MetalKit.h>
+
+#include <array>
 
 #include "base/apple/bridging.h"
 #include "base/apple/foundation_util.h"
@@ -26,6 +23,7 @@
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/hdr_metadata.h"
 #include "ui/gfx/hdr_metadata_mac.h"
+#include "ui/gfx/mac/io_surface.h"
 
 namespace {
 
@@ -188,8 +186,9 @@ NSString* tonemapping_shader_source =
 // unsupported.
 uint32_t GetTransferFunctionIndex(const gfx::ColorSpace& color_space) {
   skcms_TransferFunction fn;
-  if (color_space.GetTransferFunction(&fn))
+  if (color_space.GetTransferFunction(&fn)) {
     return 1;
+  }
 
   switch (color_space.GetTransferID()) {
     case gfx::ColorSpace::TransferID::PQ:
@@ -205,13 +204,13 @@ uint32_t GetTransferFunctionIndex(const gfx::ColorSpace& color_space) {
 // `is_unorm` if the format, when sampled, can produce values outside of [0, 1].
 bool IOSurfaceGetMTLPixelFormat(IOSurfaceRef buffer,
                                 uint32_t& num_planes,
-                                MTLPixelFormat format[2],
+                                std::array<MTLPixelFormat, 2>& format,
                                 bool& is_unorm) {
   num_planes = 1;
-  format[0] = MTLPixelFormatInvalid;
-  format[1] = MTLPixelFormatInvalid;
+  format = {MTLPixelFormatInvalid, MTLPixelFormatInvalid};
   is_unorm = true;
-  switch (IOSurfaceGetPixelFormat(buffer)) {
+  const uint32_t pixel_format = IOSurfaceGetPixelFormat(buffer);
+  switch (pixel_format) {
     case kCVPixelFormatType_64RGBAHalf:
       is_unorm = false;
       format[0] = MTLPixelFormatRGBA16Float;
@@ -225,24 +224,28 @@ bool IOSurfaceGetMTLPixelFormat(IOSurfaceRef buffer,
     case kCVPixelFormatType_32RGBA:
       format[0] = MTLPixelFormatRGBA8Unorm;
       return true;
-    case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
-    case kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange:
-    case kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange:
-      num_planes = 2;
-      format[0] = MTLPixelFormatR8Unorm;
-      format[1] = MTLPixelFormatRG8Unorm;
-      return true;
-    case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
-    case kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange:
-    case kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange:
-      num_planes = 2;
-      format[0] = MTLPixelFormatR16Unorm;
-      format[1] = MTLPixelFormatRG16Unorm;
-      return true;
     default:
       break;
   }
-  return false;
+
+  // Biplanar YUV (video-range, full-range, and lossless) share Metal plane
+  // formats. Bits-per-component comes from kIOSurfaceFormats; 10-bit YUV is
+  // stored in 16-bit unorm planes.
+  if (IOSurfaceGetPlaneCount(buffer) != 2) {
+    return false;
+  }
+  const uint32_t bits_per_component =
+      gfx::IOSurfacePixelFormatMaxBitsPerComponent(pixel_format);
+  if (!bits_per_component) {
+    return false;
+  }
+  num_planes = 2;
+  if (bits_per_component <= 8) {
+    format = {MTLPixelFormatR8Unorm, MTLPixelFormatRG8Unorm};
+  } else {
+    format = {MTLPixelFormatR16Unorm, MTLPixelFormatRG16Unorm};
+  }
+  return true;
 }
 
 id<MTLRenderPipelineState> CreateRenderPipelineState(id<MTLDevice> device) {
@@ -294,9 +297,7 @@ id<MTLRenderPipelineState> CreateRenderPipelineState(id<MTLDevice> device) {
   if ((self = [super init])) {
     id<MTLDevice> device = metal::GetDefaultDevice();
 #if !BUILDFLAG(IS_IOS_TVOS)
-    if (@available(iOS 16.0, *)) {
-      self.wantsExtendedDynamicRangeContent = YES;
-    }
+    self.wantsExtendedDynamicRangeContent = YES;
 #endif
     self.device = device;
     self.opaque = NO;
@@ -339,7 +340,8 @@ id<MTLRenderPipelineState> CreateRenderPipelineState(id<MTLDevice> device) {
   size_t width = IOSurfaceGetWidth(buffer);
   size_t height = IOSurfaceGetHeight(buffer);
   uint32_t numPlanes = 1;
-  MTLPixelFormat mtlFormat[2] = {MTLPixelFormatInvalid, MTLPixelFormatInvalid};
+  std::array<MTLPixelFormat, 2> mtlFormat = {MTLPixelFormatInvalid,
+                                             MTLPixelFormatInvalid};
   bool isUnorm = false;
   if (!IOSurfaceGetMTLPixelFormat(buffer, numPlanes, mtlFormat, isUnorm)) {
     DLOG(ERROR) << "Unsupported IOSurface format.";
@@ -348,25 +350,24 @@ id<MTLRenderPipelineState> CreateRenderPipelineState(id<MTLDevice> device) {
 
   // Set metadata for tone mapping.
 #if !BUILDFLAG(IS_IOS_TVOS)
-  if (@available(iOS 16.0, *)) {
-    if (_colorSpace != colorSpace || _hdrMetadata != hdrMetadata) {
-      CAEDRMetadata* edrMetadata = nil;
-      if (colorSpace.GetTransferID() == gfx::ColorSpace::TransferID::PQ) {
-        base::apple::ScopedCFTypeRef<CFDataRef> display_info =
-            gfx::GenerateMasteringDisplayColorVolume(hdrMetadata);
-        base::apple::ScopedCFTypeRef<CFDataRef> content_info =
-            gfx::GenerateContentLightLevelInfo(hdrMetadata);
-        edrMetadata = [CAEDRMetadata
-            HDR10MetadataWithDisplayInfo:base::apple::CFToNSPtrCast(
-                                             display_info.get())
-                             contentInfo:base::apple::CFToNSPtrCast(
-                                             content_info.get())
-                      opticalOutputScale:203];
-      }
-      self.EDRMetadata = edrMetadata;
-      _colorSpace = colorSpace;
-      _hdrMetadata = hdrMetadata;
+  if (_colorSpace != colorSpace || _hdrMetadata != hdrMetadata) {
+    CAEDRMetadata* edrMetadata = nil;
+    if (colorSpace.GetTransferID() == gfx::ColorSpace::TransferID::PQ) {
+      base::apple::ScopedCFTypeRef<CFDataRef> display_info =
+          gfx::GenerateMasteringDisplayColorVolume(
+              hdrMetadata, /*fallback_to_defaults=*/true);
+      base::apple::ScopedCFTypeRef<CFDataRef> content_info =
+          gfx::GenerateContentLightLevelInfo(hdrMetadata);
+      edrMetadata = [CAEDRMetadata
+          HDR10MetadataWithDisplayInfo:base::apple::CFToNSPtrCast(
+                                           display_info.get())
+                           contentInfo:base::apple::CFToNSPtrCast(
+                                           content_info.get())
+                    opticalOutputScale:203];
     }
+    self.EDRMetadata = edrMetadata;
+    _colorSpace = colorSpace;
+    _hdrMetadata = hdrMetadata;
   }
 #endif
 
@@ -394,7 +395,7 @@ id<MTLRenderPipelineState> CreateRenderPipelineState(id<MTLDevice> device) {
   self.drawableSize = CGSizeMake(width, height);
 
   // Create a texture to wrap the IOSurface.
-  id<MTLTexture> bufferTexture[2] = {nil, nil};
+  std::array<id<MTLTexture>, 2> bufferTexture = {nil, nil};
   for (uint32_t i = 0; i < numPlanes; ++i) {
     MTLTextureDescriptor* texDesc = [[MTLTextureDescriptor alloc] init];
     texDesc.textureType = MTLTextureType2D;
@@ -548,7 +549,8 @@ bool ShouldUseHDRCopier(IOSurfaceRef buffer,
   // Only some pixel formats are supported.
   bool is_unorm = false;
   uint32_t num_planes = 0;
-  MTLPixelFormat format[2] = {MTLPixelFormatInvalid, MTLPixelFormatInvalid};
+  std::array<MTLPixelFormat, 2> format = {MTLPixelFormatInvalid,
+                                          MTLPixelFormatInvalid};
   if (!IOSurfaceGetMTLPixelFormat(buffer, num_planes, format, is_unorm)) {
     return false;
   }
@@ -568,7 +570,7 @@ bool ShouldUseHDRCopier(IOSurfaceRef buffer,
     return true;
   }
 
-  if (hdr_metadata.extended_range.has_value()) {
+  if (hdr_metadata.HasAgtm()) {
     return true;
   }
 

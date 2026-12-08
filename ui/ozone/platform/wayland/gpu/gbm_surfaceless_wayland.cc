@@ -72,7 +72,7 @@ GbmSurfacelessWayland::SolidColorBufferHolder::GetOrCreateSolidColorBuffer(
     inflight_solid_color_buffers_.emplace_back(
         SolidColorBuffer(color, next_buffer_id));
   }
-  DCHECK_GT(next_buffer_id, 0u);
+  CHECK_GT(next_buffer_id, 0u, base::NotFatalUntil::M163);
   return next_buffer_id;
 }
 
@@ -123,7 +123,7 @@ GbmSurfacelessWayland::GbmSurfacelessWayland(
 void GbmSurfacelessWayland::QueueWaylandOverlayConfig(
     wl::WaylandOverlayConfig config) {
   auto* frame = unsubmitted_frames_.back().get();
-  DCHECK(frame);
+  CHECK(frame, base::NotFatalUntil::M163);
   TRACE_EVENT("wayland", "GbmSurfacelessWayland::QueueWaylandOverlayConfig",
               "frame_id", frame->frame_id, "buffer_id", config.buffer_id);
   frame->configs.emplace_back(std::move(config));
@@ -131,7 +131,7 @@ void GbmSurfacelessWayland::QueueWaylandOverlayConfig(
 
 bool GbmSurfacelessWayland::ScheduleOverlayPlane(
     gl::OverlayImage image,
-    std::unique_ptr<gfx::GpuFence> gpu_fence,
+    gfx::GpuFenceHandle gpu_fence,
     const gfx::OverlayPlaneData& overlay_plane_data) {
   auto* frame = unsubmitted_frames_.back().get();
   // There are multiple scheduling submissions for the same frame. If the
@@ -149,7 +149,7 @@ bool GbmSurfacelessWayland::ScheduleOverlayPlane(
       frame->schedule_planes_succeeded = false;
       return false;
     }
-    DCHECK(!gpu_fence);
+    CHECK(gpu_fence.is_null(), base::NotFatalUntil::M163);
 
     BufferId buf_id = solid_color_buffers_holder_->GetOrCreateSolidColorBuffer(
         overlay_plane_data.color.value(), buffer_manager_);
@@ -159,17 +159,17 @@ bool GbmSurfacelessWayland::ScheduleOverlayPlane(
       return false;
     }
     frame->in_flight_color_buffers.push_back(buf_id);
-    QueueWaylandOverlayConfig(
-        {overlay_plane_data, nullptr, buf_id, surface_scale_factor()});
+    QueueWaylandOverlayConfig({overlay_plane_data, gfx::GpuFenceHandle(),
+                               buf_id, surface_scale_factor()});
   } else {
-    std::vector<gfx::GpuFence> acquire_fences;
-    if (gpu_fence &&
+    gfx::GpuFenceHandle acquire_fence;
+    if (!gpu_fence.is_null() &&
         (buffer_manager_->supports_acquire_fence() || use_egl_fence_sync_)) {
-      acquire_fences.push_back(std::move(*gpu_fence));
+      acquire_fence = std::move(gpu_fence);
     }
 
     frame->schedule_planes_succeeded = image->ScheduleOverlayPlane(
-        widget_, overlay_plane_data, std::move(acquire_fences), {});
+        widget_, overlay_plane_data, std::move(acquire_fence));
   }
   return frame->schedule_planes_succeeded;
 }
@@ -193,7 +193,7 @@ void GbmSurfacelessWayland::Present(SwapCompletionCallback completion_callback,
   PendingFrame* frame = unsubmitted_frames_.back().get();
   frame->completion_callback = std::move(completion_callback);
   frame->presentation_callback = std::move(presentation_callback);
-  frame->data = data;
+  frame->data = std::move(data);
 
   unsubmitted_frames_.push_back(
       std::make_unique<PendingFrame>(next_frame_id()));
@@ -219,8 +219,9 @@ void GbmSurfacelessWayland::Present(SwapCompletionCallback completion_callback,
 
   fence_wait_task = base::BindOnce(&WaitForGpuFences, std::move(fences));
 
-  base::OnceClosure fence_retired_callback = base::BindOnce(
-      &GbmSurfacelessWayland::FenceRetired, weak_factory_.GetWeakPtr(), frame);
+  base::OnceClosure fence_retired_callback =
+      base::BindOnce(&GbmSurfacelessWayland::FenceRetired,
+                     weak_factory_.GetWeakPtr(), frame->frame_id);
 
   base::ThreadPool::PostTaskAndReply(
       FROM_HERE,
@@ -268,7 +269,7 @@ GbmSurfacelessWayland::PendingFrame::~PendingFrame() = default;
 void GbmSurfacelessWayland::MaybeSubmitFrames() {
   while (!unsubmitted_frames_.empty() && unsubmitted_frames_.front()->ready) {
     auto submitted_frame = std::move(unsubmitted_frames_.front());
-    unsubmitted_frames_.erase(unsubmitted_frames_.begin());
+    unsubmitted_frames_.pop_front();
 
     if (!submitted_frame->schedule_planes_succeeded) {
       last_swap_buffers_result_ = false;
@@ -284,15 +285,34 @@ void GbmSurfacelessWayland::MaybeSubmitFrames() {
     }
 
     buffer_manager_->CommitOverlays(widget_, submitted_frame->frame_id,
-                                    submitted_frame->data,
+                                    std::move(submitted_frame->data),
                                     std::move(submitted_frame->configs));
     submitted_frames_.push_back(std::move(submitted_frame));
   }
 }
 
-void GbmSurfacelessWayland::FenceRetired(PendingFrame* frame) {
-  frame->ready = true;
-  MaybeSubmitFrames();
+// Note: This O(1) lookup relies on frame IDs being monotonically increasing
+// and contiguous within unsubmitted_frames_. The unsigned 32-bit math correctly
+// handles UINT32_MAX wrap-around as long as the queue size is smaller than
+// 2^32.
+void GbmSurfacelessWayland::FenceRetired(uint32_t frame_id) {
+  if (unsubmitted_frames_.empty()) {
+    return;
+  }
+
+  uint32_t first_frame_id = unsubmitted_frames_.front()->frame_id;
+  uint32_t index = frame_id - first_frame_id;
+  if (index < unsubmitted_frames_.size()) {
+    auto& frame = unsubmitted_frames_[index];
+    CHECK_EQ(frame->frame_id, frame_id, base::NotFatalUntil::M163);
+    // If the frame doesn't have a completion callback yet, it means it hasn't
+    // been presented yet (it's the sentinel frame at the back).
+    if (!frame->completion_callback) {
+      return;
+    }
+    frame->ready = true;
+    MaybeSubmitFrames();
+  }
 }
 
 void GbmSurfacelessWayland::SetNoGLFlushForTests() {
@@ -314,7 +334,7 @@ void GbmSurfacelessWayland::OnSubmission(uint32_t frame_id,
   TRACE_EVENT("wayland", "GbmSurfacelessWayland::OnSubmission", "frame_id",
               submitted_frame->frame_id);
 
-  submitted_frames_.erase(submitted_frames_.begin());
+  submitted_frames_.pop_front();
   for (auto& buf : submitted_frame->in_flight_color_buffers) {
     // Let the holder mark this buffer as free to reuse.
     solid_color_buffers_holder_->OnSubmission(buf, buffer_manager_);
@@ -354,7 +374,7 @@ void GbmSurfacelessWayland::OnPresentation(
 
   std::move(pending_presentation_frames_.front()->presentation_callback)
       .Run(feedback);
-  pending_presentation_frames_.erase(pending_presentation_frames_.begin());
+  pending_presentation_frames_.pop_front();
 }
 
 EGLDisplay GbmSurfacelessWayland::GetEGLDisplay() {

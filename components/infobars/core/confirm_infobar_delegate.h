@@ -8,10 +8,12 @@
 #include <optional>
 #include <string>
 
+#include "base/containers/span.h"
 #include "base/observer_list.h"
 #include "build/build_config.h"
 #include "components/infobars/core/infobar_delegate.h"
 #include "components/infobars/core/infobar_manager.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/gfx/text_constants.h"
 
@@ -23,6 +25,30 @@ namespace ui {
 class ImageModel;
 }
 
+// Represents a single substitution element for a localized template string.
+// Used by ConfirmInfoBarDelegate to provide structured metadata about
+// parts of the message string that require special styling (e.g., links)
+// or custom accessibility handling.
+struct MessageSubstitution {
+  MessageSubstitution(std::u16string text,
+                      bool is_link,
+                      std::optional<std::u16string> accessible_name);
+  MessageSubstitution(const MessageSubstitution& other);
+  MessageSubstitution(MessageSubstitution&& other);
+  MessageSubstitution& operator=(const MessageSubstitution& other);
+  MessageSubstitution& operator=(MessageSubstitution&& other);
+  ~MessageSubstitution();
+
+  std::u16string text;
+  bool is_link = false;
+  std::optional<std::u16string> accessible_name;
+};
+
+// Note: Desktop InfoBars may not need to subclass ConfirmInfoBarDelegate.
+// Instead, consider using infobars::InfoBarSpec and
+// infobars::BrowserInfoBarManager. If BrowserInfoBarManager is missing a
+// feature required for your use case, please contact the infobar owners.
+//
 // An interface derived from InfoBarDelegate implemented by objects wishing to
 // control a ConfirmInfoBar.
 class ConfirmInfoBarDelegate : public infobars::InfoBarDelegate {
@@ -31,6 +57,7 @@ class ConfirmInfoBarDelegate : public infobars::InfoBarDelegate {
     BUTTON_NONE = 0,
     BUTTON_OK = 1 << 0,
     BUTTON_CANCEL = 1 << 1,
+    BUTTON_EXTRA = 1 << 2,
   };
 
   ConfirmInfoBarDelegate(const ConfirmInfoBarDelegate&) = delete;
@@ -54,6 +81,16 @@ class ConfirmInfoBarDelegate : public infobars::InfoBarDelegate {
 
   // Returns the message string to be displayed for the InfoBar.
   virtual std::u16string GetMessageText() const = 0;
+
+  // Returns the localized template string to be displayed for the InfoBar.
+  // This string can contain placeholders (e.g. "$1", "$2") that will be
+  // replaced by the strings returned by GetMessageSubstitutions().
+  // If this returns an empty string, GetMessageText() is used instead.
+  virtual std::u16string GetMessageTextTemplate() const;
+
+  // Returns the list of substitutions to be used with the template
+  // returned by GetMessageTextTemplate().
+  virtual base::span<const MessageSubstitution> GetMessageSubstitutions() const;
 
   // Returns the elide behavior for the message string.
   // Not supported on Android.
@@ -83,6 +120,9 @@ class ConfirmInfoBarDelegate : public infobars::InfoBarDelegate {
   virtual std::optional<ui::ButtonStyle> GetButtonStyle(
       InfoBarButton button) const;
 
+  // Returns whether the button's icon should use the button's text color.
+  virtual bool ShouldUseTextColorForButtonIcon(InfoBarButton button) const;
+
   // Returns true if this specific infobar instance should use the
   // custom layout to show the link text before the button.
   virtual bool ShouldShowLinkBeforeButton() const;
@@ -95,6 +135,11 @@ class ConfirmInfoBarDelegate : public infobars::InfoBarDelegate {
   // Returns whether or not a tint should be applied to the icon background.
   // Defaults to true.
   virtual bool UseIconBackgroundTint() const;
+
+  // Returns whether or not the icon image colors should be ignored when the
+  // background tint is applied. Defaults to true (which forces template
+  // rendering mode).
+  virtual bool IgnoreIconColorWithTint() const;
 #endif
 
   // Called when the OK button is pressed. If this function returns true, the
@@ -106,6 +151,17 @@ class ConfirmInfoBarDelegate : public infobars::InfoBarDelegate {
   // the infobar is then immediately closed. Subclasses MUST NOT return true if
   // in handling this call something triggers the infobar to begin closing.
   virtual bool Cancel();
+
+  // Called when the Extra button is pressed. Returns true to close the infobar.
+  virtual bool ExtraButtonPressed();
+
+  // Called when an inline link created via the substitution system is clicked.
+  // The |disposition| specifies how the resulting document should be loaded
+  // (based on the event flags present when the link was clicked).
+  // If this function returns true, the infobar is then immediately closed.
+  virtual bool InlineSubstitutionLinkClicked(
+      size_t index,
+      ui::mojom::WindowOpenDisposition disposition);
 
   void AddObserver(Observer* observer);
   void RemoveObserver(const Observer* observer);

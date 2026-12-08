@@ -74,6 +74,7 @@ PreferredAppsImpl::PreferredAppsImpl(
     base::OnceClosure read_completed_for_testing,
     base::OnceClosure write_completed_for_testing)
     : host_(host),
+      preferred_apps_list_(this),
       profile_dir_(profile_dir),
       task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
           {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
@@ -86,6 +87,20 @@ PreferredAppsImpl::PreferredAppsImpl(
 
 PreferredAppsImpl::~PreferredAppsImpl() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+}
+
+bool PreferredAppsImpl::QueryConflict(const std::string& first_app_id,
+                                      const IntentFilterPtr& first_filter,
+                                      const std::string& second_app_id,
+                                      const IntentFilterPtr& second_filter) {
+  return host_->QueryConflict(first_app_id, first_filter, second_app_id,
+                              second_filter);
+}
+
+bool PreferredAppsImpl::IsWebAppInExtendedScope(
+    const GURL& url,
+    const std::string& app_id) const {
+  return host_->IsWebAppInExtendedScope(url, app_id);
 }
 
 void PreferredAppsImpl::RemovePreferredApp(const std::string& app_id) {
@@ -192,7 +207,6 @@ void PreferredAppsImpl::ReadCompleted(std::string preferred_apps_string) {
   if (preferred_apps_string.empty()) {
     preferred_apps_list_.Init();
   } else {
-    std::string json_string;
     JSONStringValueDeserializer deserializer(preferred_apps_string);
     int error_code;
     std::string error_message;

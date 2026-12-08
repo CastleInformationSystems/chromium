@@ -15,6 +15,7 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/json/values_util.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_tokenizer.h"
@@ -230,22 +231,17 @@ base::ListValue FloatArrayToList(base::span<const float> data) {
   return list;
 }
 
-bool FloatArrayFromList(const base::ListValue& list,
-                        size_t expected_count,
-                        float* data) {
-  DCHECK(data);
-  DCHECK_LT(0u, expected_count);
+bool FloatArrayFromList(const base::ListValue& list, base::span<float> data) {
+  DCHECK(!data.empty());
   size_t count = list.size();
-  if (count != expected_count)
+  if (count != data.size()) {
     return false;
-  std::vector<double> double_data(count);
+  }
   for (size_t ii = 0; ii < count; ++ii) {
     if (!list[ii].is_double())
       return false;
-    double_data[ii] = list[ii].GetDouble();
+    data[ii] = list[ii].GetDouble();
   }
-  for (size_t ii = 0; ii < count; ++ii)
-    UNSAFE_TODO(data[ii]) = static_cast<float>(double_data[ii]);
   return true;
 }
 
@@ -458,11 +454,11 @@ bool TransformFromList(const base::ListValue& list, gfx::Transform* transform) {
   DCHECK(transform);
   if (list.size() != 16)
     return false;
-  float data[16];
+  std::array<float, 16> data;
   for (size_t ii = 0; ii < 16; ++ii) {
     if (!list[ii].is_double())
       return false;
-    UNSAFE_TODO(data[ii]) = list[ii].GetDouble();
+    data[ii] = list[ii].GetDouble();
   }
   *transform = gfx::Transform::ColMajorF(data);
   return true;
@@ -501,7 +497,7 @@ std::string PaintFilterToString(const sk_sp<cc::PaintFilter>& filter) {
   // constraints explicitly disable serializing images using the transfer cache
   // and serialization of PaintRecords.
   cc::PaintOp::SerializeOptions options;
-  cc::PaintOpWriter writer(buffer.data(), buffer.size(), options,
+  cc::PaintOpWriter writer(buffer, options,
                            true /* enable_security_constraints */);
   writer.Write(filter.get(), SkM44());
   if (writer.size() == 0)
@@ -525,7 +521,7 @@ sk_sp<cc::PaintFilter> PaintFilterFromString(const std::string& encoded) {
   // and serialization of PaintRecords.
   std::vector<uint8_t> scratch_buffer;
   cc::PaintOp::DeserializeOptions options{.scratch_buffer = scratch_buffer};
-  cc::PaintOpReader reader(buffer.data(), buffer.size(), options,
+  cc::PaintOpReader reader(base::as_byte_span(buffer), options,
                            /*enable_security_constraints=*/true);
   sk_sp<cc::PaintFilter> filter;
   reader.Read(&filter);
@@ -637,8 +633,9 @@ bool FilterOperationFromDict(const base::Value& dict_value,
       break;
     case cc::FilterOperation::COLOR_MATRIX: {
       cc::FilterOperation::Matrix mat;
-      if (!matrix || !FloatArrayFromList(*matrix, 20u, &mat[0]))
+      if (!matrix || !FloatArrayFromList(*matrix, mat)) {
         return false;
+      }
       filter.set_matrix(mat);
     } break;
     case cc::FilterOperation::ZOOM:
@@ -851,14 +848,16 @@ uint8_t StringToColorSpaceRangeId(const std::string& token) {
 #undef MATCH_ENUM_CASE
 
 base::ListValue Matrix3x3ToList(const skcms_Matrix3x3& mat) {
-  float data[9];
-  UNSAFE_TODO(memcpy(data, mat.vals, sizeof(mat)));
-  return FloatArrayToList(data);
+  static_assert(sizeof(mat.vals) == sizeof(float) * 9u);
+  // SAFETY: `mat.vals` is 3x3 array of floats.
+  return FloatArrayToList(UNSAFE_BUFFERS(base::span(&mat.vals[0][0], 9u)));
 }
 
-bool Matrix3x3FromList(const base::ListValue& list, skcms_Matrix3x3* mat) {
-  DCHECK(mat);
-  return FloatArrayFromList(list, 9u, reinterpret_cast<float*>(mat->vals));
+bool Matrix3x3FromList(const base::ListValue& list, skcms_Matrix3x3& mat) {
+  static_assert(sizeof(mat.vals) == sizeof(float) * 9u);
+  // SAFETY: `mat.vals` is 3x3 array of floats.
+  return FloatArrayFromList(list,
+                            UNSAFE_BUFFERS(base::span(&mat.vals[0][0], 9u)));
 }
 
 base::ListValue TransferFunctionToList(const skcms_TransferFunction& fn) {
@@ -876,9 +875,10 @@ base::ListValue TransferFunctionToList(const skcms_TransferFunction& fn) {
 bool TransferFunctionFromList(const base::ListValue& list,
                               skcms_TransferFunction* fn) {
   DCHECK(fn);
-  float data[7];
-  if (!FloatArrayFromList(list, 7u, data))
+  std::array<float, 7> data;
+  if (!FloatArrayFromList(list, data)) {
     return false;
+  }
   fn->a = data[0];
   fn->b = data[1];
   fn->c = data[2];
@@ -934,7 +934,7 @@ bool ColorSpaceFromDict(const base::DictValue& dict,
     const base::ListValue* custom_primary_matrix =
         dict.FindList("custom_primary_matrix");
     if (!custom_primary_matrix ||
-        !Matrix3x3FromList(*custom_primary_matrix, &t_custom_primary_matrix)) {
+        !Matrix3x3FromList(*custom_primary_matrix, t_custom_primary_matrix)) {
       return false;
     }
   }
@@ -1101,8 +1101,7 @@ struct DrawQuadCommon {
   gfx::Rect rect;
   gfx::Rect visible_rect;
   bool needs_blending = false;
-  // RAW_PTR_EXCLUSION: Performance reasons (based on analysis of speedometer3).
-  RAW_PTR_EXCLUSION const SharedQuadState* shared_quad_state = nullptr;
+  raw_ptr<const SharedQuadState> shared_quad_state = nullptr;
   ResourceId resource_id;
 };
 
@@ -1187,10 +1186,16 @@ void CompositorRenderPassDrawQuadToDict(
   dict->Set("mask_texture_size", SizeToDict(draw_quad->mask_texture_size));
   dict->Set("filters_scale", Vector2dFToDict(draw_quad->filters_scale));
   dict->Set("filters_origin", PointFToDict(draw_quad->filters_origin));
-  dict->Set("tex_coord_rect", RectFToDict(draw_quad->tex_coord_rect));
   dict->Set("backdrop_filter_quality", draw_quad->backdrop_filter_quality);
   dict->Set("force_anti_aliasing_off", draw_quad->force_anti_aliasing_off);
   dict->Set("intersects_damage_under", draw_quad->intersects_damage_under);
+  dict->Set("filters", FilterOperationsToList(draw_quad->filters));
+  dict->Set("backdrop_filters",
+            FilterOperationsToList(draw_quad->backdrop_filters));
+  if (draw_quad->backdrop_filter_bounds) {
+    dict->Set("backdrop_filter_bounds",
+              SkPathToBlob(draw_quad->backdrop_filter_bounds.value()));
+  }
 }
 
 void SolidColorDrawQuadToDict(const SolidColorDrawQuad* draw_quad,
@@ -1342,9 +1347,12 @@ bool CompositorRenderPassDrawQuadFromDict(
   const std::string* render_pass_id = dict.FindString("render_pass_id");
   const base::DictValue* mask_uv_rect = dict.FindDict("mask_uv_rect");
   const base::DictValue* mask_texture_size = dict.FindDict("mask_texture_size");
+  const base::ListValue* filters = dict.FindList("filters");
+  const base::ListValue* backdrop_filters = dict.FindList("backdrop_filters");
+  const base::Value::BlobStorage* backdrop_filter_bounds =
+      dict.FindBlob("backdrop_filter_bounds");
   const base::DictValue* filters_scale = dict.FindDict("filters_scale");
   const base::DictValue* filters_origin = dict.FindDict("filters_origin");
-  const base::DictValue* tex_coord_rect = dict.FindDict("tex_coord_rect");
   std::optional<double> backdrop_filter_quality =
       dict.FindDouble("backdrop_filter_quality");
   std::optional<bool> force_anti_aliasing_off =
@@ -1353,13 +1361,15 @@ bool CompositorRenderPassDrawQuadFromDict(
       dict.FindBool("intersects_damage_under");
 
   if (!render_pass_id || !mask_uv_rect || !mask_texture_size ||
-      !filters_scale || !filters_origin || !tex_coord_rect ||
-      !backdrop_filter_quality || !force_anti_aliasing_off) {
+      !filters_scale || !filters_origin || !backdrop_filter_quality ||
+      !force_anti_aliasing_off || !filters || !backdrop_filters) {
     return false;
   }
   uint64_t render_pass_id_as_int;
-  gfx::RectF t_mask_uv_rect, t_tex_coord_rect;
+  gfx::RectF t_mask_uv_rect;
   gfx::Size t_mask_texture_size;
+  cc::FilterOperations t_filters;
+  cc::FilterOperations t_backdrop_filters;
   gfx::Vector2dF t_filters_scale;
   gfx::PointF t_filters_origin;
   if (!base::StringToUint64(*render_pass_id, &render_pass_id_as_int) ||
@@ -1367,18 +1377,28 @@ bool CompositorRenderPassDrawQuadFromDict(
       !SizeFromDict(*mask_texture_size, &t_mask_texture_size) ||
       !Vector2dFFromDict(*filters_scale, &t_filters_scale) ||
       !PointFFromDict(*filters_origin, &t_filters_origin) ||
-      !RectFFromDict(*tex_coord_rect, &t_tex_coord_rect)) {
+      !FilterOperationsFromList(*filters, &t_filters) ||
+      !FilterOperationsFromList(*backdrop_filters, &t_backdrop_filters)) {
     return false;
   }
   CompositorRenderPassId t_render_pass_id{render_pass_id_as_int};
 
+  std::optional<SkPath> t_backdrop_filter_bounds;
+  if (backdrop_filter_bounds) {
+    SkPath backdrop_filter_bounds_aux;
+    if (SkPathFromBlob(*backdrop_filter_bounds, &backdrop_filter_bounds_aux)) {
+      t_backdrop_filter_bounds = std::move(backdrop_filter_bounds_aux);
+    }
+  }
+
   ResourceId mask_resource_id = common.resource_id;
-  draw_quad->SetAll(
-      common.shared_quad_state, common.rect, common.visible_rect,
-      common.needs_blending, t_render_pass_id, mask_resource_id, t_mask_uv_rect,
-      t_mask_texture_size, t_filters_scale, t_filters_origin, t_tex_coord_rect,
-      force_anti_aliasing_off.value(), backdrop_filter_quality.value(),
-      intersects_damage_under && intersects_damage_under.value());
+  draw_quad->SetAll(common.shared_quad_state, common.rect, common.visible_rect,
+                    common.needs_blending, t_render_pass_id, mask_resource_id,
+                    t_mask_uv_rect, t_mask_texture_size, t_filters_scale,
+                    t_filters_origin, force_anti_aliasing_off.value(),
+                    backdrop_filter_quality.value(),
+                    intersects_damage_under && intersects_damage_under.value(),
+                    t_filters, t_backdrop_filters, t_backdrop_filter_bounds);
   return true;
 }
 
@@ -1787,6 +1807,7 @@ const char* DrawQuadMaterialToString(DrawQuad::Material material) {
     MAP_MATERIAL_TO_STRING(kDebugBorder)
     MAP_MATERIAL_TO_STRING(kPictureContent)
     MAP_MATERIAL_TO_STRING(kCompositorRenderPass)
+    MAP_MATERIAL_TO_STRING(kAggregatedRenderPass)
     MAP_MATERIAL_TO_STRING(kSharedElement)
     MAP_MATERIAL_TO_STRING(kSolidColor)
     MAP_MATERIAL_TO_STRING(kSurfaceContent)
@@ -1811,17 +1832,6 @@ base::DictValue CompositorRenderPassToDict(
   if (ProcessRenderPassField(kRenderPassTransformToRootTarget)) {
     dict.Set("transform_to_root_target",
              TransformToList(render_pass.transform_to_root_target));
-  }
-  if (ProcessRenderPassField(kRenderPassFilters))
-    dict.Set("filters", FilterOperationsToList(render_pass.filters));
-  if (ProcessRenderPassField(kRenderPassBackdropFilters)) {
-    dict.Set("backdrop_filters",
-             FilterOperationsToList(render_pass.backdrop_filters));
-  }
-  if (ProcessRenderPassField(kRenderPassBackdropFilterBounds) &&
-      render_pass.backdrop_filter_bounds) {
-    dict.Set("backdrop_filter_bounds",
-             SkPathToBlob(render_pass.backdrop_filter_bounds.value()));
   }
   if (ProcessRenderPassField(kRenderPassColorSpace)) {
     // CompositorRenderPasses used to have a color space field, but this was
@@ -1898,36 +1908,6 @@ std::unique_ptr<CompositorRenderPass> CompositorRenderPassFromDict(
     if (!TransformFromList(*transform_to_root_target,
                            &(pass->transform_to_root_target))) {
       return nullptr;
-    }
-  }
-
-  if (ProcessRenderPassField(kRenderPassFilters)) {
-    const base::ListValue* filters = dict.FindList("filters");
-    if (!filters)
-      return nullptr;
-    if (!FilterOperationsFromList(*filters, &(pass->filters)))
-      return nullptr;
-  }
-
-  if (ProcessRenderPassField(kRenderPassBackdropFilters)) {
-    const base::ListValue* backdrop_filters = dict.FindList("backdrop_filters");
-    if (!backdrop_filters)
-      return nullptr;
-    if (!FilterOperationsFromList(*backdrop_filters,
-                                  &(pass->backdrop_filters))) {
-      return nullptr;
-    }
-  }
-
-  if (ProcessRenderPassField(kRenderPassBackdropFilterBounds)) {
-    const base::Value::BlobStorage* backdrop_filter_bounds =
-        dict.FindBlob("backdrop_filter_bounds");
-    if (backdrop_filter_bounds) {
-      SkPath bounds;
-      if (!SkPathFromBlob(*backdrop_filter_bounds, &bounds)) {
-        return nullptr;
-      }
-      pass->backdrop_filter_bounds = bounds;
     }
   }
 

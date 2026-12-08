@@ -9,6 +9,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/system/time/calendar_utils.h"
 #include "ash/system/time/date_helper.h"
+#include "base/check_deref.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/feature_list.h"
 #include "base/strings/string_util.h"
@@ -22,23 +23,20 @@
 #include "chrome/browser/ash/drive/file_system_util.h"
 #include "chrome/browser/ash/guest_os/guest_os_share_path.h"
 #include "chrome/browser/ash/guest_os/guest_os_share_path_factory.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_features.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_util.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_policy_constants.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager_factory.h"
-#include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "chromeos/ash/experiences/arc/arc_features.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "components/variations/service/variations_service.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -145,6 +143,7 @@ void AddStringsForFileTypes(base::DictValue* dict) {
   SET_STRING("WORD_DOCUMENT_FILE_TYPE",
              IDS_FILE_BROWSER_WORD_DOCUMENT_FILE_TYPE);
   SET_STRING("TINI_FILE_TYPE", IDS_FILE_BROWSER_TINI_FILE_TYPE);
+  SET_STRING("SWBN_FILE_TYPE", IDS_FILE_BROWSER_SWBN_FILE_TYPE);
 }
 
 void AddStringsForDrive(base::DictValue* dict) {
@@ -234,8 +233,6 @@ void AddStringsForDrive(base::DictValue* dict) {
              IDS_FILE_BROWSER_DRIVE_ORGANIZATION_STORAGE_FULL);
   SET_STRING("SYNC_SERVICE_UNAVAILABLE_ERROR",
              IDS_FILE_BROWSER_SYNC_SERVICE_UNAVAILABLE_ERROR);
-  SET_STRING("DRIVE_MANAGE_MIRRORSYNC",
-             IDS_FILE_BROWSER_DRIVE_MANAGE_MIRRORSYNC_LABEL);
   SET_STRING("GOOGLE_DRIVE_SETTINGS_LINK",
              IDS_FILE_BROWSER_GOOGLE_DRIVE_SETTINGS_LINK_LABEL);
   SET_STRING("DRIVE_MULTIPLE_FILES_SYNCING",
@@ -510,16 +507,6 @@ void AddStringsGeneric(base::DictValue* dict) {
   SET_STRING("DELETE_IN_USE_ERROR", IDS_FILE_BROWSER_DELETE_IN_USE_ERROR);
   SET_STRING("DELETE_FILE_NAME", IDS_FILE_BROWSER_DELETE_FILE_NAME);
   SET_STRING("DELETE_ITEMS_REMAINING", IDS_FILE_BROWSER_DELETE_ITEMS_REMAINING);
-  SET_STRING("DEVICE_HARD_UNPLUGGED_MESSAGE",
-             IDS_DEVICE_HARD_UNPLUGGED_MESSAGE);
-  SET_STRING("DEVICE_HARD_UNPLUGGED_TITLE", IDS_DEVICE_HARD_UNPLUGGED_TITLE);
-  SET_STRING("DEVICE_UNKNOWN_BUTTON_LABEL", IDS_DEVICE_UNKNOWN_BUTTON_LABEL);
-  SET_STRING("DEVICE_UNKNOWN_DEFAULT_MESSAGE",
-             IDS_DEVICE_UNKNOWN_DEFAULT_MESSAGE);
-  SET_STRING("DEVICE_UNKNOWN_MESSAGE", IDS_DEVICE_UNKNOWN_MESSAGE);
-  SET_STRING("DEVICE_UNSUPPORTED_DEFAULT_MESSAGE",
-             IDS_DEVICE_UNSUPPORTED_DEFAULT_MESSAGE);
-  SET_STRING("DEVICE_UNSUPPORTED_MESSAGE", IDS_DEVICE_UNSUPPORTED_MESSAGE);
   SET_STRING("DIRECTORY_ALREADY_EXISTS",
              IDS_FILE_BROWSER_DIRECTORY_ALREADY_EXISTS);
   SET_STRING("DISABLED_MOBILE_SYNC_NOTIFICATION_ENABLE_BUTTON",
@@ -538,6 +525,8 @@ void AddStringsGeneric(base::DictValue* dict) {
              IDS_FILE_BROWSER_DRAGGING_MULTIPLE_ITEMS);
   SET_STRING("EMPTY_TRASH_BUTTON_LABEL",
              IDS_FILE_BROWSER_EMPTY_TRASH_BUTTON_LABEL);
+  SET_STRING("DEPRECATED_DEBIAN_PACKAGE_INSTALL",
+             IDS_FILE_BROWSER_DEPRECATED_DEBIAN_PACKAGE_INSTALL);
   SET_STRING("ERROR_CREATING_FOLDER", IDS_FILE_BROWSER_ERROR_CREATING_FOLDER);
   SET_STRING("ERROR_HIDDEN_NAME", IDS_FILE_BROWSER_ERROR_HIDDEN_NAME);
   SET_STRING("ERROR_INVALID_CHARACTER",
@@ -555,8 +544,8 @@ void AddStringsGeneric(base::DictValue* dict) {
   SET_STRING("ERROR_RESERVED_NAME", IDS_FILE_BROWSER_ERROR_RESERVED_NAME);
   SET_STRING("ERROR_WHITESPACE_NAME", IDS_FILE_BROWSER_ERROR_WHITESPACE_NAME);
   SET_STRING("FEEDBACK_EXPAND_LABEL", IDS_FILE_BROWSER_FEEDBACK_EXPAND_LABEL);
-  SET_STRING("EXTERNAL_STORAGE_DISABLED_MESSAGE",
-             IDS_EXTERNAL_STORAGE_DISABLED_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_EXTERNAL_STORAGE_DISABLED_MESSAGE",
+             IDS_REMOVABLE_DEVICE_EXTERNAL_STORAGE_DISABLED_MESSAGE);
   SET_STRING("FAILED_SPACE_INFO", IDS_FILE_BROWSER_FAILED_SPACE_INFO);
   SET_STRING("FILENAME_LABEL", IDS_FILE_BROWSER_FILENAME_LABEL);
   SET_STRING("FILE_ALREADY_EXISTS", IDS_FILE_BROWSER_FILE_ALREADY_EXISTS);
@@ -572,10 +561,6 @@ void AddStringsGeneric(base::DictValue* dict) {
              IDS_FILE_BROWSER_FOLDER_SHARED_WITH_CROSTINI);
   SET_STRING("FOLDER_SHARED_WITH_CROSTINI_PLURAL",
              IDS_FILE_BROWSER_FOLDER_SHARED_WITH_CROSTINI_PLURAL);
-  SET_STRING("FOLDER_SHARED_WITH_PLUGIN_VM",
-             IDS_FILE_BROWSER_FOLDER_SHARED_WITH_PLUGIN_VM);
-  SET_STRING("FOLDER_SHARED_WITH_PLUGIN_VM_PLURAL",
-             IDS_FILE_BROWSER_FOLDER_SHARED_WITH_PLUGIN_VM_PLURAL);
   SET_STRING("FORMATTING_FINISHED_FAILURE_MESSAGE",
              IDS_FORMATTING_FINISHED_FAILURE_MESSAGE);
   SET_STRING("FORMATTING_FINISHED_SUCCESS_MESSAGE",
@@ -591,16 +576,10 @@ void AddStringsGeneric(base::DictValue* dict) {
   SET_STRING("FORMATTING_WARNING", IDS_FILE_BROWSER_FORMATTING_WARNING);
   SET_STRING("PAUSE_LABEL", IDS_FILE_BROWSER_PAUSE_LABEL);
   SET_STRING("PERCENT_COMPLETE", IDS_FILE_BROWSER_PERCENT_COMPLETE);
-  SET_STRING("RENAMING_OF_DEVICE_FINISHED_FAILURE_MESSAGE",
-             IDS_RENAMING_OF_DEVICE_FINISHED_FAILURE_MESSAGE);
-  SET_STRING("RENAMING_OF_DEVICE_FAILED_TITLE",
-             IDS_RENAMING_OF_DEVICE_FAILED_TITLE);
   SET_STRING("FORMAT_DEVICE_BUTTON_LABEL",
              IDS_FILE_BROWSER_FORMAT_DEVICE_BUTTON_LABEL);
   SET_STRING("FORMAT_DIALOG_TITLE", IDS_FILE_BROWSER_FORMAT_DIALOG_TITLE);
   SET_STRING("FORMAT_DIALOG_MESSAGE", IDS_FILE_BROWSER_FORMAT_DIALOG_MESSAGE);
-  SET_STRING("FORMAT_PARTITION_DIALOG_MESSAGE",
-             IDS_FILE_BROWSER_FORMAT_PARTITION_DIALOG_MESSAGE);
   SET_STRING("FORMAT_DIALOG_DELETE_WARNING",
              IDS_FILE_BROWSER_FORMAT_DIALOG_DELETE_WARNING);
   SET_STRING("FORMAT_DIALOG_DRIVE_NAME_LABEL",
@@ -609,8 +588,6 @@ void AddStringsGeneric(base::DictValue* dict) {
              IDS_FILE_BROWSER_FORMAT_DIALOG_FORMAT_LABEL);
   SET_STRING("FORMAT_DIALOG_CONFIRM_LABEL",
              IDS_FILE_BROWSER_FORMAT_DIALOG_CONFIRM_LABEL);
-  SET_STRING("FORMAT_DIALOG_CONFIRM_SHORT_LABEL",
-             IDS_FILE_BROWSER_FORMAT_DIALOG_CONFIRM_SHORT_LABEL);
   SET_STRING("FORMAT_PROGRESS_MESSAGE",
              IDS_FILE_BROWSER_FORMAT_PROGRESS_MESSAGE);
   SET_STRING("FORMAT_SUCCESS_MESSAGE", IDS_FILE_BROWSER_FORMAT_SUCCESS_MESSAGE);
@@ -643,11 +620,6 @@ void AddStringsGeneric(base::DictValue* dict) {
   SET_STRING("MANY_FILES_SELECTED", IDS_FILE_BROWSER_MANY_FILES_SELECTED);
   SET_STRING("MESSAGE_FOLDER_SHARED_WITH_CROSTINI",
              IDS_FILE_BROWSER_MESSAGE_FOLDER_SHARED_WITH_CROSTINI);
-  SET_STRING(
-      "MESSAGE_FOLDER_SHARED_WITH_CROSTINI_AND_PLUGIN_VM",
-      IDS_FILE_BROWSER_MESSAGE_FOLDER_SHARED_WITH_CROSTINI_AND_PLUGIN_VM);
-  SET_STRING("MESSAGE_FOLDER_SHARED_WITH_PLUGIN_VM",
-             IDS_FILE_BROWSER_MESSAGE_FOLDER_SHARED_WITH_PLUGIN_VM);
   SET_STRING("METADATA_BOX_ALBUM_TITLE",
              IDS_FILE_BROWSER_METADATA_BOX_ALBUM_TITLE);
   SET_STRING("METADATA_BOX_AUDIO_INFO",
@@ -713,10 +685,6 @@ void AddStringsGeneric(base::DictValue* dict) {
              IDS_FILE_BROWSER_MOVE_TARGET_EXISTS_ERROR);
   SET_STRING("MOVE_TO_TRASH_BUTTON_LABEL",
              IDS_FILE_BROWSER_MOVE_TO_TRASH_BUTTON_LABEL);
-  SET_STRING("MULTIPART_DEVICE_UNSUPPORTED_DEFAULT_MESSAGE",
-             IDS_MULTIPART_DEVICE_UNSUPPORTED_DEFAULT_MESSAGE);
-  SET_STRING("MULTIPART_DEVICE_UNSUPPORTED_MESSAGE",
-             IDS_MULTIPART_DEVICE_UNSUPPORTED_MESSAGE);
   SET_STRING("NAME_COLUMN_LABEL", IDS_FILE_BROWSER_NAME_COLUMN_LABEL);
   SET_STRING("NEW_FOLDER_BUTTON_LABEL",
              IDS_FILE_BROWSER_NEW_FOLDER_BUTTON_LABEL);
@@ -757,8 +725,6 @@ void AddStringsGeneric(base::DictValue* dict) {
   SET_STRING("PASTE_INTO_FOLDER_BUTTON_LABEL",
              IDS_FILE_BROWSER_PASTE_INTO_FOLDER_BUTTON_LABEL);
   SET_STRING("PENDING_LABEL", IDS_FILE_BROWSER_PENDING_LABEL);
-  SET_STRING("PLUGIN_VM_DIRECTORY_LABEL",
-             IDS_FILE_BROWSER_PLUGIN_VM_DIRECTORY_LABEL);
   SET_STRING("PREPARING_LABEL", IDS_FILE_BROWSER_PREPARING_LABEL);
   SET_STRING("QUICK_VIEW_CLOSE_BUTTON_LABEL",
              IDS_FILE_BROWSER_QUICK_VIEW_CLOSE_BUTTON_LABEL);
@@ -780,24 +746,40 @@ void AddStringsGeneric(base::DictValue* dict) {
              IDS_REMOVABLE_DEVICE_ALLOW_PLAY_STORE_ACCESS_MESSAGE);
   SET_STRING("REMOVABLE_DEVICE_PLAY_STORE_APPS_HAVE_ACCESS_MESSAGE",
              IDS_REMOVABLE_DEVICE_PLAY_STORE_APPS_HAVE_ACCESS_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_HARD_UNPLUGGED_MESSAGE",
+             IDS_REMOVABLE_DEVICE_HARD_UNPLUGGED_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_HARD_UNPLUGGED_TITLE",
+             IDS_REMOVABLE_DEVICE_HARD_UNPLUGGED_TITLE);
   SET_STRING("REMOVABLE_DEVICE_IMPORT_BUTTON_LABEL",
              IDS_REMOVABLE_DEVICE_IMPORT_BUTTON_LABEL);
   SET_STRING("REMOVABLE_DEVICE_IMPORT_MESSAGE",
              IDS_REMOVABLE_DEVICE_IMPORT_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_MULTIPART_DEVICE_UNSUPPORTED_DEFAULT_MESSAGE",
+             IDS_REMOVABLE_DEVICE_MULTIPART_DEVICE_UNSUPPORTED_DEFAULT_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_MULTIPART_DEVICE_UNSUPPORTED_MESSAGE",
+             IDS_REMOVABLE_DEVICE_MULTIPART_DEVICE_UNSUPPORTED_MESSAGE);
   SET_STRING("REMOVABLE_DEVICE_NAVIGATION_BUTTON_LABEL",
              IDS_REMOVABLE_DEVICE_NAVIGATION_BUTTON_LABEL);
-  SET_STRING("REMOVABLE_DEVICE_OPEN_SETTTINGS_BUTTON_LABEL",
-             IDS_REMOVABLE_DEVICE_OPEN_SETTTINGS_BUTTON_LABEL);
   SET_STRING("REMOVABLE_DEVICE_NAVIGATION_MESSAGE",
              IDS_REMOVABLE_DEVICE_NAVIGATION_MESSAGE);
   SET_STRING("REMOVABLE_DEVICE_NAVIGATION_MESSAGE_READONLY_POLICY",
              IDS_REMOVABLE_DEVICE_NAVIGATION_MESSAGE_READONLY_POLICY);
-  SET_STRING("REPARTITION_DEVICE_BUTTON_LABEL",
-             IDS_FILE_BROWSER_REPARTITION_DEVICE_BUTTON_LABEL);
-  SET_STRING("REPARTITION_DIALOG_CONFIRM_LABEL",
-             IDS_FILE_BROWSER_REPARTITION_DIALOG_CONFIRM_LABEL);
-  SET_STRING("REPARTITION_DIALOG_MESSAGE",
-             IDS_FILE_BROWSER_REPARTITION_DIALOG_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_OPEN_SETTTINGS_BUTTON_LABEL",
+             IDS_REMOVABLE_DEVICE_OPEN_SETTTINGS_BUTTON_LABEL);
+  SET_STRING("REMOVABLE_DEVICE_RENAMING_OF_DEVICE_FINISHED_FAILURE_MESSAGE",
+             IDS_REMOVABLE_DEVICE_RENAMING_OF_DEVICE_FINISHED_FAILURE_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_RENAMING_OF_DEVICE_FAILED_TITLE",
+             IDS_REMOVABLE_DEVICE_RENAMING_OF_DEVICE_FAILED_TITLE);
+  SET_STRING("REMOVABLE_DEVICE_UNKNOWN_BUTTON_LABEL",
+             IDS_REMOVABLE_DEVICE_UNKNOWN_BUTTON_LABEL);
+  SET_STRING("REMOVABLE_DEVICE_UNKNOWN_DEFAULT_MESSAGE",
+             IDS_REMOVABLE_DEVICE_UNKNOWN_DEFAULT_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_UNKNOWN_MESSAGE",
+             IDS_REMOVABLE_DEVICE_UNKNOWN_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_UNSUPPORTED_DEFAULT_MESSAGE",
+             IDS_REMOVABLE_DEVICE_UNSUPPORTED_DEFAULT_MESSAGE);
+  SET_STRING("REMOVABLE_DEVICE_UNSUPPORTED_MESSAGE",
+             IDS_REMOVABLE_DEVICE_UNSUPPORTED_MESSAGE);
   SET_STRING("RESTORE_FROM_TRASH_BUTTON_LABEL",
              IDS_FILE_BROWSER_RESTORE_FROM_TRASH_BUTTON_LABEL);
   SET_STRING("RESTORE_FROM_TRASH_ERROR",
@@ -886,22 +868,6 @@ void AddStringsGeneric(base::DictValue* dict) {
              IDS_FILE_BROWSER_SHARE_WITH_LINUX_BUTTON_LABEL);
   SET_STRING("MANAGE_LINUX_SHARING_BUTTON_LABEL",
              IDS_FILE_BROWSER_MANAGE_LINUX_SHARING_BUTTON_LABEL);
-  SET_STRING("SHARE_WITH_PLUGIN_VM_BUTTON_LABEL",
-             IDS_FILE_BROWSER_SHARE_WITH_PLUGIN_VM_BUTTON_LABEL);
-  SET_STRING("MANAGE_PLUGIN_VM_SHARING_BUTTON_LABEL",
-             IDS_FILE_BROWSER_MANAGE_PLUGIN_VM_SHARING_BUTTON_LABEL);
-  SET_STRING(
-      "UNABLE_TO_DROP_IN_PLUGIN_VM_DIRECTORY_NOT_SHARED_MESSAGE",
-      IDS_FILE_BROWSER_UNABLE_TO_DROP_IN_PLUGIN_VM_DIRECTORY_NOT_SHARED_MESSAGE);
-  SET_STRING(
-      "UNABLE_TO_DROP_IN_PLUGIN_VM_EXTERNAL_DRIVE_MESSAGE",
-      IDS_FILE_BROWSER_UNABLE_TO_DROP_IN_PLUGIN_VM_EXTERNAL_DRIVE_MESSAGE);
-  SET_STRING(
-      "UNABLE_TO_OPEN_WITH_PLUGIN_VM_DIRECTORY_NOT_SHARED_MESSAGE",
-      IDS_FILE_BROWSER_UNABLE_TO_OPEN_WITH_PLUGIN_VM_DIRECTORY_NOT_SHARED_MESSAGE);
-  SET_STRING(
-      "UNABLE_TO_OPEN_WITH_PLUGIN_VM_EXTERNAL_DRIVE_MESSAGE",
-      IDS_FILE_BROWSER_UNABLE_TO_OPEN_WITH_PLUGIN_VM_EXTERNAL_DRIVE_MESSAGE);
   SET_STRING("CHANGE_TO_LISTVIEW_BUTTON_LABEL",
              IDS_FILE_BROWSER_CHANGE_TO_LISTVIEW_BUTTON_LABEL);
   SET_STRING("CHANGE_TO_THUMBNAILVIEW_BUTTON_LABEL",
@@ -921,12 +887,6 @@ void AddStringsGeneric(base::DictValue* dict) {
              IDS_FILE_BROWSER_SHARE_ROOT_FOLDER_WITH_CROSTINI);
   SET_STRING("SHARE_ROOT_FOLDER_WITH_CROSTINI_DRIVE",
              IDS_FILE_BROWSER_SHARE_ROOT_FOLDER_WITH_CROSTINI_DRIVE);
-  SET_STRING("SHARE_ROOT_FOLDER_WITH_PLUGIN_VM_TITLE",
-             IDS_FILE_BROWSER_SHARE_ROOT_FOLDER_WITH_PLUGIN_VM_TITLE);
-  SET_STRING("SHARE_ROOT_FOLDER_WITH_PLUGIN_VM",
-             IDS_FILE_BROWSER_SHARE_ROOT_FOLDER_WITH_PLUGIN_VM);
-  SET_STRING("SHARE_ROOT_FOLDER_WITH_PLUGIN_VM_DRIVE",
-             IDS_FILE_BROWSER_SHARE_ROOT_FOLDER_WITH_PLUGIN_VM_DRIVE);
   SET_STRING("SIZE_BYTES", IDS_FILE_BROWSER_SIZE_BYTES);
   SET_STRING("SIZE_COLUMN_LABEL", IDS_FILE_BROWSER_SIZE_COLUMN_LABEL);
   SET_STRING("COLUMN_ASC_SORT_MESSAGE",
@@ -1141,52 +1101,31 @@ void AddStringsGeneric(base::DictValue* dict) {
 
 #undef SET_STRING
 
-// Attempts to get the current user profile, may return nullptr.
-Profile* GetProfile() {
-  if (!user_manager::UserManager::IsInitialized()) {
-    return nullptr;
-  }
-
-  user_manager::UserManager* user_manager = user_manager::UserManager::Get();
-  if (!user_manager) {
-    return nullptr;
-  }
-
-  user_manager::User* user = user_manager->GetActiveUser();
-  if (!user) {
-    return nullptr;
-  }
-
-  return ash::ProfileHelper::Get()->GetProfileByUser(user);
-}
-
 bool IsEligibleAndEnabledGoogleOneOfferFilesBanner(
     const std::string& application_locale,
-    const variations::VariationsService& variations_service) {
+    const variations::VariationsService& variations_service,
+    const user_manager::User& user) {
   // Google One offer is for a device, not for an account. Do not show a banner
   // if a device is enrolled.
   if (ash::InstallAttributes::Get()->IsEnterpriseManaged()) {
     return false;
   }
 
-  Profile* profile = GetProfile();
-  if (!profile) {
+  if (user.GetType() == user_manager::UserType::kGuest) {
     return false;
   }
 
-  if (profile->IsGuestSession()) {
+  if (user.IsChild()) {
     return false;
   }
 
-  if (profile->IsChild()) {
+  // Policy status is known once the profile is initialized.
+  CHECK(user.is_managed().has_value());
+  if (*user.is_managed()) {
     return false;
   }
 
-  if (profile->GetProfilePolicyConnector()->IsManaged()) {
-    return false;
-  }
-
-  if (!ash::ProfileHelper::IsOwnerProfile(profile)) {
+  if (!user_manager::UserManager::Get()->IsOwnerUser(&user)) {
     return false;
   }
 
@@ -1205,8 +1144,8 @@ bool IsEligibleAndEnabledGoogleOneOfferFilesBanner(
              ash::features::kDisableGoogleOneOfferFilesBanner);
 }
 
-void AddStringsForVms(base::DictValue* dict) {
-  auto* profile = GetProfile();
+// `profile` may be null, which uses the default VM name.
+void AddStringsForVms(Profile* profile, base::DictValue* dict) {
   std::u16string overall_name = bruschetta::GetOverallVmName(profile);
 
   dict->Set("FOLDER_SHARED_WITH_BRUSCHETTA",
@@ -1276,7 +1215,10 @@ base::DictValue GetFileManagerStrings(const std::string& application_locale) {
   AddStringsForHoldingSpace(&dict);
   AddStringsForPhotos(&dict);
   AddStringsGeneric(&dict);
-  AddStringsForVms(&dict);
+  // No profile here: the component extension resource manager caches these
+  // strings process-wide. AddFileManagerFeatureStrings() sets the profile's
+  // VM name.
+  AddStringsForVms(/*profile=*/nullptr, &dict);
   AddStringsForSkyVault(&dict);
 
   dict.Set(
@@ -1319,7 +1261,7 @@ int GetLocaleBasedWeekStart() {
   // start, since there are no daylight saving starts/ends in June worldwide.
   base::Time fixed_date;
   bool result = base::Time::FromString("15 Jun 2021 12:00 GMT", &fixed_date);
-  DCHECK(result);
+  CHECK(result, base::NotFatalUntil::M161);
   int local_day_of_week = 2;  // 15 Jun 2021 is Tuesday.
   // Adjust local_day_of_week according to the current timezone. We are using
   // 12:00pm UTC above, so only need to check if the local time difference is
@@ -1346,22 +1288,12 @@ void AddFileManagerFeatureStrings(
     const variations::VariationsService& variations_service,
     Profile* profile,
     base::DictValue* dict) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M161);
 
   dict->Set("HIDE_SPACE_INFO", ash::demo_mode::IsDeviceInDemoMode());
   dict->Set("ARC_VM_ENABLED", arc::IsArcVmEnabled());
   dict->Set("FILES_LOCAL_IMAGE_SEARCH",
             ash::features::IsFilesLocalImageSearchEnabled());
-  dict->Set("FILES_TRASH_DRIVE_ENABLED",
-            base::FeatureList::IsEnabled(ash::features::kFilesTrashDrive));
-  dict->Set(
-      "FILES_SINGLE_PARTITION_FORMAT_ENABLED",
-      base::FeatureList::IsEnabled(ash::features::kFilesSinglePartitionFormat));
-
-  dict->Set("FUSEBOX_DEBUG",
-            base::FeatureList::IsEnabled(ash::features::kFuseBoxDebug));
-
-  dict->Set("DRIVEFS_MIRRORING", ash::features::IsDriveFsMirroringEnabled());
 
   dict->Set("GUEST_OS", true);
 
@@ -1371,7 +1303,7 @@ void AddFileManagerFeatureStrings(
   dict->Set("CROS_COMPONENTS", chromeos::features::IsCrosComponentsEnabled());
 
   if (base::FeatureList::IsEnabled(
-          features::kDataLeakPreventionFilesRestriction)) {
+          ash::features::kDataLeakPreventionFilesRestriction)) {
     policy::DlpRulesManager* rules_manager =
         policy::DlpRulesManagerFactory::GetForPrimaryProfile();
     dict->Set("DLP_ENABLED",
@@ -1381,7 +1313,7 @@ void AddFileManagerFeatureStrings(
   }
 
   dict->Set("SKYVAULT_V2_ENABLED",
-            base::FeatureList::IsEnabled(features::kSkyVaultV2));
+            base::FeatureList::IsEnabled(ash::features::kSkyVaultV2));
 
   base::ListValue vms;
   auto* share_path = guest_os::GuestOsSharePathFactory::GetForProfile(profile);
@@ -1394,6 +1326,7 @@ void AddFileManagerFeatureStrings(
     }
   }
   dict->Set("VMS_FOR_SHARING", std::move(vms));
+  AddStringsForVms(profile, dict);
 
   // Lastly, set UI_LOCALE and locale-dependent settings.
   dict->Set("UI_LOCALE", ui_locale);
@@ -1401,7 +1334,10 @@ void AddFileManagerFeatureStrings(
 
   // ELIGIBLE_AND_ENABLED_GOOGLE_ONE_OFFER_FILES_BANNER does additional checks
   // in addition to a feature flag check.
-  dict->Set("ELIGIBLE_AND_ENABLED_GOOGLE_ONE_OFFER_FILES_BANNER",
-            IsEligibleAndEnabledGoogleOneOfferFilesBanner(application_locale,
-                                                          variations_service));
+  dict->Set(
+      "ELIGIBLE_AND_ENABLED_GOOGLE_ONE_OFFER_FILES_BANNER",
+      IsEligibleAndEnabledGoogleOneOfferFilesBanner(
+          application_locale, variations_service,
+          CHECK_DEREF(ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
+              profile))));
 }

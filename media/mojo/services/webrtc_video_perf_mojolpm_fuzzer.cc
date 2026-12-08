@@ -20,6 +20,7 @@
 #include "media/mojo/services/webrtc_video_perf_history.h"
 #include "media/mojo/services/webrtc_video_perf_mojolpm_fuzzer.pb.h"
 #include "media/mojo/services/webrtc_video_perf_recorder.h"
+#include "mojo/core/embedder/embedder.h"
 #include "third_party/libprotobuf-mutator/src/src/libfuzzer/libfuzzer_macro.h"
 
 namespace media {
@@ -41,7 +42,7 @@ struct InitGlobals {
     // The call to CommandLine::Init is needed so that TestTimeouts::Initialize
     // does not fail.
     bool success = base::CommandLine::Init(0, nullptr);
-    DCHECK(success);
+    CHECK(success, base::NotFatalUntil::M163);
     // TaskEnvironment requires TestTimeouts initialization to watch for
     // problematic long-running tasks.
     TestTimeouts::Initialize();
@@ -51,6 +52,9 @@ struct InitGlobals {
     task_environment = std::make_unique<base::test::TaskEnvironment>(
         base::test::TaskEnvironment::MainThreadType::IO,
         base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+
+    // Initialize Mojo for this fuzzer process so Mojo API calls succeed.
+    mojo::core::Init();
   }
 
   // This allows us to mock time for all threads.

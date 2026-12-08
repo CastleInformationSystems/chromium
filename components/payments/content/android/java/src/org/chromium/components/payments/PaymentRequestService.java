@@ -16,13 +16,12 @@ import org.chromium.base.LocaleUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.embedder_support.util.UrlConstants;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.url_formatter.SchemeDisplay;
 import org.chromium.components.url_formatter.UrlFormatter;
-import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.mojo.system.MojoException;
@@ -34,6 +33,7 @@ import org.chromium.payments.mojom.PaymentComplete;
 import org.chromium.payments.mojom.PaymentDetails;
 import org.chromium.payments.mojom.PaymentDetailsModifier;
 import org.chromium.payments.mojom.PaymentErrorReason;
+import org.chromium.payments.mojom.PaymentEventResponseType;
 import org.chromium.payments.mojom.PaymentItem;
 import org.chromium.payments.mojom.PaymentMethodData;
 import org.chromium.payments.mojom.PaymentOptions;
@@ -43,6 +43,7 @@ import org.chromium.payments.mojom.PaymentResponse;
 import org.chromium.payments.mojom.PaymentShippingOption;
 import org.chromium.payments.mojom.PaymentShippingType;
 import org.chromium.payments.mojom.PaymentValidationErrors;
+import org.chromium.payments.mojom.SecurePaymentConfirmationRequest;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
 import org.chromium.url.Origin;
@@ -294,6 +295,21 @@ public class PaymentRequestService
         }
 
         /**
+         * @param request The SecurePaymentConfirmationRequest to verify.
+         * @param initiatorOrigin The origin of the initiator frame.
+         * @param applicationLocale The current application locale.
+         * @return The validation error result.
+         */
+        default @SecurePaymentConfirmationRequestValidationError int
+                validateSecurePaymentConfirmationRequest(
+                        SecurePaymentConfirmationRequest request,
+                        Origin initiatorOrigin,
+                        String applicationLocale) {
+            return PaymentValidator.validateSecurePaymentConfirmationRequest(
+                    request, initiatorOrigin, applicationLocale);
+        }
+
+        /**
          * Creates an instance of {@link PaymentRequestSpec} that stores the given info.
          *
          * @param options The payment options, e.g., whether shipping is requested.
@@ -498,6 +514,16 @@ public class PaymentRequestService
         mShippingType = mPaymentOptions.shippingType;
 
         mJourneyLogger.recordCheckoutStep(CheckoutFunnelStep.INITIATED);
+        if (!mRenderFrameHost.isOutermostMainFrame()
+                && mRenderFrameHost.getLastCommittedURL() != null
+                && mRenderFrameHost.getMainFrame() != null
+                && mRenderFrameHost.getMainFrame().getLastCommittedURL() != null
+                && !UrlUtilities.sameDomainOrHost(
+                        mRenderFrameHost.getLastCommittedURL().getSpec(),
+                        mRenderFrameHost.getMainFrame().getLastCommittedURL().getSpec(),
+                        true)) {
+            mJourneyLogger.setInitiatedInCrossSiteIframe();
+        }
 
         if (!mDelegate.isOriginAllowedToUseWebPaymentApis(mWebContents.getLastCommittedUrl())) {
             Log.d(TAG, ErrorStrings.PROHIBITED_ORIGIN);
@@ -532,13 +558,31 @@ public class PaymentRequestService
                     PaymentErrorReason.INVALID_DATA_FROM_RENDERER);
             return false;
         }
-        if (methodData.containsKey(MethodStrings.SECURE_PAYMENT_CONFIRMATION)
-                && !isValidSecurePaymentConfirmationRequest(methodData, options)) {
-            mJourneyLogger.setAborted(AbortReason.INVALID_DATA_FROM_RENDERER);
-            disconnectFromClientWithDebugMessage(
-                    ErrorStrings.INVALID_PAYMENT_METHODS_OR_DATA,
-                    PaymentErrorReason.INVALID_DATA_FROM_RENDERER);
-            return false;
+        if (methodData.containsKey(MethodStrings.SECURE_PAYMENT_CONFIRMATION)) {
+            @SecurePaymentConfirmationRequestValidationError
+            int validationResult = validateSecurePaymentConfirmationRequest(rawMethodData, options);
+            if (validationResult != SecurePaymentConfirmationRequestValidationError.OK) {
+                mJourneyLogger.setAborted(AbortReason.INVALID_DATA_FROM_RENDERER);
+
+                if (validationResult
+                        == SecurePaymentConfirmationRequestValidationError.LOCALE_DOES_NOT_MATCH) {
+                    disconnectFromClientWithDebugMessage(
+                            ErrorStrings.SPC_LOCALE_DOES_NOT_MATCH,
+                            PaymentErrorReason.NOT_SUPPORTED);
+                } else if (validationResult
+                        == SecurePaymentConfirmationRequestValidationError
+                                .WEB_AUTHN_EXTENSIONS_NOT_SUPPORTED) {
+                    disconnectFromClientWithDebugMessage(
+                            ErrorStrings.WEB_AUTHN_EXTENSIONS_NOT_SUPPORTED,
+                            PaymentErrorReason.NOT_SUPPORTED);
+                } else {
+                    disconnectFromClientWithDebugMessage(
+                            ErrorStrings.INVALID_PAYMENT_METHODS_OR_DATA,
+                            PaymentErrorReason.INVALID_DATA_FROM_RENDERER);
+                }
+
+                return false;
+            }
         }
         methodData = Collections.unmodifiableMap(methodData);
 
@@ -573,34 +617,59 @@ public class PaymentRequestService
         return true;
     }
 
-    private boolean isValidSecurePaymentConfirmationRequest(
-            Map<String, PaymentMethodData> methodData, PaymentOptions options) {
-        if (methodData.size() > 1) return false;
+    /**
+     * Validates that the requested method data and payment options represent a valid
+     * SecurePaymentConfirmation (SPC) request. Checks both structural constraints (e.g. SPC cannot
+     * be combined with shipping/payer requests) and the SPC parameters.
+     *
+     * @param rawMethodData The array of raw PaymentMethodData from the renderer.
+     * @param options The payment options requested by the merchant.
+     * @return An error code indicating if the request parameters are valid and acceptable to
+     *     proceed. Returns SecurePaymentConfirmationRequestValidationError.OK if valid.
+     */
+    private @SecurePaymentConfirmationRequestValidationError int
+            validateSecurePaymentConfirmationRequest(
+                    PaymentMethodData[] rawMethodData, PaymentOptions options) {
+        assert rawMethodData.length > 0;
+
+        // If the SPC feature is not enabled and a website specifies "secure-payment-confirmation",
+        // the renderer should pass the browser a null SPC object.
+        if (!PaymentFeatureList.isEnabled(PaymentFeatureList.SECURE_PAYMENT_CONFIRMATION)) {
+            for (PaymentMethodData entry : rawMethodData) {
+                if (MethodStrings.SECURE_PAYMENT_CONFIRMATION.equals(entry.supportedMethod)
+                        && entry.securePaymentConfirmation != null) {
+                    return SecurePaymentConfirmationRequestValidationError.SPC_METHOD_MUST_BE_NULL;
+                }
+            }
+            return SecurePaymentConfirmationRequestValidationError.OK;
+        }
+
+        // SPC cannot be combined with other payment methods or shipping/payer requests.
+        if (rawMethodData.length > 1) {
+            return SecurePaymentConfirmationRequestValidationError
+                    .MULTIPLE_PAYMENT_METHODS_NOT_ALLOWED;
+        }
+
         if (options.requestPayerEmail
                 || options.requestPayerPhone
                 || options.requestShipping
                 || options.requestPayerName) {
-            return false;
-        }
-        PaymentMethodData spcMethodData = methodData.get(MethodStrings.SECURE_PAYMENT_CONFIRMATION);
-        assumeNonNull(spcMethodData);
-        if (spcMethodData.securePaymentConfirmation == null) return false;
-
-        // TODO(crbug.com/40231121): Update checks to match desktop browser-side logic.
-        if ((spcMethodData.securePaymentConfirmation.payeeOrigin == null
-                        && spcMethodData.securePaymentConfirmation.payeeName == null)
-                || (spcMethodData.securePaymentConfirmation.payeeName != null
-                        && spcMethodData.securePaymentConfirmation.payeeName.isEmpty())) {
-            return false;
+            return SecurePaymentConfirmationRequestValidationError.UNSUPPORTED_OPTIONS;
         }
 
-        if (spcMethodData.securePaymentConfirmation.payeeOrigin != null) {
-            Origin origin = new Origin(spcMethodData.securePaymentConfirmation.payeeOrigin);
-            if (origin.isOpaque()) return false;
-            if (!"https".equals(origin.getScheme())) return false;
+        PaymentMethodData spcMethodData = rawMethodData[0];
+        assert MethodStrings.SECURE_PAYMENT_CONFIRMATION.equals(spcMethodData.supportedMethod);
+
+        // The SPC data from the renderer must not be null if the feature is enabled.
+        if (spcMethodData.securePaymentConfirmation == null) {
+            return SecurePaymentConfirmationRequestValidationError.SPC_METHOD_MUST_NOT_BE_NULL;
         }
 
-        return true;
+        // Delegate to the native implementation for final validation.
+        return mDelegate.validateSecurePaymentConfirmationRequest(
+                spcMethodData.securePaymentConfirmation,
+                mPaymentRequestSecurityOrigin,
+                LocaleUtils.getDefaultLocaleString());
     }
 
     private void startPaymentAppService() {
@@ -647,8 +716,20 @@ public class PaymentRequestService
         }
 
         PaymentApp invokedPaymentApp = showingPaymentRequest.mInvokedPaymentApp;
-        assert invokedPaymentApp != null;
-        assert invokedPaymentApp.getPaymentAppType() == PaymentAppType.SERVICE_WORKER_APP;
+        if (invokedPaymentApp == null
+                || invokedPaymentApp.getPaymentAppType() != PaymentAppType.SERVICE_WORKER_APP) {
+            return null;
+        }
+
+        // Ensure that this request is for the same origin as the invoked payment app,
+        // to prevent a compromised renderer for one payment app from hijacking the UI of
+        // a different payment app.
+        Origin appOrigin = Origin.create(new GURL(invokedPaymentApp.getIdentifier()));
+        Origin windowOrigin = Origin.create(url);
+        if (!appOrigin.equals(windowOrigin)) {
+            return null;
+        }
+
         assumeNonNull(showingPaymentRequest.mBrowserPaymentRequest);
         return showingPaymentRequest.mBrowserPaymentRequest.openPaymentHandlerWindow(
                 url, invokedPaymentApp.getUkmSourceId());
@@ -660,39 +741,27 @@ public class PaymentRequestService
      * @param debugMessage The debug message shown for web developers.
      * @param reason The reason of the disconnection defined in {@link PaymentErrorReason}.
      */
-    public void disconnectFromClientWithDebugMessage(String debugMessage, int reason) {
+    public void disconnectFromClientWithDebugMessage(
+            String debugMessage, @PaymentErrorReason.EnumType int reason) {
         Log.d(TAG, debugMessage);
         if (mClient != null) {
             // Secure Payment Confirmation must make it indistinguishable to the merchant page as to
-            // whether an error is caused by user aborting or lack of credentials. There are three
-            // exceptions:
-            //
+            // whether an error is caused by user wanting to authenticate in a different way
+            // (without SPC) or the lack of credentials. There are four exceptions:
             //   1. Erroring due to icon download failure; this happens before checking for
             //      credential matching and so is not a privacy leak.
             //   2. Handling the 'opt out' error - this error can be produced by both the matching
             //      and non-matching credential UXs, and so is not a privacy leak.
             //   3. Erroring due to a lack of user activation when it is not allowed.
+            //   4. Erroring due to the user wanting to cancel the entire payment transaction.
             boolean obscureRealError =
                     mSpec != null
                             && mSpec.isSecurePaymentConfirmationRequested()
                             && mRejectShowErrorReason
                                     != AppCreationFailureReason.ICON_DOWNLOAD_FAILED
                             && reason != PaymentErrorReason.USER_OPT_OUT
-                            && !mRejectShowForUserActivation;
-
-            // A new error type `USER_CANCEL` is being experimented with to communicate back to the
-            // the merchant page that the user explicitly does not wish to continue with payment.
-            // This is different from `NOT_ALLOWED_ERROR` which is used for when the user wishes to
-            // proceed with payment but either cannot OR does not want to use the passed-in
-            // credentials to do that.
-            if (obscureRealError
-                    && reason == PaymentErrorReason.USER_CANCEL
-                    && (PaymentFeatureList.isEnabledOrExperimentalFeaturesEnabled(
-                                    PaymentFeatureList.SECURE_PAYMENT_CONFIRMATION_FALLBACK)
-                            || ContentFeatureMap.isEnabled(
-                                    BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_UX_REFRESH))) {
-                obscureRealError = false;
-            }
+                            && !mRejectShowForUserActivation
+                            && reason != PaymentErrorReason.USER_CANCEL;
 
             mClient.onError(
                     obscureRealError ? PaymentErrorReason.NOT_ALLOWED_ERROR : reason,
@@ -944,7 +1013,9 @@ public class PaymentRequestService
             // Show the 'No Matching Payment Credential' dialog to preserve user privacy.
             if (mBrowserPaymentRequest.showNoMatchingPaymentCredential()) {
                 if (sNativeObserverForTest != null) {
-                    sNativeObserverForTest.onErrorDisplayed();
+                    sNativeObserverForTest.onAppListReady(
+                            mBrowserPaymentRequest.getPaymentApps(),
+                            mBrowserPaymentRequest.getPaymentApps().get(0).getTotalForSpc());
                 }
                 return null;
             }
@@ -968,43 +1039,32 @@ public class PaymentRequestService
                 mBrowserPaymentRequest.showOrSkipAppSelector(
                         mIsShowWaitingForUpdatedDetails, mSpec.getRawTotal(), shouldSkip);
         if (showError != null) {
-            return new PaymentNotShownError(showError, PaymentErrorReason.NOT_SUPPORTED);
+            return TextUtils.equals(showError, ErrorStrings.CANNOT_SHOW_IN_BACKGROUND_TAB)
+                    ? new PaymentNotShownError(showError, NotShownReason.BACKGROUND_TAB)
+                    : new PaymentNotShownError(
+                            showError, NotShownReason.NO_SUPPORTED_PAYMENT_METHOD);
         }
 
         if (mIsShowWaitingForUpdatedDetails) return null;
         String error = mBrowserPaymentRequest.onShowCalledAndAppsQueriedAndDetailsFinalized();
         if (error != null) {
-            return new PaymentNotShownError(error, PaymentErrorReason.NOT_SUPPORTED);
+            return new PaymentNotShownError(error, NotShownReason.NO_SUPPORTED_PAYMENT_METHOD);
         }
 
         return null;
     }
 
     private boolean shouldShowSecurePaymentConfirmationFallback() {
-        if (!(PaymentFeatureList.isEnabledOrExperimentalFeaturesEnabled(
-                        PaymentFeatureList.SECURE_PAYMENT_CONFIRMATION_FALLBACK)
-                || ContentFeatureMap.isEnabled(
-                        BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_UX_REFRESH))) {
-            return false;
-        }
         assert mSpec.isSecurePaymentConfirmationRequested();
         assert mBrowserPaymentRequest != null;
         assert mBrowserPaymentRequest.getSelectedPaymentApp() != null;
         return !mBrowserPaymentRequest.getSelectedPaymentApp().hasEnrolledInstrument();
     }
 
-    private void onShowFailed(String error) {
-        onShowFailed(error, PaymentErrorReason.USER_CANCEL);
-    }
-
     private void onShowFailed(PaymentNotShownError error) {
-        onShowFailed(error.getErrorMessage(), error.getPaymentErrorReason());
-    }
-
-    // paymentErrorReason is defined in PaymentErrorReason.
-    private void onShowFailed(String error, int paymentErrorReason) {
-        mJourneyLogger.setNotShown();
-        disconnectFromClientWithDebugMessage(error, paymentErrorReason);
+        mJourneyLogger.setNotShown(error.getNotShownReason());
+        disconnectFromClientWithDebugMessage(
+                error.getErrorMessage(), error.getPaymentErrorReason());
         if (sObserverForTest != null) sObserverForTest.onPaymentRequestServiceShowFailed();
     }
 
@@ -1022,12 +1082,10 @@ public class PaymentRequestService
             // cards, but the merchant does not support them either. The payment request must be
             // rejected.
             String debugMessage;
-            int paymentErrorReason;
             if (mDelegate.isOffTheRecord()) {
                 // If the user is in the OffTheRecord mode, hide the absence of their payment
                 // methods from the merchant site.
                 debugMessage = ErrorStrings.USER_CANCELLED;
-                paymentErrorReason = PaymentErrorReason.USER_CANCEL;
             } else {
                 if (sNativeObserverForTest != null) {
                     sNativeObserverForTest.onNotSupportedError();
@@ -1043,9 +1101,11 @@ public class PaymentRequestService
                                 + (TextUtils.isEmpty(mRejectShowErrorMessage)
                                         ? ""
                                         : " " + mRejectShowErrorMessage);
-                paymentErrorReason = PaymentErrorReason.NOT_SUPPORTED;
             }
-            return new PaymentNotShownError(debugMessage, paymentErrorReason);
+            return new PaymentNotShownError(
+                    debugMessage,
+                    NotShownReason.NO_SUPPORTED_PAYMENT_METHOD,
+                    mDelegate.isOffTheRecord());
         }
         return null;
     }
@@ -1257,20 +1317,23 @@ public class PaymentRequestService
             // The renderer can create multiple instances of PaymentRequest and call show() on each
             // one. Only the first one will be shown. This also prevents multiple tabs and windows
             // from showing PaymentRequest UI at the same time.
-            onShowFailed(ErrorStrings.ANOTHER_UI_SHOWING, PaymentErrorReason.ALREADY_SHOWING);
+            onShowFailed(
+                    new PaymentNotShownError(
+                            ErrorStrings.ANOTHER_UI_SHOWING, NotShownReason.ALREADY_SHOWING));
             return;
         }
+        PaymentRequestWebContentsData paymentRequestWebContentsData =
+                PaymentRequestWebContentsData.from(mWebContents);
+        assumeNonNull(paymentRequestWebContentsData);
         if (!hadUserActivation) {
-            PaymentRequestWebContentsData paymentRequestWebContentsData =
-                    PaymentRequestWebContentsData.from(mWebContents);
-            assumeNonNull(paymentRequestWebContentsData);
             if (paymentRequestWebContentsData.hadActivationlessShow()) {
                 // Reject the call to show(), because only one activationless show is allowed per
                 // page.
                 mRejectShowForUserActivation = true;
                 onShowFailed(
-                        ErrorStrings.CANNOT_SHOW_WITHOUT_USER_ACTIVATION,
-                        PaymentErrorReason.USER_ACTIVATION_REQUIRED);
+                        new PaymentNotShownError(
+                                ErrorStrings.CANNOT_SHOW_WITHOUT_USER_ACTIVATION,
+                                NotShownReason.USER_ACTIVATION_REQUIRED));
                 return;
             }
             mJourneyLogger.setActivationlessShow();
@@ -1404,7 +1467,7 @@ public class PaymentRequestService
             // show()'s PaymentDetailsUpdate promise.
             String error = continueShowWithUpdatedDetails(details);
             if (error != null) {
-                onShowFailed(error);
+                onShowFailed(new PaymentNotShownError(error, NotShownReason.USER_CANCEL));
                 return;
             }
             return;
@@ -1533,6 +1596,7 @@ public class PaymentRequestService
         if (sNativeObserverForTest != null) {
             sNativeObserverForTest.onCanMakePaymentCalled();
         }
+        mJourneyLogger.setCanMakePaymentCalled();
 
         if (mIsFinishedQueryingPaymentApps) {
             respondCanMakePaymentQuery();
@@ -1547,6 +1611,7 @@ public class PaymentRequestService
         if (sNativeObserverForTest != null) {
             sNativeObserverForTest.onHasEnrolledInstrumentCalled();
         }
+        mJourneyLogger.setHasEnrolledInstrumentCalled();
 
         if (mIsFinishedQueryingPaymentApps) {
             respondHasEnrolledInstrumentQuery();
@@ -1923,17 +1988,59 @@ public class PaymentRequestService
         }
     }
 
-    // Implements PaymentApp.AbortCallback:
+    // Implements PaymentApp.InstrumentDetailsCallback:
     @Override
-    public void onInstrumentDetailsError(String errorMessage) {
+    public void onInstrumentDetailsError(
+            @PaymentEventResponseType.EnumType int error, String errorMessage) {
         mInvokedPaymentApp = null;
         BrowserGlobalPaymentFlowManager.onInvokedPaymentAppStopped(this);
         if (sNativeObserverForTest != null) sNativeObserverForTest.onErrorDisplayed();
         if (mBrowserPaymentRequest == null) return;
         if (mBrowserPaymentRequest.hasSkippedAppSelector()) {
             assert !TextUtils.isEmpty(errorMessage);
-            mJourneyLogger.setAborted(AbortReason.ABORTED_BY_USER);
-            disconnectFromClientWithDebugMessage(errorMessage, PaymentErrorReason.USER_CANCEL);
+            int reason = PaymentErrorReason.USER_CANCEL;
+            // LINT.IfChange(PaymentEventResponseTypeToErrorReason)
+            switch (error) {
+                // User cancel
+                case PaymentEventResponseType.PAYMENT_EVENT_REJECT:
+                case PaymentEventResponseType.PAYMENT_HANDLER_WINDOW_CLOSING:
+                    mJourneyLogger.setAborted(AbortReason.ABORTED_BY_USER);
+                    reason = PaymentErrorReason.USER_CANCEL;
+                    break;
+                // App failures
+                case PaymentEventResponseType.PAYMENT_EVENT_INTERNAL_ERROR:
+                case PaymentEventResponseType.PAYMENT_EVENT_BROWSER_ERROR:
+                case PaymentEventResponseType.PAYMENT_EVENT_NO_RESPONSE:
+                case PaymentEventResponseType.PAYMENT_EVENT_SERVICE_WORKER_ERROR:
+                case PaymentEventResponseType.PAYMENT_EVENT_TIMEOUT:
+                case PaymentEventResponseType.PAYMENT_HANDLER_ACTIVITY_DIED:
+                case PaymentEventResponseType.PAYMENT_HANDLER_FAIL_TO_LOAD_MAIN_FRAME:
+                case PaymentEventResponseType.PAYMENT_HANDLER_INSTALL_FAILED:
+                // User data validation failures
+                case PaymentEventResponseType.PAYER_NAME_EMPTY:
+                case PaymentEventResponseType.PAYER_EMAIL_EMPTY:
+                case PaymentEventResponseType.PAYER_PHONE_EMPTY:
+                case PaymentEventResponseType.SHIPPING_ADDRESS_INVALID:
+                case PaymentEventResponseType.SHIPPING_OPTION_EMPTY:
+                case PaymentEventResponseType.PAYMENT_DETAILS_ABSENT:
+                case PaymentEventResponseType.PAYMENT_DETAILS_NOT_OBJECT:
+                case PaymentEventResponseType.PAYMENT_DETAILS_STRINGIFY_ERROR:
+                case PaymentEventResponseType.PAYMENT_METHOD_NAME_EMPTY:
+                    mJourneyLogger.setAborted(AbortReason.INSTRUMENT_DETAILS_ERROR);
+                    reason = PaymentErrorReason.PAYMENT_APP_ERROR;
+                    break;
+                // Violations
+                case PaymentEventResponseType.PAYMENT_HANDLER_INSECURE_NAVIGATION:
+                    mJourneyLogger.setAborted(AbortReason.INSTRUMENT_DETAILS_ERROR);
+                    reason = PaymentErrorReason.NOT_ALLOWED_ERROR;
+                    break;
+                default:
+                    mJourneyLogger.setAborted(AbortReason.INSTRUMENT_DETAILS_ERROR);
+                    reason = PaymentErrorReason.UNKNOWN;
+                    break;
+            }
+            // LINT.ThenChange(//components/payments/content/payment_event_response_util.cc:PaymentEventResponseTypeToErrorReason)
+            disconnectFromClientWithDebugMessage(errorMessage, reason);
         } else {
             mBrowserPaymentRequest.showAppSelectorAfterPaymentAppInvokeFailed();
         }

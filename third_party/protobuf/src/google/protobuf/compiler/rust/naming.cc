@@ -156,7 +156,7 @@ std::string RsTypePath(Context& ctx, const FieldDescriptor& field) {
 }
 
 std::string RsTypePath(Context& ctx, const Descriptor& message) {
-  return absl::StrCat(RustModule(ctx, message), RsSafeName(message.name()));
+  return absl::StrCat(RustModule(ctx, message), MessageRsName(message));
 }
 
 std::string RsTypePath(Context& ctx, const EnumDescriptor& descriptor) {
@@ -206,14 +206,17 @@ static std::string RustModuleForContainingType(
     parent = parent->containing_type();
   }
 
-  // Reverse the vector to get submodules in outer-to-inner order).
+  // Reverse the vector to get submodules in outer-to-inner order.
   std::reverse(modules.begin(), modules.end());
 
-  // If there are any modules at all, push an empty string on the end so that
-  // we get the trailing ::
-  if (!modules.empty()) {
-    modules.push_back("");
-  }
+  // Every type is defined inside its file's mod. References becomes the
+  // canonical `super::<file_mod>::<type_mod>` path instead of relying on the
+  // crate-root re-export, which will be disabled soon.
+  modules.insert(modules.begin(), RustModuleName(file));
+
+  // Push an empty string on the end so that we get the trailing :: to connect
+  // to the type mod name.
+  modules.push_back("");
 
   std::string crate_relative = absl::StrJoin(modules, "::");
 
@@ -241,13 +244,36 @@ std::string RustModule(Context& ctx, const OneofDescriptor& oneof) {
                                      *oneof.file());
 }
 
-std::string RustInternalModuleName(const FileDescriptor& file) {
-  return RsSafeName(
-      absl::StrReplaceAll(StripProto(file.name()), {
-                                                       {"_", "__"},
-                                                       {"/", "_s"},
-                                                       {"-", "__"},
-                                                   }));
+std::string RustModuleName(const FileDescriptor& file) {
+  // Derive a readable and (mostly) unique Rust module name from the full
+  // proto file path, e.g. `foo/bar/baz.proto` becomes `foo_bar_baz_proto`.
+  absl::string_view name = file.name();
+  absl::string_view prefix = "pb_";
+
+  std::string result;
+  result.reserve(name.size() + prefix.size());
+
+  // Rust identifiers must start with a letter or underscore. If the path begins
+  // with anything else (e.g. a digit), prepend `pb_` so the result is valid.
+  if (name.empty() || !absl::ascii_isalpha(name[0])) {
+    result += prefix;
+  }
+
+  for (char c : name) {
+    // Common path/file separators (`/`, `-`, `.`, and `_`) all collapse to a
+    // single underscore for better readability.
+    if (c == '/' || c == '-' || c == '.' || c == '_') {
+      result += '_';
+    } else if (absl::ascii_isalnum(c)) {
+      result += c;
+    } else {
+      // Escape any other characters that aren't valid in Rust identifiers
+      // by substituting them with an underscore followed by their hex value
+      // and another underscore.
+      absl::StrAppendFormat(&result, "_%02x_", static_cast<unsigned char>(c));
+    }
+  }
+  return RsSafeName(result);
 }
 
 std::string FieldInfoComment(Context& ctx, const FieldDescriptor& field) {
@@ -301,8 +327,7 @@ std::string FieldNameWithCollisionAvoidance(const FieldDescriptor& field) {
 
 std::string RsSafeName(absl::string_view name) {
   if (!IsLegalRawIdentifierName(name)) {
-    return absl::StrCat(name,
-                        "__mangled_because_ident_isnt_a_legal_raw_identifier");
+    return absl::StrCat(name, "_");
   }
   if (IsRustKeyword(name)) {
     return absl::StrCat("r#", name);
@@ -310,8 +335,64 @@ std::string RsSafeName(absl::string_view name) {
   return std::string(name);
 }
 
+namespace {
+
+bool AnyChildMessageNamed(const FileDescriptor* scope, absl::string_view name) {
+  for (int i = 0; i < scope->message_type_count(); ++i) {
+    if (scope->message_type(i)->name() == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AnyChildMessageNamed(const Descriptor* scope, absl::string_view name) {
+  for (int i = 0; i < scope->nested_type_count(); ++i) {
+    if (scope->nested_type(i)->name() == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <typename Desc>
+bool MustMangleName(const Desc& desc) {
+  // If a name ends with 'View', we check if there is a message whose name
+  // matches the name without the 'View' suffix. If so, we will append an extra
+  // '_' character on the end of the type that ended with 'View'. The reason we
+  // special case mangle this is to avoid breakages from the View breaking.
+  // https://google.aip.dev/157#view-enumeration
+  if (!absl::EndsWith(desc.name(), "View")) {
+    return false;
+  }
+  absl::string_view name_without_view_suffix =
+      absl::StripSuffix(desc.name(), "View");
+  return desc.containing_type() != nullptr
+             ? AnyChildMessageNamed(desc.containing_type(),
+                                    name_without_view_suffix)
+             : AnyChildMessageNamed(desc.file(), name_without_view_suffix);
+}
+
+}  // namespace
+
+std::string MessageRsName(const Descriptor& desc) {
+  std::string name = RsSafeName(desc.name());
+  if (MustMangleName(desc)) {
+    absl::StrAppend(&name, "_");
+  }
+  return name;
+}
+
 std::string EnumRsName(const EnumDescriptor& desc) {
-  return RsSafeName(SnakeToUpperCamelCase(desc.name()));
+  std::string name = RsSafeName(SnakeToUpperCamelCase(desc.name()));
+  if (MustMangleName(desc)) {
+    absl::StrAppend(&name, "_");
+  }
+  return name;
+}
+
+std::string ExtensionRsName(const FieldDescriptor& extension) {
+  return absl::AsciiStrToUpper(extension.name());
 }
 
 std::string EnumValueRsName(const EnumValueDescriptor& value) {
@@ -323,7 +404,8 @@ std::string EnumValueRsName(const MultiCasePrefixStripper& stripper,
                             absl::string_view value_name) {
   // Enum values may have a prefix of the name of the enum stripped from the
   // value names in the gencode. This prefix is flexible:
-  // - It can be the original enum name, the name as UpperCamel, or snake_case.
+  // - It can be the original enum name, the name as UpperCamel, or
+  // snake_case.
   // - The stripped prefix may also end in an underscore.
   auto stripped = stripper.StripPrefix(value_name);
 
@@ -437,6 +519,13 @@ absl::string_view MultiCasePrefixStripper::StripPrefix(
     return start_name;
   }
   return name;
+}
+
+std::string DescriptorInfoName(const FileDescriptor& file) {
+  std::string name =
+      absl::StrReplaceAll(StripProto(file.name()), {{"/", "_"}, {"-", "_"}});
+  absl::AsciiStrToUpper(&name);
+  return absl::StrCat(name, "_DESCRIPTOR_INFO");
 }
 
 }  // namespace rust

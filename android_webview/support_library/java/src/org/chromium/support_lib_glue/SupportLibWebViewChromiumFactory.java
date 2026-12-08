@@ -6,44 +6,58 @@ package org.chromium.support_lib_glue;
 
 import android.content.Context;
 import android.net.Uri;
+import android.system.ErrnoException;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
 import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.webview.chromium.CallbackConverter;
 import com.android.webview.chromium.ProfileStore;
 import com.android.webview.chromium.SharedStatics;
 import com.android.webview.chromium.SharedTracingControllerAdapter;
 import com.android.webview.chromium.WebViewChromiumAwInit;
-import com.android.webview.chromium.WebViewChromiumAwInit.CallSite;
-import com.android.webview.chromium.WebViewChromiumAwInit.WebViewStartUpDiagnostics;
 import com.android.webview.chromium.WebkitToSharedGlueConverter;
 
-import org.chromium.android_webview.AwProxyController;
 import org.chromium.android_webview.AwServiceWorkerController;
 import org.chromium.android_webview.AwTracingController;
+import org.chromium.android_webview.AwWebContent;
+import org.chromium.android_webview.StartupCallSite;
+import org.chromium.android_webview.StartupDiagnostics;
+import org.chromium.android_webview.StartupTasksRunner;
+import org.chromium.android_webview.common.AwFeatures;
+import org.chromium.android_webview.common.WebViewCachedFlags;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.content_public.browser.SharedArrayBuffer;
 import org.chromium.support_lib_boundary.StaticsBoundaryInterface;
 import org.chromium.support_lib_boundary.WebViewProviderFactoryBoundaryInterface;
 import org.chromium.support_lib_boundary.WebViewStartUpCallbackBoundaryInterface;
 import org.chromium.support_lib_boundary.WebViewStartUpConfigBoundaryInterface;
 import org.chromium.support_lib_boundary.util.BoundaryInterfaceReflectionUtil;
 import org.chromium.support_lib_boundary.util.Features;
+import org.chromium.support_lib_boundary.web.WebContentConfig;
+import org.chromium.support_lib_boundary.web.WebProviderFactoryBoundaryInterface;
+import org.chromium.support_lib_boundary.web.WebSurfaceEvent;
+import org.chromium.support_lib_boundary.web.util.WebFeatures;
+import org.chromium.support_lib_glue.WebApiCallLogger.WebApiCall;
+import org.chromium.support_lib_glue.WebApiCallLogger.WebComposeApiCall;
 
 import java.lang.reflect.InvocationHandler;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Support library glue version of WebViewChromiumFactoryProvider. */
-public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryBoundaryInterface {
+public class SupportLibWebViewChromiumFactory
+        implements WebViewProviderFactoryBoundaryInterface, WebProviderFactoryBoundaryInterface {
     // SupportLibWebkitToCompatConverterAdapter
     private final InvocationHandler mCompatConverterAdapter;
     private final WebViewChromiumAwInit mAwInit;
@@ -100,16 +114,17 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
                 Features.WEB_MESSAGE_ARRAY_BUFFER,
                 Features.IMAGE_DRAG_DROP,
                 Features.USER_AGENT_METADATA,
+                Features.USER_AGENT_METADATA_FORM_FACTORS,
                 Features.MULTI_PROFILE,
-                Features.ATTRIBUTION_BEHAVIOR,
                 Features.WEBVIEW_MEDIA_INTEGRITY_API_STATUS,
                 Features.MUTE_AUDIO,
                 Features.WEB_AUTHENTICATION,
                 Features.SPECULATIVE_LOADING,
                 Features.BACK_FORWARD_CACHE,
                 Features.PREFETCH_WITH_URL,
-                Features.PREFETCH_CACHE + Features.DEV_SUFFIX,
-                Features.SET_MAX_PRERENDERS + Features.DEV_SUFFIX,
+                Features.PREFETCH_WITH_CALLBACK_RESULT_V1,
+                Features.PREFETCH_CACHE,
+                Features.SET_MAX_PRERENDERS,
                 Features.DEFAULT_TRAFFICSTATS_TAGGING,
                 Features.ASYNC_WEBVIEW_STARTUP,
                 Features.PRERENDER_WITH_URL,
@@ -126,10 +141,9 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
                 Features.BACK_FORWARD_CACHE_SETTINGS,
                 Features.PRECONNECT,
                 Features.HYPERLINK_CONTEXT_MENU_ITEMS + Features.DEV_SUFFIX,
-                Features.ASYNC_WEBVIEW_STARTUP_ASYNC_STARTUP_LOCATIONS + Features.DEV_SUFFIX,
+                Features.ASYNC_WEBVIEW_STARTUP_ASYNC_STARTUP_LOCATIONS,
                 Features.CUSTOM_REQUEST_HEADERS,
-                Features.RENDERER_LIBRARY_PREFETCH_MODE + Features.DEV_SUFFIX,
-                Features.ASYNC_WEBVIEW_STARTUP_V2 + Features.DEV_SUFFIX,
+                Features.ASYNC_WEBVIEW_STARTUP_V2,
                 Features.WEB_VIEW_NAVIGATION_LISTENER_V1,
                 Features.ADD_QUIC_HINTS_V1,
                 Features.ON_NAVIGATION_COMPLETED_NON_COMMITTED,
@@ -141,10 +155,53 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
                 Features.JS_INJECTION_IN_FRAME_AND_WORLD,
                 Features.NAVIGATION_GET_WEB_RESOURCE_ERROR,
                 Features.BACK_FORWARD_CACHE_SETTINGS_V4,
+                Features.WEBVIEW_NAVIGATE_V1,
+                Features.DOWNLOAD_FAVICONS_ENABLED,
+                Features.HTTP_CACHE_MANAGER,
+                Features.WEB_VIEW_NAVIGATION_LISTENER_NAVIGATION_VISIBLE,
+                Features.NAVIGATION_GET_RESPONSE_HEADERS,
+                WebFeatures.WEB_CONTENT,
+                Features.WEBVIEW_NAVIGATE_DRAIN_PREFETCH,
+                Features.NAVIGATION_GET_NAVIGATION_START_UPTIME_MILLIS,
+                Features.WEB_MESSAGE_SHARED_ARRAY_BUFFER,
+                WebFeatures.WEB_SURFACE,
+                Features.ADD_QUIC_HINTS_WILDCARDS,
+                Features.THEME_COLOR_CALLBACK + Features.DEV_SUFFIX,
+                Features.NAVIGATION_LISTENER_NAVIGATION_STATE,
+                Features.HEADER_INTERCEPTOR + Features.DEV_SUFFIX,
+                Features.GOOGLE_ACCOUNTS_CALLBACK,
+                Features.PROFILE_SELECTED_SITE_ISOLATION_V1,
+                Features.WEBVIEW_NAVIGATE_REFERRER,
                 // Add new features above. New features must include `+ Features.DEV_SUFFIX`
-                // when they're initially added (this can be removed in a future CL). The final
-                // feature should have a trailing comma for cleaner diffs.
+                // when they're initially added (this can be removed in a future CL). The one
+                // exception is when adding a new method to an interface that extends from
+                // FeatureFlagHolderBoundaryInterface - these may be added without the suffix.
+                // For more information, see:
+                // https://android.googlesource.com/platform/frameworks/support/+/androidx-main/webkit/webkit/CONTRIBUTING.md#feature-checking-callback-interfaces
+                //
+                // The final feature should have a trailing comma for cleaner diffs.
             };
+
+    // ENQUEUE_PRECONNECT schedules a preconnect task to run asynchronously once native Chromium
+    // startup completes. To invoke enqueuePreconnect(), an app must first obtain a Profile via
+    // ProfileStore. If WEBVIEW_PROFILE_STORE_NOT_TRIGGER_STARTUP is disabled, accessing the
+    // ProfileStore or Profile synchronously triggers Chromium startup. In that case,
+    // enqueuePreconnect() would be redundant as native init has already occurred. Thus, its
+    // availability is conditioned on the Lazy Profile flag.
+    private static final Map<String, String> sWebViewSupportedFeaturesWithCachedFlagConditions =
+            Map.of(
+                    Features.ENQUEUE_PRECONNECT,
+                    AwFeatures.WEBVIEW_PROFILE_STORE_NOT_TRIGGER_STARTUP,
+                    Features.CROSS_ORIGIN_ISOLATED_ALLOW_LIST,
+                    AwFeatures.WEBVIEW_CROSS_ORIGIN_ALLOWLIST_API);
+
+    // mAwInit.getLazyInitLock() guards access to fields that are lazily initialized.
+    // This lock is shared across WebViewChromiumAwInit, WebViewChromiumFactoryProvider,
+    // and SupportLibWebViewChromiumFactory. Sharing a single global lock instead of using
+    // local locks (e.g. synchronized(this)) prevents lock inversion deadlocks when lazy
+    // initializations cross the boundaries of these glue layers
+    @GuardedBy("mAwInit.getLazyInitLock()")
+    private String[] mSupportedFeaturesCache;
 
     // These values are persisted to logs. Entries should not be renumbered and
     // numeric values should never be reused.
@@ -245,8 +302,6 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         ApiCall.GET_PROFILE_SERVICE_WORKER_CONTROLLER,
         ApiCall.SET_WEBVIEW_PROFILE,
         ApiCall.GET_WEBVIEW_PROFILE,
-        ApiCall.SET_ATTRIBUTION_BEHAVIOR,
-        ApiCall.GET_ATTRIBUTION_BEHAVIOR,
         ApiCall.GET_WEBVIEW_MEDIA_INTEGRITY_API_DEFAULT_STATUS,
         ApiCall.GET_WEBVIEW_MEDIA_INTEGRITY_API_OVERRIDE_RULES,
         ApiCall.SET_WEBVIEW_MEDIA_INTEGRITY_API_STATUS,
@@ -333,6 +388,57 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         ApiCall.SET_PREFETCH_TTL_SECONDS,
         ApiCall.BACK_FORWARD_CACHE_SETTINGS_GET_KEEP_FORWARD_ENTRIES,
         ApiCall.BACK_FORWARD_CACHE_SETTINGS_SET_KEEP_FORWARD_ENTRIES,
+        ApiCall.GET_MAX_PRERENDERS,
+        ApiCall.CLEAR_MAX_PREFETCHES,
+        ApiCall.CLEAR_PREFETCH_TTL,
+        ApiCall.NAVIGATE,
+        ApiCall.SET_DOWNLOAD_FAVICONS_ENABLED,
+        ApiCall.GET_DOWNLOAD_FAVICONS_ENABLED,
+        ApiCall.GET_HTTP_CACHE,
+        ApiCall.HTTP_CACHE_GET_DEFAULT_QUOTA_BYTES,
+        ApiCall.HTTP_CACHE_IS_USING_DEFAULT_QUOTA,
+        ApiCall.HTTP_CACHE_USE_DEFAULT_QUOTA,
+        ApiCall.HTTP_CACHE_GET_QUOTA_BYTES,
+        ApiCall.HTTP_CACHE_SET_QUOTA_BYTES,
+        ApiCall.ENQUEUE_PRECONNECT,
+        ApiCall.SET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST,
+        ApiCall.GET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST,
+        ApiCall.NAVIGATION_GET_RESPONSE_HEADERS,
+        ApiCall.NAVIGATION_GET_NAVIGATION_START_UPTIME_MILLIS,
+        ApiCall.CREATE_SHARED_ARRAY_BUFFER,
+        ApiCall.WEB_MESSAGE_PAYLOAD_GET_AS_SHARED_ARRAY_BUFFER,
+        ApiCall.REDIRECT_PARAMETERS_GET_RESPONSE_HEADERS,
+        ApiCall.REDIRECT_PARAMETERS_GET_STATUS_CODE,
+        ApiCall.NAVIGATION_STATE_GET_URL,
+        ApiCall.NAVIGATION_STATE_WAS_INITIATED_BY_PAGE,
+        ApiCall.NAVIGATION_STATE_IS_SAME_DOCUMENT,
+        ApiCall.NAVIGATION_STATE_IS_RELOAD,
+        ApiCall.NAVIGATION_STATE_IS_HISTORY,
+        ApiCall.NAVIGATION_STATE_IS_RESTORE,
+        ApiCall.NAVIGATION_STATE_IS_BACK,
+        ApiCall.NAVIGATION_STATE_IS_FORWARD,
+        ApiCall.NAVIGATION_STATE_DID_COMMIT,
+        ApiCall.NAVIGATION_STATE_DID_COMMIT_ERROR_PAGE,
+        ApiCall.NAVIGATION_STATE_GET_STATUS_CODE,
+        ApiCall.NAVIGATION_STATE_GET_NAVIGATION_START_UPTIME_MILLIS,
+        ApiCall.NAVIGATION_STATE_GET_PAGE_STATE,
+        ApiCall.NAVIGATION_STATE_GET_WEB_RESOURCE_ERROR,
+        ApiCall.NAVIGATION_STATE_GET_RESPONSE_HEADERS,
+        ApiCall.NAVIGATION_STATE_GET_NAVIGATION,
+        ApiCall.PAGE_STATE_GET_URL,
+        ApiCall.PAGE_STATE_GET_PAGE,
+        ApiCall.NAVIGATION_SNAPSHOT_STATE,
+        ApiCall.PAGE_SNAPSHOT_STATE,
+        ApiCall.PROFILE_ADD_HEADER_INTERCEPTOR,
+        ApiCall.WEBVIEW_ADD_HEADER_INTERCEPTOR,
+        ApiCall.SET_GOOGLE_ACCOUNTS_CALLBACK,
+        ApiCall.CLEAR_GOOGLE_ACCOUNTS_CALLBACK,
+        ApiCall.GOOGLE_ACCOUNTS_EVENT_GET_ACTION_TYPE,
+        ApiCall.GOOGLE_ACCOUNTS_EVENT_GET_CONTINUE_URL,
+        ApiCall.GOOGLE_ACCOUNTS_EVENT_IS_OUTERMOST_MAIN_FRAME,
+        ApiCall.GOOGLE_ACCOUNTS_EVENT_IS_NAVIGATION_REQUEST,
+        ApiCall.CONFIGURE_ISOLATED_SITES,
+        ApiCall.CAN_CONFIGURE_ISOLATED_SITES,
         // Add new constants above. The final constant should have a trailing comma for cleaner
         // diffs.
         ApiCall.COUNT, // Added to suppress WrongConstant in #recordApiCall
@@ -431,11 +537,10 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         int GET_PROFILE_WEB_STORAGE = 90;
         int GET_PROFILE_GEO_LOCATION_PERMISSIONS = 91;
         int GET_PROFILE_SERVICE_WORKER_CONTROLLER = 92;
-
         int SET_WEBVIEW_PROFILE = 93;
         int GET_WEBVIEW_PROFILE = 94;
-        int SET_ATTRIBUTION_BEHAVIOR = 95;
-        int GET_ATTRIBUTION_BEHAVIOR = 96;
+        @Deprecated int SET_ATTRIBUTION_BEHAVIOR = 95;
+        @Deprecated int GET_ATTRIBUTION_BEHAVIOR = 96;
         int GET_WEBVIEW_MEDIA_INTEGRITY_API_DEFAULT_STATUS = 97;
         int GET_WEBVIEW_MEDIA_INTEGRITY_API_OVERRIDE_RULES = 98;
         int SET_WEBVIEW_MEDIA_INTEGRITY_API_STATUS = 99;
@@ -505,8 +610,8 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         @Deprecated int PAGE_IS_PRERENDERING = 161;
         int ADD_ORIGIN_MATCHED_HEADER = 162;
         int GET_ORIGIN_MATCHED_HEADERS = 163;
-        int SET_RENDERER_LIBRARY_PREFETCH_MODE = 164;
-        int GET_RENDERER_LIBRARY_PREFETCH_MODE = 165;
+        @Deprecated int SET_RENDERER_LIBRARY_PREFETCH_MODE = 164;
+        @Deprecated int GET_RENDERER_LIBRARY_PREFETCH_MODE = 165;
         int BACK_FORWARD_CACHE_SETTINGS_SET_TIMEOUT_IN_SECONDS = 166;
         int BACK_FORWARD_CACHE_SETTINGS_SET_MAX_PAGES_IN_CACHE = 167;
         int ADD_NAVIGATION_LISTENER = 168;
@@ -525,8 +630,70 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         int SET_PREFETCH_TTL_SECONDS = 181;
         int BACK_FORWARD_CACHE_SETTINGS_GET_KEEP_FORWARD_ENTRIES = 182;
         int BACK_FORWARD_CACHE_SETTINGS_SET_KEEP_FORWARD_ENTRIES = 183;
+        @Deprecated int SET_IGNORE_DUPLICATE_NAV_ENABLED = 184;
+        @Deprecated int GET_IGNORE_DUPLICATE_NAV_ENABLED = 185;
+        @Deprecated int SET_IGNORE_DUPLICATE_NAV_THRESHOLD_MS = 186;
+        @Deprecated int GET_IGNORE_DUPLICATE_NAV_THRESHOLD_MS = 187;
+        int GET_MAX_PRERENDERS = 188;
+        int GET_MAX_PREFETCHES = 189;
+        int GET_PREFETCH_TTL_SECONDS = 190;
+        int CLEAR_MAX_PREFETCHES = 191;
+        int CLEAR_PREFETCH_TTL = 192;
+        int CLEAR_MAX_PRERENDERS = 193;
+        int NAVIGATE = 194;
+        int SET_DOWNLOAD_FAVICONS_ENABLED = 195;
+        int GET_DOWNLOAD_FAVICONS_ENABLED = 196;
+        int GET_HTTP_CACHE = 197;
+        int HTTP_CACHE_GET_DEFAULT_QUOTA_BYTES = 198;
+        int HTTP_CACHE_IS_USING_DEFAULT_QUOTA = 199;
+        int HTTP_CACHE_USE_DEFAULT_QUOTA = 200;
+        int HTTP_CACHE_GET_QUOTA_BYTES = 201;
+        int HTTP_CACHE_SET_QUOTA_BYTES = 202;
+        int ENQUEUE_PRECONNECT = 203;
+        int SET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST = 204;
+        int GET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST = 205;
+        int NAVIGATION_GET_RESPONSE_HEADERS = 206;
+        // Moved to WebApiCallLogger.WebApiCall.BUILD_WEB_CONTENT.
+        @Deprecated int BUILD_WEB_CONTENT = 207;
+        int NAVIGATION_GET_NAVIGATION_START_UPTIME_MILLIS = 208;
+        int CREATE_SHARED_ARRAY_BUFFER = 209;
+        int WEB_MESSAGE_PAYLOAD_GET_AS_SHARED_ARRAY_BUFFER = 210;
+        // Moved to WebApiCallLogger.WebComposeApiCall.CREATE_WEB_SURFACE.
+        @Deprecated int CREATE_WEB_SURFACE = 211;
+        int REDIRECT_PARAMETERS_GET_RESPONSE_HEADERS = 212;
+        int REDIRECT_PARAMETERS_GET_STATUS_CODE = 213;
+        int NAVIGATION_STATE_GET_URL = 214;
+        int NAVIGATION_STATE_WAS_INITIATED_BY_PAGE = 215;
+        int NAVIGATION_STATE_IS_SAME_DOCUMENT = 216;
+        int NAVIGATION_STATE_IS_RELOAD = 217;
+        int NAVIGATION_STATE_IS_HISTORY = 218;
+        int NAVIGATION_STATE_IS_RESTORE = 219;
+        int NAVIGATION_STATE_IS_BACK = 220;
+        int NAVIGATION_STATE_IS_FORWARD = 221;
+        int NAVIGATION_STATE_DID_COMMIT = 222;
+        int NAVIGATION_STATE_DID_COMMIT_ERROR_PAGE = 223;
+        int NAVIGATION_STATE_GET_STATUS_CODE = 224;
+        int NAVIGATION_STATE_GET_NAVIGATION_START_UPTIME_MILLIS = 225;
+        int NAVIGATION_STATE_GET_PAGE_STATE = 226;
+        int NAVIGATION_STATE_GET_WEB_RESOURCE_ERROR = 227;
+        int NAVIGATION_STATE_GET_RESPONSE_HEADERS = 228;
+        int NAVIGATION_STATE_GET_NAVIGATION = 229;
+        int PAGE_STATE_GET_URL = 230;
+        int PAGE_STATE_GET_PAGE = 231;
+        int NAVIGATION_SNAPSHOT_STATE = 232;
+        int PAGE_SNAPSHOT_STATE = 233;
+        int PROFILE_ADD_HEADER_INTERCEPTOR = 234;
+        int WEBVIEW_ADD_HEADER_INTERCEPTOR = 235;
+        int SET_GOOGLE_ACCOUNTS_CALLBACK = 236;
+        int CLEAR_GOOGLE_ACCOUNTS_CALLBACK = 237;
+        int GOOGLE_ACCOUNTS_EVENT_GET_ACTION_TYPE = 238;
+        int GOOGLE_ACCOUNTS_EVENT_GET_CONTINUE_URL = 239;
+        int GOOGLE_ACCOUNTS_EVENT_IS_OUTERMOST_MAIN_FRAME = 240;
+        int GOOGLE_ACCOUNTS_EVENT_IS_NAVIGATION_REQUEST = 241;
+        int CONFIGURE_ISOLATED_SITES = 242;
+        int CAN_CONFIGURE_ISOLATED_SITES = 243;
         // Remember to update AndroidXWebkitApiCall in enums.xml when adding new values here
-        int COUNT = 184;
+        int COUNT = 244;
     }
 
     // LINT.ThenChange(/tools/metrics/histograms/metadata/android/enums.xml:AndroidXWebkitApiCall)
@@ -569,6 +736,31 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
             recordApiCall(ApiCall.GET_WEBVIEW_BUILDER);
             return BoundaryInterfaceReflectionUtil.createInvocationHandlerFor(
                     new SupportLibWebViewBuilderAdapter());
+        }
+    }
+
+    @Override
+    public /* WebContentBoundaryInterface */ InvocationHandler buildWebContent(
+            Consumer<BiConsumer<@WebContentConfig Integer, Object>> buildConfig) {
+        try (TraceEvent event =
+                TraceEvent.scoped("WebView.APICall.AndroidX.Web.BUILD_WEB_CONTENT")) {
+            WebApiCallLogger.recordWebApiCall(WebApiCall.BUILD_WEB_CONTENT);
+            WebContentBuilder builder = new WebContentBuilder();
+            buildConfig.accept(builder);
+            AwWebContent webContent = builder.build();
+            SupportLibWebContentAdapter adapter = new SupportLibWebContentAdapter(webContent);
+            return BoundaryInterfaceReflectionUtil.createInvocationHandlerFor(adapter);
+        }
+    }
+
+    @Override
+    public /* WebSurfaceBoundaryInterface */ InvocationHandler createWebSurface(
+            BiConsumer<@WebSurfaceEvent Integer, @Nullable Object> eventListener) {
+        try (TraceEvent event =
+                TraceEvent.scoped("WebView.APICall.AndroidX.WebCompose.CREATE_WEB_SURFACE")) {
+            WebApiCallLogger.recordWebComposeApiCall(WebComposeApiCall.CREATE_WEB_SURFACE);
+            return BoundaryInterfaceReflectionUtil.createInvocationHandlerFor(
+                    new SupportLibWebSurfaceAdapter(eventListener));
         }
     }
 
@@ -617,7 +809,7 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         public void setSafeBrowsingWhitelist(List<String> hosts, ValueCallback<Boolean> callback) {
             try (TraceEvent event =
                     TraceEvent.scoped(
-                            "WebView.APICall.AndroidX.SET_SAFE_BROWSING_ALLOWLIST_DEPRECATED_NAME")) {
+                            "WebView.APICall.AndroidX.SET_SAFE_BROWSING_ALLOWLIST_DEPRECATED")) {
                 recordApiCall(ApiCall.SET_SAFE_BROWSING_ALLOWLIST_DEPRECATED_NAME);
                 mSharedStatics.setSafeBrowsingAllowlist(
                         hosts, CallbackConverter.fromValueCallback(callback));
@@ -671,22 +863,21 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         }
 
         @Override
-        public void setRendererLibraryPrefetchMode(int mode) {
+        public /* SharedArrayBufferBoundaryInterface */ InvocationHandler createSharedArrayBuffer(
+                @Nullable String name, long size) throws ErrnoException {
             try (TraceEvent event =
-                    TraceEvent.scoped(
-                            "WebView.APICall.AndroidX.SET_RENDERER_LIBRARY_PREFETCH_MODE")) {
-                recordApiCall(ApiCall.SET_RENDERER_LIBRARY_PREFETCH_MODE);
-                mSharedStatics.setRendererLibraryPrefetchMode(mode);
-            }
-        }
-
-        @Override
-        public int getRendererLibraryPrefetchMode() {
-            try (TraceEvent event =
-                    TraceEvent.scoped(
-                            "WebView.APICall.AndroidX.GET_RENDERER_LIBRARY_PREFETCH_MODE")) {
-                recordApiCall(ApiCall.GET_RENDERER_LIBRARY_PREFETCH_MODE);
-                return mSharedStatics.getRendererLibraryPrefetchMode();
+                    TraceEvent.scoped("WebView.APICall.AndroidX.CREATE_SHARED_ARRAY_BUFFER")) {
+                recordApiCall(ApiCall.CREATE_SHARED_ARRAY_BUFFER);
+                if (size <= 0 || size > Integer.MAX_VALUE) {
+                    throw new IllegalArgumentException(
+                            "SharedArrayBuffer size must be in the range [1, "
+                                    + Integer.MAX_VALUE
+                                    + "] bytes, but was "
+                                    + size
+                                    + ".");
+                }
+                SharedArrayBuffer sab = SharedArrayBuffer.allocate(name, (int) size);
+                return SupportLibSharedArrayBufferAdapter.getInvocationHandler(sab);
             }
         }
     }
@@ -699,13 +890,29 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         }
     }
 
-    @Override
-    public String[] getSupportedFeatures() {
-        return sWebViewSupportedFeatures;
+    @VisibleForTesting
+    public static String[] assembleSupportedFeatures() {
+        List<String> features = new ArrayList<>();
+        Collections.addAll(features, sWebViewSupportedFeatures);
+
+        WebViewCachedFlags cachedFlags = WebViewCachedFlags.get();
+        for (Map.Entry<String, String> entry :
+                sWebViewSupportedFeaturesWithCachedFlagConditions.entrySet()) {
+            if (cachedFlags.isCachedFeatureEnabled(entry.getValue())) {
+                features.add(entry.getKey());
+            }
+        }
+        return features.toArray(new String[0]);
     }
 
-    public static String[] getSupportedFeaturesForTesting() {
-        return sWebViewSupportedFeatures;
+    @Override
+    public String[] getSupportedFeatures() {
+        synchronized (mAwInit.getLazyInitLock()) {
+            if (mSupportedFeaturesCache == null) {
+                mSupportedFeaturesCache = assembleSupportedFeatures();
+            }
+            return mSupportedFeaturesCache;
+        }
     }
 
     @Override
@@ -714,7 +921,7 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
                 TraceEvent.scoped("WebView.APICall.AndroidX.GET_SERVICE_WORKER_CONTROLLER")) {
             recordApiCall(ApiCall.GET_SERVICE_WORKER_CONTROLLER);
             AwServiceWorkerController serviceWorkerController =
-                    mAwInit.getDefaultProfile(CallSite.GET_DEFAULT_SERVICE_WORKER_CONTROLLER)
+                    mAwInit.getDefaultProfile(StartupCallSite.GET_DEFAULT_SERVICE_WORKER_CONTROLLER)
                             .getBrowserContext()
                             .getServiceWorkerController();
             synchronized (mAwInit.getLazyInitLock()) {
@@ -755,13 +962,13 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.AndroidX.GET_PROXY_CONTROLLER")) {
             recordApiCall(ApiCall.GET_PROXY_CONTROLLER);
-            AwProxyController proxyController = mAwInit.getAwProxyController();
+            mAwInit.getStartupController()
+                    .triggerAndWaitForChromiumStarted(StartupCallSite.GET_AW_PROXY_CONTROLLER);
             synchronized (mAwInit.getLazyInitLock()) {
                 if (mProxyController == null) {
                     mProxyController =
                             BoundaryInterfaceReflectionUtil.createInvocationHandlerFor(
-                                    new SupportLibProxyControllerAdapter(
-                                            mAwInit.getRunQueue(), proxyController));
+                                    new SupportLibProxyControllerAdapter(mAwInit.getRunQueue()));
                 }
 
                 return mProxyController;
@@ -804,18 +1011,18 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
 
     @Override
     public void startUpWebView(
-            @NonNull Consumer<BiConsumer<@StartUpConfigField Integer, Object>> config,
-            @NonNull Consumer<Consumer<BiConsumer<@StartUpResultField Integer, Object>>> onSuccess,
-            @NonNull Consumer<Consumer<BiConsumer<@StartupErrorType Integer, Object>>> onFailure) {
+            Consumer<BiConsumer<@StartUpConfigField Integer, Object>> config,
+            Consumer<Consumer<BiConsumer<@StartUpResultField Integer, Object>>> onSuccess,
+            Consumer<Consumer<BiConsumer<@StartupErrorType Integer, Object>>> onFailure) {
         try (TraceEvent event = TraceEvent.scoped("WebView.APICall.AndroidX.START_UP_WEBVIEW")) {
             recordApiCall(ApiCall.START_UP_WEBVIEW);
 
             StartUpConfig startUpConfig = new StartUpConfig(config);
 
-            WebViewChromiumAwInit.WebViewStartUpCallback chromiumCallback =
+            StartupDiagnostics.Callback chromiumCallback =
                     result -> handleStartupResult(onSuccess, result);
 
-            mAwInit.startUpWebView(
+            WebkitToSharedGlueConverter.startUpWebView(
                     chromiumCallback,
                     startUpConfig.mShouldRunUiThreadStartUpTasks,
                     startUpConfig.mProfileNamesToLoad);
@@ -824,18 +1031,21 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
 
     private static void handleStartupResult(
             Consumer<Consumer<BiConsumer<@StartUpResultField Integer, Object>>> callbackProvider,
-            WebViewStartUpDiagnostics result) {
+            StartupDiagnostics result) {
         // This is the "resultStream" consumer that we pass to the caller.
         // Its job is to receive the final result-handling BiConsumer.
         Consumer<BiConsumer<@StartUpResultField Integer, Object>> resultStream =
                 (finalResultHandler) -> {
                     // Once we have the final handler, stream the results.
-                    finalResultHandler.accept(
-                            StartUpResultField.TOTAL_TIME_UI_THREAD_MILLIS,
-                            result.getTotalTimeUiThreadChromiumInitMillis());
-                    finalResultHandler.accept(
-                            StartUpResultField.MAX_TIME_PER_TASK_UI_THREAD_MILLIS,
-                            result.getMaxTimePerTaskUiThreadChromiumInitMillis());
+                    StartupTasksRunner.StartupTimings timings = result.getStartupTimings();
+                    if (timings != null) {
+                        finalResultHandler.accept(
+                                StartUpResultField.TOTAL_TIME_UI_THREAD_MILLIS,
+                                timings.totalTimeTakenMs);
+                        finalResultHandler.accept(
+                                StartUpResultField.MAX_TIME_PER_TASK_UI_THREAD_MILLIS,
+                                timings.longestUiBlockingTaskTimeMs);
+                    }
 
                     Throwable syncLoc = result.getSynchronousChromiumInitLocationOrNull();
                     if (syncLoc != null) {
@@ -868,6 +1078,7 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
         }
 
         @Override
+        @SuppressWarnings("unchecked") // Values cross the AndroidX boundary as raw Object.
         public void accept(@StartUpConfigField Integer key, Object value) {
             switch (key) {
                 case StartUpConfigField.BACKGROUND_EXECUTOR:
@@ -902,13 +1113,15 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
             final WebViewStartUpCallbackBoundaryInterface webViewStartUpCallback =
                     BoundaryInterfaceReflectionUtil.castToSuppLibClass(
                             WebViewStartUpCallbackBoundaryInterface.class, callbackInvoHandler);
-            WebViewChromiumAwInit.WebViewStartUpCallback callback =
+            StartupDiagnostics.Callback callback =
                     result -> {
                         SupportLibStartUpResult supportLibResult = new SupportLibStartUpResult();
-                        supportLibResult.setTotalTimeInUiThreadMillis(
-                                result.getTotalTimeUiThreadChromiumInitMillis());
-                        supportLibResult.setMaxTimePerTaskInUiThreadMillis(
-                                result.getMaxTimePerTaskUiThreadChromiumInitMillis());
+                        StartupTasksRunner.StartupTimings timings = result.getStartupTimings();
+                        if (timings != null) {
+                            supportLibResult.setTotalTimeInUiThreadMillis(timings.totalTimeTakenMs);
+                            supportLibResult.setMaxTimePerTaskInUiThreadMillis(
+                                    timings.longestUiBlockingTaskTimeMs);
+                        }
                         Throwable syncChromiumInitLocation =
                                 result.getSynchronousChromiumInitLocationOrNull();
                         if (syncChromiumInitLocation != null) {
@@ -930,7 +1143,7 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
                                         supportLibResult));
                     };
 
-            mAwInit.startUpWebView(
+            WebkitToSharedGlueConverter.startUpWebView(
                     callback,
                     webViewStartUpConfig.shouldRunUiThreadStartUpTasks(),
                     getProfilesToLoad(webViewStartUpConfig));

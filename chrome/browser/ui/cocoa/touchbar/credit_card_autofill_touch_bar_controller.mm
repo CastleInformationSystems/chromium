@@ -14,11 +14,12 @@
 #include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
-#include "components/autofill/core/browser/ui/autofill_resource_utils.h"
+#include "components/autofill/core/browser/ui/autofill_resource_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/grit/components_scaled_resources.h"
 #import "ui/base/cocoa/touch_bar_util.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_util_mac.h"
 #include "ui/gfx/paint_vector_icon.h"
@@ -43,8 +44,10 @@ NSImage* GetCreditCardTouchBarImage(int iconId) {
 
   // If it's a generic card image, use the vector icon instead.
   if (iconId == IDR_AUTOFILL_CC_GENERIC) {
-    return NSImageFromImageSkia(
-        gfx::CreateVectorIcon(kCreditCardIcon, 16, SK_ColorWHITE));
+    return NSImageFromImageSkia(gfx::CreateVectorIcon(
+        features::IsRoundedIconsEnabled() ? kCreditCardIcon
+                                          : kCreditCardOldIcon,
+        16, SK_ColorWHITE));
   }
 
   return ui::ResourceBundle::GetSharedInstance()
@@ -189,7 +192,8 @@ NSImage* GetCreditCardTouchBarImage(int iconId) {
 
 - (void)acceptCreditCard:(id)sender {
   _controller->AcceptSuggestion(
-      [sender tag], autofill::AutofillMetrics::SuggestionAcceptedMethod::kTap);
+      [sender tag], autofill::AutofillMetrics::SuggestionAcceptedMethod::kTap,
+      /*was_obscured=*/false);
 }
 
 - (void)setIsCreditCardPopup:(bool)is_credit_card_popup {

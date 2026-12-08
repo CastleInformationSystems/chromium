@@ -9,8 +9,11 @@
 #include <string>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -21,9 +24,10 @@
 #include "chrome/browser/importer/importer_list.h"
 #include "chrome/browser/importer/importer_uma.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/chrome_select_file_policy.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "chrome/common/pref_names.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_ui.h"
@@ -40,11 +44,11 @@ const char kImportStatusFailed[] = "failed";
 }  // namespace
 
 ImportDataHandler::ImportDataHandler() : importer_host_(nullptr) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 }
 
 ImportDataHandler::~ImportDataHandler() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   if (importer_host_) {
     importer_host_->set_observer(nullptr);
@@ -56,7 +60,7 @@ ImportDataHandler::~ImportDataHandler() {
 }
 
 void ImportDataHandler::RegisterMessages() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   web_ui()->RegisterMessageCallback(
       "initializeImportDialog",
@@ -78,7 +82,7 @@ void ImportDataHandler::OnJavascriptDisallowed() {
   // When the WebUI is unloading, we ignore all further updates from the host.
   // Because we're no longer listening to the `ImportEnded` callback, we must
   // also clear our pointer, as otherwise this can lead to a use-after-free
-  // in the destructor. https://crbug.com/1302813.
+  // in the destructor. https://crbug.com/40058962.
   if (importer_host_) {
     importer_host_->set_observer(nullptr);
     importer_host_ = nullptr;
@@ -88,7 +92,7 @@ void ImportDataHandler::OnJavascriptDisallowed() {
 void ImportDataHandler::StartImport(
     const user_data_importer::SourceProfile& source_profile,
     uint16_t imported_items) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   if (!imported_items) {
     return;
@@ -114,7 +118,7 @@ void ImportDataHandler::StartImport(
 }
 
 void ImportDataHandler::HandleImportData(const base::ListValue& args) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   const auto& list = args;
   CHECK_GE(list.size(), 2u);
 
@@ -177,13 +181,13 @@ void ImportDataHandler::HandleInitializeImportDialog(
 
 void ImportDataHandler::HandleImportFromBookmarksFile(
     const base::ListValue& args) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   if (select_file_dialog_) {
     return;
   }
 
-  DCHECK(args.empty());
+  CHECK(args.empty(), base::NotFatalUntil::M162);
   select_file_dialog_ = ui::SelectFileDialog::Create(
       this,
       std::make_unique<ChromeSelectFilePolicy>(web_ui()->GetWebContents()));
@@ -192,16 +196,18 @@ void ImportDataHandler::HandleImportFromBookmarksFile(
   file_type_info.extensions.resize(1);
   file_type_info.extensions[0].push_back(FILE_PATH_LITERAL("html"));
 
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
 
   select_file_dialog_->SelectFile(
       ui::SelectFileDialog::SELECT_OPEN_FILE, std::u16string(),
       base::FilePath(), &file_type_info, 0, base::FilePath::StringType(),
-      browser->window()->GetNativeWindow(), nullptr);
+      browser->GetWindow()->GetNativeWindow(), nullptr);
 }
 
 void ImportDataHandler::SendBrowserProfileData(const std::string& callback_id) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   importer_list_loaded_ = true;
 
   base::ListValue browser_profiles;
@@ -233,24 +239,24 @@ void ImportDataHandler::SendBrowserProfileData(const std::string& callback_id) {
 }
 
 void ImportDataHandler::ImportStarted() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 }
 
 void ImportDataHandler::ImportItemStarted(user_data_importer::ImportItem item) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   // TODO(csilv): show progress detail in the web view.
 }
 
 void ImportDataHandler::ImportItemEnded(user_data_importer::ImportItem item) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   // TODO(csilv): show progress detail in the web view.
   import_did_succeed_ = true;
 }
 
 void ImportDataHandler::ImportEnded() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   importer_host_->set_observer(nullptr);
   importer_host_ = nullptr;
@@ -262,7 +268,7 @@ void ImportDataHandler::ImportEnded() {
 
 void ImportDataHandler::FileSelected(const ui::SelectedFileInfo& file,
                                      int /*index*/) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   select_file_dialog_ = nullptr;
 

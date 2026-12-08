@@ -21,6 +21,7 @@
 #include "net/base/load_states.h"
 #include "net/base/net_export.h"
 #include "net/base/network_anonymization_key.h"
+#include "net/base/network_handle.h"
 #include "net/base/privacy_mode.h"
 #include "net/base/proxy_server.h"
 #include "net/base/request_priority.h"
@@ -105,6 +106,7 @@ class NET_EXPORT HttpStreamFactory {
     PrivacyMode privacy_mode = PRIVACY_MODE_DISABLED;
     SecureDnsPolicy secure_dns_policy = SecureDnsPolicy::kAllow;
     SocketTag socket_tag;
+    handles::NetworkHandle target_network = handles::kInvalidNetworkHandle;
   };
 
   // Calculates an appropriate SPDY session key for the given parameters.
@@ -127,6 +129,10 @@ class NET_EXPORT HttpStreamFactory {
 
   virtual ~HttpStreamFactory();
 
+  // Parses the Alt-Svc header in `headers`, if any, and stores the results in
+  // `session`'s HttpServerProperties. The caller must ensure that `headers`
+  // were received over a connection with a valid certificate (with no errors,
+  // even bypassed ones) that covers `http_server`.
   void ProcessAlternativeServices(
       HttpNetworkSession* session,
       const NetworkAnonymizationKey& network_anonymization_key,

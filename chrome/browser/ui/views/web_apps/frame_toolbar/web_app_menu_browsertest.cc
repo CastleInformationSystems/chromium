@@ -5,11 +5,15 @@
 #include "base/test/gmock_expected_support.h"
 #include "base/test/gtest_util.h"
 #include "base/test/scoped_feature_list.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/test/test_browser_ui.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/app_menu_button_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/toolbar/app_menu.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_menu_button.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
@@ -25,6 +29,7 @@
 #include "third_party/blink/public/common/features.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/test/widget_test.h"
 
 namespace web_app {
@@ -35,10 +40,13 @@ enum class AppType { kRegular, kTabbed, kIsolated };
 AppType AppTypeFromTestName() {
   const std::string name = base::TestNameWithoutDisabledPrefix(
       testing::UnitTest::GetInstance()->current_test_info()->name());
-  size_t underscore = name.rfind('_');
+  size_t slash = name.find('/');
+  std::string base_name =
+      slash == std::string::npos ? name : name.substr(0, slash);
+  size_t underscore = base_name.rfind('_');
   std::string suffix = underscore == std::string::npos
                            ? std::string()
-                           : name.substr(underscore + 1);
+                           : base_name.substr(underscore + 1);
   if (suffix == "tabbed") {
     return AppType::kTabbed;
   } else if (suffix == "isolated") {
@@ -50,15 +58,20 @@ AppType AppTypeFromTestName() {
 }  // namespace
 
 class WebAppMenuBrowserTest
-    : public SupportsTestUi<IsolatedWebAppBrowserTestHarness, TestBrowserUi> {
+    : public SupportsTestUi<IsolatedWebAppBrowserTestHarness, TestBrowserUi>,
+      public testing::WithParamInterface<bool> {
  public:
   WebAppMenuBrowserTest() {
-    scoped_feature_list_.InitWithFeatures(
-        {features::kWebAppPredictableAppUpdating,
-         blink::features::kWebAppMigrationApi,
-         blink::features::kDesktopPWAsTabStrip,
-         blink::features::kDesktopPWAsTabStripCustomizations},
-        {});
+    std::vector<base::test::FeatureRef> enabled_features = {
+        blink::features::kDesktopPWAsTabStrip,
+        blink::features::kDesktopPWAsTabStripCustomizations};
+    std::vector<base::test::FeatureRef> disabled_features;
+    if (GetParam()) {
+      enabled_features.push_back(features::kAppMenuGlowUp);
+    } else {
+      disabled_features.push_back(features::kAppMenuGlowUp);
+    }
+    scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
   }
 
   void SetUpOnMainThread() override {
@@ -105,10 +118,11 @@ class WebAppMenuBrowserTest
 
  protected:
   WebAppMenuButton* menu_button() {
-    return static_cast<WebAppMenuButton*>(
-        BrowserView::GetBrowserViewForBrowser(app_browser_)
-            ->toolbar_button_provider()
-            ->GetAppMenuButton());
+    return views::AsViewClass<WebAppMenuButton>(
+        views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+            kToolbarAppMenuButtonElementId,
+            views::ElementTrackerViews::GetContextForView(
+                BrowserView::GetBrowserViewForBrowser(app_browser_))));
   }
 
   const webapps::AppId& app_id() const { return app_id_; }
@@ -119,19 +133,20 @@ class WebAppMenuBrowserTest
   webapps::AppId app_id_;
   std::unique_ptr<ScopedBundledIsolatedWebApp> isolated_web_app_;
 
-  raw_ptr<Browser> app_browser_ = nullptr;
+  raw_ptr<BrowserWindowInterface> app_browser_ = nullptr;
 };
 
 void WebAppMenuBrowserTest::ShowUi(const std::string& name) {
   // Include mnemonics in screenshots so that we detect changes to them.
-  menu_button()->ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  menu_button()->ShowMenuWithFlags(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
 }
 
 bool WebAppMenuBrowserTest::VerifyUi() {
   if (!menu_button()->IsMenuShowing()) {
     return false;
   }
-  views::MenuItemView* menu_item = menu_button()->app_menu()->root_menu_item();
+  views::MenuItemView* menu_item =
+      menu_button()->GetRootMenuItemViewForTesting();
 
   const auto* const test_info =
       testing::UnitTest::GetInstance()->current_test_info();
@@ -160,11 +175,11 @@ void WebAppMenuBrowserTest::WaitForUserDismissal() {
   run_loop.Run();
 }
 
-IN_PROC_BROWSER_TEST_F(WebAppMenuBrowserTest, InvokeUi_main) {
+IN_PROC_BROWSER_TEST_P(WebAppMenuBrowserTest, InvokeUi_main) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(WebAppMenuBrowserTest, InvokeUi_main_pending_update) {
+IN_PROC_BROWSER_TEST_P(WebAppMenuBrowserTest, InvokeUi_main_pending_update) {
   {
     ScopedRegistryUpdate update = provider().sync_bridge_unsafe().BeginUpdate();
     proto::PendingUpdateInfo update_info;
@@ -176,7 +191,7 @@ IN_PROC_BROWSER_TEST_F(WebAppMenuBrowserTest, InvokeUi_main_pending_update) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(WebAppMenuBrowserTest, InvokeUi_main_pending_migration) {
+IN_PROC_BROWSER_TEST_P(WebAppMenuBrowserTest, InvokeUi_main_pending_migration) {
   {
     ScopedRegistryUpdate update = provider().sync_bridge_unsafe().BeginUpdate();
     PendingMigrationInfo migration_info(
@@ -189,12 +204,14 @@ IN_PROC_BROWSER_TEST_F(WebAppMenuBrowserTest, InvokeUi_main_pending_migration) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(WebAppMenuBrowserTest, InvokeUi_main_tabbed) {
+IN_PROC_BROWSER_TEST_P(WebAppMenuBrowserTest, InvokeUi_main_tabbed) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(WebAppMenuBrowserTest, InvokeUi_main_isolated) {
+IN_PROC_BROWSER_TEST_P(WebAppMenuBrowserTest, InvokeUi_main_isolated) {
   ShowAndVerifyUi();
 }
+
+INSTANTIATE_TEST_SUITE_P(All, WebAppMenuBrowserTest, testing::Bool());
 
 }  // namespace web_app

@@ -51,6 +51,10 @@ namespace base {
 class FilePath;
 }
 
+namespace base::i18n {
+class LanguageTag;
+}
+
 namespace prefs {
 class ScopedDictionaryPrefUpdate;
 }
@@ -237,6 +241,7 @@ class COMPONENTS_PREFS_EXPORT PrefService {
   double GetDouble(std::string_view path) const;
   const std::string& GetString(std::string_view path) const;
   base::FilePath GetFilePath(std::string_view path) const;
+  base::i18n::LanguageTag GetLanguageTag(std::string_view path) const;
 
   // Returns the branch if it exists, or the registered default value otherwise.
   // `path` must point to a registered preference (DCHECK).
@@ -266,13 +271,18 @@ class COMPONENTS_PREFS_EXPORT PrefService {
   // either ScopedDictPrefUpdate or ScopedListPrefUpdate from
   // scoped_user_pref_update.h.
   void Set(std::string_view path, const base::Value& value);
+  void Set(std::string_view path, base::Value&& value);
   void SetBoolean(std::string_view path, bool value);
   void SetInteger(std::string_view path, int value);
   void SetDouble(std::string_view path, double value);
   void SetString(std::string_view path, std::string_view value);
+  void SetString(std::string_view path, const char* value);
+  void SetString(std::string_view path, std::string&& value);
   void SetDict(std::string_view path, base::DictValue dict);
   void SetList(std::string_view path, base::ListValue list);
   void SetFilePath(std::string_view path, const base::FilePath& value);
+  void SetLanguageTag(std::string_view path,
+                      const base::i18n::LanguageTag& value);
 
   // Int64 helper methods that actually store the given value as a string.
   // Note that if obtaining the named value via GetDictionary or GetList, the

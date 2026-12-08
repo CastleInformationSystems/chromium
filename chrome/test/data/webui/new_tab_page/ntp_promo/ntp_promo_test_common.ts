@@ -4,10 +4,7 @@
 
 import 'chrome://new-tab-page/lazy_load.js';
 
-import {NtpPromoProxyImpl} from 'chrome://new-tab-page/lazy_load.js';
-import type {NtpPromoProxy} from 'chrome://new-tab-page/lazy_load.js';
-import {NtpPromoClientCallbackRouter} from 'chrome://new-tab-page/ntp_promo.mojom-webui.js';
-import type {NtpPromoClientRemote, NtpPromoHandlerInterface} from 'chrome://new-tab-page/ntp_promo.mojom-webui.js';
+import type {NtpPromoHandlerInterface} from 'chrome://new-tab-page/new_tab_page.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
 export class TestNtpPromoHandler extends TestBrowserProxy implements
@@ -15,12 +12,9 @@ export class TestNtpPromoHandler extends TestBrowserProxy implements
   constructor() {
     super([
       'requestPromos',
-      'onPromosShown',
+      'onPromoShown',
       'onPromoClicked',
-      'snoozeSetupList',
-      'unsnoozeSetupList',
-      'disableSetupList',
-      'undisableSetupList',
+      'onPromoDismissed',
     ]);
   }
 
@@ -28,57 +22,15 @@ export class TestNtpPromoHandler extends TestBrowserProxy implements
     this.methodCalled('requestPromos');
   }
 
-  onPromosShown(eligible: string[], completed: string[]) {
-    this.methodCalled('onPromosShown', eligible, completed);
+  onPromoShown(eligible: string) {
+    this.methodCalled('onPromoShown', eligible);
   }
 
   onPromoClicked(promoId: string) {
     this.methodCalled('onPromoClicked', promoId);
   }
 
-  snoozeSetupList() {
-    this.methodCalled('snoozeSetupList');
-  }
-
-  unsnoozeSetupList() {
-    this.methodCalled('unsnoozeSetupList');
-  }
-
-  disableSetupList() {
-    this.methodCalled('disableSetupList');
-  }
-
-  undisableSetupList() {
-    this.methodCalled('undisableSetupList');
-  }
-}
-
-export class TestNtpPromoProxy implements NtpPromoProxy {
-  private testHandler_ = new TestNtpPromoHandler();
-  private callbackRouter_: NtpPromoClientCallbackRouter =
-      new NtpPromoClientCallbackRouter();
-  private callbackRouterRemote_: NtpPromoClientRemote;
-
-  constructor() {
-    this.callbackRouterRemote_ =
-        this.callbackRouter_.$.bindNewPipeAndPassRemote();
-  }
-
-  static install(): TestNtpPromoProxy {
-    const testProxy = new TestNtpPromoProxy();
-    NtpPromoProxyImpl.setInstance(testProxy);
-    return testProxy;
-  }
-
-  getHandler(): TestNtpPromoHandler {
-    return this.testHandler_;
-  }
-
-  getCallbackRouter(): NtpPromoClientCallbackRouter {
-    return this.callbackRouter_;
-  }
-
-  getCallbackRouterRemote(): NtpPromoClientRemote {
-    return this.callbackRouterRemote_;
+  onPromoDismissed(promoId: string) {
+    this.methodCalled('onPromoDismissed', promoId);
   }
 }

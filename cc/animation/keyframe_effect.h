@@ -7,6 +7,7 @@
 
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,7 @@
 #include "cc/animation/element_animations.h"
 #include "cc/animation/keyframe_model.h"
 #include "cc/paint/element_id.h"
-#include "cc/trees/mutator_host_client.h"
+#include "cc/trees/mutator_host_delegate.h"
 #include "cc/trees/target_property.h"
 #include "ui/gfx/animation/keyframe/keyframe_effect.h"
 #include "ui/gfx/geometry/point_f.h"
@@ -26,7 +27,7 @@
 namespace cc {
 
 class Animation;
-enum class PauseCondition { kUnconditional, kAfterStart };
+
 struct PropertyAnimationState;
 
 // Specially designed for a custom property animation on a paint worklet
@@ -98,13 +99,18 @@ class CC_ANIMATION_EXPORT KeyframeEffect : public gfx::KeyframeEffect {
   void UpdateState(bool start_ready_keyframe_models, AnimationEvents* events);
   void UpdateTickingState();
 
-  void Pause(base::TimeTicks timeline_time,
-             PauseCondition = PauseCondition::kUnconditional);
+  // Sets the hold_time of each KeyframeModel to the specified value and
+  // clears the start time.
+  void Pause(base::TimeDelta hold_time,
+             gfx::KeyframeModel::RunState pause_run_state =
+                 gfx::KeyframeModel::RunState::PAUSED);
 
   void AddKeyframeModel(
       std::unique_ptr<gfx::KeyframeModel> keyframe_model) override;
-  void PauseKeyframeModel(int keyframe_model_id, base::TimeDelta time_offset);
-  void PauseKeyframeModels(base::TimeDelta time_offset);
+  // TODO(crbug.com/497867796): We don't need a per-keyframe Pause method.
+  // Delete this method.
+  void PauseKeyframeModelForTesting(int keyframe_model_id,
+                                    base::TimeDelta hold_time);
   void AbortKeyframeModel(int keyframe_model_id);
   void AbortKeyframeModelsWithProperty(TargetProperty::Type target_property,
                                        bool needs_completion);
@@ -160,16 +166,20 @@ class CC_ANIMATION_EXPORT KeyframeEffect : public gfx::KeyframeEffect {
 
   std::string KeyframeModelsToString() const;
 
-  // Iterates through all |keyframe_models_| and returns the minimum of their
-  // animation curve's tick intervals.
-  // Returns 0 if there is a continuous animation which should be ticked as
-  // fast as possible.
+  // Iterates through active keyframe models and returns the effective tick
+  // interval (curve interval / playback_rate).
+  // Returns 0 if there is any active continuous animation curve.
+  // Returns TimeDelta::Max() if there are no active models.
   base::TimeDelta MinimumTickInterval() const;
 
   bool awaiting_deletion() { return awaiting_deletion_; }
 
   void set_replaced_group(int replaced_group) {
     replaced_group_ = replaced_group;
+  }
+
+  std::optional<base::TimeTicks> last_tick_time() const {
+    return last_tick_time_;
   }
 
  protected:

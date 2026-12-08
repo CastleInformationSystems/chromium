@@ -41,7 +41,6 @@ namespace {
 using ::testing::_;
 using ::testing::DoAll;
 using ::testing::Invoke;
-using ::testing::InvokeWithoutArgs;
 using ::testing::Return;
 using ::testing::ReturnPointee;
 
@@ -407,10 +406,6 @@ TEST_F(TestLauncherTest, RetryPreTests) {
   AddMockedTests("Test", {"firstTest", "PRE_PRE_firstTest", "PRE_firstTest"});
   SetUpExpectCalls();
   command_line->AppendSwitchASCII("test-launcher-retry-limit", "2");
-  std::vector<TestResult> results = {
-      GenerateTestResult("Test.PRE_PRE_firstTest", TestResult::TEST_SUCCESS),
-      GenerateTestResult("Test.PRE_firstTest", TestResult::TEST_FAILURE),
-      GenerateTestResult("Test.firstTest", TestResult::TEST_SUCCESS)};
   EXPECT_CALL(test_launcher, LaunchChildGTestProcess(_, _, _, _))
       .WillOnce(::testing::DoAll(
           OnTestResult(&test_launcher, "Test.PRE_PRE_firstTest",
@@ -450,9 +445,6 @@ TEST_F(TestLauncherTest, RetryPreTests) {
 TEST_F(TestLauncherTest, PreTestFailure) {
   AddMockedTests("Test", {"FirstTest", "PRE_FirstTest"});
   SetUpExpectCalls();
-  std::vector<TestResult> results = {
-      GenerateTestResult("Test.PRE_FirstTest", TestResult::TEST_FAILURE),
-      GenerateTestResult("Test.FirstTest", TestResult::TEST_SUCCESS)};
   EXPECT_CALL(test_launcher, LaunchChildGTestProcess(_, _, _, _))
       .WillOnce(
           ::testing::DoAll(OnTestResult(&test_launcher, "Test.PRE_FirstTest",
@@ -991,10 +983,9 @@ TEST_F(ResultWatcherTest, PollCompletesQuickly) {
 
   MockResultWatcher result_watcher(result_file, 2);
   EXPECT_CALL(result_watcher, WaitWithTimeout(_))
-      .WillOnce(DoAll(InvokeWithoutArgs([&] {
-                        task_environment.AdvanceClock(Milliseconds(1500));
-                      }),
-                      Return(true)));
+      .WillOnce(
+          DoAll([&] { task_environment.AdvanceClock(Milliseconds(1500)); },
+                Return(true)));
 
   Time start = Time::Now();
   ASSERT_TRUE(result_watcher.PollUntilDone(Seconds(45)));

@@ -7,9 +7,11 @@
 #include "base/functional/callback.h"
 #include "build/build_config.h"
 #include "components/content_settings/core/common/content_settings.h"
+#include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/permissions/permission_request_enums.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/resolvers/permission_prompt_options.h"
+#include "content/public/browser/permission_result.h"
 #include "content/public/browser/web_contents.h"
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -34,6 +36,21 @@ PermissionsClient::~PermissionsClient() {
 PermissionsClient* PermissionsClient::Get() {
   DCHECK(g_client);
   return g_client;
+}
+
+// static
+bool PermissionsClient::AllowEmbeddedPermissionPromptForSurface(
+    content::WebContents* web_contents) {
+  if (web_contents && Get() && Get()->IsOmniboxEverywhere(web_contents)) {
+    return true;
+  }
+  return base::FeatureList::IsEnabled(
+      omnibox_feature_configs::kEmbeddedPermissionEnabled);
+}
+
+bool PermissionsClient::IsOmniboxEverywhere(
+    content::WebContents* web_contents) {
+  return false;
 }
 
 double PermissionsClient::GetSiteEngagementScore(
@@ -146,8 +163,43 @@ std::optional<GURL> PermissionsClient::GetCanonicalOriginOverride(
 
 std::optional<GURL> PermissionsClient::GetEmbeddingOriginOverride(
     const GURL& requesting_origin,
-    content::WebContents* web_contents) {
+    content::RenderFrameHost* render_frame_host) {
   return std::nullopt;
+}
+
+std::optional<content::PermissionResult>
+PermissionsClient::GetPermissionResultOverride(
+    content::RenderFrameHost* render_frame_host,
+    const GURL& requesting_origin,
+    ContentSettingsType permission) {
+  return std::nullopt;
+}
+
+bool PermissionsClient::IsPrivilegedInternalWebUIForUIRouting(
+    content::WebContents* web_contents) {
+  return false;
+}
+
+bool PermissionsClient::IsFromNewTabPage(content::WebContents* web_contents,
+                                         const GURL& requester,
+                                         bool already_overrode_requester) {
+  return false;
+}
+
+bool PermissionsClient::IsPrivilegedInternalWebUI(
+    content::WebContents* web_contents,
+    const GURL& requester,
+    bool already_overrode_requester) {
+  return false;
+}
+
+bool PermissionsClient::IsPrivilegedInternalWebUIOrNewTabPage(
+    content::WebContents* web_contents,
+    const GURL& requester,
+    bool already_overrode_requester) {
+  return IsPrivilegedInternalWebUI(web_contents, requester,
+                                   already_overrode_requester) ||
+         IsFromNewTabPage(web_contents, requester, already_overrode_requester);
 }
 
 permissions::PermissionIgnoredReason PermissionsClient::DetermineIgnoreReason(
@@ -164,7 +216,7 @@ bool PermissionsClient::IsDseOrigin(content::BrowserContext* browser_context,
 std::unique_ptr<PermissionsClient::PermissionMessageDelegate>
 PermissionsClient::MaybeCreateMessageUI(
     content::WebContents* web_contents,
-    ContentSettingsType type,
+    const PermissionRequest& request,
     base::WeakPtr<PermissionPromptAndroid> prompt) {
   return nullptr;
 }
@@ -189,6 +241,13 @@ std::unique_ptr<PermissionPrompt> PermissionsClient::CreatePrompt(
   return nullptr;
 }
 #endif
+
+std::unique_ptr<EmbeddedPermissionPromptFlowModel::PromptContentScrim>
+PermissionsClient::CreatePromptContentScrim(
+    content::WebContents* web_contents,
+    EmbeddedPermissionPromptFlowModel* flow_model) {
+  return nullptr;
+}
 
 bool PermissionsClient::HasDevicePermission(ContentSettingsType type) const {
   return true;

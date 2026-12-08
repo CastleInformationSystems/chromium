@@ -13,6 +13,7 @@
 #include <tuple>
 #include <vector>
 
+#include "base/containers/queue.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/clock.h"
@@ -97,7 +98,7 @@ class NotificationChannelsProviderAndroid
       const ContentSettingsPattern& primary_pattern,
       const ContentSettingsPattern& secondary_pattern,
       ContentSettingsType content_type,
-      base::Value&& value,
+      const base::Value& value,
       const content_settings::ContentSettingConstraints& constraints) override;
   void ClearAllContentSettingsRules(ContentSettingsType content_type) override;
   void ShutdownOnUIThread() override;
@@ -105,12 +106,13 @@ class NotificationChannelsProviderAndroid
                           const GURL& secondary_url,
                           ContentSettingsType content_type,
                           const base::Time time) override;
-  bool ResetLastVisitTime(const ContentSettingsPattern& primary_pattern,
-                          const ContentSettingsPattern& secondary_pattern,
-                          ContentSettingsType content_type) override;
   bool UpdateLastVisitTime(const ContentSettingsPattern& primary_pattern,
                            const ContentSettingsPattern& secondary_pattern,
                            ContentSettingsType content_type) override;
+  bool SetAutorevocationBypassedByUser(
+      const ContentSettingsPattern& primary_pattern,
+      const ContentSettingsPattern& secondary_pattern,
+      ContentSettingsType content_type) override;
   std::optional<base::TimeDelta> RenewContentSetting(
       const GURL& primary_url,
       const GURL& secondary_url,
@@ -252,7 +254,7 @@ class NotificationChannelsProviderAndroid
 
   using PendingCallback = base::OnceCallback<void(base::OnceClosure)>;
   // This is a list of postponed calls to update cached_channels_.
-  std::queue<PendingCallback> pending_operations_;
+  base::queue<PendingCallback> pending_operations_;
 
   // PrefService associated with this instance.
   raw_ptr<PrefService> pref_service_;

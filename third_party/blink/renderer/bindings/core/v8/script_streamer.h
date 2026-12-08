@@ -9,6 +9,7 @@
 #include <tuple>
 
 #include "base/check_op.h"
+#include "base/synchronization/atomic_flag.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/single_thread_task_runner.h"
 #include "mojo/public/cpp/system/data_pipe.h"
@@ -41,6 +42,7 @@ class CompileHintsForStreaming;
 class V8LocalCompileHintsConsumer;
 }  // namespace v8_compile_hints
 
+class SegmentedBuffer;
 class ScriptResource;
 class SourceStream;
 class ResponseBodyLoaderClient;
@@ -180,6 +182,7 @@ class CORE_EXPORT ResourceScriptStreamer final : public ScriptStreamer {
 
   v8_compile_hints::V8LocalCompileHintsConsumer*
   GetV8LocalCompileHintsConsumerForTest() const;
+  SegmentedBuffer TakeRawDataForTest();
 
  private:
   friend class SourceStream;
@@ -262,6 +265,11 @@ class CORE_EXPORT ResourceScriptStreamer final : public ScriptStreamer {
   Member<ResponseBodyLoaderClient> response_body_loader_client_;
 
   ScriptDecoderWithClientPtr script_decoder_;
+
+  // Only set when kDecodeScriptsInBlink is enabled
+  std::unique_ptr<TextResourceDecoder> decoder_;
+  // Only set when kDecodeScriptsInBlink is enabled
+  scoped_refptr<base::SingleThreadTaskRunner> loading_task_runner_;
 
   // Fields active during asynchronous (non-streaming) reads.
   mojo::ScopedDataPipeConsumerHandle data_pipe_;
@@ -383,10 +391,10 @@ class CORE_EXPORT BackgroundResourceScriptStreamer : public ScriptStreamer {
   class CORE_EXPORT Result {
    public:
     Result(String decoded_data,
-           std::unique_ptr<ParkableStringImpl::SecureDigest> digest,
+           std::unique_ptr<SecureStringDigest> digest,
            std::unique_ptr<v8::ScriptCompiler::StreamedSource> streamed_source);
     Result(String decoded_data,
-           std::unique_ptr<ParkableStringImpl::SecureDigest> digest,
+           std::unique_ptr<SecureStringDigest> digest,
            std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask>
                consume_code_cache_task);
     ~Result() = default;
@@ -398,7 +406,7 @@ class CORE_EXPORT BackgroundResourceScriptStreamer : public ScriptStreamer {
     Result& operator=(Result&&) = default;
 
     String decoded_data;
-    std::unique_ptr<ParkableStringImpl::SecureDigest> digest;
+    std::unique_ptr<SecureStringDigest> digest;
     std::unique_ptr<v8::ScriptCompiler::StreamedSource> streamed_source;
     std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask>
         consume_code_cache_task;

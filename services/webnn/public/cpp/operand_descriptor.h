@@ -6,6 +6,7 @@
 #define SERVICES_WEBNN_PUBLIC_CPP_OPERAND_DESCRIPTOR_H_
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <numeric>
 #include <type_traits>
@@ -18,6 +19,9 @@
 #include "mojo/public/cpp/bindings/default_construct_tag.h"
 
 namespace webnn {
+
+// The maximum rank of any WebNN operand.
+inline constexpr size_t kMaxTensorRank = 8;
 
 enum class OperandDataType {
   kFloat32,
@@ -51,7 +55,7 @@ class COMPONENT_EXPORT(WEBNN_PUBLIC_CPP) OperandDescriptor {
     // TODO(crbug.com/329482489): Specify the max rank of an operand. Consider
     // exposing different ranks for different backends (e.g. Core ML supports
     // only up to rank 5).
-    if (shape.size() > 8) {
+    if (shape.size() > kMaxTensorRank) {
       return base::unexpected(
           "Invalid descriptor: The maximum rank of an operand is 8.");
     }
@@ -66,9 +70,9 @@ class COMPONENT_EXPORT(WEBNN_PUBLIC_CPP) OperandDescriptor {
           "int32_t.");
     }
 
-    base::CheckedNumeric<size_t> checked_number_of_elements =
+    base::CheckedNumeric<int32_t> checked_number_of_elements =
         std::accumulate(shape.begin(), shape.end(),
-                        base::CheckedNumeric<size_t>(1), std::multiplies());
+                        base::CheckedNumeric<int32_t>(1), std::multiplies());
     if (!checked_number_of_elements.IsValid()) {
       return base::unexpected(
           "Invalid descriptor: The number of elements is too large.");
@@ -122,6 +126,10 @@ class COMPONENT_EXPORT(WEBNN_PUBLIC_CPP) OperandDescriptor {
   // Creates an invalid instance for use with Mojo deserialization, which
   // requires types to be default-constructible.
   explicit OperandDescriptor(mojo::DefaultConstruct::Tag);
+
+  // Creates an instance with default-initialized data_type_, needed for
+  // WTF::HashMap value type support in blink mojom bindings.
+  OperandDescriptor();
 
   // Copyable and movable.
   OperandDescriptor(const OperandDescriptor&);

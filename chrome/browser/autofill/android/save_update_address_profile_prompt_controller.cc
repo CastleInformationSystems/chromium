@@ -28,6 +28,7 @@
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/strings/grit/components_strings.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/base/l10n/l10n_util.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -38,7 +39,7 @@ namespace autofill {
 SaveUpdateAddressProfilePromptController::
     SaveUpdateAddressProfilePromptController(
         std::unique_ptr<SaveUpdateAddressProfilePromptView> prompt_view,
-        autofill::PersonalDataManager* personal_data,
+        PersonalDataManager* personal_data,
         const AutofillProfile& profile,
         const AutofillProfile* original_profile,
         SaveUpdateAddressProfilePromptMode prompt_mode,
@@ -61,9 +62,9 @@ SaveUpdateAddressProfilePromptController::
     DUMP_WILL_BE_CHECK(!differences_for_ui_.empty());
     std::tie(old_diff_, new_diff_) = GetDiffFromOldToNewProfile();
   }
-  DCHECK(prompt_view_);
-  DCHECK(decision_callback_);
-  DCHECK(dismissal_callback_);
+  CHECK(prompt_view_, base::NotFatalUntil::M161);
+  CHECK(decision_callback_, base::NotFatalUntil::M161);
+  CHECK(dismissal_callback_, base::NotFatalUntil::M161);
 }
 
 SaveUpdateAddressProfilePromptController::
@@ -94,24 +95,20 @@ std::u16string SaveUpdateAddressProfilePromptController::GetTitle() const {
             ? IDS_AUTOFILL_ACCOUNT_MIGRATE_ADDRESS_PROMPT_TITLE
             : IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_TITLE);
   }
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillEnableSupportForHomeAndWork)) {
-    // A new profile is created when extending a Home & Work profile, so the
-    // title should reflect this.
-    if (original_profile_->IsHomeAndWorkProfile()) {
-      return l10n_util::GetStringUTF16(
-          IDS_AUTOFILL_SAVE_ADDRESS_WITH_MORE_INFO_ADDRESS_PROMPT_TITLE);
-    }
-    // If there are no old values to replace, inform user that a new data
-    // point is being added to the profile.
-    if (old_diff_.empty()) {
-      return l10n_util::GetStringUTF16(
-          IDS_AUTOFILL_ADD_NEW_INFO_ADDRESS_PROMPT_TITLE);
-    }
-    // If the an existing value from profile is changed, inform user that a
-    // profile will be updated.
-    return l10n_util::GetStringUTF16(IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_TITLE);
+  // A new profile is created when extending a Home & Work profile, so the
+  // title should reflect this.
+  if (original_profile_->IsHomeAndWorkProfile()) {
+    return l10n_util::GetStringUTF16(
+        IDS_AUTOFILL_SAVE_ADDRESS_WITH_MORE_INFO_ADDRESS_PROMPT_TITLE);
   }
+  // If there are no old values to replace, inform user that a new data
+  // point is being added to the profile.
+  if (old_diff_.empty()) {
+    return l10n_util::GetStringUTF16(
+        IDS_AUTOFILL_ADD_NEW_INFO_ADDRESS_PROMPT_TITLE);
+  }
+  // If the an existing value from profile is changed, inform user that a
+  // profile will be updated.
   return l10n_util::GetStringUTF16(IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_TITLE);
 }
 
@@ -131,14 +128,10 @@ std::u16string SaveUpdateAddressProfilePromptController::GetRecordTypeNotice(
 
   // Notify user that their address is saved only in Chrome and can be migrated
   // to their Google account.
-  // TODO(crbug.com/40066949): Simplify once ConsentLevel::kSync is not used
-  // anymore, and thus IsSyncFeatureEnabledForAutofill() will always be false.
   if (IsMigrationToAccount()) {
     return l10n_util::GetStringFUTF16(
-        personal_data_->address_data_manager().IsSyncFeatureEnabledForAutofill()
-            ? IDS_AUTOFILL_SYNCABLE_PROFILE_MIGRATION_PROMPT_NOTICE
-            : IDS_AUTOFILL_LOCAL_PROFILE_MIGRATION_PROMPT_NOTICE,
-        base::UTF8ToUTF16(account->email));
+        IDS_AUTOFILL_LOCAL_PROFILE_MIGRATION_PROMPT_NOTICE,
+        base::UTF8ToUTF16(account->GetEmail()));
   }
 
   if (!original_profile_) {
@@ -146,35 +139,32 @@ std::u16string SaveUpdateAddressProfilePromptController::GetRecordTypeNotice(
     // account if they accept the prompt.
     return l10n_util::GetStringFUTF16(
         IDS_AUTOFILL_ADDRESS_WILL_BE_SAVED_IN_ACCOUNT_RECORD_TYPE_NOTICE,
-        base::UTF8ToUTF16(account->email));
+        base::UTF8ToUTF16(account->GetEmail()));
   }
   // Notify user that their address has already been saved in their Google
   // account and is only going to be updated there.
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillEnableSupportForHomeAndWork)) {
-    switch (original_profile_->record_type()) {
-      case AutofillProfile::RecordType::kAccountHome:
-        return l10n_util::GetStringFUTF16(
-            IDS_AUTOFILL_ADDRESS_HOME_RECORD_TYPE_NOTICE,
-            base::UTF8ToUTF16(account->email));
-      case AutofillProfile::RecordType::kAccountWork:
-        return l10n_util::GetStringFUTF16(
-            IDS_AUTOFILL_ADDRESS_WORK_RECORD_TYPE_NOTICE,
-            base::UTF8ToUTF16(account->email));
-      case AutofillProfile::RecordType::kAccount:
-        return l10n_util::GetStringFUTF16(
-            IDS_AUTOFILL_ADDRESS_ALREADY_SAVED_IN_ACCOUNT_RECORD_TYPE_NOTICE,
-            base::UTF8ToUTF16(account->email));
-      case AutofillProfile::RecordType::kAccountNameEmail:
-        NOTIMPLEMENTED();
-        break;
-      case AutofillProfile::RecordType::kLocalOrSyncable:
-        NOTREACHED();
-    }
+  switch (original_profile_->record_type()) {
+    case AutofillProfile::RecordType::kAccountHome:
+      return l10n_util::GetStringFUTF16(
+          IDS_AUTOFILL_ADDRESS_HOME_RECORD_TYPE_NOTICE,
+          base::UTF8ToUTF16(account->GetEmail()));
+    case AutofillProfile::RecordType::kAccountWork:
+      return l10n_util::GetStringFUTF16(
+          IDS_AUTOFILL_ADDRESS_WORK_RECORD_TYPE_NOTICE,
+          base::UTF8ToUTF16(account->GetEmail()));
+    case AutofillProfile::RecordType::kAccount:
+      return l10n_util::GetStringFUTF16(
+          IDS_AUTOFILL_ADDRESS_ALREADY_SAVED_IN_ACCOUNT_RECORD_TYPE_NOTICE,
+          base::UTF8ToUTF16(account->GetEmail()));
+    case AutofillProfile::RecordType::kAccountNameEmail:
+      NOTIMPLEMENTED();
+      break;
+    case AutofillProfile::RecordType::kLocalOrSyncable:
+      NOTREACHED();
   }
   return l10n_util::GetStringFUTF16(
       IDS_AUTOFILL_ADDRESS_ALREADY_SAVED_IN_ACCOUNT_RECORD_TYPE_NOTICE,
-      base::UTF8ToUTF16(account->email));
+      base::UTF8ToUTF16(account->GetEmail()));
 }
 
 std::u16string SaveUpdateAddressProfilePromptController::GetPositiveButtonText()
@@ -185,18 +175,13 @@ std::u16string SaveUpdateAddressProfilePromptController::GetPositiveButtonText()
             ? IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_MIGRATION_OK_BUTTON_LABEL
             : IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_OK_BUTTON_LABEL);
   }
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillEnableSupportForHomeAndWork)) {
-    if (original_profile_->IsHomeAndWorkProfile()) {
-      return l10n_util::GetStringUTF16(
-          IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_OK_BUTTON_LABEL);
-    }
-    if (old_diff_.empty()) {
-      return l10n_util::GetStringUTF16(
-          IDS_AUTOFILL_UPDATE_ADDRESS_ADD_NEW_INFO_PROMPT_OK_BUTTON_LABEL);
-    }
+  if (original_profile_->IsHomeAndWorkProfile()) {
     return l10n_util::GetStringUTF16(
-        IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_OK_BUTTON_LABEL);
+        IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_OK_BUTTON_LABEL);
+  }
+  if (old_diff_.empty()) {
+    return l10n_util::GetStringUTF16(
+        IDS_AUTOFILL_UPDATE_ADDRESS_ADD_NEW_INFO_PROMPT_OK_BUTTON_LABEL);
   }
   return l10n_util::GetStringUTF16(
       IDS_AUTOFILL_UPDATE_ADDRESS_PROMPT_OK_BUTTON_LABEL);
@@ -242,7 +227,7 @@ std::u16string SaveUpdateAddressProfilePromptController::GetPhoneNumber()
 }
 
 std::u16string SaveUpdateAddressProfilePromptController::GetSubtitle() const {
-  DCHECK(original_profile_);
+  CHECK(original_profile_, base::NotFatalUntil::M161);
   const std::string locale = g_browser_process->GetApplicationLocale();
   bool address_updated = std::ranges::contains(
       differences_for_ui_, ADDRESS_HOME_ADDRESS, &ProfileValueDifference::type);
@@ -261,7 +246,7 @@ std::u16string SaveUpdateAddressProfilePromptController::GetNewDiff() const {
 
 std::pair<std::u16string, std::u16string>
 SaveUpdateAddressProfilePromptController::GetDiffFromOldToNewProfile() const {
-  DCHECK(original_profile_);
+  CHECK(original_profile_, base::NotFatalUntil::M161);
 
   std::u16string old_diff;
   std::u16string new_diff;
@@ -289,7 +274,7 @@ base::android::ScopedJavaLocalRef<jobject>
 SaveUpdateAddressProfilePromptController::GetJavaObject() {
   if (!java_object_) {
     java_object_ = Java_SaveUpdateAddressProfilePromptController_create(
-        base::android::AttachCurrentThread(), reinterpret_cast<intptr_t>(this));
+        base::android::AttachCurrentThread(), jni_zero::MakeRaw(this));
   }
   return base::android::ScopedJavaLocalRef<jobject>(java_object_);
 }

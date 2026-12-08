@@ -12,6 +12,7 @@
 #include "base/memory/raw_span.h"
 #include "base/metrics/bucket_ranges.h"
 #include "base/metrics/histogram.h"
+#include "base/metrics/metrics_hashes.h"
 #include "base/metrics/persistent_histogram_allocator.h"
 #include "base/metrics/sparse_histogram.h"
 #include "base/no_destructor.h"
@@ -202,15 +203,16 @@ class HistogramThreadsafeTest : public testing::Test {
     // because these histograms are owned by the StatisticsRecorder.
     std::string numeric_histogram_name =
         StringPrintf("NumericHistogram%zu", suffix);
-    Histogram* numeric_histogram = static_cast<Histogram*>(
-        Histogram::FactoryGet(numeric_histogram_name, /*minimum=*/1, max,
-                              bucket_count, /*flags=*/HistogramBase::kNoFlags));
+    Histogram* numeric_histogram =
+        static_cast<Histogram*>(Histogram::FactoryGet(
+            numeric_histogram_name, /*minimum=*/1, max, bucket_count,
+            /*flags=*/HistogramBase::kUmaTargetedHistogramFlag));
     histograms.push_back(numeric_histogram);
     std::string sparse_histogram_name =
         StringPrintf("SparseHistogram%zu", suffix);
-    HistogramBase* sparse_histogram =
-        SparseHistogram::FactoryGet(sparse_histogram_name,
-                                    /*flags=*/HistogramBase::kNoFlags);
+    HistogramBase* sparse_histogram = SparseHistogram::FactoryGet(
+        sparse_histogram_name,
+        /*flags=*/HistogramBase::kUmaTargetedHistogramFlag);
     histograms.push_back(sparse_histogram);
 
     // Create histograms on the "local heap" (i.e., are not instantiated using
@@ -221,13 +223,15 @@ class HistogramThreadsafeTest : public testing::Test {
         StringPrintf("LocalHeapNumericHistogram%zu", suffix);
     auto& local_heap_histogram = histograms_.emplace_back(new Histogram(
         HistogramBase::GetPermanentName(local_heap_histogram_name),
+        HashMetricName(local_heap_histogram_name),
         numeric_histogram->bucket_ranges()));
     histograms.push_back(local_heap_histogram.get());
     std::string local_heap_sparse_histogram_name =
         StringPrintf("LocalHeapSparseHistogram%zu", suffix);
     auto& local_heap_sparse_histogram =
         histograms_.emplace_back(new SparseHistogram(
-            HistogramBase::GetPermanentName(local_heap_sparse_histogram_name)));
+            HistogramBase::GetPermanentName(local_heap_sparse_histogram_name),
+            HashMetricName(local_heap_sparse_histogram_name)));
     histograms.push_back(local_heap_sparse_histogram.get());
 
     // Furthermore, create two additional *different* histogram objects that

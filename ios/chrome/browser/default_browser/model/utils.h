@@ -13,10 +13,12 @@ namespace feature_engagement {
 class Tracker;
 }
 namespace base {
-class Time;
 class TimeDelta;
 }  // namespace base
+@protocol ContextualDefaultBrowserPromoCommands;
 @protocol PictureInPictureCommands;
+
+enum class DefaultBrowserPromoOverflowMenuType;
 
 // Enum for the different types of default browser modal promo. These are stored
 // as values, if adding a new one, make sure to add it at the end.
@@ -36,6 +38,24 @@ enum class IOSDefaultBrowserPromoAction {
   kDismiss = 3,
   kMaxValue = kDismiss,
 };
+
+// Enum representing the default browser promo surface where the user tapped
+// the primary action button ("Open Settings") prior to a default browser
+// conversion. These values are persisted to logs. Entries should not be
+// renumbered and numeric values should never be reused.
+// LINT.IfChange(IOSDefaultBrowserPromoSurface)
+enum class IOSDefaultBrowserPromoSurface {
+  kNone = 0,
+  kFirstRun = 1,
+  kFullscreenGeneric = 2,
+  kTailored = 3,
+  kNonModal = 4,
+  kSetUpList = 5,
+  kContextual = 6,
+  kSettings = 7,
+  kMaxValue = kSettings,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/ios/enums.xml:IOSDefaultBrowserPromoSurface)
 
 // Enum for the default browser promo UMA histograms. These values are persisted
 // to logs. Entries should not be renumbered and numeric values should never be
@@ -57,6 +77,32 @@ enum class IOSDefaultBrowserVideoPromoAction {
   kTertiaryActionTapped = 3,
   kMaxValue = kTertiaryActionTapped,
 };
+
+// Enum buckets for the IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.*
+// UMA metrics. These values are persisted to logs. Entries should not be
+// renumbered and numeric values should never be reused.
+// LINT.IfChange(IOSDefaultBrowserVideoPromoOpportunity)
+enum class IOSDefaultBrowserVideoPromoOpportunity {
+  kScoreUnder0_1 = 0,
+  kScore0_1To0_2 = 1,
+  kScore0_2To0_4 = 2,
+  kScore0_4To0_6 = 3,
+  kScore0_6AndAbove = 4,
+  kMaxValue = kScore0_6AndAbove,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/ios/enums.xml:IOSDefaultBrowserVideoPromoOpportunity)
+
+// Enum actions for the IOS.DefaultBrowserPromo.OverflowMenu UMA metrics.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(IOSDefaultBrowserPromoOverflowMenuAction)
+enum class IOSDefaultBrowserPromoOverflowMenuAction {
+  kNoAction = 0,
+  kHidden = 1,
+  kTapped = 2,
+  kMaxValue = kTapped,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/ios/enums.xml:IOSDefaultBrowserPromoOverflowMenuAction)
 
 // Enum actions for the IOS.DefaultBrowserBannerPromo.PromoSessionEnded UMA
 // metrics.
@@ -101,92 +147,11 @@ extern NSString* const kLastTimeUserInteractedWithNonModalPromo;
 // user has interacted with a non-modal promo.
 extern NSString* const kUserInteractedWithNonModalPromoCount;
 
-// Key in storage containing an NSDate indicating the last time a user
-// interacted with ANY full screen promo. The string value is kept from when the
-// promos first launched to avoid changing the behavior for users that have
-// already seen the promo.
-extern NSString* const kLastTimeUserInteractedWithFullscreenPromo;
-
-// Key in storage containing all the recent timestamps of browser cold starts up
-// to allowed maximum number of past events.
-extern NSString* const kAllTimestampsAppLaunchColdStart;
-
-// Key in storage containing all the recent timestamps of browser warm starts up
-// to allowed maximum number of past events.
-extern NSString* const kAllTimestampsAppLaunchWarmStart;
-
-// Key in storage containing all the recent timestamps of browser indirect
-// starts up to allowed maximum number of past events.
-extern NSString* const kAllTimestampsAppLaunchIndirectStart;
-
-// Key in storage containing an array of dates. Each date correspond to
-// a stay safe event of interest for Default Browser Promo modals.
-extern NSString* const kLastSignificantUserEventStaySafe;
-
-// Key in storage containing an array of dates. Each date correspond to
-// a omnibox copy-paste event up to allowed maximum number of past events.
-extern NSString* const kOmniboxUseCount;
-
-// Key in storage containing an array of dates. Each date correspond to
-// a bookmark or bookmark manager use event up to allowed maximum number of past
-// events.
-extern NSString* const kBookmarkUseCount;
-
-// Key in storage containing an array of dates. Each date correspond to
-// a autofill suggestion use event up to allowed maximum number of past
-// events.
-extern NSString* const kAutofillUseCount;
-
-// Key in storage containing an array of dates where each date correspond to
-// a pinned tab or remote tab use event.
-extern NSString* const kSpecialTabsUseCount;
-
-// Param names used for the default browser video promo.
-extern const char kVideoFullscreenPromo[];
-extern const char kVideoHalfscreenPromo[];
-extern const char kDefaultBrowserVideoPromoVariant[];
-
-// Key in storage containing a bool indicating if the user has
-// previously interacted with a regular fullscreen promo.
-extern NSString* const kUserHasInteractedWithFullscreenPromo;
-
-// Key in storage containing a bool indicating if the user has
-// previously interacted with a tailored fullscreen promo.
-extern NSString* const kUserHasInteractedWithTailoredFullscreenPromo;
-
-// Key in storage containing a bool indicating if the user has
-// previously interacted with first run promo.
-extern NSString* const kUserHasInteractedWithFirstRunPromo;
-
-// Key in storage containing an int indicating the number of times a fullscreen
-// promo has been displayed.
-extern NSString* const kDisplayedFullscreenPromoCount;
-
-// Key in storage containing an int indicating the number of times a generic
-// promo has been displayed.
-extern NSString* const kGenericPromoInteractionCount;
-
-// Key in storage containing an int indicating the number of times a tailored
-// promo has been displayed.
-extern NSString* const kTailoredPromoInteractionCount;
-
-// Key in storage containing the timestamp of when trigger criteria experiment
-// started.
-extern NSString* const kTimestampTriggerCriteriaExperimentStarted;
-
 // Specifies how long blue dot occurrence should last.
 extern base::TimeDelta const kBlueDotPromoDuration;
 
 // Specifies how often blue dot should reoccur.
 extern base::TimeDelta const kBlueDotPromoReoccurrancePeriod;
-
-// Loads from NSUserDefaults the time of the non-expired events for the
-// given promo type.
-std::vector<base::Time> LoadTimestampsForPromoType(DefaultPromoType type);
-
-// Stores the time of the last recorded events for `type`.
-void StoreTimestampsForPromoType(DefaultPromoType type,
-                                 std::vector<base::Time> times);
 
 // Helper function to set `data` for `key` into the storage object.
 void SetObjectIntoStorageForKey(NSString* key, NSObject* data);
@@ -194,14 +159,14 @@ void SetObjectIntoStorageForKey(NSString* key, NSObject* data);
 // Logs the timestamp of opening an HTTP(S) link sent and opened by the app.
 void LogOpenHTTPURLFromExternalURL();
 
-// Logs the timestamp of user activity that is deemed to be an indication of
-// a user that would likely benefit from having Chrome set as their default
-// browser. Before logging the current activity, this method will also clear all
-// past expired logs for `type` that have happened too far in the past.
-void LogLikelyInterestedDefaultBrowserUserActivity(DefaultPromoType type);
-
 // Logs to the FET that a default browser promo has been shown.
 void LogToFETDefaultBrowserPromoShown(feature_engagement::Tracker* tracker);
+
+// Logs to the FET that a Gemini session was terminated and records whether the
+// contextual default browser promo would have triggered to the opportunity UMA
+// histogram.
+void LogDefaultBrowserPromoOpportunityForGemini(
+    feature_engagement::Tracker* tracker);
 
 // Returns whether blue dot display timestamp has already been set.
 bool HasDefaultBrowserBlueDotDisplayTimestamp();
@@ -217,47 +182,27 @@ void RecordDefaultBrowserBlueDotFirstDisplay();
 bool ShouldTriggerDefaultBrowserHighlightFeature(
     feature_engagement::Tracker* tracker);
 
-// Returns true if the default browser promo generic tailored experiment is
-// enabled.
-bool IsDefaultBrowserPromoGenericTailoredTrainEnabled();
+// Returns true if the default browser promo should be shown in the
+// overflow menu. Uses FET and tracks active menus using `UserData` in a
+// multi-window environment.
+bool ShouldShowDefaultBrowserPromoOverflowMenu(
+    DefaultBrowserPromoOverflowMenuType type,
+    feature_engagement::Tracker* tracker);
 
-// Returns true if the only-generic arm of the default browser promo generic
-// tailored experiment is enabled.
-bool IsDefaultBrowserPromoOnlyGenericArmTrain();
-
-// Returns true if the user has interacted with the Fullscreen Promo previously.
-// Returns false otherwise.
-bool HasUserInteractedWithFullscreenPromoBefore();
-
-// Returns true if the user has interacted with a tailored Fullscreen Promo
-// previously. Returns false otherwise.
-bool HasUserInteractedWithTailoredFullscreenPromoBefore();
+// Dismisses the default browser promo overflow menu FET feature and cleans up
+// active tracking data across windows if no active menus remain.
+void DismissDefaultBrowserPromoOverflowMenu(
+    feature_engagement::Tracker* tracker);
 
 // Returns the number of times the user has seen and interacted with the
 // non-modal promo before.
 NSInteger UserInteractionWithNonModalPromoCount();
-
-// Returns the number of times a fullscreen default browser promo has been
-// displayed.
-NSInteger DisplayedFullscreenPromoCount();
-
-// Logs that one of the fullscreen default browser promos was displayed.
-void LogFullscreenDefaultBrowserPromoDisplayed();
-
-// Logs that the user has interacted with the Fullscreen Promo.
-void LogUserInteractionWithFullscreenPromo();
-
-// Logs that the user has interacted with a Tailored Fullscreen Promo.
-void LogUserInteractionWithTailoredFullscreenPromo();
 
 // Logs that the user has interacted with a non-modal promo. The expected
 // parameter value is the current count, because it will be incremented by 1 and
 // then saved to NSUserDefaults.
 void LogUserInteractionWithNonModalPromo(
     NSInteger currentNonModalPromoInteractionsCount);
-
-// Logs that the user has interacted with the first run promo.
-void LogUserInteractionWithFirstRunPromo();
 
 // Returns true if the last URL open is within the specified number of `days`
 // which would indicate Chrome is likely still the default browser. Returns
@@ -278,15 +223,6 @@ bool IsChromeLikelyDefaultBrowser7Days();
 bool IsChromePotentiallyNoLongerDefaultBrowser(int likelyDefaultInterval,
                                                int likelyNotDefaultInterval);
 
-// Returns true if the past behavior of the user indicates that the user fits
-// the categorization that would likely benefit from having Chrome set as their
-// default browser for the passed `type`. Returns false otherwise.
-bool IsLikelyInterestedDefaultBrowserUser(DefaultPromoType type);
-
-// Return YES if the user has seen a full screen promo recently, and shouldn't
-// see another one.
-bool UserInFullscreenPromoCooldown();
-
 // List of all key used to store data in NSUserDefaults. Still used as key
 // in the NSDictionary stored under `kBrowserDefaultsKey`.
 const NSArray<NSString*>* DefaultBrowserUtilsLegacyKeysForTesting();
@@ -295,22 +231,15 @@ const NSArray<NSString*>* DefaultBrowserUtilsLegacyKeysForTesting();
 // post restore default browser promo.
 bool IsPostRestoreDefaultBrowserEligibleUser();
 
-// Converts Default browser promo type NSEnum to an enum that can be used by
-// UMA.
-DefaultPromoTypeForUMA GetDefaultPromoTypeForUMA(DefaultPromoType type);
-
 // Log given default browser promo action to the UMA histogram coorespnding to
 // the given promo type.
 void LogDefaultBrowserPromoHistogramForAction(
     DefaultPromoType type,
     IOSDefaultBrowserPromoAction action);
 
-// Below collect and compute data to record for an experiment. It is potentially
-// a lot of data but this is planned as a short and small experiment.
-
-// Returns string representation of the enum value.
-const std::string IOSDefaultBrowserPromoActionToString(
-    IOSDefaultBrowserPromoAction action);
+// Logs opportunity bucket and continuous score telemetry for the fullscreen
+// default browser video promo.
+void LogDefaultBrowserFullscreenPromoOpportunity(std::optional<float> score);
 
 // Returns the feature associated with a given promo reason.
 //
@@ -331,44 +260,15 @@ const base::Feature& GetFeatureForPromoReason(
 const std::string GetFeatureEventNameForPromoReason(
     NonModalDefaultBrowserPromoReason promo_reason);
 
-// Records stats related to promo display to UMA histograms.
-void RecordPromoDisplayStatsToUMA();
-
 // Migration to FET.
 
-// Returns Default Browser FRE promo timestamp if it was the last default
-// browser promo user seen. Otherwise, returns unix epoch.
-base::Time GetDefaultBrowserFREPromoTimestampIfLast();
-
-// Returns generic Default Browser timestamp if user seen a generic promo
-// before. Otherwise, returns unix epoch.
-base::Time GetGenericDefaultBrowserPromoTimestamp();
-
-// Returns tailored Default Browser timestamp if user seen a tailored promo
-// before. Otherwise, returns unix epoch.
-base::Time GetTailoredDefaultBrowserPromoTimestamp();
-
-// Log to UserDefaults FRE timestamp migration is done.
-void LogFRETimestampMigrationDone();
-
-// Returns whether FRE timestamp migrating is done.
-BOOL FRETimestampMigrationDone();
-
-// Log to UserDefaults promo interest event migration is done.
-void LogPromoInterestEventMigrationDone();
-
-// Returns whether promo interest event migratin is done.
-BOOL IsPromoInterestEventMigrationDone();
-
-// Log to UserDefaults promo impressions migration is done.
-void LogPromoImpressionsMigrationDone();
-
-// Returns whether promo impressions migratin is done.
-BOOL IsPromoImpressionsMigrationDone();
-
 // Records the last action the user took when a Default Browser Promo was
-// presented.
-void RecordDefaultBrowserPromoLastAction(IOSDefaultBrowserPromoAction action);
+// presented, and if `action` is `kActionButton`, records the promo `surface`
+// where the primary action button was tapped.
+void RecordDefaultBrowserPromoLastAction(
+    IOSDefaultBrowserPromoAction action,
+    IOSDefaultBrowserPromoSurface surface =
+        IOSDefaultBrowserPromoSurface::kNone);
 
 // Log to UserDefaults non-modal promo migration done.
 void LogNonModalPromoMigrationDone();
@@ -383,6 +283,11 @@ NSDate* LastTimeUserInteractedWithNonModalPromo();
 // Promo was presented.
 std::optional<IOSDefaultBrowserPromoAction> DefaultBrowserPromoLastAction();
 
+// Returns the last Default Browser Promo surface where the user tapped
+// `kActionButton` ("Open Settings"), or `IOSDefaultBrowserPromoSurface::kNone`
+// if `kActionButton` has not been tapped on any promo.
+IOSDefaultBrowserPromoSurface DefaultBrowserPromoLastActionSurface();
+
 // Opens the appropriate iOS settings to set Chromium as default browser. If
 // the relevant feature flags are enabled or if
 // `force_default_apps_if_available` is set to true, the new Default Apps page
@@ -394,5 +299,11 @@ void OpenIOSDefaultBrowserSettingsPage(
     bool force_default_apps_if_available = false,
     UIApplication* ui_application_to_use = nil,
     id<PictureInPictureCommands> pip_handler = nil);
+
+// Evaluates whether the contextual default browser promo is eligible with
+// `tracker`, and if so, triggers it using `promo_handler`.
+void MaybeShowContextualDefaultBrowserPromo(
+    feature_engagement::Tracker* tracker,
+    id<ContextualDefaultBrowserPromoCommands> promo_handler);
 
 #endif  // IOS_CHROME_BROWSER_DEFAULT_BROWSER_MODEL_UTILS_H_

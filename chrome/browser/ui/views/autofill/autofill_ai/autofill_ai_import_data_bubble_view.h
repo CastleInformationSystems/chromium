@@ -8,9 +8,9 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/autofill/autofill_ai/autofill_ai_import_data_controller.h"
-#include "chrome/browser/ui/autofill/autofill_ai/entity_attribute_update_details.h"
 #include "chrome/browser/ui/autofill/autofill_bubble_base.h"
 #include "chrome/browser/ui/views/autofill/autofill_location_bar_bubble.h"
+#include "components/autofill/core/browser/ui/autofill_ai/entity_attribute_update_details.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 
 namespace views {
@@ -57,6 +57,7 @@ class AutofillAiImportDataBubbleView : public AutofillLocationBarBubble {
 
   std::unique_ptr<views::Label> GetLocalEntitySubtitle() const;
   std::unique_ptr<views::StyledLabel> GetWalletableEntitySubtitle() const;
+  std::unique_ptr<views::View> GetWalletableEntityDisclosure();
 
   raw_ptr<views::View> loading_progress_row_ = nullptr;
   raw_ptr<views::Throbber> loading_throbber_ = nullptr;

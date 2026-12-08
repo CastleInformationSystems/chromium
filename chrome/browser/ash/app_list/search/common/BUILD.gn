@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("common") {
@@ -21,14 +19,11 @@ static_library("common") {
     "types_util.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//base",
     "//chrome/browser/ash/app_list/search",
     "//chrome/browser/ash/app_list/search/ranking",
     "//chrome/browser/ash/file_manager",
-    "//chrome/browser/profiles:profile",
     "//chromeos/ash/components/string_matching",
     "//ui/base",
     "//ui/chromeos/styles:cros_tokens_color_mappings",
@@ -54,7 +49,6 @@ source_set("unit_tests") {
     ":common",
     "//base",
     "//chrome/browser/ash/app_list/search",
-    "//chrome/browser/ui",
     "//testing/gmock",
     "//testing/gtest",
     "//url",

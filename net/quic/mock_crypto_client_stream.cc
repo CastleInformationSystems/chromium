@@ -264,13 +264,25 @@ void MockCryptoClientStream::setHandshakeConfirmedForce(bool state) {
   handshake_confirmed_ = state;
 }
 
+bool MockCryptoClientStream::ResumptionAttempted() const {
+  return false;
+}
+
 bool MockCryptoClientStream::EarlyDataAccepted() const {
   return encryption_established_ && !handshake_confirmed_ &&
          (handshake_mode_ == ZERO_RTT || handshake_mode_ == ASYNC_ZERO_RTT);
 }
 
 ssl_early_data_reason_t MockCryptoClientStream::EarlyDataReason() const {
+  if (early_data_reason_.has_value()) {
+    return *early_data_reason_;
+  }
   return EarlyDataAccepted() ? ssl_early_data_accepted : ssl_early_data_unknown;
+}
+
+std::optional<quic::QuicWallTime>
+MockCryptoClientStream::GetSessionTicketCreationTime() const {
+  return ticket_creation_time_;
 }
 
 const QuicCryptoNegotiatedParameters&
@@ -303,6 +315,14 @@ void MockCryptoClientStream::NotifySessionZeroRttComplete() {
   session()->OnNewEncryptionKeyAvailable(
       ENCRYPTION_ZERO_RTT,
       std::make_unique<TaggingEncrypter>(ENCRYPTION_ZERO_RTT));
+  // `OnNewEncryptionKeyAvailable()` may synchronously invoke the session's
+  // connect callback (e.g. `QuicSessionAttempt::DoConfirmConnection()`), which
+  // closes the connection if it is IP-pooled or superseded by an active
+  // session. Return early to avoid updating permanently cancelled alarms in
+  // `DiscardOldEncryptionKey()`.
+  if (!session()->connection()->connected()) {
+    return;
+  }
 
   session()->DiscardOldEncryptionKey(ENCRYPTION_INITIAL);
 }
@@ -346,8 +366,21 @@ void MockCryptoClientStream::NotifySessionOneRttKeyAvailable() {
         ENCRYPTION_FORWARD_SECURE,
         std::make_unique<TaggingEncrypter>(ENCRYPTION_FORWARD_SECURE));
   }
+  // Installing 1-RTT keys sends initial HTTP/3 data (e.g. SETTINGS), which may
+  // synchronously fail and close the connection.
+  if (!session()->connection()->connected()) {
+    return;
+  }
   SetConfigNegotiated();
   session()->OnTlsHandshakeComplete();
+  // `OnTlsHandshakeComplete()` runs the connect callback, which may
+  // synchronously close the connection (e.g. when IP-pooled in
+  // `QuicSessionAttempt::DoConfirmConnection()`). Return early to avoid
+  // updating permanently cancelled alarms when discarding keys or neutering
+  // handshake data.
+  if (!session()->connection()->connected()) {
+    return;
+  }
   session()->DiscardOldEncryptionKey(ENCRYPTION_INITIAL);
   session()->DiscardOldEncryptionKey(ENCRYPTION_ZERO_RTT);
   session()->NeuterHandshakeData();

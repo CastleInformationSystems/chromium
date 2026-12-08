@@ -4,9 +4,11 @@
 
 #include "chrome/updater/util/progress_sampler.h"
 
-#include <algorithm>
+#include <stdint.h>
+
 #include <optional>
 #include <queue>
+#include <utility>
 
 #include "base/check.h"
 #include "base/time/time.h"

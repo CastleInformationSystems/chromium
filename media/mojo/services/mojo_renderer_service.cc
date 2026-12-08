@@ -16,6 +16,7 @@
 #include "media/mojo/common/media_type_converters.h"
 #include "media/mojo/services/media_resource_shim.h"
 #include "media/mojo/services/mojo_cdm_service_context.h"
+#include "mojo/public/cpp/bindings/message.h"
 
 namespace media {
 
@@ -45,7 +46,7 @@ MojoRendererService::MojoRendererService(
       playback_rate_(0),
       renderer_(std::move(renderer)) {
   DVLOG(1) << __func__;
-  DCHECK(renderer_);
+  CHECK(renderer_, base::NotFatalUntil::M163);
 
   weak_this_ = weak_factory_.GetWeakPtr();
 }
@@ -58,12 +59,16 @@ void MojoRendererService::Initialize(
         streams,
     InitializeCallback callback) {
   DVLOG(1) << __func__;
-  DCHECK_EQ(state_, STATE_UNINITIALIZED);
+  if (state_ != STATE_UNINITIALIZED) {
+    std::move(callback).Run(false);
+    mojo::ReportBadMessage("MojoRendererService is already initialized");
+    return;
+  }
 
   client_.Bind(std::move(client));
   state_ = STATE_INITIALIZING;
 
-  DCHECK(streams.has_value());
+  CHECK(streams.has_value(), base::NotFatalUntil::M163);
   media_resource_ = std::make_unique<MediaResourceShim>(
       std::move(*streams),
       base::BindOnce(&MojoRendererService::OnAllStreamsReady, weak_this_,
@@ -72,7 +77,8 @@ void MojoRendererService::Initialize(
 
 void MojoRendererService::Flush(FlushCallback callback) {
   DVLOG(2) << __func__;
-  DCHECK(state_ == STATE_PLAYING || state_ == STATE_ERROR);
+  CHECK(state_ == STATE_PLAYING || state_ == STATE_ERROR,
+        base::NotFatalUntil::M163);
 
   if (state_ == STATE_ERROR) {
     std::move(callback).Run();
@@ -93,7 +99,8 @@ void MojoRendererService::StartPlayingFrom(base::TimeDelta time_delta) {
 
 void MojoRendererService::SetPlaybackRate(double playback_rate) {
   DVLOG(2) << __func__ << ": " << playback_rate;
-  DCHECK(state_ == STATE_PLAYING || state_ == STATE_ERROR);
+  CHECK(state_ == STATE_PLAYING || state_ == STATE_ERROR,
+        base::NotFatalUntil::M163);
   playback_rate_ = playback_rate;
   renderer_->SetPlaybackRate(playback_rate);
 }
@@ -135,7 +142,7 @@ void MojoRendererService::SetCdm(
   // |renderer_|.
   cdm_context_ref_ = std::move(cdm_context_ref);
   auto* cdm_context = cdm_context_ref_->GetCdmContext();
-  DCHECK(cdm_context);
+  CHECK(cdm_context, base::NotFatalUntil::M163);
 
   renderer_->SetCdm(cdm_context,
                     base::BindOnce(&MojoRendererService::OnCdmAttached,
@@ -145,6 +152,7 @@ void MojoRendererService::SetCdm(
 void MojoRendererService::SetLatencyHint(
     std::optional<base::TimeDelta> latency_hint) {
   if (latency_hint.has_value() && latency_hint->is_negative()) {
+    CHECK(mojo::IsInMessageDispatch());
     mojo::ReportBadMessage("Latency hint should be non-negative");
     return;
   }
@@ -214,7 +222,7 @@ void MojoRendererService::OnVideoFrameRateChange(std::optional<int> fps) {
 
 void MojoRendererService::OnAllStreamsReady(
     base::OnceCallback<void(bool)> callback) {
-  DCHECK_EQ(state_, STATE_INITIALIZING);
+  CHECK_EQ(state_, STATE_INITIALIZING, base::NotFatalUntil::M163);
 
   renderer_->Initialize(
       media_resource_.get(), this,
@@ -226,7 +234,7 @@ void MojoRendererService::OnRendererInitializeDone(
     base::OnceCallback<void(bool)> callback,
     PipelineStatus status) {
   DVLOG(1) << __func__;
-  DCHECK_EQ(state_, STATE_INITIALIZING);
+  CHECK_EQ(state_, STATE_INITIALIZING, base::NotFatalUntil::M163);
 
   if (status != PIPELINE_OK) {
     state_ = STATE_ERROR;
@@ -245,8 +253,10 @@ void MojoRendererService::UpdateMediaTime(bool force) {
 
   base::TimeDelta max_time = media_time;
   // Allow some slop to account for delays in scheduling time update tasks.
+  // Scale it by the playback rate so that it covers two update intervals of
+  // wall clock time, regardless of how fast media time advances.
   if (time_update_timer_.IsRunning() && (playback_rate_ > 0))
-    max_time += 2 * kTimeUpdateInterval;
+    max_time += 2 * playback_rate_ * kTimeUpdateInterval;
 
   client_->OnTimeUpdate(media_time, max_time, base::TimeTicks::Now());
   last_media_time_ = media_time;
@@ -271,7 +281,8 @@ void MojoRendererService::SchedulePeriodicMediaTimeUpdates() {
 
 void MojoRendererService::OnFlushCompleted(FlushCallback callback) {
   DVLOG(1) << __func__;
-  DCHECK(state_ == STATE_FLUSHING || state_ == STATE_ERROR);
+  CHECK(state_ == STATE_FLUSHING || state_ == STATE_ERROR,
+        base::NotFatalUntil::M163);
 
   if (state_ == STATE_FLUSHING)
     state_ = STATE_PLAYING;

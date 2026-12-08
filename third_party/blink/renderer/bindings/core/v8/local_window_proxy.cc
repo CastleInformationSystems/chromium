@@ -38,7 +38,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/single_sample_metrics.h"
 #include "third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h"
-#include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_state_impl.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_context_snapshot.h"
@@ -74,11 +74,94 @@
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/runtime_feature_state/runtime_feature_state_override_context.h"
 #include "third_party/blink/renderer/platform/weborigin/reporting_disposition.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "v8/include/v8.h"
 
 namespace blink {
+
+namespace {
+
+LocalDOMWindow* GetOpenerWindowIfSameOrigin(LocalFrame* frame) {
+  DCHECK(frame);
+  auto* opener_local_frame = DynamicTo<LocalFrame>(frame->Opener());
+  if (!opener_local_frame) {
+    return nullptr;
+  }
+  LocalDOMWindow* opener_window = opener_local_frame->DomWindow();
+  LocalDOMWindow* window = frame->DomWindow();
+  if (!opener_window || !window) {
+    return nullptr;
+  }
+  if (!window->GetSecurityOrigin()->IsSameOriginWith(
+          opener_window->GetSecurityOrigin())) {
+    return nullptr;
+  }
+  return opener_window;
+}
+
+// Conditional runtime-enabled features (like Direct Sockets and SetShape) are
+// evaluated by V8 during the initial context creation (which synchronously
+// spawns an `about:blank` document).
+// API exposure is never re-evaluated, leaving features permanently disabled in
+// the child window even after navigation commits.
+//
+// To prevent this state-loss, we synchronously inherit runtime feature states
+// from the same-origin opener context just before V8 generates the bindings for
+// the initial context.
+bool MaybeInheritRuntimeFeaturesFromOpener(LocalFrame* frame) {
+  LocalDOMWindow* opener_window = GetOpenerWindowIfSameOrigin(frame);
+  if (!opener_window) {
+    return false;
+  }
+
+  auto* target_context =
+      frame->DomWindow()->GetRuntimeFeatureStateOverrideContext();
+  if (!target_context) {
+    return false;
+  }
+
+  bool inherited = false;
+  if (RuntimeEnabledFeatures::DirectSocketsEnabled(opener_window)) {
+    target_context->SetDirectSocketsForceEnabled();
+    inherited = true;
+  }
+  if (RuntimeEnabledFeatures::SetShapeEnabled(opener_window)) {
+    target_context->SetSetShapeForceEnabled();
+    inherited = true;
+  }
+  return inherited;
+}
+
+// When a V8 context is created from a pre-compiled V8 Context Snapshot,
+// standard wrapper constructor objects (like Window) are retrieved as quick
+// cache-hits from V8's static PerContextData snapshot.
+//
+// Because V8 gets a cache hit, it entirely bypasses the slow compilation path
+// which would normally run standard properties-installation callbacks. As a
+// result, dynamically-enabled conditional properties (like Direct Sockets or
+// SetShape in an IWA context) are never overlaid onto the restored global
+// Window wrappers.
+//
+// To fix this omission, this helper manually retrieves the restored Window
+// prototype and constructor wrappers from the PerContextData cache, and forces
+// V8 to run the conditional bindings installation for the window.
+void ForceReinstallConditionalFeaturesForWindow(ScriptState* script_state) {
+  V8PerContextData* per_context_data = script_state->PerContextData();
+  v8::Local<v8::Function> interface_object =
+      per_context_data->ConstructorForType(V8Window::GetWrapperTypeInfo());
+  v8::Local<v8::Object> prototype_object =
+      per_context_data->PrototypeForType(V8Window::GetWrapperTypeInfo());
+
+  V8Window::GetWrapperTypeInfo()->InstallConditionalFeatures(
+      script_state->GetContext(), script_state->World(),
+      script_state->GetContext()->Global(), prototype_object, interface_object,
+      v8::Local<v8::Template>());
+}
+
+}  // namespace
 
 void LocalWindowProxy::Trace(Visitor* visitor) const {
   visitor->Trace(script_state_);
@@ -87,6 +170,9 @@ void LocalWindowProxy::Trace(Visitor* visitor) const {
 
 void LocalWindowProxy::DisposeContext(Lifecycle next_status,
                                       FrameReuseStatus frame_reuse_status) {
+  // Clear the deferred callback to prevent it from carrying over to a future
+  // context initialization.
+  abort_script_execution_callback_ = nullptr;
   DCHECK(next_status == Lifecycle::kV8MemoryIsForciblyPurged ||
          next_status == Lifecycle::kGlobalObjectIsDetached ||
          next_status == Lifecycle::kFrameIsDetached ||
@@ -168,6 +254,13 @@ void LocalWindowProxy::Initialize() {
 
   ScriptState::Scope scope(script_state_);
   v8::Local<v8::Context> context = script_state_->GetContext();
+
+  // If a script execution abort callback was deferred, register it now
+  // that the context is initialized.
+  if (abort_script_execution_callback_) {
+    context->SetAbortScriptExecution(abort_script_execution_callback_);
+  }
+
   if (global_proxy_.IsEmpty()) {
     global_proxy_.Reset(GetIsolate(), context->Global());
     CHECK(!global_proxy_.IsEmpty());
@@ -198,6 +291,18 @@ void LocalWindowProxy::Initialize() {
   if (world_->IsMainWorld()) {
     // This also updates the ActivityLogger for the main world.
     UpdateDocumentForMainWorld();
+    if (context_was_created_from_snapshot_) {
+      // When the context is created from the snapshot, the document wrapper is
+      // deserialized directly into the DOMDataStore without calling
+      // HTMLDocument::AssociateWithWrapper(), so the named items need to be
+      // installed here. (If the wrapper already existed, they were already
+      // installed, and this is a no-op.)
+      auto* html_document = To<HTMLDocument>(GetFrame()->GetDocument());
+      InstallNamedItems(GetIsolate(), html_document,
+                        world_->DomDataStore()
+                            .Get(GetIsolate(), html_document)
+                            .ToLocalChecked());
+    }
     origin = GetFrame()->DomWindow()->GetSecurityOrigin();
   } else {
     UpdateActivityLogger();
@@ -231,9 +336,6 @@ void LocalWindowProxy::CreateContext() {
                GetFrame()->IsOutermostMainFrame());
   base::ElapsedTimer timer;
 
-  v8::ExtensionConfiguration extension_configuration =
-      ScriptController::ExtensionsFor(GetFrame()->DomWindow());
-
   DCHECK(GetFrame()->DomWindow());
   v8::Local<v8::Context> context;
   {
@@ -244,7 +346,7 @@ void LocalWindowProxy::CreateContext() {
 
     v8::Local<v8::Object> global_proxy = global_proxy_.Get(isolate);
     context = V8ContextSnapshot::CreateContextFromSnapshot(
-        isolate, World(), &extension_configuration, global_proxy, document);
+        isolate, World(), global_proxy, document);
     context_was_created_from_snapshot_ = !context.IsEmpty();
 
     // Even if we enable V8 context snapshot feature, we may hit this branch
@@ -256,10 +358,10 @@ void LocalWindowProxy::CreateContext() {
               .As<v8::FunctionTemplate>()
               ->InstanceTemplate();
       CHECK(!global_template.IsEmpty());
-      context = v8::Context::New(isolate, &extension_configuration,
-                                 global_template, global_proxy,
-                                 v8::DeserializeInternalFieldsCallback(),
-                                 GetFrame()->DomWindow()->GetMicrotaskQueue());
+      context =
+          v8::Context::New(isolate, nullptr, global_template, global_proxy,
+                           v8::DeserializeInternalFieldsCallback(),
+                           GetFrame()->DomWindow()->GetMicrotaskQueue());
       VLOG(1) << "A context is created NOT from snapshot";
     }
   }
@@ -269,7 +371,8 @@ void LocalWindowProxy::CreateContext() {
   DidAttachGlobalObject();
 #endif
 
-  script_state_ = ScriptState::Create(context, world_, GetFrame()->DomWindow());
+  script_state_ = MakeGarbageCollected<ScriptStateImpl>(
+      context, world_, *GetFrame()->DomWindow());
 
   DCHECK(lifecycle_ == Lifecycle::kContextIsUninitialized ||
          lifecycle_ == Lifecycle::kGlobalObjectIsDetached);
@@ -288,9 +391,23 @@ void LocalWindowProxy::InstallConditionalFeatures() {
     V8ContextSnapshot::InstallContextIndependentProps(script_state_);
   }
 
+  // Runtime feature states must be inherited from the opener BEFORE the
+  // unconditional Window wrapper warmup compilation below so that non-snapshot
+  // builds (like ChromeOS) compile the constructor with active features.
+  bool runtime_features_inherited =
+      MaybeInheritRuntimeFeaturesFromOpener(GetFrame());
+
   V8PerContextData* per_context_data = script_state_->PerContextData();
   std::ignore =
       per_context_data->ConstructorForType(V8Window::GetWrapperTypeInfo());
+
+  // On snapshot-based builds, the warmup above gets a cache hit on the
+  // pre-compiled feature-less wrapper. We must force-reinstall the conditional
+  // features AFTER warmup.
+  if (context_was_created_from_snapshot_ && runtime_features_inherited) {
+    ForceReinstallConditionalFeaturesForWindow(script_state_);
+  }
+
   // Inform V8 that origin trial information is now connected with the context,
   // and V8 can extend the context with origin trial features.
   script_state_->GetIsolate()->InstallConditionalFeatures(
@@ -536,60 +653,99 @@ void Getter(v8::Local<v8::Name> property,
 
 void EmptySetter(v8::Local<v8::Name> name,
                  v8::Local<v8::Value> value,
-                 const v8::PropertyCallbackInfo<void>& info) {
+                 const v8::PropertyCallbackInfo<v8::Boolean>& info) {
   // Empty setter is required to keep the native data property in "accessor"
   // state even in case the value is updated by user code.
 }
 
-}  // namespace
-
-void LocalWindowProxy::NamedItemAdded(HTMLDocument* document,
-                                      const AtomicString& name) {
-  DCHECK(world_->IsMainWorld());
-
-  // Currently only contexts in attached frames can change the named items.
-  // TODO(yukishiino): Support detached frame's case, too, since the spec is not
-  // saying that the document needs to be attached to the DOM.
-  // https://html.spec.whatwg.org/C/dom.html#dom-document-nameditem
-  DCHECK(lifecycle_ == Lifecycle::kContextIsInitialized);
-  // TODO(yukishiino): Remove the following if-clause due to the above DCHECK.
-  if (lifecycle_ != Lifecycle::kContextIsInitialized)
-    return;
-
-  ScriptState::Scope scope(script_state_);
-  v8::Local<v8::Object> document_wrapper =
-      world_->DomDataStore().Get(GetIsolate(), document).ToLocalChecked();
+void InstallNamedItem(v8::Isolate* isolate,
+                      v8::Local<v8::Context> context,
+                      v8::Local<v8::Object> document_wrapper,
+                      const AtomicString& name) {
   // When a non-configurable own property (e.g. unforgeable attribute) already
   // exists, `SetNativeDataProperty` fails and throws. Ignore the exception
   // because own properties have priority over named properties.
   // https://webidl.spec.whatwg.org/#dfn-named-property-visibility
-  v8::TryCatch try_block(GetIsolate());
+  v8::TryCatch try_block(isolate);
   std::ignore = document_wrapper->SetNativeDataProperty(
-      GetIsolate()->GetCurrentContext(), V8String(GetIsolate(), name), Getter,
-      EmptySetter);
+      context, V8String(isolate, name), Getter, EmptySetter);
 }
 
-void LocalWindowProxy::NamedItemRemoved(HTMLDocument* document,
+// Returns the main world wrapper of `document`, if one exists. This never
+// creates a wrapper, never initializes a context, and does not require a
+// context to be entered.
+v8::MaybeLocal<v8::Object> GetMainWorldDocumentWrapper(v8::Isolate* isolate,
+                                                       HTMLDocument* document) {
+  return DOMWrapperWorld::MainWorld(isolate)
+      .DomDataStore()
+      .Get</*entered_context=*/false>(isolate, document);
+}
+
+}  // namespace
+
+// static
+void LocalWindowProxy::NamedItemAdded(v8::Isolate* isolate,
+                                      HTMLDocument* document,
+                                      const AtomicString& name) {
+  // This is called while the DOM tree is being mutated, so it must not run
+  // script. In particular, it must not initialize a context, because that runs
+  // embedder (user agent) script which can in turn reach author script. If the
+  // document has no main world wrapper yet, there is nothing to do: the named
+  // items are installed when the wrapper is created (see
+  // InstallNamedItems()).
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Object> document_wrapper;
+  if (!GetMainWorldDocumentWrapper(isolate, document)
+           .ToLocal(&document_wrapper)) {
+    return;
+  }
+  v8::Local<v8::Context> context =
+      document_wrapper->GetCreationContextChecked(isolate);
+  v8::Context::Scope context_scope(context);
+  // TODO(crbug.com/587541566): This appends the property, so the supported
+  // property names end up in insertion order rather than in tree order.
+  InstallNamedItem(isolate, context, document_wrapper, name);
+}
+
+// static
+void LocalWindowProxy::NamedItemRemoved(v8::Isolate* isolate,
+                                        HTMLDocument* document,
                                         const AtomicString& name) {
-  DCHECK(world_->IsMainWorld());
-
-  // Currently only contexts in attached frames can change the named items.
-  // TODO(yukishiino): Support detached frame's case, too, since the spec is not
-  // saying that the document needs to be attached to the DOM.
-  // https://html.spec.whatwg.org/C/dom.html#dom-document-nameditem
-  DCHECK(lifecycle_ == Lifecycle::kContextIsInitialized);
-  // TODO(yukishiino): Remove the following if-clause due to the above DCHECK.
-  if (lifecycle_ != Lifecycle::kContextIsInitialized)
+  if (document->HasNamedItem(name)) {
     return;
-
-  if (document->HasNamedItem(name))
+  }
+  // See the comment in NamedItemAdded().
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Object> document_wrapper;
+  if (!GetMainWorldDocumentWrapper(isolate, document)
+           .ToLocal(&document_wrapper)) {
     return;
-  ScriptState::Scope scope(script_state_);
-  v8::Local<v8::Object> document_wrapper =
-      world_->DomDataStore().Get(GetIsolate(), document).ToLocalChecked();
-  document_wrapper
-      ->Delete(GetIsolate()->GetCurrentContext(), V8String(GetIsolate(), name))
-      .ToChecked();
+  }
+  v8::Local<v8::Context> context =
+      document_wrapper->GetCreationContextChecked(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_block(isolate);
+  std::ignore = document_wrapper->Delete(context, V8String(isolate, name));
+}
+
+// static
+void LocalWindowProxy::InstallNamedItems(
+    v8::Isolate* isolate,
+    HTMLDocument* document,
+    v8::Local<v8::Object> document_wrapper) {
+  if (!document->HasAnyNamedItems()) {
+    return;
+  }
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context =
+      document_wrapper->GetCreationContextChecked(isolate);
+  v8::Context::Scope context_scope(context);
+  // Install in the order in which the names were added, to match the order
+  // that NamedItemAdded() would have produced.
+  // TODO(crbug.com/587541566): This should be tree order.
+  for (const AtomicString& name : document->NamedItems()) {
+    InstallNamedItem(isolate, context, document_wrapper, name);
+  }
 }
 
 void LocalWindowProxy::UpdateSecurityOrigin(const SecurityOrigin* origin) {
@@ -604,13 +760,15 @@ void LocalWindowProxy::UpdateSecurityOrigin(const SecurityOrigin* origin) {
 
 void LocalWindowProxy::SetAbortScriptExecution(
     v8::Context::AbortScriptExecutionCallback callback) {
-  InitializeIfNeeded();
-  // Aborting script execution may cause some undesired side effects, so
-  // leave some breadcrumbs in case things go wrong.
-  // See https://crbug.com/427166012 for additional context.
-  static auto* const abort_script_execution = AllocateCrashKeyString(
-      "abort_script_execution", base::debug::CrashKeySize::Size32);
-  SetCrashKeyString(abort_script_execution, callback ? "true" : "false");
+  abort_script_execution_callback_ = callback;
+
+  // If the context is not yet initialized, defer registering the callback on
+  // the context until Initialize() is called. Forcing initialization here is
+  // unnecessary and can cause crashes during navigation (e.g. due to stale
+  // wrappers in inline storage).
+  if (lifecycle_ != Lifecycle::kContextIsInitialized) {
+    return;
+  }
 
   script_state_->GetContext()->SetAbortScriptExecution(callback);
 }

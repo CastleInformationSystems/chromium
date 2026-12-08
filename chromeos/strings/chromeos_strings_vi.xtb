@@ -10,7 +10,6 @@
 <translation id="1022628058306505708">Dòng chảy Trái đất</translation>
 <translation id="102432830749687801">Hãy nhớ dùng ứng dụng Chuyển nội dung của Google để chuyển dữ liệu trong tài khoản trường học sang tài khoản cá nhân trước khi bạn mất quyền truy cập.</translation>
 <translation id="1026212596705997935">Phím tắt đang được sử dụng cho "<ph name="CONFLICT_ACCEL_NAME" />". Nhấn một phím tắt mới. Để thay thế phím tắt hiện có, hãy nhấn phím tắt này một lần nữa.</translation>
-<translation id="1030856839388844477">Đặt lại mức sử dụng dữ liệu</translation>
 <translation id="1047095725494118091">Không tải được xuống. Hãy thử lại hoặc khởi động lại <ph name="DEVICE_TYPE" />.</translation>
 <translation id="1047458377670401304"><ph name="CPU_NAME" /> (<ph name="THREAD_COUNT" /> luồng, <ph name="CPU_MAX_CLOCK_SPEED" /> GHz)</translation>
 <translation id="1047773237499189053">Đã có tính năng mới, hãy sử dụng phím Mũi tên lên để tìm hiểu thêm.</translation>
@@ -44,7 +43,6 @@
 <translation id="1155154308031262006">Nhập câu lệnh</translation>
 <translation id="115705039208660697">quả dứa</translation>
 <translation id="1164939766849482256">Trình bảo vệ màn hình Sáng đến tối</translation>
-<translation id="1167755866710282443">Mở trình đơn để tuỳ chỉnh các phím. Kéo trình đơn để di chuyển.</translation>
 <translation id="1171349345463658120">đầm phá phủ cát</translation>
 <translation id="1174073918202301297">Đã thêm phím tắt</translation>
 <translation id="11743817593307477">Dùng các phím mũi tên để di chuyển chế độ điều khiển này đến hành động mong muốn trong trò chơi. Dùng phím Enter để đặt chế độ điều khiển. Dùng phím Escape để huỷ.</translation>
@@ -82,7 +80,6 @@
 <translation id="1308754910631152188">Đang cập nhật (đã xong <ph name="PERCENTAGE_VALUE" />%)</translation>
 <translation id="1309341072016605398"><ph name="MINUTES" /> phút</translation>
 <translation id="1310380015393971138">Không có sẵn mạng <ph name="NETWORK_NAME" /></translation>
-<translation id="131421566576084655">Không có ngày đặt lại dữ liệu gần nhất</translation>
 <translation id="1314565355471455267">Android VPN</translation>
 <translation id="131461803491198646">Mạng chủ, không chuyển vùng</translation>
 <translation id="1327977588028644528">Cổng vào</translation>
@@ -114,10 +111,8 @@
 <translation id="1422912431241997307">Đã chỉnh sửa tiêu đề</translation>
 <translation id="1423591390236870726">Chưa nhấn phím <ph name="KEY_NAME" /></translation>
 <translation id="1432110487435300883">Để biết kết quả gần đúng, hãy lấy giá trị <ph name="CATEGORY_TEXT" /> chia cho <ph name="CONVERSION_RATE" /></translation>
-<translation id="1435763214710588005">Tự động đặt lại mức sử dụng dữ liệu mỗi tháng vào một ngày chọn sẵn</translation>
 <translation id="1442433966118452622">Nguồn hình ảnh</translation>
 <translation id="1446954767133808402">lam ngọc</translation>
-<translation id="1449035143498573192">Mở trong Google Tìm kiếm</translation>
 <translation id="1451536289672181509">Thiết bị là bàn phím.</translation>
 <translation id="1452939186874918380">cái ô</translation>
 <translation id="145402479967797468">Bộ điều khiển chế độ phát</translation>
@@ -162,7 +157,6 @@
 <translation id="1604959087182679653">Ẩn bản chép lời</translation>
 <translation id="160633243685262989">Xem trước hình ảnh</translation>
 <translation id="1611649489706141841">chuyển tiếp</translation>
-<translation id="1615335640928990664">Mức sử dụng dữ liệu kể từ <ph name="FRIENDLY_DATE" /></translation>
 <translation id="1618566998877964907">Sử dụng một giao diện</translation>
 <translation id="1621067168122174824">Chạy quá trình Kiểm tra sạc</translation>
 <translation id="1622402072367425417">bong bóng toả sáng</translation>
@@ -181,7 +175,6 @@
 <translation id="1664796644829245314">Xem trước <ph name="PREVIEW_OBJECT" /></translation>
 <translation id="1668469839109562275">VPN tích hợp sẵn</translation>
 <translation id="1669047024429367828">Chế độ hiển thị</translation>
-<translation id="1670478569471758522">Thông tin khác có liên quan đến nội dung bạn chọn</translation>
 <translation id="1672499492233627739">Nguồn cấp dữ liệu video webcam</translation>
 <translation id="1676557873873341166">Đang quay video</translation>
 <translation id="1684279041537802716">Màu nhấn</translation>
@@ -207,14 +200,12 @@
 <translation id="175763766237925754">Tốt (<ph name="SIGNAL_STRENGTH" />)</translation>
 <translation id="1758018619400202187">EAP-TLS</translation>
 <translation id="1758459542619182298"><ph name="CONTROL_TYPE" /> <ph name="KEY_LIST" /></translation>
-<translation id="1759842336958782510">Chrome</translation>
 <translation id="1762353673362288306">Hiện bạn chỉ có thể sử dụng Công cụ cho lớp học</translation>
 <translation id="1762483337755424125">Bản chép lời</translation>
 <translation id="1765169783255151332">Chuyển đổi phím nhanh chóng</translation>
 <translation id="1768959921651994223">Loại xác thực</translation>
 <translation id="1776228893584526149">Tông màu nền</translation>
 <translation id="1777913922912475695">cây cầu</translation>
-<translation id="1782199038061388045">dịch</translation>
 <translation id="1788485524395674731">Quản trị viên của bạn quản lý ứng dụng này</translation>
 <translation id="1792647875738159689">Đang hủy quá trình quét</translation>
 <translation id="1801418420130173017">Tắt giao diện tối</translation>
@@ -273,7 +264,6 @@
 <translation id="200669432486043882">Thay thế tệp</translation>
 <translation id="2006864819935886708">Kết nối</translation>
 <translation id="2008685064673031089">Tìm kiếm quan trọng</translation>
-<translation id="2011174342667534258">Phiên bản SDK:</translation>
 <translation id="2016697457005847575">Thử các bước khắc phục vấn đề</translation>
 <translation id="202500043506723828">EID</translation>
 <translation id="2045814230297767491">dao kéo</translation>
@@ -315,7 +305,6 @@
 <translation id="2203272733515928691">suối nước nóng</translation>
 <translation id="2203642483788377106">vách đá</translation>
 <translation id="2208388655216963643">trường phái ấn tượng</translation>
-<translation id="2209788852729124853">Đặt lại Bộ đếm lưu lượng truy cập</translation>
 <translation id="2212733584906323460">Độ phân giải tên</translation>
 <translation id="2215920961700443347">Không có Internet. Vui lòng kết nối Internet rồi thử lại.</translation>
 <translation id="2217935453350629363">Tốc độ hiện tại</translation>
@@ -368,7 +357,6 @@
 <translation id="2448312741937722512">Loại</translation>
 <translation id="2448857983905133469">Class Tools</translation>
 <translation id="2468124392950503650">Chọn câu lệnh để sáng tạo hoặc xem <ph name="BEGIN_LINK_PROMPTING_GUIDE" />hướng dẫn viết câu lệnh<ph name="END_LINK_PROMPTING_GUIDE" /></translation>
-<translation id="2472215337771558851">Sử dụng tính năng Giúp tôi viết để soạn bản nháp hoặc trau chuốt văn bản hiện có, dựa trên công nghệ AI của Google</translation>
 <translation id="2475982808118771221">Đã xảy ra lôi</translation>
 <translation id="2480572840229215612">cua</translation>
 <translation id="248546197012830854">Thiết bị hiện không có kết nối mạng. Hãy kết nối với mạng Wi-Fi để xem nội dung trợ giúp.</translation>
@@ -405,6 +393,7 @@
 <translation id="2618015542787108131">cồn cát</translation>
 <translation id="2619761439309613843">Làm mới hàng ngày</translation>
 <translation id="2620436844016719705">Hệ thống</translation>
+<translation id="2626848494898563581">Không kết nối được với các dịch vụ của Google</translation>
 <translation id="2637303424821734920">ĐANG TẮT – Để hiển thị thông tin thời tiết địa phương, hãy <ph name="BEGIN_LINK" />bật quyền truy cập thông tin vị trí của hệ thống<ph name="END_LINK" /></translation>
 <translation id="2638662041295312666">Hình ảnh đăng nhập</translation>
 <translation id="2640549051766135490">Đã chọn album <ph name="TITLE" /> <ph name="DESC" /></translation>
@@ -508,7 +497,6 @@
 <translation id="3211671540163313381">Ánh xạ phím cho d-pad</translation>
 <translation id="3217462202230355157">Đảm bảo rằng micrô của bạn đã được kết nối hoặc thử khởi động lại <ph name="DEVICE_TYPE" /></translation>
 <translation id="3226405216343213872">Đang tìm máy quét</translation>
-<translation id="3226657629376379887">Trình đơn thao tác của bố cục</translation>
 <translation id="3227186760713762082">Lấy giá trị <ph name="CATEGORY_TEXT" /> chia cho <ph name="CONVERSION_RATE" /></translation>
 <translation id="3242622575335502454">nghệ thuật kỹ thuật số</translation>
 <translation id="3246869037381808805">Các lệnh in quá 1 ngày sẽ bị xóa</translation>
@@ -523,7 +511,6 @@
 <translation id="3291996639387199448">Hướng khoá</translation>
 <translation id="3294437725009624529">Khách</translation>
 <translation id="3303855915957856445">Không tìm thấy kết quả tìm kiếm nào</translation>
-<translation id="3305294846493618482">xem thêm</translation>
 <translation id="3310640316857623290">Độ trễ của Hệ thống tên miền (DNS) vượt ngưỡng cho phép đáng kể</translation>
 <translation id="3316495615885967552">Đã tải xong mô hình tạo tiêu đề và nội dung tóm tắt xuống</translation>
 <translation id="3321030238473337787">Tốc độ phát</translation>
@@ -561,11 +548,9 @@
 <translation id="346539236881580388">Chụp lại</translation>
 <translation id="3479552764303398839">Để sau</translation>
 <translation id="3484914941826596830">Khi chương trình cơ sở đang cập nhật, đừng rút thiết bị bên ngoài này ra hay tắt máy tính. Bạn có thể thu nhỏ cửa sổ này. Quá trình cập nhật có thể mất vài phút và thiết bị bên ngoài của bạn có thể không hoạt động được trong thời gian này.</translation>
-<translation id="3486220673238053218">định nghĩa</translation>
 <translation id="3487866404496702283">Phản hồi về tính năng mahi</translation>
 <translation id="3488065109653206955">Được kích hoạt một phần</translation>
 <translation id="3492882532495507361">Văn phòng <ph name="OFFICE_STYLE" /> màu <ph name="OFFICE_COLOR" /></translation>
-<translation id="3493187369049186498">Chromebook sẽ đo mức sử dụng dữ liệu. Số liệu này có thể khác với dữ liệu của nhà cung cấp.</translation>
 <translation id="3502426834823382181">xem tất cả các ứng dụng</translation>
 <translation id="3510890413042482857">Gửi <ph name="BEGIN_LINK1" />dữ liệu theo dõi hiệu suất<ph name="END_LINK1" /></translation>
 <translation id="3517001332549868749">Bản cập nhật ChromeOS</translation>
@@ -573,7 +558,6 @@
 <translation id="353214771040290298">Hoàn tất chỉnh sửa</translation>
 <translation id="3532980081107202182">Còn khoảng <ph name="MIN_REMAINING" /> phút nữa</translation>
 <translation id="3533790840489634638">hồ nước</translation>
-<translation id="3547264467365135390">Công thức</translation>
 <translation id="3552832331940389362">hình minh hoạ một chú mèo đang ngồi trên bệ cửa sổ ngắm mưa vào buổi chiều theo phong cách hoạt hình Nhật Bản</translation>
 <translation id="3557205324756024651">Nhận dạng cục bộ (tuỳ chọn)</translation>
 <translation id="3565064564551103223">IP được phép</translation>
@@ -582,6 +566,7 @@
 <translation id="3577473026931028326">Đã xảy ra lỗi. Hãy thử lại.</translation>
 <translation id="357889014807611375">mạng Wi‑Fi có giới hạn dữ liệu</translation>
 <translation id="3583278742022654445">Cường độ tín hiệu yếu. Hãy thử di chuyển đến gần nguồn tín hiệu Wi-Fi hơn.</translation>
+<translation id="3586931643579894722">Ẩn chi tiết</translation>
 <translation id="3588034708467091142">Hãy kiểm tra để chắc chắn rằng bạn đã kết nối Internet, rồi thử lại.</translation>
 <translation id="3594280220611906414"><ph name="USER_FRIENDLY_APN_NAME" /> là tên thân thiện với người dùng của <ph name="APN_NAME" />.</translation>
 <translation id="3595596368722241419">Pin đầy</translation>
@@ -600,7 +585,6 @@
 <translation id="3634941468757842845">Chọn chủ đề</translation>
 <translation id="3644695927181369554">Đề xuất không tốt</translation>
 <translation id="3651050199673793219">Chọn đơn vị nhiệt độ</translation>
-<translation id="3661106764436337772">Viết nhanh hơn và tự tin hơn</translation>
 <translation id="3662461537616691585">đỏ tía và nâu sẫm</translation>
 <translation id="3664755900672940272">Các câu lệnh mẫu bị xáo trộn</translation>
 <translation id="3668449597372804501">Hình nền Luồng đám mây</translation>
@@ -636,7 +620,6 @@
 <translation id="3848280697030027394">làm tối bàn phím</translation>
 <translation id="385051799172605136">Quay lại</translation>
 <translation id="3852931845120288955">Tiêu đề (A đến Z)</translation>
-<translation id="3858860766373142691">Tên</translation>
 <translation id="3862598938296403232">Bạn phải nhập nội dung mô tả</translation>
 <translation id="386280020966669610">Truyền cảm hứng cho tôi</translation>
 <translation id="3864554910039562428">rạn san hô</translation>
@@ -645,18 +628,15 @@
 <translation id="3866249974567520381">Mô tả</translation>
 <translation id="3869314628814282185">vải tuyn</translation>
 <translation id="387301095347517405">Số lần pin của bạn được sạc đầy</translation>
-<translation id="3877066159641251281">Nghe bản dịch</translation>
 <translation id="3880601782712134623">Tự động phát hiện các giọng nói khác nhau và gắn nhãn chung chung cho từng người nói, chẳng hạn như Người nói 1 và Người nói 2</translation>
 <translation id="38811596981744338">Vấn đề pháp lý</translation>
 <translation id="3885327323343477505">Thay đổi trình bảo vệ màn hình</translation>
-<translation id="3889914174935857450">Đặt lại ngày</translation>
 <translation id="3889954687526985291">một chiếc mô tô tối tân làm bằng giấy màu đen với đèn neon trong nền tối</translation>
 <translation id="3897092660631435901">Menu</translation>
 <translation id="3902271751020176019">Ngôn ngữ của bản chép lời</translation>
 <translation id="390890062090528082">bầu trời đầy sao</translation>
 <translation id="391412459402535266">Không kiểm tra được thiết bị. Chuyển sang chế độ máy tính xách tay để kiểm tra.</translation>
 <translation id="3916998944874125962">chụp ảnh màn hình</translation>
-<translation id="3923184630988645767">Chế độ sử dụng dữ liệu</translation>
 <translation id="392943705803418306">Phiên sử dụng Công cụ cho lớp học của bạn đã kết thúc</translation>
 <translation id="3932043219784172185">Không có thiết bị nào được kết nối</translation>
 <translation id="3934185438132762746"><ph name="CONTROL_TYPE" /> chưa được chỉ định</translation>
@@ -691,7 +671,7 @@
 <translation id="4086271957099059213">Tạo chế độ điều khiển khác</translation>
 <translation id="4091002263446255071">lãng mạn</translation>
 <translation id="4093865285251893588">Ảnh hồ sơ</translation>
-<translation id="409427325554347132">Lưu thông tin chi tiết của quá trình kiểm tra</translation>
+<translation id="409427325554347132">Lưu chi tiết kiểm tra</translation>
 <translation id="409469431304488632">Thử nghiệm</translation>
 <translation id="4095155732125588500">Đang tải mô hình tạo tiêu đề và nội dung tóm tắt xuống</translation>
 <translation id="4095829376260267438">WPA2WPA3</translation>
@@ -702,7 +682,6 @@
 <translation id="4126551873361000548">Tua lại 10 giây</translation>
 <translation id="4128271910628504223">Nhập một câu lệnh như "vẽ khu rừng mờ sương"</translation>
 <translation id="4130035430755296270">Tiếp tục di chuột để xem thêm tuỳ chọn bố cục</translation>
-<translation id="4130750466177569591">Tôi đồng ý</translation>
 <translation id="4131410914670010031">Đen và trắng</translation>
 <translation id="4137700675046373159">thứ Bảy</translation>
 <translation id="4139326893730851150">Các bản cập nhật chương trình cơ sở</translation>
@@ -861,7 +840,6 @@
 <translation id="4773299976671772492">Đã dừng</translation>
 <translation id="4777310452073659583">Để nhận bản chép lời, hãy khởi động lại <ph name="DEVICE_TYPE" /></translation>
 <translation id="4778082030331381943">đá thạch anh tím</translation>
-<translation id="4782311465517282004">Xem định nghĩa, bản dịch hoặc kết quả chuyển đổi đơn vị bằng cách nhấp chuột phải hoặc chạm và giữ văn bản</translation>
 <translation id="4791000909649665275"><ph name="NUMBER" /> ảnh</translation>
 <translation id="4793710386569335688">Để được trợ giúp thêm, hãy truy cập <ph name="BEGIN_LINK" />Trung tâm trợ giúp<ph name="END_LINK" />.</translation>
 <translation id="4793756956024303490">Thuật toán nén</translation>
@@ -942,14 +920,12 @@
 <translation id="5095761549884461003">Rút cáp USB của <ph name="DEVICE_NAME" /> ra rồi cắm lại để tiếp tục quá trình cập nhật</translation>
 <translation id="5099354524039520280">lên</translation>
 <translation id="5107243100836678918">Phím tắt không dùng phím <ph name="META_KEY" /> có thể xung đột với phím tắt của ứng dụng nào đó. Nhấn phím tắt này một lần nữa để tiếp tục sử dụng hoặc nhấn một phím tắt mới dùng phím <ph name="KEY" />. <ph name="LINK_BEGIN" />Tìm hiểu thêm<ph name="LINK_END" /></translation>
-<translation id="5108781503443873320">Tương tự:</translation>
 <translation id="5130848777448318809">ngựa pony</translation>
 <translation id="5137451382116112100">Toàn màn hình</translation>
 <translation id="5139813694804168398">không làm phiền</translation>
 <translation id="5140788690559353412">Khi mất quyền truy cập vào tài khoản trường học, bạn cũng sẽ không còn quyền truy cập vào các tệp trên Google Drive và email được liên kết, chẳng hạn như Gmail, Tài liệu, Trang trình bày, v.v.</translation>
 <translation id="5142961317498132443">Xác thực</translation>
 <translation id="5144311987923128508">Nút Xác nhận hiện đã tắt</translation>
-<translation id="5144887194300568405">Sao chép bản dịch</translation>
 <translation id="5145081769226915336">Tự động bật chế độ tối?</translation>
 <translation id="5145331109270917438">Ngày sửa đổi</translation>
 <translation id="5154917547274118687">Bộ nhớ</translation>
@@ -970,7 +946,7 @@
 <translation id="5227902338748591677">Lịch áp dụng giao diện tối</translation>
 <translation id="5229104491259541281">Chuyển đổi "<ph name="QUERY" />"</translation>
 <translation id="5229344016299762883">Thoát khỏi trạng thái toàn màn hình</translation>
-<translation id="5234764350956374838">Bỏ qua</translation>
+<translation id="5234764350956374838">Đóng</translation>
 <translation id="5236119614998611749">Không tạo được bản tóm tắt</translation>
 <translation id="5244638145904800454">{NUM_ROOL_APPS,plural,offset:1 =1{Quản trị viên của bạn đã thiết lập để "<ph name="APP_NAME" />" tự khởi động mỗi khi bạn đăng nhập.}=2{Quản trị viên của bạn đã thiết lập để "<ph name="APP_NAME" />" và 1 ứng dụng khác tự khởi động mỗi khi bạn đăng nhập.}other{Quản trị viên của bạn đã thiết lập để "<ph name="APP_NAME" />" và # ứng dụng khác tự khởi động mỗi khi bạn đăng nhập.}}</translation>
 <translation id="5248419081947706722">xanh dương</translation>
@@ -1051,7 +1027,6 @@
 <translation id="5606865426897221650">Phím Tab</translation>
 <translation id="5612205513582918357">Công cụ cho lớp học đang chia sẻ màn hình của bạn với <ph name="RECEIVER_NAME" /></translation>
 <translation id="5613201299517339763">Bạn đã bị đăng xuất</translation>
-<translation id="5620281292257375798">Chỉ sử dụng nội bộ</translation>
 <translation id="5628106863521633649">Ngôn ngữ có sẵn</translation>
 <translation id="5630438231335788050">phong trào nghệ thuật bauhaus</translation>
 <translation id="5631759159893697722">bản tóm tắt</translation>
@@ -1072,7 +1047,6 @@
 <translation id="5703716265115423771">giảm âm lượng</translation>
 <translation id="5707900041990977207"><ph name="CURRENT_PAGE" />/<ph name="TOTAL_PAGES" /></translation>
 <translation id="572854785834323605">Nút chỉnh sửa dành cho <ph name="SHORTCUT_DESCRIPTION" />.</translation>
-<translation id="5736820754189340309">Đã đặt lại mức sử dụng dữ liệu</translation>
 <translation id="574392208103952083">Trung bình</translation>
 <translation id="5744175046705638478">Dịch "<ph name="QUERY" />"</translation>
 <translation id="5757187557809630523">bản nhạc tiếp theo</translation>
@@ -1121,11 +1095,9 @@
 <translation id="5942727615796467094">Quản trị viên <ph name="MANAGER" /> đã thiết lập thời điểm bạn có thể sử dụng <ph name="DEVICE_TYPE" /> này</translation>
 <translation id="594552776027197022">Tạo cặp khoá ngẫu nhiên</translation>
 <translation id="5946538341867151940">Bạn chưa kết nối mạng. Nếu nhà mạng di động đề xuất thêm APN tuỳ chỉnh, hãy nhập thông tin APN bằng cách chọn "+ APN mới"</translation>
-<translation id="5947266287934282605">Nếu ngày cuối tháng đến trước ngày này, thì dữ liệu sẽ được đặt lại vào ngày cuối tháng</translation>
 <translation id="5948460390109837040">chó</translation>
 <translation id="594989847980441553">Chọn "Tạo" để tạo một hình ảnh bằng AI.
         Tất cả hình ảnh đã tạo sẽ tự động xuất hiện ở đây.</translation>
-<translation id="5972388717451707488">Update Engine</translation>
 <translation id="5972801171078377748">Đừng hiện nữa</translation>
 <translation id="5975130252842127517">đỏ san hô</translation>
 <translation id="5982621672636444458">Tùy chọn sắp xếp</translation>
@@ -1134,7 +1106,6 @@
 <translation id="6016750809509395299">Tiêu đề đã tạo:</translation>
 <translation id="6017514345406065928">Xanh lục</translation>
 <translation id="6019566113895157499">Phím tắt</translation>
-<translation id="6034694447310538551">Bật chế độ tự động đặt lại hằng tháng</translation>
 <translation id="6037291330010597344">Khay nạp tài liệu của máy quét đang trống. Hãy nạp tài liệu rồi thử lại.</translation>
 <translation id="6040143037577758943">Đóng</translation>
 <translation id="6040852767465482106">Danh tính ẩn danh</translation>
@@ -1167,6 +1138,7 @@
 <translation id="6136285399872347291">phím xóa lùi</translation>
 <translation id="6137614725462089991">viễn tưởng công nghệ cao</translation>
 <translation id="6137767437444130246">Chứng chỉ người dùng</translation>
+<translation id="6140948187512243695">Hiển thị chi tiết</translation>
 <translation id="6146993107019042706">Để hoàn tất, hãy nhập mật khẩu mới của bạn</translation>
 <translation id="6147514244879357420">PNG</translation>
 <translation id="6149015141270619212">Không thể kết nối Internet</translation>
@@ -1187,10 +1159,10 @@
 <translation id="6234024205316847054">Hiển thị các điểm chính</translation>
 <translation id="6243280677745499710">Hiện đã được đặt</translation>
 <translation id="6250316632541035980">thịt xông khói và trứng</translation>
+<translation id="6262413940100821797">một người nhận không xác định</translation>
 <translation id="6265268291107409527">Phím được chọn là <ph name="KEYS" />. <ph name="ASSIGN_INSTRUCTION" /></translation>
 <translation id="6275224645089671689">Mũi tên phải</translation>
 <translation id="6278428485366576908">Chủ đề</translation>
-<translation id="6280912520669706465">ARC</translation>
 <translation id="6281936070694347328">Tìm định nghĩa của "<ph name="QUERY" />"</translation>
 <translation id="6283581480003247988">xanh lam và tím</translation>
 <translation id="6284632978374966585">Bật giao diện tối</translation>
@@ -1208,7 +1180,7 @@
 <translation id="6325525973963619867">Lỗi</translation>
 <translation id="6327262166342360252">Hình nền này do AI tạo dựa trên văn bản sau: "<ph name="PROMPT" />".</translation>
 <translation id="6331191339300272798">Giao diện tối tự động</translation>
-<translation id="6340526405444716530">Cá nhân hóa</translation>
+<translation id="6340526405444716530">Cá nhân hoá</translation>
 <translation id="6348252528297699679">Bạn có thể tắt dịch vụ vị trí trong phần Cài đặt &gt; Quyền riêng tư và bảo mật &gt; Chế độ kiểm soát quyền riêng tư &gt; Quyền truy cập thông tin vị trí. <ph name="LINK_BEGIN" />Tìm hiểu thêm<ph name="LINK_END" /></translation>
 <translation id="6348738456043757611">Tên người dùng và mật khẩu</translation>
 <translation id="6352210854422428614">hành tinh khác</translation>
@@ -1280,7 +1252,7 @@
 <translation id="6618744767048954150">Đang chạy</translation>
 <translation id="6620487321149975369">Lệnh in sẽ xuất hiện trong lịch sử in trừ phi bạn tự xóa</translation>
 <translation id="6624819909909965616">Không thể tải tệp lên nếu tệp lớn hơn 10 MB</translation>
-<translation id="6643016212128521049">Xóa</translation>
+<translation id="6643016212128521049">Xoá</translation>
 <translation id="6647510110698214773">Thuật toán mã hoá</translation>
 <translation id="6648412990074186169">tối giản</translation>
 <translation id="6650062777702288430">Chuyển sang bàn phím Kana/ký tự chữ-số</translation>
@@ -1392,7 +1364,6 @@
 <translation id="7117228822971127758">Vui lòng thử lại sau</translation>
 <translation id="7118522231018231199">Hãy nhớ chọn APN do nhà cung cấp mạng di động hoặc quản trị viên của bạn cung cấp. Nếu bạn chọn một APN thì mọi APN tuỳ chỉnh sẽ bị tắt. APN không hợp lệ có thể làm gián đoạn kết nối di động.</translation>
 <translation id="7119389851461848805">nguồn</translation>
-<translation id="7129287270910503851">Mức sử dụng dữ liệu của bạn sẽ được đặt lại vào ngày này mỗi tháng</translation>
 <translation id="7130438335435247835">Tên điểm truy cập (APN)</translation>
 <translation id="7134436342991564651">{0,plural, =1{Máy chủ định danh}other{Các máy chủ định danh}}</translation>
 <translation id="7135814714616751706">Tìm lối tắt</translation>
@@ -1412,10 +1383,8 @@
 <translation id="7177485034254901881"><ph name="DEVICE_TYPE" /> này do <ph name="MANAGER" /> quản lý. Quản trị viên có thể định cấu hình từ xa thiết bị này.</translation>
 <translation id="7180611975245234373">Làm mới</translation>
 <translation id="7180865173735832675">Tùy chỉnh</translation>
-<translation id="7184043045742675738">Nhấp vào phím bất kỳ để tuỳ chỉnh nút. Đặt lại phím bằng phím chuột hoặc mũi tên.</translation>
 <translation id="7187669805838282391">thứ Tư</translation>
 <translation id="7205318498545665455">Chọn micrô</translation>
-<translation id="7206979415662233817">Điều khoản dịch vụ</translation>
 <translation id="7210635925306941239">màu lục lam</translation>
 <translation id="7212547870105584639">Quản lý chế độ cài đặt APN của mạng. APN thiết lập kết nối giữa mạng di động và Internet. <ph name="BEGIN_LINK_LEARN_MORE" />Tìm hiểu thêm<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="7212734716605298123">Cập nhật chương trình cơ sở cho thiết bị bên ngoài</translation>
@@ -1446,11 +1415,6 @@
 <translation id="7319430975418800333">A3</translation>
 <translation id="7321055305895875150">xanh lục và xanh mòng két</translation>
 <translation id="7328475450575141167">chim thiên đường</translation>
-<translation id="7331297744262591636">Bạn phải đủ 18 tuổi trở lên và đồng ý rằng việc bạn sử dụng hình nền AI phải tuân theo <ph name="GOOGLE_TERMS_OF_SERVICE_LINK" />Điều khoản dịch vụ của Google<ph name="END_LINK_GOOGLE_TERMS_OF_SERVICE" /> cũng như <ph name="BEGIN_LINK_GEN_AI_TERMS_OF_SERVICE" />Điều khoản dịch vụ bổ sung của AI tạo sinh<ph name="END_LINK_GEN_AI_TERMS_OF_SERVICE" />.
-          <ph name="LINE_BREAK" />
-          <ph name="LINE_BREAK" />
-          Bạn chỉ có thể tạo hình nền bằng AI để sử dụng cho mục đích cá nhân và phi thương mại. Khi bạn yêu cầu Google trợ giúp bạn tạo hình nền, văn bản bạn nhập sẽ được gửi đến các máy chủ AI của Google nhằm đề xuất hình nền cho bạn, tuân theo <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />Chính sách quyền riêng tư của Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />. <ph name="BEGIN_LINK_LEARN_MORE" />Tìm hiểu thêm<ph name="END_LINK_LEARN_MORE" /></translation>
-<translation id="7343581795491695942"><ph name="QUERY_TEXT" />; <ph name="RESULT_TEXT" />; Hãy nhấn phím Tìm kiếm + Phím cách để xem kết quả trong Google Tìm kiếm.</translation>
 <translation id="7343649194310845056">Thiết bị mạng</translation>
 <translation id="7344788170842919262">nâu đất</translation>
 <translation id="7346768383111016081">Thiết lập chế độ điều khiển cho hành động trong trò chơi để chơi bằng bàn phím</translation>
@@ -1468,7 +1432,6 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="7397270852490618635">Tắt giao diện sáng</translation>
 <translation id="7401543881546089382">Xóa phím tắt</translation>
 <translation id="7405493795721832710">Bạn đã có thể cập nhật <ph name="DEVICE_NAME" /></translation>
-<translation id="741244894080940828">chuyển đổi</translation>
 <translation id="7415801143053185905">Yêu cầu HTTP có độ trễ rất cao</translation>
 <translation id="7418738250896500352">Không thể rút gọn vì có quá nhiều từ</translation>
 <translation id="7425037327577270384">Giúp tôi viết</translation>
@@ -1507,12 +1470,10 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="7590883480672980941">Cài đặt phương thức nhập</translation>
 <translation id="7595982850646262331">Còn <ph name="TIME_VALUE" /></translation>
 <translation id="7600430297804876776">Quản trị viên <ph name="MANAGER" /> đã thiết lập thời điểm bạn có thể sử dụng <ph name="DEVICE_TYPE" /> này.</translation>
-<translation id="7613724632293948900">Đặt lại vị trí bằng phím chuột hoặc mũi tên.</translation>
 <translation id="7618216277886673749">Chọn <ph name="LANGUAGE_NAME" /></translation>
 <translation id="7618774594543487847">Trung tính</translation>
 <translation id="7620771111601174153">Tìm hiểu thêm trong Trung tâm trợ giúp</translation>
 <translation id="7623327321610992184">Tiện ích OnTask</translation>
-<translation id="763165478673169849">Lần đặt lại cuối</translation>
 <translation id="7633068090678117093">Hình nền</translation>
 <translation id="763873111564339966">màu chàm</translation>
 <translation id="7648838807254605802">Yêu cầu HTTPS có độ trễ cao</translation>
@@ -1548,7 +1509,6 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="7802764839223122985">Thiếu phím. <ph name="REASSIGN_INSTRUCTION" /></translation>
 <translation id="780301667611848630">Không, cảm ơn</translation>
 <translation id="7805768142964895445">Trạng thái</translation>
-<translation id="7811024689617730980">Chọn ngày tự động đặt lại trong khoảng từ ngày 1 đến ngày 31, bao gồm cả hai ngày này</translation>
 <translation id="7813073042185856802">ngọn núi</translation>
 <translation id="7819857487979277519">PSK (WPA hoặc RSN)</translation>
 <translation id="7824219488248240180">trường phái hậu ấn tượng</translation>
@@ -1624,7 +1584,6 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="811820734797650957">(Android) Có thể ping cổng vào</translation>
 <translation id="8129620843620772246"><ph name="TEMPERATURE_C" />°C</translation>
 <translation id="8131740175452115882">Xác nhận</translation>
-<translation id="8132480444149501833">Yêu cầu Bộ đếm lưu lượng truy cập</translation>
 <translation id="8135609423982943441">Chromebook của bạn đã được đặt lại về chế độ mặc định, tức là chế độ an toàn. Bạn có thể điều chỉnh những thay đổi này bất cứ lúc nào trong phần Cài đặt.</translation>
 <translation id="8138405288920084977">LTEAdvanced</translation>
 <translation id="8140591278915222789">Tạo hình nền của riêng bạn</translation>
@@ -1641,6 +1600,7 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="819278132617411009">Dùng AI của Google để tăng năng suất</translation>
 <translation id="8200772114523450471">Tiếp tục</translation>
 <translation id="8206859287963243715">Di động</translation>
+<translation id="8208043093301544621">Trang chủ</translation>
 <translation id="8208861521865154048">Đặc quyền</translation>
 <translation id="8226628635270268143">Chọn ảnh và album bạn yêu thích</translation>
 <translation id="8227119283605456246">Đính kèm tệp</translation>
@@ -1706,7 +1666,6 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="8483248364096924578">Địa chỉ IP</translation>
 <translation id="8491311378305535241">Không thể kết nối với các trang web HTTP qua tường lửa từ các ứng dụng Android</translation>
 <translation id="8495070016475833911">nỉ</translation>
-<translation id="8498220429738806196">Bộ đếm lưu lượng truy cập</translation>
 <translation id="8503813439785031346">Tên người dùng</translation>
 <translation id="8503836310948963452">Còn một vài phút nữa thôi…</translation>
 <translation id="8505011850330200833">Mô hình Gemini cần 2 GB dung lượng lưu trữ để xử lý bản chép lời và tạo nội dung tóm tắt</translation>
@@ -1714,7 +1673,6 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="8506394543220680287">tuyết phủ</translation>
 <translation id="8508640263392900755">Chi tiết về APN</translation>
 <translation id="8522687886059337719">Giờ đây, bạn có thể sử dụng các <ph name="BEGIN_LINK_WALLPAPER_SUBPAGE" />hình nền<ph name="END_LINK_WALLPAPER_SUBPAGE" /> và <ph name="BEGIN_LINK_SCREENSAVER_SUBPAGE" />trình bảo vệ màn hình<ph name="END_LINK_SCREENSAVER_SUBPAGE" /> mới</translation>
-<translation id="8528615187455571738">Crosvm</translation>
 <translation id="852896705346853285">phòng trà</translation>
 <translation id="8531692079895415839">sương mù</translation>
 <translation id="8538236298648811558">Dựa trên công nghệ AI của Google</translation>
@@ -1778,9 +1736,7 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="885701979325669005">Bộ nhớ</translation>
 <translation id="885704831271383379">bàn phím tối hơn</translation>
 <translation id="8863170912498892583">Bật giao diện tối</translation>
-<translation id="8863888432376731307">Nhận <ph name="INTENT" /> cho "<ph name="QUERY" />" và nhiều thông tin khác</translation>
 <translation id="8864415976656252616">Không có nội dung đề xuất. Xem nội dung trợ giúp hàng đầu.</translation>
-<translation id="8868741746785112895">GUID</translation>
 <translation id="8876270629542503161">Thiết bị là máy tính bảng.</translation>
 <translation id="8881098542468797602">Đã kiểm tra thành công</translation>
 <translation id="8882789155418924367">cú</translation>
@@ -1838,11 +1794,8 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="9073281213608662541">PAP</translation>
 <translation id="9074739597929991885">Bluetooth</translation>
 <translation id="9082718469794970195">Dùng video này</translation>
-<translation id="9087578468327036362">Báo lỗi truy vấn này</translation>
 <translation id="9088306295921699330">Mức sử dụng hiện tại</translation>
 <translation id="9088994563996376283">Rút gọn</translation>
-<translation id="9095775724867566971">PluginVm</translation>
-<translation id="909856219855259344">Thông tin khác về nút Đặt lại ngày</translation>
 <translation id="9100765901046053179">Cài đặt nâng cao</translation>
 <translation id="910415269708673980">Làm mới phiếu cho <ph name="PRINCIPAL_NAME" /></translation>
 <translation id="9106415115617144481">Đang quét trang <ph name="PAGE_NUMBER" /></translation>
@@ -1871,7 +1824,6 @@ Hãy tải mô hình chép lời xuống (tối đa 100 MB) để nhận các b�
 <translation id="921080052717160800">Đã đặt hình ảnh làm nền camera</translation>
 <translation id="9211490828691860325">Tất cả các không gian làm việc</translation>
 <translation id="9218016617214286986">Hiện các APN đã biết</translation>
-<translation id="932327136139879170">Nhà riêng</translation>
 <translation id="939519157834106403">SSID</translation>
 <translation id="945522503751344254">Gửi phản hồi</translation>
 <translation id="950520315903467048">Thiếu phím cho <ph name="DIRECTION" />. <ph name="ASSIGN_INSTRUCTION" /></translation>

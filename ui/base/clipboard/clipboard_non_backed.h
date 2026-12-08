@@ -16,6 +16,11 @@
 #include "build/build_config.h"
 #include "ui/base/clipboard/clipboard.h"
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#endif
+
 namespace headless {
 class HeadlessClipboard;
 }
@@ -24,6 +29,9 @@ namespace ui {
 
 class ClipboardData;
 class ClipboardInternal;
+#if BUILDFLAG(IS_CHROMEOS)
+class PlatformClipboard;
+#endif
 
 // In-memory clipboard implementation not backed by an underlying platform.
 // This clipboard can be used where there's no need to sync the clipboard with
@@ -62,6 +70,10 @@ class COMPONENT_EXPORT(UI_BASE_CLIPBOARD) ClipboardNonBacked
   int NumImagesEncodedForTesting(
       ClipboardBuffer buffer = ClipboardBuffer::kCopyPaste) const;
 
+#if BUILDFLAG(IS_CHROMEOS)
+  void SetPlatformClipboard(PlatformClipboard* platform_clipboard);
+#endif
+
  private:
   friend class Clipboard;
   friend class ClipboardNonBackedTestBase;
@@ -83,9 +95,11 @@ class COMPONENT_EXPORT(UI_BASE_CLIPBOARD) ClipboardNonBacked
   void GetStandardFormats(ClipboardBuffer buffer,
                           const std::optional<DataTransferEndpoint>& data_dst,
                           GetStandardFormatsCallback callback) const override;
-  bool IsFormatAvailable(const ClipboardFormatType& format,
-                         ClipboardBuffer buffer,
-                         const DataTransferEndpoint* data_dst) const override;
+  void GetAllAvailableFormats(
+      ClipboardBuffer buffer,
+      const std::optional<DataTransferEndpoint>& data_dst,
+      base::OnceCallback<void(base::flat_set<ClipboardFormatType>)> callback)
+      const override;
   void Clear(ClipboardBuffer buffer) override;
   void ReadAvailableTypes(ClipboardBuffer buffer,
                           const std::optional<DataTransferEndpoint>& data_dst,
@@ -116,8 +130,8 @@ class COMPONENT_EXPORT(UI_BASE_CLIPBOARD) ClipboardNonBacked
   void ReadFilenames(ClipboardBuffer buffer,
                      const std::optional<DataTransferEndpoint>& data_dst,
                      ReadFilenamesCallback callback) const override;
-  void ReadBookmark(const std::optional<DataTransferEndpoint>& data_dst,
-                    ReadBookmarkCallback callback) const override;
+  void ReadURL(const std::optional<DataTransferEndpoint>& data_dst,
+               ReadUrlCallback callback) const override;
   void ReadData(const ClipboardFormatType& format,
                 const std::optional<DataTransferEndpoint>& data_dst,
                 ReadDataCallback callback) const override;
@@ -137,7 +151,7 @@ class COMPONENT_EXPORT(UI_BASE_CLIPBOARD) ClipboardNonBacked
   void WriteSvg(std::string_view markup) override;
   void WriteRTF(std::string_view rtf) override;
   void WriteFilenames(std::vector<ui::FileInfo> filenames) override;
-  void WriteBookmark(std::string_view title, std::string_view url) override;
+  void WriteURL(const ClipboardUrlInfo& url_info) override;
   void WriteWebSmartPaste() override;
   void WriteBitmap(const SkBitmap& bitmap) override;
   void WriteData(const ClipboardFormatType& format,
@@ -148,6 +162,18 @@ class COMPONENT_EXPORT(UI_BASE_CLIPBOARD) ClipboardNonBacked
 
   base::flat_map<ClipboardBuffer, std::unique_ptr<ClipboardInternal>>
       internal_clipboards_;
+
+#if BUILDFLAG(IS_CHROMEOS)
+  void OnPlatformClipboardDataChanged(ClipboardBuffer buffer);
+  void OnGetAvailableMimeTypes(ClipboardBuffer buffer,
+                               uint64_t sync_id,
+                               const std::vector<std::string>& mime_types);
+  void SyncToPlatform(ClipboardBuffer buffer, const ClipboardData& data);
+
+  raw_ptr<PlatformClipboard> platform_clipboard_ = nullptr;
+  base::flat_map<ClipboardBuffer, uint64_t> sync_sequence_id_;
+  base::WeakPtrFactory<ClipboardNonBacked> weak_factory_{this};
+#endif
 };
 
 }  // namespace ui

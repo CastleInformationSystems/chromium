@@ -9,22 +9,29 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "content/browser/loader/navigation_url_loader.h"
 #include "content/browser/loader/response_head_update_params.h"
 #include "content/browser/navigation_subresource_loader_params.h"
+#include "content/browser/scoped_browser_file_access.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/frame_tree_node_id.h"
 #include "content/public/browser/global_request_id.h"
 #include "content/public/browser/ssl_status.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/buildflags.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/receiver_set.h"
 #include "net/base/load_timing_info.h"
 #include "net/cookies/cookie_setting_override.h"
 #include "net/url_request/url_request.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+#include "services/network/public/cpp/http_request_headers_update_params.h"
 #include "services/network/public/cpp/record_ontransfersizeupdate_utils.h"
 #include "services/network/public/cpp/single_request_url_loader_factory.h"
 #include "services/network/public/mojom/accept_ch_frame_observer.mojom.h"
@@ -39,13 +46,17 @@
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom-forward.h"
 
+namespace base {
+class SequencedTaskRunner;
+}  // namespace base
+
 namespace blink {
 class URLLoaderThrottle;
-}
+}  // namespace blink
 
 namespace net {
 struct RedirectInfo;
-}
+}  // namespace net
 
 namespace network {
 class URLLoaderFactoryBuilder;
@@ -68,6 +79,27 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
       public network::mojom::URLLoaderClient,
       public network::mojom::AcceptCHFrameObserver {
  public:
+  // Where OnAcceptCHFrameReceived() returned, recorded to
+  // Navigation.URLLoader.OnAcceptCHFrameReceived.ReturnLocation. Public so
+  // that tests can check the recorded bucket.
+  //
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(OnAcceptCHFrameReceivedReturnLocation)
+  enum class OnAcceptCHFrameReceivedReturnLocation {
+    kUnknown = 0,
+    kNotEnabled = 1,
+    kNoClientHintDelegate = 2,
+    kNoCriticalHintsMissing = 3,
+    kNoRestart = 4,
+    kTooManyRestart = 5,
+    kSendingErrorAborted = 6,
+    kDuringExclusiveTask = 7,
+    kInactiveOrOriginMismatch = 8,
+    kMaxValue = kInactiveOrOriginMismatch,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/navigation/enums.xml:OnAcceptCHFrameReceivedReturnLocation)
+
   // The caller is responsible for ensuring that `delegate` outlives the loader.
   NavigationURLLoaderImpl(
       BrowserContext* browser_context,
@@ -106,7 +138,8 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
       network::URLLoaderFactoryBuilder factory_builder,
       StoragePartitionImpl* partition,
       std::optional<net::CookieSettingOverrides> devtools_cookie_overrides,
-      std::optional<net::CookieSettingOverrides> cookie_overrides);
+      std::optional<net::CookieSettingOverrides> cookie_overrides,
+      const base::UnguessableToken& network_restrictions_id);
 
   // NavigationURLLoader implementation:
   // Starts the loader by finalizing loader factories initialization and
@@ -115,14 +148,16 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
   // Sets `started_` true.
   void Start() override;
   void FollowRedirect(
-      std::vector<std::string> removed_headers,
-      net::HttpRequestHeaders modified_headers,
-      net::HttpRequestHeaders modified_cors_exempt_headers) override;
+      network::HttpRequestHeadersUpdateParams headers_update_params) override;
   bool SetNavigationTimeout(base::TimeDelta timeout) override;
   void CancelNavigationTimeout() override;
 
   void TriggerTimeoutForTesting();
+  bool IsNavigationTimeoutRunningForTesting() const {
+    return timeout_timer_.IsRunning();
+  }
   const network::ResourceRequest& GetResourceRequestForTesting() const;
+  bool HasEarlyHintsManagerForTesting() const { return !!early_hints_manager_; }
 
  private:
   FRIEND_TEST_ALL_PREFIXES(NavigationURLLoaderImplTest,
@@ -164,11 +199,14 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
 
   // Creates a SharedURLLoaderFactory for network-service-bound requests.
   static scoped_refptr<network::SharedURLLoaderFactory>
-  CreateNetworkLoaderFactory(BrowserContext* browser_context,
-                             StoragePartitionImpl* storage_partition,
-                             FrameTreeNode* frame_tree_node,
-                             const ukm::SourceIdObj& ukm_id,
-                             bool* bypass_redirect_checks);
+  CreateNetworkLoaderFactory(
+      BrowserContext* browser_context,
+      StoragePartitionImpl* storage_partition,
+      FrameTreeNode* frame_tree_node,
+      const ukm::SourceIdObj& ukm_id,
+      bool* bypass_redirect_checks,
+      bool allow_same_site_none_cookies_override,
+      scoped_refptr<base::SingleThreadTaskRunner> network_response_task_runner);
 
   void BindAndInterceptNonNetworkURLLoaderFactoryReceiver(
       const GURL& url,
@@ -247,6 +285,7 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
       bool clear_parsed_headers_for_testing);
 
   void NotifyResponseStarted(
+      const GURL& response_url,
       network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
       mojo::ScopedDataPipeConsumerHandle response_body,
       const GlobalRequestID& global_request_id,
@@ -287,12 +326,23 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
   void MaybeRecordServiceWorkerMainResourceInfo(
       const network::mojom::URLResponseHeadPtr& head);
 
+  scoped_refptr<base::SingleThreadTaskRunner>
+  GetNavigationNetworkResponseTaskRunner() const;
+
+  const network::ResourceRequest& resource_request() const;
+
   raw_ptr<NavigationURLLoaderDelegate, DanglingUntriaged> delegate_;
   raw_ptr<BrowserContext> browser_context_;
   raw_ptr<StoragePartitionImpl> storage_partition_;
   raw_ptr<ServiceWorkerMainResourceHandle> service_worker_handle_;
 
+  // Use `resource_request()` for read access.
+  // This is created upon ctor and can be updated upon:
+  // - Request start (`Accept` header and by `ThrottlingURLLoader`).
+  // - ACCEPT_CH frame restart.
+  // - Redirects.
   std::unique_ptr<network::ResourceRequest> resource_request_;
+
   std::unique_ptr<NavigationRequestInfo> request_info_;
 
   // Current URL that is being navigated, updated after redirection.
@@ -307,6 +357,11 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
   std::unique_ptr<NavigationUIData> navigation_ui_data_;
 
   scoped_refptr<network::SharedURLLoaderFactory> network_loader_factory_;
+
+  // Whether `network_loader_factory_` was created with the cookie-setting
+  // override that allows SameSite=None cookies in sandboxed contexts. Tracked
+  // so the factory can be recreated if the value changes after a redirect.
+  bool allow_same_site_none_cookies_override_ = false;
 
   SubresourceLoaderParams subresource_loader_params_;
 
@@ -356,12 +411,13 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
     explicit LoaderHolder(network::mojom::URLLoaderClient* receiver);
     ~LoaderHolder();
 
-    // Right now, `State` is used only for `DUMP_WILL_BE_CHECK()`ing and the
-    // other underlying members (e.g. `url_loader_`) should be used to check
+    // `State` tracks the active loading mechanism and is used for invariant
+    // checks (`CHECK()` / `DUMP_WILL_BE_CHECK()`) as well as gating
+    // `AcceptCHFrameObserver` operations. Most other callers still check the
+    // underlying members (e.g. `url_loader_`) directly.
+    // TODO(https://crbug.com/434182226): Turn the remaining
+    // `DUMP_WILL_BE_CHECK()`s into `CHECK()`s and use `State` consistently for
     // state-dependent conditions.
-    // TODO(https://crbug.com/434182226): Once the `DUMP_WILL_BE_CHECK()`s stick
-    // and are turned into `CHECK()`s, `State` must match with `url_loader_`
-    // etc. and thus should be used also for non-CHECK purposes.
     enum class State {
       // Neither of the loader or receiver is active right now.
       // This can be a transient state when processing a redirect (after
@@ -392,9 +448,6 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
     State state() const { return state_; }
 
     blink::ThrottlingURLLoader* url_loader() const { return url_loader_.get(); }
-    mojo::PendingRemote<network::mojom::URLLoader>* response_url_loader() {
-      return &response_url_loader_;
-    }
 
     // Cancel the current loading, if any.
     // Any associated pending operations should be cancelled.
@@ -415,7 +468,7 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
     void ResetForFailure();
 
     // For starting loading via `url_loader` (transitioning from `kNone` to
-    // `kLoadingViaLoader`). THe caller should actually start the loading by
+    // `kLoadingViaLoader`). The caller should actually start the loading by
     // calling `url_loader->Start()`.
     // Transitions to `State::kLoadingViaLoader`.
     void SetLoader(std::unique_ptr<blink::ThrottlingURLLoader> url_loader);
@@ -433,9 +486,29 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
     // Transitions to `State::kUnbound`.
     [[nodiscard]] network::mojom::URLLoaderClientEndpointsPtr Unbind();
 
+    // Binds a new `AcceptCHFrameObserver` receiver associated with the current
+    // `url_loader_` (`State::kLoadingViaLoader`). All bound and cloned
+    // receivers are closed whenever `LoaderHolder` resets, switches to
+    // `kLoadingViaReceiver`, or unbinds.
+    mojo::PendingRemote<network::mojom::AcceptCHFrameObserver>
+    BindAcceptCHFrameObserver(
+        network::mojom::AcceptCHFrameObserver* observer,
+        scoped_refptr<base::SequencedTaskRunner> task_runner);
+
+    // Clones an `AcceptCHFrameObserver` receiver if loading via `url_loader_`
+    // is active and no exclusive task is in progress; otherwise drops
+    // `listener`.
+    void CloneAcceptCHFrameObserver(
+        network::mojom::AcceptCHFrameObserver* observer,
+        mojo::PendingReceiver<network::mojom::AcceptCHFrameObserver> listener,
+        scoped_refptr<base::SequencedTaskRunner> task_runner);
+
+    // Closes all active `AcceptCHFrameObserver` receivers.
+    void ClearAcceptCHFrameObservers();
+
     // Redirect handling: the expected sequence is:
     // 1. `NavigationURLLoaderImpl::OnReceiveRedirect()`
-    // 2. `LoaderHolder::SetModifiedHeadersOnRedirect()`
+    // 2. `LoaderHolder::SetHeadersUpdateParamsOnRedirect()`
     // 3. Either:
     //    - `LoaderHolder::FollowRedirect()`, when we want and can continue
     //      using the current `url_loader` for the next redirect leg, or
@@ -450,10 +523,8 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
     // Cache the modified request headers provided by clients during redirect.
     // They will be consumed by next `FollowRedirect()` or
     // `ResetForFollowRedirect()`.
-    void SetModifiedHeadersOnRedirect(
-        std::vector<std::string> removed_headers,
-        net::HttpRequestHeaders modified_headers,
-        net::HttpRequestHeaders modified_cors_exempt_headers);
+    void SetHeadersUpdateParamsOnRedirect(
+        network::HttpRequestHeadersUpdateParams headers_update_params);
 
     // Follows the redirect using the current `url_loader_`.
     void FollowRedirect();
@@ -499,30 +570,15 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
     std::unique_ptr<blink::ThrottlingURLLoader> url_loader_;
     mojo::Receiver<network::mojom::URLLoaderClient> response_loader_receiver_;
 
-    // URLLoader instance for response loaders, i.e loaders created for handling
-    // responses received from the network URLLoader.
-    //
-    // NOTE: This looks like coupled with
-    // `LoaderHolder::response_loader_receiver_` but actually isn't, because
-    // `response_url_loader_` is never touched during
-    // `MaybeCreateLoaderForResponse()` (at least within Chromium codesearch).
-    // For now this is kept here as-is but probably can be removed.
-    mojo::PendingRemote<network::mojom::URLLoader> response_url_loader_;
+    // Scoped to the active `url_loader_` (`State::kLoadingViaLoader`). While
+    // only one network loader is active per leg, copying `TrustedParams` (for
+    // example, for Service Worker navigation preload) clones the pipe into this
+    // set.
+    mojo::ReceiverSet<network::mojom::AcceptCHFrameObserver>
+        accept_ch_frame_observers_;
 
-    struct ModifiedHeadersOnRedirect final {
-      ModifiedHeadersOnRedirect(
-          std::vector<std::string> removed_headers,
-          net::HttpRequestHeaders modified_headers,
-          net::HttpRequestHeaders modified_cors_exempt_headers);
-      ModifiedHeadersOnRedirect(const ModifiedHeadersOnRedirect&) = delete;
-      ModifiedHeadersOnRedirect(ModifiedHeadersOnRedirect&&) = delete;
-      ~ModifiedHeadersOnRedirect();
-
-      std::vector<std::string> removed_headers_;
-      net::HttpRequestHeaders modified_headers_;
-      net::HttpRequestHeaders modified_cors_exempt_headers_;
-    };
-    std::optional<ModifiedHeadersOnRedirect> modified_headers_on_redirect_;
+    std::optional<network::HttpRequestHeadersUpdateParams>
+        headers_update_params_;
 
     // `NavigationURLLoaderImpl` can be waiting for a certain (possibly async)
     // "exclusive task" and can't start a new request nor receive
@@ -573,12 +629,6 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
   scoped_refptr<PrefetchedSignedExchangeCache>
       prefetched_signed_exchange_cache_;
 
-  // While it's not expected to have two active Remote ends for the same
-  // NavigationURLLoaderImpl, when a TrustedParam is copied all of the pipes are
-  // cloned instead of being destroyed.
-  mojo::ReceiverSet<network::mojom::AcceptCHFrameObserver>
-      accept_ch_frame_observers_;
-
   // Timer used for triggering (optional) early timeout on the navigation.
   base::OneShotTimer timeout_timer_;
 
@@ -588,6 +638,9 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
   // Whether the navigation processed an ACCEPT_CH frame in the TLS handshake.
   bool received_accept_ch_frame_ = false;
 
+  // The time the most recent `Restart()` was called.
+  base::TimeTicks last_restart_time_;
+
   // UKM source id used for recording events associated with navigation loading.
   const ukm::SourceId ukm_source_id_;
 
@@ -595,6 +648,12 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
   // it, we still expose some parameters like the worker timing as part of the
   // response.
   ResponseHeadUpdateParams head_update_params_;
+
+  // If the navigation request includes a file upload, this object ensures the
+  // browser process is aware that the Network Service is allowed to read the
+  // files. The files are granted access upon creation and revoked when this
+  // loader is destroyed.
+  std::unique_ptr<ScopedBrowserFileAccess> scoped_browser_file_access_;
 
   base::WeakPtrFactory<NavigationURLLoaderImpl> weak_factory_{this};
 };
@@ -611,7 +670,10 @@ class CONTENT_EXPORT NavigationURLLoaderImpl
 // This helper method is used to create consistent navigational
 // `ResourceRequest`s (exposed to the network service and ServiceWorker fetch
 // handlers) and make them look similar, regardless of whether they are created
-// for prefetches or non-prefetch navigations.
+// for prefetches or non-prefetch navigations. Also note that this is called
+// from non-UI thread when pre-prefetching. (Please see
+// //content/browser/preloading/prefetch/pre_prefetch_container.h for more
+// details.)
 std::unique_ptr<network::ResourceRequest> CreateResourceRequestForNavigation(
     const std::string& method,
     const GURL& url,

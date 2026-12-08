@@ -6,6 +6,7 @@
 
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/command_line.h"
@@ -28,8 +29,9 @@
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_service.h"
-#include "chrome/browser/extensions/managed_installation_mode.h"
+#include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/safe_browsing/extension_telemetry/activity_log_ingester.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/cookies_get_all_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/cookies_get_signal_processor.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/declarative_net_request_action_signal_processor.h"
@@ -53,6 +55,7 @@
 #include "chrome/common/pref_names.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/policy/core/common/management/management_service.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/safe_browsing/core/browser/sync/safe_browsing_primary_account_token_fetcher.h"
@@ -69,7 +72,9 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/install_prefs_helper.h"
+#include "extensions/browser/managed_installation_mode.h"
 #include "extensions/browser/path_util.h"
+#include "extensions/common/extension_features.h"
 #include "extensions/common/file_util.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
 #include "extensions/common/switches.h"
@@ -235,30 +240,31 @@ void RecordEnterpriseReportSize(size_t size) {
       "SafeBrowsing.ExtensionTelemetry.Enterprise.ReportSize", size);
 }
 
-static_assert(extensions::Manifest::NUM_LOAD_TYPES == 10,
+static_assert(std::to_underlying(extensions::Manifest::Type::kNumLoadTypes) ==
+                  10,
               "ExtensionTelemetryReportRequest::ExtensionInfo::Type "
               "needs to match extensions::Manifest::Type.");
 ExtensionInfo::Type GetType(extensions::Manifest::Type type) {
   switch (type) {
-    case extensions::Manifest::TYPE_UNKNOWN:
+    case extensions::Manifest::Type::kUnknown:
       return ExtensionInfo::UNKNOWN_TYPE;
-    case extensions::Manifest::TYPE_EXTENSION:
+    case extensions::Manifest::Type::kExtension:
       return ExtensionInfo::EXTENSION;
-    case extensions::Manifest::TYPE_THEME:
+    case extensions::Manifest::Type::kTheme:
       return ExtensionInfo::THEME;
-    case extensions::Manifest::TYPE_USER_SCRIPT:
+    case extensions::Manifest::Type::kUserScript:
       return ExtensionInfo::USER_SCRIPT;
-    case extensions::Manifest::TYPE_HOSTED_APP:
+    case extensions::Manifest::Type::kHostedApp:
       return ExtensionInfo::HOSTED_APP;
-    case extensions::Manifest::TYPE_LEGACY_PACKAGED_APP:
+    case extensions::Manifest::Type::kLegacyPackagedApp:
       return ExtensionInfo::LEGACY_PACKAGED_APP;
-    case extensions::Manifest::TYPE_PLATFORM_APP:
+    case extensions::Manifest::Type::kPlatformApp:
       return ExtensionInfo::PLATFORM_APP;
-    case extensions::Manifest::TYPE_SHARED_MODULE:
+    case extensions::Manifest::Type::kSharedModule:
       return ExtensionInfo::SHARED_MODULE;
-    case extensions::Manifest::TYPE_LOGIN_SCREEN_EXTENSION:
+    case extensions::Manifest::Type::kLoginScreenExtension:
       return ExtensionInfo::LOGIN_SCREEN_EXTENSION;
-    case extensions::Manifest::TYPE_CHROMEOS_SYSTEM_EXTENSION:
+    case extensions::Manifest::Type::kChromeOSSystemExtension:
       // TODO(mgawad): introduce new CHROMEOS_SYSTEM_EXTENSION type.
       return ExtensionInfo::EXTENSION;
     default:
@@ -464,16 +470,19 @@ ExtensionTelemetryService::ExtensionTelemetryService(
       current_reporting_interval_(kUploadIntervalSeconds),
       url_loader_factory_(url_loader_factory),
       num_checks_per_upload_interval_(kNumChecksPerUploadInterval) {
-  // Register for SB preference change notifications.
   pref_service_ = profile_->GetPrefs();
   pref_change_registrar_.Init(pref_service_);
-  pref_change_registrar_.Add(
-      prefs::kSafeBrowsingEnhanced,
-      base::BindRepeating(&ExtensionTelemetryService::OnESBPrefChanged,
-                          base::Unretained(this)));
-
-  // Set initial enable/disable state for ESB.
-  SetEnabledForESB(IsEnhancedProtectionEnabled(*pref_service_));
+  // Register for SB preference change notifications. Off-The-Record profiles
+  // never enter the ESB state (see `SetEnabledForESB()`), so they don't
+  // observe the ESB pref, which they inherit from the parent profile.
+  if (!profile_->IsOffTheRecord()) {
+    pref_change_registrar_.Add(
+        prefs::kSafeBrowsingEnhanced,
+        base::BindRepeating(&ExtensionTelemetryService::OnESBPrefChanged,
+                            base::Unretained(this)));
+    // Set initial enable/disable state for ESB.
+    SetEnabledForESB(IsEnhancedProtectionEnabled(*pref_service_));
+  }
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
     // Register for enterprise policy changes.
@@ -482,12 +491,14 @@ ExtensionTelemetryService::ExtensionTelemetryService(
             profile);
     connector_service->ObserveTelemetryReporting(base::BindRepeating(
         &ExtensionTelemetryService::OnEnterprisePolicyChanged,
-        base::Unretained(this)));
+        weak_factory_.GetWeakPtr()));
 
     // Set initial enable/disable state for enterprise.
     SetEnabledForEnterprise(
         GetExtensionTelemetryEventRouter(profile_)->IsPolicyEnabled());
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
+    UpdateDOMActivityLoggingState();
 }
 
 void ExtensionTelemetryService::RecordSignalType(
@@ -527,6 +538,14 @@ void ExtensionTelemetryService::OnEnterprisePolicyChanged() {
 // - Telemetry Configuration
 // - Persister
 void ExtensionTelemetryService::SetEnabledForESB(bool enable) {
+  // Off-The-Record profiles, e.g. Enterprise Isolated Mode profiles, inherit
+  // the ESB pref from the parent profile and share its path. Their service
+  // must never enter the ESB state: it would upload to Safe Browsing, and
+  // leaving the state would delete the parent profile's persisted ESB reports.
+  if (profile_->IsOffTheRecord()) {
+    enable = false;
+  }
+
   // Make call idempotent.
   if (esb_enabled_ == enable) {
     return;
@@ -621,32 +640,42 @@ void ExtensionTelemetryService::SetEnabledForESB(bool enable) {
 // - Enterprise signals
 // - Off-store data collection
 void ExtensionTelemetryService::SetEnabledForEnterprise(bool enable) {
-  // Make call idempotent.
-  if (enterprise_enabled_ == enable) {
-    return;
-  }
-
+  bool was_enabled = enterprise_enabled_;
   enterprise_enabled_ = enable;
-  if (enterprise_enabled_) {
-    SetUpSignalProcessorsAndSubscribersForEnterprise();
-    SetUpOffstoreFileDataCollection();
+
+  // Only do setup/teardown when the enterprise reporting state
+  // actually changes.
+  if (was_enabled != enable) {
+    if (enable) {
+      SetUpSignalProcessorsAndSubscribersForEnterprise();
+      SetUpOffstoreFileDataCollection();
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-    enterprise_timer_.Start(
-        FROM_HERE, kExtensionTelemetryEnterpriseReportingIntervalSeconds, this,
-        &ExtensionTelemetryService::CreateAndSendEnterpriseReport);
+      base::TimeDelta interval =
+          base::FeatureList::IsEnabled(
+              kExtensionTelemetryEnterpriseShortReportingInterval)
+              ? base::Seconds(30)
+              : kExtensionTelemetryEnterpriseReportingIntervalSeconds;
+      enterprise_timer_.Start(
+          FROM_HERE, interval, this,
+          &ExtensionTelemetryService::CreateAndSendEnterpriseReport);
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-  } else {
-    // Stop enterprise timer for periodic telemetry reports.
-    enterprise_timer_.Stop();
-    // Clear all enterprise data stored by the service.
-    enterprise_extension_store_.clear();
-    // Destruct signal subscribers.
-    enterprise_signal_subscribers_.clear();
-    // Destruct signal processors.
-    enterprise_signal_processors_.clear();
-    StopOffstoreFileDataCollection();
+    } else {
+      // Cancel any pending enterprise telemetry reports.
+      enterprise_timer_.Stop();
+      // Clear enterprise extension store.
+      enterprise_extension_store_.clear();
+      // Destruct enterprise signal subscribers.
+      enterprise_signal_subscribers_.clear();
+      // Destruct signal processors.
+      enterprise_signal_processors_.clear();
+      StopOffstoreFileDataCollection();
+    }
   }
+
+  // Always update the DOM activity logging state, as its policy can change
+  // independently of the main enterprise reporting setting.
+  UpdateDOMActivityLoggingState();
 }
 
 bool ExtensionTelemetryService::enabled() const {
@@ -670,6 +699,7 @@ void ExtensionTelemetryService::Shutdown() {
   enterprise_timer_.Stop();
   pref_change_registrar_.RemoveAll();
   StopOffstoreFileDataCollection();
+  activity_log_ingester_.reset();
 }
 
 bool ExtensionTelemetryService::SignalDataPresent() const {
@@ -711,7 +741,7 @@ void ExtensionTelemetryService::AddSignalHelper(
     ExtensionStore& store,
     SignalSubscribers& subscribers) {
   ExtensionSignalType signal_type = signal.GetType();
-  DCHECK(subscribers.contains(signal_type));
+  CHECK(subscribers.contains(signal_type), base::NotFatalUntil::M162);
 
   if (!store.contains(signal.extension_id())) {
     // This is the first signal triggered by this extension since the last
@@ -757,10 +787,11 @@ ExtensionTelemetryService::CreateReportWithCommonFieldsPopulated() {
     }
   }
 
-  // Only collect if `is_shutdown_` is false, since BrowserContextHelper can be
-  // destroyed already and cause a crash on ChromeOS.
-  // TODO(crbug.com/367327319): Investigate keyed service dependency order to
-  // guarantee BrowserContextHelper lifetime during shutdown.
+  // Only collect if `is_shutdown_` is false, since BrowserContextHelper and
+  // UserManager are ChromeOS platform-level singletons destroyed during
+  // PostMainMessageLoopRun prior to ProfileManager teardown. KeyedService
+  // dependency ordering between ProfileKeyedServiceFactory instances cannot
+  // prevent their destruction before service shutdown.
   if (base::FeatureList::IsEnabled(kExtensionTelemetryIncludePolicyData) &&
       !is_shutdown_) {
     // The highest level of ManagementAuthorityTrustworthiness of either
@@ -854,7 +885,7 @@ void ExtensionTelemetryService::OnUploadComplete(
 }
 
 void ExtensionTelemetryService::UploadPersistedFile(std::string report) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (!report.empty()) {
     auto upload_data = std::make_unique<std::string>(report);
     // Ensure that `upload_data` is a properly formatted protobuf. If it
@@ -989,7 +1020,7 @@ ExtensionTelemetryService::CreateReport() {
     reports_pb->AddAllocated(report_entry_pb.release());
   }
 
-  DCHECK(!reports_pb->empty());
+  CHECK(!reports_pb->empty(), base::NotFatalUntil::M162);
 
   // Clear out the extension store data to ensure that:
   // - extension info is refreshed for every telemetry report.
@@ -1037,7 +1068,7 @@ ExtensionTelemetryService::CreateReportForEnterprise() {
     reports_pb->AddAllocated(report_entry_pb.release());
   }
 
-  DCHECK(!reports_pb->empty());
+  CHECK(!reports_pb->empty(), base::NotFatalUntil::M162);
 
   // Clear out the enterprise extension store data.
   enterprise_extension_store_.clear();
@@ -1047,6 +1078,8 @@ ExtensionTelemetryService::CreateReportForEnterprise() {
 
 std::unique_ptr<SafeBrowsingTokenFetcher>
 ExtensionTelemetryService::GetTokenFetcher() {
+  // TODO(crbug.com/577280434): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!profile_->IsOffTheRecord() &&
          IsEnhancedProtectionEnabled(*profile_->GetPrefs()));
   signin::IdentityManager* identity_manager =
@@ -1327,8 +1360,53 @@ void ExtensionTelemetryService::DumpReportForTesting(
         }
         continue;
       }
+
+      // DOM Access
+      if (signal_pb.has_dom_access_info()) {
+        const auto& dom_access_info_pb = signal_pb.dom_access_info();
+        const RepeatedPtrField<
+            ExtensionTelemetryReportRequest_SignalInfo_DOMAccessInfo_DOMAccess>&
+            dom_accesses = dom_access_info_pb.dom_accesses();
+        if (!dom_accesses.empty()) {
+          ss << "  Signal: DOMAccess\n";
+          for (const auto& entry : dom_accesses) {
+            ss << "    DOM Access Details:\n"
+               << "      api_name: " << entry.api_name() << "\n"
+               << "      url: " << entry.url() << "\n"
+               << "      access_type: "
+               << base::NumberToString(static_cast<int>(entry.access_type()))
+               << "\n"
+               << "      count: " << entry.count() << "\n";
+          }
+        }
+        continue;
+      }
+
+      // Script Injection
+      if (signal_pb.has_script_injection_info()) {
+        const auto& script_injection_info_pb =
+            signal_pb.script_injection_info();
+        const RepeatedPtrField<
+            ExtensionTelemetryReportRequest_SignalInfo_ScriptInjectionInfo_ScriptInjection>&
+            script_injections = script_injection_info_pb.script_injections();
+        if (!script_injections.empty()) {
+          ss << "  Signal: ScriptInjection\n";
+          for (const auto& entry : script_injections) {
+            ss << "    Script Injection Details:\n"
+               << "      api_name: " << entry.api_name() << "\n"
+               << "      url: " << entry.url() << "\n"
+               << "      arg_url: " << entry.arg_url() << "\n";
+            for (const auto& arg : entry.args_list()) {
+              ss << "      arg: " << arg << "\n";
+            }
+            ss << "      count: " << entry.count() << "\n";
+          }
+        }
+        continue;
+      }
     }
   }
+
   DVLOG(1) << "Telemetry Report: " << ss.str();
 }
 
@@ -1622,6 +1700,12 @@ bool ExtensionTelemetryService::OffstoreExtensionFileDataContext::operator<(
 }
 
 void ExtensionTelemetryService::SetUpOffstoreFileDataCollection() {
+  // Off-The-Record profiles reuse the off-store file data collected by the
+  // parent profile, read from its `kExtensionTelemetryFileData` pref.
+  if (profile_->IsOffTheRecord()) {
+    return;
+  }
+
   // If both is enabled, set up has already been done.
   if (esb_enabled_ && enterprise_enabled_) {
     return;
@@ -1645,6 +1729,7 @@ void ExtensionTelemetryService::StartOffstoreFileDataCollection() {
   offstore_file_data_collection_start_time_ = base::TimeTicks::Now();
   offstore_extension_dirs_.clear();
   offstore_extension_file_data_contexts_.clear();
+  offstore_file_data_collection_weak_factory_.InvalidateWeakPtrs();
   GetOffstoreExtensionDirs();
   RemoveStaleExtensionsFileDataFromPref();
 
@@ -1749,16 +1834,16 @@ void ExtensionTelemetryService::CollectOffstoreFileData() {
   }
 
   auto context = offstore_extension_file_data_contexts_.begin();
-  auto process_extension_callback =
-      base::BindOnce(&ExtensionTelemetryService::OnOffstoreFileDataCollected,
-                     weak_factory_.GetWeakPtr(), context);
+  auto process_extension_callback = base::BindOnce(
+      &ExtensionTelemetryService::OnOffstoreFileDataCollected,
+      offstore_file_data_collection_weak_factory_.GetWeakPtr(), *context);
   file_processor_.AsyncCall(&ExtensionTelemetryFileProcessor::ProcessExtension)
       .WithArgs(context->root_dir)
       .Then(std::move(process_extension_callback));
 }
 
 void ExtensionTelemetryService::OnOffstoreFileDataCollected(
-    base::flat_set<OffstoreExtensionFileDataContext>::iterator context,
+    const OffstoreExtensionFileDataContext& context,
     base::DictValue file_data) {
   // Save to Prefs
   base::DictValue extension_dict;
@@ -1768,11 +1853,51 @@ void ExtensionTelemetryService::OnOffstoreFileDataCollected(
 
   ScopedDictPrefUpdate pref_update(pref_service_,
                                    prefs::kExtensionTelemetryFileData);
-  pref_update->Set(context->extension_id, std::move(extension_dict));
+  pref_update->Set(context.extension_id, std::move(extension_dict));
 
   // Remove context and repeat.
   offstore_extension_file_data_contexts_.erase(context);
   CollectOffstoreFileData();
+}
+
+void ExtensionTelemetryService::UpdateDOMActivityLoggingState() {
+  if (is_shutdown_) {
+    return;
+  }
+
+  bool dom_telemetry_enabled = false;
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  dom_telemetry_enabled =
+      enterprise_enabled_ &&
+      base::FeatureList::IsEnabled(
+          extensions_features::kEnterpriseExtensionDOMActivityTelemetry) &&
+      GetExtensionTelemetryEventRouter(profile_)
+          ->IsDOMActivityTelemetryEnabled();
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
+  if (dom_telemetry_enabled && !activity_log_ingester_) {
+    activity_log_ingester_ =
+        std::make_unique<ActivityLogIngester>(profile_, this);
+  } else if (!dom_telemetry_enabled && activity_log_ingester_) {
+    activity_log_ingester_.reset();
+  }
+
+  auto* management_service =
+      policy::ManagementServiceFactory::GetForProfile(profile_);
+  bool is_cloud_managed =
+      management_service &&
+      (management_service->HasManagementAuthority(
+           policy::EnterpriseManagementAuthority::CLOUD_DOMAIN) ||
+       management_service->HasManagementAuthority(
+           policy::EnterpriseManagementAuthority::CLOUD));
+
+  if (is_cloud_managed) {
+    ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(
+        "ExtensionDOMActivityTelemetry",
+        dom_telemetry_enabled ? "Enabled" : "Disabled",
+        variations::SyntheticTrialAnnotationMode::kCurrentLog);
+  }
 }
 
 void ExtensionTelemetryService::StopOffstoreFileDataCollection() {
@@ -1784,6 +1909,7 @@ void ExtensionTelemetryService::StopOffstoreFileDataCollection() {
   offstore_file_data_collection_timer_.Stop();
   offstore_extension_dirs_.clear();
   offstore_extension_file_data_contexts_.clear();
+  offstore_file_data_collection_weak_factory_.InvalidateWeakPtrs();
   commandline_extensions_.Clear();
   collected_commandline_extension_info_ = false;
 }

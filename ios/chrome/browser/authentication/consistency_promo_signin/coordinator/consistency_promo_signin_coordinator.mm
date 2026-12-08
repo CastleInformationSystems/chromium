@@ -6,38 +6,35 @@
 
 #import <memory>
 #import <optional>
+#import <utility>
 
 #import "base/check_deref.h"
 #import "base/metrics/user_metrics.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/prefs/pref_service.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_metrics.h"
-#import "components/signin/public/base/signin_switches.h"
 #import "components/signin/public/browser/web_signin_tracker.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/authentication/consistency_promo_signin/coordinator/consistency_promo_signin_mediator.h"
 #import "ios/chrome/browser/authentication/consistency_promo_signin/ui/consistency_layout_delegate.h"
+#import "ios/chrome/browser/authentication/signin/reauth/coordinator/signin_reauth_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_ui_util.h"
-#import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/consistency_account_chooser_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_default_account/consistency_default_account_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_sheet/consistency_sheet_navigation_controller.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_sheet/consistency_sheet_presentation_controller.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_sheet/consistency_sheet_slide_transition_animator.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin/reauth/signin_reauth_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator+protected.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
+#import "ios/chrome/browser/metrics/model/ios_profile_metrics_service_factory.h"
 #import "ios/chrome/browser/shared/coordinator/alert/alert_coordinator.h"
-#import "ios/chrome/browser/shared/coordinator/chrome_coordinator/animated_coordinator.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/account_reconcilor_factory.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
@@ -45,15 +42,14 @@
 #import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
-#import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
 
 @interface ConsistencyPromoSigninCoordinator () <
     ConsistencyAccountChooserCoordinatorDelegate,
     ConsistencyDefaultAccountCoordinatorDelegate,
-    ConsistencyPromoSigninMediatorDelegate,
     ConsistencyLayoutDelegate,
+    ConsistencyPromoSigninMediatorDelegate,
     SigninReauthCoordinatorDelegate,
     UINavigationControllerDelegate,
     UIViewControllerTransitioningDelegate>
@@ -85,6 +81,9 @@
   ChangeProfileContinuationProvider _continuationProvider;
   // Block to execute before a change in profile.
   ProceduralBlock _prepareChangeProfile;
+  // Block to confirm the user actually wants to change profile.
+  // Can be nil, which means the user always accepts.
+  SigninChangeProfileConfirmationBlock _confirmChangeProfile;
 }
 
 #pragma mark - Public
@@ -94,6 +93,8 @@
                        browser:(Browser*)browser
                   contextStyle:(SigninContextStyle)contextStyle
                    accessPoint:(signin_metrics::AccessPoint)accessPoint
+          confirmChangeProfile:
+              (SigninChangeProfileConfirmationBlock)confirmChangeProfile
           prepareChangeProfile:(ProceduralBlock)prepareChangeProfile
           continuationProvider:
               (const ChangeProfileContinuationProvider&)continuationProvider {
@@ -103,67 +104,37 @@
                                accessPoint:accessPoint];
   if (self) {
     _continuationProvider = continuationProvider;
-    _prepareChangeProfile = prepareChangeProfile;
+    _confirmChangeProfile = [confirmChangeProfile copy];
+    _prepareChangeProfile = [prepareChangeProfile copy];
   }
   return self;
 }
 
-+ (instancetype)
-    coordinatorWithBaseViewController:(UIViewController*)viewController
-                              browser:(Browser*)browser
-                         contextStyle:(SigninContextStyle)contextStyle
-                          accessPoint:(signin_metrics::AccessPoint)accessPoint
-                 prepareChangeProfile:(ProceduralBlock)prepareChangeProfile
-                 continuationProvider:(const ChangeProfileContinuationProvider&)
-                                          continuationProvider {
-  ProfileIOS* profile = browser->GetProfile();
-  if (accessPoint == signin_metrics::AccessPoint::kWebSignin) {
-    signin::IdentityManager* identityManager =
-        IdentityManagerFactory::GetForProfile(profile);
-    ChromeAccountManagerService* accountManagerService =
-        ChromeAccountManagerServiceFactory::GetForProfile(profile);
-    bool hasIdentities = [signin::GetIdentitiesOnDevice(
-                             identityManager, accountManagerService) count] > 0;
-    if (!hasIdentities) {
-      RecordConsistencyPromoUserAction(
-          signin_metrics::AccountConsistencyPromoAction::SUPPRESSED_NO_ACCOUNTS,
-          accessPoint);
-      return nil;
-    }
-  }
-  return [[ConsistencyPromoSigninCoordinator alloc]
-      initWithBaseViewController:viewController
-                         browser:browser
-                    contextStyle:contextStyle
-                     accessPoint:accessPoint
-            prepareChangeProfile:prepareChangeProfile
-            continuationProvider:continuationProvider];
-}
-
 - (void)dealloc {
-  CHECK(!self.navigationController, base::NotFatalUntil::M142);
-  CHECK(!self.defaultAccountCoordinator, base::NotFatalUntil::M142);
-  CHECK(!self.alertCoordinator, base::NotFatalUntil::M142);
-  CHECK(!self.accountChooserCoordinator, base::NotFatalUntil::M142);
-  CHECK(!self.addAccountCoordinator, base::NotFatalUntil::M142);
-  CHECK(!self.reauthCoordinator, base::NotFatalUntil::M142);
-  CHECK(!self.consistencyPromoSigninMediator, base::NotFatalUntil::M142);
+  CHECK(!self.navigationController);
+  CHECK(!self.defaultAccountCoordinator);
+  CHECK(!self.alertCoordinator);
+  CHECK(!self.accountChooserCoordinator);
+  CHECK(!self.addAccountCoordinator);
+  CHECK(!self.reauthCoordinator);
+  CHECK(!self.consistencyPromoSigninMediator);
 }
 
 #pragma mark - ChromeCoordinator
 
 - (void)start {
   [super start];
-  signin_metrics::LogSignInStarted(self.accessPoint);
+  ProfileIOS* profile = self.profile;
+  metrics::ProfileMetricsService* profile_metrics_service =
+      IOSProfileMetricsServiceFactory::GetForProfile(profile);
+  signin_metrics::LogSignInStarted(self.accessPoint, *profile_metrics_service);
   base::RecordAction(base::UserMetricsAction("Signin_BottomSheet_Opened"));
   // Create ConsistencyPromoSigninMediator.
-  ProfileIOS* profile = self.profile;
   signin::IdentityManager* identityManager =
       IdentityManagerFactory::GetForProfile(profile);
   // The sign-in bottom sheet should not be opened if the user is already signed
   // in.
-  CHECK(!identityManager->HasPrimaryAccount(signin::ConsentLevel::kSignin),
-        base::NotFatalUntil::M142);
+  CHECK(!identityManager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   AccountReconcilor* accountReconcilor =
       ios::AccountReconcilorFactory::GetForProfile(profile);
   ChromeAccountManagerService* accountManagerService =
@@ -205,35 +176,35 @@
 
 #pragma mark - SigninCoordinator
 
-- (void)runCompletionWithSigninResult:(SigninCoordinatorResult)signinResult
-                   completionIdentity:(id<SystemIdentity>)completionIdentity {
-  switch (signinResult) {
-    case SigninCoordinatorResultCanceledByUser:
-      base::RecordAction(
-          base::UserMetricsAction("Signin_BottomSheet_ClosedByCancel"));
-      break;
-    case SigninCoordinatorResultSuccess:
-      base::RecordAction(
-          base::UserMetricsAction("Signin_BottomSheet_ClosedBySignIn"));
-      break;
-    case SigninCoordinatorProfileSwitch:
-      base::RecordAction(
-          base::UserMetricsAction("Signin_BottomSheet_ClosedByProfileChange"));
-      break;
-    case SigninCoordinatorResultDisabled:
-    case SigninCoordinatorResultInterrupted:
-      base::RecordAction(
-          base::UserMetricsAction("Signin_BottomSheet_ClosedByInterrupt"));
-      break;
-    case SigninCoordinatorUINotAvailable:
-      // ConsistencyPromoSigninCoordinator presents its child coordinators
-      // directly and does not use `ShowSigninCommand`.
-      NOTREACHED();
+- (void)runCompletionWithSigninResult:
+    (SigninCoordinatorResultOrIdentity)signinResult {
+  if (signinResult.has_value()) {
+    base::RecordAction(
+        base::UserMetricsAction("Signin_BottomSheet_ClosedBySignIn"));
+  } else {
+    switch (signinResult.error()) {
+      case SigninCoordinatorResultCanceledByUser:
+        base::RecordAction(
+            base::UserMetricsAction("Signin_BottomSheet_ClosedByCancel"));
+        break;
+      case SigninCoordinatorProfileSwitch:
+        base::RecordAction(base::UserMetricsAction(
+            "Signin_BottomSheet_ClosedByProfileChange"));
+        break;
+      case SigninCoordinatorResultDisabled:
+      case SigninCoordinatorResultInterrupted:
+        base::RecordAction(
+            base::UserMetricsAction("Signin_BottomSheet_ClosedByInterrupt"));
+        break;
+      case SigninCoordinatorUINotAvailable:
+        // ConsistencyPromoSigninCoordinator presents its child coordinators
+        // directly and does not use `ShowSigninCommand`.
+        NOTREACHED();
+    }
   }
   DCHECK(!self.alertCoordinator);
   [self disconnectMediatorWithResult:signinResult];
-  [super runCompletionWithSigninResult:signinResult
-                    completionIdentity:completionIdentity];
+  [super runCompletionWithSigninResult:std::move(signinResult)];
 }
 
 #pragma mark - BuggyAuthenticationViewOwner
@@ -246,6 +217,8 @@
 #pragma mark - AnimatedCoordinator
 
 - (void)stopAnimated:(BOOL)animated {
+  _confirmChangeProfile = nil;
+  _prepareChangeProfile = nil;
   [self stopAlertCoordinator];
   [self stopAddAccountCoordinatorAnimated:animated];
   if (self.navigationController) {
@@ -254,11 +227,12 @@
     base::RecordAction(
         base::UserMetricsAction("Signin_BottomSheet_ClosedByInterrupt"));
   }
-  [self dismissViewControllerAnimated:animated];
+  [self dismissViewControllerAnimated:animated completion:nil];
   [self stopDefaultAccountCoordinator];
   // If the mediator was already disconnected, this second disconnect does
   // nothing.
-  [self disconnectMediatorWithResult:SigninCoordinatorResultInterrupted];
+  [self disconnectMediatorWithResult:base::unexpected(
+                                         SigninCoordinatorResultInterrupted)];
   [self stopAccountChooserCoordinator];
   [self stopReauthCoordinator];
   [super stopAnimated:animated];
@@ -272,16 +246,18 @@
 
 #pragma mark - Private
 
-- (void)dismissViewControllerAnimated:(BOOL)animated {
+- (void)dismissViewControllerAnimated:(BOOL)animated
+                           completion:(ProceduralBlock)completion {
   [self.navigationController.presentingViewController
       dismissViewControllerAnimated:animated
-                         completion:nil];
+                         completion:completion];
   self.navigationController.delegate = nil;
   self.navigationController.transitioningDelegate = nil;
   self.navigationController = nil;
 }
 
-- (void)disconnectMediatorWithResult:(SigninCoordinatorResult)signinResult {
+- (void)disconnectMediatorWithResult:
+    (SigninCoordinatorResultOrIdentity)signinResult {
   self.consistencyPromoSigninMediator.delegate = nil;
   [self.consistencyPromoSigninMediator disconnectWithResult:signinResult];
   self.consistencyPromoSigninMediator = nil;
@@ -346,12 +322,11 @@
 // finished. If `hasAccounts == NO` and `signinResult` is successful , the
 // function immediately signs in to Chrome with the identity acquired from the
 // add-account flow after the cleanup.
-- (void)
-    addAccountCompletionWithCoordinator:(SigninCoordinator*)coordinator
-                           SigninResult:(SigninCoordinatorResult)signinResult
-                     completionIdentity:(id<SystemIdentity>)completionIdentity
-                            hasAccounts:(BOOL)hasAccounts {
-  CHECK_EQ(self.addAccountCoordinator, coordinator, base::NotFatalUntil::M151);
+- (void)addAccountCompletionWithCoordinator:(SigninCoordinator*)coordinator
+                               SigninResult:(SigninCoordinatorResultOrIdentity)
+                                                signinResult
+                                hasAccounts:(BOOL)hasAccounts {
+  CHECK_EQ(self.addAccountCoordinator, coordinator);
   if (hasAccounts) {
     RecordConsistencyPromoUserAction(
         signin_metrics::AccountConsistencyPromoAction::ADD_ACCOUNT_COMPLETED,
@@ -365,9 +340,10 @@
 
   [self stopAddAccountCoordinatorAnimated:NO];
 
-  if (signinResult != SigninCoordinatorResultSuccess) {
+  if (!signinResult.has_value()) {
     return;
   }
+  id<SystemIdentity> completionIdentity = signinResult.value();
   DCHECK(completionIdentity);
   [self.consistencyPromoSigninMediator systemIdentityAdded:completionIdentity];
   self.defaultAccountCoordinator.selectedIdentity = completionIdentity;
@@ -407,11 +383,10 @@
                              continuationProvider:_continuationProvider];
   __weak ConsistencyPromoSigninCoordinator* weakSelf = self;
   self.addAccountCoordinator.signinCompletion =
-      ^(SigninCoordinator* coordinator, SigninCoordinatorResult signinResult,
-        id<SystemIdentity> signinCompletionIdentity) {
+      ^(SigninCoordinator* coordinator,
+        SigninCoordinatorResultOrIdentity result) {
         [weakSelf addAccountCompletionWithCoordinator:coordinator
-                                         SigninResult:signinResult
-                                   completionIdentity:signinCompletionIdentity
+                                         SigninResult:std::move(result)
                                           hasAccounts:hasAccounts];
       };
   [self.addAccountCoordinator start];
@@ -429,6 +404,7 @@
       presentingViewController:self.navigationController
                     anchorView:nil
                     anchorRect:CGRectNull];
+  authenticationFlow.confirmChangeProfile = _confirmChangeProfile;
   [self.consistencyPromoSigninMediator
       signinWithAuthenticationFlow:authenticationFlow];
 }
@@ -450,8 +426,7 @@
 
 - (void)consistencyAccountChooserCoordinatorWantsToBeStopped:
     (ConsistencyAccountChooserCoordinator*)coordinator {
-  CHECK_EQ(coordinator, self.accountChooserCoordinator,
-           base::NotFatalUntil::M140);
+  CHECK_EQ(coordinator, self.accountChooserCoordinator);
   [self stopAccountChooserCoordinator];
   [self.navigationController popViewControllerAnimated:YES];
 }
@@ -460,8 +435,7 @@
 
 - (void)consistencyDefaultAccountCoordinatorSkip:
     (ConsistencyDefaultAccountCoordinator*)coordinator {
-  CHECK(!self.alertCoordinator, base::NotFatalUntil::M142)
-      << base::SysNSStringToUTF8([self description]);
+  CHECK(!self.alertCoordinator) << base::SysNSStringToUTF8([self description]);
   PrefService* userPrefService = self.profile->GetPrefs();
   if (self.accessPoint == signin_metrics::AccessPoint::kWebSignin) {
     const int skipCounter =
@@ -469,9 +443,15 @@
     userPrefService->SetInteger(prefs::kSigninWebSignDismissalCount,
                                 skipCounter);
   }
-  [self dismissViewControllerAnimated:YES];
-  [self runCompletionWithSigninResult:SigninCoordinatorResultCanceledByUser
-                   completionIdentity:nil];
+  __weak __typeof(self) weakSelf = self;
+  [self
+      dismissViewControllerAnimated:YES
+                         completion:^{
+                           [weakSelf
+                               runCompletionWithSigninResult:
+                                   base::unexpected(
+                                       SigninCoordinatorResultCanceledByUser)];
+                         }];
 }
 
 - (void)consistencyDefaultAccountCoordinatorOpenIdentityChooser:
@@ -603,26 +583,53 @@
 
 - (void)consistencyPromoSigninMediatorSignInDone:
             (ConsistencyPromoSigninMediator*)mediator
-                                    withIdentity:(id<SystemIdentity>)identity {
+                                    withIdentity:(id<SystemIdentity>)identity
+                                      completion:(ProceduralBlock)completion {
   DCHECK([identity isEqual:self.selectedIdentity]);
+  CHECK(completion);
   id<SystemIdentity> completionIdentity = identity;
-  [self dismissViewControllerAnimated:YES];
-  [self runCompletionWithSigninResult:SigninCoordinatorResultSuccess
-                   completionIdentity:completionIdentity];
+  __weak __typeof(self) weakSelf = self;
+  [self dismissViewControllerAnimated:YES
+                           completion:^{
+                             [weakSelf runCompletionWithSigninResult:
+                                           completionIdentity];
+                             completion();
+                           }];
 }
 
 - (void)consistencyPromoSigninMediatorSignInIsImpossible:
     (ConsistencyPromoSigninMediator*)mediator {
-  CHECK_EQ(self.consistencyPromoSigninMediator, mediator,
-           base::NotFatalUntil::M143);
-  [self dismissViewControllerAnimated:YES];
-  [self runCompletionWithSigninResult:SigninCoordinatorResultInterrupted
-                   completionIdentity:nil];
+  CHECK_EQ(self.consistencyPromoSigninMediator, mediator);
+  __weak __typeof(self) weakSelf = self;
+  [self dismissViewControllerAnimated:YES
+                           completion:^{
+                             [weakSelf
+                                 runCompletionWithSigninResult:
+                                     base::unexpected(
+                                         SigninCoordinatorResultInterrupted)];
+                           }];
 }
 
 - (void)consistencyPromoSigninMediatorSignInCancelled:
     (ConsistencyPromoSigninMediator*)mediator {
   [self.defaultAccountCoordinator stopSigninSpinner];
+}
+
+- (void)consistencyPromoSigninMediatorDidCancelToStaySignedOut:
+            (ConsistencyPromoSigninMediator*)mediator
+                                                    completion:(ProceduralBlock)
+                                                                   completion {
+  CHECK(completion);
+  __weak __typeof(self) weakSelf = self;
+  [self
+      dismissViewControllerAnimated:YES
+                         completion:^{
+                           [weakSelf
+                               runCompletionWithSigninResult:
+                                   base::unexpected(
+                                       SigninCoordinatorResultCanceledByUser)];
+                           completion();
+                         }];
 }
 
 - (void)consistencyPromoSigninMediator:(ConsistencyPromoSigninMediator*)mediator

@@ -4,10 +4,7 @@
 
 package org.chromium.chrome.browser.omnibox.suggestions.mostvisited;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.verify;
+import static org.junit.Assert.assertNotNull;
 
 import android.content.Context;
 import android.view.ContextThemeWrapper;
@@ -18,8 +15,9 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.chrome.browser.omnibox.R;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.omnibox.suggestions.SuggestionCommonProperties;
-import org.chromium.chrome.browser.omnibox.test.R;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.widget.tile.TileView;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -31,27 +29,32 @@ public class MostVisitedTileViewBinderUnitTest {
     private PropertyModel mModel;
     private Context mContext;
     private TileView mView;
+    private OmniboxResourceProvider mResourceProvider;
 
     @Before
     public void setUp() {
         mContext =
                 new ContextThemeWrapper(
                         ContextUtils.getApplicationContext(), R.style.Theme_BrowserUI_DayNight);
-        mView = spy(new TileView(mContext, null));
+        mView = new TileView(mContext, null);
         mModel = new PropertyModel(MostVisitedTileViewProperties.ALL_KEYS);
-        PropertyModelChangeProcessor.create(mModel, mView, MostVisitedTileViewBinder::bind);
+        mResourceProvider = new OmniboxResourceProvider(mContext, BrandedColorScheme.APP_DEFAULT);
+        PropertyModelChangeProcessor.create(
+                mModel, mView, new MostVisitedTileViewBinder(mResourceProvider));
     }
 
     @Test
     public void setColorScheme() {
         // Very rudimentary test confirming that tile background is updated when color scheme
         // changes.
+        mView.setBackground(null);
+        mResourceProvider.setBrandedColorScheme(BrandedColorScheme.APP_DEFAULT);
         mModel.set(SuggestionCommonProperties.COLOR_SCHEME, BrandedColorScheme.APP_DEFAULT);
-        verify(mView).setBackground(any());
+        assertNotNull(mView.getBackground());
 
-        clearInvocations(mView);
-
+        mView.setBackground(null);
+        mResourceProvider.setBrandedColorScheme(BrandedColorScheme.INCOGNITO);
         mModel.set(SuggestionCommonProperties.COLOR_SCHEME, BrandedColorScheme.INCOGNITO);
-        verify(mView).setBackground(any());
+        assertNotNull(mView.getBackground());
     }
 }

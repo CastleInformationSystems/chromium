@@ -6,8 +6,11 @@
 
 #include <ostream>
 #include <sstream>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -17,17 +20,17 @@
 #include "components/autofill/core/browser/data_manager/addresses/test_address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/payments/test_payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/form_import/addresses/address_form_data_importer_test_api.h"
 #include "components/autofill/core/browser/form_import/form_data_importer_test_api.h"
-#include "components/autofill/core/browser/form_import/form_data_importer_test_utils.h"
+#include "components/autofill/core/browser/form_import/form_data_importer_test_util.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/form_structure_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
-#include "components/autofill/core/browser/integrators/plus_addresses/mock_autofill_plus_address_delegate.h"
-#include "components/autofill/core/browser/metrics/autofill_metrics_utils.h"
+#include "components/autofill/core/browser/metrics/autofill_metrics_util.h"
 #include "components/autofill/core/browser/metrics/profile_import_metrics.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_data_test_api.h"
@@ -35,6 +38,7 @@
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
 
 namespace autofill {
 namespace {
@@ -73,17 +77,108 @@ constexpr char kSecondPhoneAreaCode[] = "651";
 constexpr char kSecondPhonePrefix[] = "666";
 constexpr char kSecondPhoneSuffix[] = "1111";
 
+constexpr char kThirdFirstName[] = "Homer";
+constexpr char kThirdLastName[] = "Simpson";
+constexpr char kThirdMail[] = "donut@whatever.net";
+constexpr char kThirdAddressLine1[] = "742 Evergreen Terrace";
+constexpr char kThirdZip[] = "65619";
+constexpr char kThirdCity[] = "Springfield";
+constexpr char kThirdState[] = "Oregon";
+constexpr char kThirdPhone[] = "+1 850-777-2222";
+
+constexpr char kDefaultPhoneGermany[] = "+49 89 123456";
+constexpr char kDefaultPhoneMexico[] = "+52 55 1234 5678";
+constexpr char kDefaultPhoneArmenia[] = "+374 10 123456";
+
 constexpr char kDefaultCreditCardNumber[] = "4111 1111 1111 1111";
 
 constexpr char kDefaultGuid[] = "a21f010a-eac1-41fc-aee9-c06bbedfb292";
 constexpr char kSecondGuid[] = "a21f010a-eac1-41fc-aee9-c06bbedfb293";
 
+// Same as `GetDefaultProfileTypeValuePairs()` but with the third profile
+// information.
+constexpr TypeValuePairsSpan GetThirdProfileTypeValuePairs() {
+  static constexpr std::pair<FieldType, std::string_view> kPairs[] = {
+      {NAME_FIRST, kThirdFirstName},
+      {NAME_LAST, kThirdLastName},
+      {EMAIL_ADDRESS, kThirdMail},
+      {PHONE_HOME_WHOLE_NUMBER, kThirdPhone},
+      {ADDRESS_HOME_LINE1, kThirdAddressLine1},
+      {ADDRESS_HOME_CITY, kThirdCity},
+      {ADDRESS_HOME_STATE, kThirdState},
+      {ADDRESS_HOME_ZIP, kThirdZip},
+      {ADDRESS_HOME_COUNTRY, kDefaultCountry},
+  };
+  return kPairs;
+}
+
+// Wraps `GetDefaultProfileTypeValuePairs()` but replaces `kDefaultCountry` with
+// `country` and updates to a phone number of that country. If `country` is
+// empty, `ADDRESS_HOME_COUNTRY` is removed entirely. If no phone number for the
+// given country is found, remove `PHONE_HOME_WHOLE_NUMBER`.
+TypeValuePairs GetDefaultProfileTypeValuePairsWithOverriddenCountry(
+    std::string_view country) {
+  TypeValuePairs pairs = base::ToVector(GetDefaultProfileTypeValuePairs());
+  SetValueForType(pairs, ADDRESS_HOME_COUNTRY, country);
+  if (country == "DE" || country == "Germany") {
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhoneGermany);
+  } else if (country == "MX" || country == "Mexico") {
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhoneMexico);
+  } else if (country == "AM" || country == "Armenien") {
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhoneArmenia);
+  } else if (country == "US" || country == "United States") {
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhone);
+  } else {
+    // Delete phone number if no default phone number is known for the country.
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, "");
+  }
+  return pairs;
+}
+
+// Returns the third AutofillProfile used in this test file.
+AutofillProfile ConstructThirdProfile() {
+  return ConstructProfileFromTypeValuePairs(GetThirdProfileTypeValuePairs());
+}
+
+// Same as `ConstructDefaultFormStructure()` but for the second profile.
+std::unique_ptr<FormStructure> ConstructSecondProfileFormStructure() {
+  return ConstructFormStructureFromTypeValuePairs(
+      GetSecondProfileTypeValuePairs());
+}
+
+// Same as `ConstructDefaultFormStructure()` but for the third profile.
+std::unique_ptr<FormStructure> ConstructThirdProfileFormStructure() {
+  return ConstructFormStructureFromTypeValuePairs(
+      GetThirdProfileTypeValuePairs());
+}
+
 // Wraps `ConstructDefaultProfile()`, but overrides ADDRESS_HOME_COUNTRY with
 // `country`.
 AutofillProfile ConstructDefaultProfileWithOverriddenCountry(
-    const std::string& country) {
+    std::string_view country) {
   return ConstructProfileFromTypeValuePairs(
       GetDefaultProfileTypeValuePairsWithOverriddenCountry(country));
+}
+
+// Constructs a form structure containing only an email field, set to
+// `kDefaultMail`. This is useful for testing multi-step complements.
+std::unique_ptr<FormStructure> ConstructDefaultEmailFormStructure() {
+  // The autocomplete attribute is set manually, because for small forms (number
+  // of fields < kMinRequiredFieldsForHeuristics), no heuristics are used.
+  FormData form =
+      ConstructFormDataFromTypeValuePairs({{EMAIL_ADDRESS, kDefaultMail}});
+  const char* autocomplete = "email";
+  test_api(form).field(0).set_autocomplete_attribute(autocomplete);
+  test_api(form).field(0).set_parsed_autocomplete(
+      ParseAutocompleteAttribute(autocomplete));
+  return ConstructFormStructureFromFormData(form);
+}
+
+// Same as `ConstructDefaultFormData()` but split into two parts to test multi-
+// step imports (see `GetSplitDefaultProfileTypeValuePairs()`).
+FormData ConstructSplitDefaultFormData(int part) {
+  return ConstructFormDataFromTypeValuePairs(
+      GetSplitDefaultProfileTypeValuePairs(part));
 }
 
 // Matches an AddressProfile pointer according to Compare(). Takes `expected`
@@ -144,12 +239,10 @@ class AddressFormDataImporterTest
                               const FormStructure& form,
                               bool allow_save_prompts = true) {
     std::vector<FormDataImporterTestApi::ExtractedAddressProfile>
-        extracted_address_profiles;
+        extracted_address_profiles =
+            test_api(GetAddressFormDataImporter()).ExtractAddressProfiles(form);
 
-    EXPECT_EQ(
-        extraction_successful,
-        test_api(GetAddressFormDataImporter())
-                .ExtractAddressProfiles(form, &extracted_address_profiles) > 0);
+    EXPECT_EQ(extraction_successful, !extracted_address_profiles.empty());
 
     if (!extraction_successful) {
       EXPECT_FALSE(test_api(GetAddressFormDataImporter())
@@ -277,34 +370,107 @@ TEST_F(AddressFormDataImporterTest, ComplementCountry_PartOfForm) {
 // Tests that the complemented country prefers the variation country code over
 // the app locale (US). The form's country field is left empty.
 TEST_F(AddressFormDataImporterTest, ComplementCountry_VariationCountryCode) {
-  AutofillProfile kDefaultGermanProfile =
-      ConstructDefaultProfileWithOverriddenCountry("DE");
+  // Retrieve a default profile with overridden country and ensure it does not
+  // have a phone number (to avoid complementation using its country code).
+  TypeValuePairs expected_values =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("DE");
+  SetValueForType(expected_values, PHONE_HOME_WHOLE_NUMBER, "");
 
   autofill_client().SetVariationConfigCountryCode(GeoIpCountryCode("DE"));
 
-  // Retrieve a default profile with overridden country and overridden phone
-  // number to match kDefaultGermanProfile.
-  TypeValuePairs form_structure_pairs =
+  // Clear the country and phone number to verify that it is complemented from
+  // the variation config.
+  TypeValuePairs test_values =
       GetDefaultProfileTypeValuePairsWithOverriddenCountry("DE");
-  // Clear the country to verify that it gets complemented from the variation
-  // config.
-  SetValueForType(form_structure_pairs, ADDRESS_HOME_COUNTRY, "");
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructFormStructureFromTypeValuePairs(form_structure_pairs);
+  SetValueForType(test_values, ADDRESS_HOME_COUNTRY, "");
+  SetValueForType(test_values, PHONE_HOME_WHOLE_NUMBER, "");
 
-  ExtractAddressProfilesAndVerifyExpectation(*form_structure,
-                                             {kDefaultGermanProfile});
+  ExtractAddressProfilesAndVerifyExpectation(
+      *ConstructFormStructureFromTypeValuePairs(test_values),
+      {ConstructProfileFromTypeValuePairs(expected_values)});
 }
 
 // Tests that without a variation country code, the country is complemented by
 // the app locale. The form's country field is left empty.
 TEST_F(AddressFormDataImporterTest,
        ComplementCountry_VariationConfigCountryCode) {
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructFormStructureFromTypeValuePairs(
-          GetDefaultProfileTypeValuePairsWithOverriddenCountry(""));
+  TypeValuePairs form_structure_pairs =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("");
+
+  TypeValuePairs profile_pairs =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("US");
+  SetValueForType(profile_pairs, PHONE_HOME_WHOLE_NUMBER, "");
+
   ExtractAddressProfilesAndVerifyExpectation(
-      *form_structure, {ConstructDefaultProfileWithOverriddenCountry("US")});
+      *ConstructFormStructureFromTypeValuePairs(form_structure_pairs),
+      {ConstructProfileFromTypeValuePairs(profile_pairs)});
+}
+
+// Tests that a form with an address without a country is complemented by using
+// the region deduced from the phone number (using its country code) in
+// `PHONE_HOME_WHOLE_NUMBER`.
+TEST_F(AddressFormDataImporterTest,
+       ComplementCountry_WholePhoneNumberCountryCode) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(
+      features::kAutofillComplementCountryUsingPhoneNumber);
+
+  TypeValuePairs no_country_with_phone =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("");
+  SetValueForType(no_country_with_phone, PHONE_HOME_WHOLE_NUMBER,
+                  kDefaultPhoneMexico);
+
+  TypeValuePairs expected_values = no_country_with_phone;
+  SetValueForType(expected_values, ADDRESS_HOME_COUNTRY, "MX");
+
+  ExtractAddressProfilesAndVerifyExpectation(
+      *ConstructFormStructureFromTypeValuePairs(no_country_with_phone),
+      {ConstructProfileFromTypeValuePairs(expected_values)});
+}
+
+// Tests that a form with an explicit country set uses that country instead of
+// using the phone number that is associated with another country.
+TEST_F(AddressFormDataImporterTest,
+       ComplementCountry_ConflictingPhoneCountryCode) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(
+      features::kAutofillComplementCountryUsingPhoneNumber);
+
+  TypeValuePairs explicit_country_with_conflicting_phone =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("FR");
+  SetValueForType(explicit_country_with_conflicting_phone,
+                  PHONE_HOME_WHOLE_NUMBER, kDefaultPhoneMexico);
+
+  ExtractAddressProfilesAndVerifyExpectation(
+      *ConstructFormStructureFromTypeValuePairs(
+          explicit_country_with_conflicting_phone),
+      {ConstructProfileFromTypeValuePairs(
+          explicit_country_with_conflicting_phone)});
+}
+
+// Tests that the country is correctly deduced using a whole phone number that
+// uses an ambiguous country code (e.g., +1 is used for all countries in North
+// America and the exact country is determined using the North American
+// Numbering Plan (NANP)).
+TEST_F(AddressFormDataImporterTest,
+       ComplementCountry_WholePhoneNumberAmbiguousCountryCode) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(
+      features::kAutofillComplementCountryUsingPhoneNumber);
+
+  const std::string kCanadianPhoneNumber = "+1 250-555-0199";
+
+  TypeValuePairs no_country_with_canadian_phone =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("");
+  SetValueForType(no_country_with_canadian_phone, PHONE_HOME_WHOLE_NUMBER,
+                  kCanadianPhoneNumber);
+
+  TypeValuePairs canadian_profile_values = no_country_with_canadian_phone;
+  SetValueForType(canadian_profile_values, ADDRESS_HOME_COUNTRY, "CA");
+
+  ExtractAddressProfilesAndVerifyExpectation(
+      *ConstructFormStructureFromTypeValuePairs(no_country_with_canadian_phone),
+      {ConstructProfileFromTypeValuePairs(canadian_profile_values)});
 }
 
 // Tests that the country is complemented before parsing the phone number. This
@@ -344,9 +510,6 @@ TEST_F(AddressFormDataImporterTest, ComplementCountry_PhoneNumberParsing) {
 
 TEST_F(AddressFormDataImporterTest,
        GetAddressObservedFieldValues_FiltersPlaceholderValues) {
-  base::test::ScopedFeatureList feature_list(
-      features::kAutofillFilterPlaceholderValuesOnImport);
-
   AutofillField field1;
   field1.set_value(u"Please select a city");
   field1.SetTypeTo(AutofillType(ADDRESS_HOME_CITY),
@@ -390,7 +553,8 @@ TEST_F(AddressFormDataImporterTest, ParseI18nPhoneNumberInCityAndNumberField) {
                                        kLocale));
 
   // Create an address form with `kInternationalNumber`.
-  TypeValuePairs type_value_pairs = GetDefaultProfileTypeValuePairs();
+  TypeValuePairs type_value_pairs =
+      base::ToVector(GetDefaultProfileTypeValuePairs());
   SetValueForType(type_value_pairs, PHONE_HOME_WHOLE_NUMBER,
                   kInternationalNumber);
   std::unique_ptr<FormStructure> form_structure =
@@ -421,15 +585,18 @@ TEST_F(AddressFormDataImporterTest, ParseI18nPhoneNumberInCityAndNumberField) {
 // default to the locale's country "US".
 TEST_F(AddressFormDataImporterTest, InvalidCountry) {
   // Due to the extra 'A', the country of this `form_structure` is invalid.
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructFormStructureFromTypeValuePairs(
-          GetDefaultProfileTypeValuePairsWithOverriddenCountry("USAA"));
-  ExtractAddressProfileAndVerifyExtractionOfDefaultProfile(*form_structure);
+  TypeValuePairs form_structure_pairs =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("USAA");
+  SetValueForType(form_structure_pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhone);
+
+  ExtractAddressProfileAndVerifyExtractionOfDefaultProfile(
+      *ConstructFormStructureFromTypeValuePairs(form_structure_pairs));
 }
 
 // Tests that invalid phone numbers are removed and importing continues.
 TEST_F(AddressFormDataImporterTest, InvalidPhoneNumber) {
-  TypeValuePairs type_value_pairs = GetDefaultProfileTypeValuePairs();
+  TypeValuePairs type_value_pairs =
+      base::ToVector(GetDefaultProfileTypeValuePairs());
   SetValueForType(type_value_pairs, PHONE_HOME_WHOLE_NUMBER, "invalid");
   std::unique_ptr<FormStructure> form_structure =
       ConstructFormStructureFromTypeValuePairs(type_value_pairs);
@@ -438,68 +605,6 @@ TEST_F(AddressFormDataImporterTest, InvalidPhoneNumber) {
   profile_without_number.ClearFields({PHONE_HOME_WHOLE_NUMBER});
   ExtractAddressProfilesAndVerifyExpectation(*form_structure,
                                              {profile_without_number});
-}
-
-// Tests that active plus addresses are not part of the values captured during
-// form submissions.
-TEST_F(AddressFormDataImporterTest, ActivePlusAddressesExcluded) {
-  const std::string kDummyPlusAddress = "plus+plus@plus.plus";
-
-  // Save `kDummyPlusAddress` into the `plus_address_service`, and configure the
-  // `autofill_client()` to use it.
-  auto plus_address_delegate =
-      std::make_unique<NiceMock<MockAutofillPlusAddressDelegate>>();
-  ON_CALL(*plus_address_delegate, IsPlusAddress)
-      .WillByDefault([&kDummyPlusAddress](const std::string& address) {
-        return address == kDummyPlusAddress;
-      });
-  autofill_client().set_plus_address_delegate(std::move(plus_address_delegate));
-
-  // Next, make a form with the `kDummyPlusAddress` filled in, which should be
-  // excluded from imports.
-  TypeValuePairs type_value_pairs = GetDefaultProfileTypeValuePairs();
-  SetValueForType(type_value_pairs, EMAIL_ADDRESS, kDummyPlusAddress);
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructFormStructureFromTypeValuePairs(type_value_pairs);
-
-  // Create a default profile, but remove the email address, since extraction
-  // should skip the known plus address.
-  AutofillProfile expected_profile = ConstructDefaultProfile();
-  expected_profile.ClearFields({EMAIL_ADDRESS});
-
-  ExtractAddressProfilesAndVerifyExpectation(*form_structure,
-                                             {expected_profile});
-}
-
-// Tests that strings matching the plus address format are not part of the
-// values captured during form submissions.
-TEST_F(AddressFormDataImporterTest, MatchedPlusAddressesExcluded) {
-  const std::string kMatchedPlusAddress = "plus+plus@grelay.com";
-
-  // Save `kDummyPlusAddress` into the `plus_address_service`, and configure the
-  // `autofill_client()` to use it.
-  auto plus_address_delegate =
-      std::make_unique<NiceMock<MockAutofillPlusAddressDelegate>>();
-  ON_CALL(*plus_address_delegate, IsPlusAddress)
-      .WillByDefault([](const std::string& address) {
-        return address.ends_with("@grelay.com");
-      });
-  autofill_client().set_plus_address_delegate(std::move(plus_address_delegate));
-
-  // Next, make a form with the `kDummyPlusAddress` filled in, which should be
-  // excluded from imports.
-  TypeValuePairs type_value_pairs = GetDefaultProfileTypeValuePairs();
-  SetValueForType(type_value_pairs, EMAIL_ADDRESS, kMatchedPlusAddress);
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructFormStructureFromTypeValuePairs(type_value_pairs);
-
-  // Create a default profile, but remove the email address, since extraction
-  // should skip the known plus address.
-  AutofillProfile expected_profile = ConstructDefaultProfile();
-  expected_profile.ClearFields({EMAIL_ADDRESS});
-
-  ExtractAddressProfilesAndVerifyExpectation(*form_structure,
-                                             {expected_profile});
 }
 
 // ImportAddressProfiles tests.
@@ -947,7 +1052,7 @@ TEST_F(AddressFormDataImporterTest,
   enable_import_when_multiple_phones_feature.InitAndEnableFeature(
       features::kAutofillEnableImportWhenMultiplePhoneNumbers);
 
-  FormData form_data = ConstructFormDateFromTypeValuePairs(
+  FormData form_data = ConstructFormDataFromTypeValuePairs(
       {{NAME_FIRST, kDefaultFirstName},
        {NAME_LAST, kDefaultLastName},
        {EMAIL_ADDRESS, kDefaultMail},
@@ -1055,7 +1160,7 @@ TEST_F(AddressFormDataImporterTest, ImportAddressProfiles_MinimumAddressGI) {
 
 TEST_F(AddressFormDataImporterTest,
        ImportAddressProfiles_PhoneNumberSplitAcrossMultipleFields) {
-  FormData form_data = ConstructFormDateFromTypeValuePairs(
+  FormData form_data = ConstructFormDataFromTypeValuePairs(
       {{NAME_FIRST, kDefaultFirstName},
        {NAME_LAST, kDefaultLastName},
        {EMAIL_ADDRESS, kDefaultMail},
@@ -1384,38 +1489,12 @@ TEST_F(AddressFormDataImporterTest,
 // country, which is ignored on import.
 TEST_F(AddressFormDataImporterTest,
        ImportAddressProfiles_IncompleteComposedCountryName) {
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructFormStructureFromTypeValuePairs(
-          GetDefaultProfileTypeValuePairsWithOverriddenCountry(
-              "Myanmar"));  // Missing the [Burma] part
-  ExtractAddressProfileAndVerifyExtractionOfDefaultProfile(*form_structure);
-}
-
-// Tests that metrics are correctly recorded when removing setting-inaccessible
-// fields.
-// Note that this function doesn't test the removal functionality itself. This
-// is done in the AutofillProfile unit tests.
-TEST_F(AddressFormDataImporterTest, RemoveInaccessibleProfileValuesMetrics) {
-  // State is setting-inaccessible in Bermuda. Expect that when importing a
-  // Bermudan profile with a state, the state information is removed.
-  TypeValuePairs type_value_pairs =
-      GetDefaultProfileTypeValuePairsWithOverriddenCountry("BM");
-  ASSERT_EQ(type_value_pairs[6].first, ADDRESS_HOME_STATE);
-
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructFormStructureFromTypeValuePairs(type_value_pairs);
-  SetValueForType(type_value_pairs, ADDRESS_HOME_STATE, "");
-  base::HistogramTester histogram_tester;
-  ExtractAddressProfilesAndVerifyExpectation(
-      *form_structure, {ConstructProfileFromTypeValuePairs(type_value_pairs)});
-
-  // State was removed. Expect the metrics to behave accordingly.
-  const std::string metric =
-      "Autofill.ProfileImport.InaccessibleFieldsRemoved.";
-  histogram_tester.ExpectUniqueSample(metric + "Total", true, 1);
-  histogram_tester.ExpectUniqueSample(
-      metric + "ByFieldType",
-      autofill_metrics::SettingsVisibleFieldTypeForMetrics::kState, 1);
+  TypeValuePairs form_structure_pairs =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry(
+          "Myanmar");  // Missing the [Burma] part
+  SetValueForType(form_structure_pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhone);
+  ExtractAddressProfileAndVerifyExtractionOfDefaultProfile(
+      *ConstructFormStructureFromTypeValuePairs(form_structure_pairs));
 }
 
 // Tests a 2-page multi-step extraction.
@@ -1433,7 +1512,8 @@ TEST_F(AddressFormDataImporterTest, MultiStepImport) {
 // complementing the profile with additional information on further pages.
 TEST_F(AddressFormDataImporterTest, MultiStepImport_Complement) {
   // Extract the default profile without an email address.
-  TypeValuePairs type_value_pairs = GetDefaultProfileTypeValuePairs();
+  TypeValuePairs type_value_pairs =
+      base::ToVector(GetDefaultProfileTypeValuePairs());
   SetValueForType(type_value_pairs, EMAIL_ADDRESS, "");
   std::unique_ptr<FormStructure> form_structure =
       ConstructFormStructureFromTypeValuePairs(type_value_pairs);
@@ -1456,7 +1536,8 @@ TEST_F(AddressFormDataImporterTest, MultiStepImport_Complement) {
 // and the correct profile update occurs.
 TEST_F(AddressFormDataImporterTest, MultiStepImport_Complement_ExternalUpdate) {
   // Extract the default profile without an email address.
-  TypeValuePairs type_value_pairs = GetDefaultProfileTypeValuePairs();
+  TypeValuePairs type_value_pairs =
+      base::ToVector(GetDefaultProfileTypeValuePairs());
   SetValueForType(type_value_pairs, EMAIL_ADDRESS, "");
   std::unique_ptr<FormStructure> form_structure =
       ConstructFormStructureFromTypeValuePairs(type_value_pairs);
@@ -1484,7 +1565,8 @@ TEST_F(AddressFormDataImporterTest, MultiStepImport_Complement_ExternalUpdate) {
 // further updates related to it are offered.
 TEST_F(AddressFormDataImporterTest, MultiStepImport_Complement_ExternalRemove) {
   // Extract the default profile without an email address.
-  TypeValuePairs type_value_pairs = GetDefaultProfileTypeValuePairs();
+  TypeValuePairs type_value_pairs =
+      base::ToVector(GetDefaultProfileTypeValuePairs());
   SetValueForType(type_value_pairs, EMAIL_ADDRESS, "");
   std::unique_ptr<FormStructure> form_structure =
       ConstructFormStructureFromTypeValuePairs(type_value_pairs);
@@ -1566,7 +1648,7 @@ TEST_F(AddressFormDataImporterTest,
       features::kAutofillEnableImportOfUnchangedValuesForCountryAndState};
 
   // Create a form with a prefilled state and country.
-  FormData form = ConstructFormDateFromTypeValuePairs({
+  FormData form = ConstructFormDataFromTypeValuePairs({
       {NAME_FULL, "Pablo Diego Ruiz y Picasso"},
       {EMAIL_ADDRESS, "theprez@gmail.com"},
       {ADDRESS_HOME_LINE1, "21 Laussat St"},
@@ -1640,9 +1722,10 @@ TEST_F(AddressFormDataImporterTest,
   AutofillField field2(
       test::CreateTestSelectField("Country", "country", "US", "country",
                                   {"DE", "US"}, {"Germany", "United States"}));
+  field2.set_selected_option_text(u"United States");
   field2.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
                    AutofillPredictionSource::kHeuristics);
-  const std::array<const autofill::AutofillField*, 2> section_fields =
+  const std::array<const AutofillField*, 2> section_fields =
       std::to_array<const AutofillField*>({&field, &field2});
 
   EXPECT_FALSE(test_api(form_data_importer().GetAddressFormDataImporter())
@@ -1662,13 +1745,14 @@ TEST_F(AddressFormDataImporterTest,
   AutofillField field(
       test::CreateTestSelectField("Country", "country", "US", "country",
                                   {"DE", "US"}, {"Germany", "United States"}));
+  field.set_selected_option_text(u"United States");
   field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
                   AutofillPredictionSource::kHeuristics);
   AutofillField field2;
   field2.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
                    AutofillPredictionSource::kHeuristics);
   field2.set_value(u"US");
-  const std::array<const autofill::AutofillField*, 2> section_fields =
+  const std::array<const AutofillField*, 2> section_fields =
       std::to_array<const AutofillField*>({&field, &field2});
 
   EXPECT_FALSE(test_api(form_data_importer().GetAddressFormDataImporter())
@@ -1677,6 +1761,125 @@ TEST_F(AddressFormDataImporterTest,
       test_api(form_data_importer().GetAddressFormDataImporter())
           .GetObservedFieldValues(section_fields),
       ElementsAre(Pair(Eq(ADDRESS_HOME_COUNTRY), Eq(u"United States"))));
+}
+
+// Tests that no address profile is extracted or imported when contact info
+// Autofill is blocked by enterprise policy.
+TEST_F(AddressFormDataImporterTest,
+       EnterprisePolicyBlocksAddressProfileExtraction) {
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultProfileFormStructure();
+  autofill_client().set_last_committed_primary_main_frame_url(
+      GURL("https://example.com"));
+  autofill_client().SetAutofillTypeBlockedByPolicy(
+      AutofillClient::AutofillPolicyDataCategory::kContactInfo,
+      /*blocked=*/true);
+
+  EXPECT_TRUE(test_api(GetAddressFormDataImporter())
+                  .ExtractAddressProfiles(*form_structure)
+                  .empty());
+}
+
+// Tests that the country source of the profile's country is set correctly for
+// cases where the country was explicitly specified in the form.
+TEST_F(AddressFormDataImporterTest,
+       ImportMetadataProfileCountrySource_ExplicitlyObserved) {
+  base::test::ScopedFeatureList features(
+      features::kAutofillComplementCountryUsingPhoneNumber);
+
+  const TypeValuePairs form_structure_pairs =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("DE");
+
+  {
+    base::HistogramTester tester;
+    const std::vector<AddressFormDataImporter::ExtractedAddressProfile>
+        profiles = test_api(GetAddressFormDataImporter())
+                       .ExtractAddressProfiles(
+                           *ConstructFormStructureFromTypeValuePairs(
+                               form_structure_pairs));
+
+    ASSERT_EQ(profiles.size(), 1UL);
+    EXPECT_EQ(profiles[0].import_metadata.country_source,
+              ProfileCountrySource::kExplicitlyObserved);
+
+    EXPECT_THAT(
+        tester.GetAllSamples("Autofill.AddressProfileImportCountrySource"),
+        base::BucketsAre(
+            base::Bucket(ProfileCountrySource::kExplicitlyObserved, 1)));
+  }
+}
+
+// Tests that the country source of the profile's country is set correctly for
+// cases where the default fallback is used.
+TEST_F(AddressFormDataImporterTest,
+       ImportMetadataProfileCountrySource_DefaultCountry) {
+  base::test::ScopedFeatureList features(
+      features::kAutofillComplementCountryUsingPhoneNumber);
+
+  const TypeValuePairs form_structure_pairs =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("");
+
+  {
+    base::HistogramTester tester;
+    const std::vector<AddressFormDataImporter::ExtractedAddressProfile>
+        profiles = test_api(GetAddressFormDataImporter())
+                       .ExtractAddressProfiles(
+                           *ConstructFormStructureFromTypeValuePairs(
+                               form_structure_pairs));
+
+    ASSERT_EQ(profiles.size(), 1UL);
+    EXPECT_EQ(profiles[0].import_metadata.country_source,
+              ProfileCountrySource::kDefaultCountryCodeForNewAddress);
+
+    EXPECT_THAT(
+        tester.GetAllSamples("Autofill.AddressProfileImportCountrySource"),
+        base::BucketsAre(base::Bucket(
+            ProfileCountrySource::kDefaultCountryCodeForNewAddress, 1)));
+  }
+}
+
+// Tests that the country source of the profile's country is set correctly for
+// cases where no country was observed but an international phone number.
+TEST_F(AddressFormDataImporterTest,
+       ImportMetadataProfileCountrySource_PhoneNumber) {
+  base::test::ScopedFeatureList features(
+      features::kAutofillComplementCountryUsingPhoneNumber);
+
+  TypeValuePairs form_structure_pairs =
+      GetDefaultProfileTypeValuePairsWithOverriddenCountry("");
+  SetValueForType(form_structure_pairs, PHONE_HOME_WHOLE_NUMBER,
+                  kDefaultPhoneMexico);
+
+  {
+    base::HistogramTester tester;
+    const std::vector<AddressFormDataImporter::ExtractedAddressProfile>
+        profiles = test_api(GetAddressFormDataImporter())
+                       .ExtractAddressProfiles(
+                           *ConstructFormStructureFromTypeValuePairs(
+                               form_structure_pairs));
+
+    ASSERT_EQ(profiles.size(), 1UL);
+    EXPECT_EQ(profiles[0].import_metadata.country_source,
+              ProfileCountrySource::kPhoneNumberRegionCode);
+
+    EXPECT_THAT(
+        tester.GetAllSamples("Autofill.AddressProfileImportCountrySource"),
+        base::BucketsAre(
+            base::Bucket(ProfileCountrySource::kPhoneNumberRegionCode, 1)));
+  }
+}
+
+// Tests that a profile without an observed country is not extracted if no
+// country fallback is available.
+TEST_F(AddressFormDataImporterTest,
+       ImportMetadataProfileCountrySource_NoCountry) {
+  address_data_manager().SetDefaultCountryCode(AddressCountryCode(""));
+
+  const std::vector<AddressFormDataImporter::ExtractedAddressProfile> profiles =
+      test_api(GetAddressFormDataImporter())
+          .ExtractAddressProfiles(*ConstructFormStructureFromTypeValuePairs(
+              GetDefaultProfileTypeValuePairsWithOverriddenCountry("")));
+  EXPECT_TRUE(profiles.empty());
 }
 
 }  // namespace

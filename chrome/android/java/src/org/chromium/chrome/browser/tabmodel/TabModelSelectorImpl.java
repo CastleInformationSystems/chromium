@@ -21,29 +21,31 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ActivityType;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.CustomTabProfileType;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
-import org.chromium.chrome.browser.ntp.RecentlyClosedBridge;
-import org.chromium.chrome.browser.ntp.RecentlyClosedEntry;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedBridge;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedEntry;
 import org.chromium.chrome.browser.tab.SadTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
+import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab.TabHidingType;
 import org.chromium.chrome.browser.tab.TabLaunchType;
-import org.chromium.chrome.browser.tab.TabLoadIfNeededCaller;
+import org.chromium.chrome.browser.tab.TabRestoreEntryId;
 import org.chromium.chrome.browser.tab.TabSelectionType;
-import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
 import org.chromium.chrome.browser.tabmodel.TabCreator.NeedsTabModel;
 import org.chromium.chrome.browser.tabmodel.TabCreator.NeedsTabModelOrderController;
-import org.chromium.chrome.browser.tasks.tab_management.TabShareUtils;
-import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.GURL;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
@@ -54,11 +56,12 @@ import java.util.function.Supplier;
  * methods to the active model that it contains.
  */
 @NullMarked
-public class TabModelSelectorImpl extends TabModelSelectorBase implements TabModelDelegate {
+public class TabModelSelectorImpl extends TabModelSelectorBase {
     public static final int CUSTOM_TABS_SELECTOR_INDEX = -1;
 
     // Type of the Activity for this tab model. Used by sync to determine how to handle restore
     // on cold start.
+    private final @SupportedProfileType int mSupportedProfileType;
     private final @ActivityType int mActivityType;
     private final @Nullable @CustomTabProfileType Integer mCustomTabProfileType;
     private final @TabModelType int mTabModelType;
@@ -69,11 +72,11 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
     private final @Nullable ModalDialogManager mModalDialogManager;
     private final boolean mIsUndoSupported;
     private final NextTabPolicySupplier mNextTabPolicySupplier;
-    private final @Nullable MultiInstanceManager mMultiInstanceManager;
 
     private @MonotonicNonNull TabContentManager mTabContentManager;
     private @MonotonicNonNull RecentlyClosedBridge mRecentlyClosedBridge;
     private @MonotonicNonNull TabModelSelectorTabObserver mTabModelSelectorTabObserver;
+    private @MonotonicNonNull TabModelSelectorTabModelObserver mTabModelSelectorTabModelObserver;
     private @Nullable Tab mVisibleTab;
 
     /**
@@ -88,7 +91,9 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
      * @param supportUndo Whether a tab closure can be undone.
      * @param activityType Type of the activity for the tab model selector.
      * @param customTabProfileType The profile type of the custom tab, may be null.
+     * @param tabModelType The type of the tab model.
      * @param startIncognito Whether to start in incognito mode.
+     * @param supportedProfileType The type of profile supported by this selector.
      */
     public TabModelSelectorImpl(
             Context context,
@@ -96,21 +101,21 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
             OneshotSupplier<ProfileProvider> profileProviderSupplier,
             TabCreatorManager tabCreatorManager,
             NextTabPolicySupplier nextTabPolicySupplier,
-            @Nullable MultiInstanceManager multiInstanceManager,
             AsyncTabParamsManager asyncTabParamsManager,
             boolean supportUndo,
             @ActivityType int activityType,
             @Nullable @CustomTabProfileType Integer customTabProfileType,
             @TabModelType int tabModelType,
-            boolean startIncognito) {
+            boolean startIncognito,
+            @SupportedProfileType int supportedProfileType) {
         super(tabCreatorManager, startIncognito);
+        mSupportedProfileType = supportedProfileType;
         mContext = context;
         mModalDialogManager = modalDialogManager;
         mProfileProviderSupplier = profileProviderSupplier;
         mIsUndoSupported = supportUndo;
         mOrderController = new TabModelOrderControllerImpl(this);
         mNextTabPolicySupplier = nextTabPolicySupplier;
-        mMultiInstanceManager = multiInstanceManager;
         mAsyncTabParamsManager = asyncTabParamsManager;
         mActivityType = activityType;
         mCustomTabProfileType = customTabProfileType;
@@ -122,11 +127,11 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
         if (isTabStateInitialized()) return;
         super.markTabStateInitialized();
 
-        TabModelJniBridge model = (TabModelJniBridge) getModel(false);
-        if (model != null) {
+        if (getModel(false) instanceof TabModelJniBridge model) {
             model.completeInitialization();
         } else {
-            assert false : "Normal tab model is null after tab state loaded.";
+            assert getModel(false) instanceof StubTabModel
+                    : "Normal tab model is null or unexpected type after tab state loaded.";
         }
     }
 
@@ -147,22 +152,19 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
         TabCreator incognitoTabCreator = getTabCreatorManager().getTabCreator(true);
         mRecentlyClosedBridge =
                 new RecentlyClosedBridge(profileProvider.getOriginalProfile(), this);
-        Supplier<TabGroupModelFilter> regularTabGroupModelFilterSupplier =
-                () -> assumeNonNull(getTabGroupModelFilter(/* isIncognito= */ false));
+        Supplier<@Nullable TabModel> regularTabModelSupplier =
+                () -> getModel(/* incognito= */ false);
         TabRemover regularTabRemover =
                 mModalDialogManager != null
-                        ? new TabRemoverImpl(
-                                mContext, mModalDialogManager, regularTabGroupModelFilterSupplier)
-                        : new PassthroughTabRemover(regularTabGroupModelFilterSupplier);
-        TabUngrouperFactory tabUngrouperFactory =
-                (isIncognitoBranded, tabGroupModelFilterSupplier) -> {
-                    return (isIncognitoBranded || mModalDialogManager == null)
-                            ? new PassthroughTabUngrouper(tabGroupModelFilterSupplier)
-                            : new TabUngrouperImpl(
-                                    mContext, mModalDialogManager, tabGroupModelFilterSupplier);
-                };
-        TabModelHolder normalModelHolder =
-                TabModelHolderFactory.createTabModelHolder(
+                        ? new TabRemoverImpl(mContext, mModalDialogManager, regularTabModelSupplier)
+                        : new PassthroughTabRemover(regularTabModelSupplier);
+        TabUngrouper regularTabUngrouper =
+                mModalDialogManager != null
+                        ? new TabUngrouperImpl(
+                                mContext, mModalDialogManager, regularTabModelSupplier)
+                        : new PassthroughTabUngrouper(regularTabModelSupplier);
+        TabModelInternal normalModel =
+                TabModelFactory.createTabModel(
                         profileProvider.getOriginalProfile(),
                         mActivityType,
                         mCustomTabProfileType,
@@ -176,9 +178,10 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
                         regularTabRemover,
                         mIsUndoSupported,
                         mTabModelType,
-                        tabUngrouperFactory);
+                        regularTabUngrouper,
+                        mSupportedProfileType);
         if (regularTabCreator instanceof NeedsTabModel needsTabModel) {
-            needsTabModel.setTabModel(normalModelHolder.tabModel);
+            needsTabModel.setTabModel(normalModel);
         }
         if (regularTabCreator
                 instanceof NeedsTabModelOrderController needsTabModelOrderController) {
@@ -186,10 +189,11 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
         }
 
         TabRemover incognitoTabRemover =
-                new PassthroughTabRemover(
-                        () -> assumeNonNull(getTabGroupModelFilter(/* isIncognito= */ true)));
-        IncognitoTabModelHolder incognitoModelHolder =
-                TabModelHolderFactory.createIncognitoTabModelHolder(
+                new PassthroughTabRemover(() -> getModel(/* incognito= */ true));
+        TabUngrouper incognitoTabUngrouper =
+                new PassthroughTabUngrouper(() -> getModel(/* incognito= */ true));
+        IncognitoTabModelInternal incognitoModel =
+                TabModelFactory.createIncognitoTabModel(
                         profileProvider,
                         regularTabCreator,
                         incognitoTabCreator,
@@ -201,36 +205,44 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
                         mCustomTabProfileType,
                         this,
                         incognitoTabRemover,
-                        tabUngrouperFactory);
+                        incognitoTabUngrouper,
+                        mSupportedProfileType);
         if (incognitoTabCreator instanceof NeedsTabModel needsTabModel) {
-            needsTabModel.setTabModel(incognitoModelHolder.tabModel);
+            needsTabModel.setTabModel(incognitoModel);
         }
         if (incognitoTabCreator
                 instanceof NeedsTabModelOrderController needsTabModelOrderController) {
             needsTabModelOrderController.setTabModelOrderController(mOrderController);
         }
-        onNativeLibraryReadyInternal(tabContentProvider, normalModelHolder, incognitoModelHolder);
+        onNativeLibraryReadyInternal(tabContentProvider, normalModel, incognitoModel);
     }
 
     @EnsuresNonNull("mTabContentManager")
     @VisibleForTesting
     void onNativeLibraryReadyInternal(
             TabContentManager tabContentProvider,
-            TabModelHolder normalModelHolder,
-            IncognitoTabModelHolder incognitoModelHolder) {
+            TabModelInternal normalModel,
+            IncognitoTabModelInternal incognitoModel) {
         mTabContentManager = tabContentProvider;
-        initialize(normalModelHolder, incognitoModelHolder);
+        initialize(normalModel, incognitoModel);
 
-        addObserver(
-                new TabModelSelectorObserver() {
+        assert mTabModelSelectorTabModelObserver == null;
+        mTabModelSelectorTabModelObserver =
+                new TabModelSelectorTabModelObserver(this) {
                     @Override
-                    public void onNewTabCreated(Tab tab, @TabCreationState int creationState) {
+                    public void didAddTab(
+                            Tab tab,
+                            @TabLaunchType int type,
+                            @TabCreationState int creationState,
+                            boolean markedForSelection) {
                         // Only invalidate if the tab exists in the currently selected model.
-                        if (getCurrentModel().getTabById(tab.getId()) != null) {
+                        if (getCurrentModel().getTabById(tab.getId()) != null
+                                && (!ChromeFeatureList.sClankStartupTabOptimizations.isEnabled()
+                                        || !tab.isFrozen())) {
                             mTabContentManager.invalidateIfChanged(tab.getId(), tab.getUrl());
                         }
                     }
-                });
+                };
 
         assert mTabModelSelectorTabObserver == null;
         mTabModelSelectorTabObserver =
@@ -262,10 +274,8 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
                             TabModel tabModel = getModel(tab.isIncognito());
 
                             // Do not currently support moving grouped tabs.
-                            TabGroupModelFilter filter = getTabGroupModelFilter(tab.isIncognito());
-                            assumeNonNull(filter);
-                            if (filter.isTabInTabGroup(tab)) {
-                                filter.getTabUngrouper()
+                            if (tabModel.isTabInTabGroup(tab)) {
+                                tabModel.getTabUngrouper()
                                         .ungroupTabs(
                                                 Collections.singletonList(tab),
                                                 /* trailing= */ true,
@@ -278,9 +288,10 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
 
                     @Override
                     public void onCloseContents(Tab tab) {
-                        tryCloseTab(
-                                TabClosureParams.closeTab(tab).allowUndo(false).build(),
-                                /* allowDialog= */ false);
+                        closeTab(
+                                TabClosureParams.closeTab(tab)
+                                        .allowUndo(/* allowUndo= */ false)
+                                        .build());
                     }
                 };
     }
@@ -294,30 +305,70 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
     }
 
     @Override
+    public int[] restoreForUndo(
+            TabModel tabModel, @TabRestoreEntryId int entryId, List<ClosedTab> tabs) {
+        assert tabModel == getModel(/* incognito= */ false)
+                : "Trying to restore a tab from an off-the-record tab model.";
+        assumeNonNull(mRecentlyClosedBridge);
+
+        int tabCount = tabs.size();
+        int[] tabIds = new int[tabCount];
+        int[] indices = new int[tabCount];
+        boolean[] pinned = new boolean[tabCount];
+        for (int i = 0; i < tabCount; i++) {
+            ClosedTab tab = tabs.get(i);
+            tabIds[i] = tab.id;
+            indices[i] = tab.modelIndex;
+            pinned[i] = tab.pinned;
+        }
+        int[] restoredIds =
+                mRecentlyClosedBridge.restoreForUndo(tabModel, entryId, tabIds, indices, pinned);
+        // An empty result means the entry no longer exists or the service is unavailable.
+        if (restoredIds.length != tabCount) {
+            int[] invalidTabIds = new int[tabCount];
+            Arrays.fill(invalidTabIds, Tab.INVALID_TAB_ID);
+            return invalidTabIds;
+        }
+        return restoredIds;
+    }
+
+    @Override
     public long getMostRecentClosureTime() {
         assumeNonNull(mRecentlyClosedBridge);
         List<RecentlyClosedEntry> entries =
                 mRecentlyClosedBridge.getRecentlyClosedEntries(/* maxEntryCount= */ 1);
         if (entries == null || entries.isEmpty()) return TabModel.INVALID_TIMESTAMP;
-        return entries.get(0).getDate().getTime();
+        return entries.get(0).getTimestamp();
     }
 
     @Override
-    public void destroy() {
-        super.destroy();
+    public @TabDestroyStatus int destroy() {
         if (mRecentlyClosedBridge != null) mRecentlyClosedBridge.destroy();
         if (mTabModelSelectorTabObserver != null) mTabModelSelectorTabObserver.destroy();
+        if (mTabModelSelectorTabModelObserver != null) mTabModelSelectorTabModelObserver.destroy();
+        return super.destroy();
     }
 
     /**
      * Exposed to allow tests to initialize the selector with different tab models.
      *
-     * @param normalModelHolder The normal tab model.
-     * @param incognitoModelHolder The incognito tab model.
+     * @param normalModel The normal tab model.
+     * @param incognitoModel The incognito tab model.
      */
     public void initializeForTesting(
-            TabModelHolder normalModelHolder, IncognitoTabModelHolder incognitoModelHolder) {
-        initialize(normalModelHolder, incognitoModelHolder);
+            TabModelInternal normalModel, IncognitoTabModelInternal incognitoModel) {
+        initialize(normalModel, incognitoModel);
+    }
+
+    /**
+     * Sets the {@link RecentlyClosedBridge} used to restore closed tabs, which is otherwise created
+     * in {@link #onNativeLibraryReady}.
+     *
+     * @param recentlyClosedBridge The bridge to use.
+     */
+    void setRecentlyClosedBridgeForTesting(RecentlyClosedBridge recentlyClosedBridge) {
+        assert mRecentlyClosedBridge == null;
+        mRecentlyClosedBridge = recentlyClosedBridge;
     }
 
     @Override
@@ -333,18 +384,14 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
             // drawing to occur before animations have a chance to work.
             new Handler()
                     .post(
-                            new Runnable() {
-                                @Override
-                                public void run() {
-                                    notifyChanged();
-                                    // The tab model has changed to regular and all the visual
-                                    // elements wrt regular mode is in-place. We can now signal
-                                    // the re-auth to hide the dialog.
-                                    if (mIncognitoReauthDialogDelegate != null
-                                            && !newModel.isIncognito()) {
-                                        mIncognitoReauthDialogDelegate
-                                                .onAfterRegularTabModelChanged();
-                                    }
+                            () -> {
+                                // The tab model has changed to regular and all the visual
+                                // elements wrt regular mode is in-place. We can now signal
+                                // the re-auth to hide the dialog.
+                                if (mIncognitoReauthDialogDelegate != null
+                                        && !newModel.isIncognito()) {
+                                    mIncognitoReauthDialogDelegate
+                                            .onAfterRegularTabModelChanged();
                                 }
                             });
         }
@@ -354,58 +401,40 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
     public void moveTabToWindow(Tab tab, Activity activity, int newIndex) {
         if (getModel(tab.isIncognito()).getTabById(tab.getId()) != tab) return;
 
-        assert mMultiInstanceManager != null;
         int destWindowId = TabWindowManagerSingleton.getInstance().getIdForWindow(activity);
-        mMultiInstanceManager.moveTabsToWindowByIdChecked(
-                destWindowId,
-                Collections.singletonList(tab),
-                newIndex,
-                /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
+        MultiInstanceOrchestratorFactory.getInstance()
+                .moveTabsToWindowByIdChecked(
+                        destWindowId,
+                        Collections.singletonList(tab),
+                        newIndex,
+                        /* destGroupTabId= */ TabList.INVALID_TAB_INDEX,
+                        /* bringToFront= */ false);
     }
 
     @Override
-    public void moveTabGroupToWindow(
+    public boolean moveTabGroupToWindow(
             Token tabGroupId, Activity activity, int newIndex, boolean isIncognito) {
-        TabGroupModelFilter tabGroupModelFilter = getTabGroupModelFilter(isIncognito);
-        assumeNonNull(tabGroupModelFilter);
-        if (!tabGroupModelFilter.tabGroupExists(tabGroupId)) return;
+        TabModel tabModel = getModel(isIncognito);
+        if (!tabModel.containsTabGroup(tabGroupId)) return false;
 
-        TabModel tabModel = tabGroupModelFilter.getTabModel();
         Tab currentTab = tabModel.getCurrentTabSupplier().get();
         assert currentTab != null;
         Activity currentActivity = ContextUtils.activityFromContext(currentTab.getContext());
-        if (currentActivity == null) return;
+        if (currentActivity == null) return false;
 
-        String collaborationId = null;
-        if (!isIncognito) {
-            TabGroupSyncService tabGroupSyncService =
-                    TabGroupSyncServiceFactory.getForProfile(assumeNonNull(tabModel.getProfile()));
-            collaborationId =
-                    TabShareUtils.getCollaborationIdOrNull(tabGroupId, tabGroupSyncService);
-        }
         TabGroupMetadata tabGroupMetadata =
                 TabGroupMetadataExtractor.extractTabGroupMetadata(
-                        tabGroupModelFilter,
-                        tabGroupModelFilter.getTabsInGroup(tabGroupId),
+                        tabModel,
+                        tabModel.getTabsInGroup(tabGroupId),
                         TabWindowManagerSingleton.getInstance().getIdForWindow(currentActivity),
-                        currentTab.getId(),
-                        TabShareUtils.isCollaborationIdValid(collaborationId));
-        if (tabGroupMetadata == null) return;
+                        currentTab.getId());
+        if (tabGroupMetadata == null) return false;
 
-        assert mMultiInstanceManager != null;
         int destWindowId = TabWindowManagerSingleton.getInstance().getIdForWindow(activity);
-        mMultiInstanceManager.moveTabGroupToWindowByIdChecked(
-                destWindowId, tabGroupMetadata, newIndex);
-    }
-
-    /**
-     * Commits all pending tab closures for all {@link TabModel}s in this {@link TabModelSelector}.
-     */
-    @Override
-    public void commitAllTabClosures() {
-        for (int i = 0; i < getModels().size(); i++) {
-            getModels().get(i).commitAllTabClosures();
-        }
+        MultiInstanceOrchestratorFactory.getInstance()
+                .moveTabGroupToWindowByIdChecked(
+                        destWindowId, tabGroupMetadata, newIndex, /* bringToFront= */ false);
+        return true;
     }
 
     @Override
@@ -425,13 +454,11 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
                     cacheTabBitmap(mVisibleTab);
                 }
                 mVisibleTab.hide(TabHidingType.CHANGED_TABS);
-                notifyTabHidden(mVisibleTab);
             }
             mVisibleTab = null;
         }
 
         if (tab == null) {
-            notifyChanged();
             return;
         }
 
@@ -439,7 +466,7 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
         // without actual tab switch.
         if (mVisibleTab == tab && !mVisibleTab.isHidden()) {
             // The current tab might have been killed by the os while in tab switcher.
-            tab.loadIfNeeded(TabLoadIfNeededCaller.REQUEST_TO_SHOW_TAB);
+            tab.loadIfNeeded(/* forceBackingSize= */ false);
             // |tabToDropImportance| must be null, so no need to drop importance.
             return;
         }
@@ -447,9 +474,9 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
 
         // Don't execute the tab display part if Chrome has just been sent to background. This
         // avoids unnecessary work (tab restore) and prevents pollution of tab display metrics - see
-        // http://crbug.com/316166.
+        // http://crbug.com/41071624.
         if (type != TabSelectionType.FROM_EXIT) {
-            tab.show(type, TabLoadIfNeededCaller.REQUEST_TO_SHOW_TAB_THEN_SHOW);
+            tab.show(type);
         }
     }
 
@@ -461,7 +488,11 @@ public class TabModelSelectorImpl extends TabModelSelectorBase implements TabMod
     }
 
     @Override
-    public boolean isTabModelRestored() {
-        return isTabStateInitialized();
+    public @Nullable Profile getProfile(boolean offTheRecord) {
+        ProfileProvider profileProvider = mProfileProviderSupplier.get();
+        if (profileProvider == null) return null;
+        return offTheRecord
+                ? profileProvider.getOffTheRecordProfile()
+                : profileProvider.getOriginalProfile();
     }
 }

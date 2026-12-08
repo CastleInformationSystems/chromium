@@ -50,10 +50,16 @@ const openscreen::IPEndpoint GetReceiverStreamingEndpoint() {
 bool CreateDataPipeForStreamType(media::DemuxerStream::Type type,
                                  mojo::ScopedDataPipeProducerHandle* producer,
                                  mojo::ScopedDataPipeConsumerHandle* consumer) {
+  uint32_t capacity = media::GetDefaultDecoderBufferConverterCapacity(type);
+  if (type == media::DemuxerStream::Type::VIDEO) {
+    // Match the 10MB kMaxFrameSize in StreamConsumer to avoid chunked Mojo transfers
+    // and high IPC latency.
+    capacity = 10 * 1024 * 1024;
+  }
   const MojoCreateDataPipeOptions data_pipe_options{
       sizeof(MojoCreateDataPipeOptions), MOJO_CREATE_DATA_PIPE_FLAG_NONE,
       1u /* element_num_bytes */,
-      media::GetDefaultDecoderBufferConverterCapacity(type)};
+      capacity};
   MojoResult result =
       mojo::CreateDataPipe(&data_pipe_options, *producer, *consumer);
   return result == MOJO_RESULT_OK;
@@ -97,8 +103,8 @@ CastStreamingSession::ReceiverSessionClient::ReceiverSessionClient(
                    GetReceiverStreamingEndpoint()),
       client_(client),
       weak_factory_(this) {
-  DCHECK(task_runner);
-  DCHECK(client_);
+  CHECK(task_runner, base::NotFatalUntil::M163);
+  CHECK(client_, base::NotFatalUntil::M163);
 
   cast_message_port_converter_ = CastMessagePortConverter::Create(
       std::move(message_port_provider),
@@ -108,7 +114,7 @@ CastStreamingSession::ReceiverSessionClient::ReceiverSessionClient(
 
   // This will fail if the "trivial" implementation of
   // CastMessagePortConverter::Create is linked.
-  DCHECK(cast_message_port_converter_);
+  CHECK(cast_message_port_converter_, base::NotFatalUntil::M163);
 
   receiver_session_ = std::make_unique<openscreen::cast::ReceiverSession>(
       *this, environment_, cast_message_port_converter_->GetMessagePort(),
@@ -129,13 +135,13 @@ CastStreamingSession::ReceiverSessionClient::ReceiverSessionClient(
       FROM_HERE, kInitTimeout,
       base::BindOnce(
           &CastStreamingSession::ReceiverSessionClient::OnInitializationTimeout,
-          base::Unretained(this)));
+          weak_factory_.GetWeakPtr()));
 }
 
 void CastStreamingSession::ReceiverSessionClient::GetAudioBuffer(
     base::OnceClosure no_frames_available_cb) {
   if (preloaded_audio_buffer_) {
-    DCHECK(preloaded_audio_buffer_.value());
+    CHECK(preloaded_audio_buffer_.value(), base::NotFatalUntil::M163);
     if (client_) {
       client_->OnAudioBufferReceived(
           std::move(preloaded_audio_buffer_.value()));
@@ -144,14 +150,18 @@ void CastStreamingSession::ReceiverSessionClient::GetAudioBuffer(
     return;
   }
 
-  DCHECK(audio_consumer_);
+  if (!audio_consumer_) {
+    std::move(no_frames_available_cb).Run();
+    return;
+  }
+
   audio_consumer_->ReadFrame(std::move(no_frames_available_cb));
 }
 
 void CastStreamingSession::ReceiverSessionClient::GetVideoBuffer(
     base::OnceClosure no_frames_available_cb) {
   if (preloaded_video_buffer_) {
-    DCHECK(preloaded_video_buffer_.value());
+    CHECK(preloaded_video_buffer_.value(), base::NotFatalUntil::M163);
     if (client_) {
       client_->OnVideoBufferReceived(
           std::move(preloaded_video_buffer_.value()));
@@ -160,14 +170,18 @@ void CastStreamingSession::ReceiverSessionClient::GetVideoBuffer(
     return;
   }
 
-  DCHECK(video_consumer_);
+  if (!video_consumer_) {
+    std::move(no_frames_available_cb).Run();
+    return;
+  }
+
   video_consumer_->ReadFrame(std::move(no_frames_available_cb));
 }
 
 void CastStreamingSession::ReceiverSessionClient::PreloadAudioBuffer(
     media::mojom::DecoderBufferPtr buffer) {
-  DCHECK(!preloaded_audio_buffer_);
-  DCHECK(buffer);
+  CHECK(!preloaded_audio_buffer_, base::NotFatalUntil::M163);
+  CHECK(buffer, base::NotFatalUntil::M163);
 
   DVLOG(1) << "Audio buffer preloaded!";
 
@@ -180,8 +194,8 @@ void CastStreamingSession::ReceiverSessionClient::PreloadAudioBuffer(
 
 void CastStreamingSession::ReceiverSessionClient::PreloadVideoBuffer(
     media::mojom::DecoderBufferPtr buffer) {
-  DCHECK(!preloaded_video_buffer_);
-  DCHECK(buffer);
+  CHECK(!preloaded_video_buffer_, base::NotFatalUntil::M163);
+  CHECK(buffer, base::NotFatalUntil::M163);
 
   DVLOG(1) << "Video buffer preloaded!";
 
@@ -193,6 +207,8 @@ void CastStreamingSession::ReceiverSessionClient::PreloadVideoBuffer(
 }
 
 CastStreamingSession::ReceiverSessionClient::~ReceiverSessionClient() {
+  weak_factory_.InvalidateWeakPtrs();
+  client_ = nullptr;
   // Teardown of the `receiver_session_` may trigger callbacks into `this`,
   // so destroy it explicitly here, so that callbacks execute while all other
   // members are still valid.
@@ -201,15 +217,15 @@ CastStreamingSession::ReceiverSessionClient::~ReceiverSessionClient() {
 
 void CastStreamingSession::ReceiverSessionClient::OnInitializationTimeout() {
   DVLOG(1) << __func__;
-  DCHECK(!is_initialized_);
-  EndSession();
+  CHECK(!is_initialized_, base::NotFatalUntil::M163);
   is_initialized_ = true;
+  EndSession();
 }
 
 std::optional<mojo::ScopedDataPipeConsumerHandle>
 CastStreamingSession::ReceiverSessionClient::InitializeAudioConsumer(
     const StreamingInitializationInfo& initialization_info) {
-  DCHECK(initialization_info.audio_stream_info);
+  CHECK(initialization_info.audio_stream_info, base::NotFatalUntil::M163);
 
   // Create the audio data pipe.
   mojo::ScopedDataPipeProducerHandle data_pipe_producer;
@@ -226,7 +242,7 @@ CastStreamingSession::ReceiverSessionClient::InitializeAudioConsumer(
     // The duration is set to kNoTimestamp so the audio renderer does not block.
     // Audio frames duration is not known ahead of time in mirroring.
     decoder_buffer_factory = std::make_unique<MirroringDecoderBufferFactory>(
-        initialization_info.audio_stream_info->receiver->rtp_timebase(),
+        initialization_info.audio_stream_info->receiver->config().rtp_timebase,
         media::kNoTimestamp);
   }
 
@@ -237,8 +253,9 @@ CastStreamingSession::ReceiverSessionClient::InitializeAudioConsumer(
       std::move(data_pipe_producer),
       base::BindRepeating(&CastStreamingSession::Client::OnAudioBufferReceived,
                           base::Unretained(client_)),
-      base::BindRepeating(&base::OneShotTimer::Reset,
-                          base::Unretained(&data_timeout_timer_)),
+      base::BindRepeating(
+          &CastStreamingSession::ReceiverSessionClient::ResetDataTimeout,
+          weak_factory_.GetWeakPtr()),
       std::move(decoder_buffer_factory));
 
   return data_pipe_consumer;
@@ -247,7 +264,7 @@ CastStreamingSession::ReceiverSessionClient::InitializeAudioConsumer(
 std::optional<mojo::ScopedDataPipeConsumerHandle>
 CastStreamingSession::ReceiverSessionClient::InitializeVideoConsumer(
     const StreamingInitializationInfo& initialization_info) {
-  DCHECK(initialization_info.video_stream_info);
+  CHECK(initialization_info.video_stream_info, base::NotFatalUntil::M163);
 
   // Create the video data pipe.
   mojo::ScopedDataPipeProducerHandle data_pipe_producer;
@@ -266,7 +283,7 @@ CastStreamingSession::ReceiverSessionClient::InitializeVideoConsumer(
     // overlapping video frames but this is fine since the media pipeline mostly
     // considers the playout time when deciding which frame to present or play
     decoder_buffer_factory = std::make_unique<MirroringDecoderBufferFactory>(
-        initialization_info.video_stream_info->receiver->rtp_timebase(),
+        initialization_info.video_stream_info->receiver->config().rtp_timebase,
         base::Minutes(10));
   }
 
@@ -279,8 +296,9 @@ CastStreamingSession::ReceiverSessionClient::InitializeVideoConsumer(
       std::move(data_pipe_producer),
       base::BindRepeating(&CastStreamingSession::Client::OnVideoBufferReceived,
                           base::Unretained(client_)),
-      base::BindRepeating(&base::OneShotTimer::Reset,
-                          base::Unretained(&data_timeout_timer_)),
+      base::BindRepeating(
+          &CastStreamingSession::ReceiverSessionClient::ResetDataTimeout,
+          weak_factory_.GetWeakPtr()),
       std::move(decoder_buffer_factory));
 
   return data_pipe_consumer;
@@ -289,12 +307,14 @@ CastStreamingSession::ReceiverSessionClient::InitializeVideoConsumer(
 void CastStreamingSession::ReceiverSessionClient::StartStreamingSession(
     StreamingInitializationInfo initialization_info) {
   DVLOG(1) << __func__;
-  DCHECK_EQ(initialization_info.session, receiver_session_.get());
-  DCHECK(!initialization_info.is_remoting || IsCastRemotingEnabled());
+  CHECK_EQ(initialization_info.session, receiver_session_.get(),
+           base::NotFatalUntil::M163);
+  CHECK(!initialization_info.is_remoting || IsCastRemotingEnabled(),
+        base::NotFatalUntil::M163);
 
   // If a Flush() call is ongoing, its unsafe to begin streaming data, so
   // instead stall this call until the Flush() call has completed.
-  DCHECK(!start_session_cb_);
+  CHECK(!start_session_cb_, base::NotFatalUntil::M163);
   if (is_flush_pending_) {
     start_session_cb_ = base::BindOnce(
         &CastStreamingSession::ReceiverSessionClient::StartStreamingSession,
@@ -386,7 +406,7 @@ void CastStreamingSession::ReceiverSessionClient::StartStreamingSession(
         FROM_HERE, kNoDataTimeout,
         base::BindOnce(
             &CastStreamingSession::ReceiverSessionClient::OnDataTimeout,
-            base::Unretained(this)));
+            weak_factory_.GetWeakPtr()));
   }
 }
 
@@ -400,7 +420,7 @@ void CastStreamingSession::ReceiverSessionClient::OnNegotiated(
 void CastStreamingSession::ReceiverSessionClient::OnRemotingNegotiated(
     const openscreen::cast::ReceiverSession* session,
     openscreen::cast::ReceiverSession::RemotingNegotiation negotiation) {
-  DCHECK(playback_command_dispatcher_);
+  CHECK(playback_command_dispatcher_, base::NotFatalUntil::M163);
   playback_command_dispatcher_->OnRemotingSessionNegotiated(
       negotiation.messenger);
   playback_command_dispatcher_->ConfigureRemotingAsync(
@@ -417,8 +437,13 @@ void CastStreamingSession::ReceiverSessionClient::OnReceiversDestroying(
     playback_command_dispatcher_->OnRemotingSessionEnded();
   }
 
+  start_session_cb_.Reset();
+
   preloaded_audio_buffer_ = std::nullopt;
   preloaded_video_buffer_ = std::nullopt;
+
+  audio_consumer_.reset();
+  video_consumer_.reset();
 
   switch (reason) {
     case ReceiversDestroyingReason::kEndOfSession:
@@ -445,7 +470,7 @@ void CastStreamingSession::ReceiverSessionClient::OnReceiversDestroying(
 }
 
 void CastStreamingSession::ReceiverSessionClient::OnFlushComplete() {
-  DCHECK(is_flush_pending_);
+  CHECK(is_flush_pending_, base::NotFatalUntil::M163);
 
   DVLOG(1) << "Flush() Complete!";
   is_flush_pending_ = false;
@@ -470,30 +495,44 @@ void CastStreamingSession::ReceiverSessionClient::OnFlushUntil(
 void CastStreamingSession::ReceiverSessionClient::OnError(
     const openscreen::cast::ReceiverSession* session,
     const openscreen::Error& error) {
-  DCHECK_EQ(session, receiver_session_.get());
+  CHECK_EQ(session, receiver_session_.get(), base::NotFatalUntil::M163);
   LOG(ERROR) << error;
   if (!is_initialized_) {
-    EndSession();
     is_initialized_ = true;
+    EndSession();
+  }
+}
+
+void CastStreamingSession::ReceiverSessionClient::ResetDataTimeout() {
+  if (data_timeout_timer_.IsRunning()) {
+    data_timeout_timer_.Reset();
   }
 }
 
 void CastStreamingSession::ReceiverSessionClient::OnDataTimeout() {
   DLOG(ERROR) << __func__ << ": Session ended due to timeout";
-  receiver_session_.reset();
+  auto weak_this = weak_factory_.GetWeakPtr();
   EndSession();
+  if (weak_this && weak_this->receiver_session_) {
+    weak_this->receiver_session_.reset();
+  }
 }
 
 void CastStreamingSession::ReceiverSessionClient::OnCastChannelClosed() {
   DLOG(ERROR) << __func__ << ": Session ended due to cast channel closure";
-  receiver_session_.reset();
+  auto weak_this = weak_factory_.GetWeakPtr();
   EndSession();
+  if (weak_this && weak_this->receiver_session_) {
+    weak_this->receiver_session_.reset();
+  }
 }
 
 void CastStreamingSession::ReceiverSessionClient::EndSession() {
+  start_session_cb_.Reset();
   if (client_) {
-    client_->OnSessionEnded();
+    CastStreamingSession::Client* client = client_;
     client_ = nullptr;
+    client->OnSessionEnded();
   }
 }
 
@@ -513,8 +552,8 @@ void CastStreamingSession::Start(
     ReceiverSession::MessagePortProvider message_port_provider,
     scoped_refptr<base::SequencedTaskRunner> task_runner) {
   DVLOG(1) << __func__;
-  DCHECK(client);
-  DCHECK(!receiver_session_);
+  CHECK(client, base::NotFatalUntil::M163);
+  CHECK(!receiver_session_, base::NotFatalUntil::M163);
   receiver_session_ = std::make_unique<ReceiverSessionClient>(
       client, std::move(renderer_controls), std::move(av_constraints),
       std::move(message_port_provider), task_runner);
@@ -522,13 +561,13 @@ void CastStreamingSession::Start(
 
 void CastStreamingSession::Stop() {
   DVLOG(1) << __func__;
-  DCHECK(receiver_session_);
+  CHECK(receiver_session_, base::NotFatalUntil::M163);
   receiver_session_.reset();
 }
 
 AudioDemuxerStreamDataProvider::RequestBufferCB
 CastStreamingSession::GetAudioBufferRequester() {
-  DCHECK(receiver_session_);
+  CHECK(receiver_session_, base::NotFatalUntil::M163);
   return base::BindRepeating(
       &CastStreamingSession::ReceiverSessionClient::GetAudioBuffer,
       receiver_session_->GetWeakPtr());
@@ -536,7 +575,7 @@ CastStreamingSession::GetAudioBufferRequester() {
 
 VideoDemuxerStreamDataProvider::RequestBufferCB
 CastStreamingSession::GetVideoBufferRequester() {
-  DCHECK(receiver_session_);
+  CHECK(receiver_session_, base::NotFatalUntil::M163);
   return base::BindRepeating(
       &CastStreamingSession::ReceiverSessionClient::GetVideoBuffer,
       receiver_session_->GetWeakPtr());
@@ -544,7 +583,7 @@ CastStreamingSession::GetVideoBufferRequester() {
 
 CastStreamingSession::PreloadBufferCB
 CastStreamingSession::GetAudioBufferPreloader() {
-  DCHECK(receiver_session_);
+  CHECK(receiver_session_, base::NotFatalUntil::M163);
   return base::BindRepeating(
       &CastStreamingSession::ReceiverSessionClient::PreloadAudioBuffer,
       receiver_session_->GetWeakPtr());
@@ -552,7 +591,7 @@ CastStreamingSession::GetAudioBufferPreloader() {
 
 CastStreamingSession::PreloadBufferCB
 CastStreamingSession::GetVideoBufferPreloader() {
-  DCHECK(receiver_session_);
+  CHECK(receiver_session_, base::NotFatalUntil::M163);
   return base::BindRepeating(
       &CastStreamingSession::ReceiverSessionClient::PreloadVideoBuffer,
       receiver_session_->GetWeakPtr());

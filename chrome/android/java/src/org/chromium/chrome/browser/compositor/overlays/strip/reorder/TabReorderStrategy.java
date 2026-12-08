@@ -27,8 +27,7 @@ import org.chromium.chrome.browser.compositor.overlays.strip.StripTabModelAction
 import org.chromium.chrome.browser.compositor.overlays.strip.reorder.ReorderDelegate.ReorderType;
 import org.chromium.chrome.browser.compositor.overlays.strip.reorder.ReorderDelegate.StripUpdateDelegate;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
+import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.ui.base.LocalizationUtils;
@@ -54,7 +53,6 @@ public class TabReorderStrategy extends ReorderStrategyBase {
             AnimationHost animationHost,
             ScrollDelegate scrollDelegate,
             TabModel model,
-            TabGroupModelFilter tabGroupModelFilter,
             View containerView,
             SettableNullableObservableSupplier<Token> groupIdToHideSupplier,
             Supplier<Float> tabWidthSupplier,
@@ -66,7 +64,6 @@ public class TabReorderStrategy extends ReorderStrategyBase {
                 animationHost,
                 scrollDelegate,
                 model,
-                tabGroupModelFilter,
                 containerView,
                 groupIdToHideSupplier,
                 tabWidthSupplier,
@@ -306,12 +303,11 @@ public class TabReorderStrategy extends ReorderStrategyBase {
         boolean towardEnd = isOffsetTowardEnd(offset);
         Tab curTab = mModel.getTabAtChecked(curIndex);
         Tab adjTab = mModel.getTabAt(/* index= */ curIndex + (towardEnd ? 1 : -1));
-        boolean isInGroup = mTabGroupModelFilter.isTabInTabGroup(curTab);
+        boolean isInGroup = mModel.isTabInTabGroup(curTab);
         boolean mayDragInOrOutOfGroup =
                 adjTab == null
                         ? isInGroup
-                        : StripLayoutUtils.notRelatedAndEitherTabInGroup(
-                                mTabGroupModelFilter, curTab, adjTab);
+                        : StripLayoutUtils.notRelatedAndEitherTabInGroup(mModel, curTab, adjTab);
 
         // Do not allow reorder between pinned and unpinned tabs.
         boolean curTabPinned = curTab != null && curTab.getIsPinned();
@@ -367,8 +363,7 @@ public class TabReorderStrategy extends ReorderStrategyBase {
             // Case C.2: Maybe merge to group.
             if (Math.abs(offset) <= getDragInThreshold()) return false;
 
-            mergeInteractingTabToGroup(
-                    adjTab.getId(), interactingTab, interactingGroupTitle, towardEnd);
+            mergeInteractingTabToGroup(interactingTab, interactingGroupTitle, towardEnd);
         }
         return true;
     }
@@ -387,7 +382,7 @@ public class TabReorderStrategy extends ReorderStrategyBase {
             int curIndex,
             boolean towardEnd) {
         // Move the tab, then animate the adjacent group indicator sliding.
-        int numTabsToSkip = mTabGroupModelFilter.getTabCountForGroup(groupTitle.getTabGroupId());
+        int numTabsToSkip = mModel.getTabCountForGroup(groupTitle.getTabGroupId());
         int destIndex = towardEnd ? curIndex + numTabsToSkip : curIndex - numTabsToSkip;
         mModel.moveTab(interactingTab.getTabId(), destIndex);
         animateViewSliding(groupTitle);
@@ -396,27 +391,24 @@ public class TabReorderStrategy extends ReorderStrategyBase {
     /**
      * Merges the interacting tab to the given group. Animates accordingly.
      *
-     * @param destinationTabId The tab ID to merge the interacting tab to.
      * @param interactingTab The interacting tab to merge to group.
      * @param groupTitle The title of the group the interacting tab is attempting to merge to.
      * @param towardEnd True if the interacting tab is being dragged toward the end of the strip.
      */
     private void mergeInteractingTabToGroup(
-            int destinationTabId,
-            StripLayoutTab interactingTab,
-            StripLayoutGroupTitle groupTitle,
-            boolean towardEnd) {
+            StripLayoutTab interactingTab, StripLayoutGroupTitle groupTitle, boolean towardEnd) {
         Tab tabToMerge = mModel.getTabByIdChecked(interactingTab.getTabId());
-        List<Tab> tabsToMarge = Collections.singletonList(tabToMerge);
-        Tab destinationTab = mModel.getTabByIdChecked(destinationTabId);
 
         // If dragging towards the end of the strip, we should insert at the start of the group.
         // Otherwise, we insert at the end of the group (by passing a null index).
         Integer indexInGroup = towardEnd ? 0 : null;
 
         // TODO(crbug.com/451697001): Investigate if we still need to suppress the notifications.
-        mTabGroupModelFilter.mergeListOfTabsToGroup(
-                tabsToMarge, destinationTab, indexInGroup, MergeNotificationType.DONT_NOTIFY);
+        mModel.mergeListOfTabsToExistingGroup(
+                List.of(tabToMerge),
+                groupTitle.getTabGroupId(),
+                indexInGroup,
+                TabGroupMergeNotificationType.DONT_NOTIFY);
         RecordUserAction.record("MobileToolbarReorderTab.TabAddedToGroup");
 
         // Animate the group indicator after updating the tab model.

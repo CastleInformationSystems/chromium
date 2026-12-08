@@ -10,12 +10,10 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/bind.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "components/send_tab_to_self/features.h"
-#include "components/sharing_message/fake_device_info.h"
 #include "components/sharing_message/features.h"
 #include "components/sharing_message/sharing_constants.h"
 #include "components/sharing_message/sharing_utils.h"
@@ -26,10 +24,13 @@
 #include "components/sync_device_info/fake_device_info_tracker.h"
 #include "components/sync_device_info/fake_local_device_info_provider.h"
 #include "components/sync_device_info/local_device_info_util.h"
+#include "components/sync_device_info/test_device_info_builder.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
+
+using SharingFeature = syncer::DeviceInfo::SharingFeature;
 
 const char kSenderIdFCMToken[] = "sharing_fcm_token";
 const char kSenderIdP256dh[] = "sharing_p256dh";
@@ -38,20 +39,20 @@ const char kChimeRepresentativeTargetId[] = "chime_rep_id";
 
 std::unique_ptr<syncer::DeviceInfo> CreateDeviceInfo(
     const std::string& client_name,
-    sync_pb::SharingSpecificFields::EnabledFeatures enabled_feature,
+    SharingFeature enabled_feature,
     const std::string& manufacturer_name = "manufacturer",
     const std::string& model_name = "model",
     syncer::DeviceInfo::SharingTargetInfo sender_id_target_info =
         {kSenderIdFCMToken, kSenderIdP256dh, kSenderIdAuthSecret},
     const std::string& chime_rep_id = kChimeRepresentativeTargetId) {
-  syncer::DeviceInfo::SharingInfo sharing_info(std::move(sender_id_target_info),
-                                               chime_rep_id, {enabled_feature});
-
-  return CreateFakeDeviceInfo(
-      base::Uuid::GenerateRandomV4().AsLowercaseString(), client_name,
-      std::move(sharing_info), sync_pb::SyncEnums_DeviceType_TYPE_LINUX,
-      syncer::DeviceInfo::OsType::kLinux,
-      syncer::DeviceInfo::FormFactor::kDesktop, manufacturer_name, model_name);
+  return syncer::TestDeviceInfoBuilder(syncer::DeviceInfo::OsType::kLinux)
+      .WithGuid(base::Uuid::GenerateRandomV4().AsLowercaseString())
+      .WithClientName(client_name)
+      .WithSharingInfo(
+          {{std::move(sender_id_target_info), chime_rep_id, {enabled_feature}}})
+      .WithManufacturerName(manufacturer_name)
+      .WithModelName(model_name)
+      .Build();
 }
 
 class SharingDeviceSourceSyncTest : public testing::Test {
@@ -81,7 +82,6 @@ class SharingDeviceSourceSyncTest : public testing::Test {
  protected:
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
-  base::test::ScopedFeatureList scoped_feature_list_;
 
   syncer::TestSyncService test_sync_service_;
   syncer::FakeDeviceInfoSyncService fake_device_info_sync_service_;
@@ -122,7 +122,7 @@ TEST_F(SharingDeviceSourceSyncTest, GetDeviceByGuid_Ready) {
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceByGuid_NotReady) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/false);
   fake_device_info_tracker_.Add(local_device_info_);
-  // Even if local device is not ready we should be able to query devices.
+  // Even if local device is not ready, querying devices should succeed.
   EXPECT_TRUE(device_source->GetDeviceByGuid(local_device_info_->guid()));
 }
 
@@ -139,12 +139,11 @@ TEST_F(SharingDeviceSourceSyncTest, GetDeviceByGuid_SyncDisabled) {
 
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_Ready) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
-  auto device_info = CreateDeviceInfo(
-      "client_name", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto device_info =
+      CreateDeviceInfo("client_name", SharingFeature::kRemoteCopy);
   fake_device_info_tracker_.Add(device_info.get());
-
-  auto devices = device_source->GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto devices =
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
   ASSERT_EQ(1u, devices.size());
   EXPECT_EQ(device_info->guid(), devices[0].guid());
 }
@@ -152,103 +151,114 @@ TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_Ready) {
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_NotReady) {
   fake_local_device_info_provider_.SetReady(false);
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/false);
-  auto device_info = CreateDeviceInfo(
-      "client_name", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto device_info =
+      CreateDeviceInfo("client_name", SharingFeature::kRemoteCopy);
   fake_device_info_tracker_.Add(device_info.get());
   // Local device needs to be ready for deduplication.
-  EXPECT_TRUE(device_source
-                  ->GetDeviceCandidates(
-                      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2)
-                  .empty());
+  EXPECT_TRUE(
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy)
+          .empty());
 }
 
-TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_Deduplicated) {
+// Tests that `GetDeviceCandidates()` keeps all remote devices (including those
+// sharing a client name, hardware info, or the local device's name) while
+// filtering out the local device by GUID, sorted by recency.
+TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_DeduplicationBehavior) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
 
-  // Add two devices with the same |client_name| without hardware info.
+  // Add two devices with the same `client_name` without hardware info.
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_1 = CreateDeviceInfo(
-      "client_name_1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto device_info_1 =
+      CreateDeviceInfo("client_name_1", SharingFeature::kRemoteCopy);
   fake_device_info_tracker_.Add(device_info_1.get());
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_2 = CreateDeviceInfo(
-      "client_name_1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto device_info_2 =
+      CreateDeviceInfo("client_name_1", SharingFeature::kRemoteCopy);
   fake_device_info_tracker_.Add(device_info_2.get());
 
   // Add two devices with the same hardware info.
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_3 = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 1", "model 1");
+  auto device_info_3 =
+      CreateDeviceInfo("model 1", SharingFeature::kRemoteCopy,
+                       "manufacturer 1", "model 1");
   fake_device_info_tracker_.Add(device_info_3.get());
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_4 = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 1", "model 1");
+  auto device_info_4 =
+      CreateDeviceInfo("model 1", SharingFeature::kRemoteCopy,
+                       "manufacturer 1", "model 1");
   fake_device_info_tracker_.Add(device_info_4.get());
 
-  // Add a device with the same info as the local device.
+  // Add a device with the same info as the local device (but different GUID).
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_5 =
-      CreateDeviceInfo(local_device_info_->client_name(),
-                       sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-                       local_device_info_->manufacturer_name(),
-                       local_device_info_->model_name());
+  auto device_info_5 = CreateDeviceInfo(local_device_info_->client_name(),
+                                        SharingFeature::kRemoteCopy,
+                                        local_device_info_->manufacturer_name(),
+                                        local_device_info_->model_name());
   fake_device_info_tracker_.Add(device_info_5.get());
 
-  auto devices = device_source->GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
-  ASSERT_EQ(2u, devices.size());
-  EXPECT_EQ(device_info_4->guid(), devices[0].guid());
-  EXPECT_EQ(device_info_2->guid(), devices[1].guid());
+  auto devices =
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
+
+  // 1. No deduplication (`device_info_1` and `device_info_3` are kept).
+  // 2. No filtering of same-name-as-local-device (`device_info_5` is kept).
+  // 3. Local device itself is filtered out by GUID.
+  ASSERT_EQ(5u, devices.size());
+  EXPECT_EQ(device_info_5->guid(), devices[0].guid());
+  EXPECT_EQ(device_info_4->guid(), devices[1].guid());
+  EXPECT_EQ(device_info_3->guid(), devices[2].guid());
+  EXPECT_EQ(device_info_2->guid(), devices[3].guid());
+  EXPECT_EQ(device_info_1->guid(), devices[4].guid());
 }
 
+// Tests that `GetDeviceCandidates()` resolves device names using
+// `syncer::GetDeviceDisplayName()`.
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_DeviceNaming) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
 
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_1 = CreateDeviceInfo(
-      "client_name", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto device_info_1 =
+      CreateDeviceInfo("client_name", SharingFeature::kRemoteCopy);
   fake_device_info_tracker_.Add(device_info_1.get());
 
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_2 = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 1", "model 1");
+  auto device_info_2 =
+      CreateDeviceInfo("model 1", SharingFeature::kRemoteCopy,
+                       "manufacturer 1", "model 1");
   fake_device_info_tracker_.Add(device_info_2.get());
 
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_3 = CreateDeviceInfo(
-      "model 2", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 1", "model 2");
+  auto device_info_3 =
+      CreateDeviceInfo("model 2", SharingFeature::kRemoteCopy,
+                       "manufacturer 1", "model 2");
   fake_device_info_tracker_.Add(device_info_3.get());
 
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_4 = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 2", "model 1");
+  auto device_info_4 =
+      CreateDeviceInfo("model 1", SharingFeature::kRemoteCopy,
+                       "manufacturer 2", "model 1");
   fake_device_info_tracker_.Add(device_info_4.get());
 
-  auto devices = device_source->GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto devices =
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
   ASSERT_EQ(4u, devices.size());
-  EXPECT_EQ(syncer::GetDeviceDisplayNames(device_info_4.get()).short_name,
+
+  EXPECT_EQ(syncer::GetDeviceDisplayName(device_info_4.get()),
             devices[0].client_name());
-  EXPECT_EQ(syncer::GetDeviceDisplayNames(device_info_3.get()).full_name,
+  EXPECT_EQ(syncer::GetDeviceDisplayName(device_info_3.get()),
             devices[1].client_name());
-  EXPECT_EQ(syncer::GetDeviceDisplayNames(device_info_2.get()).full_name,
+  EXPECT_EQ(syncer::GetDeviceDisplayName(device_info_2.get()),
             devices[2].client_name());
-  EXPECT_EQ(syncer::GetDeviceDisplayNames(device_info_1.get()).short_name,
+  EXPECT_EQ(syncer::GetDeviceDisplayName(device_info_1.get()),
             devices[3].client_name());
 }
 
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_Expired) {
-  // Create device in advance so we can forward time before calling
+  // Create device in advance so time can be forwarded before calling
   // GetDeviceCandidates.
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
-  auto device_info = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 2", "model 1");
+  auto device_info =
+      CreateDeviceInfo("model 1", SharingFeature::kRemoteCopy,
+                       "manufacturer 2", "model 1");
   fake_device_info_tracker_.Add(device_info.get());
 
   // Forward time until device expires.
@@ -256,93 +266,95 @@ TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_Expired) {
                                   base::Milliseconds(1));
 
   std::vector<SharingTargetDeviceInfo> candidates =
-      device_source->GetDeviceCandidates(
-          sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
 
   EXPECT_TRUE(candidates.empty());
 }
 
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_MissingRequirements) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
-  // Create device in with Click to call feature.
-  auto device_info = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 2", "model 1");
+  // Create device with SMS fetcher feature.
+  auto device_info =
+      CreateDeviceInfo("model 1", SharingFeature::kSmsFetcher,
+                       "manufacturer 2", "model 1");
   fake_device_info_tracker_.Add(device_info.get());
 
-  // Requires shared clipboard feature.
+  // Requires remote copy feature.
   std::vector<SharingTargetDeviceInfo> candidates =
-      device_source->GetDeviceCandidates(
-          sync_pb::SharingSpecificFields::SHARED_CLIPBOARD_V2);
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
 
   EXPECT_TRUE(candidates.empty());
 }
 
-TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_RenameAfterFiltering) {
+// Tests that `GetDeviceCandidates()` filters out expired devices and devices
+// missing required features, and returns remaining candidates with their
+// display names.
+TEST_F(SharingDeviceSourceSyncTest,
+       GetDeviceCandidates_ExpiredAndMissingRequirements) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
 
-  // This device will be filtered out because its older than |min_updated_time|.
+  // This device will be filtered out because it is older than
+  // `min_updated_time`.
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_1 = CreateDeviceInfo(
-      "model 3", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 2", "model 3");
+  auto device_info_1 =
+      CreateDeviceInfo("model 3", SharingFeature::kRemoteCopy,
+                       "manufacturer 2", "model 3");
   fake_device_info_tracker_.Add(device_info_1.get());
 
-  // This device will be displayed with its short name.
+  // This device will be displayed with its display name.
   task_environment_.FastForwardBy(kSharingDeviceExpiration);
-  auto device_info_2 = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 1", "model 1");
+  auto device_info_2 =
+      CreateDeviceInfo("model 1", SharingFeature::kRemoteCopy,
+                       "manufacturer 1", "model 1");
   fake_device_info_tracker_.Add(device_info_2.get());
 
-  // This device will be filtered out since click to call is not enabled.
+  // This device will be filtered out since remote copy is not enabled.
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_3 = CreateDeviceInfo(
-      "model 1", sync_pb::SharingSpecificFields::SHARED_CLIPBOARD_V2,
-      "manufacturer 1", "model 1");
+  auto device_info_3 = CreateDeviceInfo("model 1", SharingFeature::kSmsFetcher,
+                                        "manufacturer 1", "model 1");
   fake_device_info_tracker_.Add(device_info_3.get());
 
-  // This device will be displayed with its short name.
+  // This device will be displayed with its display name.
   task_environment_.FastForwardBy(base::Seconds(10));
-  auto device_info_4 = CreateDeviceInfo(
-      "model 2", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer 2", "model 2");
+  auto device_info_4 =
+      CreateDeviceInfo("model 2", SharingFeature::kRemoteCopy,
+                       "manufacturer 2", "model 2");
   fake_device_info_tracker_.Add(device_info_4.get());
 
-  auto devices = device_source->GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto devices =
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
   ASSERT_EQ(2u, devices.size());
   EXPECT_EQ(device_info_4->guid(), devices[0].guid());
-  EXPECT_EQ(syncer::GetDeviceDisplayNames(device_info_4.get()).short_name,
+  EXPECT_EQ(syncer::GetDeviceDisplayName(device_info_4.get()),
             devices[0].client_name());
   EXPECT_EQ(device_info_2->guid(), devices[1].guid());
-  EXPECT_EQ(syncer::GetDeviceDisplayNames(device_info_2.get()).short_name,
+  EXPECT_EQ(syncer::GetDeviceDisplayName(device_info_2.get()),
             devices[1].client_name());
 }
 
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_NoChannel) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
-  auto device_info = CreateDeviceInfo(
-      "client_name", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer", "model",
-      /*sender_id_target_info=*/{});
+  auto device_info =
+      CreateDeviceInfo("client_name", SharingFeature::kRemoteCopy,
+                       "manufacturer", "model",
+                       /*sender_id_target_info=*/{});
   fake_device_info_tracker_.Add(device_info.get());
 
-  auto devices = device_source->GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto devices =
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
   EXPECT_TRUE(devices.empty());
 }
 
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_FCMChannel) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
-  auto device_info = CreateDeviceInfo(
-      "client_name", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer", "model",
-      /*sender_id_target_info=*/{});
+  auto device_info =
+      CreateDeviceInfo("client_name", SharingFeature::kRemoteCopy,
+                       "manufacturer", "model",
+                       /*sender_id_target_info=*/{});
   fake_device_info_tracker_.Add(device_info.get());
 
-  auto devices = device_source->GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto devices =
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
 
   // FCM channel is not supported.
   ASSERT_EQ(0u, devices.size());
@@ -351,13 +363,12 @@ TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_FCMChannel) {
 TEST_F(SharingDeviceSourceSyncTest, GetDeviceCandidates_SenderIDChannel) {
   auto device_source = CreateDeviceSource(/*wait_until_ready=*/true);
   auto device_info = CreateDeviceInfo(
-      "client_name", sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2,
-      "manufacturer", "model",
-      {kSenderIdFCMToken, kSenderIdP256dh, kSenderIdAuthSecret});
+      "client_name", SharingFeature::kRemoteCopy, "manufacturer",
+      "model", {kSenderIdFCMToken, kSenderIdP256dh, kSenderIdAuthSecret});
   fake_device_info_tracker_.Add(device_info.get());
 
-  auto devices = device_source->GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+  auto devices =
+      device_source->GetDeviceCandidates(SharingFeature::kRemoteCopy);
   ASSERT_EQ(1u, devices.size());
   EXPECT_EQ(device_info->guid(), devices[0].guid());
 }

@@ -11,8 +11,10 @@
 #import "base/test/ios/wait_util.h"
 #import "components/keyed_service/core/service_access_type.h"
 #import "components/password_manager/core/browser/password_form.h"
+#import "components/password_manager/core/browser/password_store/password_form_converters.h"
 #import "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #import "components/password_manager/core/browser/password_store/password_store_interface.h"
+#import "components/password_manager/core/browser/password_string.h"
 #import "components/password_manager/core/common/password_manager_pref_names.h"
 #import "components/prefs/pref_service.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
@@ -30,6 +32,7 @@ using base::test::ios::WaitUntilConditionOrTimeout;
 using password_manager::PasswordForm;
 using password_manager::PasswordStoreConsumer;
 using password_manager::PasswordStoreInterface;
+using password_manager::PasswordString;
 
 namespace {
 
@@ -50,17 +53,29 @@ class PasswordStoreConsumerHelper : public PasswordStoreConsumer {
   PasswordStoreConsumerHelper& operator=(const PasswordStoreConsumerHelper&) =
       delete;
 
-  void OnGetPasswordStoreResults(
-      std::vector<std::unique_ptr<PasswordForm>> results) override {
-    result_.swap(results);
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      PasswordStoreInterface* store,
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>
+          results_or_error) override {
+    result_ = password_manager::ToPasswordForms(
+        std::move(results_or_error).value_or({}));
   }
 
   std::vector<std::unique_ptr<PasswordForm>> WaitForResult() {
     bool unused = WaitUntilConditionOrTimeout(kWaitForActionTimeout, ^{
-      return result_.size() > 0;
+      return result_.has_value();
     });
     (void)unused;
-    return std::move(result_);
+    if (!result_.has_value()) {
+      return {};
+    }
+    std::vector<std::unique_ptr<PasswordForm>> unique_results;
+    unique_results.reserve(result_->size());
+    for (auto& form : *result_) {
+      unique_results.push_back(std::make_unique<PasswordForm>(std::move(form)));
+    }
+    return unique_results;
   }
 
   base::WeakPtr<PasswordStoreConsumer> GetWeakPtr() {
@@ -68,7 +83,7 @@ class PasswordStoreConsumerHelper : public PasswordStoreConsumer {
   }
 
  private:
-  std::vector<std::unique_ptr<PasswordForm>> result_;
+  std::optional<std::vector<PasswordForm>> result_;
   base::WeakPtrFactory<PasswordStoreConsumerHelper> weak_ptr_factory_{this};
 };
 
@@ -90,7 +105,8 @@ class PasswordStoreConsumerHelper : public PasswordStoreConsumer {
   // Store a PasswordForm representing a PasswordCredential.
   PasswordForm passwordCredentialForm;
   passwordCredentialForm.username_value = base::SysNSStringToUTF16(username);
-  passwordCredentialForm.password_value = base::SysNSStringToUTF16(password);
+  passwordCredentialForm.password_value =
+      PasswordString(base::SysNSStringToUTF16(password));
   if (backupPassword) {
     passwordCredentialForm.SetPasswordBackupNote(
         base::SysNSStringToUTF16(backupPassword));
@@ -103,7 +119,8 @@ class PasswordStoreConsumerHelper : public PasswordStoreConsumer {
     passwordCredentialForm.type = PasswordForm::Type::kReceivedViaSharing;
     passwordCredentialForm.sender_name = u"sender";
   }
-  passwordStore->AddLogin(passwordCredentialForm);
+  passwordStore->AddLogin(
+      password_manager::FromPasswordForm(std::move(passwordCredentialForm)));
 
   return nil;
 }

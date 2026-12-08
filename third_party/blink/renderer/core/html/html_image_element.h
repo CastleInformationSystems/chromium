@@ -26,6 +26,8 @@
 
 #include <optional>
 
+#include "base/types/strong_alias.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/renderer/bindings/core/v8/active_script_wrappable.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/create_element_flags.h"
@@ -34,6 +36,7 @@
 #include "third_party/blink/renderer/core/html/forms/form_associated.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/html_image_loader.h"
+#include "third_party/blink/renderer/core/html/parser/html_srcset_parser.h"
 #include "third_party/blink/renderer/core/resize_observer/resize_observer.h"
 #include "third_party/blink/renderer/platform/graphics/image_orientation.h"
 #include "ui/gfx/geometry/size.h"
@@ -42,8 +45,8 @@ namespace blink {
 
 class ExceptionState;
 class HTMLFormElement;
+class HTMLMapElement;
 class ImageCandidate;
-class ShadowRoot;
 
 class CORE_EXPORT HTMLImageElement
     : public HTMLElement,
@@ -65,6 +68,11 @@ class CORE_EXPORT HTMLImageElement
   HTMLImageElement(Document&, const CreateElementFlags);
   explicit HTMLImageElement(Document&, bool created_by_parser = false);
   ~HTMLImageElement() override;
+
+  ElementType GetElementType() const final {
+    return ElementType::kHTMLImageElement;
+  }
+
   void Trace(Visitor*) const override;
 
   unsigned width();
@@ -79,8 +87,23 @@ class CORE_EXPORT HTMLImageElement
   bool IsBeingRendered() const;
   bool AllowAutoSizes() const;
 
+  // https://html.spec.whatwg.org/#last-auto-sizes-size
+  std::optional<TargetBoxSize> LastAutoSizesSize() const {
+    return last_auto_sizes_size_;
+  }
+  // Updated during sizes attribute parsing, which runs on const paths
+  // (e.g. GetResourceWidth()); this is a cache of layout state.
+  void UpdateLastAutoSizes(const TargetBoxSize& size) const {
+    last_auto_sizes_size_ = size;
+  }
+  // The box size and 'object-fit' that sizes=auto resolves to for this
+  // (rendered) image. Without SrcsetTwoDimensionalSizes, only the width is
+  // populated.
+  TargetBoxSize AutoSizesSize() const;
+
   const String& currentSrc() const;
 
+  HTMLMapElement* GetImageMap() const;
   bool IsServerMap() const;
 
   String AltText() const final;
@@ -129,9 +152,9 @@ class CORE_EXPORT HTMLImageElement
   virtual void EnsureCollapsedOrFallbackContent();
   virtual void EnsureFallbackForGeneratedContent();
   virtual void EnsurePrimaryContent();
+  void OnImageLoadComplete();
   bool IsCollapsed() const;
-
-  void SetAutoSizesUsecounter();
+  bool IsPrimaryContent() const;
 
   // CanvasImageSource interface implementation.
   gfx::SizeF DefaultDestinationSize(
@@ -139,12 +162,16 @@ class CORE_EXPORT HTMLImageElement
       const RespectImageOrientationEnum) const override;
 
   // public so that HTMLPictureElement can call this as well.
-  void SelectSourceURL(ImageLoader::UpdateFromElementBehavior);
+  void SelectSourceURL(ImageLoader::UpdateFromElementBehavior behavior =
+                           ImageLoader::kUpdateNormal);
 
   void SetIsFallbackImage() { is_fallback_image_ = true; }
 
   std::optional<float> GetResourceWidth() const;
-  float SourceSize(Element&);
+  TargetBoxSize SourceSize(Element&);
+
+  // Called by LayoutImage when the computed 'object-fit' changes.
+  void ObjectFitChanged();
 
   void ForceReload() const;
 
@@ -152,15 +179,6 @@ class CORE_EXPORT HTMLImageElement
   void AssociateWith(HTMLFormElement*) override;
 
   bool ElementCreatedByParser() const { return element_created_by_parser_; }
-
-  // Updates if any optimized image policy is violated. When any policy is
-  // violated, the image should be rendered as a placeholder image.
-  void SetImagePolicyViolated() {
-    is_legacy_format_or_unoptimized_image_ = true;
-  }
-  bool IsImagePolicyViolated() {
-    return is_legacy_format_or_unoptimized_image_;
-  }
 
   // Keeps track whether this image is an LCP element.
   // If the element is reused for loading another image, this flag might be
@@ -189,6 +207,21 @@ class CORE_EXPORT HTMLImageElement
   // created, if LCPScriptObserver was active.
   const HashSet<String>& creator_scripts() const { return creator_scripts_; }
 
+  // Returns true if the image has an active image replacement.
+  bool HasImageReplacement() const;
+  // Returns the FrameToken of the replacement subframe if this element has
+  // an active image replacement, or std::nullopt otherwise.
+  std::optional<FrameToken> ReplacementFrameToken() const;
+  // Resets corresponding ImageReplacement (if any), and goes back to displaying
+  // the primary content (if StartImageReplacement() was previously called).
+  // Uses the element's current document if |document| is not specified.
+  void ResetImageReplacement(Document* document = nullptr);
+  void StartImageReplacement();
+
+  bool replacedByUserAgent() const;
+  DEFINE_ATTRIBUTE_EVENT_LISTENER(uareplacestart, kUareplacestart)
+  DEFINE_ATTRIBUTE_EVENT_LISTENER(uareplaceend, kUareplaceend)
+
  protected:
   // Controls how an image element appears in the layout. See:
   // https://html.spec.whatwg.org/C/#image-request
@@ -203,12 +236,13 @@ class CORE_EXPORT HTMLImageElement
     // No layout object. Corresponds to the `current request` being in the
     // `broken` state when the resource load failed with an error that has the
     // |shouldCollapseInitiator| flag set.
-    kCollapsed
+    kCollapsed,
+    // The image is being replaced by a remote image.
+    kImageReplacement,
   };
 
   void DidMoveToNewDocument(Document& old_document) override;
 
-  void DidAddUserAgentShadowRoot(ShadowRoot&) override;
   void AdjustStyle(ComputedStyleBuilder&) override;
 
  private:
@@ -225,6 +259,7 @@ class CORE_EXPORT HTMLImageElement
   void CollectExtraStyleForPresentationAttribute(
       HeapVector<CSSPropertyValue, 8>&) override;
   void SetLayoutDisposition(LayoutDisposition, bool force_reattach = false);
+  void ResetLayoutDisposition();
 
   void AttachLayoutTree(AttachContext&) override;
   LayoutObject* CreateLayoutObject(const ComputedStyle&) override;
@@ -245,15 +280,17 @@ class CORE_EXPORT HTMLImageElement
   Image* ImageContents() override;
 
   void ResetFormOwner();
+  bool IsUrlInCandidateSet(const AtomicString& url) const;
   ImageCandidate FindBestFitImageFromPictureParent();
   void SetBestFitURLAndDPRFromImageCandidate(const ImageCandidate&);
-  PhysicalSize DensityCorrectedIntrinsicDimensions() const;
+  gfx::Size DensityCorrectedIntrinsicDimensions() const;
   HTMLImageLoader& GetImageLoader() const override { return *image_loader_; }
   void NotifyViewportChanged();
-  void CreateMediaQueryListIfDoesNotExist();
 
   // LocalFrameView::LifecycleNotificationObserver
   void DidFinishLayout() override;
+
+  void ResetImageReplacementInternal(Document& document);
 
   Member<HTMLImageLoader> image_loader_;
   Member<ViewportChangeListener> listener_;
@@ -265,14 +302,12 @@ class CORE_EXPORT HTMLImageElement
   bool form_was_set_by_parser_ : 1;
   bool element_created_by_parser_ : 1;
   bool is_fallback_image_ : 1;
-  // This flag indicates if the image violates one or more optimized image
-  // policies. When any policy is violated, the image should be rendered as a
-  // placeholder image.
-  bool is_legacy_format_or_unoptimized_image_ : 1;
   bool is_ad_related_ : 1;
   bool is_lcp_element_ : 1;
   bool is_auto_sized_ : 1;
   bool is_predicted_lcp_element_ : 1;
+  bool is_lazy_load_issue_reported_ : 1;
+  mutable std::optional<TargetBoxSize> last_auto_sizes_size_;
 
   HashSet<String> creator_scripts_;
 };

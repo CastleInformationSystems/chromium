@@ -110,8 +110,9 @@ void RotateCursorBitmapAndHotpoint(display::Display::Rotation rotation,
   }
 
   // SkBitmapOperations::Rotate() needs the bitmap to have premultiplied alpha.
-  DCHECK(rotation == display::Display::ROTATE_0 ||
-         bitmap_in_out->info().alphaType() != kUnpremul_SkAlphaType);
+  CHECK(rotation == display::Display::ROTATE_0 ||
+            bitmap_in_out->info().alphaType() != kUnpremul_SkAlphaType,
+        base::NotFatalUntil::M163);
 
   switch (rotation) {
     case display::Display::ROTATE_0:
@@ -268,6 +269,8 @@ static_assert(std::size(kCursorResourceData) ==
 
 // The name of cursor fill shape in lottie.
 constexpr char kCursorFillColorName[] = "cursor.fill.color";
+// The name of cursor outline shape in lottie.
+constexpr char kCursorOutlineColorName[] = "cursor.outline.color";
 
 // Target frame rate for animated cursor.
 constexpr int kAnimatedCursorFramePerSecond = 60;
@@ -279,8 +282,9 @@ std::optional<ui::CursorData> GetCursorData(
     float scale,
     std::optional<int> target_cursor_size_in_px,
     display::Display::Rotation rotation,
-    SkColor color) {
-  DCHECK_NE(type, CursorType::kCustom);
+    SkColor color,
+    std::optional<SkColor> outline_color) {
+  CHECK_NE(type, CursorType::kCustom, base::NotFatalUntil::M163);
 
   int resource_id;
   gfx::Point hotspot;
@@ -288,13 +292,17 @@ std::optional<ui::CursorData> GetCursorData(
   if (!GetCursorDataFor(type, &resource_id, &hotspot, &is_animated)) {
     return std::nullopt;
   }
-  DCHECK_NE(type, CursorType::kNone);
+  CHECK_NE(type, CursorType::kNone, base::NotFatalUntil::M163);
 
   cc::SkottieColorMap colormap = {};
   if (color != ui::kDefaultCursorColor) {
     // If cursor color is not the default, color map needs to be applied
     // when creating lottie animation for dynamic coloration.
     colormap.emplace(cc::SkottieMapColor(kCursorFillColorName, color));
+  }
+  if (outline_color.has_value()) {
+    colormap.emplace(
+        cc::SkottieMapColor(kCursorOutlineColorName, outline_color.value()));
   }
 
   AnimationCache& cursor_animations = GetAnimationCache();
@@ -395,7 +403,7 @@ bool GetCursorDataFor(CursorType type,
                       int* resource_id,
                       gfx::Point* point,
                       bool* is_animated) {
-  DCHECK_NE(type, CursorType::kCustom);
+  CHECK_NE(type, CursorType::kCustom, base::NotFatalUntil::M163);
 
   // TODO(https://crbug.com/1270302: temporary check until GetCursorDataFor is
   // replaced by GetCursorData, which is only used internally by CursorLoader.
@@ -411,7 +419,7 @@ bool GetCursorDataFor(CursorType type,
     return false;
   }
 
-  DCHECK_EQ(resource->type, t);
+  CHECK_EQ(resource->type, t, base::NotFatalUntil::M163);
   *resource_id = resource->id;
   *point = resource->hotspot;
   *is_animated = resource->is_animated;

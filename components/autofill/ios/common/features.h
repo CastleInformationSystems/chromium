@@ -14,10 +14,6 @@
 // content.
 BASE_DECLARE_FEATURE(kAutofillAllowDefaultPreventedSubmission);
 
-// Enables correctly setting the is_user_edited_deprecated bit in the parsed
-// form fields instead of using true by default.
-BASE_DECLARE_FEATURE(kAutofillCorrectUserEditedBitInParsedField);
-
 // Record form submissions events that are detected in the renderer before they
 // are processed. Act as a killswitch where the feature is enabled by default.
 BASE_DECLARE_FEATURE(kAutofillCountFormSubmissionInRenderer);
@@ -29,6 +25,9 @@ BASE_DECLARE_FEATURE(kAutofillCountFormSubmissionInRenderer);
 // prevented.
 BASE_DECLARE_FEATURE(kAutofillDedupeFormSubmission);
 
+// Enables Email Verification Protocol on iOS.
+BASE_DECLARE_FEATURE(kAutofillEmailVerification);
+
 // Fix for XHR form submission detection when autofill across iframes is
 // enabled.
 BASE_DECLARE_FEATURE(kAutofillFixXhrForXframe);
@@ -39,6 +38,12 @@ BASE_DECLARE_FEATURE(kAutofillExtractFullUrlOnIOs);
 // Listen to form submission events in capture mode before the events are
 // propagated.
 BASE_DECLARE_FEATURE(kAutofillFormSubmissionEventsInCaptureMode);
+
+// Ignores the `tabindex` attribute when determining whether a form field is
+// focusable, aligning iOS with Blink's Element::IsFocusable(). A negative
+// `tabindex` only removes an element from the sequential focus order; it stays
+// programmatically focusable and fillable.
+BASE_DECLARE_FEATURE(kAutofillIgnoreTabIndexForFocusabilityIos);
 
 // Detaches the listeners for the payments suggestion bottom sheet when the
 // listeners are invalidated (i.e. the field type is no longer a credit card
@@ -60,13 +65,8 @@ BASE_DECLARE_FEATURE(kAutofillPaymentsSheetV2Ios);
 // the FormSuggestionController.
 BASE_DECLARE_FEATURE(kAutofillPaymentsSheetV3Ios);
 
-// Enables the refill functionality to allow autofilling of dynamically
-// expanding forms.
-BASE_DECLARE_FEATURE(kAutofillRefillForFormsIos);
-
-// Enables Undo for Autofill operations on iOS. This will replace the Clear form
-// button with the Undo autofill button in the keyboard accessory.
-BASE_DECLARE_FEATURE(kAutofillUndoIos);
+// Rejects form submission events if they lack user gesture.
+BASE_DECLARE_FEATURE(kAutofillRejectFormSubmissionsWithoutUserGesture);
 
 // Reports JS errors that occur upon handling form submission in the renderer.
 BASE_DECLARE_FEATURE(kAutofillReportFormSubmissionErrors);
@@ -77,6 +77,12 @@ BASE_DECLARE_FEATURE(kAutofillReportFormSubmissionErrors);
 // badge. The badge may remain there after the infobar UI is dismissed from
 // timeout but will be dismissed once navigating from an explicit user gesture.
 BASE_DECLARE_FEATURE(kAutofillStickyInfobarIos);
+
+// Enables support for contenteditable elements in Autofill on iOS.
+BASE_DECLARE_FEATURE(kAutofillSupportContentEditableIos);
+
+// Enables support for <input type="date"> fields in Autofill.
+BASE_DECLARE_FEATURE_WITH_COUNTRY_RESTRICTIONS(kAutofillSupportDateInput);
 
 // Throttles the document form scanning done for taking recurrent snapshots of
 // the forms in the renderer by using scheduled batches. This doesn't throttle

@@ -51,13 +51,6 @@ config("mediapipe_internal_config") {
 
     # MediaPipe's CHECK macros are redefined from absl's.
     "-Wno-macro-redefined",
-
-    # Upstream MediaPipe does not seem to use C++20, so it can rely on implicit
-    # `this` capture in lambdas. C++20 deprecated that, so we need to disable
-    # the warning.
-    # TODO(http://crbug.com/372293769): remove once upstream MediaPipe stops
-    # relying on implicit `this` capture.
-    "-Wno-deprecated-this-capture",
   ]
 }
 
@@ -72,6 +65,10 @@ config("mediapipe_flags") {
   if (is_android) {
     defines += [ "MEDIAPIPE_NO_JNI=1" ]
   }
+}
+
+config("com_google_audio_tools_config") {
+  include_dirs = [ "src/third_party/com_google_audio_tools" ]
 }
 
 proto_library("any_lite_proto_impl") {
@@ -101,6 +98,7 @@ proto_library("mediapipe_proto") {
     "src/mediapipe/calculators/tensor/image_to_tensor_calculator.proto",
     "src/mediapipe/calculators/tensor/inference_calculator.proto",
     "src/mediapipe/calculators/tensor/regex_preprocessor_calculator.proto",
+    "src/mediapipe/calculators/tensor/sentencepiece_preprocessor_calculator.proto",
     "src/mediapipe/calculators/tensor/tensors_to_classification_calculator.proto",
     "src/mediapipe/calculators/tensor/tensors_to_detections_calculator.proto",
     "src/mediapipe/calculators/tflite/ssd_anchors_calculator.proto",
@@ -147,6 +145,7 @@ proto_library("mediapipe_proto") {
     "src/mediapipe/tasks/cc/core/proto/inference_subgraph.proto",
     "src/mediapipe/tasks/cc/core/proto/model_resources_calculator.proto",
     "src/mediapipe/tasks/cc/text/text_classifier/proto/text_classifier_graph_options.proto",
+    "src/mediapipe/tasks/metadata/bundle_manifest.proto",
     "src/mediapipe/util/label_map.proto",
   ]
 
@@ -176,8 +175,9 @@ source_set("com_google_audio_tools_portable") {
     "src/third_party/com_google_audio_tools/audio/dsp/portable/number_util.c",
     "src/third_party/com_google_audio_tools/audio/dsp/portable/number_util.h",
   ]
-  include_dirs = [ "src/third_party/com_google_audio_tools" ]
+  public_configs = [ ":com_google_audio_tools_config" ]
 }
+
 source_set("com_google_audio_tools") {
   sources = [
     "src/third_party/com_google_audio_tools/audio/dsp/bessel_functions.cc",
@@ -201,15 +201,18 @@ source_set("com_google_audio_tools") {
   deps = [
     ":com_google_audio_tools_portable",
     ":mediapipe_shims",
+    "//third_party/pffft",
   ]
 
-  # With clang modules, these are unneccesary.
-  if (is_win && !use_clang_modules) {
-    cflags = [ "-permissive" ]
+  if (is_win) {
+    if (!use_clang_modules) {
+      # With clang modules, this is unneccesary.
+      cflags = [ "-permissive" ]
+    }
     defines = [ "_USE_MATH_DEFINES" ]
   }
   public_deps = [ "//third_party/abseil-cpp:absl" ]
-  include_dirs = [ "src/third_party/com_google_audio_tools" ]
+  public_configs = [ ":com_google_audio_tools_config" ]
   configs -= [ "//build/config/compiler:chromium_code" ]
   configs += [
     "//build/config/compiler:no_chromium_code",
@@ -263,13 +266,14 @@ tflite_source_set("mediapipe_tasks_always_link") {
     "src/mediapipe/util/time_series_util.h",
   ]
 
-  # TODO(b/283522287): Enable XNNPACK in MediaPipe on Windows. XNNPACK in TFLite is exposed through a C API and something is not working correctly in linking on Windows.
+  # TODO(b/283522287): Enable XNNPACK in MediaPipe on Windows. XNNPACK in TFLite
+  # is exposed through a C API and something is not working correctly in linking
+  # on Windows.
   if (build_tflite_with_xnnpack && !is_win) {
     sources +=
         [ "src/mediapipe/calculators/tensor/inference_calculator_xnnpack.cc" ]
   }
 
-  include_dirs = [ "src/third_party/com_google_audio_tools" ]
   deps = [
     ":com_google_audio_tools",
     ":mediapipe_flatbuffer_schema",
@@ -372,7 +376,6 @@ tflite_static_library("mediapipe_core") {
     "src/mediapipe/framework/delegating_executor.cc",
     "src/mediapipe/framework/delegating_executor.h",
     "src/mediapipe/framework/demangle.h",
-    "src/mediapipe/framework/deps/canonical_errors.h",
     "src/mediapipe/framework/deps/clock.cc",
     "src/mediapipe/framework/deps/clock.h",
     "src/mediapipe/framework/deps/file_helpers.cc",
@@ -397,10 +400,6 @@ tflite_static_library("mediapipe_core") {
     "src/mediapipe/framework/deps/ret_check.h",
     "src/mediapipe/framework/deps/safe_int.h",
     "src/mediapipe/framework/deps/source_location.h",
-    "src/mediapipe/framework/deps/status.cc",
-    "src/mediapipe/framework/deps/status.h",
-    "src/mediapipe/framework/deps/status_builder.cc",
-    "src/mediapipe/framework/deps/status_builder.h",
     "src/mediapipe/framework/deps/status_macros.h",
     "src/mediapipe/framework/deps/strong_int.h",
     "src/mediapipe/framework/deps/threadpool.h",
@@ -662,6 +661,8 @@ tflite_static_library("mediapipe_tasks") {
     "src/mediapipe/tasks/cc/core/base_task_api.h",
     "src/mediapipe/tasks/cc/core/external_file_handler.cc",
     "src/mediapipe/tasks/cc/core/external_file_handler.h",
+    "src/mediapipe/tasks/cc/core/logging/factory/logging_factory.cc",
+    "src/mediapipe/tasks/cc/core/logging/factory/logging_factory.h",
     "src/mediapipe/tasks/cc/core/model_asset_bundle_resources.cc",
     "src/mediapipe/tasks/cc/core/model_asset_bundle_resources.h",
     "src/mediapipe/tasks/cc/core/model_resources.cc",

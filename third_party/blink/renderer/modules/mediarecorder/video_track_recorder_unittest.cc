@@ -205,7 +205,7 @@ class FakeVideoEncodeAcceleratorWithFrameDelay final
     if (media::FakeVideoEncodeAccelerator::Initialize(config, client,
                                                       std::move(media_log))
             .is_ok()) {
-      SetFrameDelay(frame_delay_);
+      SetFrameDelay(base::checked_cast<int>(frame_delay_));
       return {media::EncoderStatus::Codes::kOk};
     }
     return {media::EncoderStatus::Codes::kEncoderInitializationError};
@@ -330,6 +330,7 @@ class VideoTrackRecorderTest : public VideoTrackRecorderTestBase {
         WebMediaStreamTrack(component_.Get()),
         mock_callback_interface_->GetWeakCell(),
         /*bits_per_second=*/1000000, keyframe_config,
+        /*cross_origin_isolated_capability=*/false,
         /*frame_buffer_pool_limit=*/30);
   }
 
@@ -617,7 +618,7 @@ TEST_P(VideoTrackRecorderTestParam, VideoEncoding) {
 
   run_loop.Run();
 
-  const size_t kEncodedSizeThreshold = 12;
+  const size_t kEncodedSizeThreshold = 10;
   EXPECT_GE(first_frame_encoded_data->size(), kEncodedSizeThreshold);
   EXPECT_GE(second_frame_encoded_data->size(), kEncodedSizeThreshold);
   EXPECT_GE(third_frame_encoded_data->size(), kEncodedSizeThreshold);
@@ -1307,7 +1308,8 @@ class VideoTrackRecorderPassthroughTest : public VideoTrackRecorderTestBase {
         scheduler::GetSingleThreadTaskRunnerForTesting(),
         WebMediaStreamTrack(component_.Get()),
         mock_callback_interface_->GetWeakCell(),
-        KeyFrameRequestProcessor::Configuration());
+        KeyFrameRequestProcessor::Configuration(),
+        /*cross_origin_isolated_capability=*/false);
   }
 
   ScopedTestingPlatformSupport<IOTaskRunnerTestingPlatformSupport> platform_;

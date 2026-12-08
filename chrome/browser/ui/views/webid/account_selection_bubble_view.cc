@@ -14,11 +14,9 @@
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/image_fetcher/image_decoder_impl.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/controls/hover_button.h"
-#include "chrome/browser/ui/views/extensions/security_dialog_tracker.h"
 #include "chrome/browser/ui/views/webid/account_selection_view_base.h"
 #include "chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h"
 #include "chrome/browser/ui/views/webid/webid_utils.h"
@@ -29,14 +27,16 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/common/content_features.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "skia/ext/image_operations.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/insets.h"
@@ -118,12 +118,12 @@ class ContinueButton : public views::MdTextButton {
     if (color_utils::GetContrastRatio(dialog_background_color,
                                       *brand_background_color_) <
         color_utils::kMinimumVisibleContrastRatio) {
-      SetBgColorOverrideDeprecated(std::nullopt);
+      SetBgColorOverride(std::nullopt);
       SetEnabledTextColors(std::nullopt);
       return;
     }
 
-    SetBgColorOverrideDeprecated(*brand_background_color_);
+    SetBgColorOverride(*brand_background_color_);
     SkColor text_color;
     if (brand_text_color_) {
       // IdpNetworkRequestManager ensures that `brand_text_color_` is only set
@@ -242,17 +242,17 @@ void AccountSelectionBubbleView::ShowMultiAccountPicker(
     const std::vector<IdentityProviderDataPtr>& idp_list,
     const gfx::Image& rp_icon,
     bool show_back_button) {
-  bool is_multi_idp = idp_list.size() > 1u;
+  is_multi_idp_ = idp_list.size() > 1u;
   std::u16string title = GetTitle(
       rp_data_,
-      is_multi_idp ? std::nullopt
-                   : std::make_optional<std::u16string>(
-                         base::UTF8ToUTF16(idp_list[0]->idp_for_display)),
+      is_multi_idp_ ? std::nullopt
+                    : std::make_optional<std::u16string>(
+                          base::UTF8ToUTF16(idp_list[0]->idp_for_display)),
       rp_context_);
   UpdateHeader(
-      is_multi_idp ? rp_icon : idp_list[0]->idp_metadata.brand_decoded_icon,
+      is_multi_idp_ ? rp_icon : idp_list[0]->idp_metadata.brand_decoded_icon,
       title, webid::GetSubtitle(rp_data_), show_back_button,
-      /*should_circle_crop_header_icon=*/!is_multi_idp);
+      /*should_circle_crop_header_icon=*/!is_multi_idp_);
 
   RemoveNonHeaderChildViews();
   AddSeparatorAndMultipleAccountChooser(accounts, idp_list);
@@ -282,7 +282,8 @@ void AccountSelectionBubbleView::ShowVerifyingSheet(
   CHECK(!account->is_filtered_out);
   row->AddChildView(CreateAccountRow(account,
                                      /*clickable_position=*/std::nullopt,
-                                     /*should_include_idp=*/false));
+                                     /*should_include_idp=*/false,
+                                     /*is_modal_dialog=*/false));
   AddChildView(std::move(row));
 
   PreferredSizeChanged();
@@ -351,8 +352,8 @@ void AccountSelectionBubbleView::ShowFailureDialog(
                           base::Unretained(owner_), idp_metadata.config_url,
                           idp_metadata.idp_login_url),
       l10n_util::GetStringUTF16(IDS_SIGNIN_CONTINUE), idp_metadata,
-      // TODO (kylixrd@): Shouldn't the following be a localizable string?
-      /*extra_accessible_text=*/u"Opens in a new tab");
+      /*extra_accessible_text=*/
+      l10n_util::GetStringUTF16(IDS_ACCOUNT_SELECTION_OPENS_IN_NEW_TAB));
   row->AddChildView(std::move(button));
   AddChildView(std::move(row));
 
@@ -439,6 +440,14 @@ void AccountSelectionBubbleView::ShowRequestPermissionDialog(
                   "AccountSelectionModalView";
 }
 
+void AccountSelectionBubbleView::ShowIdpPicker(
+    const std::vector<IdentityProviderDataPtr>& idp_list,
+    const gfx::Image& rp_icon,
+    bool show_back_button) {
+  NOTREACHED()
+      << "ShowIdpPicker is only implemented for AccountSelectionModalView";
+}
+
 std::string AccountSelectionBubbleView::GetDialogTitle() const {
   return base::UTF16ToUTF8(title_);
 }
@@ -523,7 +532,10 @@ std::unique_ptr<views::View> AccountSelectionBubbleView::CreateHeaderView() {
       header->AddChildView(views::CreateVectorImageButtonWithNativeTheme(
           base::BindRepeating(&FedCmAccountSelectionView::OnBackButtonClicked,
                               base::Unretained(owner_)),
-          vector_icons::kArrowBackIcon));
+          features::IsRoundedIconsEnabled() ? vector_icons::kArrowBackIcon
+          : features::IsRoundedIconsEnabled()
+              ? vector_icons::kArrowBackIcon
+              : vector_icons::kArrowBackOldIcon));
   views::InstallCircleHighlightPathGenerator(back_button_.get());
   back_button_->SetTooltipText(l10n_util::GetStringUTF16(IDS_ACCNAME_BACK));
   back_button_->SetVisible(false);
@@ -585,7 +597,8 @@ AccountSelectionBubbleView::CreateSingleAccountChooser(
   CHECK(!account->is_filtered_out);
   row->AddChildView(CreateAccountRow(account,
                                      /*clickable_position=*/std::nullopt,
-                                     /*should_include_idp=*/false));
+                                     /*should_include_idp=*/false,
+                                     /*is_modal_dialog=*/false));
 
   // Prefer using the given name if it is provided, otherwise fallback to name,
   // unless that is disabled.
@@ -613,7 +626,7 @@ AccountSelectionBubbleView::CreateSingleAccountChooser(
   }
 
   // Add disclosure text.
-  row->AddChildView(CreateDisclosureLabel(account));
+  row->AddChildView(CreateDisclosureLabel(account, views::style::STYLE_LINK));
   return std::make_pair(std::move(row), button_ptr);
 }
 
@@ -628,8 +641,7 @@ void AccountSelectionBubbleView::AddSeparatorAndMultipleAccountChooser(
       scroll_view->SetContents(std::make_unique<views::View>());
   scroller_content->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical));
-  bool is_multi_idp = idp_list.size() > 1u;
-  AddAccounts(accounts, scroller_content, is_multi_idp);
+  AddAccounts(accounts, scroller_content);
   size_t num_rows = accounts.size();
   std::optional<int> separator_size;
   // The size of the first button that prompts the user to login to IDP. This
@@ -644,7 +656,7 @@ void AccountSelectionBubbleView::AddSeparatorAndMultipleAccountChooser(
       continue;
     }
     auto login_button =
-        is_multi_idp
+        is_multi_idp_
             ? CreateMultiIdpLoginRow(
                   base::UTF8ToUTF16(idp_data->idp_for_display), idp_data)
             : CreateSingleIdpUseOtherAccountButton(
@@ -653,8 +665,8 @@ void AccountSelectionBubbleView::AddSeparatorAndMultipleAccountChooser(
                       IDS_ACCOUNT_SELECTION_USE_OTHER_ACCOUNT),
                   kSingleIdpUseOtherAccountButtonIconMargin);
     if (accounts.size() > 0 && !first_login_button_size) {
-      separator_size =
-          AddLoginButtonSeparator(scroller_content, is_multi_idp, login_button);
+      separator_size = AddLoginButtonSeparator(scroller_content, is_multi_idp_,
+                                               login_button);
       first_login_button_size = login_button->GetPreferredSize().height();
     }
     scroller_content->AddChildView(std::move(login_button));
@@ -688,7 +700,7 @@ void AccountSelectionBubbleView::AddSeparatorAndMultipleAccountChooser(
     // top but we need some additional spacing to match the bottom margin,
     // which is slightly larger in single IDP case.
     scroll_view->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
-        is_multi_idp ? kVerticalSpacing - kTopBottomPadding : kVerticalSpacing,
+        is_multi_idp_ ? kVerticalSpacing - kTopBottomPadding : kVerticalSpacing,
         0, 0, 0)));
   }
 
@@ -711,14 +723,14 @@ void AccountSelectionBubbleView::AddSeparatorAndMultipleAccountChooser(
 
 void AccountSelectionBubbleView::AddAccounts(
     const std::vector<IdentityRequestAccountPtr>& accounts,
-    views::View* accounts_content,
-    bool is_multi_idp) {
+    views::View* accounts_content) {
   int out_position = 0;
-  if (!is_multi_idp) {
+  if (!is_multi_idp_) {
     for (const auto& account : accounts) {
       accounts_content->AddChildView(
           CreateAccountRow(account, /*clickable_position=*/out_position++,
-                           /*should_include_idp=*/false));
+                           /*should_include_idp=*/false,
+                           /*is_modal_dialog=*/false));
     }
     return;
   }
@@ -735,7 +747,8 @@ void AccountSelectionBubbleView::AddAccounts(
             : std::nullopt;
     accounts_content->AddChildView(
         CreateAccountRow(account, /*clickable_position=*/out_position++,
-                         /*should_include_idp=*/true, /*is_modal_dialog=*/false,
+                         /*should_include_idp=*/true,
+                         /*is_modal_dialog=*/false,
                          /*additional_vertical_padding=*/0, used_string));
   }
 }
@@ -759,7 +772,9 @@ std::unique_ptr<views::View> AccountSelectionBubbleView::CreateMultiIdpLoginRow(
       /*subtitle=*/std::u16string(),
       /*secondary_view=*/
       std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
-          kOpenInNewIcon, ui::kColorMenuIcon, kBubbleIdpIconSize)));
+          features::IsRoundedIconsEnabled() ? kOpenInNewIcon
+                                            : kOpenInNewOldIcon,
+          ui::kColorMenuIcon, kMultiIdpIconSize)));
   button->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(
       /*vertical=*/kMultiIdpVerticalSpacing,
       /*horizontal=*/kLeftRightPadding)));
@@ -777,7 +792,9 @@ AccountSelectionBubbleView::CreateSingleIdpUseOtherAccountButton(
     int icon_margin) {
   auto icon_view =
       std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
-          kOpenInNewIcon, ui::kColorMenuIcon, kIdpLoginIconSize));
+          features::IsRoundedIconsEnabled() ? kOpenInNewIcon
+                                            : kOpenInNewOldIcon,
+          ui::kColorMenuIcon, kIdpLoginIconSize));
   auto button = std::make_unique<HoverButton>(
       base::BindRepeating(&FedCmAccountSelectionView::OnLoginToIdP,
                           base::Unretained(owner_), idp_metadata.config_url,

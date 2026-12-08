@@ -29,28 +29,37 @@ import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
+import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.MathUtils;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.components.omnibox.AutocompleteSchemeClassifier;
 import org.chromium.components.omnibox.OmniboxUrlEmphasizer;
 import org.chromium.content_public.browser.bluetooth_scanning.Event;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.util.ColorUtils;
+import org.chromium.ui.util.CommonOnLayoutChangeListeners;
 import org.chromium.ui.widget.TextViewWithClickableSpans;
 
 /**
- * A dialog for asking user permission to do Bluetooth scanning. This dialog is shown when a
- * website requests to scan nearby Bluetooth devices (e.g. through a bluetooth.requestLEScan
- * Javascript call).
+ * A dialog for asking user permission to do Bluetooth scanning. This dialog is shown when a website
+ * requests to scan nearby Bluetooth devices (e.g. through a bluetooth.requestLEScan Javascript
+ * call).
  *
- * The dialog is shown by create(), and always runs finishDialog() as it's closing.
+ * <p>The dialog is shown by create(), and always runs finishDialog() as it's closing.
  */
 @JNINamespace("permissions")
 @NullMarked
 public class BluetoothScanningPermissionDialog {
+    @JniType("::permissions::BluetoothScanningPromptAndroid")
+    public interface NativeBluetoothScanningPromptAndroid extends JniTypeToken {}
+
     // How much of the height of the screen should be taken up by the listview.
     private static final float LISTVIEW_HEIGHT_PERCENT = 0.30f;
     // The height of a row of the listview in dp.
@@ -85,7 +94,8 @@ public class BluetoothScanningPermissionDialog {
     private final BluetoothScanningPromptAndroidDelegate mDelegate;
 
     // A pointer back to the native part of the implementation for this dialog.
-    private long mNativeBluetoothScanningPermissionDialogPtr;
+    private @Nullable JniRawPtr<NativeBluetoothScanningPromptAndroid>
+            mNativeBluetoothScanningPermissionDialogPtr;
 
     /**
      * Creates the BluetoothScanningPermissionDialog.
@@ -103,7 +113,8 @@ public class BluetoothScanningPermissionDialog {
             String origin,
             int securityLevel,
             BluetoothScanningPromptAndroidDelegate delegate,
-            long nativeBluetoothScanningPermissionDialogPtr) {
+            JniRawPtr<NativeBluetoothScanningPromptAndroid>
+                    nativeBluetoothScanningPermissionDialogPtr) {
         Activity activity = windowAndroid.getActivity().get();
         assert activity != null;
         mActivity = activity;
@@ -176,10 +187,10 @@ public class BluetoothScanningPermissionDialog {
         mListView.setEmptyView(emptyMessage);
         mListView.setDivider(null);
 
-        ProgressBar progressBar = (ProgressBar) dialogContainer.findViewById(R.id.progress);
+        ProgressBar progressBar = dialogContainer.findViewById(R.id.progress);
         progressBar.setVisibility(View.GONE);
 
-        Button blockButton = (Button) dialogContainer.findViewById(R.id.block);
+        Button blockButton = dialogContainer.findViewById(R.id.block);
         blockButton.setText(blockButtonText);
         blockButton.setEnabled(true);
         blockButton.setOnClickListener(
@@ -189,7 +200,7 @@ public class BluetoothScanningPermissionDialog {
                     mDialog.dismiss();
                 });
 
-        Button allowButton = (Button) dialogContainer.findViewById(R.id.allow);
+        Button allowButton = dialogContainer.findViewById(R.id.allow);
         allowButton.setText(allowButtonText);
         allowButton.setEnabled(true);
         allowButton.setOnClickListener(
@@ -204,30 +215,37 @@ public class BluetoothScanningPermissionDialog {
         showDialogForView(dialogContainer);
 
         dialogContainer.addOnLayoutChangeListener(
-                (View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) -> {
-                    if (l != ol || t != ot || r != or || b != ob) {
-                        // The list is the main element in the dialog and it should grow and
-                        // shrink according to the size of the screen available.
-                        View listViewContainer = dialogContainer.findViewById(R.id.container);
-                        listViewContainer.setLayoutParams(
-                                new LinearLayout.LayoutParams(
-                                        LayoutParams.MATCH_PARENT,
-                                        getListHeight(
-                                                mActivity.getWindow().getDecorView().getHeight(),
-                                                mContext.getResources()
-                                                        .getDisplayMetrics()
-                                                        .density)));
-                    }
-                });
+                CommonOnLayoutChangeListeners.createBoundsChangedListener(
+                        () -> {
+                            // The list is the main element in the dialog and it should grow and
+                            // shrink according to the size of the screen available.
+                            View listViewContainer = dialogContainer.findViewById(R.id.container);
+                            listViewContainer.setLayoutParams(
+                                    new LinearLayout.LayoutParams(
+                                            LayoutParams.MATCH_PARENT,
+                                            getListHeight(
+                                                    mActivity
+                                                            .getWindow()
+                                                            .getDecorView()
+                                                            .getHeight(),
+                                                    mContext.getResources()
+                                                            .getDisplayMetrics()
+                                                            .density)));
+                        }));
     }
 
     @CalledByNative
-    private static BluetoothScanningPermissionDialog create(
+    private static @Nullable BluetoothScanningPermissionDialog create(
             WindowAndroid windowAndroid,
-            String origin,
+            @JniType("std::u16string") String origin,
             int securityLevel,
             BluetoothScanningPromptAndroidDelegate delegate,
-            long nativeBluetoothScanningPermissionDialogPtr) {
+            JniRawPtr<NativeBluetoothScanningPromptAndroid>
+                    nativeBluetoothScanningPermissionDialogPtr) {
+        if (windowAndroid.getActivity().get() == null || windowAndroid.getContext().get() == null) {
+            nativeBluetoothScanningPermissionDialogPtr.release();
+            return null;
+        }
         BluetoothScanningPermissionDialog dialog =
                 new BluetoothScanningPermissionDialog(
                         windowAndroid,
@@ -240,7 +258,8 @@ public class BluetoothScanningPermissionDialog {
 
     @VisibleForTesting
     @CalledByNative
-    public void addOrUpdateDevice(String deviceId, String deviceName) {
+    public void addOrUpdateDevice(
+            @JniType("std::string") String deviceId, @JniType("std::u16string") String deviceName) {
         if (TextUtils.isEmpty(deviceName)) {
             deviceName = mContext.getString(R.string.bluetooth_scanning_device_unknown, deviceId);
         }
@@ -251,8 +270,16 @@ public class BluetoothScanningPermissionDialog {
 
     @CalledByNative
     private void closeDialog() {
-        mNativeBluetoothScanningPermissionDialogPtr = 0;
+        if (mNativeBluetoothScanningPermissionDialogPtr != null) {
+            mNativeBluetoothScanningPermissionDialogPtr.release();
+            mNativeBluetoothScanningPermissionDialogPtr = null;
+        }
         mDialog.dismiss();
+    }
+
+    @VisibleForTesting
+    public void closeDialogForTesting() {
+        closeDialog();
     }
 
     // Computes the height of the device list, bound to half-multiples of the
@@ -299,9 +326,14 @@ public class BluetoothScanningPermissionDialog {
 
     // Called to report the permission dialog's results back to native code.
     private void finishDialog(int resultCode) {
-        if (mNativeBluetoothScanningPermissionDialogPtr == 0) return;
-        Natives jni = BluetoothScanningPermissionDialogJni.get();
-        jni.onDialogFinished(mNativeBluetoothScanningPermissionDialogPtr, resultCode);
+        if (mNativeBluetoothScanningPermissionDialogPtr != null) {
+            Natives jni = BluetoothScanningPermissionDialogJni.get();
+            jni.onDialogFinished(mNativeBluetoothScanningPermissionDialogPtr, resultCode);
+            if (mNativeBluetoothScanningPermissionDialogPtr != null) {
+                mNativeBluetoothScanningPermissionDialogPtr.release();
+                mNativeBluetoothScanningPermissionDialogPtr = null;
+            }
+        }
     }
 
     /** Returns the dialog associated with this class. For use with tests only. */
@@ -317,6 +349,8 @@ public class BluetoothScanningPermissionDialog {
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     @NativeMethods
     public interface Natives {
-        void onDialogFinished(long nativeBluetoothScanningPromptAndroid, int eventType);
+        void onDialogFinished(
+                JniPtr<NativeBluetoothScanningPromptAndroid> self,
+                @JniType("content::BluetoothScanningPrompt::Event") int eventType);
     }
 }

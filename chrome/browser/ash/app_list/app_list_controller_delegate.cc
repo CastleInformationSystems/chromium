@@ -6,18 +6,16 @@
 
 #include <utility>
 
-#include "base/metrics/histogram_macros.h"
+#include "base/check_deref.h"
 #include "build/build_config.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/extensions/extension_util.h"
-#include "chrome/browser/extensions/install_tracker_factory.h"
 #include "chrome/browser/extensions/launch_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/webui/ash/settings/app_management/app_management_uma.h"
-#include "chrome/common/extensions/extension_constants.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "components/services/app_service/public/cpp/app_types.h"
+#include "components/user_manager/user.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
@@ -25,10 +23,12 @@
 #include "extensions/browser/management_policy.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_set.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 #include "extensions/common/manifest_handlers/options_page_info.h"
-#include "extensions/common/manifest_url_handlers.h"
 #include "net/base/url_util.h"
 #include "rlz/buildflags/buildflags.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
 
 #if BUILDFLAG(ENABLE_RLZ)
@@ -58,18 +58,26 @@ void AppListControllerDelegate::DoShowAppInfoFlow(Profile* profile,
   auto app_type = apps::AppServiceProxyFactory::GetForProfile(profile)
                       ->AppRegistryCache()
                       .GetAppType(app_id);
-  DCHECK_NE(app_type, apps::AppType::kUnknown);
+  CHECK_NE(app_type, apps::AppType::kUnknown, base::NotFatalUntil::M160);
 
+  std::string sub_page;
+  std::optional<ash::SettingsAppManager::EntryPoint> entry_point;
   if (app_type == apps::AppType::kWeb ||
       app_type == apps::AppType::kSystemWeb) {
-    chrome::ShowAppManagementPage(profile, app_id,
-                                  ash::settings::AppManagementEntryPoint::
-                                      kAppListContextMenuAppInfoWebApp);
+    sub_page = ash::SettingsAppManager::CreateAppManagementPagePath(app_id);
+    entry_point =
+        ash::SettingsAppManager::EntryPoint::kAppListContextMenuAppInfoWebApp;
   } else {
-    chrome::ShowAppManagementPage(profile, app_id,
-                                  ash::settings::AppManagementEntryPoint::
-                                      kAppListContextMenuAppInfoChromeApp);
+    sub_page = ash::SettingsAppManager::CreateAppManagementPagePath(app_id);
+    entry_point = ash::SettingsAppManager::EntryPoint::
+        kAppListContextMenuAppInfoChromeApp;
   }
+
+  const user_manager::User* user =
+      ash::BrowserContextHelper::Get()->GetUserByBrowserContext(profile);
+  ash::SettingsAppManager::Get()->Open(
+      CHECK_DEREF(user), ash::SettingsAppManager::OpenParams{
+                             .sub_page = sub_page, .entry_point = entry_point});
 }
 
 void AppListControllerDelegate::UninstallApp(Profile* profile,
@@ -85,7 +93,8 @@ void AppListControllerDelegate::ShowOptionsPage(Profile* profile,
     return;
 
   OpenURL(profile, extensions::OptionsPageInfo::GetOptionsPage(extension),
-          ui::PAGE_TRANSITION_LINK, WindowOpenDisposition::CURRENT_TAB);
+          ui::PAGE_TRANSITION_LINK,
+          ui::mojom::WindowOpenDisposition::kCurrentTab);
 }
 
 extensions::LaunchType AppListControllerDelegate::GetExtensionLaunchType(
@@ -128,6 +137,6 @@ void AppListControllerDelegate::LaunchAppWithUrl(
     const GURL& url,
     apps::LaunchSource launch_source) {
   auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile);
-  DCHECK(proxy);
+  CHECK(proxy, base::NotFatalUntil::M160);
   proxy->LaunchAppWithUrl(app_id, event_flags, url, launch_source);
 }

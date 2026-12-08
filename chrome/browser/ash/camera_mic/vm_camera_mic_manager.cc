@@ -13,37 +13,33 @@
 #include "ash/constants/notifier_catalogs.h"
 #include "ash/public/cpp/notification_utils.h"
 #include "ash/public/cpp/vm_camera_mic_constants.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "ash/system/privacy/privacy_indicators_controller.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
 #include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/system/sys_info.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ash/borealis/borealis_util.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_util.h"
 #include "chrome/browser/ash/video_conference/video_conference_ash_feature_client.h"
-#include "chrome/browser/notifications/notification_display_service.h"
-#include "chrome/browser/notifications/notification_display_service_factory.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/webui/ash/settings/app_management/app_management_uma.h"
 #include "chrome/grit/generated_resources.h"
-#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/user_manager.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "media/capture/video/chromeos/mojom/cros_camera_service.mojom-shared.h"
 #include "media/capture/video/chromeos/public/cros_features.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/message_center/public/cpp/message_center_constants.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/notification.h"
 #include "ui/message_center/public/cpp/notification_delegate.h"
 #include "ui/message_center/public/cpp/notification_types.h"
@@ -71,10 +67,9 @@ constexpr base::TimeDelta VmCameraMicManager::kDebounceTime;
 // display a single notification, which can be a "camera", "mic", or a "camera
 // and mic" notification.
 //
-// Some apps will quickly turn on and off devices multiple times (e.g. skype in
-// Parallels does this about 5 times when starting a meeting). To avoid flashing
-// multiple notifications, we implement a debounce algorithm here. The debounce
-// algorithm needs to handle the following situations:
+// Some apps will quickly turn devices on and off multiple times when starting
+// a meeting. To avoid flashing multiple notifications, we implement a debounce
+// algorithm here. The debounce algorithm needs to handle these situations:
 //
 // * when a VM opens the camera and mic subsequently with a small delay
 //   in-between, we should only show the "camera and mic" notification, instead
@@ -142,12 +137,10 @@ constexpr base::TimeDelta VmCameraMicManager::kDebounceTime;
 //              # Reach stable again.
 class VmCameraMicManager::VmInfo : public message_center::NotificationObserver {
  public:
-  VmInfo(Profile* profile,
-         VmType vm_type,
+  VmInfo(VmType vm_type,
          int name_id,
          base::RepeatingClosure on_notification_changed)
-      : profile_(profile),
-        vm_type_(vm_type),
+      : vm_type_(vm_type),
         name_id_(name_id),
         notification_changed_callback_(on_notification_changed),
         debounce_timer_(
@@ -237,7 +230,8 @@ class VmCameraMicManager::VmInfo : public message_center::NotificationObserver {
 
   void UpdateActiveNotificationAndIndicators(
       NotificationType new_notification) {
-    DCHECK_NE(notifications_.active, new_notification);
+    CHECK_NE(notifications_.active, new_notification,
+             base::NotFatalUntil::M160);
 
     auto app_name = l10n_util::GetStringUTF16(name_id_);
     auto delegate = base::MakeRefCounted<PrivacyIndicatorsNotificationDelegate>(
@@ -291,7 +285,8 @@ class VmCameraMicManager::VmInfo : public message_center::NotificationObserver {
     }
 
     // Only target notification is different.
-    DCHECK_NE(notifications_.active, notifications_.target);
+    CHECK_NE(notifications_.active, notifications_.target,
+             base::NotFatalUntil::M160);
     notifications_.stage = notifications_.target;
     UpdateActiveNotificationAndIndicators(notifications_.target);
     VLOG(1) << "sync from target. vm_type=" << static_cast<int>(vm_type_)
@@ -308,56 +303,55 @@ class VmCameraMicManager::VmInfo : public message_center::NotificationObserver {
     const gfx::VectorIcon* source_icon = nullptr;
     int message_id;
     if (type[static_cast<size_t>(DeviceType::kCamera)]) {
-      source_icon = &::vector_icons::kVideocamIcon;
+      source_icon = ::features::IsRoundedIconsEnabled()
+                        ? &vector_icons::kVideocamFilledIcon
+                        : &vector_icons::kVideocamOldIcon;
       if (type[static_cast<size_t>(DeviceType::kMic)]) {
         message_id = IDS_APP_USING_CAMERA_MIC_NOTIFICATION_MESSAGE;
       } else {
         message_id = IDS_APP_USING_CAMERA_NOTIFICATION_MESSAGE;
       }
     } else {
-      DCHECK_EQ(type, kMicNotification);
-      source_icon = &::vector_icons::kMicIcon;
+      CHECK_EQ(type, kMicNotification, base::NotFatalUntil::M160);
+      source_icon = ::features::IsRoundedIconsEnabled()
+                        ? &vector_icons::kMicFilledIcon
+                        : &vector_icons::kMicOldIcon;
       message_id = IDS_APP_USING_MIC_NOTIFICATION_MESSAGE;
     }
 
     message_center::RichNotificationData rich_notification_data;
-    rich_notification_data.vector_small_image = source_icon;
     rich_notification_data.pinned = true;
     rich_notification_data.buttons.emplace_back(
         l10n_util::GetStringUTF16(IDS_INTERNAL_APP_SETTINGS));
     rich_notification_data.fullscreen_visibility =
         message_center::FullscreenVisibility::OVER_USER;
 
-    message_center::Notification notification(
-        message_center::NOTIFICATION_TYPE_SIMPLE,
-        GetNotificationId(vm_type_, type),
-        /*title=*/
-        l10n_util::GetStringFUTF16(message_id,
-                                   l10n_util::GetStringUTF16(name_id_)),
-        /*message=*/std::u16string(),
-        /*icon=*/ui::ImageModel(),
-        /*display_source=*/
-        l10n_util::GetStringUTF16(IDS_CHROME_OS_NOTIFICATION_SOURCE),
-        /*origin_url=*/GURL(),
-        message_center::NotifierId(
-            message_center::NotifierType::SYSTEM_COMPONENT,
-            kVmCameraMicNotifierId, NotificationCatalogName::kVMCameraMic),
-        rich_notification_data,
-        base::MakeRefCounted<message_center::ThunkNotificationDelegate>(
-            weak_ptr_factory_.GetMutableWeakPtr()));
-
-    NotificationDisplayServiceFactory::GetForProfile(profile_)->Display(
-        NotificationHandler::Type::TRANSIENT, notification,
-        /*metadata=*/nullptr);
+    message_center::MessageCenter::Get()->AddNotification(
+        CreateSystemNotificationPtr(
+            message_center::NOTIFICATION_TYPE_SIMPLE,
+            GetNotificationId(vm_type_, type),
+            /*title=*/
+            l10n_util::GetStringFUTF16(message_id,
+                                       l10n_util::GetStringUTF16(name_id_)),
+            /*message=*/std::u16string(),
+            /*display_source=*/
+            l10n_util::GetStringUTF16(IDS_CHROME_OS_NOTIFICATION_SOURCE),
+            message_center::NotifierId(
+                message_center::NotifierType::SYSTEM_COMPONENT,
+                kVmCameraMicNotifierId, NotificationCatalogName::kVMCameraMic),
+            rich_notification_data,
+            base::MakeRefCounted<message_center::ThunkNotificationDelegate>(
+                weak_ptr_factory_.GetMutableWeakPtr()),
+            *source_icon,
+            message_center::SystemNotificationWarningLevel::NORMAL));
   }
 
   void CloseNotification(NotificationType type) const {
     CHECK(features::IsVideoConferenceEnabled());
     CHECK_NE(type, kNoNotification);
 
-    NotificationDisplayServiceFactory::GetForProfile(profile_)->Close(
-        NotificationHandler::Type::TRANSIENT,
-        GetNotificationId(vm_type_, type));
+    message_center::MessageCenter::Get()->RemoveNotification(
+        GetNotificationId(vm_type_, type), /*by_user=*/false);
   }
 
   // message_center::NotificationObserver:
@@ -370,30 +364,34 @@ class VmCameraMicManager::VmInfo : public message_center::NotificationObserver {
 
   // Opens the settings page.
   void OpenSettings() const {
+    std::string sub_page;
+    std::optional<ash::SettingsAppManager::EntryPoint> entry_point;
     switch (vm_type_) {
-      case VmType::kCrostiniVm: {
-        auto* user = ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
-            profile_.get());
-        ash::SettingsAppManager::Get()->Open(
-            CHECK_DEREF(user),
-            {.sub_page =
-                 chromeos::settings::mojom::kCrostiniDetailsSubpagePath});
-        break;
-      }
-      case VmType::kPluginVm:
-        chrome::ShowAppManagementPage(
-            profile_, plugin_vm::kPluginVmShelfAppId,
-            settings::AppManagementEntryPoint::kNotificationPluginVm);
+      case VmType::kCrostiniVm:
+        sub_page = chromeos::settings::mojom::kCrostiniDetailsSubpagePath;
         break;
       case VmType::kBorealis:
-        chrome::ShowAppManagementPage(
-            profile_, borealis::kClientAppId,
-            settings::AppManagementEntryPoint::kAppManagementMainViewBorealis);
+        sub_page = ash::SettingsAppManager::CreateAppManagementPagePath(
+            borealis::kClientAppId);
+        entry_point =
+            ash::SettingsAppManager::EntryPoint::kAppManagementMainViewBorealis;
         break;
+      default:
+        return;
     }
+
+    // A notification can only exist after `OnPrimaryUserSessionStarted()`, so
+    // the primary session is guaranteed to be present here.
+    const session_manager::Session* primary_session =
+        session_manager::SessionManager::Get()->GetPrimarySession();
+    CHECK(primary_session);
+    ash::SettingsAppManager::Get()->Open(
+        CHECK_DEREF(user_manager::UserManager::Get()->FindUser(
+            primary_session->account_id())),
+        ash::SettingsAppManager::OpenParams{.sub_page = sub_page,
+                                            .entry_point = entry_point});
   }
 
-  const raw_ptr<Profile, LeakedDanglingUntriaged> profile_;
   const VmType vm_type_;
   const int name_id_;
   base::RepeatingClosure notification_changed_callback_;
@@ -422,22 +420,19 @@ VmCameraMicManager* VmCameraMicManager::Get() {
 
 VmCameraMicManager::VmCameraMicManager() = default;
 
-void VmCameraMicManager::OnPrimaryUserSessionStarted(Profile* primary_profile) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-
-  primary_profile_ = primary_profile;
+void VmCameraMicManager::OnPrimaryUserSessionStarted() {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   auto emplace_vm_info = [this](VmType vm, int name_id) {
     vm_info_map_.emplace(
         std::piecewise_construct, std::forward_as_tuple(vm),
         std::forward_as_tuple(
-            primary_profile_, vm, name_id,
+            vm, name_id,
             base::BindRepeating(&VmCameraMicManager::NotifyActiveChanged,
                                 base::Unretained(this))));
   };
 
   emplace_vm_info(VmType::kCrostiniVm, IDS_CROSTINI_LINUX);
-  emplace_vm_info(VmType::kPluginVm, IDS_PLUGIN_VM_APP_NAME);
   emplace_vm_info(VmType::kBorealis, IDS_BOREALIS_APP_NAME);
 
   // Only do the subscription in real ChromeOS environment.
@@ -464,16 +459,13 @@ VmCameraMicManager::~VmCameraMicManager() = default;
 
 void VmCameraMicManager::MaybeSubscribeToCameraService(
     bool should_use_cros_camera_service) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (!should_use_cros_camera_service) {
     return;
   }
 
   auto* camera = media::CameraHalDispatcherImpl::GetInstance();
-  // OnActiveClientChange() will be called automatically after the
-  // subscription, so there is no need to get the current status here.
-  camera->AddActiveClientObserver(this);
   auto privacy_switch_state = cros::mojom::CameraPrivacySwitchState::UNKNOWN;
   auto device_id_to_privacy_switch_state =
       camera->AddCameraPrivacySwitchObserver(this);
@@ -535,23 +527,6 @@ bool VmCameraMicManager::IsNotificationActive(
   return false;
 }
 
-void VmCameraMicManager::OnActiveClientChange(
-    cros::mojom::CameraClientType type,
-    bool is_new_active_client,
-    const base::flat_set<std::string>& active_device_ids) {
-  // Crostini does not support camera yet.
-  bool client_active_state_changed =
-      is_new_active_client || active_device_ids.empty();
-
-  if (client_active_state_changed &&
-      type == cros::mojom::CameraClientType::PLUGINVM) {
-    content::GetUIThreadTaskRunner({})->PostTask(
-        FROM_HERE, base::BindOnce(&VmCameraMicManager::SetCameraAccessing,
-                                  base::Unretained(this), VmType::kPluginVm,
-                                  !active_device_ids.empty()));
-  }
-}
-
 void VmCameraMicManager::SetCameraAccessing(VmType vm, bool accessing) {
   UpdateVmInfo(vm, &VmInfo::SetCameraAccessing, accessing);
 }
@@ -577,7 +552,7 @@ void VmCameraMicManager::OnCameraHWPrivacySwitchStateChanged(
 }
 
 void VmCameraMicManager::SetCameraPrivacyIsOn(bool is_on) {
-  DCHECK(!vm_info_map_.empty());
+  CHECK(!vm_info_map_.empty(), base::NotFatalUntil::M160);
   for (auto& vm_and_info : vm_info_map_) {
     UpdateVmInfo(/*vm=*/vm_and_info.first, &VmInfo::SetCameraPrivacyIsOn,
                  is_on);
@@ -606,9 +581,6 @@ std::string VmCameraMicManager::GetNotificationId(VmType vm,
     case VmType::kCrostiniVm:
       id.append("-crostini");
       break;
-    case VmType::kPluginVm:
-      id.append("-pluginvm");
-      break;
     case VmType::kBorealis:
       id.append("-borealis");
       break;
@@ -620,7 +592,7 @@ std::string VmCameraMicManager::GetNotificationId(VmType vm,
 }
 
 void VmCameraMicManager::OnNumberOfInputStreamsWithPermissionChanged() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   const auto& clients_and_numbers =
       CrasAudioHandler::Get()->GetNumberOfInputStreamsWithPermission();
@@ -633,7 +605,6 @@ void VmCameraMicManager::OnNumberOfInputStreamsWithPermissionChanged() {
   };
 
   update(CrasAudioHandler::ClientType::VM_TERMINA, VmType::kCrostiniVm);
-  update(CrasAudioHandler::ClientType::VM_PLUGIN, VmType::kPluginVm);
   update(CrasAudioHandler::ClientType::VM_BOREALIS, VmType::kBorealis);
 }
 

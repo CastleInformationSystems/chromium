@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/platform/graphics/video_frame_submitter.h"
 
+#include <cmath>
 #include <optional>
 #include <utility>
 
@@ -17,6 +18,7 @@
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "cc/metrics/video_playback_roughness_reporter.h"
+#include "components/viz/common/quads/compositor_frame_metadata.h"
 #include "components/viz/common/resources/resource_id.h"
 #include "components/viz/common/resources/returned_resource.h"
 #include "components/viz/common/surfaces/frame_sink_bundle_id.h"
@@ -227,6 +229,33 @@ bool VideoFrameSubmitter::IsDrivingFrameUpdates() const {
   return (is_rendering_ && ShouldSubmit()) || force_begin_frames_;
 }
 
+std::optional<base::TimeTicks> VideoFrameSubmitter::GetExpectedDisplayTime()
+    const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  if (average_delta_between_receive_and_present_.is_zero()) {
+    return std::nullopt;
+  }
+  return SnapToNearestVsync(base::TimeTicks::Now() +
+                            average_delta_between_receive_and_present_);
+}
+
+base::TimeTicks VideoFrameSubmitter::SnapToNearestVsync(
+    base::TimeTicks estimate) const {
+  const base::TimeDelta interval = last_begin_frame_args_.interval;
+  if (!interval.is_positive()) {
+    return estimate;
+  }
+  const base::TimeTicks phase = last_begin_frame_args_.frame_time;
+  const base::TimeDelta offset = estimate - phase;
+  const double interval_us = interval.InMicrosecondsF();
+  DCHECK_GT(interval_us, 0);
+  // Integer k in phase + k * interval, chosen by rounding (see declaration in
+  // video_frame_submitter.h).
+  const int64_t rounded_periods_from_phase =
+      std::llround(offset.InMicrosecondsF() / interval_us);
+  return phase + interval * rounded_periods_from_phase;
+}
+
 void VideoFrameSubmitter::Initialize(cc::VideoFrameProvider* provider,
                                      bool is_media_stream) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
@@ -370,11 +399,13 @@ void VideoFrameSubmitter::OnBeginFrame(
   Vector<uint32_t> frame_tokens;
   for (const auto& id : timing_details.Keys())
     frame_tokens.push_back(id);
-  std::sort(frame_tokens.begin(), frame_tokens.end());
+  std::sort(frame_tokens.begin(), frame_tokens.end(),
+            [](uint32_t a, uint32_t b) { return b > a; });
 
   for (const auto& frame_token : frame_tokens) {
-    if (viz::FrameTokenGT(frame_token, *next_frame_token_))
+    if (frame_token > *next_frame_token_) {
       continue;
+    }
 
     auto& details = timing_details.find(frame_token)->value;
     auto& feedback = details.presentation_feedback;
@@ -392,7 +423,7 @@ void VideoFrameSubmitter::OnBeginFrame(
     const bool has_frame_token = pending_frame != pending_frames_.end();
 
     auto final_state = cc::FrameInfo::FrameFinalState::kNoUpdateDesired;
-    if (!has_frame_token || !pending_frame->second.is_manual_source) {
+    if (has_frame_token && !pending_frame->second.is_manual_source) {
       if (presentation_failure) {
         final_state = cc::FrameInfo::FrameFinalState::kDropped;
       } else {
@@ -436,7 +467,7 @@ void VideoFrameSubmitter::OnBeginFrame(
                   (1 - emea_smoothing_factor_for_average_delta);
         }
       }
-      if (has_frame_token && pending_frame->second.was_decoded_with_end_time) {
+      if (pending_frame->second.was_decoded_with_end_time) {
         frame_sorter_.AddFrameResult(pending_frame->second.begin_frame_args,
                                      CreateFrameInfo(final_state));
       }
@@ -463,10 +494,19 @@ void VideoFrameSubmitter::OnBeginFrame(
     }
   }
 
-  base::TimeTicks deadline_min = args.frame_time + args.interval;
-  base::TimeTicks deadline_max = args.frame_time + 2 * args.interval;
-  // The default value for the expected display time of the frame is the
-  // same as the deadline_max.
+  const base::TimeDelta vsync_interval = args.unthrottled_interval.is_positive()
+                                             ? args.unthrottled_interval
+                                             : args.interval;
+  base::TimeTicks deadline_min = args.frame_time + vsync_interval;
+  base::TimeTicks deadline_max =
+      args.frame_time + args.interval + vsync_interval;
+  // Default expected display time for tracing: the end of the BeginFrame
+  // deadline window (two intervals after frame_time). This is unrelated to how
+  // |average_delta_between_receive_and_present_| is computed: that EMA is built
+  // only from presentation feedback (receive→present deltas). When the EMA is
+  // still zero, we keep this deadline_max for the trace field; once the EMA is
+  // non-zero, we switch the trace field to Now()+EMA instead (still not mixing
+  // in deadline_max numerically).
   base::TimeTicks frame_expected_display_time = deadline_max;
   // The expected display time of a frame can be computed from the average delta
   // between the frame arriving at the compositor and being presented. We
@@ -478,9 +518,9 @@ void VideoFrameSubmitter::OnBeginFrame(
         base::TimeTicks::Now() + average_delta_between_receive_and_present_;
   }
 
-  TRACE_EVENT_INSTANT1("media", "FrameExpectedDisplayTime",
-                       TRACE_EVENT_SCOPE_THREAD, "frame_expected_display_time",
-                       frame_expected_display_time);
+  TRACE_EVENT_INSTANT("media", "FrameExpectedDisplayTime",
+                      "frame_expected_display_time",
+                      frame_expected_display_time);
 
   frame_trackers_.NotifyBeginImplFrame(args);
   frame_sorter_.AddNewFrame(args);
@@ -895,6 +935,9 @@ viz::CompositorFrame VideoFrameSubmitter::CreateCompositorFrame(
   }
 
   if (video_frame) {
+    if (pending_frames_.size() == kMaxPendingFrames) {
+      pending_frames_.erase(pending_frames_.begin());
+    }
     pending_frames_.emplace(
         frame_token,
         PendingFrameInfo{
@@ -945,8 +988,6 @@ viz::CompositorFrame VideoFrameSubmitter::CreateCompositorFrame(
                       gfx::Rect(frame_size_), gfx::Transform());
 
   if (video_frame) {
-    compositor_frame.metadata.content_color_usage =
-        video_frame->ColorSpace().GetContentColorUsage();
     const bool is_opaque = media::IsOpaque(video_frame->format());
     resource_provider_->AppendQuads(render_pass.get(), std::move(video_frame),
                                     transform, is_opaque);

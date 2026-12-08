@@ -154,9 +154,18 @@ bool XShmImagePool::Resize(const gfx::Size& pixel_size) {
   if (color_type == kUnknown_SkColorType)
     return false;
 
+  const auto* visual_info = connection_->GetVisualInfoFromId(visual_);
+  if (!visual_info) {
+    return false;
+  }
+  size_t row_bytes = RowBytesForVisualWidth(*visual_info, pixel_size.width());
+
   SkImageInfo image_info = SkImageInfo::Make(
       pixel_size.width(), pixel_size.height(), color_type, kPremul_SkAlphaType);
-  std::size_t needed_frame_bytes = image_info.computeMinByteSize();
+  std::size_t needed_frame_bytes = image_info.computeByteSize(row_bytes);
+  if (SkImageInfo::ByteSizeOverflowed(needed_frame_bytes)) {
+    return false;
+  }
 
   if (needed_frame_bytes > frame_bytes_ ||
       needed_frame_bytes < frame_bytes_ * kShmResizeShrinkThreshold) {
@@ -188,7 +197,7 @@ bool XShmImagePool::Resize(const gfx::Size& pixel_size) {
       // the process dies.
       shmctl(state.shmid, IPC_RMID, nullptr);
 #endif
-      DCHECK(!state.shmem_attached_to_server);
+      CHECK(!state.shmem_attached_to_server, base::NotFatalUntil::M163);
       auto shmseg = connection_->GenerateId<x11::Shm::Seg>();
       auto req = connection_->shm().Attach({
           .shmseg = shmseg,
@@ -208,11 +217,6 @@ bool XShmImagePool::Resize(const gfx::Size& pixel_size) {
 #endif
     }
   }
-
-  const auto* visual_info = connection_->GetVisualInfoFromId(visual_);
-  if (!visual_info)
-    return false;
-  size_t row_bytes = RowBytesForVisualWidth(*visual_info, pixel_size.width());
 
   for (FrameState& state : frame_states_) {
     state.bitmap = SkBitmap();
@@ -253,7 +257,7 @@ x11::Shm::Seg XShmImagePool::CurrentSegment() {
 void XShmImagePool::SwapBuffers(
     base::OnceCallback<void(const gfx::Size&)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(enable_multibuffering_);
+  CHECK(enable_multibuffering_, base::NotFatalUntil::M163);
 
   swap_closures_.emplace_back();
   SwapClosure& swap_closure = swap_closures_.back();
@@ -266,8 +270,8 @@ void XShmImagePool::SwapBuffers(
 void XShmImagePool::DispatchShmCompletionEvent(
     x11::Shm::CompletionEvent event) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_EQ(event.offset, 0UL);
-  DCHECK(enable_multibuffering_);
+  CHECK_EQ(event.offset, 0UL, base::NotFatalUntil::M163);
+  CHECK(enable_multibuffering_, base::NotFatalUntil::M163);
 
   for (auto it = swap_closures_.begin(); it != swap_closures_.end(); ++it) {
     if (event.shmseg == it->shmseg) {
@@ -280,7 +284,7 @@ void XShmImagePool::DispatchShmCompletionEvent(
 
 void XShmImagePool::OnEvent(const x11::Event& xev) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(enable_multibuffering_);
+  CHECK(enable_multibuffering_, base::NotFatalUntil::M163);
 
   auto* completion = xev.As<x11::Shm::CompletionEvent>();
   if (completion && completion->drawable.value == drawable_.value)

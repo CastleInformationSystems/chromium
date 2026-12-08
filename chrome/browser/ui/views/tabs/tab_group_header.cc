@@ -10,72 +10,78 @@
 #include <utility>
 
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
+#include "base/i18n/break_iterator.h"
+#include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/metrics/user_metrics.h"
+#include "base/metrics/user_metrics_action.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/tab_group_attention_indicator.h"
+#include "chrome/browser/ui/tabs/tab_group_data.h"
 #include "chrome/browser/ui/tabs/tab_group_features.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/tabs/tab_group_editor_bubble_tracker.h"
-#include "chrome/browser/ui/views/tabs/tab_group_editor_bubble_view.h"
-#include "chrome/browser/ui/views/tabs/tab_group_style.h"
+#include "chrome/browser/ui/views/tabs/common/tab_group_style.h"
+#include "chrome/browser/ui/views/tabs/common/tab_group_unfocus_button.h"
+#include "chrome/browser/ui/views/tabs/groups/tab_group_accessibility.h"
+#include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_tracker.h"
+#include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
+#include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
+#include "chrome/browser/ui/views/tabs/tab_group_style_views.h"
 #include "chrome/browser/ui/views/tabs/tab_group_underline.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_controller.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_view.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
-#include "chrome/browser/ui/views/tabs/tab_strip_layout.h"
-#include "chrome/browser/ui/views/tabs/tab_strip_types.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/data_sharing/public/features.h"
-#include "components/saved_tab_groups/public/features.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
-#include "components/tab_groups/tab_group_visual_data.h"
 #include "components/tabs/public/tab_group.h"
+#include "components/vector_icons/vector_icons.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkRRect.h"
-#include "ui/accessibility/ax_node_data.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/menu_source_type.mojom-shared.h"
-#include "ui/color/color_id.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/canvas.h"
-#include "ui/gfx/color_palette.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/skia_conversions.h"
-#include "ui/gfx/vector_icon_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
-#include "ui/views/controls/button/image_button_factory.h"
 #include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/interaction/element_tracker_views.h"
-#include "ui/views/layout/fill_layout.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/layout/flex_layout_types.h"
-#include "ui/views/layout/layout_provider.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "base/i18n/break_iterator.h"
+#include "base/i18n/char_iterator.h"
+#include "base/i18n/rtl.h"
+#include "third_party/icu/source/common/unicode/uchar.h"
+#endif
 
 namespace {
 
@@ -86,12 +92,65 @@ bool SupportsDataSharing() {
   return data_sharing::features::IsDataSharingFunctionalityEnabled();
 }
 
+#if BUILDFLAG(IS_MAC)
+// Returns true if `text` renders with Apple Color Emoji on macOS.
+// This intentionally uses a conservative heuristic: only default
+// emoji-presentation codepoints and regional indicators (flag sequences).
+//
+// We intentionally do not treat Variation Selector-16 (U+FE0F) alone as a
+// trigger. Some text-default symbols followed by VS-16 can still render with
+// text-like metrics in this UI context (e.g. U+2666 U+FE0F), and applying the
+// 1px compensation to them introduces a visible right bias.
+bool RendersAsColorEmoji(std::u16string_view text) {
+  for (base::i18n::UTF16CharIterator iter(text); !iter.end(); iter.Advance()) {
+    const UChar32 codepoint = iter.get();
+    if (u_hasBinaryProperty(codepoint, UCHAR_EMOJI_PRESENTATION) ||
+        u_hasBinaryProperty(codepoint, UCHAR_REGIONAL_INDICATOR)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns true if `text` consists of exactly one grapheme cluster (a single
+// user-perceived character). This includes multi-codepoint sequences such as
+// emoji with skin tone modifiers, ZWJ sequences, and regional indicator
+// pairs.
+bool IsSingleGrapheme(std::u16string_view text) {
+  if (text.empty()) {
+    return false;
+  }
+  base::i18n::BreakIterator graphemes(
+      text, base::i18n::BreakIterator::BREAK_CHARACTER);
+  if (!graphemes.Init() || !graphemes.Advance()) {
+    return false;
+  }
+  return !graphemes.Advance();
+}
+#endif
+
+// Returns a horizontal pixel offset to apply to the tab group title for
+// visual centering, accounting for RTL. Most titles return 0 (advance-width
+// centering is correct). On macOS, Apple Color Emoji glyphs have asymmetric
+// side bearings — the colored ink sits slightly left of the glyph's advance
+// box — so a single-emoji title centered using advance-width metrics looks
+// ~1px left of the chip's geometric center. Shift such titles right by 1px
+// to compensate. Under RTL the offset is negated so the on-screen visual
+// direction (rightward shift) is preserved after framework mirroring.
+int GetTitleVisualCenteringOffset(std::u16string_view title) {
+#if BUILDFLAG(IS_MAC)
+  if (IsSingleGrapheme(title) && RendersAsColorEmoji(title)) {
+    return base::i18n::IsRTL() ? -1 : 1;
+  }
+#endif
+  return 0;
+}
+
 class TabGroupHighlightPathGenerator : public views::HighlightPathGenerator {
  public:
-  TabGroupHighlightPathGenerator(const views::View* chip,
-                                 const views::View* title,
-                                 const TabGroupStyle& style)
-      : chip_(chip), title_(title), style_(style) {}
+  TabGroupHighlightPathGenerator(const views::View* title,
+                                 const TabGroupStyleViews& style)
+      : title_(title), style_(style) {}
   TabGroupHighlightPathGenerator(const TabGroupHighlightPathGenerator&) =
       delete;
   TabGroupHighlightPathGenerator& operator=(
@@ -100,23 +159,26 @@ class TabGroupHighlightPathGenerator : public views::HighlightPathGenerator {
   // views::HighlightPathGenerator:
   SkPath GetHighlightPath(const views::View* view) override {
     return SkPath::RRect(SkRRect::MakeRectXY(
-        gfx::RectToSkRect(chip_->bounds()),
+        gfx::RectToSkRect(view->GetLocalBounds()),
         style_->GetHighlightPathGeneratorCornerRadius(title_),
         style_->GetHighlightPathGeneratorCornerRadius(title_)));
   }
 
  private:
-  const raw_ptr<const views::View, AcrossTasksDanglingUntriaged> chip_;
   const raw_ptr<const views::View, AcrossTasksDanglingUntriaged> title_;
-  const raw_ref<const TabGroupStyle> style_;
+  const raw_ref<const TabGroupStyleViews> style_;
 };
 
 }  // namespace
 
 TabGroupHeader::TabGroupHeader(TabSlotController& tab_slot_controller,
                                const tab_groups::TabGroupId& group,
-                               const TabGroupStyle& style)
-    : tab_slot_controller_(tab_slot_controller),
+                               const TabGroupStyleViews& style)
+    : HoverCardAnchorTarget(this),
+      tab_slot_controller_(tab_slot_controller),
+      unfocus_chip_(AddChildView(std::make_unique<TabGroupUnfocusButton>(
+          *this,
+          TabStripOrientation::kHorizontal))),
       title_chip_(AddChildView(std::make_unique<views::View>())),
       title_(title_chip_->AddChildView(std::make_unique<views::Label>())),
       sync_icon_(
@@ -134,24 +196,39 @@ TabGroupHeader::TabGroupHeader(TabSlotController& tab_slot_controller,
   editor_bubble_opened_subscription_ =
       editor_bubble_tracker_.RegisterOnBubbleOpened(
           base::BindRepeating(&TabSlotController::NotifyTabstripBubbleOpened,
-                              base::Unretained(tab_slot_controller_)));
+                              base::Unretained(tab_slot_controller_))
+              .Then(base::BindRepeating(&TabGroupHeader::VisualsChanged,
+                                        base::Unretained(this))));
   editor_bubble_closed_subscription_ =
       editor_bubble_tracker_.RegisterOnBubbleClosed(
           base::BindRepeating(&TabSlotController::NotifyTabstripBubbleClosed,
-                              base::Unretained(tab_slot_controller_)));
+                              base::Unretained(tab_slot_controller_))
+              .Then(base::BindRepeating(&TabGroupHeader::VisualsChanged,
+                                        base::Unretained(this))));
 
-  TabGroup* tab_group = tab_slot_controller_->GetTabGroup(group);
+  TabGroup* const tab_group = tab_slot_controller_->GetTabGroup(group);
   if (tab_group) {
-    attention_indicator_observation_.Observe(
-        tab_group->GetTabGroupFeatures()->attention_indicator());
+    tab_group_data_observer_ =
+        std::make_unique<tabs::TabGroupDataObserver>(tab_group);
+    SetHoverCardDataFrom(tab_group_data_observer_->tab_group_data());
+    tab_group_data_observer_subscription_ =
+        tab_group_data_observer_->RegisterTabGroupDataChangedCallback(
+            base::BindRepeating(&TabGroupHeader::OnTabGroupDataChanged,
+                                base::Unretained(this)));
   }
 }
 
-TabGroupHeader::~TabGroupHeader() = default;
+TabGroupHeader::~TabGroupHeader() {
+  if (tab_slot_controller_->HoverCardIsShowing(this)) {
+    tab_slot_controller_->UpdateHoverCard(nullptr,
+                                          HoverCardUpdateType::kTabRemoved);
+  }
+}
 
 void TabGroupHeader::Init(const tab_groups::TabGroupId& group) {
   SetGroup(group);
   set_context_menu_controller(this);
+  title_chip_->set_context_menu_controller(this);
 
   // Disable events processing (like tooltip handling)
   // for children of TabGroupHeader.
@@ -164,19 +241,20 @@ void TabGroupHeader::Init(const tab_groups::TabGroupId& group) {
   title_->SetLineHeight(20);
 
   // Enable keyboard focus.
-  SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
-  views::FocusRing::Install(this);
+  title_chip_->SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
+  views::FocusRing::Install(title_chip_);
   views::HighlightPathGenerator::Install(
-      this, std::make_unique<TabGroupHighlightPathGenerator>(
-                title_chip_, title_, *group_style_));
+      title_chip_,
+      std::make_unique<TabGroupHighlightPathGenerator>(title_, *group_style_));
   // The tab group gets painted with a solid color that may not contrast well
   // with the focus indicator, so draw an outline around the focus ring for it
   // to contrast with the solid color.
-  SetProperty(views::kDrawFocusRingBackgroundOutline, true);
+  title_chip_->SetProperty(views::kDrawFocusRingBackgroundOutline, true);
+  title_chip_observation_.Observe(title_chip_);
 
   SetProperty(views::kElementIdentifierKey, kTabGroupHeaderElementId);
   attention_indicator_->SetProperty(views::kElementIdentifierKey,
-                                    kAttentionIndicatorViewElementId);
+                                    kTabGroupHeaderAttentionIndicatorElementId);
 
   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
 
@@ -185,25 +263,19 @@ void TabGroupHeader::Init(const tab_groups::TabGroupId& group) {
 
   GetViewAccessibility().SetRole(ax::mojom::Role::kTabList);
   GetViewAccessibility().SetIsEditable(true);
-
-  title_text_changed_subscription_ =
-      title_->AddTextChangedCallback(base::BindRepeating(
-          &TabGroupHeader::UpdateTooltipText, base::Unretained(this)));
-
-  UpdateTooltipText();
-}
-
-void TabGroupHeader::OnAttentionStateChanged() {
-  VisualsChanged();
+  title_chip_->GetViewAccessibility().SetRole(ax::mojom::Role::kTabList);
+  title_chip_->GetViewAccessibility().SetIsEditable(true);
 }
 
 bool TabGroupHeader::OnKeyPressed(const ui::KeyEvent& event) {
   if ((event.key_code() == ui::VKEY_SPACE ||
        event.key_code() == ui::VKEY_RETURN) &&
-      !editor_bubble_tracker_.is_open()) {
+      !editor_bubble_tracker_.is_open() &&
+      tab_slot_controller_->GetFocusedGroup() != group()) {
     tab_slot_controller_->ToggleTabGroupCollapsedState(
         group().value(), ToggleTabGroupCollapsedStateOrigin::kKeyboard);
-    NotifyAccessibilityEventDeprecated(ax::mojom::Event::kSelection, true);
+    views::ElementTrackerViews::GetInstance()->NotifyViewActivated(
+        kTabGroupHeaderElementId, this);
     return true;
   }
 
@@ -241,6 +313,8 @@ bool TabGroupHeader::OnMousePressed(const ui::MouseEvent& event) {
     return false;
   }
 
+  tab_slot_controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kEvent);
+
   // Allow a right click from touch to drag, which corresponds to a long click.
   if (event.IsOnlyLeftMouseButton() ||
       (event.IsOnlyRightMouseButton() && event.flags() & ui::EF_FROM_TOUCH)) {
@@ -263,40 +337,55 @@ void TabGroupHeader::OnMouseReleased(const ui::MouseEvent& event) {
   if (!dragging()) {
     bool open_editor_bubble =
         event.IsRightMouseButton() && !editor_bubble_tracker_.is_open();
-    bool toggle_collapse = event.IsLeftMouseButton();
+    bool toggle_collapse = event.IsLeftMouseButton() &&
+                           tab_slot_controller_->GetFocusedGroup() != group();
 
     if (open_editor_bubble) {
       editor_bubble_tracker_.Opened(TabGroupEditorBubbleView::Show(
-          tab_slot_controller_->GetBrowser(), group().value(),
+          tab_slot_controller_->GetBrowserWindowInterface(), group().value(),
           /*anchor_view=*/this, /*anchor_rect=*/std::nullopt,
           /*stop_context_menu_propagation=*/false));
     } else if (toggle_collapse) {
       tab_slot_controller_->ToggleTabGroupCollapsedState(
           group().value(), ToggleTabGroupCollapsedStateOrigin::kMouse);
+      views::ElementTrackerViews::GetInstance()->NotifyViewActivated(
+          kTabGroupHeaderElementId, this);
     }
   }
 
   tab_slot_controller_->EndDrag(EndDragReason::kComplete);
 }
 
+void TabGroupHeader::OnMouseMoved(const ui::MouseEvent& event) {
+  MaybeUpdateHoverStatus(event);
+}
+
 void TabGroupHeader::OnMouseEntered(const ui::MouseEvent& event) {
-  // Hide the hover card, since there currently isn't anything to display
-  // for a group.
-  tab_slot_controller_->UpdateHoverCard(
-      nullptr, TabSlotController::HoverCardUpdateType::kHover);
+  MaybeUpdateHoverStatus(event);
+}
+
+void TabGroupHeader::OnMouseExited(const ui::MouseEvent& event) {
+  is_title_chip_hovered_ = false;
+  if (unfocus_chip_->GetVisible() &&
+      GetMirroredXInView(event.x()) < title_chip_->x()) {
+    tab_slot_controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kHover);
+  }
 }
 
 void TabGroupHeader::OnGestureEvent(ui::GestureEvent* event) {
-  tab_slot_controller_->UpdateHoverCard(
-      nullptr, TabSlotController::HoverCardUpdateType::kEvent);
+  tab_slot_controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kEvent);
   switch (event->type()) {
     case ui::EventType::kGestureTap:
-      tab_slot_controller_->ToggleTabGroupCollapsedState(
-          group().value(), ToggleTabGroupCollapsedStateOrigin::kGesture);
+      if (tab_slot_controller_->GetFocusedGroup() != group()) {
+        tab_slot_controller_->ToggleTabGroupCollapsedState(
+            group().value(), ToggleTabGroupCollapsedStateOrigin::kGesture);
+        views::ElementTrackerViews::GetInstance()->NotifyViewActivated(
+            kTabGroupHeaderElementId, this);
+      }
       break;
     case ui::EventType::kGestureLongTap: {
       editor_bubble_tracker_.Opened(TabGroupEditorBubbleView::Show(
-          tab_slot_controller_->GetBrowser(), group().value(),
+          tab_slot_controller_->GetBrowserWindowInterface(), group().value(),
           /*anchor_view=*/this, /*anchor_rect=*/std::nullopt,
           /*stop_context_menu_propagation=*/false));
       break;
@@ -310,12 +399,6 @@ void TabGroupHeader::OnGestureEvent(ui::GestureEvent* event) {
       break;
   }
   event->SetHandled();
-}
-
-void TabGroupHeader::OnFocus() {
-  View::OnFocus();
-  tab_slot_controller_->UpdateHoverCard(
-      nullptr, TabSlotController::HoverCardUpdateType::kFocus);
 }
 
 void TabGroupHeader::OnThemeChanged() {
@@ -346,12 +429,55 @@ gfx::Rect TabGroupHeader::GetAnchorBoundsInScreen() const {
   // unified with tabs so that bounds do not need to be calculated differently
   // between tabs and headers. As of writing this, hover cards to not cut into
   // the tab outline but without this change TabGroupEditorBubbleView does.
-  return View::GetAnchorBoundsInScreen();
+  gfx::Rect bounds = View::GetAnchorBoundsInScreen();
+  if (title_chip_) {
+    const gfx::Rect title_chip_bounds = title_chip_->GetAnchorBoundsInScreen();
+    bounds.set_x(title_chip_bounds.x());
+    bounds.set_width(title_chip_bounds.width());
+  }
+  return bounds;
+}
+
+void TabGroupHeader::ExitFocusMode() {
+  base::RecordAction(base::UserMetricsAction(
+      is_ephemeral_ ? "TabGroups_TabGroupHeader_UnfocusNonGroupTabsButton"
+                    : "TabGroups_TabGroupHeader_UnfocusGroupButton"));
+  tab_slot_controller_->ExitFocusMode(
+      TabGroupFocusExitReason::kHeaderUnfocusButton);
+}
+
+bool TabGroupHeader::IsValid() const {
+  return group().has_value() &&
+         tab_slot_controller_->GetTabGroup(group().value()) != nullptr;
+}
+
+const TabGroup& TabGroupHeader::GetTabGroup() const {
+  return *tab_slot_controller_->GetTabGroup(group().value());
+}
+
+bool TabGroupHeader::NeedsToShowThumbnail() const {
+  return false;
+}
+
+bool TabGroupHeader::IsValidHoverCardTarget() const {
+  return group().has_value() &&
+         tab_slot_controller_->GetTabGroup(group().value()) != nullptr;
+}
+
+views::BubbleAnchor TabGroupHeader::GetAnchor() {
+  return views::BubbleAnchor(this);
+}
+
+views::BubbleBorder::Arrow TabGroupHeader::GetAnchorPosition() const {
+  return views::BubbleBorder::TOP_LEFT;
 }
 
 void TabGroupHeader::OnGroupContentsChanged() {
   UpdateAccessibleName();
-  UpdateTooltipText();
+  TabGroup* tab_group = tab_slot_controller_->GetTabGroup(group().value());
+  if (tab_group && tab_group->is_ephemeral()) {
+    VisualsChanged();
+  }
 }
 
 void TabGroupHeader::ShowContextMenuForViewImpl(
@@ -392,8 +518,18 @@ void TabGroupHeader::ShowContextMenuForViewImpl(
 #endif
 
   editor_bubble_tracker_.Opened(TabGroupEditorBubbleView::Show(
-      tab_slot_controller_->GetBrowser(), group().value(), this, std::nullopt,
-      kStopContextMenuPropagation));
+      tab_slot_controller_->GetBrowserWindowInterface(), group().value(), this,
+      std::nullopt, kStopContextMenuPropagation));
+}
+
+void TabGroupHeader::OnViewFocused(views::View* observed_view) {
+  tab_slot_controller_->UpdateHoverCard(this, HoverCardUpdateType::kFocus);
+}
+
+void TabGroupHeader::OnViewBlurred(views::View* observed_view) {
+  if (!tab_slot_controller_->IsFocusInTabStrip() || unfocus_chip_->HasFocus()) {
+    tab_slot_controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kFocus);
+  }
 }
 
 bool TabGroupHeader::DoesIntersectRect(const views::View* target,
@@ -416,13 +552,56 @@ void TabGroupHeader::VisualsChanged() {
   // TODO(crbug.com/372296676): Make TabGroupHeader observe the group for
   // changes to cut down on the number of times we recalculate the view.
   const tab_groups::TabGroupId tab_group_id = group().value();
-  group_title_ = tab_slot_controller_->GetGroupTitle(tab_group_id);
-  color_ = tab_slot_controller_->GetPaintedGroupColor(
-      tab_slot_controller_->GetGroupColorId(tab_group_id));
+  TabGroup* tab_group = tab_slot_controller_->GetTabGroup(tab_group_id);
+  is_ephemeral_ = tab_group && tab_group->is_ephemeral();
+  if (is_ephemeral_) {
+    const int tab_count = tab_group->tab_count();
+    group_title_ = l10n_util::GetPluralStringFUTF16(
+        IDS_TAB_GROUP_HEADER_EPHEMERAL_TAB_COUNT, tab_count);
+    if (GetColorProvider()) {
+      const bool frame_active =
+          GetWidget() && GetWidget()->ShouldPaintAsActive();
+      const SkColor normal_bg = GetColorProvider()->GetColor(
+          frame_active ? kColorTabGroupEphemeralHeaderBackgroundFrameActive
+                       : kColorTabGroupEphemeralHeaderBackgroundFrameInactive);
+      if (editor_bubble_tracker_.is_open()) {
+        const SkColor press_ink =
+            GetColorProvider()->GetColor(ui::kColorSysStateHoverOnSubtle);
+        color_ = color_utils::GetResultingPaintColor(press_ink, normal_bg);
+      } else {
+        color_ = normal_bg;
+      }
+    } else {
+      color_ = tab_slot_controller_->GetPaintedGroupColor(
+          tab_slot_controller_->GetGroupColorId(tab_group_id));
+    }
+  } else {
+    group_title_ = tab_slot_controller_->GetGroupTitle(tab_group_id);
+    color_ = tab_slot_controller_->GetPaintedGroupColor(
+        tab_slot_controller_->GetGroupColorId(tab_group_id));
+  }
   should_show_header_icon_ = ShouldShowHeaderIcon();
 
   // Update collapsed state before changing any UI.
   SetCollapsedState();
+
+  const bool is_focused =
+      is_ephemeral_ || tab_slot_controller_->GetFocusedGroup() == tab_group_id;
+  if (unfocus_chip_) {
+    unfocus_chip_->SetVisible(is_focused);
+    unfocus_chip_->SetGroupColorData(
+        tab_slot_controller_->GetGroupColorId(tab_group_id), is_ephemeral_);
+    unfocus_chip_->UpdateAccessibleName();
+    if (is_focused) {
+      const gfx::Point origin = TabGroupStyle::GetTitleChipOffset(std::nullopt);
+      const int chip_height = GetChipHeight();
+      const int unfocus_width =
+          unfocus_chip_->GetPreferredSize(views::SizeBounds({}, chip_height))
+              .width();
+      unfocus_chip_->SetBounds(origin.x(), GetChipY(), unfocus_width,
+                               chip_height);
+    }
+  }
 
   UpdateTitleView();
   UpdateSyncIconView();
@@ -433,8 +612,16 @@ void TabGroupHeader::VisualsChanged() {
     CreateHeaderWithTitle();
   }
 
-  if (views::FocusRing::Get(this)) {
-    views::FocusRing::Get(this)->DeprecatedLayoutImmediately();
+  // Expand the clip by 1 DIP to prevent clipping the title chip's anti-aliased
+  // rrect background at fractional display scales. This won't paint over
+  // anything else since nothing is painted outside the background region.
+  // See https://crbug.com/40662024 for more details.
+  gfx::Rect clip_bounds = title_chip_->GetLocalBounds();
+  clip_bounds.Outset(1);
+  title_chip_->SetClipPath(SkPath::Rect(gfx::RectToSkRect(clip_bounds)));
+
+  if (views::FocusRing::Get(title_chip_)) {
+    views::FocusRing::Get(title_chip_)->DeprecatedLayoutImmediately();
   }
 
   UpdateIsCollapsed();
@@ -464,7 +651,19 @@ std::u16string_view TabGroupHeader::GetTitleTextForTesting() const {
 
 int TabGroupHeader::GetDesiredWidth() const {
   const int overlap_margin = group_style_->GetTabGroupViewOverlap() * 2;
-  return overlap_margin + title_chip_->width();
+  return overlap_margin + GetUnfocusChipWidthWithGap() + title_chip_->width();
+}
+
+int TabGroupHeader::GetChipHeight() const {
+  const bool is_focused =
+      is_ephemeral_ ||
+      tab_slot_controller_->GetFocusedGroup() == group().value();
+  return is_focused ? TabGroupStyle::GetFocusedChipHeight()
+                    : TabGroupStyle::GetEmptyChipSize();
+}
+
+int TabGroupHeader::GetChipY() const {
+  return TabGroupStyle::GetTitleChipOffset(GetChipHeight()).y();
 }
 
 bool TabGroupHeader::ShouldShowHeaderIcon() const {
@@ -502,13 +701,6 @@ void TabGroupHeader::SetCollapsedState() {
       tab_slot_controller_->IsGroupCollapsed(group().value());
   if (is_collapsed_ != collapsed_state) {
     is_collapsed_ = collapsed_state;
-
-    const ui::ElementIdentifier element_id =
-        GetProperty(views::kElementIdentifierKey);
-    if (element_id) {
-      views::ElementTrackerViews::GetInstance()->NotifyViewActivated(element_id,
-                                                                     this);
-    }
   }
 }
 
@@ -516,7 +708,15 @@ void TabGroupHeader::UpdateTitleView() {
   title_->SetText(group_title_);
 
   if (!group_title_.empty()) {
-    title_->SetEnabledColor(color_utils::GetColorWithMaxContrast(color_));
+    if (is_ephemeral_ && GetColorProvider()) {
+      const bool frame_active =
+          GetWidget() && GetWidget()->ShouldPaintAsActive();
+      title_->SetEnabledColor(GetColorProvider()->GetColor(
+          frame_active ? kColorTabGroupEphemeralHeaderForegroundFrameActive
+                       : kColorTabGroupEphemeralHeaderForegroundFrameInactive));
+    } else {
+      title_->SetEnabledColor(color_utils::GetColorWithMaxContrast(color_));
+    }
   }
 }
 
@@ -525,7 +725,10 @@ void TabGroupHeader::UpdateSyncIconView() {
   if (should_show_header_icon_) {
     bool use_share_icon = SupportsDataSharing();
     sync_icon_->SetImage(ui::ImageModel::FromVectorIcon(
-        use_share_icon ? kPeopleGroupIcon : kTabGroupsSyncIcon,
+        use_share_icon ? features::IsRoundedIconsEnabled() ? kGroupCustomIcon
+                                                           : kPeopleGroupOldIcon
+        : features::IsRoundedIconsEnabled() ? vector_icons::kSyncIcon
+                                            : kTabGroupsSyncOldIcon,
         color_utils::GetColorWithMaxContrast(color_),
         group_style_->GetSyncIconWidth()));
   }
@@ -542,7 +745,7 @@ void TabGroupHeader::UpdateAttentionIndicatorView() {
   attention_indicator_->SetVisible(should_show_attention_indicator);
   if (should_show_attention_indicator) {
     attention_indicator_->SetImage(ui::ImageModel::FromVectorIcon(
-        kDefaultTouchFaviconMaskIcon,
+        kDefaultTouchFaviconMaskCustomIcon,
         color_utils::GetColorWithMaxContrast(color_),
         group_style_->GetAttentionIndicatorWidth()));
   }
@@ -551,14 +754,34 @@ void TabGroupHeader::UpdateAttentionIndicatorView() {
 void TabGroupHeader::UpdateIsCollapsed() {
   if (is_collapsed_) {
     GetViewAccessibility().SetIsCollapsed();
+    title_chip_->GetViewAccessibility().SetIsCollapsed();
   } else {
     GetViewAccessibility().SetIsExpanded();
+    title_chip_->GetViewAccessibility().SetIsExpanded();
   }
 }
 
 void TabGroupHeader::CreateHeaderWithoutTitle() {
-  title_chip_->SetBoundsRect(group_style_->GetEmptyTitleChipBounds(this));
-  title_chip_->SetBackground(group_style_->GetEmptyTitleChipBackground(color_));
+  const int chip_height = GetChipHeight();
+  const int chip_y = GetChipY();
+  const int empty_width = chip_height;
+  const gfx::Point empty_origin =
+      TabGroupStyle::GetTitleChipOffset(std::nullopt);
+
+  const bool is_focused =
+      is_ephemeral_ ||
+      tab_slot_controller_->GetFocusedGroup() == group().value();
+  const float radius = is_focused ? TabGroupStyle::GetFocusedChipCornerRadius()
+                                  : TabGroupStyle::GetChipCornerRadius();
+  const gfx::RoundedCornersF radii =
+      is_focused ? gfx::RoundedCornersF(2.0f, radius, radius, 2.0f)
+                 : gfx::RoundedCornersF(radius);
+
+  title_chip_->SetBounds(empty_origin.x() + GetUnfocusChipWidthWithGap(),
+                         chip_y, empty_width, chip_height);
+  title_chip_->SetBackground(
+      is_focused ? views::CreateRoundedRectBackground(color_, radii)
+                 : group_style_->GetEmptyTitleChipBackground(color_));
 
   const int sync_icon_width = group_style_->GetSyncIconWidth();
 
@@ -566,9 +789,10 @@ void TabGroupHeader::CreateHeaderWithoutTitle() {
     const bool should_show_attention_indicator = ShouldShowAttentionIndicator();
     if (should_show_attention_indicator) {
       const gfx::Insets title_chip_insets =
-          group_style_->GetInsetsForHeaderChip();
+          is_focused ? TabGroupStyle::GetInsetsForFocusedHeaderChip()
+                     : TabGroupStyle::GetInsetsForHeaderChip();
       const int title_chip_vertical_inset = 0;
-      gfx::Rect title_chip_bounds = group_style_->GetEmptyTitleChipBounds(this);
+      gfx::Rect title_chip_bounds = title_chip_->GetLocalBounds();
       const int attention_indicator_width =
           group_style_->GetAttentionIndicatorWidth();
 
@@ -580,12 +804,11 @@ void TabGroupHeader::CreateHeaderWithoutTitle() {
       title_chip_->SetBoundsRect(title_chip_bounds);
 
       sync_icon_->SetBounds(title_chip_insets.left(), title_chip_vertical_inset,
-                            sync_icon_width, title_chip_bounds.height());
+                            sync_icon_width, chip_height);
 
       attention_indicator_->SetBounds(
           sync_icon_->bounds().right() + kSyncIconPaddingFromLabel,
-          title_chip_vertical_inset, attention_indicator_width,
-          title_chip_bounds.height());
+          title_chip_vertical_inset, attention_indicator_width, chip_height);
     } else {
       // The `sync_icon` by itself should be centered in the title chip.
       gfx::Rect sync_icon_bounds = title_chip_->GetLocalBounds();
@@ -631,27 +854,35 @@ void TabGroupHeader::CreateHeaderWithTitle() {
   const int text_width = std::min(
       title_->GetPreferredSize(views::SizeBounds(title_->width(), {})).width(),
       text_max_width);
-  const int text_height =
-      title_->GetPreferredSize(views::SizeBounds(title_->width(), {})).height();
 
   // Width of title chip should at least be the width of an empty title chip.
   const int total_content_width =
       sync_icon_width + padding_between_label_sync_icon + text_width +
       attention_indicator_width + attention_indicator_padding;
-  const gfx::Insets title_chip_insets = group_style_->GetInsetsForHeaderChip();
+  const bool is_focused =
+      is_ephemeral_ ||
+      tab_slot_controller_->GetFocusedGroup() == group().value();
+  const gfx::Insets title_chip_insets =
+      is_focused ? TabGroupStyle::GetInsetsForFocusedHeaderChip()
+                 : TabGroupStyle::GetInsetsForHeaderChip();
+  const int chip_height = GetChipHeight();
   const int title_chip_width =
-      std::max(group_style_->GetEmptyTitleChipBounds(this).width(),
-               total_content_width + title_chip_insets.width());
+      std::max(chip_height, total_content_width + title_chip_insets.width());
 
-  // The title chip's radius should nestle snuggly against the tab corner
-  // radius, taking into account the group underline stroke.
-  const gfx::Point title_chip_origin =
-      group_style_->GetTitleChipOffset(text_height);
-  const int corner_radius = group_style_->GetChipCornerRadius();
-  title_chip_->SetBounds(title_chip_origin.x(), title_chip_origin.y(),
-                         title_chip_width, text_height);
-  title_chip_->SetBackground(
-      views::CreateRoundedRectBackground(color_, corner_radius));
+  const int chip_y = GetChipY();
+  const gfx::Point named_origin =
+      TabGroupStyle::GetTitleChipOffset(std::nullopt);
+
+  const int corner_radius = is_focused
+                                ? TabGroupStyle::GetFocusedChipCornerRadius()
+                                : TabGroupStyle::GetChipCornerRadius();
+  const gfx::RoundedCornersF radii =
+      is_focused
+          ? gfx::RoundedCornersF(2.0f, corner_radius, corner_radius, 2.0f)
+          : gfx::RoundedCornersF(corner_radius);
+  title_chip_->SetBounds(named_origin.x() + GetUnfocusChipWidthWithGap(),
+                         chip_y, title_chip_width, chip_height);
+  title_chip_->SetBackground(views::CreateRoundedRectBackground(color_, radii));
 
   // Set the bounds of the sync icon first, followed by the title.
   const int start_of_sync_icon = title_chip_insets.left();
@@ -663,94 +894,80 @@ void TabGroupHeader::CreateHeaderWithTitle() {
     // chip so the title appears centered.
     const int text_offset = std::max(
         0, (title_chip_width - text_width - title_chip_insets.width()) / 2);
-    title_->SetBounds(title_chip_insets.left() + text_offset,
-                      title_chip_vertical_inset, text_width, text_height);
+    title_->SetBounds(title_chip_insets.left() + text_offset +
+                          GetTitleVisualCenteringOffset(group_title_),
+                      title_chip_vertical_inset, text_width, chip_height);
     attention_indicator_->SetBounds(0, 0, 0, 0);
   } else {
     sync_icon_->SetBounds(start_of_sync_icon, title_chip_vertical_inset,
-                          sync_icon_width, text_height);
+                          sync_icon_width, chip_height);
     title_->SetBounds(
         sync_icon_->bounds().right() + padding_between_label_sync_icon,
-        title_chip_vertical_inset, text_width, text_height);
+        title_chip_vertical_inset, text_width, chip_height);
     if (should_show_attention_indicator) {
       attention_indicator_->SetBounds(
           title_->bounds().right() + kSyncIconPaddingFromLabel,
-          title_chip_vertical_inset, attention_indicator_width, text_height);
+          title_chip_vertical_inset, attention_indicator_width, chip_height);
     } else {
       attention_indicator_->SetBounds(0, 0, 0, 0);
     }
   }
 }
 
-void TabGroupHeader::UpdateTooltipText() {
-  if (!group().has_value()) {
-    return;
-  }
-
-  TabGroup* tab_group = tab_slot_controller_->GetTabGroup(group().value());
-  if (!tab_group || tab_group->IsEmpty() || tab_group->ListTabs().is_empty()) {
-    return;
-  }
-
-  if (!title_->GetText().empty()) {
-    SetTooltipText(l10n_util::GetStringFUTF16(
-        IDS_TAB_GROUPS_NAMED_GROUP_TOOLTIP, std::u16string(title_->GetText()),
-        tab_slot_controller_->GetGroupContentString(group().value())));
-  } else {
-    SetTooltipText(l10n_util::GetStringFUTF16(
-        IDS_TAB_GROUPS_UNNAMED_GROUP_TOOLTIP,
-        tab_slot_controller_->GetGroupContentString(group().value())));
-  }
-}
-
 void TabGroupHeader::UpdateAccessibleName() {
-  TabGroup* tab_group = tab_slot_controller_->GetTabGroup(group().value());
-  if (tab_group && tab_group->ListTabs().length() == 0) {
-    return;
-  }
+  const tabs::TabGroupData& data = tab_group_data_observer_->tab_group_data();
+  const bool is_focused =
+      group().has_value() && tab_slot_controller_->GetFocusedGroup() == group();
+  const std::u16string name =
+      is_ephemeral_ ? tab_groups::GetEphemeralGroupAccessibilityText(data)
+      : is_focused  ? tab_groups::GetFocusedGroupAccessibilityText(data)
+                    : tab_groups::GetHoverCardAccessibilityText(data);
 
-  std::u16string title(tab_slot_controller_->GetGroupTitle(group().value()));
-  std::u16string contents =
-      tab_slot_controller_->GetGroupContentString(group().value());
-  std::u16string group_status = std::u16string();
-
-// Windows screen reader properly announces the state set above in `node_data`
-// and will read out the state change when the header's collapsed state is
-// toggled. The state is added into the title for other platforms and the title
-// will be reread with the updated state when the header's collapsed state is
-// toggled.
-#if !BUILDFLAG(IS_WIN)
-  bool is_collapsed = tab_slot_controller_->IsGroupCollapsed(group().value());
-  group_status = is_collapsed
-                     ? l10n_util::GetStringUTF16(IDS_GROUP_AX_LABEL_COLLAPSED)
-                     : l10n_util::GetStringUTF16(IDS_GROUP_AX_LABEL_EXPANDED);
-#endif
-
-  std::u16string shared_state = u"";
-
-  if (SupportsDataSharing() && should_show_header_icon_) {
-    shared_state = l10n_util::GetStringUTF16(IDS_SAVED_GROUP_AX_LABEL_SHARED);
-    if (ShouldShowAttentionIndicator()) {
-      group_status += u", " + l10n_util::GetStringUTF16(
-                                  DATA_SHARING_GROUP_LABEL_NEW_ACTIVITY);
+  // `title_chip_` is the focusable view, so it mirrors the header's a11y data.
+  for (views::ViewAccessibility* accessibility :
+       {&GetViewAccessibility(), &title_chip_->GetViewAccessibility()}) {
+    accessibility->SetName(name);
+    if (is_ephemeral_) {
+      accessibility->SetRoleDescription(l10n_util::GetStringUTF16(
+          IDS_GROUP_AX_ROLE_DESCRIPTION_EPHEMERAL_GROUP));
+    } else {
+      accessibility->RemoveRoleDescription();
     }
   }
-
-  std::u16string final_name;
-  if (title.empty()) {
-    final_name =
-        l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_UNNAMED_GROUP_FORMAT,
-                                   shared_state, contents, group_status);
-  } else {
-    final_name =
-        l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_NAMED_GROUP_FORMAT,
-                                   shared_state, title, contents, group_status);
-  }
-  GetViewAccessibility().SetName(final_name);
 }
 
-DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(TabGroupHeader,
-                                      kAttentionIndicatorViewElementId);
+void TabGroupHeader::OnTabGroupDataChanged() {
+  const tabs::TabGroupData& tab_group_data =
+      tab_group_data_observer_->tab_group_data();
+  SetHoverCardDataFrom(tab_group_data);
+  UpdateAttentionIndicatorView();
+  UpdateAccessibleName();
+}
+
+int TabGroupHeader::GetUnfocusChipWidthWithGap() const {
+  if (!unfocus_chip_ || !unfocus_chip_->GetVisible()) {
+    return 0;
+  }
+  constexpr int kFocusedHeadersGap = 2;
+  return unfocus_chip_->GetPreferredSize(views::SizeBounds({}, GetChipHeight()))
+             .width() +
+         kFocusedHeadersGap;
+}
+
+void TabGroupHeader::MaybeUpdateHoverStatus(const ui::MouseEvent& event) {
+  if (unfocus_chip_->GetVisible() &&
+      GetMirroredXInView(event.x()) < title_chip_->x()) {
+    is_title_chip_hovered_ = false;
+    tab_slot_controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kHover);
+    return;
+  }
+
+  if (is_title_chip_hovered_) {
+    return;
+  }
+  is_title_chip_hovered_ = true;
+  tab_slot_controller_->UpdateHoverCard(this, HoverCardUpdateType::kHover);
+}
 
 BEGIN_METADATA(TabGroupHeader)
 ADD_READONLY_PROPERTY_METADATA(int, DesiredWidth)

@@ -15,7 +15,6 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
-#include "base/files/file_tracing.h"
 #include "base/files/platform_file.h"
 #include "base/time/time.h"
 #include "base/trace_event/base_tracing_forward.h"
@@ -28,6 +27,14 @@
 struct stat;
 
 namespace base {
+
+#if BUILDFLAG(IS_ANDROID)
+class File;
+enum class AndroidDocumentAccessMode;
+BASE_EXPORT File OpenAndroidDocument(const FilePath& content_uri,
+                                     AndroidDocumentAccessMode access,
+                                     bool async);
+#endif
 
 using stat_wrapper_t = struct stat;
 
@@ -82,6 +89,7 @@ class BASE_EXPORT File {
         1 << 21,  // Windows only. Marks the file with a deny ACE that prevents
                   // opening the file with EXECUTE access. Cannot be used with
                   // FILE_WIN_EXECUTE flag. See also PreventExecuteMapping.
+    FLAG_NO_FOLLOW = 1 << 22,  // POSIX only. Do not follow symbolic links.
   };
 
   // This enum has been recorded in multiple histograms using PlatformFileError
@@ -91,6 +99,8 @@ class BASE_EXPORT File {
   // FILE_ERROR_ACCESS_DENIED is returned when a call fails because of a
   // filesystem restriction. FILE_ERROR_SECURITY is returned when a browser
   // policy doesn't allow the operation to be executed.
+  // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.base
+  // GENERATED_JAVA_CLASS_NAME_OVERRIDE: FileError
   enum Error {
     FILE_OK = 0,
     FILE_ERROR_FAILED = -1,
@@ -248,9 +258,6 @@ class BASE_EXPORT File {
   std::optional<size_t> Write(int64_t offset, base::span<const uint8_t> data);
 
   // Same as above but without seek.
-  // PRECONDITIONS: `size` must be non-negative and `data` must point to at
-  // least `size` valid bytes.
-  UNSAFE_BUFFER_USAGE int WriteAtCurrentPos(const char* data, int size);
   std::optional<size_t> WriteAtCurrentPos(base::span<const uint8_t> data);
 
   // Same as above but does not make any effort to write all data on all
@@ -415,8 +422,6 @@ class BASE_EXPORT File {
   }
 
  private:
-  friend class FileTracing::ScopedTrace;
-
   // PRECONDITIONS: `size` must be non-negative and `data` must point to at
   // least `size` valid bytes.
   UNSAFE_BUFFER_USAGE int ReadAtCurrentPos(char* data, int size);
@@ -430,6 +435,10 @@ class BASE_EXPORT File {
   // PRECONDITIONS: `size` must be non-negative and `data` must point to at
   // least `size` valid bytes.
   UNSAFE_BUFFER_USAGE int Read(int64_t offset, char* data, int size);
+
+  // PRECONDITIONS: `size` must be non-negative and `data` must point to at
+  // least `size` valid bytes.
+  UNSAFE_BUFFER_USAGE int WriteAtCurrentPos(const char* data, int size);
 
   // Writes the given buffer into the file at the given offset, overwriting any
   // data that was previously there. Returns the number of bytes written, or -1
@@ -450,6 +459,15 @@ class BASE_EXPORT File {
   ScopedPlatformFile file_;
 
 #if BUILDFLAG(IS_ANDROID)
+  friend BASE_EXPORT File OpenAndroidDocument(const FilePath& content_uri,
+                                              AndroidDocumentAccessMode access,
+                                              bool async);
+
+  File(FilePath path,
+       ScopedPlatformFile platform_file,
+       base::android::ScopedJavaGlobalRef<jobject> java_parcel_file_descriptor,
+       bool async);
+
   // Keeps the Java ParcelFileDescriptor alive when `this` wraps a file from an
   // Android content provider (i.e. a content URI). Close() is called on the
   // object when the file is closed.
@@ -463,9 +481,6 @@ class BASE_EXPORT File {
   // path_ will be empty if content URI cannot be opened making the file
   // invalid.
   FilePath path_;
-
-  // Object tied to the lifetime of |this| that enables/disables tracing.
-  FileTracing::ScopedEnabler trace_enabler_;
 
   Error error_details_ = FILE_ERROR_FAILED;
   bool created_ = false;

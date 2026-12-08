@@ -6,7 +6,7 @@
 
 import {html, nothing} from '//resources/lit/v3_0/lit.rollup.js';
 
-import type {MyDummyElement} from './with_webui_plugin_logic_in_template_file_violations.js';
+import type {MyDummyElement} from './with_webui_plugin_lit_element_template_structure_violations.js';
 
 // Extra function declaration violation, belongs in a custom element or
 // inlined.
@@ -67,6 +67,21 @@ ${this.loading ? html`
   ${getSpinnerDiv()}
 ` : html`
   ${messagesToRender.map(message => html`<div>${message}</div>`)}
+  ${messagesToRender.map(message => {
+    return html`<div>${message}</div>`;
+  })}
+  ${messagesToRender.map(message =>
+      this.fancyTitle ? html`<b>${message}</b>` :
+                        html`<span>${message}</span>`)}
+  ${(() => {
+    switch (this.loadProgress) {
+      case 0:
+        return html`<div>Not started</div>`;
+      default:
+        return html`<div>In progress</div>`;
+    }
+  })()}
+  ${html`<div>Unnecessary nested template</div>`}
   ${getButtonHtml.bind(this)('Reload', !this.enableReload)}
   ${input}
 `}

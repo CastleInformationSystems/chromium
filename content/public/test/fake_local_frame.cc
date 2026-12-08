@@ -5,7 +5,6 @@
 #include "content/public/test/fake_local_frame.h"
 
 #include "build/build_config.h"
-#include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom.h"
 #include "third_party/blink/public/mojom/frame/media_player_action.mojom.h"
 #include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
@@ -42,6 +41,9 @@ void FakeLocalFrame::SendInterventionReport(
     const std::string& id,
     const std::string& message,
     const std::optional<blink::FrameToken>& child_frame_token) {}
+
+void FakeLocalFrame::UpdateChildFrameToVideoAd(
+    const blink::FrameToken& child_frame_token) {}
 
 void FakeLocalFrame::SetFrameOwnerProperties(
     blink::mojom::FrameOwnerPropertiesPtr properties) {}
@@ -81,6 +83,7 @@ void FakeLocalFrame::ReportBlinkFeatureUsage(
 
 void FakeLocalFrame::RenderFallbackContent() {}
 void FakeLocalFrame::BeforeUnload(bool is_reload,
+                                  bool force_to_proceed,
                                   BeforeUnloadCallback callback) {
   base::TimeTicks now = base::TimeTicks::Now();
   std::move(callback).Run(
@@ -108,14 +111,8 @@ void FakeLocalFrame::AdvanceFocusInFrame(
 
 void FakeLocalFrame::AdvanceFocusForIME(blink::mojom::FocusType focus_type) {}
 
-void FakeLocalFrame::ReportContentSecurityPolicyViolation(
-    network::mojom::CSPViolationPtr violation) {}
-
 void FakeLocalFrame::DidUpdateFramePolicy(
     const blink::FramePolicy& frame_policy) {}
-
-void FakeLocalFrame::OnFrameVisibilityChanged(
-    blink::mojom::FrameVisibility visibility) {}
 
 void FakeLocalFrame::PostMessageEvent(
     const std::optional<blink::RemoteFrameToken>& source_frame_token,
@@ -232,6 +229,7 @@ void FakeLocalFrame::AddResourceTimingEntryForFailedSubframeNavigation(
     ::base::TimeTicks redirect_time,
     ::base::TimeTicks request_start,
     ::base::TimeTicks response_start,
+    ::base::TimeTicks completion_time,
     uint32_t response_code,
     const std::string& mime_type,
     const ::net::LoadTimingInfo& load_timing_info,
@@ -240,7 +238,7 @@ void FakeLocalFrame::AddResourceTimingEntryForFailedSubframeNavigation(
     bool is_secure_transport,
     bool is_validated,
     const std::string& normalized_server_timing,
-    const ::network::URLLoaderCompletionStatus& completion_status) {}
+    blink::mojom::SubframeResourceLengthsPtr resource_lengths) {}
 
 void FakeLocalFrame::BindFrameHostReceiver(
     mojo::ScopedInterfaceEndpointHandle handle) {
@@ -256,6 +254,17 @@ void FakeLocalFrame::UpdatePrerenderURL(const ::GURL& matched_url,
 void FakeLocalFrame::GetScrollPosition(GetScrollPositionCallback callback) {
   std::move(callback).Run(gfx::Point(0, 0));
 }
+
+void FakeLocalFrame::InvokeScriptToolForInspector(
+    const blink::ToolInvocationToken& invocation_id,
+    blink::mojom::ScriptToolSelectorPtr tool,
+    const std::string& input_arguments,
+    InvokeScriptToolForInspectorCallback callback) {
+  std::move(callback).Run(false);
+}
+
+void FakeLocalFrame::NotifyInspectorOfCrossDocumentScriptToolResult(
+    const blink::ToolInvocationToken& invocation_id) {}
 
 #if BUILDFLAG(IS_ANDROID)
 void FakeLocalFrame::PerformFullContentSpellCheck() {}

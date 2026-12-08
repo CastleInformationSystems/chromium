@@ -4,8 +4,10 @@
 
 #include "extensions/browser/process_manager.h"
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
-#include <unordered_set>
+#include <set>
 #include <vector>
 
 #include "base/feature_list.h"
@@ -21,6 +23,8 @@
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/uuid.h"
+#include "components/back_forward_cache/back_forward_cache_disable.h"
+#include "components/back_forward_cache/disabled_reason_id.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -53,6 +57,7 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/extension_id.h"
+#include "extensions/common/manifest_handlers/back_forward_cache_info.h"
 #include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/common/manifest_handlers/incognito_info.h"
 #include "extensions/common/mojom/renderer.mojom.h"
@@ -204,7 +209,7 @@ ProcessManager::ProcessManager(BrowserContext* context,
       browser_context_(context),
       startup_background_hosts_created_(false),
       last_background_close_sequence_id_(0) {
-  extension_registry_->AddObserver(this);
+  extension_registry_observation_.Observe(extension_registry_);
 
   // Only the original profile needs to listen for ready to create background
   // pages for all spanning extensions.
@@ -222,7 +227,7 @@ ProcessManager::~ProcessManager() {
 }
 
 void ProcessManager::Shutdown() {
-  extension_registry_->RemoveObserver(this);
+  extension_registry_observation_.Reset();
   CloseBackgroundHosts();
   DCHECK(background_hosts_.empty());
   content::DevToolsAgentHost::RemoveObserver(this);
@@ -235,6 +240,7 @@ void ProcessManager::RegisterRenderFrameHost(
     content::RenderFrameHost* render_frame_host,
     const Extension* extension) {
   DCHECK(render_frame_host->IsRenderFrameLive());
+  CHECK(extension);
   ExtensionRenderFrameData* data = &all_extension_frames_[render_frame_host];
   data->view_type = GetViewType(render_frame_host);
 
@@ -242,6 +248,13 @@ void ProcessManager::RegisterRenderFrameHost(
   // extension views are visible. Keepalive count balanced in
   // UnregisterRenderFrame.
   AcquireLazyKeepaliveCountForFrame(render_frame_host);
+
+  if (!BackForwardCacheInfo::IsSupported(*extension)) {
+    content::BackForwardCache::DisableForRenderFrameHost(
+        render_frame_host->GetGlobalId(),
+        back_forward_cache::DisabledReason(
+            back_forward_cache::DisabledReasonId::kExtensionFrame));
+  }
 
   for (auto& observer : observer_list_)
     observer.OnExtensionFrameRegistered(extension->id(), render_frame_host);
@@ -482,13 +495,15 @@ void ProcessManager::IncrementLazyKeepaliveCount(
   }
 }
 
-void ProcessManager::DecrementLazyKeepaliveCount(
+bool ProcessManager::DecrementLazyKeepaliveCount(
     const Extension* extension,
     Activity::Type activity_type,
     const std::string& extra_data) {
   if (BackgroundInfo::HasLazyBackgroundPage(extension)) {
-    DecrementLazyKeepaliveCount(extension->id(), activity_type, extra_data);
+    return DecrementLazyKeepaliveCount(extension->id(), activity_type,
+                                       extra_data);
   }
+  return false;
 }
 
 void ProcessManager::NotifyExtensionProcessTerminated(
@@ -746,20 +761,28 @@ base::Uuid ProcessManager::IncrementServiceWorkerKeepaliveCount(
   return request_uuid;
 }
 
-void ProcessManager::DecrementLazyKeepaliveCount(
+bool ProcessManager::DecrementLazyKeepaliveCount(
     const ExtensionId& extension_id,
     Activity::Type activity_type,
     const std::string& extra_data) {
-  BackgroundPageData& data = background_page_data_[extension_id];
+  auto map_it = background_page_data_.find(extension_id);
+  if (map_it == background_page_data_.end()) {
+    return false;
+  }
+  BackgroundPageData& data = map_it->second;
 
+  // Only decrement counts that correspond to a precisely tracked increment.
+  // Renderer IPCs are untrusted and must not be able to balance or drain other
+  // legitimate keepalive activity types.
+  const auto activity = std::make_pair(activity_type, extra_data);
+  const auto it = data.activities.find(activity);
+  if (it == data.activities.end()) {
+    return false;
+  }
   DCHECK(data.lazy_keepalive_count > 0 ||
          !extension_registry_->enabled_extensions().Contains(extension_id));
   --data.lazy_keepalive_count;
-  const auto it =
-      data.activities.find(std::make_pair(activity_type, extra_data));
-  if (it != data.activities.end()) {
-    data.activities.erase(it);
-  }
+  data.activities.erase(it);
 
   // If we reach a zero keepalive count when the lazy background page is about
   // to be closed, incrementing close_sequence_id will cancel the close
@@ -778,6 +801,7 @@ void ProcessManager::DecrementLazyKeepaliveCount(
           g_event_page_idle_time);
     }
   }
+  return true;
 }
 
 void ProcessManager::DecrementServiceWorkerKeepaliveCount(
@@ -869,7 +893,7 @@ void ProcessManager::CloseLazyBackgroundPageNow(const ExtensionId& extension_id,
       return;
     }
 
-    // Close remaining views.
+    // Close remaining views. First, collect frames to unregister.
     std::vector<content::RenderFrameHost*> frames_to_close;
     for (const auto& key_value : all_extension_frames_) {
       if (key_value.second.CanKeepalive() &&
@@ -878,13 +902,28 @@ void ProcessManager::CloseLazyBackgroundPageNow(const ExtensionId& extension_id,
         frames_to_close.push_back(key_value.first);
       }
     }
+    // Collect unique WebContents and unregister frames.
+    std::set<content::WebContents*> raw_web_contents;
     for (content::RenderFrameHost* frame : frames_to_close) {
-      content::WebContents::FromRenderFrameHost(frame)->ClosePage();
-      // WebContents::ClosePage() may result in calling
-      // UnregisterRenderFrameHost() asynchronously and may cause race
-      // conditions when the background page is reloaded.
-      // To avoid this, unregister the view now.
+      if (content::WebContents* web_contents =
+              content::WebContents::FromRenderFrameHost(frame)) {
+        raw_web_contents.insert(web_contents);
+      }
       UnregisterRenderFrameHost(frame);
+    }
+    // Safely close the collected pages using WeakPtrs. WebContents::ClosePage()
+    // can execute synchronously and destroy WebContents and frames, which would
+    // lead to a UAF if iterating over frames or raw pointers while calling
+    // ClosePage(). See crbug.com/513156160.
+    std::vector<base::WeakPtr<content::WebContents>> safe_web_contents;
+    safe_web_contents.reserve(raw_web_contents.size());
+    std::ranges::transform(
+        raw_web_contents, std::back_inserter(safe_web_contents),
+        [](content::WebContents* contents) { return contents->GetWeakPtr(); });
+    for (const auto& web_contents : safe_web_contents) {
+      if (web_contents) {
+        web_contents->ClosePage();
+      }
     }
 
     host = GetBackgroundHostForExtension(extension_id);
@@ -968,7 +1007,7 @@ void ProcessManager::StartTrackingServiceWorkerRunningInstance(
         content::RenderProcessHost::FromID(worker_id.render_process_id);
     DCHECK(render_process_host);
     if (!process_observations_.IsObservingSource(render_process_host)) {
-      // These will be cleaned up in RenderProcessExited().
+      // Cleaned up in RenderProcessExited() or RenderProcessHostDestroyed().
       process_observations_.AddObservation(render_process_host);
     }
     for (auto& observer : observer_list_)
@@ -979,6 +1018,16 @@ void ProcessManager::StartTrackingServiceWorkerRunningInstance(
 void ProcessManager::RenderProcessExited(
     content::RenderProcessHost* host,
     const content::ChildProcessTerminationInfo& info) {
+  UntrackRenderProcessForWorkers(host);
+}
+
+void ProcessManager::RenderProcessHostDestroyed(
+    content::RenderProcessHost* host) {
+  UntrackRenderProcessForWorkers(host);
+}
+
+void ProcessManager::UntrackRenderProcessForWorkers(
+    content::RenderProcessHost* host) {
   DCHECK(process_observations_.IsObservingSource(host));
   process_observations_.RemoveObservation(host);
   const content::ChildProcessId render_process_id = host->GetID();
@@ -1002,8 +1051,9 @@ void ProcessManager::RenderProcessExited(
          all_running_extension_workers_.GetAllForExtension(extension_id,
                                                            render_process_id)) {
       StopTrackingServiceWorkerRunningInstance(worker_id);
-      ServiceWorkerTaskQueue::Get(browser_context_)
-          ->RenderProcessForWorkerExited(worker_id);
+      if (auto* task_queue = ServiceWorkerTaskQueue::Get(browser_context_)) {
+        task_queue->RenderProcessForWorkerExited(worker_id);
+      }
     }
   }
 #if DCHECK_IS_ON()
@@ -1049,14 +1099,16 @@ void ProcessManager::StopTrackingServiceWorkerRunningInstance(
   all_running_extension_workers_.Remove(worker_id);
   worker_context_ids_.erase(worker_id);
   for (auto& observer : observer_list_)
-    observer.OnStoppedTrackingServiceWorkerInstance(worker_id);
+    observer.OnStoppedTrackingServiceWorkerInstance(*browser_context(),
+                                                    worker_id);
 }
 
 // TODO(crbug.com/40936639): Deduplicate this method with it's other overload
 // once multi workers per extension is fixed.
 void ProcessManager::StopTrackingServiceWorkerRunningInstance(
     const ExtensionId& extension_id,
-    int64_t worker_version_id) {
+    int64_t worker_version_id,
+    const blink::ServiceWorkerToken& service_worker_token) {
   // NOTE: Multiple notifications can try to remove a worker when the worker
   // stops (DidStopServiceWorkerContext(), ProcessManager::RenderProcessExit(),
   // or extension uninstall/disable).
@@ -1072,7 +1124,9 @@ void ProcessManager::StopTrackingServiceWorkerRunningInstance(
   // TODO(crbug.com/40936639): After the fix releases there should only be one
   // worker instance tracked for each extension at any time.
   for (const WorkerId& worker_id : worker_ids_for_extension) {
-    StopTrackingServiceWorkerRunningInstance(worker_id);
+    if (worker_id.start_token == service_worker_token) {
+      StopTrackingServiceWorkerRunningInstance(worker_id);
+    }
   }
 }
 
@@ -1106,6 +1160,17 @@ ProcessManager::GetServiceWorkerKeepaliveDataForRecords(
 
 std::vector<WorkerId> ProcessManager::GetAllWorkersIdsForTesting() {
   return all_running_extension_workers_.GetAllForTesting();  // IN-TEST
+}
+
+void ProcessManager::ReleaseLazyKeepaliveCountForFrameForTesting(
+    content::RenderFrameHost* render_frame_host) {
+  ReleaseLazyKeepaliveCountForFrame(render_frame_host);
+}
+
+void ProcessManager::CloseLazyBackgroundPageNowForTesting(
+    const ExtensionId& extension_id) {
+  CloseLazyBackgroundPageNow(
+      extension_id, background_page_data_[extension_id].close_sequence_id);
 }
 
 void ProcessManager::ClearBackgroundPageData(const ExtensionId& extension_id) {

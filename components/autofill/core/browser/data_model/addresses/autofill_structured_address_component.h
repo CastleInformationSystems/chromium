@@ -5,8 +5,8 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_ADDRESSES_AUTOFILL_STRUCTURED_ADDRESS_COMPONENT_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_ADDRESSES_AUTOFILL_STRUCTURED_ADDRESS_COMPONENT_H_
 
-#include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -22,9 +22,6 @@ class RE2;
 }  // namespace re2
 
 namespace autofill {
-
-struct AddressToken;
-struct SortedTokenComparisonResult;
 
 // Represents the validation status of value stored in the AutofillProfile.
 // The associated integer values used to store the verification code in SQL and
@@ -149,7 +146,7 @@ class AddressComponent {
   // AddressComponentsStore is being destroyed, the WipeRawPtrsForDestruction
   // function is used to clear the list of child pointers. This prevents
   // dangling pointers during the destruction process.
-  using SubcomponentsList = std::vector<AddressComponent*>;
+  using SubcomponentsList = std::vector<raw_ptr<AddressComponent>>;
 
   // Constructor for a compound child node.
   AddressComponent(FieldType storage_type,
@@ -354,11 +351,6 @@ class AddressComponent {
   // not by `this`
   void RegisterSynthesizedSubcomponent(AddressComponent* synthesized_component);
 
-  // Returns a vector containing sorted normalized tokens of the
-  // value of the component. The tokens are lazily calculated when first
-  // needed.
-  const std::vector<AddressToken> GetSortedTokens() const;
-
   // Recursively unsets all subcomponents.
   void RecursivelyUnsetSubcomponents();
 
@@ -442,12 +434,6 @@ class AddressComponent {
 
   // Clears all parsed and formatted values.
   void ClearAllParsedAndFormattedValues();
-
-  // Consumes an additional token into the most appropriate subcomponent.
-  // Can be implemented by the specific node types.
-  // The fall-back solution uses the first empty node.
-  // If no empty node is available, it appends the value to the first node.
-  virtual void ConsumeAdditionalToken(const std::u16string& token_value);
 
   // Returns a reference to the root node of the tree.
   AddressComponent& GetRootNode();

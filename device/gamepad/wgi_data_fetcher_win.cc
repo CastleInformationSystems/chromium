@@ -17,6 +17,8 @@
 
 #include "base/containers/flat_map.h"
 #include "base/feature_list.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/sequence_checker.h"
 #include "base/strings/string_util_win.h"
 #include "base/strings/stringprintf.h"
@@ -29,6 +31,7 @@
 #include "device/gamepad/dualshock4_controller.h"
 #include "device/gamepad/gamepad_id_list.h"
 #include "device/gamepad/gamepad_standard_mappings.h"
+#include "device/gamepad/gamepad_uma.h"
 #include "device/gamepad/nintendo_controller.h"
 #include "device/gamepad/public/cpp/gamepad_features.h"
 #include "device/gamepad/wgi_gamepad_device.h"
@@ -71,7 +74,13 @@ GetRawGameController(ABI::Windows::Gaming::Input::IGamepad* gamepad,
   return raw_game_controller;
 }
 
-std::optional<GamepadId> GetGamepadId(
+struct GamepadDetails {
+  GamepadId gamepad_id;
+  uint16_t vendor_id;
+  uint16_t product_id;
+};
+
+std::optional<GamepadDetails> GetGamepadDetails(
     const std::u16string& product_name,
     ABI::Windows::Gaming::Input::IGamepad* gamepad,
     WgiDataFetcherWin::GetActivationFactoryFunction
@@ -97,8 +106,9 @@ std::optional<GamepadId> GetGamepadId(
     return std::nullopt;
   }
 
-  return GamepadIdList::Get().GetGamepadId(product_name_string, vendor_id,
-                                           product_id);
+  return GamepadDetails{GamepadIdList::Get().GetGamepadId(
+                            product_name_string, vendor_id, product_id),
+                        vendor_id, product_id};
 }
 
 // Check if the gamepad should be added by Windows.Gaming.Input. In the
@@ -123,6 +133,25 @@ bool ShouldEnumerateGamepad(GamepadId gamepad_id) {
   }
 
   return true;
+}
+
+void RecordWgiInitializationResult(WgiInitializationResult result) {
+  base::UmaHistogramEnumeration("Gamepad.Win.Wgi.InitializationResult", result);
+}
+
+void RecordWgiGamepadAddedResult(WgiGamepadAddedResult result) {
+  base::UmaHistogramEnumeration("Gamepad.Win.Wgi.GamepadAddedResult", result);
+}
+
+void RecordWgiGetCurrentReadingError() {
+  // GetCurrentReading() is polled at high frequency for every connected
+  // gamepad, so use the macro version (which caches the Histogram lookup)
+  // rather than base::UmaHistogramBoolean().
+  UMA_HISTOGRAM_BOOLEAN("Gamepad.Win.Wgi.GetCurrentReadingError", true);
+}
+
+void RecordWgiMetaButtonPress() {
+  base::UmaHistogramBoolean("Gamepad.Win.Wgi.MetaButtonPressed", true);
 }
 
 // Checks if the provided gamepad has paddles and returns the available
@@ -194,6 +223,8 @@ void WgiDataFetcherWin::OnAddedToProvider() {
       IID_PPV_ARGS(&gamepad_statics_));
   if (FAILED(hr)) {
     initialization_state_ = InitializationState::kRoGetActivationFactoryFailed;
+    RecordWgiInitializationResult(
+        WgiInitializationResult::kRoGetActivationFactoryFailed);
     return;
   }
 
@@ -209,6 +240,8 @@ void WgiDataFetcherWin::OnAddedToProvider() {
                           weak_factory_.GetWeakPtr()));
   if (!added_event_token_) {
     initialization_state_ = InitializationState::kAddGamepadAddedFailed;
+    RecordWgiInitializationResult(
+        WgiInitializationResult::kAddGamepadAddedFailed);
     UnregisterEventHandlers();
     return;
   }
@@ -220,11 +253,14 @@ void WgiDataFetcherWin::OnAddedToProvider() {
                           weak_factory_.GetWeakPtr()));
   if (!removed_event_token_) {
     initialization_state_ = InitializationState::kAddGamepadRemovedFailed;
+    RecordWgiInitializationResult(
+        WgiInitializationResult::kAddGamepadRemovedFailed);
     UnregisterEventHandlers();
     return;
   }
   xinput_data_fetcher_->InitializeForWgiDataFetcher();
   initialization_state_ = InitializationState::kInitialized;
+  RecordWgiInitializationResult(WgiInitializationResult::kSuccess);
 }
 
 void WgiDataFetcherWin::OnGamepadAdded(
@@ -242,24 +278,32 @@ void WgiDataFetcherWin::OnGamepadAdded(
     return;
 
   const std::u16string display_name = GetGamepadDisplayName(gamepad);
-  std::optional<GamepadId> gamepad_id_optional =
-      GetGamepadId(display_name, gamepad, get_activation_factory_function_);
+  auto gamepad_details_optional = GetGamepadDetails(
+      display_name, gamepad, get_activation_factory_function_);
 
-  // If `gamepad_id_optional` has std::nullopt, it means that an error has
+  // If `gamepad_details_optional` has std::nullopt, it means that an error has
   // happened when calling the Windows API's.
-  if (!gamepad_id_optional.has_value()) {
+  if (!gamepad_details_optional.has_value()) {
+    RecordWgiGamepadAddedResult(
+        WgiGamepadAddedResult::kGetGamepadDetailsFailed);
     return;
   }
 
-  GamepadId gamepad_id = gamepad_id_optional.value();
+  auto [gamepad_id, vendor_id, product_id] = gamepad_details_optional.value();
   if (!ShouldEnumerateGamepad(gamepad_id)) {
     return;
   }
 
+  std::string product_identifier =
+      GamepadIdList::GetProductIdentifier(vendor_id, product_id);
+
   int source_id = next_source_id_++;
-  PadState* state = GetPadState(source_id);
-  if (!state)
+  PadState* state =
+      GetPadState(source_id, /*new_pad_recognized=*/true, product_identifier);
+  if (!state) {
     return;
+  }
+
   state->is_initialized = true;
   Gamepad& pad = state->data;
   pad.SetID(BuildGamepadIdString(gamepad_id, display_name, gamepad));
@@ -273,7 +317,10 @@ void WgiDataFetcherWin::OnGamepadAdded(
 
   pad.vibration_actuator.not_null = true;
   pad.mapping = GamepadMapping::kStandard;
-  devices_[source_id] = std::make_unique<WgiGamepadDevice>(gamepad);
+  devices_[source_id] = std::make_unique<WgiGamepadDevice>(
+      gamepad, std::move(product_identifier));
+
+  RecordWgiGamepadAddedResult(WgiGamepadAddedResult::kSuccess);
 }
 
 void WgiDataFetcherWin::OnGamepadRemoved(
@@ -303,7 +350,14 @@ void WgiDataFetcherWin::GetGamepadData(bool devices_changed_hint) {
   // redirect any detected meta button presses to it.
   PadState* lowest_index_wgi_pad_state = nullptr;
   for (const auto& map_entry : devices_) {
-    PadState* state = GetPadState(map_entry.first);
+    const auto& [source_id, wgi_gamepad_device] = map_entry;
+    std::optional<std::string_view> product_identifier;
+    if (base::FeatureList::IsEnabled(
+            features::kClaimDuplicateGamepadsProductIdentifier)) {
+      product_identifier = wgi_gamepad_device->GetProductIdentifier();
+    }
+    PadState* state =
+        GetPadState(source_id, /*new_pad_recognized=*/true, product_identifier);
     if (!state)
       continue;
 
@@ -315,8 +369,13 @@ void WgiDataFetcherWin::GetGamepadData(bool devices_changed_hint) {
     ABI::Windows::Gaming::Input::GamepadReading reading;
     Microsoft::WRL::ComPtr<ABI::Windows::Gaming::Input::IGamepad> gamepad =
         map_entry.second->GetGamepad();
-    if (FAILED(gamepad->GetCurrentReading(&reading)))
+    if (FAILED(gamepad->GetCurrentReading(&reading))) {
+      if (!has_recorded_current_reading_error_) {
+        RecordWgiGetCurrentReadingError();
+        has_recorded_current_reading_error_ = true;
+      }
       continue;
+    }
 
     Gamepad& pad = state->data;
     pad.timestamp = CurrentTimeInMicroseconds();
@@ -361,6 +420,8 @@ void WgiDataFetcherWin::GetGamepadData(bool devices_changed_hint) {
     };
 
     for (const auto& button : kButtonMappings) {
+      pad.buttons[button.button_index].used =
+          static_cast<size_t>(button.button_index) < pad.buttons_length;
       if (reading.Buttons & button.wgi_button_mask) {
         pad.buttons[button.button_index].pressed = true;
         pad.buttons[button.button_index].value = 1.0f;
@@ -370,10 +431,12 @@ void WgiDataFetcherWin::GetGamepadData(bool devices_changed_hint) {
       }
     }
 
+    pad.buttons[BUTTON_INDEX_LEFT_TRIGGER].used = true;
     pad.buttons[BUTTON_INDEX_LEFT_TRIGGER].pressed =
         reading.LeftTrigger > GamepadButton::kDefaultButtonPressedThreshold;
     pad.buttons[BUTTON_INDEX_LEFT_TRIGGER].value = reading.LeftTrigger;
 
+    pad.buttons[BUTTON_INDEX_RIGHT_TRIGGER].used = true;
     pad.buttons[BUTTON_INDEX_RIGHT_TRIGGER].pressed =
         reading.RightTrigger > GamepadButton::kDefaultButtonPressedThreshold;
     pad.buttons[BUTTON_INDEX_RIGHT_TRIGGER].value = reading.RightTrigger;
@@ -395,6 +458,18 @@ void WgiDataFetcherWin::GetGamepadData(bool devices_changed_hint) {
   // getting the WGI reading.
   if (lowest_index_wgi_pad_state) {
     bool is_meta_pressed = xinput_data_fetcher_->IsAnyMetaButtonPressed();
+    // Only record on the edge, i.e. transitioning from not-pressed to
+    // pressed, which requires checking the previous `pressed` value before
+    // it is overwritten below. Also only record once per
+    // `WgiDataFetcherWin` instance, since we only care whether the meta
+    // button was ever successfully pressed, not how many times.
+    if (is_meta_pressed &&
+        !lowest_index_wgi_pad_state->data.buttons[BUTTON_INDEX_META].pressed &&
+        !has_recorded_meta_button_press_) {
+      RecordWgiMetaButtonPress();
+      has_recorded_meta_button_press_ = true;
+    }
+    lowest_index_wgi_pad_state->data.buttons[BUTTON_INDEX_META].used = true;
     lowest_index_wgi_pad_state->data.buttons[BUTTON_INDEX_META].pressed =
         is_meta_pressed;
     lowest_index_wgi_pad_state->data.buttons[BUTTON_INDEX_META].value =

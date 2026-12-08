@@ -8,14 +8,17 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "chrome/browser/extensions/chrome_extensions_browser_client.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/test/base/browser_created_waiter.h"
 #include "components/data_sharing/public/features.h"
 #include "components/saved_tab_groups/public/features.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
@@ -25,22 +28,30 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "extensions/browser/api/runtime/runtime_api.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extensions_browser_client.h"
 #include "extensions/browser/test_extension_registry_observer.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/manifest_handlers/options_page_info.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/extensions/api/tabs/tabs_constants.h"
+#include "chrome/browser/extensions/browser_extension_window_controller.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/tab_group.h"
+#include "extensions/common/error_utils.h"
 #endif
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -62,7 +73,9 @@ const GURL& GetActiveUrl(BrowserWindowInterface* browser) {
 bool OpenOptionsPageFromAPI(const Extension* extension,
                             content::BrowserContext* browser_context) {
   RuntimeAPI* api = RuntimeAPI::GetFactoryInstance()->Get(browser_context);
-  return api->OpenOptionsPage(extension, browser_context);
+  base::test::TestFuture<bool> future;
+  api->OpenOptionsPage(extension, browser_context, future.GetCallback());
+  return future.Get();
 }
 
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
@@ -158,47 +171,61 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   EXPECT_EQ(GetActiveWebContents()->GetURL(), expected_url);
 }
 
+// Verifies that `ExtensionTabUtil::NavigateToURL` successfully navigates
+// the current tab and new tabs to the specified URLs.
 IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, NavigateToURLNormal) {
   content::WebContents* web_contents = GetActiveWebContents();
-
   int initial_tab_count = GetTabCount();
-  ExtensionTabUtil::NavigateToURL(WindowOpenDisposition::CURRENT_TAB,
-                                  web_contents, GURL("chrome://version"));
+
+  content::TestNavigationObserver version_page_observer(
+      GURL("chrome://version"));
+  version_page_observer.WatchWebContents(web_contents);
+  ExtensionTabUtil::NavigateToURL(ui::mojom::WindowOpenDisposition::kCurrentTab,
+                                  web_contents, GURL("chrome://version"),
+                                  base::DoNothing());
+  version_page_observer.Wait();
+
   EXPECT_EQ(initial_tab_count, GetTabCount());
   auto url1 = GetActiveWebContents()->GetURL();
   EXPECT_THAT(url1, GURL("chrome://version"));
 
-  ExtensionTabUtil::NavigateToURL(WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                                  web_contents, GURL("chrome://history"));
+  content::TestNavigationObserver history_page_observer(
+      GURL("chrome://history"));
+  history_page_observer.StartWatchingNewWebContents();
+  ExtensionTabUtil::NavigateToURL(
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab, web_contents,
+      GURL("chrome://history"), base::DoNothing());
+  history_page_observer.Wait();
 
   EXPECT_EQ(initial_tab_count + 1, GetTabCount());
   auto url2 = GetActiveWebContents()->GetURL();
   EXPECT_THAT(url2, GURL("chrome://history"));
 }
 
-IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, NavigateToURLCheckFailure) {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, NavigateToURLWindow) {
   content::WebContents* web_contents = GetActiveWebContents();
 
-  ui_test_utils::BrowserCreatedObserver browser_created_observer;
+  BrowserCreatedWaiter browser_created_waiter;
 
-  ExtensionTabUtil::NavigateToURL(WindowOpenDisposition::NEW_WINDOW,
-                                  web_contents, GURL("chrome://version"));
+  base::RunLoop loop;
+  ExtensionTabUtil::NavigateToURL(ui::mojom::WindowOpenDisposition::kNewWindow,
+                                  web_contents, GURL("chrome://version"),
+                                  loop.QuitClosure());
+  loop.Run();
 
   // Wait for the new browser to be created and get its pointer.
-  BrowserWindowInterface* const new_browser = browser_created_observer.Wait();
+  BrowserWindowInterface* const new_browser = browser_created_waiter.Wait();
   ASSERT_TRUE(new_browser);
 
   // Ensure it's not the same as the original browser.
-  ASSERT_NE(browser(), new_browser);
-  auto url = new_browser->GetTabStripModel()->GetActiveWebContents()->GetURL();
-  EXPECT_THAT(url, GURL("chrome://version"));
-#else
-  EXPECT_DEATH(ExtensionTabUtil::NavigateToURL(
-                   WindowOpenDisposition::NEW_WINDOW, GetActiveWebContents(),
-                   GURL("chrome://version")),
-               "");
-#endif
+  ASSERT_NE(browser_window_interface(), new_browser);
+  TabListInterface* tab_list = TabListInterface::From(new_browser);
+  ASSERT_TRUE(tab_list);
+  content::WebContents* new_web_contents =
+      tab_list->GetActiveTab()->GetContents();
+  content::WaitForLoadStop(new_web_contents);
+  ASSERT_TRUE(new_web_contents);
+  EXPECT_THAT(new_web_contents->GetURL(), GURL("chrome://version"));
 }
 
 IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, SupportsTabGroups) {
@@ -226,9 +253,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, DoesNotSupportTabGroups) {
 }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/41370170): Fix and re-enable.
-IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
-                       DISABLED_OpenExtensionsOptionsPage) {
+IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, OpenExtensionsOptionsPage) {
   // Load an extension with an options page that opens in a tab and one that
   // opens in the chrome://extensions page in a view.
   const Extension* options_in_tab =
@@ -242,7 +267,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
 
   // Start at the new tab page, and then open the extension options page.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
-                                           GURL(chrome::kChromeUINewTabURL)));
+                                           chrome::ChromeUINewTabURLAsGURL()));
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
   GURL options_url = OptionsPageInfo::GetOptionsPage(options_in_tab);
   EXPECT_TRUE(ExtensionTabUtil::OpenOptionsPage(options_in_tab, browser()));
@@ -251,7 +276,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   // have only one tab, and it should be open to the options page.
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-                  browser()->tab_strip_model()->GetActiveWebContents()));
+      browser()->tab_strip_model()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(browser()));
 
   // Calling OpenOptionsPage again shouldn't result in any new tabs, since we
@@ -259,19 +284,19 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   EXPECT_TRUE(ExtensionTabUtil::OpenOptionsPage(options_in_tab, browser()));
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-                  browser()->tab_strip_model()->GetActiveWebContents()));
+      browser()->tab_strip_model()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(browser()));
 
-  // Navigate to google.com (something non-newtab, non-options). Calling
+  // Navigate to chrome://version (something non-newtab, non-options). Calling
   // OpenOptionsPage() should create a new tab and navigate it to the options
   // page. So we should have two total tabs, with the active tab pointing to
   // options.
   ASSERT_TRUE(
-      ui_test_utils::NavigateToURL(browser(), GURL("http://www.google.com/")));
+      ui_test_utils::NavigateToURL(browser(), GURL("chrome://version")));
   EXPECT_TRUE(ExtensionTabUtil::OpenOptionsPage(options_in_tab, browser()));
   EXPECT_EQ(2, browser()->tab_strip_model()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-                  browser()->tab_strip_model()->GetActiveWebContents()));
+      browser()->tab_strip_model()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(browser()));
 
   // Navigate the tab to a different extension URL, and call OpenOptionsPage().
@@ -283,7 +308,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   EXPECT_TRUE(ExtensionTabUtil::OpenOptionsPage(options_in_tab, browser()));
   EXPECT_EQ(3, browser()->tab_strip_model()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-                  browser()->tab_strip_model()->GetActiveWebContents()));
+      browser()->tab_strip_model()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(browser()));
 
   // If the user navigates to the options page e.g. by typing in the url, it
@@ -332,15 +357,15 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   ASSERT_TRUE(OptionsPageInfo::HasOptionsPage(options_split_extension));
   GURL options_url = OptionsPageInfo::GetOptionsPage(options_split_extension);
 
-  Browser* incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* incognito = CreateIncognitoBrowser();
 
   // There should be two browser windows open, regular and incognito.
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // In the regular browser window, start at the new tab page, and then open the
   // extension options page.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
-                                           GURL(chrome::kChromeUINewTabURL)));
+                                           chrome::ChromeUINewTabURLAsGURL()));
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
   EXPECT_TRUE(
       ExtensionTabUtil::OpenOptionsPage(options_split_extension, browser()));
@@ -357,51 +382,51 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   // options page in the regular window, but instead open the options page in
   // the incognito window.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito,
-                                           GURL(chrome::kChromeUINewTabURL)));
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+                                           chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
 
   EXPECT_TRUE(
-      OpenOptionsPageFromAPI(options_split_extension, incognito->profile()));
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+      OpenOptionsPageFromAPI(options_split_extension, incognito->GetProfile()));
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-      incognito->tab_strip_model()->GetActiveWebContents()));
+      incognito->GetTabStripModel()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(incognito));
 
   // Both regular and incognito windows should have one tab each.
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
 
   // Reset the incognito browser.
   CloseBrowserSynchronously(incognito);
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
   incognito = CreateIncognitoBrowser();
 
   // Close the regular browser.
   CloseBrowserSynchronously(browser());
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // In the incognito browser, start at the new tab page, and then open the
   // extension options page.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito,
-                                           GURL(chrome::kChromeUINewTabURL)));
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+                                           chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
   EXPECT_TRUE(
-      OpenOptionsPageFromAPI(options_split_extension, incognito->profile()));
+      OpenOptionsPageFromAPI(options_split_extension, incognito->GetProfile()));
 
   // Opening the options page should take the new tab and use it, so we should
   // have only one tab, and it should be open to the options page.
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-      incognito->tab_strip_model()->GetActiveWebContents()));
+      incognito->GetTabStripModel()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(incognito));
 
   // Calling OpenOptionsPage again shouldn't result in any new tabs, since we
   // re-use the existing options page.
   EXPECT_TRUE(
-      OpenOptionsPageFromAPI(options_split_extension, incognito->profile()));
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+      OpenOptionsPageFromAPI(options_split_extension, incognito->GetProfile()));
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-      incognito->tab_strip_model()->GetActiveWebContents()));
+      incognito->GetTabStripModel()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(incognito));
 
   // Navigate to google.com (something non-newtab, non-options). Calling
@@ -411,10 +436,10 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(incognito, GURL("http://www.google.com/")));
   EXPECT_TRUE(
-      OpenOptionsPageFromAPI(options_split_extension, incognito->profile()));
-  EXPECT_EQ(2, incognito->tab_strip_model()->count());
+      OpenOptionsPageFromAPI(options_split_extension, incognito->GetProfile()));
+  EXPECT_EQ(2, incognito->GetTabStripModel()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-      incognito->tab_strip_model()->GetActiveWebContents()));
+      incognito->GetTabStripModel()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(incognito));
 }
 
@@ -446,13 +471,13 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
   // (non-OTR) profile must be used. If the options page is already opened from
   // a regular window, calling OpenOptionsPage() from an incognito window should
   // refocus to the options page in the regular window.
-  Browser* incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* incognito = CreateIncognitoBrowser();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito,
-                                           GURL(chrome::kChromeUINewTabURL)));
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+                                           chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
   EXPECT_TRUE(OpenOptionsPageFromAPI(options_spanning_extension, profile()));
   // There should be two browser windows open, regular and incognito.
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   // Ensure that the regular browser is the foreground browser.
   EXPECT_EQ(browser(), GetLastActiveBrowserWindowInterfaceWithAnyProfile());
   // The options page in the regular window should be in focus instead of
@@ -463,53 +488,53 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
 
   // Only the incognito browser should be left.
   CloseBrowserSynchronously(browser());
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Start at the new tab page in incognito and open the extension options page.
   auto browser_created_observer =
       std::make_optional<ui_test_utils::BrowserCreatedObserver>();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito,
-                                           GURL(chrome::kChromeUINewTabURL)));
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+                                           chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
   EXPECT_TRUE(OpenOptionsPageFromAPI(options_spanning_extension, profile()));
-  Browser* regular = browser_created_observer->Wait();
+  BrowserWindowInterface* regular = browser_created_observer->Wait();
 
   // Opening the options page from an incognito window should open a new regular
   // profile window, which should have one tab open to the options page.
-  ASSERT_EQ(2u, chrome::GetTotalBrowserCount());
-  EXPECT_EQ(1, regular->tab_strip_model()->count());
+  ASSERT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
+  EXPECT_EQ(1, regular->GetTabStripModel()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-      regular->tab_strip_model()->GetActiveWebContents()));
+      regular->GetTabStripModel()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(regular));
 
   // Leave only incognito browser open.
   CloseBrowserSynchronously(regular);
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Right-clicking on an extension action icon in the toolbar and selecting
   // options should open the options page in a regular window. In this case, the
   // profile is an OTR profile instead of a non-OTR profile, as described above.
   browser_created_observer.emplace();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito,
-                                           GURL(chrome::kChromeUINewTabURL)));
-  EXPECT_EQ(1, incognito->tab_strip_model()->count());
+                                           chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(1, incognito->GetTabStripModel()->count());
   // Because the OpenOptionsPage() call originates from an OTR window via, e.g.
   // the action menu, instead of initiated by the extension, the
-  // OpenOptionsPage() version that takes a Browser* is used.
+  // OpenOptionsPage() version that takes a BrowserWindowInterface* is used.
   EXPECT_TRUE(
       ExtensionTabUtil::OpenOptionsPage(options_spanning_extension, incognito));
   regular = browser_created_observer->Wait();
   // There should be two browser windows open, regular and incognito.
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Ensure that the regular browser is the foreground browser.
   ui_test_utils::WaitForBrowserSetLastActive(regular);
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_EQ(regular, GetLastActiveBrowserWindowInterfaceWithAnyProfile());
 
-  EXPECT_EQ(1, regular->tab_strip_model()->count());
+  EXPECT_EQ(1, regular->GetTabStripModel()->count());
   EXPECT_TRUE(content::WaitForLoadStop(
-      regular->tab_strip_model()->GetActiveWebContents()));
+      regular->GetTabStripModel()->GetActiveWebContents()));
   EXPECT_EQ(options_url, GetActiveUrl(regular));
 }
 
@@ -526,7 +551,6 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, RecordNavigationScheme) {
       {kHttpUrl, 0}, {kHttpsUrl, 0}, {kChromeUrl, 1},
       {kFileUrl, 2}, {kOtherUrl, 4},
   };
-  std::string error;
   GURL url;
 
   const Extension* extension =
@@ -578,6 +602,92 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, GetGroupById) {
   EXPECT_EQ(visual_data.title(), u"Test");
   EXPECT_EQ(visual_data.color(), tab_groups::TabGroupColorId::kCyan);
   EXPECT_TRUE(error.empty());
+}
+
+IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, GetSplitById) {
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  ASSERT_EQ(1, tab_strip_model->count());
+  ASSERT_TRUE(NavigateToURLInNewTab(GURL("about:blank")));
+  ASSERT_EQ(2, tab_strip_model->count());
+
+  std::optional<split_tabs::SplitTabId> split_id =
+      tab_strip_model->AddToNewSplit(
+          {0, 1}, split_tabs::SplitTabVisualData(),
+          split_tabs::SplitTabCreatedSource::kExtensionsApi);
+  ASSERT_TRUE(split_id.has_value());
+
+  int raw_split_id = ExtensionTabUtil::GetSplitId(*split_id);
+
+  WindowController* window = nullptr;
+  split_tabs::SplitTabId found_id = split_tabs::SplitTabId::CreateEmpty();
+  std::string error;
+  bool found = ExtensionTabUtil::GetSplitById(raw_split_id, profile(),
+                                              /*include_incognito=*/true,
+                                              &window, &found_id, &error);
+
+  EXPECT_TRUE(found);
+  EXPECT_TRUE(window);
+  EXPECT_EQ(*split_id, found_id);
+  EXPECT_TRUE(error.empty());
+}
+
+IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest, GetSplitById_Error) {
+  WindowController* window = nullptr;
+  split_tabs::SplitTabId found_id = split_tabs::SplitTabId::CreateEmpty();
+  std::string error;
+  bool found_invalid_id = ExtensionTabUtil::GetSplitById(
+      api::tabs::SPLIT_VIEW_ID_NONE, profile(),
+      /*include_incognito=*/true, &window, &found_id, &error);
+
+  EXPECT_FALSE(found_invalid_id);
+  EXPECT_EQ(error, "Invalid split view id: -1.");
+
+  bool found_nonexistent_id = ExtensionTabUtil::GetSplitById(
+      100, profile(),
+      /*include_incognito=*/true, &window, &found_id, &error);
+  EXPECT_FALSE(found_nonexistent_id);
+  EXPECT_EQ(error, "No split view with id: 100.");
+
+  bool found_with_invalid_browser_context = ExtensionTabUtil::GetSplitById(
+      100, /*browser_context=*/nullptr,
+      /*include_incognito=*/true, &window, &found_id, &error);
+  EXPECT_FALSE(found_with_invalid_browser_context);
+}
+
+IN_PROC_BROWSER_TEST_F(ExtensionTabUtilBrowserTest,
+                       GetSplitById_WindowIterationContinues) {
+  // 1. Create an incognito browser and add a split tab in it.
+  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
+  TabStripModel* incognito_tab_strip = incognito_browser->GetTabStripModel();
+  ASSERT_EQ(1, incognito_tab_strip->count());
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      incognito_browser, GURL("about:blank"),
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  ASSERT_EQ(2, incognito_tab_strip->count());
+
+  std::optional<split_tabs::SplitTabId> incognito_split_id =
+      incognito_tab_strip->AddToNewSplit(
+          {0, 1}, split_tabs::SplitTabVisualData(),
+          split_tabs::SplitTabCreatedSource::kExtensionsApi);
+  ASSERT_TRUE(incognito_split_id.has_value());
+  int raw_incognito_split_id =
+      ExtensionTabUtil::GetSplitId(*incognito_split_id);
+
+  // 2. Create a browser window whose deletion is scheduled.
+  BrowserWindowInterface* closing_browser = CreateBrowser(profile());
+  closing_browser->GetTabStripModel()->CloseAllTabs();
+  UnloadController::From(closing_browser)->OnWindowClosing();
+  ASSERT_TRUE(closing_browser->IsDeleteScheduled());
+
+  WindowController* window = nullptr;
+  split_tabs::SplitTabId found_id = split_tabs::SplitTabId::CreateEmpty();
+  std::string error;
+  bool found = ExtensionTabUtil::GetSplitById(raw_incognito_split_id, profile(),
+                                              /*include_incognito=*/false,
+                                              &window, &found_id, &error);
+  EXPECT_FALSE(found);
+  EXPECT_FALSE(error.empty());
 }
 
 class SharedTabGroupExtensionsTabUtilTest : public ExtensionTabUtilBrowserTest {

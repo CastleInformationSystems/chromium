@@ -15,7 +15,7 @@ if (is_mac) {
   import("//third_party/icu/config.gni")
 }
 
-source_set("constants") {
+static_library("constants") {
   sources = [
     "it2me_constants.cc",
     "it2me_constants.h",
@@ -23,7 +23,7 @@ source_set("constants") {
   deps = [ "//remoting/host/native_messaging" ]
 }
 
-source_set("helpers") {
+static_library("helpers") {
   sources = [
     "it2me_helpers.cc",
     "it2me_helpers.h",
@@ -35,7 +35,7 @@ source_set("helpers") {
   ]
 }
 
-source_set("common") {
+static_library("common") {
   sources = [
     "it2me_confirmation_dialog.h",
     "it2me_confirmation_dialog_proxy.cc",
@@ -72,14 +72,13 @@ source_set("common") {
     sources += [ "it2me_confirmation_dialog_win.cc" ]
   }
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//remoting/build/config:version",
-  ]
+  configs += [ "//remoting/build/config:version" ]
 
   public_deps = [
     ":constants",
     ":helpers",
+    "//remoting/protocol",
+    "//remoting/signaling",
   ]
 
   deps += [
@@ -93,12 +92,11 @@ source_set("common") {
     "//remoting/base",
     "//remoting/base:authorization",
     "//remoting/host:common",
+    "//remoting/host:elevated_native_messaging_host",
     "//remoting/host/base",
     "//remoting/host/native_messaging",
     "//remoting/proto/ftl/v1:ftl_messages",
-    "//remoting/protocol",
     "//remoting/resources",
-    "//remoting/signaling",
     "//services/network/public/cpp",
   ]
 
@@ -110,8 +108,8 @@ source_set("common") {
 
       # GTK pulls pangoft2, which requires HarfBuzz symbols. When linking
       # our own HarfBuzz avoid mixing symbols from system HarfBuzz and
-      # our own through the indirect dependency to harfbuzz-ng here.
-      "//third_party/harfbuzz-ng",
+      # our own through the indirect dependency to harfbuzz here.
+      "//third_party/harfbuzz",
     ]
   }
   if (is_chromeos) {
@@ -128,10 +126,7 @@ source_set("common") {
     deps += [ "//ui/base" ]
   }
   if (is_win) {
-    deps += [
-      "//remoting/host/win",
-      "//remoting/host/win:elevated_native_messaging_host",
-    ]
+    deps += [ "//remoting/host/win" ]
   }
 }
 
@@ -172,7 +167,6 @@ if (!is_chromeos && enable_remoting_host) {
 
   source_set("main") {
     configs += [
-      "//build/config/compiler:wexit_time_destructors",
       "//remoting/build/config:host_implementation",
       "//remoting/build/config:version",
     ]
@@ -198,7 +192,7 @@ if (!is_chromeos && enable_remoting_host) {
       defines = [ "REMOTING_USE_X11" ]
       deps += [
         "//build/config/linux/gtk",
-        "//ui/events/platform/x11",
+        "//remoting/host/linux:x11",
         "//ui/gtk:gtk_config",
       ]
     }
@@ -210,8 +204,6 @@ if (!is_chromeos && enable_remoting_host) {
 
   if (is_win) {
     executable("remote_assistance_host") {
-      configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
       deps = [
         ":main_headers",
         "//remoting/host/win:dpi_aware_exe_manifest",
@@ -235,8 +227,6 @@ if (!is_chromeos && enable_remoting_host) {
     }
 
     executable("remote_assistance_host_uiaccess") {
-      configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
       deps = [
         ":main_headers",
         "//remoting/host/win:remoting_core",
@@ -311,10 +301,7 @@ if (!is_chromeos && enable_remoting_host) {
           "MACOSX_DEPLOYMENT_TARGET=10.15",
         ]
       }
-      configs += [
-        "//build/config/compiler:wexit_time_destructors",
-        "//remoting/build/config:version",
-      ]
+      configs += [ "//remoting/build/config:version" ]
 
       sources = [ "it2me_native_messaging_host_entry_point.cc" ]
 
@@ -335,6 +322,9 @@ if (!is_chromeos && enable_remoting_host) {
           "//remoting/host:remoting_infoplist_strings",
           "//remoting/resources:copy_locales",
         ]
+        if (!is_official_build) {
+          deps += [ "//remoting/host/mac:remoting_core_bundle_data" ]
+        }
         if (icu_use_data_file) {
           deps += [ ":remote_assistance_host_resources" ]
         }

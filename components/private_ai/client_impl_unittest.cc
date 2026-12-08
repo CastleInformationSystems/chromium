@@ -15,9 +15,10 @@
 #include "base/time/time.h"
 #include "components/private_ai/common/private_ai_logger.h"
 #include "components/private_ai/connection.h"
-#include "components/private_ai/error_code.h"
 #include "components/private_ai/proto/private_ai.pb.h"
+#include "components/private_ai/status_code.h"
 #include "components/private_ai/testing/fake_connection.h"
+#include "net/base/url_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -31,11 +32,29 @@ class FakeConnectionFactory : public ConnectionFactory {
   ~FakeConnectionFactory() override = default;
 
   std::unique_ptr<Connection> Create(
-      base::OnceCallback<void(ErrorCode)> on_disconnect) override {
+      proto::FeatureName feature_name,
+      base::RepeatingCallback<void(StatusCode)> on_disconnect) override {
+    total_connections_created_++;
     auto connection = std::make_unique<FakeConnection>(
-        std::move(on_disconnect), std::move(on_destruction_));
+        std::move(on_disconnect),
+        base::BindOnce(&FakeConnectionFactory::on_destruction,
+                       base::Unretained(this), std::move(on_destruction_),
+                       total_connections_created_));
     last_connection_ = connection.get();
     return connection;
+  }
+
+  void on_destruction(base::OnceClosure callback, int connection_number) {
+    // If `on_destruction()` was called from the last connection that was
+    // created, `last_connection_` must be reset to avoid a dangling pointer
+    // error.
+    if (connection_number == total_connections_created_) {
+      CHECK(last_connection_);
+      last_connection_ = nullptr;
+    }
+    if (callback) {
+      std::move(callback).Run();
+    }
   }
 
   FakeConnection* last_connection() {
@@ -47,25 +66,15 @@ class FakeConnectionFactory : public ConnectionFactory {
     on_destruction_ = std::move(on_destruction);
   }
 
-  void SimulateDisconnectAndDestroyConnection() {
-    CHECK(last_connection_);
-
-    // Use a raw pointer to avoid dangling pointer checks.
-    // We must reset `last_connection_` before calling `SimulateDisconnect()`
-    // because it will trigger the destruction of the FakeConnection.
-    FakeConnection* fake_connection = last_connection_;
-    last_connection_ = nullptr;
-    fake_connection->SimulateDisconnect();
-  }
-
  private:
+  int total_connections_created_ = 0;
   raw_ptr<FakeConnection> last_connection_;
   base::OnceClosure on_destruction_;
 };
 
 void ResolvePendingRequest(
     FakeConnection* connection,
-    base::expected<proto::PrivateAiResponse, ErrorCode> result) {
+    base::expected<proto::PrivateAiResponse, StatusCode> result) {
   CHECK(connection);
   CHECK(!connection->pending_requests().empty());
   auto pending_request = std::move(connection->pending_requests().front());
@@ -80,8 +89,7 @@ class ClientImplTest : public ::testing::Test {
   ClientImplTest() {
     auto factory = std::make_unique<FakeConnectionFactory>();
     factory_ = factory.get();
-    logger_ = std::make_unique<PrivateAiLogger>();
-    client_ = std::make_unique<ClientImpl>(std::move(factory), logger_.get());
+    client_ = std::make_unique<ClientImpl>(std::move(factory), &logger_);
   }
 
   ~ClientImplTest() override = default;
@@ -90,7 +98,7 @@ class ClientImplTest : public ::testing::Test {
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
 
-  std::unique_ptr<PrivateAiLogger> logger_;
+  PrivateAiLogger logger_;
   std::unique_ptr<Client> client_;
   raw_ptr<FakeConnectionFactory> factory_;
 };
@@ -110,7 +118,7 @@ TEST_F(ClientImplTest, SendTextRequestSuccess) {
     part->set_text(kExpectedResponseText);
   }
 
-  base::test::TestFuture<base::expected<std::string, ErrorCode>> future;
+  base::test::TestFuture<base::expected<std::string, StatusCode>> future;
   client_->SendTextRequest(proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
                            "some text", future.GetCallback(), /*options=*/{});
 
@@ -127,7 +135,7 @@ TEST_F(ClientImplTest, SendPaicRequestSuccess) {
   proto::PrivateAiResponse private_ai_response;
   private_ai_response.mutable_paic_response();
 
-  base::test::TestFuture<base::expected<proto::PaicMessage, ErrorCode>> future;
+  base::test::TestFuture<base::expected<proto::PaicMessage, StatusCode>> future;
   client_->SendPaicRequest(proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
                            proto::PaicMessage(), future.GetCallback(),
                            /*options=*/{});
@@ -141,18 +149,18 @@ TEST_F(ClientImplTest, SendPaicRequestSuccess) {
 
 // Test that the connection is recreated after a disconnect.
 TEST_F(ClientImplTest, ConnectionRecreation) {
-  base::test::TestFuture<base::expected<std::string, ErrorCode>> future;
+  base::test::TestFuture<base::expected<std::string, StatusCode>> future;
   client_->SendTextRequest(proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
                            "some text", future.GetCallback(), /*options=*/{});
 
   // Simulate disconnect.
   auto* first_connection = factory_->last_connection();
   ASSERT_TRUE(first_connection);
-  factory_->SimulateDisconnectAndDestroyConnection();
+  first_connection->SimulateDisconnect();
 
   const auto& result = future.Get();
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error(), ErrorCode::kNetworkError);
+  EXPECT_EQ(result.error(), StatusCode::kNetworkError);
 
   // A subsequent request should succeed on the new connection.
   const std::string kExpectedResponseText = "response text";
@@ -163,7 +171,7 @@ TEST_F(ClientImplTest, ConnectionRecreation) {
       ->add_parts()
       ->set_text(kExpectedResponseText);
 
-  base::test::TestFuture<base::expected<std::string, ErrorCode>> second_future;
+  base::test::TestFuture<base::expected<std::string, StatusCode>> second_future;
   client_->SendTextRequest(proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
                            "some other text", second_future.GetCallback(),
                            /*options=*/{});
@@ -180,17 +188,17 @@ TEST_F(ClientImplTest, ConnectionRecreation) {
 
 // Test that a request times out correctly.
 TEST_F(ClientImplTest, SendTextRequestTimeout) {
-  base::test::TestFuture<base::expected<std::string, ErrorCode>> future;
+  base::test::TestFuture<base::expected<std::string, StatusCode>> future;
   client_->SendTextRequest(proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
                            "some text", future.GetCallback(),
                            /*options=*/{.timeout = base::Seconds(10)});
 
   ResolvePendingRequest(factory_->last_connection(),
-                        base::unexpected(ErrorCode::kTimeout));
+                        base::unexpected(StatusCode::kTimeout));
 
   const auto& result = future.Get();
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error(), ErrorCode::kTimeout);
+  EXPECT_EQ(result.error(), StatusCode::kTimeout);
 }
 
 // Test that an empty response from the server is handled correctly.
@@ -198,7 +206,7 @@ TEST_F(ClientImplTest, SendTextRequestEmptyResponse) {
   proto::PrivateAiResponse private_ai_response;
   private_ai_response.mutable_generate_content_response();
 
-  base::test::TestFuture<base::expected<std::string, ErrorCode>> future;
+  base::test::TestFuture<base::expected<std::string, StatusCode>> future;
   client_->SendTextRequest(proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
                            "some text", future.GetCallback(), /*options=*/{});
 
@@ -207,13 +215,13 @@ TEST_F(ClientImplTest, SendTextRequestEmptyResponse) {
 
   const auto& result = future.Get();
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error(), ErrorCode::kNoContent);
+  EXPECT_EQ(result.error(), StatusCode::kNoContent);
 }
 
 // Test that a malformed response from the server is handled correctly.
 TEST_F(ClientImplTest, SendGenerateContentRequestMalformedResponse) {
   base::test::TestFuture<
-      base::expected<proto::GenerateContentResponse, ErrorCode>>
+      base::expected<proto::GenerateContentResponse, StatusCode>>
       future;
   client_->SendGenerateContentRequest(
       proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
@@ -225,7 +233,7 @@ TEST_F(ClientImplTest, SendGenerateContentRequestMalformedResponse) {
 
   const auto& result = future.Get();
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error(), ErrorCode::kNoResponse);
+  EXPECT_EQ(result.error(), StatusCode::kNoResponse);
 }
 
 // Test that the connection is destroyed asynchronously after a disconnect.
@@ -233,21 +241,40 @@ TEST_F(ClientImplTest, AsyncDisconnect) {
   base::test::TestFuture<void> destroyed_future;
   factory_->set_on_destruction(destroyed_future.GetCallback());
 
-  base::test::TestFuture<base::expected<std::string, ErrorCode>> future;
+  base::test::TestFuture<base::expected<std::string, StatusCode>> future;
   client_->SendTextRequest(proto::FeatureName::FEATURE_NAME_UNSPECIFIED,
                            "some text", future.GetCallback(), /*options=*/{});
 
+  // Simulate disconnect.
   auto* connection = factory_->last_connection();
   ASSERT_TRUE(connection);
-
-  // Simulate disconnect.
-  factory_->SimulateDisconnectAndDestroyConnection();
+  connection->SimulateDisconnect();
 
   // The connection should not be destroyed immediately.
   EXPECT_FALSE(destroyed_future.IsReady());
 
   // Running pending tasks should destroy the connection.
   EXPECT_TRUE(destroyed_future.Wait());
+}
+
+TEST(ClientTest, FormatUrl) {
+  std::string api_key;
+
+  GURL url1 = Client::FormatUrl("example.com", "test-key");
+  EXPECT_TRUE(net::GetValueForKeyInQuery(url1, "key", &api_key));
+  EXPECT_EQ(api_key, "test-key");
+
+  GURL url2 = Client::FormatUrl("wss://example.com", "test-key");
+  EXPECT_TRUE(net::GetValueForKeyInQuery(url2, "key", &api_key));
+  EXPECT_EQ(api_key, "test-key");
+
+  GURL url3 = Client::FormatUrl("example.com?foo=bar", "test-key");
+  EXPECT_TRUE(net::GetValueForKeyInQuery(url3, "key", &api_key));
+  EXPECT_EQ(api_key, "test-key");
+
+  GURL url4 = Client::FormatUrl("wss://example.com?foo=bar", "test-key");
+  EXPECT_TRUE(net::GetValueForKeyInQuery(url4, "key", &api_key));
+  EXPECT_EQ(api_key, "test-key");
 }
 
 }  // namespace private_ai

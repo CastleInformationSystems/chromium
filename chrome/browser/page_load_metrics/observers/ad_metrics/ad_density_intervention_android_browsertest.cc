@@ -72,7 +72,7 @@ IN_PROC_BROWSER_TEST_F(
   const GURL url(embedded_test_server()->GetURL(
       "a.com", "/ads_observer/blank_with_adiframe_writer.html"));
 
-  waiter->SetMainFrameIntersectionExpectation();
+  waiter->SetMainFrameRectExpectation();
   EXPECT_TRUE(content::NavigateToURL(web_contents, url));
   waiter->Wait();
 
@@ -130,7 +130,7 @@ IN_PROC_BROWSER_TEST_F(
   const GURL url(embedded_test_server()->GetURL(
       "a.com", "/ads_observer/blank_with_adiframe_writer.html"));
 
-  waiter->SetMainFrameIntersectionExpectation();
+  waiter->SetMainFrameRectExpectation();
   EXPECT_TRUE(content::NavigateToURL(web_contents, url));
   waiter->Wait();
 
@@ -196,9 +196,10 @@ class AdDensityViolationBrowserTestWithoutEnforcement
   base::test::ScopedFeatureList feature_list_;
 };
 
+// TODO(crbug.com/494121676): Re-enable this test.
 IN_PROC_BROWSER_TEST_F(
     AdDensityViolationBrowserTestWithoutEnforcement,
-    MobilePageAdDensityByHeightAbove30_NoAdInterventionTriggered) {
+    DISABLED_MobilePageAdDensityByHeightAbove30_NoAdInterventionTriggered) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
@@ -209,7 +210,7 @@ IN_PROC_BROWSER_TEST_F(
   const GURL url(embedded_test_server()->GetURL(
       "a.com", "/ads_observer/blank_with_adiframe_writer.html"));
 
-  waiter->SetMainFrameIntersectionExpectation();
+  waiter->SetMainFrameRectExpectation();
   EXPECT_TRUE(content::NavigateToURL(web_contents, url));
   waiter->Wait();
 

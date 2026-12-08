@@ -39,7 +39,7 @@ void EnsureInstance() {
 
   // TODO(spang): Currently need to leak this object.
   OzonePlatform* pl = platform.release();
-  DCHECK_EQ(g_instance, pl);
+  CHECK_EQ(g_instance, pl, base::NotFatalUntil::M163);
 }
 
 }  // namespace
@@ -69,12 +69,13 @@ OzonePlatform::OzonePlatform() {
 OzonePlatform::~OzonePlatform() = default;
 
 // static
-void OzonePlatform::PreEarlyInitialization() {
+void OzonePlatform::PreSandboxStartup() {
   EnsureInstance();
-  if (g_instance->prearly_initialized_)
+  if (g_instance->presandboxstartup_initialized_) {
     return;
-  g_instance->prearly_initialized_ = true;
-  g_instance->PreEarlyInitialize();
+  }
+  g_instance->presandboxstartup_initialized_ = true;
+  g_instance->OnPreSandboxStartup();
 }
 
 // static
@@ -122,6 +123,11 @@ std::string OzonePlatform::GetPlatformNameForTest() {
 // static
 bool OzonePlatform::RunningOnWaylandForTest() {
   return OzonePlatform::GetPlatformNameForTest() == "wayland";
+}
+
+// static
+bool OzonePlatform::RunningOnX11ForTest() {
+  return OzonePlatform::GetPlatformNameForTest() == "x11";
 }
 
 PlatformClipboard* OzonePlatform::GetPlatformClipboard() {
@@ -178,7 +184,7 @@ OzonePlatform::GetPlatformProperties() {
 
 const OzonePlatform::PlatformRuntimeProperties&
 OzonePlatform::GetPlatformRuntimeProperties() {
-  DCHECK(initialized_ui_ || initialized_gpu_);
+  CHECK(initialized_ui_ || initialized_gpu_, base::NotFatalUntil::M163);
 
   static const PlatformRuntimeProperties properties;
   return properties;
@@ -188,7 +194,7 @@ void OzonePlatform::AddInterfaces(mojo::BinderMap* binders) {}
 
 void OzonePlatform::AfterSandboxEntry() {
   // This should not be called in single-process mode.
-  DCHECK(!single_process_);
+  CHECK(!single_process_, base::NotFatalUntil::M163);
 }
 
 std::unique_ptr<PlatformUserInputMonitor>
@@ -213,6 +219,6 @@ void OzonePlatform::SetFailInitializeUIForTest(bool fail) {
   g_fail_initialize_ui_for_test = fail;
 }
 
-void OzonePlatform::PreEarlyInitialize() {}
+void OzonePlatform::OnPreSandboxStartup() {}
 
 }  // namespace ui

@@ -10,9 +10,12 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.same;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -32,11 +35,14 @@ import org.robolectric.RuntimeEnvironment;
 import org.chromium.base.Callback;
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.actor.ActorKeyedService;
 import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
 import org.chromium.chrome.browser.actor.StoppedReason;
 import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabGroupUtils.GroupsPendingDestroy;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
@@ -44,6 +50,7 @@ import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager;
 import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager.MaybeBlockingResult;
 import org.chromium.chrome.browser.tabmodel.TabModelActionListener.DialogType;
 import org.chromium.chrome.browser.tabmodel.TabModelRemover.TabModelRemoverFlowHandler;
+import org.chromium.chrome.browser.ui.native_page.BeforeUnloadCallback;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
 import org.chromium.components.data_sharing.DataSharingService;
@@ -54,6 +61,7 @@ import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** Unit tests for {@link TabRemoverImpl}. */
@@ -68,7 +76,6 @@ public class TabRemoverImplUnitTest {
 
     @Mock private Profile mProfile;
     @Mock private ActionConfirmationManager mActionConfirmationManager;
-    @Mock private TabGroupModelFilterInternal mTabGroupModelFilter;
     @Mock private TabModelRemover mTabModelRemover;
     @Mock private Runnable mUndoRunnable;
     @Mock private TabRemover mMockTabRemover;
@@ -100,8 +107,7 @@ public class TabRemoverImplUnitTest {
         when(mProfile.isOffTheRecord()).thenReturn(false);
         mTabModel = spy(new MockTabModel(mProfile, null));
         mTabModel.setTabRemoverForTesting(mMockTabRemover);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
-        when(mTabModelRemover.getTabGroupModelFilter()).thenReturn(mTabGroupModelFilter);
+        when(mTabModelRemover.getTabModelInternal()).thenReturn(mTabModel);
         when(mTabModelRemover.getActionConfirmationManager())
                 .thenReturn(mActionConfirmationManager);
         mTabRemoverImpl = new TabRemoverImpl(mTabModelRemover);
@@ -132,7 +138,185 @@ public class TabRemoverImplUnitTest {
         // No placeholder created.
 
         handler.performAction();
-        verify(mTabClosureCallback).onResult(eq(params));
+        // same(), not eq(): nothing was spared, so this must be the caller's own object. equals()
+        // is field-wise and would also accept an identical rebuild.
+        verify(mTabClosureCallback).onResult(same(params));
+    }
+
+    @Test
+    public void testPrepareCloseTabs_BeforeUnload_Proceed() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        BeforeUnloadCallback callback =
+                (onProceed, onCancel) -> {
+                    onProceed.run();
+                    return true;
+                };
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+        verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(true));
+    }
+
+    @Test
+    public void testPrepareCloseTabs_BeforeUnload_Cancel() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        BeforeUnloadCallback callback =
+                (onProceed, onCancel) -> {
+                    onCancel.run();
+                    return true;
+                };
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+        verify(mListener)
+                .onConfirmationDialogResult(
+                        DialogType.NONE, ActionConfirmationResult.CONFIRMATION_NEGATIVE);
+        verify(mTabModelRemover, never()).doTabRemovalFlow(any(), anyBoolean());
+    }
+
+    @Test
+    public void testPrepareCloseTabs_BeforeUnload_DisallowedDialog() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        BeforeUnloadCallback callback = mock(BeforeUnloadCallback.class);
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ false, mListener, mTabClosureCallback);
+        verify(callback, never()).handleBeforeUnload(any(), any());
+        verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(false));
+    }
+
+    @Test
+    public void testPrepareCloseTabs_MultipleTabs_BeforeUnload_ProceedAll() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        BeforeUnloadCallback callback0 =
+                (onProceed, onCancel) -> {
+                    onProceed.run();
+                    return true;
+                };
+        BeforeUnloadCallback callback1 =
+                (onProceed, onCancel) -> {
+                    onProceed.run();
+                    return true;
+                };
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback0);
+        tab1.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback1);
+        TabClosureParams params = TabClosureParams.closeTabs(List.of(tab0, tab1)).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+        verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(true));
+    }
+
+    @Test
+    public void testPrepareCloseTabs_MultipleTabs_BeforeUnload_CancelSecondTab() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        BeforeUnloadCallback callback0 =
+                (onProceed, onCancel) -> {
+                    onProceed.run();
+                    return true;
+                };
+        BeforeUnloadCallback callback1 =
+                (onProceed, onCancel) -> {
+                    onCancel.run();
+                    return true;
+                };
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback0);
+        tab1.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback1);
+        TabClosureParams params = TabClosureParams.closeTabs(List.of(tab0, tab1)).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+
+        // The tab that refused is spared; the rest of the batch still closes, as one closure.
+        verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(true));
+        mHandlerCaptor.getValue().performAction();
+        ArgumentCaptor<TabClosureParams> paramsCaptor =
+                ArgumentCaptor.forClass(TabClosureParams.class);
+        verify(mTabClosureCallback).onResult(paramsCaptor.capture());
+        assertEquals(List.of(tab0), paramsCaptor.getValue().tabs);
+    }
+
+    @Test
+    public void testPrepareCloseTabs_MultipleTabs_BeforeUnload_CancelEveryTab() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        BeforeUnloadCallback cancel =
+                (onProceed, onCancel) -> {
+                    onCancel.run();
+                    return true;
+                };
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, cancel);
+        tab1.getUserDataHost().setUserData(BeforeUnloadCallback.class, cancel);
+        TabClosureParams params = TabClosureParams.closeTabs(List.of(tab0, tab1)).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+
+        // Nothing is left to close, so the closure is a cancellation.
+        verify(mListener)
+                .onConfirmationDialogResult(
+                        DialogType.NONE, ActionConfirmationResult.CONFIRMATION_NEGATIVE);
+        verify(mTabModelRemover, never()).doTabRemovalFlow(any(), anyBoolean());
+    }
+
+    @Test
+    public void testPrepareCloseTabs_AllTabs_BeforeUnload_CancelAbandonsClosure() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        mTabModel.addTab(/* id= */ 1);
+        BeforeUnloadCallback callback0 =
+                (onProceed, onCancel) -> {
+                    onCancel.run();
+                    return true;
+                };
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback0);
+        TabClosureParams params = TabClosureParams.closeAllTabs().build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+
+        // Sparing one tab of a close-all would leave a window the user asked to empty holding an
+        // arbitrary survivor, so the whole closure is abandoned instead.
+        verify(mListener)
+                .onConfirmationDialogResult(
+                        DialogType.NONE, ActionConfirmationResult.CONFIRMATION_NEGATIVE);
+        verify(mTabModelRemover, never()).doTabRemovalFlow(any(), anyBoolean());
+    }
+
+    @Test
+    public void testPrepareCloseTabs_MultipleTabs_BeforeUnload_CallbackReturnsFalse() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        BeforeUnloadCallback callback0 = (onProceed, onCancel) -> false;
+        tab0.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback0);
+        TabClosureParams params = TabClosureParams.closeTabs(List.of(tab0, tab1)).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+        verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(true));
+    }
+
+    // No mechanism is registered, so the walk iterates rather than recursing. This covers the
+    // unprompted bulk path only; the nesting that recursion would cause needs a mechanism that
+    // answers synchronously, which the walk's own asserts reject.
+    @Test
+    public void testPrepareCloseTabs_BulkTabs_NoPromptWalksEveryTab() {
+        List<Tab> tabs = new ArrayList<>();
+        for (int i = 0; i < 150; i++) {
+            tabs.add(mTabModel.addTab(i));
+        }
+        TabClosureParams params = TabClosureParams.closeTabs(tabs).build();
+
+        mTabRemoverImpl.prepareCloseTabs(
+                params, /* allowDialog= */ true, mListener, mTabClosureCallback);
+        verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(true));
     }
 
     @Test
@@ -169,7 +353,8 @@ public class TabRemoverImplUnitTest {
         verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(false));
         TabModelRemoverFlowHandler handler = mHandlerCaptor.getValue();
 
-        when(mActorKeyedService.getActiveTaskIdOnTab(0)).thenReturn(123);
+        when(mActorKeyedService.getActiveTasksCount()).thenReturn(1);
+        when(mActorKeyedService.getActiveTaskIdOnTab(0, true)).thenReturn(123);
 
         List<Integer> taskIds = handler.getOngoingActorTasks();
         assertEquals(1, taskIds.size());
@@ -227,11 +412,9 @@ public class TabRemoverImplUnitTest {
         int id = 0;
         Tab tab0 = mTabModel.addTab(id);
         tab0.setTabGroupId(TAB_GROUP_ID.tabGroupId);
-        when(mTabGroupModelFilter.getTabsInGroup(TAB_GROUP_ID.tabGroupId))
-                .thenReturn(List.of(tab0));
+        when(mTabModel.getTabsInGroup(TAB_GROUP_ID.tabGroupId)).thenReturn(List.of(tab0));
         TabClosureParams params =
-                TabClosureParams.forCloseTabGroup(mTabGroupModelFilter, TAB_GROUP_ID.tabGroupId)
-                        .build();
+                TabClosureParams.forCloseTabGroup(mTabModel, TAB_GROUP_ID.tabGroupId).build();
 
         mTabRemoverImpl.closeTabs(params, /* allowDialog= */ true, mListener);
         verify(mTabModelRemover).doTabRemovalFlow(mHandlerCaptor.capture(), eq(true));
@@ -515,6 +698,50 @@ public class TabRemoverImplUnitTest {
     }
 
     @Test
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUpdateTabClosureParams_Placeholder_UndoDoesNotSavePlaceholders() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).allowUndo(true).build();
+        List<Tab> placeholderTabs = List.of(tab1);
+        TabClosureParams newParams =
+                TabRemoverImpl.fixupTabClosureParams(
+                        mTabModel, params, placeholderTabs, /* preventUndo= */ false);
+
+        newParams.undoRunnable.run();
+        verify(mMockTabRemover)
+                .forceCloseTabs(
+                        argThat(
+                                (TabClosureParams placeholderCloseParams) -> {
+                                    return placeholderCloseParams.tabs.equals(placeholderTabs)
+                                            && !placeholderCloseParams.allowUndo
+                                            && !placeholderCloseParams.saveToTabRestoreService;
+                                }));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUpdateTabClosureParams_Placeholder_UndoSavesPlaceholdersWhenReworkDisabled() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).allowUndo(true).build();
+        List<Tab> placeholderTabs = List.of(tab1);
+        TabClosureParams newParams =
+                TabRemoverImpl.fixupTabClosureParams(
+                        mTabModel, params, placeholderTabs, /* preventUndo= */ false);
+
+        newParams.undoRunnable.run();
+        verify(mMockTabRemover)
+                .forceCloseTabs(
+                        argThat(
+                                (TabClosureParams placeholderCloseParams) -> {
+                                    return placeholderCloseParams.tabs.equals(placeholderTabs)
+                                            && !placeholderCloseParams.allowUndo
+                                            && placeholderCloseParams.saveToTabRestoreService;
+                                }));
+    }
+
+    @Test
     public void testUpdateTabClosureParams_NoPlaceholders_CloseTabs() {
         mTabModel.addTab(/* id= */ 0);
         Tab tab1 = mTabModel.addTab(/* id= */ 1);
@@ -577,14 +804,82 @@ public class TabRemoverImplUnitTest {
     }
 
     @Test
+    public void testUpdateTabClosureParams_Placeholder_CloseTabGroup_PreservesIsTabGroup() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        tab0.setTabGroupId(TAB_GROUP_ID.tabGroupId);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        when(mTabModel.getTabsInGroup(TAB_GROUP_ID.tabGroupId)).thenReturn(List.of(tab0));
+        TabClosureParams params =
+                TabClosureParams.forCloseTabGroup(mTabModel, TAB_GROUP_ID.tabGroupId).build();
+        assertTrue("Precondition: should be a tab group closure", params.isTabGroup);
+
+        TabClosureParams newParams =
+                TabRemoverImpl.fixupTabClosureParams(
+                        mTabModel, params, List.of(tab1), /* preventUndo= */ false);
+
+        assertTrue("isTabGroup must survive the fixup", newParams.isTabGroup);
+    }
+
+    @Test
+    public void testUpdateTabClosureParams_Placeholders_AllTabs_CarriesOverFields() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        TabClosureParams params =
+                TabClosureParams.closeAllTabs()
+                        .hideTabGroups(true)
+                        .saveToTabRestoreService(false)
+                        .tabClosingSource(TabClosingSource.GRID_TAB_SWITCHER)
+                        .build();
+
+        TabClosureParams newParams =
+                TabRemoverImpl.fixupTabClosureParams(
+                        mTabModel, params, List.of(tab1), /* preventUndo= */ false);
+
+        assertEquals("Should close only the non-placeholder tabs", List.of(tab0), newParams.tabs);
+        assertTrue("Should hide tab groups", newParams.hideTabGroups);
+        assertFalse("Should not save to tab restore service", newParams.saveToTabRestoreService);
+        assertEquals(
+                "Tab closing source should carry over",
+                TabClosingSource.GRID_TAB_SWITCHER,
+                newParams.tabClosingSource);
+    }
+
+    @Test
+    public void testUpdateTabClosureParams_Placeholder_CloseTab_ClearsUponExit() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        Tab tab1 = mTabModel.addTab(/* id= */ 1);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).uponExit(true).build();
+
+        TabClosureParams newParams =
+                TabRemoverImpl.fixupTabClosureParams(
+                        mTabModel, params, List.of(tab1), /* preventUndo= */ false);
+
+        assertFalse(
+                "Placeholder tabs remain in the model, so the closure no longer exits the app",
+                newParams.uponExit);
+    }
+
+    @Test
+    public void testUpdateTabClosureParams_NoPlaceholders_CloseTab_PreservesUponExit() {
+        Tab tab0 = mTabModel.addTab(/* id= */ 0);
+        TabClosureParams params = TabClosureParams.closeTab(tab0).uponExit(true).build();
+
+        TabClosureParams newParams =
+                TabRemoverImpl.fixupTabClosureParams(
+                        mTabModel, params, /* placeholderTabs= */ null, /* preventUndo= */ false);
+
+        assertTrue("No placeholder tabs, so the closure still exits the app", newParams.uponExit);
+    }
+
+    @Test
     public void testCloseTabs_ActorTaskDeletion() {
         // Use a real TabModelRemover to test the full flow, but mock the ActionConfirmationManager.
         TabModelRemover realRemover =
                 spy(
                         new TabModelRemover(
-                                RuntimeEnvironment.application,
+                                RuntimeEnvironment.getApplication(),
                                 mModalDialogManager,
-                                () -> mTabGroupModelFilter));
+                                () -> mTabModel));
         when(realRemover.getActionConfirmationManager()).thenReturn(mActionConfirmationManager);
         TabRemoverImpl realTabRemoverImpl = new TabRemoverImpl(realRemover);
 
@@ -592,7 +887,8 @@ public class TabRemoverImplUnitTest {
         TabClosureParams params = TabClosureParams.closeTab(tab0).build();
 
         // Setup ongoing task.
-        when(mActorKeyedService.getActiveTaskIdOnTab(0)).thenReturn(123);
+        when(mActorKeyedService.getActiveTasksCount()).thenReturn(1);
+        when(mActorKeyedService.getActiveTaskIdOnTab(0, true)).thenReturn(123);
 
         realTabRemoverImpl.closeTabs(params, /* allowDialog= */ true, mListener);
 

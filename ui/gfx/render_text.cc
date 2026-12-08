@@ -13,6 +13,7 @@
 #include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/i18n/break_iterator.h"
 #include "base/i18n/char_iterator.h"
 #include "base/i18n/rtl.h"
@@ -368,10 +369,16 @@ void SkiaTextRenderer::DrawPosText(const SkPoint* pos,
   const auto& run_buffer = builder.allocRunPos(font_, glyph_count);
 
   static_assert(sizeof(*glyphs) == sizeof(*run_buffer.glyphs), "");
-  UNSAFE_TODO(memcpy(run_buffer.glyphs, glyphs, glyph_count * sizeof(*glyphs)));
+  // SAFETY: `allocRunPos(font_, glyph_count)` allocates storage for exactly
+  // `glyph_count` glyph IDs in `run_buffer.glyphs`.
+  UNSAFE_TODO(base::span(run_buffer.glyphs, glyph_count)
+                  .copy_from(base::span(glyphs, glyph_count)));
 
-  static_assert(sizeof(*pos) == 2 * sizeof(*run_buffer.pos), "");
-  UNSAFE_TODO(memcpy(run_buffer.pos, pos, glyph_count * sizeof(*pos)));
+  static_assert(sizeof(*pos) == sizeof(*run_buffer.points()), "");
+  // SAFETY: `allocRunPos(font_, glyph_count)` allocates storage for exactly
+  // `glyph_count` `SkPoint`s in `run_buffer.pos`, exposed via `points()`.
+  UNSAFE_TODO(base::span(run_buffer.points(), glyph_count)
+                  .copy_from(base::span(pos, glyph_count)));
 
   canvas_skia_->drawTextBlob(builder.make(), 0, 0, flags_);
 }
@@ -382,11 +389,11 @@ void SkiaTextRenderer::DrawUnderline(int x,
                                      SkScalar thickness_factor) {
   SkScalar x_scalar = SkIntToScalar(x);
   const SkScalar text_size = font_.getSize();
-  SkRect r = SkRect::MakeLTRB(
-      x_scalar, y + text_size * kUnderlineOffset, x_scalar + width,
-      y + (text_size *
-           (kUnderlineOffset +
-            (thickness_factor * RenderText::kLineThicknessFactor))));
+  // Underline should have a minimum height of 1.0f.
+  const SkScalar height = std::max(
+      1.0f, text_size * thickness_factor * RenderText::kLineThicknessFactor);
+  const SkScalar top = y + text_size * kUnderlineOffset;
+  SkRect r = SkRect::MakeLTRB(x_scalar, top, x_scalar + width, top + height);
   canvas_skia_->drawRect(r, flags_);
 }
 
@@ -1671,8 +1678,9 @@ void RenderText::EnsureLayoutTextUpdated() const {
   base::i18n::UTF16CharIterator text_iter(text_);
   internal::StyleIterator styles = GetTextStyleIterator();
   bool text_truncated = false;
+  std::vector<uint32_t> grapheme_codepoints;
   while (!text_iter.end() && !text_truncated) {
-    std::vector<uint32_t> grapheme_codepoints;
+    grapheme_codepoints.clear();
     const size_t text_grapheme_start_position = text_iter.array_pos();
     // We have not added the codepoints of the current grapheme to
     // `layout_text_` yet. The rest of the loop will either add the codepoints

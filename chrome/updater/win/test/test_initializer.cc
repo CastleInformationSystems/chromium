@@ -4,6 +4,8 @@
 
 #include "chrome/updater/win/test/test_initializer.h"
 
+#include <stdint.h>
+
 #include <memory>
 #include <utility>
 

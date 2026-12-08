@@ -4,18 +4,22 @@
 
 package org.chromium.chrome.browser.media.ui;
 
-import static org.chromium.base.test.util.Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE;
+import android.app.Activity;
+import android.os.Build;
 
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.hamcrest.Matchers;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import org.chromium.base.ActivityState;
+import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
@@ -25,17 +29,23 @@ import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.init.AsyncInitializationActivity;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
+import org.chromium.chrome.browser.media.FullscreenVideoPictureInPictureController;
+import org.chromium.chrome.browser.media.FullscreenVideoPictureInPictureController.MetricsEndReason;
+import org.chromium.chrome.browser.media.FullscreenVideoPictureInPictureController.PipEntered;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.content_public.browser.NavigationHandle;
+import org.chromium.content_public.browser.ScreenOrientationDelegate;
+import org.chromium.content_public.browser.ScreenOrientationProvider;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.util.DOMUtils;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
@@ -52,10 +62,9 @@ import org.chromium.ui.test.util.DeviceRestriction;
     MediaSwitches.AUTOPLAY_NO_GESTURE_REQUIRED_POLICY
 })
 @Restriction({
-    RESTRICTION_TYPE_NON_LOW_END_DEVICE,
-    DeviceRestriction.RESTRICTION_TYPE_NON_AUTO // PiP not supported on AAOS.
+    DeviceRestriction.RESTRICTION_TYPE_NON_AUTO, // PiP not supported on AAOS.
+    DeviceFormFactor.PHONE_OR_TABLET // Fullscreen PiP deprecated on Desktop (crbug.com/521413134).
 })
-@DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481444525
 @EnableFeatures(ChromeFeatureList.FULLSCREEN_VIDEO_PICTURE_IN_PICTURE)
 public class FullscreenVideoPictureInPictureControllerTest {
     // TODO(peconn): Add a test for exit on Tab Reparenting.
@@ -63,16 +72,63 @@ public class FullscreenVideoPictureInPictureControllerTest {
     private static final String VIDEO_ID = "video";
     private static final long PIP_TIMEOUT_MS = 10000L;
 
+    /**
+     * Keeps fullscreen video from locking the orientation, which would rotate phones to landscape.
+     * If PiP is requested while that rotation is still running, Android S/T can abort the PiP
+     * transition without ever calling onPictureInPictureModeChanged(true). The Activity then keeps
+     * reporting isInPictureInPictureMode() for the rest of the batch. See crbug.com/566384602.
+     */
+    private static final ScreenOrientationDelegate NO_ORIENTATION_LOCK_DELEGATE =
+            new ScreenOrientationDelegate() {
+                @Override
+                public boolean canUnlockOrientation(Activity activity, int defaultOrientation) {
+                    return true;
+                }
+
+                @Override
+                public boolean canLockOrientation() {
+                    return false;
+                }
+            };
+
     @Rule
-    public FreshCtaTransitTestRule mActivityTestRule =
-            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
 
     private ChromeTabbedActivity mActivity;
 
     @Before
     public void setUp() {
-        mActivityTestRule.startOnTestServerUrl(TEST_PATH);
+        mActivityTestRule.startOnWebPage(mActivityTestRule.getTestServer().getURL(TEST_PATH));
         mActivity = mActivityTestRule.getActivity();
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        ScreenOrientationProvider.getInstance()
+                                .setOrientationDelegate(NO_ORIENTATION_LOCK_DELEGATE));
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> ScreenOrientationProvider.getInstance().setOrientationDelegate(null));
+        if (mActivity != null) {
+            boolean wasInPip =
+                    ThreadUtils.runOnUiThreadBlocking(
+                            () ->
+                                    mActivity.isInPictureInPictureMode()
+                                            || mActivity.getLastPictureInPictureModeForTesting());
+            if (wasInPip) {
+                ThreadUtils.runOnUiThreadBlocking(
+                        () ->
+                                mActivity.onPictureInPictureModeChanged(
+                                        false, mActivity.getResources().getConfiguration()));
+            }
+            int state = ApplicationStatus.getStateForActivity(mActivity);
+            // Restores the PAUSED/STOPPED activity or PiP window back to RESUMED state.
+            if (wasInPip || state == ActivityState.PAUSED || state == ActivityState.STOPPED) {
+                mActivityTestRule.launchMainActivityFromLauncher();
+            }
+        }
     }
 
     /** Tests that we can detect when a video is playing fullscreen, a prerequisite for PiP. */
@@ -131,7 +187,7 @@ public class FullscreenVideoPictureInPictureControllerTest {
     /** Tests that PiP is left when we navigate the main page. */
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/1211930/")
+    @DisabledTest(message = "https://crbug.com/40767862/")
     public void testExitPipOnNavigation() throws Throwable {
         testExitOn(
                 () ->
@@ -192,7 +248,7 @@ public class FullscreenVideoPictureInPictureControllerTest {
      */
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/1211930/#c10")
+    @DisabledTest(message = "https://crbug.com/40767862/#c10")
     public void testNoExitOnIframeNavigation() throws Throwable {
         // Add a TabObserver so we know when the iFrame navigation has occurred before we check that
         // we are still in PiP.
@@ -223,7 +279,7 @@ public class FullscreenVideoPictureInPictureControllerTest {
         triggerAutoPiPAndWait();
         exitPipAndFullscreenAndWait();
 
-        mActivityTestRule.resumeMainActivityFromLauncher();
+        mActivityTestRule.launchMainActivityFromLauncher();
 
         // Open a new tab and wait for it to load.
         mActivityTestRule.loadUrlInNewTab(mActivityTestRule.getTestServer().getURL(TEST_PATH));
@@ -240,6 +296,7 @@ public class FullscreenVideoPictureInPictureControllerTest {
 
         enterFullscreen(true);
         triggerAutoPiPAndWait();
+        exitPipAndFullscreenAndWait();
     }
 
     private void exitPipAndFullscreenAndWait() throws Throwable {
@@ -350,7 +407,7 @@ public class FullscreenVideoPictureInPictureControllerTest {
     }
 
     /** A TabObserver that tracks whether a navigation has occurred. */
-    private static class NavigationObserver extends EmptyTabObserver {
+    private static class NavigationObserver implements TabObserver {
         private boolean mNavigationOccurred;
 
         public boolean didNavigationOccur() {
@@ -385,5 +442,36 @@ public class FullscreenVideoPictureInPictureControllerTest {
         // exited), we run it now for completion and proceed to ensure we exited Picture in Picture.
         mActivity.onPictureInPictureModeChanged(false, mActivity.getResources().getConfiguration());
         CriteriaHelper.pollUiThread(() -> !mActivity.getLastPictureInPictureModeForTesting());
+    }
+
+    @Test
+    @MediumTest
+    @DisableIf.Build(sdk_equals = Build.VERSION_CODES.S, message = "crbug.com/540400359")
+    @DisableIf.Build(sdk_equals = Build.VERSION_CODES.S_V2, message = "crbug.com/540400359")
+    public void testMetricsRecorded() throws Throwable {
+        HistogramWatcher enteredWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                FullscreenVideoPictureInPictureController.ENTERED_HISTOGRAM,
+                                PipEntered.ENTERED)
+                        .build();
+
+        enterFullscreen();
+        triggerAutoPiPAndWait();
+
+        enteredWatcher.assertExpected();
+
+        HistogramWatcher exitWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                FullscreenVideoPictureInPictureController.EXIT_REASON_HISTOGRAM,
+                                MetricsEndReason.LEFT_FULLSCREEN)
+                        .expectAnyRecord(
+                                FullscreenVideoPictureInPictureController.DURATION_HISTOGRAM)
+                        .build();
+
+        exitPipAndFullscreenAndWait();
+
+        exitWatcher.assertExpected();
     }
 }

@@ -16,13 +16,16 @@
 #include <wrl/client.h>
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 
 #include "base/containers/queue.h"
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/threading/thread_checker.h"
 #include "base/time/time.h"
+#include "media/capture/capture_export.h"
 #include "media/capture/video/video_capture_device.h"
 #include "media/capture/video/win/capability_list_win.h"
 #include "media/capture/video/win/sink_filter_win.h"
@@ -36,8 +39,8 @@ class Location;
 namespace media {
 
 // All the methods in the class can only be run on a COM initialized thread.
-class VideoCaptureDeviceWin : public VideoCaptureDevice,
-                              public SinkFilterObserver {
+class CAPTURE_EXPORT VideoCaptureDeviceWin : public VideoCaptureDevice,
+                                             public SinkFilterObserver {
  public:
   // A utility class that wraps the AM_MEDIA_TYPE type and guarantees that
   // we free the structure when exiting the scope.  DCHECKing is also done to
@@ -83,6 +86,14 @@ class VideoCaptureDeviceWin : public VideoCaptureDevice,
   VideoCaptureDeviceWin(const VideoCaptureDeviceDescriptor& device_descriptor,
                         Microsoft::WRL::ComPtr<IBaseFilter> capture_filter);
 
+  // Creates a device that uses the given graph builders instead of the system
+  // DirectShow ones in Init().
+  static std::unique_ptr<VideoCaptureDeviceWin> CreateForTesting(
+      const VideoCaptureDeviceDescriptor& device_descriptor,
+      Microsoft::WRL::ComPtr<IBaseFilter> capture_filter,
+      Microsoft::WRL::ComPtr<IGraphBuilder> graph_builder,
+      Microsoft::WRL::ComPtr<ICaptureGraphBuilder2> capture_graph_builder);
+
   VideoCaptureDeviceWin(const VideoCaptureDeviceWin&) = delete;
   VideoCaptureDeviceWin& operator=(const VideoCaptureDeviceWin&) = delete;
 
@@ -96,6 +107,7 @@ class VideoCaptureDeviceWin : public VideoCaptureDevice,
       const VideoCaptureParams& params,
       std::unique_ptr<VideoCaptureDevice::Client> client) override;
   void StopAndDeAllocate() override;
+  void InvalidateBuffers() override;
   void TakePhoto(TakePhotoCallback callback) override;
   void GetPhotoState(GetPhotoStateCallback callback) override;
   void SetPhotoOptions(mojom::PhotoSettingsPtr settings,
@@ -109,14 +121,19 @@ class VideoCaptureDeviceWin : public VideoCaptureDevice,
                  // User needs to recover by destroying the object.
   };
 
+  VideoCaptureDeviceWin(
+      const VideoCaptureDeviceDescriptor& device_descriptor,
+      Microsoft::WRL::ComPtr<IBaseFilter> capture_filter,
+      Microsoft::WRL::ComPtr<IGraphBuilder> graph_builder,
+      Microsoft::WRL::ComPtr<ICaptureGraphBuilder2> capture_graph_builder);
+
   static bool GetCameraAndVideoControls(
       Microsoft::WRL::ComPtr<IBaseFilter> capture_filter,
       ICameraControl** camera_control,
       IVideoProcAmp** video_control);
 
   // Implements SinkFilterObserver.
-  void FrameReceived(const uint8_t* buffer,
-                     int length,
+  void FrameReceived(base::span<const uint8_t> buffer,
                      const VideoCaptureFormat& format,
                      base::TimeDelta timestamp,
                      bool flip_y) override;
@@ -130,27 +147,20 @@ class VideoCaptureDeviceWin : public VideoCaptureDevice,
                      HRESULT hr);
 
   const VideoCaptureDeviceDescriptor device_descriptor_;
-  InternalState state_;
-  std::unique_ptr<VideoCaptureDevice::Client> client_;
 
-  Microsoft::WRL::ComPtr<IBaseFilter> capture_filter_;
+  // Used to guard between race checking capture state between the thread used
+  // in |thread_checker_| and a thread used in
+  // |SinkFilterObserver::SinkFilterObserver| callbacks.
+  base::Lock lock_;
 
-  Microsoft::WRL::ComPtr<IGraphBuilder> graph_builder_;
-  Microsoft::WRL::ComPtr<ICaptureGraphBuilder2> capture_graph_builder_;
-
-  Microsoft::WRL::ComPtr<IMediaControl> media_control_;
-  Microsoft::WRL::ComPtr<IPin> input_sink_pin_;
-  Microsoft::WRL::ComPtr<IPin> output_capture_pin_;
-
-  scoped_refptr<SinkFilter> sink_filter_;
+  InternalState state_ GUARDED_BY(lock_);
+  std::unique_ptr<VideoCaptureDevice::Client> client_ GUARDED_BY(lock_);
 
   // Map of all capabilities this device support.
   CapabilityList capabilities_;
 
   VideoCaptureFormat capture_format_;
 
-  Microsoft::WRL::ComPtr<ICameraControl> camera_control_;
-  Microsoft::WRL::ComPtr<IVideoProcAmp> video_control_;
   // These flags keep the manual/auto mode between cycles of SetPhotoOptions().
   bool white_balance_mode_manual_;
   bool exposure_mode_manual_;
@@ -158,18 +168,44 @@ class VideoCaptureDeviceWin : public VideoCaptureDevice,
 
   base::TimeTicks first_ref_time_;
 
-  base::queue<TakePhotoCallback> take_photo_callbacks_;
+  base::queue<TakePhotoCallback> take_photo_callbacks_ GUARDED_BY(lock_);
 
   base::ThreadChecker thread_checker_;
-
-  // Used to guard between race checking capture state between the thread used
-  // in |thread_checker_| and a thread used in
-  // |SinkFilterObserver::SinkFilterObserver| callbacks.
-  base::Lock lock_;
 
   bool enable_get_photo_state_;
 
   std::optional<int> camera_rotation_;
+
+  // The DirectShow objects below are declared last and in this order on
+  // purpose; members are destroyed in reverse order of declaration.
+  //
+  // Stop() and Disconnect() don't guarantee that an upstream filter has stopped
+  // delivering samples: some filters return from Stop() without joining their
+  // streaming thread, and only join it when their last COM reference is
+  // released. Until then that thread may call into |input_sink_pin_| and,
+  // through it, into |this|. Therefore:
+  // - |capture_filter_| must be destroyed after everything else that refers to
+  //   the capture filter, so that its destruction releases the last reference
+  //   and joins the thread.
+  // - |sink_filter_| and |input_sink_pin_| must be destroyed after
+  //   |capture_filter_|, so the thread never calls into a freed pin.
+  // - The graph members must be destroyed after |capture_filter_|, because the
+  //   graph owns any intermediate filters it inserted between the capture
+  //   filter and the sink (e.g. an AVI decompressor for HDYC), which the thread
+  //   may also call into.
+  // - All of them must be declared after the other members, so that |this| is
+  //   still intact if the thread calls FrameReceived() or FrameDropped().
+  const scoped_refptr<SinkFilter> sink_filter_;
+  const Microsoft::WRL::ComPtr<IPin> input_sink_pin_;
+
+  Microsoft::WRL::ComPtr<IGraphBuilder> graph_builder_;
+  Microsoft::WRL::ComPtr<ICaptureGraphBuilder2> capture_graph_builder_;
+  Microsoft::WRL::ComPtr<IMediaControl> media_control_;
+
+  const Microsoft::WRL::ComPtr<IBaseFilter> capture_filter_;
+  Microsoft::WRL::ComPtr<IPin> output_capture_pin_;
+  Microsoft::WRL::ComPtr<ICameraControl> camera_control_;
+  Microsoft::WRL::ComPtr<IVideoProcAmp> video_control_;
 };
 
 }  // namespace media

@@ -17,13 +17,14 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
 #include "build/build_config.h"
 #include "components/download/public/common/download_url_parameters.h"
 #include "components/input/native_web_keyboard_event.h"
-#include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/media/audio_stream_monitor.h"
 #include "content/browser/media/media_web_contents_observer.h"
 #include "content/browser/renderer_host/navigation_entry_impl.h"
@@ -31,25 +32,33 @@
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_frame_proxy_host.h"
 #include "content/browser/renderer_host/render_view_host_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/site_instance_impl.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/common/content_navigation_policy.h"
+#include "content/common/features.h"
 #include "content/common/frame.mojom.h"
 #include "content/public/browser/child_process_security_policy.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/global_request_id.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/navigation_details.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/renderer_preferences_util.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/ssl_host_state_delegate.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui_controller.h"
+#include "content/public/browser/webui_config.h"
+#include "content/public/browser/webui_config_map.h"
 #include "content/public/common/bindings_policy.h"
 #include "content/public/common/content_constants.h"
 #include "content/public/common/content_features.h"
+#include "content/public/common/drop_data.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/common/url_utils.h"
 #include "content/public/test/back_forward_cache_util.h"
@@ -58,10 +67,10 @@
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/scoped_web_ui_controller_factory_registration.h"
 #include "content/public/test/test_browser_context.h"
+#include "content/public/test/test_content_browser_client.h"
+#include "content/public/test/test_content_client.h"
 #include "content/public/test/test_utils.h"
 #include "content/test/navigation_simulator_impl.h"
-#include "content/test/test_content_browser_client.h"
-#include "content/test/test_content_client.h"
 #include "content/test/test_page_broadcast.h"
 #include "content/test/test_render_frame_host.h"
 #include "content/test/test_render_view_host.h"
@@ -73,24 +82,32 @@
 #include "net/test/test_data_directory.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
-#include "services/network/public/mojom/attribution.mojom.h"
 #include "services/network/test/test_network_context.h"
 #include "skia/ext/skia_utils_base.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/synthetic_web_input_event_builders.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/blink/public/common/scheme_registry.h"
 #include "third_party/blink/public/common/security/protocol_handler_security_level.h"
 #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
 #include "third_party/blink/public/mojom/image_downloader/image_downloader.mojom.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "third_party/blink/public/mojom/page/page_visibility_state.mojom.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/display/screen.h"
+#include "ui/gfx/font_render_params.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/skia_conversions.h"
+#include "ui/native_theme/native_theme.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
+#include "url/url_util.h"
 
 namespace content {
 namespace {
@@ -393,6 +410,10 @@ class TestColorProviderSource : public ui::ColorProviderSource {
   // Swaps the light and dark maps.
   void SwapMaps();
 
+  void SetColorMode(ui::ColorProviderKey::ColorMode color_mode) {
+    key_.color_mode = color_mode;
+  }
+
  private:
   ui::ColorProvider provider_;
   ui::ColorProviderKey key_;
@@ -442,6 +463,37 @@ class MockNetworkContext : public network::TestNetworkContext {
 };
 
 }  // namespace
+
+namespace {
+
+// Returns an off-the-record BrowserContext as the user BrowserContext of any
+// frame.
+class LearningTestUserContentBrowserClient : public TestContentBrowserClient {
+ public:
+  LearningTestUserContentBrowserClient() {
+    browser_context_.set_is_off_the_record(true);
+  }
+
+  // ContentBrowserClient:
+  BrowserContext* GetUserBrowserContext(WebContents& web_contents) override {
+    return &browser_context_;
+  }
+
+ private:
+  TestBrowserContext browser_context_;
+};
+
+}  // namespace
+
+// Tests that IME learning uses the off-the-record state of the user
+// BrowserContext, instead of that of the WebContents.
+TEST_F(WebContentsImplTest, ShouldDoLearningUsesUserBrowserContext) {
+  EXPECT_TRUE(contents()->ShouldDoLearning());
+
+  LearningTestUserContentBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+  EXPECT_FALSE(contents()->ShouldDoLearning());
+}
 
 TEST_F(WebContentsImplTest, SetMainFrameMimeType) {
   ASSERT_TRUE(controller().IsInitialNavigation());
@@ -886,7 +938,10 @@ TEST_F(WebContentsImplTest, NavigateFromSitelessUrl) {
   EXPECT_EQ(native_url, contents()->GetLastCommittedURL());
   EXPECT_EQ(native_url, contents()->GetVisibleURL());
   EXPECT_EQ(orig_instance, contents()->GetSiteInstance());
-  EXPECT_EQ(GURL(), contents()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL(), contents()
+                        ->GetSiteInstance()
+                        ->GetSecurityPrincipal()
+                        .GetDeprecatedSiteURL());
   EXPECT_FALSE(orig_instance->HasSite());
 
   // Navigate to new site (should keep same site instance, but might change
@@ -927,8 +982,8 @@ TEST_F(WebContentsImplTest, NavigateFromSitelessUrl) {
 
   EXPECT_EQ(orig_instance, contents()->GetSiteInstance());
   if (AreStrictSiteInstancesEnabled()) {
-    EXPECT_TRUE(
-        contents()->GetSiteInstance()->GetSiteURL().DomainIs("google.com"));
+    EXPECT_EQ("google.com",
+              contents()->GetSiteInstance()->GetSecurityPrincipal().GetHost());
   } else {
     // Verify that the empty SiteInstance gets converted into a default
     // SiteInstance because |url| does not require a dedicated process.
@@ -988,7 +1043,10 @@ TEST_F(WebContentsImplTest, NavigateFromRestoredSitelessUrl) {
   navigation->Commit();
 
   EXPECT_EQ(orig_instance, contents()->GetSiteInstance());
-  EXPECT_EQ(GURL(), contents()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL(), contents()
+                        ->GetSiteInstance()
+                        ->GetSecurityPrincipal()
+                        .GetDeprecatedSiteURL());
   EXPECT_FALSE(orig_instance->HasSite());
 
   // Navigate to a regular site and verify that the SiteInstance was kept.
@@ -1562,9 +1620,9 @@ TEST_F(WebContentsImplTest, NavigationExitsFullscreen) {
   // Toggle fullscreen mode on (as if initiated via IPC from renderer).
   EXPECT_FALSE(contents()->IsFullscreen());
   EXPECT_FALSE(fake_delegate.IsFullscreenForTabOrPending(contents()));
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
   orig_rfh->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                             base::BindOnce(&ExpectTrue));
   EXPECT_TRUE(contents()->IsFullscreen());
@@ -1598,9 +1656,9 @@ TEST_F(WebContentsImplTest, FullscreenNoExitOnIframeNavigate) {
 
   // Make the top page fullscreen.
   EXPECT_FALSE(contents()->IsFullscreen());
-  main_rfh->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_rfh->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
   main_rfh->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                             base::BindOnce(&ExpectTrue));
   EXPECT_TRUE(contents()->IsFullscreen());
@@ -1634,9 +1692,9 @@ TEST_F(WebContentsImplTest, FullscreenNoExitOnIframeSameDocumentNavigate) {
 
   // Make the top page fullscreen.
   EXPECT_FALSE(contents()->IsFullscreen());
-  main_rfh->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_rfh->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
   main_rfh->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                             base::BindOnce(&ExpectTrue));
   EXPECT_TRUE(contents()->IsFullscreen());
@@ -1664,17 +1722,22 @@ TEST_F(WebContentsImplTest,
                                                     GURL("http://a.com"));
   main_rfh = main_test_rfh();
 
-  // Create a subframe and navigate it.
-  TestRenderFrameHost* sub_rfh = main_rfh->AppendChild("subframe");
+  // Create a subframe with fullscreen Permissions Policy and navigate it.
+  TestRenderFrameHost* sub_rfh = main_rfh->AppendChildWithPolicy(
+      "subframe", {{network::mojom::PermissionsPolicyFeature::kFullscreen,
+                    /*allowed_origins=*/{},
+                    /*self_if_matches=*/std::nullopt,
+                    /*matches_all_origins=*/true,
+                    /*matches_opaque_src=*/false}});
   sub_rfh = static_cast<TestRenderFrameHost*>(
       NavigationSimulator::NavigateAndCommitFromDocument(GURL("http://b.com"),
                                                          sub_rfh));
 
   // Make the subframe fullscreen.
   EXPECT_FALSE(contents()->IsFullscreen());
-  sub_rfh->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(sub_rfh->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
   sub_rfh->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                            base::BindOnce(&ExpectTrue));
   EXPECT_TRUE(contents()->IsFullscreen());
@@ -1701,17 +1764,22 @@ TEST_F(WebContentsImplTest,
                                                     GURL("http://a.com"));
   main_rfh = main_test_rfh();
 
-  // Create a subframe and navigate it.
-  TestRenderFrameHost* sub_rfh = main_rfh->AppendChild("subframe");
+  // Create a subframe with fullscreen Permissions Policy and navigate it.
+  TestRenderFrameHost* sub_rfh = main_rfh->AppendChildWithPolicy(
+      "subframe", {{network::mojom::PermissionsPolicyFeature::kFullscreen,
+                    /*allowed_origins=*/{},
+                    /*self_if_matches=*/std::nullopt,
+                    /*matches_all_origins=*/true,
+                    /*matches_opaque_src=*/false}});
   sub_rfh = static_cast<TestRenderFrameHost*>(
       NavigationSimulator::NavigateAndCommitFromDocument(GURL("http://b.com"),
                                                          sub_rfh));
 
   // Make the subframe fullscreen.
   EXPECT_FALSE(contents()->IsFullscreen());
-  sub_rfh->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(sub_rfh->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
   sub_rfh->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                            base::BindOnce(&ExpectTrue));
   EXPECT_TRUE(contents()->IsFullscreen());
@@ -1756,9 +1824,9 @@ TEST_F(WebContentsImplTest, HistoryNavigationExitsFullscreen) {
 
   for (int i = 0; i < 2; ++i) {
     // Toggle fullscreen mode on (as if initiated via IPC from renderer).
-    main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+    EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
         blink::mojom::UserActivationUpdateType::kNotifyActivation,
-        blink::mojom::UserActivationNotificationType::kTest);
+        blink::mojom::UserActivationNotificationType::kTest));
     main_test_rfh()->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                                      base::BindOnce(&ExpectTrue));
     EXPECT_TRUE(contents()->IsFullscreen());
@@ -1792,9 +1860,9 @@ TEST_F(WebContentsImplTest, CrashExitsFullscreen) {
   // Toggle fullscreen mode on (as if initiated via IPC from renderer).
   EXPECT_FALSE(contents()->IsFullscreen());
   EXPECT_FALSE(fake_delegate.IsFullscreenForTabOrPending(contents()));
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
   main_test_rfh()->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                                    base::BindOnce(&ExpectTrue));
   EXPECT_TRUE(contents()->IsFullscreen());
@@ -1827,7 +1895,8 @@ TEST_F(WebContentsImplTest,
   // fullscreen will fail.
   main_test_rfh()->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
                                    base::BindOnce(&ExpectFalse));
-  EXPECT_TRUE(contents()->IsTransientActivationRequiredForHtmlFullscreen());
+  EXPECT_TRUE(contents()->IsTransientActivationRequiredForHtmlFullscreen(
+      main_test_rfh(), /*is_xr_overlay=*/false));
   EXPECT_FALSE(
       main_test_rfh()->frame_tree_node()->HasTransientUserActivation());
   EXPECT_FALSE(contents()->IsFullscreen());
@@ -1878,7 +1947,7 @@ TEST_F(WebContentsImplTest, PendingContentsDestroyed) {
   contents()->AddPendingContents(std::move(other_contents), GURL());
   RenderWidgetHost* widget =
       test_web_contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
-  int process_id = widget->GetProcess()->GetDeprecatedID();
+  ChildProcessId process_id = widget->GetProcess()->GetID();
   int widget_id = widget->GetRoutingID();
 
   // TODO(erikchen): Fix ownership semantics of WebContents. Nothing should be
@@ -1896,7 +1965,7 @@ TEST_F(WebContentsImplTest, PendingContentsShown) {
 
   RenderWidgetHost* widget =
       test_web_contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
-  int process_id = widget->GetProcess()->GetDeprecatedID();
+  ChildProcessId process_id = widget->GetProcess()->GetID();
   int widget_id = widget->GetRoutingID();
 
   // The first call to GetCreatedWindow pops it off the pending list.
@@ -2018,12 +2087,13 @@ TEST_F(WebContentsImplTest, UpdateWebContentsVisibility) {
       main_test_rfh()->GetRenderViewHost()->GetWidget()->GetView());
   TestWebContentsObserver observer(contents());
 
-  EXPECT_FALSE(view->is_showing());
+  // Test WebContents always start visible.
+  EXPECT_TRUE(view->is_showing());
   EXPECT_FALSE(view->is_occluded());
 
-  // WebContents must be made visible once before it can be hidden.
+  // WebContents must be made visible once before its visibility can be changed.
   contents()->UpdateWebContentsVisibility(Visibility::HIDDEN);
-  EXPECT_FALSE(view->is_showing());
+  EXPECT_TRUE(view->is_showing());
   EXPECT_FALSE(view->is_occluded());
   EXPECT_EQ(Visibility::VISIBLE, contents()->GetVisibility());
 
@@ -2061,6 +2131,25 @@ TEST_F(WebContentsImplTest, UpdateWebContentsVisibility) {
   contents()->UpdateWebContentsVisibility(Visibility::HIDDEN);
   EXPECT_FALSE(view->is_showing());
   EXPECT_EQ(Visibility::HIDDEN, contents()->GetVisibility());
+}
+
+TEST_F(WebContentsImplTest, InitiallyHiddenButPainting) {
+  WebContents::CreateParams params(browser_context());
+  params.initially_hidden_but_painting = true;
+  std::unique_ptr<TestWebContents> web_contents(
+      TestWebContents::Create(params));
+
+  EXPECT_EQ(Visibility::HIDDEN, web_contents->GetVisibility());
+  EXPECT_EQ(PageVisibilityState::kHiddenButPainting,
+            web_contents->GetPageVisibilityState());
+
+  web_contents->UpdateWebContentsVisibility(Visibility::VISIBLE);
+  EXPECT_EQ(PageVisibilityState::kVisible,
+            web_contents->GetPageVisibilityState());
+
+  web_contents->UpdateWebContentsVisibility(Visibility::HIDDEN);
+  EXPECT_EQ(PageVisibilityState::kHidden,
+            web_contents->GetPageVisibilityState());
 }
 
 TEST_F(WebContentsImplTest, VideoPictureInPictureStaysVisibleIfHidden) {
@@ -2128,6 +2217,32 @@ TEST_F(WebContentsImplTest,
   EXPECT_FALSE(view->is_showing());
 }
 
+class BlockedDocPipDelegate : public WebContentsDelegate {
+ public:
+  bool IsDocumentPictureInPictureBlockedBySystem() const override {
+    return true;
+  }
+};
+
+TEST_F(WebContentsImplTest, CreateNewWindowBlockedBySystem) {
+  BlockedDocPipDelegate delegate;
+  contents()->SetDelegate(&delegate);
+
+  mojom::CreateNewWindowParams params;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewPictureInPicture;
+
+  FrameTree* result =
+      static_cast<WebContentsImpl*>(contents())
+          ->CreateNewWindow(contents()->GetPrimaryMainFrame(), params,
+                            /*is_new_browsing_instance=*/false,
+                            /*has_user_gesture=*/false,
+                            /*session_storage_namespace=*/nullptr);
+
+  EXPECT_EQ(nullptr, result);
+
+  contents()->SetDelegate(nullptr);
+}
+
 namespace {
 
 void HideOrOccludeWithCapturerTest(WebContentsImpl* contents,
@@ -2135,9 +2250,10 @@ void HideOrOccludeWithCapturerTest(WebContentsImpl* contents,
   TestRenderWidgetHostView* view = static_cast<TestRenderWidgetHostView*>(
       contents->GetRenderWidgetHostView());
 
-  EXPECT_FALSE(view->is_showing());
+  // Test WebContents always start visible.
+  EXPECT_TRUE(view->is_showing());
 
-  // WebContents must be made visible once before it can be hidden.
+  // WebContents must be made visible once before its visibility can be changed.
   contents->UpdateWebContentsVisibility(Visibility::VISIBLE);
   EXPECT_TRUE(view->is_showing());
   EXPECT_FALSE(view->is_occluded());
@@ -2183,6 +2299,62 @@ void HideOrOccludeWithCapturerTest(WebContentsImpl* contents,
 }
 
 }  // namespace
+
+// Tests that when
+// WebUIConfig::ShouldKeepVisibleUntilFirstVisuallyNonEmptyPaint() is true, the
+// WebContents's visibility will not be OCCLUDED until the first visually
+// non-empty paint.
+class KeepVisibleWebUIConfig : public WebUIConfig {
+ public:
+  KeepVisibleWebUIConfig() : WebUIConfig("chrome", "keep-visible") {}
+  bool ShouldKeepVisibleUntilFirstVisuallyNonEmptyPaint() override {
+    return true;
+  }
+  std::unique_ptr<WebUIController> CreateWebUIController(
+      WebUI* web_ui,
+      const GURL& url) override {
+    return std::make_unique<WebUIController>(web_ui);
+  }
+};
+
+TEST_F(WebContentsImplTest, KeepVisibleUntilFirstVisuallyNonEmptyPaint) {
+  TestRenderWidgetHostView* view = static_cast<TestRenderWidgetHostView*>(
+      contents()->GetRenderWidgetHostView());
+
+  // Test WebContents always start visible.
+  EXPECT_TRUE(view->is_showing());
+
+  WebUIConfigMap::GetInstance().AddWebUIConfig(
+      std::make_unique<KeepVisibleWebUIConfig>());
+
+  const GURL kGURL("chrome://keep-visible/");
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), kGURL);
+
+  // WebContents must be made visible once before its visibility can be changed.
+  contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
+  EXPECT_TRUE(view->is_showing());
+  EXPECT_FALSE(view->is_occluded());
+
+  contents()->UpdateWebContentsVisibility(Visibility::OCCLUDED);
+  // Still showing and NOT occluded, because it hasn't painted yet.
+  EXPECT_TRUE(view->is_showing());
+  EXPECT_FALSE(view->is_occluded());
+  // The visibility of WebContents is OCCLUDED, but the actual one passed
+  // down and returned by GetVisibility is VISIBLE because of our check.
+  EXPECT_EQ(Visibility::VISIBLE, contents()->GetVisibility());
+
+  // Simulate first non-empty paint.
+  main_test_rfh()->GetPage().OnFirstVisuallyNonEmptyPaint();
+
+  // Now an occlusion update should actually occlude.
+  contents()->UpdateWebContentsVisibility(Visibility::OCCLUDED);
+  EXPECT_TRUE(view->is_showing());
+  EXPECT_TRUE(view->is_occluded());
+  EXPECT_EQ(Visibility::OCCLUDED, contents()->GetVisibility());
+
+  // Cleanup WebUIConfigMap.
+  WebUIConfigMap::GetInstance().RemoveConfig(kGURL);
+}
 
 TEST_F(WebContentsImplTest, HideWithCapturer) {
   HideOrOccludeWithCapturerTest(contents(), Visibility::HIDDEN);
@@ -3018,6 +3190,26 @@ TEST_F(WebContentsImplTest, StartingSandboxFlags) {
   EXPECT_EQ(effective_flags, expected_flags);
 }
 
+TEST_F(WebContentsImplTest, PrivilegedParams) {
+  // Unset by default: an ordinary WebContents carries no privileged
+  // declaration.
+  EXPECT_FALSE(contents()->privileged_params().has_value());
+
+  WebContents::CreateParams params(browser_context());
+  WebContents::PrivilegedParams privileged_params;
+  privileged_params.feature_id = 7;
+  privileged_params.disallow_service_worker_control = true;
+  privileged_params.disallow_shared_workers = true;
+  params.privileged_params = privileged_params;
+  std::unique_ptr<WebContentsImpl> new_contents(
+      WebContentsImpl::CreateWithOpener(params, nullptr));
+  ASSERT_TRUE(new_contents->privileged_params().has_value());
+  EXPECT_EQ(new_contents->privileged_params()->feature_id, 7);
+  EXPECT_TRUE(
+      new_contents->privileged_params()->disallow_service_worker_control);
+  EXPECT_TRUE(new_contents->privileged_params()->disallow_shared_workers);
+}
+
 TEST_F(WebContentsImplTest, DidFirstVisuallyNonEmptyPaint) {
   TestWebContentsObserver observer(contents());
 
@@ -3126,6 +3318,98 @@ TEST_F(WebContentsImplTest, RegisterProtocolHandlerDataURL) {
     contents()->RegisterProtocolHandler(main_test_rfh(), "mailto", data_handler,
                                         /*user_gesture=*/true);
   }
+
+  contents()->SetDelegate(nullptr);
+}
+
+// Test suite for registering protocol handlers with an extension scheme.
+// A dedicated fixture is needed because `scoped_registry_` must outlive the
+// test harness teardown (`RenderViewHostTestHarness::TearDown()`), ensuring the
+// scheme remains registered while `WebContents` is destroyed and pending
+// IPC/Mojo messages are drained.
+//
+// This is a bit unusual, because we're (kind of) injecting knowledge of
+// extensions into the //content layer, which is normally a code smell. However,
+// in this case, the handling code lives in web_contents_impl.cc, so it makes
+// sense to have the test be coincident with that code.
+class WebContentsImplExtensionSchemeTest : public WebContentsImplTest {
+ public:
+  WebContentsImplExtensionSchemeTest() {
+    url::AddStandardScheme("chrome-extension", url::SCHEME_WITH_HOST);
+    url::AddSecureScheme("chrome-extension");
+    blink::CommonSchemeRegistry::RegisterURLSchemeAsExtension(
+        "chrome-extension");
+  }
+
+  ~WebContentsImplExtensionSchemeTest() override {
+    blink::CommonSchemeRegistry::RemoveURLSchemeAsExtensionForTest(
+        "chrome-extension");
+  }
+
+ private:
+  url::ScopedSchemeRegistryForTests scoped_registry_;
+};
+
+// Exercises schemes with increased protocol handler security levels registering
+// cross-origin handlers.
+TEST_F(WebContentsImplExtensionSchemeTest,
+       RegisterProtocolHandlerExtensionScheme) {
+  MockWebContentsDelegate delegate(
+      blink::ProtocolHandlerSecurityLevel::kExtensionFeatures);
+  contents()->SetDelegate(&delegate);
+
+  GURL extension_url("chrome-extension://ext-id-1/page.html");
+  GURL same_extension_handler("chrome-extension://ext-id-1/handler/%s");
+  GURL other_extension_handler("chrome-extension://ext-id-2/handler/%s");
+  GURL https_handler("https://www.example.com/handler/%s");
+
+  contents()->NavigateAndCommit(extension_url);
+
+  // A same-origin extension handler is allowed.
+  EXPECT_CALL(delegate, RegisterProtocolHandler(main_test_rfh(), "mailto",
+                                                same_extension_handler, true))
+      .Times(1);
+  // An extension may register a cross-origin HTTPS handler under
+  // kExtensionFeatures.
+  EXPECT_CALL(delegate, RegisterProtocolHandler(main_test_rfh(), "mailto",
+                                                https_handler, true))
+      .Times(1);
+  // A cross-origin extension handler must be rejected.
+  EXPECT_CALL(delegate, RegisterProtocolHandler(main_test_rfh(), "mailto",
+                                                other_extension_handler, true))
+      .Times(0);
+
+  contents()->RegisterProtocolHandler(main_test_rfh(), "mailto",
+                                      same_extension_handler,
+                                      /*user_gesture=*/true);
+  contents()->RegisterProtocolHandler(main_test_rfh(), "mailto", https_handler,
+                                      /*user_gesture=*/true);
+  contents()->RegisterProtocolHandler(main_test_rfh(), "mailto",
+                                      other_extension_handler,
+                                      /*user_gesture=*/true);
+
+  contents()->SetDelegate(nullptr);
+}
+
+TEST_F(WebContentsImplTest, RegisterProtocolHandlerOpaqueOrigin) {
+  MockWebContentsDelegate delegate(
+      blink::ProtocolHandlerSecurityLevel::kUntrustedOrigins);
+  contents()->SetDelegate(&delegate);
+
+  GURL data_url("data:text/html,<html><body>hello</body></html>");
+  GURL handler_url("https://www.google.com/handler/%s");
+
+  contents()->NavigateAndCommit(data_url);
+  EXPECT_TRUE(main_test_rfh()->GetLastCommittedOrigin().opaque());
+
+  // An opaque requesting origin must not be allowed to register a protocol
+  // handler, even at elevated security levels (kUntrustedOrigins).
+  EXPECT_CALL(delegate, RegisterProtocolHandler(main_test_rfh(), "mailto",
+                                                handler_url, true))
+      .Times(0);
+
+  contents()->RegisterProtocolHandler(main_test_rfh(), "mailto", handler_url,
+                                      /*user_gesture=*/true);
 
   contents()->SetDelegate(nullptr);
 }
@@ -3360,7 +3644,8 @@ TEST_F(WebContentsImplTest, BadDownloadImageResponseFromRenderer) {
 TEST_F(WebContentsImplTest,
        GetCaptureHandleConfigBeforeSetIsCalledReturnsEmptyConfig) {
   const auto empty_config = blink::mojom::CaptureHandleConfig::New();
-  EXPECT_EQ(contents()->GetCaptureHandleConfig(), *empty_config);
+  EXPECT_EQ(contents()->GetPrimaryPage().GetCaptureHandleConfig(),
+            *empty_config);
 }
 
 TEST_F(WebContentsImplTest, SetAndGetCaptureHandleConfig) {
@@ -3368,16 +3653,16 @@ TEST_F(WebContentsImplTest, SetAndGetCaptureHandleConfig) {
   {
     auto config = blink::mojom::CaptureHandleConfig::New();
     config->capture_handle = u"Pay not attention";
-    contents()->SetCaptureHandleConfig(config->Clone());
-    EXPECT_EQ(*config, contents()->GetCaptureHandleConfig());
+    contents()->GetPrimaryPage().SetCaptureHandleConfig(config->Clone());
+    EXPECT_EQ(*config, contents()->GetPrimaryPage().GetCaptureHandleConfig());
   }
 
   // New value set - new value returned.
   {
     auto config = blink::mojom::CaptureHandleConfig::New();
     config->capture_handle = u"to the man behind the curtain.";
-    contents()->SetCaptureHandleConfig(config->Clone());
-    EXPECT_EQ(*config, contents()->GetCaptureHandleConfig());
+    contents()->GetPrimaryPage().SetCaptureHandleConfig(config->Clone());
+    EXPECT_EQ(*config, contents()->GetPrimaryPage().GetCaptureHandleConfig());
   }
 }
 
@@ -3385,14 +3670,14 @@ TEST_F(WebContentsImplTest, NoOnCaptureHandleConfigUpdateCallIfResettingEmpty) {
   const auto empty_config = blink::mojom::CaptureHandleConfig::New();
 
   // Reminder - empty in the beginning.
-  ASSERT_EQ(contents()->GetCaptureHandleConfig(),
+  ASSERT_EQ(contents()->GetPrimaryPage().GetCaptureHandleConfig(),
             *blink::mojom::CaptureHandleConfig::New());
 
   TestWebContentsObserver observer(contents());
   // Note that ExpectOnCaptureHandleConfigUpdate() is NOT called.
   // If OnCaptureHandleConfigUpdate() is called, the test will fail.
 
-  contents()->SetCaptureHandleConfig(empty_config.Clone());
+  contents()->GetPrimaryPage().SetCaptureHandleConfig(empty_config.Clone());
 }
 
 TEST_F(WebContentsImplTest,
@@ -3400,7 +3685,7 @@ TEST_F(WebContentsImplTest,
   {
     auto config = blink::mojom::CaptureHandleConfig::New();
     config->capture_handle = u"Some handle.";
-    contents()->SetCaptureHandleConfig(config.Clone());
+    contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
   }
 
   {
@@ -3408,7 +3693,7 @@ TEST_F(WebContentsImplTest,
     config->capture_handle = u"A different handle.";
     TestWebContentsObserver observer(contents());
     observer.ExpectOnCaptureHandleConfigUpdate(config.Clone());
-    contents()->SetCaptureHandleConfig(config.Clone());
+    contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
   }
 }
 
@@ -3417,7 +3702,7 @@ TEST_F(WebContentsImplTest,
   {
     auto config = blink::mojom::CaptureHandleConfig::New();
     config->capture_handle = u"The ministry of redundancy ministry.";
-    contents()->SetCaptureHandleConfig(config.Clone());
+    contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
   }
 
   {
@@ -3426,7 +3711,7 @@ TEST_F(WebContentsImplTest,
     TestWebContentsObserver observer(contents());
     // Note that ExpectOnCaptureHandleConfigUpdate() is NOT called.
     // If OnCaptureHandleConfigUpdate() is called, the test will fail.
-    contents()->SetCaptureHandleConfig(config.Clone());
+    contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
   }
 }
 
@@ -3434,12 +3719,12 @@ TEST_F(WebContentsImplTest,
        OnCaptureHandleConfigUpdateCalledWhenClearingTheConfig) {
   auto config = blink::mojom::CaptureHandleConfig::New();
   config->capture_handle = u"Some handle.";
-  contents()->SetCaptureHandleConfig(config.Clone());
+  contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
 
   auto empty_config = blink::mojom::CaptureHandleConfig::New();
   TestWebContentsObserver observer(contents());
   observer.ExpectOnCaptureHandleConfigUpdate(empty_config.Clone());
-  contents()->SetCaptureHandleConfig(empty_config.Clone());
+  contents()->GetPrimaryPage().SetCaptureHandleConfig(empty_config.Clone());
 }
 
 TEST_F(WebContentsImplTest,
@@ -3455,7 +3740,7 @@ TEST_F(WebContentsImplTest,
   // Set a capture handle.
   auto config = blink::mojom::CaptureHandleConfig::New();
   config->capture_handle = u"Some handle.";
-  contents()->SetCaptureHandleConfig(config.Clone());
+  contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
 
   // Expect that navigation to a new site will reset the capture handle config.
   const auto empty_config = blink::mojom::CaptureHandleConfig::New();
@@ -3465,10 +3750,11 @@ TEST_F(WebContentsImplTest,
   // Navigate to the second site.
   auto new_site_navigation = NavigationSimulator::CreateBrowserInitiated(
       GURL("http://www.google.com/b.html"), contents());
-  new_site_navigation->ReadyToCommit();
+  new_site_navigation->Commit();
 
   // Further proof that the config was reset.
-  EXPECT_EQ(contents()->GetCaptureHandleConfig(), *empty_config);
+  EXPECT_EQ(contents()->GetPrimaryPage().GetCaptureHandleConfig(),
+            *empty_config);
 }
 
 TEST_F(WebContentsImplTest,
@@ -3484,7 +3770,7 @@ TEST_F(WebContentsImplTest,
   // Set a capture handle.
   auto config = blink::mojom::CaptureHandleConfig::New();
   config->capture_handle = u"Some handle.";
-  contents()->SetCaptureHandleConfig(config.Clone());
+  contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
 
   // ExpectOnCaptureHandleConfigUpdate() not called - the test will fail
   // if OnCaptureHandleConfigUpdate() is called.
@@ -3496,7 +3782,7 @@ TEST_F(WebContentsImplTest,
   new_site_navigation->ReadyToCommit();
 
   // Further proof that the config was not reset.
-  EXPECT_EQ(contents()->GetCaptureHandleConfig(), *config);
+  EXPECT_EQ(contents()->GetPrimaryPage().GetCaptureHandleConfig(), *config);
 }
 
 TEST_F(WebContentsImplTest,
@@ -3516,7 +3802,7 @@ TEST_F(WebContentsImplTest,
   // Set a capture handle.
   auto config = blink::mojom::CaptureHandleConfig::New();
   config->capture_handle = u"Some handle.";
-  contents()->SetCaptureHandleConfig(config.Clone());
+  contents()->GetPrimaryPage().SetCaptureHandleConfig(config.Clone());
 
   // ExpectOnCaptureHandleConfigUpdate() not called - the test will fail
   // if OnCaptureHandleConfigUpdate() is called.
@@ -3526,7 +3812,7 @@ TEST_F(WebContentsImplTest,
       GURL("http://www.google.com/c.html"), subframe);
 
   // Further proof that the config was not reset.
-  EXPECT_EQ(contents()->GetCaptureHandleConfig(), *config);
+  EXPECT_EQ(contents()->GetPrimaryPage().GetCaptureHandleConfig(), *config);
 }
 
 class TestCanonicalUrlLocalFrame : public content::FakeLocalFrame,
@@ -3612,9 +3898,9 @@ TEST_F(WebContentsImplTest, RequestMediaAccessPermissionNoDelegate) {
               blink::mojom::MediaStreamRequestResult result,
               std::unique_ptr<MediaStreamUI> ui) {
             EXPECT_TRUE(stream_devices_set.stream_devices.empty());
-            EXPECT_EQ(
-                result,
-                blink::mojom::MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN);
+            EXPECT_EQ(result,
+                      blink::mojom::MediaStreamRequestResult::
+                          FAILED_DUE_TO_SHUTDOWN_WEB_CONTENTS_NO_DELEGATE);
             callback_run = true;
           }));
   ASSERT_TRUE(callback_run);
@@ -3623,28 +3909,23 @@ TEST_F(WebContentsImplTest, RequestMediaAccessPermissionNoDelegate) {
 TEST_F(WebContentsImplTest, IgnoreInputEvents) {
   // By default, input events should not be ignored.
   EXPECT_FALSE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_FALSE(contents()->ShouldIgnoreA11yInputEvents());
 
   std::optional<WebContents::ScopedIgnoreInputEvents> ignore_1 =
       contents()->IgnoreInputEvents(std::nullopt);
   EXPECT_TRUE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_TRUE(contents()->ShouldIgnoreA11yInputEvents());
 
   // A second request to ignore should continue to ignore events.
   WebContents::ScopedIgnoreInputEvents ignore_2 =
       contents()->IgnoreInputEvents(std::nullopt);
   EXPECT_TRUE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_TRUE(contents()->ShouldIgnoreA11yInputEvents());
 
   // Releasing one of them should not change anything.
   ignore_1.reset();
   EXPECT_TRUE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_TRUE(contents()->ShouldIgnoreA11yInputEvents());
 
   // Move construction should not allow input.
   WebContents::ScopedIgnoreInputEvents ignore_3(std::move(ignore_2));
   EXPECT_TRUE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_TRUE(contents()->ShouldIgnoreA11yInputEvents());
 
   {
     // Cannot create an empty `ScopedIgnoreInputEvents`, so get a new one and
@@ -3653,48 +3934,11 @@ TEST_F(WebContentsImplTest, IgnoreInputEvents) {
         contents()->IgnoreInputEvents(std::nullopt);
     ignore_4 = std::move(ignore_3);
     EXPECT_TRUE(contents()->ShouldIgnoreInputEvents());
-    EXPECT_TRUE(contents()->ShouldIgnoreA11yInputEvents());
     // `ignore_4` goes out of scope.
   }
 
   // Now input should be allowed.
   EXPECT_FALSE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_FALSE(contents()->ShouldIgnoreA11yInputEvents());
-}
-
-TEST_F(WebContentsImplTest, IgnoreInputEvents_IgnoreA11yInputEvents) {
-  // By default, input and a11y input events should not be ignored.
-  EXPECT_FALSE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_FALSE(contents()->ShouldIgnoreA11yInputEvents());
-
-  // Create two requests with different a11y input settings.
-  // The default 1-argument call now ignores both regular input and a11y input.
-  std::optional<WebContents::ScopedIgnoreInputEvents>
-      ignore_input_and_a11y_input = contents()->IgnoreInputEvents(std::nullopt);
-
-  // To test ignoring ONLY regular input, we must explicitly pass false.
-  std::optional<WebContents::ScopedIgnoreInputEvents> ignore_input_only =
-      contents()->IgnoreInputEvents(std::nullopt,
-                                    /*should_ignore_a11y_input=*/false);
-
-  // With both requests active, both input and a11y input should be ignored.
-  EXPECT_TRUE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_TRUE(contents()->ShouldIgnoreA11yInputEvents());
-
-  // Manually release the request that was ignoring a11y input events.
-  ignore_input_and_a11y_input.reset();
-
-  // Verify the state reverted: general input is still ignored by the first
-  // request, but a11y input events are now allowed.
-  EXPECT_TRUE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_FALSE(contents()->ShouldIgnoreA11yInputEvents());
-
-  // Manually release the ignore input only request.
-  ignore_input_only.reset();
-
-  // Verify everything is back to the default state.
-  EXPECT_FALSE(contents()->ShouldIgnoreInputEvents());
-  EXPECT_FALSE(contents()->ShouldIgnoreA11yInputEvents());
 }
 
 TEST_F(WebContentsImplTest, OnColorProviderChangedTriggersPageBroadcast) {
@@ -3703,29 +3947,257 @@ TEST_F(WebContentsImplTest, OnColorProviderChangedTriggersPageBroadcast) {
   testing::NiceMock<MockPageBroadcast> mock_page_broadcast(
       broadcast_remote.BindNewEndpointAndPassDedicatedReceiver());
   contents()->GetRenderViewHost()->BindPageBroadcast(broadcast_remote.Unbind());
-  blink::ColorProviderColorMaps color_maps =
-      contents()->GetColorProviderColorMaps();
-  mock_page_broadcast.FlushForTesting();
 
-  // Set a new source, which should broadcast a change.
-  color_maps.light_colors_map = color_provider_source.GetRendererColorMap(
-      ui::ColorProviderKey::ColorMode::kLight,
-      ui::ColorProviderKey::ForcedColors::kNone);
-  color_maps.dark_colors_map = color_provider_source.GetRendererColorMap(
-      ui::ColorProviderKey::ColorMode::kDark,
-      ui::ColorProviderKey::ForcedColors::kNone);
-  EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(color_maps));
+  blink::ColorProviderColorMaps expected_color_maps{
+      color_provider_source.GetRendererColorMap(
+          ui::ColorProviderKey::ColorMode::kLight,
+          ui::ColorProviderKey::ForcedColors::kNone),
+      color_provider_source.GetRendererColorMap(
+          ui::ColorProviderKey::ColorMode::kDark,
+          ui::ColorProviderKey::ForcedColors::kNone),
+      contents()->GetColorProviderColorMaps().forced_colors_map};
+
+  // Setting a new source should broadcast a change.
+  base::test::TestFuture<blink::ColorProviderColorMaps> setup_future;
+  EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(::testing::_))
+      .WillOnce([&](const blink::ColorProviderColorMaps& maps) {
+        setup_future.SetValue(maps);
+      });
   contents()->SetColorProviderSource(&color_provider_source);
-  mock_page_broadcast.FlushForTesting();
+  EXPECT_EQ(setup_future.Take(), expected_color_maps);
   ::testing::Mock::VerifyAndClearExpectations(&mock_page_broadcast);
 
   // Change something, then notify, which should broadcast another change. (If
   // nothing has changed, the broadcast won't occur.)
-  color_maps.light_colors_map.swap(color_maps.dark_colors_map);
-  EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(color_maps));
+  expected_color_maps.light_colors_map.swap(
+      expected_color_maps.dark_colors_map);
+  base::test::TestFuture<blink::ColorProviderColorMaps> run_future;
+  EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(::testing::_))
+      .WillOnce([&](const blink::ColorProviderColorMaps& maps) {
+        run_future.SetValue(maps);
+      });
   color_provider_source.SwapMaps();
   color_provider_source.NotifyColorProviderChanged();
+  EXPECT_EQ(run_future.Take(), expected_color_maps);
+}
+
+TEST_F(WebContentsImplTest, ColorRelatedStateChangesCoalesced) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kThemeChangeOptimization);
+
+  TestColorProviderSource color_provider_source;
+  mojo::AssociatedRemote<blink::mojom::PageBroadcast> broadcast_remote;
+  testing::NiceMock<MockPageBroadcast> mock_page_broadcast(
+      broadcast_remote.BindNewEndpointAndPassDedicatedReceiver());
+  contents()->GetRenderViewHost()->BindPageBroadcast(broadcast_remote.Unbind());
+
+  base::RunLoop setup_run_loop;
+  EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(::testing::_))
+      .WillOnce(
+          [&](const blink::ColorProviderColorMaps&) { setup_run_loop.Quit(); });
+  contents()->SetColorProviderSource(&color_provider_source);
+  setup_run_loop.Run();
   mock_page_broadcast.FlushForTesting();
+  ::testing::Mock::VerifyAndClearExpectations(&mock_page_broadcast);
+
+  blink::ColorProviderColorMaps color_maps =
+      contents()->GetColorProviderColorMaps();
+  color_maps.light_colors_map.swap(color_maps.dark_colors_map);
+
+  // Expect exactly one broadcast call despite multiple rapid notifications.
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(color_maps))
+      .WillOnce([&](const blink::ColorProviderColorMaps&) { run_loop.Quit(); });
+
+  color_provider_source.SwapMaps();
+  // Fire multiple notifications in the same task cycle.
+  color_provider_source.NotifyColorProviderChanged();
+  contents()->OnNativeThemeUpdated(ui::NativeTheme::GetInstanceForWeb());
+  color_provider_source.NotifyColorProviderChanged();
+
+  // Run the event loop until the single coalesced scheduled update executes.
+  run_loop.Run();
+  mock_page_broadcast.FlushForTesting();
+  ::testing::Mock::VerifyAndClearExpectations(&mock_page_broadcast);
+}
+
+namespace {
+
+class ColorSchemeTestContentBrowserClient : public TestContentBrowserClient {
+ public:
+  static blink::mojom::PreferredColorScheme GetPreferredColorScheme(
+      WebContents* web_contents) {
+    if (WebContents* outer = web_contents->GetOuterWebContents()) {
+      return outer->GetOrCreateWebPreferences().preferred_color_scheme;
+    }
+    return web_contents->GetColorMode() ==
+                   ui::ColorProviderKey::ColorMode::kDark
+               ? blink::mojom::PreferredColorScheme::kDark
+               : blink::mojom::PreferredColorScheme::kLight;
+  }
+
+  void OverrideWebPreferences(
+      WebContents* web_contents,
+      SiteInstance& main_frame_site,
+      blink::web_pref::WebPreferences* web_prefs) override {
+    web_prefs->preferred_color_scheme = GetPreferredColorScheme(web_contents);
+  }
+
+  bool WebPreferencesNeedUpdateForColorRelatedStateChanges(
+      WebContents& web_contents,
+      const SiteInstance& main_frame_site) const override {
+    return GetPreferredColorScheme(&web_contents) !=
+           web_contents.GetOrCreateWebPreferences().preferred_color_scheme;
+  }
+};
+
+}  // namespace
+
+TEST_F(WebContentsImplTest,
+       InitialColorProviderChangeUpdatesSynchronouslyThenDefers) {
+  ui::NativeTheme::SetPreferredColorSchemeOverride(
+      ui::NativeTheme::PreferredColorScheme::kLight);
+  base::ScopedClosureRunner reset_color_scheme(base::BindOnce(
+      &ui::NativeTheme::SetPreferredColorSchemeOverride, std::nullopt));
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kThemeChangeOptimization);
+
+  ColorSchemeTestContentBrowserClient browser_client;
+  ScopedContentBrowserClientSetting setting(&browser_client);
+
+  NavigationSimulator::NavigateAndCommitFromBrowser(
+      contents(), GURL("https://example.com/outer"));
+  TestRenderFrameHost* child_frame = main_test_rfh()->AppendChild("child");
+  EXPECT_EQ(contents()->GetOrCreateWebPreferences().preferred_color_scheme,
+            blink::mojom::PreferredColorScheme::kLight);
+
+  std::unique_ptr<WebContents> inner_contents =
+      WebContentsTester::CreateTestWebContents(browser_context(), nullptr);
+  WebContents* inner_contents_ptr = inner_contents.get();
+  contents()->AttachInnerWebContents(std::move(inner_contents), child_frame,
+                                     /*is_full_page=*/false);
+  EXPECT_EQ(
+      inner_contents_ptr->GetOrCreateWebPreferences().preferred_color_scheme,
+      blink::mojom::PreferredColorScheme::kLight);
+
+  // A `NativeTheme` update while `contents()` is still observing
+  // `DefaultColorProviderSource` must be deferred and must not prevent the
+  // subsequent initial `SetColorProviderSource()` attachment from updating
+  // `WebPreferences` synchronously.
+  ui::NativeTheme::SetPreferredColorSchemeOverride(
+      ui::NativeTheme::PreferredColorScheme::kDark);
+  EXPECT_EQ(contents()->GetOrCreateWebPreferences().preferred_color_scheme,
+            blink::mojom::PreferredColorScheme::kLight);
+  EXPECT_EQ(
+      inner_contents_ptr->GetOrCreateWebPreferences().preferred_color_scheme,
+      blink::mojom::PreferredColorScheme::kLight);
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return contents()->GetOrCreateWebPreferences().preferred_color_scheme ==
+               blink::mojom::PreferredColorScheme::kDark &&
+           inner_contents_ptr->GetOrCreateWebPreferences()
+                   .preferred_color_scheme ==
+               blink::mojom::PreferredColorScheme::kDark;
+  }));
+
+  // Restore the default `NativeTheme` color scheme.
+  ui::NativeTheme::SetPreferredColorSchemeOverride(
+      ui::NativeTheme::PreferredColorScheme::kLight);
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return contents()->GetOrCreateWebPreferences().preferred_color_scheme ==
+               blink::mojom::PreferredColorScheme::kLight &&
+           inner_contents_ptr->GetOrCreateWebPreferences()
+                   .preferred_color_scheme ==
+               blink::mojom::PreferredColorScheme::kLight;
+  }));
+
+  // Initial attachment to a `ColorProviderSource` must synchronously update
+  // `WebPreferences` on both the outer and attached inner `WebContents` without
+  // waiting for a posted task.
+  TestColorProviderSource color_provider_source;
+  color_provider_source.SetColorMode(ui::ColorProviderKey::ColorMode::kDark);
+  contents()->SetColorProviderSource(&color_provider_source);
+  EXPECT_EQ(contents()->GetOrCreateWebPreferences().preferred_color_scheme,
+            blink::mojom::PreferredColorScheme::kDark);
+  EXPECT_EQ(
+      inner_contents_ptr->GetOrCreateWebPreferences().preferred_color_scheme,
+      blink::mojom::PreferredColorScheme::kDark);
+
+  // Subsequent color provider notifications are deferred until the scheduled
+  // task runs.
+  color_provider_source.SetColorMode(ui::ColorProviderKey::ColorMode::kLight);
+  color_provider_source.NotifyColorProviderChanged();
+  EXPECT_EQ(contents()->GetOrCreateWebPreferences().preferred_color_scheme,
+            blink::mojom::PreferredColorScheme::kDark);
+  EXPECT_EQ(
+      inner_contents_ptr->GetOrCreateWebPreferences().preferred_color_scheme,
+      blink::mojom::PreferredColorScheme::kDark);
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return contents()->GetOrCreateWebPreferences().preferred_color_scheme ==
+               blink::mojom::PreferredColorScheme::kLight &&
+           inner_contents_ptr->GetOrCreateWebPreferences()
+                   .preferred_color_scheme ==
+               blink::mojom::PreferredColorScheme::kLight;
+  }));
+}
+
+// Regression test: a re-entrant OnColorProviderChanged() during teardown must
+// not re-attach to the default source and recurse into
+// HandleColorRelatedStateChanges(), which would dereference the partially-freed
+// primary frame tree (use after free).
+TEST_F(WebContentsImplTest, OnColorProviderChangedNoOpDuringDestruction) {
+  mojo::AssociatedRemote<blink::mojom::PageBroadcast> broadcast_remote;
+  testing::NiceMock<MockPageBroadcast> mock_page_broadcast(
+      broadcast_remote.BindNewEndpointAndPassDedicatedReceiver());
+  contents()->GetRenderViewHost()->BindPageBroadcast(broadcast_remote.Unbind());
+
+  {
+    TestColorProviderSource color_provider_source;
+    contents()->SetColorProviderSource(&color_provider_source);
+    mock_page_broadcast.FlushForTesting();
+    ::testing::Mock::VerifyAndClearExpectations(&mock_page_broadcast);
+
+    contents()->is_being_destroyed_ = true;
+
+    // Letting `color_provider_source` go out of scope fires
+    // OnColorProviderSourceDestroying() -> Observe(nullptr) ->
+    // OnColorProviderChanged() while the source is null.
+    EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(::testing::_))
+        .Times(0);
+  }
+
+  // The guard should have short-circuited the re-attach, leaving the source
+  // null.
+  EXPECT_EQ(contents()->GetColorProviderSource(), nullptr);
+
+  // A direct call must also be a no-op while the flag is set.
+  contents()->OnColorProviderChanged();
+  mock_page_broadcast.FlushForTesting();
+  EXPECT_EQ(contents()->GetColorProviderSource(), nullptr);
+
+  // Restore the flag so ~WebContentsImpl's CHECK(!IsBeingDestroyed()) is not
+  // tripped during test teardown.
+  contents()->is_being_destroyed_ = false;
+}
+
+// Companion regression test for the other caller of
+// HandleColorRelatedStateChanges(): OnNativeThemeUpdated() must also be a no-op
+// while the WebContents is being destroyed.
+TEST_F(WebContentsImplTest, OnNativeThemeUpdatedNoOpDuringDestruction) {
+  mojo::AssociatedRemote<blink::mojom::PageBroadcast> broadcast_remote;
+  testing::NiceMock<MockPageBroadcast> mock_page_broadcast(
+      broadcast_remote.BindNewEndpointAndPassDedicatedReceiver());
+  contents()->GetRenderViewHost()->BindPageBroadcast(broadcast_remote.Unbind());
+
+  contents()->is_being_destroyed_ = true;
+
+  EXPECT_CALL(mock_page_broadcast, UpdateColorProviders(::testing::_)).Times(0);
+  contents()->OnNativeThemeUpdated(ui::NativeTheme::GetInstanceForWeb());
+  mock_page_broadcast.FlushForTesting();
+
+  contents()->is_being_destroyed_ = false;
 }
 
 TEST_F(WebContentsImplTest, InvalidNetworkHandleAsDefault) {
@@ -3841,8 +4313,6 @@ TEST_F(WebContentsImplTest, OnKeepAliveRequestCreated) {
   TestRenderFrameHost* rfh = main_test_rfh();
   network::ResourceRequest request;
   request.url = GURL("https://example.com");
-  request.attribution_reporting_eligibility =
-      network::mojom::AttributionReportingEligibility::kEmpty;
   request.keepalive = true;
   request.keepalive_token = base::UnguessableToken::Create();
 
@@ -3852,6 +4322,68 @@ TEST_F(WebContentsImplTest, OnKeepAliveRequestCreated) {
   EXPECT_EQ(request.keepalive, observer.fetch_keepalive_request().keepalive);
   EXPECT_EQ(request.keepalive_token,
             observer.fetch_keepalive_request().keepalive_token);
+}
+
+TEST_F(WebContentsImplTest, RegisterFocusSelectionBoundsChanged) {
+  TextInputManager* text_input_manager = contents()->GetTextInputManager();
+  ASSERT_TRUE(text_input_manager);
+  EXPECT_FALSE(text_input_manager->HasObserver(contents()));
+
+  int call_count = 0;
+  base::CallbackListSubscription subscription =
+      contents()->RegisterFocusSelectionBoundsChanged(
+          base::BindLambdaForTesting(
+              [&call_count](RenderWidgetHostView* view) { call_count++; }));
+
+  EXPECT_TRUE(text_input_manager->HasObserver(contents()));
+  EXPECT_EQ(0, call_count);
+
+  contents()->OnSelectionBoundsChanged(text_input_manager, nullptr);
+  EXPECT_EQ(1, call_count);
+
+  subscription = base::CallbackListSubscription();
+  EXPECT_FALSE(text_input_manager->HasObserver(contents()));
+}
+
+// The renderer-supplied selection bounding box is stored unclamped, but
+// GetTextSelectionBounds() is used to position UI, so the rect it returns must
+// lie inside the view even when the reported selection does not.
+TEST_F(WebContentsImplTest, GetTextSelectionBoundsIsClampedToView) {
+  TestRenderFrameHost* rfh = main_test_rfh();
+  auto* view = static_cast<RenderWidgetHostViewBase*>(rfh->GetView());
+  ASSERT_TRUE(view);
+  view->SetBounds(gfx::Rect(0, 0, 800, 600));
+
+  // Fetching the manager through the view is what registers the view with it.
+  TextInputManager* text_input_manager = view->GetTextInputManager();
+  ASSERT_TRUE(text_input_manager);
+  ASSERT_EQ(text_input_manager, contents()->GetTextInputManager());
+
+  ui::mojom::TextInputState state;
+  state.type = ui::TEXT_INPUT_TYPE_TEXT;
+  text_input_manager->UpdateTextInputState(view, state);
+
+  // A bounding box whose large negative y places it above the top of the view.
+  const gfx::Rect anchor_rect(8, 16, 0, 19);
+  const gfx::Rect out_of_view_bounding_box(200, -120, 40, 20);
+  text_input_manager->SelectionBoundsChanged(
+      view, anchor_rect, base::i18n::LEFT_TO_RIGHT, anchor_rect,
+      base::i18n::LEFT_TO_RIGHT, out_of_view_bounding_box,
+      /*is_anchor_first=*/true);
+
+  // The stored region keeps the unclamped extent.
+  const TextInputManager::SelectionRegion* region =
+      text_input_manager->GetSelectionRegion(view);
+  ASSERT_TRUE(region);
+  EXPECT_EQ(region->bounding_box, out_of_view_bounding_box);
+
+  // The bounds handed to callers are clamped into the view, then offset into
+  // screen coordinates.
+  const std::optional<gfx::Rect> bounds =
+      contents()->GetTextSelectionBounds(rfh);
+  ASSERT_TRUE(bounds.has_value());
+  const gfx::Vector2d offset = view->GetViewBounds().OffsetFromOrigin();
+  EXPECT_EQ(*bounds, gfx::Rect(gfx::Point(200, 0) + offset, gfx::Size(40, 20)));
 }
 
 class WebContentsImplTestKeyboardEvents
@@ -3936,7 +4468,7 @@ TEST_F(WebContentsImplTest, IsLoadingExcludingAdFrames) {
                   .root()
                   ->child_at(0)
                   ->current_frame_host();
-  child_rfh->UpdateIsAdFrame(/*is_ad_frame=*/true);
+  child_rfh->UpdateToAdFrame();
 
   // Start the navigation again for the ad frame.
   auto ad_frame_navigation =
@@ -3991,6 +4523,192 @@ TEST_F(WebContentsImplTest, SetIgnoreZoomGestures) {
   EXPECT_CALL(delegate, PreHandleGestureEvent(::testing::_, ::testing::_))
       .WillOnce(::testing::Return(false));
   EXPECT_FALSE(contents()->PreHandleGestureEvent(scroll_event));
+}
+
+namespace {
+
+// Records what observers see when a drag starts.
+class DragStartObserver : public WebContentsObserver {
+ public:
+  explicit DragStartObserver(WebContents* web_contents)
+      : WebContentsObserver(web_contents) {}
+
+  void DidStartDrag(RenderFrameHost* source_rfh,
+                    const DropData& drop_data) override {
+    ++call_count_;
+    observed_drag_id_ = drop_data.drag_id;
+    observed_rfh_token_ = source_rfh->GetGlobalFrameToken();
+  }
+
+  int call_count() const { return call_count_; }
+  const std::optional<base::UnguessableToken>& observed_drag_id() const {
+    return observed_drag_id_;
+  }
+  const GlobalRenderFrameHostToken& observed_rfh_token() const {
+    return observed_rfh_token_;
+  }
+
+ private:
+  int call_count_ = 0;
+  std::optional<base::UnguessableToken> observed_drag_id_;
+  GlobalRenderFrameHostToken observed_rfh_token_;
+};
+
+}  // namespace
+
+TEST_F(WebContentsImplTest, ObserverNotifiedOnDragStartWithDragId) {
+  DragStartObserver observer(contents());
+
+  GlobalRenderFrameHostToken source_rfh_token =
+      main_test_rfh()->GetGlobalFrameToken();
+
+  DropData drop_data;
+  contents()->OnStartDragging(&drop_data, source_rfh_token);
+
+  // Observers key drag-start state on `drag_id`, so it must already be
+  // assigned by the time the notification fires.
+  EXPECT_EQ(observer.call_count(), 1);
+  ASSERT_TRUE(drop_data.drag_id.has_value());
+  EXPECT_FALSE(drop_data.drag_id->is_empty());
+  EXPECT_TRUE(drop_data.custom_data.empty())
+      << "custom_data must remain untouched so internal drag tokens never leak "
+         "to web renderers via DataTransfer.";
+  EXPECT_EQ(observer.observed_drag_id(), drop_data.drag_id);
+  EXPECT_EQ(observer.observed_rfh_token(), source_rfh_token);
+
+  DropData second_drop_data;
+  contents()->OnStartDragging(&second_drop_data, source_rfh_token);
+  ASSERT_TRUE(second_drop_data.drag_id.has_value());
+  EXPECT_NE(*drop_data.drag_id, *second_drop_data.drag_id);
+}
+
+TEST_F(WebContentsImplTest, ObserverNotNotifiedIfInvalidSourceFrame) {
+  DragStartObserver observer(contents());
+
+  DropData drop_data;
+  contents()->OnStartDragging(&drop_data, GlobalRenderFrameHostToken());
+
+  EXPECT_EQ(observer.call_count(), 0);
+  EXPECT_FALSE(drop_data.drag_id.has_value());
+  EXPECT_TRUE(drop_data.custom_data.empty());
+}
+
+TEST_F(WebContentsImplTest, ConstrainPopupBounds) {
+  TestRenderWidgetHostView* view = static_cast<TestRenderWidgetHostView*>(
+      contents()->GetRenderWidgetHostView());
+  const int kLineOfDeath = 150;
+  view->SetBounds(gfx::Rect(50, kLineOfDeath, 800, 600));
+
+  // A popup whose top is above the line of death is clamped to the line of
+  // death.
+  gfx::Rect above_line_of_death(100, 50, 200, 100);
+  EXPECT_EQ(contents()->ConstrainPopupBounds(above_line_of_death),
+            gfx::Rect(100, kLineOfDeath, 200, 100));
+
+  // If moving the popup down to the line of death would push its bottom past
+  // the display's work area, its height is reduced to fit within the work area.
+  const gfx::Rect work_area =
+      display::Screen::Get()->GetPrimaryDisplay().work_area();
+  ASSERT_GT(work_area.bottom(), kLineOfDeath);
+  const int kTallHeight = work_area.bottom() - 50;
+  gfx::Rect tall_popup_above_line_of_death(100, 50, 200, kTallHeight);
+  EXPECT_EQ(
+      contents()->ConstrainPopupBounds(tall_popup_above_line_of_death),
+      gfx::Rect(100, kLineOfDeath, 200, work_area.bottom() - kLineOfDeath));
+
+  // A popup whose top is exactly at the line of death is unchanged.
+  gfx::Rect at_line_of_death(100, kLineOfDeath, 200, 100);
+  EXPECT_EQ(contents()->ConstrainPopupBounds(at_line_of_death),
+            at_line_of_death);
+
+  // A popup whose top is below the line of death is unchanged.
+  gfx::Rect below_line_of_death(100, 200, 200, 100);
+  EXPECT_EQ(contents()->ConstrainPopupBounds(below_line_of_death),
+            below_line_of_death);
+
+  // If the line of death moves, clamping respects the new line of death.
+  const int kNewLineOfDeath = 250;
+  view->SetBounds(gfx::Rect(50, kNewLineOfDeath, 800, 600));
+  EXPECT_EQ(contents()->ConstrainPopupBounds(above_line_of_death),
+            gfx::Rect(100, kNewLineOfDeath, 200, 100));
+
+  // When the feature is disabled, popups above the line of death are not
+  // clamped.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      blink::features::kLimitPopupWidgetHostPosition);
+  EXPECT_EQ(contents()->ConstrainPopupBounds(above_line_of_death),
+            above_line_of_death);
+}
+
+TEST_F(WebContentsImplTest, DestroyWebContentsWithFrameSinkIdOwnerView) {
+  std::unique_ptr<WebContents> web_contents = CreateTestWebContents();
+  auto* web_contents_impl = static_cast<WebContentsImpl*>(web_contents.get());
+  RenderWidgetHostImpl* rwh =
+      web_contents_impl->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  ASSERT_TRUE(rwh);
+  EXPECT_EQ(rwh->delegate(), web_contents_impl);
+
+  RenderWidgetHostViewBase* view = rwh->GetView();
+  ASSERT_TRUE(view);
+  view->SetIsFrameSinkIdOwner(true);
+
+  // Destroy WebContents. Its destructor must detach the delegate from
+  // the main frame widget so that subsequent FrameTree destruction does
+  // not dereference a dead delegate in DestroyOrDefer().
+  web_contents.reset();
+}
+
+TEST_F(WebContentsImplTest,
+       InitializesFontRendererPreferencesFromSystemSettings) {
+  blink::RendererPreferences expected_prefs;
+  UpdateFontRendererPreferencesFromSystemSettings(&expected_prefs);
+
+  const blink::RendererPreferences* actual_prefs =
+      contents()->GetMutableRendererPrefs();
+  EXPECT_EQ(actual_prefs->should_antialias_text,
+            expected_prefs.should_antialias_text);
+  EXPECT_EQ(actual_prefs->use_subpixel_positioning,
+            expected_prefs.use_subpixel_positioning);
+  EXPECT_EQ(actual_prefs->hinting, expected_prefs.hinting);
+  EXPECT_EQ(actual_prefs->use_autohinter, expected_prefs.use_autohinter);
+  EXPECT_EQ(actual_prefs->use_bitmaps, expected_prefs.use_bitmaps);
+  EXPECT_EQ(actual_prefs->subpixel_rendering,
+            expected_prefs.subpixel_rendering);
+  EXPECT_EQ(actual_prefs->text_contrast, expected_prefs.text_contrast);
+  EXPECT_EQ(actual_prefs->text_gamma, expected_prefs.text_gamma);
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  const float original_dsf = gfx::GetFontRenderParamsDeviceScaleFactor();
+  gfx::SetFontRenderParamsDeviceScaleFactor(1.25f);
+
+  blink::RendererPreferences updated_prefs;
+  UpdateFontRendererPreferencesFromSystemSettings(&updated_prefs);
+  EXPECT_TRUE(updated_prefs.use_subpixel_positioning);
+
+  // Check that we don't update the preferences when the content client says we
+  // shouldn't.
+  class SkipFontPrefsBrowserClient : public TestContentBrowserClient {
+   public:
+    bool ShouldUpdateFontRendererPreferencesFromSystemSettings()
+        const override {
+      return false;
+    }
+  };
+  SkipFontPrefsBrowserClient test_client;
+  ContentBrowserClient* old_client = SetBrowserClientForTesting(&test_client);
+
+  std::unique_ptr<WebContents> skipped_contents = CreateTestWebContents();
+  const blink::RendererPreferences* skipped_prefs =
+      skipped_contents->GetMutableRendererPrefs();
+  blink::RendererPreferences default_prefs;
+  EXPECT_FALSE(skipped_prefs->use_subpixel_positioning);
+  EXPECT_EQ(skipped_prefs->use_subpixel_positioning,
+            default_prefs.use_subpixel_positioning);
+
+  SetBrowserClientForTesting(old_client);
+  gfx::SetFontRenderParamsDeviceScaleFactor(original_dsf);
+#endif
 }
 
 }  // namespace content

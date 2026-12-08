@@ -51,7 +51,7 @@ bool ComponentExtensionContentSettingsProvider::SetWebsiteSetting(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsType content_type,
-    base::Value&& value,
+    const base::Value& value,
     const content_settings::ContentSettingConstraints& constraints) {
   // ComponentExtensionContentSettingsProvider doesn't support settings Website
   // settings.
@@ -65,7 +65,7 @@ void ComponentExtensionContentSettingsProvider::ClearAllContentSettingsRules(
 }
 
 void ComponentExtensionContentSettingsProvider::ShutdownOnUIThread() {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M161);
 
   RemoveAllObservers();
   allowlist_subscription_ = {};

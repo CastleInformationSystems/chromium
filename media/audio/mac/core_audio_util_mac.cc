@@ -16,11 +16,9 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
-#include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "media/audio/apple/scoped_audio_unit.h"
 #include "media/base/audio_timestamp_helper.h"
-#include "media/base/media_switches.h"
 
 namespace media {
 namespace {
@@ -112,10 +110,11 @@ std::optional<uint32_t> GetDeviceUint32Property(
   return property_value;
 }
 
-uint32_t GetDevicePropertySize(AudioObjectID device_id,
-                               AudioObjectPropertySelector property_selector,
-                               AudioObjectPropertyScope property_scope,
-                               const LogCallback& log_callback) {
+std::optional<uint32_t> GetDevicePropertySize(
+    AudioObjectID device_id,
+    AudioObjectPropertySelector property_selector,
+    AudioObjectPropertyScope property_scope,
+    const LogCallback& log_callback) {
   AudioObjectPropertyAddress property_address = {
       property_selector, property_scope, kAudioObjectPropertyElementMain};
   UInt32 size = 0;
@@ -128,12 +127,12 @@ uint32_t GetDevicePropertySize(AudioObjectID device_id,
     OSSTATUS_DLOG(WARNING, result)
         << "Failed to read size of property " << property_selector
         << " for device " << device_id;
-    return 0;
+    return std::nullopt;
   }
   return size;
 }
 
-std::vector<AudioObjectID> GetAudioObjectIDs(
+std::optional<std::vector<AudioObjectID>> GetAudioObjectIDs(
     AudioObjectID audio_object_id,
     AudioObjectPropertySelector property_selector,
     const LogCallback& log_callback = LogCallback()) {
@@ -150,13 +149,13 @@ std::vector<AudioObjectID> GetAudioObjectIDs(
     OSSTATUS_DLOG(WARNING, result)
         << "Failed to read size of property " << property_selector
         << " for device/object " << audio_object_id;
-    return {};
+    return std::nullopt;
   }
 
   if (size == 0) {
     SendLog(log_callback, __func__, "Size is 0 for property ",
             property_selector, audio_object_id);
-    return {};
+    return std::vector<AudioObjectID>();
   }
 
   size_t device_count = size / sizeof(AudioObjectID);
@@ -172,7 +171,7 @@ std::vector<AudioObjectID> GetAudioObjectIDs(
     OSSTATUS_DLOG(WARNING, result)
         << "Failed to read object IDs from property " << property_selector
         << " for device/object " << audio_object_id;
-    return {};
+    return std::nullopt;
   }
 
   SendLog(
@@ -276,25 +275,6 @@ std::optional<std::string> TranslateDeviceSource(
   return ret;
 }
 
-bool IsOutputTerminal(uint32_t terminal) {
-  // From IOAudioTypes.h
-  //
-  // // Output terminal types
-  // enum {
-  //   OUTPUT_UNDEFINED                     = 0x0300,
-  //   OUTPUT_SPEAKER                       = 0x0301,
-  //   OUTPUT_HEADPHONES                    = 0x0302,
-  //   OUTPUT_HEAD_MOUNTED_DISPLAY_AUDIO    = 0x0303,
-  //   OUTPUT_DESKTOP_SPEAKER               = 0x0304,
-  //   OUTPUT_ROOM_SPEAKER                  = 0x0305,
-  //   OUTPUT_COMMUNICATION_SPEAKER         = 0x0306,
-  //   OUTPUT_LOW_FREQUENCY_EFFECTS_SPEAKER = 0x0307
-  // };
-
-  return terminal >= OUTPUT_UNDEFINED &&
-         terminal <= OUTPUT_LOW_FREQUENCY_EFFECTS_SPEAKER;
-}
-
 }  // namespace
 
 CoreAudioUtilMac::CoreAudioUtilMac(LogCallback log_callback)
@@ -302,7 +282,8 @@ CoreAudioUtilMac::CoreAudioUtilMac(LogCallback log_callback)
 
 CoreAudioUtilMac::~CoreAudioUtilMac() = default;
 
-std::vector<AudioObjectID> CoreAudioUtilMac::GetAllAudioDeviceIDs() const {
+std::optional<std::vector<AudioObjectID>>
+CoreAudioUtilMac::GetAllAudioDeviceIDs() const {
   return GetAudioObjectIDs(kAudioObjectSystemObject,
                            kAudioHardwarePropertyDevices, log_callback_);
 }
@@ -310,7 +291,8 @@ std::vector<AudioObjectID> CoreAudioUtilMac::GetAllAudioDeviceIDs() const {
 std::vector<AudioObjectID> CoreAudioUtilMac::GetRelatedDeviceIDs(
     AudioObjectID device_id) const {
   return GetAudioObjectIDs(device_id, kAudioDevicePropertyRelatedDevices,
-                           log_callback_);
+                           log_callback_)
+      .value_or({});
 }
 
 std::optional<std::string> CoreAudioUtilMac::GetDeviceUniqueID(
@@ -355,12 +337,6 @@ std::optional<std::string> CoreAudioUtilMac::GetDeviceLabel(
   }
 
   return device_label;
-}
-
-uint32_t CoreAudioUtilMac::GetNumStreams(AudioObjectID device_id,
-                                         bool is_input) const {
-  return GetDevicePropertySize(device_id, kAudioDevicePropertyStreams,
-                               InputOutputScope(is_input), log_callback_);
 }
 
 std::optional<uint32_t> CoreAudioUtilMac::GetDeviceSource(
@@ -435,21 +411,29 @@ bool CoreAudioUtilMac::IsPrivateAggregateDevice(AudioObjectID device_id) const {
   return is_private;
 }
 
-bool CoreAudioUtilMac::IsInputDevice(AudioObjectID device_id) const {
-  std::vector<AudioObjectID> streams =
+// TODO(crbug.com/392938088): When a VoiceProcessing AudioUnit is active, this
+// function might errously report that output devices are also input devices.
+std::optional<bool> CoreAudioUtilMac::IsInputDevice(
+    AudioObjectID device_id) const {
+  std::optional<std::vector<AudioObjectID>> streams =
       GetAudioObjectIDs(device_id, kAudioDevicePropertyStreams, log_callback_);
+  if (!streams.has_value()) {
+    return std::nullopt;
+  }
 
-  int num_voice_processing_input_streams = 0;
   int num_undefined_input_streams = 0;
   int num_defined_input_streams = 0;
   int num_output_streams = 0;
+  bool has_stream_error = false;
 
-  for (auto stream_id : streams) {
+  for (auto stream_id : *streams) {
     auto direction =
         GetDeviceUint32Property(stream_id, kAudioStreamPropertyDirection,
                                 kAudioObjectPropertyScopeGlobal, log_callback_);
-    if (!direction.has_value())
+    if (!direction.has_value()) {
+      has_stream_error = true;
       continue;
+    }
     const UInt32 kDirectionOutput = 0;
     const UInt32 kDirectionInput = 1;
     if (direction == kDirectionOutput) {
@@ -465,62 +449,43 @@ bool CoreAudioUtilMac::IsInputDevice(AudioObjectID device_id) const {
       //
       // Testing has shown that VoiceProcessing-generated input streams have a
       // terminal type of 0 or an Output terminal type. The previous code
-      // checked for terminal == INPUT_UNDEFINED, which I haven't observed.
-      // However, I've kept this check to maintain the original behavior, as it
-      // might be necessary for older macOS versions.
+      // checked for terminal == INPUT_UNDEFINED, which we haven't observed.
+      // However, we've kept this check to maintain the original behavior, as
+      // it might be necessary for older macOS versions.
       auto terminal = GetDeviceUint32Property(
           stream_id, kAudioStreamPropertyTerminalType,
           kAudioObjectPropertyScopeGlobal, log_callback_);
-      if (terminal.has_value() && terminal == INPUT_UNDEFINED) {
+      if (!terminal.has_value()) {
+        has_stream_error = true;
+      } else if (terminal == INPUT_UNDEFINED) {
         ++num_undefined_input_streams;
-      } else if (terminal.has_value() &&
-                 (IsOutputTerminal(*terminal) || terminal == 0)) {
-        ++num_voice_processing_input_streams;
-        // TODO(crbug.com/392938088): Remove this increment when we see that
-        // the change is safe. See the TODO below for info.
-        ++num_defined_input_streams;
       } else {
         ++num_defined_input_streams;
       }
     }
   }
 
-  // TODO(crbug.com/392938088): The current filter will not remove all
-  // VoiceProcessing-generated input streams. To fully address
-  // crbug.com/392938088, we would also need to include
-  // num_voice_processing_input_streams in the filter (see details in the last
-  // section in this comment).
-  //
-  // Before we make that change, we're testing with UMA histogram to check for
-  // any unknown consequences, specifically whether it would ever
-  // exclude legitimate audio input devices.
-  //
-  // For now, we are just logging and maintaining the existing filter
-  // behavior.
-  //
-  // If the UMA histogram confirms that num_voice_processing_input_streams is
-  // always zero when VoiceProcessing AudioUnit is absent, then it is safe
-  // to include it in the filter (see details below).
-  // We will remove the `++num_defined_input_streams` increment under the TODO
-  // above, and treat the `num_voice_processing_input_streams` and
-  // `num_undefined_input_streams` the same in the return below, e.g. change
-  // `num_undefined_input_streams > 0` to
-  // `num_undefined_input_streams + num_voice_processing_input_streams > 0`.
-  if (!media::IsSystemEchoCancellationEnforced()) {
-    base::UmaHistogramBoolean(
-        "Media.Audio.Mac.VoiceProcessedInputStreamDetectedWithoutNativeAEC",
-        num_voice_processing_input_streams > 0);
+  // A verified defined input stream is sufficient proof that this is an input
+  // device, regardless of errors on other streams.
+  if (num_defined_input_streams > 0) {
+    return true;
   }
-
-  // I've only seen INPUT_UNDEFINED introduced by the VoiceProcessing AudioUnit,
-  // but to err on the side of caution, let's allow a device with only undefined
-  // input streams and no output streams as well.
-  return num_defined_input_streams > 0 ||
-         (num_undefined_input_streams > 0 && num_output_streams == 0);
+  // If any stream property query failed, we cannot reliably determine whether
+  // an input stream was missed or whether an output stream was missed.
+  if (has_stream_error) {
+    return std::nullopt;
+  }
+  // VoiceProcessing fallback for legacy macOS (only allow undefined input
+  // streams if there are definitely no output streams).
+  return num_undefined_input_streams > 0 && num_output_streams == 0;
 }
 
-bool CoreAudioUtilMac::IsOutputDevice(AudioObjectID device_id) const {
-  return GetNumStreams(device_id, false) > 0;
+std::optional<bool> CoreAudioUtilMac::IsOutputDevice(
+    AudioObjectID device_id) const {
+  std::optional<uint32_t> property_size =
+      GetDevicePropertySize(device_id, kAudioDevicePropertyStreams,
+                            kAudioObjectPropertyScopeOutput, log_callback_);
+  return property_size ? std::optional<bool>(*property_size > 0) : std::nullopt;
 }
 
 // static

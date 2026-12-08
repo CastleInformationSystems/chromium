@@ -17,16 +17,16 @@
 #import "ios/chrome/browser/shared/model/url/url_util.h"
 #import "ios/chrome/browser/shared/model/web_state_list/active_web_state_observation_forwarder.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer_bridge.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/web/public/navigation/navigation_context.h"
-#import "ios/web/public/web_client.h"
 #import "ios/web/public/web_state.h"
 #import "ios/web/public/web_state_observer_bridge.h"
 #import "ui/base/l10n/l10n_util.h"
 
 @interface LocationBarSteadyViewMediator () <CRWWebStateObserver,
-                                             WebStateListObserving,
-                                             OverlayPresenterObserving>
+                                             OverlayPresenterObserving,
+                                             WebStateListObserving>
 
 // Whether an overlay is currently presented over the web content area.
 @property(nonatomic, assign, getter=isWebContentAreaShowingOverlay)
@@ -56,6 +56,7 @@
   DCHECK(locationBarModel);
   self = [super init];
   if (self) {
+    _active = YES;
     _locationBarModel = locationBarModel;
     _webStateListObserver = std::make_unique<WebStateListObserverBridge>(self);
     _webStateObserver = std::make_unique<web::WebStateObserverBridge>(self);
@@ -87,6 +88,18 @@
 
 #pragma mark - Setters
 
+- (void)setActive:(BOOL)active {
+  if (_active == active) {
+    return;
+  }
+  _active = active;
+  if (IsLocationBarPerformanceImprovementsEnabled() && _active &&
+      self.webStateList) {
+    [self notifyConsumerOfChangedLocation];
+    [self notifyConsumerOfChangedSecurityIcon];
+  }
+}
+
 - (void)setConsumer:(id<LocationBarSteadyViewConsumer>)consumer {
   _consumer = consumer;
   if (self.webStateList) {
@@ -115,6 +128,9 @@
     return;
   }
   _webContentAreaShowingOverlay = webContentAreaShowingOverlay;
+  if (IsLocationBarPerformanceImprovementsEnabled() && !_active) {
+    return;
+  }
   [self.consumer updateLocationShareable:[self isSharingEnabled]];
 }
 
@@ -142,6 +158,19 @@
   }
 }
 
+- (void)setTracker:(feature_engagement::Tracker*)tracker {
+  _tracker = tracker;
+  if (_tracker) {
+    __weak __typeof(self) weakSelf = self;
+    _tracker->AddOnInitializedCallback(base::BindRepeating(^(bool success) {
+      if (!success) {
+        return;
+      }
+      [weakSelf.consumer updateAIHubNewBadgeVisibility];
+    }));
+  }
+}
+
 #pragma mark - CRWWebStateObserver
 
 - (void)webState:(web::WebState*)webState didLoadPageWithSuccess:(BOOL)success {
@@ -158,6 +187,9 @@
     didFinishNavigation:(web::NavigationContext*)navigation {
   [self notifyConsumerOfChangedLocation];
   [self notifyConsumerOfChangedSecurityIcon];
+  if (IsLocationBarPerformanceImprovementsEnabled() && !_active) {
+    return;
+  }
   __weak __typeof(self) weakSelf = self;
 
   self.tracker->AddOnInitializedCallback(base::BindRepeating(^(bool success) {
@@ -169,7 +201,7 @@
   // Records the leading icon type when the document changes to avoid too many
   // recording. Don't record on NTP as the leading icon is not visible.
   if (navigation && !navigation->IsSameDocument() &&
-      !IsURLNewTabPage(navigation->GetUrl())) {
+      !IsUrlNtp(navigation->GetUrl())) {
     [self.consumer recordLensOverlayAvailability];
   }
 }
@@ -233,11 +265,12 @@
 }
 
 - (void)notifyConsumerOfChangedLocation {
+  if (IsLocationBarPerformanceImprovementsEnabled() && !_active) {
+    return;
+  }
   [self.consumer updateLocationText:[self currentLocationString]
                            clipTail:[self locationShouldClipTail]];
-  GURL URL =
-      self.currentWebState ? self.currentWebState->GetVisibleURL() : GURL();
-  BOOL isNTP = IsURLNewTabPage(URL);
+  BOOL isNTP = IsVisibleURLNewTabPage(self.currentWebState);
   if (isNTP) {
     [self.consumer updateAfterNavigatingToNTP];
   }
@@ -245,6 +278,9 @@
 }
 
 - (void)notifyConsumerOfChangedSecurityIcon {
+  if (IsLocationBarPerformanceImprovementsEnabled() && !_active) {
+    return;
+  }
   [self.consumer updateLocationIcon:[self currentLocationIcon]
                  securityStatusText:[self securityStatusText]];
 }
@@ -304,24 +340,8 @@
 - (BOOL)isSharingEnabled {
   // Page sharing requires JavaScript execution, which is paused while overlays
   // are displayed over the web content area.
-  if (self.webContentAreaShowingOverlay) {
-    return NO;
-  }
-
-  if (!self.currentWebState) {
-    return NO;
-  }
-
-  const GURL& URL = self.currentWebState->GetLastCommittedURL();
-
-  // Enable sharing when the current page url is valid and the url is not app
-  // specific (the url's scheme is `chrome`) except when:
-  // 1. The page url represents a chrome's download path `chrome://downloads`.
-  // 2. The page url is a reference to an external file
-  // `chrome://external-file`.
-  return URL.is_valid() &&
-         (UrlIsDownloadedFile(URL) || UrlIsExternalFileReference(URL) ||
-          !web::GetWebClient()->IsAppSpecificURL(URL));
+  return !self.webContentAreaShowingOverlay &&
+         IsUrlShareable(self.currentWebState);
 }
 
 @end

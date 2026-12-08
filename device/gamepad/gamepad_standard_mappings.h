@@ -118,11 +118,13 @@ GamepadButton ButtonFromButtonAndAxis(GamepadButton button, float axis);
 GamepadButton NullButton();
 void DpadFromAxis(Gamepad* mapped, float dir);
 float RenormalizeAndClampAxis(float value, float min, float max);
+void SetStandardGamepadButtonTypes(Gamepad* gamepad);
 
 // Gamepad common mapping functions
 void MapperSwitchPro(const Gamepad& input, Gamepad* mapped);
 void MapperSwitchJoyCon(const Gamepad& input, Gamepad* mapped);
 void MapperSwitchComposite(const Gamepad& input, Gamepad* mapped);
+void Mapper2Axes8Keys(const Gamepad& input, Gamepad* mapped);
 
 }  // namespace device
 

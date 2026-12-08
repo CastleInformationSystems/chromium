@@ -8,8 +8,6 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import androidx.annotation.VisibleForTesting;
 
-import org.chromium.build.annotations.EnsuresNonNull;
-import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ActivityType;
@@ -22,16 +20,12 @@ import org.chromium.chrome.browser.tabmodel.TabCreator.NeedsTabModel;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
 
-import java.util.function.Supplier;
-
 /** {@link TabModelSelector} for archived tabs. Must be instantiated and used on the UI thread. */
 @NullMarked
-public class ArchivedTabModelSelectorImpl extends TabModelSelectorBase implements TabModelDelegate {
+public class ArchivedTabModelSelectorImpl extends TabModelSelectorBase {
     private final Profile mProfile;
     private final NextTabPolicySupplier mNextTabPolicySupplier;
     private final AsyncTabParamsManager mAsyncTabParamsManager;
-
-    private TabContentManager mTabContentManager;
 
     /**
      * Builds a {@link ArchivedTabModelSelectorImpl} instance.
@@ -67,24 +61,14 @@ public class ArchivedTabModelSelectorImpl extends TabModelSelectorBase implement
      *
      * @param tabContentProvider A {@link TabContentManager} instance.
      */
-    @Initializer
     @Override
     public void onNativeLibraryReady(TabContentManager tabContentProvider) {
-        assert mTabContentManager == null : "onNativeLibraryReady called twice!";
-
         TabCreator tabCreator = getTabCreatorManager().getTabCreator(false);
         TabModelOrderController orderController = new TabModelOrderControllerImpl(this);
-        TabRemover tabRemover =
-                new PassthroughTabRemover(
-                        () -> {
-                            TabGroupModelFilter regularFilter =
-                                    getTabGroupModelFilter(/* isIncognito= */ false);
-                            assumeNonNull(regularFilter);
-                            return regularFilter;
-                        });
+        TabRemover tabRemover = new PassthroughTabRemover(() -> getModel(/* incognito= */ false));
 
-        TabModelHolder normalModelHolder =
-                TabModelHolderFactory.createTabModelHolder(
+        TabModelInternal normalModel =
+                TabModelFactory.createTabModel(
                         mProfile,
                         ActivityType.TABBED,
                         /* customTabProfileType= */ null,
@@ -99,25 +83,21 @@ public class ArchivedTabModelSelectorImpl extends TabModelSelectorBase implement
                         tabRemover,
                         /* supportUndo= */ true,
                         TabModelType.ARCHIVED,
-                        ArchivedTabModelSelectorImpl::createTabUngrouper);
+                        new PassthroughTabUngrouper(() -> getModel(/* incognito= */ false)),
+                        SupportedProfileType.MIXED);
         if (tabCreator instanceof NeedsTabModel needsTabModel) {
-            needsTabModel.setTabModel(normalModelHolder.tabModel);
+            needsTabModel.setTabModel(normalModel);
         }
 
-        IncognitoTabModelHolder incognitoModelHolder =
-                TabModelHolderFactory.createEmptyIncognitoTabModelHolder();
+        IncognitoTabModelInternal incognitoModel = TabModelFactory.createEmptyIncognitoTabModel();
 
-        onNativeLibraryReadyInternal(tabContentProvider, normalModelHolder, incognitoModelHolder);
+        onNativeLibraryReadyInternal(normalModel, incognitoModel);
     }
 
-    @EnsuresNonNull("mTabContentManager")
     @VisibleForTesting
     void onNativeLibraryReadyInternal(
-            TabContentManager tabContentProvider,
-            TabModelHolder normalModelHolder,
-            IncognitoTabModelHolder incognitoModelHolder) {
-        mTabContentManager = tabContentProvider;
-        initialize(normalModelHolder, incognitoModelHolder);
+            TabModelInternal normalModel, IncognitoTabModelInternal incognitoModel) {
+        initialize(normalModel, incognitoModel);
 
         new TabModelSelectorTabObserver(this) {
             @Override
@@ -141,17 +121,6 @@ public class ArchivedTabModelSelectorImpl extends TabModelSelectorBase implement
         assert false : "Not reached.";
     }
 
-    /**
-     * Exposed to allow tests to initialize the selector with different tab models.
-     *
-     * @param normalModelHolder The normal tab model.
-     * @param incognitoModelHolder The incognito tab model.
-     */
-    public void initializeForTesting(
-            TabModelHolder normalModelHolder, IncognitoTabModelHolder incognitoModelHolder) {
-        initialize(normalModelHolder, incognitoModelHolder);
-    }
-
     @Override
     public void selectModel(boolean incognito) {
         assert !incognito : "The archived tab model selector has no incognito mode.";
@@ -166,12 +135,8 @@ public class ArchivedTabModelSelectorImpl extends TabModelSelectorBase implement
     }
 
     @Override
-    public boolean isTabModelRestored() {
-        return isTabStateInitialized();
-    }
-
-    private static TabUngrouper createTabUngrouper(
-            boolean isIncognitoBranded, Supplier<TabGroupModelFilter> tabGroupModelFilterSupplier) {
-        return new PassthroughTabUngrouper(tabGroupModelFilterSupplier);
+    public @Nullable Profile getProfile(boolean offTheRecord) {
+        if (mProfile.isOffTheRecord() != offTheRecord) return null;
+        return mProfile;
     }
 }

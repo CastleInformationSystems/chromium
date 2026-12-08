@@ -24,23 +24,18 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.ui.base.TestActivity;
 
 @RunWith(BaseRobolectricTestRunner.class)
-@Batch(Batch.UNIT_TESTS)
-@Config(manifest = Config.NONE)
 public class AuthTabColorProviderUnitTest {
     @Rule
     public ActivityScenarioRule<TestActivity> mActivityScenario =
             new ActivityScenarioRule<>(TestActivity.class);
 
     private Activity mActivity;
-    private AuthTabColorProvider mAuthTabColorProvider;
 
     @Before
     public void setUp() {
@@ -51,7 +46,9 @@ public class AuthTabColorProviderUnitTest {
     public void testReturnsDefaults() {
         Intent intent = new AuthTabIntent.Builder().build().intent;
         AuthTabColorProvider provider =
-                new AuthTabColorProvider(intent, mActivity, COLOR_SCHEME_LIGHT);
+                new AuthTabColorProvider(
+                        AuthTabColorProvider.getColorSchemeParams(intent, COLOR_SCHEME_LIGHT),
+                        mActivity);
         int color = ChromeColors.getDefaultThemeColor(mActivity, /* isIncognito= */ false);
         assertEquals("Wrong toolbar color", color, provider.getToolbarColor());
         assertEquals("Wrong bottom bar color", color, provider.getBottomBarColor());
@@ -82,7 +79,9 @@ public class AuthTabColorProviderUnitTest {
                         .build()
                         .intent;
         AuthTabColorProvider provider =
-                new AuthTabColorProvider(intent, mActivity, COLOR_SCHEME_LIGHT);
+                new AuthTabColorProvider(
+                        AuthTabColorProvider.getColorSchemeParams(intent, COLOR_SCHEME_LIGHT),
+                        mActivity);
         assertTrue(
                 "Should have a custom toolbar color specified.", provider.hasCustomToolbarColor());
         assertEquals("Wrong opaque toolbar color", 0xffff0000, provider.getToolbarColor());
@@ -113,7 +112,9 @@ public class AuthTabColorProviderUnitTest {
                         .build()
                         .intent;
         AuthTabColorProvider provider =
-                new AuthTabColorProvider(intent, mActivity, COLOR_SCHEME_DARK);
+                new AuthTabColorProvider(
+                        AuthTabColorProvider.getColorSchemeParams(intent, COLOR_SCHEME_DARK),
+                        mActivity);
         assertTrue(
                 "Should have a custom toolbar color specified.", provider.hasCustomToolbarColor());
         assertEquals("Wrong opaque toolbar color", 0xffff0000, provider.getToolbarColor());

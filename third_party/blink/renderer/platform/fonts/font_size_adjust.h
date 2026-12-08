@@ -38,12 +38,10 @@ class PLATFORM_EXPORT FontSizeAdjust {
   float Value() const { return value_; }
   Metric GetMetric() const { return metric_; }
 
-  unsigned GetHash() const;
+  uint32_t GetHash() const;
   String ToString() const;
 
  private:
-  String ToString(Metric metric) const;
-
   float value_{kFontSizeAdjustNone};
   Metric metric_{Metric::kExHeight};
   ValueType type_{ValueType::kNumber};

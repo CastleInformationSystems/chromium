@@ -29,38 +29,41 @@ import org.chromium.base.MathUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Matchers;
+import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.layouts.LayoutTestUtils;
 import org.chromium.chrome.browser.layouts.LayoutType;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.browser.edge_to_edge.TestEdgeToEdgeController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent.HeightMode;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetFeatureMap;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetTestSupport;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetType;
 import org.chromium.components.browser_ui.bottomsheet.TestBottomSheetContent;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
@@ -78,8 +81,7 @@ import java.util.concurrent.TimeoutException;
  * created by the activity that are used by different experiments.
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
-@Restriction(DeviceFormFactor.PHONE) // TODO(mdjones): Remove this (crbug.com/837838).
+@Restriction(DeviceFormFactor.PHONE) // TODO(mdjones): Remove this (crbug.com/40574069).
 @Batch(Batch.PER_CLASS)
 public class BottomSheetControllerTest {
     @Rule
@@ -122,6 +124,8 @@ public class BottomSheetControllerTest {
                     mHighPriorityContent =
                             new TestBottomSheetContent(
                                     mActivity, BottomSheetContent.ContentPriority.HIGH, false);
+                    mHighPriorityContent.setSheetType(
+                            new BottomSheetType.Builder().setUserInitiated(true).build());
 
                     mBackInterceptingContent =
                             new TestBottomSheetContent(
@@ -173,7 +177,7 @@ public class BottomSheetControllerTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         assertFalse(
-                                keyboardDelegate.isKeyboardShowing(
+                                keyboardDelegate.isKeyboardObscuring(
                                         mActivity.getTabsViewForTesting())));
         BottomSheetTestSupport.waitForContentChange(mSheetController, mLowPriorityContent);
         BottomSheetTestSupport.waitForState(mSheetController, SheetState.PEEK);
@@ -218,6 +222,7 @@ public class BottomSheetControllerTest {
     @Test
     @SmallTest
     @Feature({"BottomSheetController"})
+    @RequiresRestart("crbug.com/535986752")
     public void testShowWithBottomInset_LargeBottomInsets() {
         mEdgeToEdgeController.bottomInset = 2000;
 
@@ -246,6 +251,68 @@ public class BottomSheetControllerTest {
     @Test
     @SmallTest
     @Feature({"BottomSheetController"})
+    @DisabledTest(message = "Flaky, http://crbug.com/397476647")
+    public void testShowWithBottomInset_resizeContent() {
+        mEdgeToEdgeController.bottomInset = 500;
+        mNonPeekableContent.setFullHeightRatio(HeightMode.RESIZE_CONTENT);
+        requestContentInSheet(mNonPeekableContent, true);
+
+        View bottomSheet = mActivity.findViewById(R.id.bottom_sheet);
+        View bottomSheetContent = bottomSheet.findViewById(R.id.bottom_sheet_content);
+        int heightWithoutBottomInset = bottomSheetContent.getHeight();
+        float transYWithBottomInset = bottomSheet.getTranslationY();
+
+        CriteriaHelper.pollUiThread(
+                () ->
+                        Criteria.checkThat(
+                                "The transition should be non-negative.",
+                                transYWithBottomInset,
+                                Matchers.greaterThanOrEqualTo(0.f)));
+
+        int bottomInsets = ViewUtils.dpToPx(mActivity, mEdgeToEdgeController.bottomInset);
+        CriteriaHelper.pollUiThread(
+                () ->
+                        Criteria.checkThat(
+                                "The height of the sheet should decrease by the bottom insets.",
+                                bottomSheetContent.getHeight(),
+                                Matchers.equalTo(
+                                        Math.max(0, heightWithoutBottomInset - bottomInsets))));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"BottomSheetController"})
+    @RequiresRestart("crbug.com/535986752")
+    public void testShowWithBottomInset_resizeContent_LargeBottomInsets() {
+        mEdgeToEdgeController.bottomInset = 2000;
+        mNonPeekableContent.setFullHeightRatio(HeightMode.RESIZE_CONTENT);
+        requestContentInSheet(mNonPeekableContent, true);
+
+        View bottomSheet = mActivity.findViewById(R.id.bottom_sheet);
+        View bottomSheetContent = bottomSheet.findViewById(R.id.bottom_sheet_content);
+        int heightWithoutBottomInset = bottomSheetContent.getHeight();
+        float transYWithBottomInset = bottomSheet.getTranslationY();
+
+        CriteriaHelper.pollUiThread(
+                () ->
+                        Criteria.checkThat(
+                                "The transition should be non-negative.",
+                                transYWithBottomInset,
+                                Matchers.greaterThanOrEqualTo(0.f)));
+
+        int bottomInsets = ViewUtils.dpToPx(mActivity, mEdgeToEdgeController.bottomInset);
+        CriteriaHelper.pollUiThread(
+                () ->
+                        Criteria.checkThat(
+                                "The height of the sheet should decrease by the bottom insets.",
+                                bottomSheetContent.getHeight(),
+                                Matchers.equalTo(
+                                        Math.max(0, heightWithoutBottomInset - bottomInsets))));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"BottomSheetController"})
     public void testSheetPriorityInPeekState() {
         requestContentInSheet(mLowPriorityContent, true);
         int lowPriorityDestroyCalls = mLowPriorityContent.destroyCallbackHelper.getCallCount();
@@ -260,6 +327,7 @@ public class BottomSheetControllerTest {
     @Test
     @SmallTest
     @Feature({"BottomSheetController"})
+    @DisableFeatures(BottomSheetFeatureMap.BOTTOM_SHEET_TYPES)
     public void testSheetPriorityInExpandedState() {
         requestContentInSheet(mLowPriorityContent, true);
         expandSheet();
@@ -272,6 +340,32 @@ public class BottomSheetControllerTest {
         ThreadUtils.runOnUiThreadBlocking(() -> mSheetController.collapseSheet(false));
 
         BottomSheetTestSupport.waitForContentChange(mSheetController, mHighPriorityContent);
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"BottomSheetController"})
+    @EnableFeatures(BottomSheetFeatureMap.BOTTOM_SHEET_TYPES)
+    public void testSheetTypesInExpandedState() {
+        requestContentInSheet(mLowPriorityContent, true);
+        expandSheet();
+
+        // A passive non-modal sheet cannot supersede an open modal sheet and is queued instead.
+        mPeekableContent.setHasCustomScrimLifecycle(true);
+        mPeekableContent.setSheetType(new BottomSheetType.Builder().setModal(false).build());
+        requestContentInSheet(mPeekableContent, false);
+        assertEquals(
+                "The bottom sheet should keep showing the modal content.",
+                mLowPriorityContent,
+                mSheetController.getCurrentSheetContent());
+
+        // A user-initiated sheet immediately supersedes an expanded passive sheet under
+        // BottomSheetTypes without waiting for collapse.
+        requestContentInSheet(mHighPriorityContent, true);
+        assertEquals(
+                "The user-initiated content should supersede the expanded passive sheet.",
+                mHighPriorityContent,
+                mSheetController.getCurrentSheetContent());
     }
 
     @Test
@@ -325,7 +419,7 @@ public class BottomSheetControllerTest {
     @Test
     @MediumTest
     @Feature({"BottomSheetController"})
-    @DisabledTest(message = "https://crbug.com/1523222")
+    @DisabledTest(message = "https://crbug.com/41496174")
     public void testGestureCannotMoveSheetDuringHideAnimation() {
         Rect visibleViewportRect = new Rect();
         mActivity.getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleViewportRect);
@@ -523,7 +617,7 @@ public class BottomSheetControllerTest {
     }
 
     @Test
-    @DisabledTest(message = "https://crbug.com/837809")
+    @DisabledTest(message = "https://crbug.com/41385989")
     @MediumTest
     @Feature({"BottomSheetController"})
     public void testSwitchTabsMultipleTimes() throws TimeoutException {
@@ -593,7 +687,7 @@ public class BottomSheetControllerTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     tab.addObserver(
-                            new EmptyTabObserver() {
+                            new TabObserver() {
                                 @Override
                                 public void onPageLoadStarted(Tab tab, GURL url) {
                                     pageLoadStartedHelper.notifyCalled();
@@ -641,6 +735,7 @@ public class BottomSheetControllerTest {
                                 new TestBottomSheetContent(
                                         mActivity, BottomSheetContent.ContentPriority.LOW, true));
         customScrimContent.setHasCustomScrimLifecycle(true);
+        customScrimContent.setSheetType(new BottomSheetType.Builder().setModal(false).build());
         requestContentInSheet(customScrimContent, true);
 
         expandSheet();
@@ -660,7 +755,7 @@ public class BottomSheetControllerTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mSheetController.addObserver(
-                            new EmptyBottomSheetObserver() {
+                            new BottomSheetObserver() {
                                 @Override
                                 public void onSheetClosed(@StateChangeReason int reason) {
                                     closedHelper.notifyCalled();
@@ -681,7 +776,7 @@ public class BottomSheetControllerTest {
         requestContentInSheet(mHighPriorityContent, true);
         CallbackHelper closedCallbackHelper = new CallbackHelper();
         BottomSheetObserver observer =
-                new EmptyBottomSheetObserver() {
+                new BottomSheetObserver() {
                     @Override
                     public void onSheetClosed(@StateChangeReason int reason) {
                         closedCallbackHelper.notifyCalled();
@@ -896,6 +991,7 @@ public class BottomSheetControllerTest {
     @Feature({"BottomSheetController"})
     public void testHandleBackPress_withCustomScrimLifecycle() {
         mPeekableContent.setHasCustomScrimLifecycle(true);
+        mPeekableContent.setSheetType(new BottomSheetType.Builder().setModal(false).build());
         requestContentInSheet(mPeekableContent, true);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -951,8 +1047,14 @@ public class BottomSheetControllerTest {
     @Test
     @MediumTest
     public void testReplaceLowPriorityContentWhileOpen() {
+        // Configure incoming content with a non-user-initiated, non-modal sheet type so that
+        // under BottomSheetTypes it can only supersede mLowPriorityContent when
+        // mLowPriorityContent is suppressible (setCanBeSuppressed(true)).
+        mHighPriorityContent.setSheetType(new BottomSheetType.Builder().setModal(false).build());
         // Allow the content to be replaced without first closing the sheet.
-        mLowPriorityContent.setCanSuppressInAnyState(true);
+        mLowPriorityContent.setCanBeSuppressed(true);
+        mLowPriorityContent.setSheetType(
+                new BottomSheetType.Builder().setSuppressible(true).build());
         requestContentInSheet(mLowPriorityContent, true);
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -1005,6 +1107,129 @@ public class BottomSheetControllerTest {
         assertNull(
                 "The bottom sheet is showing incorrect content.",
                 mSheetController.getCurrentSheetContent());
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"BottomSheetController"})
+    public void testDoubleHide_AnimatedThenNonAnimatedDismissesCleanly() {
+        requestContentInSheet(mHighPriorityContent, true);
+        assertEquals(mHighPriorityContent, mSheetController.getCurrentSheetContent());
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mSheetController.hideContent(mHighPriorityContent, true);
+                    mSheetController.hideContent(mHighPriorityContent, false);
+                });
+
+        BottomSheetTestSupport.waitForState(mSheetController, SheetState.HIDDEN);
+        CriteriaHelper.pollUiThread(() -> mSheetController.getCurrentSheetContent() == null);
+        assertNull(mSheetController.getCurrentSheetContent());
+        assertEquals(SheetState.HIDDEN, mSheetController.getSheetState());
+
+        // Verify subsequent content can be shown without being wedged.
+        requestContentInSheet(mLowPriorityContent, true);
+        assertEquals(mLowPriorityContent, mSheetController.getCurrentSheetContent());
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"BottomSheetController"})
+    public void testHideContent_CalledFromOnSheetClosedObserver() throws TimeoutException {
+        requestContentInSheet(mHighPriorityContent, true);
+        expandSheet();
+
+        CallbackHelper closedHelper = new CallbackHelper();
+        BottomSheetObserver observer =
+                new BottomSheetObserver() {
+                    @Override
+                    public void onSheetClosed(@StateChangeReason int reason) {
+                        // Re-entrant call to hideContent() from onSheetClosed observer callback
+                        // (ArchivedTabsAutoDeletePromo pattern).
+                        mSheetController.hideContent(mHighPriorityContent, false);
+                        closedHelper.notifyCalled();
+                        mSheetController.removeObserver(this);
+                    }
+                };
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mSheetController.addObserver(observer);
+                    mSheetController.hideContent(mHighPriorityContent, true);
+                });
+
+        closedHelper.waitForOnly();
+        BottomSheetTestSupport.waitForState(mSheetController, SheetState.HIDDEN);
+        CriteriaHelper.pollUiThread(() -> mSheetController.getCurrentSheetContent() == null);
+        assertNull(mSheetController.getCurrentSheetContent());
+        assertEquals(SheetState.HIDDEN, mSheetController.getSheetState());
+
+        // Subsequent show succeeds.
+        requestContentInSheet(mLowPriorityContent, true);
+        assertEquals(mLowPriorityContent, mSheetController.getCurrentSheetContent());
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"BottomSheetController"})
+    public void testHideContent_WhenAlreadyHidden_DoesNotWedgeController() {
+        assertEquals(SheetState.HIDDEN, mSheetController.getSheetState());
+        assertNull(mSheetController.getCurrentSheetContent());
+
+        // Calling hideContent() when already at SheetState.HIDDEN should be a no-op and not wedge.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mSheetController.hideContent(mHighPriorityContent, false);
+                    mSheetController.hideContent(mHighPriorityContent, true);
+                    mSheetController.hideContent(null, false);
+                });
+
+        assertEquals(SheetState.HIDDEN, mSheetController.getSheetState());
+        assertNull(mSheetController.getCurrentSheetContent());
+
+        // Verify that subsequent show content requests still succeed cleanly.
+        requestContentInSheet(mHighPriorityContent, true);
+        assertEquals(mHighPriorityContent, mSheetController.getCurrentSheetContent());
+        assertEquals(SheetState.PEEK, mSheetController.getSheetState());
+
+        // Hide and confirm another redundant hideContent when already HIDDEN.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mSheetController.hideContent(mHighPriorityContent, false));
+        BottomSheetTestSupport.waitForState(mSheetController, SheetState.HIDDEN);
+        CriteriaHelper.pollUiThread(() -> mSheetController.getCurrentSheetContent() == null);
+        assertNull(mSheetController.getCurrentSheetContent());
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mSheetController.hideContent(mHighPriorityContent, false));
+        assertEquals(SheetState.HIDDEN, mSheetController.getSheetState());
+
+        // Verify another subsequent show still succeeds.
+        requestContentInSheet(mLowPriorityContent, true);
+        assertEquals(mLowPriorityContent, mSheetController.getCurrentSheetContent());
+        assertEquals(SheetState.PEEK, mSheetController.getSheetState());
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"BottomSheetController"})
+    public void testRapidDismissAndReopen() {
+        requestContentInSheet(mHighPriorityContent, true);
+        assertEquals(mHighPriorityContent, mSheetController.getCurrentSheetContent());
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    // Rapidly dismiss current content and request new content while dismissal
+                    // to HIDDEN is actively in progress (ReadAloud / "Listen to this page"
+                    // pattern).
+                    mSheetController.hideContent(mHighPriorityContent, true);
+                    mSheetController.requestShowContent(mLowPriorityContent, true);
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> mSheetController.getCurrentSheetContent() == mLowPriorityContent);
+        assertEquals(mLowPriorityContent, mSheetController.getCurrentSheetContent());
+        BottomSheetTestSupport.waitForState(mSheetController, SheetState.PEEK);
+        assertEquals(SheetState.PEEK, mSheetController.getSheetState());
     }
 
     /**
@@ -1060,7 +1285,7 @@ public class BottomSheetControllerTest {
      * @param shown Whether the tab switcher should be shown.
      */
     private void setTabSwitcherState(boolean shown) {
-        @LayoutType int targetLayout = shown ? LayoutType.TAB_SWITCHER : LayoutType.BROWSING;
+        @LayoutType int targetLayout = shown ? LayoutType.HUB : LayoutType.BROWSING;
         LayoutTestUtils.startShowingAndWaitForLayout(
                 mActivity.getLayoutManager(), targetLayout, false);
         ThreadUtils.runOnUiThreadBlocking(mTestSupport::endAllAnimations);

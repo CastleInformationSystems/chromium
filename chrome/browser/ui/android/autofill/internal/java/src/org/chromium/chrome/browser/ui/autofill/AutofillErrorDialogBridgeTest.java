@@ -21,7 +21,6 @@ import android.widget.TextView;
 
 import androidx.core.content.res.ResourcesCompat;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.filters.SmallTest;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -69,7 +68,6 @@ public class AutofillErrorDialogBridgeTest {
     }
 
     @Test
-    @SmallTest
     public void testBasic() throws Exception {
         showErrorDialog();
         Assert.assertNotNull(mModalDialogManager.getShownDialogModel());
@@ -81,7 +79,6 @@ public class AutofillErrorDialogBridgeTest {
     }
 
     @Test
-    @SmallTest
     public void testDismissedCalledOnButtonClick() throws Exception {
         showErrorDialog();
 
@@ -91,7 +88,6 @@ public class AutofillErrorDialogBridgeTest {
     }
 
     @Test
-    @SmallTest
     public void testTitleView() throws Exception {
         showErrorDialog();
 
@@ -106,14 +102,14 @@ public class AutofillErrorDialogBridgeTest {
         assertThat(title.getText()).isEqualTo(ERROR_DIALOG_TITLE);
 
         // Verify that the title icon set by custom view is correct.
-        ImageView title_icon = customView.findViewById(R.id.title_icon);
+        ImageView titleIcon = customView.findViewById(R.id.title_icon);
         Drawable expectedDrawable =
                 ResourcesCompat.getDrawable(
                         mResources,
                         R.drawable.google_pay,
                         ApplicationProvider.getApplicationContext().getTheme());
-        assertThat(title_icon.getVisibility()).isEqualTo(View.VISIBLE);
-        assertTrue(getBitmap(expectedDrawable).sameAs(getBitmap(title_icon.getDrawable())));
+        assertThat(titleIcon.getVisibility()).isEqualTo(View.VISIBLE);
+        assertTrue(getBitmap(expectedDrawable).sameAs(getBitmap(titleIcon.getDrawable())));
     }
 
     private void showErrorDialog() {

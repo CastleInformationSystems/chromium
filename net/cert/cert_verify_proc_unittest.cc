@@ -164,9 +164,8 @@ int MockCertVerifyProc::VerifyInternal(X509Certificate* cert,
   verify_result->verified_cert = cert;
   if (error_ == OK && verify_result->public_key_hashes.empty()) {
     for (const auto& buffer : verify_result->verified_cert->cert_buffers()) {
-      net::SHA256HashValue spki_hash;
-      EXPECT_TRUE(
-          net::x509_util::CalculateSha256SpkiHash(buffer.get(), &spki_hash));
+      net::SHA256HashValue spki_hash =
+          net::x509_util::CalculateSha256SpkiHash(buffer.get());
       verify_result->public_key_hashes.push_back(spki_hash);
     }
   }
@@ -237,7 +236,7 @@ scoped_refptr<CertVerifyProc> CreateCertVerifyProc(
           std::move(cert_net_fetcher), std::move(crl_set),
           std::make_unique<DoNothingCTVerifier>(),
           base::MakeRefCounted<DefaultCTPolicyEnforcer>(),
-          CreateSslSystemTrustStoreChromeRoot(
+          CreateChromeOnlySystemTrustStore(
               std::make_unique<net::TrustStoreChrome>()),
           instance_params, std::nullopt);
 #endif
@@ -1446,7 +1445,9 @@ TEST_P(CertVerifyProcInternalTest, PublicKeyHashes) {
   // Convert |public_key_hashes| to strings for ease of comparison.
   std::vector<std::string> public_key_hash_strings;
   for (const auto& public_key_hash : verify_result.public_key_hashes) {
-    public_key_hash_strings.push_back(HashValue(public_key_hash).ToString());
+    public_key_hash_strings.push_back(
+        HashValue(net::HashValueTag::HASH_VALUE_SHA256, public_key_hash)
+            .ToString());
   }
 
   std::vector<std::string> expected_public_key_hashes = {
@@ -2599,7 +2600,15 @@ class CertVerifyProcInternalWithNetFetchingTest
     test_server_.RegisterRequestHandler(base::BindRepeating(
         &CertVerifyProcInternalWithNetFetchingTest::DispatchToRequestHandler,
         base::Unretained(this)));
-    EXPECT_TRUE(test_server_.Start());
+    // Starting in iOS 27.2 Beta 3, `trustd` enforces SSRF protections
+    // (`UseSSRFLiteralEnforcement` and `UseSSRFPortEnforcement`) that block AIA
+    // fetches to numeric loopback/private IP literals and to ports other than
+    // 80 or 8080. Use port 8080 and `localhost` on `CERT_VERIFY_PROC_IOS`.
+    static constexpr int kTrustdAllowedHttpPort = 8080;
+    const int port = (verify_proc_type() == CERT_VERIFY_PROC_IOS)
+                         ? kTrustdAllowedHttpPort
+                         : 0;
+    EXPECT_TRUE(test_server_.Start(port));
   }
 
   void SetUpCertVerifyProc(scoped_refptr<CRLSet> crl_set) override {
@@ -2641,8 +2650,12 @@ class CertVerifyProcInternalWithNetFetchingTest
     return "/" + MakeRandomHexString(12) + std::string(suffix);
   }
 
-  // Returns a URL to |path| for the current test server.
+  // Returns a URL to `path` for the current test server.
   GURL GetTestServerAbsoluteUrl(const std::string& path) {
+    if (verify_proc_type() == CERT_VERIFY_PROC_IOS) {
+      static constexpr std::string_view kLocalhost = "localhost";
+      return test_server_.GetURL(kLocalhost, path);
+    }
     return test_server_.GetURL(path);
   }
 
@@ -3004,7 +3017,16 @@ TEST_P(CertVerifyProcInternalWithNetFetchingTest,
   CertVerifyResult verify_result;
   int error = Verify(chain_sha1.get(), kHostname, flags, &verify_result);
 
-  if (VerifyProcTypeIsBuiltin() || verify_proc_type() == CERT_VERIFY_PROC_IOS) {
+  if (verify_proc_type() == CERT_VERIFY_PROC_ANDROID &&
+      !VerifyProcTypeIsAndroidQOrLater()) {
+    // On old versions of Android, the system verifier allows SHA-1 so the
+    // SHA-1 intermediate doesn't get rejected during path building. The SHA-1
+    // rejection happens at a higher layer, resulting in ERR_CERT_INVALID.
+    EXPECT_TRUE(x509_util::CryptoBufferEqual(
+        verify_result.verified_cert->intermediate_buffers()[0].get(),
+        intermediate_sha1.get()));
+    EXPECT_THAT(error, IsError(ERR_CERT_INVALID));
+  } else {
     // Should have built a chain through the SHA256 intermediate. This was only
     // available via AIA, and not the (SHA1) one provided directly to path
     // building.
@@ -3012,21 +3034,8 @@ TEST_P(CertVerifyProcInternalWithNetFetchingTest,
     EXPECT_TRUE(x509_util::CryptoBufferEqual(
         verify_result.verified_cert->intermediate_buffers()[0].get(),
         intermediate_sha256.get()));
-    ASSERT_EQ(2u, verify_result.verified_cert->intermediate_buffers().size());
 
     EXPECT_THAT(error, IsOk());
-  } else {
-    EXPECT_NE(OK, error);
-    if (verify_proc_type() == CERT_VERIFY_PROC_ANDROID &&
-        error == ERR_CERT_AUTHORITY_INVALID) {
-      // Newer Android versions reject the chain due to the SHA1 intermediate,
-      // but do not build the correct chain by AIA. Since only the partial
-      // chain is returned, CertVerifyProc does not mark it as SHA1 as it does
-      // not examine the last cert in the chain. Therefore, if
-      // ERR_CERT_AUTHORITY_INVALID is returned, don't check the rest of the
-      // statuses. See https://crbug.com/1191795.
-      return;
-    }
   }
 }
 
@@ -3528,8 +3537,10 @@ TEST_P(CertVerifyProcInternalWithNetFetchingTest,
   CertVerifyResult verify_result;
   int error = Verify(chain.get(), kHostname, flags, &verify_result);
 
-  // Should fail, leaf is revoked.
-  EXPECT_THAT(error, IsError(ERR_CERT_REVOKED));
+  // Verification should succeed: SHA-1 signature algorithm is not supported
+  // and soft-fail checking will ignore the inability to get revocation
+  // status.
+  EXPECT_THAT(error, IsOk());
   EXPECT_TRUE(verify_result.cert_status & CERT_STATUS_REV_CHECKING_ENABLED);
 }
 
@@ -4633,8 +4644,13 @@ TEST_P(CertVerifyProcConstraintsTest,
        ExtendedKeyUsageNoServerAuthIntermediate) {
   chain_[2]->SetExtendedKeyUsages({bssl::der::Input(bssl::kCodeSigning)});
 
-  if (verify_proc_type() == CERT_VERIFY_PROC_ANDROID ||
-      VerifyProcTypeIsIOSAtMostOS15()) {
+  if (verify_proc_type() == CERT_VERIFY_PROC_ANDROID) {
+    // Depending on the Conscrypt version, intermediate EKU constraints
+    // may or may not be enforced as ag/41604313 changed the
+    // parsing to be more strict.
+    EXPECT_THAT(Verify(),
+                testing::AnyOf(IsOk(), IsError(ERR_CERT_AUTHORITY_INVALID)));
+  } else if (VerifyProcTypeIsIOSAtMostOS15()) {
     EXPECT_THAT(Verify(), IsOk());
   } else {
     EXPECT_THAT(Verify(), IsError(ERR_CERT_INVALID));

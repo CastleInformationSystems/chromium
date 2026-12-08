@@ -4,13 +4,20 @@
 
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
 
+#include <algorithm>
 #include <optional>
+#include <ostream>
+#include <string>
+#include <type_traits>
 #include <utility>
 
 #include "base/feature_list.h"
-#include "components/autofill/core/browser/data_model/addresses/contact_info.h"
+#include "base/notreached.h"
+#include "components/autofill/core/browser/data_model/addresses/name_info.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/l10n/l10n_util.h"
 
@@ -21,7 +28,7 @@ FieldTypeSet AttributeType::storable_field_types(
   if (data_type() == DataType::kName) {
     return NameInfo::kDatabaseStoredTypes;
   }
-  return {field_type()};
+  return {field_type().value_or(UNKNOWN_TYPE)};
 }
 
 std::u16string AttributeType::GetNameForI18n() const {
@@ -44,23 +51,64 @@ std::u16string AttributeType::GetNameForI18n() const {
       return l10n_util::GetStringUTF16(
           IDS_AUTOFILL_AI_DRIVERS_LICENSE_ISSUE_DATE_ATTRIBUTE_NAME);
     case AttributeTypeName::kFlightReservationFlightNumber:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_FLIGHT_RESERVATION_FLIGHT_NUMBER_ATTRIBUTE_NAME);
     case AttributeTypeName::kFlightReservationTicketNumber:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_FLIGHT_RESERVATION_TICKET_NUMBER_ATTRIBUTE_NAME);
     case AttributeTypeName::kFlightReservationConfirmationCode:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_FLIGHT_RESERVATION_CONFIRMATION_CODE_ATTRIBUTE_NAME);
     case AttributeTypeName::kFlightReservationPassengerName:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_FLIGHT_RESERVATION_PASSENGER_NAME_ATTRIBUTE_NAME);
     case AttributeTypeName::kFlightReservationDepartureAirport:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_FLIGHT_RESERVATION_DEPARTURE_AIRPORT_ATTRIBUTE_NAME);
     case AttributeTypeName::kFlightReservationArrivalAirport:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_FLIGHT_RESERVATION_ARRIVAL_AIRPORT_ATTRIBUTE_NAME);
     case AttributeTypeName::kFlightReservationDepartureDate:
-      // Flight reservations are read-only and do not use attribute strings.
-      return u"";
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_FLIGHT_RESERVATION_DEPARTURE_DATE_ATTRIBUTE_NAME);
     case AttributeTypeName::kOrderDate:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_ORDER_DATE_ATTRIBUTE_NAME);
     case AttributeTypeName::kOrderAccount:
-    case AttributeTypeName::kOrderGrandTotal:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_ORDER_ACCOUNT_ATTRIBUTE_NAME);
     case AttributeTypeName::kOrderId:
+      return l10n_util::GetStringUTF16(IDS_AUTOFILL_AI_ORDER_ID_ATTRIBUTE_NAME);
     case AttributeTypeName::kOrderMerchantDomain:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_ORDER_MERCHANT_DOMAIN_ATTRIBUTE_NAME);
     case AttributeTypeName::kOrderMerchantName:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_ORDER_MERCHANT_NAME_ATTRIBUTE_NAME);
     case AttributeTypeName::kOrderProductNames:
-      // Orders are read-only and do not use attribute strings.
-      return u"";
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_ORDER_PRODUCT_NAMES_ATTRIBUTE_NAME);
+    case AttributeTypeName::kShipmentCarrierName:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_SHIPMENT_CARRIER_NAME_ATTRIBUTE_NAME);
+    case AttributeTypeName::kShipmentCarrierDomain:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_SHIPMENT_CARRIER_DOMAIN_ATTRIBUTE_NAME);
+    case AttributeTypeName::kShipmentTrackingNumber:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_SHIPMENT_TRACKING_NUMBER_ATTRIBUTE_NAME);
+    case AttributeTypeName::kShipmentDeliveryZipCode:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_SHIPMENT_DELIVERY_ZIP_CODE_ATTRIBUTE_NAME);
+    case AttributeTypeName::kShipmentShippedDate:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_SHIPMENT_SHIPPED_DATE_ATTRIBUTE_NAME);
+    case AttributeTypeName::kShipmentMerchantName:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_SHIPMENT_MERCHANT_NAME_ATTRIBUTE_NAME);
+    case AttributeTypeName::kShipmentProductNames:
+      return l10n_util::GetStringUTF16(
+          IDS_AUTOFILL_AI_SHIPMENT_PRODUCT_NAMES_ATTRIBUTE_NAME);
     case AttributeTypeName::kKnownTravelerNumberName:
       return l10n_util::GetStringUTF16(
           IDS_AUTOFILL_AI_KNOWN_TRAVELER_NUMBER_NAME_ATTRIBUTE_NAME);
@@ -154,6 +202,8 @@ bool EntityType::ImportOrder(const EntityType& lhs, const EntityType& rhs) {
         return 1;
       case EntityTypeName::kRedressNumber:
         return 6;
+      case EntityTypeName::kShipment:
+        return 9;
       case EntityTypeName::kVehicle:
         return 3;
     }
@@ -189,6 +239,8 @@ bool EntityType::ListOrder(const EntityType& lhs, const EntityType& rhs) {
         return 7;
       case EntityTypeName::kVehicle:
         return 8;
+      case EntityTypeName::kShipment:
+        return 9;
     }
   };
   // For a deterministic behavior, distinct types should have distinct ranks.
@@ -224,6 +276,8 @@ std::u16string EntityType::GetNameForI18n() const {
     case EntityTypeName::kRedressNumber:
       return l10n_util::GetStringUTF16(
           IDS_AUTOFILL_AI_REDRESS_NUMBER_ENTITY_NAME);
+    case EntityTypeName::kShipment:
+      return l10n_util::GetStringUTF16(IDS_AUTOFILL_AI_SHIPMENT_ENTITY_NAME);
     case EntityTypeName::kVehicle:
       return l10n_util::GetStringUTF16(IDS_AUTOFILL_AI_VEHICLE_ENTITY_NAME);
   }

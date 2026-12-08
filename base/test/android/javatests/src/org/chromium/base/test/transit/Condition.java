@@ -4,6 +4,8 @@
 
 package org.chromium.base.test.transit;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.util.ArrayMap;
 
 import androidx.annotation.CallSuper;
@@ -17,6 +19,7 @@ import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -33,6 +36,7 @@ public abstract class Condition {
 
     private final boolean mIsRunOnUiThread;
     private @MonotonicNonNull ArrayMap<String, Supplier<?>> mDependentSuppliers;
+    private @Nullable Integer mTimeoutMs;
 
     @VisibleForTesting boolean mHasStartedMonitoringForTesting;
     @VisibleForTesting boolean mHasStoppedMonitoringForTesting;
@@ -46,6 +50,24 @@ public abstract class Condition {
      */
     public Condition(boolean isRunOnUiThread) {
         mIsRunOnUiThread = isRunOnUiThread;
+    }
+
+    /**
+     * Set a custom timeout for this Condition.
+     *
+     * @param timeoutMs 0 for expect fulfilled from outset, >0 for custom timeout.
+     * @return this Condition for chaining.
+     */
+    public Condition withTimeout(@Nullable Integer timeoutMs) {
+        mTimeoutMs = timeoutMs;
+        return this;
+    }
+
+    /**
+     * @return the custom timeout for this Condition, or null if default should be used.
+     */
+    public @Nullable Integer getTimeoutMs() {
+        return mTimeoutMs;
     }
 
     void bindToState(ConditionalState owner) {
@@ -188,6 +210,7 @@ public abstract class Condition {
         }
 
         StringBuilder suppliersMissing = null;
+        Map<String, Supplier<?>> blockingSuppliers = null;
         for (var kv : mDependentSuppliers.entrySet()) {
             Supplier<?> supplier = kv.getValue();
             var value = supplier.get();
@@ -197,13 +220,20 @@ public abstract class Condition {
                 } else {
                     suppliersMissing.append(", ");
                 }
+                if (blockingSuppliers == null) {
+                    blockingSuppliers = new ArrayMap<>();
+                }
                 String inputName = kv.getKey();
                 suppliersMissing.append(inputName);
+                blockingSuppliers.put(inputName, supplier);
             }
         }
 
         if (suppliersMissing != null) {
-            return awaiting(suppliersMissing.toString());
+            assumeNonNull(blockingSuppliers);
+            ConditionStatus status = awaiting(suppliersMissing.toString());
+            status.setBlockingSuppliers(blockingSuppliers);
+            return status;
         }
 
         return null;

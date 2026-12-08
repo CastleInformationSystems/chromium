@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/core/css/css_custom_ident_value.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value.h"
 #include "third_party/blink/renderer/core/css/css_length_resolver.h"
+#include "third_party/blink/renderer/core/css/css_markup.h"
 #include "third_party/blink/renderer/core/css/css_math_operator.h"
 #include "third_party/blink/renderer/core/css/css_primitive_value.h"
 #include "third_party/blink/renderer/core/css/css_scoped_keyword_value.h"
@@ -52,7 +53,9 @@
 #include "third_party/blink/renderer/core/dom/tree_scope.h"
 #include "third_party/blink/renderer/core/layout/geometry/axis.h"
 #include "third_party/blink/renderer/platform/geometry/calculation_value.h"
+#include "third_party/blink/renderer/platform/geometry/progress_clamping.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
+#include "third_party/blink/renderer/platform/wtf/gc_plugin.h"
 #include "third_party/blink/renderer/platform/wtf/threading.h"
 
 namespace blink {
@@ -68,8 +71,8 @@ class WritingDirectionMode;
 class CSSMathExpressionNode;
 class CSSParserLocalContext;
 
-// The order of this enum should not change since its elements are used as
-// indices in the addSubtractResult matrix.
+// kCalcOther must remain the last element, since it's used as the upper bound
+// of CalculationResultCategorySet.
 enum CalculationResultCategory {
   kCalcNumber,
   kCalcLength,
@@ -92,6 +95,11 @@ enum CalculationResultCategory {
   kCalcFrequency,
   kCalcResolution,
   kCalcIdent,
+  // kCalcPercentAngle is used for calc() expressions that mix <angle> and
+  // <percentage>. It is analogous to kCalcLengthFunction (for length+percent
+  // mixes), but the percentage resolves against a context-supplied angle
+  // (e.g. 360deg for conic-gradient color stops).
+  kCalcPercentAngle,
   kCalcOther,
 };
 using CalculationResultCategorySet =
@@ -165,6 +173,10 @@ class CSSMathType final {
   // https://drafts.css-houdini.org/css-typed-om-1/#apply-the-percent-hint
   void ApplyHint(BaseType hint);
 
+  // Returns the percent hint, or, if none is set, the base type that
+  // percentages are guessed to resolve against (see Category()).
+  PercentageHint GuessedPercentHint() const;
+
   // To represent "failure" in terms of the spec.
   bool is_valid_ = true;
   // https://drafts.css-houdini.org/css-typed-om-1/#cssnumericvalue-create-a-type
@@ -179,6 +191,13 @@ class CORE_EXPORT CSSMathExpressionNode
   static CSSMathExpressionNode* Create(const CalculationValue& node);
   static CSSMathExpressionNode* Create(PixelsAndPercent pixels_and_percent);
   static CSSMathExpressionNode* Create(const CalculationExpressionNode& node);
+
+  // Returns |node| with its sum/product operations simplified, per
+  // "simplify a calculation tree". Used when building the internal
+  // representation of a CSSMathValue (which is otherwise unsimplified),
+  // per the resolution of csswg-drafts#9451.
+  static const CSSMathExpressionNode* SimplifyCalculationTree(
+      const CSSMathExpressionNode* node);
 
   enum class Flag : uint8_t {
     AllowPercent,
@@ -696,24 +715,22 @@ class CORE_EXPORT CSSMathExpressionOperation final
                              CSSMathType type);
 
   // Note: `CSSMathType type` is default for all non-arithemtic operations.
-  CSSMathExpressionOperation(CalculationResultCategory category,
-                             Operands&& operands,
-                             CSSMathOperator op,
-                             CSSMathType type);
-
-  // Note: `CSSMathType type` is default for all non-arithemtic operations.
-  CSSMathExpressionOperation(CalculationResultCategory category,
-                             CSSMathOperator op,
-                             CSSMathType type);
+  CSSMathExpressionOperation(
+      CalculationResultCategory category,
+      Operands&& operands,
+      CSSMathOperator op,
+      CSSMathType type,
+      ProgressClamping clamping = ProgressClamping::kClamp);
 
   CSSMathExpressionNode* Copy() const final {
     Operands operands(operands_);
     return MakeGarbageCollected<CSSMathExpressionOperation>(
-        category_, std::move(operands), operator_, type_);
+        category_, std::move(operands), operator_, type_, clamping_);
   }
 
   const Operands& GetOperands() const { return operands_; }
   CSSMathOperator OperatorType() const { return operator_; }
+  ProgressClamping Clamping() const { return clamping_; }
 
   bool IsOperation() const final { return true; }
   bool IsAddOrSubtract() const {
@@ -772,8 +789,6 @@ class CORE_EXPORT CSSMathExpressionOperation final
     return has_nested_intermediate_result_;
   }
 
-  String CSSTextAsClamp() const;
-
   const CSSMathType& Type() const { return type_; }
 
   const CSSMathExpressionNode* ConvertLiteralsFromPercentageToNumber()
@@ -818,11 +833,13 @@ class CORE_EXPORT CSSMathExpressionOperation final
       const CSSMathExpressionNode* right_side);
 
   double Evaluate(const Vector<double>& operands) const {
-    return EvaluateOperator(operands, operator_);
+    return EvaluateOperator(operands, operator_, clamping_);
   }
 
-  static double EvaluateOperator(const Vector<double>& operands,
-                                 CSSMathOperator op);
+  static double EvaluateOperator(
+      const Vector<double>& operands,
+      CSSMathOperator op,
+      ProgressClamping clamping = ProgressClamping::kClamp);
 
   // Helper for iterating from the 2nd to the last operands
   base::span<const Member<const CSSMathExpressionNode>> SecondToLastOperands()
@@ -837,6 +854,7 @@ class CORE_EXPORT CSSMathExpressionOperation final
   Operands operands_;
   const CSSMathOperator operator_;
   const CSSMathType type_;
+  const ProgressClamping clamping_ = ProgressClamping::kClamp;
 };
 
 template <>
@@ -1125,57 +1143,92 @@ struct DowncastTraits<CSSMathExpressionSiblingFunction> {
   }
 };
 
-// <random-value-sharing> = [ [ auto | <dashed-ident> ] || element-shared ]
-//                          | fixed <number [0,1]>
-// https://drafts.csswg.org/css-values-5/#typedef-random-value-sharing
-class CORE_EXPORT RandomValueSharing
-    : public GarbageCollected<RandomValueSharing> {
+// <random-cache-key> = auto | <random-name> | fixed <number [0,1]>
+// https://drafts.csswg.org/css-values-5/#typedef-random-cache-key
+class CORE_EXPORT RandomCacheKey : public GarbageCollected<RandomCacheKey> {
  public:
-  static const RandomValueSharing* Parse(CSSParserTokenStream& stream,
-                                         const CSSParserContext&,
-                                         CSSParserLocalContext&);
-  static const RandomValueSharing* Auto(const CSSParserLocalContext&);
-  static const RandomValueSharing* Fixed(double fixed_value);
+  static const RandomCacheKey* Parse(CSSParserTokenStream& stream,
+                                     const CSSParserContext&,
+                                     CSSParserLocalContext&);
+  static const RandomCacheKey* Auto(const CSSParserLocalContext&);
+  static const RandomCacheKey* Fixed(double fixed_value);
 
-  RandomValueSharing() = delete;
-  using ElementShared = base::StrongAlias<class ElementSharedTag, bool>;
-  RandomValueSharing(const AtomicString& name, ElementShared element_shared)
-      : value_(NameAndElementShared(name, element_shared)) {}
-  explicit RandomValueSharing(const CSSPrimitiveValue* fixed_value)
+  RandomCacheKey() = delete;
+  using ElementScoped = base::StrongAlias<class ElementScopedTag, bool>;
+  RandomCacheKey(const AtomicString& ident,
+                 ElementScoped element_scoped,
+                 const AtomicString& random_ua_ident)
+      : value_(RandomName(ident, element_scoped, random_ua_ident)) {}
+  explicit RandomCacheKey(const CSSPrimitiveValue* fixed_value)
       : value_(fixed_value) {}
 
   bool IsFixed() const;
   const CSSPrimitiveValue* GetFixed() const;
-  bool IsAuto() const;
-  const AtomicString& Name() const;
-  bool IsElementShared() const;
+  bool IsElementScoped() const;
 
-  bool operator==(const RandomValueSharing& other) const;
+  // For non-fixed values, returns a concatenated string of the identifier,
+  // property name, and property value index (if present). For fixed values,
+  // returns a null string.
+  AtomicString RandomNameForCaching() const;
+
+  bool operator==(const RandomCacheKey& other) const;
   String CssText() const;
   void Trace(Visitor* visitor) const;
 
  private:
-  // Used for non fixed <random-value-sharing> values, i.e.:
-  // [ [ auto | <dashed-ident> ] || element-shared ]
-  // "name" can refer to either the property name and property value index, or
-  // the random identifier.
-  struct NameAndElementShared {
-    NameAndElementShared() = delete;
-    explicit NameAndElementShared(
-        const AtomicString& random_name,
-        ElementShared element_shared = ElementShared(false))
-        : name(random_name), is_element_shared(element_shared) {}
-    bool operator==(const NameAndElementShared& other) const {
-      return name == other.name && is_element_shared == other.is_element_shared;
+  // Used for non fixed <random-cache-key> values, i.e.:
+  // <random-name> =  <dashed-ident> || element-scoped
+  //                        || [ property-scoped | property-index-scoped |
+  //                        <random-ua-ident> ]
+  // <random-ua-ident> = <custom-ident>
+  // https://drafts.csswg.org/css-values-5/#typedef-random-name
+  struct RandomName {
+    RandomName() = delete;
+    explicit RandomName(const AtomicString& random_ident,
+                        ElementScoped element_scoped,
+                        const AtomicString& random_ua_ident)
+        : ident(random_ident),
+          ua_ident(random_ua_ident),
+          is_element_scoped(element_scoped) {}
+    bool operator==(const RandomName& other) const {
+      return ident == other.ident &&
+             is_element_scoped == other.is_element_scoped &&
+             ua_ident == other.ua_ident;
     }
-    const AtomicString name;
-    ElementShared is_element_shared;
+    String CssText() const {
+      StringBuilder result;
+      if (ident) {
+        SerializeIdentifier(ident, result);
+      }
+      if (is_element_scoped) {
+        if (!result.empty()) {
+          result.Append(" ");
+        }
+        result.Append("element-scoped");
+      }
+      if (ua_ident) {
+        if (!result.empty()) {
+          result.Append(" ");
+        }
+        SerializeIdentifier(ua_ident, result);
+      }
+      return result.ToString();
+    }
+    // user specified dashed ident
+    const AtomicString ident;
+    // property index ident
+    const AtomicString ua_ident;
+    ElementScoped is_element_scoped;
   };
-  std::variant<NameAndElementShared, Member<const CSSPrimitiveValue>> value_;
+  GC_PLUGIN_IGNORE(
+      "crbug.com/570923792: Variant/optional/raw_ptr/raw_ref of "
+      "GCed/traceable/Member is disallowed")
+  std::variant<RandomName, Member<const CSSPrimitiveValue>> value_;
 };
 
 // <random()> = random( <random-value-sharing>? , <calc-sum>, <calc-sum>,
-// <calc-sum>? ) https://drafts.csswg.org/css-values-5/#random
+// <calc-sum>? )
+// https://drafts.csswg.org/css-values-5/#random
 class CORE_EXPORT CSSMathExpressionRandomFunction final
     : public CSSMathExpressionNode {
  public:
@@ -1187,7 +1240,7 @@ class CORE_EXPORT CSSMathExpressionRandomFunction final
   explicit CSSMathExpressionRandomFunction(
       base::PassKey<CSSMathExpressionRandomFunction>,
       CalculationResultCategory category,
-      const RandomValueSharing* random_value_sharing,
+      const RandomCacheKey* random_cache_key,
       const CSSMathExpressionNode* min,
       const CSSMathExpressionNode* max,
       const CSSMathExpressionNode* step,
@@ -1199,7 +1252,7 @@ class CORE_EXPORT CSSMathExpressionRandomFunction final
   // used value. To control that use `percentages_depend_on_used_value`
   // parameter.
   static CSSMathExpressionRandomFunction* Create(
-      const RandomValueSharing* random_value_sharing,
+      const RandomCacheKey* random_cache_key,
       HeapVector<Member<const CSSMathExpressionNode>>&& nodes,
       bool percentages_depend_on_used_value);
 
@@ -1237,19 +1290,13 @@ class CORE_EXPORT CSSMathExpressionRandomFunction final
   bool MayHaveRelativeUnit() const final;
   CSSPrimitiveValue::UnitType ResolvedUnitType() const final;
   const CSSMathExpressionNode& PopulateWithTreeScope(
-      const TreeScope*) const final {
-    NOTREACHED();
-  }
+      const TreeScope*) const final;
   const CSSMathExpressionNode* TransformAnchors(
       LogicalAxis,
       const TryTacticTransform&,
-      const WritingDirectionMode&) const final {
-    NOTREACHED();
-  }
+      const WritingDirectionMode&) const final;
   bool HasInvalidAnchorFunctions(const CSSLengthResolver&) const final;
-  const RandomValueSharing* GetRandomValueSharing() const {
-    return random_value_sharing_;
-  }
+  const RandomCacheKey* GetRandomCacheKey() const { return random_cache_key_; }
   const CSSMathExpressionNode* Min() const { return min_; }
   const CSSMathExpressionNode* Max() const { return max_; }
   const CSSMathExpressionNode* Step() const { return step_; }
@@ -1260,7 +1307,7 @@ class CORE_EXPORT CSSMathExpressionRandomFunction final
   std::optional<double> GetValueIfKnown() const final { return std::nullopt; }
 
  private:
-  Member<const RandomValueSharing> random_value_sharing_;
+  Member<const RandomCacheKey> random_cache_key_;
   Member<const CSSMathExpressionNode> min_;
   Member<const CSSMathExpressionNode> max_;
   Member<const CSSMathExpressionNode> step_;

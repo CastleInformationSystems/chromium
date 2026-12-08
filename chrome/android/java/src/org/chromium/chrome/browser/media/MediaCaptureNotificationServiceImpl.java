@@ -21,6 +21,7 @@ import androidx.core.app.ActivityCompat;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
+import org.chromium.base.SplitCompatService;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
@@ -28,7 +29,7 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
-import org.chromium.chrome.browser.base.SplitCompatService;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.notifications.NotificationUmaTracker;
 import org.chromium.chrome.browser.notifications.NotificationWrapperBuilderFactory;
 import org.chromium.chrome.browser.notifications.channels.ChromeChannelDefinitions;
@@ -128,13 +129,31 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
             if (ACTION_MEDIA_CAPTURE_UPDATE.equals(action)) {
                 updateNotification(notificationId, mediaTypes, url, isIncognito, startId);
             } else if (ACTION_SCREEN_CAPTURE_STOP.equals(action)) {
-                // Notify native to stop screen capture when the STOP button in notification
+                // Notify native to stop capture when the STOP button in notification
                 // is clicked.
                 final int tabId = getTabIdFromNotificationId(notificationId);
                 final Tab tab = TabWindowManagerSingleton.getInstance().getTabById(tabId);
                 if (tab != null) {
-                    MediaCaptureDevicesDispatcherAndroid.notifyDisplayMediaStopped(
-                            tab.getWebContents());
+                    // TODO(crbug.com/487666920): Revisit when support for multiple media capture
+                    // sessions is permitted.
+                    Set<@MediaType Integer> activeMediaTypes =
+                            mNotificationsType.get(notificationId);
+                    boolean isTabCapture =
+                            activeMediaTypes != null
+                                    && activeMediaTypes.contains(MediaType.TAB_CAPTURE);
+                    boolean isDisplayCapture =
+                            activeMediaTypes == null
+                                    || activeMediaTypes.contains(MediaType.SCREEN_CAPTURE)
+                                    || activeMediaTypes.contains(MediaType.WINDOW_CAPTURE);
+
+                    if (isTabCapture) {
+                        MediaCaptureDevicesDispatcherAndroid.notifyTabCapturingStopped(
+                                tab.getWebContents());
+                    }
+                    if (isDisplayCapture) {
+                        MediaCaptureDevicesDispatcherAndroid.notifyDisplayMediaStopped(
+                                tab.getWebContents());
+                    }
                 }
             }
         }
@@ -176,18 +195,52 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
             @Nullable String url,
             boolean isIncognito,
             int startId) {
+        Set<@MediaType Integer> liveMediaTypes = refreshMediaTypes(notificationId, mediaTypes);
         if (doesNotificationExist(notificationId)
-                && !doesNotificationNeedUpdate(notificationId, mediaTypes)) {
+                && !doesNotificationNeedUpdate(notificationId, liveMediaTypes)) {
             return;
         }
-        boolean hasNewMediaTypesToUpate = !mediaTypes.isEmpty();
-        destroyNotification(notificationId, hasNewMediaTypesToUpate);
-        if (hasNewMediaTypesToUpate) {
-            createNotification(notificationId, mediaTypes, url, isIncognito);
+        boolean hasActiveMediaTypes = !liveMediaTypes.isEmpty();
+        destroyNotification(notificationId, hasActiveMediaTypes);
+        if (hasActiveMediaTypes) {
+            createNotification(notificationId, liveMediaTypes, url, isIncognito);
         }
-        if (mNotificationsType.size() == 0) {
+        if (mNotificationsType.isEmpty()) {
             getService().stopSelf(startId);
         }
+    }
+
+    /**
+     * Replaces the {@code mediaTypes} snapshot from an incoming {@link
+     * #ACTION_MEDIA_CAPTURE_UPDATE} intent with the live capture state of the tab's {@link
+     * WebContents}.
+     *
+     * <p>{@link #updateMediaNotificationForTab} dispatches {@code startService(intent)}
+     * asynchronously with a point-in-time snapshot of {@code mediaTypes}. When multiple streams
+     * tear down at the end of a call or switch capture targets, an earlier update intent can arrive
+     * on the UI thread after the stream state or {@link WebContents} lifecycle has already changed.
+     * Replacing the snapshot with the live {@link WebContents} state can also add types that were
+     * not in {@code mediaTypes}.
+     *
+     * <p>An empty {@code mediaTypes} input is trusted and passed through. If the tab is missing or
+     * its {@link WebContents} is destroyed, returns an empty set (caveat: a tab in the undo-close
+     * window is not found by {@code getTabById()} while it may still be capturing). This keeps the
+     * path JNI-free when a redelivered intent arrives before native is loaded. Guarded by {@link
+     * ChromeFeatureList#MEDIA_CAPTURE_NOTIFICATION_REFRESH_MEDIA_TYPES} as a kill switch.
+     */
+    private static Set<@MediaType Integer> refreshMediaTypes(
+            int notificationId, Set<@MediaType Integer> mediaTypes) {
+        if (mediaTypes.isEmpty()
+                || !ChromeFeatureList.sMediaCaptureNotificationRefreshMediaTypes.isEnabled()) {
+            return mediaTypes;
+        }
+        final int tabId = getTabIdFromNotificationId(notificationId);
+        final Tab tab = TabWindowManagerSingleton.getInstance().getTabById(tabId);
+        WebContents webContents = tab != null ? tab.getWebContents() : null;
+        if (webContents == null || webContents.isDestroyed()) {
+            return new HashSet<>();
+        }
+        return getMediaTypes(webContents);
     }
 
     private static boolean hasCapturingMediaType(@Nullable Set<@MediaType Integer> mediaTypes) {
@@ -203,25 +256,43 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
     }
 
     /**
+     * Attempts to stop the media capture overlay for a given tab.
+     *
+     * @param tabId Id of the tab to stop media capture for.
+     */
+    private void tryStopMediaCapture(int tabId) {
+        // Closing a window that is actively screen sharing can cause the tab's WebContents or its
+        // TopLevelNativeWindow to be destroyed or detached before the tab is fully removed from
+        // TabWindowManager.
+        Tab tab = TabWindowManagerSingleton.getInstance().getTabById(tabId);
+        if (tab == null) return;
+
+        WebContents webContents = tab.getWebContents();
+        if (webContents == null) return;
+
+        WindowAndroid window = webContents.getTopLevelNativeWindow();
+        if (window == null) return;
+
+        MediaCaptureOverlayController overlayController =
+                MediaCaptureOverlayController.from(window);
+        if (overlayController == null) return;
+
+        overlayController.stopCapture(tab);
+    }
+
+    /**
      * Destroys the notification for the id notificationId.
      *
      * @param notificationId Unique id of the notification.
+     * @param hasActiveMediaTypes Whether the tab still has active media types and will immediately
+     *     recreate the notification.
      */
-    private void destroyNotification(int notificationId, boolean hasNewMediaTypesToUpate) {
+    private void destroyNotification(int notificationId, boolean hasActiveMediaTypes) {
         if (doesNotificationExist(notificationId)) {
             final var oldMediaTypes = mNotificationsType.get(notificationId);
             if (hasCapturingMediaType(oldMediaTypes)) {
                 final int tabId = getTabIdFromNotificationId(notificationId);
-                final Tab tab = TabWindowManagerSingleton.getInstance().getTabById(tabId);
-                if (tab != null) {
-                    WindowAndroid window =
-                            assumeNonNull(tab.getWebContents()).getTopLevelNativeWindow();
-                    MediaCaptureOverlayController overlayController =
-                            MediaCaptureOverlayController.from(window);
-                    if (overlayController != null) {
-                        overlayController.stopCapture(tab);
-                    }
-                }
+                tryStopMediaCapture(tabId);
             }
             mNotificationsType.remove(notificationId);
             if (isBackgroundMediaCapturingEnabled()) {
@@ -230,9 +301,11 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
                         lastIndex >= 0 && mNotifications.get(lastIndex).first == notificationId;
                 mNotifications.removeIf(
                         notificationEntry -> notificationEntry.first == notificationId);
-                if (!hasNewMediaTypesToUpate) {
+                if (!hasActiveMediaTypes) {
                     if (mNotifications.isEmpty()) {
-                        stopForegroundService();
+                        if (!TabSharingUiManager.getInstance().isSharing()) {
+                            stopForegroundService();
+                        }
                     } else if (isRemovingLatestNotification
                             || mForgroundServiceType != getRequiredForegroundServiceType()) {
                         // 1. For large screen device, we use the previous notification to
@@ -372,6 +445,7 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
         }
         if (allMediaTypes.contains(MediaType.TAB_CAPTURE)) {
             foregroundServiceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            foregroundServiceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
         }
         if (allMediaTypes.contains(MediaType.SCREEN_CAPTURE)
                 || allMediaTypes.contains(MediaType.WINDOW_CAPTURE)) {
@@ -382,18 +456,47 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
 
     private void startOrUpdateForegroundService(
             int notificationId, NotificationWrapper notification) {
-        mForgroundServiceType = getRequiredForegroundServiceType();
+        int foregroundServiceType = getRequiredForegroundServiceType();
+
+        // The MediaProjection token can be revoked by MediaProjection.stop(), System UI stop,
+        // screen lock, or another projection starting, whereas MediaStreamCaptureIndicator only
+        // updates after DesktopCapturerAndroid's next CaptureFrame() reports a permanent error, so
+        // isCapturingScreen() can lag. If starting with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        // throws SecurityException, retry without that type; after a fallback, mNotificationsType
+        // still holds the projection types until native teardown sends the next update.
+        if ((foregroundServiceType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) != 0) {
+            try {
+                startForegroundInternal(notificationId, notification, foregroundServiceType);
+                ScreenCapture.onForegroundServiceRunning(true);
+                return;
+            } catch (SecurityException e) {
+                Log.w(
+                        TAG,
+                        "Unable to start foreground service with type 0x%x",
+                        foregroundServiceType,
+                        e);
+                foregroundServiceType &= ~ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            }
+        }
+
+        if (foregroundServiceType == 0) {
+            stopForegroundService();
+        } else {
+            startForegroundInternal(notificationId, notification, foregroundServiceType);
+            ScreenCapture.onForegroundServiceRunning(false);
+        }
+    }
+
+    private void startForegroundInternal(
+            int notificationId, NotificationWrapper notification, int foregroundServiceType) {
         ForegroundServiceUtils.getInstance()
                 .startForeground(
                         getService(),
                         notificationId,
                         notification.getNotification(),
-                        mForgroundServiceType);
-
+                        foregroundServiceType);
+        mForgroundServiceType = foregroundServiceType;
         mStartedForegroundService = true;
-        boolean isRunningMediaProjection =
-                (mForgroundServiceType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) != 0;
-        ScreenCapture.onForegroundServiceRunning(isRunningMediaProjection);
     }
 
     private void stopForegroundService() {
@@ -528,7 +631,7 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
         try {
             context.startService(intent);
         } catch (IllegalStateException e) {
-            Log.e(TAG, "Unable to start service for update: " + e);
+            Log.e(TAG, "Unable to start service for update", e);
         }
     }
 
@@ -544,7 +647,7 @@ public class MediaCaptureNotificationServiceImpl extends SplitCompatService.Impl
         try {
             context.startService(new Intent(context, MediaCaptureNotificationService.class));
         } catch (IllegalStateException e) {
-            Log.e(TAG, "Unable to start service for clear: " + e);
+            Log.e(TAG, "Unable to start service for clear", e);
         }
     }
 

@@ -16,11 +16,11 @@ void MaybeRecordAdClickMainFrameNavigationMetrics(
     RenderFrameHostImpl* initiator_frame,
     bool started_with_transient_activation,
     bool started_by_ad) {
-  if (!initiator_frame) {
+  if (!initiator_frame || !started_by_ad) {
     return;
   }
 
-  if (started_with_transient_activation && started_by_ad) {
+  if (started_with_transient_activation) {
     GetContentClient()->browser()->LogWebFeatureForCurrentPage(
         initiator_frame, blink::mojom::WebFeature::kAdClickMainFrameNavigation);
 

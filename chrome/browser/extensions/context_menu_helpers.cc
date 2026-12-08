@@ -6,10 +6,7 @@
 
 #include <stddef.h>
 
-#include "base/metrics/histogram_functions.h"
 #include "base/strings/string_number_conversions.h"
-#include "base/time/time.h"
-#include "base/timer/elapsed_timer.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/context_menu_matcher.h"
 #include "components/renderer_context_menu/render_view_context_menu_base.h"
@@ -153,6 +150,10 @@ MenuItem::ContextList GetContexts(
         // Not available for <webview>.
         contexts.Add(MenuItem::ACTION);
         break;
+      case api::context_menus::ContextType::kTab:
+        // Not available for <webview>.
+        contexts.Add(MenuItem::TAB);
+        break;
       case api::context_menus::ContextType::kNone:
         NOTREACHED();
     }
@@ -256,17 +257,12 @@ std::u16string PrintableSelectionText(const std::u16string& selection_text) {
 void PopulateExtensionItems(content::BrowserContext* browser_context,
                             const content::ContextMenuParams& params,
                             ContextMenuMatcher& matcher) {
-  base::ElapsedTimer timer;
   matcher.Clear();
 
   ExtensionRegistry* registry = ExtensionRegistry::Get(browser_context);
   MenuManager* menu_manager = MenuManager::Get(browser_context);
 
   if (!menu_manager || !registry) {
-    base::UmaHistogramCustomMicrosecondsTimes(
-        "Extensions.ContextMenuHelpers.PopulateExtensionItems.Duration",
-        base::Microseconds(timer.Elapsed().InMicrosecondsF()),
-        base::Microseconds(1), base::Microseconds(2000), 100);
     return;
   }
 
@@ -293,18 +289,11 @@ void PopulateExtensionItems(content::BrowserContext* browser_context,
   }
 
   if (sorted_menu_titles.empty()) {
-    base::UmaHistogramCustomMicrosecondsTimes(
-        "Extensions.ContextMenuHelpers.PopulateExtensionItems.Duration",
-        base::Microseconds(timer.Elapsed().InMicrosecondsF()),
-        base::Microseconds(1), base::Microseconds(2000), 100);
     return;
   }
 
   const std::string app_locale = g_browser_process->GetApplicationLocale();
   l10n_util::SortStrings16(app_locale, &sorted_menu_titles);
-  sorted_menu_titles.erase(
-      std::unique(sorted_menu_titles.begin(), sorted_menu_titles.end()),
-      sorted_menu_titles.end());
   sorted_menu_titles.erase(
       std::unique(sorted_menu_titles.begin(), sorted_menu_titles.end()),
       sorted_menu_titles.end());
@@ -320,10 +309,6 @@ void PopulateExtensionItems(content::BrowserContext* browser_context,
                                    /*is_action_menu=*/false);
     }
   }
-  base::UmaHistogramCustomMicrosecondsTimes(
-      "Extensions.ContextMenuHelpers.PopulateExtensionItems.Duration",
-      base::Microseconds(timer.Elapsed().InMicrosecondsF()),
-      base::Microseconds(1), base::Microseconds(2000), 100);
 }
 
 }  // namespace context_menu_helpers

@@ -28,22 +28,6 @@ namespace contextual_tasks {
 
 struct ContextDecorationParams;
 
-// Represents the eligibility status for contextual tasks features.
-// This is used to determine if any backend is available and if the feature
-// is enabled.
-struct FeatureEligibility {
-  // Whether the contextual tasks feature flag is enabled.
-  bool contextual_tasks_enabled;
-  // Whether the AIM backend is eligible for use.
-  bool aim_eligible;
-  // Whether context sharing is enabled.
-  bool context_sharing_enabled;
-
-  bool IsEligible() const {
-    return contextual_tasks_enabled && aim_eligible && context_sharing_enabled;
-  }
-};
-
 // Service that allows clients to create and manage contextual tasks.
 // See `ContextualTask` for more information on what a task is.
 class ContextualTasksService : public KeyedService {
@@ -92,9 +76,6 @@ class ContextualTasksService : public KeyedService {
 
   ContextualTasksService();
   ~ContextualTasksService() override;
-
-  // Returns whether there are any available backends that are eligible for use.
-  virtual FeatureEligibility GetFeatureEligibility() = 0;
 
   // Whether service is initialized.
   virtual bool IsInitialized() = 0;
@@ -164,6 +145,7 @@ class ContextualTasksService : public KeyedService {
       SessionID tab_id) const = 0;
   virtual std::vector<SessionID> GetTabsAssociatedWithTask(
       const base::Uuid& task_id) const = 0;
+  virtual void SetLastActiveTask(const base::Uuid& task_id) = 0;
 
   // Add / remove observers.
   virtual void AddObserver(Observer* observer) = 0;
@@ -173,6 +155,7 @@ class ContextualTasksService : public KeyedService {
   GetAiThreadControllerDelegate() = 0;
   virtual base::WeakPtr<syncer::DataTypeControllerDelegate>
   GetGeminiThreadControllerDelegate() = 0;
+  virtual bool IsGeminiThreadsEligible() = 0;
 };
 
 }  // namespace contextual_tasks

@@ -14,7 +14,6 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/strings/string_tokenizer.h"
 #include "base/strings/utf_string_conversions.h"
@@ -28,8 +27,8 @@
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
@@ -44,7 +43,7 @@
 #include "components/compose/core/browser/compose_utils.h"
 #include "components/compose/core/browser/config.h"
 #include "components/content_extraction/content/browser/inner_text.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/multimodal_message.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
@@ -55,6 +54,7 @@
 #include "components/optimization_guide/core/optimization_guide_util.h"
 #include "components/optimization_guide/proto/features/compose.pb.h"
 #include "components/optimization_guide/proto/model_quality_service.pb.h"
+#include "components/sessions/core/session_id.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/page_navigator.h"
@@ -64,8 +64,8 @@
 #include "ui/accessibility/ax_mode.h"
 #include "ui/accessibility/ax_tree_update.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/gfx/geometry/rect_f.h"
 
 namespace {
@@ -889,36 +889,37 @@ void ComposeSession::OpenBugReportingLink() {
     }
   }
   web_contents_->OpenURL(
-      content::OpenURLParams(GURL(url), content::Referrer(),
-                             WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                             ui::PAGE_TRANSITION_LINK,
-                             /* is_renderer_initiated= */ false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(url), ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK),
       /*navigation_handle_callback=*/{});
 }
 
 void ComposeSession::OpenComposeLearnMorePage() {
   if (base::FeatureList::IsEnabled(
           compose::features::kEnableComposeProactiveNudge)) {
-    Browser* browser = chrome::FindBrowserWithTab(web_contents_);
+    BrowserWindowInterface* browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            web_contents_);
     CHECK(browser);
 
     chrome::ShowSettingsSubPage(browser, chrome::kAiHelpMeWriteSubpage);
     return;
   }
   web_contents_->OpenURL(
-      content::OpenURLParams(
-          GURL(kComposeLearnMorePageURL), content::Referrer(),
-          WindowOpenDisposition::NEW_FOREGROUND_TAB, ui::PAGE_TRANSITION_LINK,
-          /* is_renderer_initiated= */ false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(kComposeLearnMorePageURL),
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK),
       /*navigation_handle_callback=*/{});
 }
 
 void ComposeSession::OpenEnterpriseComposeLearnMorePage() {
   web_contents_->OpenURL(
-      content::OpenURLParams(
-          GURL(kEnterpriseComposeLearnMorePageURL), content::Referrer(),
-          WindowOpenDisposition::NEW_FOREGROUND_TAB, ui::PAGE_TRANSITION_LINK,
-          /* is_renderer_initiated= */ false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(kEnterpriseComposeLearnMorePageURL),
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK),
       /*navigation_handle_callback=*/{});
 }
 
@@ -933,19 +934,18 @@ void ComposeSession::OpenFeedbackSurveyLink() {
     }
   }
   web_contents_->OpenURL(
-      content::OpenURLParams(GURL(url), content::Referrer(),
-                             WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                             ui::PAGE_TRANSITION_LINK,
-                             /* is_renderer_initiated= */ false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(url), ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK),
       /*navigation_handle_callback=*/{});
 }
 
 void ComposeSession::OpenSignInPage() {
   web_contents_->OpenURL(
-      content::OpenURLParams(GURL(kSignInPageURL), content::Referrer(),
-                             WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                             ui::PAGE_TRANSITION_LINK,
-                             /* is_renderer_initiated= */ false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(kSignInPageURL),
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK),
       /*navigation_handle_callback=*/{});
 }
 
@@ -1151,9 +1151,9 @@ void ComposeSession::UpdateInnerTextAndContinueComposeIfNecessary(
   }
 
   if (node_offset.has_value()) {
-    page_metadata_->set_page_inner_text_offset(node_offset.value());
+    page_metadata_->set_page_inner_text_offset(*node_offset);
   }
-  page_metadata_->set_trimmed_page_inner_text(trimmed_inner_text);
+  page_metadata_->set_trimmed_page_inner_text(std::move(trimmed_inner_text));
 
   page_metadata_->set_page_inner_text(std::move(inner_text));
 

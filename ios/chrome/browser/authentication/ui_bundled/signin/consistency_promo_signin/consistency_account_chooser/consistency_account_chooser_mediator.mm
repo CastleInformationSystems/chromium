@@ -7,19 +7,17 @@
 #import "base/memory/raw_ptr.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
-#import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/authentication/ui_bundled/enterprise/enterprise_utils.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/consistency_account_chooser_consumer.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/identity_item_configurator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/avatar/avatar_provider.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
+#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 
-@interface ConsistencyAccountChooserMediator () <
-    IdentityManagerObserverBridgeDelegate> {
+@interface ConsistencyAccountChooserMediator () <IdentityManagerObserving> {
   raw_ptr<ChromeAccountManagerService> _accountManagerService;
   raw_ptr<signin::IdentityManager> _identityManager;
   std::unique_ptr<signin::IdentityManagerObserverBridge>
@@ -57,8 +55,8 @@
 }
 
 - (void)dealloc {
-  CHECK(!_identityManager, base::NotFatalUntil::M145);
-  CHECK(!_accountManagerService, base::NotFatalUntil::M145);
+  CHECK(!_identityManager);
+  CHECK(!_accountManagerService);
 }
 
 - (void)disconnect {
@@ -70,7 +68,7 @@
 #pragma mark - Properties
 
 - (void)setSelectedIdentity:(id<SystemIdentity>)identity {
-  CHECK(identity, base::NotFatalUntil::M147);
+  CHECK(identity);
   if ([_selectedIdentity isEqual:identity]) {
     return;
   }
@@ -116,7 +114,7 @@
 // Updates `configurator` based on `identity`.
 - (void)updateIdentityItemConfigurator:(IdentityItemConfigurator*)configurator
                           withIdentity:(id<SystemIdentity>)identity {
-  CHECK(identity, base::NotFatalUntil::M147);
+  CHECK(identity);
   configurator.gaiaID = identity.gaiaId;
   configurator.name = identity.userFullName;
   configurator.email = identity.userEmail;
@@ -133,7 +131,7 @@
   configurator.managed = NO;
   __weak __typeof(self) weakSelf = self;
   FetchManagedStatusForIdentity(identity, base::BindOnce(^(bool managed) {
-                                  CHECK(identity, base::NotFatalUntil::M147);
+                                  CHECK(identity);
                                   if (managed) {
                                     [weakSelf handleIdentityUpdated:identity];
                                   }
@@ -141,7 +139,7 @@
 }
 
 - (void)handleIdentityUpdated:(id<SystemIdentity>)identity {
-  CHECK(identity, base::NotFatalUntil::M147);
+  CHECK(identity);
   IdentityItemConfigurator* configurator = nil;
   for (IdentityItemConfigurator* cursor in self
            .sortedIdentityItemConfigurators) {
@@ -156,15 +154,20 @@
 
 #pragma mark -  IdentityManagerObserver
 
-- (void)onAccountsOnDeviceChanged {
+- (void)accountsOnDeviceDidChange {
   [self loadIdentityItemConfigurators];
   [self.consumer reloadAllIdentities];
 }
 
-- (void)onExtendedAccountInfoUpdated:(const AccountInfo&)info {
+- (void)extendedAccountInfoDidUpdate:(const AccountInfo&)info {
+  // TODO(crbug.com/576575308): `extendedAccountInfoDidUpdate:` can be called
+  // for accounts on the device that are filtered by
+  // `prefs::kRestrictAccountsToPatterns` via
+  // `ChromeAccountManagerService::OnIdentityOnDeviceUpdated`, for which
+  // `GetIdentityOnDeviceWithGaiaID` returns `nil`.
   id<SystemIdentity> identity =
-      _accountManagerService->GetIdentityOnDeviceWithGaiaID(info.gaia);
-  CHECK(identity, base::NotFatalUntil::M147);
+      _accountManagerService->GetIdentityOnDeviceWithGaiaID(info.GetGaiaId());
+  CHECK(identity);
   [self handleIdentityUpdated:identity];
 }
 

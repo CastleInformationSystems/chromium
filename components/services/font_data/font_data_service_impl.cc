@@ -15,10 +15,12 @@
 #include "base/containers/heap_array.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
+#include "base/i18n/case_conversion.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/trace_event/trace_event.h"
 #include "skia/ext/font_utils.h"
@@ -28,6 +30,8 @@
 #include "third_party/skia/include/core/SkTypeface.h"
 
 namespace font_data_service {
+
+BASE_FEATURE(kCacheUnmatchedFontFamilies, base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
@@ -51,7 +55,8 @@ enum class FontDataServiceIPC {
   kMatchFamilyNameCharacter = 1,
   kGetAllFamilyNames = 2,
   kLegacyMakeTypeface = 3,
-  kMaxValue = kLegacyMakeTypeface,
+  kMatchLocalFont = 4,
+  kMaxValue = kMatchLocalFont,
 };
 
 // Value is arbitrary. The number should be small to conserve memory but large
@@ -59,6 +64,8 @@ enum class FontDataServiceIPC {
 constexpr int kMemoryMapCacheSize = 128;
 
 BASE_FEATURE(kDumpOnOOBFontDataServiceCache, base::FEATURE_DISABLED_BY_DEFAULT);
+
+constexpr size_t kUnmatchedFamilyCacheSize = 64;
 
 base::SequencedTaskRunner* GetFontDataServiceTaskRunner() {
   static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>>
@@ -95,7 +102,9 @@ FontDataServiceImpl::MappedAsset::MappedAsset(
 FontDataServiceImpl::MappedAsset::~MappedAsset() = default;
 
 FontDataServiceImpl::FontDataServiceImpl()
-    : font_manager_(skia::DefaultFontMgr()) {
+    : font_manager_(skia::DefaultFontMgr()),
+      unmatched_families_(kUnmatchedFamilyCacheSize),
+      local_font_matcher_(LocalFontMatcher::Create()) {
   CHECK(font_manager_);
 }
 
@@ -119,12 +128,6 @@ std::tuple<base::File, uint64_t> FontDataServiceImpl::GetFileHandle(
   typeface.getResourceName(&font_path);
   base::UmaHistogramBoolean("Chrome.FontDataService.EmptyPathOnGetFileHandle",
                             font_path.isEmpty());
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-  // TODO(crbug.com/463411679): `getResourceName()` is not implemented for
-  // Linux nor ChromeOS, so the returned file will always be invalid and a
-  // memory region will be shared instead.
-  CHECK(font_path.isEmpty());
-#endif  // BUILDFLAG(IS_LINUX)
   if (font_path.isEmpty()) {
     return {};
   }
@@ -227,6 +230,16 @@ bool FontDataServiceImpl::CheckMatchesRequiredStyle(
 
   for (const auto& family_name : kFamiliesWithRequiredStyles) {
     if (base::EqualsCaseInsensitiveASCII(requested_family_name, family_name)) {
+      // As an additional check, verify if the family actually contains a
+      // regular face. If it doesn't, we should refuse to use any face from this
+      // family to avoid poor UX (e.g. using ultra-bold for a regular request).
+      // This matches the legacy logic in DWriteFontProxyImpl::FindFamily.
+      sk_sp<SkTypeface> regular_face = font_manager_->matchFamilyStyle(
+          requested_family_name.c_str(), SkFontStyle::Normal());
+      if (!regular_face || regular_face->fontStyle() != SkFontStyle::Normal()) {
+        return false;
+      }
+
       int found_weight_direction = find_style_component_direction(
           actual_style.weight(), SkFontStyle::kLight_Weight,
           SkFontStyle::kSemiBold_Weight);
@@ -265,11 +278,44 @@ void FontDataServiceImpl::MatchFamilyName(const std::string& family_name,
   // family request.
   SkFontStyle sk_font_style(style->weight, style->width,
                             ConvertToFontStyle(style->slant));
-  sk_sp<SkTypeface> typeface =
-      font_manager_->matchFamilyStyle(family_name.c_str(), sk_font_style);
+  MatchResult match = MatchFamily(family_name, sk_font_style);
+  mojom::MatchFamilyNameResultPtr result =
+      CreateMatchFamilyNameResult(match.typeface, family_name, sk_font_style);
+  if (result) {
+    std::move(callback).Run(
+        mojom::MatchFamilyNameResponse::NewResult(std::move(result)));
+    return;
+  }
+  std::move(callback).Run(mojom::MatchFamilyNameResponse::NewFailure(
+      match.no_such_family ? mojom::MatchFamilyNameFailure::kNoSuchFamily
+                           : mojom::MatchFamilyNameFailure::kNoMatch));
+}
 
-  std::move(callback).Run(
-      CreateMatchFamilyNameResult(typeface, family_name, sk_font_style));
+FontDataServiceImpl::MatchResult FontDataServiceImpl::MatchFamily(
+    const std::string& family_name,
+    const SkFontStyle& style) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const bool cache_unmatched =
+      !family_name.empty() &&
+      base::FeatureList::IsEnabled(kCacheUnmatchedFontFamilies);
+  std::string key;
+  if (cache_unmatched) {
+    key =
+        base::UTF16ToUTF8(base::i18n::FoldCase(base::UTF8ToUTF16(family_name)));
+    if (unmatched_families_.Get(key) != unmatched_families_.end()) {
+      return {.no_such_family = true};
+    }
+  }
+
+  MatchResult result;
+  result.typeface = font_manager_->matchFamilyStyle(family_name.c_str(), style);
+  // SkFontMgr::matchFamilyStyle() returns the closest style of the family, so
+  // a null result means the family itself is unknown, whatever the style.
+  if (!result.typeface && cache_unmatched) {
+    result.no_such_family = true;
+    unmatched_families_.Put(std::move(key));
+  }
+  return result;
 }
 
 void FontDataServiceImpl::MatchFamilyNameCharacter(
@@ -372,7 +418,7 @@ size_t FontDataServiceImpl::GetOrCreateAssetIndex(
     TRACE_EVENT("fonts",
                 "FontDataServiceImpl::GetOrCreateAssetIndex - memory copy",
                 "size", asset_length);
-    size_t bytes_read = asset->read(shared_memory_region.mapping.memory(),
+    size_t bytes_read = asset->read(shared_memory_region.mapping.data(),
                                     shared_memory_region.mapping.size());
     CHECK_EQ(bytes_read, asset_length);
   }
@@ -502,6 +548,52 @@ FontDataServiceImpl::CreateMatchFamilyNameResult(
   }
 
   return result;
+}
+
+void FontDataServiceImpl::MatchLocalFont(const std::string& font_unique_name,
+                                         MatchLocalFontCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto folded_name = base::UTF16ToUTF8(
+      base::i18n::FoldCase(base::UTF8ToUTF16(font_unique_name)));
+  TRACE_EVENT("fonts", "FontDataServiceImpl::MatchLocalFont",
+              "font_unique_name", font_unique_name, "folded", folded_name);
+  base::UmaHistogramEnumeration("Chrome.FontDataService.InvokedIPC",
+                                FontDataServiceIPC::kMatchLocalFont);
+
+  if (local_font_matcher_) {
+    auto iter = local_unique_name_to_match_result_.find(folded_name);
+    if (iter == local_unique_name_to_match_result_.end()) {
+      iter = local_unique_name_to_match_result_
+                 .try_emplace(folded_name,
+                              local_font_matcher_->MatchLocalFont(folded_name))
+                 .first;
+    }
+    const std::optional<LocalFontMatchResult>& match = iter->second;
+    base::UmaHistogramBoolean(
+        "Chrome.FontDataService.MatchLocalFont.FilterSuccess",
+        match.has_value());
+    if (match) {
+      base::File font_file(match->file_path,
+                           base::File::FLAG_OPEN | base::File::FLAG_READ |
+                               base::File::FLAG_WIN_EXCLUSIVE_WRITE);
+#if BUILDFLAG(IS_WIN)
+      if (!font_file.IsValid()) {
+        base::UmaHistogramSparse("Chrome.FontDataService.WinLastError",
+                                 ::GetLastError());
+      }
+#endif  // BUILDFLAG(IS_WIN)
+      if (font_file.IsValid()) {
+        auto result = mojom::MatchFamilyNameResult::New();
+        result->ttc_index = match->ttc_index;
+        result->typeface_data =
+            mojom::TypefaceData::NewFontFile(mojom::TypefaceFile::New(
+                std::move(font_file), GetUniqueFileId(match->file_path)));
+        std::move(callback).Run(std::move(result));
+        return;
+      }
+    }
+  }
+  std::move(callback).Run(nullptr);
 }
 
 }  // namespace font_data_service

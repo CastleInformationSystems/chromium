@@ -5,6 +5,7 @@
 #include "ash/quick_pair/fast_pair_handshake/fake_fast_pair_handshake_lookup.h"
 
 #include <memory>
+#include <string_view>
 
 #include "ash/quick_pair/common/device.h"
 #include "ash/quick_pair/common/fast_pair/fast_pair_metrics.h"
@@ -12,7 +13,6 @@
 #include "ash/quick_pair/fast_pair_handshake/fake_fast_pair_handshake.h"
 #include "ash/quick_pair/fast_pair_handshake/fast_pair_data_encryptor.h"
 #include "ash/quick_pair/fast_pair_handshake/fast_pair_gatt_service_client.h"
-#include "ash/quick_pair/fast_pair_handshake/fast_pair_handshake_impl_new.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/singleton.h"
@@ -34,8 +34,7 @@ FastPairHandshake* FakeFastPairHandshakeLookup::Get(
   return it != fast_pair_handshakes_.end() ? it->second.get() : nullptr;
 }
 
-FastPairHandshake* FakeFastPairHandshakeLookup::Get(
-    const std::string& address) {
+FastPairHandshake* FakeFastPairHandshakeLookup::Get(std::string_view address) {
   for (const auto& pair : fast_pair_handshakes_) {
     if (pair.first->classic_address() == address ||
         pair.first->ble_address() == address) {
@@ -50,7 +49,7 @@ bool FakeFastPairHandshakeLookup::Erase(scoped_refptr<Device> device) {
   return fast_pair_handshakes_.erase(device) == 1;
 }
 
-bool FakeFastPairHandshakeLookup::Erase(const std::string& address) {
+bool FakeFastPairHandshakeLookup::Erase(std::string_view address) {
   for (const auto& pair : fast_pair_handshakes_) {
     if (pair.first->classic_address() == address ||
         pair.first->ble_address() == address) {
@@ -71,8 +70,9 @@ void FakeFastPairHandshakeLookup::Create(
     scoped_refptr<Device> device,
     OnCompleteCallback on_complete) {
   on_complete_callback_ = std::move(on_complete);
-  std::unique_ptr<FastPairHandshakeImplNew> handshake_to_emplace =
-      std::make_unique<FastPairHandshakeImplNew>(std::move(adapter), device);
+  std::unique_ptr<FakeFastPairHandshake> handshake_to_emplace =
+      std::make_unique<FakeFastPairHandshake>(std::move(adapter), device,
+                                              base::DoNothing());
 
   CHECK(!fast_pair_handshakes_.contains(device))
       << "An existing item shouldn't exist";

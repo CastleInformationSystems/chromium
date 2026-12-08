@@ -5,12 +5,16 @@
 #include "components/update_client/request_sender.h"
 
 #include <memory>
+#include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted.h"
 #include "base/run_loop.h"
-#include "base/strings/string_util.h"
+#include "base/strings/strcat.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/update_client/net/url_loader_post_interceptor.h"
@@ -28,7 +32,7 @@ constexpr char kUrl2[] = "https://localhost2/path2";
 }  // namespace
 
 class RequestSenderTest : public testing::Test,
-                          public ::testing::WithParamInterface<bool> {
+                          public testing::WithParamInterface<bool> {
  public:
   RequestSenderTest();
 
@@ -39,11 +43,13 @@ class RequestSenderTest : public testing::Test,
 
   // Overrides from testing::Test.
   void SetUp() override;
+
   void TearDown() override;
 
   void RequestSenderComplete(int error,
                              const std::string& response,
                              int retry_after_sec);
+  bool IsForeground() const { return GetParam(); }
 
  protected:
   void Quit();
@@ -60,12 +66,18 @@ class RequestSenderTest : public testing::Test,
 
   int error_ = 0;
   std::string response_;
+  int retry_after_sec_ = 0;
 
  private:
   base::OnceClosure quit_closure_;
 };
 
-INSTANTIATE_TEST_SUITE_P(IsForeground, RequestSenderTest, ::testing::Bool());
+INSTANTIATE_TEST_SUITE_P(All,
+                         RequestSenderTest,
+                         ::testing::Bool(),  // is_foreground
+                         [](const auto& info) {
+                           return info.param ? "Foreground" : "Background";
+                         });
 
 RequestSenderTest::RequestSenderTest()
     : task_environment_(base::test::TaskEnvironment::MainThreadType::IO) {}
@@ -78,12 +90,9 @@ void RequestSenderTest::SetUp() {
   request_sender_ =
       base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
 
-  std::vector<GURL> urls;
-  urls.push_back(GURL(kUrl1));
-  urls.push_back(GURL(kUrl2));
-
   post_interceptor_ = std::make_unique<URLLoaderPostInterceptor>(
-      urls, config_->test_url_loader_factory());
+      std::vector<GURL>{GURL(kUrl1), GURL(kUrl2)},
+      config_->test_url_loader_factory());
   EXPECT_TRUE(post_interceptor_);
 }
 
@@ -115,6 +124,7 @@ void RequestSenderTest::RequestSenderComplete(int error,
                                               int retry_after_sec) {
   error_ = error;
   response_ = response;
+  retry_after_sec_ = retry_after_sec;
 
   Quit();
 }
@@ -124,9 +134,10 @@ void RequestSenderTest::RequestSenderComplete(int error,
 TEST_P(RequestSenderTest, RequestSendSuccess) {
   EXPECT_TRUE(post_interceptor_->ExpectRequest(
       std::make_unique<PartialMatch>("test"),
-      GetTestFilePath("updatecheck_reply_1.json")));
+      GetTestFilePath("updatecheck_reply_1.json"),
+      {{"X-Retry-After", "6000"}}));
 
-  const bool is_foreground = GetParam();
+  const bool is_foreground = IsForeground();
   request_sender_->Send(
       {GURL(kUrl1), GURL(kUrl2)},
       {{"X-Goog-Update-Interactivity", is_foreground ? "fg" : "bg"}}, "test",
@@ -156,11 +167,14 @@ TEST_P(RequestSenderTest, RequestSendSuccess) {
             is_foreground ? "fg" : "bg");
   EXPECT_EQ(extra_request_headers.GetHeader("Content-Type"),
             "application/json");
+
+  // Check the X-Retry-After header value was parsed and forwarded.
+  EXPECT_EQ(retry_after_sec_, 6000);
 }
 
 // Tests that the request succeeds using the second url after the first url
 // has failed.
-TEST_F(RequestSenderTest, RequestSendSuccessWithFallback) {
+TEST_P(RequestSenderTest, RequestSendSuccessWithFallback) {
   EXPECT_TRUE(post_interceptor_->ExpectRequest(
       std::make_unique<PartialMatch>("test"), net::HTTP_FORBIDDEN));
   EXPECT_TRUE(
@@ -187,17 +201,16 @@ TEST_F(RequestSenderTest, RequestSendSuccessWithFallback) {
 }
 
 // Tests that the request fails when both urls have failed.
-TEST_F(RequestSenderTest, RequestSendFailed) {
+TEST_P(RequestSenderTest, RequestSendFailed) {
   EXPECT_TRUE(post_interceptor_->ExpectRequest(
       std::make_unique<PartialMatch>("test"), net::HTTP_FORBIDDEN));
   EXPECT_TRUE(post_interceptor_->ExpectRequest(
       std::make_unique<PartialMatch>("test"), net::HTTP_FORBIDDEN));
 
-  const std::vector<GURL> urls = {GURL(kUrl1), GURL(kUrl2)};
   request_sender_ =
       base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
   request_sender_->Send(
-      urls, {}, "test", false,
+      {GURL(kUrl1), GURL(kUrl2)}, {}, "test", false,
       base::BindOnce(&RequestSenderTest::RequestSenderComplete,
                      base::Unretained(this)));
   RunThreads();
@@ -217,12 +230,11 @@ TEST_F(RequestSenderTest, RequestSendFailed) {
 }
 
 // Tests that the request fails when no urls are provided.
-TEST_F(RequestSenderTest, RequestSendFailedNoUrls) {
-  std::vector<GURL> urls;
+TEST_P(RequestSenderTest, RequestSendFailedNoUrls) {
   request_sender_ =
       base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
   request_sender_->Send(
-      urls, {}, "test", false,
+      {}, {}, "test", false,
       base::BindOnce(&RequestSenderTest::RequestSenderComplete,
                      base::Unretained(this)));
   RunThreads();
@@ -231,16 +243,16 @@ TEST_F(RequestSenderTest, RequestSendFailedNoUrls) {
 }
 
 // Tests that a CUP request fails if the response is not signed.
-TEST_F(RequestSenderTest, RequestSendCupError) {
+TEST_P(RequestSenderTest, RequestSendCupError) {
+  base::HistogramTester histogram_tester;
   EXPECT_TRUE(post_interceptor_->ExpectRequest(
       std::make_unique<PartialMatch>("test"),
       GetTestFilePath("updatecheck_reply_1.json")));
 
-  const std::vector<GURL> urls = {GURL(kUrl1)};
   request_sender_ =
       base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
   request_sender_->Send(
-      urls, {}, "test", true,
+      {GURL(kUrl1)}, {}, "test", true,
       base::BindOnce(&RequestSenderTest::RequestSenderComplete,
                      base::Unretained(this)));
   RunThreads();
@@ -253,6 +265,69 @@ TEST_F(RequestSenderTest, RequestSendCupError) {
   EXPECT_EQ("test", post_interceptor_->GetRequestBody(0));
   EXPECT_EQ(-10000, error_);
   EXPECT_TRUE(response_.empty());
+
+  histogram_tester.ExpectUniqueSample("UpdateClient.CupValidationResult", false,
+                                      1);
+  histogram_tester.ExpectTotalCount("UpdateClient.CupValidationTime", 1);
+}
+
+TEST_P(RequestSenderTest, RetryAfterSecClamped) {
+  EXPECT_TRUE(post_interceptor_->ExpectRequest(
+      std::make_unique<PartialMatch>("test"),
+      GetTestFilePath("updatecheck_reply_1.json"),
+      {{"X-Retry-After", "100000"}}));  // > 24 hours (86400)
+
+  request_sender_ =
+      base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
+  request_sender_->Send(
+      {GURL(kUrl1)}, {}, "test", true,
+      base::BindOnce(&RequestSenderTest::RequestSenderComplete,
+                     base::Unretained(this)));
+  RunThreads();
+
+  ASSERT_EQ(-10000, error_);
+  EXPECT_EQ(retry_after_sec_, 86400);  // Clamped to 24 hours
+}
+
+TEST_P(RequestSenderTest, RetryAfterSecNotHonoredForHttp) {
+  const std::vector<GURL> urls = {GURL("http://localhost2/path1")};
+  post_interceptor_ = std::make_unique<URLLoaderPostInterceptor>(
+      urls, config_->test_url_loader_factory());
+
+  EXPECT_TRUE(post_interceptor_->ExpectRequest(
+      std::make_unique<PartialMatch>("test"),
+      GetTestFilePath("updatecheck_reply_1.json"),
+      {{"X-Retry-After", "6000"}}));
+
+  request_sender_ =
+      base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
+  request_sender_->Send(
+      urls, {}, "test", false,
+      base::BindOnce(&RequestSenderTest::RequestSenderComplete,
+                     base::Unretained(this)));
+  RunThreads();
+
+  EXPECT_EQ(0, error_);
+  EXPECT_EQ(retry_after_sec_, -1);
+}
+
+TEST_P(RequestSenderTest, CupKeySelection) {
+  post_interceptor_ = std::make_unique<URLLoaderPostInterceptor>(
+      std::vector<GURL>{GURL(kUrl1), GURL(kUrl2)},
+      config_->test_url_loader_factory());
+  EXPECT_TRUE(
+      post_interceptor_->ExpectRequest(std::make_unique<PartialMatch>("test")));
+
+  request_sender_ =
+      base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
+  request_sender_->Send(
+      {GURL(kUrl1)}, {}, "test", true,
+      base::BindOnce(&RequestSenderTest::RequestSenderComplete,
+                     base::Unretained(this)));
+  RunThreads();
+
+  std::string query(std::get<2>(post_interceptor_->GetRequests()[0]).query());
+  EXPECT_TRUE(query.starts_with("cup2key=ML-DSA-44-16:"));
 }
 
 }  // namespace update_client

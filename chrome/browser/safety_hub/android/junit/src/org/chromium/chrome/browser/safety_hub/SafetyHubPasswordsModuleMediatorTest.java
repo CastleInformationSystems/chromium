@@ -26,14 +26,12 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Features;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.ui.base.TestActivity;
 
 /** Robolectric tests for {@link SafetyHubPasswordsModuleMediator}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Batch(Batch.UNIT_TESTS)
 @Features.EnableFeatures({
     ChromeFeatureList.SAFETY_HUB_WEAK_AND_REUSED_PASSWORDS,
     ChromeFeatureList.SAFETY_HUB_LOCAL_PASSWORDS_MODULE,
@@ -42,7 +40,7 @@ import org.chromium.ui.base.TestActivity;
 public class SafetyHubPasswordsModuleMediatorTest {
     private static final @DrawableRes int SAFE_ICON = R.drawable.material_ic_check_24dp;
     private static final @DrawableRes int INFO_ICON = R.drawable.btn_info;
-    private static final @DrawableRes int WARNING_ICON = R.drawable.ic_error;
+    private static final @DrawableRes int WARNING_ICON = R.drawable.ic_error_24dp;
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -709,5 +707,37 @@ public class SafetyHubPasswordsModuleMediatorTest {
         assertNull(mPreference.getIcon());
         assertNull(mPreference.getPrimaryButtonText());
         assertNull(mPreference.getSecondaryButtonText());
+    }
+
+    @Test
+    public void triggerNewCredentialFetch() {
+        verify(mAccountDataSource, times(0)).triggerNewCredentialFetch();
+        verify(mLocalDataSource, times(0)).triggerNewCredentialFetch();
+
+        mModuleMediator.triggerNewCredentialFetch();
+
+        verify(mAccountDataSource, times(1)).triggerNewCredentialFetch();
+        verify(mLocalDataSource, times(1)).triggerNewCredentialFetch();
+    }
+
+    @Test
+    public void triggerNewCredentialFetch_whileLoading() {
+        mockTriggerCheckup(true);
+
+        SafetyHubPasswordsModuleMediator moduleMediator =
+                new SafetyHubPasswordsModuleMediator(
+                        mPreference,
+                        mAccountDataSource,
+                        mLocalDataSource,
+                        mMediatorDelegateMock,
+                        mModuleDelegateMock);
+        moduleMediator.setUpModule();
+        verify(mAccountDataSource, times(0)).triggerNewCredentialFetch();
+        verify(mLocalDataSource, times(0)).triggerNewCredentialFetch();
+
+        moduleMediator.triggerNewCredentialFetch();
+
+        verify(mAccountDataSource, times(0)).triggerNewCredentialFetch();
+        verify(mLocalDataSource, times(0)).triggerNewCredentialFetch();
     }
 }

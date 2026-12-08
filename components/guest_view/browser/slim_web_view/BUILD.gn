@@ -16,6 +16,8 @@ static_library("slim_web_view") {
     "slim_web_view_constants.h",
     "slim_web_view_guest.cc",
     "slim_web_view_guest.h",
+    "slim_web_view_navigation_throttle.cc",
+    "slim_web_view_navigation_throttle.h",
     "slim_web_view_permission_helper.cc",
     "slim_web_view_permission_helper.h",
     "slim_web_view_url_loader_factory_interceptor.cc",
@@ -27,11 +29,13 @@ static_library("slim_web_view") {
     ":strings",
     "//base",
     "//components/guest_view/browser",
+    "//components/url_pattern",
+    "//components/zoom",
     "//content/public/browser",
     "//content/public/common",
     "//net",
-    "//third_party/abseil-cpp:absl",
     "//third_party/blink/public:blink_headers",
+    "//url",
   ]
 }
 
@@ -65,6 +69,27 @@ mojom("mojo_bindings") {
 
 grit_strings("strings") {
   source = "strings/slim_web_view_strings.grd"
+  inputs = process_file_template(
+          xtb_locales,
+          [ "strings/slim_web_view_strings_{{source_name_part}}.xtb" ])
   outputs = [ "grit/slim_web_view_strings.h" ]
   output_prefix = "slim_web_view_strings_"
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [ "slim_web_view_permission_helper_unittest.cc" ]
+
+  deps = [
+    ":mojo_bindings",
+    ":slim_web_view",
+    "//base",
+    "//base/test:test_support",
+    "//components/guest_view/browser",
+    "//components/guest_view/browser:test_support",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//testing/gtest",
+  ]
 }

@@ -2,9 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifndef CHROMECAST_BINDINGS_BINDINGS_MANAGER_CAST_BROWSERTEST_H_
-#define CHROMECAST_BINDINGS_BINDINGS_MANAGER_CAST_BROWSERTEST_H_
-
 #include "chromecast/bindings/bindings_manager_cast.h"
 
 #include <string>
@@ -27,6 +24,7 @@
 #include "chromecast/browser/cast_web_contents_observer.h"
 #include "chromecast/browser/test/cast_browser_test.h"
 #include "components/cast/message_port/test_message_port_receiver.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_base.h"
@@ -275,5 +273,3 @@ IN_PROC_BROWSER_TEST_F(BindingsManagerCastBrowserTest, OrderedBindings) {
   EXPECT_EQ("world", received_bindings[1]);
 }
 }  // namespace chromecast
-
-#endif  // CHROMECAST_BINDINGS_BINDINGS_MANAGER_CAST_BROWSERTEST_H_

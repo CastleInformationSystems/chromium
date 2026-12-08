@@ -4,78 +4,25 @@
 
 #include "remoting/base/session_options.h"
 
-#include <vector>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
 
+#include "base/containers/fixed_flat_map.h"
 #include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
-#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/values.h"
+#include "build/build_config.h"
+#include "remoting/base/session_options_constants.h"
 
 namespace remoting {
 
 namespace {
 
-static constexpr char kSeparator = ',';
-static constexpr char kKeyValueSeparator = ':';
-
-// Whether |value| is good to be added to SessionOptions as a value.
-bool ValueIsValid(const std::string& value) {
-  return !value.contains(kSeparator) && !value.contains(kKeyValueSeparator) &&
-         base::IsStringASCII(value);
-}
-
-// Whether |key| is good to be added to SessionOptions as a key.
-bool KeyIsValid(const std::string& key) {
-  return !key.empty() && ValueIsValid(key);
-}
-
-}  // namespace
-
-SessionOptions::SessionOptions() = default;
-SessionOptions::SessionOptions(const SessionOptions& other) = default;
-SessionOptions::SessionOptions(SessionOptions&& other) = default;
-
-SessionOptions::SessionOptions(const std::string& parameter) {
-  Import(parameter);
-}
-
-SessionOptions::SessionOptions(const base::DictValue& dict) {
-  for (auto [key, value] : dict) {
-    if (value.is_string() && KeyIsValid(key) &&
-        ValueIsValid(value.GetString())) {
-      Append(key, value.GetString());
-    }
-  }
-}
-
-SessionOptions::~SessionOptions() = default;
-
-SessionOptions& SessionOptions::operator=(const SessionOptions& other) =
-    default;
-SessionOptions& SessionOptions::operator=(SessionOptions&& other) = default;
-
-void SessionOptions::Append(const std::string& key, const std::string& value) {
-  DCHECK(KeyIsValid(key));
-  DCHECK(ValueIsValid(value));
-  options_[key] = value;
-}
-
-std::optional<std::string> SessionOptions::Get(const std::string& key) const {
-  auto it = options_.find(key);
-  if (it == options_.end()) {
-    return std::nullopt;
-  }
-  return it->second;
-}
-
-std::optional<bool> SessionOptions::GetBool(const std::string& key) const {
-  std::optional<std::string> value = Get(key);
-  if (!value) {
-    return std::nullopt;
-  }
-
-  const std::string lowercase_value = base::ToLowerASCII(*value);
+std::optional<bool> ParseBool(std::string_view value) {
+  const std::string lowercase_value = base::ToLowerASCII(value);
   if (lowercase_value.empty() || lowercase_value == "true" ||
       lowercase_value == "1") {
     return true;
@@ -83,55 +30,125 @@ std::optional<bool> SessionOptions::GetBool(const std::string& key) const {
   if (lowercase_value == "false" || lowercase_value == "0") {
     return false;
   }
-  LOG(WARNING) << "Unexpected option received " << *value
+  LOG(WARNING) << "Unexpected option value received " << value
                << " which cannot be converted to bool.";
   return std::nullopt;
 }
 
-bool SessionOptions::GetBoolValue(const std::string& key) const {
-  return GetBool(key).value_or(false);
-}
-
-std::optional<int> SessionOptions::GetInt(const std::string& key) const {
-  std::optional<std::string> value = Get(key);
-  if (!value) {
-    return std::nullopt;
-  }
-
+std::optional<int> ParseInt(std::string_view value) {
   int result;
-  if (base::StringToInt(*value, &result)) {
+  if (base::StringToInt(value, &result)) {
     return result;
   }
-  LOG(WARNING) << "Unexpected option received " << *value
+  LOG(WARNING) << "Unexpected option value received " << value
                << " which cannot be converted to integer.";
   return std::nullopt;
 }
 
-std::string SessionOptions::Export() const {
-  std::string result;
-  for (const auto& pair : options_) {
-    if (!result.empty()) {
-      result += kSeparator;
-    }
-    if (!pair.first.empty()) {
-      result += pair.first;
-      result.push_back(kKeyValueSeparator);
-      result += pair.second;
-    }
+template <typename T>
+void PrintOptional(std::ostream& os, const std::optional<T>& opt) {
+  if (!opt.has_value()) {
+    os << "<unspecified>";
+  } else {
+    os << *opt;
   }
-  return result;
 }
 
-void SessionOptions::Import(const std::string& parameter) {
-  options_.clear();
-  std::vector<std::pair<std::string, std::string>> result;
-  base::SplitStringIntoKeyValuePairs(parameter, kKeyValueSeparator, kSeparator,
-                                     &result);
-  for (const auto& pair : result) {
-    if (KeyIsValid(pair.first) && ValueIsValid(pair.second)) {
-      Append(pair.first, pair.second);
+static constexpr auto kBoolFieldsMap =
+    base::MakeFixedFlatMap<std::string_view,
+                           std::optional<bool> SessionOptions::*>({
+        {kSessionOptionDetectUpdatedRegion,
+         &SessionOptions::detect_updated_region},
+        {kSessionOptionCaptureVideoOnDedicatedThread,
+         &SessionOptions::capture_video_on_dedicated_thread},
+#if BUILDFLAG(IS_MAC)
+        {kSessionOptionEnableSckCapturer, &SessionOptions::enable_sck_capturer},
+#endif  // BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_WIN)
+        {kSessionOptionAllowDxgiCapturer, &SessionOptions::allow_dxgi_capturer},
+#endif  // BUILDFLAG(IS_WIN)
+        {kSessionOptionDisableUdp, &SessionOptions::disable_udp},
+        {kSessionOptionAv1ActiveMap, &SessionOptions::av1_active_map},
+        {kSessionOptionEnablePrivacyOverlay,
+         &SessionOptions::enable_privacy_overlay},
+    });
+
+static constexpr auto kIntFieldsMap =
+    base::MakeFixedFlatMap<std::string_view,
+                           std::optional<int> SessionOptions::*>({
+        {kSessionOptionVp9EncoderSpeed, &SessionOptions::vp9_encoder_speed},
+        {kSessionOptionAv1EncoderSpeed, &SessionOptions::av1_encoder_speed},
+    });
+
+}  // namespace
+
+SessionOptions::SessionOptions() = default;
+SessionOptions::~SessionOptions() = default;
+
+SessionOptions::SessionOptions(const SessionOptions& other) = default;
+SessionOptions& SessionOptions::operator=(const SessionOptions& other) =
+    default;
+SessionOptions::SessionOptions(SessionOptions&& other) = default;
+SessionOptions& SessionOptions::operator=(SessionOptions&& other) = default;
+
+bool SessionOptions::operator==(const SessionOptions& other) const = default;
+
+SessionOptions SessionOptions::Parse(const base::DictValue& dict) {
+  SessionOptions options;
+  for (auto [key, value] : dict) {
+    if (!value.is_string()) {
+      LOG(WARNING) << "Unexpected non-string value for option key " << key;
+      continue;
     }
+    const std::string& string_val = value.GetString();
+
+    auto bool_it = kBoolFieldsMap.find(key);
+    if (bool_it != kBoolFieldsMap.end()) {
+      std::optional<bool> bool_val = ParseBool(string_val);
+      if (!bool_val.has_value()) {
+        continue;
+      }
+      options.*(bool_it->second) = bool_val;
+      continue;
+    }
+
+    auto int_it = kIntFieldsMap.find(key);
+    if (int_it != kIntFieldsMap.end()) {
+      std::optional<int> int_val = ParseInt(string_val);
+      if (!int_val.has_value()) {
+        continue;
+      }
+      options.*(int_it->second) = int_val;
+      continue;
+    }
+
+    LOG(WARNING) << "Unsupported session option key: " << key;
   }
+  return options;
+}
+
+std::ostream& operator<<(std::ostream& os,
+                         const SessionOptions& session_options) {
+  os << "{ ";
+  bool first = true;
+  for (const auto& [key, field_ptr] : kBoolFieldsMap) {
+    if (!first) {
+      os << ", ";
+    }
+    first = false;
+    os << key << ": ";
+    PrintOptional(os, session_options.*field_ptr);
+  }
+  for (const auto& [key, field_ptr] : kIntFieldsMap) {
+    if (!first) {
+      os << ", ";
+    }
+    first = false;
+    os << key << ": ";
+    PrintOptional(os, session_options.*field_ptr);
+  }
+  os << " }";
+  return os;
 }
 
 }  // namespace remoting

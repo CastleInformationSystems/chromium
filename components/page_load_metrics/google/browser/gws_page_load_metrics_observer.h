@@ -7,7 +7,6 @@
 
 #include "components/google/core/common/google_util.h"
 #include "components/page_load_metrics/browser/page_load_metrics_observer.h"
-#include "components/page_load_metrics/google/browser/prerender_prewarm_navigation_data.h"
 #include "content/public/browser/navigation_handle_timing.h"
 #include "net/http/http_connection_info.h"
 
@@ -30,15 +29,52 @@ extern const char kHistogramGWSNavigationStartToFirstLoaderCallback[];
 extern const char kHistogramGWSNavigationStartToOnComplete[];
 extern const char kHistogramGWSAcceptCHFrameReceived[];
 extern const char kHistogramGWSOnConnectedCalled[];
+extern const char kHistogramGWSMaxStreamLimitPendingDelay[];
+extern const char kHistogramGWSFastFetchOpportunityTimeLoaderStart[];
+extern const char kHistogramGWSFastFetchOpportunityTimeFetchStart[];
+extern const char kHistogramGWSQuicSessionEstablishmentReason[];
+extern const char kHistogramGWSQuicSessionNonReuseReason[];
+extern const char kHistogramGWSSessionCreationInitiator[];
 
 extern const char kHistogramGWSConnectTimingFirstRequestDomainLookupDelay[];
+extern const char
+    kHistogramGWSConnectTimingFirstRequestDomainLookupDelaySecureDns[];
+extern const char
+    kHistogramGWSConnectTimingFirstRequestDomainLookupDelayInsecureDns[];
+extern const char
+    kHistogramGWSConnectTimingFirstRequestResolutionDetailsTaskCompletionDelay
+        [];
+extern const char
+    kHistogramGWSConnectTimingFirstRequestDohDetailsSessionSource[];
+extern const char
+    kHistogramGWSConnectTimingFirstRequestDohDetailsConnectionInfo[];
 extern const char kHistogramGWSConnectTimingFirstRequestConnectDelay[];
 extern const char kHistogramGWSConnectTimingFirstRequestSslDelay[];
 extern const char kHistogramGWSConnectTimingFinalRequestDomainLookupDelay[];
 extern const char kHistogramGWSConnectTimingFinalRequestConnectDelay[];
 extern const char kHistogramGWSConnectTimingFinalRequestSslDelay[];
 
+extern const char kHistogramGWSInteractionToActualNavigationStart[];
+extern const char kHistogramGWSInteractionToNavigationStart[];
+extern const char kHistogramGWSInteractionToAFTEnd[];
+extern const char kHistogramGWSNavigationStartToNavigationCommitSent[];
+extern const char kHistogramGWSNavigationCommitSentToParseStart[];
+extern const char kHistogramGWSParseStartToFirstContentfulPaint[];
+extern const char kHistogramGWSParseStartToDOMContentLoaded[];
+extern const char kHistogramGWSParseStartToLargestContentfulPaint[];
+
+extern const char kHistogramGWSActualNavigationStartToNavigationStart[];
+extern const char kHistogramGWSActualNavigationStartToNavigationCommitSent[];
+extern const char kHistogramGWSActualNavigationStartToParseStart[];
+extern const char kHistogramGWSActualNavigationStartToFirstContentfulPaint[];
+extern const char kHistogramGWSActualNavigationStartToDOMContentLoaded[];
+extern const char kHistogramGWSActualNavigationStartToLargestContentfulPaint[];
+extern const char kHistogramGWSActualNavigationStartToAFTEnd[];
+extern const char
+    kHistogramGWSActualNavigationStartToAFTEndWithPreNavigationLatency[];
+
 extern const char kHistogramGWSAFTEnd[];
+extern const char kHistogramGWSAFTEndWithPreNavigationLatency[];
 extern const char kHistogramGWSAFTStart[];
 
 extern const char kHistogramGWSFirstContentfulPaint[];
@@ -47,6 +83,8 @@ extern const char kHistogramGWSParseStart[];
 extern const char kHistogramGWSConnectStart[];
 extern const char kHistogramGWSDomainLookupStart[];
 extern const char kHistogramGWSDomainLookupEnd[];
+extern const char kHistogramGWSBeforeUnloadExecutionMode[];
+extern const char kHistogramGWSDeviceBoundSessionsNavigationWasDeferred[];
 
 extern const char kHistogramServiceWorkerParseStartSearch[];
 extern const char kHistogramServiceWorkerFirstContentfulPaintSearch[];
@@ -66,13 +104,19 @@ extern const char kNonRestoreNavigation[];
 extern const char kStartedFromContextMenu[];
 
 extern const char kHistogramPrerenderHostReused[];
-extern const char kHistogramPrerenderPrewarmNavigationStatus[];
 extern const char kHistogramGWSPrerenderNavigationToActivation[];
 extern const char kHistogramGWSActivationToFirstContentfulPaint[];
 extern const char kHistogramGWSActivationToLargestContentfulPaint[];
+extern const char kHistogramGWSPrewarmPrerenderCoverageStatus2[];
 
+extern const char kHistogramBrowserInitiatedSuffix[];
+extern const char kHistogramRendererInitiatedSuffix[];
 extern const char kHistogramPrerenderSuffix[];
 extern const char kHistogramNonPrerenderSuffix[];
+extern const char kHistogramDuplicateIgnoredSuffix[];
+extern const char kConnectionReuseSuffix[];
+extern const char kDNSReuseSuffix[];
+extern const char kNonConnectionReuseSuffix[];
 
 }  // namespace internal
 
@@ -180,7 +224,10 @@ class GWSPageLoadMetricsObserver
         timing_member;
   };
 
-  void LogMetricsOnComplete();
+  void LogMetricsOnComplete(
+      const page_load_metrics::mojom::PageLoadTiming& main_frame_timing);
+  void LogFontMetrics();
+  void LogFontMetricsAtAFTEnd();
   void RecordNavigationTimingHistograms();
   void RecordLatencyHistograms(base::TimeTicks response_start_time);
   void RecordSessionDetails(
@@ -207,6 +254,7 @@ class GWSPageLoadMetricsObserver
       content::NavigationHandle* navigation_handle) = 0;
   virtual bool IsBrowserStartupComplete() = 0;
   virtual bool IsIncognitoProfile() const = 0;
+  virtual bool IsIsolatedProfile() const = 0;
   virtual bool IsSignedIn(content::BrowserContext* browser_context) const = 0;
   virtual content::BrowserContext* GetOriginalBrowserContext() = 0;
   std::string AddHistogramSuffix(const std::string& histogram_name);
@@ -229,9 +277,14 @@ class GWSPageLoadMetricsObserver
   // the percentage of context menu triggered navigations.
   bool was_started_from_context_menu_ = false;
 
+  // Indicates if this navigation caused a subsequent duplicate request to be
+  // ignored.
+  bool did_ignore_duplicate_navigation_ = false;
+
   NavigationSourceType source_type_ = kUnknown;
   net::HttpConnectionInfoCoarse http_connection_info_ =
       net::HttpConnectionInfoCoarse::kOTHER;
+  std::optional<ConnectionReuseStatus> connection_reuse_status_;
 
   std::optional<base::TimeDelta> aft_start_time_;
   std::optional<base::TimeDelta> aft_end_time_;

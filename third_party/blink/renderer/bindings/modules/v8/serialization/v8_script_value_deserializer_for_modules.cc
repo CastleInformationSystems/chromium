@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/bindings/modules/v8/serialization/v8_script_value_deserializer_for_modules.h"
 
+#include <limits>
+
 #include "base/feature_list.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_manager.mojom-blink.h"
@@ -32,6 +34,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoded_audio_frame.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoded_video_frame.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_video_frame.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_web_transport_error.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/modules/crypto/crypto_key.h"
@@ -59,6 +62,7 @@
 #include "third_party/blink/renderer/modules/webcodecs/encoded_video_chunk.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_attachment.h"
+#include "third_party/blink/renderer/modules/webtransport/web_transport_error.h"
 
 namespace blink {
 
@@ -76,6 +80,31 @@ ScriptWrappable* V8ScriptValueDeserializerForModules::ReadDOMObject(
     return nullptr;
   }
   switch (tag) {
+    case kWebTransportErrorTag: {
+      uint32_t version;
+      String message;
+      String stack_unused;
+      uint32_t raw_source;
+      uint32_t has_stream_error_code;
+      uint32_t stream_error_code;
+      if (!ReadUint32(&version) || version != kWebTransportErrorFormatVersion ||
+          !ReadUTF8String(&message) || !ReadUTF8String(&stack_unused) ||
+          !ReadUint32(&raw_source) ||
+          raw_source >
+              static_cast<uint32_t>(WebTransportErrorSourceTag::kSession) ||
+          !ReadUint32(&has_stream_error_code) || has_stream_error_code > 1 ||
+          !ReadUint32(&stream_error_code)) {
+        return nullptr;
+      }
+      const auto source = raw_source == static_cast<uint32_t>(
+                                            WebTransportErrorSourceTag::kStream)
+                              ? V8WebTransportErrorSource::Enum::kStream
+                              : V8WebTransportErrorSource::Enum::kSession;
+      return WebTransportError::Create(
+          has_stream_error_code ? std::make_optional(stream_error_code)
+                                : std::nullopt,
+          message, source);
+    }
     case kCryptoKeyTag:
       return ReadCryptoKey();
     case kDOMFileSystemTag: {
@@ -214,18 +243,23 @@ bool AlgorithmIdFromWireFormat(uint32_t raw_id, WebCryptoAlgorithmId* id) {
     case kMlKem1024Tag:
       *id = kWebCryptoAlgorithmIdMlKem1024;
       return true;
+    case kMlKem768X25519Tag:
+      *id = kWebCryptoAlgorithmIdMlKem768X25519;
+      return true;
   }
   return false;
 }
 
-bool AsymmetricKeyTypeFromWireFormat(uint32_t raw_key_type,
-                                     WebCryptoKeyType* key_type) {
-  switch (static_cast<AsymmetricCryptoKeyType>(raw_key_type)) {
+bool KeyTypeFromWireFormat(uint32_t raw_key_type, WebCryptoKeyType* key_type) {
+  switch (static_cast<CryptoKeyType>(raw_key_type)) {
     case kPublicKeyType:
       *key_type = kWebCryptoKeyTypePublic;
       return true;
     case kPrivateKeyType:
       *key_type = kWebCryptoKeyTypePrivate;
+      return true;
+    case kSecretKeyType:
+      *key_type = kWebCryptoKeyTypeSecret;
       return true;
   }
   return false;
@@ -251,12 +285,13 @@ bool KeyUsagesFromWireFormat(uint32_t raw_usages,
                              WebCryptoKeyUsageMask* usages,
                              bool* extractable) {
   // Reminder to update this when adding new key usages.
-  static_assert(kEndOfWebCryptoKeyUsage == (1 << 7) + 1,
+  static_assert(kEndOfWebCryptoKeyUsage == (1 << 11) + 1,
                 "update required when adding new key usages");
   const uint32_t kAllPossibleUsages =
       kExtractableUsage | kEncryptUsage | kDecryptUsage | kSignUsage |
       kVerifyUsage | kDeriveKeyUsage | kWrapKeyUsage | kUnwrapKeyUsage |
-      kDeriveBitsUsage;
+      kDeriveBitsUsage | kEncapsulateKeyUsage | kEncapsulateBitsUsage |
+      kDecapsulateKeyUsage | kDecapsulateBitsUsage;
   if (raw_usages & ~kAllPossibleUsages)
     return false;
 
@@ -278,6 +313,18 @@ bool KeyUsagesFromWireFormat(uint32_t raw_usages,
     *usages |= kWebCryptoKeyUsageUnwrapKey;
   if (raw_usages & kDeriveBitsUsage)
     *usages |= kWebCryptoKeyUsageDeriveBits;
+  if (raw_usages & kEncapsulateKeyUsage) {
+    *usages |= kWebCryptoKeyUsageEncapsulateKey;
+  }
+  if (raw_usages & kEncapsulateBitsUsage) {
+    *usages |= kWebCryptoKeyUsageEncapsulateBits;
+  }
+  if (raw_usages & kDecapsulateKeyUsage) {
+    *usages |= kWebCryptoKeyUsageDecapsulateKey;
+  }
+  if (raw_usages & kDecapsulateBitsUsage) {
+    *usages |= kWebCryptoKeyUsageDecapsulateBits;
+  }
   return true;
 }
 
@@ -326,7 +373,7 @@ CryptoKey* V8ScriptValueDeserializerForModules::ReadCryptoKey() {
       WebCryptoAlgorithmId hash;
       if (!ReadUint32(&raw_id) || !AlgorithmIdFromWireFormat(raw_id, &id) ||
           !ReadUint32(&raw_key_type) ||
-          !AsymmetricKeyTypeFromWireFormat(raw_key_type, &key_type) ||
+          !KeyTypeFromWireFormat(raw_key_type, &key_type) ||
           !ReadUint32(&modulus_length_bits) ||
           !ReadUint32(&public_exponent_size) ||
           !ReadRawBytesToSpan(public_exponent_size, &public_exponent) ||
@@ -346,10 +393,11 @@ CryptoKey* V8ScriptValueDeserializerForModules::ReadCryptoKey() {
       WebCryptoNamedCurve named_curve;
       if (!ReadUint32(&raw_id) || !AlgorithmIdFromWireFormat(raw_id, &id) ||
           !ReadUint32(&raw_key_type) ||
-          !AsymmetricKeyTypeFromWireFormat(raw_key_type, &key_type) ||
+          !KeyTypeFromWireFormat(raw_key_type, &key_type) ||
           !ReadUint32(&raw_named_curve) ||
-          !NamedCurveFromWireFormat(raw_named_curve, &named_curve))
+          !NamedCurveFromWireFormat(raw_named_curve, &named_curve)) {
         return nullptr;
+      }
       algorithm = WebCryptoKeyAlgorithm::CreateEc(id, named_curve);
       break;
     }
@@ -360,8 +408,9 @@ CryptoKey* V8ScriptValueDeserializerForModules::ReadCryptoKey() {
       uint32_t raw_key_type;
       if (!ReadUint32(&raw_id) || !AlgorithmIdFromWireFormat(raw_id, &id) ||
           !ReadUint32(&raw_key_type) ||
-          !AsymmetricKeyTypeFromWireFormat(raw_key_type, &key_type))
+          !KeyTypeFromWireFormat(raw_key_type, &key_type)) {
         return nullptr;
+      }
       algorithm = raw_key_byte == kEd25519KeyTag
                       ? WebCryptoKeyAlgorithm::CreateEd25519(id)
                       : WebCryptoKeyAlgorithm::CreateX25519(id);
@@ -372,6 +421,18 @@ CryptoKey* V8ScriptValueDeserializerForModules::ReadCryptoKey() {
       WebCryptoAlgorithmId id;
       if (!ReadUint32(&raw_id) || !AlgorithmIdFromWireFormat(raw_id, &id))
         return nullptr;
+      algorithm = WebCryptoKeyAlgorithm::CreateWithoutParams(id);
+      break;
+    }
+    case kNoParamsWithKeyTypeKeyTag: {
+      uint32_t raw_id;
+      WebCryptoAlgorithmId id;
+      uint32_t raw_key_type;
+      if (!ReadUint32(&raw_id) || !AlgorithmIdFromWireFormat(raw_id, &id) ||
+          !ReadUint32(&raw_key_type) ||
+          !KeyTypeFromWireFormat(raw_key_type, &key_type)) {
+        return nullptr;
+      }
       algorithm = WebCryptoKeyAlgorithm::CreateWithoutParams(id);
       break;
     }
@@ -737,6 +798,8 @@ bool V8ScriptValueDeserializerForModules::ExecutionContextExposesInterface(
     return true;
   }
   switch (interface_tag) {
+    case kWebTransportErrorTag:
+      return V8WebTransportError::IsExposed(execution_context);
     case kCryptoKeyTag:
       return V8CryptoKey::IsExposed(execution_context);
     case kDOMFileSystemTag:

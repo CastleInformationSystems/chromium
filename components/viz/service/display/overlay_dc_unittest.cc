@@ -10,9 +10,11 @@
 #include <variant>
 #include <vector>
 
+#include "base/check.h"
 #include "base/containers/flat_map.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
@@ -79,6 +81,9 @@ static ResourceId CreateResourceInLayerTree(
   if (is_overlay_candidate) {
     usage |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
   }
+  if (is_low_latency) {
+    usage |= gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE;
+  }
   auto resource = TransferableResource::Make(
       gpu::ClientSharedImage::CreateForTesting(
           {format, size, color_space, kTopLeft_GrSurfaceOrigin,
@@ -86,7 +91,6 @@ static ResourceId CreateResourceInLayerTree(
           GL_TEXTURE_2D),
       TransferableResource::ResourceSource::kTest, gpu::SyncToken());
   resource.hdr_metadata = hdr_metadata;
-  resource.is_low_latency_rendering = is_low_latency;
 
   ResourceId resource_id =
       child_resource_provider->ImportResource(resource, base::DoNothing());
@@ -265,7 +269,7 @@ AggregatedRenderPassDrawQuad* CreateRenderPassDrawQuadAt(
   AggregatedRenderPassDrawQuad* quad =
       render_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
   quad->SetNew(shared_quad_state, rect, rect, render_pass_id, ResourceId(2),
-               gfx::RectF(), gfx::Size(), gfx::RectF(), false);
+               gfx::RectF(), gfx::Size(), false);
   return quad;
 }
 
@@ -279,10 +283,9 @@ MATCHER(ResourceIdEq, "") {
 
 MATCHER(PlaneZOrdersAreUnique, "") {
   const OverlayCandidateList& candidates = arg;
-  base::flat_set<int> z_orders;
-  for (const auto& candidate : candidates) {
-    z_orders.insert(candidate.plane_z_order);
-  }
+  auto z_orders = base::MakeFlatSet<int>(
+      candidates, /*comp=*/{},
+      [&](const auto& candidate) { return candidate.plane_z_order; });
   return candidates.size() == z_orders.size();
 }
 
@@ -456,9 +459,11 @@ TEST_F(DCLayerOverlayProcessorTest, DisableVideoOverlayIfMovingWorkaround) {
           color_space = gfx::ColorSpace::CreateHDR10();
 
           // Content has valid HDR metadata.
-          hdr_metadata.cta_861_3 = gfx::HdrMetadataCta861_3(1000, 400);
-          hdr_metadata.smpte_st_2086 = gfx::HdrMetadataSmpteSt2086(
-              SkNamedPrimaries::kRec2020, 1000, 0.0001);
+          hdr_metadata.SetCLLI(skhdr::ContentLightLevelInformation{1000, 400});
+          hdr_metadata.SetMDCV(skhdr::MasteringDisplayColorVolume{
+              .fDisplayPrimaries = SkNamedPrimaries::kRec2020,
+              .fMaximumDisplayMasteringLuminance = 1000,
+              .fMinimumDisplayMasteringLuminance = 0.0001});
 
           // Render Pass has HDR content usage.
           pass->content_color_usage = gfx::ContentColorUsage::kHDR;
@@ -917,7 +922,7 @@ TEST_F(DCLayerOverlayProcessorTest, RoundedCorners) {
 
     auto* root_pass = pass_list.back().get();
     auto* replaced_quad = root_pass->quad_list.back();
-    auto* replaced_sqs = replaced_quad->shared_quad_state;
+    const SharedQuadState* replaced_sqs = replaced_quad->shared_quad_state;
 
     // The video should be forced to an underlay mode, even there is nothing on
     // top.
@@ -967,7 +972,7 @@ TEST_F(DCLayerOverlayProcessorTest, RoundedCorners) {
 
     auto* root_pass = pass_list.back().get();
     auto* replaced_quad = root_pass->quad_list.back();
-    auto* replaced_sqs = replaced_quad->shared_quad_state;
+    const SharedQuadState* replaced_sqs = replaced_quad->shared_quad_state;
 
     // still in an underlay mode.
     EXPECT_EQ(1U, overlay_data.promoted_overlays.size());
@@ -1017,7 +1022,7 @@ TEST_F(DCLayerOverlayProcessorTest, RoundedCorners) {
 
     auto* root_pass = pass_list.back().get();
     auto* replaced_quad = root_pass->quad_list.back();
-    auto* replaced_sqs = replaced_quad->shared_quad_state;
+    const SharedQuadState* replaced_sqs = replaced_quad->shared_quad_state;
 
     // still in an underlay mode.
     EXPECT_EQ(1U, overlay_data.promoted_overlays.size());
@@ -1704,9 +1709,11 @@ TEST_F(DCLayerOverlayProcessorTest, HDR10VideoOverlay) {
   InitializeDCLayerOverlayProcessor();
   // Prepare a valid hdr metadata.
   gfx::HDRMetadata valid_hdr_metadata;
-  valid_hdr_metadata.cta_861_3 = gfx::HdrMetadataCta861_3(1000, 400);
-  valid_hdr_metadata.smpte_st_2086 =
-      gfx::HdrMetadataSmpteSt2086(SkNamedPrimaries::kRec2020, 1000, 0.0001);
+  valid_hdr_metadata.SetCLLI(skhdr::ContentLightLevelInformation{1000, 400});
+  valid_hdr_metadata.SetMDCV(skhdr::MasteringDisplayColorVolume{
+      .fDisplayPrimaries = SkNamedPrimaries::kRec2020,
+      .fMaximumDisplayMasteringLuminance = 1000,
+      .fMinimumDisplayMasteringLuminance = 0.0001});
 
   // Device has RGB10A2 overlay support.
   gl::SetDirectCompositionScaledOverlaysSupportedForTesting(true);
@@ -1799,7 +1806,7 @@ TEST_F(DCLayerOverlayProcessorTest, HDR10VideoOverlay) {
 
     // Content has HDR metadata which contains cta_861_3.
     gfx::HDRMetadata cta_861_3_hdr_metadata;
-    cta_861_3_hdr_metadata.cta_861_3 = gfx::HdrMetadataCta861_3(0, 400);
+    cta_861_3_hdr_metadata.SetCLLI(skhdr::ContentLightLevelInformation{0, 400});
     // Content is 10bit P010 content with HDR10 colorspace.
     CreateFullscreenCandidateYUVTextureQuad(
         resource_provider_.get(), child_resource_provider_.get(),
@@ -1826,8 +1833,10 @@ TEST_F(DCLayerOverlayProcessorTest, HDR10VideoOverlay) {
 
     // Content has HDR metadata which contains smpte_st_2086.
     gfx::HDRMetadata smpte_st_2086_hdr_metadata;
-    smpte_st_2086_hdr_metadata.smpte_st_2086 =
-        gfx::HdrMetadataSmpteSt2086(SkNamedPrimaries::kRec2020, 1000, 0.0001);
+    smpte_st_2086_hdr_metadata.SetMDCV(skhdr::MasteringDisplayColorVolume{
+        .fDisplayPrimaries = SkNamedPrimaries::kRec2020,
+        .fMaximumDisplayMasteringLuminance = 1000,
+        .fMinimumDisplayMasteringLuminance = 0.0001});
     // Content is 10bit P010 content with HDR10 colorspace.
     CreateFullscreenCandidateYUVTextureQuad(
         resource_provider_.get(), child_resource_provider_.get(),
@@ -2605,7 +2614,6 @@ class OverlayProcessorWinTest : public OverlayProcessorTestBase {
 
   std::unique_ptr<OverlayProcessorWin> overlay_processor_;
   gfx::Rect damage_rect_;
-  std::vector<gfx::Rect> content_bounds_;
 };
 
 enum class SurfaceTestMode {
@@ -2703,7 +2711,6 @@ class OverlayProcessorWinSurfacePlaneTest
             /*mask_resource_id=*/kInvalidResourceId,
             /*mask_uv_rect=*/gfx::RectF(),
             /*mask_texture_size=*/gfx::Size(),
-            /*tex_coord_rect=*/gfx::RectF(pass_list_->back()->output_rect),
             /*force_anti_aliasing_off=*/false);
 
         // Pretend that our old root pass is actually the root pass of a
@@ -2748,7 +2755,7 @@ class OverlayProcessorWinSurfacePlaneTest
         resource_provider_.get(), render_passes, SkM44(),
         std::move(surface_damage_rect_list_in_root_space),
         GetDefaultPrimaryPlane(render_passes->back()->output_rect.size()),
-        candidates, &damage_rect_, &content_bounds_);
+        candidates, &damage_rect_);
   }
 
  private:
@@ -3122,7 +3129,7 @@ class OverlayProcessorWinDelegatedCompositingTest
         resource_provider_.get(), &pass_list, GetIdentityColorMatrix(),
         std::move(surface_damage_rect_list),
         GetDefaultPrimaryPlane(pass_list.back()->output_rect.size()),
-        &candidates, &damage_rect_, &content_bounds_);
+        &candidates, &damage_rect_);
 
     const bool delegation_succeeded = std::ranges::none_of(
         candidates,

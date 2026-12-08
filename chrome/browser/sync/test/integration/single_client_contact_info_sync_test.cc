@@ -17,8 +17,9 @@
 #include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_test_api.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/webdata/addresses/contact_info_sync_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/signin/public/base/signin_switches.h"
@@ -103,6 +104,7 @@ class ContactInfoActiveChecker : public SingleClientStatusChangeChecker {
 
   // StatusChangeChecker implementation.
   bool IsExitConditionSatisfied(std::ostream* os) override {
+    *os << "Waiting for CONTACT_INFO active state to become " << expect_active_;
     return service()->GetActiveDataTypes().Has(syncer::CONTACT_INFO) ==
            expect_active_;
   }
@@ -125,6 +127,7 @@ class FakeServerSpecificsChecker
 
   // StatusChangeChecker implementation.
   bool IsExitConditionSatisfied(std::ostream* os) override {
+    *os << "Waiting for server CONTACT_INFO specifics to match: ";
     std::vector<std::string> specifics;
     for (const sync_pb::SyncEntity& entity :
          fake_server()->GetSyncEntitiesByDataType(syncer::CONTACT_INFO)) {
@@ -164,14 +167,7 @@ void AddSpecificsToServer(const sync_pb::ContactInfoSpecifics& specifics,
 
 class SingleClientContactInfoSyncTestBase : public SyncTest {
  public:
-  explicit SingleClientContactInfoSyncTestBase(
-      SyncTest::SetupSyncMode setup_sync_mode)
-      : SyncTest(SINGLE_CLIENT) {
-    if (setup_sync_mode == SetupSyncMode::kSyncTransportOnly) {
-      feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-  }
+  SingleClientContactInfoSyncTestBase() : SyncTest(SINGLE_CLIENT) {}
 
   // In SINGLE_CLIENT tests, there's only a single PersonalDataManager.
   autofill::PersonalDataManager* GetPersonalDataManager() const {
@@ -194,18 +190,12 @@ class SingleClientContactInfoSyncTestBase : public SyncTest {
                                        identity_manager->GetPrimaryAccountInfo(
                                            signin::ConsentLevel::kSignin)));
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 class SingleClientContactInfoSyncTest
     : public SingleClientContactInfoSyncTestBase,
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientContactInfoSyncTest()
-      : SingleClientContactInfoSyncTestBase(GetSetupSyncMode()) {}
-
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
     return GetParam();
   }
@@ -299,11 +289,12 @@ class SingleClientContactInfoPassphraseSyncTest
       public testing::WithParamInterface<
           std::tuple<SyncTest::SetupSyncMode, bool>> {
  public:
-  SingleClientContactInfoPassphraseSyncTest()
-      : SingleClientContactInfoSyncTestBase(GetSetupSyncMode()) {
+  SingleClientContactInfoPassphraseSyncTest() {
+#if BUILDFLAG(IS_CHROMEOS)
     passphrase_feature_.InitWithFeatureState(
         syncer::kSyncEnableContactInfoDataTypeForCustomPassphraseUsers,
         EnabledForPassphraseUsersTestParam());
+#endif  // BUILDFLAG(IS_CHROMEOS)
   }
 
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
@@ -315,13 +306,21 @@ class SingleClientContactInfoPassphraseSyncTest
   }
 
  private:
+#if BUILDFLAG(IS_CHROMEOS)
   base::test::ScopedFeatureList passphrase_feature_;
+#endif  // BUILDFLAG(IS_CHROMEOS)
 };
 
 INSTANTIATE_TEST_SUITE_P(
     ,
     SingleClientContactInfoPassphraseSyncTest,
-    testing::Combine(GetSyncTestModes(), testing::Bool()),
+    testing::Combine(GetSyncTestModes(),
+#if BUILDFLAG(IS_CHROMEOS)
+                     testing::Bool()
+#else
+                     testing::Values(true)
+#endif
+                         ),
     [](const testing::TestParamInfo<std::tuple<SyncTest::SetupSyncMode, bool>>&
            info) {
       return testing::PrintToString(std::get<0>(info.param)) +
@@ -357,9 +356,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoPassphraseSyncTest,
 IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest, TransportMode) {
   AutofillProfile profile = BuildTestAccountProfile();
   AddSpecificsToServer(AsContactInfoSpecifics(profile), GetFakeServer());
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   HideAccountNameEmailProfile();
   EXPECT_TRUE(
       GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
@@ -379,9 +376,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest,
   // Add a profile to account storage.
   AutofillProfile profile = BuildTestAccountProfile();
   AddSpecificsToServer(AsContactInfoSpecifics(profile), GetFakeServer());
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   EXPECT_TRUE(
       GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
   HideAccountNameEmailProfile();
@@ -396,7 +391,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest,
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
       identity_manager,
       identity_manager->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
   ASSERT_TRUE(
       identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   EXPECT_TRUE(ContactInfoActiveChecker(GetSyncService(0),
@@ -426,9 +423,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest,
 // Account storage is not enabled when the user is in auth error.
 IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest, AuthErrorState) {
   // Setup transport mode.
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   EXPECT_TRUE(
       GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
 
@@ -438,7 +433,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest, AuthErrorState) {
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
       identity_manager,
       identity_manager->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
   ASSERT_TRUE(
       identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   EXPECT_TRUE(ContactInfoActiveChecker(GetSyncService(0),
@@ -448,9 +445,6 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest, AuthErrorState) {
   EXPECT_FALSE(GetPersonalDataManager()
                    ->address_data_manager()
                    .IsEligibleForAddressAccountStorage());
-  EXPECT_FALSE(GetPersonalDataManager()
-                   ->address_data_manager()
-                   .IsAutofillSyncToggleAvailable());
 
   // Fix the authentication error, sync is available again.
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
@@ -463,74 +457,6 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest, AuthErrorState) {
   EXPECT_TRUE(GetPersonalDataManager()
                   ->address_data_manager()
                   .IsEligibleForAddressAccountStorage());
-
-  // The toggle is not available when kReplaceSyncPromosWithSignInPromos is
-  // enabled, and is instead available in the account settings page.
-  const bool is_autofill_sync_toggle_available =
-      !base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos);
-  EXPECT_EQ(GetPersonalDataManager()
-                ->address_data_manager()
-                .IsAutofillSyncToggleAvailable(),
-            is_autofill_sync_toggle_available);
-}
-
-// Regression test for https://crbug.com/340194452.
-// TODO(crbug.com/40943238): Remove when `kReplaceSyncPromosWithSignInPromos` is
-// enabled.
-IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest,
-                       IsAutofillSyncToggleAvailable) {
-  // Setup transport mode.
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-  EXPECT_TRUE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
-
-  if (base::FeatureList::IsEnabled(
-          syncer::kReplaceSyncPromosWithSignInPromos)) {
-    // The toggle is not available when
-    // kReplaceSyncPromosWithSignInPromos is enabled, and is instead
-    // available in the account settings page.
-    EXPECT_FALSE(GetPersonalDataManager()
-                     ->address_data_manager()
-                     .IsAutofillSyncToggleAvailable());
-    return;
-  }
-
-  // The toggle is available.
-  EXPECT_TRUE(GetPersonalDataManager()
-                  ->address_data_manager()
-                  .IsAutofillSyncToggleAvailable());
-
-  // Turn account storage OFF.
-  GetPersonalDataManager()
-      ->address_data_manager()
-      .SetAutofillSelectableTypeEnabled(
-          /*enabled=*/false);
-  EXPECT_TRUE(ContactInfoActiveChecker(GetSyncService(0),
-                                       /*expect_active=*/false)
-                  .Wait());
-
-  // The toggle is still available.
-  EXPECT_TRUE(GetPersonalDataManager()
-                  ->address_data_manager()
-                  .IsAutofillSyncToggleAvailable());
-
-  // Turn on Sync.
-  ASSERT_TRUE(GetClient(0)->SetupSync());
-  HideAccountNameEmailProfile();
-  // The toggle is no longer available.
-  EXPECT_FALSE(GetPersonalDataManager()
-                   ->address_data_manager()
-                   .IsAutofillSyncToggleAvailable());
-
-  // Sign out.
-  GetClient(0)->SignOutPrimaryAccount();
-
-  // The toggle is not available.
-  EXPECT_FALSE(GetPersonalDataManager()
-                   ->address_data_manager()
-                   .IsAutofillSyncToggleAvailable());
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
@@ -606,8 +532,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest,
                                autofill::FieldType::NAME_FIRST))));
 
   // Setup transport mode.
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   ASSERT_TRUE(
       GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
   HideAccountNameEmailProfile();
@@ -652,8 +577,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest,
                                autofill::FieldType::NAME_FIRST))));
 
   // Setup transport mode.
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   ASSERT_TRUE(
       GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
   HideAccountNameEmailProfile();
@@ -705,8 +629,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest,
                                autofill::FieldType::NAME_FIRST))));
 
   // Setup transport mode.
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   ASSERT_TRUE(
       GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
   HideAccountNameEmailProfile();

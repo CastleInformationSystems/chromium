@@ -15,29 +15,53 @@ import type {BrowserApi} from './browser_api.js';
 import {ZoomBehavior} from './browser_api.js';
 import type {Point} from './constants.js';
 import {FittingType} from './constants.js';
-import type {ContentController, MessageData} from './controller.js';
+import type {ContentController, MessageData, SelectedTextData} from './controller.js';
 import {PluginController, PluginControllerEventType} from './controller.js';
 import {record, recordFitTo, UserAction} from './metrics.js';
 import type {OpenPdfParams} from './open_pdf_params_parser.js';
 import {OpenPdfParamsParser} from './open_pdf_params_parser.js';
 import {LoadState} from './pdf_scripting_api.js';
+import type {SerializedKeyEvent} from './pdf_scripting_api.js';
 import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
 import {Viewport} from './viewport.js';
 import {ZoomManager} from './zoom_manager.js';
 
+interface DocumentLoadedScriptingMessage {
+  type: 'documentLoaded';
+  load_state: LoadState;
+}
+
+interface ViewportScriptingMessage {
+  type: 'viewport';
+  pageX: number;
+  pageY: number;
+  pageWidth: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+interface SendKeyEventScriptingMessage {
+  type: 'sendKeyEvent';
+  keyEvent: SerializedKeyEvent;
+}
+
+interface SimpleScriptingMessage {
+  type: 'passwordPrompted'|'touchSelectionOccurred';
+}
+
+export type ScriptingMessage =
+    DocumentLoadedScriptingMessage|ViewportScriptingMessage|
+    SendKeyEventScriptingMessage|SimpleScriptingMessage|SelectedTextData;
+
+// LINT.IfChange(ScrollbarWidth)
 /** @return Width of a scrollbar in pixels */
 function getScrollbarWidth(): number {
-  const div = document.createElement('div');
-  div.style.visibility = 'hidden';
-  div.style.overflow = 'scroll';
-  div.style.width = '50px';
-  div.style.height = '50px';
-  div.style.position = 'absolute';
-  document.body.appendChild(div);
-  const result = div.offsetWidth - div.clientWidth;
-  div.parentNode!.removeChild(div);
-  return result;
+  return 14;
 }
+// LINT.ThenChange(
+//   //components/pdf/browser/plugin_response_writer.cc:CPPScrollbarCSS,
+//   //chrome/browser/resources/pdf/elements/scrollbar.css
+// )
 
 const HelpBubbleCrLitElementBase = HelpBubbleMixinLit(CrLitElement);
 
@@ -81,11 +105,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
     return PdfHelpBubbleProxyImpl.getInstance();
   }
 
-  /** Whether to enable the new UI. */
-  protected isNewUiEnabled(): boolean {
-    return true;
-  }
-
   abstract getBackgroundColor(): number;
 
   /** Creates the plugin element. */
@@ -116,10 +135,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
           'top-level-url', this.browserApi!.getStreamInfo().tabUrl!);
     } else {
       plugin.toggleAttribute('full-frame', true);
-    }
-
-    if (this.isNewUiEnabled()) {
-      plugin.toggleAttribute('pdf-viewer-update-enabled', true);
     }
 
     // Pass the attributes for loading PDF plugin through the `pdfViewerPrivate`
@@ -210,12 +225,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
         pluginController.getEventTarget(),
         PluginControllerEventType.PLUGIN_MESSAGE,
         (e: Event) => this.handlePluginMessage(e as CustomEvent<MessageData>));
-
-    document.body.addEventListener('change-page-and-xy', e => {
-      const point =
-          this.viewport_!.convertPageToScreen(e.detail.page, e.detail);
-      this.viewport_!.goToPageAndXy(e.detail.page, point.x, point.y);
-    });
 
     // Setup the keyboard event listener.
     document.addEventListener('keydown', this.handleKeyEvent.bind(this));
@@ -457,23 +466,23 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
 
     if (params.position) {
       this.viewport_.goToPageAndXy(
-          params.page || 0, params.position.x, params.position.y);
+          params.pageIndex || 0, params.position.x, params.position.y);
     }
 
     if (params.view) {
       this.isUserInitiatedEvent = false;
       const fittingTypeParams = {
         boundingBox: params.boundingBox,
-        page: params.page || 0,
+        pageIndex: params.pageIndex || 0,
         viewPosition: params.viewPosition,
         fitToWidth: params.view === FittingType.FIT_TO_BOUNDING_BOX_WIDTH,
       };
       this.viewport_.setFittingType(params.view, fittingTypeParams);
       this.forceFit(params.view);
       this.isUserInitiatedEvent = true;
-    } else if (!params.position && params.page !== undefined) {
+    } else if (!params.position && params.pageIndex !== undefined) {
       // No fitting type provided, so just go to page.
-      this.viewport_.goToPage(params.page);
+      this.viewport_.goToPage(params.pageIndex);
     }
   }
 
@@ -494,7 +503,7 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
    * Send a scripting message outside the extension (typically to
    * PdfScriptingApi in a page containing the extension).
    */
-  protected sendScriptingMessage(message: any) {
+  protected sendScriptingMessage(message: ScriptingMessage) {
     if (this.parentWindow_ && this.parentOrigin_) {
       let targetOrigin;
       // Only send data back to the embedder if it is from the same origin,
@@ -504,9 +513,16 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
       if (this.parentOrigin_ === window.location.origin) {
         targetOrigin = this.parentOrigin_;
       } else if (
-          message.type === 'documentLoaded' ||
-          message.type === 'passwordPrompted') {
-        targetOrigin = '*';
+          'type' in message &&
+          (message.type === 'documentLoaded' ||
+           message.type === 'passwordPrompted')) {
+        // Address these to the origin the embedder had when it contacted the
+        // viewer, so that they are not delivered to a different origin if the
+        // embedder has since navigated away. An embedder with an opaque
+        // origin, such as one loaded from a data: or file: URL, reports its
+        // origin as 'null', which cannot be named as a target origin, so the
+        // wildcard remains the only way to reach it.
+        targetOrigin = this.parentOrigin_ === 'null' ? '*' : this.parentOrigin_;
       } else {
         targetOrigin = this.originalUrl;
       }
@@ -541,7 +557,7 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
   }
 
   /** Handles a selected text reply from the current controller. */
-  protected handleSelectedTextReply(message: {selectedText: string}) {
+  protected handleSelectedTextReply(message: SelectedTextData) {
     if (this.overrideSendScriptingMessageForTest_) {
       this.overrideSendScriptingMessageForTest_ = false;
       try {

@@ -22,6 +22,7 @@
 #include "base/not_fatal_until.h"
 #include "base/observer_list.h"
 #include "base/strings/strcat.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -50,6 +51,7 @@
 #include "components/permissions/permissions_client.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/resolvers/content_setting_permission_resolver.h"
+#include "components/permissions/resolvers/geolocation_permission_resolver.h"
 #include "components/permissions/resolvers/permission_prompt_options.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/global_routing_id.h"
@@ -64,6 +66,7 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/permissions/permission.mojom.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
 #include "components/guest_view/browser/guest_view_base.h"
@@ -144,6 +147,7 @@ void PermissionContextBase::RequestPermission(
              << " is not supported in popups)";
     NotifyPermissionSet(*request_data, std::move(callback),
                         /*persist=*/false,
+                        /*permission_result=*/nullptr,
                         permissions::PermissionPromptDecision{
                             .overall_decision = PermissionDecision::kDeny,
                             .prompt_options = std::monostate(),
@@ -157,8 +161,8 @@ void PermissionContextBase::RequestPermission(
   content::PermissionResult result = GetPermissionStatus(*request_data, rfh);
 
   bool status_ignorable = PermissionUtil::CanPermissionRequestIgnoreStatus(
-      request_data, result.source);
-
+      request_data, result.source, result.status,
+      content::WebContents::FromRenderFrameHost(rfh));
   if (!status_ignorable && (result.status == PermissionStatus::GRANTED ||
                             result.status == PermissionStatus::DENIED)) {
     static constexpr char kResetInstructions[] =
@@ -248,31 +252,26 @@ void PermissionContextBase::RequestPermission(
         result.source == content::PermissionStatusSource::HEURISTIC_GRANT
             ? PermissionDecision::kAllowThisTime
             : PermissionDecision::kAllow;
-    PromptOptions prompt_options = std::monostate();
-    if (content_settings_type_ ==
-            ContentSettingsType::GEOLOCATION_WITH_OPTIONS &&
-        result.status == blink::mojom::PermissionStatus::GRANTED &&
-        result.retrieved_permission_setting) {
-      if (GeolocationSetting* geolocation_setting =
-              std::get_if<GeolocationSetting>(
-                  &result.retrieved_permission_setting.value())) {
-        prompt_options = GeolocationPromptOptions{
-            .selected_accuracy =
-                geolocation_setting->precise == PermissionOption::kAllowed
-                    ? GeolocationAccuracy::kPrecise
-                    : GeolocationAccuracy::kApproximate};
-      }
-    }
     NotifyPermissionSet(
-        *request_data, std::move(callback), persist,
+        *request_data, std::move(callback), persist, &result,
         permissions::PermissionPromptDecision{
             .overall_decision =
                 result.status == blink::mojom::PermissionStatus::GRANTED
                     ? allow_decision
                     : PermissionDecision::kDeny,
-            .prompt_options = prompt_options,
             .is_final = true});
     return;
+  }
+  // Status is either {ASK} or it's {GRANT/DENY and ignorable}.
+  if (content_settings_type_ == ContentSettingsType::GEOLOCATION_WITH_OPTIONS) {
+    std::unique_ptr<PermissionResolver> resolver =
+        CreatePermissionResolver(request_data->permission_descriptor);
+    CHECK(result.retrieved_permission_setting.has_value());
+    request_data->WithGeolocationPromptType(
+        static_cast<GeolocationPermissionResolver*>(resolver.get())
+            ->GetGeolocationPromptType(
+                request_data->IsEmbeddedPermissionElementInitiated(),
+                result.retrieved_permission_setting.value()));
   }
   PermissionUmaUtil::RecordPermissionRequestedFromFrame(content_settings_type_,
                                                         rfh);
@@ -283,6 +282,13 @@ void PermissionContextBase::RequestPermission(
       PermissionEmbargoStatus::NOT_EMBARGOED);
 
   DecidePermission(std::move(request_data), std::move(callback));
+}
+
+void PermissionContextBase::RequestPermissionWithResultOverride(
+    std::unique_ptr<PermissionRequestData> request_data,
+    content::PermissionResult override_result,
+    BrowserPermissionCallback callback) {
+  std::move(callback).Run(override_result);
 }
 
 bool PermissionContextBase::IsRestrictedToSecureOrigins() const {
@@ -318,7 +324,7 @@ const PermissionRequest* PermissionContextBase::FindPermissionRequest(
     return nullptr;
   }
 
-  return request->second.first.get();
+  return &*(request->second.first);
 }
 
 GURL PermissionContextBase::GetEffectiveEmbedderOrigin(
@@ -337,9 +343,15 @@ content::PermissionResult PermissionContextBase::GetPermissionStatus(
                                           content_settings_type_)) {
     return content::PermissionResult(
         PermissionStatus::GRANTED,
-        content::PermissionStatusSource::HEURISTIC_GRANT);
+        content::PermissionStatusSource::HEURISTIC_GRANT,
+        content_settings::PermissionSettingsRegistry::GetInstance()
+            ->Get(content_settings_type_)
+            ->delegate()
+            .ToPermissionSetting(CONTENT_SETTING_ALLOW));
   }
-  return GetPermissionStatus(*request_data.resolver, render_frame_host,
+  std::unique_ptr<PermissionResolver> resolver =
+      CreatePermissionResolver(request_data.permission_descriptor);
+  return GetPermissionStatus(*resolver, render_frame_host,
                              request_data.requesting_origin,
                              request_data.embedding_origin);
 }
@@ -416,7 +428,8 @@ content::PermissionResult PermissionContextBase::GetPermissionStatus(
     // Content inside GuestView instances may have different permission
     // behavior.
     std::optional<content::PermissionResult> maybe_result =
-        guest->OverridePermissionResult(content_settings_type_);
+        guest->OverridePermissionResult(content_settings_type_,
+                                        url::Origin::Create(requesting_origin));
     if (maybe_result.has_value()) {
       return maybe_result.value();
     }
@@ -497,6 +510,9 @@ content::PermissionResult PermissionContextBase::GetPermissionStatus(
                              embedding_origin);
 }
 
+void PermissionContextBase::MaybeOverridePermissionResultToReturn(
+    content::PermissionResult& result) const {}
+
 bool PermissionContextBase::IsPermissionAvailableToOrigins(
     const GURL& requesting_origin,
     const GURL& embedding_origin) const {
@@ -524,10 +540,13 @@ PermissionContextBase::UpdatePermissionStatusWithDeviceStatus(
     content::PermissionResult result,
     const GURL& requesting_origin,
     const GURL& embedding_origin) {
+  // If the site content setting is ASK or DENIED, device-level permission has
+  // no effect on the current result. However, we still need to refresh the
+  // cached device permission state because a change (e.g. user toggling the
+  // OS-level permission) must invalidate cached state for *all* origins via
+  // the wildcard observer notification in MaybeUpdateCachedHasDevicePermission.
   MaybeUpdateCachedHasDevicePermission(web_contents);
 
-  // If the site content setting is ASK/BLOCKED the device-level permission
-  // won't affect it.
   if (result.status != blink::mojom::PermissionStatus::GRANTED) {
     return result;
   }
@@ -641,7 +660,7 @@ void PermissionContextBase::DecidePermission(
       pending_requests_
           .insert(std::make_pair(
               permission_request_id.ToString(),
-              std::make_pair(request->GetWeakPtr(), std::move(callback))))
+              std::make_pair(request->GetSafeRef(), std::move(callback))))
           .second;
 
   DCHECK(inserted) << "Duplicate id " << permission_request_id.ToString();
@@ -662,7 +681,6 @@ void PermissionContextBase::PermissionDecided(
       decision.overall_decision == PermissionDecision::kNone) {
     content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(
         request_data.id.global_render_frame_host_id());
-    DCHECK(rfh);
     MaybeUpdateCachedHasDevicePermission(
         content::WebContents::FromRenderFrameHost(rfh));
   }
@@ -670,7 +688,6 @@ void PermissionContextBase::PermissionDecided(
   bool persist = decision.overall_decision != PermissionDecision::kNone;
 
   auto request = pending_requests_.find(request_data.id.ToString());
-  CHECK(request->second.first);
   CHECK(request != pending_requests_.end());
   // Check if `request` has `BrowserPermissionCallback`. The call back might be
   // missing if a permission prompt was preignored and we already notified an
@@ -678,7 +695,7 @@ void PermissionContextBase::PermissionDecided(
   NotifyPermissionSet(request_data,
                       request->second.second ? std::move(request->second.second)
                                              : base::DoNothing(),
-                      persist, decision);
+                      persist, /*permission_result=*/nullptr, decision);
 }
 
 content::BrowserContext* PermissionContextBase::browser_context() const {
@@ -756,36 +773,50 @@ void PermissionContextBase::MaybeUpdateCachedHasDevicePermission(
   }
 }
 
-void PermissionContextBase::NotifyPermissionSet(
+content::PermissionResult PermissionContextBase::ComputeNewPermissionResult(
     const PermissionRequestData& request_data,
-    BrowserPermissionCallback callback,
-    bool persist,
     const permissions::PermissionPromptDecision& decision) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   // Note that rfh may be null, see crbug.com/426909787.
   auto* rfh = content::RenderFrameHost::FromID(
       request_data.id.global_render_frame_host_id());
 
-  // Need to reretrieve the persisted value, since the underlying permission
-  // status may have changed in the meantime
   PermissionSetting previous_value = GetPermissionStatusInternal(
       rfh, request_data.requesting_origin, request_data.embedding_origin);
-  PermissionSetting new_value =
-      request_data.resolver->ComputePermissionDecisionResult(previous_value,
-                                                             decision);
+  std::unique_ptr<PermissionResolver> resolver =
+      CreatePermissionResolver(request_data.permission_descriptor);
+  PermissionSetting new_value = resolver->ComputePermissionDecisionResult(
+      previous_value, decision, request_data.geolocation_prompt_type);
+  return content::PermissionResult(
+      resolver->DeterminePermissionStatus(new_value),
+      content::PermissionStatusSource::UNSPECIFIED, new_value);
+}
+
+void PermissionContextBase::NotifyPermissionSet(
+    const PermissionRequestData& request_data,
+    BrowserPermissionCallback callback,
+    bool persist,
+    const content::PermissionResult* permission_result,
+    const permissions::PermissionPromptDecision& decision) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  content::PermissionResult new_permission_result =
+      permission_result ? *permission_result
+                        : ComputeNewPermissionResult(request_data, decision);
 
   if (persist) {
-    // Clone new value, because we need it again for the callback.
-    UpdateSetting(
-        request_data, new_value,
-        decision.overall_decision == PermissionDecision::kAllowThisTime);
+    CHECK(new_permission_result.retrieved_permission_setting.has_value());
+    UpdateSetting(request_data,
+                  new_permission_result.retrieved_permission_setting.value(),
+                  /*is_one_time=*/decision.overall_decision ==
+                      PermissionDecision::kAllowThisTime);
   }
 
+  // Note that rfh may be null, see crbug.com/426909787.
+  auto* rfh = content::RenderFrameHost::FromID(
+      request_data.id.global_render_frame_host_id());
+
   if (decision.is_final) {
-    UpdateTabContext(
-        request_data,
-        decision.overall_decision == PermissionDecision::kAllow ||
-            decision.overall_decision == PermissionDecision::kAllowThisTime);
+    UpdateTabContext(request_data, new_permission_result.status ==
+                                       blink::mojom::PermissionStatus::GRANTED);
     if (rfh && decision.overall_decision == PermissionDecision::kAllow) {
       PermissionUmaUtil::RecordPermissionsUsageSourceAndPolicyConfiguration(
           content_settings_type_, rfh);
@@ -795,18 +826,14 @@ void PermissionContextBase::NotifyPermissionSet(
   auto request = pending_requests_.find(request_data.id.ToString());
   if (request != pending_requests_.end() &&
       request_data.IsEmbeddedPermissionElementInitiated()) {
-    CHECK(request->second.first);
     content::WebContents* web_contents =
         content::WebContents::FromRenderFrameHost(rfh);
     request->second.first->set_request_finished_callback(base::BindOnce(
         &PermissionContextBase::CleanUpRequestEmbeddedPermissionElement,
         weak_factory_.GetWeakPtr(), web_contents, request_data.id,
-        std::move(callback), decision.overall_decision, new_value));
+        std::move(callback), decision.overall_decision, new_permission_result));
   } else {
-    std::move(callback).Run(content::PermissionResult(
-        PermissionUtil::PermissionDecisionToPermissionStatus(
-            decision.overall_decision),
-        content::PermissionStatusSource::UNSPECIFIED, new_value));
+    std::move(callback).Run(new_permission_result);
   }
 }
 
@@ -821,27 +848,30 @@ void PermissionContextBase::CleanUpRequestEmbeddedPermissionElement(
     const PermissionRequestID& id,
     BrowserPermissionCallback callback,
     PermissionDecision decision,
-    PermissionSetting new_value) {
+    const content::PermissionResult& permission_result) {
   // A request from an embedded permission element requires a notification
   // `OnPermissionChanged` when changing the device status, which is currently
   // unavailable. We compare the device status with the cached status and notify
   // `OnPermissionChanged` here. We should remove this line once the device
   // status change observer is implemented.
   MaybeUpdateCachedHasDevicePermission(web_contents);
-  std::move(callback).Run(content::PermissionResult(
-      PermissionUtil::PermissionDecisionToPermissionStatus(decision),
-      content::PermissionStatusSource::UNSPECIFIED, new_value));
+  std::move(callback).Run(permission_result);
   CleanUpRequest(web_contents, id);
 }
 
 void PermissionContextBase::UpdateSetting(
     const PermissionRequestData& request_data,
-    PermissionSetting setting,
+    const PermissionSetting& setting,
     bool is_one_time) {
-  DCHECK_EQ(request_data.requesting_origin,
-            request_data.requesting_origin.DeprecatedGetOriginAsURL());
-  DCHECK_EQ(request_data.embedding_origin,
-            request_data.embedding_origin.DeprecatedGetOriginAsURL());
+  auto* info = content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+      content_settings_type_);
+  CHECK(info);
+  CHECK(!info->delegate().IsUndecided(setting));
+
+  CHECK_EQ(request_data.requesting_origin,
+           request_data.requesting_origin.DeprecatedGetOriginAsURL());
+  CHECK_EQ(request_data.embedding_origin,
+           request_data.embedding_origin.DeprecatedGetOriginAsURL());
 
   content_settings::ContentSettingConstraints constraints;
   constraints.set_session_model(
@@ -850,11 +880,8 @@ void PermissionContextBase::UpdateSetting(
 
   // The unused permissions module in Safety check will revoke unused site
   // permissions after a finite amount of time if the permission can be revoked.
-  auto* info = content_settings::PermissionSettingsRegistry::GetInstance()->Get(
-      content_settings_type_);
-  if (info && content_settings::CanBeAutoRevokedAsUnusedPermission(
-                  content_settings_type(), info->delegate().ToValue(setting),
-                  is_one_time)) {
+  if (content_settings::CanBeAutoRevokedAsUnusedPermission(
+          content_settings_type(), setting, is_one_time)) {
     constraints.set_track_last_visit_for_autoexpiration(true);
   }
 

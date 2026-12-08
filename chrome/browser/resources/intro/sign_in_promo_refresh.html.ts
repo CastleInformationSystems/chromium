@@ -8,9 +8,24 @@ import type {SignInPromoRefreshElement} from './sign_in_promo_refresh.js';
 
 export function getHtml(this: SignInPromoRefreshElement) {
   // clang-format off
+  // TODO(crbug.com/504301457): Enable animations once there is a mechanism to
+  // pause/stop them.
   return html`<!--_html_template_start_-->
-<div id="illustrationContainer">
-  <img id="productLogo" src="images/product-logo.svg"
+<cr-lottie id="leftAnimation" class="animation"
+    animation-url="${this.getAnimationUrl_('left')}"
+    ?autoplay="${!this.shouldDisableAnimations_}">
+</cr-lottie>
+<cr-lottie id="rightAnimation" class="animation"
+    animation-url="${this.getAnimationUrl_('right')}"
+    ?autoplay="${!this.shouldDisableAnimations_}">
+</cr-lottie>
+<cr-lottie id="bottomAnimation" class="animation"
+    animation-url="${this.getAnimationUrl_('bottom')}"
+    ?autoplay="${!this.shouldDisableAnimations_}">
+</cr-lottie>
+
+<div id="product-logo-container">
+  <img id="product-logo-animation" src="images/product-logo-animation.svg"
       alt="$i18n{productLogoAltText}">
 </div>
 
@@ -27,31 +42,35 @@ export function getHtml(this: SignInPromoRefreshElement) {
     `)}
   </div>
 
-  <div id="managedDeviceDisclaimer"
-      ?hidden="${!this.isDeviceManaged_}"
+  <div id="managedDeviceDisclaimer" ?hidden="${!this.isDeviceManaged_}"
       class="${this.getDisclaimerVisibilityClass_()}">
     <div id="iconContainer">
-      <cr-icon icon="cr:domain"></cr-icon>
+      <cr-icon icon="cr:domain" aria-hidden="true"></cr-icon>
     </div>
     <p id="disclaimerText">${this.managedDeviceDisclaimer_}</p>
   </div>
 </div>
 
-<div id="buttonRow" class="fade-in">
-  <div id="buttonContainer">
-    <cr-button id="declineSignInButton"
-        class="tangible-button ${this.usePrimaryAndTonalButtonsForPromos_ ?
-            'tonal-button' : ''}"
-        ?disabled="${this.shouldDisableButtons_()}"
-        @click="${this.onDeclineSignInButtonClick_}">
-      $i18n{declineSignInButtonTitle}
-    </cr-button>
-    <cr-button id="acceptSignInButton" class="tangible-button action-button"
-        ?disabled="${this.shouldDisableButtons_()}"
-        @click="${this.onAcceptSignInButtonClick_}">
-      $i18n{acceptSignInButtonTitle}
-    </cr-button>
-  </div>
+<div id="buttonContainer" class="fade-in">
+<if expr="not is_win">
+  <cr-button id="declineSignInButton" class="tangible-button tonal-button"
+      ?disabled="${this.shouldDisableButtons_()}"
+      @click="${this.onDeclineSignInButtonClick_}">
+    $i18n{declineSignInButtonTitle}
+  </cr-button>
+</if>
+  <cr-button id="acceptSignInButton" class="tangible-button action-button"
+      ?disabled="${this.shouldDisableButtons_()}"
+      @click="${this.onAcceptSignInButtonClick_}">
+    $i18n{acceptSignInButtonTitle}
+  </cr-button>
+<if expr="is_win">
+  <cr-button id="declineSignInButton" class="tangible-button tonal-button"
+      ?disabled="${this.shouldDisableButtons_()}"
+      @click="${this.onDeclineSignInButtonClick_}">
+    $i18n{declineSignInButtonTitle}
+  </cr-button>
+</if>
 </div>
 <!--_html_template_end_-->`;
   // clang-format on

@@ -11,9 +11,7 @@
 
 #import "base/containers/flat_map.h"
 #import "base/functional/callback_forward.h"
-#import "components/signin/public/identity_manager/account_capabilities.h"
 #import "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
-#import "ios/chrome/browser/signin/model/capabilities_types.h"
 #import "ios/chrome/browser/signin/model/refresh_access_token_error.h"
 #import "ios/chrome/browser/signin/model/system_identity_manager.h"
 
@@ -25,6 +23,9 @@ using FakeSystemIdentityCapabilitiesMap = base::flat_map<std::string, bool>;
 using GetAccessTokenCallback =
     base::RepeatingCallback<id<RefreshAccessTokenError>(
         SystemIdentityManager::AccessTokenCallback)>;
+
+using GetAccessTokenRequestCallback = base::RepeatingCallback<void(
+    SystemIdentityManager::AccessTokenRequestCallback)>;
 
 // Helper object used by FakeSystemIdentityManager to attach state to
 // a SystemIdentity object via an association.
@@ -40,6 +41,9 @@ using GetAccessTokenCallback =
 // The avatar cached for the associated SystemIdentity. May be nil.
 @property(nonatomic, strong) UIImage* cachedAvatar;
 
+// The hosted domain cached for the associated SystemIdentity. May be nil.
+@property(nonatomic, copy) NSString* cachedHostedDomain;
+
 // Returns YES when `cachedAvatar` has been updated. This property needs to be
 // reset to NO after the avatar has been fetched (see
 // `FakeSystemIdentityManager`).
@@ -51,6 +55,9 @@ using GetAccessTokenCallback =
 @property(nonatomic, strong) FakeRefreshAccessTokenError* error;
 
 @property(nonatomic) GetAccessTokenCallback getAccessTokenCallback;
+
+@property(nonatomic)
+    GetAccessTokenRequestCallback getAccessTokenRequestCallback;
 
 // Allows callers to modify internal capability state mappings for tests.
 @property(nonatomic, readonly)

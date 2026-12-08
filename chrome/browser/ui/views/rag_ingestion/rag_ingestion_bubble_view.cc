@@ -3,14 +3,11 @@
 #include "base/i18n/time_formatting.h"
 #include "chrome/app/vector_icons/vector_icons.h" // For kSettingsIcon
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_controller.h"
+#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/rag_ingestion/rag_ingestion_page_action_controller.h"
 #include "chrome/browser/rag_ingestion/grit/rag_ingestion_strings.h"
 #include "chrome/common/pref_names.h"
@@ -47,7 +44,7 @@ constexpr SkColor kGreyStroke = SkColorSetRGB(211,211,211);
 constexpr SkColor kBrandTerracotta = SkColorSetRGB(194, 110, 96);
 
 // ... [Show() method remains unchanged] ...
-void RagIngestionBubbleView::Show(Browser* browser, 
+void RagIngestionBubbleView::Show(BrowserWindowInterface* browser,
                                   RagIngestionPageActionController* controller, 
                                   bool show_management_ui) {
   if (!browser || !controller) return;
@@ -56,28 +53,26 @@ void RagIngestionBubbleView::Show(Browser* browser,
   content::WebContents* web_contents = controller->web_contents();
   if (!web_contents) return;
 
-  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-  if (!browser_view) return;
+  // M159: anchor to the kActionRagIngestion page action, which replaced
+  // M147's PageActionIconType::kRagIngestion icon view.
+  ToolbarButtonProvider* toolbar_button_provider =
+      ToolbarButtonProvider::From(browser);
+  if (!toolbar_button_provider) return;
 
-  LocationBarView* location_bar = browser_view->GetLocationBarView();
-  if (!location_bar) return;
-
-  PageActionIconController* icon_controller = location_bar->page_action_icon_controller();
-  if (!icon_controller) return;
-
-  views::View* anchor_view = icon_controller->GetIconView(PageActionIconType::kRagIngestion);
-  if (!anchor_view) return;
+  views::BubbleAnchor anchor =
+      toolbar_button_provider->GetPageActionBubbleAnchor(kActionRagIngestion);
+  if (!anchor) return;
 
   RagIngestionBubbleView* bubble = 
-      new RagIngestionBubbleView(anchor_view, web_contents, show_management_ui);
+      new RagIngestionBubbleView(anchor, web_contents, show_management_ui);
   views::BubbleDialogDelegateView::CreateBubble(bubble)->Show();
 }
 
 RagIngestionBubbleView::RagIngestionBubbleView(
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     content::WebContents* web_contents,
     bool show_management_ui)
-    : LocationBarBubbleDelegateView(anchor_view, web_contents),
+    : LocationBarBubbleDelegateView(anchor, web_contents),
       web_contents_(web_contents->GetWeakPtr()) {
   int bubble_width = ChromeLayoutProvider::Get()->GetDistanceMetric(
       views::DISTANCE_BUBBLE_PREFERRED_WIDTH);
@@ -174,8 +169,8 @@ void RagIngestionBubbleView::BuildPermissionUI() {
       base::BindRepeating(&RagIngestionBubbleView::OnBlock, base::Unretained(this)),
       l10n_util::GetStringUTF16(IDS_RAG_INGESTION_BLOCK_BUTTON));
   never_button->SetCornerRadius(5);
-  never_button->SetBgColorOverrideDeprecated(kWhiteBG); // Force the background purple
-  never_button->SetStrokeColorOverrideDeprecated(kGreyStroke);
+  never_button->SetBgColorOverride(kWhiteBG); // Force the background purple
+  never_button->SetStrokeColorOverride(kGreyStroke);
   never_button->SetStyle(ui::ButtonStyle::kProminent); // Makes it look like a ghost button
   never_button->SetEnabledTextColors(kBrandPurple); // Purple text
   button_container->AddChildView(std::move(never_button));
@@ -186,7 +181,7 @@ void RagIngestionBubbleView::BuildPermissionUI() {
       l10n_util::GetStringUTF16(IDS_RAG_INGESTION_ALLOW_BUTTON));
   enable_button->SetStyle(ui::ButtonStyle::kProminent); // Makes it a filled button
   enable_button->SetCornerRadius(2);
-  enable_button->SetBgColorOverrideDeprecated(kBrandPurple); // Force the background purple
+  enable_button->SetBgColorOverride(kBrandPurple); // Force the background purple
   enable_button->SetEnabledTextColors(SK_ColorWHITE);
   button_container->AddChildView(std::move(enable_button));
 }
@@ -413,7 +408,7 @@ bool RagIngestionBubbleView::HandleKeyEvent(views::Textfield* sender,
     if (prompt_url.is_valid() && web_contents_) {
       // Open in a new tab
       content::OpenURLParams params(prompt_url, content::Referrer(),
-                                    WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                                    ui::mojom::WindowOpenDisposition::kNewForegroundTab,
                                     ui::PAGE_TRANSITION_GENERATED, false);
       
       web_contents_->OpenURL(params, /*navigation_handle_callback=*/{});

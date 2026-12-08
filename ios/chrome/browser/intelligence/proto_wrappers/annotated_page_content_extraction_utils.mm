@@ -5,14 +5,27 @@
 #import "ios/chrome/browser/intelligence/proto_wrappers/annotated_page_content_extraction_utils.h"
 
 #import "base/check.h"
+#import "base/functional/bind.h"
 #import "base/functional/callback.h"
+#import "base/strings/string_number_conversions.h"
+#import "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#import "components/autofill/core/browser/payments/payments_autofill_client.h"
 #import "components/autofill/core/common/unique_ids.h"
+#import "components/autofill/ios/browser/autofill_client_ios.h"
+#import "components/autofill/ios/form_util/child_frame_registrar.h"
+#import "components/optimization_guide/core/optimization_guide_features.h"
 #import "components/optimization_guide/core/page_content_proto_serializer.h"
 #import "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/intelligence/proto_wrappers/frame_grafter.h"
 #import "ios/chrome/browser/intelligence/proto_wrappers/page_context_utils.h"
+#import "ios/web/public/js_messaging/web_frame.h"
+#import "ios/web/public/js_messaging/web_frames_manager.h"
 #import "ios/web/public/web_state.h"
+#import "net/base/schemeful_site.h"
+#import "ui/gfx/geometry/rect.h"
+#import "ui/gfx/geometry/vector2d.h"
+#import "url/gurl.h"
 
 // TODO(crbug.com/464473686): Measure interesting error cases.
 
@@ -34,21 +47,29 @@ constexpr char kImageInfoKey[] = "imageInfo";
 constexpr char kImageCaptionKey[] = "imageCaption";
 constexpr char kAnnotatedRolesKey[] = "annotatedRoles";
 constexpr char kIframeDataKey[] = "iframeData";
+constexpr char kTableDataKey[] = "tableData";
+constexpr char kTableNameKey[] = "tableName";
 constexpr char kTableRowDataKey[] = "tableRowData";
 constexpr char kRowTypeKey[] = "rowType";
 constexpr char kCanvasDataKey[] = "canvasData";
 constexpr char kVideoDataKey[] = "videoData";
+constexpr char kAriaRoleKey[] = "ariaRole";
 constexpr char kLayoutSizeKey[] = "layoutSize";
 constexpr char kWidthKey[] = "width";
 constexpr char kHeightKey[] = "height";
-constexpr char kFrameTokenKey[] = "frameToken";
+constexpr char kRemoteFrameTokenKey[] = "remoteFrameToken";
+constexpr char kLocalFrameTokenKey[] = "localFrameToken";
 constexpr char kTokenValueKey[] = "value";
 constexpr char kContentKey[] = "content";
 constexpr char kLocalFrameDataKey[] = "localFrameData";
+constexpr char kRedactedFrameMetadataKey[] = "redactedFrameMetadata";
+constexpr char kReasonKey[] = "reason";
 constexpr char kSourceURLKey[] = "sourceUrl";
 constexpr char kTitleKey[] = "title";
+constexpr char kContainsPaidContentKey[] = "containsPaidContent";
 constexpr char kChildrenNodesKey[] = "childrenNodes";
 constexpr char kDomNodeIdKey[] = "domNodeId";
+constexpr char kLabelForDomNodeIdKey[] = "labelForDomNodeId";
 constexpr char kFrameInteractionInfoKey[] = "frameInteractionInfo";
 constexpr char kSelectionKey[] = "selection";
 constexpr char kStartDomNodeIdKey[] = "startDomNodeId";
@@ -87,12 +108,26 @@ constexpr char kIsFocusableKey[] = "isFocusable";
 constexpr char kClickabilityReasonsKey[] = "clickabilityReasons";
 constexpr char kInteractionDisabledReasonsKey[] = "interactionDisabledReasons";
 constexpr char kIsDisabledInteractionKey[] = "isDisabled";
+constexpr char kDocumentScopedZOrderKey[] = "documentScopedZOrder";
 constexpr char kMediaDataKey[] = "mediaData";
 constexpr char kMediaDataTypeKey[] = "mediaDataType";
 constexpr char kDurationMillisecondsKey[] = "durationMilliseconds";
 constexpr char kCurrentPositionMillisecondsKey[] =
     "currentPositionMilliseconds";
 constexpr char kIsPlayingKey[] = "isPlaying";
+constexpr char kLabelKey[] = "label";
+constexpr char kGeometryKey[] = "geometry";
+constexpr char kOuterBoundingBoxKey[] = "outerBoundingBox";
+constexpr char kVisibleBoundingBoxKey[] = "visibleBoundingBox";
+constexpr char kFragmentVisibleBoundingBoxesKey[] =
+    "fragmentVisibleBoundingBoxes";
+constexpr char kCssPositionKey[] = "cssPosition";
+constexpr char kIsFocusedDocumentKey[] = "isFocusedDocument";
+
+// Values matching the `RedactedFrameMetadata.Reason` enum in
+// page_content_types.ts.
+constexpr int kRedactedFrameReasonCrossSite = 1;
+constexpr int kRedactedFrameReasonCrossOrigin = 2;
 
 // Reads a JS number (double) from a `dict` stored under `key`.
 std::optional<int> ReadJsNumber(const base::DictValue& dict, const char* key) {
@@ -106,6 +141,21 @@ std::optional<int> ReadJsNumber(const base::DictValue& dict, const char* key) {
 std::optional<int> ReadJsNumber(const base::Value& value) {
   if (std::optional<double> double_value = value.GetIfDouble()) {
     return static_cast<int>(*double_value);
+  }
+  return std::nullopt;
+}
+
+// Reads a token value from the `iframe_data` dictionary under the specified
+// `key`. Returns an optional string that is only set if the token is found and
+// is not empty.
+std::optional<std::string> GetTokenValueFromIframeData(
+    const base::DictValue& iframe_data,
+    std::string_view key) {
+  if (const base::DictValue* token_dict = iframe_data.FindDict(key)) {
+    if (const std::string* token_string =
+            token_dict->FindString(kTokenValueKey)) {
+      return *token_string;
+    }
   }
   return std::nullopt;
 }
@@ -139,11 +189,14 @@ void PopulateTextData(
               static_cast<optimization_guide::proto::TextSize>(*text_size));
     }
 
-    if (std::optional<int> color = ReadJsNumber(*text_style, kColorKey)) {
-      destination_node->mutable_content_attributes()
-          ->mutable_text_data()
-          ->mutable_text_style()
-          ->set_color(static_cast<uint32_t>(*color));
+    if (const std::string* color_str = text_style->FindString(kColorKey)) {
+      uint32_t color_val = 0;
+      if (base::StringToUint(*color_str, &color_val)) {
+        destination_node->mutable_content_attributes()
+            ->mutable_text_data()
+            ->mutable_text_style()
+            ->set_color(color_val);
+      }
     }
   }
 }
@@ -247,8 +300,10 @@ void PopulateMediaData(
       media_data.FindBool(kIsPlayingKey).value_or(false));
 }
 
-// Populates `destination_frame_data` from the `local_frame_data` content.
-void PopulateFrameData(
+// Populates the given `destination_frame_data` from the `local_frame_data`
+// JSON dictionary content representing the frame data extracted from the
+// renderer. Returns a FrameDataNodeResult containing the focus state.
+FrameDataNodeResult PopulateFrameData(
     const base::DictValue& local_frame_data,
     optimization_guide::proto::FrameData* destination_frame_data,
     const url::Origin& origin) {
@@ -269,9 +324,22 @@ void PopulateFrameData(
     destination_frame_data->set_title(*title_ptr);
   }
 
+  std::optional<bool> contains_paid_content =
+      local_frame_data.FindBool(kContainsPaidContentKey);
+  if (contains_paid_content && *contains_paid_content) {
+    destination_frame_data->mutable_paid_content_metadata()
+        ->set_contains_paid_content(true);
+  }
+
   const base::DictValue* interaction_info_dict =
       local_frame_data.FindDict(kFrameInteractionInfoKey);
   if (interaction_info_dict) {
+    if (std::optional<int> focused_dom_node_id =
+            ReadJsNumber(*interaction_info_dict, kFocusedDomNodeIdKey)) {
+      destination_frame_data->mutable_frame_interaction_info()
+          ->set_focused_node_id(*focused_dom_node_id);
+    }
+
     const base::DictValue* selection_dict =
         interaction_info_dict->FindDict(kSelectionKey);
     if (selection_dict) {
@@ -317,14 +385,20 @@ void PopulateFrameData(
           local_frame_data.FindDict(kMediaDataKey)) {
     PopulateMediaData(*media_data, destination_frame_data);
   }
+
+  return {.is_focused =
+              local_frame_data.FindBool(kIsFocusedDocumentKey).value_or(false)};
 }
 
 // Populates the iframe data of the `destination_node` from the
-// `iframe_data` content.
+// `iframe_data` content. Calls `on_frame_extracted` with the extracted frame.
 void PopulateIframeData(
     const base::DictValue& iframe_data,
     optimization_guide::proto::ContentNode* destination_node,
-    const url::Origin& origin) {
+    const url::Origin& origin,
+    const base::RepeatingCallback<void(bool is_focused,
+                                       const std::string& document_id)>&
+        on_frame_extracted) {
   if (const base::DictValue* content = iframe_data.FindDict(kContentKey)) {
     if (const base::DictValue* local_frame_data =
             content->FindDict(kLocalFrameDataKey)) {
@@ -332,8 +406,48 @@ void PopulateIframeData(
           destination_node->mutable_content_attributes()
               ->mutable_iframe_data()
               ->mutable_frame_data();
-      PopulateFrameData(*local_frame_data, node_frame_data, origin);
+      FrameDataNodeResult result =
+          PopulateFrameData(*local_frame_data, node_frame_data, origin);
+      if (on_frame_extracted) {
+        on_frame_extracted.Run(
+            result.is_focused,
+            node_frame_data->document_identifier().serialized_token());
+      }
+    } else if (const base::DictValue* redacted_frame_metadata =
+                   content->FindDict(kRedactedFrameMetadataKey)) {
+      optimization_guide::proto::IframeData::RedactedFrameMetadata*
+          proto_metadata = destination_node->mutable_content_attributes()
+                               ->mutable_iframe_data()
+                               ->mutable_redacted_frame_metadata();
+      auto reason = optimization_guide::proto::
+          IframeData_RedactedFrameMetadata_Reason_REASON_UNSPECIFIED;
+      if (std::optional<int> reason_val =
+              ReadJsNumber(*redacted_frame_metadata, kReasonKey)) {
+        switch (*reason_val) {
+          case kRedactedFrameReasonCrossSite:
+            reason = optimization_guide::proto::
+                IframeData_RedactedFrameMetadata_Reason_REASON_CROSS_SITE;
+            break;
+          case kRedactedFrameReasonCrossOrigin:
+            reason = optimization_guide::proto::
+                IframeData_RedactedFrameMetadata_Reason_REASON_CROSS_ORIGIN;
+            break;
+        }
+      }
+      proto_metadata->set_reason(reason);
     }
+  }
+}
+
+// Populates the table data of the `destination_node` from the
+// `table_data` content.
+void PopulateTableData(
+    const base::DictValue& table_data,
+    optimization_guide::proto::ContentNode* destination_node) {
+  if (const std::string* table_name = table_data.FindString(kTableNameKey)) {
+    destination_node->mutable_content_attributes()
+        ->mutable_table_data()
+        ->set_table_name(*table_name);
   }
 }
 
@@ -352,10 +466,68 @@ void PopulateTableRowData(
   }
 }
 
+// Populates the Autofill data associated with `dom_node_id` into
+// `proto_form_control_data`.
+void PopulateAutofillData(
+    int32_t dom_node_id,
+    AutofillExtractionContext* autofill_context,
+    optimization_guide::proto::FormControlData* proto_form_control_data) {
+  if (!autofill_context || !proto_form_control_data) {
+    return;
+  }
+
+  std::optional<AutofillFieldMetadata> autofill_metadata =
+      GetAutofillFieldData(dom_node_id, *autofill_context);
+  if (!autofill_metadata) {
+    return;
+  }
+
+  proto_form_control_data->set_autofill_section_id(
+      autofill_metadata->section_id);
+  proto_form_control_data->add_coarse_autofill_field_type(
+      autofill_metadata->coarse_field_type);
+
+  if (autofill_metadata->redaction_reason ==
+          AutofillFieldRedactionReason::kShouldRedactForPayments &&
+      !autofill_context->extract_autofill_credit_card_redactions) {
+    return;
+  }
+
+  if (autofill_metadata->redaction_reason ==
+          AutofillFieldRedactionReason::kShouldRedactForOtp &&
+      !autofill_context->extract_autofill_otp_redactions) {
+    return;
+  }
+
+  // Prioritize existing redaction decisions (e.g., from JS) over Autofill.
+  if (proto_form_control_data->redaction_decision() !=
+      optimization_guide::proto::REDACTION_DECISION_NO_REDACTION_NECESSARY) {
+    return;
+  }
+
+  optimization_guide::proto::RedactionDecision autofill_redaction_decision =
+      ConvertAutofillFieldRedactionReason(*proto_form_control_data,
+                                          autofill_metadata->redaction_reason);
+
+  if (autofill_redaction_decision ==
+      optimization_guide::proto::REDACTION_DECISION_NO_REDACTION_NECESSARY) {
+    return;
+  }
+
+  proto_form_control_data->set_redaction_decision(autofill_redaction_decision);
+
+  if (ShouldRedactContent(proto_form_control_data->redaction_decision(),
+                          *autofill_context)) {
+    proto_form_control_data->clear_field_value();
+  }
+}
+
 // Populates the form control data of the `destination_node` from the
-// `form_control_data` content.
+// `form_control_data` content. `autofill_context` is optional and, if provided,
+// used to populate Autofill form data and apply redaction.
 void PopulateFormControlData(
     const base::DictValue& form_control_data,
+    AutofillExtractionContext* autofill_context,
     optimization_guide::proto::ContentNode* destination_node) {
   optimization_guide::proto::FormControlData* proto_form_control_data =
       destination_node->mutable_content_attributes()
@@ -392,7 +564,10 @@ void PopulateFormControlData(
   proto_form_control_data->set_is_required(
       form_control_data.FindBool(kIsRequiredKey).value_or(false));
 
-  if (form_control_data.FindBool(kIsReadonlyKey).value_or(false)) {
+  bool is_readonly = form_control_data.FindBool(kIsReadonlyKey).value_or(false);
+  proto_form_control_data->set_is_readonly(is_readonly);
+
+  if (is_readonly) {
     // Temporarily map readonly to disabled. This is a lossy workaround that
     // preserves "do not edit" intent for consumers that only read proto data.
     // TODO(crbug.com/481361478): Add readonly field to FormControlData proto.
@@ -432,6 +607,13 @@ void PopulateFormControlData(
             option_dict->FindBool(kIsDisabledKey).value_or(false));
       }
     }
+  }
+
+  if (destination_node->content_attributes()
+          .has_common_ancestor_dom_node_id()) {
+    PopulateAutofillData(
+        destination_node->content_attributes().common_ancestor_dom_node_id(),
+        autofill_context, proto_form_control_data);
   }
 }
 
@@ -529,17 +711,238 @@ void PopulateNodeInteractionInfo(
       }
     }
   }
+
+  // Document Scoped Z-Order.
+  if (std::optional<int> z_order =
+          ReadJsNumber(node_interaction_data, kDocumentScopedZOrderKey)) {
+    info_proto->set_document_scoped_z_order(*z_order);
+  }
 }
+
+// Extracts and returns a BoundingRect proto from the given dictionary.
+// Returns std::nullopt if any required dimension is missing or invalid,
+// ensuring we do not set potentially misleading 0 values.
+std::optional<optimization_guide::proto::BoundingRect> ExtractBoundingRect(
+    const base::DictValue& dict) {
+  std::optional<int> x = ReadJsNumber(dict, kXKey);
+  std::optional<int> y = ReadJsNumber(dict, kYKey);
+  std::optional<int> width = ReadJsNumber(dict, kWidthKey);
+  std::optional<int> height = ReadJsNumber(dict, kHeightKey);
+
+  if (!x || !y || !width || !height) {
+    // Do not create the rectangle if one part is missing.
+    return std::nullopt;
+  }
+
+  optimization_guide::proto::BoundingRect proto;
+  proto.set_x(*x);
+  proto.set_y(*y);
+  proto.set_width(*width);
+  proto.set_height(*height);
+  return proto;
+}
+
+// Populates the geometry data of the `node` from the `geometry_dict` content.
+// Extracts outer bounding box, visible bounding box, and any fragments if
+// applicable.
+void PopulateGeometry(const base::DictValue& geometry_dict,
+                      optimization_guide::proto::ContentNode* node) {
+  auto mutable_geometry = [node]() {
+    return node->mutable_content_attributes()->mutable_geometry();
+  };
+
+  if (const base::DictValue* outer_box =
+          geometry_dict.FindDict(kOuterBoundingBoxKey)) {
+    if (std::optional<optimization_guide::proto::BoundingRect> box =
+            ExtractBoundingRect(*outer_box)) {
+      *mutable_geometry()->mutable_outer_bounding_box() = std::move(*box);
+    }
+  }
+
+  if (const base::DictValue* visible_box =
+          geometry_dict.FindDict(kVisibleBoundingBoxKey)) {
+    if (std::optional<optimization_guide::proto::BoundingRect> box =
+            ExtractBoundingRect(*visible_box)) {
+      *mutable_geometry()->mutable_visible_bounding_box() = std::move(*box);
+    }
+  }
+
+  if (std::optional<int> css_position =
+          ReadJsNumber(geometry_dict, kCssPositionKey)) {
+    if (optimization_guide::proto::CssPosition_IsValid(*css_position)) {
+      mutable_geometry()->set_css_position(
+          static_cast<optimization_guide::proto::CssPosition>(*css_position));
+    }
+  }
+
+  if (const base::ListValue* fragments =
+          geometry_dict.FindList(kFragmentVisibleBoundingBoxesKey)) {
+    for (const auto& fragment : *fragments) {
+      if (const base::DictValue* fragment_dict = fragment.GetIfDict()) {
+        // Add the fragment to the list of fragments.
+        if (std::optional<optimization_guide::proto::BoundingRect> box =
+                ExtractBoundingRect(*fragment_dict)) {
+          *mutable_geometry()->add_fragment_visible_bounding_boxes() =
+              std::move(*box);
+        }
+      }
+    }
+  }
+}
+// Extracts the placeholder's initial security origin from its `sourceUrl`
+// attribute, falling back to `fallback_origin` if `sourceUrl` is not
+// valid (e.g. about:blank).
+url::Origin ExtractPlaceholderOrigin(const base::DictValue& iframe_data,
+                                     const url::Origin& fallback_origin) {
+  const base::DictValue* content_dict = iframe_data.FindDict(kContentKey);
+  if (!content_dict) {
+    return fallback_origin;
+  }
+  const base::DictValue* local_frame_data =
+      content_dict->FindDict(kLocalFrameDataKey);
+  if (!local_frame_data) {
+    return fallback_origin;
+  }
+  const std::string* url_ptr = local_frame_data->FindString(kSourceURLKey);
+  if (!url_ptr) {
+    return fallback_origin;
+  }
+  GURL source_gurl(*url_ptr);
+  if (source_gurl.is_valid() && !source_gurl.IsAboutBlank() &&
+      !source_gurl.SchemeIs(url::kAboutScheme)) {
+    return url::Origin::Create(source_gurl);
+  }
+  return fallback_origin;
+}
+
+// Maps a frame's local coordinates to main frame coordinates.
+struct FrameTransform {
+  // Main frame position of the frame's origin.
+  gfx::Vector2d offset;
+  // Visible part of the frame, in main frame coordinates. May be empty.
+  gfx::Rect visible_area;
+};
+
+// Returns `rect` as a `gfx::Rect`.
+gfx::Rect ToGfxRect(const optimization_guide::proto::BoundingRect& rect) {
+  return gfx::Rect(rect.x(), rect.y(), rect.width(), rect.height());
+}
+
+// Copies `source` into `destination`.
+void SetBoundingRect(const gfx::Rect& source,
+                     optimization_guide::proto::BoundingRect* destination) {
+  destination->set_x(source.x());
+  destination->set_y(source.y());
+  destination->set_width(source.width());
+  destination->set_height(source.height());
+}
+
+// Offsets `rect` and clips it to the frame's visible area. May return empty.
+gfx::Rect TranslateVisibleRect(
+    const optimization_guide::proto::BoundingRect& rect,
+    const FrameTransform& transform) {
+  gfx::Rect result = ToGfxRect(rect);
+  result.Offset(transform.offset);
+  result.Intersect(transform.visible_area);
+  return result;
+}
+
+// Converts `geometry` to main frame coordinates using `transform`.
+void TranslateGeometry(const FrameTransform& transform,
+                       optimization_guide::proto::Geometry* geometry) {
+  // The outer box is not clipped; it is the node's layout position.
+  if (geometry->has_outer_bounding_box()) {
+    optimization_guide::proto::BoundingRect* outer =
+        geometry->mutable_outer_bounding_box();
+    gfx::Rect translated = ToGfxRect(*outer);
+    translated.Offset(transform.offset);
+    SetBoundingRect(translated, outer);
+  }
+
+  if (geometry->has_visible_bounding_box()) {
+    gfx::Rect visible =
+        TranslateVisibleRect(geometry->visible_bounding_box(), transform);
+    if (visible.IsEmpty()) {
+      geometry->clear_visible_bounding_box();
+    } else {
+      SetBoundingRect(visible, geometry->mutable_visible_bounding_box());
+    }
+  }
+
+  // Drop fragments that are clipped away, compacting in place.
+  auto* fragments = geometry->mutable_fragment_visible_bounding_boxes();
+  int kept_count = 0;
+  for (int i = 0; i < fragments->size(); ++i) {
+    gfx::Rect fragment = TranslateVisibleRect(fragments->Get(i), transform);
+    if (!fragment.IsEmpty()) {
+      SetBoundingRect(fragment, fragments->Mutable(kept_count++));
+    }
+  }
+  fragments->DeleteSubrange(kept_count, fragments->size() - kept_count);
+}
+
+// Converts the geometry of `node` and its descendants to main frame
+// coordinates. `transform` is null for main frame nodes.
+void TranslateSubtreeGeometries(optimization_guide::proto::ContentNode* node,
+                                const FrameTransform* transform) {
+  if (transform && node->content_attributes().has_geometry()) {
+    TranslateGeometry(*transform,
+                      node->mutable_content_attributes()->mutable_geometry());
+  }
+
+  std::optional<FrameTransform> next_transform;
+  const FrameTransform* children_transform = transform;
+  if (node->has_content_attributes() &&
+      node->content_attributes().attribute_type() ==
+          optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME) {
+    // `node`'s own geometry was already translated and clipped above, so for
+    // nested iframes the offsets and visible areas of all ancestor iframes
+    // compose.
+    const optimization_guide::proto::Geometry& geometry =
+        node->content_attributes().geometry();
+    // Without iframe geometry, its content has no geometry either.
+    if (!geometry.has_outer_bounding_box()) {
+      return;
+    }
+    // The outer box origin stays correct when the iframe is scrolled
+    // partially out of view; the visible box clips its content.
+    // TODO(crbug.com/573645615): The outer box is the iframe's border box,
+    // but the child frame's coordinates originate at its content box, inset
+    // by border and padding (2px by default). Account for
+    // `clientLeft`/`clientTop` and padding, or adjust the origin in JS.
+    const optimization_guide::proto::BoundingRect& outer =
+        geometry.outer_bounding_box();
+    next_transform = FrameTransform{
+        .offset = gfx::Vector2d(outer.x(), outer.y()),
+        .visible_area = geometry.has_visible_bounding_box()
+                            ? ToGfxRect(geometry.visible_bounding_box())
+                            : gfx::Rect(),
+    };
+    children_transform = &*next_transform;
+  }
+
+  for (optimization_guide::proto::ContentNode& child :
+       *node->mutable_children_nodes()) {
+    TranslateSubtreeGeometries(&child, children_transform);
+  }
+}
+
 }  // namespace
 
 void PopulateAPCNodeFromContentTree(
     const base::DictValue& node_content,
     const url::Origin& origin,
     FrameGrafter& grafter,
-    optimization_guide::proto::ContentNode* destination_node) {
+    AutofillExtractionContext* autofill_context,
+    optimization_guide::proto::ContentNode* destination_node,
+    const base::RepeatingCallback<void(bool is_focused,
+                                       const std::string& document_id)>&
+        on_frame_extracted) {
   if (!destination_node) {
     return;
   }
+
+  std::optional<AutofillExtractionContext> child_autofill_context;
 
   const base::DictValue* content_attributes =
       node_content.FindDict(kContentAttributesKey);
@@ -554,6 +957,12 @@ void PopulateAPCNodeFromContentTree(
           ReadJsNumber(*content_attributes, kDomNodeIdKey)) {
     destination_node->mutable_content_attributes()
         ->set_common_ancestor_dom_node_id(*dom_node_id);
+  }
+
+  if (std::optional<int> label_for_id =
+          ReadJsNumber(*content_attributes, kLabelForDomNodeIdKey)) {
+    destination_node->mutable_content_attributes()->set_label_for_dom_node_id(
+        *label_for_id);
   }
 
   // Populate the attribute type.
@@ -618,23 +1027,65 @@ void PopulateAPCNodeFromContentTree(
         // and children for an iframe node (which has content attribute of type
         // iframe and a number of children nodes > 0); those 2 should be
         // mutally exclusive.
-        if (const base::DictValue* frame_token =
-                iframe_data->FindDict(kFrameTokenKey)) {
-          if (const std::string* token_string =
-                  frame_token->FindString(kTokenValueKey)) {
-            // If we have a remote token, it means the content is in another
-            // frame (likely cross-origin) and we should register a placeholder.
-            // We do not populate children or other data in this case.
-            if (!token_string->empty()) {
-              if (std::optional<autofill::RemoteFrameToken> remote =
-                      DeserializeFrameIdAsRemoteFrameToken(*token_string)) {
-                grafter.RegisterPlaceholder(*remote, destination_node);
-              }
-              return;
+        if (std::optional<std::string> token_string =
+                GetTokenValueFromIframeData(*iframe_data,
+                                            kRemoteFrameTokenKey)) {
+          // If we have a remote token, it means the content is in another
+          // frame (likely cross-origin) and we should register a placeholder.
+          // Populate the placeholder's basic frame metadata (like URL) so that
+          // post-processing can determine if it is cross-site.
+          // Note: This partial metadata will be replaced with full metadata
+          // when resolving placeholders via FrameGrafter, unless the frame is
+          // redacted.
+          if (std::optional<autofill::RemoteFrameToken> remote =
+                  DeserializeFrameIdAsRemoteFrameToken(*token_string)) {
+            // Derive the placeholder's initial security origin from its own
+            // `sourceUrl` attribute, falling back to the parent frame's
+            // `origin`.
+            url::Origin placeholder_origin =
+                ExtractPlaceholderOrigin(*iframe_data, origin);
+            // Populate iframe data before registering placeholder to ensure
+            // URL and security origin are available for screenshot_info and
+            // unresolved cross-site redaction.
+            PopulateIframeData(*iframe_data, destination_node,
+                               placeholder_origin, on_frame_extracted);
+            grafter.RegisterPlaceholder(*remote, destination_node);
+            // Break rather than return so that the placeholder node's geometry
+            // is populated below
+            break;
+          }
+        }
+
+        if (autofill_context) {
+          if (std::optional<std::string> token_string =
+                  GetTokenValueFromIframeData(*iframe_data,
+                                              kLocalFrameTokenKey)) {
+            if (std::optional<autofill::LocalFrameToken> local_token =
+                    DeserializeFrameIdAsLocalFrameToken(*token_string)) {
+              child_autofill_context.emplace(
+                  autofill_context->web_state, local_token,
+                  autofill_context->extract_autofill_credit_card_redactions,
+                  autofill_context->extract_autofill_otp_redactions,
+                  autofill_context->section_numbers);
             }
           }
         }
-        PopulateIframeData(*iframe_data, destination_node, origin);
+
+        // We do not skip populating the proto data for the frame even if we
+        // failed to extract the child context (e.g. missing local token).
+        // This matches Blink's behavior where availability of content is
+        // prioritized over strict guarantee of redaction when Autofill data
+        // is missing while required.
+        PopulateIframeData(*iframe_data, destination_node, origin,
+                           on_frame_extracted);
+      }
+      break;
+    }
+    case optimization_guide::proto::CONTENT_ATTRIBUTE_TABLE: {
+      const base::DictValue* table_data =
+          content_attributes->FindDict(kTableDataKey);
+      if (table_data) {
+        PopulateTableData(*table_data, destination_node);
       }
       break;
     }
@@ -658,7 +1109,15 @@ void PopulateAPCNodeFromContentTree(
       const base::DictValue* form_control_data =
           content_attributes->FindDict(kFormControlDataKey);
       if (form_control_data) {
-        PopulateFormControlData(*form_control_data, destination_node);
+        PopulateFormControlData(*form_control_data, autofill_context,
+                                destination_node);
+        if (destination_node->content_attributes()
+                .form_control_data()
+                .redaction_decision() !=
+            optimization_guide::proto::
+                REDACTION_DECISION_NO_REDACTION_NECESSARY) {
+          grafter.set_has_sensitive_fields_to_redact(true);
+        }
       }
       break;
     }
@@ -671,6 +1130,17 @@ void PopulateAPCNodeFromContentTree(
       content_attributes->FindDict(kNodeInteractionInfoKey);
   if (interaction_info) {
     PopulateNodeInteractionInfo(*interaction_info, destination_node);
+  }
+
+  // Handle ARIA Label.
+  if (const std::string* label = content_attributes->FindString(kLabelKey)) {
+    destination_node->mutable_content_attributes()->set_label(*label);
+  }
+
+  // Handle Geometry.
+  if (const base::DictValue* geometry =
+          content_attributes->FindDict(kGeometryKey)) {
+    PopulateGeometry(*geometry, destination_node);
   }
 
   // Handle Annotated Role.
@@ -686,26 +1156,37 @@ void PopulateAPCNodeFromContentTree(
     }
   }
 
+  // Handle ARIA Role.
+  if (std::optional<int> aria_role =
+          ReadJsNumber(*content_attributes, kAriaRoleKey)) {
+    if (optimization_guide::proto::AXRole_IsValid(*aria_role)) {
+      destination_node->mutable_content_attributes()->set_aria_role(
+          static_cast<optimization_guide::proto::AXRole>(*aria_role));
+    }
+  }
+
   // Recursively populate children.
   if (const base::ListValue* children_nodes =
           node_content.FindList(kChildrenNodesKey)) {
     for (const base::Value& child_value : *children_nodes) {
       if (child_value.is_dict()) {
-        PopulateAPCNodeFromContentTree(child_value.GetDict(), origin, grafter,
-                                       destination_node->add_children_nodes());
+        PopulateAPCNodeFromContentTree(
+            child_value.GetDict(), origin, grafter,
+            child_autofill_context ? &*child_autofill_context
+                                   : autofill_context,
+            destination_node->add_children_nodes(), on_frame_extracted);
       }
     }
   }
-
-  return;
 }
 
-void PopulateFrameDataNode(
+FrameDataNodeResult PopulateFrameDataNode(
     const base::DictValue& frame_data_content,
     const url::Origin& origin,
     optimization_guide::proto::FrameData* destination_frame_data_node) {
   CHECK(destination_frame_data_node);
-  PopulateFrameData(frame_data_content, destination_frame_data_node, origin);
+  return PopulateFrameData(frame_data_content, destination_frame_data_node,
+                           origin);
 }
 
 // Populates `page_interaction_info_node` from the
@@ -720,4 +1201,221 @@ void PopulatePageInteractionInfoNode(
     destination_page_interaction_info_node->set_focused_node_id(
         *focused_node_id);
   }
+}
+
+void PopulateViewportGeometryNode(
+    const base::DictValue& viewport_geometry_content,
+    optimization_guide::proto::BoundingRect*
+        destination_viewport_geometry_node) {
+  // Check that the destination node is only populated once.
+  CHECK_EQ(destination_viewport_geometry_node->ByteSizeLong(), 0u);
+
+  if (std::optional<int> x = ReadJsNumber(viewport_geometry_content, kXKey)) {
+    destination_viewport_geometry_node->set_x(*x);
+  }
+  if (std::optional<int> y = ReadJsNumber(viewport_geometry_content, kYKey)) {
+    destination_viewport_geometry_node->set_y(*y);
+  }
+  if (std::optional<int> width =
+          ReadJsNumber(viewport_geometry_content, kWidthKey)) {
+    destination_viewport_geometry_node->set_width(*width);
+  }
+  if (std::optional<int> height =
+          ReadJsNumber(viewport_geometry_content, kHeightKey)) {
+    destination_viewport_geometry_node->set_height(*height);
+  }
+}
+
+void PopulateAutofillInformation(
+    web::WebState* web_state,
+    optimization_guide::proto::AutofillInformation* autofill_information) {
+  autofill::AutofillClientIOS* client =
+      autofill::AutofillClientIOS::FromWebState(web_state);
+  if (!client || !client->HasPersonalDataManager()) {
+    return;
+  }
+
+  const autofill::PersonalDataManager& pdm = client->GetPersonalDataManager();
+
+  bool address_autofill_enabled = client->IsAutofillProfileEnabled();
+  bool has_address_profiles = !pdm.address_data_manager().GetProfiles().empty();
+  if (address_autofill_enabled && has_address_profiles) {
+    autofill_information->add_fillable_data(
+        optimization_guide::proto::AutofillInformation_FillableData_ADDRESS);
+  }
+
+  bool payment_autofill_enabled = false;
+  bool has_credit_cards = false;
+  if (auto* payments_client = client->GetPaymentsAutofillClient()) {
+    payment_autofill_enabled =
+        payments_client->IsAutofillPaymentMethodsEnabled();
+    has_credit_cards = !pdm.payments_data_manager().GetCreditCards().empty();
+  }
+  if (payment_autofill_enabled && has_credit_cards) {
+    autofill_information->add_fillable_data(
+        optimization_guide::proto::
+            AutofillInformation_FillableData_CREDIT_CARD);
+  }
+}
+
+namespace {
+
+// Finds the child WebFrame associated with `remote_token` via `registrar`
+// and `web_frames_manager`. Returns nullptr if unresolvable.
+web::WebFrame* FindChildWebFrame(const autofill::RemoteFrameToken& remote_token,
+                                 autofill::ChildFrameRegistrar* registrar,
+                                 web::WebFramesManager* web_frames_manager) {
+  if (!registrar || !web_frames_manager) {
+    return nullptr;
+  }
+  std::optional<autofill::LocalFrameToken> local_token =
+      registrar->LookupChildFrame(remote_token);
+  if (!local_token) {
+    return nullptr;
+  }
+  return web_frames_manager->GetFrameWithId(local_token->ToString());
+}
+
+}  // namespace
+
+void ResolveCrossSiteFrameContent(
+    FrameGrafter& grafter,
+    autofill::ChildFrameRegistrar* registrar,
+    bool include_same_site_only,
+    optimization_guide::proto::AnnotatedPageContent* apc,
+    web::WebFramesManager* web_frames_manager) {
+  CHECK(registrar);
+  CHECK(apc);
+
+  auto mapping_lookup = base::BindRepeating(
+      [](autofill::ChildFrameRegistrar* registrar,
+         autofill::RemoteFrameToken remote) {
+        return registrar->LookupChildFrame(remote);
+      },
+      registrar);
+
+  GURL main_frame_url(apc->main_frame_data().url());
+  net::SchemefulSite main_frame_site(main_frame_url);
+
+  auto unresolved_handler = base::BindRepeating(
+      [](FrameGrafter* grafter, autofill::ChildFrameRegistrar* registrar,
+         web::WebFramesManager* web_frames_manager, bool include_same_site_only,
+         net::SchemefulSite main_frame_site,
+         const autofill::RemoteFrameToken& remote_token,
+         optimization_guide::proto::ContentNode* placeholder) {
+        if (!placeholder || !include_same_site_only) {
+          return;
+        }
+        const auto& content_attributes = placeholder->content_attributes();
+        if (content_attributes.attribute_type() !=
+                optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME ||
+            !content_attributes.iframe_data().has_frame_data()) {
+          return;
+        }
+
+        // Check for an authoritative committed child WebFrame.
+        web::WebFrame* child_frame =
+            FindChildWebFrame(remote_token, registrar, web_frames_manager);
+
+        // Enrich the placeholder's frame data with committed origin and URL
+        // if available, preserving data: URL scrubbing.
+        if (child_frame) {
+          auto* mutable_frame_data = placeholder->mutable_content_attributes()
+                                         ->mutable_iframe_data()
+                                         ->mutable_frame_data();
+          if (child_frame->GetUrl().is_valid()) {
+            if (child_frame->GetUrl().SchemeIs(url::kDataScheme)) {
+              mutable_frame_data->set_url("data:");
+            } else {
+              mutable_frame_data->set_url(child_frame->GetUrl().spec());
+            }
+          }
+          optimization_guide::SecurityOriginSerializer::Serialize(
+              child_frame->GetSecurityOrigin(),
+              mutable_frame_data->mutable_security_origin());
+        }
+
+        const auto& frame_data =
+            placeholder->content_attributes().iframe_data().frame_data();
+        url::Origin frame_origin;
+        if (child_frame) {
+          frame_origin = child_frame->GetSecurityOrigin();
+        } else if (frame_data.has_security_origin()) {
+          frame_origin = frame_data.security_origin().opaque()
+                             ? url::Origin()
+                             : url::Origin::Create(
+                                   GURL(frame_data.security_origin().value()));
+        }
+        // Compare origins using SchemefulSite to determine if the frame is
+        // cross-site. An opaque or invalid origin will not match the main
+        // frame's site, correctly classifying it as cross-site.
+        if (main_frame_site == net::SchemefulSite(frame_origin)) {
+          return;
+        }
+
+        // Record the cross-site iframe for screenshot redaction before clearing
+        // frame_data.
+        grafter->RecordCrossSiteIframePlaceholder(*placeholder);
+
+        // Redact the placeholder in the APC tree (clears `frame_data`).
+        placeholder->mutable_content_attributes()
+            ->mutable_iframe_data()
+            ->mutable_redacted_frame_metadata()
+            ->set_reason(
+                optimization_guide::proto::
+                    IframeData_RedactedFrameMetadata_Reason_REASON_CROSS_SITE);
+      },
+      &grafter, registrar, web_frames_manager, include_same_site_only,
+      main_frame_site);
+
+  // Unregistered/orphan frames (e.g. invisible utility or tracking iframes that
+  // are omitted from the main DOM layout walk) are dropped from the tree to
+  // avoid duplicate node_id=1 collisions.
+  // TODO(crbug.com/549274706): Add support for collecting/preserving redaction
+  // bounding boxes from orphaned/un-grafted frames, matching desktop
+  // kAnnotatedPageContentRedactionsOnOrphanedFrames behavior.
+  grafter.ResolveUnregisteredContent(mapping_lookup,
+                                     /*placer=*/base::DoNothing(),
+                                     unresolved_handler);
+
+  grafter.PopulateScreenshotInfo(apc);
+}
+
+void ResolveFocusedFrame(
+    std::vector<FrameFocusInfo>& focused_frame_infos,
+    const std::vector<autofill::RemoteFrameToken>& remote_frames,
+    autofill::ChildFrameRegistrar* registrar,
+    optimization_guide::proto::AnnotatedPageContent* apc) {
+  CHECK(registrar);
+  for (const autofill::RemoteFrameToken& remote_token : remote_frames) {
+    if (std::optional<autofill::LocalFrameToken> local_token =
+            registrar->LookupChildFrame(remote_token)) {
+      for (auto& info : focused_frame_infos) {
+        if (info.local_token && *info.local_token == *local_token) {
+          info.document_id = remote_token.ToString();
+        }
+      }
+    }
+  }
+
+  // Pick the first frame that is focused and has a document id as the
+  // focused_frame.
+  for (const auto& info : focused_frame_infos) {
+    if (!info.document_id.empty()) {
+      apc->mutable_page_interaction_info()
+          ->mutable_focused_frame()
+          ->set_serialized_token(info.document_id);
+      break;
+    }
+  }
+}
+
+void TranslateIframeNodeGeometries(
+    optimization_guide::proto::AnnotatedPageContent* apc) {
+  CHECK(apc);
+  if (!apc->has_root_node()) {
+    return;
+  }
+  TranslateSubtreeGeometries(apc->mutable_root_node(),
+                             /*transform=*/nullptr);
 }

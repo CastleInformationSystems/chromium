@@ -8,7 +8,10 @@ import android.graphics.Bitmap;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.lifetime.Destroyable;
@@ -17,6 +20,8 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
+import org.chromium.chrome.browser.ui.extensions.ExtensionsToolbarBridge.NativeExtensionsToolbarAndroid;
 
 import java.util.List;
 
@@ -24,35 +29,57 @@ import java.util.List;
 @NullMarked
 @JNINamespace("extensions")
 public class ExtensionsMenuBridge implements Destroyable {
+    @JniType("::extensions::ExtensionsMenuDelegateAndroid")
+    public interface NativeExtensionsMenuDelegateAndroid extends JniTypeToken {}
+
     private final @Nullable LifetimeAssert mLifetimeAssert = LifetimeAssert.create(this);
 
-    private long mNativeExtensionsMenuDelegateAndroid;
+    private final JniUniquePtr<NativeExtensionsMenuDelegateAndroid> mNative;
     private final Observer mObserver;
 
-    public ExtensionsMenuBridge(ChromeAndroidTask task, Profile profile, Observer observer) {
+    public ExtensionsMenuBridge(
+            ChromeAndroidTask task,
+            Profile profile,
+            ExtensionsToolbarBridge toolbarBridge,
+            Observer observer) {
         mObserver = observer;
-        mNativeExtensionsMenuDelegateAndroid =
+        mNative =
                 ExtensionsMenuBridgeJni.get()
-                        .init(this, task.getOrCreateNativeBrowserWindowPtr(profile));
+                        .init(
+                                this,
+                                task.getOrCreateNativeBrowserWindow(profile),
+                                toolbarBridge.getNativePtr());
     }
 
     @Override
     public void destroy() {
-        assert mNativeExtensionsMenuDelegateAndroid != 0;
-        ExtensionsMenuBridgeJni.get().destroy(mNativeExtensionsMenuDelegateAndroid);
-        mNativeExtensionsMenuDelegateAndroid = 0;
+        mNative.destroy();
         LifetimeAssert.destroy(mLifetimeAssert);
+    }
+
+    /**
+     * Executes the extension action.
+     *
+     * @param extensionId The ID of the extension to execute.
+     */
+    public void executeAction(String extensionId) {
+        ExtensionsMenuBridgeJni.get().executeAction(mNative, extensionId);
     }
 
     /** Returns the icon for the given extension index from native. */
     public @Nullable Bitmap getActionIcon(int actionIndex) {
-        return ExtensionsMenuBridgeJni.get()
-                .getActionIcon(mNativeExtensionsMenuDelegateAndroid, actionIndex);
+        return ExtensionsMenuBridgeJni.get().getActionIcon(mNative, actionIndex);
+    }
+
+    /** Returns the extension site permissions state from native. */
+    public ExtensionsMenuTypes.ExtensionSitePermissionsState getExtensionSitePermissionsState(
+            String extensionId) {
+        return ExtensionsMenuBridgeJni.get().getExtensionSitePermissionsState(mNative, extensionId);
     }
 
     /** Returns the list of menu entries with their states from native. */
     public List<ExtensionsMenuTypes.MenuEntryState> getMenuEntries() {
-        return ExtensionsMenuBridgeJni.get().getMenuEntries(mNativeExtensionsMenuDelegateAndroid);
+        return ExtensionsMenuBridgeJni.get().getMenuEntries(mNative);
     }
 
     /**
@@ -61,13 +88,44 @@ public class ExtensionsMenuBridge implements Destroyable {
      * @param actionIndex The index of the extension in the menu.
      */
     public ExtensionsMenuTypes.MenuEntryState getMenuEntry(int actionIndex) {
-        return ExtensionsMenuBridgeJni.get()
-                .getMenuEntry(mNativeExtensionsMenuDelegateAndroid, actionIndex);
+        return ExtensionsMenuBridgeJni.get().getMenuEntry(mNative, actionIndex);
     }
 
     /** Returns the site settings state from native. */
     public ExtensionsMenuTypes.SiteSettingsState getSiteSettingsState() {
-        return ExtensionsMenuBridgeJni.get().getSiteSettings(mNativeExtensionsMenuDelegateAndroid);
+        return ExtensionsMenuBridgeJni.get().getSiteSettings(mNative);
+    }
+
+    /**
+     * Called when a site access option for an extension is selected in the UI.
+     *
+     * @param extensionId The ID of the extension.
+     * @param siteAccess The selected site access option.
+     */
+    public void onExtensionSiteAccessSelected(
+            String extensionId, String origin, @ExtensionsMenuTypes.UserSiteAccess int siteAccess) {
+        ExtensionsMenuBridgeJni.get()
+                .onSiteAccessSelected(mNative, extensionId, origin, siteAccess);
+    }
+
+    /**
+     * Called when the site access toggle for an extension is changed in the UI.
+     *
+     * @param extensionId The ID of the extension.
+     * @param isOn Whether the toggle is on.
+     */
+    public void onExtensionToggleSelected(String extensionId, String origin, boolean isOn) {
+        ExtensionsMenuBridgeJni.get().onExtensionToggleSelected(mNative, extensionId, origin, isOn);
+    }
+
+    /**
+     * Called when the show requests toggle for an extension is changed in the UI.
+     *
+     * @param extensionId The ID of the extension.
+     * @param isOn Whether the toggle is on.
+     */
+    public void onShowRequestsTogglePressed(String extensionId, boolean isOn) {
+        ExtensionsMenuBridgeJni.get().onShowRequestsTogglePressed(mNative, extensionId, isOn);
     }
 
     /**
@@ -76,13 +134,37 @@ public class ExtensionsMenuBridge implements Destroyable {
      * @param isChecked Whether the toggle is checked.
      */
     public void onSiteSettingsToggleChanged(boolean isChecked) {
-        ExtensionsMenuBridgeJni.get()
-                .onSiteSettingsToggleChanged(mNativeExtensionsMenuDelegateAndroid, isChecked);
+        ExtensionsMenuBridgeJni.get().onSiteSettingsToggleChanged(mNative, isChecked);
+    }
+
+    /** Returns the optional section to display in the menu. */
+    public int getOptionalSection() {
+        return ExtensionsMenuBridgeJni.get().getOptionalSection(mNative);
+    }
+
+    /** Returns the list of host access requests. */
+    public List<ExtensionsMenuTypes.HostAccessRequest> getHostAccessRequests() {
+        return ExtensionsMenuBridgeJni.get().getHostAccessRequests(mNative);
+    }
+
+    /** Called when a host access request for `extension_id` is allowed. */
+    public void onAllowExtensionClicked(String extensionId) {
+        ExtensionsMenuBridgeJni.get().onAllowExtensionClicked(mNative, extensionId);
+    }
+
+    /** Called when a host access request for `extension_id` is dismissed. */
+    public void onDismissExtensionClicked(String extensionId) {
+        ExtensionsMenuBridgeJni.get().onDismissExtensionClicked(mNative, extensionId);
+    }
+
+    /** Called when the reload page button is clicked. */
+    public void onReloadPageButtonClicked() {
+        ExtensionsMenuBridgeJni.get().onReloadPageButtonClicked(mNative);
     }
 
     /** Returns whether the native menu model is ready. */
     public boolean isReady() {
-        return ExtensionsMenuBridgeJni.get().isReady(mNativeExtensionsMenuDelegateAndroid);
+        return ExtensionsMenuBridgeJni.get().isReady(mNative);
     }
 
     /**
@@ -128,6 +210,12 @@ public class ExtensionsMenuBridge implements Destroyable {
         mObserver.onActionUpdated(actionIndex);
     }
 
+    /** Callback from native indicating the list of pinned actions changed. */
+    @CalledByNative
+    public void onPinnedActionsChanged() {
+        mObserver.onPinnedActionsChanged();
+    }
+
     /**
      * Callback from native indicating that the menu data is ready. This will not be called if the
      * menu data is ready at the menu bridge initialization.
@@ -144,6 +232,32 @@ public class ExtensionsMenuBridge implements Destroyable {
         }
     }
 
+    @CalledByNative
+    private void onHostAccessRequestAdded(@JniType("std::string") String extensionId) {
+        mObserver.onHostAccessRequestAdded(extensionId);
+    }
+
+    @CalledByNative
+    private void onHostAccessRequestUpdated(@JniType("std::string") String extensionId) {
+        mObserver.onHostAccessRequestUpdated(extensionId);
+    }
+
+    @CalledByNative
+    private void onHostAccessRequestRemoved(@JniType("std::string") String extensionId) {
+        mObserver.onHostAccessRequestRemoved(extensionId);
+    }
+
+    @CalledByNative
+    private void onHostAccessRequestsCleared() {
+        mObserver.onHostAccessRequestsCleared();
+    }
+
+    @CalledByNative
+    private void onShowHostAccessRequestsInToolbarChanged(
+            @JniType("std::string") String extensionId) {
+        mObserver.onShowHostAccessRequestsInToolbarChanged(extensionId);
+    }
+
     public interface Observer {
         /** Called when an extension icon has been updated on actionIndex. */
         void onActionIconUpdated(int actionIndex);
@@ -157,6 +271,9 @@ public class ExtensionsMenuBridge implements Destroyable {
         /** Called when an extension has been updated on actionIndex. */
         void onActionUpdated(int actionIndex);
 
+        /** Called when the pinned actions in the model are changed. */
+        void onPinnedActionsChanged();
+
         /** Called when the menu data is ready to be consumed. */
         void onReady();
 
@@ -166,6 +283,21 @@ public class ExtensionsMenuBridge implements Destroyable {
          * current view.
          */
         void onModelChanged();
+
+        /** Called when a host access request has been added. */
+        void onHostAccessRequestAdded(String extensionId);
+
+        /** Called when a host access request has been updated. */
+        void onHostAccessRequestUpdated(String extensionId);
+
+        /** Called when a host access request has been removed. */
+        void onHostAccessRequestRemoved(String extensionId);
+
+        /** Called when all host access requests have been cleared. */
+        void onHostAccessRequestsCleared();
+
+        /** Called when the show requests toggle for an extension changed. */
+        void onShowHostAccessRequestsInToolbarChanged(String extensionId);
     }
 
     @NativeMethods
@@ -174,36 +306,88 @@ public class ExtensionsMenuBridge implements Destroyable {
          * Initializes the native ExtensionsMenuDelegateAndroid and returns its pointer.
          *
          * @param bridge The Java bridge object.
-         * @param browserWindowInterfacePtr The pointer to the native BrowserWindowInterface.
+         * @param browserWindow The native BrowserWindowInterface.
          */
-        long init(ExtensionsMenuBridge bridge, long browserWindowInterfacePtr);
+        JniUniquePtr<NativeExtensionsMenuDelegateAndroid> init(
+                ExtensionsMenuBridge bridge,
+                JniPtr<NativeBrowserWindowInterface> browserWindow,
+                JniPtr<NativeExtensionsToolbarAndroid> toolbarAndroid);
 
-        /** Destroys the native ExtensionsMenuDelegateAndroid. */
-        void destroy(long nativeExtensionsMenuDelegateAndroid);
+        /** Executes the extension action. */
+        void executeAction(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self,
+                @JniType("std::string") String extensionId);
 
-        // Returns the icon for an extension's action at actionIndex.
-        @Nullable Bitmap getActionIcon(long nativeExtensionsMenuDelegateAndroid, int actionIndex);
+        /** Returns the icon for an extension's action at actionIndex. */
+        @Nullable Bitmap getActionIcon(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self, int actionIndex);
+
+        /** Returns the extension site permissions state from native. */
+        ExtensionsMenuTypes.ExtensionSitePermissionsState getExtensionSitePermissionsState(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self,
+                @JniType("std::string") String extensionId);
 
         /** Returns the list of menu entries with their states from native. */
         @JniType("std::vector<base::android::ScopedJavaLocalRef<jobject>>")
         List<ExtensionsMenuTypes.MenuEntryState> getMenuEntries(
-                long nativeExtensionsMenuDelegateAndroid);
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self);
 
         /**
          * Returns the menu entry state corresponding to the extension at actionIndex from native.
          */
         ExtensionsMenuTypes.MenuEntryState getMenuEntry(
-                long nativeExtensionsMenuDelegateAndroid, int actionIndex);
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self, int actionIndex);
+
+        /** Returns the optional section to display in the menu. */
+        int getOptionalSection(JniPtr<NativeExtensionsMenuDelegateAndroid> self);
+
+        /** Called when a site access option for an extension is selected in the UI. */
+        void onSiteAccessSelected(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self,
+                @JniType("std::string") String extensionId,
+                @JniType("std::string") String origin,
+                @JniType("extensions::PermissionsManager::UserSiteAccess") int siteAccess);
+
+        /** Called when the site access toggle for an extension is changed in the UI. */
+        void onExtensionToggleSelected(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self,
+                @JniType("std::string") String extensionId,
+                @JniType("std::string") String origin,
+                boolean isOn);
+
+        /** Returns the list of host access requests. */
+        @JniType("std::vector<base::android::ScopedJavaLocalRef<jobject>>")
+        List<ExtensionsMenuTypes.HostAccessRequest> getHostAccessRequests(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self);
+
+        /** Called when a host access request for `extension_id` is allowed. */
+        void onAllowExtensionClicked(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self,
+                @JniType("std::string") String extensionId);
+
+        /** Called when a host access request for `extension_id` is dismissed. */
+        void onDismissExtensionClicked(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self,
+                @JniType("std::string") String extensionId);
+
+        /** Tells the native model to reload the page. */
+        void onReloadPageButtonClicked(JniPtr<NativeExtensionsMenuDelegateAndroid> self);
+
+        /** Called when the show requests toggle for an extension is changed in the UI. */
+        void onShowRequestsTogglePressed(
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self,
+                @JniType("std::string") String extensionId,
+                boolean isOn);
 
         /** Returns whether the native menu model is ready. */
-        boolean isReady(long nativeExtensionsMenuDelegateAndroid);
+        boolean isReady(JniPtr<NativeExtensionsMenuDelegateAndroid> self);
 
         /** Returns the site settings state from native. */
         ExtensionsMenuTypes.SiteSettingsState getSiteSettings(
-                long nativeExtensionsMenuDelegateAndroid);
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self);
 
         /** Called when the site settings toggle is changed in the UI. */
         void onSiteSettingsToggleChanged(
-                long nativeExtensionsMenuDelegateAndroid, boolean isChecked);
+                JniPtr<NativeExtensionsMenuDelegateAndroid> self, boolean isChecked);
     }
 }

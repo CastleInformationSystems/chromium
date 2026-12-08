@@ -3,6 +3,7 @@ include_rules = [
   "+components/password_manager/core/browser/password_form.h",
   "+components/password_manager/core/browser/form_parsing",
   "+components/credential_management",
+  "+components/device_reauth",
   "+components/prefs",
   "+components/user_prefs",
   "+components/webauthn/android",
@@ -14,7 +15,9 @@ include_rules = [
 ]
 
 specific_include_rules = {
-  '.*_[a-z]*test\.cc': [
+  '.*_[a-z]*test\\.cc': [
     "+content/public/test",
+    "+mojo/public/cpp/bindings",
+    "+third_party/blink/public/mojom",
   ],
 }

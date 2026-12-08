@@ -110,16 +110,6 @@ TEST_F(GenAiDefaultSettingsPolicyHandlerTest, FeatureDisabled) {
   EXPECT_TRUE(prefs_.empty());
 }
 
-#if !BUILDFLAG(IS_CHROMEOS)
-TEST_F(GenAiDefaultSettingsPolicyHandlerTest, NotCloud) {
-  policy::PolicyErrorMap errors;
-  SetGenAiDefaultPolicy(base::Value(kDefaultValue), POLICY_SOURCE_PLATFORM);
-  EXPECT_FALSE(handler_->CheckPolicySettings(policies_, &errors));
-  SetGenAiDefaultPolicy(base::Value(kDefaultValue));
-  EXPECT_TRUE(handler_->CheckPolicySettings(policies_, &errors));
-}
-#endif // !BUILDFLAG(IS_CHROMEOS)
-
 TEST_F(GenAiDefaultSettingsPolicyHandlerTest, DefaultControlMessage) {
   SetGenAiDefaultPolicy(base::Value(kDefaultValue));
   policy::PolicyErrorMap errors;
@@ -143,6 +133,15 @@ TEST_F(GenAiDefaultSettingsPolicyHandlerTest, NoDefaultControlWarning) {
                                     policy::PolicyMap::MessageType::kInfo),
             u"This policy is not controlling the default behavior of any other "
             u"policies.");
+}
+
+TEST_F(GenAiDefaultSettingsPolicyHandlerTest,
+       CheckPolicySettingsWithNullErrors) {
+  SetGenAiDefaultPolicy(base::Value(kDefaultValue));
+  EXPECT_TRUE(handler_->CheckPolicySettings(policies_, /*errors=*/nullptr));
+
+  SetGenAiDefaultPolicy(base::Value("invalid"));
+  EXPECT_FALSE(handler_->CheckPolicySettings(policies_, /*errors=*/nullptr));
 }
 
 TEST_F(GenAiDefaultSettingsPolicyHandlerTest, IntToIntMapping_FeatureDisabled) {

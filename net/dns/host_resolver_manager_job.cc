@@ -9,10 +9,13 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <utility>
 #include <variant>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/containers/linked_list.h"
+#include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/safe_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -22,6 +25,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "net/base/address_family.h"
+#include "net/base/ech_mode.h"
 #include "net/base/features.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/base/network_handle.h"
@@ -29,6 +33,7 @@
 #include "net/base/url_util.h"
 #include "net/dns/dns_client.h"
 #include "net/dns/dns_task_results_manager.h"
+#include "net/dns/dns_transaction.h"
 #include "net/dns/host_cache.h"
 #include "net/dns/host_resolver.h"
 #include "net/dns/host_resolver_dns_task.h"
@@ -87,11 +92,24 @@ base::DictValue NetLogJobAttachParams(const NetLogSource& source,
   return dict;
 }
 
+bool IsAttemptModeSecure(DnsTransactionFactory::AttemptMode attempt_mode) {
+  switch (attempt_mode) {
+    case DnsTransactionFactory::AttemptMode::kHttp:
+      return true;
+    case DnsTransactionFactory::AttemptMode::kClassic:
+    case DnsTransactionFactory::AttemptMode::kPlatform:
+      return false;
+  }
+}
+
 }  // namespace
 
 HostResolverManager::JobKey::JobKey(HostResolver::Host host,
+                                    handles::NetworkHandle target_network,
                                     ResolveContext* resolve_context)
-    : host(std::move(host)), resolve_context(resolve_context->GetWeakPtr()) {}
+    : host(std::move(host)),
+      resolve_context(resolve_context->GetWeakPtr()),
+      target_network(target_network) {}
 
 HostResolverManager::JobKey::~JobKey() = default;
 
@@ -100,13 +118,17 @@ HostResolverManager::JobKey& HostResolverManager::JobKey::operator=(
     const JobKey& other) = default;
 
 bool HostResolverManager::JobKey::operator<(const JobKey& other) const {
+  // Use `GetTargetNetwork()` instead of `target_network` to ensure a consistent
+  // view of a JobKey's target network. This makes sure every piece of code has
+  // a consistent view of a JobKey's target network. See the comments in
+  // `GetTargetNetwork()` for more details.
   return std::forward_as_tuple(query_types.ToEnumBitmask(), flags, source,
                                secure_dns_mode, &*resolve_context, host,
-                               network_anonymization_key) <
-         std::forward_as_tuple(other.query_types.ToEnumBitmask(), other.flags,
-                               other.source, other.secure_dns_mode,
-                               &*other.resolve_context, other.host,
-                               other.network_anonymization_key);
+                               network_anonymization_key, GetTargetNetwork()) <
+         std::forward_as_tuple(
+             other.query_types.ToEnumBitmask(), other.flags, other.source,
+             other.secure_dns_mode, &*other.resolve_context, other.host,
+             other.network_anonymization_key, other.GetTargetNetwork());
 }
 
 bool HostResolverManager::JobKey::operator==(const JobKey& other) const {
@@ -133,14 +155,102 @@ HostCache::Key HostResolverManager::JobKey::ToCacheKey(bool secure) const {
     host_for_cache = std::string(host.GetHostnameWithoutBrackets());
   }
   HostCache::Key key(std::move(host_for_cache), query_type_for_key, flags,
-                     source, network_anonymization_key);
+                     source, network_anonymization_key, GetTargetNetwork());
   key.secure = secure;
   return key;
 }
 
 handles::NetworkHandle HostResolverManager::JobKey::GetTargetNetwork() const {
-  return resolve_context ? resolve_context->GetTargetNetwork()
-                         : handles::kInvalidNetworkHandle;
+  // Multi-network support for Cronet and CCT was originally implemented by
+  // creating multiple URLRequestContexts/ResolveContexts. Until this historical
+  // artifact is removed, we need to maintain this compat layer between:
+  // 1) The old way of doing multi-networking, piggybacking on ResolveContext
+  // 2) The new way of doing multi-networking, using the target_network field
+  //    in the JobKey.
+  // TODO(crbug.com/495684670): Clean this up once multi-network Cronet and CCT
+  // no longer depend on network-bound URLRequestContexts.
+
+  // If there is a ResolveContext, and it has a target network, we are in the
+  // "old way of doing multi-networking" scenario. In this case, there should
+  // never be a non-default target_network set in the JobKey.
+  if (resolve_context &&
+      resolve_context->GetTargetNetwork() != handles::kInvalidNetworkHandle) {
+    CHECK_EQ(target_network, handles::kInvalidNetworkHandle);
+    return resolve_context->GetTargetNetwork();
+  }
+
+  // Otherwise, we are in the "new way of doing multi-networking" scenario. We
+  // can just rely on the target_network field in the JobKey.
+  return target_network;
+}
+
+EchMode HostResolverManager::JobKey::GetEchMode() const {
+  if (!resolve_context) {
+    return EchMode::kOpportunistic;
+  }
+  return resolve_context->GetEchMode(host.GetHostnameWithoutBrackets());
+}
+
+// static
+std::string_view HostResolverManager::Job::KeptAliveResultToString(
+    KeptAliveResult result) {
+  switch (result) {
+    case KeptAliveResult::kCached:
+      return "Cached";
+    case KeptAliveResult::kFailed:
+      return "Failed";
+    case KeptAliveResult::kCapExpired:
+      return "CapExpired";
+    case KeptAliveResult::kAborted:
+      return "Aborted";
+    case KeptAliveResult::kRequestRejoined:
+      return "RequestRejoined";
+  }
+}
+
+// static
+// WARNING: This method assumes the current task ordering configured by
+// HostResolverManager::ResolveLocally() and
+// HostResolverManager::CreateTaskSequence(). If you modify the task ordering
+// in those methods, update this method accordingly.
+std::optional<HostResolverManager::Job::ResolveFallbackPath>
+HostResolverManager::Job::CalculateResolvePath(TaskType task_type,
+                                               bool secure_dns_failed,
+                                               bool classic_dns_failed,
+                                               bool platform_dns_failed) {
+  switch (task_type) {
+    case TaskType::SECURE_DNS:
+      return ResolveFallbackPath::kSecureSuccess;
+    case TaskType::DNS:
+      return secure_dns_failed
+                 ? ResolveFallbackPath::kSecureFallbackToClassicSuccess
+                 : ResolveFallbackPath::kClassicSuccess;
+    case TaskType::DNS_PLATFORM:
+      return secure_dns_failed
+                 ? ResolveFallbackPath::kSecureFallbackToPlatformSuccess
+                 : ResolveFallbackPath::kPlatformSuccess;
+    case TaskType::SYSTEM:
+      if (secure_dns_failed) {
+        if (classic_dns_failed) {
+          return ResolveFallbackPath::
+              kSecureFallbackToClassicFallbackToSystemSuccess;
+        }
+        if (platform_dns_failed) {
+          return ResolveFallbackPath::
+              kSecureFallbackToPlatformFallbackToSystemSuccess;
+        }
+        return ResolveFallbackPath::kSecureFallbackToSystemSuccess;
+      }
+      if (classic_dns_failed) {
+        return ResolveFallbackPath::kClassicFallbackToSystemSuccess;
+      }
+      if (platform_dns_failed) {
+        return ResolveFallbackPath::kPlatformFallbackToSystemSuccess;
+      }
+      return ResolveFallbackPath::kSystemSuccess;
+    default:
+      return std::nullopt;
+  }
 }
 
 HostResolverManager::Job::Job(
@@ -159,6 +269,7 @@ HostResolverManager::Job::Job(
       host_cache_(host_cache),
       tasks_(tasks),
       priority_tracker_(priority),
+      keep_alive_for_cache_timer_(tick_clock),
       tick_clock_(tick_clock),
       https_svcb_options_(https_svcb_options),
       net_log_(
@@ -172,6 +283,9 @@ HostResolverManager::Job::Job(
 }
 
 HostResolverManager::Job::~Job() {
+  if (is_kept_alive_for_cache()) {
+    FinishKeepAliveForCache(KeptAliveResult::kAborted);
+  }
   bool was_queued = is_queued();
   bool was_running = is_running();
   // Clean up now for nice NetLog.
@@ -200,6 +314,18 @@ HostResolverManager::Job::~Job() {
         service_endpoint_requests_.head()->value();
     request->RemoveFromList();
     request->OnJobCancelled();
+  }
+}
+
+HostResolverManager::TaskType HostResolverManager::Job::AttemptModeToTaskType(
+    DnsTransactionFactory::AttemptMode attempt_mode) {
+  switch (attempt_mode) {
+    case DnsTransactionFactory::AttemptMode::kHttp:
+      return HostResolverManager::TaskType::SECURE_DNS;
+    case DnsTransactionFactory::AttemptMode::kClassic:
+      return HostResolverManager::TaskType::DNS;
+    case DnsTransactionFactory::AttemptMode::kPlatform:
+      return HostResolverManager::TaskType::DNS_PLATFORM;
   }
 }
 
@@ -260,6 +386,9 @@ void HostResolverManager::Job::CancelRequest(RequestImpl* request) {
   if (num_active_requests() > 0) {
     UpdatePriority();
     request->RemoveFromList();
+  } else if (ShouldKeepAliveForCache()) {
+    request->RemoveFromList();
+    StartKeepAliveForCache();
   } else {
     // If we were called from a Request's callback within CompleteRequests,
     // that Request could not have been cancelled, so num_active_requests()
@@ -273,6 +402,9 @@ void HostResolverManager::Job::AddServiceEndpointRequest(
     ServiceEndpointRequestImpl* request) {
   CHECK_EQ(host_cache_, request->host_cache());
 
+  // Checked before AddRequestCommon(), which stops keeping `this` alive.
+  const bool rejoined_kept_alive_job = is_kept_alive_for_cache();
+
   request->AssignJob(weak_ptr_factory_.GetSafeRef());
 
   AddRequestCommon(request->priority(), request->net_log(),
@@ -281,6 +413,22 @@ void HostResolverManager::Job::AddServiceEndpointRequest(
   service_endpoint_requests_.Append(request);
 
   UpdatePriority();
+
+  // A kept-alive Job has already received intermediate results and usually
+  // won't receive more until its DnsTask completes. Notify the new request of
+  // the current endpoints so that it doesn't need to wait for the remaining
+  // transactions. Post a task because notifying the delegate may delete the
+  // request.
+  // TODO(crbug.com/583538158): Also notify requests joining a regular Job
+  // that already has intermediate endpoints, once stale results are handled
+  // consistently.
+  if (rejoined_kept_alive_job && dns_task_results_manager_ &&
+      !dns_task_results_manager_->GetCurrentEndpoints().empty()) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ServiceEndpointRequestImpl::OnServiceEndpointsChanged,
+                       request->GetWeakPtr()));
+  }
 }
 
 void HostResolverManager::Job::CancelServiceEndpointRequest(
@@ -291,6 +439,9 @@ void HostResolverManager::Job::CancelServiceEndpointRequest(
   if (num_active_requests() > 0) {
     UpdatePriority();
     request->RemoveFromList();
+  } else if (ShouldKeepAliveForCache()) {
+    request->RemoveFromList();
+    StartKeepAliveForCache();
   } else {
     // See comments in CancelRequest().
     CompleteRequestsWithError(ERR_DNS_REQUEST_CANCELLED,
@@ -323,16 +474,39 @@ void HostResolverManager::Job::AbortInsecureDnsTask(int error,
   bool has_system_fallback = std::ranges::contains(tasks_, TaskType::SYSTEM);
   if (has_system_fallback) {
     for (auto it = tasks_.begin(); it != tasks_.end();) {
-      if (*it == TaskType::DNS) {
-        it = tasks_.erase(it);
-      } else {
-        ++it;
+      switch (*it) {
+        case TaskType::DNS:
+        case TaskType::DNS_PLATFORM:
+          it = tasks_.erase(it);
+          break;
+        case TaskType::CACHE_LOOKUP:
+        case TaskType::CONFIG_PRESET:
+        case TaskType::HOSTS:
+        case TaskType::INSECURE_CACHE_LOOKUP:
+        case TaskType::MDNS:
+        case TaskType::NAT64:
+        case TaskType::SECURE_CACHE_LOOKUP:
+        case TaskType::SECURE_DNS:
+        case TaskType::SYSTEM:
+          ++it;
+          break;
       }
     }
   }
 
   if (dns_task_ && !dns_task_->secure()) {
-    if (has_system_fallback) {
+    if (is_kept_alive_for_cache()) {
+      // No request is waiting for this Job, so don't fall back to other tasks.
+      // A Job with requests would fall back to the system task if available,
+      // so complete as cancelled in that case so that this isn't recorded as a
+      // resolution failure.
+      if (has_system_fallback || !fallback_only) {
+        FinishKeepAliveForCache(KeptAliveResult::kAborted);
+        CompleteRequestsWithError(
+            has_system_fallback ? ERR_DNS_REQUEST_CANCELLED : error,
+            /*successful_task_type=*/std::nullopt);
+      }
+    } else if (has_system_fallback) {
       KillDnsTask();
       dns_task_error_ = OK;
       RunNextTask();
@@ -362,6 +536,13 @@ void HostResolverManager::Job::OnEvicted() {
 }
 
 bool HostResolverManager::Job::ServeFromHosts() {
+  // A kept-alive Job has no requests to serve, and HOSTS results are served by
+  // ResolveLocally() rather than from the HostCache, so leave it waiting for
+  // its DnsTask. Jobs bound to a target network aren't aborted on DNS config
+  // changes, so this can be reached from TryServingAllJobsFromHosts().
+  if (is_kept_alive_for_cache()) {
+    return false;
+  }
   DCHECK_GT(num_active_requests(), 0u);
   std::set<std::unique_ptr<HostResolverInternalResult>> results =
       resolver_->ServeFromHosts(
@@ -409,23 +590,39 @@ void HostResolverManager::Job::RunNextTask() {
     for (size_t i = 0; i < completion_results_.size() - 1; ++i) {
       const auto& result = completion_results_[i];
       DCHECK_NE(OK, result.entry.error());
-      MaybeCacheResult(result.entry, result.ttl, result.secure);
+      MaybeCacheResult(result.entry, result.ttl,
+                       IsAttemptModeSecure(result.attempt_mode));
     }
     const auto& last_result = completion_results_.back();
     DCHECK_NE(OK, last_result.entry.error());
     CompleteRequests(last_result.entry, last_result.ttl, true /* allow_cache */,
-                     last_result.secure,
-                     last_result.secure ? TaskType::SECURE_DNS : TaskType::DNS);
+                     IsAttemptModeSecure(last_result.attempt_mode),
+                     AttemptModeToTaskType(last_result.attempt_mode));
     return;
   }
 
   TaskType next_task = tasks_.front();
 
-  // Schedule insecure DnsTasks and HostResolverSystemTasks with the
-  // dispatcher.
-  if (!dispatched_ &&
-      (next_task == TaskType::DNS || next_task == TaskType::SYSTEM ||
-       next_task == TaskType::MDNS)) {
+  bool do_dispatch = false;
+  switch (next_task) {
+    // Schedule insecure DnsTasks and HostResolverSystemTasks with the
+    // dispatcher.
+    case TaskType::DNS:
+    case TaskType::DNS_PLATFORM:
+    case TaskType::SYSTEM:
+    case TaskType::MDNS:
+      do_dispatch = true;
+      break;
+    case TaskType::CACHE_LOOKUP:
+    case TaskType::CONFIG_PRESET:
+    case TaskType::HOSTS:
+    case TaskType::INSECURE_CACHE_LOOKUP:
+    case TaskType::NAT64:
+    case TaskType::SECURE_CACHE_LOOKUP:
+    case TaskType::SECURE_DNS:
+      break;
+  }
+  if (!dispatched_ && do_dispatch) {
     dispatched_ = true;
     job_running_ = false;
     Schedule(false);
@@ -453,10 +650,13 @@ void HostResolverManager::Job::RunNextTask() {
       StartSystemTask();
       break;
     case TaskType::DNS:
-      StartDnsTask(false /* secure */);
+      StartDnsTask(DnsTransactionFactory::AttemptMode::kClassic);
+      break;
+    case TaskType::DNS_PLATFORM:
+      StartDnsTask(DnsTransactionFactory::AttemptMode::kPlatform);
       break;
     case TaskType::SECURE_DNS:
-      StartDnsTask(true /* secure */);
+      StartDnsTask(DnsTransactionFactory::AttemptMode::kHttp);
       break;
     case TaskType::MDNS:
       StartMdnsTask();
@@ -535,6 +735,7 @@ void HostResolverManager::Job::KillDnsTask() {
     }
     dns_task_.reset();
   }
+  dns_task_received_results_ = false;
   dns_task_results_manager_.reset();
 }
 
@@ -560,6 +761,9 @@ void HostResolverManager::Job::AddRequestCommon(
     RequestPriority request_priority,
     const NetLogWithSource& request_net_log,
     bool is_speculative) {
+  if (is_kept_alive_for_cache()) {
+    FinishKeepAliveForCache(KeptAliveResult::kRequestRejoined);
+  }
   priority_tracker_.Add(request_priority);
   request_net_log.AddEventReferencingSource(
       NetLogEventType::HOST_RESOLVER_MANAGER_JOB_ATTACH, net_log_.source());
@@ -583,9 +787,96 @@ void HostResolverManager::Job::CancelRequestCommon(
 }
 
 void HostResolverManager::Job::UpdatePriority() {
-  if (is_queued()) {
-    handle_ = resolver_->dispatcher_->ChangePriority(handle_, priority());
+  if (!is_queued()) {
+    return;
   }
+  // ChangePriority() may start `this`, and Start() may re-queue it via
+  // Schedule(), setting `handle_`. ChangePriority() then returns a null handle,
+  // which must not overwrite it (same as Schedule()). Otherwise the untracked
+  // queue entry could be started after `this` is destroyed.
+  PrioritizedDispatcher::Handle old_handle = std::exchange(handle_, {});
+  PrioritizedDispatcher::Handle new_handle =
+      resolver_->dispatcher_->ChangePriority(old_handle, priority());
+  if (!new_handle.is_null()) {
+    // The job was not started, so nothing could have re-queued it.
+    CHECK(handle_.is_null());
+    handle_ = new_handle;
+  }
+}
+
+bool HostResolverManager::Job::ShouldKeepAliveForCache() const {
+  // Check the features last, so that their field trials are activated only
+  // for Jobs that would actually be kept alive.
+  //
+  // The Job must stay in `jobs_` so that it is owned and new requests can
+  // join it. Without a HostCache there is nothing to keep it alive for.
+  if (!self_iterator_.has_value() || !is_running() || is_queued() ||
+      !dns_task_ || !host_cache_) {
+    return false;
+  }
+  // Only keep waiting for already-started transactions. Never start new
+  // transactions without requests.
+  //
+  // Any transaction that received a response counts, even one without
+  // addresses (e.g. an HTTPS NODATA response while A and AAAA are in flight):
+  // it shows that the server is responsive, so the remaining responses are
+  // likely to arrive soon. Transactions that failed without a response (e.g.
+  // a synthesized empty HTTPS response after a socket error) don't count. The
+  // keep-alive is bounded by the hard cap either way.
+  if (!dns_task_received_results_ ||
+      dns_task_->num_additional_transactions_needed() > 0) {
+    return false;
+  }
+
+  const bool enabled =
+      base::FeatureList::IsEnabled(
+          features::kKeepHostResolverJobAliveForCache) ||
+      (base::FeatureList::IsEnabled(features::kAsyncDnsQuicJob) &&
+       features::kAsyncDnsQuicJobKeepHostResolverJobAliveForCache.Get());
+  return enabled &&
+         features::kKeepHostResolverJobAliveForCacheTimeout.Get().is_positive();
+}
+
+void HostResolverManager::Job::StartKeepAliveForCache() {
+  CHECK(!is_kept_alive_for_cache());
+  CHECK_EQ(num_active_requests(), 0u);
+  kept_alive_start_time_ = tick_clock_->NowTicks();
+  net_log_.BeginEvent(
+      NetLogEventType::HOST_RESOLVER_MANAGER_JOB_KEPT_ALIVE_FOR_CACHE);
+  // Unretained is safe because `this` owns the timer.
+  keep_alive_for_cache_timer_.Start(
+      FROM_HERE, features::kKeepHostResolverJobAliveForCacheTimeout.Get(),
+      base::BindOnce(&Job::OnKeepAliveForCacheTimeout, base::Unretained(this)));
+}
+
+void HostResolverManager::Job::OnKeepAliveForCacheTimeout() {
+  FinishKeepAliveForCache(KeptAliveResult::kCapExpired);
+  // This destroys `this`.
+  CompleteRequestsWithError(ERR_DNS_REQUEST_CANCELLED,
+                            /*successful_task_type=*/std::nullopt);
+}
+
+void HostResolverManager::Job::FinishKeepAliveForCache(KeptAliveResult result) {
+  CHECK(is_kept_alive_for_cache());
+  const base::TimeDelta duration =
+      tick_clock_->NowTicks() - *kept_alive_start_time_;
+  kept_alive_start_time_.reset();
+  keep_alive_for_cache_timer_.Stop();
+
+  net_log_.EndEvent(
+      NetLogEventType::HOST_RESOLVER_MANAGER_JOB_KEPT_ALIVE_FOR_CACHE, [&] {
+        return base::DictValue().Set("result", KeptAliveResultToString(result));
+      });
+
+  base::UmaHistogramEnumeration(
+      "Net.DNS.Job.KeptAliveAfterLastRequestCancelled.Result", result);
+  // Use finer buckets than UmaHistogramTimes() so that responses to classic
+  // DNS retransmissions (sent after ~1s by default) can be told apart from
+  // other durations.
+  base::UmaHistogramCustomTimes(
+      base::StrCat({"Net.DNS.Job.KeptAliveAfterLastRequestCancelled.Duration.",
+                    KeptAliveResultToString(result)}),
+      duration, base::Milliseconds(1), base::Seconds(5), 100);
 }
 
 void HostResolverManager::Job::Start() {
@@ -620,13 +911,14 @@ void HostResolverManager::Job::StartSystemTask() {
   std::optional<HostResolverSystemTask::CacheParams> cache_params;
   if (key_.resolve_context->host_resolver_cache()) {
     cache_params.emplace(*key_.resolve_context->host_resolver_cache(),
-                         key_.network_anonymization_key);
+                         key_.network_anonymization_key,
+                         key_.GetTargetNetwork());
   }
 
   system_task_ = HostResolverSystemTask::Create(
       std::string(key_.host.GetHostnameWithoutBrackets()),
       HostResolver::DnsQueryTypeSetToAddressFamily(key_.query_types),
-      key_.flags, resolver_->host_resolver_system_params_, net_log_,
+      key_.flags, priority(), resolver_->host_resolver_system_params_, net_log_,
       key_.GetTargetNetwork(), std::move(cache_params));
 
   // Start() could be called from within Resolve(), hence it must NOT directly
@@ -666,8 +958,7 @@ void HostResolverManager::Job::OnSystemTaskComplete(
     ttl = base::Seconds(kCacheEntryTTLSeconds);
   }
 
-  auto aliases = std::set<std::string>(addr_list.dns_aliases().begin(),
-                                       addr_list.dns_aliases().end());
+  auto aliases = base::flat_set<std::string>(addr_list.dns_aliases());
 
   // Source unknown because the system resolver could have gotten it from a
   // hosts file, its own cache, a DNS lookup or somewhere else.
@@ -677,7 +968,7 @@ void HostResolverManager::Job::OnSystemTaskComplete(
           net_error,
           net_error == OK ? addr_list.endpoints() : std::vector<IPEndPoint>(),
           std::move(aliases), HostCache::Entry::SOURCE_UNKNOWN),
-      ttl, /*allow_cache=*/true, /*secure=*/false, TaskType::SYSTEM);
+      ttl, /*allow_cache=*/true, /*secure=*/false, TaskType::SYSTEM, duration);
 }
 
 void HostResolverManager::Job::InsecureCacheLookup() {
@@ -699,7 +990,9 @@ void HostResolverManager::Job::InsecureCacheLookup() {
   }
 }
 
-void HostResolverManager::Job::StartDnsTask(bool secure) {
+void HostResolverManager::Job::StartDnsTask(
+    DnsTransactionFactory::AttemptMode attempt_mode) {
+  const bool secure = IsAttemptModeSecure(attempt_mode);
   DCHECK_EQ(secure, !dispatched_);
   DCHECK_EQ(dispatched_ ? 1 : 0, num_occupied_job_slots_);
   DCHECK(!resolver_->ShouldForceSystemResolverDueToTestOverride());
@@ -708,11 +1001,18 @@ void HostResolverManager::Job::StartDnsTask(bool secure) {
   // running it, as a "started" job needs a task to be properly cleaned up.
   dns_task_ = std::make_unique<HostResolverDnsTask>(
       resolver_->dns_client_.get(), key_.host, key_.network_anonymization_key,
-      key_.query_types, &*key_.resolve_context, secure, key_.secure_dns_mode,
-      this, net_log_, tick_clock_, !tasks_.empty() /* fallback_available */,
+      key_.query_types, &*key_.resolve_context, attempt_mode,
+      key_.secure_dns_mode, key_.GetTargetNetwork(), this, net_log_,
+      tick_clock_, !tasks_.empty() /* fallback_available */,
       https_svcb_options_);
   dns_task_executed_ = true;
-  if (resolver_->IsHappyEyeballsV3Enabled()) {
+  dns_task_received_results_ = false;
+  if (secure) {
+    secure_dns_attempted_ = true;
+  }
+  if (base::FeatureList::IsEnabled(features::kEnableIntermediateDnsResults) ||
+      base::FeatureList::IsEnabled(features::kAsyncDnsQuicJob) ||
+      resolver_->IsHappyEyeballsV3Enabled()) {
     dns_task_results_manager_ = std::make_unique<DnsTaskResultsManager>(
         this, key_.host, key_.query_types, net_log_);
   }
@@ -743,15 +1043,34 @@ void HostResolverManager::Job::OnDnsTaskFailure(
     base::TimeDelta duration,
     bool allow_fallback,
     const HostCache::Entry& failure_results,
-    bool secure) {
+    DnsTransactionFactory::AttemptMode attempt_mode) {
   DCHECK_NE(OK, failure_results.error());
 
-  base::UmaHistogramLongTimes100(
-      base::StrCat(
-          {"Net.DNS.DnsTask.", secure ? "Secure" : "Insecure", ".FailureTime"}),
-      duration);
+  // A kept-alive Job would have been cancelled without the keep-alive feature,
+  // killing its DnsTask. Don't record its timing, so that the slow tail isn't
+  // folded into these histograms. See also CompleteRequests().
+  if (!is_kept_alive_for_cache()) {
+    base::UmaHistogramLongTimes100(
+        base::StrCat({"Net.DNS.DnsTask.",
+                      IsAttemptModeSecure(attempt_mode) ? "Secure" : "Insecure",
+                      ".FailureTime"}),
+        duration);
+  }
 
   if (!dns_task) {
+    return;
+  }
+
+  // A Job kept alive without requests only waits for the current DnsTask, so
+  // don't start the remaining tasks. Don't cache the failure either: a Job with
+  // requests would cache it only after the remaining tasks also failed, and
+  // caching it could, e.g., make later requests in automatic mode skip insecure
+  // DNS or replace a positive entry with a negative one.
+  if (is_kept_alive_for_cache()) {
+    FinishKeepAliveForCache(KeptAliveResult::kFailed);
+    // This destroys `this`.
+    CompleteRequestsWithError(ERR_DNS_REQUEST_CANCELLED,
+                              /*successful_task_type=*/std::nullopt);
     return;
   }
 
@@ -762,7 +1081,7 @@ void HostResolverManager::Job::OnDnsTaskFailure(
   // to use during request completion.
   base::TimeDelta ttl =
       failure_results.has_ttl() ? failure_results.ttl() : base::Seconds(0);
-  completion_results_.emplace_back(failure_results, ttl, secure);
+  completion_results_.emplace_back(failure_results, ttl, attempt_mode);
 
   dns_task_error_ = failure_results.error();
   KillDnsTask();
@@ -778,8 +1097,12 @@ void HostResolverManager::Job::OnDnsTaskComplete(
     base::TimeTicks start_time,
     bool allow_fallback,
     HostResolverDnsTask::Results results,
-    bool secure) {
+    DnsTransactionFactory::AttemptMode attempt_mode) {
   DCHECK(dns_task_);
+
+  if (dns_task_results_manager_) {
+    dns_task_results_manager_->ProcessDnsTaskComplete(results);
+  }
 
   HostCache::Entry legacy_results(results, base::Time::Now(),
                                   tick_clock_->NowTicks(),
@@ -797,19 +1120,23 @@ void HostResolverManager::Job::OnDnsTaskComplete(
   base::TimeDelta duration = tick_clock_->NowTicks() - start_time;
   if (legacy_results.error() != OK) {
     OnDnsTaskFailure(dns_task_->AsWeakPtr(), duration, allow_fallback,
-                     legacy_results, secure);
+                     legacy_results, attempt_mode);
     return;
   }
 
   dns_task_https_disabled_ = dns_task_->https_disabled();
 
-  base::UmaHistogramLongTimes100(
-      base::StrCat(
-          {"Net.DNS.DnsTask.", secure ? "Secure" : "Insecure", ".SuccessTime"}),
-      duration);
+  const bool secure = IsAttemptModeSecure(attempt_mode);
+  // See OnDnsTaskFailure() for why kept-alive Jobs are excluded.
+  if (!is_kept_alive_for_cache()) {
+    base::UmaHistogramLongTimes100(
+        base::StrCat({"Net.DNS.DnsTask.", secure ? "Secure" : "Insecure",
+                      ".SuccessTime"}),
+        duration);
 
-  base::UmaHistogramLongTimes100("Net.DNS.JobQueueTime.Success",
-                                 total_transaction_time_queued_);
+    base::UmaHistogramLongTimes100("Net.DNS.JobQueueTime.Success",
+                                   total_transaction_time_queued_);
+  }
 
   // Reset the insecure DNS failure counter if an insecure DnsTask completed
   // successfully.
@@ -822,17 +1149,23 @@ void HostResolverManager::Job::OnDnsTaskComplete(
 
   if (ContainsIcannNameCollisionIp(legacy_results.ip_endpoints())) {
     CompleteRequestsWithError(ERR_ICANN_NAME_COLLISION,
-                              secure ? TaskType::SECURE_DNS : TaskType::DNS);
+                              AttemptModeToTaskType(attempt_mode));
     return;
   }
 
   CompleteRequests(legacy_results, bounded_ttl, true /* allow_cache */, secure,
-                   secure ? TaskType::SECURE_DNS : TaskType::DNS);
+                   AttemptModeToTaskType(attempt_mode), duration,
+                   dns_task_->GetDohResolutionDetails());
 }
 
 void HostResolverManager::Job::OnIntermediateTransactionsComplete(
     std::optional<HostResolverDnsTask::SingleTransactionResults>
         single_transaction_results) {
+  if (single_transaction_results.has_value() &&
+      single_transaction_results->received_response) {
+    dns_task_received_results_ = true;
+  }
+
   if (dispatched_) {
     DCHECK_GE(num_occupied_job_slots_,
               dns_task_->num_transactions_in_progress());
@@ -870,8 +1203,23 @@ void HostResolverManager::Job::OnIntermediateTransactionsComplete(
   }
 }
 
-bool HostResolverManager::Job::IsHappyEyeballsV3Enabled() const {
-  return resolver_->IsHappyEyeballsV3Enabled();
+bool HostResolverManager::Job::ShouldSortTransactionsIndividually() const {
+  if (!dns_task_results_manager_) {
+    return false;
+  }
+  if (resolver_->IsHappyEyeballsV3Enabled()) {
+    return true;
+  }
+  if (base::FeatureList::IsEnabled(features::kEnableIntermediateDnsResults) &&
+      !features::kEnableIntermediateDnsResultsSortTransactionsIndividually
+           .Get()) {
+    return false;
+  }
+  if (base::FeatureList::IsEnabled(features::kAsyncDnsQuicJob) &&
+      !features::kAsyncDnsQuicJobSortTransactionsIndividually.Get()) {
+    return false;
+  }
+  return true;
 }
 
 void HostResolverManager::Job::AddTransactionTimeQueued(
@@ -902,11 +1250,12 @@ void HostResolverManager::Job::StartMdnsTask() {
   int rv = resolver_->GetOrCreateMdnsClient(&client);
   mdns_task_ = std::make_unique<HostResolverMdnsTask>(
       client, std::string(key_.host.GetHostnameWithoutBrackets()),
-      key_.query_types);
+      key_.query_types, priority());
 
   if (rv == OK) {
-    mdns_task_->Start(
-        base::BindOnce(&Job::OnMdnsTaskComplete, base::Unretained(this)));
+    mdns_task_->Start(base::BindOnce(&Job::OnMdnsTaskComplete,
+                                     base::Unretained(this),
+                                     tick_clock_->NowTicks()));
   } else {
     // Could not create an mDNS client. Since we cannot complete synchronously
     // from here, post a failure without starting the task.
@@ -916,7 +1265,7 @@ void HostResolverManager::Job::StartMdnsTask() {
   }
 }
 
-void HostResolverManager::Job::OnMdnsTaskComplete() {
+void HostResolverManager::Job::OnMdnsTaskComplete(base::TimeTicks start_time) {
   DCHECK(mdns_task_);
   // TODO(crbug.com/40577881): Consider adding MDNS-specific logging.
 
@@ -930,10 +1279,12 @@ void HostResolverManager::Job::OnMdnsTaskComplete() {
     CompleteRequestsWithError(ERR_ICANN_NAME_COLLISION, TaskType::MDNS);
     return;
   }
+
   // MDNS uses a separate cache, so skip saving result to cache.
   // TODO(crbug.com/40611558): Consider merging caches.
   CompleteRequestsWithoutCache(legacy_results, /*stale_info=*/std::nullopt,
-                               TaskType::MDNS);
+                               TaskType::MDNS,
+                               tick_clock_->NowTicks() - start_time);
 }
 
 void HostResolverManager::Job::OnMdnsImmediateFailure(int rv) {
@@ -947,12 +1298,15 @@ void HostResolverManager::Job::StartNat64Task() {
   DCHECK(!nat64_task_);
   nat64_task_ = std::make_unique<HostResolverNat64Task>(
       key_.host.GetHostnameWithoutBrackets(), key_.network_anonymization_key,
-      net_log_, &*key_.resolve_context, resolver_);
+      key_.GetTargetNetwork(), net_log_, &*key_.resolve_context, resolver_,
+      priority());
   nat64_task_->Start(base::BindOnce(&Job::OnNat64TaskComplete,
-                                    weak_ptr_factory_.GetWeakPtr()));
+                                    weak_ptr_factory_.GetWeakPtr(),
+                                    tick_clock_->NowTicks()));
 }
 
 void HostResolverManager::Job::OnNat64TaskComplete(
+    base::TimeTicks start_time,
     std::unique_ptr<HostResolverInternalResult> result) {
   CHECK(nat64_task_);
   CHECK(result);
@@ -964,7 +1318,8 @@ void HostResolverManager::Job::OnNat64TaskComplete(
                                   HostCache::Entry::SOURCE_UNKNOWN);
 
   CompleteRequestsWithoutCache(legacy_results, /*stale_info=*/std::nullopt,
-                               TaskType::NAT64);
+                               TaskType::NAT64,
+                               tick_clock_->NowTicks() - start_time);
 }
 
 void HostResolverManager::Job::RecordJobHistograms(
@@ -1016,6 +1371,34 @@ void HostResolverManager::Job::RecordJobHistograms(
       base::UmaHistogramSparse("Net.DNS.ResolveError.Slow", std::abs(error));
     }
   }
+
+  // Record the complete fallback path taken to achieve a successful
+  // resolution.
+  if (category == RESOLVE_SUCCESS && task_type.has_value()) {
+    bool secure_dns_failed = false;
+    bool classic_dns_failed = false;
+    bool platform_dns_failed = false;
+
+    for (const auto& result : completion_results_) {
+      if (IsAttemptModeSecure(result.attempt_mode)) {
+        secure_dns_failed = true;
+      } else if (result.attempt_mode ==
+                 DnsTransactionFactory::AttemptMode::kClassic) {
+        classic_dns_failed = true;
+      } else if (result.attempt_mode ==
+                 DnsTransactionFactory::AttemptMode::kPlatform) {
+        platform_dns_failed = true;
+      }
+    }
+
+    std::optional<ResolveFallbackPath> path =
+        CalculateResolvePath(task_type.value(), secure_dns_failed,
+                             classic_dns_failed, platform_dns_failed);
+    if (path.has_value()) {
+      base::UmaHistogramEnumeration("Net.DNS.ResolveFallbackPath",
+                                    path.value());
+    }
+  }
 }
 
 void HostResolverManager::Job::RecordJobHttpsHistograms() {
@@ -1034,7 +1417,8 @@ void HostResolverManager::Job::RecordJobHttpsHistograms() {
       if (!resolver_->dns_client_) {
         return HttpsNotAttemptedReason::kNoDnsClient;
       }
-      if (resolver_->dns_client_->FallbackFromInsecureTransactionPreferred()) {
+      if (resolver_->dns_client_->FallbackFromInsecureTransactionPreferred(
+              key_.GetEchMode())) {
         return HttpsNotAttemptedReason::
             kFallbackFromInsecureTransactionPreferred;
       }
@@ -1067,8 +1451,69 @@ void HostResolverManager::Job::CompleteRequests(
     base::TimeDelta ttl,
     bool allow_cache,
     bool secure,
-    std::optional<TaskType> task_type) {
+    std::optional<TaskType> task_type,
+    std::optional<base::TimeDelta> task_completion_delay,
+    std::optional<DohResolutionDetails> doh_details) {
   CHECK(resolver_.get());
+
+  // A kept-alive Job has no requests, so it would have been cancelled without
+  // this feature. Don't record job-level histograms for it, so that it doesn't
+  // shift them (e.g. from cancelled to completed in Net.DNS.ResolveCategory)
+  // compared to when the feature is disabled. Its outcome is recorded by
+  // FinishKeepAliveForCache() instead.
+  const bool was_kept_alive_for_cache = is_kept_alive_for_cache();
+  if (was_kept_alive_for_cache) {
+    KeptAliveResult kept_alive_result;
+    const bool completed_by_dns_task = task_type == TaskType::DNS ||
+                                       task_type == TaskType::SECURE_DNS ||
+                                       task_type == TaskType::DNS_PLATFORM;
+    if (!results.did_complete() || !completed_by_dns_task) {
+      // E.g. the Job was aborted. Kept-alive Jobs are only completed by their
+      // DnsTask otherwise, so `!completed_by_dns_task` is just defensive.
+      kept_alive_result = KeptAliveResult::kAborted;
+    } else if (results.error() == OK) {
+      kept_alive_result = KeptAliveResult::kCached;
+    } else {
+      kept_alive_result = KeptAliveResult::kFailed;
+    }
+    FinishKeepAliveForCache(kept_alive_result);
+  }
+
+  ResolutionDetails resolution_details;
+  constexpr auto to_resolution_source = [](TaskType type) {
+    switch (type) {
+      case TaskType::SECURE_DNS:
+        return ResolutionSource::kSecure;
+      case TaskType::DNS:
+        return ResolutionSource::kInsecure;
+      case TaskType::SYSTEM:
+        return ResolutionSource::kSystem;
+      case TaskType::DNS_PLATFORM:
+        return ResolutionSource::kPlatform;
+      case TaskType::MDNS:
+        return ResolutionSource::kMdns;
+      case TaskType::NAT64:
+        return ResolutionSource::kNat64;
+      case TaskType::INSECURE_CACHE_LOOKUP:
+        return ResolutionSource::kCache;
+      case TaskType::SECURE_CACHE_LOOKUP:
+      case TaskType::CACHE_LOOKUP:
+      case TaskType::CONFIG_PRESET:
+      case TaskType::HOSTS:
+        // These task types should have been handled synchronously in
+        // ResolveLocally() prior to Job creation.
+        NOTREACHED() << "type=" << static_cast<int>(type);
+    }
+  };
+
+  if (task_type) {
+    resolution_details.source = to_resolution_source(*task_type);
+  }
+  if (results.error() == OK) {
+    resolution_details.task_completion_delay = task_completion_delay;
+  }
+  resolution_details.secure_dns_attempted = secure_dns_attempted_;
+  resolution_details.doh_details = std::move(doh_details);
 
   // This job must be removed from resolver's |jobs_| now to make room for a
   // new job with the same key in case one of the OnComplete callbacks decides
@@ -1096,10 +1541,12 @@ void HostResolverManager::Job::CompleteRequests(
     MaybeCacheResult(results, ttl, secure);
   }
 
-  RecordJobHistograms(results, task_type);
-  if (results.error() == OK && had_non_speculative_request_ &&
-      key_.source == HostResolverSource::ANY) {
-    RecordJobHttpsHistograms();
+  if (!was_kept_alive_for_cache) {
+    RecordJobHistograms(results, task_type);
+    if (results.error() == OK && had_non_speculative_request_ &&
+        key_.source == HostResolverSource::ANY) {
+      RecordJobHttpsHistograms();
+    }
   }
 
   // Complete all of the requests that were attached to the job and
@@ -1110,8 +1557,9 @@ void HostResolverManager::Job::CompleteRequests(
     CHECK(key_ == req->GetJobKey());
 
     if (results.error() == OK && !req->parameters().is_speculative) {
-      req->set_results(
-          results.CopyWithDefaultPort(req->request_host().GetPort()));
+      req->SetResults(
+          results.CopyWithDefaultPort(req->request_host().GetPort()),
+          resolution_details);
     }
     req->OnJobCompleted(
         key_, results.error(),
@@ -1128,7 +1576,7 @@ void HostResolverManager::Job::CompleteRequests(
     ServiceEndpointRequestImpl* request =
         service_endpoint_requests_.head()->value();
     request->RemoveFromList();
-    request->OnJobCompleted(results, secure);
+    request->OnJobCompleted(results, secure, resolution_details);
     if (!resolver_.get()) {
       return;
     }
@@ -1142,7 +1590,8 @@ void HostResolverManager::Job::CompleteRequests(
 void HostResolverManager::Job::CompleteRequestsWithoutCache(
     const HostCache::Entry& results,
     std::optional<HostCache::EntryStaleness> stale_info,
-    TaskType task_type) {
+    TaskType task_type,
+    std::optional<base::TimeDelta> task_completion_delay) {
   // Record the stale_info for all non-speculative requests, if it exists.
   if (stale_info) {
     for (auto* node = requests_.head(); node != requests_.end();
@@ -1153,7 +1602,7 @@ void HostResolverManager::Job::CompleteRequestsWithoutCache(
     }
   }
   CompleteRequests(results, base::TimeDelta(), false /* allow_cache */,
-                   false /* secure */, task_type);
+                   false /* secure */, task_type, task_completion_delay);
 }
 
 void HostResolverManager::Job::CompleteRequestsWithError(

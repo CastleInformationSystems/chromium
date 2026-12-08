@@ -16,13 +16,12 @@
 #import "ios/chrome/browser/data_import/ui/data_import_credential_conflict_resolution_view_controller_delegate.h"
 #import "ios/chrome/browser/data_import/ui/data_import_import_stage_transition_handler.h"
 #import "ios/chrome/browser/data_import/ui/ui_utils.h"
-#import "ios/chrome/browser/passwords/coordinator/password_utils.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_attributed_string_header_footer_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/content_configuration/table_view_cell_content_configuration.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_utils.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
-#import "ios/chrome/common/ui/reauthentication/reauthentication_module.h"
+#import "ios/chrome/common/ui/reauthentication/reauthentication_protocol.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -180,14 +179,6 @@ NSString* const kDataImportCredentialConflictResolutionSection =
 }
 
 #pragma mark - Private
-
-/// Lazy-loader of the reauthentication module.
-- (ReauthenticationModule*)reauthModule {
-  if (!_reauthModule) {
-    _reauthModule = password_manager::BuildReauthenticationModule();
-  }
-  return _reauthModule;
-}
 
 /// Helper method that returns the number of selected items.
 - (NSUInteger)selectedItemsCount {
@@ -370,11 +361,10 @@ NSString* const kDataImportCredentialConflictResolutionSection =
       !(_shouldUnmaskPasswordAtIndex[identifier.index].boolValue);
   UIButtonConfiguration* configuration =
       [UIButtonConfiguration plainButtonConfiguration];
-  NSString* symbol_name =
-      forUnmaskAction ? kShowActionSymbol : kHideActionSymbol;
-  UIImage* buttonImage = DefaultSymbolWithConfiguration(  // Store the image
-      symbol_name, [UIImageSymbolConfiguration
-                       configurationWithWeight:UIImageSymbolWeightMedium]);
+  Symbol symbol = forUnmaskAction ? SymbolShowAction : SymbolHideAction;
+  UIImage* buttonImage = SymbolWithConfiguration(
+      symbol, [UIImageSymbolConfiguration
+                  configurationWithWeight:UIImageSymbolWeightMedium]);
   configuration.image = buttonImage;
   configuration.contentInsets = NSDirectionalEdgeInsetsZero;
   __weak __typeof(self) weakSelf = self;

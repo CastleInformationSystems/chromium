@@ -35,6 +35,9 @@
 #include "components/history/core/browser/expire_history_backend.h"
 #include "components/history/core/browser/history_backend_notifier.h"
 #include "components/history/core/browser/history_types.h"
+#include "components/history/core/browser/journeys/history_backend_for_journeys_sync.h"
+#include "components/history/core/browser/journeys/journey.h"
+#include "components/history/core/browser/journeys/journey_row.h"
 #include "components/history/core/browser/keyword_id.h"
 #include "components/history/core/browser/sync/history_backend_for_sync.h"
 #include "components/history/core/browser/visit_tracker.h"
@@ -62,6 +65,10 @@ class DataTypeControllerDelegate;
 }
 
 namespace history {
+namespace journeys {
+class JourneysSyncBridge;
+}  // namespace journeys
+
 struct DownloadRow;
 class HistoryBackendClient;
 class HistoryBackendDBBaseTest;
@@ -79,11 +86,6 @@ class URLDatabase;
 // Returns a formatted version of `url` with the HTTP/HTTPS scheme, port,
 // username/password, and any trivial subdomains (e.g., "www.", "m.") removed.
 std::u16string FormatUrlForRedirectComparison(const GURL& url);
-
-// Advances (if `day` >= 0) or backtracks (if `day` < 0) from `time` by
-// abs(`day`) calendar days in local timezone and returns the midnight of the
-// resulting day.
-base::Time MidnightNDaysLater(base::Time time, int days);
 
 // Keeps track of a queued HistoryDBTask. This class lives solely on the
 // DB thread.
@@ -122,6 +124,7 @@ class QueuedHistoryDBTask {
 // here, see the history service for behavior.
 class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
                        public HistoryBackendForSync,
+                       public journeys::HistoryBackendForJourneysSync,
                        public HistoryBackendNotifier,
                        public favicon::FaviconBackendDelegate {
  public:
@@ -208,6 +211,10 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   // and is deleted.
   static constexpr int kExpireDaysThreshold = 90;
 
+  // The maximum redirect chain depth to traverse before stopping. Prevents
+  // quadratic sql query floods on unbounded client-redirect chains.
+  static constexpr size_t kMaxRedirectChainLength = 30;
+
   // Init must be called to complete object creation. This object can be
   // constructed on any thread, but all other functions including Init() must
   // be called on the history thread.
@@ -227,6 +234,15 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   HistoryBackend(const HistoryBackend&) = delete;
   HistoryBackend& operator=(const HistoryBackend&) = delete;
 
+  // Sets parameters to be used when Init() is called.
+  void SetInitParams(bool force_fail,
+                     const HistoryDatabaseParams& history_database_params);
+
+  // Initializes the backend using parameters set via SetInitParams(). If
+  // already initialized, this is a no-op.
+  void InitWithCachedParams();
+
+  // Convenience method that sets parameters and initializes the backend.
   // Must be called after creation but before any objects are created. If this
   // fails, all other functions will fail as well. (Since this runs on another
   // thread, we don't bother returning failure.)
@@ -268,9 +284,6 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
                              int nav_entry_id,
                              const GURL& url,
                              base::Time end_ts);
-  void SetBrowsingTopicsAllowed(ContextID context_id,
-                                int nav_entry_id,
-                                const GURL& url);
   void SetPageLanguageForVisit(ContextID context_id,
                                int nav_entry_id,
                                const GURL& url,
@@ -301,6 +314,7 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   // Querying ------------------------------------------------------------------
 
   QueryURLResult QueryURL(const GURL& url);
+  std::optional<std::vector<URLID>> QueryUrlIds(const std::vector<GURL>& urls);
   QueryURLAndVisitsResult QueryURLAndVisits(
       const GURL& url,
       VisitQuery404sPolicy policy_for_404s);
@@ -563,10 +577,10 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   void ReplaceClusters(const std::vector<ClusterId>& ids_to_delete,
                        const std::vector<Cluster>& clusters_to_add);
 
-  ClusterId ReserveNextClusterIdWithVisit(const ClusterVisit& cluster_visit);
+  ClusterId ReserveNextClusterIdWithVisit(ClusterVisit cluster_visit);
 
   void AddVisitsToCluster(ClusterId cluster_id,
-                          const std::vector<ClusterVisit>& visits);
+                          std::vector<ClusterVisit> visits);
 
   // Adds `cluster_visit` to the local cluster with `originator_cache_guid` and
   // `originator_cluster_id`. If an existing cluster does not exist with those
@@ -579,7 +593,7 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
 
   void HideVisits(const std::vector<VisitID>& visit_ids);
 
-  void UpdateClusterVisit(const history::ClusterVisit& cluster_visit);
+  void UpdateClusterVisit(history::ClusterVisit cluster_visit);
 
   std::vector<Cluster> GetMostRecentClusters(
       base::Time inclusive_min_time,
@@ -750,8 +764,34 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   base::WeakPtr<syncer::DataTypeControllerDelegate>
   GetHistorySyncControllerDelegate();
 
+  // Returns the sync controller delegate for syncing journeys, owned by
+  // `journeys_sync_bridge_`. The bridge is reset during database closing in
+  // backend teardown, in practice giving this a backend lifetime expectation.
+  base::WeakPtr<syncer::DataTypeControllerDelegate>
+  GetJourneysSyncControllerDelegate();
+
   // Sends the SyncService's TransportState `state` to the HistorySyncBridge.
   void SetSyncTransportState(syncer::SyncService::TransportState state);
+
+  // HistoryBackendForJourneysSync:
+  bool AddOrUpdateJourneyRows(
+      const std::vector<journeys::JourneyRow>& journeys) override;
+  bool DeleteJourneys(const std::vector<std::string>& journey_ids) override;
+  std::vector<journeys::JourneyRow> GetAllJourneyRows() override;
+  std::vector<journeys::Journey> GetAllJourneysWithVisits() override;
+  bool DeleteAllJourneys() override;
+
+  // Returns the journey identified by `journey_id` with its visits resolved,
+  // or `std::nullopt` if it doesn't exist or can't be fully resolved.
+  std::optional<journeys::Journey> GetJourneyWithVisits(
+      const std::string& journey_id);
+
+  // Returns the count of stored journeys that cannot be resolved due to at
+  // least one missing visit on this device. Temporary for Topics fishfood
+  // evaluation; will not stay in production code.
+  // TODO(crbug.com/568422896): Remove once Topics fishfood evaluation is
+  // complete.
+  size_t GetUnresolvableJourneysCountForFishfood();
 
   // Deleting ------------------------------------------------------------------
 
@@ -831,8 +871,6 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   // Returns true if the passed visit time is already expired (used by the sync
   // code to avoid syncing visits that would immediately be expired).
   bool IsExpiredVisitTime(const base::Time& time) const override;
-
-  base::Time GetFirstRecordedTimeForTest() { return first_recorded_time_; }
 
   static int GetForeignVisitsToDeletePerBatchForTest();
 
@@ -940,13 +978,18 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   // search for results which match the given text query.
   // Both functions assume QueryHistory already checked the DB for validity.
   void QueryHistoryBasic(const QueryOptions& options, QueryResults* result);
+  std::vector<URLResult> QueryHistoryBasicBatched(
+      const VisitVector& visits,
+      const VisitSourceMap& sources);
+  std::vector<URLResult> QueryHistoryBasicLegacy(const VisitVector& visits,
+                                                 const VisitSourceMap& sources);
   void QueryHistoryText(const std::u16string& text_query,
                         const QueryOptions& options,
                         QueryResults* result);
 
   // Performs a brute force search over the database to find any host names that
-  // match the `host_name` string. Returns any matches.
-  URLRows GetMatchesForHost(const std::u16string& host_name);
+  // match the `hostname_suffix` string. Returns any matches.
+  URLRows GetMatchesForHost(const std::string& hostname_suffix);
 
   // Committing ----------------------------------------------------------------
 
@@ -1119,9 +1162,6 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   typedef base::LRUCache<GURL, RedirectList> RedirectCache;
   RedirectCache recent_redirects_;
 
-  // Timestamp of the first entry in our database.
-  base::Time first_recorded_time_;
-
   // When set, this is the task that should be invoked on destruction.
   scoped_refptr<base::SingleThreadTaskRunner> backend_destroy_task_runner_;
   base::OnceClosure backend_destroy_task_;
@@ -1156,6 +1196,10 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   // it unregisters itself as observer during destruction.
   std::unique_ptr<HistorySyncBridge> history_sync_bridge_;
 
+  // Used to manage syncing of the journeys datatype. It will be null before
+  // HistoryBackend::Init() is called.
+  std::unique_ptr<journeys::JourneysSyncBridge> journeys_sync_bridge_;
+
   // Contains device information for all syncing devices.
   SyncDeviceInfoMap sync_device_info_;
 
@@ -1165,6 +1209,17 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
 
   // Whether segments data should include foreign history.
   bool can_add_foreign_visits_to_segments_ = false;
+
+  // Sync transport state, cached if SetSyncTransportState() is called before
+  // InitWithCachedParams().
+  std::optional<syncer::SyncService::TransportState> sync_transport_state_;
+
+  // Tracks whether Init() has already run.
+  bool is_inited_ = false;
+
+  // Stored initialization parameters if Init is deferred.
+  bool force_fail_ = false;
+  std::unique_ptr<HistoryDatabaseParams> history_database_params_;
 
   // Maintains the old-to-new ID mapping across multiple imported batches.
   // Maps [Chrome/Edge visit_id] -> [Jatter visit_id]

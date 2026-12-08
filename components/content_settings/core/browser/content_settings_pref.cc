@@ -14,7 +14,6 @@
 #include "base/functional/bind.h"
 #include "base/json/values_util.h"
 #include "base/logging.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/time/clock.h"
@@ -51,6 +50,7 @@ const char kSettingKey[] = "setting";
 const char kLastModifiedKey[] = "last_modified";
 const char kLifetimeKey[] = "lifetime";
 const char kDecidedByRelatedWebsiteSets[] = "decided_by_related_website_sets";
+const char kAutorevocationBypassedByUser[] = "autorevocation_bypassed_by_user";
 
 const base::TimeDelta kLastUsedPermissionExpiration = base::Hours(24);
 
@@ -117,6 +117,12 @@ base::TimeDelta GetLifetime(const base::DictValue& dictionary) {
 // Will return false if no value exists for that key.
 bool GetDecidedByRelatedWebsiteSets(const base::DictValue& dictionary) {
   return dictionary.FindBool(kDecidedByRelatedWebsiteSets).value_or(false);
+}
+
+// Extract a bool from `dictionary[kAutorevocationBypassedByUser]`.
+// Will return false if no value exists for that key.
+bool GetAutorevocationBypassedByUser(const base::DictValue& dictionary) {
+  return dictionary.FindBool(kAutorevocationBypassedByUser).value_or(false);
 }
 
 // Extract a SessionModel from |dictionary[kSessionModelKey]|. Will return
@@ -274,26 +280,22 @@ void ContentSettingsPref::ReadContentSettingsFromPref() {
   // valid when the notifications are sent, so that |Observe| skips the
   // notification.
   base::AutoReset<bool> auto_reset(&updating_preferences_, true);
+  std::unique_ptr<prefs::ScopedDictionaryPrefUpdate> update;
   base::AutoLock auto_lock(value_map_.GetLock());
 
   value_map_.clear();
 
-  std::unique_ptr<prefs::ScopedDictionaryPrefUpdate> update;
-  std::unique_ptr<prefs::DictionaryValueUpdate> mutable_settings;
-  // Don't create `update` in off the record mode to avoid accidentally
-  // modifying the pref.
-  if (!off_the_record_) {
-    update =
-        std::make_unique<prefs::ScopedDictionaryPrefUpdate>(prefs_, pref_name_);
-    mutable_settings = update->Get();
+  const base::DictValue& all_settings_dictionary = prefs_->GetDict(pref_name_);
+  if (all_settings_dictionary.empty()) {
+    return;
   }
-  ReadSettingsFromDictionary(prefs_->GetDict(pref_name_),
-                             mutable_settings.get());
+
+  ReadSettingsFromDictionary(all_settings_dictionary, update);
 }
 
 void ContentSettingsPref::ReadSettingsFromDictionary(
     const base::DictValue& all_settings_dictionary,
-    prefs::DictionaryValueUpdate* mutable_settings) {
+    std::unique_ptr<prefs::ScopedDictionaryPrefUpdate>& update) {
   // Accumulates non-canonical pattern strings found in Prefs for which the
   // corresponding canonical pattern is also in Prefs. In these cases the
   // canonical version takes priority, and the non-canonical pattern is removed.
@@ -367,6 +369,7 @@ void ContentSettingsPref::ReadSettingsFromDictionary(
       base::Time last_modified;
       base::Time last_used;
       base::Time last_visited;
+      bool autorevocation_bypassed_by_user = false;
       if (!off_the_record_) {
         // Don't copy over timestamps for OTR profiles because some features
         // rely on this to differentiate inherited from fresh OTR permissions.
@@ -379,6 +382,8 @@ void ContentSettingsPref::ReadSettingsFromDictionary(
           last_used = base::Time();
         }
         last_visited = GetLastVisit(settings_dictionary);
+        autorevocation_bypassed_by_user =
+            GetAutorevocationBypassedByUser(settings_dictionary);
       }
       DCHECK(IsValueAllowedForType(*value, content_type_))
           << value->DebugString() << " " << content_type_;
@@ -386,6 +391,8 @@ void ContentSettingsPref::ReadSettingsFromDictionary(
       metadata.set_last_modified(last_modified);
       metadata.set_last_used(last_used);
       metadata.set_last_visited(last_visited);
+      metadata.set_autorevocation_bypassed_by_user(
+          autorevocation_bypassed_by_user);
       metadata.SetExpirationAndLifetime(expiration, lifetime);
       metadata.set_session_model(session_model.value());
       metadata.set_decided_by_related_website_sets(
@@ -402,7 +409,16 @@ void ContentSettingsPref::ReadSettingsFromDictionary(
   // off_the_record reads occur before off_the_record reads. Thus, by the time
   // the off_the_record call to ReadContentSettingsFromPref() occurs, the
   // regular profile will have canonicalized the stored pref data.
-  if (!off_the_record_) {
+  if (!off_the_record_ &&
+      (!non_canonical_patterns_to_remove.empty() ||
+       !expired_patterns_to_remove.empty() ||
+       !expired_permission_usage_to_remove.empty() ||
+       !non_canonical_patterns_to_canonical_pattern.empty())) {
+    update =
+        std::make_unique<prefs::ScopedDictionaryPrefUpdate>(prefs_, pref_name_);
+    std::unique_ptr<prefs::DictionaryValueUpdate> mutable_settings =
+        update->Get();
+
     for (const auto& pattern : non_canonical_patterns_to_remove) {
       mutable_settings->RemoveWithoutPathExpansion(pattern, nullptr);
     }
@@ -549,6 +565,11 @@ void ContentSettingsPref::UpdatePref(
         settings_dictionary->SetKey(
             kDecidedByRelatedWebsiteSets,
             base::Value(metadata.decided_by_related_website_sets()));
+      }
+      if (metadata.autorevocation_bypassed_by_user()) {
+        settings_dictionary->SetKey(
+            kAutorevocationBypassedByUser,
+            base::Value(metadata.autorevocation_bypassed_by_user()));
       }
     }
 

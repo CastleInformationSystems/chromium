@@ -91,109 +91,32 @@ class CookieSettingsBase {
     // Allow by global 3p cookie setting setting (e.g. Enterprise Policy:
     // BlockThirdPartyCookies, UX).
     kAllowByGlobalSetting = 2,
-    // (DEPRECATED) Allow by 3PCD metadata grants content settings. This was
-    // replaced by the `kAllowBy3PCDMetadata.+` enums below.
     // kAllowBy3PCDMetadata = 3,
-    // Allow by third-party cookies deprecation trial.
-    kAllowBy3PCD = 4,
-    kAllowBy3PCDHeuristics = 5,
+    // kAllowBy3PCD = 4,  // Deprecated
+    // kAllowBy3PCDHeuristics = 5,  // Deprecated
     kAllowByStorageAccess = 6,
-    kAllowByTopLevelStorageAccess = 7,
+    // kAllowByTopLevelStorageAccess = 7,  // Deprecated
     // kAllowByCORSException = 8,  // Deprecated
-    // Allow by 1P (AKA First Party, Top-level) DT (Deprecation Trial) token
-    // being deployed.
-    kAllowByTopLevel3PCD = 9,
+    // kAllowByTopLevel3PCD = 9,  // Deprecated
     // Allow by Enterprise Policy (SettingSource::kPolicy):
     // CookiesAllowedForUrls.
     kAllowByEnterprisePolicyCookieAllowedForUrls = 10,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_UNSPECIFIED rules.
-    kAllowBy3PCDMetadataSourceUnspecified = 11,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_TEST rules.
-    kAllowBy3PCDMetadataSourceTest = 12,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_1P_DT rules.
-    kAllowBy3PCDMetadataSource1pDt = 13,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_3P_DT rules.
-    kAllowBy3PCDMetadataSource3pDt = 14,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_DOGFOOD rules.
-    kAllowBy3PCDMetadataSourceDogFood = 15,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_CRITICAL_SECTOR rules.
-    kAllowBy3PCDMetadataSourceCriticalSector = 16,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_CUJ rules.
-    kAllowBy3PCDMetadataSourceCuj = 17,
-    // Same as kAllowBy3PCDMetadata but for
-    // mojom::TpcdMetadataRuleSource::SOURCE_GOV_EDU_TLD rules.
-    kAllowBy3PCDMetadataSourceGovEduTld = 18,
+    // kAllowBy3PCDMetadataSourceUnspecified = 11,  // Deprecated
+    // kAllowBy3PCDMetadataSourceTest = 12,  // Deprecated
+    // kAllowBy3PCDMetadataSource1pDt = 13,  // Deprecated
+    // kAllowBy3PCDMetadataSource3pDt = 14,  // Deprecated
+    // kAllowBy3PCDMetadataSourceDogFood = 15,  // Deprecated
+    // kAllowBy3PCDMetadataSourceCriticalSector = 16,  // Deprecated
+    // kAllowBy3PCDMetadataSourceCuj = 17,  // Deprecated
+    // kAllowBy3PCDMetadataSourceGovEduTld = 18,  // Deprecated
     // Allowed by scheme.
     kAllowByScheme = 19,
-    // Allowed by tracking protection exception.
     // kAllowByTrackingProtectionException = 20,  // Deprecated
     // Allowed by sandbox 'allow-same-site-none-cookies' value.
     kAllowBySandboxValue = 21,
 
     kMaxValue = kAllowBySandboxValue,
   };
-
-  // Enum for recording what type of storage permissions or overrides are
-  // present on allowed cookies. These values are persisted to logs. Entries
-  // should not be renumbered and numeric values should never be reused.
-  enum class AllowedByStorageAccessType {
-    // The cookie was not accessible through TopLevelStorageAccess or
-    // StorageAccess.
-    kNone = 0,
-
-    // The cookie was accessible via TopLevelStorageAccess.
-    kTopLevelOnly = 1,
-
-    // The cookie was accessible via StorageAccess.
-    kStorageAccessOnly = 2,
-
-    // The cookie was accessible via TopLevelStorageAccess and StorageAccess
-    //
-    // This value should not be hit but is here for type completeness and to
-    // allow metrics to accurately report the unexpected case where both
-    // permissions are present, if it does occur.
-    kTopLevelAndStorageAccess = 3,
-
-    kMaxValue = kTopLevelAndStorageAccess,
-  };
-
-  // Returns true if the allow mechanism represents one of the multiple allow
-  // mechanisms derived from the TPCD Mitigations Metadata.
-  static bool IsAnyTpcdMetadataAllowMechanism(
-      const ThirdPartyCookieAllowMechanism& mechanism);
-
-  // Returns true if the allow mechanism corresponds to the 1P (AKA First Party,
-  // Top-level) DT (Deprecation Trial).
-  static bool Is1PDtRelatedAllowMechanism(
-      const ThirdPartyCookieAllowMechanism& mechanism);
-
-  static ThirdPartyCookieAllowMechanism TpcdMetadataSourceToAllowMechanism(
-      const mojom::TpcdMetadataRuleSource& source);
-
-  // MetadataSourceType exposes 3PCD metadata rule sources in UKM. It should
-  // match FirstPartyMetadataSource in tools/metrics/histograms/enums.xml.
-  // These values are persisted to logs. Entries should not be renumbered and
-  // numeric values should never be reused.
-  enum class MetadataSourceType {
-    None = 0,
-    FirstPartyDt = 1,
-    ThirdPartyDt = 2,
-    CriticalSector = 3,
-    CriticalSectorTld = 4,
-    Cuj = 5,
-    OtherMetadata = 6,
-    Heuristics = 7,
-  };
-
-  static MetadataSourceType AllowMechanismToMetadataSourceType(
-      const ThirdPartyCookieAllowMechanism& allow_mechanism);
 
   class CookieSettingWithMetadata {
    public:
@@ -204,9 +127,7 @@ class CookieSettingsBase {
         bool allow_partitioned_cookies,
         bool is_explicit_setting,
         ThirdPartyCookieAllowMechanism third_party_cookie_allow_mechanism,
-        bool is_third_party_request,
-        AllowedByStorageAccessType allowed_by_storage_access_type =
-            AllowedByStorageAccessType::kNone);
+        bool is_third_party_request);
 
     // Returns true iff the setting is "block" due to the user's
     // third-party-cookie-blocking setting.
@@ -226,10 +147,6 @@ class CookieSettingsBase {
 
     bool is_third_party_request() const { return is_third_party_request_; }
 
-    AllowedByStorageAccessType allowed_by_storage_access_type() const {
-      return allowed_by_storage_access_type_;
-    }
-
    private:
     // The setting itself.
     ContentSetting cookie_setting_ = ContentSetting::CONTENT_SETTING_ALLOW;
@@ -246,17 +163,10 @@ class CookieSettingsBase {
 
     // Whether the request is considered third-party.
     bool is_third_party_request_;
-
-    // TODO( https://crbug.com/378872426): remove value when
-    // `API.TopLevelStorageAccess.AllowedByStorageAccessType` is no longer being
-    // collected. Evaluation of if the metric should be removed should occur no
-    // earlier than 6 months after https://crbug.com/issues/379892196 is
-    // completed.
-    AllowedByStorageAccessType allowed_by_storage_access_type_;
   };
 
   // Set of types relevant for CookieSettings.
-  using CookieSettingsTypeSet = base::fixed_flat_set<ContentSettingsType, 7>;
+  using CookieSettingsTypeSet = base::fixed_flat_set<ContentSettingsType, 5>;
 
   // ContentSettings listed in this set will be automatically synced to the
   // CookieSettings instance in the network service.
@@ -292,6 +202,33 @@ class CookieSettingsBase {
   //
   // This may be called on any thread.
   bool IsFullCookieAccessAllowed(
+      const GURL& url,
+      const net::SiteForCookies& site_for_cookies,
+      base::optional_ref<const url::Origin> top_frame_origin,
+      net::CookieSettingOverrides overrides,
+      base::optional_ref<const net::CookiePartitionKey> cookie_partition_key,
+      CookieSettingWithMetadata* cookie_settings = nullptr) const;
+
+  // Returns true if the context identified by (`url`, `site_for_cookies`,
+  // `top_frame_origin`, `cookie_partition_key`) is allowed to access any level
+  // of storage (unpartitioned, partitioned, or nonced/ephemeral) for APIs such
+  // as WebStorage, IndexedDB, CacheStorage, Service Worker, and Shared Worker.
+  //
+  // While most contexts have access to at least partitioned or ephemeral
+  // storage by default, storage access is completely denied (returning false)
+  // when cookies/site data are blocked by user content settings (e.g. site-
+  // specific block rules or global block-all-cookies), or when third-party
+  // cookies are blocked and storage partitioning is disabled.
+  //
+  // Unlike `IsFullCookieAccessAllowed()`:
+  // - Nonced contexts (e.g. Fenced Frames, credentialless iframes) are allowed
+  //   to access ephemeral nonced storage unless blocked by site settings.
+  // - Cross-site contexts are allowed to access partitioned storage by default
+  //   when third-party cookies are blocked (provided storage partitioning is
+  //   enabled), unless blocked by a site-specific content setting.
+  //
+  // This may be called on any thread.
+  bool IsAnyStorageAccessAllowed(
       const GURL& url,
       const net::SiteForCookies& site_for_cookies,
       base::optional_ref<const url::Origin> top_frame_origin,
@@ -365,8 +302,8 @@ class CookieSettingsBase {
 
   // Returns whether a cookie should be attached regardless of its SameSite
   // value vs the request context.
-  // This currently returns true if the `site_for_cookies` is a Chrome UI scheme
-  // URL and the `url` is secure.
+  // This currently returns true if the `site_for_cookies` is not null, the
+  // `top_level_origin` is a Chrome UI scheme URL, and the `url` is secure.
   //
   // This bypass refers to all SameSite cookies (unspecified-defaulted-into-Lax,
   // as well as explicitly specified Lax or Strict). This addresses cases where
@@ -383,7 +320,8 @@ class CookieSettingsBase {
   // embedding context.
   virtual bool ShouldIgnoreSameSiteRestrictions(
       const GURL& url,
-      const net::SiteForCookies& site_for_cookies) const = 0;
+      const net::SiteForCookies& site_for_cookies,
+      const url::Origin& top_level_origin) const = 0;
 
   // Determines whether |setting| is a valid content setting for cookies.
   static bool IsValidSetting(ContentSetting setting);
@@ -422,12 +360,6 @@ class CookieSettingsBase {
       net::CookieSettingOverrides overrides,
       SettingInfo* info) const;
 
-  // Returns true iff the query for third-party cookie access should consider
-  // grants awarded by the global allowlist.
-  bool ShouldConsider3pcdMetadataGrantsSettings(
-      const GURL& first_party_url,
-      net::CookieSettingOverrides overrides) const;
-
   // The cookie behavior that may result from a cookie settings modifier
   // (`CookieSettingOverrides`).
   enum class ModifierMode {
@@ -436,10 +368,7 @@ class CookieSettingsBase {
     kUndefined = 0,
     // Indicates that third-party cookies are allowed due to the modifiers.
     kAllow = 1,
-    // Indicates that third-party cookies are blocked but may also be unblocked
-    // due to third-party cookie phaseout related mitigations (grace period,
-    // heuristics, etc.)
-    kPhaseout = 2,
+    // kPhaseout = 2,  // Deprecated.
     // Indicates that third-party cookies are blocked and cannot be unblocked
     // due to third-party cookie phaseout related mitigations (grace period,
     // heuristics, etc.)
@@ -463,8 +392,7 @@ class CookieSettingsBase {
  private:
   // Returns a content setting for the requested parameters and populates |info|
   // if not null. Implementations might only implement a subset of all
-  // ContentSettingsTypes. Currently only COOKIES, STORAGE_ACCESS,
-  // TPCD_METADATA_GRANTS, TPCD_HEURISTICS_GRANTS, TOP_LEVEL_STORAGE_ACCESS, and
+  // ContentSettingsTypes. Currently only COOKIES, STORAGE_ACCESS, and
   // FEDERATED_IDENTITY_SHARING are required.
   virtual ContentSetting GetContentSetting(const GURL& primary_url,
                                            const GURL& secondary_url,
@@ -481,35 +409,13 @@ class CookieSettingsBase {
       const GURL& first_party_url,
       net::CookieSettingOverrides overrides) const;
 
-  bool IsAllowedByTopLevelStorageAccessGrant(
-      const GURL& url,
-      const GURL& first_party_url,
-      net::CookieSettingOverrides overrides) const;
-
   bool IsAllowedBySandboxValue(const GURL& url,
                                const GURL& first_party_url,
                                net::CookieSettingOverrides overrides) const;
 
-  bool IsAllowedBy3pcdHeuristicsGrantsSettings(
-      const GURL& url,
-      const GURL& first_party_url,
-      net::CookieSettingOverrides overrides) const;
-
-  IsAllowedWithMetadata IsAllowedBy3pcdMetadataGrantsSettings(
-      const GURL& url,
-      const GURL& first_party_url,
-      net::CookieSettingOverrides overrides) const;
-
-  // TODO(https://crbug.com/378872426): remove `storage_access_permissions` when
-  // `API.TopLevelStorageAccess.AllowedByStorageAccessType` is no longer being
-  // collected. Evaluation of if the metric should be removed should occur no
-  // earlier than 6 months after https://crbug.com/issues/379892196 is
-  // completed.
   struct AllowAllCookies {
     ThirdPartyCookieAllowMechanism mechanism =
         ThirdPartyCookieAllowMechanism::kNone;
-    AllowedByStorageAccessType allowed_by_storage_access_type =
-        AllowedByStorageAccessType::kNone;
   };
   struct AllowPartitionedCookies {};
   struct BlockAllCookies {};
@@ -535,16 +441,6 @@ class CookieSettingsBase {
   virtual bool ShouldBlockThirdPartyCookies(
       base::optional_ref<const url::Origin> top_frame_origin,
       net::CookieSettingOverrides overrides) const = 0;
-
-  // Returns whether Third Party Cookie Deprecation mitigations should take
-  // effect. True when mitigations are enabled for
-  // 3PCD.
-  bool ShouldConsiderMitigationsFor3pcd(
-      net::CookieSettingOverrides overrides) const;
-  // Returns whether Third Party Cookie Deprecation mitigations are enabled,
-  // which requires that we are not blocking or allowing all 3PC and that either
-  // 3PCD is enabled or that ForceThirdPartyCookieBlocking is enabled.
-  virtual bool MitigationsEnabledFor3pcd() const = 0;
 
   // Returns whether |scheme| is always allowed to access 3p cookies.
   virtual bool IsThirdPartyCookiesAllowedScheme(

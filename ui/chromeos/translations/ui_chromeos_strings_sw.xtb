@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Hati ya Word</translation>
 <translation id="1056775291175587022">Hamna mitandao</translation>
 <translation id="1056898198331236512">Ilani</translation>
-<translation id="1060368002126861100">Ili ufungue faili ukitumia <ph name="APP_NAME" />, zihamishie kwanza kwenye folda ya faili za Windows.</translation>
 <translation id="1062407476771304334">Badilisha</translation>
 <translation id="1119383441774809183">Onyesha ujumbe wa maandishi</translation>
 <translation id="1119447706177454957">Hitilafu ya ndani</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Seva za jina otomatiki</translation>
 <translation id="1210831758834677569">Kilao</translation>
 <translation id="1221555006497674479">Nafasi ya hifadhi ni ndogo, imesalia asilimia <ph name="REMAINING_PERCENTAGE" /> kati ya <ph name="TOTAL_SPACE" /> ya nafasi yako ya hifadhi ya pamoja.</translation>
+<translation id="1239594683407221485">Gundua maudhui ya kifaa katika programu ya Faili.</translation>
 <translation id="1243314992276662751">Pakia</translation>
 <translation id="1249250836236328755">Aina</translation>
 <translation id="1254593899333212300">Muunganisho wa Mtandao wa moja kwa moja</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Imeshindwa kufuta. Kipengee kinatumika.</translation>
 <translation id="1307931752636661898">Imeshindwa kuona faili za Linux</translation>
 <translation id="1313405956111467313">Usanidi wa proksi kiotomatiki</translation>
+<translation id="1340527397989195812">Hifadhi nakala rudufu ya maudhui kutoka kwenye kifaa ukitumia programu ya Faili.</translation>
 <translation id="134645005685694099">Kifaa chako hakina nafasi ya kuhifadhi ya kutosha kukuwezesha kuendelea kutumia usawazishwaji wa faili. Faili mpya hazitasawazishwa tena kiotomatiki.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Faili au saraka haitumiki.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Hakuna cheti cha mtumiaji</translation>
 <translation id="1403008701842173542">Kila mahali</translation>
 <translation id="1404323374378969387">Kinorwe</translation>
-<translation id="1433628812591023318">Ili uweze kudondosha faili katika Parallels Desktop, ni lazima faili hiyo iwe imehamishiwa kwenye folda ya faili za Windows.</translation>
-<translation id="1435838927755162558">Shiriki folda na Parallels Desktop</translation>
+<translation id="1408504635543854729">Gundua maudhui ya kifaa katika programu ya Faili. Msimamizi ameweka vikwazo kwenye maudhui na hayawezi kurekebishwa.</translation>
+<translation id="1412476183660741812">Signed Web Bundle</translation>
 <translation id="1439919885608649279">Mtu aliye na maua</translation>
 <translation id="1458457385801829801">Ondoa <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">Ili upate mapendeleo ya kifaa, nenda kwenye Mipangilio.</translation>
 <translation id="146691674290220697">Faili <ph name="NUMBER_OF_FILES" /> zimeshindwa kunakiliwa kwa sababu zimesimbwa kwa njia fiche.</translation>
 <translation id="1471718551822868769">Kislovakia</translation>
 <translation id="1482884275703521657">Kifini</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Kagua sera ya msimamizi</translation>
 <translation id="158849752021629804">Inahitaji mtandao wa nyumbani</translation>
 <translation id="1589128298353575783">PB <ph name="NUMBER_OF_PB" /></translation>
+<translation id="1593594475886691512">Inaumbiza...</translation>
 <translation id="1601786938618212857">Zip</translation>
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">Kireno kwenye kibodi ya Kimataifa ya Marekani</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Dhibiti katika Hifadhi ya Google</translation>
 <translation id="2004942826429452291">Faili zitahifadhiwa katika hifadhi ya wingu pamoja na kwenye Chromebook hii.</translation>
 <translation id="2009067268969781306">Hatua ya kubadilisha muundo wa hifadhi itafuta data yote iliyomo. Kitendo hiki hakiwezi kutenduliwa.</translation>
+<translation id="2018352199541442911">Samahani, kifaa chako cha hifadhi ya nje hakihimiliwi kwa wakati huu.</translation>
 <translation id="2025955442973426285">Kitigrinya</translation>
 <translation id="2029385776150020336">Kimarekani kilichopanuliwa</translation>
 <translation id="2037845485764049925">Kirusi</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Kirusi kwenye kibodi ya Fonetiki ya YaZHert</translation>
 <translation id="2143778271340628265">Usanidi wa proksi na mtumiaji</translation>
 <translation id="2148716181193084225">Leo</translation>
+<translation id="2148756636027685713">Uumbizaji umekamilika</translation>
 <translation id="2161573825856688200">Mradi wa Google</translation>
 <translation id="2163152940313951844">Herufi si sahihi: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagochi</translation>
 <translation id="2468470447085858632">Fikia faili zako za Hifadhi ya Google ukiwa nje ya mtandao ukitumia usawazishwaji wa faili</translation>
 <translation id="2470939964922472929">Umeweka PIN isiyo sahihi mara nyingi mno. Ili uweke PIN mpya, weka Nambari Binafsi ya Kufungua (PUK) yenye tarakimu nane uliyopewa na mtoa huduma wako.</translation>
+<translation id="249113932447298600">Samahani, kifaa <ph name="DEVICE_LABEL" /> hakihimiliwi kwa wakati huu.</translation>
 <translation id="2500392669976258912">Fonetiki ya Kigujarati</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Tafuta</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Umebakisha majaribio <ph name="RETRIES" />.</translation>
 <translation id="2663066752008346276">Kibama (Myama) kwenye kibodi ya Myansan</translation>
 <translation id="2664412712123763093">Mahali faili ilipo</translation>
+<translation id="2665919335226618153">Lo! Kulikuwa na hitilafu wakati wa uumbizaji.</translation>
 <translation id="2672394942808662069">Lugha nyingi za Kanada</translation>
 <translation id="2707357721402813583">Kiayalandi</translation>
 <translation id="2708477391501452176">BÉPO ya Kifaransa</translation>
 <translation id="2719020180254996569">Mtandao wa <ph name="NETWORK_INDEX" /> kati ya <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, Maelezo</translation>
 <translation id="2724954091494693138">Kituruki kwenye kibodi ya muundo wa F</translation>
+<translation id="2727633948226935816">Usinikumbushe tena</translation>
 <translation id="2728450421877450246">Kifaransa</translation>
 <translation id="2732288874651063549">Dhibiti kushiriki na <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">VNI ya Kivietinamu</translation>
-<translation id="2735623501230989521">Ruhusu Parallels Desktop ifikie faili katika folda ya <ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Umetumia nafasi yako yote ya hifadhi binafsi ya Google Workspace.</translation>
 <translation id="2771816809568414714">Jibini</translation>
+<translation id="2783909841122647548">Huduma ya kuweka vifurushi vya Debian haitumiki tena. <ph name="BEGIN_LINK" />Pata maelezo zaidi<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Pata maelezo zaidi kuhusu vizuizi hivi</translation>
 <translation id="2803375539583399270">Weka PIN</translation>
 <translation id="2817444452774702982">Kijojia</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Jiografia</translation>
 <translation id="3044404008258011032">Ili urejeshe vipengee hivi, buruta uvipeleke kwenye folda mpya iliyo nje ya tupio. Folda ya awali " <ph name="PARENT_FOLDER_NAME" />" ya vipengee hivi imefutwa.</translation>
 <translation id="3047197340186497470">Mbinu ya Dayi ya kuingiza data ya Kichina</translation>
-<translation id="3067790092342515856">Faili za Windows</translation>
 <translation id="3083975830683400843">Chromebit</translation>
 <translation id="3085752524577180175">Seva Mbadala ya Seva Pangishi ya SOCKS</translation>
 <translation id="3091469289665833668">Kiromania</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">Mitandao ya WEP haitumiki</translation>
 <translation id="3295006446256079333">Kiwango hiki</translation>
 <translation id="3295357220137379386">Kifaa kinatumika</translation>
+<translation id="3305389145870741612">Mchakato wa uumbizaji unaweza kuchukua sekunde kadhaa. Tafadhali subiri.</translation>
 <translation id="3307875152560779385">Kiukrania</translation>
 <translation id="3326821416087822643"><ph name="FILE_NAME" /> inabanwa...</translation>
 <translation id="3335337277364016868">Mwaka iliporekodiwa</translation>
+<translation id="3348038390189153836">Kifaa cha kuondolewa kimegunduliwa</translation>
 <translation id="3353984535370177728">Chagua folda ya kupakia</translation>
 <translation id="3356580349448036450">Imekamilika</translation>
 <translation id="3358452157379365236">Gitaa</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Wasiliana na msimamizi wako ili upate maelezo.</translation>
 <translation id="3548125359243647069">Umeweka PIN isiyo sahihi mara nyingi mno.</translation>
 <translation id="3549797760399244642">Nenda kwenye drive.google.com...</translation>
-<translation id="3553048479571901246">Ili ufungue faili ukitumia <ph name="APP_NAME" />, zinakili kwanza kwenye folda ya faili za Windows.</translation>
 <translation id="3556731189587832921">Kiingereza (Marekani) kwenye kibodi ya Kimataifa (PC)</translation>
 <translation id="3557414470514932909">Inahamishia <ph name="FILE_NAME" /> kwenye tupio</translation>
 <translation id="3560848236447534728">Fonetiki ya Kiarmenia</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Pakua maelezo ya eSIM ya vifaa vya mkononi, Mtandao <ph name="NETWORK_INDEX" /> kati ya <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">Kiingereza (Uingereza)</translation>
 <translation id="3975895378829046965">Fonetiki ya Kibangla</translation>
+<translation id="3983764759749072418">Programu za Duka la Google zina ufikiaji wa kifaa hiki.</translation>
 <translation id="3999574733850440202">Faili za Microsoft zilizofunguliwa hivi karibuni zimehamishiwa kwenye OneDrive</translation>
 <translation id="4002066346123236978">Kichwa</translation>
 <translation id="4017788180641807848">Kiingereza (Marekani) kwenye kibodi ya Workman</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Sharti uwe mtandaoni ili kufikia faili hii.</translation>
 <translation id="4212740939091998969">Folda iitwayo "<ph name="FOLDER_NAME" />" tayari ipo. Tafadhali chagua jina tofauti.</translation>
 <translation id="4218274196133425560">Ondoa hali zisizofuata kanuni katika <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Fungua mipangilio</translation>
 <translation id="4261901459838235729">Wasilisho la Google</translation>
 <translation id="4277536868133419688">Kichujio cha <ph name="FILTER_NAME" /> kimewashwa.</translation>
 <translation id="4290535918735525311">Folda 1 imeshirikiwa na Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Kiromania</translation>
 <translation id="4508265954913339219">Uamilisho umeshindikana</translation>
 <translation id="4509667233588080747">Kiingereza (Marekani) kwenye kibodi ya Workman ya Kimataifa</translation>
-<translation id="4527800702232535228">Umeshiriki folda hii na Parallels Desktop</translation>
 <translation id="4552678318981539154">Nunua hifadhi zaidi</translation>
 <translation id="4552759165874948005">Mtandao wa <ph name="NETWORK_TYPE" />, uthabiti wa mtandao <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">Wasilisho la PowerPoint</translation>
 <translation id="4788401404269709922">KB <ph name="NUMBER_OF_KB" /></translation>
-<translation id="4789067489790477934">Ruhusu Parallels Desktop ifikie faili katika Hifadhi yako ya Google. Mabadiliko yatasawazishwa kwenye vifaa vyako vingine.</translation>
 <translation id="4790766916287588578">Kihindi kwenye kibodi ya Hati za Kihindi</translation>
+<translation id="4798645114741131062">Kifaa chako kinachotumia ChromeOS Flex kitaacha kupokea masasisho hivi karibuni. Zingatia kutumia kifaa kinachotumia mfumo wa uendeshaji wa ChromeOS.</translation>
 <translation id="4801956050125744859">Hifadhi yote mawili</translation>
 <translation id="4802185962157240723">Kihangaria</translation>
 <translation id="4804827417948292437">Parachichi</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Kitelezi cha sauti</translation>
 <translation id="4881695831933465202">Fungua</translation>
 <translation id="4891091358278567964">Ili urejeshe vipengee hivi, buruta uvipeleke kwenye folda mpya iliyo nje ya tupio. Folda za awali za vipengee hivi zimefutwa.</translation>
-<translation id="4900532980794411603">Shiriki na Parallels Desktop</translation>
 <translation id="4902546322522096650">Mtandao wa <ph name="NETWORK_INDEX" /> kati ya <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, Uthabiti wa Mtandao <ph name="SIGNAL_STRENGTH" />%, Unganisha</translation>
 <translation id="4906580650526544301">Mtandao wa <ph name="NETWORK_INDEX" /> kati ya <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, Uthabiti wa Mtandao <ph name="SIGNAL_STRENGTH" />%, Betri ya Simu <ph name="BATTERY_STATUS" />%, Maelezo</translation>
 <translation id="4935975195727477204">Ua la Gazania</translation>
 <translation id="4943368462779413526">Kandanda</translation>
-<translation id="4961158930123534723">Umeshiriki folda moja na Parallels Desktop</translation>
 <translation id="4965874878399872778">Inakagua faili zako kwa kuzilinganisha na sera za usalama za shirika lako...</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> imerejeshwa</translation>
 <translation id="4969785127455456148">Albamu</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Kitendo kinachukua muda zaidi ya ilivyotarajiwa. Unataka kuughairi?</translation>
 <translation id="5036141350290856713">Fonetiki ya Kirusi</translation>
-<translation id="5036159836254554629">Dhibiti shughuli ya kushiriki ya Parallels Desktop</translation>
 <translation id="5038625366300922036">Tazama zaidi...</translation>
 <translation id="5044852990838351217">Kiarmenia</translation>
 <translation id="5045550434625856497">Nenosiri lisilo sahihi</translation>
 <translation id="5059127710849015030">Unukuzi wa mfumo wa kuandika Kinepali</translation>
 <translation id="5068919226082848014">Piza</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> imeweka kanuni za kubatilisha seva mbadala</translation>
 <translation id="5081517858322016911">Itafuta <ph name="TOTAL_FILE_SIZE" /> za faili</translation>
 <translation id="508423945471810158">Inahamishia vipengee <ph name="NUMBER_OF_ITEMS" /> kwenye <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">Hitilafu fulani imetokea.</translation>
-<translation id="5102922915594634436">Dhibiti folda zilizosawazishwa</translation>
 <translation id="5109254780565519649">Hitilafu fulani imetokea. Huenda baadhi ya vipengee havijarejeshwa.</translation>
 <translation id="5110329002213341433">Kiingereza (Kanada)</translation>
 <translation id="5119780910075847424">Usawazishaji umesitishwa</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Faili zilizorejeshwa kutoka Hifadhi ya Google</translation>
 <translation id="5278111733643988471">Ili urejeshe kipengee hiki, buruta ukipeleke kwenye folda iliyo nje ya tupio. Folda ya awali "<ph name="PARENT_FOLDER_NAME" />" ya kipengee hiki imefutwa.</translation>
 <translation id="5288441970121584418">Baga</translation>
+<translation id="529175790091471945">Futa kifaa hiki</translation>
 <translation id="5293615890992542006">Sera ya msimamizi inazuia kuhamisha faili hii</translation>
 <translation id="5305688511332277257">Hakuna iliyosakinishwa</translation>
 <translation id="5317780077021120954">Hifadhi</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Usitumie mipangilio ya proksi kwa watumiaji na vikoa hivi:</translation>
 <translation id="541890217011173530">Kikurdi cha Sorani kwenye kibodi ya Kiingereza</translation>
 <translation id="5422221874247253874">Lango la Mtandao</translation>
+<translation id="5422781158178868512">Samahani, kifaa chako cha hifadhi ya nje hakingeweza kutambuliwa.</translation>
 <translation id="5438282218546237410">Hakuna matokeo ya <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Nafasi ya hifadhi haitoshi.</translation>
 <translation id="5449551289610225147">Nenosiri hilo si sahihi</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">mashine pepe</translation>
 <translation id="5583640892426849032">Backspace</translation>
 <translation id="5583664733673201137">Upana wa uakifishaji Umejaa</translation>
+<translation id="5585912436068747822">Uumbizaji umeshindwa</translation>
 <translation id="5596627076506792578">Chaguo zaidi</translation>
 <translation id="5602622065581044566">Kibulgaria kwenye kibodi ya Fonetiki</translation>
 <translation id="5604409170937514933">Kiswidi</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727">Umechagua vipengee <ph name="SELECTED_FILES_COUNT" /></translation>
 <translation id="5763377084591234761">Kijerumani (Uswizi)</translation>
 <translation id="5769519078756170258">Seva pangishi au kikoa kitakachotengwa</translation>
+<translation id="5774295353725270860">Fungua programu ya Faili</translation>
 <translation id="5775750595919327203">Kiurdu</translation>
 <translation id="5776325638577448643">Futa na ubadilishe muundo</translation>
 <translation id="57838592816432529">Zima sauti</translation>
 <translation id="5788127256798019331">Faili za Google Play</translation>
+<translation id="5788367137662787332">Samahani, angalau sehemu moja kwenye kifaa <ph name="DEVICE_LABEL" /> haingeweza kuangikwa.</translation>
 <translation id="5804245609861364054">Unukuzi wa mfumo wa kuandika Kikanada</translation>
 <translation id="5814126672212206791">Aina ya muunganisho</translation>
 <translation id="5817397429773072584">Kichina cha Jadi</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Seti ya Hangul 3 (Ya mwisho)</translation>
 <translation id="5832976493438355584">Kimefungwa</translation>
 <translation id="5833610766403489739">Faili hii imepotelea mahali fulani. Tafadhali angalia mipangilio yako ya mahali pa kupakulia na ujaribu tena.</translation>
+<translation id="5833859326857395309">Sasisho la mwisho</translation>
 <translation id="5838451609423551646">Umeondoa vipengee vyote kwenye sehemu ya vipengee ilivyochagua.</translation>
 <translation id="5845721951356578987">Muuguzi</translation>
 <translation id="5858478190805449225">Hali ya kiokoa betri imewashwa. Jaribu tena wakati hali ya kiokoa betri imezimwa.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Kipunjabi</translation>
 <translation id="6224240818060029162">Kidenmaki</translation>
 <translation id="6224253798271602650">Badilisha muundo <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Muundo umeweza kubadilishwa!</translation>
 <translation id="6241349547798190358">Kiholanzi (Ubelgiji)</translation>
 <translation id="6267547857941397424">Mtandao wa <ph name="NETWORK_INDEX" /> kati ya <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, Uthabiti wa Mtandao <ph name="SIGNAL_STRENGTH" />%, Betri ya Simu <ph name="BATTERY_STATUS" />%, Unganisha</translation>
 <translation id="6269630227984243955">Kimalei</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Inafuta "<ph name="FILENAME" />"...</translation>
 <translation id="6581162200855843583">Kiungo cha Hifadhi ya Google</translation>
 <translation id="6588648400954570689">Mipangilio ya usawazishaji wa faili</translation>
-<translation id="6594855146910089723">Umeshiriki folda hii na Linux na Parallels Desktop</translation>
 <translation id="6607272825297743757">Maelezo ya faili</translation>
-<translation id="6609332149380188670">Umeshiriki folda <ph name="NUMBER_OF_ITEMS" /> na Parallels Desktop</translation>
 <translation id="6629518321609546825">Weka angalau namba nne</translation>
 <translation id="6643016212128521049">Futa</translation>
 <translation id="6650726141019353908">Kipepeo wa waridi</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Kiaisilandi</translation>
 <translation id="7229570126336867161">Inahitaji EVDO</translation>
 <translation id="7230898482850090046">Msimamizi wako amekuomba uzime mipangilio ya "Kufunga SIM"</translation>
+<translation id="7232750842195536390">Imeshindwa kubadilisha jina</translation>
 <translation id="7238097264433196391">Jina la Hifadhi</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, Maelezo</translation>
 <translation id="7246947237293279874">Seva Mbadala ya FTP</translation>
+<translation id="725109152065019550">Samahani, msimamizi wako amelemaza hifadhi ya nje kwenye akaunti yako.</translation>
 <translation id="7256405249507348194">Hitilafu isiyotambulika: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Huduma zinazopatikana</translation>
 <translation id="7291818353625820805">Je, ungependa vitufe vijirudie? Zima alama za jinsi herufi zinavyotamkwa kwenye Mipangilio ya Kibodi</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Ramani ya Google</translation>
 <translation id="7419668828140929293">Inarejesha faili ya "<ph name="FILENAME" />"</translation>
 <translation id="7435577899926900307">Dvorak ya Marekani</translation>
+<translation id="7436921188514130341">Samahani. Hitilafu imetokea wakati wa kubadilisha jina.</translation>
 <translation id="7458955835361612701">Hakuna picha za hivi karibuni</translation>
 <translation id="7469894403370665791">Unganisha otomatiki kwenye mtandao huu</translation>
-<translation id="7486315294984620427">Ili uweze kudondosha faili katika Parallels Desktop, ni lazima faili hiyo iwe imenakiliwa kwenye folda ya faili za Windows.</translation>
 <translation id="749452993132003881">Kihiragana</translation>
 <translation id="7495372004724182530">Fonetiki ya Kimalayalamu</translation>
 <translation id="7505167922889582512">Onyesha faili zilizofichwa</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Bandika kwenye rafu</translation>
 <translation id="7553492409867692754">Ruhusu programu za Linux zifikie faili katika folda ya <ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">Uko nje ya mtandao kwa sasa. Usawazishaji wa faili utaendelea utakapounganishwa kwenye intaneti</translation>
+<translation id="7589461650300748890">Lo! Kuwa mwangalifu!</translation>
 <translation id="7589661784326793847">Subiri kidogo</translation>
 <translation id="7600126690270271294">Kiserbia</translation>
 <translation id="7603724359189955920">Gridi</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Kihindi</translation>
 <translation id="7665680517722058469">Jaribu kutafuta hoja tofauti</translation>
 <translation id="7689532716264131859">Vipengee <ph name="NUMBER_OF_ITEMS" /> vimehamishiwa kwenye tupio</translation>
-<translation id="7693909743393669729">Hatua ya kuweka upya muundo wa hifadhi ya USB itafuta data yote iliyomo na iondoe sehemu zote zilizopo, ikiwa ni pamoja na sehemu ambazo hazionekani. Kitendo hiki hakiwezi kutenduliwa.</translation>
 <translation id="7695430100978772476">Imeshindwa kubadilisha muundo <ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">Imeshindwa kufuta data iliyopo kwenye tupio.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> imenakiliwa.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009">TB <ph name="NUMBER_OF_TB" /></translation>
 <translation id="7831491651892296503">Hitilafu imetokea wakati wa kuweka mipangilio ya mtandao</translation>
+<translation id="7839051173341654115">Angalia/Hifadhi nakala rudufu ya maudhui</translation>
 <translation id="7839804798877833423">Kupata faili hizi kutatumia takribani  <ph name="FILE_SIZE" /> za data ya simu ya mkononi.</translation>
 <translation id="7846076177841592234">Ghairi uchaguzi</translation>
 <translation id="7857117644404132472">Ongeza kighairi</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Kipolandi</translation>
 <translation id="7874321682039004450">Kifilipino</translation>
 <translation id="78946041517601018">Hifadhi za pamoja</translation>
+<translation id="7897900149154324287">Siku zijazo, hakikisha kuwa umeondoa kifaa chako kinachoweza kuondolewa katika programu ya Faili kabla ya kukichomoa. Vinginevyo, huenda ukapoteza data.</translation>
 <translation id="7901567919203965902">Kibodi ya kimataifa ya Workman ya Marekani</translation>
 <translation id="7903984238293908205">Kikatakana</translation>
-<translation id="7908793776359722643">Hatua ya kuweka upya muundo wa sehemu itafuta data yote iliyohifadhiwa kwenye sehemu hiyo. Kitendo hiki hakiwezi kutenduliwa.</translation>
+<translation id="7908378463497120834">Samahani, angalau sehemu moja kwenye kifaa chako cha hifadhi ya nje haingeweza kuangikwa.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Faili zako katika Hifadhi yangu zitasawazishwa kwenye Chromebook yako kiotomatiki ili uweze kuzifikia bila muunganisho wa intanenti.</translation>
 <translation id="7925247922861151263">Ukaguzi wa AAA umeshindikana</translation>
@@ -909,7 +924,7 @@
 <translation id="8000066093800657092">Hakuna mtandao</translation>
 <translation id="8008366997883261463">Mbwa</translation>
 <translation id="8028993641010258682">Ukubwa</translation>
-<translation id="8034974485549318493">Ili uweze kuweka mipangilio ya mwanzo, unahitaji kuunganisha kwenye mtandao ili faili ziweze kusawazisha.</translation>
+<translation id="8034974485549318493">Ili uweze kuweka mipangilio ya mwanzo, unahitaji kuunganisha mtandao ili faili ziweze kusawazisha.</translation>
 <translation id="803771048473350947">Faili</translation>
 <translation id="8038111231936746805">(chaguomsingi)</translation>
 <translation id="8042602468072383151">Faili ya sauti ya <ph name="AUDIO_TYPE" /></translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Ili urejeshe vipengee hivi, buruta uvipeleke kwenye folda mpya. Folda za awali za baadhi ya vipengee hivi zimefutwa.</translation>
 <translation id="8874184842967597500">Hujaunganishwa</translation>
 <translation id="8876368061475701452">Iliyo kwenye foleni</translation>
+<translation id="8893928184421379330">Samahani, kifaa <ph name="DEVICE_LABEL" /> kisingeweza kutambuliwa.</translation>
 <translation id="8902208737522818687">Kibodi ya Kimataifa ya Marekani (kompyuta)</translation>
 <translation id="8903931173357132290">Kuhitimu</translation>
 <translation id="8912078710089354287">Mbwa anayetikisa mkia</translation>

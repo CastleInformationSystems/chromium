@@ -6,17 +6,24 @@
 #define CHROME_BROWSER_UI_WEBUI_CUSTOMIZE_BUTTONS_CUSTOMIZE_BUTTONS_HANDLER_H_
 
 #include "base/memory/raw_ptr.h"
+#include "build/build_config.h"
 #include "chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.h"
-#include "chrome/browser/ui/views/side_panel/customize_chrome/side_panel_controller_views.h"
 #include "chrome/browser/ui/webui/customize_buttons/customize_buttons.mojom.h"
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_section.h"
 #include "components/tabs/public/tab_interface.h"
-#include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "ui/base/interaction/element_identifier.h"
+
+namespace content {
+class WebContents;
+}  // namespace content
+
+namespace customize_chrome {
+class SidePanelController;
+}  // namespace customize_chrome
 
 class Profile;
 
@@ -28,7 +35,7 @@ class CustomizeButtonsHandler
           pending_handler,
       mojo::PendingRemote<customize_buttons::mojom::CustomizeButtonsDocument>
           pending_page,
-      content::WebUI* web_ui,
+      content::WebContents* web_contents,
       // `CustomizeButtonsHandler` can be embedded either in a tab or a
       // BrowserView. If embedded in a tab, the caller should pass the
       // corresponding `TabInterface`. Otherwise, the handler will fall back to
@@ -50,23 +57,23 @@ class CustomizeButtonsHandler
   void SetCustomizeChromeSidePanelVisible(
       bool visible,
       CustomizeChromeSection section,
-      customize_buttons::mojom::SidePanelOpenTrigger triger) override;
+      customize_buttons::mojom::SidePanelOpenTrigger trigger) override;
 
  private:
   tabs::TabInterface* GetActiveTab();
-  customize_chrome::SidePanelController* GetSidePanelControllerForActiveTab();
+  customize_chrome::SidePanelController*
+  SetCustomizeChromeEntryChangedCallback();
   // TODO(crbug.com/419368727) Remove
   // NotifyCustomizeChromeSidePanelVisibilityChanged() as part of deprecating
   // the Wallpaper Search button.
   void NotifyCustomizeChromeSidePanelVisibilityChanged(bool is_open);
   void OnTabWillDetach(tabs::TabInterface* tab,
                        tabs::TabInterface::DetachReason reason);
-  void SetCustomizeChromeEntryChangedCallback(tabs::TabInterface* tab);
 
   // Holds subscriptions for TabInterface callbacks.
   std::vector<base::CallbackListSubscription> tab_subscriptions_;
   raw_ptr<Profile> profile_;
-  const raw_ptr<content::WebUI> web_ui_;
+  const raw_ptr<content::WebContents> web_contents_;
   raw_ptr<tabs::TabInterface> tab_interface_;
   std::unique_ptr<NewTabPageFeaturePromoHelper> feature_promo_helper_;
 

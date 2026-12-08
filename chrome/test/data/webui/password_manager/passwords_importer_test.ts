@@ -5,27 +5,27 @@
 import 'chrome://password-manager/password_manager.js';
 
 import type {CrButtonElement, CrDialogElement, PasswordsImporterElement} from 'chrome://password-manager/password_manager.js';
-import {Page, PasswordManagerImpl, PluralStringProxyImpl, Router} from 'chrome://password-manager/password_manager.js';
+import {ImportEntryStatus, ImportResultsStatus, Page, PasswordManagerActionableError, PasswordManagerImpl, PluralStringProxyImpl, Router, SyncBrowserProxyImpl} from 'chrome://password-manager/password_manager.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import {assertArrayEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 import {TestPluralStringProxy} from 'chrome://webui-test/test_plural_string_proxy.js';
-import {isChildVisible, isVisible} from 'chrome://webui-test/test_util.js';
+import {eventToPromise, isChildVisible, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {TestPasswordManagerProxy} from './test_password_manager_proxy.js';
+import {TestSyncBrowserProxy} from './test_sync_browser_proxy.js';
 
-
-function createPasswordsImporter(
-    isUserSyncingPasswords: boolean = false,
-    isAccountStoreUser: boolean = false,
-    accountEmail: string = ''): PasswordsImporterElement {
+async function createPasswordsImporter(
+    isSyncingPasswords: boolean = false, isAccountStoreUser: boolean = false,
+    accountEmail: string = ''): Promise<PasswordsImporterElement> {
+  const syncProxy = SyncBrowserProxyImpl.getInstance() as TestSyncBrowserProxy;
+  const passwordManager =
+      PasswordManagerImpl.getInstance() as TestPasswordManagerProxy;
+  passwordManager.data.isAccountStorageActive = isAccountStoreUser;
+  syncProxy.accountInfo = {email: accountEmail};
+  syncProxy.syncInfo = {isSyncingPasswords};
   const passwordsImporter = document.createElement('passwords-importer');
-  passwordsImporter.isUserSyncingPasswords = isUserSyncingPasswords;
-  passwordsImporter.isAccountStoreUser = isAccountStoreUser;
-  passwordsImporter.accountEmail = accountEmail;
   document.body.appendChild(passwordsImporter);
-  flush();
+  await microtasksFinished();
   return passwordsImporter;
 }
 
@@ -35,14 +35,14 @@ async function triggerImportHelper(
     expectedStore: chrome.passwordsPrivate.PasswordStoreSet =
         chrome.passwordsPrivate.PasswordStoreSet.DEVICE) {
   const chooseFile =
-      importer.shadowRoot!.querySelector<HTMLElement>(buttonSelector);
+      importer.shadowRoot.querySelector<HTMLElement>(buttonSelector);
   assertTrue(!!chooseFile);
   assertTrue(isVisible(chooseFile));
   chooseFile.click();
-  flush();
+  await importer.updateComplete;
 
   // In progress state after the click.
-  const spinner = importer.shadowRoot!.querySelector('.spinner');
+  const spinner = importer.shadowRoot.querySelector('.spinner');
   assertTrue(!!spinner);
   assertTrue(isVisible(spinner));
   assertFalse(isVisible(chooseFile));
@@ -70,14 +70,14 @@ async function closeDialogHelper(
   button.click();
   const deleteFile = await passwordManager.whenCalled('resetImporter');
   assertEquals(shouldDeleteFile, deleteFile);
-  await flushTasks();
-  assertFalse(!!importer.shadowRoot!.querySelector<CrDialogElement>('#dialog'));
+  await microtasksFinished();
+  assertFalse(!!importer.shadowRoot.querySelector<CrDialogElement>('#dialog'));
 }
 
 async function assertErrorStateAndClose(
     importer: PasswordsImporterElement,
     passwordManager: TestPasswordManagerProxy, expectedDescription: string) {
-  const dialog = importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+  const dialog = importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
   assertTrue(!!dialog);
   assertTrue(dialog.open);
 
@@ -86,7 +86,7 @@ async function assertErrorStateAndClose(
 
   const description = dialog.querySelector('#description');
   assertTrue(!!description);
-  assertEquals(expectedDescription, description.innerHTML.toString());
+  assertEquals(expectedDescription, description.innerHTML);
 
   assertVisibleTextContent(
       dialog, '#selectFileButtonError', importer.i18n('selectFile'));
@@ -98,18 +98,24 @@ async function assertErrorStateAndClose(
 suite('PasswordsImporterTest', function() {
   let passwordManager: TestPasswordManagerProxy;
   let pluralString: TestPluralStringProxy;
+  let syncProxy: TestSyncBrowserProxy;
 
   setup(function() {
+    loadTimeData.overrideValues({enableTrustedVaultUnlock: true});
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     passwordManager = new TestPasswordManagerProxy();
+    passwordManager.data.getActionableError =
+        PasswordManagerActionableError.kNoError;
     PasswordManagerImpl.setInstance(passwordManager);
     pluralString = new TestPluralStringProxy();
     PluralStringProxyImpl.setInstance(pluralString);
+    syncProxy = new TestSyncBrowserProxy();
+    SyncBrowserProxyImpl.setInstance(syncProxy);
   });
 
-  test('has correct non-syncing initial state', function() {
-    const importer = createPasswordsImporter(
-        /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ false);
+  test('has correct non-syncing initial state', async function() {
+    const importer = await createPasswordsImporter(
+        /*isSyncingPasswords=*/ false, /*isAccountStoreUser=*/ false);
 
     const expectedDescription =
         importer.i18n('importPasswordsDescriptionDevice');
@@ -117,9 +123,9 @@ suite('PasswordsImporterTest', function() {
     assertTrue(importer.$.linkRow.hasAttribute('hide-icon'));
   });
 
-  test('has correct syncing initial state', function() {
-    const importer = createPasswordsImporter(
-        /*isUserSyncingPasswords=*/ true, /*isAccountStoreUser=*/ false,
+  test('has correct syncing initial state', async function() {
+    const importer = await createPasswordsImporter(
+        /*isSyncingPasswords=*/ true, /*isAccountStoreUser=*/ false,
         /*accountEmail=*/ 'test@test.com');
 
     const expectedDescription = importer.i18n(
@@ -129,9 +135,9 @@ suite('PasswordsImporterTest', function() {
     assertTrue(importer.$.linkRow.hasAttribute('hide-icon'));
   });
 
-  test('has correct initial state for account store users', function() {
-    const importer = createPasswordsImporter(
-        /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ true,
+  test('has correct initial state for account store users', async function() {
+    const importer = await createPasswordsImporter(
+        /*isSyncingPasswords=*/ false, /*isAccountStoreUser=*/ true,
         /*accountEmail=*/ 'test@test.com');
 
     const expectedDescription =
@@ -141,23 +147,23 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('can trigger import', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
 
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
   });
 
   test('store picker dialog has correct state', async function() {
-    const importer = createPasswordsImporter(
-        /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ true,
+    const importer = await createPasswordsImporter(
+        /*isSyncingPasswords=*/ false, /*isAccountStoreUser=*/ true,
         /*accountEmail=*/ 'test@test.com');
 
     // Clicking on the importer row should open the STORE_PICKER dialog.
     importer.$.linkRow.click();
-    flush();
+    await microtasksFinished();
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -175,24 +181,25 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('account store user can import passwords to device', async function() {
-    const importer = createPasswordsImporter(
-        /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ true,
+    const importer = await createPasswordsImporter(
+        /*isSyncingPasswords=*/ false,
+        /*isAccountStoreUser=*/ true,
         /*accountEmail=*/ 'test@test.com');
-    await flushTasks();
 
-    // Clicking on the importer row should open the import dialog. The store
-    // picker should be shown and "account" should be the default.
+    // Clicking on the importer row should open the import dialog. The
+    // store picker should be shown and "account" should be the
+    // default.
     importer.$.linkRow.click();
-    flush();
+    await microtasksFinished();
     const storePicker =
-        importer.shadowRoot!.querySelector<HTMLSelectElement>('#storePicker');
+        importer.shadowRoot.querySelector<HTMLSelectElement>('#storePicker');
     assertTrue(!!storePicker);
     assertTrue(isVisible(storePicker));
     assertEquals(
         storePicker.value, chrome.passwordsPrivate.PasswordStoreSet.ACCOUNT);
 
-    // Switch the picker to "device" and confirm. Passwords should be imported
-    // to the device.
+    // Switch the picker to "device" and confirm. Passwords should be
+    // imported to the device.
     const expectedStore = chrome.passwordsPrivate.PasswordStoreSet.DEVICE;
     storePicker.value = chrome.passwordsPrivate.PasswordStoreSet.DEVICE;
     await triggerImportHelper(
@@ -202,17 +209,18 @@ suite('PasswordsImporterTest', function() {
 
 
   test('account store user can import passwords to account', async function() {
-    const importer = createPasswordsImporter(
-        /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ true,
+    const importer = await createPasswordsImporter(
+        /*isSyncingPasswords=*/ false,
+        /*isAccountStoreUser=*/ true,
         /*accountEmail=*/ 'test@test.com');
-    await flushTasks();
 
-    // Clicking on the importer row should open the import dialog. The store
-    // picker should be shown and "account" should be the default.
+    // Clicking on the importer row should open the import dialog. The
+    // store picker should be shown and "account" should be the
+    // default.
     importer.$.linkRow.click();
-    flush();
+    await microtasksFinished();
     const storePicker =
-        importer.shadowRoot!.querySelector<HTMLSelectElement>('#storePicker');
+        importer.shadowRoot.querySelector<HTMLSelectElement>('#storePicker');
     assertTrue(!!storePicker);
     assertTrue(isVisible(storePicker));
     assertEquals(
@@ -225,17 +233,17 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('non-account store user imports passwords to device', async function() {
-    const importer = createPasswordsImporter(
-        /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ false,
+    const importer = await createPasswordsImporter(
+        /*isSyncingPasswords=*/ false,
+        /*isAccountStoreUser=*/ false,
         /*accountEmail=*/ 'test@test.com');
-    await flushTasks();
 
-    // Clicking on the importer row should open the import dialog. The store
-    // picker should be hidden.
+    // Clicking on the importer row should open the import dialog. The
+    // store picker should be hidden.
     importer.$.linkRow.click();
-    flush();
+    await microtasksFinished();
     assertFalse(isVisible(
-        importer.shadowRoot!.querySelector<HTMLSelectElement>('#storePicker')));
+        importer.shadowRoot.querySelector<HTMLSelectElement>('#storePicker')));
 
     // Accepting the dialog should import to the device.
     const expectedStore = chrome.passwordsPrivate.PasswordStoreSet.DEVICE;
@@ -244,9 +252,9 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('Has correct success state with no errors', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.SUCCESS,
+      status: ImportResultsStatus.kSuccess,
       numberImported: 42,
       displayedEntries: [],
       fileName: 'test.csv',
@@ -255,10 +263,10 @@ suite('PasswordsImporterTest', function() {
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
     await pluralString.whenCalled('getPluralString');
-    await flushTasks();
+    await microtasksFinished();
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -275,7 +283,7 @@ suite('PasswordsImporterTest', function() {
     const deleteFileOption = dialog.querySelector('#deleteFileOption');
     assertTrue(!!deleteFileOption);
     assertEquals(
-        deleteFileOption.innerHTML.toString(),
+        deleteFileOption.innerHTML,
         importer
             .i18nAdvanced(
                 'importPasswordsDeleteFileOption',
@@ -288,20 +296,20 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('has correct conflicts state', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.CONFLICTS,
+      status: ImportResultsStatus.kConflicts,
       numberImported: 0,
       displayedEntries: [
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://google.com',
           password: 'pwd',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://test.com',
           password: 'pwd',
@@ -316,10 +324,10 @@ suite('PasswordsImporterTest', function() {
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
     await pluralString.whenCalled('getPluralString');
-    await flushTasks();
+    await microtasksFinished();
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -345,20 +353,20 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('can skip conflicts', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.CONFLICTS,
+      status: ImportResultsStatus.kConflicts,
       numberImported: 0,
       displayedEntries: [
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://google.com',
           password: 'pwd',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://test.com',
           password: 'pwd',
@@ -371,45 +379,45 @@ suite('PasswordsImporterTest', function() {
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
     await pluralString.whenCalled('getPluralString');
-    await flushTasks();
+    await microtasksFinished();
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
     const skipButton = dialog.querySelector<CrButtonElement>('#skipButton');
     assertTrue(!!skipButton);
     skipButton.click();
-    flush();
+    await importer.updateComplete;
 
     // In progress state after the click.
-    const spinner = importer.shadowRoot!.querySelector('.spinner');
+    const spinner = importer.shadowRoot.querySelector('.spinner');
     assertTrue(!!spinner);
     assertTrue(isVisible(spinner));
 
     assertFalse(
-        !!importer.shadowRoot!.querySelector<CrDialogElement>('#dialog'));
+        !!importer.shadowRoot.querySelector<CrDialogElement>('#dialog'));
 
     const selectedIds = await passwordManager.whenCalled('continueImport');
     assertEquals(0, selectedIds.length);
   });
 
   test('can continue import with conflicts', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.CONFLICTS,
+      status: ImportResultsStatus.kConflicts,
       numberImported: 0,
       displayedEntries: [
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://google.com',
           password: 'pwd',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://test.com',
           password: 'pwd',
@@ -422,52 +430,52 @@ suite('PasswordsImporterTest', function() {
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
     await pluralString.whenCalled('getPluralString');
-    await flushTasks();
+    await microtasksFinished();
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
     const passwordItems = dialog.querySelectorAll('password-preview-item');
     for (const item of passwordItems) {
       item.$.checkbox.click();
-      await item.$.checkbox.updateComplete;
+      await microtasksFinished();
     }
 
     const replaceButton =
         dialog.querySelector<CrButtonElement>('#replaceButton');
     assertTrue(!!replaceButton);
     replaceButton.click();
-    flush();
+    await importer.updateComplete;
 
     // In progress state after the click.
-    const spinner = importer.shadowRoot!.querySelector('.spinner');
+    const spinner = importer.shadowRoot.querySelector('.spinner');
     assertTrue(!!spinner);
     assertTrue(isVisible(spinner));
 
     assertFalse(
-        !!importer.shadowRoot!.querySelector<CrDialogElement>('#dialog'));
+        !!importer.shadowRoot.querySelector<CrDialogElement>('#dialog'));
 
     const selectedIds = await passwordManager.whenCalled('continueImport');
     assertArrayEquals([0, 1], selectedIds);
   });
 
   test('correct conflicts state after failed re-auth', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.CONFLICTS,
+      status: ImportResultsStatus.kConflicts,
       numberImported: 0,
       displayedEntries: [
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://google.com',
           password: 'pwd',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.VALID,
+          status: ImportEntryStatus.kValid,
           username: 'username',
           url: 'https://test.com',
           password: 'pwd',
@@ -482,9 +490,9 @@ suite('PasswordsImporterTest', function() {
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
     await pluralString.whenCalled('getPluralString');
-    await flushTasks();
+    await microtasksFinished();
 
-    let dialog = importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+    let dialog = importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -492,27 +500,27 @@ suite('PasswordsImporterTest', function() {
     // Select all rows.
     for (const item of passwordItems) {
       item.$.checkbox.click();
-      await item.$.checkbox.updateComplete;
+      await microtasksFinished();
     }
 
     let replaceButton = dialog.querySelector<CrButtonElement>('#replaceButton');
     assertTrue(!!replaceButton);
     replaceButton.click();
-    flush();
+    await importer.updateComplete;
 
     assertFalse(
-        !!importer.shadowRoot!.querySelector<CrDialogElement>('#dialog'));
+        !!importer.shadowRoot.querySelector<CrDialogElement>('#dialog'));
 
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.DISMISSED,
+      status: ImportResultsStatus.kDismissed,
       numberImported: 0,
       displayedEntries: [],
       fileName: '',
     });
     const selectedIds = await passwordManager.whenCalled('continueImport');
     assertArrayEquals([0, 1], selectedIds);
-    await flushTasks();
-    dialog = importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+    await microtasksFinished();
+    dialog = importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -529,9 +537,9 @@ suite('PasswordsImporterTest', function() {
   test(
       'close button triggers file deletion with ticked checkbox',
       async function() {
-        const importer = createPasswordsImporter();
+        const importer = await createPasswordsImporter();
         passwordManager.setImportResults({
-          status: chrome.passwordsPrivate.ImportResultsStatus.SUCCESS,
+          status: ImportResultsStatus.kSuccess,
           numberImported: 42,
           displayedEntries: [],
           fileName: 'test.csv',
@@ -540,10 +548,10 @@ suite('PasswordsImporterTest', function() {
         await triggerImportHelper(
             importer, passwordManager, '#selectFileButtonLinkRow');
         await pluralString.whenCalled('getPluralString');
-        await flushTasks();
+        await microtasksFinished();
 
         const dialog =
-            importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+            importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
         assertTrue(!!dialog);
         assertTrue(dialog.open);
 
@@ -551,7 +559,7 @@ suite('PasswordsImporterTest', function() {
             dialog.querySelector<HTMLElement>('#deleteFileOption');
         assertTrue(!!deleteFileOption);
         deleteFileOption.click();
-        flush();
+        await microtasksFinished();
 
         await closeDialogHelper(
             importer, passwordManager, dialog, '#closeButton',
@@ -561,9 +569,9 @@ suite('PasswordsImporterTest', function() {
   test(
       'view passwords triggers file deletion with ticked checkbox',
       async function() {
-        const importer = createPasswordsImporter();
+        const importer = await createPasswordsImporter();
         passwordManager.setImportResults({
-          status: chrome.passwordsPrivate.ImportResultsStatus.SUCCESS,
+          status: ImportResultsStatus.kSuccess,
           numberImported: 42,
           displayedEntries: [],
           fileName: 'test.csv',
@@ -572,10 +580,10 @@ suite('PasswordsImporterTest', function() {
         await triggerImportHelper(
             importer, passwordManager, '#selectFileButtonLinkRow');
         await pluralString.whenCalled('getPluralString');
-        await flushTasks();
+        await microtasksFinished();
 
         const dialog =
-            importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+            importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
         assertTrue(!!dialog);
         assertTrue(dialog.open);
 
@@ -583,7 +591,7 @@ suite('PasswordsImporterTest', function() {
             dialog.querySelector<HTMLElement>('#deleteFileOption');
         assertTrue(!!deleteFileOption);
         deleteFileOption.click();
-        flush();
+        await microtasksFinished();
 
         await closeDialogHelper(
             importer, passwordManager, dialog, '#viewPasswordsButton',
@@ -592,21 +600,22 @@ suite('PasswordsImporterTest', function() {
 
 
   test('view passwords navigates to the passwords page', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.SUCCESS,
+      status: ImportResultsStatus.kSuccess,
       numberImported: 42,
       displayedEntries: [],
       fileName: 'test.csv',
     });
+    await microtasksFinished();
 
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
     await pluralString.whenCalled('getPluralString');
-    await flushTasks();
+    await microtasksFinished();
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -619,69 +628,69 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('has correct success state with failures', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.SUCCESS,
+      status: ImportResultsStatus.kSuccess,
       numberImported: 42,
       displayedEntries: [
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.MISSING_PASSWORD,
+          status: ImportEntryStatus.kMissingPassword,
           username: 'username',
           url: 'https://google.com',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.MISSING_URL,
+          status: ImportEntryStatus.kMissingUrl,
           username: 'username',
           url: '',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.INVALID_URL,
+          status: ImportEntryStatus.kInvalidUrl,
           username: 'username',
           url: 'http/google.com',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.LONG_URL,
+          status: ImportEntryStatus.kLongUrl,
           username: 'username',
           url: 'https://morethan2048chars.com',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.LONG_PASSWORD,
+          status: ImportEntryStatus.kLongPassword,
           username: 'username',
           url: 'https://google.com',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.LONG_USERNAME,
+          status: ImportEntryStatus.kLongUsername,
           username: 'morethan1000chars',
           url: 'https://google.com',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.CONFLICT_PROFILE,
+          status: ImportEntryStatus.kConflictProfile,
           username: 'username',
           url: 'https://google.com',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.CONFLICT_ACCOUNT,
+          status: ImportEntryStatus.kConflictAccount,
           username: 'username',
           url: 'https://google.com',
           password: '',
           id: 0,
         },
         {
-          status: chrome.passwordsPrivate.ImportEntryStatus.UNKNOWN_ERROR,
+          status: ImportEntryStatus.kUnknownError,
           username: '',
           url: '',
           password: '',
@@ -694,10 +703,10 @@ suite('PasswordsImporterTest', function() {
     await triggerImportHelper(
         importer, passwordManager, '#selectFileButtonLinkRow');
     await pluralString.whenCalled('getPluralString');
-    await flushTasks();
+    await microtasksFinished();
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -718,9 +727,9 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('bad format error dialog is correct', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.BAD_FORMAT,
+      status: ImportResultsStatus.kBadFormat,
       numberImported: 0,
       displayedEntries: [],
       fileName: 'test.csv',
@@ -731,23 +740,20 @@ suite('PasswordsImporterTest', function() {
     await assertErrorStateAndClose(
         importer, passwordManager,
         importer
-            .i18nAdvanced(
-                'importPasswordsBadFormatError',
-                {
-                  attrs: ['class'],
-                  substitutions: [
-                    'test.csv',
-                    loadTimeData.getString('importPasswordsHelpURL'),
-                  ],
-                },
-                )
+            .i18nAdvanced('importPasswordsBadFormatError', {
+              attrs: ['class'],
+              substitutions: [
+                'test.csv',
+                loadTimeData.getString('importPasswordsHelpURL'),
+              ],
+            })
             .toString());
   });
 
   test('unknown error error dialog is correct', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.IO_ERROR,
+      status: ImportResultsStatus.kIoError,
       numberImported: 0,
       displayedEntries: [],
       fileName: 'test.csv',
@@ -761,10 +767,9 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('passwords per file limit error dialog is correct', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status:
-          chrome.passwordsPrivate.ImportResultsStatus.NUM_PASSWORDS_EXCEEDED,
+      status: ImportResultsStatus.kNumPasswordsExceeded,
       numberImported: 0,
       displayedEntries: [],
       fileName: 'test.csv',
@@ -778,9 +783,9 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('file size exceeded error dialog is correct', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.MAX_FILE_SIZE,
+      status: ImportResultsStatus.kMaxFileSize,
       numberImported: 0,
       displayedEntries: [],
       fileName: 'test.csv',
@@ -794,9 +799,9 @@ suite('PasswordsImporterTest', function() {
   });
 
   test('already active dialog state has correct state', async function() {
-    const importer = createPasswordsImporter();
+    const importer = await createPasswordsImporter();
     passwordManager.setImportResults({
-      status: chrome.passwordsPrivate.ImportResultsStatus.IMPORT_ALREADY_ACTIVE,
+      status: ImportResultsStatus.kImportAlreadyActive,
       numberImported: 0,
       displayedEntries: [],
       fileName: '',
@@ -806,7 +811,7 @@ suite('PasswordsImporterTest', function() {
         importer, passwordManager, '#selectFileButtonLinkRow');
 
     const dialog =
-        importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+        importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
     assertTrue(!!dialog);
     assertTrue(dialog.open);
 
@@ -822,36 +827,38 @@ suite('PasswordsImporterTest', function() {
   test(
       'for account user, dialog close restores focus to link row',
       async function() {
-        const importer = createPasswordsImporter(
-            /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ true,
+        const importer = await createPasswordsImporter(
+            /*isSyncingPasswords=*/ false,
+            /*isAccountStoreUser=*/ true,
             /*accountEmail=*/ 'test@test.com');
 
         importer.$.linkRow.click();
-        flush();
+        await microtasksFinished();
 
         const dialog =
-            importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+            importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
         assertTrue(!!dialog);
         assertTrue(dialog.open);
 
         await closeDialogHelper(
             importer, passwordManager, dialog, '#cancelButton');
-        await flushTasks();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        await microtasksFinished();
 
         // Focus should be restored to the link row.
-        assertEquals(importer.shadowRoot!.activeElement, importer.$.linkRow);
+        assertEquals(importer.shadowRoot.activeElement, importer.$.linkRow);
       });
 
   test(
       'for non-account user, dialog close restores focus to select file button',
       async function() {
-        const importer = createPasswordsImporter(
-            /*isUserSyncingPasswords=*/ false, /*isAccountStoreUser=*/ false,
+        const importer = await createPasswordsImporter(
+            /*isSyncingPasswords=*/ false,
+            /*isAccountStoreUser=*/ false,
             /*accountEmail=*/ 'test@test.com');
 
         passwordManager.setImportResults({
-          status:
-              chrome.passwordsPrivate.ImportResultsStatus.IMPORT_ALREADY_ACTIVE,
+          status: ImportResultsStatus.kImportAlreadyActive,
           numberImported: 0,
           displayedEntries: [],
           fileName: '',
@@ -861,16 +868,62 @@ suite('PasswordsImporterTest', function() {
             importer, passwordManager, '#selectFileButtonLinkRow');
 
         const dialog =
-            importer.shadowRoot!.querySelector<CrDialogElement>('#dialog');
+            importer.shadowRoot.querySelector<CrDialogElement>('#dialog');
         assertTrue(!!dialog);
         assertTrue(dialog.open);
 
         await closeDialogHelper(
             importer, passwordManager, dialog, '#closeButton');
-        await flushTasks();
+        await microtasksFinished();
         // Focus should be restored to the select file button.
         assertEquals(
-            importer.shadowRoot!.activeElement,
+            importer.shadowRoot.activeElement,
             importer.$.selectFileButtonLinkRow);
+      });
+
+  test(
+      'dispatches show-trusted-vault-error-dialog when banner clicked and ' +
+          'locked',
+      async function() {
+        const importer = await createPasswordsImporter(
+            /*isSyncingPasswords=*/ true, /*isAccountStoreUser=*/ true);
+        importer.actionableError =
+            PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+        await microtasksFinished();
+
+        const eventPromise =
+            eventToPromise('show-trusted-vault-error-dialog', importer);
+        importer.$.linkRow.click();
+        await eventPromise;
+      });
+
+  test(
+      'dispatches show-trusted-vault-error-dialog when select file clicked ' +
+          'and locked',
+      async function() {
+        const importer = await createPasswordsImporter();
+        importer.actionableError =
+            PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+        await microtasksFinished();
+
+        const eventPromise =
+            eventToPromise('show-trusted-vault-error-dialog', importer);
+        importer.$.selectFileButtonLinkRow.click();
+        await eventPromise;
+      });
+
+  test(
+      'dispatches show-trusted-vault-error-dialog when launchImport called ' +
+          'and locked',
+      async function() {
+        const importer = await createPasswordsImporter();
+        importer.actionableError =
+            PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+        await microtasksFinished();
+
+        const eventPromise =
+            eventToPromise('show-trusted-vault-error-dialog', importer);
+        importer.launchImport();
+        await eventPromise;
       });
 });

@@ -6,16 +6,20 @@
 #define CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_READING_LIST_READING_LIST_SIDE_PANEL_COORDINATOR_H_
 
 #include "base/memory/raw_ref.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 
+class BrowserWindowInterface;
 class Profile;
-class SidePanelRegistry;
 class TabStripModel;
 
 // ReadingListSidePanelCoordinator handles the creation and registration of the
 // bookmarks SidePanelEntry.
 class ReadingListSidePanelCoordinator {
  public:
-  ReadingListSidePanelCoordinator(Profile* profile,
+  DECLARE_USER_DATA(ReadingListSidePanelCoordinator);
+
+  ReadingListSidePanelCoordinator(BrowserWindowInterface* interface,
+                                  Profile* profile,
                                   TabStripModel* tab_strip_model);
   ReadingListSidePanelCoordinator(const ReadingListSidePanelCoordinator&) =
       delete;
@@ -23,11 +27,15 @@ class ReadingListSidePanelCoordinator {
       const ReadingListSidePanelCoordinator&) = delete;
   ~ReadingListSidePanelCoordinator();
 
-  void CreateAndRegisterEntry(SidePanelRegistry* global_registry);
+  static ReadingListSidePanelCoordinator* From(
+      BrowserWindowInterface* interface);
 
  private:
   const raw_ref<Profile> profile_;
   const raw_ref<TabStripModel> tab_strip_model_;
+
+  ui::ScopedUnownedUserData<ReadingListSidePanelCoordinator>
+      scoped_unowned_user_data_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_READING_LIST_READING_LIST_SIDE_PANEL_COORDINATOR_H_

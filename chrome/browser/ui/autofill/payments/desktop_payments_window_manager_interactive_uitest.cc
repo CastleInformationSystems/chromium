@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/autofill/payments/desktop_payments_window_manager.h"
+
 #include <memory>
 #include <string>
 #include <string_view>
@@ -10,15 +12,13 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
-#include "chrome/browser/ui/autofill/payments/desktop_payments_window_manager.h"
 #include "chrome/browser/ui/autofill/payments/desktop_payments_window_manager_test_api.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/test/test_browser_ui.h"
 #include "chrome/browser/ui/views/autofill/payments/payments_window_user_consent_dialog_view.h"
 #include "chrome/test/base/interactive_test_utils.h"
@@ -34,14 +34,17 @@
 #include "components/autofill/core/browser/payments/payments_window_manager.h"
 #include "components/autofill/core/browser/payments/test_payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/test_payments_network_interface.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/views/window/dialog_client_view.h"
 
-namespace autofill {
+namespace autofill::payments {
+namespace {
 
 class TestContentAutofillClientForWindowManagerTest
     : public TestContentAutofillClient {
@@ -50,16 +53,14 @@ class TestContentAutofillClientForWindowManagerTest
       content::WebContents* web_contents)
       : TestContentAutofillClient(web_contents) {
     GetPaymentsAutofillClient()->set_payments_network_interface(
-        std::make_unique<payments::TestPaymentsNetworkInterface>(
-            nullptr, nullptr, nullptr));
+        std::make_unique<TestPaymentsNetworkInterface>(nullptr, nullptr,
+                                                       nullptr));
     GetPaymentsAutofillClient()->set_payments_window_manager(
-        std::make_unique<payments::DesktopPaymentsWindowManager>(this));
+        std::make_unique<DesktopPaymentsWindowManager>(this));
   }
 
   ~TestContentAutofillClientForWindowManagerTest() override = default;
 };
-
-namespace payments {
 
 constexpr std::string_view kTestUrl = "https://site.example/";
 constexpr std::string_view kBnplInitialUrl = "https://www.bnplinitialurl.com/";
@@ -123,14 +124,11 @@ class DesktopPaymentsWindowManagerInteractiveUiTest : public UiBrowserTest {
   bool VerifyUi() override {
     // There should be two browsers present, the original browser and the
     // pop-up's browser.
-    if (chrome::GetTotalBrowserCount() != 2U) {
+    if (GlobalBrowserCollection::GetInstance()->GetSize() != 2U) {
       return false;
     }
 
     auto* source_web_contents = GetOriginalPageWebContents();
-
-    // The pop-up must be created from `source_web_contents`, so it will always
-    // be the second browser in the BrowserList.
     auto* popup_web_contents = GetPopupWebContents();
 
     // This ensures that there is no scripting relationship between the pop-up
@@ -255,6 +253,25 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
       client()->GetPaymentsAutofillClient()->autofill_error_dialog_shown());
 }
 
+// Tests that an error dialog is shown if the URL to open returned from the
+// server has a non-HTTP/HTTPS scheme.
+IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
+                       Vcn3ds_InvokeUi_BadUrlScheme_ErrorDialogShown) {
+  PaymentsWindowManager::Vcn3dsContext context;
+  context.card = test::GetVirtualCard();
+  context.context_token = kTestContextToken;
+  context.completion_callback = authentication_complete_callback_.Get();
+  context.user_consent_already_given = true;
+  Vcn3dsChallengeOptionMetadata metadata;
+  metadata.url_to_open = GURL("data:text/html,Hello");
+  metadata.success_query_param_name = "token";
+  metadata.failure_query_param_name = "failure";
+  context.challenge_option.vcn_3ds_metadata = std::move(metadata);
+  window_manager().InitVcn3dsAuthentication(std::move(context));
+  EXPECT_TRUE(
+      client()->GetPaymentsAutofillClient()->autofill_error_dialog_shown());
+}
+
 // Tests that an error dialog is shown if there is no success query param name
 // returned from the server.
 // TODO(crbug.com/435092593): Re-enable once flakiness is fixed.
@@ -329,11 +346,10 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to a page where there is a token query param.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?token=sometesttoken"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?token=sometesttoken"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -344,8 +360,8 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
   auto* autofill_client = client();
   EXPECT_TRUE(autofill_client->GetPaymentsAutofillClient()
                   ->autofill_progress_dialog_shown());
-  const std::optional<payments::UnmaskRequestDetails>& unmask_request =
-      static_cast<payments::TestPaymentsNetworkInterface*>(
+  const std::optional<UnmaskRequestDetails>& unmask_request =
+      static_cast<TestPaymentsNetworkInterface*>(
           autofill_client->GetPaymentsAutofillClient()
               ->GetPaymentsNetworkInterface())
           ->unmask_request();
@@ -406,11 +422,10 @@ IN_PROC_BROWSER_TEST_F(
 
   // Navigate to a page where there is a token query param.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?token=sometesttoken"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?token=sometesttoken"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -446,11 +461,10 @@ IN_PROC_BROWSER_TEST_F(
 
   // Navigate to a page where there are shouldProceed and token query params.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?token=sometesttoken"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?token=sometesttoken"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -471,11 +485,10 @@ IN_PROC_BROWSER_TEST_F(
   // Navigate to a page where there is a shouldProceed query param that denotes
   // failure.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?failure=true"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?failure=true"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -496,11 +509,10 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to a page where there is a token query param.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?token=sometesttoken"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?token=sometesttoken"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -510,8 +522,8 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
   // with the correct fields set, and the progress dialog was shown.
   EXPECT_TRUE(
       client()->GetPaymentsAutofillClient()->autofill_progress_dialog_shown());
-  const std::optional<payments::UnmaskRequestDetails>& unmask_request =
-      static_cast<payments::TestPaymentsNetworkInterface*>(
+  const std::optional<UnmaskRequestDetails>& unmask_request =
+      static_cast<TestPaymentsNetworkInterface*>(
           client()->GetPaymentsAutofillClient()->GetPaymentsNetworkInterface())
           ->unmask_request();
   ASSERT_TRUE(unmask_request.has_value());
@@ -549,11 +561,10 @@ IN_PROC_BROWSER_TEST_F(
 
   // Navigate to a page where there is a token query param.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?token=sometesttoken"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?token=sometesttoken"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -586,19 +597,18 @@ IN_PROC_BROWSER_TEST_F(
   // Navigate to a page where there is a failure query param that denotes
   // the authentication failed.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?failure=true"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?failure=true"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
   EXPECT_FALSE(test_api(window_manager()).GetFlowState().has_value());
 
   // Check that the flow was ended and no UnmaskCardRequest was triggered.
-  const std::optional<payments::UnmaskRequestDetails>& unmask_request =
-      static_cast<payments::TestPaymentsNetworkInterface*>(
+  const std::optional<UnmaskRequestDetails>& unmask_request =
+      static_cast<TestPaymentsNetworkInterface*>(
           client()->GetPaymentsAutofillClient()->GetPaymentsNetworkInterface())
           ->unmask_request();
   ASSERT_FALSE(unmask_request.has_value());
@@ -625,11 +635,10 @@ IN_PROC_BROWSER_TEST_F(
   // Navigate to a page where there is a failure query param that denotes
   // the authentication failed.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?failure=true"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?failure=true"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -655,8 +664,8 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
   EXPECT_FALSE(test_api(window_manager()).GetFlowState().has_value());
 
   // Check that the flow was ended and no UnmaskCardRequest was triggered.
-  const std::optional<payments::UnmaskRequestDetails>& unmask_request =
-      static_cast<payments::TestPaymentsNetworkInterface*>(
+  const std::optional<UnmaskRequestDetails>& unmask_request =
+      static_cast<TestPaymentsNetworkInterface*>(
           client()->GetPaymentsAutofillClient()->GetPaymentsNetworkInterface())
           ->unmask_request();
   ASSERT_FALSE(unmask_request.has_value());
@@ -700,11 +709,10 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to a page where there is an unrecognized query param.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(
+      content::OpenURLParams::CreateBrowserInitiated(
           GURL("https://site.example/?unrecognizedQueryParam=true"),
-          content::Referrer(), WindowOpenDisposition::CURRENT_TAB,
-          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-          /*is_renderer_initiated=*/false),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   ClosePopupAndWait();
@@ -712,8 +720,8 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
   EXPECT_FALSE(test_api(window_manager()).GetFlowState().has_value());
 
   // Check that the flow was ended and no UnmaskCardRequest was triggered.
-  const std::optional<payments::UnmaskRequestDetails>& unmask_request =
-      static_cast<payments::TestPaymentsNetworkInterface*>(
+  const std::optional<UnmaskRequestDetails>& unmask_request =
+      static_cast<TestPaymentsNetworkInterface*>(
           client()->GetPaymentsAutofillClient()->GetPaymentsNetworkInterface())
           ->unmask_request();
   ASSERT_FALSE(unmask_request.has_value());
@@ -739,11 +747,10 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to a page where there is a token query param.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?token=sometesttoken"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?token=sometesttoken"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -777,11 +784,10 @@ IN_PROC_BROWSER_TEST_F(
 
   // Navigate to a page where there is a token query param.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL("https://site.example/?token=sometesttoken"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://site.example/?token=sometesttoken"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -832,10 +838,9 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to the URL that denotes success inside of the BNPL pop-up.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(success_url, content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          success_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -864,12 +869,11 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to the URL that denotes success inside of the BNPL pop-up.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL(std::string(kBnplSuccessUrlPrefix) +
-                                  "testqueryparam?param1=true"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(std::string(kBnplSuccessUrlPrefix) +
+               "testqueryparam?param1=true"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -888,12 +892,11 @@ IN_PROC_BROWSER_TEST_F(
 
   // Navigate to the URL that denotes success inside of the BNPL pop-up.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL(std::string(kBnplSuccessUrlPrefix) +
-                                  "testqueryparam?param1=true"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(std::string(kBnplSuccessUrlPrefix) +
+               "testqueryparam?param1=true"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -918,10 +921,9 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to the URL that denotes failure inside of the BNPL pop-up.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(failure_url, content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          failure_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -938,12 +940,11 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to the URL that denotes failure inside of the BNPL pop-up.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL(std::string(kBnplFailureUrlPrefix) +
-                                  "testqueryparam?param1=true"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(std::string(kBnplFailureUrlPrefix) +
+               "testqueryparam?param1=true"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -962,12 +963,11 @@ IN_PROC_BROWSER_TEST_F(
 
   // Navigate to the URL that denotes success inside of the BNPL pop-up.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(GURL(std::string(kBnplFailureUrlPrefix) +
-                                  "testqueryparam?param1=true"),
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(std::string(kBnplFailureUrlPrefix) +
+               "testqueryparam?param1=true"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   WaitForPopupClose();
@@ -1038,11 +1038,10 @@ IN_PROC_BROWSER_TEST_F(DesktopPaymentsWindowManagerInteractiveUiTest,
 
   // Navigate to the URL that denotes the BNPL pop-up has not completed yet.
   GetPopupWebContents()->OpenURL(
-      content::OpenURLParams(success_url_with_different_prefix,
-                             content::Referrer(),
-                             WindowOpenDisposition::CURRENT_TAB,
-                             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          success_url_with_different_prefix,
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 
   ClosePopupAndWait();
@@ -1145,7 +1144,7 @@ IN_PROC_BROWSER_TEST_F(PaymentsWindowUserConsentDialogIntegrationTest,
 // accept callback and creates the pop-up.
 IN_PROC_BROWSER_TEST_F(PaymentsWindowUserConsentDialogIntegrationTest,
                        DialogAccepted) {
-  EXPECT_EQ(chrome::GetTotalBrowserCount(), 1U);
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1U);
 
   RunTestSequence(
       TriggerDialogAndWaitForShow(views::DialogClientView::kOkButtonElementId),
@@ -1153,15 +1152,16 @@ IN_PROC_BROWSER_TEST_F(PaymentsWindowUserConsentDialogIntegrationTest,
       // must be used.
       InSameContext(
           PressButton(views::DialogClientView::kOkButtonElementId),
-          AfterHide(PaymentsWindowUserConsentDialogView::kTopViewId,
-                    []() { EXPECT_EQ(chrome::GetTotalBrowserCount(), 2U); })));
+          AfterHide(PaymentsWindowUserConsentDialogView::kTopViewId, []() {
+            EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 2U);
+          })));
 }
 
 // Tests that the VCN 3DS consent dialog accepted histogram bucket is logged to
 // when the consent dialog is accepted.
 IN_PROC_BROWSER_TEST_F(PaymentsWindowUserConsentDialogIntegrationTest,
                        DialogAccepted_AcceptedHistogramBucketLogs) {
-  EXPECT_EQ(chrome::GetTotalBrowserCount(), 1U);
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1U);
 
   RunTestSequence(
       TriggerDialogAndWaitForShow(views::DialogClientView::kOkButtonElementId),
@@ -1170,7 +1170,11 @@ IN_PROC_BROWSER_TEST_F(PaymentsWindowUserConsentDialogIntegrationTest,
       InSameContext(
           PressButton(views::DialogClientView::kOkButtonElementId),
           AfterHide(PaymentsWindowUserConsentDialogView::kTopViewId,
-                    []() { EXPECT_EQ(chrome::GetTotalBrowserCount(), 2U); }),
+                    []() {
+                      EXPECT_EQ(
+                          GlobalBrowserCollection::GetInstance()->GetSize(),
+                          2U);
+                    }),
           Check([this]() {
             return histogram_tester_.GetBucketCount(
                        kVcn3dsFlowEventsHistogramName,
@@ -1227,6 +1231,5 @@ IN_PROC_BROWSER_TEST_F(PaymentsWindowUserConsentDialogIntegrationTest,
           })));
 }
 
-}  // namespace payments
-
-}  // namespace autofill
+}  // namespace
+}  // namespace autofill::payments

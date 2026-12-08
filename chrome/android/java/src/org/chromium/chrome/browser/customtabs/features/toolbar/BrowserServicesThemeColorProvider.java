@@ -11,7 +11,6 @@ import android.content.res.ColorStateList;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.IntDef;
-import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.blink.mojom.DisplayMode;
@@ -21,16 +20,18 @@ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntent
 import org.chromium.chrome.browser.browserservices.intents.WebappExtras;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabProvider;
 import org.chromium.chrome.browser.customtabs.content.TabObserverRegistrar;
+import org.chromium.chrome.browser.customtabs.content.TabObserverRegistrar.CustomTabTabObserver;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.TopResumedActivityChangedObserver;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.theme.ThemeColorProvider;
 import org.chromium.chrome.browser.theme.ThemeUtils;
-import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
+import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
+import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager.AppHeaderObserver;
 import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.ui.util.ColorUtils;
 import org.chromium.url.GURL;
@@ -45,7 +46,7 @@ import java.lang.annotation.RetentionPolicy;
  */
 @NullMarked
 public class BrowserServicesThemeColorProvider extends ThemeColorProvider
-        implements TopResumedActivityChangedObserver {
+        implements TopResumedActivityChangedObserver, AppHeaderObserver {
 
     @Retention(RetentionPolicy.SOURCE)
     @IntDef({
@@ -80,17 +81,17 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
     private final BrowserServicesIntentDataProvider mIntentDataProvider;
     private final CustomTabActivityTabProvider mTabSupplier;
     private final TabObserverRegistrar mTabObserverRegistrar;
-    private final TopUiThemeColorProvider mTopUiThemeColorProvider;
+    private final ToolbarThemeColorProvider mToolbarThemeColorProvider;
     private boolean mShouldUseTabTheme;
 
     private final ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
     private boolean mIsTopResumedActivity;
     private final @Nullable DesktopWindowStateManager mDesktopWindowStateManager;
 
-    private final TabObserverRegistrar.CustomTabTabObserver mTabObserver =
-            new TabObserverRegistrar.CustomTabTabObserver() {
+    private final CustomTabTabObserver mTabObserver =
+            new CustomTabTabObserver() {
                 @Override
-                protected void onObservingDifferentTab(@NonNull Tab tab) {
+                protected void onObservingDifferentTab(Tab tab) {
                     updateTheme();
                 }
 
@@ -110,6 +111,11 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
                 }
 
                 @Override
+                public void onSSLStateUpdated(Tab tab) {
+                    updateTheme();
+                }
+
+                @Override
                 public void onDidChangeThemeColor(Tab tab, int color) {
                     updateTheme();
                 }
@@ -119,6 +125,8 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
      * @param context The {@link Context} that is used to retrieve color related resources.
      * @param intentDataProvider intent data provider that contains relevant browser service data,
      *     for example web app manifest properties.
+     * @param toolbarThemeColorProvider The {@link ToolbarThemeColorProvider} to get the toolbar
+     *     color from the tab.
      * @param tabSupplier provides current active tab in the browser service.
      * @param tabRegistrar allows to observe active tab changes, including the tab itself.
      * @param activityLifecycleDispatcher The {@link ActivityLifecycleDispatcher} to dispatch {@link
@@ -130,7 +138,7 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
     public BrowserServicesThemeColorProvider(
             Context context,
             BrowserServicesIntentDataProvider intentDataProvider,
-            TopUiThemeColorProvider topUiThemeColorProvider,
+            ToolbarThemeColorProvider toolbarThemeColorProvider,
             CustomTabActivityTabProvider tabSupplier,
             TabObserverRegistrar tabRegistrar,
             ActivityLifecycleDispatcher activityLifecycleDispatcher,
@@ -140,13 +148,18 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
         mIntentDataProvider = intentDataProvider;
         mTabSupplier = tabSupplier;
         mTabObserverRegistrar = tabRegistrar;
-        mTopUiThemeColorProvider = topUiThemeColorProvider;
+        mToolbarThemeColorProvider = toolbarThemeColorProvider;
 
         mDesktopWindowStateManager = desktopWindowStateManager;
+        if (mDesktopWindowStateManager != null) {
+            mDesktopWindowStateManager.addObserver(this);
+        }
         mActivityLifecycleDispatcher = activityLifecycleDispatcher;
         mActivityLifecycleDispatcher.register(this);
 
-        mIsTopResumedActivity = !AppHeaderUtils.isAppInDesktopWindow(mDesktopWindowStateManager);
+        mIsTopResumedActivity =
+                mDesktopWindowStateManager == null
+                        || !mDesktopWindowStateManager.isInUnfocusedDesktopWindow();
 
         tabRegistrar.registerActivityTabObserver(mTabObserver);
 
@@ -243,7 +256,7 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
 
     private @ColorInt int getTabThemeColor(@Nullable Tab tab) {
         assert tab != null;
-        return mTopUiThemeColorProvider.calculateColor(tab, tab.getThemeColor());
+        return mToolbarThemeColorProvider.getToolbarBackgroundColor(tab);
     }
 
     private @ColorInt int getDefaultChromeColor() {
@@ -274,11 +287,23 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
         updateTheme();
     }
 
+    // AppHeaderObserver implementation.
+    @Override
+    public void onDesktopWindowingModeChanged(boolean isInDesktopWindow) {
+        if (mDesktopWindowStateManager != null) {
+            mIsTopResumedActivity = !mDesktopWindowStateManager.isInUnfocusedDesktopWindow();
+        }
+        updateTheme();
+    }
+
     @Override
     public void destroy() {
         super.destroy();
         mTabObserverRegistrar.unregisterActivityTabObserver(mTabObserver);
         mActivityLifecycleDispatcher.unregister(this);
+        if (mDesktopWindowStateManager != null) {
+            mDesktopWindowStateManager.removeObserver(this);
+        }
     }
 
     private static boolean shouldUseDefaultThemeColorForFullscreen(
@@ -292,7 +317,7 @@ public class BrowserServicesThemeColorProvider extends ThemeColorProvider
     }
 
     @VisibleForTesting
-    TabObserverRegistrar.CustomTabTabObserver getTabObserver() {
+    CustomTabTabObserver getTabObserver() {
         return mTabObserver;
     }
 }

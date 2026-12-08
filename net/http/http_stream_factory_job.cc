@@ -24,6 +24,7 @@
 #include "net/base/port_util.h"
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_delegate.h"
+#include "net/base/reconnect_notifier.h"
 #include "net/base/session_usage.h"
 #include "net/base/task/task_runner.h"
 #include "net/base/url_util.h"
@@ -31,6 +32,7 @@
 #include "net/dns/public/secure_dns_policy.h"
 #include "net/http/bidirectional_stream_impl.h"
 #include "net/http/http_basic_stream.h"
+#include "net/http/http_connection_info.h"
 #include "net/http/http_network_session.h"
 #include "net/http/http_server_properties.h"
 #include "net/http/http_stream_factory.h"
@@ -342,7 +344,8 @@ bool HttpStreamFactory::Job::HasAvailableQuicSession() const {
       proxy_info_.proxy_chain(), SessionUsage::kDestination,
       request_info_.socket_tag, request_info_.network_anonymization_key,
       request_info_.secure_dns_policy, require_dns_https_alpn,
-      disable_cert_verification_network_fetches());
+      disable_cert_verification_network_fetches(),
+      request_info_.target_network);
 
   // `WS_OVER_H3` requires a QUIC session that supports Extended CONNECT.
   if (job_type_ == WS_OVER_H3) {
@@ -358,12 +361,13 @@ bool HttpStreamFactory::Job::TargettedSocketGroupHasActiveSocket() const {
   DCHECK(!using_quic_);
   DCHECK(!is_websocket_);
   ClientSocketPool* pool = session_->GetSocketPool(
-      HttpNetworkSession::NORMAL_SOCKET_POOL, proxy_info_.proxy_chain());
+      HttpNetworkSession::SocketPoolType::kNormal, proxy_info_.proxy_chain());
   DCHECK(pool);
   ClientSocketPool::GroupId connection_group(
       destination_, request_info_.privacy_mode,
       request_info_.network_anonymization_key, request_info_.secure_dns_policy,
-      disable_cert_verification_network_fetches());
+      disable_cert_verification_network_fetches(),
+      request_info_.target_network);
   return pool->HasActiveSocket(connection_group);
 }
 
@@ -373,6 +377,10 @@ NextProto HttpStreamFactory::Job::negotiated_protocol() const {
 
 bool HttpStreamFactory::Job::using_spdy() const {
   return negotiated_protocol_ == NextProto::kProtoHTTP2;
+}
+
+bool HttpStreamFactory::Job::is_preconnect() const {
+  return job_type_ == PRECONNECT || job_type_ == PRECONNECT_DNS_ALPN_H3;
 }
 
 url::SchemeHostPort HttpStreamFactory::Job::SchemeHostPortForSupportsSpdy()
@@ -552,7 +560,7 @@ void HttpStreamFactory::Job::RunLoop(int result) {
   // Record histograms which are required for the end of session creation.
   RecordCompletionHistograms(result);
 
-  if ((job_type_ == PRECONNECT) || (job_type_ == PRECONNECT_DNS_ALPN_H3)) {
+  if (is_preconnect()) {
     TaskRunner(priority_)->PostTask(
         FROM_HERE,
         base::BindOnce(&HttpStreamFactory::Job::OnPreconnectsComplete,
@@ -685,6 +693,7 @@ int HttpStreamFactory::Job::DoWait() {
                                   NetLogEventPhase::BEGIN, "should_wait",
                                   should_wait);
   if (should_wait) {
+    wait_start_time_ = base::TimeTicks::Now();
     return ERR_IO_PENDING;
   }
 
@@ -694,6 +703,11 @@ int HttpStreamFactory::Job::DoWait() {
 int HttpStreamFactory::Job::DoWaitComplete(int result) {
   net_log_.EndEvent(NetLogEventType::HTTP_STREAM_JOB_WAITING);
   DCHECK_EQ(OK, result);
+  if (wait_start_time_.has_value()) {
+    CHECK_EQ(job_type_, JobType::MAIN);
+    base::UmaHistogramTimes("Net.HttpStreamFactory.MainJobWaitTime",
+                            base::TimeTicks::Now() - *wait_start_time_);
+  }
   next_state_ = STATE_INIT_CONNECTION;
   return OK;
 }
@@ -709,10 +723,15 @@ void HttpStreamFactory::Job::ResumeInitConnection() {
 }
 
 int HttpStreamFactory::Job::DoInitConnection() {
+  init_connection_time_ = base::TimeTicks::Now();
   net_log_.BeginEvent(NetLogEventType::HTTP_STREAM_JOB_INIT_CONNECTION);
   int result = DoInitConnectionImpl();
   if (!expect_on_quic_session_created_ && !expect_on_quic_host_resolution_) {
-    delegate_->OnConnectionInitialized(this, result);
+    int init_result =
+        result == ERR_IO_PENDING
+            ? quic_request_.last_attempt_failure().value_or(ERR_IO_PENDING)
+            : result;
+    delegate_->OnConnectionInitialized(this, init_result);
   }
   return result;
 }
@@ -789,10 +808,10 @@ int HttpStreamFactory::Job::DoInitConnectionImpl() {
 
       // If we're preconnecting, but we already have a SpdySession, we don't
       // actually need to preconnect any sockets, so we're done.
+      negotiated_protocol_ = NextProto::kProtoHTTP2;
       if (job_type_ == PRECONNECT) {
         return OK;
       }
-      negotiated_protocol_ = NextProto::kProtoHTTP2;
       next_state_ = STATE_CREATE_STREAM;
       return OK;
     }
@@ -804,18 +823,18 @@ int HttpStreamFactory::Job::DoInitConnectionImpl() {
     DCHECK(!is_websocket_);
     DCHECK(request_info_.socket_tag == SocketTag());
 
-    // The lifeime of the preconnect tasks is not controlled by |connection_|.
-    // It may outlives |this|. So we can't use |io_callback_| which holds
+    // The lifetime of the preconnect tasks is not controlled by |connection_|.
+    // It may outlive |this|. So we can't use |io_callback_| which holds
     // base::Unretained(this).
-    auto callback =
-        base::BindOnce(&Job::OnIOComplete, ptr_factory_.GetWeakPtr());
+    auto preconnect_callback = base::BindOnce(&Job::OnPreconnectSocketsComplete,
+                                              ptr_factory_.GetWeakPtr());
 
     return PreconnectSocketsForHttpRequest(
         destination_, request_info_.load_flags, priority_, session_,
         proxy_info_, allowed_bad_certs_, request_info_.privacy_mode,
         request_info_.network_anonymization_key,
-        request_info_.secure_dns_policy, net_log_, num_streams_,
-        std::move(callback));
+        request_info_.secure_dns_policy, request_info_.target_network, net_log_,
+        num_streams_, std::move(preconnect_callback));
   }
 
   ClientSocketPool::ProxyAuthCallback proxy_auth_callback =
@@ -827,16 +846,16 @@ int HttpStreamFactory::Job::DoInitConnectionImpl() {
     return InitSocketHandleForWebSocketRequest(
         destination_, request_info_.load_flags, priority_, session_,
         proxy_info_, allowed_bad_certs_, request_info_.privacy_mode,
-        request_info_.network_anonymization_key, net_log_, connection_.get(),
-        io_callback_, proxy_auth_callback);
+        request_info_.network_anonymization_key, request_info_.target_network,
+        net_log_, connection_.get(), io_callback_, proxy_auth_callback);
   }
 
   return InitSocketHandleForHttpRequest(
       destination_, request_info_.load_flags, priority_, session_, proxy_info_,
       allowed_bad_certs_, request_info_.privacy_mode,
       request_info_.network_anonymization_key, request_info_.secure_dns_policy,
-      request_info_.socket_tag, net_log_, connection_.get(), io_callback_,
-      proxy_auth_callback);
+      request_info_.socket_tag, request_info_.target_network, net_log_,
+      connection_.get(), io_callback_, proxy_auth_callback);
 }
 
 int HttpStreamFactory::Job::DoInitConnectionImplQuic() {
@@ -864,10 +883,9 @@ int HttpStreamFactory::Job::DoInitConnectionImplQuic() {
                 proxy_info_.traffic_annotation())
           : std::nullopt;
 
-  auto initiator =
-      (job_type_ == PRECONNECT || job_type_ == PRECONNECT_DNS_ALPN_H3)
-          ? MultiplexedSessionCreationInitiator::kPreconnect
-          : MultiplexedSessionCreationInitiator::kUnknown;
+  auto initiator = is_preconnect()
+                       ? MultiplexedSessionCreationInitiator::kPreconnect
+                       : MultiplexedSessionCreationInitiator::kUnknown;
 
   SSLConfig server_ssl_config;
   server_ssl_config.disable_cert_verification_network_fetches =
@@ -888,8 +906,9 @@ int HttpStreamFactory::Job::DoInitConnectionImplQuic() {
       SessionUsage::kDestination, request_info_.privacy_mode, priority_,
       request_info_.socket_tag, request_info_.network_anonymization_key,
       request_info_.secure_dns_policy, require_dns_https_alpn,
-      server_cert_verifier_flags, request_info_.url, net_log_,
-      &net_error_details_, initiator, management_config_,
+      server_cert_verifier_flags, request_info_.url,
+      request_info_.target_network, net_log_, &net_error_details_, initiator,
+      management_config_,
       base::BindOnce(&Job::OnFailedOnDefaultNetwork, ptr_factory_.GetWeakPtr()),
       io_callback_);
   if (rv == OK) {
@@ -909,6 +928,8 @@ int HttpStreamFactory::Job::DoInitConnectionImplQuic() {
         base::BindOnce(&Job::OnQuicHostResolution, base::Unretained(this)));
     expect_on_quic_session_created_ = quic_request_.WaitForQuicSessionCreation(
         base::BindOnce(&Job::OnQuicSessionCreated, ptr_factory_.GetWeakPtr()));
+    quic_request_.WaitForAttemptFailure(
+        base::BindOnce(&Job::OnQuicAttemptFailed, ptr_factory_.GetWeakPtr()));
   }
   return rv;
 }
@@ -937,6 +958,14 @@ void HttpStreamFactory::Job::OnQuicSessionCreated(int result) {
   delegate_->OnConnectionInitialized(this, result);
 }
 
+void HttpStreamFactory::Job::OnQuicAttemptFailed(int result) {
+  // The pool reports attempt failures only after the signals it promised, so
+  // OnConnectionInitialized() has already been called.
+  CHECK(!expect_on_quic_host_resolution_);
+  CHECK(!expect_on_quic_session_created_);
+  delegate_->OnQuicAttemptFailed(this, result);
+}
+
 void HttpStreamFactory::Job::OnFailedOnDefaultNetwork(int result) {
   DCHECK(job_type_ == ALTERNATIVE || job_type_ == DNS_ALPN_H3);
   DCHECK(using_quic_);
@@ -948,47 +977,16 @@ int HttpStreamFactory::Job::DoInitConnectionComplete(int result) {
 
   establishing_tunnel_ = false;
 
-  // No need to continue waiting for a session, once a connection is
-  // established.
-  spdy_session_request_.reset();
-
-  if (!using_quic_ && management_config_.has_value()) {
-    // If `DoInitConnection` has completed successfully, we should have a
-    // session in the pool. Note that we cannot rely on `result`, since we would
-    // always get `OK` for preconnects in this situation.
-    if (session_->spdy_session_pool()->FindAvailableSession(
-            spdy_session_key_, enable_ip_based_pooling_for_h2_, is_websocket_,
-            net_log_)) {
-      session_->spdy_session_pool()->AddConnectionManagementConfig(
-          spdy_session_key_, management_config_.value());
-    } else if (management_config_->connection_change_observer) {
-      // If we do not have a session, then we should notify the
-      // ConnectionChangeObserver that the connection establishment has failed.
-      management_config_->connection_change_observer->OnConnectionFailed();
-    }
+  if (!base::FeatureList::IsEnabled(
+          features::kPostHandshakeIpPoolingAllEndpoints)) {
+    // When post-handshake IP pooling is enabled, `spdy_session_request_` is
+    // kept alive until after `FindAvailableSession()` in `DoCreateStream()`, or
+    // reset in `RunLoop()` on all other exit paths.
+    spdy_session_request_.reset();
   }
 
-  if ((job_type_ == PRECONNECT) || (job_type_ == PRECONNECT_DNS_ALPN_H3)) {
-    if (using_quic_) {
-      return result;
-    }
-    DCHECK_EQ(OK, result);
-    return OK;
-  }
-
-  resolve_error_info_ = connection_->resolve_error_info();
-
-  // Determine the protocol (HTTP/1.1, HTTP/2, or HTTP/3). This covers both the
-  // origin and some proxy cases. First, if the URL is HTTPS (or WSS), we may
-  // negotiate HTTP/2 or HTTP/3 with the origin. Second, non-tunneled requests
-  // (i.e. HTTP URLs) through an HTTPS or QUIC proxy work by sending the request
-  // to the proxy directly. In that case, this logic also handles the proxy's
-  // negotiated protocol. HTTPS requests are always tunneled, so at most one of
-  // these applies.
-  //
-  // Tunneled requests may also negotiate ALPN at the proxy, but
-  // HttpProxyConnectJob handles ALPN. The resulting StreamSocket will not
-  // report an ALPN protocol.
+  // Determine the protocol (HTTP/1.1, HTTP/2, or HTTP/3) first so that
+  // negotiated_protocol_ is populated before observers are notified.
   if (result == OK) {
     if (using_quic_) {
       // TODO(davidben): Record these values consistently between QUIC and TCP
@@ -997,8 +995,9 @@ int HttpStreamFactory::Job::DoInitConnectionComplete(int result) {
       if (using_ssl_) {
         negotiated_protocol_ = NextProto::kProtoQUIC;
       }
-    } else if (connection_->socket()->GetNegotiatedProtocol() !=
-               NextProto::kProtoUnknown) {
+    } else if (connection_ && connection_->socket() &&
+               connection_->socket()->GetNegotiatedProtocol() !=
+                   NextProto::kProtoUnknown) {
       // Only connections that use TLS (either to the origin or via a GET to a
       // secure proxy) can negotiate ALPN.
       bool get_to_secure_proxy =
@@ -1026,6 +1025,50 @@ int HttpStreamFactory::Job::DoInitConnectionComplete(int result) {
       }
     }
   }
+
+  MaybeNotifyOfConnectionEstablished(result);
+
+  if (is_preconnect()) {
+    if (using_quic_) {
+      return result;
+    }
+    // When the feature is enabled, the result of preconnect may not be OK.
+    if (!base::FeatureList::IsEnabled(
+            net::features::kEnableErrorCodePropagationForPreconnect)) {
+      DCHECK_EQ(OK, result);
+      return OK;
+    }
+
+    // If we have a session already, this means that the preconnect succeeded,
+    // but the connection was used immediately for a different request that came
+    // in later but was prioritized over the preconnect. In this case, we
+    // proceed to `DoCreateStream`.
+    if (existing_spdy_session_) {
+      CHECK_EQ(OK, result);
+      next_state_ = STATE_CREATE_STREAM;
+      return OK;
+    }
+
+    // Check if the result was not OK (i.e. preconnect failed), or if the
+    // connection was not initialized (i.e. the preconnect succeeded, but was
+    // immediately used for a different request that came in later but was
+    // prioritized over the preconnect. Since we already handle H2 cases above,
+    // we handle H1 cases here).
+    if (result != OK || !connection_->is_initialized()) {
+      // If we do not have a session, then we should notify the
+      // ConnectionChangeObserver that the connection establishment has
+      // failed.
+      if (base::FeatureList::IsEnabled(
+              net::features::kConnectionKeepAliveForHttp2) &&
+          management_config_.has_value() &&
+          management_config_->connection_change_observer) {
+        management_config_->connection_change_observer->OnConnectionFailed();
+      }
+      return result;
+    }
+  }
+
+  resolve_error_info_ = connection_->resolve_error_info();
 
   if (using_quic_ && result < 0 && !proxy_info_.is_direct() &&
       proxy_info_.proxy_chain().Last().is_quic()) {
@@ -1112,6 +1155,34 @@ int HttpStreamFactory::Job::DoInitConnectionComplete(int result) {
   return OK;
 }
 
+void HttpStreamFactory::Job::MaybeNotifyOfConnectionEstablished(int result) {
+  if (result != OK || !management_config_.has_value() ||
+      !management_config_->connection_change_observer) {
+    return;
+  }
+  // If we are preconnecting under no error code propagation, we would always
+  // get `OK` as a result under spdy session. Because of this, we might send out
+  // the `OnConnectionEstablished` even if we did not create a stream. To avoid
+  // this, we return early if we are preconnecting under no error code
+  // propagation.
+  if (is_preconnect() &&
+      !base::FeatureList::IsEnabled(
+          net::features::kEnableErrorCodePropagationForPreconnect)) {
+    return;
+  }
+  CHECK(init_connection_time_.has_value());
+
+  ConnectionChangeNotifier::EstablishedConnectionInfo established_info;
+  established_info.connection_info = negotiated_protocol_;
+  established_info.connection_setup_time =
+      base::TimeTicks::Now() - *init_connection_time_;
+  established_info.initiator =
+      is_preconnect() ? ConnectionEstablishmentInitiator::kPreconnect
+                      : ConnectionEstablishmentInitiator::kRequest;
+  management_config_->connection_change_observer->OnConnectionEstablished(
+      established_info);
+}
+
 int HttpStreamFactory::Job::DoWaitingUserAction(int result) {
   // This state indicates that the stream request is in a partially
   // completed state, and we've called back to the delegate for more
@@ -1168,6 +1239,11 @@ int HttpStreamFactory::Job::DoCreateStream() {
 
   if (!using_spdy()) {
     DCHECK(!expect_spdy_);
+    // If this is a preconnect, we do not want to create a stream since there is
+    // no request associated with the connection. Hence, we return early.
+    if (is_preconnect()) {
+      return OK;
+    }
     bool is_for_get_to_http_proxy = UsingHttpProxyWithoutTunnel();
     if (is_websocket_) {
       DCHECK_NE(job_type_, PRECONNECT);
@@ -1203,6 +1279,7 @@ int HttpStreamFactory::Job::DoCreateStream() {
             spdy_session_key_, enable_ip_based_pooling_for_h2_,
             /* is_websocket = */ false, net_log_);
   }
+  spdy_session_request_.reset();
   if (existing_spdy_session_) {
     // If we have a session, and we have a connection management config, add
     // it to the session pool.
@@ -1216,6 +1293,12 @@ int HttpStreamFactory::Job::DoCreateStream() {
     }
     connection_->Reset();
 
+    // If this is a preconnect, we do not want to create a stream since there is
+    // no request associated with the connection. Hence, we return early.
+    if (is_preconnect()) {
+      return OK;
+    }
+
     int set_result =
         SetSpdyHttpStreamOrBidirectionalStreamImpl(existing_spdy_session_);
     existing_spdy_session_.reset();
@@ -1228,10 +1311,9 @@ int HttpStreamFactory::Job::DoCreateStream() {
     connection_->CloseIdleSocketsInGroup("Switching to HTTP2 session");
   }
 
-  auto initiator =
-      (job_type_ == PRECONNECT || job_type_ == PRECONNECT_DNS_ALPN_H3)
-          ? MultiplexedSessionCreationInitiator::kPreconnect
-          : MultiplexedSessionCreationInitiator::kUnknown;
+  auto initiator = is_preconnect()
+                       ? MultiplexedSessionCreationInitiator::kPreconnect
+                       : MultiplexedSessionCreationInitiator::kUnknown;
 
   base::WeakPtr<SpdySession> spdy_session;
   int rv =
@@ -1247,6 +1329,12 @@ int HttpStreamFactory::Job::DoCreateStream() {
   session_->http_server_properties()->SetSupportsSpdy(
       SchemeHostPortForSupportsSpdy(), request_info_.network_anonymization_key,
       /*supports_spdy=*/true);
+
+  // If this is a preconnect, we do not want to create a stream since there is
+  // no request associated with the connection. Hence, we return early.
+  if (is_preconnect()) {
+    return OK;
+  }
 
   // Create a SpdyHttpStream or a BidirectionalStreamImpl attached to the
   // session.
@@ -1365,8 +1453,39 @@ bool HttpStreamFactory::Job::ShouldThrottleConnectForSpdy() const {
       SchemeHostPortForSupportsSpdy(), request_info_.network_anonymization_key);
 }
 
+void HttpStreamFactory::Job::OnPreconnectSocketsComplete(
+    bool success,
+    std::unique_ptr<ClientSocketHandle> handle) {
+  if (success) {
+    if (handle) {
+      CHECK(handle->is_initialized());
+      connection_ = std::move(handle);
+    } else {
+      // If the preconnect succeeded, but the handle is not initialized, then
+      // this means that the preconnected socket was used for a different
+      // request before creating the `ClientSocketHandle`. Find the existing
+      // session. Note that this will fail if the negotiated protocol is H1,
+      // since we do not create `SpdySession` for H1 sessions.
+      CHECK(!existing_spdy_session_);
+      existing_spdy_session_ =
+          session_->spdy_session_pool()->FindAvailableSession(
+              spdy_session_key_, enable_ip_based_pooling_for_h2_, is_websocket_,
+              net_log_);
+      if (existing_spdy_session_) {
+        negotiated_protocol_ = NextProto::kProtoHTTP2;
+      }
+    }
+  }
+
+  // The preconnect callback only provides a boolean indicating success or
+  // failure. We convert this to a `net::Error` to use the existing logic
+  // which uses `int` to pass around the errors as an argument including
+  // `OnIOComplete()` to be consistent with the rest of the job.
+  OnIOComplete(success ? OK : ERR_FAILED);
+}
+
 void HttpStreamFactory::Job::RecordPreconnectHistograms(int result) {
-  CHECK(job_type_ == PRECONNECT || job_type_ == PRECONNECT_DNS_ALPN_H3);
+  CHECK(is_preconnect());
   constexpr std::string_view kHistogramBase =
       "Net.SessionCreate.GoogleSearch.Preconnect2";
   if (!IsGoogleHostWithAlpnH3(destination_.host())) {

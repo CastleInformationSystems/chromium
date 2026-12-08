@@ -4,8 +4,11 @@
 
 #include "chrome/browser/component_updater/translate_kit_component_installer.h"
 
+#include <stdint.h>
+
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,7 +30,6 @@
 #include "components/on_device_translation/public/paths.h"
 #include "components/on_device_translation/public/pref_names.h"
 #include "components/update_client/update_client_errors.h"
-#include "crypto/sha2.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chromeos/ash/components/dbus/image_loader/image_loader_client.h"
@@ -76,8 +78,9 @@ base::FilePath GetSquashFsImagePath(const base::FilePath& base) {
 
 void SetBinaryPathInPrefs(PrefService* pref_service,
                           const base::FilePath& install_dir) {
-  auto installed_path = GetInstalledPath(install_dir);
-  pref_service->SetFilePath(prefs::kTranslateKitBinaryPath, installed_path);
+  pref_service->SetFilePath(
+      prefs::kTranslateKitBinaryPath,
+      install_dir.empty() ? base::FilePath() : GetInstalledPath(install_dir));
 }
 
 }  // namespace
@@ -166,8 +169,7 @@ base::FilePath TranslateKitComponentInstallerPolicy::GetRelativeInstallDir()
 
 void TranslateKitComponentInstallerPolicy::GetHash(
     std::vector<uint8_t>* hash) const {
-  hash->assign(std::begin(kTranslateKitPublicKeySHA256),
-               std::end(kTranslateKitPublicKeySHA256));
+  hash->assign_range(kTranslateKitPublicKeySHA256);
 }
 
 std::string TranslateKitComponentInstallerPolicy::GetName() const {

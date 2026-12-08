@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "components/user_education/views/help_bubble_view.h"
+
 #include <array>
 #include <memory>
 #include <vector>
@@ -9,6 +11,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/tabs/tab_group_header.h"
@@ -25,12 +28,11 @@
 #include "components/user_education/common/help_bubble/help_bubble_params.h"
 #include "components/user_education/views/help_bubble_delegate.h"
 #include "components/user_education/views/help_bubble_factory_views.h"
-#include "components/user_education/views/help_bubble_view.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/expect_call_in_scope.h"
-#include "ui/base/interaction/framework_specific_implementation.h"
+#include "ui/base/interaction/safe_castable.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
@@ -47,6 +49,10 @@
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "base/mac/mac_util.h"
+#endif
 
 using user_education::HelpBubbleArrow;
 using user_education::HelpBubbleParams;
@@ -67,7 +73,7 @@ class TestHelpBubbleFactory : public user_education::HelpBubbleFactoryViews {
   TestHelpBubbleFactory() : HelpBubbleFactoryViews(GetHelpBubbleDelegate()) {}
   ~TestHelpBubbleFactory() override = default;
 
-  DECLARE_FRAMEWORK_SPECIFIC_METADATA()
+  DECLARE_SAFE_CAST_TARGET()
 
   // Returns whether the bubble owner can show a bubble for the TrackedElement.
   bool CanBuildBubbleForTrackedElement(
@@ -94,7 +100,7 @@ class TestHelpBubbleFactory : public user_education::HelpBubbleFactoryViews {
   }
 };
 
-DEFINE_FRAMEWORK_SPECIFIC_METADATA(TestHelpBubbleFactory)
+DEFINE_SAFE_CAST_TARGET(TestHelpBubbleFactory)
 
 }  // namespace
 
@@ -134,8 +140,7 @@ class HelpBubbleViewInteractiveUiTest : public InteractiveBrowserTest {
   void SetUpOnMainThread() override {
     InteractiveBrowserTest::SetUpOnMainThread();
     factories_.MaybeRegister<TestHelpBubbleFactory>();
-    factories_.MaybeRegister<user_education::HelpBubbleFactoryViews>(
-        GetHelpBubbleDelegate());
+    RegisterChromeHelpBubbleFactories(factories_);
   }
 
   void TearDownOnMainThread() override {
@@ -232,7 +237,7 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleViewInteractiveUiTest,
 #endif
 IN_PROC_BROWSER_TEST_F(HelpBubbleViewInteractiveUiTest,
                        MAYBE_BubblePreventsCloseOnLossOfFocus) {
-  browser()->tab_strip_model()->AddToNewGroup({0});
+  browser()->GetTabStripModel()->AddToNewGroup({0});
 
   HelpBubbleParams params;
   params.body_text = u"foo";
@@ -246,7 +251,7 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleViewInteractiveUiTest,
 
       // Trigger the tab group editor.
       AfterShow(kTabGroupHeaderElementId,
-                [](ui::TrackedElement* element) {
+                [this](ui::TrackedElement* element) {
                   // Show the tab group editor bubble.
                   auto* const view = AsView(element);
                   view->ShowContextMenu(view->GetLocalBounds().CenterPoint(),
@@ -349,6 +354,13 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleViewInteractiveUiTest, MAYBE_AnnotateMenu) {
     GTEST_SKIP_(kLinuxWaylandErrorMessage);
   }
 
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/510801992): Re-enable on macOS 26 once test is deflaked
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
+#endif
+
   UNCALLED_MOCK_CALLBACK(base::OnceClosure, default_button_clicked);
   constexpr char16_t kButton1Text[] = u"button 1";
 
@@ -390,6 +402,13 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleViewInteractiveUiTest, TwoMenuHelpBubbles) {
   if (SkipIfLinuxWayland()) {
     GTEST_SKIP_(kLinuxWaylandErrorMessage);
   }
+
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/510801992): Re-enable on macOS 26 once test is deflaked
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
+#endif
 
   UNCALLED_MOCK_CALLBACK(base::OnceClosure, button_clicked);
   constexpr char16_t kButtonText[] = u"button";
@@ -448,6 +467,13 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleViewInteractiveUiTest,
   if (SkipIfLinuxWayland()) {
     GTEST_SKIP_(kLinuxWaylandErrorMessage);
   }
+
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/510801992): Re-enable on macOS 26 once test is deflaked
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
+#endif
 
   UNCALLED_MOCK_CALLBACK(base::OnceClosure, default_button_clicked);
   constexpr char16_t kButton1Text[] = u"button 1";

@@ -4,7 +4,9 @@
 
 #include "components/autofill/core/browser/geo/phone_number_i18n.h"
 
+#include <algorithm>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -15,6 +17,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/autofill_country.h"
 #include "third_party/libphonenumber/phonenumber_api.h"
 
@@ -24,20 +27,50 @@ namespace {
 
 using ::i18n::phonenumbers::PhoneNumberUtil;
 
+enum class PhoneFormat {
+  kE164,
+  kInternational,
+  kNational,
+  kNationalWithoutTrunkPrefix,
+};
+
 // Formats the `phone_number` to the specified `format`. Returns the original
 // number if the operation is not possible.
 std::string FormatPhoneNumber(std::string_view phone_number,
                               const std::string& country_code,
-                              PhoneNumberUtil::PhoneNumberFormat format) {
+                              PhoneFormat format) {
   ::i18n::phonenumbers::PhoneNumber parsed_number;
   PhoneNumberUtil* phone_number_util = PhoneNumberUtil::GetInstance();
-  if (phone_number_util->Parse(phone_number, country_code, &parsed_number) !=
+  if (phone_number_util->Parse(std::string(phone_number), country_code,
+                               &parsed_number) !=
       PhoneNumberUtil::NO_PARSING_ERROR) {
     return std::string(phone_number);
   }
 
   std::string formatted_number;
-  phone_number_util->Format(parsed_number, format, &formatted_number);
+  switch (format) {
+    case PhoneFormat::kE164:
+      phone_number_util->Format(parsed_number, PhoneNumberUtil::E164,
+                                &formatted_number);
+      break;
+    case PhoneFormat::kInternational:
+      phone_number_util->Format(parsed_number, PhoneNumberUtil::INTERNATIONAL,
+                                &formatted_number);
+      break;
+    case PhoneFormat::kNational:
+      phone_number_util->Format(parsed_number, PhoneNumberUtil::NATIONAL,
+                                &formatted_number);
+      break;
+    case PhoneFormat::kNationalWithoutTrunkPrefix:
+      // `Parse()` strips the trunk prefix. Setting `FROM_DEFAULT_COUNTRY` tells
+      // `FormatInOriginalFormat()` to use the national format without re-adding
+      // the trunk prefix.
+      parsed_number.set_country_code_source(
+          ::i18n::phonenumbers::PhoneNumber::FROM_DEFAULT_COUNTRY);
+      phone_number_util->FormatInOriginalFormat(parsed_number, country_code,
+                                                &formatted_number);
+      break;
+  }
   return formatted_number;
 }
 
@@ -99,8 +132,8 @@ bool IsValidPhoneNumber(std::string_view phone_number,
                         const std::string& country_code) {
   ::i18n::phonenumbers::PhoneNumber parsed_number;
   PhoneNumberUtil* phone_util = PhoneNumberUtil::GetInstance();
-  auto result = phone_util->ParseAndKeepRawInput(phone_number, country_code,
-                                                 &parsed_number);
+  auto result = phone_util->ParseAndKeepRawInput(std::string(phone_number),
+                                                 country_code, &parsed_number);
 
   return result == ::i18n::phonenumbers::PhoneNumberUtil::NO_PARSING_ERROR &&
          phone_util->IsValidNumber(parsed_number);
@@ -121,8 +154,8 @@ bool IsPossiblePhoneNumber(std::string_view phone_number,
                            const std::string& country_code) {
   ::i18n::phonenumbers::PhoneNumber parsed_number;
   PhoneNumberUtil* phone_util = PhoneNumberUtil::GetInstance();
-  auto result = phone_util->ParseAndKeepRawInput(phone_number, country_code,
-                                                 &parsed_number);
+  auto result = phone_util->ParseAndKeepRawInput(std::string(phone_number),
+                                                 country_code, &parsed_number);
 
   return result == ::i18n::phonenumbers::PhoneNumberUtil::NO_PARSING_ERROR &&
          phone_util->IsPossibleNumber(parsed_number);
@@ -252,10 +285,28 @@ bool ConstructPhoneNumber(std::u16string_view input_whole_number,
   return true;
 }
 
+bool PhoneNumbersMatch(const ::i18n::phonenumbers::PhoneNumber& number_a,
+                       const ::i18n::phonenumbers::PhoneNumber& number_b,
+                       bool support_short_nsn_match) {
+  switch (PhoneNumberUtil::GetInstance()->IsNumberMatch(number_a, number_b)) {
+    case PhoneNumberUtil::INVALID_NUMBER:
+    case PhoneNumberUtil::NO_MATCH:
+      return false;
+    case PhoneNumberUtil::SHORT_NSN_MATCH:
+      return support_short_nsn_match;
+    case PhoneNumberUtil::NSN_MATCH:
+    case PhoneNumberUtil::EXACT_MATCH:
+      return true;
+  }
+
+  NOTREACHED();
+}
+
 bool PhoneNumbersMatch(std::u16string_view number_a,
                        std::u16string_view number_b,
                        std::string_view raw_region,
-                       std::string_view app_locale) {
+                       std::string_view app_locale,
+                       bool support_short_nsn_match) {
   if (number_a.empty() && number_b.empty()) {
     return true;
   }
@@ -282,18 +333,7 @@ bool PhoneNumbersMatch(std::u16string_view number_a,
     return false;
   }
 
-  switch (phone_util->IsNumberMatch(i18n_number1, i18n_number2)) {
-    case PhoneNumberUtil::INVALID_NUMBER:
-    case PhoneNumberUtil::NO_MATCH:
-      return false;
-    case PhoneNumberUtil::SHORT_NSN_MATCH:
-      return false;
-    case PhoneNumberUtil::NSN_MATCH:
-    case PhoneNumberUtil::EXACT_MATCH:
-      return true;
-  }
-
-  NOTREACHED();
+  return PhoneNumbersMatch(i18n_number1, i18n_number2, support_short_nsn_match);
 }
 
 std::u16string GetFormattedPhoneNumberForDisplay(const AutofillProfile& profile,
@@ -313,25 +353,27 @@ std::u16string GetFormattedPhoneNumberForDisplay(const AutofillProfile& profile,
   const std::string country_code =
       data_util::GetCountryCodeWithFallback(profile, locale);
   if (IsValidPhoneNumber(tentative_intl_phone, country_code)) {
-    return base::UTF8ToUTF16(
-        FormatPhoneNumber(tentative_intl_phone, country_code,
-                          PhoneNumberUtil::PhoneNumberFormat::INTERNATIONAL));
+    return base::UTF8ToUTF16(FormatPhoneNumber(
+        tentative_intl_phone, country_code, PhoneFormat::kInternational));
   }
 
   if (IsValidPhoneNumber(phone, country_code)) {
     return base::UTF8ToUTF16(
-        FormatPhoneNumber(phone, country_code,
-                          PhoneNumberUtil::PhoneNumberFormat::INTERNATIONAL));
+        FormatPhoneNumber(phone, country_code, PhoneFormat::kInternational));
   }
 
   return base::UTF8ToUTF16(phone);
 }
 
 std::string FormatPhoneNationallyForDisplay(std::string_view phone_number,
-                                            const std::string& country_code) {
+                                            const std::string& country_code,
+                                            FieldType field_type) {
   if (IsValidPhoneNumber(phone_number, country_code)) {
-    return FormatPhoneNumber(phone_number, country_code,
-                             PhoneNumberUtil::PhoneNumberFormat::NATIONAL);
+    return FormatPhoneNumber(
+        phone_number, country_code,
+        field_type == PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX
+            ? PhoneFormat::kNationalWithoutTrunkPrefix
+            : PhoneFormat::kNational);
   }
   return std::string(phone_number);
 }
@@ -340,7 +382,7 @@ std::string FormatPhoneForDisplay(std::string_view phone_number,
                                   const std::string& country_code) {
   if (IsValidPhoneNumber(phone_number, country_code)) {
     return FormatPhoneNumber(phone_number, country_code,
-                             PhoneNumberUtil::PhoneNumberFormat::INTERNATIONAL);
+                             PhoneFormat::kInternational);
   }
   return std::string(phone_number);
 }
@@ -348,8 +390,7 @@ std::string FormatPhoneForDisplay(std::string_view phone_number,
 std::string FormatPhoneForResponse(std::string_view phone_number,
                                    const std::string& country_code) {
   if (IsValidPhoneNumber(phone_number, country_code)) {
-    return FormatPhoneNumber(phone_number, country_code,
-                             PhoneNumberUtil::PhoneNumberFormat::E164);
+    return FormatPhoneNumber(phone_number, country_code, PhoneFormat::kE164);
   }
   return std::string(phone_number);
 }
@@ -358,7 +399,9 @@ PhoneObject::PhoneObject() = default;
 
 PhoneObject::PhoneObject(std::u16string_view number,
                          const std::string& region,
-                         bool infer_country_code) {
+                         bool infer_country_code)
+    : creation_region_hint_(region),
+      infer_country_code_from_region_hint_(infer_country_code) {
   DCHECK_EQ(2u, region.size());
 
   auto i18n_number = std::make_unique<::i18n::phonenumbers::PhoneNumber>();
@@ -394,6 +437,9 @@ PhoneObject& PhoneObject::operator=(const PhoneObject& other) {
   }
 
   region_ = other.region_;
+  creation_region_hint_ = other.creation_region_hint_;
+  infer_country_code_from_region_hint_ =
+      other.infer_country_code_from_region_hint_;
 
   if (other.i18n_number_) {
     i18n_number_ = std::make_unique<::i18n::phonenumbers::PhoneNumber>(
@@ -442,15 +488,6 @@ const std::u16string& PhoneObject::GetWholeNumber() const {
   }
 
   return whole_number_;
-}
-
-std::string PhoneObject::GetRegionCode() const {
-  std::string region_code;
-  if (i18n_number_){
-    PhoneNumberUtil* phone_util = PhoneNumberUtil::GetInstance();
-    phone_util->GetRegionCodeForNumber(*i18n_number_, &region_code);
-  }
-  return region_code;
 }
 
 }  // namespace i18n

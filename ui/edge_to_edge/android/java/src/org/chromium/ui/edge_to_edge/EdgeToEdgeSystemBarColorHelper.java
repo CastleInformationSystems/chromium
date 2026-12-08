@@ -122,11 +122,11 @@ public class EdgeToEdgeSystemBarColorHelper extends BaseSystemBarColorHelper {
         // In ChromeTabbedActivity the delegate is null because native has not initialized. Prevents
         // setting the window status bar to transparent when the delegate is null.
         int windowStatusBarColor = mStatusBarColor;
-        if (mIsActivityEdgeToEdge
-                && delegateHelper != null
-                && delegateHelper.canSetStatusBarColor()) {
-            delegateHelper.setStatusBarColor(mStatusBarColor);
-            windowStatusBarColor = Color.TRANSPARENT;
+        if (mIsActivityEdgeToEdge) {
+            if (delegateHelper != null && delegateHelper.canSetStatusBarColor()) {
+                delegateHelper.setStatusBarColor(mStatusBarColor);
+                windowStatusBarColor = Color.TRANSPARENT;
+            }
         }
 
         mWindowColorHelper.setStatusBarColor(windowStatusBarColor);

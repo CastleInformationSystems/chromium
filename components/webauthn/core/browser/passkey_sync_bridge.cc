@@ -108,11 +108,6 @@ void PasskeySyncBridge::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-std::unique_ptr<syncer::MetadataChangeList>
-PasskeySyncBridge::CreateMetadataChangeList() {
-  return syncer::DataTypeStore::WriteBatch::CreateMetadataChangeList();
-}
-
 std::optional<syncer::ModelError> PasskeySyncBridge::MergeFullSyncData(
     std::unique_ptr<syncer::MetadataChangeList> metadata_changes,
     syncer::EntityChangeList entity_changes) {
@@ -123,11 +118,11 @@ std::optional<syncer::ModelError> PasskeySyncBridge::MergeFullSyncData(
   // Google Password Manager passkeys are disabled when Sync is disabled so it
   // shouldn't be the case that there are any local entities when Sync starts.
   // But it can happen in corner cases. This code uploads any such entities to
-  // the server.
-  base::flat_set<std::string_view> local_only_sync_ids;
-  for (const auto& it : data_) {
-    local_only_sync_ids.insert(it.first);
-  }
+  // the server. The string_views in `local_only_sync_ids` reference std::string
+  // keys in `data_` and so remain valid until they are consumed below.
+  auto local_only_sync_ids = base::MakeFlatSet<std::string_view>(
+      data_, /*comp=*/{},
+      [](const auto& it) { return std::string_view(it.first); });
   for (const auto& change : entity_changes) {
     local_only_sync_ids.erase(change->storage_key());
   }
@@ -146,7 +141,7 @@ PasskeySyncBridge::ApplyIncrementalSyncChanges(
     std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
     syncer::EntityChangeList entity_changes) {
   std::unique_ptr<syncer::DataTypeStore::WriteBatch> write_batch =
-      store_->CreateWriteBatch();
+      store_->CreateWriteBatch(std::move(metadata_change_list));
 
   std::vector<PasskeyModelChange> changes;
   for (const auto& entity_change : entity_changes) {
@@ -178,7 +173,6 @@ PasskeySyncBridge::ApplyIncrementalSyncChanges(
     }
   }
 
-  write_batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   store_->CommitWriteBatch(
       std::move(write_batch),
       base::BindOnce(&PasskeySyncBridge::OnStoreCommitWriteBatch,
@@ -208,6 +202,14 @@ std::unique_ptr<syncer::DataBatch> PasskeySyncBridge::GetAllDataForDebugging() {
   return batch;
 }
 
+sync_pb::EntitySpecifics
+PasskeySyncBridge::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics& entity_specifics) const {
+  // Clears all fields by default to avoid the memory and I/O overhead of an
+  // additional copy of the data.
+  return sync_pb::EntitySpecifics();
+}
+
 bool PasskeySyncBridge::IsEntityDataValid(
     const syncer::EntityData& entity_data) const {
   return passkey_model_utils::IsPasskeyValid(
@@ -228,7 +230,8 @@ std::string PasskeySyncBridge::GetStorageKey(
 void PasskeySyncBridge::ApplyDisableSyncChanges(
     std::unique_ptr<syncer::MetadataChangeList> delete_metadata_change_list) {
   CHECK(store_);
-  store_->DeleteAllDataAndMetadata(base::DoNothing());
+  store_->DeleteAllDataAndMetadata(std::move(delete_metadata_change_list),
+                                   base::DoNothing());
   std::vector<PasskeyModelChange> changes;
   for (const auto& passkey : data_) {
     changes.emplace_back(PasskeyModelChange::ChangeType::REMOVE,
@@ -256,6 +259,19 @@ base::flat_set<std::string> PasskeySyncBridge::GetAllSyncIds() const {
   std::ranges::transform(data_, std::back_inserter(sync_ids),
                          [](const auto& pair) { return pair.first; });
   return base::flat_set<std::string>(base::sorted_unique, std::move(sync_ids));
+}
+
+base::flat_set<int32_t> PasskeySyncBridge::GetDeviceAuthorizationKeyVersions()
+    const {
+  base::flat_set<int32_t> versions;
+  for (const auto& [sync_id, passkey] : data_) {
+    if (passkey.encrypted_data_case() ==
+            sync_pb::WebauthnCredentialSpecifics::kSecurityDomainEncrypted &&
+        passkey.has_device_authorization_key_version()) {
+      versions.insert(passkey.device_authorization_key_version());
+    }
+  }
+  return versions;
 }
 
 std::vector<sync_pb::WebauthnCredentialSpecifics>
@@ -453,29 +469,6 @@ bool PasskeySyncBridge::UpdatePasskeyEncryptedBlob(
             return true;
           },
           new_encrypted_blob));
-}
-
-sync_pb::WebauthnCredentialSpecifics PasskeySyncBridge::CreatePasskey(
-    std::string_view rp_id,
-    const UserEntity& user_entity,
-    base::span<const uint8_t> trusted_vault_key,
-    int32_t trusted_vault_key_version,
-    std::vector<uint8_t>* public_key_spki_der_out) {
-  CHECK(IsReady());
-
-  auto [specifics, public_key_spki_der] =
-      webauthn::passkey_model_utils::GeneratePasskeyAndEncryptSecrets(
-          rp_id, user_entity, trusted_vault_key, trusted_vault_key_version,
-          /*extension_input_data=*/{}, /*extension_output_data=*/nullptr);
-
-  AddShadowedCredentialIdsToNewPasskey(specifics);
-
-  AddPasskeyInternal(specifics);
-
-  if (public_key_spki_der_out != nullptr) {
-    *public_key_spki_der_out = std::move(public_key_spki_der);
-  }
-  return specifics;
 }
 
 void PasskeySyncBridge::CreatePasskey(

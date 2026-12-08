@@ -1,4 +1,10 @@
-team_email: "chrome-actor@google.com"
-buganizer: {
-  component_id: 1707859
+mixins: "//components/actor/COMMON_METADATA"
+agentic_review: {
+  capability_groups: {
+    path_expression: "chrome/browser/actor/tools/.*\\.(cc|h)"
+    review_capability_skills: [
+      "agents/skills/actor-tool-registration/SKILL.md"
+    ]
+  }
 }
+

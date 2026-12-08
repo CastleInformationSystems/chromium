@@ -8,21 +8,26 @@ import static org.chromium.chrome.browser.tasks.tab_management.MessageCardViewPr
 import static org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.CARD_ALPHA;
 import static org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.CARD_ANIMATION_STATUS;
 import static org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.CARD_TYPE;
+import static org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.ModelType.ARCHIVED_TAB_GROUP;
 import static org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.ModelType.MESSAGE;
 import static org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.ModelType.TAB;
 import static org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.ModelType.TAB_GROUP;
+import static org.chromium.chrome.browser.tasks.tab_management.TabProperties.TAB_GROUP_HEADER_ID;
 import static org.chromium.chrome.browser.tasks.tab_management.TabProperties.TAB_GROUP_SYNC_ID;
 import static org.chromium.chrome.browser.tasks.tab_management.TabProperties.TAB_ID;
 import static org.chromium.chrome.browser.tasks.tab_management.TabSwitcherMessageManager.MessageType.ARCHIVED_TABS_MESSAGE;
 
-import android.util.Pair;
-
 import androidx.annotation.IntDef;
+import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabGroupItem;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabItem;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListItem;
 import org.chromium.ui.modelutil.MVCListAdapter;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyListModel;
@@ -34,10 +39,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.List;
 
-/**
- * A {@link PropertyListModel} implementation to keep information about a list of {@link
- * org.chromium.chrome.browser.tab.Tab}s.
- */
+/** A {@link PropertyListModel} implementation to keep information about a list of {@link Tab}s. */
 @NullMarked
 public class TabListModel extends ModelList {
     @IntDef({
@@ -62,24 +64,47 @@ public class TabListModel extends ModelList {
         static final long BASE_ANIMATION_DURATION_MS = 218;
 
         /** Supported Model type within this ModelList. */
-        @IntDef({TAB, MESSAGE, TAB_GROUP})
+        @IntDef({TAB, MESSAGE, TAB_GROUP, ARCHIVED_TAB_GROUP})
         @Retention(RetentionPolicy.SOURCE)
         @Target(ElementType.TYPE_USE)
         public @interface ModelType {
 
+            /** A single regular tab card. */
             int TAB = 0;
+
+            /** A message card (e.g. promos, iph, price drops). */
             int MESSAGE = 1;
+
+            /**
+             * A regular tab group header card. Used to represent headers in layouts containing tab
+             * groups.
+             */
             int TAB_GROUP = 2;
+
+            /**
+             * An archived tab group card. Used exclusively in the Archived Tabs dialog. Cards of
+             * this type should not be mixed with TAB_GROUP cards in the same list, as index lookup
+             * and count helpers assume they are kept separate.
+             */
+            int ARCHIVED_TAB_GROUP = 3;
         }
 
-        /** This corresponds to {@link CardProperties.ModelType}*/
-        public static final PropertyModel.ReadableIntPropertyKey CARD_TYPE =
-                new PropertyModel.ReadableIntPropertyKey();
+        /** This corresponds to {@link CardProperties.ModelType} */
+        public static final PropertyModel.WritableIntDefPropertyKey<ModelType> CARD_TYPE =
+                new PropertyModel.WritableIntDefPropertyKey<>(ModelType.TAB);
 
         public static final PropertyModel.WritableFloatPropertyKey CARD_ALPHA =
                 new PropertyModel.WritableFloatPropertyKey();
         public static final PropertyModel.WritableIntPropertyKey CARD_ANIMATION_STATUS =
                 new PropertyModel.WritableIntPropertyKey();
+    }
+
+    /**
+     * @param index The index to check.
+     * @return Whether the given index is a valid position in the model list.
+     */
+    public boolean isValidIndex(int index) {
+        return index >= 0 && index < size();
     }
 
     /**
@@ -91,21 +116,35 @@ public class TabListModel extends ModelList {
     public int indexFromTabId(int tabId) {
         for (int i = 0; i < size(); i++) {
             PropertyModel model = get(i).model;
+            // This intentionally skips TAB_GROUP cards because this method is meant
+            // to find the index of a specific tab, not a group header.
             if (model.get(CARD_TYPE) == TAB && model.get(TAB_ID) == tabId) return i;
         }
         return TabModel.INVALID_TAB_INDEX;
     }
 
-    /**
-     * Lookup the position of a tab group by its sync ID.
-     *
-     * @param syncId The sync ID to search for.
-     * @return The index within the model list or {@link TabModel.INVALID_TAB_INDEX}.
-     */
-    public int indexFromSyncId(String syncId) {
+    /** Returns the property model of the first tab card or null if one does not exist. */
+    public @Nullable PropertyModel getFirstTabPropertyModel() {
         for (int i = 0; i < size(); i++) {
             PropertyModel model = get(i).model;
-            if (model.get(CARD_TYPE) == TAB_GROUP && model.get(TAB_GROUP_SYNC_ID).equals(syncId)) {
+            if (TabProperties.isTabOrTabGroup(model)) {
+                return model;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Lookup the position of a tab group header by its group ID.
+     *
+     * @param tabGroupId The group ID to search for.
+     * @return The index within the model list or {@link TabModel#INVALID_TAB_INDEX}.
+     */
+    public int indexFromTabGroupId(Token tabGroupId) {
+        for (int i = 0; i < size(); i++) {
+            PropertyModel model = get(i).model;
+            if (model.get(CARD_TYPE) == TAB_GROUP
+                    && tabGroupId.equals(model.get(TAB_GROUP_HEADER_ID))) {
                 return i;
             }
         }
@@ -113,59 +152,63 @@ public class TabListModel extends ModelList {
     }
 
     /**
-     * Lookup a {@link PropertyModel} for the tab by its ID.
+     * Finds the index of a given {@link PropertyModel} in the model list.
      *
-     * @param tabId The tab ID to search for.
-     * @return The property model in the model list or null.
+     * @param model The {@link PropertyModel} to search for.
+     * @return The index within the model list or {@link TabModel#INVALID_TAB_INDEX}.
      */
-    public @Nullable PropertyModel getModelFromTabId(int tabId) {
+    public int indexFromModel(@Nullable PropertyModel model) {
+        if (model == null) return TabModel.INVALID_TAB_INDEX;
         for (int i = 0; i < size(); i++) {
-            PropertyModel model = get(i).model;
-            if (model.get(CARD_TYPE) == TAB && model.get(TAB_ID) == tabId) return model;
+            if (get(i).model == model) return i;
         }
-        return null;
+        return TabModel.INVALID_TAB_INDEX;
     }
 
     /**
-     * Lookup a {@link PropertyModel} for the tab group by its sync ID.
+     * Lookup the position of an archived tab group by its sync ID.
+     *
+     * @param syncId The sync ID to search for.
+     * @return The index within the model list or {@link TabModel#INVALID_TAB_INDEX}.
+     */
+    public int indexFromArchivedTabGroupSyncId(String syncId) {
+        for (int i = 0; i < size(); i++) {
+            PropertyModel model = get(i).model;
+            if (model.get(CARD_TYPE) == ARCHIVED_TAB_GROUP
+                    && model.get(TAB_GROUP_SYNC_ID).equals(syncId)) {
+                return i;
+            }
+        }
+        return TabModel.INVALID_TAB_INDEX;
+    }
+
+    /**
+     * Lookup a {@link PropertyModel} for the archived tab group by its sync ID.
      *
      * @param syncId The sync ID to search for.
      * @return The property model in the model list or null.
      */
-    public @Nullable PropertyModel getModelFromSyncId(String syncId) {
+    public @Nullable PropertyModel getModelFromArchivedTabGroupSyncId(String syncId) {
         for (int i = 0; i < size(); i++) {
             PropertyModel model = get(i).model;
-            if (model.get(CARD_TYPE) == TAB_GROUP && model.get(TAB_GROUP_SYNC_ID).equals(syncId)) {
+            if (model.get(CARD_TYPE) == ARCHIVED_TAB_GROUP
+                    && model.get(TAB_GROUP_SYNC_ID).equals(syncId)) {
                 return model;
             }
         }
         return null;
     }
 
-    /** Returns the property model of the first tab card or null if one does not exist. */
-    public @Nullable PropertyModel getFirstTabPropertyModel() {
+    /** Returns the number of ARCHIVED_TAB_GROUP cards in the TabListModel. */
+    public int getArchivedTabGroupCardCount() {
+        int tabGroupCardCount = 0;
         for (int i = 0; i < size(); i++) {
             PropertyModel model = get(i).model;
-            if (model.get(CARD_TYPE) == TAB) {
-                return model;
+            if (model.get(CARD_TYPE) == ARCHIVED_TAB_GROUP) {
+                tabGroupCardCount++;
             }
         }
-        return null;
-    }
-
-    /**
-     * Find the Nth TAB card in the {@link TabListModel}.
-     *
-     * @param n N of the Nth TAB card.
-     * @return The index of Nth TAB card in the {@link TabListModel} or TabModel.INVALID_TAB_INDEX
-     *     if not enough tabs exist.
-     */
-    public int indexOfNthTabCardOrInvalid(int n) {
-        int index = indexOfNthTabCard(n);
-        if (index < 0 || index >= size() || get(index).model.get(CARD_TYPE) != TAB) {
-            return TabModel.INVALID_TAB_INDEX;
-        }
-        return index;
+        return tabGroupCardCount;
     }
 
     /**
@@ -181,7 +224,7 @@ public class TabListModel extends ModelList {
         int lastTabIndex = TabModel.INVALID_TAB_INDEX;
         for (int i = 0; i < size(); i++) {
             PropertyModel model = get(i).model;
-            if (model.get(CARD_TYPE) == TAB || model.get(CARD_TYPE) == TAB_GROUP) {
+            if (TabProperties.isTabOrTabGroup(model)) {
                 if (tabCount++ == n) return i;
                 lastTabIndex = i;
             }
@@ -191,25 +234,104 @@ public class TabListModel extends ModelList {
         return lastTabIndex + 1;
     }
 
-    /** Returns the filter index of a tab from its view index. */
-    public int indexOfTabCardsOrInvalid(int index) {
-        if (index < 0 || index >= size() || get(index).model.get(CARD_TYPE) != TAB) {
-            return TabModel.INVALID_TAB_INDEX;
-        }
+    // TabListDataProvider item lookup methods.
 
-        return getTabCardCountsBefore(index);
+    /**
+     * Returns the index of the first TAB or TAB_GROUP card in the {@link TabListModel}, i.e. where
+     * the tab region begins after any leading non-tab items (e.g. message cards).
+     *
+     * @return The index of the first tab or tab group card, or {@link #size()} if there are none.
+     */
+    public int tabRegionStart() {
+        for (int i = 0; i < size(); i++) {
+            if (TabProperties.isTabOrTabGroup(get(i).model)) return i;
+        }
+        return size();
     }
 
-    /** Get the number of TAB_GROUP cards in the TabListModel. */
-    public int getTabGroupCardCount() {
-        int tabGroupCardCount = 0;
+    /**
+     * Returns whether the given card model represents the given {@link TabListItem}.
+     *
+     * @param model The card model to check.
+     * @param item The data provider item to compare against.
+     */
+    @VisibleForTesting
+    static boolean matchesItem(PropertyModel model, TabListItem item) {
+        if (item instanceof TabItem tabItem) {
+            return TabProperties.isTabOrTabGroup(model)
+                    && !TabProperties.isTabGroupHeader(model)
+                    && TabProperties.getTabId(model) == tabItem.getTabId();
+        } else if (item instanceof TabGroupItem groupItem) {
+            return TabProperties.isTabGroupHeader(model)
+                    && groupItem.getTabGroupId().equals(model.get(TAB_GROUP_HEADER_ID));
+        }
+        assert false : "Unsupported TabListItem: " + item;
+        return false;
+    }
+
+    /**
+     * Returns whether the tab and tab group cards match {@code items} one-to-one, in order,
+     * ignoring non-tab cards such as message cards.
+     */
+    public boolean matchesItems(List<? extends TabListItem> items) {
+        int itemsIndex = 0;
         for (int i = 0; i < size(); i++) {
             PropertyModel model = get(i).model;
-            if (model.get(CARD_TYPE) == TAB_GROUP) {
-                tabGroupCardCount++;
+            if (!TabProperties.isTabOrTabGroup(model)) continue;
+            if (itemsIndex >= items.size() || !matchesItem(model, items.get(itemsIndex))) {
+                return false;
+            }
+            itemsIndex++;
+        }
+        return itemsIndex == items.size();
+    }
+
+    /**
+     * Returns the {@link TabListModel} index of the card representing the given item.
+     *
+     * @param item The data provider item to find.
+     * @return The index of the card, or {@link TabModel#INVALID_TAB_INDEX} if there is none. Items
+     *     with a null tab or an empty group never got a card, so this is not asserted.
+     */
+    public int indexFromItem(TabListItem item) {
+        for (int i = 0; i < size(); i++) {
+            if (matchesItem(get(i).model, item)) {
+                return i;
             }
         }
-        return tabGroupCardCount;
+        return TabModel.INVALID_TAB_INDEX;
+    }
+
+    /**
+     * Resolves the {@link TabListModel} index at which items should be inserted after, or {@link
+     * #tabRegionStart()} when {@code after} is null.
+     *
+     * @param after The item immediately preceding the insertion, or null to insert at the start of
+     *     the tab region.
+     * @return The insertion index in {@link TabListModel}, or {@link TabModel#INVALID_TAB_INDEX} if
+     *     {@code after} is non-null and not found in the model.
+     */
+    public int resolveInsertionIndex(@Nullable TabListItem after) {
+        if (after == null) return tabRegionStart();
+        int index = indexFromItem(after);
+        assert index != TabModel.INVALID_TAB_INDEX
+                : "Anchor item not found in TabListModel: " + after;
+        return index == TabModel.INVALID_TAB_INDEX ? index : index + 1;
+    }
+
+    // End TabListDataProvider item lookup methods.
+
+    /**
+     * Returns the tab group ID of the tab group card at the given index, or null if the index is
+     * out of bounds or the card is not a tab group header.
+     *
+     * @param index The index within the model list.
+     * @return The {@link Token} tab group ID or null.
+     */
+    public @Nullable Token getTabGroupIdForIndex(int index) {
+        if (!isValidIndex(index)) return null;
+        PropertyModel model = get(index).model;
+        return TabProperties.isTabGroupHeader(model) ? model.get(TAB_GROUP_HEADER_ID) : null;
     }
 
     /**
@@ -223,31 +345,20 @@ public class TabListModel extends ModelList {
         if (index > size()) index = size();
         int tabCount = 0;
         for (int i = 0; i < index; i++) {
-            if (get(i).model.get(CARD_TYPE) == TAB) tabCount++;
+            if (TabProperties.isTabOrTabGroup(get(i).model)) tabCount++;
         }
         return tabCount;
     }
 
     /**
      * Get the index of the last tab before the given index in TabListModel.
+     *
      * @param index The given index in TabListModel.
      * @return The index of the tab before the given index in TabListModel.
      */
     public int getTabIndexBefore(int index) {
         for (int i = index - 1; i >= 0; i--) {
-            if (get(i).model.get(CARD_TYPE) == TAB) return i;
-        }
-        return TabModel.INVALID_TAB_INDEX;
-    }
-
-    /**
-     * Get the index of the first tab after the given index in TabListModel.
-     * @param index The given index in TabListModel.
-     * @return The index of the tab after the given index in TabListModel.
-     */
-    public int getTabIndexAfter(int index) {
-        for (int i = index + 1; i < size(); i++) {
-            if (get(i).model.get(CARD_TYPE) == TAB) return i;
+            if (TabProperties.isTabOrTabGroup(get(i).model)) return i;
         }
         return TabModel.INVALID_TAB_INDEX;
     }
@@ -303,6 +414,20 @@ public class TabListModel extends ModelList {
         return super.removeAt(position);
     }
 
+    /**
+     * Moves a single item from {@code srcIndex} to {@code desIndex}. Checks if the indices are
+     * valid and different before moving.
+     *
+     * @param srcIndex The current index of the item.
+     * @param desIndex The target destination index.
+     */
+    public void moveItem(int srcIndex, int desIndex) {
+        if (!isValidIndex(srcIndex) || !isValidIndex(desIndex) || srcIndex == desIndex) {
+            return;
+        }
+        move(srcIndex, desIndex);
+    }
+
     @Override
     public void clear() {
         for (int i = 0; i < size(); i++) {
@@ -312,10 +437,12 @@ public class TabListModel extends ModelList {
     }
 
     private void destroyTabGroupColorViewProviderIfNotNull(PropertyModel model) {
-        if (model.get(CARD_TYPE) == TAB) {
+        if (TabProperties.isTabOrTabGroup(model)) {
             @Nullable TabGroupColorViewProvider provider =
                     model.get(TabProperties.TAB_GROUP_COLOR_VIEW_PROVIDER);
-            if (provider != null) provider.destroy();
+            if (provider != null) {
+                provider.destroy();
+            }
         }
     }
 
@@ -326,6 +453,7 @@ public class TabListModel extends ModelList {
      * @param selectedTab The current selected tab in the group.
      * @param index The index of the item in {@link TabListModel} that needs to be updated.
      */
+    // TODO(crbug.com/517544602): Remove this method when removing the flag.
     void updateTabListModelIdForGroup(Tab selectedTab, int index) {
         if (index < 0 || index >= size()) return;
 
@@ -334,73 +462,6 @@ public class TabListModel extends ModelList {
         if (propertyModel.get(CARD_TYPE) != TAB) return;
 
         propertyModel.set(TabProperties.TAB_ID, selectedTab.getId());
-    }
-
-    /**
-     * This method gets indexes in the {@link TabListModel} of the tab cards that are merged into a
-     * group. This should always produce a valid destination index which is the index in the {@link
-     * TabListModel} that the moved tab should exist in. The source index may be invalid if a group
-     * of size 1 is created or the tab was moved between groups. In the case of moving between
-     * groups as the other group will be updated by {@link
-     * TabGroupModelFilterObserver#didMoveTabOutOfGroup(Tab, int)}.
-     *
-     * @param tabModel The tabModel that owns the tabs.
-     * @param movedTab The tab that is being merged.
-     * @param isDestinationTab Whether the moved tab is being merged to the group or is the
-     *     destination.
-     * @param tabs The list that contains tabs of the newly merged group.
-     * @return A Pair with its first member as the index that is merged to and the the second member
-     *     as the index that is being merged from.
-     */
-    Pair<Integer, Integer> getIndexesForMergeToGroup(
-            TabModel tabModel, Tab movedTab, boolean isDestinationTab, List<Tab> tabs) {
-        // The moved tab is always involved in the merge, but it may not have an index if it was
-        // moved between groups.
-        int movedTabListModelIndex = indexFromTabId(movedTab.getId());
-
-        // TODO(crbug.com/433947821): The use of TabModel here is probably overkill. Consider
-        // iterating through just tabs.
-
-        // Find the other index that is involved in the merge it should be in the list of tabs.
-        int otherTabListModelIndex = TabModel.INVALID_TAB_INDEX;
-        int startIndex = tabModel.indexOf(tabs.get(0));
-        int endIndex = tabModel.indexOf(tabs.get(tabs.size() - 1));
-        // Ensure the last tab is last in the model and the first tab is the first.
-        assert endIndex - startIndex == tabs.size() - 1;
-        for (int i = startIndex; i <= endIndex; i++) {
-            Tab curTab = tabModel.getTabAtChecked(i);
-            // Group should be contiguous.
-            assert tabs.contains(curTab);
-            if (curTab == movedTab) continue;
-
-            otherTabListModelIndex = indexFromTabId(curTab.getId());
-            if (otherTabListModelIndex != TabModel.INVALID_TAB_INDEX) break;
-        }
-
-        // If nothing is found in the model early return, this might be a case of tab group undo.
-        if (movedTabListModelIndex == TabModel.INVALID_TAB_INDEX
-                && otherTabListModelIndex == TabModel.INVALID_TAB_INDEX) {
-            return new Pair<>(TabModel.INVALID_TAB_INDEX, TabModel.INVALID_TAB_INDEX);
-        }
-
-        final int desIndex;
-        final int srcIndex;
-        if (isDestinationTab || otherTabListModelIndex == TabModel.INVALID_TAB_INDEX) {
-            // We allow failing to find the other index as it might be a case of tab group undo
-            // which has a intermediate sequencing and model updates that can result in failing to
-            // find the tab among the related tabs.
-
-            // The moved tab is the destination tab and should always be in the model.
-            assert movedTabListModelIndex != TabModel.INVALID_TAB_INDEX;
-
-            desIndex = movedTabListModelIndex;
-            srcIndex = otherTabListModelIndex;
-        } else {
-            // The other tab is the destination tab and should always be in the model.
-            desIndex = otherTabListModelIndex;
-            srcIndex = movedTabListModelIndex;
-        }
-        return new Pair<>(desIndex, srcIndex);
     }
 
     /**
@@ -448,7 +509,7 @@ public class TabListModel extends ModelList {
 
         PropertyModel model = get(index).model;
 
-        assert model.get(CARD_TYPE) == TAB
+        assert TabProperties.isTabOrTabGroup(model)
                 || (model.get(CARD_TYPE) == MESSAGE
                         && model.get(MESSAGE_TYPE) == ARCHIVED_TABS_MESSAGE);
         return model;

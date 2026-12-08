@@ -13,7 +13,7 @@
 # file which should be imported at the top of each script, like so:
 #
 # ```
-# import setup_modules
+# import setup_modules  # pylint: disable=unused-import
 #
 # # Example import afterwards: Importing src/tools/metrics/common/models.py
 # import chrome_src.tools.metrics.common.models as models
@@ -30,8 +30,9 @@ base_path = Path(os.path.dirname(os.path.abspath(__file__)))
 
 # Add src/tools/metrics to path temporarily to import the setup_modules_lib.
 chromium_src_path = base_path.joinpath(_CHROMIUM_SRC_RELATIVE_PATH).resolve()
-setup_modules_path = chromium_src_path.joinpath('tools', 'metrics',
-                                                'python_support').resolve()
+setup_modules_path = chromium_src_path.joinpath(
+  'tools', 'metrics', 'python_support'
+).resolve()
 
 sys.path.append(str(setup_modules_path))
 import setup_modules_lib

@@ -9,6 +9,11 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
 
+import org.chromium.base.CallbackController;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.build.annotations.RequiresNonNull;
@@ -30,18 +35,18 @@ import java.util.Objects;
 /** Mediator for the folder picker activity. */
 @NullMarked
 class BookmarkFolderPickerMediator {
+    private final CallbackController mCallbackController = new CallbackController();
+    private final PendingRunnable mPendingRefresh =
+            new PendingRunnable(
+                    TaskTraits.UI_DEFAULT, mCallbackController.makeCancelable(this::refresh));
+
     private final BookmarkModelObserver mBookmarkModelObserver =
             new BookmarkModelObserver() {
                 @Override
                 public void bookmarkModelChanged() {
-                    if (mBookmarkModel.doAllBookmarksExist(mBookmarkIds)) {
-                        populateFoldersForParentId(
-                                mCurrentParentItem == null
-                                        ? assertNonNull(mOriginalParentId)
-                                        : mCurrentParentItem.getId());
-                    } else {
-                        mFinishRunnable.run();
-                    }
+                    // We often see/cause multiple bookmark changes at once. Route through
+                    // mPendingRefresh to group the updates.
+                    mPendingRefresh.post();
                 }
             };
 
@@ -71,12 +76,33 @@ class BookmarkFolderPickerMediator {
     private final BookmarkAddNewFolderCoordinator mAddNewFolderCoordinator;
     private final ImprovedBookmarkRowCoordinator mImprovedBookmarkRowCoordinator;
     private final BookmarkUiPrefs mBookmarkUiPrefs;
+    private final SettableNonNullObservableSupplier<Boolean> mBackPressStateSupplier =
+            ObservableSuppliers.createNonNull(false);
 
     private boolean mMovingAtLeastOneFolder;
     private boolean mMovingAtLeastOneBookmark;
     private boolean mCanMoveAllToReadingList;
     private @Nullable BookmarkItem mCurrentParentItem;
+    private final boolean mIsFromBookmarkDialog;
+    private final boolean mIsDesktopDialog;
 
+    /**
+     * @param context The context for resources and the query handler.
+     * @param bookmarkModel The bookmark model to read folders from and move bookmarks with.
+     * @param bookmarkIds The bookmarks being moved.
+     * @param finishRunnable Finishes the picker without moving anything.
+     * @param bookmarkUiPrefs Row display preferences, observed for changes.
+     * @param model The model bound to the picker view.
+     * @param modelList The list backing the folder rows.
+     * @param addNewFolderCoordinator Shows the add-new-folder dialog.
+     * @param improvedBookmarkRowCoordinator Builds the folder rows.
+     * @param shoppingService Supports the query handler's shopping data queries.
+     * @param isFromBookmarkDialog Whether the picker was launched from another bookmark dialog.
+     * @param isDesktopDialog Whether the hosting activity uses the desktop dialog rather than the
+     *     full-screen presentation.
+     * @param restoredFolderId The folder to show instead of the default one, e.g. after the
+     *     activity was recreated. Ignored if it no longer exists.
+     */
     BookmarkFolderPickerMediator(
             Context context,
             BookmarkModel bookmarkModel,
@@ -87,13 +113,18 @@ class BookmarkFolderPickerMediator {
             ModelList modelList,
             BookmarkAddNewFolderCoordinator addNewFolderCoordinator,
             ImprovedBookmarkRowCoordinator improvedBookmarkRowCoordinator,
-            ShoppingService shoppingService) {
+            ShoppingService shoppingService,
+            boolean isFromBookmarkDialog,
+            boolean isDesktopDialog,
+            @Nullable BookmarkId restoredFolderId) {
         mContext = context;
         mBookmarkModel = bookmarkModel;
         mBookmarkModel.addObserver(mBookmarkModelObserver);
         mBookmarkIds = bookmarkIds;
         mBookmarkIds.removeIf(id -> mBookmarkModel.getBookmarkById(id) == null);
         mFinishRunnable = finishRunnable;
+        mIsFromBookmarkDialog = isFromBookmarkDialog;
+        mIsDesktopDialog = isDesktopDialog;
         mQueryHandler =
                 new ImprovedBookmarkQueryHandler(
                         mBookmarkModel,
@@ -142,13 +173,23 @@ class BookmarkFolderPickerMediator {
                         : assumeNonNull(mBookmarkModel.getRootFolderId());
 
         mModel.set(BookmarkFolderPickerProperties.CANCEL_CLICK_LISTENER, mFinishRunnable);
+        mModel.set(
+                BookmarkFolderPickerProperties.NEW_FOLDER_CLICK_LISTENER, this::onNewFolderClicked);
         mModel.set(BookmarkFolderPickerProperties.MOVE_CLICK_LISTENER, this::onMoveClicked);
 
         // crbug.com/439882814 shows bookmark model is not always loaded by this time.
         mBookmarkModel.finishLoadingBookmarkModel(
                 () -> {
                     mCanMoveAllToReadingList = allItemsSupportReadingList(bookmarkItems);
-                    populateFoldersForParentId(bookmarkIdToShow);
+                    BookmarkId folderToShow = bookmarkIdToShow;
+                    if (restoredFolderId != null) {
+                        BookmarkItem restoredFolder =
+                                mBookmarkModel.getBookmarkById(restoredFolderId);
+                        if (restoredFolder != null && restoredFolder.isFolder()) {
+                            folderToShow = restoredFolderId;
+                        }
+                    }
+                    populateFoldersForParentId(folderToShow);
                 });
     }
 
@@ -162,16 +203,39 @@ class BookmarkFolderPickerMediator {
     }
 
     void destroy() {
+        mCallbackController.destroy();
         mBookmarkModel.removeObserver(mBookmarkModelObserver);
         mBookmarkUiPrefs.removeObserver(mBookmarkUiPrefsObserver);
+        mQueryHandler.destroy();
+    }
+
+    private void refresh() {
+        if (mBookmarkModel.doAllBookmarksExist(mBookmarkIds)) {
+            populateFoldersForParentId(
+                    mCurrentParentItem == null
+                            ? assertNonNull(mOriginalParentId)
+                            : mCurrentParentItem.getId());
+        } else {
+            // A reading-list move re-ids the node, so this can run after onMoveClicked() already
+            // finished; mFinishRunnable is idempotent.
+            mFinishRunnable.run();
+        }
+    }
+
+    /** Returns the folder being shown, or null if the model hasn't loaded yet. */
+    @Nullable BookmarkId getCurrentFolderId() {
+        return mCurrentParentItem == null ? null : mCurrentParentItem.getId();
     }
 
     void populateFoldersForParentId(BookmarkId parentId) {
         BookmarkItem parentItem = mBookmarkModel.getBookmarkById(parentId);
         assert parentItem != null;
         mCurrentParentItem = parentItem;
+        mBookmarkModel.notifyBookmarkFolderViewed(parentId);
+        mBackPressStateSupplier.set(!parentId.equals(mBookmarkModel.getRootFolderId()));
         updateToolbarTitleForCurrentParent();
         updateButtonsForCurrentParent();
+        updateNavigationIconForCurrentParent();
 
         List<BookmarkListEntry> children = mQueryHandler.buildBookmarkListForFolderSelect(parentId);
 
@@ -197,7 +261,6 @@ class BookmarkFolderPickerMediator {
     ListItem createFolderPickerRow(BookmarkListEntry entry) {
         BookmarkItem bookmarkItem = assumeNonNull(entry.getBookmarkItem());
         BookmarkId bookmarkId = bookmarkItem.getId();
-
         PropertyModel propertyModel =
                 mImprovedBookmarkRowCoordinator.createBasePropertyModel(bookmarkId);
 
@@ -223,7 +286,11 @@ class BookmarkFolderPickerMediator {
     private void updateToolbarTitleForCurrentParent() {
         String title;
         if (mCurrentParentItem.getId().equals(mBookmarkModel.getRootFolderId())) {
-            title = mContext.getString(R.string.folder_picker_root);
+            title =
+                    mContext.getString(
+                            mIsDesktopDialog
+                                    ? R.string.folder_picker_root_desktop
+                                    : R.string.folder_picker_root);
         } else {
             title = mCurrentParentItem.getTitle();
         }
@@ -259,16 +326,28 @@ class BookmarkFolderPickerMediator {
                 BookmarkUtils.canAddFolderToParent(mBookmarkModel, mCurrentParentItem.getId()));
     }
 
+    void updateNavigationIconForCurrentParent() {
+        if (mCurrentParentItem == null || !mIsDesktopDialog) {
+            return;
+        }
+
+        boolean isRoot = mCurrentParentItem.getId().equals(mBookmarkModel.getRootFolderId());
+        mModel.set(
+                BookmarkFolderPickerProperties.NAVIGATION_ICON_VISIBLE,
+                !isRoot || mIsFromBookmarkDialog);
+    }
+
     // Delegate methods for embedder.
 
     boolean optionsItemSelected(int menuItemId) {
         if (menuItemId == R.id.create_new_folder_menu_id) {
-            assumeNonNull(mCurrentParentItem);
-            mAddNewFolderCoordinator.show(mCurrentParentItem.getId());
+            onNewFolderClicked();
+            return true;
+        } else if (menuItemId == R.id.close_menu_id) {
+            mFinishRunnable.run();
             return true;
         } else if (menuItemId == android.R.id.home) {
-            onBackPressed();
-            return true;
+            return onBackPressed();
         }
         return false;
     }
@@ -276,12 +355,15 @@ class BookmarkFolderPickerMediator {
     boolean onBackPressed() {
         if (mCurrentParentItem == null
                 || mCurrentParentItem.getId().equals(mBookmarkModel.getRootFolderId())) {
-            mFinishRunnable.run();
+            return false;
         } else {
             populateFoldersForParentId(mCurrentParentItem.getParentId());
+            return true;
         }
+    }
 
-        return true;
+    NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
+        return mBackPressStateSupplier;
     }
 
     // Private methods.
@@ -291,6 +373,12 @@ class BookmarkFolderPickerMediator {
         mBookmarkModel.moveBookmarks(mBookmarkIds, mCurrentParentItem.getId());
         BookmarkUtils.setLastUsedParent(mCurrentParentItem.getId());
         mFinishRunnable.run();
+    }
+
+    private void onNewFolderClicked() {
+        assumeNonNull(mCurrentParentItem);
+        BookmarkFolderPickerMetrics.recordCreateNewFolderOpened();
+        mAddNewFolderCoordinator.show(mCurrentParentItem.getId());
     }
 
     private boolean isValidFolderForMovedBookmarks(BookmarkId folderId) {

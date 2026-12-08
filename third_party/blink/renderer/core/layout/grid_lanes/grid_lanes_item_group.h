@@ -14,7 +14,7 @@ namespace blink {
 // From https://drafts.csswg.org/css-grid-3/#track-sizing-performance:
 //   "Separate all the grid-lanes items into item groups, according to the
 //   following properties: the span of the item, the placement of the item
-//   (i.e., which tracks it is allowed to be placed in), and the item’s
+//   (i.e., which tracks it is allowed to be placed in).", and the item’s
 //   baseline-sharing group."
 //
 // This class represents the properties that define an item group and will be
@@ -37,18 +37,18 @@ class GridLanesItemGroupProperties {
            baseline_group_ == other.baseline_group_;
   }
 
-  unsigned GetHash() const {
+  uint32_t GetHash() const {
     if (!item_span_) {
       // The default and "deleted" instances have the same initial values, so we
       // provide them with a different hash value to avoid collisions.
-      return is_deleted_ ? std::numeric_limits<unsigned>::max() : 0;
+      return is_deleted_ ? std::numeric_limits<uint32_t>::max() : 0;
     }
-    unsigned hash = item_span_->GetHash();
+    uint32_t hash = item_span_->GetHash();
     if (baseline_group_) {
       // The baseline group must be incorporated into the hash to ensure items
       // with the same span but different baseline groups are placed in
       // separate groups and avoid collisions.
-      hash = HashInts(hash, static_cast<unsigned>(*baseline_group_));
+      hash = HashInts(hash, static_cast<uint32_t>(*baseline_group_));
     }
     return hash;
   }
@@ -58,6 +58,10 @@ class GridLanesItemGroupProperties {
   const GridSpan& Span() const {
     DCHECK(item_span_);
     return *item_span_;
+  }
+
+  const std::optional<BaselineGroup>& GetBaselineGroup() const {
+    return baseline_group_;
   }
 
  private:
@@ -76,25 +80,50 @@ class GridLanesItemGroupProperties {
   std::optional<BaselineGroup> baseline_group_;
 };
 
-struct GridLanesItemGroup {
-  DISALLOW_NEW();
+struct CORE_EXPORT GridLanesItemGroup
+    : public GarbageCollected<GridLanesItemGroup> {
+  GridLanesItemGroup(GridItems::GridItemDataVector&& items,
+                     GridLanesItemGroupProperties properties)
+      : items(std::move(items)),
+        properties(properties),
+        contribution_sizes(
+            MakeGarbageCollected<GridItemData::VirtualItemContributions>()) {}
 
-  void Trace(Visitor* visitor) const { visitor->Trace(items); }
+  void Trace(Visitor* visitor) const {
+    visitor->Trace(items);
+    visitor->Trace(contribution_sizes);
+  }
 
   GridItems::GridItemDataVector items;
   GridLanesItemGroupProperties properties;
+
+  // The shared contribution sizes for the resulting virtual items created from
+  // this group.
+  Member<GridItemData::VirtualItemContributions> contribution_sizes;
 };
 
 using GridLanesItemGroupMap =
     HeapHashMap<GridLanesItemGroupProperties, GridItems::GridItemDataVector>;
-using GridLanesItemGroups = HeapVector<GridLanesItemGroup, 16>;
+using GridLanesItemGroups = HeapVector<Member<GridLanesItemGroup>, 16>;
+
+// Stores an instance of grid item groups and the virtual grid items that were
+// created from them.
+struct CORE_EXPORT VirtualItems : public GarbageCollected<VirtualItems> {
+  VirtualItems() : items(MakeGarbageCollected<GridItems>()) {}
+
+  void Trace(Visitor* visitor) const {
+    visitor->Trace(items);
+    visitor->Trace(item_groups);
+  }
+
+  Member<GridItems> items;
+  GridLanesItemGroups item_groups;
+};
 
 template <>
 struct HashTraits<GridLanesItemGroupProperties>
     : SimpleClassHashTraits<GridLanesItemGroupProperties> {};
 
 }  // namespace blink
-
-WTF_ALLOW_MOVE_INIT_AND_COMPARE_WITH_MEM_FUNCTIONS(blink::GridLanesItemGroup)
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_GRID_LANES_GRID_LANES_ITEM_GROUP_H_

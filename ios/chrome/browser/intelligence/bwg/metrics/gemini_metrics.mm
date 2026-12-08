@@ -7,9 +7,10 @@
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
-#import "base/time/time.h"
+#import "components/contextual_cueing/contextual_cueing_enums.h"
+#import "components/optimization_guide/core/hints/optimization_guide_decision.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
-#import "ios/public/provider/chrome/browser/bwg/bwg_api.h"
+#import "ios/public/provider/chrome/browser/bwg/gemini_api.h"
 
 namespace {
 // Minimum time between FRE entry point impression logs.
@@ -75,10 +76,16 @@ const char kEligibilityHistogram[] = "IOS.Gemini.Eligibility";
 
 const char kEntryPointHistogram[] = "IOS.Gemini.EntryPoint";
 
+const char kSignInRequiredSnackbarShownHistogram[] =
+    "IOS.Gemini.SignInRequiredSnackbarShown";
+
 const char kEntryPointImpressionHistogram[] =
     "IOS.Gemini.EntryPoint.Impression";
 
 const char kEntryPointAvailableHistogram[] = "IOS.Gemini.EntryPoint.Available";
+
+const char kEntryPointDisabledByQuotaHistogram[] =
+    "IOS.Gemini.EntryPoint.DisabledByQuota";
 
 const char kFeedbackHistogram[] = "IOS.Gemini.Feedback";
 
@@ -87,18 +94,29 @@ const char kImageActionButtonHistogram[] = "IOS.Gemini.ImageActionButton";
 const char kInputPlateAttachmentOptionHistogram[] =
     "IOS.Gemini.InputPlateAttachmentOption";
 
-const char kFREEntryPointHistogram[] = "IOS.Gemini.FRE.EntryPoint";
+const char kFirstRunEntryPointHistogram[] = "IOS.Gemini.FRE.EntryPoint";
 
-const char kPromoActionHistogram[] = "IOS.Gemini.FRE.PromoAction";
+const char kFirstRunPromoActionHistogram[] = "IOS.Gemini.FRE.PromoAction";
 
-const char kConsentActionHistogram[] = "IOS.Gemini.FRE.ConsentAction";
+const char kFirstRunConsentActionHistogram[] = "IOS.Gemini.FRE.ConsentAction";
+
+const char kGeminiLiveFREOutcomeHistogram[] = "IOS.Gemini.Live.FREOutcome";
+
+const char kGeminiInvocationPageTypeHistogram[] =
+    "IOS.Gemini.InvocationPageType";
+
+const char kGeminiPageAvailabilityHistogram[] = "IOS.Gemini.PageAvailability";
 
 const char kGeminiIneligibilityReasonHistogram[] =
     "IOS.Gemini.IneligibilityReason";
 
-const char kStartupTimeWithFREHistogram[] = "IOS.Gemini.StartupTime.FirstRun";
+const char kStartupTimeWithFirstRunHistogram[] =
+    "IOS.Gemini.StartupTime.FirstRun";
 
-const char kStartupTimeNoFREHistogram[] = "IOS.Gemini.StartupTime.NotFirstRun";
+const char kStartupTimeNoFirstRunHistogram[] =
+    "IOS.Gemini.StartupTime.NotFirstRun";
+
+const char kGeminiFirstRunStateHistogram[] = "IOS.Gemini.FRE.State";
 
 const char kGeminiSessionCancellationHistogram[] =
     "IOS.Gemini.Session.CancellationReason";
@@ -109,16 +127,19 @@ const char kGeminiSessionLengthWithPromptHistogram[] =
 const char kGeminiSessionLengthAbandonedHistogram[] =
     "IOS.Gemini.SessionLength.Abandoned";
 
-const char kGeminiSessionLengthFREWithPromptHistogram[] =
+const char kGeminiSessionLengthFirstRunWithPromptHistogram[] =
     "IOS.Gemini.SessionLength.FRE.WithPrompt";
 
-const char kGeminiSessionLengthFREAbandonedHistogram[] =
+const char kGeminiSessionLengthFirstRunAbandonedHistogram[] =
     "IOS.Gemini.SessionLength.FRE.Abandoned";
 
 const char kGeminiSessionTimeHistogram[] = "IOS.Gemini.Session.Time";
 
 const char kFirstPromptSubmissionMethodHistogram[] =
     "IOS.Gemini.FirstPrompt.SubmissionMethod";
+
+const char kPromptSubmissionMethodHistogram[] =
+    "IOS.Gemini.Prompt.SubmissionMethod";
 
 const char kPromptImagesAttachedCountHistogram[] =
     "IOS.Gemini.Prompt.ImagesAttached.Count";
@@ -132,8 +153,36 @@ const char kPromptLongPressImageIncludedHistogram[] =
 const char kPromptContextAttachmentHistogram[] =
     "IOS.Gemini.Prompt.ContextAttachment";
 
+const char kPromptChatContextAttachmentHistogram[] =
+    "IOS.Gemini.Prompt.Chat.ContextAttachment";
+
+const char kPromptLiveContextAttachmentHistogram[] =
+    "IOS.Gemini.Prompt.Live.ContextAttachment";
+
+const char kPromptTabsAttachedCountHistogram[] =
+    "IOS.Gemini.Prompt.TabsAttachedCount";
+
+const char kPromptMultiTabUsedHistogram[] = "IOS.Gemini.Prompt.MultiTabUsed";
+
+const char kBlockQuerySubmissionWhileLoadingHistogram[] =
+    "IOS.Gemini.BlockQuerySubmissionWhileLoading";
+
+const char kShowPageLoadingSnackbarOnOpeningInvocationHistogram[] =
+    "IOS.Gemini.ShowPageLoadingSnackbarOnOpeningInvocation";
+
 const char kResponseGeneratedImageIncluded[] =
     "IOS.Gemini.Response.GeneratedImage.Included";
+
+const char kRegenerateButtonTappedHistogram[] =
+    "IOS.Gemini.RegenerateButton.Tapped";
+
+const char kResponseLatencyHistogram[] = "IOS.Gemini.Response.Latency";
+
+const char kResponseLatencyMultiTabUsedHistogram[] =
+    "IOS.Gemini.Response.Latency.MultiTabUsed";
+
+const char kResponseLatencyMultiTabNotUsedHistogram[] =
+    "IOS.Gemini.Response.Latency.MultiTabNotUsed";
 
 const char kResponseLatencyWithContextHistogram[] =
     "IOS.Gemini.Response.Latency.WithContext";
@@ -150,6 +199,19 @@ const char kResponseLatencyWithoutGeneratedImageHistogram[] =
 const char kSessionPromptCountHistogram[] = "IOS.Gemini.Session.PromptCount";
 
 const char kSessionFirstPromptHistogram[] = "IOS.Gemini.Session.FirstPrompt";
+
+const char kSessionTabSwitchCountHistogram[] =
+    "IOS.Gemini.Session.TabSwitchCount";
+
+const char kGeminiLiveDormantReasonHistogram[] =
+    "IOS.Gemini.Live.DormantReason";
+const char kGeminiLiveResponseLatencyHistogram[] =
+    "IOS.Gemini.Live.ResponseLatency";
+const char kGeminiLiveResponseDurationHistogram[] =
+    "IOS.Gemini.Live.ResponseDuration";
+const char kGeminiLiveTurnCountHistogram[] = "IOS.Gemini.Live.TurnCount";
+const char kGeminiLiveAccumulatedDurationHistogram[] =
+    "IOS.Gemini.Live.AccumulatedDuration";
 
 const char kFloatyTimeMinimizedHistogram[] = "IOS.Gemini.Floaty.TimeMinimized";
 
@@ -189,39 +251,119 @@ const char kCameraFlowCameraPickerResultHistogram[] =
 const char kEditMenuSelectedTextLengthHistogram[] =
     "IOS.Gemini.EditMenuPrompt.SelectedText.Length";
 
-void RecordFREPromoAction(IOSGeminiFREAction action) {
+const char kGlicContextualCueDecisionHistogram[] =
+    "IOS.Gemini.GlicContextualCue.Decision";
+
+const char kContextualCueingDecisionHistogram[] =
+    "IOS.ContextualCueing.Decision";
+
+void RecordFirstRunPromoAction(IOSGeminiFirstRunAction action) {
   switch (action) {
-    case IOSGeminiFREAction::kAccept:
-      RecordFREPromoAccept();
+    case IOSGeminiFirstRunAction::kAccept:
+      RecordFirstRunPromoAccept();
       break;
-    case IOSGeminiFREAction::kDismiss:
-      RecordFREPromoDismiss();
+    case IOSGeminiFirstRunAction::kDismiss:
+      RecordFirstRunPromoDismiss();
       break;
     default:
       break;
   }
-  base::UmaHistogramEnumeration(kPromoActionHistogram, action);
+  base::UmaHistogramEnumeration(kFirstRunPromoActionHistogram, action);
 }
 
-void RecordFREConsentAction(IOSGeminiFREAction action) {
+void RecordFirstRunConsentAction(IOSGeminiFirstRunAction action) {
   switch (action) {
-    case IOSGeminiFREAction::kAccept:
-      RecordFREConsentAccept();
+    case IOSGeminiFirstRunAction::kAccept:
+      RecordFirstRunConsentAccept();
       break;
-    case IOSGeminiFREAction::kDismiss:
-      RecordFREConsentDismiss();
+    case IOSGeminiFirstRunAction::kDismiss:
+      RecordFirstRunConsentDismiss();
       break;
-    case IOSGeminiFREAction::kLinkClick:
-      RecordFREConsentLinkClick();
+    case IOSGeminiFirstRunAction::kLinkClick:
+      RecordFirstRunConsentLinkClick();
       break;
     default:
       break;
   }
-  base::UmaHistogramEnumeration(kConsentActionHistogram, action);
+  base::UmaHistogramEnumeration(kFirstRunConsentActionHistogram, action);
+}
+
+void RecordLiveFREOutcome(IOSGeminiLiveFREOutcome outcome) {
+  base::UmaHistogramEnumeration(kGeminiLiveFREOutcomeHistogram, outcome);
+}
+
+void RecordLiveFREConsentLinkClick() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveFREConsentLinkClick"));
+}
+
+void RecordLiveButtonTapped() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiLiveButtonTapped"));
+}
+
+void RecordLiveSessionStarted() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiLiveSessionStarted"));
+}
+
+void RecordLiveOSMicPromptShown() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveOSMicPromptShown"));
+}
+
+void RecordLiveOSMicPromptAllowed() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveOSMicPromptAllowed"));
+}
+
+void RecordLiveOSMicPromptDenied() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveOSMicPromptDenied"));
+}
+
+void RecordLiveChromeMicPromptShown() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveChromeMicPromptShown"));
+}
+
+void RecordLiveChromeMicPromptAllowed() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveChromeMicPromptAllowed"));
+}
+
+void RecordLiveChromeMicPromptDenied() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveChromeMicPromptDenied"));
+}
+
+void RecordLiveSettingsRedirectShown() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveSettingsRedirectShown"));
+}
+
+void RecordLiveSettingsRedirectOpenSettings() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveSettingsRedirectOpenSettings"));
+}
+
+void RecordLiveSettingsRedirectCancel() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiLiveSettingsRedirectCancel"));
+}
+
+void RecordGeminiInvocationPageType(IOSGeminiInvocationPageType page_type) {
+  base::UmaHistogramEnumeration(kGeminiInvocationPageTypeHistogram, page_type);
+}
+
+void RecordGeminiPageAvailability(IOSGeminiPageAvailability reason) {
+  base::UmaHistogramEnumeration(kGeminiPageAvailabilityHistogram, reason);
 }
 
 void RecordGeminiEligibility(bool eligible) {
   base::UmaHistogramBoolean(kEligibilityHistogram, eligible);
+}
+
+void RecordGeminiFirstRunState(gemini::FirstRunState state) {
+  base::UmaHistogramEnumeration(kGeminiFirstRunStateHistogram, state);
 }
 
 void RecordGeminiIneligibilityReasons(gemini::IneligibilityReasons reasons) {
@@ -252,6 +394,10 @@ void RecordGeminiSessionCancellation(
   base::UmaHistogramEnumeration(kGeminiSessionCancellationHistogram, reason);
 }
 
+void RecordGeminiSessionOpened() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiSessionOpened"));
+}
+
 void RecordGeminiSessionTime(base::TimeDelta session_duration) {
   base::UmaHistogramLongTimes100(kGeminiSessionTimeHistogram, session_duration);
 }
@@ -263,11 +409,11 @@ void RecordGeminiSessionLengthByType(base::TimeDelta session_duration,
     switch (session_type) {
       case IOSGeminiSessionType::kWithPrompt:
         base::UmaHistogramLongTimes100(
-            kGeminiSessionLengthFREWithPromptHistogram, session_duration);
+            kGeminiSessionLengthFirstRunWithPromptHistogram, session_duration);
         break;
       case IOSGeminiSessionType::kAbandoned:
         base::UmaHistogramLongTimes100(
-            kGeminiSessionLengthFREAbandonedHistogram, session_duration);
+            kGeminiSessionLengthFirstRunAbandonedHistogram, session_duration);
         break;
       case IOSGeminiSessionType::kUnknown:
         break;
@@ -308,7 +454,18 @@ void RecordGeminiEntryPointAvailable(gemini::EntryPoint entry_point) {
   base::UmaHistogramEnumeration(kEntryPointAvailableHistogram, entry_point);
 }
 
-void RecordFREShown() {
+void RecordGeminiEntryPointDisabledByQuota(gemini::EntryPoint entry_point) {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiEntryPointDisabledByQuota"));
+  base::UmaHistogramEnumeration(kEntryPointDisabledByQuotaHistogram,
+                                entry_point);
+}
+
+void RecordGeminiQuotaReached() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiQuotaReached"));
+}
+
+void RecordFirstRunShown() {
   base::RecordAction(base::UserMetricsAction("MobileGeminiFREShown"));
 }
 
@@ -323,36 +480,86 @@ void RecordFirstPromptSubmission(IOSGeminiFirstPromptSubmissionMethod method) {
   base::UmaHistogramEnumeration(kFirstPromptSubmissionMethodHistogram, method);
 }
 
+void RecordPromptSubmissionMethod(IOSGeminiFirstPromptSubmissionMethod method) {
+  base::UmaHistogramEnumeration(kPromptSubmissionMethodHistogram, method);
+}
+
 void RecordGeminiResponseReceived(bool generated_image_included) {
   base::RecordAction(base::UserMetricsAction("MobileGeminiResponseReceived"));
   base::UmaHistogramBoolean(kResponseGeneratedImageIncluded,
                             generated_image_included);
 }
 
-void RecordFREPromoAccept() {
+void RecordFirstRunPromoAccept() {
   base::RecordAction(base::UserMetricsAction("MobileGeminiFREPromoAccept"));
 }
 
-void RecordFREPromoDismiss() {
+void RecordFirstRunPromoDismiss() {
   base::RecordAction(base::UserMetricsAction("MobileGeminiFREPromoCancel"));
 }
 
-void RecordFREConsentAccept() {
+void RecordFirstRunConsentAccept() {
   base::RecordAction(base::UserMetricsAction("MobileGeminiFREConsentAccept"));
 }
 
-void RecordFREConsentDismiss() {
+void RecordFirstRunConsentDismiss() {
   base::RecordAction(base::UserMetricsAction("MobileGeminiFREConsentDismiss"));
 }
 
-void RecordFREConsentLinkClick() {
+void RecordFirstRunConsentLinkClick() {
   base::RecordAction(
       base::UserMetricsAction("MobileGeminiFREConsentLinkClick"));
 }
 
+void RecordGeminiTabPickerOpened() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiTabPickerOpened"));
+}
+
+void RecordGeminiTabPickerDismissed() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiTabPickerDismissed"));
+}
+
+void RecordGeminiTabPickerErrorAttachmentLimit() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiTabPickerErrorAttachmentLimit"));
+}
+
+void RecordGeminiTabPickerErrorCannotReloadTab() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiTabPickerErrorCannotReloadTab"));
+}
+
+void RecordGeminiTabPickerErrorCannotAttachTab() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiTabPickerErrorCannotAttachTab"));
+}
+
+void RecordGeminiTabDetached() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiTabDetached"));
+}
+
+void RecordGeminiActiveTabAttached() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiActiveTabAttached"));
+}
+
+void RecordGeminiActiveTabDetached() {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiActiveTabDetached"));
+}
+
 void RecordResponseLatency(base::TimeDelta latency,
                            bool had_page_context,
-                           bool had_generated_image) {
+                           bool had_generated_image,
+                           bool was_multi_tab_used) {
+  base::UmaHistogramMediumTimes(kResponseLatencyHistogram, latency);
+
+  if (was_multi_tab_used) {
+    base::UmaHistogramMediumTimes(kResponseLatencyMultiTabUsedHistogram,
+                                  latency);
+  } else {
+    base::UmaHistogramMediumTimes(kResponseLatencyMultiTabNotUsedHistogram,
+                                  latency);
+  }
+
   if (had_page_context) {
     base::UmaHistogramMediumTimes(kResponseLatencyWithContextHistogram,
                                   latency);
@@ -376,6 +583,11 @@ void RecordSessionPromptCount(int prompt_count) {
 
 void RecordSessionFirstPrompt(bool had_first_prompt) {
   base::UmaHistogramBoolean(kSessionFirstPromptHistogram, had_first_prompt);
+}
+
+void RecordSessionTabSwitchCount(int tab_switch_count) {
+  base::UmaHistogramCounts100(kSessionTabSwitchCountHistogram,
+                              tab_switch_count);
 }
 
 void RecordFloatyExpandedToCollapsed() {
@@ -448,22 +660,38 @@ void RecordURLOpened() {
   base::RecordAction(base::UserMetricsAction("MobileGeminiURLOpened"));
 }
 
+void RecordGeminiImmersiveLearningCardWebModalOpened() {
+  base::RecordAction(base::UserMetricsAction(
+      "MobileGeminiImmersiveLearningCardWebModalOpened"));
+}
+
+void RecordGeminiWebModalNavigatedToNewTab() {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiWebModalNavigatedToNewTab"));
+}
+
 void RecordGeminiEntryPointClick(gemini::EntryPoint entry_point,
                                  bool is_fre_flow) {
-  if (entry_point == gemini::EntryPoint::Promo) {
-    base::RecordAction(
-        base::UserMetricsAction("MobileGeminiEntryPointAutomatic"));
-  } else {
-    base::RecordAction(base::UserMetricsAction("MobileGeminiEntryPointTapped"));
-  }
+  base::RecordAction(base::UserMetricsAction("MobileGeminiEntryPointTapped"));
   base::UmaHistogramEnumeration(kEntryPointHistogram, entry_point);
   if (is_fre_flow) {
-    base::UmaHistogramEnumeration(kFREEntryPointHistogram, entry_point);
+    base::UmaHistogramEnumeration(kFirstRunEntryPointHistogram, entry_point);
   }
+}
+
+void RecordSignInRequiredSnackbarShown(gemini::EntryPoint entry_point) {
+  base::UmaHistogramEnumeration(kSignInRequiredSnackbarShownHistogram,
+                                entry_point);
 }
 
 void RecordGeminiNewChatButtonTapped() {
   base::RecordAction(base::UserMetricsAction("MobileGeminiNewChatTapped"));
+}
+
+void RecordGeminiRegenerateButtonTapped(gemini::RegenerateOptionType option) {
+  base::RecordAction(
+      base::UserMetricsAction("MobileGeminiRegenerateButtonTapped"));
+  base::UmaHistogramEnumeration(kRegenerateButtonTappedHistogram, option);
 }
 
 void RecordAIHubNewBadgeTapped() {
@@ -477,8 +705,11 @@ void RecordAIHubIconTapped() {
 void RecordGeminiPromptSent(bool is_nano_banana_enabled,
                             int images_attached_count,
                             bool long_press_image_included,
-                            bool has_page_context) {
+                            bool has_page_context,
+                            int tabs_attached_count,
+                            bool was_multi_tab_used) {
   base::RecordAction(base::UserMetricsAction("MobileGeminiPromptSent"));
+  base::RecordAction(base::UserMetricsAction("MobileGeminiChatPromptSent"));
   base::UmaHistogramBoolean(kPromptImageRemixEnabledHistogram,
                             is_nano_banana_enabled);
   base::UmaHistogramCounts100(kPromptImagesAttachedCountHistogram,
@@ -487,6 +718,11 @@ void RecordGeminiPromptSent(bool is_nano_banana_enabled,
                             long_press_image_included);
   base::UmaHistogramBoolean(kPromptContextAttachmentHistogram,
                             has_page_context);
+  base::UmaHistogramBoolean(kPromptChatContextAttachmentHistogram,
+                            has_page_context);
+  base::UmaHistogramCounts100(kPromptTabsAttachedCountHistogram,
+                              tabs_attached_count);
+  base::UmaHistogramBoolean(kPromptMultiTabUsedHistogram, was_multi_tab_used);
 }
 
 void RecordGeminiFeedback(IOSGeminiFeedback feedback) {
@@ -614,4 +850,92 @@ void RecordGeminiInputPlateAttachmentOptionTapped(
 
 void RecordGeminiEditMenuSelectedTextLength(int length) {
   base::UmaHistogramCounts1000(kEditMenuSelectedTextLengthHistogram, length);
+}
+
+void RecordGeminiGlicContextualCueDecision(
+    optimization_guide::OptimizationGuideDecision decision) {
+  base::UmaHistogramEnumeration(kGlicContextualCueDecisionHistogram, decision);
+}
+
+void RecordContextualCueingDecision(
+    contextual_cueing::ContextualCueingDecision decision) {
+  base::UmaHistogramEnumeration(kContextualCueingDecisionHistogram, decision);
+}
+
+void RecordGeminiLiveDormantReason(ios::provider::GeminiDormantReason reason) {
+  IOSGeminiDormantReason uma_reason = IOSGeminiDormantReason::kUnknown;
+  switch (reason) {
+    case ios::provider::GeminiDormantReason::kUnknown:
+      uma_reason = IOSGeminiDormantReason::kUnknown;
+      break;
+    case ios::provider::GeminiDormantReason::kInterruptedByExternalAudio:
+      uma_reason = IOSGeminiDormantReason::kInterruptedByExternalAudio;
+      break;
+    case ios::provider::GeminiDormantReason::kLowVolumeInBackground:
+      uma_reason = IOSGeminiDormantReason::kLowVolumeInBackground;
+      break;
+    case ios::provider::GeminiDormantReason::kLowVolumeInForeground:
+      uma_reason = IOSGeminiDormantReason::kLowVolumeInForeground;
+      break;
+    case ios::provider::GeminiDormantReason::kInactivityTimeout:
+      uma_reason = IOSGeminiDormantReason::kInactivityTimeout;
+      break;
+    case ios::provider::GeminiDormantReason::kLongInteractionTimeout:
+      uma_reason = IOSGeminiDormantReason::kLongInteractionTimeout;
+      break;
+    case ios::provider::GeminiDormantReason::kMovedToBackgroundWhenMicOff:
+      uma_reason = IOSGeminiDormantReason::kMovedToBackgroundWhenMicOff;
+      break;
+    case ios::provider::GeminiDormantReason::kUserStop:
+      uma_reason = IOSGeminiDormantReason::kUserStop;
+      break;
+    case ios::provider::GeminiDormantReason::kUserPause:
+      uma_reason = IOSGeminiDormantReason::kUserPause;
+      break;
+    case ios::provider::GeminiDormantReason::kServerPause:
+      uma_reason = IOSGeminiDormantReason::kServerPause;
+      break;
+  }
+  base::UmaHistogramEnumeration(kGeminiLiveDormantReasonHistogram, uma_reason);
+}
+
+void RecordGeminiLiveResponseLatency(base::TimeDelta latency) {
+  base::UmaHistogramTimes(kGeminiLiveResponseLatencyHistogram, latency);
+}
+
+void RecordGeminiLiveResponseDuration(base::TimeDelta duration) {
+  base::UmaHistogramMediumTimes(kGeminiLiveResponseDurationHistogram, duration);
+}
+
+void RecordGeminiLiveTurnCount(int turn_count) {
+  base::UmaHistogramCounts100(kGeminiLiveTurnCountHistogram, turn_count);
+}
+
+void RecordGeminiLiveAccumulatedDuration(base::TimeDelta duration) {
+  base::UmaHistogramLongTimes(kGeminiLiveAccumulatedDurationHistogram,
+                              duration);
+}
+
+void RecordGeminiLivePromptSent(bool has_page_context) {
+  base::RecordAction(base::UserMetricsAction("MobileGeminiPromptSent"));
+  base::RecordAction(base::UserMetricsAction("MobileGeminiLivePromptSent"));
+  base::UmaHistogramBoolean(kPromptContextAttachmentHistogram,
+                            has_page_context);
+  base::UmaHistogramBoolean(kPromptLiveContextAttachmentHistogram,
+                            has_page_context);
+}
+
+void RecordBlockQuerySubmissionWhileLoading(bool block_submission) {
+  base::UmaHistogramBoolean(kBlockQuerySubmissionWhileLoadingHistogram,
+                            block_submission);
+}
+
+void RecordShowPageLoadingSnackbarOnOpeningInvocation(bool show_snackbar) {
+  base::UmaHistogramBoolean(
+      kShowPageLoadingSnackbarOnOpeningInvocationHistogram, show_snackbar);
+}
+void RecordGeminiAppSwitcherAccountStatus(
+    GeminiAppSwitcherAccountStatus status) {
+  base::UmaHistogramEnumeration("IOS.Gemini.AISummarization.AccountStatus",
+                                status);
 }

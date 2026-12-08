@@ -5,6 +5,12 @@
 #ifndef CHROME_BROWSER_CONTEXTUAL_TASKS_ACTIVE_TASK_CONTEXT_PROVIDER_IMPL_H_
 #define CHROME_BROWSER_CONTEXTUAL_TASKS_ACTIVE_TASK_CONTEXT_PROVIDER_IMPL_H_
 
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -17,8 +23,13 @@
 #include "components/contextual_tasks/public/contextual_tasks_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "url/gurl.h"
 
 class BrowserWindowInterface;
+
+namespace contextual_search {
+class ContextualSearchSessionHandle;
+}
 
 namespace contextual_tasks {
 class ContextualTask;
@@ -44,6 +55,9 @@ class ActiveTaskContextProviderImpl : public ActiveTaskContextProvider,
   void SetContextualTasksPanelController(
       ContextualTasksPanelController* contextual_tasks_panel_controller)
       override;
+  void AddLocalTabUnderline(tabs::TabHandle tab_handle) override;
+  void RemoveLocalTabUnderline(tabs::TabHandle tab_handle) override;
+  void ClearAllLocalTabUnderlines() override;
   void AddObserver(ActiveTaskContextProvider::Observer* observer) override;
   void RemoveObserver(ActiveTaskContextProvider::Observer* observer) override;
 
@@ -61,19 +75,46 @@ class ActiveTaskContextProviderImpl : public ActiveTaskContextProvider,
   void PrimaryPageChanged(content::Page& page) override;
 
  private:
+  class TabNavigationObserver;
+
   // TabListInterfaceObserver overrides:
+  void OnTabAdded(TabListInterface& tab_list,
+                  tabs::TabInterface* tab,
+                  int index) override;
   void OnActiveTabChanged(TabListInterface& tab_list,
                           tabs::TabInterface* tab) override;
+  void OnTabRemoved(TabListInterface& tab_list,
+                    tabs::TabInterface* tab,
+                    TabRemovedReason removed_reason) override;
+  void OnWebContentsReplaced(TabListInterface& tab_list,
+                             tabs::TabInterface* tab,
+                             content::WebContents* old_contents,
+                             content::WebContents* new_contents) override;
+  void OnTabListDestroyed(TabListInterface& tab_list) override;
+
+  void ObserveTab(tabs::TabInterface* tab);
+  void OnTabNavigated(tabs::TabInterface* tab, const GURL& previous_url);
+  bool NotifyTabClosedOrNavigated(SessionID tab_session_id,
+                                  std::optional<GURL> current_url,
+                                  std::optional<std::string> current_title);
+  void UpdateTabPickerVisibility();
 
   // Callback for when GetContextForTask() completes.
   void OnGetContextForTask(int callback_id,
                            std::unique_ptr<ContextualTaskContext> context);
 
   void ResetStateAndNotifyObservers();
+  void NotifyObservers();
 
   raw_ptr<BrowserWindowInterface> browser_window_;
   raw_ptr<ContextualTasksService> contextual_tasks_service_;
   raw_ptr<ContextualTasksPanelController> contextual_tasks_panel_controller_;
+  std::map<tabs::TabHandle, std::set<tabs::TabHandle>> local_tab_underlines_;
+  std::set<tabs::TabHandle> backend_context_tabs_;
+  base::WeakPtr<contextual_search::ContextualSearchSessionHandle>
+      session_handle_;
+  std::map<raw_ptr<tabs::TabInterface>, std::unique_ptr<TabNavigationObserver>>
+      tab_navigation_observers_;
 
   // The task associated with the currently active tab.
   std::optional<base::Uuid> active_task_id_;

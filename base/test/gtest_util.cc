@@ -7,9 +7,11 @@
 #include <stddef.h>
 
 #include <memory>
+#include <string_view>
 
 #include "base/files/file_path.h"
 #include "base/json/json_file_value_serializer.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/test/values_test_util.h"
 #include "base/values.h"
@@ -21,12 +23,17 @@ TestIdentifier::TestIdentifier() = default;
 
 TestIdentifier::TestIdentifier(const TestIdentifier& other) = default;
 
+TestIdentifier::TestIdentifier(TestIdentifier&& other) noexcept = default;
+
 TestIdentifier& TestIdentifier::operator=(const TestIdentifier& other) =
     default;
 
-std::string FormatFullTestName(const std::string& test_case_name,
-                               const std::string& test_name) {
-  return test_case_name + "." + test_name;
+TestIdentifier& TestIdentifier::operator=(TestIdentifier&& other) noexcept =
+    default;
+
+std::string FormatFullTestName(std::string_view test_case_name,
+                               std::string_view test_name) {
+  return base::StrCat({test_case_name, ".", test_name});
 }
 
 std::string TestNameWithoutDisabledPrefix(const std::string& full_test_name) {
@@ -39,6 +46,7 @@ std::vector<TestIdentifier> GetCompiledInTests() {
   testing::UnitTest* const unit_test = testing::UnitTest::GetInstance();
 
   std::vector<TestIdentifier> tests;
+  tests.reserve(static_cast<size_t>(unit_test->total_test_count()));
   for (int i = 0; i < unit_test->total_test_suite_count(); ++i) {
     const testing::TestSuite* test_suite = unit_test->GetTestSuite(i);
     for (int j = 0; j < test_suite->total_test_count(); ++j) {
@@ -48,7 +56,7 @@ std::vector<TestIdentifier> GetCompiledInTests() {
       test_data.test_name = test_info->name();
       test_data.file = test_info->file();
       test_data.line = test_info->line();
-      tests.push_back(test_data);
+      tests.push_back(std::move(test_data));
     }
   }
   return tests;

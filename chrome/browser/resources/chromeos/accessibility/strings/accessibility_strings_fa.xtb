@@ -218,6 +218,7 @@
 <translation id="2365384324219615024">‏برای فعال کردن هر مورد، می‌توانید کلید Enter را نیز فشار دهید. برای مثال: برای ارسال نوشتار موجود در فرم، می‌توان از کلید Enter استفاده کرد. برای ادامه، کلید Enter را فشار دهید.</translation>
 <translation id="2371402123699727805">دیکته فعال است. برای متوقف کردن، <ph name="GESTURE" />. اشاره‌های دیگر موقتاً دردسترس نیستند.</translation>
 <translation id="2381733276052567791">روشن یا خاموش کردن گفتار</translation>
+<translation id="2386248289416625097">نامزدها</translation>
 <translation id="2390264819538553347">‏برای ادامه، enter را فشار دهید، برای برگشتن به عقب، پس‌بر را فشار دهید.</translation>
 <translation id="2397408693730730860">‏.input {$$COUNT :number} .match $$COUNT 1{{ستاره}} *{{{$$COUNT} ستاره}}</translation>
 <translation id="2398579267367951220">‏برای جستجو در صفحه، تایپ کنید. برای رفتن به قسمت نتایج، دکمه Enter را فشار دهید؛ برای مرور کردن نتایج، پیکان بالا یا پایین را فشار دهید؛ برای تغییر دادن نوشتار جستجو، به تایپ کردن ادامه دهید؛ برای لغو کردن، دکمه Escape را فشار دهید.</translation>
@@ -242,6 +243,7 @@
 <translation id="2497706219848005458">مغز پسته‌ای</translation>
 <translation id="2512979179176933762">نمایش پنجره‌ها</translation>
 <translation id="2523609930580546572">‏آموزش گام‌به‌گام ChromeVox</translation>
+<translation id="2523760288355306549">ورودی بریل هنوز دردسترس نیست.</translation>
 <translation id="2525706221823668172">‏میان‌برهای صفحه‌کلید Chromebook</translation>
 <translation id="2553108862507765288">اشتباه دستوری</translation>
 <translation id="2556326187583116255">برای متوقف کردن گفتار فعلی، با ۲ انگشت تک‌ضرب بزنید</translation>
@@ -263,7 +265,7 @@
 <translation id="2644542693584024604">املای اشتباه</translation>
 <translation id="2651441758640020174">فصل دلخواهتان را از فهرست انتخاب کنید.</translation>
 <translation id="2654172656519784359">یک واژه به جلو بروید</translation>
-<translation id="2661530546602071611">اطلاعیه</translation>
+<translation id="2661530546602071611">اعلامیه</translation>
 <translation id="2673280813984708147">درحال ویرایش</translation>
 <translation id="267442004702508783">بازآوری</translation>
 <translation id="2675533876313964202">سبز فسفری</translation>
@@ -476,7 +478,7 @@
 <translation id="3930498801443296724">نقل‌قول</translation>
 <translation id="3935615366277838204"><ph name="LETTER" /> بزرگ</translation>
 <translation id="3936394396199829062">صورتی مات</translation>
-<translation id="3943857333388298514">جاگذاری</translation>
+<translation id="3943857333388298514">جای‌گذاری</translation>
 <translation id="3962990492275676168">شروع به خواندن از محل کنونی</translation>
 <translation id="397094149579293440">نوشتار انتخاب نشده است</translation>
 <translation id="3970951409746498040">قهوه‌ای خاکی</translation>
@@ -567,7 +569,7 @@
 <translation id="4517854969512651305">افزایش مقدار</translation>
 <translation id="4537277403911487429">مورد مشابه بعدی</translation>
 <translation id="4547556996012970016">عنوان بعدی سطح ۵</translation>
-<translation id="4562381607973973258">Header</translation>
+<translation id="4562381607973973258">سرایند</translation>
 <translation id="4597532268155981612">فرم</translation>
 <translation id="4601047876198186470">‏.input {$$COUNT :number} .match $$COUNT 1{{علامت کوچک‌تر}} *{{{$$COUNT} علامت کوچک‌تر}}</translation>
 <translation id="4601367666219428522">‏جدول <ph name="TABLENAME" /> <ph name="TABLEROWS" />x<ph name="TABLECOLS" /></translation>
@@ -596,7 +598,7 @@
 <translation id="4787577491510559358">اعلام قالب‌بندی برای مورد کنونی</translation>
 <translation id="479989351350248267">جستجو</translation>
 <translation id="4802034228771424756">فیلد نوشتاری متمرکز نشده است</translation>
-<translation id="4804818685124855865">قطع اتصال</translation>
+<translation id="4804818685124855865">قطع کردن اتصال</translation>
 <translation id="481165870889056555">اعلام عنوان صفحه کنونی</translation>
 <translation id="4815668758102003883">فیروزه‌ای کدر</translation>
 <translation id="4826415162591436065">پیمایش به‌جلو</translation>
@@ -729,7 +731,7 @@
 <translation id="5623842676595125836">گزارش</translation>
 <translation id="5628125749885014029">h4</translation>
 <translation id="5632083598315326067">نماد گرافیکی</translation>
-<translation id="5648939288050772726">‏تبریک می‌گوییم! ضروریات استفاده از ChromeVox را باموفقیت یاد گرفتید. به‌خاطر داشته باشید هرزمان بخواهید می‌توانید منو فرمان ChromeVox را با فشار دادن کلید «جستجو + نقطه» باز کنید. برای اینکه درباره ChromeVox و ChromeOS اطلاعات بیشتری کسب کنید، از مقاله‌های زیر بازدید کنید.
+<translation id="5648939288050772726">‏تبریک می‌گوییم! ضروریات استفاده از ChromeVox را باموفقیت یاد گرفتید. به‌خاطر داشته باشید هر زمان که بخواهید می‌توانید منو فرمان ChromeVox را با فشار دادن کلیدهای «Search+Period» باز کنید. برای این‌که درباره ChromeVox و ChromeOS اطلاعات بیشتری کسب کنید، از مقاله‌های زیر بازدید کنید.
     اگر آموزش گام‌به‌گام را به‌پایان رسانده‌اید، بااستفاده از ChromeVox به دکمه «بستن» پیمایش کنید و روی آن کلیک کنید.</translation>
 <translation id="5653397561111110475">‏استفاده از قابلیت‌های دسترس‌پذیری صفحه لمسی Chromebook</translation>
 <translation id="5655682562155942719">پرش از فرمان‌ها</translation>
@@ -1201,7 +1203,7 @@
 <translation id="9014206344398081366">‏آموزش گام‌به‌گام ChromeVox</translation>
 <translation id="9040132695316389094">عنوان ۱</translation>
 <translation id="9061884144798498064">انتخاب جدول بریل ۸ نقطه‌ای:</translation>
-<translation id="9063946545000394379">رفتن به نویسه قبلی</translation>
+<translation id="9063946545000394379">بردن به نویسه قبلی</translation>
 <translation id="9065283790526219006">+پنجره بازشو</translation>
 <translation id="9065912140022662363">دکمه رادیویی بعدی وجود ندارد</translation>
 <translation id="9067522039955793016">جداساز صفحه</translation>

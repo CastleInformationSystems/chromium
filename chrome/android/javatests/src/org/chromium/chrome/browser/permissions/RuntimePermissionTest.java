@@ -5,56 +5,84 @@
 package org.chromium.chrome.browser.permissions;
 
 import android.Manifest;
+import android.os.Build;
 
 import androidx.test.filters.MediumTest;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
+import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.ChromeActivity;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.permissions.RuntimePermissionTestUtils.RuntimePromptResponse;
 import org.chromium.chrome.browser.permissions.RuntimePermissionTestUtils.TestAndroidPermissionDelegate;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.components.location.LocationUtils;
 import org.chromium.components.permissions.DismissalType;
 import org.chromium.content_public.common.ContentSwitches;
+import org.chromium.device.geolocation.LocationProviderOverrider;
 import org.chromium.ui.base.DeviceFormFactor;
 
 /** Testing the interaction with the runtime permission prompt (Android level prompt). */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-// TODO(crbug.com/344665249): Failing when batched, batch this again.
+@CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
+@Batch(Batch.PER_CLASS)
 public class RuntimePermissionTest {
-    @Rule public PermissionTestRule mPermissionTestRule = new PermissionTestRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+    public PermissionTestRule mPermissionTestRule = new PermissionTestRule(mActivityTestRule);
 
-    private static final String GEOLOCATION_TEST =
-            "/chrome/test/data/geolocation/geolocation_on_load.html";
+    @Rule
+    public RuleChain mRuleChain =
+            RuleChain.outerRule(mActivityTestRule).around(mPermissionTestRule);
+
+    private static final String GEOLOCATION_TEST = "/chrome/test/data/geolocation/geolocation.html";
     private static final String MEDIA_TEST = "/content/test/data/media/getusermedia.html";
-    private static final String DOWNLOAD_TEST = "/chrome/test/data/android/download/get.html";
 
     private static final String DISMISS_TYPE_HISTOGRAM =
-            "Permissions.Prompt.Geolocation.ModalDialog.Dismissed.Method";
+            "Permissions.Prompt.GeolocationApproximateOrPrecise.ModalDialog.Dismissed.Method";
 
     private TestAndroidPermissionDelegate mTestAndroidPermissionDelegate;
 
     @Before
     public void setUp() throws Exception {
-        mPermissionTestRule.setUpActivity();
+        mActivityTestRule.startOnBlankPage();
+    }
+
+    @After
+    public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    if (mActivityTestRule.getActivity() != null
+                            && mActivityTestRule.getActivity().getWindowAndroid() != null) {
+                        mActivityTestRule
+                                .getActivity()
+                                .getWindowAndroid()
+                                .setAndroidPermissionDelegate(null);
+                    }
+                    LocationUtils.setFactory(null);
+                    LocationProviderOverrider.setLocationProviderImpl(null);
+                });
     }
 
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "Location"})
-    @DisabledTest(message = "crbug.com/344053209")
+    @DisableIf.Build(sdk_is_less_than = Build.VERSION_CODES.Q, message = "crbug.com/344053209")
     public void testAllowRuntimeLocation() throws Exception {
         RuntimePermissionTestUtils.setupGeolocationSystemMock();
 
@@ -67,6 +95,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 GEOLOCATION_TEST,
@@ -74,14 +103,13 @@ public class RuntimePermissionTest {
                 /* promptDecision= */ PermissionTestRule.PromptDecision.ALLOW,
                 /* waitForMissingPermissionPrompt= */ false,
                 /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
+                "initiate_geolocation()",
                 /* missingPermissionPromptTextId= */ 0);
     }
 
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisabledTest(message = "b/325085976")
     public void testAllowRuntimeCamera() throws Exception {
         String[] requestablePermission = new String[] {Manifest.permission.CAMERA};
@@ -89,6 +117,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -103,7 +132,6 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisabledTest(message = "b/325085976")
     public void testAllowRuntimeMicrophone() throws Exception {
         String[] requestablePermission = new String[] {Manifest.permission.RECORD_AUDIO};
@@ -111,6 +139,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -125,7 +154,6 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisableIf.Device(DeviceFormFactor.ONLY_TABLET) // crbug.com/41486136
     public void testAllowRuntimeMicrophoneOneTime() throws Exception {
         String[] requestablePermission = new String[] {Manifest.permission.RECORD_AUDIO};
@@ -133,6 +161,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -167,6 +196,7 @@ public class RuntimePermissionTest {
                         .build();
 
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 GEOLOCATION_TEST,
@@ -174,8 +204,8 @@ public class RuntimePermissionTest {
                 /* promptDecision= */ PermissionTestRule.PromptDecision.ALLOW,
                 /* waitForMissingPermissionPrompt= */ true,
                 /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
-                R.string.infobar_missing_location_permission_text);
+                "initiate_geolocation()",
+                R.string.message_missing_location_permission_text);
 
         histogramExpectation.assertExpected(
                 "Should record permission prompt dismissal due to OS deny in UMA");
@@ -184,7 +214,6 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisableIf.Device(DeviceFormFactor.ONLY_TABLET) // crbug.com/41486136
     public void testDenyRuntimeCamera() throws Exception {
         String[] requestablePermission = new String[] {Manifest.permission.CAMERA};
@@ -192,6 +221,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.DENY);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -200,13 +230,12 @@ public class RuntimePermissionTest {
                 /* waitForMissingPermissionPrompt= */ true,
                 /* waitForUpdater= */ true,
                 "getUserMediaAndStopLegacy({video: true, audio: false});",
-                R.string.infobar_missing_camera_permission_text);
+                R.string.message_missing_camera_permission_text);
     }
 
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisableIf.Device(DeviceFormFactor.ONLY_TABLET) // crbug.com/41486136
     public void testDenyRuntimeMicrophone() throws Exception {
         String[] requestablePermission = new String[] {Manifest.permission.RECORD_AUDIO};
@@ -214,6 +243,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.DENY);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -222,7 +252,7 @@ public class RuntimePermissionTest {
                 /* waitForMissingPermissionPrompt= */ true,
                 /* waitForUpdater= */ true,
                 "getUserMediaAndStopLegacy({video: false, audio: true});",
-                R.string.infobar_missing_microphone_permission_text);
+                R.string.message_missing_microphone_permission_text);
     }
 
     // Disabled on android.emulator_12l_landscape - crbug.com/442769979.
@@ -240,7 +270,10 @@ public class RuntimePermissionTest {
         mTestAndroidPermissionDelegate =
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.ASSERT_NEVER_ASKED);
-        RuntimePermissionTestUtils.runTest(
+
+        // TODO(crbug.com/531793849): See if we want to keep using ForgivingClickAction.
+        RuntimePermissionTestUtils.runTestForgiving(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 GEOLOCATION_TEST,
@@ -248,14 +281,13 @@ public class RuntimePermissionTest {
                 /* promptDecision= */ PermissionTestRule.PromptDecision.DENY,
                 /* waitForMissingPermissionPrompt= */ false,
                 /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
-                R.string.infobar_missing_location_permission_text);
+                "initiate_geolocation()",
+                R.string.message_missing_location_permission_text);
     }
 
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisableIf.Device(
             DeviceFormFactor.TABLET_OR_DESKTOP) // crbug.com/41486136 and crbug.com/464710913
     public void testDenyAndNeverAskMicrophone() throws Exception {
@@ -265,6 +297,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.NEVER_ASK_AGAIN);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -280,6 +313,7 @@ public class RuntimePermissionTest {
 
         // Reload the page and ask again, this time no prompt at all should be shown.
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -294,7 +328,6 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisableIf.Device(
             DeviceFormFactor.TABLET_OR_DESKTOP) // crbug.com/41486136 and crbug.com/464699382
     public void testDenyAndNeverAskCamera() throws Exception {
@@ -304,6 +337,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.NEVER_ASK_AGAIN);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -319,6 +353,7 @@ public class RuntimePermissionTest {
 
         // Reload the page and ask again, this time no prompt at all should be shown.
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -333,7 +368,7 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "Location"})
-    @DisabledTest(message = "crbug.com/344053209")
+    @DisableIf.Build(sdk_is_less_than = Build.VERSION_CODES.Q, message = "crbug.com/344053209")
     public void testAlreadyGrantedRuntimeLocation() throws Exception {
         RuntimePermissionTestUtils.setupGeolocationSystemMock();
 
@@ -346,6 +381,7 @@ public class RuntimePermissionTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.ALREADY_GRANTED);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 GEOLOCATION_TEST,
@@ -353,7 +389,7 @@ public class RuntimePermissionTest {
                 /* promptDecision= */ PermissionTestRule.PromptDecision.ALLOW,
                 /* waitForMissingPermissionPrompt= */ false,
                 /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
+                "initiate_geolocation()",
                 /* missingPermissionPromptTextId= */ 0);
     }
 
@@ -362,48 +398,55 @@ public class RuntimePermissionTest {
     @Feature({"RuntimePermissions", "Location"})
     public void testAllowRuntimeLocationIncognito() throws Exception {
         RuntimePermissionTestUtils.setupGeolocationSystemMock();
-        ChromeActivity incognitoActivity;
-        if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
-            incognitoActivity = mPermissionTestRule.newIncognitoWindowFromMenu();
-        } else {
-            mPermissionTestRule.newIncognitoTabFromMenu();
-            incognitoActivity = mPermissionTestRule.getActivity();
-        }
+        ChromeActivity incognitoActivity = null;
+        try {
+            if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
+                incognitoActivity =
+                        mActivityTestRule.getActivityTestRule().newIncognitoWindowFromMenu();
+            } else {
+                mActivityTestRule.newIncognitoTabFromMenu();
+                incognitoActivity = mActivityTestRule.getActivity();
+            }
 
-        String[] requestablePermission =
-                new String[] {
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-                };
-        mTestAndroidPermissionDelegate =
-                new TestAndroidPermissionDelegate(
-                        requestablePermission, RuntimePromptResponse.GRANT);
-        RuntimePermissionTestUtils.runTest(
-                incognitoActivity,
-                mPermissionTestRule,
-                mTestAndroidPermissionDelegate,
-                GEOLOCATION_TEST,
-                /* expectPermissionAllowed= */ true,
-                /* promptDecision= */ PermissionTestRule.PromptDecision.ALLOW,
-                /* waitForMissingPermissionPrompt= */ false,
-                /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
-                /* missingPermissionPromptTextId= */ 0);
+            String[] requestablePermission =
+                    new String[] {
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                    };
+            mTestAndroidPermissionDelegate =
+                    new TestAndroidPermissionDelegate(
+                            requestablePermission, RuntimePromptResponse.GRANT);
+            RuntimePermissionTestUtils.runTest(
+                    incognitoActivity,
+                    mPermissionTestRule,
+                    mTestAndroidPermissionDelegate,
+                    GEOLOCATION_TEST,
+                    /* expectPermissionAllowed= */ true,
+                    /* promptDecision= */ PermissionTestRule.PromptDecision.ALLOW,
+                    /* waitForMissingPermissionPrompt= */ false,
+                    /* waitForUpdater= */ true,
+                    "initiate_geolocation()",
+                    /* missingPermissionPromptTextId= */ 0);
+        } finally {
+            if (incognitoActivity != null && incognitoActivity != mActivityTestRule.getActivity()) {
+                incognitoActivity.finish();
+            }
+        }
     }
 
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisabledTest(message = "crbug.com/325085976")
     public void testAllowRuntimeCameraIncognito() throws Exception {
-        mPermissionTestRule.newIncognitoTabFromMenu();
+        mActivityTestRule.newIncognitoTabFromMenu();
 
         String[] requestablePermission = new String[] {Manifest.permission.CAMERA};
         mTestAndroidPermissionDelegate =
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -418,15 +461,15 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisabledTest(message = "crbug.com/325085976")
     public void testAllowRuntimeMicrophoneIncognito() throws Exception {
-        mPermissionTestRule.newIncognitoTabFromMenu();
+        mActivityTestRule.newIncognitoTabFromMenu();
         String[] requestablePermission = new String[] {Manifest.permission.RECORD_AUDIO};
         mTestAndroidPermissionDelegate =
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -441,7 +484,6 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481445397
     public void testRuntimeMediaPromptHistogram() throws Exception {
         String[] requestablePermission =
@@ -457,6 +499,7 @@ public class RuntimePermissionTest {
                                 "Permissions.AndroidSystemLevel.Mic.Prompt.Shown", true)
                         .build();
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -488,6 +531,7 @@ public class RuntimePermissionTest {
                                 "Permissions.AndroidSystemLevel.Location.Prompt.Shown", true)
                         .build();
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 GEOLOCATION_TEST,
@@ -495,7 +539,7 @@ public class RuntimePermissionTest {
                 /* promptDecision= */ PermissionTestRule.PromptDecision.ALLOW,
                 /* waitForMissingPermissionPrompt= */ false,
                 /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
+                "initiate_geolocation()",
                 /* missingPermissionPromptTextId= */ 0);
         histogramWatcher.assertExpected();
     }
@@ -503,7 +547,6 @@ public class RuntimePermissionTest {
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     @DisabledTest(message = "crbug.com/325085976")
     public void testRuntimeMediaPromptHistogramSystemDeny() throws Exception {
         String[] requestablePermission = new String[] {Manifest.permission.CAMERA};
@@ -516,6 +559,7 @@ public class RuntimePermissionTest {
                                 "Permissions.AndroidSystemLevel.Camera.Prompt.Shown", false)
                         .build();
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -524,14 +568,13 @@ public class RuntimePermissionTest {
                 /* waitForMissingPermissionPrompt= */ true,
                 /* waitForUpdater= */ true,
                 "getUserMediaAndStopLegacy({video: true, audio: false});",
-                R.string.infobar_missing_camera_permission_text);
+                R.string.message_missing_camera_permission_text);
         histogramWatcher.assertExpected();
     }
 
     @Test
     @MediumTest
     @Feature({"RuntimePermissions", "MediaPermissions"})
-    @CommandLineFlags.Add(ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM)
     public void testRuntimeMediaPromptHistogramChromeDeny() throws Exception {
         String[] requestablePermission = new String[] {Manifest.permission.CAMERA};
         mTestAndroidPermissionDelegate =
@@ -542,6 +585,7 @@ public class RuntimePermissionTest {
                         .expectNoRecords("Permissions.AndroidSystemLevel.Camera.Prompt.Shown")
                         .build();
         RuntimePermissionTestUtils.runTest(
+                mActivityTestRule.getActivity(),
                 mPermissionTestRule,
                 mTestAndroidPermissionDelegate,
                 MEDIA_TEST,
@@ -550,7 +594,7 @@ public class RuntimePermissionTest {
                 /* waitForMissingPermissionPrompt= */ false,
                 /* waitForUpdater= */ true,
                 "getUserMediaAndStopLegacy({video: true, audio: false});",
-                R.string.infobar_missing_camera_permission_text);
+                R.string.message_missing_camera_permission_text);
         histogramWatcher.assertExpected();
     }
 }

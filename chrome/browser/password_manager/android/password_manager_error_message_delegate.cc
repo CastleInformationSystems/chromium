@@ -42,6 +42,7 @@ std::string GetErrorMessageName(PasswordStoreBackendErrorType error_type) {
       return "IrretrievableSecurityDomain";
     case PasswordStoreBackendErrorType::kUncategorized:
     case PasswordStoreBackendErrorType::kKeychainError:
+    case PasswordStoreBackendErrorType::kNeedsPassphrase:
       // Other error types aren't supported.
       NOTREACHED();
   }
@@ -51,7 +52,7 @@ void RecordDismissalReasonMetrics(PasswordStoreBackendErrorType error_type,
                                   messages::DismissReason dismiss_reason) {
   base::UmaHistogramEnumeration("PasswordManager.ErrorMessageDismissalReason." +
                                     GetErrorMessageName(error_type),
-                                dismiss_reason, messages::DismissReason::COUNT);
+                                dismiss_reason);
 }
 
 void RecordErrorTypeMetrics(PasswordStoreBackendErrorType error_type) {
@@ -106,7 +107,6 @@ bool ShouldSaveMessageTimeStamp(PasswordStoreBackendErrorType error_type,
     case messages::DismissReason::ACTIVITY_DESTROYED:
     case messages::DismissReason::SCOPE_DESTROYED:
     case messages::DismissReason::UNKNOWN:
-    case messages::DismissReason::COUNT:
       return false;
   }
 }
@@ -134,7 +134,7 @@ void PasswordManagerErrorMessageDelegate::MaybeDisplayErrorMessage(
     password_manager::ErrorMessageFlowType flow_type,
     PasswordStoreBackendErrorType error_type,
     base::OnceCallback<void()> dismissal_callback) {
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M161);
 
   if (!ShouldShowErrorUI(web_contents, error_type)) {
     // Even if no message was technically shown, the owner of `this` should know
@@ -143,7 +143,7 @@ void PasswordManagerErrorMessageDelegate::MaybeDisplayErrorMessage(
     return;
   }
 
-  DCHECK(!message_);
+  CHECK(!message_, base::NotFatalUntil::M161);
   message_ =
       CreateMessage(web_contents, error_type, std::move(dismissal_callback));
   error_type_ = error_type;
@@ -159,6 +159,7 @@ void PasswordManagerErrorMessageDelegate::MaybeDisplayErrorMessage(
       break;
     case PasswordStoreBackendErrorType::kUncategorized:
     case PasswordStoreBackendErrorType::kKeychainError:
+    case PasswordStoreBackendErrorType::kNeedsPassphrase:
       // Other error types aren't supported.
       NOTREACHED();
   }
@@ -183,6 +184,7 @@ bool PasswordManagerErrorMessageDelegate::ShouldShowErrorUI(
     case PasswordStoreBackendErrorType::kEmptySecurityDomain:
     case PasswordStoreBackendErrorType::kIrretrievableSecurityDomain:
       return helper_bridge_->ShouldShowSignInErrorUI(web_contents);
+    case PasswordStoreBackendErrorType::kNeedsPassphrase:
     case PasswordStoreBackendErrorType::kUncategorized:
     case PasswordStoreBackendErrorType::kKeychainError:
       // Other error types aren't supported.
@@ -244,11 +246,14 @@ void PasswordManagerErrorMessageDelegate::HandleActionButtonClicked(
     case PasswordStoreBackendErrorType::kEmptySecurityDomain:
     case PasswordStoreBackendErrorType::kIrretrievableSecurityDomain:
       helper_bridge_->StartTrustedVaultKeyRetrievalFlow(
-          web_contents, trusted_vault::TrustedVaultUserActionTriggerForUMA::
-                            kPasswordManagerErrorMessage);
+          web_contents,
+          trusted_vault::TrustedVaultUserActionTriggerForUMA::
+              kPasswordManagerErrorMessage,
+          base::DoNothing());
       break;
     case PasswordStoreBackendErrorType::kUncategorized:
     case PasswordStoreBackendErrorType::kKeychainError:
+    case PasswordStoreBackendErrorType::kNeedsPassphrase:
       // Other error types aren't supported.
       NOTREACHED();
   }

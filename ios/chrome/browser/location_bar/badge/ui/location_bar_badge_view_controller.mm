@@ -20,10 +20,9 @@
 #import "ios/chrome/browser/location_bar/badge/model/location_bar_badge_configuration.h"
 #import "ios/chrome/browser/location_bar/badge/ui/location_bar_badge_constants.h"
 #import "ios/chrome/browser/location_bar/badge/ui/location_bar_badge_mutator.h"
+#import "ios/chrome/browser/location_bar/ui_bundled/highlight_utils.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_constants.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_metrics.h"
-#import "ios/chrome/browser/price_insights/model/price_insights_model.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/ui/reader_mode_chip_visibility_delegate.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
@@ -55,9 +54,7 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
 }  // anonymous namespace
 
 @implementation LocationBarBadgeViewController {
-  /// Whether the contextual panel badge should be visible. The placeholder
-  /// view trumps the entrypoint when kLensOverlayPriceInsightsCounterfactual is
-  /// enabled.
+  /// Whether the contextual panel badge should be visible.
   BOOL _contextualPanelEntrypointShouldBeVisible;
   // Whether the location bar badge should be visible.
   BOOL _locationBarBadgeShouldBeVisible;
@@ -292,7 +289,7 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
   // exclusive, price tracking will take precedence over messages.
   if (placeholderHidden) {
     if (_contextualPanelEntrypointShouldBeVisible) {
-      // TODO(crbug.com/454072799): Adapt to record hiding badges for any badge
+      // TODO(crbug.com/574546707): Adapt to record hiding badges for any badge
       // that goes through LocationBarBadge.
       RecordLensEntrypointHidden(IOSLocationBarLeadingIconType::kPriceTracking);
     } else if ([_badgeConfig fromBadgeFactory]) {
@@ -301,6 +298,22 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
       RecordLensEntrypointHidden(IOSLocationBarLeadingIconType::kReaderMode);
     }
   }
+}
+
+// Updates the button container's configuration with the given background color.
+// Should only be used for pre-existing UIButtonConfigurations.
+- (void)updateButtonContainerBackgroundColor:(UIColor*)backgroundColor {
+  if (!_buttonContainer || !_buttonContainer.configuration) {
+    return;
+  }
+
+  if ([_buttonContainer.configuration.baseBackgroundColor
+          isEqual:backgroundColor]) {
+    return;
+  }
+
+  _buttonContainer.configuration =
+      [self buttonConfigurationWithBackgroundColor:backgroundColor];
 }
 
 // Returns the button configuration with the given background color.
@@ -527,6 +540,7 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
 // of using an image gradient layer.
 - (UIColor*)defaultBadgeTintColor {
   BOOL useImageGradient =
+      _badgeConfig &&
       _badgeConfig.badgeType == LocationBarBadgeType::kGeminiContextualCueChip;
   return useImageGradient ? nil : [UIColor colorNamed:kBlue600Color];
 }
@@ -534,7 +548,7 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
 // User swiped the expanded badge towards the leading edge to dismiss it.
 - (void)expandedBadgeSwiped {
   [self collapseBadgeContainer];
-  // TODO(crbug.com/454072799): Create and use a metric for Location Bar Badge.
+  // TODO(crbug.com/574546267): Create and use a metric for Location Bar Badge.
   base::RecordAction(base::UserMetricsAction(
       "IOSContextualPanelEntrypointLargeChipDismissedWithSwipe"));
 }
@@ -566,11 +580,11 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
 // Sets visibility for location bar badge in the omnibox.
 - (void)setLocationBarBadgeHidden:(BOOL)hidden {
   _locationBarBadgeShouldBeVisible = !hidden;
-  self.view.hidden = hidden;
   [self updateViewsVisibility];
   // TODO(crbug.com/429140788): Remove after migration and BadgesContainerView
   // is obsolete.
   [self.visibilityDelegate setContextualPanelEntrypointHidden:hidden];
+  HideViewIfNecessary(self.view, hidden);
 }
 
 // Sets center positioning for location bar label.
@@ -592,14 +606,11 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
 #pragma mark - ContextualPanelEntrypointConsumer
 
 - (void)setEntrypointConfig:(ContextualPanelItemConfiguration*)config {
-  if (IsAskGeminiChipEnabled() || IsProactiveSuggestionsFrameworkEnabled()) {
+  if (IsPageActionMenuEnabled() || IsProactiveSuggestionsFrameworkEnabled()) {
     LocationBarBadgeType badgeType;
     switch (config->item_type) {
       case ContextualPanelItemType::SamplePanelItem:
         badgeType = LocationBarBadgeType::kContextualPanelEntryPointSample;
-        break;
-      case ContextualPanelItemType::PriceInsightsItem:
-        badgeType = LocationBarBadgeType::kPriceInsights;
         break;
       case ContextualPanelItemType::ReaderModeItem:
         badgeType = LocationBarBadgeType::kReaderMode;
@@ -616,20 +627,8 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
     NSString* accessibilityLabel =
         base::SysUTF8ToNSString(config->accessibility_label);
 
-    UIImage* image;
-    CGFloat symbolPointSize = kBadgeSymbolPointSize;
-    switch (config->image_type) {
-      case ContextualPanelItemConfiguration::EntrypointImageType::SFSymbol:
-        image = DefaultSymbolWithPointSize(
-            base::SysUTF8ToNSString(config->entrypoint_image_name),
-            symbolPointSize);
-        break;
-      case ContextualPanelItemConfiguration::EntrypointImageType::Image:
-        image = CustomSymbolWithPointSize(
-            base::SysUTF8ToNSString(config->entrypoint_image_name),
-            symbolPointSize);
-        break;
-    }
+    UIImage* image =
+        SymbolWithPointSize(config->entrypoint_symbol, kBadgeSymbolPointSize);
 
     LocationBarBadgeConfiguration* badgeConfig =
         [[LocationBarBadgeConfiguration alloc]
@@ -641,12 +640,6 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
     if (config->accessibility_hint.size() > 0) {
       badgeConfig.accessibilityHint =
           base::SysUTF8ToNSString(config->accessibility_hint);
-    }
-
-    if (config->item_type == ContextualPanelItemType::PriceInsightsItem) {
-      PriceInsightsItemConfiguration* priceInsightsConfig =
-          static_cast<PriceInsightsItemConfiguration*>(config);
-      badgeConfig.active = priceInsightsConfig->is_subscribed;
     }
 
     [self setBadgeConfig:badgeConfig];
@@ -664,20 +657,8 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
 
     _label.text = base::SysUTF8ToNSString(config->entrypoint_message);
 
-    UIImage* image;
-    CGFloat symbolPointSize = kBadgeSymbolPointSize;
-    switch (config->image_type) {
-      case ContextualPanelItemConfiguration::EntrypointImageType::SFSymbol:
-        image = DefaultSymbolWithPointSize(
-            base::SysUTF8ToNSString(config->entrypoint_image_name),
-            symbolPointSize);
-        break;
-      case ContextualPanelItemConfiguration::EntrypointImageType::Image:
-        image = CustomSymbolWithPointSize(
-            base::SysUTF8ToNSString(config->entrypoint_image_name),
-            symbolPointSize);
-        break;
-    }
+    UIImage* image =
+        SymbolWithPointSize(config->entrypoint_symbol, kBadgeSymbolPointSize);
 
     _badgeIcon.image = image;
   }
@@ -767,6 +748,11 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
 
   [self updateAccessibilityStatus];
 
+  if (_badgeConfig.badgeType == LocationBarBadgeType::kReaderMode) {
+    [self.layoutGuideCenter referenceView:_buttonContainer
+                                underName:kReaderModeOptionsEntrypointGuide];
+  }
+
   __weak LocationBarBadgeViewController* weakSelf = self;
 
   [UIView animateWithDuration:kBadgeDisplayingAnimationTime
@@ -787,6 +773,10 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
   [self transitionToContextualPanelOpenedState:NO];
 
   [self setLocationBarBadgeHidden:YES];
+  if (_badgeConfig.badgeType == LocationBarBadgeType::kReaderMode) {
+    [self.layoutGuideCenter referenceView:nil
+                                underName:kReaderModeOptionsEntrypointGuide];
+  }
   if (_badgeConfig.badgeType ==
       LocationBarBadgeType::kGeminiContextualCueChip) {
     if ([self.visibilityDelegate
@@ -917,43 +907,34 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
   [self updateAccessibilityStatus];
 }
 
-// Helper to determine if the badge is in the Price Insights "Available" state.
-- (BOOL)isAvailablePriceInsights {
-  return _badgeConfig.badgeType == LocationBarBadgeType::kPriceInsights &&
-         !_badgeConfig.isActive;
-}
-
 // Returns the foreground color for the unified container elements (icon and
 // text).
 - (UIColor*)foregroundColorForUnifiedContainer {
-  return [self isAvailablePriceInsights]
-             ? [UIColor colorNamed:kBlue600Color]
-             : [UIColor colorNamed:kSolidWhiteColor];
+  CHECK(!IsChromeNextIaEnabled());
+  return [UIColor colorNamed:kSolidWhiteColor];
 }
 
 // Helper to refresh entrypoint visual elements for the unified container.
 - (void)refreshBadgeForUnifiedContainer {
-  ContextualPanelEntrypointState state =
-      [self isAvailablePriceInsights]
-          ? ContextualPanelEntrypointState::kAvailable
-          : ContextualPanelEntrypointState::kActive;
-  [self.visibilityDelegate setContextualPanelEntrypointState:state];
+  [self.visibilityDelegate setContextualPanelEntrypointState:
+                               ContextualPanelEntrypointState::kActive];
 
-  UIColor* foregroundColor = [self foregroundColorForUnifiedContainer];
-  _badgeIcon.tintColor = foregroundColor;
-  _label.textColor = foregroundColor;
+  if (IsChromeNextIaEnabled()) {
+    _label.textColor = [UIColor colorNamed:kSolidWhiteColor];
+    ConfigureIPHImageStyleForImageView(_badgeIcon);
+  } else {
+    UIColor* foregroundColor = [self foregroundColorForUnifiedContainer];
+    _badgeIcon.tintColor = foregroundColor;
+    _label.textColor = foregroundColor;
+  }
 
   _buttonContainer.layer.shadowOpacity = 0;
-  _buttonContainer.configuration =
-      [self buttonConfigurationWithBackgroundColor:[UIColor clearColor]];
+  [self updateButtonContainerBackgroundColor:[UIColor clearColor]];
 }
 
 // Helper to refresh entrypoint visual elements for the single badge container.
 - (void)refreshBadgeForSingleBadgeContainer {
-  BOOL shouldAccountForVisibleInfobarBadges =
-      _infobarBadgesCurrentlyShown && !IsReaderModeAvailable();
-  BOOL shouldShowMutedColors =
-      shouldAccountForVisibleInfobarBadges || _badgeTapped;
+  BOOL shouldShowMutedColors = _badgeTapped;
 
   _badgeIcon.tintColor = shouldShowMutedColors
                              ? [UIColor colorNamed:kGrey600Color]
@@ -962,28 +943,31 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
   _buttonContainer.layer.shadowOpacity =
       shouldShowMutedColors ? 0 : kBadgeContainerShadowOpacity;
 
-  UIColor* untappedBackgroundColor =
-      shouldAccountForVisibleInfobarBadges
-          ? nil
-          : [UIColor colorNamed:kBackgroundColor];
+  UIColor* untappedBackgroundColor = [UIColor colorNamed:kBackgroundColor];
   UIColor* buttonContainerBackgroundColor =
       _badgeTapped ? [UIColor colorNamed:kGrey100Color]
                    : untappedBackgroundColor;
-  _buttonContainer.configuration = [self
-      buttonConfigurationWithBackgroundColor:buttonContainerBackgroundColor];
+  [self updateButtonContainerBackgroundColor:buttonContainerBackgroundColor];
 }
 
 // Helper to update badge highlight for the unified container.
 - (void)updateBadgeHighlightForUnifiedContainer:(BOOL)highlighted {
-  _badgeIcon.tintColor = highlighted
-                             ? [UIColor colorNamed:kBackgroundColor]
-                             : [self foregroundColorForUnifiedContainer];
+  if (IsChromeNextIaEnabled()) {
+    if (highlighted) {
+      _badgeIcon.tintColor = [UIColor colorNamed:kBackgroundColor];
+    } else {
+      ConfigureIPHImageStyleForImageView(_badgeIcon);
+    }
+  } else {
+    _badgeIcon.tintColor = highlighted
+                               ? [UIColor colorNamed:kBackgroundColor]
+                               : [self foregroundColorForUnifiedContainer];
+  }
 
   // Update entrypoint container background.
   UIColor* buttonContainerBackgroundColor =
       highlighted ? [UIColor colorNamed:kBlue600Color] : [UIColor clearColor];
-  _buttonContainer.configuration = [self
-      buttonConfigurationWithBackgroundColor:buttonContainerBackgroundColor];
+  [self updateButtonContainerBackgroundColor:buttonContainerBackgroundColor];
 }
 
 // Helper to update badge highlight for the single badge container.
@@ -994,8 +978,7 @@ const CGFloat kLeadingSeparatorSpace = 5.0;
   UIColor* buttonContainerBackgroundColor =
       highlighted ? [UIColor colorNamed:kBlue600Color]
                   : [UIColor colorNamed:kBackgroundColor];
-  _buttonContainer.configuration = [self
-      buttonConfigurationWithBackgroundColor:buttonContainerBackgroundColor];
+  [self updateButtonContainerBackgroundColor:buttonContainerBackgroundColor];
 }
 
 @end

@@ -8,8 +8,6 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -18,7 +16,6 @@ import android.content.Intent;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
-import androidx.test.filters.MediumTest;
 
 import org.junit.After;
 import org.junit.Before;
@@ -35,7 +32,6 @@ import org.robolectric.shadows.ShadowToast;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.R;
@@ -52,7 +48,6 @@ import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncHelper;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.test.util.TestAccounts;
@@ -66,11 +61,8 @@ import org.chromium.ui.widget.ToastManager;
  * <p>TODO(crbug.com/354912290): Update this test when the error UI will be implemented.
  */
 @RunWith(BaseRobolectricTestRunner.class)
-@Batch(Batch.PER_CLASS)
 @DisableFeatures({SigninFeatures.FORCE_HISTORY_OPT_IN_SCREEN})
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowToast.class})
+@Config(shadows = {ShadowToast.class})
 public class SigninAndHistorySyncActivityLauncherImplTest {
     @Rule
     public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
@@ -78,12 +70,21 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     private static final AccountPickerBottomSheetStrings BOTTOM_SHEET_STRINGS =
             new AccountPickerBottomSheetStrings.Builder("title").build();
     private static final FullscreenSigninAndHistorySyncConfig FULLSCREEN_CONFIG =
-            new FullscreenSigninAndHistorySyncConfig.Builder(
+            FullscreenSigninAndHistorySyncConfig.builder(
                             "title",
                             "subtitle",
                             "dismiss",
                             "history sync title",
                             "history sync subtitle")
+                    .build();
+    private static final FullscreenSigninAndHistorySyncConfig FULLSCREEN_SWITCH_ACCOUNT_CONFIG =
+            FullscreenSigninAndHistorySyncConfig.builderForSwitchAccountFlow(
+                            "title",
+                            "subtitle",
+                            "dismiss",
+                            "history sync title",
+                            "history sync subtitle",
+                            TestAccounts.ACCOUNT1.getEmail())
                     .build();
     private static final BottomSheetSigninAndHistorySyncConfig BOTTOM_SHEET_CONFIG =
             new BottomSheetSigninAndHistorySyncConfig.Builder(
@@ -120,7 +121,6 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateBottomSheetSigninIntentOrShowError() {
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
 
@@ -139,7 +139,6 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateBottomSheetSigninIntentOrShowError_withAccountId() {
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
 
@@ -168,11 +167,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateBottomSheetSigninIntentOrShowError_signedInHistorySyncAllowed() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
@@ -191,13 +189,12 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateBottomSheetSigninIntentOrShowError_signinNotAllowed() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mPrefService.isManagedPreference(Pref.SIGNIN_ALLOWED)).thenReturn(false);
-        when(mIdentityManagerMock.hasPrimaryAccount(anyInt())).thenReturn(false);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(false);
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -215,7 +212,6 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateBottomSheetSigninIntentOrShowError_signinDisabledByPolicy() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
@@ -240,11 +236,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateBottomSheetSigninIntentOrShowError_signedInAndHistorySyncSuppressed() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(false);
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -263,11 +258,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateBottomSheetSigninIntentOrShowError_signedInAndNoHistorySync() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -295,7 +289,6 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntent() {
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
@@ -315,11 +308,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntent_signinNotAllowed() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(false);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(false);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
 
@@ -338,11 +330,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntent_alreadySignedIn() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
@@ -363,11 +354,52 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
+    public void testCreateFullscreenSigninIntent_switchAccountFlowAllowed() {
+        when(IdentityServicesProvider.get().getIdentityManager(any()))
+                .thenReturn(mIdentityManagerMock);
+        when(mSigninManagerMock.isSwitchAccountAllowed()).thenReturn(true);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    @Nullable
+                    Intent intent =
+                            SigninAndHistorySyncActivityLauncherImpl.get()
+                                    .createFullscreenSigninIntent(
+                                            mContext,
+                                            mProfileMock,
+                                            FULLSCREEN_SWITCH_ACCOUNT_CONFIG,
+                                            SigninAccessPoint.FULLSCREEN_SIGNIN_PROMO);
+                    assertNotNull(intent);
+                });
+    }
+
+    @Test
+    public void testCreateFullscreenSigninIntentOrShowError_switchAccountFlowNotAllowed() {
+        when(IdentityServicesProvider.get().getIdentityManager(any()))
+                .thenReturn(mIdentityManagerMock);
+        when(mSigninManagerMock.isSwitchAccountAllowed()).thenReturn(false);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    @Nullable
+                    Intent intent =
+                            SigninAndHistorySyncActivityLauncherImpl.get()
+                                    .createFullscreenSigninIntentOrShowError(
+                                            mContext,
+                                            mProfileMock,
+                                            FULLSCREEN_SWITCH_ACCOUNT_CONFIG,
+                                            SigninAccessPoint.FULLSCREEN_SIGNIN_PROMO);
+                    assertNull(intent);
+                });
+
+        verifyToastShown(R.string.signin_account_picker_bottom_sheet_error_title);
+    }
+
+    @Test
     public void testCreateFullscreenSigninIntent_signedInAndHistorySyncNotAllowed() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(false);
@@ -387,11 +419,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntent_signedInAndHistorySyncDeclinedOften() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mHistorySyncHelperMock.isDeclinedOften()).thenReturn(true);
@@ -412,7 +443,6 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntentOrShowError() {
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
@@ -432,11 +462,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntentOrShowError_signinNotAllowed() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(false);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(false);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
 
@@ -456,11 +485,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntentOrShowError_alreadySignedIn() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
@@ -481,11 +509,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntentOrShowError_signedInAndHistorySyncNotAllowed() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(false);
@@ -506,11 +533,10 @@ public class SigninAndHistorySyncActivityLauncherImplTest {
     }
 
     @Test
-    @MediumTest
     public void testCreateFullscreenSigninIntentOrShowError_signedInAndHistorySyncDeclinedOften() {
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(eq(ConsentLevel.SIGNIN))).thenReturn(true);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
         when(IdentityServicesProvider.get().getSigninManager(any())).thenReturn(mSigninManagerMock);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(false);
         when(mHistorySyncHelperMock.isDeclinedOften()).thenReturn(true);

@@ -6,7 +6,8 @@
 
 #import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
-#import "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#import "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
+#import "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
 #import "ios/chrome/browser/infobars/model/overlays/browser_agent/interaction_handlers/test/mock_autofill_save_update_address_profile_delegate_ios.h"
@@ -73,7 +74,7 @@ class SaveAddressProfileInfobarModalOverlayRequestCallbackInstallerTest
   autofill::AutofillProfile profile_{
       autofill::i18n_model_definition::kLegacyHierarchyCountryCode};
   web::FakeWebState web_state_;
-  raw_ptr<InfoBarIOS, DanglingUntriaged> infobar_ = nullptr;
+  raw_ptr<InfoBarIOS> infobar_ = nullptr;
   raw_ptr<OverlayRequest> request_ = nullptr;
   MockSaveAddressProfileInfobarModalInteractionHandler mock_handler_;
   SaveAddressProfileInfobarModalOverlayRequestCallbackInstaller installer_;

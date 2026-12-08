@@ -5,19 +5,15 @@
 #include "base/strings/string_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/commerce/commerce_ui_tab_helper.h"
 #include "chrome/browser/ui/commerce/mock_commerce_ui_tab_helper.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/test/test_browser_ui.h"
-#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/commerce/price_insights_page_action_view_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_container_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_container.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_controller.h"
-#include "chrome/browser/ui/views/page_action/page_action_view.h"
+#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+#include "chrome/browser/ui/views/page_action/page_action_view_interface.h"
+#include "chrome/browser/ui/views/page_action/test_support/page_action_test_accessor.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/commerce/core/commerce_feature_list.h"
@@ -26,9 +22,6 @@
 #include "components/strings/grit/components_strings.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/test/browser_test.h"
-#include "ui/base/interaction/element_identifier.h"
-#include "ui/base/interaction/element_tracker.h"
-#include "ui/views/interaction/element_tracker_views.h"
 
 namespace {
 const char kTestURL[] = "about:blank";
@@ -71,10 +64,8 @@ class PriceInsightsIconViewBaseBrowserTest : public UiBrowserTest {
 
   MockCommerceUiTabHelper* getTabHelper() {
     return static_cast<MockCommerceUiTabHelper*>(
-        browser()
-            ->GetActiveTabInterface()
-            ->GetTabFeatures()
-            ->commerce_ui_tab_helper());
+        commerce::CommerceUiTabHelper::From(
+            browser()->GetActiveTabInterface()));
   }
 
   void ShowUi(const std::string& name) override {
@@ -95,8 +86,7 @@ class PriceInsightsIconViewBaseBrowserTest : public UiBrowserTest {
     if (!price_insights_chip) {
       return false;
     }
-    EXPECT_EQ(base::ToLowerASCII(
-                  price_insights_chip->GetViewAccessibility().GetCachedName()),
+    EXPECT_EQ(base::ToLowerASCII(price_insights_chip->GetAccessibleName()),
               base::ToLowerASCII(l10n_util::GetStringUTF16(
                   IDS_SHOPPING_INSIGHTS_ICON_TOOLTIP_TEXT)));
 
@@ -113,19 +103,15 @@ class PriceInsightsIconViewBaseBrowserTest : public UiBrowserTest {
  protected:
   std::optional<commerce::PriceInsightsInfo> price_insights_info_;
 
-  IconLabelBubbleView* GetChip() {
-    return GetLocationBarView()->page_action_container()->GetPageActionView(
-        kActionCommercePriceInsights);
+  page_actions::PageActionViewInterface* GetChip() {
+    auto* provider = BrowserView::GetBrowserViewForBrowser(browser())
+                         ->toolbar_button_provider();
+    return provider ? provider->GetPageActionViewInterface(
+                          kActionCommercePriceInsights)
+                    : nullptr;
   }
 
  private:
-  BrowserView* GetBrowserView() {
-    return BrowserView::GetBrowserViewForBrowser(browser());
-  }
-
-  LocationBarView* GetLocationBarView() {
-    return GetBrowserView()->toolbar()->location_bar_view();
-  }
 
   ui::UserDataFactory::ScopedOverride commerce_ui_override_;
 };
@@ -192,24 +178,23 @@ class PriceInsightsIconViewWithLabelBrowserTest
       return false;
     }
 
+    page_actions::PageActionTestAccessor accessor(browser(),
+                                                  kActionCommercePriceInsights);
     std::string test_name =
         testing::UnitTest::GetInstance()->current_test_info()->name();
     if (test_name == "InvokeUi_show_price_insights_icon_with_low_price_label") {
-      EXPECT_TRUE(price_insights_chip->ShouldShowLabel());
-      EXPECT_EQ(base::ToLowerASCII(price_insights_chip->GetText()),
-                u"price is low");
+      EXPECT_TRUE(accessor.ShouldShowSuggestionChip());
+      EXPECT_EQ(base::ToLowerASCII(accessor.GetText()), u"price is low");
 
       // TODO(meiliang): Add pixel test.
     } else if (test_name ==
                "InvokeUi_show_price_insights_icon_with_high_price_label") {
-      EXPECT_TRUE(price_insights_chip->ShouldShowLabel());
-      EXPECT_EQ(base::ToLowerASCII(price_insights_chip->GetText()),
-                u"price is high");
+      EXPECT_TRUE(accessor.ShouldShowSuggestionChip());
+      EXPECT_EQ(base::ToLowerASCII(accessor.GetText()), u"price is high");
 
       // TODO(meiliang): Add pixel test.
     }
-    EXPECT_EQ(base::ToLowerASCII(
-                  price_insights_chip->GetViewAccessibility().GetCachedName()),
+    EXPECT_EQ(base::ToLowerASCII(price_insights_chip->GetAccessibleName()),
               base::ToLowerASCII(l10n_util::GetStringUTF16(
                   IDS_SHOPPING_INSIGHTS_ICON_TOOLTIP_TEXT)));
     return true;

@@ -18,6 +18,7 @@
 #include "device/vr/openxr/openxr_depth_sensor.h"
 #include "device/vr/openxr/openxr_graphics_binding.h"
 #include "device/vr/openxr/openxr_light_estimator.h"
+#include "device/vr/openxr/openxr_mesh_manager.h"
 #include "device/vr/openxr/openxr_platform.h"
 #include "device/vr/openxr/openxr_scene_understanding_manager.h"
 #include "device/vr/openxr/openxr_stage_bounds_provider.h"
@@ -47,8 +48,6 @@ namespace device {
 
 class OpenXrExtensionHelper;
 class OpenXRInputHelper;
-class VRTestHook;
-class ServiceTestHook;
 
 using SessionStartedCallback =
     base::OnceCallback<void(mojom::XRRuntimeSessionOptionsPtr options,
@@ -71,10 +70,10 @@ class OpenXrApiWrapper {
   OpenXrApiWrapper(const OpenXrApiWrapper&) = delete;
   OpenXrApiWrapper& operator=(const OpenXrApiWrapper&) = delete;
 
-  ~OpenXrApiWrapper();
-  bool IsInitialized() const;
+  DEVICE_VR_EXPORT ~OpenXrApiWrapper();
+  DEVICE_VR_EXPORT bool IsInitialized() const;
 
-  static std::unique_ptr<OpenXrApiWrapper> Create(
+  DEVICE_VR_EXPORT static std::unique_ptr<OpenXrApiWrapper> Create(
       XrInstance instance,
       OpenXrGraphicsBinding* graphics_binding);
 
@@ -84,19 +83,16 @@ class OpenXrApiWrapper {
       XrInstance instance,
       XrSystemId system);
 
-  static VRTestHook* GetTestHook();
-
-  static bool NeedsSeparateActivity();
-
   bool UpdateAndGetSessionEnded();
 
   // The supplied graphics_binding is guaranteed by the caller to exist until
   // this object is destroyed.
-  XrResult InitSession(mojom::XRRuntimeSessionOptionsPtr options,
-                       const OpenXrExtensionHelper& extension_helper,
-                       SessionStartedCallback on_session_started_callback,
-                       SessionEndedCallback on_session_ended_callback,
-                       VisibilityChangedCallback visibility_changed_callback);
+  DEVICE_VR_EXPORT XrResult
+  InitSession(mojom::XRRuntimeSessionOptionsPtr options,
+              const OpenXrExtensionHelper& extension_helper,
+              SessionStartedCallback on_session_started_callback,
+              SessionEndedCallback on_session_ended_callback,
+              VisibilityChangedCallback visibility_changed_callback);
 
   XrSpace GetReferenceSpace(mojom::XRReferenceSpaceType type) const;
   std::optional<XrLocation> GetXrLocationFromNativeOriginInformation(
@@ -107,10 +103,16 @@ class OpenXrApiWrapper {
   XrSession session() const { return session_; }
   XrSystemId system() const { return system_; }
 
-  XrResult BeginFrame();
+  DEVICE_VR_EXPORT XrResult BeginFrame();
   XrResult EndFrame();
   bool HasPendingFrame() const;
   bool HasFrameState() const;
+  // False before the session begins and while the runtime has stopped it.
+  bool IsSessionRunning() const { return session_running_; }
+  // Called when the session runs again after the runtime stopped it.
+  void SetOnSessionResumedCallback(base::RepeatingClosure callback) {
+    on_session_resumed_callback_ = std::move(callback);
+  }
   bool IsFeatureEnabled(device::mojom::XRSessionFeature feature) const;
 
   const std::unordered_set<mojom::XRSessionFeature>& GetEnabledFeatures() const;
@@ -131,6 +133,7 @@ class OpenXrApiWrapper {
 
   // Various manager getters if they exist.
   OpenXrPlaneManager* GetPlaneManager();
+  OpenXrMeshManager* GetMeshManager();
   OpenXrAnchorManager* GetAnchorManager();
   OpenXrHitTestManager* GetHitTestManager();
   OpenXrLightEstimator* GetLightEstimator();
@@ -151,8 +154,6 @@ class OpenXrApiWrapper {
   uint32_t GetRecommendedSwapchainSampleCount() const;
 
   uint16_t GetMaxRenderLayers() const;
-
-  static void DEVICE_VR_EXPORT SetTestHook(VRTestHook* hook);
 
  private:
   void Reset();
@@ -180,6 +181,12 @@ class OpenXrApiWrapper {
   XrResult CreateSpace(XrReferenceSpaceType type, XrSpace* space);
 
   XrResult BeginSession();
+  // Ends the running OpenXR session with xrEndSession() after the runtime
+  // moved it to STOPPING, e.g. because the app was paused. Unlike EXITING,
+  // STOPPING doesn't end the WebXR session: the runtime may make the session
+  // READY again, e.g. when the app is resumed, and BeginSession() then runs it
+  // again.
+  XrResult StopSession();
   XrResult UpdateSecondaryViewConfigStates(
       const std::vector<XrSecondaryViewConfigurationStateMSFT>& states);
   XrResult UpdateViewConfigurations();
@@ -217,15 +224,14 @@ class OpenXrApiWrapper {
   // It is not considered running after creation but before xrBeginSession.
   bool session_running_;
   bool pending_frame_;
+  // Whether the runtime asked to stop the session while a frame was pending.
+  bool stop_pending_ = false;
+  base::RepeatingClosure on_session_resumed_callback_;
 
   SessionStartedCallback on_session_started_callback_;
   SessionEndedCallback on_session_ended_callback_;
   VisibilityChangedCallback visibility_changed_callback_;
   mojom::XRRuntimeSessionOptionsPtr session_options_;
-
-  // Testing objects
-  static VRTestHook* test_hook_;
-  static ServiceTestHook* service_test_hook_;
 
   std::unique_ptr<OpenXRInputHelper> input_helper_;
 
@@ -274,6 +280,7 @@ class OpenXrApiWrapper {
   std::unique_ptr<OpenXrLightEstimator> light_estimator_;
   std::unique_ptr<OpenXrStageBoundsProvider> bounds_provider_;
   std::unique_ptr<OpenXRSceneUnderstandingManager> scene_understanding_manager_;
+  std::unique_ptr<OpenXrMeshManager> mesh_manager_;
   std::unique_ptr<OpenXrUnboundedSpaceProvider> unbounded_space_provider_;
   std::unique_ptr<OpenXrVisibilityMaskHandler> visibility_mask_handler_;
 

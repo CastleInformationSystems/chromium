@@ -4,8 +4,11 @@
 
 #include "ui/accessibility/platform/ax_platform_node_textchildprovider_win.h"
 
+#include <string>
+
 #include "base/win/scoped_bstr.h"
 #include "ui/accessibility/platform/ax_fragment_root_win.h"
+#include "ui/accessibility/platform/ax_platform_node_base.h"
 #include "ui/accessibility/platform/ax_platform_node_textprovider_win.h"
 #include "ui/accessibility/platform/ax_platform_node_textrangeprovider_win.h"
 #include "ui/accessibility/platform/ax_platform_node_win_unittest.h"
@@ -107,12 +110,8 @@ class AXPlatformNodeTextChildProviderTest : public AXPlatformNodeWinTest {
 
   void SetOwner(AXPlatformNodeWin* owner,
                 ITextRangeProvider* destination_range) {
-    ComPtr<ITextRangeProvider> destination_provider = destination_range;
-    ComPtr<AXPlatformNodeTextRangeProviderWin> destination_provider_interal;
-
-    destination_provider->QueryInterface(
-        IID_PPV_ARGS(&destination_provider_interal));
-    destination_provider_interal->SetOwnerForTesting(owner);
+    static_cast<AXPlatformNodeTextRangeProviderWin*>(destination_range)
+        ->SetOwnerForTesting(owner);
   }
 
   ComPtr<IRawElementProviderSimple> root_provider_raw_;
@@ -263,9 +262,10 @@ TEST_F(AXPlatformNodeTextChildProviderTest,
   // placed in their own paragraph for easier screen reader navigation.
   EXPECT_HRESULT_SUCCEEDED(
       text_range_provider->GetText(-1, text_content.Receive()));
-  EXPECT_EQ(base::WideToUTF16(text_content.Get()),
-            u"non text child of nontext.\ntext child of nontext.\n" +
-                kEmbeddedCharacterAsString);
+  EXPECT_EQ(
+      base::WideToUTF16(text_content.Get()),
+      std::u16string(u"non text child of nontext.\ntext child of nontext.\n") +
+          AXPlatformNodeBase::kEmbeddedCharacter);
 
   ComPtr<IRawElementProviderSimple> enclosing_element;
   text_range_provider->GetEnclosingElement(&enclosing_element);

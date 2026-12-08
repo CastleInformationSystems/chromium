@@ -4,12 +4,14 @@
 
 #include "chromecast/starboard/media/media/starboard_audio_decoder.h"
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <vector>
 
 #include "base/logging.h"
+#include "base/test/mock_callback.h"
 #include "base/test/task_environment.h"
 #include "chromecast/media/base/cast_decoder_buffer_impl.h"
 #include "chromecast/media/cma/base/decoder_buffer_adapter.h"
@@ -184,7 +186,9 @@ class StarboardAudioDecoderTest : public ::testing::Test {
     StarboardDrmKeyTracker::GetInstance().ClearStateForTesting();
   }
 
-  ~StarboardAudioDecoderTest() override = default;
+  ~StarboardAudioDecoderTest() override {
+    StarboardDrmKeyTracker::GetInstance().ClearStateForTesting();
+  }
 
   // This should be destructed last.
   base::test::SingleThreadTaskEnvironment task_environment_;
@@ -315,13 +319,17 @@ TEST_F(StarboardAudioDecoderTest, PopulatesDrmInfoInSamples) {
   // unencrypted even for encrypted content.
   config.encryption_scheme = EncryptionScheme::kUnencrypted;
 
-  const ::media::EncryptionPattern encryption_pattern(5, 6);
+  const auto encryption_pattern = ::media::EncryptionPattern::Create(5, 6);
   std::unique_ptr<::media::DecryptConfig> decrypt_config =
       ::media::DecryptConfig::CreateCbcsConfig(kKeyId, kIv, subsamples,
                                                encryption_pattern);
   CHECK(decrypt_config);
 
-  const std::vector<uint8_t> buffer_data = {1, 2, 3, 4, 5};
+  // The subsamples above account for 1+2+3+4 = 10 bytes, and
+  // DecoderBufferAdapter replaces any buffer whose size does not match its
+  // subsamples with an end-of-stream buffer. The data must therefore be
+  // exactly 10 bytes for this test to exercise the DRM path at all.
+  const std::vector<uint8_t> buffer_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
   scoped_refptr<::media::DecoderBuffer> decoder_buffer =
       ::media::DecoderBuffer::CopyFrom(buffer_data);
   CHECK(decoder_buffer);
@@ -368,9 +376,9 @@ TEST_F(StarboardAudioDecoderTest, PopulatesDrmInfoInSamples) {
   EXPECT_EQ(actual_drm_info.encryption_scheme,
             kStarboardDrmEncryptionSchemeAesCbc);
   EXPECT_EQ(actual_drm_info.encryption_pattern.crypt_byte_block,
-            encryption_pattern.crypt_byte_block());
+            encryption_pattern->crypt_byte_block());
   EXPECT_EQ(actual_drm_info.encryption_pattern.skip_byte_block,
-            encryption_pattern.skip_byte_block());
+            encryption_pattern->skip_byte_block());
   EXPECT_THAT(std::string(reinterpret_cast<const char*>(
                               actual_drm_info.initialization_vector),
                           actual_drm_info.initialization_vector_size),
@@ -406,13 +414,17 @@ TEST_F(StarboardAudioDecoderTest, DoesNotPushToStarboardIfDrmKeyIsUnavailable) {
   AudioConfig config = GetBasicConfig();
   config.encryption_scheme = EncryptionScheme::kAesCtr;
 
-  const ::media::EncryptionPattern encryption_pattern(5, 6);
+  const auto encryption_pattern = ::media::EncryptionPattern::Create(5, 6);
   std::unique_ptr<::media::DecryptConfig> decrypt_config =
       ::media::DecryptConfig::CreateCbcsConfig(kKeyId, kIv, subsamples,
                                                encryption_pattern);
   CHECK(decrypt_config);
 
-  const std::vector<uint8_t> buffer_data = {1, 2, 3, 4, 5};
+  // The subsamples above account for 1+2+3+4 = 10 bytes, and
+  // DecoderBufferAdapter replaces any buffer whose size does not match its
+  // subsamples with an end-of-stream buffer. The data must therefore be
+  // exactly 10 bytes for this test to exercise the DRM path at all.
+  const std::vector<uint8_t> buffer_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
   scoped_refptr<::media::DecoderBuffer> decoder_buffer =
       ::media::DecoderBuffer::CopyFrom(buffer_data);
   CHECK(decoder_buffer);
@@ -449,13 +461,17 @@ TEST_F(StarboardAudioDecoderTest,
   AudioConfig config = GetBasicConfig();
   config.encryption_scheme = EncryptionScheme::kAesCbc;
 
-  const ::media::EncryptionPattern encryption_pattern(5, 6);
+  const auto encryption_pattern = ::media::EncryptionPattern::Create(5, 6);
   std::unique_ptr<::media::DecryptConfig> decrypt_config =
       ::media::DecryptConfig::CreateCbcsConfig(kKeyId, kIv, subsamples,
                                                encryption_pattern);
   CHECK(decrypt_config);
 
-  const std::vector<uint8_t> buffer_data = {1, 2, 3, 4, 5};
+  // The subsamples above account for 1+2+3+4 = 10 bytes, and
+  // DecoderBufferAdapter replaces any buffer whose size does not match its
+  // subsamples with an end-of-stream buffer. The data must therefore be
+  // exactly 10 bytes for this test to exercise the DRM path at all.
+  const std::vector<uint8_t> buffer_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
   scoped_refptr<::media::DecoderBuffer> decoder_buffer =
       ::media::DecoderBuffer::CopyFrom(buffer_data);
   CHECK(decoder_buffer);
@@ -508,9 +524,9 @@ TEST_F(StarboardAudioDecoderTest,
   EXPECT_EQ(actual_drm_info.encryption_scheme,
             kStarboardDrmEncryptionSchemeAesCbc);
   EXPECT_EQ(actual_drm_info.encryption_pattern.crypt_byte_block,
-            encryption_pattern.crypt_byte_block());
+            encryption_pattern->crypt_byte_block());
   EXPECT_EQ(actual_drm_info.encryption_pattern.skip_byte_block,
-            encryption_pattern.skip_byte_block());
+            encryption_pattern->skip_byte_block());
   EXPECT_THAT(std::string(reinterpret_cast<const char*>(
                               actual_drm_info.initialization_vector),
                           actual_drm_info.initialization_vector_size),
@@ -552,6 +568,41 @@ TEST_F(StarboardAudioDecoderTest,
   EXPECT_THAT(decoder.GetAudioSampleInfo(),
               Optional(Field(&StarboardAudioSampleInfo::codec,
                              kStarboardAudioCodecAac)));
+}
+
+TEST_F(StarboardAudioDecoderTest, RejectedConfigDoesNotUpdateSampleInfo) {
+  const AudioConfig good_config = GetBasicConfig();
+
+  AudioConfig bad_config = GetBasicConfig();
+  bad_config.codec = AudioCodec::kCodecAAC;
+  bad_config.channel_number = 64;
+
+  const std::vector<uint8_t> buffer_data = {1, 2, 3, 4, 5};
+  auto buffer = base::MakeRefCounted<DecoderBufferAdapter>(
+      ::media::DecoderBuffer::CopyFrom(buffer_data));
+
+  // The buffer pushed after the rejected config change should still use the
+  // last accepted config.
+  EXPECT_CALL(*starboard_,
+              WriteSample(&fake_player_, kStarboardMediaTypeAudio,
+                          ElementsAre(MatchesAudioConfigAndBuffer(good_config,
+                                                                  buffer))))
+      .Times(1);
+
+  StarboardAudioDecoder decoder(starboard_.get());
+  MockDelegate delegate;
+
+  decoder.Initialize(&fake_player_);
+  EXPECT_TRUE(decoder.SetConfig(good_config));
+  decoder.SetDelegate(&delegate);
+
+  EXPECT_FALSE(decoder.SetConfig(bad_config));
+  EXPECT_THAT(decoder.GetAudioSampleInfo(),
+              Optional(Field(&StarboardAudioSampleInfo::number_of_channels,
+                             good_config.channel_number)));
+
+  EXPECT_EQ(decoder.PushBuffer(buffer.get()),
+            MediaPipelineBackend::BufferStatus::kBufferPending);
 }
 
 TEST_F(StarboardAudioDecoderTest,
@@ -695,6 +746,184 @@ TEST_F(StarboardAudioDecoderTest, ConvertsPcmToS16ForPushBeforeInitialization) {
   decoder.SetDelegate(&delegate);
 
   // At this point, the pending buffer should be pushed.
+  decoder.Initialize(&fake_player_);
+}
+
+struct PcmFormatCase {
+  AudioCodec codec;
+  SampleFormat sample_format;
+  int bytes_per_channel;
+};
+
+constexpr auto kPcmFormatCases = std::to_array<PcmFormatCase>({
+    {.codec = AudioCodec::kCodecPCM,
+     .sample_format = SampleFormat::kSampleFormatS32,
+     .bytes_per_channel = 4},
+    {.codec = AudioCodec::kCodecPCM,
+     .sample_format = SampleFormat::kSampleFormatS24,
+     .bytes_per_channel = 3},
+    {.codec = AudioCodec::kCodecPCM,
+     .sample_format = SampleFormat::kSampleFormatPlanarS16,
+     .bytes_per_channel = 2},
+    {.codec = AudioCodec::kCodecPCM,
+     .sample_format = SampleFormat::kSampleFormatS16,
+     .bytes_per_channel = 2},
+    {.codec = AudioCodec::kCodecPCM_S16BE,
+     .sample_format = SampleFormat::kSampleFormatS16,
+     .bytes_per_channel = 2},
+});
+
+AudioConfig CreatePcmConfig(
+    const PcmFormatCase& format_case,
+    EncryptionScheme encryption_scheme = EncryptionScheme::kUnencrypted) {
+  AudioConfig config;
+  config.codec = format_case.codec;
+  config.channel_layout = ChannelLayout::STEREO;
+  config.sample_format = format_case.sample_format;
+  config.bytes_per_channel = format_case.bytes_per_channel;
+  config.channel_number = 2;
+  config.samples_per_second = 48000;
+  config.encryption_scheme = encryption_scheme;
+  return config;
+}
+
+TEST_F(StarboardAudioDecoderTest, RejectsEncryptedPcmConfig) {
+  for (const PcmFormatCase& format_case : kPcmFormatCases) {
+    for (EncryptionScheme scheme :
+         {EncryptionScheme::kAesCtr, EncryptionScheme::kAesCbc}) {
+      AudioConfig config = CreatePcmConfig(format_case, scheme);
+
+      StarboardAudioDecoder decoder(starboard_.get());
+      EXPECT_FALSE(decoder.SetConfig(config));
+      EXPECT_EQ(decoder.GetAudioSampleInfo(), std::nullopt);
+
+      config.encryption_scheme = EncryptionScheme::kUnencrypted;
+      EXPECT_TRUE(decoder.SetConfig(config));
+    }
+  }
+}
+
+TEST_F(StarboardAudioDecoderTest,
+       RejectsEncryptedPcmBufferAfterUnencryptedConfig) {
+  constexpr char kKeyId[] = "key_id";
+  constexpr char kIv[] = "abcdefghijklmnop";
+  StarboardDrmKeyTracker::GetInstance().AddKey(kKeyId, "session_id");
+
+  const std::vector<uint8_t> buffer_data(24, 0xAB);
+  std::unique_ptr<::media::DecryptConfig> decrypt_config =
+      ::media::DecryptConfig::CreateCencConfig(
+          kKeyId, kIv, {::media::SubsampleEntry(0, buffer_data.size())});
+  ASSERT_NE(decrypt_config, nullptr);
+  scoped_refptr<::media::DecoderBuffer> decoder_buffer =
+      ::media::DecoderBuffer::CopyFrom(buffer_data);
+  decoder_buffer->set_decrypt_config(std::move(decrypt_config));
+  auto encrypted_buffer =
+      base::MakeRefCounted<DecoderBufferAdapter>(decoder_buffer);
+
+  EXPECT_CALL(*starboard_, WriteSample).Times(0);
+
+  for (const PcmFormatCase& format_case : kPcmFormatCases) {
+    const AudioConfig config = CreatePcmConfig(format_case);
+
+    StarboardAudioDecoder decoder(starboard_.get());
+    MockDelegate delegate;
+    base::MockOnceClosure first_push_cb;
+    EXPECT_CALL(first_push_cb, Run()).Times(0);
+
+    decoder.Initialize(&fake_player_);
+    ASSERT_TRUE(decoder.SetConfig(config));
+    decoder.SetDelegate(&delegate);
+    decoder.SetOnFirstPushCallback(first_push_cb.Get());
+
+    EXPECT_EQ(decoder.PushBuffer(encrypted_buffer.get()),
+              MediaPipelineBackend::BufferStatus::kBufferFailed);
+
+    MediaPipelineBackend::AudioDecoder::Statistics stats = {};
+    decoder.GetStatistics(&stats);
+    EXPECT_EQ(stats.decoded_bytes, 0u);
+  }
+}
+
+TEST_F(StarboardAudioDecoderTest, RejectsUnalignedOrSubSamplePcmBuffer) {
+  struct UnalignedPcmCase {
+    PcmFormatCase format;
+    size_t buffer_size;
+  };
+  constexpr auto kUnalignedCases = std::to_array<UnalignedPcmCase>({
+      // Sub-sample 1-byte S32 buffer.
+      {.format = {.codec = AudioCodec::kCodecPCM,
+                  .sample_format = SampleFormat::kSampleFormatS32,
+                  .bytes_per_channel = 4},
+       .buffer_size = 1},
+      // Sample-unaligned 5-byte S32 buffer.
+      {.format = {.codec = AudioCodec::kCodecPCM,
+                  .sample_format = SampleFormat::kSampleFormatS32,
+                  .bytes_per_channel = 4},
+       .buffer_size = 5},
+      // Frame-unaligned 4-byte stereo S32 buffer (one channel missing).
+      {.format = {.codec = AudioCodec::kCodecPCM,
+                  .sample_format = SampleFormat::kSampleFormatS32,
+                  .bytes_per_channel = 4},
+       .buffer_size = 4},
+      // Sample-unaligned 5-byte stereo S24 buffer.
+      {.format = {.codec = AudioCodec::kCodecPCM,
+                  .sample_format = SampleFormat::kSampleFormatS24,
+                  .bytes_per_channel = 3},
+       .buffer_size = 5},
+      // Plane-unaligned 2-byte stereo PlanarS16 buffer.
+      {.format = {.codec = AudioCodec::kCodecPCM,
+                  .sample_format = SampleFormat::kSampleFormatPlanarS16,
+                  .bytes_per_channel = 2},
+       .buffer_size = 2},
+  });
+
+  EXPECT_CALL(*starboard_, WriteSample).Times(0);
+
+  for (const UnalignedPcmCase& test_case : kUnalignedCases) {
+    const AudioConfig config = CreatePcmConfig(test_case.format);
+    const std::vector<uint8_t> buffer_data(test_case.buffer_size, 0x7F);
+    auto buffer = base::MakeRefCounted<DecoderBufferAdapter>(
+        ::media::DecoderBuffer::CopyFrom(buffer_data));
+
+    StarboardAudioDecoder decoder(starboard_.get());
+    MockDelegate delegate;
+    base::MockOnceClosure first_push_cb;
+    EXPECT_CALL(first_push_cb, Run()).Times(0);
+
+    decoder.Initialize(&fake_player_);
+    ASSERT_TRUE(decoder.SetConfig(config));
+    decoder.SetDelegate(&delegate);
+    decoder.SetOnFirstPushCallback(first_push_cb.Get());
+
+    EXPECT_EQ(decoder.PushBuffer(buffer.get()),
+              MediaPipelineBackend::BufferStatus::kBufferFailed);
+
+    MediaPipelineBackend::AudioDecoder::Statistics stats = {};
+    decoder.GetStatistics(&stats);
+    EXPECT_EQ(stats.decoded_bytes, 0u);
+  }
+}
+
+TEST_F(StarboardAudioDecoderTest,
+       RejectsEmptyNonEosBufferBeforeInitialization) {
+  EXPECT_CALL(*starboard_, WriteSample).Times(0);
+
+  auto empty_buffer = base::MakeRefCounted<DecoderBufferAdapter>(
+      base::MakeRefCounted<::media::DecoderBuffer>(0));
+
+  StarboardAudioDecoder decoder(starboard_.get());
+  MockDelegate delegate;
+  base::MockOnceClosure first_push_cb;
+  EXPECT_CALL(first_push_cb, Run()).Times(0);
+
+  ASSERT_TRUE(decoder.SetConfig(GetBasicConfig()));
+  decoder.SetDelegate(&delegate);
+  decoder.SetOnFirstPushCallback(first_push_cb.Get());
+
+  EXPECT_EQ(decoder.PushBuffer(empty_buffer.get()),
+            MediaPipelineBackend::BufferStatus::kBufferFailed);
+
+  // Initializing after a rejected buffer must not replay a failed push.
   decoder.Initialize(&fake_player_);
 }
 

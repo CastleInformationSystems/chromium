@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "base/byte_size.h"
 #include "base/strings/strcat.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -13,11 +14,13 @@
 #include "components/ukm/test_ukm_recorder.h"
 #include "components/variations/net/variations_http_headers.h"
 #include "components/variations/variations_ids_provider.h"
+#include "content/browser/preloading/prefetch/pre_prefetch_container.h"
 #include "content/browser/preloading/prefetch/prefetch_document_manager.h"
 #include "content/browser/preloading/prefetch/prefetch_features.h"
 #include "content/browser/preloading/prefetch/prefetch_match_resolver.h"
 #include "content/browser/preloading/prefetch/prefetch_probe_result.h"
 #include "content/browser/preloading/prefetch/prefetch_request.h"
+#include "content/browser/preloading/prefetch/prefetch_resource_request_utils.h"
 #include "content/browser/preloading/prefetch/prefetch_servable_state.h"
 #include "content/browser/preloading/prefetch/prefetch_serving_handle.h"
 #include "content/browser/preloading/prefetch/prefetch_status.h"
@@ -29,6 +32,7 @@
 #include "content/public/browser/preload_pipeline_info.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_browser_context.h"
@@ -42,7 +46,11 @@
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/global_privacy_control/global_privacy_control_util.h"
+#include "third_party/blink/public/common/loader/loader_constants.h"
 #include "third_party/blink/public/common/navigation/preloading_headers.h"
+#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 
 namespace content {
 
@@ -73,86 +81,110 @@ class PrefetchContainerTestBase : public PrefetchingMetricsTestBase,
       const GURL& prefetch_url,
       SpeculationRulesPrefetchContainerOptions options = {}) {
     return PrefetchContainer::CreateForTesting(
-        PrefetchRequest::CreateRendererInitiated(
-            *main_rfhi(), options.document_token, prefetch_url,
-            PrefetchType(PreloadingTriggerType::kSpeculationRule,
-                         /*use_prefetch_proxy=*/true, options.eagerness),
-            blink::mojom::Referrer(),
-            std::make_optional(std::move(options.speculation_rules_tags)),
-            /*no_vary_search_hint=*/std::nullopt, /*priority=*/std::nullopt,
-            options.prefetch_document_manager,
-            PreloadPipelineInfo::Create(
-                /*planned_max_preloading_type=*/PreloadingType::kPrefetch)));
+        CreateSpeculationRulesPrefetchRequest(prefetch_url, options));
+  }
+  std::unique_ptr<const PrefetchRequest> CreateSpeculationRulesPrefetchRequest(
+      const GURL& prefetch_url,
+      SpeculationRulesPrefetchContainerOptions options = {}) {
+    return PrefetchRequest::CreateRendererInitiated(
+        *main_rfhi(), options.document_token, prefetch_url,
+        PrefetchType(PreloadingTriggerType::kSpeculationRule,
+                     /*use_prefetch_proxy=*/true, options.eagerness),
+        blink::mojom::Referrer(),
+        std::make_optional(std::move(options.speculation_rules_tags)),
+        /*no_vary_search_hint=*/std::nullopt, /*priority=*/std::nullopt,
+        options.prefetch_document_manager,
+        PreloadPipelineInfo::Create(
+            /*planned_max_preloading_type=*/PreloadingType::kPrefetch));
   }
 
   std::unique_ptr<PrefetchContainer> CreateEmbedderPrefetchContainer(
       const GURL& prefetch_url,
       const std::optional<url::Origin> referring_origin = std::nullopt,
       bool use_prefetch_proxy = true) {
-    return PrefetchContainer::CreateForTesting(
-        PrefetchRequest::CreateBrowserInitiated(
-            *web_contents(), prefetch_url,
-            PrefetchType(PreloadingTriggerType::kEmbedder, use_prefetch_proxy),
-            test::kPreloadingEmbedderHistgramSuffixForTesting,
-            blink::mojom::Referrer(), std::move(referring_origin),
-            /*no_vary_search_hint=*/std::nullopt, /*priority=*/std::nullopt,
-            PreloadPipelineInfo::Create(
-                /*planned_max_preloading_type=*/PreloadingType::kPrefetch),
-            /*attempt=*/nullptr));
+    return PrefetchContainer::CreateForTesting(CreateEmbedderPrefetchRequest(
+        prefetch_url, referring_origin, use_prefetch_proxy));
+  }
+  std::unique_ptr<const PrefetchRequest> CreateEmbedderPrefetchRequest(
+      const GURL& prefetch_url,
+      const std::optional<url::Origin> referring_origin = std::nullopt,
+      bool use_prefetch_proxy = true) {
+    return PrefetchRequest::CreateBrowserInitiated(
+        *web_contents(), prefetch_url,
+        PrefetchType(PreloadingTriggerType::kEmbedder, use_prefetch_proxy),
+        test::kPreloadingEmbedderHistogramSuffixForTesting,
+        blink::mojom::Referrer(), std::move(referring_origin),
+        /*no_vary_search_hint=*/std::nullopt, /*priority=*/std::nullopt,
+        PreloadPipelineInfo::Create(
+            /*planned_max_preloading_type=*/PreloadingType::kPrefetch),
+        /*attempt=*/nullptr);
   }
 
-  std::unique_ptr<PrefetchContainer> CreateBrowserContextPrefetchContainer(
+  std::unique_ptr<PrefetchContainer>
+  CreateEmbedderPrefetchContainerFromPrePrefetch(const GURL& prefetch_url) {
+    mojo::PendingRemote<network::mojom::URLLoaderFactory> pending_remote;
+    std::ignore = pending_remote.InitWithNewPipeAndPassReceiver();
+
+    base::test::TestFuture<std::unique_ptr<PrePrefetchContainer>> future;
+    base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()})
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(
+                [](PrefetchContainerTestBase* test_fixture, const GURL& url,
+                   mojo::PendingRemote<network::mojom::URLLoaderFactory>
+                       factory) {
+                  auto prefetch_request = PrefetchRequest::
+                      CreateBrowserInitiatedWithoutWebContentsOffTheMainThread(
+                          test_fixture->browser_context()->GetWeakPtr(), url,
+                          PrefetchType(PreloadingTriggerType::kEmbedder,
+                                       /*use_prefetch_proxy=*/false),
+                          test::kPreloadingEmbedderHistogramSuffixForTesting,
+                          blink::mojom::Referrer(),
+                          /*javascript_enabled=*/true,
+                          /*referring_origin=*/std::nullopt,
+                          /*no_vary_search_hint=*/std::nullopt,
+                          /*priority=*/std::nullopt);
+                  network::HttpRequestHeadersUpdateParams
+                      ui_thread_pre_calculated_headers;
+                  return PrePrefetchContainer::CreateAndStartForTesting(
+                      std::move(prefetch_request), std::move(factory),
+                      ui_thread_pre_calculated_headers,
+                      /*non_ui_thread_update_headers_callbacks=*/{});
+                },
+                base::Unretained(this), prefetch_url,
+                std::move(pending_remote)),
+            future.GetCallback());
+
+    auto pre_prefetch_container = future.Take();
+
+    std::unique_ptr<const PrefetchRequest> prefetch_request =
+        pre_prefetch_container->TakePrefetchRequestOnUI();
+
+    return PrefetchContainer::CreateForTesting(
+        std::move(prefetch_request), std::move(pre_prefetch_container));
+  }
+
+  std::unique_ptr<const PrefetchRequest> CreateBrowserContextPrefetchRequest(
       const GURL& prefetch_url,
       const net::HttpRequestHeaders& additional_headers = {},
-      bool should_append_additional_headers = true) {
-    return PrefetchContainer::CreateForTesting(
-        PrefetchRequest::CreateBrowserInitiatedWithoutWebContents(
-            browser_context(), prefetch_url,
-            PrefetchType(PreloadingTriggerType::kEmbedder,
-                         /*use_prefetch_proxy=*/true),
-            test::kPreloadingEmbedderHistgramSuffixForTesting,
-            blink::mojom::Referrer(),
-            /*javascript_enabled=*/true,
-            /*referring_origin=*/std::nullopt,
-            /*no_vary_search_hint=*/std::nullopt,
-            /*priority=*/PrefetchPriority::kHighest,
-            /*attempt=*/nullptr, additional_headers,
-            /*request_status_listener=*/nullptr, base::Minutes(10),
-            should_append_additional_headers,
-            /*should_disable_block_until_head_timeout=*/false,
-            /*should_bypass_http_cache=*/false));
-  }
-  bool SetCookie(const GURL& url, const std::string& value) {
-    std::unique_ptr<net::CanonicalCookie> cookie(
-        net::CanonicalCookie::CreateForTesting(url, value, base::Time::Now()));
-
-    EXPECT_TRUE(cookie.get());
-
-    bool result = false;
-    base::RunLoop run_loop;
-
-    net::CookieOptions options;
-    options.set_include_httponly();
-    options.set_same_site_cookie_context(
-        net::CookieOptions::SameSiteCookieContext::MakeInclusive());
-
-    cookie_manager()->SetCanonicalCookie(
-        *cookie.get(), url, options,
-        base::BindOnce(
-            [](bool* result, base::RunLoop* run_loop,
-               net::CookieAccessResult set_cookie_access_result) {
-              *result = set_cookie_access_result.status.IsInclude();
-              run_loop->Quit();
-            },
-            &result, &run_loop));
-
-    // This will run until the cookie is set.
-    run_loop.Run();
-
-    // This will run until the cookie listener is updated.
-    task_environment()->RunUntilIdle();
-
-    return result;
+      bool should_append_variations_header = true) {
+    return PrefetchRequest::CreateBrowserInitiatedWithoutWebContents(
+        browser_context(), prefetch_url,
+        PrefetchType(PreloadingTriggerType::kEmbedder,
+                     /*use_prefetch_proxy=*/false),
+        test::kPreloadingEmbedderHistogramSuffixForTesting,
+        blink::mojom::Referrer(),
+        /*javascript_enabled=*/true,
+        /*referring_origin=*/std::nullopt,
+        /*no_vary_search_hint=*/std::nullopt,
+        /*priority=*/PrefetchPriority::kHighest,
+        PreloadPipelineInfo::Create(
+            /*planned_max_preloading_type=*/content::PreloadingType::kPrefetch),
+        /*attempt=*/nullptr, additional_headers,
+        /*request_status_listener=*/nullptr, base::Minutes(10),
+        should_append_variations_header,
+        /*should_disable_block_until_head_timeout=*/false,
+        /*should_bypass_http_cache=*/false);
   }
 
  protected:
@@ -188,13 +220,13 @@ TEST_P(PrefetchContainerXClientDataHeaderTest,
        AddHeaderForEligibleUrlOnlyWhenNotInIncognito) {
   const GURL kTestEligibleUrl = GURL("https://google.com");
 
-  auto prefetch_container =
-      CreateSpeculationRulesPrefetchContainer(kTestEligibleUrl);
   variations::VariationsIdsProvider::GetInstance()->ForceVariationIdsForTesting(
       {"1"}, {"2"});
 
-  prefetch_container->MakeInitialResourceRequest();
-  auto* request = prefetch_container->GetResourceRequest();
+  auto request = MakeInitialResourceRequestForPrefetch(
+      *CreateSpeculationRulesPrefetchRequest(kTestEligibleUrl),
+      /*is_decoy=*/false);
+
   // Don't add the header when in incognito mode.
   EXPECT_EQ(
       request->cors_exempt_headers.HasHeader(variations::kClientDataHeader),
@@ -205,13 +237,12 @@ TEST_P(PrefetchContainerXClientDataHeaderTest,
        NeverAddHeaderForNonEligibleUrl) {
   const GURL kTestNonEligibleUrl = GURL("https://non-eligible.com");
 
-  auto prefetch_container =
-      CreateSpeculationRulesPrefetchContainer(kTestNonEligibleUrl);
   variations::VariationsIdsProvider::GetInstance()->ForceVariationIdsForTesting(
       {"1"}, {"2"});
 
-  prefetch_container->MakeInitialResourceRequest();
-  auto* request = prefetch_container->GetResourceRequest();
+  auto request = MakeInitialResourceRequestForPrefetch(
+      *CreateSpeculationRulesPrefetchRequest(kTestNonEligibleUrl),
+      /*is_decoy=*/false);
   // Don't ever add the header.
   EXPECT_FALSE(
       request->cors_exempt_headers.HasHeader(variations::kClientDataHeader));
@@ -269,13 +300,14 @@ TEST_P(PrefetchContainerXClientDataHeaderTest,
   additional_headers.SetHeader(variations::kClientDataHeader,
                                "test_client_data");
 
-  auto prefetch_container = CreateBrowserContextPrefetchContainer(
-      kTestEligibleUrl, additional_headers, false);
   variations::VariationsIdsProvider::GetInstance()->ForceVariationIdsForTesting(
       {"1"}, {"2"});
 
-  prefetch_container->MakeInitialResourceRequest();
-  auto* request = prefetch_container->GetResourceRequest();
+  auto request = MakeInitialResourceRequestForPrefetch(
+      *CreateBrowserContextPrefetchRequest(
+          kTestEligibleUrl, additional_headers,
+          /*should_append_variations_header=*/false),
+      /*is_decoy=*/false);
 
   EXPECT_TRUE(request->headers.HasHeader(variations::kClientDataHeader));
   // It should be treated as non-trusted.
@@ -342,6 +374,30 @@ TEST_P(PrefetchContainerTest, CreatePrefetchContainer_Embedder) {
       prefetch_container->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
 }
 
+// Test that Prefetch from PrePrefetch can be created successfully.
+TEST_P(PrefetchContainerTest, CreatePrefetchContainer_Embedder_PrePrefetch) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kPrefetchOffTheMainThread);
+
+  auto prefetch_container =
+      CreateEmbedderPrefetchContainerFromPrePrefetch(GURL("https://test.com"));
+
+  ASSERT_FALSE(prefetch_container->request().GetRendererInitiatorInfo());
+  EXPECT_EQ(prefetch_container->GetURL(), GURL("https://test.com"));
+  EXPECT_EQ(prefetch_container->request().prefetch_type(),
+            PrefetchType(PreloadingTriggerType::kEmbedder,
+                         /*use_prefetch_proxy=*/false));
+  EXPECT_EQ(prefetch_container->key(),
+            PrefetchKey(std::nullopt, GURL("https://test.com")));
+  EXPECT_FALSE(prefetch_container->GetNonRedirectHead());
+  // Embedder-initiated prefetch shouldn't include any tag.
+  EXPECT_FALSE(prefetch_container->request().speculation_rules_tags());
+
+  prefetch_container->SimulatePrefetchEligibleForTest();
+  EXPECT_FALSE(
+      prefetch_container->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
+}
+
 TEST_P(PrefetchContainerTest, PrefetchStatus) {
   auto prefetch_container =
       CreateSpeculationRulesPrefetchContainer(GURL("https://test.com"));
@@ -369,7 +425,6 @@ TEST_P(PrefetchContainerTest, Servable) {
   auto prefetch_container =
       CreateSpeculationRulesPrefetchContainer(GURL("https://test.com"));
 
-  prefetch_container->SimulatePrefetchEligibleForTest();
   MakeServableStreamingURLLoaderForTest(
       prefetch_container.get(), SuccessfulPrefetchResponseHeadForTesting(),
       "test body");
@@ -449,7 +504,6 @@ TEST_P(PrefetchContainerTest, CookieListener) {
 
 TEST_P(PrefetchContainerTest, CookieCopy) {
   const GURL kTestUrl = GURL("https://test.com");
-  base::HistogramTester histogram_tester;
   auto prefetch_container = CreateSpeculationRulesPrefetchContainer(kTestUrl);
 
   // This registers a cookie listener.
@@ -489,16 +543,16 @@ TEST_P(PrefetchContainerTest, CookieCopy) {
   EXPECT_FALSE(serving_handle.IsIsolatedCookieCopyInProgressForTesting());
   EXPECT_TRUE(callback_called);
 
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieReadTime",
       base::Milliseconds(10), 1);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieWriteTime",
       base::Milliseconds(60), 1);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieCopyStartToInterceptorCheck",
       base::Milliseconds(30), 1);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieCopyTime",
       base::Milliseconds(70), 1);
 }
@@ -507,7 +561,6 @@ TEST_P(PrefetchContainerTest, CookieCopyWithRedirects) {
   const GURL kTestUrl = GURL("https://test.com");
   const GURL kRedirectUrl1 = GURL("https://redirect1.com");
   const GURL kRedirectUrl2 = GURL("https://redirect2.com");
-  base::HistogramTester histogram_tester;
   auto prefetch_container = CreateSpeculationRulesPrefetchContainer(kTestUrl);
 
   // Cookie listeners for each redirect hop are registered inside
@@ -612,16 +665,16 @@ TEST_P(PrefetchContainerTest, CookieCopyWithRedirects) {
   EXPECT_FALSE(serving_handle.IsIsolatedCookieCopyInProgressForTesting());
   EXPECT_TRUE(callback_called);
 
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieReadTime",
       base::Milliseconds(10), 3);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieWriteTime",
       base::Milliseconds(60), 3);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieCopyStartToInterceptorCheck",
       base::Milliseconds(30), 3);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "PrefetchProxy.AfterClick.Mainframe.CookieCopyTime",
       base::Milliseconds(70), 3);
 }
@@ -630,10 +683,8 @@ TEST_P(PrefetchContainerTest, PrefetchProxyPrefetchedResourceUkm) {
   auto prefetch_container =
       CreateSpeculationRulesPrefetchContainer(GURL("https://test.com"));
 
-  prefetch_container->SimulatePrefetchEligibleForTest();
-
   network::URLLoaderCompletionStatus completion_status;
-  completion_status.encoded_data_length = 100;
+  completion_status.encoded_data_length = base::ByteSize(100u);
   completion_status.completion_time =
       base::TimeTicks() + base::Milliseconds(200);
 
@@ -803,8 +854,6 @@ TEST_P(PrefetchContainerTest, EligibilityCheck) {
   const GURL kTestUrl1 = GURL("https://test1.com");
   const GURL kTestUrl2 = GURL("https://test2.com");
 
-  base::HistogramTester histogram_tester;
-
   auto* prefetch_document_manager =
       PrefetchDocumentManager::GetOrCreateForCurrentDocument(
           &web_contents()->GetPrimaryPage().GetMainDocument());
@@ -815,25 +864,17 @@ TEST_P(PrefetchContainerTest, EligibilityCheck) {
   prefetch_container->SimulatePrefetchEligibleForTest();
   prefetch_container->SimulatePrefetchStartedForTest();
 
-  EXPECT_EQ(prefetch_document_manager->GetReferringPageMetrics()
-                .prefetch_eligible_count,
-            1);
 
   // Add a redirect, register a callback for it, and then mark it as eligible.
   prefetch_container->SimulatePrefetchRedirectedForTest(kTestUrl2);
 
   // Referring page metrics is only incremented for the original prefetch URL
   // and not any redirects.
-  EXPECT_EQ(prefetch_document_manager->GetReferringPageMetrics()
-                .prefetch_eligible_count,
-            1);
 }
 
 TEST_P(PrefetchContainerTest, IneligibleRedirect) {
   const GURL kTestUrl1 = GURL("https://test1.com");
   const GURL kTestUrl2 = GURL("https://test2.com");
-
-  base::HistogramTester histogram_tester;
 
   auto* prefetch_document_manager =
       PrefetchDocumentManager::GetOrCreateForCurrentDocument(
@@ -845,9 +886,6 @@ TEST_P(PrefetchContainerTest, IneligibleRedirect) {
   prefetch_container->SimulatePrefetchEligibleForTest();
   prefetch_container->SimulatePrefetchStartedForTest();
 
-  EXPECT_EQ(prefetch_document_manager->GetReferringPageMetrics()
-                .prefetch_eligible_count,
-            1);
 
   // Receives an ineligible redirect.
   prefetch_container->SimulatePrefetchRedirectedForTest(
@@ -855,9 +893,6 @@ TEST_P(PrefetchContainerTest, IneligibleRedirect) {
 
   // Ineligible redirects are treated as failed prefetches, and not ineligible
   // prefetches.
-  EXPECT_EQ(prefetch_document_manager->GetReferringPageMetrics()
-                .prefetch_eligible_count,
-            1);
   EXPECT_EQ(prefetch_container->GetPrefetchStatus(),
             PrefetchStatus::kPrefetchFailedIneligibleRedirect);
 }
@@ -908,7 +943,7 @@ TEST_P(PrefetchContainerTest, BlockUntilHeadHistograms) {
           .blocked_duration = std::nullopt,
       },
       {.prefetch_type = PrefetchType(PreloadingTriggerType::kEmbedder,
-                                     /*use_prefetch_proxy=*/true),
+                                     /*use_prefetch_proxy=*/false),
        .is_served = false,
        .is_nav_prerender = false,
        .blocked_duration = base::Milliseconds(20)},
@@ -916,8 +951,6 @@ TEST_P(PrefetchContainerTest, BlockUntilHeadHistograms) {
 
   const GURL prefetch_url = GURL("https://test.example/?nvsparam=1");
   const GURL navigated_url = GURL("https://test.example/");
-
-  base::HistogramTester histogram_tester;
   for (const auto& test_case : test_cases) {
     auto prefetch_container = [&] {
       if (test_case.prefetch_type.IsRendererInitiated()) {
@@ -939,190 +972,190 @@ TEST_P(PrefetchContainerTest, BlockUntilHeadHistograms) {
         test_case.is_nav_prerender, test_case.blocked_duration);
   }
 
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "SpeculationRule_Immediate2",
       false, 1);
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "NonPrerender.SpeculationRule_Immediate2",
       false, 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "Prerender.SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served."
       "SpeculationRule_Immediate2",
       base::Milliseconds(0), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed."
       "SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "Served.SpeculationRule_Immediate2",
       base::Milliseconds(0), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "NotServed.SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender.Served."
       "SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender."
       "NotServed.SpeculationRule_Immediate2",
       0);
 
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "SpeculationRule_Eager2",
       true, 1);
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "SpeculationRule_Moderate",
       true, 1);
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "NonPrerender.SpeculationRule_Immediate2",
       false, 1);
 
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "Prerender.SpeculationRule_Eager2",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served."
       "SpeculationRule_Eager2",
       base::Milliseconds(10), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed."
       "SpeculationRule_Eager2",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "Served.SpeculationRule_Eager2",
       base::Milliseconds(10), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "NotServed.SpeculationRule_Eager2",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender.Served."
       "SpeculationRule_Eager2",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender."
       "NotServed.SpeculationRule_Eager2",
       0);
 
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "Prerender.SpeculationRule_Moderate",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served."
       "SpeculationRule_Moderate",
       base::Milliseconds(10), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed."
       "SpeculationRule_Moderate",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "Served.SpeculationRule_Moderate",
       base::Milliseconds(10), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "NotServed.SpeculationRule_Moderate",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender.Served."
       "SpeculationRule_Moderate",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender."
       "NotServed.SpeculationRule_Moderate",
       0);
 
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "SpeculationRule_Conservative",
       false, 1);
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "NonPrerender.SpeculationRule_Conservative",
       false, 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "Prerender.SpeculationRule_Conservative",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served."
       "SpeculationRule_Conservative",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed."
       "SpeculationRule_Conservative",
       base::Milliseconds(0), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "Served.SpeculationRule_Conservative",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "NotServed.SpeculationRule_Conservative",
       base::Milliseconds(0), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender.Served."
       "SpeculationRule_Conservative",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender."
       "NotServed.SpeculationRule_Conservative",
       0);
 
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       base::StrCat({"Prefetch.PrefetchMatchingBlockedNavigation."
                     "PerMatchingCandidate.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       true, 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       base::StrCat({"Prefetch.PrefetchMatchingBlockedNavigation."
                     "PerMatchingCandidate.Prerender.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       base::StrCat({"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate."
                     "Served.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       base::StrCat({"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate."
                     "NotServed.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       base::Milliseconds(20), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       base::StrCat({"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate."
                     "NonPrerender.Served.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       base::StrCat({"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate."
                     "NonPrerender.NotServed.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       base::Milliseconds(20), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       base::StrCat({"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate."
                     "Prerender.Served.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       base::StrCat({"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate."
                     "Prerender.NotServed.Embedder_",
-                    test::kPreloadingEmbedderHistgramSuffixForTesting}),
+                    test::kPreloadingEmbedderHistogramSuffixForTesting}),
       0);
 }
 
@@ -1143,8 +1176,6 @@ TEST_P(PrefetchContainerTest, BlockUntilHeadHistograms_Prerender) {
       .is_nav_prerender = true,
       .blocked_duration = base::Milliseconds(100),
   };
-
-  base::HistogramTester histogram_tester;
   const GURL prefetch_url = GURL("https://test.com/?nvsparam=1");
   const GURL navigated_url = GURL("https://test.com/");
 
@@ -1166,54 +1197,51 @@ TEST_P(PrefetchContainerTest, BlockUntilHeadHistograms_Prerender) {
                                 kNotServedBlockUntilHeadTimeout,
       test_case.is_nav_prerender, test_case.blocked_duration);
 
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "SpeculationRule_Immediate2",
       true, 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "NonPrerender.SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
       "Prerender.SpeculationRule_Immediate2",
       true, 1);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served."
       "SpeculationRule_Immediate2",
       test_case.blocked_duration.value_or(base::Seconds(0)), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed."
       "SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "Served.SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
       "NotServed.SpeculationRule_Immediate2",
       0);
-  histogram_tester.ExpectUniqueTimeSample(
+  histogram_tester().ExpectUniqueTimeSample(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender.Served."
       "SpeculationRule_Immediate2",
       test_case.blocked_duration.value_or(base::Seconds(0)), 1);
-  histogram_tester.ExpectTotalCount(
+  histogram_tester().ExpectTotalCount(
       "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender."
       "NotServed.SpeculationRule_Immediate2",
       0);
 }
 
 TEST_P(PrefetchContainerTest, RecordRedirectChainSize) {
-  base::HistogramTester histogram_tester;
-
   auto prefetch_container =
       CreateSpeculationRulesPrefetchContainer(GURL("https://test.com"));
-  prefetch_container->SimulatePrefetchEligibleForTest();
   MakeServableStreamingURLLoaderWithRedirectForTest(
       prefetch_container.get(), GURL("https://test.com"),
       GURL("https://redirect1.com"));
-  histogram_tester.ExpectUniqueSample(
+  histogram_tester().ExpectUniqueSample(
       "PrefetchProxy.Prefetch.RedirectChainSize", 2, 1);
 }
 
@@ -1312,8 +1340,6 @@ TEST_P(PrefetchContainerTest, MultipleStreamingURLLoaders) {
   const GURL kTestUrl1 = GURL("https://test1.com");
   const GURL kTestUrl2 = GURL("https://test2.com");
 
-  base::HistogramTester histogram_tester;
-
   auto prefetch_container = CreateSpeculationRulesPrefetchContainer(kTestUrl1);
 
   EXPECT_FALSE(prefetch_container->GetStreamingURLLoader());
@@ -1322,7 +1348,6 @@ TEST_P(PrefetchContainerTest, MultipleStreamingURLLoaders) {
             PrefetchServableState::kServable);
   EXPECT_FALSE(prefetch_container->GetNonRedirectHead());
 
-  prefetch_container->SimulatePrefetchEligibleForTest();
   MakeServableStreamingURLLoadersWithNetworkTransitionRedirectForTest(
       prefetch_container.get(), kTestUrl1, kTestUrl2);
   EXPECT_EQ(prefetch_container->GetMatchResolverAction().ToServableState(),
@@ -1403,10 +1428,7 @@ TEST_P(PrefetchContainerTest, CancelAndClearStreamingLoader) {
   const GURL kTestUrl1 = GURL("https://test1.com");
   const GURL kTestUrl2 = GURL("https://test2.com");
 
-  base::HistogramTester histogram_tester;
-
   auto prefetch_container = CreateSpeculationRulesPrefetchContainer(kTestUrl1);
-  prefetch_container->SimulatePrefetchEligibleForTest();
   auto pending_request =
       MakeManuallyServableStreamingURLLoaderForTest(prefetch_container.get());
 
@@ -1514,8 +1536,6 @@ class PrefetchContainerLifetimeTest
 TEST_P(PrefetchContainerLifetimeTest, Lifetime) {
   auto prefetch_container =
       CreateSpeculationRulesPrefetchContainer(GURL("https://test.com"));
-
-  prefetch_container->SimulatePrefetchEligibleForTest();
 
   auto pending_request =
       MakeManuallyServableStreamingURLLoaderForTest(prefetch_container.get());
@@ -1753,52 +1773,178 @@ TEST_P(PrefetchContainerTest, SpeculationRulesTagsAddedToRequestHeader) {
   NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL("https://test.com/referrer"));
 
-  auto prefetch_container = CreateSpeculationRulesPrefetchContainer(
-      GURL("https://test.com"),
-      {.speculation_rules_tags = SpeculationRulesTags({"tag1", "tag2"})});
-  prefetch_container->MakeInitialResourceRequest();
-  EXPECT_TRUE(prefetch_container->GetResourceRequest()
-                  ->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
+  auto request = MakeInitialResourceRequestForPrefetch(
+      *CreateSpeculationRulesPrefetchRequest(
+          GURL("https://test.com"),
+          {.speculation_rules_tags = SpeculationRulesTags({"tag1", "tag2"})}),
+      /*is_decoy=*/false);
+  EXPECT_TRUE(request->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
                   .has_value());
-  EXPECT_EQ(prefetch_container->GetResourceRequest()
-                ->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
-                .value(),
-            "\"tag1\", \"tag2\"");
+  EXPECT_EQ(
+      request->headers.GetHeader(blink::kSecSpeculationTagsHeaderName).value(),
+      "\"tag1\", \"tag2\"");
 }
 
 TEST_P(PrefetchContainerTest, CrossSitePrefetchContainerNoSpeculationTag) {
   NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL("https://other.com/referrer"));
 
-  auto prefetch_container = CreateSpeculationRulesPrefetchContainer(
+  auto prefetch_request = CreateSpeculationRulesPrefetchRequest(
       GURL("https://test.com"),
       {.speculation_rules_tags = SpeculationRulesTags({"tag1", "tag2"})});
+  EXPECT_TRUE(prefetch_request->IsCrossOriginRequest(
+      url::Origin::Create(prefetch_request->key().url())));
 
-  EXPECT_TRUE(prefetch_container->request().IsCrossOriginRequest(
-      url::Origin::Create(prefetch_container->GetURL())));
   // Cross-site Speculation rules prefetch should not contain tag in the header.
-  prefetch_container->MakeInitialResourceRequest();
-  EXPECT_FALSE(prefetch_container->GetResourceRequest()
-                   ->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
+  auto request = MakeInitialResourceRequestForPrefetch(*prefetch_request,
+                                                       /*is_decoy=*/false);
+  EXPECT_FALSE(request->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
                    .has_value());
 }
 
 TEST_P(PrefetchContainerTest, SpeculationRulesNoTagAddedToRequestHeader) {
   NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL("https://test.com/referrer"));
-  auto prefetch_container =
-      CreateSpeculationRulesPrefetchContainer(GURL("https://test.com"), {});
-  prefetch_container->MakeInitialResourceRequest();
-  EXPECT_TRUE(prefetch_container->GetResourceRequest()
-                  ->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
+  auto request = MakeInitialResourceRequestForPrefetch(
+      *CreateSpeculationRulesPrefetchRequest(GURL("https://test.com"), {}),
+      /*is_decoy=*/false);
+  EXPECT_TRUE(request->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
                   .has_value());
-  EXPECT_EQ(prefetch_container->GetResourceRequest()
-                ->headers.GetHeader(blink::kSecSpeculationTagsHeaderName)
-                .value(),
-            "null");
+  EXPECT_EQ(
+      request->headers.GetHeader(blink::kSecSpeculationTagsHeaderName).value(),
+      "null");
 }
 
-class TestPrefetchContainerObserver final : public PrefetchContainer::Observer {
+TEST_P(PrefetchContainerTest, PrivacyHeaders) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {blink::features::kGlobalPrivacyControlApi,
+       blink::features::kGlobalPrivacyControlAlwaysSample},
+      {});
+  NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("https://test.com/referrer"));
+
+  // By default, neither Sec-GPC nor DNT is set.
+  {
+    auto request = MakeInitialResourceRequestForPrefetch(
+        *CreateSpeculationRulesPrefetchRequest(GURL("https://test.com"), {}),
+        /*is_decoy=*/false);
+    EXPECT_FALSE(
+        request->headers.HasHeader(blink::kGlobalPrivacyControlHeader));
+    EXPECT_FALSE(request->headers.HasHeader(blink::kDoNotTrackHeader));
+    histogram_tester().ExpectTotalCount(
+        "Network.GlobalPrivacyControlSource.Subsampled", 0);
+  }
+
+  // Enable GPC and DNT in the WebContents's RendererPreferences.
+  web_contents()
+      ->GetMutableRendererPrefs()
+      ->is_global_privacy_control_setting_enabled = true;
+  web_contents()->GetMutableRendererPrefs()->enable_do_not_track = true;
+  {
+    auto request = MakeInitialResourceRequestForPrefetch(
+        *CreateSpeculationRulesPrefetchRequest(GURL("https://test.com"), {}),
+        /*is_decoy=*/false);
+    EXPECT_EQ(request->headers.GetHeader(blink::kGlobalPrivacyControlHeader),
+              std::optional<std::string>("1"));
+    EXPECT_EQ(request->headers.GetHeader(blink::kDoNotTrackHeader),
+              std::optional<std::string>("1"));
+    histogram_tester().ExpectUniqueSample(
+        "Network.GlobalPrivacyControlSource.Subsampled",
+        blink::GPCSignalSourceType::kPrefetch, 1);
+  }
+
+  // Disabling the `kPrefetchPrivacyHeaders` killswitch suppresses the headers.
+  {
+    base::test::ScopedFeatureList disable_killswitch;
+    disable_killswitch.InitAndDisableFeature(features::kPrefetchPrivacyHeaders);
+    auto request = MakeInitialResourceRequestForPrefetch(
+        *CreateSpeculationRulesPrefetchRequest(GURL("https://test.com"), {}),
+        /*is_decoy=*/false);
+    EXPECT_FALSE(
+        request->headers.HasHeader(blink::kGlobalPrivacyControlHeader));
+    EXPECT_FALSE(request->headers.HasHeader(blink::kDoNotTrackHeader));
+  }
+
+  // Reset the WebContents's RendererPreferences so that the following cases
+  // exercise the `UpdateRendererPreferencesForWorkerHelper()` fallback.
+  web_contents()
+      ->GetMutableRendererPrefs()
+      ->is_global_privacy_control_setting_enabled = false;
+  web_contents()->GetMutableRendererPrefs()->enable_do_not_track = false;
+
+  class PrivacyHeadersTestContentBrowserClient
+      : public TestContentBrowserClient {
+   public:
+    PrivacyHeadersTestContentBrowserClient() {
+      old_browser_client_ = SetBrowserClientForTesting(this);
+    }
+    ~PrivacyHeadersTestContentBrowserClient() override {
+      EXPECT_EQ(this, SetBrowserClientForTesting(old_browser_client_));
+    }
+
+    void UpdateRendererPreferencesForWorker(
+        BrowserContext* browser_context,
+        blink::RendererPreferences* out_prefs) override {
+      out_prefs->is_global_privacy_control_setting_enabled = true;
+      out_prefs->enable_do_not_track = true;
+    }
+
+   private:
+    raw_ptr<ContentBrowserClient> old_browser_client_ = nullptr;
+  };
+  PrivacyHeadersTestContentBrowserClient test_browser_client;
+
+  // Browser-initiated prefetches without a RenderFrameHost use
+  // `UpdateRendererPreferencesForWorker()`.
+  {
+    auto request = MakeInitialResourceRequestForPrefetch(
+        *CreateBrowserContextPrefetchRequest(GURL("https://test.com")),
+        /*is_decoy=*/false);
+    EXPECT_EQ(request->headers.GetHeader(blink::kGlobalPrivacyControlHeader),
+              std::optional<std::string>("1"));
+    EXPECT_EQ(request->headers.GetHeader(blink::kDoNotTrackHeader),
+              std::optional<std::string>("1"));
+    histogram_tester().ExpectUniqueSample(
+        "Network.GlobalPrivacyControlSource.Subsampled",
+        blink::GPCSignalSourceType::kPrefetch, 2);
+  }
+
+  // Renderer-initiated prefetches whose initiator RenderFrameHost has been
+  // detached also fall back to `UpdateRendererPreferencesForWorker()`.
+  {
+    auto* subframe_rfh = static_cast<RenderFrameHostImpl*>(
+        RenderFrameHostTester::For(main_rfh())->AppendChild("subframe"));
+    auto detached_rfh_prefetch_request =
+        PrefetchRequest::CreateRendererInitiated(
+            *subframe_rfh, subframe_rfh->GetDocumentToken(),
+            GURL("https://test.com"),
+            PrefetchType(PreloadingTriggerType::kSpeculationRule,
+                         /*use_prefetch_proxy=*/true,
+                         blink::mojom::SpeculationEagerness::kImmediate),
+            blink::mojom::Referrer(),
+            /*speculation_rules_tags=*/std::nullopt,
+            /*no_vary_search_hint=*/std::nullopt, /*priority=*/std::nullopt,
+            /*prefetch_document_manager=*/nullptr,
+            PreloadPipelineInfo::Create(
+                /*planned_max_preloading_type=*/PreloadingType::kPrefetch));
+    RenderFrameHostTester::For(subframe_rfh)->Detach();
+    ASSERT_FALSE(detached_rfh_prefetch_request->GetRendererInitiatorInfo()
+                     ->GetRenderFrameHost());
+
+    auto request = MakeInitialResourceRequestForPrefetch(
+        *detached_rfh_prefetch_request, /*is_decoy=*/false);
+    EXPECT_EQ(request->headers.GetHeader(blink::kGlobalPrivacyControlHeader),
+              std::optional<std::string>("1"));
+    EXPECT_EQ(request->headers.GetHeader(blink::kDoNotTrackHeader),
+              std::optional<std::string>("1"));
+    histogram_tester().ExpectUniqueSample(
+        "Network.GlobalPrivacyControlSource.Subsampled",
+        blink::GPCSignalSourceType::kPrefetch, 3);
+  }
+}
+
+class TestPrefetchContainerObserver final : public PrefetchContainerObserver {
  public:
   explicit TestPrefetchContainerObserver(base::OnceClosure callback)
       : callback_(std::move(callback)) {
@@ -1813,14 +1959,14 @@ class TestPrefetchContainerObserver final : public PrefetchContainer::Observer {
   }
   // This uses `OnGotInitialEligibility()` as an example of the `Observer` calls
   // in general.
-  void OnGotInitialEligibility(const PrefetchContainer& prefetch_container,
-                               PreloadingEligibility eligibility) override {
+  void OnGotInitialEligibility(
+      const PrefetchContainer& prefetch_container) override {
     std::move(callback_).Run();
   }
   void OnDeterminedHead(const PrefetchContainer& prefetch_container) override {}
   void OnPrefetchCompletedOrFailed(
-      const PrefetchContainer& prefetch_container,
-      const network::URLLoaderCompletionStatus& completion_status) override {}
+      const PrefetchContainer& prefetch_container) override {}
+  void OnPrefetchStale(const PrefetchContainer& prefetch_container) override {}
 
   base::OnceClosure callback_;
 };

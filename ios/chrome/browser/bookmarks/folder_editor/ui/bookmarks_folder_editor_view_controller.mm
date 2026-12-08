@@ -31,7 +31,6 @@
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
-#import "ios/chrome/browser/shared/ui/table_view/legacy_chrome_table_view_styler.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_utils.h"
 #import "ios/chrome/browser/shared/ui/util/rtl_geometry.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
@@ -160,16 +159,14 @@ typedef NS_ENUM(NSInteger, ItemType) {
       addItemWithTitle:l10n_util::GetNSString(
                            IDS_IOS_VIEW_CONTROLLER_DISMISS_SAVE_CHANGES)
                 action:^{
-                  [weakSelf saveFolder];
-                  [weakSelf dismissActionSheetCoordinator];
+                  [weakSelf saveChangesAction];
                 }
                  style:UIAlertActionStyleDefault];
   [_actionSheetCoordinator
       addItemWithTitle:l10n_util::GetNSString(
                            IDS_IOS_VIEW_CONTROLLER_DISMISS_DISCARD_CHANGES)
                 action:^{
-                  [weakSelf dismiss];
-                  [weakSelf dismissActionSheetCoordinator];
+                  [weakSelf saveChangesDismiss];
                 }
                  style:UIAlertActionStyleDestructive];
   // IDS_IOS_NAVIGATION_BAR_CANCEL_BUTTON
@@ -177,9 +174,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
       addItemWithTitle:l10n_util::GetNSString(
                            IDS_IOS_VIEW_CONTROLLER_DISMISS_CANCEL_CHANGES)
                 action:^{
-                  weakSelf.navigationItem.leftBarButtonItem.enabled = YES;
-                  weakSelf.navigationItem.rightBarButtonItem.enabled = YES;
-                  [weakSelf dismissActionSheetCoordinator];
+                  [weakSelf saveChangesCancel];
                 }
                  style:UIAlertActionStyleCancel];
 
@@ -204,7 +199,8 @@ typedef NS_ENUM(NSInteger, ItemType) {
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.tableView.backgroundColor = self.styler.tableViewBackgroundColor;
+  self.tableView.backgroundColor =
+      [UIColor colorNamed:kGroupedPrimaryBackgroundColor];
   self.tableView.estimatedRowHeight = 150.0;
   self.tableView.rowHeight = UITableViewAutomaticDimension;
   self.tableView.sectionHeaderHeight = 0;
@@ -248,9 +244,15 @@ typedef NS_ENUM(NSInteger, ItemType) {
   }
 }
 
-- (void)didMoveToParentViewController:(UIViewController*)parent {
-  [super didMoveToParentViewController:parent];
-  if (!parent) {
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  if (self.coordinatorIsStopping) {
+    return;
+  }
+  // Exclude when the disappearance is due to pushing a new view controller
+  // into stack.
+  if (self.isBeingDismissed || self.navigationController.isBeingDismissed ||
+      self.isMovingFromParentViewController) {
     [self.delegate bookmarksFolderEditorDidDismiss:self];
   }
 }
@@ -284,7 +286,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
   CHECK(_folder, base::NotFatalUntil::M152);
   base::RecordAction(
       base::UserMetricsAction("MobileBookmarksFolderEditorDeletedFolder"));
-  std::set<const BookmarkNode*> editedNodes;
+  bookmark_utils_ios::NodeSet editedNodes;
   editedNodes.insert(_folder);
   [self.snackbarCommandsHandler
       showSnackbarMessage:bookmark_utils_ios::DeleteBookmarksWithUndoSnackbar(
@@ -316,7 +318,7 @@ typedef NS_ENUM(NSInteger, ItemType) {
                              bookmarks::metrics::BookmarkEditSource::kUser);
     if (_folder->parent() != _parentFolder) {
       base::AutoReset<BOOL> autoReset(&_ignoresOwnMove, YES);
-      std::vector<const BookmarkNode*> bookmarksVector{_folder};
+      bookmark_utils_ios::NodeVector bookmarksVector{_folder};
       [self.snackbarCommandsHandler
           showSnackbarMessage:bookmark_utils_ios::MoveBookmarksWithUndoSnackbar(
                                   bookmarksVector, _bookmarkModel.get(),
@@ -347,12 +349,12 @@ typedef NS_ENUM(NSInteger, ItemType) {
   }
   base::RecordAction(base::UserMetricsAction(
       "MobileBookmarksFolderEditorOpenedFolderChooser"));
-  std::set<const BookmarkNode*> hiddenNodes;
+  std::set<raw_ptr<const bookmarks::BookmarkNode>> editedNodes;
   if (_folder) {
-    hiddenNodes.insert(_folder);
+    editedNodes.insert(_folder);
   }
   [self.delegate showBookmarksFolderChooserWithParentFolder:_parentFolder
-                                                hiddenNodes:hiddenNodes];
+                                                editedNodes:editedNodes];
 }
 
 #pragma mark - BookmarkModelBridgeObserver
@@ -468,6 +470,22 @@ typedef NS_ENUM(NSInteger, ItemType) {
 }
 
 #pragma mark - Private
+
+- (void)saveChangesAction {
+  [self saveFolder];
+  [self dismissActionSheetCoordinator];
+}
+
+- (void)saveChangesDismiss {
+  [self dismiss];
+  [self dismissActionSheetCoordinator];
+}
+
+- (void)saveChangesCancel {
+  self.navigationItem.leftBarButtonItem.enabled = YES;
+  self.navigationItem.rightBarButtonItem.enabled = YES;
+  [self dismissActionSheetCoordinator];
+}
 
 // Returns the profile.
 - (ProfileIOS*)profile {

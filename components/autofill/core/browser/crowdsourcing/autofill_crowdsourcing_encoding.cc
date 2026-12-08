@@ -4,49 +4,74 @@
 
 #include "components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_encoding.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <algorithm>
 #include <array>
-#include <cstdint>
+#include <concepts>
 #include <deque>
+#include <iterator>
+#include <map>
+#include <memory>
 #include <optional>
+#include <ostream>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/base64.h"
+#include "base/check.h"
+#include "base/check_op.h"
+#include "base/compiler_specific.h"
+#include "base/containers/flat_map.h"
+#include "base/containers/flat_set.h"
 #include "base/containers/map_util.h"
+#include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/types/expected.h"
 #include "base/types/optional_ref.h"
-#include "base/types/zip.h"
+#include "build/buildflag.h"
+#include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/crowdsourcing/randomized_encoder.h"
 #include "components/autofill/core/browser/crowdsourcing/server_prediction_overrides.h"
-#include "components/autofill/core/browser/data_quality/validation.h"
-#include "components/autofill/core/browser/field_type_utils.h"
+#include "components/autofill/core/browser/field_type_util.h"
 #include "components/autofill/core/browser/field_types.h"
-#include "components/autofill/core/browser/filling/filling_product.h"
+#include "components/autofill/core/browser/form_parsing/form_field_parser.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/form_structure_rationalizer.h"
-#include "components/autofill/core/browser/form_structure_sectioning_util.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/metrics/log_event.h"
+#include "components/autofill/core/browser/proto/api_v1.pb.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_internals/log_message.h"
 #include "components/autofill/core/common/autofill_internals/logging_scope.h"
-#include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/autofill_util.h"
+#include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/autofill/core/common/label_source_util.h"
 #include "components/autofill/core/common/logging/log_buffer.h"
+#include "components/autofill/core/common/logging/log_macros.h"
+#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/signatures.h"
-#include "components/version_info/version_info.h"
+#include "components/autofill/core/common/unique_ids.h"
+#include "components/version_info/version_info_with_user_agent.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
+#include "url/origin.h"
 
 namespace autofill {
 namespace {
@@ -77,7 +102,6 @@ FieldPrediction::Source ToSafeFieldPredictionSource(
     case FieldPrediction::SOURCE_UNSPECIFIED:
     case FieldPrediction::SOURCE_AUTOFILL_DEFAULT:
     case FieldPrediction::SOURCE_PASSWORDS_DEFAULT:
-    case FieldPrediction::SOURCE_ALL_APPROVED_EXPERIMENTS:
     case FieldPrediction::SOURCE_FIELD_RANKS:
     case FieldPrediction::SOURCE_OVERRIDE:
     case FieldPrediction::SOURCE_MANUAL_OVERRIDE:
@@ -90,7 +114,7 @@ FieldPrediction::Source ToSafeFieldPredictionSource(
   return result;
 }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_ANDROID)
 // Merges manual and server type predictions.
 //
 // The logic to merge manual and server overrides (which may differ in length),
@@ -151,7 +175,7 @@ void InsertParsedOverrides(
                                       /*server_overrides=*/field_types[key]));
   }
 }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 // Helper for `EncodeUploadRequest()` that creates a bit field corresponding to
 // `available_field_types` and returns the hex representation as a string.
@@ -276,6 +300,27 @@ void PopulateRandomizedFormMetadata(const RandomizedEncoder& encoder,
   }
 }
 
+// The feature `AutofillBetterLocalHeuristicPlaceholderSupport` modifies the
+// form parsing logic for Label attribute. To avoid modifying the crowdsourced
+// values, the function below provides the backwards compatibility for
+// crowdsourcing of the Label attribute.
+std::u16string GetLabelValueForCrowdsourcing(
+    const std::u16string& label,
+    FormFieldData::LabelSource label_source,
+    const std::u16string& placeholder) {
+  if (!base::FeatureList::IsEnabled(
+          features::kAutofillBetterLocalHeuristicPlaceholderSupport)) {
+    return label;
+  }
+
+  if (placeholder.empty()) {
+    return label;
+  }
+
+  return IsLabelHigherQualityThanPlaceholder(label_source) ? label
+                                                           : placeholder;
+}
+
 void PopulateRandomizedFieldMetadata(
     const RandomizedEncoder& encoder,
     const FormStructure& form,
@@ -302,8 +347,10 @@ void PopulateRandomizedFieldMetadata(
   encode_value(RandomizedEncoder::kFieldControlType,
                FormControlTypeToString(field.form_control_type()),
                metadata->mutable_type());
-  if (!field.label().empty()) {
-    encode_value(RandomizedEncoder::kFieldLabel, field.label(),
+  std::u16string effective_label = GetLabelValueForCrowdsourcing(
+      field.label(), field.label_source(), field.placeholder());
+  if (!effective_label.empty()) {
+    encode_value(RandomizedEncoder::kFieldLabel, effective_label,
                  metadata->mutable_label());
   }
   if (!field.aria_label().empty()) {
@@ -403,8 +450,10 @@ void PopulateThreeBitHashedFieldMetadata(
   }
   field_metadata->set_type(
       StrToHash3Bit(FormControlTypeToString(field.form_control_type())));
-  if (!field.label().empty()) {
-    field_metadata->set_label(StrToHash3Bit(field.label()));
+  std::u16string effective_label = GetLabelValueForCrowdsourcing(
+      field.label(), field.label_source(), field.placeholder());
+  if (!effective_label.empty()) {
+    field_metadata->set_label(StrToHash3Bit(effective_label));
   }
   if (!field.aria_label().empty()) {
     field_metadata->set_aria_label(StrToHash3Bit(field.aria_label()));
@@ -413,8 +462,9 @@ void PopulateThreeBitHashedFieldMetadata(
     field_metadata->set_aria_description(
         StrToHash3Bit(field.aria_description()));
   }
-  if (!field.placeholder().empty()) {
-    field_metadata->set_placeholder(StrToHash3Bit(field.placeholder()));
+  if (!field.placeholder_attribute().empty()) {
+    field_metadata->set_placeholder(
+        StrToHash3Bit(field.placeholder_attribute()));
   }
   if (!field.autocomplete_attribute().empty()) {
     field_metadata->set_autocomplete(
@@ -423,6 +473,32 @@ void PopulateThreeBitHashedFieldMetadata(
   if (!field.pattern().empty()) {
     field_metadata->set_pattern(StrToHash3Bit(field.pattern()));
   }
+}
+
+// Returns whether fields of `type` should be included in crowdsourcing server
+// communication (i.e., queries, vote uploads and metadata uploads).
+// Synthetic select fields are excluded because they are detected dynamically
+// via site-specific scripts and do not have stable attributes for crowdsourcing
+// signatures or metadata.
+bool IsSupportedInServerCommunication(FormControlType type) {
+  switch (type) {
+    case FormControlType::kContentEditable:
+    case FormControlType::kInputDate:
+    case FormControlType::kInputEmail:
+    case FormControlType::kInputMonth:
+    case FormControlType::kInputNumber:
+    case FormControlType::kInputPassword:
+    case FormControlType::kInputSearch:
+    case FormControlType::kInputTelephone:
+    case FormControlType::kInputText:
+    case FormControlType::kInputUrl:
+    case FormControlType::kSelectOne:
+    case FormControlType::kTextArea:
+      return true;
+    case FormControlType::kSyntheticSelectOne:
+      return false;
+  }
+  NOTREACHED();
 }
 
 // Encodes the fields of `upload_fields` in the in-out parameter `upload`.
@@ -436,18 +512,6 @@ void EncodeFormFieldsForUpload(
   DCHECK(!IsMalformed(form));
 
   for (const AutofillField* const field : upload_fields) {
-    // Don't upload checkable fields.
-    if (IsCheckable(field->check_status())) {
-      continue;
-    }
-    // Do not upload fields that were filled with a fallback type, as this would
-    // introduce unnecessary noise in the field votes.
-    if (field->WasAutofilledWithFallback() &&
-        !base::FeatureList::IsEnabled(
-            features::kAutofillUploadManualFallbackFieldsToServer)) {
-      continue;
-    }
-
     const EncodeUploadRequestOptions::Field* field_options = nullptr;
     if (auto it = fields.find(field->global_id()); it != fields.end()) {
       field_options = &it->second;
@@ -531,39 +595,54 @@ void EncodeFormFieldsForUpload(
   }
 }
 
-void EncodeFormForQuery(const FormData& form,
-                        AutofillPageQueryRequest& query,
-                        std::vector<FormSignature>& queried_form_signatures,
-                        std::set<FormSignature>& processed_forms) {
-  DCHECK(!IsMalformed(form));
-  // Adds a request to `query` that contains all (`form`, `field`) for every
-  // `field` from `fields_` that meets `necessary_condition`. Repeated calls for
-  // the same `form` have no effect (early return if `processed_forms` contains
-  // `form`).
-  auto AddFormIf =
-      [&](const std::vector<FormFieldData>& fields,
-          FormSignature form_signature, auto necessary_condition) mutable {
-        if (!processed_forms.insert(form_signature).second) {
+void EncodeFormForQuery(
+    const FormData& flattened_form,
+    AutofillPageQueryRequest& query,
+    std::vector<FormSignature>& queried_form_signatures,
+    std::set<std::pair<FormSignature, FormSignature>>& processed_forms) {
+  DCHECK(!IsMalformed(flattened_form));
+
+  const bool experimental_signatures = base::FeatureList::IsEnabled(
+      features::kAutofillServerExperimentalSignatures);
+  const FormSignature flattened_form_signature =
+      CalculateFormSignature(flattened_form);
+  const FormSignature flattened_form_structural_signature =
+      CalculateStructuralFormSignature(flattened_form);
+
+  // Adds a form to `query` with all fields from `flattened_form` that satisfy
+  // `necessary_condition`. Repeated calls for the same
+  // (`form_signature`, `structural_signature`) pair have no effect.
+  auto add_form_if =
+      [&](FormSignature form_signature, FormSignature structural_signature,
+          base::optional_ref<const FormData> full_form,
+          auto necessary_condition) {
+        if (!processed_forms.insert({form_signature, structural_signature})
+                 .second) {
           return;
         }
 
         AutofillPageQueryRequest::Form* query_form = query.add_forms();
         query_form->set_signature(form_signature.value());
-        query_form->set_alternative_signature(
-            CalculateAlternativeFormSignature(form).value());
+        if (full_form) {
+          query_form->set_alternative_signature(
+              CalculateAlternativeFormSignature(*full_form).value());
+        }
 
-        if (base::FeatureList::IsEnabled(
-                features::kAutofillServerExperimentalSignatures)) {
-          query_form->set_structural_signature(
-              CalculateStructuralFormSignature(form).value());
-          PopulateThreeBitHashedFormMetadata(
-              form, query_form->mutable_three_bit_hashed_form_metadata());
+        if (experimental_signatures) {
+          query_form->set_structural_signature(structural_signature.value());
+          // Low-precision form metadata hashes are not available for iframes,
+          // so they are not populated for subqueries.
+          if (full_form) {
+            PopulateThreeBitHashedFormMetadata(
+                *full_form,
+                query_form->mutable_three_bit_hashed_form_metadata());
+          }
         }
 
         queried_form_signatures.push_back(form_signature);
 
-        for (const auto& field : fields) {
-          if (IsCheckable(field.check_status()) ||
+        for (const FormFieldData& field : flattened_form.fields()) {
+          if (!IsSupportedInServerCommunication(field.form_control_type()) ||
               !necessary_condition(field)) {
             continue;
           }
@@ -573,23 +652,36 @@ void EncodeFormForQuery(const FormData& form,
           added_field->set_signature(
               CalculateFieldSignatureForField(field).value());
 
-          if (base::FeatureList::IsEnabled(
-                  features::kAutofillServerExperimentalSignatures)) {
+          if (experimental_signatures) {
             PopulateThreeBitHashedFieldMetadata(
                 field, added_field->mutable_three_bit_hashed_field_metadata());
           }
         }
       };
 
-  AddFormIf(form.fields(), CalculateFormSignature(form),
-            [](auto& f) { return true; });
+  add_form_if(flattened_form_signature, flattened_form_structural_signature,
+              flattened_form, [](const FormFieldData&) { return true; });
 
-  for (const FormFieldData& field : form.fields()) {
-    if (field.host_form_signature()) {
-      AddFormIf(form.fields(), field.host_form_signature(),
-                [&](const FormFieldData& f) {
-                  return f.host_form_signature() == field.host_form_signature();
-                });
+  const bool query_per_iframe_signatures = base::FeatureList::IsEnabled(
+      features::kAutofillQueryPerIframeStructuralSignatures);
+  for (const FormFieldData& field : flattened_form.fields()) {
+    if (!field.host_form_signature()) {
+      continue;
+    }
+    if (query_per_iframe_signatures) {
+      add_form_if(
+          field.host_form_signature(), field.host_form_structural_signature(),
+          std::nullopt, [&](const FormFieldData& f) {
+            return f.host_form_signature() == field.host_form_signature() &&
+                   f.host_form_structural_signature() ==
+                       field.host_form_structural_signature();
+          });
+    } else {
+      add_form_if(
+          field.host_form_signature(), flattened_form_structural_signature,
+          flattened_form, [&](const FormFieldData& f) {
+            return f.host_form_signature() == field.host_form_signature();
+          });
     }
   }
 }
@@ -598,8 +690,8 @@ void EncodeFormForQuery(const FormData& form,
 bool HasPasswordManagerPrediction(const FieldSuggestion& field_suggestion) {
   return std::ranges::any_of(
       field_suggestion.predictions(), [](const auto& prediction) {
-        auto group_type = GroupTypeOfFieldType(
-            ToSafeFieldType(prediction.type(), NO_SERVER_DATA));
+        std::optional<FieldTypeGroup> group_type =
+            ToSafeFieldType(prediction.type()).transform(&GroupTypeOfFieldType);
         return group_type == FieldTypeGroup::kPasswordField ||
                group_type == FieldTypeGroup::kUsernameField;
       });
@@ -612,8 +704,8 @@ void MergePasswordManagerPredictions(
     FieldSuggestion& merge_to_predictions) {
   CHECK_NE(&merge_to_predictions, &merge_from_predictions);
   for (const auto& prediction : merge_from_predictions.predictions()) {
-    FieldTypeGroup group_type = GroupTypeOfFieldType(
-        ToSafeFieldType(prediction.type(), NO_SERVER_DATA));
+    std::optional<FieldTypeGroup> group_type =
+        ToSafeFieldType(prediction.type()).transform(&GroupTypeOfFieldType);
     // Only add predictions relevant for PasswordManager.
     if (group_type == FieldTypeGroup::kPasswordField ||
         group_type == FieldTypeGroup::kUsernameField) {
@@ -671,7 +763,6 @@ std::optional<FieldSuggestion> GetFieldSuggestion(
           case FieldPrediction::SOURCE_UNSPECIFIED:
           case FieldPrediction::SOURCE_AUTOFILL_DEFAULT:
           case FieldPrediction::SOURCE_PASSWORDS_DEFAULT:
-          case FieldPrediction::SOURCE_ALL_APPROVED_EXPERIMENTS:
           case FieldPrediction::SOURCE_FIELD_RANKS:
           case FieldPrediction::SOURCE_AUTOFILL_COMBINED_TYPES:
             return std::ranges::all_of(suggestion->predictions(),
@@ -753,7 +844,7 @@ GetSuggestionsMapFromResponse(
       fields_suggestions[{form_signature, field_signature}].push_back(field);
     }
   }
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_ANDROID)
   if (base::FeatureList::IsEnabled(
           features::debug::kAutofillOverridePredictions)) {
     if (std::string param =
@@ -797,12 +888,10 @@ void MaybeMergeServerPredictions(
     std::vector<FieldPrediction>& server_predictions) {
   const auto server_types =
       FieldTypeSet(server_predictions, [](const FieldPrediction& pred) {
-        return ToSafeFieldType(pred.type(), UNKNOWN_TYPE);
+        return ToSafeFieldType(pred.type()).value_or(UNKNOWN_TYPE);
       });
 
-  if (server_types.contains_all({EMAIL_ADDRESS, LOYALTY_MEMBERSHIP_ID}) &&
-      base::FeatureList::IsEnabled(
-          features::kAutofillEnableEmailOrLoyaltyCardsFilling)) {
+  if (server_types.contains_all({EMAIL_ADDRESS, LOYALTY_MEMBERSHIP_ID})) {
     // Remove email and loyalty card predictions.
     std::erase_if(server_predictions, [](const FieldPrediction& x) {
       return x.type() == EMAIL_ADDRESS || x.type() == LOYALTY_MEMBERSHIP_ID;
@@ -825,12 +914,12 @@ void ClearSmallAddressFormPredictions(
     AutofillQueryResponse::FormSuggestion& form_suggestion) {
   // If predictions are overridden for debugging via the command line, skip the
   // clearing of small address form predictions.
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_ANDROID)
   if (base::FeatureList::IsEnabled(
           features::debug::kAutofillOverridePredictions)) {
     return;
   }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   // Only forms with up to 2 fields are considered small forms.
   static constexpr int kSmallFormThreshold = 3;
@@ -841,12 +930,8 @@ void ClearSmallAddressFormPredictions(
   // A small form must contain only address fields (or undetermined field types)
   // to be a small address form.
   auto is_address_or_undetermined_type = [](const FieldPrediction& prediction) {
-    FieldType type = ToSafeFieldType(prediction.type(), NO_SERVER_DATA);
-    // For historic reasons, AutofillAI types are treated as "unknown type".
-    // They don't influence the small form handling.
-    if (GroupTypeOfFieldType(type) == FieldTypeGroup::kAutofillAi) {
-      return true;
-    }
+    FieldType type =
+        ToSafeFieldType(prediction.type()).value_or(NO_SERVER_DATA);
     return type == NO_SERVER_DATA || type == UNKNOWN_TYPE ||
            IsAddressType(type);
   };
@@ -875,7 +960,6 @@ void ClearSmallAddressFormPredictions(
         break;  // Continue below to check if this is an address prediction.
       case FieldPrediction::SOURCE_UNSPECIFIED:
       case FieldPrediction::SOURCE_PASSWORDS_DEFAULT:
-      case FieldPrediction::SOURCE_ALL_APPROVED_EXPERIMENTS:
       case FieldPrediction::SOURCE_OVERRIDE:
       case FieldPrediction::SOURCE_MANUAL_OVERRIDE:
       case FieldPrediction::SOURCE_AUTOFILL_COMBINED_TYPES:
@@ -884,8 +968,8 @@ void ClearSmallAddressFormPredictions(
         return false;
     }
     // Only address types should be wiped.
-    FieldType type = ToSafeFieldType(prediction.type(), NO_SERVER_DATA);
-    return IsAddressType(type);
+    std::optional<FieldType> type = ToSafeFieldType(prediction.type());
+    return type && IsAddressType(*type);
   };
 
   for (AutofillQueryResponse::FormSuggestion::FieldSuggestion& field :
@@ -940,7 +1024,7 @@ std::vector<AutofillUploadContents> EncodeUploadRequest(
   AutofillUploadContents upload;
   upload.set_submission(options.observed_submission);
   upload.set_client_version(
-      std::string(version_info::GetProductNameAndVersionForUserAgent()));
+      version_info::GetProductNameAndVersionForUserAgent());
   upload.set_form_signature(form.form_signature().value());
   if (base::FeatureList::IsEnabled(
           features::kAutofillUseStructuralSignatureInsteadOfSecondary)) {
@@ -1000,6 +1084,9 @@ std::vector<AutofillUploadContents> EncodeUploadRequest(
 
   std::vector<AutofillField*> upload_fields =
       base::ToVector(form.fields(), &std::unique_ptr<AutofillField>::get);
+  std::erase_if(upload_fields, [](const AutofillField* field) {
+    return !IsSupportedInServerCommunication(field->form_control_type());
+  });
   EncodeFormFieldsForUpload(form, options.encoder, options.fields,
                             upload_fields, &upload);
   std::vector<AutofillUploadContents> uploads = {std::move(upload)};
@@ -1020,7 +1107,7 @@ std::vector<AutofillUploadContents> EncodeUploadRequest(
        subform_begin != upload_fields.end();) {
     AutofillUploadContents& upload_content = uploads.emplace_back();
     upload_content.set_client_version(
-        std::string(version_info::GetProductNameAndVersionForUserAgent()));
+        version_info::GetProductNameAndVersionForUserAgent());
     upload_content.set_form_signature(
         (*subform_begin)->host_form_signature().value());
     upload_content.set_autofill_used(false);
@@ -1033,9 +1120,14 @@ std::vector<AutofillUploadContents> EncodeUploadRequest(
                               (*subform_begin)->renderer_form_id();
                      });
     // SAFETY: The iterators are from the same container.
-    EncodeFormFieldsForUpload(form, options.encoder, options.fields,
-                              UNSAFE_BUFFERS({subform_begin, subform_end}),
-                              &uploads.back());
+    EncodeFormFieldsForUpload(
+        form, options.encoder, options.fields,
+        base::span(upload_fields)
+            .subspan(
+                static_cast<size_t>(
+                    std::distance(upload_fields.begin(), subform_begin)),
+                static_cast<size_t>(std::distance(subform_begin, subform_end))),
+        &uploads.back());
     subform_begin = subform_end;
   }
   return uploads;
@@ -1047,7 +1139,7 @@ EncodeAutofillPageQueryRequest(const std::vector<FormData>& forms) {
   std::vector<FormSignature> queried_form_signatures;
   queried_form_signatures.reserve(forms.size());
   query.set_client_version(
-      std::string(version_info::GetProductNameAndVersionForUserAgent()));
+      version_info::GetProductNameAndVersionForUserAgent());
 
   // If a page contains repeated forms, detect that and encode only one form as
   // the returned data would be the same for all the repeated forms.
@@ -1056,9 +1148,12 @@ EncodeAutofillPageQueryRequest(const std::vector<FormData>& forms) {
   // (large) numbers in the form signature calculation while these are
   // considered for field signatures; (2) for dynamic forms we will hold on to
   // the original form signature.
-  std::set<FormSignature> processed_forms;
+  // Pairs of (form_signature, structural_form_signature) for already encoded
+  // forms.
+  std::set<std::pair<FormSignature, FormSignature>> processed_forms;
   for (const FormData& form : forms) {
-    if (processed_forms.contains(CalculateFormSignature(form))) {
+    if (processed_forms.contains({CalculateFormSignature(form),
+                                  CalculateStructuralFormSignature(form)})) {
       continue;
     }
     UMA_HISTOGRAM_COUNTS_1000("Autofill.FieldCount", form.fields().size());
@@ -1125,7 +1220,12 @@ void ServerPredictions::ApplyTo(FormStructure& form) const {
         field_suggestion.predictions().end());
     MaybeMergeServerPredictions(server_predictions);
     field->set_server_predictions(std::move(server_predictions));
-    if (field_suggestion.has_password_requirements()) {
+    if (field_suggestion.has_password_requirements() &&
+        (field->origin().IsSameOriginWith(
+             url::Origin::Create(form.source_url())) ||
+         net::registry_controlled_domains::SameDomainOrHost(
+             field->origin(), url::Origin::Create(form.source_url()),
+             net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES))) {
       field->SetPasswordRequirements(field_suggestion.password_requirements());
     }
     if (field_suggestion.has_format_string()) {
@@ -1155,14 +1255,14 @@ void ServerPredictions::ApplyTo(FormStructure& form) const {
                                   : FieldPrediction::SOURCE_UNSPECIFIED,
         .server_type2 =
             field->server_predictions().size() >= 2
-                ? std::optional<FieldType>(ToSafeFieldType(
-                      field->server_predictions()[1].type(), NO_SERVER_DATA))
+                ? ToSafeFieldType(field->server_predictions()[1].type())
                 : std::nullopt,
         .prediction_source2 = field->server_predictions().size() >= 2
                                   ? field->server_predictions()[1].source()
                                   : FieldPrediction::SOURCE_UNSPECIFIED,
         .server_type_prediction_is_override =
-            field->server_type_prediction_is_override(),
+            field->PredictionSource() ==
+            AutofillPredictionSource::kServerOverride,
         .rank_in_field_signature_group =
             field_rank_map[field->GetFieldSignature()],
     });
@@ -1175,9 +1275,6 @@ std::vector<ServerPredictions> ParseServerPredictionsFromQueryResponse(
     const std::vector<FormSignature>& queried_form_signatures,
     LogManager* log_manager,
     bool ignore_small_forms) {
-  AutofillMetrics::LogServerQueryMetric(
-      AutofillMetrics::QUERY_RESPONSE_RECEIVED);
-
   std::string decoded_payload;
   if (!base::Base64Decode(payload, &decoded_payload)) {
     DVLOG(1) << "Could not decode payload from base64 to bytes";
@@ -1193,7 +1290,6 @@ std::vector<ServerPredictions> ParseServerPredictionsFromQueryResponse(
   DVLOG(1) << "Autofill query response from API was successfully parsed: "
            << response;
 
-  AutofillMetrics::LogServerQueryMetric(AutofillMetrics::QUERY_RESPONSE_PARSED);
   LOG_AF(log_manager) << LoggingScope::kParsing
                       << LogMessage::kProcessingServerData;
 

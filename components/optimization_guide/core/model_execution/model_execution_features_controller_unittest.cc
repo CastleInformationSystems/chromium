@@ -10,14 +10,13 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "components/optimization_guide/core/feature_registry/enterprise_policy_registry.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/optimization_guide/core/feature_registry/mqls_feature_registry.h"
 #include "components/optimization_guide/core/feature_registry/settings_ui_registry.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/model_execution_features.h"
-#include "components/optimization_guide/core/model_execution/model_execution_prefs.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
-#include "components/optimization_guide/core/optimization_guide_switches.h"
 #include "components/optimization_guide/proto/model_quality_service.pb.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
@@ -33,7 +32,6 @@
 
 namespace optimization_guide {
 
-using model_execution::prefs::ModelExecutionEnterprisePolicyValue;
 using policy::ScopedManagementServiceOverrideForTesting;
 
 class TestManagementService : public policy::ManagementService {
@@ -53,27 +51,22 @@ class ModelExecutionFeaturesControllerTest : public testing::Test {
 
   void SetUp() override {
     pref_service_ = std::make_unique<TestingPrefServiceSimple>();
-    prefs::RegisterProfilePrefs(pref_service_->registry());
-    model_execution::prefs::RegisterProfilePrefs(pref_service_->registry());
+    RegisterGenAiFeatures(pref_service_->registry());
   }
 
   void CreateController(
       ModelExecutionFeaturesController::DogfoodStatus dogfood_status =
           ModelExecutionFeaturesController::DogfoodStatus::NON_DOGFOOD,
-      bool is_official_build = true,
-      ModelExecutionFeaturesController::HistorySearchVisibilityCallback
-          history_search_visibility_callback =
-              ModelExecutionFeaturesController::HistorySearchNotSupported()) {
+      bool is_official_build = true) {
     controller_ = std::make_unique<ModelExecutionFeaturesController>(
         pref_service_.get(), identity_test_env_.identity_manager(),
-        management_service(), dogfood_status, is_official_build,
-        std::move(history_search_visibility_callback));
+        management_service(), dogfood_status, is_official_build);
   }
 
   void EnableSignIn() {
     auto account_info = identity_test_env()->MakePrimaryAccountAvailable(
         "test_email", signin::ConsentLevel::kSignin);
-    AccountCapabilitiesTestMutator mutator(&account_info.capabilities);
+    AccountCapabilitiesTestMutator mutator(&account_info);
     mutator.set_can_use_model_execution_features(true);
     signin::UpdateAccountInfoForAccount(identity_test_env_.identity_manager(),
                                         account_info);
@@ -83,7 +76,7 @@ class ModelExecutionFeaturesControllerTest : public testing::Test {
   void EnableSignInWithoutCapability() {
     auto account_info = identity_test_env()->MakePrimaryAccountAvailable(
         "test_email", signin::ConsentLevel::kSignin);
-    AccountCapabilitiesTestMutator mutator(&account_info.capabilities);
+    AccountCapabilitiesTestMutator mutator(&account_info);
     mutator.set_can_use_model_execution_features(false);
     signin::UpdateAccountInfoForAccount(identity_test_env_.identity_manager(),
                                         account_info);
@@ -96,12 +89,12 @@ class ModelExecutionFeaturesControllerTest : public testing::Test {
   }
 
   void SetEnterprisePolicy(UserVisibleFeatureKey feature,
-                           ModelExecutionEnterprisePolicyValue value) {
-    const char* key = SettingsUiRegistry::GetInstance()
-                          .GetFeature(feature)
-                          ->enterprise_policy()
-                          .name();
-    ASSERT_TRUE(key);
+                           EnterprisePolicyValue value) {
+    std::string_view key = SettingsUiRegistry::GetInstance()
+                               .GetFeature(feature)
+                               ->enterprise_policy()
+                               .name();
+    ASSERT_FALSE(key.empty());
     return pref_service_->SetInteger(key, static_cast<int>(value));
   }
 
@@ -138,7 +131,7 @@ TEST_F(ModelExecutionFeaturesControllerTest, OneFeatureSettingVisible) {
   scoped_feature_list.InitWithFeatures(
       {features::internal::kComposeSettingsVisibility},
       {features::internal::kWallpaperSearchGraduated,
-       features::internal::kTabOrganizationGraduated});
+       features::internal::kFindsGraduated});
   CreateController();
 
   EnableSignIn();
@@ -149,31 +142,29 @@ TEST_F(ModelExecutionFeaturesControllerTest, OneFeatureSettingVisible) {
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleFieldTrialDisabled,
             controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
+                UserVisibleFeatureKey::kWallpaperSearch));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleFieldTrialDisabled,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kWallpaperSearch));
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
   histogram_tester()->ExpectUniqueSample(
       "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup.Compose", false,
       1);
   histogram_tester()->ExpectUniqueSample(
       "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup."
-      "TabOrganization",
-      false, 1);
-  histogram_tester()->ExpectUniqueSample(
-      "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup."
       "WallpaperSearch",
       false, 1);
+  histogram_tester()->ExpectUniqueSample(
+      "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup.Finds", false,
+      1);
 }
 
 TEST_F(ModelExecutionFeaturesControllerTest,
        DefaultFeatureSettingForUnsignedUser) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeaturesAndParameters(
-      {{features::internal::kComposeSettingsVisibility, {}},
-       {features::internal::kTabOrganizationSettingsVisibility, {}}},
-      {features::internal::kWallpaperSearchGraduated});
+      {{features::internal::kComposeSettingsVisibility, {}}},
+      {features::internal::kWallpaperSearchGraduated,
+       features::internal::kFindsGraduated});
   CreateController();
   EXPECT_EQ(
       ModelExecutionFeaturesController::SettingsVisibilityResult::
@@ -182,7 +173,10 @@ TEST_F(ModelExecutionFeaturesControllerTest,
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleUnsignedUser,
             controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
+                UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
+                kNotVisibleUnsignedUser,
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 
   EnableSignIn();
   EXPECT_EQ(
@@ -190,13 +184,12 @@ TEST_F(ModelExecutionFeaturesControllerTest,
           kVisibleFeatureAlreadyEnabled,
       controller()->GetSettingsVisibility(UserVisibleFeatureKey::kCompose));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kVisibleFeatureAlreadyEnabled,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleFieldTrialDisabled,
             controller()->GetSettingsVisibility(
                 UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
+                kNotVisibleFieldTrialDisabled,
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 }
 
 TEST_F(ModelExecutionFeaturesControllerTest,
@@ -204,19 +197,21 @@ TEST_F(ModelExecutionFeaturesControllerTest,
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeaturesAndParameters(
       {{features::internal::kComposeSettingsVisibility,
-        {{"allow_unsigned_user", "true"}}},
-       {features::internal::kTabOrganizationSettingsVisibility,
         {{"allow_unsigned_user", "true"}}}},
-      {features::internal::kWallpaperSearchGraduated});
+      {features::internal::kWallpaperSearchGraduated,
+       features::internal::kFindsGraduated});
   CreateController();
   EXPECT_EQ(
       ModelExecutionFeaturesController::SettingsVisibilityResult::
           kVisibleFeatureAlreadyEnabled,
       controller()->GetSettingsVisibility(UserVisibleFeatureKey::kCompose));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kVisibleFeatureAlreadyEnabled,
+                kNotVisibleUnsignedUser,
             controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
+                UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
+                kNotVisibleUnsignedUser,
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 
   EnableSignIn();
   EXPECT_EQ(
@@ -224,13 +219,12 @@ TEST_F(ModelExecutionFeaturesControllerTest,
           kVisibleFeatureAlreadyEnabled,
       controller()->GetSettingsVisibility(UserVisibleFeatureKey::kCompose));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kVisibleFeatureAlreadyEnabled,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleFieldTrialDisabled,
             controller()->GetSettingsVisibility(
                 UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
+                kNotVisibleFieldTrialDisabled,
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 }
 
 TEST_F(ModelExecutionFeaturesControllerTest,
@@ -238,19 +232,21 @@ TEST_F(ModelExecutionFeaturesControllerTest,
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeaturesAndParameters(
       {{features::internal::kComposeSettingsVisibility,
-        {{"allow_unsigned_user", "true"}}},
-       {features::internal::kTabOrganizationSettingsVisibility,
         {{"allow_unsigned_user", "true"}}}},
-      {features::internal::kWallpaperSearchGraduated});
+      {features::internal::kWallpaperSearchGraduated,
+       features::internal::kFindsGraduated});
   CreateController();
   EXPECT_EQ(
       ModelExecutionFeaturesController::SettingsVisibilityResult::
           kVisibleFeatureAlreadyEnabled,
       controller()->GetSettingsVisibility(UserVisibleFeatureKey::kCompose));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kVisibleFeatureAlreadyEnabled,
+                kNotVisibleUnsignedUser,
             controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
+                UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
+                kNotVisibleUnsignedUser,
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 
   EnableSignInWithoutCapability();
   EXPECT_EQ(
@@ -258,13 +254,12 @@ TEST_F(ModelExecutionFeaturesControllerTest,
           kVisibleFeatureAlreadyEnabled,
       controller()->GetSettingsVisibility(UserVisibleFeatureKey::kCompose));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kVisibleFeatureAlreadyEnabled,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleModelExecutionCapability,
             controller()->GetSettingsVisibility(
                 UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
+                kNotVisibleModelExecutionCapability,
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 }
 
 TEST_F(ModelExecutionFeaturesControllerTest,
@@ -273,7 +268,7 @@ TEST_F(ModelExecutionFeaturesControllerTest,
   scoped_feature_list.InitWithFeatures(
       {features::internal::kComposeSettingsVisibility},
       {features::internal::kWallpaperSearchGraduated,
-       features::internal::kTabOrganizationGraduated});
+       features::internal::kFindsGraduated});
   CreateController();
   EnableSignInWithoutCapability();
   EXPECT_EQ(
@@ -283,11 +278,10 @@ TEST_F(ModelExecutionFeaturesControllerTest,
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleModelExecutionCapability,
             controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
+                UserVisibleFeatureKey::kWallpaperSearch));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleModelExecutionCapability,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kWallpaperSearch));
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 }
 
 TEST_F(ModelExecutionFeaturesControllerTest,
@@ -296,7 +290,7 @@ TEST_F(ModelExecutionFeaturesControllerTest,
   scoped_feature_list.InitWithFeatures(
       {features::internal::kComposeSettingsVisibility,
        features::internal::kModelExecutionCapabilityDisable},
-      {features::internal::kTabOrganizationGraduated});
+      {features::internal::kFindsGraduated});
   CreateController();
   EnableSignInWithoutCapability();
 
@@ -306,8 +300,7 @@ TEST_F(ModelExecutionFeaturesControllerTest,
       controller()->GetSettingsVisibility(UserVisibleFeatureKey::kCompose));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kNotVisibleFieldTrialDisabled,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
 }
 
 TEST_F(ModelExecutionFeaturesControllerTest, GraduatedFeatureIsVisible) {
@@ -315,12 +308,12 @@ TEST_F(ModelExecutionFeaturesControllerTest, GraduatedFeatureIsVisible) {
   scoped_feature_list.InitWithFeatures(
       /*enabled_features=*/
       {features::internal::kComposeGraduated,
-       features::internal::kTabOrganizationGraduated,
-       features::internal::kWallpaperSearchGraduated},
+       features::internal::kWallpaperSearchGraduated,
+       features::internal::kFindsGraduated},
       /*disabled_features=*/
       {features::internal::kComposeSettingsVisibility,
-       features::internal::kTabOrganizationSettingsVisibility,
-       features::internal::kWallpaperSearchSettingsVisibility});
+       features::internal::kWallpaperSearchSettingsVisibility,
+       features::internal::kFindsSettingsVisibility});
   CreateController();
 
   EnableSignIn();
@@ -332,29 +325,27 @@ TEST_F(ModelExecutionFeaturesControllerTest, GraduatedFeatureIsVisible) {
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kVisibleFeatureAlreadyEnabled,
             controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kTabOrganization));
+                UserVisibleFeatureKey::kWallpaperSearch));
   EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
                 kVisibleFeatureAlreadyEnabled,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kWallpaperSearch));
+            controller()->GetSettingsVisibility(UserVisibleFeatureKey::kFinds));
   // ShouldFeatureBeCurrentlyEnabledForUser
   EXPECT_TRUE(controller()->ShouldFeatureBeCurrentlyEnabledForUser(
       UserVisibleFeatureKey::kCompose));
   EXPECT_TRUE(controller()->ShouldFeatureBeCurrentlyEnabledForUser(
-      UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_TRUE(controller()->ShouldFeatureBeCurrentlyEnabledForUser(
       UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_TRUE(controller()->ShouldFeatureBeCurrentlyEnabledForUser(
+      UserVisibleFeatureKey::kFinds));
   histogram_tester()->ExpectUniqueSample(
       "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup.Compose", false,
       1);
   histogram_tester()->ExpectUniqueSample(
       "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup."
-      "TabOrganization",
-      false, 1);
-  histogram_tester()->ExpectUniqueSample(
-      "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup."
       "WallpaperSearch",
       false, 1);
+  histogram_tester()->ExpectUniqueSample(
+      "OptimizationGuide.ModelExecution.FeatureEnabledAtStartup.Finds", false,
+      1);
 }
 
 TEST_F(ModelExecutionFeaturesControllerTest,
@@ -394,8 +385,7 @@ TEST_F(ModelExecutionFeaturesControllerTest,
 
   auto feature = UserVisibleFeatureKey::kCompose;
   EnableSignIn();
-  SetEnterprisePolicy(
-      feature, ModelExecutionEnterprisePolicyValue::kAllowWithoutLogging);
+  SetEnterprisePolicy(feature, EnterprisePolicyValue::kAllowWithoutLogging);
 
   const MqlsFeatureMetadata* metadata =
       MqlsFeatureRegistry::GetInstance().GetFeature(
@@ -414,8 +404,7 @@ TEST_F(ModelExecutionFeaturesControllerTest,
 
   auto feature = UserVisibleFeatureKey::kCompose;
   EnableSignIn();
-  SetEnterprisePolicy(
-      feature, ModelExecutionEnterprisePolicyValue::kAllowWithoutLogging);
+  SetEnterprisePolicy(feature, EnterprisePolicyValue::kAllowWithoutLogging);
 
   const MqlsFeatureMetadata* metadata =
       MqlsFeatureRegistry::GetInstance().GetFeature(
@@ -435,8 +424,7 @@ TEST_F(ModelExecutionFeaturesControllerTest,
 
   auto feature = UserVisibleFeatureKey::kCompose;
   EnableSignIn();
-  SetEnterprisePolicy(
-      feature, ModelExecutionEnterprisePolicyValue::kAllowWithoutLogging);
+  SetEnterprisePolicy(feature, EnterprisePolicyValue::kAllowWithoutLogging);
 
   const MqlsFeatureMetadata* metadata =
       MqlsFeatureRegistry::GetInstance().GetFeature(
@@ -455,10 +443,9 @@ TEST_F(ModelExecutionFeaturesControllerTest,
 
   auto feature = UserVisibleFeatureKey::kCompose;
   base::CommandLine::ForCurrentProcess()->AppendSwitch(
-      switches::kEnableModelQualityDogfoodLogging);
+      kEnableModelQualityDogfoodLoggingSwitch);
   EnableSignIn();
-  SetEnterprisePolicy(
-      feature, ModelExecutionEnterprisePolicyValue::kAllowWithoutLogging);
+  SetEnterprisePolicy(feature, EnterprisePolicyValue::kAllowWithoutLogging);
 
   const MqlsFeatureMetadata* metadata =
       MqlsFeatureRegistry::GetInstance().GetFeature(
@@ -477,10 +464,9 @@ TEST_F(ModelExecutionFeaturesControllerTest,
 
   auto feature = UserVisibleFeatureKey::kCompose;
   base::CommandLine::ForCurrentProcess()->AppendSwitch(
-      switches::kEnableModelQualityDogfoodLogging);
+      kEnableModelQualityDogfoodLoggingSwitch);
   EnableSignIn();
-  SetEnterprisePolicy(
-      feature, ModelExecutionEnterprisePolicyValue::kAllowWithoutLogging);
+  SetEnterprisePolicy(feature, EnterprisePolicyValue::kAllowWithoutLogging);
 
   const MqlsFeatureMetadata* metadata =
       MqlsFeatureRegistry::GetInstance().GetFeature(
@@ -501,61 +487,15 @@ TEST_F(
 
   auto feature = UserVisibleFeatureKey::kCompose;
   base::CommandLine::ForCurrentProcess()->AppendSwitch(
-      switches::kEnableModelQualityDogfoodLogging);
+      kEnableModelQualityDogfoodLoggingSwitch);
   EnableSignIn();
-  SetEnterprisePolicy(
-      feature, ModelExecutionEnterprisePolicyValue::kAllowWithoutLogging);
+  SetEnterprisePolicy(feature, EnterprisePolicyValue::kAllowWithoutLogging);
 
   const MqlsFeatureMetadata* metadata =
       MqlsFeatureRegistry::GetInstance().GetFeature(
           proto::LogAiDataRequest::FeatureCase::kCompose);
   EXPECT_TRUE(
       controller()->ShouldFeatureBeCurrentlyAllowedForLogging(metadata));
-}
-
-TEST_F(ModelExecutionFeaturesControllerTest, HistorySearchNotVisibleByDefault) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      {features::internal::kHistorySearchSettingsVisibility}, {});
-  CreateController();
-  EnableSignIn();
-  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kNotVisibleHardwareUnsupported,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kHistorySearch));
-}
-
-TEST_F(ModelExecutionFeaturesControllerTest, HistorySearchVisible) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      {features::internal::kHistorySearchSettingsVisibility}, {});
-  CreateController(ModelExecutionFeaturesController::DogfoodStatus::NON_DOGFOOD,
-                   /*is_official_build=*/true, base::BindRepeating([]() {
-                     return ModelExecutionFeaturesController::
-                         SettingsVisibilityResult::kUnknown;
-                   }));
-  EnableSignIn();
-  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kVisibleFieldTrialEnabled,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kHistorySearch));
-}
-
-TEST_F(ModelExecutionFeaturesControllerTest,
-       HistorySearchNotVisibleByCallback) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      {features::internal::kHistorySearchSettingsVisibility}, {});
-  CreateController(ModelExecutionFeaturesController::DogfoodStatus::NON_DOGFOOD,
-                   /*is_official_build=*/true, base::BindRepeating([]() {
-                     return ModelExecutionFeaturesController::
-                         SettingsVisibilityResult::kNotVisibleEnterprisePolicy;
-                   }));
-  EnableSignIn();
-  EXPECT_EQ(ModelExecutionFeaturesController::SettingsVisibilityResult::
-                kNotVisibleEnterprisePolicy,
-            controller()->GetSettingsVisibility(
-                UserVisibleFeatureKey::kHistorySearch));
 }
 
 }  // namespace optimization_guide

@@ -27,9 +27,7 @@
 
 #include <optional>
 
-#include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
-#include "services/metrics/public/cpp/ukm_builders.h"
 #include "third_party/blink/public/common/scheduler/task_attribution_id.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
@@ -57,36 +55,6 @@
 #include "third_party/blink/renderer/platform/wtf/text/string_view.h"
 
 namespace blink {
-
-namespace {
-
-void MaybeRecordHistoryPushStateUkm(LocalDOMWindow* window) {
-  if (!window || !window->GetFrame()) {
-    return;
-  }
-
-  AdTracker* ad_tracker = window->GetFrame()->GetAdTracker();
-  if (!ad_tracker) {
-    return;
-  }
-
-  bool has_sticky_user_activation =
-      window->GetFrame()->HasStickyUserActivation();
-
-  bool from_ad = window->GetFrame()->IsAdFrame() ||
-                 ad_tracker->IsAdScriptInStack(
-                     AdTracker::StackType::kTopOnly,
-                     /*ignore_monkey_patch=*/
-                     AdTracker::MonkeyPatchableApi::kHistoryPushState,
-                     /*out_ad_script_ancestry=*/nullptr);
-
-  ukm::builders::HistoryApi_PushState(window->UkmSourceID())
-      .SetHasStickyUserActivation(has_sticky_user_activation)
-      .SetFromAd(from_ad)
-      .Record(window->UkmRecorder());
-}
-
-}  // namespace
 
 History::History(LocalDOMWindow* window)
     : ExecutionContextClient(window), last_state_object_requested_(nullptr) {}
@@ -202,7 +170,10 @@ ScriptValue History::StateHelper(ScriptState* script_state,
     v8_state = v8::Null(isolate);
   } else {
     ScriptState::EscapableScope target_context_scope(script_state);
-    v8_state = target_context_scope.Escape(current_state->Deserialize(isolate));
+    SerializedScriptValue::DeserializeOptions options;
+    options.histogram_variant = "HistoryState";
+    v8_state = target_context_scope.Escape(
+        current_state->Deserialize(isolate, options));
   }
 
   last_state_object_requested_ = current_state;
@@ -276,8 +247,6 @@ void History::pushState(ScriptState* script_state,
                         const String& title,
                         const String& url,
                         ExceptionState& exception_state) {
-  MaybeRecordHistoryPushStateUkm(DomWindow());
-
   v8::Isolate* isolate = script_state->GetIsolate();
   WebFrameLoadType load_type = WebFrameLoadType::kStandard;
   if (LocalDOMWindow* window = DomWindow()) {
@@ -352,12 +321,6 @@ void History::StateObjectAdded(scoped_refptr<SerializedScriptValue> data,
       full_url, window->GetSecurityOrigin(), window->Url());
 
   if (window->GetSecurityOrigin()->IsGrantedUniversalAccess()) {
-    // Log the case when 'pushState'/'replaceState' is allowed only because
-    // of IsGrantedUniversalAccess ie there is no other condition which should
-    // allow the change (!can_change).
-    base::UmaHistogramBoolean(
-        "Android.WebView.UniversalAccess.OriginUrlMismatchInHistoryUtil",
-        !can_change);
     can_change = true;
   }
 
@@ -374,13 +337,6 @@ void History::StateObjectAdded(scoped_refptr<SerializedScriptValue> data,
   }
 
   if (!window->GetFrame()->navigation_rate_limiter().CanProceed()) {
-    if (RuntimeEnabledFeatures::
-            ThrottledHistoryAPIThrowsSecurityErrorEnabled()) {
-      exception_state.ThrowSecurityError(
-          "Throttling history state changes to "
-          "prevent the browser from hanging.");
-    }
-
     return;
   }
 

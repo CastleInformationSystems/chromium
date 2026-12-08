@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
@@ -33,6 +34,7 @@
 #include "ui/base/interaction/interaction_sequence_test_util.h"
 #include "ui/base/interaction/interactive_test.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace user_education {
 
@@ -49,9 +51,9 @@ const char kTestElementName1[] = "ELEMENT_NAME_1";
 constexpr auto kTestContext1 =
     ui::ElementContext::CreateFakeContextForTesting(1);
 
-const TutorialIdentifier kTestTutorial1{"kTestTutorial1"};
-const TutorialIdentifier kTestTutorial2{"kTestTutorial2"};
-const TutorialIdentifier kTestTutorial3{"kTestTutorial3"};
+constexpr char kTestTutorial1[] = "kTestTutorial1";
+constexpr char kTestTutorial2[] = "kTestTutorial2";
+constexpr char kTestTutorial3[] = "kTestTutorial3";
 
 const char kHistogramName1[] = "histogram 1";
 const char kHistogramName2[] = "histogram 2";
@@ -873,7 +875,8 @@ TEST_F(TutorialTest, BubbleClosingProgrammaticallyOnlyEndsTutorialOnLastStep) {
   ClearEventQueue();
   EXPECT_ASYNC_CALL_IN_SCOPE(
       completed, Run,
-      service.currently_displayed_bubble_for_testing()->Close());
+      service.currently_displayed_bubble_for_testing()->Close(
+          HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(TutorialTest, TimeoutBeforeFirstBubble) {
@@ -1120,7 +1123,8 @@ class ConditionalTutorialTest
     InteractiveTestMixin<TutorialTest>::SetUp();
     EXPECT_CALL(completed_, Run).Times(1);
     first_anchor_.Show();
-    private_test_impl().set_default_context(first_anchor_.context());
+    private_test_impl().SetDefaultContext(first_anchor_.context(),
+                                          gfx::NativeWindow());
   }
 
  protected:

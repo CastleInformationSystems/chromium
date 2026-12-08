@@ -25,7 +25,6 @@ class HostResolverManagerIPv6ReachabilityOverrideTest
   static constexpr const char kTargetHost[] = "host.test";
 
   HostResolverManagerIPv6ReachabilityOverrideTest() {
-    std::map<std::string, std::string> field_trial_params;
     if (GetParam()) {
       feature_list_.InitAndEnableFeature(
           features::kEnableIPv6ReachabilityOverride);
@@ -69,8 +68,8 @@ TEST_P(HostResolverManagerIPv6ReachabilityOverrideTest, Request) {
   std::unique_ptr<HostResolver::ResolveHostRequest> request =
       resolver_->CreateRequest(
           url::SchemeHostPort(url::kHttpScheme, kTargetHost, 80),
-          NetworkAnonymizationKey(), NetLogWithSource(), std::nullopt,
-          resolve_context_.get());
+          NetworkAnonymizationKey(), handles::kInvalidNetworkHandle,
+          NetLogWithSource(), std::nullopt, resolve_context_.get());
 
   int result = ERR_IO_PENDING;
   base::RunLoop run_loop;

@@ -28,8 +28,10 @@
 
 #include <algorithm>
 #include <memory>
+#include <ranges>
 
 #include "base/check_op.h"
+#include "base/functional/function_ref.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/values_equivalent.h"
 #include "base/types/pass_key.h"
@@ -53,11 +55,13 @@
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/style/computed_style_initial_values.h"
 #include "third_party/blink/renderer/core/style/cursor_list.h"
+#include "third_party/blink/renderer/core/style/default_anchor_data.h"
 #include "third_party/blink/renderer/core/style/display_style.h"
 #include "third_party/blink/renderer/core/style/filter_operations.h"
 #include "third_party/blink/renderer/core/style/font_size_style.h"
 #include "third_party/blink/renderer/core/style/gap_data_list.h"
 #include "third_party/blink/renderer/core/style/scroll_marker_group.h"
+#include "third_party/blink/renderer/core/style/style_animated_sources.h"
 #include "third_party/blink/renderer/core/style/style_cached_data.h"
 #include "third_party/blink/renderer/core/style/style_highlight_data.h"
 #include "third_party/blink/renderer/core/style/style_scrollbar_color.h"
@@ -139,7 +143,10 @@ class InternalVisitedCaretColor;
 class InternalVisitedColor;
 class InternalVisitedColumnRuleColor;
 class InternalVisitedFill;
+class InternalVisitedFloodColor;
+class InternalVisitedLightingColor;
 class InternalVisitedOutlineColor;
+class InternalVisitedStopColor;
 class InternalVisitedStroke;
 class InternalVisitedTextDecorationColor;
 class InternalVisitedTextEmphasisColor;
@@ -168,7 +175,7 @@ class TextDecoration;
 // Blink. It acts as a container where the computed value of every CSS property
 // can be retrieved after its created using a builder.
 //
-//   ComputedStyleBuilder builder(*ComputedStyle::GetInitialStyleSingleton());
+//   ComputedStyleBuilder builder(ComputedStyle::GetInitialStyleSingleton());
 //   builder.SetDisplay(EDisplay::kNone); //'display' keyword property
 //   auto style = builder.TakeStyle();
 //   style->Display();
@@ -262,7 +269,10 @@ class ComputedStyle final : public ComputedStyleBase {
   friend class css_longhand::InternalVisitedColor;
   friend class css_longhand::InternalVisitedColumnRuleColor;
   friend class css_longhand::InternalVisitedFill;
+  friend class css_longhand::InternalVisitedFloodColor;
+  friend class css_longhand::InternalVisitedLightingColor;
   friend class css_longhand::InternalVisitedOutlineColor;
+  friend class css_longhand::InternalVisitedStopColor;
   friend class css_longhand::InternalVisitedStroke;
   friend class css_longhand::InternalVisitedTextDecorationColor;
   friend class css_longhand::InternalVisitedTextEmphasisColor;
@@ -281,27 +291,12 @@ class ComputedStyle final : public ComputedStyleBase {
   friend class css_longhand::WebkitTextFillColor;
   friend class css_longhand::WebkitTextStrokeColor;
   friend class css_shorthand::TextDecoration;
-  // Access to *WidthInternal(). This is needed to access the *-width property
-  // before the "treat as zero if style is none" logic is applied. For example,
-  // if `BorderLeftStyle` is 'none', `BorderLeftWidth` will resolve to 0, but
-  // `BorderLeftWidthInternal` will return the actual computed width regardless
-  // of style.
-  friend class css_longhand::BorderBottomWidth;
-  friend class css_longhand::BorderLeftWidth;
-  friend class css_longhand::BorderRightWidth;
-  friend class css_longhand::BorderTopWidth;
-  friend class css_longhand::ColumnRuleWidth;
-  friend class css_longhand::OutlineWidth;
-  friend class ComputedStylePropertyMap;
-  friend class LengthPropertyFunctions;
   // Access to private Appearance() and HasAppearance().
   friend class LayoutTheme;
   friend class StyleAdjuster;
   friend class StyleCascade;
   // Editing has to only reveal unvisited info.
   friend class EditingStyle;
-  // Saves Border/Background information for later comparison.
-  friend class CachedUAStyle;
   // Accesses visited and unvisited colors.
   friend class ColorPropertyFunctions;
   // Accesses inset and sizing property values.
@@ -358,13 +353,10 @@ class ComputedStyle final : public ComputedStyleBase {
   // Singletons to be used for StyleBuilder. The instances are
   // context-independent and must always be used as `const` versions to avoid
   // pollution of the style. Instances are allocated as per-thread singletons.
-  CORE_EXPORT static const ComputedStyle* GetInitialStyleSingleton();
+  CORE_EXPORT static const ComputedStyle& GetInitialStyleSingleton();
 
   static const ComputedStyle* NullifyEnsured(const ComputedStyle* style) {
     if (!style) {
-      return nullptr;
-    }
-    if (style->IsEnsuredOutsideFlatTree()) {
       return nullptr;
     }
     if (style->IsEnsuredInDisplayNone()) {
@@ -420,6 +412,11 @@ class ComputedStyle final : public ComputedStyleBase {
       const ComputedStyle* old_style,
       const ComputedStyle* new_style);
 
+  // Returns true if the style difference needs a StyleRecalcChange for the
+  // descendants which invalidates all elements affected by container queries.
+  static bool DiffAffectsContainerQueries(const ComputedStyle* old_style,
+                                          const ComputedStyle* new_style);
+
   // Returns true if the ComputedStyle change requires a LayoutObject re-attach.
   static bool NeedsReattachLayoutTree(const Element& element,
                                       const ComputedStyle* old_style,
@@ -473,6 +470,8 @@ class ComputedStyle final : public ComputedStyleBase {
     return CustomHighlightNamesInternal().get();
   }
 
+  CORE_EXPORT AnimatedSource GetAnimatedSource(CSSPropertyID property) const;
+
   /**
    * ComputedStyle properties
    *
@@ -500,11 +499,6 @@ class ComputedStyle final : public ComputedStyleBase {
    * class, and be kept to a minimum.
    */
 
-  // anchor-name
-  bool AnchorNameDataEquivalent(const ComputedStyle& o) const {
-    return base::ValuesEquivalent(AnchorName(), o.AnchorName());
-  }
-
   // Regular (non-interleaved) style resolutions happen without an
   // AnchorEvaluator, which means any anchor*() function will use
   // the fallback. Since anchor*() functions resolve computed-value time,
@@ -517,10 +511,12 @@ class ComputedStyle final : public ComputedStyleBase {
   }
 
   bool MayUseImplicitAnchor() const {
-    return PositionAnchor().IsAuto() && HasOutOfFlowPosition() &&
+    return GetDefaultAnchorData().GetType() ==
+               StylePositionAnchor::Type::kAuto &&
+           HasOutOfFlowPosition() &&
            (HasAnchorFunctions() ||
-            AlignSelf().GetPosition() == ItemPosition::kAnchorCenter ||
-            JustifySelf().GetPosition() == ItemPosition::kAnchorCenter);
+            AlignSelf().GetComputedPosition() == ItemPosition::kAnchorCenter ||
+            JustifySelf().GetComputedPosition() == ItemPosition::kAnchorCenter);
   }
 
   // For containing blocks, use |HasNonInitialBackdropFilter()| which includes
@@ -595,16 +591,16 @@ class ComputedStyle final : public ComputedStyleBase {
 
   // Border width properties.
   int BorderTopWidth() const {
-    return BorderWidth(BorderTopStyle(), BorderTopWidthInternal());
+    return BorderWidth(BorderTopStyle(), SpecifiedBorderTopWidth());
   }
   int BorderBottomWidth() const {
-    return BorderWidth(BorderBottomStyle(), BorderBottomWidthInternal());
+    return BorderWidth(BorderBottomStyle(), SpecifiedBorderBottomWidth());
   }
   int BorderLeftWidth() const {
-    return BorderWidth(BorderLeftStyle(), BorderLeftWidthInternal());
+    return BorderWidth(BorderLeftStyle(), SpecifiedBorderLeftWidth());
   }
   int BorderRightWidth() const {
-    return BorderWidth(BorderRightStyle(), BorderRightWidthInternal());
+    return BorderWidth(BorderRightStyle(), SpecifiedBorderRightWidth());
   }
 
   // clip-path
@@ -617,36 +613,6 @@ class ComputedStyle final : public ComputedStyleBase {
     return HasClipPath() ? ClipPathInternal().Get() : nullptr;
   }
 
-  // column-rule-width
-  GapDataList<int> ColumnRuleWidth() const {
-    // The legacy version of 'column-rule-width' behaved such that if
-    // 'column-rule-style' was not visible, we'd treat the width as 0. We will
-    // continue to apply this rule for 'column-rule-width' if a single value is
-    // provided for 'column-rule-width' and 'column-rule-style' for backwards
-    // compat. However, if one of the properties is a list of values, we will
-    // return the true computed value of the width as specified by the author
-    // (per CSSWG resolution [1]).
-    //
-    // [1]: https://github.com/w3c/csswg-drafts/issues/11494
-    const GapDataList<EBorderStyle> rule_style = ColumnRuleStyle();
-    bool is_legacy_column_rule_behavior =
-        rule_style.HasSingleValue() &&
-        ColumnRuleWidthInternal().HasSingleValue() &&
-        !BorderStyleIsVisible(rule_style.GetLegacyValue());
-    if (!RuntimeEnabledFeatures::
-            DecoupleResolvedColumnRuleWidthFromStyleEnabled() &&
-        is_legacy_column_rule_behavior) {
-      return GapDataList<int>(0);
-    }
-
-    return ColumnRuleWidthInternal();
-  }
-
-  // row-rule-width
-  const GapDataList<int>& RowRuleWidth() const {
-    return RowRuleWidthInternal();
-  }
-
   // content
   ContentData* GetContentData() const { return ContentInternal().Get(); }
 
@@ -656,19 +622,19 @@ class ComputedStyle final : public ComputedStyleBase {
   // `StandardLineClamp()` or `WebkitLineClamp()`.
   int LineClamp() const {
     if (!RuntimeEnabledFeatures::CSSLineClampEnabled()) {
-      DCHECK_EQ(Continue(), EContinue::kAuto);
+      DCHECK_EQ(Continue(), EContinue::kNormal);
       if (IsSpecifiedDisplayWebkitBox()) {
         return WebkitLineClamp();
       }
     } else if (IsEffectiveContinueCollapse()) {
-      return MaxLines();
+      return MaxLines().Lines();
     }
     return 0;
   }
   bool IsEffectiveContinueCollapse() const {
     DCHECK(RuntimeEnabledFeatures::CSSLineClampEnabled());
     switch (Continue()) {
-      case EContinue::kAuto:
+      case EContinue::kNormal:
         return false;
       case EContinue::kCollapse:
         return true;
@@ -691,22 +657,12 @@ class ComputedStyle final : public ComputedStyleBase {
         other.OutlineStyle() == EBorderStyle::kNone) {
       return true;
     }
-    return OutlineWidthInternal() == other.OutlineWidthInternal() &&
+    return OutlineWidth() == other.OutlineWidth() &&
            ResolvedColor(OutlineColor()) ==
                other.ResolvedColor(other.OutlineColor()) &&
            OutlineStyle() == other.OutlineStyle() &&
            OutlineOffset() == other.OutlineOffset() &&
            OutlineStyleIsAuto() == other.OutlineStyleIsAuto();
-  }
-
-  // outline-width
-  int OutlineWidth() const {
-    if (!RuntimeEnabledFeatures::
-            DecoupleResolvedColumnRuleWidthFromStyleEnabled() &&
-        OutlineStyle() == EBorderStyle::kNone) {
-      return 0;
-    }
-    return OutlineWidthInternal();
   }
 
   // For history and compatibility reasons, we draw outline:auto (for focus
@@ -786,7 +742,7 @@ class ComputedStyle final : public ComputedStyleBase {
   // the element. `ZIndex()` is still available and returns the value as
   // specified in style (used for e.g. style comparisons and computed style
   // reporting)
-  int EffectiveZIndex() const { return EffectiveZIndexZero() ? 0 : ZIndex(); }
+  int EffectiveZIndex() const { return AllowsZIndex() ? ZIndex() : 0; }
 
   // Mask properties.
   // -webkit-mask-box-image-outset
@@ -817,16 +773,10 @@ class ComputedStyle final : public ComputedStyleBase {
 
   // Inherited properties.
 
-  // line-height
-  CORE_EXPORT Length LineHeight() const;
-
   // List style properties.
 
   // list-style-type
   const AtomicString& ListStyleStringValue() const;
-  bool ListStyleTypeDataEquivalent(const ComputedStyle& other) const {
-    return base::ValuesEquivalent(ListStyleType(), other.ListStyleType());
-  }
 
   // list-style-position
 
@@ -842,7 +792,7 @@ class ComputedStyle final : public ComputedStyleBase {
   LineLogicalSide GetTextEmphasisLineLogicalSide() const;
 
   CORE_EXPORT FontSizeStyle GetFontSizeStyle() const {
-    return FontSizeStyle(GetFont(), LineHeightInternal(), EffectiveZoom());
+    return FontSizeStyle(GetFont(), LineHeight(), EffectiveZoom());
   }
 
   // Font properties.
@@ -850,8 +800,7 @@ class ComputedStyle final : public ComputedStyleBase {
     return GetFont()->GetFontDescription();
   }
   bool HasFontRelativeUnits() const {
-    return HasEmUnits() || HasRootFontRelativeUnits() ||
-           HasGlyphRelativeUnits();
+    return HasEmUnits() || HasRootRelativeUnits() || HasGlyphRelativeUnits();
   }
   bool HasAnyRelativeUnits() const {
     return HasFontRelativeUnits() || HasContainerRelativeValue() ||
@@ -865,18 +814,19 @@ class ComputedStyle final : public ComputedStyleBase {
            (StyleType() == kPseudoIdFirstLetter && !InitialLetter().IsNormal());
   }
 
-  template <typename Functor>
-  bool HasCachedPseudoElementStyle(Functor& func) const {
-    if (!func || !HasCachedPseudoElementStyles()) {
-      return false;
-    }
-
+  bool DependsOnFunc(base::FunctionRef<bool(const ComputedStyle&)> func) const {
     DCHECK_EQ(StyleType(), kPseudoIdNone);
 
-    for (const auto& [key, pseudo_style] : *GetPseudoElementStyleCache()) {
-      if (func(*pseudo_style)) {
-        return true;
+    if (HasCachedPseudoElementStyles()) {
+      for (const auto& [key, pseudo_style] : *GetPseudoElementStyleCache()) {
+        if (func(*pseudo_style)) {
+          return true;
+        }
       }
+    }
+
+    if (HighlightData().StylesDependOnFunc(func)) {
+      return true;
     }
 
     return false;
@@ -884,7 +834,6 @@ class ComputedStyle final : public ComputedStyleBase {
 
   bool HighlightPseudoElementStylesDependOnRelativeUnits() const;
   bool HighlightPseudoElementStylesDependOnContainerUnits() const;
-  bool HighlightPseudoElementStylesDependOnViewportUnits() const;
   bool HighlightPseudoElementStylesHaveVariableReferences() const;
 
   // font-size
@@ -979,10 +928,19 @@ class ComputedStyle final : public ComputedStyleBase {
   }
 
   bool IsCaretColorAuto() const { return CaretColor().IsAutoColor(); }
+  bool IsCaretTextColorAuto() const {
+    return CaretColor().TextColor().IsAutoColor();
+  }
+  // Returns the resolved the second value of caret-color for the color of
+  // the text that under block caret shape or nullopt if the value is 'auto'.
+  CORE_EXPORT std::optional<blink::Color> ResolvedCaretTextColor() const;
 
   // accent-color
   // An empty optional means the accent-color is 'auto'
   std::optional<blink::Color> AccentColorResolved() const;
+  // Returns the color mirrored by AccentColor/AccentColorText, or nullopt when
+  // the keywords should use the system accent color.
+  CORE_EXPORT std::optional<blink::Color> ResolveMirroredAccentColor() const;
 
   // scrollbar-color
   // An empty optional means the scrollbar-color is 'auto'
@@ -999,8 +957,18 @@ class ComputedStyle final : public ComputedStyleBase {
   inline bool IndependentInheritedEqual(const ComputedStyle&) const;
   inline bool NonIndependentInheritedEqual(const ComputedStyle&) const;
   bool InheritedEqualIncludingInheritedVariables(const ComputedStyle&) const;
+  InheritedPropertyHash FirstDifferingInheritedProperty(
+      const ComputedStyle&) const;
 
   bool HasChildDependentFlags() const { return ChildHasExplicitInheritance(); }
+
+  void SetChildHasExplicitInheritance() const {
+    // Child-dependent flags are contextual, and must not mutate the shared
+    // initial-style singleton.
+    DCHECK(this != &GetInitialStyleSingleton());
+    ComputedStyleBase::SetChildHasExplicitInheritance();
+  }
+
   void CopyChildDependentFlagsFrom(const ComputedStyle&) const;
 
   // Counters.
@@ -1043,7 +1011,6 @@ class ComputedStyle final : public ComputedStyleBase {
   bool ColumnRuleIsTransparent() const {
     return GapRuleColorIsTransparent(ColumnRuleColor());
   }
-  bool ColumnRuleEquivalent(const ComputedStyle& other_style) const;
   bool HasColumnRule() const {
     if (!IsGapDecorationsContainer()) [[likely]] {
       return false;
@@ -1073,9 +1040,9 @@ class ComputedStyle final : public ComputedStyleBase {
 
   bool IsGapDecorationsContainer() const {
     // `SpecifiesColumns()` signifies we are in a multicol context. Return false
-    // if we are not in a multicol, grid, or flex context.
-    return SpecifiesColumns() || IsDisplayFlexibleBox(Display()) ||
-           IsDisplayGridBox(Display());
+    // if we are not in a multicol, grid, grid lanes, or flex context.
+    return SpecifiesColumns() || IsDisplayFlex() || IsDisplayWebkitBox() ||
+           IsDisplayGrid() || IsDisplayGridLanes();
   }
 
   // Flex utility functions.
@@ -1105,11 +1072,11 @@ class ComputedStyle final : public ComputedStyleBase {
     }
     return FlexWrap().GetWrapMode() == FlexWrapMode::kNowrap;
   }
-  std::optional<wtf_size_t> ResolvedFlexBalanceMinLineCount() const {
+  std::optional<wtf_size_t> ResolvedFlexLineCount() const {
     if (IsDeprecatedFlexbox() || !FlexWrap().IsBalanced()) {
       return std::nullopt;
     }
-    return FlexWrap().MinLineCount();
+    return FlexLineCount();
   }
 
   float ResolvedFlexGrow(const ComputedStyle& box_style) const {
@@ -1207,6 +1174,17 @@ class ComputedStyle final : public ComputedStyleBase {
     return GridLanesPack() == EGridLanesPack::kDense;
   }
 
+  // Returns whether the given `track_direction` is an axis with grid tracks.
+  // For grid, both axes always have grid tracks. For grid-lanes, only the grid
+  // axis has grid tracks (the stacking axis does not).
+  bool HasGridTrackAxis(GridTrackSizingDirection track_direction) const {
+    if (IsDisplayGrid()) {
+      return true;
+    }
+    DCHECK(IsDisplayGridLanes());
+    return GridLanesTrackSizingDirection() == track_direction;
+  }
+
   // Grid axis utility functions, usable in Grid and Grid Lanes.
   const GridTrackList& AutoTracks(
       GridTrackSizingDirection track_direction) const {
@@ -1248,50 +1226,20 @@ class ComputedStyle final : public ComputedStyleBase {
   }
 
   // Will-change utility functions.
-  bool HasWillChangeCompositingHint() const;
-  bool HasWillChangeOpacityHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kOpacity) ||
-           WillChangeProperties().Contains(CSSPropertyID::kAliasWebkitOpacity);
+  bool HasWillChangeProperty(CSSPropertyID id) const {
+    DCHECK(!IsPropertyAlias(id));
+    DCHECK_NE(id, CSSPropertyID::kInvalid);
+    DCHECK(!CSSProperty::Get(id).IsShorthand());
+    return WillChange() && WillChange()->resolved_longhand_ids.Has(id);
   }
-  // Do we have a will-change hint for transform, perspective, or
-  // transform-style?
-  // TODO(dbaron): It's not clear that perspective and transform-style belong
-  // here any more than they belong for scale, rotate, translate, or offset-*.
-  bool HasWillChangeTransformHint() const;
-  bool HasWillChangeScaleHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kScale);
+  bool HasWillChangeScrollPosition() const {
+    return WillChange() && WillChange()->has_scroll_position_value;
   }
-  bool HasWillChangeRotateHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kRotate);
+  bool HasWillChangeTransformProperty() const {
+    return WillChange() && WillChange()->has_transform_property;
   }
-  bool HasWillChangeTranslateHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kTranslate);
-  }
-  bool HasWillChangeOffsetHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kOffsetPath) ||
-           WillChangeProperties().Contains(CSSPropertyID::kOffsetPosition);
-  }
-  // The union of the above five functions (but faster).
-  bool HasWillChangeHintForAnyTransformProperty() const;
-
-  bool HasWillChangeFilterHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kFilter) ||
-           WillChangeProperties().Contains(CSSPropertyID::kAliasWebkitFilter);
-  }
-  bool HasWillChangeBackdropFilterHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kBackdropFilter);
-  }
-  bool HasWillChangeClipPathHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kClipPath);
-  }
-  bool HasWillChangeMixBlendModeHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kMixBlendMode);
-  }
-  bool HasWillChangeMaskHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kMask);
-  }
-  bool HasWillChangeMaskImageHint() const {
-    return WillChangeProperties().Contains(CSSPropertyID::kMaskImage);
+  bool HasWillChangeAnyTransformProperty() const {
+    return WillChange() && WillChange()->has_any_transform_property;
   }
 
   // Hyphen utility functions.
@@ -1314,11 +1262,10 @@ class ComputedStyle final : public ComputedStyleBase {
   // text-transform utility functions.
   [[nodiscard]] CORE_EXPORT String
   ApplyTextTransform(const String&,
-                     UChar previous_character = ' ',
+                     UChar32 previous_character = ' ',
                      TextOffsetMap* offset_map = nullptr) const;
 
   // Line-height utility functions.
-  const Length& SpecifiedLineHeight() const { return LineHeightInternal(); }
   static float ComputedLineHeight(const Length& line_height, const Font&);
   float ComputedLineHeight() const;
   CORE_EXPORT LayoutUnit ComputedLineHeightAsFixed() const;
@@ -1350,6 +1297,32 @@ class ComputedStyle final : public ComputedStyleBase {
   const StyleIntrinsicLength& ContainIntrinsicBlockSize() const {
     return IsHorizontalWritingMode() ? ContainIntrinsicHeight()
                                      : ContainIntrinsicWidth();
+  }
+
+  StyleIntrinsicLength EffectiveContainIntrinsicWidth() const {
+    StyleIntrinsicLength length = ContainIntrinsicWidth();
+    if (HasSizeContainmentForViewTransitionScope() &&
+        RuntimeEnabledFeatures::ScopedViewTransitionSizeContainmentEnabled()) {
+      length.SetHasAuto();
+    }
+    return length;
+  }
+  StyleIntrinsicLength EffectiveContainIntrinsicHeight() const {
+    StyleIntrinsicLength length = ContainIntrinsicHeight();
+    if (HasSizeContainmentForViewTransitionScope() &&
+        RuntimeEnabledFeatures::ScopedViewTransitionSizeContainmentEnabled()) {
+      length.SetHasAuto();
+    }
+    return length;
+  }
+
+  StyleIntrinsicLength EffectiveContainIntrinsicInlineSize() const {
+    return IsHorizontalWritingMode() ? EffectiveContainIntrinsicWidth()
+                                     : EffectiveContainIntrinsicHeight();
+  }
+  StyleIntrinsicLength EffectiveContainIntrinsicBlockSize() const {
+    return IsHorizontalWritingMode() ? EffectiveContainIntrinsicHeight()
+                                     : EffectiveContainIntrinsicWidth();
   }
   bool IsResponsivelySized() const {
     return FrameSizing() != EFrameSizing::kAuto;
@@ -1447,6 +1420,9 @@ class ComputedStyle final : public ComputedStyleBase {
     return HasBorder() || BorderImage().HasImage() || HasBorderShape();
   }
   bool HasBorderRadius() const {
+    if (HasBorderShape()) {
+      return false;
+    }
     if (!BorderTopLeftRadius().Width().IsZero()) {
       return true;
     }
@@ -1468,7 +1444,9 @@ class ComputedStyle final : public ComputedStyleBase {
             EBorderStyle style, EBorderStyle other_style, int width,
             int other_width) -> bool {
       if (style == EBorderStyle::kNone && other_style == EBorderStyle::kNone) {
-        return true;
+        if (!HasBorderShape() && !o.HasBorderShape()) {
+          return true;
+        }
       }
       if (style == EBorderStyle::kHidden &&
           other_style == EBorderStyle::kHidden) {
@@ -1480,21 +1458,22 @@ class ComputedStyle final : public ComputedStyleBase {
 
     return BorderSideVisuallyEqual(BorderTopColor(), o.BorderTopColor(),
                                    BorderTopStyle(), o.BorderTopStyle(),
-                                   BorderTopWidthInternal(),
-                                   o.BorderTopWidthInternal()) &&
+                                   SpecifiedBorderTopWidth(),
+                                   o.SpecifiedBorderTopWidth()) &&
            BorderSideVisuallyEqual(BorderRightColor(), o.BorderRightColor(),
                                    BorderRightStyle(), o.BorderRightStyle(),
-                                   BorderRightWidthInternal(),
-                                   o.BorderRightWidthInternal()) &&
+                                   SpecifiedBorderRightWidth(),
+                                   o.SpecifiedBorderRightWidth()) &&
            BorderSideVisuallyEqual(BorderBottomColor(), o.BorderBottomColor(),
                                    BorderBottomStyle(), o.BorderBottomStyle(),
-                                   BorderBottomWidthInternal(),
-                                   o.BorderBottomWidthInternal()) &&
+                                   SpecifiedBorderBottomWidth(),
+                                   o.SpecifiedBorderBottomWidth()) &&
            BorderSideVisuallyEqual(BorderLeftColor(), o.BorderLeftColor(),
                                    BorderLeftStyle(), o.BorderLeftStyle(),
-                                   BorderLeftWidthInternal(),
-                                   o.BorderLeftWidthInternal()) &&
-           BorderImage() == o.BorderImage();
+                                   SpecifiedBorderLeftWidth(),
+                                   o.SpecifiedBorderLeftWidth()) &&
+           BorderImage() == o.BorderImage() &&
+           base::ValuesEquivalent(BorderShape(), o.BorderShape());
   }
 
   bool BorderVisualOverflowEqual(const ComputedStyle& o) const {
@@ -1505,7 +1484,6 @@ class ComputedStyle final : public ComputedStyleBase {
 
   // Float utility functions.
   bool IsFloating() const { return Floating() != EFloat::kNone; }
-  EFloat UnresolvedFloating() const { return Floating(); }
 
   EFloat Floating(const ComputedStyle& cb_style) const {
     return Floating(cb_style.Direction());
@@ -1566,10 +1544,6 @@ class ComputedStyle final : public ComputedStyleBase {
   bool HasOutOfFlowPosition() const {
     return HasOutOfFlowPosition(GetPosition());
   }
-  bool HasInFlowPosition() const {
-    return GetPosition() == EPosition::kRelative ||
-           GetPosition() == EPosition::kSticky;
-  }
   bool HasStickyConstrainedPosition() const {
     return GetPosition() == EPosition::kSticky &&
            (!Top().IsAuto() || !Left().IsAuto() || !Right().IsAuto() ||
@@ -1588,9 +1562,19 @@ class ComputedStyle final : public ComputedStyleBase {
     return GetPosition(Display(), PositionInternal());
   }
 
+  DefaultAnchorData GetDefaultAnchorData() const {
+    return DefaultAnchorData(PositionAnchor(), GetPositionArea());
+  }
+
+  bool ReferencesDefaultAnchor() const {
+    return !GetPositionArea().IsNone() ||
+           AlignSelf().GetComputedPosition() == ItemPosition::kAnchorCenter ||
+           JustifySelf().GetComputedPosition() == ItemPosition::kAnchorCenter ||
+           HasDefaultAnchorFunctions();
+  }
+
   // Clear utility functions.
   bool HasClear() const { return Clear() != EClear::kNone; }
-  EClear UnresolvedClear() const { return Clear(); }
 
   EClear Clear(const ComputedStyle& cb_style) const {
     return Clear(cb_style.Direction());
@@ -1661,10 +1645,14 @@ class ComputedStyle final : public ComputedStyleBase {
   // the LayoutObject is ineligible for the given containment type. See
   // |LayoutObject::IsEligibleForSizeContainment| and similar functions.
 
-  static unsigned EffectiveContainment(unsigned contain,
-                                       unsigned container_type,
-                                       EContentVisibility content_visibility,
-                                       bool skips_contents) {
+  static unsigned EffectiveContainment(
+      unsigned contain,
+      unsigned container_type,
+      EContentVisibility content_visibility,
+      bool skips_contents,
+      bool has_size_containment_for_vt_scope,
+      EOverscrollContainerType overscroll_container_type,
+      bool has_layout_containment_for_vt_scope) {
     unsigned effective = contain;
 
     if (container_type & kContainerTypeInlineSize) {
@@ -1683,8 +1671,23 @@ class ComputedStyle final : public ComputedStyleBase {
       effective |= kContainsLayout;
       effective |= kContainsPaint;
     }
-    if (skips_contents) {
+    if (skips_contents || (has_size_containment_for_vt_scope &&
+                           RuntimeEnabledFeatures::
+                               ScopedViewTransitionSizeContainmentEnabled())) {
       effective |= kContainsSize;
+    }
+    if (overscroll_container_type != EOverscrollContainerType::kNone) {
+      // TODO(crbug.com/467112943): Layout containment is currently forced to
+      // ensure that the container of the overscroll areas actually contains
+      // the overscroll areas. However, requiring layout containment is
+      // overly restrictive to the child content that can be used within
+      // the scroller. We should remove this requirement while ensuring they are
+      // layout children of the container element.
+      effective |= kContainsLayout;
+    }
+
+    if (has_layout_containment_for_vt_scope) {
+      effective |= kContainsLayout;
     }
 
     return effective;
@@ -1692,7 +1695,12 @@ class ComputedStyle final : public ComputedStyleBase {
 
   unsigned EffectiveContainment() const {
     return ComputedStyle::EffectiveContainment(
-        Contain(), ContainerType(), ContentVisibility(), SkipsContents());
+        Contain(), ContainerType(), ContentVisibility(), SkipsContents(),
+        HasSizeContainmentForViewTransitionScope() &&
+            RuntimeEnabledFeatures::
+                ScopedViewTransitionSizeContainmentEnabled(),
+        EffectiveOverscrollContainerType(),
+        HasLayoutContainmentForViewTransitionScope());
   }
 
   bool ContainsStyle() const { return EffectiveContainment() & kContainsStyle; }
@@ -1761,41 +1769,35 @@ class ComputedStyle final : public ComputedStyleBase {
   static bool IsInterleavingRoot(const ComputedStyle*);
 
   // Display utility functions.
-  bool IsDisplayReplacedType() const {
-    return IsDisplayReplacedType(Display());
+  bool IsAtomicInlineDisplayType() const {
+    return IsAtomicInlineDisplayType(Display());
   }
   bool IsDisplayInlineType() const { return IsDisplayInlineType(Display()); }
+  bool IsNonAtomicInlineDisplayType() const {
+    return IsNonAtomicInlineDisplayType(Display());
+  }
   bool IsDisplayBlockContainer() const {
     return IsDisplayBlockContainer(Display());
   }
   bool IsDisplayListItem() const { return IsDisplayListItem(Display()); }
-  static bool IsDisplayListItem(EDisplay display) {
-    return display == EDisplay::kListItem ||
-           display == EDisplay::kInlineListItem ||
-           display == EDisplay::kFlowRootListItem ||
-           display == EDisplay::kInlineFlowRootListItem;
-  }
-  bool IsDisplayTableBox() const { return IsDisplayTableBox(Display()); }
-  bool IsDisplayFlexibleBox() const { return IsDisplayFlexibleBox(Display()); }
-  bool IsDisplayGridBox() const { return IsDisplayGridBox(Display()); }
-  bool IsDisplayGridLanesBox() const {
-    return IsDisplayGridLanesBox(Display());
-  }
-  bool IsDisplayFlexibleOrGridBox() const {
-    return IsDisplayFlexibleBox(Display()) || IsDisplayGridBox(Display());
-  }
-  bool IsDisplayLayoutCustomBox() const {
-    return IsDisplayLayoutCustomBox(Display());
+  bool IsDisplayTable() const { return IsDisplayTable(Display()); }
+  bool IsDisplayFlex() const { return IsDisplayFlex(Display()); }
+  bool IsDisplayWebkitBox() const { return IsDisplayWebkitBox(Display()); }
+  bool IsDisplayGrid() const { return IsDisplayGrid(Display()); }
+  bool IsDisplayGridLanes() const { return IsDisplayGridLanes(Display()); }
+  bool IsDisplayLayoutCustom() const {
+    return IsDisplayLayoutCustom(Display());
   }
 
   bool IsDisplayTableType() const { return IsDisplayTableType(Display()); }
 
-  bool IsDisplayMathType() const { return IsDisplayMathBox(Display()); }
+  bool IsDisplayMath() const { return IsDisplayMath(Display()); }
 
   bool BlockifiesChildren() const {
-    return IsDisplayFlexibleOrGridBox() || IsDisplayGridLanesBox() ||
-           IsDisplayMathType() || IsDisplayLayoutCustomBox() ||
-           (Display() == EDisplay::kContents && IsInBlockifyingDisplay());
+    return IsDisplayFlex() || IsDisplayGrid() || IsDisplayGridLanes() ||
+           IsDisplayMath() || IsDisplayLayoutCustom() ||
+           (Display() == EDisplay::kContents && IsInBlockifyingDisplay()) ||
+           ForcesBlockifiesChildren();
   }
 
   bool InlinifiesChildren() const {
@@ -1813,10 +1815,10 @@ class ComputedStyle final : public ComputedStyleBase {
             display == EDisplay::kInlineListItem);
   }
 
-  // Return true if an element with this computed style requires LayoutNG
-  // (i.e. has no legacy layout implementation).
-  bool DisplayTypeRequiresLayoutNG() const {
-    return IsDisplayMathType() || IsDisplayLayoutCustomBox();
+  bool AllowsZIndexOnChildren() const {
+    return IsDisplayFlex() || IsDisplayWebkitBox() || IsDisplayGrid() ||
+           IsDisplayGridLanes() ||
+           (Display() == EDisplay::kContents && IsInZIndexAllowingDisplay());
   }
 
   // Isolation utility functions.
@@ -1841,7 +1843,6 @@ class ComputedStyle final : public ComputedStyleBase {
   bool HasResize() const {
     return StyleType() == kPseudoIdNone && Resize() != EResize::kNone;
   }
-  EResize UnresolvedResize() const { return Resize(); }
 
   EResize UsedResize() const {
     EResize value = Resize();
@@ -1912,8 +1913,9 @@ class ComputedStyle final : public ComputedStyleBase {
   CORE_EXPORT TextDecorationLine TextDecorationsInEffect() const;
   CORE_EXPORT const AppliedTextDecorationVector& AppliedTextDecorations() const;
   CORE_EXPORT AppliedTextDecorationVector* AppliedTextDecorationData() const {
-    return IsDecoratingBox() ? EnsureAppliedTextDecorationsCache()
-                             : BaseTextDecorationData();
+    return IsDecoratingBoxIncludingPrecomputedHover()
+               ? EnsureAppliedTextDecorationsCache()
+               : BaseTextDecorationData();
   }
 
   // Returns true if this a "decorating box".
@@ -1928,9 +1930,20 @@ class ComputedStyle final : public ComputedStyleBase {
     return true;
   }
 
+  // Returns true if this box or its precomputed :hover style (see
+  // kPseudoIdPrecomputedHover) adds a text decoration.
+  bool IsDecoratingBoxIncludingPrecomputedHover() const {
+    if (IsDecoratingBox()) {
+      return true;
+    }
+    const ComputedStyle* hover_style =
+        GetCachedPseudoElementStyle(kPseudoIdPrecomputedHover);
+    return hover_style && hover_style->IsDecoratingBox();
+  }
+
   // Returns true if there are any text decorations.
   bool HasAppliedTextDecorations() const {
-    if (IsDecoratingBox()) {
+    if (IsDecoratingBoxIncludingPrecomputedHover()) {
       return true;
     }
     if (BaseTextDecorationData()) {
@@ -1943,7 +1956,14 @@ class ComputedStyle final : public ComputedStyleBase {
   // Returns (by value) the last text decoration, if any.
   std::optional<AppliedTextDecoration> LastAppliedTextDecoration() const {
     if (HasAppliedTextDecorations()) {
-      return AppliedTextDecorations().back();
+      for (const AppliedTextDecoration& decoration :
+           std::views::reverse(AppliedTextDecorations())) {
+        // Skip decorations that only apply on hover (see
+        // IsDecoratingBoxIncludingPrecomputedHover()).
+        if (decoration.Lines() != TextDecorationLine::kNone) {
+          return decoration;
+        }
+      }
     }
     return std::nullopt;
   }
@@ -1968,17 +1988,10 @@ class ComputedStyle final : public ComputedStyleBase {
 
   // Returns true if 'overflow' is 'visible' or 'clip' along both axes.
   bool IsOverflowVisibleOrClip() const {
-    // With this feature enabled, a scrollable overflow vale on one axis does
-    // not force the other axis to a scrollable overflow value - so both axes
-    // need to be checked.
-    if (RuntimeEnabledFeatures::SingleAxisScrollContainersEnabled()) {
-      return IsOverflowValueScrollableX() && IsOverflowValueScrollableY();
-    }
-    bool overflow_x =
-        OverflowX() == EOverflow::kVisible || OverflowX() == EOverflow::kClip;
-    DCHECK(!overflow_x || OverflowY() == EOverflow::kVisible ||
-           OverflowY() == EOverflow::kClip);
-    return overflow_x;
+    return (OverflowX() == EOverflow::kVisible ||
+            OverflowX() == EOverflow::kClip) &&
+           (OverflowY() == EOverflow::kVisible ||
+            OverflowY() == EOverflow::kClip);
   }
 
   // An overflow value of visible or clip is not a scroll container, all other
@@ -2017,26 +2030,6 @@ class ComputedStyle final : public ComputedStyleBase {
   // vertical direction.
   bool IsOverflowValueScrollableY() const {
     return IsOverflowValueScrollable(OverflowY());
-  }
-
-  // Returns true if object-fit, object-position and object-view-box would avoid
-  // replaced contents overflow.
-  bool ObjectPropertiesPreventReplacedOverflow() const {
-    if (GetObjectFit() == EObjectFit::kNone ||
-        GetObjectFit() == EObjectFit::kCover) {
-      return false;
-    }
-
-    if (ObjectPosition() !=
-        LengthPoint(Length::Percent(50.0), Length::Percent(50.0))) {
-      return false;
-    }
-
-    if (ObjectViewBox()) {
-      return false;
-    }
-
-    return true;
   }
 
   static bool HasAutoScroll(EOverflow overflow) {
@@ -2094,8 +2087,7 @@ class ComputedStyle final : public ComputedStyleBase {
            HasCurrentFilterAnimation() || HasCurrentBackdropFilterAnimation() ||
            (RuntimeEnabledFeatures::CompositeClipPathAnimationEnabled() &&
             HasCurrentClipPathAnimation()) ||
-           (RuntimeEnabledFeatures::CompositeBGColorAnimationEnabled() &&
-            HasCurrentBackgroundColorAnimation());
+           HasCurrentBackgroundColorAnimation();
   }
   bool ShouldCompositeForCurrentAnimations() const {
     return HasCurrentOpacityAnimation() ||
@@ -2109,12 +2101,6 @@ class ComputedStyle final : public ComputedStyleBase {
            IsRunningScaleAnimationOnCompositor() ||
            IsRunningRotateAnimationOnCompositor() ||
            IsRunningTranslateAnimationOnCompositor();
-  }
-  bool RequiresPropertyNodeForAnimation() const {
-    return IsRunningOpacityAnimationOnCompositor() ||
-           IsRunningTransformRelatedAnimationOnCompositor() ||
-           IsRunningFilterAnimationOnCompositor() ||
-           IsRunningBackdropFilterAnimationOnCompositor();
   }
 
   // Opacity utility functions.
@@ -2135,8 +2121,7 @@ class ComputedStyle final : public ComputedStyleBase {
     if (BorderCollapse() == EBorderCollapse::kCollapse) {
       return LogicalSize();
     }
-    return LogicalSize(LayoutUnit(HorizontalBorderSpacing()),
-                       LayoutUnit(VerticalBorderSpacing()));
+    return LogicalSize(HorizontalBorderSpacing(), VerticalBorderSpacing());
   }
 
   // Returns true if the computed style contains a 3D transform operation. This
@@ -2219,20 +2204,21 @@ class ComputedStyle final : public ComputedStyleBase {
   // Returns |true| if filter should be considered to have non-initial value
   // for the purposes of containing blocks.
   bool HasNonInitialFilter() const {
-    return HasFilter() || HasWillChangeFilterHint();
+    return HasFilter() || HasWillChangeProperty(CSSPropertyID::kFilter);
   }
 
   // Returns |true| if backdrop-filter should be considered to have non-initial
   // value for the purposes of containing blocks.
   bool HasNonInitialBackdropFilter() const {
-    return HasBackdropFilter() || HasWillChangeBackdropFilterHint();
+    return HasBackdropFilter() ||
+           HasWillChangeProperty(CSSPropertyID::kBackdropFilter);
   }
 
   // Returns |true| if opacity should be considered to have non-initial value
   // for the purpose of creating stacking contexts.
   bool HasNonInitialOpacity() const {
-    return HasOpacity() || HasWillChangeOpacityHint() ||
-           HasCurrentOpacityAnimation();
+    return HasOpacity() || HasCurrentOpacityAnimation() ||
+           HasWillChangeProperty(CSSPropertyID::kOpacity);
   }
 
   // Returns whether this style contains any grouping property as defined by
@@ -2302,10 +2288,10 @@ class ComputedStyle final : public ComputedStyleBase {
   // position descendants.
   bool HasTransformRelatedProperty() const {
     return HasTransform() || Preserves3D() || HasPerspective() ||
-           HasWillChangeHintForAnyTransformProperty();
+           HasWillChangeAnyTransformProperty();
   }
   bool HasTransformRelatedPropertyForSVG() const {
-    return HasTransform() || HasWillChangeHintForAnyTransformProperty();
+    return HasTransform() || HasWillChangeAnyTransformProperty();
   }
 
   // Return true if this style has properties ('filter', 'clip-path' and 'mask')
@@ -2326,11 +2312,6 @@ class ComputedStyle final : public ComputedStyleBase {
   bool HasVisualOverflowingEffect() const {
     return BoxShadow() || HasBorderImageOutsets() || HasOutline() ||
            HasMaskBoxImageOutsets() || HasGapRule() || HasBorderShape();
-  }
-
-  bool IsStackedWithoutContainment() const {
-    return IsStackingContextWithoutContainment() ||
-           GetPosition() != EPosition::kStatic;
   }
 
   // Pseudo-element styles.
@@ -2385,12 +2366,6 @@ class ComputedStyle final : public ComputedStyleBase {
   }
   bool NeedsTrailingSpace() const {
     return ShouldBreakOnlyAfterWhiteSpace() && ShouldWrapLine();
-  }
-
-  bool ShouldBreakWords() const {
-    return (WordBreak() == EWordBreak::kBreakWord ||
-            OverflowWrap() != EOverflowWrap::kNormal) &&
-           ShouldWrapLine();
   }
 
   // Text direction utility functions.
@@ -2489,9 +2464,13 @@ class ComputedStyle final : public ComputedStyleBase {
       const Longhand& color_property,
       bool* is_current_color = nullptr) const;
 
+  CORE_EXPORT blink::Color VisitedDependentColor(
+      const blink::Color& unvisited_color,
+      const Longhand& color_property,
+      bool* is_current_color = nullptr) const;
+
   // Used to resolve gap decoration colors for painting.
   CORE_EXPORT blink::Color VisitedDependentGapColor(const StyleColor& gap_color,
-                                                    const ComputedStyle& style,
                                                     bool is_column_rule) const;
 
   // Used to resolve 'context-fill' and 'context-stroke' paints
@@ -2545,8 +2524,18 @@ class ComputedStyle final : public ComputedStyleBase {
       return false;
     }
     if (pseudo == kPseudoIdMarker) {
-      return IsDisplayListItem();
+      // A list item's ::marker generates a box if it has non-normal
+      // 'content' (which requires ::marker rules to have matched), or a
+      // 'list-style-type' or marker image; see
+      // PseudoElementLayoutObjectIsNeeded(). Every <li> in a
+      // 'list-style: none' list has none of these, and creating the
+      // PseudoElement just to resolve its style and throw it away is a
+      // measurable cost on list-heavy pages.
+      return IsDisplayListItem() && (HasPseudoElementStyle(kPseudoIdMarker) ||
+                                     ListStyleType() || GeneratesMarkerImage());
     }
+    // ::backdrop is generated for top layer elements (where Overlay is not
+    // none).
     if (pseudo == kPseudoIdBackdrop && Overlay() == EOverlay::kNone) {
       return false;
     }
@@ -2562,9 +2551,6 @@ class ComputedStyle final : public ComputedStyleBase {
         pseudo == kPseudoIdScrollButtonBlockEnd) {
       return HasPseudoElementStyle(kPseudoIdScrollButton);
     }
-    if (pseudo == kPseudoIdOverscrollAreaParent) {
-      return IsInternalOverscrollAreaAuto();
-    }
     if (!HasPseudoElementStyle(pseudo)) {
       return false;
     }
@@ -2575,8 +2561,8 @@ class ComputedStyle final : public ComputedStyleBase {
     // ::after, but the rest of the pseudo-elements should only be used for
     // elements with an actual layout object.
     return pseudo == kPseudoIdCheckMark || pseudo == kPseudoIdBefore ||
-           pseudo == kPseudoIdAfter || pseudo == kPseudoIdPickerIcon ||
-           pseudo == kPseudoIdInterestHint;
+           pseudo == kPseudoIdAfter || pseudo == kPseudoIdExpandIcon ||
+           pseudo == kPseudoIdPickerIcon || pseudo == kPseudoIdInterestButton;
   }
 
   bool HasScrollMarkerGroupBefore() const {
@@ -2594,6 +2580,15 @@ class ComputedStyle final : public ComputedStyleBase {
       return std::nullopt;
     }
     return GetScrollMarkerGroup()->Mode();
+  }
+
+  // Empty value means scroll-marker-group: none.
+  std::optional<ScrollMarkerGroup::ScrollMarkerPosition>
+  ScrollMarkerGroupPosition() const {
+    if (!GetScrollMarkerGroup()) {
+      return std::nullopt;
+    }
+    return GetScrollMarkerGroup()->Position();
   }
 
   bool ScrollMarkerGroupNone() const { return !GetScrollMarkerGroup(); }
@@ -2678,11 +2673,21 @@ class ComputedStyle final : public ComputedStyleBase {
 
   bool HasBaseEffectiveAppearance() const;
 
-  bool IsInternalOverscrollAreaAuto() const {
-    return InternalOverscrollArea() == EInternalOverscrollArea::kAuto;
+  EOverscrollContainerType EffectiveOverscrollContainerType() const {
+    if (InternalOverscrollContainer() == EInternalOverscrollContainer::kNone) {
+      return EOverscrollContainerType::kNone;
+    }
+    return OverscrollContainerType();
   }
-  bool IsInternalOverscrollPositionAuto() const {
-    return InternalOverscrollPosition() == EInternalOverscrollPosition::kAuto;
+
+  bool IsContentMovingOverscrollContainer() const {
+    EOverscrollContainerType type = EffectiveOverscrollContainerType();
+    return type == EOverscrollContainerType::kAuto ||
+           type == EOverscrollContainerType::kPush;
+  }
+
+  bool IsUnboundedElementActive() const {
+    return InternalUnbounded() == EInternalUnbounded::kActive;
   }
 
  private:
@@ -2715,33 +2720,45 @@ class ComputedStyle final : public ComputedStyleBase {
            display == EDisplay::kTableCaption;
   }
 
-  static bool IsDisplayTableBox(EDisplay display) {
+  static bool IsDisplayListItem(EDisplay display) {
+    return display == EDisplay::kListItem ||
+           display == EDisplay::kInlineListItem ||
+           display == EDisplay::kFlowRootListItem ||
+           display == EDisplay::kInlineFlowRootListItem;
+  }
+
+  static bool IsDisplayTable(EDisplay display) {
     return display == EDisplay::kTable || display == EDisplay::kInlineTable;
   }
 
-  static bool IsDisplayFlexibleBox(EDisplay display) {
+  static bool IsDisplayFlex(EDisplay display) {
     return display == EDisplay::kFlex || display == EDisplay::kInlineFlex;
   }
 
-  static bool IsDisplayGridBox(EDisplay display) {
+  static bool IsDisplayWebkitBox(EDisplay display) {
+    return display == EDisplay::kWebkitBox ||
+           display == EDisplay::kWebkitInlineBox;
+  }
+
+  static bool IsDisplayGrid(EDisplay display) {
     return display == EDisplay::kGrid || display == EDisplay::kInlineGrid;
   }
 
-  static bool IsDisplayGridLanesBox(EDisplay display) {
+  static bool IsDisplayGridLanes(EDisplay display) {
     return display == EDisplay::kGridLanes ||
            display == EDisplay::kInlineGridLanes;
   }
 
-  static bool IsDisplayMathBox(EDisplay display) {
+  static bool IsDisplayMath(EDisplay display) {
     return display == EDisplay::kMath || display == EDisplay::kBlockMath;
   }
 
-  static bool IsDisplayLayoutCustomBox(EDisplay display) {
+  static bool IsDisplayLayoutCustom(EDisplay display) {
     return display == EDisplay::kLayoutCustom ||
            display == EDisplay::kInlineLayoutCustom;
   }
 
-  static bool IsDisplayReplacedType(EDisplay display) {
+  static bool IsAtomicInlineDisplayType(EDisplay display) {
     return display == EDisplay::kInlineBlock ||
            display == EDisplay::kInlineFlex ||
            display == EDisplay::kInlineFlowRootListItem ||
@@ -2752,10 +2769,14 @@ class ComputedStyle final : public ComputedStyleBase {
            display == EDisplay::kWebkitInlineBox;
   }
 
-  static bool IsDisplayInlineType(EDisplay display) {
+  static bool IsNonAtomicInlineDisplayType(EDisplay display) {
     return display == EDisplay::kInline ||
-           display == EDisplay::kInlineListItem || display == EDisplay::kRuby ||
-           IsDisplayReplacedType(display);
+           display == EDisplay::kInlineListItem || display == EDisplay::kRuby;
+  }
+
+  static bool IsDisplayInlineType(EDisplay display) {
+    return IsNonAtomicInlineDisplayType(display) ||
+           IsAtomicInlineDisplayType(display);
   }
 
   static bool IsDisplayTableType(EDisplay display) {
@@ -2818,7 +2839,8 @@ class ComputedStyle final : public ComputedStyleBase {
       const LayoutBox* box,
       const gfx::PointF& starting_point,
       const gfx::SizeF& reference_box_size) const;
-  PointAndTangent CalculatePointAndTangentOnPath(const Path& path) const;
+  PointAndTangent CalculatePointAndTangentOnPath(const Path& path,
+                                                 float zoom) const;
 
   bool DiffNeedsReshape(const ComputedStyle& other, uint64_t field_diff) const;
   bool DiffNeedsFullLayoutAndPaintInvalidation(const ComputedStyle& other,
@@ -2889,17 +2911,6 @@ class ComputedStyle final : public ComputedStyleBase {
     return PhysicalToLogical<int>(GetWritingDirection(), BorderTopWidth(),
                                   BorderRightWidth(), BorderBottomWidth(),
                                   BorderLeftWidth());
-  }
-
-  PhysicalToLogical<EBorderStyle> PhysicalBorderStyleToLogical() const {
-    return PhysicalToLogical<EBorderStyle>(
-        GetWritingDirection(), BorderTopStyle(), BorderRightStyle(),
-        BorderBottomStyle(), BorderLeftStyle());
-  }
-
-  PhysicalToLogical<const Length&> PhysicalBoundsToLogical() const {
-    return PhysicalToLogical<const Length&>(GetWritingDirection(), Top(),
-                                            Right(), Bottom(), Left());
   }
 
   static Difference ComputeDifferenceIgnoringInheritedFirstLineStyle(
@@ -3048,7 +3059,7 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   FillLayer& AccessBackgroundLayers() { return MutableBackgroundInternal(); }
   void AdjustBackgroundLayers() {
     if (BackgroundInternal().Next()) {
-      AccessBackgroundLayers().CullEmptyLayers();
+      AccessBackgroundLayers().CullUnusedLayers();
       AccessBackgroundLayers().FillUnsetProperties();
     }
   }
@@ -3068,19 +3079,19 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   // border-*-width
   int BorderTopWidth() const {
     return ComputedStyle::BorderWidth(BorderTopStyle(),
-                                      BorderTopWidthInternal());
+                                      SpecifiedBorderTopWidth());
   }
   int BorderBottomWidth() const {
     return ComputedStyle::BorderWidth(BorderBottomStyle(),
-                                      BorderBottomWidthInternal());
+                                      SpecifiedBorderBottomWidth());
   }
   int BorderLeftWidth() const {
     return ComputedStyle::BorderWidth(BorderLeftStyle(),
-                                      BorderLeftWidthInternal());
+                                      SpecifiedBorderLeftWidth());
   }
   int BorderRightWidth() const {
     return ComputedStyle::BorderWidth(BorderRightStyle(),
-                                      BorderRightWidthInternal());
+                                      SpecifiedBorderRightWidth());
   }
 
   // border-image-*
@@ -3136,6 +3147,10 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   blink::Color GetCurrentColor() const {
     return Color().Resolve(blink::Color(), UsedColorScheme());
   }
+
+  // accent-color
+  std::optional<blink::Color> ResolveMirroredAccentColor(
+      mojom::blink::ColorScheme color_scheme) const;
 
   // column-count
   void SetColumnCount(uint16_t c) {
@@ -3212,7 +3227,12 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   // contain
   bool ShouldApplyAnyContainment(const Element& element) const {
     unsigned effective_containment = ComputedStyle::EffectiveContainment(
-        Contain(), ContainerType(), ContentVisibility(), SkipsContents());
+        Contain(), ContainerType(), ContentVisibility(), SkipsContents(),
+        HasSizeContainmentForViewTransitionScope() &&
+            RuntimeEnabledFeatures::
+                ScopedViewTransitionSizeContainmentEnabled(),
+        EffectiveOverscrollContainerType(),
+        HasLayoutContainmentForViewTransitionScope());
     return ComputedStyle::ShouldApplyAnyContainment(element, GetDisplayStyle(),
                                                     effective_containment);
   }
@@ -3273,14 +3293,15 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   bool IsDisplayInlineType() const {
     return ComputedStyle::IsDisplayInlineType(Display());
   }
-  bool IsDisplayReplacedType() const {
-    return ComputedStyle::IsDisplayReplacedType(Display());
+  bool IsNonAtomicInlineDisplayType() const {
+    return ComputedStyle::IsNonAtomicInlineDisplayType(Display());
   }
-  bool IsDisplayMathType() const {
-    return ComputedStyle::IsDisplayMathBox(Display());
+  bool IsAtomicInlineDisplayType() const {
+    return ComputedStyle::IsAtomicInlineDisplayType(Display());
   }
-  bool IsDisplayTableBox() const {
-    return ComputedStyle::IsDisplayTableBox(Display());
+  bool IsDisplayMath() const { return ComputedStyle::IsDisplayMath(Display()); }
+  bool IsDisplayTable() const {
+    return ComputedStyle::IsDisplayTable(Display());
   }
   bool IsDisplayTableRowOrColumnType() const {
     return Display() == EDisplay::kTableRow ||
@@ -3320,7 +3341,7 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   void UpdateFontOrientation();
 
   FontSizeStyle GetFontSizeStyle() const {
-    return FontSizeStyle(GetFont(), LineHeightInternal(), EffectiveZoom());
+    return FontSizeStyle(GetFont(), LineHeight(), EffectiveZoom());
   }
 
   // grid-template-*
@@ -3341,10 +3362,8 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
 
   // line-height
   bool HasInitialLineHeight() const {
-    return LineHeightInternal() ==
-           ComputedStyleInitialValues::InitialLineHeight();
+    return LineHeight() == ComputedStyleInitialValues::InitialLineHeight();
   }
-  const Length& LineHeight() const { return LineHeightInternal(); }
 
   // margin-*
   void SetMarginTop(const Length& v) {
@@ -3384,7 +3403,7 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   FillLayer& AccessMaskLayers() { return MutableMaskInternal(); }
   void AdjustMaskLayers() {
     if (MaskInternal().Next()) {
-      AccessMaskLayers().CullEmptyLayers();
+      AccessMaskLayers().CullUnusedLayers();
       AccessMaskLayers().FillUnsetProperties();
     }
   }
@@ -3417,6 +3436,22 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
     SetOpacityInternal(v);
   }
 
+  // Sets the element animating the given property.
+  // Must be called after the base style has been resolved, since base styles
+  // can be shared between elements and must not record a specific element.
+  CORE_EXPORT void SetAnimatedSource(CSSPropertyID property,
+                                     Element& animating_element);
+
+  // Copies the animated source for the given property from a parent style
+  // (e.g. when inheriting from a parent style), preserving any untracked
+  // dependencies already on the parent's source.
+  CORE_EXPORT void CopyAnimatedSourceFrom(CSSPropertyID property,
+                                          const ComputedStyle* parent_style,
+                                          bool has_untracked_dependencies);
+
+  // Clears any animated source recorded for the given property.
+  CORE_EXPORT void ClearAnimatedSource(CSSPropertyID property);
+
   // orphans
   void SetOrphans(int16_t o) { SetOrphansInternal(ClampTo<int16_t>(o, 1)); }
 
@@ -3424,6 +3459,14 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   bool ScrollsOverflow() const {
     return ComputedStyle::ScrollsOverflow(OverflowX()) ||
            ComputedStyle::ScrollsOverflow(OverflowY());
+  }
+
+  // overscroll
+  EOverscrollContainerType EffectiveOverscrollContainerType() const {
+    if (InternalOverscrollContainer() == EInternalOverscrollContainer::kNone) {
+      return EOverscrollContainerType::kNone;
+    }
+    return OverscrollContainerType();
   }
 
   // padding-*
@@ -3483,6 +3526,10 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   }
   bool HasOutOfFlowPosition() const {
     return ComputedStyle::HasOutOfFlowPosition(GetPosition());
+  }
+
+  DefaultAnchorData GetDefaultAnchorData() const {
+    return DefaultAnchorData(PositionAnchor(), GetPositionArea());
   }
 
   // shape-image-threshold
@@ -3559,6 +3606,11 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
     SetFontDescription(description);
   }
 
+  // -internal-unbounded
+  bool IsUnboundedElementActive() const {
+    return InternalUnbounded() == EInternalUnbounded::kActive;
+  }
+
   // z-index
   void SetZIndex(int v) {
     SetHasAutoZIndexInternal(false);
@@ -3616,9 +3668,6 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
     MutablePaintImagesInternal()->Images().push_back(image);
   }
 
-  // TextAutosizingMultiplier
-  CORE_EXPORT void SetTextAutosizingMultiplier(float);
-
   // ColorScheme and ForcedColors
   bool ShouldPreserveParentColor() const {
     return InForcedColorsMode() &&
@@ -3661,8 +3710,6 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
                                    bool is_inherited_property) const;
   CORE_EXPORT StyleInheritedVariables& MutableInheritedVariables();
   CORE_EXPORT StyleNonInheritedVariables& MutableNonInheritedVariables();
-  void SetInheritedVariablesFrom(const ComputedStyle*);
-  void SetNonInheritedVariablesFrom(const ComputedStyle*);
   CORE_EXPORT void SetVariableData(const AtomicString& name,
                                    CSSVariableData* value,
                                    bool is_inherited_property) {
@@ -3716,6 +3763,10 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   }
 
  private:
+  void UpdateAnimatedSource(AnimatedSourceProperty property,
+                            const CSSProperty& css_property,
+                            AnimatedSource source);
+
   mutable bool has_own_animations_ = false;
   mutable bool has_own_transitions_ = false;
 };

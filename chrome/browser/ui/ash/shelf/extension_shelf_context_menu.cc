@@ -8,6 +8,7 @@
 
 #include "ash/public/cpp/app_menu_constants.h"
 #include "ash/public/cpp/new_window_delegate.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/functional/bind.h"
 #include "chrome/browser/apps/app_service/menu_util.h"
 #include "chrome/browser/ash/app_list/extension_app_utils.h"
@@ -78,8 +79,7 @@ void ExtensionShelfContextMenu::GetMenuModel(GetMenuModelCallback callback) {
       AddContextMenuOption(menu_model.get(), ash::MENU_CLOSE,
                            IDS_SHELF_CONTEXT_MENU_CLOSE);
     }
-  } else if (item().type == ash::TYPE_BROWSER_SHORTCUT ||
-             item().type == ash::TYPE_UNPINNED_BROWSER_SHORTCUT) {
+  } else if (item().type == ash::TYPE_BROWSER_SHORTCUT) {
     AddContextMenuOption(menu_model.get(), ash::APP_CONTEXT_MENU_NEW_WINDOW,
                          IDS_APP_LIST_NEW_WINDOW);
     if (!profile->IsGuestSession()) {
@@ -166,11 +166,11 @@ bool ExtensionShelfContextMenu::IsCommandIdEnabled(int command_id) const {
       return UninstallAllowed(item().id.app_id, profile);
     case ash::APP_CONTEXT_MENU_NEW_WINDOW:
       // "Normal" windows are not allowed when incognito is enforced.
-      return IncognitoModePrefs::GetAvailability(profile->GetPrefs()) !=
+      return IncognitoModePrefs::GetAvailability(profile) !=
              policy::IncognitoModeAvailability::kForced;
     case ash::APP_CONTEXT_MENU_NEW_INCOGNITO_WINDOW:
       // Incognito windows are not allowed when incognito is disabled.
-      return IncognitoModePrefs::GetAvailability(profile->GetPrefs()) !=
+      return IncognitoModePrefs::GetAvailability(profile) !=
              policy::IncognitoModeAvailability::kDisabled;
     default:
       if (command_id < ash::COMMAND_ID_COUNT) {

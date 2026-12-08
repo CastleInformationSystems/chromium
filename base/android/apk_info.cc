@@ -36,10 +36,10 @@ struct IApkInfo {
   const std::string hostVersionCode;
   const std::string installerPackageName;
   bool isDebugApp;
+  bool isSystemApp;
   const std::string packageName;
   const std::string packageVersionCode;
   const std::string packageVersionName;
-  const std::string resourcesVersion;
   int targetSdkVersion;
 };
 #endif
@@ -77,19 +77,19 @@ static void JNI_ApkInfo_FillFields(JNIEnv* env,
                                    const std::string& packageVersionCode,
                                    const std::string& packageVersionName,
                                    const std::string& packageName,
-                                   const std::string& resourcesVersion,
                                    const std::string& installerPackageName,
                                    bool isDebugApp,
+                                   bool isSystemApp,
                                    int32_t targetSdkVersion) {
   Set(IApkInfo{.hostPackageLabel = hostPackageLabel,
                .hostPackageName = hostPackageName,
                .hostVersionCode = hostVersionCode,
                .installerPackageName = installerPackageName,
                .isDebugApp = isDebugApp,
+               .isSystemApp = isSystemApp,
                .packageName = packageName,
                .packageVersionCode = packageVersionCode,
                .packageVersionName = packageVersionName,
-               .resourcesVersion = resourcesVersion,
                .targetSdkVersion = targetSdkVersion});
 }
 
@@ -117,16 +117,16 @@ const std::string& package_name() {
   return get_apk_info().packageName;
 }
 
-const std::string& resources_version() {
-  return get_apk_info().resourcesVersion;
-}
-
 const std::string& installer_package_name() {
   return get_apk_info().installerPackageName;
 }
 
 bool is_debug_app() {
   return get_apk_info().isDebugApp;
+}
+
+bool is_system_app() {
+  return get_apk_info().isSystemApp;
 }
 
 int target_sdk_version() {

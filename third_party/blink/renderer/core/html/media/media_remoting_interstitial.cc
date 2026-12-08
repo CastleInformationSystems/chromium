@@ -38,9 +38,12 @@ MediaRemotingInterstitial::MediaRemotingInterstitial(
   background_image_ = MakeGarbageCollected<HTMLImageElement>(GetDocument());
   background_image_->SetShadowPseudoId(
       AtomicString("-internal-media-interstitial-background-image"));
-  background_image_->setAttribute(
-      html_names::kSrcAttr,
-      videoElement.FastGetAttribute(html_names::kPosterAttr));
+  // construct a new AtomicString (reference-counting its internals) rather
+  // than pass a reference to the element's attribute storage that might not
+  // stay valid.
+  AtomicString poster_image_url =
+      videoElement.FastGetAttribute(html_names::kPosterAttr);
+  background_image_->setAttribute(html_names::kSrcAttr, poster_image_url);
   AppendChild(background_image_);
 
   cast_icon_ = MakeGarbageCollected<HTMLDivElement>(GetDocument());
@@ -85,6 +88,13 @@ void MediaRemotingInterstitial::Hide(int error_code) {
     return;
   if (toggle_interstitial_timer_.IsActive())
     toggle_interstitial_timer_.Stop();
+  if (!isConnected()) {
+    // Nothing is being rendered, so immediately hide the interstitial
+    // without scheduling a fade-out transition timer.
+    state_ = kHidden;
+    DidHide();
+    return;
+  }
   if (error_code == MediaPlayerClient::kMediaRemotingStopNoText) {
     state_ = kHidden;
   } else {
@@ -102,6 +112,11 @@ void MediaRemotingInterstitial::Hide(int error_code) {
   toggle_interstitial_timer_.StartOneShot(kHiddenAnimationDuration, FROM_HERE);
 }
 
+void MediaRemotingInterstitial::DidHide() {
+  SetInlineStyleProperty(CSSPropertyID::kDisplay, CSSValueID::kNone);
+  toast_message_->setInnerText(WebString());
+}
+
 void MediaRemotingInterstitial::ToggleInterstitialTimerFired(TimerBase*) {
   toggle_interstitial_timer_.Stop();
   if (IsVisible()) {
@@ -115,8 +130,7 @@ void MediaRemotingInterstitial::ToggleInterstitialTimerFired(TimerBase*) {
     SetInlineStyleProperty(CSSPropertyID::kOpacity, 1,
                            CSSPrimitiveValue::UnitType::kNumber);
   } else if (state_ == kHidden) {
-    SetInlineStyleProperty(CSSPropertyID::kDisplay, CSSValueID::kNone);
-    toast_message_->setInnerText(WebString());
+    DidHide();
   } else {
     // Show |toast_message_| only.
     toast_message_->RemoveInlineStyleProperty(CSSPropertyID::kDisplay);
@@ -145,9 +159,12 @@ void MediaRemotingInterstitial::DidMoveToNewDocument(Document& old_document) {
 }
 
 void MediaRemotingInterstitial::OnPosterImageChanged() {
-  background_image_->setAttribute(
-      html_names::kSrcAttr,
-      GetVideoElement().FastGetAttribute(html_names::kPosterAttr));
+  // construct a new AtomicString (reference-counting its internals) rather
+  // than pass a reference to the element's attribute storage that might not
+  // stay valid.
+  AtomicString poster_image_url =
+      GetVideoElement().FastGetAttribute(html_names::kPosterAttr);
+  background_image_->setAttribute(html_names::kSrcAttr, poster_image_url);
 }
 
 void MediaRemotingInterstitial::Trace(Visitor* visitor) const {

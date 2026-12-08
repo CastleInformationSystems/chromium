@@ -8,12 +8,13 @@ import type {SplitTabsButtonElement} from './split_tabs_button.js';
 
 export function getHtml(this: SplitTabsButtonElement) {
   return html`<!--_html_template_start_-->
-<cr-icon-button id="button" iron-icon="${this.getIcon()}"
-    @click="${this.onClick}" @contextmenu="${this.onContextmenu}"
-    title="${this.getLabel()}" aria-label="${this.getLabel()}"
+<cr-icon-button id="button" class="iph-visual-target"
+    iron-icon="${this.getIcon()}" @click="${this.onClick}"
+    @contextmenu="${this.onContextmenu}" @pointerdown="${this.onPointerdown}"
+    title="${this.getTooltip_()}" aria-label="${this.getLabel()}"
     aria-haspopup="${this.state.isCurrentTabSplit}"
-    is-menu-open="${this.state.isContextMenuVisible}"
-    is-split="${this.state.isCurrentTabSplit}">
+    ?is-menu-open="${this.state.isContextMenuVisible}"
+    ?is-activated="${this.state.isCurrentTabSplit}">
 </cr-icon-button>
 <div class="status-indicator" ?hidden="${!this.state.isCurrentTabSplit}"></div>
 <!--_html_template_end_-->`;

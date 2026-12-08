@@ -18,7 +18,7 @@
 #include "ash/webui/personalization_app/mojom/personalization_app.mojom.h"
 #include "ash/webui/personalization_app/personalization_app_url_constants.h"
 #include "ash/webui/personalization_app/proto/backdrop_wallpaper.pb.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
+#include "base/check_deref.h"
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/containers/extend.h"
@@ -29,8 +29,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
-#include "chrome/browser/apps/app_service/app_service_proxy.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
 #include "chrome/browser/ash/customization/customization_wallpaper_util.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
@@ -44,23 +42,20 @@
 #include "chrome/browser/ash/wallpaper_handlers/wallpaper_fetcher_delegate.h"
 #include "chrome/browser/ash/wallpaper_handlers/wallpaper_handlers.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/frame/contents_web_view.h"
-#include "chrome/browser/ui/webui/ash/settings/pref_names.h"
-#include "chrome/common/pref_names.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
 #include "chromeos/ash/components/cryptohome/system_salt_getter.h"
 #include "chromeos/ash/components/policy/device_local_account/device_local_account_type.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/ui/base/window_properties.h"
 #include "components/account_id/account_id.h"
 #include "components/prefs/pref_service.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
+#include "components/session_manager/core/session.h"
 #include "components/session_manager/core/session_manager.h"
-#include "components/sync/service/sync_service.h"
-#include "components/sync/service/sync_user_settings.h"
 #include "components/user_manager/known_user.h"
 #include "components/user_manager/user_manager.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -117,7 +112,7 @@ user_manager::UserType GetUserType(const AccountId& id) {
 // this dependency.
 std::string HashWallpaperFilesIdStr(std::string_view files_id_unhashed) {
   ash::SystemSaltGetter* salt_getter = ash::SystemSaltGetter::Get();
-  DCHECK(salt_getter);
+  CHECK(salt_getter, base::NotFatalUntil::M162);
 
   // System salt must be defined at this point.
   const ash::SystemSaltGetter::RawSalt* salt = salt_getter->GetRawSalt();
@@ -143,7 +138,7 @@ void GetFilesIdSaltReady(
     PrefService* local_state,
     const AccountId& account_id,
     base::OnceCallback<void(const std::string&)> files_id_callback) {
-  DCHECK(CanGetFilesId());
+  CHECK(CanGetFilesId(), base::NotFatalUntil::M162);
   user_manager::KnownUser known_user(local_state);
   if (const std::string* stored_value =
           known_user.FindStringPath(account_id, kWallpaperFilesId)) {
@@ -199,7 +194,7 @@ WallpaperControllerClientImpl::WallpaperControllerClientImpl(
               &WallpaperControllerClientImpl::ShowWallpaperOnLoginScreen,
               weak_factory_.GetWeakPtr()));
 
-  DCHECK(!g_wallpaper_controller_client_instance);
+  CHECK(!g_wallpaper_controller_client_instance, base::NotFatalUntil::M162);
   g_wallpaper_controller_client_instance = this;
 
   SessionManager* session_manager = SessionManager::Get();
@@ -218,7 +213,8 @@ WallpaperControllerClientImpl::WallpaperControllerClientImpl(
 WallpaperControllerClientImpl::~WallpaperControllerClientImpl() {
   wallpaper_controller_->SetClient(nullptr);
   weak_factory_.InvalidateWeakPtrs();
-  DCHECK_EQ(this, g_wallpaper_controller_client_instance);
+  CHECK_EQ(this, g_wallpaper_controller_client_instance,
+           base::NotFatalUntil::M162);
   g_wallpaper_controller_client_instance = nullptr;
 }
 
@@ -266,9 +262,9 @@ void WallpaperControllerClientImpl::SetInitialWallpaper() {
   }
 
   // Show the wallpaper of the active user during an user session.
-  if (user_manager::UserManager::Get()->IsUserLoggedIn()) {
-    ShowUserWallpaper(
-        user_manager::UserManager::Get()->GetActiveUser()->GetAccountId());
+  if (const session_manager::Session* active_session =
+          SessionManager::Get()->GetActiveSession()) {
+    ShowUserWallpaper(active_session->account_id());
     return;
   }
 
@@ -345,23 +341,6 @@ void WallpaperControllerClientImpl::GetFilesId(
                      std::move(files_id_callback)));
 }
 
-bool WallpaperControllerClientImpl::IsWallpaperSyncEnabled(
-    const AccountId& account_id) const {
-  Profile* profile = ProfileHelper::Get()->GetProfileByAccountId(account_id);
-  if (!profile) {
-    return false;
-  }
-
-  syncer::SyncService* sync_service =
-      SyncServiceFactory::GetForProfile(profile);
-  if (!sync_service) {
-    return false;
-  }
-  syncer::SyncUserSettings* user_settings = sync_service->GetUserSettings();
-  return user_settings->IsSyncAllOsTypesEnabled() ||
-         profile->GetPrefs()->GetBoolean(
-             ash::settings::prefs::kSyncOsWallpaper);
-}
 
 void WallpaperControllerClientImpl::CancelPreviewWallpaper(Profile* profile) {
   wallpaper_controller_->CancelPreviewWallpaper();
@@ -395,27 +374,19 @@ void WallpaperControllerClientImpl::MakeTransparent(
       SK_ColorTRANSPARENT);
 
   // Turn off the web contents background.
-  std::vector<ContentsWebView*> contents_views =
-      BrowserView::GetBrowserViewForNativeWindow(
-          web_contents->GetTopLevelNativeWindow())
-          ->GetAllVisibleContentsWebViews();
-  for (ContentsWebView* contents_view : contents_views) {
-    contents_view->SetBackgroundVisible(false);
-  }
+  ash::BrowserController::GetInstance()
+      ->GetBrowserForTab(web_contents)
+      ->SetContentsBackgroundVisible(false);
 }
 
 void WallpaperControllerClientImpl::MakeOpaque(
     content::WebContents* web_contents) {
-  // Reversing `contents_web_view` is sufficient to make the view opaque,
-  // as `window_backdrop`, `top_level_window` and `web_contents` are not
+  // Making the contents background visible is sufficient to make the view
+  // opaque, as `window_backdrop`, `top_level_window` and `web_contents` are not
   // highly impactful to the animated theme change effect.
-  std::vector<ContentsWebView*> contents_views =
-      BrowserView::GetBrowserViewForNativeWindow(
-          web_contents->GetTopLevelNativeWindow())
-          ->GetAllVisibleContentsWebViews();
-  for (ContentsWebView* contents_view : contents_views) {
-    contents_view->SetBackgroundVisible(true);
-  }
+  ash::BrowserController::GetInstance()
+      ->GetBrowserForTab(web_contents)
+      ->SetContentsBackgroundVisible(true);
 }
 
 void WallpaperControllerClientImpl::OnVolumeMounted(
@@ -427,7 +398,11 @@ void WallpaperControllerClientImpl::OnVolumeMounted(
   if (volume.type() != file_manager::VolumeType::VOLUME_TYPE_GOOGLE_DRIVE) {
     return;
   }
-  Profile* profile = ProfileManager::GetActiveUserProfile();
+  const AccountId& account_id =
+      CHECK_DEREF(SessionManager::Get()->GetActiveSession()).account_id();
+  Profile* profile = Profile::FromBrowserContext(
+      ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+          account_id));
   CHECK(profile);
   VolumeManager* volume_manager = VolumeManager::Get(profile);
   // Volume ID is based on the mount path, which for drive is based on the
@@ -435,9 +410,7 @@ void WallpaperControllerClientImpl::OnVolumeMounted(
   if (!volume_manager->FindVolumeById(volume.volume_id())) {
     return;
   }
-  user_manager::User* user = user_manager::UserManager::Get()->GetActiveUser();
-  CHECK(user);
-  wallpaper_controller_->SyncLocalAndRemotePrefs(user->GetAccountId());
+  wallpaper_controller_->SyncLocalAndRemotePrefs(account_id);
 }
 
 void WallpaperControllerClientImpl::OnUserProfileLoaded(
@@ -486,7 +459,7 @@ void WallpaperControllerClientImpl::ShowWallpaperOnLoginScreen() {
 
 void WallpaperControllerClientImpl::OpenWallpaperPicker() {
   Profile* profile = ProfileManager::GetActiveUserProfile();
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M162);
   ash::SystemAppLaunchParams params;
   params.url = GURL(
       std::string(ash::personalization_app::kChromeUIPersonalizationAppURL) +
@@ -534,7 +507,7 @@ void WallpaperControllerClientImpl::FetchGooglePhotosPhoto(
     google_photos_photos_fetchers_.insert(
         {account_id,
          wallpaper_fetcher_delegate_->CreateGooglePhotosPhotosFetcher(
-             profile)});
+             profile, account_id)});
   }
   auto fetched_callback =
       base::BindOnce(&WallpaperControllerClientImpl::OnGooglePhotosPhotoFetched,
@@ -555,7 +528,7 @@ void WallpaperControllerClientImpl::FetchDailyGooglePhotosPhoto(
     google_photos_photos_fetchers_.insert(
         {account_id,
          wallpaper_fetcher_delegate_->CreateGooglePhotosPhotosFetcher(
-             profile)});
+             profile, account_id)});
   }
   auto fetched_callback = base::BindOnce(
       &WallpaperControllerClientImpl::OnGooglePhotosDailyAlbumFetched,
@@ -659,13 +632,18 @@ void WallpaperControllerClientImpl::OnGooglePhotosDailyAlbumFetched(
         return ids.Peek(base::PersistentHash(photo->id)) == ids.end();
       });
 
-  DCHECK(selected_itr != photos.end());
+  // If all photos are in the cache (e.g. repeated IDs in the album caused by a
+  // compromised network process), fallback to the first photo.
+  if (selected_itr == photos.end()) {
+    selected_itr = photos.begin();
+  }
+
   auto& selected = *selected_itr;
 
   ids.Put(base::PersistentHash(selected->id));
   bool success = wallpaper_controller_->SetDailyGooglePhotosWallpaperIdCache(
       account_id, ids);
-  DCHECK(success);
+  CHECK(success, base::NotFatalUntil::M162);
   std::move(callback).Run(std::move(selected),
                           /*success=*/true);
 }

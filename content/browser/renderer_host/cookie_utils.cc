@@ -17,6 +17,7 @@
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/navigation_or_document_handle.h"
 #include "content/browser/renderer_host/navigation_request.h"
+#include "content/browser/renderer_host/page_impl.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/cookie_access_details.h"
@@ -29,6 +30,7 @@
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/webdx_feature.mojom-shared.h"
 #include "url/gurl.h"
 
 namespace content {
@@ -124,75 +126,17 @@ void PotentiallyRecordCookieOriginMismatch(
   }
 }
 
-void RecordCookiesExemptedByTopLevelStorage(ukm::SourceId source_id,
-                                            int affected_cookies_in_request) {
-  ukm::builders::RequestStorageAccessFor_TopLevelStorageIsExemptionReason(
-      source_id)
-      .SetNumberOfCookies(ukm::GetExponentialBucketMin(
-          affected_cookies_in_request, /*bucket_spacing=*/2.0))
-      .Record(ukm::UkmRecorder::Get());
-}
-
-// Relies on checks in RecordPartitionedCookiesUKMs to confirm that that the
-// cookie name is not "receive-cookie-deprecation", that cookie is first party
-// partitioned and the RenderFrameHost is not prerendering.
-void RecordFirstPartyPartitionedCookieCrossSiteContextUKM(
-    RenderFrameHostImpl* render_frame_host_impl,
-    const net::CanonicalCookie& cookie,
-    const ukm::SourceId& source_id) {
-  // Same-site embed with cross-site ancestors (ABA embeds) have a null site
-  // for cookies since it is a cross-site context. If the result of
-  // ComputeSiteForCookies is first-party that means we are not in an ABA
-  // embedded context.
-  bool has_cross_site_ancestor =
-      !render_frame_host_impl->ComputeSiteForCookies().IsFirstParty(
-          GURL(base::StrCat({url::kHttpsScheme, url::kStandardSchemeSeparator,
-                             cookie.DomainWithoutDot()})));
-
-  ukm::builders::Cookies_FirstPartyPartitionedInCrossSiteContextV3(source_id)
-      .SetCookiePresent(has_cross_site_ancestor)
-      .Record(ukm::UkmRecorder::Get());
-}
-
-// Relies on checks in RecordPartitionedCookiesUKMs to confirm that that the
-// cookie is partitioned, the cookie name is not
-// "receive-cookie-deprecation" and the RenderFrameHost is not prerendering.
-void RecordPartitionedCookieUseV2UKM(RenderFrameHost* rfh,
-                                     const net::CanonicalCookie& cookie,
+// Records the PartitionedCookiePresentV3 UKM. It ignores prerendering pages.
+void RecordPartitionedCookieUseV3UKM(RenderFrameHost* rfh,
                                      const ukm::SourceId& source_id) {
-  ukm::builders::PartitionedCookiePresentV2(source_id)
-      .SetPartitionedCookiePresentV2(true)
+  if (rfh->IsInLifecycleState(RenderFrameHost::LifecycleState::kPrerendering)) {
+    return;
+  }
+  ukm::builders::PartitionedCookiePresentV3(source_id)
+      .SetPartitionedCookiePresentV3(true)
       .Record(ukm::UkmRecorder::Get());
 }
 
-void RecordPartitionedCookiesUKMs(RenderFrameHostImpl* render_frame_host_impl,
-                                  const net::CanonicalCookie& cookie) {
-  // Our data collection policy disallows collecting UKMs while prerendering.
-  // See //content/browser/preloading/prerender/README.md and ask the team to
-  // explore options to record data for prerendering pages if we need to
-  // support the case.
-  if (render_frame_host_impl->IsInLifecycleState(
-          RenderFrameHost::LifecycleState::kPrerendering)) {
-    return;
-  }
-
-  // Cookies_FirstPartyPartitionedInCrossSiteContextV3 and
-  // PartitionedCookiePresentV2 both measure cookies
-  // without the name of 'receive-cookie-deprecation'. Return here to ensure
-  // that the metrics do not include those cookies.
-  if (cookie.Name() == "receive-cookie-deprecation") {
-    return;
-  }
-
-  ukm::SourceId source_id = render_frame_host_impl->GetPageUkmSourceId();
-
-  if (cookie.IsFirstPartyPartitioned()) {
-    RecordFirstPartyPartitionedCookieCrossSiteContextUKM(render_frame_host_impl,
-                                                         cookie, source_id);
-  }
-
-  RecordPartitionedCookieUseV2UKM(render_frame_host_impl, cookie, source_id);
-}
 
 void RecordRedirectContextDowngradeUKM(RenderFrameHost* rfh,
                                        CookieAccessDetails::Type access_type,
@@ -227,37 +171,6 @@ void RecordRedirectContextDowngradeUKM(RenderFrameHost* rfh,
   }
 }
 
-void RecordSchemefulContextDowngradeUKM(
-    RenderFrameHost* rfh,
-    CookieAccessDetails::Type access_type,
-    const net::CookieInclusionStatus& status,
-    const GURL& url) {
-  CHECK(rfh);
-
-  // Our data collection policy disallows collecting UKMs while prerendering.
-  // See //content/browser/preloading/prerender/README.md and ask the team to
-  // explore options to record data for prerendering pages if we need to
-  // support the case.
-  if (rfh->IsInLifecycleState(RenderFrameHost::LifecycleState::kPrerendering)) {
-    return;
-  }
-
-  ukm::SourceId source_id = rfh->GetPageUkmSourceId();
-
-  auto downgrade_metric =
-      static_cast<int64_t>(status.GetBreakingDowngradeMetricsEnumValue(url));
-  if (access_type == CookieAccessDetails::Type::kRead) {
-    ukm::builders::SchemefulSameSiteContextDowngrade(source_id)
-        .SetRequestPerCookie(downgrade_metric)
-        .Record(ukm::UkmRecorder::Get());
-  } else {
-    CHECK(access_type == CookieAccessDetails::Type::kChange);
-    ukm::builders::SchemefulSameSiteContextDowngrade(source_id)
-        .SetResponsePerCookie(downgrade_metric)
-        .Record(ukm::UkmRecorder::Get());
-  }
-}
-
 bool ShouldReportDevToolsIssueForStatus(
     const net::CookieInclusionStatus& status) {
   return status.ShouldWarn() ||
@@ -267,15 +180,8 @@ bool ShouldReportDevToolsIssueForStatus(
                                        EXCLUDE_PORT_MISMATCH) ||
          status.HasExclusionReason(net::CookieInclusionStatus::ExclusionReason::
                                        EXCLUDE_SCHEME_MISMATCH) ||
-         status.HasExclusionReason(
-             net::CookieInclusionStatus::ExclusionReason::
-                 EXCLUDE_THIRD_PARTY_BLOCKED_WITHIN_FIRST_PARTY_SET) ||
          status.HasExclusionReason(net::CookieInclusionStatus::ExclusionReason::
-                                       EXCLUDE_THIRD_PARTY_PHASEOUT) ||
-         status.exemption_reason() ==
-             net::CookieInclusionStatus::ExemptionReason::k3PCDMetadata ||
-         status.exemption_reason() ==
-             net::CookieInclusionStatus::ExemptionReason::k3PCDHeuristics;
+                                       EXCLUDE_THIRD_PARTY_PHASEOUT);
 }
 
 }  // namespace
@@ -364,23 +270,26 @@ void EmitCookieWarningsAndMetrics(
 
   bool samesite_treated_as_lax_cookies = false;
   bool samesite_none_insecure_cookies = false;
-  bool breaking_context_downgrade = false;
   bool lax_allow_unsafe_cookies = false;
 
   bool samesite_cookie_inclusion_changed_by_cross_site_redirect = false;
+  bool samesite_cookie_inclusion_changed_by_redirect_no_initiator = false;
 
   bool partitioned_cookies_exist = false;
+  bool valid_partitioned_cookies_for_ukm_exist = false;
+
+  absl::flat_hash_set<std::string> partitioned_non_httponly_cookie_names;
+  absl::flat_hash_set<std::string> httponly_cookie_names;
 
   bool cookie_has_not_been_refreshed_in_201_to_300_days = false;
   bool cookie_has_not_been_refreshed_in_301_to_350_days = false;
   bool cookie_has_not_been_refreshed_in_351_to_400_days = false;
 
   bool cookie_has_domain_non_ascii = false;
+  bool cookie_has_invalid_host = false;
 
   bool cookie_set_has_empty_name = false;
   bool cookie_set_has_empty_name_and_ambiguous_value = false;
-
-  int cookies_exempted_by_top_level_storage_access = 0;
 
   for (const network::mojom::CookieOrLineWithAccessResultPtr& cookie :
        cookie_details->cookie_list) {
@@ -429,6 +338,13 @@ void EmitCookieWarningsAndMetrics(
           status.HasWarningReason(
               net::CookieInclusionStatus::WarningReason::
                   WARN_CROSS_SITE_REDIRECT_DOWNGRADE_CHANGES_INCLUSION);
+      if (samesite_cookie_inclusion_changed_by_cross_site_redirect) {
+        samesite_cookie_inclusion_changed_by_redirect_no_initiator =
+            samesite_cookie_inclusion_changed_by_redirect_no_initiator ||
+            status.HasWarningReason(
+                net::CookieInclusionStatus::WarningReason::
+                    WARN_CROSS_SITE_REDIRECT_DOWNGRADE_CHANGES_INCLUSION_NO_INITIATOR);
+      }
     }
 
     cookie_has_domain_non_ascii =
@@ -438,34 +354,36 @@ void EmitCookieWarningsAndMetrics(
         status.HasExclusionReason(net::CookieInclusionStatus::ExclusionReason::
                                       EXCLUDE_DOMAIN_NON_ASCII);
 
-    partitioned_cookies_exist =
-        partitioned_cookies_exist ||
+    cookie_has_invalid_host =
+        cookie_has_invalid_host ||
+        status.HasWarningReason(
+            net::CookieInclusionStatus::WarningReason::WARN_INVALID_HOST) ||
+        status.HasExclusionReason(
+            net::CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_HOST);
+
+    bool is_partitioned_cookie =
         (cookie->cookie_or_line->is_cookie() &&
          cookie->cookie_or_line->get_cookie().IsPartitioned() &&
          // Ignore nonced partition keys since this metric is meant to track
          // usage of the Partitioned attribute.
          !cookie->cookie_or_line->get_cookie().PartitionKey()->nonce());
-
-
-    if (partitioned_cookies_exist) {
-      RecordPartitionedCookiesUKMs(rfh, cookie->cookie_or_line->get_cookie());
+    if (is_partitioned_cookie) {
+      if (!cookie->cookie_or_line->get_cookie().IsHttpOnly() &&
+          cookie->access_result.status.IsInclude()) {
+        partitioned_non_httponly_cookie_names.insert(
+            cookie->cookie_or_line->get_cookie().Name());
+      }
+      partitioned_cookies_exist = true;
+      if (cookie->cookie_or_line->get_cookie().Name() !=
+          "receive-cookie-deprecation") {
+        valid_partitioned_cookies_for_ukm_exist = true;
+      }
     }
 
-    if (cookie->access_result.status.exemption_reason() ==
-        net::CookieInclusionStatus::ExemptionReason::kTopLevelStorageAccess) {
-      cookies_exempted_by_top_level_storage_access++;
-    }
-
-    breaking_context_downgrade =
-        breaking_context_downgrade ||
-        cookie->access_result.status.HasSchemefulDowngradeWarning();
-
-    if (cookie->access_result.status.HasSchemefulDowngradeWarning()) {
-      // Unlike with UMA, do not record cookies that have no schemeful downgrade
-      // warning.
-      RecordSchemefulContextDowngradeUKM(rfh, cookie_details->type,
-                                         cookie->access_result.status,
-                                         cookie_details->url);
+    if (cookie->cookie_or_line->is_cookie() &&
+        cookie->cookie_or_line->get_cookie().IsHttpOnly() &&
+        !cookie->cookie_or_line->get_cookie().IsPartitioned()) {
+      httponly_cookie_names.insert(cookie->cookie_or_line->get_cookie().Name());
     }
 
     if (status.HasWarningReason(
@@ -478,10 +396,19 @@ void EmitCookieWarningsAndMetrics(
     }
 
     if (cookie->cookie_or_line->is_cookie()) {
+      const net::CanonicalCookie& canonical_cookie =
+          cookie->cookie_or_line->get_cookie();
+      const std::string cookie_value = canonical_cookie.Value();
       PotentiallyRecordNonAsciiCookieNameValue(
-          rfh, cookie_details->type,
-          cookie->cookie_or_line->get_cookie().Name(),
-          cookie->cookie_or_line->get_cookie().Value());
+          rfh, cookie_details->type, canonical_cookie.Name(), cookie_value);
+
+      if (cookie_details->type == CookieAccessDetails::Type::kChange &&
+          canonical_cookie.Name().empty()) {
+        cookie_set_has_empty_name = true;
+        if (cookie_value.contains('=')) {
+          cookie_set_has_empty_name_and_ambiguous_value = true;
+        }
+      }
     }
 
     PotentiallyRecordCookieOriginMismatch(rfh, cookie_details->type, status);
@@ -506,15 +433,6 @@ void EmitCookieWarningsAndMetrics(
       cookie_has_not_been_refreshed_in_351_to_400_days |=
           days_since_refresh > 350 && days_since_refresh <= 400;
     }
-
-    if (cookie_details->type == CookieAccessDetails::Type::kChange &&
-        cookie->cookie_or_line->is_cookie() &&
-        cookie->cookie_or_line->get_cookie().Name().empty()) {
-      cookie_set_has_empty_name = true;
-      if (cookie->cookie_or_line->get_cookie().Value().contains('=')) {
-        cookie_set_has_empty_name_and_ambiguous_value = true;
-      }
-    }
   }
 
   if (samesite_treated_as_lax_cookies) {
@@ -527,11 +445,6 @@ void EmitCookieWarningsAndMetrics(
         rfh, blink::mojom::WebFeature::kCookieInsecureAndSameSiteNone);
   }
 
-  if (breaking_context_downgrade) {
-    GetContentClient()->browser()->LogWebFeatureForCurrentPage(
-        rfh, blink::mojom::WebFeature::kSchemefulSameSiteContextDowngrade);
-  }
-
   if (lax_allow_unsafe_cookies) {
     GetContentClient()->browser()->LogWebFeatureForCurrentPage(
         rfh, blink::mojom::WebFeature::kLaxAllowingUnsafeCookies);
@@ -541,11 +454,41 @@ void EmitCookieWarningsAndMetrics(
     GetContentClient()->browser()->LogWebFeatureForCurrentPage(
         rfh, blink::mojom::WebFeature::
                  kSameSiteCookieInclusionChangedByCrossSiteRedirect);
+    if (samesite_cookie_inclusion_changed_by_redirect_no_initiator) {
+      GetContentClient()->browser()->LogWebDXFeatureForCurrentPage(
+          rfh,
+          blink::mojom::WebDXFeature::
+              kSameSiteCookieInclusionChangedByCrossSiteRedirectNoInitiator);
+    }
   }
 
   if (partitioned_cookies_exist) {
     GetContentClient()->browser()->LogWebFeatureForCurrentPage(
         rfh, blink::mojom::WebFeature::kPartitionedCookies);
+  }
+  if (valid_partitioned_cookies_for_ukm_exist &&
+      !rfh->IsInLifecycleState(
+          RenderFrameHost::LifecycleState::kPrerendering)) {
+    PageImpl& page = rfh->GetPage();
+    if (!page.has_recorded_partitioned_cookie_use()) {
+      RecordPartitionedCookieUseV3UKM(rfh, rfh->GetPageUkmSourceId());
+      page.set_has_recorded_partitioned_cookie_use(true);
+    }
+  }
+
+  if (partitioned_cookies_exist && !httponly_cookie_names.empty()) {
+    bool has_shadowed_cookie = false;
+    for (const auto& cookie_name : httponly_cookie_names) {
+      if (partitioned_non_httponly_cookie_names.contains(cookie_name)) {
+        has_shadowed_cookie = true;
+        break;
+      }
+    }
+    if (has_shadowed_cookie) {
+      GetContentClient()->browser()->LogWebFeatureForCurrentPage(
+          rfh, blink::mojom::WebFeature::
+                   kHttpOnlyCookieShadowedByNonHttpOnlyPartitioned);
+    }
   }
 
   if (cookie_has_not_been_refreshed_in_201_to_300_days) {
@@ -571,6 +514,13 @@ void EmitCookieWarningsAndMetrics(
         rfh, blink::mojom::WebFeature::kCookieDomainNonASCII);
   }
 
+  if (cookie_has_invalid_host) {
+    GetContentClient()->browser()->LogWebFeatureForCurrentPage(
+        rfh, cookie_details->type == CookieAccessDetails::Type::kRead
+                 ? blink::mojom::WebFeature::kCookieReadInvalidHost
+                 : blink::mojom::WebFeature::kCookieWriteInvalidHost);
+  }
+
   if (cookie_set_has_empty_name) {
     GetContentClient()->browser()->LogWebFeatureForCurrentPage(
         rfh, blink::mojom::WebFeature::kSetCookieWithEmptyName);
@@ -580,12 +530,6 @@ void EmitCookieWarningsAndMetrics(
     GetContentClient()->browser()->LogWebFeatureForCurrentPage(
         rfh,
         blink::mojom::WebFeature::kSetCookieWithEmptyNameAndAmbiguousValue);
-  }
-
-  if (cookies_exempted_by_top_level_storage_access) {
-    RecordCookiesExemptedByTopLevelStorage(
-        rfh->GetPageUkmSourceId(),
-        cookies_exempted_by_top_level_storage_access);
   }
 }
 

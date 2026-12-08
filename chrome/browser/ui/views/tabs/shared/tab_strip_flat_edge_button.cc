@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_flat_edge_button.h"
 
+#include "chrome/browser/ui/actions/chrome_action_properties.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
@@ -13,19 +14,18 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/canvas.h"
-#include "ui/gfx/geometry/rrect_f.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/views/actions/action_view_interface.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/button/label_button_border.h"
 #include "ui/views/controls/highlight_path_generator.h"
-#include "ui/views/layout/box_layout.h"
-#include "ui/views/layout/layout_provider.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 
 namespace {
+constexpr int kButtonWithLabelPadding = 5;
+
 class TabStripFlatEdgeButtonActionViewInterface
     : public views::LabelButtonActionViewInterface {
  public:
@@ -38,8 +38,11 @@ class TabStripFlatEdgeButtonActionViewInterface
   // views::LabelButtonActionViewInterface:
   void ActionItemChangedImpl(actions::ActionItem* action_item) override {
     // Calling ButtonActionViewInterface instead of
-    // LabelButtonActionViewInterface to avoid the text of the button being set.
+    // LabelButtonActionViewInterface to avoid the text of the button being set
+    // by default. We will set it manually if there is space.
     ButtonActionViewInterface::ActionItemChangedImpl(action_item);
+    action_view_->SetLabelText(std::u16string(action_item->GetText()));
+
     if (action_item->GetImage().IsVectorIcon()) {
       action_view_->UpdateIcon(action_item->GetImage());
     }
@@ -47,6 +50,7 @@ class TabStripFlatEdgeButtonActionViewInterface
 
   void OnViewChangedImpl(actions::ActionItem* action_item) override {
     ButtonActionViewInterface::OnViewChangedImpl(action_item);
+
     if (action_item->GetImage().IsVectorIcon()) {
       action_view_->UpdateIcon(action_item->GetImage());
     }
@@ -54,7 +58,11 @@ class TabStripFlatEdgeButtonActionViewInterface
 
   void InvokeActionImpl(actions::ActionItem* action_item) override {
     action_view_->NotifyWillInvokeAction();
-    LabelButtonActionViewInterface::InvokeActionImpl(action_item);
+    action_item->InvokeAction(
+        actions::ActionInvocationContext::Builder()
+            .SetProperty(chrome::kActionInvocationSourceKey,
+                         chrome::ActionInvocationSource::kViewButton)
+            .Build());
   }
 
  private:
@@ -63,14 +71,15 @@ class TabStripFlatEdgeButtonActionViewInterface
 }  // namespace
 
 TabStripFlatEdgeButton::TabStripFlatEdgeButton() {
-  ConfigureInkDropForToolbar(
+  ConfigureInkDrop(
       this, std::make_unique<views::RoundRectHighlightPathGenerator>(
                 gfx::Insets(), GetButtonCornerRadii()));
   ConfigureToolbarInkdropForRefresh2023(
       this, kColorTabStripControlButtonInkDrop,
       kColorTabStripControlButtonInkDropRipple);
   SetIconSize(
-      GetLayoutConstant(LayoutConstant::kVerticalTabStripBottomButtonIconSize));
+      GetLayoutConstant(LayoutConstant::kVerticalTabStripComboButtonIconSize));
+  SetImageLabelSpacing(kButtonWithLabelPadding);
   SetInsets(gfx::Insets());
 }
 
@@ -82,15 +91,10 @@ gfx::Size TabStripFlatEdgeButton::CalculatePreferredSize(
       LayoutConstant::kVerticalTabStripTopContainerButtonSize);
   gfx::Size size(raw_button_size, raw_button_size);
 
-  if (parent() && parent()->GetLayoutManager()) {
-    views::BoxLayout* layout =
-        static_cast<views::BoxLayout*>(parent()->GetLayoutManager());
-    if (layout->GetOrientation() ==
-        views::BoxLayout::Orientation::kHorizontal) {
-      size.set_width(size.width() * expansion_factor_);
-    } else {
-      size.set_height(size.height() * expansion_factor_);
-    }
+  if (expansion_orientation_ == views::LayoutOrientation::kHorizontal) {
+    size.set_width(size.width() * expansion_factor_);
+  } else {
+    size.set_height(size.height() * expansion_factor_);
   }
   return size;
 }
@@ -135,20 +139,32 @@ void TabStripFlatEdgeButton::SetExpansionFactor(float factor) {
   PreferredSizeChanged();
 }
 
+void TabStripFlatEdgeButton::SetExpansionOrientation(
+    views::LayoutOrientation orientation) {
+  if (expansion_orientation_ == orientation) {
+    return;
+  }
+  expansion_orientation_ = orientation;
+  PreferredSizeChanged();
+}
+
 void TabStripFlatEdgeButton::SetFlatEdgeFactor(float factor) {
   if (flat_edge_factor_ == factor) {
     return;
   }
   flat_edge_factor_ = factor;
 
-  SetProperty(views::kHighlightPathGeneratorKey,
-              std::make_unique<views::RoundRectHighlightPathGenerator>(
-                  gfx::Insets(), GetButtonCornerRadii()));
-  // The ink drop doesn't automatically pick up on rounded corner changes, so │
-  // we need to manually notify it here.
-  views::InkDrop::Get(this)->GetInkDrop()->HostSizeChanged(size());
+  UpdateHighlightPathAndInkDrop();
+}
 
-  SchedulePaint();
+void TabStripFlatEdgeButton::SetShouldShowLabel(bool show_label) {
+  should_show_label_ = show_label;
+  if (should_show_label_) {
+    label()->SetPaintToLayer();
+    label()->SetSkipSubpixelRenderingOpacityCheck(true);
+    label()->layer()->SetFillsBoundsOpaquely(false);
+    label()->SetSubpixelRenderingEnabled(false);
+  }
 }
 
 base::CallbackListSubscription
@@ -162,6 +178,9 @@ void TabStripFlatEdgeButton::NotifyWillInvokeAction() {
 }
 
 void TabStripFlatEdgeButton::OnPaintBackground(gfx::Canvas* canvas) {
+  if (paint_transparent_) {
+    return;
+  }
   const SkColor color = GetColorProvider()->GetColor(GetBackgroundColor());
 
   cc::PaintFlags flags;
@@ -179,6 +198,16 @@ void TabStripFlatEdgeButton::OnThemeChanged() {
   if (model && model->IsVectorIcon()) {
     UpdateIcon(*model);
   }
+  if (should_show_label_) {
+    UpdateLabelColor();
+  }
+  const bool frame_active = GetWidget() && GetWidget()->ShouldPaintAsActive();
+  ConfigureToolbarInkdropForRefresh2023(
+      this,
+      frame_active ? kColorTabStripControlButtonInkDrop
+                   : kColorTabStripControlButtonInkDropFrameInactive,
+      frame_active ? kColorTabStripControlButtonInkDropRipple
+                   : kColorTabStripControlButtonInkDropRippleFrameInactive);
 }
 
 bool TabStripFlatEdgeButton::GetHitTestMask(SkPath* mask) const {
@@ -192,10 +221,36 @@ void TabStripFlatEdgeButton::SetFlatEdge(FlatEdge flat_edge) {
   }
   flat_edge_ = flat_edge;
 
+  UpdateHighlightPathAndInkDrop();
+}
+
+void TabStripFlatEdgeButton::SetCornerRadius(float corner_radius) {
+  if (corner_radius_ == corner_radius) {
+    return;
+  }
+  corner_radius_ = corner_radius;
+
+  UpdateHighlightPathAndInkDrop();
+}
+
+void TabStripFlatEdgeButton::UpdateHighlightPathAndInkDrop() {
   SetProperty(views::kHighlightPathGeneratorKey,
               std::make_unique<views::RoundRectHighlightPathGenerator>(
                   gfx::Insets(), GetButtonCornerRadii()));
+  // The ink drop doesn't automatically pick up on rounded corner changes, so
+  // we need to manually notify it here.
+  if (GetWidget() && views::InkDrop::Get(this)->HasInkDrop()) {
+    views::InkDrop::Get(this)->GetInkDrop()->HostSizeChanged(size());
+  }
 
+  SchedulePaint();
+}
+
+void TabStripFlatEdgeButton::SetPaintTransparent(bool paint_transparent) {
+  if (paint_transparent_ == paint_transparent) {
+    return;
+  }
+  paint_transparent_ = paint_transparent;
   SchedulePaint();
 }
 
@@ -204,6 +259,24 @@ void TabStripFlatEdgeButton::SetIconSize(int icon_size) {
     return;
   }
   icon_size_ = icon_size;
+
+  const std::optional<ui::ImageModel>& model =
+      GetImageModel(views::Button::STATE_NORMAL);
+  if (model && model->IsVectorIcon()) {
+    UpdateIcon(*model);
+  }
+}
+
+void TabStripFlatEdgeButton::SetLabelText(const std::u16string& text) {
+  if (label_text_ == text) {
+    return;
+  }
+  label_text_ = text;
+  UpdateLabel(width() > CalculatePreferredSize({}).width());
+}
+
+void TabStripFlatEdgeButton::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+  UpdateLabel(width() > CalculatePreferredSize({}).width());
 }
 
 void TabStripFlatEdgeButton::AddedToWidget() {
@@ -230,42 +303,57 @@ ui::ColorId TabStripFlatEdgeButton::GetBackgroundColor() const {
 
 gfx::RoundedCornersF TabStripFlatEdgeButton::GetButtonCornerRadii() const {
   constexpr float kFlatRadius = 2.0f;
-  constexpr float kRoundedRadius = 10.0f;
-  float flat_radius = kFlatRadius + ((kRoundedRadius - kFlatRadius) *
+  const float rounded_radius = corner_radius_.value_or(10.0f);
+  float flat_radius = kFlatRadius + ((rounded_radius - kFlatRadius) *
                                      (1.0f - flat_edge_factor_));
 
   switch (flat_edge_) {
     case FlatEdge::kNone:
-      return gfx::RoundedCornersF(kRoundedRadius, kRoundedRadius,
-                                  kRoundedRadius, kRoundedRadius);
+      return gfx::RoundedCornersF(rounded_radius, rounded_radius,
+                                  rounded_radius, rounded_radius);
     case FlatEdge::kTop:
-      return gfx::RoundedCornersF(flat_radius, flat_radius, kRoundedRadius,
-                                  kRoundedRadius);
+      return gfx::RoundedCornersF(flat_radius, flat_radius, rounded_radius,
+                                  rounded_radius);
     case FlatEdge::kLeft:
-      return gfx::RoundedCornersF(flat_radius, kRoundedRadius, kRoundedRadius,
+      return gfx::RoundedCornersF(flat_radius, rounded_radius, rounded_radius,
                                   flat_radius);
     case FlatEdge::kBottom:
-      return gfx::RoundedCornersF(kRoundedRadius, kRoundedRadius, flat_radius,
+      return gfx::RoundedCornersF(rounded_radius, rounded_radius, flat_radius,
                                   flat_radius);
     case FlatEdge::kRight:
-      return gfx::RoundedCornersF(kRoundedRadius, flat_radius, flat_radius,
-                                  kRoundedRadius);
+      return gfx::RoundedCornersF(rounded_radius, flat_radius, flat_radius,
+                                  rounded_radius);
   }
 }
 
 SkRRect TabStripFlatEdgeButton::GetButtonShape() const {
-  const gfx::RoundedCornersF corners = GetButtonCornerRadii();
-  const SkRect rect = gfx::RectToSkRect(GetLocalBounds());
+  return gfx::RoundedRectToSkRRect(GetLocalBounds(), GetButtonCornerRadii());
+}
 
-  SkVector radii[4];
-  radii[0] = {corners.upper_left(), corners.upper_left()};
-  radii[1] = {corners.upper_right(), corners.upper_right()};
-  radii[2] = {corners.lower_right(), corners.lower_right()};
-  radii[3] = {corners.lower_left(), corners.lower_left()};
+void TabStripFlatEdgeButton::UpdateLabel(bool should_show) {
+  if (!should_show_label_) {
+    return;
+  }
+  if (should_show == GetText().empty()) {
+    SetHorizontalAlignment(should_show ? gfx::ALIGN_LEFT : gfx::ALIGN_CENTER);
+    SetInsets(should_show ? gfx::Insets::VH(0, kButtonWithLabelPadding)
+                          : gfx::Insets());
+  }
+  auto label = should_show ? label_text_ : std::u16string();
+  if (label != GetText()) {
+    SetText(label);
+  }
+  if (should_show) {
+    UpdateLabelColor();
+  }
+}
 
-  SkRRect rrect;
-  rrect.setRectRadii(rect, radii);
-  return rrect;
+void TabStripFlatEdgeButton::UpdateLabelColor() {
+  const ui::ColorId color_id = GetForegroundColor();
+  SetTextColor(views::Button::STATE_NORMAL, color_id);
+  SetTextColor(views::Button::STATE_HOVERED, color_id);
+  SetTextColor(views::Button::STATE_PRESSED, color_id);
+  SetTextColor(views::Button::STATE_DISABLED, color_id);
 }
 
 BEGIN_METADATA(TabStripFlatEdgeButton)

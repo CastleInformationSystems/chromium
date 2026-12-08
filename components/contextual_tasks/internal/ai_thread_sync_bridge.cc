@@ -7,7 +7,6 @@
 #include "base/functional/callback_helpers.h"
 #include "components/sync/base/deletion_origin.h"
 #include "components/sync/model/data_batch.h"
-#include "components/sync/model/in_memory_metadata_change_list.h"
 #include "components/sync/model/mutable_data_batch.h"
 
 namespace contextual_tasks {
@@ -38,6 +37,8 @@ void ApplyEntityProtoToTrimmedSpecifics(
   mutable_base_specifics->set_conversation_turn_id(
       entity.specifics().conversation_turn_id());
   mutable_base_specifics->set_title(entity.specifics().title());
+  mutable_base_specifics->set_last_turn_time_unix_epoch_millis(
+      entity.specifics().last_turn_time_unix_epoch_millis());
 }
 
 }  // namespace
@@ -54,11 +55,6 @@ AiThreadSyncBridge::AiThreadSyncBridge(
 
 AiThreadSyncBridge::~AiThreadSyncBridge() = default;
 
-std::unique_ptr<syncer::MetadataChangeList>
-AiThreadSyncBridge::CreateMetadataChangeList() {
-  return std::make_unique<syncer::InMemoryMetadataChangeList>();
-}
-
 std::optional<syncer::ModelError> AiThreadSyncBridge::MergeFullSyncData(
     std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
     syncer::EntityChangeList entity_change_list) {
@@ -71,9 +67,9 @@ AiThreadSyncBridge::ApplyIncrementalSyncChanges(
     std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
     syncer::EntityChangeList entity_changes) {
   std::unique_ptr<syncer::DataTypeStore::WriteBatch> batch =
-      data_type_store_->CreateWriteBatch();
+      data_type_store_->CreateWriteBatch(std::move(metadata_change_list));
   std::vector<proto::AiThreadEntity> added_or_updated;
-  std::vector<base::Uuid> removed;
+  std::vector<std::string> removed_server_ids;
   for (const std::unique_ptr<syncer::EntityChange>& change : entity_changes) {
     const sync_pb::EntitySpecifics& entity_specifics = change->data().specifics;
 
@@ -91,13 +87,11 @@ AiThreadSyncBridge::ApplyIncrementalSyncChanges(
       case syncer::EntityChange::ACTION_DELETE:
         ai_thread_entities_.erase(change->storage_key());
         batch->DeleteData(change->storage_key());
-        removed.emplace_back(
-            base::Uuid::ParseCaseInsensitive(change->storage_key()));
+        removed_server_ids.push_back(change->storage_key());
         break;
     }
   }
 
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   data_type_store_->CommitWriteBatch(
       std::move(batch),
       base::BindOnce(&AiThreadSyncBridge::OnDataTypeStoreCommit,
@@ -105,7 +99,7 @@ AiThreadSyncBridge::ApplyIncrementalSyncChanges(
 
   for (auto& observer : observers_) {
     observer.OnThreadAddedOrUpdatedRemotely(added_or_updated);
-    observer.OnThreadRemovedRemotely(removed);
+    observer.OnThreadRemovedRemotely(removed_server_ids);
   }
   return std::nullopt;
 }
@@ -148,16 +142,17 @@ std::string AiThreadSyncBridge::GetStorageKey(
 
 void AiThreadSyncBridge::ApplyDisableSyncChanges(
     std::unique_ptr<syncer::MetadataChangeList> delete_metadata_change_list) {
-  std::vector<base::Uuid> uuids;
+  std::vector<std::string> removed_server_ids;
   for (const auto& [server_id, entity] : ai_thread_entities_) {
-    uuids.push_back(base::Uuid::ParseCaseInsensitive(server_id));
+    removed_server_ids.push_back(server_id);
   }
   ai_thread_entities_.clear();
-  data_type_store_->DeleteAllDataAndMetadata(base::DoNothing());
+  data_type_store_->DeleteAllDataAndMetadata(
+      std::move(delete_metadata_change_list), base::DoNothing());
   weak_ptr_factory_.InvalidateWeakPtrs();
 
   for (auto& observer : observers_) {
-    observer.OnThreadRemovedRemotely(uuids);
+    observer.OnThreadRemovedRemotely(removed_server_ids);
   }
 }
 

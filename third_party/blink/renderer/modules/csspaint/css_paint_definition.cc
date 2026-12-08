@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "base/check_op.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_no_argument_constructor.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_paint_callback.h"
@@ -18,9 +19,9 @@
 #include "third_party/blink/renderer/modules/csspaint/paint_rendering_context_2d.h"
 #include "third_party/blink/renderer/modules/csspaint/paint_size.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
-#include "third_party/blink/renderer/platform/bindings/v8_binding_macros.h"
 #include "third_party/blink/renderer/platform/graphics/paint_generated_image.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
+#include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
 namespace blink {
 
@@ -32,6 +33,26 @@ gfx::SizeF GetSpecifiedSize(const gfx::SizeF& size, float zoom) {
     return a * un_zoom_factor;
   };
   return gfx::SizeF(un_zoom_fn(size.width()), un_zoom_fn(size.height()));
+}
+
+std::unique_ptr<CrossThreadStyleValue> CreateUpdatedStyleValue(
+    const PaintWorkletInput::PropertyValue& value,
+    const CrossThreadStyleValue& old_style_value) {
+  switch (old_style_value.GetType()) {
+    case CrossThreadStyleValue::StyleValueType::kUnitType:
+      DCHECK(value.float_value);
+      return std::make_unique<CrossThreadUnitValue>(
+          value.float_value.value(),
+          To<CrossThreadUnitValue>(old_style_value).GetUnitType());
+    case CrossThreadStyleValue::StyleValueType::kColorType:
+      DCHECK(value.color_value);
+      return std::make_unique<CrossThreadColorValue>(
+          Color::FromSkColor4f(value.color_value.value()));
+    case CrossThreadStyleValue::StyleValueType::kUnknownType:
+    case CrossThreadStyleValue::StyleValueType::kUnparsedType:
+    case CrossThreadStyleValue::StyleValueType::kKeywordType:
+      NOTREACHED();
+  }
 }
 
 }  // namespace
@@ -84,16 +105,24 @@ PaintRecord CSSPaintDefinition::Paint(
     float zoom,
     StylePropertyMapReadOnly* style_map,
     const GCedCSSStyleValueVector* paint_arguments) {
+  if (!script_state_->ContextIsValid()) {
+    return PaintRecord();
+  }
   const gfx::SizeF specified_size = GetSpecifiedSize(container_size, zoom);
   ScriptState::Scope scope(script_state_);
+  v8::Isolate* isolate = script_state_->GetIsolate();
+
+  // Catch and report exceptions from both constructing the paint class and
+  // invoking paint() within the worklet scope so they never remain pending on
+  // the isolate and leak into synchronous callers.
+  v8::TryCatch try_catch(isolate);
+  try_catch.SetVerbose(true);
 
   MaybeCreatePaintInstance();
   // We may have failed to create an instance, in which case produce an
   // invalid image.
   if (instance_.IsEmpty())
     return PaintRecord();
-
-  v8::Isolate* isolate = script_state_->GetIsolate();
 
   // Do subpixel snapping for the |container_size|.
   auto* rendering_context = MakeGarbageCollected<PaintRenderingContext2D>(
@@ -113,9 +142,6 @@ PaintRecord CSSPaintDefinition::Paint(
     paint_arguments = empty_arguments.Get();
   }
 
-  v8::TryCatch try_catch(isolate);
-  try_catch.SetVerbose(true);
-
   // The paint function may have produced an error, in which case produce an
   // invalid image.
   if (paint_
@@ -132,34 +158,14 @@ void CSSPaintDefinition::ApplyAnimatedPropertyOverrides(
     PaintWorkletStylePropertyMap* style_map,
     const CompositorPaintWorkletJob::AnimatedPropertyValues&
         animated_property_values) {
-  for (const auto& property_value : animated_property_values) {
-    DCHECK(property_value.second.has_value());
-    String property_name(
-        property_value.first.custom_property_name.value().c_str());
-    DCHECK(style_map->StyleMapData().Contains(property_name));
-    CrossThreadStyleValue* old_value =
-        style_map->StyleMapData().at(property_name);
-    switch (old_value->GetType()) {
-      case CrossThreadStyleValue::StyleValueType::kUnitType: {
-        DCHECK(property_value.second.float_value);
-        std::unique_ptr<CrossThreadUnitValue> new_value =
-            std::make_unique<CrossThreadUnitValue>(
-                property_value.second.float_value.value(),
-                DynamicTo<CrossThreadUnitValue>(old_value)->GetUnitType());
-        style_map->StyleMapData().Set(property_name, std::move(new_value));
-        break;
-      }
-      case CrossThreadStyleValue::StyleValueType::kColorType: {
-        DCHECK(property_value.second.color_value);
-        std::unique_ptr<CrossThreadColorValue> new_value =
-            std::make_unique<CrossThreadColorValue>(Color::FromSkColor4f(
-                property_value.second.color_value.value()));
-        style_map->StyleMapData().Set(property_name, std::move(new_value));
-        break;
-      }
-      default:
-        NOTREACHED();
-    }
+  auto& style_map_data = style_map->StyleMapData();
+  for (const auto& [key, value] : animated_property_values) {
+    DCHECK(value.has_value());
+    String property_name = String::FromUtf8(key.custom_property_name.value());
+    auto it = style_map_data.find(property_name);
+    CHECK_NE(it, style_map_data.end());
+    DCHECK(it->value);
+    it->value = CreateUpdatedStyleValue(value, *it->value);
   }
 }
 

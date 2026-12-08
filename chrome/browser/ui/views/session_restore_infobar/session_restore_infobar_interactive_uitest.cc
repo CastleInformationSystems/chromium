@@ -4,22 +4,25 @@
 
 #include <memory>
 
+#include "base/scoped_observation.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/infobars/infobar_features.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/infobars/confirm_infobar.h"
+#include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_controller.h"
-#include "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_delegate.h"
+#include "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_manager.h"
 #include "chrome/browser/ui/webui/test_support/webui_interactive_test_mixin.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/branded_strings.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "chrome/test/interaction/tracked_element_webcontents.h"
@@ -33,6 +36,12 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/animation/animation_test_api.h"
+#include "ui/gfx/animation/slide_animation.h"
+#include "ui/views/view.h"
+#include "ui/views/view_observer.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
 namespace session_restore_infobar {
@@ -40,6 +49,40 @@ namespace session_restore_infobar {
 namespace {
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTabContents);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kThirdTabContents);
+
+class ViewBoundsAndVisibilityObserver : public views::ViewObserver {
+ public:
+  void Observe(views::View* view, int expected_height) {
+    expected_height_ = expected_height;
+    observation_.Observe(view);
+  }
+
+  void OnViewVisibilityChanged(views::View* observed_view,
+                               views::View* starting_view,
+                               bool visible) override {
+    if (observed_view == observation_.GetSource() && !visible) {
+      collapsed_or_resized_ = true;
+    }
+  }
+
+  void OnViewBoundsChanged(views::View* observed_view) override {
+    if (observed_view->bounds().height() != expected_height_) {
+      collapsed_or_resized_ = true;
+    }
+  }
+
+  void OnViewIsDeleting(views::View* observed_view) override {
+    observation_.Reset();
+  }
+
+  bool collapsed_or_resized() const { return collapsed_or_resized_; }
+
+ private:
+  int expected_height_ = 0;
+  bool collapsed_or_resized_ = false;
+  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
+};
+
 }  // namespace
 
 class SessionRestoreInfobarInteractiveTest
@@ -64,10 +107,11 @@ class SessionRestoreInfobarInteractiveTest
  protected:
   bool IsDefaultContinueSession() const { return GetParam(); }
 
-  void CreateInfobar(Browser* browser, bool is_post_crash_launch) {
+  void CreateInfobar(BrowserWindowInterface* browser,
+                     bool is_post_crash_launch) {
     auto* controller =
         session_restore_infobar::SessionRestoreInfobarController::From(browser);
-    controller->MaybeShowInfoBar(*browser->profile(), is_post_crash_launch);
+    controller->MaybeShowInfoBar(*browser->GetProfile(), is_post_crash_launch);
   }
 
  private:
@@ -89,10 +133,11 @@ class SessionRestoreInfobarDefaultTest : public InteractiveBrowserTest {
       const SessionRestoreInfobarDefaultTest&) = delete;
 
  protected:
-  void CreateInfobar(Browser* browser, bool is_post_crash_launch) {
+  void CreateInfobar(BrowserWindowInterface* browser,
+                     bool is_post_crash_launch) {
     auto* controller =
         session_restore_infobar::SessionRestoreInfobarController::From(browser);
-    controller->MaybeShowInfoBar(*browser->profile(), is_post_crash_launch);
+    controller->MaybeShowInfoBar(*browser->GetProfile(), is_post_crash_launch);
   }
 
  private:
@@ -114,10 +159,11 @@ class SessionRestoreInfobarDefaultOffTest : public InteractiveBrowserTest {
       const SessionRestoreInfobarDefaultOffTest&) = delete;
 
  protected:
-  void CreateInfobar(Browser* browser, bool is_post_crash_launch) {
+  void CreateInfobar(BrowserWindowInterface* browser,
+                     bool is_post_crash_launch) {
     auto* controller =
         session_restore_infobar::SessionRestoreInfobarController::From(browser);
-    controller->MaybeShowInfoBar(*browser->profile(), is_post_crash_launch);
+    controller->MaybeShowInfoBar(*browser->GetProfile(), is_post_crash_launch);
   }
 
  private:
@@ -133,7 +179,7 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreInfobarDefaultOffTest,
   RunTestSequence(
       WaitForShow(ConfirmInfoBar::kInfoBarElementId),
       CheckView(ConfirmInfoBar::kInfoBarElementId, [](ConfirmInfoBar* infobar) {
-        return static_cast<SessionRestoreInfoBarDelegate*>(infobar->delegate())
+        return static_cast<ConfirmInfoBarDelegate*>(infobar->delegate())
                    ->GetMessageText() ==
                l10n_util::GetStringUTF16(
                    IDS_SESSION_RESTORE_TURN_OFF_RESTORE_FROM_RESTART);
@@ -156,7 +202,7 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreInfobarDefaultTest,
   RunTestSequence(
       WaitForShow(ConfirmInfoBar::kInfoBarElementId),
       CheckView(ConfirmInfoBar::kInfoBarElementId, [](ConfirmInfoBar* infobar) {
-        return static_cast<SessionRestoreInfoBarDelegate*>(infobar->delegate())
+        return static_cast<ConfirmInfoBarDelegate*>(infobar->delegate())
                    ->GetMessageText() ==
                l10n_util::GetStringUTF16(IDS_SESSION_RESTORE_TURN_ON);
       }));
@@ -174,7 +220,7 @@ IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest,
 // preferences are set to open the new tab page.
 IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest,
                        InfobarNotShownForOtherSettings) {
-  browser()->profile()->GetPrefs()->SetInteger(prefs::kRestoreOnStartup, 4);
+  browser()->GetProfile()->GetPrefs()->SetInteger(prefs::kRestoreOnStartup, 4);
 
   CreateInfobar(browser(), false);
   RunTestSequence(EnsureNotPresent(ConfirmInfoBar::kInfoBarElementId));
@@ -185,7 +231,7 @@ IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest,
 IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest,
                        InfoBarNotShownWhenClearOnExit) {
   HostContentSettingsMap* host_content_settings_map =
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
   host_content_settings_map->SetDefaultContentSetting(
       ContentSettingsType::COOKIES, CONTENT_SETTING_BLOCK);
 
@@ -204,7 +250,7 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreInfobarDefaultTest,
   RunTestSequence(
       WaitForShow(ConfirmInfoBar::kInfoBarElementId),
       CheckView(ConfirmInfoBar::kInfoBarElementId, [](ConfirmInfoBar* infobar) {
-        return static_cast<SessionRestoreInfoBarDelegate*>(infobar->delegate())
+        return static_cast<ConfirmInfoBarDelegate*>(infobar->delegate())
                    ->GetMessageText() ==
                l10n_util::GetStringUTF16(IDS_SESSION_RESTORE_TURN_ON);
       }));
@@ -253,7 +299,7 @@ IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest,
   RunTestSequence(WaitForShow(ConfirmInfoBar::kInfoBarElementId),
                   // Change the pref to open the new tab page.
                   Do([this]() {
-                    browser()->profile()->GetPrefs()->SetInteger(
+                    browser()->GetProfile()->GetPrefs()->SetInteger(
                         prefs::kRestoreOnStartup, 4);
                   }),
                   WaitForHide(ConfirmInfoBar::kInfoBarElementId));
@@ -311,7 +357,7 @@ IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest,
   RunTestSequence(WaitForShow(ConfirmInfoBar::kInfoBarElementId),
                   // Change the pref to continue where you left off.
                   Do([this]() {
-                    browser()->profile()->GetPrefs()->SetInteger(
+                    browser()->GetProfile()->GetPrefs()->SetInteger(
                         prefs::kRestoreOnStartup, 1);
                   }),
                   // The infobar should be hidden after the pref change.
@@ -344,14 +390,14 @@ IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest, MultipleMetrics) {
           : "SessionRestore.InfoBar.TurnOnSessionRestore";
 
   histogram_tester.ExpectBucketCount(
-      histogram_name, SessionRestoreInfoBarDelegate::InfobarAction::kShown, 1);
+      histogram_name, InfobarAction::kShown, 1);
 
   histogram_tester.ExpectBucketCount(
-      histogram_name, SessionRestoreInfoBarDelegate::InfobarAction::kDismissed,
+      histogram_name, InfobarAction::kDismissed,
       1);
 
   histogram_tester.ExpectBucketCount(
-      histogram_name, SessionRestoreInfoBarDelegate::InfobarAction::kIgnored,
+      histogram_name, InfobarAction::kIgnored,
       0);
 }
 
@@ -374,19 +420,107 @@ IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest, MetricsIgnored) {
           : "SessionRestore.InfoBar.TurnOnSessionRestore";
 
   histogram_tester.ExpectBucketCount(
-      histogram_name, SessionRestoreInfoBarDelegate::InfobarAction::kShown, 1);
+      histogram_name, InfobarAction::kShown, 1);
 
   histogram_tester.ExpectBucketCount(
-      histogram_name, SessionRestoreInfoBarDelegate::InfobarAction::kDismissed,
+      histogram_name, InfobarAction::kDismissed,
       0);
 
   histogram_tester.ExpectBucketCount(
-      histogram_name, SessionRestoreInfoBarDelegate::InfobarAction::kIgnored,
+      histogram_name, InfobarAction::kIgnored,
       1);
+}
+
+// Regression test for crbug.com/568176548: dismissing the session restore
+// infobar when animations are disabled must not destroy the InfoBarView while
+// InfoBarDismissed() is still on the stack before RemoveSelf() runs.
+IN_PROC_BROWSER_TEST_P(SessionRestoreInfobarInteractiveTest,
+                       DismissWithAnimationsDisabled) {
+  const auto render_mode = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+      gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+  CreateInfobar(browser(), false);
+  RunTestSequence(WaitForShow(ConfirmInfoBar::kInfoBarElementId),
+                  PressButton(ConfirmInfoBar::kDismissButtonElementId),
+                  WaitForHide(ConfirmInfoBar::kInfoBarElementId));
 }
 
 INSTANTIATE_TEST_SUITE_P(All,
                          SessionRestoreInfobarInteractiveTest,
                          testing::Bool());
+
+class SessionRestoreInfobarCentralizedInteractiveTest
+    : public InteractiveBrowserTest {
+ protected:
+  SessionRestoreInfobarCentralizedInteractiveTest() {
+    feature_list_.InitWithFeaturesAndParameters(
+        {{features::kSessionRestoreInfobar,
+          {{features::kSetDefaultToContinueSession.name, "true"}}},
+         {infobars::kCentralizedInfoBarFramework,
+          {{"MigratedSessionRestore", "true"}}}},
+        {omnibox::kOmniboxEverywhere});
+  }
+  ~SessionRestoreInfobarCentralizedInteractiveTest() override = default;
+
+  void CreateInfobar(BrowserWindowInterface* browser,
+                     bool is_post_crash_launch) {
+    auto* controller =
+        session_restore_infobar::SessionRestoreInfobarController::From(browser);
+    controller->MaybeShowInfoBar(*browser->GetProfile(), is_post_crash_launch);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SessionRestoreInfobarCentralizedInteractiveTest,
+                       DoesNotAnimateOrCollapseAcrossTabSwitches) {
+  const auto render_mode = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+      gfx::Animation::RichAnimationRenderMode::FORCE_ENABLED);
+
+  ViewBoundsAndVisibilityObserver container_observer;
+  int steady_height = 0;
+
+  CreateInfobar(browser(), false);
+
+  RunTestSequence(
+      WaitForShow(ConfirmInfoBar::kInfoBarElementId),
+      WithView(ConfirmInfoBar::kInfoBarElementId,
+               [&](ConfirmInfoBar* infobar) {
+                 infobar->animation_for_testing()->End();
+                 steady_height = infobar->target_height();
+               }),
+      WithView(kInfoBarContainerElementId,
+               [&](InfoBarContainerView* container) {
+                 container->GetWidget()->LayoutRootViewIfNecessary();
+                 ASSERT_GT(steady_height, 0);
+                 ASSERT_EQ(steady_height, container->bounds().height());
+                 container_observer.Observe(container, steady_height);
+               }),
+      AddInstrumentedTab(kSecondTabContents, GURL("about:blank")),
+      CheckView(ConfirmInfoBar::kInfoBarElementId,
+                [&](ConfirmInfoBar* infobar) {
+                  return !infobar->animation_for_testing()->is_animating() &&
+                         infobar->computed_height() == steady_height;
+                }),
+      AddInstrumentedTab(kThirdTabContents, GURL("about:blank")),
+      CheckView(ConfirmInfoBar::kInfoBarElementId,
+                [&](ConfirmInfoBar* infobar) {
+                  return !infobar->animation_for_testing()->is_animating() &&
+                         infobar->computed_height() == steady_height;
+                }),
+      SelectTab(kTabStripElementId, 0),
+      CheckView(ConfirmInfoBar::kInfoBarElementId,
+                [&](ConfirmInfoBar* infobar) {
+                  return !infobar->animation_for_testing()->is_animating() &&
+                         infobar->computed_height() == steady_height;
+                }),
+      SelectTab(kTabStripElementId, 1),
+      CheckView(ConfirmInfoBar::kInfoBarElementId,
+                [&](ConfirmInfoBar* infobar) {
+                  return !infobar->animation_for_testing()->is_animating() &&
+                         infobar->computed_height() == steady_height;
+                }),
+      Check([&]() { return !container_observer.collapsed_or_resized(); }));
+}
 
 }  // namespace session_restore_infobar

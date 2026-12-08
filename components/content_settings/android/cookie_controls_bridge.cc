@@ -79,24 +79,6 @@ void CookieControlsBridge::OnStatusChanged(
       expiration.InMillisecondsSinceUnixEpoch());
 }
 
-void CookieControlsBridge::OnCookieControlsIconStatusChanged(
-    bool icon_visible,
-    CookieControlsState controls_state,
-    bool should_highlight) {
-  // This function's main use is for web's User Bypass icon, which
-  // does not observe `OnStatusChanged`. Since the Clank icon does
-  // observe `OnStatusChanged`, the only variable we need to pass
-  // on from this function is `should_highlight`.
-  JNIEnv* env = base::android::AttachCurrentThread();
-  Java_CookieControlsBridge_onHighlightCookieControl(
-      env, jobject_, static_cast<bool>(should_highlight));
-}
-
-void CookieControlsBridge::OnReloadThresholdExceeded() {
-  JNIEnv* env = base::android::AttachCurrentThread();
-  Java_CookieControlsBridge_onHighlightPwaCookieControl(env, jobject_);
-}
-
 void CookieControlsBridge::SetThirdPartyCookieBlockingEnabledForSite(
     JNIEnv* env,
     bool block_cookies) {
@@ -107,15 +89,7 @@ void CookieControlsBridge::OnUiClosing(JNIEnv* env) {
   controller_->OnUiClosing();
 }
 
-void CookieControlsBridge::OnEntryPointAnimated(JNIEnv* env) {
-  controller_->OnEntryPointAnimated();
-}
-
 CookieControlsBridge::~CookieControlsBridge() = default;
-
-void CookieControlsBridge::Destroy(JNIEnv* env) {
-  delete this;
-}
 
 static bool JNI_CookieControlsBridge_IsCookieControlsEnabled(
     JNIEnv* env,
@@ -127,15 +101,16 @@ static bool JNI_CookieControlsBridge_IsCookieControlsEnabled(
       ->ShouldBlockThirdPartyCookies();
 }
 
-static int64_t JNI_CookieControlsBridge_Init(
+static jni_zero::JniUniquePtr<CookieControlsBridge>
+JNI_CookieControlsBridge_Init(
     JNIEnv* env,
     const JavaRef<jobject>& obj,
     const JavaRef<jobject>& jweb_contents_android,
     const JavaRef<jobject>& joriginal_browser_context_handle,
     bool is_incognito_branded) {
-  return reinterpret_cast<intptr_t>(new CookieControlsBridge(
+  return jni_zero::MakeUnique<CookieControlsBridge>(
       env, obj, jweb_contents_android, joriginal_browser_context_handle,
-      is_incognito_branded));
+      is_incognito_branded);
 }
 
 }  // namespace content_settings

@@ -43,6 +43,7 @@ namespace {
 using testing::Eq;
 using testing::NotNull;
 
+const char kBooleanPrefName[] = "pref.boolean";
 const char kStringPrefName[] = "pref.string";
 const char kListPrefName[] = "pref.list";
 const char kDictionaryPrefName[] = "pref.dictionary";
@@ -56,25 +57,32 @@ const char kStringOsPriorityPrefName[] = "os.priority.pref.string";
 
 // Assigning an id of 0 to all the test prefs.
 const TestSyncablePrefsDatabase::PrefsMap kSyncablePrefsDatabase = {
+    {kBooleanPrefName,
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kStringPrefName,
-     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone}},
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kListPrefName,
      {0, syncer::PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kMergeableListWithRewriteOnUpdate}},
+      MergeBehavior::kMergeableListWithRewriteOnUpdate,
+      WriteBehavior::kWriteToBoth}},
     {kDictionaryPrefName,
      {0, syncer::PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kMergeableDict}},
+      MergeBehavior::kMergeableDict, WriteBehavior::kWriteToBoth}},
     {kCustomMergePrefName,
-     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kCustom}},
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kCustom,
+      WriteBehavior::kWriteToBoth}},
     {kStringPriorityPrefName,
      {0, syncer::PRIORITY_PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kNone}},
+      MergeBehavior::kNone, WriteBehavior::kWriteToBoth}},
 #if BUILDFLAG(IS_CHROMEOS)
     {kStringOsPrefName,
-     {0, syncer::OS_PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone}},
+     {0, syncer::OS_PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kStringOsPriorityPrefName,
      {0, syncer::OS_PRIORITY_PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kNone}},
+      MergeBehavior::kNone, WriteBehavior::kWriteToBoth}},
 #endif  // BUILDFLAG(IS_CHROMEOS)
 };
 
@@ -160,6 +168,12 @@ std::unique_ptr<PrefServiceSyncable> CreatePrefService(
   factory.set_user_prefs(user_prefs);
   return factory.CreateSyncable(pref_registry.get());
 }
+
+class MockSyncedPrefObserver : public SyncedPrefObserver {
+ public:
+  MOCK_METHOD2(OnStartedSyncing,
+               void(std::string_view path, const base::Value& sync_value));
+};
 
 class AbstractPreferenceMergeTest : public testing::Test {
  protected:
@@ -762,8 +776,14 @@ class PrefModelAssociatorWithPreferencesAccountStorageTest
             base::MakeRefCounted<user_prefs::PrefRegistrySyncable>()),
         local_pref_store_(base::MakeRefCounted<TestingPrefStore>()),
         account_pref_store_(base::MakeRefCounted<TestingPrefStore>()) {
+    pref_registry_->RegisterBooleanPref(
+        kBooleanPrefName, false,
+        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
     pref_registry_->RegisterStringPref(
         kStringPrefName, std::string(),
+        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+    pref_registry_->RegisterBooleanPref(
+        kCustomMergePrefName, false,
         user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
 
     PrefServiceMockFactory factory;
@@ -888,6 +908,65 @@ TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTest,
   ASSERT_EQ(pref_service_->GetString(kStringPrefName), "new value");
 }
 
+// Ensures that during the initial merge, OnStartedSyncing() is invoked with
+// the value coming from sync (remote data), even if the effective pref value
+// after merge differs due to merge logic.
+//
+// The local store is pre-populated and the remote sync data contains different
+// values. One pref remains unchanged when GetValue is called, due to the merge
+// logic, while the other adopts the remote value.
+TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTest,
+       InitialMerge_OnStartedSyncingReceivesRemoteValue) {
+  testing::StrictMock<MockSyncedPrefObserver> mock_synced_pref_observer;
+  pref_model_associator_->AddSyncedPrefObserver(kCustomMergePrefName,
+                                                &mock_synced_pref_observer);
+  pref_model_associator_->AddSyncedPrefObserver(kBooleanPrefName,
+                                                &mock_synced_pref_observer);
+
+  // Load value to local store before initial merge.
+  local_pref_store_->SetValue(kCustomMergePrefName, base::Value(true), 0);
+  local_pref_store_->SetValue(kBooleanPrefName, base::Value(true), 0);
+
+  ASSERT_EQ(pref_service_->GetBoolean(kCustomMergePrefName), true);
+  ASSERT_EQ(pref_service_->GetBoolean(kBooleanPrefName), true);
+
+  // Listen to pref changes.
+  MockPrefChangeCallback pref_change_observer(pref_service_.get());
+  PrefChangeRegistrar registrar;
+  registrar.Init(pref_service_.get());
+  registrar.Add(kCustomMergePrefName, pref_change_observer.GetCallback());
+  registrar.Add(kBooleanPrefName, pref_change_observer.GetCallback());
+
+  // Observers should get notified since the effective value changes.
+  EXPECT_CALL(pref_change_observer, OnPreferenceChanged(kCustomMergePrefName));
+  EXPECT_CALL(pref_change_observer, OnPreferenceChanged(kBooleanPrefName));
+  EXPECT_CALL(
+      mock_synced_pref_observer,
+      OnStartedSyncing(kCustomMergePrefName,
+                       testing::Property(&base::Value::GetBool, false)));
+  EXPECT_CALL(
+      mock_synced_pref_observer,
+      OnStartedSyncing(kBooleanPrefName,
+                       testing::Property(&base::Value::GetBool, false)));
+
+  // Create initial sync data with a different pref value than that in the
+  // local store.
+  syncer::SyncDataList initial_data;
+  initial_data.push_back(
+      CreateRemoteSyncData(kCustomMergePrefName, base::Value(false)));
+  initial_data.push_back(
+      CreateRemoteSyncData(kBooleanPrefName, base::Value(false)));
+
+  MergeDataAndStartSyncing(initial_data);
+  ASSERT_EQ(pref_service_->GetBoolean(kCustomMergePrefName), true);
+  ASSERT_EQ(pref_service_->GetBoolean(kBooleanPrefName), false);
+
+  pref_model_associator_->RemoveSyncedPrefObserver(kCustomMergePrefName,
+                                                   &mock_synced_pref_observer);
+  pref_model_associator_->RemoveSyncedPrefObserver(kBooleanPrefName,
+                                                   &mock_synced_pref_observer);
+}
+
 TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTest,
        ShouldRecordHistogramOnPrefChangeBeforeTypeActive) {
   base::HistogramTester histogram_tester;
@@ -975,88 +1054,7 @@ TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTest,
   EXPECT_TRUE(account_pref_store_->GetValues().empty());
 }
 
-class PrefModelAssociatorWithPreferencesAccountStorageTestWithoutSelectedTypes
-    : public PrefModelAssociatorWithPreferencesAccountStorageTest {
- public:
-  PrefModelAssociatorWithPreferencesAccountStorageTestWithoutSelectedTypes() {
-    feature_list_.InitAndDisableFeature(
-        syncer::kSyncPreferencesUseSelectedTypes);
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithoutSelectedTypes,
-       DoesNotCommitPrefAddedBeforeMergeDataAndStartSyncing) {
-  pref_service_->SetString(kStringPrefName, "value");
-
-  // Value is not written to the account store because the data types are not
-  // active yet.
-  EXPECT_FALSE(account_pref_store_->GetValue(kStringPrefName, nullptr));
-  ASSERT_TRUE(local_pref_store_->GetValue(kStringPrefName, nullptr));
-
-  MergeDataAndStartSyncing(/*initial_data=*/{});
-
-  // No changes are committed to sync.
-  EXPECT_TRUE(sync_change_processor_->changes().empty());
-}
-
-TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithoutSelectedTypes,
-       OverridesPrefUpdatedBeforeMergeDataAndStartSyncing) {
-  pref_service_->SetString(kStringPrefName, "new_value");
-
-  // Value is not written to the account store.
-  ASSERT_FALSE(account_pref_store_->GetValue(kStringPrefName, nullptr));
-  ASSERT_TRUE(local_pref_store_->GetValue(kStringPrefName, nullptr));
-
-  syncer::SyncDataList initial_data;
-  initial_data.push_back(
-      CreateRemoteSyncData(kStringPrefName, base::Value("old_value")));
-  MergeDataAndStartSyncing(initial_data);
-
-  // Updated value is hidden by the stale remote value. The remote value is
-  // considered stale because the local value, written before sync init, is more
-  // recent but is still hidden by the account value. See crbug.com/464008640
-  // for more details.
-  EXPECT_EQ(pref_service_->GetString(kStringPrefName), "old_value");
-}
-
-TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithoutSelectedTypes,
-       OverwritesAccountPrefValueUponMergeDataAndStartSyncing) {
-  // Pre-existing value in the account store.
-  account_pref_store_->SetValue(kStringPrefName, base::Value("new_value"), 0);
-  ASSERT_EQ(pref_service_->GetString(kStringPrefName), "new_value");
-
-  // Listen to pref changes.
-  MockPrefChangeCallback observer(pref_service_.get());
-  PrefChangeRegistrar registrar;
-  registrar.Init(pref_service_.get());
-  registrar.Add(kStringPrefName, observer.GetCallback());
-
-  // Observer should get notified since the effective value changes.
-  EXPECT_CALL(observer, OnPreferenceChanged);
-
-  syncer::SyncDataList initial_data;
-  initial_data.push_back(
-      CreateRemoteSyncData(kStringPrefName, base::Value("old_value")));
-  MergeDataAndStartSyncing(initial_data);
-
-  // Updated value is overwritten by the stale remote value.
-  ASSERT_EQ(pref_service_->GetString(kStringPrefName), "old_value");
-  const base::Value* value = nullptr;
-  account_pref_store_->GetValue(kStringPrefName, &value);
-  EXPECT_THAT(value, Pointee(Eq("old_value")));
-}
-
-class PrefModelAssociatorWithPreferencesAccountStorageTestWithSelectedTypes
-    : public PrefModelAssociatorWithPreferencesAccountStorageTest {
- protected:
-  base::test::ScopedFeatureList feature_list_{
-      syncer::kSyncPreferencesUseSelectedTypes};
-};
-
-TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithSelectedTypes,
+TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTest,
        ShouldCommitPrefAddedBeforeMergeDataAndStartSyncing) {
   pref_service_->SetString(kStringPrefName, "value");
 
@@ -1076,7 +1074,7 @@ TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithSelectedTypes,
       CreateLocalSyncData(kStringPrefName, base::Value("value")).ToString());
 }
 
-TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithSelectedTypes,
+TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTest,
        ShouldCommitPrefUpdatedBeforeMergeDataAndStartSyncing) {
   pref_service_->SetString(kStringPrefName, "new_value");
 
@@ -1104,7 +1102,7 @@ TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithSelectedTypes,
                 .ToString());
 }
 
-TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTestWithSelectedTypes,
+TEST_F(PrefModelAssociatorWithPreferencesAccountStorageTest,
        ShouldCommitPreExistingAccountValueUponMergeDataAndStartSyncing) {
   // Load value to account store before initial merge.
   account_pref_store_->SetValue(kStringPrefName, base::Value("new_value"), 0);

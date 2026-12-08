@@ -8,13 +8,13 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.util.Base64;
 
-import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
+
+import com.google.protobuf.InvalidProtocolBufferException;
 
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.library_loader.LibraryLoader;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
@@ -23,8 +23,6 @@ import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.components.optimization_guide.proto.HintsProto.OptimizationType;
 import org.chromium.components.optimization_guide.proto.PushNotificationProto.HintNotificationPayload;
 
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -41,28 +39,6 @@ public class OptimizationGuidePushNotificationManager {
     private static @Nullable Boolean sNativeIsInitialized;
 
     private static final String TAG = "OGPNotificationMngr";
-
-    private static final String READ_CACHE_RESULT_HISTOGRAM =
-            "OptimizationGuide.PushNotifications.ReadCacheResult";
-
-    // Should be in sync with the enum "OptimizationGuideReadCacheResult" in
-    // tools/metrics/histograms/enums.xml.
-    @SuppressWarnings("unused")
-    @IntDef({
-        ReadCacheResult.UNKNOWN,
-        ReadCacheResult.SUCCESS,
-        ReadCacheResult.INVALID_PROTO_ERROR,
-        ReadCacheResult.BASE64_ERROR
-    })
-    @Retention(RetentionPolicy.SOURCE)
-    private @interface ReadCacheResult {
-        int UNKNOWN = 0;
-        int SUCCESS = 1;
-        int INVALID_PROTO_ERROR = 2;
-        int BASE64_ERROR = 3;
-
-        int NUM_ENTRIES = 4;
-    }
 
     // All logic here is static, so no instances of this class are needed.
     private OptimizationGuidePushNotificationManager() {}
@@ -116,30 +92,16 @@ public class OptimizationGuidePushNotificationManager {
         Set<String> cache = getStringCacheForOptimizationType(optimizationType);
         if (checkForOverflow(cache)) return null;
 
-        Iterator<String> cache_iter = cache.iterator();
+        Iterator<String> cacheIter = cache.iterator();
 
         List<HintNotificationPayload> notifications = new ArrayList<>();
         for (int i = 0; i < cache.size(); i++) {
             try {
                 HintNotificationPayload payload =
                         HintNotificationPayload.parseFrom(
-                                Base64.decode(cache_iter.next(), Base64.DEFAULT));
+                                Base64.decode(cacheIter.next(), Base64.DEFAULT));
                 notifications.add(payload);
-                RecordHistogram.recordEnumeratedHistogram(
-                        READ_CACHE_RESULT_HISTOGRAM,
-                        ReadCacheResult.SUCCESS,
-                        ReadCacheResult.NUM_ENTRIES);
-            } catch (com.google.protobuf.InvalidProtocolBufferException e) {
-                RecordHistogram.recordEnumeratedHistogram(
-                        READ_CACHE_RESULT_HISTOGRAM,
-                        ReadCacheResult.INVALID_PROTO_ERROR,
-                        ReadCacheResult.NUM_ENTRIES);
-                Log.e(TAG, Log.getStackTraceString(e));
-            } catch (IllegalArgumentException e) {
-                RecordHistogram.recordEnumeratedHistogram(
-                        READ_CACHE_RESULT_HISTOGRAM,
-                        ReadCacheResult.BASE64_ERROR,
-                        ReadCacheResult.NUM_ENTRIES);
+            } catch (InvalidProtocolBufferException | IllegalArgumentException e) {
                 Log.e(TAG, Log.getStackTraceString(e));
             }
         }
@@ -225,11 +187,11 @@ public class OptimizationGuidePushNotificationManager {
         }
 
         // The notification's payload isn't used so it can be stripped to preserve memory space.
-        HintNotificationPayload slim_payload =
+        HintNotificationPayload slimPayload =
                 HintNotificationPayload.newBuilder(payload).clearPayload().build();
         ChromeSharedPreferences.getInstance()
                 .addToStringSet(
-                        cacheKey(slim_payload.getOptimizationType()),
-                        Base64.encodeToString(slim_payload.toByteArray(), Base64.DEFAULT));
+                        cacheKey(slimPayload.getOptimizationType()),
+                        Base64.encodeToString(slimPayload.toByteArray(), Base64.DEFAULT));
     }
 }

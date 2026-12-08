@@ -5,6 +5,7 @@
 if (is_android) {
   import("//build/config/android/config.gni")
   import("//build/config/android/rules.gni")
+  import("//third_party/jni_zero/jni_zero.gni")
 }
 
 static_library("sync_device_info") {
@@ -35,6 +36,8 @@ static_library("sync_device_info") {
     "local_device_info_provider_impl.h",
     "local_device_info_util.cc",
     "local_device_info_util.h",
+    "remote_device_info.cc",
+    "remote_device_info.h",
   ]
 
   configs += [ "//build/config:precompiled_headers" ]
@@ -46,6 +49,7 @@ static_library("sync_device_info") {
     "//components/sync/protocol",
   ]
   deps = [
+    "//base:i18n",
     "//components/desktop_to_mobile_promos",
     "//components/keyed_service/core",
     "//components/metrics",
@@ -55,10 +59,9 @@ static_library("sync_device_info") {
     "//ui/base",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
   if (is_android) {
     sources += [ "local_device_info_util_android.cc" ]
+    deps += [ ":jni_headers" ]
   }
 
   if (is_chromeos) {
@@ -103,6 +106,8 @@ static_library("test_support") {
     "fake_device_info_tracker.h",
     "fake_local_device_info_provider.cc",
     "fake_local_device_info_provider.h",
+    "test_device_info_builder.cc",
+    "test_device_info_builder.h",
   ]
 
   public_deps = [ ":sync_device_info" ]
@@ -115,11 +120,13 @@ source_set("unit_tests") {
   sources = [
     "device_count_metrics_provider_unittest.cc",
     "device_info_prefs_unittest.cc",
+    "device_info_proto_enum_util_unittest.cc",
     "device_info_sync_bridge_unittest.cc",
     "device_info_util_unittest.cc",
     "device_name_util_unittest.cc",
     "local_device_info_provider_impl_unittest.cc",
     "local_device_info_util_unittest.cc",
+    "remote_device_info_unittest.cc",
   ]
 
   configs += [ "//build/config:precompiled_headers" ]
@@ -130,11 +137,17 @@ source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//components/prefs:test_support",
+    "//components/strings",
     "//components/sync:test_support",
     "//components/version_info:version_string",
     "//testing/gmock",
     "//testing/gtest",
+    "//ui/base",
   ]
+
+  if (is_android) {
+    deps += [ ":sync_device_info_java" ]
+  }
 
   if (is_chromeos) {
     deps += [ "//chromeos/ash/components/system" ]
@@ -142,12 +155,24 @@ source_set("unit_tests") {
 }
 
 if (is_android) {
+  generate_jni("jni_headers") {
+    sources = [ "android/java/src/org/chromium/components/sync_device_info/RemoteDeviceInfo.java" ]
+  }
+
   java_cpp_enum("java_enums") {
     sources = [ "//components/sync_device_info/device_info.h" ]
   }
 
   android_library("sync_device_info_java") {
-    deps = [ "//third_party/androidx:androidx_annotation_annotation_java" ]
-    srcjar_deps = [ ":java_enums" ]
+    sources = [ "android/java/src/org/chromium/components/sync_device_info/RemoteDeviceInfo.java" ]
+    deps = [
+      "//build/android:build_java",
+      "//third_party/androidx:androidx_annotation_annotation_java",
+      "//third_party/jni_zero:jni_zero_java",
+    ]
+    srcjar_deps = [
+      ":java_enums",
+      ":jni_headers",
+    ]
   }
 }

@@ -12,7 +12,7 @@
 #include "base/apple/bundle_locations.h"
 #include "base/apple/foundation_util.h"
 #include "base/command_line.h"
-#include "base/metrics/histogram_macros_local.h"
+#include "base/metrics/histogram_functions.h"
 #include "chrome/app_shim/app_shim_main_delegate.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/mac/app_mode_common.h"
@@ -27,7 +27,7 @@ extern "C" {
 // to force shim upgrades if they are launched before an updated version of
 // Chromium can upgrade them; the old shim will not be able to dyload the
 // new ChromeAppModeStart, so it will fall back to the upgrade path. See
-// https://crbug.com/561205.
+// https://crbug.com/40446322.
 __attribute__((visibility("default"))) int APP_SHIM_ENTRY_POINT_NAME(
     const app_mode::ChromeAppModeInfo* info);
 
@@ -37,7 +37,7 @@ int APP_SHIM_ENTRY_POINT_NAME(const app_mode::ChromeAppModeInfo* info) {
   // The static constructor in //base will have registered PartitionAlloc as
   // the default zone. Allow the //base instance in the main library to
   // register it as well. Otherwise we end up passing memory to free() which
-  // was allocated by an unknown zone. See crbug.com/1274236 for details.
+  // was allocated by an unknown zone. See crbug.com/40206692 for details.
   partition_alloc::AllowDoublePartitionAllocZoneRegistration();
 
   // Set bundle paths. This loads the bundles.
@@ -51,8 +51,7 @@ int APP_SHIM_ENTRY_POINT_NAME(const app_mode::ChromeAppModeInfo* info) {
   base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
       switches::kProcessType, switches::kAppShim);
 
-  // Local histogram to let tests verify that histograms are emitted properly.
-  LOCAL_HISTOGRAM_BOOLEAN("AppShim.Launched", true);
+  base::UmaHistogramBoolean("Apps.AppShim.Launched", true);
 
   AppShimMainDelegate delegate(info);
   content::ContentMainParams params(&delegate);

@@ -11,7 +11,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/common/extensions/api/omnibox.h"
-#include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/autocomplete_input.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
 #include "services/data_decoder/public/cpp/safe_xml_parser.h"
 #include "services/data_decoder/public/mojom/xml_parser.mojom.h"
@@ -27,7 +27,7 @@ namespace {
 std::string CheckedGetElementTag(const base::Value& node) {
   std::string tag;
   bool got_tag = data_decoder::GetXmlElementTagName(node, &tag);
-  DCHECK(got_tag);
+  CHECK(got_tag, base::NotFatalUntil::M161);
   return tag;
 }
 
@@ -42,19 +42,15 @@ void WalkNode(const base::Value& node, DescriptionAndStyles* result) {
     // Append text nodes to our description.
     if (data_decoder::IsXmlElementOfType(
             child, data_decoder::mojom::XmlParser::kTextNodeType)) {
-      DCHECK(child.is_dict());
+      CHECK(child.is_dict(), base::NotFatalUntil::M161);
       const std::string* text =
           child.GetDict().FindString(data_decoder::mojom::XmlParser::kTextKey);
-      DCHECK(text);
+      CHECK(text, base::NotFatalUntil::M161);
       std::u16string sanitized_text = base::UTF8ToUTF16(*text);
-      // Note: We unfortunately can't just use
-      // `AutocompleteMatch::SanitizeString()` directly here, because it
-      // unconditionally trims leading whitespace, which we need to preserve
-      // for any non-first styles.
-      // TODO(devlin): Add a toggle to AutocompleteMatch::SanitizeString() for
-      // that?
-      base::RemoveChars(sanitized_text, AutocompleteMatch::kInvalidChars,
-                        &sanitized_text);
+      // Keep leading whitespace, which we need to preserve for any non-first
+      // styles.
+      sanitized_text = AutocompleteInput::SanitizeString(
+          sanitized_text, /*trim_whitespace=*/false);
       if (result->description.empty()) {
         base::TrimWhitespace(sanitized_text, base::TRIM_LEADING,
                              &sanitized_text);
@@ -141,7 +137,8 @@ void ConstructResultFromValue(
 
   // A helper function to set an error and run the callback.
   auto run_callback_with_error = [&result, &callback](std::string error) {
-    DCHECK_EQ(0u, result.descriptions_and_styles.size());
+    CHECK_EQ(0u, result.descriptions_and_styles.size(),
+             base::NotFatalUntil::M161);
     result.error = std::move(error);
     std::move(callback).Run(std::move(result));
   };

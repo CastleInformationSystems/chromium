@@ -12,11 +12,11 @@ import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.TimeUtils;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.shared_preferences.SharedPreferencesManager;
+import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.multiwindow.UiUtils.NameWindowDialogSource;
 
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -26,7 +26,9 @@ public class MultiWindowMetricsUtils {
     private static final long CYCLE_LENGTH_MS = DateUtils.DAY_IN_MILLIS;
     public static final int INVALID_WINDOW_ID = -1;
     public static final String WINDOWING_MODE_HISTOGRAM_PREFIX = "Android.MultiWindowMode.";
-    public static final String WINDOWING_MODE_HISTOGRAM_SUFFIX = ".Duration2";
+    public static final String WINDOWING_MODE_HISTOGRAM_SUFFIX = ".Duration3";
+
+    private static boolean sIsInitialized;
 
     // These values are persisted to logs. Entries should not be renumbered and
     // numeric values should never be reused.
@@ -48,6 +50,19 @@ public class MultiWindowMetricsUtils {
         int NUM_ENTRIES = 5;
     }
 
+    private static void ensureInitialized() {
+        if (sIsInitialized) return;
+        sIsInitialized = true;
+        // Clear any orphaned in-flight activity lists and start times left on disk from a
+        // previous process that terminated without receiving onStop() (e.g. crash or unexpected
+        // power-off), while preserving cycleStartTime and accumulated durationMs.
+        for (int modeIndex = 1; modeIndex < WindowingMode.NUM_ENTRIES; modeIndex++) {
+            MultiInstancePersistentStore.writeMultiWindowModeActivities(
+                    modeIndex, Collections.emptySet());
+            MultiInstancePersistentStore.removeMultiWindowModeStartTime(modeIndex);
+        }
+    }
+
     /**
      * Updates the activity count for a given windowing mode and starts or stops the clock for
      * tracking time spent in that mode.
@@ -63,18 +78,11 @@ public class MultiWindowMetricsUtils {
      */
     public static void recordWindowingMode(int mode, int windowId, boolean isStarted) {
         if (mode == WindowingMode.UNKNOWN || windowId == INVALID_WINDOW_ID) return;
+        ensureInitialized();
         String windowIdString = Integer.toString(windowId);
-        SharedPreferencesManager prefs = ChromeSharedPreferences.getInstance();
-        String modeActivitiesKey =
-                ChromePreferenceKeys.MULTI_WINDOW_MODE_ACTIVITIES.createKey(mode);
-        Set<String> modeActivities = prefs.readStringSet(modeActivitiesKey, null);
-
-        if (modeActivities == null) {
-            modeActivities = new HashSet<>();
-        } else {
-            // Make a mutable copy of the set, as the returned set should not be modified.
-            modeActivities = new HashSet<>(modeActivities);
-        }
+        // Make a mutable copy of the set, as the returned set should not be modified.
+        Set<String> modeActivities =
+                new HashSet<>(MultiInstancePersistentStore.readMultiWindowModeActivities(mode));
         int oldSize = modeActivities.size();
 
         if (isStarted) {
@@ -83,7 +91,7 @@ public class MultiWindowMetricsUtils {
             modeActivities.remove(windowIdString);
         }
 
-        prefs.writeStringSet(modeActivitiesKey, modeActivities);
+        MultiInstancePersistentStore.writeMultiWindowModeActivities(mode, modeActivities);
 
         if (oldSize == 0 && modeActivities.size() > 0) {
             startOrStopClockForWindowingMode(mode, /* startClock= */ true);
@@ -94,108 +102,130 @@ public class MultiWindowMetricsUtils {
 
     private static void startOrStopClockForWindowingMode(int mode, boolean startClock) {
         if (mode == WindowingMode.UNKNOWN) return;
-        SharedPreferencesManager prefs = ChromeSharedPreferences.getInstance();
-        String startTimeKey = ChromePreferenceKeys.MULTI_WINDOW_MODE_START_TIME.createKey(mode);
         if (startClock) {
-            long currentTime = TimeUtils.elapsedRealtimeMillis();
-            prefs.writeLong(startTimeKey, currentTime);
-            if (!prefs.contains(ChromePreferenceKeys.MULTI_WINDOW_MODE_CYCLE_START_TIME)) {
-                prefs.writeLong(
-                        ChromePreferenceKeys.MULTI_WINDOW_MODE_CYCLE_START_TIME, currentTime);
+            long currentTime = TimeUtils.currentTimeMillis();
+            MultiInstancePersistentStore.writeMultiWindowModeStartTime(mode, currentTime);
+            long cycleStartTime = MultiInstancePersistentStore.readMultiWindowModeCycleStartTime();
+            if (!MultiInstancePersistentStore.containsMultiWindowModeCycleStartTime()
+                    || cycleStartTime <= 0
+                    || currentTime < cycleStartTime) {
+                MultiInstancePersistentStore.writeMultiWindowModeCycleStartTime(currentTime);
+            } else if (currentTime >= cycleStartTime + CYCLE_LENGTH_MS) {
+                recordTimeSpentInWindowingMode(/* stoppedMode= */ WindowingMode.UNKNOWN);
             }
-        } else if (prefs.contains(startTimeKey)) {
+        } else if (MultiInstancePersistentStore.containsMultiWindowModeStartTime(mode)) {
             recordTimeSpentInWindowingMode(mode);
         }
     }
 
     /**
-     * Records the time spent in a given windowing mode.
+     * Records the time spent in a given windowing mode and rotates any elapsed cycles.
      *
      * <p>This method uses a cycling mechanism to batch histogram reports. If at least one cycle
      * (defined by {@link #CYCLE_LENGTH_MS}) has passed since the last report, it finalizes the
      * metrics for the previous cycles, records them to a histogram, and carries over any time from
-     * the current mode into the next cycle. If still within the same cycle, it simply updates the
-     * total duration for the given mode.
+     * active modes into the next cycle. If a mode is being stopped, it also updates the total
+     * duration for that mode in the current cycle.
      *
-     * @param mode The windowing mode to record duration for.
-     * @param currentTime The current timestamp.
+     * @param stoppedMode The windowing mode being stopped, or {@link WindowingMode#UNKNOWN} if only
+     *     rotating elapsed cycles when starting a mode.
      */
     private static void recordTimeSpentInWindowingMode(int stoppedMode) {
-        long currentTime = TimeUtils.elapsedRealtimeMillis();
-        SharedPreferencesManager prefs = ChromeSharedPreferences.getInstance();
-        if (stoppedMode == WindowingMode.UNKNOWN) return;
+        long currentTime = TimeUtils.currentTimeMillis();
+        long cycleStartTime = MultiInstancePersistentStore.readMultiWindowModeCycleStartTime();
+        if (cycleStartTime <= 0) return;
 
-        long cycleStartTime =
-                prefs.readLong(
-                        ChromePreferenceKeys.MULTI_WINDOW_MODE_CYCLE_START_TIME, currentTime);
         // While at least one cycle has elapsed since the current cycle start time, update the
         // running durations for each mode and record the histogram.
         while (cycleStartTime + CYCLE_LENGTH_MS <= currentTime) {
-
             long cycleEndTime = cycleStartTime + CYCLE_LENGTH_MS;
+            long earliestNextStartTime = currentTime;
             for (int modeIndex = 1; modeIndex < WindowingMode.NUM_ENTRIES; modeIndex++) {
                 Set<String> modeActivities =
-                        prefs.readStringSet(
-                                ChromePreferenceKeys.MULTI_WINDOW_MODE_ACTIVITIES.createKey(
-                                        modeIndex),
-                                null);
-                int modeActivityCount = modeActivities == null ? 0 : modeActivities.size();
-                String startTimeKey =
-                        ChromePreferenceKeys.MULTI_WINDOW_MODE_START_TIME.createKey(modeIndex);
-                String durationKey =
-                        ChromePreferenceKeys.MULTI_WINDOW_MODE_DURATION_MS.createKey(modeIndex);
-                long modeStartTime = prefs.readLong(startTimeKey, currentTime);
+                        MultiInstancePersistentStore.readMultiWindowModeActivities(modeIndex);
+                int modeActivityCount = modeActivities.size();
+                long modeStartTime =
+                        MultiInstancePersistentStore.readMultiWindowModeStartTime(
+                                modeIndex, currentTime);
 
                 // Update the duration for the mode if it has at least one activity open or if the
-                // mode is currently being stopped.
+                // mode is currently being stopped, provided the session started before the end of
+                // this cycle.
                 if (modeActivityCount > 0 || modeIndex == stoppedMode) {
-                    // In both cases, we can safely assume that the mode was active until the end of
-                    // the current cycle.
-                    long durationMs = prefs.readLong(durationKey, 0);
-                    durationMs += (cycleEndTime - modeStartTime);
-                    prefs.writeLong(durationKey, durationMs);
-                    // Update the start time of the mode to the end of the current cycle because at
-                    // this point, it is still considered active.
-                    prefs.writeLong(startTimeKey, cycleEndTime);
+                    if (modeStartTime < cycleEndTime) {
+                        // In both cases, we can safely assume that the mode was active until the
+                        // end of the current cycle.
+                        long durationMs =
+                                MultiInstancePersistentStore.readMultiWindowModeDurationMs(
+                                        modeIndex);
+                        long clampedStartTime = Math.max(modeStartTime, cycleStartTime);
+                        durationMs =
+                                Math.min(
+                                        CYCLE_LENGTH_MS,
+                                        durationMs + Math.max(0L, cycleEndTime - clampedStartTime));
+                        MultiInstancePersistentStore.writeMultiWindowModeDurationMs(
+                                modeIndex, durationMs);
+                        // Update the start time of the mode to the end of the current cycle because
+                        // at this point, it is still considered active.
+                        MultiInstancePersistentStore.writeMultiWindowModeStartTime(
+                                modeIndex, cycleEndTime);
+                        modeStartTime = cycleEndTime;
+                    }
+                    earliestNextStartTime = Math.min(earliestNextStartTime, modeStartTime);
                 }
 
                 recordWindowingModeHistogram(modeIndex);
             }
 
+            // Fast-forward across any subsequent elapsed cycles where no activities were active.
+            if (earliestNextStartTime > cycleEndTime) {
+                long emptyCycles = (earliestNextStartTime - cycleEndTime) / CYCLE_LENGTH_MS;
+                cycleEndTime += emptyCycles * CYCLE_LENGTH_MS;
+            }
+
             // Update the cycle start time to the end of the current cycle. This will be used as the
             // start time for the next cycle.
-            prefs.writeLong(ChromePreferenceKeys.MULTI_WINDOW_MODE_CYCLE_START_TIME, cycleEndTime);
+            MultiInstancePersistentStore.writeMultiWindowModeCycleStartTime(cycleEndTime);
             cycleStartTime = cycleEndTime;
         }
 
+        if (stoppedMode == WindowingMode.UNKNOWN) return;
+
         // Update the duration for the mode that is being stopped and remove the start time key.
-        String startTimeKey =
-                ChromePreferenceKeys.MULTI_WINDOW_MODE_START_TIME.createKey(stoppedMode);
-        long modeStartTime = prefs.readLong(startTimeKey, currentTime);
-        String durationKey =
-                ChromePreferenceKeys.MULTI_WINDOW_MODE_DURATION_MS.createKey(stoppedMode);
-        long durationMs = prefs.readLong(durationKey, 0);
-        durationMs += currentTime - modeStartTime;
-        prefs.writeLong(durationKey, durationMs);
+        long modeStartTime =
+                MultiInstancePersistentStore.readMultiWindowModeStartTime(stoppedMode, currentTime);
+        long durationMs = MultiInstancePersistentStore.readMultiWindowModeDurationMs(stoppedMode);
+        long clampedStartTime = Math.max(modeStartTime, cycleStartTime);
+        durationMs =
+                Math.min(
+                        CYCLE_LENGTH_MS, durationMs + Math.max(0L, currentTime - clampedStartTime));
+        MultiInstancePersistentStore.writeMultiWindowModeDurationMs(stoppedMode, durationMs);
         // Remove the start time key as we are done tracking the duration.
-        prefs.removeKey(startTimeKey);
+        MultiInstancePersistentStore.removeMultiWindowModeStartTime(stoppedMode);
     }
 
     private static void recordWindowingModeHistogram(int mode) {
-        SharedPreferencesManager prefs = ChromeSharedPreferences.getInstance();
-        String modeDurationKey = ChromePreferenceKeys.MULTI_WINDOW_MODE_DURATION_MS.createKey(mode);
-        long modeDurationMs = prefs.readLong(modeDurationKey, 0);
+        long modeDurationMs =
+                Math.min(
+                        CYCLE_LENGTH_MS,
+                        MultiInstancePersistentStore.readMultiWindowModeDurationMs(mode));
         String histogramVariant = getWindowingModeHistogramName(mode);
         if (modeDurationMs > 0) {
-            assert modeDurationMs <= CYCLE_LENGTH_MS : "Duration should not exceed cycle length.";
-            RecordHistogram.recordLongTimesHistogram(
+            RecordHistogram.recordCustomTimesHistogram(
                     WINDOWING_MODE_HISTOGRAM_PREFIX
                             + histogramVariant
                             + WINDOWING_MODE_HISTOGRAM_SUFFIX,
-                    modeDurationMs);
+                    modeDurationMs,
+                    /* min= */ 1,
+                    /* max= */ CYCLE_LENGTH_MS,
+                    /* numBuckets= */ 50);
         }
         // Remove the duration key for the mode.
-        prefs.removeKey(modeDurationKey);
+        MultiInstancePersistentStore.removeMultiWindowModeDurationMs(mode);
+    }
+
+    static void resetForTesting() {
+        sIsInitialized = false;
     }
 
     @VisibleForTesting
@@ -233,5 +263,53 @@ public class MultiWindowMetricsUtils {
                             : WindowingMode.FULLSCREEN;
         }
         return newMode;
+    }
+
+    /* package */ static void recordNameWindowUserAction(@NameWindowDialogSource int source) {
+        switch (source) {
+            case NameWindowDialogSource.WINDOW_MANAGER:
+                RecordUserAction.record("Android.WindowManager.NameWindow");
+                break;
+            case NameWindowDialogSource.TAB_STRIP:
+                RecordUserAction.record("Android.TabStripMenu.NameWindow");
+                break;
+            case NameWindowDialogSource.APP_MENU:
+                break;
+            default:
+                assert false : "Unexpected @NameWindowDialogSource.";
+                break;
+        }
+    }
+
+    /* package */ static void recordSaveWindowNameUserAction(@NameWindowDialogSource int source) {
+        switch (source) {
+            case NameWindowDialogSource.WINDOW_MANAGER:
+                RecordUserAction.record("Android.WindowManager.SaveWindowName");
+                break;
+            case NameWindowDialogSource.TAB_STRIP:
+                RecordUserAction.record("Android.TabStripMenu.SaveWindowName");
+                break;
+            case NameWindowDialogSource.APP_MENU:
+                break;
+            default:
+                assert false : "Unexpected @NameWindowDialogSource.";
+                break;
+        }
+    }
+
+    /* package */ static void recordChangeWindowNameUserAction(@NameWindowDialogSource int source) {
+        switch (source) {
+            case NameWindowDialogSource.WINDOW_MANAGER:
+                RecordUserAction.record("Android.WindowManager.ChangeWindowName");
+                break;
+            case NameWindowDialogSource.TAB_STRIP:
+                RecordUserAction.record("Android.TabStripMenu.ChangeWindowName");
+                break;
+            case NameWindowDialogSource.APP_MENU:
+                break;
+            default:
+                assert false : "Unexpected @NameWindowDialogSource.";
+                break;
+        }
     }
 }

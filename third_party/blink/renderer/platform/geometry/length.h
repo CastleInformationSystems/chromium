@@ -24,7 +24,6 @@
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GEOMETRY_LENGTH_H_
 
 #include <cmath>
-#include <cstring>
 #include <optional>
 
 #include "base/check_op.h"
@@ -125,7 +124,8 @@ class PLATFORM_EXPORT Length {
     kCalculated,
     kFlex,
     kNone,    // only valid for max-width, max-height, or contain-intrinsic-size
-    kContent  // only valid for flex-basis
+    kContent,      // only valid for flex-basis
+    kOverlapJoin,  // only valid for gap decoration inset properties
   };
 
   Length() : value_(0), type_(kAuto) {}
@@ -150,42 +150,72 @@ class PLATFORM_EXPORT Length {
 
   Length(double v, Length::Type t) : type_(t) {
     DCHECK(std::isfinite(v));
+    DCHECK_NE(t, kCalculated);
     value_ = ClampTo<float>(v);
   }
 
   explicit Length(const CalculationValue*);
 
-  Length(const Length& length) {
-    UNSAFE_TODO(memcpy(this, &length, sizeof(Length)));
-    if (IsCalculated())
+  Length(const Length& length) : quirk_(length.quirk_), type_(length.type_) {
+    if (IsCalculated()) [[unlikely]] {
+      calculation_handle_ = length.calculation_handle_;
       IncrementCalculatedCount();
+    } else {
+      value_ = length.value_;
+    }
+  }
+
+  Length(Length&& length) noexcept
+      : calculation_handle_(length.calculation_handle_),
+        quirk_(length.quirk_),
+        type_(length.type_) {
+    length.type_ = kAuto;
+    length.value_ = 0;
+    length.quirk_ = false;
   }
 
   Length& operator=(const Length& length) {
-    if (length.IsCalculated())
-      length.IncrementCalculatedCount();
-    if (IsCalculated())
+    if (type_ != kCalculated && length.type_ != kCalculated) [[likely]] {
+      value_ = length.value_;
+      quirk_ = length.quirk_;
+      type_ = length.type_;
+      return *this;
+    }
+    return AssignSlow(length);
+  }
+
+  Length& operator=(Length&& length) noexcept {
+    if (this == &length) [[unlikely]] {
+      return *this;
+    }
+    if (IsCalculated()) [[unlikely]] {
       DecrementCalculatedCount();
-    UNSAFE_TODO(memcpy(this, &length, sizeof(Length)));
+    }
+    calculation_handle_ = length.calculation_handle_;
+    quirk_ = length.quirk_;
+    type_ = length.type_;
+    length.type_ = kAuto;
+    length.value_ = 0;
+    length.quirk_ = false;
     return *this;
   }
 
   ~Length() {
-    if (IsCalculated())
-      DecrementCalculatedCount();
+    if (IsCalculated()) [[unlikely]] {
+      DeferredDecrementCalculatedCount();
+    }
   }
 
   bool operator==(const Length& o) const {
     if (type_ != o.type_ || quirk_ != o.quirk_) {
       return false;
     }
-    if (type_ == kCalculated) {
+    if (type_ == kCalculated) [[unlikely]] {
       return IsCalculatedEqual(o);
-    } else {
-      // For everything that doesn't use value_, it is defined to be zero,
-      // so we can compare here unconditionally.
-      return value_ == o.value_;
     }
+    // For everything that doesn't use value_, it is defined to be zero,
+    // so we can compare here unconditionally.
+    return value_ == o.value_;
   }
 
   static const Length& Auto() { return g_auto_length; }
@@ -310,6 +340,7 @@ class PLATFORM_EXPORT Length {
   bool IsStretch() const { return GetType() == kStretch; }
   bool IsFitContent() const { return GetType() == kFitContent; }
   bool IsPercent() const { return GetType() == kPercent; }
+  bool IsOverlapJoin() const { return GetType() == kOverlapJoin; }
   // MayHavePercentDependence should be used to decide whether to optimize
   // away computing the value on which percentages depend or optimize away
   // recomputation that results from changes to that value.  It is intended to
@@ -373,7 +404,7 @@ class PLATFORM_EXPORT Length {
 
   String ToString() const;
 
-  unsigned GetHash() const;
+  uint32_t GetHash() const;
 
  private:
   float GetFloatValue() const {
@@ -386,16 +417,18 @@ class PLATFORM_EXPORT Length {
 
   Length BlendSameTypes(const Length& from, double progress, ValueRange) const;
 
-  int CalculationHandle() const {
+  unsigned CalculationHandle() const {
     DCHECK(IsCalculated());
     return calculation_handle_;
   }
   void IncrementCalculatedCount() const;
   void DecrementCalculatedCount() const;
+  void DeferredDecrementCalculatedCount() const;
+  NOINLINE Length& AssignSlow(const Length& length);
 
   union {
     // If kType == kCalculated.
-    int calculation_handle_;
+    unsigned calculation_handle_;
 
     // Otherwise. Must be zero if not in use (e.g., for kAuto or kNone).
     float value_;

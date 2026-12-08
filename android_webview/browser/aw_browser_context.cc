@@ -21,13 +21,17 @@
 #include "android_webview/browser/aw_content_browser_client.h"
 #include "android_webview/browser/aw_contents_origin_matcher.h"
 #include "android_webview/browser/aw_download_manager_delegate.h"
-#include "android_webview/browser/aw_origin_matched_header.h"
+#include "android_webview/browser/aw_http_cache_manager.h"
 #include "android_webview/browser/aw_permission_manager.h"
 #include "android_webview/browser/aw_quota_manager_bridge.h"
 #include "android_webview/browser/aw_web_ui_controller_factory.h"
+#include "android_webview/browser/content_restriction/aw_content_restriction_blocked_navigation_tracker.h"
+#include "android_webview/browser/content_restriction/aw_content_restriction_manager_client.h"
 #include "android_webview/browser/cookie_manager.h"
+#include "android_webview/browser/http_headers/aw_header_interceptor_store.h"
+#include "android_webview/browser/http_headers/aw_origin_matched_header.h"
 #include "android_webview/browser/metrics/aw_metrics_service_client.h"
-#include "android_webview/browser/network_service/net_helpers.h"
+#include "android_webview/browser/prefetch/aw_prefetch_prefs.h"
 #include "android_webview/browser/prefetch/aw_preloading_utils.h"
 #include "android_webview/browser/safe_browsing/aw_safe_browsing_allowlist_manager.h"
 #include "android_webview/common/aw_features.h"
@@ -41,17 +45,23 @@
 #include "base/base_paths_posix.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/containers/flat_set.h"
 #include "base/containers/map_util.h"
+#include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/path_service.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/cdm/browser/media_drm_storage_impl.h"
 #include "components/download/public/common/in_progress_download_manager.h"
@@ -59,6 +69,7 @@
 #include "components/origin_matcher/origin_matcher.h"
 #include "components/origin_trials/browser/leveldb_persistence_provider.h"
 #include "components/origin_trials/browser/origin_trials.h"
+#include "components/performance_manager/embedder/performance_manager_registry.h"
 #include "components/policy/core/browser/browser_policy_connector_base.h"
 #include "components/policy/core/browser/configuration_policy_pref_store.h"
 #include "components/policy/core/browser/url_list/url_blocklist_manager.h"
@@ -74,6 +85,7 @@
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/url_formatter/url_fixer.h"
 #include "components/user_prefs/user_prefs.h"
+#include "components/visitedlink/browser/partitioned_visitedlink_writer.h"
 #include "components/visitedlink/browser/visitedlink_writer.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -85,6 +97,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/zoom_level_delegate.h"
 #include "media/mojo/buildflags.h"
+#include "net/base/schemeful_site.h"
 #include "net/http/http_no_vary_search_data.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_util.h"
@@ -94,8 +107,10 @@
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "third_party/blink/public/common/origin_trials/trial_token_validator.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "url/android/gurl_android.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "android_webview/browser_jni_headers/AwBrowserContext_jni.h"
@@ -113,71 +128,6 @@ const void* const kDownloadManagerDelegateKey = &kDownloadManagerDelegateKey;
 // own method.
 bool IgnoreOriginSecurityCheck(const GURL& url) {
   return true;
-}
-
-void MigrateProfileData(base::FilePath cache_path,
-                        base::FilePath context_storage_path) {
-  TRACE_EVENT0("startup", "MigrateProfileData");
-  bool migration_happened = false;
-  FilePath old_cache_path;
-  base::PathService::Get(base::DIR_CACHE, &old_cache_path);
-  old_cache_path = old_cache_path.DirName().Append(
-      FILE_PATH_LITERAL("org.chromium.android_webview"));
-
-  if (base::PathExists(old_cache_path)) {
-    migration_happened = true;
-    bool success = base::CreateDirectory(cache_path);
-    if (success)
-      success &= base::Move(old_cache_path, cache_path);
-    DCHECK(success);
-  }
-
-  base::FilePath old_context_storage_path;
-  base::PathService::Get(base::DIR_ANDROID_APP_DATA, &old_context_storage_path);
-
-  if (!base::PathExists(context_storage_path)) {
-    base::CreateDirectory(context_storage_path);
-  }
-
-  auto migrate_context_storage_data = [&old_context_storage_path,
-                                       &context_storage_path,
-                                       &migration_happened](auto& suffix) {
-    FilePath old_file = old_context_storage_path.Append(suffix);
-    if (base::PathExists(old_file)) {
-      migration_happened = true;
-      FilePath new_file = context_storage_path.Append(suffix);
-
-      if (base::PathExists(new_file)) {
-        bool success =
-            base::Move(new_file, new_file.AddExtension(".partial-migration"));
-        DCHECK(success);
-      }
-      bool success = base::Move(old_file, new_file);
-      DCHECK(success);
-    }
-  };
-
-  // These were handled in the initial migration
-  migrate_context_storage_data("Web Data");
-  migrate_context_storage_data("Web Data-journal");
-  migrate_context_storage_data("GPUCache");
-  migrate_context_storage_data("blob_storage");
-  migrate_context_storage_data("Session Storage");
-
-  // These were missed in the initial migration
-  migrate_context_storage_data("File System");
-  migrate_context_storage_data("IndexedDB");
-  migrate_context_storage_data("Local Storage");
-  migrate_context_storage_data("QuotaManager");
-  migrate_context_storage_data("QuotaManager-journal");
-  migrate_context_storage_data("Service Worker");
-  migrate_context_storage_data("VideoDecodeStats");
-  migrate_context_storage_data("shared_proto_db");
-  migrate_context_storage_data("webrtc_event_logs");
-
-  base::UmaHistogramBoolean(
-      "Android.WebView.AwBrowserContext.ProfileDataMigrationHappened",
-      migration_happened);
 }
 
 base::FilePath BuildCachePath(const base::FilePath& relative_path) {
@@ -204,40 +154,98 @@ AwBrowserContext::AwBrowserContext(std::string name,
       http_cache_path_(BuildHttpCachePath(relative_path_)),
       simple_factory_key_(GetPath(), IsOffTheRecord()) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  TRACE_EVENT("startup", "AwBrowserContext::AwBrowserContext", "name", name_);
+  TRACE_EVENT("android_webview", "AwBrowserContext::AwBrowserContext", "name",
+              name_);
 
   profile_metrics::SetBrowserProfileType(
       this, profile_metrics::BrowserProfileType::kRegular);
 
-  if (IsDefaultBrowserContext()) {
-    MigrateProfileData(GetHttpCachePath(), GetPath());
-  } else {
+  if (!IsDefaultBrowserContext()) {
+    TRACE_EVENT("android_webview", "AwBrowserContext::CreateCookieManager");
     cookie_manager_ = std::make_unique<CookieManager>(this);
+  }
+
+  {
+    TRACE_EVENT("android_webview", "AwBrowserContext::CreateHttpCacheManager");
+    http_cache_manager_ = std::make_unique<AwHttpCacheManager>(this);
   }
 
   SimpleKeyMap::GetInstance()->Associate(this, &simple_factory_key_);
 
   CreateUserPrefService();
 
-  visitedlink_writer_ =
-      std::make_unique<visitedlink::VisitedLinkWriter>(this, this, false);
-  visitedlink_writer_->Init();
+  {
+    TRACE_EVENT("android_webview", "AwBrowserContext::CreateVisitedLinkWriter");
+    if (base::FeatureList::IsEnabled(features::kWebViewMigrateVisitedLinks)) {
+      partitioned_visitedlink_writer_ =
+          std::make_unique<visitedlink::PartitionedVisitedLinkWriter>(
+              this, this,
+              /*use_constant_salt=*/true);
+      partitioned_visitedlink_writer_->Init();
+    } else {
+      visitedlink_writer_ =
+          std::make_unique<visitedlink::VisitedLinkWriter>(this, this, false);
+      visitedlink_writer_->Init();
+    }
+  }
 
-  EnsureResourceContextInitialized();
-  prefetch_manager_ = std::make_unique<AwPrefetchManager>(this);
-  preconnector_ = std::make_unique<AwPreconnector>(this);
+  {
+    TRACE_EVENT("android_webview",
+                "AwBrowserContext::EnsureResourceContextInitialized");
+    EnsureResourceContextInitialized();
+  }
+
+  {
+    SCOPED_UMA_HISTOGRAM_TIMER(
+        "Android.WebView.AwBrowserContext.CreateAwPrefetchManager.Duration");
+    TRACE_EVENT("android_webview", "AwBrowserContext::CreateAwPrefetchManager");
+    prefetch_manager_ = std::make_unique<AwPrefetchManager>(this);
+  }
+
+  {
+    TRACE_EVENT("android_webview", "AwBrowserContext::CreatePreconnector");
+    preconnector_ = std::make_unique<AwPreconnector>(this);
+  }
 
   // This should be initialized as soon as possible when creating the profile,
   // in order to load the database from disk.
-  origin_trials_controller_delegate_ =
-      std::make_unique<origin_trials::OriginTrials>(
-          std::make_unique<origin_trials::LevelDbPersistenceProvider>(
-              GetPath(),
-              GetDefaultStoragePartition()->GetProtoDatabaseProvider()),
-          std::make_unique<blink::TrialTokenValidator>());
+  {
+    TRACE_EVENT("android_webview", "AwBrowserContext::CreateOriginTrials");
+    SCOPED_UMA_HISTOGRAM_TIMER(
+        "Android.WebView.AwBrowserContext.GetDefaultStoragePartition."
+        "Duration");
+    origin_trials_controller_delegate_ =
+        std::make_unique<origin_trials::OriginTrials>(
+            std::make_unique<origin_trials::LevelDbPersistenceProvider>(
+                GetPath(),
+                GetDefaultStoragePartition()->GetProtoDatabaseProvider()),
+            std::make_unique<blink::TrialTokenValidator>());
+  }
+
+  {
+    TRACE_EVENT("android_webview",
+                "AwBrowserContext::CreateContentRestrictionClients");
+    content_restriction_manager_client_ =
+        AwContentRestrictionManagerClient::Create();
+    content_restriction_blocked_navigation_tracker_ =
+        std::make_unique<AwContentRestrictionBlockedNavigationTracker>();
+  }
+  cross_origin_allow_list_matcher_ =
+      std::make_unique<origin_matcher::OriginMatcher>();
+
+  if (auto* pm_registry =
+          performance_manager::PerformanceManagerRegistry::GetInstance()) {
+    TRACE_EVENT("android_webview",
+                "AwBrowserContext::NotifyPerformanceManagerRegistry");
+    pm_registry->NotifyBrowserContextAdded(this);
+  }
 }
 
 AwBrowserContext::~AwBrowserContext() {
+  if (auto* pm_registry =
+          performance_manager::PerformanceManagerRegistry::GetInstance()) {
+    pm_registry->NotifyBrowserContextRemoved(this);
+  }
   NotifyWillBeDestroyed();
   SimpleKeyMap::GetInstance()->Dissociate(this);
   ShutdownStoragePartitions();
@@ -271,6 +279,15 @@ base::FilePath AwBrowserContext::GetCookieStorePath() {
 void AwBrowserContext::RegisterPrefs(PrefRegistrySimple* registry) {
   safe_browsing::RegisterProfilePrefs(registry);
 
+  // Register to persist the latest prefetch info, ensuring `AwPrefetchManager`
+  // can initialize `PrePrefetchService` with these as optimization hints for
+  // the likely initial PrePrefetch request. Initialized with empty values.
+  if (IsWebViewPrefetchOffTheMainThreadEnabled()) {
+    registry->RegisterStringPref(prefs::kAwPrefetchLatestOrigin, "");
+    registry->RegisterBooleanPref(prefs::kAwPrefetchLatestJavascriptEnabled,
+                                  false);
+  }
+
   // Register the Autocomplete Data Retention Policy pref.
   // The default value '0' represents the latest Chrome major version on which
   // the retention policy ran. By setting it to a low default value, we're
@@ -293,10 +310,12 @@ void AwBrowserContext::RegisterPrefs(PrefRegistrySimple* registry) {
 #if BUILDFLAG(ENABLE_MOJO_CDM)
   cdm::MediaDrmStorageImpl::RegisterProfilePrefs(registry);
 #endif
+
+  AwHttpCacheManager::RegisterProfilePrefs(registry);
 }
 
 void AwBrowserContext::CreateUserPrefService() {
-  TRACE_EVENT0("startup", "AwBrowserContext::CreateUserPrefService");
+  TRACE_EVENT("android_webview", "AwBrowserContext::CreateUserPrefService");
   auto pref_registry = base::MakeRefCounted<user_prefs::PrefRegistrySyncable>();
 
   RegisterPrefs(pref_registry.get());
@@ -309,6 +328,15 @@ void AwBrowserContext::CreateUserPrefService() {
   persistent_prefs.insert(cdm::prefs::kMediaDrmStorage);
   // Persisted to ensure client hints can be sent on next page load.
   persistent_prefs.insert(prefs::kClientHintsCachedPerOriginMap);
+  http_cache_manager_->InsertPersistentPrefs(&persistent_prefs);
+
+  // Register to persist the latest prefetch info, ensuring `AwPrefetchManager`
+  // can initialize `PrePrefetchService` with these as optimization hints for
+  // the likely initial PrePrefetch request.
+  if (IsWebViewPrefetchOffTheMainThreadEnabled()) {
+    persistent_prefs.insert(prefs::kAwPrefetchLatestOrigin);
+    persistent_prefs.insert(prefs::kAwPrefetchLatestJavascriptEnabled);
+  }
 
   pref_service_factory.set_user_prefs(base::MakeRefCounted<SegregatedPrefStore>(
       base::MakeRefCounted<InMemoryPrefStore>(),
@@ -339,6 +367,8 @@ void AwBrowserContext::CreateUserPrefService() {
     user_pref_service_ = pref_service_factory.Create(pref_registry);
   }
 
+  http_cache_manager_->RecordInitialQuotaHistogram();
+
   if (IsDefaultBrowserContext()) {
     MigrateLocalStatePrefs();
   }
@@ -367,8 +397,13 @@ std::vector<std::string> AwBrowserContext::GetAuthSchemes() {
 }
 
 void AwBrowserContext::AddVisitedURLs(const std::vector<GURL>& urls) {
-  DCHECK(visitedlink_writer_);
-  visitedlink_writer_->AddURLs(urls);
+  if (base::FeatureList::IsEnabled(features::kWebViewMigrateVisitedLinks)) {
+    CHECK(partitioned_visitedlink_writer_);
+    partitioned_visitedlink_writer_->AddPseudoPartitionedVisitedLinks(urls);
+  } else {
+    CHECK(visitedlink_writer_);
+    visitedlink_writer_->AddURLs(urls);
+  }
 }
 
 AwQuotaManagerBridge* AwBrowserContext::GetQuotaManagerBridge() {
@@ -376,6 +411,18 @@ AwQuotaManagerBridge* AwBrowserContext::GetQuotaManagerBridge() {
     quota_manager_bridge_ = AwQuotaManagerBridge::Create(this);
   }
   return quota_manager_bridge_.get();
+}
+
+AwContentRestrictionManagerClient*
+AwBrowserContext::GetContentRestrictionManagerClient() {
+  DCHECK(content_restriction_manager_client_);
+  return content_restriction_manager_client_.get();
+}
+
+AwContentRestrictionBlockedNavigationTracker*
+AwBrowserContext::GetContentRestrictionBlockedNavigationTracker() {
+  DCHECK(content_restriction_blocked_navigation_tracker_);
+  return content_restriction_blocked_navigation_tracker_.get();
 }
 
 CookieManager* AwBrowserContext::GetCookieManager() {
@@ -529,8 +576,9 @@ void AwBrowserContext::RebuildTable(
 
 void AwBrowserContext::BuildVisitedLinkTable(
     const scoped_refptr<VisitedLinkEnumerator>& enumerator) {
-  // Partitioned visited link hashtables are not supported in Android WebView,
-  // so this initialization path is not used.
+  // Android WebView gets :visited links history from each individual WebView's
+  // WebChromeClient.getVisitedHistory rather than handling them at the
+  // BrowserContext level. Therefore this initialization path is not used.
   enumerator->OnVisitedLinkComplete(true);
 }
 
@@ -555,13 +603,19 @@ void AwBrowserContext::ConfigureNetworkContextParams(
 
   // HTTP cache
   context_params->http_cache_enabled = true;
-  context_params->http_cache_max_size = GetHttpCacheSize();
+  context_params->http_cache_max_size =
+      http_cache_manager_->GetQuotaBytes(/*env=*/nullptr);
 
   // WebView should persist and restore cookies between app sessions (including
   // session cookies).
   context_params->file_paths = network::mojom::NetworkContextFilePaths::New();
   // Adding HTTP cache dir here
   context_params->file_paths->http_cache_directory = GetHttpCachePath();
+  if (base::FeatureList::IsEnabled(
+          features::kWebViewPersistHttpServerProperties)) {
+    context_params->file_paths->http_server_properties_file_name =
+        base::FilePath(FILE_PATH_LITERAL("Network Persistent State"));
+  }
   base::FilePath cookie_path = AwBrowserContext::GetCookieStorePath();
   context_params->file_paths->data_directory = cookie_path.DirName();
   context_params->file_paths->cookie_database_name = cookie_path.BaseName();
@@ -583,7 +637,6 @@ void AwBrowserContext::ConfigureNetworkContextParams(
   // policy. (http://crbug.com/921750).
   context_params->enforce_chrome_ct_policy = false;
 
-  context_params->enable_brotli = true;
   context_params->enable_zstd = true;
   context_params->stale_dns_enabled = enable_stale_dns_;
 
@@ -601,6 +654,8 @@ void AwBrowserContext::ConfigureNetworkContextParams(
   // Add proxy settings
   AwProxyConfigMonitor::GetInstance()->AddProxyToNetworkContextParams(
       context_params);
+
+  context_params->use_platform_ech_policy = true;
 }
 
 static base::android::ScopedJavaLocalRef<jobject>
@@ -623,8 +678,9 @@ void AwBrowserContext::ClearPersistentOriginTrialStorageForTesting(
     JNIEnv* env) {
   content::OriginTrialsControllerDelegate* delegate =
       GetOriginTrialsControllerDelegate();
-  if (delegate)
+  if (delegate) {
     delegate->ClearPersistedTokens();
+  }
 }
 
 base::android::ScopedJavaLocalRef<jobject>
@@ -634,10 +690,16 @@ AwBrowserContext::GetJavaBrowserContext() {
     obj_ = Java_AwBrowserContext_create(
         env, reinterpret_cast<intptr_t>(this), name_, relative_path_.value(),
         GetCookieManager()->GetJavaCookieManager(),
+        http_cache_manager_->GetJavaHttpCacheManager(),
         prefetch_manager_->GetJavaPrefetchManager(),
         preconnector_->GetJavaAwPreconnector(), IsDefaultBrowserContext());
   }
   return base::android::ScopedJavaLocalRef<jobject>(obj_);
+}
+
+jni_zero::JniRawPtr<AwHeaderInterceptorStore>
+AwBrowserContext::GetHeaderInterceptorStoreFromJava(JNIEnv* env) {
+  return jni_zero::MakeRaw(&header_interceptor_store_);
 }
 
 int64_t AwBrowserContext::GetQuotaManagerBridge(JNIEnv* env) {
@@ -785,19 +847,52 @@ AwBrowserContext::GetOriginMatchedHeaders() {
   return origin_matched_headers_;
 }
 
-void AwBrowserContext::AddQuicHints(JNIEnv* env,
-                                    const std::vector<GURL>& origins) {
-  std::vector<url::SchemeHostPort> scheme_host_ports(origins.size());
-  for (const GURL& origin : origins) {
-    scheme_host_ports.emplace_back(origin);
+void AwBrowserContext::AddQuicHints(
+    JNIEnv* env,
+    const std::vector<GURL>& origins,
+    const std::vector<std::string>& wildcard_suffixes,
+    bool try_quic_by_default) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  auto* network_context = GetDefaultStoragePartition()->GetNetworkContext();
+
+  if (try_quic_by_default) {
+    network_context->SetTryQuicByDefault(true);
+    return;
   }
 
-  GetDefaultStoragePartition()->GetNetworkContext()->AddQuicHints(
-      scheme_host_ports, net::NetworkAnonymizationKey());
+  if (!origins.empty()) {
+    auto scheme_host_ports = base::ToVector(origins, [](const GURL& origin) {
+      return url::SchemeHostPort(origin);
+    });
+    network_context->AddQuicHints(scheme_host_ports,
+                                  net::NetworkAnonymizationKey());
+  }
+
+  if (!wildcard_suffixes.empty()) {
+    std::vector<network::mojom::WildcardQuicHintPtr> hints;
+    hints.reserve(wildcard_suffixes.size());
+    for (const auto& suffix_with_port : wildcard_suffixes) {
+      auto hint = network::mojom::WildcardQuicHint::New();
+      std::string_view suffix = suffix_with_port;
+      int port = 443;
+      size_t colon = suffix.rfind(':');
+      if (colon != std::string_view::npos) {
+        int parsed_port = 0;
+        CHECK(base::StringToInt(suffix.substr(colon + 1), &parsed_port) &&
+              parsed_port > 0 && parsed_port <= 65535);
+        port = parsed_port;
+        suffix = suffix.substr(0, colon);
+      }
+      hint->host_suffix = std::string(suffix);
+      hint->port = static_cast<uint16_t>(port);
+      hints.push_back(std::move(hint));
+    }
+    network_context->AddWildcardQuicHints(std::move(hints));
+  }
 }
 
 void AwBrowserContext::SetServiceWorkerIoThreadClient(
-    JNIEnv* const env,
+    JNIEnv* env,
     const base::android::JavaRef<jobject>& io_thread_client) {
   sw_io_thread_client_ =
       base::android::ScopedJavaGlobalRef<jobject>(io_thread_client);
@@ -808,20 +903,20 @@ int AwBrowserContext::AllowedPrerenderingCount() const {
   return allowed_prerendering_count_;
 }
 
-void AwBrowserContext::SetAllowedPrerenderingCount(
-    JNIEnv* const env,
-    std::optional<int> allowed_count) {
+void AwBrowserContext::SetAllowedPrerenderingCount(JNIEnv* env,
+                                                   int allowed_count) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-
-  int sanitized_allowed_count =
-      allowed_count.value_or(kDefaultAllowedPrerenderingCount);
-  CHECK_GT(sanitized_allowed_count, 0);
-
+  CHECK_GT(allowed_count, 0);
   allowed_prerendering_count_ =
-      std::min(sanitized_allowed_count, kMaxAllowedPrerenderingCount);
+      std::min(allowed_count, kMaxAllowedPrerenderingCount);
 }
 
-void AwBrowserContext::WarmUpSpareRenderer(JNIEnv* const env) {
+void AwBrowserContext::ClearAllowedPrerenderingCount(JNIEnv* env) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  allowed_prerendering_count_ = kDefaultAllowedPrerenderingCount;
+}
+
+void AwBrowserContext::WarmUpSpareRenderer(JNIEnv* env) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   base::TimeTicks start_time = base::TimeTicks::Now();
   content::RenderProcessHost* rph =
@@ -862,7 +957,7 @@ void AwBrowserContext::PrepareNewContext(const base::FilePath& relative_path) {
 
 // static
 void AwBrowserContext::DeleteContext(const base::FilePath& relative_path) {
-  // The default profile handles its own directory creation in migration code
+  // The default profile handles its own directory creation explicitly
   // and (as of writing) should never be deleted.
   CHECK_NE(relative_path.value(), AwBrowserContextStore::kDefaultContextPath);
 
@@ -911,11 +1006,110 @@ AwBrowserContext::CreateURLLoaderFactory() {
   url_loader_factory_params->is_orb_enabled = false;
   mojo::PendingRemote<network::mojom::URLLoaderFactory> factory;
 
+  bool was_blocked =
+      !GetDefaultStoragePartition()->IsNetworkContextInitialized();
+  base::ElapsedTimer timer;
+
   GetDefaultStoragePartition()->GetNetworkContext()->CreateURLLoaderFactory(
       factory.InitWithNewPipeAndPassReceiver(),
       std::move(url_loader_factory_params));
 
+  RecordNetworkContextInitializationBlocking("Other", timer.Elapsed(),
+                                             was_blocked);
+
   return factory;
+}
+
+std::vector<std::string> AwBrowserContext::SetCrossOriginIsolatedAllowList(
+    JNIEnv* env,
+    const std::vector<std::string>& origin_patterns) {
+  std::unique_ptr<origin_matcher::OriginMatcher> allow_list =
+      std::make_unique<origin_matcher::OriginMatcher>();
+  std::vector<std::string> bad_patterns;
+
+  for (const std::string& pattern : origin_patterns) {
+    bool success = allow_list->AddRuleFromString(pattern);
+
+    if (!success) {
+      bad_patterns.push_back(pattern);
+    }
+  }
+
+  if (!bad_patterns.empty()) {
+    return bad_patterns;
+  }
+
+  cross_origin_allow_list_matcher_ = std::move(allow_list);
+  return {};
+}
+
+std::vector<std::string> AwBrowserContext::GetCrossOriginIsolatedAllowList(
+    JNIEnv* env) {
+  return cross_origin_allow_list_matcher_->Serialize();
+}
+
+std::vector<std::string> AwBrowserContext::ConfigureIsolatedSites(
+    JNIEnv* env,
+    const std::vector<std::string>& sites) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK(!sites.empty());
+  std::vector<net::SchemefulSite> schemeful_sites;
+  schemeful_sites.reserve(sites.size());
+  std::vector<std::string> invalid_sites;
+  for (const std::string& site_str : sites) {
+    GURL gurl(site_str);
+    if (!gurl.is_valid()) {
+      invalid_sites.push_back(site_str);
+      continue;
+    }
+    if (!gurl.SchemeIsHTTPOrHTTPS()) {
+      invalid_sites.push_back(site_str);
+      continue;
+    }
+    url::Origin origin = url::Origin::Create(gurl);
+    if (origin.opaque()) {
+      invalid_sites.push_back(site_str);
+      continue;
+    }
+    net::SchemefulSite site(origin);
+    bool is_in_canonical_form = site.Serialize() == site_str;
+    if (!is_in_canonical_form) {
+      invalid_sites.push_back(site_str);
+      continue;
+    }
+    schemeful_sites.push_back(std::move(site));
+  }
+  if (invalid_sites.empty()) {
+    SetSitesForEmbedderShard(
+        base::flat_set<net::SchemefulSite>(std::move(schemeful_sites)));
+  }
+  return invalid_sites;
+}
+
+bool AwBrowserContext::CanConfigureIsolatedSites(JNIEnv* env) const {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  return CanSetSitesForEmbedderShard();
+}
+
+bool AwBrowserContext::AllowCrossOriginIsolatedApis(
+    const url::Origin& origin) const {
+  return cross_origin_allow_list_matcher_->Matches(origin);
+}
+
+void AwBrowserContext::RecordNetworkContextInitializationBlocking(
+    std::string_view operation_detail,
+    base::TimeDelta duration,
+    bool was_blocked) {
+  base::UmaHistogramBoolean(
+      base::StrCat({"Android.WebView.Startup.", operation_detail,
+                    "BlockedByNetworkContextInit"}),
+      was_blocked);
+  if (was_blocked) {
+    base::UmaHistogramTimes(
+        base::StrCat({"Android.WebView.Startup.", operation_detail,
+                      "BlockedByNetworkContextInit.Duration"}),
+        duration);
+  }
 }
 
 }  // namespace android_webview

@@ -83,6 +83,10 @@ class ExtensionSyncService : public syncer::SyncableService,
   void SetSyncStartFlareForTesting(
       const syncer::SyncableService::StartSyncFlare& flare);
 
+  // Returns true if the extension with `extension_id` is pending installation
+  // from sync.
+  bool IsPendingSyncInstall(const std::string& extension_id) const;
+
   // Special hack: There was a bug where themes incorrectly ended up in the
   // syncer::EXTENSIONS type. This is for cleaning up the data.
   // crbug.com/40445445 DO NOT USE FOR ANYTHING ELSE!
@@ -91,6 +95,8 @@ class ExtensionSyncService : public syncer::SyncableService,
   void DeleteThemeDoNotUse(const extensions::Extension& theme);
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(ExtensionSyncServiceTest,
+                           DisableByExtensionDataNotSynced);
   FRIEND_TEST_ALL_PREFIXES(TwoClientExtensionAppsSyncTest,
                            UnexpectedLaunchType);
   FRIEND_TEST_ALL_PREFIXES(ExtensionDisabledGlobalErrorTest,
@@ -100,6 +106,8 @@ class ExtensionSyncService : public syncer::SyncableService,
   void OnExtensionInstalled(content::BrowserContext* browser_context,
                             const extensions::Extension* extension,
                             bool is_update) override;
+  void OnExtensionLoaded(content::BrowserContext* browser_context,
+                         const extensions::Extension* extension) override;
   void OnExtensionUninstalled(content::BrowserContext* browser_context,
                               const extensions::Extension* extension,
                               extensions::UninstallReason reason) override;
@@ -108,6 +116,8 @@ class ExtensionSyncService : public syncer::SyncableService,
   void OnExtensionDisableReasonsChanged(
       const std::string& extension_id,
       extensions::DisableReasonSet disabled_reasons) override;
+  void OnExtensionWithholdingPermissionsChanged(
+      const extensions::ExtensionId& extension_id) override;
   void OnExtensionPrefsWillBeDestroyed(
       extensions::ExtensionPrefs* prefs) override;
 
@@ -184,10 +194,11 @@ class ExtensionSyncService : public syncer::SyncableService,
   extensions::SyncBundle app_sync_bundle_;
   extensions::SyncBundle extension_sync_bundle_;
 
-  // Map from extension id to pending update data. Used for two things:
-  // - To send the new version back to the sync server while we're waiting for
-  //   an extension to update.
-  // - For re-enables, to defer granting permissions until the version matches.
+  // Map from extension id to pending update data. Used for:
+  // - Sending the new version (and pending state) back to the sync server while
+  //   we're waiting for an extension to update.
+  // - Deferring granting permissions (for re-enables or `withhold_permissions`)
+  //   until the local version catches up to the synced version.
   struct PendingUpdate;
   std::map<std::string, PendingUpdate> pending_updates_;
 
@@ -203,6 +214,12 @@ class ExtensionSyncService : public syncer::SyncableService,
   std::optional<base::flat_set<std::string>>
       migrating_default_chrome_app_ids_cache_;
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+  // Tracks extension IDs currently being installed from sync to prevent race
+  // conditions in observer notification order. Populated during
+  // OnExtensionInstalled() for pending sync installs and cleared in a posted
+  // task after all OnExtensionInstalled observers have finished processing.
+  base::flat_set<std::string> sync_installs_in_progress_;
 
   base::WeakPtrFactory<ExtensionSyncService> weak_ptr_factory_{this};
 };

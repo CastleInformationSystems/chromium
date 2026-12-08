@@ -40,6 +40,8 @@ class AiThreadSyncBridge : public syncer::DataTypeSyncBridge {
         const std::vector<proto::AiThreadEntity>& thread_entities) = 0;
     virtual void OnThreadRemovedRemotely(
         const std::vector<base::Uuid>& thread_ids) = 0;
+    virtual void OnThreadRemovedRemotely(
+        const std::vector<std::string>& thread_server_ids) {}
   };
 
   AiThreadSyncBridge(
@@ -54,8 +56,6 @@ class AiThreadSyncBridge : public syncer::DataTypeSyncBridge {
   ~AiThreadSyncBridge() override;
 
   // DataTypeSyncBridge implementation.
-  std::unique_ptr<syncer::MetadataChangeList> CreateMetadataChangeList()
-      override;
   std::optional<syncer::ModelError> MergeFullSyncData(
       std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
       syncer::EntityChangeList entity_change_list) override;

@@ -70,10 +70,7 @@ import java.util.Map;
 @RunWith(ParameterizedRunner.class)
 @Batch(Batch.PER_CLASS)
 @ParameterAnnotations.UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
-@CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
-    ChromeSwitches.CHECK_FOR_WEB_MANIFEST_UPDATE_ON_STARTUP
-})
+@CommandLineFlags.Add(ChromeSwitches.CHECK_FOR_WEB_MANIFEST_UPDATE_ON_STARTUP)
 public class WebApkUpdateManagerTest {
     @Rule
     public FreshCtaTransitTestRule mActivityTestRule =
@@ -416,7 +413,7 @@ public class WebApkUpdateManagerTest {
      * the WebAPK Android Manifest. Chrome and the WebAPK server used to parse URLs differently.
      *
      * <p>TODO(crbug.com/40279669): We probably no longer need this test because
-     * https://crbug.com/1252531 was fixed. Someone familiar with the context of this test might
+     * https://crbug.com/40198802 was fixed. Someone familiar with the context of this test might
      * want to update or remove this test.
      */
     @Test

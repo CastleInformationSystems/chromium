@@ -13,8 +13,11 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/test_timeouts.h"
 #include "base/time/time.h"
+#include "chrome/browser/actor/actor_surface.h"
+#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/tools/observation_delay_controller.h"
 #include "chrome/test/base/chrome_test_utils.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
@@ -96,7 +99,7 @@ TestObservationDelayController::TestObservationDelayController(
   // Ensure the monitor is created in the renderer before returning. This
   // ensures the PageStabilityMonitor captures the initial state at the
   // current point in the test.
-  page_stability_monitor_remote_.FlushForTesting();
+  page_settled_monitor_->page_stability_monitor_remote_.FlushForTesting();
 }
 
 TestObservationDelayController::~TestObservationDelayController() = default;
@@ -139,6 +142,13 @@ tabs::TabInterface* ObservationDelayTest::active_tab() {
   return chrome_test_utils::GetActiveTab(this);
 }
 
+ActorSurface& ObservationDelayTest::active_surface() {
+  ActorSurface* actor_surface =
+      ActorSurfaceHandle::From(active_tab()->GetHandle()).Get();
+  CHECK(actor_surface);
+  return *actor_surface;
+}
+
 ObservationDelayController::PageStabilityConfig
 ObservationDelayTest::PageStabilityConfig() const {
   // Use default values.
@@ -153,7 +163,8 @@ bool ObservationDelayTest::InitiateFetchRequest() {
   CHECK_EQ(GetOutputText(), "INITIAL");
 
   const GURL hash_navigation_to_initiate_fetch =
-      embedded_test_server()->GetURL("/actor/page_stability.html#fetch");
+      embedded_https_test_server().GetURL(
+          "example.com", "/page_content_annotations/page_stability.html#fetch");
 
   bool navigate_result =
       content::NavigateToURL(web_contents(), hash_navigation_to_initiate_fetch);

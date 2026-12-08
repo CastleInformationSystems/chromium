@@ -24,14 +24,17 @@
 #include "content/browser/service_worker/service_worker_version.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/browser/url_loader_factory_params_helper.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/common/child_process_id_util.h"
 #include "ipc/constants.mojom.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "net/cookies/site_for_cookies.h"
+#include "services/network/public/cpp/constants.h"
 #include "services/network/public/mojom/client_security_state.mojom.h"
 #include "services/network/public/mojom/network_context.mojom-forward.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom-forward.h"
 
 namespace content {
 
@@ -220,7 +223,7 @@ bool ServiceWorkerDevToolsAgentHost::Activate() {
 void ServiceWorkerDevToolsAgentHost::Reload() {}
 
 bool ServiceWorkerDevToolsAgentHost::Close() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   if (ServiceWorkerVersion* version =
           context_wrapper_->GetLiveVersion(version_id_)) {
     version->StopWorker(base::DoNothing());
@@ -237,7 +240,16 @@ void ServiceWorkerDevToolsAgentHost::WorkerVersionDoomed() {
   version_doomed_time_ = base::Time::Now();
 }
 
-void ServiceWorkerDevToolsAgentHost::WorkerMainScriptFetchingFailed() {
+void ServiceWorkerDevToolsAgentHost::StorageWiped() {
+  WorkerVersionDoomed();
+  DiscardPendingMessages();
+  // Version IDs restart from 0 in the wiped storage. Make sure this host is
+  // never matched against, and never acts on, a new version that happens to
+  // get the same version ID.
+  version_id_ = blink::mojom::kInvalidServiceWorkerVersionId;
+}
+
+void ServiceWorkerDevToolsAgentHost::DiscardPendingMessages() {
   for (DevToolsSession* session : sessions()) {
     session->ClearPendingMessages(/*did_crash=*/false);
   }
@@ -252,11 +264,10 @@ bool ServiceWorkerDevToolsAgentHost::AttachSession(DevToolsSession* session) {
   session->CreateAndAddHandler<protocol::InspectorHandler>();
   session->CreateAndAddHandler<protocol::NetworkHandler>(
       GetId(), devtools_worker_token_, GetIOContext(), session,
-      context_wrapper()->storage_partition(), base::DoNothing(),
-      session->GetClient());
+      context_wrapper()->storage_partition(), session->GetClient());
 
   session->CreateAndAddHandler<protocol::FetchHandler>(
-      GetIOContext(),
+      GetIOContext(), session->GetRootSession()->GetClient(),
       base::BindRepeating(
           &ServiceWorkerDevToolsAgentHost::UpdateLoaderFactories,
           base::Unretained(this)),
@@ -269,7 +280,7 @@ bool ServiceWorkerDevToolsAgentHost::AttachSession(DevToolsSession* session) {
   auto* target_handler = session->CreateAndAddHandler<protocol::TargetHandler>(
       protocol::TargetHandler::AccessMode::kAutoAttachOnly, GetId(),
       auto_attacher_.get(), session);
-  DCHECK(target_handler);
+  CHECK(target_handler, base::NotFatalUntil::M159);
   target_handler->DisableAutoAttachOfServiceWorkers();
 
   if (state_ == WORKER_READY && sessions().empty()) {
@@ -279,7 +290,7 @@ bool ServiceWorkerDevToolsAgentHost::AttachSession(DevToolsSession* session) {
 }
 
 void ServiceWorkerDevToolsAgentHost::ForceUpdateOnReloadIfModified() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   context_wrapper_->SetForceUpdateOnPageLoad(true);
 }
 
@@ -290,6 +301,26 @@ void ServiceWorkerDevToolsAgentHost::DetachSession(DevToolsSession* session) {
   }
 }
 
+void ServiceWorkerDevToolsAgentHost::UpdateRendererChannel(bool force) {
+  if (state_ != WORKER_READY) {
+    return;
+  }
+
+  // This function can be called multiple times for each DevTools attachment/
+  // detachment. We only want to bind the renderer-provided pipes during the
+  // very first attachment. Since the pipes are consumed (moved) during binding,
+  // we use `pending_agent_remote_.is_valid()` to detect if this is the first
+  // attachment. Subsequent calls will see an invalid remote and correctly skip
+  // this block.
+  if (force && pending_agent_remote_.is_valid()) {
+    // Both pipes are provided as a pair and we only bind them once.
+    CHECK(pending_agent_host_receiver_.is_valid());
+    GetRendererChannel()->SetRenderer(std::move(pending_agent_remote_),
+                                      std::move(pending_agent_host_receiver_),
+                                      worker_process_id_.GetUnsafeValue());
+  }
+}
+
 protocol::TargetAutoAttacher* ServiceWorkerDevToolsAgentHost::auto_attacher() {
   return auto_attacher_.get();
 }
@@ -297,12 +328,13 @@ protocol::TargetAutoAttacher* ServiceWorkerDevToolsAgentHost::auto_attacher() {
 void ServiceWorkerDevToolsAgentHost::WorkerReadyForInspection(
     mojo::PendingRemote<blink::mojom::DevToolsAgent> agent_remote,
     mojo::PendingReceiver<blink::mojom::DevToolsAgentHost> host_receiver) {
-  DCHECK_EQ(WORKER_NOT_READY, state_);
+  CHECK_EQ(WORKER_NOT_READY, state_, base::NotFatalUntil::M159);
   state_ = WORKER_READY;
-  // TODO(crbug.com/379869738) Remove GetUnsafeValue.
-  GetRendererChannel()->SetRenderer(std::move(agent_remote),
-                                    std::move(host_receiver),
-                                    worker_process_id_.GetUnsafeValue());
+  pending_agent_remote_ = std::move(agent_remote);
+  pending_agent_host_receiver_ = std::move(host_receiver);
+  UpdateRendererChannel(
+      IsAttached() || !base::FeatureList::IsEnabled(
+                          ::features::kServiceWorkerDevToolsWorkerReadyCheck));
   for (auto* inspector : protocol::InspectorHandler::ForAgentHost(this)) {
     inspector->TargetReloadedAfterCrash();
   }
@@ -317,7 +349,7 @@ void ServiceWorkerDevToolsAgentHost::UpdateClientSecurityState(
         coep_reporter,
     mojo::PendingRemote<network::mojom::DocumentIsolationPolicyReporter>
         dip_reporter) {
-  DCHECK(client_security_state);
+  CHECK(client_security_state, base::NotFatalUntil::M159);
   client_security_state_ = std::move(client_security_state);
   coep_reporter_.Bind(std::move(coep_reporter));
   dip_reporter_.Bind(std::move(dip_reporter));
@@ -326,7 +358,8 @@ void ServiceWorkerDevToolsAgentHost::UpdateClientSecurityState(
 void ServiceWorkerDevToolsAgentHost::WorkerStarted(
     ChildProcessId worker_process_id,
     int worker_route_id) {
-  DCHECK(state_ == WORKER_NOT_READY || state_ == WORKER_TERMINATED);
+  CHECK(state_ == WORKER_NOT_READY || state_ == WORKER_TERMINATED,
+        base::NotFatalUntil::M159);
   state_ = WORKER_NOT_READY;
   worker_process_id_ = worker_process_id;
   worker_route_id_ = worker_route_id;
@@ -334,10 +367,12 @@ void ServiceWorkerDevToolsAgentHost::WorkerStarted(
 }
 
 void ServiceWorkerDevToolsAgentHost::WorkerStopped() {
-  DCHECK_NE(WORKER_TERMINATED, state_);
+  CHECK_NE(WORKER_TERMINATED, state_, base::NotFatalUntil::M159);
   state_ = WORKER_TERMINATED;
   worker_process_id_ = ChildProcessId();
   worker_route_id_ = IPC::mojom::kRoutingIdNone;
+  pending_agent_remote_.reset();
+  pending_agent_host_receiver_.reset();
   for (auto* inspector : protocol::InspectorHandler::ForAgentHost(this)) {
     inspector->TargetCrashed();
   }
@@ -349,7 +384,7 @@ void ServiceWorkerDevToolsAgentHost::WorkerStopped() {
 }
 
 void ServiceWorkerDevToolsAgentHost::UpdateIsAttached(bool attached) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   if (ServiceWorkerVersion* version =
           context_wrapper_->GetLiveVersion(version_id_)) {
@@ -389,7 +424,7 @@ void ServiceWorkerDevToolsAgentHost::UpdateLoaderFactories(
   const url::Origin origin = url::Origin::Create(url_);
 
   // There should never be a COEP reporter without a client security state.
-  DCHECK(!coep_reporter_ || client_security_state_);
+  CHECK(!coep_reporter_ || client_security_state_, base::NotFatalUntil::M159);
 
   mojo::PendingRemote<network::mojom::CrossOriginEmbedderPolicyReporter>
       coep_reporter_for_script_loader;
@@ -403,7 +438,7 @@ void ServiceWorkerDevToolsAgentHost::UpdateLoaderFactories(
   }
 
   // There should never be a DIP reporter without a client security state.
-  DCHECK(!dip_reporter_ || client_security_state_);
+  CHECK(!dip_reporter_ || client_security_state_, base::NotFatalUntil::M159);
   mojo::PendingRemote<network::mojom::DocumentIsolationPolicyReporter>
       dip_reporter;
   if (dip_reporter_) {
@@ -420,13 +455,13 @@ void ServiceWorkerDevToolsAgentHost::UpdateLoaderFactories(
       rph, worker_route_id_, version->key(), client_security_state_.Clone(),
       std::move(coep_reporter_for_script_loader),
       /*dip_reporter=*/mojo::NullRemote(),
-      ContentBrowserClient::URLLoaderFactoryType::kServiceWorkerScript,
-      GetId());
+      ContentBrowserClient::URLLoaderFactoryType::kServiceWorkerScript, GetId(),
+      version->network_restrictions_id());
   auto subresource_bundle = EmbeddedWorkerInstance::CreateFactoryBundle(
       rph, worker_route_id_, version->key(), client_security_state_.Clone(),
       std::move(coep_reporter_for_subresource_loader), std::move(dip_reporter),
       ContentBrowserClient::URLLoaderFactoryType::kServiceWorkerSubResource,
-      GetId());
+      GetId(), version->network_restrictions_id());
 
   version->embedded_worker()->UpdateLoaderFactories(
       std::move(script_bundle), std::move(subresource_bundle));
@@ -437,22 +472,25 @@ void ServiceWorkerDevToolsAgentHost::UpdateLoaderFactories(
 DevToolsAgentHostImpl::NetworkLoaderFactoryParamsAndInfo
 ServiceWorkerDevToolsAgentHost::CreateNetworkFactoryParamsForDevTools() {
   RenderProcessHost* rph = RenderProcessHost::FromID(worker_process_id_);
-  const url::Origin origin = url::Origin::Create(url_);
   const auto* version = context_wrapper_->GetLiveVersion(version_id_);
+  if (!rph || !version) {
+    // The worker is not running, or its version is gone (e.g. because the
+    // storage was wiped, see StorageWiped()).
+    return {};
+  }
+  const url::Origin origin = url::Origin::Create(url_);
   // TODO(crbug.com/40190528): make sure client_security_state is no longer
   // nullptr anywhere.
-  // TODO(crbug.com/447954811): Pass network_restrictions_id so script fetch
-  // can be restricted based on connection allowlist.
   auto factory = URLLoaderFactoryParamsHelper::CreateForWorker(
       rph, origin, version->key().ToPartialNetIsolationInfo(),
       /*coep_reporter=*/mojo::NullRemote(),
       /*dip_reporter=*/mojo::NullRemote(),
       static_cast<StoragePartitionImpl*>(rph->GetStoragePartition())
           ->CreateURLLoaderNetworkObserverForServiceOrSharedWorker(
-              ToOriginatingProcessId(rph->GetID()), origin),
+              ToOriginatingProcessId(rph->GetID()), origin, version->key()),
       NetworkServiceDevToolsObserver::MakeSelfOwned(GetId()),
       /*client_security_state=*/nullptr,
-      /*network_restrictions_id=*/std::nullopt,
+      /*network_restrictions_id=*/version->network_restrictions_id(),
       /*debug_tag=*/"SWDTAH::CreateNetworkFactoryParamsForDevTools",
       /*require_cross_site_request_for_cookies=*/false,
       /*is_for_service_worker_=*/false);

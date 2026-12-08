@@ -5,13 +5,19 @@
 import {loadTimeData} from '//resources/js/load_time_data.js';
 
 import {NodeStore} from '../content/node_store.js';
-import {SelectionController} from '../content/selection_controller.js';
+import type {ContentPosition} from '../content/read_anything_types.js';
+import {ContentPositionSource, PendingLineFocusPosition} from '../content/read_anything_types.js';
 import {getWordCount, playFromSelectionTimeout} from '../shared/common.js';
-import {ReadAnythingLogger} from '../shared/read_anything_logger.js';
+import type {MetricsBrowserProxy} from '../shared/metrics_browser_proxy.js';
+import {MetricsBrowserProxyImpl} from '../shared/metrics_browser_proxy.js';
+import {ReadAnythingLogger, SpeechControls} from '../shared/read_anything_logger.js';
+import {getNextValidNodeFromPosition} from '../shared/tree_traversal.js';
 
+import type {AudioBrowserProxy} from './audio_browser_proxy.js';
+import {AudioBrowserProxyImpl} from './audio_browser_proxy.js';
 import {ReadAloudHighlighter} from './highlighter.js';
-import {getReadAloudModel} from './read_aloud_model_browser_proxy.js';
-import type {ReadAloudModelBrowserProxy} from './read_aloud_model_browser_proxy.js';
+import {getReadAloudModel} from './read_aloud_model.js';
+import type {ReadAloudModel} from './read_aloud_model.js';
 import {ReadAloudNode} from './read_aloud_types.js';
 import type {Segment} from './read_aloud_types.js';
 import type {SpeechBrowserProxy} from './speech_browser_proxy.js';
@@ -26,6 +32,17 @@ import {WordBoundaries} from './word_boundaries.js';
 // due to a TTS engine bug with voices timing out on too-long text.
 export const MAX_SPEECH_LENGTH: number = 175;
 
+// The timeout threshold is 10 seconds. If no speech has occurred approximately
+// 10 seconds after pressing play, there's likely an engine error.
+// After 10 seconds, an engine stall is logged. After 15 seconds, a recovery
+// failure and attempt to reload the extension failure is logged. Reading mode
+// doesn't reload at 10 seconds to avoid race conditions with recovery attempts
+// inside the extension.
+// <if expr="not is_chromeos">
+const ENGINE_TIMEOUT_THRESHOLD_MS: number = 10 * 1000;
+const ENGINE_RECOVERY_TIMEOUT_THRESHOLD_MS: number = 15 * 1000;
+// </if>
+
 export interface SpeechListener {
   onIsSpeechActiveChange(): void;
   onIsAudioCurrentlyPlayingChange(): void;
@@ -36,6 +53,10 @@ export interface SpeechListener {
 }
 
 export class SpeechController {
+  private audioBrowserProxy_: AudioBrowserProxy =
+      AudioBrowserProxyImpl.getInstance();
+  private metricsBrowserProxy_: MetricsBrowserProxy =
+      MetricsBrowserProxyImpl.getInstance();
   private model_: SpeechModel = new SpeechModel();
   private speech_: SpeechBrowserProxy = SpeechBrowserProxyImpl.getInstance();
   private logger_: ReadAnythingLogger = ReadAnythingLogger.getInstance();
@@ -45,22 +66,30 @@ export class SpeechController {
   private wordBoundaries_: WordBoundaries = WordBoundaries.getInstance();
   private highlighter_: ReadAloudHighlighter =
       ReadAloudHighlighter.getInstance();
-  private selectionController_: SelectionController =
-      SelectionController.getInstance();
   private listeners_: SpeechListener[] = [];
-  private readAloudModel_: ReadAloudModelBrowserProxy = getReadAloudModel();
+  private readAloudModel_: ReadAloudModel = getReadAloudModel();
+  private engineTimeoutId_: number|null = null;
+  private engineRecoveryTimeoutId_: number|null = null;
 
   constructor() {
     // Send over the initial state.
     this.clearReadAloudState();
     this.isSpeechActiveChanged_(this.isSpeechActive());
+    this.audioBrowserProxy_.onLockScreen.addListener(
+        this.onLockScreen.bind(this));
+    this.audioBrowserProxy_.readingModeWillClose.addListener(
+        this.onReadingModeWillClose.bind(this));
+    this.audioBrowserProxy_.onTabMuteStateChange.addListener(
+        this.onTabMuteStateChange.bind(this));
   }
 
   resetForNewContent() {
-    if (chrome.readingMode.isTsTextSegmentationEnabled) {
-      // Reset the read aloud model because there's new content.
-      this.readAloudModel_.resetModel?.();
+    if (!this.model_.getSavedSpeechPlayingState()) {
+      this.logSpeechPlaybackSessionPerPage_();
     }
+
+    // Reset the read aloud model because there's new content.
+    this.readAloudModel_.resetModel();
 
     this.clearReadAloudState();
   }
@@ -166,8 +195,65 @@ export class SpeechController {
     this.readAloudModel_.init(contextNode);
   }
 
-  onSelectionChange() {
+  // Called when the user moves line focus to new content (mouse, scroll, or
+  // keyboard). Sets a pending position that Play hit-tests and starts from.
+  // The hit test is deferred to avoid forcing layout on every move.
+  onLineFocusContentMove(focalPoint: number) {
+    // Speech-driven line focus moves must not be recorded, or the next resume
+    // would replay from the line start via playFromContentPosition_.
+    if (this.isSpeechActive() || this.isTemporaryPause()) {
+      return;
+    }
+    this.model_.setCurrentContentPosition(
+        new PendingLineFocusPosition(focalPoint));
+  }
+
+  // Called when the focus window moves without user input (e.g. recentering
+  // after a font size change). Only updates a pending line focus position so it
+  // stays under the window; never creates one, so a paused resume position is
+  // kept.
+  onLineFocusVisualMove(focalPoint: number) {
+    if (this.model_.getCurrentContentPosition() instanceof
+        PendingLineFocusPosition) {
+      this.model_.setCurrentContentPosition(
+          new PendingLineFocusPosition(focalPoint));
+    }
+  }
+
+  onLineFocusChange(position: CaretPosition|null) {
+    if (!position) {
+      this.clearCurrentContentPosition_(ContentPositionSource.LINE_FOCUS);
+      return;
+    }
+    let node: Node = position.offsetNode;
+    let offset: number = position.offset;
+    if (node && this.nodeStore_.getAncestor(node)) {
+      const ancestor = this.nodeStore_.getAncestor(node)!;
+      node = ancestor.node;
+      offset += ancestor.offset;
+    }
+    this.model_.setCurrentContentPosition({
+      node,
+      offset,
+      source: ContentPositionSource.LINE_FOCUS,
+    });
+  }
+
+  onSelectionChange(position: ContentPosition|null) {
+    if (position) {
+      this.model_.setCurrentContentPosition(position);
+    } else {
+      this.clearCurrentContentPosition_(ContentPositionSource.SELECTION);
+    }
     this.highlighter_.clearHighlightFormatting();
+  }
+
+  // Clears the current content position only if `source` set it, so losing a
+  // selection doesn't drop a line focus position and vice versa.
+  private clearCurrentContentPosition_(source: ContentPositionSource) {
+    if (this.model_.getCurrentContentPosition()?.source === source) {
+      this.model_.setCurrentContentPosition(null);
+    }
   }
 
   // If the screen is locked during speech, we should stop speaking.
@@ -185,6 +271,7 @@ export class SpeechController {
     // TODO: crbug.com/466967616 - Log when this is called when isSpeechActive
     // is false, as this is likely indicative of a bug.
     this.stopSpeech_(PauseActionSource.DEFAULT);
+    this.logSpeechPlaybackSessionPerPage_();
   }
 
   onTabMuteStateChange(muted: boolean) {
@@ -194,6 +281,7 @@ export class SpeechController {
 
   onVoiceSelected(selectedVoice: SpeechSynthesisVoice) {
     const currentVoice = this.voiceLanguageController_.getCurrentVoice();
+    this.logger_.logVoiceLanguageChange(currentVoice, selectedVoice);
     this.voiceLanguageController_.setUserPreferredVoice(selectedVoice);
 
     // If the locales are identical, the voices are likely from the same
@@ -220,9 +308,11 @@ export class SpeechController {
   }
 
   onHighlightGranularityChange(newGranularity: number) {
+    this.maybePrefetchPhraseBoundaries_();
+
     // Rehighlight the new granularity.
     if (this.hasSpeechBeenTriggered() &&
-        newGranularity !== chrome.readingMode.noHighlighting) {
+        newGranularity !== this.audioBrowserProxy_.getNoHighlighting()) {
       this.highlightCurrentGranularity_(
           this.readAloudModel_.getCurrentTextSegments());
     }
@@ -231,7 +321,7 @@ export class SpeechController {
   onPlayPauseKeyPress(context: HTMLElement|null) {
     if (this.isSpeechActive()) {
       this.logger_.logSpeechStopSource(
-          chrome.readingMode.keyboardShortcutStopSource);
+          this.audioBrowserProxy_.getKeyboardShortcutStopSource());
     }
     this.onPlayPauseToggle(context);
   }
@@ -240,9 +330,24 @@ export class SpeechController {
     if (this.isSpeechActive()) {
       this.stopSpeech_(PauseActionSource.BUTTON_CLICK);
     } else {
+      this.resolvePendingLineFocusPosition_(context);
       this.playSpeech_(context);
       this.model_.setPlaySessionStartTime(Date.now());
     }
+  }
+
+  private resolvePendingLineFocusPosition_(context: HTMLElement|null) {
+    const position = this.model_.getCurrentContentPosition();
+    if (!(position instanceof PendingLineFocusPosition) || !context) {
+      return;
+    }
+    // Content lives in the app's shadow tree, so the hit test must look inside
+    // it. If `context` isn't in a shadow tree, no roots are needed.
+    const root = context.getRootNode();
+    const caretPosition = document.caretPositionFromPoint(
+        0, position.focalPoint,
+        {shadowRoots: root instanceof ShadowRoot ? [root] : []});
+    this.onLineFocusChange(caretPosition);
   }
 
   private playSpeech_(context: HTMLElement|null) {
@@ -293,13 +398,10 @@ export class SpeechController {
   }
 
   private resumeSpeech_() {
-    let playedFromSelection = false;
-    if (this.selectionController_.hasSelection()) {
+    const playedFromPosition = this.playFromContentPosition_();
+    if (playedFromPosition) {
       this.wordBoundaries_.resetToDefaultState();
-      playedFromSelection = this.playFromSelection_();
-    }
-
-    if (!playedFromSelection) {
+    } else {
       if (this.isPausedFromButton() && !this.wordBoundaries_.hasBoundaries()) {
         // If word boundaries aren't supported for the given voice, we should
         // still continue to use synth.resume, as this is preferable to
@@ -326,7 +428,7 @@ export class SpeechController {
     // If the current read highlight has been cleared from a call to
     // updateContent, such as via a preference change, rehighlight the nodes
     // after a pause.
-    if (!playedFromSelection) {
+    if (!playedFromPosition) {
       this.highlightCurrentGranularity_(
           this.readAloudModel_.getCurrentTextSegments());
     }
@@ -346,31 +448,12 @@ export class SpeechController {
     this.setHasSpeechBeenTriggered(true);
     this.model_.setIsSpeechBeingRepositioned(false);
 
-    // When the TS segmentation flag is enabled, playFromSelection_ needs to
-    // called after initializeSpeechTree. While this change is probably okay
-    // to introduce for the non-TS segmentation flag case, the original
-    // order is maintained when the flag is disabled to reduce the risk of
-    // introducing unexpected bugs to the V8 segmentation method.
-    if (!chrome.readingMode.isTsTextSegmentationEnabled) {
-      const playedFromSelection = this.playFromSelection_();
-      if (playedFromSelection) {
-        return;
-      }
-    }
+    // TODO: crbug.com/440400392- The speech tree should also be initialized
+    // before the play button is pressed.
+    this.initializeSpeechTree(context);
 
-    if (chrome.readingMode.isTsTextSegmentationEnabled) {
-      // TODO: crbug.com/440400392- The speech tree should also be initialized
-      // before the play button is pressed.
-      this.initializeSpeechTree(context);
-    } else {
-      this.initializeSpeechTree();
-    }
-
-    if (chrome.readingMode.isTsTextSegmentationEnabled) {
-      const playedFromSelection = this.playFromSelection_();
-      if (playedFromSelection) {
-        return;
-      }
+    if (this.playFromContentPosition_()) {
+      return;
     }
     if (this.isSpeechTreeInitialized() && !this.highlightAndPlayMessage_()) {
       // Ensure we're updating Read Aloud state if there's no text to speak.
@@ -378,15 +461,14 @@ export class SpeechController {
     }
   }
 
-  private playFromSelection_(): boolean {
-    if (!this.isSpeechTreeInitialized() ||
-        !this.selectionController_.hasSelection()) {
+  private playFromContentPosition_(): boolean {
+    if (!this.isSpeechTreeInitialized()) {
       return false;
     }
 
-    const selectionStart = this.selectionController_.getCurrentSelectionStart();
-    const startingNodeId = selectionStart.nodeId;
-    if (!startingNodeId) {
+    const position = this.model_.getCurrentContentPosition();
+    // A pending line focus position can only be played after it's hit-tested.
+    if (!position || position instanceof PendingLineFocusPosition) {
       return false;
     }
 
@@ -398,21 +480,32 @@ export class SpeechController {
     this.highlighter_.reset();
     // Iterate through the nodes asynchronously so that we can show the spinner
     // in the toolbar while we move up to the selection.
+    const speechControl = position.source === ContentPositionSource.SELECTION ?
+        SpeechControls.PLAY_FROM_SELECTION :
+        SpeechControls.PLAY_FROM_LINE_FOCUS;
     setTimeout(() => {
-      const domNode = this.nodeStore_.getDomNode(startingNodeId);
-      if (!domNode) {
-        return;
+      let startNode = position.node;
+      let startOffset = position.offset;
+
+      // If the content position was set to an invalid position (e.g. an image),
+      // update it to be the next valid read aloud node.
+      const validNode = this.getFirstValidReadAloudNode_(startNode);
+      if (validNode && validNode !== startNode) {
+        startNode = validNode;
+        startOffset = 0;
       }
-      const readAloudNode = ReadAloudNode.create(domNode);
-      if (!readAloudNode) {
-        return;
-      }
-      this.movePlaybackToNode_(readAloudNode, selectionStart.offset);
+
+      this.movePlaybackToNode_(ReadAloudNode.create(startNode), startOffset);
       // Play the next granularity, which includes the selection.
-      if (!this.highlightAndPlayMessage_()) {
+      if (this.highlightAndPlayMessage_()) {
+        this.logger_.logSpeechControlClick(speechControl);
+      } else {
         this.onSpeechFinished_();
       }
     }, playFromSelectionTimeout);
+    // Reset the current content position to avoid playing from a stale position
+    // once speech has already been started.
+    this.model_.setCurrentContentPosition(null);
     return true;
   }
 
@@ -422,7 +515,7 @@ export class SpeechController {
 
   // Play text of these axNodeIds. When finished, read and highlight to read the
   // following text.
-  // TODO: crbug.com/1474951 - Investigate using AXRange.GetText to get text
+  // TODO: crbug.com/40927698 - Investigate using AXRange.GetText to get text
   // between start node / end nodes and their offsets.
   private highlightAndPlayMessage_(
       isInterrupted: boolean = false,
@@ -453,6 +546,11 @@ export class SpeechController {
       return this.skipCurrentPosition_(isInterrupted, isMovingBackward);
     }
 
+    this.maybePrefetchPhraseBoundaries_();
+
+    let textToPlay = utteranceText;
+    let boundaryIndex = 0;
+
     // If we're resuming a previously interrupted message, use word
     // boundaries (if available) to resume at the beginning of the current
     // word.
@@ -478,17 +576,19 @@ export class SpeechController {
         }
 
         return skippedPosition;
-
-      } else {
-        this.notifyWordBoundary_(resumeBoundary);
-        this.playText_(utteranceTextForWordBoundary);
       }
-    } else {
-      this.notifyWordBoundary_(0);
-      this.playText_(utteranceText);
+
+      textToPlay = utteranceTextForWordBoundary;
+      boundaryIndex = resumeBoundary;
     }
 
-    this.highlightCurrentGranularity_(segments);
+    // Highlight and position the current granularity before notifying word
+    // boundaries and playing audio so line focus is properly aligned to the
+    // text before speech starts.
+    const wordSegments = this.highlightCurrentGranularity_(segments);
+    this.notifyWordBoundary_(boundaryIndex, wordSegments);
+    this.playText_(textToPlay);
+
     return true;
   }
 
@@ -502,9 +602,17 @@ export class SpeechController {
     return this.highlightAndPlayMessage_(isInterrupted, isMovingBackward);
   }
 
+  // Requests phrase boundaries for the upcoming sentences so they're ready by
+  // the time they're highlighted.
+  private maybePrefetchPhraseBoundaries_() {
+    if (this.highlighter_.willHighlightPhrases()) {
+      this.readAloudModel_.prefetchPhraseBoundaries();
+    }
+  }
+
   private playText_(utteranceText: string) {
     // This check is needed due limits of TTS audio for remote voices. See
-    // crbug.com/1176078 for more details.
+    // crbug.com/40747712 for more details.
     // Since the TTS bug only impacts remote voices, no need to check for
     // maximum text length if we're using a local voice. If we do somehow
     // attempt to speak text that's too long, this will be able to be handled
@@ -533,6 +641,10 @@ export class SpeechController {
         // of the current utterance until the utterance is complete. The
         // entire utterance is highlighted, so there's no need to update
         // highlighting until the utterance substring is an acceptable size.
+        if (!this.isSpeechActive()) {
+          this.model_.setPauseSource(PauseActionSource.DEFAULT);
+          return;
+        }
         const remainingText = utteranceText.substring(textToPlay.length);
         this.playText_(remainingText);
         return;
@@ -544,6 +656,16 @@ export class SpeechController {
       // boundary index whenever we move the granularity position.
       this.wordBoundaries_.resetToDefaultState();
       this.moveToNextGranularity_();
+
+      // If speech was paused (e.g. via the play/pause button calling pause()
+      // instead of cancel()), do not speak the next block of text. Clear the
+      // pause source so that resuming speech correctly calls speak() on the
+      // new granularity instead of resume() on the finished utterance.
+      if (!this.isSpeechActive()) {
+        this.model_.setPauseSource(PauseActionSource.DEFAULT);
+        return;
+      }
+
       // Continue speaking with the next block of text.
       if (!this.highlightAndPlayMessage_()) {
         this.onSpeechFinished_();
@@ -559,12 +681,17 @@ export class SpeechController {
     if (this.wordBoundaries_.notSupported()) {
       const wordCount = getWordCount(text);
       this.model_.setWordsHeard(this.model_.getWordsHeard() + wordCount);
-      chrome.readingMode.updateWordsHeard(this.model_.getWordsHeard());
+      this.metricsBrowserProxy_.updateWordsHeard(this.model_.getWordsHeard());
     }
   }
 
   private handleSpeechSynthesisError_(
       error: SpeechSynthesisErrorEvent, utteranceText: string) {
+    // Clear the engine timeout timer if a valid speech synthesis error has been received.
+    // This allows engine stall timeouts to only be logged in situations where there's no
+    // clear reason for a timeout. If playback has been halted for some other reason, that
+    // will be tracked with separate logs.
+    this.clearEngineTimeout_();
     // We can't be sure that the engine has loaded at this point, but
     // if there's an error, we want to ensure we keep the play buttons
     // to prevent trapping users in a state where they can no longer play
@@ -573,7 +700,7 @@ export class SpeechController {
     this.setEngineState_(SpeechEngineState.LOADED);
 
     if (error.error === 'interrupted') {
-      this.onSpeechInterrupted_();
+      this.onSpeechInterrupted_(error.utterance);
       return;
     }
 
@@ -595,7 +722,7 @@ export class SpeechController {
       // invalid-argument can be triggered when the rate, pitch, or volume
       // is not supported by the synthesizer. Since we're only setting the
       // speech rate, update the speech rate to the WebSpeech default of 1.
-      chrome.readingMode.onSpeechRateChange(1);
+      this.audioBrowserProxy_.onSpeechRateChange(1);
       this.onSpeechSettingsChange();
       return;
     }
@@ -604,7 +731,8 @@ export class SpeechController {
     // button state, and highlighting in order to give visual feedback that
     // something went wrong.
     // TODO: crbug.com/40927698 - Consider showing an error message.
-    this.logger_.logSpeechStopSource(chrome.readingMode.engineErrorStopSource);
+    this.logger_.logSpeechStopSource(
+        this.audioBrowserProxy_.getEngineErrorStopSource());
     this.stopSpeech_(PauseActionSource.DEFAULT);
 
     // No appropriate voice is available for the language designated in
@@ -621,6 +749,8 @@ export class SpeechController {
   }
 
   private stopSpeech_(pauseSource: PauseActionSource) {
+    this.model_.setActiveUtterance(null);
+    this.clearEngineTimeout_();
     // Pause source needs to be set before updating isSpeechActive so that
     // listeners get the correct source when listening for isSpeechActive
     // changes. Only update the pause source to the one that actually stopped
@@ -655,6 +785,7 @@ export class SpeechController {
   private setOnSpeechSynthesisUtteranceStart_(
       message: SpeechSynthesisUtterance) {
     message.onstart = () => {
+      this.clearEngineTimeout_();
       // We've gotten the signal that the speech engine has started, therefore
       // we can enable the Read Aloud buttons.
       this.setEngineState_(SpeechEngineState.LOADED);
@@ -683,31 +814,33 @@ export class SpeechController {
           this.model_.incrementWordsHeard();
           // TODO(crbug.com/c/372890165): Consider using words heard to better
           // estimate words seen.
-          chrome.readingMode.updateWordsHeard(this.model_.getWordsHeard());
+          this.metricsBrowserProxy_.updateWordsHeard(
+              this.model_.getWordsHeard());
         }
 
         this.wordBoundaries_.updateBoundary(event.charIndex, event.charLength);
+
+        // No need to update the highlight on word boundary events if
+        // highlighting is off or if sentence highlighting is used.
+        // Therefore, we don't need to pass in axIds because these are
+        // calculated downstream.
+        const wordSegments = this.highlightCurrentGranularity_(
+            [], /* scrollIntoView= */ true,
+            /*shouldUpdateSentenceHighlight= */ false);
 
         const {
           speechUtteranceStartIndex,
           previouslySpokenIndex,
         } = this.wordBoundaries_.state;
         const index = speechUtteranceStartIndex + previouslySpokenIndex;
-        this.notifyWordBoundary_(index);
-
-        // No need to update the highlight on word boundary events if
-        // highlighting is off or if sentence highlighting is used.
-        // Therefore, we don't need to pass in axIds because these are
-        // calculated downstream.
-        this.highlightCurrentGranularity_(
-            [], /* scrollIntoView= */ true,
-            /*shouldUpdateSentenceHighlight= */ false);
+        this.notifyWordBoundary_(index, wordSegments);
       }
     };
   }
 
-  private notifyWordBoundary_(index: number) {
-    const highlightSegments =
+  private notifyWordBoundary_(
+      index: number, precomputedSegments: Segment[]|null = null) {
+    const highlightSegments = precomputedSegments ??
         this.readAloudModel_.getHighlightForCurrentSegmentIndex(
             index, /* highlightPhrases= */ false);
     this.listeners_.forEach(l => l.onWordBoundary(highlightSegments));
@@ -725,10 +858,6 @@ export class SpeechController {
     // type checking of method signatures.
     if (voice instanceof SpeechSynthesisVoice) {
       message.voice = voice;
-    }
-
-    if (this.model_.getEngineState() === SpeechEngineState.NONE) {
-      this.setEngineState_(SpeechEngineState.LOADING);
     }
 
     this.speakWithDefaults_(message);
@@ -753,6 +882,8 @@ export class SpeechController {
     }
 
     utterance.onstart = () => {
+      this.clearEngineTimeout_();
+      this.setEngineState_(SpeechEngineState.LOADED);
       this.setPreviewVoicePlaying_(previewVoice);
     };
 
@@ -784,7 +915,14 @@ export class SpeechController {
     }
   }
 
-  private onSpeechInterrupted_() {
+  private onSpeechInterrupted_(utterance: SpeechSynthesisUtterance) {
+    // Ignore late interrupted callbacks for stale utterances arriving after
+    // speech has already stopped or moved to a new utterance.
+    const activeUtterance = this.model_.getActiveUtterance();
+    if (!activeUtterance || utterance !== activeUtterance) {
+      return;
+    }
+
     // SpeechSynthesis.cancel() was called, which could have originated
     // either within or outside of reading mode. If it originated from
     // within reading mode, we should do nothing. If it came from outside
@@ -799,7 +937,7 @@ export class SpeechController {
       // ensure speech state, including the play / pause button, is
       // updated.
       this.logger_.logSpeechStopSource(
-          chrome.readingMode.engineInterruptStopSource);
+          this.audioBrowserProxy_.getEngineInterruptStopSource());
       this.stopSpeech_(PauseActionSource.ENGINE_INTERRUPT);
     }
   }
@@ -810,7 +948,7 @@ export class SpeechController {
 
     this.model_.setPauseSource(PauseActionSource.SPEECH_FINISHED);
     this.logger_.logSpeechStopSource(
-        chrome.readingMode.contentFinishedStopSource);
+        this.audioBrowserProxy_.getContentFinishedStopSource());
     this.logSpeechPlaySession_();
   }
 
@@ -825,9 +963,11 @@ export class SpeechController {
   }
 
   clearReadAloudState() {
+    this.clearEngineTimeout_();
     this.speech_.cancel();
     this.highlighter_.reset();
     this.wordBoundaries_.resetToDefaultState();
+    this.model_.setActiveUtterance(null);
 
     const speechPlayingState = {
       isSpeechActive: false,
@@ -841,6 +981,7 @@ export class SpeechController {
     this.model_.setContextNode(null);
     this.model_.setResumeSpeechOnVoiceMenuClose(false);
     this.model_.setWordsHeard(0);
+    this.model_.setCurrentContentPosition(null);
   }
 
   saveReadAloudState() {
@@ -884,32 +1025,63 @@ export class SpeechController {
     // offset to determine if the selected text is in this granularity or if
     // we have to move to the next one.
     let foundSegment = this.findSegment_(currentSegments, node, offset);
-    while (hasCurrentText && !foundSegment) {
-      this.highlightCurrentGranularity_(
-          currentSegments, /*scrollIntoView=*/ false,
-          /*shouldUpdateSentenceHighlight=*/ true,
-          /*shouldSetLastReadingPos=*/ false);
-      this.moveToNextGranularity_();
+    let previousNode: ReadAloudNode|undefined;
+    let previousStart: number|undefined;
 
+    while (hasCurrentText && !foundSegment) {
+      const firstSegment = currentSegments[0];
+      if (firstSegment) {
+        // Prevent infinite loops if the node that's being searched for
+        // doesn't exist or can't be found.
+        if (previousNode && previousStart !== undefined &&
+            firstSegment.node.equals(previousNode) &&
+            firstSegment.start === previousStart) {
+          break;
+        }
+        previousNode = firstSegment.node;
+        previousStart = firstSegment.start;
+      }
+
+      // On pages with lots of speech segments, if playback is moved to a
+      // node towards the end of the page, multiple calls to
+      // highlightCurrentGranularity can create lag and in some cases crash
+      // reading mode because of a blocked UI thread.
+      // Calling readAloudModel_.moveSpeechForward() allows speech to start
+      // much more quickly when playing from the content position but does
+      // prevent the previous highlights from being added. However, not
+      // showing the previous highlight is preferred to 10+ second speech
+      // delays / crashes.
+      this.readAloudModel_.moveSpeechForward();
       currentSegments = this.readAloudModel_.getCurrentTextSegments();
       hasCurrentText = currentSegments.length > 0;
       foundSegment = this.findSegment_(currentSegments, node, offset);
     }
   }
 
+  // Gets the first valid node for read aloud from the given node. If the
+  // given node is a text node with text content, it will be returned.
+  // Otherwise, the next valid text node will be used. This allows playing
+  // from a specific position (e.g. through selection or line focus) to work
+  // even if the current position is an image.
+  private getFirstValidReadAloudNode_(node: Node): Node|null {
+    if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim().length) {
+      return node;
+    }
+
+    // If the current playback node is not a valid text node, traverse
+    // the entire tree starting from the current node to find the next
+    // valid text node.
+    const root = node.getRootNode();
+    return getNextValidNodeFromPosition(root, node);
+  }
+
   private findSegment_(
       segments: Segment[], node: ReadAloudNode, offset: number): Segment
       |undefined {
-    // When the TsTextSegmentation flag is enabled, findSegment_ should count a
-    // match if the selection node contains the read aloud node (i.e. the read
-    // aloud node is a child of the selection node) - otherwise there
-    // won't be a match on the first run of playFromSelection()
-    if (!chrome.readingMode.isTsTextSegmentationEnabled) {
-      return segments.find(
-          segment => segment.node.equals(node) &&
-              (segment.start + segment.length > offset));
-    }
-
+    // findSegment_ should count a match if the selection node contains the
+    // read aloud node (i.e. the read aloud node is a child of the selection
+    // node) - otherwise there won't be a match on the first run of
+    // playFromSelection()
     const selectedDomNode = node.domNode();
     if (!selectedDomNode) {
       return undefined;
@@ -924,11 +1096,22 @@ export class SpeechController {
         return (segment.start + segment.length > offset);
       }
 
+      // If the segment node contains the selected node, then the selection is
+      // inside this segment. This is the case if the node was wrapped in a
+      // highlight span.
+      if (segmentDomNode.contains(selectedDomNode)) {
+        // Verify that the offset falls within the segment in case the
+        // original node contained multiple segments.
+        return (segment.start + segment.length > offset);
+      }
+
       if (selectedDomNode.contains(segmentDomNode)) {
         return true;
       }
 
-      return false;
+      // Ensure findSegment_ terminates if no match is found.
+      const position = selectedDomNode.compareDocumentPosition(segmentDomNode);
+      return !!(position & Node.DOCUMENT_POSITION_FOLLOWING);
     });
   }
 
@@ -936,14 +1119,14 @@ export class SpeechController {
   private highlightCurrentGranularity_(
       segments: Segment[], scrollIntoView: boolean = true,
       shouldUpdateSentenceHighlight: boolean = true,
-      shouldSetLastReadingPos: boolean = true) {
+      shouldSetLastReadingPos: boolean = true): Segment[]|null {
     if (shouldSetLastReadingPos && segments.length && segments[0]) {
       this.model_.setLastPosition({
         node: segments[0].node,
         offset: segments[0].start,
       });
     }
-    this.highlighter_.highlightCurrentGranularity(
+    return this.highlighter_.highlightCurrentGranularity(
         segments, scrollIntoView, shouldUpdateSentenceHighlight);
   }
 
@@ -984,30 +1167,91 @@ export class SpeechController {
 
   private isSpeechActiveChanged_(isSpeechActive: boolean) {
     this.listeners_.forEach(l => l.onIsSpeechActiveChange());
-    chrome.readingMode.onIsSpeechActiveChanged(isSpeechActive);
+    this.audioBrowserProxy_.onIsSpeechActiveChanged(isSpeechActive);
   }
 
   private isAudioCurrentlyPlayingChanged_(isAudioCurrentlyPlaying: boolean) {
     this.listeners_.forEach(l => l.onIsAudioCurrentlyPlayingChange());
-    chrome.readingMode.onIsAudioCurrentlyPlayingChanged(
+    this.audioBrowserProxy_.onIsAudioCurrentlyPlayingChanged(
         isAudioCurrentlyPlaying);
   }
 
   private speakWithDefaults_(message: SpeechSynthesisUtterance) {
+    if (this.model_.getEngineState() === SpeechEngineState.NONE) {
+      this.setEngineState_(SpeechEngineState.LOADING);
+    }
+
     message.volume = this.model_.getVolume();
-    message.lang = chrome.readingMode.baseLanguageForSpeech;
+    message.lang = this.audioBrowserProxy_.getBaseLanguageForSpeech();
     message.rate = getCurrentSpeechRate();
+    this.model_.setActiveUtterance(message);
+
     // Cancel any pending utterances that may be happening in other tabs.
     this.speech_.cancel();
+
+    this.clearEngineTimeout_();
+    // If it has been more than 10 seconds between attempting to speak a message
+    // and onStart being received, it is likely that the TTS engine extension
+    // has stalled. This metric should not be logged on ChromeOS because
+    // voices ChromeOS are not downloaded via the TTS extension.
+    // <if expr="not is_chromeos">
+    this.engineTimeoutId_ = setTimeout(() => {
+      if (this.model_.getEngineState() === SpeechEngineState.LOADING) {
+        this.logger_.logSpeechError('timeout-engine-stalled');
+        // This triggers a non-fatal C++ DUMP_WILL_BE_CHECK in
+        // ReadAnythingAppController.
+        this.audioBrowserProxy_.onSpeechEngineFirstStall();
+      }
+    }, ENGINE_TIMEOUT_THRESHOLD_MS);
+
+    // After 10 seconds, the TTS engine attempts recovery. If speech_controller
+    // has received no error or speech playback after 5 more seconds (for 15
+    // seconds of a stalled engine total), it is likely that the recovery from
+    // within the engine was unsuccessful. Log this and attempt to reload
+    // the extension.
+    this.engineRecoveryTimeoutId_ = setTimeout(() => {
+      if (this.model_.getEngineState() === SpeechEngineState.LOADING) {
+        this.logger_.logSpeechError('timeout-stalled-after-recovery');
+        // This triggers a non-fatal C++ DUMP_WILL_BE_CHECK in
+        // ReadAnythingAppController.
+        this.audioBrowserProxy_.onSpeechEngineStalled();
+        this.voiceLanguageController_.onVoicesChanged();
+      }
+    }, ENGINE_RECOVERY_TIMEOUT_THRESHOLD_MS);
+    // </if>
+
     this.speech_.speak(message);
+  }
+
+  private clearEngineTimeout_() {
+    if (this.engineTimeoutId_ !== null) {
+      clearTimeout(this.engineTimeoutId_);
+      this.engineTimeoutId_ = null;
+    }
+    if (this.engineRecoveryTimeoutId_ !== null) {
+      clearTimeout(this.engineRecoveryTimeoutId_);
+      this.engineRecoveryTimeoutId_ = null;
+    }
   }
 
   private logSpeechPlaySession_() {
     const startTime = this.model_.getPlaySessionStartTime();
     if (startTime) {
+      const sessionDuration = Date.now() - startTime;
+      if (sessionDuration > 0) {
+        this.model_.addPagePlaybackTime(sessionDuration);
+      }
       this.logger_.logSpeechPlaySession(
           startTime, this.voiceLanguageController_.getCurrentVoice());
       this.model_.setPlaySessionStartTime(null);
+    }
+  }
+
+  private logSpeechPlaybackSessionPerPage_() {
+    const pagePlaybackTime = this.model_.getPagePlaybackTime();
+    if (pagePlaybackTime > 0) {
+      this.logger_.logSpeechPlaybackSessionPerPage(pagePlaybackTime);
+      this.model_.resetPagePlaybackTime();
     }
   }
 

@@ -4,6 +4,8 @@
 
 #include "chrome/browser/actor/ui/ui_event.h"
 
+#include <utility>
+
 #include "chrome/common/actor.mojom-shared.h"
 
 namespace actor::ui {
@@ -15,12 +17,16 @@ StartTask::StartTask(const StartTask&) = default;
 StopTask::StopTask(actor::TaskId id,
                    ActorTask::State final_state,
                    const std::string& title,
-                   tabs::TabInterface::Handle last_acted_on_tab_handle)
+                   tabs::TabInterface::Handle last_acted_on_tab_handle,
+                   ActorTask::TaskDuration duration,
+                   glic::mojom::FeatureMode feature_mode)
     : task_id(id),
       final_state(final_state),
       title(title),
-      last_acted_on_tab_handle(last_acted_on_tab_handle) {
-  DCHECK(ActorTask::IsCompletedState(final_state));
+      last_acted_on_tab_handle(last_acted_on_tab_handle),
+      duration(duration),
+      feature_mode(feature_mode) {
+  CHECK(ActorTask::IsCompletedState(final_state), base::NotFatalUntil::M161);
 }
 StopTask::~StopTask() = default;
 StopTask::StopTask(const StopTask&) = default;
@@ -29,6 +35,15 @@ TaskStateChanged::TaskStateChanged(actor::TaskId id, ActorTask::State state)
     : task_id(id), state(state) {}
 TaskStateChanged::TaskStateChanged(const TaskStateChanged&) = default;
 TaskStateChanged::~TaskStateChanged() = default;
+
+TaskStepProgressUpdated::TaskStepProgressUpdated(actor::TaskId id,
+                                                 std::string step_progress)
+    : task_id(id), step_progress(std::move(step_progress)) {}
+TaskStepProgressUpdated::TaskStepProgressUpdated(
+    const TaskStepProgressUpdated&) = default;
+TaskStepProgressUpdated::TaskStepProgressUpdated(TaskStepProgressUpdated&&) =
+    default;
+TaskStepProgressUpdated::~TaskStepProgressUpdated() = default;
 
 StartingToActOnTab::StartingToActOnTab(tabs::TabInterface::Handle th,
                                        actor::TaskId id)

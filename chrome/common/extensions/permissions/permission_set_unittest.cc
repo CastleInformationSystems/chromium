@@ -690,10 +690,12 @@ TEST(PermissionsTest, IsPrivilegeIncrease) {
 
       {"storage", false},       // none -> storage
       {"notifications", true},  // none -> notifications
+      {"mimehandler1", true},   // none -> mime_types_handler
+      {"mimehandler2", false},  // all hosts -> all hosts + mime_types_handler
 #if BUILDFLAG(ENABLE_PLATFORM_APPS)
       // All of the below are platform app permissions.
-      {"platformapp1", false},      // host permissions for platform apps
-      {"platformapp2", true},       // API permissions for platform apps
+      {"platformapp1", false},  // host permissions for platform apps
+      {"platformapp2", true},   // API permissions for platform apps
 #if BUILDFLAG(IS_CHROMEOS)
       // TODO(crbug.com/445350577): Remove the IS_CHROMEOS check when
       // IS_CHROMEOS and ENABLE_PLATFORM_APPS are equivalent.
@@ -705,9 +707,9 @@ TEST(PermissionsTest, IsPrivilegeIncrease) {
       {"media_galleries6", false},  // read|all -> read|all
       {"media_galleries7", true},   // read|delete|all -> read|copyTo|delete|all
 #endif
-      {"sockets1", true},           // none -> tcp:*:*
-      {"sockets2", false},          // tcp:*:* -> tcp:*:*
-      {"sockets3", true},           // tcp:a.com:80 -> tcp:*:*
+      {"sockets1", true},   // none -> tcp:*:*
+      {"sockets2", false},  // tcp:*:* -> tcp:*:*
+      {"sockets3", true},   // tcp:a.com:80 -> tcp:*:*
 #endif
   });
 
@@ -751,7 +753,7 @@ TEST(PermissionsTest,
                              URLPatternSet(), URLPatternSet());
 
   EXPECT_FALSE(PermissionMessageProvider::Get()->IsPrivilegeIncrease(
-      permissions1, permissions2, Manifest::TYPE_EXTENSION));
+      permissions1, permissions2, Manifest::Type::kExtension));
 }
 
 TEST(PermissionsTest, PermissionMessages) {
@@ -780,8 +782,9 @@ TEST(PermissionsTest, PermissionMessages) {
   skip.insert(APIPermissionID::kGcm);
   skip.insert(APIPermissionID::kIdle);
   skip.insert(APIPermissionID::kImeWindowEnabled);
-  skip.insert(APIPermissionID::kIdltest);
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kLoginState);
+#endif
   skip.insert(APIPermissionID::kOffscreen);
   skip.insert(APIPermissionID::kOverrideEscFullscreen);
 #if BUILDFLAG(ENABLE_PLATFORM_APPS)
@@ -789,6 +792,7 @@ TEST(PermissionsTest, PermissionMessages) {
 #endif
   skip.insert(APIPermissionID::kPower);
   skip.insert(APIPermissionID::kPrinterProvider);
+  skip.insert(APIPermissionID::kPublicSuffix);
   skip.insert(APIPermissionID::kSearch);
   skip.insert(APIPermissionID::kSessions);
   skip.insert(APIPermissionID::kSidePanel);
@@ -824,11 +828,11 @@ TEST(PermissionsTest, PermissionMessages) {
   skip.insert(APIPermissionID::kWebRequestAuthProvider);
   skip.insert(APIPermissionID::kDeclarativeNetRequestWithHostAccess);
 
+#if BUILDFLAG(IS_CHROMEOS)
   // This permission requires explicit user action (context menu handler)
   // so we won't prompt for it for now.
   skip.insert(APIPermissionID::kFileBrowserHandler);
 
-#if BUILDFLAG(IS_CHROMEOS)
   // These permissions require explicit user action (configuration dialog)
   // so we don't prompt for them at install time.
   skip.insert(APIPermissionID::kMediaGalleries);
@@ -852,27 +856,40 @@ TEST(PermissionsTest, PermissionMessages) {
   skip.insert(APIPermissionID::kIdentity);
 
   // These are private.
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kAccessibilityPrivate);
+#endif
   skip.insert(APIPermissionID::kAccessibilityServicePrivate);
 #if BUILDFLAG(ENABLE_PLATFORM_APPS)
   skip.insert(APIPermissionID::kArcAppsPrivate);
 #endif
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kAutoTestPrivate);
+#endif
   skip.insert(APIPermissionID::kBrailleDisplayPrivate);
   skip.insert(APIPermissionID::kCecPrivate);
   skip.insert(APIPermissionID::kChromeosInfoPrivate);
   skip.insert(APIPermissionID::kCommandLinePrivate);
+  skip.insert(APIPermissionID::kContextualTasksPrivate);
   skip.insert(APIPermissionID::kCrashReportPrivate);
   skip.insert(APIPermissionID::kDeveloperPrivate);
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kEchoPrivate);
+#endif
   skip.insert(APIPermissionID::kEnterprisePlatformKeysPrivate);
   skip.insert(APIPermissionID::kFeedbackPrivate);
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kFileManagerPrivate);
+#endif
 #if BUILDFLAG(ENABLE_PLATFORM_APPS)
   skip.insert(APIPermissionID::kFirstRunPrivate);
 #endif
+  skip.insert(APIPermissionID::kGlicPrivate);
+  skip.insert(APIPermissionID::kGlicPrivateInvoke);
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kImageLoaderPrivate);
   skip.insert(APIPermissionID::kInputMethodPrivate);
+#endif
   skip.insert(APIPermissionID::kLanguageSettingsPrivate);
   skip.insert(APIPermissionID::kLockWindowFullscreenPrivate);
   skip.insert(APIPermissionID::kMediaPlayerPrivate);
@@ -883,19 +900,23 @@ TEST(PermissionsTest, PermissionMessages) {
   skip.insert(APIPermissionID::kImageWriterPrivate);
   skip.insert(APIPermissionID::kResourcesPrivate);
   skip.insert(APIPermissionID::kSafeBrowsingPrivate);
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kSmartCardProviderPrivate);
+#endif
   skip.insert(APIPermissionID::kSystemPrivate);
   skip.insert(APIPermissionID::kTabCaptureForTab);
   skip.insert(APIPermissionID::kTerminalPrivate);
   skip.insert(APIPermissionID::kVirtualKeyboardPrivate);
-  skip.insert(APIPermissionID::kWebrtcAudioPrivate);
   skip.insert(APIPermissionID::kWebrtcDesktopCapturePrivate);
   skip.insert(APIPermissionID::kWebrtcLoggingPrivate);
   skip.insert(APIPermissionID::kWebrtcLoggingPrivateAudioDebug);
-  skip.insert(APIPermissionID::kWebstorePrivate);
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kWmDesksPrivate);
   skip.insert(APIPermissionID::kSystemLog);
   skip.insert(APIPermissionID::kOdfsConfigPrivate);
+#endif
+  skip.insert(APIPermissionID::kIndigoPrivate);
+  skip.insert(APIPermissionID::kDictationPrivate);
 
   // Warned as part of host permissions.
   skip.insert(APIPermissionID::kDevtools);
@@ -907,7 +928,9 @@ TEST(PermissionsTest, PermissionMessages) {
 #endif
   skip.insert(APIPermissionID::kHid);
   skip.insert(APIPermissionID::kFileSystem);
+#if BUILDFLAG(IS_CHROMEOS)
   skip.insert(APIPermissionID::kFileSystemProvider);
+#endif
   skip.insert(APIPermissionID::kFileSystemRequestFileSystem);
   skip.insert(APIPermissionID::kFileSystemRetainEntries);
   skip.insert(APIPermissionID::kFileSystemWrite);
@@ -940,7 +963,7 @@ TEST(PermissionsTest, FileSystemPermissionMessages) {
   PermissionSet permissions(api_permissions.Clone(), ManifestPermissionSet(),
                             URLPatternSet(), URLPatternSet());
   EXPECT_TRUE(
-      PermissionSetProducesMessage(permissions, Manifest::TYPE_PLATFORM_APP,
+      PermissionSetProducesMessage(permissions, Manifest::Type::kPlatformApp,
                                    MakePermissionIDSet(api_permissions)));
 }
 
@@ -951,7 +974,7 @@ TEST(PermissionsTest, HiddenFileSystemPermissionMessages) {
   PermissionSet permissions(api_permissions.Clone(), ManifestPermissionSet(),
                             URLPatternSet(), URLPatternSet());
   EXPECT_TRUE(
-      PermissionSetProducesMessage(permissions, Manifest::TYPE_PLATFORM_APP,
+      PermissionSetProducesMessage(permissions, Manifest::Type::kPlatformApp,
                                    MakePermissionIDSet(api_permissions)));
 }
 
@@ -967,7 +990,7 @@ TEST(PermissionsTest, SuppressedPermissionMessages) {
                               ManifestPermissionSet(), std::move(hosts),
                               URLPatternSet());
     EXPECT_TRUE(PermissionSetProducesMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         MakePermissionIDSet(APIPermissionID::kTab, APIPermissionID::kFavicon)));
   }
   {
@@ -980,7 +1003,7 @@ TEST(PermissionsTest, SuppressedPermissionMessages) {
     PermissionSet permissions(api_permissions.Clone(), ManifestPermissionSet(),
                               std::move(hosts), URLPatternSet());
     EXPECT_TRUE(PermissionSetProducesMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         MakePermissionIDSet(APIPermissionID::kHistory,
                             APIPermissionID::kFavicon)));
   }
@@ -994,7 +1017,7 @@ TEST(PermissionsTest, SuppressedPermissionMessages) {
                               ManifestPermissionSet(), std::move(hosts),
                               URLPatternSet());
     EXPECT_TRUE(PermissionSetProducesMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         MakePermissionIDSet(APIPermissionID::kHostsAll,
                             APIPermissionID::kTab)));
   }
@@ -1008,7 +1031,7 @@ TEST(PermissionsTest, SuppressedPermissionMessages) {
                               ManifestPermissionSet(), std::move(hosts),
                               URLPatternSet());
     EXPECT_TRUE(PermissionSetProducesMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         MakePermissionIDSet(APIPermissionID::kHostsAll,
                             APIPermissionID::kTopSites)));
   }
@@ -1022,7 +1045,7 @@ TEST(PermissionsTest, SuppressedPermissionMessages) {
                               ManifestPermissionSet(), std::move(hosts),
                               URLPatternSet());
     EXPECT_TRUE(PermissionSetProducesMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         MakePermissionIDSet(APIPermissionID::kHostsAll,
                             APIPermissionID::kDeclarativeWebRequest)));
   }
@@ -1037,7 +1060,7 @@ TEST(PermissionsTest, SuppressedPermissionMessages) {
     PermissionSet permissions(api_permissions.Clone(), ManifestPermissionSet(),
                               URLPatternSet(), URLPatternSet());
     EXPECT_TRUE(
-        PermissionSetProducesMessage(permissions, Manifest::TYPE_EXTENSION,
+        PermissionSetProducesMessage(permissions, Manifest::Type::kExtension,
                                      MakePermissionIDSet(api_permissions)));
   }
   {
@@ -1050,13 +1073,13 @@ TEST(PermissionsTest, SuppressedPermissionMessages) {
     PermissionSet permissions(api_permissions.Clone(), ManifestPermissionSet(),
                               URLPatternSet(), URLPatternSet());
     EXPECT_TRUE(
-        PermissionSetProducesMessage(permissions, Manifest::TYPE_EXTENSION,
+        PermissionSetProducesMessage(permissions, Manifest::Type::kExtension,
                                      MakePermissionIDSet(api_permissions)));
   }
 }
 
-#if BUILDFLAG(ENABLE_PLATFORM_APPS)
-// "serial" is a platform app permission and not supported on desktop Android.
+#if BUILDFLAG(IS_CHROMEOS)
+// "serial" is a platform app permission only supported on ChromeOS.
 TEST(PermissionsTest, AccessToDevicesMessages) {
   {
     APIPermissionSet api_permissions;
@@ -1065,7 +1088,7 @@ TEST(PermissionsTest, AccessToDevicesMessages) {
                               ManifestPermissionSet(), URLPatternSet(),
                               URLPatternSet());
     EXPECT_TRUE(VerifyOnePermissionMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_SERIAL)));
   }
   {
@@ -1077,7 +1100,7 @@ TEST(PermissionsTest, AccessToDevicesMessages) {
                               ManifestPermissionSet(), URLPatternSet(),
                               URLPatternSet());
     EXPECT_TRUE(VerifyOnePermissionMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_SERIAL)));
   }
   {
@@ -1097,7 +1120,7 @@ TEST(PermissionsTest, AccessToDevicesMessages) {
             IDS_EXTENSION_PROMPT_WARNING_BLUETOOTH_SERIAL)));
   }
 }
-#endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 TEST(PermissionsTest, MergedFileSystemPermissionComparison) {
   APIPermissionSet write_api_permissions;
@@ -1122,25 +1145,25 @@ TEST(PermissionsTest, MergedFileSystemPermissionComparison) {
   const PermissionMessageProvider* provider = PermissionMessageProvider::Get();
   EXPECT_FALSE(provider->IsPrivilegeIncrease(write_directory_permissions,
                                              write_permissions,
-                                             Manifest::TYPE_PLATFORM_APP));
+                                             Manifest::Type::kPlatformApp));
   EXPECT_FALSE(provider->IsPrivilegeIncrease(write_directory_permissions,
                                              directory_permissions,
-                                             Manifest::TYPE_PLATFORM_APP));
+                                             Manifest::Type::kPlatformApp));
   EXPECT_TRUE(provider->IsPrivilegeIncrease(write_permissions,
                                             write_directory_permissions,
-                                            Manifest::TYPE_PLATFORM_APP));
+                                            Manifest::Type::kPlatformApp));
   EXPECT_TRUE(provider->IsPrivilegeIncrease(directory_permissions,
                                             write_directory_permissions,
-                                            Manifest::TYPE_PLATFORM_APP));
+                                            Manifest::Type::kPlatformApp));
   // Tricky case: going from kFileSystemWrite to kFileSystemDirectory (or vice
   // versa). A warning is only shown if *both* kFileSystemWrite and
   // kFileSystemDirectory are present. Even though kFileSystemWrite is not in
   // the new set of permissions, it will still be a granted permission.
   // Therefore, we should consider this a privilege increase.
   EXPECT_TRUE(provider->IsPrivilegeIncrease(
-      write_permissions, directory_permissions, Manifest::TYPE_PLATFORM_APP));
+      write_permissions, directory_permissions, Manifest::Type::kPlatformApp));
   EXPECT_TRUE(provider->IsPrivilegeIncrease(
-      directory_permissions, write_permissions, Manifest::TYPE_PLATFORM_APP));
+      directory_permissions, write_permissions, Manifest::Type::kPlatformApp));
 }
 
 TEST(PermissionsTest, GetWarningMessages_ManyHosts) {
@@ -1204,7 +1227,7 @@ TEST(PermissionsTest, GetWarningMessages_CombinedSessions) {
                               ManifestPermissionSet(), URLPatternSet(),
                               URLPatternSet());
     EXPECT_TRUE(VerifyOnePermissionMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         l10n_util::GetStringUTF16(
             IDS_EXTENSION_PROMPT_WARNING_HISTORY_READ_ON_ALL_DEVICES)));
   }
@@ -1220,7 +1243,7 @@ TEST(PermissionsTest, GetWarningMessages_CombinedSessions) {
                               ManifestPermissionSet(), URLPatternSet(),
                               URLPatternSet());
     EXPECT_TRUE(VerifyOnePermissionMessage(
-        permissions, Manifest::TYPE_EXTENSION,
+        permissions, Manifest::Type::kExtension,
         l10n_util::GetStringUTF16(
             IDS_EXTENSION_PROMPT_WARNING_HISTORY_WRITE_ON_ALL_DEVICES)));
   }
@@ -1369,6 +1392,10 @@ testing::AssertionResult ShowsAllHostsWarning(const std::string& pattern) {
 
 TEST(PermissionsTest, GetWarningMessages_TLDWildcardTreatedAsAllHosts) {
   EXPECT_TRUE(ShowsAllHostsWarning("http://*.com/*"));    // most popular.
+  EXPECT_TRUE(ShowsAllHostsWarning("http://*.com./*"));   // trailing dot.
+  EXPECT_TRUE(ShowsAllHostsWarning("http://*.com../*"));  // multiple dots.
+  // trailing unicode (。) which maps to standard ASCII dot (.).
+  EXPECT_TRUE(ShowsAllHostsWarning("http://*.com\xe3\x80\x82/*"));
   EXPECT_TRUE(ShowsAllHostsWarning("http://*.org/*"));    // sanity check.
   EXPECT_TRUE(ShowsAllHostsWarning("http://*.co.uk/*"));  // eTLD.
   EXPECT_TRUE(ShowsAllHostsWarning("http://*.de/*"));  // foreign country tld.
@@ -1648,28 +1675,28 @@ TEST(PermissionsTest, IsHostPrivilegeIncrease) {
         {URLPattern::SCHEME_HTTP, "http://www.google.com/path"}},
        {{URLPattern::SCHEME_HTTP, "http://www.google.com/path"},
         {URLPattern::SCHEME_HTTP, "http://www.google.com.hk/path"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        false,
        false},
       // Paths are ignored.
       {{{URLPattern::SCHEME_HTTP, "http://www.google.com.hk/path"},
         {URLPattern::SCHEME_HTTP, "http://www.google.com/path"}},
        {{URLPattern::SCHEME_HTTP, "http://www.google.com/*"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        false,
        false},
       // RCDs are ignored.
       {{{URLPattern::SCHEME_HTTP, "http://www.google.com.hk/path"},
         {URLPattern::SCHEME_HTTP, "http://www.google.com/path"}},
        {{URLPattern::SCHEME_HTTP, "http://www.google.com.hk/*"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        false,
        false},
       // Subdomain wildcards are handled properly.
       {{{URLPattern::SCHEME_HTTP, "http://www.google.com.hk/path"},
         {URLPattern::SCHEME_HTTP, "http://www.google.com/path"}},
        {{URLPattern::SCHEME_HTTP, "http://*.google.com.hk/*"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        true,
        false},
       // Different domains count as different hosts.
@@ -1677,14 +1704,14 @@ TEST(PermissionsTest, IsHostPrivilegeIncrease) {
         {URLPattern::SCHEME_HTTP, "http://www.google.com/path"}},
        {{URLPattern::SCHEME_HTTP, "http://www.google.com/path"},
         {URLPattern::SCHEME_HTTP, "http://www.example.org/path"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        true,
        false},
       // Different subdomains count as different hosts.
       {{{URLPattern::SCHEME_HTTP, "http://www.google.com.hk/path"},
         {URLPattern::SCHEME_HTTP, "http://www.google.com/path"}},
        {{URLPattern::SCHEME_HTTP, "http://mail.google.com/*"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        true,
        true},
       // Moving from all subdomains to the domain should not be
@@ -1694,14 +1721,14 @@ TEST(PermissionsTest, IsHostPrivilegeIncrease) {
          "*://*.google.com/*"}},
        {{URLPattern::SCHEME_HTTP | URLPattern::SCHEME_HTTPS,
          "*://google.com/*"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        false,
        true},
       // Platform apps should not have host permissions increases.
       {{{URLPattern::SCHEME_HTTP, "http://www.google.com.hk/path"},
         {URLPattern::SCHEME_HTTP, "http://www.google.com/path"}},
        {{URLPattern::SCHEME_HTTP, "http://mail.google.com/*"}},
-       Manifest::TYPE_PLATFORM_APP,
+       Manifest::Type::kPlatformApp,
        false,
        false},
       // Test that subdomain wildcard matching from crbug.com://65337
@@ -1712,21 +1739,21 @@ TEST(PermissionsTest, IsHostPrivilegeIncrease) {
          "*://mail.google.com/"}},
        {{URLPattern::SCHEME_HTTP | URLPattern::SCHEME_HTTPS,
          "*://inbox.google.com/"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        false,
        true},
       // Test the "all_urls" meta-pattern.
       {{{URLPattern::SCHEME_ALL, "<all_urls>"}},
        {{URLPattern::SCHEME_HTTP | URLPattern::SCHEME_HTTPS,
          "*://inbox.google.com/"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        false,
        true},
       // Test expanding from any .com host to any host in any TLD.
       // TODO(crbug.com/40579475): Should this really be a permissions increase?
       {{{URLPattern::SCHEME_HTTP | URLPattern::SCHEME_HTTPS, "*://*.com/*"}},
        {{URLPattern::SCHEME_HTTP | URLPattern::SCHEME_HTTPS, "*://*/*"}},
-       Manifest::TYPE_EXTENSION,
+       Manifest::Type::kExtension,
        true,
        false},
   });
@@ -1826,7 +1853,7 @@ TEST(PermissionsTest, SyncFileSystemPermission) {
 // Make sure that we don't crash when we're trying to show the permissions
 // even though everything with a chrome:// scheme except chrome://favicon is
 // not a valid permission.
-// More details here: crbug/246314.
+// More details here: crbug.com/40320274.
 TEST(PermissionsTest, ChromeURLs) {
   URLPatternSet allowed_hosts;
   allowed_hosts.AddPattern(
@@ -1839,7 +1866,7 @@ TEST(PermissionsTest, ChromeURLs) {
                             std::move(allowed_hosts), URLPatternSet());
   PermissionMessageProvider::Get()->GetPermissionMessages(
       PermissionMessageProvider::Get()->GetAllPermissionIDs(
-          permissions, Manifest::TYPE_EXTENSION));
+          permissions, Manifest::Type::kExtension));
 }
 
 TEST(PermissionsTest, IsPrivilegeIncrease_DeclarativeWebRequest) {
@@ -1931,6 +1958,7 @@ TEST(PermissionsTest, SettingMembers) {
     EXPECT_TRUE(set.ShouldWarnAllHosts());
   }
 
+#if BUILDFLAG(IS_CHROMEOS)
   {
     // Setting API permissions adds implicit permissions.
     PermissionSet set;
@@ -1939,6 +1967,7 @@ TEST(PermissionsTest, SettingMembers) {
     set.SetAPIPermissions(std::move(new_apis));
     EXPECT_TRUE(set.HasAPIPermission(APIPermissionID::kFileBrowserHandler));
   }
+#endif
 }
 
 }  // namespace extensions

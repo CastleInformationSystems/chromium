@@ -16,7 +16,6 @@
 #include "build/buildflag.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/ui/webui/settings/settings_page_ui_handler.h"
-#include "chrome/browser/ui/webui/signin/login_ui_service.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
@@ -24,7 +23,6 @@
 #include "components/sync/service/sync_service_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 
-class LoginUIService;
 enum class ChromeSigninUserChoice;
 
 namespace content {
@@ -43,7 +41,6 @@ namespace settings {
 
 class PeopleHandler : public SettingsPageUIHandler,
                       public signin::IdentityManager::Observer,
-                      public LoginUIService::LoginUI,
                       public syncer::SyncServiceObserver,
                       public content::WebContentsObserver,
                       public ProfileAttributesStorage::Observer {
@@ -62,7 +59,7 @@ class PeopleHandler : public SettingsPageUIHandler,
   ~PeopleHandler() override;
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  void HandleSetChromeSigninUserChoiceForTesting(const std::string& email,
+  void HandleSetChromeSigninUserChoiceForTesting(std::string_view email,
                                                  ChromeSigninUserChoice choice);
 #endif
 
@@ -127,6 +124,7 @@ class PeopleHandler : public SettingsPageUIHandler,
   FRIEND_TEST_ALL_PREFIXES(PeopleHandlerTest,
                            DashboardClearWhileSettingsOpen_ConfirmLater);
   FRIEND_TEST_ALL_PREFIXES(PeopleHandlerDiceTest, StoredAccountsList);
+  FRIEND_TEST_ALL_PREFIXES(PeopleHandlerDiceTest, RecordSigninOffered);
   FRIEND_TEST_ALL_PREFIXES(PeopleHandlerGuestModeTest, GetStoredAccountsList);
   FRIEND_TEST_ALL_PREFIXES(PeopleHandlerTest, SyncCookiesDisabled);
   FRIEND_TEST_ALL_PREFIXES(PeopleHandlerTest, TurnOffSync);
@@ -154,9 +152,6 @@ class PeopleHandler : public SettingsPageUIHandler,
   void RegisterMessages() override;
   void OnJavascriptAllowed() override;
   void OnJavascriptDisallowed() override;
-
-  // LoginUIService::LoginUI implementation.
-  void FocusUI() override;
 
   // IdentityManager::Observer implementation.
   void OnPrimaryAccountChanged(
@@ -192,9 +187,6 @@ class PeopleHandler : public SettingsPageUIHandler,
   // profile.
   syncer::SyncService* GetSyncService() const;
 
-  // Returns the LoginUIService for the parent profile.
-  LoginUIService* GetLoginUIService() const;
-
   // Callbacks from the page.
   void HandleGetProfileInfo(const base::ListValue& args);
   void OnDidClosePage(const base::ListValue& args);
@@ -208,6 +200,7 @@ class PeopleHandler : public SettingsPageUIHandler,
   void HandleGetChromeSigninUserChoiceInfo(const base::ListValue& args);
   void HandleSetChromeSigninUserChoice(const base::ListValue& args);
   void HandleRecordSigninPendingOffered(const base::ListValue& args);
+  void HandleRecordSigninOffered(const base::ListValue& args);
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -228,10 +221,6 @@ class PeopleHandler : public SettingsPageUIHandler,
   void HandleGetSyncStatus(const base::ListValue& args);
 
 #if !BUILDFLAG(IS_CHROMEOS)
-  void HandleShowSyncPassphraseDialog(const base::ListValue& args);
-  void HandleShowAccountSettingsUI(const base::ListValue& args);
-  void HandleSetDatatype(const base::ListValue& args);
-
   // Displays the GAIA login form.
   void DisplayGaiaLogin(signin_metrics::AccessPoint access_point);
 
@@ -240,6 +229,9 @@ class PeopleHandler : public SettingsPageUIHandler,
       signin_metrics::AccessPoint access_point);
 #endif
 
+  void HandleShowSyncPassphraseDialog(const base::ListValue& args);
+  void HandleShowAccountSettingsUI(const base::ListValue& args);
+  void HandleSetDatatype(const base::ListValue& args);
   void HandleGetStoredAccounts(const base::ListValue& args);
   void HandleStartSyncingWithEmail(const base::ListValue& args);
   void HandleGetProfileAvatar(const base::ListValue& args);

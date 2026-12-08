@@ -17,8 +17,8 @@
 #include <utility>
 #include <vector>
 
-#include "base/memory/advanced_memory_safety_checks.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/sanitized_object.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -32,6 +32,7 @@
 #include "net/base/network_change_notifier.h"
 #include "net/base/priority_queue.h"
 #include "net/base/request_priority.h"
+#include "net/dns/public/resolution_details.h"
 #include "net/log/net_log_with_source.h"
 #include "net/socket/client_socket_handle.h"
 #include "net/socket/client_socket_pool.h"
@@ -89,7 +90,7 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
 
   class NET_EXPORT_PRIVATE Request {
     // TODO(crbug.com/422046500): Remove this macro once the bug gets fixed.
-    ADVANCED_MEMORY_SAFETY_CHECKS();
+    SANITIZED_OBJECT();
 
    public:
     // If |proxy_auth_callback| is null, proxy auth challenges will
@@ -154,7 +155,6 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   TransportClientSocketPool(
       size_t socket_soft_cap,
       size_t max_sockets_per_group,
-      SocketPoolAdditionalCapacity additional_capacity,
       base::TimeDelta unused_idle_socket_timeout,
       const ProxyChain& proxy_chain,
       bool is_for_websockets,
@@ -173,7 +173,6 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   static std::unique_ptr<TransportClientSocketPool> CreateForTesting(
       size_t socket_soft_cap,
       size_t max_sockets_per_group,
-      SocketPoolAdditionalCapacity additional_capacity,
       base::TimeDelta unused_idle_socket_timeout,
       base::TimeDelta used_idle_socket_timeout,
       const ProxyChain& proxy_chain_,
@@ -210,7 +209,7 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
       scoped_refptr<SocketParams> params,
       const std::optional<NetworkTrafficAnnotationTag>& proxy_annotation_tag,
       size_t num_sockets,
-      CompletionOnceCallback callback,
+      PreconnectCompletionCallback callback,
       const NetLogWithSource& net_log) override;
   void SetPriority(const GroupId& group_id,
                    ClientSocketHandle* handle,
@@ -237,7 +236,7 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   bool RequestInGroupWithHandleHasJobForTesting(
       const GroupId& group_id,
       const ClientSocketHandle* handle) const {
-    return group_map_.find(group_id)->second->RequestWithHandleHasJobForTesting(
+    return group_map_.find(group_id)->second.RequestWithHandleHasJobForTesting(
         handle);
   }
 
@@ -262,9 +261,6 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   bool HasGroupForTesting(const GroupId& group_id) const {
     return HasGroup(group_id);
   }
-
-  static bool connect_backup_jobs_enabled();
-  static bool set_connect_backup_jobs_enabled(bool enabled);
 
   // NetworkChangeNotifier::IPAddressObserver methods:
   void OnIPAddressChanged(
@@ -337,7 +333,12 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
 
     Group(const GroupId& group_id,
           TransportClientSocketPool* client_socket_pool);
+    Group(const Group&) = delete;
+    Group(Group&&) = delete;
     ~Group() override;
+
+    Group& operator=(const Group&) = delete;
+    Group& operator=(Group&&) = delete;
 
     // ConnectJob::Delegate methods:
     void OnConnectJobComplete(int result, ConnectJob* job) override;
@@ -390,7 +391,7 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
     bool TryToUseNeverAssignedConnectJob();
 
     void AddJob(std::unique_ptr<ConnectJob> job, bool is_preconnect);
-    // Remove |job| from this group, which must already own |job|. Returns the
+    // Remove `job` from this group, which must already own `job`. Returns the
     // removed ConnectJob.
     std::unique_ptr<ConnectJob> RemoveUnboundJob(ConnectJob* job);
     void RemoveAllUnboundJobs();
@@ -435,12 +436,12 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
     // callback, returns nullptr.
     const Request* BindRequestToConnectJob(ConnectJob* connect_job);
 
-    // Finds the request, if any, bound to |connect_job|, and returns the
+    // Finds the request, if any, bound to `connect_job`, and returns the
     // BoundRequest or std::nullopt if there was none.
     std::optional<BoundRequest> FindAndRemoveBoundRequestForConnectJob(
         ConnectJob* connect_job);
 
-    // Finds the bound request, if any, corresponding to |client_socket_handle|
+    // Finds the bound request, if any, corresponding to `client_socket_handle`
     // and returns it. Destroys the ConnectJob bound to the request, if there
     // was one.
     std::unique_ptr<Request> FindAndRemoveBoundRequest(
@@ -567,7 +568,7 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
     int64_t generation_ = 0;
   };
 
-  using GroupMap = std::map<GroupId, raw_ptr<Group, CtnExperimental>>;
+  using GroupMap = std::map<GroupId, Group>;
 
   struct CallbackResultPair {
     CallbackResultPair();
@@ -586,7 +587,6 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   TransportClientSocketPool(
       size_t socket_soft_cap,
       size_t max_sockets_per_group,
-      SocketPoolAdditionalCapacity additional_capacity,
       base::TimeDelta unused_idle_socket_timeout,
       base::TimeDelta used_idle_socket_timeout,
       const ProxyChain& proxy_chain,
@@ -605,19 +605,19 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
 
   // TODO(mmenke): de-inline these.
   size_t NumNeverAssignedConnectJobsInGroup(const GroupId& group_id) const {
-    return group_map_.find(group_id)->second->never_assigned_job_count();
+    return group_map_.find(group_id)->second.never_assigned_job_count();
   }
 
   size_t NumUnassignedConnectJobsInGroup(const GroupId& group_id) const {
-    return group_map_.find(group_id)->second->unassigned_job_count();
+    return group_map_.find(group_id)->second.unassigned_job_count();
   }
 
   size_t NumConnectJobsInGroup(const GroupId& group_id) const {
-    return group_map_.find(group_id)->second->ConnectJobCount();
+    return group_map_.find(group_id)->second.ConnectJobCount();
   }
 
   size_t NumActiveSocketsInGroup(const GroupId& group_id) const {
-    return group_map_.find(group_id)->second->active_socket_count();
+    return group_map_.find(group_id)->second.active_socket_count();
   }
 
   bool HasGroup(const GroupId& group_id) const;
@@ -650,7 +650,10 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   // at least one pending request. Returns true if any groups are stalled, and
   // if so (and if both |group| and |group_id| are not NULL), fills |group|
   // and |group_id| with data of the stalled group having highest priority.
-  bool FindTopStalledGroup(Group** group, GroupId* group_id) const;
+  //
+  // This is not const because it returns a non-const pointer to an object owned
+  // by `this`.
+  bool FindTopStalledGroup(Group** group, GroupId* group_id);
 
   // Removes |job| from |group|, which must already own |job|.
   void RemoveConnectJob(ConnectJob* job, Group* group);
@@ -665,6 +668,7 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   void HandOutSocket(std::unique_ptr<StreamSocket> socket,
                      ClientSocketHandle::SocketReuseType reuse_type,
                      const LoadTimingInfo::ConnectTiming& connect_timing,
+                     std::optional<ResolutionDetails> resolution_details,
                      ClientSocketHandle* handle,
                      base::TimeDelta time_idle,
                      Group* group,
@@ -694,9 +698,10 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   // reached the limit or the created connect job didn't finish synchronously.
   // In such a case, the Request with a ClientSocketHandle must be registered to
   // |group_map_| to receive the completion callback.
-  int RequestSocketInternal(const GroupId& group_id,
-                            const Request& request,
-                            base::OnceClosure preconnect_done_closure);
+  int RequestSocketInternal(
+      const GroupId& group_id,
+      const Request& request,
+      OnConnectJobCompleteCallback preconnect_done_closure);
 
   // Assigns an idle socket for the group to the request.
   // Returns |true| if an idle socket is available, false otherwise.
@@ -758,6 +763,22 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
                                   const base::TimeTicks& now,
                                   const char* net_log_reason_utf8);
 
+  // Destroys |socket| immediately for direct connections, or queues it for
+  // asynchronous destruction when using a proxy, where destroying a tunneled
+  // socket can synchronously drain a shared session and reentrantly complete
+  // ConnectJobs in |this|.
+  void QueueDestroySocket(std::unique_ptr<StreamSocket> socket);
+  void DestroyQueuedSockets();
+
+  // Called when a preconnect connect job completes.
+  void OnPreconnectConnectJobComplete(
+      PreconnectCompletionCallback callback,
+      const GroupId& group_id,
+      scoped_refptr<SocketParams> socket_params,
+      const std::optional<NetworkTrafficAnnotationTag>& proxy_annotation_tag,
+      const NetLogWithSource& net_log,
+      std::vector<int> results);
+
   GroupMap group_map_;
 
   // Map of the ClientSocketHandles for which we have a pending Task to invoke a
@@ -791,6 +812,8 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
   std::set<raw_ptr<HigherLayeredPool, SetExperimental>> higher_pools_;
 
   const raw_ptr<SSLClientContext> ssl_client_context_;
+
+  std::vector<std::unique_ptr<StreamSocket>> sockets_queued_for_destruction_;
 
 #if DCHECK_IS_ON()
   // Reentrancy guard for RequestSocketInternal().

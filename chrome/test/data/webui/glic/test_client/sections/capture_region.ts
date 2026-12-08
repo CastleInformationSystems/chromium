@@ -4,10 +4,12 @@
 
 import type {CaptureRegionResult, Subscriber} from '/glic/glic_api/glic_api.js';
 
-import {getBrowser, logMessage} from '../client.js';
+import {client, consumeCaptureRegionHandoff, getBrowser, logMessage, releaseHeldCaptureRegionHotkey} from '../client.js';
 import {$} from '../page_element_types.js';
 
 let captureRegionSubscription: Subscriber|null = null;
+// Runs once the next capture settles (result, error or completion).
+let onCaptureSettled: (() => void)|null = null;
 
 function resetCaptureButton() {
   $.captureRegionBtn.textContent = 'Capture Region';
@@ -16,6 +18,18 @@ function resetCaptureButton() {
     captureRegionSubscription.unsubscribe();
     captureRegionSubscription = null;
   }
+  const settled = onCaptureSettled;
+  onCaptureSettled = null;
+  settled?.();
+}
+
+// Answers a held CAPTURE_REGION_HOTKEY invoke the way the real client does:
+// start the capture, then complete the invoke. The completion waits for the
+// browser's response to the capture, so a test can rely on the browser having
+// handled the capture request before the invoke ends.
+function onReleaseCaptureRegionHotkeyClick() {
+  onCaptureSettled = releaseHeldCaptureRegionHotkey;
+  onCaptureRegionClick();
 }
 
 function onCaptureRegionClick() {
@@ -28,7 +42,7 @@ function onCaptureRegionClick() {
   if (captureRegionSubscription) {
     // If capture is in progress, cancel it.
     captureRegionSubscription.unsubscribe();
-    // The error handler in the subscription will clean up.
+    resetCaptureButton();
   } else {
     // Start capturing.
     if (!browser.captureRegion) {
@@ -41,7 +55,14 @@ function onCaptureRegionClick() {
     $.captureRegionBtn.setAttribute('pressed', 'true');
     $.captureRegionResultList.innerHTML = '';
 
-    const observable = browser.captureRegion();
+    const observable = browser.captureRegion({
+      tabId: client.getFocusedTabId(),
+      options: {
+        viewportScreenshot: true,
+        annotatedPageContent: true,
+      },
+      captureRegionHandoff: consumeCaptureRegionHandoff(),
+    });
     captureRegionSubscription = observable.subscribeObserver!({
       next: (result: CaptureRegionResult) => {
         logMessage(`Region captured: ${JSON.stringify(result)}`);
@@ -69,6 +90,27 @@ function onCaptureRegionClick() {
   }
 }
 
+function onDeleteRegionClick() {
+  const browser = getBrowser();
+  if (!browser) {
+    $.captureRegionResultList.textContent = 'Browser API not available.';
+    return;
+  }
+
+  // Start capturing.
+  if (!browser.deleteCapturedRegion) {
+    $.captureRegionResultList.textContent =
+        'deleteCapturedRegion() not supported.';
+    return;
+  }
+  logMessage('Starting delete region capture...');
+  browser.deleteCapturedRegion(
+      client.getFocusedTabId(), $.deleteCaptureRegion.value);
+}
+
 export function initCaptureRegion() {
   $.captureRegionBtn.addEventListener('click', onCaptureRegionClick);
+  $.releaseCaptureRegionHotkey.addEventListener(
+      'click', onReleaseCaptureRegionHotkeyClick);
+  $.deleteCaptureRegionBtn.addEventListener('click', onDeleteRegionClick);
 }

@@ -9,7 +9,6 @@
 #include "ash/webui/projector_app/projector_app_client.h"
 #include "ash/webui/projector_app/public/cpp/projector_app_constants.h"
 #include "ash/webui/projector_app/public/mojom/projector_types.mojom.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "ash/webui/web_applications/test/sandboxed_web_ui_test_base.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -27,13 +26,18 @@
 #include "chrome/browser/notifications/notification_display_service.h"
 #include "chrome/browser/notifications/notification_display_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/ash/projector/projector_utils.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/web_applications/test/profile_test_helper.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/drivefs/fake_drivefs.h"
 #include "chromeos/ash/components/drivefs/mojom/drivefs.mojom.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
+#include "components/account_id/account_id.h"
 #include "components/drive/file_errors.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -52,6 +56,10 @@ constexpr char kTestFileContents[] = "This is some test content.";
 // Name and duration of a real video file located at //media/test/data.
 constexpr char kTestVideoFile[] = "tulip2.webm";
 constexpr double kTestVideoDurationMillisecond = 16682;
+
+AccountId GetAccountId(Profile* profile) {
+  return *ash::AnnotatedAccountId::Get(profile);
+}
 
 #if !BUILDFLAG(ENABLE_CROS_PROJECTOR_APP)
 
@@ -104,7 +112,7 @@ class ScreencastManagerTestWithDriveFs : public ScreencastManagerTest {
   // Otherwise, returns the absolute file path.
   base::FilePath GetTestFile(const std::string& title, bool relative) {
     auto* drive_service = drive::DriveIntegrationServiceFactory::FindForProfile(
-        browser()->profile());
+        browser()->GetProfile());
     base::FilePath mount_path = drive_service->GetMountPointPath();
     base::FilePath file_path = mount_path.Append(title);
     if (!relative) {
@@ -120,7 +128,8 @@ class ScreencastManagerTestWithDriveFs : public ScreencastManagerTest {
                               const std::string& title,
                               bool shared_with_me) {
     base::ScopedAllowBlockingForTesting allow_blocking;
-    drivefs::FakeDriveFs* fake = GetFakeDriveFsForProfile(browser()->profile());
+    drivefs::FakeDriveFs* fake =
+        GetFakeDriveFsForProfile(browser()->GetProfile());
 
     const base::FilePath& absolute_path =
         GetTestFile(title, /*relative=*/false);
@@ -164,14 +173,14 @@ class ScreencastManagerTestWithDriveFs : public ScreencastManagerTest {
     }
 
     auto& drivefs_delegate =
-        GetFakeDriveFsForProfile(browser()->profile())->delegate();
+        GetFakeDriveFsForProfile(browser()->GetProfile())->delegate();
     drivefs_delegate->OnSyncingStatusUpdate(syncing_status.Clone());
     drivefs_delegate.FlushForTesting();
   }
 
   void VerifyNotificationSize(size_t size) {
     base::RunLoop run_loop;
-    NotificationDisplayServiceFactory::GetForProfile(browser()->profile())
+    NotificationDisplayServiceFactory::GetForProfile(browser()->GetProfile())
         ->GetDisplayed(base::BindLambdaForTesting(
             [&run_loop, &size](std::set<std::string> displayed_notifications,
                                bool supports_synchronization) {
@@ -195,7 +204,9 @@ class ScreencastManagerTestWithDriveFs : public ScreencastManagerTest {
     fake_drivefs_helpers_[profile] =
         std::make_unique<drive::FakeDriveFsHelper>(profile, mount_path);
     auto* integration_service = new drive::DriveIntegrationService(
-        g_browser_process->local_state(), profile, std::string(), mount_path,
+        g_browser_process->local_state(), profile,
+        IdentityManagerFactory::GetForProfile(profile), std::string(),
+        mount_path,
         fake_drivefs_helpers_[profile]->CreateFakeDriveFsListenerFactory());
     return integration_service;
   }
@@ -214,7 +225,7 @@ class ScreencastManagerTestWithDriveFs : public ScreencastManagerTest {
 IN_PROC_BROWSER_TEST_P(ScreencastManagerTest, NoDriveFsMountPoint) {
   base::RunLoop run_loop;
   ProjectorAppClient::Get()->GetVideo(
-      kVideoFileId, /*resource_key=*/"",
+      GetAccountId(browser()->GetProfile()), kVideoFileId, /*resource_key=*/"",
       base::BindLambdaForTesting(
           [&run_loop](ash::projector::mojom::GetVideoResultPtr result) {
             EXPECT_EQ(result->get_error_message(),
@@ -233,7 +244,7 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTest, NoDriveFsMountPoint) {
 IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs, FileNotFound) {
   base::RunLoop run_loop;
   ProjectorAppClient::Get()->GetVideo(
-      kVideoFileId, kResourceKey,
+      GetAccountId(browser()->GetProfile()), kVideoFileId, kResourceKey,
       base::BindLambdaForTesting(
           [&run_loop](ash::projector::mojom::GetVideoResultPtr result) {
             EXPECT_EQ(
@@ -255,7 +266,7 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs, NotAVideo) {
 
   base::RunLoop run_loop;
   ProjectorAppClient::Get()->GetVideo(
-      kVideoFileId, /*resource_key=*/"",
+      GetAccountId(browser()->GetProfile()), kVideoFileId, /*resource_key=*/"",
       base::BindLambdaForTesting(
           [&run_loop](ash::projector::mojom::GetVideoResultPtr result) {
             EXPECT_EQ(result->get_error_message(),
@@ -275,10 +286,11 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs, GetVideoSuccess) {
                                   kProjectorMediaMimeType, false);
 
   const base::FilePath test_path = GetTestFile(kVideoFileName, true);
+  const AccountId account_id = GetAccountId(browser()->GetProfile());
 
   base::RunLoop run_loop;
   ProjectorAppClient::Get()->GetVideo(
-      kVideoFileId, kResourceKey,
+      account_id, kVideoFileId, kResourceKey,
       base::BindLambdaForTesting(
           [&](ash::projector::mojom::GetVideoResultPtr result) {
             const auto& video = result->get_video();
@@ -303,7 +315,7 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs, GetVideoSuccess) {
   run_loop.Run();
 
   // Verifies the notification shows up again if app closed:
-  ProjectorAppClient::Get()->NotifyAppUIActive(false);
+  ProjectorAppClient::Get()->NotifyAppUIActive(account_id, false);
   MockDriveSyncingStatusUpdateForPaths({test_path.value()});
   // Expects 1 notification is shown:
   VerifyNotificationSize(0);
@@ -317,7 +329,7 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs,
                                   kProjectorMediaMimeType, true);
   base::RunLoop run_loop;
   ProjectorAppClient::Get()->GetVideo(
-      kVideoFileId, kResourceKey,
+      GetAccountId(browser()->GetProfile()), kVideoFileId, kResourceKey,
       base::BindLambdaForTesting(
           [&](ash::projector::mojom::GetVideoResultPtr result) {
             EXPECT_EQ(result->get_error_message(),
@@ -330,6 +342,27 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs,
 
             // Expects the notification is suppressed.
             VerifyNotificationSize(0);
+            run_loop.Quit();
+          }));
+  run_loop.Run();
+}
+
+// Verifies that an inactive secondary profile cannot read a video from the
+// currently active user's DriveFS via ProjectorAppClient::GetVideo().
+IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs,
+                       RejectsInactiveAccountGetVideo) {
+  AddTestMediaFileToDefaultFolder(kTestVideoFile, kVideoFileName,
+                                  kProjectorMediaMimeType, false);
+
+  base::RunLoop run_loop;
+  ProjectorAppClient::Get()->GetVideo(
+      AccountId::FromUserEmail("inactive-user@example.com"), kVideoFileId,
+      kResourceKey,
+      base::BindLambdaForTesting(
+          [&](ash::projector::mojom::GetVideoResultPtr result) {
+            ASSERT_TRUE(result->is_error_message());
+            EXPECT_EQ(result->get_error_message(),
+                      "Cannot fetch video for inactive user session");
             run_loop.Quit();
           }));
   run_loop.Run();
@@ -365,17 +398,20 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs,
   // Launch the app for the first time.
   content::WebContents* app = LaunchApp(SystemWebAppType::PROJECTOR);
   EXPECT_TRUE(WaitForLoadStop(app));
-  Browser* first_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* first_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   // Verify that Projector App is opened.
   ASSERT_TRUE(first_browser);
-  EXPECT_EQ(first_browser->tab_strip_model()->GetActiveWebContents(), app);
+  EXPECT_EQ(first_browser->GetTabStripModel()->GetActiveWebContents(), app);
 
   base::FilePath fake_path(kVideoFileId);
   base::FilePath absolute_path =
       GetTestFile(kVideoFileName, /*relative=*/false);
-  SendFilesToProjectorApp({fake_path, absolute_path});
+  SendFilesToProjectorApp(GetAccountId(browser()->GetProfile()),
+                          {fake_path, absolute_path});
 
-  Browser* second_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* second_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   // Launching the app with files should not open a new window.
   EXPECT_EQ(first_browser, second_browser);
 
@@ -439,7 +475,8 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs,
   base::FilePath fake_path(kVideoFileId);
   base::FilePath absolute_path =
       GetTestFile("NotFoundError.file", /*relative=*/false);
-  SendFilesToProjectorApp({fake_path, absolute_path});
+  SendFilesToProjectorApp(GetAccountId(browser()->GetProfile()),
+                          {fake_path, absolute_path});
 
   const std::string& script = base::StringPrintf(kGetVideoScript, kVideoFileId);
   content::EvalJsResult result = EvalJs(app, script);
@@ -461,7 +498,8 @@ IN_PROC_BROWSER_TEST_P(ScreencastManagerTestWithDriveFs, NotAVideoMimeType) {
   base::FilePath fake_path(kVideoFileId);
   base::FilePath absolute_path =
       GetTestFile("MyTestScreencast.txt", /*relative=*/false);
-  SendFilesToProjectorApp({fake_path, absolute_path});
+  SendFilesToProjectorApp(GetAccountId(browser()->GetProfile()),
+                          {fake_path, absolute_path});
 
   AddTestMediaFileToDefaultFolder(kTestVideoFile, kVideoFileName, "text/plain",
                                   /*shared_with_me=*/true);

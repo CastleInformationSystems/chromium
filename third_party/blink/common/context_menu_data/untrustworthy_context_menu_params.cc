@@ -50,10 +50,11 @@ void UntrustworthyContextMenuParams::Assign(
   y = other.y;
   link_url = other.link_url;
   link_text = other.link_text;
-  impression = other.impression;
   unfiltered_link_url = other.unfiltered_link_url;
   src_url = other.src_url;
   has_image_contents = other.has_image_contents;
+  node_bounds = other.node_bounds;
+  image_replacement_frame_token = other.image_replacement_frame_token;
   is_image_media_plugin_document = other.is_image_media_plugin_document;
   media_flags = other.media_flags;
   selection_text = other.selection_text;

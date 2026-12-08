@@ -7,26 +7,25 @@
 #include "base/json/values_util.h"
 #include "base/time/time.h"
 #include "chrome/browser/desktop_to_mobile_promos/promos_utils.h"
-#include "chrome/browser/feature_engagement/tracker_factory.h"
+#include "chrome/browser/feature_engagement/non_iph_promo.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/segmentation_platform/segmentation_platform_service_factory.h"
 #include "chrome/browser/sync/device_info_sync_service_factory.h"
 #include "chrome/browser/sync/prefs/cross_device_pref_tracker/cross_device_pref_tracker_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
+#include "chrome/browser/ui/views/page_action/page_action_view_interface.h"
 #include "chrome/browser/ui/views/promos/ios_promo_bubble.h"
 #include "chrome/browser/ui/views/side_panel/side_panel.h"
-#include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
+#include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
-#include "components/feature_engagement/public/feature_constants.h"
-#include "components/feature_engagement/public/tracker.h"
 #include "components/segmentation_platform/embedder/default_model/device_switcher_model.h"
 #include "components/segmentation_platform/public/constants.h"
 #include "components/segmentation_platform/public/segmentation_platform_service.h"
@@ -67,68 +66,71 @@ void ShowIOSDesktopPromoBubble(PromoType promo_type,
       IOSPromoBubble::ShowPromoBubble(
           {toolbar_button_provider->GetBubbleAnchor(
               kActionShowPasswordsBubbleOrPage)},
-          toolbar_button_provider->GetPageActionView(
+          toolbar_button_provider->GetPageActionViewInterface(
               kActionShowPasswordsBubbleOrPage),
-          profile, PromoType::kPassword, bubble_type);
+          kPasswordsOmniboxKeyIconElementId, profile, PromoType::kPassword,
+          bubble_type);
       break;
     case PromoType::kAddress: {
       IOSPromoBubble::ShowPromoBubble(
           {toolbar_button_provider->GetBubbleAnchor(
               kActionShowAddressesBubbleOrPage)},
-          toolbar_button_provider->GetPageActionView(
+          toolbar_button_provider->GetPageActionViewInterface(
               kActionShowAddressesBubbleOrPage),
-          profile, PromoType::kAddress, bubble_type);
-      break;
-    }
-    case PromoType::kPayment:
-      IconLabelBubbleView* icon_view;
-      if (IsPageActionMigrated(PageActionIconType::kSaveCard)) {
-        icon_view = toolbar_button_provider->GetPageActionView(
-            kActionShowPaymentsBubbleOrPage);
-      } else {
-        icon_view = toolbar_button_provider->GetPageActionIconView(
-            PageActionIconType::kSaveCard);
-      }
-      CHECK(icon_view);
-
-      IOSPromoBubble::ShowPromoBubble({toolbar_button_provider->GetBubbleAnchor(
-                                          kActionShowPaymentsBubbleOrPage)},
-                                      icon_view, profile, PromoType::kPayment,
-                                      bubble_type);
-      break;
-    case PromoType::kEnhancedBrowsing:
-      IOSPromoBubble::ShowPromoBubble(
-          {browser_view->toolbar()->app_menu_button()},
-          /*highlighted_button=*/nullptr, profile, PromoType::kEnhancedBrowsing,
+          kAutofillAddressPageActionElementId, profile, PromoType::kAddress,
           bubble_type);
       break;
+    }
+    case PromoType::kPayment: {
+      page_actions::PageActionViewInterface* icon_view =
+          toolbar_button_provider->GetPageActionViewInterface(
+              kActionShowPaymentsBubbleOrPage);
+      CHECK(icon_view);
+
+      IOSPromoBubble::ShowPromoBubble(
+          {toolbar_button_provider->GetBubbleAnchor(
+              kActionShowPaymentsBubbleOrPage)},
+          icon_view, kAutofillSavePaymentsPageActionElementId, profile,
+          PromoType::kPayment, bubble_type);
+      break;
+    }
+    case PromoType::kEnhancedBrowsing:
+      IOSPromoBubble::ShowPromoBubble(
+          {toolbar_button_provider->GetAppMenuControl()->GetAnchor()},
+          /*highlighted_button=*/nullptr, /*highlighted_element=*/std::nullopt,
+          profile, PromoType::kEnhancedBrowsing, bubble_type);
+      break;
     case PromoType::kLens: {
-      SidePanel* side_panel = browser_view->contents_height_side_panel();
-      IOSPromoBubble::Anchor anchor = {side_panel};
+      SidePanel* side_panel = browser_view->side_panel();
+      IOSPromoBubble::Anchor anchor = {views::BubbleAnchor(side_panel)};
       if (side_panel) {
         anchor.arrow = side_panel->IsRightAligned()
                            ? views::BubbleBorder::LEFT_CENTER
                            : views::BubbleBorder::RIGHT_CENTER;
       } else {
-        anchor.anchor_base = browser_view->toolbar()->app_menu_button();
+        anchor.anchor_base =
+            toolbar_button_provider->GetAppMenuControl()->GetAnchor();
       }
       IOSPromoBubble::ShowPromoBubble(anchor,
-                                      /*highlighted_button=*/nullptr, profile,
-                                      PromoType::kLens, bubble_type);
+                                      /*highlighted_button=*/nullptr,
+                                      /*highlighted_element=*/std::nullopt,
+                                      profile, PromoType::kLens, bubble_type);
       break;
     }
     case PromoType::kTabGroups: {
       IOSPromoBubble::ShowPromoBubble(
-          {toolbar_button_provider->GetAvatarToolbarButton()},
-          /*highlighted_button=*/nullptr, profile, PromoType::kTabGroups,
-          bubble_type);
+          {toolbar_button_provider->GetAvatarToolbarButtonInterface()
+               ->GetBubbleAnchor(*browser_view->browser())},
+          /*highlighted_button=*/nullptr, /*highlighted_element=*/std::nullopt,
+          profile, PromoType::kTabGroups, bubble_type);
       break;
     }
     case PromoType::kPriceTracking: {
       IOSPromoBubble::ShowPromoBubble(
-          {toolbar_button_provider->GetAvatarToolbarButton()},
-          /*highlighted_button=*/nullptr, profile, PromoType::kPriceTracking,
-          bubble_type);
+          {toolbar_button_provider->GetAvatarToolbarButtonInterface()
+               ->GetBubbleAnchor(*browser_view->browser())},
+          /*highlighted_button=*/nullptr, /*highlighted_element=*/std::nullopt,
+          profile, PromoType::kPriceTracking, bubble_type);
       break;
     }
   }
@@ -147,7 +149,7 @@ void RunCallback(std::optional<base::OnceClosure> callback) {
 void OnIOSPromoClassificationResult(
     PromoType promo_type,
     BubbleType bubble_type,
-    base::WeakPtr<Browser> browser,
+    base::WeakPtr<BrowserWindowInterface> browser,
     std::optional<base::OnceClosure> promo_will_be_shown_callback,
     std::optional<base::OnceClosure> promo_not_shown_callback,
     const segmentation_platform::ClassificationResult& result) {
@@ -156,17 +158,17 @@ void OnIOSPromoClassificationResult(
     return;
   }
 
-  feature_engagement::Tracker* tracker =
-      feature_engagement::TrackerFactory::GetForBrowserContext(
-          browser->profile());
-
+  // TODO(https://crbug.com/511194274): Convert this to a scoped handle that
+  // prevents other promos until the promo dialog is closed. This was originally
+  // released in `IOSPromoBubble::IOSPromoBubbleDelegate::OnDismissal()`.
   if (promos_utils::UserNotClassifiedAsMobileDeviceSwitcher(result) &&
-      tracker->ShouldTriggerHelpUI(
+      feature_engagement::NonIphPromo::RequestPermissionToShow(
+          browser->GetProfile(),
           promos_utils::GetIOSDesktopPromoFeatureEngagement(promo_type))) {
     RunCallback(std::move(promo_will_be_shown_callback));
-    promos_utils::IOSDesktopPromoShown(browser->profile(), promo_type);
+    promos_utils::IOSDesktopPromoShown(browser->GetProfile(), promo_type);
     ShowIOSDesktopPromoBubble(
-        promo_type, bubble_type, browser->profile(),
+        promo_type, bubble_type, browser->GetProfile(),
         BrowserView::GetBrowserViewForBrowser(browser.get()));
     return;
   }
@@ -177,18 +179,18 @@ void OnIOSPromoClassificationResult(
 void VerifyIOSPromoEligibilityCriteriaAsync(
     const PromoType& promo_type,
     BubbleType bubble_type,
-    Browser* browser,
+    BrowserWindowInterface* browser,
     std::optional<base::OnceClosure> promo_will_be_shown_callback =
         std::nullopt,
     std::optional<base::OnceClosure> promo_not_shown_callback = std::nullopt) {
   const syncer::SyncService* sync_service =
-      SyncServiceFactory::GetForProfile(browser->profile());
+      SyncServiceFactory::GetForProfile(browser->GetProfile());
 
   // Verify that the user is currently syncing their preferences, hasn't
   // exceeded their impression limit, is not in the cooldown period or has not
   // opted-out from seeing the promo.
   if (sync_service && promos_utils::ShouldShowIOSDesktopPromo(
-                          browser->profile(), sync_service, promo_type)) {
+                          browser->GetProfile(), sync_service, promo_type)) {
     auto input_context =
         base::MakeRefCounted<segmentation_platform::InputContext>();
     input_context->metadata_args.emplace(
@@ -202,11 +204,11 @@ void VerifyIOSPromoEligibilityCriteriaAsync(
 
     // Get segmentation platform classification results and pass callback.
     segmentation_platform::SegmentationPlatformServiceFactory::GetForProfile(
-        browser->profile())
+        browser->GetProfile())
         ->GetClassificationResult(
             segmentation_platform::kDeviceSwitcherKey, options, input_context,
             base::BindOnce(&OnIOSPromoClassificationResult, promo_type,
-                           bubble_type, browser->AsWeakPtr(),
+                           bubble_type, browser->GetWeakPtr(),
                            std::move(promo_will_be_shown_callback),
                            std::move(promo_not_shown_callback)));
     return;
@@ -220,13 +222,13 @@ void VerifyIOSPromoEligibilityCriteriaAsync(
 namespace ios_promos_utils {
 
 void VerifyIOSPromoEligibility(PromoType promo_type,
-                               Browser* browser,
+                               BrowserWindowInterface* browser,
                                BubbleType bubble_type) {
   VerifyIOSPromoEligibilityCriteriaAsync(promo_type, bubble_type, browser);
 }
 
 void MaybeOverrideCardConfirmationBubbleWithIOSPaymentPromo(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     base::OnceClosure promo_will_be_shown_callback,
     base::OnceClosure promo_not_shown_callback) {
   VerifyIOSPromoEligibilityCriteriaAsync(

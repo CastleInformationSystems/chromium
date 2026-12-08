@@ -2,6 +2,7 @@
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file. */
 
+import '/strings.m.js';
 import 'chrome://resources/cr_elements/cr_tab_box/cr_tab_box.js';
 // <if expr="is_ios">
 // TODO(crbug.com/41173939): Remove this once injected by web. -->
@@ -11,6 +12,7 @@ import 'chrome://resources/js/ios/web_ui.js';
 
 import {assert} from 'chrome://resources/js/assert.js';
 import {addWebUiListener, sendWithPromise} from 'chrome://resources/js/cr.js';
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {$} from 'chrome://resources/js/util.js';
 
 // Type definitions for custom types used through the file.
@@ -30,13 +32,29 @@ interface RealtimeReportingResult {
   device: boolean;
   success: boolean;
 }
+interface KeyValuePair {
+  key: string;
+  value: string;
+}
+interface V5GetHashLookupResult {
+  requestKeyValues: KeyValuePair[];
+  requestSearchHashesJson: string;
+  responseKeyValues: KeyValuePair[];
+  responseSearchHashesJson?: string;
+}
 interface DeepScanResult {
   request: string;
   request_time: string;
+  http_headers: string;
   token: string;
   response: string;
   response_time: string;
   response_status: string;
+}
+
+interface TailoredVerdictResponse {
+  status: number;
+  override_value: object;
 }
 
 const deepScanData: Map<string, DeepScanResult> = new Map();
@@ -48,24 +66,36 @@ const deepScanData: Map<string, DeepScanResult> = new Map();
  * addPreferences() (below).
  */
 function initialize() {
-  sendWithPromise('getExperiments', [])
+  updateDatabaseManagerGetHashTabs();
+
+  sendWithPromise<string[]>('getExperiments', [])
       .then((experiments: string[]) => addExperiments(experiments));
-  sendWithPromise('getPrefs', []).then((prefs: string[]) => addPrefs(prefs));
-  sendWithPromise('getPolicies', [])
+  sendWithPromise<string[]>('getPrefs', [])
+      .then((prefs: string[]) => addPrefs(prefs));
+  sendWithPromise<Array<string|boolean>>('getPolicies', [])
       .then((policies: Array<string|boolean>) => addPolicies(policies));
-  sendWithPromise('getCookie', []).then((cookie: [
-                                          string, number
-                                        ]) => addCookie(cookie));
-  sendWithPromise('getSavedPasswords', [])
+  sendWithPromise<[string, number]>('getCookie', [])
+      .then((cookie: [string, number]) => addCookie(cookie));
+  sendWithPromise<Array<string|boolean>>('getSavedPasswords', [])
       .then((passwords: Array<string|boolean>) => addSavedPasswords(passwords));
-  sendWithPromise('getDatabaseManagerInfo', [])
+  sendWithPromise<Array<string|number|string[]>>('getDatabaseManagerInfo', [])
       .then(function(databaseState: Array<string|number|string[]>) {
-        const fullHashCacheState = databaseState.splice(-1, 1) as string[];
+        if (!loadTimeData.getBoolean('isV5Enabled')) {
+          const fullHashCacheState = databaseState.splice(-1, 1) as string[];
+          addFullHashCacheInfo(fullHashCacheState);
+        }
         addDatabaseManagerInfo(databaseState);
-        addFullHashCacheInfo(fullHashCacheState);
       });
 
-  sendWithPromise('getDownloadUrlsChecked', [])
+  if (loadTimeData.getBoolean('isV5Enabled')) {
+    sendWithPromise<V5GetHashLookupResult[]>('getV5GetHashLookups', [])
+        .then((lookups: V5GetHashLookupResult[]) => {
+          lookups.forEach(addV5GetHashLookup);
+        });
+    addWebUiListener('v5-get-hash-lookup-update', addV5GetHashLookup);
+  }
+
+  sendWithPromise<string[]>('getDownloadUrlsChecked', [])
       .then((urlsChecked: string[]) => {
         urlsChecked.forEach(function(urlAndResult) {
           addDownloadUrlChecked(urlAndResult);
@@ -76,7 +106,7 @@ function initialize() {
         addDownloadUrlChecked(urlAndResult);
       });
 
-  sendWithPromise('getSentClientDownloadRequests', [])
+  sendWithPromise<string[]>('getSentClientDownloadRequests', [])
       .then((sentClientDownloadRequests: string[]) => {
         sentClientDownloadRequests.forEach(function(cdr) {
           addSentClientDownloadRequestsInfo(cdr);
@@ -87,7 +117,7 @@ function initialize() {
         addSentClientDownloadRequestsInfo(result);
       });
 
-  sendWithPromise('getReceivedClientDownloadResponses', [])
+  sendWithPromise<string[]>('getReceivedClientDownloadResponses', [])
       .then((receivedClientDownloadResponses: string[]) => {
         receivedClientDownloadResponses.forEach(function(cdr) {
           addReceivedClientDownloadResponseInfo(cdr);
@@ -98,7 +128,7 @@ function initialize() {
         addReceivedClientDownloadResponseInfo(result);
       });
 
-  sendWithPromise('getSentClientPhishingRequests', [])
+  sendWithPromise<string[]>('getSentClientPhishingRequests', [])
       .then((sentClientPhishingRequests: string[]) => {
         sentClientPhishingRequests.forEach(function(cpr: string) {
           addSentClientPhishingRequestsInfo(cpr);
@@ -109,7 +139,7 @@ function initialize() {
         addSentClientPhishingRequestsInfo(result);
       });
 
-  sendWithPromise('getReceivedClientPhishingResponses', [])
+  sendWithPromise<string[]>('getReceivedClientPhishingResponses', [])
       .then((receivedClientPhishingResponses: string[]) => {
         receivedClientPhishingResponses.forEach(function(cpr) {
           addReceivedClientPhishingResponseInfo(cpr);
@@ -120,7 +150,8 @@ function initialize() {
         addReceivedClientPhishingResponseInfo(result);
       });
 
-  sendWithPromise('getSentCSBRRs', []).then((sentCSBRRs: string[]) => {
+  sendWithPromise<string[]>('getSentCSBRRs', [
+  ]).then((sentCSBRRs: string[]) => {
     sentCSBRRs.forEach(function(csbrr) {
       addSentCSBRRsInfo(csbrr);
     });
@@ -129,7 +160,8 @@ function initialize() {
     addSentCSBRRsInfo(result);
   });
 
-  sendWithPromise('getPGEvents', []).then((pgEvents: ReportingResult[]) => {
+  sendWithPromise<ReportingResult[]>('getPGEvents', [
+  ]).then((pgEvents: ReportingResult[]) => {
     pgEvents.forEach(function(pgEvent) {
       addPGEvent(pgEvent);
     });
@@ -138,7 +170,7 @@ function initialize() {
     addPGEvent(result);
   });
 
-  sendWithPromise('getSecurityEvents', [])
+  sendWithPromise<ReportingResult[]>('getSecurityEvents', [])
       .then((securityEvents: ReportingResult[]) => {
         securityEvents.forEach(function(securityEvent) {
           addSecurityEvent(securityEvent);
@@ -148,7 +180,7 @@ function initialize() {
     addSecurityEvent(result);
   });
 
-  sendWithPromise('getPGPings', []).then((pgPings: string[][]) => {
+  sendWithPromise<string[][]>('getPGPings', []).then((pgPings: string[][]) => {
     pgPings.forEach(function(pgPing) {
       addPGPing(pgPing);
     });
@@ -157,7 +189,8 @@ function initialize() {
     addPGPing(result);
   });
 
-  sendWithPromise('getPGResponses', []).then((pgResponses: string[][]) => {
+  sendWithPromise<string[][]>('getPGResponses', [
+  ]).then((pgResponses: string[][]) => {
     pgResponses.forEach(function(pgResponse) {
       addPGResponse(pgResponse);
     });
@@ -166,7 +199,7 @@ function initialize() {
     addPGResponse(result);
   });
 
-  sendWithPromise('getURTLookupPings', [])
+  sendWithPromise<string[][]>('getURTLookupPings', [])
       .then((urtLookupPings: string[][]) => {
         urtLookupPings.forEach(function(urtLookupPing) {
           addURTLookupPing(urtLookupPing);
@@ -176,7 +209,7 @@ function initialize() {
     addURTLookupPing(result);
   });
 
-  sendWithPromise('getURTLookupResponses', [])
+  sendWithPromise<string[][]>('getURTLookupResponses', [])
       .then((urtLookupResponses: string[][]) => {
         urtLookupResponses.forEach(function(urtLookupResponse) {
           addURTLookupResponse(urtLookupResponse);
@@ -186,7 +219,7 @@ function initialize() {
     addURTLookupResponse(result);
   });
 
-  sendWithPromise('getHPRTLookupPings', [])
+  sendWithPromise<string[][]>('getHPRTLookupPings', [])
       .then((hprtLookupPings: string[][]) => {
         hprtLookupPings.forEach(function(hprtLookupPing: string[]) {
           addHPRTLookupPing(hprtLookupPing);
@@ -196,7 +229,7 @@ function initialize() {
     addHPRTLookupPing(result);
   });
 
-  sendWithPromise('getHPRTLookupResponses', [])
+  sendWithPromise<string[][]>('getHPRTLookupResponses', [])
       .then((hprtLookupResponses: string[][]) => {
         hprtLookupResponses.forEach(function(hprtLookupResponse) {
           addHPRTLookupResponse(hprtLookupResponse);
@@ -206,7 +239,7 @@ function initialize() {
     addHPRTLookupResponse(result);
   });
 
-  sendWithPromise('getLogMessages', [])
+  sendWithPromise<ReportingResult[]>('getLogMessages', [])
       .then((logMessages: ReportingResult[]) => {
         logMessages.forEach(function(message) {
           addLogMessage(message);
@@ -216,7 +249,7 @@ function initialize() {
     addLogMessage(message);
   });
 
-  sendWithPromise('getReportingEvents', [])
+  sendWithPromise<RealtimeReportingResult[]>('getReportingEvents', [])
       .then((reportingEvents: RealtimeReportingResult[]) => {
         reportingEvents.forEach(function(reportingEvent) {
           addReportingEvent(reportingEvent);
@@ -228,7 +261,8 @@ function initialize() {
         addReportingEvent(reportingEvent);
       });
 
-  sendWithPromise('getDeepScans', []).then((requests: DeepScanResult[]) => {
+  sendWithPromise<DeepScanResult[]>('getDeepScans', [
+  ]).then((requests: DeepScanResult[]) => {
     requests.forEach(function(request) {
       addDeepScan(request);
     });
@@ -241,9 +275,8 @@ function initialize() {
   const deepScanExportButton = $('deep-scan-export-btn');
   assert(deepScanExportButton);
   deepScanExportButton.addEventListener('click', exportDeepScanData);
-
   // <if expr="is_android">
-  sendWithPromise('getReferringAppInfo', []).then((info: string) => {
+  sendWithPromise<string>('getReferringAppInfo', []).then((info: string) => {
     addReferringAppInfo(info);
   });
   // </if>
@@ -252,7 +285,7 @@ function initialize() {
   assert(referrerChangeForm);
   referrerChangeForm.addEventListener('submit', addReferrerChain);
 
-  sendWithPromise('getTailoredVerdictOverride', [])
+  sendWithPromise<TailoredVerdictResponse>('getTailoredVerdictOverride', [])
       .then(displayTailoredVerdictOverride);
   addWebUiListener(
       'tailored-verdict-override-update', displayTailoredVerdictOverride);
@@ -289,6 +322,20 @@ function initialize() {
 // odd-indexed elements are the feature's status.
 function addExperiments(experiments: string[]) {
   addContentHelper(experiments, 'result-template', 'experiments-list', 'span');
+}
+
+// Shows either the Hash Cache tab (for V4) or the Database Manager
+// SearchHashes Lookups tab (for V5) depending on whether the
+// SafeBrowsingLocalListsUseSBv5 feature is enabled.
+function updateDatabaseManagerGetHashTabs() {
+  const isV5Enabled = loadTimeData.getBoolean('isV5Enabled');
+  if (isV5Enabled) {
+    $('hash-cache')?.remove();
+    $('hash-cache-panel')?.remove();
+  } else {
+    $('db-manager-search-hashes-lookups')?.remove();
+    $('db-manager-search-hashes-lookups-panel')?.remove();
+  }
 }
 
 // Adds a list of preferences and their statuses to the DOM. `prefs` is
@@ -368,7 +415,7 @@ function addDatabaseManagerInfo(
 
     labelDOM.textContent = databaseManagerInfo[i] + ': ';
     const value = databaseManagerInfo[i + 1];
-    assert(value);
+    assert(value !== undefined && value !== null);
     if (Array.isArray(value)) {
       const blockQuote = document.createElement('blockquote');
       value.forEach(item => {
@@ -425,6 +472,54 @@ function addFullHashCacheInfo(result: string[]) {
   const cacheInfo = $('full-hash-cache-info');
   assert(cacheInfo);
   cacheInfo.textContent = result.toString();
+}
+
+// Populates a table cell with key/value details and an optional formatted JSON
+// block preceded by a header.
+function populateV5GetHashLookupCell(
+    cell: HTMLTableCellElement, keyValues: KeyValuePair[], jsonHeader: string,
+    json?: string) {
+  for (const pair of keyValues) {
+    const keySpan = document.createElement('span');
+    keySpan.className = 'bold-span';
+    keySpan.textContent = `${pair.key}: `;
+    cell.appendChild(keySpan);
+    cell.appendChild(document.createTextNode(`${pair.value}\n`));
+  }
+  if (json) {
+    cell.appendChild(document.createTextNode('\n'));
+    const headerSpan = document.createElement('span');
+    headerSpan.className = 'bold-span';
+    headerSpan.textContent = `${jsonHeader}:\n`;
+    cell.appendChild(headerSpan);
+    cell.appendChild(document.createTextNode(json));
+  }
+}
+
+// Adds a V5 get-hash lookup entry to the table in the Database Manager
+// SearchHashes Lookups tab. `lookup` contains the details of the lookup event.
+function addV5GetHashLookup(lookup: V5GetHashLookupResult) {
+  const emptyText = $('db-manager-search-hashes-lookups-empty-text');
+  assert(emptyText);
+  emptyText.hidden = true;
+
+  const table = $<HTMLTableElement>('db-manager-search-hashes-lookups-table');
+  assert(table);
+  table.hidden = false;
+
+  const row = table.insertRow();
+  row.className = 'content';
+  const requestCell = row.insertCell();
+  requestCell.className = 'content';
+  populateV5GetHashLookupCell(
+      requestCell, lookup.requestKeyValues, 'SearchHashesRequest',
+      lookup.requestSearchHashesJson);
+
+  const responseCell = row.insertCell();
+  responseCell.className = 'content';
+  populateV5GetHashLookupCell(
+      responseCell, lookup.responseKeyValues, 'SearchHashesResponse',
+      lookup.responseSearchHashesJson);
 }
 
 function addDownloadUrlChecked(urlAndResult: string) {
@@ -534,26 +629,30 @@ function addResultToTableHelper(
 
 function addDeepScan(result: DeepScanResult) {
   if (result.request_time !== null) {
-    const requestFormatted = '[' +
-        (new Date(result.request_time)).toLocaleString() + ']\n' +
-        result.request;
+    let requestFormatted =
+        '[' + (new Date(result.request_time)).toLocaleString() + ']\n';
+
+    if (result.http_headers != null) {
+      requestFormatted += result.http_headers;
+    }
+    requestFormatted += result.request;
+
     addResultToTable('deep-scan-list', result.token, requestFormatted, 0);
   }
 
+
   if (result.response_time != null) {
-    if (result.response_status === 'SUCCESS') {
-      // Display the response instead
-      const resultFormatted = '[' +
-          (new Date(result.response_time)).toLocaleString() + ']\n' +
-          result.response;
-      addResultToTable('deep-scan-list', result.token, resultFormatted, 1);
-    } else {
-      // Display the error
-      const resultFormatted = '[' +
-          (new Date(result.response_time)).toLocaleString() + ']\n' +
-          result.response_status;
-      addResultToTable('deep-scan-list', result.token, resultFormatted, 1);
+    let resultFormatted =
+        '[' + (new Date(result.response_time)).toLocaleString() + ']\n';
+    // Display result if it is non-success
+    if (result.response_status && result.response_status !== 'SUCCESS') {
+      resultFormatted += result.response_status + '\n';
     }
+    // Regardless of the result status, the response is always logged.
+    if (result.response) {
+      resultFormatted += result.response;
+    }
+    addResultToTable('deep-scan-list', result.token, resultFormatted, 1);
   }
 
   deepScanData.set(result.token, result);
@@ -562,11 +661,16 @@ function addDeepScan(result: DeepScanResult) {
 // Exports the data currently displayed in the Deep Scan tab as a JSON file.
 function exportDeepScanData(): void {
   const exportData = Array.from(deepScanData.values()).map(entry => {
+    const response = JSON.parse(entry.response);
+    if (entry.response_status && entry.response_status !== 'SUCCESS') {
+      response['status'] = entry.response_status;
+    }
     return {
       'request_time': new Date(entry.request_time).toLocaleString(),
+      'http_headers': entry.http_headers,
       'request': JSON.parse(entry.request),
       'response_time': new Date(entry.response_time).toLocaleString(),
-      'response': JSON.parse(entry.response),
+      'response': response,
     };
   });
 
@@ -664,7 +768,7 @@ function addReferrerChain(ev: Event) {
 
   const referrerChainURL = $<HTMLInputElement>('referrer-chain-url');
   assert(referrerChainURL);
-  sendWithPromise('getReferrerChain', referrerChainURL.value)
+  sendWithPromise<string>('getReferrerChain', referrerChainURL.value)
       .then((referrerChain: string) => {
         const referrerChainContent = $('referrer-chain-content');
         assert(referrerChainContent);
@@ -693,8 +797,7 @@ function addReferringAppInfo(info: string|null) {
 // </if>
 
 // Format the browser's response nicely.
-function displayTailoredVerdictOverride(
-    response: {status: number, override_value: object}) {
+function displayTailoredVerdictOverride(response: TailoredVerdictResponse) {
   let displayString = `Status: ${response.status}`;
   if (response.override_value) {
     displayString +=
@@ -724,7 +827,8 @@ function setTailoredVerdictOverride(e: Event) {
     tailored_verdict_type: inputs.tailored_verdict_type.value,
   };
 
-  sendWithPromise('setTailoredVerdictOverride', inputValue)
+  sendWithPromise<TailoredVerdictResponse>(
+      'setTailoredVerdictOverride', inputValue)
       .then(displayTailoredVerdictOverride);
 }
 
@@ -736,7 +840,7 @@ function clearTailoredVerdictOverride(e: Event) {
   assert(form);
   form.reset();
 
-  sendWithPromise('clearTailoredVerdictOverride')
+  sendWithPromise<TailoredVerdictResponse>('clearTailoredVerdictOverride')
       .then(displayTailoredVerdictOverride);
 }
 

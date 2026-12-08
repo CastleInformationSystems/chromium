@@ -99,7 +99,7 @@ TEST_F(SessionStateAnimatiorImplContainersTest, ContainersHaveIdTest) {
 // containers. See http://crbug.com/712422 for details.
 TEST_F(SessionStateAnimatiorImplContainersTest,
        AnimationCallbackOnMultiDisplay) {
-  UpdateDisplay("300x200,500x400");
+  UpdateDisplay("320x200,500x400");
 
   int callback_count = 0;
   SessionStateAnimatorImpl animator;
@@ -116,13 +116,14 @@ TEST_F(SessionStateAnimatiorImplContainersTest,
 // LayerCopyAnimator aborts animations due to display size change.
 TEST_F(SessionStateAnimatiorImplContainersTest,
        AnimationSequenceAndLayerCopyAnimator) {
-  UpdateDisplay("300x200,500x400");
+  UpdateDisplay("320x200,500x400");
   base::RunLoop().RunUntilIdle();
 
   // Create windows in containers of all displays so that the containers will
   // be animated.
-  auto window_1 = CreateTestWindow(gfx::Rect(0, 0, 30, 20));
-  auto window_2 = CreateTestWindow(gfx::Rect(600, 0, 30, 20));
+  auto window_1 = CreateWindowWithAppType(chromeos::AppType::NON_APP, {30, 20});
+  auto window_2 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {600, 0, 30, 20});
 
   SessionStateAnimatorImpl animator;
 

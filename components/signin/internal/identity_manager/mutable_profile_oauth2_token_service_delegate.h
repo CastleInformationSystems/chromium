@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
@@ -20,20 +21,21 @@
 #include "components/signin/internal/identity_manager/account_tracker_service.h"
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service.h"
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service_delegate.h"
-#include "components/signin/public/base/account_consistency_method.h"
+#include "components/signin/internal/identity_manager/token_binding_helper.h"
+#include "components/signin/public/base/binding_key_registration_token_result.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/webdata/token_service_table.h"
 #include "components/webdata/common/web_data_service_base.h"
 #include "components/webdata/common/web_data_service_consumer.h"
 #include "crypto/process_bound_string.h"
+#include "crypto/sign.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "net/base/backoff_entry.h"
 #include "services/network/public/cpp/network_connection_tracker.h"
 
 class SigninClient;
 class TokenWebData;
-class TokenBindingHelper;
 
 // This enum is used to know if an account is known by the client has a valid
 // refresh token or not.
@@ -66,9 +68,10 @@ enum class LoadTokenFromDBStatus {
   // Token was revoked as part of Dice migration.
   // kTokenRevokedDiceMigration = 1,
 
+  // DEPRECATED
   // Token was revoked because it is a secondary account and account consistency
   // is disabled.
-  kTokenRevokedSecondaryAccount = 2,
+  // kTokenRevokedSecondaryAccount = 2,
 
   // Token was revoked on load due to cookie settings.
   kTokenRevokedOnLoad = 3,
@@ -106,7 +109,6 @@ class MutableProfileOAuth2TokenServiceDelegate
       AccountTrackerService* account_tracker_service,
       network::NetworkConnectionTracker* network_connection_tracker,
       scoped_refptr<TokenWebData> token_web_data,
-      signin::AccountConsistencyMethod account_consistency,
       RevokeAllTokensOnLoad revoke_all_tokens_on_load,
       std::unique_ptr<TokenBindingHelper> token_binding_helper,
       FixRequestErrorCallback fix_request_error_callback);
@@ -128,8 +130,16 @@ class MutableProfileOAuth2TokenServiceDelegate
   std::string GetTokenForMultilogin(
       const CoreAccountId& account_id) const override;
   bool RefreshTokenIsAvailable(const CoreAccountId& account_id) const override;
-  bool IsRefreshTokenBound(const CoreAccountId& account_id) const override;
+  bool GenerateBindingKeyRegistrationToken(
+      base::span<const crypto::sign::SignatureKind> supported_algorithms,
+      std::string_view auth_code,
+      base::OnceCallback<void(
+          std::optional<signin::BindingKeyRegistrationTokenResult>)> callback)
+      override;
+  bool IsRefreshTokenBoundToKey(const CoreAccountId& account_id) const override;
   std::vector<uint8_t> GetWrappedBindingKey(
+      const CoreAccountId& account_id) const override;
+  bool IsRefreshTokenBoundToMtls(
       const CoreAccountId& account_id) const override;
   bool AllBoundTokensShareSameBindingKey() const override;
   void GenerateRefreshTokenBindingKeyAssertionForMultilogin(
@@ -139,6 +149,10 @@ class MutableProfileOAuth2TokenServiceDelegate
       TokenBindingHelper::GenerateAssertionCallback callback) override;
   void AddBindingKeyToService(
       base::span<const uint8_t> wrapped_binding_key) override;
+  TokenBindingHelper::SaveBindingKeyResult UpdateRefreshTokenBindingKey(
+      const CoreAccountId& account_id,
+      std::string_view refresh_token,
+      std::vector<uint8_t> wrapped_binding_key);
   std::vector<CoreAccountId> GetAccounts() const override;
   scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory()
       const override;
@@ -156,27 +170,22 @@ class MutableProfileOAuth2TokenServiceDelegate
   // The use of the IssueToken endpoint for fetching access tokens is gated by
   // the presence of official Google Chrome API keys.
   // This function removes the official API keys check for testing.
-  static void SetIgnoreNonOfficialApiKeysForTesting();
+  [[nodiscard]] static base::AutoReset<bool>
+  SetIgnoreNonOfficialApiKeysForTesting(bool ignore = true);
 
  private:
-  friend class MutableProfileOAuth2TokenServiceDelegateTest;
-
   class RevokeServerRefreshToken;
 
   FRIEND_TEST_ALL_PREFIXES(MutableProfileOAuth2TokenServiceDelegateTest,
                            PersistenceDBUpgrade);
   FRIEND_TEST_ALL_PREFIXES(MutableProfileOAuth2TokenServiceDelegateTest,
                            FetchPersistentError);
-  FRIEND_TEST_ALL_PREFIXES(
-      MutableProfileOAuth2TokenServiceDelegateTest,
-      PersistenceLoadCredentialsEmptyPrimaryAccountId_DiceEnabled);
-  FRIEND_TEST_ALL_PREFIXES(
-      MutableProfileOAuth2TokenServiceDelegateTest,
-      LoadCredentialsClearsTokenDBWhenNoPrimaryAccount_DiceDisabled);
   FRIEND_TEST_ALL_PREFIXES(MutableProfileOAuth2TokenServiceDelegateTest,
                            RevokeAllCredentialsDuringLoad);
   FRIEND_TEST_ALL_PREFIXES(MutableProfileOAuth2TokenServiceDelegateTest,
                            PersistenceLoadCredentials);
+  FRIEND_TEST_ALL_PREFIXES(MutableProfileOAuth2TokenServiceDelegateTest,
+                           PersistenceLoadCredentialsEmptyPrimaryAccountId);
   FRIEND_TEST_ALL_PREFIXES(MutableProfileOAuth2TokenServiceDelegateTest,
                            RevokeOnUpdate);
   FRIEND_TEST_ALL_PREFIXES(MutableProfileOAuth2TokenServiceDelegateTest,
@@ -261,7 +270,7 @@ class MutableProfileOAuth2TokenServiceDelegate
   void UpdateCredentialsInternal(
       const CoreAccountId& account_id,
       const std::string& refresh_token,
-      const std::vector<uint8_t>& wrapped_binding_key) override;
+      const signin::TokenBindingInfo& token_binding_info) override;
   void RevokeAllCredentialsInternal(
       signin_metrics::SourceForRefreshTokenOperation source) override;
   void RevokeCredentialsInternal(const CoreAccountId& account_id) override;
@@ -272,7 +281,7 @@ class MutableProfileOAuth2TokenServiceDelegate
   // revoked tokens. If `should_reencrypt` is true then any tokens successfully
   // loaded will be written back to the database to rotate the encryption key.
   void LoadAllCredentialsIntoMemory(
-      const std::map<std::string, TokenServiceTable::TokenWithBindingKey>&
+      const std::map<std::string, TokenServiceTable::TokenWithBindingInfo>&
           db_tokens,
       bool should_reencrypt = false);
 
@@ -280,19 +289,20 @@ class MutableProfileOAuth2TokenServiceDelegate
   void UpdateCredentialsInMemory(
       const CoreAccountId& account_id,
       const std::string& refresh_token,
-      const std::vector<uint8_t>& wrapped_binding_key,
+      const signin::TokenBindingInfo& token_binding_info,
       base::optional_ref<const GoogleServiceAuthError> error_for_invalid_token =
           std::nullopt);
 
   // Sets refresh token in error.
   void InvalidateTokenForMultilogin(
-      const CoreAccountId& failed_account) override;
+      const CoreAccountId& failed_account,
+      const GoogleServiceAuthError& error) override;
 
   // Persists credentials for |account_id|. Enables overriding for
   // testing purposes, or other cases, when accessing the DB is not desired.
   void PersistCredentials(const CoreAccountId& account_id,
                           const std::string& refresh_token,
-                          const std::vector<uint8_t>& wrapped_binding_key);
+                          const signin::TokenBindingInfo& token_binding_info);
 
   // Clears credentials that have failed to load into memory but are still
   // persisted in the DB.
@@ -331,8 +341,22 @@ class MutableProfileOAuth2TokenServiceDelegate
   void RecordAccountAvailabilityStartup(const CoreAccountId& account_id,
                                         const std::string& refresh_token);
 
-  // In memory refresh token store mapping account_id to refresh_token.
-  std::map<CoreAccountId, crypto::ProcessBoundString> refresh_tokens_;
+  // In memory refresh token store mapping account_id to TokenData.
+  struct TokenData {
+    crypto::ProcessBoundString refresh_token;
+    bool mtls_token_binding = false;
+
+    TokenData(crypto::ProcessBoundString refresh_token,
+              bool mtls_token_binding);
+
+    TokenData(const TokenData&);
+    TokenData& operator=(const TokenData&);
+    TokenData(TokenData&&);
+    TokenData& operator=(TokenData&&);
+
+    ~TokenData();
+  };
+  std::map<CoreAccountId, TokenData> refresh_tokens_;
 
   // Handle to the request reading tokens from database.
   WebDataServiceBase::Handle web_data_service_request_;
@@ -358,7 +382,6 @@ class MutableProfileOAuth2TokenServiceDelegate
   raw_ptr<AccountTrackerService, DanglingUntriaged> account_tracker_service_;
   raw_ptr<network::NetworkConnectionTracker> network_connection_tracker_;
   scoped_refptr<TokenWebData> token_web_data_;
-  signin::AccountConsistencyMethod account_consistency_;
 
   // Revokes all the tokens after loading them. Secondary accounts will be
   // completely removed, and the primary account will be kept in authentication

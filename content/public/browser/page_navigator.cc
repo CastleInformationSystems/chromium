@@ -60,11 +60,12 @@ OpenURLParams::~OpenURLParams() = default;
 OpenURLParams OpenURLParams::FromNavigationHandle(NavigationHandle* handle) {
   OpenURLParams params(
       handle->GetURL(), Referrer(handle->GetReferrer()),
-      handle->GetFrameTreeNodeId(), WindowOpenDisposition::CURRENT_TAB,
+      handle->GetFrameTreeNodeId(), WindowOpenDisposition::kCurrentTab,
       handle->GetPageTransition(), handle->IsRendererInitiated());
 
   params.initiator_origin = handle->GetInitiatorOrigin();
   params.initiator_base_url = handle->GetInitiatorBaseUrl();
+  params.initiator_navigation_state = handle->GetInitiatorNavigationState();
   params.source_site_instance = handle->GetSourceSiteInstance();
   params.user_gesture = handle->HasUserGesture();
   params.started_from_context_menu = handle->WasStartedFromContextMenu();
@@ -89,6 +90,42 @@ OpenURLParams OpenURLParams::FromNavigationHandle(NavigationHandle* handle) {
 #if DCHECK_IS_ON()
   DCHECK(params.Valid());
 #endif
+  return params;
+}
+
+// static
+OpenURLParams OpenURLParams::CreateBrowserInitiated(
+    const GURL& url,
+    WindowOpenDisposition disposition,
+    ui::PageTransition transition,
+    const Referrer& referrer,
+    bool started_from_context_menu,
+    FrameTreeNodeId frame_tree_node_id) {
+  OpenURLParams params(url, referrer, frame_tree_node_id, disposition,
+                       transition, /*is_renderer_initiated=*/false);
+  params.started_from_context_menu = started_from_context_menu;
+  return params;
+}
+
+// static
+OpenURLParams OpenURLParams::CreateRendererInitiated(
+    const GURL& url,
+    WindowOpenDisposition disposition,
+    ui::PageTransition transition,
+    const Referrer& referrer,
+    scoped_refptr<InitiatorNavigationState> initiator_navigation_state,
+    bool started_from_context_menu,
+    FrameTreeNodeId frame_tree_node_id) {
+  // TODO(crbug.com/510258191): Check that the `initiator_navigation_state` is
+  // not null. This can only be done once we also enforce that all
+  // NavigationHandles for a renderer-initiated navigation have a non-null
+  // InitiatorNavigationState because some callers of
+  // OpenURLParams::CreateRendererInitiated will pass an
+  // InitiatorNavigationState retrieved from a NavigationHandle.
+  OpenURLParams params(url, referrer, frame_tree_node_id, disposition,
+                       transition, /*is_renderer_initiated=*/true);
+  params.started_from_context_menu = started_from_context_menu;
+  params.initiator_navigation_state = initiator_navigation_state;
   return params;
 }
 

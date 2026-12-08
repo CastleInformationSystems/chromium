@@ -19,9 +19,9 @@ suite('cr-tooltip', function() {
   let parent: CrLitElement;
 
   // Test parent element.
-  class TestElement extends CrLitElement {
+  class TestDummyElement extends CrLitElement {
     static get is() {
-      return 'test-element';
+      return 'test-dummy';
     }
 
     override render() {
@@ -34,11 +34,11 @@ suite('cr-tooltip', function() {
     }
   }
 
-  customElements.define(TestElement.is, TestElement);
+  customElements.define(TestDummyElement.is, TestDummyElement);
 
   setup(() => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    parent = document.createElement('test-element') as TestElement;
+    parent = document.createElement('test-dummy') as TestDummyElement;
     document.body.appendChild(parent);
     tooltip = parent.shadowRoot.querySelector('cr-tooltip')!;
   });
@@ -83,22 +83,19 @@ suite('cr-tooltip', function() {
     assertTrue(tooltip.$.tooltip.hidden);
 
     // Tooltip shows when pointer enters the target.
-    parent.dispatchEvent(
-        new CustomEvent('pointerenter', {bubbles: true, composed: true}));
+    parent.fire('pointerenter');
     await eventToPromise('animationend', tooltip.$.tooltip);
     assertFalse(tooltip.$.tooltip.hidden);
 
     // Tooltip hides when pointer leaves the target.
-    parent.dispatchEvent(
-        new CustomEvent('pointerleave', {bubbles: true, composed: true}));
+    parent.fire('pointerleave');
     await eventToPromise('animationend', tooltip.$.tooltip);
     assertTrue(tooltip.$.tooltip.hidden);
 
     // If manual mode is enabled, does not respond to pointer events.
     tooltip.manualMode = true;
     await microtasksFinished();
-    parent.dispatchEvent(
-        new CustomEvent('pointerenter', {bubbles: true, composed: true}));
+    parent.fire('pointerenter');
     await new Promise(resolve => setTimeout(resolve, 1));
     assertTrue(tooltip.$.tooltip.hidden);
   });
@@ -115,20 +112,17 @@ suite('cr-tooltip', function() {
     // tooltip.
     const hideDelayMs = 100;
     tooltip.hideDelay = hideDelayMs;
-    parent.dispatchEvent(
-        new CustomEvent('pointerleave', {bubbles: true, composed: true}));
+    parent.fire('pointerleave');
     await new Promise(resolve => setTimeout(resolve, hideDelayMs / 2));
     assertFalse(tooltip.$.tooltip.hidden);
 
     // Pointer enters the tooltip, which cancels the hide.
-    tooltip.dispatchEvent(
-        new CustomEvent('pointerenter', {bubbles: true, composed: true}));
+    tooltip.fire('pointerenter');
     await new Promise(resolve => setTimeout(resolve, hideDelayMs));
     assertFalse(tooltip.$.tooltip.hidden);
 
     // Pointer leaves tooltip, which should eventually hide the tooltip.
-    tooltip.dispatchEvent(
-        new CustomEvent('pointerleave', {bubbles: true, composed: true}));
+    tooltip.fire('pointerleave');
     await eventToPromise('animationend', tooltip.$.tooltip);
     assertTrue(tooltip.$.tooltip.hidden);
   });
@@ -201,7 +195,7 @@ suite('cr-tooltip in dialog', function() {
   // Test parent element.
   class TestDialogElement extends CrLitElement {
     static get is() {
-      return 'test-dialog-element';
+      return 'test-dialog';
     }
 
     override render() {
@@ -222,7 +216,7 @@ suite('cr-tooltip in dialog', function() {
 
   setup(async () => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    parent = document.createElement('test-dialog-element') as TestDialogElement;
+    parent = document.createElement('test-dialog') as TestDialogElement;
     document.body.appendChild(parent);
     tooltip = parent.shadowRoot.querySelector('cr-tooltip')!;
     await microtasksFinished();

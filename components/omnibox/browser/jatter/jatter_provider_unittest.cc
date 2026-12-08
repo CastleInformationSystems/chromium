@@ -112,6 +112,8 @@ class JatterProviderTest : public testing::Test {
     // Kept, because the match it returns points at it.
     search_provider_ = base::MakeRefCounted<SearchProvider>(&client_, nullptr);
     AutocompleteInput input = Input(std::move(text));
+    // TODO(jatter-m159): AutocompleteInput::set_prefer_keyword() is gone in
+    // 159; port this helper to what replaced it (or drop `prefer_keyword`).
     input.set_prefer_keyword(prefer_keyword);
     input.set_omit_asynchronous_matches(true);
     search_provider_->Start(input, /*minimal_changes=*/false);
@@ -150,7 +152,7 @@ TEST_F(JatterProviderTest, AsksJatterWithTheTypedText) {
   ASSERT_EQ(matches.size(), 1u);
   const AutocompleteMatch& match = matches[0];
   EXPECT_TRUE(JatterProvider::IsAskJatterMatch(match));
-  EXPECT_EQ(match.type, AutocompleteMatchType::SEARCH_OTHER_ENGINE);
+  EXPECT_EQ(match.type, omnibox::AutocompleteMatchType::kSearchOtherEngine);
   EXPECT_EQ(match.keyword, kJatterKeyword);
   EXPECT_EQ(match.contents, u"weather in paris");
   EXPECT_EQ(match.fill_into_edit, u"weather in paris");
@@ -242,7 +244,7 @@ TEST_F(JatterProviderTest, HiddenForKeywords) {
   EXPECT_FALSE(ShowsRow(jatter));
 
   AutocompleteInput keyword_mode = Input(u"why is the sky blue");
-  keyword_mode.set_keyword_mode_entry_method(metrics::OmniboxEventProto::TAB);
+  keyword_mode.set_in_keyword_mode(true);
   EXPECT_FALSE(ShowsRow(keyword_mode));
 }
 
@@ -297,7 +299,7 @@ TEST_F(JatterProviderTest, Icons) {
 
   // @jatter in the "@" list.
   AutocompleteMatch starter_pack;
-  starter_pack.type = AutocompleteMatchType::STARTER_PACK;
+  starter_pack.type = omnibox::AutocompleteMatchType::kStarterPack;
   EXPECT_EQ(starter_pack
                 .GetVectorIcon(/*is_bookmark=*/false,
                                service()->FindStarterPackTemplateURL(
@@ -307,7 +309,7 @@ TEST_F(JatterProviderTest, Icons) {
 
   // Other engines' rows keep upstream's icons.
   AutocompleteMatch other_engine;
-  other_engine.type = AutocompleteMatchType::SEARCH_OTHER_ENGINE;
+  other_engine.type = omnibox::AutocompleteMatchType::kSearchOtherEngine;
   EXPECT_EQ(other_engine.GetVectorIcon(/*is_bookmark=*/false, nullptr).name,
             vector_icons::kSearchChromeRefreshIcon.name);
   EXPECT_EQ(starter_pack
@@ -456,7 +458,7 @@ class JatterControllerTest : public testing::Test {
 
   static AutocompleteMatch SearchRow(std::u16string text) {
     AutocompleteMatch match(nullptr, 1300, false,
-                            AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+                            omnibox::AutocompleteMatchType::kSearchWhatYouTyped);
     match.contents = text;
     match.contents_class = {{0, ACMatchClassification::NONE}};
     match.keyword = u"search.test";
@@ -468,7 +470,7 @@ class JatterControllerTest : public testing::Test {
 
   static AutocompleteMatch InlineHistoryRow() {
     AutocompleteMatch match(nullptr, 1400, false,
-                            AutocompleteMatchType::HISTORY_URL);
+                            omnibox::AutocompleteMatchType::kHistoryUrl);
     match.contents = u"whyisthesky.test";
     match.contents_class = {{0, ACMatchClassification::URL}};
     match.destination_url = GURL("https://whyisthesky.test/");

@@ -12,15 +12,18 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/gmock_callback_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/time/time.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ssl/cert_verifier_browser_test.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/url_constants.h"
 #include "components/affiliations/core/browser/affiliation_service_impl.h"
 #include "components/affiliations/core/browser/hash_affiliation_fetcher.h"
@@ -67,7 +70,6 @@ using password_manager::kWellKnownChangePasswordPath;
 using password_manager::kWellKnownNotExistingResourcePath;
 using password_manager::WellKnownChangePasswordResult;
 using testing::_;
-using testing::Return;
 
 constexpr char kMockChangePasswordPath[] = "/change-password-override";
 
@@ -116,10 +118,14 @@ class WellKnownChangePasswordNavigationThrottleBrowserTest
   void OnWillCreateBrowserContextServices(content::BrowserContext* context) {
     AffiliationServiceFactory::GetInstance()->SetTestingFactoryAndUse(
         Profile::FromBrowserContext(context),
-        base::BindRepeating([](content::BrowserContext*)
-                                -> std::unique_ptr<KeyedService> {
-          return std::make_unique<testing::NiceMock<MockAffiliationService>>();
-        }));
+        base::BindRepeating(
+            [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
+              auto mock_service =
+                  std::make_unique<testing::NiceMock<MockAffiliationService>>();
+              ON_CALL(*mock_service, FetchChangePasswordURL)
+                  .WillByDefault(base::test::RunOnceCallback<1>(GURL()));
+              return mock_service;
+            }));
   }
 
   void SetUpOnMainThread() override {
@@ -179,7 +185,7 @@ class WellKnownChangePasswordNavigationThrottleBrowserTest
   MockAffiliationService* url_service() {
     return static_cast<MockAffiliationService*>(
         AffiliationServiceFactory::GetInstance()->GetForProfile(
-            browser()->profile()));
+            browser()->GetProfile()));
   }
 
   ResponseDelayParams response_delays() const {
@@ -206,7 +212,6 @@ class WellKnownChangePasswordNavigationThrottleBrowserTest
   // `path_response_map_`.
   std::unique_ptr<HttpResponse> HandleRequest(const HttpRequest& request) {
     GURL absolute_url = test_server_->GetURL(request.relative_url);
-    std::string path = absolute_url.GetPath();
     auto it = path_response_map_.find(absolute_url.path());
     if (it == path_response_map_.end()) {
       return nullptr;
@@ -362,9 +367,6 @@ IN_PROC_BROWSER_TEST_P(WellKnownChangePasswordNavigationThrottleBrowserTest,
       net::HTTP_NOT_FOUND, {}, response_delays().not_exist_delay};
 
   if (page_transition() & ui::PAGE_TRANSITION_FROM_API) {
-    EXPECT_CALL(*url_service(), GetChangePasswordURL(test_server_->GetURL(
-                                    kWellKnownChangePasswordPath)))
-        .WillRepeatedly(Return(GURL()));
     TestNavigationThrottleForLocalhost(/*expected_path=*/"/");
     ExpectUmaAndUkmMetric(WellKnownChangePasswordResult::kFallbackToOriginUrl);
   } else {
@@ -382,9 +384,11 @@ IN_PROC_BROWSER_TEST_P(WellKnownChangePasswordNavigationThrottleBrowserTest,
       net::HTTP_NOT_FOUND, {}, response_delays().not_exist_delay};
 
   if (page_transition() & ui::PAGE_TRANSITION_FROM_API) {
-    EXPECT_CALL(*url_service(), GetChangePasswordURL(test_server_->GetURL(
-                                    kWellKnownChangePasswordPath)))
-        .WillRepeatedly(Return(test_server_->GetURL(kMockChangePasswordPath)));
+    EXPECT_CALL(*url_service(),
+                FetchChangePasswordURL(
+                    test_server_->GetURL(kWellKnownChangePasswordPath), _))
+        .WillOnce(base::test::RunOnceCallback<1>(
+            test_server_->GetURL(kMockChangePasswordPath)));
     TestNavigationThrottleForLocalhost(
         /*expected_path=*/kMockChangePasswordPath);
     ExpectUmaAndUkmMetric(
@@ -405,9 +409,6 @@ IN_PROC_BROWSER_TEST_P(WellKnownChangePasswordNavigationThrottleBrowserTest,
       net::HTTP_OK, {}, response_delays().not_exist_delay};
 
   if (page_transition() & ui::PAGE_TRANSITION_FROM_API) {
-    EXPECT_CALL(*url_service(), GetChangePasswordURL(test_server_->GetURL(
-                                    kWellKnownChangePasswordPath)))
-        .WillRepeatedly(Return(GURL()));
     TestNavigationThrottleForLocalhost(/*expected_path=*/"/");
     ExpectUmaAndUkmMetric(WellKnownChangePasswordResult::kFallbackToOriginUrl);
   } else {
@@ -434,9 +435,9 @@ IN_PROC_BROWSER_TEST_P(
   path_response_map_["/not-found"] = {net::HTTP_NOT_FOUND, {}, 0};
 
   if (page_transition() & ui::PAGE_TRANSITION_FROM_API) {
-    EXPECT_CALL(*url_service(), GetChangePasswordURL(test_server_->GetURL(
-                                    kWellKnownChangePasswordPath)))
-        .WillRepeatedly(Return(GURL()));
+    EXPECT_CALL(*url_service(),
+                FetchChangePasswordURL(
+                    test_server_->GetURL(kWellKnownChangePasswordPath), _));
     TestNavigationThrottleForLocalhost(/*expected_path=*/"/");
     ExpectUmaAndUkmMetric(WellKnownChangePasswordResult::kFallbackToOriginUrl);
   } else {
@@ -484,11 +485,11 @@ IN_PROC_BROWSER_TEST_P(WellKnownChangePasswordNavigationThrottleBrowserTest,
       net::HTTP_OK, {}, response_delays().not_exist_delay};
   path_response_map_["/change-password"] = {net::HTTP_OK, {}, 0};
 
-  EXPECT_CALL(
-      *url_service(),
-      GetChangePasswordURL(test_server_->GetURL(kWellKnownChangePasswordPath)))
-      .WillRepeatedly(
-          Return(test_server_->GetURL(kWellKnownChangePasswordPath)));
+  EXPECT_CALL(*url_service(),
+              FetchChangePasswordURL(
+                  test_server_->GetURL(kWellKnownChangePasswordPath), _))
+      .WillOnce(base::test::RunOnceCallback<1>(
+          test_server_->GetURL(kWellKnownChangePasswordPath)));
 
   GURL navigate_url = test_server_->GetURL(kWellKnownChangePasswordPath);
   GURL expected_url = test_server_->GetURL("/change-password");
@@ -511,7 +512,7 @@ class PrerenderingChangePasswordNavigationThrottleBrowserTest
             base::Unretained(this))) {}
 
   content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   void SetUp() override {
@@ -549,14 +550,23 @@ IN_PROC_BROWSER_TEST_P(PrerenderingChangePasswordNavigationThrottleBrowserTest,
 
   URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
       [&](URLLoaderInterceptor::RequestParams* params) {
-        // We should cancel the prerender in WillStartRequest so we should
-        // never receive this request.
-        EXPECT_NE(params->url_request.url, kWellKnownUrl);
+        // If prerender triggers prefetch ahead of prerender, the prefetch sends
+        // a request and the prerender is throttled.
+        //
+        // We only check request counts if prefetch ahead of prerender is not
+        // triggered.
+        if (!content::test::PrerenderTestHelper::
+                IsPrerender2FallbackPrefetchSpecRulesEnabled()) {
+          // We should cancel the prerender in WillStartRequest so we should
+          // never receive this request.
+          EXPECT_NE(params->url_request.url, kWellKnownUrl);
 
-        // If the non-existing-resource path is requested it means the throttle
-        // is running so fail the test.
-        EXPECT_NE(params->url_request.url.GetPath(),
-                  kWellKnownNotExistingResourcePath);
+          // If the non-existing-resource path is requested it means the
+          // throttle is running so fail the test.
+          EXPECT_NE(params->url_request.url.GetPath(),
+                    kWellKnownNotExistingResourcePath);
+        }
+
         std::string speculation_script = base::ReplaceStringPlaceholders(
             R"(
                 <script type="speculationrules">

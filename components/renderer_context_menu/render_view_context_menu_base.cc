@@ -20,11 +20,14 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/user_browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/buildflags.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "url/origin.h"
 
 using content::BrowserContext;
@@ -109,9 +112,11 @@ void RenderViewContextMenuBase::AddCustomItemsToMenu(
                 item->action),
             item->label);
         if (item->is_experimental_feature) {
-          menu_model->SetMinorIcon(
-              menu_model->GetItemCount() - 1,
-              ui::ImageModel::FromVectorIcon(vector_icons::kScienceIcon));
+          menu_model->SetMinorIcon(menu_model->GetItemCount() - 1,
+                                   ui::ImageModel::FromVectorIcon(
+                                       features::IsRoundedIconsEnabled()
+                                           ? vector_icons::kScienceIcon
+                                           : vector_icons::kScienceOldIcon));
         }
         if (!item->feature_name.empty()) {
           menu_model->SetIsNewFeatureAt(
@@ -136,9 +141,11 @@ void RenderViewContextMenuBase::AddCustomItemsToMenu(
                 item->action),
             item->label);
         if (item->is_experimental_feature) {
-          menu_model->SetMinorIcon(
-              menu_model->GetItemCount() - 1,
-              ui::ImageModel::FromVectorIcon(vector_icons::kScienceIcon));
+          menu_model->SetMinorIcon(menu_model->GetItemCount() - 1,
+                                   ui::ImageModel::FromVectorIcon(
+                                       features::IsRoundedIconsEnabled()
+                                           ? vector_icons::kScienceIcon
+                                           : vector_icons::kScienceOldIcon));
         }
         break;
       }
@@ -198,7 +205,7 @@ RenderViewContextMenuBase::RenderViewContextMenuBase(
     : params_(params),
       source_web_contents_(
           WebContents::FromRenderFrameHost(&render_frame_host)),
-      browser_context_(source_web_contents_->GetBrowserContext()),
+      browser_context_(content::GetUserBrowserContext(render_frame_host)),
       menu_model_(this),
       render_frame_id_(render_frame_host.GetRoutingID()),
       render_frame_token_(render_frame_host.GetFrameToken()),
@@ -464,8 +471,7 @@ void RenderViewContextMenuBase::MenuClosed(ui::SimpleMenuModel* source) {
     return;
 
   source_web_contents_->SetShowingContextMenu(false);
-  source_web_contents_->NotifyContextMenuClosed(params_.link_followed,
-                                                params_.impression);
+  source_web_contents_->NotifyContextMenuClosed(params_.link_followed);
   for (auto& observer : observers_) {
     observer.OnMenuClosed();
   }
@@ -477,30 +483,34 @@ RenderFrameHost* RenderViewContextMenuBase::GetRenderFrameHost() const {
 
 // Controller functions --------------------------------------------------------
 
-void RenderViewContextMenuBase::OpenURL(const GURL& url,
-                                        const GURL& referring_url,
-                                        const url::Origin& initiator,
-                                        WindowOpenDisposition disposition,
-                                        ui::PageTransition transition) {
-  OpenURLWithExtraHeaders(url, referring_url, initiator, disposition,
-                          transition, "" /* extra_headers */,
-                          true /* started_from_context_menu */);
+void RenderViewContextMenuBase::OpenURL(
+    const GURL& url,
+    const GURL& referring_url,
+    const url::Origin& initiator,
+    ui::mojom::WindowOpenDisposition disposition,
+    ui::PageTransition transition) {
+  OpenURLWithExtraHeaders(
+      url, referring_url, initiator, disposition, transition,
+      /*extra_headers=*/"", /*started_from_context_menu=*/true,
+      /*navigation_handle_callback=*/{});
 }
 
 void RenderViewContextMenuBase::OpenURLWithExtraHeaders(
     const GURL& url,
     const GURL& referring_url,
     const url::Origin& initiator,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     ui::PageTransition transition,
     const std::string& extra_headers,
-    bool started_from_context_menu) {
+    bool started_from_context_menu,
+    base::OnceCallback<void(content::NavigationHandle&)>
+        navigation_handle_callback) {
   content::OpenURLParams open_url_params = GetOpenURLParamsWithExtraHeaders(
       url, referring_url, initiator, disposition, transition, extra_headers,
       started_from_context_menu);
 
   source_web_contents_->OpenURL(open_url_params,
-                                /*navigation_handle_callback=*/{});
+                                std::move(navigation_handle_callback));
 }
 
 content::OpenURLParams
@@ -508,14 +518,14 @@ RenderViewContextMenuBase::GetOpenURLParamsWithExtraHeaders(
     const GURL& url,
     const GURL& referring_url,
     const url::Origin& initiator,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     ui::PageTransition transition,
     const std::string& extra_headers,
     bool started_from_context_menu) {
   // Do not send the referrer url to OTR windows. We still need the
   // |referring_url| to populate the |initiator_origin| below for browser UI.
   GURL referrer_url;
-  if (disposition != WindowOpenDisposition::OFF_THE_RECORD) {
+  if (disposition != ui::mojom::WindowOpenDisposition::kOffTheRecord) {
     referrer_url = referring_url.GetAsReferrer();
   }
 
@@ -523,12 +533,12 @@ RenderViewContextMenuBase::GetOpenURLParamsWithExtraHeaders(
       url, content::Referrer(referrer_url, params_.referrer_policy));
 
   if (params_.link_url == url &&
-      disposition != WindowOpenDisposition::OFF_THE_RECORD) {
+      disposition != ui::mojom::WindowOpenDisposition::kOffTheRecord) {
     params_.link_followed = url;
   }
 
-  OpenURLParams open_url_params(url, referrer, disposition, transition, false,
-                                started_from_context_menu);
+  OpenURLParams open_url_params = OpenURLParams::CreateBrowserInitiated(
+      url, disposition, transition, referrer, started_from_context_menu);
   if (!extra_headers.empty())
     open_url_params.extra_headers = extra_headers;
 
@@ -540,9 +550,6 @@ RenderViewContextMenuBase::GetOpenURLParamsWithExtraHeaders(
   open_url_params.initiator_origin = initiator;
 
   open_url_params.source_site_instance = site_instance_;
-
-  if (disposition != WindowOpenDisposition::OFF_THE_RECORD)
-    open_url_params.impression = params_.impression;
 
   return open_url_params;
 }

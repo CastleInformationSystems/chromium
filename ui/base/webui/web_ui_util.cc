@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "ui/base/webui/web_ui_util.h"
 
 #include <optional>
@@ -12,7 +11,9 @@
 
 #include "base/base64.h"
 #include "base/check.h"
+#include "base/i18n/language_tag.h"
 #include "base/i18n/rtl.h"
+#include "base/i18n/tag_converters.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/strings/escape.h"
@@ -21,9 +22,10 @@
 #include "build/build_config.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/template_expressions.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/font.h"
@@ -74,8 +76,9 @@ std::string GetPngDataUrl(base::span<const uint8_t> data) {
   return output;
 }
 
-WindowOpenDisposition GetDispositionFromClick(const base::ListValue& list,
-                                              size_t start_index) {
+ui::mojom::WindowOpenDisposition GetDispositionFromClick(
+    const base::ListValue& list,
+    size_t start_index) {
   double button = list[start_index].GetDouble();
   bool alt_key = list[start_index + 1].GetBool();
   bool ctrl_key = list[start_index + 2].GetBool();
@@ -188,8 +191,19 @@ void SetLoadTimeDataDefaults(const std::string& app_locale,
   localized_strings->Set("fontfamily", GetFontFamily());
   localized_strings->Set("fontfamilyMd", GetFontFamilyMd());
   localized_strings->Set("fontsize", GetFontSize());
-  localized_strings->Set("language", l10n_util::GetLanguage(app_locale));
+  localized_strings->Set(
+      "language", base::i18n::GetLanguageTagFromString(app_locale)
+                      .transform(&base::i18n::LanguageTag::language_subtag)
+                      .value_or(std::string_view()));
   localized_strings->Set("textdirection", GetTextDirection());
+  localized_strings->Set(
+      "roundedIconsAttribute",
+      features::IsRoundedIconsEnabled() ? "rounded-icons" : "");
+  localized_strings->Set("webuiRoundedIconsEnabled",
+                         features::IsWebUIRoundedIconsEnabled());
+  localized_strings->Set(
+      "webuiRoundedIconsAttribute",
+      features::IsWebUIRoundedIconsEnabled() ? "webui-rounded-icons" : "");
 }
 
 void SetLoadTimeDataDefaults(const std::string& app_locale,
@@ -197,8 +211,17 @@ void SetLoadTimeDataDefaults(const std::string& app_locale,
   (*replacements)["fontfamily"] = GetFontFamily();
   (*replacements)["fontfamilyMd"] = GetFontFamilyMd();
   (*replacements)["fontsize"] = GetFontSize();
-  (*replacements)["language"] = l10n_util::GetLanguage(app_locale);
+  (*replacements)["language"] =
+      base::i18n::GetLanguageTagFromString(app_locale)
+          .transform(&base::i18n::LanguageTag::language_subtag)
+          .value_or(std::string_view());
   (*replacements)["textdirection"] = GetTextDirection();
+  (*replacements)["roundedIconsAttribute"] =
+      features::IsRoundedIconsEnabled() ? "rounded-icons" : "";
+  (*replacements)["webuiRoundedIconsEnabled"] =
+      features::IsWebUIRoundedIconsEnabled() ? "true" : "false";
+  (*replacements)["webuiRoundedIconsAttribute"] =
+      features::IsWebUIRoundedIconsEnabled() ? "webui-rounded-icons" : "";
 }
 
 std::string GetWebUiCssTextDefaults() {

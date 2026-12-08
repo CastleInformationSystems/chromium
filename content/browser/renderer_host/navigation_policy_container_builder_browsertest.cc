@@ -17,8 +17,11 @@
 #include "content/public/test/mock_navigation_handle.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/shell/browser/shell.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
+#include "services/network/public/cpp/ip_address_space_overrides_test_utils.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/mojom/content_security_policy.mojom.h"
+#include "services/network/public/mojom/web_sandbox_flags.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/url_constants.h"
@@ -59,10 +62,10 @@ class NavigationPolicyContainerBuilderBrowserTest : public ContentBrowserTest {
  protected:
   void SetUpCommandLine(base::CommandLine* command_line) override {
     ContentBrowserTest::SetUpCommandLine(command_line);
-    // Clear default from InProcessBrowserTest as test expects 127.0.0.1 in
-    // the local address space
-    command_line->AppendSwitchASCII(network::switches::kIpAddressSpaceOverrides,
-                                    "");
+    public_test_server_.AddDefaultHandlers(GetTestDataFilePath());
+    ASSERT_TRUE(public_test_server_.Start());
+    network::AddPublicIpAddressSpaceOverrideToCommandLine(public_test_server_,
+                                                          *command_line);
   }
   explicit NavigationPolicyContainerBuilderBrowserTest() {
     CHECK(embedded_test_server()->Start());
@@ -84,8 +87,8 @@ class NavigationPolicyContainerBuilderBrowserTest : public ContentBrowserTest {
 
   // Returns the URL of a page in the public address space.
   GURL PublicUrl() const {
-    return embedded_test_server()->GetURL(
-        "/set-header?Content-Security-Policy: treat-as-public-address");
+    return public_test_server_.GetURL(
+        "/set-header?Content-Security-Policy: script-src 'self'");
   }
 
   // Returns the FrameNavigationEntry for the root node in the last committed
@@ -100,6 +103,11 @@ class NavigationPolicyContainerBuilderBrowserTest : public ContentBrowserTest {
 
     return entry->root_node()->frame_entry.get();
   }
+
+  net::EmbeddedTestServer& public_test_server() { return public_test_server_; }
+
+ private:
+  net::EmbeddedTestServer public_test_server_;
 };
 
 // Verifies that HistoryPolicies() returns nullptr in the absence of a history
@@ -110,9 +118,7 @@ class NavigationPolicyContainerBuilderBrowserTest : public ContentBrowserTest {
 IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
                        HistoryPoliciesWithoutEntry) {
   EXPECT_THAT(
-      NavigationPolicyContainerBuilder(
-          nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr, nullptr)
-          .HistoryPolicies(),
+      NavigationPolicyContainerBuilder(nullptr, nullptr).HistoryPolicies(),
       IsNull());
 }
 
@@ -128,8 +134,7 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
             network::mojom::IPAddressSpace::kLoopback);
 
   NavigationPolicyContainerBuilder builder(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr,
-      GetLastCommittedFrameNavigationEntry());
+      nullptr, GetLastCommittedFrameNavigationEntry());
 
   EXPECT_THAT(builder.HistoryPolicies(), Pointee(Eq(ByRef(root_policies))));
 }
@@ -154,8 +159,7 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   // Now that we have set up a navigation entry with non-default policies, we
   // can run the test itself.
   NavigationPolicyContainerBuilder builder(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr,
-      GetLastCommittedFrameNavigationEntry());
+      nullptr, GetLastCommittedFrameNavigationEntry());
 
   EXPECT_THAT(builder.HistoryPolicies(), Pointee(Eq(ByRef(root_policies))));
 }
@@ -173,8 +177,7 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
             network::mojom::IPAddressSpace::kLoopback);
 
   FrameNavigationEntry* entry = GetLastCommittedFrameNavigationEntry();
-  NavigationPolicyContainerBuilder builder(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr, entry);
+  NavigationPolicyContainerBuilder builder(nullptr, entry);
 
   // Verify the state is correct before navigating away.
   EXPECT_THAT(builder.HistoryPolicies(), Pointee(Eq(ByRef(root_policies))));
@@ -184,8 +187,7 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   // Now that the FrameNavigationEntry is non-current, verify that it still has
   // the builder.
   EXPECT_NE(entry, GetLastCommittedFrameNavigationEntry());
-  NavigationPolicyContainerBuilder builder2(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr, entry);
+  NavigationPolicyContainerBuilder builder2(nullptr, entry);
   EXPECT_THAT(builder2.HistoryPolicies(), Pointee(Eq(ByRef(root_policies))));
 }
 
@@ -193,14 +195,14 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
 // containing a copy of the builder's final policies.
 IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
                        CreatePolicyContainerForBlink) {
-  NavigationPolicyContainerBuilder builder(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr, nullptr);
+  NavigationPolicyContainerBuilder builder(nullptr, nullptr);
   builder.SetIPAddressSpace(network::mojom::IPAddressSpace::kPublic);
 
   MockNavigationHandle navigation_handle(GURL(), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+  builder.ComputePolicies(&navigation_handle, /*initiator_policies=*/nullptr,
+                          false, network::mojom::WebSandboxFlags::kNone,
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
   // This must be called on a task runner, hence the need for this test to be
   // a browser test and not a simple unit test.
@@ -226,27 +228,13 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   // navigation entry for restoring later.
   EXPECT_TRUE(NavigateToURL(shell()->web_contents(), PublicUrl()));
   EXPECT_TRUE(NavigateToURLFromRenderer(root_frame_host(), AboutBlankUrl()));
-  RenderFrameHostImpl* root = root_frame_host();
 
   PolicyContainerPolicies initiator_policies;
   initiator_policies.ip_address_space =
       network::mojom::IPAddressSpace::kLoopback;
 
-  // Force implicit conversion from LocalFrameToken to UnguessableToken.
-  blink::LocalFrameToken token = root->GetFrameToken();
-  auto initiator_host =
-      base::MakeRefCounted<PolicyContainerHost>(std::move(initiator_policies));
-  root->SetPolicyContainerHost(initiator_host);
-  mojo::PendingRemote<blink::mojom::NavigationStateKeepAliveHandle>
-      keep_alive_receiver;
-  root->IssueKeepAliveHandle(
-      keep_alive_receiver.InitWithNewPipeAndPassReceiver());
-
   NavigationPolicyContainerBuilder builder(
-      nullptr, &token, kInvalidChildProcessUniqueId,
-      root->GetStoragePartition(), GetLastCommittedFrameNavigationEntry());
-
-  EXPECT_NE(*builder.HistoryPolicies(), *builder.InitiatorPolicies());
+      nullptr, GetLastCommittedFrameNavigationEntry());
 
   PolicyContainerPolicies history_policies = builder.HistoryPolicies()->Clone();
 
@@ -256,16 +244,21 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   builder.AddContentSecurityPolicy(MakeTestCSP());
 
   MockNavigationHandle navigation_handle(AboutBlankUrl(), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
+  builder.ComputePolicies(&navigation_handle, &initiator_policies, false,
                           network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
   EXPECT_EQ(builder.FinalPolicies(), history_policies);
 }
 
 // Verifies that when the URL of the document to commit is `about:srcdoc`, and
-// when a navigation entry with policies is given, then the parent's policies
-// are ignored in favor of the policies from the entry.
+// when a navigation entry with policies is given, then the entry's policies
+// are ignored in favor of the parent's policies with delivered policies merged
+// in. The document body for `about:srcdoc` is loaded from the iframe element's
+// current `srcdoc` attribute rather than restored from history, so the
+// policies must reflect the current state of the parent and the iframe's `csp`
+// attribute rather than the historical state.
 IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
                        FinalPoliciesAboutSrcDocWithParentAndHistory) {
   // First navigate to a local scheme with non-default policies. To do that, we
@@ -290,24 +283,26 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
 
   RenderFrameHostImpl* parent = root->child_at(0)->current_frame_host();
   NavigationPolicyContainerBuilder builder(
-      parent, nullptr, kInvalidChildProcessUniqueId, nullptr,
-      GetLastCommittedFrameNavigationEntry());
+      parent, GetLastCommittedFrameNavigationEntry());
 
   EXPECT_NE(*builder.HistoryPolicies(), *builder.ParentPolicies());
 
-  PolicyContainerPolicies history_policies = builder.HistoryPolicies()->Clone();
+  PolicyContainerPolicies expected_policies = builder.ParentPolicies()->Clone();
 
   // Deliver a Content Security Policy via `AddContentSecurityPolicy`. This
-  // policy should not be incorporated in the final policies, since the builder
-  // is using the history policies.
-  builder.AddContentSecurityPolicy(MakeTestCSP());
+  // policy should be incorporated in the final policies together with the
+  // parent's policies, ignoring the history policies.
+  network::mojom::ContentSecurityPolicyPtr test_csp = MakeTestCSP();
+  builder.AddContentSecurityPolicy(test_csp.Clone());
 
   MockNavigationHandle navigation_handle(AboutSrcdocUrl(), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+  builder.ComputePolicies(&navigation_handle, /*initiator_policies=*/nullptr,
+                          false, network::mojom::WebSandboxFlags::kNone,
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
-  EXPECT_EQ(builder.FinalPolicies(), history_policies);
+  expected_policies.content_security_policies.push_back(std::move(test_csp));
+  EXPECT_EQ(builder.FinalPolicies(), expected_policies);
 }
 
 // Verifies that history policies are ignored in the case of error pages.
@@ -322,8 +317,7 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   EXPECT_TRUE(NavigateToURLFromRenderer(root_frame_host(), AboutBlankUrl()));
 
   NavigationPolicyContainerBuilder builder(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr,
-      GetLastCommittedFrameNavigationEntry());
+      nullptr, GetLastCommittedFrameNavigationEntry());
 
   builder.ComputePoliciesForError();
 
@@ -344,15 +338,15 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   EXPECT_TRUE(NavigateToURLFromRenderer(root_frame_host(), AboutBlankUrl()));
 
   NavigationPolicyContainerBuilder builder(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr,
-      GetLastCommittedFrameNavigationEntry());
+      nullptr, GetLastCommittedFrameNavigationEntry());
 
   PolicyContainerPolicies history_policies = builder.HistoryPolicies()->Clone();
 
   MockNavigationHandle navigation_handle(AboutBlankUrl(), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+  builder.ComputePolicies(&navigation_handle, /*initiator_policies=*/nullptr,
+                          false, network::mojom::WebSandboxFlags::kNone,
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
   EXPECT_THAT(builder.HistoryPolicies(), Pointee(Eq(ByRef(history_policies))));
 
   builder.ComputePoliciesForError();
@@ -397,30 +391,33 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   EXPECT_EQ(PublicUrl(), tab->GetLastCommittedURL());
 
   // Use replaceState() to change to a same-origin URL with a different policy
-  // (which happens to be no policy for LoopbackUrl()).
+  // (which happens to be no policy for /echo).
+  GURL public_url_without_policies = public_test_server().GetURL("/echo");
   TestNavigationObserver navigation_observer(shell()->web_contents());
   EXPECT_TRUE(
       ExecJs(root_frame_host(),
              base::StringPrintf("window.history.replaceState('', null, '%s');",
-                                LoopbackUrl().spec().data())));
+                                public_url_without_policies.spec().data())));
   navigation_observer.WaitForNavigationFinished();
-  EXPECT_EQ(LoopbackUrl(), tab->GetLastCommittedURL());
+  EXPECT_EQ(public_url_without_policies, tab->GetLastCommittedURL());
 
   // Because we changed the url via replaceState rather than actually
-  // navigating to LoopbackUrl(), it shouldn't have modified any policies.
+  // navigating to public_url_without_policies, it shouldn't have modified any
+  // policies.
   EXPECT_FALSE(
       GetPolicies(root_frame_host()).content_security_policies.empty());
   FrameNavigationEntry* entry = GetLastCommittedFrameNavigationEntry();
   EXPECT_FALSE(
       entry->policy_container_policies()->content_security_policies.empty());
 
-  // Navigate away, then back to LoopbackUrl().
+  // Navigate away, then back to public_url_without_policies.
   EXPECT_TRUE(NavigateToURL(shell()->web_contents(), AboutBlankUrl()));
   EXPECT_TRUE(HistoryGoBack(shell()->web_contents()));
 
-  // This time we actually loaded LoopbackUrl(). We should use its
-  // (non-existent) content security policies and updated the policies on the
-  // FrameNavigationEntry, rather than restoring the previous set from the FNE.
+  // This time we actually loaded public_url_without_policies. We should use
+  // its (non-existent) content security policies and updated the policies on
+  // the FrameNavigationEntry, rather than restoring the previous set from the
+  // FNE.
   EXPECT_EQ(entry, GetLastCommittedFrameNavigationEntry());
   EXPECT_TRUE(
       entry->policy_container_policies()->content_security_policies.empty());
@@ -442,15 +439,15 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   EXPECT_TRUE(NavigateToURLFromRenderer(root, AboutBlankUrl()));
 
   NavigationPolicyContainerBuilder builder(
-      nullptr, nullptr, kInvalidChildProcessUniqueId, nullptr,
-      GetLastCommittedFrameNavigationEntry());
+      nullptr, GetLastCommittedFrameNavigationEntry());
 
   PolicyContainerPolicies history_policies = builder.HistoryPolicies()->Clone();
 
   MockNavigationHandle navigation_handle(GURL("http://foo.test"), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+  builder.ComputePolicies(&navigation_handle, /*initiator_policies=*/nullptr,
+                          false, network::mojom::WebSandboxFlags::kNone,
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
   EXPECT_EQ(builder.FinalPolicies(), PolicyContainerPolicies());
 
@@ -458,34 +455,12 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   EXPECT_THAT(builder.HistoryPolicies(), Pointee(Eq(ByRef(history_policies))));
 
   navigation_handle.set_url(AboutBlankUrl());
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+  builder.ComputePolicies(&navigation_handle, /*initiator_policies=*/nullptr,
+                          false, network::mojom::WebSandboxFlags::kNone,
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
   EXPECT_EQ(builder.FinalPolicies(), history_policies);
-}
-
-// It would be nice to verify that when given a wrong token, the builder just
-// ignores it and InitiatorPolicies() returns nullptr. However that path is
-// guarded by a DCHECK() so we cannot test it.
-
-// Verifies that SetInitiator() copies the policies of the policy container host
-// associated to the given frame token, or resets those policies when given
-// nullptr.
-IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
-                       InitiatorPoliciesWithInitiator) {
-  RenderFrameHostImpl* initiator = root_frame_host();
-  PolicyContainerPolicies initiator_policies =
-      initiator->policy_container_host()->policies().Clone();
-
-  // Force implicit conversion from LocalFrameToken to UnguessableToken.
-  const blink::LocalFrameToken& token = initiator->GetFrameToken();
-  NavigationPolicyContainerBuilder builder(
-      nullptr, &token, initiator->GetProcess()->GetDeprecatedID(),
-      root_storage_partition(), nullptr);
-
-  EXPECT_THAT(builder.InitiatorPolicies(),
-              Pointee(Eq(ByRef(initiator_policies))));
 }
 
 // Verifies that when the URL of the document to commit is `about:blank`, the
@@ -493,20 +468,17 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
 IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
                        FinalPoliciesAboutBlankWithInitiator) {
   RenderFrameHostImpl* initiator = root_frame_host();
-  const PolicyContainerPolicies& initiator_policies =
-      initiator->policy_container_host()->policies();
+  const PolicyContainerPolicies* initiator_policies =
+      initiator->policy_container_host()->policies_ptr();
 
-  // Force implicit conversion from LocalFrameToken to UnguessableToken.
-  const blink::LocalFrameToken& token = initiator->GetFrameToken();
-  NavigationPolicyContainerBuilder builder(
-      nullptr, &token, initiator->GetProcess()->GetDeprecatedID(),
-      root_storage_partition(), nullptr);
+  NavigationPolicyContainerBuilder builder(nullptr, nullptr);
   MockNavigationHandle navigation_handle(AboutBlankUrl(), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
+  builder.ComputePolicies(&navigation_handle, initiator_policies, false,
                           network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
-  EXPECT_EQ(builder.FinalPolicies(), initiator_policies);
+  EXPECT_EQ(builder.FinalPolicies(), *initiator_policies);
 }
 
 // Verifies that when the URL of the document to commit is `blob:.*`, the
@@ -514,23 +486,20 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
 IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
                        FinalPoliciesBlobWithInitiator) {
   RenderFrameHostImpl* initiator = root_frame_host();
-  PolicyContainerPolicies initiator_policies =
-      initiator->policy_container_host()->policies().Clone();
+  const PolicyContainerPolicies* initiator_policies =
+      initiator->policy_container_host()->policies_ptr();
 
-  // Force implicit conversion from LocalFrameToken to UnguessableToken.
-  const blink::LocalFrameToken& token = initiator->GetFrameToken();
-  NavigationPolicyContainerBuilder builder(
-      nullptr, &token, initiator->GetProcess()->GetDeprecatedID(),
-      root_storage_partition(), nullptr);
+  NavigationPolicyContainerBuilder builder(nullptr, nullptr);
 
   MockNavigationHandle navigation_handle(
       GURL("blob:https://example.com/016ece86-b7f9-4b07-88c2-a0e36b7f1dd6"),
       nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
+  builder.ComputePolicies(&navigation_handle, initiator_policies, false,
                           network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
-  EXPECT_EQ(builder.FinalPolicies(), initiator_policies);
+  EXPECT_EQ(builder.FinalPolicies(), *initiator_policies);
 }
 
 // Verifies that when the URL of the document to commit is `about:blank`, the
@@ -542,82 +511,193 @@ IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
   PolicyContainerPolicies initiator_policies =
       initiator->policy_container_host()->policies().Clone();
 
-  // Force implicit conversion from LocalFrameToken to UnguessableToken.
-  const blink::LocalFrameToken& token = initiator->GetFrameToken();
-  NavigationPolicyContainerBuilder builder(
-      nullptr, &token, initiator->GetProcess()->GetDeprecatedID(),
-      root_storage_partition(), nullptr);
+  NavigationPolicyContainerBuilder builder(nullptr, nullptr);
 
   // Add some CSP.
   network::mojom::ContentSecurityPolicyPtr test_csp = MakeTestCSP();
   builder.AddContentSecurityPolicy(test_csp.Clone());
   MockNavigationHandle navigation_handle(AboutBlankUrl(), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
+  builder.ComputePolicies(&navigation_handle, &initiator_policies, false,
                           network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+                          /*is_credentialless=*/false,
+                          /*is_secure_context_root=*/false);
 
   initiator_policies.content_security_policies.push_back(std::move(test_csp));
   EXPECT_EQ(builder.FinalPolicies(), initiator_policies);
 }
 
-// After ComputePolicies() or ComputePoliciesForError(), the initiator policies
-// are still accessible.
+// Verifies that when a subframe is navigated back to an `about:srcdoc` history
+// entry, the policies applied to the resulting document reflect the current
+// `csp` attribute of the iframe element. The document body loaded on such a
+// navigation is taken from the current `srcdoc` attribute rather than restored
+// from history, so the policies must correspond to the current attributes as
+// well.
 IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
-                       AccessInitiatorAfterComputingPolicies) {
-  RenderFrameHostImpl* initiator = root_frame_host();
-  const PolicyContainerPolicies& initiator_policies =
-      initiator->policy_container_host()->policies();
+                       SrcdocHistoryNavigationAppliesCurrentCspAttribute) {
+  EXPECT_TRUE(NavigateToURL(shell()->web_contents(), LoopbackUrl()));
+  NavigationController& controller = shell()->web_contents()->GetController();
 
-  // Force implicit conversion from LocalFrameToken to UnguessableToken.
-  const blink::LocalFrameToken& token = initiator->GetFrameToken();
-  NavigationPolicyContainerBuilder builder(
-      nullptr, &token, initiator->GetProcess()->GetDeprecatedID(),
-      root_storage_partition(), nullptr);
+  // Create a srcdoc iframe with no `csp` attribute.
+  {
+    TestNavigationObserver observer(shell()->web_contents());
+    EXPECT_TRUE(ExecJs(root_frame_host(), R"(
+      const iframe = document.createElement('iframe');
+      iframe.id = 'child';
+      iframe.srcdoc = '<p>initial</p>';
+      document.body.appendChild(iframe);
+    )"));
+    observer.Wait();
+  }
 
-  EXPECT_THAT(builder.InitiatorPolicies(),
-              Pointee(Eq(ByRef(initiator_policies))));
+  ASSERT_EQ(1u, root_frame_host()->child_count());
+  FrameTreeNode* child = root_frame_host()->child_at(0);
+  EXPECT_TRUE(child->current_url().IsAboutSrcdoc());
+  EXPECT_FALSE(child->current_frame_host()->GetLastCommittedOrigin().opaque());
+  EXPECT_EQ(network::mojom::WebSandboxFlags::kNone,
+            GetPolicies(child->current_frame_host()).sandbox_flags);
+  ASSERT_EQ(1, controller.GetEntryCount());
 
-  MockNavigationHandle navigation_handle(GURL("https://foo.test"), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
-  EXPECT_THAT(builder.InitiatorPolicies(),
-              Pointee(Eq(ByRef(initiator_policies))));
+  // Navigate the child away so that a distinct `about:srcdoc` history entry
+  // remains in session history for it to return to later.
+  {
+    TestNavigationObserver observer(shell()->web_contents());
+    EXPECT_TRUE(ExecJs(child->current_frame_host(),
+                       JsReplace("location.href = $1;", LoopbackUrl())));
+    observer.Wait();
+  }
+  ASSERT_EQ(2, controller.GetEntryCount());
 
-  builder.ComputePoliciesForError();
-  EXPECT_THAT(builder.InitiatorPolicies(),
-              Pointee(Eq(ByRef(initiator_policies))));
+  // Add a `csp` attribute containing a `sandbox` directive to the iframe
+  // element and update its `srcdoc`. The resulting navigation applies the
+  // required CSP and commits with an opaque origin.
+  {
+    TestNavigationObserver observer(shell()->web_contents());
+    EXPECT_TRUE(ExecJs(root_frame_host(), R"(
+      const iframe = document.getElementById('child');
+      iframe.setAttribute('csp', 'sandbox allow-scripts');
+      iframe.srcdoc = '<p>updated</p>';
+    )"));
+    observer.Wait();
+  }
+
+  ASSERT_TRUE(child->csp_attribute());
+  EXPECT_TRUE(child->current_url().IsAboutSrcdoc());
+  EXPECT_TRUE(child->current_frame_host()->GetLastCommittedOrigin().opaque());
+  EXPECT_NE(network::mojom::WebSandboxFlags::kNone,
+            GetPolicies(child->current_frame_host()).sandbox_flags &
+                network::mojom::WebSandboxFlags::kOrigin);
+  ASSERT_EQ(3, controller.GetEntryCount());
+
+  // Navigate the child back to its earlier `about:srcdoc` history entry.
+  ASSERT_TRUE(HistoryGoToIndex(shell()->web_contents(), 0));
+
+  // The child loads the current `srcdoc` value, not the value that was set
+  // when the target history entry was originally committed.
+  child = root_frame_host()->child_at(0);
+  EXPECT_TRUE(child->current_url().IsAboutSrcdoc());
+  EXPECT_EQ("updated",
+            EvalJs(child->current_frame_host(), "document.body.textContent"));
+
+  // The child must therefore commit with the required CSP taken from the
+  // current `csp` attribute, resulting in an opaque origin.
+  EXPECT_TRUE(child->current_frame_host()->GetLastCommittedOrigin().opaque());
+  EXPECT_NE(network::mojom::WebSandboxFlags::kNone,
+            GetPolicies(child->current_frame_host()).sandbox_flags &
+                network::mojom::WebSandboxFlags::kOrigin);
 }
 
-// Verifies that the initiator policies are preserved on
-// ResetForCrossDocumentRestart.
-IN_PROC_BROWSER_TEST_F(NavigationPolicyContainerBuilderBrowserTest,
-                       ResetForCrossDocumentRestartInitiatorPolicies) {
-  RenderFrameHostImpl* initiator = root_frame_host();
+// Verifies that when a cross-document history navigation to `about:srcdoc` is
+// deferred (e.g., while the main frame handles a same-document `navigate`
+// event) and the parent updates `sandbox` and `srcdoc` during the deferral, the
+// deferred navigation commits the `srcdoc` value that was snapshotted alongside
+// its `FramePolicy` when the `NavigationRequest` was created, rather than
+// pairing the updated `srcdoc` value with the earlier unsandboxed policy.
+IN_PROC_BROWSER_TEST_F(
+    NavigationPolicyContainerBuilderBrowserTest,
+    SrcdocDeferredHistoryNavigationUsesSnapshottedSrcdocValue) {
+  EXPECT_TRUE(NavigateToURL(shell()->web_contents(), LoopbackUrl()));
+  NavigationController& controller = shell()->web_contents()->GetController();
 
-  // Force implicit conversion from LocalFrameToken to UnguessableToken.
-  const blink::LocalFrameToken& token = initiator->GetFrameToken();
-  NavigationPolicyContainerBuilder builder(
-      nullptr, &token, initiator->GetProcess()->GetDeprecatedID(),
-      root_storage_partition(), nullptr);
+  // Create an initially unsandboxed `srcdoc` iframe.
+  {
+    TestNavigationObserver observer(shell()->web_contents());
+    EXPECT_TRUE(ExecJs(root_frame_host(), R"(
+      const iframe = document.createElement('iframe');
+      iframe.id = 'child';
+      iframe.srcdoc = '<p>initial</p>';
+      document.body.appendChild(iframe);
+    )",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+    observer.Wait();
+  }
 
-  MockNavigationHandle navigation_handle(GURL("https://foo.test"), nullptr);
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
-  EXPECT_EQ(builder.FinalPolicies(), PolicyContainerPolicies());
+  ASSERT_EQ(1u, root_frame_host()->child_count());
+  FrameTreeNode* child = root_frame_host()->child_at(0);
+  ASSERT_TRUE(child->current_url().IsAboutSrcdoc());
+  EXPECT_FALSE(child->current_frame_host()->GetLastCommittedOrigin().opaque());
+  EXPECT_EQ(network::mojom::WebSandboxFlags::kNone,
+            GetPolicies(child->current_frame_host()).sandbox_flags);
+  ASSERT_EQ(1, controller.GetEntryCount());
 
-  builder.ResetForCrossDocumentRestart();
-  EXPECT_THAT(
-      builder.InitiatorPolicies(),
-      Pointee(Eq(ByRef(initiator->policy_container_host()->policies()))));
-  navigation_handle.set_url(AboutBlankUrl());
-  builder.ComputePolicies(&navigation_handle, false,
-                          network::mojom::WebSandboxFlags::kNone,
-                          /*is_credentialless=*/false);
+  // Push a same-document history entry in the main frame and navigate the
+  // child away so that `history.go(-2)` will trigger both a main-frame
+  // same-document history navigation and a deferred subframe cross-document
+  // history navigation back to `about:srcdoc`.
+  EXPECT_TRUE(ExecJs(root_frame_host(), "history.pushState({}, '', '#step1');",
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  ASSERT_EQ(2, controller.GetEntryCount());
 
-  EXPECT_EQ(builder.FinalPolicies(),
-            initiator->policy_container_host()->policies());
+  {
+    TestNavigationObserver observer(shell()->web_contents());
+    EXPECT_TRUE(ExecJs(child->current_frame_host(),
+                       JsReplace("location.href = $1;", PublicUrl()),
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+    observer.Wait();
+  }
+  ASSERT_EQ(3, controller.GetEntryCount());
+
+  // While the main-frame `navigate` event defers the subframe's history
+  // navigation to `about:srcdoc`, add `sandbox="allow-scripts"` and update
+  // `srcdoc` on the iframe element without a user gesture.
+  {
+    TestNavigationObserver observer(shell()->web_contents());
+    EXPECT_TRUE(ExecJs(root_frame_host(), R"(
+      navigation.addEventListener('navigate', () => {
+        const iframe = document.getElementById('child');
+        iframe.setAttribute('sandbox', 'allow-scripts');
+        iframe.srcdoc = '<p>updated</p>';
+      }, {once: true});
+      history.go(-2);
+    )",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+    observer.Wait();
+  }
+
+  // The deferred history navigation must commit the `srcdoc` content that was
+  // snapshotted when the request and its unsandboxed `FramePolicy` were
+  // created, rather than loading `<p>updated</p>` without sandbox restrictions.
+  child = root_frame_host()->child_at(0);
+  EXPECT_TRUE(child->current_url().IsAboutSrcdoc());
+  EXPECT_EQ("initial",
+            EvalJs(child->current_frame_host(), "document.body.textContent"));
+  EXPECT_FALSE(child->current_frame_host()->GetLastCommittedOrigin().opaque());
+  EXPECT_EQ(network::mojom::WebSandboxFlags::kNone,
+            GetPolicies(child->current_frame_host()).sandbox_flags);
+
+  // Subsequent history navigations to `about:srcdoc` started after the
+  // attribute updates must apply both the updated `sandbox` policy and the
+  // updated `srcdoc` content.
+  ASSERT_TRUE(HistoryGoToIndex(shell()->web_contents(), 2));
+  ASSERT_TRUE(HistoryGoToIndex(shell()->web_contents(), 0));
+
+  child = root_frame_host()->child_at(0);
+  EXPECT_TRUE(child->current_url().IsAboutSrcdoc());
+  EXPECT_EQ("updated",
+            EvalJs(child->current_frame_host(), "document.body.textContent"));
+  EXPECT_TRUE(child->current_frame_host()->GetLastCommittedOrigin().opaque());
+  EXPECT_NE(network::mojom::WebSandboxFlags::kNone,
+            GetPolicies(child->current_frame_host()).sandbox_flags &
+                network::mojom::WebSandboxFlags::kOrigin);
 }
 
 }  // namespace content

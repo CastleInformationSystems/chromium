@@ -33,8 +33,9 @@ ChromeWebAuthnCredentialsDelegateFactory::GetFactory(
 ChromeWebAuthnCredentialsDelegate*
 ChromeWebAuthnCredentialsDelegateFactory::GetDelegateForFrame(
     content::RenderFrameHost* frame_host) {
-  DCHECK_EQ(web_contents(),
-            content::WebContents::FromRenderFrameHost(frame_host));
+  CHECK_EQ(web_contents(),
+           content::WebContents::FromRenderFrameHost(frame_host),
+           base::NotFatalUntil::M163);
 
   // A RenderFrameHost without a live RenderFrame will never call
   // RenderFrameDeleted(), which would leave the new delegate in the map for
@@ -47,7 +48,7 @@ ChromeWebAuthnCredentialsDelegateFactory::GetDelegateForFrame(
   if (it == delegate_map_.end()) {
     auto [new_it, inserted] = delegate_map_.try_emplace(
         frame_host,
-        std::make_unique<ChromeWebAuthnCredentialsDelegate>(web_contents()));
+        std::make_unique<ChromeWebAuthnCredentialsDelegate>(frame_host));
     it = new_it;
   }
   return it->second.get();

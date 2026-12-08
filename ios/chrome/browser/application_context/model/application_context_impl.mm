@@ -8,6 +8,7 @@
 #import <vector>
 
 #import "base/base_paths.h"
+#import "base/check_deref.h"
 #import "base/check_op.h"
 #import "base/command_line.h"
 #import "base/feature_list.h"
@@ -23,6 +24,7 @@
 #import "base/task/thread_pool.h"
 #import "base/time/default_clock.h"
 #import "base/time/default_tick_clock.h"
+#import "build/blink_buildflags.h"
 #import "components/activity_reporter/activity_reporter.h"
 #import "components/application_locale_storage/application_locale_storage.h"
 #import "components/breadcrumbs/core/breadcrumbs_status.h"
@@ -33,7 +35,7 @@
 #import "components/gcm_driver/gcm_desktop_utils.h"
 #import "components/gcm_driver/gcm_driver.h"
 #import "components/history/core/browser/history_service.h"
-#import "components/keyed_service/core/service_access_type.h"
+#import "components/metrics/metrics_features.h"
 #import "components/metrics/metrics_service.h"
 #import "components/metrics_services_manager/metrics_services_manager.h"
 #import "components/net_log/net_export_file_writer.h"
@@ -62,6 +64,7 @@
 #import "ios/chrome/browser/gcm/model/ios_chrome_gcm_profile_service_factory.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
 #import "ios/chrome/browser/metrics/model/ios_chrome_metrics_services_manager_client.h"
+#import "ios/chrome/browser/omaha/model/omaha_service.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_global_state.h"
 #import "ios/chrome/browser/policy/model/browser_policy_connector_ios.h"
 #import "ios/chrome/browser/policy/model/configuration_policy_handler_list_factory.h"
@@ -83,6 +86,8 @@
 #import "ios/public/provider/chrome/browser/additional_features/additional_features_api.h"
 #import "ios/public/provider/chrome/browser/additional_features/additional_features_controller.h"
 #import "ios/public/provider/chrome/browser/app_distribution/app_distribution_api.h"
+#import "ios/public/provider/chrome/browser/device_attestation/device_attestation_api.h"
+#import "ios/public/provider/chrome/browser/device_attestation/device_integrity_service.h"
 #import "ios/public/provider/chrome/browser/push_notification/push_notification_api.h"
 #import "ios/public/provider/chrome/browser/signin/signin_identity_api.h"
 #import "ios/public/provider/chrome/browser/signin/signin_sso_api.h"
@@ -91,7 +96,6 @@
 #import "mojo/public/cpp/bindings/pending_receiver.h"
 #import "net/log/net_log.h"
 #import "net/log/net_log_capture_mode.h"
-#import "net/socket/client_socket_pool_manager.h"
 #import "net/url_request/url_request_context_getter.h"
 #import "services/metrics/public/cpp/ukm_recorder.h"
 #import "services/network/network_change_manager.h"
@@ -99,13 +103,25 @@
 #import "services/network/public/mojom/network_service.mojom.h"
 #import "ui/base/resource/resource_bundle.h"
 
+#if !BUILDFLAG(USE_BLINK)
+#import "base/memory/memory_pressure_listener_registry.h"
+#import "base/memory_coordinator/memory_pressure_source.h"
+#endif
+
 ApplicationContextImpl::ApplicationContextImpl(
     base::SequencedTaskRunner* local_state_task_runner,
     const base::CommandLine& command_line,
     const std::string& locale,
     const std::string& country)
     : application_locale_storage_(std::make_unique<ApplicationLocaleStorage>()),
-      local_state_task_runner_(local_state_task_runner) {
+      local_state_task_runner_(local_state_task_runner)
+#if !BUILDFLAG(USE_BLINK)
+      ,
+      memory_pressure_source_(std::make_unique<base::MemoryPressureSource>()),
+      memory_pressure_listener_registry_(
+          std::make_unique<base::MemoryPressureListenerRegistry>())
+#endif
+{
   DCHECK(!GetApplicationContext());
   SetApplicationContext(this);
 
@@ -131,7 +147,7 @@ void ApplicationContextImpl::PreCreateThreads() {
 }
 
 void ApplicationContextImpl::PostCreateThreads() {
-  // Delegate all encryption calls to OSCrypt.
+  // Initialize OSCryptAsync with a KeychainKeyProvider.
   auto key_provider = std::make_unique<os_crypt_async::KeychainKeyProvider>();
   std::vector<std::pair<size_t, std::unique_ptr<os_crypt_async::KeyProvider>>>
       key_providers;
@@ -206,6 +222,7 @@ void ApplicationContextImpl::StartTearDown() {
   CHECK_EQ(profile_manager_->GetLoadedProfiles().size(), 0u);
 
   account_profile_mapper_.reset();
+  push_notification_service_.reset();
   profile_manager_.reset();
 
   // The policy providers managed by `browser_policy_connector_` need to shut
@@ -454,7 +471,9 @@ ApplicationContextImpl::GetActivityReporter() {
             GetSharedURLLoaderFactory(),
             // Never send cookies for activity reports.
             base::BindRepeating([](const GURL& url) { return false; })),
-        base::BindRepeating(&GetChannel), base::DoNothing(), true);
+        base::BindRepeating(&::GetChannel),
+        base::BindRepeating(&ios::provider::GetBrandCode), base::DoNothing(),
+        true);
   }
   return activity_reporter_.get();
 }
@@ -608,6 +627,14 @@ ApplicationContextImpl::GetAdditionalFeaturesController() {
   return additional_features_controller_.get();
 }
 
+DeviceIntegrityService* ApplicationContextImpl::GetDeviceIntegrityService() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!device_integrity_service_) {
+    device_integrity_service_ = ios::provider::CreateDeviceIntegrityService();
+  }
+  return device_integrity_service_.get();
+}
+
 auto_deletion::AutoDeletionService*
 ApplicationContextImpl::GetAutoDeletionService() {
   if (!auto_deletion_service_) {
@@ -626,11 +653,21 @@ ApplicationContextImpl::GetDeviceParentalControls() {
   return *device_parental_controls_;
 }
 
+OmahaService& ApplicationContextImpl::GetOmahaService() {
+  if (!omaha_service_) {
+    omaha_service_ = std::make_unique<OmahaService>(
+        CHECK_DEREF(GetLocalState()), GetApplicationLocaleStorage()->GetTag());
+  }
+  return *omaha_service_;
+}
+
 optimization_guide::OptimizationGuideGlobalState*
 ApplicationContextImpl::GetOptimizationGuideGlobalState() {
   if (!optimization_guide_global_state_) {
     optimization_guide_global_state_ =
-        std::make_unique<optimization_guide::OptimizationGuideGlobalState>();
+        std::make_unique<optimization_guide::OptimizationGuideGlobalState>(
+            GetLocalState(), GetProfileManager(), GetApplicationLocaleStorage(),
+            GetSharedURLLoaderFactory());
   }
   return optimization_guide_global_state_.get();
 }
@@ -648,13 +685,15 @@ void ApplicationContextImpl::OnAppEnterState(AppState app_state) {
   if (metrics_services_manager_) {
     if (metrics::MetricsService* metrics_service =
             metrics_services_manager_->GetMetricsService()) {
+      bool enable_background_metrics_work = base::FeatureList::IsEnabled(
+          metrics::features::kIOSBackgroundMetrics);
       switch (app_state) {
         case AppState::kForeground:
           metrics_service->OnAppEnterForeground();
           break;
 
         case AppState::kBackgroundFromActive:
-          metrics_service->OnAppEnterBackground();
+          metrics_service->OnAppEnterBackground(enable_background_metrics_work);
           break;
         case AppState::kBackgroundProcessing:
           // Background processing should be tracked in metrcis, including
@@ -665,7 +704,7 @@ void ApplicationContextImpl::OnAppEnterState(AppState app_state) {
           // When background processing is complete, this state should be
           // treated like normal backgrounding, including specifically the
           // clean exit beacon.
-          metrics_service->OnAppEnterBackground();
+          metrics_service->OnAppEnterBackground(enable_background_metrics_work);
           break;
       }
     }
@@ -714,8 +753,7 @@ void ApplicationContextImpl::OnAppEnterState(AppState app_state) {
 
         case AppState::kBackgroundFromActive:
           if (history::HistoryService* history_service =
-                  ios::HistoryServiceFactory::GetForProfile(
-                      profile, ServiceAccessType::EXPLICIT_ACCESS)) {
+                  ios::HistoryServiceFactory::GetForProfile(profile)) {
             history_service->HandleBackgrounding();
           }
           break;
@@ -763,12 +801,6 @@ void ApplicationContextImpl::CreateLocalState() {
 
   sessions::SessionIdGenerator::GetInstance()->Init(local_state_.get());
 
-  net::ClientSocketPoolManager::set_max_sockets_per_proxy_chain(
-      net::HttpNetworkSession::NORMAL_SOCKET_POOL,
-      std::max(std::min<size_t>(net::kDefaultMaxSocketsPerProxyChain, 99u),
-               net::ClientSocketPoolManager::max_sockets_per_group(
-                   net::HttpNetworkSession::NORMAL_SOCKET_POOL)));
-
   // Cleanup obsolete preferences.
   MigrateObsoleteLocalStatePrefs(local_state_.get());
 
@@ -789,7 +821,7 @@ void ApplicationContextImpl::CreateGCMDriver() {
            base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
 
   gcm_driver_ = gcm::CreateGCMDriverDesktop(
-      std::make_unique<gcm::GCMClientFactory>(), GetLocalState(), store_path,
+      std::make_unique<gcm::GCMClientFactory>(), store_path,
       // This callback may be invoked on a background sequence, but it calls a
       // method of ApplicationContextImpl which is a sequence-affine object,
       // so wrap the call in BindPostTask(...) to ensure the method happens on

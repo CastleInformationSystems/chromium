@@ -4,13 +4,17 @@
 
 #include "chrome/updater/net/fallback_net_fetcher.h"
 
-#include <cstdint>
+#include <stdint.h>
+
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/test/bind.h"
 #include "components/update_client/network.h"
@@ -190,6 +194,38 @@ TEST(FallbackNetFetcher, FallbackOnFailure_Download) {
                           [&](int, int64_t) { called_back = true; }));
   EXPECT_TRUE(ran1);
   EXPECT_TRUE(ran2);
+  EXPECT_TRUE(called_back);
+}
+
+// A cancelled download is not retried by the next fetcher.
+TEST(FallbackNetFetcher, NoFallbackOnCancel_Download) {
+  bool ran2 = false;
+  // The first fetcher completes with an error only when it is cancelled.
+  auto first = std::make_unique<FakeFetcher>(
+      base::BindOnce(
+          [](update_client::NetworkFetcher::PostRequestCompleteCallback) {
+            ADD_FAILURE();
+          }),
+      base::BindOnce(
+          [](update_client::NetworkFetcher::DownloadToFileCompleteCallback
+                 callback) {
+            return base::BindOnce(std::move(callback), -3, 0);
+          }));
+  FallbackNetFetcher fetcher(
+      std::move(first),
+      MakeFakeFetcherForDownload(base::BindLambdaForTesting([&] {
+        ran2 = true;
+        return 0;
+      })));
+  bool called_back = false;
+  fetcher
+      .DownloadToFile({}, {}, base::DoNothing(), base::DoNothing(),
+                      base::BindLambdaForTesting([&](int error, int64_t) {
+                        EXPECT_EQ(-3, error);
+                        called_back = true;
+                      }))
+      .Run();
+  EXPECT_FALSE(ran2);
   EXPECT_TRUE(called_back);
 }
 

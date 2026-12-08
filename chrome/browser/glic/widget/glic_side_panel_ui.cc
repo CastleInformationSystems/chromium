@@ -4,30 +4,29 @@
 
 #include "chrome/browser/glic/widget/glic_side_panel_ui.h"
 
+#include "base/memory/weak_ptr.h"
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
-#include "chrome/browser/glic/common/application_hotkey_delegate.h"
-#include "chrome/browser/glic/common/glic_panel_hotkey_delegate.h"
+#include "chrome/browser/glic/common/panel_focus_dependent_hotkey_manager.h"
+#include "chrome/browser/glic/common/panel_visibility_dependent_hotkey_manager.h"
 #include "chrome/browser/glic/public/glic_instance.h"
+#include "chrome/browser/glic/selection/selection_overlay_controller.h"
 #include "chrome/browser/glic/service/glic_ui_embedder.h"
 #include "chrome/browser/glic/service/metrics/glic_instance_metrics.h"
+#include "chrome/browser/glic/widget/conversions.h"
 #include "chrome/browser/glic/widget/glic_inactive_side_panel_ui.h"
 #include "chrome/browser/glic/widget/glic_view.h"
-#include "chrome/browser/glic/widget/glic_widget.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/side_panel/side_panel.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_coordinator.h"
-#include "chrome/browser/ui/views/tabs/tab.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/base/base_window.h"
 #include "ui/views/view.h"
 
 namespace glic {
@@ -45,10 +44,12 @@ GlicSidePanelUi::GlicSidePanelUi(Profile* profile,
     return;
   }
 
-  application_hotkey_manager_ =
-      MakeApplicationHotkeyManager(weak_ptr_factory_.GetWeakPtr());
-  glic_panel_hotkey_manager_ =
-      MakeGlicWindowHotkeyManager(weak_ptr_factory_.GetWeakPtr());
+  panel_visibility_dependent_hotkey_manager_ =
+      std::make_unique<PanelVisibilityDependentHotkeyManager>(
+          profile_, weak_ptr_factory_.GetWeakPtr());
+  panel_focus_dependent_hotkey_manager_ =
+      std::make_unique<PanelFocusDependentHotkeyManager>(
+          weak_ptr_factory_.GetWeakPtr());
 
   panel_visibility_subscription_ =
       glic_side_panel_coordinator->AddStateCallback(
@@ -72,14 +73,34 @@ GlicSidePanelUi::GlicSidePanelUi(Profile* profile,
 
   // Add capability to show web modal dialogs (e.g. Data Controls Dialogs for
   // enterprise users) via constrained_window APIs.
-  SetModalDialogDelegate(this);
+  delegate_->host().AttachModalDialogManagerDelegate(
+      scoped_modal_dialog_delegate_);
+  host_observation_.Observe(&delegate_->host());
   panel_state_.kind = mojom::PanelStateKind::kAttached;
 }
 
 std::unique_ptr<views::View> GlicSidePanelUi::CreateView(Profile* profile) {
-  auto glic_view =
-      std::make_unique<GlicView>(profile, GlicWidget::GetInitialSize(),
-                                 glic_panel_hotkey_manager_->GetWeakPtr());
+  auto glic_view = std::make_unique<GlicView>(
+      profile, gfx::Size(),
+      panel_focus_dependent_hotkey_manager_->GetAcceleratorTargetWeakPtr());
+
+  glic_view->SetZoomChangedCallback(base::BindRepeating(
+      [](base::WeakPtr<LocalHotkeyManager::Panel> panel, bool zoom_in) {
+        if (!panel) {
+          return;
+        }
+        panel->Zoom(
+            zoom_in ? mojom::ZoomAction::kZoomIn : mojom::ZoomAction::kZoomOut,
+            ZoomSource::kScroll);
+      },
+      weak_ptr_factory_.GetWeakPtr()));
+
+  glic_view->ConfigureLoadingPlaceholder(
+      GlicLoadingPlaceholderView::Mode::kSidePanel,
+      base::BindRepeating(&GlicSidePanelUi::ClosePanel,
+                          weak_ptr_factory_.GetWeakPtr()));
+  glic_view->SetShowingLoadingPlaceholder(
+      delegate_->host().IsShowingNativeLoading());
   glic_view->SetWebContents(delegate_->host().webui_contents());
   glic_view->UpdateBackgroundColor();
   glic_view_ = glic_view->GetWeakPtr();
@@ -87,15 +108,10 @@ std::unique_ptr<views::View> GlicSidePanelUi::CreateView(Profile* profile) {
 }
 
 GlicSidePanelUi::~GlicSidePanelUi() {
+  scoped_modal_dialog_delegate_.Reset();
   if (glic_view_) {
     glic_view_->SetWebContents(nullptr);
   }
-  SetModalDialogDelegate(nullptr);
-}
-
-void GlicSidePanelUi::OnClientReady() {
-  instance_metrics_->OnClientReady(
-      GlicInstanceMetrics::EmbedderType::kSidePanel);
 }
 
 Host::EmbedderDelegate* GlicSidePanelUi::GetHostEmbedderDelegate() {
@@ -113,17 +129,6 @@ gfx::Size GlicSidePanelUi::GetPanelSize() {
   return glic_view_->size();
 }
 
-void GlicSidePanelUi::Resize(const gfx::Size& size,
-                             base::TimeDelta duration,
-                             base::OnceClosure callback) {
-  NOTIMPLEMENTED();
-  std::move(callback).Run();
-}
-
-void GlicSidePanelUi::EnableDragResize(bool enabled) {
-  NOTIMPLEMENTED();
-}
-
 void GlicSidePanelUi::Attach() {
   // The Side Panel Ui is already attached, do nothing.
 }
@@ -136,17 +141,12 @@ void GlicSidePanelUi::Detach() {
   delegate_->Detach(*tab_);
 }
 
-void GlicSidePanelUi::SetMinimumWidgetSize(const gfx::Size& size) {
-  NOTIMPLEMENTED();
+bool GlicSidePanelUi::IsShowing() const {
+  return GlicSidePanelCoordinator::IsShowing(tab_.get());
 }
 
-bool GlicSidePanelUi::IsShowing() const {
-  auto* glic_side_panel_coordinator = GetGlicSidePanelCoordinator();
-  if (!glic_side_panel_coordinator) {
-    return false;
-  }
-  return glic_side_panel_coordinator->state() !=
-         GlicSidePanelCoordinator::State::kClosed;
+bool GlicSidePanelUi::IsShowingOrBackgrounded() const {
+  return GlicSidePanelCoordinator::IsShowingOrBackgrounded(tab_.get());
 }
 
 void GlicSidePanelUi::Focus() {
@@ -160,8 +160,11 @@ void GlicSidePanelUi::Focus() {
 }
 
 void GlicSidePanelUi::SetFocusDelayed() {
-  if (auto* web_contents = delegate_->host().webui_contents()) {
+  if (auto* web_contents = delegate_->host().webui_contents();
+      web_contents && !delegate_->host().IsShowingNativeLoading()) {
     web_contents->Focus();
+  } else if (glic_view_) {
+    glic_view_->RequestFocus();
   }
 }
 
@@ -176,9 +179,13 @@ void GlicSidePanelUi::SidePanelStateChanged(
             : GlicInstanceMetrics::CloseReason::kExplicitlyClosed;
     instance_metrics_->OnSidePanelClosed(tab_.get(), reason);
     panel_state_.kind = mojom::PanelStateKind::kHidden;
-    delegate_->NotifyPanelStateChanged();
+    delegate_->UpdatePanelState();
+    EmbedderCloseReason close_reason =
+        state == GlicSidePanelCoordinator::State::kBackgrounded
+            ? EmbedderCloseReason::kBackgrounded
+            : EmbedderCloseReason::kExplicitlyClosed;
     // NOTE: `this` will be destroyed after this call.
-    delegate_->WillCloseFor(tab_.get());
+    delegate_->DidCloseFor(SidePanelEmbedderKey{*tab_}, close_reason);
   }
 }
 
@@ -190,45 +197,26 @@ void GlicSidePanelUi::SwitchConversation(
                                 std::move(info), std::move(callback));
 }
 
-void GlicSidePanelUi::CaptureScreenshot(
-    glic::mojom::WebClientHandler::CaptureScreenshotCallback callback) {
-  if (!tab_) {
-    std::move(callback).Run(nullptr);
-    return;
-  }
-  if (!screenshot_capturer_) {
-    screenshot_capturer_ = std::make_unique<GlicScreenshotCapturer>();
-  }
-  auto* browser_window = tab_->GetBrowserWindowInterface();
-  CHECK(browser_window);
-  screenshot_capturer_->CaptureScreenshot(
-      browser_window->GetWindow()->GetNativeWindow(), std::move(callback));
-}
-
 void GlicSidePanelUi::Show(const ShowOptions& options) {
   instance_metrics_->OnShowInSidePanel(tab_.get());
   auto* glic_side_panel_coordinator = GetGlicSidePanelCoordinator();
   if (!glic_side_panel_coordinator) {
     return;
   }
+  delegate_->host().AttachModalDialogManagerDelegate(
+      scoped_modal_dialog_delegate_);
   panel_state_.kind = mojom::PanelStateKind::kAttached;
-  delegate_->NotifyPanelStateChanged();
+  delegate_->UpdatePanelState();
   delegate_->host().FloatingPanelCanAttachChanged(false);
-  application_hotkey_manager_->InitializeAccelerators();
-  glic_panel_hotkey_manager_->InitializeAccelerators();
+  panel_visibility_dependent_hotkey_manager_->InitializeAccelerators();
+  panel_focus_dependent_hotkey_manager_->InitializeAccelerators();
 
-  bool suppress_animations = false;
-  if (const auto* side_panel_options =
-          std::get_if<SidePanelShowOptions>(&options.embedder_options)) {
-    suppress_animations = side_panel_options->suppress_opening_animation;
-  }
-  glic_side_panel_coordinator->Show(suppress_animations);
+  glic_side_panel_coordinator->Show(ConvertToCoordinatorShowOptions(
+      options, glic_side_panel_coordinator->SupportsPeek()));
 }
 
 void GlicSidePanelUi::Close(const CloseOptions& options) {
-  if (screenshot_capturer_) {
-    screenshot_capturer_->CloseScreenPicker();
-  }
+  CloseSelectionOverlay();
   auto* glic_side_panel_coordinator = GetGlicSidePanelCoordinator();
   if (!glic_side_panel_coordinator) {
     return;
@@ -241,26 +229,30 @@ void GlicSidePanelUi::ClosePanel() {
   Close(CloseOptions());
 }
 
-void GlicSidePanelUi::SetModalDialogDelegate(
-    web_modal::WebContentsModalDialogManagerDelegate* delegate) {
-  content::WebContents* web_contents = delegate_->host().webui_contents();
-  if (!web_contents) {
-    return;
-  }
+void GlicSidePanelUi::ContentsCreated() {
   if (glic_view_) {
-    glic_view_->SetWebContents(web_contents);
+    glic_view_->SetShowingLoadingPlaceholder(
+        delegate_->host().IsShowingNativeLoading());
+    glic_view_->SetWebContents(delegate_->host().webui_contents());
   }
-  if (auto* dialog_manager =
-          web_modal::WebContentsModalDialogManager::FromWebContents(
-              web_contents)) {
-    if (delegate || dialog_manager->delegate() == this) {
-      dialog_manager->SetDelegate(delegate);
-    }
+  delegate_->host().AttachModalDialogManagerDelegate(
+      scoped_modal_dialog_delegate_);
+}
+
+void GlicSidePanelUi::ActiveWebContentsChanged(
+    content::WebContents* new_contents) {
+  if (glic_view_) {
+    glic_view_->SetWebContents(new_contents);
+  }
+  if (new_contents) {
+    scoped_modal_dialog_delegate_.AddWebContents(new_contents);
   }
 }
 
-void GlicSidePanelUi::OnReload() {
-  SetModalDialogDelegate(this);
+void GlicSidePanelUi::NativeLoadingStateChanged(bool is_showing) {
+  if (glic_view_) {
+    glic_view_->SetShowingLoadingPlaceholder(is_showing);
+  }
 }
 
 std::unique_ptr<GlicUiEmbedder> GlicSidePanelUi::CreateInactiveEmbedder()
@@ -275,10 +267,7 @@ void GlicSidePanelUi::FocusIfOpen() {
 }
 
 bool GlicSidePanelUi::HasFocus() {
-  if (!glic_view_) {
-    return false;
-  }
-  return glic_view_->HasFocus();
+  return glic_view_ && glic_view_->HasFocusInHierarchy();
 }
 
 bool GlicSidePanelUi::ActivateBrowser() {
@@ -289,12 +278,30 @@ bool GlicSidePanelUi::ActivateBrowser() {
   return true;
 }
 
-void GlicSidePanelUi::Zoom(mojom::ZoomAction zoom_action) {
-  delegate_->host().Zoom(zoom_action);
+void GlicSidePanelUi::Zoom(mojom::ZoomAction zoom_action, ZoomSource source) {
+  delegate_->host().Zoom(zoom_action, source);
 }
 
-void GlicSidePanelUi::ShowTitleBarContextMenuAt(gfx::Point event_loc) {
-  // This is floaty-specific. It doesn't make sense in side panel.
+bool GlicSidePanelUi::HasSelectionOverlay() {
+  if (!tab_ || !tab_->IsActivated()) {
+    return false;
+  }
+  auto* selection_overlay_controller =
+      SelectionOverlayController::FromTabWebContents(tab_->GetContents());
+  return selection_overlay_controller->state() ==
+         SelectionOverlayController::State::kOverlay;
+}
+
+void GlicSidePanelUi::CloseSelectionOverlay() {
+  if (!tab_ || !tab_->IsActivated()) {
+    return;
+  }
+  auto* selection_overlay_controller =
+      SelectionOverlayController::FromTabWebContents(tab_->GetContents());
+  if (!selection_overlay_controller) {
+    return;
+  }
+  selection_overlay_controller->Close();
 }
 
 base::WeakPtr<views::View> GlicSidePanelUi::GetView() {
@@ -305,8 +312,10 @@ base::WeakPtr<views::View> GlicSidePanelUi::GetView() {
 web_modal::WebContentsModalDialogHost*
 GlicSidePanelUi::GetWebContentsModalDialogHost(
     content::WebContents* web_contents) {
-  return tab_->GetBrowserWindowInterface()
-      ->GetWebContentsModalDialogHostForWindow();
+  if (auto* bwi = GetBrowserWindowInterface()) {
+    return bwi->GetWebContentsModalDialogHostForWindow();
+  }
+  return nullptr;
 }
 
 void GlicSidePanelUi::OnBrowserWindowActivated(BrowserWindowInterface* bwi) {
@@ -324,6 +333,10 @@ GlicSidePanelCoordinator* GlicSidePanelUi::GetGlicSidePanelCoordinator() const {
 std::string GlicSidePanelUi::DescribeForTesting() {
   return base::StrCat({"SidePanelUi for tab ",
                        base::NumberToString(tab_->GetHandle().raw_value())});
+}
+
+BrowserWindowInterface* GlicSidePanelUi::GetBrowserWindowInterface() {
+  return tab_ ? tab_->GetBrowserWindowInterface() : nullptr;
 }
 
 }  // namespace glic

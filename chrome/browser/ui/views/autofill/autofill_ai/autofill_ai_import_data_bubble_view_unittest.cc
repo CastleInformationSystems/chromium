@@ -7,24 +7,27 @@
 #include <optional>
 
 #include "base/memory/raw_ptr.h"
-#include "base/memory/weak_ptr.h"
-#include "chrome/browser/ui/autofill/autofill_ai/autofill_ai_import_data_controller.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ui/autofill/autofill_ai/mock_autofill_ai_import_data_controller.h"
 #include "chrome/browser/ui/views/autofill/payments/dialog_view_ids.h"
+#include "chrome/grit/browser_resources.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
-#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
+#include "components/autofill/core/browser/integrators/autofill_ai/metrics/autofill_ai_metrics.h"
+#include "components/autofill/core/browser/payments/test_legal_message_line.h"
+#include "components/autofill/core/browser/test_utils/entity_data_test_util.h"
+#include "components/autofill/core/common/autofill_features.h"
+#include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/events/base_event_utils.h"
-#include "ui/gfx/geometry/point.h"
-#include "ui/views/controls/button/image_button.h"
-#include "ui/views/controls/styled_label.h"
-#include "ui/views/test/button_test_api.h"
+#include "ui/views/bubble/bubble_frame_view.h"
+#include "ui/views/layout/box_layout_view.h"
+#include "ui/views/view_class_properties.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget_utils.h"
 
 // TODO(crbug.com/362227379): Consider having an interactive UI test to evaluate
@@ -62,9 +65,7 @@ class AutofillAiImportDataBubbleViewTest : public ChromeViewsTestBase {
     return mock_controller_;
   }
 
-  void ResetViewPointer() {
-    view_ = nullptr;
-  }
+  void ResetViewPointer() { view_ = nullptr; }
 
  private:
   content::RenderViewHostTestEnabler render_view_host_test_enabler_;
@@ -110,10 +111,12 @@ void AutofillAiImportDataBubbleViewTest::CreateViewAndShow() {
   ON_CALL(mock_controller(), GetUpdatedAttributesDetails())
       .WillByDefault(Return(details));
   ON_CALL(mock_controller(), CloseOnAccept()).WillByDefault(Return(true));
+  ON_CALL(mock_controller(), GetNoticeStringId())
+      .WillByDefault(Return(IDS_AUTOFILL_AI_SAVE_ENTITY_DIALOG_SUBTITLE));
 
   auto view_unique = std::make_unique<AutofillAiImportDataBubbleView>(
-      anchor_widget_->GetContentsView(), web_contents_.get(),
-      &mock_controller_);
+      views::BubbleAnchor(anchor_widget_->GetContentsView()),
+      web_contents_.get(), &mock_controller_);
   view_ = view_unique.get();
   views::BubbleDialogDelegateView::CreateBubble(std::move(view_unique))->Show();
 }
@@ -179,6 +182,143 @@ TEST_F(AutofillAiImportDataBubbleViewTest, CancelInvokesTheController) {
 
   view()->CancelDialog();
   run_loop.Run();
+}
+
+TEST_F(AutofillAiImportDataBubbleViewTest,
+       WalletIconShownWhenBrandingDisabledForSavePrompt) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAutofillAiWalletPassBranding2026);
+  EXPECT_CALL(mock_controller(), IsWalletableEntity())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), IsSavePrompt()).WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), GetSaveUpdateDialogTitleImagesResourceId())
+      .WillRepeatedly(Return(IDR_AUTOFILL_SAVE_DRIVERS_LICENSE_LOTTIE));
+  EXPECT_CALL(mock_controller(), GetNoticeStringId())
+      .WillRepeatedly(
+          Return(IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_NEW));
+  CreateViewAndShow();
+
+  ASSERT_NE(view()->GetBubbleFrameView()->title(), nullptr);
+  auto* title_view = views::AsViewClass<views::BoxLayoutView>(
+      view()->GetBubbleFrameView()->title());
+  ASSERT_NE(title_view, nullptr);
+  EXPECT_EQ(title_view->children().size(), 2u);
+  EXPECT_EQ(title_view->GetCrossAxisAlignment(),
+            views::BoxLayout::CrossAxisAlignment::kCenter);
+  EXPECT_EQ(title_view->children()[1]->GetProperty(views::kMarginsKey),
+            nullptr);
+}
+
+TEST_F(AutofillAiImportDataBubbleViewTest,
+       WalletIconNotShownWhenBrandingEnabledForSavePrompt) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kAutofillAiWalletPassBranding2026);
+  EXPECT_CALL(mock_controller(), IsWalletableEntity())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), IsSavePrompt()).WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), IsBranding2026FeatureEnabled())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), GetSaveUpdateDialogTitleImagesResourceId())
+      .WillRepeatedly(Return(IDR_AUTOFILL_SAVE_DRIVERS_LICENSE_LOTTIE));
+  EXPECT_CALL(mock_controller(), GetNoticeStringId())
+      .WillRepeatedly(
+          Return(IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_NEW));
+  CreateViewAndShow();
+
+  ASSERT_NE(view()->GetBubbleFrameView()->title(), nullptr);
+  views::View* title_view = view()->GetBubbleFrameView()->title();
+  EXPECT_EQ(title_view->children().size(), 0u);
+}
+
+TEST_F(AutofillAiImportDataBubbleViewTest,
+       WalletIconShownWhenBrandingEnabledForVehicleSavePrompt) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kAutofillAiWalletPassBranding2026);
+  EntityInstance vehicle_entity = test::GetVehicleEntityInstance(
+      {.record_type = EntityInstance::RecordType::kServerWallet});
+  EXPECT_CALL(mock_controller(), IsWalletableEntity())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), IsSavePrompt()).WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), IsBranding2026FeatureEnabled())
+      .WillRepeatedly(Return(false));
+  EXPECT_CALL(mock_controller(), GetAutofillAiData())
+      .WillRepeatedly(Return(vehicle_entity));
+  EXPECT_CALL(mock_controller(), GetSaveUpdateDialogTitleImagesResourceId())
+      .WillRepeatedly(Return(IDR_AUTOFILL_SAVE_VEHICLE_LOTTIE));
+  EXPECT_CALL(mock_controller(), GetNoticeStringId())
+      .WillRepeatedly(
+          Return(IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_NEW));
+  CreateViewAndShow();
+
+  ASSERT_NE(view()->GetBubbleFrameView()->title(), nullptr);
+  views::BoxLayoutView* title_view = views::AsViewClass<views::BoxLayoutView>(
+      view()->GetBubbleFrameView()->title());
+  ASSERT_NE(title_view, nullptr);
+  EXPECT_EQ(title_view->children().size(), 2u);
+  EXPECT_EQ(title_view->GetCrossAxisAlignment(),
+            views::BoxLayout::CrossAxisAlignment::kCenter);
+}
+
+TEST_F(AutofillAiImportDataBubbleViewTest,
+       WalletIconShownWhenBrandingEnabledForUpdatePrompt) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kAutofillAiWalletPassBranding2026);
+  EXPECT_CALL(mock_controller(), IsWalletableEntity())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), IsSavePrompt()).WillRepeatedly(Return(false));
+  EXPECT_CALL(mock_controller(), IsBranding2026FeatureEnabled())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_controller(), GetNoticeStringId())
+      .WillRepeatedly(
+          Return(IDS_AUTOFILL_AI_UPDATE_ENTITY_TO_WALLET_DIALOG_SUBTITLE));
+  CreateViewAndShow();
+
+  ASSERT_NE(view()->GetBubbleFrameView()->title(), nullptr);
+  views::BoxLayoutView* title_view = views::AsViewClass<views::BoxLayoutView>(
+      view()->GetBubbleFrameView()->title());
+  ASSERT_NE(title_view, nullptr);
+  EXPECT_EQ(title_view->children().size(), 2u);
+  EXPECT_EQ(title_view->GetCrossAxisAlignment(),
+            views::BoxLayout::CrossAxisAlignment::kStart);
+
+  gfx::Insets* margins =
+      title_view->children()[1]->GetProperty(views::kMarginsKey);
+  ASSERT_NE(margins, nullptr);
+  EXPECT_GT(margins->top(), 0);
+  EXPECT_EQ(margins->left(), 0);
+  EXPECT_EQ(margins->bottom(), 0);
+  EXPECT_EQ(margins->right(), 0);
+}
+
+TEST_F(AutofillAiImportDataBubbleViewTest,
+       WalletPassDisclosureShownWhenLegalMessageLinesNotEmpty) {
+  base::HistogramTester histogram_tester;
+  LegalMessageLines legal_message_lines = {
+      TestLegalMessageLine("Test legal message")};
+  EXPECT_CALL(mock_controller(), GetLegalMessageLines())
+      .WillRepeatedly(testing::ReturnRef(legal_message_lines));
+  CreateViewAndShow();
+
+  EXPECT_NE(view()->GetViewByID(DialogViewId::LEGAL_MESSAGE_VIEW), nullptr);
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.Ai.WalletNotice.Save.Funnel",
+      AutofillAiWalletNoticeFunnelEvents::kLegalMessageShown, 1);
+}
+
+TEST_F(AutofillAiImportDataBubbleViewTest,
+       WalletPassDisclosureNotShownWhenLegalMessageLinesEmpty) {
+  base::HistogramTester histogram_tester;
+  LegalMessageLines legal_message_lines;
+  EXPECT_CALL(mock_controller(), GetLegalMessageLines())
+      .WillRepeatedly(testing::ReturnRef(legal_message_lines));
+  CreateViewAndShow();
+
+  EXPECT_EQ(view()->GetViewByID(DialogViewId::LEGAL_MESSAGE_VIEW), nullptr);
+  histogram_tester.ExpectTotalCount("Autofill.Ai.WalletNotice.Save.Funnel", 0);
 }
 
 }  // namespace

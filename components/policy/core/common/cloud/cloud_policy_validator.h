@@ -20,13 +20,14 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/account_id/account_id.h"
+#include "extensions/buildflags/buildflags.h"
 #include "components/policy/core/common/cloud/policy_value_validator.h"
 #include "components/policy/policy_export.h"
-#include "components/policy/proto/cloud_policy.pb.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "google_apis/gaia/gaia_id.h"
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_EXTENSIONS_CORE)) && !BUILDFLAG(IS_IOS)
+
 #include "components/policy/proto/chrome_extension_policy.pb.h"
 #endif
 
@@ -41,6 +42,9 @@ class MessageLite;
 }  // namespace google
 
 namespace enterprise_management {
+class CloudPolicySettings;
+class ExtensionInstallPolicies;
+class ExternalPolicyData;
 class PolicyData;
 class PolicyFetchResponse;
 }  // namespace enterprise_management
@@ -54,6 +58,8 @@ namespace policy {
 // RunValidation() can be used to perform validation on the current thread.
 class POLICY_EXPORT CloudPolicyValidatorBase {
  public:
+  using CompletionCallback =
+      base::OnceCallback<void(CloudPolicyValidatorBase*)>;
   using SignatureType =
       enterprise_management::PolicyFetchRequest::SignatureType;
 
@@ -154,6 +160,9 @@ class POLICY_EXPORT CloudPolicyValidatorBase {
   // Validation status which can be read after completion has been signaled.
   Status status() const { return status_; }
   bool success() const { return status_ == VALIDATION_OK; }
+
+  // Returns the policy type being validated.
+  const std::string& policy_type() const { return policy_type_; }
 
   // The policy objects owned by the validator. These are unique_ptr
   // references, so ownership can be passed on once validation is complete.
@@ -275,6 +284,12 @@ class POLICY_EXPORT CloudPolicyValidatorBase {
                               const std::string& signature,
                               SignatureType signature_type);
 
+  // Posts an asynchronous call to PerformValidation of the passed |validator|,
+  // which will eventually report its result via |completion_callback|.
+  static void StartValidation(
+      std::unique_ptr<CloudPolicyValidatorBase> validator,
+      CompletionCallback completion_callback);
+
  protected:
   // Internal flags indicating what to check.
   enum ValidationFlags {
@@ -302,11 +317,6 @@ class POLICY_EXPORT CloudPolicyValidatorBase {
   // Returns the verification key to be used for current process.
   static std::optional<std::string> GetCurrentPolicyVerificationKey();
 
-  // Posts an asynchronous call to PerformValidation of the passed |validator|,
-  // which will eventually report its result via |completion_callback|.
-  static void PostValidationTask(
-      std::unique_ptr<CloudPolicyValidatorBase> validator,
-      base::OnceClosure completion_callback);
 
   // Helper to check MessageLite-type payloads. It exists so the implementation
   // can be moved to the .cc (PolicyValidators with protobuf payloads are
@@ -322,11 +332,11 @@ class POLICY_EXPORT CloudPolicyValidatorBase {
   static void PerformValidation(
       std::unique_ptr<CloudPolicyValidatorBase> self,
       scoped_refptr<base::SingleThreadTaskRunner> task_runner,
-      base::OnceClosure completion_callback);
+      CompletionCallback completion_callback);
 
   // Reports completion to the |completion_callback_|.
   static void ReportCompletion(std::unique_ptr<CloudPolicyValidatorBase> self,
-                               base::OnceClosure completion_callback);
+                               CompletionCallback completion_callback);
 
   // Invokes all the checks and reports the result.
   void RunChecks();
@@ -346,10 +356,12 @@ class POLICY_EXPORT CloudPolicyValidatorBase {
   // empty string if the policy does not contain a username field.
   std::string ExtractDomainFromPolicy();
 
-  // Returns if the domain from the new_public_key_verification_data matches
-  // the domain extracted from the |policy_|.
-  bool CheckDomainInPublicKeyVerificationData(
-      const std::string& new_public_key_verification_data);
+  // Returns true if |new_public_key_verification_data| can be parsed, the
+  // public key it certifies equals |expected_public_key| and its domain
+  // matches the domain extracted from |policy_|.
+  bool CheckPublicKeyVerificationData(
+      const std::string& new_public_key_verification_data,
+      const std::string& expected_public_key);
 
   // Sets the owning domain used to verify new public keys, and ensures that
   // callers don't try to set conflicting values.
@@ -409,7 +421,6 @@ template <typename PayloadProto>
 class POLICY_EXPORT CloudPolicyValidator final
     : public CloudPolicyValidatorBase {
  public:
-  using CompletionCallback = base::OnceCallback<void(CloudPolicyValidator*)>;
 
   // Creates a new validator.
   // |background_task_runner| is optional; if RunValidation() is used directly
@@ -430,16 +441,6 @@ class POLICY_EXPORT CloudPolicyValidator final
   }
 
   std::unique_ptr<PayloadProto>& payload() { return payload_; }
-
-  // Kicks off asynchronous validation through |validator|.
-  // |completion_callback| is invoked when done.
-  static void StartValidation(std::unique_ptr<CloudPolicyValidator> validator,
-                              CompletionCallback completion_callback) {
-    CloudPolicyValidator* const validator_ptr = validator.get();
-    PostValidationTask(
-        std::move(validator),
-        base::BindOnce(std::move(completion_callback), validator_ptr));
-  }
 
  private:
   // CloudPolicyValidatorBase:
@@ -468,7 +469,7 @@ using UserCloudPolicyValidator =
 using ExtensionInstallCloudPolicyValidator =
     CloudPolicyValidator<enterprise_management::ExtensionInstallPolicies>;
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_EXTENSIONS_CORE)) && !BUILDFLAG(IS_IOS)
 using ComponentCloudPolicyValidator =
     CloudPolicyValidator<enterprise_management::ExternalPolicyData>;
 #endif

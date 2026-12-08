@@ -25,6 +25,7 @@
 
 #if BUILDFLAG(IS_WIN)
 #include <d3d11.h>
+#include <d3d12.h>
 #include <wrl/client.h>
 #endif
 
@@ -87,7 +88,7 @@ class GPU_GLES2_EXPORT DawnContextProvider {
   // Sets the caching interface. This must be called before graphite context
   // is created and before device is shared with any other threads.
   void SetCachingInterface(
-      std::unique_ptr<webgpu::DawnCachingInterface> dawn_caching_interface);
+      std::unique_ptr<webgpu::DawnInMemoryCache> dawn_caching_interface);
   void SetCachingInterface(scoped_refptr<GpuPersistentCache> persistent_cache);
 
   bool use_thread_safe_shared_context() const;
@@ -104,6 +105,7 @@ class GPU_GLES2_EXPORT DawnContextProvider {
 
 #if BUILDFLAG(IS_WIN)
   Microsoft::WRL::ComPtr<ID3D11Device> GetD3D11Device() const;
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> GetD3D12CommandQueue() const;
 #endif
 
   bool SupportsFeature(wgpu::FeatureName feature);

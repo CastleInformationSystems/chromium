@@ -9,16 +9,18 @@
 #include "base/memory/raw_ptr.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "components/policy/core/browser/configuration_policy_pref_store.h"
 #include "components/policy/core/browser/configuration_policy_pref_store_test.h"
 #include "components/policy/core/common/policy_map.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/policy/policy_constants.h"
+#include "extensions/buildflags/buildflags.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_switches.h"
+#include "base/test/scoped_command_line.h"
 #include "chrome/browser/ash/login/users/scoped_account_id_annotator.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/test/base/testing_browser_process.h"
@@ -51,7 +53,7 @@ constexpr auto kSecondaryUserAccountId =
 }  // namespace
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-using Availability = DeveloperToolsPolicyHandler::Availability;
+using Availability = DeveloperToolsAvailability;
 
 class DeveloperToolsPolicyHandlerTest
     : public ConfigurationPolicyPrefStoreTest {
@@ -245,6 +247,7 @@ class DeveloperToolsPolicyHandlerWithProfileTest
       primary_profile_ =
           profile_manager_.CreateTestingProfile(kPrimaryProfileName);
 
+      // TODO(crbug.com/40225390): Use ProfileUserManagerController.
       user_manager_->OnUserProfileCreated(kPrimaryUserAccountId,
                                           primary_profile_->GetPrefs());
     }
@@ -259,6 +262,7 @@ class DeveloperToolsPolicyHandlerWithProfileTest
           profile_manager_.profile_manager(), kSecondaryUserAccountId);
       secondary_profile_ =
           profile_manager_.CreateTestingProfile(kSecondaryProfileName);
+      // TODO(crbug.com/40225390): Use ProfileUserManagerController.
       user_manager_->OnUserProfileCreated(kSecondaryUserAccountId,
                                           secondary_profile_->GetPrefs());
     }
@@ -314,7 +318,7 @@ TEST_F(DeveloperToolsPolicyHandlerWithProfileTest,
       DeveloperToolsPolicyHandler::GetEffectiveAvailability(primary_profile_));
 
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-  command_line->AppendSwitch(switches::kForceDevToolsAvailable);
+  command_line->AppendSwitch(ash::switches::kForceDevToolsAvailable);
 
   EXPECT_EQ(
       Availability::kAllowed,
@@ -328,6 +332,43 @@ TEST_P(DeveloperToolsPolicyHandlerWithProfileTest,
   EXPECT_EQ(expected_result(),
             DeveloperToolsPolicyHandler::GetEffectiveAvailability(
                 secondary_profile_));
+}
+
+// A policy set for the primary user also counts as set for secondary
+// profiles, mirroring GetEffectiveAvailability().
+TEST_F(DeveloperToolsPolicyHandlerWithProfileTest,
+       IsAvailabilitySetByPolicyFromPrimaryUser) {
+  EXPECT_FALSE(
+      DeveloperToolsPolicyHandler::IsAvailabilitySetByPolicy(primary_profile_));
+  EXPECT_FALSE(DeveloperToolsPolicyHandler::IsAvailabilitySetByPolicy(
+      secondary_profile_));
+
+  primary_profile_->GetTestingPrefService()->SetManagedPref(
+      prefs::kDevToolsAvailability,
+      base::Value(static_cast<int>(Availability::kAllowed)));
+
+  EXPECT_TRUE(
+      DeveloperToolsPolicyHandler::IsAvailabilitySetByPolicy(primary_profile_));
+  EXPECT_TRUE(DeveloperToolsPolicyHandler::IsAvailabilitySetByPolicy(
+      secondary_profile_));
+}
+
+// The command-line override takes precedence over any policy, so no policy
+// is reported as set while it is present.
+TEST_F(DeveloperToolsPolicyHandlerWithProfileTest,
+       IsAvailabilitySetByPolicyForced) {
+  primary_profile_->GetTestingPrefService()->SetManagedPref(
+      prefs::kDevToolsAvailability,
+      base::Value(static_cast<int>(Availability::kDisallowed)));
+  EXPECT_TRUE(
+      DeveloperToolsPolicyHandler::IsAvailabilitySetByPolicy(primary_profile_));
+
+  base::test::ScopedCommandLine scoped_command_line;
+  scoped_command_line.GetProcessCommandLine()->AppendSwitch(
+      ash::switches::kForceDevToolsAvailable);
+
+  EXPECT_FALSE(
+      DeveloperToolsPolicyHandler::IsAvailabilitySetByPolicy(primary_profile_));
 }
 
 INSTANTIATE_TEST_SUITE_P(

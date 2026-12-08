@@ -5,7 +5,6 @@
 #include "ui/accessibility/platform/ax_platform.h"
 
 #include "base/check_op.h"
-#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/platform/ax_mode_observer.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -33,12 +32,12 @@ AXPlatform& AXPlatform::GetInstance() {
 }
 
 AXPlatform::AXPlatform(Delegate& delegate) : delegate_(delegate) {
-  DCHECK_EQ(g_instance, nullptr);
+  CHECK_EQ(g_instance, nullptr, base::NotFatalUntil::M163);
   g_instance = this;
 }
 
 AXPlatform::~AXPlatform() {
-  DCHECK_EQ(g_instance, this);
+  CHECK_EQ(g_instance, this, base::NotFatalUntil::M163);
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   g_instance = nullptr;
 }
@@ -75,6 +74,16 @@ void AXPlatform::NotifyAssistiveTechChanged(AssistiveTech assistive_tech) {
 bool AXPlatform::IsScreenReaderActive() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   return IsScreenReader(active_assistive_tech_);
+}
+
+bool AXPlatform::JawsNeedsTabSelectionEvent() const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  return jaws_needs_tab_selection_event_;
+}
+
+void AXPlatform::SetJawsNeedsTabSelectionEvent(bool needs_event) {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  jaws_needs_tab_selection_event_ = needs_event;
 }
 
 bool AXPlatform::IsCaretBrowsingEnabled() {
@@ -119,13 +128,12 @@ void AXPlatform::DisableActiveUiaProvider() {
   // https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiadisconnectallproviders
   // for more info.
   HRESULT hr = ::UiaDisconnectAllProviders();
-  DCHECK(SUCCEEDED(hr));
+  CHECK(SUCCEEDED(hr), base::NotFatalUntil::M163);
 }
 
 bool AXPlatform::IsUiaProviderEnabled() const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  return uia_provider_enabled_ &&
-         base::FeatureList::IsEnabled(features::kUiaProvider);
+  return uia_provider_enabled_;
 }
 
 void AXPlatform::SetUiaClientServiced(bool uia_client_serviced) {
@@ -136,6 +144,56 @@ void AXPlatform::SetUiaClientServiced(bool uia_client_serviced) {
 bool AXPlatform::HasServicedUiaClients() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   return has_serviced_uia_clients_;
+}
+
+void AXPlatform::SetMsaaRequested() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  msaa_requested_ = true;
+}
+
+void AXPlatform::SetUiaRequested() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  uia_requested_ = true;
+}
+
+std::optional<AXPlatform::ActiveClientApi> AXPlatform::GetRequestedClientApi()
+    const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  if (msaa_requested_ && uia_requested_) {
+    return ActiveClientApi::kBoth;
+  }
+  if (uia_requested_) {
+    return ActiveClientApi::kUiaOnly;
+  }
+  if (msaa_requested_) {
+    return ActiveClientApi::kMsaaOnly;
+  }
+  return std::nullopt;
+}
+
+void AXPlatform::SetMsaaActive() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  msaa_active_ = true;
+}
+
+void AXPlatform::SetUiaActive() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  uia_active_ = true;
+}
+
+std::optional<AXPlatform::ActiveClientApi> AXPlatform::GetActiveClientApi()
+    const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  if (msaa_active_ && uia_active_) {
+    return ActiveClientApi::kBoth;
+  }
+  if (uia_active_) {
+    return ActiveClientApi::kUiaOnly;
+  }
+  if (msaa_active_) {
+    return ActiveClientApi::kMsaaOnly;
+  }
+  return std::nullopt;
 }
 #endif  // BUILDFLAG(IS_WIN)
 

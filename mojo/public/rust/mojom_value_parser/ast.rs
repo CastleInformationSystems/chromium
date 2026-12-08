@@ -5,7 +5,7 @@
 //! Provides a generic syntax for Mojom types and values
 //!
 //! This module provides the ability to represent Mojom types and values as
-//! rust enums.
+//! abstract Rust values.
 
 chromium::import! {
     "//mojo/public/rust/system";
@@ -13,14 +13,13 @@ chromium::import! {
 
 use ordered_float::OrderedFloat;
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
+pub use system::message_pipe::MessageEndpoint;
 pub use system::mojo_types::UntypedHandle;
 
-// FOR_RELEASE: The current AST is dead simple: standard recursive data
-// structures. We'll probably need an intermediate one as well to represent data
-// on the wire, since it doesn't quite match the MojomValue structure (e.g.
-// packed bitfields). For a more optimized version, we could look into
+// TODO (crbug.com/496912351): For a more optimized version, we could look into
 // flat ASTs (using a single vector instead of a nested recursive structure).
 
 /// Representation of a type that can appear in a .mojom file.
@@ -43,8 +42,12 @@ pub enum MojomType {
     Float64,
     String,
     Handle,
-    Enum { is_valid: Predicate<u32> },
-    Union { variants: BTreeMap<u32, MojomType> },
+    PendingReceiver,
+    PendingRemote,
+    PendingAssociatedReceiver,
+    PendingAssociatedRemote,
+    Enum { is_valid: Predicate<i32> },
+    Union { variants: BTreeMap<i32, MojomType> },
     // `field_names` is only for debugging; it should have the same
     // length as `fields`
     Struct { field_names: Vec<String>, fields: Vec<MojomType> },
@@ -55,14 +58,17 @@ pub enum MojomType {
     Nullable { inner_type: Box<MojomType> },
 }
 
+/// This is the contents of an associated remote/receiver on the wire.
+/// It corresponds to the `InterfaceId` type in the `bindings` crate, which
+/// can't be referenced here without causing a dependency cycle. The ID 0 is
+/// reserved for primary interfaces, and thus will never appear on the wire.
+pub type InterfaceId = NonZeroU32;
+
 /// Representation of a value of a MojomType. These are what get encoded/decoded
 /// into/from Mojom messages.
 ///
 /// Note: the Hash trait is used to verify that maps don't have duplicate keys;
 /// the Ord trait is used so we can store these in BTreeMaps.
-// FOR_RELEASE: For the first iteration of the parser where we don't worry
-// about trying to be zero-copy, we just have this type own all its data.
-// We should migrate to a view type when we figure out how.
 #[derive(Debug, PartialEq, PartialOrd, Ord, Eq, Hash, Default)]
 pub enum MojomValue {
     /// This value is only produced during parsing/deparsing to serve as a
@@ -81,9 +87,13 @@ pub enum MojomValue {
     Float32(OrderedFloat<f32>),
     Float64(OrderedFloat<f64>),
     String(String),
-    Enum(u32),
+    Enum(i32),
     Handle(UntypedHandle),
-    Union(u32, Box<MojomValue>),
+    PendingReceiver(MessageEndpoint),
+    PendingRemote(MessageEndpoint),
+    PendingAssociatedReceiver(InterfaceId),
+    PendingAssociatedRemote(InterfaceId),
+    Union(i32, Box<MojomValue>),
     Struct(Vec<String>, Vec<MojomValue>),
     // Invariant: all MojomValues in the array are the same type.
     Array(Vec<MojomValue>),
@@ -145,13 +155,13 @@ pub enum MojomWireType {
     Pointer { nested_data_type: PackedStructuredType, is_nullable: bool },
     /// A 128-bit value (not a pointer!) which contains a tag and a 64-bit value
     /// (which may be a pointer).
-    Union { variants: BTreeMap<u32, MojomWireType>, is_nullable: bool },
+    Union { variants: BTreeMap<i32, MojomWireType>, is_nullable: bool },
 }
 
 /// This type represents an element in the body of a struct, array, or union.
 ///
 /// You should read `WireTy` as `MojomWireType` and `BitfieldTy` as
-/// `BitfieldOrdinal`. However, we need to parameterize the type because
+/// `BitfieldOrdinals`. However, we need to parameterize the type because
 /// sometimes we'll want to have references and sometimes we'll want to have
 /// owned values. In the AST, all values are owned, but during parsing/deparsing
 /// we'll sometimes need to create these on-the-fly from existing references.
@@ -196,8 +206,12 @@ pub enum PackedLeafType {
     UInt64,
     Float32,
     Float64,
-    Enum { is_valid: Predicate<u32> },
+    Enum { is_valid: Predicate<i32> },
     Handle,
+    PendingReceiver,
+    PendingRemote,
+    PendingAssociatedReceiver,
+    PendingAssociatedRemote,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -216,7 +230,7 @@ pub enum PackedStructuredType {
         array_type: PackedArrayType,
     },
     Union {
-        variants: BTreeMap<u32, MojomWireType>,
+        variants: BTreeMap<i32, MojomWireType>,
     },
     Map {
         key_type: Arc<MojomWireType>,
@@ -227,7 +241,6 @@ pub enum PackedStructuredType {
 #[derive(Debug, Clone, PartialEq)]
 /// An array on the wire may originate from one of three Mojom types:
 /// An unsized array, A size N array, or a string.
-/// FOR_RELEASE: Arrays of nullables may also be their own category?
 pub enum PackedArrayType {
     UnsizedArray,
     SizedArray(usize),
@@ -249,19 +262,26 @@ impl MojomWireType {
                 PackedLeafType::Int32 | PackedLeafType::UInt32 | PackedLeafType::Float32 => 4,
                 PackedLeafType::Int64 | PackedLeafType::UInt64 | PackedLeafType::Float64 => 8,
                 PackedLeafType::Enum { .. } => 4,
-                PackedLeafType::Handle => 4,
+                PackedLeafType::Handle
+                | PackedLeafType::PendingReceiver
+                | PackedLeafType::PendingAssociatedReceiver => 4,
+                PackedLeafType::PendingRemote | PackedLeafType::PendingAssociatedRemote => 8,
             },
             MojomWireType::Pointer { .. } => 8,
+
             MojomWireType::Union { .. } => 16,
         }
     }
 
     /// The alignment requirement for leaf data and pointers is equal to the
     /// value's size in bytes. The alignment requirement for structured data
-    /// is always 8 bytes.
+    /// is 8 bytes. PendingRemote is an exception to this, the alignment is
+    // 4 bytes.
     pub fn alignment(&self) -> usize {
         match self {
             MojomWireType::Union { .. } => 8,
+            MojomWireType::Leaf { leaf_type: PackedLeafType::PendingRemote, .. }
+            | MojomWireType::Leaf { leaf_type: PackedLeafType::PendingAssociatedRemote, .. } => 4,
             _ => self.size(),
         }
     }
@@ -276,8 +296,16 @@ impl MojomWireType {
 
     pub fn is_nullable_primitive(&self) -> bool {
         match self {
-            // Handles aren't primitives; they have their own nullability semantics
-            MojomWireType::Leaf { leaf_type: PackedLeafType::Handle, .. } => false,
+            // Handles have their own nullability semantics
+            MojomWireType::Leaf { leaf_type: PackedLeafType::Handle, .. }
+            | MojomWireType::Leaf { leaf_type: PackedLeafType::PendingReceiver, .. }
+            | MojomWireType::Leaf { leaf_type: PackedLeafType::PendingRemote, .. }
+            | MojomWireType::Leaf {
+                leaf_type: PackedLeafType::PendingAssociatedReceiver, ..
+            }
+            | MojomWireType::Leaf { leaf_type: PackedLeafType::PendingAssociatedRemote, .. } => {
+                false
+            }
             MojomWireType::Leaf { is_nullable, .. } => *is_nullable,
             _ => false,
         }
@@ -343,6 +371,41 @@ impl StructuredBodyElementOwned {
             Self::Bitfield(ordinals) => StructuredBodyElement::Bitfield(ordinals),
         }
     }
+}
+
+/// Given the key and value type of a map, create an equivalent struct body.
+///
+/// Mojom maps are represented on the wire as a pair of equal-length arrays, one
+/// with the keys and one with the values. This function creates the
+/// corresponding wire type for use in parsing and deparsing.
+pub fn convert_map_ty_to_struct_fields(
+    key_type: &Arc<MojomWireType>,
+    value_type: &Arc<MojomWireType>,
+) -> [StructuredBodyElementOwned; 2] {
+    [
+        StructuredBodyElement::SingleValue(
+            0,
+            MojomWireType::Pointer {
+                nested_data_type: PackedStructuredType::Array {
+                    // This clone is cheap because it's in an Arc
+                    element_type: key_type.clone(),
+                    array_type: PackedArrayType::UnsizedArray,
+                },
+                is_nullable: false,
+            },
+        ),
+        StructuredBodyElement::SingleValue(
+            1,
+            MojomWireType::Pointer {
+                nested_data_type: PackedStructuredType::Array {
+                    // This clone is cheap because it's in an Arc
+                    element_type: value_type.clone(),
+                    array_type: PackedArrayType::UnsizedArray,
+                },
+                is_nullable: false,
+            },
+        ),
+    ]
 }
 
 /**************************************************************** */

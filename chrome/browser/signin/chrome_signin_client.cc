@@ -13,10 +13,11 @@
 
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/values.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "chrome/browser/browser_process.h"
@@ -40,9 +41,11 @@
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
+#include "components/browser_actuator/public/features.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/contextual_tasks/public/features.h"
 #include "components/metrics/metrics_service.h"
-#include "components/plus_addresses/core/common/features.h"
+#include "components/omnibox/common/omnibox_features.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/core/browser/cookie_settings_util.h"
@@ -52,17 +55,19 @@
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_prefs.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/primary_account_change_event.h"
-#include "components/variations/synthetic_trials.h"
+#include "components/site_token_provider/features.h"
+#include "components/skills/features.h"
 #include "components/version_info/channel.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
+#include "extensions/buildflags/buildflags.h"
 #include "google_apis/gaia/gaia_auth_fetcher.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_urls.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "ui/base/models/tree_node_iterator.h"
 #include "url/gurl.h"
 
@@ -77,11 +82,12 @@
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #endif
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
 #endif
@@ -98,30 +104,27 @@
 #include "chrome/browser/signin/bound_session_credentials/throttled_gaia_auth_fetcher.h"
 #endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "extensions/common/extension_features.h"
+#endif
+
 namespace {
 
-// TODO(crbug.com/408181043): These groups are only used for the experiment
-// with feature flag `syncer::kSyncEnableBookmarksInTransportMode`. Can be
-// safely removed during cleanup.
-//
-// Local Pref used to track in which group from
-// `kSigninFromBookmarksBubbleSyntheticTrialName` trial the user is currently
-// in. This is set at sign-in and read/set at startup.
-constexpr char kSigninFromBookmarksBubbleSyntheticTrialGroupNamePref[] =
-    "UnoDesktopBookmarksEnabledInAccountFromBubbleGroup";
-// Local Pref used to track in which group from
-// `kBookmarksBubblePromoShownSyntheticTrialName` trial the user is currently
-// in. This is set when the promo is shown and read/set at startup.
-constexpr char kBookmarksBubblePromoShownSyntheticTrialGroupNamePref[] =
-    "UnoDesktopBookmarksBubblePromoShownGroup";
-
-// Synthetic field trial for users that have enabled account bookmarks through
-// the Bookmarks Bubble.
-constexpr char kSigninFromBookmarksBubbleSyntheticTrialName[] =
-    "UnoDesktopBookmarksEnabledInAccountFromBubble";
-// Synthetic field trial for users that have seen the Bookmarks Sign in Promo.
-constexpr char kBookmarksBubblePromoShownSyntheticTrialName[] =
-    "UnoDesktopBookmarksBubblePromoShown";
+// OAuth2 scopes for Contextual Tasks.
+inline constexpr char kCalendarEventsOAuth2Scope[] =
+    "https://www.googleapis.com/auth/calendar.events";
+inline constexpr char kCalendarFreeBusyOAuth2Scope[] =
+    "https://www.googleapis.com/auth/calendar.freebusy";
+inline constexpr char kCalendarListOAuth2Scope[] =
+    "https://www.googleapis.com/auth/calendar.calendarlist";
+inline constexpr char kDocumentsOAuth2Scope[] =
+    "https://www.googleapis.com/auth/documents";
+inline constexpr char kGmailModifyOAuth2Scope[] =
+    "https://www.googleapis.com/auth/gmail.modify";
+inline constexpr char kPeopleReadOnlyOAuth2Scope[] =
+    "https://www.googleapis.com/auth/peopleapi.readonly";
+inline constexpr char kSpreadsheetsOAuth2Scope[] =
+    "https://www.googleapis.com/auth/spreadsheets";
 
 // List of sources for which sign out is always allowed.
 // TODO(crbug.com/40162614): core product logic should not rely on metric
@@ -135,9 +138,6 @@ signin_metrics::ProfileSignout kAlwaysAllowedSignoutSources[] = {
     signin_metrics::ProfileSignout::kAccountRemovedFromDevice,
     // Allowed, for tests.
     signin_metrics::ProfileSignout::kForceSignoutAlwaysAllowedForTest,
-    // Allowed, because access to this entry point is controlled to only be
-    // enabled if the user may turn off sync.
-    signin_metrics::ProfileSignout::kUserClickedRevokeSyncConsentSettings,
     // Allowed, because the dialog offers the option to the user to sign out.
     // Note that the dialog is only shown on iOS and isn't planned to be shown
     // on the other platforms since they already support user policies (no need
@@ -159,6 +159,8 @@ signin_metrics::ProfileSignout kAlwaysAllowedSignoutSources[] = {
     signin_metrics::ProfileSignout::kSignoutDuringProfileDeletion,
     // Allowed as the user declined the enterprise management disclaimer.
     signin_metrics::ProfileSignout::kUserDeclinedEnterpriseManagementDisclaimer,
+    // Allowed as the user declined the enterprise signals disclaimer.
+    signin_metrics::ProfileSignout::kUserDeclinedEnterpriseSignalsDisclaimer,
 };
 
 // Returns the HaTS survey trigger corresponding to the given AccessPoint, or
@@ -169,8 +171,7 @@ std::string HatsSurveyTriggerForAccessPoint(
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
     case signin_metrics::AccessPoint::kAddressBubble:
       return kHatsSurveyTriggerIdentityAddressBubbleSignin;
-    case signin_metrics::AccessPoint::kAvatarBubbleSignIn:
-    case signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo:
+    case signin_metrics::AccessPoint::kProfileMenuPrimaryButton:
       return kHatsSurveyTriggerIdentityProfileMenuSignin;
     case signin_metrics::AccessPoint::kForYouFre:
       return kHatsSurveyTriggerIdentityFirstRunSignin;
@@ -189,22 +190,108 @@ std::string HatsSurveyTriggerForAccessPoint(
 
 class ChromeOAuthConsumerRegistry : public signin::OAuthConsumerRegistry {
  protected:
-  signin::OAuthConsumer GetOAuthConsumerForEnterprisePlusAddress()
-      const override {
-    CHECK(base::FeatureList::IsEnabled(
-        plus_addresses::features::kPlusAddressesEnabled));
-    return signin::OAuthConsumer(
-        signin::oauth_consumer_name::kEnterprisePlusAddressName,
-        {plus_addresses::features::kEnterprisePlusAddressOAuthScope.Get()});
-  }
-
   signin::OAuthConsumer GetOAuthConsumerForGlicUserStatus() const override {
     CHECK(base::FeatureList::IsEnabled(features::kGlicUserStatusCheck));
     return signin::OAuthConsumer(
         signin::oauth_consumer_name::kGlicUserStatusName,
         {features::kGeminiOAuth2Scope.Get()});
   }
+
+  signin::OAuthConsumer GetOAuthConsumerForGlicInvokeApi() const override {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kGlicInvokeApiName,
+        {extensions_features::kGlicInvokeApiOAuth2ScopeParam.Get()});
+#else
+    NOTREACHED();
+#endif
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForSkillsService() const override {
+    CHECK(base::FeatureList::IsEnabled(features::kSkillsEnabled));
+    CHECK(base::FeatureList::IsEnabled(features::kSkillsServiceApi));
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kSkillsServiceName,
+        {features::kSkillsServiceApiOAuth2Scope.Get()});
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForContextualTasks() const override {
+    CHECK(contextual_tasks::IsContextualTasksUIEnabled());
+    signin::ScopeSet scopes = {
+        GaiaConstants::kSearchResultsOAuth2Scope,
+        kCalendarEventsOAuth2Scope,
+        kCalendarFreeBusyOAuth2Scope,
+        kCalendarListOAuth2Scope,
+        GaiaConstants::kClearCutOAuth2Scope,
+        kDocumentsOAuth2Scope,
+        kGmailModifyOAuth2Scope,
+        GaiaConstants::kLensOAuth2Scope,
+        kPeopleReadOnlyOAuth2Scope,
+        kSpreadsheetsOAuth2Scope,
+    };
+    if (base::FeatureList::IsEnabled(
+            contextual_tasks::kContextualTasksDriveOAuthScope)) {
+      scopes.insert(GaiaConstants::kDriveOAuth2Scope);
+    }
+    if (base::FeatureList::IsEnabled(
+            contextual_tasks::kContextualTasksExtraOauthScopes)) {
+      std::string extra_scopes_str =
+          contextual_tasks::kContextualTasksOAuthScopes.Get();
+      std::vector<std::string> extra_scopes_vec =
+          base::SplitString(extra_scopes_str, ",", base::TRIM_WHITESPACE,
+                            base::SPLIT_WANT_NONEMPTY);
+      for (const std::string& extra_scope : extra_scopes_vec) {
+        scopes.insert(extra_scope);
+      }
+    }
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kContextualTasksName, std::move(scopes));
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForDrivePickerHost() const override {
+    if (base::FeatureList::IsEnabled(omnibox::kDrivePickerV2Scope)) {
+      return signin::OAuthConsumer(
+          signin::oauth_consumer_name::kDrivePickerHostName,
+          {"https://www.googleapis.com/auth/drive.file"});
+    }
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kDrivePickerHostName,
+        {"https://www.googleapis.com/auth/drive.readonly"});
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForIndigo() const override {
+    CHECK(base::FeatureList::IsEnabled(features::kIndigo));
+    std::string scopes_str = features::kIndigoScopes.Get();
+    std::vector<std::string> scopes_vec = base::SplitString(
+        scopes_str, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+    signin::ScopeSet scopes(scopes_vec.begin(), scopes_vec.end());
+    return signin::OAuthConsumer(signin::oauth_consumer_name::kIndigoName,
+                                 std::move(scopes));
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForBrowserActuator() const override {
+    CHECK(base::FeatureList::IsEnabled(browser_actuator::kBrowserActuator));
+
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kBrowserActuatorName,
+        {browser_actuator::kBrowserActuatorOAuth2ScopeParam.Get()});
+  }
+
+  signin::OAuthConsumer GetOAuthConsumerForSiteTokenProvider() const override {
+    return signin::OAuthConsumer(
+        signin::oauth_consumer_name::kSiteTokenProviderName,
+        {site_token_provider::features::kSiteTokenOAuth2Scope.Get()});
+  }
 };
+
+void ClearPrefsForOtrProfile(PrefService* prefs) {
+  prefs->SetBoolean(prefs::kSigninAllowed, false);
+  prefs->SetString(prefs::kGaiaCookieLastListAccountsBinaryData, "");
+  prefs->SetString(prefs::kGoogleServicesAccountId, "");
+  prefs->SetBoolean(prefs::kGoogleServicesConsentedToSync, false);
+  prefs->SetString(prefs::kGoogleServicesSigninScopedDeviceId, "");
+  prefs->SetList(prefs::kAccountInfo, base::ListValue());
+}
 
 }  // namespace
 
@@ -220,66 +307,15 @@ ChromeSigninClient::ChromeSigninClient(Profile* profile)
       profile_(profile),
       oauth_consumer_registry_(
           std::make_unique<ChromeOAuthConsumerRegistry>()) {
-  // Makes sure to register groups on Startup if previously set.
-  RegisterSyntheticTrialsFromPrefs();
+  if (profile_->IsOffTheRecord()) {
+    // Off-the-record (e.g. Isolated Mode) profiles start with an empty cookie
+    // jar and no accounts signed in to the browser or the content area,
+    // so do not inherit the parent profile's prefs.
+    ClearPrefsForOtrProfile(profile_->GetPrefs());
+  }
 }
 
 ChromeSigninClient::~ChromeSigninClient() = default;
-
-// static
-void ChromeSigninClient::
-    MaybeAddUserToBookmarksBubblePromoShownSyntheticFieldTrial() {
-  MaybeAddUserToUnoBookmarksSyntheticFieldTrial(
-      kBookmarksBubblePromoShownSyntheticTrialGroupNamePref);
-}
-
-// static
-void ChromeSigninClient::MaybeAddUserToUnoBookmarksSyntheticFieldTrial(
-    std::string_view synthetic_field_trial_group_pref) {
-  // Do not register groups that do not override the main feature.
-  base::FieldTrial* field_trial = base::FeatureList::GetFieldTrial(
-      switches::kSyncEnableBookmarksInTransportMode);
-  if (!field_trial) {
-    return;
-  }
-
-  PrefService* local_prefs =
-      g_browser_process ? g_browser_process->local_state() : nullptr;
-  if (!local_prefs) {
-    return;
-  }
-  local_prefs->SetString(synthetic_field_trial_group_pref,
-                         field_trial->GetGroupNameWithoutActivation());
-  RegisterSyntheticTrialsFromPrefs();
-}
-
-// static
-void ChromeSigninClient::RegisterSyntheticTrialsFromPrefs() {
-  PrefService* local_prefs =
-      g_browser_process ? g_browser_process->local_state() : nullptr;
-  if (!local_prefs) {
-    return;
-  }
-
-  std::string_view signin_from_bookmarks_group_name = local_prefs->GetString(
-      kSigninFromBookmarksBubbleSyntheticTrialGroupNamePref);
-  if (!signin_from_bookmarks_group_name.empty()) {
-    ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(
-        kSigninFromBookmarksBubbleSyntheticTrialName,
-        signin_from_bookmarks_group_name,
-        variations::SyntheticTrialAnnotationMode::kCurrentLog);
-  }
-
-  std::string_view bookmarks_bubble_promo_shown_group_name =
-      local_prefs->GetString(
-          kBookmarksBubblePromoShownSyntheticTrialGroupNamePref);
-  if (!bookmarks_bubble_promo_shown_group_name.empty()) {
-    ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(
-        kBookmarksBubblePromoShownSyntheticTrialName,
-        bookmarks_bubble_promo_shown_group_name,
-        variations::SyntheticTrialAnnotationMode::kCurrentLog);
-  }
-}
 
 void ChromeSigninClient::DoFinalInit() {
   VerifySyncToken();
@@ -350,7 +386,7 @@ bool ChromeSigninClient::IsClearPrimaryAccountAllowed() const {
 void ChromeSigninClient::PreSignOut(
     base::OnceCallback<void(SignoutDecision)> on_signout_decision_reached,
     signin_metrics::ProfileSignout signout_source_metric) {
-  DCHECK(on_signout_decision_reached);
+  CHECK(on_signout_decision_reached, base::NotFatalUntil::M162);
   DCHECK(!on_signout_decision_reached_) << "SignOut already in-progress!";
   on_signout_decision_reached_ = std::move(on_signout_decision_reached);
 
@@ -378,8 +414,7 @@ void ChromeSigninClient::PreSignOut(
       signout_source_metric == signin_metrics::ProfileSignout::kPrefChanged ||
       user_declines_sync_after_consenting_to_management;
   if (signin_util::IsForceSigninEnabled() && !profile_->IsSystemProfile() &&
-      !profile_->IsGuestSession() && !profile_->IsChild() &&
-      !keep_window_opened) {
+      !profile_->IsGuestSession() && !keep_window_opened) {
     chrome::CloseAllBrowsersWithProfile(
         profile_,
         signout_source_metric == signin_metrics::ProfileSignout::kAbortSignin ||
@@ -456,10 +491,6 @@ void ChromeSigninClient::OnPrimaryAccountChanged(
         RecordOpenTabCount(access_point, consent_level);
 #endif
 
-        if (access_point == signin_metrics::AccessPoint::kBookmarkBubble) {
-          MaybeAddUserToUnoBookmarksSyntheticFieldTrial(
-              kSigninFromBookmarksBubbleSyntheticTrialGroupNamePref);
-        }
         break;
     }
   }
@@ -482,6 +513,23 @@ ChromeSigninClient::CreateBoundSessionOAuthMultiloginDelegate() const {
 signin::OAuthConsumer ChromeSigninClient::GetOAuthConsumerFromId(
     signin::OAuthConsumerId oauth_consumer_id) const {
   return oauth_consumer_registry_->GetOAuthConsumerFromId(oauth_consumer_id);
+}
+
+bool ChromeSigninClient::IsAccountSignedInOnOtherProfile(
+    const GaiaId& gaia_id) const {
+  if (gaia_id.empty() || !g_browser_process ||
+      !g_browser_process->profile_manager()) {
+    return false;
+  }
+  std::vector<ProfileAttributesEntry*> entries =
+      g_browser_process->profile_manager()
+          ->GetProfileAttributesStorage()
+          .GetAllProfilesAttributes();
+  return std::ranges::any_of(
+      entries, [this, &gaia_id](const ProfileAttributesEntry* entry) {
+        return !entry->IsOmitted() && entry->GetPath() != profile_->GetPath() &&
+               entry->GetGAIAId() == gaia_id;
+      });
 }
 
 SigninClient::SignoutDecision ChromeSigninClient::GetSignoutDecision(
@@ -563,15 +611,10 @@ void ChromeSigninClient::RecordOpenTabCount(
   size_t tabs_count = 0;
 
 #if BUILDFLAG(IS_ANDROID)
-  for (const TabModel* model : TabModelList::models()) {
-    // Note: Even though on Android only a single regular profile is supported,
-    // there can also be an incognito profile which should be excluded here.
-    if (model->GetProfile() != profile_) {
-      continue;
-    }
-
+  TabModelList::ForEach(profile_, [&tabs_count](TabModel* model) {
     tabs_count += model->GetTabCount();
-  }
+    return true;
+  });
 #else   // !BUILDFLAG(IS_ANDROID)
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [this, &tabs_count](BrowserWindowInterface* browser) {
@@ -653,12 +696,4 @@ void ChromeSigninClient::ShowUserManager(const base::FilePath& profile_path) {
   ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
       ProfilePicker::EntryPoint::kProfileLocked));
 #endif
-}
-
-// static
-void ChromeSigninClient::RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
-  registry->RegisterStringPref(
-      kSigninFromBookmarksBubbleSyntheticTrialGroupNamePref, "");
-  registry->RegisterStringPref(
-      kBookmarksBubblePromoShownSyntheticTrialGroupNamePref, "");
 }

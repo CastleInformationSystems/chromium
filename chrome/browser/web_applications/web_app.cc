@@ -21,7 +21,6 @@
 #include "base/containers/to_value_list.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -32,8 +31,9 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/web_applications/generated_icon_fix_util.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolation_data.h"
 #include "chrome/browser/web_applications/model/display_override.h"
+#include "chrome/browser/web_applications/model/isolation_data.h"
+#include "chrome/browser/web_applications/model/safe_url_pattern_to_value.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom-shared.h"
 #include "chrome/browser/web_applications/proto/web_app.equal.h"
 #include "chrome/browser/web_applications/proto/web_app.ostream.h"
@@ -69,9 +69,6 @@
 #include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/blink/public/common/manifest/manifest_util.h"
-#include "third_party/blink/public/common/safe_url_pattern.h"
-#include "third_party/liburlpattern/options.h"
-#include "third_party/liburlpattern/pattern.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/size.h"
@@ -147,18 +144,6 @@ base::DictValue ImageResourceDebugDict(
   return root;
 }
 
-base::DictValue UrlPatternDebugValue(const blink::SafeUrlPattern& pattern) {
-  liburlpattern::Options options = {.delimiter_list = "/",
-                                    .prefix_list = "/",
-                                    .sensitive = true,
-                                    .strict = false};
-  liburlpattern::Pattern pathname(pattern.pathname, options, "[^/]+?");
-
-  base::DictValue pattern_dict;
-  pattern_dict.Set("pathname", pathname.GeneratePatternString());
-  return pattern_dict;
-}
-
 base::Value OptTabStripToDebugValue(
     std::optional<blink::Manifest::TabStrip> tab_strip) {
   if (!tab_strip.has_value()) {
@@ -190,9 +175,9 @@ base::Value OptTabStripToDebugValue(
     }
 
     home_tab_json.Set("icons", std::move(icons_json));
-    home_tab_json.Set("scope_patterns",
-                      base::ToValueList(home_tab_params.scope_patterns,
-                                        UrlPatternDebugValue));
+    home_tab_json.Set(
+        "scope_patterns",
+        base::ToValueList(home_tab_params.scope_patterns, ToValue));
     result.Set("home_tab", std::move(home_tab_json));
   }
   return base::Value(std::move(result));
@@ -242,15 +227,13 @@ void CheckValidPendingUpdateInfo(
 void RunWebAppConstructionValidations(const webapps::ManifestId& manifest_id,
                                       const GURL& start_url,
                                       const GURL& scope) {
-  CHECK(manifest_id.is_valid());
   CHECK(start_url.is_valid());
   CHECK(scope.is_valid());
-  CHECK(url::IsSameOriginWith(manifest_id, start_url))
+  CHECK(url::IsSameOriginWith(manifest_id.value(), start_url))
       << manifest_id.spec() << " vs " << start_url.spec();
   CHECK(url::IsSameOriginWith(start_url, scope))
       << start_url.spec() << " vs " << scope.spec();
   CHECK(!scope.has_ref() && !scope.has_query());
-  CHECK(!manifest_id.has_ref());
   CHECK(base::StartsWith(start_url.spec(), scope.spec(),
                          base::CompareCase::SENSITIVE))
       << "Start URL " << start_url << " must be nested in scope " << scope;
@@ -281,43 +264,48 @@ WebApp::WebApp(const webapps::ManifestId& manifest_id,
                          : std::nullopt),
       manifest_id_(manifest_id),
       parent_app_id_(parent_app_id) {
+  // Fix invalid scope values.
+  if (!scope_.is_valid() || !url::IsSameOriginWith(scope_, start_url_) ||
+      !base::StartsWith(start_url_.spec(), scope_.spec(),
+                        base::CompareCase::SENSITIVE)) {
+    DLOG(ERROR) << "Invalid scope " << scope_.possibly_invalid_spec()
+                << " for start_url " << start_url_;
+    scope_ = start_url_.GetWithoutFilename();
+  }
   // Must drop the fragments and queries per `scope` rules
   // https://w3c.github.io/manifest/#scope-member
   GURL::Replacements replacements;
   replacements.ClearRef();
   replacements.ClearQuery();
-  scope_ = scope.ReplaceComponents(replacements);
+  scope_ = scope_.ReplaceComponents(replacements);
 
   RunWebAppConstructionValidations(manifest_id, start_url, scope_);
   // Set the correct metadata so that the appropriate fields in the
   // `sync_proto_` can be initialized accordingly.
-  SetStartUrl(start_url_);
   SetManifestId(manifest_id_);
-  SetScope(scope_);
+  SetStartUrlAndScope(start_url_, scope_);
 }
 
 WebApp::WebApp(const sync_pb::WebAppSpecifics& sync_proto)
     : chromeos_data_(IsChromeOsDataMandatory()
                          ? std::make_optional<WebAppChromeOsData>()
                          : std::nullopt),
-      sync_proto_(sync_proto) {
+      sync_proto_(sync_proto),
+      manifest_id_(sync_proto.has_relative_manifest_id()
+                       ? GenerateManifestId(sync_proto.relative_manifest_id(),
+                                            GURL(sync_proto.start_url()))
+                       : GenerateManifestIdFromStartUrlOnly(
+                             GURL(sync_proto.start_url()))) {
   CHECK(sync_proto_.has_start_url() && GURL(sync_proto_.start_url()).is_valid())
       << "Invalid start_url in sync proto: " << sync_proto_.start_url();
+  CHECK(sync_proto_.has_scope() && GURL(sync_proto_.scope()).is_valid())
+      << "Invalid scope in sync proto: " << sync_proto_.scope();
   GURL start_url = GURL(sync_proto_.start_url());
-  SetStartUrl(start_url);
 
-  webapps::ManifestId manifest_id_from_sync =
-      GenerateManifestId(sync_proto_.relative_manifest_id(), start_url);
-  SetManifestId(manifest_id_from_sync);
-  app_id_ = GenerateAppIdFromManifestId(manifest_id_from_sync);
+  SetManifestId(manifest_id_);
+  app_id_ = GenerateAppIdFromManifestId(manifest_id_);
 
-  // If sync_proto_ does not have a valid scope, `SetStartUrl()` will take care
-  // of explicitly setting it to start_url without the filename.
-  if (sync_proto_.has_scope() && GURL(sync_proto_.scope()).is_valid()) {
-    SetScope(GURL(sync_proto_.scope()));
-  } else {
-    sync_proto_.clear_scope();
-  }
+  SetStartUrlAndScope(start_url, GURL(sync_proto_.scope()));
 
   // All other fields of the web app are set by the `Set<Field>()` methods. They
   // should be sanitizing the fields, but still good to check it here just in
@@ -348,16 +336,6 @@ WebAppScope WebApp::GetScope() const {
 }
 
 webapps::ManifestId WebApp::manifest_id() const {
-  // Almost all production use-cases should have the manifest_id set, but in
-  // some test it is not. If the manifest id is not set, then fall back to the
-  // start_url, as per the algorithm in
-  // https://www.w3.org/TR/appmanifest/#id-member.
-  if (manifest_id_.is_empty()) {
-    CHECK_IS_TEST();
-    // This is why the function must return a value instead of a const ref, as
-    // this object would be temporary.
-    return GenerateManifestIdFromStartUrlOnly(start_url_);
-  }
   return manifest_id_;
 }
 
@@ -484,44 +462,31 @@ void WebApp::SetDescription(const std::string& description) {
   description_ = description;
 }
 
-void WebApp::SetStartUrl(const GURL& start_url) {
+void WebApp::SetStartUrlAndScope(const GURL& start_url, const GURL& scope) {
   CHECK(start_url.is_valid());
-  if (manifest_id_.is_empty()) {
-    manifest_id_ = GenerateManifestIdFromStartUrlOnly(start_url);
-  }
-  CHECK(url::IsSameOriginWith(manifest_id(), start_url))
+  CHECK(manifest_id_.is_valid());
+  CHECK(url::IsSameOriginWith(manifest_id().value(), start_url))
       << manifest_id().spec() << " " << start_url.spec();
+  CHECK(scope.is_valid());
+  CHECK(base::StartsWith(start_url.spec(), scope.spec(),
+                         base::CompareCase::SENSITIVE));
+
   start_url_ = start_url;
 
-  // Ensure that the start_url in the sync proto is set correctly and
-  // consistently.
-  sync_proto_.clear_start_url();
-  sync_proto_.set_start_url(start_url_.spec());
-  // Ensure that scope is always set, which in turn, also sets the sync_proto_.
-  if (scope_.is_empty()) {
-    SetScope(start_url_.GetWithoutFilename());
-  }
-}
-
-void WebApp::SetScope(const GURL& scope) {
-  GURL scope_for_app = scope;
-  // If the given scope is empty, populate the scope from the `start_url_`.
-  if (scope.is_empty()) {
-    CHECK(start_url_.is_valid());
-    scope_for_app = start_url_.GetWithoutFilename();
-  }
-  CHECK(scope_for_app.is_valid());
   // Ensure that the scope can never include queries or fragments, as per spec.
   GURL::Replacements scope_replacements;
   scope_replacements.ClearRef();
   scope_replacements.ClearQuery();
-  scope_ = scope_for_app.ReplaceComponents(scope_replacements);
+  scope_ = scope.ReplaceComponents(scope_replacements);
 
   // Post-migration check: Scope should never be empty after setting.
   CHECK(!scope_.is_empty());
 
-  // Set up scope for syncing.
+  // Ensure that the start_url and scope in the sync proto is set correctly and
+  // consistently.
+  sync_proto_.clear_start_url();
   sync_proto_.clear_scope();
+  sync_proto_.set_start_url(start_url_.spec());
   sync_proto_.set_scope(scope_.spec());
 }
 
@@ -551,7 +516,7 @@ void WebApp::SetDarkModeBackgroundColor(
 }
 
 void WebApp::SetDisplayMode(DisplayMode display_mode) {
-  DCHECK_NE(DisplayMode::kUndefined, display_mode);
+  CHECK_NE(DisplayMode::kUndefined, display_mode, base::NotFatalUntil::M162);
   display_mode_ = display_mode;
 }
 
@@ -660,14 +625,21 @@ void WebApp::SetValidatedScopeExtensions(
   validated_scope_extensions_ = std::move(validated_scope_extensions);
 }
 
+void WebApp::SetOriginAssociationLastValidationCheckTime(
+    const std::optional<base::Time>& time) {
+  origin_association_last_validation_check_time_ = time;
+}
+
 void WebApp::SetLockScreenStartUrl(const GURL& lock_screen_start_url) {
-  DCHECK(lock_screen_start_url.is_empty() || lock_screen_start_url.is_valid());
+  CHECK(lock_screen_start_url.is_empty() || lock_screen_start_url.is_valid(),
+        base::NotFatalUntil::M162);
   lock_screen_start_url_ = lock_screen_start_url;
 }
 
 void WebApp::SetNoteTakingNewNoteUrl(const GURL& note_taking_new_note_url) {
-  DCHECK(note_taking_new_note_url.is_empty() ||
-         note_taking_new_note_url.is_valid());
+  CHECK(note_taking_new_note_url.is_empty() ||
+            note_taking_new_note_url.is_valid(),
+        base::NotFatalUntil::M162);
   note_taking_new_note_url_ = note_taking_new_note_url;
 }
 
@@ -680,8 +652,13 @@ void WebApp::SetLastBadgingTime(const base::Time& time) {
   last_badging_time_ = time;
 }
 
-void WebApp::SetLastLaunchTime(const base::Time& time) {
-  last_launch_time_ = time;
+void WebApp::SetLastLaunchTime(
+    const std::optional<base::Time>& last_launch_time) {
+  if (last_launch_time.has_value()) {
+    CHECK(!last_launch_time->is_null())
+        << "Set last_launch_time to std::nullopt instead of a null time";
+  }
+  last_launch_time_ = last_launch_time;
 }
 
 void WebApp::SetFirstInstallTime(const base::Time& time) {
@@ -702,8 +679,7 @@ void WebApp::SetLaunchQueryParams(
 }
 
 void WebApp::SetManifestUrl(const GURL& manifest_url) {
-  CHECK(manifest_url.is_valid() || manifest_url.is_empty(),
-        base::NotFatalUntil::M138);
+  CHECK(manifest_url.is_valid() || manifest_url.is_empty());
   manifest_url_ = manifest_url;
 }
 
@@ -753,7 +729,7 @@ void WebApp::SetIsolationData(IsolationData isolation_data) {
   CHECK(manifest_id_.is_valid()
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS)
-        && manifest_id_.SchemeIs(webapps::kIsolatedAppScheme))
+        && manifest_id_.value().SchemeIs(webapps::kIsolatedAppScheme))
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS)
       ;
@@ -799,8 +775,9 @@ void WebApp::SetRelatedApplications(
 void WebApp::AddPlaceholderInfoToManagementExternalConfigMap(
     WebAppManagement::Type type,
     bool is_placeholder) {
-  DCHECK_NE(type, WebAppManagement::Type::kSync);
-  DCHECK_NE(type, WebAppManagement::Type::kUserInstalled);
+  CHECK_NE(type, WebAppManagement::Type::kSync, base::NotFatalUntil::M162);
+  CHECK_NE(type, WebAppManagement::Type::kUserInstalled,
+           base::NotFatalUntil::M162);
   CHECK(!WebAppManagement::IsIwaType(type)) << type;
   management_to_external_config_map_[type].is_placeholder = is_placeholder;
 }
@@ -808,10 +785,11 @@ void WebApp::AddPlaceholderInfoToManagementExternalConfigMap(
 void WebApp::AddInstallURLToManagementExternalConfigMap(
     WebAppManagement::Type type,
     GURL install_url) {
-  DCHECK_NE(type, WebAppManagement::Type::kSync);
-  DCHECK_NE(type, WebAppManagement::Type::kUserInstalled);
+  CHECK_NE(type, WebAppManagement::Type::kSync, base::NotFatalUntil::M162);
+  CHECK_NE(type, WebAppManagement::Type::kUserInstalled,
+           base::NotFatalUntil::M162);
   CHECK(!WebAppManagement::IsIwaType(type)) << type;
-  DCHECK(install_url.is_valid());
+  CHECK(install_url.is_valid(), base::NotFatalUntil::M162);
   management_to_external_config_map_[type].install_urls.emplace(
       std::move(install_url));
 }
@@ -819,10 +797,11 @@ void WebApp::AddInstallURLToManagementExternalConfigMap(
 void WebApp::AddPolicyIdToManagementExternalConfigMap(
     WebAppManagement::Type type,
     std::string policy_id) {
-  DCHECK_NE(type, WebAppManagement::Type::kSync);
-  DCHECK_NE(type, WebAppManagement::Type::kUserInstalled);
+  CHECK_NE(type, WebAppManagement::Type::kSync, base::NotFatalUntil::M162);
+  CHECK_NE(type, WebAppManagement::Type::kUserInstalled,
+           base::NotFatalUntil::M162);
   CHECK(!WebAppManagement::IsIwaType(type)) << type;
-  DCHECK(!policy_id.empty());
+  CHECK(!policy_id.empty(), base::NotFatalUntil::M162);
   management_to_external_config_map_[type].additional_policy_ids.emplace(
       std::move(policy_id));
 }
@@ -905,9 +884,7 @@ void WebApp::SetValidatedMigrationSources(
 
 void WebApp::SetPendingMigrationInfo(std::optional<PendingMigrationInfo> info) {
   if (info.has_value()) {
-    GURL manifest_id(info->manifest_id());
-    CHECK(manifest_id.is_valid());
-    CHECK(!url::Origin::Create(manifest_id).opaque());
+    CHECK(!url::Origin::Create(info->manifest_id().value()).opaque());
   }
   pending_migration_info_ = std::move(info);
 }
@@ -1043,6 +1020,11 @@ void WebApp::MergeDataFromSyncSystem(
         sync_proto_.migrated_from_manifest_id());
   }
 
+  // `WebAppSyncBridge::PrepareLocalUpdateFromSyncChange()` relies on
+  // `IsEntityDataValid()` to guarantee a parseable `start_url` and then
+  // populates a non-empty name on `modified_sync_proto` before merging.
+  CHECK(!modified_sync_proto.name().empty(), base::NotFatalUntil::M162);
+
   sync_proto_ = std::move(modified_sync_proto);
   CHECK(HasCurrentPlatformUserDisplayMode(sync_proto_));
 }
@@ -1155,6 +1137,7 @@ bool WebApp::operator==(const WebApp& other) const {
         app.disallowed_launch_protocols_,
         app.scope_extensions_,
         app.validated_scope_extensions_,
+        app.origin_association_last_validation_check_time_,
         app.lock_screen_start_url_,
         app.note_taking_new_note_url_,
         app.last_badging_time_,
@@ -1298,7 +1281,11 @@ base::Value WebApp::AsDebugValueWithOnlyPlatformAgnosticFields() const {
 
   root.Set("last_badging_time", base::ToString(last_badging_time_));
 
-  root.Set("last_launch_time", base::ToString(last_launch_time_));
+  if (last_launch_time_.has_value()) {
+    root.Set("last_launch_time", base::ToString(*last_launch_time_));
+  } else {
+    root.Set("last_launch_time", base::Value());
+  }
 
   if (launch_handler_) {
     base::DictValue launch_handler_json;
@@ -1353,6 +1340,13 @@ base::Value WebApp::AsDebugValueWithOnlyPlatformAgnosticFields() const {
 
   root.Set("scope_extensions_validated",
            ConvertDebugValueList(validated_scope_extensions_));
+
+  if (origin_association_last_validation_check_time_.has_value()) {
+    root.Set("origin_association_last_validation_check_time",
+             base::ToString(*origin_association_last_validation_check_time_));
+  } else {
+    root.Set("origin_association_last_validation_check_time", base::Value());
+  }
 
   root.Set("window_controls_overlay_enabled", window_controls_overlay_enabled_);
 
@@ -1439,10 +1433,9 @@ base::Value WebApp::AsDebugValue() const {
 }
 
 void WebApp::SetManifestId(const webapps::ManifestId& manifest_id) {
-  CHECK(manifest_id.is_valid());
-  CHECK(start_url_.is_empty() || url::IsSameOriginWith(start_url_, manifest_id))
+  CHECK(start_url_.is_empty() ||
+        url::IsSameOriginWith(start_url_, manifest_id.value()))
       << start_url_.spec() << " vs " << manifest_id.spec();
-  CHECK(!manifest_id.has_ref());
   manifest_id_ = manifest_id;
 
   // Ensure sync proto is initialized and remains consistent.

@@ -19,14 +19,16 @@
 #include "chrome/browser/ui/sync/browser_synced_window_delegates_getter.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/url_constants.h"
-#include "components/dom_distiller/core/url_constants.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/sync/model/data_type_store_service.h"
+#include "components/sync_device_info/device_info.h"
 #include "components/sync_device_info/device_info_sync_service.h"
 #include "components/sync_device_info/device_info_tracker.h"
+#include "components/sync_device_info/device_name_util.h"
 #include "components/sync_sessions/session_sync_prefs.h"
 #include "components/sync_sessions/session_sync_service_impl.h"
 #include "components/sync_sessions/sync_sessions_client.h"
+#include "components/web_distiller/core/url_constants.h"
 #include "content/public/common/url_utils.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -38,7 +40,7 @@ namespace {
 bool ShouldSyncURLImpl(const GURL& url) {
   return url.is_valid() && !content::HasWebUIScheme(url) &&
          !url.SchemeIs(chrome::kChromeNativeScheme) && !url.SchemeIsFile() &&
-         !url.SchemeIs(dom_distiller::kDomDistillerScheme);
+         !url.SchemeIs(web_distiller::kWebDistillerScheme);
 }
 
 // Chrome implementation of SyncSessionsClient.
@@ -48,9 +50,7 @@ class SyncSessionsClientImpl final : public sync_sessions::SyncSessionsClient {
       : profile_(profile), session_sync_prefs_(profile->GetPrefs()) {
     window_delegates_getter_ =
 #if BUILDFLAG(IS_ANDROID)
-        // Android doesn't have multi-profile support, so no need to pass the
-        // profile in.
-        std::make_unique<browser_sync::SyncedWindowDelegatesGetterAndroid>();
+        std::make_unique<SyncedWindowDelegatesGetterAndroid>(profile);
 #else   // BUILDFLAG(IS_ANDROID)
         std::make_unique<browser_sync::BrowserSyncedWindowDelegatesGetter>(
             profile);
@@ -61,6 +61,23 @@ class SyncSessionsClientImpl final : public sync_sessions::SyncSessionsClient {
   SyncSessionsClientImpl& operator=(const SyncSessionsClientImpl&) = delete;
 
   ~SyncSessionsClientImpl() override = default;
+
+  std::optional<std::string> GetSessionDisplayNameFromDeviceInfo(
+      const std::string& session_tag) const override {
+    syncer::DeviceInfoSyncService* service =
+        DeviceInfoSyncServiceFactory::GetForProfile(profile_);
+    CHECK(service);
+
+    const syncer::DeviceInfoTracker* tracker = service->GetDeviceInfoTracker();
+    CHECK(tracker);
+
+    const syncer::DeviceInfo* device_info =
+        tracker->GetChromeDeviceInfo(session_tag);
+    if (!device_info) {
+      return std::nullopt;
+    }
+    return syncer::GetDeviceDisplayName(device_info);
+  }
 
   // SyncSessionsClient implementation.
   sync_sessions::SessionSyncPrefs* GetSessionSyncPrefs() override {
@@ -138,9 +155,8 @@ SessionSyncServiceFactory* SessionSyncServiceFactory::GetInstance() {
   return instance.get();
 }
 
-// static - exposed for testing and metrics.
-bool SessionSyncServiceFactory::ShouldSyncURLForTestingAndMetrics(
-    const GURL& url) {
+// static
+bool SessionSyncServiceFactory::ShouldSyncURL(const GURL& url) {
   return ShouldSyncURLImpl(url);
 }
 
@@ -149,12 +165,8 @@ SessionSyncServiceFactory::SessionSyncServiceFactory()
           "SessionSyncService",
           ProfileSelections::Builder()
               .WithRegular(ProfileSelection::kOriginalOnly)
-              // TODO(crbug.com/40257657): Check if this service is needed in
-              // Guest mode.
-              .WithGuest(ProfileSelection::kOriginalOnly)
-              // TODO(crbug.com/41488885): Check if this service is needed for
-              // Ash Internals.
-              .WithAshInternals(ProfileSelection::kOriginalOnly)
+              .WithGuest(ProfileSelection::kNone)
+              .WithAshInternals(ProfileSelection::kNone)
               .Build()) {
   DependsOn(DataTypeStoreServiceFactory::GetInstance());
   DependsOn(DeviceInfoSyncServiceFactory::GetInstance());

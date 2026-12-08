@@ -47,8 +47,8 @@ PartialTranslateBubbleModelImpl::PartialTranslateBubbleModelImpl(
       target_text_(target_text),
       partial_translate_manager_(std::move(partial_translate_manager)),
       ui_languages_manager_(std::move(ui_languages_manager)) {
-  DCHECK_NE(VIEW_STATE_SOURCE_LANGUAGE, view_state);
-  DCHECK_NE(VIEW_STATE_TARGET_LANGUAGE, view_state);
+  CHECK_NE(VIEW_STATE_SOURCE_LANGUAGE, view_state, base::NotFatalUntil::M162);
+  CHECK_NE(VIEW_STATE_TARGET_LANGUAGE, view_state, base::NotFatalUntil::M162);
 }
 
 PartialTranslateBubbleModelImpl::~PartialTranslateBubbleModelImpl() = default;
@@ -136,6 +136,17 @@ std::u16string PartialTranslateBubbleModelImpl::GetTargetLanguageNameAt(
   // Add 1 to account for unknown language option at index 0 in
   // TranslateUILanguagesManager language list.
   return ui_languages_manager_->GetLanguageNameAt(index + 1);
+}
+
+std::optional<size_t>
+PartialTranslateBubbleModelImpl::GetTargetLanguageIndexForCode(
+    const std::string& language_code) const {
+  for (size_t i = 0; i < ui_languages_manager_->GetNumberOfLanguages(); ++i) {
+    if (ui_languages_manager_->GetLanguageCodeAt(i) == language_code) {
+      return i == 0 ? std::nullopt : std::make_optional<size_t>(i - 1);
+    }
+  }
+  return std::nullopt;
 }
 
 int PartialTranslateBubbleModelImpl::GetSourceLanguageIndex() const {

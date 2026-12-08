@@ -9,6 +9,7 @@
 #import "ios/chrome/browser/incognito_reauth/ui_bundled/incognito_reauth_mediator.h"
 #import "ios/chrome/browser/incognito_reauth/ui_bundled/incognito_reauth_scene_agent.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
@@ -98,15 +99,6 @@
   return _mediator;
 }
 
-#pragma mark - Superclass overrides
-
-- (LegacyGridTransitionLayout*)legacyTransitionLayout {
-  if (self.tabGroupCoordinator) {
-    return [self.tabGroupCoordinator.viewController
-                .gridViewController legacyTransitionLayout];
-  }
-  return [self.gridViewController legacyTransitionLayout];
-}
 
 - (TabGridTransitionLayout*)transitionLayout {
   if (self.tabGroupCoordinator) {
@@ -245,7 +237,7 @@
       [[TabGridEmptyStateView alloc] initWithPage:TabGridPageIncognitoTabs];
   gridViewController.emptyStateView.accessibilityIdentifier =
       kTabGridIncognitoTabsEmptyStateIdentifier;
-  gridViewController.theme = GridThemeDark;
+  gridViewController.theme = GridTheme::kDark;
 
   _mediator.consumer = gridViewController;
 

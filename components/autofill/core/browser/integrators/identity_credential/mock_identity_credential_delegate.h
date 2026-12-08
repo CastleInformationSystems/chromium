@@ -24,14 +24,14 @@ class MockIdentityCredentialDelegate : public IdentityCredentialDelegate {
                const FormStructure* form_structure,
                const FormFieldData& field,
                const AutofillField* autofill_field,
-               const AutofillClient& client),
-              (const override));
+               AutofillClient& client),
+              (const, override));
   MOCK_METHOD(void,
               NotifySuggestionAccepted,
               (const Suggestion& suggestion,
                bool show_modal,
                OnFederatedTokenReceivedCallback callback),
-              (const override));
+              (const, override));
   MOCK_METHOD(std::unique_ptr<SuggestionGenerator>,
               GetIdentityCredentialSuggestionGenerator,
               (),

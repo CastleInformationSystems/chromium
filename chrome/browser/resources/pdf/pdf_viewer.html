@@ -14,7 +14,6 @@ import {AnnotationMode} from './constants.js';
     .enableUndoRedo="${!this.isTextboxActive_()}"
     .hasInk2Edits="${this.hasInk2AnnotationEdits_()}"
 </if>
-    .rotated="${this.isRotated_()}"
     .formFieldFocus="${this.formFieldFocus_}"
     .sidenavCollapsed="${this.sidenavCollapsed_}"
     .twoUpViewEnabled="${this.twoUpViewEnabled_}"
@@ -46,9 +45,6 @@ import {AnnotationMode} from './constants.js';
 <if expr="enable_pdf_save_to_drive">
     @save-to-drive="${this.onSaveToDrive_}"
 </if>
-<if expr="enable_pdf_ink2">
-    @strokes-updated="${this.onStrokesUpdated_}"
-</if>
     hidden>
 </viewer-toolbar>
 
@@ -60,6 +56,7 @@ import {AnnotationMode} from './constants.js';
         .bookmarks="${this.bookmarks_}"
         .clockwiseRotations="${this.clockwiseRotations_}"
         .docLength="${this.docLength_}"
+        .sidenavCollapsed="${this.sidenavCollapsed_}"
         .strings="${this.strings}"
         @change-page="${this.onChangePage_}"
         @change-page-and-xy="${this.onChangePageAndXy_}"
@@ -73,10 +70,9 @@ import {AnnotationMode} from './constants.js';
       </div>
       <if expr="enable_pdf_ink2">
         ${this.isInTextAnnotationMode_() ? html`
-          <div class="text-box-container">
-            <ink-text-box @state-changed="${this.onTextBoxStateChanged_}">
-            </ink-text-box>
-          </div>` : ''}
+          <ink-text-annotations .viewport="${this.viewport}"
+              @state-changed="${this.onTextBoxStateChanged_}">
+          </ink-text-annotations>` : ''}
       </if>
       <div id="content">
       </div>
@@ -92,6 +88,8 @@ import {AnnotationMode} from './constants.js';
           </viewer-bottom-toolbar>
           <viewer-text-bottom-toolbar toolbar-name="${AnnotationMode.TEXT}">
           </viewer-text-bottom-toolbar>
+          <viewer-signature-bottom-toolbar toolbar-name="${AnnotationMode.SIGNATURE}">
+          </viewer-signature-bottom-toolbar>
         </cr-page-selector>` : ''}
     </if>
   </div>
@@ -103,6 +101,8 @@ import {AnnotationMode} from './constants.js';
         </viewer-side-panel>
         <viewer-text-side-panel page-name="${AnnotationMode.TEXT}">
         </viewer-text-side-panel>
+        <viewer-signature-side-panel page-name="${AnnotationMode.SIGNATURE}">
+        </viewer-signature-side-panel>
       </cr-page-selector>
     ` : ''}
   </if>
@@ -136,4 +136,10 @@ ${this.pdfSaveToDriveEnabled_ ? html`<viewer-save-to-drive-bubble
     .state="${this.saveToDriveState_}"
     @save-to-drive-bubble-action="${this.onSaveToDriveBubbleAction_}">
 </viewer-save-to-drive-bubble>` : ''}
+</if>
+
+<if expr="enable_pdf_ink2">
+${this.showSignatureDialog_ ? html`<viewer-signature-dialog
+    @close="${this.onSignatureDialogClose_}">
+</viewer-signature-dialog>` : ''}
 </if>

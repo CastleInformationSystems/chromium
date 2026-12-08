@@ -12,16 +12,31 @@
 #include <utility>
 #include <vector>
 
+#include "ash/constants/ash_pref_names.h"
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted.h"
 #include "base/test/bind.h"
+#include "base/test/gmock_callback_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_mock_clock_override.h"
 #include "base/test/values_test_util.h"
 #include "base/values.h"
-#include "chrome/test/chromeos/printing/fake_local_printer_chromeos.h"
-#include "chromeos/crosapi/mojom/local_printer.mojom.h"
+#include "chrome/browser/ash/login/users/profile_user_manager_controller.h"
+#include "chrome/browser/ash/login/users/scoped_account_id_annotator.h"
+#include "chrome/browser/ash/printing/fake_local_printer.h"
+#include "chrome/browser/ash/printing/ipp_client_info_calculator.h"
+#include "chrome/common/pref_names.h"
+#include "chrome/test/base/testing_browser_process.h"
+#include "chrome/test/base/testing_profile.h"
+#include "chrome/test/base/testing_profile_manager.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/printing/printer_configuration.h"
+#include "components/account_id/account_id.h"
+#include "components/account_id/account_id_literal.h"
+#include "components/prefs/testing_pref_service.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/session_manager/test/user_session_test_environment.h"
+#include "components/user_manager/test_helper.h"
 #include "content/public/test/browser_task_environment.h"
 #include "printing/backend/print_backend.h"
 #include "printing/print_job_constants.h"
@@ -33,9 +48,6 @@ namespace printing {
 
 namespace {
 
-using ::crosapi::mojom::GetOAuthAccessTokenResult;
-using ::crosapi::mojom::LocalPrinter;
-using ::crosapi::mojom::OAuthNotNeeded;
 using ::printing::mojom::IppClientInfo;
 using ::printing::mojom::IppClientInfoPtr;
 using ::testing::ElementsAre;
@@ -44,58 +56,44 @@ using ::testing::Return;
 using ::testing::WithArg;
 
 constexpr auto kStatusTimestamp = base::Time::FromSecondsSinceUnixEpoch(1e9);
+constexpr char kUsername[] = "chronos";
+constexpr char kEmail[] = "email@example.com";
+constexpr auto kAccountId =
+    AccountId::Literal::FromUserEmailGaiaId(kEmail,
+                                            GaiaId::Literal("123456789"));
 
-// A `LocalPrinter` implementation where all functions run callbacks with
-// reasonable default values.
-class TestLocalPrinter : public FakeLocalPrinter {
+class FakeIppClientInfoCalculator
+    : public ash::printing::IppClientInfoCalculator {
  public:
-  void GetUsernamePerPolicy(GetUsernamePerPolicyCallback callback) override {
-    std::move(callback).Run(std::nullopt);
+  FakeIppClientInfoCalculator() = default;
+  ~FakeIppClientInfoCalculator() override = default;
+
+  printing::mojom::IppClientInfoPtr GetOsInfo() const override {
+    get_os_info_called_ = true;
+    return os_info_ ? os_info_->Clone() : nullptr;
   }
 
-  void GetOAuthAccessToken(const std::string& printer_id,
-                           GetOAuthAccessTokenCallback callback) override {
-    std::move(callback).Run(
-        GetOAuthAccessTokenResult::NewNone(OAuthNotNeeded::New()));
+  printing::mojom::IppClientInfoPtr GetDeviceInfo() const override {
+    get_device_info_called_ = true;
+    return device_info_ ? device_info_->Clone() : nullptr;
   }
 
-  void GetIppClientInfo(const std::string& printer_id,
-                        GetIppClientInfoCallback callback) override {
-    std::move(callback).Run({});
+  void SetOsInfo(printing::mojom::IppClientInfoPtr os_info) {
+    os_info_ = std::move(os_info);
   }
-};
 
-class MockLocalPrinter : public TestLocalPrinter {
- public:
-  MOCK_METHOD(void,
-              GetUsernamePerPolicy,
-              (GetUsernamePerPolicyCallback callback));
-  MOCK_METHOD(void,
-              GetOAuthAccessToken,
-              (const std::string& printer_id,
-               GetOAuthAccessTokenCallback callback));
-  MOCK_METHOD(void,
-              GetIppClientInfo,
-              (const std::string& printer_id,
-               GetIppClientInfoCallback callback));
-
-  void DelegateToBase() {
-    ON_CALL(*this, GetUsernamePerPolicy)
-        .WillByDefault([this](GetUsernamePerPolicyCallback cb) {
-          return TestLocalPrinter::GetUsernamePerPolicy(std::move(cb));
-        });
-    ON_CALL(*this, GetOAuthAccessToken)
-        .WillByDefault([this](const std::string& printer_id,
-                              GetOAuthAccessTokenCallback cb) {
-          return TestLocalPrinter::GetOAuthAccessToken(printer_id,
-                                                       std::move(cb));
-        });
-    ON_CALL(*this, GetIppClientInfo)
-        .WillByDefault([this](const std::string& printer_id,
-                              GetIppClientInfoCallback cb) {
-          return TestLocalPrinter::GetIppClientInfo(printer_id, std::move(cb));
-        });
+  void SetDeviceInfo(printing::mojom::IppClientInfoPtr device_info) {
+    device_info_ = std::move(device_info);
   }
+
+  bool get_os_info_called() const { return get_os_info_called_; }
+  bool get_device_info_called() const { return get_device_info_called_; }
+
+ private:
+  printing::mojom::IppClientInfoPtr os_info_;
+  printing::mojom::IppClientInfoPtr device_info_;
+  mutable bool get_os_info_called_ = false;
+  mutable bool get_device_info_called_ = false;
 };
 
 // Used as a callback to `StartGetPrinters()` in tests.
@@ -148,7 +146,8 @@ class LocalPrinterHandlerChromeosNoAshTest : public testing::Test {
 
   void SetUp() override {
     local_printer_handler_ = LocalPrinterHandlerChromeos::CreateForTesting(
-        /*cros_local_printer=*/nullptr, /*local_printer=*/nullptr);
+        /*local_printer=*/nullptr,
+        /*ipp_client_info_calculator=*/nullptr);
   }
 
   LocalPrinterHandlerChromeos* local_printer_handler() {
@@ -172,19 +171,65 @@ class LocalPrinterHandlerChromeosWithAshTest : public testing::Test {
   ~LocalPrinterHandlerChromeosWithAshTest() override = default;
 
   void SetUp() override {
-    local_printer_handler_ =
-        LocalPrinterHandlerChromeos::CreateForTesting(&local_printer_, nullptr);
+    user_session_test_environment_ =
+        std::make_unique<ash::test::UserSessionTestEnvironment>(
+            TestingBrowserProcess::GetGlobal()->GetTestingLocalState());
+    profile_manager_ = std::make_unique<TestingProfileManager>(
+        TestingBrowserProcess::GetGlobal());
+    ASSERT_TRUE(profile_manager_->SetUp());
+    profile_user_manager_controller_ =
+        std::make_unique<ash::ProfileUserManagerController>(
+            profile_manager_->profile_manager(),
+            user_manager::UserManager::Get());
+
+    ASSERT_TRUE(user_session_test_environment_->AddRegularUser(kAccountId));
+    user_session_test_environment_->LogIn(kAccountId);
+
+    ash::ScopedAccountIdAnnotator annotator(profile_manager_->profile_manager(),
+                                            kAccountId);
+    profile_ = profile_manager_->CreateTestingProfile(kEmail);
+
+    auto ipp_client_info_calculator =
+        std::make_unique<FakeIppClientInfoCalculator>();
+    ipp_client_info_calculator_ = ipp_client_info_calculator.get();
+    local_printer_handler_ = LocalPrinterHandlerChromeos::CreateForTesting(
+        &local_printer_, std::move(ipp_client_info_calculator));
+  }
+
+  void TearDown() override {
+    ipp_client_info_calculator_ = nullptr;
+    local_printer_handler_.reset();
+    profile_ = nullptr;
+    profile_manager_->DeleteAllTestingProfiles();
+    profile_manager_.reset();
+    profile_user_manager_controller_.reset();
+    user_session_test_environment_.reset();
   }
 
   LocalPrinterHandlerChromeos* local_printer_handler() {
     return local_printer_handler_.get();
   }
-  MockLocalPrinter& local_printer() { return local_printer_; }
+  ash::FakeLocalPrinter& local_printer() { return local_printer_; }
+  FakeIppClientInfoCalculator& ipp_client_info_calculator() {
+    return *ipp_client_info_calculator_;
+  }
+  ash::test::UserSessionTestEnvironment* user_session_test_environment() {
+    return user_session_test_environment_.get();
+  }
+
+  TestingProfile* profile() { return profile_; }
 
  private:
-  NiceMock<MockLocalPrinter> local_printer_;
+  ash::FakeLocalPrinter local_printer_;
   content::BrowserTaskEnvironment task_environment_;
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
+  std::unique_ptr<ash::ProfileUserManagerController>
+      profile_user_manager_controller_;
+  std::unique_ptr<TestingProfileManager> profile_manager_;
   std::unique_ptr<LocalPrinterHandlerChromeos> local_printer_handler_;
+  raw_ptr<TestingProfile> profile_;
+  raw_ptr<FakeIppClientInfoCalculator> ipp_client_info_calculator_;
 };
 
 TEST_F(LocalPrinterHandlerChromeosNoAshTest,
@@ -249,7 +294,7 @@ TEST_F(LocalPrinterHandlerChromeosNoAshTest, GetAshJobSettingsEmpty) {
 }
 
 TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsEmpty) {
-  local_printer().DelegateToBase();
+  local_printer().AddPrinter(chromeos::Printer("printer1"));
   base::DictValue fetched_settings;
   local_printer_handler()->GetAshJobSettingsForTesting(
       "printer1",
@@ -257,16 +302,16 @@ TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsEmpty) {
       kInitialJobSettings.Clone());
 
   EXPECT_EQ(fetched_settings, kInitialJobSettings);
+  EXPECT_EQ(1, local_printer().get_printer_call_count());
+  EXPECT_TRUE(ipp_client_info_calculator().get_os_info_called());
+  EXPECT_FALSE(ipp_client_info_calculator().get_device_info_called());
 }
 
 TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsUsername) {
-  local_printer().DelegateToBase();
-  auto return_expected_username =
-      [](LocalPrinter::GetUsernamePerPolicyCallback cb) {
-        std::move(cb).Run("chronos");
-      };
-  EXPECT_CALL(local_printer(), GetUsernamePerPolicy)
-      .WillOnce(WithArg<0>(return_expected_username));
+  local_printer().AddPrinter(chromeos::Printer("printer1"));
+  user_manager::UserManager::Get()->SaveUserDisplayEmail(kAccountId, kUsername);
+  profile()->GetPrefs()->SetBoolean(
+      ash::prefs::kPrintingSendUsernameAndFilenameEnabled, true);
 
   base::DictValue fetched_settings;
   local_printer_handler()->GetAshJobSettingsForTesting(
@@ -282,17 +327,25 @@ TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsUsername) {
     "sendUserInfo": true
   })");
   EXPECT_EQ(fetched_settings, kExpectedValue);
+  EXPECT_EQ(1, local_printer().get_printer_call_count());
+  EXPECT_TRUE(ipp_client_info_calculator().get_os_info_called());
+  EXPECT_FALSE(ipp_client_info_calculator().get_device_info_called());
+}
+
+TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetEulaUrl) {
+  local_printer().AddPrinter(chromeos::Printer("printer1"));
+  local_printer().SetEulaUrl("printer1", GURL("https://example.com/eula"));
+  std::string fetched_eula_url = "unset";
+  local_printer_handler()->StartGetEulaUrl(
+      "printer1",
+      base::BindOnce(&RecordGetEulaUrl, std::ref(fetched_eula_url)));
+  EXPECT_EQ("https://example.com/eula", fetched_eula_url);
+  EXPECT_EQ(1, local_printer().get_eula_url_call_count());
 }
 
 TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsOAuthToken) {
-  local_printer().DelegateToBase();
-  auto return_expected_oauth_token =
-      [](LocalPrinter::GetOAuthAccessTokenCallback cb) {
-        std::move(cb).Run(GetOAuthAccessTokenResult::NewToken(
-            crosapi::mojom::OAuthAccessToken::New("token")));
-      };
-  EXPECT_CALL(local_printer(), GetOAuthAccessToken)
-      .WillOnce(WithArg<1>(return_expected_oauth_token));
+  local_printer().AddPrinter(chromeos::Printer("printer1"));
+  local_printer().SetOAuthAccessToken("printer1", "token");
 
   base::DictValue fetched_settings;
   local_printer_handler()->GetAshJobSettingsForTesting(
@@ -306,38 +359,36 @@ TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsOAuthToken) {
     "chromeos-access-oauth-token": "token"
   })");
   EXPECT_EQ(fetched_settings, kExpectedValue);
+  EXPECT_EQ(1, local_printer().get_oauth_token_call_count());
 }
 
 TEST_F(LocalPrinterHandlerChromeosWithAshTest,
        GetAshJobSettingsClientInfoEmptyPrinterId) {
-  local_printer().DelegateToBase();
-  EXPECT_CALL(local_printer(), GetIppClientInfo).Times(0);
-
   base::DictValue fetched_settings;
   local_printer_handler()->GetAshJobSettingsForTesting(
       "", base::BindOnce(&RecordAshJobSettings, std::ref(fetched_settings)),
       kInitialJobSettings.Clone());
 
   EXPECT_EQ(fetched_settings, kInitialJobSettings);
+  EXPECT_EQ(0, local_printer().get_printer_call_count());
+  EXPECT_FALSE(ipp_client_info_calculator().get_os_info_called());
+  EXPECT_FALSE(ipp_client_info_calculator().get_device_info_called());
 }
 
 TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsClientInfo) {
-  local_printer().DelegateToBase();
+  user_manager::UserManager::Get()->SetUserPolicyStatus(
+      kAccountId, /*is_managed=*/true, /*is_affiliated=*/true);
+  chromeos::Printer printer("printer1");
+  printer.set_source(chromeos::Printer::Source::SRC_POLICY);
+  printer.SetUri("ipps://printer.example.com/");
+  local_printer().AddPrinter(printer);
   const std::vector<IppClientInfo> expected_client_info{
       {IppClientInfo::ClientType::kOperatingSystem, "ChromeOS", "patch",
        "str_version", "version"},
       {IppClientInfo::ClientType::kOther, "chromebook-42", std::nullopt, "",
        std::nullopt}};
-  auto return_expected_client_info =
-      [client_info =
-           expected_client_info](LocalPrinter::GetIppClientInfoCallback cb) {
-        std::vector<IppClientInfoPtr> client_infos_to_send;
-        client_infos_to_send.push_back(client_info[0].Clone());
-        client_infos_to_send.push_back(client_info[1].Clone());
-        std::move(cb).Run(std::move(client_infos_to_send));
-      };
-  EXPECT_CALL(local_printer(), GetIppClientInfo)
-      .WillOnce(WithArg<1>(std::move(return_expected_client_info)));
+  ipp_client_info_calculator().SetOsInfo(expected_client_info[0].Clone());
+  ipp_client_info_calculator().SetDeviceInfo(expected_client_info[1].Clone());
 
   base::DictValue fetched_settings;
   local_printer_handler()->GetAshJobSettingsForTesting(
@@ -364,6 +415,9 @@ TEST_F(LocalPrinterHandlerChromeosWithAshTest, GetAshJobSettingsClientInfo) {
     ]
   })");
   EXPECT_EQ(fetched_settings, kExpectedValue);
+  EXPECT_EQ(1, local_printer().get_printer_call_count());
+  EXPECT_TRUE(ipp_client_info_calculator().get_os_info_called());
+  EXPECT_TRUE(ipp_client_info_calculator().get_device_info_called());
 }
 
 TEST(LocalPrinterHandlerChromeos, PrinterToValue) {
@@ -399,6 +453,9 @@ TEST(LocalPrinterHandlerChromeos, PrinterToValue) {
          "allowedValues": []
       },
       "duplex": {
+         "allowedValues": []
+      },
+      "layout": {
          "allowedValues": []
       },
       "mediaSize": {
@@ -508,12 +565,12 @@ TEST(LocalPrinterHandlerChromeos, ManagedPrintOptionsToValue_Duplex) {
 
   EXPECT_EQ(*managed_print_options_dict.FindDict(kManagedPrintOptions_Duplex)
                  ->FindInt(kManagedPrintOptions_DefaultValue),
-            static_cast<int>(crosapi::mojom::DuplexType::kOneSided));
+            static_cast<int>(chromeos::Printer::DuplexType::kOneSided));
   EXPECT_THAT(
       *managed_print_options_dict.FindDict(kManagedPrintOptions_Duplex)
            ->FindList(kManagedPrintOptions_AllowedValues),
-      ElementsAre(static_cast<int>(crosapi::mojom::DuplexType::kOneSided),
-                  static_cast<int>(crosapi::mojom::DuplexType::kShortEdge)));
+      ElementsAre(static_cast<int>(chromeos::Printer::DuplexType::kOneSided),
+                  static_cast<int>(chromeos::Printer::DuplexType::kShortEdge)));
 }
 
 TEST(LocalPrinterHandlerChromeos, ManagedPrintOptionsToValue_Color) {
@@ -565,12 +622,12 @@ TEST(LocalPrinterHandlerChromeos, ManagedPrintOptionsToValue_Quality) {
 
   EXPECT_EQ(*managed_print_options_dict.FindDict(kManagedPrintOptions_Quality)
                  ->FindInt(kManagedPrintOptions_DefaultValue),
-            static_cast<int>(crosapi::mojom::QualityType::kDraft));
+            static_cast<int>(chromeos::Printer::QualityType::kDraft));
   EXPECT_THAT(
       *managed_print_options_dict.FindDict(kManagedPrintOptions_Quality)
            ->FindList(kManagedPrintOptions_AllowedValues),
-      ElementsAre(static_cast<int>(crosapi::mojom::QualityType::kDraft),
-                  static_cast<int>(crosapi::mojom::QualityType::kHigh)));
+      ElementsAre(static_cast<int>(chromeos::Printer::QualityType::kDraft),
+                  static_cast<int>(chromeos::Printer::QualityType::kHigh)));
 }
 
 TEST(LocalPrinterHandlerChromeos, ManagedPrintOptionsToValue_PrintAsImage) {
@@ -590,6 +647,28 @@ TEST(LocalPrinterHandlerChromeos, ManagedPrintOptionsToValue_PrintAsImage) {
       *managed_print_options_dict.FindDict(kManagedPrintOptions_PrintAsImage)
            ->FindList(kManagedPrintOptions_AllowedValues),
       ElementsAre(false, true));
+}
+
+TEST(LocalPrinterHandlerChromeos, ManagedPrintOptionsToValue_Layout) {
+  chromeos::Printer::ManagedPrintOptions managed_print_options;
+  managed_print_options.layout.default_value =
+      chromeos::Printer::LayoutType::kLandscape;
+  managed_print_options.layout.allowed_values = {
+      chromeos::Printer::LayoutType::kPortrait,
+      chromeos::Printer::LayoutType::kLandscape};
+
+  const base::DictValue managed_print_options_dict =
+      LocalPrinterHandlerChromeos::ManagedPrintOptionsToValue(
+          managed_print_options);
+
+  EXPECT_EQ(*managed_print_options_dict.FindDict(kManagedPrintOptions_Layout)
+                 ->FindInt(kManagedPrintOptions_DefaultValue),
+            static_cast<int>(chromeos::Printer::LayoutType::kLandscape));
+  EXPECT_THAT(
+      *managed_print_options_dict.FindDict(kManagedPrintOptions_Layout)
+           ->FindList(kManagedPrintOptions_AllowedValues),
+      ElementsAre(static_cast<int>(chromeos::Printer::LayoutType::kPortrait),
+                  static_cast<int>(chromeos::Printer::LayoutType::kLandscape)));
 }
 
 TEST(LocalPrinterHandlerChromeos, CapabilityToValue) {

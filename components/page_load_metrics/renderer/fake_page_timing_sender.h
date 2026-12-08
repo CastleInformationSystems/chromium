@@ -57,7 +57,8 @@ class FakePageTimingSender : public PageTimingSender {
 
     // CpuTimings that are expected to be sent through SendTiming() should be
     // passed to ExpectCpuTiming.
-    void ExpectCpuTiming(const base::TimeDelta& timing);
+    void ExpectCpuTiming(const base::TimeDelta& timing,
+                         const base::TimeDelta& ad_timing = base::TimeDelta());
 
     // Forces verification that actual timings sent through SendTiming() match
     // expected timings provided via ExpectPageLoadTiming.
@@ -87,14 +88,15 @@ class FakePageTimingSender : public PageTimingSender {
     void UpdateExpectedInteractionTiming(
         const base::TimeDelta interaction_duration,
         uint64_t interaction_offset,
-        const base::TimeTicks interaction_time);
+        const base::TimeTicks interaction_time,
+        const base::TimeTicks processing_start,
+        uint64_t performance_timeline_navigation_id);
 
     void UpdateExpectedSubresourceLoadMetrics(
         const blink::SubresourceLoadMetrics& subresource_load_metrics);
 
-    void UpdateExpectedMainFrameIntersectionRect(
-        const gfx::Rect& main_frame_intersection_rect) {
-      expected_main_frame_intersection_rect_ = main_frame_intersection_rect;
+    void UpdateExpectedMainFrameRect(const gfx::Rect& main_frame_rect) {
+      expected_main_frame_rect_ = main_frame_rect;
     }
 
     void UpdateExpectedMainFrameViewportRect(
@@ -106,7 +108,7 @@ class FakePageTimingSender : public PageTimingSender {
     // expected features provided via ExpectPageLoadFeatures.
     void VerifyExpectedFeatures() const;
     void VerifyExpectedRenderData() const;
-    void VerifyExpectedMainFrameIntersectionRect() const;
+    void VerifyExpectedMainFrameRect() const;
     void VerifyExpectedMainFrameViewportRect() const;
 
     const std::vector<mojom::PageLoadTimingPtr>& expected_timings() const {
@@ -129,7 +131,8 @@ class FakePageTimingSender : public PageTimingSender {
         const std::vector<mojom::SoftNavigationMetricsPtr>&
             soft_navigation_metrics,
         const std::vector<mojom::LargestContentfulPaintTimingPtr>&
-            soft_largest_contentful_paint);
+            soft_largest_contentful_paint,
+        const mojom::FontLoadingMetricsPtr& font_loading_metrics);
 
    private:
     std::vector<mojom::PageLoadTimingPtr> expected_timings_;
@@ -148,8 +151,8 @@ class FakePageTimingSender : public PageTimingSender {
     std::set<blink::UseCounterFeature> actual_features_;
     mojom::FrameRenderDataUpdatePtr expected_render_data_;
     mojom::FrameRenderDataUpdate actual_render_data_;
-    std::optional<gfx::Rect> expected_main_frame_intersection_rect_;
-    std::optional<gfx::Rect> actual_main_frame_intersection_rect_;
+    std::optional<gfx::Rect> expected_main_frame_rect_;
+    std::optional<gfx::Rect> actual_main_frame_rect_;
     std::optional<gfx::Rect> expected_main_frame_viewport_rect_;
     std::optional<gfx::Rect> actual_main_frame_viewport_rect_;
     std::vector<mojom::EventTimingPtr> expected_event_timings_;
@@ -180,10 +183,8 @@ class FakePageTimingSender : public PageTimingSender {
       std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
       std::vector<mojom::LargestContentfulPaintTimingPtr>
           soft_largest_contentful_paint,
-      std::vector<mojom::CustomUserTimingMarkPtr> user_timings) override;
-
-  void SetUpDroppedFramesReporting(
-      base::ReadOnlySharedMemoryRegion dropped_frames_memory) override;
+      std::vector<mojom::CustomUserTimingMarkPtr> user_timings,
+      const mojom::FontLoadingMetricsPtr& font_loading_metrics) override;
 
   void SendCustomUserTiming(mojom::CustomUserTimingMarkPtr timing) override;
 

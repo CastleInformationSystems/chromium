@@ -6,7 +6,6 @@ package org.chromium.chrome.browser.toolbar;
 
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
-import static org.chromium.chrome.browser.toolbar.settings.AddressBarPreference.setToolbarPositionAndSource;
 
 import android.content.Context;
 import android.content.res.Configuration;
@@ -32,6 +31,9 @@ import org.chromium.chrome.browser.lifecycle.ConfigurationChangedObserver;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.toolbar.ToolbarPositionController.ToolbarPositionAndSource;
 import org.chromium.chrome.browser.toolbar.settings.AddressBarPreference;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarMetrics;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarMetrics.IphEvent;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarMetrics.IphFeature;
 import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
 import org.chromium.components.browser_ui.widget.ListItemBuilder;
 import org.chromium.components.feature_engagement.EventConstants;
@@ -49,16 +51,22 @@ import org.chromium.url.GURL;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** The handler for the toolbar long press menu. */
 @NullMarked
 public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver {
     @Retention(RetentionPolicy.SOURCE)
-    @IntDef({MenuItemType.MOVE_ADDRESS_BAR_TO, MenuItemType.COPY_LINK})
+    @IntDef({
+        MenuItemType.MOVE_ADDRESS_BAR_TO,
+        MenuItemType.COPY_LINK,
+        MenuItemType.SEND_TAB_TO_SELF
+    })
     public @interface MenuItemType {
         int MOVE_ADDRESS_BAR_TO = 0;
         int COPY_LINK = 1;
+        int SEND_TAB_TO_SELF = 2;
     }
 
     private @Nullable PopupWindow mPopupMenu;
@@ -73,9 +81,13 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
     private final BooleanSupplier mSuppressLongPressSupplier;
     private final Supplier<@Nullable GURL> mUrlSupplier;
     private final Supplier<ViewRectProvider> mUrlBarViewRectProviderSupplier;
+    private final boolean mIsBottomToolbarEnabled;
     private final @Nullable OnLongClickListener mOnLongClickListener;
     private final WindowAndroid mWindowAndroid;
     private final ActivityLifecycleDispatcher mLifecycleDispatcher;
+    private final Predicate<GURL> mIsSendTabToSelfAvailable;
+    private final Runnable mOnSendTabToSelfClicked;
+    private boolean mWasBottomBarAddressBarIphShown;
 
     /**
      * Creates a new {@link ToolbarLongPressMenuHandler}.
@@ -88,6 +100,9 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
      * @param windowAndroid window for the activity.
      * @param urlSupplier supplier of the current URL, can be null.
      * @param urlBarViewRectProviderSupplier supplier of the URL bar view rect provider.
+     * @param isSendTabToSelfAvailable predicate checking if Send Tab To Self is available for a
+     *     given URL.
+     * @param onSendTabToSelfClicked callback for when Send Tab To Self is clicked.
      */
     public ToolbarLongPressMenuHandler(
             Context context,
@@ -97,7 +112,9 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
             ActivityLifecycleDispatcher lifecycleDispatcher,
             WindowAndroid windowAndroid,
             Supplier<@Nullable GURL> urlSupplier,
-            Supplier<ViewRectProvider> urlBarViewRectProviderSupplier) {
+            Supplier<ViewRectProvider> urlBarViewRectProviderSupplier,
+            Predicate<GURL> isSendTabToSelfAvailable,
+            Runnable onSendTabToSelfClicked) {
         mContext = context;
         mProfileSupplier = profileSupplier;
         mSuppressLongPressSupplier = suppressLongPressSupplier;
@@ -106,23 +123,24 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
         mWindowAndroid = windowAndroid;
         mLifecycleDispatcher = lifecycleDispatcher;
         mLifecycleDispatcher.register(this);
+        mIsSendTabToSelfAvailable = isSendTabToSelfAvailable;
+        mOnSendTabToSelfClicked = onSendTabToSelfClicked;
 
         mScreenWidthDp = context.getResources().getConfiguration().screenWidthDp;
 
-        if (ToolbarPositionController.isToolbarPositionCustomizationEnabled(context, isCustomTab)) {
-            mOnLongClickListener =
-                    (view) -> {
-                        if (mSuppressLongPressSupplier.getAsBoolean()) {
-                            // Do nothing if we're suppressed, e.g. if the omnibox is focused.
-                            return false;
-                        }
+        mIsBottomToolbarEnabled =
+                ToolbarPositionController.isToolbarPositionCustomizationEnabled(
+                        context, isCustomTab);
+        mOnLongClickListener =
+                (view) -> {
+                    if (mSuppressLongPressSupplier.getAsBoolean()) {
+                        // Do nothing if suppressed, e.g. if the omnibox is focused.
+                        return false;
+                    }
 
-                        displayMenu(view);
-                        return true;
-                    };
-        } else {
-            mOnLongClickListener = null;
-        }
+                    displayMenu(view);
+                    return true;
+                };
 
         mAppMenuShadowLength =
                 context.getResources().getDimensionPixelSize(R.dimen.app_menu_shadow_length);
@@ -176,7 +194,7 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
                 BrowserUiListMenuUtils.getBasicListMenu(
                         view.getContext(),
                         buildMenuItems(onTop),
-                        (model, unusedView) -> {
+                        (model, _) -> {
                             handleMenuClick(model.get(ListMenuItemProperties.MENU_ITEM_ID));
                             assumeNonNull(mPopupMenu);
                             mPopupMenu.dismiss();
@@ -221,20 +239,35 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
     @VisibleForTesting
     ModelList buildMenuItems(boolean onTop) {
         ModelList itemList = new ModelList();
-        itemList.add(
-                new ListItemBuilder()
-                        .withTitleRes(
-                                onTop
-                                        ? R.string.toolbar_move_to_the_bottom
-                                        : R.string.toolbar_move_to_the_top)
-                        .withMenuId(MenuItemType.MOVE_ADDRESS_BAR_TO)
-                        .build());
+        if (mIsBottomToolbarEnabled) {
+            itemList.add(
+                    new ListItemBuilder()
+                            .withTitleRes(
+                                    onTop
+                                            ? R.string.toolbar_move_to_the_bottom
+                                            : R.string.toolbar_move_to_the_top)
+                            .withMenuId(MenuItemType.MOVE_ADDRESS_BAR_TO)
+                            .build());
+        }
         itemList.add(
                 new ListItemBuilder()
                         .withTitleRes(R.string.toolbar_copy_link)
                         .withMenuId(MenuItemType.COPY_LINK)
                         .build());
+        maybeAddSendTabToSelf(itemList);
         return itemList;
+    }
+
+    private void maybeAddSendTabToSelf(ModelList itemList) {
+        GURL url = mUrlSupplier.get();
+        if (url == null || !mIsSendTabToSelfAvailable.test(url)) {
+            return;
+        }
+        itemList.add(
+                new ListItemBuilder()
+                        .withTitleRes(R.string.menu_send_to_devices)
+                        .withMenuId(MenuItemType.SEND_TAB_TO_SELF)
+                        .build());
     }
 
     @VisibleForTesting
@@ -245,22 +278,46 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
         } else if (id == MenuItemType.COPY_LINK) {
             handleCopyLink();
             return;
+        } else if (id == MenuItemType.SEND_TAB_TO_SELF) {
+            handleSendTabToSelf();
+            return;
         }
+    }
+
+    /**
+     * Records that the bottom bar education address bar IPH was shown in the current session so a
+     * subsequent long-press move to the bottom can be attributed to it.
+     */
+    public void onBottomBarAddressBarIphShown() {
+        mWasBottomBarAddressBarIphShown = true;
     }
 
     private void handleMoveAddressBarTo() {
         boolean currentlyOnTop = AddressBarPreference.isToolbarConfiguredToShowOnTop();
+        boolean wasIphShown = mWasBottomBarAddressBarIphShown;
+        mWasBottomBarAddressBarIphShown = false;
         // The new position is the inverse of the current position.
         if (currentlyOnTop) {
-            setToolbarPositionAndSource(ToolbarPositionAndSource.BOTTOM_LONG_PRESS);
+            if (wasIphShown) {
+                BottomBarMetrics.recordIphEvent(IphEvent.MOVED_TO_BOTTOM, IphFeature.ADDRESS_BAR);
+            }
+            AddressBarPreference.setToolbarPositionAndSource(
+                    ToolbarPositionAndSource.BOTTOM_LONG_PRESS);
         } else {
-            setToolbarPositionAndSource(ToolbarPositionAndSource.TOP_LONG_PRESS);
+            AddressBarPreference.setToolbarPositionAndSource(
+                    ToolbarPositionAndSource.TOP_LONG_PRESS);
         }
     }
 
     private void handleCopyLink() {
         GURL url = mUrlSupplier.get() == null ? GURL.emptyGURL() : mUrlSupplier.get();
         Clipboard.getInstance().copyUrlToClipboard(url);
+    }
+
+    private void handleSendTabToSelf() {
+        if (mOnSendTabToSelfClicked != null) {
+            mOnSendTabToSelfClicked.run();
+        }
     }
 
     @VisibleForTesting
@@ -306,8 +363,11 @@ public class ToolbarLongPressMenuHandler implements ConfigurationChangedObserver
         }
     }
 
-    /** Removes all observers. */
+    /** Removes all observers and dismisses any showing popup menu. */
     public void destroy() {
+        if (mPopupMenu != null && mPopupMenu.isShowing()) {
+            mPopupMenu.dismiss();
+        }
         mLifecycleDispatcher.unregister(this);
     }
 }

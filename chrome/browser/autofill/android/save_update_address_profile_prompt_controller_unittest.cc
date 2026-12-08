@@ -24,9 +24,10 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_test_api.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
@@ -109,22 +110,17 @@ class SaveUpdateAddressProfilePromptControllerTest
 
   signin::IdentityTestEnvironment identity_test_env_;
   syncer::TestSyncService sync_service_;
-  autofill::TestPersonalDataManager test_personal_data_;
+  TestPersonalDataManager test_personal_data_;
   raw_ptr<MockSaveUpdateAddressProfilePromptView> prompt_view_ = nullptr;
-  AutofillProfile profile_{
-      autofill::i18n_model_definition::kLegacyHierarchyCountryCode};
+  AutofillProfile profile_{i18n_model_definition::kLegacyHierarchyCountryCode};
   AutofillProfile original_profile_{
-      autofill::i18n_model_definition::kLegacyHierarchyCountryCode};
+      i18n_model_definition::kLegacyHierarchyCountryCode};
   base::MockCallback<AutofillClient::AddressProfileSavePromptCallback>
       decision_callback_;
   base::MockCallback<base::OnceCallback<void()>> dismissal_callback_;
   std::unique_ptr<SaveUpdateAddressProfilePromptController> controller_;
   raw_ptr<JNIEnv> env_ = base::android::AttachCurrentThread();
   base::android::JavaRef<jobject> mock_caller_{nullptr};
-
- private:
-  base::test::ScopedFeatureList feature_{
-      features::kAutofillEnableSupportForHomeAndWork};
 };
 
 void SaveUpdateAddressProfilePromptControllerTest::SigninUser() {
@@ -232,8 +228,7 @@ TEST_F(SaveUpdateAddressProfilePromptControllerTest,
                   AllOf(Property(&profile_ref::has_value, true),
                         Property(&profile_ref::value, edited_profile))));
   base::android::ScopedJavaLocalRef<jobject> edited_profile_java =
-      edited_profile.CreateJavaObject(
-          g_browser_process->GetApplicationLocale());
+      edited_profile.CreateJavaObject();
 
   controller_->OnUserEdited(env_, edited_profile_java);
 }
@@ -310,39 +305,6 @@ TEST_F(SaveUpdateAddressProfilePromptControllerTest,
   EXPECT_EQ(
       l10n_util::GetStringFUTF16(
           IDS_AUTOFILL_LOCAL_PROFILE_MIGRATION_PROMPT_NOTICE,
-          base::ASCIIToUTF16(kUserEmail)),
-      controller_->GetRecordTypeNotice(identity_test_env_.identity_manager()));
-}
-
-TEST_F(SaveUpdateAddressProfilePromptControllerTest,
-       ReturnsCorrectStringsToDisplayWhenMigrateSyncAddress) {
-  sync_service_.GetUserSettings()->SetSelectedTypes(
-      /*sync_everything=*/false,
-      /*types=*/{syncer::UserSelectableType::kAutofill});
-  identity_test_env_.MakePrimaryAccountAvailable(kUserEmail,
-                                                 signin::ConsentLevel::kSync);
-  sync_service_.SetSignedIn(signin::ConsentLevel::kSync);
-  SetUpController(SaveUpdateAddressProfilePromptMode::kMigrateProfile);
-
-  EXPECT_EQ(l10n_util::GetStringUTF16(
-                IDS_AUTOFILL_ACCOUNT_MIGRATE_ADDRESS_PROMPT_TITLE),
-            controller_->GetTitle());
-  EXPECT_EQ(l10n_util::GetStringUTF16(
-                IDS_AUTOFILL_SAVE_ADDRESS_PROMPT_MIGRATION_OK_BUTTON_LABEL),
-            controller_->GetPositiveButtonText());
-
-  EXPECT_EQ(u"John H. Doe\n666 Erebus St.", controller_->GetAddress());
-
-  EXPECT_EQ(u"johndoe@hades.com", controller_->GetEmail());
-  EXPECT_EQ(u"16502111111", controller_->GetPhoneNumber());
-
-  EXPECT_EQ(l10n_util::GetStringUTF16(
-                IDS_AUTOFILL_MIGRATE_ADDRESS_PROMPT_CANCEL_BUTTON_LABEL),
-            controller_->GetNegativeButtonText());
-
-  EXPECT_EQ(
-      l10n_util::GetStringFUTF16(
-          IDS_AUTOFILL_SYNCABLE_PROFILE_MIGRATION_PROMPT_NOTICE,
           base::ASCIIToUTF16(kUserEmail)),
       controller_->GetRecordTypeNotice(identity_test_env_.identity_manager()));
 }
@@ -434,7 +396,7 @@ TEST_F(SaveUpdateAddressProfilePromptControllerTest,
   // Subtitle should contain the full name only.
   EXPECT_EQ(u"John H. Doe", controller_->GetSubtitle());
   // Differences should contain envelope style address.
-  EXPECT_EQ(u"Underworld\n666 Erebus St.\nApt 8\nElysium, CA \nUnited States",
+  EXPECT_EQ(u"Underworld\n666 Erebus St.\nApt 8\nElysium, CA\nUnited States",
             controller_->GetOldDiff());
   // There should be an extra newline between address and contacts data.
   EXPECT_EQ(

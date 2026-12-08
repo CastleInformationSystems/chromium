@@ -4,14 +4,27 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/mock_rtc_peer_connection_handler_platform.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
+#include "base/functional/callback_forward.h"
+#include "base/memory/scoped_refptr.h"
 #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
+#include "third_party/blink/public/web/modules/mediastream/media_stream_video_source.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_video_track.h"
 #include "third_party/blink/renderer/modules/mediastream/mock_media_stream_video_source.h"
+#include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.h"
+#include "third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter.h"
+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_audio_track.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h"
+#include "third_party/blink/renderer/platform/mediastream/media_stream_descriptor.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_source.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_dtmf_sender_handler.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_audio_stream_transformer.h"
@@ -20,10 +33,22 @@
 #include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_sender_platform.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_source.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_transceiver_platform.h"
-#include "third_party/blink/renderer/platform/peerconnection/rtc_session_description_platform.h"
+#include "third_party/blink/renderer/platform/peerconnection/rtc_session_description_request.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_stats.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
-#include "third_party/webrtc/api/stats/rtc_stats.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
+#include "third_party/webrtc/api/data_channel_interface.h"
+#include "third_party/webrtc/api/dtls_transport_interface.h"
+#include "third_party/webrtc/api/encoded_audio_frame_injector_interface.h"
+#include "third_party/webrtc/api/encoded_video_frame_injector_interface.h"
+#include "third_party/webrtc/api/peer_connection_interface.h"
+#include "third_party/webrtc/api/rtc_error.h"
+#include "third_party/webrtc/api/rtp_parameters.h"
+#include "third_party/webrtc/api/rtp_transceiver_direction.h"
+#include "third_party/webrtc/api/rtp_transceiver_interface.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
+#include "third_party/webrtc/api/test/mock_peerconnectioninterface.h"
 
 namespace blink {
 
@@ -92,7 +117,7 @@ class DummyRTCRtpSenderPlatform : public RTCRtpSenderPlatform {
   }
   MediaStreamComponent* Track() const override { return internal_->track(); }
   Vector<String> StreamIds() const override {
-    return Vector<String>({String::FromUTF8("DummyStringId")});
+    return Vector<String>({"DummyStringId"});
   }
   void ReplaceTrack(MediaStreamComponent*, RTCVoidRequest*) override {}
   std::unique_ptr<RtcDtmfSenderHandler> GetDtmfSender() const override {
@@ -117,6 +142,19 @@ class DummyRTCRtpSenderPlatform : public RTCRtpSenderPlatform {
     return video_transformer_.get();
   }
 
+  scoped_refptr<webrtc::EncodedVideoFrameInjectorInterface>
+  CreateEncodedVideoFrameInjector(
+      webrtc::KeyFrameCallback keyframe_callback,
+      webrtc::BitrateInfoCallback bitrate_callback) override {
+    return nullptr;
+  }
+
+  scoped_refptr<webrtc::EncodedAudioFrameInjectorInterface>
+  CreateEncodedAudioFrameInjector(
+      webrtc::TargetBitrateCallback bitrate_callback) override {
+    return nullptr;
+  }
+
  private:
   scoped_refptr<DummyRtpSenderInternal> internal_;
   std::unique_ptr<RTCEncodedAudioStreamTransformer> audio_transformer_;
@@ -137,9 +175,8 @@ class DummyRTCRtpReceiverPlatform : public RTCRtpReceiverPlatform {
             nullptr)) {
     if (type == MediaStreamSource::StreamType::kTypeAudio) {
       auto* source = MakeGarbageCollected<MediaStreamSource>(
-          String::FromUTF8("remoteAudioId"),
-          MediaStreamSource::StreamType::kTypeAudio,
-          String::FromUTF8("remoteAudioName"), /*remote=*/true,
+          "remoteAudioId", MediaStreamSource::StreamType::kTypeAudio,
+          "remoteAudioName", /*remote=*/true,
           /*platform_source=*/nullptr);
       component_ = MakeGarbageCollected<MediaStreamComponentImpl>(
           source->Id(), source,
@@ -149,10 +186,8 @@ class DummyRTCRtpReceiverPlatform : public RTCRtpReceiverPlatform {
       auto platform_source = std::make_unique<MockMediaStreamVideoSource>();
       auto* platform_source_ptr = platform_source.get();
       auto* source = MakeGarbageCollected<MediaStreamSource>(
-          String::FromUTF8("remoteVideoId"),
-          MediaStreamSource::StreamType::kTypeVideo,
-          String::FromUTF8("remoteVideoName"), /*remote=*/true,
-          std::move(platform_source));
+          "remoteVideoId", MediaStreamSource::StreamType::kTypeVideo,
+          "remoteVideoName", /*remote=*/true, std::move(platform_source));
       component_ = MakeGarbageCollected<MediaStreamComponentImpl>(
           source->Id(), source,
           std::make_unique<MediaStreamVideoTrack>(

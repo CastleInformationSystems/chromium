@@ -4,7 +4,6 @@
 
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 
-#import "base/apple/foundation_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/time/time.h"
@@ -12,20 +11,19 @@
 #import "ios/chrome/browser/authentication/test/signin_matchers.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/signin_promo_view_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
-#import "ios/chrome/browser/authentication/ui_bundled/views/views_constants.h"
 #import "ios/chrome/browser/recent_tabs/public/recent_tabs_constants.h"
-#import "ios/chrome/browser/settings/google_services/manage_accounts/public/manage_accounts_table_view_controller_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/google_services_settings_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_constants.h"
-#import "ios/chrome/browser/shared/public/snackbar/snackbar_constants.h"
+#import "ios/chrome/browser/settings/google_services/public/google_services_settings_constants.h"
+#import "ios/chrome/browser/settings/manage_sync/public/manage_sync_settings_constants.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_navigation_controller_constants.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/test_constants.h"
+#import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers_app_interface.h"
+#import "ios/chrome/test/earl_grey/scoped_disable_timer_tracking.h"
 #import "ios/chrome/test/scoped_eg_synchronization_disabler.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -40,6 +38,20 @@ using chrome_test_util::SettingsDoneButton;
 using chrome_test_util::SignOutAccountsButton;
 
 namespace {
+
+// Opens settings > sync settings > button with `identifier`.
+// `identifier` is an accessibility identifier. It must be visible when the view
+// is scrolled to the bottom.
+void OpenSyncSettingsSubmenu(NSString* identifier) {
+  ScopedDisableTimerTracking disabler;
+  id<GREYMatcher> scroll_view_matcher =
+      grey_accessibilityID(kManageSyncTableViewAccessibilityIdentifier);
+  id<GREYMatcher> button_matcher =
+      grey_allOf(grey_accessibilityID(identifier), grey_interactable(), nil);
+  [[[EarlGrey selectElementWithMatcher:button_matcher]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 200)
+      onElementWithMatcher:scroll_view_matcher] performAction:grey_tap()];
+}
 
 BOOL IsIdentityPossiblyManaged(id<SystemIdentity> identity) {
   return ![identity.userEmail hasSuffix:@"@gmail.com"];
@@ -59,18 +71,6 @@ void CloseHistorySyncSheet(BOOL enableHistorySync) {
         selectElementWithMatcher:chrome_test_util::ButtonStackSecondaryButton()]
         performAction:grey_tap()];
   }
-}
-
-// Closes the "Sign out and delete data" dialog. That dialog may be shown when a
-// managed account signs out.
-void CloseManagedAccountSignOutAndDeleteDataDialog() {
-  // Verify whether there is a confirmation dialog and interact with it to
-  // complete the sign-in flow if present.
-  id<GREYMatcher> acceptButton = [ChromeMatchersAppInterface
-      actionSheetItemWithAccessibilityLabelID:
-          IDS_IOS_SIGNOUT_AND_DELETE_DIALOG_SIGN_OUT_BUTTON];
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:acceptButton];
-  [[EarlGrey selectElementWithMatcher:acceptButton] performAction:grey_tap()];
 }
 
 // Taps the sign-in sheet confirmation if the user is not signed-in yet, and
@@ -127,8 +127,7 @@ id<GREYMatcher> SignOutSnackbarLabelMatcher() {
     // For convenience, add the identity, if it was not added yet.
     [SigninEarlGrey addFakeIdentity:fakeIdentity];
   }
-  if ([SigninEarlGrey areSeparateProfilesForManagedAccountsEnabled] &&
-      IsIdentityPossiblyManaged(fakeIdentity)) {
+  if (IsIdentityPossiblyManaged(fakeIdentity)) {
     [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
     [ChromeEarlGreyUI waitForAppToIdle];
     CloseHistorySyncSheet(enableHistorySync);
@@ -177,41 +176,43 @@ id<GREYMatcher> SignOutSnackbarLabelMatcher() {
   [ChromeEarlGrey waitForSyncTransportStateActiveWithTimeout:base::Seconds(10)];
 }
 
-+ (void)signOut {
-  [self signOutWithClearDataConfirmation:NO];
++ (void)tapSignOutFromSyncSettings {
+  OpenSyncSettingsSubmenu(kSignOutAccessibilityIdentifier);
 }
 
-+ (void)signOutWithClearDataConfirmation:(BOOL)expectClearDataConfirmation {
-  [ChromeEarlGreyUI openSettingsMenu];
-  [ChromeEarlGreyUI tapSettingsMenuButton:SettingsAccountButton()];
-  // Scroll to the signout button is at the very bottom.
-  id<GREYMatcher> scrollViewMatcher =
-      grey_accessibilityID(kManageSyncTableViewAccessibilityIdentifier);
-  [[EarlGrey selectElementWithMatcher:scrollViewMatcher]
-      performAction:grey_scrollToContentEdge(kGREYContentEdgeBottom)];
++ (void)signOut {
+  [self signOutWithExpectSnackbar:YES closeSettings:YES];
+}
 
-  // Tap the "Sign out" button.
-  [[EarlGrey selectElementWithMatcher:
-                 grey_text(l10n_util::GetNSString(
-                     IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_SIGN_OUT_ITEM))]
-      performAction:grey_tap()];
++ (void)signOutWithExpectSnackbar:(BOOL)expectSnackbar
+                    closeSettings:(BOOL)closeSettings {
+  [SigninEarlGreyUI openSyncSettings];
+  [SigninEarlGreyUI tapSignOutFromSyncSettings];
 
-  if (expectClearDataConfirmation) {
-    CloseManagedAccountSignOutAndDeleteDataDialog();
+  if (expectSnackbar) {
+    // Close the snackbar, so that it can't obstruct other UI items.
+    [self dismissSignoutSnackbar];
+  } else {
+    // Check that the sign-out snackbar does not show.
+    [[EarlGrey
+        selectElementWithMatcher:
+            grey_accessibilityLabel(l10n_util::GetNSString(
+                IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_SIGN_OUT_SNACKBAR_MESSAGE))]
+        assertWithMatcher:grey_notVisible()];
   }
-
-  // Close the snackbar, so that it can't obstruct other UI items.
-  [self dismissSignoutSnackbar];
 
   // Wait until the user is signed out. Use a longer timeout for cases where
   // sign out also triggers a clear browsing data.
-  [ChromeEarlGrey
-      waitForUIElementToAppearWithMatcher:SettingsDoneButton()
-                                  timeout:base::test::ios::
-                                              kWaitForClearBrowsingDataTimeout];
 
-  [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
-      performAction:grey_tap()];
+  if (closeSettings) {
+    [ChromeEarlGrey
+        waitForUIElementToAppearWithMatcher:SettingsDoneButton()
+                                    timeout:
+                                        base::test::ios::
+                                            kWaitForClearBrowsingDataTimeout];
+    [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
+        performAction:grey_tap()];
+  }
   [SigninEarlGrey verifySignedOut];
 }
 
@@ -275,30 +276,6 @@ id<GREYMatcher> SignOutSnackbarLabelMatcher() {
       selectElementWithMatcher:grey_allOf(SecondarySignInButton(),
                                           grey_sufficientlyVisible(), nil)]
       assertWithMatcher:grey_nil()];
-}
-
-+ (void)openRemoveAccountConfirmationDialogWithFakeIdentity:
-    (FakeSystemIdentity*)fakeIdentity {
-  [[EarlGrey
-      selectElementWithMatcher:grey_allOf(ButtonWithAccessibilityLabel(
-                                              fakeIdentity.userEmail),
-                                          grey_sufficientlyVisible(), nil)]
-      performAction:grey_tap()];
-
-  [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::ActionSheetItemWithAccessibilityLabelId(
-                     IDS_IOS_REMOVE_GOOGLE_ACCOUNT_TITLE)]
-      performAction:grey_tap()];
-}
-
-+ (void)tapRemoveAccountFromDeviceWithFakeIdentity:
-    (FakeSystemIdentity*)fakeIdentity {
-  [self openRemoveAccountConfirmationDialogWithFakeIdentity:fakeIdentity];
-  [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::ActionSheetItemWithAccessibilityLabelId(
-                     IDS_IOS_REMOVE_ACCOUNT_LABEL)] performAction:grey_tap()];
-  // Wait until the account is removed.
-  [ChromeEarlGreyUI waitForAppToIdle];
 }
 
 + (void)tapPrimarySignInButtonInRecentTabs {
@@ -385,14 +362,27 @@ id<GREYMatcher> SignOutSnackbarLabelMatcher() {
 + (void)dismissSigninConfirmationSnackbarForIdentity:
             (FakeSystemIdentity*)identity
                                        assertVisible:(BOOL)assertVisible {
+  // Mirrors the title selection in `CreateIdentitySnackbarMessage()`, which
+  // falls back to a generic title for identities without a given name.
   NSString* signedInSnackbarTitle =
-      l10n_util::GetNSStringF(IDS_IOS_ACCOUNT_MENU_SWITCH_CONFIRMATION_TITLE,
-                              base::SysNSStringToUTF16(identity.userGivenName));
-  id<GREYMatcher> snackbarMatcher = grey_allOf(
-      chrome_test_util::SnackbarViewMatcher(),
-      grey_descendant(grey_accessibilityLabel(signedInSnackbarTitle)), nil);
+      identity.userGivenName
+          ? l10n_util::GetNSStringF(
+                IDS_IOS_ACCOUNT_MENU_SWITCH_CONFIRMATION_TITLE,
+                base::SysNSStringToUTF16(identity.userGivenName))
+          : l10n_util::GetNSString(IDS_IOS_SIGNIN_ACCOUNT_NOTIFICATION_TITLE);
+  [self dismissSigninConfirmationSnackbarWithTitle:signedInSnackbarTitle
+                                     assertVisible:assertVisible];
+}
+
++ (void)dismissSigninConfirmationSnackbarWithTitle:(NSString*)title
+                                     assertVisible:(BOOL)assertVisible {
+  id<GREYMatcher> snackbarMatcher =
+      grey_allOf(chrome_test_util::SnackbarViewMatcher(),
+                 grey_descendant(grey_accessibilityLabel(title)), nil);
 
   if (assertVisible) {
+    [ChromeEarlGrey
+        waitForSufficientlyVisibleElementWithMatcher:snackbarMatcher];
     [[EarlGrey selectElementWithMatcher:snackbarMatcher]
         assertWithMatcher:grey_interactable()];
     [[EarlGrey selectElementWithMatcher:snackbarMatcher]
@@ -410,24 +400,19 @@ id<GREYMatcher> SignOutSnackbarLabelMatcher() {
   }
 }
 
-+ (void)openAccountsListFromSettings {
++ (void)openSyncSettings {
   [ChromeEarlGreyUI openSettingsMenu];
   [ChromeEarlGreyUI tapSettingsMenuButton:SettingsAccountButton()];
+}
 
-  // Tap "Manage accounts on this device" to get to the accounts view.
-  // First scroll down so that the button is visible.
-  id<GREYMatcher> scrollViewMatcher =
-      grey_accessibilityID(kManageSyncTableViewAccessibilityIdentifier);
-  [[EarlGrey selectElementWithMatcher:scrollViewMatcher]
-      performAction:grey_scrollToContentEdge(kGREYContentEdgeBottom)];
++ (void)openManageAccountsFromSettings {
+  [SigninEarlGreyUI openSyncSettings];
+  OpenSyncSettingsSubmenu(kManageAccountsOnDeviceAccessibilityIdentifier);
+}
 
-  // Now tap the "Manage accounts on this device" button.
-  id<GREYMatcher> manageAccountsButtonMatcher =
-      grey_allOf(grey_text(l10n_util::GetNSString(
-                     IDS_IOS_GOOGLE_ACCOUNT_SETTINGS_MANAGE_ACCOUNTS_ITEM)),
-                 grey_sufficientlyVisible(), nil);
-  [[EarlGrey selectElementWithMatcher:manageAccountsButtonMatcher]
-      performAction:grey_tap()];
++ (void)openAccountMenuFromSettings {
+  [SigninEarlGreyUI openSyncSettings];
+  OpenSyncSettingsSubmenu(kUseAnotherAccountAccessibilityIdentifier);
 }
 
 @end

@@ -29,9 +29,11 @@
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/loader/resource/xsl_style_sheet_resource.h"
+#include "third_party/blink/renderer/core/xml/parser/xml_document_parser.h"
 #include "third_party/blink/renderer/core/xml/parser/xml_document_parser_scope.h"
 #include "third_party/blink/renderer/core/xml/parser/xml_parser_input.h"
 #include "third_party/blink/renderer/core/xml/xsl_style_sheet.h"
+#include "third_party/blink/renderer/core/xml/xslt_extensions.h"
 #include "third_party/blink/renderer/core/xml/xslt_processor.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_initiator_type_names.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
@@ -55,7 +57,8 @@ XSLStyleSheet::XSLStyleSheet(XSLStyleSheet* parent_style_sheet,
       compilation_failed_(false),
       parent_style_sheet_(parent_style_sheet),
       owner_document_(nullptr) {
-  CHECK(RuntimeEnabledFeatures::XSLTEnabled());
+  CHECK(XSLTProcessor::IsXSLTEnabled(
+      OwnerDocument() ? OwnerDocument()->GetExecutionContext() : nullptr));
 }
 
 XSLStyleSheet::XSLStyleSheet(Node* parent_node,
@@ -73,7 +76,8 @@ XSLStyleSheet::XSLStyleSheet(Node* parent_node,
       compilation_failed_(false),
       parent_style_sheet_(nullptr),
       owner_document_(nullptr) {
-  CHECK(RuntimeEnabledFeatures::XSLTEnabled());
+  CHECK(XSLTProcessor::IsXSLTEnabled(
+      OwnerDocument() ? OwnerDocument()->GetExecutionContext() : nullptr));
 }
 
 XSLStyleSheet::XSLStyleSheet(Document* owner_document,
@@ -92,7 +96,8 @@ XSLStyleSheet::XSLStyleSheet(Document* owner_document,
       compilation_failed_(false),
       parent_style_sheet_(nullptr),
       owner_document_(owner_document) {
-  CHECK(RuntimeEnabledFeatures::XSLTEnabled());
+  CHECK(XSLTProcessor::IsXSLTEnabled(
+      owner_document ? owner_document->GetExecutionContext() : nullptr));
 }
 
 XSLStyleSheet::~XSLStyleSheet() {
@@ -120,9 +125,13 @@ void XSLStyleSheet::ClearDocuments() {
 }
 
 bool XSLStyleSheet::ParseString(const String& source) {
+  XMLDocumentParser::EnsureLibXMLInitialized();
+
   // Parse in a single chunk into an xmlDocPtr
-  if (!stylesheet_doc_taken_)
+  if (!stylesheet_doc_taken_) {
     xmlFreeDoc(stylesheet_doc_);
+    stylesheet_doc_ = nullptr;
+  }
   stylesheet_doc_taken_ = false;
 
   FrameConsole* console = nullptr;
@@ -196,8 +205,18 @@ void XSLStyleSheet::LoadChildSheets() {
       if (IS_XSLT_ELEM(curr) && IS_XSLT_NAME(curr, "import")) {
         xmlChar* uri_ref =
             xsltGetNsProp(curr, (const xmlChar*)"href", XSLT_NAMESPACE);
-        LoadChildSheet(String::FromUTF8((const char*)uri_ref));
-        xmlFree(uri_ref);
+        // The href attribute may be missing, in which case there is no child
+        // sheet to load. libxslt will report the error during compilation.
+        if (uri_ref) {
+          LoadChildSheet(String::FromUtf8((const char*)uri_ref));
+          xmlFree(uri_ref);
+
+          // crbug.com/496271580: LoadChildSheet() can trigger synchronous
+          // destruction of the stylesheet's xmlDoc. Bail out to avoid UAF.
+          if (stylesheet_doc_taken_) {
+            return;
+          }
+        }
       } else {
         break;
       }
@@ -210,8 +229,16 @@ void XSLStyleSheet::LoadChildSheets() {
           IS_XSLT_NAME(curr, "include")) {
         xmlChar* uri_ref =
             xsltGetNsProp(curr, (const xmlChar*)"href", XSLT_NAMESPACE);
-        LoadChildSheet(String::FromUTF8((const char*)uri_ref));
-        xmlFree(uri_ref);
+        if (uri_ref) {
+          LoadChildSheet(String::FromUtf8((const char*)uri_ref));
+          xmlFree(uri_ref);
+
+          // crbug.com/496271580: LoadChildSheet() can trigger synchronous
+          // destruction of the stylesheet's xmlDoc. Bail out to avoid UAF.
+          if (stylesheet_doc_taken_) {
+            return;
+          }
+        }
       }
       curr = curr->next;
     }
@@ -251,6 +278,8 @@ void XSLStyleSheet::LoadChildSheet(const String& href) {
 }
 
 xsltStylesheetPtr XSLStyleSheet::CompileStyleSheet() {
+  InitializeLibXSLT();
+
   // FIXME: Hook up error reporting for the stylesheet compilation process.
   if (embedded_)
     return xsltLoadStylesheetPI(GetDocument());

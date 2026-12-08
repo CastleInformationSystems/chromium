@@ -27,10 +27,10 @@
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
-#include "chromeos/crosapi/mojom/video_conference.mojom.h"
 #include "components/prefs/pref_service.h"
 #include "media/capture/video/chromeos/mojom/cros_camera_service.mojom-shared.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/views/controls/button/label_button.h"
 
 namespace ash {
 
@@ -609,7 +609,7 @@ TEST_F(VideoConferenceTrayControllerTest, SpeakOnMuteNudgeClick) {
 TEST_F(VideoConferenceTrayControllerTest, RecordRepeatedShows) {
   // Set up 2 displays. Note that only one instance should be recorded for the
   // primary display when there are repeated shows.
-  UpdateDisplay("100x200,300x400");
+  UpdateDisplay("200x320,300x400");
 
   base::HistogramTester histograms;
 

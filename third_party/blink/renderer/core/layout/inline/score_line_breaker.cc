@@ -4,13 +4,15 @@
 
 #include "third_party/blink/renderer/core/layout/inline/score_line_breaker.h"
 
-#include "base/containers/adapters.h"
+#include <ranges>
+
 #include "third_party/blink/renderer/core/layout/inline/inline_break_token.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
 #include "third_party/blink/renderer/core/layout/inline/line_breaker.h"
 #include "third_party/blink/renderer/core/layout/inline/line_info_list.h"
 #include "third_party/blink/renderer/core/layout/inline/line_widths.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_view.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -82,7 +84,8 @@ void ScoreLineBreaker::OptimalBreakPoints(const LeadingFloats& leading_floats,
   LineBreaker line_breaker(
       node_, LineBreakerMode::kContent, GetConstraintSpace(),
       LineLayoutOpportunity(line_width), leading_floats, break_token_,
-      /* column_spanner_path */ nullptr, exclusion_space_);
+      /*ColumnSpannerPath=*/nullptr, /*FragmentedOofContainer=*/nullptr,
+      exclusion_space_);
   const int lines_until_clamp =
       space_.GetLineClampData().LinesUntilClamp().value_or(0);
   // If we're line-clamping with ellipsis placed as part of line-breaking, we
@@ -100,6 +103,11 @@ void ScoreLineBreaker::OptimalBreakPoints(const LeadingFloats& leading_floats,
     LineInfo& line_info = line_info_list.Append();
     line_breaker.NextLine(&line_info);
     break_token_ = line_info.GetBreakToken();
+    if (RuntimeEnabledFeatures::ScoreLineBreakerAbortEnabled() &&
+        line_info.HasUnsuccessfulBlockInInline()) {
+      context.SuspendUntilEndParagraph();
+      return;
+    }
     if (line_breaker.ShouldDisableScoreLineBreak()) [[unlikely]] {
       context.SuspendUntilEndParagraph();
       return;
@@ -195,7 +203,7 @@ bool ScoreLineBreaker::Optimize(const LineInfoList& line_info_list,
     const float orphans_penalty = kOrphansPenalty * zoom_;
     const auto candidates_span =
         base::span(candidates).first(candidates.size() - 1);
-    for (LineBreakCandidate& candidate : base::Reversed(candidates_span)) {
+    for (LineBreakCandidate& candidate : std::views::reverse(candidates_span)) {
       candidate.penalty += orphans_penalty;
       if (!candidate.is_hyphenated) {
         break;
@@ -213,6 +221,16 @@ bool ScoreLineBreaker::Optimize(const LineInfoList& line_info_list,
 
   // Determine final break points.
   ComputeBreakPoints(candidates, scores, break_points);
+
+  // If the optimal layout produces a different number of lines than the greedy
+  // layout, fallback to greedy. The [spec] allows different number of lines for
+  // `pretty`, and for `balance` of more than 5 lines, but the code needs some
+  // updates to support it.
+  // [spec]: https://drafts.csswg.org/css-text-4/#text-wrap-style
+  if (break_points.size() != line_info_list.Size()) {
+    break_points.clear();
+    return false;
+  }
 
   // Copy data for testing.
   if (scores_out_for_testing_) [[unlikely]] {

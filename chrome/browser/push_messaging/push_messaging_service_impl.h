@@ -134,8 +134,6 @@ class PushMessagingServiceImpl : public content::PushMessagingService,
   void OnSendError(
       const std::string& app_id,
       const gcm::GCMClient::SendErrorDetails& send_error_details) override;
-  void OnSendAcknowledged(const std::string& app_id,
-                          const std::string& message_id) override;
   void OnMessageDecryptionFailed(const std::string& app_id,
                                  const std::string& message_id,
                                  const std::string& error_message) override;
@@ -319,11 +317,13 @@ class PushMessagingServiceImpl : public content::PushMessagingService,
                                const std::string& sender_id,
                                const GURL& endpoint,
                                const std::optional<base::Time>& expiration_time,
+                               bool user_visible_only,
                                SubscriptionInfoCallback callback,
                                bool is_valid);
 
   void DidGetEncryptionInfo(const GURL& endpoint,
                             const std::optional<base::Time>& expiration_time,
+                            bool user_visible_only,
                             SubscriptionInfoCallback callback,
                             std::string p256dh,
                             std::string auth_secret) const;
@@ -369,6 +369,7 @@ class PushMessagingServiceImpl : public content::PushMessagingService,
       base::OnceCallback<void(blink::mojom::PushSubscriptionPtr)> callback,
       const std::string& sender_id,
       bool is_valid,
+      bool user_visible_only,
       const GURL& endpoint,
       const std::optional<base::Time>& expiration_time,
       const std::vector<uint8_t>& p256dh,

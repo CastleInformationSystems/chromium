@@ -17,8 +17,9 @@
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/sync/password_proto_utils.h"
+#include "components/sync/protocol/deletion_origin.pb.h"
 
-// Must come after all headers that specialize FromJniType() / ToJniType().
+// Must come after headers that provide symbols used by @JniType.
 #include "chrome/browser/password_manager/android/jni_headers/PasswordStoreAndroidBackendDispatcherBridgeImpl_jni.h"
 
 namespace password_manager {
@@ -26,17 +27,6 @@ namespace password_manager {
 namespace {
 
 using JobId = PasswordStoreAndroidBackendDispatcherBridge::JobId;
-
-base::android::ScopedJavaLocalRef<jstring> GetJavaStringFromAccount(
-    std::string account) {
-  if (account.empty()) {
-    // TODO(crbug.com/41483781): Ensure java is consistent with C++ in
-    // interpreting the empty string instead of relying on nullptr.
-    return nullptr;
-  }
-  return base::android::ConvertUTF8ToJavaString(
-      base::android::AttachCurrentThread(), std::move(account));
-}
 
 }  // namespace
 
@@ -68,7 +58,7 @@ void PasswordStoreAndroidBackendDispatcherBridgeImpl::GetAllLogins(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_getAllLogins(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
-      GetJavaStringFromAccount(std::move(account)));
+      account);
 }
 
 void PasswordStoreAndroidBackendDispatcherBridgeImpl::
@@ -76,7 +66,7 @@ void PasswordStoreAndroidBackendDispatcherBridgeImpl::
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_getAllLoginsWithBrandingInfo(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
-      GetJavaStringFromAccount(std::move(account)));
+      account);
 }
 
 void PasswordStoreAndroidBackendDispatcherBridgeImpl::GetAutofillableLogins(
@@ -85,7 +75,7 @@ void PasswordStoreAndroidBackendDispatcherBridgeImpl::GetAutofillableLogins(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_getAutofillableLogins(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
-      GetJavaStringFromAccount(std::move(account)));
+      account);
 }
 
 void PasswordStoreAndroidBackendDispatcherBridgeImpl::GetLoginsForSignonRealm(
@@ -95,9 +85,7 @@ void PasswordStoreAndroidBackendDispatcherBridgeImpl::GetLoginsForSignonRealm(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_getLoginsForSignonRealm(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
-      base::android::ConvertUTF8ToJavaString(
-          base::android::AttachCurrentThread(), signon_realm),
-      GetJavaStringFromAccount(std::move(account)));
+      signon_realm, account);
 }
 
 void PasswordStoreAndroidBackendDispatcherBridgeImpl::
@@ -107,51 +95,66 @@ void PasswordStoreAndroidBackendDispatcherBridgeImpl::
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_getAffiliatedLoginsForSignonRealm(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
-      base::android::ConvertUTF8ToJavaString(
-          base::android::AttachCurrentThread(), signon_realm),
-      GetJavaStringFromAccount(std::move(account)));
+      signon_realm, account);
 }
 
 void PasswordStoreAndroidBackendDispatcherBridgeImpl::AddLogin(
     JobId job_id,
-    const password_manager::PasswordForm& form,
+    const password_manager::StoredCredential& credential,
     std::string account) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   password_manager::PasswordWithLocalData data =
-      PasswordWithLocalDataFromPassword(form);
+      PasswordWithLocalDataFromStoredCredential(credential);
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_addLogin(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
       base::android::ToJavaByteArray(base::android::AttachCurrentThread(),
                                      data.SerializeAsString()),
-      GetJavaStringFromAccount(std::move(account)));
+      account);
 }
 
 void PasswordStoreAndroidBackendDispatcherBridgeImpl::UpdateLogin(
     JobId job_id,
-    const password_manager::PasswordForm& form,
+    const password_manager::StoredCredential& credential,
     std::string account) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   password_manager::PasswordWithLocalData data =
-      PasswordWithLocalDataFromPassword(form);
+      PasswordWithLocalDataFromStoredCredential(credential);
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_updateLogin(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
       base::android::ToJavaByteArray(base::android::AttachCurrentThread(),
                                      data.SerializeAsString()),
-      GetJavaStringFromAccount(std::move(account)));
+      account);
 }
 
 void PasswordStoreAndroidBackendDispatcherBridgeImpl::RemoveLogin(
     JobId job_id,
-    const password_manager::PasswordForm& form,
+    const password_manager::StoredCredential& credential,
     std::string account) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   sync_pb::PasswordSpecificsData data =
-      SpecificsDataFromPassword(form, /*base_password_data=*/{});
+      SpecificsDataFromStoredCredential(credential, /*base_password_data=*/{});
   Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_removeLogin(
       base::android::AttachCurrentThread(), java_object_, job_id.value(),
       base::android::ToJavaByteArray(base::android::AttachCurrentThread(),
                                      data.SerializeAsString()),
-      GetJavaStringFromAccount(std::move(account)));
+      account);
+}
+
+void PasswordStoreAndroidBackendDispatcherBridgeImpl::RemoveLogin(
+    JobId job_id,
+    const password_manager::StoredCredential& credential,
+    std::string account,
+    sync_pb::DeletionOrigin deletion_origin) {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  sync_pb::PasswordSpecificsData data =
+      SpecificsDataFromStoredCredential(credential, /*base_password_data=*/{});
+  Java_PasswordStoreAndroidBackendDispatcherBridgeImpl_removeLogin(
+      base::android::AttachCurrentThread(), java_object_, job_id.value(),
+      base::android::ToJavaByteArray(base::android::AttachCurrentThread(),
+                                     data.SerializeAsString()),
+      base::android::ToJavaByteArray(base::android::AttachCurrentThread(),
+                                     deletion_origin.SerializeAsString()),
+      account);
 }
 
 }  // namespace password_manager

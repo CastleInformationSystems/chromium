@@ -133,6 +133,8 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//components/permissions/permission_uma_util.h:OsScreenAction) -->
 
+<!-- LINT.IfChange(PermissionAction) -->
+
 <enum name="PermissionAction">
   <int value="0" label="GRANTED"/>
   <int value="1" label="DENIED"/>
@@ -141,6 +143,8 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="REVOKED"/>
   <int value="5" label="GRANTED_ONCE"/>
 </enum>
+
+<!-- LINT.ThenChange(//components/permissions/permission_uma_constants.h:PermissionAction) -->
 
 <!-- LINT.IfChange(PermissionAiRelevanceModel) -->
 
@@ -321,6 +325,8 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Ephemeral permission revoked by website"/>
 </enum>
 
+<!-- LINT.IfChange(WebHidChooserClosed) -->
+
 <enum name="WebHidChooserClosed">
   <int value="0" label="User cancelled"/>
   <int value="1" label="User cancelled, no devices available"/>
@@ -328,6 +334,8 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Ephemeral permission granted"/>
   <int value="4" label="Dismissed due to loss of focus"/>
 </enum>
+
+<!-- LINT.ThenChange(//chrome/browser/hid/web_hid_histograms.h:WebHidChooserClosed) -->
 
 <enum name="WebSiteSettingsAllSitesAction2">
   <int value="0" label="All Sites Loaded"/>

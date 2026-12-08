@@ -38,7 +38,6 @@
 #include "third_party/blink/renderer/core/html_element_attribute_name_lookup_trie.h"
 #include "third_party/blink/renderer/core/html_element_lookup_trie.h"
 #include "third_party/blink/renderer/core/html_names.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/hash_set.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
@@ -202,8 +201,12 @@ class CORE_EXPORT AtomicHTMLToken {
     return doctype_data_->system_identifier_;
   }
 
+  bool HasEntity() const { return has_entity_; }
+
   explicit AtomicHTMLToken(HTMLToken& token)
-      : type_(token.GetType()), name_(HTMLTokenNameFromToken(token)) {
+      : type_(token.GetType()),
+        name_(HTMLTokenNameFromToken(token)),
+        has_entity_(token.HasEntity()) {
     switch (type_) {
       case HTMLToken::kUninitialized:
         NOTREACHED();
@@ -313,18 +316,16 @@ class CORE_EXPORT AtomicHTMLToken {
   // For DOCTYPE
   std::unique_ptr<DoctypeData> doctype_data_;
 
-  // For DOM Parts
-  std::unique_ptr<DOMPartData> dom_part_data_;
-
   // For Processing Instructions
   String processing_instruction_target_;
-
-  DOMPartsNeeded dom_parts_needed_;
 
   // For StartTag and EndTag
   bool self_closing_ = false;
 
   bool duplicate_attribute_ = false;
+
+  // True if this token contains an entity reference.
+  bool has_entity_ = false;
 
   Vector<Attribute, kAttributePrealloc> attributes_;
 };

@@ -4,15 +4,15 @@
 
 package org.chromium.chrome.browser.autofill.settings;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import android.content.Context;
 import android.os.Bundle;
-
-import androidx.test.filters.SmallTest;
 
 import org.junit.After;
 import org.junit.Before;
@@ -26,17 +26,13 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.UserActionTester;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.autofill.settings.personal_context.AutofillPersonalContextFragment;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
 
 /** Test for {@link SettingsNavigationHelper}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@DoNotBatch(reason = "Uses static launcher.")
 public class SettingsNavigationHelperTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -57,23 +53,43 @@ public class SettingsNavigationHelperTest {
     }
 
     @Test
-    @SmallTest
+    public void testRecordsActionThenLaunchesHomeOfTransactionsSettings() {
+        assertTrue(SettingsNavigationHelper.showAutofillAndPasswordsSettings(mMockContext));
+        assertTrue(mActionTester.getActions().contains("AutofillYourSavedInfoViewed"));
+        verify(mMockLauncher)
+                .startSettings(
+                        eq(mMockContext),
+                        eq(AutofillAndPasswordsFragment.class),
+                        mBundleCaptor.capture());
+        assertEquals(
+                AutofillAndPasswordsFragment.AutofillSettingsReferrer.SETTINGS_MENU,
+                mBundleCaptor.getValue().getInt(AutofillAndPasswordsFragment.EXTRA_REFERRER));
+    }
+
+    @Test
     public void testRecordsActionThenLaunchesPaymentsSettings() {
         assertTrue(SettingsNavigationHelper.showAutofillCreditCardSettings(mMockContext));
         assertTrue(mActionTester.getActions().contains("AutofillCreditCardsViewed"));
-        verify(mMockLauncher).startSettings(mMockContext, AutofillPaymentMethodsFragment.class);
+        verify(mMockLauncher)
+                .startSettings(mMockContext, AutofillPaymentMethodsFragment.class, null, false);
     }
 
     @Test
-    @SmallTest
     public void testRecordsActionThenLaunchesAddressesSettings() {
         assertTrue(SettingsNavigationHelper.showAutofillProfileSettings(mMockContext));
         assertTrue(mActionTester.getActions().contains("AutofillAddressesViewed"));
-        verify(mMockLauncher).startSettings(mMockContext, AutofillProfilesFragment.class);
+        verify(mMockLauncher)
+                .startSettings(mMockContext, AutofillProfilesFragment.class, null, false);
     }
 
     @Test
-    @SmallTest
+    public void testDoesntLaunchOrRecordHomeOfTransactionsSettingsWithoutContext() {
+        assertFalse(SettingsNavigationHelper.showAutofillAndPasswordsSettings(null));
+        assertFalse(mActionTester.getActions().contains("AutofillYourSavedInfoViewed"));
+        verifyNoInteractions(mMockLauncher);
+    }
+
+    @Test
     public void testDoesntLaunchOrRecordPaymentsSettingsWithoutContext() {
         assertFalse(SettingsNavigationHelper.showAutofillCreditCardSettings(null));
         assertFalse(mActionTester.getActions().contains("AutofillCreditCardsViewed"));
@@ -81,10 +97,16 @@ public class SettingsNavigationHelperTest {
     }
 
     @Test
-    @SmallTest
     public void testDoesntLaunchOrRecordAddressesSettingsWithoutContext() {
-        assertFalse(SettingsNavigationHelper.showAutofillCreditCardSettings(null));
+        assertFalse(SettingsNavigationHelper.showAutofillProfileSettings(null));
         assertFalse(mActionTester.getActions().contains("AutofillAddressesViewed"));
         verifyNoInteractions(mMockLauncher);
+    }
+
+    @Test
+    public void testShowAutofillPersonalContextSettingsLaunchesPersonalContext() {
+        assertTrue(SettingsNavigationHelper.showAutofillPersonalContextSettings(mMockContext));
+        verify(mMockLauncher)
+                .startSettings(mMockContext, AutofillPersonalContextFragment.class, null, true);
     }
 }

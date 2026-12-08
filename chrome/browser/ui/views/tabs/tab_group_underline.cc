@@ -4,19 +4,13 @@
 
 #include "chrome/browser/ui/views/tabs/tab_group_underline.h"
 
-#include <memory>
-#include <utility>
-
 #include "chrome/browser/ui/layout_constants.h"
-#include "chrome/browser/ui/tabs/tab_style.h"
-#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/tabs/common/tab_group_style.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab_group_header.h"
-#include "chrome/browser/ui/views/tabs/tab_group_style.h"
+#include "chrome/browser/ui/views/tabs/tab_group_style_views.h"
 #include "chrome/browser/ui/views/tabs/tab_group_views.h"
 #include "components/tab_groups/tab_group_id.h"
-#include "components/tab_groups/tab_group_visual_data.h"
-#include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/insets.h"
@@ -29,13 +23,12 @@ constexpr int TabGroupUnderline::kStrokeThickness;
 
 // static
 int TabGroupUnderline::GetStrokeInset() {
-  return TabStyle::Get()->GetTabOverlap() -
-         TabGroupStyle::GetTabGroupOverlapAdjustment() + kStrokeThickness;
+  return TabGroupStyle::GetUnderlineStrokeInset();
 }
 
 TabGroupUnderline::TabGroupUnderline(TabGroupViews* tab_group_views,
                                      const tab_groups::TabGroupId& group,
-                                     const TabGroupStyle& style)
+                                     const TabGroupStyleViews& style)
     : tab_group_views_(tab_group_views), group_(group), style_(style) {}
 
 void TabGroupUnderline::UpdateBounds(const views::View* const leading_view,
@@ -86,13 +79,10 @@ gfx::Insets TabGroupUnderline::GetInsetsForUnderline(
   }
 
   const Tab* const tab = views::AsViewClass<Tab>(sibling_view);
-  DCHECK(tab);
+  CHECK(tab, base::NotFatalUntil::M162);
 
   // Active tabs need the rounded bits of the underline poking out the sides.
-  // This does not apply when kDetachedTabs is enabled, as the tab stroke does
-  // not intersect with the group outline.
-  if (tab->IsActive() &&
-      !base::FeatureList::IsEnabled(features::kDetachedTabs)) {
+  if (tab->IsActive()) {
     return gfx::Insets::TLBR(0, -kStrokeThickness, 0, -kStrokeThickness);
   }
 
@@ -120,8 +110,8 @@ gfx::Rect TabGroupUnderline::CalculateTabGroupUnderlineBounds(
   gfx::Rect group_bounds = ToEnclosingRect(leading_bounds);
   group_bounds.UnionEvenIfEmpty(ToEnclosingRect(trailing_bounds));
 
-  const int y = group_bounds.bottom() -
-                GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
+  int y = group_bounds.bottom() -
+          GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
 
   return gfx::Rect(group_bounds.x(), y - kStrokeThickness, group_bounds.width(),
                    kStrokeThickness);

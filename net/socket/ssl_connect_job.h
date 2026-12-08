@@ -9,10 +9,10 @@
 
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/time/time.h"
@@ -21,6 +21,7 @@
 #include "net/base/net_export.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/dns/public/host_resolver_results.h"
+#include "net/dns/public/resolution_details.h"
 #include "net/dns/public/resolve_error_info.h"
 #include "net/socket/connect_job.h"
 #include "net/socket/connect_job_params.h"
@@ -135,6 +136,7 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
   ResolveErrorInfo GetResolveErrorInfo() const override;
   bool IsSSLError() const override;
   scoped_refptr<SSLCertRequestInfo> GetCertRequestInfo() override;
+  std::optional<ResolutionDetails> GetResolutionDetails() const override;
 
   // Returns the timeout for the SSL handshake. This is the same for all
   // connections regardless of whether or not there is a proxy in use.
@@ -181,6 +183,7 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
   void ChangePriorityInternal(RequestPriority priority) override;
 
   scoped_refptr<SSLSocketParams> params_;
+  std::optional<ResolutionDetails> resolution_details_;
 
   State next_state_;
   CompletionRepeatingCallback callback_;
@@ -213,7 +216,7 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
   // in no particular order. Stored because `nested_connect_job_` has a limited
   // lifetime and the aliases can no longer be retrieved from there by the
   // time that the aliases are needed to be passed in SetSocket.
-  std::set<std::string> dns_aliases_;
+  base::flat_set<std::string> dns_aliases_;
 
   // The endpoint result used by `nested_connect_job_`. Stored because
   // `nested_connect_job_` has a limited lifetime.
@@ -227,17 +230,15 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
   // flow. `endpoint_result_` will then contain the endpoint to reconnect to.
   std::optional<std::vector<uint8_t>> ech_retry_configs_;
 
-  // If not nullopt, the intersection of the client's trusted TLS Trust Anchor
-  // IDs with those advertised by the server during the handshake, in wire
-  // format.  This is the set of Trust Anchor IDs to advertise in the
-  // ClientHello when retrying the connection after receiving an error. When
-  // this is non-empty, `endpoint_result_` will contain the endpoint to
-  // reconnect to.
-  std::optional<std::vector<uint8_t>> trust_anchor_ids_for_retry_;
 
-  // True if the Trust Anchor ID retry attempted to fallback from a
-  // signatureless MTC to a classical cert. Used for metrics.
-  bool trust_anchor_retry_used_mtc_fallback_ = false;
+  // True if the connection was established using a stale DNS result. Passed
+  // up from the nested ConnectJob.
+  bool is_connected_via_stale_dns_ = false;
+
+  // True if the use of stale DNS results should be disabled for this connection
+  // attempt. Set to true when a previous connection attempt via stale DNS
+  // failed and the job needs to retry with fresh results.
+  bool disable_stale_dns_ = false;
 };
 
 }  // namespace net

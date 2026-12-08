@@ -22,26 +22,12 @@
 #include "chromeos/services/network_health/public/mojom/network_health_types.mojom.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
-#include "mojo/public/cpp/system/handle.h"
-#include "mojo/public/cpp/system/platform_handle.h"
+#include "mojo/public/cpp/platform/platform_handle.h"
 #include "third_party/cros_system_api/mojo/service_constants.h"
 
 namespace ash::cros_healthd {
 
 namespace {
-
-// Will destroy `handle` if it's not a valid platform handle.
-mojo::ScopedHandle CloneScopedHandle(mojo::ScopedHandle* handle) {
-  DCHECK(handle);
-  if (!handle->is_valid()) {
-    return mojo::ScopedHandle();
-  }
-  mojo::PlatformHandle platform_handle =
-      mojo::UnwrapPlatformHandle(std::move(*handle));
-  DCHECK(platform_handle.is_valid());
-  *handle = mojo::WrapPlatformHandle(platform_handle.Clone());
-  return mojo::WrapPlatformHandle(std::move(platform_handle));
-}
 
 // Used to track the fake instance, mirrors the instance in the base class.
 FakeCrosHealthd* g_instance = nullptr;
@@ -117,34 +103,42 @@ FakeCrosHealthd* FakeCrosHealthd::Get() {
   return g_instance;
 }
 
+void FakeCrosHealthd::AddObserver(Observer* observer) {
+  observers_.AddObserver(observer);
+}
+
+void FakeCrosHealthd::RemoveObserver(Observer* observer) {
+  observers_.RemoveObserver(observer);
+}
+
 void FakeCrosHealthd::SetAvailableRoutinesForTesting(
-    const std::vector<mojom::DiagnosticRoutineEnum>& available_routines) {
-  available_routines_ = available_routines;
+    std::vector<mojom::DiagnosticRoutineEnum> available_routines) {
+  available_routines_ = std::move(available_routines);
 }
 
 void FakeCrosHealthd::SetRunRoutineResponseForTesting(
-    mojom::RunRoutineResponsePtr& response) {
-  run_routine_response_.Swap(&response);
+    mojom::RunRoutineResponsePtr response) {
+  run_routine_response_ = std::move(response);
 }
 
 void FakeCrosHealthd::SetGetRoutineUpdateResponseForTesting(
-    mojom::RoutineUpdatePtr& response) {
-  routine_update_response_.Swap(&response);
+    mojom::RoutineUpdatePtr response) {
+  routine_update_response_ = std::move(response);
 }
 
 void FakeCrosHealthd::SetProbeTelemetryInfoResponseForTesting(
-    mojom::TelemetryInfoPtr& response_info) {
-  telemetry_response_info_.Swap(&response_info);
+    mojom::TelemetryInfoPtr response_info) {
+  telemetry_response_info_ = std::move(response_info);
 }
 
 void FakeCrosHealthd::SetIsEventSupportedResponseForTesting(
-    mojom::SupportStatusPtr& result) {
-  is_event_supported_response_.Swap(&result);
+    mojom::SupportStatusPtr result) {
+  is_event_supported_response_ = std::move(result);
 }
 
 void FakeCrosHealthd::SetIsRoutineArgumentSupportedResponseForTesting(
-    mojom::SupportStatusPtr& result) {
-  is_routine_argument_supported_response_.Swap(&result);
+    mojom::SupportStatusPtr result) {
+  is_routine_argument_supported_response_ = std::move(result);
 }
 
 void FakeCrosHealthd::FlushRoutineServiceForTesting() {
@@ -162,13 +156,13 @@ FakeRoutineControl* FakeCrosHealthd::GetRoutineControlForArgumentTag(
 }
 
 void FakeCrosHealthd::SetProbeProcessInfoResponseForTesting(
-    mojom::ProcessResultPtr& result) {
-  process_response_.Swap(&result);
+    mojom::ProcessResultPtr result) {
+  process_response_ = std::move(result);
 }
 
 void FakeCrosHealthd::SetProbeMultipleProcessInfoResponseForTesting(
-    mojom::MultipleProcessResultPtr& result) {
-  multiple_process_response_.Swap(&result);
+    mojom::MultipleProcessResultPtr result) {
+  multiple_process_response_ = std::move(result);
 }
 
 void FakeCrosHealthd::SetExpectedLastPassedDiagnosticsParametersForTesting(
@@ -277,7 +271,9 @@ void FakeCrosHealthd::GetRoutineUpdate(
           std::move(callback),
           mojom::RoutineUpdate::New(
               routine_update_response_->progress_percent,
-              CloneScopedHandle(&routine_update_response_->output),
+              routine_update_response_->output.is_valid()
+                  ? routine_update_response_->output.Clone()
+                  : mojo::PlatformHandle(),
               routine_update_response_->routine_update_union.Clone())),
       callback_delay_);
 }
@@ -785,6 +781,7 @@ void FakeCrosHealthd::AddEventObserver(
   }
 
   it->second.Add(std::move(observer));
+  observers_.Notify(&Observer::OnEventObserverAdded);
 }
 
 void FakeCrosHealthd::IsEventSupported(
@@ -826,6 +823,7 @@ void FakeCrosHealthd::CreateRoutine(
   routine_controllers_.emplace(
       std::piecewise_construct, std::forward_as_tuple(argument->which()),
       std::forward_as_tuple(std::move(pending_receiver), std::move(observer)));
+  observers_.Notify(&Observer::OnRoutineCreated);
 }
 
 void FakeCrosHealthd::IsRoutineArgumentSupported(

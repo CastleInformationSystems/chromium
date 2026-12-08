@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
-#include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
@@ -22,6 +22,7 @@
 #include "build/build_config.h"
 #include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "gpu/config/gpu_preferences.h"
+#include "media/base/decoder.h"
 #include "media/base/encoder_status.h"
 #include "media/base/media_log.h"
 #include "media/base/media_switches.h"
@@ -43,8 +44,10 @@
 #include "media/gpu/windows/media_foundation_video_encode_accelerator_win.h"
 #endif
 #if BUILDFLAG(USE_V4L2_CODEC)
+#include "base/synchronization/lock.h"
 #include "media/gpu/v4l2/v4l2_video_encode_accelerator.h"
-#elif BUILDFLAG(USE_VAAPI)
+#endif
+#if BUILDFLAG(USE_VAAPI)
 #include "media/gpu/vaapi/vaapi_video_encode_accelerator.h"
 #endif
 #if BUILDFLAG(IS_FUCHSIA)
@@ -55,7 +58,10 @@ namespace media {
 
 namespace {
 #if BUILDFLAG(USE_V4L2_CODEC)
-std::unique_ptr<VideoEncodeAccelerator> CreateV4L2VEA() {
+std::unique_ptr<VideoEncodeAccelerator> CreateV4L2VEA(
+    const gpu::GpuPreferences&,
+    const gpu::GpuDriverBugWorkarounds&,
+    const gpu::GPUInfo::GPUDevice&) {
 #if BUILDFLAG(IS_CHROMEOS)
   // TODO(crbug.com/901264): Encoders use hack for passing offset within
   // a DMA-buf, which is not supported upstream.
@@ -65,8 +71,13 @@ std::unique_ptr<VideoEncodeAccelerator> CreateV4L2VEA() {
   return nullptr;
 #endif
 }
-#elif BUILDFLAG(USE_VAAPI)
-std::unique_ptr<VideoEncodeAccelerator> CreateVaapiVEA() {
+#endif
+
+#if BUILDFLAG(USE_VAAPI)
+std::unique_ptr<VideoEncodeAccelerator> CreateVaapiVEA(
+    const gpu::GpuPreferences&,
+    const gpu::GpuDriverBugWorkarounds&,
+    const gpu::GPUInfo::GPUDevice&) {
 #if BUILDFLAG(IS_LINUX)
   if (!base::FeatureList::IsEnabled(kAcceleratedVideoEncodeLinux)) {
     return nullptr;
@@ -79,14 +90,19 @@ std::unique_ptr<VideoEncodeAccelerator> CreateVaapiVEA() {
 
 #if BUILDFLAG(IS_ANDROID)
 std::unique_ptr<VideoEncodeAccelerator> CreateAndroidVEA(
-    const gpu::GpuDriverBugWorkarounds& gpu_workarounds) {
+    const gpu::GpuPreferences&,
+    const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
+    const gpu::GPUInfo::GPUDevice&) {
   return base::WrapUnique<VideoEncodeAccelerator>(new NdkVideoEncodeAccelerator(
       base::SequencedTaskRunner::GetCurrentDefault(), gpu_workarounds));
 }
 #endif
 
 #if BUILDFLAG(IS_MAC)
-std::unique_ptr<VideoEncodeAccelerator> CreateVTVEA() {
+std::unique_ptr<VideoEncodeAccelerator> CreateVTVEA(
+    const gpu::GpuPreferences&,
+    const gpu::GpuDriverBugWorkarounds&,
+    const gpu::GPUInfo::GPUDevice&) {
   return base::WrapUnique<VideoEncodeAccelerator>(
       new VTVideoEncodeAccelerator());
 }
@@ -122,6 +138,7 @@ Microsoft::WRL::ComPtr<IDXGIAdapter> GetDxgiAdapterByLuid(CHROME_LUID luid) {
 }
 
 std::unique_ptr<VideoEncodeAccelerator> CreateD3D12VEA(
+    const gpu::GpuPreferences&,
     const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
     const gpu::GPUInfo::GPUDevice& gpu_device) {
   if (gpu_workarounds.disable_d3d12_video_encoder) {
@@ -150,7 +167,10 @@ std::unique_ptr<VideoEncodeAccelerator> CreateD3D12VEA(
 #endif
 
 #if BUILDFLAG(IS_FUCHSIA)
-std::unique_ptr<VideoEncodeAccelerator> CreateFuchsiaVEA() {
+std::unique_ptr<VideoEncodeAccelerator> CreateFuchsiaVEA(
+    const gpu::GpuPreferences&,
+    const gpu::GpuDriverBugWorkarounds&,
+    const gpu::GPUInfo::GPUDevice&) {
   if (!base::FeatureList::IsEnabled(kFuchsiaMediacodecVideoEncoder)) {
     return nullptr;
   }
@@ -159,47 +179,56 @@ std::unique_ptr<VideoEncodeAccelerator> CreateFuchsiaVEA() {
 }
 #endif
 
-using VEAFactoryFunction =
-    base::RepeatingCallback<std::unique_ptr<VideoEncodeAccelerator>()>;
+using VEAFactoryFunction = std::unique_ptr<VideoEncodeAccelerator> (*)(
+    const gpu::GpuPreferences&,
+    const gpu::GpuDriverBugWorkarounds&,
+    const gpu::GPUInfo::GPUDevice&);
 
-std::vector<VEAFactoryFunction> GetVEAFactoryFunctions(
-    const gpu::GpuPreferences& gpu_preferences,
-    const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
-    const gpu::GPUInfo::GPUDevice& gpu_device) {
-  // Array of VEAFactoryFunctions potentially usable on the current platform.
-  // This list is ordered by priority, from most to least preferred, if
-  // applicable. This list is composed once and then reused.
-  static base::NoDestructor<std::vector<VEAFactoryFunction>>
-      vea_factory_functions;
-  if (gpu_preferences.disable_accelerated_video_encode)
-    return *vea_factory_functions;
-  if (!vea_factory_functions->empty()) {
-    return *vea_factory_functions;
+// Returns an array of VEAFactoryFunctions potentially usable on the current
+// platform, ordered by priority from most to least preferred, if applicable.
+base::span<const VEAFactoryFunction> GetVEAFactoryFunctions(
+    const gpu::GpuPreferences& gpu_preferences) {
+  if (gpu_preferences.disable_accelerated_video_encode) {
+    return {};
   }
 
+#if BUILDFLAG(USE_VAAPI) || BUILDFLAG(USE_V4L2_CODEC)
+  // Mirror the decoder's runtime selection so encode and decode share a
+  // consistent hardware backend.
+  switch (ActiveLinuxVideoDecoderType()) {
 #if BUILDFLAG(USE_VAAPI)
-  vea_factory_functions->push_back(base::BindRepeating(&CreateVaapiVEA));
-#elif BUILDFLAG(USE_V4L2_CODEC)
-  vea_factory_functions->push_back(base::BindRepeating(&CreateV4L2VEA));
+    case VideoDecoderType::kVaapi: {
+      static constexpr VEAFactoryFunction kFactories[] = {&CreateVaapiVEA};
+      return kFactories;
+    }
+#endif  // BUILDFLAG(USE_VAAPI)
+#if BUILDFLAG(USE_V4L2_CODEC)
+    case VideoDecoderType::kV4L2: {
+      static constexpr VEAFactoryFunction kFactories[] = {&CreateV4L2VEA};
+      return kFactories;
+    }
+#endif  // BUILDFLAG(USE_V4L2_CODEC)
+    default:
+      return {};
+  }
+#elif BUILDFLAG(IS_ANDROID)
+  static constexpr VEAFactoryFunction kFactories[] = {&CreateAndroidVEA};
+  return kFactories;
+#elif BUILDFLAG(IS_MAC)
+  static constexpr VEAFactoryFunction kFactories[] = {&CreateVTVEA};
+  return kFactories;
+#elif BUILDFLAG(IS_WIN)
+  static constexpr VEAFactoryFunction kFactories[] = {
+      &CreateD3D12VEA,
+      &CreateMediaFoundationVEA,
+  };
+  return kFactories;
+#elif BUILDFLAG(IS_FUCHSIA)
+  static constexpr VEAFactoryFunction kFactories[] = {&CreateFuchsiaVEA};
+  return kFactories;
+#else
+  return {};
 #endif
-
-#if BUILDFLAG(IS_ANDROID)
-  vea_factory_functions->push_back(
-      base::BindRepeating(&CreateAndroidVEA, gpu_workarounds));
-#endif
-#if BUILDFLAG(IS_MAC)
-  vea_factory_functions->push_back(base::BindRepeating(&CreateVTVEA));
-#endif
-#if BUILDFLAG(IS_WIN)
-  vea_factory_functions->push_back(
-      base::BindRepeating(&CreateD3D12VEA, gpu_workarounds, gpu_device));
-  vea_factory_functions->push_back(base::BindRepeating(
-      &CreateMediaFoundationVEA, gpu_preferences, gpu_workarounds, gpu_device));
-#endif
-#if BUILDFLAG(IS_FUCHSIA)
-  vea_factory_functions->push_back(base::BindRepeating(&CreateFuchsiaVEA));
-#endif
-  return *vea_factory_functions;
 }
 
 VideoEncodeAccelerator::SupportedProfiles GetSupportedProfilesInternal(
@@ -210,9 +239,9 @@ VideoEncodeAccelerator::SupportedProfiles GetSupportedProfilesInternal(
     return VideoEncodeAccelerator::SupportedProfiles();
 
   VideoEncodeAccelerator::SupportedProfiles profiles;
-  for (const auto& create_vea :
-       GetVEAFactoryFunctions(gpu_preferences, gpu_workarounds, gpu_device)) {
-    auto vea = std::move(create_vea).Run();
+  for (VEAFactoryFunction create_vea :
+       GetVEAFactoryFunctions(gpu_preferences)) {
+    auto vea = create_vea(gpu_preferences, gpu_workarounds, gpu_device);
     if (!vea) {
       continue;
     }
@@ -220,13 +249,35 @@ VideoEncodeAccelerator::SupportedProfiles GetSupportedProfilesInternal(
     GpuVideoAcceleratorUtil::InsertUniqueEncodeProfiles(vea_profiles,
                                                         &profiles);
   }
+
+  if (gpu_workarounds.disable_accelerated_vp8_encode) {
+    std::erase_if(profiles, [](const auto& vea_profile) {
+      return vea_profile.profile == VP8PROFILE_ANY;
+    });
+  }
+
+  if (gpu_workarounds.disable_accelerated_vp9_encode) {
+    std::erase_if(profiles, [](const auto& vea_profile) {
+      return vea_profile.profile >= VP9PROFILE_PROFILE0 &&
+             vea_profile.profile <= VP9PROFILE_PROFILE3;
+    });
+  }
+
+  if (gpu_workarounds.disable_accelerated_h264_encode) {
+    std::erase_if(profiles, [](const auto& vea_profile) {
+      return vea_profile.profile >= H264PROFILE_MIN &&
+             vea_profile.profile <= H264PROFILE_MAX;
+    });
+  }
+
   return profiles;
 }
 
 }  // anonymous namespace
 
 // static
-MEDIA_GPU_EXPORT EncoderStatus::Or<std::unique_ptr<VideoEncodeAccelerator>>
+MEDIA_GPU_EXPORT
+base::expected<std::unique_ptr<VideoEncodeAccelerator>, EncoderStatus>
 GpuVideoEncodeAcceleratorFactory::CreateVEA(
     const VideoEncodeAccelerator::Config& config,
     VideoEncodeAccelerator::Client* client,
@@ -242,10 +293,11 @@ GpuVideoEncodeAcceleratorFactory::CreateVEA(
 
   EncoderStatus initialization_err{
       EncoderStatus::Codes::kEncoderInitializationError};
-  std::vector<VEAFactoryFunction> create_vea_functions =
-      GetVEAFactoryFunctions(gpu_preferences, gpu_workarounds, gpu_device);
-  for (const auto& create_vea : create_vea_functions) {
-    std::unique_ptr<VideoEncodeAccelerator> vea = create_vea.Run();
+  base::span<const VEAFactoryFunction> create_vea_functions =
+      GetVEAFactoryFunctions(gpu_preferences);
+  for (VEAFactoryFunction create_vea : create_vea_functions) {
+    std::unique_ptr<VideoEncodeAccelerator> vea =
+        create_vea(gpu_preferences, gpu_workarounds, gpu_device);
     if (!vea) {
       continue;
     }
@@ -276,7 +328,7 @@ GpuVideoEncodeAcceleratorFactory::CreateVEA(
     }
     return vea;
   }
-  return std::move(initialization_err);
+  return base::unexpected(std::move(initialization_err));
 }
 
 // static
@@ -285,54 +337,33 @@ GpuVideoEncodeAcceleratorFactory::GetSupportedProfiles(
     const gpu::GpuPreferences& gpu_preferences,
     const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
     const gpu::GPUInfo::GPUDevice& gpu_device) {
+  if (gpu_preferences.disable_accelerated_video_encode) {
+    return {};
+  }
+
   // Cache the supported profiles so that they will not be computed more than
   // once per GPU process. It is assumed that |gpu_preferences| do not change
   // between calls.
-  static base::NoDestructor<VideoEncodeAccelerator::SupportedProfiles> profiles(
-      GetSupportedProfilesInternal(gpu_preferences, gpu_workarounds,
-                                   gpu_device));
-
 #if BUILDFLAG(USE_V4L2_CODEC)
   // V4L2-only: the encoder devices may not be visible at the time the GPU
   // process is starting. If the capabilities vector is empty, try to query the
   // devices again in the hope that they will have appeared in the meantime.
   // TODO(crbug.com/948147): trigger query when an device add/remove event
   // (e.g. via udev) has happened instead.
+  static base::NoDestructor<base::Lock> profiles_lock;
+  base::AutoLock lock(*profiles_lock);
+  static base::NoDestructor<VideoEncodeAccelerator::SupportedProfiles> profiles;
   if (profiles->empty()) {
-    VLOGF(1) << "Supported profiles empty, querying again...";
     *profiles = GetSupportedProfilesInternal(gpu_preferences, gpu_workarounds,
                                              gpu_device);
   }
-#endif
-
-  if (gpu_workarounds.disable_accelerated_av1_encode) {
-    std::erase_if(*profiles, [](const auto& vea_profile) {
-      return vea_profile.profile >= AV1PROFILE_PROFILE_MAIN &&
-             vea_profile.profile <= AV1PROFILE_PROFILE_PRO;
-    });
-  }
-
-  if (gpu_workarounds.disable_accelerated_vp8_encode) {
-    std::erase_if(*profiles, [](const auto& vea_profile) {
-      return vea_profile.profile == VP8PROFILE_ANY;
-    });
-  }
-
-  if (gpu_workarounds.disable_accelerated_vp9_encode) {
-    std::erase_if(*profiles, [](const auto& vea_profile) {
-      return vea_profile.profile >= VP9PROFILE_PROFILE0 &&
-             vea_profile.profile <= VP9PROFILE_PROFILE3;
-    });
-  }
-
-  if (gpu_workarounds.disable_accelerated_h264_encode) {
-    std::erase_if(*profiles, [](const auto& vea_profile) {
-      return vea_profile.profile >= H264PROFILE_MIN &&
-             vea_profile.profile <= H264PROFILE_MAX;
-    });
-  }
-
   return *profiles;
+#else
+  static const base::NoDestructor<VideoEncodeAccelerator::SupportedProfiles>
+      profiles(GetSupportedProfilesInternal(gpu_preferences, gpu_workarounds,
+                                            gpu_device));
+  return *profiles;
+#endif
 }
 
 }  // namespace media

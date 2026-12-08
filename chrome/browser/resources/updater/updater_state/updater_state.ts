@@ -42,10 +42,6 @@ export class UpdaterStateElement extends CrLitElement {
   accessor enterpriseCompanionState: EnterpriseCompanionState|null = null;
   accessor error: boolean = false;
 
-  override connectedCallback() {
-    super.connectedCallback();
-  }
-
   protected filePathToString(filePath: FilePath): string {
     if (typeof filePath.path === 'string') {
       return filePath.path;
@@ -71,7 +67,7 @@ export class UpdaterStateElement extends CrLitElement {
     return !this.error && this.enterpriseCompanionState !== null;
   }
 
-  protected get shouldShowNoUpdatersFound(): boolean {
+  protected shouldShowNoUpdatersFound(): boolean {
     return !this.error && this.systemUpdaterState === null &&
         this.userUpdaterState === null &&
         this.enterpriseCompanionState === null;

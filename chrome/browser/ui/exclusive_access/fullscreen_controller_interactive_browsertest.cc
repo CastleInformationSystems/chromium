@@ -6,36 +6,48 @@
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_test.h"
+#include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
+#include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/common/chrome_features.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
+#include "components/permissions/fake_usb_chooser_controller.h"
+#include "components/permissions/features.h"
 #include "components/permissions/permission_request_manager.h"
+#include "components/permissions/prediction_service/permission_ui_selector.h"
 #include "components/permissions/test/mock_permission_request.h"
+#include "components/permissions/test/permission_request_observer.h"
+#include "content/public/browser/permission_request_description.h"
+#include "content/public/browser/permission_result.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -46,22 +58,30 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/hit_test_region_observer.h"
+#include "content/public/test/mock_permission_controller.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/frame/user_activation_state.h"
 #include "third_party/blink/public/common/switches.h"
 #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/display/screen.h"
 #include "ui/display/test/virtual_display_util.h"
 #include "ui/display/types/display_constants.h"
+#include "ui/views/widget/any_widget_observer.h"
+#include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_observer.h"
 
 #if BUILDFLAG(IS_LINUX) && BUILDFLAG(IS_OZONE)
 #include "ui/ozone/public/ozone_platform.h"
 #endif  // BUILDFLAG(IS_LINUX) && BUILDFLAG(IS_OZONE)
 
 #if BUILDFLAG(IS_MAC)
+#include "base/mac/mac_util.h"
 #include "ui/base/cocoa/nswindow_test_util.h"
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -78,13 +98,13 @@ const base::FilePath::CharType* kSimpleFile = FILE_PATH_LITERAL("simple.html");
 }  // namespace
 
 class FullscreenControllerInteractiveTest : public ExclusiveAccessTest {
+ protected:
   void SetUpOnMainThread() override {
     ExclusiveAccessTest::SetUpOnMainThread();
 
     SetDisableFullscreenWithinTab(true);
   }
 
- protected:
   void SetUpCommandLine(base::CommandLine* command_line) override {
     ExclusiveAccessTest::SetUpCommandLine(command_line);
     // Slow bots are flaky due to slower loading interacting with
@@ -104,24 +124,26 @@ class FullscreenControllerInteractiveTest : public ExclusiveAccessTest {
   // browser has focus. Thus, this can only be used in interactive ui tests
   // and not on sharded tests.
   bool IsPointerLocked() {
+    const bool controller_locked = GetExclusiveAccessManager()
+                                       ->pointer_lock_controller()
+                                       ->IsPointerLocked();
     // Verify that IsPointerLocked is consistent between the
     // Fullscreen Controller and the Render View Host View.
-    EXPECT_TRUE(browser()->IsPointerLocked() == browser()
-                                                    ->tab_strip_model()
-                                                    ->GetActiveWebContents()
-                                                    ->GetPrimaryMainFrame()
-                                                    ->GetRenderViewHost()
-                                                    ->GetWidget()
-                                                    ->GetView()
-                                                    ->IsPointerLocked());
-    return browser()->IsPointerLocked();
+    const bool view_locked = browser()
+                                 ->GetTabStripModel()
+                                 ->GetActiveWebContents()
+                                 ->GetPrimaryMainFrame()
+                                 ->GetRenderViewHost()
+                                 ->GetWidget()
+                                 ->GetView()
+                                 ->IsPointerLocked();
+    EXPECT_EQ(controller_locked, view_locked);
+    return controller_locked;
   }
 
   void PressKeyAndWaitForPointerLockRequest(ui::KeyboardCode key_code) {
     base::RunLoop run_loop;
-    browser()
-        ->GetFeatures()
-        .exclusive_access_manager()
+    ExclusiveAccessManager::From(browser())
         ->pointer_lock_controller()
         ->set_lock_state_callback_for_test(run_loop.QuitClosure());
     ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), key_code, false,
@@ -135,10 +157,7 @@ class FullscreenControllerInteractiveTest : public ExclusiveAccessTest {
     }
 
     PointerLockController* pointer_lock_controller =
-        browser()
-            ->GetFeatures()
-            .exclusive_access_manager()
-            ->pointer_lock_controller();
+        ExclusiveAccessManager::From(browser())->pointer_lock_controller();
     base::RunLoop run_loop;
     pointer_lock_controller->set_bubble_hide_callback_for_test(
         base::BindRepeating(
@@ -156,10 +175,7 @@ class FullscreenControllerInteractiveTest : public ExclusiveAccessTest {
 
   void SetDisableFullscreenWithinTab(bool disable) {
     FullscreenController* fullscreen_controller =
-        browser()
-            ->GetFeatures()
-            .exclusive_access_manager()
-            ->fullscreen_controller();
+        ExclusiveAccessManager::From(browser())->fullscreen_controller();
     fullscreen_controller
         ->set_disable_entering_fullscreen_within_tab_for_testing(disable);
   }
@@ -167,6 +183,9 @@ class FullscreenControllerInteractiveTest : public ExclusiveAccessTest {
  private:
   void ToggleTabFullscreen_Internal(bool enter_fullscreen,
                                     bool retry_until_success);
+
+  base::test::ScopedFeatureList feature_list_{
+      blink::features::kSuppressFullscreenFromUnfocusedView};
 };
 
 void FullscreenControllerInteractiveTest::ToggleTabFullscreen(
@@ -179,7 +198,7 @@ void FullscreenControllerInteractiveTest::ToggleTabFullscreen(
 // and some flakiness has occurred when calling |ToggleTabFullscreen|, so that
 // method has been made robust by retrying if the transition fails.
 // The root cause of that flakiness should still be tracked down, see
-// http://crbug.com/133831. In the mean time, this method
+// http://crbug.com/40229557. In the mean time, this method
 // allows a fullscreen_controller_interactive_browsertest.cc test to verify
 // that when running serially there is no flakiness in the transition.
 void FullscreenControllerInteractiveTest::ToggleTabFullscreenNoRetries(
@@ -189,35 +208,37 @@ void FullscreenControllerInteractiveTest::ToggleTabFullscreenNoRetries(
 
 void FullscreenControllerInteractiveTest::ToggleBrowserFullscreen(
     bool enter_fullscreen) {
-  ASSERT_EQ(browser()->window()->IsFullscreen(), !enter_fullscreen);
+  ASSERT_EQ(browser()->GetWindow()->IsFullscreen(), !enter_fullscreen);
 
   ui_test_utils::ToggleFullscreenModeAndWait(browser());
 
-  ASSERT_EQ(browser()->window()->IsFullscreen(), enter_fullscreen);
+  ASSERT_EQ(browser()->GetWindow()->IsFullscreen(), enter_fullscreen);
   ASSERT_EQ(IsFullscreenForBrowser(), enter_fullscreen);
 }
 
 void FullscreenControllerInteractiveTest::ToggleTabFullscreen_Internal(
     bool enter_fullscreen,
     bool retry_until_success) {
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
   do {
     ui_test_utils::FullscreenWaiter waiter(
         browser(), {.tab_fullscreen = enter_fullscreen});
     if (enter_fullscreen) {
-      browser()->EnterFullscreenModeForTab(tab->GetPrimaryMainFrame(), {});
+      BrowserWebContentsDelegate::From(browser())->EnterFullscreenModeForTab(
+          tab->GetPrimaryMainFrame(), {});
     } else {
-      browser()->ExitFullscreenModeForTab(tab);
+      BrowserWebContentsDelegate::From(browser())->ExitFullscreenModeForTab(
+          tab);
     }
     waiter.Wait();
     // Repeat ToggleFullscreenModeForTab until the correct state is entered.
     // This addresses flakiness on test bots running many fullscreen
     // tests in parallel.
   } while (retry_until_success && !IsFullscreenForBrowser() &&
-           browser()->window()->IsFullscreen() != enter_fullscreen);
+           browser()->GetWindow()->IsFullscreen() != enter_fullscreen);
   ASSERT_EQ(IsWindowFullscreenForTabOrPending(), enter_fullscreen);
   if (!IsFullscreenForBrowser()) {
-    ASSERT_EQ(browser()->window()->IsFullscreen(), enter_fullscreen);
+    ASSERT_EQ(browser()->GetWindow()->IsFullscreen(), enter_fullscreen);
   }
 }
 
@@ -227,7 +248,7 @@ void FullscreenControllerInteractiveTest::ToggleTabFullscreen_Internal(
 IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
                        TestNewTabExitsFullscreen) {
 #if BUILDFLAG(IS_LINUX) && BUILDFLAG(IS_OZONE)
-  // Flaky in Linux interactive_ui_tests_wayland: crbug.com/1200036
+  // Flaky in Linux interactive_ui_tests_wayland: crbug.com/40761568
   if (ui::OzonePlatform::RunningOnWaylandForTest()) {
     GTEST_SKIP();
   }
@@ -246,7 +267,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
     ASSERT_TRUE(
         AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
     waiter.Wait();
-    ASSERT_FALSE(browser()->window()->IsFullscreen());
+    ASSERT_FALSE(browser()->GetWindow()->IsFullscreen());
   }
 }
 
@@ -267,7 +288,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
 // others (e.g. Mac) will run it asynchronously (after the transition).
 IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
                        RunOrDeferClosureDuringTransition) {
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
   GetFullscreenController()->EnterFullscreenModeForTab(
       tab->GetPrimaryMainFrame(), {});
   ASSERT_TRUE(IsWindowFullscreenForTabOrPending());
@@ -301,7 +322,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
 
   // Exit browser fullscreen.
   ASSERT_NO_FATAL_FAILURE(ToggleBrowserFullscreen(false));
-  ASSERT_FALSE(browser()->window()->IsFullscreen());
+  ASSERT_FALSE(browser()->GetWindow()->IsFullscreen());
 }
 
 // Tests Browser Fullscreen remains active after Tab mode entered and exited.
@@ -341,10 +362,10 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   ASSERT_NO_FATAL_FAILURE(ToggleTabFullscreen(true));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("chrome://newtab")));
 
-  ASSERT_FALSE(browser()->window()->IsFullscreen());
+  ASSERT_FALSE(browser()->GetWindow()->IsFullscreen());
 }
 
-// Test is flaky on all platforms: https://crbug.com/1234337
+// Test is flaky on all platforms: https://crbug.com/40781433
 // Tests fullscreen is exited when navigating back.
 IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
                        DISABLED_TestTabExitsFullscreenOnGoBack) {
@@ -357,7 +378,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
 
   GoBack();
 
-  ASSERT_FALSE(browser()->window()->IsFullscreen());
+  ASSERT_FALSE(browser()->GetWindow()->IsFullscreen());
 }
 
 // Tests fullscreen is not exited on sub frame navigation.
@@ -376,7 +397,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   ASSERT_TRUE(IsWindowFullscreenForTabOrPending());
 }
 
-// Test is flaky on all platforms: https://crbug.com/1234337
+// Test is flaky on all platforms: https://crbug.com/40781433
 // Tests tab fullscreen exits, but browser fullscreen remains, on navigation.
 IN_PROC_BROWSER_TEST_F(
     FullscreenControllerInteractiveTest,
@@ -411,9 +432,9 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
       AddTabAtIndex(0, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
 
   {
-    EXPECT_FALSE(browser()->window()->IsFullscreen());
+    EXPECT_FALSE(browser()->GetWindow()->IsFullscreen());
     ASSERT_NO_FATAL_FAILURE(ToggleTabFullscreenNoRetries(true));
-    EXPECT_TRUE(browser()->window()->IsFullscreen());
+    EXPECT_TRUE(browser()->GetWindow()->IsFullscreen());
   }
 
   {
@@ -421,14 +442,14 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
                                            {.tab_fullscreen = false});
     chrome::ToggleFullscreenMode(browser());
     waiter.Wait();
-    EXPECT_FALSE(browser()->window()->IsFullscreen());
+    EXPECT_FALSE(browser()->GetWindow()->IsFullscreen());
   }
 
   {
     // Test that tab fullscreen mode doesn't make presentation mode the default
     // on Lion.
     ui_test_utils::ToggleFullscreenModeAndWait(browser());
-    EXPECT_TRUE(browser()->window()->IsFullscreen());
+    EXPECT_TRUE(browser()->GetWindow()->IsFullscreen());
   }
 }
 
@@ -482,6 +503,46 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   ASSERT_FALSE(IsWindowFullscreenForTabOrPending());
 }
 
+// Tests that escaping pointer lock and fullscreen together still blocks an
+// immediate pointer lock request from the page.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       EscapingPointerLockAndFullscreenBlocksRelock) {
+  auto test_server_handle = embedded_test_server()->StartAndReturnHandle();
+  ASSERT_TRUE(test_server_handle);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL(kFullscreenPointerLockHTML)));
+
+  // Enter fullscreen, then lock the pointer with a user gesture.
+  ASSERT_NO_FATAL_FAILURE(ToggleTabFullscreen(true));
+  PressKeyAndWaitForPointerLockRequest(ui::VKEY_1);
+  ASSERT_TRUE(IsPointerLocked());
+
+  {
+    ui_test_utils::FullscreenWaiter waiter(browser(),
+                                           {.tab_fullscreen = false});
+    SendEscapeToExclusiveAccessManager();
+    waiter.Wait();
+  }
+  ASSERT_FALSE(IsPointerLocked());
+
+  // Wait for the page to see the unlock, so the next request reaches the
+  // browser instead of failing in the renderer.
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(content::ExecJs(tab, R"(new Promise(resolve => {
+        if (!document.pointerLockElement) {
+          resolve();
+          return;
+        }
+        document.addEventListener('pointerlockchange', resolve, {once: true});
+      }))",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+
+  // Lock the pointer with a user gesture right after the escape. It should be
+  // rejected.
+  PressKeyAndWaitForPointerLockRequest(ui::VKEY_1);
+  EXPECT_FALSE(IsPointerLocked());
+}
+
 // Tests pointer lock then fullscreen.
 // TODO(crbug.com/40835508): Re-enable this test
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
@@ -521,11 +582,11 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   ASSERT_TRUE(IsWindowFullscreenForTabOrPending());
 }
 
-// Disabled on all due to issue with code under test: http://crbug.com/1255610.
+// Disabled on all due to issue with code under test: http://crbug.com/40795016.
 //
 // Was also disabled on platforms before:
-// Times out sometimes on Linux. http://crbug.com/135115
-// Mac: http://crbug.com/103912
+// Times out sometimes on Linux. http://crbug.com/40234381
+// Mac: http://crbug.com/40113467
 // Tests pointer lock then fullscreen in same request.
 IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
                        DISABLED_PointerLockAndFullscreen) {
@@ -622,7 +683,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
 
 // Tests pointer lock is exited on page navigation.
 #if BUILDFLAG(IS_LINUX) && defined(USE_AURA)
-// https://crbug.com/1191964
+// https://crbug.com/40756957
 #define MAYBE_TestTabExitsPointerLockOnNavigation \
   DISABLED_TestTabExitsPointerLockOnNavigation
 #else
@@ -649,7 +710,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
 
 // Tests pointer lock is exited when navigating back.
 #if BUILDFLAG(IS_LINUX) && defined(USE_AURA)
-// https://crbug.com/1192097
+// https://crbug.com/40757042
 #define MAYBE_TestTabExitsPointerLockOnGoBack \
   DISABLED_TestTabExitsPointerLockOnGoBack
 #else
@@ -678,8 +739,8 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
 
 #if BUILDFLAG(IS_LINUX) && defined(USE_AURA) || \
     BUILDFLAG(IS_WIN) && defined(NDEBUG)
-// TODO(erg): linux_aura bringup: http://crbug.com/163931
-// Test is flaky on Windows: https://crbug.com/1124492
+// TODO(erg): linux_aura bringup: http://crbug.com/40295645
+// Test is flaky on Windows: https://crbug.com/40717280
 #define MAYBE_TestTabDoesntExitPointerLockOnSubFrameNavigation \
   DISABLED_TestTabDoesntExitPointerLockOnSubFrameNavigation
 #else
@@ -727,16 +788,14 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   // Reload. Pointer lock request should be cleared.
   {
     base::RunLoop run_loop;
-    browser()
-        ->GetFeatures()
-        .exclusive_access_manager()
+    ExclusiveAccessManager::From(browser())
         ->pointer_lock_controller()
         ->set_lock_state_callback_for_test(run_loop.QuitClosure());
     Reload();
     run_loop.Run();
     // Wait until the frame is ready to accept input events.
     content::RenderFrameHost* render_frame_host = browser()
-                                                      ->tab_strip_model()
+                                                      ->GetTabStripModel()
                                                       ->GetActiveWebContents()
                                                       ->GetPrimaryMainFrame();
     content::WaitForHitTestData(render_frame_host);
@@ -768,15 +827,13 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
                        PermissionPromptExitsTabFullscreen) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  FullscreenController* fullscreen_controller = browser()
-                                                    ->GetFeatures()
-                                                    .exclusive_access_manager()
-                                                    ->fullscreen_controller();
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  FullscreenController* fullscreen_controller =
+      ExclusiveAccessManager::From(browser())->fullscreen_controller();
 
   // Enter tab fullscreen.
   ToggleTabFullscreen(true);
-  ui_test_utils::FullscreenWaiter(browser(), {.tab_fullscreen = true}).Wait();
+  ASSERT_TRUE(fullscreen_controller->IsTabFullscreen());
 
   // Request a permission to show the bubble, which should exit fullscreen.
   permissions::PermissionRequestManager* permission_request_manager =
@@ -784,25 +841,192 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   permission_request_manager->AddRequest(
       web_contents->GetPrimaryMainFrame(),
       std::make_unique<permissions::MockPermissionRequest>(
-          permissions::RequestType::kGeolocation));
+          permissions::RequestType::kCameraStream));
 
   ui_test_utils::FullscreenWaiter(browser(), {.tab_fullscreen = false}).Wait();
   ASSERT_FALSE(fullscreen_controller->IsTabFullscreen());
 
-  // While bubble is showing, tab fullscreen cannot be entered.
-  EXPECT_THAT(content::EvalJs(web_contents,
-                              "document.documentElement.requestFullscreen()"),
-              content::EvalJsResult::IsError());
-  ASSERT_FALSE(fullscreen_controller->IsTabFullscreen());
+  // Entering tab fullscreen removes the bubble.
+  browser()->GetWindow()->Activate();
+  ui_test_utils::WaitUntilBrowserBecomeActive(browser());
+  web_contents->Focus();
+  EXPECT_TRUE(content::ExecJs(web_contents,
+                              "document.documentElement.requestFullscreen()"));
+  ui_test_utils::FullscreenWaiter(browser(), {.tab_fullscreen = true}).Wait();
+  ASSERT_TRUE(fullscreen_controller->IsTabFullscreen());
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return !permission_request_manager->IsRequestInProgress(); }));
+}
 
-  // Accept the permission request to close the bubble.
-  permission_request_manager->Accept(/*prompt_options=*/std::monostate());
+// Tests that entering fullscreen removes the permission prompt bubble.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       PermissionPromptRemovedOnTabFullscreen) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  FullscreenController* fullscreen_controller =
+      ExclusiveAccessManager::From(browser())->fullscreen_controller();
+
+  permissions::PermissionRequestObserver observer(web_contents);
+
+  // Request a permission to show the bubble.
+  permissions::PermissionRequestManager* permission_request_manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+  permission_request_manager->AddRequest(
+      web_contents->GetPrimaryMainFrame(),
+      std::make_unique<permissions::MockPermissionRequest>(
+          permissions::RequestType::kCameraStream));
+
+  observer.Wait();
+  ASSERT_TRUE(observer.request_shown());
+
+  // Entering tab fullscreen removes the permission prompt bubble.
+  browser()->GetWindow()->Activate();
+  ui_test_utils::WaitUntilBrowserBecomeActive(browser());
+  web_contents->Focus();
+  EXPECT_TRUE(content::ExecJs(web_contents,
+                              "document.documentElement.requestFullscreen()"));
+  ui_test_utils::FullscreenWaiter(browser(), {.tab_fullscreen = true}).Wait();
+  ASSERT_TRUE(fullscreen_controller->IsTabFullscreen());
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return !permission_request_manager->IsRequestInProgress(); }));
+}
+
+namespace {
+
+class FakeQuietUiSelector : public permissions::PermissionUiSelector {
+ public:
+  void SelectUiToUse(content::WebContents* web_contents,
+                     permissions::PermissionRequest* request,
+                     DecisionMadeCallback callback) override {
+    std::move(callback).Run(Decision::UseQuietUi(QuietUiReason::kEnabledInPrefs,
+                                                 Decision::ShowNoWarning()));
+  }
+
+  bool IsPermissionRequestSupported(
+      permissions::RequestType request_type) override {
+    return true;
+  }
+};
+
+}  // namespace
+
+// Tests that quiet permission prompts requested in fullscreen are ignored
+// right away and the page stays in fullscreen.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       QuietPermissionPromptIgnoredInTabFullscreen) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  FullscreenController* fullscreen_controller =
+      ExclusiveAccessManager::From(browser())->fullscreen_controller();
+
+  // Enter tab fullscreen.
+  ToggleTabFullscreen(true);
+  ASSERT_TRUE(fullscreen_controller->IsTabFullscreen());
+
+  permissions::PermissionRequestManager* permission_request_manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+  permission_request_manager->set_permission_ui_selector_for_testing(
+      std::make_unique<FakeQuietUiSelector>());
+
+  permissions::PermissionRequestObserver observer(web_contents);
+
+  // Request a permission that uses quiet UI. Since we are in fullscreen, it
+  // should be ignored right away, without exiting fullscreen.
+  permissions::MockPermissionRequest::MockPermissionRequestState request_state;
+  permission_request_manager->AddRequest(
+      web_contents->GetPrimaryMainFrame(),
+      std::make_unique<permissions::MockPermissionRequest>(
+          permissions::RequestType::kNotifications,
+          request_state.GetWeakPtr()));
+
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return !permission_request_manager->IsRequestInProgress(); }));
+  EXPECT_TRUE(request_state.cancelled);
+  EXPECT_FALSE(request_state.granted);
+  EXPECT_TRUE(fullscreen_controller->IsTabFullscreen());
+  EXPECT_FALSE(observer.request_shown());
+}
+
+// Tests that entering fullscreen removes a quiet permission prompt.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       QuietPermissionPromptRemovedOnTabFullscreen) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  FullscreenController* fullscreen_controller =
+      ExclusiveAccessManager::From(browser())->fullscreen_controller();
+
+  permissions::PermissionRequestManager* permission_request_manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+  permission_request_manager->set_permission_ui_selector_for_testing(
+      std::make_unique<FakeQuietUiSelector>());
+
+  permissions::PermissionRequestObserver observer(web_contents);
+
+  permission_request_manager->AddRequest(
+      web_contents->GetPrimaryMainFrame(),
+      std::make_unique<permissions::MockPermissionRequest>(
+          permissions::RequestType::kNotifications));
+
+  observer.Wait();
+  ASSERT_TRUE(observer.request_shown());
+  EXPECT_TRUE(permission_request_manager->IsRequestInProgress());
+
+  // Entering tab fullscreen removes the quiet prompt.
+  EXPECT_TRUE(content::ExecJs(web_contents,
+                              "document.documentElement.requestFullscreen()"));
+  ui_test_utils::FullscreenWaiter(browser(), {.tab_fullscreen = true}).Wait();
+  ASSERT_TRUE(fullscreen_controller->IsTabFullscreen());
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return !permission_request_manager->IsRequestInProgress(); }));
+}
+
+// Tests that showing a chooser bubble exits tab fullscreen.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       ChooserBubbleExitsTabFullscreen) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  FullscreenController* fullscreen_controller =
+      ExclusiveAccessManager::From(browser())->fullscreen_controller();
+
+  // Enter tab fullscreen.
+  ToggleTabFullscreen(true);
+  ui_test_utils::FullscreenWaiter(browser(), {.tab_fullscreen = true}).Wait();
+  EXPECT_TRUE(fullscreen_controller->IsTabFullscreen());
+
+  // Trigger a chooser bubble, which should exit fullscreen.
+  // Create `fullscreen_waiter` before showing the dialog so `Wait()` waits for
+  // the asynchronous `FullscreenController::NotifyFullscreenChange()` task.
+  ui_test_utils::FullscreenWaiter fullscreen_waiter(browser(),
+                                                    {.tab_fullscreen = false});
+  views::NamedWidgetShownWaiter widget_waiter(
+      views::test::AnyWidgetTestPasskey{}, "ChooserBubbleUiViewDelegate");
+  base::OnceClosure close_chooser = chrome::ShowDeviceChooserDialog(
+      web_contents->GetPrimaryMainFrame(),
+      std::make_unique<FakeUsbChooserController>(/*device_count=*/1));
+
+  views::Widget* bubble_widget = widget_waiter.WaitIfNeededAndGet();
+  ASSERT_NE(bubble_widget, nullptr);
+  fullscreen_waiter.Wait();
+  EXPECT_FALSE(fullscreen_controller->IsTabFullscreen());
+  EXPECT_FALSE(bubble_widget->IsClosed());
+
+  // While bubble is showing, tab fullscreen cannot be entered.
+  EXPECT_FALSE(content::ExecJs(web_contents,
+                               "document.documentElement.requestFullscreen()"));
+  EXPECT_FALSE(fullscreen_controller->IsTabFullscreen());
+
+  // Close the chooser bubble.
+  std::move(close_chooser).Run();
 
   // Now we should be able to enter tab fullscreen again.
-  EXPECT_THAT(content::EvalJs(web_contents,
-                              "document.documentElement.requestFullscreen()"),
-              content::EvalJsResult::IsOk());
-  ASSERT_TRUE(fullscreen_controller->IsTabFullscreen());
+  EXPECT_TRUE(content::ExecJs(web_contents,
+                              "document.documentElement.requestFullscreen()"));
+  ui_test_utils::FullscreenWaiter(browser(), {.tab_fullscreen = true}).Wait();
+  EXPECT_TRUE(fullscreen_controller->IsTabFullscreen());
 }
 
 // Tests ToggleFullscreenModeForTab always causes window to change.
@@ -831,14 +1055,132 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
 
   // Open a popup, which is activated. The opener exits fullscreen to mitigate
   // usable security concerns. See WebContents::ForSecurityDropFullscreen().
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
   content::ExecuteScriptAsync(tab, "open('.', '', 'popup')");
   BrowserWindowInterface* const popup = ui_test_utils::WaitForBrowserToOpen();
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   ui_test_utils::BrowserActivationWaiter(popup).WaitForActivation();
   EXPECT_TRUE(ui_test_utils::IsBrowserActive(popup));
   ASSERT_FALSE(IsWindowFullscreenForTabOrPending());
+}
+
+#if BUILDFLAG(IS_MAC)
+// On Mac, the opener window retains focus below even after opening the popup,
+// and then allows fullscreen from the opener instead of the popup. We found
+// the behavior inconsistent in practice. https://crbug.com/564799166
+#define MAYBE_DisallowFullscreenFromUnfocusedWindow \
+  DISABLED_DisallowFullscreenFromUnfocusedWindow
+#else
+#define MAYBE_DisallowFullscreenFromUnfocusedWindow \
+  DisallowFullscreenFromUnfocusedWindow
+#endif
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       MAYBE_DisallowFullscreenFromUnfocusedWindow) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/simple.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  content::WebContents* opener =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  // Open a popup, passing the windowFeatures parameter so that it opens in a
+  // separate window.
+  ui_test_utils::BrowserCreatedObserver popup_browser_observer;
+  ASSERT_TRUE(content::ExecJs(
+      opener, "w = open('about:blank', 'popup', 'width=90,height=90');"));
+  BrowserWindowInterface* popup_browser = popup_browser_observer.Wait();
+  ASSERT_TRUE(popup_browser);
+
+  content::WebContents* popup_contents =
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(popup_contents);
+  EXPECT_NE(opener, popup_contents);
+
+  // The popup window should have focus, and the opener should not have focus.
+  ui_test_utils::WaitUntilBrowserBecomeActive(popup_browser);
+  EXPECT_FALSE(opener->GetRenderWidgetHostView()->HasFocus());
+  EXPECT_TRUE(popup_contents->GetRenderWidgetHostView()->HasFocus());
+
+  // Attempt to enter fullscreen from the unfocused opener window. This should
+  // fail because the view is not focused.
+  auto opener_result =
+      content::EvalJs(opener, "document.body.requestFullscreen();");
+  EXPECT_FALSE(opener_result.is_ok());
+  EXPECT_FALSE(browser()->GetWindow()->IsFullscreen());
+
+  // Attempt to enter fullscreen from the focused popup window. This should
+  // succeed.
+  {
+    ui_test_utils::FullscreenWaiter waiter(popup_browser,
+                                           {.tab_fullscreen = true});
+    EXPECT_TRUE(
+        content::ExecJs(popup_contents, "document.body.requestFullscreen();"));
+    waiter.Wait();
+    EXPECT_TRUE(popup_browser->GetWindow()->IsFullscreen());
+  }
+
+  // Exit fullscreen on the popup window.
+  {
+    ui_test_utils::FullscreenWaiter waiter(popup_browser,
+                                           {.tab_fullscreen = false});
+    EXPECT_TRUE(content::ExecJs(popup_contents, "document.exitFullscreen();"));
+    waiter.Wait();
+    EXPECT_FALSE(popup_browser->GetWindow()->IsFullscreen());
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       DisallowFullscreenFromUnfocusedTab) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/simple.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  content::WebContents* opener =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  // Open a new tab.
+  ui_test_utils::AllBrowserTabAddedWaiter tab_added;
+  ASSERT_TRUE(content::ExecJs(opener, "w = open('about:blank');"));
+  content::WebContents* new_tab = tab_added.Wait();
+  ASSERT_TRUE(new_tab);
+  EXPECT_NE(opener, new_tab);
+
+  // The new tab should have focus, and the opener should not have focus.
+  EXPECT_FALSE(opener->GetRenderWidgetHostView()->HasFocus());
+  EXPECT_TRUE(new_tab->GetRenderWidgetHostView()->HasFocus());
+
+  // Attempt to enter fullscreen from the unfocused opener tab. This should fail
+  // because the tab is not focused.
+  auto opener_result =
+      content::EvalJs(opener, "document.body.requestFullscreen();");
+  EXPECT_FALSE(opener_result.is_ok());
+  EXPECT_FALSE(browser()->GetWindow()->IsFullscreen());
+
+  // Attempt to enter fullscreen from the focused new tab. This should succeed.
+  {
+    ui_test_utils::FullscreenWaiter waiter(browser(), {.tab_fullscreen = true});
+    EXPECT_TRUE(content::ExecJs(new_tab, "document.body.requestFullscreen();"));
+    waiter.Wait();
+    EXPECT_TRUE(browser()->GetWindow()->IsFullscreen());
+  }
+
+  // Exit fullscreen.
+  {
+    ui_test_utils::FullscreenWaiter waiter(browser(),
+                                           {.tab_fullscreen = false});
+    EXPECT_TRUE(content::ExecJs(new_tab, "document.exitFullscreen();"));
+    waiter.Wait();
+    EXPECT_FALSE(browser()->GetWindow()->IsFullscreen());
+  }
+
+  // Switch back to the opener tab. Now it has focus and can enter fullscreen.
+  browser()->GetTabStripModel()->ActivateTabAt(0);
+  EXPECT_TRUE(opener->GetRenderWidgetHostView()->HasFocus());
+  {
+    ui_test_utils::FullscreenWaiter waiter(browser(), {.tab_fullscreen = true});
+    EXPECT_TRUE(content::ExecJs(opener, "document.body.requestFullscreen();"));
+    waiter.Wait();
+    EXPECT_TRUE(browser()->GetWindow()->IsFullscreen());
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
@@ -847,19 +1189,52 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   ASSERT_TRUE(IsWindowFullscreenForTabOrPending());
 
   // Blocking the tab for a modal dialog exits fullscreen.
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
   ui_test_utils::FullscreenWaiter waiter(browser(), {.tab_fullscreen = false});
-  static_cast<web_modal::WebContentsModalDialogManagerDelegate*>(browser())
-      ->SetWebContentsBlocked(tab, true);
+  BrowserWindowModalDialogDelegate::From(browser())->SetWebContentsBlocked(
+      tab, true);
   waiter.Wait();
   EXPECT_FALSE(IsWindowFullscreenForTabOrPending());
+}
+
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       ShowEmojiPanelExitsFullscreen) {
+  ASSERT_NO_FATAL_FAILURE(ToggleTabFullscreen(true));
+  ASSERT_TRUE(IsWindowFullscreenForTabOrPending());
+
+  ui_test_utils::FullscreenWaiter waiter(browser(), {.tab_fullscreen = false});
+  BrowserWindow::FromBrowser(browser())->ShowEmojiPanel();
+  waiter.Wait();
+  EXPECT_FALSE(IsWindowFullscreenForTabOrPending());
+}
+
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       BlockingContentsPreventsEnteringFullscreen) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_FALSE(IsWindowFullscreenForTabOrPending());
+
+  // Blocking the tab for a modal dialog prevents entering tab fullscreen for
+  // the duration of the block.
+  BrowserWindowModalDialogDelegate::From(browser())->SetWebContentsBlocked(
+      tab, true);
+  EXPECT_FALSE(
+      content::ExecJs(tab, "document.documentElement.requestFullscreen()"));
+  EXPECT_FALSE(IsWindowFullscreenForTabOrPending());
+
+  // Unblocking allows entering tab fullscreen again.
+  BrowserWindowModalDialogDelegate::From(browser())->SetWebContentsBlocked(
+      tab, false);
+  EXPECT_TRUE(
+      content::ExecJs(tab, "document.documentElement.requestFullscreen()"));
+  EXPECT_TRUE(IsWindowFullscreenForTabOrPending());
 }
 
 IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
                        CapturedContentEntersFullscreenWithinTab) {
   SetDisableFullscreenWithinTab(false);
   // Simulate tab capture, as used by getDisplayMedia() content sharing.
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
   base::ScopedClosureRunner capture_closure =
       tab->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/false,
                                   /*stay_awake=*/false, /*is_activity=*/true);
@@ -891,7 +1266,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   SetDisableFullscreenWithinTab(false);
 
   // Simulate visible tab capture and enter fullscreen-within-tab.
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
   base::ScopedClosureRunner capture_closure =
       tab->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/false,
                                   /*stay_awake=*/false, /*is_activity=*/true);
@@ -901,12 +1276,12 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   EXPECT_TRUE(tab->IsFullscreen());
 
   // Open a popup, which is activated. The opener remains fullscreen-within-tab.
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
   content::ExecuteScriptAsync(tab, "open('.', '', 'popup')");
   BrowserWindowInterface* const popup = ui_test_utils::WaitForBrowserToOpen();
   ASSERT_TRUE(popup);
   ui_test_utils::WaitUntilBrowserBecomeActive(popup);
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_EQ(tab->GetDelegate()->GetFullscreenState(tab).target_mode,
             content::FullscreenMode::kPseudoContent);
 }
@@ -916,7 +1291,7 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   SetDisableFullscreenWithinTab(false);
 
   // Simulate visible tab capture and enter fullscreen-within-tab.
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
   base::ScopedClosureRunner capture_closure =
       tab->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/false,
                                   /*stay_awake=*/false, /*is_activity=*/true);
@@ -926,8 +1301,8 @@ IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
   EXPECT_TRUE(tab->IsFullscreen());
 
   // Blocking the tab for a modal dialog does not exit fullscreen-within-tab.
-  static_cast<web_modal::WebContentsModalDialogManagerDelegate*>(browser())
-      ->SetWebContentsBlocked(tab, true);
+  BrowserWindowModalDialogDelegate::From(browser())->SetWebContentsBlocked(
+      tab, true);
   EXPECT_EQ(tab->GetDelegate()->GetFullscreenState(tab).target_mode,
             content::FullscreenMode::kPseudoContent);
 }
@@ -942,8 +1317,9 @@ class AutomaticFullscreenTest : public FullscreenControllerInteractiveTest,
   }
 
   void SetUpOnMainThread() override {
+    FullscreenControllerInteractiveTest::SetUpOnMainThread();
     auto allow_automatic_fullscreen = [&](const GURL& url) {
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile())
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
           ->SetContentSettingDefaultScope(
               url, url, ContentSettingsType::AUTOMATIC_FULLSCREEN,
               CONTENT_SETTING_ALLOW);
@@ -961,21 +1337,24 @@ class AutomaticFullscreenTest : public FullscreenControllerInteractiveTest,
               .BuildBundle();
       app->TrustSigningKey();
       web_app::IsolatedWebAppUrlInfo url_info =
-          app->InstallChecked(browser()->profile());
+          app->InstallChecked(browser()->GetProfile());
       allow_automatic_fullscreen(url_info.origin().GetURL());
-      auto* frame =
-          web_app::OpenIsolatedWebApp(browser()->profile(), url_info.app_id());
+      auto* frame = web_app::OpenIsolatedWebApp(browser()->GetProfile(),
+                                                url_info.app_id());
       web_contents_ = content::WebContents::FromRenderFrameHost(frame);
     } else {
       GURL url = embedded_https_test_server().GetURL("a.com", "/simple.html");
       allow_automatic_fullscreen(url);
       ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
-      web_contents_ = browser()->tab_strip_model()->GetActiveWebContents();
+      web_contents_ = browser()->GetTabStripModel()->GetActiveWebContents();
     }
     ASSERT_TRUE(WaitForRenderFrameReady(web_contents_->GetPrimaryMainFrame()));
   }
 
-  void TearDownOnMainThread() override { web_contents_ = nullptr; }
+  void TearDownOnMainThread() override {
+    web_contents_ = nullptr;
+    FullscreenControllerInteractiveTest::TearDownOnMainThread();
+  }
 
   bool RequestFullscreen(bool gesture = false,
                          content::RenderFrameHost* rfh = nullptr) {
@@ -990,7 +1369,8 @@ class AutomaticFullscreenTest : public FullscreenControllerInteractiveTest,
                            : content::EXECUTE_SCRIPT_NO_USER_GESTURE;
     rfh = rfh ? rfh : web_contents_->GetPrimaryMainFrame();
     content::WebContents* tab = content::WebContents::FromRenderFrameHost(rfh);
-    Browser* browser = chrome::FindBrowserWithTab(tab);
+    BrowserWindowInterface* browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(tab);
     if (!gesture) {
       // Ensure nothing inadvertently triggered user activation beforehand.
       EXPECT_EQ(false, EvalJs(rfh, "navigator.userActivation.isActive",
@@ -1001,12 +1381,14 @@ class AutomaticFullscreenTest : public FullscreenControllerInteractiveTest,
     if (result.is_ok() && result.ExtractBool()) {
       waiter.Wait();
     }
-    return browser->window()->IsFullscreen();
+    return browser->GetWindow()->IsFullscreen();
   }
 
   bool ExitFullscreen(WebContents* web_contents = nullptr) {
     web_contents = web_contents ? web_contents : web_contents_.get();
-    Browser* browser = chrome::FindBrowserWithTab(web_contents);
+    BrowserWindowInterface* browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            web_contents);
     ui_test_utils::FullscreenWaiter waiter(browser, {.tab_fullscreen = false});
     const std::string script = R"((() => {
       window.lastExit = Date.now();
@@ -1016,10 +1398,11 @@ class AutomaticFullscreenTest : public FullscreenControllerInteractiveTest,
     auto result =
         EvalJs(web_contents, script, content::EXECUTE_SCRIPT_NO_USER_GESTURE);
     waiter.Wait();
-    return result.is_ok() && !browser->window()->IsFullscreen();
+    return result.is_ok() && !browser->GetWindow()->IsFullscreen();
   }
 
-  std::pair<bool, Browser*> OpenPopupAndRequestFullscreenOnLoad() {
+  std::pair<bool, BrowserWindowInterface*>
+  OpenPopupAndRequestFullscreenOnLoad() {
     ui_test_utils::BrowserCreatedObserver browser_created_observer;
     const std::string script = R"((() => {
       let w = open(location.href, '', 'popup');
@@ -1031,9 +1414,11 @@ class AutomaticFullscreenTest : public FullscreenControllerInteractiveTest,
       });
     })())";
 
-    Browser* browser = chrome::FindBrowserWithTab(web_contents_);
+    BrowserWindowInterface* browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            web_contents_);
     auto result = EvalJs(web_contents_, script);
-    Browser* popup = browser_created_observer.Wait();
+    BrowserWindowInterface* popup = browser_created_observer.Wait();
     if (!popup) {
       return std::make_pair(false, nullptr);
     }
@@ -1043,7 +1428,7 @@ class AutomaticFullscreenTest : public FullscreenControllerInteractiveTest,
     if (result.is_ok() && result.ExtractBool()) {
       waiter.Wait();
     }
-    return std::make_pair(popup->window()->IsFullscreen(), popup);
+    return std::make_pair(popup->GetWindow()->IsFullscreen(), popup);
   }
 
   std::string QueryPermission(
@@ -1085,7 +1470,8 @@ IN_PROC_BROWSER_TEST_P(AutomaticFullscreenTest, RequestFullscreenNoGesture) {
   EXPECT_TRUE(RequestFullscreen());
 
   // Navigate away in order to flush use counters.
-  Browser* browser = chrome::FindBrowserWithTab(web_contents_);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
   EXPECT_TRUE(ui_test_utils::NavigateToURL(browser, GURL(url::kAboutBlankURL)));
   metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
   if (!GetParam()) {  // TODO(crbug.com/41497058): Test use counter in IWA too.
@@ -1167,17 +1553,32 @@ IN_PROC_BROWSER_TEST_P(AutomaticFullscreenTest, ImmediatelyAfterPopupExit) {
     GTEST_SKIP() << "Flaky. See https://crbug.com/404887514";
   }
 #endif
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(IS_OZONE)
+  if (ui::OzonePlatform::RunningOnWaylandForTest()) {
+    // TODO(crbug.com/568756577): Flaky on Linux Wayland.
+    GTEST_SKIP() << "Flaky. See https://crbug.com/568756577";
+  }
+#endif
 
   auto [success, popup] = OpenPopupAndRequestFullscreenOnLoad();
   EXPECT_TRUE(success);
   ASSERT_TRUE(popup);
   const base::TimeTicks exit = base::TimeTicks::Now();
-  ExitFullscreen(popup->tab_strip_model()->GetActiveWebContents());
+  ExitFullscreen(popup->GetTabStripModel()->GetActiveWebContents());
+
+  // Closing the popup does not necessarily return focus to the opener window
+  // (e.g. on Wayland), and fullscreen requests from unfocused views are
+  // rejected even with user activation in the last `RequestFullscreen` call
+  // below. We are setting the focus a bit early here so that all 3 requests
+  // below run under the same focus condition.
+  web_contents_->GetRenderWidgetHostView()->SetHasFocusForTesting(true);
   EXPECT_LT(base::TimeTicks::Now() - exit, base::Seconds(5));
   EXPECT_FALSE(RequestFullscreen());
+
   ui_test_utils::BrowserDestroyedObserver observer(popup);
-  popup->window()->Close();
+  popup->GetWindow()->Close();
   observer.Wait();
+
   EXPECT_LT(base::TimeTicks::Now() - exit, base::Seconds(5));
   EXPECT_FALSE(RequestFullscreen());
   EXPECT_TRUE(RequestFullscreen(/*gesture=*/true));
@@ -1193,7 +1594,7 @@ IN_PROC_BROWSER_TEST_P(AutomaticFullscreenTest, EventuallyAfterPopupExit) {
   auto [success, popup] = OpenPopupAndRequestFullscreenOnLoad();
   EXPECT_TRUE(success);
   ASSERT_TRUE(popup);
-  ExitFullscreen(popup->tab_strip_model()->GetActiveWebContents());
+  ExitFullscreen(popup->GetTabStripModel()->GetActiveWebContents());
   base::RunLoop run_loop;
   // TODO(crbug.com/333133285): Avoid waiting this long in wall-clock time.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
@@ -1213,9 +1614,71 @@ IN_PROC_BROWSER_TEST_P(AutomaticFullscreenTest, BlockingContentsDoesNotExit) {
   EXPECT_TRUE(web_contents_->IsFullscreen());
   // Blocking the tab for a modal dialog does not exit fullscreen if the origin
   // has been granted the automatic fullscreen content setting.
-  Browser* browser = chrome::FindBrowserWithTab(web_contents_);
-  static_cast<web_modal::WebContentsModalDialogManagerDelegate*>(browser)
-      ->SetWebContentsBlocked(web_contents_, true);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+  BrowserWindowModalDialogDelegate::From(browser)->SetWebContentsBlocked(
+      web_contents_, true);
+  EXPECT_TRUE(web_contents_->IsFullscreen());
+}
+
+IN_PROC_BROWSER_TEST_P(AutomaticFullscreenTest,
+                       BlockingContentsExitsForCrossOriginFrame) {
+#if BUILDFLAG(IS_MAC)
+  if (GetParam()) {
+    GTEST_SKIP() << "Flaky. See https://crbug.com/404887514";
+  }
+#endif
+
+  // Append a cross-origin iframe with the fullscreen permission policy.
+  const GURL src = embedded_https_test_server().GetURL("b.com", "/simple.html");
+  content::RenderFrameHost* rfh = web_contents_->GetPrimaryMainFrame();
+  web_app::CreateIframe(rfh, "", src, /*permissions_policy=*/"fullscreen *");
+  content::RenderFrameHost* child = ChildFrameAt(rfh, 0);
+
+  EXPECT_TRUE(RequestFullscreen(/*gesture=*/false, child));
+  EXPECT_TRUE(web_contents_->IsFullscreen());
+
+  // Blocking the tab for a modal dialog exits fullscreen when a cross-origin
+  // iframe requested fullscreen, even if the top-level origin has the
+  // automatic fullscreen content setting granted.
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+  ui_test_utils::FullscreenWaiter waiter(browser, {.tab_fullscreen = false});
+  BrowserWindowModalDialogDelegate::From(browser)->SetWebContentsBlocked(
+      web_contents_, true);
+  waiter.Wait();
+  EXPECT_FALSE(web_contents_->IsFullscreen());
+}
+
+IN_PROC_BROWSER_TEST_P(AutomaticFullscreenTest,
+                       BlockingContentsDoesNotExitForSameOriginFrame) {
+#if BUILDFLAG(IS_MAC)
+  if (GetParam()) {
+    GTEST_SKIP() << "Flaky. See https://crbug.com/404887514";
+  }
+#endif
+
+  if (GetParam()) {
+    // Isolated Web Apps in this test fixture do not serve subframe HTML files.
+    return;
+  }
+
+  // Append a same-origin iframe with the fullscreen permission policy.
+  const GURL src = embedded_https_test_server().GetURL("a.com", "/simple.html");
+  content::RenderFrameHost* rfh = web_contents_->GetPrimaryMainFrame();
+  web_app::CreateIframe(rfh, "", src, /*permissions_policy=*/"fullscreen *");
+  content::RenderFrameHost* child = ChildFrameAt(rfh, 0);
+
+  EXPECT_TRUE(RequestFullscreen(/*gesture=*/false, child));
+  EXPECT_TRUE(web_contents_->IsFullscreen());
+
+  // Blocking the tab for a modal dialog preserves fullscreen for a same-origin
+  // iframe when the origin has the automatic fullscreen content setting
+  // granted.
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+  BrowserWindowModalDialogDelegate::From(browser)->SetWebContentsBlocked(
+      web_contents_, true);
   EXPECT_TRUE(web_contents_->IsFullscreen());
 }
 
@@ -1265,7 +1728,7 @@ IN_PROC_BROWSER_TEST_P(AutomaticFullscreenTest, CrossOriginIFrameGranted) {
   web_app::CreateIframe(rfh, "", src, /*permissions_policy=*/"fullscreen *");
   content::RenderFrameHost* child = ChildFrameAt(rfh, 0);
   EXPECT_EQ("granted", QueryPermission(child));
-  EXPECT_TRUE(RequestFullscreen(child));
+  EXPECT_TRUE(RequestFullscreen(/*gesture=*/false, child));
   EXPECT_TRUE(ExitFullscreen());
 }
 
@@ -1288,6 +1751,7 @@ class MAYBE_MultiScreenFullscreenControllerInteractiveTest
     : public FullscreenControllerInteractiveTest {
  public:
   void SetUpOnMainThread() override {
+    FullscreenControllerInteractiveTest::SetUpOnMainThread();
     if (!SetUpVirtualDisplays()) {
       GTEST_SKIP() << "Skipping test; unavailable multi-screen support.";
     }
@@ -1311,6 +1775,7 @@ class MAYBE_MultiScreenFullscreenControllerInteractiveTest
 #if BUILDFLAG(IS_MAC)
     ui::NSWindowFakedForTesting::SetEnabled(ns_window_faked_for_testing_);
 #endif
+    FullscreenControllerInteractiveTest::TearDownOnMainThread();
   }
 
   // Create virtual displays as needed, ensuring 2 displays are available for
@@ -1337,14 +1802,14 @@ class MAYBE_MultiScreenFullscreenControllerInteractiveTest
     const GURL url(embedded_test_server()->GetURL("/simple.html"));
     EXPECT_TRUE(AddTabAtIndex(1, url, ui::PAGE_TRANSITION_TYPED));
 
-    auto* tab = browser()->tab_strip_model()->GetActiveWebContents();
+    auto* tab = browser()->GetTabStripModel()->GetActiveWebContents();
 
     // Grant Window Management permission prompts.
     // Don't use PermissionRequestManager::set_auto_response_for_test() because
     // it shows the permission bubble before granting the permission, which will
     // cause content fullscreen to exit due to security reason.
     auto* content_settings =
-        HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+        HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
     content_settings->SetContentSettingDefaultScope(
         url, GURL(), ContentSettingsType::WINDOW_MANAGEMENT,
         CONTENT_SETTING_ALLOW);
@@ -1369,10 +1834,10 @@ class MAYBE_MultiScreenFullscreenControllerInteractiveTest
     ui_test_utils::FullscreenWaiter waiter(
         browser(),
         {.tab_fullscreen = expect_fullscreen, .display_id = display_id});
-    auto* tab = browser()->tab_strip_model()->GetActiveWebContents();
+    auto* tab = browser()->GetTabStripModel()->GetActiveWebContents();
     content::EvalJsResult result = EvalJs(tab, eval_js_script, eval_js_options);
     waiter.Wait();
-    EXPECT_EQ(expect_window_fullscreen, browser()->window()->IsFullscreen());
+    EXPECT_EQ(expect_window_fullscreen, browser()->GetWindow()->IsFullscreen());
     return result;
   }
 
@@ -1429,7 +1894,7 @@ class MAYBE_MultiScreenFullscreenControllerInteractiveTest
         return navigator.userActivation.isActive;
       })();
     )";
-    auto* tab = browser()->tab_strip_model()->GetActiveWebContents();
+    auto* tab = browser()->GetTabStripModel()->GetActiveWebContents();
     EXPECT_EQ(false, EvalJs(tab, await_activation_expiry_script,
                             content::EXECUTE_SCRIPT_NO_USER_GESTURE));
     EXPECT_FALSE(tab->HasRecentInteraction());
@@ -1459,7 +1924,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
                        MAYBE_SeparateDisplay) {
   SetUpWindowManagementTab();
 #if !BUILDFLAG(IS_MAC)
-  const gfx::Rect original_bounds = browser()->window()->GetBounds();
+  const gfx::Rect original_bounds = browser()->GetWindow()->GetBounds();
 #endif
   const display::Display original_display = GetCurrentDisplay(browser());
 
@@ -1471,7 +1936,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_EQ(original_display.id(), GetCurrentDisplay(browser()).id());
   // TODO(crbug.com/40277425): Bounds are flaky on Mac.
 #if !BUILDFLAG(IS_MAC)
-  EXPECT_EQ(original_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(original_bounds, browser()->GetWindow()->GetBounds());
 #endif
 }
 
@@ -1491,14 +1956,19 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
                        MAYBE_SeparateDisplayMaximized) {
   SetUpWindowManagementTab();
 #if !BUILDFLAG(IS_MAC)
-  const gfx::Rect original_bounds = browser()->window()->GetBounds();
+  const gfx::Rect original_bounds = browser()->GetWindow()->GetBounds();
+#else
+  // TODO(crbug.com/510801992): Re-enable on macOS 26 once test is deflaked
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
 #endif
   const display::Display original_display = GetCurrentDisplay(browser());
 
-  browser()->window()->Maximize();
-  EXPECT_TRUE(browser()->window()->IsMaximized());
+  browser()->GetWindow()->Maximize();
+  EXPECT_TRUE(browser()->GetWindow()->IsMaximized());
 #if !BUILDFLAG(IS_MAC)
-  const gfx::Rect maximized_bounds = browser()->window()->GetBounds();
+  const gfx::Rect maximized_bounds = browser()->GetWindow()->GetBounds();
 #endif
 
   // Execute JS to request fullscreen on a different screen.
@@ -1506,20 +1976,20 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_NE(original_display.id(), GetCurrentDisplay(browser()).id());
 
   ExitContentFullscreen();
-  EXPECT_TRUE(browser()->window()->IsMaximized());
+  EXPECT_TRUE(browser()->GetWindow()->IsMaximized());
   EXPECT_EQ(original_display.id(), GetCurrentDisplay(browser()).id());
   // TODO(crbug.com/40277425): Bounds are flaky on Mac.
 #if !BUILDFLAG(IS_MAC)
-  EXPECT_EQ(maximized_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(maximized_bounds, browser()->GetWindow()->GetBounds());
 #endif
 
   // Unmaximize the window and check that the original bounds are restored.
-  browser()->window()->Restore();
-  EXPECT_FALSE(browser()->window()->IsMaximized());
+  browser()->GetWindow()->Restore();
+  EXPECT_FALSE(browser()->GetWindow()->IsMaximized());
   EXPECT_EQ(original_display.id(), GetCurrentDisplay(browser()).id());
   // TODO(crbug.com/40277425): Bounds are flaky on Mac.
 #if !BUILDFLAG(IS_MAC)
-  EXPECT_EQ(original_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(original_bounds, browser()->GetWindow()->GetBounds());
 #endif
 }
 
@@ -1539,7 +2009,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
                        MAYBE_SameDisplayAndSwap) {
   SetUpWindowManagementTab();
 #if !BUILDFLAG(IS_MAC)
-  const gfx::Rect original_bounds = browser()->window()->GetBounds();
+  const gfx::Rect original_bounds = browser()->GetWindow()->GetBounds();
 #endif
   const display::Display original_display = GetCurrentDisplay(browser());
 
@@ -1555,7 +2025,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_EQ(original_display.id(), GetCurrentDisplay(browser()).id());
   // TODO(crbug.com/40277425): Bounds are flaky on Mac.
 #if !BUILDFLAG(IS_MAC)
-  EXPECT_EQ(original_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(original_bounds, browser()->GetWindow()->GetBounds());
 #endif
 }
 
@@ -1576,14 +2046,19 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
                        MAYBE_SameDisplayAndSwapMaximized) {
   SetUpWindowManagementTab();
 #if !BUILDFLAG(IS_MAC)
-  const gfx::Rect original_bounds = browser()->window()->GetBounds();
+  const gfx::Rect original_bounds = browser()->GetWindow()->GetBounds();
+#else
+  // TODO(crbug.com/510801992): Re-enable on macOS 26 once test is deflaked
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
 #endif
   const display::Display original_display = GetCurrentDisplay(browser());
 
-  browser()->window()->Maximize();
-  EXPECT_TRUE(browser()->window()->IsMaximized());
+  browser()->GetWindow()->Maximize();
+  EXPECT_TRUE(browser()->GetWindow()->IsMaximized());
 #if !BUILDFLAG(IS_MAC)
-  const gfx::Rect maximized_bounds = browser()->window()->GetBounds();
+  const gfx::Rect maximized_bounds = browser()->GetWindow()->GetBounds();
 #endif
 
   // Execute JS to request fullscreen on the current screen.
@@ -1595,29 +2070,30 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_NE(original_display.id(), GetCurrentDisplay(browser()).id());
 
   ExitContentFullscreen();
-  EXPECT_TRUE(browser()->window()->IsMaximized());
+  EXPECT_TRUE(browser()->GetWindow()->IsMaximized());
   // TODO(crbug.com/40277425): Bounds are flaky on Mac.
 #if !BUILDFLAG(IS_MAC)
-  EXPECT_EQ(maximized_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(maximized_bounds, browser()->GetWindow()->GetBounds());
 #endif
 
   // Unmaximize the window and check that the original bounds are restored.
-  browser()->window()->Restore();
-  EXPECT_FALSE(browser()->window()->IsMaximized());
+  browser()->GetWindow()->Restore();
+  EXPECT_FALSE(browser()->GetWindow()->IsMaximized());
   EXPECT_EQ(original_display.id(), GetCurrentDisplay(browser()).id());
   // TODO(crbug.com/40277425): Bounds are flaky on Mac.
 #if !BUILDFLAG(IS_MAC)
-  EXPECT_EQ(original_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(original_bounds, browser()->GetWindow()->GetBounds());
 #endif
 }
 
+// TODO(crbug.com/542615039): Disabled on Mac.
 // TODO(crbug.com/40111905): Disabled on Windows, where views::FullscreenHandler
 // implements fullscreen by directly obtaining MONITORINFO, ignoring the mocked
 // display::Screen configuration used in this test. Disabled on Linux, where the
 // window server's async handling of the fullscreen window state may transition
 // the window into fullscreen on the actual (non-mocked) display bounds before
 // or after the window bounds checks, yielding flaky results.
-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_BrowserFullscreenContentFullscreenSwapDisplay \
   BrowserFullscreenContentFullscreenSwapDisplay
 #else
@@ -1635,7 +2111,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_TRUE(IsFullscreenForBrowser());
   EXPECT_FALSE(IsWindowFullscreenForTabOrPending());
 
-  const gfx::Rect fullscreen_bounds = browser()->window()->GetBounds();
+  const gfx::Rect fullscreen_bounds = browser()->GetWindow()->GetBounds();
   const display::Display original_display = GetCurrentDisplay(browser());
 
   // On the Mac, the available fullscreen space is not always the entire
@@ -1673,7 +2149,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_TRUE(IsWindowFullscreenForTabOrPending());
 
   ExitContentFullscreen(/*expect_window_fullscreen=*/true);
-  EXPECT_EQ(fullscreen_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(fullscreen_bounds, browser()->GetWindow()->GetBounds());
   EXPECT_TRUE(IsFullscreenForBrowser());
   EXPECT_FALSE(IsWindowFullscreenForTabOrPending());
 }
@@ -1684,7 +2160,8 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
 // window server's async handling of the fullscreen window state may transition
 // the window into fullscreen on the actual (non-mocked) display bounds before
 // or after the window bounds checks, yielding flaky results.
-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC)
+// TODO(crbug.com/589859481): Disabled on Mac.
+#if BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_SeparateDisplayAndSwap SeparateDisplayAndSwap
 #else
 #define MAYBE_SeparateDisplayAndSwap DISABLED_SeparateDisplayAndSwap
@@ -1694,7 +2171,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
                        MAYBE_SeparateDisplayAndSwap) {
   SetUpWindowManagementTab();
 #if !BUILDFLAG(IS_MAC)
-  const gfx::Rect original_bounds = browser()->window()->GetBounds();
+  const gfx::Rect original_bounds = browser()->GetWindow()->GetBounds();
 #endif
   const display::Display original_display = GetCurrentDisplay(browser());
   display::Display last_recorded_display = original_display;
@@ -1710,7 +2187,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_EQ(original_display.id(), GetCurrentDisplay(browser()).id());
   // TODO(crbug.com/40277425): Bounds are flaky on Mac.
 #if !BUILDFLAG(IS_MAC)
-  EXPECT_EQ(original_bounds, browser()->window()->GetBounds());
+  EXPECT_EQ(original_bounds, browser()->GetWindow()->GetBounds());
 #endif
 }
 
@@ -1736,7 +2213,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
 
   // Explicitly check for, and destroy, the exclusive access bubble.
   EXPECT_TRUE(IsExclusiveAccessBubbleDisplayed());
-  Wait(ExclusiveAccessBubble::kShowTime);
+  Wait(ExclusiveAccessBubble::kShowTime * 2);
   FinishExclusiveAccessBubbleAnimation();
   EXPECT_FALSE(IsExclusiveAccessBubbleDisplayed());
 
@@ -1761,7 +2238,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   EXPECT_TRUE(embedded_test_server()->Start());
   const GURL url(embedded_test_server()->GetURL("/simple.html"));
   ASSERT_TRUE(AddTabAtIndex(1, url, ui::PAGE_TRANSITION_TYPED));
-  auto* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  auto* tab = browser()->GetTabStripModel()->GetActiveWebContents();
 
   permissions::PermissionRequestManager* permission_request_manager =
       permissions::PermissionRequestManager::FromWebContents(tab);
@@ -1800,7 +2277,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   content::WebContents* tab = SetUpWindowManagementTab();
   const display::Display original_display = GetCurrentDisplay(browser());
 
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
   blocked_content::PopupBlockerTabHelper* popup_blocker =
       blocked_content::PopupBlockerTabHelper::FromWebContents(tab);
   EXPECT_EQ(0u, popup_blocker->GetBlockedPopupsCount());
@@ -1829,7 +2306,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   auto* popup_contents = popup->GetTabStripModel()->GetActiveWebContents();
   EXPECT_TRUE(WaitForRenderFrameReady(popup_contents->GetPrimaryMainFrame()));
   EXPECT_EQ(0u, popup_blocker->GetBlockedPopupsCount());
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_EQ(original_display.id(), GetCurrentDisplay(browser()).id());
   EXPECT_NE(original_display.id(), GetCurrentDisplay(popup).id());
 
@@ -1860,7 +2337,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
                        MAYBE_FullscreenCompanionWindow) {
   content::WebContents* tab = SetUpWindowManagementTab();
 
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
   blocked_content::PopupBlockerTabHelper* popup_blocker =
       blocked_content::PopupBlockerTabHelper::FromWebContents(tab);
   EXPECT_EQ(0u, popup_blocker->GetBlockedPopupsCount());
@@ -1910,7 +2387,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   BrowserWindowInterface* const popup = browser_created_observer.Wait();
   EXPECT_TRUE(IsWindowFullscreenForTabOrPending());
   EXPECT_EQ(0u, popup_blocker->GetBlockedPopupsCount());
-  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_NE(browser(), popup);
   EXPECT_NE(GetCurrentDisplay(browser()).id(), GetCurrentDisplay(popup).id());
 
@@ -1919,4 +2396,204 @@ IN_PROC_BROWSER_TEST_F(MAYBE_MultiScreenFullscreenControllerInteractiveTest,
   ToggleTabFullscreen(/*enter_fullscreen=*/false);
   ui_test_utils::BrowserActivationWaiter(popup).WaitForActivation();
   EXPECT_TRUE(ui_test_utils::IsBrowserActive(popup));
+}
+
+IN_PROC_BROWSER_TEST_F(FullscreenControllerInteractiveTest,
+                       ClosingTabExitsFullscreenSafely) {
+  // Add a new tab so the browser doesn't close when we close the active tab.
+  ui_test_utils::NavigateToURLWithDisposition(
+      browser(), GURL("about:blank"),
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+
+  WebContents* active_tab =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  ExclusiveAccessManager::From(browser())
+      ->fullscreen_controller()
+      ->EnterFullscreenModeForTab(active_tab->GetPrimaryMainFrame(), {});
+
+  content::WebContentsDestroyedWatcher watcher(active_tab);
+
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&chrome::CloseTab, base::Unretained(browser())));
+
+  watcher.Wait();
+}
+
+class StartFullscreenInteractiveTest : public InProcessBrowserTest {
+ public:
+  // InProcessBrowserTest:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    InProcessBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch(switches::kStartFullscreen);
+  }
+
+  void WaitForViewportSizeToMatchDisplay(BrowserWindowInterface* browser) {
+    EXPECT_TRUE(base::test::RunUntil([&]() {
+      if (!browser->GetWindow()->IsFullscreen()) {
+        return false;
+      }
+      if (!BrowserWindowFullscreenController::From(browser)
+               ->ShouldHideUIForFullscreen()) {
+        return false;
+      }
+      gfx::Rect display_bounds =
+          display::Screen::Get()
+              ->GetDisplayNearestWindow(browser->GetWindow()->GetNativeWindow())
+              .bounds();
+      gfx::Rect web_contents_bounds =
+          browser->GetTabStripModel()->GetActiveWebContents()->GetViewBounds();
+      return display_bounds.size() == web_contents_bounds.size();
+    }));
+  }
+};
+
+// TODO(crbug.com/532711215): The Wayland, X11, and Mac test environments have
+// issues with bounds propagating when entering fullscreen.
+#if BUILDFLAG(IS_WIN)
+IN_PROC_BROWSER_TEST_F(StartFullscreenInteractiveTest,
+                       ViewportSizeMatchesDisplay) {
+  // Create a new browser directly in fullscreen but don't show it yet. This
+  // explicitly mimics session restore recovering a fullscreen window better
+  // than toggling an unshown browser.
+  BrowserWindowCreateParams params(browser()->GetProfile(),
+                                   /*from_user_gesture=*/true);
+  params.initial_show_state = ui::mojom::WindowShowState::kFullscreen;
+  BrowserWindowInterface* new_browser = CreateBrowserWindow(std::move(params));
+
+  // Show the browser and wait for it to become fully initialized.
+  AddBlankTabAndShow(new_browser);
+
+  // Verify the WebContents bounds eventually match the display bounds, proving
+  // no space was reserved for the top UI.
+  WaitForViewportSizeToMatchDisplay(new_browser);
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+class FullscreenControllerKeyboardLockPromptTest
+    : public FullscreenControllerInteractiveTest {
+ protected:
+  void SetUpOnMainThread() override {
+    FullscreenControllerInteractiveTest::SetUpOnMainThread();
+    // The page can't enter fullscreen from the initial about:blank tab, or
+    // without focus.
+    ASSERT_TRUE(embedded_test_server()->Start());
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(
+        browser(), embedded_test_server()->GetURL("/simple.html")));
+    ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
+  }
+
+  // Unlike EnterActiveTabFullscreen(), these go through the page, so
+  // WebContents sends any outstanding keyboard lock request to the browser
+  // again when entering fullscreen, as it does for a real page.
+  void EnterFullscreenFromPage() {
+    ui_test_utils::FullscreenWaiter waiter(browser(), {.tab_fullscreen = true});
+    ASSERT_TRUE(
+        content::ExecJs(browser()->GetTabStripModel()->GetActiveWebContents(),
+                        "document.documentElement.requestFullscreen()"));
+    waiter.Wait();
+  }
+
+  void ExitFullscreenFromPage() {
+    ui_test_utils::FullscreenWaiter waiter(browser(),
+                                           {.tab_fullscreen = false});
+    ASSERT_TRUE(
+        content::ExecJs(browser()->GetTabStripModel()->GetActiveWebContents(),
+                        "document.exitFullscreen()"));
+    waiter.Wait();
+  }
+
+  // Returns a RequestPermissionsFromCurrentDocument() action that answers
+  // every requested permission with `status`.
+  static auto RespondWith(content::PermissionStatus status) {
+    return
+        [status](content::RenderFrameHost* render_frame_host,
+                 content::PermissionRequestDescription request_description,
+                 base::OnceCallback<void(
+                     const std::vector<content::PermissionResult>&)> callback) {
+          std::move(callback).Run(std::vector<content::PermissionResult>(
+              request_description.permissions.size(),
+              content::PermissionResult(
+                  status, content::PermissionStatusSource::UNSPECIFIED)));
+        };
+  }
+
+  bool IsKeyboardLockActive() {
+    return GetExclusiveAccessManager()
+        ->keyboard_lock_controller()
+        ->IsKeyboardLockActive();
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      permissions::features::kKeyboardLockPrompt};
+};
+
+// Regression test for crbug.com/379954091: a dismissed keyboard lock prompt
+// must not be shown again when the page re-enters fullscreen.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerKeyboardLockPromptTest,
+                       DismissedRequestIsNotResentOnFullscreenReentry) {
+  {
+    testing::InSequence sequence;
+    EXPECT_CALL(*permission_controller(), RequestPermissionsFromCurrentDocument)
+        .WillOnce(RespondWith(content::PermissionStatus::ASK));
+    EXPECT_CALL(*permission_controller(), RequestPermissionsFromCurrentDocument)
+        .WillOnce(RespondWith(content::PermissionStatus::GRANTED));
+  }
+
+  EnterFullscreenFromPage();
+  ASSERT_FALSE(RequestKeyboardLock(/*esc_key_locked=*/true));
+  ExitFullscreenFromPage();
+  EnterFullscreenFromPage();
+
+  // A new lock() call from the page still asks for permission. Before the fix,
+  // re-entering fullscreen also re-sent the dismissed request, which showed up
+  // here as a third permission request.
+  ASSERT_TRUE(RequestKeyboardLock(/*esc_key_locked=*/true));
+  EXPECT_TRUE(IsKeyboardLockActive());
+}
+
+// A granted keyboard lock comes back when the page re-enters fullscreen.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerKeyboardLockPromptTest,
+                       GrantedRequestIsRestoredOnFullscreenReentry) {
+  // The initial request, and the one re-sent on re-entering fullscreen.
+  EXPECT_CALL(*permission_controller(), RequestPermissionsFromCurrentDocument)
+      .Times(2);
+
+  EnterFullscreenFromPage();
+  ASSERT_TRUE(RequestKeyboardLock(/*esc_key_locked=*/true));
+  ExitFullscreenFromPage();
+  EXPECT_FALSE(IsKeyboardLockActive());
+
+  base::RunLoop run_loop;
+  GetExclusiveAccessManager()
+      ->keyboard_lock_controller()
+      ->set_lock_state_callback_for_test(run_loop.QuitClosure());
+  EnterFullscreenFromPage();
+  run_loop.Run();
+  EXPECT_TRUE(IsKeyboardLockActive());
+}
+
+// Exiting fullscreen with Esc unlocks the keyboard but keeps the request, so a
+// granted lock comes back when the page re-enters fullscreen.
+IN_PROC_BROWSER_TEST_F(FullscreenControllerKeyboardLockPromptTest,
+                       GrantedRequestIsRestoredAfterEscExit) {
+  EXPECT_CALL(*permission_controller(), RequestPermissionsFromCurrentDocument)
+      .Times(2);
+
+  EnterFullscreenFromPage();
+  ASSERT_TRUE(RequestKeyboardLock(/*esc_key_locked=*/false));
+  ASSERT_TRUE(SendEscapeToExclusiveAccessManager());
+  WaitForTabFullscreenExit();
+  EXPECT_FALSE(IsKeyboardLockActive());
+
+  base::RunLoop run_loop;
+  GetExclusiveAccessManager()
+      ->keyboard_lock_controller()
+      ->set_lock_state_callback_for_test(run_loop.QuitClosure());
+  EnterFullscreenFromPage();
+  run_loop.Run();
+  EXPECT_TRUE(IsKeyboardLockActive());
 }

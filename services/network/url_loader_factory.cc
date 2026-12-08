@@ -12,15 +12,15 @@
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/time/time.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "net/base/isolation_info.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_setting_override.h"
 #include "net/url_request/url_request_context.h"
-#include "services/network/attribution/attribution_request_helper.h"
+#include "net/url_request/url_request_http_transaction_factory_override.h"
 #include "services/network/cookie_manager.h"
 #include "services/network/cookie_settings.h"
 #include "services/network/cors/cors_url_loader_factory.h"
@@ -404,17 +404,11 @@ void URLLoaderFactory::CreateLoaderAndStartWithSyncClient(
       std::move(trust_token_observer), std::move(url_loader_network_observer),
       std::move(devtools_observer), std::move(device_bound_session_observer),
       std::move(accept_ch_frame_observer),
-      resource_request.shared_storage_writable_eligible,
       *context_->GetSharedResourceChecker(),
       std::move(maybe_durable_message_writer),
       std::move(provided_response_body_stream));
 
   cors_url_loader_factory_->OnURLLoaderCreated(std::move(loader));
-}
-
-net::handles::NetworkHandle URLLoaderFactory::GetBoundNetworkForTesting()
-    const {
-  return context_->url_request_context()->bound_network();
 }
 
 mojom::DevToolsObserver* URLLoaderFactory::GetDevToolsObserver() const {
@@ -427,6 +421,13 @@ mojom::DevToolsObserver* URLLoaderFactory::GetDevToolsObserver() const {
 scoped_refptr<RefCountedDeviceBoundSessionAccessObserverRemote>
 URLLoaderFactory::GetDeviceBoundSessionAccessObserverSharedRemote() const {
   return device_bound_session_observer_;
+}
+
+scoped_refptr<net::HttpTransactionFactoryHandle>
+URLLoaderFactory::GetIsolatedTransactionFactory(
+    const base::UnguessableToken& throttling_profile_id,
+    const GURL& url) const {
+  return context_->GetIsolatedTransactionFactory(throttling_profile_id, url);
 }
 
 mojom::URLLoaderNetworkServiceObserver*

@@ -20,14 +20,11 @@ TEST_F(SecurePaymentConfirmationModelTest, SmokeTest) {
 
   std::vector<PaymentApp::PaymentEntityLogo*> header_logos;
   std::u16string title(u"Use Touch ID to verify and complete your purchase?");
-  std::u16string merchant_label(u"Store");
   std::u16string merchant_name(u"Test Merchant");
   std::u16string merchant_origin(u"merchant.com");
-  std::u16string instrument_label(u"Payment");
   std::u16string instrument_value(u"Mastercard");
   std::u16string instrument_details_value(u"****4444");
   SkBitmap instrument_icon;
-  std::u16string total_label(u"Total");
   std::u16string total_value(u"$20.00 USD");
   std::u16string verify_button_label(u"Verify");
   std::u16string cancel_button_label(u"Cancel");
@@ -44,17 +41,11 @@ TEST_F(SecurePaymentConfirmationModelTest, SmokeTest) {
   model.set_title(title);
   EXPECT_EQ(title, model.title());
 
-  model.set_merchant_label(merchant_label);
-  EXPECT_EQ(merchant_label, model.merchant_label());
-
   model.set_merchant_name(merchant_name);
   EXPECT_EQ(merchant_name, model.merchant_name());
 
   model.set_merchant_origin(merchant_origin);
   EXPECT_EQ(merchant_origin, model.merchant_origin());
-
-  model.set_instrument_label(instrument_label);
-  EXPECT_EQ(instrument_label, model.instrument_label());
 
   model.set_instrument_value(instrument_value);
   EXPECT_EQ(instrument_value, model.instrument_value());
@@ -64,9 +55,6 @@ TEST_F(SecurePaymentConfirmationModelTest, SmokeTest) {
 
   model.set_instrument_icon(&instrument_icon);
   EXPECT_EQ(&instrument_icon, model.instrument_icon());
-
-  model.set_total_label(total_label);
-  EXPECT_EQ(total_label, model.total_label());
 
   model.set_total_value(total_value);
   EXPECT_EQ(total_value, model.total_value());

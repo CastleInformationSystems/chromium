@@ -16,11 +16,13 @@
 #include "base/android/scoped_java_ref.h"
 #include "chrome/browser/flags/android/chrome_session_state.h"
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "url/gurl.h"
 
+class BrowserWindowInterface;
 class SessionID;
 class TabAndroid;
 class TabModelObserverJniBridge;
@@ -41,29 +43,25 @@ class TabModelJniBridge : public TabModel {
                     std::optional<chrome::android::CustomTabProfileType>
                         custom_tab_profile_type,
                     TabModelType tab_model_type);
-  void Destroy(JNIEnv* env);
 
   TabModelJniBridge(const TabModelJniBridge&) = delete;
   TabModelJniBridge& operator=(const TabModelJniBridge&) = delete;
 
   ~TabModelJniBridge() override;
 
-  void AssociateWithBrowserWindow(JNIEnv* env,
-                                  long native_android_browser_window);
-  void DissociateWithBrowserWindow(JNIEnv* env);
-  void TabAddedToModel(JNIEnv* env, TabAndroid* tab);
-  TabAndroid* DuplicateTab(JNIEnv* env, TabAndroid* tab);
-  void MoveTabToWindowForTesting(JNIEnv* env,
-                                 TabAndroid* tab,
-                                 long android_browser_window_ptr,
+  void AssociateWithBrowserWindow(int64_t native_android_browser_window);
+  void DissociateWithBrowserWindow();
+  void TabAddedToModel(TabAndroid* tab);
+  TabAndroid* DuplicateTab(TabAndroid* tab);
+  void MoveTabToWindowForTesting(TabAndroid* tab,
+                                 BrowserWindowInterface* browser_window,
                                  int new_index);
-  void MoveTabGroupToWindowForTesting(JNIEnv* env,
-                                      const base::Token& group_id,
-                                      long android_browser_window_ptr,
+  bool MoveTabGroupToWindowForTesting(const base::Token& group_id,
+                                      BrowserWindowInterface* browser_window,
                                       int new_index);
-  void SetMuteSetting(JNIEnv* env, std::vector<TabAndroid*> tabs, bool mute);
-  int32_t GetSessionIdForTesting(JNIEnv* env);
-  chrome::android::ActivityType GetActivityTypeForTesting(JNIEnv* env);
+  void SetMuteSetting(const std::vector<TabAndroid*>& tabs, bool mute);
+  int32_t GetNativeSessionId();
+  chrome::android::ActivityType GetActivityTypeForTesting();
 
   // TabModel::
   void AddTabListInterfaceObserver(TabListInterfaceObserver* observer) override;
@@ -72,13 +70,17 @@ class TabModelJniBridge : public TabModel {
   int GetTabCount() const override;
   int GetActiveIndex() const override;
   tabs::TabInterface* GetActiveTab() override;
+  std::vector<tabs::TabHandle> GetOrderedMultiSelectedTabs() const override;
   content::WebContents* GetWebContentsAt(int index) const override;
   TabAndroid* GetTabAt(int index) const override;
-  base::android::ScopedJavaLocalRef<jobject> GetJavaObject() const override;
+  bool HasTab(TabAndroid* tab) const override;
+  jni_zero::ScopedJavaLocalRef<jobject> GetJavaObject() const override;
 
   void SetActiveIndex(int index) override;
   void ForceCloseAllTabs() override;
   void CloseTabAt(int index) override;
+  std::unique_ptr<content::WebContents> DetachWebContents(
+      tabs::TabHandle tab) override;
 
   tabs::TabInterface* CreateTab(
       TabAndroid* parent,
@@ -104,7 +106,7 @@ class TabModelJniBridge : public TabModel {
 
   // Instructs the TabModel to broadcast a notification that all tabs are now
   // loaded from storage.
-  void BroadcastSessionRestoreComplete(JNIEnv* env);
+  void BroadcastSessionRestoreComplete();
 
   int GetTabCountNavigatedInTimeWindow(
       const base::Time& begin_time,
@@ -113,12 +115,18 @@ class TabModelJniBridge : public TabModel {
   void CloseTabsNavigatedInTimeWindow(const base::Time& begin_time,
                                       const base::Time& end_time) override;
 
-  tabs::TabInterface* DuplicateTab(TabAndroid* tab);
+  tabs::TabStripCollection* GetTabStripCollection(
+      base::PassKey<tabs_api::AndroidTabStripModelAdapter>) override;
 
   // TODO(crbug.com/415351293): Implement these.
   // TabListInterface implementation.
   void ActivateTab(tabs::TabHandle tab) override;
-  tabs::TabInterface* OpenTab(const GURL& url, int index) override;
+  tabs::TabInterface* OpenTab(const GURL& url,
+                              int index,
+                              bool foregrond) override;
+  tabs::TabInterface* OpenTab(const GURL& url,
+                              int index,
+                              TabLaunchType launch_type) override;
   void SetOpenerForTab(tabs::TabHandle target, tabs::TabHandle opener) override;
   tabs::TabInterface* GetOpenerForTab(tabs::TabHandle target) override;
   tabs::TabInterface* InsertWebContentsAt(
@@ -139,11 +147,17 @@ class TabModelJniBridge : public TabModel {
   void UnpinTab(tabs::TabHandle tab) override;
   bool ContainsTabGroup(tab_groups::TabGroupId group_id) override;
   std::vector<tab_groups::TabGroupId> ListTabGroups() override;
+  std::set<split_tabs::SplitTabId> ListSplits() override;
   std::optional<tab_groups::TabGroupVisualData> GetTabGroupVisualData(
       tab_groups::TabGroupId group_id) override;
+  std::optional<split_tabs::SplitTabVisualData> GetSplitTabVisualData(
+      split_tabs::SplitTabId split_id) override;
   gfx::Range GetTabGroupTabIndices(tab_groups::TabGroupId group_id) override;
   std::optional<tab_groups::TabGroupId> CreateTabGroup(
       const std::vector<tabs::TabHandle>& tabs) override;
+  std::optional<split_tabs::SplitTabId> CreateSplit(
+      const std::vector<tabs::TabHandle>& tabs,
+      const split_tabs::SplitTabVisualData& visual_data) override;
   void SetTabGroupVisualData(
       tab_groups::TabGroupId group_id,
       const tab_groups::TabGroupVisualData& visual_data) override;
@@ -151,11 +165,12 @@ class TabModelJniBridge : public TabModel {
       std::optional<tab_groups::TabGroupId> group_id,
       const std::set<tabs::TabHandle>& tabs) override;
   void Ungroup(const std::set<tabs::TabHandle>& tabs) override;
+  void Unsplit(split_tabs::SplitTabId split_id) override;
   void MoveGroupTo(tab_groups::TabGroupId group_id, int index) override;
   void MoveTabToWindow(tabs::TabHandle tab,
                        SessionID destination_window_id,
                        int destination_index) override;
-  void MoveTabGroupToWindow(tab_groups::TabGroupId group_id,
+  bool MoveTabGroupToWindow(tab_groups::TabGroupId group_id,
                             SessionID destination_window_id,
                             int destination_index) override;
   bool IsThisTabListEditable() override;
@@ -164,16 +179,13 @@ class TabModelJniBridge : public TabModel {
   // Returns a corresponding Java Class object.
   static jclass GetClazz(JNIEnv* env);
 
-  static TabModel* GetArchivedTabModelPtr();
-
   static bool IsTabLaunchedInForeground(TabLaunchType type,
                                         bool is_new_tab_incognito,
                                         bool is_current_model_incognito);
 
- protected:
-  jni_zero::ScopedJavaLocalRef<jobject> GetActivityForWindow(
-      SessionID window_id);
+  static TabModel* FromJavaObject(const jni_zero::JavaRef<jobject>& obj);
 
+ private:
   JavaObjectWeakGlobalRef java_object_;
 
   // The observer bridge. This exists as long as there are registered observers.
@@ -181,11 +193,30 @@ class TabModelJniBridge : public TabModel {
   // Java TabModelJniBridge.
   std::unique_ptr<TabModelObserverJniBridge> observer_bridge_;
 
-  bool is_archived_tab_model_;
   // Cannot use a conventional member variable because this is initialized after
   // the constructor.
   std::unique_ptr<ui::ScopedUnownedUserData<TabListInterface>>
       scoped_unowned_user_data_;
+
+  // Whether restored background tabs have already been scheduled with
+  // BackgroundTabLoadingPolicy. Duplicate calls to
+  // BroadcastSessionRestoreComplete() can only happen in tests.
+  bool has_scheduled_restored_tabs_ = false;
 };
+
+namespace jni_zero {
+template <>
+inline TabModel* FromJniType<TabModel*>(JNIEnv* env,
+                                        const JavaRef<jobject>& j_tab_model) {
+  return TabModelJniBridge::FromJavaObject(j_tab_model);
+}
+
+template <>
+inline ScopedJavaLocalRef<jobject> ToJniType<TabModel>(
+    JNIEnv* env,
+    const TabModel& tab_model) {
+  return tab_model.GetJavaObject();
+}
+}  // namespace jni_zero
 
 #endif  // CHROME_BROWSER_UI_ANDROID_TAB_MODEL_TAB_MODEL_JNI_BRIDGE_H_

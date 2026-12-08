@@ -10,6 +10,7 @@
 #include "third_party/blink/renderer/core/css/css_revert_rule_value.h"
 #include "third_party/blink/renderer/core/css/css_scroll_value.h"
 #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
+#include "third_party/blink/renderer/core/css/css_url_pattern_value.h"
 #include "third_party/blink/renderer/core/css/css_view_value.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_local_context.h"
@@ -453,40 +454,6 @@ TEST(CSSParsingUtilsTest, ConsumeProgressType) {
   }
 }
 
-struct XYSelfTestCase {
-  // The input string to parse as position-area value.
-  const char* input;
-
-  // The expected serialization of the parsed value if accepted.
-  const char* expected;
-};
-
-const XYSelfTestCase legacy_xy_self_position_area_tests[] = {
-    {"x-self-start y-self-start", "self-x-start self-y-start"},
-    {"x-self-end y-self-end", "self-x-end self-y-end"},
-    {"span-x-self-start span-y-self-start",
-     "span-self-x-start span-self-y-start"},
-    {"span-x-self-end span-y-self-end", "span-self-x-end span-self-y-end"},
-};
-
-class PositionAreaXYSelfParseTest
-    : public ::testing::TestWithParam<XYSelfTestCase> {};
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         PositionAreaXYSelfParseTest,
-                         testing::ValuesIn(legacy_xy_self_position_area_tests));
-
-TEST_P(PositionAreaXYSelfParseTest, ConsumeLegacyXYSelfPositionArea) {
-  // Old *x/y-self* are aliases for *self-x/y* values with PositionAreaXYSelf
-  // enabled.
-  ScopedPositionAreaXYSelfForTest enabled(true);
-  auto param = GetParam();
-  SCOPED_TRACE(param.input);
-  CSSParserTokenStream stream(param.input);
-  CSSValue* val = css_parsing_utils::ConsumePositionArea(stream);
-  ASSERT_TRUE(val);
-  EXPECT_EQ(val->CssText(), String(param.expected));
-}
 
 TEST(CSSParsingUtilsTest, ConsumeRevertRuleUnderFlags) {
   test::TaskEnvironment task_environment;
@@ -540,7 +507,9 @@ TEST(CSSParsingUtilsTest, ConsumeUrlPattern) {
   {
     String text = "url-pattern(\"foo\")";
     CSSParserTokenStream stream(text);
-    EXPECT_TRUE(ConsumeUrlPattern(stream, *context));
+    CSSURLPatternValue* value = ConsumeUrlPattern(stream, *context);
+    ASSERT_TRUE(value);
+    EXPECT_EQ("url-pattern(\"foo\")", value->CssText());
     EXPECT_TRUE(stream.AtEnd());
   }
 
@@ -548,7 +517,9 @@ TEST(CSSParsingUtilsTest, ConsumeUrlPattern) {
   {
     String text = "url-pattern( \"foo\" )";
     CSSParserTokenStream stream(text);
-    EXPECT_TRUE(ConsumeUrlPattern(stream, *context));
+    CSSURLPatternValue* value = ConsumeUrlPattern(stream, *context);
+    ASSERT_TRUE(value);
+    EXPECT_EQ("url-pattern(\"foo\")", value->CssText());
     EXPECT_TRUE(stream.AtEnd());
   }
 
@@ -556,7 +527,9 @@ TEST(CSSParsingUtilsTest, ConsumeUrlPattern) {
   {
     String text = "url-pattern(\"foo\")   ";
     CSSParserTokenStream stream(text);
-    EXPECT_TRUE(ConsumeUrlPattern(stream, *context));
+    CSSURLPatternValue* value = ConsumeUrlPattern(stream, *context);
+    ASSERT_TRUE(value);
+    EXPECT_EQ("url-pattern(\"foo\")", value->CssText());
     EXPECT_TRUE(stream.AtEnd());
   }
 

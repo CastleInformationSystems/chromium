@@ -13,10 +13,10 @@
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/gtest_prod_util.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
-#include "build/build_config.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/services/print_compositor/public/cpp/print_service_mojo_types.h"
 #include "components/services/print_compositor/public/mojom/print_compositor.mojom.h"
@@ -29,10 +29,6 @@
 #include "third_party/skia/include/core/SkStream.h"
 #include "third_party/skia/include/core/SkTypeface.h"
 #include "ui/accessibility/ax_tree_update.h"
-
-#if BUILDFLAG(ENTERPRISE_WATERMARK)
-#include "components/enterprise/watermarking/mojom/watermark.mojom-forward.h"  // nogncheck
-#endif
 
 class SkDocument;
 struct SkDocumentPage;
@@ -47,12 +43,30 @@ class ClientDiscardableSharedMemoryManager;
 
 namespace printing {
 
-#if BUILDFLAG(IS_WIN)
-class ScopedXPSInitializer;
+#if BUILDFLAG(ENTERPRISE_WATERMARK)
+class PrintWatermark;
 #endif
 
 class PrintCompositorImpl : public mojom::PrintCompositor {
  public:
+  // Interface for optional addons that extend compositor behavior to draw more
+  // content onto the page.
+  class Addon {
+   public:
+    virtual ~Addon() = default;
+
+    // Called when drawing a page to `canvas` of a given `size`. The addon may
+    // draw into `canvas` as well. By default, does nothing.
+    virtual void OnDrawPage(SkCanvas* canvas, const SkSize& size);
+
+    // Called when post-processing an existing PDF document. By default, returns
+    // the PDF region unmodified (pass-through). Addons can override this to
+    // inspect or overlay visual content onto the PDF. Returns an invalid region
+    // on error.
+    virtual base::ReadOnlySharedMemoryRegion OnOverlayPdf(
+        base::ReadOnlySharedMemoryRegion pdf_region);
+  };
+
   // Creates an instance with an optional Mojo receiver (may be null) and
   // optional initialization of the runtime environment necessary for
   // compositing operations. `io_task_runner` is used for shared memory
@@ -68,6 +82,12 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
   PrintCompositorImpl& operator=(const PrintCompositorImpl&) = delete;
 
   ~PrintCompositorImpl() override;
+
+  void SetAddonForTesting(std::unique_ptr<Addon> addon);
+
+#if BUILDFLAG(ENTERPRISE_WATERMARK)
+  PrintWatermark* watermark_for_testing() { return watermark_for_testing_; }
+#endif
 
   // mojom::PrintCompositor
   void NotifyUnavailableSubframe(uint64_t frame_guid) override;
@@ -85,11 +105,10 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
   void CompositeDocument(
       uint64_t frame_guid,
       base::ReadOnlySharedMemoryRegion serialized_content,
+      bool is_pdf,
       const ContentToFrameMap& subframe_content_map,
-      mojom::PrintCompositor::DocumentType document_type,
       mojom::PrintCompositor::CompositeDocumentCallback callback) override;
   void PrepareToCompositeDocument(
-      mojom::PrintCompositor::DocumentType document_type,
       mojom::PrintCompositor::PrepareToCompositeDocumentCallback callback)
       override;
   void FinishDocumentComposition(
@@ -121,29 +140,23 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
                               base::ReadOnlySharedMemoryRegion)>;
 
   // The core function for content composition and conversion to a PDF file,
-  // and possibly also into a full document PDF/XPS file.
+  // and possibly also into a full document PDF file.
   // Make this function virtual so tests can override it.
   virtual mojom::PrintCompositor::Status CompositePages(
       base::span<const uint8_t> serialized_content,
       const ContentToFrameMap& subframe_content_map,
-      base::ReadOnlySharedMemoryRegion* region,
-      mojom::PrintCompositor::DocumentType document_type);
+      base::ReadOnlySharedMemoryRegion* region);
 
   // Make these functions virtual so tests can override them.
   virtual void DrawPage(SkDocument* doc, const SkDocumentPage& page);
-  virtual void FulfillRequest(
-      base::span<const uint8_t> serialized_content,
-      const ContentToFrameMap& subframe_content_map,
-      mojom::PrintCompositor::DocumentType document_type,
+  virtual void FulfillRequest(base::span<const uint8_t> serialized_content,
+                              const ContentToFrameMap& subframe_content_map,
+                              CompositePagesCallback callback);
+  virtual void FulfillPdfRequest(
+      base::ReadOnlySharedMemoryRegion serialized_content,
       CompositePagesCallback callback);
   virtual void FinishDocumentRequest(
       FinishDocumentCompositionCallback callback);
-
-#if BUILDFLAG(ENTERPRISE_WATERMARK)
-  // Accessor for watermark block for tests
-  const watermark::mojom::WatermarkBlockPtr& watermark_block_for_testing()
-      const;
-#endif
 
  private:
   FRIEND_TEST_ALL_PREFIXES(PrintCompositorImplTest, IsReadyToComposite);
@@ -158,7 +171,7 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
       base::flat_map<uint32_t, sk_sp<SkPicture>>;
   using TypefaceDeserializationContext =
       base::flat_map<uint32_t, sk_sp<SkTypeface>>;
-  using ImageDeserializationContext = base::flat_map<uint32_t, sk_sp<SkImage>>;
+  using ImageDeserializationContext = base::flat_map<uint64_t, sk_sp<SkImage>>;
 
   // Base structure to store a frame's content and its subframe
   // content information.
@@ -203,7 +216,6 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
     RequestInfo(base::span<const uint8_t> content,
                 const ContentToFrameMap& content_info,
                 const base::flat_set<uint64_t>& pending_subframes,
-                mojom::PrintCompositor::DocumentType document_type,
                 CompositePagesCallback callback);
     ~RequestInfo();
 
@@ -211,7 +223,6 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
     // for composition.
     base::flat_set<uint64_t> pending_subframes;
 
-    mojom::PrintCompositor::DocumentType document_type;
     CompositePagesCallback callback;
   };
 
@@ -222,12 +233,11 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
   // full document with all pages. Only used when PrepareToCompositeDocument()
   // gets called.
   struct DocumentInfo {
-    explicit DocumentInfo(mojom::PrintCompositor::DocumentType document_type);
+    DocumentInfo();
     ~DocumentInfo();
 
     SkDynamicMemoryWStream compositor_stream;
     sk_sp<SkDocument> doc;
-    mojom::PrintCompositor::DocumentType document_type;
     uint32_t pages_written = 0;
     uint32_t page_count = 0;
     FinishDocumentCompositionCallback callback;
@@ -258,7 +268,7 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
       uint64_t frame_guid,
       base::ReadOnlySharedMemoryRegion serialized_content,
       const ContentToFrameMap& subframe_content_ids,
-      mojom::PrintCompositor::DocumentType document_type,
+      bool is_pdf,
       CompositePagesCallback callback);
   void HandleDocumentCompletionRequest();
 
@@ -269,10 +279,6 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
       const ContentToFrameMap& subframe_content_map);
 
   mojo::Receiver<mojom::PrintCompositor> receiver_{this};
-
-#if BUILDFLAG(IS_WIN)
-  std::unique_ptr<ScopedXPSInitializer> xps_initializer_;
-#endif
 
   const scoped_refptr<base::SingleThreadTaskRunner> io_task_runner_;
   scoped_refptr<discardable_memory::ClientDiscardableSharedMemoryManager>
@@ -306,21 +312,21 @@ class PrintCompositorImpl : public mojom::PrintCompositor {
   // The title of the document.
   std::string title_;
 
-#if BUILDFLAG(ENTERPRISE_WATERMARK)
-  // The watermark block. The special value `nullptr` indicates that there is no
-  // watermark.
-  watermark::mojom::WatermarkBlockPtr watermark_block_;
-#endif
-};
+  // Currently, PrintCompositor supports either 0 or 1 addon, but if there is
+  // demand for multiple addons, this can be easily modified to accommodate
+  // that.
+  std::unique_ptr<Addon> addon_;
+
+  // Set to true if an addon (e.g. enterprise watermark) was requested but
+  // failed to initialize. When true, subsequent composite requests will fail-
+  // closed.
+  bool addon_init_failed_ = false;
 
 #if BUILDFLAG(ENTERPRISE_WATERMARK)
-// Draw the watermark specified by `watermark_block` using the provided canvas
-// and its size. Exposed for testing.
-void DrawEnterpriseWatermark(
-    SkCanvas* canvas,
-    SkSize size,
-    const watermark::mojom::WatermarkBlockPtr& watermark_block);
+  // Points at `addon_` if `addon_` is a PrintWatermark.
+  raw_ptr<PrintWatermark> watermark_for_testing_ = nullptr;
 #endif
+};
 
 }  // namespace printing
 

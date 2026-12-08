@@ -9,6 +9,7 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/webui_url_constants.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
@@ -25,15 +26,12 @@
 #include "chrome/browser/ash/file_system_provider/provider_interface.h"
 #include "chrome/browser/ash/file_system_provider/service.h"
 #include "chrome/browser/ash/guest_os/guest_os_terminal.h"
-#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
 #include "chromeos/ash/components/channel/channel_info.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/prefs/pref_service.h"
-#include "components/tabs/public/tab_interface.h"
 #include "components/version_info/channel.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -42,6 +40,8 @@
 #include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "third_party/zlib/google/compression_utils.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/template_expressions.h"
+#include "ui/display/types/display_constants.h"
 #include "ui/webui/webui_allowlist.h"
 
 namespace {
@@ -52,9 +52,9 @@ constexpr char kDefaultMime[] = "text/html";
 class TerminalFileSystemProvider
     : public ash::file_system_provider::ExtensionProvider {
  public:
-  TerminalFileSystemProvider()
+  explicit TerminalFileSystemProvider(Profile* profile)
       : ash::file_system_provider::ExtensionProvider(
-            ProfileManager::GetPrimaryUserProfile(),
+            profile,
             ash::file_system_provider::ProviderId::CreateFromExtensionId(
                 guest_os::kTerminalSystemAppId),
             ash::file_system_provider::Capabilities{
@@ -89,6 +89,7 @@ bool ReadUncompressedOrGzip(base::FilePath path, std::string* content) {
 
 void ReadFile(const base::FilePath downloads,
               const std::string& relative_path,
+              const ui::TemplateReplacements& replacements,
               content::URLDataSource::GotDataCallback callback) {
   base::FilePath path;
   std::string content;
@@ -123,6 +124,10 @@ void ReadFile(const base::FilePath downloads,
   }
 
   DCHECK(result) << path;
+  if (!replacements.empty()) {
+    content = ui::ReplaceTemplateExpressions(content, replacements);
+  }
+
   std::move(callback).Run(
       base::MakeRefCounted<base::RefCountedString>(std::move(content)));
 }
@@ -137,7 +142,7 @@ std::unique_ptr<TerminalSource> TerminalSource::ForCrosh(Profile* profile) {
 // static
 std::unique_ptr<TerminalSource> TerminalSource::ForTerminal(Profile* profile) {
   ash::file_system_provider::Service::Get(profile)->RegisterProvider(
-      std::make_unique<TerminalFileSystemProvider>());
+      std::make_unique<TerminalFileSystemProvider>(profile));
   return base::WrapUnique(new TerminalSource(
       profile, ash::kChromeUIUntrustedTerminalURL,
       profile->GetPrefs()
@@ -182,32 +187,36 @@ void TerminalSource::StartDataRequest(
     path = "html/terminal.html";
   }
 
-  // Refresh the $i8n{themeColor} replacement for css files.
+  // Refresh the $i8n{themeColor} replacement for css files. Since we modify
+  // replacements, create a new copy for each request and do replacements
+  // internally rather than override GetReplacements() (crbug.com/501346792).
+  ui::TemplateReplacements replacements;
   if (base::EndsWith(path, ".css", base::CompareCase::INSENSITIVE_ASCII)) {
     GURL contents_url;
     std::optional<SkColor> opener_background_color;
     content::WebContents* contents = wc_getter.Run();
     if (contents) {
       contents_url = contents->GetVisibleURL();
-      TabStripModel* tab_strip;
-      int tab_index;
-      extensions::ExtensionTabUtil::GetTabStripModel(contents, &tab_strip,
-                                                     &tab_index);
-      tabs::TabInterface* opener_tab = tab_strip->GetOpenerOfTabAt(tab_index);
-      if (opener_tab) {
-        CHECK(opener_tab->GetContents());
-        opener_background_color =
-            opener_tab->GetContents()->GetBackgroundColor();
+      ash::BrowserDelegate* browser =
+          ash::BrowserController::GetInstance()->GetBrowserForTab(contents);
+      std::optional<size_t> tab_index =
+          browser ? browser->GetIndexOfWebContents(contents) : std::nullopt;
+      content::WebContents* opener = tab_index.has_value()
+                                         ? browser->GetOpenerOfTabAt(*tab_index)
+                                         : nullptr;
+      if (opener) {
+        opener_background_color = opener->GetBackgroundColor();
       }
     }
-    replacements_["themeColor"] =
+    replacements["themeColor"] =
         base::EscapeForHTML(guest_os::GetTerminalSettingBackgroundColor(
             profile_, contents_url, opener_background_color));
   }
 
   base::ThreadPool::PostTask(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
-      base::BindOnce(&ReadFile, downloads_, path, std::move(callback)));
+      base::BindOnce(&ReadFile, downloads_, path, std::move(replacements),
+                     std::move(callback)));
 }
 
 std::string TerminalSource::GetMimeType(const GURL& url) {
@@ -225,10 +234,6 @@ bool TerminalSource::ShouldServeMimeTypeAsContentTypeHeader() {
   return true;
 }
 
-const ui::TemplateReplacements* TerminalSource::GetReplacements() {
-  return &replacements_;
-}
-
 std::string TerminalSource::GetContentSecurityPolicy(
     network::mojom::CSPDirectiveName directive) {
   // CSP required for SSH.
@@ -242,8 +247,6 @@ std::string TerminalSource::GetContentSecurityPolicy(
         return "frame-src 'self';";
       case network::mojom::CSPDirectiveName::ObjectSrc:
         return "object-src 'self';";
-      case network::mojom::CSPDirectiveName::ScriptSrc:
-        return "script-src 'self' 'wasm-unsafe-eval';";
       case network::mojom::CSPDirectiveName::WorkerSrc:
         return "worker-src 'self';";
       default:
@@ -256,6 +259,8 @@ std::string TerminalSource::GetContentSecurityPolicy(
       return "img-src * data: blob:;";
     case network::mojom::CSPDirectiveName::MediaSrc:
       return "media-src data:;";
+    case network::mojom::CSPDirectiveName::ScriptSrc:
+      return "script-src 'self' 'wasm-unsafe-eval';";
     case network::mojom::CSPDirectiveName::StyleSrc:
       return "style-src * 'unsafe-inline'; font-src *;";
     case network::mojom::CSPDirectiveName::RequireTrustedTypesFor:

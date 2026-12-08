@@ -75,6 +75,11 @@ class OpenXrGraphicsBinding {
   // buffers/images.
   virtual bool CanUseSharedImages() const = 0;
 
+  // Returns true if this binding cannot present without GPU-shared images, so
+  // the render loop must end the session when they are unavailable instead of
+  // continuing with imageless frames. Only the Linux Vulkan binding does.
+  virtual bool RequiresSharedImages() const;
+
   // Called when a frame is going to end without any attempt at rendering, in
   // case there is any early cleanup to do that would otherwise occur during
   // `Render`.
@@ -102,10 +107,11 @@ class OpenXrGraphicsBinding {
   // during the cycle. Since this third code-path only exists on Windows we
   // restrict this method to that platform.
 #if BUILDFLAG(IS_WIN)
-  virtual void SetWebXrTexture(mojo::PlatformHandle texture_handle,
-                               const gpu::SyncToken& sync_token,
-                               const gfx::RectF& left,
-                               const gfx::RectF& right) = 0;
+  virtual void SetWebXrTexture(
+      scoped_refptr<gpu::ClientSharedImage> shared_image,
+      const gpu::SyncToken& sync_token,
+      const gfx::RectF& left,
+      const gfx::RectF& right) = 0;
 #endif
 
   // Much like the `SetWebXrTexture` path above, the texture submitted here is
@@ -114,7 +120,7 @@ class OpenXrGraphicsBinding {
   // with the texture, but it's not tied to a swapchain info the same way that
   // the page's textures are, so we provide this additional method and simply
   // overwrite the overlay whenever we receive it.
-  virtual bool SetOverlayTexture(gfx::GpuMemoryBufferHandle texture,
+  virtual bool SetOverlayTexture(scoped_refptr<gpu::ClientSharedImage> texture,
                                  const gpu::SyncToken& sync_token,
                                  const gfx::RectF& left,
                                  const gfx::RectF& right) = 0;
@@ -130,11 +136,16 @@ class OpenXrGraphicsBinding {
   // Called at the end of ActivateSwapchainImage. Allows Children to setup the
   // appropriate image to be rendered to by, e.g. Render calls, if that needs
   // to happen ahead of time.
-  virtual void OnSwapchainImageActivated(OpenXrCompositionLayer& layer,
-                                         gpu::SharedImageInterface* sii) = 0;
+  virtual void OnSwapchainImageReady(OpenXrCompositionLayer& layer,
+                                     gpu::SharedImageInterface* sii) = 0;
 
   // Return if the graphics binding supports multiple XR layers.
   virtual bool SupportsLayers() const = 0;
+
+#if BUILDFLAG(IS_LINUX)
+  // Return if the graphics binding can create layers of the given type.
+  virtual bool SupportsLayerType(OpenXrCompositionLayer::Type type) const = 0;
+#endif
 
   // Resizes the shared buffer for the given swapchain info if the transfer size
   // has changed.
@@ -150,6 +161,7 @@ class OpenXrGraphicsBinding {
   // XrCompositionLayerImageLayoutFB. Otherwise, return null. The return value
   // should be set to the "next" field of the XrCompositionLayer* struct.
   const void* GetFlipLayerLayout() const;
+  const void* GetFlipLayerLayout(OpenXrCompositionLayer& layer) const;
 
   // We check if the base layer is using shared images.
   bool IsUsingSharedImages() const;
@@ -201,6 +213,12 @@ class OpenXrGraphicsBinding {
   // able to successfully schedule and perform the wait, and false otherwise.
   bool WaitOnBaseLayerFence(gfx::GpuFence& gpu_fence);
 
+#if BUILDFLAG(IS_LINUX)
+  // Waits on the fences that the shared images of `updated_layers` carry for
+  // the writes to them. Returns false if there are none.
+  bool WaitOnImplicitFences(const std::vector<LayerId>& updated_layers);
+#endif
+
   // Updates the active swapchain image size if the transfer size has changed.
   // No-ops if there is currently no active swapchain image.
   void UpdateProjectionLayerActiveSwapchainImageSize(
@@ -212,8 +230,11 @@ class OpenXrGraphicsBinding {
 
   // A few methods that operate on all layers.
 
-  // Acquire and activate swapchain images from the OpenXr system
-  XrResult ActivateSwapchainImages(gpu::SharedImageInterface* sii);
+  // Acquire swapchain images from the OpenXr system.
+  XrResult AcquireSwapchainImages(gpu::SharedImageInterface* sii);
+
+  // Wait for acquired swapchain images to be ready.
+  XrResult WaitSwapchainImages(gpu::SharedImageInterface* sii);
 
   // Release the active swapchain images from the OpenXr system. This is called
   // before calling EndFrame and will enable acquiring a new swapchain image for
@@ -231,6 +252,13 @@ class OpenXrGraphicsBinding {
   bool CreateCompositionLayer(
       mojom::XRCompositionLayerDataPtr layer_data,
       gpu::SharedImageInterface* shared_image_interface);
+
+  // End the export of updated layers; return layer ClientSharedImages and
+  // output SyncTokens unpacked from XRLayerUpdates via the `out_sync_tokens`
+  // parameter.
+  std::vector<scoped_refptr<gpu::ClientSharedImage>> EndSharedImagesExport(
+      const std::vector<device::mojom::XRLayerUpdatePtr>& layers,
+      std::vector<gpu::SyncToken>& out_sync_tokens);
 
   // Get a composition layer by its layer id. Returns nullptr
   // if the layer id doesn't exist.
@@ -257,6 +285,11 @@ class OpenXrGraphicsBinding {
   // able to successfully schedule and perform the wait, and false otherwise.
   virtual bool WaitOnFence(OpenXrCompositionLayer& layer,
                            gfx::GpuFence& gpu_fence) = 0;
+
+#if BUILDFLAG(IS_LINUX)
+  // As WaitOnImplicitFences(), for `layer`'s active shared image.
+  virtual bool WaitOnImplicitFence(OpenXrCompositionLayer& layer) = 0;
+#endif
 
   // Render a single layer.
   virtual bool RenderLayer(
@@ -298,7 +331,7 @@ class OpenXrGraphicsBinding {
   bool overlay_visible_ = false;
 
   // This will only be valid if `fb_composition_layer_ext_enabled_` is true.
-  XrCompositionLayerImageLayoutFB y_flip_layer_layout_;
+  XrCompositionLayerImageLayoutFB y_flip_layer_layout_{};
 };
 
 }  // namespace device

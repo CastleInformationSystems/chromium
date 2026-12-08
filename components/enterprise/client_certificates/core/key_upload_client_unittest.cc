@@ -6,6 +6,7 @@
 
 #include <string_view>
 
+#include "base/check.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -14,17 +15,21 @@
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/protobuf_matchers.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/types/expected.h"
 #include "components/enterprise/client_certificates/core/cloud_management_delegate.h"
 #include "components/enterprise/client_certificates/core/dm_server_client.h"
+#include "components/enterprise/client_certificates/core/features.h"
 #include "components/enterprise/client_certificates/core/mock_cloud_management_delegate.h"
 #include "components/enterprise/client_certificates/core/mock_private_key.h"
 #include "components/enterprise/client_certificates/core/private_key.h"
 #include "components/enterprise/client_certificates/core/upload_client_error.h"
-#include "crypto/signature_verifier.h"
+#include "crypto/sign.h"
+#include "net/cert/asn1_util.h"
 #include "net/cert/x509_certificate.h"
+#include "net/cert/x509_util.h"
 #include "net/test/cert_test_util.h"
 #include "net/test/test_data_directory.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -37,6 +42,7 @@ using BPKUR = enterprise_management::BrowserPublicKeyUploadRequest;
 using base::test::EqualsProto;
 using base::test::RunOnceCallback;
 using testing::_;
+using testing::AtMost;
 using testing::Return;
 using testing::StrictMock;
 
@@ -51,26 +57,48 @@ std::vector<uint8_t> ToBytes(std::string_view str) {
   return std::vector<uint8_t>(bytes.begin(), bytes.end());
 }
 
-scoped_refptr<MockPrivateKey> CreateMockedKey() {
+std::vector<uint8_t> GetSpki(const net::X509Certificate* cert) {
+  std::string_view spki;
+  CHECK(net::asn1::ExtractSPKIFromDERCert(
+      net::x509_util::CryptoBufferAsStringPiece(cert->cert_buffer()), &spki));
+  return ToBytes(spki);
+}
+
+scoped_refptr<MockPrivateKey> CreateMockedKey(
+    const net::X509Certificate* cert = nullptr) {
   auto private_key = base::MakeRefCounted<StrictMock<MockPrivateKey>>();
-  ON_CALL(*private_key, SignSlowly(_))
-      .WillByDefault(Return(ToBytes(kFakeSignature)));
-  ON_CALL(*private_key, GetSubjectPublicKeyInfo())
-      .WillByDefault(Return(ToBytes(kFakeSpki)));
+  ON_CALL(*private_key, Sign(_, _))
+      .WillByDefault(base::test::RunOnceCallback<1>(ToBytes(kFakeSignature)));
+  std::vector<uint8_t> spki = ToBytes(kFakeSpki);
+  if (cert) {
+    spki = GetSpki(cert);
+  }
+  ON_CALL(*private_key, GetSubjectPublicKeyInfo()).WillByDefault(Return(spki));
   ON_CALL(*private_key, GetAlgorithm())
-      .WillByDefault(Return(crypto::SignatureVerifier::RSA_PKCS1_SHA1));
+      .WillByDefault(Return(crypto::sign::RSA_PKCS1_SHA1));
   return private_key;
 }
 
 enterprise_management::DeviceManagementRequest CreateExpectedRequest(
-    bool provision_certificate) {
+    bool provision_certificate,
+    BPKUR::KeyTrustLevel trust_level = BPKUR::CHROME_BROWSER_HW_KEY,
+    const net::X509Certificate* cert = nullptr,
+    const std::string& common_name = std::string()) {
   enterprise_management::DeviceManagementRequest request;
   auto* upload_request = request.mutable_browser_public_key_upload_request();
-  upload_request->set_public_key(std::string(kFakeSpki));
+  std::string spki_string(kFakeSpki);
+  if (cert) {
+    auto spki_bytes = GetSpki(cert);
+    spki_string = std::string(spki_bytes.begin(), spki_bytes.end());
+  }
+  upload_request->set_public_key(spki_string);
   upload_request->set_signature(std::string(kFakeSignature));
-  upload_request->set_key_trust_level(BPKUR::CHROME_BROWSER_HW_KEY);
+  upload_request->set_key_trust_level(trust_level);
   upload_request->set_key_type(BPKUR::RSA_KEY);
   upload_request->set_provision_certificate(provision_certificate);
+  if (provision_certificate && !common_name.empty()) {
+    upload_request->set_common_name(common_name);
+  }
   return request;
 }
 
@@ -89,10 +117,12 @@ class KeyUploadClientTest : public testing::Test {
         KeyUploadClient::Create(std::move(mock_management_delegate_));
   }
 
-  scoped_refptr<PrivateKey> SetUpPrivateKey() {
-    auto private_key = CreateMockedKey();
-    EXPECT_CALL(*private_key, SignSlowly(_));
-    EXPECT_CALL(*private_key, GetSubjectPublicKeyInfo());
+  scoped_refptr<PrivateKey> SetUpPrivateKey(
+      const net::X509Certificate* cert = nullptr) {
+    auto private_key = CreateMockedKey(cert);
+    EXPECT_CALL(*private_key, Sign(_, _));
+    EXPECT_CALL(*private_key, GetSubjectPublicKeyInfo())
+        .Times(testing::AtMost(3));
     EXPECT_CALL(*private_key, GetAlgorithm());
     return private_key;
   }
@@ -104,12 +134,15 @@ class KeyUploadClientTest : public testing::Test {
 
   void SetUpUploadPublicKey(
       policy::DMServerJobResult result,
-      scoped_refptr<net::X509Certificate> fake_cert = nullptr) {
+      scoped_refptr<net::X509Certificate> fake_cert = nullptr,
+      const std::string& common_name = std::string()) {
     EXPECT_CALL(
         *mock_management_delegate_,
-        UploadBrowserPublicKey(EqualsProto(CreateExpectedRequest(
-                                   /*provision_certificate=*/!!fake_cert)),
-                               _))
+        UploadBrowserPublicKey(
+            EqualsProto(CreateExpectedRequest(
+                /*provision_certificate=*/!!fake_cert,
+                BPKUR::CHROME_BROWSER_HW_KEY, fake_cert.get(), common_name)),
+            _))
         .WillOnce(RunOnceCallback<1>(result));
   }
 
@@ -130,13 +163,16 @@ class KeyUploadClientTest : public testing::Test {
   }
 
   scoped_refptr<PrivateKey> SetUpSuccessPath(
-      scoped_refptr<net::X509Certificate> fake_cert = nullptr) {
+      scoped_refptr<net::X509Certificate> fake_cert = nullptr,
+      const std::string& common_name = std::string()) {
     SetUpDMToken();
-    SetUpUploadPublicKey(CreateResult(fake_cert), fake_cert);
+    SetUpUploadPublicKey(CreateResult(fake_cert), fake_cert, common_name);
     CreateUploadClient();
-    return SetUpPrivateKey();
+    return SetUpPrivateKey(fake_cert.get());
   }
 
+  base::test::ScopedFeatureList scoped_feature_list_{
+      features::kClientCertCommonNameAttribute};
   base::test::TaskEnvironment task_environment_;
   std::unique_ptr<KeyUploadClient> upload_client_;
   std::unique_ptr<enterprise_attestation::MockCloudManagementDelegate>
@@ -152,13 +188,81 @@ TEST_F(KeyUploadClientTest, CreateCertificate_Success) {
   base::test::TestFuture<HttpCodeOrClientError,
                          scoped_refptr<net::X509Certificate>>
       test_future;
-  upload_client_->CreateCertificate(private_key, test_future.GetCallback());
+  upload_client_->CreateCertificate(private_key, /*common_name=*/std::string(),
+                                    test_future.GetCallback());
 
   auto [response_code, certificate] = test_future.Take();
 
   EXPECT_EQ(response_code, kSuccessCode);
   ASSERT_TRUE(certificate);
   EXPECT_TRUE(test_cert->EqualsIncludingChain(certificate.get()));
+}
+
+TEST_F(KeyUploadClientTest, CreateCertificate_WithCommonName_Success) {
+  auto test_cert = LoadTestCert();
+  ASSERT_TRUE(test_cert);
+  auto private_key = SetUpSuccessPath(test_cert, "workstation-host-01");
+
+  base::test::TestFuture<HttpCodeOrClientError,
+                         scoped_refptr<net::X509Certificate>>
+      test_future;
+  upload_client_->CreateCertificate(private_key, "workstation-host-01",
+                                    test_future.GetCallback());
+
+  auto [response_code, certificate] = test_future.Take();
+
+  EXPECT_EQ(response_code, kSuccessCode);
+  ASSERT_TRUE(certificate);
+  EXPECT_TRUE(test_cert->EqualsIncludingChain(certificate.get()));
+}
+
+TEST_F(KeyUploadClientTest,
+       CreateCertificate_WithCommonName_FeatureDisabled_OmitsCommonName) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kClientCertCommonNameAttribute);
+
+  auto test_cert = LoadTestCert();
+  ASSERT_TRUE(test_cert);
+  auto private_key = SetUpSuccessPath(test_cert, /*common_name=*/std::string());
+
+  base::test::TestFuture<HttpCodeOrClientError,
+                         scoped_refptr<net::X509Certificate>>
+      test_future;
+  upload_client_->CreateCertificate(private_key, "workstation-host-01",
+                                    test_future.GetCallback());
+
+  auto [response_code, certificate] = test_future.Take();
+
+  EXPECT_EQ(response_code, kSuccessCode);
+  ASSERT_TRUE(certificate);
+  EXPECT_TRUE(test_cert->EqualsIncludingChain(certificate.get()));
+}
+
+TEST_F(KeyUploadClientTest, CreateCertificate_WrongFormat_Fail) {
+  auto test_cert = LoadTestCert();
+  ASSERT_TRUE(test_cert);
+
+  SetUpDMToken();
+  policy::DMServerJobResult result = CreateResult();
+  base::span<const uint8_t> der_cert =
+      net::x509_util::CryptoBufferAsSpan(test_cert->cert_buffer());
+  result.response.mutable_browser_public_key_upload_response()
+      ->set_pem_encoded_certificate(
+          std::string(der_cert.begin(), der_cert.end()));
+  SetUpUploadPublicKey(result, test_cert);
+  CreateUploadClient();
+  auto private_key = SetUpPrivateKey(test_cert.get());
+
+  base::test::TestFuture<HttpCodeOrClientError,
+                         scoped_refptr<net::X509Certificate>>
+      test_future;
+  upload_client_->CreateCertificate(private_key, /*common_name=*/std::string(),
+                                    test_future.GetCallback());
+
+  auto [response_code, certificate] = test_future.Take();
+
+  EXPECT_EQ(response_code, kSuccessCode);
+  EXPECT_FALSE(certificate);
 }
 
 TEST_F(KeyUploadClientTest, CreateCertificate_NoDMToken_Fail) {
@@ -168,7 +272,8 @@ TEST_F(KeyUploadClientTest, CreateCertificate_NoDMToken_Fail) {
   base::test::TestFuture<HttpCodeOrClientError,
                          scoped_refptr<net::X509Certificate>>
       test_future;
-  upload_client_->CreateCertificate(nullptr, test_future.GetCallback());
+  upload_client_->CreateCertificate(nullptr, /*common_name=*/std::string(),
+                                    test_future.GetCallback());
 
   auto [response_code, certificate] = test_future.Take();
 
@@ -184,7 +289,8 @@ TEST_F(KeyUploadClientTest, CreateCertificate_NullKey_Fail) {
   base::test::TestFuture<HttpCodeOrClientError,
                          scoped_refptr<net::X509Certificate>>
       test_future;
-  upload_client_->CreateCertificate(nullptr, test_future.GetCallback());
+  upload_client_->CreateCertificate(nullptr, /*common_name=*/std::string(),
+                                    test_future.GetCallback());
 
   auto [response_code, certificate] = test_future.Take();
 
@@ -207,12 +313,13 @@ TEST_F(KeyUploadClientTest, CreateCertificate_DMServerFailed) {
 
   CreateUploadClient();
 
-  auto private_key = SetUpPrivateKey();
+  auto private_key = SetUpPrivateKey(test_cert.get());
 
   base::test::TestFuture<HttpCodeOrClientError,
                          scoped_refptr<net::X509Certificate>>
       test_future;
-  upload_client_->CreateCertificate(private_key, test_future.GetCallback());
+  upload_client_->CreateCertificate(private_key, /*common_name=*/std::string(),
+                                    test_future.GetCallback());
 
   auto [response_code, certificate] = test_future.Take();
 
@@ -233,12 +340,13 @@ TEST_F(KeyUploadClientTest, CreateCertificate_NetFailed) {
 
   CreateUploadClient();
 
-  auto private_key = SetUpPrivateKey();
+  auto private_key = SetUpPrivateKey(test_cert.get());
 
   base::test::TestFuture<HttpCodeOrClientError,
                          scoped_refptr<net::X509Certificate>>
       test_future;
-  upload_client_->CreateCertificate(private_key, test_future.GetCallback());
+  upload_client_->CreateCertificate(private_key, /*common_name=*/std::string(),
+                                    test_future.GetCallback());
 
   auto [response_code, certificate] = test_future.Take();
 
@@ -259,12 +367,13 @@ TEST_F(KeyUploadClientTest, CreateCertificate_MalformedResponse) {
 
   CreateUploadClient();
 
-  auto private_key = SetUpPrivateKey();
+  auto private_key = SetUpPrivateKey(test_cert.get());
 
   base::test::TestFuture<HttpCodeOrClientError,
                          scoped_refptr<net::X509Certificate>>
       test_future;
-  upload_client_->CreateCertificate(private_key, test_future.GetCallback());
+  upload_client_->CreateCertificate(private_key, /*common_name=*/std::string(),
+                                    test_future.GetCallback());
 
   auto [response_code, certificate] = test_future.Take();
 
@@ -301,7 +410,8 @@ TEST_F(KeyUploadClientTest, KeySync_FailSignature_Fail) {
   CreateUploadClient();
 
   auto private_key = CreateMockedKey();
-  EXPECT_CALL(*private_key, SignSlowly(_)).WillOnce(Return(std::nullopt));
+  EXPECT_CALL(*private_key, Sign(_, _))
+      .WillOnce(base::test::RunOnceCallback<1>(std::nullopt));
   EXPECT_CALL(*private_key, GetSubjectPublicKeyInfo());
 
   base::test::TestFuture<HttpCodeOrClientError> test_future;
@@ -329,6 +439,69 @@ TEST_F(KeyUploadClientTest, KeySync_DMServerFailed) {
   auto response_code = test_future.Take();
 
   EXPECT_EQ(response_code, 409);
+}
+
+namespace {
+
+// Builds a mock key with the given `source`. key_upload_client maps the source
+// to a trust level via SourceToTrustLevel() (kChromeOsHwKey -> HW key,
+// kChromeOsSwKey -> OS key).
+scoped_refptr<StrictMock<MockPrivateKey>> CreateMockKeyWithSource(
+    PrivateKeySource source) {
+  auto key = base::MakeRefCounted<StrictMock<MockPrivateKey>>(source);
+  ON_CALL(*key, Sign(_, _))
+      .WillByDefault(base::test::RunOnceCallback<1>(ToBytes(kFakeSignature)));
+  ON_CALL(*key, GetSubjectPublicKeyInfo())
+      .WillByDefault(Return(ToBytes(kFakeSpki)));
+  ON_CALL(*key, GetAlgorithm())
+      .WillByDefault(Return(crypto::sign::RSA_PKCS1_SHA1));
+  EXPECT_CALL(*key, Sign(_, _));
+  EXPECT_CALL(*key, GetSubjectPublicKeyInfo()).Times(testing::AtMost(3));
+  EXPECT_CALL(*key, GetAlgorithm());
+  return key;
+}
+
+}  // namespace
+
+// A hardware-backed ChromeOS key (kChromeOsHwKey) should be uploaded with
+// CHROME_BROWSER_HW_KEY trust level.
+TEST_F(KeyUploadClientTest, KeySync_ChromeOsHwKey_ReportsHwKey) {
+  SetUpDMToken();
+  EXPECT_CALL(*mock_management_delegate_,
+              UploadBrowserPublicKey(
+                  EqualsProto(CreateExpectedRequest(
+                      /*provision_certificate=*/false,
+                      BPKUR::CHROME_BROWSER_HW_KEY)),
+                  _))
+      .WillOnce(RunOnceCallback<1>(CreateResult()));
+  CreateUploadClient();
+
+  auto private_key = CreateMockKeyWithSource(PrivateKeySource::kChromeOsHwKey);
+
+  base::test::TestFuture<HttpCodeOrClientError> test_future;
+  upload_client_->SyncKey(private_key, test_future.GetCallback());
+  EXPECT_EQ(test_future.Get(), kSuccessCode);
+}
+
+// A ChromeOS key that fell back to software generation (kChromeOsSwKey) should
+// report CHROME_BROWSER_OS_KEY — preserves accurate trust reporting on Flex /
+// no-TPM devices.
+TEST_F(KeyUploadClientTest, KeySync_ChromeOsSwKey_ReportsOsKey) {
+  SetUpDMToken();
+  EXPECT_CALL(*mock_management_delegate_,
+              UploadBrowserPublicKey(
+                  EqualsProto(CreateExpectedRequest(
+                      /*provision_certificate=*/false,
+                      BPKUR::CHROME_BROWSER_OS_KEY)),
+                  _))
+      .WillOnce(RunOnceCallback<1>(CreateResult()));
+  CreateUploadClient();
+
+  auto private_key = CreateMockKeyWithSource(PrivateKeySource::kChromeOsSwKey);
+
+  base::test::TestFuture<HttpCodeOrClientError> test_future;
+  upload_client_->SyncKey(private_key, test_future.GetCallback());
+  EXPECT_EQ(test_future.Get(), kSuccessCode);
 }
 
 }  // namespace client_certificates

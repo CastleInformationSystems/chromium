@@ -23,8 +23,9 @@ import org.chromium.base.ResettersForTesting;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.magic_stack.ModuleRegistry.OnViewCreatedCallback;
+import org.chromium.chrome.browser.ntp.NewTabPageUtils;
+import org.chromium.chrome.browser.ntp.NewTabPageUtils.PaddingStyle;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
@@ -66,7 +67,7 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
 
     private @Nullable Callback<Profile> mOnProfileAvailableObserver;
     private boolean mHasHomeModulesBeenScrolled;
-    private final RecyclerView.OnScrollListener mOnScrollListener;
+    private RecyclerView.@Nullable OnScrollListener mOnScrollListener;
     private CallbackController mCallbackController;
 
     /**
@@ -96,10 +97,7 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
 
                     @Override
                     public void allCardsConfigChanged(boolean isEnabled) {
-                        if (ChromeFeatureList.isEnabled(
-                                ChromeFeatureList.HOME_MODULE_PREF_REFACTOR)) {
-                            mRecyclerView.setVisibility(isEnabled ? View.VISIBLE : View.GONE);
-                        }
+                        mRecyclerView.setVisibility(isEnabled ? View.VISIBLE : View.GONE);
                     }
                 };
         mHomeModulesConfigManager.addListener(mHomeModulesStateListener);
@@ -169,6 +167,16 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
                         : CirclePagerIndicatorDecoration.getItemPerScreen(
                                 mUiConfig.getCurrentDisplayStyle());
         mRecyclerView.initialize(isTablet, startMargin, mItemPerScreen);
+
+        if (NewTabPageUtils.getPaddingStyleForAurora() != PaddingStyle.DEFAULT) {
+            ViewGroup.MarginLayoutParams marginLayoutParams =
+                    (ViewGroup.MarginLayoutParams) mRecyclerView.getLayoutParams();
+            if (marginLayoutParams != null) {
+                marginLayoutParams.topMargin =
+                        NewTabPageUtils.getNtpSectionPaddingPx(activity.getResources());
+                mRecyclerView.setLayoutParams(marginLayoutParams);
+            }
+        }
 
         mPageIndicatorDecoration =
                 new CirclePagerIndicatorDecoration(
@@ -329,6 +337,9 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
         mHasHomeModulesBeenScrolled = false;
         mMediator.hide();
 
+        if (mIsSnapHelperAttached) {
+            mSnapHelper.attachToRecyclerView(null);
+        }
         destroyAdapter();
     }
 
@@ -402,7 +413,7 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
     @Override
     public void prepareBuildAndShow() {
         maybeSetUpAdapter();
-        mRecyclerView.addOnScrollListener(mOnScrollListener);
+        mRecyclerView.addOnScrollListener(assumeNonNull(mOnScrollListener));
     }
 
     @Override
@@ -430,6 +441,8 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
                 (contextMenu, view, contextMenuInfo) -> {
                     mHomeModulesContextMenuManager.displayMenu(view, moduleProvider);
                 });
+
+        group.setFocusable(true);
 
         moduleProvider.onViewCreated();
 
@@ -468,6 +481,12 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
             mCallbackController.destroy();
             mCallbackController = null;
         }
+        if (mSnapHelper != null) {
+            mSnapHelper = null;
+        }
+        if (mOnScrollListener != null) {
+            mOnScrollListener = null;
+        }
     }
 
     public boolean getIsSnapHelperAttachedForTesting() {
@@ -480,7 +499,8 @@ public class HomeModulesCoordinator implements ModuleDelegate, OnViewCreatedCall
      */
     private void recordMagicStackScroll(boolean hasHomeModulesBeenScrolled) {
         mMediator.recordMagicStackScroll(hasHomeModulesBeenScrolled);
-        mRecyclerView.removeOnScrollListener(mOnScrollListener);
+        mRecyclerView.removeOnScrollListener(assumeNonNull(mOnScrollListener));
+        mOnScrollListener = null;
     }
 
     private void destroyAdapter() {

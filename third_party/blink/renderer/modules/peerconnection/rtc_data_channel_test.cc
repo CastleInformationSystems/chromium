@@ -4,17 +4,25 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_data_channel.h"
 
-#include <memory>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
-#include "base/memory/ptr_util.h"
+#include "base/check.h"
+#include "base/containers/span.h"
+#include "base/functional/callback.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
+#include "base/synchronization/waitable_event.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/run_until.h"
 #include "base/test/test_simple_task_runner.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/functional/any_invocable.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_data_channel_state.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
@@ -23,15 +31,24 @@
 #include "third_party/blink/renderer/core/fileapi/blob.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/testing/null_execution_context.h"
+#include "third_party/blink/renderer/core/typed_arrays/array_buffer_view_helpers.h"
+#include "third_party/blink/renderer/core/typed_arrays/dom_data_view.h"
 #include "third_party/blink/renderer/modules/peerconnection/mock_rtc_peer_connection_handler_platform.h"
+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/scheduler/public/frame_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/page_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/webrtc/api/data_channel_interface.h"
+#include "third_party/webrtc/api/rtc_error.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
+#include "third_party/webrtc/rtc_base/ref_counted_object.h"
 
 namespace blink {
 namespace {
@@ -116,6 +133,7 @@ class MockDataChannel : public webrtc::DataChannelInterface {
   void Close() override {}
 
   void RegisterObserver(webrtc::DataChannelObserver* observer) override {
+    observer->OnMaxMessageSize(256 * 1024);
     RunSynchronous(
         signaling_thread_.get(),
         CrossThreadBindOnce(&MockDataChannel::RegisterObserverOnSignalingThread,
@@ -168,18 +186,23 @@ class MockDataChannel : public webrtc::DataChannelInterface {
         std::move(on_complete));
 
     PostCrossThreadTask(
-        *signaling_thread_.get(), FROM_HERE,
+        *signaling_thread_, FROM_HERE,
         CrossThreadBindOnce(
             [](MockDataChannel* channel, uint64_t buffer_size,
+               webrtc::RTCErrorType send_error,
                absl::AnyInvocable<void(webrtc::RTCError) &&>* adapter) {
               channel->SendOnSignalingThread(buffer_size);
               if (*adapter) {
-                std::move (*adapter)(webrtc::RTCError::OK());
+                std::move (*adapter)(webrtc::RTCError(send_error));
               }
               delete adapter;
             },
-            CrossThreadUnretained(this), buffer.size(),
+            CrossThreadUnretained(this), buffer.size(), send_error_,
             CrossThreadUnretained(adapter)));
+  }
+
+  void set_send_error(webrtc::RTCErrorType send_error) {
+    send_error_ = send_error;
   }
 
   // For testing.
@@ -237,6 +260,7 @@ class MockDataChannel : public webrtc::DataChannelInterface {
   uint64_t buffered_amount_;
   raw_ptr<webrtc::DataChannelObserver> observer_;
   webrtc::DataChannelInterface::DataState state_;
+  webrtc::RTCErrorType send_error_ = webrtc::RTCErrorType::NONE;
 };
 
 class RTCDataChannelTest : public ::testing::Test {
@@ -369,6 +393,48 @@ TEST_F(RTCDataChannelTest, Message) {
   EXPECT_CALL(*onmessage_handler, Invoke(_, _));
 
   channel->OnMessage(webrtc::DataBuffer("A"));
+}
+
+TEST_F(RTCDataChannelTest, SendFailureFiresError) {
+  webrtc::scoped_refptr<MockDataChannel> webrtc_channel(
+      new webrtc::RefCountedObject<MockDataChannel>(signaling_thread()));
+  auto* onerror_handler = MakeGarbageCollected<MockEventListener>();
+  auto* channel =
+      MakeGarbageCollected<RTCDataChannel>(execution_context_, webrtc_channel);
+  channel->addEventListener(event_type_names::kError, onerror_handler);
+  webrtc_channel->ChangeState(webrtc::DataChannelInterface::kOpen);
+  webrtc_channel->set_send_error(webrtc::RTCErrorType::INVALID_STATE);
+
+  bool error_fired = false;
+  EXPECT_CALL(*onerror_handler, Invoke(_, _)).WillOnce([&] {
+    error_fired = true;
+  });
+  channel->send("TEST", IGNORE_EXCEPTION_FOR_TESTING);
+  signaling_thread()->RunPendingTasks();
+  EXPECT_TRUE(base::test::RunUntil([&] { return error_fired; }));
+  EXPECT_EQ(V8RTCDataChannelState::Enum::kOpen, channel->readyState());
+}
+
+TEST_F(RTCDataChannelTest, SendFailureAfterCloseDoesNotFireError) {
+  webrtc::scoped_refptr<MockDataChannel> webrtc_channel(
+      new webrtc::RefCountedObject<MockDataChannel>(signaling_thread()));
+  auto* onerror_handler = MakeGarbageCollected<MockEventListener>();
+  auto* channel =
+      MakeGarbageCollected<RTCDataChannel>(execution_context_, webrtc_channel);
+  channel->addEventListener(event_type_names::kError, onerror_handler);
+  webrtc_channel->ChangeState(webrtc::DataChannelInterface::kOpen);
+  webrtc_channel->set_send_error(webrtc::RTCErrorType::INVALID_STATE);
+
+  EXPECT_CALL(*onerror_handler, Invoke(_, _)).Times(0);
+  channel->send("TEST", IGNORE_EXCEPTION_FOR_TESTING);
+  channel->OnStateChange(webrtc::DataChannelInterface::kClosed);
+  signaling_thread()->RunPendingTasks();
+  // Runs after the task that delivers the send failure.
+  base::RunLoop run_loop;
+  execution_context_->GetTaskRunner(TaskType::kNetworking)
+      ->PostTask(FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+  EXPECT_EQ(V8RTCDataChannelState::Enum::kClosed, channel->readyState());
 }
 
 TEST_F(RTCDataChannelTest, SendAfterContextDestroyed) {

@@ -36,12 +36,33 @@ std::string LabelSourceToString(FormFieldData::LabelSource label_source) {
       return "ForId";
     case FormFieldData::LabelSource::kForName:
       return "ForName";
-    case FormFieldData::LabelSource::kForShadowHostId:
-      return "ForShadowHostId";
-    case FormFieldData::LabelSource::kForShadowHostName:
-      return "ForShadowHostName";
     case FormFieldData::LabelSource::kOverlayingLabel:
       return "OverlayingLabel";
+    case FormFieldData::LabelSource::kCustomFormControlScript:
+      return "CustomFormControlScript";
+  }
+}
+
+bool IsLabelHigherQualityThanPlaceholder(
+    FormFieldData::LabelSource label_source) {
+  switch (label_source) {
+    case FormFieldData::LabelSource::kCombined:
+    case FormFieldData::LabelSource::kCustomFormControlScript:
+    case FormFieldData::LabelSource::kForId:
+    case FormFieldData::LabelSource::kForName:
+    case FormFieldData::LabelSource::kLabelTag:
+    case FormFieldData::LabelSource::kPTag:
+      return true;
+    case FormFieldData::LabelSource::kAriaLabel:
+    case FormFieldData::LabelSource::kDdTag:
+    case FormFieldData::LabelSource::kDivTable:
+    case FormFieldData::LabelSource::kLiTag:
+    case FormFieldData::LabelSource::kOverlayingLabel:
+    case FormFieldData::LabelSource::kPlaceHolder:
+    case FormFieldData::LabelSource::kTdTag:
+    case FormFieldData::LabelSource::kUnknown:
+    case FormFieldData::LabelSource::kValue:
+      return false;
   }
 }
 

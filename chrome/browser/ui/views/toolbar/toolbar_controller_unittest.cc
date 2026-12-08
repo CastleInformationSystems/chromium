@@ -15,6 +15,7 @@
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/toolbar/overflow_button.h"
+#include "chrome/browser/ui/views/toolbar/overflow_menu.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_button_status_indicator.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/testing_profile.h"
@@ -22,6 +23,7 @@
 #include "components/vector_icons/vector_icons.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/actions/actions.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/menus/simple_menu_model.h"
@@ -47,6 +49,8 @@ DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kDummyButton3);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kDummyButton4);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kDummyObservedView);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kDummyActivateView);
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kWebUIResponsiveElement);
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kWebUIActivateElement);
 
 class TestDelegate : public ToolbarController::PinnedActionsDelegate {
  public:
@@ -60,8 +64,10 @@ class TestDelegate : public ToolbarController::PinnedActionsDelegate {
               base::BindRepeating(&TestDelegate::DummyAction,
                                   base::Unretained(this)))
               .SetActionId(id)
-              .SetImage(
-                  ui::ImageModel::FromVectorIcon(vector_icons::kDogfoodIcon))
+              .SetImage(ui::ImageModel::FromVectorIcon(
+                  features::IsRoundedIconsEnabled()
+                      ? vector_icons::kPetsIcon
+                      : vector_icons::kDogfoodOldIcon))
               .SetProperty(kActionItemUnderlineIndicatorKey, true)
               .SetText(
                   base::StrCat({u"DummyAction", base::NumberToString16(id)}))
@@ -127,8 +133,10 @@ class TestDelegateFromModel : public ToolbarController::PinnedActionsDelegate {
             base::BindRepeating(&TestDelegateFromModel::DummyAction,
                                 base::Unretained(this)))
             .SetActionId(id)
-            .SetImage(
-                ui::ImageModel::FromVectorIcon(vector_icons::kDogfoodIcon))
+            .SetImage(ui::ImageModel::FromVectorIcon(
+                features::IsRoundedIconsEnabled()
+                    ? vector_icons::kPetsIcon
+                    : vector_icons::kDogfoodOldIcon))
             .SetProperty(kActionItemUnderlineIndicatorKey, true)
             .SetText(base::StrCat({u"DummyAction", base::NumberToString16(id)}))
             .Build());
@@ -164,11 +172,36 @@ class MockToolbarController : public ToolbarController {
                           elements_in_overflow_order,
                           element_flex_order_start,
                           toolbar_container_view,
+                          /*webui_toolbar_controller_delegate=*/nullptr,
                           overflow_button,
                           delegate,
                           PinnedToolbarActionsModel::Get(profile)) {}
-  MOCK_METHOD(bool, PopOut, (ui::ElementIdentifier identifier), (override));
+  MOCK_METHOD(bool,
+              PopOut,
+              (ui::ElementIdentifier identifier, bool show_synchronously),
+              (override));
   MOCK_METHOD(bool, EndPopOut, (ui::ElementIdentifier identifier), (override));
+};
+
+class MockWebUIToolbarControllerDelegate final
+    : public ToolbarController::WebUIToolbarControllerDelegate {
+ public:
+  MockWebUIToolbarControllerDelegate() = default;
+  ~MockWebUIToolbarControllerDelegate() = default;
+
+  MOCK_METHOD(bool,
+              IsOverflowed,
+              (ui::ElementIdentifier identifier,
+               const views::ProposedLayout* proposed_layout),
+              (const, override));
+  MOCK_METHOD(bool,
+              IsEnabled,
+              (ui::ElementIdentifier identifier),
+              (const, override));
+  MOCK_METHOD(void,
+              OverflowButtonClicked,
+              (ui::ElementIdentifier identifier),
+              (override));
 };
 
 class PopOutHandlerTest : public ChromeViewsTestBase {
@@ -235,7 +268,10 @@ TEST_F(PopOutHandlerTest, PopOutAndEndPopOut) {
       std::vector<ToolbarController::ResponsiveElementInfo>{
           ToolbarController::ResponsiveElementInfo(
               ToolbarController::ElementIdInfo(
-                  kDummyButton, 0, &vector_icons::kErrorIcon,
+                  kDummyButton, 0,
+                  &(features::IsRoundedIconsEnabled()
+                        ? vector_icons::kErrorFilledIcon
+                        : vector_icons::kErrorOldIcon),
                   kDummyActivateView, kDummyObservedView),
               false)},
       std::vector<ui::ElementIdentifier>({kDummyButton}), 1, container_view(),
@@ -248,7 +284,7 @@ TEST_F(PopOutHandlerTest, PopOutAndEndPopOut) {
   ToolbarController::PopOutHandler pop_out_controller(
       &toolbar_controller, context, kDummyButton, kDummyObservedView);
 
-  EXPECT_CALL(toolbar_controller, PopOut(kDummyButton));
+  EXPECT_CALL(toolbar_controller, PopOut(kDummyButton, testing::_));
   auto observed_view = std::make_unique<views::View>();
   observed_view->SetProperty(views::kElementIdentifierKey, kDummyObservedView);
   views::View* view = container_view()->AddChildView(std::move(observed_view));
@@ -269,6 +305,7 @@ class TestToolbarController : public ToolbarController {
       const std::vector<ui::ElementIdentifier>& elements_in_overflow_order,
       int element_flex_order_start,
       views::View* toolbar_container_view,
+      WebUIToolbarControllerDelegate* webui_toolbar_controller_delegate,
       OverflowButton* overflow_button,
       TestDelegate* delegate,
       PinnedToolbarActionsModel* model)
@@ -276,21 +313,23 @@ class TestToolbarController : public ToolbarController {
                           elements_in_overflow_order,
                           element_flex_order_start,
                           toolbar_container_view,
+                          webui_toolbar_controller_delegate,
                           overflow_button,
                           delegate,
-                          model) {}
-
-  std::u16string GetMenuText(const ToolbarController::ResponsiveElementInfo&
-                                 element_info) const override {
-    static const base::flat_map<ui::ElementIdentifier, std::u16string>
-        kToolbarToMenuTextMap = {{kDummyButton1, u"DummyButton1"},
-                                 {kDummyButton2, u"DummyButton2"},
-                                 {kDummyButton3, u"DummyButton3"},
-                                 {kDummyButton4, u"DummyButton4"}};
-
-    return kToolbarToMenuTextMap.at(
-        std::get<ToolbarController::ElementIdInfo>(element_info.overflow_id)
-            .overflow_identifier);
+                          model) {
+    overflow_menu_for_testing().set_menu_text_callback_for_testing(
+        base::BindRepeating(
+            [](const ToolbarController::ResponsiveElementInfo& element_info) {
+              static const base::flat_map<ui::ElementIdentifier, std::u16string>
+                  kToolbarToMenuTextMap = {{kDummyButton1, u"DummyButton1"},
+                                           {kDummyButton2, u"DummyButton2"},
+                                           {kDummyButton3, u"DummyButton3"},
+                                           {kDummyButton4, u"DummyButton4"}};
+              return kToolbarToMenuTextMap.at(
+                  std::get<ToolbarController::ElementIdInfo>(
+                      element_info.overflow_id)
+                      .overflow_identifier);
+            }));
   }
 };
 
@@ -336,22 +375,32 @@ class ToolbarControllerUnitTest : public ChromeViewsTestBase {
         std::vector<ToolbarController::ResponsiveElementInfo>{
             {ToolbarController::ResponsiveElementInfo(
                  ToolbarController::ElementIdInfo(
-                     kDummyButton1, 0, &vector_icons::kErrorIcon,
+                     kDummyButton1, 0,
+                     &(features::IsRoundedIconsEnabled()
+                           ? vector_icons::kErrorFilledIcon
+                           : vector_icons::kErrorOldIcon),
                      kDummyActivateView, kDummyObservedView),
                  false),
              ToolbarController::ResponsiveElementInfo(
                  ToolbarController::ElementIdInfo(
-                     kDummyButton2, 0, &vector_icons::kErrorIcon,
+                     kDummyButton2, 0,
+                     &(features::IsRoundedIconsEnabled()
+                           ? vector_icons::kErrorFilledIcon
+                           : vector_icons::kErrorOldIcon),
                      kDummyActivateView, kDummyObservedView),
                  true),
              ToolbarController::ResponsiveElementInfo(
                  ToolbarController::ElementIdInfo(
-                     kDummyButton3, 0, &vector_icons::kErrorIcon,
+                     kDummyButton3, 0,
+                     &(features::IsRoundedIconsEnabled()
+                           ? vector_icons::kErrorFilledIcon
+                           : vector_icons::kErrorOldIcon),
                      kDummyActivateView, kDummyObservedView),
                  true)}},
         std::vector<ui::ElementIdentifier>(
             {kDummyButton3, kDummyButton2, kDummyButton1}),
-        kElementFlexOrderStart, toolbar_container_view_, overflow_button_,
+        kElementFlexOrderStart, toolbar_container_view_,
+        /*webui_toolbar_controller_delegate=*/nullptr, overflow_button_,
         test_delegate_.get(),
         PinnedToolbarActionsModel::Get(testing_profile_.get()));
     overflow_button_->set_toolbar_controller(toolbar_controller_.get());
@@ -400,8 +449,9 @@ class ToolbarControllerUnitTest : public ChromeViewsTestBase {
   const std::vector<raw_ptr<views::View, VectorExperimental>>& test_buttons() {
     return test_buttons_;
   }
-  const ui::SimpleMenuModel* overflow_menu() {
-    return toolbar_controller_->menu_model_for_testing();
+  const ui::SimpleMenuModel* overflow_menu_for_testing() {
+    return toolbar_controller_->overflow_menu_for_testing()
+        .menu_model_for_testing();
   }
   std::vector<const ToolbarController::ResponsiveElementInfo*>
   GetOverflowedElements() {
@@ -409,16 +459,33 @@ class ToolbarControllerUnitTest : public ChromeViewsTestBase {
   }
   const std::vector<ToolbarController::ResponsiveElementInfo>&
   GetResponsiveElements(const ToolbarController* toolbar_controller) {
-    return toolbar_controller->responsive_elements_;
+    return toolbar_controller->overflow_menu_for_testing()
+        .responsive_elements();
   }
   bool IsOverflowed(const ToolbarController::ResponsiveElementInfo& element) {
-    return toolbar_controller_->IsOverflowed(element);
+    return toolbar_controller_->IsOverflowed(element.overflow_id);
+  }
+  bool IsOverflowed(const ToolbarController* controller,
+                    const ToolbarController::ResponsiveElementInfo& element) {
+    return controller->IsOverflowed(element.overflow_id);
+  }
+  bool IsCommandIdEnabled(const ToolbarController* controller,
+                          int command_id) const {
+    return controller->overflow_menu_for_testing().IsCommandIdEnabled(
+        command_id);
+  }
+  void ExecuteCommand(ToolbarController* controller,
+                      int command_id,
+                      int event_flags) {
+    controller->overflow_menu_for_testing().ExecuteCommand(command_id,
+                                                           event_flags);
   }
 
   std::vector<ToolbarController::ResponsiveElementInfo>
   GetResponsiveElementsWithOrderedActions(
       const ToolbarController* toolbar_controller) const {
-    return toolbar_controller->GetResponsiveElementsWithOrderedActions();
+    return toolbar_controller->overflow_menu_for_testing()
+        .GetResponsiveElementsWithOrderedActions();
   }
   PinnedToolbarActionsModel* GetPinnedToolbarActionsModel() {
     return PinnedToolbarActionsModel::Get(testing_profile_.get());
@@ -465,15 +532,15 @@ TEST_F(ToolbarControllerUnitTest, OverflowedButtonsMatchMenu) {
       overflow_button()->GetBoundsInScreen().CenterPoint());
   event_generator()->PressLeftButton();
 
-  const ui::SimpleMenuModel* menu = overflow_menu();
-  const auto overflowed_buttons = GetOverflowedElements();
+  const ui::SimpleMenuModel* menu = overflow_menu_for_testing();
 
   // Overflowed buttons should match overflow menu.
   EXPECT_TRUE(menu);
   const auto& responsive_elements = GetResponsiveElements(toolbar_controller());
   for (size_t i = 0; i < responsive_elements.size(); ++i) {
     if (IsOverflowed(responsive_elements[i])) {
-      EXPECT_EQ(toolbar_controller()->GetMenuText(responsive_elements[i]),
+      EXPECT_EQ(toolbar_controller()->overflow_menu_for_testing().GetMenuText(
+                    responsive_elements[i]),
                 menu->GetLabelAt(menu->GetIndexOfCommandId(i).value()));
     }
   }
@@ -490,7 +557,7 @@ TEST_F(ToolbarControllerUnitTest, RunningMenuAddsStatusIndicator) {
       overflow_button()->GetBoundsInScreen().CenterPoint());
   event_generator()->PressLeftButton();
 
-  const ui::SimpleMenuModel* menu = overflow_menu();
+  const ui::SimpleMenuModel* menu = overflow_menu_for_testing();
 
   // Overflowed buttons should match overflow menu.
   EXPECT_TRUE(menu);
@@ -518,7 +585,8 @@ TEST_F(ToolbarControllerUnitTest, MenuSeparator) {
 
   // All 3 buttons overflowed.
   EXPECT_EQ(GetOverflowedElements().size(), static_cast<size_t>(3));
-  const auto menu = toolbar_controller()->CreateOverflowMenuModel();
+  const auto menu =
+      toolbar_controller()->overflow_menu_for_testing().CreateMenuModel();
   EXPECT_TRUE(menu);
 
   // There is no separator between button1 and 2 because button1 is not a menu
@@ -544,23 +612,33 @@ TEST_F(ToolbarControllerUnitTest, InValidFirstSectionAddsNoLeadingSeparator) {
       std::make_unique<TestToolbarController>(
           std::vector<ToolbarController::ResponsiveElementInfo>(
               {ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton1, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton1, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton2, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton2, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton3, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton3, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true)}),
           std::vector<ui::ElementIdentifier>(
               {kDummyButton3, kDummyButton2, kDummyButton1}),
           kElementFlexOrderStart, toolbar_container_view(),
+          /*webui_toolbar_controller_delegate=*/nullptr,
           const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
           GetPinnedToolbarActionsModel());
 
@@ -577,7 +655,8 @@ TEST_F(ToolbarControllerUnitTest, InValidFirstSectionAddsNoLeadingSeparator) {
   EXPECT_FALSE(button2->GetVisible());
   EXPECT_FALSE(button3->GetVisible());
   EXPECT_EQ(GetOverflowedElements().size(), static_cast<size_t>(2));
-  const auto menu = test_controller->CreateOverflowMenuModel();
+  const auto menu =
+      test_controller->overflow_menu_for_testing().CreateMenuModel();
   EXPECT_TRUE(menu);
 
   // The first section (contains Button1) is invalid. It should not add a
@@ -596,23 +675,33 @@ TEST_F(ToolbarControllerUnitTest, InValidSectionInMiddleAddsNoExtraSeparator) {
       std::make_unique<TestToolbarController>(
           std::vector<ToolbarController::ResponsiveElementInfo>(
               {ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton1, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton1, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton2, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton2, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton3, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton3, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true)}),
           std::vector<ui::ElementIdentifier>(
               {kDummyButton1, kDummyButton3, kDummyButton2}),
           kElementFlexOrderStart, toolbar_container_view(),
+          /*webui_toolbar_controller_delegate=*/nullptr,
           const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
           GetPinnedToolbarActionsModel());
 
@@ -629,7 +718,8 @@ TEST_F(ToolbarControllerUnitTest, InValidSectionInMiddleAddsNoExtraSeparator) {
   EXPECT_TRUE(button2->GetVisible());
   EXPECT_FALSE(button3->GetVisible());
   EXPECT_EQ(GetOverflowedElements().size(), static_cast<size_t>(2));
-  const auto menu = test_controller->CreateOverflowMenuModel();
+  const auto menu =
+      test_controller->overflow_menu_for_testing().CreateMenuModel();
   EXPECT_TRUE(menu);
 
   // The second section (contains Button2) is invalid. It should not add a
@@ -648,23 +738,33 @@ TEST_F(ToolbarControllerUnitTest, InValidLastSectionAddsNoTrailingSeparator) {
       std::make_unique<TestToolbarController>(
           std::vector<ToolbarController::ResponsiveElementInfo>(
               {ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton1, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton1, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton2, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton2, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton3, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton3, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    true)}),
           std::vector<ui::ElementIdentifier>(
               {kDummyButton1, kDummyButton2, kDummyButton3}),
           kElementFlexOrderStart, toolbar_container_view(),
+          /*webui_toolbar_controller_delegate=*/nullptr,
           const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
           GetPinnedToolbarActionsModel());
 
@@ -681,7 +781,8 @@ TEST_F(ToolbarControllerUnitTest, InValidLastSectionAddsNoTrailingSeparator) {
   EXPECT_FALSE(button2->GetVisible());
   EXPECT_TRUE(button3->GetVisible());
   EXPECT_EQ(GetOverflowedElements().size(), static_cast<size_t>(2));
-  const auto menu = test_controller->CreateOverflowMenuModel();
+  const auto menu =
+      test_controller->overflow_menu_for_testing().CreateMenuModel();
   EXPECT_TRUE(menu);
 
   // The third section (contains Button3) is invalid. It should not add a
@@ -727,14 +828,14 @@ TEST_F(ToolbarControllerUnitTest, PopOutButton) {
   EXPECT_FALSE(button3->GetVisible());
 
   // Pop out button3. Button2 is hidden.
-  EXPECT_TRUE(toolbar_controller()->PopOut(kDummyButton3));
+  EXPECT_TRUE(toolbar_controller()->PopOut(kDummyButton3, false));
   views::test::RunScheduledLayout(toolbar_container_view());
   EXPECT_TRUE(button1->GetVisible());
   EXPECT_FALSE(button2->GetVisible());
   EXPECT_TRUE(button3->GetVisible());
 
   // Button3 is already popped out.
-  EXPECT_FALSE(toolbar_controller()->PopOut(kDummyButton3));
+  EXPECT_FALSE(toolbar_controller()->PopOut(kDummyButton3, false));
 
   // End button3 pop out. Button3 is hidden again.
   EXPECT_TRUE(toolbar_controller()->EndPopOut(kDummyButton3));
@@ -747,7 +848,7 @@ TEST_F(ToolbarControllerUnitTest, PopOutButton) {
   EXPECT_FALSE(toolbar_controller()->EndPopOut(kDummyButton3));
 
   // kDummyButton4 does not exist.
-  EXPECT_FALSE(toolbar_controller()->PopOut(kDummyButton4));
+  EXPECT_FALSE(toolbar_controller()->PopOut(kDummyButton4, false));
 }
 
 // Buttons overflow in order: 3, 2, 1.
@@ -791,23 +892,33 @@ TEST_F(ToolbarControllerUnitTest, ButtonsOverflowLeftToRightInContainer) {
       std::make_unique<TestToolbarController>(
           std::vector<ToolbarController::ResponsiveElementInfo>(
               {ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton1, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton1, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    false),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton2, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton2, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    false),
                ToolbarController::ResponsiveElementInfo(
-                   ToolbarController::ElementIdInfo{kDummyButton3, 0,
-                                                    &vector_icons::kErrorIcon,
-                                                    kDummyActivateView},
+                   ToolbarController::ElementIdInfo{
+                       kDummyButton3, 0,
+                       &(features::IsRoundedIconsEnabled()
+                             ? vector_icons::kErrorFilledIcon
+                             : vector_icons::kErrorOldIcon),
+                       kDummyActivateView},
                    false)}),
           std::vector<ui::ElementIdentifier>(
               {kDummyButton1, kDummyButton2, kDummyButton3}),
           kElementFlexOrderStart, toolbar_container_view(),
+          /*webui_toolbar_controller_delegate=*/nullptr,
           const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
           GetPinnedToolbarActionsModel());
 
@@ -859,8 +970,7 @@ TEST_F(ToolbarControllerUnitTest, MenuItemUsability) {
       overflow_button()->GetBoundsInScreen().CenterPoint());
   event_generator()->PressLeftButton();
 
-  const ui::SimpleMenuModel* menu = overflow_menu();
-  const auto overflowed_buttons = GetOverflowedElements();
+  const ui::SimpleMenuModel* menu = overflow_menu_for_testing();
 
   EXPECT_TRUE(menu);
   const auto& responsive_elements = GetResponsiveElements(toolbar_controller());
@@ -885,8 +995,11 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreOrdered) {
   using ActionId = actions::ActionId;
 
   ResponsiveElementInfo element0(
-      ElementIdInfo{kDummyButton1, 0, &vector_icons::kErrorIcon,
-                    kDummyActivateView},
+      ElementIdInfo{
+          kDummyButton1, 0,
+          &(features::IsRoundedIconsEnabled() ? vector_icons::kErrorFilledIcon
+                                              : vector_icons::kErrorOldIcon),
+          kDummyActivateView},
       false);
   ResponsiveElementInfo action0(test_delegate->get_action_ids()[0]);
   ResponsiveElementInfo action1(test_delegate->get_action_ids()[1]);
@@ -897,6 +1010,7 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreOrdered) {
           {action2, action1, action0, element0, action2, action0}),
       std::vector<ui::ElementIdentifier>({kDummyButton1}),
       kElementFlexOrderStart, toolbar_container_view(),
+      /*webui_toolbar_controller_delegate=*/nullptr,
       const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
       GetPinnedToolbarActionsModel());
 
@@ -939,6 +1053,7 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsRemainOrdered) {
       std::vector<ResponsiveElementInfo>({action1, action0}),
       std::vector<ui::ElementIdentifier>({kDummyButton1}),
       kElementFlexOrderStart, toolbar_container_view(),
+      /*webui_toolbar_controller_delegate=*/nullptr,
       const_cast<OverflowButton*>(overflow_button()), delegate.get(), model);
   std::vector<ResponsiveElementInfo> elements =
       GetResponsiveElements(&controller);
@@ -966,12 +1081,18 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreNotOrdered) {
   using ActionId = actions::ActionId;
 
   ResponsiveElementInfo element0(
-      ElementIdInfo{kDummyButton1, 0, &vector_icons::kErrorIcon,
-                    kDummyActivateView},
+      ElementIdInfo{
+          kDummyButton1, 0,
+          &(features::IsRoundedIconsEnabled() ? vector_icons::kErrorFilledIcon
+                                              : vector_icons::kErrorOldIcon),
+          kDummyActivateView},
       false);
   ResponsiveElementInfo element1(
-      ElementIdInfo{kDummyButton2, 0, &vector_icons::kErrorIcon,
-                    kDummyActivateView},
+      ElementIdInfo{
+          kDummyButton2, 0,
+          &(features::IsRoundedIconsEnabled() ? vector_icons::kErrorFilledIcon
+                                              : vector_icons::kErrorOldIcon),
+          kDummyActivateView},
       false);
   ResponsiveElementInfo action0(test_delegate->get_action_ids()[0]);
   ResponsiveElementInfo action1(test_delegate->get_action_ids()[1]);
@@ -982,6 +1103,7 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreNotOrdered) {
           {element1, element0, action2, element0, action0, element0, action1}),
       std::vector<ui::ElementIdentifier>({kDummyButton1, kDummyButton2}),
       kElementFlexOrderStart, toolbar_container_view(),
+      /*webui_toolbar_controller_delegate=*/nullptr,
       const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
       GetPinnedToolbarActionsModel());
 
@@ -1011,6 +1133,191 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreNotOrdered) {
             std::get<ActionId>(action1.overflow_id));
 }
 
+TEST_F(ToolbarControllerUnitTest, PinnedAndUnpinnedOverflowedActionsDivided) {
+  // Add 4 overflowed actions, 2 pinned and 2 unpinned.
+  ToolbarController::ResponsiveElementInfo action0(0);
+  ToolbarController::ResponsiveElementInfo action1(1);
+  ToolbarController::ResponsiveElementInfo action2(2);
+  ToolbarController::ResponsiveElementInfo action3(3);
+
+  PinnedToolbarActionsModel* model = GetPinnedToolbarActionsModel();
+  model->UpdatePinnedState(std::get<actions::ActionId>(action0.overflow_id),
+                           true);
+  model->UpdatePinnedState(std::get<actions::ActionId>(action1.overflow_id),
+                           true);
+
+  auto delegate = std::make_unique<TestDelegateFromModel>(model);
+
+  auto controller = ToolbarController(
+      std::vector<ToolbarController::ResponsiveElementInfo>(
+          {action2, action0, action1, action3}),
+      std::vector<ui::ElementIdentifier>({kDummyButton1}),
+      kElementFlexOrderStart, toolbar_container_view(),
+      /*webui_toolbar_controller_delegate=*/nullptr,
+      const_cast<OverflowButton*>(overflow_button()), delegate.get(), model);
+
+  std::vector<ToolbarController::ResponsiveElementInfo> elements =
+      GetResponsiveElementsWithOrderedActions(&controller);
+
+  // Expect elements are sorted pinned then unpinned.
+  ASSERT_EQ(int(elements.size()), 4);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[0].overflow_id),
+            std::get<actions::ActionId>(action0.overflow_id));
+  EXPECT_EQ(std::get<actions::ActionId>(elements[1].overflow_id),
+            std::get<actions::ActionId>(action1.overflow_id));
+  EXPECT_EQ(std::get<actions::ActionId>(elements[2].overflow_id),
+            std::get<actions::ActionId>(action2.overflow_id));
+  EXPECT_EQ(std::get<actions::ActionId>(elements[3].overflow_id),
+            std::get<actions::ActionId>(action3.overflow_id));
+
+  // Check section ends for pinned and unpinned actions.
+  EXPECT_FALSE(elements[0].is_section_end);
+  EXPECT_TRUE(elements[1].is_section_end);
+  EXPECT_FALSE(elements[2].is_section_end);
+  EXPECT_TRUE(elements[3].is_section_end);
+}
+
+TEST_F(ToolbarControllerUnitTest,
+       PinnedOverflowedActionsDividedWithNoUnpinnedActions) {
+  // Add 2 overflowed actions, both pinned.
+  ToolbarController::ResponsiveElementInfo action0(0);
+  ToolbarController::ResponsiveElementInfo action1(1);
+
+  // Add a trailing non-action element.
+  ToolbarController::ResponsiveElementInfo trailing_element(
+      ToolbarController::ElementIdInfo(
+          kDummyButton2, 0,
+          &(features::IsRoundedIconsEnabled() ? vector_icons::kErrorFilledIcon
+                                              : vector_icons::kErrorOldIcon),
+          kDummyActivateView),
+      false);
+
+  PinnedToolbarActionsModel* model = GetPinnedToolbarActionsModel();
+  model->UpdatePinnedState(std::get<actions::ActionId>(action0.overflow_id),
+                           true);
+  model->UpdatePinnedState(std::get<actions::ActionId>(action1.overflow_id),
+                           true);
+
+  auto delegate = std::make_unique<TestDelegateFromModel>(model);
+
+  auto controller = ToolbarController(
+      std::vector<ToolbarController::ResponsiveElementInfo>(
+          {action1, action0, trailing_element}),
+      std::vector<ui::ElementIdentifier>({kDummyButton1, kDummyButton2}),
+      kElementFlexOrderStart, toolbar_container_view(),
+      /*webui_toolbar_controller_delegate=*/nullptr,
+      const_cast<OverflowButton*>(overflow_button()), delegate.get(), model);
+
+  std::vector<ToolbarController::ResponsiveElementInfo> elements =
+      GetResponsiveElementsWithOrderedActions(&controller);
+
+  ASSERT_EQ(int(elements.size()), 3);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[0].overflow_id),
+            std::get<actions::ActionId>(action0.overflow_id));
+  EXPECT_EQ(std::get<actions::ActionId>(elements[1].overflow_id),
+            std::get<actions::ActionId>(action1.overflow_id));
+  EXPECT_EQ(std::get<ToolbarController::ElementIdInfo>(elements[2].overflow_id)
+                .overflow_identifier,
+            kDummyButton2);
+
+  // Check section ends for only pinned actions.
+  EXPECT_FALSE(elements[0].is_section_end);
+  EXPECT_TRUE(elements[1].is_section_end);
+  EXPECT_FALSE(elements[2].is_section_end);
+}
+
+TEST_F(ToolbarControllerUnitTest,
+       UnpinnedOverflowedActionsDividedWithNoPinnedActions) {
+  // Add 2 overflowed actions, both unpinned.
+  ToolbarController::ResponsiveElementInfo action0(0);
+  ToolbarController::ResponsiveElementInfo action1(1);
+
+  // Add a trailing non-action element.
+  ToolbarController::ResponsiveElementInfo trailing_element(
+      ToolbarController::ElementIdInfo(
+          kDummyButton2, 0,
+          &(features::IsRoundedIconsEnabled() ? vector_icons::kErrorFilledIcon
+                                              : vector_icons::kErrorOldIcon),
+          kDummyActivateView),
+      false);
+
+  PinnedToolbarActionsModel* model = GetPinnedToolbarActionsModel();
+  auto delegate = std::make_unique<TestDelegateFromModel>(model);
+
+  auto controller = ToolbarController(
+      std::vector<ToolbarController::ResponsiveElementInfo>(
+          {action1, action0, trailing_element}),
+      std::vector<ui::ElementIdentifier>({kDummyButton1, kDummyButton2}),
+      kElementFlexOrderStart, toolbar_container_view(),
+      /*webui_toolbar_controller_delegate=*/nullptr,
+      const_cast<OverflowButton*>(overflow_button()), delegate.get(), model);
+
+  std::vector<ToolbarController::ResponsiveElementInfo> elements =
+      GetResponsiveElementsWithOrderedActions(&controller);
+
+  ASSERT_EQ(int(elements.size()), 3);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[0].overflow_id),
+            std::get<actions::ActionId>(action1.overflow_id));
+  EXPECT_EQ(std::get<actions::ActionId>(elements[1].overflow_id),
+            std::get<actions::ActionId>(action0.overflow_id));
+  EXPECT_EQ(std::get<ToolbarController::ElementIdInfo>(elements[2].overflow_id)
+                .overflow_identifier,
+            kDummyButton2);
+
+  // Check section ends for only unpinned actions.
+  EXPECT_FALSE(elements[0].is_section_end);
+  EXPECT_TRUE(elements[1].is_section_end);
+  EXPECT_FALSE(elements[2].is_section_end);
+}
+
+// Section ends should be recomputed from scratch when pinned actions change,
+// rather than accumulating across changes.
+TEST_F(ToolbarControllerUnitTest, ActionSectionEndsUpdateOnPinnedStateChange) {
+  ToolbarController::ResponsiveElementInfo action0(0);
+  ToolbarController::ResponsiveElementInfo action1(1);
+  ToolbarController::ResponsiveElementInfo action2(2);
+
+  PinnedToolbarActionsModel* model = GetPinnedToolbarActionsModel();
+  auto delegate = std::make_unique<TestDelegateFromModel>(model);
+
+  auto controller = ToolbarController(
+      std::vector<ToolbarController::ResponsiveElementInfo>(
+          {action0, action1, action2}),
+      std::vector<ui::ElementIdentifier>({kDummyButton1}),
+      kElementFlexOrderStart, toolbar_container_view(),
+      /*webui_toolbar_controller_delegate=*/nullptr,
+      const_cast<OverflowButton*>(overflow_button()), delegate.get(), model);
+
+  // Pin the actions one at a time. Each change should notify the overflow menu
+  // and re-sort the actions.
+  for (int action_id = 0; action_id < 3; ++action_id) {
+    model->UpdatePinnedState(action_id, true);
+  }
+
+  const std::vector<ToolbarController::ResponsiveElementInfo>& elements =
+      GetResponsiveElements(&controller);
+  ASSERT_EQ(elements.size(), 3u);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[0].overflow_id), 0);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[1].overflow_id), 1);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[2].overflow_id), 2);
+
+  // Only the last pinned action should be a section end.
+  EXPECT_FALSE(elements[0].is_section_end);
+  EXPECT_FALSE(elements[1].is_section_end);
+  EXPECT_TRUE(elements[2].is_section_end);
+
+  // Unpin the last action. The new last pinned action should be the only
+  // pinned section end, and the unpinned action should end its own section.
+  model->UpdatePinnedState(2, false);
+  ASSERT_EQ(elements.size(), 3u);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[0].overflow_id), 0);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[1].overflow_id), 1);
+  EXPECT_EQ(std::get<actions::ActionId>(elements[2].overflow_id), 2);
+  EXPECT_FALSE(elements[0].is_section_end);
+  EXPECT_TRUE(elements[1].is_section_end);
+  EXPECT_TRUE(elements[2].is_section_end);
+}
+
 TEST_F(ToolbarControllerUnitTest, SupportActionIds) {
   auto test_delegate = std::make_unique<TestDelegate>();
   auto test_controller = std::make_unique<ToolbarController>(
@@ -1022,8 +1329,9 @@ TEST_F(ToolbarControllerUnitTest, SupportActionIds) {
            ToolbarController::ResponsiveElementInfo(
                test_delegate->get_action_ids()[2])}),
       std::vector<ui::ElementIdentifier>(), kElementFlexOrderStart,
-      toolbar_container_view(), const_cast<OverflowButton*>(overflow_button()),
-      test_delegate.get(), GetPinnedToolbarActionsModel());
+      toolbar_container_view(), /*webui_toolbar_controller_delegate=*/nullptr,
+      const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
+      GetPinnedToolbarActionsModel());
   test_delegate->SetContainerView(
       toolbar_container_view()->AddChildView(std::make_unique<views::View>()));
 
@@ -1031,7 +1339,8 @@ TEST_F(ToolbarControllerUnitTest, SupportActionIds) {
       test_controller->ShouldShowOverflowButton(widget()->GetSize()));
   EXPECT_TRUE(overflow_button()->GetVisible());
 
-  const auto menu = test_controller->CreateOverflowMenuModel();
+  const auto menu =
+      test_controller->overflow_menu_for_testing().CreateMenuModel();
   EXPECT_TRUE(menu);
   EXPECT_EQ(menu->GetItemCount(),
             static_cast<size_t>(test_delegate->get_overflowed_count()));
@@ -1042,7 +1351,8 @@ TEST_F(ToolbarControllerUnitTest, SupportActionIds) {
   for (size_t i = 0; i < responsive_elements.size(); ++i) {
     if (IsOverflowed(responsive_elements[i])) {
       size_t index = menu->GetIndexOfCommandId(i).value();
-      EXPECT_EQ(test_controller->GetMenuText(responsive_elements[i]),
+      EXPECT_EQ(test_controller->overflow_menu_for_testing().GetMenuText(
+                    responsive_elements[i]),
                 menu->GetLabelAt(index));
       EXPECT_CALL(*test_delegate, DummyAction);
       menu->ActivatedAt(index);
@@ -1061,8 +1371,9 @@ TEST_F(ToolbarControllerUnitTest, StatusIndicatorVisibilityUpdates) {
            ToolbarController::ResponsiveElementInfo(
                test_delegate->get_action_ids()[2])}),
       std::vector<ui::ElementIdentifier>(), kElementFlexOrderStart,
-      toolbar_container_view(), const_cast<OverflowButton*>(overflow_button()),
-      test_delegate.get(), GetPinnedToolbarActionsModel());
+      toolbar_container_view(), /*webui_toolbar_controller_delegate=*/nullptr,
+      const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
+      GetPinnedToolbarActionsModel());
   test_delegate->SetContainerView(
       toolbar_container_view()->AddChildView(std::make_unique<views::View>()));
 
@@ -1127,4 +1438,90 @@ TEST_F(ToolbarControllerUnitTest, StatusIndicatorVisibilityUpdates) {
   }
 
   overflow_button()->set_toolbar_controller(nullptr);
+}
+
+TEST_F(ToolbarControllerUnitTest, WebUIToolbarIsOverflowed) {
+  auto mock_delegate = std::make_unique<MockWebUIToolbarControllerDelegate>();
+  auto test_delegate = std::make_unique<TestDelegate>();
+
+  auto test_controller = std::make_unique<ToolbarController>(
+      std::vector<ToolbarController::ResponsiveElementInfo>{
+          {ToolbarController::ResponsiveElementInfo(
+              ToolbarController::ElementIdInfo(kWebUIResponsiveElement, 0,
+                                               nullptr, kDummyActivateView),
+              false)}},
+      std::vector<ui::ElementIdentifier>({kWebUIResponsiveElement}),
+      kElementFlexOrderStart, toolbar_container_view(), mock_delegate.get(),
+      const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
+      GetPinnedToolbarActionsModel());
+
+  // kWebUIResponsiveElement is not added to the views hierarchy, so it is
+  // "handled by WebUI".
+
+  // Set up expectations.
+  EXPECT_CALL(*mock_delegate, IsOverflowed(kWebUIResponsiveElement, testing::_))
+      .WillOnce(testing::Return(true))
+      .WillOnce(testing::Return(false));
+
+  const auto& responsive_elements =
+      GetResponsiveElements(test_controller.get());
+  ASSERT_EQ(responsive_elements.size(), 1u);
+
+  EXPECT_TRUE(IsOverflowed(test_controller.get(), responsive_elements[0]));
+  EXPECT_FALSE(IsOverflowed(test_controller.get(), responsive_elements[0]));
+
+  // Also check that delegate's IsOverflowed() method correctly affects return
+  // value of ShouldShowOverflowButton().
+  EXPECT_CALL(*mock_delegate, IsOverflowed(kWebUIResponsiveElement, testing::_))
+      .WillOnce(testing::Return(true))
+      .WillOnce(testing::Return(false));
+  EXPECT_TRUE(test_controller->ShouldShowOverflowButton(widget()->GetSize()));
+  EXPECT_FALSE(test_controller->ShouldShowOverflowButton(widget()->GetSize()));
+}
+
+TEST_F(ToolbarControllerUnitTest, WebUIToolbarIsEnabled) {
+  auto mock_delegate = std::make_unique<MockWebUIToolbarControllerDelegate>();
+  auto test_delegate = std::make_unique<TestDelegate>();
+
+  auto test_controller = std::make_unique<ToolbarController>(
+      std::vector<ToolbarController::ResponsiveElementInfo>{
+          {ToolbarController::ResponsiveElementInfo(
+              ToolbarController::ElementIdInfo(kWebUIResponsiveElement, 0,
+                                               nullptr, kDummyActivateView),
+              false)}},
+      std::vector<ui::ElementIdentifier>({kWebUIResponsiveElement}),
+      kElementFlexOrderStart, toolbar_container_view(), mock_delegate.get(),
+      const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
+      GetPinnedToolbarActionsModel());
+
+  // Set up expectations.
+  EXPECT_CALL(*mock_delegate, IsEnabled(kWebUIResponsiveElement))
+      .WillOnce(testing::Return(true))
+      .WillOnce(testing::Return(false));
+
+  EXPECT_TRUE(IsCommandIdEnabled(test_controller.get(), 0));
+  EXPECT_FALSE(IsCommandIdEnabled(test_controller.get(), 0));
+}
+
+TEST_F(ToolbarControllerUnitTest, WebUIToolbarOverflowButtonClicked) {
+  auto mock_delegate = std::make_unique<MockWebUIToolbarControllerDelegate>();
+  auto test_delegate = std::make_unique<TestDelegate>();
+
+  auto test_controller = std::make_unique<ToolbarController>(
+      std::vector<ToolbarController::ResponsiveElementInfo>{
+          {ToolbarController::ResponsiveElementInfo(
+              ToolbarController::ElementIdInfo(kWebUIResponsiveElement, 0,
+                                               nullptr, kWebUIActivateElement),
+              false)}},
+      std::vector<ui::ElementIdentifier>({kWebUIResponsiveElement}),
+      kElementFlexOrderStart, toolbar_container_view(), mock_delegate.get(),
+      const_cast<OverflowButton*>(overflow_button()), test_delegate.get(),
+      GetPinnedToolbarActionsModel());
+
+  // Set up expectations.
+  EXPECT_CALL(*mock_delegate, OverflowButtonClicked(kWebUIActivateElement))
+      .Times(1);
+
+  // Execute command 0, which maps to the element we defined.
+  ExecuteCommand(test_controller.get(), 0, 0);
 }

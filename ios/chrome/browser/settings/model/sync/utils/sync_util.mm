@@ -9,11 +9,11 @@
 #import "base/strings/strcat.h"
 #import "base/strings/utf_string_conversions.h"
 #import "components/infobars/core/infobar_manager.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_switches.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/strings/grit/components_strings.h"
-#import "components/sync/base/features.h"
 #import "components/sync/service/sync_service.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
 #import "ios/chrome/browser/settings/model/sync/utils/account_error_ui_info.h"
@@ -52,7 +52,8 @@ enum InfobarSyncError : uint8_t {
   SYNC_NEEDS_TRUSTED_VAULT_KEY = 6,
   SYNC_TRUSTED_VAULT_RECOVERABILITY_DEGRADED = 7,
   SYNC_BOOKMARKS_LIMIT_EXCEEDED = 8,
-  kMaxValue = SYNC_BOOKMARKS_LIMIT_EXCEEDED,
+  SYNC_DEVICE_MANAGEMENT_ERROR = 9,
+  kMaxValue = SYNC_DEVICE_MANAGEMENT_ERROR,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/sync/enums.xml:SyncErrorInfobarTypes)
 
@@ -65,6 +66,8 @@ std::optional<InfobarSyncError> InfobarSyncErrorFromUserActionableError(
       return std::nullopt;
     case syncer::SyncService::UserActionableError::kSignInNeedsUpdate:
       return SYNC_SIGN_IN_NEEDS_UPDATE;
+    case syncer::SyncService::UserActionableError::kDeviceManagementError:
+      return SYNC_DEVICE_MANAGEMENT_ERROR;
     case syncer::SyncService::UserActionableError::kNeedsPassphrase:
       return SYNC_NEEDS_PASSPHRASE;
     case syncer::SyncService::UserActionableError::
@@ -86,24 +89,22 @@ std::optional<InfobarSyncError> InfobarSyncErrorFromUserActionableError(
   }
 }
 
-// Gets the the title of the identity error info bar for the given `error`.
+// Gets the title of the identity error info bar for the given `error`.
 std::u16string GetIdentityErrorInfoBarTitle(
     syncer::SyncService::UserActionableError error) {
   switch (error) {
     case syncer::SyncService::UserActionableError::kSignInNeedsUpdate:
       return l10n_util::GetStringUTF16(
           IDS_IOS_IDENTITY_ERROR_INFOBAR_VERIFY_ITS_YOU_TITLE);
+    case syncer::SyncService::UserActionableError::kDeviceManagementError:
+      // TODO(crbug.com/538454053): Replace this temporary string with the
+      // correct string for MDM errors once it is available.
+      return u"Device Policy Alert";
     case syncer::SyncService::UserActionableError::kNeedsPassphrase:
       return l10n_util::GetStringUTF16(
           IDS_IOS_IDENTITY_ERROR_INFOBAR_ENTER_PASSPHRASE_TITLE);
     case syncer::SyncService::UserActionableError::
         kNeedsTrustedVaultKeyForPasswords:
-      return base::FeatureList::IsEnabled(
-                 syncer::kSyncTrustedVaultInfobarMessageImprovements)
-                 ? l10n_util::GetStringUTF16(
-                       IDS_IOS_IDENTITY_ERROR_INFOBAR_GET_ALL_YOUR_PASSWORDS_TITLE)
-                 : l10n_util::GetStringUTF16(
-                       IDS_IOS_IDENTITY_ERROR_INFOBAR_VERIFY_ITS_YOU_TITLE);
     case syncer::SyncService::UserActionableError::
         kNeedsTrustedVaultKeyForEverything:
     case syncer::SyncService::UserActionableError::
@@ -132,16 +133,14 @@ NSString* GetIdentityErrorInfoBarMessage(
         kNeedsTrustedVaultKeyForEverything:
       return l10n_util::GetNSString(
           IDS_IOS_IDENTITY_ERROR_INFOBAR_KEEP_USING_YOUR_CHROME_DATA_MESSAGE);
+    case syncer::SyncService::UserActionableError::kDeviceManagementError:
+      return l10n_util::GetNSString(
+          IDS_IOS_IDENTITY_ERROR_INFOBAR_DEVICE_MANAGEMENT_SERVICES_UNAVAILABLE_MESSAGE);
     case syncer::SyncService::UserActionableError::
-        kNeedsTrustedVaultKeyForPasswords: {
-      return base::FeatureList::IsEnabled(
-                 syncer::kSyncTrustedVaultInfobarMessageImprovements)
-                 ? l10n_util::GetNSString(
-                       IDS_IOS_IDENTITY_ERROR_INFOBAR_GET_ALL_YOUR_PASSWORDS_ON_THIS_DEVICE)
-                 : l10n_util::GetNSStringF(
-                       IDS_IOS_IDENTITY_ERROR_INFOBAR_KEEP_USING_PASSWORDS_MESSAGE_WITH_EMAIL,
-                       email);
-    }
+        kNeedsTrustedVaultKeyForPasswords:
+      return l10n_util::GetNSStringF(
+          IDS_IOS_IDENTITY_ERROR_INFOBAR_KEEP_USING_PASSWORDS_MESSAGE_WITH_EMAIL,
+          email);
     case syncer::SyncService::UserActionableError::
         kTrustedVaultRecoverabilityDegradedForPasswords:
       return l10n_util::GetNSString(
@@ -159,23 +158,23 @@ NSString* GetIdentityErrorInfoBarMessage(
   }
 }
 
-NSString* GetIdentityErrorInfoBarButtonLabel(
-    syncer::SyncService::UserActionableError error) {
-  switch (error) {
+NSString* GetIdentityErrorInfoBarButtonLabel(syncer::SyncService* syncService) {
+  switch (syncService->GetUserActionableError()) {
     case syncer::SyncService::UserActionableError::kSignInNeedsUpdate:
       return l10n_util::GetNSString(
           IDS_IOS_IDENTITY_ERROR_INFOBAR_VERIFY_BUTTON_LABEL);
+    case syncer::SyncService::UserActionableError::kDeviceManagementError: {
+      GoogleServiceAuthError auth_error = syncService->GetAuthError();
+      return l10n_util::GetNSString(
+          auth_error.IsDeviceManagementErrorUserActionable()
+              ? IDS_IOS_IDENTITY_ERROR_INFOBAR_DEVICE_MANAGEMENT_REQUIRED_FIX_NOW_BUTTON
+              : IDS_IOS_IDENTITY_ERROR_INFOBAR_DEVICE_MANAGEMENT_REQUIRED_LEARN_MORE_BUTTON);
+    }
     case syncer::SyncService::UserActionableError::kNeedsPassphrase:
       return l10n_util::GetNSString(
           IDS_IOS_IDENTITY_ERROR_INFOBAR_ENTER_BUTTON_LABEL);
     case syncer::SyncService::UserActionableError::
         kNeedsTrustedVaultKeyForPasswords:
-      return base::FeatureList::IsEnabled(
-                 syncer::kSyncTrustedVaultInfobarMessageImprovements)
-                 ? l10n_util::GetNSString(
-                       IDS_IOS_IDENTITY_ERROR_INFOBAR_OKAY_BUTTON_LABEL)
-                 : l10n_util::GetNSString(
-                       IDS_IOS_IDENTITY_ERROR_INFOBAR_VERIFY_BUTTON_LABEL);
     case syncer::SyncService::UserActionableError::
         kNeedsTrustedVaultKeyForEverything:
     case syncer::SyncService::UserActionableError::
@@ -204,8 +203,6 @@ std::string GetSyncErrorInfobarHistogramSuffix(
   NOTREACHED();
 }
 
-}  // namespace
-
 NSString* GetSyncErrorDescriptionForSyncService(
     syncer::SyncService* syncService) {
   DCHECK(syncService);
@@ -214,6 +211,9 @@ NSString* GetSyncErrorDescriptionForSyncService(
       return nil;
     case syncer::SyncService::UserActionableError::kSignInNeedsUpdate:
       return l10n_util::GetNSString(IDS_IOS_SYNC_LOGIN_INFO_OUT_OF_DATE);
+    case syncer::SyncService::UserActionableError::kDeviceManagementError:
+      return l10n_util::GetNSString(
+          IDS_IOS_IDENTITY_ERROR_INFOBAR_DEVICE_MANAGEMENT_SERVICES_UNAVAILABLE_MESSAGE);
     case syncer::SyncService::UserActionableError::kNeedsPassphrase:
       return l10n_util::GetNSString(IDS_IOS_SYNC_ENCRYPTION_DESCRIPTION);
     case syncer::SyncService::UserActionableError::
@@ -242,6 +242,8 @@ NSString* GetSyncErrorDescriptionForSyncService(
       return nil;
   }
 }
+
+}  // namespace
 
 std::u16string GetSyncErrorInfoBarTitleForProfile(ProfileIOS* profile) {
   DCHECK(profile);
@@ -275,6 +277,9 @@ NSString* GetSyncErrorMessageForProfile(ProfileIOS* profile) {
       return nil;
     case syncer::SyncService::UserActionableError::kSignInNeedsUpdate:
       return l10n_util::GetNSString(IDS_IOS_SYNC_ERROR_INFO_OUT_OF_DATE);
+    case syncer::SyncService::UserActionableError::kDeviceManagementError:
+      return l10n_util::GetNSString(
+          IDS_IOS_IDENTITY_ERROR_INFOBAR_DEVICE_MANAGEMENT_SERVICES_UNAVAILABLE_MESSAGE);
     case syncer::SyncService::UserActionableError::kNeedsPassphrase:
       return l10n_util::GetNSString(IDS_IOS_SYNC_CONFIGURE_ENCRYPTION);
     case syncer::SyncService::UserActionableError::
@@ -304,12 +309,19 @@ NSString* GetSyncErrorButtonTitleForProfile(ProfileIOS* profile) {
       syncService->GetUserActionableError();
 
   if (GetAccountErrorUIInfo(syncService) != nil) {
-    return GetIdentityErrorInfoBarButtonLabel(error);
+    return GetIdentityErrorInfoBarButtonLabel(syncService);
   }
 
   switch (error) {
     case syncer::SyncService::UserActionableError::kSignInNeedsUpdate:
       return l10n_util::GetNSString(IDS_IOS_SYNC_UPDATE_CREDENTIALS_BUTTON);
+    case syncer::SyncService::UserActionableError::kDeviceManagementError: {
+      GoogleServiceAuthError auth_error = syncService->GetAuthError();
+      return l10n_util::GetNSString(
+          auth_error.IsDeviceManagementErrorUserActionable()
+              ? IDS_IOS_IDENTITY_ERROR_INFOBAR_DEVICE_MANAGEMENT_REQUIRED_FIX_NOW_BUTTON
+              : IDS_IOS_IDENTITY_ERROR_INFOBAR_DEVICE_MANAGEMENT_REQUIRED_LEARN_MORE_BUTTON);
+    }
     case syncer::SyncService::UserActionableError::kNeedsPassphrase:
       return l10n_util::GetNSString(IDS_IOS_SYNC_ENTER_PASSPHRASE_BUTTON);
     case syncer::SyncService::UserActionableError::
@@ -346,16 +358,19 @@ bool ShouldShowSyncSettings(syncer::SyncService::UserActionableError error) {
     case syncer::SyncService::UserActionableError::
         kTrustedVaultRecoverabilityDegradedForEverything:
     case syncer::SyncService::UserActionableError::kNeedsClientUpgrade:
+    case syncer::SyncService::UserActionableError::kDeviceManagementError:
       return false;
     case syncer::SyncService::UserActionableError::kBookmarksLimitExceeded:
       return true;
   }
 }
 
-bool DisplaySyncErrors(ProfileIOS* profile,
-                       web::WebState* web_state,
-                       id<SyncPresenterCommands> sync_presenter_handler,
-                       SyncErrorInfoBarTrigger trigger) {
+bool DisplaySyncErrors(
+    ProfileIOS* profile,
+    web::WebState* web_state,
+    id<SyncPresenterCommands> sync_presenter_handler,
+    id<PrimaryAccountReauthCommands> primary_account_reauth_handler,
+    SyncErrorInfoBarTrigger trigger) {
   // Avoid displaying sync errors on incognito tabs.
   if (profile->IsOffTheRecord()) {
     return false;
@@ -397,7 +412,8 @@ bool DisplaySyncErrors(ProfileIOS* profile,
       InfoBarManagerImpl::FromWebState(web_state);
   DCHECK(infoBarManager);
   bool infobar_displayed = SyncErrorInfoBarDelegate::Create(
-      infoBarManager, profile, sync_presenter_handler, trigger);
+      infoBarManager, profile, sync_presenter_handler,
+      primary_account_reauth_handler, trigger);
   if (infobar_displayed) {
     // Logs when an infobar is shown to user. See crbug.com/265352.
     base::UmaHistogramEnumeration(kSyncErrorInfobarDisplayedHistogramName,

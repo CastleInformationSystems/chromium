@@ -14,15 +14,18 @@
 #include "base/android/scoped_java_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
+#include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "third_party/blink/public/common/page/content_to_visible_time_reporter.h"
 #include "ui/android/progress_bar_config.h"
 #include "ui/android/ui_android_export.h"
 #include "ui/android/ui_android_jni_headers/WindowAndroid_shared_jni.h"
 #include "ui/android/view_android.h"
+#include "ui/color/color_provider_source.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/vector2d_f.h"
 #include "ui/gfx/overlay_transform.h"
+#include "ui/native_theme/native_theme_observer.h"
 
 namespace display {
 class Display;
@@ -34,13 +37,28 @@ namespace ui {
 extern UI_ANDROID_EXPORT const float kDefaultMouseWheelTickMultiplier;
 
 class ModalDialogManagerBridge;
+class NativeTheme;
 class WindowAndroidCompositor;
 class WindowAndroidObserver;
 
 // Android implementation of the activity window.
 // WindowAndroid is also the root of a ViewAndroid tree.
-class UI_ANDROID_EXPORT WindowAndroid : public ViewAndroid {
+class UI_ANDROID_EXPORT WindowAndroid : public ViewAndroid,
+                                        public ColorProviderSource,
+                                        public NativeThemeObserver {
  public:
+  // ui::ColorProviderSource:
+  const ColorProvider* GetColorProvider() const override;
+  RendererColorMap GetRendererColorMap(
+      ColorProviderKey::ColorMode color_mode,
+      ColorProviderKey::ForcedColors forced_colors) const override;
+  ColorProviderKey GetColorProviderKey() const override;
+
+  // ui::NativeThemeObserver:
+  void OnNativeThemeUpdated(NativeTheme* observed_theme) override;
+
+  base::android::ScopedJavaLocalRef<jobject> GetContext() const;
+  int64_t GetContextHash() const;
   // Intended for unittests only.
   class ScopedWindowAndroidForTesting {
    public:
@@ -110,10 +128,12 @@ class UI_ANDROID_EXPORT WindowAndroid : public ViewAndroid {
   void Animate(base::TimeTicks begin_frame_time);
   void OnVisibilityChanged(JNIEnv* env,
                            bool visible);
+  void OnOcclusionChanged(JNIEnv* env, bool occluded);
   void OnActivityStopped(JNIEnv* env);
   void OnActivityStarted(JNIEnv* env);
   void OnUpdateRefreshRate(JNIEnv* env,
                            float refresh_rate);
+  void OnUpdateDisplayId(JNIEnv* env, int display_id);
   void OnSupportedRefreshRatesUpdated(
       JNIEnv* env,
       const base::android::JavaRef<jfloatArray>& supported_refresh_rates);
@@ -160,6 +180,11 @@ class UI_ANDROID_EXPORT WindowAndroid : public ViewAndroid {
   float mouse_wheel_scroll_factor() const { return mouse_wheel_scroll_factor_; }
 
   static std::unique_ptr<ScopedWindowAndroidForTesting> CreateForTesting();
+
+  // Allows unit tests to simulate whether a ColorProviderBridge exists without
+  // registering real Java bridge singletons.
+  ColorProviderKey GetColorProviderKeyForTesting(
+      bool has_color_provider_bridge) const;
 
   // This should return the same Display as Screen::GetDisplayNearestWindow
   // except the color space depends on the status of this particular window
@@ -209,11 +234,14 @@ class UI_ANDROID_EXPORT WindowAndroid : public ViewAndroid {
   // ViewAndroid overrides.
   WindowAndroid* GetWindowAndroid() const override;
 
+  ColorProviderKey GetColorProviderKeyImpl(
+      bool has_color_provider_bridge) const;
+
   // The ID of the display that this window belongs to.
   int display_id() const { return display_id_; }
 
   base::android::ScopedJavaGlobalRef<JWindowAndroid> java_window_;
-  const int display_id_;
+  int display_id_;
   const bool window_is_wide_color_gamut_;
   raw_ptr<WindowAndroidCompositor> compositor_;
 
@@ -231,8 +259,26 @@ class UI_ANDROID_EXPORT WindowAndroid : public ViewAndroid {
   raw_ptr<ViewAndroid> pointer_locking_view_ = nullptr;
 
   AdaptiveRefreshRateInfo adaptive_refresh_rate_info_;
+
+  base::ScopedObservation<NativeTheme, NativeThemeObserver>
+      native_theme_observation_{this};
 };
 
 }  // namespace ui
+
+namespace jni_zero {
+template <>
+inline ui::WindowAndroid* FromJniType<ui::WindowAndroid*>(
+    JNIEnv* env,
+    const JavaRef<jobject>& j_obj) {
+  return ui::WindowAndroid::FromJavaWindowAndroid(j_obj);
+}
+
+template <>
+inline ScopedJavaLocalRef<jobject> ToJniType(JNIEnv* env,
+                                             ui::WindowAndroid* obj) {
+  return obj ? obj->GetJavaObject() : nullptr;
+}
+}  // namespace jni_zero
 
 #endif  // UI_ANDROID_WINDOW_ANDROID_H_

@@ -28,11 +28,9 @@
 #include "chrome/browser/web_applications/preinstalled_web_apps/youtube.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_extension_constants.h"
 #include "ash/constants/web_app_id_constants.h"
-#include "base/feature_list.h"
-#include "chrome/browser/apps/user_type_filter.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/web_applications/preinstalled_web_apps/calculator.h"
 #include "chrome/browser/web_applications/preinstalled_web_apps/gemini.h"
 #include "chrome/browser/web_applications/preinstalled_web_apps/google_calendar.h"
@@ -40,9 +38,6 @@
 #include "chrome/browser/web_applications/preinstalled_web_apps/messages_dogfood.h"
 #include "chrome/browser/web_applications/preinstalled_web_apps/notebook_lm.h"
 #include "chrome/browser/web_applications/preinstalled_web_apps/vids.h"
-#include "chrome/common/extensions/extension_constants.h"
-#include "chromeos/constants/chromeos_features.h"
-#include "extensions/common/constants.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -65,16 +60,6 @@ BASE_FEATURE_PARAM(bool,
                    "only_for_new_users",
                    false);
 #endif
-
-#if BUILDFLAG(IS_CHROMEOS)
-bool IsGoogleInternalAccount() {
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  if (!profile)
-    return false;
-  return gaia::IsGoogleInternalAccountEmail(profile->GetProfileUserName());
-}
-#endif  // BUILDFLAG(IS_CHROMEOS)
-
 
 std::vector<ExternalInstallOptions> GetChromeBrandedApps(
     Profile& profile,
@@ -104,15 +89,9 @@ std::vector<ExternalInstallOptions> GetChromeBrandedApps(
       GetConfigForGoogleChat(/*is_standalone=*/true,
                              /*only_for_new_users=*/false),
       GetConfigForGoogleMeet(),
+      GetConfigForVids(is_standalone_tabbed),
 #endif  // BUILDFLAG(IS_CHROMEOS)
   };
-
-#if BUILDFLAG(IS_CHROMEOS)
-  if (base::FeatureList::IsEnabled(chromeos::features::kVidsAppPreinstall)) {
-    std::string user_type = apps::DetermineUserType(&profile);
-    apps.push_back(GetConfigForVids(is_standalone_tabbed, user_type));
-  }
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if !BUILDFLAG(IS_CHROMEOS)
   if (base::FeatureList::IsEnabled(kChatPreinstalledWebApp)) {
@@ -169,7 +148,7 @@ std::vector<ExternalInstallOptions> GetPreinstalledWebApps(
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 #if BUILDFLAG(IS_CHROMEOS)
   // TODO(crbug.com/40854011): replace with config in admin console.
-  if (IsGoogleInternalAccount()) {
+  if (gaia::IsGoogleInternalAccountEmail(profile.GetProfileUserName())) {
     std::vector<ExternalInstallOptions> apps =
         GetChromeBrandedApps(profile, device_info);
     apps.push_back(GetConfigForMessagesDogfood());
@@ -184,12 +163,14 @@ std::vector<ExternalInstallOptions> GetPreinstalledWebApps(
 }
 
 ScopedTestingPreinstalledAppData::ScopedTestingPreinstalledAppData() {
-  DCHECK_EQ(nullptr, g_preinstalled_app_data_for_testing);
+  CHECK_EQ(nullptr, g_preinstalled_app_data_for_testing,
+           base::NotFatalUntil::M162);
   g_preinstalled_app_data_for_testing = &apps;
 }
 
 ScopedTestingPreinstalledAppData::~ScopedTestingPreinstalledAppData() {
-  DCHECK_EQ(&apps, g_preinstalled_app_data_for_testing);
+  CHECK_EQ(&apps, g_preinstalled_app_data_for_testing,
+           base::NotFatalUntil::M162);
   g_preinstalled_app_data_for_testing = nullptr;
 }
 
@@ -237,7 +218,7 @@ std::vector<PreinstalledWebAppMigration> GetPreinstalledWebAppMigrations(
       keep_migration.install_url =
           GURL("https://keep.google.com/installwebapp?usp=chrome_default");
       keep_migration.expected_web_app_id = ash::kGoogleKeepAppId;
-      keep_migration.old_chrome_app_id = extension_misc::kGoogleKeepAppId;
+      keep_migration.old_chrome_app_id = extension_misc::kGoogleKeepExtensionId;
       migrations.push_back(std::move(keep_migration));
     }
 
@@ -254,7 +235,7 @@ std::vector<PreinstalledWebAppMigration> GetPreinstalledWebAppMigrations(
       maps_migration.install_url =
           GURL("https://www.google.com/maps/preview/pwa/ttinstall.html");
       maps_migration.expected_web_app_id = ash::kGoogleMapsAppId;
-      maps_migration.old_chrome_app_id = extension_misc::kGoogleMapsAppId;
+      maps_migration.old_chrome_app_id = extension_misc::kGoogleMapsExtensionId;
       migrations.push_back(std::move(maps_migration));
 
       PreinstalledWebAppMigration movies_migration;

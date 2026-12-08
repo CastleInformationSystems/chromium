@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/gpu/windows/d3d12_video_decoder_wrapper.h"
 
 #include <Windows.h>
@@ -18,23 +13,25 @@
 #include <vector>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/notreached.h"
 #include "base/trace_event/trace_event.h"
 #include "base/win/scoped_handle.h"
-#include "media/gpu/windows/d3d11_picture_buffer.h"
+#include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "media/gpu/windows/d3d12_fence.h"
 #include "media/gpu/windows/d3d12_helpers.h"
 #include "media/gpu/windows/d3d12_video_decode_task.h"
+#include "media/gpu/windows/d3d_picture_buffer.h"
 #include "media/gpu/windows/scoped_d3d_buffers.h"
 #include "media/gpu/windows/supported_profile_helpers.h"
 
-#define RETURN_IF_FAILED(message, status_code, hr)                            \
-  do {                                                                        \
-    if (FAILED(hr)) {                                                         \
-      media_log_->NotifyError<D3D11StatusTraits>({status_code, message, hr}); \
-      return false;                                                           \
-    }                                                                         \
+#define RETURN_IF_FAILED(message, status_code, hr)                          \
+  do {                                                                      \
+    if (FAILED(hr)) {                                                       \
+      media_log_->NotifyError<D3DStatusTraits>({status_code, message, hr}); \
+      return false;                                                         \
+    }                                                                       \
   } while (0)
 
 #define STATIC_RETURN_IF_FAILED(hr, message)       \
@@ -61,7 +58,8 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
                                ComD3D12VideoDecoder video_decoder,
                                ComD3D12VideoDecoderHeap video_decoder_heap,
                                scoped_refptr<D3D12Fence> fence,
-                               int max_decode_requests)
+                               int max_decode_requests,
+                               bool use_persistent_bitstream_map)
       : D3D12VideoDecoderWrapper(media_log),
         device_(std::move(device)),
         video_device_(std::move(video_device)),
@@ -70,57 +68,56 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
         video_decoder_heap_(std::move(video_decoder_heap)),
         reference_frame_list_(std::move(video_decoder_heap)),
         fence_(std::move(fence)),
-        tasks_(max_decode_requests) {
+        tasks_(max_decode_requests),
+        use_persistent_bitstream_map_(use_persistent_bitstream_map) {
     input_stream_arguments_.pHeap = video_decoder_heap_.Get();
   }
 
-  ~D3D12VideoDecoderWrapperImpl() override = default;
+  ~D3D12VideoDecoderWrapperImpl() override {
+    // |bitstream_buffer_| may point into a mapping owned by |tasks_|, which is
+    // destroyed before the base class members.
+    bitstream_buffer_.reset();
+  }
 
   std::optional<bool> UseSingleTexture() const override { return true; }
 
   void Reset() override {
     input_stream_arguments_.NumFrameArguments = 0;
+    input_stream_arguments_.CompressedBitstream = {};
     bitstream_buffer_.reset();
   }
 
-  D3D11Status SetPictureBuffers(
-      base::span<scoped_refptr<D3D11PictureBuffer>> picture_buffers) override {
+  D3DStatus SetPictureBuffers(
+      base::span<scoped_refptr<D3DPictureBuffer>> picture_buffers) override {
     reference_frame_list_.SetPictureBuffers(picture_buffers);
     for (size_t i = 0; i < picture_buffers.size(); ++i) {
-      auto result = picture_buffers[i]->ToD3D12Resource(device_.Get());
+      auto result = picture_buffers[i]->GetOrCreateD3D12Resource(device_.Get());
       if (!result.has_value()) {
         return std::move(result).error();
       }
       reference_frame_list_.emplace(i, std::move(result).value(),
                                     picture_buffers[i]->array_slice());
     }
-    return D3D11StatusCode::kOk;
+    return D3DStatusCode::kOk;
   }
 
-  bool WaitForFrameBegins(D3D11PictureBuffer* output_picture) override {
+  bool WaitForFrameBegins(D3DPictureBuffer* output_picture) override {
     TRACE_EVENT("gpu", "D3D12VideoDecoderWrapperImpl::WaitForFrameBegins");
     Reset();
 
-    auto result = output_picture->AcquireOutputView();
-    if (!result.has_value()) {
-      media_log_->NotifyError<D3D11StatusTraits>(std::move(result).error());
+    D3DStatus result = output_picture->BeginSharedImageAccess();
+    if (!result.is_ok()) {
+      media_log_->NotifyError<D3DStatusTraits>(std::move(result));
       return false;
     }
 
-    ComD3D11Texture2D d3d11_texture2d = output_picture->Texture();
-    D3D11_TEXTURE2D_DESC desc;
-    d3d11_texture2d->GetDesc(&desc);
-    CHECK(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE)
-        << "Cannot create shared handle for d3d11 texture2d without "
-           "D3D11_RESOURCE_MISC_SHARED_NTHANDLE flag.";
-
-    auto d3d12_resource_or_error =
-        output_picture->ToD3D12Resource(device_.Get());
-    if (!d3d12_resource_or_error.has_value()) {
+    auto d3d12_resource =
+        output_picture->GetOrCreateD3D12Resource(device_.Get());
+    if (!d3d12_resource.has_value()) {
       return false;
     }
     output_stream_arguments_ = {
-        .pOutputTexture2D = std::move(d3d12_resource_or_error).value(),
+        .pOutputTexture2D = std::move(d3d12_resource).value(),
         .OutputSubresource = output_picture->array_slice(),
     };
 
@@ -131,8 +128,8 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
     // can reuse the buffers. In this way we have at most |max_decode_requests|
     // ongoing decoding tasks.
     if (bool ok = task->WaitForCompletion(); !ok) {
-      media_log_->NotifyError<D3D11StatusTraits>(
-          {D3D11StatusCode::kDecoderBeginFrameFailed,
+      media_log_->NotifyError<D3DStatusTraits>(
+          {D3DStatusCode::kDecoderBeginFrameFailed,
            "WaitForCompletion failed"});
       return false;
     }
@@ -171,8 +168,9 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
       slice_info_bytes_.clear();
       CHECK_LT(input_stream_arguments_.NumFrameArguments,
                std::size(input_stream_arguments_.FrameArguments));
-      input_stream_arguments_
-          .FrameArguments[input_stream_arguments_.NumFrameArguments++] = {
+      UNSAFE_TODO(
+          input_stream_arguments_
+              .FrameArguments[input_stream_arguments_.NumFrameArguments++]) = {
           .Type = D3D12_VIDEO_DECODE_ARGUMENT_TYPE_SLICE_CONTROL,
           .Size = static_cast<UINT>(task.GetSliceControlBuffer().size()),
           .pData = task.GetSliceControlBuffer().data(),
@@ -180,6 +178,8 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
     }
     reference_frame_list_.WriteTo(&input_stream_arguments_.ReferenceFrames);
     CHECK(bitstream_buffer_);
+    input_stream_arguments_.CompressedBitstream.Size =
+        bitstream_buffer_->BytesWritten();
     bitstream_buffer_.reset();
     CHECK_LE(input_stream_arguments_.NumFrameArguments, 4u);
     return true;
@@ -190,8 +190,8 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator =
         tasks_[current_task_index_].ResetAndGetCommandAllocator(device_.Get());
     if (!command_allocator) {
-      media_log_->NotifyError<D3D11StatusTraits>(
-          {D3D11StatusCode::kDecoderBeginFrameFailed,
+      media_log_->NotifyError<D3DStatusTraits>(
+          {D3DStatusCode::kDecoderBeginFrameFailed,
            "ResetAndGetCommandAllocator failed"});
       return false;
     }
@@ -202,13 +202,13 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
                                       command_allocator.Get(), nullptr,
                                       IID_PPV_ARGS(&command_list_));
       RETURN_IF_FAILED("Failed to create command list",
-                       D3D11StatusCode::kDecoderBeginFrameFailed, hr);
+                       D3DStatusCode::kDecoderBeginFrameFailed, hr);
     } else {
       TRACE_EVENT("gpu", "ResetCommandList");
       hr = command_list_->Reset(command_allocator.Get());
     }
     RETURN_IF_FAILED("Failed to reset command list",
-                     D3D11StatusCode::kDecoderBeginFrameFailed, hr);
+                     D3DStatusCode::kDecoderBeginFrameFailed, hr);
 
     auto barriers = reference_frame_list_.GetTransitionsToDecodeState(
         output_stream_arguments_.pOutputTexture2D,
@@ -225,7 +225,7 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
 
     hr = command_list_->Close();
     RETURN_IF_FAILED("Failed to close command list",
-                     D3D11Status::Codes::kSubmitDecoderBuffersFailed, hr);
+                     D3DStatus::Codes::kSubmitDecoderBuffersFailed, hr);
 
     ID3D12CommandList* command_lists[] = {command_list_.Get()};
     command_queue_->ExecuteCommandLists(std::size(command_lists),
@@ -233,7 +233,7 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
 
     auto fence_value_or_error = fence_->Signal(*command_queue_.Get());
     if (!fence_value_or_error.has_value()) {
-      media_log_->NotifyError<D3D11StatusTraits>(
+      media_log_->NotifyError<D3DStatusTraits>(
           std::move(fence_value_or_error).error());
       return false;
     }
@@ -265,6 +265,10 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
   // The task pool for multiple ongoing decode requests.
   std::vector<D3D12VideoDecoderTask> tasks_;
   uint32_t current_task_index_ = 0;
+
+  // Whether each task keeps its bitstream buffer mapped instead of mapping it
+  // per submission.
+  const bool use_persistent_bitstream_map_;
 };
 
 class ScopedD3D12MemoryBuffer : public ScopedD3DBuffer {
@@ -287,13 +291,12 @@ class ScopedD3D12MemoryBuffer : public ScopedD3DBuffer {
     CHECK_LE(written_size, data_.size());
     CHECK_LT(decoder_->input_stream_arguments_.NumFrameArguments,
              std::size(decoder_->input_stream_arguments_.FrameArguments));
-    decoder_->input_stream_arguments_
-        .FrameArguments[decoder_->input_stream_arguments_.NumFrameArguments++] =
-        {
-            .Type = type_,
-            .Size = written_size,
-            .pData = data_.data(),
-        };
+    UNSAFE_TODO(decoder_->input_stream_arguments_.FrameArguments
+                    [decoder_->input_stream_arguments_.NumFrameArguments++]) = {
+        .Type = type_,
+        .Size = written_size,
+        .pData = data_.data(),
+    };
     data_ = base::span<uint8_t>();
     return true;
   }
@@ -305,6 +308,8 @@ class ScopedD3D12MemoryBuffer : public ScopedD3DBuffer {
 
 class ScopedD3D12ResourceBuffer : public ScopedD3DBuffer {
  public:
+  // Maps the resource for the lifetime of this buffer and unmaps it in
+  // Commit().
   ScopedD3D12ResourceBuffer(D3D12VideoDecoderWrapperImpl* decoder,
                             ComD3D12Resource resource,
                             MediaLog* media_log)
@@ -316,23 +321,30 @@ class ScopedD3D12ResourceBuffer : public ScopedD3DBuffer {
           << "Failed to map data of ID3D12Resource";
       return;
     }
-    data_ = base::span(reinterpret_cast<uint8_t*>(mapped_data),
-                       static_cast<size_t>(resource_->GetDesc().Width));
+    data_ = UNSAFE_TODO(
+        base::span(reinterpret_cast<uint8_t*>(mapped_data),
+                   static_cast<size_t>(resource_->GetDesc().Width)));
   }
+  // Wraps an already-mapped span whose mapping is owned elsewhere. |resource_|
+  // stays empty and Commit() does not unmap.
+  explicit ScopedD3D12ResourceBuffer(base::span<uint8_t> mapped_data)
+      : ScopedD3DBuffer(mapped_data) {}
   ~ScopedD3D12ResourceBuffer() override { ScopedD3D12ResourceBuffer::Commit(); }
 
   ScopedD3D12ResourceBuffer(ScopedD3D12ResourceBuffer&) = delete;
   ScopedD3D12ResourceBuffer& operator=(ScopedD3D12ResourceBuffer&) = delete;
 
-  bool Commit() override { return Commit(resource_->GetDesc().Width); }
+  bool Commit() override { return Commit(data_.size()); }
 
   bool Commit(uint32_t written_size) override {
     if (data_.empty()) {
       return false;
     }
     CHECK_LE(written_size, data_.size());
-    D3D12_RANGE range{0, written_size};
-    resource_->Unmap(0, &range);
+    if (resource_) {
+      D3D12_RANGE range{0, written_size};
+      resource_->Unmap(0, &range);
+    }
     data_ = base::span<uint8_t>();
     return true;
   }
@@ -378,11 +390,21 @@ std::unique_ptr<ScopedD3DBuffer> D3D12VideoDecoderWrapperImpl::GetBuffer(
       }
       input_stream_arguments_.CompressedBitstream = {
           .pBuffer = bitstream_buffer.Get(),
-          // The size of a buffer resource is its width.
-          .Size = bitstream_buffer->GetDesc().Width,
+          .Offset = 0,
+          .Size = 0,  // Will be correctly populated in SubmitSlice().
       };
+      if (use_persistent_bitstream_map_) {
+        base::span<uint8_t> mapped_data = task.GetBitstreamBufferMappedData();
+        if (mapped_data.empty()) {
+          MEDIA_LOG(ERROR, media_log_)
+              << "Failed to map the compressed bitstream buffer";
+          return std::make_unique<ScopedD3D12MemoryBuffer>(
+              this, D3D12_VIDEO_DECODE_ARGUMENT_TYPE{}, base::span<uint8_t>{});
+        }
+        return std::make_unique<ScopedD3D12ResourceBuffer>(mapped_data);
+      }
       return std::make_unique<ScopedD3D12ResourceBuffer>(this, bitstream_buffer,
-                                                         media_log_);
+                                                         media_log_.get());
   }
   NOTREACHED();
 }
@@ -396,7 +418,8 @@ std::unique_ptr<D3D12VideoDecoderWrapper> D3D12VideoDecoderWrapper::Create(
     VideoDecoderConfig config,
     uint8_t bit_depth,
     VideoChromaSampling chroma_sampling,
-    int max_decode_requests) {
+    int max_decode_requests,
+    const gpu::GpuDriverBugWorkarounds& gpu_workarounds) {
   GUID guid =
       GetD3D12VideoDecodeGUID(config.profile(), bit_depth, chroma_sampling);
   DXGI_FORMAT decode_format = GetOutputDXGIFormat(bit_depth, chroma_sampling);
@@ -479,7 +502,8 @@ std::unique_ptr<D3D12VideoDecoderWrapper> D3D12VideoDecoderWrapper::Create(
   return std::make_unique<D3D12VideoDecoderWrapperImpl>(
       media_log, std::move(device), std::move(command_queue),
       std::move(video_device), std::move(video_decoder),
-      std::move(video_decoder_heap), std::move(fence), max_decode_requests);
+      std::move(video_decoder_heap), std::move(fence), max_decode_requests,
+      gpu_workarounds.d3d12_persistent_upload_buffer_map);
 }
 
 D3D12VideoDecoderWrapper::D3D12VideoDecoderWrapper(MediaLog* media_log)

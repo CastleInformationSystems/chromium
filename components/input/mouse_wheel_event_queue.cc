@@ -5,7 +5,6 @@
 #include "components/input/mouse_wheel_event_queue.h"
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
@@ -27,8 +26,9 @@ class QueuedWebMouseWheelEvent : public MouseWheelEventWithLatencyInfo {
                            DispatchToRendererCallback callback)
       : MouseWheelEventWithLatencyInfo(original_event),
         dispatch_callback(std::move(callback)) {
-    TRACE_EVENT_BEGIN("input", "MouseWheelEventQueue::QueueEvent",
-                      perfetto::Track::FromPointer(this));
+    TRACE_EVENT_BEGIN(
+        "input", "MouseWheelEventQueue::QueueEvent",
+        perfetto::NamedTrack::FromPointer("MouseWheelEventQueue", this));
   }
 
   QueuedWebMouseWheelEvent(const QueuedWebMouseWheelEvent&) = delete;
@@ -36,9 +36,8 @@ class QueuedWebMouseWheelEvent : public MouseWheelEventWithLatencyInfo {
 
   ~QueuedWebMouseWheelEvent() {
     TRACE_EVENT_END(
-        "input",
-        /* MouseWheelEventQueue::QueueEvent */ perfetto::Track::FromPointer(
-            this));
+        "input", /* MouseWheelEventQueue::QueueEvent */
+        perfetto::NamedTrack::FromPointer("MouseWheelEventQueue", this));
   }
 
   DispatchToRendererCallback dispatch_callback;
@@ -65,18 +64,17 @@ void MouseWheelEventQueue::QueueEvent(
       // Terminate the LatencyInfo of the event before it gets coalesced away.
       event.latency.Terminate();
 
-      std::move(dispatch_callback)
-          .Run(event.event, DispatchToRendererResult::kNotDispatched);
       last_event->CoalesceWith(event);
       // The deltas for the coalesced event change; the corresponding action
       // might be different now.
       last_event->event.event_action =
           WebMouseWheelEvent::GetPlatformSpecificDefaultEventAction(
               last_event->event);
-      TRACE_EVENT_INSTANT2("input", "MouseWheelEventQueue::CoalescedWheelEvent",
-                           TRACE_EVENT_SCOPE_THREAD, "total_dx",
-                           last_event->event.delta_x, "total_dy",
-                           last_event->event.delta_y);
+      TRACE_EVENT_INSTANT("input", "MouseWheelEventQueue::CoalescedWheelEvent",
+                          "total_dx", last_event->event.delta_x, "total_dy",
+                          last_event->event.delta_y);
+      std::move(dispatch_callback)
+          .Run(event.event, DispatchToRendererResult::kNotDispatched);
       return;
     }
   }
@@ -90,29 +88,25 @@ void MouseWheelEventQueue::QueueEvent(
   wheel_queue_.push_back(std::make_unique<QueuedWebMouseWheelEvent>(
       event_with_action, std::move(dispatch_callback)));
   TryForwardNextEventToRenderer();
-  LOCAL_HISTOGRAM_COUNTS_100("Renderer.WheelQueueSize", wheel_queue_.size());
 }
 
 bool MouseWheelEventQueue::CanGenerateGestureScroll(
     blink::mojom::InputEventResultState ack_result) const {
   if (ack_result == blink::mojom::InputEventResultState::kConsumed) {
-    TRACE_EVENT_INSTANT0("input", "Wheel Event Consumed",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("input", "Wheel Event Consumed");
     return false;
   }
 
   if (event_sent_for_gesture_ack_->event.event_action ==
       blink::WebMouseWheelEvent::EventAction::kPageZoom) {
-    TRACE_EVENT_INSTANT0("input", "Wheel Event Cannot Cause Scroll",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("input", "Wheel Event Cannot Cause Scroll");
     return false;
   }
 
   if (scrolling_device_ != blink::WebGestureDevice::kUninitialized &&
       scrolling_device_ != blink::WebGestureDevice::kTouchpad) {
-    TRACE_EVENT_INSTANT0("input",
-                         "Autoscroll or Touchscreen Scroll In Progress",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("input",
+                        "Autoscroll or Touchscreen Scroll In Progress");
     return false;
   }
 
@@ -120,8 +114,7 @@ bool MouseWheelEventQueue::CanGenerateGestureScroll(
   // arrived yet, We should still ignore wheel scrolling even though no GSB with
   // autoscroll source has been sent yet.
   if (client_->IsAutoscrollInProgress()) {
-    TRACE_EVENT_INSTANT0("input", "In Autoscrolling mode",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("input", "In Autoscrolling mode");
     return false;
   }
 
@@ -137,8 +130,12 @@ void MouseWheelEventQueue::ProcessMouseWheelAck(
     return;
 
   event_sent_for_gesture_ack_->latency.AddNewLatencyFrom(ack_event.latency);
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   client_->OnMouseWheelEventAck(*event_sent_for_gesture_ack_, ack_source,
                                 ack_result);
+  if (!weak_this) {
+    return;
+  }
 
   // If event wasn't consumed then generate a gesture scroll for it.
   if (CanGenerateGestureScroll(ack_result)) {
@@ -200,7 +197,16 @@ void MouseWheelEventQueue::ProcessMouseWheelAck(
       if (scroll_update.data.scroll_update.delta_y)
         scroll_update.data.scroll_update.delta_y =
             scroll_update.data.scroll_update.delta_y > 0 ? 1 : -1;
-    } else {
+    }
+
+    scroll_update.data.scroll_update.delta_x_unconstrained =
+        scroll_update.data.scroll_update.delta_x;
+    scroll_update.data.scroll_update.delta_y_unconstrained =
+        scroll_update.data.scroll_update.delta_y;
+
+    // Apply railing (axis locking) only for non-page scrolls.
+    if (event_sent_for_gesture_ack_->event.delta_units !=
+        ui::ScrollGranularity::kScrollByPage) {
       if (event_sent_for_gesture_ack_->event.rails_mode ==
           WebInputEvent::RailsMode::kRailsModeVertical)
         scroll_update.data.scroll_update.delta_x = 0;
@@ -229,8 +235,9 @@ void MouseWheelEventQueue::ProcessMouseWheelAck(
       current_phase_ended = scroll_phase_ended || momentum_phase_ended;
     }
 
-    bool needs_update = scroll_update.data.scroll_update.delta_x != 0 ||
-                        scroll_update.data.scroll_update.delta_y != 0;
+    bool needs_update =
+        scroll_update.data.scroll_update.delta_x_unconstrained != 0 ||
+        scroll_update.data.scroll_update.delta_y_unconstrained != 0;
 
     bool synthetic = event_sent_for_gesture_ack_->event.has_synthetic_phase;
 
@@ -243,22 +250,36 @@ void MouseWheelEventQueue::ProcessMouseWheelAck(
                             blink::WebMouseWheelEvent::kPhaseBegan) {
       send_wheel_events_async_ = true;
 
-      if (!client_->IsWheelScrollInProgress())
+      if (!client_->IsWheelScrollInProgress()) {
         SendScrollBegin(scroll_update, synthetic);
+        if (!weak_this) {
+          return;
+        }
+      }
     }
 
     if (needs_update) {
       // It is possible that the wheel event with phaseBegan is consumed and
       // no GSB is sent.
-      if (!client_->IsWheelScrollInProgress())
+      if (!client_->IsWheelScrollInProgress()) {
         SendScrollBegin(scroll_update, synthetic);
+        if (!weak_this) {
+          return;
+        }
+      }
       client_->ForwardGestureEventWithLatencyInfo(scroll_update,
                                                   ui::LatencyInfo());
+      if (!weak_this) {
+        return;
+      }
     }
 
     if (current_phase_ended && client_->IsWheelScrollInProgress()) {
       // Send GSE when GSB is sent and no fling is going to happen next.
       SendScrollEnd(scroll_update, synthetic);
+      if (!weak_this) {
+        return;
+      }
     }
   }
 
@@ -303,11 +324,16 @@ void MouseWheelEventQueue::TryForwardNextEventToRenderer() {
         WebInputEvent::DispatchType::kEventNonBlocking;
   }
 
+  // Keep stack-local copies of `event` and `dispatch_callback` so they stay
+  // valid if `SendMouseWheelEventImmediately` synchronously destroys `this`.
+  const MouseWheelEventWithLatencyInfo event = *event_sent_for_gesture_ack_;
+  DispatchToRendererCallback dispatch_callback =
+      std::move(event_sent_for_gesture_ack_->dispatch_callback);
   client_->SendMouseWheelEventImmediately(
-      *event_sent_for_gesture_ack_,
+      event,
       base::BindOnce(&MouseWheelEventQueue::ProcessMouseWheelAck,
-                     base::Unretained(this)),
-      event_sent_for_gesture_ack_->dispatch_callback);
+                     weak_ptr_factory_.GetWeakPtr()),
+      dispatch_callback);
 }
 
 void MouseWheelEventQueue::SendScrollEnd(WebGestureEvent update_event,

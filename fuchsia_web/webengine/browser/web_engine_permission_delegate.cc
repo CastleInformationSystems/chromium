@@ -20,19 +20,6 @@
 WebEnginePermissionDelegate::WebEnginePermissionDelegate() = default;
 WebEnginePermissionDelegate::~WebEnginePermissionDelegate() = default;
 
-void WebEnginePermissionDelegate::RequestPermissions(
-    content::RenderFrameHost* render_frame_host,
-    const content::PermissionRequestDescription& request_description,
-    base::OnceCallback<void(const std::vector<content::PermissionResult>&)>
-        callback) {
-  FrameImpl* frame = FrameImpl::FromRenderFrameHost(render_frame_host);
-  DCHECK(frame);
-  frame->permission_controller()->RequestPermissions(
-      blink::PermissionDescriptorToPermissionTypes(
-          request_description.permissions),
-      url::Origin::Create(request_description.requesting_origin),
-      std::move(callback));
-}
 
 void WebEnginePermissionDelegate::ResetPermission(
     blink::PermissionType permission,
@@ -121,31 +108,4 @@ WebEnginePermissionDelegate::GetPermissionResultForWorker(
   // workers don't have embedders.
   return content::PermissionResult(
       GetPermissionStatus(permission_descriptor, worker_origin, worker_origin));
-}
-
-content::PermissionResult
-WebEnginePermissionDelegate::GetPermissionResultForEmbeddedRequester(
-    const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
-    content::RenderFrameHost* render_frame_host,
-    const url::Origin& overridden_origin) {
-  FrameImpl* frame = FrameImpl::FromRenderFrameHost(render_frame_host);
-  DCHECK(frame);
-  return content::PermissionResult(
-      frame->permission_controller()->GetPermissionState(
-          blink::PermissionDescriptorToPermissionType(permission_descriptor),
-          overridden_origin));
-}
-
-void WebEnginePermissionDelegate::OnPermissionStatusChangeSubscriptionAdded(
-    content::PermissionController::SubscriptionId subscription_id) {
-  // TODO(crbug.com/40680523): Implement permission status subscription. It's
-  // used in blink to emit PermissionStatus.onchange notifications.
-  NOTIMPLEMENTED_LOG_ONCE();
-}
-
-void WebEnginePermissionDelegate::UnsubscribeFromPermissionResultChange(
-    content::PermissionController::SubscriptionId subscription_id) {
-  // TODO(crbug.com/40680523): Implement permission status subscription. It's
-  // used in blink to emit PermissionStatus.onchange notifications.
-  NOTIMPLEMENTED_LOG_ONCE();
 }

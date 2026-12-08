@@ -16,22 +16,22 @@
 #include "extensions/buildflags/buildflags.h"
 #include "url/gurl.h"
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
-#include "components/webapps/isolated_web_apps/scheme.h"
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+// Android does not support //chrome/browser/web_applications, see
+// chrome/browser/web_applications/BUILD.gn.
+#if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "components/webapps/common/web_app_id.h"
+#include "components/webapps/isolated_web_apps/scheme.h"
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "extensions/browser/extension_registry.h"  // nogncheck
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 using Type = UrlIdentity::Type;
 using DefaultFormatOptions = UrlIdentity::DefaultFormatOptions;
@@ -53,7 +53,7 @@ UrlIdentity CreateDefaultUrlIdentityFromUrl(const GURL& url,
     name = url_formatter::FormatUrlForSecurityDisplay(
         url, url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC);
   } else if (options.default_options.Has(DefaultFormatOptions::kHostname)) {
-    name = url_formatter::IDNToUnicode(url.GetHost());
+    name = url_formatter::IDNToUnicode(url.host());
   } else if (options.default_options.Has(
                  DefaultFormatOptions::kOmitSchemePathAndTrivialSubdomains)) {
     name = url_formatter::FormatUrlForDisplayOmitSchemePathAndTrivialSubdomains(
@@ -65,17 +65,17 @@ UrlIdentity CreateDefaultUrlIdentityFromUrl(const GURL& url,
   return UrlIdentity{.type = Type::kDefault, .name = name};
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 UrlIdentity CreateChromeExtensionIdentityFromUrl(Profile* profile,
                                                  const GURL& url,
                                                  const FormatOptions& options) {
-  DCHECK(url.SchemeIs(extensions::kExtensionScheme));
+  CHECK(url.SchemeIs(extensions::kExtensionScheme), base::NotFatalUntil::M162);
 
   DCHECK(profile) << "Profile cannot be null when type is Chrome Extensions.";
 
   extensions::ExtensionRegistry* extension_registry =
       extensions::ExtensionRegistry::Get(profile);
-  DCHECK(extension_registry);
+  CHECK(extension_registry, base::NotFatalUntil::M162);
 
   const extensions::Extension* extension = nullptr;
   extension = extension_registry->enabled_extensions().GetByID(url.GetHost());
@@ -88,19 +88,19 @@ UrlIdentity CreateChromeExtensionIdentityFromUrl(Profile* profile,
                      .name = base::CollapseWhitespace(
                          base::UTF8ToUTF16(extension->name()), false)};
 }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+#if !BUILDFLAG(IS_ANDROID)
 UrlIdentity CreateIsolatedWebAppIdentityFromUrl(Profile* profile,
                                                 const GURL& url,
                                                 const FormatOptions& options) {
-  DCHECK(url.SchemeIs(webapps::kIsolatedAppScheme));
+  CHECK(url.SchemeIs(webapps::kIsolatedAppScheme), base::NotFatalUntil::M162);
 
   DCHECK(profile) << "Profile cannot be null when type is Isolated Web App.";
 
   web_app::WebAppProvider* provider =
       web_app::WebAppProvider::GetForWebApps(profile);
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M162);
 
   std::optional<webapps::AppId> app_id =
       provider->registrar_unsafe().FindBestAppWithUrlInScope(
@@ -124,14 +124,12 @@ UrlIdentity CreateIsolatedWebAppIdentityFromUrl(Profile* profile,
               provider->registrar_unsafe().GetAppShortName(app_id.value())),
           false)};
 }
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 UrlIdentity CreateFileIdentityFromUrl(Profile* profile,
                                       const GURL& url,
                                       const FormatOptions& options) {
-  DCHECK(url.SchemeIsFile());
+  CHECK(url.SchemeIsFile(), base::NotFatalUntil::M162);
 
   return UrlIdentity{
       .type = Type::kFile,
@@ -144,27 +142,27 @@ UrlIdentity UrlIdentity::CreateFromUrl(Profile* profile,
                                        const GURL& url,
                                        const TypeSet& allowed_types,
                                        const FormatOptions& options) {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   if (url.SchemeIs(extensions::kExtensionScheme)) {
+    // TODO(crbug.com/577619404): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK(allowed_types.Has(Type::kChromeExtension));
     return CreateChromeExtensionIdentityFromUrl(profile, url, options);
   }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+#if !BUILDFLAG(IS_ANDROID)
   if (url.SchemeIs(webapps::kIsolatedAppScheme)) {
-    DCHECK(allowed_types.Has(Type::kIsolatedWebApp));
+    CHECK(allowed_types.Has(Type::kIsolatedWebApp), base::NotFatalUntil::M162);
     return CreateIsolatedWebAppIdentityFromUrl(profile, url, options);
   }
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   if (url.SchemeIsFile()) {
-    DCHECK(allowed_types.Has(Type::kFile));
+    CHECK(allowed_types.Has(Type::kFile), base::NotFatalUntil::M162);
     return CreateFileIdentityFromUrl(profile, url, options);
   }
 
-  DCHECK(allowed_types.Has(Type::kDefault));
+  CHECK(allowed_types.Has(Type::kDefault), base::NotFatalUntil::M162);
   return CreateDefaultUrlIdentityFromUrl(url, options);
 }

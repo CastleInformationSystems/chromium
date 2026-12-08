@@ -92,6 +92,9 @@ class COMPONENT_EXPORT(UI_BASE_IME) InputMethodBase : public InputMethod {
   // |client| which is the text input client with focus.
   void NotifyTextInputCaretBoundsChanged(const TextInputClient* client);
 
+  // Convenience method to notify all observers of input locale changes.
+  void NotifyInputLocaleChanged();
+
   ImeKeyEventDispatcher* ime_key_event_dispatcher() {
     return ime_key_event_dispatcher_;
   }
@@ -103,12 +106,11 @@ class COMPONENT_EXPORT(UI_BASE_IME) InputMethodBase : public InputMethod {
 
   raw_ptr<TextInputClient, DanglingUntriaged> text_input_client_ = nullptr;
 
-  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
   base::ObserverList<
       InputMethodObserver,
       /*check_empty=*/false,
       /*reentrancy=*/
-      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>::Unchecked
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
       observer_list_;
 
   // Screen bounds of a on-screen keyboard.

@@ -37,7 +37,6 @@
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/scriptable_document_parser.h"
 #include "third_party/blink/renderer/core/dom/text.h"
-#include "third_party/blink/renderer/core/frame/attribution_src_loader.h"
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -50,10 +49,9 @@
 #include "third_party/blink/renderer/core/loader/modulescript/module_script_creation_params.h"
 #include "third_party/blink/renderer/core/loader/modulescript/module_script_fetch_request.h"
 #include "third_party/blink/renderer/core/loader/render_blocking_resource_manager.h"
-#include "third_party/blink/renderer/core/loader/url_matcher.h"
 #include "third_party/blink/renderer/core/loader/web_bundle/script_web_bundle.h"
-#include "third_party/blink/renderer/core/route_matching/route_map.h"
 #include "third_party/blink/renderer/core/scheduler/task_attribution_util.h"
+#include "third_party/blink/renderer/core/script/cache_hint_attribute_value.h"
 #include "third_party/blink/renderer/core/script/classic_pending_script.h"
 #include "third_party/blink/renderer/core/script/classic_script.h"
 #include "third_party/blink/renderer/core/script/import_map.h"
@@ -235,6 +233,17 @@ void ScriptLoader::DocumentBaseURLChanged() {
   if (GetScriptType() != ScriptTypeAtPrepare::kSpeculationRules) {
     return;
   }
+  // If the entire rule set failed to parse (which ShouldReportUMAForError()
+  // checks: kSourceIsNotJsonObject or kInvalidRulesetLevelTag), do not reparse
+  // it. Top-level parse errors only depend on the original source text and not
+  // the base URL, so reparsing would always fail with the same error and
+  // synchronously re-dispatch error events in AddSpeculationRuleSet() while
+  // EventDispatchForbiddenScope may be active (e.g. during <base> insertion or
+  // removal).
+  if (!speculation_rule_set_ ||
+      speculation_rule_set_->ShouldReportUMAForError()) {
+    return;
+  }
   // We reparse the original source text and generate a new SpeculationRuleSet
   // with the new base URL. Note that any text changes since the first parse
   // will be ignored.
@@ -244,6 +253,9 @@ void ScriptLoader::DocumentBaseURLChanged() {
 }
 
 namespace {
+
+BASE_FEATURE(kPreserveParserInsertedForCSPOnDisconnectedScript,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // <specdef href="https://html.spec.whatwg.org/C/#prepare-the-script-element">
 bool IsValidClassicScriptTypeAndLanguage(const String& type,
@@ -471,10 +483,6 @@ ScriptLoader::ScriptTypeAtPrepare ScriptLoader::GetScriptTypeAtPrepare(
     return ScriptTypeAtPrepare::kImportMap;
   }
 
-  if (EqualIgnoringAsciiCase(type, script_type_names::kRoutemap) &&
-      RuntimeEnabledFeatures::RouteMatchingEnabled()) {
-    return ScriptTypeAtPrepare::kRouteMap;
-  }
 
   if (EqualIgnoringAsciiCase(type, script_type_names::kSpeculationrules)) {
     return ScriptTypeAtPrepare::kSpeculationRules;
@@ -556,6 +564,15 @@ PendingScript* ScriptLoader::PrepareScript(
 
   // <spec step="7">If el is not connected, then return.</spec>
   if (!element_->IsConnected()) {
+    // Keep `parser_inserted_` false so `ScriptRunner` handles scheduling if the
+    // element is later connected, while preserving parser-inserted provenance
+    // for CSP checks when the script was parsed in its current document (as
+    // opposed to an inert `<template>` contents document).
+    if (was_parser_inserted && parser_document_ == &element_->GetDocument() &&
+        base::FeatureList::IsEnabled(
+            kPreserveParserInsertedForCSPOnDisconnectedScript)) {
+      was_parser_inserted_for_csp_ = true;
+    }
     return nullptr;
   }
 
@@ -575,7 +592,6 @@ PendingScript* ScriptLoader::PrepareScript(
     case ScriptTypeAtPrepare::kClassic:
     case ScriptTypeAtPrepare::kModule:
     case ScriptTypeAtPrepare::kImportMap:
-    case ScriptTypeAtPrepare::kRouteMap:
       break;
   }
 
@@ -636,7 +652,7 @@ PendingScript* ScriptLoader::PrepareScript(
       !element_->IntegrityAttributeValue().empty()) {
     IntegrityMetadataSet metadata;
     SubresourceIntegrity::ParseIntegrityAttribute(
-        element_->IntegrityAttributeValue(), metadata, context_window);
+        element_->IntegrityAttributeValue(), metadata);
     if (!metadata.empty()) {
       UseCounter::Count(*context_window,
                         WebFeature::kSRIIntegrityAttributeOnInlineScript);
@@ -649,11 +665,10 @@ PendingScript* ScriptLoader::PrepareScript(
   // [CSP]</spec>
   if (!element_->HasSourceAttribute() &&
       (!element_->AllowInlineScriptForCSP(element_->GetNonceForElement(),
-                                          position.line_, source_text) ||
+                                          position, source_text) ||
        !SubresourceIntegrity::VerifyInlineIntegrity(
            element_->IntegrityAttributeValue(),
-           element_->SignatureAttributeValue(), source_text,
-           element_->GetExecutionContext()))) {
+           element_->SignatureAttributeValue(), source_text))) {
     return nullptr;
   }
 
@@ -686,8 +701,7 @@ PendingScript* ScriptLoader::PrepareScript(
   if (!integrity_attr.empty()) {
     IntegrityReport integrity_report;
     SubresourceIntegrity::ParseIntegrityAttribute(
-        integrity_attr, integrity_metadata, element_->GetExecutionContext(),
-        &integrity_report);
+        integrity_attr, integrity_metadata, &integrity_report);
     integrity_report.SendReports(element_->GetExecutionContext());
   }
 
@@ -712,7 +726,7 @@ PendingScript* ScriptLoader::PrepareScript(
   // <spec step="28">Let parser metadata be "parser-inserted" if el is
   // ...</spec>
   ParserDisposition parser_state =
-      IsParserInserted() ? kParserInserted : kNotParserInserted;
+      IsParserInsertedForCSP() ? kParserInserted : kNotParserInserted;
 
   if (GetScriptType() == ScriptLoader::ScriptTypeAtPrepare::kModule) {
     UseCounter::Count(*context_window, WebFeature::kPrepareModuleScript);
@@ -761,15 +775,6 @@ PendingScript* ScriptLoader::PrepareScript(
       return nullptr;
     }
 
-    // TODO(crbug.com/436805487): Should the `src` attribute be supported for
-    // routemap?
-    if (GetScriptType() == ScriptTypeAtPrepare::kRouteMap) {
-      element_document.GetTaskRunner(TaskType::kDOMManipulation)
-          ->PostTask(FROM_HERE,
-                     blink::BindOnce(&ScriptElementBase::DispatchErrorEvent,
-                                     WrapPersistent(element_.Get())));
-      return nullptr;
-    }
 
     // <spec step="31.2">Let src be the value of el's src attribute.</spec>
     StringView src =
@@ -803,14 +808,6 @@ PendingScript* ScriptLoader::PrepareScript(
       return nullptr;
     }
 
-    // TODO(apaseltiner): Propagate the element instead of passing nullptr.
-    if (element_->HasAttributionsrcAttribute() &&
-        context_window->GetFrame()->GetAttributionSrcLoader()->CanRegister(
-            url, /*element=*/nullptr)) {
-      options.SetAttributionReportingEligibility(
-          ScriptFetchOptions::AttributionReportingEligibility::kEligible);
-    }
-
     // <spec step="31.7">If el is potentially render-blocking, then block
     // rendering on el.</spec>
     if (potentially_render_blocking &&
@@ -833,7 +830,6 @@ PendingScript* ScriptLoader::PrepareScript(
     switch (GetScriptType()) {
       case ScriptTypeAtPrepare::kInvalid:
       case ScriptTypeAtPrepare::kImportMap:
-      case ScriptTypeAtPrepare::kRouteMap:
         NOTREACHED();
 
       case ScriptTypeAtPrepare::kSpeculationRules:
@@ -887,7 +883,7 @@ PendingScript* ScriptLoader::PrepareScript(
         }
         ClassicPendingScript* pending_script = ClassicPendingScript::Fetch(
             url, element_document, options, cross_origin, encoding, element_,
-            defer, CaptureCurrentTaskStateIfMainWorld(script_state));
+            defer, CaptureCurrentTaskState(context_window));
         prepared_pending_script_ = pending_script;
         Resource* resource = pending_script->GetResource();
         resource_keep_alive_ = resource;
@@ -962,29 +958,6 @@ PendingScript* ScriptLoader::PrepareScript(
 
         return nullptr;
       }
-      case ScriptTypeAtPrepare::kRouteMap: {
-        RouteMap::ParseResult result =
-            RouteMap::Ensure(element_document).ParseAndApplyRoutes(source_text);
-        if (script_state->ContextIsValid()) {
-          ScriptState::Scope scope(script_state);
-          v8::Isolate* isolate = script_state->GetIsolate();
-          switch (result.status) {
-            case RouteMap::ParseResult::kSuccess:
-              break;
-            case RouteMap::ParseResult::kSyntaxError:
-              V8ScriptRunner::ReportException(
-                  isolate,
-                  V8ThrowException::CreateSyntaxError(isolate, result.message));
-              break;
-            case RouteMap::ParseResult::kTypeError:
-              V8ScriptRunner::ReportException(
-                  isolate,
-                  V8ThrowException::CreateTypeError(isolate, result.message));
-              break;
-          }
-        }
-        return nullptr;
-      }
       case ScriptTypeAtPrepare::kWebBundle: {
         DCHECK(!script_web_bundle_);
 
@@ -1040,10 +1013,13 @@ PendingScript* ScriptLoader::PrepareScript(
               ScriptSourceLocationType::kInlineInsideDocumentWrite;
         }
 
+        CacheHintAttributeValue cache_hint =
+            GetCacheHintAttributeValue(element_->CacheHintAttributeValue());
+
         prepared_pending_script_ = ClassicPendingScript::CreateInline(
             element_, position, source_url, base_url, source_text,
             script_location_type, options,
-            CaptureCurrentTaskStateIfMainWorld(script_state));
+            CaptureCurrentTaskState(context_window), cache_hint);
 
         // <spec step="30.2.A.2">Mark as ready el given script.</spec>
         //
@@ -1109,7 +1085,7 @@ PendingScript* ScriptLoader::PrepareScript(
             network::mojom::RequestDestination::kScript, module_tree_client);
         prepared_pending_script_ = MakeGarbageCollected<ModulePendingScript>(
             element_, module_tree_client, is_external_script_,
-            CaptureCurrentTaskStateIfMainWorld(script_state));
+            CaptureCurrentTaskState(context_window));
         break;
       }
     }
@@ -1251,7 +1227,8 @@ void ScriptLoader::FetchModuleScriptTree(
                        ModuleImportPhase::kEvaluation);
   prepared_pending_script_ = MakeGarbageCollected<ModulePendingScript>(
       element_, module_tree_client, is_external_script_,
-      CaptureCurrentTaskStateIfMainWorld(modulator->GetScriptState()));
+      CaptureCurrentTaskState(
+          ExecutionContext::From(modulator->GetScriptState())));
 }
 
 PendingScript* ScriptLoader::TakePendingScript(

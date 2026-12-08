@@ -8,20 +8,33 @@
 #include <memory>
 #include <utility>
 
+#include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/strings/utf_ostream_operators.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "cc/paint/display_item_list.h"
+#include "cc/paint/paint_op.h"
+#include "cc/paint/paint_op_buffer.h"
+#include "cc/paint/paint_op_buffer_iterator.h"
+#include "cc/paint/paint_record.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkClipOp.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/models/image_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/compositor/paint_context.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/text_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -29,7 +42,9 @@
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/footnote_container_view.h"
 #include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/metrics.h"
+#include "ui/views/paint_info.h"
 #include "ui/views/test/button_test_api.h"
 #include "ui/views/test/test_layout_provider.h"
 #include "ui/views/test/test_views.h"
@@ -37,9 +52,9 @@
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
-#include "ui/views/widget/widget_interactive_uitest_utils.h"
 #include "ui/views/window/dialog_client_view.h"
 
 namespace views {
@@ -1534,6 +1549,147 @@ TEST_F(BubbleFrameViewTest, MinimizeBeforeClose) {
   ASSERT_NE(minimze_iter, delegate->GetBubbleFrameView()->children().end());
   EXPECT_EQ((*++minimze_iter)->GetProperty(views::kElementIdentifierKey),
             BubbleFrameView::kCloseButtonElementId);
+}
+
+TEST_F(BubbleFrameViewTest, GetNonDecoratedClientAreaBoundsInScreen) {
+  const gfx::Rect widget_bounds(100, 100, 200, 200);
+  frame()->GetWidget()->SetBounds(widget_bounds);
+
+  gfx::Rect expected_bounds = frame()->GetLocalBounds();
+  views::View::ConvertRectToScreen(frame(), &expected_bounds);
+  expected_bounds.Inset(frame()->GetBorderInsets());
+
+  EXPECT_EQ(expected_bounds,
+            frame()->GetNonDecoratedClientAreaBoundsInScreen());
+}
+
+TEST_F(BubbleFrameViewTest, GetNonDecoratedClientAreaBoundsInScreenNoBorder) {
+  frame()->SetBubbleBorder(nullptr);
+  const gfx::Rect widget_bounds(100, 100, 200, 200);
+  frame()->GetWidget()->SetBounds(widget_bounds);
+
+  gfx::Rect expected_bounds = frame()->GetLocalBounds();
+  views::View::ConvertRectToScreen(frame(), &expected_bounds);
+
+  EXPECT_EQ(expected_bounds,
+            frame()->GetNonDecoratedClientAreaBoundsInScreen());
+}
+
+TEST_F(BubbleFrameViewTest, MainImageUpdatesOnThemeChanged) {
+  int generation_count = 0;
+  auto generator =
+      base::BindLambdaForTesting([&generation_count](const ui::ColorProvider*) {
+        generation_count++;
+        SkBitmap bitmap;
+        bitmap.allocN32Pixels(1, 1);
+        return gfx::ImageSkia::CreateFrom1xBitmap(bitmap);
+      });
+
+  auto delegate_unique =
+      std::make_unique<FrameViewTestBubbleDialogDelegateView>();
+  delegate_unique->SetMainImage(ui::ImageModel::FromImageGenerator(
+      std::move(generator), gfx::Size(1, 1)));
+  // Use the fixture's widget as a parent to satisfy parent DCHECKs.
+  delegate_unique->set_parent_window(frame()->GetWidget()->GetNativeView());
+
+  Widget* widget =
+      BubbleDialogDelegateView::CreateBubble(delegate_unique.release());
+  auto* bubble_frame =
+      static_cast<BubbleFrameView*>(widget->non_client_view()->frame_view());
+
+  // Capture the count after widget initialization.
+  const int base_count = generation_count;
+
+  // Explicit update.
+  bubble_frame->UpdateMainImage();
+  EXPECT_GT(generation_count, base_count);
+
+  // Theme change should trigger another update.
+  const int count_before_theme_change = generation_count;
+  bubble_frame->OnThemeChanged();
+  EXPECT_GT(generation_count, count_before_theme_change);
+
+  widget->CloseNow();
+}
+
+// After it is closed, a CLIENT_OWNS_WIDGET Widget keeps its views and keeps
+// observing theme changes until its owner deletes it, but
+// WidgetDelegate::DeleteDelegate() has already detached its client-owned
+// delegate. BubbleFrameView::OnThemeChanged() must still call the base class,
+// or View::PropagateThemeChanged() fails its DCHECK.
+TEST_F(BubbleFrameViewTest, ThemeChangedAfterClientOwnedWidgetClosed) {
+  WidgetDelegate delegate;
+  delegate.SetFrameViewFactory(
+      base::BindRepeating([](Widget* widget) -> std::unique_ptr<FrameView> {
+        auto frame =
+            std::make_unique<BubbleFrameView>(gfx::Insets(), gfx::Insets());
+        frame->SetBubbleBorder(std::make_unique<BubbleBorder>(
+            BubbleBorder::FLOAT, BubbleBorder::NO_SHADOW));
+        return frame;
+      }));
+  Widget widget;
+  Widget::InitParams params = CreateParams(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_WINDOW);
+  params.delegate = &delegate;
+  widget.Init(std::move(params));
+  ASSERT_TRUE(
+      IsViewClass<BubbleFrameView>(widget.non_client_view()->frame_view()));
+
+  widget.CloseNow();
+  ASSERT_FALSE(widget.widget_delegate());
+
+  widget.ThemeChanged();
+}
+
+namespace {
+
+// Returns true if `buffer`, or any record nested in it, contains a
+// ClipRRectOp with SkClipOp::kDifference.
+bool HasDifferenceClipRRect(const cc::PaintOpBuffer& buffer) {
+  for (const cc::PaintOp& op : buffer) {
+    if (op.GetType() == cc::PaintOpType::kClipRRect &&
+        static_cast<const cc::ClipRRectOp&>(op).op == SkClipOp::kDifference) {
+      return true;
+    }
+    if (op.GetType() == cc::PaintOpType::kDrawRecord &&
+        HasDifferenceClipRRect(
+            static_cast<const cc::DrawRecordOp&>(op).record.buffer())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+// Regression test for crbug.com/535315035.
+TEST_F(BubbleFrameViewTest,
+       NoShadowTranslucentBackgroundMiddleTileNotTransparent) {
+  frame()->SetBubbleBorder(std::make_unique<BubbleBorder>(
+      BubbleBorder::NONE, BubbleBorder::NO_SHADOW));
+  frame()->SetRoundedCorners(gfx::RoundedCornersF(12));
+  frame()->SetBackgroundColor(SkColorSetARGB(230, 0, 0, 0));
+  frame()->SetBounds(0, 0, 536, 372);
+
+  auto display_list = base::MakeRefCounted<cc::DisplayItemList>();
+  frame()->Paint(PaintInfo::CreateRootPaintInfo(
+      ui::PaintContext(display_list.get(), /*device_scale_factor=*/1.0f,
+                       frame()->bounds(), /*is_pixel_canvas=*/false),
+      frame()->bounds().size()));
+  display_list->Finalize();
+
+  // Make sure BubbleBorder::PaintNoShadow's difference clip was recorded, so
+  // the check below cannot pass vacuously.
+  ASSERT_TRUE(HasDifferenceClipRRect(display_list->paint_op_buffer()));
+
+  // The middle tile row [0, 128, 536, 128] does not intersect the 12 DIP
+  // top/bottom rounded corners. When BubbleBorder::PaintNoShadow records
+  // clipRRect(kDifference) + drawColor(kTransparent, kSrc), solid color
+  // analysis must not misclassify the interior tile as solid transparent.
+  // `max_ops_to_analyze` matches kMaxOpsToAnalyze in cc/tiles/tile_manager.cc.
+  SkColor4f solid_color = SkColors::kTransparent;
+  EXPECT_FALSE(display_list->GetColorIfSolidInRect(
+      gfx::Rect(0, 128, 536, 128), &solid_color, /*max_ops_to_analyze=*/5));
 }
 
 }  // namespace views

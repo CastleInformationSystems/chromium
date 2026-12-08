@@ -13,6 +13,8 @@
 @protocol SystemIdentity;
 
 // Delegate for the Save to Photos mediator.
+// All identities passed to this delegate must be on the device and match
+// `kRestrictAccountsToPatterns`.
 @protocol SaveToPhotosMediatorDelegate
 
 // Show and hide the account picker with a given configuration. If the
@@ -26,6 +28,9 @@
 // indicate ongoing progress of the image upload.
 - (void)startValidationSpinnerForAccountPicker;
 - (void)stopValidationSpinnerForAccountPicker;
+
+// Show SigninReauthCoordinator for the given identity.
+- (void)showReauthForIdentity:(id<SystemIdentity>)identity;
 
 // Show and hide an alert with "Try Again" and "Cancel" options.
 - (void)showTryAgainOrCancelAlertWithTitle:(NSString*)title
@@ -50,6 +55,9 @@
 
 // Hide Save to Photos UI.
 - (void)hideSaveToPhotos;
+
+// Open Sign In UI.
+- (void)openSignIn;
 
 @end
 

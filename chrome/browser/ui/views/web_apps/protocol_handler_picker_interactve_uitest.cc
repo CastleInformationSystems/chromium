@@ -5,12 +5,14 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_WEB_APPS_PROTOCOL_HANDLER_PICKER_INTERACTVE_UITEST_CC_
 #define CHROME_BROWSER_UI_VIEWS_WEB_APPS_PROTOCOL_HANDLER_PICKER_INTERACTVE_UITEST_CC_
 
+#include "base/strings/stringprintf.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_ash.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/web_apps/protocol_handler_picker_dialog.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
@@ -20,7 +22,7 @@
 #include "chromeos/constants/chromeos_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace web_app {
 
@@ -50,17 +52,17 @@ class ProtocolHandlerPickerUITest
 
   void NavigateCurrentTabToAboutBlank() {
     ui_test_utils::NavigateToURLWithDisposition(
-        browser(), GURL("about:blank"), WindowOpenDisposition::CURRENT_TAB,
+        browser(), GURL("about:blank"),
+        ui::mojom::WindowOpenDisposition::kCurrentTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   }
 
   auto LaunchProtocolLink(bool in_new_tab) {
     return Do([&, in_new_tab] {
-      ASSERT_THAT(
-          content::EvalJs(browser()->tab_strip_model()->GetActiveWebContents(),
+      ASSERT_TRUE(
+          content::ExecJs(browser()->GetTabStripModel()->GetActiveWebContents(),
                           base::StringPrintf("window.open('meow://link', '%s')",
-                                             in_new_tab ? "_blank" : "_self")),
-          content::EvalJsResult::IsOk());
+                                             in_new_tab ? "_blank" : "_self")));
     });
   }
 
@@ -157,7 +159,7 @@ class ProtocolHandlerPickerUITest
                                         kTabCountState);
     return Steps(
         PollState(kTabCountState,
-                  [&]() { return browser()->tab_strip_model()->count(); }),
+                  [&]() { return browser()->GetTabStripModel()->count(); }),
         WaitForState(kTabCountState, count),
         StopObservingState(kTabCountState));
   }

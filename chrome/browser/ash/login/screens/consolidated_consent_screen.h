@@ -13,7 +13,9 @@
 #include "chrome/browser/ash/settings/device_settings_service.h"
 #include "chrome/browser/ui/webui/ash/login/consolidated_consent_screen_handler.h"
 
+class AccountId;
 class ApplicationLocaleStorage;
+class PrefService;
 
 namespace arc {
 class ArcOptInPreferenceHandler;
@@ -50,6 +52,7 @@ class ConsolidatedConsentScreen
   // These values are logged to UMA
   // ("OOBE.ConsolidatedConsentScreen.RecoveryOptInResult"). Entries should not
   // be renumbered and numeric values should never be reused.
+  // LINT.IfChange(RecoveryOptInResult)
   enum class RecoveryOptInResult {
     kNotSupported = 0,
     kUserOptIn = 1,
@@ -58,6 +61,7 @@ class ConsolidatedConsentScreen
     kPolicyOptOut = 4,
     kMaxValue = kPolicyOptOut,
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/oobe/enums.xml:RecoveryOptInResult)
 
   class Observer : public base::CheckedObserver {
    public:
@@ -69,10 +73,12 @@ class ConsolidatedConsentScreen
   using TView = ConsolidatedConsentScreenView;
   using ScreenExitCallback = base::RepeatingCallback<void(Result result)>;
 
-  // `application_locale_storage` must be non-null and must outlive `this`.
+  // `local_state` and `application_locale_storage` must be non-null and must
+  // outlive `this`.
   // `metrics_service` may be null in tests, but must outlive `this` if it's
   // non-null.
   ConsolidatedConsentScreen(
+      PrefService* local_state,
       const ApplicationLocaleStorage* application_locale_storage,
       ::metrics::MetricsService* metrics_service,
       base::WeakPtr<ConsolidatedConsentScreenView> view,
@@ -128,7 +134,8 @@ class ConsolidatedConsentScreen
     bool location_accepted;
   };
 
-  void RecordConsents(const ConsentsParameters& params);
+  void RecordConsents(const AccountId& account_id,
+                      const ConsentsParameters& params);
 
   void OnOwnershipStatusCheckDone(
       DeviceSettingsService::OwnershipStatus status);
@@ -143,6 +150,7 @@ class ConsolidatedConsentScreen
   // Updates the state of the metrics toggle.
   void UpdateMetricsMode(bool enabled, bool managed);
 
+  const raw_ref<PrefService> local_state_;
   const raw_ref<const ApplicationLocaleStorage> application_locale_storage_;
   const raw_ptr<::metrics::MetricsService> metrics_service_;
 

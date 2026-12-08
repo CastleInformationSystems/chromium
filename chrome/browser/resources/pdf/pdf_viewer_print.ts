@@ -54,10 +54,6 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
   private pluginController_: PluginController = PluginController.getInstance();
   private toolbarManager_: ToolbarManager|null = null;
 
-  override isNewUiEnabled() {
-    return false;
-  }
-
   getBackgroundColor() {
     return PRINT_PREVIEW_BACKGROUND_COLOR;
   }
@@ -79,7 +75,7 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
               assert(paths.length === 4);
               assert(paths[3] === 'print.pdf');
               // Valid Print Preview UI ID
-              assert(!Number.isNaN(parseInt(paths[1]!)));
+              assert(/^[0-9a-fA-F]{32}$/.test(paths[1]!));
               // Valid page index (can be negative for PDFs).
               assert(!Number.isNaN(parseInt(paths[2]!)));
               return url.toString();
@@ -289,7 +285,7 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
 
   override handlePluginMessage(e: CustomEvent<MessageData>) {
     const data = e.detail;
-    switch (data.type.toString()) {
+    switch (data.type) {
       case 'documentDimensions':
         this.setDocumentDimensions(convertDocumentDimensionsMessage(data));
         return;

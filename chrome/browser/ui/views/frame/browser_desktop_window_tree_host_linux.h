@@ -11,10 +11,10 @@
 #include "chrome/browser/ui/views/frame/browser_desktop_window_tree_host.h"
 #include "ui/base/mojom/window_show_state.mojom-forward.h"
 #include "ui/linux/device_scale_factor_observer.h"
-#include "ui/views/widget/desktop_aura/desktop_window_tree_host_linux.h"  // nogncheck
+#include "ui/views/widget/desktop_aura/desktop_window_tree_host_linux.h"
 
 #if BUILDFLAG(USE_DBUS)
-#include "chrome/browser/ui/views/frame/dbus_appmenu.h"  // nogncheck
+#include "chrome/browser/ui/views/frame/dbus_appmenu.h"
 #endif
 
 class BrowserWidget;
@@ -28,13 +28,11 @@ class DesktopNativeWidgetAura;
 
 namespace ui {
 class LinuxUi;
-class NativeTheme;
 }  // namespace ui
 
 class BrowserDesktopWindowTreeHostLinux
     : public BrowserDesktopWindowTreeHost,
       public views::DesktopWindowTreeHostLinux,
-      ui::NativeThemeObserver,
       ui::DeviceScaleFactorObserver {
  public:
   BrowserDesktopWindowTreeHostLinux(
@@ -109,8 +107,6 @@ class BrowserDesktopWindowTreeHostLinux
   std::unique_ptr<DbusAppmenu> dbus_appmenu_;
 #endif
 
-  base::ScopedObservation<ui::NativeTheme, ui::NativeThemeObserver>
-      theme_observation_{this};
   base::ScopedObservation<ui::LinuxUi, ui::DeviceScaleFactorObserver>
       scale_observation_{this};
 };

@@ -17,8 +17,12 @@ class ScreenAIServiceHandlerBase;
 }  // namespace screen_ai
 
 namespace on_device_translation {
-class OnDeviceTranslationServiceController;
+class OnDeviceTranslationServiceLauncherImpl;
 }  // namespace on_device_translation
+
+namespace request_header_integrity {
+class PlatformRuntimeHost;
+}  // namespace request_header_integrity
 
 namespace content {
 class VideoCaptureServiceLauncher;
@@ -34,7 +38,8 @@ class ServiceProcessHostPreloadLibraries {
   // Service launchers using `ServiceProcessHost::Options::WithPreloadLibraries`
   // should be added here and must be reviewed by the security team.
   friend class screen_ai::ScreenAIServiceHandlerBase;
-  friend class on_device_translation::OnDeviceTranslationServiceController;
+  friend class on_device_translation::OnDeviceTranslationServiceLauncherImpl;
+  friend class request_header_integrity::PlatformRuntimeHost;
   friend shape_detection::mojom::ShapeDetectionService*
   content::GetShapeDetectionService();
 

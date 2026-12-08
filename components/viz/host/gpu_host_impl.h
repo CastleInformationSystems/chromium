@@ -151,8 +151,7 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
     kSuccess,
   };
   using EstablishChannelCallback =
-      base::OnceCallback<void(mojo::ScopedMessagePipeHandle,
-                              const gpu::GPUInfo&,
+      base::OnceCallback<void(const gpu::GPUInfo&,
                               const gpu::GpuFeatureInfo&,
                               const gpu::SharedImageCapabilities&,
                               EstablishChannelStatus)>;
@@ -191,15 +190,16 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
   // browser GPU info data might not be initialized as well.
   void EstablishGpuChannel(int client_id,
                            uint64_t client_tracing_id,
-                           bool is_gpu_host,
-                           bool enable_extra_handles_validation,
+                           mojom::GpuClientType client_type,
                            bool sync,
+                           mojo::ScopedMessagePipeHandle handle,
                            EstablishChannelCallback callback);
   void SetChannelClientPid(int client_id, base::ProcessId client_pid);
   void SetChannelDiskCacheHandle(int client_id,
                                  const gpu::GpuDiskCacheHandle& handle);
   void RemoveChannelDiskCacheHandles(int client_id);
   void CloseChannel(int client_id);
+  void CancelEstablishGpuChannel(int client_id);
 
 #if BUILDFLAG(USE_VIZ_DEBUGGER)
   // Command as a Json string that the visual debugging instance interprets as
@@ -254,7 +254,7 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
   void OnChannelEstablished(
       int client_id,
       bool sync,
-      mojo::ScopedMessagePipeHandle channel_handle,
+      bool success,
       const gpu::GPUInfo& gpu_info,
       const gpu::GpuFeatureInfo& gpu_feature_info,
       const gpu::SharedImageCapabilities& shared_image_capabilities);
@@ -289,11 +289,6 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
                        const std::string& key,
                        const std::string& blob) override;
   void ClearGrShaderDiskCache() override;
-#if BUILDFLAG(IS_WIN)
-  void EnsureWebNNExecutionProvidersReady(
-      EnsureWebNNExecutionProvidersReadyCallback cb) override;
-#endif
-  void CreateWebNNWeightsFile(CreateWebNNWeightsFileCallback cb) override;
 
   // mojom::GpuLogging:
   void RecordLogMessage(int32_t severity,
@@ -349,6 +344,11 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
   // service, but haven't heard back about yet.
   base::flat_map<int, EstablishChannelCallback> channel_requests_;
 
+  // Track the client IDs of requests that were cancelled. The value is the
+  // number of cancelled requests for that client ID. Their replies will be
+  // ignored.
+  base::flat_map<int, int> cancelled_channel_requests_;
+
   base::OneShotTimer shutdown_timeout_;
 
   // Opened persistent cache files which have not been forwarded to the GPU
@@ -359,6 +359,9 @@ class VIZ_HOST_EXPORT GpuHostImpl : public mojom::GpuHost,
   // Signal that the GPU process is ready to accept persistent cache files. They
   // should be forwarded as soon as they are loaded.
   bool send_persistent_cache_files_to_service_ = false;
+
+  // This is only set in GpuHostImpl::DidInitialize().
+  std::optional<bool> gpu_uses_graphite_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

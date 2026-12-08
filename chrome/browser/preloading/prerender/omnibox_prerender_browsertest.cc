@@ -12,7 +12,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/timer/elapsed_timer.h"
 #include "build/build_config.h"
-#include "chrome/browser/browser_features.h"
 #include "chrome/browser/predictors/autocomplete_action_predictor.h"
 #include "chrome/browser/predictors/autocomplete_action_predictor_factory.h"
 #include "chrome/browser/preloading/chrome_preloading.h"
@@ -38,6 +37,7 @@
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/content_mock_cert_verifier.h"
 #include "content/public/test/navigation_handle_observer.h"
 #include "content/public/test/preloading_test_util.h"
 #include "content/public/test/prerender_test_util.h"
@@ -50,7 +50,7 @@
 #include "ui/base/page_transition_types.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #endif
 
 namespace {
@@ -99,7 +99,7 @@ class OmniboxPrerenderBrowserTest : public PlatformBrowserTest {
 #if BUILDFLAG(IS_ANDROID)
     return chrome_test_utils::GetProfile(this);
 #else
-    return browser()->profile();
+    return browser()->GetProfile();
 #endif
   }
 
@@ -166,7 +166,7 @@ IN_PROC_BROWSER_TEST_F(OmniboxPrerenderBrowserTest, DisableNetworkPrediction) {
         web_contents->GetPrimaryMainFrame()->GetPageUkmSourceId();
     auto ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(ukm_entries.size(), 1u);
 
     UkmEntry expected_entry = ukm_entry_builder().BuildEntry(
@@ -206,7 +206,7 @@ IN_PROC_BROWSER_TEST_F(OmniboxPrerenderBrowserTest, DisableNetworkPrediction) {
     ukm::SourceId ukm_source_id = activation_observer.next_page_ukm_source_id();
     auto ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
 
     // There should be 2 entries after we attempt Prerender again.
     EXPECT_EQ(ukm_entries.size(), 2u);
@@ -233,8 +233,25 @@ class PrerenderOmniboxSearchSuggestionBrowserTest
     PlatformBrowserTest::SetUp();
   }
 
+  void SetUpInProcessBrowserTestFixture() override {
+    OmniboxPrerenderBrowserTest::SetUpInProcessBrowserTestFixture();
+    mock_cert_verifier_.SetUpInProcessBrowserTestFixture();
+  }
+
+  void TearDownInProcessBrowserTestFixture() override {
+    OmniboxPrerenderBrowserTest::TearDownInProcessBrowserTestFixture();
+    mock_cert_verifier_.TearDownInProcessBrowserTestFixture();
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    OmniboxPrerenderBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch("ignore-certificate-errors");
+    mock_cert_verifier_.SetUpCommandLine(command_line);
+  }
+
   void SetUpOnMainThread() override {
     OmniboxPrerenderBrowserTest::SetUpOnMainThread();
+    mock_cert_verifier_.mock_cert_verifier()->set_default_result(net::OK);
     host_resolver()->AddRule("*", "127.0.0.1");
 
     search_engine_server_.SetSSLConfig(
@@ -243,6 +260,11 @@ class PrerenderOmniboxSearchSuggestionBrowserTest
         base::PathService::CheckedGet(chrome::DIR_TEST_DATA));
     ASSERT_TRUE(search_engine_server_.Start());
     SetUrlTemplate();
+  }
+
+  void TearDownOnMainThread() override {
+    ASSERT_TRUE(search_engine_server_.ShutdownAndWaitUntilComplete());
+    OmniboxPrerenderBrowserTest::TearDownOnMainThread();
   }
 
   void SetNewUrlTemplate(const std::string& prerender_page_target) {
@@ -340,6 +362,7 @@ class PrerenderOmniboxSearchSuggestionBrowserTest
   constexpr static char kSearchDomain[] = "a.test";
   constexpr static char16_t kSearchDomain16[] = u"a.test";
   raw_ptr<PrerenderManager, AcrossTasksDanglingUntriaged> prerender_manager_;
+  content::ContentMockCertVerifier mock_cert_verifier_;
   net::test_server::EmbeddedTestServer search_engine_server_{
       net::test_server::EmbeddedTestServer::TYPE_HTTPS};
   std::string prerender_page_target_ = "/title1.html";
@@ -397,7 +420,6 @@ IN_PROC_BROWSER_TEST_F(PrerenderOmniboxSearchSuggestionExpiryBrowserTest,
   ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), kInitialUrl));
   InitializePrerenderManager();
 
-  std::string search_query = "prerender2";
   PrerenderQueryAndWaitForExpiring("prerender222");
 
   histogram_tester.ExpectUniqueSample(

@@ -13,6 +13,7 @@
 
 namespace content {
 
+class PrefetchRequest;
 class PrefetchType;
 
 // The url of the tunnel proxy.
@@ -40,8 +41,9 @@ CONTENT_EXPORT bool PrefetchServiceSendDecoyRequestForIneligblePrefetch(
     bool disabled_based_on_user_settings);
 
 // The amount of time to allow a prefetch to take before considering it a
-// timeout error.
-base::TimeDelta PrefetchTimeoutDuration();
+// timeout error. Non-positive value means no timeout.
+base::TimeDelta PrefetchTimeoutDuration(
+    const PrefetchRequest& prefetch_request);
 
 // The maximum body length allowed to be prefetched for mainframe responses in
 // bytes.
@@ -96,24 +98,23 @@ int PrefetchCanaryCheckRetries();
 // The maximum amount of time to block until the head of a prefetch is received.
 // If the value is zero or less, then a navigation can be blocked indefinitely.
 CONTENT_EXPORT base::TimeDelta PrefetchBlockUntilHeadTimeout(
-    const PrefetchType& prefetch_type,
-    bool should_disable_block_until_head_timeout,
+    const PrefetchRequest& prefetch_request,
     bool is_nav_prerender);
 
 // Gets the histogram suffix for the given `prefetch_type` and
-// `embedder_histogram_suffix`.
-// `embedder_histogram_suffix` will be utilized directly to generate the
+// `histogram_suffix`.
+// `histogram_suffix` will be utilized directly to generate the
 // histogram names. `TriggerTypeAndEagerness` in
 // //tools/metrics/histograms/metadata/prefetch/histograms.xml should be updated
 // if we start using a new one.
 CONTENT_EXPORT std::string GetMetricsSuffixTriggerTypeAndEagerness(
     const PrefetchType prefetch_type,
-    const std::optional<std::string>& embedder_histogram_suffix);
+    const std::optional<std::string>& histogram_suffix);
 
 // The max number of immediate prefetches allowed.
 inline constexpr size_t kMaxNumberOfImmediatePrefetchesPerPage = 50;
-// The max number of non-immediate prefetches allowed.
-inline constexpr size_t kMaxNumberOfNonImmediatePrefetchesPerPage = 2;
+// The max number of conservative prefetches allowed.
+inline constexpr size_t kMaxNumberOfConservativePrefetchesPerPage = 2;
 
 // Returns true if NIK prefetch scope is enabled. See crbug.com/1502326
 bool PrefetchNIKScopeEnabled();

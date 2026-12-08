@@ -11,7 +11,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ssl/https_upgrades_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
-#include "components/history/core/browser/features.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
@@ -24,9 +23,11 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "extensions/browser/background_script_executor.h"
 #include "extensions/browser/process_manager.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/test/extension_test_message_listener.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -66,12 +67,9 @@ class AddSyncedVisitTask : public history::HistoryDBTask {
 
 namespace extensions {
 
-using ContextType = extensions::browser_test_util::ContextType;
-
-class HistoryApiTest : public ExtensionApiTest,
-                       public testing::WithParamInterface<ContextType> {
+class HistoryApiTest : public ExtensionApiTest {
  public:
-  HistoryApiTest() : ExtensionApiTest(GetParam()) {}
+  HistoryApiTest() = default;
 
   void SetUpOnMainThread() override {
     ExtensionApiTest::SetUpOnMainThread();
@@ -90,41 +88,6 @@ class HistoryApiTest : public ExtensionApiTest,
     return result.is_string() ? result.GetString() : std::string();
   }
 };
-
-// Android only supports MV3 and later, therefore don't need to test for
-// persistent background context.
-#if !BUILDFLAG(IS_ANDROID)
-INSTANTIATE_TEST_SUITE_P(PersistentBackground,
-                         HistoryApiTest,
-                         ::testing::Values(ContextType::kPersistentBackground));
-#endif  // !BUILDFLAG(IS_ANDROID)
-
-INSTANTIATE_TEST_SUITE_P(ServiceWorker,
-                         HistoryApiTest,
-                         ::testing::Values(ContextType::kServiceWorker));
-
-class HistoryApi404Test : public HistoryApiTest {
- public:
-  HistoryApi404Test() {
-    // Allow 404s to be saved to History.
-    scoped_feature_list_.InitAndEnableFeature(history::kVisitedLinksOn404);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// Android only supports Manifest V3 and later, and persistent background
-// context is removed in MV3.
-#if !BUILDFLAG(IS_ANDROID)
-INSTANTIATE_TEST_SUITE_P(PersistentBackground,
-                         HistoryApi404Test,
-                         ::testing::Values(ContextType::kPersistentBackground));
-#endif  // !BUILDFLAG(IS_ANDROID)
-
-INSTANTIATE_TEST_SUITE_P(ServiceWorker,
-                         HistoryApi404Test,
-                         ::testing::Values(ContextType::kServiceWorker));
 
 class SyncEnabledHistoryApiTest : public HistoryApiTest {
  public:
@@ -163,41 +126,34 @@ class AddPageTask : public history::HistoryDBTask {
   const history::HistoryAddPageArgs args_;
 };
 
-INSTANTIATE_TEST_SUITE_P(PersistentBackground,
-                         SyncEnabledHistoryApiTest,
-                         ::testing::Values(ContextType::kPersistentBackground));
-INSTANTIATE_TEST_SUITE_P(ServiceWorker,
-                         SyncEnabledHistoryApiTest,
-                         ::testing::Values(ContextType::kServiceWorker));
-
-IN_PROC_BROWSER_TEST_P(HistoryApiTest, MiscSearch) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, MiscSearch) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("history/regular/misc_search")) << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(HistoryApiTest, TimedSearch) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, TimedSearch) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("history/regular/timed_search")) << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(HistoryApiTest, Delete) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, Delete) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("history/regular/delete")) << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(HistoryApiTest, DeleteProhibited) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, DeleteProhibited) {
   profile()->GetPrefs()->SetBoolean(prefs::kAllowDeletingBrowserHistory, false);
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("history/regular/delete_prohibited"))
       << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(HistoryApiTest, GetVisits) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, GetVisits) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("history/regular/get_visits")) << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(HistoryApi404Test, GetVisits_Excludes404Visits) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, GetVisits_Excludes404Visits) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   history::HistoryService* history_service =
       HistoryServiceFactory::GetForProfile(profile(),
@@ -237,11 +193,10 @@ IN_PROC_BROWSER_TEST_P(HistoryApi404Test, GetVisits_Excludes404Visits) {
       R"({
         "name": "chrome.history",
         "version": "0.1",
-        "manifest_version": 2,
+        "manifest_version": 3,
         "permissions": ["history"],
         "background": {
-          "scripts": ["get_visits_404.js"],
-          "persistent": true
+          "service_worker": "get_visits_404.js"
         }
       })";
   static constexpr char kBackgroundJs[] =
@@ -271,7 +226,7 @@ IN_PROC_BROWSER_TEST_P(HistoryApi404Test, GetVisits_Excludes404Visits) {
   ASSERT_TRUE(RunExtensionTest(test_dir.UnpackedPath(), {}, {})) << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(SyncEnabledHistoryApiTest, GetVisits_Foreign) {
+IN_PROC_BROWSER_TEST_F(SyncEnabledHistoryApiTest, GetVisits_Foreign) {
   ASSERT_TRUE(StartEmbeddedTestServer());
 
   // Setup: Add a foreign (aka synced) history entry to the DB.
@@ -299,11 +254,10 @@ IN_PROC_BROWSER_TEST_P(SyncEnabledHistoryApiTest, GetVisits_Foreign) {
       R"({
         "name": "chrome.history",
         "version": "0.1",
-        "manifest_version": 2,
+        "manifest_version": 3,
         "permissions": ["history"],
         "background": {
-          "scripts": ["get_visits_foreign.js"],
-          "persistent": true
+          "service_worker": "get_visits_foreign.js"
         }
       })";
   static constexpr char kBackgroundJs[] =
@@ -334,7 +288,7 @@ IN_PROC_BROWSER_TEST_P(SyncEnabledHistoryApiTest, GetVisits_Foreign) {
   ASSERT_TRUE(RunExtensionTest(test_dir.UnpackedPath(), {}, {})) << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(SyncEnabledHistoryApiTest, SearchIncludesActorVisits) {
+IN_PROC_BROWSER_TEST_F(SyncEnabledHistoryApiTest, SearchIncludesActorVisits) {
   ASSERT_TRUE(StartEmbeddedTestServer());
 
   history::HistoryService* history_service =
@@ -363,11 +317,10 @@ IN_PROC_BROWSER_TEST_P(SyncEnabledHistoryApiTest, SearchIncludesActorVisits) {
       R"({
          "name": "chrome.history.actor",
          "version": "0.1",
-         "manifest_version": 2,
+         "manifest_version": 3,
          "permissions": ["history"],
          "background": {
-           "scripts": ["search_actor.js"],
-           "persistent": true
+           "service_worker": "search_actor.js"
          }
        })";
   static constexpr char kBackgroundJs[] =
@@ -389,14 +342,14 @@ IN_PROC_BROWSER_TEST_P(SyncEnabledHistoryApiTest, SearchIncludesActorVisits) {
   ASSERT_TRUE(RunExtensionTest(test_dir.UnpackedPath(), {}, {})) << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(HistoryApiTest, SearchAfterAdd) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, SearchAfterAdd) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("history/regular/search_after_add")) << message_;
 }
 
 // Test when History API is used from incognito mode, it has access to the
 // regular mode history and actual incognito navigation has no effect on it.
-IN_PROC_BROWSER_TEST_P(HistoryApiTest, Incognito) {
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, Incognito) {
   // TODO(crbug.com/40937027): Convert test to use HTTPS and then remove.
   ScopedAllowHttpForHostnamesForTesting allow_http({"www.b.com"},
                                                    profile()->GetPrefs());
@@ -461,5 +414,44 @@ IN_PROC_BROWSER_TEST_P(HistoryApiTest, Incognito) {
   EXPECT_EQ("2", ExecuteScript(extension_id, incognito_profile,
                                "countItemsInHistory()"));
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+IN_PROC_BROWSER_TEST_F(HistoryApiTest, AddUrl_IsolatedAppRejected) {
+  static constexpr char kManifest[] =
+      R"({
+        "name": "chrome.history",
+        "version": "0.1",
+        "manifest_version": 3,
+        "permissions": ["history"],
+        "background": {
+          "service_worker": "add_url_iwa.js"
+        }
+      })";
+  static constexpr char kBackgroundJs[] =
+      R"(chrome.test.runTests([
+        function addIwaUrl() {
+          const iwaUrl = 'isolated-app://aerugq4wfqsayeaaxxxxxxxxxx/path';
+          chrome.history.addUrl({url: iwaUrl}, function() {
+            chrome.test.assertLastError('Url is invalid.');
+            chrome.history.getVisits({url: iwaUrl}, function() {
+              chrome.test.assertLastError('Url is invalid.');
+              chrome.history.deleteUrl({url: iwaUrl}, function() {
+                chrome.test.assertLastError('Url is invalid.');
+                chrome.history.search({text: ''}, function(results) {
+                  chrome.test.assertEq(0, results.length);
+                  chrome.test.succeed();
+                });
+              });
+            });
+          });
+        }
+      ]);)";
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("add_url_iwa.js"), kBackgroundJs);
+
+  ASSERT_TRUE(RunExtensionTest(test_dir.UnpackedPath(), {}, {})) << message_;
+}
+#endif
 
 }  // namespace extensions

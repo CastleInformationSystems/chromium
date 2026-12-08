@@ -20,10 +20,6 @@
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "mojo/public/cpp/system/platform_handle.h"
 
-#if BUILDFLAG(IS_ANDROID)
-#include "media/gpu/android/ndk_video_encode_accelerator.h"
-#endif
-
 namespace {
 void BindVEAProvider(
     mojo::PendingReceiver<media::mojom::VideoEncodeAcceleratorProvider>
@@ -47,7 +43,7 @@ scoped_refptr<media::CommandBufferHelper> GetCommandBufferHelper(
     base::WeakPtr<media::MediaGpuChannelManager> media_gpu_channel_manager,
     base::UnguessableToken channel_token,
     int32_t route_id) {
-  DCHECK(gpu_task_runner->BelongsToCurrentThread());
+  CHECK(gpu_task_runner->BelongsToCurrentThread(), base::NotFatalUntil::M163);
   if (!media_gpu_channel_manager) {
     return nullptr;
   }
@@ -80,7 +76,7 @@ void MojoVideoEncodeAcceleratorProvider::Create(
     scoped_refptr<base::SequencedTaskRunner> runner,
     base::WeakPtr<media::MediaGpuChannelManager> media_gpu_channel_manager,
     scoped_refptr<base::SingleThreadTaskRunner> gpu_task_runner) {
-  DCHECK(runner);
+  CHECK(runner, base::NotFatalUntil::M163);
   runner->PostTask(
       FROM_HERE, base::BindOnce(BindVEAProvider, std::move(receiver),
                                 std::move(create_vea_callback), gpu_preferences,
@@ -125,14 +121,6 @@ void MojoVideoEncodeAcceleratorProvider::CreateVideoEncodeAccelerator(
       {base::MayBlock()}, base::SingleThreadTaskRunnerThreadMode::DEDICATED);
 #elif BUILDFLAG(IS_APPLE)
   runner = base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()});
-#elif BUILDFLAG(IS_ANDROID)
-  if (media::NdkVideoEncodeAccelerator::ShouldUseSurfaceInput()) {
-    runner = base::ThreadPool::CreateSingleThreadTaskRunner(
-        {base::MayBlock(), base::WithBaseSyncPrimitives()},
-        base::SingleThreadTaskRunnerThreadMode::DEDICATED);
-  } else {
-    runner = base::SequencedTaskRunner::GetCurrentDefault();
-  }
 #else
   runner = base::SequencedTaskRunner::GetCurrentDefault();
 #endif

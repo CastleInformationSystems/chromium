@@ -28,6 +28,10 @@ std::string_view GetAISessionTypeName(AIMetrics::AISessionType session_type) {
       return "LanguageDetector";
     case AIMetrics::AISessionType::kProofreader:
       return "Proofreader";
+    case AIMetrics::AISessionType::kDecisionModel:
+      return "DecisionModel";
+    case AIMetrics::AISessionType::kSemanticEmbedder:
+      return "SemanticEmbedder";
   }
   NOTREACHED();
 }
@@ -71,6 +75,41 @@ std::string AIMetrics::GetAISessionResponseCallbackCountMetricName(
     AISessionType session_type) {
   return base::StrCat({"AI.Session.", GetAISessionTypeName(session_type),
                        ".PromptResponseCallbackCount"});
+}
+
+// static
+std::string AIMetrics::GetAISessionFirstResponseTimeMetricName(
+    AISessionType session_type) {
+  return base::StrCat({"AI.Session.", GetAISessionTypeName(session_type),
+                       ".FirstResponseTime"});
+}
+
+// static
+std::string AIMetrics::GetAISessionResponseCompleteTimeMetricName(
+    AISessionType session_type) {
+  return base::StrCat({"AI.Session.", GetAISessionTypeName(session_type),
+                       ".ResponseCompleteTime"});
+}
+
+// static
+std::string AIMetrics::GetAISessionContextTokensMetricName(
+    AISessionType session_type) {
+  return base::StrCat(
+      {"AI.Session.", GetAISessionTypeName(session_type), ".ContextTokens"});
+}
+
+// static
+std::string AIMetrics::GetAISessionResponseTokensMetricName(
+    AISessionType session_type) {
+  return base::StrCat(
+      {"AI.Session.", GetAISessionTypeName(session_type), ".ResponseTokensV2"});
+}
+
+// static
+std::string AIMetrics::GetAISessionCrashedMetricName(
+    AISessionType session_type) {
+  return base::StrCat(
+      {"AI.Session.", GetAISessionTypeName(session_type), ".Crashed"});
 }
 
 // static

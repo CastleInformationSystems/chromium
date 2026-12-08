@@ -31,9 +31,10 @@ import org.mockito.stubbing.Answer;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.ConditionalState;
 import org.chromium.base.test.transit.TransitAsserts;
+import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataBridge;
@@ -42,28 +43,31 @@ import org.chromium.chrome.browser.browsing_data.BrowsingDataType;
 import org.chromium.chrome.browser.browsing_data.ClearBrowsingDataFragment;
 import org.chromium.chrome.browser.browsing_data.TimePeriod;
 import org.chromium.chrome.browser.browsing_data.TimePeriodUtils;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.settings.SettingsInTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabTestUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.ChromeTriggers;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.transit.quick_delete.QuickDeleteDialogFacility;
 import org.chromium.chrome.test.transit.settings.SettingsStation;
 import org.chromium.components.browsing_data.DeleteBrowsingDataAction;
 import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.ui.base.DeviceFormFactor;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Tests for quick delete controller. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
+@DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511289665
 public class QuickDeleteControllerTest {
     private static final long FIFTEEN_MINUTES_IN_MS = TimeUnit.MINUTES.toMillis(15);
 
@@ -96,7 +100,7 @@ public class QuickDeleteControllerTest {
                                     return null;
                                 })
                 .when(mBrowsingDataBridgeMock)
-                .clearBrowsingData(any(), any(), any(), anyInt(), any(), any(), any(), any());
+                .clearBrowsingData(any(), any(), any(), anyInt(), any(), any());
 
         // Set the time for the initial tab to be outside of the quick delete time span.
         Tab initialTab = firstPage.loadedTabElement.value();
@@ -269,10 +273,16 @@ public class QuickDeleteControllerTest {
         histogramWatcher.assertExpected();
         TransitAsserts.assertFinalDestination(clearBrowsingDataSettings);
 
-        // Return to a PageStation for InitialStateRule to reset properly.
-        clearBrowsingDataSettings
-                .pressBackTo()
-                .arriveAt(WebPageStation.newBuilder().withTabAlreadySelected(secondTab).build());
+        // Return to a PageStation for InitialStateRule to reset properly. When settings are shown
+        // in a tab, back at the task root is handled by the system and does not close the settings
+        // tab, so close it programmatically instead.
+        TripBuilder exitSettings =
+                SettingsInTab.shouldOpenSettingsInTab()
+                        ? ChromeTriggers.closeCurrentTabProgrammaticallyTo(
+                                clearBrowsingDataSettings, mCtaTestRule.getActivity())
+                        : clearBrowsingDataSettings.pressBackTo();
+        exitSettings.arriveAt(
+                WebPageStation.newBuilder().withTabAlreadySelected(secondTab).build());
     }
 
     @Test
@@ -298,13 +308,34 @@ public class QuickDeleteControllerTest {
         histogramWatcher.assertExpected();
     }
 
+    @Test
+    @MediumTest
+    public void testDelete_HistoryDeletionDisabledByPolicy() throws TimeoutException {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(mProfile).setBoolean(Pref.ALLOW_DELETING_BROWSER_HISTORY, false);
+                });
+
+        QuickDeleteDialogFacility dialog = mSecondPage.openRegularTabAppMenu().clearBrowsingData();
+        mTabSwitcher = dialog.confirmDelete(/* regularTabsExistAfterDeletion= */ true).first;
+
+        // Verify that HISTORY is NOT in the cleared types.
+        assertDataTypesCleared(
+                TimePeriod.LAST_15_MINUTES, BrowsingDataType.SITE_DATA, BrowsingDataType.CACHE);
+
+        // Reset the preference for other tests.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(mProfile).clearPref(Pref.ALLOW_DELETING_BROWSER_HISTORY);
+                });
+    }
+
     private void assertDataTypesCleared(@TimePeriod int timePeriod, int... types)
             throws TimeoutException {
         mCallbackHelper.waitForOnly(
                 "BrowsingDataBridgeJni.clearBrowsingData() not called as expected.");
 
         verify(mBrowsingDataBridgeMock)
-                .clearBrowsingData(
-                        any(), any(), eq(types), eq(timePeriod), any(), any(), any(), any());
+                .clearBrowsingData(any(), any(), eq(types), eq(timePeriod), any(), any());
     }
 }

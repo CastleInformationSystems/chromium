@@ -63,8 +63,7 @@ ReportingJobConfigurationBase::DeviceDictionaryBuilder::BuildDeviceDictionary(
   device_dictionary.Set(kOSVersion, GetOSVersion());
   device_dictionary.Set(kOSPlatform, GetOSPlatform());
   device_dictionary.Set(kName, GetDeviceName());
-  if (base::FeatureList::IsEnabled(
-          policy::features::kEnhancedSecurityEventFields)) {
+  if (policy::features::IsEnhancedSecurityEventFieldsEnabled()) {
     device_dictionary.Set(kDeviceFqdn, GetDeviceFqdn());
     device_dictionary.Set(kNetworkName, GetNetworkName());
   }
@@ -82,8 +81,7 @@ ReportingJobConfigurationBase::DeviceDictionaryBuilder::BuildDeviceProto(
   device.set_os_version(GetOSVersion());
   device.set_os_platform(GetOSPlatform());
   device.set_name(GetDeviceName());
-  if (base::FeatureList::IsEnabled(
-          policy::features::kEnhancedSecurityEventFields)) {
+  if (policy::features::IsEnhancedSecurityEventFieldsEnabled()) {
     device.set_device_fqdn(GetDeviceFqdn());
     device.set_network_name(GetNetworkName());
   }
@@ -120,7 +118,7 @@ ReportingJobConfigurationBase::DeviceDictionaryBuilder::GetNamePath() {
   return GetStringPath(kName);
 }
 
-//static
+// static
 std::string
 ReportingJobConfigurationBase::DeviceDictionaryBuilder::GetDeviceFqdnPath() {
   return GetStringPath(kDeviceFqdn);
@@ -341,7 +339,7 @@ ReportingJobConfigurationBase::ReportingJobConfigurationBase(
     scoped_refptr<network::SharedURLLoaderFactory> factory,
     DMAuth auth_data,
     const std::string& server_url,
-    UploadCompleteCallback callback)
+    UploadCompleteCallbackDeprecated callback)
     : JobConfigurationBase(type,
                            std::move(auth_data),
                            /*oauth_token=*/std::nullopt,

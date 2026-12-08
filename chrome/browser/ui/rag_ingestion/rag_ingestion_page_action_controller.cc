@@ -4,25 +4,34 @@
 
 #include "chrome/browser/ui/rag_ingestion/rag_ingestion_page_action_controller.h"
 
+#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/jatter/jatter_environment.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_service_factory.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_tab_helper.h"
-#include "chrome/browser/ui/browser.h" 
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
-#include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/location_bar/location_bar.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/layout_constants.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/page_action/page_action_controller.h"
 #include "chrome/browser/ui/views/rag_ingestion/rag_ingestion_bubble_view.h"
 #include "chrome/common/webui_url_constants.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
-#include "ui/base/window_open_disposition.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/gfx/paint_vector_icon.h"
 #include "url/origin.h"
+
+namespace {
+
+// The icon's brand purple, as M147's RagIngestionPageActionIconView drew it.
+constexpr SkColor kBrandPurple = SkColorSetRGB(73, 47, 140);
+
+}  // namespace
 
 RagIngestionPageActionController::RagIngestionPageActionController(
     content::WebContents* web_contents)
@@ -31,18 +40,13 @@ RagIngestionPageActionController::RagIngestionPageActionController(
 
 RagIngestionPageActionController::~RagIngestionPageActionController() = default;
 
-Browser* RagIngestionPageActionController::GetBrowser() const {
+BrowserWindowInterface*
+RagIngestionPageActionController::GetBrowserWindowInterface() const {
   content::WebContents* wc = web_contents();
   if (!wc) return nullptr;
 
-  for (BrowserWindowInterface* bwi : GetAllBrowserWindowInterfaces()) {
-    Browser* browser = bwi->GetBrowserForMigrationOnly();
-    if (browser->tab_strip_model()->GetIndexOfWebContents(wc) !=
-        TabStripModel::kNoTab) {
-      return browser;
-    }
-  }
-  return nullptr;
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(wc);
+  return tab ? tab->GetBrowserWindowInterface() : nullptr;
 }
 
 // [NEW] "Ask" State
@@ -81,14 +85,37 @@ bool RagIngestionPageActionController::ShouldShowIcon() const {
 }
 
 void RagIngestionPageActionController::UpdateIcon() {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents());
-  if (browser && browser->window() && browser->window()->GetLocationBar()) {
-    browser->window()->GetLocationBar()->UpdateWithoutTabRestore();
+  // M159: the location bar's page actions moved to the page action framework.
+  // The icon is kActionRagIngestion (see BrowserActions), and this tab's
+  // PageActionController shows or hides it.
+  content::WebContents* wc = web_contents();
+  tabs::TabInterface* tab =
+      wc ? tabs::TabInterface::MaybeGetFromContents(wc) : nullptr;
+  page_actions::PageActionController* page_action_controller =
+      tab ? page_actions::PageActionController::From(tab) : nullptr;
+  if (!page_action_controller ||
+      !page_action_controller->ActionExists(kActionRagIngestion)) {
+    return;
   }
+
+  if (!ShouldShowIcon()) {
+    page_action_controller->Hide(kActionRagIngestion);
+    return;
+  }
+
+  // A vector icon would take the location bar's icon colour; a raster one
+  // keeps the brand purple.
+  page_action_controller->OverrideImage(
+      kActionRagIngestion,
+      ui::ImageModel::FromImageSkia(gfx::CreateVectorIcon(
+          kRagIngestionIcon,
+          GetLayoutConstant(LayoutConstant::kLocationBarTrailingIconSize),
+          kBrandPurple)));
+  page_action_controller->Show(kActionRagIngestion);
 }
 
 void RagIngestionPageActionController::ShowBubble() {
-  Browser* browser = GetBrowser();
+  BrowserWindowInterface* browser = GetBrowserWindowInterface();
   if (!browser) return;
 
   bool show_management_ui = (current_state_ == IconState::kActive || 
@@ -159,15 +186,17 @@ void RagIngestionPageActionController::OnPermissionUserDecision(bool allowed) {
 }
 
 void RagIngestionPageActionController::OnUpgradeRequired() {
-  Browser* browser = GetBrowser();
+  BrowserWindowInterface* browser = GetBrowserWindowInterface();
   if (!browser) return;
 
   GURL upgrade_url(jatter::kAppUpgradeUrl); 
-  WindowOpenDisposition disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB; // Safe default
+  ui::mojom::WindowOpenDisposition disposition =
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab;  // Safe default
 
   // 1. Check what the user is currently looking at
-  content::WebContents* current_web_contents = 
-      browser->tab_strip_model()->GetActiveWebContents();
+  tabs::TabInterface* active_tab = browser->GetActiveTabInterface();
+  content::WebContents* current_web_contents =
+      active_tab ? active_tab->GetContents() : nullptr;
       
   if (current_web_contents) {
     GURL current_url = current_web_contents->GetVisibleURL();
@@ -177,7 +206,7 @@ void RagIngestionPageActionController::OnUpgradeRequired() {
     if (current_url.is_empty() || 
         current_url.spec() == chrome::kChromeUINewTabURL ||
         current_url.DomainIs(jatter::kAppDomain)) {
-      disposition = WindowOpenDisposition::CURRENT_TAB;
+      disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
     }
   }
 
@@ -188,7 +217,7 @@ void RagIngestionPageActionController::OnUpgradeRequired() {
 }
 
 void RagIngestionPageActionController::OpenSettings() {
-  Browser* browser = GetBrowser();
+  BrowserWindowInterface* browser = GetBrowserWindowInterface();
   content::WebContents* wc = web_contents();
   
   if (browser && wc) {

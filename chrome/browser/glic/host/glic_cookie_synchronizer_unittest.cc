@@ -10,8 +10,11 @@
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/testing_profile.h"
@@ -32,6 +35,7 @@
 #include "services/network/test/test_cookie_manager.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/gurl.h"
 
 namespace glic {
@@ -78,9 +82,7 @@ class GlicCookieSynchronizerWithTestPartition : public GlicCookieSynchronizer {
       content::BrowserContext* context,
       signin::IdentityManager* identity_manager,
       content::TestStoragePartition* test_storage_partition)
-      : GlicCookieSynchronizer(context,
-                               identity_manager,
-                               /*use_for_fre=*/false),
+      : GlicCookieSynchronizer(context, identity_manager),
         test_storage_partition_(test_storage_partition) {}
 
   content::TestStoragePartition* GetStoragePartition() override {
@@ -113,6 +115,30 @@ class GlicTestCookieManager : public network::TestCookieManager {
   int delete_cookies_called_count_ = 0;
 };
 
+class GlicTestStoragePartition : public content::TestStoragePartition {
+ public:
+  GlicTestStoragePartition() = default;
+  ~GlicTestStoragePartition() override = default;
+
+  void ClearData(uint32_t remove_mask,
+                 const blink::StorageKey& storage_key,
+                 const base::Time begin,
+                 const base::Time end,
+                 base::OnceClosure callback) override {
+    clear_data_called_count_++;
+    last_remove_mask_ = remove_mask;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
+  }
+
+  int clear_data_called_count() const { return clear_data_called_count_; }
+  uint32_t last_remove_mask() const { return last_remove_mask_; }
+
+ private:
+  int clear_data_called_count_ = 0;
+  uint32_t last_remove_mask_ = 0;
+};
+
 class GlicCookieSynchronizerTest : public testing::Test {
  public:
   GlicCookieSynchronizerTest() = default;
@@ -125,14 +151,16 @@ class GlicCookieSynchronizerTest : public testing::Test {
 
   // Sets the network response to the given result. Applies to all subsequent
   // network requests.
-  void SetResponseForResult(signin::SetAccountsInCookieResult result) {
+  void SetResponseForResult(signin::SetAccountsInCookieResult result,
+                            bool reuse_cookies = false) {
     test_signin_client_.GetTestURLLoaderFactory()->AddResponse(
-        RequestURL().spec(), GetResponseFromResult(result));
+        RequestURL(reuse_cookies).spec(), GetResponseFromResult(result));
   }
 
-  GURL RequestURL() const {
+  GURL RequestURL(bool reuse_cookies = false) const {
     return GaiaUrls::GetInstance()->oauth_multilogin_url().Resolve(
-        base::StringPrintf("?source=%s&reuseCookies=0", "ChromiumGlic"));
+        base::StringPrintf("?source=%s&reuseCookies=%d", "ChromiumGlic",
+                           reuse_cookies ? 1 : 0));
   }
 
   void SetUp() override {
@@ -160,7 +188,7 @@ class GlicCookieSynchronizerTest : public testing::Test {
   signin::IdentityTestEnvironment identity_test_env_{
       /*test_url_loader_factory=*/nullptr, &prefs_, &test_signin_client_};
 
-  content::TestStoragePartition test_storage_partition_;
+  GlicTestStoragePartition test_storage_partition_;
   GlicTestCookieManager test_cookie_manager_;
 
   GlicCookieSynchronizerWithTestPartition cookie_synchronizer_{
@@ -169,12 +197,35 @@ class GlicCookieSynchronizerTest : public testing::Test {
 };
 
 TEST_F(GlicCookieSynchronizerTest, AuthSuccess) {
+  base::HistogramTester histogram_tester;
   base::test::TestFuture<bool> result;
   SetResponseForResult(signin::SetAccountsInCookieResult::kSuccess);
 
   cookie_synchronizer().CopyCookiesToWebviewStoragePartition(
       result.GetCallback());
   EXPECT_TRUE(result.Get());
+
+  histogram_tester.ExpectTotalCount(
+      "Glic.CookieSynchronization.Latency.Success", 1);
+  histogram_tester.ExpectTotalCount("Glic.CookieSynchronization.Latency.Error",
+                                    0);
+}
+
+TEST_F(GlicCookieSynchronizerTest, AuthSuccessReuseCookies) {
+  base::test::ScopedFeatureList feature_list(features::kGlicReuseCookies);
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<bool> result;
+  SetResponseForResult(signin::SetAccountsInCookieResult::kSuccess,
+                       /*reuse_cookies=*/true);
+
+  cookie_synchronizer().CopyCookiesToWebviewStoragePartition(
+      result.GetCallback());
+  EXPECT_TRUE(result.Get());
+
+  histogram_tester.ExpectTotalCount(
+      "Glic.CookieSynchronization.Latency.Success", 1);
+  histogram_tester.ExpectTotalCount("Glic.CookieSynchronization.Latency.Error",
+                                    0);
 }
 
 TEST_F(GlicCookieSynchronizerTest, MultipleRequestsAtOnce) {
@@ -190,12 +241,18 @@ TEST_F(GlicCookieSynchronizerTest, MultipleRequestsAtOnce) {
 }
 
 TEST_F(GlicCookieSynchronizerTest, AuthPersistentFailure) {
+  base::HistogramTester histogram_tester;
   base::test::TestFuture<bool> result;
   SetResponseForResult(signin::SetAccountsInCookieResult::kPersistentError);
 
   cookie_synchronizer().CopyCookiesToWebviewStoragePartition(
       result.GetCallback());
   EXPECT_FALSE(result.Get());
+
+  histogram_tester.ExpectTotalCount(
+      "Glic.CookieSynchronization.Latency.Success", 0);
+  histogram_tester.ExpectTotalCount("Glic.CookieSynchronization.Latency.Error",
+                                    1);
 }
 
 TEST_F(GlicCookieSynchronizerTest, AuthTransientSuccessOnRetry) {
@@ -229,6 +286,7 @@ TEST_F(GlicCookieSynchronizerTest, AuthTransientFailure_MaxRetry) {
 }
 
 TEST_F(GlicCookieSynchronizerTest, FailsOnTimeOut) {
+  base::HistogramTester histogram_tester;
   base::test::TestFuture<bool> result;
   cookie_synchronizer().CopyCookiesToWebviewStoragePartition(
       result.GetCallback());
@@ -237,6 +295,11 @@ TEST_F(GlicCookieSynchronizerTest, FailsOnTimeOut) {
   EXPECT_FALSE(result.IsReady());
   task_environment_.FastForwardBy(base::Milliseconds(10));
   EXPECT_FALSE(result.Get());
+
+  histogram_tester.ExpectTotalCount(
+      "Glic.CookieSynchronization.Latency.Success", 0);
+  histogram_tester.ExpectTotalCount("Glic.CookieSynchronization.Latency.Error",
+                                    1);
 }
 
 TEST_F(GlicCookieSynchronizerTest, FailsMultipleOnTimeOut) {
@@ -268,87 +331,50 @@ TEST_F(GlicCookieSynchronizerTest, WorksAfterTimeout) {
   EXPECT_TRUE(result.Get());
 }
 
-TEST_F(GlicCookieSynchronizerTest,
-       UnifiedFreUsesGlicPartitionWithBugfixFeature) {
-  base::test::ScopedFeatureList common_feature_list;
-  common_feature_list.InitWithFeatures(
-      {features::kGlicMultiInstance, features::kGlicUnifiedFreScreen}, {});
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndEnableFeature(
-        features::kGlicUseMainPartitionForUnifiedFre);
+TEST_F(GlicCookieSynchronizerTest, ClearsAllDataOnFirstSync) {
+  base::test::ScopedFeatureList feature_list(
+      features::kGlicClearDeviceBoundSessionsOnFirstSync);
 
-    ASSERT_TRUE(GlicEnabling::IsUnifiedFreEnabled(&test_profile_));
-    GlicCookieSynchronizer fre_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/true);
-    GlicCookieSynchronizer glic_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/false);
-    EXPECT_EQ(fre_cookie_synchronizer.GetStoragePartition()->GetConfig(),
-              glic_cookie_synchronizer.GetStoragePartition()->GetConfig());
-  }
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndDisableFeature(
-        features::kGlicUseMainPartitionForUnifiedFre);
-
-    ASSERT_TRUE(GlicEnabling::IsUnifiedFreEnabled(&test_profile_));
-    GlicCookieSynchronizer fre_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/true);
-    GlicCookieSynchronizer glic_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/false);
-    EXPECT_NE(fre_cookie_synchronizer.GetStoragePartition()->GetConfig(),
-              glic_cookie_synchronizer.GetStoragePartition()->GetConfig());
-  }
-}
-
-TEST_F(GlicCookieSynchronizerTest, StandaloneFreUsesFrePartition) {
-  base::test::ScopedFeatureList common_feature_list;
-  common_feature_list.InitWithFeatures({features::kGlicMultiInstance},
-                                       {features::kGlicUnifiedFreScreen});
-
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndEnableFeature(
-        features::kGlicUseMainPartitionForUnifiedFre);
-    ASSERT_FALSE(GlicEnabling::IsUnifiedFreEnabled(&test_profile_));
-    GlicCookieSynchronizer fre_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/true);
-    GlicCookieSynchronizer glic_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/false);
-    EXPECT_NE(fre_cookie_synchronizer.GetStoragePartition()->GetConfig(),
-              glic_cookie_synchronizer.GetStoragePartition()->GetConfig());
-  }
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndDisableFeature(
-        features::kGlicUseMainPartitionForUnifiedFre);
-    ASSERT_FALSE(GlicEnabling::IsUnifiedFreEnabled(&test_profile_));
-    GlicCookieSynchronizer fre_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/true);
-    GlicCookieSynchronizer glic_cookie_synchronizer(
-        &test_profile_, identity_test_env_.identity_manager(),
-        /*use_for_fre=*/false);
-    EXPECT_NE(fre_cookie_synchronizer.GetStoragePartition()->GetConfig(),
-              glic_cookie_synchronizer.GetStoragePartition()->GetConfig());
-  }
-}
-
-TEST_F(GlicCookieSynchronizerTest, ClearsCookiesOnFirstSync) {
   base::test::TestFuture<bool> result;
   SetResponseForResult(signin::SetAccountsInCookieResult::kSuccess);
   EXPECT_EQ(0, test_cookie_manager().delete_cookies_called_count());
+  EXPECT_EQ(0, test_storage_partition_.clear_data_called_count());
+
+  cookie_synchronizer().CopyCookiesToWebviewStoragePartition(
+      result.GetCallback());
+  EXPECT_TRUE(result.Get());
+
+  EXPECT_EQ(0, test_cookie_manager().delete_cookies_called_count());
+  EXPECT_EQ(1, test_storage_partition_.clear_data_called_count());
+  EXPECT_EQ((content::StoragePartition::REMOVE_DATA_MASK_COOKIES |
+             content::StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS),
+            test_storage_partition_.last_remove_mask());
+
+  // Second sync should not clear data again.
+  result.Clear();
+  SetResponseForResult(signin::SetAccountsInCookieResult::kSuccess);
+  cookie_synchronizer().CopyCookiesToWebviewStoragePartition(
+      result.GetCallback());
+  EXPECT_TRUE(result.Get());
+  EXPECT_EQ(0, test_cookie_manager().delete_cookies_called_count());
+  EXPECT_EQ(1, test_storage_partition_.clear_data_called_count());
+}
+
+TEST_F(GlicCookieSynchronizerTest, ClearsCookiesOnFirstSync) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kGlicClearDeviceBoundSessionsOnFirstSync);
+
+  base::test::TestFuture<bool> result;
+  SetResponseForResult(signin::SetAccountsInCookieResult::kSuccess);
+  EXPECT_EQ(0, test_cookie_manager().delete_cookies_called_count());
+  EXPECT_EQ(0, test_storage_partition_.clear_data_called_count());
   cookie_synchronizer().CopyCookiesToWebviewStoragePartition(
       result.GetCallback());
   EXPECT_TRUE(result.Get());
 
   EXPECT_EQ(1, test_cookie_manager().delete_cookies_called_count());
+  EXPECT_EQ(0, test_storage_partition_.clear_data_called_count());
 
   // Second sync should not clear cookies again.
   result.Clear();
@@ -357,6 +383,7 @@ TEST_F(GlicCookieSynchronizerTest, ClearsCookiesOnFirstSync) {
       result.GetCallback());
   EXPECT_TRUE(result.Get());
   EXPECT_EQ(1, test_cookie_manager().delete_cookies_called_count());
+  EXPECT_EQ(0, test_storage_partition_.clear_data_called_count());
 }
 
 }  // namespace glic

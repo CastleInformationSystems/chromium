@@ -25,6 +25,7 @@
 #include "components/affiliations/core/browser/affiliation_fetch_throttler.h"
 #include "components/affiliations/core/browser/affiliation_fetcher_factory_impl.h"
 #include "components/affiliations/core/browser/affiliation_fetcher_interface.h"
+#include "components/affiliations/core/browser/affiliation_service_impl.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
 #include "components/affiliations/core/browser/facet_manager.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -47,8 +48,7 @@ AffiliationBackend::AffiliationBackend(
     const base::TickClock* time_tick_source)
     : task_runner_(task_runner),
       clock_(time_source),
-      tick_clock_(time_tick_source),
-      construction_time_(clock_->Now()) {
+      tick_clock_(time_tick_source) {
   DCHECK_LT(base::Time(), clock_->Now());
   DETACH_FROM_SEQUENCE(sequence_checker_);
 }
@@ -311,7 +311,7 @@ void AffiliationBackend::ProcessSuccessfulFetch(
     cache_->UpdatePslExtensions(result.psl_extensions);
   }
 
-  auto psl_extensions = base::MakeFlatSet<std::string>(result.psl_extensions);
+  base::flat_set<std::string> psl_extensions(result.psl_extensions);
   result.groupings = MergeRelatedGroups(psl_extensions, result.groupings);
   std::map<std::string, const GroupedFacets*> map_facet_to_group;
   for (const GroupedFacets& grouped_facets : result.groupings) {
@@ -326,10 +326,12 @@ void AffiliationBackend::ProcessSuccessfulFetch(
     affiliation.last_update_time = clock_->Now();
     std::vector<AffiliatedFacetsWithUpdateTime> obsoleted_affiliations;
     GroupedFacets group;
-    if (map_facet_to_group.count(affiliated_facets[0].uri.canonical_spec())) {
+    auto group_it =
+        map_facet_to_group.find(affiliated_facets[0].uri.canonical_spec());
+    if (group_it != map_facet_to_group.end()) {
       // Affiliations are subset of group. So |map_facet_to_group| must hold a
       // vector to the whole group.
-      group = *map_facet_to_group[affiliated_facets[0].uri.canonical_spec()];
+      group = *group_it->second;
     }
     cache_->StoreAndRemoveConflicting(affiliation, group,
                                       &obsoleted_affiliations);
@@ -408,11 +410,15 @@ bool AffiliationBackend::OnCanSendNetworkRequest() {
   // TODO(crbug.com/40858918): There is no need to request psl extension every
   // time, find a better way of caching it.
   ReportStatistics(requested_facet_uris.size());
+  const bool fetch_change_password_url =
+      base::FeatureList::IsEnabled(kFetchChangePasswordUrl);
   fetcher_manager_->Fetch(requested_facet_uris,
                           {.branding_info = true,
-                           .change_password_info = base::FeatureList::IsEnabled(
-                               kFetchChangePasswordUrl),
-                           .psl_extension_list = true},
+                           .change_password_info = fetch_change_password_url,
+                           .psl_extension_list = true,
+                           .fetch_patterns = fetch_change_password_url &&
+                                             base::FeatureList::IsEnabled(
+                                                 kFetchChangePasswordPatterns)},
                           base::BindOnce(&AffiliationBackend::OnFetchFinished,
                                          weak_ptr_factory_.GetWeakPtr()));
   return true;
@@ -421,19 +427,6 @@ bool AffiliationBackend::OnCanSendNetworkRequest() {
 void AffiliationBackend::ReportStatistics(size_t requested_facet_uri_count) {
   UMA_HISTOGRAM_COUNTS_100("PasswordManager.AffiliationBackend.FetchSize",
                            requested_facet_uri_count);
-
-  if (last_request_time_.is_null()) {
-    base::TimeDelta delay = clock_->Now() - construction_time_;
-    UMA_HISTOGRAM_CUSTOM_TIMES(
-        "PasswordManager.AffiliationBackend.FirstFetchDelay", delay,
-        base::Seconds(1), base::Days(3), 50);
-  } else {
-    base::TimeDelta delay = clock_->Now() - last_request_time_;
-    UMA_HISTOGRAM_CUSTOM_TIMES(
-        "PasswordManager.AffiliationBackend.SubsequentFetchDelay", delay,
-        base::Seconds(1), base::Days(3), 50);
-  }
-  last_request_time_ = clock_->Now();
 }
 
 }  // namespace affiliations

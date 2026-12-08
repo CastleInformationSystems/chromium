@@ -8,6 +8,8 @@
 #include <optional>
 #include <utility>
 
+#include "base/compiler_specific.h"
+#include "base/logging.h"
 #include "ipcz/ipcz.h"
 #include "ipcz/local_router_link.h"
 #include "ipcz/node_link.h"
@@ -19,10 +21,8 @@
 #include "third_party/abseil-cpp/absl/base/macros.h"
 #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
 #include "third_party/abseil-cpp/absl/synchronization/mutex.h"
-#include "util/log.h"
 #include "util/multi_mutex_lock.h"
 #include "util/safe_math.h"
-#include "util/unsafe_buffers.h"
 
 namespace ipcz {
 
@@ -88,8 +88,9 @@ Router::Router() {
 }
 
 Router::~Router() {
-  // A Router MUST be serialized or closed before it can be destroyed. Both
-  // operations clear `traps_` and imply that no further traps should be added.
+  // A Router MUST be serialized, closed, or merged before it can be destroyed.
+  // These operations clear `traps_` and imply that no further traps should be
+  // added.
   absl::MutexLock lock(&mutex_);
   ABSL_ASSERT(traps_.empty());
   DVLOG(5) << "Deleting Router " << std::hex << this;
@@ -401,8 +402,7 @@ IpczResult Router::Put(absl::Span<const uint8_t> data,
   std::unique_ptr<Parcel> parcel =
       AllocateOutboundParcel(data.size(), /*allow_partial=*/false);
   if (!data.empty()) {
-    IPCZ_UNSAFE_TODO(
-        memcpy(parcel->data_view().data(), data.data(), data.size()));
+    UNSAFE_TODO(memcpy(parcel->data_view().data(), data.data(), data.size()));
   }
   parcel->CommitData(data.size());
   parcel->SetObjects(std::move(objects));
@@ -540,7 +540,7 @@ IpczResult Router::Get(IpczGetFlags flags,
     }
 
     if (data_size > 0) {
-      IPCZ_UNSAFE_TODO(memcpy(data, p->data_view().data(), data_size));
+      UNSAFE_TODO(memcpy(data, p->data_view().data(), data_size));
     }
 
     const bool ok = inbound_parcels_.Pop(consumed_parcel);
@@ -672,6 +672,7 @@ IpczResult Router::Trap(const IpczTrapConditions& conditions,
 }
 
 IpczResult Router::MergeRoute(const Ref<Router>& other) {
+  TrapEventDispatcher dispatcher;
   if (HasLocalPeer(*other) || other == this) {
     return IPCZ_RESULT_INVALID_ARGUMENT;
   }
@@ -692,6 +693,9 @@ IpczResult Router::MergeRoute(const Ref<Router>& other) {
       // parcels to its peer or retrieved inbound parcels from its queue.
       return IPCZ_RESULT_FAILED_PRECONDITION;
     }
+
+    traps_.RemoveAll(dispatcher);
+    other->traps_.RemoveAll(dispatcher);
 
     bridge_ = std::make_unique<RouteEdge>();
     other->bridge_ = std::make_unique<RouteEdge>();
@@ -1250,6 +1254,11 @@ bool Router::StopProxying(SequenceNumber inbound_sequence_length,
     } else if (!inward_edge_ || inward_edge_->is_stable()) {
       // Not a proxy, so this request is invalid.
       return false;
+    } else if (inward_edge_->length_to_decaying_link().has_value() ||
+               inward_edge_->length_from_decaying_link().has_value() ||
+               outward_edge_.length_to_decaying_link().has_value() ||
+               outward_edge_.length_from_decaying_link().has_value()) {
+      return false;
     } else {
       inward_edge_->set_length_to_decaying_link(inbound_sequence_length);
       inward_edge_->set_length_from_decaying_link(outbound_sequence_length);
@@ -1265,6 +1274,17 @@ bool Router::StopProxying(SequenceNumber inbound_sequence_length,
       // The bridge is being or has already been torn down, so there's nothing
       // to do here.
       return true;
+    }
+
+    if (bridge_->length_to_decaying_link().has_value() ||
+        bridge_->length_from_decaying_link().has_value() ||
+        outward_edge_.length_to_decaying_link().has_value() ||
+        outward_edge_.length_from_decaying_link().has_value() ||
+        bridge_peer->bridge_->length_to_decaying_link().has_value() ||
+        bridge_peer->bridge_->length_from_decaying_link().has_value() ||
+        bridge_peer->outward_edge_.length_to_decaying_link().has_value() ||
+        bridge_peer->outward_edge_.length_from_decaying_link().has_value()) {
+      return false;
     }
 
     bridge_->set_length_to_decaying_link(inbound_sequence_length);
@@ -1295,6 +1315,10 @@ bool Router::NotifyProxyWillStop(SequenceNumber inbound_sequence_length) {
       // or we've lost all links due to disconnection. In the latter case we
       // can silently ignore this, but the former case is a validation failure.
       return is_disconnected_;
+    }
+
+    if (outward_edge_.length_from_decaying_link().has_value()) {
+      return false;
     }
 
     DVLOG(4) << "Bypassed proxy will stop forwarding inbound parcels after a "
@@ -1341,6 +1365,12 @@ bool Router::StopProxyingToLocalPeer(SequenceNumber outbound_sequence_length) {
       return false;
     }
 
+    if (local_peer->outward_edge_.length_from_decaying_link().has_value() ||
+        outward_edge_.length_to_decaying_link().has_value() ||
+        inward_edge_->length_from_decaying_link().has_value()) {
+      return false;
+    }
+
     DVLOG(4) << "Stopping proxy with decaying "
              << inward_edge_->decaying_link()->Describe() << " and decaying "
              << our_link->Describe();
@@ -1368,6 +1398,14 @@ bool Router::StopProxyingToLocalPeer(SequenceNumber outbound_sequence_length) {
     MultiMutexLock lock(&mutex_, &local_peer->mutex_, &bridge_peer->mutex_);
     if (outward_edge_.is_stable() || local_peer->outward_edge_.is_stable() ||
         bridge_peer->outward_edge_.is_stable()) {
+      return false;
+    }
+
+    if (local_peer->outward_edge_.length_from_decaying_link().has_value() ||
+        outward_edge_.length_from_decaying_link().has_value() ||
+        bridge_->length_to_decaying_link().has_value() ||
+        bridge_peer->outward_edge_.length_to_decaying_link().has_value() ||
+        bridge_peer->bridge_->length_from_decaying_link().has_value()) {
       return false;
     }
 

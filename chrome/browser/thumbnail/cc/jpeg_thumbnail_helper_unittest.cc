@@ -97,6 +97,20 @@ TEST_F(JpegThumbnailHelperTest, CompressThumbnail) {
   loop1.Run();
 }
 
+TEST_F(JpegThumbnailHelperTest, CompressEmptyThumbnail) {
+  SkBitmap image;
+
+  base::RunLoop loop;
+  base::OnceCallback<void(std::vector<uint8_t>)> once =
+      base::BindOnce([](std::vector<uint8_t> jpeg_data) {
+        EXPECT_TRUE(jpeg_data.empty());
+      }).Then(loop.QuitClosure());
+
+  GetInterface().Compress(image, std::move(once));
+  task_environment_.RunUntilIdle();
+  loop.Run();
+}
+
 TEST_F(JpegThumbnailHelperTest, WriteThumbnail) {
   int tab_id = 0;
 
@@ -196,6 +210,30 @@ TEST_F(JpegThumbnailHelperTest, DeleteThumbnail) {
   // Check deletion occurred
   base::FilePath post_delete_file_path = GetFile(tab_id);
   EXPECT_FALSE(base::PathExists(post_delete_file_path));
+}
+
+TEST_F(JpegThumbnailHelperTest, DeleteAllExceptForIds) {
+  std::vector<int> tab_ids = {1, 2, 3, 4, 5};
+  for (int tab_id : tab_ids) {
+    base::WriteFile(GetFile(tab_id), "thumbnail_data");
+    EXPECT_TRUE(base::PathExists(GetFile(tab_id)));
+  }
+
+  // Create a etc1 thumbnail file to make sure it is not deleted.
+  base::FilePath etc_file = GetFile(1).RemoveExtension();
+  base::WriteFile(etc_file, "thumbnail_data");
+  EXPECT_TRUE(base::PathExists(etc_file));
+
+  GetInterface().DeleteAllExceptForIds({2, 4});
+  task_environment_.RunUntilIdle();
+
+  EXPECT_FALSE(base::PathExists(GetFile(1)));
+  EXPECT_TRUE(base::PathExists(GetFile(2)));
+  EXPECT_FALSE(base::PathExists(GetFile(3)));
+  EXPECT_TRUE(base::PathExists(GetFile(4)));
+  EXPECT_FALSE(base::PathExists(GetFile(5)));
+
+  EXPECT_TRUE(base::PathExists(etc_file));
 }
 
 }  // namespace thumbnail

@@ -118,8 +118,8 @@ IN_PROC_BROWSER_TEST_F(SubresourceFilterBrowserTest, InvalidRuleset_Checksum) {
   // via the checksum, and not the Flatbuffer Verifier.  This was determined
   // at random by flipping elements until this test failed, then adding
   // the checksum code and ensuring it passed.
-  testing::TestRuleset::CorruptByFilling(test_ruleset_pair.indexed, 28246,
-                                         28247, 32);
+  testing::TestRuleset::CorruptByFilling(test_ruleset_pair.indexed, 1000, 1001,
+                                         32);
   OpenAndPublishRuleset(service, test_ruleset_pair.indexed.path);
   ASSERT_TRUE(service->GetRulesetDealer());
 
@@ -194,12 +194,10 @@ IN_PROC_BROWSER_TEST_F(SubresourceFilterBrowserTest,
 class SubresourceFilterBrowserTestWithoutAdTagging
     : public SubresourceFilterBrowserTest {
  public:
-  SubresourceFilterBrowserTestWithoutAdTagging() {
-    feature_list_.InitAndDisableFeature(subresource_filter::kAdTagging);
+  base::flat_set<base::test::FeatureRef> GetSubresourceFilterDisabledFeatures()
+      const override {
+    return {subresource_filter::kAdTagging};
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(SubresourceFilterBrowserTestWithoutAdTagging,
@@ -214,12 +212,10 @@ IN_PROC_BROWSER_TEST_F(SubresourceFilterBrowserTestWithoutAdTagging,
 class SubresourceFilterBrowserTestWithAdTagging
     : public SubresourceFilterBrowserTest {
  public:
-  SubresourceFilterBrowserTestWithAdTagging() {
-    feature_list_.InitAndEnableFeature(subresource_filter::kAdTagging);
+  base::flat_set<base::test::FeatureRef> GetSubresourceFilterEnabledFeatures()
+      const override {
+    return {subresource_filter::kAdTagging};
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(SubresourceFilterBrowserTestWithAdTagging,

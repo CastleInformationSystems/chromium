@@ -83,6 +83,11 @@ constexpr int kVP9WebMFileDurationMs = 2736;
 constexpr int kVP8AWebMFileDurationMs = 2733;
 
 constexpr char kSfxLosslessHash[] = "3.03,2.86,2.99,3.31,3.57,4.06,";
+constexpr char kBear320x240AudioHash[] = "-3.59,-2.06,-0.43,2.15,0.77,-0.95,";
+constexpr char kSfxMp3Hash[] = "1.30,2.72,4.56,5.08,3.74,2.03,";
+constexpr char kSilentSectionMp3Hash[] = "-4.37,-4.44,-3.23,-6.92,-6.71,-8.27,";
+
+constexpr char kSfxMseMp3Hash[] = "1.01,2.71,4.18,4.32,3.04,1.12,";
 
 // Hash for a full playthrough of "opus-trimming-test.(webm|ogg)".
 constexpr char kOpusEndTrimmingHash_1[] =
@@ -225,8 +230,9 @@ class KeyProvidingApp : public FakeEncryptedMedia::AppBase {
                                 AesDecryptor* decryptor) override {
     // Since only 1 session is created, skip the request if the |init_data|
     // has been seen before (no need to add the same key again).
-    if (init_data == prev_init_data_)
+    if (init_data == prev_init_data_) {
       return;
+    }
     prev_init_data_ = init_data;
 
     if (current_session_id_.empty()) {
@@ -260,8 +266,9 @@ class RotatingKeyProvidingApp : public KeyProvidingApp {
                                 const std::vector<uint8_t>& init_data,
                                 AesDecryptor* decryptor) override {
     // Skip the request if the |init_data| has been seen.
-    if (init_data == prev_init_data_)
+    if (init_data == prev_init_data_) {
       return;
+    }
     prev_init_data_ = init_data;
     ++num_distinct_need_key_calls_;
 
@@ -357,12 +364,14 @@ class PipelineIntegrationTest : public testing::Test,
     }
 
     Play();
-    if (!WaitUntilCurrentTimeIsAfter(start_seek_time))
+    if (!WaitUntilCurrentTimeIsAfter(start_seek_time)) {
       return false;
+    }
 
     source.Seek(seek_time, seek_file_position, seek_append_size);
-    if (!Seek(seek_time))
+    if (!Seek(seek_time)) {
       return false;
+    }
 
     source.EndOfStream();
 
@@ -569,6 +578,7 @@ class MSEChangeTypeTest
     EXPECT_TRUE(demuxer_->GetTimelineOffset().is_null());
     source.Shutdown();
     Stop();
+    pipeline_.reset();
   }
 };
 
@@ -687,13 +697,21 @@ TEST_F(PipelineIntegrationTest, BasicPlaybackHashed) {
 
   EXPECT_EQ("a6dbca10f0730373ab948df04b4bc16d7bca6d3a1593dc989b6e376487544bf5",
             GetVideoHash());
-  EXPECT_AUDIO_HASH("-3.59,-2.06,-0.43,2.15,0.77,-0.95,");
+  EXPECT_AUDIO_HASH(kBear320x240AudioHash);
   EXPECT_TRUE(demuxer_->GetTimelineOffset().is_null());
 }
 
 base::TimeDelta TimestampMs(int milliseconds) {
   return base::Milliseconds(milliseconds);
 }
+
+// Tests using `kNoClockless` play in real time. To keep them fast, they only
+// play briefly before seeking or changing tracks, and they resume close to the
+// end of the file before playing to the end.
+constexpr base::TimeDelta kShortPlaybackTime = base::Milliseconds(100);
+constexpr base::TimeDelta kTimeBeforeEnd = base::Milliseconds(200);
+// Hashed tests resume a bit earlier, so the hash covers more data.
+constexpr base::TimeDelta kHashedTimeBeforeEnd = base::Milliseconds(500);
 
 TEST_F(PipelineIntegrationTest, WaveLayoutChange) {
   ASSERT_EQ(PIPELINE_OK, Start("layout_change.wav"));
@@ -728,8 +746,7 @@ TEST_F(PipelineIntegrationTest, PlaybackWithAudioTrackDisabledThenEnabled) {
   ASSERT_TRUE(Seek(base::TimeDelta()));
 
   Play();
-  const base::TimeDelta k500ms = TimestampMs(500);
-  ASSERT_TRUE(WaitUntilCurrentTimeIsAfter(k500ms));
+  ASSERT_TRUE(WaitUntilCurrentTimeIsAfter(kShortPlaybackTime));
   Pause();
 
   // Verify that no audio has been played, since we disabled audio tracks.
@@ -738,13 +755,13 @@ TEST_F(PipelineIntegrationTest, PlaybackWithAudioTrackDisabledThenEnabled) {
   // Re-enable audio.
   OnEnabledAudioTracksChanged(MediaTrack::Id("2"));
 
-  // Restart playback from 500ms position.
-  ASSERT_TRUE(Seek(k500ms));
+  // Restart playback close to the end.
+  ASSERT_TRUE(Seek(pipeline_->GetMediaDuration() - kHashedTimeBeforeEnd));
   Play();
   ASSERT_TRUE(WaitUntilOnEnded());
 
   // Verify that audio has been playing after being enabled.
-  EXPECT_AUDIO_HASH("-1.53,0.21,1.23,1.56,-0.34,-0.94,");
+  EXPECT_AUDIO_HASH("0.30,1.21,3.31,1.08,0.85,-0.81,");
 }
 
 TEST_F(PipelineIntegrationTest, PlaybackWithVideoTrackDisabledThenEnabled) {
@@ -761,8 +778,7 @@ TEST_F(PipelineIntegrationTest, PlaybackWithVideoTrackDisabledThenEnabled) {
   ResetVideoHash();
 
   Play();
-  const base::TimeDelta k500ms = TimestampMs(500);
-  ASSERT_TRUE(WaitUntilCurrentTimeIsAfter(k500ms));
+  ASSERT_TRUE(WaitUntilCurrentTimeIsAfter(kShortPlaybackTime));
   Pause();
 
   // Verify that no video has been rendered, since we disabled video tracks.
@@ -779,13 +795,13 @@ TEST_F(PipelineIntegrationTest, PlaybackWithVideoTrackDisabledThenEnabled) {
   // if some prerolled frames got hashed after enabling video.
   ASSERT_TRUE(Seek(base::TimeDelta()));
 
-  // Restart playback from 500ms position.
-  ASSERT_TRUE(Seek(k500ms));
+  // Restart playback close to the end.
+  ASSERT_TRUE(Seek(pipeline_->GetMediaDuration() - kHashedTimeBeforeEnd));
   Play();
   ASSERT_TRUE(WaitUntilOnEnded());
 
   // Verify that video has been rendered after being enabled.
-  EXPECT_EQ("38b8b5de49e2ada131674f90e4688dfc9309e6d194267e6f11992d25f11ea472",
+  EXPECT_EQ("8aedcd4b9d48da2a40d9b00017af75602295aef9cfdb406eafb39d5696fe41b0",
             GetVideoHash());
 }
 
@@ -837,9 +853,9 @@ TEST_F(PipelineIntegrationTest, TrackStatusChangesWhileSuspended) {
   ASSERT_TRUE(WaitUntilCurrentTimeIsAfter(TimestampMs(400)));
   ASSERT_TRUE(Suspend());
 
-  // Re-enable video track.
+  // Re-enable video track, and resume close to the end.
   OnSelectedVideoTrackChanged(MediaTrack::Id("1"));
-  ASSERT_TRUE(Resume(TimestampMs(400)));
+  ASSERT_TRUE(Resume(pipeline_->GetMediaDuration() - kTimeBeforeEnd));
   ASSERT_TRUE(WaitUntilOnEnded());
 }
 
@@ -1247,7 +1263,7 @@ TEST_F(PipelineIntegrationTest, BasicPlaybackLive) {
 
   EXPECT_EQ("a6dbca10f0730373ab948df04b4bc16d7bca6d3a1593dc989b6e376487544bf5",
             GetVideoHash());
-  EXPECT_AUDIO_HASH("-3.59,-2.06,-0.43,2.15,0.77,-0.95,");
+  EXPECT_AUDIO_HASH(kBear320x240AudioHash);
   EXPECT_EQ(kLiveTimelineOffset(), demuxer_->GetTimelineOffset());
 }
 
@@ -1833,7 +1849,20 @@ TEST_F(PipelineIntegrationTest, BasicPlaybackHashed_MP3) {
   ASSERT_TRUE(WaitUntilOnEnded());
 
   // Verify codec delay and preroll are stripped.
-  EXPECT_AUDIO_HASH("1.30,2.72,4.56,5.08,3.74,2.03,");
+  EXPECT_AUDIO_HASH(kSfxMp3Hash);
+}
+
+TEST_F(PipelineIntegrationTest, BasicPlayback_SilentSection_MP3) {
+  ASSERT_EQ(PIPELINE_OK, Start("silent-section.mp3", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kSilentSectionMp3Hash);
+}
+
+TEST_F(PipelineIntegrationTest, BasicPlayback_SynthBad_MP3) {
+  ASSERT_EQ(PIPELINE_OK, Start("synth-bad.mp3"));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
 }
 
 TEST_F(PipelineIntegrationTest, BasicPlaybackHashed_FlacInMp4) {
@@ -1842,6 +1871,22 @@ TEST_F(PipelineIntegrationTest, BasicPlaybackHashed_FlacInMp4) {
   ASSERT_TRUE(WaitUntilOnEnded());
   EXPECT_EQ(kNullVideoHash, GetVideoHash());
   EXPECT_AUDIO_HASH(kSfxLosslessHash);
+}
+
+// Makes sure an MP4 audio track can be played to the end a second time. FFmpeg
+// keeps some end-of-stream state from the first time it reads the last sample,
+// see mov_finalize_packet().
+TEST_F(PipelineIntegrationTest, PlayToEndTwice_FlacInMp4) {
+  ASSERT_EQ(PIPELINE_OK, Start("sfx-flac.mp4"));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+
+  // Pause first, so the second playback happens below rather than inside
+  // Seek(), which runs until idle.
+  Pause();
+  ASSERT_TRUE(Seek(base::TimeDelta()));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
 }
 
 #if BUILDFLAG(ENABLE_AV1_DECODER)
@@ -1946,7 +1991,7 @@ TEST_F(PipelineIntegrationTest, MSE_MP3) {
   EXPECT_TRUE(WaitUntilOnEnded());
 
   // Verify that codec delay was stripped.
-  EXPECT_AUDIO_HASH("1.01,2.71,4.18,4.32,3.04,1.12,");
+  EXPECT_AUDIO_HASH(kSfxMseMp3Hash);
 }
 
 TEST_F(PipelineIntegrationTest, MSE_MP3_TimestampOffset) {
@@ -2052,20 +2097,9 @@ TEST_F(PipelineIntegrationTest, BasicPlaybackHashed_M4A) {
   Play();
   ASSERT_TRUE(WaitUntilOnEnded());
 
-  // Verify preroll is stripped. This file uses a preroll of 2112 frames, which
-  // spans all three packets in the file. Postroll is not correctly stripped at
-  // present; see the note below.
-  EXPECT_AUDIO_HASH("3.84,4.25,4.33,3.58,3.27,3.16,");
-
-  // Note the above hash is incorrect since the <audio> path doesn't properly
-  // trim trailing silence at end of stream for AAC decodes. This isn't a huge
-  // deal since plain src= tags can't splice streams and MSE requires an
-  // explicit append window for correctness.
-  //
-  // The WebAudio path via AudioFileReader computes this correctly, so the hash
-  // below is taken from that test.
-  //
-  // EXPECT_AUDIO_HASH("3.77,4.53,4.75,3.48,3.67,3.76,");
+  // Verify preroll and postroll are correctly stripped. This file uses a
+  // preroll of 2112 frames, which spans all three packets in the file.
+  EXPECT_AUDIO_HASH("3.77,4.53,4.75,3.48,3.67,3.76,");
 }
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_WIN)
@@ -2668,8 +2702,8 @@ TEST_F(PipelineIntegrationTest, SeekWhilePaused) {
   ASSERT_EQ(PIPELINE_OK, Start("bear-320x240.webm", kNoClockless));
 
   base::TimeDelta duration(pipeline_->GetMediaDuration());
-  base::TimeDelta start_seek_time(duration / 4);
-  base::TimeDelta seek_time(duration * 3 / 4);
+  base::TimeDelta start_seek_time(kShortPlaybackTime);
+  base::TimeDelta seek_time(duration - kTimeBeforeEnd);
 
   Play();
   ASSERT_TRUE(WaitUntilCurrentTimeIsAfter(start_seek_time));
@@ -2692,8 +2726,8 @@ TEST_F(PipelineIntegrationTest, SeekWhilePlaying) {
   ASSERT_EQ(PIPELINE_OK, Start("bear-320x240.webm", kNoClockless));
 
   base::TimeDelta duration(pipeline_->GetMediaDuration());
-  base::TimeDelta start_seek_time(duration / 4);
-  base::TimeDelta seek_time(duration * 3 / 4);
+  base::TimeDelta start_seek_time(kShortPlaybackTime);
+  base::TimeDelta seek_time(duration - kTimeBeforeEnd);
 
   Play();
   ASSERT_TRUE(WaitUntilCurrentTimeIsAfter(start_seek_time));
@@ -2942,6 +2976,62 @@ TEST_F(PipelineIntegrationTest, BasicPlaybackPositiveStartTime) {
   ASSERT_EQ(base::Microseconds(396000), demuxer_->GetStartTime());
 }
 
+class OpusPipelineIntegrationTest : public PipelineIntegrationTest {
+ public:
+  OpusPipelineIntegrationTest() {
+    scoped_feature_list_.InitAndEnableFeature(kDirectOpusAudioDecoding);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(OpusPipelineIntegrationTest, BasicPlaybackOpusWebmTrimmingHashed) {
+  ASSERT_EQ(PIPELINE_OK, Start("opus-trimming-test.webm", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kOpusEndTrimmingHash_1);
+
+  // Seek within the pre-skip section, this should not cause a beep.
+  ASSERT_TRUE(Seek(base::Seconds(1)));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kOpusEndTrimmingHash_2);
+
+  // Seek somewhere outside of the pre-skip / end-trim section, this should
+  // behave normally.
+  ASSERT_TRUE(Seek(base::Seconds(6.36)));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kOpusEndTrimmingHash_3);
+}
+
+TEST_F(OpusPipelineIntegrationTest, BasicPlaybackOpusOggTrimmingHashed) {
+  ASSERT_EQ(PIPELINE_OK, Start("opus-trimming-test.ogg", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kOpusEndTrimmingHash_1);
+
+  // Seek within the pre-skip section, this should not cause a beep.
+  ASSERT_TRUE(Seek(base::Seconds(1)));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kOpusEndTrimmingHash_2);
+
+  // Seek somewhere outside of the pre-skip / end-trim section, this should
+  // behave normally.
+  ASSERT_TRUE(Seek(base::Seconds(6.36)));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kOpusEndTrimmingHash_3);
+}
+
+TEST_F(OpusPipelineIntegrationTest, BasicPlayback_Opus441kHz) {
+  ASSERT_EQ(PIPELINE_OK, Start("sfx-opus-441.webm"));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+}
+
 #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
 
 // Tests that we signal ended even when audio runs longer than video track.
@@ -3021,7 +3111,7 @@ TEST_F(PipelineIntegrationTest, HLSMediaPlaylistTSavc1) {
   Play();
   ASSERT_TRUE(WaitUntilOnEnded());
   // 320x192 video of which only 320x180 is visible.
-  EXPECT_EQ("9537d9d2592aa801cff8fceb2af9f6e3c5226df089e16f8f789d43e1fdec7ba2",
+  EXPECT_EQ("8154a4c21175255af6728f2a9d8448d910a0dd90ff3c2ccd4a2df3bb03f9ca48",
             GetVideoHash());
 }
 #endif
@@ -3035,5 +3125,140 @@ TEST_F(PipelineIntegrationTest, Fullrange_H264) {
 }
 #endif  // BUILDFLAG(USE_PROPRIETARY_CODECS)
 #endif  // BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
+
+#if BUILDFLAG(ENABLE_SYMPHONIA)
+class SymphoniaPipelineIntegrationTest : public testing::Test,
+                                         public PipelineIntegrationTestBase {
+ public:
+  SymphoniaPipelineIntegrationTest() {
+    scoped_feature_list_.InitWithFeatures(
+        {kSymphoniaAudioDecoding, kSymphoniaMp3Decoding, kSymphoniaPcmDecoding,
+         kSymphoniaVorbisDecoding},
+        {} /*disabled_features=*/);
+  }
+
+ protected:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlaybackHashed_MP3) {
+  ASSERT_EQ(PIPELINE_OK, Start("sfx.mp3", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kSfxMp3Hash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_SilentSection_MP3) {
+  ASSERT_EQ(PIPELINE_OK, Start("silent-section.mp3", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kSilentSectionMp3Hash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_SynthBad_MP3) {
+  ASSERT_EQ(PIPELINE_OK, Start("synth-bad.mp3"));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_Flac) {
+  ASSERT_EQ(PIPELINE_OK, Start("sfx-flac.mp4", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kSfxLosslessHash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_Vorbis) {
+  ASSERT_EQ(PIPELINE_OK, Start("bear-320x240.webm", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kBear320x240AudioHash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_S32LE) {
+  ASSERT_EQ(PIPELINE_OK, Start("sfx_s32le.wav", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kSfxLosslessHash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_F32LE) {
+  ASSERT_EQ(PIPELINE_OK, Start("sfx_f32le.wav", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kSfxLosslessHash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_FLAC_File) {
+  ASSERT_EQ(PIPELINE_OK, Start("sfx.flac", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kSfxLosslessHash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, BasicPlayback_Vorbis_AudioOnly) {
+  ASSERT_EQ(PIPELINE_OK, Start("bear-320x240-audio-only.webm", kHashed));
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  EXPECT_AUDIO_HASH(kBear320x240AudioHash);
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, MSE_Mpeg2ts_MP3Audio_Mp4a_6B) {
+  TestMediaSource source("bear-audio-mp4a.6B.ts",
+                         "video/mp2t; codecs=\"mp4a.6B\"", kAppendWholeFile);
+#if BUILDFLAG(ENABLE_MSE_MPEG2TS_STREAM_PARSER)
+  EXPECT_EQ(PIPELINE_OK, StartPipelineWithMediaSource(&source));
+  source.EndOfStream();
+  ASSERT_EQ(PIPELINE_OK, pipeline_status_);
+#else
+  EXPECT_EQ(
+      DEMUXER_ERROR_COULD_NOT_OPEN,
+      StartPipelineWithMediaSource(&source, kExpectDemuxerFailure, nullptr));
+#endif
+}
+
+TEST_F(SymphoniaPipelineIntegrationTest, MSE_Mpeg2ts_MP3Audio_Mp4a_69) {
+  TestMediaSource source("bear-audio-mp4a.69.ts",
+                         "video/mp2t; codecs=\"mp4a.69\"", kAppendWholeFile);
+#if BUILDFLAG(ENABLE_MSE_MPEG2TS_STREAM_PARSER)
+  EXPECT_EQ(PIPELINE_OK, StartPipelineWithMediaSource(&source));
+  source.EndOfStream();
+  ASSERT_EQ(PIPELINE_OK, pipeline_status_);
+#else
+  EXPECT_EQ(
+      DEMUXER_ERROR_COULD_NOT_OPEN,
+      StartPipelineWithMediaSource(&source, kExpectDemuxerFailure, nullptr));
+#endif
+}
+
+#endif  // BUILDFLAG(ENABLE_SYMPHONIA)
+
+#if BUILDFLAG(ENABLE_IAMF_TOOLS) && BUILDFLAG(USE_PROPRIETARY_CODECS) && \
+    BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
+TEST_F(PipelineIntegrationTest, MSE_BasicPlayback_Iamf_714) {
+  base::test::ScopedFeatureList scoped_feature_list(kIamfAudioDecoding);
+  TestMediaSource source("iamf_alternating_sine_waves_714.mp4",
+                         kAppendWholeFile);
+  EXPECT_EQ(PIPELINE_OK, StartPipelineWithMediaSource(&source));
+  source.EndOfStream();
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  source.Shutdown();
+  Stop();
+}
+
+TEST_F(PipelineIntegrationTest, MSE_BasicPlayback_Iamf_Stereo) {
+  base::test::ScopedFeatureList scoped_feature_list(kIamfAudioDecoding);
+  TestMediaSource source("iamf_alternating_sine_waves_stereo.mp4",
+                         kAppendWholeFile);
+  EXPECT_EQ(PIPELINE_OK, StartPipelineWithMediaSource(&source));
+  source.EndOfStream();
+  Play();
+  ASSERT_TRUE(WaitUntilOnEnded());
+  source.Shutdown();
+  Stop();
+}
+#endif  // BUILDFLAG(ENABLE_IAMF_TOOLS) && BUILDFLAG(USE_PROPRIETARY_CODECS) &&
+        // \ BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
 
 }  // namespace media

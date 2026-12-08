@@ -43,6 +43,17 @@ class ProfileAttributesEntry;
 class ProfileAvatarDownloader;
 class PrefRegistrySimple;
 
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(ProfileOrderUpdateType)
+enum class ProfileOrderUpdateType {
+  kDragAndDrop = 0,
+  kContextMenuButton = 1,
+  kMaxValue = kContextMenuButton,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/profile/enums.xml:ProfileOrderUpdateType)
+
 class ProfileAttributesStorage {
  public:
   using Observer = ProfileAttributesStorageObserver;
@@ -99,7 +110,9 @@ class ProfileAttributesStorage {
 
   // Updates `prefs::kProfilesOrder`. Move profile keys at `from_index` and
   // place it at `to_index` shifting all keys in between by 1 spot.
-  void UpdateProfilesOrderPref(size_t from_index, size_t to_index);
+  void UpdateProfilesOrderPref(size_t from_index,
+                               size_t to_index,
+                               ProfileOrderUpdateType update_type);
 
   // Returns a ProfileAttributesEntry with the data for the profile at |path|
   // if the operation is successful. Returns |nullptr| otherwise.
@@ -200,6 +213,11 @@ class ProfileAttributesStorage {
       const base::FilePath& profile_path) const;
   void NotifyProfileManagementIdChanged(
       const base::FilePath& profile_path) const;
+  void NotifyProfileIsGlicEligibleChanged(
+      const base::FilePath& profile_path) const;
+  void NotifyProfileAiSubscriptionTierUpdated(
+      const base::FilePath& profile_path,
+      int tier) const;
 
   // Returns a pref dictionary key of a profile at `profile_path`.
   std::string StorageKeyFromProfilePath(
@@ -315,9 +333,12 @@ class ProfileAttributesStorage {
   mutable absl::flat_hash_map<base::FilePath::StringType,
                               std::unique_ptr<ProfileAttributesEntry>>
       profile_attributes_entries_;
-
-  mutable base::ObserverList<Observer>::UncheckedAndDanglingUntriaged
-      observer_list_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  mutable base::ObserverList<
+      Observer,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>::
+      UncheckedAndDanglingUntriaged observer_list_;
 
   // A cache of gaia/high res avatar profile pictures. This cache is updated
   // lazily so it needs to be mutable.

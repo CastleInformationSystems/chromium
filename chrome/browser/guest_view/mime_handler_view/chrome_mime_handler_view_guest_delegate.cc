@@ -4,14 +4,16 @@
 
 #include "chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_guest_delegate.h"
 
+#include <memory>
 #include <utility>
 
+#include "base/check_op.h"
 #include "chrome/browser/accessibility/pdf_ocr_metrics.h"
-#include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
 #include "chrome/browser/ui/tab_contents/chrome_web_contents_menu_helper.h"
 #include "components/pdf/common/constants.h"
 #include "components/pdf/common/pdf_util.h"
 #include "components/renderer_context_menu/context_menu_delegate.h"
+#include "components/renderer_context_menu/render_view_context_menu_base.h"
 #include "content/public/browser/web_contents.h"
 
 namespace extensions {
@@ -29,7 +31,7 @@ bool ChromeMimeHandlerViewGuestDelegate::HandleContextMenu(
       content::WebContents::FromRenderFrameHost(&render_frame_host);
   ContextMenuDelegate* menu_delegate =
       ContextMenuDelegate::FromWebContents(web_contents);
-  DCHECK(menu_delegate);
+  CHECK(menu_delegate, base::NotFatalUntil::M161);
 
   std::unique_ptr<RenderViewContextMenuBase> menu = menu_delegate->BuildMenu(
       render_frame_host,

@@ -8,6 +8,8 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
 #include "mojo/public/cpp/bindings/optional_as_pointer.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
@@ -22,19 +24,29 @@ namespace {
 // attached to it goes away (i.e. SelfOwnedReceiver is used).
 class TextureReleaserImpl : public viz::mojom::TextureReleaser {
  public:
-  explicit TextureReleaserImpl(viz::ReleaseCallback release_callback)
-      : release_callback_(std::move(release_callback)) {}
+  TextureReleaserImpl(scoped_refptr<gpu::ClientSharedImage> shared_image,
+                      viz::ReleaseCallback release_callback)
+      : shared_image_(std::move(shared_image)),
+        release_callback_(std::move(release_callback)) {
+    CHECK(shared_image_);
+  }
 
   // mojom::TextureReleaser implementation:
-  void Release(const gpu::SyncToken& sync_token, bool is_lost) override {
+  void Release(gpu::SharedImageExportResult export_result,
+               bool is_lost) override {
+    gpu::SyncToken sync_token =
+        shared_image_->EndExport(std::move(export_result));
+    shared_image_.reset();
     std::move(release_callback_).Run(sync_token, is_lost);
   }
 
  private:
+  scoped_refptr<gpu::ClientSharedImage> shared_image_;
   viz::ReleaseCallback release_callback_;
 };
 
 void Release(mojo::PendingRemote<viz::mojom::TextureReleaser> pending_remote,
+             scoped_refptr<gpu::ClientSharedImage> shared_image,
              const gpu::SyncToken& sync_token,
              bool is_lost) {
   // By default Mojo binds to the current task runner. If there is not one, such
@@ -44,7 +56,7 @@ void Release(mojo::PendingRemote<viz::mojom::TextureReleaser> pending_remote,
     return;
   }
   mojo::Remote<viz::mojom::TextureReleaser> remote(std::move(pending_remote));
-  remote->Release(sync_token, is_lost);
+  remote->Release(shared_image->EndImport(sync_token), is_lost);
 }
 
 }  // namespace
@@ -67,16 +79,14 @@ EnumTraits<viz::mojom::CopyOutputResultFormat, viz::CopyOutputResult::Format>::
 }
 
 // static
-bool EnumTraits<viz::mojom::CopyOutputResultFormat,
-                viz::CopyOutputResult::Format>::
-    FromMojom(viz::mojom::CopyOutputResultFormat input,
-              viz::CopyOutputResult::Format* out) {
+viz::CopyOutputResult::Format
+EnumTraits<viz::mojom::CopyOutputResultFormat, viz::CopyOutputResult::Format>::
+    FromMojom(viz::mojom::CopyOutputResultFormat input) {
   switch (input) {
     case viz::mojom::CopyOutputResultFormat::RGBA:
-      *out = viz::CopyOutputResult::Format::RGBA;
-      return true;
+      return viz::CopyOutputResult::Format::RGBA;
   }
-  return false;
+  NOTREACHED();
 }
 
 // static
@@ -93,19 +103,17 @@ EnumTraits<viz::mojom::CopyOutputResultDestination,
 }
 
 // static
-bool EnumTraits<viz::mojom::CopyOutputResultDestination,
-                viz::CopyOutputResult::Destination>::
-    FromMojom(viz::mojom::CopyOutputResultDestination input,
-              viz::CopyOutputResult::Destination* out) {
+viz::CopyOutputResult::Destination
+EnumTraits<viz::mojom::CopyOutputResultDestination,
+           viz::CopyOutputResult::Destination>::
+    FromMojom(viz::mojom::CopyOutputResultDestination input) {
   switch (input) {
     case viz::mojom::CopyOutputResultDestination::kSystemMemory:
-      *out = viz::CopyOutputResult::Destination::kSystemMemory;
-      return true;
+      return viz::CopyOutputResult::Destination::kSystemMemory;
     case viz::mojom::CopyOutputResultDestination::kSharedImage:
-      *out = viz::CopyOutputResult::Destination::kSharedImage;
-      return true;
+      return viz::CopyOutputResult::Destination::kSharedImage;
   }
-  return false;
+  NOTREACHED();
 }
 
 // static
@@ -125,25 +133,20 @@ viz::mojom::CopyOutputResultError EnumTraits<
 }
 
 // static
-bool EnumTraits<viz::mojom::CopyOutputResultError,
-                viz::CopyOutputResult::Error>::
-    FromMojom(viz::mojom::CopyOutputResultError input,
-              viz::CopyOutputResult::Error* out) {
+viz::CopyOutputResult::Error
+EnumTraits<viz::mojom::CopyOutputResultError, viz::CopyOutputResult::Error>::
+    FromMojom(viz::mojom::CopyOutputResultError input) {
   switch (input) {
     case viz::mojom::CopyOutputResultError::kNone:
-      *out = viz::CopyOutputResult::Error::kNone;
-      return true;
+      return viz::CopyOutputResult::Error::kNone;
     case viz::mojom::CopyOutputResultError::kUnknown:
-      *out = viz::CopyOutputResult::Error::kUnknown;
-      return true;
+      return viz::CopyOutputResult::Error::kUnknown;
     case viz::mojom::CopyOutputResultError::kTimeout:
-      *out = viz::CopyOutputResult::Error::kTimeout;
-      return true;
+      return viz::CopyOutputResult::Error::kTimeout;
     case viz::mojom::CopyOutputResultError::kEmbeddingTokenChanged:
-      *out = viz::CopyOutputResult::Error::kEmbeddingTokenChanged;
-      return true;
+      return viz::CopyOutputResult::Error::kEmbeddingTokenChanged;
   }
-  return false;
+  NOTREACHED();
 }
 
 // static
@@ -183,8 +186,9 @@ StructTraits<viz::mojom::CopyOutputResultDataView,
              std::unique_ptr<viz::CopyOutputResult>>::
     bitmap(const std::unique_ptr<viz::CopyOutputResult>& result) {
   if (result->destination() !=
-      viz::CopyOutputResult::Destination::kSystemMemory)
+      viz::CopyOutputResult::Destination::kSystemMemory) {
     return std::nullopt;
+  }
   auto scoped_bitmap = result->ScopedAccessSkBitmap();
   if (!scoped_bitmap.bitmap().readyToDraw()) {
     // During shutdown or switching to background on Android, Chrome will
@@ -244,9 +248,19 @@ StructTraits<viz::mojom::CopyOutputResultDataView,
 
   mojo::PendingRemote<viz::mojom::TextureReleaser> releaser;
   MakeSelfOwnedReceiver(
-      std::make_unique<TextureReleaserImpl>(std::move(release_callback)),
+      std::make_unique<TextureReleaserImpl>(result->GetSharedImage(),
+                                            std::move(release_callback)),
       releaser.InitWithNewPipeAndPassReceiver());
   return releaser;
+}
+
+// static
+const viz::TrackedElementRects&
+StructTraits<viz::mojom::CopyOutputResultDataView,
+             std::unique_ptr<viz::CopyOutputResult>>::
+    tracked_element_rects(
+        const std::unique_ptr<viz::CopyOutputResult>& result) {
+  return result->GetTrackedElementRects();
 }
 
 // static
@@ -281,8 +295,9 @@ bool StructTraits<viz::mojom::CopyOutputResultDataView,
       switch (destination) {
         case viz::CopyOutputResult::Destination::kSystemMemory: {
           std::optional<SkBitmap> bitmap_opt;
-          if (!data.ReadBitmap(&bitmap_opt))
+          if (!data.ReadBitmap(&bitmap_opt)) {
             return false;
+          }
           if (!bitmap_opt) {
             // During shutdown or switching to background on Android, Chrome
             // will release GPU context, it will release mapped GPU memory which
@@ -292,21 +307,30 @@ bool StructTraits<viz::mojom::CopyOutputResultDataView,
                 format, destination, error);
             return true;
           }
-          if (!bitmap_opt->readyToDraw())
+          if (!bitmap_opt->readyToDraw()) {
             return false;
+          }
+
+          viz::TrackedElementRects tracked_element_rects;
+          if (!data.ReadTrackedElementRects(&tracked_element_rects)) {
+            return false;
+          }
 
           *out_p = std::make_unique<viz::CopyOutputSkBitmapResult>(
               rect, std::move(*bitmap_opt));
+          (*out_p)->SetTrackedElementRects(std::move(tracked_element_rects));
           return true;
         }
 
         case viz::CopyOutputResult::Destination::kSharedImage: {
           std::optional<gpu::Mailbox> mailbox;
-          if (!data.ReadMailbox(&mailbox) || !mailbox)
+          if (!data.ReadMailbox(&mailbox) || !mailbox) {
             return false;
+          }
           std::optional<gfx::ColorSpace> color_space;
-          if (!data.ReadColorSpace(&color_space) || !color_space)
+          if (!data.ReadColorSpace(&color_space) || !color_space) {
             return false;
+          }
 
           if (mailbox->IsZero()) {
             // Returns an empty result.
@@ -315,6 +339,11 @@ bool StructTraits<viz::mojom::CopyOutputResultDataView,
             return true;
           }
 
+          scoped_refptr<gpu::ClientSharedImage> shared_image =
+              viz::CopyOutputSharedImageResult::CreateUnownedSharedImage(
+                  viz::CopyOutputResult::Format::RGBA, rect.size(), *mailbox,
+                  *color_space, "ReadStructTraits");
+
           viz::ReleaseCallback release_callback;
           auto releaser = data.TakeReleaser<
               mojo::PendingRemote<viz::mojom::TextureReleaser>>();
@@ -322,13 +351,16 @@ bool StructTraits<viz::mojom::CopyOutputResultDataView,
           if (releaser) {
             // Returns a result with a ReleaseCallback that will return here and
             // proxy the callback over mojo to the CopyOutputResult's origin via
-            // a mojo::Remote<viz::mojom::TextureReleaser> remote.
-            release_callback = base::BindOnce(&Release, std::move(releaser));
+            // a mojo::Remote<viz::mojom::TextureReleaser> remote. The same
+            // `shared_image` that is handed to the client is bound, so that the
+            // SyncTokens it tracks can be sent back to the origin.
+            release_callback =
+                base::BindOnce(&Release, std::move(releaser), shared_image);
           }
 
           *out_p = std::make_unique<viz::CopyOutputSharedImageResult>(
-              viz::CopyOutputResult::Format::RGBA, rect, *mailbox, *color_space,
-              "ReadStructTraits", std::move(release_callback));
+              viz::CopyOutputResult::Format::RGBA, rect,
+              std::move(shared_image), std::move(release_callback));
           return true;
         }
       }

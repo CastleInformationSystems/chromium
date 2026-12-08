@@ -4,10 +4,10 @@
 
 #include "components/password_manager/core/browser/os_crypt_async_migrator.h"
 
-#include <variant>
 
 #include "base/time/time.h"
 #include "components/password_manager/core/browser/features/password_features.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 
@@ -41,16 +41,17 @@ void OSCryptAsyncMigrator::StartCleaning(Observer* observer) {
 
 void OSCryptAsyncMigrator::OnGetPasswordStoreResultsOrErrorFrom(
     PasswordStoreInterface* store,
-    LoginsResultOrError results_or_error) {
+    base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+        results_or_error) {
   CHECK(store_ == store);
-  if (std::holds_alternative<PasswordStoreBackendError>(results_or_error)) {
+  if (!results_or_error) {
     // Notify observer that cleaning is complete. Although don't mark it as such
     // to retry again in the future.
     observer_->CleaningCompleted();
     return;
   }
 
-  LoginsResult logins = std::move(std::get<LoginsResult>(results_or_error));
+  std::vector<StoredCredential> logins = std::move(*results_or_error);
 
   if (logins.empty()) {
     MarkMigrationComplete();
@@ -58,8 +59,9 @@ void OSCryptAsyncMigrator::OnGetPasswordStoreResultsOrErrorFrom(
   }
 
   store->UpdateLogins(
-      logins, base::BindOnce(&OSCryptAsyncMigrator::MarkMigrationComplete,
-                             weak_ptr_factory_.GetWeakPtr()));
+      std::move(logins),
+      base::BindOnce(&OSCryptAsyncMigrator::MarkMigrationComplete,
+                     weak_ptr_factory_.GetWeakPtr()));
 }
 
 void OSCryptAsyncMigrator::MarkMigrationComplete() {

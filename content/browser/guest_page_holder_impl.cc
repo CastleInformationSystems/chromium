@@ -5,11 +5,14 @@
 #include "content/browser/guest_page_holder_impl.h"
 
 #include "base/notimplemented.h"
+#include "base/notreached.h"
+#include "content/browser/back_forward_cache/back_forward_cache_impl.h"
 #include "content/browser/renderer_host/cross_process_frame_connector.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/site_instance_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/site_instance.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace content {
 
@@ -192,6 +195,10 @@ FrameTree* GuestPageHolderImpl::GetDocumentPictureInPictureOpenerFrameTree() {
 void GuestPageHolderImpl::NotifyNavigationStateChangedFromController(
     InvalidateTypes changed_flags) {}
 
+BackForwardCacheImpl& GuestPageHolderImpl::GetBackForwardCache() {
+  NOTREACHED();
+}
+
 void GuestPageHolderImpl::NotifyBeforeFormRepostWarningShow() {}
 
 void GuestPageHolderImpl::NotifyNavigationEntryCommitted(
@@ -303,7 +310,7 @@ GuestPageHolderImpl::RegisterLoadStopCallbackForTesting(
 }
 
 FrameTree* GuestPageHolderImpl::CreateNewWindow(
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const GURL& url,
     const std::string& main_frame_name,
     scoped_refptr<SiteInstance> site_instance,

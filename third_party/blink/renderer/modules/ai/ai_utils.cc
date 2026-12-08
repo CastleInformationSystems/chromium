@@ -19,11 +19,13 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_performance_preference.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_union_language_model_message_value.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/modules/ai/ai_features.h"
 #include "third_party/blink/renderer/modules/ai/language_model_tool_call.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -49,9 +51,7 @@ bool ContainsNoneType(const base::Value& value) {
   return false;
 }
 
-namespace {
-
-mojom::blink::PerformancePreference ToMojoSummarizerPreference(
+mojom::blink::PerformancePreference ToMojoPerformancePreference(
     V8PerformancePreference preference) {
   switch (preference.AsEnum()) {
     case V8PerformancePreference::Enum::kAuto:
@@ -62,6 +62,8 @@ mojom::blink::PerformancePreference ToMojoSummarizerPreference(
       return mojom::blink::PerformancePreference::kCapability;
   }
 }
+
+namespace {
 
 mojom::blink::AISummarizerType ToMojoSummarizerType(V8SummarizerType type) {
   switch (type.AsEnum()) {
@@ -169,7 +171,7 @@ mojom::blink::AISummarizerCreateOptionsPtr ToMojoSummarizerCreateOptionsImpl(
       shared_context, ToMojoSummarizerType(options->type()),
       ToMojoSummarizerFormat(options->format()),
       ToMojoSummarizerLength(options->length()),
-      ToMojoSummarizerPreference(options->preference()),
+      ToMojoPerformancePreference(options->preference()),
       ToMojoLanguageCodes(options->getExpectedInputLanguagesOr({})),
       ToMojoLanguageCodes(options->getExpectedContextLanguagesOr({})),
       mojom::blink::AILanguageCode::New(
@@ -230,6 +232,58 @@ mojom::blink::AILanguageModelPromptType ToMojoInputType(
 
 }  // namespace
 
+mojom::blink::AILanguageModelSamplingMode ConvertSamplingModeToMojo(
+    V8LanguageModelSamplingMode sampling_mode) {
+  switch (sampling_mode.AsEnum()) {
+    case V8LanguageModelSamplingMode::Enum::kMostPredictable:
+      return mojom::blink::AILanguageModelSamplingMode::kMostPredictable;
+    case V8LanguageModelSamplingMode::Enum::kPredictable:
+      return mojom::blink::AILanguageModelSamplingMode::kPredictable;
+    case V8LanguageModelSamplingMode::Enum::kBalanced:
+      return mojom::blink::AILanguageModelSamplingMode::kBalanced;
+    case V8LanguageModelSamplingMode::Enum::kCreative:
+      return mojom::blink::AILanguageModelSamplingMode::kCreative;
+    case V8LanguageModelSamplingMode::Enum::kMostCreative:
+      return mojom::blink::AILanguageModelSamplingMode::kMostCreative;
+    case V8LanguageModelSamplingMode::Enum::kSlightlyPredictable:
+      return mojom::blink::AILanguageModelSamplingMode::kSlightlyPredictable;
+    case V8LanguageModelSamplingMode::Enum::kSlightlyCreative:
+      return mojom::blink::AILanguageModelSamplingMode::kSlightlyCreative;
+  }
+  NOTREACHED();
+}
+
+std::optional<V8LanguageModelSamplingMode> ConvertSamplingModeToV8(
+    std::optional<mojom::blink::AILanguageModelSamplingMode> sampling_mode) {
+  if (!sampling_mode.has_value()) {
+    return std::nullopt;
+  }
+  switch (sampling_mode.value()) {
+    case mojom::blink::AILanguageModelSamplingMode::kMostPredictable:
+      return V8LanguageModelSamplingMode(
+          V8LanguageModelSamplingMode::Enum::kMostPredictable);
+    case mojom::blink::AILanguageModelSamplingMode::kPredictable:
+      return V8LanguageModelSamplingMode(
+          V8LanguageModelSamplingMode::Enum::kPredictable);
+    case mojom::blink::AILanguageModelSamplingMode::kBalanced:
+      return V8LanguageModelSamplingMode(
+          V8LanguageModelSamplingMode::Enum::kBalanced);
+    case mojom::blink::AILanguageModelSamplingMode::kCreative:
+      return V8LanguageModelSamplingMode(
+          V8LanguageModelSamplingMode::Enum::kCreative);
+    case mojom::blink::AILanguageModelSamplingMode::kMostCreative:
+      return V8LanguageModelSamplingMode(
+          V8LanguageModelSamplingMode::Enum::kMostCreative);
+    case mojom::blink::AILanguageModelSamplingMode::kSlightlyPredictable:
+      return V8LanguageModelSamplingMode(
+          V8LanguageModelSamplingMode::Enum::kSlightlyPredictable);
+    case mojom::blink::AILanguageModelSamplingMode::kSlightlyCreative:
+      return V8LanguageModelSamplingMode(
+          V8LanguageModelSamplingMode::Enum::kSlightlyCreative);
+  }
+  NOTREACHED();
+}
+
 Vector<mojom::blink::AILanguageCodePtr> ToMojoLanguageCodes(
     const Vector<String>& language_codes) {
   Vector<mojom::blink::AILanguageCodePtr> result;
@@ -261,13 +315,29 @@ Vector<mojom::blink::AILanguageModelExpectedPtr> ToMojoExpectations(
 
 base::expected<mojom::blink::AILanguageModelSamplingParamsPtr,
                SamplingParamsOptionError>
-ResolveSamplingParamsOption(const LanguageModelCreateCoreOptions* options) {
+ResolveSamplingParamsOption(const LanguageModelCreateCoreOptions* options,
+                            ExecutionContext* execution_context) {
   if (!options || (!options->hasTopK() && !options->hasTemperature())) {
     return nullptr;
   }
 
-  // The temperature and top_k are optional, but they must be provided
-  // together.
+  if (options->hasTopK()) {
+    Deprecation::CountDeprecation(
+        execution_context, mojom::blink::WebFeature::kLanguageModel_TopK);
+  }
+  if (options->hasTemperature()) {
+    Deprecation::CountDeprecation(
+        execution_context,
+        mojom::blink::WebFeature::kLanguageModel_Temperature);
+  }
+
+  if (options->hasSamplingMode() ||
+      !RuntimeEnabledFeatures::AIPromptAPILegacyParamsEnabled(
+          execution_context)) {
+    return nullptr;
+  }
+
+  // Both temperature and topK are optional, but must be provided together.
   if (options->hasTopK() != options->hasTemperature()) {
     return base::unexpected(
         SamplingParamsOptionError::kOnlyOneOfTopKAndTemperatureIsProvided);
@@ -397,7 +467,7 @@ HeapVector<Member<LanguageModelMessageContent>> ConvertMojoToolCallsToMessages(
 
   for (const auto& tc : tool_calls) {
     v8::Local<v8::Value> arguments_v8 =
-        converter->ToV8Value(base::Value(tc->arguments.Clone()), context);
+        converter->ToV8Value(tc->arguments, context);
     if (arguments_v8.IsEmpty()) {
       exception_state.ThrowTypeError(
           "Failed to convert tool call arguments to JavaScript value");
@@ -407,7 +477,7 @@ HeapVector<Member<LanguageModelMessageContent>> ConvertMojoToolCallsToMessages(
 
     // Create init dictionary for the interface.
     auto* tool_call_init = LanguageModelToolCallInit::Create();
-    tool_call_init->setCallID(tc->call_id);
+    tool_call_init->setCallId(tc->call_id);
     tool_call_init->setName(tc->name);
     ScriptObject arguments_object(isolate, arguments_v8);
     tool_call_init->setArguments(arguments_object);

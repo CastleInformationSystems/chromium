@@ -4,9 +4,10 @@
 
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/network_profile_bubble.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/pref_names.h"
@@ -18,6 +19,8 @@
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/label.h"
@@ -28,7 +31,7 @@ class NetworkProfileBubbleView : public views::BubbleDialogDelegateView {
   METADATA_HEADER(NetworkProfileBubbleView, views::BubbleDialogDelegateView)
 
  public:
-  NetworkProfileBubbleView(views::View* anchor,
+  NetworkProfileBubbleView(views::BubbleAnchor anchor,
                            content::PageNavigator* navigator,
                            Profile* profile);
   NetworkProfileBubbleView(const NetworkProfileBubbleView&) = delete;
@@ -52,7 +55,7 @@ class NetworkProfileBubbleView : public views::BubbleDialogDelegateView {
 // NetworkProfileBubbleView, public:
 
 NetworkProfileBubbleView::NetworkProfileBubbleView(
-    views::View* anchor,
+    views::BubbleAnchor anchor,
     content::PageNavigator* navigator,
     Profile* profile)
     : BubbleDialogDelegateView(anchor, views::BubbleBorder::TOP_RIGHT),
@@ -91,12 +94,13 @@ bool NetworkProfileBubbleView::Accept() {
 void NetworkProfileBubbleView::LinkClicked(const ui::Event& event) {
   NetworkProfileBubble::RecordUmaEvent(
       NetworkProfileBubble::METRIC_LEARN_MORE_CLICKED);
-  WindowOpenDisposition disposition = ui::DispositionFromEventFlags(
-      event.flags(), WindowOpenDisposition::NEW_FOREGROUND_TAB);
-  content::OpenURLParams params(
-      GURL("https://sites.google.com/a/chromium.org/dev/administrators/"
-           "common-problems-and-solutions#network_profile"),
-      content::Referrer(), disposition, ui::PAGE_TRANSITION_LINK, false);
+  ui::mojom::WindowOpenDisposition disposition = ui::DispositionFromEventFlags(
+      event.flags(), ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL("https://sites.google.com/a/chromium.org/dev/administrators/"
+               "common-problems-and-solutions#network_profile"),
+          disposition, ui::PAGE_TRANSITION_LINK);
   navigator_->OpenURL(params, /*navigation_handle_callback=*/{});
 
   // If the user interacted with the bubble we don't reduce the number of
@@ -112,10 +116,12 @@ END_METADATA
 
 // static
 void NetworkProfileBubble::ShowNotification(BrowserWindowInterface* browser) {
-  views::View* anchor = NULL;
+  views::BubbleAnchor anchor;
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
   if (browser_view && browser_view->toolbar()) {
-    anchor = browser_view->toolbar_button_provider()->GetAppMenuButton();
+    auto* control =
+        browser_view->toolbar_button_provider()->GetAppMenuControl();
+    anchor = control ? control->GetAnchor() : views::BubbleAnchor();
   }
   NetworkProfileBubbleView* bubble =
       new NetworkProfileBubbleView(anchor, browser, browser->GetProfile());

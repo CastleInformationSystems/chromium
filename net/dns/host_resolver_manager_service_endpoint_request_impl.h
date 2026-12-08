@@ -7,10 +7,10 @@
 
 #include <deque>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/containers/linked_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/safe_ref.h"
@@ -18,6 +18,7 @@
 #include "base/sequence_checker.h"
 #include "base/time/tick_clock.h"
 #include "net/base/network_anonymization_key.h"
+#include "net/base/network_handle.h"
 #include "net/base/request_priority.h"
 #include "net/dns/host_resolver.h"
 #include "net/dns/host_resolver_manager.h"
@@ -32,10 +33,12 @@ namespace net {
 // Implementation of HostResolver::ServiceEndpointRequest.
 class HostResolverManager::ServiceEndpointRequestImpl
     : public HostResolver::ServiceEndpointRequest,
-      public base::LinkNode<HostResolverManager::ServiceEndpointRequestImpl> {
+      public base::UnsafeLinkNode<
+          HostResolverManager::ServiceEndpointRequestImpl> {
  public:
   ServiceEndpointRequestImpl(HostResolver::Host host,
                              NetworkAnonymizationKey network_anonymization_key,
+                             handles::NetworkHandle target_network,
                              NetLogWithSource net_log,
                              ResolveHostParameters parameters,
                              base::WeakPtr<ResolveContext> resolve_context,
@@ -51,17 +54,20 @@ class HostResolverManager::ServiceEndpointRequestImpl
   // HostResolver::ServiceEndpointRequest implementations:
   int Start(Delegate* delegate) override;
   base::span<const ServiceEndpoint> GetEndpointResults() override;
-  const std::set<std::string>& GetDnsAliasResults() override;
+  const base::flat_set<std::string>& GetDnsAliasResults() override;
   bool EndpointsCryptoReady() override;
   ResolveErrorInfo GetResolveErrorInfo() override;
   const HostCache::EntryStaleness* GetStaleInfo() const override;
-  bool IsStaleWhileRefresing() const override;
+  bool IsStaleWhileRefreshing() const override;
   void ChangeRequestPriority(RequestPriority priority) override;
+  std::optional<ResolutionDetails> GetResolutionDetails() const override;
   std::string DebugString() const override;
 
   // These should only be called from HostResolver::Job.
   void AssignJob(base::SafeRef<Job> job);
-  void OnJobCompleted(const HostCache::Entry& results, bool obtained_securely);
+  void OnJobCompleted(const HostCache::Entry& results,
+                      bool obtained_securely,
+                      ResolutionDetails resolution_details);
   void OnJobCancelled();
   void OnServiceEndpointsChanged();
 
@@ -109,6 +115,7 @@ class HostResolverManager::ServiceEndpointRequestImpl
 
   const HostResolver::Host host_;
   const NetworkAnonymizationKey network_anonymization_key_;
+  const handles::NetworkHandle target_network_;
   const NetLogWithSource net_log_;
   ResolveHostParameters parameters_;
   base::WeakPtr<ResolveContext> resolve_context_;
@@ -122,18 +129,19 @@ class HostResolverManager::ServiceEndpointRequestImpl
   // Holds the finalized results.
   struct FinalizedResult {
     FinalizedResult(std::vector<ServiceEndpoint> endpoints,
-                    std::set<std::string> dns_aliases);
+                    base::flat_set<std::string> dns_aliases);
     ~FinalizedResult();
 
     FinalizedResult(FinalizedResult&&);
     FinalizedResult& operator=(FinalizedResult&&);
 
     std::vector<ServiceEndpoint> endpoints;
-    std::set<std::string> dns_aliases;
+    base::flat_set<std::string> dns_aliases;
   };
 
   // Set when the endpoint results are finalized.
   std::optional<FinalizedResult> finalized_result_;
+  std::optional<ResolutionDetails> resolution_details_;
 
   // These fields are calculated by DoResolveLocally() and consumed by
   // DoStartJob().

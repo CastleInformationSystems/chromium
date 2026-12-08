@@ -21,10 +21,12 @@
 #include "components/unified_consent/unified_consent_service.h"
 #include "content/public/test/browser_test.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#include "third_party/federated_compute/src/fcp/confidentialcompute/cose.h"
 #include "third_party/federated_compute/src/fcp/confidentialcompute/crypto.h"
+#include "third_party/federated_compute/src/fcp/confidentialcompute/crypto_test_util.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #else
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
@@ -36,8 +38,23 @@
 
 namespace metrics::dwa {
 
+namespace {
+
+std::string CreatePublicKeyForTesting() {
+  auto public_key =
+      fcp::confidential_compute::GenerateHpkeKeyPair("key-id").first;
+  auto decoded = fcp::confidential_compute::OkpCwt::Decode(public_key);
+
+  // DWA validates the existence of the algorithm field, set it to 0 for tests.
+  decoded->algorithm = 0;
+
+  return decoded->Encode().value();
+}
+
+}  // namespace
+
 #if !BUILDFLAG(IS_ANDROID)
-typedef Browser* PlatformBrowser;
+using PlatformBrowser = BrowserWindowInterface*;
 #else
 typedef std::unique_ptr<TestTabModel> PlatformBrowser;
 #endif  // !BUILDFLAG(IS_ANDROID)
@@ -76,10 +93,17 @@ class DwaBrowserTest : public SyncTest {
     // would need to remove the pre-existing TabModel and add a new one.
     // Having an empty TabModelList allows us to simply add the appropriate
     // TabModel.
-    EXPECT_EQ(1U, TabModelList::models().size());
-    initial_tab_model_ = TabModelList::models()[0].get();
+    size_t count = 0;
+    TabModelList::ForEachAll([this, &count](TabModel* model) {
+      if (!initial_tab_model_) {
+        initial_tab_model_ = model;
+      }
+      ++count;
+      return true;
+    });
+    ASSERT_EQ(1U, count);
     TabModelList::RemoveTabModel(initial_tab_model_);
-    EXPECT_EQ(0U, TabModelList::models().size());
+    EXPECT_FALSE(TabModelList::Contains(initial_tab_model_));
   }
 
   void PostRunTestOnMainThread() override {
@@ -124,11 +148,8 @@ class DwaBrowserTest : public SyncTest {
   }
 
   void SetupDwaService() {
-    fcp::confidential_compute::MessageDecryptor decryptor;
-    auto recipient_public_key =
-        decryptor.GetPublicKey([](absl::string_view) { return ""; }, 0);
-    GetDwaService()->SetEncryptionPublicKeyForTesting(
-        recipient_public_key.value());
+    auto public_key = CreatePublicKeyForTesting();
+    GetDwaService()->SetEncryptionPublicKeyForTesting(public_key);
     GetDwaService()->SetEncryptionPublicKeyVerifierForTesting(
         base::BindRepeating([](const fcp::confidential_compute::OkpCwt&)
                                 -> bool { return true; }));

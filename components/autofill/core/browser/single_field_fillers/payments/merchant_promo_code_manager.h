@@ -5,40 +5,39 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_SINGLE_FIELD_FILLERS_PAYMENTS_MERCHANT_PROMO_CODE_MANAGER_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_SINGLE_FIELD_FILLERS_PAYMENTS_MERCHANT_PROMO_CODE_MANAGER_H_
 
-#include <string>
-#include <vector>
-
-#include "base/gtest_prod_util.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
+#include "base/containers/flat_set.h"
+#include "components/autofill/core/browser/autofill_field.h"
+#include "components/autofill/core/browser/foundations/autofill_manager.h"
+#include "components/autofill/core/browser/foundations/scoped_autofill_managers_observation.h"
 #include "components/autofill/core/browser/single_field_fillers/single_field_fill_router.h"
-#include "components/autofill/core/browser/suggestions/suggestion_type.h"
+#include "components/autofill/core/browser/suggestions/suggestion.h"
+#include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/unique_ids.h"
-#include "components/keyed_service/core/keyed_service.h"
-#include "components/webdata/common/web_data_service_consumer.h"
 
 namespace autofill {
 
 class AutofillClient;
-class AutofillOfferData;
-class PaymentsDataManager;
 
-// Per-profile Merchant Promo Code Manager. This class handles promo code
+// Per-tab Merchant Promo Code Manager. This class handles promo code
 // related functionality such as retrieving promo code offer data, managing
 // promo code suggestions, filling promo code fields, and handling form
-// submission data when there is a merchant promo code field present.
-class MerchantPromoCodeManager : public KeyedService {
+// submission metrics.
+class MerchantPromoCodeManager : public AutofillManager::Observer {
  public:
-  // `payments_data_manager` is a profile-scope data manager used to retrieve
-  // promo code offers from the local autofill table. `is_off_the_record`
-  // indicates whether the user is currently operating in an off-the-record
-  // context (i.e. incognito).
-  MerchantPromoCodeManager(PaymentsDataManager* payments_data_manager,
-                           bool is_off_the_record);
+  explicit MerchantPromoCodeManager(AutofillClient* autofill_client);
 
   MerchantPromoCodeManager(const MerchantPromoCodeManager&) = delete;
   MerchantPromoCodeManager& operator=(const MerchantPromoCodeManager&) = delete;
 
   ~MerchantPromoCodeManager() override;
+
+  // AutofillManager::Observer:
+  void OnFieldTypesDetermined(AutofillManager& manager,
+                              FormGlobalId form,
+                              AutofillManager::Observer::FieldTypeSource source,
+                              bool small_forms_were_parsed) override;
+  void OnBeforeFormSubmitted(AutofillManager& manager,
+                             const FormData& form) override;
 
   // May generate promo code suggestions for the given `autofill_field` which
   // belongs to the `form_structure`.
@@ -50,28 +49,64 @@ class MerchantPromoCodeManager : public KeyedService {
       const FormStructure& form_structure,
       const FormFieldData& field,
       const AutofillField& autofill_field,
-      const AutofillClient& client,
+      AutofillClient& client,
       SingleFieldFillRouter::OnSuggestionsReturnedCallback&
           on_suggestions_returned);
-  virtual void OnSingleFieldSuggestionSelected(const Suggestion& suggestion) {}
 
-  // Called when offer suggestions are shown; used to record metrics.
-  // `field_global_id` is the global id of the field that had suggestions shown.
-  void OnOffersSuggestionsShown(
-    const FieldGlobalId& field_global_id,
-    const std::vector<const AutofillOfferData*>& offers);
+  // Logs promo code suggestion filled funnel event (at most once per page
+  // load). `suggestion` must be a merchant promo code entry.
+  virtual void OnSingleFieldSuggestionSelected(const Suggestion& suggestion);
+
+  // Logs promo code suggestions shown funnel event (at most once per page
+  // load).
+  virtual void DidShowSuggestions();
+
+  // Logs the "Manage offers" clicked funnel event when the user accepts the
+  // "Manage offers" (`kManageOffers`) suggestion (at most once per page load).
+  virtual void LogManageOffersSelectedMetrics();
+
+  // Resets page-scoped metrics state. Called on navigation since
+  // `MerchantPromoCodeManager` is per-tab.
+  virtual void Reset();
 
  private:
-  friend class MerchantPromoCodeManagerTest;
-  friend class MerchantPromoCodeManagerTestApi;
-  FRIEND_TEST_ALL_PREFIXES(MerchantPromoCodeManagerTest,
-                           DoesNotShowPromoCodeOffersForOffTheRecord);
-  FRIEND_TEST_ALL_PREFIXES(
-      MerchantPromoCodeManagerTest,
-      DoesNotShowPromoCodeOffersIfPaymentsDataManagerDoesNotExist);
+  struct PageMetrics {
+    // Indicates whether the page load metric has already been logged for the
+    // current page load. This metric is only logged on pages with a promo code
+    // field, and records whether the user has a promo code saved for the page.
+    bool has_logged_if_promo_code_exists_for_page = false;
 
-  raw_ptr<PaymentsDataManager> payments_data_manager_;
-  bool is_off_the_record_;
+    // Indicates whether promo code suggestions shown metric has already been
+    // logged for the current page load.
+    bool has_logged_suggestions_shown = false;
+
+    // Indicates whether promo code suggestion filled metric has already been
+    // logged for the current page load.
+    bool has_logged_suggestion_filled = false;
+
+    // Indicates whether the "Manage offers" clicked metric has already been
+    // logged for the current page load.
+    bool has_logged_manage_offers_clicked = false;
+
+    // Indicates whether form submitted metric has already been logged for the
+    // current page load.
+    bool has_logged_form_submitted = false;
+  };
+
+  // Returns whether any promo code field in the forms tracked by
+  // `promo_code_form_global_ids_` contains a non-whitespace value. Values of
+  // fields in `submitted_form` are read from it, since the cached form is not
+  // updated with the submitted values yet when the form is submitted.
+  bool HasPromoCodeFieldWithValue(AutofillManager& manager,
+                                  const FormData& submitted_form) const;
+
+  ScopedAutofillManagersObservation autofill_managers_observation_{this};
+
+  // Tracks the FormGlobalIds of all forms containing a visible promo code field
+  // on the current page. Empty if no promo code field has been detected.
+  base::flat_set<FormGlobalId> promo_code_form_global_ids_;
+
+  PageMetrics page_metrics_;
 };
 
 }  // namespace autofill

@@ -8,10 +8,14 @@
 #include <string>
 #include <utility>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
+#include "base/not_fatal_until.h"
 #include "base/notimplemented.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "build/build_config.h"
 #include "build/buildflag.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -27,6 +31,7 @@
 #include "ui/views/accessibility/ax_virtual_view.h"
 #include "ui/views/accessibility/tree/widget_ax_manager.h"
 #include "ui/views/view.h"
+#include "ui/views/view_guard.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/root_view.h"
 #include "ui/views/widget/widget.h"
@@ -126,7 +131,16 @@ ViewAccessibility::ViewAccessibility(View* view) : view_(view) {
   CHECK(data_.id != ui::kInvalidAXNodeID);
 }
 
-ViewAccessibility::~ViewAccessibility() = default;
+ViewAccessibility::~ViewAccessibility() {
+#if defined(USE_AURA)
+  // On Aura, `AXAuraObjCache` tracks the `View*` popup focus override.
+  // Platforms using `ViewAXPlatformNodeDelegate` clear their override in
+  // `~ViewAXPlatformNodeDelegate()`.
+  if (AXAuraObjCache::GetPopupFocusOverride() == view_) {
+    AXAuraObjCache::SetPopupFocusOverride(nullptr);
+  }
+#endif
+}
 
 void ViewAccessibility::AddVirtualChildView(
     std::unique_ptr<AXVirtualView> virtual_view) {
@@ -137,8 +151,8 @@ void ViewAccessibility::AddVirtualChildViewAt(
     std::unique_ptr<AXVirtualView> virtual_view,
     size_t index) {
   CHECK(view_);
-  DCHECK(virtual_view);
-  DCHECK_LE(index, virtual_children_.size());
+  CHECK(virtual_view, base::NotFatalUntil::M163);
+  CHECK_LE(index, virtual_children_.size(), base::NotFatalUntil::M163);
 
   if (virtual_view->parent_view() == this) {
     return;
@@ -149,6 +163,12 @@ void ViewAccessibility::AddVirtualChildViewAt(
   DCHECK(!virtual_view->virtual_parent_view()) << "This |view| already has an "
                                                   "AXVirtualView parent. Call "
                                                   "RemoveChildView first.";
+  // The first virtual child hides the real children. Notify before the insert,
+  // while GetChildren still returns them.
+  if (virtual_children_.empty()) {
+    NotifyChildrenRemoved();
+  }
+
   virtual_view->set_parent_view(this);
   auto insert_iterator =
       virtual_children_.begin() + static_cast<ptrdiff_t>(index);
@@ -156,23 +176,33 @@ void ViewAccessibility::AddVirtualChildViewAt(
 
   AXVirtualView* added_view = virtual_children_[index].get();
   added_view->OnViewHasNewAncestor(view_);
+  added_view->OnOwnerViewChanged();
 
   AXUpdateNotifier::Get()->NotifyChildAdded(added_view, this);
+  added_view->OnVirtualViewAddedToWidget();
+  FireLiveRegionChangedIfNeeded(LiveRegionEventTrigger::kAdditions);
 }
 
 std::unique_ptr<AXVirtualView> ViewAccessibility::RemoveVirtualChildView(
     AXVirtualView* virtual_view) {
-  DCHECK(virtual_view);
+  CHECK(virtual_view, base::NotFatalUntil::M163);
   auto cur_index = GetIndexOf(virtual_view);
   if (!cur_index.has_value()) {
     return {};
   }
 
+  AXVirtualView* child_to_remove = virtual_children_[cur_index.value()].get();
+  child_to_remove->OnVirtualViewRemovedFromWidget();
+
   std::unique_ptr<AXVirtualView> child =
       std::move(virtual_children_[cur_index.value()]);
   virtual_children_.erase(virtual_children_.begin() +
                           static_cast<ptrdiff_t>(cur_index.value()));
+
+  FireLiveRegionChangedIfNeeded(LiveRegionEventTrigger::kRemovals);
+
   child->set_parent_view(nullptr);
+  child->OnOwnerViewChanged();
 
   // If the removed child (or any of its descendants) was the active descendant,
   // clear it.
@@ -189,6 +219,11 @@ std::unique_ptr<AXVirtualView> ViewAccessibility::RemoveVirtualChildView(
 
   AXUpdateNotifier::Get()->NotifyChildRemoved(child.get(), this);
 
+  // Removing the last virtual child exposes the real children again.
+  if (virtual_children_.empty()) {
+    NotifyChildrenAdded();
+  }
+
   return child;
 }
 
@@ -199,7 +234,7 @@ void ViewAccessibility::RemoveAllVirtualChildViews() {
 }
 
 bool ViewAccessibility::Contains(const AXVirtualView* virtual_view) const {
-  DCHECK(virtual_view);
+  CHECK(virtual_view, base::NotFatalUntil::M163);
   for (const auto& virtual_child : virtual_children_) {
     // AXVirtualView::Contains() also checks if the provided virtual view is the
     // same as |this|.
@@ -212,7 +247,7 @@ bool ViewAccessibility::Contains(const AXVirtualView* virtual_view) const {
 
 std::optional<size_t> ViewAccessibility::GetIndexOf(
     const AXVirtualView* virtual_view) const {
-  DCHECK(virtual_view);
+  CHECK(virtual_view, base::NotFatalUntil::M163);
   const auto iter = std::ranges::find(virtual_children_, virtual_view,
                                       &std::unique_ptr<AXVirtualView>::get);
   return iter != virtual_children_.end()
@@ -232,6 +267,17 @@ void ViewAccessibility::GetAccessibleNodeData(ui::AXNodeData* data) const {
   }
 
   *data = data_;
+
+  // Expose the View's id as the author-unique id. Virtual views have no
+  // backing View and retain their existing identity.
+  if (view_) {
+    const int view_id = view_->GetID();
+    if (view_id &&
+        !data->HasStringAttribute(ax::mojom::StringAttribute::kHtmlId)) {
+      data->AddStringAttribute(ax::mojom::StringAttribute::kHtmlId,
+                               "view_" + base::NumberToString(view_id));
+    }
+  }
 }
 
 void ViewAccessibility::NotifyEvent(ax::mojom::Event event_type,
@@ -251,6 +297,19 @@ void ViewAccessibility::NotifyEvent(ax::mojom::Event event_type,
   if (widget && !widget->GetNativeView()) {
     return;
   }
+
+  // Malicious or badly-configured programs hooking accessibility callbacks can
+  // theoretically destroy the view being updated in a number of ways by
+  // immediately injecting events into the current process in response to an
+  // accessibility event. In almost all cases, this makes the calling code
+  // unsafe in ways that are hard to fully harden against.
+  //
+  // Instead of hardening every such point, harden this method to prevent
+  // synchronous destruction of the view being updated through bad re-entrancy.
+  //
+  // TODO(https://crbug.com/578997426): Remove upstream guards when this becomes
+  // a hard error.
+  ViewGuard guard(*view_, base::NotFatalUntil::M165);
 
   AXUpdateNotifier::Get()->NotifyViewEvent(view_, event_type);
 
@@ -273,20 +332,55 @@ bool ViewAccessibility::IsAccessibilityFocusable() const {
 }
 
 bool ViewAccessibility::IsFocusedForTesting() const {
+#if defined(USE_AURA)
+  // Transient popups take accessibility focus without taking FocusManager focus
+  // (`HasFocus()`), so only the overridden view is considered focused.
+  if (AXAuraObjCache::GetPopupFocusOverride()) {
+    return AXAuraObjCache::GetPopupFocusOverride() == view_;
+  }
+#endif
   return view_->HasFocus() &&
          !data_.HasIntAttribute(ax::mojom::IntAttribute::kActivedescendantId);
 }
 
 void ViewAccessibility::SetPopupFocusOverride() {
+#if defined(USE_AURA)
+  AXAuraObjCache::SetPopupFocusOverride(view_);
+#else
   NOTIMPLEMENTED();
+#endif
 }
 
 void ViewAccessibility::EndPopupFocusOverride() {
+#if defined(USE_AURA)
+  AXAuraObjCache::SetPopupFocusOverride(nullptr);
+#else
   NOTIMPLEMENTED();
+#endif
 }
 
 void ViewAccessibility::FireFocusAfterMenuClose() {
   NotifyEvent(ax::mojom::Event::kFocusAfterMenuClose, true);
+}
+
+void ViewAccessibility::NotifyTransientFocus() {
+  if (IsViewsAccessibilityTreeEnabled()) {
+    if (!ready_to_notify_events_) {
+      return;
+    }
+
+    Widget* const widget = GetWidget();
+    if (!widget || !widget->GetNativeView()) {
+      return;
+    }
+
+    if (auto* ax_manager = widget->ax_manager()) {
+      ax_manager->OnTransientFocusRequested(*this);
+    }
+    return;
+  }
+
+  NotifyEvent(ax::mojom::Event::kFocus, true);
 }
 
 void ViewAccessibility::SetIsLeaf(bool value) {
@@ -294,13 +388,17 @@ void ViewAccessibility::SetIsLeaf(bool value) {
     return;
   }
 
+  // GetChildren returns nothing for a leaf, so notify while it still returns
+  // the children being hidden, and only once it returns the ones being shown.
   if (value) {
+    NotifyChildrenRemoved();
     PruneSubtree();
+    is_leaf_ = value;
   } else {
+    is_leaf_ = value;
     UnpruneSubtree();
+    NotifyChildrenAdded();
   }
-
-  is_leaf_ = value;
 }
 
 bool ViewAccessibility::IsLeaf() const {
@@ -334,38 +432,27 @@ bool ViewAccessibility::GetIsPruned() const {
 
 void ViewAccessibility::SetCharacterOffsets(
     const std::vector<int32_t>& offsets) {
-  data_.AddIntListAttribute(ax::mojom::IntListAttribute::kCharacterOffsets,
-                            offsets);
-
-  OnIntListAttributeChanged(ax::mojom::IntListAttribute::kCharacterOffsets,
-                            offsets);
-  NotifyDataChanged();
+  SetIntListAttribute(ax::mojom::IntListAttribute::kCharacterOffsets, offsets);
 }
 
-const std::vector<int32_t>& ViewAccessibility::GetCharacterOffsets() const {
+base::span<const int32_t> ViewAccessibility::GetCharacterOffsets() const {
   return data_.GetIntListAttribute(
       ax::mojom::IntListAttribute::kCharacterOffsets);
 }
 
 void ViewAccessibility::SetWordStarts(const std::vector<int32_t>& offsets) {
-  data_.AddIntListAttribute(ax::mojom::IntListAttribute::kWordStarts, offsets);
-
-  OnIntListAttributeChanged(ax::mojom::IntListAttribute::kWordStarts, offsets);
-  NotifyDataChanged();
+  SetIntListAttribute(ax::mojom::IntListAttribute::kWordStarts, offsets);
 }
 
-const std::vector<int32_t>& ViewAccessibility::GetWordStarts() const {
+base::span<const int32_t> ViewAccessibility::GetWordStarts() const {
   return data_.GetIntListAttribute(ax::mojom::IntListAttribute::kWordStarts);
 }
 
 void ViewAccessibility::SetWordEnds(const std::vector<int32_t>& offsets) {
-  data_.AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds, offsets);
-
-  OnIntListAttributeChanged(ax::mojom::IntListAttribute::kWordEnds, offsets);
-  NotifyDataChanged();
+  SetIntListAttribute(ax::mojom::IntListAttribute::kWordEnds, offsets);
 }
 
-const std::vector<int32_t>& ViewAccessibility::GetWordEnds() const {
+base::span<const int32_t> ViewAccessibility::GetWordEnds() const {
   return data_.GetIntListAttribute(ax::mojom::IntListAttribute::kWordEnds);
 }
 
@@ -384,29 +471,19 @@ void ViewAccessibility::ClearTextOffsets() {
 }
 
 void ViewAccessibility::SetControlIds(const std::vector<int32_t>& ids) {
-  data_.AddIntListAttribute(ax::mojom::IntListAttribute::kControlsIds, ids);
-  NotifyDataChanged();
+  SetIntListAttribute(ax::mojom::IntListAttribute::kControlsIds, ids);
 }
 
 void ViewAccessibility::RemoveControlIds() {
-  data_.RemoveIntListAttribute(ax::mojom::IntListAttribute::kControlsIds);
-  NotifyDataChanged();
+  RemoveIntListAttribute(ax::mojom::IntListAttribute::kControlsIds);
 }
 
 void ViewAccessibility::SetClipsChildren(bool clips_children) {
-  data_.AddBoolAttribute(ax::mojom::BoolAttribute::kClipsChildren,
-                         clips_children);
-
-  OnBoolAttributeChanged(ax::mojom::BoolAttribute::kClipsChildren,
-                         clips_children);
-  NotifyDataChanged();
+  SetBoolAttribute(ax::mojom::BoolAttribute::kClipsChildren, clips_children);
 }
 
 void ViewAccessibility::SetClassName(const std::string& class_name) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kClassName, class_name);
-
-  OnStringAttributeChanged(ax::mojom::StringAttribute::kClassName, class_name);
-  NotifyDataChanged();
+  SetStringAttribute(ax::mojom::StringAttribute::kClassName, class_name);
 }
 
 void ViewAccessibility::SetHasPopup(const ax::mojom::HasPopup has_popup) {
@@ -490,7 +567,8 @@ void ViewAccessibility::SetName(std::u16string name,
     // is a common pattern, and then the View sets the accessible name to the
     // same string, we need to make sure that we clear the description.
     // Otherwise we'll end up with the same accessible name and description.
-    if (GetCachedName() == view_->GetTooltipText() &&
+    if (!view_->GetTooltipText().empty() &&
+        GetCachedName() == view_->GetTooltipText() &&
         GetCachedDescription() == view_->GetTooltipText()) {
       RemoveDescription();
     }
@@ -502,6 +580,7 @@ void ViewAccessibility::SetName(std::u16string name,
                            base::UTF16ToUTF8(name));
 
   NotifyEvent(ax::mojom::Event::kTextChanged, true);
+  FireLiveRegionChangedIfNeeded(LiveRegionEventTrigger::kText);
   NotifyDataChanged();
 }
 
@@ -519,9 +598,11 @@ void ViewAccessibility::SetName(std::u16string name) {
 }
 
 void ViewAccessibility::SetName(View& naming_view) {
-  DCHECK_NE(view_, &naming_view);
+  CHECK_NE(view_, &naming_view, base::NotFatalUntil::M163);
 
   std::u16string name = naming_view.GetViewAccessibility().GetCachedName();
+  // TODO(crbug.com/585992395): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!name.empty());
   SetName(std::move(name), ax::mojom::NameFrom::kRelatedElement);
 
@@ -559,15 +640,11 @@ void ViewAccessibility::SetRoleDescription(
   }
 
   if (!role_description.empty()) {
-    data_.AddStringAttribute(ax::mojom::StringAttribute::kRoleDescription,
-                             base::UTF16ToUTF8(role_description));
+    SetStringAttribute(ax::mojom::StringAttribute::kRoleDescription,
+                       base::UTF16ToUTF8(role_description));
   } else {
     RemoveRoleDescription();
   }
-
-  OnStringAttributeChanged(ax::mojom::StringAttribute::kRoleDescription,
-                           base::UTF16ToUTF8(role_description));
-  NotifyDataChanged();
 }
 
 void ViewAccessibility::SetRoleDescription(
@@ -581,11 +658,7 @@ std::u16string ViewAccessibility::GetRoleDescription() const {
 }
 
 void ViewAccessibility::RemoveRoleDescription() {
-  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kRoleDescription);
-
-  OnStringAttributeChanged(ax::mojom::StringAttribute::kRoleDescription,
-                           std::nullopt);
-  NotifyDataChanged();
+  RemoveStringAttribute(ax::mojom::StringAttribute::kRoleDescription);
 }
 
 void ViewAccessibility::SetIsEditable(bool editable) {
@@ -602,80 +675,47 @@ void ViewAccessibility::SetBounds(const gfx::RectF& bounds) {
 }
 
 void ViewAccessibility::SetPosInSet(int pos_in_set) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kPosInSet, pos_in_set);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kPosInSet, pos_in_set);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kPosInSet, pos_in_set);
 }
 
 void ViewAccessibility::SetSetSize(int set_size) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kSetSize, set_size);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kSetSize, set_size);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kSetSize, set_size);
 }
 
 void ViewAccessibility::ClearPosInSet() {
-  data_.RemoveIntAttribute(ax::mojom::IntAttribute::kPosInSet);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kPosInSet, 0);
-  NotifyDataChanged();
+  RemoveIntAttribute(ax::mojom::IntAttribute::kPosInSet);
 }
 
 void ViewAccessibility::ClearSetSize() {
-  data_.RemoveIntAttribute(ax::mojom::IntAttribute::kSetSize);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kSetSize, 0);
-  NotifyDataChanged();
+  RemoveIntAttribute(ax::mojom::IntAttribute::kSetSize);
 }
 
 void ViewAccessibility::SetScrollX(int scroll_x) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kScrollX, scroll_x);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kScrollX, scroll_x);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kScrollX, scroll_x);
 }
 
 void ViewAccessibility::SetScrollXMin(int scroll_x_min) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kScrollXMin, scroll_x_min);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kScrollXMin, scroll_x_min);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kScrollXMin, scroll_x_min);
 }
 
 void ViewAccessibility::SetScrollXMax(int scroll_x_max) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kScrollXMax, scroll_x_max);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kScrollXMax, scroll_x_max);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kScrollXMax, scroll_x_max);
 }
 
 void ViewAccessibility::SetScrollY(int scroll_y) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kScrollY, scroll_y);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kScrollY, scroll_y);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kScrollY, scroll_y);
 }
 
 void ViewAccessibility::SetScrollYMin(int scroll_y_min) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kScrollYMin, scroll_y_min);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kScrollYMin, scroll_y_min);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kScrollYMin, scroll_y_min);
 }
 
 void ViewAccessibility::SetScrollYMax(int scroll_y_max) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kScrollYMax, scroll_y_max);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kScrollYMax, scroll_y_max);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kScrollYMax, scroll_y_max);
 }
 
 void ViewAccessibility::SetIsScrollable(bool is_scrollable) {
-  data_.AddBoolAttribute(ax::mojom::BoolAttribute::kScrollable, is_scrollable);
-
-  OnBoolAttributeChanged(ax::mojom::BoolAttribute::kScrollable, is_scrollable);
-  NotifyDataChanged();
+  SetBoolAttribute(ax::mojom::BoolAttribute::kScrollable, is_scrollable);
 }
 
 void ViewAccessibility::SetActiveDescendant(
@@ -800,10 +840,12 @@ void ViewAccessibility::SetIsEnabled(bool is_enabled) {
   OnIntAttributeChanged(ax::mojom::IntAttribute::kRestriction,
                         static_cast<int32_t>(data_.GetRestriction()));
 
-  // TODO(crbug.com/40896388): We need a specific enabled-changed event for
-  // this. Some platforms have specific state-changed events and this generic
-  // event does not suggest what changed.
-  NotifyEvent(ax::mojom::Event::kStateChanged, true);
+  // Ignored nodes are not exposed to the platform accessibility tree. Firing
+  // state-change events on them is incorrect and produces noise that may
+  // confuse assistive technologies.
+  if (!GetIsIgnored()) {
+    NotifyEvent(ax::mojom::Event::kEnabledChanged, true);
+  }
   NotifyDataChanged();
 }
 
@@ -812,72 +854,39 @@ bool ViewAccessibility::GetIsEnabled() const {
 }
 
 void ViewAccessibility::SetTableRowCount(int row_count) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTableRowCount, row_count);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableRowCount, row_count);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTableRowCount, row_count);
 }
 
 void ViewAccessibility::SetTableColumnCount(int column_count) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTableColumnCount,
-                        column_count);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableColumnCount,
-                        column_count);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTableColumnCount, column_count);
 }
 
 void ViewAccessibility::SetAriaTableRowCount(int row_count) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kAriaRowCount, row_count);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kAriaRowCount, row_count);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kAriaRowCount, row_count);
 }
 
 void ViewAccessibility::SetAriaTableColumnCount(int column_count) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kAriaColumnCount,
-                        column_count);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kAriaColumnCount,
-                        column_count);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kAriaColumnCount, column_count);
 }
 
 void ViewAccessibility::ClearTableRowCount() {
-  data_.RemoveIntAttribute(ax::mojom::IntAttribute::kTableRowCount);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableRowCount, std::nullopt);
-  NotifyDataChanged();
+  RemoveIntAttribute(ax::mojom::IntAttribute::kTableRowCount);
 }
 
 void ViewAccessibility::ClearTableColumnCount() {
-  data_.RemoveIntAttribute(ax::mojom::IntAttribute::kTableColumnCount);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableColumnCount,
-                        std::nullopt);
-  NotifyDataChanged();
+  RemoveIntAttribute(ax::mojom::IntAttribute::kTableColumnCount);
 }
 
 void ViewAccessibility::ClearAriaTableRowCount() {
-  data_.RemoveIntAttribute(ax::mojom::IntAttribute::kAriaRowCount);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kAriaRowCount, std::nullopt);
-  NotifyDataChanged();
+  RemoveIntAttribute(ax::mojom::IntAttribute::kAriaRowCount);
 }
 
 void ViewAccessibility::ClearAriaTableColumnCount() {
-  data_.RemoveIntAttribute(ax::mojom::IntAttribute::kAriaColumnCount);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kAriaColumnCount,
-                        std::nullopt);
-  NotifyDataChanged();
+  RemoveIntAttribute(ax::mojom::IntAttribute::kAriaColumnCount);
 }
 
 void ViewAccessibility::SetTableRowIndex(int cell_index) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTableRowIndex, cell_index);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableRowIndex, cell_index);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTableRowIndex, cell_index);
 }
 
 int ViewAccessibility::GetTableRowIndex() const {
@@ -885,45 +894,25 @@ int ViewAccessibility::GetTableRowIndex() const {
 }
 
 void ViewAccessibility::SetTableCellColumnIndex(int cell_index) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTableCellColumnIndex,
-                        cell_index);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableCellColumnIndex,
-                        cell_index);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTableCellColumnIndex, cell_index);
 }
 
 void ViewAccessibility::SetTableCellRowIndex(int row_index) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTableCellRowIndex, row_index);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableCellRowIndex, row_index);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTableCellRowIndex, row_index);
 }
 
 void ViewAccessibility::SetTableCellRowSpan(int row_span) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTableCellRowSpan, row_span);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableCellRowSpan, row_span);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTableCellRowSpan, row_span);
 }
 
 void ViewAccessibility::SetTableCellColumnSpan(int column_span) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTableCellColumnSpan,
-                        column_span);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kTableCellColumnSpan,
-                        column_span);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTableCellColumnSpan, column_span);
 }
 
 void ViewAccessibility::SetSortDirection(
     ax::mojom::SortDirection sort_direction) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kSortDirection,
-                        static_cast<int>(sort_direction));
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kSortDirection,
-                        static_cast<int>(sort_direction));
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kSortDirection,
+                  static_cast<int>(sort_direction));
 }
 
 void ViewAccessibility::ClearDescriptionAndDescriptionFrom() {
@@ -951,8 +940,7 @@ void ViewAccessibility::SetDescription(
   if (description.empty() &&
       description_from !=
           ax::mojom::DescriptionFrom::kAttributeExplicitlyEmpty) {
-    data_.RemoveStringAttribute(ax::mojom::StringAttribute::kDescription);
-    data_.RemoveIntAttribute(ax::mojom::IntAttribute::kDescriptionFrom);
+    RemoveDescription();
     return;
   }
 
@@ -974,7 +962,7 @@ void ViewAccessibility::SetDescription(
 
 void ViewAccessibility::SetDescription(View& describing_view) {
   CHECK(view_);
-  DCHECK_NE(view_, &describing_view);
+  CHECK_NE(view_, &describing_view, base::NotFatalUntil::M163);
 
   std::u16string name = describing_view.GetViewAccessibility().GetCachedName();
   DCHECK(!name.empty())
@@ -1004,6 +992,13 @@ void ViewAccessibility::OnTooltipTextChanged(
     return;
   }
 
+  // `kAttributeExplicitlyEmpty` opts out of alternative description sources
+  // such as the tooltip text.
+  if (data_.GetDescriptionFrom() ==
+      ax::mojom::DescriptionFrom::kAttributeExplicitlyEmpty) {
+    return;
+  }
+
   if (data_.HasStringAttribute(ax::mojom::StringAttribute::kDescription) &&
       view_->GetTooltipText() == GetCachedDescription()) {
     return;
@@ -1027,7 +1022,7 @@ void ViewAccessibility::OnTooltipTextChanged(
 }
 
 void ViewAccessibility::OnViewAddedToWidget() {
-  if (ViewAccessibility* parent = GetUnignoredParent()) {
+  if (ViewAccessibility* parent = GetViewAccessibilityParent()) {
     AXUpdateNotifier::Get()->NotifyChildAdded(this, parent);
   }
 
@@ -1063,7 +1058,7 @@ void ViewAccessibility::OnViewRemovedFromWidget() {
   // Unregister virtual children before this view itself.
   OnVirtualViewRemovedFromWidget();
 
-  if (ViewAccessibility* parent = GetUnignoredParent()) {
+  if (ViewAccessibility* parent = GetViewAccessibilityParent()) {
     AXUpdateNotifier::Get()->NotifyChildRemoved(this, parent);
   }
 }
@@ -1082,10 +1077,22 @@ void ViewAccessibility::OnVirtualViewRemovedFromWidget() {
   }
 }
 
+void ViewAccessibility::NotifyChildrenAdded() {
+  for (ViewAccessibility* child : GetChildren()) {
+    AXUpdateNotifier::Get()->NotifyChildAdded(child, this);
+    child->NotifyChildrenAdded();
+  }
+}
+
+void ViewAccessibility::NotifyChildrenRemoved() {
+  for (ViewAccessibility* child : GetChildren()) {
+    child->NotifyChildrenRemoved();
+    AXUpdateNotifier::Get()->NotifyChildRemoved(child, this);
+  }
+}
+
 void ViewAccessibility::SetPlaceholder(const std::string& placeholder) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kPlaceholder,
-                           placeholder);
-  NotifyDataChanged();
+  SetStringAttribute(ax::mojom::StringAttribute::kPlaceholder, placeholder);
 }
 
 void ViewAccessibility::AddAction(ax::mojom::Action action) {
@@ -1116,43 +1123,32 @@ ax::mojom::CheckedState ViewAccessibility::GetCheckedState() const {
 
 void ViewAccessibility::RemoveCheckedState() {
   if (data_.HasCheckedState()) {
-    data_.RemoveIntAttribute(ax::mojom::IntAttribute::kCheckedState);
-
-    OnIntAttributeChanged(ax::mojom::IntAttribute::kCheckedState, std::nullopt);
-    NotifyDataChanged();
+    RemoveIntAttribute(ax::mojom::IntAttribute::kCheckedState);
   }
 }
 
 void ViewAccessibility::SetKeyShortcuts(const std::string& key_shortcuts) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kKeyShortcuts,
-                           key_shortcuts);
-  NotifyDataChanged();
+  SetStringAttribute(ax::mojom::StringAttribute::kKeyShortcuts, key_shortcuts);
 }
 
 void ViewAccessibility::RemoveKeyShortcuts() {
-  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kKeyShortcuts);
-  NotifyDataChanged();
+  RemoveStringAttribute(ax::mojom::StringAttribute::kKeyShortcuts);
 }
 
 void ViewAccessibility::SetAccessKey(const std::string& access_key) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kAccessKey, access_key);
-  NotifyDataChanged();
+  SetStringAttribute(ax::mojom::StringAttribute::kAccessKey, access_key);
 }
 
 void ViewAccessibility::RemoveAccessKey() {
-  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kAccessKey);
-  NotifyDataChanged();
+  RemoveStringAttribute(ax::mojom::StringAttribute::kAccessKey);
 }
 
 void ViewAccessibility::SetChildTreeNodeAppId(const std::string& app_id) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kChildTreeNodeAppId,
-                           app_id);
-  NotifyDataChanged();
+  SetStringAttribute(ax::mojom::StringAttribute::kChildTreeNodeAppId, app_id);
 }
 
 void ViewAccessibility::RemoveChildTreeNodeAppId() {
-  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kChildTreeNodeAppId);
-  NotifyDataChanged();
+  RemoveStringAttribute(ax::mojom::StringAttribute::kChildTreeNodeAppId);
 }
 
 void ViewAccessibility::SetIsSelected(bool selected) {
@@ -1164,12 +1160,14 @@ void ViewAccessibility::SetIsSelected(bool selected) {
   data_.AddBoolAttribute(ax::mojom::BoolAttribute::kSelected, selected);
 
   OnBoolAttributeChanged(ax::mojom::BoolAttribute::kSelected, selected);
+  NotifyEvent(ax::mojom::Event::kSelection, true);
 
-  // We only want to send the notification if the view gets selected,
-  // this is since the event serves to notify of a selection being made, not of
-  // a selection being unmade.
-  if (selected) {
-    NotifyEvent(ax::mojom::Event::kSelection, true);
+  for (ViewAccessibility* ancestor = GetViewAccessibilityParent(); ancestor;
+       ancestor = ancestor->GetViewAccessibilityParent()) {
+    if (ui::IsContainerWithSelectableChildren(ancestor->GetCachedRole())) {
+      ancestor->NotifyEvent(ax::mojom::Event::kSelectedChildrenChanged, true);
+      break;
+    }
   }
 
   NotifyDataChanged();
@@ -1181,8 +1179,7 @@ void ViewAccessibility::SetIsMultiselectable(bool multiselectable) {
 }
 
 void ViewAccessibility::SetIsModal(bool modal) {
-  data_.AddBoolAttribute(ax::mojom::BoolAttribute::kModal, modal);
-  NotifyDataChanged();
+  SetBoolAttribute(ax::mojom::BoolAttribute::kModal, modal);
 }
 
 void ViewAccessibility::AddHTMLAttributes(
@@ -1253,19 +1250,204 @@ void ViewAccessibility::SetShowContextMenu(bool show_context_menu) {
   NotifyDataChanged();
 }
 
-void ViewAccessibility::SetContainerLiveStatus(const std::string& status) {
+// static
+const char* ViewAccessibility::LiveRegionStatusToString(
+    LiveRegionStatus status) {
+  switch (status) {
+    case LiveRegionStatus::kPolite:
+      return "polite";
+    case LiveRegionStatus::kAssertive:
+      return "assertive";
+    case LiveRegionStatus::kOff:
+      return "off";
+  }
+}
+
+namespace {
+
+struct LiveRegionRelevantEntry {
+  uint8_t mask;
+  const char* name;
+};
+
+constexpr LiveRegionRelevantEntry kLiveRegionRelevantEntries[] = {
+    {ViewAccessibility::kLiveRegionRelevantAdditions, "additions"},
+    {ViewAccessibility::kLiveRegionRelevantText, "text"},
+    {ViewAccessibility::kLiveRegionRelevantRemovals, "removals"},
+};
+
+}  // namespace
+
+// static
+std::string ViewAccessibility::LiveRegionRelevantToString(uint8_t relevant) {
+  if (!relevant) {
+    relevant = kLiveRegionRelevantDefault;
+  } else if (relevant == kLiveRegionRelevantAll) {
+    return "all";
+  }
+
+  std::string result;
+  for (const auto& entry : kLiveRegionRelevantEntries) {
+    if (relevant & entry.mask) {
+      if (!result.empty()) {
+        result += " ";
+      }
+      result += entry.name;
+    }
+  }
+  return result;
+}
+
+// static
+uint8_t ViewAccessibility::LiveRegionRelevantFromString(
+    const std::string& relevant) {
+  if (relevant == "all") {
+    return kLiveRegionRelevantAll;
+  }
+  uint8_t result = 0;
+  for (const auto& entry : kLiveRegionRelevantEntries) {
+    if (relevant.find(entry.name) != std::string::npos) {
+      result |= entry.mask;
+    }
+  }
+  return result;
+}
+
+void ViewAccessibility::SetLiveRegionContainer(LiveRegionStatus live_status,
+                                               uint8_t relevant,
+                                               bool atomic) {
+  const char* live_status_str = LiveRegionStatusToString(live_status);
+  const std::string relevant_str = LiveRegionRelevantToString(relevant);
+
+  data_.AddStringAttribute(ax::mojom::StringAttribute::kLiveStatus,
+                           live_status_str);
+  data_.AddStringAttribute(ax::mojom::StringAttribute::kLiveRelevant,
+                           relevant_str);
+  data_.AddBoolAttribute(ax::mojom::BoolAttribute::kLiveAtomic, atomic);
   data_.AddStringAttribute(ax::mojom::StringAttribute::kContainerLiveStatus,
-                           status);
+                           live_status_str);
+  data_.AddStringAttribute(ax::mojom::StringAttribute::kContainerLiveRelevant,
+                           relevant_str);
+
+  UpdateContainerLiveStatusRecursive();
   NotifyDataChanged();
 }
 
-void ViewAccessibility::RemoveContainerLiveStatus() {
-  if (!data_.HasStringAttribute(
-          ax::mojom::StringAttribute::kContainerLiveStatus)) {
+void ViewAccessibility::RemoveLiveRegionContainer() {
+  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kLiveStatus);
+  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kLiveRelevant);
+  data_.RemoveBoolAttribute(ax::mojom::BoolAttribute::kLiveAtomic);
+  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kContainerLiveStatus);
+  data_.RemoveStringAttribute(
+      ax::mojom::StringAttribute::kContainerLiveRelevant);
+
+  UpdateContainerLiveStatusRecursive();
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::UpdateContainerLiveStatus() {
+  std::string status =
+      data_.GetStringAttribute(ax::mojom::StringAttribute::kLiveStatus);
+  std::string relevant;
+  if (status.empty()) {
+    ViewAccessibility* parent = GetViewAccessibilityParent();
+    if (parent) {
+      status = parent->data_.GetStringAttribute(
+          ax::mojom::StringAttribute::kContainerLiveStatus);
+      relevant = parent->data_.GetStringAttribute(
+          ax::mojom::StringAttribute::kContainerLiveRelevant);
+    }
+  } else {
+    relevant =
+        data_.GetStringAttribute(ax::mojom::StringAttribute::kLiveRelevant);
+  }
+
+  if (status.empty()) {
+    data_.RemoveStringAttribute(
+        ax::mojom::StringAttribute::kContainerLiveStatus);
+    data_.RemoveStringAttribute(
+        ax::mojom::StringAttribute::kContainerLiveRelevant);
+  } else {
+    data_.AddStringAttribute(ax::mojom::StringAttribute::kContainerLiveStatus,
+                             status);
+    if (!relevant.empty()) {
+      data_.AddStringAttribute(
+          ax::mojom::StringAttribute::kContainerLiveRelevant, relevant);
+    }
+  }
+}
+
+void ViewAccessibility::UpdateContainerLiveStatusRecursive() {
+  UpdateContainerLiveStatus();
+
+  if (view_) {
+    internal::ScopedChildrenLock lock(view_);
+    for (auto& child : view_->children()) {
+      child->GetViewAccessibility().UpdateContainerLiveStatusRecursive();
+    }
+  }
+
+  for (auto& child : virtual_children()) {
+    child->UpdateContainerLiveStatusRecursive();
+  }
+}
+
+void ViewAccessibility::FireLiveRegionChangedIfNeeded(
+    LiveRegionEventTrigger trigger) {
+  std::string container_live_status = data_.GetStringAttribute(
+      ax::mojom::StringAttribute::kContainerLiveStatus);
+  if (container_live_status.empty() || container_live_status == "off") {
     return;
   }
-  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kContainerLiveStatus);
-  NotifyDataChanged();
+
+  // Walk up ancestors to find the live region root (the view with kLiveStatus).
+  ViewAccessibility* live_region_root = this;
+  while (live_region_root) {
+    if (live_region_root->data_.HasStringAttribute(
+            ax::mojom::StringAttribute::kLiveStatus)) {
+      break;
+    }
+    live_region_root = live_region_root->GetViewAccessibilityParent();
+  }
+
+  if (!live_region_root) {
+    return;
+  }
+
+  // Check if the trigger type is included in the aria-relevant attribute.
+  const std::string relevant_str = live_region_root->data_.GetStringAttribute(
+      ax::mojom::StringAttribute::kContainerLiveRelevant);
+  const uint8_t relevant = relevant_str.empty()
+                               ? kLiveRegionRelevantDefault
+                               : LiveRegionRelevantFromString(relevant_str);
+  uint8_t trigger_bit = 0;
+  switch (trigger) {
+    case LiveRegionEventTrigger::kAdditions:
+      trigger_bit = kLiveRegionRelevantAdditions;
+      break;
+    case LiveRegionEventTrigger::kText:
+      trigger_bit = kLiveRegionRelevantText;
+      break;
+    case LiveRegionEventTrigger::kRemovals:
+      trigger_bit = kLiveRegionRelevantRemovals;
+      break;
+  }
+  if (!(relevant & trigger_bit)) {
+    return;
+  }
+
+  // Only fire for text changes on the container itself (not descendants),
+  // and only when there is content to announce.
+  if (trigger == LiveRegionEventTrigger::kText) {
+    if (this != live_region_root) {
+      return;
+    }
+    if (live_region_root->GetCachedName().empty()) {
+      return;
+    }
+  }
+
+  live_region_root->NotifyEvent(ax::mojom::Event::kLiveRegionChanged, true);
 }
 
 void ViewAccessibility::SetValue(const std::string& value) {
@@ -1278,11 +1460,16 @@ void ViewAccessibility::SetValue(const std::string& value) {
     OnStringAttributeChanged(ax::mojom::StringAttribute::kValue, value);
     NotifyEvent(ax::mojom::Event::kValueChanged, true);
 
-    // Only fire a text changed event on text fields and select elements to
-    // mimic what is done in the web content.
+    // TODO(crbug.com/40672441): Remove this once ViewsAX is enabled on
+    // Windows. Only fire a text changed event on text fields and select
+    // elements on Windows so that UIA fires UIA_Text_TextChangedEventId.
+    // On macOS and Linux, this incorrectly maps to title/name-changed
+    // events rather than value-changed events.
+#if BUILDFLAG(IS_WIN)
     if (data_.IsTextField() || ui::IsSelectElement(data_.role)) {
       NotifyEvent(ax::mojom::Event::kTextChanged, true);
     }
+#endif
   }
 
   NotifyDataChanged();
@@ -1309,9 +1496,34 @@ std::u16string ViewAccessibility::GetValue() const {
       data_.GetStringAttribute(ax::mojom::StringAttribute::kValue));
 }
 
+void ViewAccessibility::SetValueForRange(float value) {
+  SetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange, value);
+}
+
+void ViewAccessibility::SetMinValueForRange(float value) {
+  SetFloatAttribute(ax::mojom::FloatAttribute::kMinValueForRange, value);
+}
+
+void ViewAccessibility::SetMaxValueForRange(float value) {
+  SetFloatAttribute(ax::mojom::FloatAttribute::kMaxValueForRange, value);
+}
+
 void ViewAccessibility::SetDefaultActionVerb(
     const ax::mojom::DefaultActionVerb default_action_verb) {
+  if (data_.GetDefaultActionVerb() == default_action_verb) {
+    return;
+  }
+
+  if (default_action_verb == ax::mojom::DefaultActionVerb::kNone) {
+    RemoveDefaultActionVerb();
+    return;
+  }
+
   data_.SetDefaultActionVerb(default_action_verb);
+
+  OnIntAttributeChanged(ax::mojom::IntAttribute::kDefaultActionVerb,
+                        static_cast<int32_t>(default_action_verb));
+  NotifyDataChanged();
 }
 
 ax::mojom::DefaultActionVerb ViewAccessibility::GetDefaultActionVerb() const {
@@ -1319,17 +1531,11 @@ ax::mojom::DefaultActionVerb ViewAccessibility::GetDefaultActionVerb() const {
 }
 
 void ViewAccessibility::RemoveDefaultActionVerb() {
-  data_.RemoveIntAttribute(ax::mojom::IntAttribute::kDefaultActionVerb);
-
-  OnIntAttributeChanged(ax::mojom::IntAttribute::kDefaultActionVerb,
-                        std::nullopt);
-  NotifyDataChanged();
+  RemoveIntAttribute(ax::mojom::IntAttribute::kDefaultActionVerb);
 }
 
 void ViewAccessibility::SetAutoComplete(const std::string& autocomplete) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kAutoComplete,
-                           autocomplete);
-  NotifyDataChanged();
+  SetStringAttribute(ax::mojom::StringAttribute::kAutoComplete, autocomplete);
 }
 
 void ViewAccessibility::SetHasFocusableAncestor(bool ancestor_focusable) {
@@ -1435,6 +1641,7 @@ void ViewAccessibility::OnViewHasNewAncestor(const View* new_ancestor) {
   is_invisible_by_inheritance_ = parent_invisible;
 
   UpdateInvisibleState();
+  UpdateContainerLiveStatus();
 
   // We only want to propagate the `ancestor_focusable` value if it's true. This
   // is because if this view is unfocusable, and it gets added to a tree with a
@@ -1456,13 +1663,37 @@ void ViewAccessibility::OnViewHasNewAncestor(const View* new_ancestor) {
   }
 }
 
+void ViewAccessibility::OnViewParentChanged() {
+  CHECK(view_);
+  if (view_->parent()) {
+    OnViewHasNewAncestor(view_->parent());
+  }
+
+  UpdateOffsetContainerId();
+}
+
+ui::AXNodeID ViewAccessibility::GetOffsetContainerId() const {
+  CHECK(view_);
+  const ViewAccessibility* parent = GetViewAccessibilityParent();
+  return parent ? static_cast<ui::AXNodeID>(parent->GetUniqueId())
+                : ui::kInvalidAXNodeID;
+}
+
+void ViewAccessibility::UpdateOffsetContainerId() {
+  const ui::AXNodeID offset_container_id = GetOffsetContainerId();
+  if (data_.relative_bounds.offset_container_id == offset_container_id) {
+    return;
+  }
+
+  data_.relative_bounds.offset_container_id = offset_container_id;
+  NotifyDataChanged();
+}
+
 void ViewAccessibility::SetRootViewURL(const std::string& url) {
   CHECK(view_);
   CHECK(!view_->parent())
       << "This method should only be called on the RootView.";
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kUrl, url);
-  OnStringAttributeChanged(ax::mojom::StringAttribute::kUrl, url);
-  NotifyDataChanged();
+  SetStringAttribute(ax::mojom::StringAttribute::kUrl, url);
 }
 
 void ViewAccessibility::SetRootViewIsReadyToNotifyEvents() {
@@ -1481,30 +1712,34 @@ void ViewAccessibility::UpdateInvisibleState() {
 }
 
 void ViewAccessibility::SetChildTreeID(ui::AXTreeID tree_id) {
-  CHECK(view_);
-  if (tree_id != ui::AXTreeIDUnknown()) {
-    data_.AddChildTreeId(tree_id);
+  CHECK_NE(tree_id, ui::AXTreeIDUnknown())
+      << "Call RemoveChildTreeID to remove the bridge to a child tree.";
 
-    const views::Widget* widget = GetWidget();
-    if (widget && widget->GetNativeView() && display::Screen::Get()) {
-      // TODO(accessibility): There potentially could be an issue where the
-      // device scale factor changes from the time the tree ID is set to the
-      // time `GetAccessibleNodeData` is queried. If this ever pops up, a
-      // potential solution could be to make ViewAccessibility a DisplayObserver
-      // and add `this` as an observer when the tree ID is set. Then, when the
-      // display changes, we can update the scale factor in the cache, probably
-      // by implementing `OnDisplayMetricsChanged`.
-      const float scale_factor =
-          display::Screen::Get()
-              ->GetDisplayNearestView(widget->GetNativeView())
-              .device_scale_factor();
-      SetChildTreeScaleFactor(scale_factor);
-    }
+  // The child tree hides the children. Notify before the attribute changes,
+  // while GetChildren still returns them.
+  NotifyChildrenRemoved();
 
-    OnStringAttributeChanged(ax::mojom::StringAttribute::kChildTreeId,
-                             tree_id.ToString());
-    NotifyDataChanged();
+  data_.AddChildTreeId(tree_id);
+
+  const views::Widget* widget = GetWidget();
+  if (widget && widget->GetNativeView() && display::Screen::Get()) {
+    // TODO(accessibility): There potentially could be an issue where the
+    // device scale factor changes from the time the tree ID is set to the
+    // time `GetAccessibleNodeData` is queried. If this ever pops up, a
+    // potential solution could be to make ViewAccessibility a DisplayObserver
+    // and add `this` as an observer when the tree ID is set. Then, when the
+    // display changes, we can update the scale factor in the cache, probably
+    // by implementing `OnDisplayMetricsChanged`.
+    const float scale_factor =
+        display::Screen::Get()
+            ->GetDisplayNearestView(widget->GetNativeView())
+            .device_scale_factor();
+    SetChildTreeScaleFactor(scale_factor);
   }
+
+  OnStringAttributeChanged(ax::mojom::StringAttribute::kChildTreeId,
+                           tree_id.ToString());
+  NotifyDataChanged();
 }
 
 ui::AXTreeID ViewAccessibility::GetChildTreeID() const {
@@ -1513,7 +1748,15 @@ ui::AXTreeID ViewAccessibility::GetChildTreeID() const {
 }
 
 void ViewAccessibility::RemoveChildTreeID() {
+  const bool had_child_tree_id = data_.HasChildTreeID();
+
   data_.RemoveStringAttribute(ax::mojom::StringAttribute::kChildTreeId);
+
+  // Callers remove the child tree id repeatedly, so only notify when this call
+  // is the one that exposes the children again.
+  if (had_child_tree_id) {
+    NotifyChildrenAdded();
+  }
 
   OnStringAttributeChanged(ax::mojom::StringAttribute::kChildTreeId,
                            std::string());
@@ -1546,27 +1789,89 @@ gfx::NativeViewAccessible ViewAccessibility::GetNativeObject() const {
 }
 
 void ViewAccessibility::AnnounceAlert(std::u16string_view text) {
-  if (auto* const widget = GetWidget()) {
-    if (auto* const root_view =
-            static_cast<internal::RootView*>(widget->GetRootView())) {
-      root_view->AnnounceTextAs(std::u16string(text),
-                                ui::AXPlatformNode::AnnouncementType::kAlert);
-    }
-  }
+  Announce(text, ax::mojom::AriaNotificationPriority::kHigh);
 }
 
 void ViewAccessibility::AnnouncePolitely(std::u16string_view text) {
-  if (auto* const widget = GetWidget()) {
-    if (auto* const root_view =
-            static_cast<internal::RootView*>(widget->GetRootView())) {
-      root_view->AnnounceTextAs(std::u16string(text),
-                                ui::AXPlatformNode::AnnouncementType::kPolite);
-    }
-  }
+  Announce(text, ax::mojom::AriaNotificationPriority::kNormal);
 }
 
 void ViewAccessibility::AnnounceText(std::u16string_view text) {
   AnnounceAlert(text);
+}
+
+void ViewAccessibility::Announce(std::u16string_view text,
+                                 ax::mojom::AriaNotificationPriority priority) {
+  if (text.empty()) {
+    return;
+  }
+
+  auto* widget = GetWidget();
+  if (!widget) {
+    return;
+  }
+
+  auto* root_view = static_cast<internal::RootView*>(widget->GetRootView());
+  if (!root_view) {
+    return;
+  }
+
+  if (IsViewsAccessibilityTreeEnabled()) {
+    if (auto* manager = widget->ax_manager();
+        manager && manager->is_enabled()) {
+      root_view->GetViewAccessibility().AddAriaNotification(text, priority);
+    }
+    return;
+  }
+
+  root_view->AnnounceTextAs(
+      std::u16string(text),
+      priority == ax::mojom::AriaNotificationPriority::kHigh
+          ? ui::AXPlatformNode::AnnouncementType::kAlert
+          : ui::AXPlatformNode::AnnouncementType::kPolite);
+}
+
+void ViewAccessibility::AddAriaNotification(
+    std::u16string_view text,
+    ax::mojom::AriaNotificationPriority priority) {
+  auto announcements = base::ToVector(data_.GetStringListAttribute(
+      ax::mojom::StringListAttribute::kAriaNotificationAnnouncements));
+  auto priority_properties = base::ToVector(data_.GetIntListAttribute(
+      ax::mojom::IntListAttribute::kAriaNotificationPriorityProperties));
+  auto interrupt_properties = base::ToVector(data_.GetIntListAttribute(
+      ax::mojom::IntListAttribute::kAriaNotificationInterruptProperties));
+  auto types = base::ToVector(data_.GetStringListAttribute(
+      ax::mojom::StringListAttribute::kAriaNotificationTypes));
+
+  announcements.push_back(base::UTF16ToUTF8(text));
+  priority_properties.push_back(static_cast<int32_t>(priority));
+  interrupt_properties.push_back(
+      static_cast<int32_t>(ax::mojom::AriaNotificationInterrupt::kNone));
+  types.emplace_back();
+
+  data_.AddStringListAttribute(
+      ax::mojom::StringListAttribute::kAriaNotificationAnnouncements,
+      announcements);
+  data_.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kAriaNotificationPriorityProperties,
+      priority_properties);
+  data_.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kAriaNotificationInterruptProperties,
+      interrupt_properties);
+  data_.AddStringListAttribute(
+      ax::mojom::StringListAttribute::kAriaNotificationTypes, types);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::ClearPendingAriaNotifications() {
+  data_.RemoveStringListAttribute(
+      ax::mojom::StringListAttribute::kAriaNotificationAnnouncements);
+  data_.RemoveIntListAttribute(
+      ax::mojom::IntListAttribute::kAriaNotificationPriorityProperties);
+  data_.RemoveIntListAttribute(
+      ax::mojom::IntListAttribute::kAriaNotificationInterruptProperties);
+  data_.RemoveStringListAttribute(
+      ax::mojom::StringListAttribute::kAriaNotificationTypes);
 }
 
 ui::AXPlatformNodeId ViewAccessibility::GetUniqueId() const {
@@ -1583,6 +1888,14 @@ Widget* ViewAccessibility::GetWidget() const {
     return nullptr;
   }
   return view_->GetWidget();
+}
+
+bool ViewAccessibility::IsRootViewForWidget() const {
+  if (!view_) {
+    return false;
+  }
+  const Widget* widget = view_->GetWidget();
+  return widget && widget->GetRootView() == view_;
 }
 
 AXAuraObjWrapper* ViewAccessibility::GetOrCreateWrapper(AXAuraObjCache* cache) {
@@ -1617,7 +1930,13 @@ ViewAccessibility* ViewAccessibility::GetUnignoredParent() const {
 gfx::NativeViewAccessible ViewAccessibility::GetFocusedDescendant() {
   CHECK(view_);
   if (ViewAccessibility* active_descendant = GetActiveDescendantView()) {
-    return active_descendant->GetNativeObject();
+    // Only redirect focus for virtual view active descendants. Redirecting
+    // focus for real view descendants (e.g., OmniboxResultView) causes
+    // get_accState to return focused=0, which breaks JAWS character-by-
+    // character navigation in textfields.
+    if (!active_descendant->view()) {
+      return active_descendant->GetNativeObject();
+    }
   }
   return view_->GetNativeViewAccessible();
 }
@@ -1632,24 +1951,32 @@ std::vector<raw_ptr<ViewAccessibility>> ViewAccessibility::GetChildren() const {
     return out;
   }
 
+  WidgetAXManager* ax_manager =
+      IsRootViewForWidget() ? view_->GetWidget()->ax_manager() : nullptr;
+  const size_t child_widget_count =
+      ax_manager ? ax_manager->child_widget_tree_host_count() : 0u;
+
   // The virtual children always override any real children the view might have.
   if (!virtual_children_.empty()) {
-    out.reserve(virtual_children_.size());
+    out.reserve(virtual_children_.size() + child_widget_count);
     for (auto& v : virtual_children_) {
       out.push_back(v.get());
     }
-    return out;
+  } else if (view_) {
+    const auto& view_children = view_->children();
+    out.reserve(view_children.size() + child_widget_count);
+    for (auto child_view : view_children) {
+      out.push_back(&child_view->GetViewAccessibility());
+    }
   }
 
-  if (!view_) {
-    return out;
+  // Child Widgets don't have a corresponding view or virtual view. They are
+  // attached on the RootView through ignored virtual views maintained by the
+  // widget manager.
+  if (ax_manager) {
+    ax_manager->AppendChildWidgetTreeHosts(out);
   }
 
-  const auto& view_children = view_->children();
-  out.reserve(view_children.size());
-  for (auto child_view : view_children) {
-    out.push_back(&child_view->GetViewAccessibility());
-  }
   return out;
 }
 
@@ -1754,7 +2081,7 @@ void ViewAccessibility::OnWidgetDestroyed(Widget* widget) {
 
 void ViewAccessibility::OnWidgetUpdated(Widget* widget, Widget* old_widget) {
   CHECK(widget);
-  DCHECK_EQ(widget, GetWidget());
+  CHECK_EQ(widget, GetWidget(), base::NotFatalUntil::M163);
   if (widget == old_widget) {
     return;
   }
@@ -1895,7 +2222,9 @@ void ViewAccessibility::SetDataForClosedWidget(ui::AXNodeData* data) const {
 }
 
 void ViewAccessibility::OnRoleChanged(ax::mojom::Role role) {
-  GetOrCreateAXAttributeChangedCallbacks()->NotifyRoleChanged(role);
+  if (attribute_changed_callbacks_) {
+    attribute_changed_callbacks_->NotifyRoleChanged(role);
+  }
 }
 
 base::CallbackListSubscription ViewAccessibility::AddRoleChangedCallback(
@@ -1907,8 +2236,10 @@ base::CallbackListSubscription ViewAccessibility::AddRoleChangedCallback(
 void ViewAccessibility::OnStringAttributeChanged(
     ax::mojom::StringAttribute attribute,
     const std::optional<std::string>& value) {
-  GetOrCreateAXAttributeChangedCallbacks()->NotifyStringAttributeChanged(
-      attribute, value);
+  if (attribute_changed_callbacks_) {
+    attribute_changed_callbacks_->NotifyStringAttributeChanged(attribute,
+                                                               value);
+  }
 }
 
 base::CallbackListSubscription
@@ -1921,8 +2252,9 @@ ViewAccessibility::AddStringAttributeChangedCallback(
 
 void ViewAccessibility::OnIntAttributeChanged(ax::mojom::IntAttribute attribute,
                                               std::optional<int> value) {
-  GetOrCreateAXAttributeChangedCallbacks()->NotifyIntAttributeChanged(attribute,
-                                                                      value);
+  if (attribute_changed_callbacks_) {
+    attribute_changed_callbacks_->NotifyIntAttributeChanged(attribute, value);
+  }
 }
 
 base::CallbackListSubscription
@@ -1936,8 +2268,9 @@ ViewAccessibility::AddIntAttributeChangedCallback(
 void ViewAccessibility::OnBoolAttributeChanged(
     ax::mojom::BoolAttribute attribute,
     std::optional<bool> value) {
-  GetOrCreateAXAttributeChangedCallbacks()->NotifyBoolAttributeChanged(
-      attribute, value);
+  if (attribute_changed_callbacks_) {
+    attribute_changed_callbacks_->NotifyBoolAttributeChanged(attribute, value);
+  }
 }
 
 base::CallbackListSubscription
@@ -1949,7 +2282,9 @@ ViewAccessibility::AddBoolAttributeChangedCallback(
 }
 
 void ViewAccessibility::OnStateChanged(ax::mojom::State state, bool value) {
-  GetOrCreateAXAttributeChangedCallbacks()->NotifyStateChanged(state, value);
+  if (attribute_changed_callbacks_) {
+    attribute_changed_callbacks_->NotifyStateChanged(state, value);
+  }
 }
 
 base::CallbackListSubscription ViewAccessibility::AddStateChangedCallback(
@@ -1962,8 +2297,10 @@ base::CallbackListSubscription ViewAccessibility::AddStateChangedCallback(
 void ViewAccessibility::OnIntListAttributeChanged(
     ax::mojom::IntListAttribute attribute,
     const std::optional<std::vector<int>>& value) {
-  GetOrCreateAXAttributeChangedCallbacks()->NotifyIntListAttributeChanged(
-      attribute, value);
+  if (attribute_changed_callbacks_) {
+    attribute_changed_callbacks_->NotifyIntListAttributeChanged(attribute,
+                                                                value);
+  }
 }
 
 base::CallbackListSubscription
@@ -1975,8 +2312,8 @@ ViewAccessibility::AddIntListAttributeChangedCallback(
 }
 
 void ViewAccessibility::SetHierarchicalLevel(int hierarchical_level) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kHierarchicalLevel,
-                        hierarchical_level);
+  SetIntAttribute(ax::mojom::IntAttribute::kHierarchicalLevel,
+                  hierarchical_level);
 }
 
 void ViewAccessibility::SetState(ax::mojom::State state, bool is_enabled) {
@@ -1987,6 +2324,65 @@ void ViewAccessibility::SetState(ax::mojom::State state, bool is_enabled) {
   }
 
   OnStateChanged(state, is_enabled);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::SetIntAttribute(ax::mojom::IntAttribute attribute,
+                                        int32_t value) {
+  data_.AddIntAttribute(attribute, value);
+  OnIntAttributeChanged(attribute, value);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::RemoveIntAttribute(ax::mojom::IntAttribute attribute) {
+  data_.RemoveIntAttribute(attribute);
+  OnIntAttributeChanged(attribute, std::nullopt);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::SetStringAttribute(ax::mojom::StringAttribute attribute,
+                                           const std::string& value) {
+  data_.AddStringAttribute(attribute, value);
+  OnStringAttributeChanged(attribute, value);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::RemoveStringAttribute(
+    ax::mojom::StringAttribute attribute) {
+  data_.RemoveStringAttribute(attribute);
+  OnStringAttributeChanged(attribute, std::nullopt);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::SetBoolAttribute(ax::mojom::BoolAttribute attribute,
+                                         bool value) {
+  data_.AddBoolAttribute(attribute, value);
+  OnBoolAttributeChanged(attribute, value);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::SetFloatAttribute(ax::mojom::FloatAttribute attribute,
+                                          float value) {
+  if (data_.HasFloatAttribute(attribute) &&
+      data_.GetFloatAttribute(attribute) == value) {
+    return;
+  }
+  data_.AddFloatAttribute(attribute, value);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::SetIntListAttribute(
+    ax::mojom::IntListAttribute attribute,
+    const std::vector<int32_t>& value) {
+  data_.AddIntListAttribute(attribute, value);
+  OnIntListAttributeChanged(attribute, value);
+  NotifyDataChanged();
+}
+
+void ViewAccessibility::RemoveIntListAttribute(
+    ax::mojom::IntListAttribute attribute) {
+  data_.RemoveIntListAttribute(attribute);
+  OnIntListAttributeChanged(attribute, std::nullopt);
   NotifyDataChanged();
 }
 
@@ -2018,8 +2414,7 @@ bool ViewAccessibility::GetIsHovered() const {
 }
 
 void ViewAccessibility::SetPopupForId(ui::AXPlatformNodeId popup_for_id) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kPopupForId, popup_for_id);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kPopupForId, popup_for_id);
 }
 
 void ViewAccessibility::SetTextDirection(int text_direction) {
@@ -2027,9 +2422,7 @@ void ViewAccessibility::SetTextDirection(int text_direction) {
            static_cast<int32_t>(ax::mojom::WritingDirection::kMinValue));
   CHECK_LE(text_direction,
            static_cast<int32_t>(ax::mojom::WritingDirection::kMaxValue));
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTextDirection,
-                        text_direction);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTextDirection, text_direction);
 }
 
 void ViewAccessibility::SetIsProtected(bool is_protected) {
@@ -2101,48 +2494,11 @@ void ViewAccessibility::SetIsVertical(bool vertical) {
 }
 
 void ViewAccessibility::SetTextSelStart(int32_t text_sel_start) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTextSelStart, text_sel_start);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTextSelStart, text_sel_start);
 }
 
 void ViewAccessibility::SetTextSelEnd(int32_t text_sel_end) {
-  data_.AddIntAttribute(ax::mojom::IntAttribute::kTextSelEnd, text_sel_end);
-  NotifyDataChanged();
-}
-
-void ViewAccessibility::SetLiveAtomic(bool live_atomic) {
-  data_.AddBoolAttribute(ax::mojom::BoolAttribute::kLiveAtomic, live_atomic);
-  NotifyDataChanged();
-}
-
-void ViewAccessibility::SetLiveStatus(const std::string& live_status) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kLiveStatus,
-                           live_status);
-  NotifyDataChanged();
-}
-
-void ViewAccessibility::SetLiveRelevant(const std::string& live_relevant) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kLiveRelevant,
-                           live_relevant);
-  NotifyDataChanged();
-}
-
-void ViewAccessibility::RemoveLiveRelevant() {
-  data_.RemoveStringAttribute(ax::mojom::StringAttribute::kLiveRelevant);
-  NotifyDataChanged();
-}
-
-void ViewAccessibility::SetContainerLiveRelevant(
-    const std::string& live_relevant) {
-  data_.AddStringAttribute(ax::mojom::StringAttribute::kContainerLiveRelevant,
-                           live_relevant);
-  NotifyDataChanged();
-}
-
-void ViewAccessibility::RemoveContainerLiveRelevant() {
-  data_.RemoveStringAttribute(
-      ax::mojom::StringAttribute::kContainerLiveRelevant);
-  NotifyDataChanged();
+  SetIntAttribute(ax::mojom::IntAttribute::kTextSelEnd, text_sel_end);
 }
 
 ui::AXAttributeChangedCallbacks*

@@ -218,6 +218,7 @@
 <translation id="2365384324219615024">你也可以按下 Enter 鍵以啟用項目。例如，Enter 鍵可用來提交表單中的文字。如要繼續，請按下 Enter 鍵。</translation>
 <translation id="2371402123699727805">「語音輸入」已啟用，<ph name="GESTURE" />即可停止。目前暫時無法使用其他表情。</translation>
 <translation id="2381733276052567791">將語音功能切換為開啟或關閉</translation>
+<translation id="2386248289416625097">候選字</translation>
 <translation id="2390264819538553347">如要前往下一頁，請按下 Enter 鍵；如要返回上一頁，請按下 Backspace 鍵。</translation>
 <translation id="2397408693730730860">.input {$$COUNT :number} .match $$COUNT 1{{星號}} *{{{$$COUNT} 個星號}}</translation>
 <translation id="2398579267367951220">輸入要在頁面中搜尋的字詞。按下 Enter 鍵可跳至搜尋結果；按向上或向下箭頭可瀏覽搜尋結果；繼續輸入可變更搜尋字詞；按下 Escape 鍵可取消搜尋。</translation>
@@ -242,6 +243,7 @@
 <translation id="2497706219848005458">綠黃色</translation>
 <translation id="2512979179176933762">顯示視窗</translation>
 <translation id="2523609930580546572">ChromeVox 教學課程</translation>
+<translation id="2523760288355306549">尚未支援點字輸入功能。</translation>
 <translation id="2525706221823668172">Chromebook 鍵盤快速鍵</translation>
 <translation id="2553108862507765288">grammatical mistake</translation>
 <translation id="2556326187583116255">以雙指輕觸即可停止目前的任何朗讀</translation>
@@ -456,7 +458,7 @@
 <translation id="3806327402890551732">移至下一個或上一個項目</translation>
 <translation id="3810838688059735925">影片</translation>
 <translation id="3813387282697781382">淺珊瑚紅</translation>
-<translation id="3816633764618089385">下一個媒體元素</translation>
+<translation id="3816633764618089385">下一個媒體項目</translation>
 <translation id="3821689185319271077">沒有指標錨定標記</translation>
 <translation id="3840823741487267909">縮寫</translation>
 <translation id="385383972552776628">開啟選項頁面</translation>
@@ -691,7 +693,7 @@
 <translation id="5368000168321181111">聽覺標示已關閉</translation>
 <translation id="5368505757342402527">「<ph name="FILE_NAME" />」的下載作業已完成 <ph name="PROGRESS" />%。大約還需要 <ph name="TIME" /> <ph name="UNITS" />的時間。</translation>
 <translation id="5381388086899614489">長按</translation>
-<translation id="5400836586163650660">灰</translation>
+<translation id="5400836586163650660">灰色</translation>
 <translation id="5402367795255837559">點字</translation>
 <translation id="5402791055281059602">強制回應警示</translation>
 <translation id="5406272775687194041">開始拖曳</translation>
@@ -931,7 +933,7 @@
 <translation id="7090715360595433170">這種方式也可能會比向左/向右滑動單指更有效率。</translation>
 <translation id="7091296112653361280">那瓦霍白</translation>
 <translation id="7095834689119144465">編輯文字時僅限輸入數字</translation>
-<translation id="7096001299300236431">上一個媒體元素</translation>
+<translation id="7096001299300236431">上一個媒體項目</translation>
 <translation id="7096668131290451939">再次按下 Escape 鍵即可退出學習模式</translation>
 <translation id="7116595520562830928">multln</translation>
 <translation id="7125177678433853645"><ph name="MODIFIER_ONE" /> + <ph name="MODIFIER_TWO" /> + <ph name="MODIFIER_THREE" /> + <ph name="MODIFIER_FOUR" /> + <ph name="KEY" /> 鍵</translation>

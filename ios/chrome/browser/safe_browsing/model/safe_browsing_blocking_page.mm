@@ -15,7 +15,7 @@
 #import "components/feature_engagement/public/feature_list.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/prefs/pref_service.h"
-#import "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
+#import "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
 #import "components/safe_browsing/core/common/features.h"
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #import "components/safe_browsing/core/common/utils.h"
@@ -48,8 +48,18 @@ std::unique_ptr<IOSBlockingPageMetricsHelper> CreateMetricsHelper(
   security_interstitials::MetricsHelper::ReportDetails reporting_info;
   reporting_info.metric_prefix = GetUnsafeResourceMetricPrefix(resource);
   reporting_info.extra_suffix = safe_browsing::GetExtraMetricsSuffix(resource);
-  return std::make_unique<IOSBlockingPageMetricsHelper>(
-      resource.weak_web_state.get(), resource.url, reporting_info);
+  // Match `BaseBlockingPage::GetReportingInfo()`: client side detection
+  // interstitials additionally log histograms suffixed by the threat subtype.
+  if (resource.threat_source ==
+      safe_browsing::ThreatSource::CLIENT_SIDE_DETECTION) {
+    reporting_info.extra_extra_suffix =
+        safe_browsing::GetExtraExtraMetricsSuffix(resource);
+  }
+  web::WebState* web_state = resource.weak_web_state.get();
+  reporting_info.profile_mode_suffix =
+      web_state->GetBrowserState()->IsOffTheRecord() ? "incognito" : "regular";
+  return std::make_unique<IOSBlockingPageMetricsHelper>(web_state, resource.url,
+                                                        reporting_info);
 }
 
 // Returns the default safe browsing error display options.
@@ -67,7 +77,8 @@ BaseSafeBrowsingErrorUI::SBErrorDisplayOptions GetDefaultDisplayOptions(
             SECURITY_SENSITIVE_SAFE_BROWSING_INTERSTITIAL);
   }
   return BaseSafeBrowsingErrorUI::SBErrorDisplayOptions(
-      UnsafeResource::IsMainPageLoadPendingWithSyncCheck(resource.threat_type),
+      UnsafeResource::IsMainPageLoadPendingWithSyncCheck(
+          resource.threat_type, resource.threat_source),
       /*is_extended_reporting_opt_in_allowed=*/false,
       /*is_off_the_record=*/false,
       /*is_extended_reporting=*/false,
@@ -86,17 +97,19 @@ void ReportOnSecurityInterstitialProceeded(
     ProfileIOS* profile,
     GURL url,
     safe_browsing::SBThreatType threat_type) {
-    enterprise_connectors::ReportingEventRouter* router =
-        enterprise_connectors::IOSReportingEventRouterFactory::GetForProfile(
-            profile);
-    if (!router) {
-      return;
-    }
-    google::protobuf::RepeatedPtrField<safe_browsing::ReferrerChainEntry>
-        referrer_chain;
-    router->OnSecurityInterstitialProceeded(
-        url, safe_browsing::GetThreatTypeStringForInterstitial(threat_type),
-        /*net_error_code=*/0, referrer_chain);
+  enterprise_connectors::ReportingEventRouter* router =
+      enterprise_connectors::IOSReportingEventRouterFactory::GetForProfile(
+          profile);
+  if (!router) {
+    return;
+  }
+  google::protobuf::RepeatedPtrField<safe_browsing::ReferrerChainEntry>
+      referrer_chain;
+  // TODO(crbug.com/558721044): Plumb tab title on iOS.
+  router->OnSecurityInterstitialProceeded(
+      url, safe_browsing::GetThreatTypeStringForInterstitial(threat_type),
+      /*net_error_code=*/0, referrer_chain, /*tab_title=*/"",
+      /*initiator=*/std::nullopt);
 }
 
 }  // namespace
@@ -122,7 +135,8 @@ SafeBrowsingBlockingPage::SafeBrowsingBlockingPage(
                                   client),
       is_main_page_load_blocked_(
           UnsafeResource::IsMainPageLoadPendingWithSyncCheck(
-              resource.threat_type)),
+              resource.threat_type,
+              resource.threat_source)),
       error_ui_(std::make_unique<SafeBrowsingLoudErrorUI>(
           resource.url,
           GetUnsafeResourceInterstitialReason(resource),
@@ -130,7 +144,10 @@ SafeBrowsingBlockingPage::SafeBrowsingBlockingPage(
           client->GetApplicationLocale(),
           base::Time::NowFromSystemTime(),
           client,
-          is_main_page_load_blocked_)) {}
+          is_main_page_load_blocked_)) {
+  SafeBrowsingTabHelper::ReportSecurityInterstitialShown(
+      resource.weak_web_state.get(), resource);
+}
 
 SafeBrowsingBlockingPage::~SafeBrowsingBlockingPage() = default;
 
@@ -195,7 +212,10 @@ SafeBrowsingBlockingPage::SafeBrowsingControllerClient::
     : IOSBlockingPageControllerClient(
           resource.weak_web_state.get(),
           CreateMetricsHelper(resource),
-          GetApplicationContext()->GetApplicationLocaleStorage()->Get()),
+          std::string(GetApplicationContext()
+                          ->GetApplicationLocaleStorage()
+                          ->GetTag()
+                          .tag_string())),
       url_(SafeBrowsingUrlAllowList::GetDecisionUrl(resource)),
       threat_type_(resource.threat_type),
       threat_source_(resource.threat_source) {}

@@ -12,7 +12,6 @@
 #include <type_traits>
 
 #include "base/base_export.h"
-#include "base/byte_count.h"
 #include "base/byte_size.h"
 #include "base/check_op.h"
 #include "base/metrics/histogram.h"
@@ -43,8 +42,11 @@ namespace base {
 // Therefore, if you want an accurate measure up to kMax, then |exclusive_max|
 // should be set to kMax + 1.
 //
-// |exclusive_max| should be 101 or less. If you need to capture a larger range,
-// we recommend the use of the COUNT histograms below.
+// |exclusive_max| should be 101 or less, otherwise we recommend the use of the
+// COUNT histograms below. If you need exact count with more than 101 values,
+// please escalate by assigning to chromium-metrics-reviews@google.com.
+// Exceptions beyond 1001 are generally not approved.
+//
 //
 // Sample usage:
 //   base::UmaHistogramExactLinear("Histogram.Linear", sample, kMax + 1);
@@ -57,6 +59,7 @@ BASE_EXPORT void UmaHistogramExactLinear(std::string_view name,
 // LINT.ThenChange(/base/metrics/histogram_functions_internal_overloads.h:UmaHistogramExactLinear)
 
 // For adding a sample to an enumerated histogram.
+//
 // Sample usage:
 //   // These values are persisted to logs. Entries should not be renumbered and
 //   // numeric values should never be reused.
@@ -70,7 +73,9 @@ BASE_EXPORT void UmaHistogramExactLinear(std::string_view name,
 //   base::UmaHistogramEnumeration("My.Enumeration",
 //                                 NewTabPageAction::kClickTitle);
 //
-// `kMaxValue` should be 1000 or less.
+// Chrome's clang plugins ensure that `kMaxValue` is correctly defined. For
+// histograms, `kMaxValue` should be 1000 or less. If it is greater than 100,
+// please escalate by assigning to chromium-metrics-reviews@google.com.
 template <typename StringType, typename T>
 void UmaHistogramEnumeration(const StringType& name, T sample) {
   static_assert(std::is_enum_v<T>, "T is not an enum.");
@@ -91,8 +96,9 @@ void UmaHistogramEnumeration(const StringType& name, T sample) {
   return UmaHistogramExactLinear(name, static_cast<int>(sample), kBucketCount);
 }
 
-// Some legacy histograms may manually specify the enum size, with a kCount,
-// COUNT, kMaxValue, or MAX_VALUE sentinel like so:
+// The previous overload should be preferred, but some legacy histograms
+// manually specify the enum size with a `kCount` or `COUNT` sentinel instead:
+//
 //   // These values are persisted to logs. Entries should not be renumbered and
 //   // numeric values should never be reused.
 //   enum class NewTabPageAction {
@@ -104,13 +110,23 @@ void UmaHistogramEnumeration(const StringType& name, T sample) {
 //   };
 //   base::UmaHistogramEnumeration("My.Enumeration",
 //                                 NewTabPageAction::kClickTitle,
-//                                 kCount);
-// Note: The value in |sample| must be strictly less than |enum_size|. This is
-// otherwise functionally equivalent to the above.
-// `enum_size` must be less than or equal to 1001.
+//                                 NewTabPageAction::kCount);
+//
+// Note: The value in `sample` must be strictly less than `enum_size`. This
+// is otherwise equivalent to the above. This function may not be used with an
+// enum that defines `kMaxValue`; use `UmaHistogramEnumeration(name, sample)`
+// instead.
+//
+// `enum_size` must be less than or equal to 1001. If it is greater than 100,
+// please escalate by assigning to chromium-metrics-reviews@google.com.
 template <typename StringType, typename T>
 void UmaHistogramEnumeration(const StringType& name, T sample, T enum_size) {
   static_assert(std::is_enum_v<T>, "T is not an enum.");
+  static_assert(
+      !base::metrics_internal::HasKMaxValue<T>,
+      "Do not explicitly specify the boundary value for an enum that defines "
+      "`kMaxValue`; use `base::UmaHistogramEnumeration(name, sample)` "
+      "instead.");
   constexpr auto kBucketCountMax =
       static_cast<uintmax_t>(LinearHistogram::kBucketCount_MAX);
   // Note: UmaHistogramExactLinear() adds 1 to the bucket count for the overflow
@@ -119,8 +135,6 @@ void UmaHistogramEnumeration(const StringType& name, T sample, T enum_size) {
       << "Enumeration's enum_size is out of range of "
          "LinearHistogram::kBucketCount_MAX. Use a sparse histogram instead.";
   DCHECK_LT(static_cast<uintmax_t>(sample), static_cast<uintmax_t>(enum_size));
-  // While UmaHistogramExactLinear’s documentation states that the third
-  // argument should be 101 or less, a value up to 1001 is actually accepted.
   return UmaHistogramExactLinear(name, static_cast<int>(sample),
                                  static_cast<int>(enum_size));
 }
@@ -205,21 +219,14 @@ BASE_EXPORT void UmaHistogramMicrosecondsTimes(std::string_view name,
 // Used to measure common KB-granularity memory stats. Range is from 1000KB
 // (see crbug.com/40526504) to 500M. For measuring sizes less than 1000K, use
 // `UmaHistogramCounts`.
-//
-// TODO(crbug.com/448661443): Remove the ByteCount overloads once all callers
-// have been migrated to ByteSize.
 BASE_EXPORT void UmaHistogramMemoryKB(std::string_view name, int sample_kb);
-BASE_EXPORT void UmaHistogramMemoryKB(std::string_view name, ByteCount sample);
 BASE_EXPORT void UmaHistogramMemoryKB(std::string_view name, ByteSize sample);
 // Used to measure common MB-granularity memory stats. Range is 1MB to ~1G.
 BASE_EXPORT void UmaHistogramMemoryMB(std::string_view name, int sample_mb);
-BASE_EXPORT void UmaHistogramMemoryMB(std::string_view name, ByteCount sample);
 BASE_EXPORT void UmaHistogramMemoryMB(std::string_view name, ByteSize sample);
 // Used to measure common MB-granularity memory stats. Range is 1MB to ~64G.
 BASE_EXPORT void UmaHistogramMemoryLargeMB(std::string_view name,
                                            int sample_mb);
-BASE_EXPORT void UmaHistogramMemoryLargeMB(std::string_view name,
-                                           ByteCount sample);
 BASE_EXPORT void UmaHistogramMemoryLargeMB(std::string_view name,
                                            ByteSize sample);
 // LINT.ThenChange(/base/metrics/histogram_functions_internal_overloads.h:UmaHistogramMemory)
@@ -264,13 +271,13 @@ BASE_EXPORT void UmaHistogramSparse(std::string_view name, int sample);
 //
 // Sample usages:
 //   void Function() {
-//     ScopedUmaHistogramTimer("Component.FunctionTime");
+//     ScopedUmaHistogramTimer timer("Component.FunctionTime");
 //     // useful stuff here
 //     ...
 //   }
 //
 //   void Function() {
-//     ScopedUmaHistogramTimer("Component.FunctionTime",
+//     ScopedUmaHistogramTimer timer("Component.FunctionTime",
 //       ScopedUmaHistogramTimer::kMicroSecondTimes);
 //     // useful stuff here
 //     ...
@@ -292,7 +299,7 @@ class BASE_EXPORT ScopedUmaHistogramTimer {
   };
 
   // Constructs the scoped timer with the given histogram name.
-  explicit ScopedUmaHistogramTimer(
+  [[nodiscard]] explicit ScopedUmaHistogramTimer(
       std::string_view name,
       ScopedHistogramTiming timing = ScopedHistogramTiming::kShortTimes);
 

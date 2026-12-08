@@ -17,19 +17,18 @@
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
 #include "build/chromeos_buildflags.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/extensions/component_loader.h"
+#include "chrome/browser/extensions/extension_url_overrides.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_selections.h"
-#include "chrome/browser/sync_file_system/local/sync_file_system_backend.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_switches.h"
-#include "chrome/common/extensions/extension_constants.h"
 #include "chrome/common/url_constants.h"
-#include "components/dom_distiller/core/url_constants.h"
 #include "components/guest_view/buildflags/buildflags.h"
+#include "components/web_distiller/core/url_constants.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/browser_url_handler.h"
@@ -41,14 +40,17 @@
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
 #include "extensions/browser/api/web_request/web_request_api.h"
 #include "extensions/browser/api/web_request/web_request_api_helpers.h"
 #include "extensions/browser/bad_message.h"
+#include "extensions/browser/extension_config_map.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_webkit_preferences.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_map.h"
 #include "extensions/browser/renderer_startup_helper.h"
@@ -69,15 +71,10 @@
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/switches.h"
 #include "pdf/buildflags.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "url/origin.h"
-
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "chrome/browser/extensions/component_loader.h"
-#include "chrome/browser/extensions/extension_url_overrides.h"
-#include "extensions/browser/extension_webkit_preferences.h"
-#endif
 
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
 #include "components/guest_view/common/guest_view.mojom.h"  // nogncheck
@@ -86,9 +83,9 @@
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_extension_constants.h"
 #include "chrome/browser/chromeos/extensions/vpn_provider/vpn_service_factory.h"
 #include "chrome/browser/media_galleries/fileapi/media_file_system_backend.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/user_manager/user_manager_impl.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -113,16 +110,20 @@ namespace {
 // If non-null, a scope of a service worker to always allow to be unregistered.
 const GURL* g_allow_service_worker_unregistration_scope = nullptr;
 
-const Extension* GetEnabledExtensionFromSiteURL(BrowserContext* context,
-                                                const GURL& site_url) {
-  if (!site_url.SchemeIs(kExtensionScheme))
+const Extension* GetEnabledExtensionFromSecurityPrincipal(
+    BrowserContext* context,
+    const content::SecurityPrincipal& principal) {
+  if (!principal.SchemeIs(kExtensionScheme)) {
     return nullptr;
+  }
 
   ExtensionRegistry* registry = ExtensionRegistry::Get(context);
-  if (!registry)
+  if (!registry) {
     return nullptr;
+  }
 
-  return registry->enabled_extensions().GetByID(site_url.GetHost());
+  return registry->enabled_extensions().GetByID(
+      ExtensionId(principal.GetHost()));
 }
 
 bool HasEffectiveUrl(content::BrowserContext* browser_context,
@@ -195,11 +196,11 @@ const Extension* GetServiceWorkerBasedExtensionForScope(
 // pose a risk that normal web processes will be overly constrained by the
 // browser's process limit.
 size_t GetExtensionBackgroundProcessCount() {
-  std::set<int> process_ids;
+  std::set<content::ChildProcessId> process_ids;
 
   // Go through all profiles to ensure we have total count of extension
   // processes containing background pages, otherwise one profile can
-  // starve the other. See https://crbug.com/98737.
+  // starve the other. See https://crbug.com/40637462.
   std::vector<Profile*> profiles =
       g_browser_process->profile_manager()->GetLoadedProfiles();
   for (Profile* profile : profiles) {
@@ -207,7 +208,7 @@ size_t GetExtensionBackgroundProcessCount() {
     if (!epm)
       continue;
     for (ExtensionHost* host : epm->background_hosts())
-      process_ids.insert(host->render_process_host()->GetDeprecatedID());
+      process_ids.insert(host->render_process_host()->GetID());
   }
   return process_ids.size();
 }
@@ -225,7 +226,7 @@ std::optional<GURL> ChromeContentBrowserClientExtensionsPart::GetEffectiveURL(
     Profile* profile,
     const GURL& url) {
   ExtensionRegistry* registry = ExtensionRegistry::Get(profile);
-  DCHECK(registry);
+  CHECK(registry, base::NotFatalUntil::M161);
 
   // If the URL is part of a hosted app's web extent, convert it to the app's
   // extension URL. I.e., the effective URL becomes a chrome-extension: URL
@@ -238,7 +239,7 @@ std::optional<GURL> ChromeContentBrowserClientExtensionsPart::GetEffectiveURL(
   // process model only uses the origin of a hosted app's effective URL.  Note
   // also that we must not return an invalid effective URL here, since that
   // might lead to incorrect security decisions - see
-  // https://crbug.com/1016954.
+  // https://crbug.com/40104314.
   const Extension* hosted_app =
       registry->enabled_extensions().GetHostedAppByURL(url);
   if (hosted_app)
@@ -251,7 +252,7 @@ std::optional<GURL> ChromeContentBrowserClientExtensionsPart::GetEffectiveURL(
   // This is important to prevent the SiteInstance and (unprivileged) process
   // hosting a disabled extension URL from incorrectly getting reused after
   // re-enabling the extension, which would lead to renderer kills
-  // (https://crbug.com/1197360).
+  // (https://crbug.com/40760109).
   if (url.SchemeIs(kExtensionScheme) &&
       !registry->enabled_extensions().GetExtensionOrAppByURL(url)) {
     return GURL(extensions::kExtensionInvalidRequestURL);
@@ -298,9 +299,9 @@ bool ChromeContentBrowserClientExtensionsPart::
 // static
 bool ChromeContentBrowserClientExtensionsPart::ShouldUseProcessPerSite(
     Profile* profile,
-    const GURL& site_url) {
+    const content::SecurityPrincipal& security_principal) {
   const Extension* extension =
-      GetEnabledExtensionFromSiteURL(profile, site_url);
+      GetEnabledExtensionFromSecurityPrincipal(profile, security_principal);
   if (!extension)
     return false;
 
@@ -308,7 +309,7 @@ bool ChromeContentBrowserClientExtensionsPart::ShouldUseProcessPerSite(
   // permission, or that does not allow JavaScript access to the background
   // page, we want to give each instance its own process to improve
   // responsiveness.
-  if (extension->GetType() == Manifest::TYPE_HOSTED_APP) {
+  if (extension->GetType() == Manifest::Type::kHostedApp) {
     if (!extension->permissions_data()->HasAPIPermission(
             mojom::APIPermissionID::kBackground) ||
         !BackgroundInfo::AllowJSAccess(extension)) {
@@ -383,7 +384,7 @@ bool ChromeContentBrowserClientExtensionsPart::
 bool ChromeContentBrowserClientExtensionsPart::CanCommitURL(
     content::RenderProcessHost* process_host,
     const GURL& url) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   // Enforce that extension URLs commit in the correct extension process where
   // possible, accounting for many exceptions to the rule.
@@ -407,7 +408,7 @@ bool ChromeContentBrowserClientExtensionsPart::CanCommitURL(
   // commit. This accounts for cases where an extension might have multiple
   // processes, such as incognito split mode.
   ProcessMap* process_map = ProcessMap::Get(process_host->GetBrowserContext());
-  if (process_map->Contains(extension->id(), process_host->GetDeprecatedID())) {
+  if (process_map->Contains(extension->id(), process_host->GetID())) {
     return true;
   }
 
@@ -440,7 +441,7 @@ bool ChromeContentBrowserClientExtensionsPart::CanCommitURL(
     bool found_owner = WebViewRendererState::GetInstance()->GetOwnerInfo(
         process_host->GetDeprecatedID(), &owner_process_id,
         &owner_extension_id);
-    DCHECK(found_owner);
+    CHECK(found_owner, base::NotFatalUntil::M161);
     return extension->is_platform_app() &&
            extension->permissions_data()->HasAPIPermission(
                mojom::APIPermissionID::kWebView) &&
@@ -456,8 +457,8 @@ bool ChromeContentBrowserClientExtensionsPart::CanCommitURL(
 bool ChromeContentBrowserClientExtensionsPart::IsSuitableHost(
     Profile* profile,
     content::RenderProcessHost* process_host,
-    const GURL& site_url) {
-  DCHECK(profile);
+    const content::SecurityPrincipal& security_principal) {
+  CHECK(profile, base::NotFatalUntil::M161);
 
   ExtensionRegistry* registry = ExtensionRegistry::Get(profile);
   ProcessMap* process_map = ProcessMap::Get(profile);
@@ -467,32 +468,32 @@ bool ChromeContentBrowserClientExtensionsPart::IsSuitableHost(
   if (!registry || !process_map)
     return true;
 
-  // Don't use a process that's not in the ProcessMap for a site URL that
-  // corresponds to an enabled extension. For example, this prevents a
+  // Don't use a process that's not in the ProcessMap for a security principal
+  // that corresponds to an enabled extension. For example, this prevents a
   // navigation to an enabled extension's URL from reusing a process that has
   // previously loaded non-functional URLs from that same extension while it
   // was disabled.
   //
-  // Note that this is called on site URLs that have been computed after
-  // effective URL translation, so site URLs with an extension scheme capture
-  // SiteInstances for both extensions and hosted apps.
+  // Note that this is called on security principals that have been computed
+  // after effective URL translation, so principals with an extension scheme
+  // capture SiteInstances for both extensions and hosted apps.
   const Extension* extension =
-      GetEnabledExtensionFromSiteURL(profile, site_url);
-  if (extension && !process_map->Contains(extension->id(),
-                                          process_host->GetDeprecatedID())) {
+      GetEnabledExtensionFromSecurityPrincipal(profile, security_principal);
+  if (extension &&
+      !process_map->Contains(extension->id(), process_host->GetID())) {
     return false;
   }
 
-  // Conversely, don't use an extension process for a site URL that does not
-  // map to an enabled extension. For example, this prevents a reload of an
-  // extension or app that has just been disabled from staying in the
+  // Conversely, don't use an extension process for a security principal that
+  // does not map to an enabled extension. For example, this prevents a reload
+  // of an extension or app that has just been disabled from staying in the
   // privileged extension process.
-  if (!extension && process_map->Contains(process_host->GetDeprecatedID())) {
+  if (!extension && process_map->Contains(process_host->GetID())) {
     return false;
   }
 
   // Otherwise, the extensions layer is ok with using `process_host` for
-  // `site_url`.
+  // `security_principal`.
   return true;
 }
 
@@ -517,7 +518,8 @@ ChromeContentBrowserClientExtensionsPart::GetProcessCountToIgnoreForLimit() {
 bool ChromeContentBrowserClientExtensionsPart::
     ShouldEmbeddedFramesTryToReuseExistingProcess(
         content::RenderFrameHost* outermost_main_frame) {
-  DCHECK(!outermost_main_frame->GetParentOrOuterDocument());
+  CHECK(!outermost_main_frame->GetParentOrOuterDocument(),
+        base::NotFatalUntil::M161);
 
   // Most out-of-process embedded frames aggressively look for a random
   // same-site process to reuse if possible, to keep the process count low. Skip
@@ -532,12 +534,10 @@ bool ChromeContentBrowserClientExtensionsPart::
   // and makes it more likely that the subframe process will be shown near the
   // extension in Chrome's task manager for blame purposes. See
   // https://crbug.com/40599941.
-  const Extension* extension =
-      ExtensionRegistry::Get(
-          outermost_main_frame->GetSiteInstance()->GetBrowserContext())
-          ->enabled_extensions()
-          .GetExtensionOrAppByURL(
-              outermost_main_frame->GetSiteInstance()->GetSiteURL());
+  auto* site_instance = outermost_main_frame->GetSiteInstance();
+  const Extension* extension = GetEnabledExtensionFromSecurityPrincipal(
+      site_instance->GetBrowserContext(),
+      site_instance->GetSecurityPrincipal());
   return !extension || !extension->is_extension();
 }
 
@@ -601,7 +601,7 @@ bool ChromeContentBrowserClientExtensionsPart::
   ProcessMap* process_map = ProcessMap::Get(site_instance->GetBrowserContext());
   if (is_dest_url_for_webstore_app && site_instance->HasProcess() &&
       !process_map->Contains(dest_extension->id(),
-                             site_instance->GetProcess()->GetDeprecatedID())) {
+                             site_instance->GetProcess()->GetID())) {
     return true;
   }
 
@@ -624,6 +624,22 @@ bool ChromeContentBrowserClientExtensionsPart::AllowServiceWorker(
                                    ->enabled_extensions()
                                    .GetExtensionOrAppByURL(first_party_url);
   return ::extensions::AllowServiceWorker(scope, script_url, extension);
+}
+
+// static
+bool ChromeContentBrowserClientExtensionsPart::
+    IsClipboardAllowedForServiceWorker(const url::Origin& origin) {
+  // The renderer only exposes navigator.clipboard to extension service workers
+  // when this is on, so the browser has to agree or a disabled feature still
+  // hands out a ClipboardHost.
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kClipboardOnExtensionServiceWorker)) {
+    return false;
+  }
+  // Only extension service workers ever get a ClipboardHost. Whether a given
+  // extension may write is decided per call, because the permission can be
+  // revoked while the worker is running.
+  return origin.scheme() == kExtensionScheme;
 }
 
 // static
@@ -710,9 +726,6 @@ void ChromeContentBrowserClientExtensionsPart::OverrideURLLoaderFactoryParams(
 bool ChromeContentBrowserClientExtensionsPart::IsBuiltinComponent(
     content::BrowserContext* browser_context,
     const url::Origin& origin) {
-#if !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-  return false;
-#else
   if (origin.scheme() != kExtensionScheme) {
     return false;
   }
@@ -721,8 +734,7 @@ bool ChromeContentBrowserClientExtensionsPart::IsBuiltinComponent(
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Check if the component is the ODFS extension.
-  if (chromeos::features::IsUploadOfficeToCloudEnabled() &&
-      extension_id == extension_misc::kODFSExtensionId) {
+  if (extension_id == extension_misc::kODFSExtensionId) {
     // Check ODFS was loaded externally.
     const Extension* extension = ExtensionRegistry::Get(browser_context)
                                      ->GetInstalledExtension(extension_id);
@@ -738,7 +750,6 @@ bool ChromeContentBrowserClientExtensionsPart::IsBuiltinComponent(
 
   // Check if the component is a loaded component extension.
   return ComponentLoader::Get(browser_context)->Exists(extension_id);
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 }
 
 // static
@@ -765,8 +776,8 @@ void ChromeContentBrowserClientExtensionsPart::SiteInstanceGotProcessAndSite(
   // for isolated origins or cross-site iframes). For that case, don't look up
   // the hosted app's Extension from the site URL using GetExtensionOrAppByURL,
   // since it isn't treated as a hosted app.
-  const Extension* extension =
-      GetEnabledExtensionFromSiteURL(context, site_instance->GetSiteURL());
+  const Extension* extension = GetEnabledExtensionFromSecurityPrincipal(
+      context, site_instance->GetSecurityPrincipal());
   if (!extension) {
     return;
   }
@@ -805,8 +816,8 @@ void ChromeContentBrowserClientExtensionsPart::SiteInstanceGotProcessAndSite(
   // unrelated tabs. This call will ignore duplicate insertions, which is fine,
   // since we only need to track if the extension is in the process, rather
   // than how many instances it has in that process.
-  ProcessMap::Get(context)->Insert(
-      extension->id(), site_instance->GetProcess()->GetDeprecatedID());
+  ProcessMap::Get(context)->Insert(extension->id(),
+                                   site_instance->GetProcess()->GetID());
 }
 
 bool ChromeContentBrowserClientExtensionsPart::
@@ -829,7 +840,7 @@ bool ChromeContentBrowserClientExtensionsPart::
   // `extension` below, they are not unset when navigating a tab from an
   // extension page to a regular web page. We should clear extension settings in
   // this case.
-  if (!main_frame_site.GetSiteURL().SchemeIs(kExtensionScheme)) {
+  if (!main_frame_site.GetSecurityPrincipal().SchemeIs(kExtensionScheme)) {
     return false;
   }
 
@@ -845,11 +856,9 @@ bool ChromeContentBrowserClientExtensionsPart::
   }
 #endif  // BUILDFLAG(ENABLE_GUEST_VIEW)
 
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   const Extension* extension = registry->enabled_extensions().GetByID(
-      main_frame_site.GetSiteURL().GetHost());
+      ExtensionId(main_frame_site.GetSecurityPrincipal().GetHost()));
   extension_webkit_preferences::SetPreferences(extension, web_prefs);
-#endif
   return true;
 }
 
@@ -859,25 +868,17 @@ void ChromeContentBrowserClientExtensionsPart::OverrideWebPreferences(
     WebPreferences* web_prefs) {
   OverrideWebPreferencesAfterNavigation(web_contents, main_frame_site,
                                         web_prefs);
-
-  // Ensure to disable text autosizing for extension popups since it is
-  // fundamentally incompatible with frame autoresizing.
-  // See: https://crbug.com/422896512
-  mojom::ViewType view_type = GetViewType(web_contents->GetPrimaryMainFrame());
-  if (view_type == mojom::ViewType::kExtensionPopup) {
-    web_prefs->text_autosizing_enabled = false;
-  }
 }
 
 void ChromeContentBrowserClientExtensionsPart::BrowserURLHandlerCreated(
     BrowserURLHandler* handler) {
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   handler->AddHandlerPair(&ExtensionUrlOverrides::HandleChromeURLOverride,
                           BrowserURLHandler::null_handler());
   handler->AddHandlerPair(
       BrowserURLHandler::null_handler(),
       &ExtensionUrlOverrides::HandleChromeURLOverrideReverse);
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  handler->AddHandlerPair(&ExtensionConfigMap::HandleChromeURL,
+                          &ExtensionConfigMap::HandleChromeURLReverse);
 }
 
 void ChromeContentBrowserClientExtensionsPart::
@@ -894,23 +895,6 @@ void ChromeContentBrowserClientExtensionsPart::GetURLRequestAutoMountHandlers(
 #endif
 }
 
-void ChromeContentBrowserClientExtensionsPart::GetAdditionalFileSystemBackends(
-    content::BrowserContext* browser_context,
-    const base::FilePath& storage_partition_path,
-    std::vector<std::unique_ptr<storage::FileSystemBackend>>*
-        additional_backends) {
-#if BUILDFLAG(IS_CHROMEOS)
-  additional_backends->push_back(
-      std::make_unique<MediaFileSystemBackend>(storage_partition_path));
-#endif  // BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  additional_backends->push_back(
-      std::make_unique<sync_file_system::SyncFileSystemBackend>(
-          Profile::FromBrowserContext(browser_context)));
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
-}
-
 void ChromeContentBrowserClientExtensionsPart::
     AppendExtraRendererCommandLineSwitches(
         base::CommandLine* command_line,
@@ -919,9 +903,8 @@ void ChromeContentBrowserClientExtensionsPart::
     return;
   }
 
-  if (auto* extension =
-          ProcessMap::Get(process.GetBrowserContext())
-              ->GetEnabledExtensionByProcessID(process.GetDeprecatedID())) {
+  if (auto* extension = ProcessMap::Get(process.GetBrowserContext())
+                            ->GetEnabledExtensionByProcessID(process.GetID())) {
     command_line->AppendSwitch(switches::kExtensionProcess);
 
     // Blink usually initializes the main-thread Isolate in background mode for
@@ -930,8 +913,7 @@ void ChromeContentBrowserClientExtensionsPart::
     // visibility, and benefit from being started in foreground mode. We can
     // safely start those processes in foreground mode, knowing that
     // RenderThreadImpl::OnRendererHidden will be called when appropriate.
-    if (std::ranges::contains(MimeTypesHandler::GetMIMETypeAllowlist(),
-                              extension->id())) {
+    if (MimeTypesHandler::Get(*extension)) {
       command_line->AppendSwitch(::switches::kInitIsolateAsForeground);
     }
   }

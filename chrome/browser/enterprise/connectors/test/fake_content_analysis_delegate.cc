@@ -10,13 +10,18 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/time/time.h"
-#include "chrome/browser/enterprise/connectors/analysis/clipboard_request_handler.h"
-#include "chrome/browser/enterprise/connectors/analysis/page_print_request_handler.h"
+#include "build/build_config.h"
 #include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/enterprise/connectors/test/fake_clipboard_request_handler.h"
 #include "chrome/browser/enterprise/connectors/test/fake_files_request_handler.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_request.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/clipboard_request_handler.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/deep_scanning_utils.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/enterprise/connectors/analysis/page_print_request_handler.h"
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 namespace enterprise_connectors::test {
 
@@ -24,6 +29,7 @@ namespace {
 
 base::TimeDelta response_delay = base::Seconds(0);
 
+#if !BUILDFLAG(IS_ANDROID)
 class FakePagePrintRequestHandler : public PagePrintRequestHandler {
  public:
   static std::unique_ptr<PagePrintRequestHandler> Create(
@@ -56,6 +62,7 @@ class FakePagePrintRequestHandler : public PagePrintRequestHandler {
   base::OnceCallback<void(std::unique_ptr<BinaryUploadRequest>)>
       upload_callback_;
 };
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 
@@ -63,6 +70,7 @@ ScanRequestUploadResult FakeContentAnalysisDelegate::result_ =
     ScanRequestUploadResult::kSuccess;
 bool FakeContentAnalysisDelegate::dialog_shown_ = false;
 bool FakeContentAnalysisDelegate::dialog_canceled_ = false;
+bool FakeContentAnalysisDelegate::toast_shown_ = false;
 int64_t FakeContentAnalysisDelegate::total_analysis_requests_count_ = 0;
 
 FakeContentAnalysisDelegate::FakeContentAnalysisDelegate(
@@ -71,11 +79,12 @@ FakeContentAnalysisDelegate::FakeContentAnalysisDelegate(
     std::string dm_token,
     content::WebContents* web_contents,
     Data data,
-    CompletionCallback callback)
+    CompletionCallback callback,
+    DeepScanAccessPoint access_point)
     : ContentAnalysisDelegate(web_contents,
                               std::move(data),
                               std::move(callback),
-                              DeepScanAccessPoint::UPLOAD),
+                              access_point),
       delete_closure_(delete_closure),
       status_callback_(status_callback),
       dm_token_(std::move(dm_token)) {}
@@ -97,6 +106,7 @@ void FakeContentAnalysisDelegate::
     ResetStaticDialogFlagsAndTotalRequestsCount() {
   dialog_shown_ = false;
   dialog_canceled_ = false;
+  toast_shown_ = false;
   total_analysis_requests_count_ = 0;
 }
 
@@ -110,6 +120,11 @@ bool FakeContentAnalysisDelegate::WasDialogCanceled() {
   return dialog_canceled_;
 }
 
+// static
+bool FakeContentAnalysisDelegate::WasToastShown() {
+  return toast_shown_;
+}
+
 int FakeContentAnalysisDelegate::GetTotalAnalysisRequestsCount() {
   return total_analysis_requests_count_;
 }
@@ -121,20 +136,23 @@ std::unique_ptr<ContentAnalysisDelegate> FakeContentAnalysisDelegate::Create(
     std::string dm_token,
     content::WebContents* web_contents,
     Data data,
-    CompletionCallback callback) {
+    CompletionCallback callback,
+    DeepScanAccessPoint access_point) {
   auto ret = std::make_unique<FakeContentAnalysisDelegate>(
       delete_closure, status_callback, std::move(dm_token), web_contents,
-      std::move(data), std::move(callback));
+      std::move(data), std::move(callback), access_point);
   FilesRequestHandler::SetFactoryForTesting(base::BindRepeating(
       &FakeFilesRequestHandler::Create,
       base::BindRepeating(
           &FakeContentAnalysisDelegate::FakeUploadFileForDeepScanning,
           base::Unretained(ret.get()))));
+#if !BUILDFLAG(IS_ANDROID)
   PagePrintRequestHandler::SetFactoryForTesting(base::BindRepeating(
       &FakePagePrintRequestHandler::Create,
       base::BindRepeating(
           &FakeContentAnalysisDelegate::FakeUploadPageForDeepScanning,
           base::Unretained(ret.get()))));
+#endif  // !BUILDFLAG(IS_ANDROID)
   ClipboardRequestHandler::SetFactoryForTesting(base::BindRepeating(
       &FakeClipboardRequestHandler::Create, base::Unretained(ret.get())));
   return ret;
@@ -241,6 +259,7 @@ void FakeContentAnalysisDelegate::Response(
 
   switch (request->analysis_connector()) {
     case AnalysisConnector::BULK_DATA_ENTRY:
+    case AnalysisConnector::DATA_COPIED:
       if (is_image_request) {
         ImageRequestCallback(CalculateRequestHandlerResult(
             GetDataForTesting().settings, result_, response));
@@ -251,14 +270,20 @@ void FakeContentAnalysisDelegate::Response(
       break;
     case AnalysisConnector::FILE_ATTACHED:
     case AnalysisConnector::FILE_DOWNLOADED:
-      DCHECK(file_request_callback.has_value());
+      CHECK(file_request_callback.has_value(), base::NotFatalUntil::M161);
       std::move(file_request_callback.value()).Run(path, result_, response);
       break;
     case AnalysisConnector::PRINT:
+#if BUILDFLAG(IS_ANDROID)
+      // Print scanning isn't supported on Android.
+      NOTREACHED();
+#else
       PageRequestCallback(CalculateRequestHandlerResult(
           GetDataForTesting().settings, result_, response));
       break;
+#endif  // BUILDFLAG(IS_ANDROID)
     case AnalysisConnector::FILE_TRANSFER:
+    case AnalysisConnector::NETWORK_REQUEST:
     case AnalysisConnector::ANALYSIS_CONNECTOR_UNSPECIFIED:
       NOTREACHED();
   }
@@ -269,10 +294,10 @@ void FakeContentAnalysisDelegate::FakeUploadFileForDeepScanning(
     const base::FilePath& path,
     std::unique_ptr<BinaryUploadRequest> request,
     FakeFilesRequestHandler::FakeFileRequestCallback callback) {
-  DCHECK(!path.empty());
+  CHECK(!path.empty(), base::NotFatalUntil::M161);
   if (GetDataForTesting()
           .settings.cloud_or_local_settings.is_cloud_analysis()) {
-    DCHECK_EQ(dm_token_, request->device_token());
+    CHECK_EQ(dm_token_, request->device_token(), base::NotFatalUntil::M161);
   }
 
   // Increment total analysis request count.
@@ -291,7 +316,7 @@ void FakeContentAnalysisDelegate::FakeUploadPageForDeepScanning(
     std::unique_ptr<BinaryUploadRequest> request) {
   if (GetDataForTesting()
           .settings.cloud_or_local_settings.is_cloud_analysis()) {
-    DCHECK_EQ(dm_token_, request->device_token());
+    CHECK_EQ(dm_token_, request->device_token(), base::NotFatalUntil::M161);
   }
 
   // Increment total analysis request count.
@@ -311,7 +336,7 @@ void FakeContentAnalysisDelegate::FakeUploadClipboardDataForDeepScanning(
     std::unique_ptr<BinaryUploadRequest> request) {
   if (GetDataForTesting()
           .settings.cloud_or_local_settings.is_cloud_analysis()) {
-    DCHECK_EQ(dm_token_, request->device_token());
+    CHECK_EQ(dm_token_, request->device_token(), base::NotFatalUntil::M161);
   }
 
   // For text/image requests, GetRequestData() is synchronous.
@@ -337,6 +362,11 @@ void FakeContentAnalysisDelegate::FakeUploadClipboardDataForDeepScanning(
 bool FakeContentAnalysisDelegate::ShowFinalResultInDialog() {
   dialog_shown_ = true;
   return ContentAnalysisDelegate::ShowFinalResultInDialog();
+}
+
+bool FakeContentAnalysisDelegate::ShowFinalResultInToast() {
+  toast_shown_ = true;
+  return ContentAnalysisDelegate::ShowFinalResultInToast();
 }
 
 bool FakeContentAnalysisDelegate::CancelDialog() {

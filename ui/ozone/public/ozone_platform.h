@@ -154,9 +154,24 @@ class COMPONENT_EXPORT(OZONE) OzonePlatform {
     // global screen coordinates. Wayland, for example, disallow it by design.
     bool supports_global_screen_coordinates = true;
 
-    // Whether the platform supports system/shell integrated color picker
-    // dialog. An example is XDG Desktop Portal provided PickColor dialog.
-    bool supports_color_picker_dialog = true;
+    // Indicates that windows shown inactive (e.g. via
+    // `PlatformWindow::Show(/*inactive=*/true)`) stay inactive. Wayland, for
+    // example, lets the compositor focus newly mapped toplevels regardless.
+    bool supports_inactive_window_show = true;
+
+    // Indicates that the platform exposes webgpu via interop gl interop with
+    // vulkan.
+    // TODO(https://crbug.com/500609035): Remove when active gpu device info is
+    // passed to media.
+    bool webgpu_on_vulkan_via_gl_interop = false;
+
+    // Whether the browser must wait synchronously for the GPU/Viz root
+    // CompositorFrameSink (and its viz::Display) to be destroyed before
+    // destroying the PlatformWindow. Platforms with surfaceless DMA-BUF
+    // presentation (such as Ozone-DRM) do not bind an OS window to an
+    // EGL/Vulkan surface and handle asynchronous window removal on the GPU
+    // side.
+    bool wait_for_root_compositor_frame_sink_destruction = true;
   };
 
   // Groups platform properties that can only be known at run time.
@@ -191,6 +206,14 @@ class COMPONENT_EXPORT(OZONE) OzonePlatform {
     // supported.
     bool supports_single_pixel_buffer = false;
 
+    // Whether the system compositor tone maps HDR surfaces using the
+    // client-provided content light level information (CLLI) and mastering
+    // display color volume (MDCV), respectively. Used to decide whether HDR
+    // content can be passed through with its metadata instead of being tone
+    // mapped by Chromium.
+    bool compositor_tone_maps_using_clli = false;
+    bool compositor_tone_maps_using_mdcv = false;
+
     // Indicates whether the platform supports native pixmaps.
     bool supports_native_pixmaps = false;
 
@@ -224,20 +247,20 @@ class COMPONENT_EXPORT(OZONE) OzonePlatform {
   // Corresponds to chrome_browser_main_extra_parts.h.
   //
   // The browser process' initialization involves several steps -
-  // PreEarlyInitialization, PostCreateMainMessageLoop, PostMainMessageLoopRun,
-  // etc. In order to be consistent with that and allow platform specific
-  // initialization steps, the OzonePlatform has three methods - one static
-  // PreEarlyInitialization that is expected to do some early non-ui
-  // initialization (like error handlers that X11 sets), and two non-static
-  // methods - PostMainmessageLoopStart and PostMainMessageLoopRun. The latter
-  // two are supposed to be called on a post start and a post-run of the
-  // MessageLoop. Please note that this methods must be run on the browser' UI
-  // thread.
+  // PreSandboxStartup, PostCreateMainMessageLoop, PostMainMessageLoopRun, etc.
+  // In order to be consistent with that and allow platform specific
+  // initialization steps, the OzonePlatform has three methods
+  // - one static PreSandboxStartup that is expected to do some early
+  // non-ui initialization (like error handlers that X11 sets), and two
+  // non-static methods - PostMainmessageLoopStart and PostMainMessageLoopRun.
+  // The latter two are supposed to be called on a post start and a post-run of
+  // the MessageLoop. Please note that this methods must be run on the browser'
+  // UI thread.
   //
-  // Creates OzonePlatform and does pre-early initialization (internally, sets
+  // Creates OzonePlatform and does PreSandboxStartup (internally, sets
   // error handlers if supported so that we can print errors during the browser
   // process' start up).
-  static void PreEarlyInitialization();
+  static void PreSandboxStartup();
   // Sets error handlers if supported for the browser process, and provides a
   // task_runner suitable for handling user input after the message loop
   // started. It's required to call this so that we can exit cleanly if the
@@ -271,6 +294,7 @@ class COMPONENT_EXPORT(OZONE) OzonePlatform {
   // Some tests may skip based on the platform name.
   static std::string GetPlatformNameForTest();
   static bool RunningOnWaylandForTest();
+  static bool RunningOnX11ForTest();
 
   // Factory getters to override in subclasses. The returned objects will be
   // injected into the appropriate layer at startup. Subclasses should not
@@ -390,9 +414,11 @@ class COMPONENT_EXPORT(OZONE) OzonePlatform {
   // See https://crbug.com/1280138.
   static void SetFailInitializeUIForTest(bool fail);
 
-  // Optional method for pre-early initialization. In case of X11, sets X11
-  // error handlers so that errors can be caught if early initialization fails.
-  virtual void PreEarlyInitialize();
+  // Optional method for pre-sandbox startup. It is called before entering the
+  // sandbox and threads have not been created at the moment. It is useful for
+  // setting up things that must be done before creating threads and entering
+  // the sandbox.
+  virtual void OnPreSandboxStartup();
 
   // Initialises the platform in the UI process.  Returns whether that completed
   // successfully, i. e., the startup process may proceed further.
@@ -404,7 +430,7 @@ class COMPONENT_EXPORT(OZONE) OzonePlatform {
 
   bool initialized_ui_ = false;
   bool initialized_gpu_ = false;
-  bool prearly_initialized_ = false;
+  bool presandboxstartup_initialized_ = false;
 
   // This value is checked on multiple threads. Declaring it volatile makes
   // modifications to |single_process_| visible by other threads. Mutex is not

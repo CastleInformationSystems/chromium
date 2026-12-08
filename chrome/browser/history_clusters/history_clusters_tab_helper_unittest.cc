@@ -12,7 +12,6 @@
 #include "base/run_loop.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/test/bind.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -24,7 +23,7 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/test/history_service_test_util.h"
-#include "components/history_clusters/core/features.h"
+#include "components/history_clusters/core/config.h"
 #include "components/history_clusters/core/history_clusters_service_test_api.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/page_load_metrics/common/page_end_reason.h"
@@ -59,9 +58,9 @@ class HistoryClustersTabHelperTest : public ChromeRenderViewHostTestHarness {
 
  protected:
   HistoryClustersTabHelperTest() {
-    // This needs to be initialized as early as possible to avoid data races
-    // with tasks on other threads checking if features are enabled.
-    feature_list_.InitAndEnableFeature(history_clusters::internal::kJourneys);
+    history_clusters::Config config;
+    config.is_journeys_enabled_no_locale_check = true;
+    history_clusters::SetConfigForTesting(config);
   }
 
   // ChromeRenderViewHostTestHarness:
@@ -129,8 +128,6 @@ class HistoryClustersTabHelperTest : public ChromeRenderViewHostTestHarness {
                                   const GURL& url) {
     helper_->OnUpdatedHistoryForNavigation(navigation_id, true, timestamp, url);
   }
-
-  base::test::ScopedFeatureList feature_list_;
 
   raw_ptr<HistoryClustersTabHelper, DanglingUntriaged> helper_;
 
@@ -741,6 +738,58 @@ TEST_F(HistoryClustersTabHelperTest, TwoNavigations2ndUkmBefore2ndNavigation) {
             page_load_metrics::PageEndReason::END_OTHER);
   EXPECT_EQ(visits[1].context_annotations.total_foreground_duration,
             base::Seconds(20));
+}
+
+// Regression test for crbug.com/589865719: Calling `OnUkmNavigationComplete()`
+// without `TagNavigationAsExpectingUkmNavigationComplete()` should not cause a
+// use-after-free and should still record and return UKM context annotations.
+TEST_F(HistoryClustersTabHelperTest,
+       UkmNavigationCompleteWithoutExpectingUkm) {
+  AddToHistory(GURL{"https://github.com"}, MakeTime(1));
+  UpdateHistoryForNavigation(0, MakeTime(1), GURL{"https://github.com"});
+  history::BlockUntilHistoryProcessesPendingRequests(history_service_);
+
+  const auto annotations = helper_->OnUkmNavigationComplete(
+      0, /*total_foreground_duration=*/base::Seconds(20),
+      page_load_metrics::PageEndReason::END_OTHER);
+  EXPECT_EQ(annotations.page_end_reason,
+            page_load_metrics::PageEndReason::END_OTHER);
+  EXPECT_EQ(annotations.total_foreground_duration, base::Seconds(20));
+
+  DeleteContents();
+  auto visits = GetVisits();
+  ASSERT_EQ(visits.size(), 1u);
+  EXPECT_EQ(visits[0].context_annotations.page_end_reason,
+            page_load_metrics::PageEndReason::END_OTHER);
+  EXPECT_EQ(visits[0].context_annotations.total_foreground_duration,
+            base::Seconds(20));
+}
+
+// Calling `OnUkmNavigationComplete()` for an untracked navigation or after the
+// visit has already been completed should safely return default annotations.
+TEST_F(HistoryClustersTabHelperTest,
+       UkmNavigationCompleteWithoutIncompleteVisit) {
+  const auto untracked_annotations = helper_->OnUkmNavigationComplete(
+      0, /*total_foreground_duration=*/base::Seconds(20),
+      page_load_metrics::PageEndReason::END_OTHER);
+  EXPECT_EQ(untracked_annotations.page_end_reason, 0);
+
+  AddToHistory(GURL{"https://github.com"}, MakeTime(1));
+  UpdateHistoryForNavigation(1, MakeTime(1), GURL{"https://github.com"});
+  history::BlockUntilHistoryProcessesPendingRequests(history_service_);
+  helper_->TagNavigationAsExpectingUkmNavigationComplete(1);
+
+  const auto first_annotations = helper_->OnUkmNavigationComplete(
+      1, /*total_foreground_duration=*/base::Seconds(20),
+      page_load_metrics::PageEndReason::END_OTHER);
+  EXPECT_EQ(first_annotations.page_end_reason,
+            page_load_metrics::PageEndReason::END_OTHER);
+
+  const auto duplicate_annotations = helper_->OnUkmNavigationComplete(
+      1, /*total_foreground_duration=*/base::Seconds(30),
+      page_load_metrics::PageEndReason::END_CLOSE);
+  EXPECT_EQ(duplicate_annotations.page_end_reason, 0);
+  EXPECT_EQ(duplicate_annotations.total_foreground_duration, base::Seconds(-1));
 }
 
 }  // namespace

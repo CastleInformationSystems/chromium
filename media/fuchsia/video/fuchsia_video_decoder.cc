@@ -5,7 +5,6 @@
 #include "media/fuchsia/video/fuchsia_video_decoder.h"
 
 #include <fuchsia/sysmem/cpp/fidl.h>
-#include <inttypes.h>
 #include <lib/zx/eventpair.h>
 #include <vulkan/vulkan.h>
 
@@ -18,6 +17,8 @@
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/viz/common/gpu/raster_context_provider.h"
@@ -38,8 +39,6 @@
 #include "media/fuchsia/common/stream_processor_helper.h"
 #include "media/mojo/mojom/fuchsia_media.mojom.h"
 #include "ui/gfx/buffer_types.h"
-#include "ui/gfx/client_native_pixmap_factory.h"
-#include "ui/ozone/public/client_native_pixmap_factory_ozone.h"
 
 namespace media {
 
@@ -88,10 +87,13 @@ std::optional<gfx::Size> ParseMinBufferSize() {
           switches::kMinVideoDecoderOutputBufferSize);
   if (min_buffer_size_arg.empty())
     return std::nullopt;
+
+  auto parts = base::SplitStringPiece(
+      min_buffer_size_arg, "x", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
   size_t width;
   size_t height;
-  if (UNSAFE_TODO(sscanf(min_buffer_size_arg.c_str(), "%zux%zu" SCNu32, &width,
-                         &height)) != 2) {
+  if (parts.size() != 2 || !base::StringToSizeT(parts[0], &width) ||
+      !base::StringToSizeT(parts[1], &height)) {
     LOG(WARNING) << "Invalid value for --"
                  << switches::kMinVideoDecoderOutputBufferSize << ": '"
                  << min_buffer_size_arg << "'";
@@ -116,24 +118,35 @@ class FuchsiaVideoDecoder::OutputMailbox {
       gfx::GpuMemoryBufferHandle gmb_handle,
       gfx::Size& size,
       viz::SharedImageFormat& format,
-      gfx::ClientNativePixmapFactory* pixmap_factory,
-      const gfx::ColorSpace& color_space)
-      : raster_context_provider_(raster_context_provider),
-        size_(size),
-        weak_factory_(this) {
+      const gfx::ColorSpace& color_space,
+      bool allow_overlays)
+      : raster_context_provider_(raster_context_provider), weak_factory_(this) {
     gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
-                                     gpu::SHARED_IMAGE_USAGE_SCANOUT |
-                                     gpu::SHARED_IMAGE_USAGE_VIDEO_DECODE;
+                                     gpu::SHARED_IMAGE_USAGE_VIDEO_DECODE |
+                                     gpu::SHARED_IMAGE_USAGE_RASTER_READ |
+                                     gpu::SHARED_IMAGE_USAGE_GLES2_READ;
+    if (allow_overlays) {
+      usage |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
+    }
 
     // Note that the shared image prefers external sampler.
     format.SetPrefersExternalSampler();
+
+    auto si_color_space = color_space;
+    if (!si_color_space.IsValid()) {
+      // Fuchsia decoder video frames are always multiplanar, so use BT.709
+      // color space as default.
+      si_color_space = gfx::ColorSpace::CreateREC709();
+    }
     shared_image_ =
         raster_context_provider_->SharedImageInterface()->CreateSharedImage(
-            {format, size, color_space, usage, "FuchsiaVideoDecoder"},
+            {format, size, si_color_space, usage, "FuchsiaVideoDecoder"},
             std::move(gmb_handle));
+    CHECK(shared_image_);
 
-    create_sync_token_ = raster_context_provider_->SharedImageInterface()
-                             ->GenVerifiedSyncToken();
+    create_sync_token_ = shared_image_->creation_sync_token();
+    raster_context_provider_->SharedImageInterface()->VerifySyncToken(
+        create_sync_token_);
   }
 
   OutputMailbox(const OutputMailbox&) = delete;
@@ -144,45 +157,41 @@ class FuchsiaVideoDecoder::OutputMailbox {
   }
 
   const gpu::Mailbox& mailbox() { return shared_image_->mailbox(); }
-
-  const gfx::Size& size() { return size_; }
+  gfx::Size size() { return shared_image_->size(); }
 
   // Create a new video frame that wraps the mailbox. |reuse_callback| will be
   // called when the mailbox can be reused.
   scoped_refptr<VideoFrame> CreateFrame(VideoPixelFormat pixel_format,
-                                        const gfx::Size& coded_size,
                                         const gfx::Rect& visible_rect,
                                         const gfx::Size& natural_size,
                                         base::TimeDelta timestamp,
-                                        base::OnceClosure reuse_callback) {
-    DCHECK(!is_used_);
-    is_used_ = true;
-    reuse_callback_ = std::move(reuse_callback);
+                                        base::OnceClosure ready_to_reuse_cb) {
+    DCHECK(ready_to_reuse_cb);
+    CHECK(!is_wrapped_in_video_frame_);
+    CHECK(!ready_to_reuse_cb_);
+    is_wrapped_in_video_frame_ = true;
+    ready_to_reuse_cb_ = std::move(ready_to_reuse_cb);
 
     auto frame = VideoFrame::WrapSharedImage(
         pixel_format, shared_image_, create_sync_token_,
         base::BindPostTaskToCurrentDefault(base::BindOnce(
             &OutputMailbox::OnFrameDestroyed, base::Unretained(this))),
-        coded_size, visible_rect, natural_size, timestamp);
+        visible_rect, natural_size, timestamp);
     create_sync_token_.Clear();
 
     // Request a fence we'll wait on before reusing the buffer.
     frame->metadata().read_lock_fences_enabled = true;
-
-    // Set the frame to have same color space as that for underlying shared
-    // image.
-    frame->set_color_space(shared_image_->color_space());
 
     return frame;
   }
 
   // Called by FuchsiaVideoDecoder when it no longer needs this mailbox.
   void Release() {
-    if (is_used_) {
+    if (is_wrapped_in_video_frame_) {
       // The mailbox is referenced by a VideoFrame. It will be deleted  as soon
       // as the frame is destroyed.
-      DCHECK(reuse_callback_);
-      reuse_callback_ = base::OnceClosure();
+      DCHECK(ready_to_reuse_cb_);
+      ready_to_reuse_cb_ = base::OnceClosure();
     } else {
       delete this;
     }
@@ -190,30 +199,30 @@ class FuchsiaVideoDecoder::OutputMailbox {
 
  private:
   void OnFrameDestroyed(const gpu::SyncToken& sync_token) {
-    DCHECK(is_used_);
-    is_used_ = false;
+    DCHECK(is_wrapped_in_video_frame_);
+    is_wrapped_in_video_frame_ = false;
     release_sync_token_ = sync_token;
 
-    if (!reuse_callback_) {
+    if (!ready_to_reuse_cb_) {
       // If the mailbox cannot be reused then we can just delete it.
       delete this;
       return;
     }
 
-    raster_context_provider_->ContextSupport()->SignalSyncToken(
-        release_sync_token_,
+    gpu::ClientSharedImage::SignalLatestSyncToken(
+        std::vector<scoped_refptr<gpu::ClientSharedImage>>{shared_image_},
+        std::vector<gpu::SyncToken>{release_sync_token_},
         base::BindPostTaskToCurrentDefault(base::BindOnce(
-            &OutputMailbox::OnSyncTokenSignaled, weak_factory_.GetWeakPtr())));
+            &OutputMailbox::OnSyncTokenSignaled, weak_factory_.GetWeakPtr())),
+        raster_context_provider_->SharedImageInterface());
   }
 
   void OnSyncTokenSignaled() {
     release_sync_token_.Clear();
-    std::move(reuse_callback_).Run();
+    std::move(ready_to_reuse_cb_).Run();
   }
 
   const scoped_refptr<viz::RasterContextProvider> raster_context_provider_;
-
-  gfx::Size size_;
 
   scoped_refptr<gpu::ClientSharedImage> shared_image_;
 
@@ -221,9 +230,9 @@ class FuchsiaVideoDecoder::OutputMailbox {
   gpu::SyncToken release_sync_token_;
 
   // Set to true when the mailbox is referenced by a video frame.
-  bool is_used_ = false;
+  bool is_wrapped_in_video_frame_ = false;
 
-  base::OnceClosure reuse_callback_;
+  base::OnceClosure ready_to_reuse_cb_;
 
   base::WeakPtrFactory<OutputMailbox> weak_factory_;
 };
@@ -236,9 +245,7 @@ FuchsiaVideoDecoder::FuchsiaVideoDecoder(
     : raster_context_provider_(raster_context_provider),
       media_codec_provider_(media_codec_provider),
       use_overlays_for_video_(allow_overlays),
-      sysmem_allocator_("CrFuchsiaVideoDecoder"),
-      client_native_pixmap_factory_(
-          ui::CreateClientNativePixmapFactoryOzone()) {
+      sysmem_allocator_("CrFuchsiaVideoDecoder") {
   DETACH_FROM_SEQUENCE(sequence_checker_);
   DCHECK(raster_context_provider_);
 }
@@ -341,7 +348,10 @@ void FuchsiaVideoDecoder::Initialize(const VideoDecoderConfig& config,
   if (!current_config_.color_space_info().IsSpecified())
     current_config_.set_color_space_info(VideoColorSpace::REC601());
 
-  std::move(done_callback).Run(DecoderStatus::Codes::kOk);
+  if (init_cb_) {
+    std::move(init_cb_).Run(DecoderStatus::Codes::kAborted);
+  }
+  init_cb_ = std::move(done_callback);
 }
 
 void FuchsiaVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
@@ -382,11 +392,6 @@ bool FuchsiaVideoDecoder::CanReadWithoutStalling() const {
 int FuchsiaVideoDecoder::GetMaxDecodeRequests() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return max_decoder_requests_;
-}
-
-void FuchsiaVideoDecoder::SetClientNativePixmapFactoryForTests(
-    std::unique_ptr<gfx::ClientNativePixmapFactory> factory) {
-  client_native_pixmap_factory_ = std::move(factory);
 }
 
 DecoderStatus FuchsiaVideoDecoder::InitializeSysmemBufferStream(
@@ -469,6 +474,14 @@ void FuchsiaVideoDecoder::OnSysmemBufferStreamNoKey() {
   waiting_cb_.Run(WaitingReason::kNoDecryptionKey);
 }
 
+void FuchsiaVideoDecoder::OnStreamProcessorAllocateInputBuffers(
+    const fuchsia::media::StreamBufferConstraints& stream_constraints) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (init_cb_) {
+    std::move(init_cb_).Run(DecoderStatus::Codes::kOk);
+  }
+}
+
 void FuchsiaVideoDecoder::OnStreamProcessorAllocateOutputBuffers(
     const fuchsia::media::StreamBufferConstraints& output_constraints) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -492,29 +505,22 @@ void FuchsiaVideoDecoder::OnStreamProcessorAllocateOutputBuffers(
   constraints.set_min_buffer_count_for_shared_slack(kMaxUsedOutputBuffers -
                                                     kOutputBuffersForCamping);
 
-  for (size_t pixel_format_index = 0;
-       pixel_format_index < std::size(kSupportedPixelFormats);
-       ++pixel_format_index) {
+  for (const auto& pixel_format : kSupportedPixelFormats) {
     auto& image_constraints =
         constraints.mutable_image_format_constraints()->emplace_back();
-    image_constraints.set_pixel_format(
-        UNSAFE_TODO(kSupportedPixelFormats[pixel_format_index]));
+    image_constraints.set_pixel_format(pixel_format);
     image_constraints.set_pixel_format_modifier(
         fuchsia::images2::PixelFormatModifier::LINEAR);
 
-    for (size_t i = 0; i < std::size(kSupportedColorSpaces); ++i) {
-      image_constraints.mutable_color_spaces()->emplace_back(
-          UNSAFE_TODO(kSupportedColorSpaces[i]));
+    for (const auto& color_space : kSupportedColorSpaces) {
+      image_constraints.mutable_color_spaces()->emplace_back(color_space);
     }
   }
 
   auto min_buffer_size = GetMinBufferSize();
   if (min_buffer_size) {
-    for (size_t pixel_format_index = 0;
-         pixel_format_index < std::size(kSupportedPixelFormats);
-         ++pixel_format_index) {
-      auto& image_constraints = constraints.mutable_image_format_constraints()->at(
-          pixel_format_index);
+    for (auto& image_constraints :
+         *constraints.mutable_image_format_constraints()) {
       image_constraints.set_required_max_size(fuchsia::math::SizeU{
           static_cast<uint32_t>(min_buffer_size->width()),
           static_cast<uint32_t>(min_buffer_size->height())});
@@ -565,13 +571,14 @@ void FuchsiaVideoDecoder::OnStreamProcessorOutputPacket(
       pixel_format = PIXEL_FORMAT_NV12;
       si_format = viz::MultiPlaneFormat::kNV12;
       break;
-
     case fuchsia::images2::PixelFormat::I420:
-    case fuchsia::images2::PixelFormat::YV12:
       pixel_format = PIXEL_FORMAT_I420;
+      si_format = viz::MultiPlaneFormat::kI420;
+      break;
+    case fuchsia::images2::PixelFormat::YV12:
+      pixel_format = PIXEL_FORMAT_YV12;
       si_format = viz::MultiPlaneFormat::kYV12;
       break;
-
     default:
       DLOG(ERROR) << "Unsupported pixel format: "
                   << static_cast<int>(sysmem_pixel_format);
@@ -603,8 +610,8 @@ void FuchsiaVideoDecoder::OnStreamProcessorOutputPacket(
     output_mailboxes_[buffer_index] = new OutputMailbox(
         raster_context_provider_,
         gfx::GpuMemoryBufferHandle(std::move(native_pixmap_handle)), coded_size,
-        si_format, client_native_pixmap_factory_.get(),
-        current_config_.color_space_info().ToGfxColorSpace());
+        si_format, current_config_.color_space_info().ToGfxColorSpace(),
+        use_overlays_for_video_);
   } else {
     raster_context_provider_->SharedImageInterface()->UpdateSharedImage(
         gpu::SyncToken(), output_mailboxes_[buffer_index]->mailbox());
@@ -634,18 +641,14 @@ void FuchsiaVideoDecoder::OnStreamProcessorOutputPacket(
   num_used_output_buffers_++;
 
   auto frame = output_mailboxes_[buffer_index]->CreateFrame(
-      pixel_format, coded_size, display_rect,
-      aspect_ratio.GetNaturalSize(display_rect), timestamp,
+      pixel_format, display_rect, aspect_ratio.GetNaturalSize(display_rect),
+      timestamp,
       base::BindOnce(&FuchsiaVideoDecoder::ReleaseOutputPacket,
                      base::Unretained(this), std::move(output_packet)));
 
   // Mark the frame as power-efficient since (software decoders are used only in
   // tests).
   frame->metadata().power_efficient = true;
-
-  // Allow this video frame to be promoted as an overlay, because it was
-  // registered with an ImagePipe.
-  frame->metadata().allow_overlay = use_overlays_for_video_;
 
   if (protected_output_) {
     frame->metadata().protected_video = true;
@@ -717,6 +720,10 @@ void FuchsiaVideoDecoder::OnError() {
   decoder_.reset();
 
   ReleaseOutputBuffers();
+
+  if (init_cb_) {
+    std::move(init_cb_).Run(DecoderStatus::Codes::kFailedToCreateDecoder);
+  }
 
   DropInputQueue(DecoderStatus::Codes::kFailed);
 }

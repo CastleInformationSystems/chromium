@@ -3,8 +3,12 @@
 // found in the LICENSE file.
 
 #include "content/public/browser/devtools_manager_delegate.h"
+
 #include "base/values.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/media_stream_request.h"
+#include "content/public/browser/web_contents.h"
 
 namespace content {
 
@@ -47,6 +51,11 @@ std::string DevToolsManagerDelegate::GetTargetDescription(WebContents* wc) {
   return std::string();
 }
 
+std::unique_ptr<base::DictValue> DevToolsManagerDelegate::GetTargetEmbedderData(
+    DevToolsAgentHost* agent_host) {
+  return nullptr;
+}
+
 bool DevToolsManagerDelegate::AllowInspectingRenderFrameHost(
     RenderFrameHost* rfh) {
   return true;
@@ -69,11 +78,17 @@ scoped_refptr<DevToolsAgentHost> DevToolsManagerDelegate::CreateNewTarget(
   return nullptr;
 }
 
-std::vector<BrowserContext*> DevToolsManagerDelegate::GetBrowserContexts() {
-  return std::vector<BrowserContext*>();
+std::vector<base::WeakPtr<BrowserContext>>
+DevToolsManagerDelegate::GetBrowserContexts() {
+  return std::vector<base::WeakPtr<BrowserContext>>();
 }
 
 BrowserContext* DevToolsManagerDelegate::GetDefaultBrowserContext() {
+  return nullptr;
+}
+
+BrowserContext* DevToolsManagerDelegate::GetBrowserContext(
+    const std::string& context_id) {
   return nullptr;
 }
 
@@ -91,11 +106,16 @@ void DevToolsManagerDelegate::ClientAttached(
 void DevToolsManagerDelegate::ClientDetached(
     DevToolsAgentHostClientChannel* channel) {}
 
+bool DevToolsManagerDelegate::AllowInspectingTarget(
+    DevToolsAgentHost* agent_host) {
+  return true;
+}
+
 void DevToolsManagerDelegate::HandleCommand(
     DevToolsAgentHostClientChannel* channel,
     base::span<const uint8_t> message,
     NotHandledCallback callback) {
-  std::move(callback).Run(message);
+  callback.Run(message);
 }
 
 std::string DevToolsManagerDelegate::GetDiscoveryPageHTML() {
@@ -108,6 +128,23 @@ bool DevToolsManagerDelegate::HasBundledFrontendResources() {
 
 bool DevToolsManagerDelegate::IsBrowserTargetDiscoverable() {
   return false;
+}
+
+DevToolsManagerDelegate::BrowserWindowCaptureDevice::
+    BrowserWindowCaptureDevice() = default;
+DevToolsManagerDelegate::BrowserWindowCaptureDevice::BrowserWindowCaptureDevice(
+    BrowserWindowCaptureDevice&& other) = default;
+DevToolsManagerDelegate::BrowserWindowCaptureDevice&
+DevToolsManagerDelegate::BrowserWindowCaptureDevice::operator=(
+    BrowserWindowCaptureDevice&& other) = default;
+DevToolsManagerDelegate::BrowserWindowCaptureDevice::
+    ~BrowserWindowCaptureDevice() = default;
+
+void DevToolsManagerDelegate::GetBrowserWindowCaptureDevice(
+    WebContents* web_contents,
+    BrowserWindowCaptureDeviceCallback callback) {
+  std::move(callback).Run(
+      base::unexpected(kBrowserWindowRecordingNotSupportedError));
 }
 
 void DevToolsManagerDelegate::AcceptDebugging(AcceptCallback callback) {

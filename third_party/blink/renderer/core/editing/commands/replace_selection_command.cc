@@ -29,6 +29,7 @@
 #include "third_party/blink/renderer/core/css/css_property_names.h"
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
 #include "third_party/blink/renderer/core/css/css_style_declaration.h"
+#include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_fragment.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -70,6 +71,7 @@
 #include "third_party/blink/renderer/core/input_type_names.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/layout/layout_text.h"
+#include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/svg/svg_style_element.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
@@ -126,18 +128,17 @@ class ReplacementFragment final {
   Document* document_;
   DocumentFragment* fragment_;
   String trivial_text_;
-  bool has_interchange_newline_at_start_;
-  bool has_interchange_newline_at_end_;
+  bool has_interchange_newline_at_start_ = false;
+  bool has_interchange_newline_at_end_ = false;
 };
 
 static bool IsInterchangeHTMLBRElement(const Node* node) {
-  DEFINE_STATIC_LOCAL(String, interchange_newline_class_string,
-                      (AppleInterchangeNewline));
   auto* html_br_element = DynamicTo<HTMLBRElement>(node);
   if (!html_br_element ||
       html_br_element->getAttribute(html_names::kClassAttr) !=
-          interchange_newline_class_string)
+          String::FromLiteral<AppleInterchangeNewline>()) {
     return false;
+  }
   UseCounter::Count(node->GetDocument(),
                     WebFeature::kEditingAppleInterchangeNewline);
   return true;
@@ -177,10 +178,7 @@ static Position PositionAvoidingPrecedingNodes(Position pos) {
 ReplacementFragment::ReplacementFragment(Document* document,
                                          DocumentFragment* fragment,
                                          const VisibleSelection& selection)
-    : document_(document),
-      fragment_(fragment),
-      has_interchange_newline_at_start_(false),
-      has_interchange_newline_at_end_(false) {
+    : document_(document), fragment_(fragment) {
   if (!document_)
     return;
   if (!fragment_ || !fragment_->HasChildren())
@@ -200,16 +198,26 @@ ReplacementFragment::ReplacementFragment(Document* document,
   else
     shadow_ancestor_element = editable_root;
 
-  if (!editable_root->GetAttributeEventListener(
-          event_type_names::kWebkitBeforeTextInserted)
-      // FIXME: Remove these checks once textareas and textfields actually
-      // register an event handler.
-      &&
-      !(shadow_ancestor_element && shadow_ancestor_element->GetLayoutObject() &&
-        shadow_ancestor_element->GetLayoutObject()->IsTextControl()) &&
-      IsRichlyEditable(*editable_root)) {
-    RemoveInterchangeNodes(fragment_);
-    return;
+  if (RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+    if (!(shadow_ancestor_element &&
+          shadow_ancestor_element->GetLayoutObject() &&
+          shadow_ancestor_element->GetLayoutObject()->IsTextControl()) &&
+        IsRichlyEditable(*editable_root)) {
+      RemoveInterchangeNodes(fragment_);
+      return;
+    }
+  } else {
+    if (!editable_root->GetAttributeEventListener(
+            event_type_names::kWebkitBeforeTextInserted)
+        // FIXME: Remove these checks once textareas and textfields actually
+        // register an event handler.
+        && !(shadow_ancestor_element &&
+             shadow_ancestor_element->GetLayoutObject() &&
+             shadow_ancestor_element->GetLayoutObject()->IsTextControl()) &&
+        IsRichlyEditable(*editable_root)) {
+      RemoveInterchangeNodes(fragment_);
+      return;
+    }
   }
 
   if (!IsRichlyEditable(*editable_root)) {
@@ -227,12 +235,18 @@ ReplacementFragment::ReplacementFragment(Document* document,
     if (is_plain_text) {
       RemoveInterchangeNodes(fragment_);
       String original_text = fragment_->textContent();
-      auto* event =
-          MakeGarbageCollected<BeforeTextInsertedEvent>(original_text);
-      editable_root->DefaultEventHandler(*event);
-      if (original_text != event->GetText()) {
+      String filtered_text;
+      if (RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+        filtered_text = editable_root->FilterBeforeTextInserted(original_text);
+      } else {
+        auto* event =
+            MakeGarbageCollected<BeforeTextInsertedEvent>(original_text);
+        editable_root->DefaultEventHandler(*event);
+        filtered_text = event->GetText();
+      }
+      if (original_text != filtered_text) {
         fragment_ = CreateFragmentFromText(
-            selection.ToNormalizedEphemeralRange(), event->GetText());
+            selection.ToNormalizedEphemeralRange(), filtered_text);
         RemoveInterchangeNodes(fragment_);
       }
       UpdateTrivialReplacementText();
@@ -252,7 +266,7 @@ ReplacementFragment::ReplacementFragment(Document* document,
 
   const EphemeralRange range =
       CreateVisibleSelection(
-          SelectionInDOMTree::Builder().SelectAllChildren(*holder).Build())
+          SelectionInDomTree::Builder().SelectAllChildren(*holder).Build())
           .ToNormalizedEphemeralRange();
   const TextIteratorBehavior& behavior = TextIteratorBehavior::Builder()
                                              .SetEmitsOriginalText(true)
@@ -265,9 +279,15 @@ ReplacementFragment::ReplacementFragment(Document* document,
   RestoreAndRemoveTestRenderingNodesToFragment(holder);
 
   // Give the root a chance to change the text.
-  auto* evt = MakeGarbageCollected<BeforeTextInsertedEvent>(text);
-  editable_root->DefaultEventHandler(*evt);
-  if (text != evt->GetText() || !IsRichlyEditable(*editable_root)) {
+  String filtered_text;
+  if (RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+    filtered_text = editable_root->FilterBeforeTextInserted(text);
+  } else {
+    auto* evt = MakeGarbageCollected<BeforeTextInsertedEvent>(text);
+    editable_root->DefaultEventHandler(*evt);
+    filtered_text = evt->GetText();
+  }
+  if (text != filtered_text || !IsRichlyEditable(*editable_root)) {
     RestoreAndRemoveTestRenderingNodesToFragment(holder);
 
     // TODO(editing-dev): Use of UpdateStyleAndLayout
@@ -275,13 +295,10 @@ ReplacementFragment::ReplacementFragment(Document* document,
     document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 
     fragment_ = CreateFragmentFromText(selection.ToNormalizedEphemeralRange(),
-                                       evt->GetText());
+                                       filtered_text);
 
     // Fragment may have become trivial after recreation from text
-    if (RuntimeEnabledFeatures::
-            UpdateTrivalTextAfterFragmentCreationFromTextEnabled()) {
-      UpdateTrivialReplacementText();
-    }
+    UpdateTrivialReplacementText();
 
     if (!fragment_->HasChildren())
       return;
@@ -520,8 +537,7 @@ ReplaceSelectionCommand::ReplaceSelectionCommand(
       moving_paragraph_(options & kMovingParagraph),
       password_echo_behavior_(password_echo_behavior),
       input_type_(input_type),
-      sanitize_fragment_(options & kSanitizeFragment),
-      should_merge_end_(false) {}
+      sanitize_fragment_(options & kSanitizeFragment) {}
 
 String ReplaceSelectionCommand::TextDataForInputEvent() const {
   // As per spec https://www.w3.org/TR/input-events-1/#overview
@@ -538,7 +554,7 @@ static bool HasMatchingQuoteLevel(VisiblePosition end_of_existing_content,
   Position existing = end_of_existing_content.DeepEquivalent();
   Position inserted = end_of_inserted_content.DeepEquivalent();
   bool is_inside_mail_blockquote = EnclosingNodeOfType(
-      inserted, IsMailHTMLBlockquoteElement, kCanCrossEditingBoundary);
+      inserted, IsMailHtmlBlockquoteElement, kCanCrossEditingBoundary);
   return is_inside_mail_blockquote && (NumEnclosingMailBlockquotes(existing) ==
                                        NumEnclosingMailBlockquotes(inserted));
 }
@@ -593,7 +609,7 @@ bool ReplaceSelectionCommand::ShouldMergeEnd(
          ShouldMerge(end_of_inserted_content, next);
 }
 
-static bool IsHTMLHeaderElement(const Node* a) {
+static bool IsHtmlHeaderElement(const Node* a) {
   const auto* element = DynamicTo<HTMLElement>(a);
   if (!element)
     return false;
@@ -621,17 +637,140 @@ bool ReplaceSelectionCommand::ShouldMerge(const VisiblePosition& source,
   Element* destination_block = EnclosingBlock(destination_node);
   return source_block &&
          (!source_block->HasTagName(html_names::kBlockquoteTag) ||
-          IsMailHTMLBlockquoteElement(source_block)) &&
+          IsMailHtmlBlockquoteElement(source_block)) &&
          EnclosingListChild(source_block) ==
              EnclosingListChild(destination_node) &&
          EnclosingTableCell(source.DeepEquivalent()) ==
              EnclosingTableCell(destination.DeepEquivalent()) &&
-         (!IsHTMLHeaderElement(source_block) ||
+         (!IsHtmlHeaderElement(source_block) ||
           HaveSameTagName(source_block, destination_block))
          // Don't merge to or from a position before or after a block because it
          // would be a no-op and cause infinite recursion.
          && !IsEnclosingBlock(source_node) &&
          !IsEnclosingBlock(destination_node);
+}
+
+static bool HasWhiteSpaceProperty(const CSSPropertyValueSet* style) {
+  return style && (style->HasProperty(CSSPropertyID::kWhiteSpaceCollapse) ||
+                   style->HasProperty(CSSPropertyID::kTextWrapMode));
+}
+
+// Returns true if `element` has an author-origin declaration for
+// white-space-collapse or text-wrap-mode — either via the inline style
+// attribute or via any author-origin CSS rule that matched the element
+// itself. UA-origin rules and pure inheritance from an ancestor return
+// false. This distinguishes "the destination block introduces its own
+// white-space context (author-driven)" from "the block inherits its
+// white-space from a shared ancestor" and from "the block's non-default
+// white-space is UA-imposed (form controls etc.)".
+static bool HasAuthorWhiteSpaceRule(Element* element) {
+  if (HasWhiteSpaceProperty(element->InlineStyle())) {
+    return true;
+  }
+  return HasWhiteSpaceProperty(EditingStyle::MatchedRulesStyleForElement(
+      element, StyleResolver::kAuthorCSSRules));
+}
+
+// Elements that already preserve their content's white-space, either via the
+// UA stylesheet (<pre>, <listing>, <xmp>, <plaintext> apply `white-space: pre`)
+// or because they hold raw text that is never rendered as markup (<style>,
+// <script>). A "white-space: normal" span wrapper would either fight their
+// intrinsic behavior or appear as literal text, so they are skipped.
+// TODO(editing-dev): This list is not exhaustive. Other elements also get a
+// non-normal white-space from the UA stylesheet (e.g. <option>, <textarea>,
+// <select>, <nobr>). Those are currently handled indirectly by
+// HasAuthorWhiteSpaceRule (they carry no author white-space declaration), so
+// this list must be revisited if that gate changes or if any such element can
+// be authored with its own white-space declaration.
+static bool PreservesWhiteSpaceByDefault(const Element* element) {
+  return element->HasTagName(html_names::kPreTag) ||
+         element->HasTagName(html_names::kListingTag) ||
+         element->HasTagName(html_names::kXmpTag) ||
+         element->HasTagName(html_names::kPlaintextTag) ||
+         element->HasTagName(html_names::kStyleTag) ||
+         element->HasTagName(html_names::kScriptTag);
+}
+
+// When moving a paragraph into a block with non-normal white-space from
+// author styles, wrap the node with "white-space: normal" to prevent silent
+// inheritance. Returns the wrapping span, or nullptr if no wrapping was needed.
+HTMLSpanElement* ReplaceSelectionCommand::PreserveWhiteSpaceForNode(
+    Node* node,
+    EditingState* editing_state) {
+  if (!moving_paragraph_) {
+    return nullptr;
+  }
+
+  Element* parent = node->parentElement();
+  if (!parent || !IsEnclosingBlock(parent)) {
+    return nullptr;
+  }
+
+  // Skip elements whose UA-imposed white-space should win. Cheap tag check,
+  // done before the style-resolver query below.
+  if (PreservesWhiteSpaceByDefault(parent)) {
+    return nullptr;
+  }
+  // Only wrap when an author declaration sets white-space on the destination
+  // block itself — the inline style attribute, or a matched author rule via
+  // any selector (id, type, attribute, descendant, ...), not just a class.
+  // Returning early here covers the two cases that must NOT be wrapped and
+  // that the PreservesWhiteSpaceByDefault list above does not catch:
+  //   - the block inherits its white-space from a shared ancestor of the
+  //     source and destination, so the moved content already rendered with
+  //     that value (the block carries no author declaration of its own); and
+  //   - the block's non-normal white-space is UA-imposed but the element is
+  //     not in PreservesWhiteSpaceByDefault's list (e.g. <option>,
+  //     <textarea>), so it likewise has no author declaration to honor.
+  if (!HasAuthorWhiteSpaceRule(parent)) {
+    return nullptr;
+  }
+
+  auto* elem = DynamicTo<Element>(node);
+  if (elem && HasWhiteSpaceProperty(elem->InlineStyle())) {
+    return nullptr;
+  }
+
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+  const ComputedStyle* parent_style = parent->GetComputedStyle();
+  if (!parent_style) {
+    return nullptr;
+  }
+
+  // During MoveParagraph, both source and destination are within the same
+  // editing host. If the destination parent's computed white-space matches the
+  // editing host's, the source content also had this white-space via
+  // inheritance from the same host, so wrapping is unnecessary. Any explicit
+  // white-space overrides on the source's ancestors would have been captured
+  // by the serialization's wrapping style during CreateMarkup.
+  Element* root = RootEditableElementOf(Position::FirstPositionInNode(*parent));
+  if (root) {
+    const ComputedStyle* root_style = root->GetComputedStyle();
+    if (root_style &&
+        root_style->ShouldCollapseBreaks() ==
+            parent_style->ShouldCollapseBreaks() &&
+        root_style->ShouldWrapLine() == parent_style->ShouldWrapLine()) {
+      return nullptr;
+    }
+  }
+
+  // Wrap the node with a span with "white-space: normal".
+  auto* span = MakeGarbageCollected<HTMLSpanElement>(GetDocument());
+  span->setAttribute(html_names::kStyleAttr,
+                     AtomicString("white-space: normal"));
+  InsertNodeBefore(span, node, editing_state);
+  if (editing_state->IsAborted()) {
+    return nullptr;
+  }
+  RemoveNode(node, editing_state);
+  if (editing_state->IsAborted()) {
+    return nullptr;
+  }
+  AppendNode(node, span, editing_state);
+  if (editing_state->IsAborted()) {
+    return nullptr;
+  }
+  return span;
 }
 
 // Style rules that match just inserted elements could change their appearance,
@@ -641,20 +780,31 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
     EditingState* editing_state) {
   Node* past_end_node = inserted_nodes.PastLastLeaf();
   Node* next = nullptr;
+
   for (Node* node = inserted_nodes.FirstNodeInserted();
        node && node != past_end_node; node = next) {
     // FIXME: <rdar://problem/5371536> Style rules that match pasted content can
     // change it's appearance
 
     next = NodeTraversal::Next(*node);
-    if (!node->IsStyledElement())
+
+    if (!node->IsStyledElement()) {
+      if (auto* span = PreserveWhiteSpaceForNode(node, editing_state)) {
+        next = NodeTraversal::NextSkippingChildren(*span);
+      }
+      if (editing_state->IsAborted()) {
+        return;
+      }
       continue;
+    }
 
     auto* element = To<Element>(node);
 
     const CSSPropertyValueSet* inline_style = element->InlineStyle();
     EditingStyle* new_inline_style =
         MakeGarbageCollected<EditingStyle>(inline_style);
+    EditingStyle* style_without_parent_context = nullptr;
+
     if (inline_style) {
       auto* html_element = DynamicTo<HTMLElement>(element);
       if (html_element) {
@@ -693,7 +843,7 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
               ? To<HTMLQuoteElement>(context)
               : To<HTMLQuoteElement>(EnclosingNodeOfType(
                     Position::FirstPositionInNode(*context),
-                    IsMailHTMLBlockquoteElement, kCanCrossEditingBoundary));
+                    IsMailHtmlBlockquoteElement, kCanCrossEditingBoundary));
 
       // EditingStyle::removeStyleFromRulesAndContext() uses StyleResolver,
       // which requires clean style.
@@ -706,11 +856,38 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
         new_inline_style->RemoveStyleFromRulesAndContext(
             element, GetDocument().documentElement());
 
+      const bool is_style_span_during_move =
+          RuntimeEnabledFeatures::
+              MoveParagraphsPreserveInlineStructureEnabled() &&
+          moving_paragraph_ && IsStyleSpanOrSpanWithOnlyStyleAttribute(element);
+      if (is_style_span_during_move) {
+        style_without_parent_context =
+            MakeGarbageCollected<EditingStyle>(inline_style);
+        style_without_parent_context->RemoveStyleFromContext(element, context);
+      }
+
       new_inline_style->RemoveStyleFromRulesAndContext(element, context);
     }
 
-    if (!inline_style || new_inline_style->IsEmpty()) {
-      if (IsStyleSpanOrSpanWithOnlyStyleAttribute(element) ||
+    const bool should_unwrap_style_span_during_move =
+        style_without_parent_context && style_without_parent_context->IsEmpty();
+    const bool is_redundant_nested_span =
+        moving_paragraph_ && IsA<HTMLSpanElement>(element) &&
+        IsA<HTMLSpanElement>(element->parentNode());
+    // During a paragraph move, keep an inline style <span> instead of
+    // unwrapping it so the moved text retains its inline structure. Redundant
+    // style wrappers and nested spans carry no useful context, so they are
+    // still unwrapped.
+    const bool preserve_style_span_during_move =
+        RuntimeEnabledFeatures::
+            MoveParagraphsPreserveInlineStructureEnabled() &&
+        moving_paragraph_ && !should_unwrap_style_span_during_move &&
+        !is_redundant_nested_span;
+
+    if (!inline_style || new_inline_style->IsEmpty() ||
+        should_unwrap_style_span_during_move) {
+      if ((IsStyleSpanOrSpanWithOnlyStyleAttribute(element) &&
+           !preserve_style_span_during_move) ||
           IsEmptyFontTag(element, kAllowNonEmptyStyleAttribute)) {
         inserted_nodes.WillRemoveNodePreservingChildren(*element);
         RemoveNodePreservingChildren(element, editing_state);
@@ -728,7 +905,7 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
     GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 
     // FIXME: Tolerate differences in id, class, and style attributes.
-    if (element->parentNode() && IsNonTableCellHTMLBlockElement(element) &&
+    if (element->parentNode() && IsNonTableCellHtmlBlockElement(element) &&
         AreIdenticalElements(*element, *element->parentNode()) &&
         VisiblePosition::FirstPositionInNode(*element->parentNode())
                 .DeepEquivalent() ==
@@ -746,6 +923,13 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
     if (element->parentNode() && IsRichlyEditable(*element->parentNode()) &&
         IsRichlyEditable(*element)) {
       RemoveElementAttribute(element, html_names::kContenteditableAttr);
+    }
+
+    if (auto* span = PreserveWhiteSpaceForNode(node, editing_state)) {
+      next = NodeTraversal::NextSkippingChildren(*span);
+    }
+    if (editing_state->IsAborted()) {
+      return;
     }
   }
 }
@@ -850,9 +1034,9 @@ void ReplaceSelectionCommand::
       }
     }
 
-    if (IsHTMLHeaderElement(element)) {
+    if (IsHtmlHeaderElement(element)) {
       if (auto* header_element = To<HTMLElement>(HighestEnclosingNodeOfType(
-              Position::InParentBeforeNode(*element), IsHTMLHeaderElement))) {
+              Position::InParentBeforeNode(*element), IsHtmlHeaderElement))) {
         MoveElementOutOfAncestor(element, header_element, editing_state);
         if (editing_state->IsAborted())
           return;
@@ -1004,8 +1188,8 @@ static bool FollowBlockElementStyle(const Node* node) {
 // Remove style spans before insertion if they are unnecessary.  It's faster
 // because we'll avoid doing a layout.
 void ReplaceSelectionCommand::HandleStyleSpansBeforeInsertion(
-    ReplacementFragment& fragment,
-    const Position& insertion_pos) {
+    const Position& insertion_pos,
+    ReplacementFragment& fragment) {
   Node* top_node = fragment.FirstChild();
   if (!IsA<HTMLSpanElement>(top_node))
     return;
@@ -1014,9 +1198,10 @@ void ReplaceSelectionCommand::HandleStyleSpansBeforeInsertion(
   // quoted content is more complicated (see handleStyleSpans) and doesn't
   // receive the optimization.
   if (EnclosingNodeOfType(FirstPositionInOrBeforeNode(*top_node),
-                          IsMailHTMLBlockquoteElement,
-                          kCanCrossEditingBoundary))
+                          IsMailHtmlBlockquoteElement,
+                          kCanCrossEditingBoundary)) {
     return;
+  }
 
   // Remove style spans to follow the styles of parent block element when
   // |fragment| becomes a part of it. See bugs http://crbug.com/226941 and
@@ -1035,6 +1220,14 @@ void ReplaceSelectionCommand::HandleStyleSpansBeforeInsertion(
   if (GetInputType() != InputEvent::InputType::kInsertFromPaste &&
       FollowBlockElementStyle(node)) {
     fragment.RemoveNodePreservingChildren(wrapping_style_span);
+    return;
+  }
+
+  // For paragraph moves, defer cleanup of spans with inline style until after
+  // insertion, where spans are unwrapped only if that does not change the
+  // rendering of the moved text.
+  if (RuntimeEnabledFeatures::MoveParagraphsPreserveInlineStructureEnabled() &&
+      moving_paragraph_) {
     return;
   }
 
@@ -1099,16 +1292,11 @@ void ReplaceSelectionCommand::MergeEndIfNeeded(EditingState* editing_state) {
     start_of_paragraph_to_move = CreateVisiblePosition(
         start_of_paragraph_to_move.ToPositionWithAffinity());
   }
-  if (RuntimeEnabledFeatures::AllowSkippingEditingBoundaryToMergeEndEnabled()) {
-    MoveParagraph(
-        start_of_paragraph_to_move,
-        EndOfParagraph(start_of_paragraph_to_move, kCanSkipOverEditingBoundary),
-        destination, editing_state);
-  } else {
-    MoveParagraph(start_of_paragraph_to_move,
-                  EndOfParagraph(start_of_paragraph_to_move), destination,
-                  editing_state);
-  }
+  MoveParagraph(
+      start_of_paragraph_to_move,
+      EndOfParagraph(start_of_paragraph_to_move, kCanSkipOverEditingBoundary),
+      destination, editing_state);
+
   if (editing_state->IsAborted())
     return;
 
@@ -1155,7 +1343,7 @@ static bool IsInlineHTMLElementWithStyle(const Node* node) {
 
   // We can skip over elements whose class attribute is
   // one of our internal classes.
-  return EditingStyle::ElementIsStyledSpanOrHTMLEquivalent(element);
+  return EditingStyle::ElementIsStyledSpanOrHtmlEquivalent(element);
 }
 
 static inline HTMLElement*
@@ -1177,14 +1365,15 @@ void ReplaceSelectionCommand::SetUpStyle(const VisibleSelection& selection) {
                .AnchorNode()
                ->GetLayoutObject()
                ->Style()
-               ->UsedUserModify() == EUserModify::kReadWritePlaintextOnly) &&
+               .UsedUserModify() == EUserModify::kReadWritePlaintextOnly) &&
       (selection.End().AnchorNode()->GetLayoutObject() &&
        selection.End()
                .AnchorNode()
                ->GetLayoutObject()
                ->Style()
-               ->UsedUserModify() == EUserModify::kReadWritePlaintextOnly))
+               .UsedUserModify() == EUserModify::kReadWritePlaintextOnly)) {
     match_style_ = false;
+  }
 
   if (match_style_) {
     insertion_style_ = MakeGarbageCollected<EditingStyle>(selection.Start());
@@ -1207,7 +1396,7 @@ void ReplaceSelectionCommand::InsertParagraphSeparatorIfNeeds(
       EnclosingBlock(visible_start.DeepEquivalent().AnchorNode());
 
   const bool start_is_inside_mail_blockquote = EnclosingNodeOfType(
-      selection.Start(), IsMailHTMLBlockquoteElement, kCanCrossEditingBoundary);
+      selection.Start(), IsMailHtmlBlockquoteElement, kCanCrossEditingBoundary);
   const bool selection_is_plain_text =
       !IsRichlyEditablePosition(selection.Anchor());
   Element* const current_root = selection.RootEditableElement();
@@ -1247,9 +1436,15 @@ void ReplaceSelectionCommand::InsertParagraphSeparatorIfNeeds(
           !IsStartOfParagraph(start_after_delete) &&
           !IsEndOfEditableOrNonEditableContent(start_after_delete)) {
         SetEndingSelection(SelectionForUndoStep::From(
-            SelectionInDOMTree::Builder()
+            SelectionInDomTree::Builder()
                 .Collapse(NextPositionOf(start_after_delete).DeepEquivalent())
                 .Build()));
+        if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+          SetEndingDomSelection(SelectionForUndoStep::From(
+              SelectionInDomTree::Builder()
+                  .Collapse(NextPositionOf(start_after_delete).DeepEquivalent())
+                  .Build()));
+        }
       } else {
         InsertParagraphSeparator(editing_state);
       }
@@ -1264,9 +1459,15 @@ void ReplaceSelectionCommand::InsertParagraphSeparatorIfNeeds(
       if (IsEndOfParagraph(visible_start) &&
           !IsStartOfParagraph(visible_start) && next.IsNotNull()) {
         SetEndingSelection(
-            SelectionForUndoStep::From(SelectionInDOMTree::Builder()
+            SelectionForUndoStep::From(SelectionInDomTree::Builder()
                                            .Collapse(next.DeepEquivalent())
                                            .Build()));
+        if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+          SetEndingDomSelection(
+              SelectionForUndoStep::From(SelectionInDomTree::Builder()
+                                             .Collapse(next.DeepEquivalent())
+                                             .Build()));
+        }
       } else {
         InsertParagraphSeparator(editing_state);
         if (editing_state->IsAborted())
@@ -1289,19 +1490,16 @@ void ReplaceSelectionCommand::InsertParagraphSeparatorIfNeeds(
     //   <div>xbar<div>bar</div><div>bazx</div></div>
     // Don't do this if the selection started in a Mail blockquote.
     //
-    // When SkipParagraphSplitForInlineInsertHTML is enabled, skip the
-    // paragraph split for insertHTML commands (InputType::kNone) whose
-    // fragment contains only inline content, since splitting incorrectly
-    // pushes inline elements outside their containing block.
+    // Skip the paragraph split for insertHTML commands (InputType::kNone)
+    // whose fragment contains only inline content, since splitting
+    // incorrectly pushes inline elements outside their containing block.
     // See https://crbug.com/41024699.
     const VisiblePosition visible_start_position =
         EndingVisibleSelection().VisibleStart();
     if (prevent_nesting_ && !start_is_inside_mail_blockquote &&
         !IsEndOfParagraph(visible_start_position) &&
         !IsStartOfParagraph(visible_start_position) &&
-        (!RuntimeEnabledFeatures::
-             SkipParagraphSplitForInlineInsertHTMLEnabled() ||
-         fragment.HasBlockLevelContent() ||
+        (fragment.HasBlockLevelContent() ||
          input_type_ == InputEvent::InputType::kInsertFromPaste ||
          input_type_ == InputEvent::InputType::kInsertFromDrop ||
          input_type_ == InputEvent::InputType::kInsertReplacementText)) {
@@ -1310,11 +1508,19 @@ void ReplaceSelectionCommand::InsertParagraphSeparatorIfNeeds(
         return;
       GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
       SetEndingSelection(SelectionForUndoStep::From(
-          SelectionInDOMTree::Builder()
+          SelectionInDomTree::Builder()
               .Collapse(
                   PreviousPositionOf(EndingVisibleSelection().VisibleStart())
                       .DeepEquivalent())
               .Build()));
+      if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+        SetEndingDomSelection(SelectionForUndoStep::From(
+            SelectionInDomTree::Builder()
+                .Collapse(
+                    PreviousPositionOf(EndingVisibleSelection().VisibleStart())
+                        .DeepEquivalent())
+                .Build()));
+      }
     }
   }
 }
@@ -1333,6 +1539,8 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
 
   ReplacementFragment fragment(&GetDocument(), document_fragment_.Get(),
                                selection);
+  ABORT_EDITING_COMMAND_IF(!selection.IsValidFor(GetDocument()) ||
+                           !EndingSelection().IsValidFor(GetDocument()));
 
   bool trivial_replace_result =
       PerformTrivialReplace(fragment, editing_state, password_echo_behavior_);
@@ -1346,7 +1554,7 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   SetUpStyle(selection);
   Element* const current_root = selection.RootEditableElement();
   const bool start_is_inside_mail_blockquote = EnclosingNodeOfType(
-      selection.Start(), IsMailHTMLBlockquoteElement, kCanCrossEditingBoundary);
+      selection.Start(), IsMailHtmlBlockquoteElement, kCanCrossEditingBoundary);
   const bool selection_is_plain_text =
       !IsRichlyEditablePosition(selection.Anchor());
   const bool selection_end_was_end_of_paragraph =
@@ -1363,7 +1571,7 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   // blockquote, so first break out of any surrounding Mail blockquotes. Unless
   // we're inserting in a table, in which case breaking the blockquote will
   // prevent the content from actually being inserted in the table.
-  if (EnclosingNodeOfType(insertion_pos, IsMailHTMLBlockquoteElement,
+  if (EnclosingNodeOfType(insertion_pos, IsMailHtmlBlockquoteElement,
                           kCanCrossEditingBoundary) &&
       prevent_nesting_ &&
       !(EnclosingNodeOfType(insertion_pos, &IsTableStructureNode))) {
@@ -1468,7 +1676,7 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   // Paste into run of tabs splits the tab span.
   insertion_pos = PositionOutsideTabSpan(insertion_pos);
 
-  HandleStyleSpansBeforeInsertion(fragment, insertion_pos);
+  HandleStyleSpansBeforeInsertion(insertion_pos, fragment);
 
   // We're finished if there is nothing to add.
   if (fragment.IsEmpty() || !fragment.FirstChild())
@@ -1532,9 +1740,9 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   fragment.RemoveNode(inserted_nodes.RefNode());
 
   Element* block_start = EnclosingBlock(insertion_pos.AnchorNode());
-  if ((IsHTMLListElement(inserted_nodes.RefNode()) ||
+  if ((IsHtmlListElement(inserted_nodes.RefNode()) ||
        IsListItemTag(inserted_nodes.RefNode()) ||
-       (IsHTMLListElement(inserted_nodes.RefNode()->firstChild()))) &&
+       (IsHtmlListElement(inserted_nodes.RefNode()->firstChild()))) &&
       block_start && block_start->GetLayoutObject()->IsListItem() &&
       IsEditable(*block_start->parentNode())) {
     inserted_nodes.SetRefNode(InsertAsListItems(
@@ -1608,7 +1816,7 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   if (!start_of_inserted_content.IsNull() && enclosing_block_of_insertion_pos &&
       insertion_pos.AnchorNode() ==
           enclosing_block_of_insertion_pos->parentNode() &&
-      (unsigned)insertion_pos.ComputeEditingOffset() <
+      insertion_pos.ComputeEditingOffset() <
           enclosing_block_of_insertion_pos->NodeIndex() &&
       !IsStartOfParagraph(start_of_inserted_content)) {
     InsertNodeAt(MakeGarbageCollected<HTMLBRElement>(GetDocument()),
@@ -1782,18 +1990,31 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
             return;
         }
         SetEndingSelection(SelectionForUndoStep::From(
-            SelectionInDOMTree::Builder()
+            SelectionInDomTree::Builder()
                 .Collapse(
                     Position::AfterNode(*inserted_nodes.LastLeafInserted()))
                 .Build()));
+        if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+          SetEndingDomSelection(SelectionForUndoStep::From(
+              SelectionInDomTree::Builder()
+                  .Collapse(
+                      Position::AfterNode(*inserted_nodes.LastLeafInserted()))
+                  .Build()));
+        }
         // Select up to the paragraph separator that was added.
         last_position_to_select =
             EndingVisibleSelection().VisibleStart().DeepEquivalent();
       } else if (!IsStartOfParagraph(end_of_inserted_content)) {
         SetEndingSelection(SelectionForUndoStep::From(
-            SelectionInDOMTree::Builder()
+            SelectionInDomTree::Builder()
                 .Collapse(end_of_inserted_content.DeepEquivalent())
                 .Build()));
+        if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+          SetEndingDomSelection(SelectionForUndoStep::From(
+              SelectionInDomTree::Builder()
+                  .Collapse(end_of_inserted_content.DeepEquivalent())
+                  .Build()));
+        }
         Element* enclosing_block_element = EnclosingBlock(
             end_of_inserted_content.DeepEquivalent().AnchorNode());
         if (IsListItem(enclosing_block_element)) {
@@ -1804,9 +2025,15 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
           if (editing_state->IsAborted())
             return;
           SetEndingSelection(SelectionForUndoStep::From(
-              SelectionInDOMTree::Builder()
+              SelectionInDomTree::Builder()
                   .Collapse(Position::FirstPositionInNode(*new_list_item))
                   .Build()));
+          if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+            SetEndingDomSelection(SelectionForUndoStep::From(
+                SelectionInDomTree::Builder()
+                    .Collapse(Position::FirstPositionInNode(*new_list_item))
+                    .Build()));
+          }
         } else {
           // Use a default paragraph element (a plain div) for the empty
           // paragraph, using the last paragraph block's style seems to annoy
@@ -1816,7 +2043,7 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
               !start_is_inside_mail_blockquote &&
                   HighestEnclosingNodeOfType(
                       end_of_inserted_content.DeepEquivalent(),
-                      IsMailHTMLBlockquoteElement, kCannotCrossEditingBoundary,
+                      IsMailHtmlBlockquoteElement, kCannotCrossEditingBoundary,
                       inserted_nodes.FirstNodeInserted()->parentNode()));
           if (editing_state->IsAborted())
             return;
@@ -1849,11 +2076,18 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   if (plain_text_fragment)
     match_style_ = false;
 
-  CompleteHTMLReplacement(last_position_to_select, editing_state);
+  CompleteHtmlReplacement(last_position_to_select, editing_state);
 
   // Remove the placeholder after the replacement is complete
   if (placeholder.IsNotNull()) {
     RemovePlaceholderAt(placeholder);
+    if (editing_state->IsAborted()) {
+      return;
+    }
+  }
+
+  if (ShouldNormalizeNbspInInsertedContent(editing_state)) {
+    NormalizeNbspInInsertedContent(editing_state);
   }
 }
 
@@ -1924,7 +2158,7 @@ void ReplaceSelectionCommand::AddSpacesForSmartReplace(
   if (needs_trailing_space && end_node) {
     bool collapse_white_space =
         !end_node->GetLayoutObject() ||
-        end_node->GetLayoutObject()->Style()->ShouldCollapseWhiteSpaces();
+        end_node->GetLayoutObject()->Style().ShouldCollapseWhiteSpaces();
     end_text_node = DynamicTo<Text>(end_node);
     if (end_text_node) {
       InsertTextIntoNode(end_text_node, end_offset,
@@ -1953,7 +2187,7 @@ void ReplaceSelectionCommand::AddSpacesForSmartReplace(
   Position start_downstream =
       MostForwardCaretPosition(start_of_inserted_content.DeepEquivalent());
   Node* start_node = start_downstream.ComputeNodeAfterPosition();
-  unsigned start_offset = 0;
+  wtf_size_t start_offset = 0;
   if (start_downstream.IsOffsetInAnchor()) {
     start_node = start_downstream.ComputeContainerNode();
     start_offset = start_downstream.OffsetInContainerNode();
@@ -1966,7 +2200,7 @@ void ReplaceSelectionCommand::AddSpacesForSmartReplace(
   if (needs_leading_space && start_node) {
     bool collapse_white_space =
         !start_node->GetLayoutObject() ||
-        start_node->GetLayoutObject()->Style()->ShouldCollapseWhiteSpaces();
+        start_node->GetLayoutObject()->Style().ShouldCollapseWhiteSpaces();
     if (auto* start_text_node = DynamicTo<Text>(start_node)) {
       InsertTextIntoNode(start_text_node, start_offset,
                          collapse_white_space ? NonBreakingSpaceString() : " ",
@@ -1989,7 +2223,7 @@ void ReplaceSelectionCommand::AddSpacesForSmartReplace(
   }
 }
 
-void ReplaceSelectionCommand::CompleteHTMLReplacement(
+void ReplaceSelectionCommand::CompleteHtmlReplacement(
     const Position& last_position_to_select,
     EditingState* editing_state) {
   Position start = PositionAtStartOfInsertedContent().DeepEquivalent();
@@ -2033,21 +2267,32 @@ void ReplaceSelectionCommand::CompleteHTMLReplacement(
   end_of_inserted_range_ = end;
 
   if (select_replacement_) {
-    SetEndingSelection(SelectionForUndoStep::From(
-        SelectionInDOMTree::Builder()
-            .SetBaseAndExtentDeprecated(start, end)
-            .Build()));
+    SetEndingSelection(
+        SelectionForUndoStep::From(SelectionInDomTree::Builder()
+                                       .SetBaseAndExtentDeprecated(start, end)
+                                       .Build()));
+    if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+      SetEndingDomSelection(
+          SelectionForUndoStep::From(SelectionInDomTree::Builder()
+                                         .SetBaseAndExtentDeprecated(start, end)
+                                         .Build()));
+    }
     return;
   }
 
   if (end.IsNotNull()) {
     SetEndingSelection(SelectionForUndoStep::From(
-        SelectionInDOMTree::Builder()
-            .Collapse(end)
-            .Build()));
+        SelectionInDomTree::Builder().Collapse(end).Build()));
+    if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+      SetEndingDomSelection(SelectionForUndoStep::From(
+          SelectionInDomTree::Builder().Collapse(end).Build()));
+    }
     return;
   }
   SetEndingSelection(SelectionForUndoStep());
+  if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+    SetEndingDomSelection(SelectionForUndoStep());
+  }
 }
 
 void ReplaceSelectionCommand::MergeTextNodesAroundPosition(
@@ -2075,7 +2320,7 @@ void ReplaceSelectionCommand::MergeTextNodesAroundPosition(
   // Merging Text nodes causes an additional layout. We'd like to skip it if the
   // editable text is huge.
   // TODO(tkent): 1024 was chosen by my intuition.  We need data.
-  const unsigned kMergeSizeLimit = 1024;
+  const wtf_size_t kMergeSizeLimit = 1024;
   bool has_incomplete_surrogate =
       text->data().length() >= 1 &&
       (U16_IS_TRAIL(text->data()[0]) ||
@@ -2116,7 +2361,7 @@ void ReplaceSelectionCommand::MergeTextNodesAroundPosition(
   if (auto* next = DynamicTo<Text>(text->nextSibling())) {
     if (!has_incomplete_surrogate && next->data().length() > kMergeSizeLimit)
       return;
-    unsigned original_length = text->length();
+    wtf_size_t original_length = text->length();
     InsertTextIntoNode(text, original_length, next->data(),
                        password_echo_behavior_);
 
@@ -2136,6 +2381,125 @@ void ReplaceSelectionCommand::MergeTextNodesAroundPosition(
     RemoveNode(next, editing_state);
     if (editing_state->IsAborted())
       return;
+  }
+}
+
+namespace {
+
+UChar PreviousCharacterForOffset(Text& text, wtf_size_t offset) {
+  DCHECK_LE(offset, text.length());
+  if (offset) {
+    return text.data()[offset - 1];
+  }
+  return CharacterBefore(CreateVisiblePosition(Position(&text, 0)));
+}
+
+UChar NextCharacterForOffset(Text& text, wtf_size_t offset) {
+  DCHECK_LE(offset, text.length());
+  if (offset < text.length()) {
+    return text.data()[offset];
+  }
+  return CharacterAfter(CreateVisiblePosition(Position(&text, text.length())));
+}
+
+}  // namespace
+
+bool ReplaceSelectionCommand::ShouldNormalizeNbspInInsertedContent(
+    EditingState* editing_state) const {
+  if (editing_state->IsAborted()) {
+    return false;
+  }
+
+  if (input_type_ != InputEvent::InputType::kInsertFromPaste &&
+      input_type_ != InputEvent::InputType::kInsertFromDrop) {
+    return false;
+  }
+
+  Node* node = EndingSelection().Anchor().AnchorNode();
+  return node && IsRichlyEditable(*node);
+}
+
+// Converts U+00A0 (&nbsp;) to a regular space where it is surrounded by
+// non-whitespace on both sides.
+void ReplaceSelectionCommand::NormalizeNbspInInsertedContent(
+    EditingState* editing_state) {
+  const EphemeralRange inserted_range = InsertedRange();
+  if (inserted_range.IsNull()) {
+    return;
+  }
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+
+  const Position range_start = inserted_range.StartPosition();
+  const Position range_end = inserted_range.EndPosition();
+
+  HeapVector<Member<Text>> text_nodes;
+  for (Node& node : inserted_range.Nodes()) {
+    if (auto* text_node = DynamicTo<Text>(&node)) {
+      text_nodes.push_back(text_node);
+    }
+  }
+
+  HeapVector<Member<Text>> changed_text_nodes;
+  Vector<String> replacement_texts;
+  for (const auto& text_node_member : text_nodes) {
+    Text* text_node = text_node_member.Get();
+    const LayoutObject* layout_object = text_node->GetLayoutObject();
+    if (!layout_object) {
+      continue;
+    }
+    const ComputedStyle& style = layout_object->Style();
+    if (style.ShouldPreserveWhiteSpaces() &&
+        style.UsedUserModify() != EUserModify::kReadWritePlaintextOnly) {
+      continue;
+    }
+
+    const String data = text_node->data();
+    if (data.find(uchar::kNoBreakSpace) == kNotFound) {
+      continue;
+    }
+
+    const wtf_size_t start_offset =
+        range_start.AnchorNode() == text_node
+            ? range_start.ComputeOffsetInContainerNode()
+            : 0;
+    const wtf_size_t end_offset = range_end.AnchorNode() == text_node
+                                      ? range_end.ComputeOffsetInContainerNode()
+                                      : text_node->length();
+    if (start_offset >= end_offset) {
+      continue;
+    }
+
+    bool changed = false;
+    StringBuilder builder;
+    builder.ReserveCapacity(data.length());
+    for (wtf_size_t i = 0; i < data.length(); ++i) {
+      UChar c = data[i];
+      if (c == uchar::kNoBreakSpace && i >= start_offset && i < end_offset) {
+        const UChar prev_char = PreviousCharacterForOffset(*text_node, i);
+        const UChar next_char = NextCharacterForOffset(*text_node, i + 1);
+        if (prev_char && !IsWhitespace(prev_char) && next_char &&
+            !IsWhitespace(next_char)) {
+          builder.Append(' ');
+          changed = true;
+          continue;
+        }
+      }
+      builder.Append(c);
+    }
+
+    if (changed) {
+      changed_text_nodes.push_back(text_node);
+      replacement_texts.push_back(builder.ToString());
+    }
+  }
+
+  for (wtf_size_t i = 0; i < changed_text_nodes.size(); ++i) {
+    Text* text_node = changed_text_nodes[i].Get();
+    ReplaceTextInNode(text_node, 0, text_node->length(), replacement_texts[i],
+                      EditCommand::PasswordEchoBehavior::kDoNotEcho);
+    if (editing_state->IsAborted()) {
+      return;
+    }
   }
 }
 
@@ -2161,7 +2525,7 @@ Node* ReplaceSelectionCommand::InsertAsListItems(HTMLElement* list_element,
     list_item = list_element;
   } else {
     while (list_element->HasOneChild() &&
-           IsHTMLListElement(list_element->firstChild())) {
+           IsHtmlListElement(list_element->firstChild())) {
       list_element = To<HTMLElement>(list_element->firstChild());
     }
     list_item = list_element->firstChild();
@@ -2270,7 +2634,8 @@ bool ReplaceSelectionCommand::PerformTrivialReplace(
 
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 
-  if (node_after_insertion_pos && node_after_insertion_pos->parentNode() &&
+  if (node_after_insertion_pos && node_after_insertion_pos->isConnected() &&
+      node_after_insertion_pos->GetDocument() == GetDocument() &&
       IsA<HTMLBRElement>(*node_after_insertion_pos) &&
       ShouldRemoveEndBR(
           To<HTMLBRElement>(node_after_insertion_pos),
@@ -2283,19 +2648,44 @@ bool ReplaceSelectionCommand::PerformTrivialReplace(
   start_of_inserted_range_ = start;
   end_of_inserted_range_ = end;
 
+  if (ShouldNormalizeNbspInInsertedContent(editing_state)) {
+    NormalizeNbspInInsertedContent(editing_state);
+    if (editing_state->IsAborted()) {
+      return false;
+    }
+  }
+
+  if (!start.IsValidFor(GetDocument()) || !end.IsValidFor(GetDocument()) ||
+      (start.IsNotNull() && start > end)) {
+    editing_state->Abort();
+    return false;
+  }
+
   SetEndingSelection(SelectionForUndoStep::From(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .SetBaseAndExtentDeprecated(select_replacement_ ? start : end, end)
           .Build()));
+  if (RuntimeEnabledFeatures::EditingUseDomPositionApiEnabled()) {
+    SetEndingDomSelection(SelectionForUndoStep::From(
+        SelectionInDomTree::Builder()
+            .SetBaseAndExtentDeprecated(select_replacement_ ? start : end, end)
+            .Build()));
+  }
 
-  return true;
-}
-
-bool ReplaceSelectionCommand::IsReplaceSelectionCommand() const {
   return true;
 }
 
 EphemeralRange ReplaceSelectionCommand::InsertedRange() const {
+  if (start_of_inserted_range_.IsNull() || end_of_inserted_range_.IsNull()) {
+    return EphemeralRange();
+  }
+  if (!start_of_inserted_range_.IsValidFor(GetDocument()) ||
+      !end_of_inserted_range_.IsValidFor(GetDocument())) {
+    return EphemeralRange();
+  }
+  if (start_of_inserted_range_ > end_of_inserted_range_) {
+    return EphemeralRange();
+  }
   return EphemeralRange(start_of_inserted_range_, end_of_inserted_range_);
 }
 

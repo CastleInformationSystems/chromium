@@ -7,7 +7,9 @@
 
 #include <array>
 #include <optional>
+#include <utility>
 
+#include "base/compiler_specific.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/css/css_anchor_query_enums.h"
 #include "third_party/blink/renderer/core/css/css_counter_value.h"
@@ -25,6 +27,7 @@
 #include "third_party/blink/renderer/core/style/grid_area.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -39,6 +42,7 @@ class CSSParserTokenStream;
 class CSSPropertyValue;
 class CSSShadowValue;
 class CSSStringValue;
+struct CSSUrlRequestModifiers;
 class CSSURLPatternValue;
 class CSSValue;
 class CSSValueList;
@@ -131,7 +135,7 @@ CSSPrimitiveValue* ConsumeInteger(
     CSSParserTokenStream&,
     const CSSParserContext&,
     CSSParserLocalContext&,
-    double minimum_value = -std::numeric_limits<double>::max(),
+    CSSPrimitiveValue::ValueRange = CSSPrimitiveValue::ValueRange::kInteger,
     const bool is_percentage_allowed = true);
 CSSPrimitiveValue* ConsumeIntegerOrNumberCalc(
     CSSParserTokenStream&,
@@ -225,11 +229,25 @@ cssvalue::CSSScopedKeywordValue* ConsumeScopedKeywordValue(
 CSSStringValue* ConsumeString(CSSParserTokenStream&);
 cssvalue::CSSURIValue* ConsumeUrl(CSSParserTokenStream&,
                                   const CSSParserContext&);
+bool ConsumeUrlRequestModifiers(CSSParserTokenStream&,
+                                const CSSParserContext&,
+                                CSSUrlRequestModifiers&);
 CORE_EXPORT CSSURLPatternValue* ConsumeUrlPattern(CSSParserTokenStream&,
                                                   const CSSParserContext&);
 
+// Parses a comma-separated list of param() functions for the
+// link-parameters property.
+// Grammar: param(<dashed-ident>: <declaration-value>?)#
+// Returns a CSSValueList of CSSParamValuePair, or nullptr on failure.
+// Spec: https://drafts.csswg.org/css-link-params/
+CORE_EXPORT CSSValue* ConsumeLinkParameters(CSSParserTokenStream&,
+                                            const CSSParserContext&,
+                                            CSSParserLocalContext&);
+
 // Some properties accept non-standard colors, like rgb values without a
-// preceding hash, in quirks mode.
+// preceding hash, in quirks mode. This corresponds to the <quirky-color>
+// production.
+// https://drafts.csswg.org/css-color-4/#quirky-color
 CORE_EXPORT CSSValue* ConsumeColorMaybeQuirky(CSSParserTokenStream&,
                                               const CSSParserContext&,
                                               CSSParserLocalContext&);
@@ -250,6 +268,9 @@ CORE_EXPORT CSSValue* ConsumeColorWithoutElementAndPropertyContext(
 CORE_EXPORT CSSValue* ConsumeAbsoluteColor(CSSParserTokenStream&,
                                            const CSSParserContext&,
                                            CSSParserLocalContext&);
+
+CORE_EXPORT bool IsAllowedColorValue(const CSSValue*,
+                                     const ColorParserContext&);
 
 CSSValue* ConsumeLineWidth(CSSParserTokenStream&,
                            const CSSParserContext&,
@@ -374,22 +395,24 @@ CSSValue* ConsumeFilterFunctionList(CSSParserTokenStream&,
                                     CSSParserLocalContext&);
 
 bool IsBaselineKeyword(CSSValueID id);
-bool IsSelfPositionKeyword(CSSValueID);
-bool IsSelfPositionOrLeftOrRightKeyword(CSSValueID);
+bool IsSelfAlignmentKeyword(CSSValueID);
+bool IsSelfAlignmentOrLeftOrRightKeyword(CSSValueID);
+bool IsDefaultAlignmentKeyword(CSSValueID);
+bool IsDefaultAlignmentOrLeftOrRightKeyword(CSSValueID);
 bool IsContentPositionKeyword(CSSValueID);
 bool IsContentPositionOrLeftOrRightKeyword(CSSValueID);
 CORE_EXPORT bool IsCSSWideKeyword(CSSValueID);
 CORE_EXPORT bool IsCSSWideKeyword(StringView);
-bool IsInvalidFontFamily(const AtomicString&);
-bool IsRevertKeyword(StringView);
+bool FontFamilyNeedsQuoting(const AtomicString&);
 bool IsDefaultKeyword(StringView);
-bool IsHashIdentifier(const CSSParserToken&);
 CORE_EXPORT bool IsDashedIdent(const CSSParserToken&);
 
 // https://drafts.csswg.org/css-mixins-1/#function-rule
 inline bool IsDashedFunctionName(const CSSParserToken& token) {
+  // SAFETY: token value length checked before use in &&-expression.
   return token.GetType() == kFunctionToken && token.Value().length() >= 3 &&
-         token.Value()[0] == '-' && token.Value()[1] == '-';
+         UNSAFE_BUFFERS(token.Value()[0]) == '-' &&
+         UNSAFE_BUFFERS(token.Value()[1]) == '-';
 }
 
 CORE_EXPORT CSSValue* ConsumeCSSWideKeyword(CSSParserTokenStream&,
@@ -401,9 +424,6 @@ CORE_EXPORT CSSValue* ConsumeCSSWideKeyword(CSSParserTokenStream&,
 // https://drafts.csswg.org/css-values-4/#identifier-value
 template <CSSValueID, CSSValueID...>
 bool IsCustomIdent(CSSValueID);
-
-// https://drafts.csswg.org/scroll-animations-1/#typedef-timeline-name
-bool IsTimelineName(const CSSParserToken&);
 
 // TODO(nrosenthal) add definition once the spec PR lands.
 // See https://github.com/w3c/csswg-drafts/pull/12359
@@ -435,9 +455,6 @@ CSSValue* ConsumeTimelineRangeName(CSSParserTokenStream&);
 CSSValue* ConsumeTimelineRangeNameAndPercent(CSSParserTokenStream&,
                                              const CSSParserContext&,
                                              CSSParserLocalContext&);
-CSSValue* ConsumeAnimationDelay(CSSParserTokenStream&,
-                                const CSSParserContext&,
-                                CSSParserLocalContext&);
 CSSValue* ConsumeAnimationRange(CSSParserTokenStream&,
                                 const CSSParserContext&,
                                 CSSParserLocalContext&,
@@ -473,11 +490,14 @@ bool ConsumeTimelineTriggerShorthand(
 
 CSSValue* GetImpliedRangeEnd(const CSSValue* start_range);
 
-void AddBackgroundValue(CSSValue*& list, const CSSValue*);
 CSSValue* ConsumeBackgroundAttachment(CSSParserTokenStream&);
 CSSValue* ConsumeBackgroundBlendMode(CSSParserTokenStream&);
 CSSValue* ConsumeBackgroundBox(CSSParserTokenStream&);
-CSSValue* ConsumeBackgroundBoxOrText(CSSParserTokenStream&);
+
+enum class AllowBorderAreaValue { kAllow, kForbid };
+CSSValue* ConsumeBackgroundClip(
+    CSSParserTokenStream&,
+    AllowBorderAreaValue = AllowBorderAreaValue::kAllow);
 CSSValue* ConsumeMaskComposite(CSSParserTokenStream&);
 CSSValue* ConsumePrefixedMaskComposite(CSSParserTokenStream&);
 CSSValue* ConsumeMaskMode(CSSParserTokenStream&);
@@ -551,11 +571,12 @@ CSSValue* ConsumeCornerShape(CSSParserTokenStream&,
                              const CSSParserContext&,
                              CSSParserLocalContext&);
 
-bool ConsumeCorner(CSSParserTokenStream&,
-                   const CSSParserContext&,
-                   CSSParserLocalContext&,
-                   CSSValue*& radius,
-                   CSSValue*& shape);
+// <length-percentage [0,inf]> [ / <length-percentage [0,inf]> ]? |
+// <length-percentage [0,inf]>{1,2}
+// https://drafts.csswg.org/css-borders-4/#typedef-border-radius
+CSSValue* ConsumeSingleCornerRadius(CSSParserTokenStream&,
+                                    const CSSParserContext&,
+                                    CSSParserLocalContext&);
 
 CSSValue* ConsumeGapDecorationPropertyList(CSSParserTokenStream&,
                                            const CSSParserContext&,
@@ -638,7 +659,6 @@ CSSValue* ConsumeFontFeatureSettings(CSSParserTokenStream&,
 CSSValue* ConsumeFontVariationSettings(CSSParserTokenStream&,
                                        const CSSParserContext&,
                                        CSSParserLocalContext&);
-CSSValue* ConsumeFontLanguageOverrideString(CSSParserTokenStream&);
 CSSValue* ConsumeFontLanguageOverride(CSSParserTokenStream&,
                                       const CSSParserContext&);
 CSSIdentifierValue* ConsumeFontVariantCSS21(CSSParserTokenStream&);
@@ -693,17 +713,17 @@ CSSValue* ParseGridLanesTemplateAreasValue(
     bool is_for_columns);
 CSSValue* ParseGridLanesDirection(CSSParserTokenStream&);
 
-CSSValue* ConsumeFlowTolerance(CSSParserTokenStream&,
-                               const CSSParserContext&,
-                               CSSParserLocalContext&);
+CSSValue* ConsumeFitTolerance(CSSParserTokenStream&,
+                              const CSSParserContext&,
+                              CSSParserLocalContext&);
 
-bool ConsumeGapDecorationsRuleEdgeInteriorInsetShorthand(
+bool ConsumeGapDecorationsRuleInsetCapJunctionShorthand(
     bool important,
     const CSSParserContext& context,
     CSSParserLocalContext& local_context,
     CSSParserTokenStream& stream,
-    CSSValue*& rule_edge_inset,
-    CSSValue*& rule_interior_inset);
+    CSSValue*& rule_inset_cap,
+    CSSValue*& rule_inset_junction);
 
 bool ConsumeGapDecorationsRuleInsetStartEndShorthand(
     bool important,
@@ -711,16 +731,17 @@ bool ConsumeGapDecorationsRuleInsetStartEndShorthand(
     CSSParserLocalContext& local_context,
     CSSParserTokenStream& stream,
     CSSValue*& rule_inset_value);
+CSSValue* ConsumeHangingPunctuation(CSSParserTokenStream&);
 
 bool ConsumeGapDecorationsRuleInsetShorthand(
     bool important,
     const CSSParserContext& context,
     CSSParserLocalContext&,
     CSSParserTokenStream& stream,
-    CSSValue*& rule_edge_start_inset,
-    CSSValue*& rule_edge_end_inset,
-    CSSValue*& rule_interior_start_inset,
-    CSSValue*& rule_interior_end_inset);
+    CSSValue*& rule_inset_cap_start,
+    CSSValue*& rule_inset_cap_end,
+    CSSValue*& rule_inset_junction_start,
+    CSSValue*& rule_inset_junction_end);
 
 bool ConsumeGapDecorationsRuleShorthand(bool important,
                                         const CSSParserContext& context,
@@ -785,8 +806,14 @@ bool ConsumeRadii(std::array<CSSValue*, 4>& horizontal_radii,
                   CSSParserTokenStream& stream,
                   const CSSParserContext& context,
                   CSSParserLocalContext& local_context);
+// Returns the pair (first radius, second radius) on success.
+std::optional<std::pair<CSSValue*, CSSValue*>>
+ConsumeBorderRadiusCornerShorthand(CSSParserTokenStream& stream,
+                                   const CSSParserContext& context,
+                                   CSSParserLocalContext& local_context);
 
 CSSValue* ConsumeTextDecorationLine(CSSParserTokenStream&);
+CSSValue* ConsumeTextDecorationSkipSpaces(CSSParserTokenStream&);
 CSSValue* ConsumeTextTransform(CSSParserTokenStream&);
 CSSValue* ConsumeTextBoxEdge(CSSParserTokenStream&);
 CSSValue* ConsumeTextBoxTrim(CSSParserTokenStream&);
@@ -839,6 +866,9 @@ CSSCustomIdentValue* ConsumeCounterStyleName(CSSParserTokenStream&,
                                              const CSSParserContext&);
 AtomicString ConsumeCounterStyleNameInPrelude(CSSParserTokenStream&,
                                               const CSSParserContext&);
+
+// https://drafts.csswg.org/css-counter-styles-3/#symbols-function
+CSSValue* ConsumeCounterStyleSymbolsFunction(CSSParserTokenStream&);
 
 CSSValue* ConsumeFontSizeAdjust(CSSParserTokenStream&,
                                 const CSSParserContext&,
@@ -936,7 +966,7 @@ CSSValueList* ConsumeCommaSeparatedList(Func callback,
                                         Args&&... args) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
   do {
-    CSSValue* value = callback(stream, std::forward<Args>(args)...);
+    CSSValue* value = callback(stream, args...);
     if (!value) {
       return nullptr;
     }
@@ -952,7 +982,7 @@ CSSValueList* ConsumeSpaceSeparatedList(Func callback,
                                         Args&&... args) {
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
   do {
-    CSSValue* value = callback(stream, std::forward<Args>(args)...);
+    CSSValue* value = callback(stream, args...);
     if (!value) {
       return list->length() > 0 ? list : nullptr;
     }
@@ -1042,7 +1072,7 @@ CORE_EXPORT CSSValue* ConsumePositionTryFallbacks(CSSParserTokenStream&,
                                                   const CSSParserContext&,
                                                   CSSParserLocalContext&);
 
-CSSValue* ConsumeFitText(CSSParserTokenStream&,
+CSSValue* ConsumeTextFit(CSSParserTokenStream&,
                          const CSSParserContext&,
                          CSSParserLocalContext&);
 

@@ -56,7 +56,8 @@ base::FilePath SodaInstallerImpl::GetLanguagePath(
 }
 
 void SodaInstallerImpl::InstallSoda(PrefService* global_prefs) {
-  if (soda_binary_installed_ || never_download_soda_for_testing_) {
+  if (soda_binary_installed_ || is_soda_downloading_ ||
+      never_download_soda_for_testing_) {
     return;
   }
 
@@ -77,9 +78,16 @@ void SodaInstallerImpl::InstallSoda(PrefService* global_prefs) {
 
 void SodaInstallerImpl::InstallLanguage(std::string_view language,
                                         PrefService* global_prefs) {
-  if (never_download_soda_for_testing_)
+  if (never_download_soda_for_testing_) {
     return;
+  }
+
   speech::LanguageCode locale = speech::GetLanguageCode(language);
+  if (installed_languages_.contains(locale) ||
+      language_pack_progress_.contains(locale)) {
+    return;
+  }
+
   language_pack_progress_.insert({locale, 0.0});
   SodaInstaller::RegisterLanguage(language, global_prefs);
   component_updater::RegisterSodaLanguageComponent(
@@ -124,13 +132,14 @@ std::vector<std::string> SodaInstallerImpl::GetAvailableLanguages() const {
 }
 
 void SodaInstallerImpl::UninstallSoda(PrefService* global_prefs) {
-  base::ThreadPool::PostTask(FROM_HERE,
-                             {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-                              base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-                             base::BindOnce(&SodaInstallerImpl::DeleteSodaFiles,
-                                            weak_factory_.GetWeakPtr()));
+  base::ThreadPool::PostTask(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+      base::BindOnce(&SodaInstallerImpl::DeleteSodaFiles));
 
   SodaInstaller::UnregisterLanguages(global_prefs);
+  global_prefs->ClearPref(prefs::kSodaBinaryPath);
 
   soda_binary_installed_ = false;
   is_soda_downloading_ = false;
@@ -152,7 +161,7 @@ void SodaInstallerImpl::OnEvent(const update_client::CrxUpdateItem& item) {
   if (item.id !=
       component_updater::SodaComponentInstallerPolicy::GetExtensionId()) {
     language_code = GetLanguageCodeByComponentId(item.id);
-    DCHECK_NE(language_code, LanguageCode::kNone);
+    CHECK_NE(language_code, LanguageCode::kNone, base::NotFatalUntil::M161);
   }
 
   switch (item.state) {
@@ -233,6 +242,7 @@ void SodaInstallerImpl::OnSodaLanguagePackInstalled(
       GetInstallationResultMetricForLanguagePack(language_code), true);
 }
 
+// static
 void SodaInstallerImpl::DeleteSodaFiles() {
   base::DeletePathRecursively(speech::GetSodaDirectory());
   base::DeletePathRecursively(speech::GetSodaLanguagePacksDirectory());

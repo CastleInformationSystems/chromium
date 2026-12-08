@@ -28,11 +28,12 @@
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "content/browser/child_process_security_policy_impl.h"
+#include "content/browser/bad_message.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/navigation_entry_restore_context_impl.h"
@@ -42,8 +43,10 @@
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/render_view_host_impl.h"
 #include "content/browser/renderer_host/spare_render_process_host_manager_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/site_info.h"
 #include "content/browser/site_instance_impl.h"
+#include "content/browser/site_shard.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/browser/webui/web_ui_controller_factory_registry.h"
 #include "content/browser/webui/web_ui_impl.h"
@@ -53,9 +56,11 @@
 #include "content/public/browser/browser_child_process_host.h"
 #include "content/public/browser/child_process_launcher_utils.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_discard_reason.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -148,6 +153,7 @@ class RenderFrameHostDestructionObserver : public WebContentsObserver {
     if (rfh == render_frame_host_) {
       CHECK(!deleted_);
       deleted_ = true;
+      render_frame_host_ = nullptr;
     }
 
     if (deleted_ && message_loop_runner_->loop_running()) {
@@ -159,7 +165,7 @@ class RenderFrameHostDestructionObserver : public WebContentsObserver {
  private:
   scoped_refptr<MessageLoopRunner> message_loop_runner_;
   bool deleted_;
-  raw_ptr<RenderFrameHost, AcrossTasksDanglingUntriaged> render_frame_host_;
+  raw_ptr<RenderFrameHost> render_frame_host_ = nullptr;
 };
 
 // A NavigationThrottle implementation that blocks all outgoing navigation
@@ -1728,13 +1734,11 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_EQ(kAttackInitialURL, shell()->web_contents()->GetVisibleURL());
 }
 
-// Ensures that deleting a speculative RenderFrameHost trying to commit a
-// navigation to the pending NavigationEntry will not crash if it happens
-// because a new navigation to the same pending NavigationEntry started. This is
-// a regression test for crbug.com/796135.
-IN_PROC_BROWSER_TEST_P(
-    RenderFrameHostManagerTest,
-    DeleteSpeculativeRFHPendingCommitOfPendingEntryOnInterrupted1) {
+// If a navigation to a pending NavigationEntry is in pending commit, starting
+// a new navigation to the same pending NavigationEntry should not crash. This
+// is a regression test for crbug.com/796135.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
+                       TwoNavigationsToSamePendingNavigationEntry) {
   if (!AreAllSitesIsolatedForTesting()) {
     GTEST_SKIP() << "This test requires speculative RenderFrameHosts, so skip "
                     "it when site isolation is turned off";
@@ -1742,7 +1746,7 @@ IN_PROC_BROWSER_TEST_P(
 
   const std::string kOriginalPath = "/original.html";
   const std::string kFirstRedirectPath = "/redirect1.html";
-  const std::string kSecondRedirectPath = "/reidrect2.html";
+  const std::string kSecondRedirectPath = "/redirect2.html";
   net::test_server::ControllableHttpResponse original_response1(
       embedded_test_server(), kOriginalPath);
   net::test_server::ControllableHttpResponse original_response2(
@@ -1818,8 +1822,7 @@ IN_PROC_BROWSER_TEST_P(
 
   // The user requests a new reload while the previous reload hasn't committed
   // yet. This second reload starts immediately after pausing the commit of the
-  // first reload. It might delete the speculative RenderFrameHost that was
-  // supposed to commit the first reload. This should not crash.
+  // first reload.
   TestNavigationManager second_reload(shell()->web_contents(), kOriginalURL);
   CommitNavigationPauser commit_pauser(first_speculative_rfh.get());
   first_reload.ResumeNavigation();
@@ -1831,16 +1834,10 @@ IN_PROC_BROWSER_TEST_P(
       root->render_manager()->speculative_frame_host());
 
   EXPECT_TRUE(second_speculative_rfh.get());
-  if (ShouldQueueNavigationsWhenPendingCommitRFHExists()) {
-    // When navigation queueing is enabled, the first speculative RFH is still
-    // kept around as it is pending commit.
-    EXPECT_TRUE(first_speculative_rfh.get());
-    EXPECT_EQ(first_speculative_rfh.get(), second_speculative_rfh.get());
-  } else {
-    // Otherwise, the first speculative RFH will be deleted and replaced by a
-    // new speculative RFH.
-    EXPECT_FALSE(first_speculative_rfh.get());
-  }
+  // Navigation queueing means the first speculative RFH will be kept around as
+  // it is pending commit.
+  EXPECT_TRUE(first_speculative_rfh.get());
+  EXPECT_EQ(first_speculative_rfh.get(), second_speculative_rfh.get());
 
   // The second reload results in a 204.
   second_reload.ResumeNavigation();
@@ -1851,166 +1848,173 @@ IN_PROC_BROWSER_TEST_P(
       "\r\n");
   ASSERT_TRUE(second_reload.WaitForNavigationFinished());
 
-  if (ShouldQueueNavigationsWhenPendingCommitRFHExists()) {
-    // If navigation queuing is enabled, the first reload's speculative RFH
-    // will be kept.
-    EXPECT_TRUE(root->render_manager()->speculative_frame_host());
-  } else {
-    // If navigation queueing is turned off, the second reload will delete the
-    // first reload's speculative RFH, and we end up with no speculative RFH
-    // after the second reload commits.
-    EXPECT_FALSE(root->render_manager()->speculative_frame_host());
-  }
+  // Because of navigation queueing, the first reload's speculative RFH will be
+  // kept.
+  EXPECT_TRUE(root->render_manager()->speculative_frame_host());
 }
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
-    BUILDFLAG(IS_MAC)
-#define MAYBE_DeleteSpeculativeRFHPendingCommitOfPendingEntryOnInterrupted2 \
-  DISABLED_DeleteSpeculativeRFHPendingCommitOfPendingEntryOnInterrupted2
-#else
-#define MAYBE_DeleteSpeculativeRFHPendingCommitOfPendingEntryOnInterrupted2 \
-  DeleteSpeculativeRFHPendingCommitOfPendingEntryOnInterrupted2
-#endif
-// Ensures that deleting a speculative RenderFrameHost trying to commit a
-// navigation to the pending NavigationEntry will not crash if it happens
-// because a new navigation to the same pending NavigationEntry started.  This
-// is a variant of the previous test, where we destroy the speculative
-// RenderFrameHost to create another speculative RenderFrameHost. This is a
-// regression test for crbug.com/796135.
-IN_PROC_BROWSER_TEST_P(
-    RenderFrameHostManagerTest,
-    MAYBE_DeleteSpeculativeRFHPendingCommitOfPendingEntryOnInterrupted2) {
-  if (ShouldQueueNavigationsWhenPendingCommitRFHExists()) {
-    // When navigation queueing is enabled, starting a new navigation won't
-    // delete an existing pending commit RFH, so this test can't run as
-    // intended.
-    return;
+// Records the NavigationDiscardReason of the last navigation that finished
+// without committing.
+class NavigationDiscardReasonObserver : public WebContentsObserver {
+ public:
+  explicit NavigationDiscardReasonObserver(WebContents* web_contents)
+      : WebContentsObserver(web_contents) {}
+
+  // WebContentsObserver:
+  void DidFinishNavigation(NavigationHandle* navigation_handle) override {
+    if (!navigation_handle->HasCommitted()) {
+      discard_reason_ = navigation_handle->GetNavigationDiscardReason();
+    }
   }
-  const std::string kOriginalPath = "/original.html";
-  const std::string kRedirectPath = "/redirect.html";
-  net::test_server::ControllableHttpResponse original_response1(
-      embedded_test_server(), kOriginalPath);
-  net::test_server::ControllableHttpResponse original_response2(
-      embedded_test_server(), kOriginalPath);
-  net::test_server::ControllableHttpResponse redirect_response(
-      embedded_test_server(), kRedirectPath);
-  EXPECT_TRUE(embedded_test_server()->Start());
 
-  const GURL kOriginalURL =
-      embedded_test_server()->GetURL("a.com", kOriginalPath);
-  const GURL kRedirectURL =
-      embedded_test_server()->GetURL("b.com", kRedirectPath);
-  const GURL kCrossSiteURL =
-      embedded_test_server()->GetURL("c.com", "/title1.html");
+  const std::optional<NavigationDiscardReason>& discard_reason() const {
+    return discard_reason_;
+  }
 
-  IsolationContext isolation_context(
-      shell()->web_contents()->GetBrowserContext());
-  const auto kOriginalSiteInfo =
-      SiteInfo::CreateForTesting(isolation_context, kOriginalURL);
-  const auto kRedirectSiteInfo =
-      SiteInfo::CreateForTesting(isolation_context, kRedirectURL);
+ private:
+  std::optional<NavigationDiscardReason> discard_reason_;
+};
 
-  // First navigate to the initial URL.
-  shell()->LoadURL(kOriginalURL);
-  original_response1.WaitForRequest();
-  original_response1.Send(
-      "HTTP/1.1 200 OK\r\n"
-      "Content-Type: text/html; charset=utf-8\r\n"
-      "Cache-Control: no-cache, no-store, must-revalidate\r\n"
-      "Pragma: no-cache\r\n"
-      "\r\n");
-  original_response1.Send(
-      "<html>"
-      "<body></body>"
-      "</html>");
-  original_response1.Done();
-  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
-  EXPECT_EQ(kOriginalURL, shell()->web_contents()->GetLastCommittedURL());
+// Ensures that a browser-initiated page close is not lost when it races a
+// navigation that is pending commit. With RenderDocument, even a same-site
+// reload commits into a new RenderFrameHost, so the RenderFrameHost that is
+// running the unload handlers gets replaced and destroyed - taking the pending
+// ClosePage() reply callback and its timeout monitor with it. The page would
+// then stay open forever, even though the close was requested.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
+                       ClosePageWithNavigationPendingCommit) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  WebContentsImpl* web_contents =
+      static_cast<WebContentsImpl*>(shell()->web_contents());
+  FrameTreeNode* root = web_contents->GetPrimaryFrameTree().root();
 
-  // Navigate cross-site.
-  EXPECT_TRUE(NavigateToURL(shell(), kCrossSiteURL));
+  const GURL url(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url));
 
-  // Now go back to the original request, which will do a cross-site redirect.
-  TestNavigationManager first_back(shell()->web_contents(), kOriginalURL);
-  shell()->GoBackOrForward(-1);
-  EXPECT_TRUE(first_back.WaitForRequestStart());
-  first_back.ResumeNavigation();
+  // Start a reload and let it run until the RenderFrameHost that will commit it
+  // has been picked.
+  TestNavigationManager reload(web_contents, url);
+  EXPECT_TRUE(ExecJs(web_contents, "location.reload();"));
+  EXPECT_TRUE(reload.WaitForResponse());
 
-  original_response2.WaitForRequest();
-  original_response2.Send(
-      "HTTP/1.1 302 FOUND\r\n"
-      "Location: " +
-      kRedirectURL.spec() +
-      "\r\n"
-      "\r\n");
-  original_response2.Done();
-  redirect_response.WaitForRequest();
-  redirect_response.Send(
-      "HTTP/1.1 200 OK\r\n"
-      "Content-Type: text/html; charset=utf-8\r\n"
-      "\r\n");
-  EXPECT_TRUE(first_back.WaitForResponse());
-  first_back.ResumeNavigation();
+  // With RenderDocument the reload commits in a new RenderFrameHost; otherwise
+  // the current one is reused.
+  RenderFrameHostImplWrapper commit_rfh(
+      root->render_manager()->speculative_frame_host()
+          ? root->render_manager()->speculative_frame_host()
+          : root->current_frame_host());
 
-  // The navigation is ready to commit: it has been handed to the speculative
-  // RenderFrameHost for commit.
-  RenderFrameHostImpl* speculative_rfh =
-      static_cast<WebContentsImpl*>(shell()->web_contents())
-          ->GetPrimaryFrameTree()
-          .root()
-          ->render_manager()
-          ->speculative_frame_host();
-  CHECK(speculative_rfh);
-  EXPECT_TRUE(speculative_rfh->is_loading());
-  if (AreAllSitesIsolatedForTesting()) {
-    EXPECT_EQ(kRedirectSiteInfo,
-              speculative_rfh->GetSiteInstance()->GetSiteInfo());
+  // Let the renderer commit the reload, but pause before the browser processes
+  // the commit, so that the navigation is pending commit.
+  CommitNavigationPauser commit_pauser(commit_rfh.get());
+  reload.ResumeNavigation();
+  commit_pauser.WaitForCommitAndPause();
+  EXPECT_TRUE(commit_rfh->HasPendingCommitNavigation());
+
+  // Closing the page has to win over the pending commit.
+  NavigationDiscardReasonObserver discard_reason_observer(web_contents);
+  WebContentsDestroyedWatcher destroyed_watcher(web_contents);
+  web_contents->ClosePage();
+
+  EXPECT_FALSE(root->render_manager()->speculative_frame_host());
+  if (commit_rfh.get() == root->current_frame_host()) {
+    // A navigation pending commit in the current RenderFrameHost cannot
+    // replace it, so it is kept: the renderer has already committed it, and
+    // discarding it would drop the commit reply (crbug.com/559040906).
+    EXPECT_TRUE(root->current_frame_host()->HasPendingCommitNavigation());
+    EXPECT_FALSE(discard_reason_observer.discard_reason().has_value());
   } else {
-    EXPECT_TRUE(speculative_rfh->GetSiteInstance()->IsDefaultSiteInstance());
+    // The speculative RenderFrameHost owning the pending commit is discarded,
+    // and its navigation ends up labeled with the destruction reason,
+    // unfortunately.
+    EXPECT_FALSE(root->current_frame_host()->HasPendingCommitNavigation());
+    EXPECT_EQ(discard_reason_observer.discard_reason(),
+              NavigationDiscardReason::kRenderFrameHostDestruction);
   }
-  auto site_instance_id = speculative_rfh->GetSiteInstance()->GetId();
+  destroyed_watcher.Wait();
+}
 
-  // The user starts a navigation towards the redirected URL, for which we have
-  // a speculative RenderFrameHost. This shouldn't delete the speculative
-  // RenderFrameHost.
-  TestNavigationManager navigation_to_redirect(shell()->web_contents(),
-                                               kRedirectURL);
-  shell()->LoadURL(kRedirectURL);
-  EXPECT_TRUE(navigation_to_redirect.WaitForRequestStart());
-  speculative_rfh = static_cast<WebContentsImpl*>(shell()->web_contents())
-                        ->GetPrimaryFrameTree()
-                        .root()
-                        ->render_manager()
-                        ->speculative_frame_host();
-  CHECK(speculative_rfh);
-  if (AreAllSitesIsolatedForTesting()) {
-    EXPECT_EQ(kRedirectSiteInfo,
-              speculative_rfh->GetSiteInstance()->GetSiteInfo());
-    EXPECT_EQ(site_instance_id, speculative_rfh->GetSiteInstance()->GetId());
-  } else {
-    EXPECT_TRUE(speculative_rfh->GetSiteInstance()->IsDefaultSiteInstance());
-  }
+// A browser-initiated ClosePage() must not discard a navigation that is pending
+// commit in the current RenderFrameHost. When the renderer commits, it has to
+// notify the browser over NavigationClient pipe to avoid state
+// desynchronization, which in turn can lead to unnecessary renderer kills. See
+// https://crbug.com/559040906 for more details.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
+                       ClosePageKeepsNavigationPendingCommitInCurrentFrame) {
+  ASSERT_TRUE(embedded_test_server()->Start());
 
-  // The user requests to go back again while the previous back hasn't committed
-  // yet. This should delete the speculative RenderFrameHost trying to commit
-  // the back, and re-create a new speculative RenderFrameHost. This shouldn't
-  // crash.
-  TestNavigationManager second_back(shell()->web_contents(), kOriginalURL);
-  shell()->GoBackOrForward(-1);
-  EXPECT_TRUE(second_back.WaitForRequestStart());
-  speculative_rfh = static_cast<WebContentsImpl*>(shell()->web_contents())
-                        ->GetPrimaryFrameTree()
-                        .root()
-                        ->render_manager()
-                        ->speculative_frame_host();
-  CHECK(speculative_rfh);
-  if (AreAllSitesIsolatedForTesting()) {
-    EXPECT_EQ(kOriginalSiteInfo,
-              speculative_rfh->GetSiteInstance()->GetSiteInfo());
-    EXPECT_NE(site_instance_id, speculative_rfh->GetSiteInstance()->GetId());
-  } else {
-    EXPECT_TRUE(speculative_rfh->GetSiteInstance()->IsDefaultSiteInstance());
-  }
+  // Open a window that stays on the initial empty document, so that the
+  // browser has no URL and no real origin for its main frame.
+  Shell* new_shell = Shell::CreateNewWindow(
+      shell()->web_contents()->GetBrowserContext(), GURL(),
+      /*site_instance=*/nullptr, gfx::Size());
+  WebContentsImpl* web_contents =
+      static_cast<WebContentsImpl*>(new_shell->web_contents());
+  FrameTreeNode* root = web_contents->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* rfh = root->current_frame_host();
+  ASSERT_TRUE(rfh->GetLastCommittedURL().is_empty());
+  ASSERT_TRUE(rfh->GetLastCommittedOrigin().opaque());
+
+  // Start a browser-initiated navigation and let it run until the
+  // RenderFrameHost that will commit it has been picked. A navigation out of
+  // the initial empty document reuses the current RenderFrameHost, even with
+  // RenderDocument enabled, because the frame has not committed any navigation
+  // yet.
+  const GURL url(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  TestNavigationManager nav(web_contents, url);
+  new_shell->LoadURL(url);
+  ASSERT_TRUE(nav.WaitForResponse());
+  ASSERT_FALSE(root->render_manager()->speculative_frame_host());
+
+  // Let the renderer commit the document, but pause just before the browser
+  // processes the commit. At this point the renderer has a real document and
+  // the browser has not updated any of its per-document state yet.
+  CommitNavigationPauser commit_pauser(rfh);
+  nav.ResumeNavigation();
+  commit_pauser.WaitForCommitAndPause();
+  ASSERT_TRUE(rfh->HasPendingCommitNavigation());
+
+  // Install a same-document navigation in a `pagehide` handler, and confirm via
+  // the round trip that the renderer really is running the new document.
+  // (`unload` is not used: it is blocked by permissions policy by default.)
+  EXPECT_EQ(url::Origin::Create(url).Serialize(), EvalJs(rfh, R"(
+      (() => {
+        window.addEventListener('pagehide', () => {
+          history.pushState({}, '', '#fragment');
+        });
+        return self.origin;
+      })();
+  )"));
+
+  // Watch for the bad message kill.
+  base::HistogramTester histogram_tester;
+  RenderProcessHostWatcher exit_watcher(
+      rfh->GetProcess(), RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+
+  // Browser-initiated close.
+  WebContentsDestroyedWatcher destroyed_watcher(web_contents);
+  web_contents->ClosePage();
+
+  // The navigation that is pending commit in `rfh` must survive the close.
+  ASSERT_TRUE(rfh->HasPendingCommitNavigation());
+  EXPECT_TRUE(rfh->IsActive());
+
+  // Deliver the commit that the renderer already performed. The browser now
+  // agrees with the renderer about the document.
+  commit_pauser.ResumePausedCommit();
+  EXPECT_EQ(url, rfh->GetLastCommittedURL());
+  EXPECT_EQ(url::Origin::Create(url), rfh->GetLastCommittedOrigin());
+
+  // The `pagehide` handler now runs a same-document navigation, which reports
+  // the origin of the document the renderer committed. This must match what the
+  // browser knows and must not kill the renderer.
+  exit_watcher.Wait();
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples("Stability.BadMessageTerminated.Content"),
+      testing::IsEmpty());
+
+  // The close itself must still complete.
+  destroyed_watcher.Wait();
 }
 
 // Test for crbug.com/9682.  We should not show the URL for a pending renderer-
@@ -2182,7 +2186,8 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   SiteInstance* blank_site_instance =
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
   EXPECT_EQ(shell()->web_contents()->GetLastCommittedURL(), GURL());
-  EXPECT_EQ(blank_site_instance->GetSiteURL(), GURL());
+  EXPECT_EQ(blank_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL(),
+            GURL());
   rvh_observers.EnsureRVHGetsDestructed(blank_rvh);
 
   // Now navigate to the view-source URL and ensure we got a different
@@ -2344,11 +2349,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
                         std::string(kChromeUIGpuHost));
   EXPECT_TRUE(NavigateToURL(shell(), webui_url));
   EXPECT_TRUE(ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-      shell()
-          ->web_contents()
-          ->GetPrimaryMainFrame()
-          ->GetProcess()
-          ->GetDeprecatedID()));
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
 
   // Crash the renderer of the WebUI page.
   RenderProcessHostWatcher crash_observer(
@@ -2403,11 +2404,7 @@ IN_PROC_BROWSER_TEST_P(RFHMProcessPerTabTest, MAYBE_BackFromWebUI) {
                       std::string(kChromeUIGpuHost)));
   EXPECT_TRUE(NavigateToURL(shell(), webui_url));
   EXPECT_TRUE(ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-      shell()
-          ->web_contents()
-          ->GetPrimaryMainFrame()
-          ->GetProcess()
-          ->GetDeprecatedID()));
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
 
   // Go back and ensure we have no WebUI bindings.
   TestNavigationObserver back_nav_load_observer(shell()->web_contents());
@@ -2415,11 +2412,7 @@ IN_PROC_BROWSER_TEST_P(RFHMProcessPerTabTest, MAYBE_BackFromWebUI) {
   back_nav_load_observer.Wait();
   EXPECT_EQ(original_url, shell()->web_contents()->GetLastCommittedURL());
   EXPECT_FALSE(ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-      shell()
-          ->web_contents()
-          ->GetPrimaryMainFrame()
-          ->GetProcess()
-          ->GetDeprecatedID()));
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
 }
 
 // crbug.com/424526
@@ -2436,11 +2429,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
                         std::string(kChromeUIGpuHost));
   EXPECT_TRUE(NavigateToURL(shell(), web_ui_url));
   EXPECT_TRUE(ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-      shell()
-          ->web_contents()
-          ->GetPrimaryMainFrame()
-          ->GetProcess()
-          ->GetDeprecatedID()));
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
 
   // Capture the SiteInstance before navigating to about:blank to ensure
   // it doesn't change.
@@ -2453,11 +2442,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   GURL regular_page_url(embedded_test_server()->GetURL("/title2.html"));
   EXPECT_TRUE(NavigateToURL(shell(), regular_page_url));
   EXPECT_FALSE(ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-      shell()
-          ->web_contents()
-          ->GetPrimaryMainFrame()
-          ->GetProcess()
-          ->GetDeprecatedID()));
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
 }
 
 // crbug.com/615274
@@ -3694,8 +3679,16 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, FileURLIsolation) {
   ASSERT_TRUE(NavigateToURL(shell(), file_url));
   WebContentsImpl* web_contents =
       static_cast<WebContentsImpl*>(shell()->web_contents());
-  ChildProcessId file_process_id =
-      web_contents->GetPrimaryMainFrame()->GetProcess()->GetID();
+  RenderProcessHost* file_process =
+      web_contents->GetPrimaryMainFrame()->GetProcess();
+
+  // With full site isolation, the process should be locked to the file:// URL
+  // like any other site. Otherwise, it will be in an unlocked process. On
+  // Android WebView (though this test doesn't run there), navigating to a
+  // file:// URL should not cause a process swap.
+  EXPECT_EQ(file_process->IsProcessLockedToSiteForTesting(),
+            AreAllSitesIsolatedForTesting());
+  ChildProcessId file_process_id = file_process->GetID();
 
   // Navigate to a regular web page, a.com, with a same-site subframe.
   GURL a_url(embedded_test_server()->GetURL("a.com", "/page_with_iframe.html"));
@@ -3706,10 +3699,6 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, FileURLIsolation) {
   RenderProcessHost* a_process =
       web_contents->GetPrimaryMainFrame()->GetProcess();
   EXPECT_NE(a_process->GetID(), file_process_id);
-  // With full site isolation, the process should be locked to the file:// URL
-  // like any other site. Otherwise, it will be in an unlocked process. On
-  // Android WebView (though this test doesn't run there), navigating to a
-  // file:// URL should not cause a process swap.
   EXPECT_EQ(a_process->IsProcessLockedToSiteForTesting(),
             AreAllSitesIsolatedForTesting());
 
@@ -3734,19 +3723,21 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, FileURLIsolation) {
     EXPECT_NE(root_instance, child_instance);
     EXPECT_NE(root_instance->group(), child_instance->group());
   } else {
+    // With default SiteInstanceGroup enabled, the file:// subframe should be in
+    // a different SiteInstance and group from the parent (since file:// URLs
+    // are excluded from the default SiteInstanceGroup for security reasons), so
+    // it gets its own process. Otherwise, it shares the parent's SiteInstance
+    // and process.
     // TODO(crbug.com/40704573): When default SiteInstanceGroup supports file://
     // URLs on Android WebView and low-end Clank, the file:// SiteInstance
     // should be in the default SiteInstanceGroup when site isolation is not
     // enabled.
-    EXPECT_EQ(a_process, child_process);
-
-    // With default SiteInstanceGroup enabled, the file:// subframe should be in
-    // a different SiteInstance from the parent. Otherwise it should share a
-    // site instance with the parent.
     if (ShouldUseDefaultSiteInstanceGroup()) {
+      EXPECT_NE(a_process, child_process);
       EXPECT_NE(root_instance, child_instance);
       EXPECT_NE(root_instance->group(), child_instance->group());
     } else {
+      EXPECT_EQ(a_process, child_process);
       EXPECT_EQ(root_instance, child_instance);
       EXPECT_EQ(root_instance->group(), child_instance->group());
     }
@@ -3826,7 +3817,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, LastCommittedOrigin) {
   shell()->LoadURL(url_b);
   navigation_manager.WaitForSpeculativeRenderFrameHostCreation();
 
-  // The speculative RFH shouln't have a last committed origin (the default
+  // The speculative RFH shouldn't have a last committed origin (the default
   // value is a unique origin). The current RFH shouldn't change its last
   // committed origin before commit.
   RenderFrameHostImpl* rfh_b = root->render_manager()->speculative_frame_host();
@@ -4385,7 +4376,8 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
             ->GetPrimaryMainFrame();
   SiteInstanceImpl* a_site_instance = rfh->GetSiteInstance();
   if (AreStrictSiteInstancesEnabled()) {
-    EXPECT_EQ("http://a.com/", a_site_instance->GetSiteURL());
+    EXPECT_EQ("http://a.com/",
+              a_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
   } else {
     EXPECT_TRUE(a_site_instance->IsDefaultSiteInstance());
   }
@@ -4398,7 +4390,8 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   SiteInstanceImpl* b_site_instance = static_cast<SiteInstanceImpl*>(
       rfh->child_at(0)->current_frame_host()->GetSiteInstance());
   if (AreStrictSiteInstancesEnabled()) {
-    EXPECT_EQ("http://b.com/", b_site_instance->GetSiteURL());
+    EXPECT_EQ("http://b.com/",
+              b_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
   } else {
     EXPECT_TRUE(b_site_instance->IsDefaultSiteInstance());
   }
@@ -4475,8 +4468,12 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     EXPECT_NE(site_instance, shell()->web_contents()->GetSiteInstance());
     EXPECT_FALSE(site_instance->IsRelatedSiteInstance(
         shell()->web_contents()->GetSiteInstance()));
-    EXPECT_EQ(site_instance->GetSiteURL(),
-              shell()->web_contents()->GetSiteInstance()->GetSiteURL());
+    EXPECT_EQ(site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL(),
+              shell()
+                  ->web_contents()
+                  ->GetSiteInstance()
+                  ->GetSecurityPrincipal()
+                  .GetDeprecatedSiteURL());
   }
 }
 
@@ -4675,7 +4672,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
         IsMainFrameOriginOpaqueAndCompatibleWithURL(shell(), error_url));
   }
 
-  // Creat a new, unrelated, window, navigate it to an error page and
+  // Create a new, unrelated, window, navigate it to an error page and
   // verify.
   Shell* new_shell = CreateBrowser();
   {
@@ -4834,9 +4831,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, ErrorPageNavigationReload) {
     EXPECT_TRUE(ExecJs(shell(), "location.reload();"));
     reload_observer.Wait();
     EXPECT_TRUE(reload_observer.last_navigation_succeeded());
-    // TODO(nasko): Investigate making renderer initiated reloads that change
-    // SiteInstance be classified as NEW_ENTRY as well.
-    EXPECT_EQ(NavigationType::NAVIGATION_TYPE_MAIN_FRAME_EXISTING_ENTRY,
+    EXPECT_EQ(NavigationType::NAVIGATION_TYPE_MAIN_FRAME_NEW_ENTRY,
               reload_observer.last_navigation_type());
   }
   EXPECT_EQ(3, nav_controller.GetEntryCount());
@@ -4871,7 +4866,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   NavigationControllerImpl& nav_controller =
       static_cast<NavigationControllerImpl&>(
           shell()->web_contents()->GetController());
-  // We start at 3, because IsolateOriginsForTesting is sneeking in extra two
+  // We start at 3, because IsolateOriginsForTesting is sneaking in extra two
   // navigations.
   EXPECT_EQ(3, nav_controller.GetEntryCount());
 
@@ -4880,8 +4875,10 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
                             ->GetPrimaryFrameTree()
                             .root();
   FrameTreeNode* child = root->child_at(0);
-  GURL child_site_url =
-      child->current_frame_host()->GetSiteInstance()->GetSiteURL();
+  GURL child_site_url = child->current_frame_host()
+                            ->GetSiteInstance()
+                            ->GetSecurityPrincipal()
+                            .GetDeprecatedSiteURL();
 
   // Navigate the subframe to a URL that is cross-site from the main frame.
   {
@@ -4894,8 +4891,10 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     EXPECT_EQ(test_url, child->current_frame_host()->GetLastCommittedURL());
     EXPECT_EQ(url::Origin::Create(test_url),
               child->current_frame_host()->GetLastCommittedOrigin());
-    EXPECT_EQ(child_site_url,
-              child->current_frame_host()->GetSiteInstance()->GetSiteURL());
+    EXPECT_EQ(child_site_url, child->current_frame_host()
+                                  ->GetSiteInstance()
+                                  ->GetSecurityPrincipal()
+                                  .GetDeprecatedSiteURL());
   }
 
   // Reload the subframe while the network is down.
@@ -4933,8 +4932,10 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     EXPECT_EQ(test_url, child->current_frame_host()->GetLastCommittedURL());
     EXPECT_EQ(url::Origin::Create(test_url),
               child->current_frame_host()->GetLastCommittedOrigin());
-    EXPECT_EQ(child_site_url,
-              child->current_frame_host()->GetSiteInstance()->GetSiteURL());
+    EXPECT_EQ(child_site_url, child->current_frame_host()
+                                  ->GetSiteInstance()
+                                  ->GetSecurityPrincipal()
+                                  .GetDeprecatedSiteURL());
   }
 }
 
@@ -4959,7 +4960,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   NavigationControllerImpl& nav_controller =
       static_cast<NavigationControllerImpl&>(
           shell()->web_contents()->GetController());
-  // We start at 3, because IsolateOriginsForTesting calls are sneeking in extra
+  // We start at 3, because IsolateOriginsForTesting calls are sneaking in extra
   // two navigations.
   EXPECT_EQ(3, nav_controller.GetEntryCount());
 
@@ -4969,11 +4970,16 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
                             .root();
   FrameTreeNode* child1 = root->child_at(0);
   FrameTreeNode* child2 = root->child_at(1);
-  GURL a_site_url = root->current_frame_host()->GetSiteInstance()->GetSiteURL();
-  EXPECT_EQ("a.com", a_site_url.GetHost());
-  GURL b_site_url =
-      child2->current_frame_host()->GetSiteInstance()->GetSiteURL();
-  EXPECT_EQ("b.com", b_site_url.GetHost());
+  std::string_view a_site_host = root->current_frame_host()
+                                     ->GetSiteInstance()
+                                     ->GetSecurityPrincipal()
+                                     .GetHost();
+  EXPECT_EQ("a.com", a_site_host);
+  std::string_view b_site_host = child2->current_frame_host()
+                                     ->GetSiteInstance()
+                                     ->GetSecurityPrincipal()
+                                     .GetHost();
+  EXPECT_EQ("b.com", b_site_host);
 
   // Navigate the subframe to a cross-site URL, while blocking the request with
   // ERR_BLOCKED_BY_CLIENT.
@@ -5000,9 +5006,28 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     EXPECT_EQ(4, nav_controller.GetEntryCount());
     EXPECT_EQ(test_url, child1->current_frame_host()->GetLastCommittedURL());
 
-    // Error pages should commit in an opaque origin.
-    EXPECT_TRUE(IsOriginOpaqueAndCompatibleWithURL(child1, test_url));
-
+    // Error pages should commit in an opaque origin. The precursor of that
+    // origin depends on whether subframe error page isolation is enabled.
+    const url::Origin& child1_origin =
+        child1->current_frame_host()->GetLastCommittedOrigin();
+    EXPECT_TRUE(child1_origin.opaque());
+    if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(
+            /*in_main_frame=*/false)) {
+      // When error page isolation is on, the error commits in its own isolated
+      // process. In this case, the error origin's precursor is currently
+      // derived from the failing URL (on c.com) for both main frame and
+      // subframe cases, which is safe, since there's no attacker code running
+      // in that process.
+      EXPECT_TRUE(IsOriginOpaqueAndCompatibleWithURL(child1, test_url));
+    } else {
+      // When subframe error page isolation is off, the error stays in the
+      // current process, so when B2 navigates B1 to C, it stays in B's process.
+      // The origin's precursor should be empty, and more specifically, it
+      // should not be C, to guard against compromised renderers gaining access
+      // to cross-site precursors (crbug.com/502348223).
+      EXPECT_TRUE(
+          child1_origin.GetTupleOrPrecursorTupleIfOpaque().GetURL().is_empty());
+    }
     // net::ERR_BLOCKED_BY_CLIENT errors in subframes should commit in the
     // the correct process based on whether isolation is enabled or not.
     EXPECT_TRUE(IsExpectedSubframeErrorTransition(
@@ -5027,10 +5052,11 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     SiteInstanceImpl* child1_site_instance =
         child1->current_frame_host()->GetSiteInstance();
 
-    GURL c_site_url = child1_site_instance->GetSiteURL();
+    std::string_view c_site_host =
+        child1_site_instance->GetSecurityPrincipal().GetHost();
     if (AreAllSitesIsolatedForTesting()) {
-      EXPECT_EQ("c.com", c_site_url.GetHost());
-      EXPECT_EQ(test_url.GetHost(), c_site_url.GetHost());
+      EXPECT_EQ("c.com", c_site_host);
+      EXPECT_EQ(test_url.host(), c_site_host);
     } else if (ShouldUseDefaultSiteInstanceGroup()) {
       EXPECT_EQ(
           child1_site_instance->group(),
@@ -5038,8 +5064,8 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     } else {
       EXPECT_TRUE(child1_site_instance->IsDefaultSiteInstance());
     }
-    EXPECT_NE(a_site_url, c_site_url);
-    EXPECT_NE(b_site_url, c_site_url);
+    EXPECT_NE(a_site_host, c_site_host);
+    EXPECT_NE(b_site_host, c_site_host);
   }
 }
 
@@ -5208,7 +5234,9 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     }
   }
 
-  EXPECT_EQ(success_site_instance->GetSiteURL(), site_instance->GetSiteURL());
+  EXPECT_EQ(
+      success_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL(),
+      site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
   EXPECT_NE(success_site_instance, site_instance);
 
   EXPECT_EQ(3, nav_controller.GetEntryCount());
@@ -5421,7 +5449,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
   EXPECT_TRUE(HasErrorPageProcessLock(error_site_instance.get()));
   EXPECT_FALSE(ChildProcessSecurityPolicy::GetInstance()->HasWebUIBindings(
-      error_site_instance->GetProcess()->GetDeprecatedID()));
+      error_site_instance->GetProcess()->GetID()));
   EXPECT_TRUE(IsMainFrameOriginOpaqueAndCompatibleWithURL(shell(), error_url));
 }
 
@@ -5453,7 +5481,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
         shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
     EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
     EXPECT_FALSE(ChildProcessSecurityPolicy::GetInstance()->HasWebUIBindings(
-        error_site_instance->GetProcess()->GetDeprecatedID()));
+        error_site_instance->GetProcess()->GetID()));
   }
 
   // Once the throttles are no longer inserted into each navigation, reloading
@@ -5466,9 +5494,10 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   }
   scoped_refptr<SiteInstance> webui_site_instance =
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
-  EXPECT_EQ(webui_url, webui_site_instance->GetSiteURL());
+  EXPECT_EQ(webui_url,
+            webui_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
   EXPECT_TRUE(ChildProcessSecurityPolicy::GetInstance()->HasWebUIBindings(
-      webui_site_instance->GetProcess()->GetDeprecatedID()));
+      webui_site_instance->GetProcess()->GetID()));
 
   // A second reload should work without crashing the browser process.
   {
@@ -5562,7 +5591,7 @@ class BrowsingInstanceSwapContentBrowserClient
 };
 
 // Test to verify that reloading of an error page which resulted from a
-// navigation to an URL which requires a BrowsingInstance swap, correcly
+// navigation to an URL which requires a BrowsingInstance swap, correctly
 // reloads in the same SiteInstance for the error page.
 IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
                        ErrorPageNavigationReloadBrowsingInstanceSwap) {
@@ -6123,6 +6152,72 @@ IN_PROC_BROWSER_TEST_P(
   }
 }
 
+// Tests that a renderer cannot change the opener of a frame across different
+// BrowsingInstances (e.g., when trying to reconnect to a named window that
+// has navigated to a WebUI URL).
+IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
+                       CannotChangeOpenerAcrossBrowsingInstances) {
+  StartEmbeddedServer();
+
+  GURL url_a1(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  GURL url_a2(embedded_test_server()->GetURL("a.com", "/title2.html"));
+  GURL url_a3(embedded_test_server()->GetURL("a.com", "/title3.html"));
+  GURL webui_url = GetWebUIURL(kChromeUIGpuHost);
+
+  EXPECT_TRUE(NavigateToURL(shell(), url_a1));
+  WebContentsImpl* web_contents_1 =
+      static_cast<WebContentsImpl*>(shell()->web_contents());
+  FrameTreeNode* ftn_1 = web_contents_1->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* rfh_1 = ftn_1->current_frame_host();
+
+  // Use window.open() to open a popup from A1 to A2 named "foo", and another
+  // unnamed popup from A1 to A3.
+  Shell* tab_2 = OpenPopup(rfh_1, url_a2, "foo");
+  Shell* tab_3 = OpenPopup(rfh_1, url_a3, "");
+
+  WebContentsImpl* web_contents_2 =
+      static_cast<WebContentsImpl*>(tab_2->web_contents());
+  FrameTreeNode* ftn_2 = web_contents_2->GetPrimaryFrameTree().root();
+  WebContentsImpl* web_contents_3 =
+      static_cast<WebContentsImpl*>(tab_3->web_contents());
+  FrameTreeNode* ftn_3 = web_contents_3->GetPrimaryFrameTree().root();
+
+  // Verify the initial opener relationship.
+  EXPECT_EQ(ftn_1, ftn_2->opener());
+
+  // Verify all tabs are in the same BrowsingInstance.
+  EXPECT_TRUE(rfh_1->GetSiteInstance()->IsRelatedSiteInstance(
+      web_contents_2->GetPrimaryMainFrame()->GetSiteInstance()));
+  EXPECT_TRUE(rfh_1->GetSiteInstance()->IsRelatedSiteInstance(
+      web_contents_3->GetPrimaryMainFrame()->GetSiteInstance()));
+
+  // From Tab 3, discover Tab 2 by name and change its opener to Tab 3. This
+  // should work, as they're in the same BrowsingInstance.
+  EXPECT_TRUE(ExecJs(tab_3, "!!window.open('', 'foo');"));
+  EXPECT_EQ(ftn_3, ftn_2->opener());
+
+  // Navigate Tab 2 to a WebUI URL. This forces a BrowsingInstance swap.
+  EXPECT_TRUE(NavigateToURL(tab_2, webui_url));
+  EXPECT_FALSE(rfh_1->GetSiteInstance()->IsRelatedSiteInstance(
+      web_contents_2->GetPrimaryMainFrame()->GetSiteInstance()));
+
+  // Currently, the WebUI page's opener in the browser process is not severed,
+  // unlike COOP cases. (This allows the opener to still function if we were to
+  // go back to the previous page.) However, window.opener visible to JS should
+  // be null.
+  EXPECT_EQ(ftn_3, ftn_2->opener());
+  EXPECT_TRUE(ExecJs(tab_2, "window.opener == null"));
+
+  // From Tab 1, attempt to discover Tab 2 by name and change its opener to
+  // Tab 1.
+  EXPECT_TRUE(ExecJs(ftn_1, "!!window.open('', 'foo');"));
+
+  // Because those two tabs are now in different BrowsingInstances, this attempt
+  // to change the opener should be rejected. Verify the opener did not change.
+  EXPECT_EQ(ftn_3, ftn_2->opener());
+  EXPECT_TRUE(ExecJs(tab_2, "window.opener == null"));
+}
+
 namespace {
 
 // A helper to post a recurring check that a renderer process is foregrounded.
@@ -6287,10 +6382,9 @@ IN_PROC_BROWSER_TEST_P(
   // At this time, there should be at least one RenderProcessHost. Capture them
   // for testing expectations later.
   auto& spare_manager = SpareRenderProcessHostManagerImpl::Get();
-  EXPECT_THAT(
-      spare_manager.GetSpares(),
-      testing::Each(testing::Property(&RenderProcessHost::GetPriority,
-                                      base::Process::Priority::kBestEffort)));
+  for (content::RenderProcessHost* host : spare_manager.GetSpares()) {
+    EXPECT_EQ(host->GetPriority(), base::Process::Priority::kBestEffort);
+  }
   std::vector<ChildProcessId> spare_rph_ids = spare_manager.GetSpareIds();
   ASSERT_FALSE(spare_rph_ids.empty());
 
@@ -6404,7 +6498,7 @@ class RenderFrameHostManagerDefaultProcessTest
 // 1. Visit foo.com.
 // 2. Start to navigate to a siteless URL.
 // 3. When the commit is pending, start a navigation to bar.com in a popup.
-// (Using a popup avoids a crash when replacting the speculative RFH, per
+// (Using a popup avoids a crash when replacing the speculative RFH, per
 // https://crbug.com/838348.)
 // All navigations should use the default process, and we should not crash.
 // See https://crbug.com/977956.
@@ -6423,9 +6517,11 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_TRUE(NavigateToURL(shell(), foo_url));
   RenderProcessHost* original_process =
       web_contents->GetPrimaryMainFrame()->GetProcess();
-  EXPECT_EQ(original_process, web_contents->GetPrimaryMainFrame()
-                                  ->GetSiteInstance()
-                                  ->GetDefaultProcessForBrowsingInstance());
+  EXPECT_EQ(original_process,
+            web_contents->GetPrimaryMainFrame()
+                ->GetSiteInstance()
+                ->GetDefaultProcessForBrowsingInstanceForTesting(
+                    SiteShard::kDefault));
   // This test expect a cross-site navigation to be same BrowsingInstance. With
   // ProactivelySwapBrowsingInstance, it won't be the case. Opening a popup
   // prevent the BrowsingInstance to change.
@@ -7369,63 +7465,6 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerClearWindowNameTest,
   EXPECT_EQ("", frame_c->GetFrameName());
 }
 
-class ResumeNavigationWithSpeculativeRFHProcessGoneTest
-    : public RenderFrameHostManagerTest {
- public:
-  ResumeNavigationWithSpeculativeRFHProcessGoneTest() {
-    feature_list_.InitWithFeatures(
-        {features::kResumeNavigationWithSpeculativeRFHProcessGone},
-        {features::kDeferSpeculativeRFHCreation});
-  }
-  ~ResumeNavigationWithSpeculativeRFHProcessGoneTest() override = default;
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    // Isolate all sites so that speculative RFH will be created during
-    // navigation to a different site.
-    IsolateAllSitesForTesting(command_line);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_P(ResumeNavigationWithSpeculativeRFHProcessGoneTest,
-                       ProcessForSpeculativeRFHKilled) {
-  StartEmbeddedServer();
-
-  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
-  EXPECT_TRUE(NavigateToURL(shell(), url_a));
-
-  WebContentsImpl* web_contents =
-      static_cast<WebContentsImpl*>(shell()->web_contents());
-
-  // Start a navigation to a b.com URL, and don't wait for commit.
-  GURL url_b(embedded_test_server()->GetURL("b.com", "/title2.html"));
-  TestNavigationManager navigation_manager(web_contents, url_b);
-  shell()->LoadURL(url_b);
-  navigation_manager.WaitForSpeculativeRenderFrameHostCreation();
-  RenderFrameHost* rfh = navigation_manager.GetCreatedSpeculativeRFH();
-  RenderProcessHostWatcher crash_observer(
-      rfh->GetProcess(), RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
-  if (!rfh->GetProcess()->IsReady()) {
-    // ChildProcessLauncher::Terminate will not kill a process if it is not
-    // ready yet so we need to wait for the process to be ready.
-    RenderProcessHostWatcher ready_observer(
-        rfh->GetProcess(), RenderProcessHostWatcher::WATCH_FOR_PROCESS_READY);
-    ready_observer.Wait();
-  }
-  EXPECT_TRUE(rfh->GetProcess()->Shutdown(0));
-  crash_observer.Wait();
-  NavigationRequest* navigation_request =
-      NavigationRequest::From(navigation_manager.GetNavigationHandle());
-  EXPECT_EQ(navigation_request->GetAssociatedRFHType(),
-            NavigationRequest::AssociatedRenderFrameHostType::NONE);
-
-  EXPECT_TRUE(navigation_manager.WaitForNavigationFinished());
-  EXPECT_TRUE(navigation_manager.was_successful());
-  EXPECT_TRUE(navigation_manager.was_committed());
-}
-
 // Test that a BrowsingInstance swap occurs when the process flags for a site
 // change. Ensure this happens only for main frames and only when there are no
 // related WebContents.
@@ -7601,6 +7640,142 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_FALSE(instance2->GetSiteInfo().are_v8_optimizations_disabled());
 }
 
+// Tests that a renderer process cannot send IPCs through an old
+// RenderFrameProxyHost to manipulate a window that has navigated to a different
+// BrowsingInstance, even if the new BrowsingInstance happens to share a process
+// with the old one (e.g., due to subframe process reuse).
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostManagerTest,
+    ProxyIgnoresRequestsFromOldBrowsingInstanceWithProcessReuse) {
+  StartEmbeddedServer();
+  DisableBackForwardCache(BackForwardCacheImpl::TEST_REQUIRES_NO_CACHING);
+
+  // Ensure that all sites in this test are isolated from each other (even on
+  // Android, where site-per-process is not the default).
+  IsolateOriginsForTesting(embedded_test_server(), shell()->web_contents(),
+                           {"a.com", "b.com", "c.com", "d.com"});
+
+  // Navigate to A1.
+  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url_a));
+  RenderFrameHostImpl* a1_rfh =
+      static_cast<WebContentsImpl*>(shell()->web_contents())
+          ->GetPrimaryMainFrame();
+
+  // A1 opens A2 in a new window.
+  ShellAddedObserver shell2_observer;
+  EXPECT_TRUE(ExecJs(shell(), "window.open('/title2.html', 'window2');"));
+  Shell* shell2 = shell2_observer.GetShell();
+  EXPECT_TRUE(WaitForLoadStop(shell2->web_contents()));
+
+  // A2 navigates to B2 in the same BCG1. Window 2 now has a proxy in A's
+  // process.
+  GURL url_b(embedded_test_server()->GetURL("b.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURLFromRenderer(shell2, url_b));
+  RenderFrameHostImpl* b2_rfh =
+      static_cast<WebContentsImpl*>(shell2->web_contents())
+          ->GetPrimaryMainFrame();
+  RenderFrameProxyHost* window2_proxy_in_bcg1 =
+      b2_rfh->browsing_context_state()->GetRenderFrameProxyHost(
+          a1_rfh->GetSiteInstance()->group());
+  EXPECT_TRUE(window2_proxy_in_bcg1);
+
+  // B2's opener should be A1.
+  EXPECT_EQ(a1_rfh->frame_tree_node(), b2_rfh->frame_tree_node()->opener());
+
+  // The user navigates B2 to C2 in BCG2. Use a browser-initiated navigation to
+  // force a BrowsingInstance swap. Be careful not to use something like a WebUI
+  // for this, since that would prevent a subsequent window.open() from staying
+  // in the same BCG2, which is needed in this test.
+  GURL url_c(embedded_test_server()->GetURL("c.com", "/title2.html"));
+  EXPECT_TRUE(NavigateToURL(shell2, url_c));
+  RenderFrameHostImpl* c2_rfh =
+      static_cast<WebContentsImpl*>(shell2->web_contents())
+          ->GetPrimaryMainFrame();
+  EXPECT_FALSE(c2_rfh->GetSiteInstance()->group()->IsRelatedSiteInstanceGroup(
+      a1_rfh->GetSiteInstance()->group()));
+
+  // C2's opener stays as A1.
+  EXPECT_EQ(a1_rfh->frame_tree_node(), c2_rfh->frame_tree_node()->opener());
+
+  // C2 opens another page D3 in a new window that embeds A3 as a subframe.
+  // This will create a proxy for C2 in BCG2 in both D3's and A3's process.
+  GURL url_d(embedded_test_server()->GetURL(
+      "d.com", "/cross_site_iframe_factory.html?d(a)"));
+  ShellAddedObserver shell3_observer;
+  EXPECT_TRUE(
+      ExecJs(shell2, "window.open('" + url_d.spec() + "', 'window3');"));
+  Shell* shell3 = shell3_observer.GetShell();
+  EXPECT_TRUE(WaitForLoadStop(shell3->web_contents()));
+  RenderFrameHostImpl* d3_rfh =
+      static_cast<WebContentsImpl*>(shell3->web_contents())
+          ->GetPrimaryMainFrame();
+  RenderFrameHostImpl* a3_rfh = d3_rfh->child_at(0)->current_frame_host();
+
+  // Verify A3 shares process with A1 (due to subframe process reuse).
+  EXPECT_EQ(a1_rfh->GetProcess(), a3_rfh->GetProcess());
+
+  // A1 and A3 should be in different BCGs.
+  EXPECT_FALSE(a1_rfh->GetSiteInstance()->group()->IsRelatedSiteInstanceGroup(
+      a3_rfh->GetSiteInstance()->group()));
+
+  // Get the proxy for Window 2 (shell2)'s main frame in A3's
+  // SiteInstanceGroup.
+  RenderFrameProxyHost* window2_proxy_in_bcg2 =
+      c2_rfh->browsing_context_state()->GetRenderFrameProxyHost(
+          a3_rfh->GetSiteInstance()->group());
+  EXPECT_TRUE(window2_proxy_in_bcg2);
+
+  // Even though they're in the same process and representing the same window 2,
+  // these two proxies are different, corresponding to two different
+  // SiteInstanceGroups in different BCGs.
+  EXPECT_NE(window2_proxy_in_bcg1, window2_proxy_in_bcg2);
+  EXPECT_NE(
+      window2_proxy_in_bcg1->site_instance_group()->browsing_instance_id(),
+      window2_proxy_in_bcg2->site_instance_group()->browsing_instance_id());
+  EXPECT_EQ(window2_proxy_in_bcg1->GetProcess(),
+            window2_proxy_in_bcg2->GetProcess());
+  EXPECT_EQ(window2_proxy_in_bcg1->frame_tree_node(),
+            window2_proxy_in_bcg2->frame_tree_node());
+  // Check that the window2 proxy in BCG1 can still be found. Note that this
+  // lookup will no longer be possible to do via `c2_rfh` if
+  // NewBrowsingContextStateOnBrowsingContextGroupSwap is launched (see
+  // https://crbug.com/40239885 and https://crbug.com/40205442).
+  EXPECT_EQ(window2_proxy_in_bcg1,
+            c2_rfh->browsing_context_state()->GetRenderFrameProxyHost(
+                a1_rfh->GetSiteInstance()->group()));
+
+  // Verify opener of Window 2 is still A1.
+  EXPECT_EQ(a1_rfh->frame_tree_node(), c2_rfh->frame_tree_node()->opener());
+
+  // A3 can update C2's opener to itself.
+  EXPECT_TRUE(ExecJs(a3_rfh, "window.open('', 'window2');"));
+  EXPECT_EQ(a3_rfh->frame_tree_node(), c2_rfh->frame_tree_node()->opener());
+
+  // In contrast, A1 shouldn't be able to update C2's opener to itself via
+  // window.open(), as its proxy to window 2 is in a different BrowsingInstance
+  // than C2.
+  EXPECT_TRUE(ExecJs(a1_rfh, "window.open('', 'window2');"));
+  EXPECT_EQ(a3_rfh->frame_tree_node(), c2_rfh->frame_tree_node()->opener());
+
+  // Also, try to disown openers directly through the appropriate proxies,
+  // verifying our assumptions more directly (and simulating what a compromised
+  // renderer could do).
+  //
+  // If A1 tries to clear Window 2's opener via its old proxy, this should be
+  // dropped because A1 is in BCG1 and Window 2 is now in BCG2. The opener
+  // should not be changed.
+  static_cast<blink::mojom::RemoteFrameHost*>(window2_proxy_in_bcg1)
+      ->DidChangeOpener(std::nullopt);
+  EXPECT_EQ(a3_rfh->frame_tree_node(), c2_rfh->frame_tree_node()->opener());
+
+  // If A3 clears Window 2's opener via its proxy, this should succeed because
+  // A3 and Window 2 are in the same BCG.
+  static_cast<blink::mojom::RemoteFrameHost*>(window2_proxy_in_bcg2)
+      ->DidChangeOpener(std::nullopt);
+  EXPECT_EQ(nullptr, c2_rfh->frame_tree_node()->opener());
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          RenderFrameHostManagerTest,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));
@@ -7629,8 +7804,5 @@ INSTANTIATE_TEST_SUITE_P(
     testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 INSTANTIATE_TEST_SUITE_P(All,
                          RenderFrameHostManagerClearWindowNameTest,
-                         testing::ValuesIn(RenderDocumentFeatureLevelValues()));
-INSTANTIATE_TEST_SUITE_P(All,
-                         ResumeNavigationWithSpeculativeRFHProcessGoneTest,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 }  // namespace content

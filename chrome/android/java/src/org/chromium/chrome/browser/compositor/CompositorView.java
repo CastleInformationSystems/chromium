@@ -17,22 +17,29 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.AttachedSurfaceControl;
 import android.view.Surface;
+import android.view.SurfaceControl.Transaction;
 import android.view.View;
 import android.view.Window;
 import android.widget.FrameLayout;
 import android.window.InputTransferToken;
 
+import androidx.annotation.GuardedBy;
 import androidx.core.graphics.Insets;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
-import org.chromium.base.ScreenOffBroadcastReceiver;
-import org.chromium.base.ScreenOffBroadcastReceiver.ScreenOffListener;
+import org.chromium.base.ScreenStateReceiver;
+import org.chromium.base.ScreenStateReceiver.ScreenStateObserver;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.TraceEvent;
+import org.chromium.base.task.PostTask;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -52,6 +59,7 @@ import org.chromium.content_public.browser.InputTransferHandler;
 import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.SurfaceInputTransferHandlerMap;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.resources.AndroidResourceType;
 import org.chromium.ui.resources.ResourceManager;
@@ -64,9 +72,18 @@ import org.chromium.ui.resources.ResourceManager;
 public class CompositorView extends FrameLayout
         implements CompositorSurfaceManager.SurfaceManagerCallbackTarget,
                 WindowAndroid.SelectionHandlesObserver {
+    @JniType("::android::CompositorView")
+    interface NativeCompositorView extends JniTypeToken {}
+
     // Cache objects that should not be created every frame
     private final Rect mCacheAppRect = new Rect();
     private @Nullable Insets mCachedWindowInsets;
+
+    // A timeout to prevent permanent deadlocks/ANRs during atomic fluid resizes.
+    // 200ms is chosen to be long enough to give the GPU process ample time to produce
+    // a new frame (12 frames at 60Hz), while still being short enough to recover
+    // gracefully before triggering a framework ANR (~5 seconds) if the renderer hangs.
+    private static final int FLUID_RESIZE_TIMEOUT_MS = 200;
 
     private CompositorSurfaceManager mCompositorSurfaceManager;
     private boolean mOverlayVideoEnabled;
@@ -77,7 +94,7 @@ public class CompositorView extends FrameLayout
     // If == 0, then no.  If > 0, then yes.  We'll hide when it transitions from one to zero.
     private int mFramesUntilHideBackground;
 
-    private long mNativeCompositorView;
+    private @Nullable JniUniquePtr<NativeCompositorView> mNativeCompositorView;
     private final LayoutRenderHost mRenderHost;
     private int mPreviousWindowTop = -1;
 
@@ -90,7 +107,13 @@ public class CompositorView extends FrameLayout
 
     private @Nullable View mRootView;
     private boolean mPreloadedResources;
+    private final Object mDrawingFinishedCallbackLock = new Object();
+
+    @GuardedBy("mDrawingFinishedCallbackLock")
     private @Nullable Runnable mDrawingFinishedCallback;
+
+    @GuardedBy("mDrawingFinishedCallbackLock")
+    private int mDrawRequestId;
 
     // True while in a WebXR "immersive-ar" session with DOM Overlay enabled. This disables
     // SurfaceControl while active.
@@ -106,24 +129,30 @@ public class CompositorView extends FrameLayout
     private @Nullable Integer mSurfaceId;
     private boolean mHasActiveTouchInterceptors;
 
+    private int mPreviousWidth;
+    private int mPreviousHeight;
+    private int mResizeSeqNo;
+    private boolean mIsDrawPaused;
+    private boolean mWaitingForSwapAfterUnpause;
+
     // On P and above, toggling the screen off gets us in a state where the Surface is destroyed but
     // it is never recreated when it is turned on again. This is the only workaround that seems to
-    // be working, see crbug.com/931195.
-    class ScreenStateReceiverWorkaround implements ScreenOffListener {
+    // be working, see crbug.com/40613559.
+    class ScreenStateReceiverWorkaround implements ScreenStateObserver {
         // True indicates we should destroy and recreate the surface manager.
         private boolean mNeedsReset;
 
         ScreenStateReceiverWorkaround() {
-            ScreenOffBroadcastReceiver.addListener(this);
+            ScreenStateReceiver.addObserver(this);
         }
 
         void shutDown() {
-            ScreenOffBroadcastReceiver.removeListener(this);
+            ScreenStateReceiver.removeObserver(this);
         }
 
         @Override
         public void onScreenOff(Context context, Intent intent) {
-            if (mCompositorSurfaceManager != null && !mIsInXr && mNativeCompositorView != 0) {
+            if (mCompositorSurfaceManager != null && !mIsInXr && mNativeCompositorView != null) {
                 mNeedsReset = true;
             }
         }
@@ -148,8 +177,9 @@ public class CompositorView extends FrameLayout
     /**
      * Creates a {@link CompositorView}. This can be called only after the native library is
      * properly loaded.
-     * @param c        The Context to create this {@link CompositorView} in.
-     * @param host     The renderer host owning this view.
+     *
+     * @param c The Context to create this {@link CompositorView} in.
+     * @param host The renderer host owning this view.
      */
     public CompositorView(Context c, LayoutRenderHost host) {
         super(c);
@@ -235,11 +265,23 @@ public class CompositorView extends FrameLayout
 
             // If the measured width is the same as the allowed width (i.e. the orientation has
             // not changed) and multi-window mode is off, use the largest measured height seen thus
-            // far.  This will prevent surface resizes as a result of showing the keyboard.
-            if (!topChanged
-                    && !isMultiWindow
-                    && getMeasuredWidth() == MeasureSpec.getSize(widthMeasureSpec)
-                    && getMeasuredHeight() > MeasureSpec.getSize(heightMeasureSpec)) {
+            // far. This prevents surface resizes as a result of showing the keyboard, so it only
+            // applies while the keyboard is showing: a smaller spec with the keyboard hidden is a
+            // real layout change (e.g. the bottom insets being re-applied once the omnibox stops
+            // consuming them, see crbug.com/542078043) and must be honoured, otherwise the surface
+            // stays oversized and draws under the system navigation bar.
+            boolean retainHeight =
+                    !topChanged
+                            && !isMultiWindow
+                            && getMeasuredWidth() == MeasureSpec.getSize(widthMeasureSpec)
+                            && getMeasuredHeight() > MeasureSpec.getSize(heightMeasureSpec);
+            if (retainHeight
+                    && ChromeFeatureList.sCompositorViewShrinkWhenKeyboardHidden.isEnabled()) {
+                retainHeight =
+                        mWindowAndroid != null
+                                && mWindowAndroid.getKeyboardDelegate().isKeyboardObscuring(this);
+            }
+            if (retainHeight) {
                 heightMeasureSpec =
                         MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY);
             }
@@ -283,7 +325,8 @@ public class CompositorView extends FrameLayout
         // destroying the GLSurface in the GPU process. So we need to explicitly preserve them in
         // the GPU process during this transition.
         if (switchToSurfaceView) {
-            CompositorViewJni.get().cacheBackBufferForCurrentSurface(mNativeCompositorView);
+            CompositorViewJni.get()
+                    .cacheBackBufferForCurrentSurface(assumeNonNull(mNativeCompositorView));
         }
 
         // Trigger the creation of a new SurfaceView. CompositorSurfaceManager will handle caching
@@ -311,10 +354,10 @@ public class CompositorView extends FrameLayout
         if (mScreenStateReceiver != null) {
             mScreenStateReceiver.shutDown();
         }
-        if (mNativeCompositorView != 0) {
+        if (mNativeCompositorView != null) {
             var nativeCompositorView = mNativeCompositorView;
-            mNativeCompositorView = 0;
-            CompositorViewJni.get().destroy(nativeCompositorView);
+            mNativeCompositorView = null;
+            nativeCompositorView.destroy();
         }
     }
 
@@ -327,8 +370,8 @@ public class CompositorView extends FrameLayout
     @Initializer
     public void initNativeCompositor(
             WindowAndroid windowAndroid, TabContentManager tabContentManager) {
-        // https://crbug.com/802160. We can't call setWindowAndroid here because updating the window
-        // visibility here breaks exiting Reader Mode somehow.
+        // https://crbug.com/41364848. We can't call setWindowAndroid here because updating the
+        // window visibility here breaks exiting Reader Mode somehow.
         mWindowAndroid = windowAndroid;
         mWindowAndroid.addSelectionHandlesObserver(this);
 
@@ -359,7 +402,8 @@ public class CompositorView extends FrameLayout
         mResourceManager = CompositorViewJni.get().getResourceManager(mNativeCompositorView);
 
         // Redraw in case there are callbacks pending |mDrawingFinishedCallback|.
-        CompositorViewJni.get().setNeedsComposite(mNativeCompositorView);
+        updateNeedsDidSwapBuffersCallback();
+        CompositorViewJni.get().setNeedsComposite(assumeNonNull(mNativeCompositorView));
     }
 
     /**
@@ -368,7 +412,8 @@ public class CompositorView extends FrameLayout
      * @param enabled Whether to enter or leave overlay video mode.
      */
     public void setOverlayVideoMode(boolean enabled) {
-        CompositorViewJni.get().setOverlayVideoMode(mNativeCompositorView, enabled);
+        CompositorViewJni.get()
+                .setOverlayVideoMode(assumeNonNull(mNativeCompositorView), enabled);
 
         mOverlayVideoEnabled = enabled;
         // Request the new surface, even if it's the same as the old one.  We'll get a synthetic
@@ -397,7 +442,7 @@ public class CompositorView extends FrameLayout
      */
     public void setOverlayImmersiveArMode(boolean enabled, boolean domSurfaceNeedsConfiguring) {
         // Disable SurfaceControl for the duration of the session. This works around a black
-        // screen after activating the screen keyboard (IME), see https://crbug.com/1166248.
+        // screen after activating the screen keyboard (IME), see https://crbug.com/40741986.
         mIsInXr = enabled;
 
         updateXrStateForCurrentSurfaceInputTransferHandler();
@@ -406,10 +451,11 @@ public class CompositorView extends FrameLayout
             setOverlayVideoMode(enabled);
         }
 
-        CompositorViewJni.get().setOverlayImmersiveArMode(mNativeCompositorView, enabled);
+        CompositorViewJni.get()
+                .setOverlayImmersiveArMode(assumeNonNull(mNativeCompositorView), enabled);
         // Entering or exiting AR mode can leave SurfaceControl in a confused state, especially if
-        // the screen keyboard (IME) was activated, see https://crbug.com/1166248 and
-        // https://crbug.com/1169822. Reset the surface manager at session start and exit to work
+        // the screen keyboard (IME) was activated, see https://crbug.com/40741986 and
+        // https://crbug.com/40744115. Reset the surface manager at session start and exit to work
         // around this.
         mCompositorSurfaceManager.shutDown();
         createCompositorSurfaceManager();
@@ -464,7 +510,7 @@ public class CompositorView extends FrameLayout
             return false;
         }
         boolean xrUsesSurfaceControl =
-                mNativeCompositorView != 0
+                mNativeCompositorView != null
                         && ChromeFeatureList.isEnabled(
                                 ChromeFeatureList.ANDROID_XR_USES_SURFACE_CONTROL);
         return xrUsesSurfaceControl || !mIsInXr;
@@ -482,14 +528,15 @@ public class CompositorView extends FrameLayout
             // changed callback in that case, possibly before this returns.
             mCompositorSurfaceManager.requestSurface(getSurfacePixelFormat());
             // Set space mode environment.
-            CompositorViewJni.get().setOverlayXrFullScreenMode(mNativeCompositorView, enabled);
+            CompositorViewJni.get()
+                    .setOverlayXrFullScreenMode(assumeNonNull(mNativeCompositorView), enabled);
         }
     }
 
     @Override
     public void surfaceRedrawNeededAsync(Runnable drawingFinished) {
         // Do not hold onto more than one draw callback, to prevent deadlock.
-        // See https://crbug.com/1174273 and https://crbug.com/1223299 for more details.
+        // See https://crbug.com/40746676 and https://crbug.com/40187558 for more details.
         //
         // `drawingFinished` can, and often will, be run before this returns, since we cannot hold
         // onto more than one (android) callback without risking a deadlock in the framework.
@@ -502,19 +549,56 @@ public class CompositorView extends FrameLayout
         //
         // If you want to find out about a swap, please add a separate mechanism to this class to do
         // so, with more predictable semantics.
-        runDrawFinishedCallback();
-        mDrawingFinishedCallback = drawingFinished;
-        if (mHaveSwappedFramesSinceSurfaceCreated) {
-            // Don't hold onto the draw callback, since it can deadlock with ViewRootImpl performing
-            // traversals in some cases.  Only wait if the surface is newly created.  Android allows
-            // us to run the callback before returning; the default implementation of this method
-            // does exactly that.  While there are a few calls into this method that are not from
-            // the android framework, these are currently okay with this behavior.  Please do not
-            // add any more, as described above.
-            runDrawFinishedCallback();
+
+        // Always finish any previous draw request before starting a new one. This ensures we
+        // don't leak callbacks and hang the WindowManager.
+        runDrawFinishedCallbackMaybeNotOnUiThread();
+
+        if (mIsDrawPaused) {
+            // It doesn't make sense to wait for a draw if we are explicitly paused.
+            drawingFinished.run();
+            return;
+        }
+
+        final int requestId;
+        synchronized (mDrawingFinishedCallbackLock) {
+            mDrawingFinishedCallback = drawingFinished;
+            mDrawRequestId++;
+            requestId = mDrawRequestId;
+        }
+
+        if (shouldUseFluidResize()) {
+            // Fluid resize requires atomic synchronization. We hold onto the callback until we
+            // have a frame that matches the new window size. This avoids black gutters.
+            // However, to prevent permanent deadlocks/ANRs (especially if the native side fails
+            // to produce a frame), we release the callback after a timeout from a background
+            // thread. Note that this timeout is a hack that can have false positives. The
+            // proper fix would be to have the actual IPC invoked on a different thread to
+            // allow the UI thread to be blocked, but that involves solving lifetime issues
+            // through a couple of layers and modifying the IPC mechanism.
+            PostTask.postDelayedTask(
+                    TaskTraits.USER_BLOCKING_MAY_BLOCK,
+                    () -> {
+                        synchronized (mDrawingFinishedCallbackLock) {
+                            if (mDrawRequestId == requestId && mDrawingFinishedCallback != null) {
+                                runDrawFinishedCallbackMaybeNotOnUiThread();
+                            }
+                        }
+                    },
+                    FLUID_RESIZE_TIMEOUT_MS);
+        } else {
+            if (mHaveSwappedFramesSinceSurfaceCreated) {
+                // Don't hold onto the draw callback, since it can deadlock with ViewRootImpl
+                // performing traversals in some cases.  Only wait if the surface is newly created.
+                // Android allows us to run the callback before returning; the default
+                // implementation of this method does exactly that.  While there are a few calls
+                // into this method that are not from the android framework, these are currently
+                // okay with this behavior.  Please do not add any more, as described above.
+                runDrawFinishedCallbackMaybeNotOnUiThread();
+            }
         }
         updateNeedsDidSwapBuffersCallback();
-        if (mNativeCompositorView != 0) {
+        if (mNativeCompositorView != null) {
             CompositorViewJni.get().setNeedsComposite(mNativeCompositorView);
         }
     }
@@ -522,7 +606,7 @@ public class CompositorView extends FrameLayout
     @SuppressWarnings("NewApi")
     @Override
     public void surfaceChanged(Surface surface, int format, int width, int height) {
-        if (mNativeCompositorView == 0) return;
+        if (mNativeCompositorView == null) return;
 
         InputTransferToken browserInputToken = null;
         if (InputUtils.isTransferInputToVizSupported() && mWindowAndroid != null) {
@@ -534,16 +618,59 @@ public class CompositorView extends FrameLayout
             }
         }
 
+        int oldWidth = mPreviousWidth;
+        mPreviousWidth = width;
+
+        int oldHeight = mPreviousHeight;
+        mPreviousHeight = height;
+
+        mResizeSeqNo++;
+        final int seqNo = mResizeSeqNo;
+
+        boolean isWidthShrink = oldWidth > 0 && width < oldWidth;
+        boolean isHeightShrink = oldHeight > 0 && height < oldHeight;
+        boolean isFluidResize = shouldUseFluidResize();
+
+        boolean shouldPause =
+                (isWidthShrink || isHeightShrink)
+                        && isFluidResize
+                        && android.os.Build.VERSION.SDK_INT
+                                >= android.os.Build.VERSION_CODES.TIRAMISU
+                        && getRootSurfaceControl() != null
+                        && !mWaitingForSwapAfterUnpause
+                        && mHaveSwappedFramesSinceSurfaceCreated;
+
+        if (shouldPause) {
+            mIsDrawPaused = true;
+            CompositorViewJni.get().setDrawPaused(mNativeCompositorView, true);
+            runDrawFinishedCallbackMaybeNotOnUiThread();
+
+            AttachedSurfaceControl rootSurfaceControl = getRootSurfaceControl();
+            assert rootSurfaceControl != null;
+            Transaction t = new Transaction();
+            t.addTransactionCommittedListener(
+                    ThreadUtils::postOnUiThread,
+                    () -> {
+                        if (seqNo != mResizeSeqNo) return;
+                        unpauseDraw();
+                    });
+            rootSurfaceControl.applyTransactionOnDraw(t);
+            invalidate();
+        } else {
+            unpauseDraw();
+        }
+
         Integer surfaceId =
                 CompositorViewJni.get()
                         .surfaceChanged(
-                                mNativeCompositorView,
+                                assumeNonNull(mNativeCompositorView),
                                 format,
                                 width,
                                 height,
                                 canUseSurfaceControl(),
                                 surface,
                                 browserInputToken);
+
         mRenderHost.onSurfaceResized(width, height);
 
         if (InputUtils.isTransferInputToVizSupported()
@@ -562,9 +689,35 @@ public class CompositorView extends FrameLayout
         }
     }
 
+    private void unpauseDraw() {
+        if (mIsDrawPaused) {
+            mIsDrawPaused = false;
+            mWaitingForSwapAfterUnpause = true;
+            updateNeedsDidSwapBuffersCallback();
+            if (mNativeCompositorView != null) {
+                CompositorViewJni.get().setDrawPaused(mNativeCompositorView, false);
+                CompositorViewJni.get().setNeedsComposite(mNativeCompositorView);
+            }
+        }
+    }
+
+    private void resetFluidResizeState() {
+        if (mIsDrawPaused) {
+            mIsDrawPaused = false;
+            if (mNativeCompositorView != null) {
+                CompositorViewJni.get().setDrawPaused(mNativeCompositorView, false);
+            }
+        }
+        mWaitingForSwapAfterUnpause = false;
+        mPreviousWidth = 0;
+        mPreviousHeight = 0;
+        mResizeSeqNo++; // Invalidate pending callbacks
+        updateNeedsDidSwapBuffersCallback();
+    }
+
     @Override
     public void surfaceCreated(Surface surface) {
-        if (mNativeCompositorView == 0) return;
+        if (mNativeCompositorView == null) return;
 
         // if a requested surface is created successfully, CompositorSurfaceManager doesn't need to
         // be reset.
@@ -572,13 +725,13 @@ public class CompositorView extends FrameLayout
         mFramesUntilHideBackground = 2;
         mHaveSwappedFramesSinceSurfaceCreated = false;
         updateNeedsDidSwapBuffersCallback();
-        CompositorViewJni.get().surfaceCreated(mNativeCompositorView);
+        CompositorViewJni.get().surfaceCreated(assumeNonNull(mNativeCompositorView));
     }
 
     @SuppressWarnings("NewApi")
     @Override
     public void surfaceDestroyed(Surface surface, boolean androidSurfaceDestroyed) {
-        if (mNativeCompositorView == 0) return;
+        if (mNativeCompositorView == null) return;
 
         // When we switch from Chrome to other app we can't detach child surface controls because it
         // leads to a visible hole: b/157439199. To avoid this we don't detach surfaces if the
@@ -589,8 +742,11 @@ public class CompositorView extends FrameLayout
 
         CompositorViewJni.get().surfaceDestroyed(mNativeCompositorView);
 
+        resetFluidResizeState();
+
         if (mScreenStateReceiver != null) {
-            mScreenStateReceiver.maybeResetCompositorSurfaceManager();
+            ThreadUtils.postOnUiThread(
+                    () -> mScreenStateReceiver.maybeResetCompositorSurfaceManager());
         }
         if (InputUtils.isTransferInputToVizSupported() && mSurfaceId != null) {
             SurfaceInputTransferHandlerMap.remove(mSurfaceId);
@@ -600,7 +756,7 @@ public class CompositorView extends FrameLayout
 
     @Override
     public void unownedSurfaceDestroyed() {
-        CompositorViewJni.get().evictCachedBackBuffer(mNativeCompositorView);
+        CompositorViewJni.get().evictCachedBackBuffer(assumeNonNull(mNativeCompositorView));
     }
 
     @Override
@@ -621,13 +777,18 @@ public class CompositorView extends FrameLayout
 
     void onPhysicalBackingSizeChanged(WebContents webContents, int width, int height) {
         CompositorViewJni.get()
-                .onPhysicalBackingSizeChanged(mNativeCompositorView, webContents, width, height);
+                .onPhysicalBackingSizeChanged(
+                        assumeNonNull(mNativeCompositorView),
+                        webContents,
+                        width,
+                        height,
+                        shouldUseFluidResize());
     }
 
     void onControlsResizeViewChanged(WebContents webContents, boolean controlsResizeView) {
         CompositorViewJni.get()
                 .onControlsResizeViewChanged(
-                        mNativeCompositorView, webContents, controlsResizeView);
+                        assumeNonNull(mNativeCompositorView), webContents, controlsResizeView);
     }
 
     /**
@@ -643,7 +804,7 @@ public class CompositorView extends FrameLayout
             WebContents webContents, int x, int y, int width, int height) {
         CompositorViewJni.get()
                 .notifyVirtualKeyboardOverlayRect(
-                        mNativeCompositorView, webContents, x, y, width, height);
+                        assumeNonNull(mNativeCompositorView), webContents, x, y, width, height);
     }
 
     @CalledByNative
@@ -658,15 +819,15 @@ public class CompositorView extends FrameLayout
 
     /** Request compositor view to render a frame. */
     public void requestRender() {
-        if (mNativeCompositorView != 0) {
+        if (mNativeCompositorView != null) {
             CompositorViewJni.get().setNeedsComposite(mNativeCompositorView);
         }
     }
 
     /**
-     * Called by LayoutRenderHost to inform whether it needs `didSwapBuffers` calls.
-     * Note the implementation is asynchronous so it may miss already pending calls when enabled
-     * and can have a few trailing calls when disabled.
+     * Called by LayoutRenderHost to inform whether it needs `didSwapBuffers` calls. Note the
+     * implementation is asynchronous so it may miss already pending calls when enabled and can have
+     * a few trailing calls when disabled.
      */
     public void setRenderHostNeedsDidSwapBuffersCallback(boolean enable) {
         if (mRenderHostNeedsDidSwapBuffersCallback == enable) return;
@@ -676,11 +837,15 @@ public class CompositorView extends FrameLayout
 
     // Should be called any time the inputs used to compute `needsSwapCallback` change.
     private void updateNeedsDidSwapBuffersCallback() {
-        if (mNativeCompositorView == 0) return;
-        boolean needsSwapCallback =
-                mRenderHostNeedsDidSwapBuffersCallback
-                        || mFramesUntilHideBackground > 0
-                        || mDrawingFinishedCallback != null;
+        if (mNativeCompositorView == null) return;
+        boolean needsSwapCallback;
+        synchronized (mDrawingFinishedCallbackLock) {
+            needsSwapCallback =
+                    mRenderHostNeedsDidSwapBuffersCallback
+                            || mFramesUntilHideBackground > 0
+                            || mDrawingFinishedCallback != null
+                            || mWaitingForSwapAfterUnpause;
+        }
         CompositorViewJni.get()
                 .setDidSwapBuffersCallbackEnabled(mNativeCompositorView, needsSwapCallback);
     }
@@ -706,7 +871,8 @@ public class CompositorView extends FrameLayout
 
             // Evict the SurfaceView and the associated backbuffer now that the new SurfaceView is
             // ready.
-            CompositorViewJni.get().evictCachedBackBuffer(mNativeCompositorView);
+            CompositorViewJni.get()
+                    .evictCachedBackBuffer(assumeNonNull(mNativeCompositorView));
             mCompositorSurfaceManager.doneWithUnownedSurface();
         }
 
@@ -731,11 +897,12 @@ public class CompositorView extends FrameLayout
         //  - If we are holding a draw callback when our surface is destroyed, then call it back.
         //  - Otherwise, defer the callback until we swap the right size buffer.
         //
-        // See https://crbug.com/1174273 and https://crbug.com/1223299 for more details.
+        // See https://crbug.com/40746676 and https://crbug.com/40187558 for more details.
         if (swappedCurrentSize) {
-            runDrawFinishedCallback();
+            runDrawFinishedCallbackMaybeNotOnUiThread();
         }
         mHaveSwappedFramesSinceSurfaceCreated = true;
+        mWaitingForSwapAfterUnpause = false;
 
         mRenderHost.didSwapBuffers(swappedCurrentSize, mFramesUntilHideBackground);
 
@@ -751,7 +918,7 @@ public class CompositorView extends FrameLayout
     public void finalizeLayers(final LayoutProvider provider) {
         TraceEvent.begin("CompositorView:finalizeLayers");
         Layout layout = provider.getActiveLayout();
-        if (layout == null || mNativeCompositorView == 0) {
+        if (layout == null || mNativeCompositorView == null) {
             TraceEvent.end("CompositorView:finalizeLayers");
             return;
         }
@@ -807,23 +974,31 @@ public class CompositorView extends FrameLayout
         mCompositorSurfaceManager.setVisibility(visibility);
         // Clear out any outstanding callbacks that won't run if set to invisible.
         if (visibility == View.INVISIBLE) {
-            runDrawFinishedCallback();
+            runDrawFinishedCallbackMaybeNotOnUiThread();
         }
     }
 
-    private void runDrawFinishedCallback() {
-        Runnable runnable = mDrawingFinishedCallback;
-        mDrawingFinishedCallback = null;
+    private void runDrawFinishedCallbackMaybeNotOnUiThread() {
+        Runnable runnable;
+        synchronized (mDrawingFinishedCallbackLock) {
+            runnable = mDrawingFinishedCallback;
+            mDrawingFinishedCallback = null;
+        }
         if (runnable != null) {
             runnable.run();
+            if (ThreadUtils.runningOnUiThread()) {
+                updateNeedsDidSwapBuffersCallback();
+            } else {
+                ThreadUtils.postOnUiThread(this::updateNeedsDidSwapBuffersCallback);
+            }
         }
-        updateNeedsDidSwapBuffersCallback();
     }
 
     private void createCompositorSurfaceManager() {
+        if (mNativeCompositorView == null) return;
         mCompositorSurfaceManager = new CompositorSurfaceManagerImpl(this, this);
         mCompositorSurfaceManager.requestSurface(getSurfacePixelFormat());
-        CompositorViewJni.get().setNeedsComposite(mNativeCompositorView);
+        CompositorViewJni.get().setNeedsComposite(assumeNonNull(mNativeCompositorView));
         mCompositorSurfaceManager.setVisibility(getVisibility());
     }
 
@@ -832,35 +1007,37 @@ public class CompositorView extends FrameLayout
      * changing to a valid tab.
      */
     public void onTabChanged() {
-        CompositorViewJni.get().onTabChanged(mNativeCompositorView);
+        CompositorViewJni.get().onTabChanged(assumeNonNull(mNativeCompositorView));
     }
 
     void setCompositorSurfaceManagerForTesting(CompositorSurfaceManager manager) {
         mCompositorSurfaceManager = manager;
     }
 
+    private boolean shouldUseFluidResize() {
+        return DeviceFormFactor.isNonMultiDisplayContextOnTablet(getContext());
+    }
+
     @NativeMethods
     interface Natives {
-        long init(
+        JniUniquePtr<NativeCompositorView> init(
                 CompositorView self,
-                WindowAndroid windowAndroid,
+                @JniType("ui::WindowAndroid*") WindowAndroid windowAndroid,
                 TabContentManager tabContentManager);
 
         boolean isSurfaceControlEnabled();
 
         boolean preferRgb565ForDisplay();
 
-        void destroy(long nativeCompositorView);
+        ResourceManager getResourceManager(JniPtr<NativeCompositorView> self);
 
-        ResourceManager getResourceManager(long nativeCompositorView);
+        void surfaceCreated(JniPtr<NativeCompositorView> self);
 
-        void surfaceCreated(long nativeCompositorView);
-
-        void surfaceDestroyed(long nativeCompositorView);
+        void surfaceDestroyed(JniPtr<NativeCompositorView> self);
 
         @JniType("std::optional<int>")
         Integer surfaceChanged(
-                long nativeCompositorView,
+                JniPtr<NativeCompositorView> self,
                 int format,
                 int width,
                 int height,
@@ -869,43 +1046,54 @@ public class CompositorView extends FrameLayout
                 @Nullable InputTransferToken browserInputToken);
 
         void onPhysicalBackingSizeChanged(
-                long nativeCompositorView, WebContents webContents, int width, int height);
+                JniPtr<NativeCompositorView> self,
+                @JniType("content::WebContents*") WebContents webContents,
+                int width,
+                int height,
+                boolean isFluidResize);
 
         void onControlsResizeViewChanged(
-                long nativeCompositorView, WebContents webContents, boolean controlsResizeView);
+                JniPtr<NativeCompositorView> self,
+                @JniType("content::WebContents*") WebContents webContents,
+                boolean controlsResizeView);
 
         void notifyVirtualKeyboardOverlayRect(
-                long nativeCompositorView,
-                WebContents webContents,
+                JniPtr<NativeCompositorView> self,
+                @JniType("content::WebContents*") WebContents webContents,
                 int x,
                 int y,
                 int width,
                 int height);
 
-        void finalizeLayers(long nativeCompositorView);
+        void finalizeLayers(JniPtr<NativeCompositorView> self);
 
-        void setNeedsComposite(long nativeCompositorView);
+        void setNeedsComposite(JniPtr<NativeCompositorView> self);
 
-        void setLayoutBounds(long nativeCompositorView);
+        void setDrawPaused(JniPtr<NativeCompositorView> self, boolean paused);
 
-        void setOverlayVideoMode(long nativeCompositorView, boolean enabled);
+        void setLayoutBounds(JniPtr<NativeCompositorView> self);
 
-        void setOverlayImmersiveArMode(long nativeCompositorView, boolean enabled);
+        void setOverlayVideoMode(JniPtr<NativeCompositorView> self, boolean enabled);
 
-        void setOverlayXrFullScreenMode(long nativeCompositorView, boolean enabled);
+        void setOverlayImmersiveArMode(JniPtr<NativeCompositorView> self, boolean enabled);
 
-        void setSceneLayer(long nativeCompositorView, SceneLayer sceneLayer);
+        void setOverlayXrFullScreenMode(JniPtr<NativeCompositorView> self, boolean enabled);
 
-        void setCompositorWindow(long nativeCompositorView, WindowAndroid window);
+        void setSceneLayer(JniPtr<NativeCompositorView> self, SceneLayer sceneLayer);
 
-        void cacheBackBufferForCurrentSurface(long nativeCompositorView);
+        void setCompositorWindow(
+                JniPtr<NativeCompositorView> self,
+                @JniType("ui::WindowAndroid*") WindowAndroid window);
 
-        void evictCachedBackBuffer(long nativeCompositorView);
+        void cacheBackBufferForCurrentSurface(JniPtr<NativeCompositorView> self);
 
-        void onTabChanged(long nativeCompositorView);
+        void evictCachedBackBuffer(JniPtr<NativeCompositorView> self);
 
-        void preserveChildSurfaceControls(long nativeCompositorView);
+        void onTabChanged(JniPtr<NativeCompositorView> self);
 
-        void setDidSwapBuffersCallbackEnabled(long nativeCompositorView, boolean enabled);
+        void preserveChildSurfaceControls(JniPtr<NativeCompositorView> self);
+
+        void setDidSwapBuffersCallbackEnabled(
+                JniPtr<NativeCompositorView> self, boolean enabled);
     }
 }

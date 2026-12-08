@@ -24,7 +24,6 @@
 #include "ui/events/test/events_test_utils_x11.h"
 #include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/native_ui_types.h"
-#include "ui/gfx/x/atom_cache.h"
 #include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/xproto.h"
 #include "ui/ozone/test/mock_platform_window_delegate.h"
@@ -157,9 +156,10 @@ class WMStateWaiter : public X11PropertyChangeWaiter {
   // X11PropertyChangeWaiter:
   bool ShouldKeepOnWaiting() override {
     std::vector<x11::Atom> hints;
-    if (x11::Connection::Get()->GetArrayProperty(
-            xwindow(), x11::GetAtom("_NET_WM_STATE"), &hints)) {
-      return std::ranges::contains(hints, x11::GetAtom(hint_)) !=
+    auto* connection = x11::Connection::Get();
+    if (connection->GetArrayProperty(
+            xwindow(), connection->GetAtom("_NET_WM_STATE"), &hints)) {
+      return std::ranges::contains(hints, connection->GetAtom(hint_)) !=
              wait_till_set_;
     }
     return true;
@@ -189,6 +189,24 @@ class TestScreen : public display::ScreenBase {
   }
 };
 
+class DestructionWindowDelegate : public TestPlatformWindowDelegate {
+ public:
+  DestructionWindowDelegate() = default;
+  ~DestructionWindowDelegate() override = default;
+
+  void set_window(std::unique_ptr<X11Window> window) {
+    window_ = std::move(window);
+  }
+
+  void OnActivationChanged(bool active) override {
+    // Synchronously destroy the window.
+    window_.reset();
+  }
+
+ private:
+  std::unique_ptr<X11Window> window_;
+};
+
 // Returns the list of rectangles which describe |window|'s bounding region via
 // the X shape extension.
 std::vector<gfx::Rect> GetShapeRects(x11::Window window) {
@@ -199,6 +217,22 @@ std::vector<gfx::Rect> GetShapeRects(x11::Window window) {
                        .Sync()) {
     for (const auto& rect : shape->rectangles)
       shape_vector.emplace_back(rect.x, rect.y, rect.width, rect.height);
+  }
+  return shape_vector;
+}
+
+// Returns the list of rectangles which describe |window|'s input region via the
+// X shape extension.
+std::vector<gfx::Rect> GetInputShapeRects(x11::Window window) {
+  std::vector<gfx::Rect> shape_vector;
+  if (auto shape = x11::Connection::Get()
+                       ->shape()
+                       .GetRectangles({window, x11::Shape::Sk::Input})
+                       .Sync()) {
+    shape_vector.reserve(shape->rectangles.size());
+    for (const auto& rect : shape->rectangles) {
+      shape_vector.emplace_back(rect.x, rect.y, rect.width, rect.height);
+    }
   }
   return shape_vector;
 }
@@ -329,7 +363,7 @@ TEST_F(X11WindowTest, DISABLED_Shape) {
   }
 
   if (connection->WmSupportsHint(
-          x11::GetAtom("_NET_WM_STATE_MAXIMIZED_VERT"))) {
+          connection->GetAtom("_NET_WM_STATE_MAXIMIZED_VERT"))) {
     // The shape should be changed to a rectangle which fills the entire screen
     // when |widget1| is maximized.
     {
@@ -400,6 +434,128 @@ TEST_F(X11WindowTest, DISABLED_Shape) {
   EXPECT_FALSE(ShapeRectContainsPoint(shape_rects, 500, 500));
 }
 
+// A single-rectangle input region must be applied as one XShape rectangle, and
+// nullopt must reset it back to the whole window.
+TEST_F(X11WindowTest, SetInputRegion) {
+  if (!IsShapeExtensionAvailable()) {
+    return;
+  }
+
+  TestPlatformWindowDelegate delegate;
+  constexpr gfx::Rect kBounds(30, 80, 800, 600);
+  auto window = CreateX11Window(&delegate, kBounds, nullptr);
+  delegate.set_window(window.get());
+  window->Show(false);
+
+  const x11::Window x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_TRUE(x11_window != x11::Window::None);
+
+  auto* connection = x11::Connection::Get();
+  connection->DispatchAll();
+
+  window->SetInputRegion(std::vector<gfx::Rect>{{10, 10, 100, 100}});
+  connection->DispatchAll();
+
+  std::vector<gfx::Rect> input_rects = GetInputShapeRects(x11_window);
+  ASSERT_FALSE(input_rects.empty());
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 10, 10));
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 109, 109));
+  EXPECT_FALSE(ShapeRectContainsPoint(input_rects, 9, 9));
+  EXPECT_FALSE(ShapeRectContainsPoint(input_rects, 110, 110));
+
+  window->SetInputRegion(std::nullopt);
+  connection->DispatchAll();
+
+  input_rects = GetInputShapeRects(x11_window);
+  ASSERT_FALSE(input_rects.empty());
+  const gfx::Size window_size = window->GetBoundsInPixels().size();
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 0, 0));
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, window_size.width() - 1,
+                                     window_size.height() - 1));
+
+  // The delegate outlives the window, so drop its back-pointer first.
+  delegate.set_window(nullptr);
+}
+
+TEST_F(X11WindowTest, SetInputRegionMultipleRects) {
+  if (!IsShapeExtensionAvailable()) {
+    return;
+  }
+
+  TestPlatformWindowDelegate delegate;
+  constexpr gfx::Rect kBounds(30, 80, 800, 600);
+  auto window = CreateX11Window(&delegate, kBounds, nullptr);
+  delegate.set_window(window.get());
+  window->Show(false);
+
+  const x11::Window x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_TRUE(x11_window != x11::Window::None);
+  ASSERT_GE(window->GetBoundsInPixels().width(), 350);
+  ASSERT_GE(window->GetBoundsInPixels().height(), 350);
+
+  auto* connection = x11::Connection::Get();
+  connection->DispatchAll();
+
+  // Deliberately not in YXBanded order.
+  window->SetInputRegion(std::vector<gfx::Rect>{
+      {300, 300, 50, 50}, {0, 0, 100, 100}, {120, 0, 100, 100}});
+  connection->DispatchAll();
+
+  std::vector<gfx::Rect> input_rects = GetInputShapeRects(x11_window);
+  ASSERT_FALSE(input_rects.empty());
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 10, 10));
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 130, 10));
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 310, 310));
+  EXPECT_FALSE(ShapeRectContainsPoint(input_rects, 110, 10));
+  EXPECT_FALSE(ShapeRectContainsPoint(input_rects, 10, 200));
+  EXPECT_FALSE(ShapeRectContainsPoint(input_rects, 400, 400));
+
+  window->SetInputRegion(
+      std::vector<gfx::Rect>{{0, 0, 100, 100}, {50, 50, 100, 100}});
+  connection->DispatchAll();
+
+  input_rects = GetInputShapeRects(x11_window);
+  ASSERT_FALSE(input_rects.empty());
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 10, 10));
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 60, 60));
+  EXPECT_TRUE(ShapeRectContainsPoint(input_rects, 140, 140));
+  EXPECT_FALSE(ShapeRectContainsPoint(input_rects, 160, 160));
+
+  delegate.set_window(nullptr);
+}
+
+// A non-empty list of degenerate rectangles produces an empty input region
+// rather than resetting it to the whole window.
+TEST_F(X11WindowTest, SetInputRegionDegenerateRects) {
+  if (!IsShapeExtensionAvailable()) {
+    return;
+  }
+
+  TestPlatformWindowDelegate delegate;
+  constexpr gfx::Rect kBounds(30, 80, 800, 600);
+  auto window = CreateX11Window(&delegate, kBounds, nullptr);
+  delegate.set_window(window.get());
+  window->Show(false);
+
+  const auto x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  auto* connection = x11::Connection::Get();
+  connection->DispatchAll();
+
+  // A normal region is observable, so the empty result below is meaningful.
+  window->SetInputRegion(std::vector<gfx::Rect>{{10, 10, 100, 100}});
+  connection->DispatchAll();
+  ASSERT_FALSE(GetInputShapeRects(x11_window).empty());
+
+  window->SetInputRegion(std::vector<gfx::Rect>{{0, 0, 0, 0}});
+  connection->DispatchAll();
+
+  EXPECT_TRUE(GetInputShapeRects(x11_window).empty());
+
+  delegate.set_window(nullptr);
+}
+
 // Flaky on Linux ASAN and ChromeOS. https://crbug.com/1291868
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_WindowManagerTogglesFullscreen \
@@ -411,7 +567,8 @@ TEST_F(X11WindowTest, DISABLED_Shape) {
 // window manager (e.g. via a window manager accelerator key).
 TEST_F(X11WindowTest, MAYBE_WindowManagerTogglesFullscreen) {
   auto* connection = x11::Connection::Get();
-  if (!connection->WmSupportsHint(x11::GetAtom("_NET_WM_STATE_FULLSCREEN"))) {
+  if (!connection->WmSupportsHint(
+          connection->GetAtom("_NET_WM_STATE_FULLSCREEN"))) {
     return;
   }
 
@@ -440,9 +597,11 @@ TEST_F(X11WindowTest, MAYBE_WindowManagerTogglesFullscreen) {
   // accelerator key.
   {
     ui::SendClientMessage(
-        x11_window, ui::GetX11RootWindow(), x11::GetAtom("_NET_WM_STATE"),
-        {0, static_cast<uint32_t>(x11::GetAtom("_NET_WM_STATE_FULLSCREEN")), 0,
-         1, 0});
+        x11_window, ui::GetX11RootWindow(),
+        connection->GetAtom("_NET_WM_STATE"),
+        {0,
+         static_cast<uint32_t>(connection->GetAtom("_NET_WM_STATE_FULLSCREEN")),
+         0, 1, 0});
 
     WMStateWaiter waiter(x11_window, "_NET_WM_STATE_FULLSCREEN", false);
     waiter.Wait();
@@ -499,7 +658,7 @@ TEST_F(X11WindowTest,
     EXPECT_FALSE(window->IsMinimized());
 
     SendClientMessage(x11_window, GetX11RootWindow(),
-                      x11::GetAtom("WM_CHANGE_STATE"),
+                      x11::Connection::Get()->GetAtom("WM_CHANGE_STATE"),
                       {x11::WM_STATE_ICONIC, 0, 0, 0, 0});
     // Wait till set.
     WMStateWaiter waiter(x11_window, "_NET_WM_STATE_HIDDEN", true);
@@ -511,7 +670,7 @@ TEST_F(X11WindowTest,
   // Show from minimized by sending WM_STATE_NORMAL.
   {
     SendClientMessage(x11_window, GetX11RootWindow(),
-                      x11::GetAtom("WM_CHANGE_STATE"),
+                      x11::Connection::Get()->GetAtom("WM_CHANGE_STATE"),
                       {x11::WM_STATE_NORMAL, 0, 0, 0, 0});
     // Wait till unset.
     WMStateWaiter waiter(x11_window, "_NET_WM_STATE_HIDDEN", false);
@@ -519,6 +678,37 @@ TEST_F(X11WindowTest,
   }
   EXPECT_FALSE(window->IsMinimized());
   EXPECT_EQ(delegate.state(), PlatformWindowState::kNormal);
+}
+
+// Tests that synchronous destruction of the window during event dispatching
+// does not cause a UAF.
+TEST_F(X11WindowTest, SynchronousDestructionDuringEventDispatch) {
+  auto delegate = std::make_unique<DestructionWindowDelegate>();
+  constexpr gfx::Rect bounds(10, 10, 100, 100);
+  auto window = CreateX11Window(delegate.get(), bounds, nullptr);
+  X11Window* window_ptr = window.get();
+  delegate->set_window(std::move(window));
+
+  // Create a CrossingEvent (EnterNotify) that will trigger OnActivationChanged.
+  x11::CrossingEvent enter_event;
+  enter_event.opcode = x11::CrossingEvent::EnterNotify;
+  enter_event.event = static_cast<x11::Window>(delegate->widget());
+  enter_event.root = x11::Connection::Get()->default_root();
+  enter_event.same_screen_focus = 1;  // CROSSING_FLAG_FOCUS
+  enter_event.mode = x11::NotifyMode::Normal;
+  enter_event.detail = x11::NotifyDetail::Ancestor;
+
+  x11::Event xev(false, std::move(enter_event));
+
+  MouseEvent mouse_event(ui::EventType::kMouseEntered, gfx::Point(),
+                         gfx::Point(), base::TimeTicks(), 0, 0);
+
+  // This should trigger HandleEvent, which triggers OnCrossingEvent,
+  // which triggers AfterActivationStateChanged, which triggers
+  // OnActivationChanged(true), which destroys the window.
+  // DispatchUiEvent will then continue and should return safely due to the
+  // liveness check.
+  window_ptr->DispatchUiEvent(&mouse_event, xev);
 }
 
 }  // namespace ui

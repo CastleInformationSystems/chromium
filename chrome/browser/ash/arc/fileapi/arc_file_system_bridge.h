@@ -185,6 +185,9 @@ class ArcFileSystemBridge
                           bool success,
                           const std::string& failure_reason);
 
+  // Returns true if it's OK to allow ARC apps to read the given URL.
+  bool IsUrlAllowed(const GURL& url);
+
   // Used to implement OpenFileToRead(), needs to be testable.
   //
   // Decode a percent-encoded externalfile: URL to an absolute path on
@@ -209,7 +212,6 @@ class ArcFileSystemBridge
   // Called when FileStreamForwarder completes read request.
   void OnReadRequestCompleted(const std::string& id,
                               std::list<FileStreamForwarderPtr>::iterator it,
-                              const std::string& file_system_id,
                               bool result);
 
   void SetMaxNumberOfSharedMonikersForTesting(size_t value);

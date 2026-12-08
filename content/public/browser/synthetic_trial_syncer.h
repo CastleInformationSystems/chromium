@@ -7,11 +7,13 @@
 
 #include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_multi_source_observation.h"
 #include "components/variations/synthetic_trials.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/browser_child_process_observer.h"
 #include "content/public/browser/render_process_host_creation_observer.h"
 #include "content/public/browser/render_process_host_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "mojo/public/cpp/bindings/remote.h"
 
 namespace variations {
@@ -53,7 +55,7 @@ class CONTENT_EXPORT SyntheticTrialSyncer
   SyntheticTrialSyncer& operator=(const SyntheticTrialSyncer&) = delete;
 
  private:
-  void OnDisconnected(int unique_child_process_id);
+  void OnDisconnected(ChildProcessId unique_child_process_id);
 
   // variations::SyntheticTrialObserver:
   void OnSyntheticTrialsChanged(
@@ -63,7 +65,8 @@ class CONTENT_EXPORT SyntheticTrialSyncer
 
   // BrowserChildProcessObserver:
   void BrowserChildProcessLaunchedAndConnected(
-      const ChildProcessData& data) override;
+      const ChildProcessData& data,
+      const base::Process& process) override;
   void BrowserChildProcessHostDisconnected(
       const ChildProcessData& data) override;
 
@@ -84,8 +87,13 @@ class CONTENT_EXPORT SyntheticTrialSyncer
   //
   // Since the number of child precesses is basically not large, use
   // base::flat_map for the map.
-  base::flat_map<int, mojo::Remote<mojom::SyntheticTrialConfiguration>>
+  base::flat_map<ChildProcessId,
+                 mojo::Remote<mojom::SyntheticTrialConfiguration>>
       child_process_unique_id_to_mojo_connections_;
+
+  base::ScopedMultiSourceObservation<RenderProcessHost,
+                                     RenderProcessHostObserver>
+      host_observation_{this};
 };
 
 }  // namespace content

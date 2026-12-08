@@ -20,6 +20,7 @@
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
+#include "mojo/public/cpp/bindings/interface_endpoint_client.h"
 #include "mojo/public/cpp/bindings/lib/message_fragment.h"
 #include "mojo/public/cpp/bindings/lib/send_message_helper.h"
 #include "mojo/public/cpp/bindings/lib/serialization_util.h"
@@ -263,9 +264,7 @@ class RemoteWrapper {
 // The type parameter for SyncMethodCommonTests and
 // SyncMethodOnSequenceCommonTests for varying the Interface and whether to use
 // Remote or SharedRemote.
-template <typename InterfaceT,
-          bool use_shared_remote,
-          BindingsTestSerializationMode serialization_mode>
+template <typename InterfaceT, bool use_shared_remote>
 struct TestParams {
   using Interface = InterfaceT;
   static const bool kIsSharedRemoteTest = use_shared_remote;
@@ -278,9 +277,6 @@ struct TestParams {
       return RemoteWrapper<Interface>(Remote<Interface>(std::move(remote)));
     }
   }
-
-  static const BindingsTestSerializationMode kSerializationMode =
-      serialization_mode;
 };
 
 template <typename Interface>
@@ -339,10 +335,6 @@ class SyncMethodCommonTest : public SyncMethodTest {
  public:
   SyncMethodCommonTest() = default;
   ~SyncMethodCommonTest() override = default;
-
-  void SetUp() override {
-    BindingsTestBase::SetupSerializationBehavior(TypeParam::kSerializationMode);
-  }
 };
 
 class SyncMethodAssociatedTest : public SyncMethodTest {
@@ -454,7 +446,6 @@ template <typename TypeParam>
 class SyncMethodOnSequenceCommonTest : public SequencedTaskRunnerTestBase {
  public:
   void SetUp() override {
-    BindingsTestBase::SetupSerializationBehavior(TypeParam::kSerializationMode);
     impl_ = std::make_unique<ImplTypeFor<typename TypeParam::Interface>>(
         remote_.BindNewPipeAndPassReceiver());
   }
@@ -478,41 +469,11 @@ void RunTestOnSequencedTaskRunner(
 // TestSync (without associated interfaces) and TestSyncPrimary (with associated
 // interfaces) exercise MultiplexRouter with different configurations.
 // Each test is run once with a Remote and once with a SharedRemote to ensure
-// that they behave the same with respect to sync calls. Finally, all such
-// combinations are tested in different message serialization modes.
-using InterfaceTypes = testing::Types<
-    TestParams<TestSync,
-               true,
-               BindingsTestSerializationMode::kSerializeBeforeSend>,
-    TestParams<TestSync,
-               false,
-               BindingsTestSerializationMode::kSerializeBeforeSend>,
-    TestParams<TestSyncPrimary,
-               true,
-               BindingsTestSerializationMode::kSerializeBeforeSend>,
-    TestParams<TestSyncPrimary,
-               false,
-               BindingsTestSerializationMode::kSerializeBeforeSend>,
-    TestParams<TestSync,
-               true,
-               BindingsTestSerializationMode::kSerializeBeforeDispatch>,
-    TestParams<TestSync,
-               false,
-               BindingsTestSerializationMode::kSerializeBeforeDispatch>,
-    TestParams<TestSyncPrimary,
-               true,
-               BindingsTestSerializationMode::kSerializeBeforeDispatch>,
-    TestParams<TestSyncPrimary,
-               false,
-               BindingsTestSerializationMode::kSerializeBeforeDispatch>,
-    TestParams<TestSync, true, BindingsTestSerializationMode::kNeverSerialize>,
-    TestParams<TestSync, false, BindingsTestSerializationMode::kNeverSerialize>,
-    TestParams<TestSyncPrimary,
-               true,
-               BindingsTestSerializationMode::kNeverSerialize>,
-    TestParams<TestSyncPrimary,
-               false,
-               BindingsTestSerializationMode::kNeverSerialize>>;
+// that they behave the same with respect to sync calls.
+using InterfaceTypes = testing::Types<TestParams<TestSync, true>,
+                                      TestParams<TestSync, false>,
+                                      TestParams<TestSyncPrimary, true>,
+                                      TestParams<TestSyncPrimary, false>>;
 
 TYPED_TEST_SUITE(SyncMethodCommonTest, InterfaceTypes);
 TYPED_TEST_SUITE(SequencedTaskRunnerTestLauncher, InterfaceTypes);
@@ -1417,41 +1378,84 @@ class PongerImpl : public mojom::Ponger {
 
 class SyncInterruptTest : public BindingsTestBase {
  public:
-  SyncInterruptTest() {
+  SyncInterruptTest() = default;
+
+  ~SyncInterruptTest() override = default;
+
+  void SetUp() override {
+    receiver_thread_ = std::make_unique<base::Thread>("Pinger Receiver Thread");
+    shared_pinger_thread_ = std::make_unique<base::Thread>("Shared Pinger IO");
+
     PendingRemote<mojom::Pinger> shared_remote;
     // Note that we cannot test [NoInterrupt] properly if the caller and
     // receiver live on the same thread, because the caller's own message is
     // unable to wake up the receiver during a [NoInterrupt] wait. Hence we run
     // the Pinger implementation on a background thread.
-    receiver_thread_.Start();
-    receiver_thread_.task_runner()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](PendingReceiver<mojom::Pinger> receiver,
-                          PendingReceiver<mojom::SimplePinger> simple_receiver,
-                          PendingReceiver<mojom::Pinger> shared_receiver) {
-                         MakeSelfOwnedReceiver(std::make_unique<PingerImpl>(),
-                                               std::move(receiver));
-                         MakeSelfOwnedReceiver(std::make_unique<PingerImpl>(),
-                                               std::move(simple_receiver));
-                         MakeSelfOwnedReceiver(std::make_unique<PingerImpl>(),
-                                               std::move(shared_receiver));
-                       },
-                       pinger_.BindNewPipeAndPassReceiver(),
-                       simple_pinger_.BindNewPipeAndPassReceiver(),
-                       shared_remote.InitWithNewPipeAndPassReceiver()));
+    receiver_thread_->Start();
+    receiver_thread_->task_runner()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](PendingReceiver<mojom::Pinger> receiver,
+               PendingReceiver<mojom::SimplePinger> simple_receiver,
+               PendingReceiver<mojom::Pinger> shared_receiver,
+               base::OnceClosure receiver_quit_closure,
+               base::OnceClosure simple_receiver_quit_closure,
+               base::OnceClosure shared_receiver_quit_closure) {
+              auto self_owned_receiver = MakeSelfOwnedReceiver(
+                  std::make_unique<PingerImpl>(), std::move(receiver));
+              self_owned_receiver->set_connection_error_handler(
+                  std::move(receiver_quit_closure));
+              auto self_owned_simple_receiver = MakeSelfOwnedReceiver(
+                  std::make_unique<PingerImpl>(), std::move(simple_receiver));
+              self_owned_simple_receiver->set_connection_error_handler(
+                  std::move(simple_receiver_quit_closure));
+              auto self_owned_shared_receiver = MakeSelfOwnedReceiver(
+                  std::make_unique<PingerImpl>(), std::move(shared_receiver));
+              self_owned_shared_receiver->set_connection_error_handler(
+                  std::move(shared_receiver_quit_closure));
+            },
+            pinger_.BindNewPipeAndPassReceiver(),
+            simple_pinger_.BindNewPipeAndPassReceiver(),
+            shared_remote.InitWithNewPipeAndPassReceiver(),
+            receiver_quit_loop_.QuitClosure(),
+            simple_receiver_quit_loop_.QuitClosure(),
+            shared_receiver_quit_loop_.QuitClosure()));
 
-    shared_pinger_thread_.Start();
+    shared_pinger_thread_->Start();
     shared_pinger_ = SharedRemote<mojom::Pinger>(
-        std::move(shared_remote), shared_pinger_thread_.task_runner());
+        std::move(shared_remote), shared_pinger_thread_->task_runner());
 
     PendingAssociatedRemote<mojom::Pinger> associated_remote;
     CHECK(shared_pinger_->BindAssociated(
         associated_remote.InitWithNewEndpointAndPassReceiver()));
     shared_associated_pinger_ = SharedAssociatedRemote<mojom::Pinger>(
-        std::move(associated_remote), shared_pinger_thread_.task_runner());
+        std::move(associated_remote), shared_pinger_thread_->task_runner());
+    BindingsTestBase::SetUp();
   }
 
-  ~SyncInterruptTest() override = default;
+  // This tear down ensures deterministic clean-up by resetting the remotes
+  // and then waiting for the RunLoops to ensure the receivers are destroyed
+  // before ending the test.
+  void TearDown() override {
+    // Reset the remotes first to disconnect from self-owned receivers.
+    pinger_.reset();
+    simple_pinger_.reset();
+    shared_pinger_.reset();
+    shared_associated_pinger_.reset();
+
+    // Wait for the receivers to be destroyed on the receiver thread.
+    shared_receiver_quit_loop_.Run();
+    simple_receiver_quit_loop_.Run();
+    receiver_quit_loop_.Run();
+
+    // Close the threads.
+    receiver_thread_->Stop();
+    shared_pinger_thread_->Stop();
+    receiver_thread_.reset();
+    shared_pinger_thread_.reset();
+
+    BindingsTestBase::TearDown();
+  }
 
   mojom::Pinger& pinger() { return *pinger_.get(); }
   mojom::SimplePinger& simple_pinger() { return *simple_pinger_.get(); }
@@ -1476,17 +1480,21 @@ class SyncInterruptTest : public BindingsTestBase {
   }
 
  private:
-  base::Thread receiver_thread_{"Pinger Receiver Thread"};
-  base::Thread shared_pinger_thread_{"Shared Pinger IO"};
+  std::unique_ptr<base::Thread> receiver_thread_;
+  std::unique_ptr<base::Thread> shared_pinger_thread_;
   Remote<mojom::Pinger> pinger_;
   Remote<mojom::SimplePinger> simple_pinger_;
   SharedRemote<mojom::Pinger> shared_pinger_;
   SharedAssociatedRemote<mojom::Pinger> shared_associated_pinger_;
   PongerImpl ponger_;
   PongerImpl same_pipe_ponger_;
+
+  base::RunLoop receiver_quit_loop_;
+  base::RunLoop simple_receiver_quit_loop_;
+  base::RunLoop shared_receiver_quit_loop_;
 };
 
-TEST_P(SyncInterruptTest, AsyncCannotInterruptSync) {
+TEST_F(SyncInterruptTest, AsyncCannotInterruptSync) {
   // Verifies that async messages will not dispatch on a thread while that
   // thread is waiting for any sync reply.
   InitPonger(mojom::PongSendMode::kAsync);
@@ -1498,7 +1506,7 @@ TEST_P(SyncInterruptTest, AsyncCannotInterruptSync) {
   EXPECT_EQ(0, same_pipe_ponger().num_sync_pongs());
 }
 
-TEST_P(SyncInterruptTest, SyncCanInterruptSync) {
+TEST_F(SyncInterruptTest, SyncCanInterruptSync) {
   // Verifies that incoming sync messages can normally interrupt a sync wait on
   // the same thread, even when received on a different pipe.
   InitPonger(mojom::PongSendMode::kSyncBlockReply);
@@ -1510,7 +1518,7 @@ TEST_P(SyncInterruptTest, SyncCanInterruptSync) {
   EXPECT_EQ(1, same_pipe_ponger().num_sync_pongs());
 }
 
-TEST_P(SyncInterruptTest, NothingCanInterruptSyncNoInterrupt) {
+TEST_F(SyncInterruptTest, NothingCanInterruptSyncNoInterrupt) {
   // Verifies that no incoming messages can interrupt a [NoInterrupt] sync wait
   // except for the exact reply we're waiting on.
 
@@ -1556,7 +1564,7 @@ TEST_P(SyncInterruptTest, NothingCanInterruptSyncNoInterrupt) {
   EXPECT_TRUE(got_first_async_reply);
 }
 
-TEST_P(SyncInterruptTest, SharedRemoteNoInterrupt) {
+TEST_F(SyncInterruptTest, SharedRemoteNoInterrupt) {
   // Verifies that [NoInterrupt] behavior also works as expected when doing a
   // sync call through a SharedRemote. A key difference between this case and
   // Remote case is that with a SharedRemote caller, the only possible
@@ -1573,7 +1581,7 @@ TEST_P(SyncInterruptTest, SharedRemoteNoInterrupt) {
   EXPECT_EQ(0, same_pipe_ponger().num_sync_pongs());
 }
 
-TEST_P(SyncInterruptTest, SharedAssociatedRemoteNoInterrupt) {
+TEST_F(SyncInterruptTest, SharedAssociatedRemoteNoInterrupt) {
   // Verifies that [NoInterrupt] behavior also works as expected when doing a
   // sync call through a SharedAssociatedRemote. Expectations are identical to
   // the SharedRemote case in the test above.
@@ -1620,7 +1628,7 @@ class DisableSyncInterruptTest : public BindingsTestBase {
   }
 };
 
-TEST_P(DisableSyncInterruptTest, NoInterruptWhenDisabled) {
+TEST_F(DisableSyncInterruptTest, NoInterruptWhenDisabled) {
   PendingRemote<mojom::SyncService> interrupter;
   SyncService service(interrupter.InitWithNewPipeAndPassReceiver());
 
@@ -1664,7 +1672,7 @@ TEST_P(DisableSyncInterruptTest, NoInterruptWhenDisabled) {
   background_service_thread.Stop();
 }
 
-TEST_P(DisableSyncInterruptTest, SharedRemoteNoInterruptWhenDisabled) {
+TEST_F(DisableSyncInterruptTest, SharedRemoteNoInterruptWhenDisabled) {
   PendingRemote<mojom::SyncService> interrupter;
   SyncService service(interrupter.InitWithNewPipeAndPassReceiver());
 
@@ -1722,9 +1730,6 @@ TEST_P(DisableSyncInterruptTest, SharedRemoteNoInterruptWhenDisabled) {
   background_service_thread.Stop();
   background_client_thread.Stop();
 }
-
-INSTANTIATE_MOJO_BINDINGS_TEST_SUITE_P(SyncInterruptTest);
-INSTANTIATE_MOJO_BINDINGS_TEST_SUITE_P(DisableSyncInterruptTest);
 
 class OneSyncImpl;
 

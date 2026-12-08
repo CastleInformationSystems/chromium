@@ -7,12 +7,15 @@
 
 #include <cstddef>
 
+#include "base/time/time.h"
 #include "components/skills/public/skill.h"
+#include "url/gurl.h"
 namespace skills {
 
 namespace mojom {
 enum class SkillsManagementPage;
 enum class SkillsManagementAction;
+enum class SkillsPromptRefinementOutcome;
 }  // namespace mojom
 
 // These values are persisted to logs. Entries should not be renumbered and
@@ -46,7 +49,9 @@ enum class SkillsInvokeAction {
   kUserCreated = 1,
   kDerivedFromFirstParty = 2,
   kUnknown = 3,
-  kMaxValue = kUnknown,
+  kEnterprise = 4,
+  kDerivedFromEnterprise = 5,
+  kMaxValue = kDerivedFromEnterprise,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/skills/enums.xml:SkillsInvokeAction)
 
@@ -74,7 +79,9 @@ enum class SkillsSaveResult {
   kServiceNotFound = 4,
   // Sync hasn't finished initializing on startup
   kServiceNotReady = 5,
-  kMaxValue = kServiceNotReady,
+  // The UI sent an empty name or prompt
+  kInvalidRequest = 6,
+  kMaxValue = kInvalidRequest,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/skills/enums.xml:SkillsSaveResult)
 
@@ -113,6 +120,23 @@ enum class SkillsManagementError {
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/skills/enums.xml:SkillsManagementError)
 
+// LINT.IfChange(EnterprisePublishedSkillsError)
+enum class EnterprisePublishedSkillsError {
+  kUnknown = 0,
+  // The policy defined more skills than the maximum allowed limit
+  kExceedsLimit = 1,
+  // An entry in the list was not a JSON dictionary
+  kInvalidType = 2,
+  // The skill was missing a required 'url' or 'hash' field
+  kMissingUrlOrHash = 3,
+  // The URL was malformed or not using an HTTP/HTTPS scheme
+  kInvalidUrl = 4,
+  // The URL was already declared by a previous entry in the list
+  kDuplicateUrl = 5,
+  kMaxValue = kDuplicateUrl,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/enterprise/enums.xml:EnterprisePublishedSkillsError)
+
 // LINT.IfChange(SkillsDialogEntryPoint)
 enum class SkillsDialogEntryPoint {
   kUnknown = 0,
@@ -150,6 +174,9 @@ void RecordSkillsInvokeAction(SkillsInvokeAction action);
 // panel and trigger the skill execution.
 void RecordSkillsInvokeResult(SkillsInvokeResult result);
 
+void RecordSkillsPromptRefinementOutcome(
+    skills::mojom::SkillsPromptRefinementOutcome outcome);
+
 // Records the terminal outcome of an attempt to save a new skill or update
 // an existing one. This captures backend availability, database write
 // status, and UI context state.
@@ -159,6 +186,9 @@ void RecordSkillsSaveResult(SkillsSaveResult result);
 // captures the success or failure of the Optimization Guide ML model
 // execution and response parsing.
 void RecordSkillsRefineResult(SkillsRefineResult result);
+
+// Records the end-to-end latency of a skill prompt refinement request.
+void RecordSkillsRefineLatency(base::TimeDelta latency);
 
 // Records the current total number of skills the user possesses.
 // This is called periodically by the SkillsMetricsProvider to capture
@@ -181,6 +211,12 @@ void RecordSkillsDownloadRequestStatus(SkillsDownloadRequestStatus status);
 
 // Records errors encountered during skills management operations.
 void RecordSkillsManagementError(SkillsManagementError error);
+
+// Appends openStartTime query parameter to the GURL with current time.
+GURL AppendOpenStartTime(const GURL& url);
+
+// Records validation errors when parsing the EnterprisePublishedSkills policy.
+void RecordEnterprisePublishedSkillsError(EnterprisePublishedSkillsError error);
 
 }  // namespace skills
 

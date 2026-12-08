@@ -29,7 +29,7 @@ import org.chromium.chrome.browser.download.home.list.holder.ListItemViewHolder;
 import org.chromium.chrome.browser.download.internal.R;
 import org.chromium.components.browser_ui.widget.displaystyle.HorizontalDisplayStyle;
 import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
-import org.chromium.ui.display.DisplayUtil;
+import org.chromium.components.browser_ui.widget.displaystyle.ViewResizerUtil;
 import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 import org.chromium.ui.modelutil.ForwardingListObservable;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
@@ -103,6 +103,12 @@ class DateOrderedListView {
                         mView.invalidateItemDecorations();
                         mOnConfigurationChangedCallback.run();
                     }
+
+                    @Override
+                    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+                        super.onSizeChanged(w, h, oldw, oldh);
+                        if (mUiConfig != null) mUiConfig.updateDisplayStyle();
+                    }
                 };
         mView.setId(R.id.download_home_recycler_view);
         mView.setHasFixedSize(true);
@@ -161,32 +167,21 @@ class DateOrderedListView {
     }
 
     /**
+     * @param displayStyle The current display style.
+     * @param view The {@link View} whose measured width will be used if layout depends on the
+     *     container width.
+     * @param resources The {@link Resources} used to retrieve configuration and display metrics.
      * @return The start and end padding of the recycler view for the given display style.
      */
     private static int getPaddingForDisplayStyle(
             UiConfig.DisplayStyle displayStyle, View view, Resources resources) {
-        int padding = 0;
-        if (displayStyle.horizontal == HorizontalDisplayStyle.WIDE) {
-            float dpToPx = resources.getDisplayMetrics().density;
-            int screenWidthDp = 0;
-            if (DisplayUtil.isUiScaled() && view != null) {
-                screenWidthDp = (int) (view.getMeasuredWidth() / dpToPx);
-            } else {
-                screenWidthDp = resources.getConfiguration().screenWidthDp;
-            }
-            padding =
-                    (int)
-                            (((screenWidthDp - UiConfig.WIDE_DISPLAY_STYLE_MIN_WIDTH_DP) / 2.f)
-                                    * resources.getDisplayMetrics().density);
-            padding =
-                    (int)
-                            Math.max(
-                                    resources.getDimensionPixelSize(
-                                            R.dimen
-                                                    .download_manager_recycler_view_min_padding_wide_screen),
-                                    padding);
-        }
-        return padding;
+        if (displayStyle.horizontal != HorizontalDisplayStyle.WIDE) return 0;
+
+        int wideWindowMinPaddingPx =
+                resources.getDimensionPixelSize(
+                        R.dimen.download_manager_recycler_view_min_padding_wide_screen);
+        return ViewResizerUtil.computePaddingForWideDisplay(
+                resources, view, wideWindowMinPaddingPx);
     }
 
     /** @return The view width available after start and end padding. */
@@ -378,19 +373,18 @@ class DateOrderedListView {
         // If the current item is not an OfflineItemListItem, it cannot have a download type, and
         // thus can't be the last of its download type.
         ListItem currentItem = mModel.get(position);
-        if (!(currentItem instanceof OfflineItemListItem)) return false;
+        if (!(currentItem instanceof OfflineItemListItem currentOfflineItem)) return false;
 
         // If the next item is not an OfflineItemListItem, it cannot have a download type. This
         // means the next item can't be the same type as the current item and the current item is
         // therefore the last of its download type.
         ListItem nextItem = position >= mModel.size() - 1 ? null : mModel.get(position + 1);
-        if (!(nextItem instanceof OfflineItemListItem)) return true;
+        if (!(nextItem instanceof OfflineItemListItem nextOfflineItem)) return true;
 
         // If both items are OfflineItemListItems, but are of different type, then the current item
         // is the last of its type.
         boolean nextItemIsDifferentType =
-                ((OfflineItemListItem) currentItem).item.filter
-                        != ((OfflineItemListItem) nextItem).item.filter;
+                currentOfflineItem.item.filter != nextOfflineItem.item.filter;
         if (nextItemIsDifferentType) return true;
 
         // If this point is reached, both items are OfflineListItems and the same type, meaning the

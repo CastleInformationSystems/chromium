@@ -8,11 +8,13 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/chrome_pref_names.h"
 #include "ash/constants/web_app_id_constants.h"
 #include "ash/webui/camera_app_ui/ocr.mojom.h"
 #include "ash/webui/camera_app_ui/pdf_builder.mojom.h"
 #include "ash/webui/camera_app_ui/url_constants.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -28,8 +30,6 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
-#include "chrome/browser/apps/app_service/app_service_proxy.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
 #include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/ash/system_web_apps/apps/camera_app/camera_app_survey_handler.h"
@@ -38,29 +38,30 @@
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
-#include "chrome/browser/media/webrtc/media_device_salt_service_factory.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
 #include "chrome/browser/pdf/pdf_service.h"
 #include "chrome/browser/policy/policy_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/screen_ai/public/optical_character_recognizer.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/ui/webui/ash/internet/internet_config_dialog.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/services/pdf/public/mojom/pdf_progressive_searchifier.mojom.h"
 #include "chrome/services/pdf/public/mojom/pdf_service.mojom.h"
 #include "chrome/services/pdf/public/mojom/pdf_thumbnailer.mojom.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/experiences/camera/camera_save_handler.h"
 #include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/constants/devicetype.h"
 #include "chromeos/ui/base/window_properties.h"
+#include "components/account_id/account_id.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -124,8 +125,15 @@ void ChromeCameraAppUIDelegate::CameraAppDialog::ShowIntent(
     ash::SystemAppLaunchParams params;
     params.url = GURL(url);
     params.launch_source = apps::LaunchSource::kFromArc;
-    ash::LaunchSystemWebAppAsync(ProfileManager::GetActiveUserProfile(),
-                                 ash::SystemWebAppType::CAMERA, params);
+    // TODO(crbug.com/278643115): Take the account_id from the callers.
+    const auto* active_session =
+        session_manager::SessionManager::Get()->GetActiveSession();
+    CHECK(active_session);
+    ash::LaunchSystemWebAppAsync(
+        Profile::FromBrowserContext(
+            ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+                active_session->account_id())),
+        ash::SystemWebAppType::CAMERA, params);
   }
 }
 
@@ -229,7 +237,7 @@ ChromeCameraAppUIDelegate::StorageMonitor::~StorageMonitor() {
 void ChromeCameraAppUIDelegate::StorageMonitor::StartMonitoring(
     base::FilePath monitor_path,
     base::RepeatingCallback<void(StorageMonitorStatus)> callback) {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M160);
   // Initialize and set most properties
   monitor_path_ = std::move(monitor_path);
   callback_ = callback;
@@ -245,7 +253,7 @@ void ChromeCameraAppUIDelegate::StorageMonitor::StartMonitoring(
 }
 
 void ChromeCameraAppUIDelegate::StorageMonitor::StopMonitoring() {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M160);
   if (timer_.IsRunning()) {
     timer_.Stop();
   }
@@ -519,10 +527,11 @@ void ChromeCameraAppUIDelegate::PopulateLoadTimeData(
   const PrefService* prefs = profile->GetPrefs();
   GURL cca_url = GURL(ash::kChromeUICameraAppURL);
   bool url_allowed = policy::IsOriginInAllowlist(
-      cca_url, prefs, prefs::kVideoCaptureAllowedUrls);
+      cca_url, prefs, ash::chrome_prefs::kVideoCaptureAllowedUrls);
   source->AddBoolean(
       "cca_disallowed",
-      !prefs->GetBoolean(prefs::kVideoCaptureAllowed) && !url_allowed);
+      !prefs->GetBoolean(ash::chrome_prefs::kVideoCaptureAllowed) &&
+          !url_allowed);
   const auto& camera_save_handler =
       CHECK_DEREF(CameraSaveHandler::Get(*profile));
   source->AddString(
@@ -661,7 +670,9 @@ void ChromeCameraAppUIDelegate::MaybeTriggerSurvey() {
   if (base::Time::Now() - session_start_time_ < kMinSurveyDuration) {
     return;
   }
-  CameraAppSurveyHandler::GetInstance()->MaybeTriggerSurvey();
+  CameraAppSurveyHandler::GetInstance()->MaybeTriggerSurvey(
+      CHECK_DEREF(ash::AnnotatedAccountId::Get(
+          Profile::FromWebUI(web_ui_)->GetOriginalProfile())));
 }
 
 void ChromeCameraAppUIDelegate::StartStorageMonitor(
@@ -732,7 +743,8 @@ void ChromeCameraAppUIDelegate::MonitorFileDeletionOnFileThread(
     FileMonitor* file_monitor,
     const base::FilePath& file_path,
     base::OnceCallback<void(FileMonitorResult)> callback) {
-  DCHECK(file_task_runner_->RunsTasksInCurrentSequence());
+  CHECK(file_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M160);
 
   file_monitor->Monitor(file_path, std::move(callback));
 }
@@ -756,13 +768,6 @@ void ChromeCameraAppUIDelegate::OnStorageMonitorInitialized(
   // |storage_task_runner_|, so it will be dereferenced and invalidated on the
   // same sequence.
   storage_monitor_weak_ptr_ = storage_monitor_.get()->GetWeakPtr();
-}
-
-media_device_salt::MediaDeviceSaltService*
-ChromeCameraAppUIDelegate::GetMediaDeviceSaltService(
-    content::BrowserContext* context) {
-  return MediaDeviceSaltServiceFactory::GetInstance()->GetForBrowserContext(
-      context);
 }
 
 void ChromeCameraAppUIDelegate::OpenWifiDialog(WifiConfig wifi_config) {

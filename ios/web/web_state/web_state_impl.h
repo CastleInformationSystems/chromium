@@ -20,6 +20,7 @@
 #import "base/observer_list.h"
 #import "base/sequence_checker.h"
 #import "base/time/time.h"
+#import "base/types/pass_key.h"
 #import "base/values.h"
 #import "ios/web/navigation/navigation_manager_delegate.h"
 #import "ios/web/navigation/navigation_manager_impl.h"
@@ -27,6 +28,7 @@
 #import "ios/web/public/navigation/web_state_policy_decider.h"
 #import "ios/web/public/web_state.h"
 #import "ios/web/public/web_state_delegate.h"
+#import "ios/web/web_state/web_view_pass_key.h"
 #import "url/gurl.h"
 #import "url/origin.h"
 
@@ -36,6 +38,7 @@
 @class UIViewController;
 @protocol CRWFindInteraction;
 enum WKPermissionDecision : NSInteger;
+@class WKWebView;
 
 namespace web {
 
@@ -47,6 +50,7 @@ enum Permission : NSUInteger;
 enum PermissionState : NSUInteger;
 class SessionCertificatePolicyCacheImpl;
 class WebFramesManagerImpl;
+class WebTestWithWebStateImpl;
 
 // Implementation of WebState.
 // Generally mirrors //content's WebContents implementation.
@@ -62,6 +66,11 @@ class WebFramesManagerImpl;
 //    writing them out for session saves.
 class WebStateImpl final : public WebState {
  public:
+  // Restrict access to WebStateImpl constructors.
+  using Self = WebStateImpl;
+  using TestKey = base::PassKey<WebTestWithWebStateImpl>;
+  using PassKey = base::PassKey<Self, WebState, WebTestWithWebStateImpl>;
+
   // Empty structure used to mark the constructor used to implement Clone.
   struct CloneFrom {};
 
@@ -72,19 +81,26 @@ class WebStateImpl final : public WebState {
   class SerializedData;
 
   // Constructor for WebStateImpls created for new sessions.
-  explicit WebStateImpl(const CreateParams& params);
+  WebStateImpl(PassKey pass_key, const CreateParams& params);
 
   // Constructor for WebStateImpls created for deserialized sessions. The
   // callbacks are used to load the complete serialized data from disk when
   // the WebState transition to the realized state.
-  WebStateImpl(BrowserState* browser_state,
+  WebStateImpl(PassKey pass_key,
+               BrowserState* browser_state,
                WebStateID unique_identifier,
                proto::WebStateMetadataStorage metadata,
                WebStateStorageLoader storage_loader,
                NativeSessionFetcher session_fetcher);
 
   // Constructor for cloned WebStateImpl.
-  WebStateImpl(CloneFrom, const RealizedWebState& pimpl);
+  WebStateImpl(PassKey pass_key, CloneFrom, const RealizedWebState& pimpl);
+
+  // Constructor for WebStateImpls with a fake CRWWebViewNavigationProxy
+  // (restricted to tests only).
+  WebStateImpl(TestKey pass_key,
+               const CreateParams& params,
+               id<CRWWebViewNavigationProxy> web_view_for_testing);
 
   WebStateImpl(const WebStateImpl&) = delete;
   WebStateImpl& operator=(const WebStateImpl&) = delete;
@@ -95,13 +111,6 @@ class WebStateImpl final : public WebState {
   // safe (i.e. that the pointer points to a WebStateImpl and not another
   // sub-class of WebState).
   static WebStateImpl* FromWebState(WebState* web_state);
-
-  // Factory function creating a WebStateImpl with a fake
-  // CRWWebViewNavigationProxy for testing.
-  static std::unique_ptr<WebStateImpl>
-  CreateWithFakeWebViewNavigationProxyForTesting(
-      const CreateParams& params,
-      id<CRWWebViewNavigationProxy> web_view_for_testing);
 
   // Gets/Sets the CRWWebController that backs this object.
   CRWWebController* GetWebController();
@@ -268,12 +277,26 @@ class WebStateImpl final : public WebState {
   void OnAuthRequired(NSURLProtectionSpace* protection_space,
                       WebStateDelegate::ClientCertAuthCallback callback);
 
+  // Notifies the delegate that request receives a proxy authentication
+  // challenge (HTTP 407) and is unable to respond using cached credentials.
+  void OnProxyAuthChallenge(NSURLProtectionSpace* protection_space,
+                            NSURLCredential* proposed_credential,
+                            NSURLResponse* failure_response,
+                            WebStateDelegate::ProxyAuthCallback callback)
+      API_AVAILABLE(ios(18.1));
+
   // Cancels all dialogs associated with this web_state.
   void CancelDialogs();
 
   // Returns a CRWWebViewNavigationProxy protocol that can be used to access
   // navigation related functions on the main WKWebView.
   id<CRWWebViewNavigationProxy> GetWebViewNavigationProxy() const;
+
+  // Returns the WKWebView of the WebState if it exists.
+  //
+  // Access to this function is restricted. See web_view_pass_key.h for more
+  // context.
+  WKWebView* GetWebView(WebViewPassKey pass_key);
 
   // Broadcasts a JavaScript message to request the frameId of all frames.
   void RetrieveExistingFrames();
@@ -287,6 +310,11 @@ class WebStateImpl final : public WebState {
   void RequestPermissionsWithDecisionHandler(NSArray<NSNumber*>* permissions,
                                              const GURL& origin,
                                              PermissionDecisionHandler handler);
+
+  // Requests the user's permission to access geolocation on `origin`.
+  void RequestGeolocationPermissionWithDecisionHandler(
+      const GURL& origin,
+      PermissionDecisionHandler handler);
 
   // WebState:
   void SerializeToProto(proto::WebStateStorage& storage) const final;
@@ -316,6 +344,8 @@ class WebStateImpl final : public WebState {
                             NSData* response_data,
                             NSString* mime_type) final;
   void Stop() final;
+  std::optional<std::string> GetUserAgentOverride() const final;
+  void SetUserAgentOverride(std::optional<std::string> ua_override) final;
   const NavigationManager* GetNavigationManager() const final;
   NavigationManager* GetNavigationManager() final;
   WebFramesManager* GetPageWorldWebFramesManager() final;
@@ -349,7 +379,8 @@ class WebStateImpl final : public WebState {
   void SetHasOpener(bool has_opener) final;
   bool CanTakeSnapshot() const final;
   void TakeSnapshot(const CGRect rect, SnapshotCallback callback) final;
-  void CreateFullPagePdf(base::OnceCallback<void(NSData*)> callback) final;
+  void CreatePdf(const CreatePdfParams& params,
+                 base::OnceCallback<void(NSData*)> callback) final;
   void CloseMediaPresentations() final;
   void AddObserver(WebStateObserver* observer) final;
   void RemoveObserver(WebStateObserver* observer) final;
@@ -368,6 +399,8 @@ class WebStateImpl final : public WebState {
   void SetFindInteractionEnabled(bool enabled) final;
   id<CRWFindInteraction> GetFindInteraction() final API_AVAILABLE(ios(16));
   id GetActivityItem() final API_AVAILABLE(ios(16.4));
+  bool IsCustomOpenPanelSupported() const final;
+  void SetCustomOpenPanelSupported(bool supports) final;
   UIColor* GetThemeColor() final;
   UIColor* GetUnderPageBackgroundColor() final;
 
@@ -377,12 +410,9 @@ class WebStateImpl final : public WebState {
   void RemovePolicyDecider(WebStatePolicyDecider* decider) final;
 
  private:
-  // Type aliases for the various ObserverList map used by WebStateImpl (reused
-  // by the RealizedWebState class).
-  using WebStateObserverList = base::ObserverList<WebStateObserver, true>;
-
+  // A list of WebStatePolicyDecider.
   using WebStatePolicyDeciderList =
-      base::ObserverList<WebStatePolicyDecider, true>;
+      base::ReentrantObserverList<WebStatePolicyDecider, true>;
 
   // Force the WebState to become realized (if in "unrealized" state) and
   // then return a pointer to the RealizedWebState. Safe to call if the
@@ -392,10 +422,6 @@ class WebStateImpl final : public WebState {
   // Add a marker used to ensure casting a WebState to WebStateImpl is a
   // safe operation (if this marker is not present, the cast is invalid).
   void AddWebStateImplMarker();
-
-  // Send global creation event. Needs to be the last method called in
-  // the constructor.
-  void SendGlobalCreationEvent();
 
   // WebState is sequence-affine.
   SEQUENCE_CHECKER(sequence_checker_);

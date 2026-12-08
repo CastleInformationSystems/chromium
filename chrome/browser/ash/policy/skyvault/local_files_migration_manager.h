@@ -19,8 +19,13 @@
 #include "chrome/browser/ash/policy/skyvault/policy_utils.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/cleanup/files_cleanup_handler.h"
 #include "chrome/browser/profiles/profile_keyed_service_factory.h"
-#include "chromeos/ash/components/dbus/cryptohome/UserDataAuth.pb.h"
 #include "components/keyed_service/core/keyed_service.h"
+
+namespace user_data_auth {
+class SetUserDataStorageWriteEnabledReply;
+}  // namespace user_data_auth
+
+class PrefService;
 
 namespace base {
 template <typename T>
@@ -48,15 +53,9 @@ class LocalFilesMigrationManager : public LocalUserFilesPolicyObserver,
     virtual void OnMigrationReset() = 0;
   };
 
-  // Creates an instance of LocalFilesMigrationManager with overridden
-  // dependencies.
-  static LocalFilesMigrationManager* CreateForTesting(
-      content::BrowserContext* context,
-      MigrationNotificationManager* notification_manager,
-      std::unique_ptr<MigrationCoordinator> coordinator);
-
   // Creates an instance of LocalFilesMigrationManager.
-  explicit LocalFilesMigrationManager(content::BrowserContext* context);
+  LocalFilesMigrationManager(PrefService* local_state,
+                             content::BrowserContext* context);
   LocalFilesMigrationManager(const LocalFilesMigrationManager&) = delete;
   LocalFilesMigrationManager& operator=(const LocalFilesMigrationManager&) =
       delete;

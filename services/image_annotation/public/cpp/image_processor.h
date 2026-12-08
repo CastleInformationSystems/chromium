@@ -8,6 +8,7 @@
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
@@ -22,10 +23,6 @@ class ImageProcessor : public mojom::ImageProcessor {
  public:
   // We accept a "get pixels" callback so we don't have to store the pixel data
   // for (potentially huge) images.
-  //
-  // TODO(crbug.com/41432508): accept a more sophisticated interface to fetch
-  //                         pixels; this will be required for iOS, where pixel
-  //                         access entails a full image redownload.
   explicit ImageProcessor(base::RepeatingCallback<SkBitmap()> get_pixels);
 
   ImageProcessor(const ImageProcessor&) = delete;
@@ -42,7 +39,6 @@ class ImageProcessor : public mojom::ImageProcessor {
   mojo::PendingRemote<mojom::ImageProcessor> GetPendingRemote();
 
  private:
-  // TODO(crbug.com/41432508): tune these values.
 
   // The maximum number of pixels to transmit to the service. Images with too
   // many pixels will be scaled down prior to transmission.
@@ -56,6 +52,8 @@ class ImageProcessor : public mojom::ImageProcessor {
   scoped_refptr<base::SequencedTaskRunner> background_task_runner_;
 
   mojo::ReceiverSet<mojom::ImageProcessor> receivers_;
+
+  base::WeakPtrFactory<ImageProcessor> weak_factory_{this};
 
   FRIEND_TEST_ALL_PREFIXES(ImageProcessorTest, ImageContent);
 };

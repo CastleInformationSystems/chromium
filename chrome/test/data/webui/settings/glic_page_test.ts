@@ -5,9 +5,9 @@
 import 'chrome://settings/settings.js';
 
 import {AiPageActions} from 'chrome://settings/lazy_load.js';
-import {CrSettingsPrefs, loadTimeData, MetricsBrowserProxyImpl, resetRouterForTesting, Router, routes} from 'chrome://settings/settings.js';
+import {AiSettingsSection, loadTimeData, MetricsBrowserProxyImpl, resetRouterForTesting, Router, routes} from 'chrome://settings/settings.js';
 import type {SettingsGlicPageElement} from 'chrome://settings/settings.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {isVisible} from 'chrome://webui-test/test_util.js';
 
 import {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
@@ -16,11 +16,11 @@ suite('GlicPage', function() {
   let page: SettingsGlicPageElement;
   let metricsBrowserProxy: TestMetricsBrowserProxy;
 
-  setup(async function() {
+  setup(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     loadTimeData.overrideValues({
       showAiPage: true,
-      showGlicSettings: true,
+      aiSettingsSection: AiSettingsSection.GEMINI,
       glicDisallowedByAdmin: false,
     });
     resetRouterForTesting();
@@ -28,14 +28,8 @@ suite('GlicPage', function() {
     metricsBrowserProxy = new TestMetricsBrowserProxy();
     MetricsBrowserProxyImpl.setInstance(metricsBrowserProxy);
 
-    const settingsPrefs = document.createElement('settings-prefs');
-    document.body.appendChild(settingsPrefs);
-
-    await CrSettingsPrefs.initialized;
-
     Router.getInstance().navigateTo(routes.AI);
     page = document.createElement('settings-glic-page');
-    page.prefs = settingsPrefs.prefs;
     document.body.appendChild(page);
   });
 
@@ -47,16 +41,11 @@ suite('GlicPage', function() {
       assertEquals(
           routes.GEMINI.path, Router.getInstance().getCurrentRoute().path);
     });
-
-    test('settingsPageLearnMoreHidden', () => {
-      // No url, so the element should be hidden.
-      assertFalse(isVisible(page.$.learnMoreLabel));
-    });
   });
 
   suite('HeaderLearnMoreEnabled', () => {
     test('settingsPageLearnMoreShown', async () => {
-      assertEquals('https://google.com/', page.$.learnMoreLabel.href);
+      assertEquals('https://google.com/?hl=en-US', page.$.learnMoreLabel.href);
 
       page.$.learnMoreLabel.click();
       assertEquals(

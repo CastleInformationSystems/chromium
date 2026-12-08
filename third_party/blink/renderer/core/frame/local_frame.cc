@@ -30,6 +30,7 @@
 
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -48,6 +49,7 @@
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "services/network/public/cpp/features.h"
@@ -89,23 +91,26 @@
 #include "third_party/blink/public/web/web_autofill_client.h"
 #include "third_party/blink/public/web/web_content_capture_client.h"
 #include "third_party/blink/public/web/web_frame.h"
-#include "third_party/blink/public/web/web_link_preview_triggerer.h"
 #include "third_party/blink/public/web/web_local_frame_client.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_local_compile_hints_producer.h"
 #include "third_party/blink/renderer/bindings/core/v8/window_proxy_manager.h"
+#include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
+#include "third_party/blink/renderer/core/ad_tracker/extension_script_tracker.h"
+#include "third_party/blink/renderer/core/ad_tracker/script_initiation_monitor.h"
 #include "third_party/blink/renderer/core/clipboard/system_clipboard.h"
 #include "third_party/blink/renderer/core/content_capture/content_capture_manager.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/core_initializer.h"
 #include "third_party/blink/renderer/core/core_probe_sink.h"
 #include "third_party/blink/renderer/core/css/background_color_paint_image_generator.h"
-#include "third_party/blink/renderer/core/css/box_shadow_paint_image_generator.h"
 #include "third_party/blink/renderer/core/css/clip_path_paint_image_generator.h"
 #include "third_party/blink/renderer/core/css/css_default_style_sheets.h"
 #include "third_party/blink/renderer/core/css/document_style_environment_variables.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
+#include "third_party/blink/renderer/core/css/style_engine.h"
+#include "third_party/blink/renderer/core/css/style_environment_variables.h"
 #include "third_party/blink/renderer/core/dom/child_frame_disconnector.h"
 #include "third_party/blink/renderer/core/dom/document_init.h"
 #include "third_party/blink/renderer/core/dom/document_parser.h"
@@ -125,7 +130,9 @@
 #include "third_party/blink/renderer/core/editing/markers/spelling_marker.h"
 #include "third_party/blink/renderer/core/editing/serializers/create_markup_options.h"
 #include "third_party/blink/renderer/core/editing/serializers/serialization.h"
+#include "third_party/blink/renderer/core/editing/spellcheck/on_demand_spell_check_controller.h"
 #include "third_party/blink/renderer/core/editing/spellcheck/spell_check_requester.h"
+#include "third_party/blink/renderer/core/editing/spellcheck/spell_check_requester_helper.h"
 #include "third_party/blink/renderer/core/editing/spellcheck/spell_checker.h"
 #include "third_party/blink/renderer/core/editing/suggestion/text_suggestion_controller.h"
 #include "third_party/blink/renderer/core/editing/surrounding_text.h"
@@ -139,8 +146,6 @@
 #include "third_party/blink/renderer/core/exported/web_plugin_container_impl.h"
 #include "third_party/blink/renderer/core/fileapi/public_url_manager.h"
 #include "third_party/blink/renderer/core/fragment_directive/text_fragment_handler.h"
-#include "third_party/blink/renderer/core/frame/ad_tracker.h"
-#include "third_party/blink/renderer/core/frame/attribution_src_loader.h"
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/event_handler_registry.h"
 #include "third_party/blink/renderer/core/frame/frame_console.h"
@@ -172,6 +177,7 @@
 #include "third_party/blink/renderer/core/fullscreen/scoped_allow_fullscreen.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/html_frame_element_base.h"
+#include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/html_link_element.h"
 #include "third_party/blink/renderer/core/html/html_object_element.h"
@@ -188,12 +194,14 @@
 #include "third_party/blink/renderer/core/inspector/inspector_task_runner.h"
 #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
 #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h"
+#include "third_party/blink/renderer/core/layout/adjust_for_absolute_zoom.h"
 #include "third_party/blink/renderer/core/layout/anchor_position_scroll_data.h"
 #include "third_party/blink/renderer/core/layout/anchor_position_visibility_observer.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
+#include "third_party/blink/renderer/core/layout/layout_embedded_content.h"
 #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
+#include "third_party/blink/renderer/core/layout/layout_video.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
-#include "third_party/blink/renderer/core/layout/text_autosizer.h"
 #include "third_party/blink/renderer/core/lcp_critical_path_predictor/lcp_critical_path_predictor.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/loader/frame_load_request.h"
@@ -206,7 +214,6 @@
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/core/page/plugin_data.h"
-#include "third_party/blink/renderer/core/page/plugin_script_forbidden_scope.h"
 #include "third_party/blink/renderer/core/page/pointer_lock_controller.h"
 #include "third_party/blink/renderer/core/page/scrolling/scrolling_coordinator.h"
 #include "third_party/blink/renderer/core/paint/object_painter.h"
@@ -222,7 +229,6 @@
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "third_party/blink/renderer/platform/bindings/v8_histogram_accumulator.h"
-#include "third_party/blink/renderer/platform/blob/blob_data.h"
 #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
 #include "third_party/blink/renderer/platform/graphics/paint/drawing_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
@@ -248,6 +254,7 @@
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_conversions.h"
@@ -266,28 +273,6 @@
 namespace blink {
 
 namespace {
-
-#if BUILDFLAG(IS_ANDROID)
-blink::DocumentMarkerVector ExtractSpellingMarkersFromDocumentMarkerVector(
-    const blink::DocumentMarkerVector& markers) {
-  blink::DocumentMarkerVector spelling_markers;
-  for (auto& marker : markers) {
-    if (marker->GetType() == DocumentMarker::MarkerType::kSpelling ||
-        marker->GetType() == DocumentMarker::MarkerType::kGrammar) {
-      spelling_markers.push_back(marker);
-    }
-
-    if (const auto* suggestion_marker =
-            DynamicTo<SuggestionMarker>(marker.Get())) {
-      if (suggestion_marker->IsMisspelling() ||
-          suggestion_marker->IsGrammarError()) {
-        spelling_markers.push_back(marker);
-      }
-    }
-  }
-  return spelling_markers;
-}
-#endif  // BUILDFLAG(IS_ANDROID)
 
 // Max size in bytes of the Vector used in ForceSynchronousDocumentInstall to
 // buffer data before sending it to the HTML parser.
@@ -321,21 +306,16 @@ inline float ParentCssZoomFactor(LocalFrame* frame) {
   return parent_local_frame ? parent_local_frame->CssZoomFactor() : 1;
 }
 
-// Convert a data url to a message pipe handle that corresponds to a remote
-// blob, so that it can be passed across processes.
-mojo::PendingRemote<mojom::blink::Blob> DataURLToBlob(const String& data_url) {
-  auto blob_data = std::make_unique<BlobData>();
+mojo_base::BigBuffer DataURLToBigBuffer(const String& data_url) {
   StringUtf8Adaptor data_url_utf8(data_url);
-  blob_data->AppendBytes(base::as_byte_span(data_url_utf8));
-  scoped_refptr<BlobDataHandle> blob_data_handle =
-      BlobDataHandle::Create(std::move(blob_data), data_url_utf8.size());
-  return blob_data_handle->CloneBlobRemote();
+  return mojo_base::BigBuffer(base::as_byte_span(data_url_utf8));
 }
 
 RemoteFrame* SourceFrameForOptionalToken(
     const std::optional<RemoteFrameToken>& source_frame_token) {
-  if (!source_frame_token)
+  if (!source_frame_token) {
     return nullptr;
+  }
   return RemoteFrame::FromFrameToken(source_frame_token.value());
 }
 
@@ -439,13 +419,15 @@ LocalFrame* LocalFrame::FromFrameToken(const LocalFrameToken& frame_token) {
 void LocalFrame::Init(
     Frame* opener,
     const DocumentToken& document_token,
+    const InitiatorStateToken& initiator_state_token,
     std::unique_ptr<PolicyContainer> policy_container,
     const StorageKey& storage_key,
     ukm::SourceId document_ukm_source_id,
     const KURL& creator_base_url,
     std::unique_ptr<base::UnguessableToken> sandbox_origin_token) {
-  if (!policy_container)
+  if (!policy_container) {
     policy_container = PolicyContainer::CreateEmpty();
+  }
 
   CoreInitializer::GetInstance().InitLocalFrame(*this);
 
@@ -455,16 +437,31 @@ void LocalFrame::Init(
   mojo_handler_ = MakeGarbageCollected<LocalFrameMojoHandler>(*this);
 
   SetOpenerDoNotNotify(opener);
-  loader_.Init(document_token, std::move(policy_container), storage_key,
-               document_ukm_source_id, creator_base_url,
-               std::move(sandbox_origin_token));
+  loader_.Init(document_token, initiator_state_token,
+               std::move(policy_container), storage_key, document_ukm_source_id,
+               creator_base_url, std::move(sandbox_origin_token));
+
+  // If this frame is created inside a same-process parent that is already
+  // hidden for media playback (e.g. a subframe inserted into a display:none
+  // iframe), inherit that hidden state directly. The parent's viewport-
+  // intersection pass that propagated the hidden bit down its subtree ran
+  // before this frame existed, and it will not re-run while the parent stays
+  // hidden (a hidden frame is render-throttled, so scheduling another pass will
+  // not reach this frame). Without this seed, media in the newly created frame
+  // would never learn that it is hidden.
+  if (LocalFrame* parent_local_frame = DynamicTo<LocalFrame>(Tree().Parent())) {
+    if (parent_local_frame->IsHiddenForMediaPlayback().value_or(false)) {
+      is_hidden_for_media_playback_ = true;
+    }
+  }
 }
 
 void LocalFrame::SetView(LocalFrameView* view) {
   DCHECK(!view_ || view_ != view);
   DCHECK(!GetDocument() || !GetDocument()->IsActive());
-  if (view_)
+  if (view_) {
     view_->WillBeRemovedFromFrame();
+  }
   view_ = view;
 }
 
@@ -475,8 +472,9 @@ void LocalFrame::CreateView(const gfx::Size& viewport_size,
 
   bool is_local_root = IsLocalRoot();
 
-  if (is_local_root && View())
+  if (is_local_root && View()) {
     View()->SetParentVisible(false);
+  }
 
   SetView(nullptr);
 
@@ -494,24 +492,37 @@ void LocalFrame::CreateView(const gfx::Size& viewport_size,
 
   frame_view->UpdateBaseBackgroundColorRecursively(background_color);
 
-  if (is_local_root)
+  if (is_local_root) {
     frame_view->SetParentVisible(true);
-
-  // FIXME: Not clear what the right thing for OOPI is here.
-  if (OwnerLayoutObject()) {
-    HTMLFrameOwnerElement* owner = DeprecatedLocalOwner();
-    DCHECK(owner);
-    // FIXME: OOPI might lead to us temporarily lying to a frame and telling it
-    // that it's owned by a FrameOwner that knows nothing about it. If we're
-    // lying to this frame, don't let it clobber the existing
-    // EmbeddedContentView.
-    if (owner->ContentFrame() == this)
-      owner->SetEmbeddedContentView(frame_view);
   }
+
+  AttachViewToOwner();
 
   if (Owner()) {
     View()->SetCanHaveScrollbars(Owner()->ScrollbarMode() !=
                                  mojom::blink::ScrollbarMode::kAlwaysOff);
+  }
+}
+
+void LocalFrame::AttachViewToOwner() {
+  DCHECK(View());
+
+  // Attach our LocalFrameView to the frame owner element only if the owner
+  // itself is attached to layout. For example, a display:none <iframe> expects
+  // a null embedded_content_view_ (see HTMLFrameOwnerElement::IsDisplayNone())
+  // even though the LocalFrameView exists and is held by its LocalFrame.
+  if (!OwnerLayoutObject()) {
+    return;
+  }
+  // Since the frame has an owner layout object, this cast is guaranteed to
+  // succeed.
+  auto* owner = To<HTMLFrameOwnerElement>(Owner());
+  // FIXME: OOPI might lead to us temporarily lying to a frame and telling it
+  // that it's owned by a FrameOwner that knows nothing about it. If we're
+  // lying to this frame, don't let it clobber the existing
+  // EmbeddedContentView.
+  if (owner->ContentFrame() == this) {
+    owner->SetEmbeddedContentView(View());
   }
 }
 
@@ -520,8 +531,9 @@ LocalFrame::~LocalFrame() {
   // the frame owner.
   DCHECK(!view_);
   DCHECK(!frame_color_overlay_);
-  if (IsAdFrame())
+  if (IsAdFrame()) {
     InstanceCounters::DecrementCounter(InstanceCounters::kAdSubframeCounter);
+  }
 
   // Before this destructor runs, `DetachImpl()` must have been run.
   CHECK(did_run_detach_impl_);
@@ -529,8 +541,9 @@ LocalFrame::~LocalFrame() {
 
 void LocalFrame::Trace(Visitor* visitor) const {
   visitor->Trace(ad_tracker_);
+  visitor->Trace(extension_script_tracker_);
+  visitor->Trace(script_initiation_monitor_);
   visitor->Trace(script_observer_);
-  visitor->Trace(attribution_src_loader_);
   visitor->Trace(probe_sink_);
   visitor->Trace(performance_monitor_);
   visitor->Trace(idleness_detector_);
@@ -555,7 +568,6 @@ void LocalFrame::Trace(Visitor* visitor) const {
   visitor->Trace(post_layout_snapshot_clients_);
   visitor->Trace(saved_scroll_offsets_);
   visitor->Trace(background_color_paint_image_generator_);
-  visitor->Trace(box_shadow_paint_image_generator_);
   visitor->Trace(clip_path_paint_image_generator_);
   visitor->Trace(lcpp_);
   visitor->Trace(v8_local_compile_hints_producer_);
@@ -567,19 +579,22 @@ void LocalFrame::Trace(Visitor* visitor) const {
 }
 
 bool LocalFrame::IsLocalRoot() const {
-  if (!Tree().Parent())
+  if (!Tree().Parent()) {
     return true;
+  }
 
   return Tree().Parent()->IsRemoteFrame();
 }
 
 void LocalFrame::Navigate(FrameLoadRequest& request,
                           WebFrameLoadType frame_load_type) {
-  if (HTMLFrameOwnerElement* element = DeprecatedLocalOwner())
+  if (HTMLFrameOwnerElement* element = DeprecatedLocalOwner()) {
     element->CancelPendingLazyLoad();
+  }
 
-  if (!navigation_rate_limiter().CanProceed())
+  if (!navigation_rate_limiter().CanProceed()) {
     return;
+  }
 
   TRACE_EVENT2("navigation", "LocalFrame::Navigate", "url",
                request.GetResourceRequest().Url().GetString().Utf8(),
@@ -593,8 +608,9 @@ void LocalFrame::Navigate(FrameLoadRequest& request,
                                     request.GetClientNavigationReason());
   }
 
-  if (NavigationShouldReplaceCurrentHistoryEntry(request, frame_load_type))
+  if (NavigationShouldReplaceCurrentHistoryEntry(request, frame_load_type)) {
     frame_load_type = WebFrameLoadType::kReplaceCurrentItem;
+  }
 
   const ClientNavigationReason client_redirect_reason =
       request.GetClientNavigationReason();
@@ -731,7 +747,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
     provisional_owner->SetProvisionalFrame(nullptr);
   }
 
-  PluginScriptForbiddenScope forbid_plugin_destructor_scripting;
   // In a kSwap detach, if we have a navigation going, its moved to the frame
   // being swapped in, so we don't need to notify the client about the
   // navigation stopping here. That will be up to the provisional frame being
@@ -758,11 +773,13 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
     CoreInitializer::GetInstance().EvictSessionStorageCachedData(
         GetDocument()->GetPage());
   }
-  if (!Client())
+  if (!Client()) {
     return false;
+  }
 
-  if (!DetachChildren())
+  if (!DetachChildren()) {
     return false;
+  }
 
   // Detach() needs to be called after detachChildren(), because
   // detachChildren() will trigger the unload event handlers of any child
@@ -783,8 +800,9 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
   // - FrameLoader::Detach() can fire XHR abort events
   // - Document::Shutdown() can dispose plugins which can run script.
   ScriptForbiddenScope forbid_script;
-  if (!Client())
+  if (!Client()) {
     return false;
+  }
 
   // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   // END REENTRANCY SAFE BLOCK
@@ -794,31 +812,41 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
   // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   DCHECK(!IsDetached());
 
-  if (frame_color_overlay_)
+  if (frame_color_overlay_) {
     frame_color_overlay_.Release()->Destroy();
+  }
 
   if (IsLocalRoot()) {
     performance_monitor_->Shutdown();
 
-    if (ad_tracker_)
+    if (ad_tracker_) {
       ad_tracker_->Shutdown();
+    }
+    if (extension_script_tracker_) {
+      extension_script_tracker_->Shutdown();
+    }
+    if (script_initiation_monitor_) {
+      script_initiation_monitor_->Shutdown();
+    }
     // Unregister only if this is LocalRoot because the paint_image_generator_
     // was created on LocalRoot.
-    if (background_color_paint_image_generator_)
+    if (background_color_paint_image_generator_) {
       background_color_paint_image_generator_->Shutdown();
-    if (box_shadow_paint_image_generator_)
-      box_shadow_paint_image_generator_->Shutdown();
-    if (clip_path_paint_image_generator_)
+    }
+    if (clip_path_paint_image_generator_) {
       clip_path_paint_image_generator_->Shutdown();
+    }
     if (script_observer_) {
       script_observer_->Shutdown();
     }
   }
   idleness_detector_->Shutdown();
-  if (inspector_issue_reporter_)
+  if (inspector_issue_reporter_) {
     probe_sink_->RemoveInspectorIssueReporter(inspector_issue_reporter_);
-  if (inspector_trace_events_)
+  }
+  if (inspector_trace_events_) {
     probe_sink_->RemoveInspectorTraceEvents(inspector_trace_events_);
+  }
   inspector_task_runner_->Dispose();
 
   if (content_capture_manager_) {
@@ -826,15 +854,22 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
     content_capture_manager_ = nullptr;
   }
 
-  if (text_fragment_handler_)
+  if (text_fragment_handler_) {
     text_fragment_handler_->DidDetachDocumentOrFrame();
+  }
 
   frame_visibility_observers_.clear();
 
   not_restored_reasons_.reset();
-  microtasks_pauser_.reset();
   prescient_networking_.reset();
-  link_preview_triggerer_.reset();
+
+  if (microtasks_pauser_) {
+    // TODO(caseq): consider clearing all tasks from the microtask queue
+    // associated with the Agent upon all frames of the Agent being detached.
+    static_cast<LocalWindowProxyManager*>(GetWindowProxyManager())
+        ->SetAbortScriptExecution(nullptr);
+    microtasks_pauser_.reset();
+  }
 
   DCHECK(!view_->IsAttached());
   Client()->WillBeDetached();
@@ -890,20 +925,6 @@ void LocalFrame::SetBackgroundColorPaintImageGeneratorForTesting(
   local_root.background_color_paint_image_generator_ = generator_for_testing;
 }
 
-BoxShadowPaintImageGenerator* LocalFrame::GetBoxShadowPaintImageGenerator() {
-  // There is no compositor thread in certain testing environment, and we should
-  // not composite background color animation in those cases.
-  if (!Thread::CompositorThread())
-    return nullptr;
-  LocalFrame& local_root = LocalFrameRoot();
-  // One box shadow paint worklet per root frame.
-  if (!local_root.box_shadow_paint_image_generator_) {
-    local_root.box_shadow_paint_image_generator_ =
-        BoxShadowPaintImageGenerator::Create(local_root);
-  }
-  return local_root.box_shadow_paint_image_generator_.Get();
-}
-
 ClipPathPaintImageGenerator* LocalFrame::GetClipPathPaintImageGenerator() {
   LocalFrame& local_root = LocalFrameRoot();
   // One clip path paint worklet per root frame.
@@ -927,6 +948,10 @@ void LocalFrame::SetClipPathPaintImageGeneratorForTesting(
 
 LCPCriticalPathPredictor* LocalFrame::GetLCPP() {
   if (!LcppEnabled()) {
+    return nullptr;
+  }
+
+  if (!IsAttached()) {
     return nullptr;
   }
 
@@ -972,18 +997,12 @@ void LocalFrame::PrintNavigationErrorMessage(const Frame& target_frame,
   DomWindow()->PrintErrorMessage(message);
 }
 
-void LocalFrame::PrintNavigationWarning(const String& message) {
-  console_->AddMessage(MakeGarbageCollected<ConsoleMessage>(
-      mojom::ConsoleMessageSource::kJavaScript,
-      mojom::ConsoleMessageLevel::kWarning, message));
-}
-
 bool LocalFrame::ShouldClose() {
   // TODO(crbug.com/1407078): This should be fixed to dispatch beforeunload
   // events to both local and remote frames.
   base::TimeTicks before_unload_dialog_opened_time;
   base::TimeTicks before_unload_dialog_closed_time;
-  return loader_.ShouldClose(/*is_reload=*/false,
+  return loader_.ShouldClose(/*is_reload=*/false, /*force_to_proceed=*/false,
                              before_unload_dialog_opened_time,
                              before_unload_dialog_closed_time);
 }
@@ -1028,8 +1047,9 @@ void LocalFrame::DidAttachDocument() {
 }
 
 void LocalFrame::OnFirstPaint(bool text_painted, bool image_painted) {
-  if (notified_color_scheme_)
+  if (notified_color_scheme_) {
     return;
+  }
 
   if (text_painted || image_painted) {
     // Infer the document's color scheme according to the background color, this
@@ -1046,15 +1066,20 @@ void LocalFrame::OnFirstPaint(bool text_painted, bool image_painted) {
 }
 
 void LocalFrame::OnFirstContentfulPaint(
-    const base::TimeTicks& paint_time,
-    const base::TimeTicks& navigation_time) {
+    const base::TimeTicks& presentation_time) {
   if (IsOutermostMainFrame()) {
-    GetPage()->GetChromeClient().OnFirstContentfulPaint(paint_time -
-                                                        navigation_time);
+    GetPage()->GetChromeClient().OnFirstContentfulPaint(presentation_time);
   }
   auto* widget = GetWidgetForLocalRoot();
   if (widget) {
-    widget->OnFirstContentfulPaint(paint_time);
+    widget->OnFirstContentfulPaint();
+  }
+}
+
+void LocalFrame::OnLargestContentfulPaint(
+    const base::TimeTicks& presentation_time) {
+  if (IsOutermostMainFrame()) {
+    GetPage()->GetChromeClient().OnLargestContentfulPaint(presentation_time);
   }
 }
 
@@ -1063,8 +1088,9 @@ bool LocalFrame::CanAccessEvent(
   switch (attribution.type()) {
     case WebInputEventAttribution::kTargetedFrame: {
       auto* frame_document = GetDocument();
-      if (!frame_document)
+      if (!frame_document) {
         return false;
+      }
 
       Document* target_document = nullptr;
       if (auto* page = frame_document->GetPage()) {
@@ -1081,8 +1107,9 @@ bool LocalFrame::CanAccessEvent(
         }
       }
 
-      if (!target_document || !target_document->domWindow())
+      if (!target_document || !target_document->domWindow()) {
         return false;
+      }
 
       return GetSecurityContext()->GetSecurityOrigin()->CanAccess(
           target_document->domWindow()->GetSecurityOrigin());
@@ -1097,8 +1124,9 @@ bool LocalFrame::CanAccessEvent(
 
 void LocalFrame::Reload(WebFrameLoadType load_type) {
   DCHECK(IsReloadLoadType(load_type));
-  if (!loader_.GetDocumentLoader()->GetHistoryItem())
+  if (!loader_.GetDocumentLoader()->GetHistoryItem()) {
     return;
+  }
   TRACE_EVENT1("navigation", "LocalFrame::Reload", "load_type",
                static_cast<int>(load_type));
 
@@ -1151,11 +1179,6 @@ Document* LocalFrame::GetDocument() const {
 }
 
 void LocalFrame::DocumentDetached() {
-  // Resets WebLinkPreviewTrigerer when the document detached as
-  // WebLinkPreviewInitiator depends on document.
-  is_link_preivew_triggerer_initialized_ = false;
-  link_preview_triggerer_.reset();
-
   if (LocalFrameView* view = View()) {
     // Pagination layout may hold on to layout objects that are not part of the
     // Document's DOM. Destroy them now.
@@ -1172,8 +1195,9 @@ LayoutView* LocalFrame::ContentLayoutObject() const {
 }
 
 void LocalFrame::DidChangeVisibilityState() {
-  if (GetDocument())
+  if (GetDocument()) {
     GetDocument()->DidChangeVisibilityState();
+  }
 
   Frame::DidChangeVisibilityState();
 }
@@ -1257,13 +1281,33 @@ void LocalFrame::RemoveBackForwardCacheEviction() {
 }
 
 void LocalFrame::SetTextDirection(base::i18n::TextDirection direction) {
+  if (WebPluginContainerImpl* plugin_container = GetWebPluginContainer()) {
+    std::string_view command_name;
+    switch (direction) {
+      case base::i18n::TextDirection::UNKNOWN_DIRECTION:
+        command_name = "MakeTextWritingDirectionNatural";
+        break;
+      case base::i18n::TextDirection::LEFT_TO_RIGHT:
+        command_name = "MakeTextWritingDirectionLeftToRight";
+        break;
+      case base::i18n::TextDirection::RIGHT_TO_LEFT:
+        command_name = "MakeTextWritingDirectionRightToLeft";
+        break;
+    }
+
+    plugin_container->ExecuteEditCommand(WebString::FromAscii(command_name),
+                                         WebString());
+    return;
+  }
+
   // The Editor::SetBaseWritingDirection() function checks if we can change
   // the text direction of the selected node and updates its DOM "dir"
   // attribute and its CSS "direction" property.
   // So, we just call the function as Safari does.
   Editor& editor = GetEditor();
-  if (!editor.CanEdit())
+  if (!editor.CanEdit()) {
     return;
+  }
 
   switch (direction) {
     case base::i18n::TextDirection::UNKNOWN_DIRECTION:
@@ -1288,8 +1332,9 @@ void LocalFrame::SetTextDirection(base::i18n::TextDirection direction) {
 }
 
 void LocalFrame::SetIsInert(bool inert) {
-  if (is_inert_ == inert)
+  if (is_inert_ == inert) {
     return;
+  }
   is_inert_ = inert;
 
   // Propagate inert to child frames
@@ -1306,8 +1351,9 @@ void LocalFrame::SetIsInert(bool inert) {
 }
 
 void LocalFrame::SetInheritedEffectiveTouchAction(TouchAction touch_action) {
-  if (inherited_effective_touch_action_ == touch_action)
+  if (inherited_effective_touch_action_ == touch_action) {
     return;
+  }
   inherited_effective_touch_action_ = touch_action;
   GetDocument()->GetStyleEngine().MarkAllElementsForStyleRecalc(
       StyleChangeReasonForTracing::Create(
@@ -1373,19 +1419,15 @@ void LocalFrame::NetworkBecameIdle(base::TimeDelta idle_start_time) {
     notified_initial_network_idle_ = true;
   }
 
-  if (network_idle_callback_) {
-    std::move(network_idle_callback_).Run();
-  }
+  network_idle_callbacks_.Notify();
 }
 
-void LocalFrame::RequestNetworkIdleCallback(base::OnceClosure callback) {
-  // RequestNetworkIdleCallback only supports a single callback at this time
-  // because of how it's used. If there are multiple clients this should change
-  // to a base::CallbackList.
-  CHECK(network_idle_callback_.is_null() ||
-        network_idle_callback_.IsCancelled());
-  network_idle_callback_ = std::move(callback);
+base::CallbackListSubscription LocalFrame::RequestNetworkIdleCallback(
+    base::OnceClosure callback) {
+  base::CallbackListSubscription subscription =
+      network_idle_callbacks_.Add(std::move(callback));
   idleness_detector_->StartIfNeeded();
+  return subscription;
 }
 
 mojom::blink::SuddenTerminationDisablerType
@@ -1408,8 +1450,9 @@ SuddenTerminationDisablerTypeForEventType(const AtomicString& event_type) {
 
 int NumberOfSuddenTerminationEventListeners(const EventTarget& event_target,
                                             const AtomicString& event_type) {
-  if (event_type != event_type_names::kVisibilitychange)
+  if (event_type != event_type_names::kVisibilitychange) {
     return event_target.NumberOfEventListeners(event_type);
+  }
   // For visibilitychange, we need to count the number of event listeners that
   // are registered on the document and the window, as the event is initially
   // dispatched on the document but might bubble up to the window.
@@ -1485,31 +1528,35 @@ void LocalFrame::DidFocus() {
 }
 
 void LocalFrame::DidChangeThemeColor(bool update_theme_color_cache) {
-  if (Tree().Parent())
+  if (Tree().Parent()) {
     return;
+  }
 
-  if (update_theme_color_cache)
+  if (update_theme_color_cache) {
     GetDocument()->UpdateThemeColorCache();
+  }
 
   std::optional<Color> color = GetDocument()->ThemeColor();
   std::optional<SkColor> sk_color;
-  if (color)
+  if (color) {
     sk_color = color->Rgb();
+  }
 
-  GetLocalFrameHostRemote().DidChangeThemeColor(sk_color);
+  GetPage()->GetChromeClient().DidChangeThemeColor(sk_color);
 }
 
 void LocalFrame::DidChangeBackgroundColor(SkColor4f background_color,
                                           bool color_adjust) {
   DCHECK(!Tree().Parent());
-  GetLocalFrameHostRemote().DidChangeBackgroundColor(background_color,
-                                                     color_adjust);
+  GetPage()->GetChromeClient().DidChangeBackgroundColor(background_color,
+                                                        color_adjust);
 }
 
 LocalFrame& LocalFrame::LocalFrameRoot() const {
   const LocalFrame* cur_frame = this;
-  while (cur_frame && IsA<LocalFrame>(cur_frame->Parent()))
+  while (cur_frame && IsA<LocalFrame>(cur_frame->Parent())) {
     cur_frame = To<LocalFrame>(cur_frame->Parent());
+  }
 
   return const_cast<LocalFrame&>(*cur_frame);
 }
@@ -1566,10 +1613,6 @@ void LocalFrame::SetPrinting(bool printing, float maximum_shrink_ratio) {
   GetDocument()->SetPrinting(printing ? Document::kPrinting
                                       : Document::kFinishingPrinting);
   View()->AdjustMediaTypeForPrinting(printing);
-
-  if (TextAutosizer* text_autosizer = GetDocument()->GetTextAutosizer())
-    text_autosizer->UpdatePageInfo();
-
   if (ShouldUsePaginatedLayout()) {
     View()->ForceLayoutForPagination(maximum_shrink_ratio);
   } else {
@@ -1601,13 +1644,15 @@ void LocalFrame::SetPrinting(bool printing, float maximum_shrink_ratio) {
         SubtreePaintPropertyUpdateReason::kPrinting);
   }
 
-  if (!printing)
+  if (!printing) {
     GetDocument()->SetPrinting(Document::kNotPrinting);
+  }
 }
 
 bool LocalFrame::ShouldUsePaginatedLayout() const {
-  if (!GetDocument()->Printing())
+  if (!GetDocument()->Printing()) {
     return false;
+  }
 
   // Only the top frame being printed may be fitted to page size.
   // Subframes should be constrained by parents only.
@@ -1633,8 +1678,9 @@ void LocalFrame::EndPaintPreview() {
 }
 
 void LocalFrame::SetInvalidationForCapture(bool capturing) {
-  if (!capturing)
+  if (!capturing) {
     RestoreScrollOffsets();
+  }
 
   ResourceCacheValidationSuppressor validation_suppressor(
       GetDocument()->Fetcher());
@@ -1666,25 +1712,30 @@ void LocalFrame::SetInvalidationForCapture(bool capturing) {
 
 void LocalFrame::EnsureSaveScrollOffset(Node& node) {
   const auto* scrollable_area = PaintLayerScrollableArea::FromNode(node);
-  if (!scrollable_area)
+  if (!scrollable_area) {
     return;
-  if (!saved_scroll_offsets_)
+  }
+  if (!saved_scroll_offsets_) {
     saved_scroll_offsets_ = MakeGarbageCollected<SavedScrollOffsets>();
+  }
   // Retain the first scroll offset saved for each scrollable area.
-  if (!saved_scroll_offsets_->Contains(&node))
+  if (!saved_scroll_offsets_->Contains(&node)) {
     saved_scroll_offsets_->Set(&node, scrollable_area->GetScrollOffset());
+  }
 }
 
 void LocalFrame::RestoreScrollOffsets() {
-  if (!saved_scroll_offsets_)
+  if (!saved_scroll_offsets_) {
     return;
+  }
 
   // Restore scroll offsets unconditionally (i.e. without clamping) in case
   // layout or view sizes haven't been updated yet.
   for (auto& entry : *saved_scroll_offsets_) {
     auto* scrollable_area = PaintLayerScrollableArea::FromNode(*entry.key);
-    if (!scrollable_area)
+    if (!scrollable_area) {
       continue;
+    }
     scrollable_area->SetScrollOffsetUnconditionally(
         entry.value, mojom::blink::ScrollType::kProgrammatic);
   }
@@ -1716,19 +1767,22 @@ void LocalFrame::SetZoomFactors(float layout_zoom_factor,
   }
 
   Page* page = GetPage();
-  if (!page)
+  if (!page) {
     return;
+  }
 
   Document* document = GetDocument();
-  if (!document)
+  if (!document) {
     return;
+  }
 
   // Respect SVGs zoomAndPan="disabled" property in standalone SVG documents.
   // FIXME: How to handle compound documents + zoomAndPan="disabled"? Needs SVG
   // WG clarification.
   if (document->IsSVGDocument()) {
-    if (!document->AccessSVGExtensions().ZoomAndPanEnabled())
+    if (!document->AccessSVGExtensions().ZoomAndPanEnabled()) {
       return;
+    }
   }
 
   bool layout_zoom_changed = (layout_zoom_factor != layout_zoom_factor_);
@@ -1742,16 +1796,17 @@ void LocalFrame::SetZoomFactors(float layout_zoom_factor,
     // propagated here.
     for (Frame* child = Tree().FirstChild(); child;
          child = child->Tree().NextSibling()) {
-      if (auto* child_local_frame = DynamicTo<LocalFrame>(child)) {
+      if (auto* child_local_frame = DynamicTo<LocalFrame>(*child)) {
         child_local_frame->SetZoomFactors(layout_zoom_factor_,
                                           text_zoom_factor_, css_zoom_factor_);
       } else {
-        DynamicTo<RemoteFrame>(child)->ZoomFactorChanged(layout_zoom_factor);
+        To<RemoteFrame>(*child).ZoomFactorChanged(layout_zoom_factor);
       }
     }
   }
 
   if (layout_zoom_changed) {
+    document->GetStyleEngine().InvalidateInitialStyle();
     MaybeUpdateWindowControlsOverlayWithNewZoomLevel();
     document->LayoutViewportWasResized();
     document->MediaQueryAffectingValueChanged(MediaValueChange::kOther);
@@ -1759,8 +1814,9 @@ void LocalFrame::SetZoomFactors(float layout_zoom_factor,
   document->GetStyleEngine().MarkViewportStyleDirty();
   document->GetStyleEngine().MarkAllElementsForStyleRecalc(
       StyleChangeReasonForTracing::Create(style_change_reason::kZoom));
-  if (View())
+  if (View()) {
     View()->SetNeedsLayout();
+  }
 }
 
 void LocalFrame::MediaQueryAffectingValueChangedForLocalSubtree(
@@ -1768,8 +1824,9 @@ void LocalFrame::MediaQueryAffectingValueChangedForLocalSubtree(
   GetDocument()->MediaQueryAffectingValueChanged(value);
   for (Frame* child = Tree().FirstChild(); child;
        child = child->Tree().NextSibling()) {
-    if (auto* child_local_frame = DynamicTo<LocalFrame>(child))
+    if (auto* child_local_frame = DynamicTo<LocalFrame>(child)) {
       child_local_frame->MediaQueryAffectingValueChangedForLocalSubtree(value);
+    }
   }
 }
 
@@ -1787,8 +1844,8 @@ void LocalFrame::ViewportSegmentsChanged(
   // "horizontal-viewport-segments" and "vertical-viewport-segments" features).
   MediaQueryAffectingValueChangedForLocalSubtree(MediaValueChange::kOther);
 
-  // Fullscreen element has its own document and uses the viewport media queries,
-  // so we need to make sure the media queries are re-evaluated.
+  // Fullscreen element has its own document and uses the viewport media
+  // queries, so we need to make sure the media queries are re-evaluated.
   if (Element* fullscreen = Fullscreen::FullscreenElementFrom(*GetDocument())) {
     GetDocument()->GetStyleEngine().MarkAllElementsForStyleRecalc(
         StyleChangeReasonForTracing::Create(style_change_reason::kFullscreen));
@@ -1867,22 +1924,14 @@ void LocalFrame::UpdateViewportSegmentCSSEnvironmentVariables(
   }
 }
 
-void LocalFrame::OverrideDevicePostureForEmulation(
-    mojom::blink::DevicePostureType device_posture_param) {
-  mojo_handler_->OverrideDevicePostureForEmulation(device_posture_param);
-}
-
-void LocalFrame::DisableDevicePostureOverrideForEmulation() {
-  mojo_handler_->DisableDevicePostureOverrideForEmulation();
-}
-
 mojom::blink::DevicePostureType LocalFrame::GetDevicePosture() {
   return mojo_handler_->GetDevicePosture();
 }
 
 double LocalFrame::DevicePixelRatio() const {
-  if (!page_)
+  if (!page_) {
     return 0;
+  }
 
   double ratio = page_->InspectorDeviceScaleFactorOverride();
   ratio *= LayoutZoomFactor();
@@ -1898,8 +1947,9 @@ String LocalFrame::SelectedText(const TextIteratorBehavior& behavior) const {
 }
 
 String LocalFrame::SelectedTextForClipboard() const {
-  if (!GetDocument())
+  if (!GetDocument()) {
     return g_empty_string;
+  }
   DCHECK(!GetDocument()->NeedsLayoutTreeUpdate());
   return Selection().SelectedTextForClipboard();
 }
@@ -1919,13 +1969,15 @@ PositionWithAffinity LocalFrame::PositionForPoint(
 
 Document* LocalFrame::DocumentAtPoint(
     const PhysicalOffset& point_in_root_frame) {
-  if (!View())
+  if (!View()) {
     return nullptr;
+  }
 
   HitTestLocation location(View()->ConvertFromRootFrame(point_in_root_frame));
 
-  if (!ContentLayoutObject())
+  if (!ContentLayoutObject()) {
     return nullptr;
+  }
   HitTestResult result = GetEventHandler().HitTestResultAtLocation(
       location, HitTestRequest::kReadOnly | HitTestRequest::kActive);
   return result.InnerNode() ? &result.InnerNode()->GetDocument() : nullptr;
@@ -1936,8 +1988,9 @@ void LocalFrame::RemoveSpellingMarkersUnderWords(const Vector<String>& words) {
 }
 
 String LocalFrame::GetLayerTreeAsTextForTesting(unsigned flags) const {
-  if (!ContentLayoutObject())
+  if (!ContentLayoutObject()) {
     return String();
+  }
 
   std::unique_ptr<JSONObject> layers;
   if (!(flags & kOutputAsLayerTree)) {
@@ -1960,8 +2013,7 @@ LocalFrame::LocalFrame(
     const LocalFrameToken& frame_token,
     WindowAgentFactory* inheriting_agent_factory,
     InterfaceRegistry* interface_registry,
-    mojo::PendingRemote<mojom::blink::BrowserInterfaceBroker> interface_broker,
-    const base::TickClock* clock)
+    mojo::PendingRemote<mojom::blink::BrowserInterfaceBroker> interface_broker)
     : Frame(client,
             page,
             owner,
@@ -2035,7 +2087,8 @@ LocalFrame::LocalFrame(
     inspector_trace_events_ = MakeGarbageCollected<InspectorTraceEvents>();
     probe_sink_->AddInspectorTraceEvents(inspector_trace_events_);
     if (RuntimeEnabledFeatures::AdTaggingEnabled()) {
-      ad_tracker_ = MakeGarbageCollected<AdTracker>(this);
+      ad_tracker_ = MakeGarbageCollected<AdTracker>(
+          this, GetOrCreateScriptInitiationMonitor());
     }
     if (blink::LcppScriptObserverEnabled()) {
       script_observer_ = MakeGarbageCollected<LCPScriptObserver>(this);
@@ -2050,8 +2103,7 @@ LocalFrame::LocalFrame(
     performance_monitor_ = LocalFrameRoot().performance_monitor_;
     script_observer_ = LocalFrameRoot().script_observer_;
   }
-  idleness_detector_ = MakeGarbageCollected<IdlenessDetector>(this, clock);
-  attribution_src_loader_ = MakeGarbageCollected<AttributionSrcLoader>(this);
+  idleness_detector_ = MakeGarbageCollected<IdlenessDetector>(this);
   inspector_task_runner_->InitIsolate(isolate);
 
   if (IsOutermostMainFrame()) {
@@ -2059,26 +2111,27 @@ LocalFrame::LocalFrame(
         mojom::blink::FrameOcclusionState::kGuaranteedNotOccluded;
   }
 
-  DCHECK(ad_tracker_ ? RuntimeEnabledFeatures::AdTaggingEnabled()
-                     : !RuntimeEnabledFeatures::AdTaggingEnabled());
-
-  // See SubresourceFilterAgent::Initialize for why we don't set this here for
-  // fenced frames.
-  is_frame_created_by_ad_script_ =
-      !IsMainFrame() && ad_tracker_ &&
-      ad_tracker_->IsAdScriptInStack(
-          AdTracker::StackType::kTopOnly,
-          /*ignore_monkey_patch=*/
-          AdTracker::MonkeyPatchableApi::kNodeAppendChild,
-          &ad_script_ancestry_);
-
   Initialize();
   // Now that we know whether the frame is provisional, inherit the probe
   // sink from parent if appropriate. See comment above for more details.
   if (!IsLocalRoot() && !IsProvisional()) {
     probe_sink_ = LocalFrameRoot().probe_sink_;
-    probe::FrameAttachedToParent(this, ad_script_ancestry_);
+    NotifyFrameAttachedToParent();
   }
+}
+
+void LocalFrame::NotifyFrameAttachedToParent() {
+  if (auto* monitor = GetScriptInitiationMonitor()) {
+    monitor->DidCreateLocalFrame(this);
+  }
+  AdTracker::AdScriptAncestry ad_script_ancestry;
+  if (ad_tracker_) {
+    V8ScriptId initiating_script_id = ad_tracker_->GetInitiatingScriptId(this);
+    if (initiating_script_id.value() > 0) {
+      ad_script_ancestry = ad_tracker_->GetAncestry(initiating_script_id);
+    }
+  }
+  probe::FrameAttachedToParent(this, ad_script_ancestry);
 }
 
 FrameScheduler* LocalFrame::GetFrameScheduler() {
@@ -2095,33 +2148,38 @@ scoped_refptr<base::SingleThreadTaskRunner> LocalFrame::GetTaskRunner(
   return frame_scheduler_->GetTaskRunner(type);
 }
 
-void LocalFrame::ScheduleVisualUpdateUnlessThrottled() {
-  if (ShouldThrottleRendering())
+void LocalFrame::ScheduleVisualUpdateUnlessThrottled(
+    cc::BeginMainFrameReason reason) {
+  if (ShouldThrottleRendering()) {
     return;
-  GetPage()->Animator().ScheduleVisualUpdate(this);
+  }
+  GetPage()->Animator().ScheduleVisualUpdate(this, reason);
 }
 
 static bool CanAccessAncestor(const SecurityOrigin& active_security_origin,
                               const Frame* target_frame) {
   // targetFrame can be 0 when we're trying to navigate a top-level frame
   // that has a 0 opener.
-  if (!target_frame)
+  if (!target_frame) {
     return false;
+  }
 
   const bool is_local_active_origin = active_security_origin.IsLocal();
   for (const Frame* ancestor_frame = target_frame; ancestor_frame;
        ancestor_frame = ancestor_frame->Tree().Parent()) {
     const SecurityOrigin* ancestor_security_origin =
         ancestor_frame->GetSecurityContext()->GetSecurityOrigin();
-    if (active_security_origin.CanAccess(ancestor_security_origin))
+    if (active_security_origin.CanAccess(ancestor_security_origin)) {
       return true;
+    }
 
     // Allow file URL descendant navigation even when
     // allowFileAccessFromFileURLs is false.
     // FIXME: It's a bit strange to special-case local origins here. Should we
     // be doing something more general instead?
-    if (is_local_active_origin && ancestor_security_origin->IsLocal())
+    if (is_local_active_origin && ancestor_security_origin->IsLocal()) {
       return true;
+    }
   }
 
   return false;
@@ -2131,8 +2189,9 @@ bool LocalFrame::CanNavigate(const Frame& target_frame,
                              const KURL& destination_url) {
   // https://html.spec.whatwg.org/multipage/browsers.html#allowed-to-navigate
   // If source is target, then return true.
-  if (&target_frame == this)
+  if (&target_frame == this) {
     return true;
+  }
 
   // Navigating window.opener cross origin, without user activation. See
   // https://crbug.com/813643.
@@ -2267,8 +2326,9 @@ bool LocalFrame::CanNavigate(const Frame& target_frame,
   //
   // See http://www.adambarth.com/papers/2008/barth-jackson-mitchell.pdf for
   // historical information about this security check.
-  if (CanAccessAncestor(origin, &target_frame))
+  if (CanAccessAncestor(origin, &target_frame)) {
     return true;
+  }
 
   // Top-level frames are easier to navigate than other frames because they
   // display their URLs in the address bar (in most browsers). However, there
@@ -2282,10 +2342,12 @@ bool LocalFrame::CanNavigate(const Frame& target_frame,
   // and/or "parent" relation). Requiring some sort of relation prevents a
   // document from navigating arbitrary, unrelated top-level frames.
   if (!target_frame.Tree().Parent()) {
-    if (target_frame == Opener())
+    if (target_frame == Opener()) {
       return true;
-    if (CanAccessAncestor(origin, target_frame.Opener()))
+    }
+    if (CanAccessAncestor(origin, target_frame.Opener())) {
       return true;
+    }
   }
 
   if (target_frame == Tree().Top()) {
@@ -2306,7 +2368,7 @@ bool LocalFrame::CanNavigate(const Frame& target_frame,
     if (!target_domain.empty() && !destination_domain.empty() &&
         target_domain == destination_domain &&
         (target_frame.GetSecurityContext()->GetSecurityOrigin()->Protocol() ==
-             destination_url.Protocol())) {
+         destination_url.Protocol())) {
       return true;
     }
 
@@ -2342,8 +2404,9 @@ void LocalFrame::MaybeStartOutermostMainFrameNavigation(
 
 ContentCaptureManager* LocalFrame::GetOrResetContentCaptureManager() {
   DCHECK(Client());
-  if (!IsLocalRoot())
+  if (!IsLocalRoot()) {
     return nullptr;
+  }
 
   // WebContentCaptureClient is set on each navigation and it could become null
   // because the url is in disallowed list, so ContentCaptureManager
@@ -2383,8 +2446,9 @@ LocalFrameClient* LocalFrame::Client() const {
 
 FrameWidget* LocalFrame::GetWidgetForLocalRoot() {
   WebLocalFrameImpl* web_frame = WebLocalFrameImpl::FromFrame(this);
-  if (!web_frame)
+  if (!web_frame) {
     return nullptr;
+  }
   // This WebFrameWidgetImpl upcasts to a FrameWidget which is the interface
   // exposed to Blink core.
   return web_frame->LocalRootFrameWidget();
@@ -2408,15 +2472,65 @@ WebAutofillClient* LocalFrame::GetAutofillClient() {
 }
 
 PluginData* LocalFrame::GetPluginData() const {
-  if (!Loader().AllowPlugins())
+  if (!Loader().AllowPlugins()) {
     return nullptr;
+  }
   return GetPage()->GetPluginData();
 }
 
+ScriptInitiationMonitor* LocalFrame::GetScriptInitiationMonitor() const {
+  return LocalFrameRoot().script_initiation_monitor_.Get();
+}
+
+ScriptInitiationMonitor* LocalFrame::GetOrCreateScriptInitiationMonitor() {
+  LocalFrame& root = LocalFrameRoot();
+  if (!root.script_initiation_monitor_) {
+    root.script_initiation_monitor_ =
+        MakeGarbageCollected<ScriptInitiationMonitor>(&root);
+  }
+  return root.script_initiation_monitor_.Get();
+}
+
 void LocalFrame::SetAdTrackerForTesting(AdTracker* ad_tracker) {
-  if (ad_tracker_)
+  if (ad_tracker_) {
     ad_tracker_->Shutdown();
+  }
   ad_tracker_ = ad_tracker;
+}
+
+ExtensionScriptTracker* LocalFrame::GetExtensionScriptTracker() {
+  return LocalFrameRoot().extension_script_tracker_.Get();
+}
+
+void LocalFrame::UpdateExtensionScriptTracking() {
+  if (!IsLocalRoot()) {
+    return;
+  }
+  bool should_track =
+      Loader().GetDocumentLoader() &&
+      Loader().GetDocumentLoader()->GetScriptInjectionPolicy() !=
+          mojom::blink::ScriptInjectionPolicy::kNone &&
+      RuntimeEnabledFeatures::ExtensionScriptTaggingEnabled();
+  if (should_track) {
+    if (!extension_script_tracker_) {
+      extension_script_tracker_ = MakeGarbageCollected<ExtensionScriptTracker>(
+          this, GetOrCreateScriptInitiationMonitor());
+    }
+  } else {
+    if (extension_script_tracker_) {
+      extension_script_tracker_->Shutdown();
+      extension_script_tracker_ = nullptr;
+    }
+  }
+}
+
+void LocalFrame::SetExtensionScriptTrackerForTesting(
+    ExtensionScriptTracker* extension_script_tracker) {
+  LocalFrame& root = LocalFrameRoot();
+  if (root.extension_script_tracker_) {
+    root.extension_script_tracker_->Shutdown();
+  }
+  root.extension_script_tracker_ = extension_script_tracker;
 }
 
 DEFINE_WEAK_IDENTIFIER_MAP(LocalFrame)
@@ -2436,25 +2550,7 @@ LocalFrame::LazyLoadImageSetting LocalFrame::GetLazyLoadImageSetting() const {
     return LocalFrame::LazyLoadImageSetting::kDisabled;
   }
 
-  if (GetDocument()->IsPageVisible()) {
-    return LocalFrame::LazyLoadImageSetting::kEnabledExplicit;
-  }
-
-  if (base::FeatureList::IsEnabled(
-          features::kEnableLazyLoadImageForInvisiblePage)) {
-    switch (features::kEnableLazyLoadImageForInvisiblePageTypeParam.Get()) {
-      case features::EnableLazyLoadImageForInvisiblePageType::kAllInvisiblePage:
-        return LocalFrame::LazyLoadImageSetting::kEnabledExplicit;
-      case features::EnableLazyLoadImageForInvisiblePageType::kPrerenderPage:
-        if (GetDocument()->IsPrerendering()) {
-          return LocalFrame::LazyLoadImageSetting::kEnabledExplicit;
-        }
-        return LocalFrame::LazyLoadImageSetting::kDisabled;
-    }
-  }
-  // Disable lazyload for backgrounded pages including NoStatePrefetch and
-  // Prerender.
-  return LocalFrame::LazyLoadImageSetting::kDisabled;
+  return LocalFrame::LazyLoadImageSetting::kEnabledExplicit;
 }
 
 scoped_refptr<network::SharedURLLoaderFactory>
@@ -2487,8 +2583,9 @@ WebPluginContainerImpl* LocalFrame::GetWebPluginContainer(Node* node) const {
 }
 
 void LocalFrame::WasHidden() {
-  if (hidden_)
+  if (hidden_) {
     return;
+  }
   hidden_ = true;
 
   if (auto* content_capture_manager = GetOrResetContentCaptureManager()) {
@@ -2497,14 +2594,16 @@ void LocalFrame::WasHidden() {
 
   // An iframe may get a "was hidden" notification before it has been attached
   // to the frame tree; in that case, skip further processing.
-  if (!Owner() || IsProvisional())
+  if (!Owner() || IsProvisional()) {
     return;
+  }
 
   // Mark intersections as dirty, so that child frames will reevaluate their
   // render throttling status on the next lifecycle update.
   LocalFrameView* frame_view = View();
-  if (frame_view)
+  if (frame_view) {
     frame_view->SetIntersectionObservationState(LocalFrameView::kDesired);
+  }
 
   // If we are tracking occlusion for this frame, and it was not previously
   // known to be occluded, then we need to force "not visible" notifications to
@@ -2527,11 +2626,13 @@ void LocalFrame::WasHidden() {
 }
 
 void LocalFrame::WasShown() {
-  if (!hidden_)
+  if (!hidden_) {
     return;
+  }
   hidden_ = false;
-  if (LocalFrameView* frame_view = View())
+  if (LocalFrameView* frame_view = View()) {
     frame_view->ScheduleAnimation();
+  }
 
   if (auto* content_capture_manager = GetOrResetContentCaptureManager()) {
     content_capture_manager->OnFrameWasShown();
@@ -2560,20 +2661,6 @@ void LocalFrame::SetViewportIntersectionFromParent(
     const mojom::blink::ViewportIntersectionState& intersection_state) {
   DCHECK(IsLocalRoot());
   DCHECK(!IsOutermostMainFrame());
-  // Notify the render frame observers when the main frame intersection or the
-  // transform changes.
-  if (intersection_state_.main_frame_intersection !=
-          intersection_state.main_frame_intersection ||
-      intersection_state_.main_frame_transform !=
-          intersection_state.main_frame_transform) {
-    gfx::Rect rect = intersection_state.main_frame_transform.MapRect(
-        intersection_state.main_frame_intersection);
-
-    // Return <0, 0, 0, 0> if there is no area.
-    if (rect.IsEmpty())
-      rect.set_origin(gfx::Point(0, 0));
-    Client()->OnMainFrameIntersectionChanged(rect);
-  }
 
   // Viewport intersection state needs to be updated when remote ancestor
   // frames and their respective scroll positions, clips, etc change.
@@ -2594,18 +2681,37 @@ void LocalFrame::SetViewportIntersectionFromParent(
     GetFrameScheduler()->SetVisibleAreaLarge(ratio > ratio_threshold);
   }
 
-  // We only schedule an update if the viewport intersection or occlusion state
-  // has changed; neither the viewport offset nor the compositing bounds will
-  // affect IntersectionObserver.
-  bool needs_update =
-      intersection_state_.viewport_intersection !=
-          intersection_state.viewport_intersection ||
-      intersection_state_.occlusion_state != intersection_state.occlusion_state;
+  // We only schedule an update if the viewport intersection, occlusion state,
+  // or media playback visibility has changed; neither the viewport offset nor
+  // the compositing bounds will affect IntersectionObserver.
+  bool needs_update = intersection_state_.viewport_intersection !=
+                          intersection_state.viewport_intersection ||
+                      intersection_state_.occlusion_state !=
+                          intersection_state.occlusion_state ||
+                      intersection_state_.is_hidden_for_media_playback !=
+                          intersection_state.is_hidden_for_media_playback;
+  const bool media_playback_visibility_changed =
+      intersection_state_.is_hidden_for_media_playback !=
+      intersection_state.is_hidden_for_media_playback;
   intersection_state_ = intersection_state;
+  OnFrameVisibilityChangedForMediaPlayback(
+      intersection_state.is_hidden_for_media_playback);
   if (needs_update) {
     if (LocalFrameView* frame_view = View()) {
       frame_view->SetIntersectionObservationState(LocalFrameView::kRequired);
       frame_view->ScheduleAnimation();
+      // When this frame becomes hidden by the embedding parent (e.g.
+      // display:none on the iframe element), its renderer's lifecycle may not
+      // run promptly, so ScheduleAnimation() alone is not enough to propagate
+      // the new visibility state to in-process descendants. Force the
+      // intersection observer pass synchronously to push the updated
+      // is_hidden_for_media_playback bit down the same-process subtree. We do
+      // this only when the visibility bit actually changed so that scroll- or
+      // occlusion-only updates don't pay this cost.
+      if (media_playback_visibility_changed &&
+          intersection_state_.is_hidden_for_media_playback) {
+        frame_view->ForceUpdateViewportIntersections();
+      }
     }
   }
 }
@@ -2613,7 +2719,10 @@ void LocalFrame::SetViewportIntersectionFromParent(
 gfx::Size LocalFrame::GetOutermostMainFrameSize() const {
   LocalFrame& local_root = LocalFrameRoot();
   return local_root.IsOutermostMainFrame()
-             ? local_root.View()->LayoutViewport()->VisibleContentRect().size()
+             ? local_root.View()
+                   ->LayoutViewport()
+                   ->VisibleContentRect(kExcludeScrollbars)
+                   .size()
              : local_root.intersection_state_.outermost_main_frame_size;
 }
 
@@ -2642,10 +2751,12 @@ void LocalFrame::SetOpener(Frame* opener_frame) {
 }
 
 mojom::blink::FrameOcclusionState LocalFrame::GetOcclusionState() const {
-  if (hidden_)
+  if (hidden_) {
     return mojom::blink::FrameOcclusionState::kPossiblyOccluded;
-  if (IsLocalRoot())
+  }
+  if (IsLocalRoot()) {
     return intersection_state_.occlusion_state;
+  }
   return LocalFrameRoot().GetOcclusionState();
 }
 
@@ -2661,6 +2772,12 @@ bool LocalFrame::NeedsOcclusionTracking() const {
 
 void LocalFrame::ForceSynchronousDocumentInstall(const AtomicString& mime_type,
                                                  const SegmentedBuffer& data) {
+  ForceSynchronousDocumentInstall(mime_type, data, NullUrl());
+}
+
+void LocalFrame::ForceSynchronousDocumentInstall(const AtomicString& mime_type,
+                                                 const SegmentedBuffer& data,
+                                                 const KURL& url) {
   CHECK(GetDocument()->IsInitialEmptyDocument());
   DCHECK(!Client()->IsLocalFrameClientImpl());
   DCHECK(GetPage());
@@ -2674,6 +2791,7 @@ void LocalFrame::ForceSynchronousDocumentInstall(const AtomicString& mime_type,
       DocumentInit::Create()
           .WithWindow(DomWindow(), nullptr)
           .WithTypeFrom(mime_type)
+          .WithURL(url)
           .ForPrerendering(GetPage()->IsPrerendering()));
   DCHECK_EQ(document, GetDocument());
   DocumentParser* parser = document->OpenForNavigation(
@@ -2702,8 +2820,9 @@ void LocalFrame::ForceSynchronousDocumentInstall(const AtomicString& mime_type,
   // finishes processing.
   // Do not track PageVisits for inspector, web page popups, and validation
   // message overlays (the other callers of this method).
-  if (document == GetDocument() && document->IsSVGDocument())
+  if (document == GetDocument() && document->IsSVGDocument()) {
     loader_.GetDocumentLoader()->GetUseCounter().DidCommitLoad(this);
+  }
 }
 
 bool LocalFrame::IsProvisional() const {
@@ -2731,14 +2850,6 @@ void LocalFrame::SetAdEvidence(const FrameAdEvidence& ad_evidence) {
   DCHECK(!IsMainFrame() || IsInFencedFrameTree());
   DCHECK(ad_evidence.is_complete());
 
-  // Once set, `is_frame_created_by_ad_script_` should not be unset.
-  DCHECK(!is_frame_created_by_ad_script_ ||
-         ad_evidence.created_by_ad_script() ==
-             blink::mojom::FrameCreationStackEvidence::kCreatedByAdScript);
-  is_frame_created_by_ad_script_ =
-      ad_evidence.created_by_ad_script() ==
-      blink::mojom::FrameCreationStackEvidence::kCreatedByAdScript;
-
   if (ad_evidence_.has_value()) {
     // Check that replacing with the new ad evidence doesn't violate invariants.
     // The parent frame's ad status should not change as it can only change due
@@ -2755,16 +2866,18 @@ void LocalFrame::SetAdEvidence(const FrameAdEvidence& ad_evidence) {
   bool is_ad_frame = ad_evidence.IndicatesAdFrame();
   ad_evidence_ = ad_evidence;
 
-  if (was_ad_frame == is_ad_frame)
+  if (was_ad_frame == is_ad_frame) {
     return;
+  }
 
   if (auto* document = GetDocument()) {
     // TODO(fdoray): It is possible for the document not to be installed when
     // this method is called. Consider inheriting frame bit in the graph instead
     // of sending an IPC.
     auto* document_resource_coordinator = document->GetResourceCoordinator();
-    if (document_resource_coordinator)
+    if (document_resource_coordinator) {
       document_resource_coordinator->SetIsAdFrame(is_ad_frame);
+    }
   }
 
   UpdateAdHighlight();
@@ -2772,7 +2885,18 @@ void LocalFrame::SetAdEvidence(const FrameAdEvidence& ad_evidence) {
 
   // TODO(yaoxia): Determine whether we can DCHECK(owner).
   if (HTMLFrameOwnerElement* owner = DeprecatedLocalOwner()) {
-    owner->DidSetAdStatus();
+    if (is_ad_frame) {
+      AdProvenance ad_provenance = NoProvenance{};
+
+      // Try to extract ad provenance from CreationAdScript, keeping the default
+      // `NoProvenance` if unavailable (crbug.com/421202278).
+      if (std::optional<AdScriptIdentifier> creation_ad_script =
+              CreationAdScript()) {
+        ad_provenance = creation_ad_script->id;
+      }
+
+      owner->SetIsAdRelated(std::move(ad_provenance));
+    }
   }
 
   if (is_ad_frame) {
@@ -2784,16 +2908,26 @@ void LocalFrame::SetAdEvidence(const FrameAdEvidence& ad_evidence) {
 }
 
 bool LocalFrame::IsAdScriptInStack() const {
-  return ad_tracker_ &&
-         ad_tracker_->IsAdScriptInStack(AdTracker::StackType::kTopOnly);
+  return ad_tracker_ && ad_tracker_->IsAdScriptInStack();
+}
+
+bool LocalFrame::IsFrameCreatedByAdScript() const {
+  if (ad_evidence_ &&
+      ad_evidence_->created_by_ad_script() ==
+          mojom::FrameCreationStackEvidence::kCreatedByAdScript) {
+    return true;
+  }
+  if (ad_tracker_) {
+    return ad_tracker_->ScriptAncestryTracker::IsMarkedFrame(this);
+  }
+  return false;
 }
 
 std::optional<AdScriptIdentifier> LocalFrame::CreationAdScript() const {
-  if (ad_script_ancestry_.ancestry_chain.empty()) {
-    return std::nullopt;
+  if (ad_tracker_) {
+    return ad_tracker_->GetCreationAdScript(this);
   }
-
-  return ad_script_ancestry_.ancestry_chain[0];
+  return std::nullopt;
 }
 
 void LocalFrame::UpdateAdHighlight() {
@@ -2806,7 +2940,8 @@ void LocalFrame::UpdateAdHighlight() {
 
   // TODO(bokan): Fenced frames may need some work to propagate the ad
   // highlighting setting to the inner tree.
-  if (IsAdRoot() && GetPage()->GetSettings().GetHighlightAds()) {
+  if (IsAdRoot() && (GetPage()->GetSettings().GetHighlightAds() ||
+                     GetPage()->GetSettings().GetInspectorHighlightAds())) {
     SetFrameColorOverlay(SkColorSetARGB(128, 255, 0, 0));
   } else {
     SetFrameColorOverlay(SK_ColorTRANSPARENT);
@@ -2817,8 +2952,9 @@ void LocalFrame::PauseSubresourceLoading(
     mojo::PendingReceiver<mojom::blink::PauseSubresourceLoadingHandle>
         receiver) {
   auto handle = GetFrameScheduler()->GetPauseSubresourceLoadingHandle();
-  if (!handle)
+  if (!handle) {
     return;
+  }
   pause_handle_receivers_.Add(std::move(handle), std::move(receiver),
                               GetTaskRunner(blink::TaskType::kInternalDefault));
 }
@@ -2827,8 +2963,19 @@ void LocalFrame::ResumeSubresourceLoading() {
   pause_handle_receivers_.Clear();
 }
 
+void LocalFrame::AddAdTaskTime(base::TimeDelta time) {
+  unreported_ad_task_time_ += time;
+}
+
 void LocalFrame::UpdateTaskTime(base::TimeDelta time) {
-  Client()->DidChangeCpuTiming(time);
+  // Note: `ad_time` can occasionally exceed `time` in non-ad frames because
+  // `AdTracker` measures all ad script execution in the frame (including tasks
+  // on queues without a `FrameScheduler`, such as the shared main-thread input
+  // queue), whereas `time` only includes tasks attributed to the frame's
+  // `FrameScheduler`.
+  base::TimeDelta ad_time =
+      std::exchange(unreported_ad_task_time_, base::TimeDelta());
+  Client()->DidChangeCpuTiming(time, IsAdFrame() ? time : ad_time);
 }
 
 void LocalFrame::UpdateBackForwardCacheDisablingFeatures(
@@ -2903,36 +3050,42 @@ mojom::blink::DevicePostureProvider* LocalFrame::GetDevicePostureProvider() {
 // static
 void LocalFrame::NotifyUserActivation(
     LocalFrame* frame,
-    mojom::blink::UserActivationNotificationType notification_type) {
+    mojom::blink::UserActivationNotificationType notification_type,
+    bool need_browser_verification) {
   if (frame) {
-    frame->NotifyUserActivation(notification_type);
+    frame->NotifyUserActivation(notification_type, need_browser_verification);
   }
 }
 
 // static
-bool LocalFrame::HasTransientUserActivation(LocalFrame* frame) {
+bool LocalFrame::HasTransientUserActivation(const LocalFrame* frame) {
   return frame && frame->Frame::HasTransientUserActivation();
 }
 
 // static
 bool LocalFrame::ConsumeTransientUserActivation(
     LocalFrame* frame,
-    UserActivationUpdateSource update_source) {
-  return frame && frame->ConsumeTransientUserActivation(update_source);
+    UserActivationUpdateScope update_scope) {
+  return frame && frame->ConsumeTransientUserActivation(update_scope);
 }
 
 void LocalFrame::NotifyUserActivation(
-    mojom::blink::UserActivationNotificationType notification_type) {
-  GetLocalFrameHostRemote().UpdateUserActivationState(
-      mojom::blink::UserActivationUpdateType::kNotifyActivation,
-      notification_type);
+    mojom::blink::UserActivationNotificationType notification_type,
+    bool need_browser_verification) {
+  mojom::blink::UserActivationUpdateType update_type =
+      need_browser_verification
+          ? mojom::blink::UserActivationUpdateType::
+                kNotifyActivationPendingBrowserVerification
+          : mojom::blink::UserActivationUpdateType::kNotifyActivation;
+  GetLocalFrameHostRemote().UpdateUserActivationState(update_type,
+                                                      notification_type);
   Client()->NotifyUserActivation();
   NotifyUserActivationInFrameTree(notification_type);
 }
 
 bool LocalFrame::ConsumeTransientUserActivation(
-    UserActivationUpdateSource update_source) {
-  if (update_source == UserActivationUpdateSource::kRenderer) {
+    UserActivationUpdateScope update_scope) {
+  if (update_scope == UserActivationUpdateScope::kDefault) {
     GetLocalFrameHostRemote().UpdateUserActivationState(
         mojom::blink::UserActivationUpdateType::kConsumeTransientActivation,
         mojom::blink::UserActivationNotificationType::kNone);
@@ -2961,11 +3114,9 @@ void LocalFrame::SetHadUserInteraction(bool had_user_interaction) {
   DomWindow()->closewatcher_stack()->SetHadUserInteraction(
       had_user_interaction);
 
-  GetFrameScheduler()->SetHadUserActivation(had_user_interaction);
-}
-
-void LocalFrame::SetStorageAccessApiStatus(net::StorageAccessApiStatus status) {
-  GetLocalFrameHostRemote().SetStorageAccessApiStatus(status);
+  if (auto* scheduler = GetFrameScheduler()) {
+    scheduler->SetHadUserActivation(had_user_interaction);
+  }
 }
 
 namespace {
@@ -2991,13 +3142,14 @@ class FrameColorOverlay final : public FrameOverlay::Delegate {
         layout_view->FirstFragment().LocalBorderBoxProperties(), frame_overlay,
         DisplayItem::kFrameOverlay);
     if (DrawingRecorder::UseCachedDrawingIfPossible(
-            graphics_context, frame_overlay, DisplayItem::kFrameOverlay))
+            graphics_context, frame_overlay, DisplayItem::kFrameOverlay)) {
       return;
+    }
     DrawingRecorder recorder(graphics_context, frame_overlay,
                              DisplayItem::kFrameOverlay, view_rect);
     graphics_context.FillRect(
         view_rect, Color::FromSkColor(color_),
-        PaintAutoDarkMode(layout_view->StyleRef(),
+        PaintAutoDarkMode(layout_view->Style(),
                           DarkModeFilter::ElementRole::kBackground));
   }
 
@@ -3007,11 +3159,6 @@ class FrameColorOverlay final : public FrameOverlay::Delegate {
 
 }  // namespace
 
-void LocalFrame::SetReducedAcceptLanguage(
-    const AtomicString& reduced_accept_language) {
-  reduced_accept_language_ = reduced_accept_language;
-}
-
 template <>
 struct DowncastTraits<FrameColorOverlay> {
   static bool AllowFrom(const FrameOverlay::Delegate& frame_overlay) {
@@ -3020,30 +3167,35 @@ struct DowncastTraits<FrameColorOverlay> {
 };
 
 std::optional<SkColor> LocalFrame::GetFrameOverlayColor() const {
-  if (!frame_color_overlay_)
+  if (!frame_color_overlay_) {
     return std::nullopt;
+  }
   return To<FrameColorOverlay>(*frame_color_overlay_->GetDelegate()).GetColor();
 }
 
 void LocalFrame::SetFrameColorOverlay(SkColor color) {
-  if (frame_color_overlay_)
+  if (frame_color_overlay_) {
     frame_color_overlay_.Release()->Destroy();
+  }
 
-  if (color == SK_ColorTRANSPARENT)
+  if (color == SK_ColorTRANSPARENT) {
     return;
+  }
 
   frame_color_overlay_ = MakeGarbageCollected<FrameOverlay>(
       this, std::make_unique<FrameColorOverlay>(color));
 }
 
 void LocalFrame::UpdateFrameColorOverlayPrePaint() {
-  if (frame_color_overlay_)
+  if (frame_color_overlay_) {
     frame_color_overlay_->UpdatePrePaint();
+  }
 }
 
 void LocalFrame::PaintFrameColorOverlay(GraphicsContext& context) {
-  if (frame_color_overlay_)
+  if (frame_color_overlay_) {
     frame_color_overlay_->Paint(context);
+  }
 }
 
 void LocalFrame::ForciblyPurgeV8Memory() {
@@ -3055,19 +3207,19 @@ void LocalFrame::ForciblyPurgeV8Memory() {
 }
 
 void LocalFrame::OnPageLifecycleStateUpdated() {
-  if (frozen_ != GetPage()->Frozen()) {
-    frozen_ = GetPage()->Frozen();
-    if (frozen_) {
-      DidFreeze();
-    } else {
-      DidResume();
-    }
-    // The event handlers might have detached the frame.
-    if (!IsAttached())
+  bool should_freeze = (frozen_ != GetPage()->Frozen()) && GetPage()->Frozen();
+  bool should_resume = (frozen_ != GetPage()->Frozen()) && !GetPage()->Frozen();
+  // Freeze handlers should run before the execution context is frozen.
+  if (should_freeze) {
+    frozen_ = true;
+    DidFreeze();
+    // Event handlers might have detached the frame.
+    if (!IsAttached()) {
       return;
+    }
   }
-  SetContextPaused(GetPage()->Paused());
 
+  SetContextPaused(GetPage()->Paused());
   mojom::blink::FrameLifecycleState frame_lifecycle_state =
       mojom::blink::FrameLifecycleState::kRunning;
   if (GetPage()->Paused()) {
@@ -3077,12 +3229,23 @@ void LocalFrame::OnPageLifecycleStateUpdated() {
   }
 
   DomWindow()->SetLifecycleState(frame_lifecycle_state);
+
+  // Resume handlers should run after the execution context resumes.
+  if (should_resume) {
+    frozen_ = false;
+    DidResume();
+    // Event handlers might have detached the frame.
+    if (!IsAttached()) {
+      return;
+    }
+  }
 }
 
 void LocalFrame::SetContextPaused(bool is_paused) {
   TRACE_EVENT0("blink", "LocalFrame::SetContextPaused");
-  if (is_paused == paused_)
+  if (is_paused == paused_) {
     return;
+  }
   paused_ = is_paused;
 
   if (IsLocalRoot() && (!is_paused || GetPage()->ShowPausedHudOverlay())) {
@@ -3103,15 +3266,6 @@ void LocalFrame::SetContextPaused(bool is_paused) {
   GetFrameScheduler()->SetPaused(is_paused);
 }
 
-LocalFrame* LocalFrame::GetPreviousLocalFrameForLocalSwap() {
-  CHECK(IsProvisional());
-  if (auto* previous_main_frame =
-          GetPage()->GetPreviousMainFrameForLocalSwap()) {
-    return previous_main_frame;
-  }
-  return DynamicTo<LocalFrame>(GetProvisionalOwnerFrame());
-}
-
 bool LocalFrame::SwapIn() {
   TRACE_EVENT0("navigation", "LocalFrame::SwapIn");
   base::ScopedUmaHistogramTimer histogram_timer("Navigation.LocalFrame.SwapIn");
@@ -3119,7 +3273,6 @@ bool LocalFrame::SwapIn() {
   WebLocalFrameClient* client = Client()->GetWebFrame()->Client();
   // Swap in `this`, which is a provisional frame to an existing frame.
   Frame* provisional_owner_frame = GetProvisionalOwnerFrame();
-
 
   // First, check if there's a previous main frame to be used for a main frame
   // LocalFrame <-> LocalFrame swap.
@@ -3143,8 +3296,8 @@ bool LocalFrame::SwapIn() {
     CHECK(previous_local_main_frame->IsLocalFrame());
     CHECK_NE(previous_local_main_frame->GetPage(), GetPage());
     CHECK(provisional_owner_frame->IsRemoteFrame());
-    CHECK(!DynamicTo<RemoteFrame>(provisional_owner_frame)
-               ->IsRemoteFrameHostRemoteBound());
+    CHECK(!To<RemoteFrame>(*provisional_owner_frame)
+               .IsRemoteFrameHostRemoteBound());
     GetPage()->SetPreviousMainFrameForLocalSwap(nullptr);
     return client->SwapIn(WebFrame::FromCoreFrame(previous_local_main_frame));
   }
@@ -3176,14 +3329,17 @@ bool LocalFrame::SwapIn() {
       bool swap_result =
           client->SwapIn(WebFrame::FromCoreFrame(provisional_owner_frame));
       std::swap(probe_sink_, local_provisional_owner->probe_sink_);
+      if (auto* monitor = GetScriptInitiationMonitor()) {
+        monitor->DidSwapLocalFrame(local_provisional_owner, this);
+      }
       return swap_result;
     }
 
     // This is a remote -> local swap, so just use the local root's probe sink.
     probe_sink_ = LocalFrameRoot().probe_sink_;
-    // For remote -> local swap, Send a frameAttached event to keep the legacy
+    // For remote -> local swap, send a frameAttached event to keep the legacy
     // behavior where we fire the frameAttached event on cross-site navigations.
-    probe::FrameAttachedToParent(this, ad_script_ancestry_);
+    NotifyFrameAttachedToParent();
   }
 
   return client->SwapIn(WebFrame::FromCoreFrame(provisional_owner_frame));
@@ -3223,7 +3379,8 @@ void LocalFrame::RequestExecuteScript(
     WebScriptExecutionCallback callback,
     BackForwardCacheAware back_forward_cache_aware,
     mojom::blink::WantResultOption want_result_option,
-    mojom::blink::PromiseResultOption promise_behavior) {
+    mojom::blink::PromiseResultOption promise_behavior,
+    const String& script_injector_id) {
   DOMWrapperWorld* world;
   ExecuteScriptPolicy execute_script_policy;
   CHECK(!IsProvisional());
@@ -3250,7 +3407,8 @@ void LocalFrame::RequestExecuteScript(
 
   ScriptState* script_state = ToScriptState(this, *world);
   // TODO(https://crbug.com/435149285): Remove this block and revert back to
-  // CHECK(script_state) once the crash associated with the crbug above is resolved.
+  // CHECK(script_state) once the crash associated with the crbug above is
+  // resolved.
   if (!script_state) {
     SCOPED_CRASH_KEY_STRING256(
         "Blink", "request_execute_script_script",
@@ -3278,7 +3436,7 @@ void LocalFrame::RequestExecuteScript(
   PausableScriptExecutor::CreateAndRun(
       script_state, std::move(script_sources), execute_script_policy,
       user_gesture, evaluation_timing, blocking_option, want_result_option,
-      promise_behavior, std::move(callback));
+      promise_behavior, std::move(callback), script_injector_id);
 }
 
 void LocalFrame::SetEvictCachedSessionStorageOnFreezeOrUnload() {
@@ -3287,6 +3445,14 @@ void LocalFrame::SetEvictCachedSessionStorageOnFreezeOrUnload() {
 
 LocalFrameToken LocalFrame::GetLocalFrameToken() const {
   return GetFrameToken().GetAs<LocalFrameToken>();
+}
+
+const InitiatorStateToken& LocalFrame::GetInitiatorStateToken() const {
+  return DomWindow()->GetInitiatorStateToken();
+}
+
+DocumentToken LocalFrame::GetDocumentToken() const {
+  return GetDocument()->Token();
 }
 
 LoaderFreezeMode LocalFrame::GetLoaderFreezeMode() {
@@ -3303,7 +3469,13 @@ LoaderFreezeMode LocalFrame::GetLoaderFreezeMode() {
 void LocalFrame::DidFreeze() {
   TRACE_EVENT0("blink", "LocalFrame::DidFreeze");
   DCHECK(IsAttached());
+
+  // Ensure that the document is not in the frozen state when running the freeze
+  // event.
+  DCHECK_NE(DomWindow()->ContextPauseState(),
+            mojom::blink::FrameLifecycleState::kFrozen);
   GetDocument()->DispatchFreezeEvent();
+
   if (evict_cached_session_storage_on_freeze_or_unload_) {
     // Evicts the cached data of Session Storage to avoid reusing old data in
     // the cache after the session storage has been modified by another renderer
@@ -3312,8 +3484,9 @@ void LocalFrame::DidFreeze() {
         GetDocument()->GetPage());
   }
   // DispatchFreezeEvent dispatches JS events, which may detach |this|.
-  if (!IsAttached())
+  if (!IsAttached()) {
     return;
+  }
   // TODO(fmeawad): Move the following logic to the page once we have a
   // PageResourceCoordinator in Blink. http://crbug.com/838415
   if (auto* document_resource_coordinator =
@@ -3343,6 +3516,10 @@ void LocalFrame::DidResume() {
   GetDocument()->Fetcher()->SetDefersLoading(LoaderFreezeMode::kNone);
   Loader().SetDefersLoading(LoaderFreezeMode::kNone);
 
+  // Ensure that the document is not in the frozen state when running the resume
+  // event.
+  DCHECK_NE(DomWindow()->ContextPauseState(),
+            mojom::blink::FrameLifecycleState::kFrozen);
   GetDocument()->DispatchEvent(*Event::Create(event_type_names::kResume));
   // TODO(fmeawad): Move the following logic to the page once we have a
   // PageResourceCoordinator in Blink
@@ -3392,14 +3569,16 @@ void LocalFrame::FinishedLoading(FrameLoader::NavigationFinishState state) {
   DomWindow()->FinishedLoading(state);
 }
 
-void LocalFrame::UpdateFaviconURL() {
-  if (!IsMainFrame())
+void LocalFrame::UpdateFaviconURL(mojom::blink::FaviconUpdateReason reason) {
+  if (!IsMainFrame()) {
     return;
+  }
 
   // The URL to the icon may be in the header. As such, only
   // ask the loader for the icon if it's finished loading.
-  if (!GetDocument()->LoadEventFinished())
+  if (!GetDocument()->LoadEventFinished()) {
     return;
+  }
 
   int icon_types_mask =
       1 << static_cast<int>(mojom::blink::FaviconIconType::kFavicon) |
@@ -3407,8 +3586,9 @@ void LocalFrame::UpdateFaviconURL() {
       1 << static_cast<int>(
           mojom::blink::FaviconIconType::kTouchPrecomposedIcon);
   Vector<IconURL> icon_urls = GetDocument()->IconURLs(icon_types_mask);
-  if (icon_urls.empty())
+  if (icon_urls.empty()) {
     return;
+  }
 
   Vector<mojom::blink::FaviconURLPtr> urls;
   urls.reserve(icon_urls.size());
@@ -3419,10 +3599,11 @@ void LocalFrame::UpdateFaviconURL() {
   }
   DCHECK_EQ(icon_urls.size(), urls.size());
 
-  GetLocalFrameHostRemote().UpdateFaviconURL(std::move(urls));
+  GetLocalFrameHostRemote().UpdateFaviconURL(std::move(urls), reason);
 
-  if (GetPage())
+  if (GetPage()) {
     GetPage()->GetPageScheduler()->OnTitleOrFaviconUpdated();
+  }
 }
 
 void LocalFrame::SetIsCapturingMediaCallback(
@@ -3444,8 +3625,9 @@ SystemClipboard* LocalFrame::GetSystemClipboard() {
     }
   }
 
-  if (!system_clipboard_)
-    system_clipboard_ = MakeGarbageCollected<SystemClipboard>(this);
+  if (!system_clipboard_) {
+    system_clipboard_ = MakeGarbageCollected<SystemClipboard>(DomWindow());
+  }
 
   return system_clipboard_.Get();
 }
@@ -3457,8 +3639,9 @@ void LocalFrame::WasAttachedAsLocalMainFrame() {
 void LocalFrame::EvictFromBackForwardCache(
     mojom::blink::RendererEvictionReason reason,
     SourceLocation* source_location) {
-  if (!GetPage()->GetPageScheduler()->IsInBackForwardCache())
+  if (!GetPage()->GetPageScheduler()->IsInBackForwardCache()) {
     return;
+  }
   UMA_HISTOGRAM_ENUMERATION("BackForwardCache.Eviction.Renderer", reason);
   mojom::blink::ScriptSourceLocationPtr source = nullptr;
   if (source_location) {
@@ -3485,13 +3668,18 @@ void LocalFrame::SetScaleFactor(float scale_factor) {
   const PageScaleConstraints& constraints =
       GetPage()->GetPageScaleConstraintsSet().FinalConstraints();
   scale_factor = constraints.ClampToConstraints(scale_factor);
-  if (scale_factor == GetPage()->GetVisualViewport().Scale())
+  if (scale_factor == GetPage()->GetVisualViewport().Scale()) {
     return;
+  }
   GetPage()->GetVisualViewport().SetScale(scale_factor);
 }
 
 void LocalFrame::ClosePageForTesting() {
   mojo_handler_->ClosePageForTesting();
+}
+
+void LocalFrame::FlushLocalFrameHostForTesting() {
+  mojo_handler_->FlushLocalFrameHostForTesting();
 }
 
 void LocalFrame::SetInitialFocus(bool reverse) {
@@ -3594,8 +3782,9 @@ WebPrescientNetworking* LocalFrame::PrescientNetworking() {
   if (!prescient_networking_) {
     WebLocalFrameImpl* web_local_frame = WebLocalFrameImpl::FromFrame(this);
     // There is no valid WebLocalFrame, return a nullptr to ignore pre* hints.
-    if (!web_local_frame)
+    if (!web_local_frame) {
       return nullptr;
+    }
     prescient_networking_ =
         web_local_frame->Client()->CreatePrescientNetworking();
   }
@@ -3622,16 +3811,68 @@ void LocalFrame::RegisterVirtualKeyboardOverlayChangedObserver(
 }
 
 void LocalFrame::NotifyVirtualKeyboardOverlayRectObservers(
-    const gfx::Rect& rect) const {
+    const gfx::Rect& rect) {
+  virtual_keyboard_overlay_rect_ = rect;
+
   HeapVector<Member<VirtualKeyboardOverlayChangedObserver>, 32> observers(
       virtual_keyboard_overlay_changed_observers_);
-  for (VirtualKeyboardOverlayChangedObserver* observer : observers)
+  for (VirtualKeyboardOverlayChangedObserver* observer : observers) {
     observer->VirtualKeyboardOverlayChanged(rect);
+  }
+}
+
+void LocalFrame::SetVirtualKeyboardOverlayGeometry(const gfx::Rect& rect) {
+  bool use_geometry_fixes = true;
+#if BUILDFLAG(IS_ANDROID)
+  use_geometry_fixes =
+      features::IsVirtualKeyboardGeometryAndInsetFixesEnabled();
+#endif
+
+  // With the geometry fixes enabled, empty geometry means that the keyboard is
+  // hidden. An empty gfx::Rect can still retain a nonzero position or size, so
+  // normalize it before exposing the geometry through boundingRect or the CSS
+  // environment variables.
+  const gfx::Rect visible_rect =
+      use_geometry_fixes && rect.IsEmpty() ? gfx::Rect() : rect;
+
+  Document* document = GetDocument();
+  if (document) {
+    int right = visible_rect.right();
+    int bottom = visible_rect.bottom();
+    if (use_geometry_fixes && !visible_rect.IsEmpty()) {
+      // Any non-empty rect represents a visible keyboard. Express its right
+      // and bottom edges as distances from the corresponding viewport edges.
+      // The hidden state is handled separately by the normalization above.
+      const gfx::Size viewport_size =
+          document->View() ? document->View()->Size() : gfx::Size();
+      const float layout_zoom = LayoutZoomFactor();
+      const int viewport_width =
+          AdjustForAbsoluteZoom::AdjustInt(viewport_size.width(), layout_zoom);
+      const int viewport_height =
+          AdjustForAbsoluteZoom::AdjustInt(viewport_size.height(), layout_zoom);
+      right = std::max(0, viewport_width - visible_rect.right());
+      bottom = std::max(0, viewport_height - visible_rect.bottom());
+    }
+
+    DocumentStyleEnvironmentVariables& variables =
+        document->GetStyleEngine().EnsureEnvironmentVariables();
+    const auto set_inset = [&variables](UADefinedVariable inset, int value) {
+      variables.SetVariable(inset, StyleEnvironmentVariables::FormatPx(value));
+    };
+    set_inset(UADefinedVariable::kKeyboardInsetTop, visible_rect.y());
+    set_inset(UADefinedVariable::kKeyboardInsetLeft, visible_rect.x());
+    set_inset(UADefinedVariable::kKeyboardInsetBottom, bottom);
+    set_inset(UADefinedVariable::kKeyboardInsetRight, right);
+    set_inset(UADefinedVariable::kKeyboardInsetWidth, visible_rect.width());
+    set_inset(UADefinedVariable::kKeyboardInsetHeight, visible_rect.height());
+  }
+
+  NotifyVirtualKeyboardOverlayRectObservers(visible_rect);
 }
 
 void LocalFrame::ShowInterestInElement(int nodeID) const {
   Element* element = DynamicTo<Element>(DOMNodeIds::NodeForId(nodeID));
-  if (!element) {
+  if (!element || element->GetDocument() != GetDocument()) {
     return;
   }
   element->ShowInterestNow();
@@ -3670,8 +3911,10 @@ void LocalFrame::SaveImageAt(const gfx::Point& window_point) {
       GetWidgetForLocalRoot()->DIPsToRoundedBlinkSpace(window_point);
   Node* node = HitTestResultForVisualViewportPos(viewport_position)
                    .InnerNodeOrImageMapImage();
-  if (!node || !(IsA<HTMLCanvasElement>(*node) || IsA<HTMLImageElement>(*node)))
+  if (!node ||
+      !(IsA<HTMLCanvasElement>(*node) || IsA<HTMLImageElement>(*node))) {
     return;
+  }
 
   String url = To<Element>(*node).ImageSourceURL();
   if (!ProtocolIs(url, "data")) {
@@ -3679,8 +3922,8 @@ void LocalFrame::SaveImageAt(const gfx::Point& window_point) {
   }
 
   auto params = mojom::blink::DownloadURLParams::New();
-  params->is_context_menu_save = true;
-  params->data_url_blob = DataURLToBlob(url);
+  params->should_prompt_for_save_location = true;
+  params->data_url_buffer = DataURLToBigBuffer(url);
   GetLocalFrameHostRemote().DownloadURL(std::move(params));
 }
 
@@ -3690,8 +3933,9 @@ void LocalFrame::MediaPlayerActionAtViewportPoint(
     bool enable) {
   HitTestResult result = HitTestResultForVisualViewportPos(viewport_position);
   Node* node = result.InnerNode();
-  if (!IsA<HTMLVideoElement>(*node) && !IsA<HTMLAudioElement>(*node))
+  if (!IsA<HTMLVideoElement>(*node) && !IsA<HTMLAudioElement>(*node)) {
     return;
+  }
 
   auto* media_element = To<HTMLMediaElement>(node);
   switch (type) {
@@ -3702,37 +3946,25 @@ void LocalFrame::MediaPlayerActionAtViewportPoint(
       media_element->SetUserWantsControlsVisible(enable);
       break;
     case mojom::blink::MediaPlayerActionType::kSaveVideoFrameAs:
-      if (auto* video = DynamicTo<HTMLVideoElement>(media_element); video) {
-        auto image = video->CreateStaticBitmapImage();
-        if (!image) {
-          return;
-        }
-        auto data_buffer = ImageDataBuffer::Create(image);
-        if (!data_buffer) {
-          return;
-        }
-
-        ImageEncodingMimeType encoding_mime_type =
-            ImageEncoderUtils::ToEncodingMimeType(
-                "image/png", ImageEncoderUtils::kEncodeReasonToDataURL);
-        String data_url =
-            data_buffer->ToDataURL(encoding_mime_type, /*quality=*/0);
-
-        auto params = mojom::blink::DownloadURLParams::New();
-        params->is_context_menu_save = true;
-        // Suggested name always starts with "videoframe_", plus the timestamp
-        // of the video frame in milliseconds.
-        auto timestamp_ms = base::saturated_cast<uint32_t>(
-            media_element->currentTime() * base::Time::kMillisecondsPerSecond);
-        params->suggested_name =
-            StrCat({"videoframe_", String::Number(timestamp_ms)});
-        params->data_url_blob = DataURLToBlob(data_url);
-        GetLocalFrameHostRemote().DownloadURL(std::move(params));
+      if (auto* video = DynamicTo<HTMLVideoElement>(media_element)) {
+        video->RequestSaveVideoFrame();
       }
       break;
     case mojom::blink::MediaPlayerActionType::kCopyVideoFrame:
       if (auto* video = DynamicTo<HTMLVideoElement>(media_element); video) {
-        auto image = video->CreateStaticBitmapImage();
+        std::optional<gfx::Size> size;
+        // A site could theoretically apply the CSS `content: url(...)` property
+        // to a <video> element. In this edge case,
+        // HTMLVideoElement::CreateLayoutObject instantiates a LayoutImage
+        // instead of a LayoutVideo, which is safely caught by the DynamicTo
+        // here.
+        if (auto* layout_video =
+                DynamicTo<LayoutVideo>(video->GetLayoutObject())) {
+          size = layout_video->ReplacedContentRect().PixelSnappedSize();
+        }
+        auto image = video->CreateStaticBitmapImage(
+            size, /*reinterpret_as_srgb=*/false,
+            /*respect_orientation=*/kDoNotRespectImageOrientation);
         if (image) {
           GetEditor().CopyImage(result, image);
         }
@@ -3824,15 +4056,15 @@ void LocalFrame::DownloadURL(
     const ResourceRequest& request,
     network::mojom::blink::RedirectMode cross_origin_redirect_behavior,
     mojo::PendingRemote<mojom::blink::BlobURLToken> blob_url_token) {
-  if (ShouldThrottleDownload())
+  if (ShouldThrottleDownload()) {
     return;
+  }
 
   auto params = mojom::blink::DownloadURLParams::New();
   const KURL& url = request.Url();
-  // Pass data URL through blob.
   if (url.ProtocolIs("data")) {
     params->url = KURL();
-    params->data_url_blob = DataURLToBlob(url.GetString());
+    params->data_url_buffer = DataURLToBigBuffer(url.GetString());
   } else {
     params->url = url;
   }
@@ -3841,8 +4073,9 @@ void LocalFrame::DownloadURL(
   params->referrer->url = KURL(request.ReferrerString());
   params->referrer->policy = request.GetReferrerPolicy();
   params->initiator_origin = request.RequestorOrigin();
-  if (request.GetSuggestedFilename().has_value())
+  if (request.GetSuggestedFilename().has_value()) {
     params->suggested_name = *request.GetSuggestedFilename();
+  }
   params->cross_origin_redirects = cross_origin_redirect_behavior;
   params->blob_url_token = std::move(blob_url_token);
   params->has_user_gesture = request.HasUserGesture();
@@ -3850,21 +4083,28 @@ void LocalFrame::DownloadURL(
   GetLocalFrameHostRemote().DownloadURL(std::move(params));
 }
 
+void LocalFrame::ShowCaptionSettings() {
+  GetLocalFrameHostRemote().ShowCaptionSettings();
+}
+
 void LocalFrame::AdvanceFocusForIME(mojom::blink::FocusType focus_type) {
   auto* focused_frame = GetPage()->GetFocusController().FocusedFrame();
-  if (focused_frame != this)
+  if (focused_frame != this) {
     return;
+  }
 
   DCHECK(GetDocument());
   Element* element = GetDocument()->FocusedElement();
-  if (!element)
+  if (!element) {
     return;
+  }
 
   Element* next_element =
-      GetPage()->GetFocusController().NextFocusableElementForImeAndAutofill(
-          element, focus_type);
-  if (!next_element)
+      GetPage()->GetFocusController().NextFocusableElementForIme(element,
+                                                                 focus_type);
+  if (!next_element) {
     return;
+  }
 
   next_element->scrollIntoViewIfNeeded(true /*centerIfNeeded*/);
   next_element->Focus(FocusParams(FocusTrigger::kUserGesture));
@@ -3913,8 +4153,9 @@ void LocalFrame::PostMessageEvent(
 
   // If the agent cluster id had a value it means this was locked when it
   // was serialized.
-  if (message.locked_to_sender_agent_cluster)
+  if (message.locked_to_sender_agent_cluster) {
     message_event->LockToAgentCluster();
+  }
 
   // Finally dispatch the message to the DOM Window.
   DomWindow()->DispatchMessageEventWithOriginCheck(
@@ -3953,27 +4194,69 @@ Frame* LocalFrame::GetProvisionalOwnerFrame() {
 
 namespace {
 
+static PositionWithAffinity PositionForSmartClipPoint(
+    const gfx::Point& contents_point,
+    const LocalFrame* frame) {
+  constexpr HitTestRequest::HitTestRequestType kRequest =
+      HitTestRequest::kMove | HitTestRequest::kReadOnly |
+      HitTestRequest::kActive | HitTestRequest::kIgnoreClipping;
+  HitTestLocation location(contents_point);
+  HitTestResult result(kRequest, location);
+  frame->GetDocument()->GetLayoutView()->HitTest(location, result);
+
+  Node* inner_node = result.InnerNode();
+  if (!inner_node) {
+    return PositionWithAffinity();
+  }
+
+  if (const auto* layout_box_flow =
+          DynamicTo<LayoutBlockFlow>(inner_node->GetLayoutObject());
+      layout_box_flow && !layout_box_flow->HasFragmentItems() &&
+      layout_box_flow->ChildrenInline()) {
+    // Here layout of inner_node may have out-of-flow children without inline
+    // children, we don't find closest child of |point| for out-of-flow
+    // children. See WebFrameTest.SmartClipData
+    return layout_box_flow->CreatePositionWithAffinity(0);
+  }
+
+  return PositionRespectingEditingBoundary(
+      frame->Selection().ComputeVisibleSelectionInDomTree().Start(), result);
+}
+
 // TODO(editing-dev): We should move |CreateMarkupInRect()| to
 // "core/editing/serializers/Serialization.cpp".
 String CreateMarkupInRect(LocalFrame* frame,
                           const gfx::Point& start_point,
                           const gfx::Point& end_point) {
-  VisiblePosition start_visible_position = CreateVisiblePosition(
-      PositionForContentsPointRespectingEditingBoundary(start_point, frame));
-  VisiblePosition end_visible_position = CreateVisiblePosition(
-      PositionForContentsPointRespectingEditingBoundary(end_point, frame));
+  PositionWithAffinity start_position_with_affinity;
+  PositionWithAffinity end_position_with_affinity;
+  if (RuntimeEnabledFeatures::PreventTextSelectionJumpEnabled()) {
+    start_position_with_affinity =
+        PositionForSmartClipPoint(start_point, frame);
+    end_position_with_affinity = PositionForSmartClipPoint(end_point, frame);
+  } else {
+    start_position_with_affinity =
+        PositionForContentsPointRespectingEditingBoundary(start_point, frame);
+    end_position_with_affinity =
+        PositionForContentsPointRespectingEditingBoundary(end_point, frame);
+  }
+  VisiblePosition start_visible_position =
+      CreateVisiblePosition(start_position_with_affinity);
+  VisiblePosition end_visible_position =
+      CreateVisiblePosition(end_position_with_affinity);
 
   Position start_position = start_visible_position.DeepEquivalent();
   Position end_position = end_visible_position.DeepEquivalent();
 
   // document() will return null if -webkit-user-select is set to none.
-  if (!start_position.GetDocument() || !end_position.GetDocument())
+  if (!start_position.GetDocument() || !end_position.GetDocument()) {
     return String();
+  }
 
   const CreateMarkupOptions create_markup_options =
       CreateMarkupOptions::Builder()
           .SetShouldAnnotateForInterchange(true)
-          .SetShouldResolveURLs(kResolveNonLocalURLs)
+          .SetShouldResolveUrls(ResolveUrls::kNonLocal)
           .Build();
   if (start_position.CompareTo(end_position) <= 0) {
     return CreateMarkup(start_position, end_position, create_markup_options);
@@ -4005,11 +4288,13 @@ void LocalFrame::CreateTextFragmentHandler() {
 
 void LocalFrame::BindTextFragmentReceiver(
     mojo::PendingReceiver<mojom::blink::TextFragmentReceiver> receiver) {
-  if (IsDetached())
+  if (IsDetached()) {
     return;
+  }
 
-  if (!text_fragment_handler_)
+  if (!text_fragment_handler_) {
     CreateTextFragmentHandler();
+  }
 
   text_fragment_handler_->BindTextFragmentReceiver(std::move(receiver));
 }
@@ -4041,6 +4326,10 @@ void LocalFrame::WriteIntoTrace(perfetto::TracedValue ctx) const {
 
 mojo::PendingRemote<mojom::blink::BlobURLStore>
 LocalFrame::GetBlobUrlStorePendingRemote() {
+  if (base::FeatureList::IsEnabled(features::kEnforcePdfBlobRestrictions) &&
+      Client()->IsDomStorageDisabled()) {
+    return mojo::NullRemote();
+  }
   mojo::PendingRemote<mojom::blink::BlobURLStore> pending_remote;
   GetBrowserInterfaceBroker().GetInterface(
       pending_remote.InitWithNewPipeAndPassReceiver());
@@ -4067,8 +4356,9 @@ void LocalFrame::SetTitlebarAreaDocumentStyleEnvironmentVariables() const {
 
 void LocalFrame::MaybeUpdateWindowControlsOverlayWithNewZoomLevel() {
   // |window_controls_overlay_rect_| is only set for local root.
-  if (!is_window_controls_overlay_visible_ || !IsLocalRoot())
+  if (!is_window_controls_overlay_visible_ || !IsLocalRoot()) {
     return;
+  }
 
   DCHECK(!window_controls_overlay_rect_in_dips_.IsEmpty());
 
@@ -4151,6 +4441,15 @@ void LocalFrame::CheckPositionAnchorsForChainedVisibilityChanges() {
       post_layout_snapshot_clients_);
 }
 
+void LocalFrame::NotifyScrollEndForAnchorPositioning(
+    CompositorElementId scroll_element_id) {
+  for (auto& client : post_layout_snapshot_clients_) {
+    if (auto* scroll_data = DynamicTo<AnchorPositionScrollData>(client.Get())) {
+      scroll_data->NotifyScrollEnd(scroll_element_id);
+    }
+  }
+}
+
 bool LocalFrame::IsSameOrigin() {
   const SecurityOrigin* security_origin =
       GetSecurityContext()->GetSecurityOrigin();
@@ -4198,36 +4497,9 @@ LocalFrame::IssueKeepAliveHandle() {
   mojo::PendingRemote<mojom::blink::NavigationStateKeepAliveHandle>
       keep_alive_remote;
   GetLocalFrameHostRemote().IssueKeepAliveHandle(
-      keep_alive_remote.InitWithNewPipeAndPassReceiver());
+      keep_alive_remote.InitWithNewPipeAndPassReceiver(),
+      GetInitiatorStateToken());
   return keep_alive_remote;
-}
-
-WebLinkPreviewTriggerer* LocalFrame::GetOrCreateLinkPreviewTriggerer() {
-  EnsureLinkPreviewTriggererInitialized();
-  return link_preview_triggerer_.get();
-}
-
-void LocalFrame::EnsureLinkPreviewTriggererInitialized() {
-  if (is_link_preivew_triggerer_initialized_) {
-    return;
-  }
-
-  CHECK(!link_preview_triggerer_);
-
-  WebLocalFrameImpl* web_local_frame = WebLocalFrameImpl::FromFrame(this);
-  if (!web_local_frame) {
-    return;
-  }
-
-  link_preview_triggerer_ =
-      web_local_frame->Client()->CreateLinkPreviewTriggerer();
-  is_link_preivew_triggerer_initialized_ = true;
-}
-
-void LocalFrame::SetLinkPreviewTriggererForTesting(
-    std::unique_ptr<WebLinkPreviewTriggerer> trigger) {
-  link_preview_triggerer_ = std::move(trigger);
-  is_link_preivew_triggerer_initialized_ = true;
 }
 
 void LocalFrame::AllowStorageAccessAndNotify(
@@ -4267,15 +4539,35 @@ void LocalFrame::OnStorageAccessCallback(
   std::move(callback).Run(is_allowed);
 }
 
-void LocalFrame::NotifyFrameVisibilityChanged(
-    mojom::blink::FrameVisibility visibility) {
+void LocalFrame::AddVisibilityObserver(FrameVisibilityObserver* observer) {
+  frame_visibility_observers_.insert(observer);
+}
+
+void LocalFrame::RemoveVisibilityObserver(FrameVisibilityObserver* observer) {
+  frame_visibility_observers_.erase(observer);
+}
+
+void LocalFrame::OnFrameVisibilityChangedForMediaPlayback(bool is_hidden) {
+  if (is_hidden_for_media_playback_.has_value() &&
+      *is_hidden_for_media_playback_ == is_hidden) {
+    return;
+  }
+
+  is_hidden_for_media_playback_ = is_hidden;
+
   // Iterate on a copy of the vector to avoid invalidating the iterator if
-  // `FrameVisibilityChanged` happens to remove the observer from
+  // `OnFrameHidden` or `OnFrameShown` happens to remove the observer from
   // `frame_visibility_observers_`.
   HeapVector<Member<FrameVisibilityObserver>>
       frame_visibility_observers_as_vector(frame_visibility_observers_);
-  for (auto observer : frame_visibility_observers_as_vector) {
-    observer->FrameVisibilityChanged(visibility);
+  if (*is_hidden_for_media_playback_) {
+    for (auto observer : frame_visibility_observers_as_vector) {
+      observer->OnFrameHidden();
+    }
+  } else {
+    for (auto observer : frame_visibility_observers_as_vector) {
+      observer->OnFrameShown();
+    }
   }
 }
 
@@ -4287,20 +4579,20 @@ void LocalFrame::PerformFullContentSpellCheck() {
     return;
   }
 
+  // Interacting with the IME UI (which triggers this Mojo call) counts as a
+  // user interaction. Refresh the transient activation window so the
+  // on-demand spellchecker's security circuit break allows the request.
+  NotifyUserActivation(
+      mojom::blink::UserActivationNotificationType::kInteraction);
+
   ContainerNode* container_node = HighestEditableRoot(
-      Selection().ComputeVisibleSelectionInDOMTree().Start());
+      Selection().ComputeVisibleSelectionInDomTree().Start());
   if (!container_node) {
     return;
   }
 
-  const EphemeralRange range(Position(container_node, 0),
-                             Position::LastPositionInNode(*container_node));
-
-  GetSpellChecker().GetSpellCheckRequester().RequestCheckingFor(
-      range,
-      ExtractSpellingMarkersFromDocumentMarkerVector(
-          GetDocument()->Markers().Markers()),
-      /*request_num=*/0, /*should_force_refresh=*/false);
+  GetSpellChecker().GetOnDemandSpellCheckController().RequestFullChecking(
+      container_node);
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 

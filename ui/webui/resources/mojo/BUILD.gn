@@ -17,12 +17,12 @@ mojo_ts_files = [
   "mojo/public/mojom/base/absl_status.mojom-webui.ts",
   "mojo/public/mojom/base/big_buffer.mojom-webui.ts",
   "mojo/public/mojom/base/big_string.mojom-webui.ts",
-  "mojo/public/mojom/base/byte_count.mojom-webui.ts",
   "mojo/public/mojom/base/byte_string.mojom-webui.ts",
   "mojo/public/mojom/base/empty.mojom-webui.ts",
   "mojo/public/mojom/base/error.mojom-webui.ts",
   "mojo/public/mojom/base/file.mojom-webui.ts",
   "mojo/public/mojom/base/file_path.mojom-webui.ts",
+  "mojo/public/mojom/base/generic_pending_associated_receiver.mojom-webui.ts",
   "mojo/public/mojom/base/int128.mojom-webui.ts",
   "mojo/public/mojom/base/jserror.mojom-converters.ts",
   "mojo/public/mojom/base/jserror.mojom-webui.ts",
@@ -50,6 +50,7 @@ mojo_ts_files = [
   "ui/base/mojom/menu_source_type.mojom-webui.ts",
   "ui/base/mojom/themes.mojom-webui.ts",
   "ui/base/mojom/window_open_disposition.mojom-webui.ts",
+  "ui/base/dragdrop/mojom/drag_drop_types.mojom-webui.ts",
   "ui/gfx/geometry/mojom/geometry.mojom-webui.ts",
   "ui/gfx/image/mojom/image.mojom-webui.ts",
   "ui/gfx/range/mojom/range.mojom-webui.ts",
@@ -64,9 +65,11 @@ if (is_ios) {
   mojo_ts_files += [ "ui/base/mojom/ui_base_types.mojom-webui.ts" ]
 }
 
-if (!is_android && !is_ios) {
+if (!is_ios) {
   mojo_ts_files += [
+    "components/omnibox/browser/fusebox_action.mojom-webui.ts",
     "components/omnibox/browser/searchbox.mojom-webui.ts",
+    "components/omnibox/browser/suggest_template_info.mojom-webui.ts",
     "components/omnibox/composebox/composebox_query.mojom-webui.ts",
   ]
 }
@@ -99,6 +102,11 @@ if (is_chromeos) {
   ]
 }
 
+if ((!is_android && !is_ios) || is_desktop_android) {
+  mojo_ts_files +=
+      [ "components/user_education/webui/user_education.mojom-webui.ts" ]
+}
+
 if (is_mac || is_win || is_linux || is_chromeos || is_android) {
   mojo_ts_files += [ "mojo/public/mojom/base/version.mojom-webui.ts" ]
 }
@@ -117,6 +125,7 @@ preprocess_if_expr("copy_mojo_ts") {
     "//mojo/public/mojom/base:base_ts__generator",
     "//mojo/public/mojom/base:protobuf_support_ts__generator",
     "//skia/public/mojom:mojom_ts__generator",
+    "//ui/base/dragdrop/mojom:mojom_ts__generator",
     "//ui/base/mojom:mojom_ts__generator",
     "//ui/base/mojom:ui_base_types_ts__generator",
     "//ui/gfx/geometry/mojom:mojom_ts__generator",
@@ -127,6 +136,13 @@ preprocess_if_expr("copy_mojo_ts") {
     "//url/mojom:url_mojom_gurl_ts__generator",
     "//url/mojom:url_mojom_origin_ts__generator",
   ]
+
+  if (!is_ios) {
+    deps += [
+      "//components/omnibox/browser:fusebox_action_mojo_bindings_ts__generator",
+      "//components/omnibox/browser:suggest_template_info_mojo_bindings_ts__generator",
+    ]
+  }
 
   if (is_chromeos) {
     deps += [
@@ -150,6 +166,10 @@ preprocess_if_expr("copy_mojo_ts") {
       "//ui/latency/mojom:mojom_ts__generator",
     ]
   }
+
+  if ((!is_android && !is_ios) || is_desktop_android) {
+    deps += [ "//components/user_education/webui:mojo_bindings_ts__generator" ]
+  }
 }
 
 ts_library("build_ts") {
@@ -157,13 +177,14 @@ ts_library("build_ts") {
   out_dir = tsc_folder
   composite = true
 
-  in_files = mojo_ts_files
+  in_files = mojo_ts_files + [ "mojo_browser_proxy.ts" ]
 
   definitions = [ "$tsc_folder/mojo/public/js/bindings.d.ts" ]
 
   extra_deps = [
     ":copy_bindings_dts",
     ":copy_mojo_ts",
+    ":preprocess_src",
   ]
 
   path_mappings = [ "//resources/mojo/*|" +
@@ -191,6 +212,13 @@ if (optimize_webui) {
 copy("copy_bindings_dts") {
   sources = [ "bindings.d.ts" ]
   outputs = [ "$tsc_folder/mojo/public/js/{{source_file_part}}" ]
+}
+
+preprocess_if_expr("preprocess_src") {
+  visibility = [ ":build_ts" ]
+  in_folder = "."
+  out_folder = "$target_gen_dir/preprocessed"
+  in_files = [ "mojo_browser_proxy.ts" ]
 }
 
 generate_grd("build_grdp") {

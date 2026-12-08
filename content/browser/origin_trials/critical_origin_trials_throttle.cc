@@ -56,22 +56,21 @@ void CriticalOriginTrialsThrottle::BeforeWillProcessResponse(
     const network::mojom::URLResponseHead& response_head,
     RestartWithURLReset* restart_with_url_reset) {
   if (is_navigation_request_) {
+    // TODO(crbug.com/571118321): CHECK-exclusion: Convert to a CHECK once
+    // we are confident it won't be triggered.
     DCHECK_EQ(response_url, request_url_);
     MaybeRestartWithTrials(response_head, restart_with_url_reset);
   }
 }
 
 void CriticalOriginTrialsThrottle::BeforeWillRedirectRequest(
-    net::RedirectInfo* redirect_info,
+    const net::RedirectInfo& redirect_info,
     const network::mojom::URLResponseHead& response_head,
-    RestartWithURLReset* restart_with_url_reset,
-    std::vector<std::string>* to_be_removed_request_headers,
-    net::HttpRequestHeaders* modified_request_headers,
-    net::HttpRequestHeaders* modified_cors_exempt_request_headers) {
+    RestartWithURLReset* restart_with_url_reset) {
   if (is_navigation_request_) {
     MaybeRestartWithTrials(response_head, restart_with_url_reset);
     // Update the stored information for the new request
-    SetPreRequestFields(redirect_info->new_url);
+    SetPreRequestFields(redirect_info.new_url);
   }
 }
 

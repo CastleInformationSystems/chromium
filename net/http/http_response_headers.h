@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/functional/callback.h"
 #include "base/memory/ref_counted.h"
@@ -122,6 +122,7 @@ class NET_EXPORT HttpResponseHeaders
   static constexpr char kCacheControl[] = "cache-control";
   static constexpr char kNoStore[] = "no-store";
   static constexpr char kNoCache[] = "no-cache";
+  static constexpr char kImmutable[] = "immutable";
   static constexpr char kMustRevalidate[] = "must-revalidate";
   static constexpr char kMaxAge[] = "max-age=";
   static constexpr char kStaleWhileRevalidate[] = "stale-while-revalidate=";
@@ -171,6 +172,10 @@ class NET_EXPORT HttpResponseHeaders
   // Appends a representation of this object to the given pickle.
   // The options argument can be a combination of PersistOptions.
   void Persist(base::Pickle* pickle, PersistOptions options);
+
+  // Serializes this object to a byte array for Mojo serialization. Any cookie
+  // headers are stripped out of the returned string.
+  std::vector<uint8_t> SerializeForMojoIpc() const;
 
   // Performs header merging as described in 13.5.3 of RFC 2616.
   void Update(const HttpResponseHeaders& new_headers);
@@ -397,7 +402,7 @@ class NET_EXPORT HttpResponseHeaders
 
   // Returns the value of the Content-Length header or nullopt if there is no
   // such header in the response.
-  std::optional<base::ByteCount> GetContentLength() const;
+  std::optional<base::ByteSize> GetContentLength() const;
 
   // Returns the value of the specified header or nullopt if there is no such
   // header in the response.
@@ -449,15 +454,9 @@ class NET_EXPORT HttpResponseHeaders
   struct ParsedHeader;
   typedef std::vector<ParsedHeader> HeaderList;
 
-  // Whether or not a header value passed to the private AddHeader() method
-  // contains commas.
-  enum class ContainsCommas {
-    kNo,     // Definitely no commas. No need to parse it.
-    kYes,    // Contains commas. Needs to be parsed.
-    kMaybe,  // Unknown whether commas are present. Needs to be parsed.
-  };
-
   struct CacheControlFreshnessDirectives {
+    // Whether the 'immutable' directive is present.
+    bool immutable = false;
     // Whether the 'must-revalidate' directive is present
     bool must_revalidate = false;
     // Value of the 'max-age' directive in seconds, if present
@@ -498,21 +497,21 @@ class NET_EXPORT HttpResponseHeaders
       const std::string_view directive) const;
 
   // Add header->value pair(s) to our list. The value will be split into
-  // multiple values if it contains unquoted commas. If `contains_commas` is
-  // ContainsCommas::kNo then the value will not be parsed as a performance
-  // optimization. Values are all offsets within `raw_headers_`.
-  void AddHeader(size_t name_begin,
-                 size_t name_end,
-                 size_t value_begin,
-                 size_t value_end,
-                 ContainsCommas contains_commas);
+  // multiple values if it contains unquoted commas. Values are all offsets
+  // within `raw_headers`, which is passed explicitly so this can be called from
+  // inside `raw_headers_.resize_and_overwrite()`.
+  void AddHeaderContainingCommas(size_t name_begin,
+                                 size_t name_end,
+                                 size_t value_begin,
+                                 size_t value_end,
+                                 std::string_view raw_headers);
 
-  // Add to parsed_ given the fields of a ParsedHeader object. Values are all
-  // offsets within `raw_headers_`.
-  void AddToParsed(size_t name_begin,
-                   size_t name_end,
-                   size_t value_begin,
-                   size_t value_end);
+  // Add to `parsed_` given the fields of a ParsedHeader object when the header
+  // value is not split on commas. Values are all offsets within `raw_headers_`.
+  void AddHeaderNotContainingCommas(size_t name_begin,
+                                    size_t name_end,
+                                    size_t value_begin,
+                                    size_t value_end);
 
   // Replaces the current headers with the merged version of `raw_headers` and
   // the current headers without the headers in `headers_to_remove`. Note that
@@ -533,7 +532,7 @@ class NET_EXPORT HttpResponseHeaders
   bool HasCacheRestriction() const;
 
   // Parses Cache-Control headers to extract directives related to response
-  // freshness. Processes "must-revalidate", "max-age", and
+  // freshness. Processes "immutable", "must-revalidate", "max-age", and
   // "stale-while-revalidate" directives, which control how long a cached
   // response can be considered fresh and whether it can be used while
   // asynchronously revalidating in the background.
@@ -549,6 +548,10 @@ class NET_EXPORT HttpResponseHeaders
 
   // Shorthand for `std::string_view(raw_headers_).substr(begin, end - begin)`.
   std::string_view subrange(size_t begin, size_t end) const;
+
+  // Returns a representation of this object.
+  // The options argument can be a combination of PersistOptions.
+  std::vector<uint8_t> Serialize(PersistOptions options) const;
 
   // Returns the name/value using `raw_headers_` and indices from `parsed`.
   std::string_view header_name(const ParsedHeader& parsed) const;

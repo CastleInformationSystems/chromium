@@ -14,6 +14,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.hardware.serial.SerialManager;
+import android.hardware.serial.SerialPort;
+import android.hardware.serial.SerialPortResponse;
+import android.os.Build;
 import android.os.OutcomeReceiver;
 import android.os.ParcelFileDescriptor;
 
@@ -22,28 +26,29 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 
-import org.chromium.base.serial.SerialManager;
-import org.chromium.base.serial.SerialPort;
-import org.chromium.base.serial.SerialPortResponse;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 
 import java.util.List;
 
 /** Unit tests for ChromeSerialManager. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
+@Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
 public class ChromeSerialManagerTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private SerialManager mSerialManager;
 
     @Mock private ChromeSerialManager.Natives mNativeMock;
+
+    @Captor
+    private ArgumentCaptor<OutcomeReceiver<SerialPortResponse, Exception>> mOutcomeReceiverCaptor;
 
     private InOrder mInOrder;
 
@@ -148,12 +153,15 @@ public class ChromeSerialManagerTest {
         SerialPort port = createMockSerialPort("ttyS0");
         when(mSerialManager.getPorts()).thenReturn(List.of(port));
         mChromeSerialManager.registerListenerAndEnumeratePorts();
-        ArgumentCaptor<OutcomeReceiver<SerialPortResponse, Exception>> captor =
-                ArgumentCaptor.forClass(OutcomeReceiver.class);
 
         mChromeSerialManager.openPort("ttyS0");
-        verify(port).requestOpen(anyInt(), /* exclusive= */ eq(true), any(), captor.capture());
-        OutcomeReceiver<SerialPortResponse, Exception> receiver = captor.getValue();
+        verify(port)
+                .requestOpen(
+                        anyInt(),
+                        /* exclusive= */ eq(true),
+                        any(),
+                        mOutcomeReceiverCaptor.capture());
+        OutcomeReceiver<SerialPortResponse, Exception> receiver = mOutcomeReceiverCaptor.getValue();
         receiver.onResult(createSerialPortResponse(port, 1234));
 
         verify(mNativeMock).openPathCallbackViaJni(eq(NATIVE_POINTER), eq("ttyS0"), eq(1234));
@@ -164,12 +172,15 @@ public class ChromeSerialManagerTest {
         SerialPort port = createMockSerialPort("ttyS0");
         when(mSerialManager.getPorts()).thenReturn(List.of(port));
         mChromeSerialManager.registerListenerAndEnumeratePorts();
-        ArgumentCaptor<OutcomeReceiver<SerialPortResponse, Exception>> captor =
-                ArgumentCaptor.forClass(OutcomeReceiver.class);
 
         mChromeSerialManager.openPort("ttyS0");
-        verify(port).requestOpen(anyInt(), /* exclusive= */ eq(true), any(), captor.capture());
-        OutcomeReceiver<SerialPortResponse, Exception> receiver = captor.getValue();
+        verify(port)
+                .requestOpen(
+                        anyInt(),
+                        /* exclusive= */ eq(true),
+                        any(),
+                        mOutcomeReceiverCaptor.capture());
+        OutcomeReceiver<SerialPortResponse, Exception> receiver = mOutcomeReceiverCaptor.getValue();
         receiver.onError(new Exception("test"));
 
         verify(mNativeMock).errorCallbackViaJni(eq(NATIVE_POINTER), eq("ttyS0"), any(), any());
@@ -188,19 +199,12 @@ public class ChromeSerialManagerTest {
     }
 
     private SerialPortResponse createSerialPortResponse(SerialPort port, int fd) {
-        return new SerialPortResponse() {
-            @Override
-            public SerialPort getPort() {
-                return port;
-            }
-
-            @Override
-            public ParcelFileDescriptor getFileDescriptor() {
-                ParcelFileDescriptor pfd = mock(ParcelFileDescriptor.class);
-                when(pfd.getFd()).thenReturn(fd);
-                when(pfd.detachFd()).thenReturn(fd);
-                return pfd;
-            }
-        };
+        ParcelFileDescriptor pfd = mock(ParcelFileDescriptor.class);
+        when(pfd.getFd()).thenReturn(fd);
+        when(pfd.detachFd()).thenReturn(fd);
+        SerialPortResponse response = mock(SerialPortResponse.class);
+        when(response.getPort()).thenReturn(port);
+        when(response.getFileDescriptor()).thenReturn(pfd);
+        return response;
     }
 }

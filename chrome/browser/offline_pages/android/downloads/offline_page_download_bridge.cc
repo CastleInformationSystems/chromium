@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/android/device_info.h"
 #include "base/android/jni_string.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -16,7 +17,7 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/uuid.h"
-#include "chrome/browser/android/profile_key_util.h"
+#include "chrome/browser/android/profile_key_util.h"  // nogncheck crbug.com/40147906
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/download/android/download_controller_base.h"
 #include "chrome/browser/download/android/download_dialog_utils.h"
@@ -35,6 +36,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/transition_manager/full_browser_transition_manager.h"
+#include "components/download/public/common/download_features.h"
 #include "components/download/public/common/download_url_parameters.h"
 #include "components/offline_items_collection/core/offline_content_aggregator.h"
 #include "components/offline_items_collection/core/offline_content_provider.h"
@@ -45,6 +47,7 @@
 #include "components/offline_pages/core/offline_page_feature.h"
 #include "components/offline_pages/core/offline_page_item_utils.h"
 #include "components/offline_pages/core/offline_page_model.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/download_request_utils.h"
@@ -61,9 +64,6 @@
 #include "chrome/android/chrome_jni_headers/OfflinePageDownloadBridge_jni.h"
 
 using base::android::AttachCurrentThread;
-using base::android::ConvertJavaStringToUTF8;
-using base::android::ConvertUTF16ToJavaString;
-using base::android::ConvertUTF8ToJavaString;
 using base::android::JavaRef;
 using base::android::ScopedJavaGlobalRef;
 using base::android::ScopedJavaLocalRef;
@@ -203,8 +203,10 @@ void SavePageIfNotNavigatedAway(const GURL& url,
   // the tab. If unsuccessful, it'll enable the already-queued request for
   // background offliner. Same will happen if Chrome is terminated since
   // 'disabled' status of the request is RAM-stored info.
+  tabs::TabInterface* tab =
+      tabs::TabInterface::MaybeGetFromContents(web_contents);
   offline_pages::RecentTabHelper* tab_helper =
-      RecentTabHelper::FromWebContents(web_contents);
+      tab ? RecentTabHelper::From(tab) : nullptr;
   if (!tab_helper) {
     if (request_id != OfflinePageModel::kInvalidOfflineId &&
         request_coordinator) {
@@ -253,7 +255,7 @@ void DownloadAsFile(content::WebContents* web_contents, const GURL& url) {
       web_contents->GetController().GetLastCommittedEntry();
   // |entry| should not be null since otherwise an empty URL is returned from
   // calling GetLastCommittedURL and we should bail out earlier.
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M161);
   content::Referrer referrer =
       content::Referrer::SanitizeForRequest(url, entry->GetReferrer());
   dl_params->set_referrer(referrer.url);
@@ -270,7 +272,7 @@ void InitializeBackendOnProfileCreated(Profile* profile) {
   profile = profile->GetOriginalProfile();
   OfflinePageModel* offline_page_model =
       OfflinePageModelFactory::GetForBrowserContext(profile);
-  DCHECK(offline_page_model);
+  CHECK(offline_page_model, base::NotFatalUntil::M161);
 
   DownloadUIAdapter* adapter =
       DownloadUIAdapter::FromOfflinePageModel(offline_page_model);
@@ -278,10 +280,10 @@ void InitializeBackendOnProfileCreated(Profile* profile) {
   if (!adapter) {
     RequestCoordinator* request_coordinator =
         RequestCoordinatorFactory::GetForBrowserContext(profile);
-    DCHECK(request_coordinator);
+    CHECK(request_coordinator, base::NotFatalUntil::M161);
     offline_items_collection::OfflineContentAggregator* aggregator =
         OfflineContentAggregatorFactory::GetForKey(profile->GetProfileKey());
-    DCHECK(aggregator);
+    CHECK(aggregator, base::NotFatalUntil::M161);
     adapter = new DownloadUIAdapter(
         aggregator, offline_page_model, request_coordinator,
         std::make_unique<VisualsDecoderImpl>(
@@ -294,21 +296,11 @@ void InitializeBackendOnProfileCreated(Profile* profile) {
 
 }  // namespace
 
-OfflinePageDownloadBridge::OfflinePageDownloadBridge(
-    JNIEnv* env,
-    const base::android::JavaRef<jobject>& obj)
-    : weak_java_ref_(env, obj) {}
-
-OfflinePageDownloadBridge::~OfflinePageDownloadBridge() = default;
-
-void OfflinePageDownloadBridge::Destroy(JNIEnv* env) {
-  delete this;
-}
-
 static void JNI_OfflinePageDownloadBridge_StartDownload(
     JNIEnv* env,
     const JavaRef<jobject>& j_tab,
-    const std::string& origin) {
+    const std::string& origin,
+    bool from_app_menu) {
   TabAndroid* tab = TabAndroid::GetNativeTab(env, j_tab);
   if (!tab)
     return;
@@ -331,8 +323,13 @@ static void JNI_OfflinePageDownloadBridge_StartDownload(
     return;
   }
 
-  // Off the record save page are handled separately.
-  if (web_contents->GetBrowserContext()->IsOffTheRecord()) {
+  // Off the record save page and save as enabled on desktop android are
+  // handled via standard SavePackage.
+  if (web_contents->GetBrowserContext()->IsOffTheRecord() ||
+      (!from_app_menu &&
+       base::FeatureList::IsEnabled(
+           download::features::kEnableDownloadSaveAsContextMenu)) ||
+      base::android::device_info::is_desktop()) {
     web_contents->OnSavePage();
     return;
   }
@@ -348,14 +345,10 @@ static void JNI_OfflinePageDownloadBridge_StartDownload(
                      origin));
 }
 
-static int64_t JNI_OfflinePageDownloadBridge_Init(
-    JNIEnv* env,
-    const base::android::JavaRef<jobject>& obj) {
+static void JNI_OfflinePageDownloadBridge_Init(JNIEnv* env) {
   ProfileKey* key = ::android::GetLastUsedRegularProfileKey();
   FullBrowserTransitionManager::Get()->RegisterCallbackOnProfileCreation(
       key, base::BindOnce(&InitializeBackendOnProfileCreated));
-
-  return reinterpret_cast<int64_t>(new OfflinePageDownloadBridge(env, obj));
 }
 
 // static

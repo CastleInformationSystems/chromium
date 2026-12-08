@@ -5,9 +5,9 @@
 #include "components/optimization_guide/core/model_execution/on_device_model_access_controller.h"
 
 #include "base/metrics/histogram_functions.h"
-#include "components/optimization_guide/core/model_execution/model_execution_prefs.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_validator.h"
+#include "components/optimization_guide/core/model_execution/on_device_prefs.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/version_info/version_info.h"
@@ -117,7 +117,24 @@ void OnDeviceModelAccessController::OnGpuBlocked() {
   is_gpu_blocked_ = true;
 }
 
-bool OnDeviceModelAccessController::ShouldValidateModel(
+bool OnDeviceModelAccessController::HasRemainingValidationAttempts(
+    std::string_view version) const {
+  if (!features::IsOnDeviceModelValidationEnabled()) {
+    return false;
+  }
+  ValidationState state = GetValidationState();
+  if (state.component_version != version) {
+    state = ValidationState();
+  }
+  // Don't need to re-validate on success.
+  if (state.result == OnDeviceModelValidationResult::kSuccess) {
+    return false;
+  }
+  return state.attempt_count <
+         features::GetOnDeviceModelValidationAttemptCount();
+}
+
+bool OnDeviceModelAccessController::MaybeBeginValidation(
     std::string_view component_version) {
   if (!features::IsOnDeviceModelValidationEnabled()) {
     return false;

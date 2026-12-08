@@ -4,7 +4,6 @@
 
 package org.chromium.chrome.browser.tabmodel;
 
-import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
 import static com.google.common.truth.Truth.assertWithMessage;
@@ -15,14 +14,13 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.browser.tabmodel.TabModelOrderControllerImpl.willOpenInForeground;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getIndexOnUiThread;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -42,12 +40,12 @@ import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.RequiresRestart;
+import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
@@ -58,18 +56,14 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.url_constants.UrlConstantResolverFactory;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.Journeys;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
-import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
-import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
-import org.chromium.components.content_settings.ContentSetting;
-import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.content_public.common.ResourceRequestBody;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.mojom.WindowOpenDisposition;
@@ -101,8 +95,6 @@ public class TabModelImplTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private TabModelObserver mTabModelObserver;
-
-    @Mock private TabModelActionListener mTabModelActionListener;
 
     private String mTestUrl;
     private WebPageStation mPage;
@@ -154,7 +146,7 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @DisabledTest(message = "https://crbug.com/1448777")
+    @DisabledTest(message = "https://crbug.com/40914476")
     public void validIndexAfterRestored_FromPreviousActivity() {
         mActivityTestRule.recreateActivity();
         ChromeTabbedActivity newActivity = mActivityTestRule.getActivity();
@@ -177,6 +169,8 @@ public class TabModelImplTest {
         mPage = Journeys.createIncognitoTabsWithWebPages(mPage, List.of(mTestUrl));
 
         mActivityTestRule.recreateActivity();
+        mActivityTestRule.waitForActivityNativeInitializationComplete();
+        mActivityTestRule.waitForActivityCompletelyLoaded();
         ChromeTabbedActivity newActivity = mActivityTestRule.getActivity();
         CriteriaHelper.pollUiThread(newActivity.getTabModelSelector()::isTabStateInitialized);
 
@@ -250,7 +244,9 @@ public class TabModelImplTest {
                     assertEquals(1, mTabModelJni.getCount());
 
                     GURL url = new GURL("https://www.chromium.org");
-                    Tab tab = mTabModelJni.openTabProgrammatically(url, 0);
+                    Tab tab =
+                            mTabModelJni.openTabProgrammatically(
+                                    url, 0, TabLaunchType.FROM_TAB_LIST_INTERFACE);
                     assertNotNull(tab);
                     assertEquals(url, tab.getUrl());
                     assertEquals(2, mTabModelJni.getCount());
@@ -273,7 +269,56 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
+    public void testOpenTabProgrammatically_Background() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    assertEquals(1, mTabModelJni.getCount());
+
+                    GURL url = new GURL("https://www.chromium.org");
+                    Tab tab =
+                            mTabModelJni.openTabProgrammatically(
+                                    url, 0, TabLaunchType.FROM_TAB_LIST_INTERFACE_BACKGROUND);
+                    assertNotNull(tab);
+                    assertEquals(url, tab.getUrl());
+                    assertEquals(2, mTabModelJni.getCount());
+
+                    Tab foundTab = mTabModelJni.getTabAt(0);
+                    assertNotNull(foundTab);
+                    assertEquals(tab, foundTab);
+                    assertEquals(url, foundTab.getUrl());
+                    assertEquals(
+                            TabLaunchType.FROM_TAB_LIST_INTERFACE_BACKGROUND,
+                            tab.getTabLaunchTypeAtCreation());
+
+                    assertFalse(
+                            willOpenInForeground(
+                                    TabLaunchType.FROM_TAB_LIST_INTERFACE_BACKGROUND,
+                                    tab.isIncognitoBranded(),
+                                    mTabModelJni.isIncognitoBranded()));
+                });
+    }
+
+    @Test
+    @SmallTest
+    public void testOpenTabProgrammatically_EmptyUrl() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    assertEquals(1, mTabModelJni.getCount());
+
+                    Tab tab =
+                            mTabModelJni.openTabProgrammatically(
+                                    GURL.emptyGURL(), 0, TabLaunchType.FROM_TAB_LIST_INTERFACE);
+                    assertNotNull(tab);
+                    GURL expectedUrl =
+                            UrlConstantResolverFactory.getForProfile(mTabModelJni.getProfile())
+                                    .getNtpGurl();
+                    assertEquals(expectedUrl, tab.getUrl());
+                    assertEquals(2, mTabModelJni.getCount());
+                });
+    }
+
+    @Test
+    @SmallTest
     public void testDuplicateTab() {
         // 0:Tab0 | 1:Tab1 (tabToDuplicate) | 2:Tab2
         GURL url = new GURL(mTestUrl);
@@ -325,10 +370,11 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
+    @DisabledTest(message = "https://crbug.com/590563552")
     public void testDuplicateTab_InsideTabGroup() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
+        TabModel tabModel = mPage.getTabModel();
         // 0:Tab0 | Group0: 1:Tab1 (tabToDuplicate), 2:Tab2, 3:Tab3
-        createTabGroup(3, filter);
+        createTabGroup(3, tabModel);
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -402,7 +448,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testDuplicateTab_PinnedTab() {
         mPage.openNewTabFast();
         // 0:Tab0 | 1:Tab1 (tabToDuplicate)
@@ -459,7 +504,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testPinUnpinTab() {
         createTabs(2);
 
@@ -520,14 +564,12 @@ public class TabModelImplTest {
                 });
 
         // Group tabs and add another tab.
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
+        TabModel tabModel = mPage.getTabModel();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     List<Tab> group0 = mTabModelJni.getAllTabs();
-                    filter.mergeListOfTabsToGroup(
-                            group0,
-                            group0.get(0),
-                            TabGroupModelFilter.MergeNotificationType.DONT_NOTIFY);
+                    tabModel.mergeListOfTabsToGroup(
+                            group0, group0.get(0), TabGroupMergeNotificationType.DONT_NOTIFY);
                 });
         createTab();
         // Group0: 0:Tab1, 1:Tab0, 2:Tab2 | 3:Tab3
@@ -553,7 +595,7 @@ public class TabModelImplTest {
                 });
 
         // Add a group with 2 tabs.
-        createTabGroup(2, filter);
+        createTabGroup(2, tabModel);
         // 0:Tab3 | Group0: 1:Tab1, 2:Tab0, 3:Tab2 | Group1: 4:Tab4, 5:Tab5
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -603,8 +645,8 @@ public class TabModelImplTest {
     @SmallTest
     public void testMoveTabToIndex_InsideTabGroup() {
         // Programmatically set up the tab state (PT is flaky)
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(3, filter);
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(3, tabModel);
         createTab();
         // 0:Tab0 | Group0: 1:Tab1, 2:Tab2, 3:Tab3 | 4:Tab4
 
@@ -644,9 +686,9 @@ public class TabModelImplTest {
     @SmallTest
     public void testMoveTabToIndex_TabGroupOf1() {
         // Programmatically set up the tab state (PT is flaky)
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(1, filter);
-        createTabGroup(1, filter);
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(1, tabModel);
+        createTabGroup(1, tabModel);
         createTab();
 
         // 0:Tab0 | Group0: 1:Tab1 | Group1: 2:Tab2 | 3:Tab3
@@ -693,10 +735,10 @@ public class TabModelImplTest {
     @Test
     @SmallTest
     public void testMoveGroupToIndex() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        List<Tab> g0 = createTabGroup(3, filter); // 1 2 3
+        TabModel tabModel = mPage.getTabModel();
+        List<Tab> g0 = createTabGroup(3, tabModel); // 1 2 3
         createTab(); // 4
-        List<Tab> g1 = createTabGroup(2, filter); // 5 6
+        List<Tab> g1 = createTabGroup(2, tabModel); // 5 6
         // 0:Tab0 | G0(1:Tab1, 2:Tab2, 3:Tab3) | 4:Tab4 | G1(5:Tab5, 6:Tab6)
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -749,10 +791,10 @@ public class TabModelImplTest {
     @Test
     @SmallTest
     public void testMoveGroupToIndex_TabGroupOf1() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        List<Tab> g0 = createTabGroup(1, filter); // 1
+        TabModel tabModel = mPage.getTabModel();
+        List<Tab> g0 = createTabGroup(1, tabModel); // 1
         createTab(); // 2
-        List<Tab> g1 = createTabGroup(3, filter); // 3 4 5
+        List<Tab> g1 = createTabGroup(3, tabModel); // 3 4 5
         // 0:Tab0 | G0(1:Tab1) | 2:Tab2 | G1(3:Tab3, 4:Tab4, 5:Tab5)
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -809,8 +851,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @DisabledTest(message = "crbug.com/447152102")
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testAddTab_CurrentTabPinned() {
         createTabs(4);
 
@@ -874,8 +914,8 @@ public class TabModelImplTest {
     @Test
     @SmallTest
     public void testAddTabsToGroup_existingGroup() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(2, filter);
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(2, tabModel);
         Tab tab3 = createTab();
         // 0:Tab0 | Group0: 1:Tab1, 2:Tab2 | 3:Tab3
 
@@ -903,8 +943,8 @@ public class TabModelImplTest {
     @Test
     @SmallTest
     public void testAddTabsToGroup_existingGroup_someTabsAlreadyInGroup() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(2, filter);
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(2, tabModel);
         Tab tab3 = createTab();
         // 0:Tab0 | Group0: 1:Tab1, 2:Tab2 | 3:Tab3
 
@@ -926,16 +966,16 @@ public class TabModelImplTest {
                     assertEquals(groupId, tab1.getTabGroupId());
                     assertEquals(groupId, tab2.getTabGroupId());
                     assertEquals(groupId, tab3.getTabGroupId());
-                    assertEquals(3, filter.getTabCountForGroup(groupId));
+                    assertEquals(3, tabModel.getTabCountForGroup(groupId));
                 });
     }
 
     @Test
     @SmallTest
     public void testAddTabsToGroup_existingGroup_someTabsInAnotherGroup() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(2, filter); // Group A: Tab1, Tab2
-        createTabGroup(2, filter); // Group B: Tab3, Tab4
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(2, tabModel); // Group A: Tab1, Tab2
+        createTabGroup(2, tabModel); // Group B: Tab3, Tab4
         // 0:Tab0 | GroupA: 1:Tab1, 2:Tab2 | GroupB: 3:Tab3, 4:Tab4
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -958,8 +998,8 @@ public class TabModelImplTest {
 
                     assertEquals(groupAId, tab3.getTabGroupId());
                     assertEquals(groupBId, tab4.getTabGroupId());
-                    assertEquals(3, filter.getTabCountForGroup(groupAId));
-                    assertEquals(1, filter.getTabCountForGroup(groupBId));
+                    assertEquals(3, tabModel.getTabCountForGroup(groupAId));
+                    assertEquals(1, tabModel.getTabCountForGroup(groupBId));
                 });
     }
 
@@ -992,8 +1032,8 @@ public class TabModelImplTest {
     @Test
     @SmallTest
     public void testUngroup() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(2, filter);
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(2, tabModel);
         // 0:Tab0 | Group0: 1:Tab1, 2:Tab2
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -1105,7 +1145,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void pinTab_NoExistingPinnedTabs_PinSingleTab() {
         createTabs(3);
 
@@ -1126,7 +1165,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void pinTab_PinMultipleTabs() {
         createTabs(3);
 
@@ -1157,7 +1195,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void unpinTab_NoExistingUnpinnedTabs_UnpinSingleTab() {
         createTabs(3);
 
@@ -1193,7 +1230,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void unpinTab_ExistingUnpinnedTabs_UnpinSingleTab() {
         createTabs(3);
 
@@ -1232,7 +1268,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void pinTab_thenUnpinTab_verifyObserverCalls() {
         createTabs(3);
 
@@ -1248,24 +1283,20 @@ public class TabModelImplTest {
                     tabModel.pinTab(tab2.getId(), /* showUngroupDialog= */ false);
 
                     verify(mTabModelObserver).didMoveTab(tab2, 0, 2);
-                    verify(mTabModelObserver).willChangePinState(tab2);
                     verify(mTabModelObserver).didChangePinState(tab2);
 
                     tabModel.pinTab(tab1.getId(), /* showUngroupDialog= */ false);
 
                     verify(mTabModelObserver).didMoveTab(tab1, 1, 2);
-                    verify(mTabModelObserver).willChangePinState(tab1);
                     verify(mTabModelObserver).didChangePinState(tab1);
 
                     tabModel.unpinTab(tab2.getId());
 
                     verify(mTabModelObserver).didMoveTab(tab2, 1, 0);
-                    verify(mTabModelObserver, times(2)).willChangePinState(tab2);
                     verify(mTabModelObserver, times(2)).didChangePinState(tab2);
 
                     tabModel.unpinTab(tab1.getId());
 
-                    verify(mTabModelObserver, times(2)).willChangePinState(tab1);
                     verify(mTabModelObserver, times(2)).didChangePinState(tab1);
 
                     // Cleanup.
@@ -1344,216 +1375,13 @@ public class TabModelImplTest {
                 });
     }
 
+    // Basic integration test verifying regular and incognito TabModel JNI bridging.
+    // Additional coverage is in TabModelJniBridgeTest (tab_model_jni_bridge_browsertest.cc).
     @Test
     @SmallTest
-    public void testSetMuteSetting() {
-        WebPageStation page = mPage.loadWebPageProgrammatically(mTestUrl);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    assertEquals(1, mTabModelJni.getCount());
-                    List<Tab> tabsToMute = mTabModelJni.getAllTabs();
-                    Tab tab = tabsToMute.get(0);
-                    assertFalse(
-                            "Tab should not be muted initially.",
-                            tab.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ true);
-                    assertTrue(
-                            "Tab should be muted after setting.",
-                            tab.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ false);
-                    assertFalse(
-                            "Tab should be unmuted after setting.",
-                            tab.getWebContents().isAudioMuted());
-                });
-
-        page.loadWebPageProgrammatically("chrome://version");
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    List<Tab> tabsToMute = mTabModelJni.getAllTabs();
-                    Tab tab = tabsToMute.get(0);
-                    assertFalse(
-                            "WebContents should not be muted initially",
-                            tab.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ true);
-                    assertTrue("WebContents should be muted", tab.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ false);
-                    assertFalse(
-                            "WebContents shouldn't be muted", tab.getWebContents().isAudioMuted());
-                });
-    }
-
-    @Test
-    @SmallTest
-    public void testSetMuteSetting_MultipleTabs() {
-        // First tab is Chrome Scheme to test mute persistence.
-        WebPageStation page = mPage.loadWebPageProgrammatically("chrome://version");
-        page.openNewTabFast().loadWebPageProgrammatically(mTestUrl);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    assertEquals(2, mTabModelJni.getCount());
-                    List<Tab> tabsToMute = mTabModelJni.getAllTabs();
-
-                    Tab tab1 = tabsToMute.get(0);
-                    Tab tab2 = tabsToMute.get(1);
-
-                    assertFalse(
-                            "Tab 1 should not be muted initially.",
-                            tab1.getWebContents().isAudioMuted());
-                    assertFalse(
-                            "Tab 2 should not be muted initially.",
-                            tab2.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ true);
-
-                    // Tab 1 should remain muted because of TabMutedReason.
-                    // SoundContentSettingObserver originally would reset the mute setting for
-                    // Chrome Schemes if there was no TabMutedReason.
-                    assertTrue("Tab 1 should be muted.", tab1.getWebContents().isAudioMuted());
-                    assertTrue("Tab 2 should be muted.", tab2.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ false);
-
-                    assertFalse("Tab 1 should be unmuted.", tab1.getWebContents().isAudioMuted());
-                    assertFalse("Tab 2 should be unmuted.", tab2.getWebContents().isAudioMuted());
-                });
-    }
-
-    @Test
-    @SmallTest
-    public void testSetMuteSetting_SameSite() {
-        WebPageStation page = mPage.loadWebPageProgrammatically(mTestUrl);
-        String secondUrl =
-                mActivityTestRule.getTestServer().getURL("/chrome/test/data/android/simple.html");
-        page.openNewTabFast().loadWebPageProgrammatically(secondUrl);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    Tab tab1 = mTabModelJni.getTabAt(0);
-                    Tab tab2 = mTabModelJni.getTabAt(1);
-
-                    assertFalse(
-                            "Tab 1 should not be muted initially.",
-                            tab1.getWebContents().isAudioMuted());
-                    assertFalse(
-                            "Tab 2 should not be muted initially.",
-                            tab2.getWebContents().isAudioMuted());
-
-                    List<Tab> tabsToMute = List.of(tab1);
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ true);
-
-                    assertTrue(
-                            "Tab 1 should be muted after setting.",
-                            tab1.getWebContents().isAudioMuted());
-                    assertTrue(
-                            "Tab 2 should also be muted as it's the same site.",
-                            tab2.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(tabsToMute, /* mute= */ false);
-
-                    assertFalse(
-                            "Tab 1 should be unmuted after setting.",
-                            tab1.getWebContents().isAudioMuted());
-                    assertFalse(
-                            "Tab 2 should also be unmuted as it's the same site.",
-                            tab2.getWebContents().isAudioMuted());
-                });
-    }
-
-    @Test
-    @SmallTest
-    public void testSetMuteSetting_WithWildcardPattern() {
-        final String host = "example.com";
-        final String subdomainUrl =
-                mActivityTestRule.getTestServer().getURLWithHostName("sub." + host, "/test.html");
-        final String anotherSubdomainUrl =
-                mActivityTestRule
-                        .getTestServer()
-                        .getURLWithHostName("another." + host, "/test.html");
-        final String wildcardPattern = "[*.]" + host;
-        final Tab tab = mPage.getTab();
-
-        // Set a wildcard rule to BLOCK sound for all subdomains.
-        ThreadUtils.runOnUiThreadBlocking(
-                () ->
-                        WebsitePreferenceBridge.setContentSettingCustomScope(
-                                mTabModelJni.getProfile(),
-                                ContentSettingsType.SOUND,
-                                wildcardPattern,
-                                WebsitePreferenceBridge.SITE_WILDCARD,
-                                ContentSetting.BLOCK));
-
-        mPage.loadWebPageProgrammatically(subdomainUrl);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    assertTrue(
-                            "Tab should be muted by wildcard rule",
-                            tab.getWebContents().isAudioMuted());
-
-                    mTabModelJni.setMuteSetting(List.of(tab), /* mute= */ false);
-                    assertFalse(
-                            "Tab should be unmuted by the new, specific exception.",
-                            tab.getWebContents().isAudioMuted());
-
-                    @ContentSetting
-                    int setting =
-                            WebsitePreferenceBridge.getContentSetting(
-                                    mTabModelJni.getProfile(),
-                                    ContentSettingsType.SOUND,
-                                    new GURL(subdomainUrl),
-                                    new GURL(subdomainUrl));
-
-                    assertEquals(
-                            "Site should block sound by the new, specific exception.",
-                            ContentSetting.ALLOW,
-                            setting);
-
-                    setting =
-                            WebsitePreferenceBridge.getContentSetting(
-                                    mTabModelJni.getProfile(),
-                                    ContentSettingsType.SOUND,
-                                    new GURL(anotherSubdomainUrl),
-                                    new GURL(anotherSubdomainUrl));
-                    assertEquals(
-                            "Another subdomain should still have sound blocked by the wildcard.",
-                            ContentSetting.BLOCK,
-                            setting);
-
-                    // Cleanup
-                    WebsitePreferenceBridge.setContentSettingCustomScope(
-                            mTabModelJni.getProfile(),
-                            ContentSettingsType.SOUND,
-                            wildcardPattern,
-                            WebsitePreferenceBridge.SITE_WILDCARD,
-                            ContentSetting.DEFAULT);
-
-                    setting =
-                            WebsitePreferenceBridge.getContentSetting(
-                                    mTabModelJni.getProfile(),
-                                    ContentSettingsType.SOUND,
-                                    new GURL(anotherSubdomainUrl),
-                                    new GURL(anotherSubdomainUrl));
-                    assertEquals(
-                            "Another subdomain should allow sound again after wildcard rule is"
-                                    + " removed.",
-                            ContentSetting.ALLOW,
-                            setting);
-                });
-    }
-
-    @Test
-    @SmallTest
-    @DisableIf.Device(
-            DeviceFormFactor.DESKTOP) // TODO(crbug.com/479863847): Test failing on Desktop bot
     // TODO(crbug.com/457847264): Change to @Restriction(DeviceFormFactor.PHONE) after launch
     @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testSetMuteSetting_Incognito() {
+    public void testSetMuteSetting() {
         WebPageStation page = mPage.loadWebPageProgrammatically(mTestUrl);
         Journeys.createIncognitoTabsWithWebPages(page, List.of(mTestUrl));
         TabModel incognitoTabModel =
@@ -1656,9 +1484,7 @@ public class TabModelImplTest {
                 });
         if (expectReparent) {
             CriteriaHelper.pollUiThread(
-                    () ->
-                            MultiWindowUtils.getInstanceCountWithFallback(PersistedInstanceType.ANY)
-                                    == 2,
+                    () -> MultiWindowUtils.getInstanceCount(PersistedInstanceType.ANY) == 2,
                     "Expected new window to be created");
         } else {
             assertEquals(
@@ -1670,7 +1496,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testPinTab_TryPinningExistingPinnedTab() {
         createTabs(2);
 
@@ -1706,7 +1531,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testUnpinTab_AlreadyUnpinned() {
         createTabs(2);
 
@@ -1730,36 +1554,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @DisableFeatures({
-        ChromeFeatureList.ANDROID_PINNED_TABS,
-        ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP
-    })
-    public void removePinState_WhenFeatureDisabled() {
-        createTabs(2);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    TabModel tabModel =
-                            mActivityTestRule.getActivity().getTabModelSelector().getModel(false);
-                    assertEquals(3, tabModel.getCount());
-
-                    Tab tab1 = tabModel.getTabAt(/* index= */ 1);
-                    tab1.setIsPinned(true);
-                    tabModel.getTabRemover().removeTab(tab1, /* allowDialog= */ false);
-                    assertEquals(2, tabModel.getCount());
-
-                    tabModel.addTab(
-                            tab1,
-                            -1,
-                            TabLaunchType.FROM_RESTORE,
-                            TabCreationState.FROZEN_ON_RESTORE);
-                    assertFalse(tab1.getIsPinned());
-                });
-    }
-
-    @Test
-    @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testGetPinnedTabsCount() {
         createTabs(3);
 
@@ -1788,7 +1582,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void restoreMultiplePinnedTabs_OrderIsPreserved() {
         createTabs(4); // Creates 5 tabs in total (including the initial one)
 
@@ -1913,15 +1706,13 @@ public class TabModelImplTest {
         }
     }
 
-    private List<Tab> createTabGroup(int numberOfTabs, TabGroupModelFilter filter) {
+    private List<Tab> createTabGroup(int numberOfTabs, TabModel tabModel) {
         List<Tab> tabs = new ArrayList<>();
         for (int i = 0; i < numberOfTabs; i++) tabs.add(createTab());
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
-                        filter.mergeListOfTabsToGroup(
-                                tabs,
-                                tabs.get(0),
-                                TabGroupModelFilter.MergeNotificationType.DONT_NOTIFY));
+                        tabModel.mergeListOfTabsToGroup(
+                                tabs, tabs.get(0), TabGroupMergeNotificationType.DONT_NOTIFY));
         return tabs;
     }
 
@@ -1981,10 +1772,6 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures({
-        ChromeFeatureList.ANDROID_PINNED_TABS,
-        ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP
-    })
     public void testPinUnpinTab_RecordsHistogram() {
         createTabs(2);
 
@@ -2010,10 +1797,9 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
-    public void testPinTabInGroup_ActionListener_Accept() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(1, filter); // Group with 1 tab.
+    public void testPinTabInGroup_Accept() {
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(1, tabModel); // Group with 1 tab.
         // 0:Tab0 | Group0: 1:Tab1
 
         Tab tab1 = ThreadUtils.runOnUiThreadBlocking(() -> mTabModelJni.getTabAt(1));
@@ -2022,17 +1808,12 @@ public class TabModelImplTest {
                 () -> {
                     assertNotNull(tab1.getTabGroupId());
 
-                    mTabModelJni.pinTab(
-                            tab1.getId(), /* showUngroupDialog= */ true, mTabModelActionListener);
+                    mTabModelJni.pinTab(tab1.getId(), /* showUngroupDialog= */ true);
                 });
-        onViewWaiting(withText(R.string.delete_tab_group_action)).perform(click());
+        waitForView(withText(R.string.delete_tab_group_action)).click();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    verify(mTabModelActionListener)
-                            .onConfirmationDialogResult(
-                                    eq(TabModelActionListener.DialogType.SYNC),
-                                    eq(ActionConfirmationResult.CONFIRMATION_POSITIVE));
                     assertTrue(tab1.getIsPinned());
                     assertNull(tab1.getTabGroupId());
 
@@ -2046,10 +1827,10 @@ public class TabModelImplTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
-    public void testPinTabInGroup_ActionListener_Reject() {
-        TabGroupModelFilter filter = mPage.getTabGroupModelFilter();
-        createTabGroup(1, filter); // Group with 1 tab.
+    @Restriction(DeviceFormFactor.PHONE_OR_TABLET) // crbug.com/503008051
+    public void testPinTabInGroup_Reject() {
+        TabModel tabModel = mPage.getTabModel();
+        createTabGroup(1, tabModel); // Group with 1 tab.
         // 0:Tab0 | Group0: 1:Tab1
 
         Tab tab1 = ThreadUtils.runOnUiThreadBlocking(() -> mTabModelJni.getTabAt(1));
@@ -2058,19 +1839,12 @@ public class TabModelImplTest {
                 () -> {
                     assertNotNull(tab1.getTabGroupId());
 
-                    mTabModelJni.pinTab(
-                            tab1.getId(), /* showUngroupDialog= */ true, mTabModelActionListener);
+                    mTabModelJni.pinTab(tab1.getId(), /* showUngroupDialog= */ true);
                 });
-        onViewWaiting(withText(R.string.cancel)).perform(click());
+        waitForView(withText(R.string.cancel)).click();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    TabModel tabModel =
-                            mActivityTestRule.getActivity().getTabModelSelector().getModel(false);
-                    verify(mTabModelActionListener)
-                            .onConfirmationDialogResult(
-                                    eq(TabModelActionListener.DialogType.SYNC),
-                                    eq(ActionConfirmationResult.CONFIRMATION_NEGATIVE));
                     assertEquals(1, mTabModelJni.indexOf(tab1));
                     assertFalse(tab1.getIsPinned());
                     assertNotNull(tab1.getTabGroupId());

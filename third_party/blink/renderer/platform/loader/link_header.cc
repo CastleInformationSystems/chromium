@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/platform/loader/link_header.h"
 
+#include <optional>
 #include <string_view>
 
 #include "base/strings/string_util.h"
@@ -49,8 +50,6 @@ static LinkHeader::LinkParameterName ParameterNameFromString(
     return LinkHeader::kLinkParameterImageSrcset;
   if (base::EqualsCaseInsensitiveASCII(name, "imagesizes"))
     return LinkHeader::kLinkParameterImageSizes;
-  if (base::EqualsCaseInsensitiveASCII(name, "anchor"))
-    return LinkHeader::kLinkParameterAnchor;
 
   // "header-integrity" and "variants" and "variant-key" are used only for
   // SignedExchangeSubresourcePrefetch.
@@ -74,17 +73,17 @@ static LinkHeader::LinkParameterName ParameterNameFromString(
 
 void LinkHeader::SetValue(LinkParameterName name, const String& value) {
   if (name == kLinkParameterRel && !rel_) {
-    rel_ = value.DeprecatedLower();
+    rel_ = value.ToAsciiLower();
   } else if (name == kLinkParameterAnchor) {
     anchor_ = value;
   } else if (name == kLinkParameterCrossOrigin) {
     cross_origin_ = value;
   } else if (name == kLinkParameterAs) {
-    as_ = value.DeprecatedLower();
+    as_ = value.ToAsciiLower();
   } else if (name == kLinkParameterType) {
-    mime_type_ = value.DeprecatedLower();
+    mime_type_ = value.ToAsciiLower();
   } else if (name == kLinkParameterMedia) {
-    media_ = value.DeprecatedLower();
+    media_ = value.ToAsciiLower();
   } else if (name == kLinkParameterNonce) {
     nonce_ = value;
   } else if (name == kLinkParameterIntegrity) {
@@ -130,7 +129,7 @@ LinkHeader::LinkHeader(Iterator begin, Iterator end) : is_valid_(true) {
   // https://tools.ietf.org/html/rfc5988#section-5.2
   // Blink uses "anchor" parameters only for SignedExchangeSubresourcePrefetch
   // and the rel is "alternate".
-  if (anchor_.has_value() && rel_ != "alternate")
+  if (!anchor_.IsNull() && rel_ != "alternate")
     is_valid_ = false;
 }
 

@@ -4,7 +4,10 @@
 
 #include "partition_alloc/shim/allocator_shim.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -132,6 +135,22 @@ class AllocatorShimTest : public testing::Test {
     }
     return g_mock_dispatch.next->alloc_aligned_function(alignment, size,
                                                         alloc_token, context);
+  }
+
+  static void* MockAllocAlignedUnchecked(size_t alignment,
+                                         size_t size,
+                                         AllocToken alloc_token,
+                                         void* context) {
+    if (instance_) {
+      if (size < MaxSizeTracked()) {
+        ++(instance_->allocs_intercepted_by_size[size]);
+      }
+      if (alignment < MaxSizeTracked()) {
+        ++(instance_->allocs_intercepted_by_alignment[alignment]);
+      }
+    }
+    return g_mock_dispatch.next->alloc_aligned_unchecked_function(
+        alignment, size, alloc_token, context);
   }
 
   static void* MockRealloc(void* address,
@@ -310,6 +329,18 @@ class AllocatorShimTest : public testing::Test {
         size, alignment, alloc_token, context);
   }
 
+  static void* MockAlignedCallocUnchecked(size_t n,
+                                          size_t size,
+                                          size_t alignment,
+                                          AllocToken alloc_token,
+                                          void* context) {
+    if (instance_ && alignment < MaxSizeTracked()) {
+      ++instance_->aligned_zero_allocs_intercepted_by_alignment[alignment];
+    }
+    return g_mock_dispatch.next->aligned_calloc_unchecked_function(
+        n, size, alignment, alloc_token, context);
+  }
+
   static void* MockAlignedRealloc(void* address,
                                   size_t size,
                                   size_t alignment,
@@ -362,6 +393,7 @@ class AllocatorShimTest : public testing::Test {
     allocs_intercepted_by_size.resize(MaxSizeTracked());
     allocs_intercepted_by_alignment.resize(MaxSizeTracked());
     zero_allocs_intercepted_by_size.resize(MaxSizeTracked());
+    aligned_zero_allocs_intercepted_by_alignment.resize(MaxSizeTracked());
     reallocs_intercepted_by_size.resize(MaxSizeTracked());
     reallocs_intercepted_by_addr.resize(MaxSizeTracked());
     frees_intercepted_by_addr.resize(MaxSizeTracked());
@@ -401,6 +433,7 @@ class AllocatorShimTest : public testing::Test {
   std::vector<size_t> allocs_intercepted_by_size;
   std::vector<size_t> allocs_intercepted_by_alignment;
   std::vector<size_t> zero_allocs_intercepted_by_size;
+  std::vector<size_t> aligned_zero_allocs_intercepted_by_alignment;
   std::vector<size_t> reallocs_intercepted_by_size;
   std::vector<size_t> reallocs_intercepted_by_addr;
   std::vector<size_t> frees_intercepted_by_addr;
@@ -435,36 +468,37 @@ class ThreadDelegateForNewHandlerTest : public base::PlatformThread::Delegate {
 AllocatorShimTest* AllocatorShimTest::instance_ = nullptr;
 
 AllocatorDispatch g_mock_dispatch = {
-    &AllocatorShimTest::MockAlloc,          /* alloc_function */
-    &AllocatorShimTest::MockAllocUnchecked, /* alloc_unchecked_function */
-    &AllocatorShimTest::MockAllocZeroInit, /* alloc_zero_initialized_function */
-    &AllocatorShimTest::
-        MockAllocZeroInitUnchecked, /* alloc_zero_initialized_unchecked_function
-                                     */
-    &AllocatorShimTest::MockAllocAligned,      /* alloc_aligned_function */
-    &AllocatorShimTest::MockRealloc,           /* realloc_function */
-    &AllocatorShimTest::MockReallocUnchecked,  /* realloc_unchecked_function */
-    &AllocatorShimTest::MockFree,              /* free_function */
-    &AllocatorShimTest::MockFreeWithSize,      /* free_with_size_function */
-    &AllocatorShimTest::MockFreeWithAlignment, /* free_with_alignment_function
-                                                */
-    &AllocatorShimTest::
-        MockFreeWithSizeAndAlignment, /* free_with_size_and_alignment_function
-                                       */
-    &AllocatorShimTest::MockGetSizeEstimate, /* get_size_estimate_function */
-    &AllocatorShimTest::MockGoodSize,        /* good_size */
-    &AllocatorShimTest::MockClaimedAddress,  /* claimed_address_function */
-    &AllocatorShimTest::MockBatchMalloc,     /* batch_malloc_function */
-    &AllocatorShimTest::MockBatchFree,       /* batch_free_function */
-    &AllocatorShimTest::MockTryFreeDefault,  /* try_free_default_function */
-    &AllocatorShimTest::MockAlignedMalloc,   /* aligned_malloc_function */
-    &AllocatorShimTest::MockAlignedMallocUnchecked,
-    /* aligned_malloc_unchecked_function */
-    &AllocatorShimTest::MockAlignedRealloc, /* aligned_realloc_function */
-    &AllocatorShimTest::MockAlignedReallocUnchecked,
-    /* aligned_realloc_unchecked_function */
-    &AllocatorShimTest::MockAlignedFree, /* aligned_free_function */
-    nullptr,                             /* next */
+    .alloc_function = &AllocatorShimTest::MockAlloc,
+    .alloc_unchecked_function = &AllocatorShimTest::MockAllocUnchecked,
+    .alloc_zero_initialized_function = &AllocatorShimTest::MockAllocZeroInit,
+    .alloc_zero_initialized_unchecked_function =
+        &AllocatorShimTest::MockAllocZeroInitUnchecked,
+    .alloc_aligned_function = &AllocatorShimTest::MockAllocAligned,
+    .alloc_aligned_unchecked_function =
+        &AllocatorShimTest::MockAllocAlignedUnchecked,
+    .realloc_function = &AllocatorShimTest::MockRealloc,
+    .realloc_unchecked_function = &AllocatorShimTest::MockReallocUnchecked,
+    .free_function = &AllocatorShimTest::MockFree,
+    .free_with_size_function = &AllocatorShimTest::MockFreeWithSize,
+    .free_with_alignment_function = &AllocatorShimTest::MockFreeWithAlignment,
+    .free_with_size_and_alignment_function =
+        &AllocatorShimTest::MockFreeWithSizeAndAlignment,
+    .get_size_estimate_function = &AllocatorShimTest::MockGetSizeEstimate,
+    .good_size_function = &AllocatorShimTest::MockGoodSize,
+    .claimed_address_function = &AllocatorShimTest::MockClaimedAddress,
+    .batch_malloc_function = &AllocatorShimTest::MockBatchMalloc,
+    .batch_free_function = &AllocatorShimTest::MockBatchFree,
+    .try_free_default_function = &AllocatorShimTest::MockTryFreeDefault,
+    .aligned_malloc_function = &AllocatorShimTest::MockAlignedMalloc,
+    .aligned_malloc_unchecked_function =
+        &AllocatorShimTest::MockAlignedMallocUnchecked,
+    .aligned_calloc_unchecked_function =
+        &AllocatorShimTest::MockAlignedCallocUnchecked,
+    .aligned_realloc_function = &AllocatorShimTest::MockAlignedRealloc,
+    .aligned_realloc_unchecked_function =
+        &AllocatorShimTest::MockAlignedReallocUnchecked,
+    .aligned_free_function = &AllocatorShimTest::MockAlignedFree,
+    .next = nullptr,
 };
 
 TEST_F(AllocatorShimTest, InterceptLibcSymbols) {
@@ -664,10 +698,86 @@ TEST_F(AllocatorShimTest, AlignedReallocSizeZeroFrees) {
 }
 #endif  // PA_BUILDFLAG(IS_WIN)
 
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) || PA_BUILDFLAG(IS_WIN)
+template <size_t kSize>
+bool IsZeroed(const std::array<uint8_t, kSize>& bytes) {
+  return std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0; });
+}
+
+// Checks UncheckedAlignedCalloc() of `kSize` bytes. The memory is accessed as
+// std::arrays of the allocated sizes, so that their types bound the accesses.
+template <size_t kSize>
+void CheckUncheckedAlignedCalloc(size_t alignment) {
+  SCOPED_TRACE(testing::Message()
+               << "size: " << kSize << ", alignment: " << alignment);
+  using Bytes = std::array<uint8_t, kSize>;
+
+  // Frees memory with other contents, which the zeroed allocation below may
+  // reuse.
+  auto* dirty =
+      static_cast<Bytes*>(UncheckedAlignedAlloc(sizeof(Bytes), alignment));
+  ASSERT_NE(nullptr, dirty);
+  std::ranges::fill(*dirty, uint8_t{0xA5});
+  UncheckedAlignedFree(dirty);
+
+  auto* zeroed =
+      static_cast<Bytes*>(UncheckedAlignedCalloc(1, sizeof(Bytes), alignment));
+  ASSERT_NE(nullptr, zeroed);
+  EXPECT_EQ(0u, reinterpret_cast<uintptr_t>(zeroed) % alignment);
+  EXPECT_TRUE(IsZeroed(*zeroed));
+
+  // The memory is resized and freed like that of UncheckedAlignedAlloc().
+  using Resized = std::array<Bytes, 2>;
+  auto* resized = static_cast<Resized*>(
+      UncheckedAlignedRealloc(zeroed, sizeof(Resized), alignment));
+  ASSERT_NE(nullptr, resized);
+  EXPECT_EQ(0u, reinterpret_cast<uintptr_t>(resized) % alignment);
+  EXPECT_TRUE(IsZeroed((*resized)[0]));
+  UncheckedAlignedFree(resized);
+}
+
+TEST_F(AllocatorShimTest, UncheckedAlignedCalloc) {
+  InsertAllocatorDispatch(&g_mock_dispatch);
+
+  // Alignments up to, and larger than, a partition page.
+  constexpr size_t kAlignments[] = {16, 64, 4096, 1 << 18};
+  for (size_t alignment : kAlignments) {
+    // Sizes served from buckets, and larger ones, which PartitionAlloc
+    // direct-maps and doesn't zero again.
+    CheckUncheckedAlignedCalloc<1>(alignment);
+    CheckUncheckedAlignedCalloc<100>(alignment);
+    CheckUncheckedAlignedCalloc<4097>(alignment);
+    CheckUncheckedAlignedCalloc<100000>(alignment);
+    CheckUncheckedAlignedCalloc<(1 << 20) + 1>(alignment);
+    if (alignment < MaxSizeTracked()) {
+      // One for each size above.
+      EXPECT_GE(aligned_zero_allocs_intercepted_by_alignment[alignment], 5u);
+    }
+  }
+
+  // Multiple elements.
+  using Element = std::array<uint8_t, 1000>;
+  auto* elements = static_cast<std::array<Element, 3>*>(
+      UncheckedAlignedCalloc(3, sizeof(Element), 64));
+  ASSERT_NE(nullptr, elements);
+  EXPECT_EQ(0u, reinterpret_cast<uintptr_t>(elements) % 64);
+  EXPECT_TRUE(std::ranges::all_of(*elements, IsZeroed<1000>));
+  UncheckedAlignedFree(elements);
+  EXPECT_GE(frees_intercepted_by_addr[Hash(elements)], 1u);
+
+  RemoveAllocatorDispatchForTesting(&g_mock_dispatch);
+}
+#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) || PA_BUILDFLAG(IS_WIN)
+
 // PartitionAlloc disallows large allocations to avoid errors with int
 // overflows.
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
 struct TooLarge {
+  char padding1[1UL << 31];
+  int padding2;
+};
+
+struct alignas(64) TooLargeAligned {
   char padding1[1UL << 31];
   int padding2;
 };
@@ -678,6 +788,26 @@ TEST_F(AllocatorShimTest, NewNoThrowTooLarge) {
 
   TooLarge* too_large_struct = new (std::nothrow) TooLarge;
   EXPECT_EQ(nullptr, too_large_struct);
+
+  char* too_large_aligned_array =
+      new (std::align_val_t(64), std::nothrow) char[(1UL << 31) + 100];
+  EXPECT_EQ(nullptr, too_large_aligned_array);
+
+  TooLargeAligned* too_large_aligned_struct =
+      new (std::nothrow) TooLargeAligned;
+  EXPECT_EQ(nullptr, too_large_aligned_struct);
+
+  size_t max_size = std::numeric_limits<size_t>::max() - 4096;
+  char* max_size_array = new (std::nothrow) char[max_size];
+  EXPECT_EQ(nullptr, max_size_array);
+
+  char* max_size_aligned_array =
+      new (std::align_val_t(64), std::nothrow) char[max_size];
+  EXPECT_EQ(nullptr, max_size_aligned_array);
+
+  void* max_size_operator_new =
+      ::operator new(max_size, std::align_val_t(64), std::nothrow);
+  EXPECT_EQ(nullptr, max_size_operator_new);
 }
 #endif
 
@@ -809,15 +939,15 @@ TEST_F(AllocatorShimTest, InterceptCLibraryFunctions) {
   // accept that allocations and deallocations will not be matched at all times.
   // It is however essential for PartitionAlloc, which is exercized in the test
   // below.
-#ifndef COMPONENT_BUILD
+#if !PA_BUILDFLAG(IS_COMPONENT_BUILD)
   // Calls vasprintf() indirectly, see below.
   counts_before = counts_after;
   std::stringstream stream;
   stream << std::setprecision(1) << std::showpoint << std::fixed << 1.e38;
-  EXPECT_GT(stream.str().size(), 30u);
+  EXPECT_GT(stream.view().size(), 30u);
   counts_after = total_counts(allocs_intercepted_by_size);
   EXPECT_GT(counts_after, counts_before);
-#endif  // COMPONENT_BUILD
+#endif  // !PA_BUILDFLAG(IS_COMPONENT_BUILD)
 
   RemoveAllocatorDispatchForTesting(&g_mock_dispatch);
 }
@@ -829,7 +959,7 @@ TEST_F(AllocatorShimTest, InterceptVasprintf) {
   // libc, which we should intercept.
   std::stringstream stream;
   stream << std::setprecision(1) << std::showpoint << std::fixed << 1.e38;
-  EXPECT_GT(stream.str().size(), 30u);
+  EXPECT_GT(stream.view().size(), 30u);
   // Should not crash.
 }
 
@@ -878,6 +1008,36 @@ TEST_F(AllocatorShimTest, MallocGoodSize) {
   EXPECT_GE(good_size, kTestSize);
 }
 
+// Regression test: MallocZoneSize crash on freed direct-mapped allocation.
+// On macOS, the system (CoreFoundation/AppKit) may call malloc_zone_size()
+// for any pointer, including pointers in super pages that have been freed
+// and decommitted. Without the fix, this would SIGBUS when accessing
+// decommitted metadata.
+TEST_F(AllocatorShimTest, MallocSizeOnFreedDirectMapDoesNotCrash) {
+  // Allocate a large block that will be direct-mapped by PartitionAlloc.
+  // Direct-mapped allocations are immediately unmapped (via UnmapNow) when
+  // freed, so the super page metadata becomes inaccessible.
+  constexpr size_t kLargeSize = 2 * 1024 * 1024;  // 2 MiB
+  void* ptr = malloc(kLargeSize);
+  ASSERT_NE(ptr, nullptr);
+
+  // Verify malloc_size works while the allocation is alive.
+  size_t size_before_free = malloc_size(ptr);
+  EXPECT_GE(size_before_free, kLargeSize);
+
+  // Free the allocation. For direct-mapped allocations, this calls UnmapNow
+  // which decommits the super page and its metadata.
+  free(ptr);
+
+  // Now call malloc_size on the freed pointer. This exercises the same code
+  // path as the crash: MallocZoneSize -> ShimGetSizeEstimate ->
+  // GetSizeEstimate. Before the fix, this would SIGBUS on decommitted
+  // metadata. After the fix, the ReservationOffsetTable check returns 1
+  // (claiming ownership without accessing decommitted metadata).
+  size_t size_after_free = malloc_size(ptr);
+  EXPECT_EQ(size_after_free, 1u);
+}
+
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) && PA_BUILDFLAG(IS_APPLE)
 
 TEST_F(AllocatorShimTest, OptimizeAllocatorDispatchTable) {
@@ -888,6 +1048,9 @@ TEST_F(AllocatorShimTest, OptimizeAllocatorDispatchTable) {
   InsertAllocatorDispatch(&empty_dispatch);
   const AllocatorDispatch* head = GetAllocatorDispatchChainHeadForTesting();
   EXPECT_EQ(head->alloc_function, prev->alloc_function);
+  EXPECT_EQ(head->alloc_aligned_function, prev->alloc_aligned_function);
+  EXPECT_EQ(head->alloc_aligned_unchecked_function,
+            prev->alloc_aligned_unchecked_function);
   EXPECT_EQ(head->realloc_function, prev->realloc_function);
   EXPECT_EQ(head->free_function, prev->free_function);
   EXPECT_EQ(head->get_size_estimate_function, prev->get_size_estimate_function);
@@ -900,6 +1063,9 @@ TEST_F(AllocatorShimTest, OptimizeAllocatorDispatchTable) {
   InsertAllocatorDispatch(&non_empty_dispatch);
   head = GetAllocatorDispatchChainHeadForTesting();
   EXPECT_EQ(head->alloc_function, prev->alloc_function);
+  EXPECT_EQ(head->alloc_aligned_function, prev->alloc_aligned_function);
+  EXPECT_EQ(head->alloc_aligned_unchecked_function,
+            prev->alloc_aligned_unchecked_function);
   EXPECT_EQ(head->realloc_function, prev->realloc_function);
   EXPECT_EQ(head->free_function, prev->free_function);
   EXPECT_NE(head->get_size_estimate_function, prev->get_size_estimate_function);
@@ -942,11 +1108,11 @@ class AllocatorShimCppOperatorTest : public AllocatorShimTest {
 
  protected:
   static constexpr size_t GetAllocSize(size_t size, size_t alignment) {
-#if !PA_BUILDFLAG(IS_APPLE) || !defined(COMPONENT_BUILD)
+#if !PA_BUILDFLAG(IS_APPLE) || !PA_BUILDFLAG(IS_COMPONENT_BUILD)
     return size;
 #else
     return partition_alloc::internal::base::bits::AlignUp(size, alignment);
-#endif  // !PA_BUILDFLAG(IS_APPLE) || !defined(COMPONENT_BUILD)
+#endif  // !PA_BUILDFLAG(IS_APPLE) || !PA_BUILDFLAG(IS_COMPONENT_BUILD)
   }
 
   // Tests `operator new()` and `operator delete()` against `T`.
@@ -1075,12 +1241,12 @@ class AllocatorShimCppOperatorTest : public AllocatorShimTest {
 // On Apple component-builds, all deallocations are routed to `try_free_default`
 // and size information will be missing.
 #if PA_BUILDFLAG(SHIM_SUPPORTS_SIZED_DEALLOC) && \
-    (!PA_BUILDFLAG(IS_APPLE) || !defined(COMPONENT_BUILD))
+    (!PA_BUILDFLAG(IS_APPLE) || !PA_BUILDFLAG(IS_COMPONENT_BUILD))
 #define ASSERT_TRUE_IFF_SIZED(a) ASSERT_TRUE(a)
 #else
 #define ASSERT_TRUE_IFF_SIZED(a) ASSERT_FALSE(a)
 #endif  // PA_BUILDFLAG(SHIM_SUPPORTS_SIZED_DEALLOC) && (!PA_BUILDFLAG(IS_APPLE)
-        // || !defined(COMPONENT_BUILD))
+        // || !PA_BUILDFLAG(IS_COMPONENT_BUILD))
 
 TEST_F(AllocatorShimCppOperatorTest, NewAndDeleteGlobalOperator) {
   InsertAllocatorDispatch(&g_mock_dispatch);
@@ -1189,9 +1355,9 @@ TEST_F(AllocatorShimCppOperatorTest,
       frees_intercepted_by_size[GetAllocSize(kSize, kAlignment)]);
   // On Apple component build `try_free_default` is used and alignment
   // information is missing.
-#if !PA_BUILDFLAG(IS_APPLE) || !defined(COMPONENT_BUILD)
+#if !PA_BUILDFLAG(IS_APPLE) || !PA_BUILDFLAG(IS_COMPONENT_BUILD)
   ASSERT_TRUE(frees_intercepted_by_alignment[kAlignment]);
-#endif  // !PA_BUILDFLAG(IS_APPLE) || !defined(COMPONENT_BUILD)
+#endif  // !PA_BUILDFLAG(IS_APPLE) || !PA_BUILDFLAG(IS_COMPONENT_BUILD)
 
   RemoveAllocatorDispatchForTesting(&g_mock_dispatch);
 }
@@ -1305,9 +1471,9 @@ TEST_F(AllocatorShimCppOperatorTest,
       frees_intercepted_by_size[GetAllocSize(kSize, kAlignment)]);
   // On Apple component build `try_free_default` is used and alignment
   // information is missing.
-#if !PA_BUILDFLAG(IS_APPLE) || !defined(COMPONENT_BUILD)
+#if !PA_BUILDFLAG(IS_APPLE) || !PA_BUILDFLAG(IS_COMPONENT_BUILD)
   ASSERT_TRUE(frees_intercepted_by_alignment[kAlignment]);
-#endif  // !PA_BUILDFLAG(IS_APPLE) || !defined(COMPONENT_BUILD)
+#endif  // !PA_BUILDFLAG(IS_APPLE) || !PA_BUILDFLAG(IS_COMPONENT_BUILD)
 
   RemoveAllocatorDispatchForTesting(&g_mock_dispatch);
 }
@@ -1596,6 +1762,11 @@ void* MockAllocZeroInitializedWithAdvancedChecks(size_t n,
 
 void* MockAllocAlignedWithAdvancedChecks(size_t, size_t, AllocToken, void*);
 
+void* MockAllocAlignedUncheckedWithAdvancedChecks(size_t,
+                                                  size_t,
+                                                  AllocToken,
+                                                  void*);
+
 void* MockReallocWithAdvancedChecks(void*, size_t, AllocToken, void*);
 
 void* MockReallocUncheckedWithAdvancedChecks(void*, size_t, AllocToken, void*);
@@ -1630,6 +1801,12 @@ void* MockAlignedMallocUncheckedWithAdvancedChecks(size_t,
                                                    AllocToken,
                                                    void*);
 
+void* MockAlignedCallocUncheckedWithAdvancedChecks(size_t,
+                                                   size_t,
+                                                   size_t,
+                                                   AllocToken,
+                                                   void*);
+
 void* MockAlignedReallocWithAdvancedChecks(void*,
                                            size_t,
                                            size_t,
@@ -1652,6 +1829,8 @@ AllocatorDispatch g_mock_dispatch_for_advanced_checks = {
     .alloc_zero_initialized_function =
         &MockAllocZeroInitializedWithAdvancedChecks,
     .alloc_aligned_function = &MockAllocAlignedWithAdvancedChecks,
+    .alloc_aligned_unchecked_function =
+        &MockAllocAlignedUncheckedWithAdvancedChecks,
     .realloc_function = &MockReallocWithAdvancedChecks,
     .realloc_unchecked_function = &MockReallocUncheckedWithAdvancedChecks,
     .free_function = &MockFreeWithAdvancedChecks,
@@ -1668,6 +1847,8 @@ AllocatorDispatch g_mock_dispatch_for_advanced_checks = {
     .aligned_malloc_function = &MockAlignedMallocWithAdvancedChecks,
     .aligned_malloc_unchecked_function =
         &MockAlignedMallocUncheckedWithAdvancedChecks,
+    .aligned_calloc_unchecked_function =
+        &MockAlignedCallocUncheckedWithAdvancedChecks,
     .aligned_realloc_function = &MockAlignedReallocWithAdvancedChecks,
     .aligned_realloc_unchecked_function =
         &MockAlignedReallocUncheckedWithAdvancedChecks,
@@ -1707,6 +1888,15 @@ void* MockAllocAlignedWithAdvancedChecks(size_t alignment,
   // no-op.
   return g_mock_dispatch_for_advanced_checks.next->alloc_aligned_function(
       alignment, size, alloc_token, context);
+}
+
+void* MockAllocAlignedUncheckedWithAdvancedChecks(size_t alignment,
+                                                  size_t size,
+                                                  AllocToken alloc_token,
+                                                  void* context) {
+  // no-op.
+  return g_mock_dispatch_for_advanced_checks.next
+      ->alloc_aligned_unchecked_function(alignment, size, alloc_token, context);
 }
 
 void* MockReallocWithAdvancedChecks(void* address,
@@ -1818,6 +2008,17 @@ void* MockAlignedMallocUncheckedWithAdvancedChecks(size_t size,
                                           context);
 }
 
+void* MockAlignedCallocUncheckedWithAdvancedChecks(size_t n,
+                                                   size_t size,
+                                                   size_t alignment,
+                                                   AllocToken alloc_token,
+                                                   void* context) {
+  // no-op.
+  return g_mock_dispatch_for_advanced_checks.next
+      ->aligned_calloc_unchecked_function(n, size, alignment, alloc_token,
+                                          context);
+}
+
 void* MockAlignedReallocWithAdvancedChecks(void* address,
                                            size_t size,
                                            size_t alignment,
@@ -1845,6 +2046,24 @@ void MockAlignedFreeWithAdvancedChecks(void* address, void* context) {
                                                                   context);
 }
 
+class ScopedCustomDispatchSwapForTesting {
+ public:
+  explicit ScopedCustomDispatchSwapForTesting(AllocatorDispatch* dispatch) {
+    original_dispatch_ = GetCustomDispatchForTesting();
+    InstallCustomDispatchForTesting(dispatch);
+  }
+  ~ScopedCustomDispatchSwapForTesting() {
+    if (!original_dispatch_ || original_dispatch_->next == nullptr) {
+      UninstallCustomDispatch();
+    } else {
+      InstallCustomDispatchForTesting(original_dispatch_);
+    }
+  }
+
+ private:
+  const AllocatorDispatch* original_dispatch_;
+};
+
 TEST_F(AllocatorShimTest, InstallDispatchToPartitionAllocWithAdvancedChecks) {
   // To prevent flakiness introduced by sampling-based dispatch inserted,
   // replace the chain head within this test.
@@ -1865,16 +2084,18 @@ TEST_F(AllocatorShimTest, InstallDispatchToPartitionAllocWithAdvancedChecks) {
   EXPECT_GE(frees_intercepted_by_addr[Hash(alloc_ptr)], 1u);
   EXPECT_EQ(g_mock_free_with_advanced_checks_count, 0u);
 
-  InstallCustomDispatchForTesting(&g_mock_dispatch_for_advanced_checks);
+  {
+    ScopedCustomDispatchSwapForTesting swap(
+        &g_mock_dispatch_for_advanced_checks);
 
-  alloc_ptr = new int;
-  delete alloc_ptr;
+    alloc_ptr = new int;
+    delete alloc_ptr;
 
-  // `free()` -> `g_mock_dispatch` -> `dispatch` -> default allocator.
-  EXPECT_GE(frees_intercepted_by_addr[Hash(alloc_ptr)], 1u);
-  EXPECT_GE(g_mock_free_with_advanced_checks_count, 1u);
+    // `free()` -> `g_mock_dispatch` -> `dispatch` -> default allocator.
+    EXPECT_GE(frees_intercepted_by_addr[Hash(alloc_ptr)], 1u);
+    EXPECT_GE(g_mock_free_with_advanced_checks_count, 1u);
+  }
 
-  UninstallCustomDispatch();
   g_mock_free_with_advanced_checks_count = 0u;
 
   alloc_ptr = new int;
@@ -1885,6 +2106,20 @@ TEST_F(AllocatorShimTest, InstallDispatchToPartitionAllocWithAdvancedChecks) {
   EXPECT_EQ(g_mock_free_with_advanced_checks_count, 0u);
 
   RemoveAllocatorDispatchForTesting(&g_mock_dispatch);
+}
+
+TEST_F(AllocatorShimTest, IntendedLeakAllocator) {
+  auto* intended_leak_root =
+      internal::PartitionAllocMalloc::IntendedLeakAllocator();
+  ASSERT_NE(intended_leak_root, nullptr);
+  // It must be a singleton.
+  EXPECT_EQ(intended_leak_root,
+            internal::PartitionAllocMalloc::IntendedLeakAllocator());
+  // Distinct from all malloc roots (note: with auto-partitioning disabled,
+  // Allocator(token) defaults to the main root across all tokens).
+  for (size_t i = 0; i < kNumPartitions; ++i) {
+    EXPECT_NE(intended_leak_root, internal::PartitionAllocMalloc::Allocator(i));
+  }
 }
 #endif
 

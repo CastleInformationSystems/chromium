@@ -11,6 +11,7 @@
 
 #include "base/component_export.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/sanitized_object.h"
 #include "base/observer_list.h"
 #include "base/scoped_multi_source_observation.h"
 #include "ui/aura/client/focus_client.h"
@@ -46,6 +47,10 @@ class COMPONENT_EXPORT(UI_WM) FocusController : public ActivationClient,
     ,
                                                 public ui::EventHandler,
                                                 public aura::WindowObserver {
+  // TODO(crbug.com/497548800): This macro mitigates the issue. after fixing
+  // the issue, remove the marco.
+  SANITIZED_OBJECT();
+
  public:
   // |rules| cannot be NULL.
   explicit FocusController(FocusRules* rules);
@@ -144,10 +149,7 @@ class COMPONENT_EXPORT(UI_WM) FocusController : public ActivationClient,
   std::unique_ptr<FocusRules> rules_;
 
   // Activation change may change the focused window, so allow reentrancy.
-  base::ObserverList<ActivationChangeObserver,
-                     /*check_empty=*/false,
-                     base::ObserverListReentrancyPolicy::kAllowReentrancy>
-      activation_observers_;
+  base::ReentrantObserverList<ActivationChangeObserver> activation_observers_;
   base::ObserverList<aura::client::FocusChangeObserver> focus_observers_;
 
   base::ScopedMultiSourceObservation<aura::Window, aura::WindowObserver>

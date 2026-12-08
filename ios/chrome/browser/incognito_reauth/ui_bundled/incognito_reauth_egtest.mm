@@ -39,9 +39,6 @@ using chrome_test_util::TabGroupCreationView;
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
-  if ([self isRunningTest:@selector(testTabGridButton)]) {
-    config.features_enabled.push_back(kTabSwitcherOverflowMenu);
-  }
 
   return config;
 }
@@ -62,7 +59,9 @@ using chrome_test_util::TabGroupCreationView;
 - (void)displayBlockingUI {
   [ChromeEarlGrey setBoolValue:YES
              forLocalStatePref:prefs::kIncognitoAuthenticationSetting];
+  [ChromeEarlGreyUI waitForAppToIdle];
   [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [ChromeEarlGreyUI waitForAppToIdle];
 }
 
 // Tests that the TabGrid is correctly updated when the incognito reauth screen
@@ -213,13 +212,10 @@ using chrome_test_util::TabGroupCreationView;
       assertWithMatcher:grey_nil()];
 }
 
-// Tests that the user can swipe to the regular tab grid when the incognito
-// panel is blocked by the reauth UI.
-- (void)testToolbarVisibilityWhileBlockedRightAfterColdLaunch {
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    // TODO(crbug.com/490032870): Re-enable after fixing iPad behavior.
-    EARL_GREY_TEST_SKIPPED(@"Test skipped on iPad.");
-  }
+// Tests that if the user opens an incognito tab, backgrounds the app and
+// foregrounds again, they will see the incognito block reauth UI, and can swipe
+// to the regular tab grid.
+- (void)testBackgroundAndForegroundFromIncognitoPageShouldShowBlockUI {
   [ChromeEarlGrey openNewIncognitoTab];
   [self displayBlockingUI];
   // Verify blocking UI is displaying and bottom toolbar buttons are disabled.
@@ -228,12 +224,9 @@ using chrome_test_util::TabGroupCreationView;
       assertWithMatcher:grey_not(grey_enabled())];
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TabGridDoneButton()]
       assertWithMatcher:grey_not(grey_enabled())];
-  id<GREYMatcher> overflowOrEditButton =
-      grey_anyOf(chrome_test_util::TabGridOverflowMenuButton(),
-                 chrome_test_util::TabGridEditButton(), nil);
-  [[EarlGrey
-      selectElementWithMatcher:grey_allOf(overflowOrEditButton,
-                                          grey_sufficientlyVisible(), nil)]
+  [[EarlGrey selectElementWithMatcher:
+                 grey_allOf(chrome_test_util::TabGridOverflowMenuButton(),
+                            grey_sufficientlyVisible(), nil)]
       assertWithMatcher:grey_not(grey_enabled())];
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TabGridCellAtIndex(0)]
       assertWithMatcher:grey_notVisible()];
@@ -241,8 +234,10 @@ using chrome_test_util::TabGroupCreationView;
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::TabGridOpenTabsPanelButton()]
       performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::RegularTabGrid()]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  // The tab grid scrolls to the regular panel with an animation, so wait for
+  // the regular tab grid to be visible instead of asserting immediately.
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::RegularTabGrid()];
 }
 
 @end

@@ -21,19 +21,10 @@ namespace {
 
 // Finds the LayoutObject of the anchor element given by position-anchor.
 const LayoutObject* PositionAnchorObject(const LayoutBox& box) {
-  const StylePositionAnchor& position_anchor = box.StyleRef().PositionAnchor();
-  using Type = StylePositionAnchor::Type;
-  switch (position_anchor.GetType()) {
-    case Type::kNone:
-      return nullptr;
-    case Type::kAuto:
-      return box.AcceptableImplicitAnchor();
-    case Type::kName:
-      return box.FindTargetAnchor(position_anchor.GetName());
-  }
+  return box.FindDefaultAnchor();
 }
 
-const HeapVector<NonOverflowingScrollRange>* GetNonOverflowingScrollRanges(
+const GCedHeapVector<NonOverflowingScrollRange>* GetNonOverflowingScrollRanges(
     const LayoutObject* layout_object) {
   if (!layout_object || !layout_object->IsOutOfFlowPositioned()) {
     return nullptr;
@@ -54,13 +45,13 @@ std::pair<bool, bool> CheckHasDefaultAnchorReferences(
                         box->NeedsAnchorPositionScrollAdjustmentInY());
 }
 
-const LayoutObject* ContainerIgnoreLayoutViewForFixedPos(
+const LayoutBoxModelObject* ContainerIgnoreLayoutViewForFixedPos(
     const LayoutObject& o) {
   const auto* container = o.Container();
   if (!container || (o.IsFixedPositioned() && container->IsLayoutView())) {
     return nullptr;
   }
-  return container;
+  return To<LayoutBoxModelObject>(container);
 }
 
 }  // namespace
@@ -75,8 +66,8 @@ bool AnchorPositionScrollData::IsActive() const {
   return anchored_element_->GetAnchorPositionScrollData() == this;
 }
 
-PhysicalOffset
-AnchorPositionScrollData::SpeculativeDefaultAnchorRememberedOffset() const {
+PhysicalOffset AnchorPositionScrollData::GetFilteredRememberedOffset(
+    RememberedScrollOffsetType type) const {
   OutOfFlowData* out_of_flow_data = anchored_element_->GetOutOfFlowData();
 
   const OutOfFlowData::RememberedScrollOffsets* offsets =
@@ -84,30 +75,25 @@ AnchorPositionScrollData::SpeculativeDefaultAnchorRememberedOffset() const {
           ? out_of_flow_data->GetSpeculativeRememberedScrollOffsets()
           : nullptr;
 
-  if (offsets) {
-    return offsets
-        ->GetOffsetForAnchor(default_anchor_adjustment_data_.anchor_element)
-        .value_or(PhysicalOffset());
+  if (!offsets) {
+    return PhysicalOffset();
   }
-  return PhysicalOffset();
+
+  return offsets
+      ->GetOffset(default_anchor_adjustment_data_.anchor_element, type,
+                  NeedsScrollAdjustmentInX(), NeedsScrollAdjustmentInY())
+      .value_or(PhysicalOffset());
+}
+
+PhysicalOffset
+AnchorPositionScrollData::SpeculativeDefaultAnchorRememberedOffset() const {
+  return GetFilteredRememberedOffset(RememberedScrollOffsetType::kLayout);
 }
 
 PhysicalOffset AnchorPositionScrollData::
     SpeculativeDefaultAnchorRememberedOffsetIncludingChained() const {
-  OutOfFlowData* out_of_flow_data = anchored_element_->GetOutOfFlowData();
-
-  const OutOfFlowData::RememberedScrollOffsets* offsets =
-      out_of_flow_data
-          ? out_of_flow_data->GetSpeculativeRememberedScrollOffsets()
-          : nullptr;
-
-  if (offsets) {
-    return offsets
-        ->GetOffsetForAnchorForRangeAdjustment(
-            default_anchor_adjustment_data_.anchor_element)
-        .value_or(PhysicalOffset());
-  }
-  return PhysicalOffset();
+  return GetFilteredRememberedOffset(
+      RememberedScrollOffsetType::kRangeAdjustment);
 }
 
 // static
@@ -141,15 +127,28 @@ AnchorPositionScrollData::ComputeAdjustmentContainersData(
   const auto* anchor_element = DynamicTo<Element>(anchor.GetNode());
   CHECK(anchor_element);
   result.anchor_element = anchor_element;
-  const auto* bounding_container =
+  const LayoutBoxModelObject* bounding_container =
       ContainerIgnoreLayoutViewForFixedPos(*anchored_layout_object);
 
   if (bounding_container && bounding_container->IsScrollContainer()) {
     const ScrollableArea* scrollable_area =
         To<LayoutBox>(bounding_container)->GetScrollableArea();
     result.anchored_element_container_scroll_offset =
-        PhysicalOffset::FromVector2dFFloor(scrollable_area->GetScrollOffset());
+        PhysicalOffset(scrollable_area->PixelSnappedScrollOffset());
   }
+
+  auto get_transformed_offset = [&](PhysicalOffset offset,
+                                    const LayoutObject* container) {
+    if (offset.IsZero()) {
+      return PhysicalOffset();
+    }
+    PhysicalOffset transformed_origin = container->LocalToAncestorPoint(
+        PhysicalOffset(), bounding_container,
+        {MapCoordinatesMode::kIgnoreScrollOffset});
+    PhysicalOffset transformed_offset = container->LocalToAncestorPoint(
+        offset, bounding_container, {MapCoordinatesMode::kIgnoreScrollOffset});
+    return transformed_offset - transformed_origin;
+  };
 
   for (const auto* container = &anchor;
        container && container != bounding_container;
@@ -161,8 +160,10 @@ AnchorPositionScrollData::ComputeAdjustmentContainersData(
           may_need_scroll_adjustment(To<LayoutBox>(container))) {
         result.adjustment_container_ids.push_back(
             scrollable_area->GetScrollElementId());
-        result.accumulated_adjustment += PhysicalOffset::FromVector2dFFloor(
-            scrollable_area->GetScrollOffset());
+        PhysicalOffset scroll_offset(
+            scrollable_area->PixelSnappedScrollOffset());
+        result.accumulated_adjustment +=
+            get_transformed_offset(scroll_offset, container);
         result.accumulated_adjustment_scroll_origin +=
             scrollable_area->ScrollOrigin().OffsetFromOrigin();
         if (scrollable_area->GetLayoutBox()->IsLayoutView()) {
@@ -171,12 +172,13 @@ AnchorPositionScrollData::ComputeAdjustmentContainersData(
       }
     }
     if (const auto* box_model = DynamicTo<LayoutBoxModelObject>(container)) {
-      if (box_model->StickyConstraints()) {
+      if (box_model->StickyConstraints().HasAnyConstraint()) {
         result.adjustment_container_ids.push_back(
             CompositorElementIdFromUniqueObjectId(
                 box_model->UniqueId(),
                 CompositorElementIdNamespace::kStickyTranslation));
-        result.accumulated_adjustment -= box_model->StickyPositionOffset();
+        result.accumulated_adjustment -= get_transformed_offset(
+            box_model->StickyPositionOffset(), container);
       }
     }
     if (const auto* box = DynamicTo<LayoutBox>(container)) {
@@ -196,9 +198,11 @@ AnchorPositionScrollData::ComputeAdjustmentContainersData(
           // chained anchor. The reason is that the layout position of the
           // anchor already accounts for this offset. However, we still need it
           // to compute the correct non overflowing range.
-          result.accumulated_range_adjustment_offset +=
+          PhysicalOffset adjustment_offset =
               data->ComputeDefaultAnchorAdjustmentData()
                   .accumulated_range_adjustment_offset;
+          result.accumulated_range_adjustment_offset +=
+              get_transformed_offset(adjustment_offset, container);
         }
       }
     }
@@ -256,7 +260,8 @@ AnchorPositionScrollData::TakeAndCompareSnapshot(bool update) {
   AdjustmentData new_adjustment_data = ComputeDefaultAnchorAdjustmentData();
 
   SnapshotDiff diff = SnapshotDiff::kNone;
-  if (default_anchor_adjustment_data_.anchor_element !=
+  if (needs_scroll_end_relayout_ ||
+      default_anchor_adjustment_data_.anchor_element !=
           new_adjustment_data.anchor_element ||
       AdjustmentContainerIds() !=
           new_adjustment_data.adjustment_container_ids ||
@@ -278,6 +283,7 @@ AnchorPositionScrollData::TakeAndCompareSnapshot(bool update) {
 
   if (update && diff != SnapshotDiff::kNone) {
     default_anchor_adjustment_data_ = std::move(new_adjustment_data);
+    needs_scroll_end_relayout_ = false;
   }
 
   return diff;
@@ -285,8 +291,9 @@ AnchorPositionScrollData::TakeAndCompareSnapshot(bool update) {
 
 bool AnchorPositionScrollData::IsFallbackPositionValid(
     const AdjustmentData& new_adjustment_data) const {
-  const HeapVector<NonOverflowingScrollRange>* non_overflowing_scroll_ranges =
-      GetNonOverflowingScrollRanges(anchored_element_->GetLayoutObject());
+  const GCedHeapVector<NonOverflowingScrollRange>*
+      non_overflowing_scroll_ranges =
+          GetNonOverflowingScrollRanges(anchored_element_->GetLayoutObject());
   if (!non_overflowing_scroll_ranges ||
       non_overflowing_scroll_ranges->empty()) {
     return true;
@@ -341,6 +348,18 @@ bool AnchorPositionScrollData::UpdateSnapshot() {
 bool AnchorPositionScrollData::ShouldScheduleNextService() {
   return IsActive() &&
          TakeAndCompareSnapshot(false /*update*/) != SnapshotDiff::kNone;
+}
+
+void AnchorPositionScrollData::NotifyScrollEnd(
+    CompositorElementId scroll_element_id) {
+  // Once scrolling stops, relayout the anchored element if it is being
+  // scroll-adjusted by the scroller, so that its layout is consistent with a
+  // full layout at the current scroll position. The relayout itself happens at
+  // the next snapshot update.
+  if (IsActive() && scroll_element_id &&
+      AdjustmentContainerIds().Contains(scroll_element_id)) {
+    needs_scroll_end_relayout_ = true;
+  }
 }
 
 AnchorPositionVisibilityObserver&
@@ -430,7 +449,7 @@ void AnchorPositionScrollData::Trace(Visitor* visitor) const {
   visitor->Trace(position_visibility_observer_);
   visitor->Trace(dependent_anchors_);
   PostLayoutSnapshotClient::Trace(visitor);
-  ElementRareDataField::Trace(visitor);
+  NodeRareDataField::Trace(visitor);
 }
 
 }  // namespace blink

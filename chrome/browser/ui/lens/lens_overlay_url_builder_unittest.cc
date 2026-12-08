@@ -176,7 +176,6 @@ TEST_F(LensOverlayUrlBuilderTest, AppendTranslateParamsToMap) {
 }
 
 TEST_F(LensOverlayUrlBuilderTest, AppendStickinessSignalForFormula) {
-  std::string query = "(x + 2) / 4 = 4";
   std::string formula = "\\frac{x + 2}{4} = 4";
   std::map<std::string, std::string> params;
 
@@ -717,20 +716,26 @@ TEST_F(LensOverlayUrlBuilderTest, IsValidSearchURLInvalidURL) {
   EXPECT_FALSE(lens::IsValidSearchResultsUrl(GURL()));
 }
 
-TEST_F(LensOverlayUrlBuilderTest, RemoveIgnoredSearchURLParameters) {
+TEST_F(LensOverlayUrlBuilderTest, AreSearchUrlsEquivalent) {
   std::string text_query = "Apples";
   std::string viewport_width = "400";
   std::string viewport_height = "500";
-  std::string initial_url = base::StringPrintf(
-      "%s?q=%s&gsc=2&hl=%s&biw=%s&bih=%s&sec_act=1&sxsrf=token",
+  const GURL initial_url(base::StringPrintf(
+      "%s?q=%s&gsc=2&hl=%s&biw=%s&bih=%s&sec_act=1&sxsrf=token&udm=24&tbm=isch",
       kResultsSearchBaseUrl, text_query.c_str(), kLanguage,
-      viewport_width.c_str(), viewport_height.c_str());
-  std::string expected_url =
-      base::StringPrintf("%s?q=%s&gsc=2&hl=%s", kResultsSearchBaseUrl,
-                         text_query.c_str(), kLanguage);
+      viewport_width.c_str(), viewport_height.c_str()));
+  const GURL expected_url(base::StringPrintf("%s?hl=%s&q=%s&gsc=2",
+                                             kResultsSearchBaseUrl, kLanguage,
+                                             text_query.c_str()));
+  const GURL different_query_url(base::StringPrintf(
+      "%s?q=Oranges&gsc=2&hl=%s", kResultsSearchBaseUrl, kLanguage));
+  const GURL different_base_url(
+      base::StringPrintf("https://www.example.com/search?q=%s&gsc=2&hl=%s",
+                         text_query.c_str(), kLanguage));
 
-  EXPECT_EQ(lens::RemoveIgnoredSearchURLParameters(GURL(initial_url)),
-            GURL(expected_url));
+  EXPECT_TRUE(lens::AreSearchUrlsEquivalent(initial_url, expected_url));
+  EXPECT_FALSE(lens::AreSearchUrlsEquivalent(initial_url, different_query_url));
+  EXPECT_FALSE(lens::AreSearchUrlsEquivalent(initial_url, different_base_url));
 }
 
 TEST_F(LensOverlayUrlBuilderTest, RemoveSidePanelURLParameters) {
@@ -849,6 +854,29 @@ TEST_F(LensOverlayUrlBuilderTest, ShouldOpenSearchURLInNewTab) {
       results_url_aim_mode, /*is_aim_feature_enabled=*/false));
   EXPECT_FALSE(lens::ShouldOpenSearchURLInNewTab(
       results_url_aim_mode, /*is_aim_feature_enabled=*/true));
+}
+
+TEST_F(LensOverlayUrlBuilderTest, MaybeStripParamsForShopping) {
+  const GURL non_shopping_url =
+      GURL(std::string(kResultsSearchBaseUrl) + "?q=query&stick=abc");
+  const GURL shopping_url =
+      GURL(std::string(kResultsSearchBaseUrl) + "?q=query&udm=28&stick=abc");
+  const GURL expected_shopping_url =
+      GURL(std::string(kResultsSearchBaseUrl) + "?q=query&udm=28");
+  const GURL external_shopping_url =
+      GURL("https://example.com/search?q=query&udm=28&stick=abc");
+
+  // Non-shopping search results URL should not be modified.
+  EXPECT_EQ(lens::MaybeStripParamsForShopping(non_shopping_url),
+            non_shopping_url);
+
+  // Shopping search results URL should have 'stick' parameter stripped.
+  EXPECT_EQ(lens::MaybeStripParamsForShopping(shopping_url),
+            expected_shopping_url);
+
+  // Non-search URL with shopping params should not be modified.
+  EXPECT_EQ(lens::MaybeStripParamsForShopping(external_shopping_url),
+            external_shopping_url);
 }
 
 TEST_F(LensOverlayUrlBuilderTest, URLsMatchWithoutTextFragment) {

@@ -17,6 +17,7 @@ import android.content.res.Configuration;
 import android.graphics.Point;
 import android.os.Build;
 
+import androidx.annotation.StringDef;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.uiautomator.UiDevice;
@@ -33,6 +34,8 @@ import org.chromium.base.version_info.VersionInfo;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -47,7 +50,7 @@ import java.util.Map;
  * as {@code screenshot_dir/shot_name random.json}.
  *
  * <p>{@code screenshot_dir} comes from the instrumentation test command line, which is set by the
- * test runners
+ * test runners for tests annotated with {@code @Feature({"UiCatalogue"})}.
  *
  * <p>{@code shot_name} is the argument to {@code shoot()} {@code random} is a random value to make
  * the filenames unique.
@@ -143,11 +146,13 @@ public class ScreenShooter extends TestWatcher {
     private String[] mFeatures;
 
     /**
-     * This Enum is a central list of all allowed tags. Please add to it if you need a new tag for
-     * your screenshots.
+     * This interface defines the allowed tags. Please add to it if you need a new tag for your
+     * screenshots.
      */
-    public enum TagsEnum {
-        UiCatalogueExample,
+    @StringDef({Tags.UI_CATALOGUE_EXAMPLE})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface Tags {
+        String UI_CATALOGUE_EXAMPLE = "UiCatalogueExample";
     }
 
     public ScreenShooter() {
@@ -174,10 +179,14 @@ public class ScreenShooter extends TestWatcher {
      * Take a screenshot and save it to a file, with tags and metadata in a JSON file
      *
      * @param shotName The name of this particular screenshot within this test.
-     * @param tags User selected tags from {@link TagsEnum}.
+     * @param tags User selected tags from {@link Tags}.
      */
-    public void shoot(String shotName, TagsEnum... tags) {
+    public void shoot(String shotName, @Tags String... tags) {
         assertNotNull("ScreenShooter rule initialized", mTestClassName);
+        assertNotNull(
+                "Screenshot dir not set. Tests using ScreenShooter must be annotated with"
+                        + " @Feature({\"UiCatalogue\"}).",
+                mBaseDir);
         Map<String, String> filters = new HashMap<>();
         setFilterValue(filters, TEST_CLASS_FILTER, mTestClassName);
         setFilterValue(filters, TEST_METHOD_FILTER, mTestMethodName);
@@ -246,14 +255,14 @@ public class ScreenShooter extends TestWatcher {
     private void writeImageDescription(
             File shotFile,
             Map<String, String> filters,
-            TagsEnum[] tags,
+            @Tags String[] tags,
             Map<String, String> metadata)
             throws IOException {
         JSONObject imageDescription = new JSONObject();
         String shotFileName = shotFile.getName();
         List<String> tagStrings = new ArrayList<>();
-        for (TagsEnum tag : tags) {
-            tagStrings.add(tag.toString());
+        for (String tag : tags) {
+            tagStrings.add(tag);
         }
         for (String feature : mFeatures) {
             tagStrings.add(feature + " Feature");

@@ -10,16 +10,15 @@
 
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
-#include "chrome/browser/web_applications/jobs/finalize_install_job.h"
+#include "chrome/browser/web_applications/jobs/finalize_install_or_update_job.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_icon_operations.h"
-#include "chrome/browser/web_applications/web_app_install_finalizer.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_management_type.h"
 #include "components/services/app_service/public/cpp/file_handler.h"
 #include "components/webapps/common/web_app_id.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom-forward.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 
 class GURL;
 
@@ -48,21 +47,15 @@ enum class ForInstallableSite {
 using DownloadedIconsHttpResults =
     base::flat_map<IconUrlWithSize, int /*http_status_code*/>;
 
-// A map of |IconUrlWithSize| to http status results. `http_status_code` is
-// never 0.
-using DownloadedIconsHttpResults =
-    base::flat_map<IconUrlWithSize, int /*http_status_code*/>;
-
 // Converts from the manifest type to the Chrome type.
 void PopulateFileHandlerInfoFromManifest(
-    const std::vector<blink::mojom::ManifestFileHandlerPtr>&
-        manifest_file_handlers,
+    const std::vector<blink::Manifest::FileHandler>& manifest_file_handlers,
     const GURL& app_scope,
     WebAppInstallInfo* web_app_info);
 
 // Populate non-product icons in WebAppInstallInfo using the IconsMap. This
-// currently covers shortcut item icons and file handler icons. It ignores
-// icons that might have already existed in `web_app_info`.
+// currently covers shortcut item and home tab icons. It ignores icons that
+// might have already existed in `web_app_info`.
 void PopulateOtherIcons(WebAppInstallInfo* web_app_info,
                         const IconsMap& icons_map);
 

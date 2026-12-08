@@ -8,20 +8,16 @@
 #include "base/notreached.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/passwords/passwords_model_delegate.h"
 #include "chrome/browser/ui/views/accessibility/theme_tracking_non_accessible_image_view.h"
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "chrome/browser/ui/views/chrome_typography.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_view.h"
-#include "chrome/browser/ui/views/passwords/manage_passwords_icon_views.h"
 #include "chrome/browser/ui/views/passwords/manage_passwords_view.h"
 #include "chrome/browser/ui/views/passwords/move_to_account_store_bubble_view.h"
 #include "chrome/browser/ui/views/passwords/password_add_username_view.h"
@@ -31,18 +27,15 @@
 #include "chrome/browser/ui/views/passwords/post_save_compromised_bubble_view.h"
 #include "chrome/browser/ui/views/passwords/shared_passwords_notification_view.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
-#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/ui/views/webauthn/passkey_deleted_confirmation_view.h"
 #include "chrome/browser/ui/views/webauthn/passkey_not_accepted_bubble_view.h"
 #include "chrome/browser/ui/views/webauthn/passkey_saved_confirmation_view.h"
 #include "chrome/browser/ui/views/webauthn/passkey_updated_confirmation_view.h"
 #include "chrome/browser/ui/views/webauthn/passkey_upgrade_bubble_view.h"
-#include "chrome/grit/generated_resources.h"
-#include "components/password_manager/core/browser/features/password_features.h"
-#include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/common/password_manager_ui.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
-#include "ui/views/controls/button/button.h"
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 #include "chrome/browser/ui/views/passwords/password_relaunch_chrome_view.h"
@@ -60,21 +53,27 @@ PasswordBubbleViewBase* PasswordBubbleViewBase::g_manage_passwords_bubble_ =
 // static
 void PasswordBubbleViewBase::ShowBubble(content::WebContents* web_contents,
                                         DisplayReason reason) {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
-  DCHECK(browser);
-  DCHECK(browser->window());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+  if (!browser) {
+    return;
+  }
+  // TODO(crbug.com/581964653): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!g_manage_passwords_bubble_ ||
          !g_manage_passwords_bubble_->GetWidget()->IsVisible());
 
-  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-  ToolbarButtonProvider* button_provider =
-      browser_view->toolbar_button_provider();
+  auto* button_provider = ToolbarButtonProvider::From(browser);
+  if (!button_provider) {
+    // TODO(crbug.com/520672542): Support password bubble in WebUI Browser.
+    return;
+  }
   views::BubbleAnchor anchor =
       button_provider->GetBubbleAnchor(kActionShowPasswordsBubbleOrPage);
 
   PasswordBubbleViewBase* bubble = CreateBubble(web_contents, anchor, reason);
-  DCHECK(bubble);
-  DCHECK_EQ(bubble, g_manage_passwords_bubble_);
+  CHECK(bubble, base::NotFatalUntil::M162);
+  CHECK_EQ(bubble, g_manage_passwords_bubble_, base::NotFatalUntil::M162);
   // TODO(crbug.com/40218026): In non-DCHECK mode we could fall through here and
   // hard-crash if we requested a bubble and were in the wrong state. In the
   // meantime we will abort if we did not create a bubble.
@@ -102,14 +101,16 @@ void PasswordBubbleViewBase::ShowBubble(content::WebContents* web_contents,
       },
       bubble));
 
-    auto* passwords_action_item = actions::ActionManager::Get().FindAction(
-        kActionShowPasswordsBubbleOrPage,
-        browser->browser_actions()->root_action_item());
-    CHECK(passwords_action_item);
-    bool should_suppress_next_button_trigger =
-        g_manage_passwords_bubble_->ShouldCloseOnDeactivate();
-    passwords_action_item->SetIsShowingBubble(
-        should_suppress_next_button_trigger);
+  if (BrowserActions::From(browser)->root_action_item()) {
+    if (auto* passwords_action_item = actions::ActionManager::Get().FindAction(
+            kActionShowPasswordsBubbleOrPage,
+            BrowserActions::From(browser)->root_action_item())) {
+      bool should_suppress_next_button_trigger =
+          g_manage_passwords_bubble_->ShouldCloseOnDeactivate();
+      passwords_action_item->SetIsShowingBubble(
+          should_suppress_next_button_trigger);
+    }
+  }
 }
 
 // static
@@ -206,7 +207,7 @@ void PasswordBubbleViewBase::CloseCurrentBubble() {
     // open2, close2].
     PasswordBubbleControllerBase* controller =
         g_manage_passwords_bubble_->GetController();
-    DCHECK(controller);
+    CHECK(controller, base::NotFatalUntil::M162);
     controller->OnBubbleClosing();
     if (auto* const widget = g_manage_passwords_bubble_->GetWidget()) {
       widget->Close();
@@ -216,14 +217,15 @@ void PasswordBubbleViewBase::CloseCurrentBubble() {
 
 // static
 void PasswordBubbleViewBase::ActivateBubble() {
-  DCHECK(g_manage_passwords_bubble_);
-  DCHECK(g_manage_passwords_bubble_->GetWidget()->IsVisible());
+  CHECK(g_manage_passwords_bubble_, base::NotFatalUntil::M162);
+  CHECK(g_manage_passwords_bubble_->GetWidget()->IsVisible(),
+        base::NotFatalUntil::M162);
   g_manage_passwords_bubble_->GetWidget()->Activate();
 }
 
 const content::WebContents* PasswordBubbleViewBase::GetWebContents() const {
   const PasswordBubbleControllerBase* controller = GetController();
-  DCHECK(controller);
+  CHECK(controller, base::NotFatalUntil::M162);
   return controller->GetWebContents();
 }
 
@@ -239,18 +241,23 @@ PasswordBubbleViewBase::PasswordBubbleViewBase(
       views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
   set_close_on_deactivate(easily_dismissable);
 
-  browser_ = chrome::FindBrowserWithTab(web_contents);
+  // Unit tests can create password bubbles with bare TestWebContents that are
+  // not attached to a tab, so only cache the browser when one exists.
+  if (tabs::TabInterface* const tab =
+          tabs::TabInterface::MaybeGetFromContents(web_contents)) {
+    browser_ = tab->GetBrowserWindowInterface();
+  }
 }
 
 PasswordBubbleViewBase::~PasswordBubbleViewBase() {
   CHECK(this != g_manage_passwords_bubble_);
   // It is possible in tests for |browser_| not to exist.
-  if (browser_) {
-    auto* passwords_action_item = actions::ActionManager::Get().FindAction(
-        kActionShowPasswordsBubbleOrPage,
-        browser_->browser_actions()->root_action_item());
-    CHECK(passwords_action_item);
-    passwords_action_item->SetIsShowingBubble(false);
+  if (browser_ && BrowserActions::From(browser_)->root_action_item()) {
+    if (auto* passwords_action_item = actions::ActionManager::Get().FindAction(
+            kActionShowPasswordsBubbleOrPage,
+            BrowserActions::From(browser_)->root_action_item())) {
+      passwords_action_item->SetIsShowingBubble(false);
+    }
   }
 }
 
@@ -259,9 +266,7 @@ void PasswordBubbleViewBase::SetBubbleHeader(int light_image_id,
   ui::ResourceBundle& bundle = ui::ResourceBundle::GetSharedInstance();
   auto image_view = std::make_unique<ThemeTrackingNonAccessibleImageView>(
       *bundle.GetImageSkiaNamed(light_image_id),
-      *bundle.GetImageSkiaNamed(dark_image_id),
-      base::BindRepeating(&views::BubbleDialogDelegate::background_color,
-                          base::Unretained(this)));
+      *bundle.GetImageSkiaNamed(dark_image_id), background_color());
 
   gfx::Size preferred_size = image_view->GetPreferredSize();
   if (preferred_size.width()) {
@@ -296,7 +301,7 @@ void PasswordBubbleViewBase::SetBubbleHeaderLottie(int lottie_image_id) {
 void PasswordBubbleViewBase::Init() {
   LocationBarBubbleDelegateView::Init();
   const PasswordBubbleControllerBase* controller = GetController();
-  DCHECK(controller);
+  CHECK(controller, base::NotFatalUntil::M162);
   SetTitle(controller->GetTitle());
   SetShowTitle(!controller->GetTitle().empty());
 }

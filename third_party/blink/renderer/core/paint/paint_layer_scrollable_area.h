@@ -111,6 +111,13 @@ struct CORE_EXPORT PaintLayerScrollableAreaRareData final
   // PostLayoutSnapshotClient for keeping track of snapped targets in both
   // directions used for matching snapped @container queries.
   Member<SnappedQueryScrollSnapshot> snapped_query_snapshot_;
+
+  // True if an overscroll gesture is currently in progress.
+  bool in_active_overscroll_ = false;
+  // True if we're targeting an "open" snap point state for the overscroll.
+  // Note that this is only updated at overscrollchanging timing, meaning that
+  // it (correctly) has the opposite value at overscrollstart event.
+  bool is_currently_overscrolling_ = false;
 };
 
 // PaintLayerScrollableArea represents the scrollable area of a LayoutBox.
@@ -299,12 +306,6 @@ class CORE_EXPORT PaintLayerScrollableArea final
   bool IsScrollCornerVisible() const override;
   gfx::Rect ScrollCornerRect() const override;
   void SetScrollCornerNeedsPaintInvalidation() override;
-  gfx::Rect ConvertFromScrollbarToContainingEmbeddedContentView(
-      const Scrollbar&,
-      const gfx::Rect&) const override;
-  gfx::Point ConvertFromScrollbarToContainingEmbeddedContentView(
-      const Scrollbar&,
-      const gfx::Point&) const override;
   gfx::Point ConvertFromContainingEmbeddedContentViewToScrollbar(
       const Scrollbar&,
       const gfx::Point&) const override;
@@ -320,19 +321,19 @@ class CORE_EXPORT PaintLayerScrollableArea final
       const gfx::PointF& position) const override {
     return ScrollOffset(position - gfx::PointF(ScrollOrigin()));
   }
-  gfx::Vector2d ScrollOffsetInt() const override;
   ScrollOffset GetScrollOffset() const override;
   // Commits a final scroll offset for the frame, if it might have changed.
-  // If it did change, enqueues a scroll event.
-  void EnqueueScrollEventIfNeeded();
+  // If it did change, enqueues a scroll event and returns true; otherwise
+  // returns false.
+  bool EnqueueScrollEventIfNeeded();
+  void ProcessDeferredScrollEvents();
   gfx::Vector2d MinimumScrollOffsetInt() const override;
   gfx::Vector2d MaximumScrollOffsetInt() const override;
   PhysicalRect LayoutContentRect(
       IncludeScrollbarsInRect = kExcludeScrollbars) const;
-  gfx::Rect VisibleContentRect(
-      IncludeScrollbarsInRect = kExcludeScrollbars) const override;
+  gfx::Rect VisibleContentRect(IncludeScrollbarsInRect) const override;
   PhysicalRect VisibleScrollSnapportRect(
-      IncludeScrollbarsInRect = kExcludeScrollbars) const override;
+      IncludeScrollbarsInRect) const override;
   gfx::Size ContentsSize() const override;
 
   // Similar to |ContentsSize| but snapped considering |paint_offset| which can
@@ -375,7 +376,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
   // to find the appropriate snap position. This ensures consistent behavior
   // across all paging operations (clicking scrollbar track, page down, space
   // bar, ::scroll-button). Returns true if the scroll was performed.
-  bool ScrollByPageWithSnap(ScrollDirectionPhysical direction,
+  bool ScrollByPageWithSnap(mojom::blink::ScrollDirectionPhysical direction,
                             mojom::blink::ScrollBehavior scroll_behavior =
                                 mojom::blink::ScrollBehavior::kAuto);
 
@@ -447,8 +448,6 @@ class CORE_EXPORT PaintLayerScrollableArea final
   // Test if a pointer/touch position is in the resize control area.
   bool IsAbsolutePointInResizeControl(const gfx::Point& absolute_point,
                                       ResizerHitTestType) const;
-  bool IsLocalPointInResizeControl(const gfx::Point& local_point,
-                                   ResizerHitTestType) const;
 
   bool HitTestOverflowControls(HitTestResult&, const gfx::Point& local_point);
 
@@ -459,7 +458,8 @@ class CORE_EXPORT PaintLayerScrollableArea final
   PhysicalRect ScrollIntoView(
       const PhysicalRect&,
       const PhysicalBoxStrut& scroll_margin,
-      const mojom::blink::ScrollIntoViewParamsPtr&) override;
+      const mojom::blink::ScrollIntoViewParamsPtr&,
+      std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>) override;
 
   // Returns true if the scrollable area is user-scrollable and it does
   // in fact overflow. This means this method will return false for
@@ -497,7 +497,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
 
   gfx::QuadF LocalToVisibleContentQuad(const gfx::QuadF&,
                                        const LayoutObject*,
-                                       unsigned = 0) const final;
+                                       MapCoordinatesFlags = {}) const final;
 
   scoped_refptr<base::SingleThreadTaskRunner> GetTimerTaskRunner() const final;
 
@@ -505,29 +505,6 @@ class CORE_EXPORT PaintLayerScrollableArea final
   // DelayableClampScrollOffsetsAfterLayout() in UpdateAfterLayout()?
   bool NeedsScrollOffsetClamp() const { return needs_scroll_offset_clamp_; }
   void SetNeedsScrollOffsetClamp(bool val) { needs_scroll_offset_clamp_ = val; }
-
-  // Did PreventRelayoutScope prevent us from running re-layout due to
-  // adding/subtracting scrollbars in updateAfterLayout()?
-  bool NeedsRelayout() const { return needs_relayout_; }
-  void SetNeedsRelayout(bool val) { needs_relayout_ = val; }
-
-  // Were we laid out with a horizontal scrollbar at the time we were marked as
-  // needing relayout by PreventRelayoutScope?
-  bool HadHorizontalScrollbarBeforeRelayout() const {
-    return had_horizontal_scrollbar_before_relayout_;
-  }
-  void SetHadHorizontalScrollbarBeforeRelayout(bool val) {
-    had_horizontal_scrollbar_before_relayout_ = val;
-  }
-
-  // Were we laid out with a vertical scrollbar at the time we were marked as
-  // needing relayout by PreventRelayoutScope?
-  bool HadVerticalScrollbarBeforeRelayout() const {
-    return had_vertical_scrollbar_before_relayout_;
-  }
-  void SetHadVerticalScrollbarBeforeRelayout(bool val) {
-    had_vertical_scrollbar_before_relayout_ = val;
-  }
 
   void EnqueueForSnapUpdateIfNeeded();
 
@@ -635,7 +612,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
 
   void SetTickmarksOverride(Vector<gfx::Rect> tickmarks);
 
-  bool MayCompositeScrollbar(const Scrollbar&) const;
+  bool MayCompositeScrollbar(const Scrollbar&) const override;
 
   void EstablishScrollbarRoot(bool freeze_horizontal, bool freeze_vertical);
   void ClearScrollbarRoot();
@@ -650,12 +627,15 @@ class CORE_EXPORT PaintLayerScrollableArea final
     return FreezeScrollbarsScope::ScrollbarsAreFrozen();
   }
 
+  bool IsCurrentlyOverscrolling() const {
+    return RareData() && RareData()->is_currently_overscrolling_;
+  }
+
   // Force scrollbars off for reconstruction.
   void RemoveScrollbarsForReconstruction();
 
-  void DidUpdateCullRect() {
-    last_cull_rect_update_scroll_position_ = ScrollPosition();
-  }
+  void DidUpdateCullRect();
+
   gfx::PointF LastCullRectUpdateScrollPosition() const {
     return last_cull_rect_update_scroll_position_;
   }
@@ -740,8 +720,6 @@ class CORE_EXPORT PaintLayerScrollableArea final
                           const ScrollOffset& new_offset,
                           cc::ScrollSourceType);
 
-  int VerticalScrollbarStart() const;
-  int HorizontalScrollbarStart() const;
   gfx::Vector2d ScrollbarOffset(const Scrollbar&) const;
 
   // If OverflowIndependent is specified, will only change current scrollbar
@@ -795,6 +773,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
   void InvalidatePaintOfScrollbarIfNeeded(const PaintInvalidatorContext&,
                                           bool needs_paint_invalidation,
                                           Scrollbar* scrollbar,
+                                          bool force_invalidate_for_opaqueness,
                                           bool& previously_was_overlay,
                                           bool& previously_might_be_composited,
                                           gfx::Rect& visual_rect);
@@ -826,6 +805,18 @@ class CORE_EXPORT PaintLayerScrollableArea final
   void UpdateScrollMarkers() override;
   ScrollMarkerGroupPseudoElement* GetScrollMarkerGroup() const override;
 
+  // Overscroll events.
+  void EnqueueOverscrollStartEventIfNeeded();
+  void EnqueueOverscrollChangingEventIfNeeded();
+  void EnqueueOverscrollFinishedEventIfNeeded(bool snap_changed);
+
+  // Returns the amount this area can scroll in each physical axis. Only scroll
+  // containers have a scrollable size.
+  gfx::Vector2d ComputeScrollableSize() const;
+
+  // Zeroes any offset on axes this area does not scroll.
+  gfx::Vector2d ClampNonScrollableAxesOffsets(gfx::Vector2d offset) const;
+
   // PaintLayer is destructed before PaintLayerScrollable area, during this
   // time before PaintLayerScrollableArea has been collected layer_ will
   // be set to nullptr by the Dispose method.
@@ -837,9 +828,6 @@ class CORE_EXPORT PaintLayerScrollableArea final
   unsigned scrolls_overflow_ : 1;
 
   unsigned needs_scroll_offset_clamp_ : 1;
-  unsigned needs_relayout_ : 1;
-  unsigned had_horizontal_scrollbar_before_relayout_ : 1;
-  unsigned had_vertical_scrollbar_before_relayout_ : 1;
   unsigned had_resizer_before_relayout_ : 1;
   unsigned scroll_origin_changed_ : 1;
 
@@ -904,6 +892,10 @@ class CORE_EXPORT PaintLayerScrollableArea final
 
   ContainerScrolled last_scrolled_horizontal_ = ContainerScrolled::kNone;
   ContainerScrolled last_scrolled_vertical_ = ContainerScrolled::kNone;
+
+  // The used pointer events value that was in effect at last paint
+  // invalidation. Used to invalidate paint!
+  EPointerEvents last_used_pointer_events_ = EPointerEvents::kAuto;
 
   class ScrollingBackgroundDisplayItemClient final
       : public GarbageCollected<ScrollingBackgroundDisplayItemClient>,

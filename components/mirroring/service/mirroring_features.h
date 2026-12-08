@@ -15,6 +15,25 @@ namespace features {
 COMPONENT_EXPORT(MIRRORING_SERVICE)
 BASE_DECLARE_FEATURE(kCastEnableStreamingWithHiDPI);
 
+COMPONENT_EXPORT(MIRRORING_SERVICE)
+BASE_DECLARE_FEATURE(kCastStreaming60fps);
+
+// Killswitch for two stage offer change.
+// crbug.com/510476629
+COMPONENT_EXPORT(MIRRORING_SERVICE)
+BASE_DECLARE_FEATURE(kCastStreamingOfferHardwareFirst);
+
+// Sends NV12 frames to the encoder without converting to I420 first.
+// Remove after M170. crbug.com/321259270
+COMPONENT_EXPORT(MIRRORING_SERVICE)
+BASE_DECLARE_FEATURE(kCastMirroringNativeNV12);
+
+// Killswitch for gradual bandwidth backoff and fast recovery on congestion.
+// When disabled, the usable bandwidth snaps down to the estimate whenever
+// video frames are dropped. crbug.com/572902679
+COMPONENT_EXPORT(MIRRORING_SERVICE)
+BASE_DECLARE_FEATURE(kCastStreamingGradualBandwidthBackoff);
+
 }  // namespace features
 }  // namespace mirroring
 

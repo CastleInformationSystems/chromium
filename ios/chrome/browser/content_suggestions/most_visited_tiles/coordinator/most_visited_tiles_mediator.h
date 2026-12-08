@@ -29,13 +29,13 @@ namespace ntp_tiles {
 class MostVisitedSites;
 }  // namespace ntp_tiles
 
+class AIModeButtonServiceIOS;
 @class BrowserActionFactory;
 class ChromeAccountManagerService;
 @protocol ContentSuggestionsCommands;
 @protocol ContentSuggestionsConsumer;
 @protocol ContentSuggestionsDelegate;
 enum class ContentSuggestionsModuleType;
-@class ContentSuggestionsMetricsRecorder;
 @protocol HelpCommands;
 class LargeIconCache;
 @class LayoutGuideCenter;
@@ -55,10 +55,6 @@ class UrlLoadingBrowserAgent;
 // The config object for the latest Most Visited Tiles.
 @property(nonatomic, strong, readonly)
     MostVisitedTilesConfig* mostVisitedConfig;
-
-// Recorder for content suggestions metrics.
-@property(nonatomic, weak)
-    ContentSuggestionsMetricsRecorder* contentSuggestionsMetricsRecorder;
 
 // Action factory for mediator.
 @property(nonatomic, strong) BrowserActionFactory* actionFactory;
@@ -83,9 +79,6 @@ class UrlLoadingBrowserAgent;
 // Delegate for reporting content suggestions actions to the NTP.
 @property(nonatomic, weak) id<NewTabPageActionsDelegate> NTPActionsDelegate;
 
-// Get the maximum number of sites shown.
-+ (NSUInteger)maxSitesShown;
-
 // Default initializer.
 - (instancetype)
     initWithMostVisitedSite:
@@ -98,6 +91,7 @@ class UrlLoadingBrowserAgent;
       accountManagerService:(ChromeAccountManagerService*)accountManagerService
           engagementTracker:(feature_engagement::Tracker*)engagementTracker
           layoutGuideCenter:(LayoutGuideCenter*)layoutGuideCenter
+        aiModeButtonService:(AIModeButtonServiceIOS*)aiModeButtonService
     NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;

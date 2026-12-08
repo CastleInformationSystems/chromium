@@ -9,9 +9,11 @@
 
 #include "base/logging.h"
 #include "base/notreached.h"
+#include "media/base/agtm.h"
 #include "media/base/limits.h"
 #include "media/base/media_switches.h"
 #include "media/base/video_types.h"
+#include "media/parsers/h26x_parser.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 
 namespace media {
@@ -148,6 +150,12 @@ H265Decoder::~H265Decoder() = default;
 void H265Decoder::SetStream(int32_t id,
                             scoped_refptr<DecoderBuffer> decoder_buffer) {
   CHECK(decoder_buffer);
+  curr_nalu_.reset();
+  curr_slice_hdr_.reset();
+  last_slice_hdr_.reset();
+  // Keep the old buffer alive until the end of this function to ensure
+  // that any active spans in the parser are cleared before the memory is freed.
+  auto outgoing_decoder_buffer = std::move(decoder_buffer_);
   decoder_buffer_ = std::move(decoder_buffer);
   const DecryptConfig* decrypt_config = decoder_buffer_->decrypt_config();
 
@@ -172,6 +180,7 @@ void H265Decoder::SetStream(int32_t id,
 
 void H265Decoder::Reset() {
   first_picture_ = true;
+  first_picture_after_eos_ = false;
   no_rasl_output_flag_ = true;
 
   curr_pic_ = nullptr;
@@ -180,6 +189,10 @@ void H265Decoder::Reset() {
   last_slice_hdr_ = nullptr;
   curr_sps_id_ = -1;
   curr_pps_id_ = -1;
+  max_num_reorder_pics_ = 0;
+  max_latency_pictures_ = 0;
+  max_dec_pic_buffering_minus1_ = 0;
+  max_latency_increase_plus1_ = 0;
   aux_alpha_layer_id_ = 0;
 
   prev_tid0_pic_ = nullptr;
@@ -277,9 +290,10 @@ H265Decoder::DecodeResult H265Decoder::Decode() {
                   *curr_nalu_, curr_slice_hdr_.get(), last_slice_hdr_.get());
               if (par_res == H265Parser::kMissingParameterSet) {
                 // As with the base layer, we could be trying to start decoding
-                // from a bad frame, and may be able to recover later.
+                // from a bad frame, and may be able to recover later. Only this
+                // slice is dropped; |last_slice_hdr_| is left alone because the
+                // base layer picture it belongs to is still decodable.
                 curr_slice_hdr_.reset();
-                last_slice_hdr_.reset();
                 break;
               }
               if (par_res != H265Parser::kOk) {
@@ -298,6 +312,11 @@ H265Decoder::DecodeResult H265Decoder::Decode() {
             curr_slice_hdr_.reset();
             break;
           }
+          // Per 7.4.2.4.4 an SPS or PPS starts a new access unit only when
+          // nuh_layer_id is 0, so these NALUs must not finish the base-layer
+          // picture of the current access unit. A stream may place the
+          // alpha-layer parameter sets between the base-layer slices and the
+          // alpha-layer slices of the same access unit.
           case H265NALU::SPS_NUT: {
             int sps_id;
             par_res = parser_.ParseSPS(&sps_id);
@@ -366,7 +385,13 @@ H265Decoder::DecodeResult H265Decoder::Decode() {
           }
 
           state_ = kTryPreprocessCurrentSlice;
-          if (curr_slice_hdr_->irap_pic) {
+        }
+
+        if (state_ == kTryPreprocessCurrentSlice) {
+          CHECK_ACCELERATOR_RESULT(PreprocessCurrentSlice());
+          state_ = kEnsurePicture;
+
+          if (curr_slice_hdr_->first_slice_segment_in_pic_flag) {
             bool need_new_buffers = false;
             if (!ProcessPPS(curr_slice_hdr_->slice_pic_parameter_set_id,
                             &need_new_buffers)) {
@@ -378,11 +403,6 @@ H265Decoder::DecodeResult H265Decoder::Decode() {
               return kConfigChange;
             }
           }
-        }
-
-        if (state_ == kTryPreprocessCurrentSlice) {
-          CHECK_ACCELERATOR_RESULT(PreprocessCurrentSlice());
-          state_ = kEnsurePicture;
         }
 
         if (state_ == kEnsurePicture) {
@@ -401,9 +421,8 @@ H265Decoder::DecodeResult H265Decoder::Decode() {
               return kRanOutOfSurfaces;
             if (current_decrypt_config_)
               curr_pic_->set_decrypt_config(current_decrypt_config_->Clone());
-            if (!hdr_metadata_.IsEmpty()) {
-              curr_pic_->set_hdr_metadata(hdr_metadata_);
-            }
+            curr_pic_->SetDynamicHdrMetadata(hdr_metadata_bitstream_,
+                                             decoder_buffer_.get());
 
             curr_pic_->first_picture_ = first_picture_;
             first_picture_ = false;
@@ -470,9 +489,11 @@ H265Decoder::DecodeResult H265Decoder::Decode() {
 
         break;
       case H265NALU::EOS_NUT:
-        first_picture_ = true;
-        [[fallthrough]];
-      case H265NALU::EOB_NUT:  // fallthrough
+      case H265NALU::EOB_NUT:
+        CHECK_ACCELERATOR_RESULT(FinishPrevFrameIfPresent());
+        first_picture_after_eos_ = true;
+        state_ = kAfterReset;
+        break;
       case H265NALU::AUD_NUT:
       case H265NALU::RSV_NVCL41:
       case H265NALU::RSV_NVCL42:
@@ -495,18 +516,16 @@ H265Decoder::DecodeResult H265Decoder::Decode() {
         for (const auto& sei_msg : sei.msgs) {
           std::visit(absl::Overload{
                          [](const H265SEIAlphaChannelInfo& info) {},
-                         [this](const H265SEIContentLightLevelInfo& info) {
-                           // HEVC HDR metadata may appears in the below
-                           // places:
-                           // 1. Container.
-                           // 2. Bitstream.
-                           // 3. Both container and bitstream.
-                           // Thus we should also extract HDR metadata here in
-                           // case we miss the information.
-                           hdr_metadata_.cta_861_3 = info.ToGfx();
+                         [this](const H26xSEIContentLightLevelInfo& info) {
+                           hdr_metadata_bitstream_.SetCLLI(info.ToSkHdr());
                          },
-                         [this](const H265SEIMasteringDisplayInfo& info) {
-                           hdr_metadata_.smpte_st_2086 = info.ToGfx();
+                         [this](const H26xSEIMasteringDisplayInfo& info) {
+                           hdr_metadata_bitstream_.SetMDCV(info.ToSkHdr());
+                         },
+                         [this](const H26xSEIUserDataRegisteredT35& info) {
+                           SetAgtmFromT35WithCountryCode(
+                               hdr_metadata_bitstream_, info.country_code,
+                               info.payload);
                          },
                          [](std::monostate) {},
                      },
@@ -547,9 +566,6 @@ VideoChromaSampling H265Decoder::GetChromaSampling() const {
 VideoColorSpace H265Decoder::GetVideoColorSpace() const {
   return picture_color_space_;
 }
-gfx::HDRMetadata H265Decoder::GetHDRMetadata() const {
-  return hdr_metadata_;
-}
 
 size_t H265Decoder::GetRequiredNumOfPictures() const {
   constexpr size_t kPicsInPipeline = limits::kMaxVideoFrames + 1;
@@ -577,6 +593,10 @@ bool H265Decoder::ProcessPPS(int pps_id, bool* need_new_buffers) {
 
   gfx::Size new_pic_size = sps->GetCodedSize();
   gfx::Rect new_visible_rect = sps->GetVisibleRect();
+  // H265Parser::ParseSPS guarantees that the crop window (and VUI display
+  // window) parameters fit within the coded picture size and are non-empty.
+  CHECK(gfx::Rect(new_pic_size).Contains(new_visible_rect));
+  CHECK(!new_visible_rect.IsEmpty());
   if (visible_rect_ != new_visible_rect) {
     DVLOG(2) << "New visible rect: " << new_visible_rect.ToString();
     visible_rect_ = new_visible_rect;
@@ -616,7 +636,7 @@ bool H265Decoder::ProcessPPS(int pps_id, bool* need_new_buffers) {
     new_color_space = container_color_space_;
   }
 
-  if (new_color_space.matrix == VideoColorSpace::MatrixID::RGB &&
+  if (new_color_space.matrix() == VideoColorSpace::MatrixID::RGB &&
       new_chroma_sampling != VideoChromaSampling::k444) {
     // Some H.265 videos contain a VUI that specifies a color matrix of GBR,
     // when they are actually ordinary YUV. Default to BT.709 if the format is
@@ -631,11 +651,29 @@ bool H265Decoder::ProcessPPS(int pps_id, bool* need_new_buffers) {
                             new_color_space != picture_color_space_;
   }
 
-  if (pic_size_ != new_pic_size || dpb_.max_num_pics() != sps->max_dpb_size ||
-      profile_ != new_profile || bit_depth_ != new_bit_depth ||
-      chroma_sampling_ != new_chroma_sampling || is_color_space_change) {
-    if (!Flush())
+  bool is_config_change = false;
+  if (parser_.validate_extended_bitstream()) {
+    is_config_change = !active_sps_ || *active_sps_ != *sps;
+  } else {
+    is_config_change = pic_size_ != new_pic_size ||
+                       dpb_.max_num_pics() != sps->max_dpb_size ||
+                       profile_ != new_profile || bit_depth_ != new_bit_depth ||
+                       chroma_sampling_ != new_chroma_sampling;
+  }
+
+  if (is_config_change) {
+    // Only color space changes are allowed on non-IRAP pictures.
+    if (curr_slice_hdr_ && !curr_slice_hdr_->irap_pic) {
+      DVLOG(1)
+          << "A configuration change on a non-IRAP picture is not allowed.";
       return false;
+    }
+  }
+
+  if (is_config_change || is_color_space_change) {
+    if (!Flush()) {
+      return false;
+    }
     DVLOG(1) << "Codec profile: " << GetProfileName(new_profile)
              << ", level(x30): " << sps->profile_tier_level.general_level_idc
              << ", DPB size: " << sps->max_dpb_size
@@ -645,6 +683,7 @@ bool H265Decoder::ProcessPPS(int pps_id, bool* need_new_buffers) {
              << VideoChromaSamplingToString(new_chroma_sampling);
     profile_ = new_profile;
     bit_depth_ = new_bit_depth;
+    active_sps_ = std::make_unique<H265SPS>(*sps);
     pic_size_ = new_pic_size;
     chroma_sampling_ = new_chroma_sampling;
     picture_color_space_ = new_color_space;
@@ -667,6 +706,10 @@ H265Decoder::H265Accelerator::Status H265Decoder::PreprocessCurrentSlice() {
       return result;
 
     DCHECK(!curr_pic_);
+  } else if (!curr_pic_) {
+    DVLOG(1) << "Received slice segment with first_slice_segment_in_pic_flag "
+             << "equal to 0 without an active picture";
+    return H265Accelerator::Status::kFail;
   }
 
   return H265Accelerator::Status::kOk;
@@ -684,6 +727,17 @@ H265Decoder::H265Accelerator::Status H265Decoder::ProcessCurrentSlice() {
   const H265PPS* pps = parser_.GetPPS(curr_pps_id_);
   DCHECK(pps);
 
+  // 8.3.4 is a slice-level process. Independent P/B slices can override the
+  // number of active reference indices and the list modifications, so the
+  // lists are rebuilt from this slice header. I slices produce empty lists.
+  // Dependent slice segments copy the independent slice's header, so they
+  // rebuild the same lists. Rebuilding is safe on a kTryAgain retry because
+  // it only depends on |slice_hdr| and on the sets that MarkRefPicSets()
+  // derived once for this picture.
+  if (!BuildRefPicLists(slice_hdr)) {
+    return H265Accelerator::Status::kFail;
+  }
+
   return accelerator_->SubmitSlice(
       sps, pps, slice_hdr, ref_pic_list0_, ref_pic_list1_, ref_pic_set_lt_curr_,
       ref_pic_set_st_curr_after_, ref_pic_set_st_curr_before_, curr_pic_.get(),
@@ -697,7 +751,8 @@ void H265Decoder::CalcPicOutputFlags(const H265SliceHeader* slice_hdr) {
     curr_pic_->no_rasl_output_flag_ =
         (curr_nalu_->nal_unit_type >= H265NALU::BLA_W_LP &&
          curr_nalu_->nal_unit_type <= H265NALU::IDR_N_LP) ||
-        curr_pic_->first_picture_;
+        curr_pic_->first_picture_ || first_picture_after_eos_;
+    first_picture_after_eos_ = false;
     no_rasl_output_flag_ = curr_pic_->no_rasl_output_flag_;
   } else {
     curr_pic_->no_rasl_output_flag_ = no_rasl_output_flag_;
@@ -725,10 +780,18 @@ void H265Decoder::CalcPicOutputFlags(const H265SliceHeader* slice_hdr) {
 void H265Decoder::CalcPictureOrderCount(const H265PPS* pps,
                                         const H265SliceHeader* slice_hdr) {
   // 8.3.1 Decoding process for picture order count.
+  // prevTid0Pic is the previous picture in decoding order that has TemporalId
+  // equal to 0 and that is not a RASL, RADL or SLNR picture. Per 7.4.2.2 the
+  // SLNR pictures are the ones with an even nal_unit_type in the range of
+  // TRAIL_N to RSV_VCL_N14, which already covers RADL_N and RASL_N; RADL_R and
+  // RASL_R are the remaining RADL and RASL pictures.
+  const int nal_unit_type = slice_hdr->nal_unit_type;
+  const bool is_slnr =
+      nal_unit_type <= H265NALU::RSV_VCL_N14 && nal_unit_type % 2 == 0;
+  const bool is_radl_or_rasl =
+      nal_unit_type == H265NALU::RADL_R || nal_unit_type == H265NALU::RASL_R;
   curr_pic_->valid_for_prev_tid0_pic_ =
-      !slice_hdr->temporal_id &&
-      (slice_hdr->nal_unit_type < H265NALU::RADL_N ||
-       slice_hdr->nal_unit_type > H265NALU::RSV_VCL_N14);
+      !slice_hdr->temporal_id && !is_slnr && !is_radl_or_rasl;
   curr_pic_->slice_pic_order_cnt_lsb_ = slice_hdr->slice_pic_order_cnt_lsb;
 
   // Calculate POC for current picture.
@@ -847,9 +910,7 @@ bool H265Decoder::CalcRefPicPocs(const H265SPS* sps,
   return true;
 }
 
-bool H265Decoder::BuildRefPicLists(const H265SPS* sps,
-                                   const H265PPS* pps,
-                                   const H265SliceHeader* slice_hdr) {
+bool H265Decoder::MarkRefPicSets(const H265SPS* sps) {
   ref_pic_set_lt_curr_.clear();
   ref_pic_set_lt_curr_.resize(kMaxDpbSize);
   ref_pic_set_st_curr_after_.clear();
@@ -924,15 +985,33 @@ bool H265Decoder::BuildRefPicLists(const H265SPS* sps,
 
   ref_pic_list_.clear();
   dpb_.AppendReferencePics(&ref_pic_list_);
-  ref_pic_list0_.clear();
-  ref_pic_list1_.clear();
 
   // 8.3.3 Generation of unavailable reference pictures is something we do not
   // need to handle here. It's handled by the accelerator itself when we do not
   // specify a reference picture that it needs.
 
+  return true;
+}
+
+bool H265Decoder::BuildRefPicLists(const H265SliceHeader* slice_hdr) {
+  ref_pic_list0_.clear();
+  ref_pic_list1_.clear();
+
   if (slice_hdr->IsPSlice() || slice_hdr->IsBSlice()) {
-    // 8.3.4 Decoding process for reference picture lists construction
+    // 8.3.4 Decoding process for reference picture lists construction.
+    // Equations 8-8 and 8-10 fill the temporary lists by cycling through
+    // RefPicSetStCurrBefore, RefPicSetStCurrAfter and RefPicSetLtCurr, so the
+    // combined size of those sets has to be non-zero to make progress. The
+    // parser already guarantees this for a base-layer P or B slice, by
+    // requiring num_pic_total_curr to be non-zero and by rejecting a non-I
+    // slice on an IRAP picture. Checking it here keeps the loops below from
+    // depending on those invariants.
+    if (!num_poc_st_curr_before_ && !num_poc_st_curr_after_ &&
+        !num_poc_lt_curr_) {
+      DVLOG(1) << "No reference pictures available for a P or B slice";
+      return false;
+    }
+
     int num_rps_curr_temp_list0 =
         std::max(slice_hdr->num_ref_idx_l0_active_minus1 + 1,
                  slice_hdr->num_pic_total_curr);
@@ -1023,6 +1102,18 @@ H265Decoder::H265Accelerator::Status H265Decoder::StartNewFrame(
   // Slice header parsing already verified this should exist.
   DCHECK(sps);
 
+  // Snapshot the bumping limits of the current picture's SPS. C.5.2.2 uses
+  // them immediately. C.5.2.3 in FinishPicture() cannot re-resolve them: an
+  // alpha-layer slice replaces |last_slice_hdr_|, and an alpha-layer SPS
+  // may overwrite the parser entry for the same SPS id.
+  const int highest_tid = sps->sps_max_sub_layers_minus1;
+  max_num_reorder_pics_ = sps->sps_max_num_reorder_pics[highest_tid];
+  max_latency_pictures_ = sps->sps_max_latency_pictures[highest_tid];
+  max_dec_pic_buffering_minus1_ =
+      sps->sps_max_dec_pic_buffering_minus1[highest_tid];
+  max_latency_increase_plus1_ =
+      sps->sps_max_latency_increase_plus1[highest_tid];
+
   // If this is from a retry on SubmitFrameMetadata, we should not redo all of
   // these calculations.
   if (!curr_pic_->processed_) {
@@ -1043,11 +1134,11 @@ H265Decoder::H265Accelerator::Status H265Decoder::StartNewFrame(
       return H265Accelerator::Status::kFail;
     }
 
-    if (!BuildRefPicLists(sps, pps, slice_hdr)) {
+    if (!MarkRefPicSets(sps)) {
       return H265Accelerator::Status::kFail;
     }
 
-    if (!PerformDpbOperations(sps)) {
+    if (!PerformDpbOperations()) {
       return H265Accelerator::Status::kFail;
     }
 
@@ -1076,87 +1167,113 @@ H265Decoder::H265Accelerator::Status H265Decoder::FinishPrevFrameIfPresent() {
     return result;
   }
 
-  if (!FinishPicture(std::move(curr_pic_), std::move(last_slice_hdr_))) {
+  // The picture has been submitted, so its last slice header is no longer
+  // needed. Drop it here so that it cannot be mistaken for the header of the
+  // next picture, which FinishPrevFrameIfPresent() requires to be present.
+  last_slice_hdr_.reset();
+
+  if (!FinishPicture(std::move(curr_pic_))) {
     return H265Accelerator::Status::kFail;
   }
 
   return H265Accelerator::Status::kOk;
 }
 
-bool H265Decoder::PerformDpbOperations(const H265SPS* sps) {
-  // C.5.2.2 - Output and removal of pictures from the DPB
+bool H265Decoder::NeedsBumping(bool include_buffering) {
+  H265Picture::Vector not_outputted;
+  dpb_.AppendPendingOutputPics(&not_outputted);
+
+  // "The number of pictures in the DPB that are marked as "needed for output"
+  // is greater than sps_max_num_reorder_pics[ HighestTid ]."
+  if (static_cast<int>(not_outputted.size()) > max_num_reorder_pics_) {
+    return true;
+  }
+
+  // "sps_max_latency_increase_plus1[ HighestTid ] is not equal to 0 and there
+  // is at least one picture in the DPB that is marked as "needed for output"
+  // for which the associated variable PicLatencyCount is greater than or equal
+  // to SpsMaxLatencyPictures[ HighestTid ]."
+  //
+  // This is a condition, not a count of how many pictures to output: C.5.2.4
+  // outputs the picture that is first for output, which is not necessarily one
+  // of the pictures that exceeded the limit. So it has to be re-evaluated after
+  // every bump.
+  if (max_latency_increase_plus1_ != 0) {
+    for (const auto& pic : not_outputted) {
+      if (pic->pic_latency_count_ >= max_latency_pictures_) {
+        return true;
+      }
+    }
+  }
+
+  // C.5.2.2 only - "The number of pictures in the DPB is greater than or equal
+  // to sps_max_dec_pic_buffering_minus1[ HighestTid ] + 1 −
+  // TwoVersionsOfCurrDecPicFlag." TwoVersionsOfCurrDecPicFlag is always 0 here
+  // because the parser rejects the SCC extensions that can set it.
+  //
+  // This must not be expressed in terms of H265DPB::IsFull(), which is bounded
+  // by the level limit of Equation A-2 rather than by the SPS.
+  if (include_buffering &&
+      static_cast<int>(dpb_.size()) > max_dec_pic_buffering_minus1_) {
+    return true;
+  }
+
+  return false;
+}
+
+bool H265Decoder::BumpOne(bool* bumped) {
+  H265Picture::Vector not_outputted;
+  dpb_.AppendPendingOutputPics(&not_outputted);
+  auto first_for_output = std::min_element(
+      not_outputted.begin(), not_outputted.end(), POCAscCompare());
+  if (first_for_output == not_outputted.end()) {
+    *bumped = false;
+    return true;
+  }
+
+  *bumped = true;
+  if (!OutputPic(*first_for_output)) {
+    return false;
+  }
+
+  // The picture is removed from the DPB once it is neither needed for output
+  // nor used for reference.
+  dpb_.DeleteUnused();
+  return true;
+}
+
+bool H265Decoder::PerformDpbOperations() {
+  // C.5.2.2 - Output and removal of pictures from the DPB.
   if (curr_pic_->irap_pic_ && curr_pic_->no_rasl_output_flag_ &&
       !curr_pic_->first_picture_) {
-    if (!curr_pic_->no_output_of_prior_pics_flag_) {
-      OutputAllRemainingPics();
+    // NoOutputOfPriorPicsFlag=0 must output remaining pictures before Clear().
+    // A failed output is a Decode() error, matching Flush() and bumping.
+    if (!curr_pic_->no_output_of_prior_pics_flag_ &&
+        !OutputAllRemainingPics()) {
+      return false;
     }
     dpb_.Clear();
   } else {
-    int num_to_output;
-    do {
-      dpb_.DeleteUnused();
-      // Get all pictures that haven't been outputted yet.
-      H265Picture::Vector not_outputted;
-      dpb_.AppendPendingOutputPics(&not_outputted);
-      // Sort in output order.
-      std::sort(not_outputted.begin(), not_outputted.end(), POCAscCompare());
+    // C.5.2.2 - All pictures that are marked as "not needed for output" and
+    // "unused for reference" are removed from the DPB without output.
+    dpb_.DeleteUnused();
 
-      // Calculate how many pictures we need to output.
-      num_to_output = 0;
-      int highest_tid = sps->sps_max_sub_layers_minus1;
-
-      // C.5.2.2 - "The number of pictures in the DPB that are marked as "needed
-      // for output" is greater than sps_max_num_reorder_pics[ HighestTid ]."
-      num_to_output = std::max(num_to_output,
-                               static_cast<int>(not_outputted.size()) -
-                                   sps->sps_max_num_reorder_pics[highest_tid]);
-
-      // C.5.2.2 - "The number of pictures in the DPB is greater than or equal
-      // to sps_max_dec_pic_buffering_minus1[ HighestTid ] + 1 −
-      // TwoVersionsOfCurrDecPicFlag."
-      num_to_output =
-          std::max(num_to_output,
-                   static_cast<int>(dpb_.size()) -
-                       sps->sps_max_dec_pic_buffering_minus1[highest_tid]);
-
-      // C.5.2.2 - "sps_max_latency_increase_plus1[ HighestTid ] is not equal to
-      // 0 and there is at least one picture in the DPB that is marked as
-      // "needed for output" for which the associated variable PicLatencyCount
-      // is greater than or equal to SpsMaxLatencyPictures[ HighestTid ]."
-      int pic_latency_output_count = 0;
-      if (sps->sps_max_latency_increase_plus1[highest_tid] != 0) {
-        for (const auto& pic : not_outputted) {
-          if (pic->pic_latency_count_ >=
-              sps->sps_max_latency_pictures[highest_tid]) {
-            ++pic_latency_output_count;
-          }
-        }
+    // C.5.2.2 - The "bumping" process is invoked repeatedly until none of the
+    // conditions are true.
+    while (NeedsBumping(/*include_buffering=*/true)) {
+      bool bumped = false;
+      if (!BumpOne(&bumped)) {
+        return false;
       }
-      num_to_output = std::max(num_to_output, pic_latency_output_count);
-
-      num_to_output =
-          std::min(num_to_output, static_cast<int>(not_outputted.size()));
-
-      if (!num_to_output && dpb_.IsFull()) {
-        // This is wrong, we should try to output pictures until we can clear
-        // one from the DPB. This is better than failing, but we then may end up
-        // with something out of order.
-        DVLOG(1) << "Forcibly outputting pictures to make room in DPB.";
-        for (const auto& pic : not_outputted) {
-          num_to_output++;
-          if (pic->ref_ == H265Picture::kUnused)
-            break;
-        }
+      if (!bumped) {
+        // Every remaining picture has already been output but is still used for
+        // reference, so no amount of bumping can satisfy the conditions. Stop
+        // here and let the fullness check below reject the stream if the
+        // current picture does not fit.
+        DVLOG(1) << "Could not bump any picture out of the DPB";
+        break;
       }
-
-      not_outputted.resize(num_to_output);
-      for (auto& pic : not_outputted) {
-        if (!OutputPic(pic))
-          return false;
-      }
-
-      dpb_.DeleteUnused();
-    } while (dpb_.IsFull() && num_to_output);
+    }
   }
 
   if (dpb_.IsFull()) {
@@ -1164,26 +1281,24 @@ bool H265Decoder::PerformDpbOperations(const H265SPS* sps) {
     return false;
   }
 
+  // Non-decodable RASL frames are not stored in the DPB because the picture
+  // is not actually decoded so it doesn't make sense to store it.
+  if (curr_pic_->no_rasl_output_flag_ &&
+      (curr_pic_->nal_unit_type_ == H265NALU::RASL_N ||
+       curr_pic_->nal_unit_type_ == H265NALU::RASL_R)) {
+    DVLOG(1) << "Skipping storing non-decodable RASL frame in DPB";
+    return true;
+  }
+
   // Put the current pic in the DPB.
   dpb_.StorePicture(curr_pic_, H265Picture::kShortTermFoll);
   return true;
 }
 
-bool H265Decoder::FinishPicture(scoped_refptr<H265Picture> pic,
-                                std::unique_ptr<H265SliceHeader> slice_hdr) {
+bool H265Decoder::FinishPicture(scoped_refptr<H265Picture> pic) {
   // 8.3.1
   if (pic->valid_for_prev_tid0_pic_)
     prev_tid0_pic_ = pic;
-
-  int pps_id = slice_hdr->slice_pic_parameter_set_id;
-  const H265PPS* pps = parser_.GetPPS(pps_id);
-  // Slice header parsing already verified this should exist.
-  DCHECK(pps);
-
-  int sps_id = pps->pps_seq_parameter_set_id;
-  const H265SPS* sps = parser_.GetSPS(sps_id);
-  // Slice header parsing already verified this should exist.
-  DCHECK(sps);
 
   // C.5.2.3 - Additional bumping
   if (pic->pic_output_flag_) {
@@ -1205,50 +1320,19 @@ bool H265Decoder::FinishPicture(scoped_refptr<H265Picture> pic,
     pic->pic_latency_count_ = 0;
   }
 
-  // Get all pictures that haven't been outputted yet.
-  H265Picture::Vector not_outputted;
-  dpb_.AppendPendingOutputPics(&not_outputted);
-
-  // Sort in output order.
-  std::sort(not_outputted.begin(), not_outputted.end(), POCAscCompare());
-
   // C.5.2.3 - "When one or more of the following conditions are true, the
   // "bumping" process specified in clause C.5.2.4 is invoked repeatedly until
-  // none of the following conditions are true:
-
-  // C.5.2.3 - "The number of pictures in the DPB that are marked as "needed
-  // for output" is greater than sps_max_num_reorder_pics[ HighestTid ]."
-  int num_to_output = 0;
-  int highest_tid = sps->sps_max_sub_layers_minus1;
-  num_to_output =
-      std::max(num_to_output, static_cast<int>(not_outputted.size()) -
-                                  sps->sps_max_num_reorder_pics[highest_tid]);
-
-  // C.5.2.3 - "sps_max_latency_increase_plus1[ HighestTid ] is not equal to 0
-  // and there is at least one picture in the DPB that is marked as "needed for
-  // output" for which the associated variable PicLatencyCount that is greater
-  // than or equal to SpsMaxLatencyPictures[ HighestTid ]."
-  int pic_latency_output_count = 0;
-  if (sps->sps_max_latency_increase_plus1[highest_tid] != 0) {
-    for (auto& pending_output_pic : not_outputted) {
-      if (pending_output_pic->pic_latency_count_ >=
-          sps->sps_max_latency_pictures[highest_tid]) {
-        ++pic_latency_output_count;
-      }
-    }
-  }
-  num_to_output = std::max(num_to_output, pic_latency_output_count);
-
-  // C.5.2.4 - "Bumping" process
-  num_to_output =
-      std::min(num_to_output, static_cast<int>(not_outputted.size()));
-  not_outputted.resize(num_to_output);
-  for (auto& pending_output_pic : not_outputted) {
-    if (!OutputPic(pending_output_pic)) {
+  // none of the following conditions are true". Unlike C.5.2.2, the conditions
+  // here do not include the one on the number of pictures in the DPB.
+  while (NeedsBumping(/*include_buffering=*/false)) {
+    bool bumped = false;
+    if (!BumpOne(&bumped)) {
       return false;
     }
+    if (!bumped) {
+      break;
+    }
   }
-  dpb_.DeleteUnused();
 
   ref_pic_list_.clear();
   ref_pic_list0_.clear();

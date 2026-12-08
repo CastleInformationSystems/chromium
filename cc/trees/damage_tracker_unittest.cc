@@ -51,6 +51,7 @@ class TestLayerImpl : public LayerImpl {
 
   gfx::Rect damage_rect_;
   DamageReasonSet damage_reasons_;
+  bool custom_damage_reasons_set_ = false;
 };
 
 TestLayerImpl::TestLayerImpl(LayerTreeImpl* tree_impl, int id)
@@ -62,6 +63,7 @@ void TestLayerImpl::AddDamageRect(const gfx::Rect& damage_rect) {
 
 void TestLayerImpl::SetDamageReasons(DamageReasonSet reasons) {
   damage_reasons_ = reasons;
+  custom_damage_reasons_set_ = true;
 }
 
 gfx::Rect TestLayerImpl::GetDamageRect() const {
@@ -69,12 +71,16 @@ gfx::Rect TestLayerImpl::GetDamageRect() const {
 }
 
 DamageReasonSet TestLayerImpl::GetDamageReasons() const {
-  return damage_reasons_;
+  if (custom_damage_reasons_set_) {
+    return damage_reasons_;
+  }
+  return LayerImpl::GetDamageReasons();
 }
 
 void TestLayerImpl::ResetChangeTracking() {
   LayerImpl::ResetChangeTracking();
   damage_rect_.SetRect(0, 0, 0, 0);
+  custom_damage_reasons_set_ = false;
 }
 
 class TestViewTransitionContentLayerImpl
@@ -139,10 +145,11 @@ void ClearDamageForAllSurfaces(LayerImpl* root) {
 }
 
 void SetCopyRequest(LayerImpl* root) {
-  auto* root_node =
-      root->layer_tree_impl()->property_trees()->effect_tree_mutable().Node(
-          root->effect_tree_index());
-  root_node->has_copy_request = true;
+  auto& root_node = root->layer_tree_impl()
+                        ->property_trees()
+                        ->effect_tree_mutable()
+                        .MutableNode(root->effect_tree_index());
+  root_node.has_copy_request = true;
   root->layer_tree_impl()
       ->property_trees()
       ->effect_tree_mutable()
@@ -324,8 +331,8 @@ class DamageTrackerTest : public LayerTreeImplTestBase, public testing::Test {
     root->layer_tree_impl()
         ->property_trees()
         ->effect_tree_mutable()
-        .Node(child1_->effect_tree_index())
-        ->backdrop_filters.Append(
+        .MutableNode(child1_->effect_tree_index())
+        .backdrop_filters.Append(
             FilterOperation::CreateZoomFilter(2.f /* zoom */, 0 /* inset */));
 
     // Setup includes going past the first frame which always damages
@@ -356,6 +363,20 @@ class DamageTrackerTest : public LayerTreeImplTestBase, public testing::Test {
     root->layer_tree_impl()->SetDeviceScaleFactor(device_scale_factor);
     root->layer_tree_impl()->set_needs_update_draw_properties();
     UpdateDrawProperties(root->layer_tree_impl());
+
+    DamageTracker::UpdateDamageTracking(root->layer_tree_impl());
+
+    root->layer_tree_impl()->ResetAllChangeTracking();
+  }
+
+  // Emulates an impl-only frame, e.g. a compositor animation tick, which does
+  // not go through commit or activation. Unlike EmulateDrawingOneFrame(), this
+  // does not call MoveChangeTrackingToLayers(), so property tree changes are
+  // not also recorded on layers as untracked damage.
+  void EmulateDrawingOneImplFrame(LayerImpl* root) {
+    root->layer_tree_impl()->set_needs_update_draw_properties();
+    root->layer_tree_impl()->UpdateDrawProperties(
+        /*update_tiles=*/true, /*update_image_animation_controller=*/true);
 
     DamageTracker::UpdateDamageTracking(root->layer_tree_impl());
 
@@ -1251,7 +1272,8 @@ TEST_F(DamageTrackerTest, VerifyDamageForAddingAndRemovingLayer) {
         host_impl()->active_tree()->DetachLayersKeepingRootLayerForTesting();
     ASSERT_EQ(3u, layers.size());
     ASSERT_EQ(child1, layers[1].get());
-    host_impl()->active_tree()->AddLayer(std::move(layers[2]));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[2]->id()));
   }
   EmulateDrawingOneFrame(root);
 
@@ -1831,10 +1853,12 @@ TEST_F(DamageTrackerTest, VerifyDamageForMask) {
   auto layers =
       root->layer_tree_impl()->DetachLayersKeepingRootLayerForTesting();
   ASSERT_EQ(layers[1].get(), child);
-  root->layer_tree_impl()->AddLayer(std::move(layers[1]));
+  root->layer_tree_impl()->AddLayer(
+      layers.ReleaseLayerForTesting(layers[1]->id()));
   ASSERT_EQ(layers[2].get(), mask_layer);
   ASSERT_EQ(layers[3].get(), grand_child);
-  root->layer_tree_impl()->AddLayer(std::move(layers[3]));
+  root->layer_tree_impl()->AddLayer(
+      layers.ReleaseLayerForTesting(layers[3]->id()));
   CopyProperties(root, child);
   CreateEffectNode(child).render_surface_reason = RenderSurfaceReason::kTest;
   CopyProperties(child, grand_child);
@@ -2384,11 +2408,16 @@ TEST_F(DamageTrackerTest, CanUseCachedBackdropFilterResultTest) {
     ASSERT_EQ(child2_, layers[6].get());
     // Prevent dangling pointer when `layers` is deleted.
     grand_child1_ = nullptr;
-    host_impl()->active_tree()->AddLayer(std::move(layers[1]));
-    host_impl()->active_tree()->AddLayer(std::move(layers[3]));
-    host_impl()->active_tree()->AddLayer(std::move(layers[4]));
-    host_impl()->active_tree()->AddLayer(std::move(layers[5]));
-    host_impl()->active_tree()->AddLayer(std::move(layers[6]));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[1]->id()));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[3]->id()));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[4]->id()));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[5]->id()));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[6]->id()));
   }
   EmulateDrawingOneFrame(root);
   EXPECT_FALSE(GetRenderSurface(grand_child4_)->intersects_damage_under());
@@ -2408,10 +2437,14 @@ TEST_F(DamageTrackerTest, CanUseCachedBackdropFilterResultTest) {
     ASSERT_EQ(child2_, layers[5].get());
     // Prevent dangling pointer when `layers` is deleted.
     grand_child2_ = nullptr;
-    host_impl()->active_tree()->AddLayer(std::move(layers[1]));
-    host_impl()->active_tree()->AddLayer(std::move(layers[3]));
-    host_impl()->active_tree()->AddLayer(std::move(layers[4]));
-    host_impl()->active_tree()->AddLayer(std::move(layers[5]));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[1]->id()));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[3]->id()));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[4]->id()));
+    host_impl()->active_tree()->AddLayer(
+        layers.ReleaseLayerForTesting(layers[5]->id()));
   }
   EmulateDrawingOneFrame(root);
   EXPECT_TRUE(GetRenderSurface(grand_child4_)->intersects_damage_under());
@@ -2588,6 +2621,67 @@ TEST_F(DamageTrackerTest, VerifyDamageExpansionWithBackdropBlurFilters) {
   EXPECT_TRUE(GetRenderSurface(root)->damage_tracker()->GetDamageRectIfValid(
       &root_damage_rect));
   EXPECT_EQ(damage_rect, root_damage_rect);
+}
+
+TEST_F(DamageTrackerTest, VerifyDamageForCompositorAnimation) {
+  LayerImpl* root = CreateAndSetUpTestTreeWithOneSurface();
+  TestLayerImpl* child = child_layers_[0];
+
+  CreateEffectNode(child).render_surface_reason = RenderSurfaceReason::kTest;
+  EmulateDrawingOneFrame(root);
+  ClearDamageForAllSurfaces(root);
+
+  root->layer_tree_impl()->SetOpacityMutated(child->element_id(), 0.5f);
+  EmulateDrawingOneImplFrame(root);
+
+  EXPECT_EQ(GetRenderSurface(root)->damage_tracker()->GetDamageReasons(),
+            DamageReasonSet{DamageReason::kCompositorAnimation});
+  EXPECT_TRUE(GetRenderSurface(root)
+                  ->damage_tracker()
+                  ->has_damage_from_contributing_content());
+  EXPECT_FALSE(GetRenderSurface(child)
+                   ->damage_tracker()
+                   ->has_damage_from_contributing_content());
+}
+
+TEST_F(DamageTrackerTest, VerifyDamageForMixedAnimationAndUntracked) {
+  LayerImpl* root = CreateAndSetUpTestTreeWithOneSurface();
+  TestLayerImpl* child = child_layers_[0];
+
+  CreateEffectNode(child).render_surface_reason = RenderSurfaceReason::kTest;
+  EmulateDrawingOneFrame(root);
+  ClearDamageForAllSurfaces(root);
+
+  root->layer_tree_impl()->SetOpacityMutated(child->element_id(), 0.5f);
+  root->UnionUpdateRect(gfx::Rect(10, 10, 20, 20));
+  EmulateDrawingOneImplFrame(root);
+
+  EXPECT_EQ(GetRenderSurface(root)->damage_tracker()->GetDamageReasons(),
+            (DamageReasonSet{DamageReason::kCompositorAnimation,
+                             DamageReason::kUntracked}));
+  EXPECT_TRUE(GetRenderSurface(root)
+                  ->damage_tracker()
+                  ->has_damage_from_contributing_content());
+}
+
+TEST_F(DamageTrackerTest, VerifyDamageForNonAnimatedOpacityChange) {
+  LayerImpl* root = CreateAndSetUpTestTreeWithOneSurface();
+  TestLayerImpl* child = child_layers_[0];
+
+  EffectNode& effect_node = CreateEffectNode(child);
+  effect_node.render_surface_reason = RenderSurfaceReason::kTest;
+  EmulateDrawingOneFrame(root);
+  ClearDamageForAllSurfaces(root);
+
+  effect_node.opacity = 0.5f;
+  effect_node.SetEffectChanged(DamageReason::kUntracked);
+  EmulateDrawingOneFrame(root);
+
+  EXPECT_EQ(GetRenderSurface(root)->damage_tracker()->GetDamageReasons(),
+            DamageReasonSet{DamageReason::kUntracked});
+  EXPECT_TRUE(GetRenderSurface(root)
+                  ->damage_tracker()
+                  ->has_damage_from_contributing_content());
 }
 
 }  // namespace

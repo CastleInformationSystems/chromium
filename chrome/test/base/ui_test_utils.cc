@@ -22,6 +22,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
+#include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
@@ -36,14 +37,11 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/task_manager/providers/web_contents/web_contents_tag.h"
 #include "chrome/browser/task_manager/providers/web_contents/web_contents_tags_manager.h"
 #include "chrome/browser/task_manager/web_contents_tags.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_active_state_manager/browser_active_state_manager.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -53,14 +51,16 @@
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/autocomplete_change_observer.h"
-#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/find_result_waiter.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/download/public/common/download_item.h"
@@ -71,6 +71,7 @@
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/prefs/pref_service.h"
+#include "components/sessions/core/session_id.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
@@ -92,12 +93,23 @@
 #include "services/network/public/cpp/resource_request_body.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_activation_waiter.h"
-#include "ui/views/widget/widget_interactive_uitest_utils.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
+#endif
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "ash/multi_user/multi_user_window_manager.h"
+#include "ash/shell.h"
+#include "base/check_is_test.h"
+#include "chrome/browser/ui/ash/multi_user/multi_user_util.h"
+#include "components/account_id/account_id.h"
+#include "ui/base/base_window.h"
 #endif
 
 #if defined(TOOLKIT_VIEWS)
@@ -117,12 +129,20 @@ namespace ui_test_utils {
 namespace {
 
 BrowserWindowInterface* WaitForBrowserNotInSet(
-    std::set<BrowserWindowInterface*> excluded_browsers) {
-  BrowserWindowInterface* new_browser = GetBrowserNotInSet(excluded_browsers);
+    std::set<SessionID> excluded_browsers) {
+  BrowserWindowInterface* new_browser = nullptr;
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [&](BrowserWindowInterface* browser) {
+        if (!excluded_browsers.contains(browser->GetSessionID())) {
+          new_browser = browser;
+          return false;  // Stop iterating.
+        }
+        return true;  // Continue iterating.
+      });
   if (!new_browser) {
     new_browser = WaitForBrowserToOpen();
     // The new browser should never be in |excluded_browsers|.
-    DCHECK(!excluded_browsers.contains(new_browser));
+    DCHECK(!excluded_browsers.contains(new_browser->GetSessionID()));
   }
   return new_browser;
 }
@@ -204,6 +224,36 @@ class WebContentsDestructionObserver : public content::WebContentsObserver {
   base::OnceClosure destruction_cb_;
 };
 
+// Returns true if `browser` is currently shown on the desktop of a user whose
+// original profile matches `profile`'s original profile. On non-ChromeOS
+// platforms this is always true.
+bool IsBrowserShownForProfile(BrowserWindowInterface& browser,
+                              const Profile* profile) {
+#if BUILDFLAG(IS_CHROMEOS)
+  // Get the profile on which the window is currently shown.
+  // ash::Shell might be NULL under test scenario.
+  // TODO(crbug.com/427889779): Consider to drop this check.
+  if (ash::Shell::HasInstance()) {
+    ash::MultiUserWindowManager* const multi_user_window_manager =
+        ash::Shell::Get()->multi_user_window_manager();
+    const AccountId& shown_account_id =
+        multi_user_window_manager->GetUserPresentingWindow(
+            browser.GetWindow()->GetNativeWindow());
+    Profile* shown_profile =
+        shown_account_id.is_valid()
+            ? multi_user_util::GetProfileFromAccountId(shown_account_id)
+            : nullptr;
+    if (shown_profile &&
+        shown_profile->GetOriginalProfile() != profile->GetOriginalProfile()) {
+      return false;
+    }
+  } else {
+    CHECK_IS_TEST();
+  }
+#endif
+  return true;
+}
+
 }  // namespace
 
 bool GetCurrentTabTitle(const BrowserWindowInterface* browser,
@@ -219,15 +269,40 @@ bool GetCurrentTabTitle(const BrowserWindowInterface* browser,
   return true;
 }
 
+BrowserWindowInterface* FindAnyBrowser(const Profile* profile,
+                                       bool match_original_profiles) {
+  BrowserWindowInterface* found = nullptr;
+  auto matcher = [&found, profile,
+                  match_original_profiles](BrowserWindowInterface* browser) {
+    if (match_original_profiles) {
+      if (browser->GetProfile()->GetOriginalProfile() !=
+          profile->GetOriginalProfile()) {
+        return true;
+      }
+    } else {
+      if (browser->GetProfile() != profile) {
+        return true;
+      }
+    }
+    if (browser->IsDeleteScheduled() ||
+        !IsBrowserShownForProfile(*browser, profile)) {
+      return true;
+    }
+    found = browser;
+    return false;
+  };
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      matcher, BrowserCollection::Order::kActivation);
+  return found;
+}
+
 void NavigateToURL(NavigateParams* params) {
   Navigate(params);
   content::WaitForLoadStop(params->navigated_or_inserted_contents);
 }
 
 void NavigateToURLWithPost(BrowserWindowInterface* browser, const GURL& url) {
-  NavigateParams params(
-      browser ? browser->GetBrowserForMigrationOnly() : nullptr, url,
-      ui::PAGE_TRANSITION_FORM_SUBMIT);
+  NavigateParams params(browser, url, ui::PAGE_TRANSITION_FORM_SUBMIT);
 
   std::string post_data("test=body");
   params.post_data = network::ResourceRequestBody::CreateFromCopyOfBytes(
@@ -238,9 +313,9 @@ void NavigateToURLWithPost(BrowserWindowInterface* browser, const GURL& url) {
 
 content::RenderFrameHost* NavigateToURL(BrowserWindowInterface* browser,
                                         const GURL& url) {
-  return NavigateToURLWithDisposition(browser, url,
-                                      WindowOpenDisposition::CURRENT_TAB,
-                                      BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  return NavigateToURLWithDisposition(
+      browser, url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+      BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 }
 
 content::RenderFrameHost*
@@ -248,7 +323,7 @@ NavigateToURLWithDispositionBlockUntilNavigationsComplete(
     BrowserWindowInterface* browser,
     const GURL& url,
     int number_of_navigations,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     int browser_test_flags) {
   TRACE_EVENT("test",
               "ui_test_utils::"
@@ -257,9 +332,10 @@ NavigateToURLWithDispositionBlockUntilNavigationsComplete(
               "disposition", disposition, "browser_test_flags",
               browser_test_flags);
   TabStripModel* tab_strip = browser->GetTabStripModel();
-  if (disposition == WindowOpenDisposition::CURRENT_TAB &&
-      tab_strip->GetActiveWebContents())
+  if (disposition == ui::mojom::WindowOpenDisposition::kCurrentTab &&
+      tab_strip->GetActiveWebContents()) {
     content::WaitForLoadStop(tab_strip->GetActiveWebContents());
+  }
   content::TestNavigationObserver same_tab_observer(
       tab_strip->GetActiveWebContents(), number_of_navigations,
       content::MessageLoopRunner::QuitMode::DEFERRED,
@@ -267,20 +343,19 @@ NavigateToURLWithDispositionBlockUntilNavigationsComplete(
   if (!blink::IsRendererDebugURL(url))
     same_tab_observer.set_expected_initial_url(url);
 
-  std::set<BrowserWindowInterface*> initial_browsers;
+  std::set<SessionID> initial_browsers;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [&](BrowserWindowInterface* initial_browser) {
-        initial_browsers.insert(initial_browser);
+        initial_browsers.insert(initial_browser->GetSessionID());
         return true;  // Continue iterating.
       });
 
   AllBrowserTabAddedWaiter tab_added_waiter;
 
   WebContents* const web_contents =
-      browser->GetBrowserForMigrationOnly()->OpenURL(
-          OpenURLParams(url, Referrer(), disposition, ui::PAGE_TRANSITION_TYPED,
-                        false),
-          /*navigation_handle_callback=*/{});
+      browser->OpenURL(OpenURLParams::CreateBrowserInitiated(
+                           url, disposition, ui::PAGE_TRANSITION_TYPED),
+                       /*navigation_handle_callback=*/{});
   if (browser_test_flags & BROWSER_TEST_WAIT_FOR_BROWSER) {
     // `WaitForBrowserNotInSet()` waits until the new browser is created, and
     // `WaitForBrowserSetLastActive()` waits until the new browser is active.
@@ -303,21 +378,31 @@ NavigateToURLWithDispositionBlockUntilNavigationsComplete(
     // Some other flag caused the wait prior to this.
     return nullptr;
   }
-  if (disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) {
+  if (disposition == ui::mojom::WindowOpenDisposition::kNewBackgroundTab) {
     EXPECT_TRUE(web_contents)
         << " Unable to wait for navigation to \"" << url.spec()
         << "\" because the new tab is not available yet";
     if (!web_contents) {
       return nullptr;
     }
-  } else if ((disposition == WindowOpenDisposition::CURRENT_TAB) ||
-             (disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB) ||
-             (disposition == WindowOpenDisposition::SINGLETON_TAB)) {
+  } else if ((disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) ||
+             (disposition ==
+              ui::mojom::WindowOpenDisposition::kNewForegroundTab) ||
+             (disposition == ui::mojom::WindowOpenDisposition::kSingletonTab)) {
     // The tab we navigated should be the active one.
     EXPECT_EQ(web_contents, tab_strip->GetActiveWebContents());
   }
-  if (disposition == WindowOpenDisposition::CURRENT_TAB) {
+  if (disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) {
+    // Waiting for the navigation may destroy `web_contents` (e.g. navigating
+    // to a resource that closes its own tab, such as a corrupted extension
+    // page that gets disabled mid-navigation under enforced content
+    // verification). Guard against use-after-free before touching it again.
+    base::WeakPtr<content::WebContents> weak_web_contents =
+        web_contents->GetWeakPtr();
     same_tab_observer.Wait();
+    if (!weak_web_contents) {
+      return nullptr;
+    }
     content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents);
     return web_contents->GetPrimaryMainFrame();
   } else if (web_contents) {
@@ -327,7 +412,13 @@ NavigateToURLWithDispositionBlockUntilNavigationsComplete(
         /*ignore_uncommitted_navigations=*/false);
     if (!blink::IsRendererDebugURL(url))
       observer.set_expected_initial_url(url);
+    // See the comment above: the navigation may destroy `web_contents`.
+    base::WeakPtr<content::WebContents> weak_web_contents =
+        web_contents->GetWeakPtr();
     observer.Wait();
+    if (!weak_web_contents) {
+      return nullptr;
+    }
     content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents);
     return web_contents->GetPrimaryMainFrame();
   }
@@ -340,7 +431,7 @@ NavigateToURLWithDispositionBlockUntilNavigationsComplete(
 content::RenderFrameHost* NavigateToURLWithDisposition(
     BrowserWindowInterface* browser,
     const GURL& url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     int browser_test_flags) {
   return NavigateToURLWithDispositionBlockUntilNavigationsComplete(
       browser, url, 1, disposition, browser_test_flags);
@@ -351,7 +442,8 @@ content::RenderFrameHost* NavigateToURLBlockUntilNavigationsComplete(
     const GURL& url,
     int number_of_navigations) {
   return NavigateToURLWithDispositionBlockUntilNavigationsComplete(
-      browser, url, number_of_navigations, WindowOpenDisposition::CURRENT_TAB,
+      browser, url, number_of_navigations,
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
       BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 }
 
@@ -438,8 +530,8 @@ int FindInPage(WebContents* tab,
   find_in_page::FindTabHelper* find_tab_helper =
       find_in_page::FindTabHelper::FromWebContents(tab);
   find_tab_helper->StartFinding(search_string, forward, match_case,
-                                true, /* find_match */
-                                true /* run_synchronously_for_testing */);
+                                /*find_match=*/true, /*scroll_to_match=*/true,
+                                /*run_synchronously_for_testing=*/true);
   FindResultWaiter observer(tab);
   observer.Wait();
   if (ordinal)
@@ -462,8 +554,7 @@ void DownloadURL(BrowserWindowInterface* browser, const GURL& download_url) {
 }
 
 void WaitForAutocompleteDone(BrowserWindowInterface* browser) {
-  auto* controller = browser->GetBrowserForMigrationOnly()
-                         ->window()
+  auto* controller = BrowserWindow::FromBrowser(browser)
                          ->GetLocationBar()
                          ->GetOmniboxController()
                          ->autocomplete_controller();
@@ -512,17 +603,25 @@ bool MaximizeAndWaitUntilUIUpdateDone(BrowserWindowInterface& browser) {
 
 FullscreenWaiter::FullscreenWaiter(BrowserWindowInterface* browser,
                                    FullscreenWaiter::Expectation expectation)
+    : FullscreenWaiter(
+          ExclusiveAccessManager::From(browser)->fullscreen_controller(),
+          std::move(expectation)) {}
+
+FullscreenWaiter::FullscreenWaiter(FullscreenController* controller,
+                                   FullscreenWaiter::Expectation expectation)
     : expectation_(std::move(expectation)),
-      controller_(browser->GetFeatures()
-                      .exclusive_access_manager()
-                      ->fullscreen_controller()),
+      controller_(controller),
       // Sometimes, the wait is called on a sequeunce, e.g.
       // as a part of interactive_ui_tests's RunTestSequence.
       // To handle that case, we can process pending task posted to the
       // sequence in nested RunLoop.
       run_loop_(base::RunLoop::Type::kNestableTasksAllowed),
-      satisfied_(IsSatisfied()) {
-  observation_.Observe(controller_);
+      satisfied_(controller_ ? IsSatisfied() : true) {
+  if (controller_) {
+    subscription_ = controller_->RegisterOnFullscreenStateChanged(
+        base::BindRepeating(&FullscreenWaiter::OnFullscreenStateChanged,
+                            base::Unretained(this)));
+  }
 }
 
 FullscreenWaiter::~FullscreenWaiter() = default;
@@ -575,10 +674,8 @@ void ToggleFullscreenModeAndWait(BrowserWindowInterface* browser) {
   // The waiting condition is following the current implementation.
   // If the mode is either browser/tab fullscreen, it will be existed.
   // Otherwise, entering into browser fullscreen.
-  bool current = browser->GetFeatures()
-                     .exclusive_access_manager()
-                     ->context()
-                     ->IsFullscreen();
+  bool current =
+      ExclusiveAccessManager::From(browser)->context()->IsFullscreen();
   FullscreenWaiter waiter(browser, current ? FullscreenWaiter::kNoFullscreen
                                            : FullscreenWaiter::Expectation{
                                                  .browser_fullscreen = true});
@@ -600,14 +697,14 @@ bool IsBrowserActive(BrowserWindowInterface* browser) {
   return widget->native_widget_active();
 }
 
-Browser* OpenNewEmptyWindowAndWaitUntilActivated(
+BrowserWindowInterface* OpenNewEmptyWindowAndWaitUntilActivated(
     Profile* profile,
     bool should_trigger_session_restore) {
   ui_test_utils::BrowserCreatedObserver browser_created_observer;
   chrome::NewEmptyWindow(profile, should_trigger_session_restore);
   BrowserWindowInterface* new_browser = browser_created_observer.Wait();
   WaitUntilBrowserBecomeActive(new_browser);
-  return new_browser->GetBrowserForMigrationOnly();
+  return new_browser;
 }
 
 BrowserDidBecomeActiveWaiter::BrowserDidBecomeActiveWaiter(
@@ -618,7 +715,8 @@ BrowserDidBecomeActiveWaiter::BrowserDidBecomeActiveWaiter(
       browser->RegisterDidBecomeActive(base::BindRepeating(
           &BrowserDidBecomeActiveWaiter::OnBrowserDidBecomeActive,
           base::Unretained(this)));
-  if (chrome::FindLastActive() == browser &&
+  if (GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser() ==
+          browser &&
       !wait_for_set_last_active_observed_) {
     satisfied_ = true;
   }
@@ -654,12 +752,12 @@ void DeprecatedFakeActivateBrowser(BrowserWindowInterface* browser) {
   CHECK(browser);
 
   // We must deactivate the currently active browser first.
-  GetLastActiveBrowserWindowInterfaceWithAnyProfile()
-      ->GetBrowserForMigrationOnly()
+  BrowserActiveStateManager::From(
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile())
       ->DidBecomeInactive();
 
   // Fake activation of the target browser.
-  browser->GetBrowserForMigrationOnly()->DidBecomeActive();
+  BrowserActiveStateManager::From(browser)->DidBecomeActive();
 }
 
 void SendToOmniboxAndSubmit(BrowserWindowInterface* browser,
@@ -667,7 +765,7 @@ void SendToOmniboxAndSubmit(BrowserWindowInterface* browser,
                             base::TimeTicks match_selection_timestamp,
                             bool wait_for_autocomplete_done) {
   LocationBar* location_bar =
-      browser->GetBrowserForMigrationOnly()->window()->GetLocationBar();
+      BrowserWindow::FromBrowser(browser)->GetLocationBar();
   OmniboxView* omnibox = location_bar->GetOmniboxView();
   location_bar->GetOmniboxController()->edit_model()->OnSetFocus(
       /*control_down=*/false);
@@ -680,7 +778,7 @@ void SendToOmniboxAndSubmit(BrowserWindowInterface* browser,
   }
 }
 
-Browser* GetBrowserNotInSet(
+BrowserWindowInterface* GetBrowserNotInSet(
     const std::set<BrowserWindowInterface*>& excluded_browsers) {
   BrowserWindowInterface* browser_not_in_set = nullptr;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
@@ -691,8 +789,7 @@ Browser* GetBrowserNotInSet(
         }
         return true;  // Continue iterating.
       });
-  return browser_not_in_set ? browser_not_in_set->GetBrowserForMigrationOnly()
-                            : nullptr;
+  return browser_not_in_set;
 }
 
 std::vector<BrowserWindowInterface*> FindMatchingBrowsers(
@@ -741,15 +838,28 @@ void GetCookies(const GURL& url,
   }
 }
 
-const std::vector<raw_ptr<task_manager::WebContentsTag, VectorExperimental>>&
-GetAllTrackedTags() {
-  return task_manager::WebContentsTagsManager::GetInstance()->tracked_tags();
+const std::vector<raw_ptr<task_manager::WebContentsTag, VectorExperimental>>
+GetAllTrackedTags(bool exclude_web_ui) {
+  auto all_tags =
+      task_manager::WebContentsTagsManager::GetInstance()->tracked_tags();
+  if (!exclude_web_ui) {
+    return all_tags;
+  }
+
+  std::vector<raw_ptr<task_manager::WebContentsTag, VectorExperimental>>
+      filtered_tags;
+  std::ranges::copy_if(
+      all_tags, std::back_inserter(filtered_tags),
+      [](const auto& tag) { return !tag->web_contents()->GetWebUI(); });
+  return filtered_tags;
 }
 
-const std::vector<std::string> GetAllTrackedTagWebContentTitles() {
+const std::vector<std::string> GetAllTrackedTagWebContentTitles(
+    bool exclude_web_ui) {
   std::vector<std::string> titles;
   std::ranges::transform(
-      GetAllTrackedTags(), std::back_inserter(titles), [&](const auto& tag) {
+      GetAllTrackedTags(exclude_web_ui), std::back_inserter(titles),
+      [&](const auto& tag) {
         return base::UTF16ToUTF8(tag->web_contents()->GetTitle());
       });
   return titles;
@@ -948,7 +1058,7 @@ void WaitForHistoryToLoad(history::HistoryService* history_service) {
   }
 }
 
-Browser* WaitForBrowserToOpen() {
+BrowserWindowInterface* WaitForBrowserToOpen() {
   return BrowserCreatedObserver().Wait();
 }
 
@@ -1075,12 +1185,12 @@ BrowserCreatedObserver::BrowserCreatedObserver() {
 
 BrowserCreatedObserver::~BrowserCreatedObserver() = default;
 
-Browser* BrowserCreatedObserver::Wait() {
+BrowserWindowInterface* BrowserCreatedObserver::Wait() {
   if (!browser_) {
     run_loop_.Run();
   }
   CHECK(browser_);
-  return browser_->GetBrowserForMigrationOnly();
+  return browser_;
 }
 
 void BrowserCreatedObserver::OnBrowserCreated(BrowserWindowInterface* browser) {

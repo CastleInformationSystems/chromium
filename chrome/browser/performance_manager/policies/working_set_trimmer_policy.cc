@@ -4,7 +4,6 @@
 
 #include "chrome/browser/performance_manager/policies/working_set_trimmer_policy.h"
 
-#include "base/metrics/histogram_macros.h"
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -85,7 +84,7 @@ void WorkingSetTrimmerPolicy::SetLastTrimTime(const ProcessNode* process_node,
 
 void WorkingSetTrimmerPolicy::TrimWorkingSet(const ProcessNode* process_node) {
   auto* trimmer = mechanism::WorkingSetTrimmer::GetInstance();
-  DCHECK(trimmer);
+  CHECK(trimmer, base::NotFatalUntil::M163);
 
   if (process_node->GetProcess().IsValid()) {
     SetLastTrimTimeNow(process_node);

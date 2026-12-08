@@ -4,15 +4,16 @@
 
 import 'chrome://password-manager/password_manager.js';
 
-import {loadTimeData} from '//resources/js/load_time_data.js';
 import type {AddPasswordDialogElement, AuthTimedOutDialogElement, MovePasswordsDialogElement, PasswordListItemElement, PasswordsSectionElement} from 'chrome://password-manager/password_manager.js';
-import {Page, PasswordManagerImpl, PasswordViewPageInteractions, PluralStringProxyImpl, Router, SyncBrowserProxyImpl, UrlParam} from 'chrome://password-manager/password_manager.js';
+import {Page, PasswordManagerActionableError, PasswordManagerImpl, PasswordViewPageInteractions, PluralStringProxyImpl, PrefsBrowserProxy, PrefService, Router, SyncBrowserProxyImpl, UrlParam} from 'chrome://password-manager/password_manager.js';
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertArrayEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 import {TestPluralStringProxy} from 'chrome://webui-test/test_plural_string_proxy.js';
 import {eventToPromise, isVisible} from 'chrome://webui-test/test_util.js';
 
 import {TestPasswordManagerProxy} from './test_password_manager_proxy.js';
+import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
 import {TestSyncBrowserProxy} from './test_sync_browser_proxy.js';
 import {createAffiliatedDomain, createCredentialGroup, createPasswordEntry, makePasswordManagerPrefs} from './test_util.js';
 
@@ -24,8 +25,9 @@ function validatePasswordsSubsection(
     section: PasswordsSectionElement,
     expectedGroups: chrome.passwordsPrivate.CredentialGroup[],
     searchTerm: string) {
+  assertEquals(expectedGroups.length > 0, isVisible(section.$.passwords));
   const listItemElements =
-      section.shadowRoot!.querySelectorAll('password-list-item');
+      section.shadowRoot.querySelectorAll('password-list-item');
   assertEquals(listItemElements.length, expectedGroups.length);
 
   for (let index = 0; index < expectedGroups.length; ++index) {
@@ -64,6 +66,8 @@ function validatePasswordsSubsection(
 suite('PasswordsSectionTest', function() {
   let passwordManager: TestPasswordManagerProxy;
   let pluralString: TestPluralStringProxy;
+  let prefsBrowserProxy: TestPrefsBrowserProxy;
+  let prefService: PrefService;
   let syncProxy: TestSyncBrowserProxy;
 
   async function createPasswordsSection(): Promise<PasswordsSectionElement> {
@@ -76,10 +80,22 @@ suite('PasswordsSectionTest', function() {
     return section;
   }
 
-  setup(function() {
-    loadTimeData.overrideValues({'passwordUploadUiUpdate': true});
+  function setSavingDisabledByMandatoryPolicy() {
+    prefsBrowserProxy.fakeApi.sendPrefChanges([{
+      key: 'credentials_enable_service',
+      value: false,
+      enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+      controlledBy: chrome.settingsPrivate.ControlledBy.DEVICE_POLICY,
+    }]);
+  }
 
+  setup(async function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    prefsBrowserProxy = new TestPrefsBrowserProxy(makePasswordManagerPrefs());
+    PrefsBrowserProxy.setInstance(prefsBrowserProxy);
+    PrefService.resetInstanceForTesting();
+    prefService = PrefService.getInstance();
+    await prefService.whenInitialized();
     passwordManager = new TestPasswordManagerProxy();
     PasswordManagerImpl.setInstance(passwordManager);
     pluralString = new TestPluralStringProxy();
@@ -111,7 +127,7 @@ suite('PasswordsSectionTest', function() {
     const section = await createPasswordsSection();
 
     // PasswordsList is hidden as there are no passwords.
-    assertFalse(isVisible(section.$.passwordsList));
+    assertFalse(isVisible(section.$.passwords));
   });
 
   test('clicking group navigates to details page', async function() {
@@ -129,7 +145,7 @@ suite('PasswordsSectionTest', function() {
     const section = await createPasswordsSection();
 
     const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
+        section.shadowRoot.querySelector<HTMLElement>('password-list-item');
     assertTrue(!!listEntry);
     listEntry.click();
     assertEquals(
@@ -154,7 +170,7 @@ suite('PasswordsSectionTest', function() {
     const section = await createPasswordsSection();
 
     const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
+        section.shadowRoot.querySelector<HTMLElement>('password-list-item');
     assertTrue(!!listEntry);
     listEntry.click();
     // Without setRequestCredentialsDetailsResponse auth is considered failed.
@@ -187,7 +203,7 @@ suite('PasswordsSectionTest', function() {
     await flushTasks();
 
     const listEntries =
-        section.shadowRoot!.querySelectorAll<PasswordListItemElement>(
+        section.shadowRoot.querySelectorAll<PasswordListItemElement>(
             'password-list-item');
     assertEquals(2, listEntries.length);
 
@@ -321,11 +337,34 @@ suite('PasswordsSectionTest', function() {
     await eventToPromise('cr-dialog-open', section);
 
     const addDialog =
-        section.shadowRoot!.querySelector<AddPasswordDialogElement>(
+        section.shadowRoot.querySelector<AddPasswordDialogElement>(
             'add-password-dialog');
     assertTrue(!!addDialog);
     assertTrue(addDialog.$.dialog.open);
   });
+
+  test(
+      'displays locked empty state and triggers unlock on link click',
+      async function() {
+        loadTimeData.overrideValues({enableTrustedVaultUnlock: true});
+        passwordManager.data.getActionableError =
+            PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+        const section = await createPasswordsSection();
+        await passwordManager.whenCalled('getPasswordManagerActionableError');
+        await flushTasks();
+
+        const trustedVaultDiv = section.$.trustedVaultUnlock;
+        assertTrue(isVisible(trustedVaultDiv));
+        assertTrue(section.$.importPasswords.hidden);
+        const unlockLink = trustedVaultDiv.querySelector<HTMLElement>('a');
+        assertTrue(!!unlockLink);
+
+        unlockLink.click();
+        await flushTasks();
+
+        assertEquals(
+            1, passwordManager.getCallCount('startTrustedVaultUnlock'));
+      });
 
   test('search calls plural string proxy to announce result', async function() {
     passwordManager.data.groups = [
@@ -359,7 +398,7 @@ suite('PasswordsSectionTest', function() {
     await eventToPromise('cr-dialog-open', section);
 
     const addDialog =
-        section.shadowRoot!.querySelector<AuthTimedOutDialogElement>(
+        section.shadowRoot.querySelector<AuthTimedOutDialogElement>(
             'auth-timed-out-dialog');
     assertTrue(!!addDialog);
     assertTrue(addDialog.$.dialog.open);
@@ -387,47 +426,15 @@ suite('PasswordsSectionTest', function() {
     assertTrue(section.$.importPasswords.hidden);
   });
 
-  test(
-      'add button visible when policy disabled and controlled by extension',
-      async function() {
-        const section: PasswordsSectionElement =
-            document.createElement('passwords-section');
-        section.prefs = makePasswordManagerPrefs();
-        section.prefs.credentials_enable_service.value = false;
-        section.prefs.credentials_enable_service.enforcement =
-            chrome.settingsPrivate.Enforcement.ENFORCED;
-        section.prefs.credentials_enable_service.controlledBy =
-            chrome.settingsPrivate.ControlledBy.EXTENSION;
-
-        document.body.appendChild(section);
-        await flushTasks();
-
-        assertTrue(isVisible(section.$.addPasswordButton));
-      });
-
-  test(
-      'add button hidden when policy disabled and not controlled by extension',
-      async function() {
-        const section: PasswordsSectionElement =
-            document.createElement('passwords-section');
-        section.prefs = makePasswordManagerPrefs();
-        section.prefs.credentials_enable_service.value = false;
-        section.prefs.credentials_enable_service.enforcement =
-            chrome.settingsPrivate.Enforcement.ENFORCED;
-        section.prefs.credentials_enable_service.controlledBy =
-            chrome.settingsPrivate.ControlledBy.DEVICE_POLICY;
-
-        document.body.appendChild(section);
-        await flushTasks();
-
-        assertFalse(isVisible(section.$.addPasswordButton));
-      });
-
-  test('add button visible when policy enabled', async function() {
+  test('add button visible when extension turns saving off', async function() {
     const section: PasswordsSectionElement =
         document.createElement('passwords-section');
-    section.prefs = makePasswordManagerPrefs();
-    section.prefs.credentials_enable_service.value = true;
+    prefsBrowserProxy.fakeApi.sendPrefChanges([{
+      key: 'credentials_enable_service',
+      value: false,
+      enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+      controlledBy: chrome.settingsPrivate.ControlledBy.EXTENSION,
+    }]);
     document.body.appendChild(section);
     await flushTasks();
 
@@ -435,21 +442,80 @@ suite('PasswordsSectionTest', function() {
   });
 
   test(
-      'import hidden when policy disabled and not controlled by extension',
+      'add button hidden when mandatory policy blocks password saving',
       async function() {
         const section: PasswordsSectionElement =
             document.createElement('passwords-section');
-        section.prefs = makePasswordManagerPrefs();
-        section.prefs.credentials_enable_service.value = false;
-        section.prefs.credentials_enable_service.enforcement =
-            chrome.settingsPrivate.Enforcement.ENFORCED;
-        section.prefs.credentials_enable_service.controlledBy =
-            chrome.settingsPrivate.ControlledBy.DEVICE_POLICY;
+        setSavingDisabledByMandatoryPolicy();
+
+        document.body.appendChild(section);
+        await flushTasks();
+
+        assertFalse(isVisible(section.$.addPasswordButton));
+      });
+
+  test(
+      'add button hidden when mandatory policy arrives after load',
+      async function() {
+        const section = document.createElement('passwords-section');
+        document.body.appendChild(section);
+        await flushTasks();
+        assertTrue(isVisible(section.$.addPasswordButton));
+
+        prefsBrowserProxy.fakeApi.sendPrefChanges([{
+          key: 'credentials_enable_service',
+          value: false,
+          enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+          controlledBy: chrome.settingsPrivate.ControlledBy.USER_POLICY,
+        }]);
+        await flushTasks();
+
+        assertFalse(isVisible(section.$.addPasswordButton));
+      });
+
+  test('add button visible when no policy is set', async function() {
+    const section: PasswordsSectionElement =
+        document.createElement('passwords-section');
+    prefService.setPrefValue('credentials_enable_service', true);
+    document.body.appendChild(section);
+    await flushTasks();
+
+    assertTrue(isVisible(section.$.addPasswordButton));
+  });
+
+  test(
+      'import hidden when mandatory policy blocks password saving',
+      async function() {
+        const section: PasswordsSectionElement =
+            document.createElement('passwords-section');
+        setSavingDisabledByMandatoryPolicy();
 
         document.body.appendChild(section);
         await flushTasks();
 
         assertFalse(isVisible(section.$.importPasswords));
+      });
+
+  test(
+      'trusted vault unlock visible when mandatory policy blocks password ' +
+          'saving',
+      async function() {
+        loadTimeData.overrideValues({enableTrustedVaultUnlock: true});
+        passwordManager.data.getActionableError =
+            PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+
+        const section: PasswordsSectionElement =
+            document.createElement('passwords-section');
+        setSavingDisabledByMandatoryPolicy();
+
+        document.body.appendChild(section);
+        await passwordManager.whenCalled('getCredentialGroups');
+        await passwordManager.whenCalled('getPasswordManagerActionableError');
+        await flushTasks();
+
+        assertTrue(isVisible(section.$.trustedVaultUnlock));
+        assertFalse(isVisible(section.$.importPasswords));
+        assertFalse(isVisible(section.$.addPasswordButton));
       });
 
   test('description is hidden during search', async function() {
@@ -532,8 +598,8 @@ suite('PasswordsSectionTest', function() {
 
         const section = await createPasswordsSection();
 
-        const listEntry = section.shadowRoot!.querySelector<HTMLElement>(
-            'password-list-item');
+        const listEntry =
+            section.shadowRoot.querySelector<HTMLElement>('password-list-item');
         assertTrue(!!listEntry);
         listEntry.click();
         assertEquals(
@@ -549,7 +615,7 @@ suite('PasswordsSectionTest', function() {
       });
 
   test('Should not show upload icon for account passwords', async function() {
-    passwordManager.setAccountStorageEnabled(true);
+    passwordManager.data.isAccountStorageActive = true;
     passwordManager.data.groups = [createCredentialGroup({
       name: 'test.com',
       credentials: [
@@ -561,16 +627,16 @@ suite('PasswordsSectionTest', function() {
 
     const section = await createPasswordsSection();
     const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
+        section.shadowRoot.querySelector<HTMLElement>('password-list-item');
     assertTrue(!!listEntry);
     assertFalse(isVisible(
-        section.shadowRoot!.querySelector<HTMLElement>('#cloudUploadButton')));
+        section.shadowRoot.querySelector<HTMLElement>('#cloudUploadButton')));
   });
 
   test(
       'Should not show upload icon with account storage disabled',
       async function() {
-        passwordManager.setAccountStorageEnabled(false);
+        passwordManager.data.isAccountStorageActive = false;
         passwordManager.data.groups = [createCredentialGroup({
           name: 'test.com',
           credentials: [
@@ -579,15 +645,15 @@ suite('PasswordsSectionTest', function() {
         })];
 
         const section = await createPasswordsSection();
-        const listEntry = section.shadowRoot!.querySelector<HTMLElement>(
-            'password-list-item');
+        const listEntry =
+            section.shadowRoot.querySelector('password-list-item');
         assertTrue(!!listEntry);
-        assertFalse(isVisible(listEntry.shadowRoot!.querySelector<HTMLElement>(
+        assertFalse(isVisible(listEntry.shadowRoot.querySelector<HTMLElement>(
             '#cloudUploadButton')));
       });
 
   test('Should show upload icon', async function() {
-    passwordManager.setAccountStorageEnabled(true);
+    passwordManager.data.isAccountStorageActive = true;
     passwordManager.data.groups = [createCredentialGroup({
       name: 'test.com',
       credentials: [
@@ -596,15 +662,14 @@ suite('PasswordsSectionTest', function() {
     })];
 
     const section = await createPasswordsSection();
-    const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
+    const listEntry = section.shadowRoot.querySelector('password-list-item');
     assertTrue(!!listEntry);
-    assertTrue(isVisible(listEntry.shadowRoot!.querySelector<HTMLElement>(
-        '#cloudUploadButton')));
+    assertTrue(isVisible(
+        listEntry.shadowRoot.querySelector<HTMLElement>('#cloudUploadButton')));
   });
 
   test('Clicking upload icon opens dialog', async function() {
-    passwordManager.setAccountStorageEnabled(true);
+    passwordManager.data.isAccountStorageActive = true;
     passwordManager.data.groups = [createCredentialGroup({
       name: 'test.com',
       credentials: [
@@ -615,32 +680,31 @@ suite('PasswordsSectionTest', function() {
         passwordManager.data.groups[0]!.entries.slice());
 
     const section = await createPasswordsSection();
-    const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
+    const listEntry = section.shadowRoot.querySelector('password-list-item');
     assertTrue(!!listEntry);
 
     // Initially, the dialog should not exist.
     assertFalse(
-        !!listEntry.shadowRoot!.querySelector<MovePasswordsDialogElement>(
+        !!listEntry.shadowRoot.querySelector<MovePasswordsDialogElement>(
             '#movePasswordsDialog'));
 
     // Click the button to open the dialog.
     const cloudUploadButton =
-        listEntry.shadowRoot!.querySelector<HTMLElement>('#cloudUploadButton');
+        listEntry.shadowRoot.querySelector<HTMLElement>('#cloudUploadButton');
     assertTrue(!!cloudUploadButton);
     cloudUploadButton.click();
     await flushTasks();
 
     // Now the dialog should have opened.
     const movePasswordsDialog =
-        listEntry.shadowRoot!.querySelector<MovePasswordsDialogElement>(
+        listEntry.shadowRoot.querySelector<MovePasswordsDialogElement>(
             '#movePasswordsDialog');
     assertTrue(!!movePasswordsDialog);
     assertTrue(movePasswordsDialog.$.dialog.open);
   });
 
   test('Upload icon tooltip and accessibility text', async function() {
-    passwordManager.setAccountStorageEnabled(true);
+    passwordManager.data.isAccountStorageActive = true;
     passwordManager.data.groups = [
       createCredentialGroup({
         name: 'bar.com',
@@ -650,23 +714,26 @@ suite('PasswordsSectionTest', function() {
       }),
     ];
 
+    pluralString.text = 'Save $1 password in your Google Account';
+
     const section = await createPasswordsSection();
-    const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
+    const listEntry = section.shadowRoot.querySelector('password-list-item');
     assertTrue(!!listEntry);
 
+    await flushTasks();
+
     assertEquals(
-        listEntry.shadowRoot!.querySelector<HTMLElement>(
-                                 'cr-tooltip')!.innerHTML,
-        'Save in your Google Account');
+        'Save bar.com password in your Google Account',
+        listEntry.shadowRoot.querySelector<HTMLElement>(
+                                'cr-tooltip')!.textContent.trim());
     assertEquals(
-        listEntry.shadowRoot!.querySelector<HTMLElement>(
-                                 '#cloudUploadButton')!.ariaLabel,
-        'Save in your Google Account');
+        'Save bar.com password in your Google Account',
+        listEntry.shadowRoot.querySelector<HTMLElement>(
+                                '#cloudUploadButton')!.ariaLabel);
   });
 
   test('Dialog closes when account storage is disabled', async function() {
-    passwordManager.setAccountStorageEnabled(true);
+    passwordManager.data.isAccountStorageActive = true;
     passwordManager.data.groups = [createCredentialGroup({
       name: 'test.com',
       credentials: [
@@ -678,24 +745,23 @@ suite('PasswordsSectionTest', function() {
         passwordManager.data.groups[0]!.entries.slice());
 
     const section = await createPasswordsSection();
-    const listEntry =
-        section.shadowRoot!.querySelector<PasswordListItemElement>(
-            'password-list-item');
+    const listEntry = section.shadowRoot.querySelector<PasswordListItemElement>(
+        'password-list-item');
     assertTrue(!!listEntry);
 
     // Initially, the dialog should not exist.
     assertFalse(
-        !!listEntry.shadowRoot!.querySelector<MovePasswordsDialogElement>(
+        !!listEntry.shadowRoot.querySelector<MovePasswordsDialogElement>(
             '#movePasswordsDialog'));
 
     // Click the button to open the dialog.
-    listEntry.shadowRoot!.querySelector<HTMLElement>(
-                             '#cloudUploadButton')!.click();
+    listEntry.shadowRoot.querySelector<HTMLElement>(
+                            '#cloudUploadButton')!.click();
     await flushTasks();
 
     // Now the dialog should have opened.
     const movePasswordsDialog =
-        listEntry.shadowRoot!.querySelector<MovePasswordsDialogElement>(
+        listEntry.shadowRoot.querySelector<MovePasswordsDialogElement>(
             '#movePasswordsDialog');
     assertTrue(!!movePasswordsDialog);
     assertTrue(movePasswordsDialog.$.dialog.open);
@@ -713,99 +779,28 @@ suite('PasswordsSectionTest', function() {
 
     // The dialog should no longer exist.
     assertFalse(
-        !!listEntry.shadowRoot!.querySelector<MovePasswordsDialogElement>(
+        !!listEntry.shadowRoot.querySelector<MovePasswordsDialogElement>(
             '#movePasswordsDialog'));
   });
-});
 
-suite('PasswordsSectionWithoutUploadUiUpdateTest', function() {
-  let passwordManager: TestPasswordManagerProxy;
-  let pluralString: TestPluralStringProxy;
-  let syncProxy: TestSyncBrowserProxy;
+  test(
+      'dispatches show-trusted-vault-error-dialog when add password clicked ' +
+          'and locked',
+      async function() {
+        loadTimeData.overrideValues({enableTrustedVaultUnlock: true});
+        Router.getInstance().navigateTo(Page.PASSWORDS);
+        const section = await createPasswordsSection();
 
-  async function createPasswordsSection(): Promise<PasswordsSectionElement> {
-    const section: PasswordsSectionElement =
-        document.createElement('passwords-section');
-    document.body.appendChild(section);
-    await passwordManager.whenCalled('getCredentialGroups');
-    await flushTasks();
+        section.actionableError =
+            PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+        await flushTasks();
 
-    return section;
-  }
-
-  setup(function() {
-    loadTimeData.overrideValues({'passwordUploadUiUpdate': false});
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-
-    passwordManager = new TestPasswordManagerProxy();
-    PasswordManagerImpl.setInstance(passwordManager);
-    pluralString = new TestPluralStringProxy();
-    PluralStringProxyImpl.setInstance(pluralString);
-    syncProxy = new TestSyncBrowserProxy();
-    SyncBrowserProxyImpl.setInstance(syncProxy);
-
-    Router.getInstance().updateRouterParams(new URLSearchParams());
-    passwordManager.setAccountStorageEnabled(true);
-
-    return flushTasks();
-  });
-
-  test('Should not show local credentials icon', async function() {
-    passwordManager.data.groups = [createCredentialGroup({
-      name: 'test.com',
-      credentials: [
-        createPasswordEntry({id: 0, inAccountStore: true}),
-        createPasswordEntry(
-            {id: 1, inAccountStore: true, inProfileStore: true}),
-      ],
-    })];
-
-    const section = await createPasswordsSection();
-    const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
-    assertTrue(!!listEntry);
-    assertFalse(isVisible(
-        section.shadowRoot!.querySelector<HTMLElement>('#localPasswordsIcon')));
-  });
-
-  test('Should show local credentials icon', async function() {
-    syncProxy.syncInfo = {
-      isSyncingPasswords: false,
-    };
-
-    passwordManager.data.groups = [createCredentialGroup({
-      name: 'test.com',
-      credentials: [
-        createPasswordEntry({id: 0, inProfileStore: true}),
-      ],
-    })];
-
-    const section = await createPasswordsSection();
-    const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
-    assertTrue(!!listEntry);
-    assertTrue(isVisible(listEntry.shadowRoot!.querySelector<HTMLElement>(
-        '#localPasswordsIcon')));
-  });
-
-  test('Number of local passwords tooltip text', async function() {
-    passwordManager.data.groups = [
-      createCredentialGroup({
-        name: 'bar.com',
-        credentials: [
-          createPasswordEntry({id: 0, inProfileStore: true}),
-        ],
-      }),
-    ];
-    pluralString.text = '1 password';
-
-    const section = await createPasswordsSection();
-    const listEntry =
-        section.shadowRoot!.querySelector<HTMLElement>('password-list-item');
-    assertTrue(!!listEntry);
-    assertEquals(
-        listEntry.shadowRoot!.querySelector<HTMLElement>(
-                                 'cr-tooltip')!.innerHTML,
-        '1 password');
-  });
+        const eventPromise =
+            eventToPromise('show-trusted-vault-error-dialog', section);
+        const addButton = section.$.addPasswordButton;
+        assertTrue(!!addButton);
+        addButton.click();
+        await eventPromise;
+        assertFalse(!!section.shadowRoot.querySelector('add-password-dialog'));
+      });
 });

@@ -25,7 +25,7 @@
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/test/test_io_thread.h"
-#include "base/test/trace_test_utils.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "base/threading/platform_thread.h"
 #include "base/threading/thread.h"
 #include "base/trace_event/memory_dump_manager_test_utils.h"
@@ -193,12 +193,12 @@ class MemoryDumpManagerTest : public testing::Test {
   }
 
   void TearDown() override {
+    tracing_environment_.reset();
     task_environment_.reset();
 
     // Tear down the MemoryDumpManager while single-threaded to mirror logic in
     // SetUp().
     mdm_.reset();
-    tracing_environment_.reset();
   }
 
  protected:
@@ -394,13 +394,7 @@ TEST_F(MemoryDumpManagerTest, MultipleDumpers) {
 
 // Checks that the dump provider invocations depend only on the current
 // registration state and not on previous registrations and dumps.
-// Flaky on iOS, see crbug.com/706874
-#if BUILDFLAG(IS_IOS)
-#define MAYBE_RegistrationConsistency DISABLED_RegistrationConsistency
-#else
-#define MAYBE_RegistrationConsistency RegistrationConsistency
-#endif
-TEST_F(MemoryDumpManagerTest, MAYBE_RegistrationConsistency) {
+TEST_F(MemoryDumpManagerTest, RegistrationConsistency) {
   MockMemoryDumpProvider mdp;
 
   RegisterDumpProvider(&mdp, SingleThreadTaskRunner::GetCurrentDefault());

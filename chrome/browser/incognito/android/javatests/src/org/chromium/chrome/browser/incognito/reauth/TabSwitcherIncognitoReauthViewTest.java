@@ -29,7 +29,6 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
@@ -37,7 +36,6 @@ import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.incognito.R;
 import org.chromium.chrome.browser.lifecycle.StartStopWithNativeObserver;
 import org.chromium.chrome.browser.preferences.Pref;
@@ -54,7 +52,6 @@ import java.io.IOException;
 
 /** Tests for Incognito reauth view layout in Tab Switcher. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @EnableFeatures({ChromeFeatureList.INCOGNITO_SCREENSHOT})
 @DisableFeatures({ChromeFeatureList.HISTORY_PANE_ANDROID})
 @Batch(Batch.PER_CLASS)
@@ -120,7 +117,7 @@ public class TabSwitcherIncognitoReauthViewTest {
                 });
     }
 
-    private ChromeTabbedActivity openIncognitoReauth(ChromeTabbedActivity cta) {
+    private ChromeTabbedActivity openIncognitoReauth() {
         // Open incognito tab.
         var incognitoPage = mPage.openNewIncognitoTabOrWindowFast();
         var incognitoActivity = incognitoPage.getActivity();
@@ -138,7 +135,7 @@ public class TabSwitcherIncognitoReauthViewTest {
     @MediumTest
     @Feature("RenderTest")
     public void testIncognitoReauthView_HubRenderTest() throws IOException {
-        var cta = openIncognitoReauth(mActivityTestRule.getActivity());
+        var cta = openIncognitoReauth();
 
         onView(withId(R.id.hub_toolbar)).check(matches(isDisplayed()));
         onView(withId(R.id.toolbar_action_button)).check(matches(not(isEnabled())));
@@ -161,7 +158,7 @@ public class TabSwitcherIncognitoReauthViewTest {
     @DisabledTest(message = "crbug.com/330226530")
     public void testIncognitoReauthViewIsRestored_WhenActivityIsKilled() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
-        openIncognitoReauth(cta);
+        openIncognitoReauth();
 
         // Need to wait for contentsState to be initialized for the tab to restore correctly.
         CriteriaHelper.pollUiThread(

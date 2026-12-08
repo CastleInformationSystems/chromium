@@ -14,6 +14,10 @@
 #include "chrome/updater/win/ui/progress_wnd.h"
 #include "chrome/updater/win/ui/webbrowser.h"
 
+namespace base {
+class Version;
+}  // namespace base
+
 namespace updater::ui {
 
 // Represents a HTML/JS/CSS based progress window.
@@ -54,8 +58,8 @@ class WebviewProgressWnd : public AppInstallProgress {
   void OnPause() override;
   void OnComplete(const ObserverCompletionInfo& observer_info) override;
 
-  // Mirrors the corresponding member in `ProgressWnd`.
-  HWND m_hWnd;
+  // Mirrors `hwnd()` in `ProgressWnd`.
+  HWND hwnd() const { return wv_.hwnd(); }
 
  private:
   // Helper to execute JS in the webview.

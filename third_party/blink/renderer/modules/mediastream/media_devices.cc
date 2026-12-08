@@ -69,6 +69,7 @@
 #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 namespace blink {
@@ -92,6 +93,9 @@ void SendLogMessage(const std::string& message) {
 }
 
 void LogDevicesEnumerated(
+    ScriptPromiseResolverWithTracker<EnumerateDevicesResult,
+                                     IDLSequence<MediaDeviceInfo>>*
+        result_tracker,
     const Vector<Vector<WebMediaDeviceInfo>>& enumeration,
     const Vector<mojom::blink::VideoInputDeviceCapabilitiesPtr>&
         video_input_capabilities,
@@ -122,10 +126,11 @@ void LogDevicesEnumerated(
   StringBuilder audio_caps_builder;
   audio_caps_builder.Append("[");
   audio_caps_builder.AppendRange(
-      audio_input_capabilities, ", ", [](const auto& cap) {
-        return String::Format(
-            "{channels=%d, sample_rate=%d, latency=%" PRId64 "ms}",
-            cap->channels, cap->sample_rate, cap->latency.InMilliseconds());
+      audio_input_capabilities, ", ",
+      [](const auto& cap, StringBuilder& builder) {
+        FormatTo(builder, "{{channels={}, sample_rate={}, latency={}ms}}",
+                 cap->channels, cap->sample_rate,
+                 cap->latency.InMilliseconds());
       });
   audio_caps_builder.Append("]");
 
@@ -133,21 +138,22 @@ void LogDevicesEnumerated(
   StringBuilder video_caps_builder;
   video_caps_builder.Append("[");
   video_caps_builder.AppendRange(
-      video_input_capabilities, ", ", [](const auto& cap) {
-        return String::Format(
-            "{formats=%u, facing_mode=%d, pan_tilt_zoom=%d}",
-            cap->formats.size(), static_cast<int>(cap->facing_mode),
-            (cap->control_support.pan || cap->control_support.tilt ||
-             cap->control_support.zoom));
+      video_input_capabilities, ", ",
+      [](const auto& cap, StringBuilder& builder) {
+        FormatTo(builder, "{{formats={}, facing_mode={}, pan_tilt_zoom={:d}}}",
+                 cap->formats.size(), static_cast<int>(cap->facing_mode),
+                 (cap->control_support.pan || cap->control_support.tilt ||
+                  cap->control_support.zoom));
       });
   video_caps_builder.Append("]");
 
   SendLogMessage(base::StringPrintf(
-      "DevicesEnumerated({audio_inputs=%zu}, {video_inputs=%zu}, "
+      "DevicesEnumerated({result_tracker=%p}, {audio_inputs=%zu}, "
+      "{video_inputs=%zu}, "
       "{audio_outputs=%zu}, {audio_capabilities=%s}, {video_capabilities=%s})",
-      num_audio_inputs, num_video_inputs, num_audio_outputs,
-      audio_caps_builder.ToString().Utf8().c_str(),
-      video_caps_builder.ToString().Utf8().c_str()));
+      result_tracker, num_audio_inputs, num_video_inputs, num_audio_outputs,
+      StringView(audio_caps_builder).Utf8().c_str(),
+      StringView(video_caps_builder).Utf8().c_str()));
 }
 
 template <typename IDLResolvedType>
@@ -264,7 +270,8 @@ enum class ProduceTargetFunctionResult {
   kDuplicateCallBeforePromiseResolution = 3,
   kDuplicateCallAfterPromiseResolution = 4,
   kElementAndMediaDevicesNotInSameExecutionContext = 5,
-  kMaxValue = kElementAndMediaDevicesNotInSameExecutionContext
+  kFencedFrameNotAllowed = 6,
+  kMaxValue = kFencedFrameNotAllowed
 };
 
 void RecordUma(SubCaptureTarget::Type type,
@@ -431,6 +438,9 @@ MediaStreamConstraints* ToMediaStreamConstraints(
   if (source->hasMonitorTypeSurfaces()) {
     constraints->setMonitorTypeSurfaces(source->monitorTypeSurfaces());
   }
+  if (source->hasAudioSelection()) {
+    constraints->setAudioSelection(source->audioSelection());
+  }
   return constraints;
 }
 
@@ -506,11 +516,6 @@ ScriptPromise<IDLSequence<MediaDeviceInfo>> MediaDevices::enumerateDevices(
     ExceptionState& exception_state) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   UpdateWebRTCMethodCount(RTCAPIName::kEnumerateDevices);
-  SendLogMessage(base::StringPrintf(
-      "enumerateDevices({request_audio_input_capabilities=%s})",
-      base::FeatureList::IsEnabled(kEnumerateDevicesRequestAudioCapabilities)
-          ? "true"
-          : "false"));
   if (!script_state->ContextIsValid()) {
     SendLogMessage("enumerateDevices() => (ERROR: Current frame is detached)");
     exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
@@ -525,6 +530,14 @@ ScriptPromise<IDLSequence<MediaDeviceInfo>> MediaDevices::enumerateDevices(
       script_state, "Media.MediaDevices.EnumerateDevices",
       kEnumerateDevicesTimeout);
   const auto promise = result_tracker->Promise();
+
+  SendLogMessage(base::StringPrintf(
+      "enumerateDevices({result_tracker=%p}, "
+      "{request_audio_input_capabilities=%s})",
+      result_tracker,
+      base::FeatureList::IsEnabled(kEnumerateDevicesRequestAudioCapabilities)
+          ? "true"
+          : "false"));
 
   enumerate_device_requests_.insert(result_tracker);
 
@@ -682,14 +695,13 @@ ScriptPromise<IDLSequence<MediaStream>> MediaDevices::getAllScreensMedia(
   auto tracer = std::make_unique<ScopedMediaStreamTracer>(
       "MediaDevices.GetAllScreensMedia");
 
-  // This timeout of base::Seconds(6) is an initial value and based on the data
-  // in Media.MediaDevices.GetAllScreensMedia.Latency, it should be iterated
-  // upon.
-  // Records the `Media.MediaDevices.GetAllScreensMedia.Result2` histogram.
+  // This timeout of base::Seconds(6) is an initial value.
+  // Records the `Media.MediaDevices.GetAllScreensMedia.Result3` histogram.
   auto* resolver = MakeGarbageCollected<ScriptPromiseResolverWithTracker<
       UserMediaRequestResult, IDLSequence<MediaStream>>>(
       script_state, "Media.MediaDevices.GetAllScreensMedia", base::Seconds(6));
   resolver->SetResultSuffix("Result3");
+  resolver->SuppressLatencyRecording();
   auto promise = resolver->Promise();
 
   ExecutionContext* const context = GetExecutionContext();
@@ -857,9 +869,9 @@ void MediaDevices::OnSelectAudioOutputResult(
     mojom::blink::SelectAudioOutputResultPtr result) {
   if (result->status == mojom::blink::AudioOutputStatus::kSuccess) {
     MediaDeviceInfo* media_device_info = MakeGarbageCollected<MediaDeviceInfo>(
-        String::FromUTF8(result->device_info.device_id),
-        String::FromUTF8(result->device_info.label),
-        String::FromUTF8(result->device_info.group_id),
+        String::FromUtf8(result->device_info.device_id),
+        String::FromUtf8(result->device_info.label),
+        String::FromUtf8(result->device_info.group_id),
         mojom::MediaDeviceType::kMediaAudioOutput);
     resolver->Resolve(media_device_info, AudioOutputSelectionResult::kSuccess);
     return;
@@ -979,11 +991,17 @@ ScriptPromise<IDLUndefined> MediaDevices::setPreferredSinkId(
     return ScriptPromise<IDLUndefined>();
   }
 
+  LocalFrame* frame = LocalDOMWindow::From(script_state)->GetFrame();
+  if (!frame || !frame->IsOutermostMainFrame()) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kInvalidStateError,
+        "Can only be called from the top-level document.");
+    return ScriptPromise<IDLUndefined>();
+  }
+
   auto* resolver =
       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
   auto promise = resolver->Promise();
-
-  LocalFrame* frame = LocalDOMWindow::From(script_state)->GetFrame();
   GetDispatcherHost(frame).SetPreferredSinkId(
       sink_id,
       BindOnce(&MediaDevices::SetPreferredSinkIdResultReceived,
@@ -1050,6 +1068,10 @@ ScriptPromise<CropTarget> MediaDevices::ProduceCropTarget(
     return promise;
   }
 
+  auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<CropTarget>>(
+      script_state, exception_state.GetContext());
+  const ScriptPromise<CropTarget> promise = resolver->Promise();
+
   const auto it = crop_target_resolvers_.find(element);
   if (it != crop_target_resolvers_.end()) {
     // The Element does not yet have the SubCaptureTarget attached,
@@ -1059,15 +1081,14 @@ ScriptPromise<CropTarget> MediaDevices::ProduceCropTarget(
     RecordUma(
         SubCaptureTarget::Type::kCropTarget,
         ProduceTargetFunctionResult::kDuplicateCallBeforePromiseResolution);
-    return it->value->Promise();
+    it->value.push_back(resolver);
+    return promise;
   }
 
   // Mints a new ID on the browser process.
   // Resolves after it has been produced and is ready to be used.
-  auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<CropTarget>>(
-      script_state, exception_state.GetContext());
-  crop_target_resolvers_.insert(element, resolver);
-  const ScriptPromise<CropTarget> promise = resolver->Promise();
+  crop_target_resolvers_.insert(
+      element, HeapVector<Member<ScriptPromiseResolver<CropTarget>>>{resolver});
 
   LocalDOMWindow* const window = To<LocalDOMWindow>(GetExecutionContext());
   CHECK(window);  // Guaranteed by MayProduceSubCaptureTarget() earlier.
@@ -1109,6 +1130,11 @@ ScriptPromise<RestrictionTarget> MediaDevices::ProduceRestrictionTarget(
     return promise;
   }
 
+  auto* resolver =
+      MakeGarbageCollected<ScriptPromiseResolver<RestrictionTarget>>(
+          script_state, exception_state.GetContext());
+  const ScriptPromise<RestrictionTarget> promise = resolver->Promise();
+
   const auto it = restriction_target_resolvers_.find(element);
   if (it != restriction_target_resolvers_.end()) {
     // The Element does not yet have the SubCaptureTarget attached,
@@ -1118,16 +1144,15 @@ ScriptPromise<RestrictionTarget> MediaDevices::ProduceRestrictionTarget(
     RecordUma(
         SubCaptureTarget::Type::kRestrictionTarget,
         ProduceTargetFunctionResult::kDuplicateCallBeforePromiseResolution);
-    return it->value->Promise();
+    it->value.push_back(resolver);
+    return promise;
   }
 
   // Mints a new ID on the browser process.
   // Resolves after it has been produced and is ready to be used.
-  auto* resolver =
-      MakeGarbageCollected<ScriptPromiseResolver<RestrictionTarget>>(
-          script_state, exception_state.GetContext());
-  restriction_target_resolvers_.insert(element, resolver);
-  const ScriptPromise<RestrictionTarget> promise = resolver->Promise();
+  restriction_target_resolvers_.insert(
+      element,
+      HeapVector<Member<ScriptPromiseResolver<RestrictionTarget>>>{resolver});
 
   LocalDOMWindow* const window = To<LocalDOMWindow>(GetExecutionContext());
   CHECK(window);  // Guaranteed by MayProduceSubCaptureTarget() earlier.
@@ -1187,11 +1212,11 @@ void MediaDevices::ContextDestroyed() {
     return;
   }
 
-  if (!enumerate_device_requests_.empty()) {
-    SendLogMessage(base::StringPrintf(
-        "ContextDestroyed() => (Canceling %zu pending enumerateDevices "
-        "requests due to frame destruction)",
-        enumerate_device_requests_.size()));
+  for (auto& result_tracker : enumerate_device_requests_) {
+    SendLogMessage(
+        base::StringPrintf("ContextDestroyed() => (Canceling "
+                           "enumerateDevices({result_tracker=%p}))",
+                           result_tracker.Get()));
   }
 
   is_execution_context_active_ = false;
@@ -1395,14 +1420,18 @@ void MediaDevices::DevicesEnumerated(
     Vector<mojom::blink::AudioInputDeviceCapabilitiesPtr>
         audio_input_capabilities) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  LogDevicesEnumerated(enumeration, video_input_capabilities,
+  LogDevicesEnumerated(result_tracker, enumeration, video_input_capabilities,
                        audio_input_capabilities);
 
-  if (!enumerate_device_requests_.Contains(result_tracker)) {
+  auto it = enumerate_device_requests_.find(result_tracker);
+  if (it == enumerate_device_requests_.end()) {
+    SendLogMessage(base::StringPrintf(
+        "DevicesEnumerated({result_tracker=%p}) => (ERROR: Request not found)",
+        result_tracker));
     return;
   }
 
-  enumerate_device_requests_.erase(result_tracker);
+  enumerate_device_requests_.erase(it);
 
   ScriptState* script_state = result_tracker->GetScriptState();
   if (!script_state || !ExecutionContext::From(script_state) ||
@@ -1437,7 +1466,7 @@ void MediaDevices::DevicesEnumerated(
       mojom::blink::MediaDeviceType device_type =
           static_cast<mojom::blink::MediaDeviceType>(i);
       WebMediaDeviceInfo device_info = enumeration[i][j];
-      String device_label = String::FromUTF8(device_info.label);
+      String device_label = String::FromUtf8(device_info.label);
       if (device_type == mojom::blink::MediaDeviceType::kMediaAudioInput ||
           device_type == mojom::blink::MediaDeviceType::kMediaVideoInput) {
         if (!device_info.device_id.empty()) {
@@ -1445,8 +1474,8 @@ void MediaDevices::DevicesEnumerated(
         }
         InputDeviceInfo* input_device_info =
             MakeGarbageCollected<InputDeviceInfo>(
-                String::FromUTF8(device_info.device_id), device_label,
-                String::FromUTF8(device_info.group_id), device_type);
+                String::FromUtf8(device_info.device_id), device_label,
+                String::FromUtf8(device_info.group_id), device_type);
         if (device_type == mojom::blink::MediaDeviceType::kMediaVideoInput &&
             !video_input_capabilities.empty()) {
           input_device_info->SetVideoInputCapabilities(
@@ -1460,8 +1489,8 @@ void MediaDevices::DevicesEnumerated(
         media_devices.push_back(input_device_info);
       } else {
         media_devices.push_back(MakeGarbageCollected<MediaDeviceInfo>(
-            String::FromUTF8(device_info.device_id), device_label,
-            String::FromUTF8(device_info.group_id), device_type));
+            String::FromUtf8(device_info.device_id), device_label,
+            String::FromUtf8(device_info.group_id), device_type));
       }
     }
   }
@@ -1474,14 +1503,13 @@ void MediaDevices::DevicesEnumerated(
 void MediaDevices::OnDispatcherHostConnectionError() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  SendLogMessage(base::StringPrintf(
-      "OnDispatcherHostConnectionError() => (ERROR: Mojo connection lost. "
-      "Rejecting %zu pending enumerateDevices requests)",
-      enumerate_device_requests_.size()));
-
   for (ScriptPromiseResolverWithTracker<EnumerateDevicesResult,
                                         IDLSequence<MediaDeviceInfo>>*
            result_tracker : enumerate_device_requests_) {
+    SendLogMessage(base::StringPrintf(
+        "OnDispatcherHostConnectionError() => (ERROR: Mojo connection lost. "
+        "Rejecting enumerateDevices({result_tracker=%p}))",
+        result_tracker));
     result_tracker->Reject<DOMException>(
         MakeGarbageCollected<DOMException>(DOMExceptionCode::kAbortError,
                                            "enumerateDevices() failed."),
@@ -1503,10 +1531,9 @@ void MediaDevices::CheckIfEnumerateDevicesTimedOut(
   }
   if (enumerate_device_requests_.Contains(result_tracker)) {
     SendLogMessage(base::StringPrintf(
-        "enumerateDevices() => (ERROR: Promise timed out after %" PRId64
-        " seconds, result=%d)",
-        kEnumerateDevicesTimeout.InSeconds(),
-        static_cast<int>(EnumerateDevicesResult::kTimedOut)));
+        "enumerateDevices({result_tracker=%p}) => (Slow request: still pending "
+        "after %" PRId64 " seconds)",
+        result_tracker, kEnumerateDevicesTimeout.InSeconds()));
   }
 }
 
@@ -1589,8 +1616,10 @@ void MediaDevices::CloseFocusWindowOfOpportunity(
     return;
   }
 
-  if (capture_controller) {
-    capture_controller->FinalizeFocusDecision();
+  if (capture_controller && capture_controller->FinalizeFocusDecision()) {
+    // An explicit focus decision has already been dispatched on a separate Mojo
+    // pipe. Avoid racing it with the automatic default focus decision.
+    return;
   }
 
   GetDispatcherHost(window->GetFrame()).CloseFocusWindowOfOpportunity(id);
@@ -1604,19 +1633,24 @@ void MediaDevices::ResolveRestrictionTargetPromise(Element* element,
 
   const auto it = restriction_target_resolvers_.find(element);
   CHECK_NE(it, restriction_target_resolvers_.end());
-  ScriptPromiseResolver<RestrictionTarget>* const resolver = it->value;
+  HeapVector<Member<ScriptPromiseResolver<RestrictionTarget>>> resolvers =
+      std::move(it->value);
   restriction_target_resolvers_.erase(it);
 
   const base::Token token = SubCaptureTargetIdToToken(id);
   if (token.is_zero()) {
-    resolver->Reject();
+    for (auto& resolver : resolvers) {
+      resolver->Reject();
+    }
     RecordUma(SubCaptureTarget::Type::kRestrictionTarget,
               ProduceTargetPromiseResult::kPromiseRejected);
     return;
   }
 
   element->SetRestrictionTargetId(std::make_unique<RestrictionTargetId>(token));
-  resolver->Resolve(MakeGarbageCollected<RestrictionTarget>(id));
+  for (auto& resolver : resolvers) {
+    resolver->Resolve(MakeGarbageCollected<RestrictionTarget>(id));
+  }
   RecordUma(SubCaptureTarget::Type::kRestrictionTarget,
             ProduceTargetPromiseResult::kPromiseResolved);
 }
@@ -1651,6 +1685,17 @@ bool MediaDevices::MayProduceSubCaptureTarget(ScriptState* script_state,
     return false;
   }
 
+  if (window->GetFrame() && window->GetFrame()->IsInFencedFrameTree()) {
+    RecordUma(type, ProduceTargetFunctionResult::kFencedFrameNotAllowed);
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kNotAllowedError,
+        type == SubCaptureTarget::Type::kCropTarget
+            ? "CropTarget.fromElement is not allowed in a fenced frame tree."
+            : "RestrictionTarget.fromElement is not allowed in a fenced frame "
+              "tree.");
+    return false;
+  }
+
   if (GetExecutionContext() != element->GetExecutionContext()) {
     RecordUma(type, ProduceTargetFunctionResult::
                         kElementAndMediaDevicesNotInSameExecutionContext);
@@ -1670,19 +1715,24 @@ void MediaDevices::ResolveCropTargetPromise(Element* element,
 
   const auto it = crop_target_resolvers_.find(element);
   CHECK_NE(it, crop_target_resolvers_.end());
-  ScriptPromiseResolver<CropTarget>* const resolver = it->value;
+  HeapVector<Member<ScriptPromiseResolver<CropTarget>>> resolvers =
+      std::move(it->value);
   crop_target_resolvers_.erase(it);
 
   const base::Token token = SubCaptureTargetIdToToken(id);
   if (token.is_zero()) {
-    resolver->Reject();
+    for (auto& resolver : resolvers) {
+      resolver->Reject();
+    }
     RecordUma(SubCaptureTarget::Type::kCropTarget,
               ProduceTargetPromiseResult::kPromiseRejected);
     return;
   }
 
   element->SetRegionCaptureCropId(std::make_unique<RegionCaptureCropId>(token));
-  resolver->Resolve(MakeGarbageCollected<CropTarget>(id));
+  for (auto& resolver : resolvers) {
+    resolver->Resolve(MakeGarbageCollected<CropTarget>(id));
+  }
   RecordUma(SubCaptureTarget::Type::kCropTarget,
             ProduceTargetPromiseResult::kPromiseResolved);
 }

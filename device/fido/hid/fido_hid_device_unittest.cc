@@ -10,12 +10,15 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
+#include "base/containers/extend.h"
 #include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
@@ -25,13 +28,16 @@
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "device/fido/authenticator_get_assertion_response.h"
+#include "device/fido/ctap_get_assertion_request.h"
 #include "device/fido/fido_device.h"
-#include "device/fido/fido_parsing_utils.h"
+#include "device/fido/fido_device_authenticator.h"
 #include "device/fido/fido_test_data.h"
 #include "device/fido/hid/fake_hid_impl_for_testing.h"
 #include "device/fido/hid/fido_hid_message.h"
 #include "device/fido/public/fido_constants.h"
 #include "device/fido/public/fido_types.h"
+#include "device/fido/public/public_key_credential_descriptor.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/device/public/cpp/hid/hid_device_filter.h"
@@ -102,10 +108,10 @@ std::vector<uint8_t> CreateMockInitResponse(
     base::span<const uint8_t> nonce,
     base::span<const uint8_t> channel_id,
     base::span<const uint8_t> payload = base::span<const uint8_t>()) {
-  auto init_response = fido_parsing_utils::Materialize(kInitResponsePrefix);
-  fido_parsing_utils::Append(&init_response, nonce);
-  fido_parsing_utils::Append(&init_response, channel_id);
-  fido_parsing_utils::Append(&init_response, payload);
+  auto init_response = base::ToVector(kInitResponsePrefix);
+  base::Extend(init_response, nonce);
+  base::Extend(init_response, channel_id);
+  base::Extend(init_response, payload);
   init_response.resize(64);
   return init_response;
 }
@@ -113,8 +119,8 @@ std::vector<uint8_t> CreateMockInitResponse(
 // Returns HID keep alive message encoded into HID packet format.
 std::vector<uint8_t> GetKeepAliveHidMessage(
     base::span<const uint8_t> channel_id) {
-  auto response = fido_parsing_utils::Materialize(channel_id);
-  fido_parsing_utils::Append(&response, kMockKeepAliveResponseSuffix);
+  auto response = base::ToVector(channel_id);
+  base::Extend(response, kMockKeepAliveResponseSuffix);
   response.resize(64);
   return response;
 }
@@ -123,15 +129,15 @@ std::vector<uint8_t> GetKeepAliveHidMessage(
 std::vector<uint8_t> CreateMockResponseWithChannelId(
     base::span<const uint8_t> channel_id,
     base::span<const uint8_t> response_buffer) {
-  auto response = fido_parsing_utils::Materialize(channel_id);
-  fido_parsing_utils::Append(&response, response_buffer);
+  auto response = base::ToVector(channel_id);
+  base::Extend(response, response_buffer);
   response.resize(64);
   return response;
 }
 
 // Returns a APDU encoded U2F version request for testing.
 std::vector<uint8_t> GetMockDeviceRequest() {
-  return fido_parsing_utils::Materialize(kMockU2fRequest);
+  return base::ToVector(kMockU2fRequest);
 }
 
 device::mojom::HidDeviceInfoPtr TestHidDevice() {
@@ -309,6 +315,11 @@ TEST_F(FidoHidDeviceTest, TestDeviceError) {
   device->DeviceTransact(GetMockDeviceRequest(), future_3.GetCallback());
   FakeFidoHidConnection::mock_connection_error_ = false;
 
+  // `DeviceTransact` must not hairpin callbacks when already in an error state.
+  EXPECT_FALSE(future_1.IsReady());
+  EXPECT_FALSE(future_2.IsReady());
+  EXPECT_FALSE(future_3.IsReady());
+
   EXPECT_EQ(FidoDevice::State::kDeviceError, device->state_);
   EXPECT_FALSE(future_1.Get());
   EXPECT_FALSE(future_2.Get());
@@ -316,8 +327,7 @@ TEST_F(FidoHidDeviceTest, TestDeviceError) {
 }
 
 TEST_F(FidoHidDeviceTest, TestRetryChannelAllocation) {
-  constexpr uint8_t kIncorrectNonce[] = {0x00, 0x00, 0x00, 0x00,
-                                         0x00, 0x00, 0x00, 0x00};
+  constexpr std::array<uint8_t, 8> kIncorrectNonce = {};
   auto hid_device = TestHidDevice();
 
   // Replace device HID connection with custom client connection bound to mock
@@ -429,14 +439,11 @@ TEST_F(FidoHidDeviceTest, TestKeepAliveMessage) {
 
 // InvertChannelID inverts all the bits in the given channel ID. This is used to
 // create a channel ID that will not be equal to the expected channel ID.
-std::array<uint8_t, 4> InvertChannelID(
-    const std::array<uint8_t, 4> channel_id) {
-  std::array<uint8_t, 4> ret;
-  UNSAFE_TODO(memcpy(ret.data(), channel_id.data(), ret.size()));
-  for (size_t i = 0; i < ret.size(); i++) {
-    ret[i] ^= 0xff;
+std::array<uint8_t, 4> InvertChannelID(std::array<uint8_t, 4> channel_id) {
+  for (uint8_t& byte : channel_id) {
+    byte ^= 0xff;
   }
-  return ret;
+  return channel_id;
 }
 
 TEST_F(FidoHidDeviceTest, TestMessageOnOtherChannel) {
@@ -1144,6 +1151,68 @@ TEST_F(FidoHidDeviceTest, RetryAfterU2fChannelBusy) {
   const auto& value = test_device_future.Get();
   ASSERT_TRUE(value);
   EXPECT_THAT(*value, testing::ElementsAreArray(kU2fMockResponseData));
+}
+
+// Regression test for https://crbug.com/567370135 (heap-use-after-free under
+// ASAN). Tests that when a CTAP2 HID device returns ERR_INVALID_LEN during
+// multi-batch silent credential probing, it transitions to `State::kMsgError`
+// and fails remaining batches cleanly.
+TEST_F(FidoHidDeviceTest, GetAssertionMultiBatchMessageError) {
+  // CTAPHID_ERROR(0xBF), payload length 1, ERR_INVALID_LEN(0x03).
+  constexpr uint8_t kHidInvalidLengthError[] = {0xBF, 0x00, 0x01, 0x03};
+
+  testing::Sequence sequence;
+  std::unique_ptr<MockFidoHidConnection> mock_connection =
+      CreateHidConnectionWithHidInitExpectations(
+          kChannelId, fake_hid_manager_.get(), sequence);
+
+  // AuthenticatorGetInfo request and response.
+  mock_connection->ExpectHidWriteWithCommand(sequence,
+                                             FidoHidDeviceCommand::kCbor);
+  SetupReadExpectation(mock_connection.get(), FidoHidDeviceCommand::kCbor,
+                       test_data::kTestAuthenticatorGetInfoResponse, sequence);
+
+  // First silent GetAssertion probe (spans two HID packets) receives
+  // ERR_INVALID_LEN, transitioning the device to `State::kMsgError`.
+  EXPECT_CALL(*mock_connection, WritePtr(_, _, _))
+      .Times(testing::AtLeast(1))
+      .InSequence(sequence)
+      .WillRepeatedly([](auto&&, const std::vector<uint8_t>&,
+                         device::mojom::HidConnection::WriteCallback* cb) {
+        std::move(*cb).Run(true);
+      });
+  mock_connection->ExpectReadAndReplyWith(
+      sequence,
+      CreateMockResponseWithChannelId(mock_connection->connection_channel_id(),
+                                      kHidInvalidLengthError));
+
+  FidoDeviceEnumerateFuture enumerate_future(hid_manager_.get());
+  hid_manager_->GetDevices(enumerate_future.GetCallback());
+  EXPECT_TRUE(enumerate_future.Wait());
+  std::unique_ptr<FidoHidDevice> device = enumerate_future.TakeSingleDevice();
+
+  FidoDeviceAuthenticator authenticator(std::move(device));
+  base::test::TestFuture<void> init_future;
+  authenticator.InitializeAuthenticator(init_future.GetCallback());
+  ASSERT_TRUE(init_future.Wait());
+
+  CtapGetAssertionRequest request(test_data::kRelyingPartyId,
+                                  test_data::kClientDataJson);
+  request.allow_list.emplace_back(CredentialType::kPublicKey,
+                                  std::vector<uint8_t>{1, 2, 3, 4});
+  request.allow_list.emplace_back(CredentialType::kPublicKey,
+                                  std::vector<uint8_t>{5, 6, 7, 8});
+
+  base::test::TestFuture<GetAssertionStatus,
+                         std::vector<AuthenticatorGetAssertionResponse>>
+      assertion_future;
+  authenticator.GetAssertion(std::move(request), CtapGetAssertionOptions(),
+                             assertion_future.GetCallback());
+  ASSERT_TRUE(assertion_future.Wait());
+  EXPECT_EQ(FidoDevice::State::kMsgError,
+            authenticator.device()->state_for_testing());
+  EXPECT_EQ(GetAssertionStatus::kUserConsentButCredentialNotRecognized,
+            std::get<0>(assertion_future.Get()));
 }
 
 }  // namespace device

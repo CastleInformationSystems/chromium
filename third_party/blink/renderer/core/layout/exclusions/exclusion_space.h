@@ -9,14 +9,15 @@
 #include "base/dcheck_is_on.h"
 #include "base/notreached.h"
 #include "third_party/blink/renderer/core/core_export.h"
-#include "third_party/blink/renderer/core/layout/geometry/bfc_offset.h"
-#include "third_party/blink/renderer/core/layout/geometry/bfc_rect.h"
 #include "third_party/blink/renderer/core/layout/exclusions/exclusion_area.h"
 #include "third_party/blink/renderer/core/layout/exclusions/layout_opportunity.h"
+#include "third_party/blink/renderer/core/layout/geometry/bfc_offset.h"
+#include "third_party/blink/renderer/core/layout/geometry/bfc_rect.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/text/text_direction.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
@@ -44,11 +45,15 @@ class CORE_EXPORT ExclusionSpaceInternal final
     visitor->Trace(derived_geometry_);
   }
 
+  bool IsShared() const { return is_shared_; }
+  void MarkShared() const { is_shared_ = true; }
+
   void Add(const ExclusionArea* exclusion);
 
   LayoutOpportunity FindLayoutOpportunity(
       const BfcOffset& offset,
       const LayoutUnit available_inline_size,
+      TextDirection direction,
       const LayoutUnit minimum_inline_size) const {
     const LayoutUnit max_clear_offset =
         std::max({left_clear_offset_, right_clear_offset_,
@@ -64,13 +69,14 @@ class CORE_EXPORT ExclusionSpaceInternal final
     }
 
     return GetDerivedGeometry(offset.block_offset)
-        .FindLayoutOpportunity(offset, available_inline_size,
+        .FindLayoutOpportunity(offset, available_inline_size, direction,
                                minimum_inline_size);
   }
 
   LayoutOpportunityVector AllLayoutOpportunities(
       const BfcOffset& offset,
-      const LayoutUnit available_inline_size) const {
+      const LayoutUnit available_inline_size,
+      TextDirection direction) const {
     const LayoutUnit max_clear_offset =
         std::max({left_clear_offset_, right_clear_offset_,
                   initial_letter_left_clear_offset_,
@@ -86,7 +92,7 @@ class CORE_EXPORT ExclusionSpaceInternal final
     }
 
     return GetDerivedGeometry(offset.block_offset)
-        .AllLayoutOpportunities(offset, available_inline_size);
+        .AllLayoutOpportunities(offset, available_inline_size, direction);
   }
 
   LayoutUnit ClearanceOffset(EClear clear_type) const {
@@ -130,10 +136,6 @@ class CORE_EXPORT ExclusionSpaceInternal final
       return initial_letter_left_clear_offset_;
     DCHECK_EQ(float_type, EFloat::kRight);
     return initial_letter_right_clear_offset_;
-  }
-
-  LayoutUnit NonHiddenClearanceOffsetIncludingInitialLetter() const {
-    return non_hidden_clear_offset_;
   }
 
   void SetHasBreakBeforeFloat(EFloat type) {
@@ -211,8 +213,9 @@ class CORE_EXPORT ExclusionSpaceInternal final
 
   // See |ExclusionSpace::MoveAndUpdateDerivedGeometry|.
   void MoveAndUpdateDerivedGeometry(const ExclusionSpaceInternal& other) {
-    if (!other.derived_geometry_)
+    if (!other.derived_geometry_ || this == &other) {
       return;
+    }
 
     MoveDerivedGeometry(other);
 
@@ -235,8 +238,9 @@ class CORE_EXPORT ExclusionSpaceInternal final
 
   // See |ExclusionSpace::MoveDerivedGeometry|.
   void MoveDerivedGeometry(const ExclusionSpaceInternal& other) {
-    if (!other.derived_geometry_)
+    if (!other.derived_geometry_ || this == &other) {
       return;
+    }
 
     track_shape_exclusions_ = other.track_shape_exclusions_;
     derived_geometry_ = std::move(other.derived_geometry_);
@@ -323,7 +327,8 @@ class CORE_EXPORT ExclusionSpaceInternal final
                                : nullptr),
           has_shape_exclusions(false) {}
 
-    // The copy constructor explicitly copies the shape_exclusions member.
+    // The copy constructor and copy assignment operator explicitly copy the
+    // shape_exclusions member.
     Shelf(const Shelf& other)
         : block_offset(other.block_offset),
           line_left(other.line_left),
@@ -335,6 +340,22 @@ class CORE_EXPORT ExclusionSpaceInternal final
                                      *other.shape_exclusions)
                                : nullptr),
           has_shape_exclusions(other.has_shape_exclusions) {}
+    Shelf(Shelf&&) noexcept = default;
+
+    Shelf& operator=(const Shelf& other) {
+      block_offset = other.block_offset;
+      line_left = other.line_left;
+      line_right = other.line_right;
+      line_left_edges = other.line_left_edges;
+      line_right_edges = other.line_right_edges;
+      shape_exclusions =
+          other.shape_exclusions
+              ? MakeGarbageCollected<ShapeExclusions>(*other.shape_exclusions)
+              : nullptr;
+      has_shape_exclusions = other.has_shape_exclusions;
+      return *this;
+    }
+    Shelf& operator=(Shelf&&) noexcept = default;
 
     void Trace(Visitor* visitor) const { visitor->Trace(shape_exclusions); }
 
@@ -436,11 +457,6 @@ class CORE_EXPORT ExclusionSpaceInternal final
   LayoutUnit initial_letter_left_clear_offset_ = LayoutUnit::Min();
   LayoutUnit initial_letter_right_clear_offset_ = LayoutUnit::Min();
 
-  // The clear offset for both left and right, including both floats and initial
-  // letters, for only content that isn't hidden for paint. Relevant for
-  // line-clamp.
-  LayoutUnit non_hidden_clear_offset_ = LayoutUnit::Min();
-
   // In order to reduce the amount of copies related to bookkeeping shape data,
   // we initially ignore exclusions with shape data. When we first see an
   // exclusion with shape data, we set this flag, and rebuild the
@@ -457,6 +473,10 @@ class CORE_EXPORT ExclusionSpaceInternal final
   // next fragmentainer.
   unsigned has_break_inside_left_float_ : 1;
   unsigned has_break_inside_right_float_ : 1;
+
+  // True if multiple `ExclusionSpace` instances share this object. Mutating
+  // operations on `ExclusionSpace` must clone this object before modifying it.
+  mutable unsigned is_shared_ : 1 = false;
 
   // The derived geometry struct, is the data-structure which handles all of the
   // queries on the exclusion space. It can always be rebuilt from exclusions_
@@ -496,15 +516,18 @@ class CORE_EXPORT ExclusionSpaceInternal final
     LayoutOpportunity FindLayoutOpportunity(
         const BfcOffset& offset,
         const LayoutUnit available_inline_size,
+        TextDirection direction,
         const LayoutUnit minimum_inline_size) const;
 
     LayoutOpportunityVector AllLayoutOpportunities(
         const BfcOffset& offset,
-        const LayoutUnit available_inline_size) const;
+        const LayoutUnit available_inline_size,
+        TextDirection direction) const;
 
     template <typename LambdaFunc>
     void IterateAllLayoutOpportunities(const BfcOffset& offset,
                                        const LayoutUnit available_inline_size,
+                                       TextDirection direction,
                                        const LambdaFunc&) const;
 
     void Trace(Visitor* visitor) const {
@@ -557,42 +580,38 @@ class CORE_EXPORT ExclusionSpace {
  public:
   ExclusionSpace() = default;
   ExclusionSpace(const ExclusionSpace& other)
-      : exclusion_space_(other.exclusion_space_
-                             ? MakeGarbageCollected<ExclusionSpaceInternal>(
-                                   *other.exclusion_space_)
-                             : nullptr) {}
+      : exclusion_space_(CopyInternal(other.exclusion_space_.Get())) {}
   ExclusionSpace(ExclusionSpace&& other) noexcept = default;
 
-  // This moves the cached `derived_geometry_`, see also `CopyFrom()`.
+  // This moves the cached `derived_geometry_` when `ExclusionSpaceCopyOnWrite`
+  // is disabled (or on copy-on-write clone), see also `CopyFrom()`.
   ExclusionSpace& operator=(const ExclusionSpace& other) {
-    exclusion_space_ = other.exclusion_space_
-                           ? MakeGarbageCollected<ExclusionSpaceInternal>(
-                                 *other.exclusion_space_)
-                           : nullptr;
+    if (this == &other) {
+      return *this;
+    }
+    exclusion_space_ = CopyInternal(other.exclusion_space_.Get());
     return *this;
   }
   ExclusionSpace& operator=(ExclusionSpace&& other) = default;
-  // Same as `operator=`, except that `operator=` moves the cached
-  // `derived_geometry_` for when the copied instance is more likely to be used,
-  // while `CopyFrom` doesn't.
+  // Same as `operator=`, except that when `ExclusionSpaceCopyOnWrite` is
+  // disabled, `operator=` moves the cached `derived_geometry_` for when the
+  // copied instance is more likely to be used, while `CopyFrom` doesn't.
   void CopyFrom(const ExclusionSpace&);
 
   void Trace(Visitor* visitor) const { visitor->Trace(exclusion_space_); }
 
   void Add(const ExclusionArea* exclusion) {
-    if (!exclusion_space_)
-      exclusion_space_ = MakeGarbageCollected<ExclusionSpaceInternal>();
-    exclusion_space_->Add(std::move(exclusion));
+    EnsureWritable().Add(std::move(exclusion));
   }
 
   void SetHasBreakBeforeFloat(EFloat type) {
     DCHECK(exclusion_space_);
-    exclusion_space_->SetHasBreakBeforeFloat(type);
+    EnsureWritable().SetHasBreakBeforeFloat(type);
   }
 
   void SetHasBreakInsideFloat(EFloat type) {
     DCHECK(exclusion_space_);
-    exclusion_space_->SetHasBreakInsideFloat(type);
+    EnsureWritable().SetHasBreakInsideFloat(type);
   }
 
   // Return true if an in-flow node (i.e. not another float, for instance) with
@@ -620,6 +639,7 @@ class CORE_EXPORT ExclusionSpace {
   LayoutOpportunity FindLayoutOpportunity(
       const BfcOffset& offset,
       const LayoutUnit available_inline_size,
+      TextDirection direction,
       const LayoutUnit minimum_inline_size = LayoutUnit()) const {
     if (!exclusion_space_) {
       BfcOffset end_offset(
@@ -628,13 +648,14 @@ class CORE_EXPORT ExclusionSpace {
       return LayoutOpportunity(BfcRect(offset, end_offset), nullptr);
     }
     return exclusion_space_->FindLayoutOpportunity(
-        offset, available_inline_size, minimum_inline_size);
+        offset, available_inline_size, direction, minimum_inline_size);
   }
 
   // If possible prefer FindLayoutOpportunity over this function.
   LayoutOpportunityVector AllLayoutOpportunities(
       const BfcOffset& offset,
-      const LayoutUnit available_inline_size) const {
+      const LayoutUnit available_inline_size,
+      TextDirection direction) const {
     if (!exclusion_space_) {
       BfcOffset end_offset(
           offset.line_offset + available_inline_size.ClampNegativeToZero(),
@@ -642,8 +663,8 @@ class CORE_EXPORT ExclusionSpace {
       return LayoutOpportunityVector(
           {LayoutOpportunity(BfcRect(offset, end_offset), nullptr)});
     }
-    return exclusion_space_->AllLayoutOpportunities(offset,
-                                                    available_inline_size);
+    return exclusion_space_->AllLayoutOpportunities(
+        offset, available_inline_size, direction);
   }
 
   LayoutUnit ClearanceOffset(EClear clear_type) const {
@@ -656,13 +677,6 @@ class CORE_EXPORT ExclusionSpace {
     if (!exclusion_space_)
       return LayoutUnit::Min();
     return exclusion_space_->ClearanceOffsetIncludingInitialLetter(clear_type);
-  }
-
-  LayoutUnit NonHiddenClearanceOffsetIncludingInitialLetter() const {
-    if (!exclusion_space_) {
-      return LayoutUnit::Min();
-    }
-    return exclusion_space_->NonHiddenClearanceOffsetIncludingInitialLetter();
   }
 
   LayoutUnit InitialLetterClearanceOffset(EClear clear_type) const {
@@ -763,12 +777,7 @@ class CORE_EXPORT ExclusionSpace {
     if (old_input == old_output)
       return new_output;
 
-    if (!new_output.exclusion_space_) {
-      new_output.exclusion_space_ =
-          MakeGarbageCollected<ExclusionSpaceInternal>();
-    }
-
-    new_output.exclusion_space_->MergeExclusionSpaces(
+    new_output.EnsureWritable().MergeExclusionSpaces(
         offset_delta, *old_output.exclusion_space_,
         old_input.exclusion_space_.Get());
 
@@ -792,6 +801,10 @@ class CORE_EXPORT ExclusionSpace {
 #endif
 
  private:
+  static ExclusionSpaceInternal* CopyInternal(
+      ExclusionSpaceInternal* other_internal);
+  ExclusionSpaceInternal& EnsureWritable();
+
   mutable Member<ExclusionSpaceInternal> exclusion_space_;
 };
 

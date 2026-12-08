@@ -13,6 +13,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,19 +24,18 @@
 #include "base/uuid.h"
 #include "build/build_config.h"
 #include "components/omnibox/browser/actions/omnibox_action_concepts.h"
+#include "components/omnibox/browser/autocomplete_enums.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
-#include "components/omnibox/browser/buildflags.h"
-#include "components/omnibox/browser/suggestion_answer.h"
 #include "components/saved_tab_groups/public/types.h"
 #include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_starter_pack_data.h"
 #include "components/url_formatter/url_formatter.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/metrics_proto/omnibox_scoring_signals.pb.h"
-#include "third_party/omnibox_proto/answer_type.pb.h"
+#include "third_party/omnibox_proto/chrome_searchbox_stats.pb.h"
 #include "third_party/omnibox_proto/groups.pb.h"
 #include "third_party/omnibox_proto/navigational_intent.pb.h"
-#include "third_party/omnibox_proto/rich_answer_template.pb.h"
 #include "third_party/omnibox_proto/suggest_template_info.pb.h"
 #include "third_party/omnibox_proto/types.pb.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
@@ -46,6 +46,10 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/jni_weak_ref.h"
 #include "base/android/scoped_java_ref.h"
+#endif
+
+#if BUILDFLAG(IS_ANDROID)
+class SkBitmap;
 #endif
 
 class AutocompleteProvider;
@@ -67,6 +71,7 @@ const char kACMatchPropertyContentsStartIndex[] = "match contents start index";
 // A match attribute when a default match's score has been boosted with a higher
 // scoring non-default match.
 const char kACMatchPropertyScoreBoostedFrom[] = "score_boosted_from";
+inline constexpr char kXGeoHeader[] = "x-geo";
 
 // Util structs/enums ----------------------------------------------------------
 
@@ -107,6 +112,10 @@ struct SessionData {
   // List of GWS event ID hashes accumulated during the course of the session.
   std::vector<int64_t> gws_event_id_hashes;
 
+  // List of experiment stats accumulated during the course of the session.
+  std::vector<omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2>
+      experiment_stats_v2s;
+
   // Whether at least one zero-prefix Search/URL suggestion was
   // shown in the session. This is used in order to ensure that the relevant
   // client-side metrics logging code emits the proper values.
@@ -126,6 +135,9 @@ struct SessionData {
   // Whether the "Ask Google Lens about this page" action was shown at least
   // once in the session.
   bool lens_action_shown_in_session = false;
+
+  // Whether at least one agentic update suggestion was shown in the session.
+  bool agentic_update_suggestions_shown_in_session = false;
 };
 
 enum class IphType {
@@ -136,15 +148,8 @@ enum class IphType {
   kEnterpriseSearchAggregator,
   // Featured enterprise site search promo; shown in zero state.
   kFeaturedEnterpriseSiteSearch,
-  // Embeddings' setting promo when embeddings are disabled; shown in '@history'
-  // scope.
-  kHistoryEmbeddingsSettingsPromo,
-  // Disclaimer when embeddings are enabled; shown in '@history' scope.
-  kHistoryEmbeddingsDisclaimer,
-  // '@history' promo when embeddings are disabled; shown in zero state.
+  // '@history' promo; shown in zero state.
   kHistoryScopePromo,
-  // '@history' promo when embeddings are enabled; shown in zero state.
-  kHistoryEmbeddingsScopePromo,
 };
 
 enum class FeedbackType {
@@ -162,13 +167,17 @@ enum class AutocompleteMatchDedupeType {
   kVerbatimProvider,  // Matches that come from the verbatim provider, which
                       // does not include the verbatim SWYT match.
   kHistoryEmbeddingAnswer,  // Matches with type `HISTORY_EMBEDDINGS_ANSWER`.
-  kAiMode,  // Matches that activate the DSE's AI Mode. AIM suggestions' URLs
-            // are discerned by a query param `udm=50`. But deduping doesn't
-            // consider extra query params; `google.com/?q=query&udm=50` and
-            // `google.com/?q=query` would usually be deduped. `kAiMode` allows
-            // matches with `udm=50` in their suggest template to not be deduped
-            // with matches without it. But this does not apply to `udm=50` in
-            // the actual match URL; nor to udm values other than 50.
+  // Search matches created as a duplicate of an existing match which
+  // additionally send location data when selected.
+  kInlineLocationSignaling,
+};
+
+// GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.omnibox
+// GENERATED_JAVA_CLASS_NAME_OVERRIDE: OmniboxSuggestionKind
+enum class OmniboxSuggestionKind {
+  kSearch = 0,
+  kNavigation = 1,
+  kConversation = 2,
 };
 
 // AutocompleteMatch ----------------------------------------------------------
@@ -245,14 +254,12 @@ struct AutocompleteMatch {
   typedef std::map<std::string, std::string> AdditionalInfo;
 
   // The type of this match.
-  typedef AutocompleteMatchType::Type Type;
+  using Type = omnibox::AutocompleteMatchType;
 
-  // Null-terminated array of characters that are not valid within |contents|
-  // and |description| strings.
-  static const char16_t kInvalidChars[];
-
-  // Document subtype, for AutocompleteMatchType::DOCUMENT.
+  // Document subtype, for omnibox::AutocompleteMatchType::kDocumentSuggestion.
   // Update kDocumentTypeStrings when updating DocumentType.
+  // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.omnibox
+  // GENERATED_JAVA_CLASS_NAME_OVERRIDE: DocumentType
   enum class DocumentType {
     NONE = 0,
     DRIVE_DOCS,
@@ -323,7 +330,8 @@ struct AutocompleteMatch {
   // Returns a corresponding Java object, creating it if necessary.
   // NOTE: Android specific methods are defined in autocomplete_match_android.cc
   base::android::ScopedJavaLocalRef<jobject> GetOrCreateJavaObject(
-      JNIEnv* env) const;
+      JNIEnv* env,
+      const TemplateURLService* template_url_service) const;
 
   // Update the bond with- or drop the Java AutocompleteMatch instance.
   // This should be called whenever the native AutocompleteMatch object is
@@ -346,20 +354,23 @@ struct AutocompleteMatch {
   void OnClipboardSuggestionContentUpdated(
       const base::android::JavaRef<jobject>& j_callback);
 
+  // Rasterizes the vector icon resolved for the Java object (see
+  // GetOrCreateJavaObject()) into a square bitmap of `size_dip` device
+  // independent pixels at `scale`. Returns an empty SkBitmap (null on the Java
+  // side) if the match has no vector icon.
+  SkBitmap GetVectorIconBitmap(bool is_bookmark,
+                               int size_dip,
+                               float scale) const;
+
   // Update the Java object with clipboard content.
   void UpdateClipboardContent(JNIEnv* env);
   // Update the Java object with new destination URL.
   void UpdateJavaNavigationDetails();
-  // Update the Java object with new Answer-in-Suggest.
-  void UpdateJavaAnswer();
   // Update the Java object description.
   void UpdateJavaDescription();
 #endif
 
-#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_VR)) && !BUILDFLAG(IS_IOS)
-  // Converts omnibox::AnswerType to an answer vector icon.
-  static const gfx::VectorIcon& AnswerTypeToAnswerIcon(
-      omnibox::AnswerType type);
+#if !BUILDFLAG(IS_IOS)
 
   // Gets the vector icon identifier for the icon to be shown for this match. If
   // `is_bookmark` is true, returns a bookmark icon rather than what the type
@@ -399,7 +410,7 @@ struct AutocompleteMatch {
   static std::string ClassificationsToString(
       const ACMatchClassifications& classifications);
   static ACMatchClassifications ClassificationsFromString(
-      const std::string& serialized_classifications);
+      std::string_view serialized_classifications);
 
   // Adds a classification to the end of |classifications| iff its style is
   // different from the last existing classification.  |offset| must be larger
@@ -412,6 +423,7 @@ struct AutocompleteMatch {
   // Removes invalid characters from |text|. Should be called on strings coming
   // from external sources (such as extensions) before assigning to |contents|
   // or |description|.
+  // TODO(b/383296714): Deprecated; use AutocompleteInput::SanitizeString.
   static std::u16string SanitizeString(const std::u16string& text);
 
   // Convenience function to check if `type` is featured Enterprise search.
@@ -531,14 +543,16 @@ struct AutocompleteMatch {
                                                       bool preserve_subdomain);
   // Logs the search engine used to navigate to a search page or auto complete
   // suggestion. For direct URL navigations, nothing is logged.
-  static void LogSearchEngineUsed(const AutocompleteMatch& match,
-                                  TemplateURLService* template_url_service);
+  static void LogSearchEngineUsed(
+      const AutocompleteMatch& match,
+      const TemplateURLService* template_url_service);
 
   // Computes the stripped destination URL (via GURLToStrippedGURL()) and
   // stores the result in |stripped_destination_url|.  |input| is used for the
   // same purpose as in GURLToStrippedGURL().
-  void ComputeStrippedDestinationURL(const AutocompleteInput& input,
-                                     TemplateURLService* template_url_service);
+  void ComputeStrippedDestinationURL(
+      const AutocompleteInput& input,
+      const TemplateURLService* template_url_service);
 
   // Returns whether `destination_url` looks like a doc URL. If so, will also
   // set `stripped_destination_url` to avoid repeating the computation later.
@@ -558,8 +572,16 @@ struct AutocompleteMatch {
   // by lens in the side panel.
   bool IsContextualSearchSuggestion() const;
 
+  // Checks if this match is a static contextual search suggestion to be
+  // fulfilled by lens in the side panel.
+  bool IsStaticContextualSearchSuggestion() const;
+
   // Checks if this match is an  Aim threads history suggestion.
   bool IsThreadsHistorySuggestion() const;
+
+  // Checks if this match is an AI Mode thread suggestion that carries an
+  // agentic update from the server.
+  bool IsAgenticUpdateSuggestion() const;
 
   // Checks if this match is a specialized toolbelt match with actions on
   // a button row.
@@ -567,6 +589,16 @@ struct AutocompleteMatch {
 
   // Checks if this match is a AI mode suggestion.
   bool IsSearchAimSuggestion() const;
+
+  // Returns what this match's suggest template says it does on click beyond
+  // its stripped destination URL, e.g. its search mode (`udm`) or the tool its
+  // `fusebox_action` preselects. Empty for most matches. Matches only dedupe if
+  // these are equal (see `AutocompleteResult::GetMatchComparisonFields()`), so
+  // presentation taken from a duplicate fits what the match does.
+  std::string GetSuggestTemplateBehaviorKey() const;
+
+  // Returns the kind for accessibility announcements.
+  OmniboxSuggestionKind GetOmniboxSuggestionKind() const;
 
   // Checks if this match has a Lens search action.
   bool HasLensSearchAction() const;
@@ -594,45 +626,43 @@ struct AutocompleteMatch {
   // Gets data relevant to whether there should be any special keyword-related
   // UI shown for this match. If this match represents a selected keyword, i.e.
   // the UI should be "in keyword mode", `keyword_out` will be set to the
-  // keyword and `is_keyword_hint` will be set to false. If this match has a
-  // non-null `associated_keyword`, i.e. we should show a "Press [tab] to search
-  // ___" hint and allow the user to toggle into keyword mode, `keyword_out`
-  // will be set to the associated keyword and `is_keyword_hint` will be set to
-  // true. Note that only one of these states can be in effect at once. In all
-  // other cases, `keyword_out` will be cleared, even when our member variable
-  // `keyword` is non-empty -- such as with non-substituting keywords or matches
-  // that represent searches using the default search engine. See also
-  // `GetSubstitutingExplicitlyInvokedKeyword()`. `keyword_placeholder_out` will
-  // be set to any placeholder text the keyword wants to display. Set for both
-  // hint and non-hint keyword modes. `is_history_embeddings_enabled` will
-  // affect the placeholder text for the @history keyword.
-  void GetKeywordUIState(TemplateURLService* template_url_service,
-                         bool is_history_embeddings_enabled,
+  // keyword and `keyword_state` will be set to `KeywordState::kKeyword`. If
+  // this match has a non-null `associated_keyword`, i.e. we should show a
+  // keyword chip and allow the user to toggle into keyword mode, `keyword_out`
+  // will be set to the associated keyword and `keyword_state` will be set to
+  // `KeywordState::kHint`. Note that only one of these states can be in effect
+  // at once. In all other cases, `keyword_out` will be cleared, and
+  // `keyword_state` will be set to `KeywordState::kNone`.
+  // `keyword_placeholder_out` will be set to any placeholder text the keyword
+  // wants to display. Set for both hint and non-hint keyword modes.
+  void GetKeywordUiState(const TemplateURLService* template_url_service,
+                         KeywordState* keyword_state,
                          std::u16string* keyword_out,
-                         std::u16string* keyword_placeholder_out,
-                         bool* is_keyword_hint) const;
+                         std::u16string* keyword_placeholder_out) const;
 
-  // Returns |keyword|, but only if it represents a substituting keyword that
-  // the user has explicitly invoked.  If for example this match represents a
-  // search with the default search engine (and the user didn't explicitly
-  // invoke its keyword), this returns the empty string.  The result is that
-  // this function returns a non-empty string in the same cases as when the UI
-  // should show up as being "in keyword mode".
-  std::u16string GetSubstitutingExplicitlyInvokedKeyword(
-      TemplateURLService* template_url_service) const;
+  // Returns if this match is in keyword mode. If this match represents a search
+  // with the default search engine (and the user didn't explicitly invoke its
+  // keyword), this returns false even though `keyword` won't be empty.
+  bool IsExplicitlyInvokedKeyword(
+      const TemplateURLService* template_url_service) const;
 
   // Returns the placeholder text to display for the given starter pack keyword
   // TemplateURL, returned for both hint and non-hint keyword modes.
   // The `template_url` may be nullptr and this method often defaults to
   // returning the empty string.
-  static std::u16string GetKeywordPlaceholder(
-      const TemplateURL* template_url,
-      bool is_history_embeddings_enabled);
+  static std::u16string GetKeywordPlaceholder(const TemplateURL* template_url);
 
   // Returns the `TemplateURL` associated with this match. This may be nullptr
   // if the match has no keyword OR if the keyword no longer corresponds to a
   // valid `TemplateURL`. See comments on `keyword` below.
   TemplateURL* GetTemplateURL(TemplateURLService* template_url_service) const;
+  const TemplateURL* GetTemplateURL(
+      const TemplateURLService* template_url_service) const;
+
+  // Returns the `StarterPackId` associated with this match's `keyword`, or
+  // `StarterPackId::kNone` if not a starter pack match.
+  template_url_starter_pack_data::StarterPackId StarterPackId(
+      const TemplateURLService* template_url_service) const;
 
   // Gets the URL for the match image (whether it be an answer or entity). If
   // there isn't an image URL, returns an empty GURL (test with is_empty()).
@@ -649,8 +679,8 @@ struct AutocompleteMatch {
 
   // Returns the value recorded for |property| in the |additional_info|
   // dictionary. Returns the empty string if no such value exists. This is for
-  // debugging in chrome://omnibox only. It should only be called by
-  // `OmniboxPageHandler` and tests. For match info that's used for
+  // debugging in chrome://omnibox-internals only. It should only be called by
+  // `OmniboxInternalsPageHandler` and tests. For match info that's used for
   // non-debugging, use class fields. Unfortunately, There are existing
   // non-debug callsites; those should be cleaned up, not added to.
   std::string GetAdditionalInfoForDebugging(const std::string& property) const;
@@ -689,12 +719,15 @@ struct AutocompleteMatch {
   // providers.
   bool IsOnDeviceSearchSuggestion() const;
 
-  // Returns the top-level sorting order of the suggestion.
-  // Suggestions should be sorted by this value first, and by Relevance score
-  // next.
+  // Returns the top-level sorting order of the suggestion. Suggestions should
+  // be sorted by this value first, and by Relevance score next.
   int GetSortingOrder() const;
 
-  // Whether this autocomplete match supports custom descriptions.
+  // Whether this autocomplete match supports custom descriptions. Matches with
+  // custom descriptions (such as calculator results, entities, or inline
+  // location signaling suggestions) will retain their custom description text
+  // and will not have it cleared or overwritten by the search engine's keyword
+  // description during `AutocompleteController::UpdateKeywordDescriptions()`.
   bool HasCustomDescription() const;
 
   // Returns true if the match is eligible for ML scoring signal logging.
@@ -703,8 +736,8 @@ struct AutocompleteMatch {
   // Returns true if the match is eligible to be re-scored by ML scoring.
   bool IsMlScoringEligible() const;
 
-  // Filter OmniboxActions based on the supplied qualifiers.
-  // The order of the supplied qualifiers determines the preference.
+  // Filter `OmniboxActions` based on the supplied qualifiers. The order of the
+  // supplied qualifiers determines the preference.
   void FilterOmniboxActions(
       const std::vector<OmniboxActionId>& allowed_action_ids);
 
@@ -897,15 +930,6 @@ struct AutocompleteMatch {
   // the match.
   GURL icon_url;
 
-  // Optional entity id for entity suggestions. Empty string means no entity ID.
-  // This is not meant for display, but internal use only. The actual UI display
-  // is controlled by the `type` and `image_url`.
-  std::string entity_id;
-
-  // Optional website URI for entity suggestions. Empty string means no website
-  // URI.
-  std::string website_uri;
-
   // Used for document suggestions to show the mime-corresponding icons.
   DocumentType document_type = DocumentType::NONE;
 
@@ -951,12 +975,8 @@ struct AutocompleteMatch {
   // before displaying.
   bool swap_contents_and_description = false;
 
-  std::optional<omnibox::RichAnswerTemplate> answer_template;
-
   std::optional<omnibox::SuggestTemplateInfo> suggest_template;
 
-  // AnswerType for answer verticals, including rich answers.
-  omnibox::AnswerType answer_type{omnibox::ANSWER_TYPE_UNSPECIFIED};
 
   // The transition type to use when the user opens this match.  By default,
   // this is TYPED.  Providers whose matches do not look like URLs should set
@@ -964,7 +984,7 @@ struct AutocompleteMatch {
   ui::PageTransition transition = ui::PAGE_TRANSITION_TYPED;
 
   // Type of this match.
-  Type type = AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED;
+  Type type = omnibox::AutocompleteMatchType::kSearchWhatYouTyped;
 
   // The type of this suggestion as reported from and back to the suggest server
   // via the server response and the ChromeSearchboxStats (reported in the match
@@ -997,6 +1017,11 @@ struct AutocompleteMatch {
   // Unset if it has not been computed yet.
   std::optional<bool> has_tab_match;
 
+#if BUILDFLAG(IS_ANDROID)
+  // The Android tab ID of the matching tab, if `has_tab_match` is true.
+  int android_tab_id = 0;
+#endif
+
   // Set to a `TemplateURL`'s keyword; e.g. 'youtube.com' or '@bookmarks'. Set
   // by the `AutocompleteController`, not individual providers. This determines
   // which keyword to activate if the user focuses this instant-keyword (e.g.
@@ -1007,8 +1032,8 @@ struct AutocompleteMatch {
   // for both explicit "keyword mode" matches as well as matches for the default
   // search provider (so, any match for which we're doing substitution); it
   // doesn't imply (alone) that the UI is going to show a keyword hint or
-  // keyword mode.  For that, see GetKeywordUIState() or
-  // GetSubstitutingExplicitlyInvokedKeyword().
+  // keyword mode.  For that, see `GetKeywordUiState()` or
+  // `IsExplicitlyInvokedKeyword()`.
   //
   // CAUTION: The TemplateURL associated with this keyword may be deleted or
   // modified while the AutocompleteMatch is alive.  This means anyone who
@@ -1055,7 +1080,8 @@ struct AutocompleteMatch {
   std::unique_ptr<TemplateURLRef::PostContent> post_content;
 
   // Information dictionary into which each provider can optionally record a
-  // property and associated value and which is presented in chrome://omnibox.
+  // property and associated value and which is presented in
+  // chrome://omnibox-internals.
   AdditionalInfo additional_info;
 
   // A vector of matches culled during de-duplication process, sorted from
@@ -1123,6 +1149,11 @@ struct AutocompleteMatch {
       const ACMatchClassifications& classifications,
       const std::string& provider_name = "");
 
+  // Acquires weak instance.
+  base::WeakPtr<AutocompleteMatch> GetWeakPtr() {
+    return weak_ptr_factory_.GetWeakPtr();
+  }
+
  private:
 #if BUILDFLAG(IS_ANDROID)
   // Corresponding Java object.
@@ -1137,8 +1168,14 @@ struct AutocompleteMatch {
   mutable std::unique_ptr<base::android::ScopedJavaGlobalRef<jobject>>
       java_match_;
 
-  base::WeakPtrFactory<AutocompleteMatch> weak_ptr_factory_{this};
+  // Vector icons (regular and bookmarked variants) resolved for java_match_
+  // by GetOrCreateJavaObject(), where the TemplateURL is available. Vector
+  // icons have static storage duration, so the pointers never dangle. Reset
+  // together with java_match_.
+  mutable raw_ptr<const gfx::VectorIcon> java_vector_icon_ = nullptr;
+  mutable raw_ptr<const gfx::VectorIcon> java_bookmark_vector_icon_ = nullptr;
 #endif
+  base::WeakPtrFactory<AutocompleteMatch> weak_ptr_factory_{this};
 };
 
 typedef AutocompleteMatch::ACMatchClassification ACMatchClassification;

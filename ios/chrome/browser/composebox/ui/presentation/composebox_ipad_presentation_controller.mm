@@ -5,8 +5,9 @@
 #import "ios/chrome/browser/composebox/ui/presentation/composebox_ipad_presentation_controller.h"
 
 #import "base/check.h"
-#import "ios/chrome/browser/composebox/ui/composebox_ui_constants.h"
+#import "ios/chrome/browser/composebox/shared/ui/composebox_ui_constants.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_constants.h"
+#import "ios/chrome/browser/omnibox/ui/popup/omnibox_popup_util.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
@@ -95,14 +96,20 @@
   // minimumHeight for the omnibox text view and the top spacing between the
   // input plate and the composebox so that the initial placeholder text is
   // centered to the top toolbar fakebox text.
-  CGFloat top = CGRectGetMinY(omniboxFrame) - kInputPlateMargin -
-                (kOmniboxTextViewMinVerticalInsetIPadComposebox -
-                 kOmniboxTextViewMinVerticalInset);
+  CGFloat top = CGRectGetMinY(omniboxFrame) - kInputPlateIpadMargin;
   CGFloat width = omniboxFrame.size.width;
   CGFloat x = omniboxFrame.origin.x;
-  if (IsRegularXRegularSizeClass(self.traitCollection)) {
+  if (ShouldApplyOmniboxPopoutLayout(self)) {
     x -= kComposeboxOmniboxLayoutGuideHorizontalMargin;
     width += kComposeboxOmniboxLayoutGuideHorizontalMargin * 2;
+
+    CGFloat minWidth =
+        kOmniboxIPadMinWidthPercentage * containerView.frame.size.width;
+    if (width < minWidth) {
+      CGFloat marginCompensation = (minWidth - width) / 2;
+      x -= marginCompensation;
+      width = minWidth;
+    }
   }
 
   CGFloat preferredHeight =
@@ -119,7 +126,7 @@
   _dimmingView.frame = self.containerView.bounds;
   self.presentedView.frame = [self frameOfPresentedViewInContainerView];
   self.presentedView.layer.cornerRadius =
-      kInputPlateCornerRadius + kInputPlateMargin;
+      kInputPlateIpadCornerRadius + kInputPlateIpadMargin;
   self.presentedView.clipsToBounds = YES;
 }
 

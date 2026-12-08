@@ -13,16 +13,18 @@
 #include "ash/constants/ash_features.h"
 #include "ash/system/video_conference/video_conference_common.h"
 #include "ash/system/video_conference/video_conference_tray_controller.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "ash/webui/vc_background_ui/url_constants.h"
 #include "base/check.h"
 #include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/unguessable_token.h"
-#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chromeos/crosapi/mojom/video_conference.mojom.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 
 namespace ash {
 
@@ -60,16 +62,16 @@ void VideoConferenceManagerAsh::GetMediaApps(
   MediaApps apps;
 
   for (auto& [_, client_info] : client_info_map_) {
-    MediaApps apps_from_client = client_info.client->GetMediaApps();
+    auto apps_from_client = client_info.client->GetMediaApps();
     apps.insert(apps.end(), std::make_move_iterator(apps_from_client.begin()),
                 std::make_move_iterator(apps_from_client.end()));
   }
 
   // Sort all apps based on last activity time.
   std::sort(apps.begin(), apps.end(),
-            [](const crosapi::mojom::VideoConferenceMediaAppInfoPtr& app1,
-               const crosapi::mojom::VideoConferenceMediaAppInfoPtr& app2) {
-              return app1->last_activity_time > app2->last_activity_time;
+            [](const VideoConferenceMediaAppInfo& app1,
+               const VideoConferenceMediaAppInfo& app2) {
+              return app1.last_activity_time > app2.last_activity_time;
             });
 
   std::move(ui_callback).Run(std::move(apps));
@@ -93,8 +95,14 @@ void VideoConferenceManagerAsh::SetSystemMediaDeviceStatus(
 }
 
 void VideoConferenceManagerAsh::CreateBackgroundImage() {
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  DCHECK(profile);
+  // TODO(crbug.com/278643115): Take the account_id from the callers.
+  const session_manager::Session* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  CHECK(active_session);
+  Profile* profile = Profile::FromBrowserContext(
+      BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+          active_session->account_id()));
+  CHECK(profile);
   SystemAppLaunchParams params;
   params.launch_source = apps::LaunchSource::kFromShelf;
   LaunchSystemWebAppAsync(profile, SystemWebAppType::VC_BACKGROUND, params);
@@ -181,7 +189,7 @@ void VideoConferenceManagerAsh::SendUpdatedState() {
 VideoConferenceTrayController* VideoConferenceManagerAsh::GetTrayController() {
   VideoConferenceTrayController* tray_controller =
       VideoConferenceTrayController::Get();
-  DCHECK(tray_controller);
+  CHECK(tray_controller, base::NotFatalUntil::M161);
   return tray_controller;
 }
 

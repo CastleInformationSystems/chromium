@@ -34,15 +34,18 @@
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
+#include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/dom/popover_data.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/events/command_event.h"
 #include "third_party/blink/renderer/core/events/keyboard_event.h"
+#include "third_party/blink/renderer/core/events/ui_event.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/forms/html_button_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_data_list_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
+#include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/forms/listed_element.h"
 #include "third_party/blink/renderer/core/html/forms/validity_state.h"
@@ -51,6 +54,9 @@
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/keywords.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
+#include "third_party/blink/renderer/core/page/chrome_client.h"
+#include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/core/script_tools/model_context.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
@@ -66,11 +72,36 @@ HTMLFormControlElement::HTMLFormControlElement(const QualifiedName& tag_name,
                                                Document& document)
     : HTMLElement(tag_name, document),
       autofill_state_(WebAutofillState::kNotFilled),
-      blocks_form_submission_(false) {
+      blocks_form_submission_(false),
+      freeze_hover_for_open_popup_(false) {
   SetHasCustomStyleCallbacks();
 }
 
 HTMLFormControlElement::~HTMLFormControlElement() = default;
+
+void HTMLFormControlElement::SetHovered(bool hovered) {
+  if (!hovered && freeze_hover_for_open_popup_) {
+    return;
+  }
+  HTMLElement::SetHovered(hovered);
+}
+
+void HTMLFormControlElement::SetFreezeHoverForOpenPopup(bool popup_open) {
+  if (popup_open == freeze_hover_for_open_popup_) {
+    return;
+  }
+  freeze_hover_for_open_popup_ = popup_open;
+  if (popup_open) {
+    return;
+  }
+  Element* hover_element = GetDocument().HoverElement();
+  bool in_hover_chain =
+      hover_element &&
+      FlatTreeTraversal::IsInclusiveDescendantOf(*hover_element, *this);
+  if (IsHovered() && !in_hover_chain) {
+    SetHovered(false);
+  }
+}
 
 void HTMLFormControlElement::Trace(Visitor* visitor) const {
   ListedElement::Trace(visitor);
@@ -139,13 +170,23 @@ void HTMLFormControlElement::DetachLayoutTree(bool performing_reattach) {
 
 void HTMLFormControlElement::AttributeChanged(
     const AttributeModificationParams& params) {
+  if (ModelContext::IsDeclarativeWebMCPEnabled(GetExecutionContext())) {
+    if (HTMLFormElement* form = Form()) {
+      form->ScheduleWebMCPSchemaUpdateIfActive();
+    }
+  }
   HTMLElement::AttributeChanged(params);
   if (params.name == html_names::kDisabledAttr &&
       params.old_value.IsNull() != params.new_value.IsNull()) {
-    DisabledAttributeChanged();
-    if (params.reason == AttributeModificationReason::kDirectly &&
-        IsDisabledFormControl() && AdjustedFocusedElementInTreeScope() == this)
-      blur();
+    DisabledAttributeChanged(DisabledChangedReason::kAttributeChanged);
+    if (!RuntimeEnabledFeatures::
+            AvoidSynchronousBlurOnDisabledAttributeChangeEnabled()) {
+      if (params.reason == AttributeModificationReason::kDirectly &&
+          IsDisabledFormControl() &&
+          AdjustedFocusedElementInTreeScope() == this) {
+        blur();
+      }
+    }
   }
 }
 
@@ -174,12 +215,13 @@ void HTMLFormControlElement::ParseAttribute(
   }
 }
 
-void HTMLFormControlElement::DisabledAttributeChanged() {
+void HTMLFormControlElement::DisabledAttributeChanged(
+    DisabledChangedReason reason) {
   // Don't blur in this function because this is called for descendants of
   // <fieldset> while tree traversal.
   EventDispatchForbiddenScope event_forbidden;
 
-  ListedElement::DisabledAttributeChanged();
+  ListedElement::DisabledAttributeChanged(reason);
   InvalidateIfHasEffectiveAppearance();
 
   // TODO(dmazzoni): http://crbug.com/699438.
@@ -199,6 +241,10 @@ void HTMLFormControlElement::RequiredAttributeChanged() {
 }
 
 bool HTMLFormControlElement::IsReadOnly() const {
+  if (RuntimeEnabledFeatures::FixHTMLFormControlElementIsReadOnlyEnabled() &&
+      !SupportsReadOnly()) {
+    return false;
+  }
   return FastHasAttribute(html_names::kReadonlyAttr);
 }
 
@@ -217,6 +263,13 @@ void HTMLFormControlElement::SetAutofillState(WebAutofillState autofill_state) {
   PseudoStateChanged(CSSSelector::kPseudoAutofillPreviewed);
 }
 
+bool HTMLFormControlElement::IsAutofillable() const {
+  if (Page* page = GetDocument().GetPage()) {
+    return page->GetChromeClient().IsAutofillableElement(*this);
+  }
+  return false;
+}
+
 bool HTMLFormControlElement::MatchesToolSubmitActivePseudoClass() const {
   return Form() && Form()->IsActiveToolSubmitButton(this);
 }
@@ -230,7 +283,7 @@ bool HTMLFormControlElement::IsAutocompleteEmailUrlOrPassword() const {
       FastGetAttribute(html_names::kAutocompleteAttr);
   if (autocomplete.IsNull())
     return false;
-  return values.Contains(autocomplete.LowerASCII());
+  return values.Contains(autocomplete.ToAsciiLower());
 }
 
 const AtomicString& HTMLFormControlElement::autocapitalize() const {
@@ -296,7 +349,7 @@ bool HTMLFormControlElement::IsDisabledFormControl() const {
   // For MHTML pages loaded through other means, we do not disable forms. This
   // avoids modification of the original page, and more closely matches other
   // saved page formats.
-  if (GetDocument().Fetcher()->Archive()) {
+  if (GetDocument().Fetcher()->Archive() && !GetDocument().IsViewSource()) {
     if (base::FeatureList::IsEnabled(blink::features::kMHTML_Improvements)) {
       if (GetDocument().Url().ProtocolIsInHttpFamily()) {
         return true;
@@ -316,6 +369,16 @@ bool HTMLFormControlElement::MatchesEnabledPseudoClass() const {
 
 bool HTMLFormControlElement::IsRequired() const {
   return FastHasAttribute(html_names::kRequiredAttr);
+}
+
+mojom::blink::FormControlType
+HTMLFormControlElement::FormControlTypeForAutofill() const {
+  if (auto* input = DynamicTo<HTMLInputElement>(this)) {
+    if (input->IsTextField() && input->HasBeenPasswordField()) {
+      return mojom::blink::FormControlType::kInputPassword;
+    }
+  }
+  return FormControlType();
 }
 
 String HTMLFormControlElement::ResultForDialogSubmit() {
@@ -351,7 +414,7 @@ bool HTMLFormControlElement::MatchesValidityPseudoClasses() const {
 }
 
 String HTMLFormControlElement::GetWebMCPParameterName() const {
-  CHECK(RuntimeEnabledFeatures::WebMCPEnabled());
+  CHECK(ModelContext::IsDeclarativeWebMCPEnabled(GetExecutionContext()));
   String name = String(GetName()).StripWhiteSpace();
   // Eventually add more logic here to use the label, tool-param-name, etc.
   return name;
@@ -401,28 +464,19 @@ HTMLFormControlElement::popoverTargetElement() {
   // The default action is "toggle".
   PopoverTriggerAction action = PopoverTriggerAction::kToggle;
   auto action_value =
-      getAttribute(html_names::kPopovertargetactionAttr).LowerASCII();
-  if (action_value == "show") {
+      getAttribute(html_names::kPopovertargetactionAttr).ToAsciiLower();
+  if (action_value == keywords::kShow) {
     action = PopoverTriggerAction::kShow;
-  } else if (action_value == "hide") {
+  } else if (action_value == keywords::kHide) {
     action = PopoverTriggerAction::kHide;
   }
   return PopoverTargetElement{.popover = target_popover, .action = action};
 }
 
-bool HTMLFormControlElement::IsValidInterestInvoker(Element& target) const {
-  DCHECK(RuntimeEnabledFeatures::HTMLInterestForAttributeEnabled());
-  // Buttons need to be enabled in order to support interest invokers.
-  return !IsDisabledFormControl();
-}
-
-void HTMLFormControlElement::DefaultEventHandler(Event& event) {
-  HTMLElement::DefaultEventHandler(event);
+void HTMLFormControlElement::HandlePopoverTriggering(Event& event) {
   // Buttons that aren't form participants might be Invoker buttons or Popover
   // buttons.
-  if (event.DefaultHandled() ||
-      event.type() != event_type_names::kDOMActivate ||
-      !IsValidPopoverTrigger()) {
+  if (!IsValidPopoverTrigger()) {
     return;
   }
   auto popover = popoverTargetElement();
@@ -466,8 +520,29 @@ void HTMLFormControlElement::DefaultEventHandler(Event& event) {
       }
 
       CHECK(popover.popover->IsValidBuiltinCommand(*this, action));
-      popover.popover->HandleCommandInternal(*this, action);
+      popover.popover->HandleCommandInternal(*this, action,
+                                             To<UIEvent>(&event));
     }
+  }
+}
+
+void HTMLFormControlElement::RunActivationBehavior(
+    Event& event,
+    EventDispatchHandlingState* handling_state) {
+  if (RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+    if (!event.defaultPrevented() && !event.DefaultHandled()) {
+      HandlePopoverTriggering(event);
+    }
+  }
+  HTMLElement::RunActivationBehavior(event, handling_state);
+}
+
+void HTMLFormControlElement::DefaultEventHandler(Event& event) {
+  HTMLElement::DefaultEventHandler(event);
+  if (!RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled() &&
+      !event.DefaultHandled() &&
+      event.type() == event_type_names::kDOMActivate) {
+    HandlePopoverTriggering(event);
   }
 }
 

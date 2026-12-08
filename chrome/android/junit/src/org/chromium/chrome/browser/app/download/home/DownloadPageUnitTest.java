@@ -36,6 +36,7 @@ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.back_press.BackPressManager;
+import org.chromium.chrome.browser.download.DownloadStartupUtils;
 import org.chromium.chrome.browser.download.items.OfflineContentAggregatorFactory;
 import org.chromium.chrome.browser.download.items.OfflineContentAggregatorFactoryJni;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
@@ -59,10 +60,7 @@ import org.chromium.ui.modaldialog.ModalDialogManager;
 import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(BaseRobolectricTestRunner.class)
-@EnableFeatures({
-    ChromeFeatureList.ENABLE_ESCAPE_HANDLING_FOR_SECONDARY_ACTIVITIES,
-    ChromeFeatureList.SHOW_BLOCKED_SENSITIVE_DOWNLOAD
-})
+@EnableFeatures({ChromeFeatureList.SHOW_BLOCKED_SENSITIVE_DOWNLOAD})
 public class DownloadPageUnitTest {
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -72,11 +70,11 @@ public class DownloadPageUnitTest {
             new ActivityScenarioRule<>(TestActivity.class);
 
     // Arguments for DownloadPage constructor.
-    @Mock private Activity mActivity;
     @Mock private SnackbarManager mSnackbarManager;
     @Mock private ModalDialogManager mModalDialogManager;
     @Mock private OtrProfileId mOtrProfileId;
     @Mock private NativePageHost mNativePageHost;
+    private Activity mActivity;
 
     // Dependencies for DownloadManagerCoordinatorFactory.create.
     @Mock private Profile mProfile;
@@ -85,6 +83,7 @@ public class DownloadPageUnitTest {
     @Mock private OfflineContentAggregatorFactory.Natives mOfflineContentAggregatorFactoryJni;
     @Mock private OfflineContentProvider mOfflineContentProvider;
     @Mock private Destroyable mMarginAdapter;
+    @Mock private DownloadStartupUtils.Natives mDownloadStartupUtilsMocks;
 
     // Needed to test edge-to-edge behavior.
     private @Captor ArgumentCaptor<EdgeToEdgePadAdjuster> mPadAdjusterCaptor;
@@ -106,6 +105,7 @@ public class DownloadPageUnitTest {
         TrackerFactory.setTrackerForTests(mTracker);
         FaviconHelperJni.setInstanceForTesting(mFaviconHelperJni);
         when(mFaviconHelperJni.init()).thenReturn(1L); // Can't be 0 otherwise assertion fails.
+        DownloadStartupUtils.setInstanceForTesting(mDownloadStartupUtilsMocks);
         OfflineContentAggregatorFactoryJni.setInstanceForTesting(
                 mOfflineContentAggregatorFactoryJni);
         OfflineContentAggregatorFactory.setOfflineContentProviderForTests(mOfflineContentProvider);
@@ -126,7 +126,7 @@ public class DownloadPageUnitTest {
 
     @Test
     public void testEdgeToEdge() {
-        assertTrue("Download page should support E2E.", mDownloadPage.supportsEdgeToEdge());
+        assertTrue("Download page should support E2E.", mDownloadPage.supportsEdgeToEdgeOnBottom());
 
         // This should call SimpleEdgeToEdgePadAdjuster#mControllerChangedCallback.
         mEdgeToEdgeSupplier.set(mEdgeToEdgeController);

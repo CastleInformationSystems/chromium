@@ -36,22 +36,28 @@
 
 #include "base/auto_reset.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/strings/stringprintf.h"
 #include "cc/animation/animation.h"
 #include "cc/animation/animation_host.h"
 #include "cc/animation/keyframe_effect.h"
 #include "cc/animation/keyframe_model.h"
 #include "cc/layers/picture_layer.h"
+#include "cc/test/animation_test_common.h"
+#include "cc/trees/client_layer_tree_host_impl.h"
 #include "cc/trees/single_thread_proxy.h"
 #include "cc/trees/transform_node.h"
 #include "content/test/test_blink_web_unit_test_support.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/web/web_settings.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_evaluation_result.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_animation_play_state.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_double.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_string_unrestricteddouble.h"
 #include "third_party/blink/renderer/core/animation/animation.h"
 #include "third_party/blink/renderer/core/animation/animation_clock.h"
+#include "third_party/blink/renderer/core/animation/compositing/specific_compositing_decision.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_double.h"
 #include "third_party/blink/renderer/core/animation/document_animations.h"
 #include "third_party/blink/renderer/core/animation/document_timeline.h"
@@ -70,6 +76,8 @@
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_token_list.h"
+#include "third_party/blink/renderer/core/dom/static_node_list.h"
+#include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/execution_context/security_context.h"
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
@@ -77,21 +85,25 @@
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/paint/object_paint_properties.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
+#include "third_party/blink/renderer/core/script/classic_script.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/style/filter_operations.h"
 #include "third_party/blink/renderer/core/style/style_generated_image.h"
 #include "third_party/blink/renderer/core/svg/svg_element.h"
 #include "third_party/blink/renderer/core/svg/svg_length.h"
+#include "third_party/blink/renderer/core/svg/svg_use_element.h"
 #include "third_party/blink/renderer/core/testing/color_scheme_helper.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
 #include "third_party/blink/renderer/core/testing/null_execution_context.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+#include "third_party/blink/renderer/platform/animation/compositor_animation.h"
 #include "third_party/blink/renderer/platform/graphics/bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
 #include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/heap_auto_reset.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/testing/find_cc_layer.h"
 #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
@@ -215,8 +227,8 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
         text
       </span>
     )HTML");
-    element_ = GetDocument().getElementById(AtomicString("test"));
-    inline_ = GetDocument().getElementById(AtomicString("inline"));
+    element_ = GetElementById("test");
+    inline_ = GetElementById("inline");
 
     helper_.Initialize(nullptr, nullptr, nullptr);
     helper_.Resize(gfx::Size(800, 600));
@@ -231,7 +243,7 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
                                   CompositorAnimations::CompositorTiming& out,
                                   double playback_rate = 1) {
     return CompositorAnimations::ConvertTimingForCompositor(
-        t, NormalizedTiming(t), base::TimeDelta(), out, playback_rate);
+        t, NormalizedTiming(t), std::nullopt, out, playback_rate);
   }
 
   CompositorAnimations::FailureReasons CanStartEffectOnCompositor(
@@ -247,22 +259,29 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
   }
   CompositorAnimations::FailureReasons CheckCanStartEffectOnCompositor(
       const Timing& timing,
-      const Element& element,
-      const Animation* animation,
-      const EffectModel& effect_model,
-      PropertyHandleSet* unsupported_properties_for_tracing = nullptr) {
+      Element& element,
+      Animation* animation,
+      const EffectModel& effect_model) {
+    // Stands in for attaching an animation to `element`.
+    element.EnsureElementAnimations();
     const PaintArtifactCompositor* paint_artifact_compositor =
         GetDocument().View()->GetPaintArtifactCompositor();
+    AnimationCompositingDecisionState empty_state;
+    AnimationCompositingDecisionState& state =
+        animation ? animation->GetCompositingDecisionState() : empty_state;
+    state.disposition = CompositorAnimations::kNoFailure;
     return CompositorAnimations::CheckCanStartEffectOnCompositor(
-        timing, NormalizedTiming(timing), element, animation, effect_model,
-        paint_artifact_compositor, 1, unsupported_properties_for_tracing);
+        timing, NormalizedTiming(timing), element, animation, state,
+        effect_model, paint_artifact_compositor, 1.0);
   }
 
   CompositorAnimations::FailureReasons CheckCanStartElementOnCompositor(
       const Element& element,
       const EffectModel& model) {
-    return CompositorAnimations::CheckCanStartElementOnCompositor(element,
-                                                                  model);
+    AnimationCompositingDecisionState empty_state;
+    empty_state.disposition = CompositorAnimations::kNoFailure;
+    return CompositorAnimations::CheckCanStartElementOnCompositor(
+        element, model, empty_state);
   }
 
   void GetAnimationOnCompositor(
@@ -272,7 +291,7 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
       double animation_playback_rate) {
     CompositorAnimations::GetAnimationOnCompositor(
         *element_, timing, NormalizedTiming(timing), 0, std::nullopt,
-        base::TimeDelta(), effect, keyframe_models, animation_playback_rate,
+        std::nullopt, effect, keyframe_models, animation_playback_rate,
         /*is_monotonic_timeline=*/true, /*is_boundary_aligned=*/false);
   }
 
@@ -559,10 +578,16 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
     return nullptr;
   }
 
+  void SimulateMicrotask() {
+    GetDocument().GetAgent().event_loop()->PerformMicrotaskCheckpoint();
+  }
+
   void SimulateFrame(double time) {
     GetAnimationClock().UpdateTime(base::TimeTicks() + base::Seconds(time));
     timeline_->ServiceAnimations(kTimingUpdateForAnimationFrame);
     GetPendingAnimations().Update(nullptr, false);
+
+    SimulateMicrotask();
   }
 
   std::unique_ptr<cc::KeyframeModel> ConvertToCompositorAnimation(
@@ -621,8 +646,8 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
     String testing_path =
         test::BlinkRootDir() + "/renderer/core/animation/test_data/";
     WebURL url = url_test_helpers::RegisterMockedURLLoadFromBase(
-        WebString::FromUTF8(base_url_), testing_path,
-        WebString::FromUTF8(file_name));
+        WebString::FromUtf8(base_url_), testing_path,
+        WebString::FromUtf8(file_name));
     frame_test_helpers::LoadFrame(helper_.GetWebView()->MainFrameImpl(),
                                   base_url_ + file_name);
     ForceFullCompositingUpdate();
@@ -673,6 +698,63 @@ class LayoutObjectProxy : public LayoutObject {
 // -----------------------------------------------------------------------
 
 INSTANTIATE_PAINT_TEST_SUITE_P(AnimationCompositorAnimationsTest);
+
+// This test guards against one case of crbug.com/40061259. This test passes so
+// long as it doesn't crash.
+TEST_P(AnimationCompositorAnimationsTest,
+       NestedBackdropFilterInWillChangeContentsSubtree) {
+  SetBodyInnerHTML(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #grandparent {
+        will-change: contents;
+      }
+      #parent {
+        width: 400px;
+        height: 400px;
+        background-color: green;
+      }
+      #parent.animation {
+        animation: myanim linear 2s;
+      }
+      #child {
+        backdrop-filter: invert(1);
+        width: 200px;
+        height: 200px;
+      }
+      @keyframes myanim {
+        0% {
+          translate: 10px 10px;
+          opacity: 1;
+        }
+        100% {
+          translate: 0px 0px;
+          opacity: 0;
+        }
+      }
+    </style>
+    <div id="grandparent">
+      <div id="parent">
+        <div id="child">
+        </div>
+      </div>
+    </div>
+  )HTML");
+  Element* target = GetElementById("parent");
+  target->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  UpdateAllLifecyclePhasesForTest();
+
+  ElementAnimations* ea = target->GetElementAnimations();
+  EXPECT_TRUE(ea);
+  EXPECT_EQ(ea->Animations().size(), 1u);
+  Animation* anim = ea->Animations().begin()->key;
+
+  EXPECT_NE(anim->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric),
+            CompositorAnimations::kNoFailure);
+}
 
 TEST_P(AnimationCompositorAnimationsTest,
        CanStartEffectOnCompositorKeyframeMultipleCSSProperties) {
@@ -756,7 +838,6 @@ TEST_P(AnimationCompositorAnimationsTest,
 
 TEST_P(AnimationCompositorAnimationsTest,
        CanStartEffectOnCompositorCustomCssProperty) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
   RegisterProperty(GetDocument(), "--foo", "<number>", "0", false);
   RegisterProperty(GetDocument(), "--bar", "<length>", "10px", false);
   RegisterProperty(GetDocument(), "--loo", "<color>", "rgb(0, 0, 0)", false);
@@ -789,7 +870,7 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   NiceMock<MockCSSPaintImageGenerator>* mock_generator =
       MakeGarbageCollected<NiceMock<MockCSSPaintImageGenerator>>();
-  base::AutoReset<MockCSSPaintImageGenerator*> scoped_override_generator(
+  HeapAutoReset<MockCSSPaintImageGenerator> scoped_override_generator(
       &g_override_generator, mock_generator);
   base::AutoReset<CSSPaintImageGenerator::CSSPaintImageGeneratorCreateFunction>
       scoped_create_function(
@@ -806,11 +887,12 @@ TEST_P(AnimationCompositorAnimationsTest,
   CSSPaintValue* paint_value = MakeGarbageCollected<CSSPaintValue>(ident);
   paint_value->CreateGeneratorForTesting(GetDocument());
   StyleGeneratedImage* style_image = MakeGarbageCollected<StyleGeneratedImage>(
-      *paint_value, StyleGeneratedImage::ContainerSizes());
+      *paint_value, StyleGeneratedImage::ContainerSizes(),
+      StyleGeneratedImage::ViewportSize());
 
   ComputedStyleBuilder builder(*style);
   builder.AddPaintImage(style_image);
-  element_->GetLayoutObject()->SetStyle(builder.TakeStyle());
+  element_->GetLayoutObject()->SetStyle(*builder.TakeStyle());
 
   // The image is added for testing off-thread paint worklet supporting
   // custom property animation case. The style doesn't have a real
@@ -849,6 +931,9 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   // Cannot composite due to side effect.
   SetCustomProperty("opacity", "var(--foo)");
+  // We can't run lifecycle, so we clear the needs recalc flag to avoid
+  // kAnimationHasNoVisibleChange.
+  element_->ClearNeedsStyleRecalc();
   EXPECT_TRUE(
       CreateKeyframeListAndTestIsCandidateOnResult(keyframe1, keyframe2) &
       CompositorAnimations::kUnsupportedCSSProperty);
@@ -871,6 +956,9 @@ TEST_P(AnimationCompositorAnimationsTest,
   // Implicitly initial values are not supported when the property
   // has been referenced.
   SetCustomProperty("opacity", "var(--z)");
+  // Again, clear flag to avoid kAnimationHasNoVisibleChange.
+  element_->ClearNeedsStyleRecalc();
+
   StringKeyframe* z_keyframe = CreateReplaceOpKeyframe("--z", "1000", 1);
   StringKeyframeVector keyframe_vector2;
   keyframe_vector2.push_back(z_keyframe);
@@ -887,18 +975,22 @@ TEST_P(AnimationCompositorAnimationsTest,
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(2.0));
   EXPECT_TRUE(
       ConvertTimingForCompositor(timing_, compositor_timing_, play_forward));
-  EXPECT_DOUBLE_EQ(-2.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_DOUBLE_EQ(2.0, compositor_timing_.start_delay.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
   EXPECT_TRUE(
       ConvertTimingForCompositor(timing_, compositor_timing_, play_reverse));
-  EXPECT_DOUBLE_EQ(0.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_DOUBLE_EQ(2.0, compositor_timing_.start_delay.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
 
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(-2.0));
   EXPECT_TRUE(
       ConvertTimingForCompositor(timing_, compositor_timing_, play_forward));
-  EXPECT_DOUBLE_EQ(2.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_DOUBLE_EQ(-2.0, compositor_timing_.start_delay.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
   EXPECT_TRUE(
       ConvertTimingForCompositor(timing_, compositor_timing_, play_reverse));
-  EXPECT_DOUBLE_EQ(0.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_DOUBLE_EQ(-2.0, compositor_timing_.start_delay.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
 
   // Stress test with an effectively infinite start delay.
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(1e19));
@@ -931,7 +1023,8 @@ TEST_P(AnimationCompositorAnimationsTest,
   timing_.iteration_duration = ANIMATION_TIME_DELTA_FROM_SECONDS(5);
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(-6.0));
   EXPECT_TRUE(ConvertTimingForCompositor(timing_, compositor_timing_));
-  EXPECT_DOUBLE_EQ(6.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
+  EXPECT_DOUBLE_EQ(-6.0, compositor_timing_.start_delay.InSecondsF());
   EXPECT_EQ(std::numeric_limits<double>::infinity(),
             compositor_timing_.adjusted_iteration_count);
 }
@@ -943,12 +1036,14 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(6.0));
   EXPECT_TRUE(ConvertTimingForCompositor(timing_, compositor_timing_));
-  EXPECT_DOUBLE_EQ(-6.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
+  EXPECT_DOUBLE_EQ(6.0, compositor_timing_.start_delay.InSecondsF());
   EXPECT_DOUBLE_EQ(4.0, compositor_timing_.adjusted_iteration_count);
 
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(-6.0));
   EXPECT_TRUE(ConvertTimingForCompositor(timing_, compositor_timing_));
-  EXPECT_DOUBLE_EQ(6.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
+  EXPECT_DOUBLE_EQ(-6.0, compositor_timing_.start_delay.InSecondsF());
   EXPECT_DOUBLE_EQ(4.0, compositor_timing_.adjusted_iteration_count);
 
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(21.0));
@@ -982,7 +1077,8 @@ TEST_P(AnimationCompositorAnimationsTest,
   timing_.iteration_duration = ANIMATION_TIME_DELTA_FROM_SECONDS(5);
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(-6.0));
   EXPECT_TRUE(ConvertTimingForCompositor(timing_, compositor_timing_));
-  EXPECT_DOUBLE_EQ(6.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
+  EXPECT_DOUBLE_EQ(-6.0, compositor_timing_.start_delay.InSecondsF());
   EXPECT_EQ(4, compositor_timing_.adjusted_iteration_count);
   EXPECT_EQ(compositor_timing_.direction,
             Timing::PlaybackDirection::ALTERNATE_NORMAL);
@@ -992,7 +1088,8 @@ TEST_P(AnimationCompositorAnimationsTest,
   timing_.iteration_duration = ANIMATION_TIME_DELTA_FROM_SECONDS(5);
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(-11.0));
   EXPECT_TRUE(ConvertTimingForCompositor(timing_, compositor_timing_));
-  EXPECT_DOUBLE_EQ(11.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
+  EXPECT_DOUBLE_EQ(-11.0, compositor_timing_.start_delay.InSecondsF());
   EXPECT_EQ(4, compositor_timing_.adjusted_iteration_count);
   EXPECT_EQ(compositor_timing_.direction,
             Timing::PlaybackDirection::ALTERNATE_NORMAL);
@@ -1002,7 +1099,8 @@ TEST_P(AnimationCompositorAnimationsTest,
   timing_.iteration_duration = ANIMATION_TIME_DELTA_FROM_SECONDS(5);
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(-6.0));
   EXPECT_TRUE(ConvertTimingForCompositor(timing_, compositor_timing_));
-  EXPECT_DOUBLE_EQ(6.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
+  EXPECT_DOUBLE_EQ(-6.0, compositor_timing_.start_delay.InSecondsF());
   EXPECT_EQ(4, compositor_timing_.adjusted_iteration_count);
   EXPECT_EQ(compositor_timing_.direction,
             Timing::PlaybackDirection::ALTERNATE_REVERSE);
@@ -1012,7 +1110,8 @@ TEST_P(AnimationCompositorAnimationsTest,
   timing_.iteration_duration = ANIMATION_TIME_DELTA_FROM_SECONDS(5);
   timing_.start_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(-11.0));
   EXPECT_TRUE(ConvertTimingForCompositor(timing_, compositor_timing_));
-  EXPECT_DOUBLE_EQ(11.0, compositor_timing_.scaled_time_offset.InSecondsF());
+  EXPECT_FALSE(compositor_timing_.hold_time.has_value());
+  EXPECT_DOUBLE_EQ(-11.0, compositor_timing_.start_delay.InSecondsF());
   EXPECT_EQ(4, compositor_timing_.adjusted_iteration_count);
   EXPECT_EQ(compositor_timing_.direction,
             Timing::PlaybackDirection::ALTERNATE_REVERSE);
@@ -1097,9 +1196,7 @@ TEST_P(AnimationCompositorAnimationsTest,
   auto* keyframe_effect1 =
       MakeGarbageCollected<KeyframeEffect>(element_, animation_effect, timing);
   Animation* animation = timeline_->Play(keyframe_effect1);
-  const auto& style = GetDocument().GetStyleResolver().InitialStyle();
-  animation_effect->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(),
-                                                              style, nullptr);
+  UpdateAllLifecyclePhasesForTest();
 
   // Now we can check that we are set up correctly.
   EXPECT_EQ(CheckCanStartEffectOnCompositor(timing, *element_.Get(), animation,
@@ -1111,6 +1208,7 @@ TEST_P(AnimationCompositorAnimationsTest,
                                             *animation_effect),
             CompositorAnimations::kNoFailure);
   timing.end_delay = Timing::Delay(ANIMATION_TIME_DELTA_FROM_SECONDS(1.0));
+  UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing, *element_.Get(),
                                               animation, *animation_effect) &
               CompositorAnimations::kEffectHasUnsupportedTimingParameters);
@@ -1136,7 +1234,7 @@ TEST_P(AnimationCompositorAnimationsTest, ForceReduceMotion) {
     </style>
     <div id='test' style='animation: slide 2s linear'></div>
   )HTML");
-  element_ = GetDocument().getElementById(AtomicString("test"));
+  element_ = GetElementById("test");
   Animation* animation = element_->getAnimations()[0];
 
   // The effect should snap between keyframes at the halfway points.
@@ -1171,7 +1269,7 @@ TEST_P(AnimationCompositorAnimationsTest,
     </style>
     <div id='test' style='animation: slide 1s linear'></div>
   )HTML");
-  element_ = GetDocument().getElementById(AtomicString("test"));
+  element_ = GetElementById("test");
   Animation* animation = element_->getAnimations()[0];
 
   // As the page has indicated support for reduce motion, the effect should not
@@ -1212,7 +1310,7 @@ TEST_P(AnimationCompositorAnimationsTest,
     <div id='child-anim' style='animation: slide 1s linear'></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  element_ = GetDocument().getElementById(AtomicString("parent-anim"));
+  element_ = GetElementById("parent-anim");
   Animation* animation = element_->getAnimations()[0];
 
   // As the parent document does not support reduce motion, the effect will jump
@@ -1244,11 +1342,14 @@ TEST_P(AnimationCompositorAnimationsTest, CheckCanStartForceReduceMotion) {
   auto* keyframe_effect =
       MakeGarbageCollected<KeyframeEffect>(element_, effect, timing);
   Animation* animation = timeline_->Play(keyframe_effect);
+  UpdateAllLifecyclePhasesForTest();
+
   // The animation should not run on the compositor since we are forcing reduced
   // motion.
-  EXPECT_NE(CheckCanStartEffectOnCompositor(timing_, *element_.Get(), animation,
-                                            *effect),
-            CompositorAnimations::kNoFailure);
+  EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *element_.Get(), animation,
+                                            *effect) |
+                CheckCanStartElementOnCompositor(*element_.Get(), *effect),
+            CompositorAnimations::kAcceleratedAnimationsDisabled);
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
@@ -1339,9 +1440,7 @@ TEST_P(AnimationCompositorAnimationsTest,
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect1, timing_);
 
   Animation* animation1 = timeline_->Play(keyframe_effect1);
-  const auto& style = GetDocument().GetStyleResolver().InitialStyle();
-  effect1->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
-                                                     nullptr);
+  UpdateAllLifecyclePhasesForTest();
 
   // Now we can check that we are set up correctly.
   EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
@@ -1357,8 +1456,7 @@ TEST_P(AnimationCompositorAnimationsTest,
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect2, timing_);
 
   Animation* animation2 = timeline_->Play(keyframe_effect2);
-  effect2->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
-                                                     nullptr);
+  UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
                                               animation2, *effect2) &
               CompositorAnimations::kFilterRelatedPropertyMayMovePixels);
@@ -1367,6 +1465,35 @@ TEST_P(AnimationCompositorAnimationsTest,
                                               animation2, *effect2) &
               (CompositorAnimations::kFilterRelatedPropertyMayMovePixels |
                CompositorAnimations::kTargetHasInvalidCompositingState));
+}
+
+TEST_P(AnimationCompositorAnimationsTest,
+       CanStartElementOnCompositorEffectBackdropFilter) {
+  // Pixel-moving filters (such as blur) on backdrop-filter do not change layer
+  // bounds and can be composited.
+  StringKeyframeEffectModel* effect1 = CreateKeyframeEffectModel(
+      CreateReplaceOpKeyframe(CSSPropertyID::kBackdropFilter, "none", 0),
+      CreateReplaceOpKeyframe(CSSPropertyID::kBackdropFilter, "blur(10px)",
+                              1.0));
+  auto* keyframe_effect1 =
+      MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect1, timing_);
+  Animation* animation1 = timeline_->Play(keyframe_effect1);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
+                                            animation1, *effect1),
+            CompositorAnimations::kNoFailure);
+
+  // Reference filters on backdrop-filter cannot be interpolated or composited.
+  StringKeyframeEffectModel* effect2 = CreateKeyframeEffectModel(
+      CreateReplaceOpKeyframe(CSSPropertyID::kBackdropFilter, "none", 0),
+      CreateReplaceOpKeyframe(CSSPropertyID::kBackdropFilter, "url(#f)", 1.0));
+  auto* keyframe_effect2 =
+      MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect2, timing_);
+  Animation* animation2 = timeline_->Play(keyframe_effect2);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
+                                              animation2, *effect2) &
+              CompositorAnimations::kUnsupportedCSSProperty);
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
@@ -1403,16 +1530,19 @@ TEST_P(AnimationCompositorAnimationsTest,
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect1, timing_);
 
   Animation* animation1 = timeline_->Play(keyframe_effect1);
+  AnimationCompositingDecisionState& state =
+      animation1->GetCompositingDecisionState();
+  state.Reset(true);
   effect1->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
                                                      nullptr);
 
   // Make sure supported properties do not register a failure
-  PropertyHandleSet unsupported_properties_for_tracing1;
-  EXPECT_EQ(CheckCanStartEffectOnCompositor(
-                timing_, *inline_.Get(), animation1, *effect1,
-                &unsupported_properties_for_tracing1),
+  EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *inline_.Get(), animation1,
+                                            *effect1),
             CompositorAnimations::kNoFailure);
-  EXPECT_TRUE(unsupported_properties_for_tracing1.empty());
+  EXPECT_EQ(state.specific_reasons->Map().find(
+                SpecificCompositingDecision::kUnsupportedPropertyName),
+            state.specific_reasons->Map().end());
 
   StringKeyframeEffectModel* effect2 = CreateKeyframeEffectModel(
       CreateReplaceOpKeyframe(CSSPropertyID::kHeight, "100px", 0),
@@ -1422,19 +1552,21 @@ TEST_P(AnimationCompositorAnimationsTest,
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect2, timing_);
 
   Animation* animation2 = timeline_->Play(keyframe_effect2);
-  effect1->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
+  AnimationCompositingDecisionState& state2 =
+      animation2->GetCompositingDecisionState();
+  state2.Reset(true);
+  effect2->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
                                                      nullptr);
 
   // Make sure unsupported properties are reported
-  PropertyHandleSet unsupported_properties_for_tracing2;
-  EXPECT_TRUE(CheckCanStartEffectOnCompositor(
-                  timing_, *inline_.Get(), animation2, *effect2,
-                  &unsupported_properties_for_tracing2) &
-              CompositorAnimations::kUnsupportedCSSProperty);
-  EXPECT_EQ(unsupported_properties_for_tracing2.size(), 1U);
-  EXPECT_EQ(unsupported_properties_for_tracing2.begin()
-                ->GetCSSPropertyName()
-                .ToAtomicString(),
+  EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *inline_.Get(), animation2,
+                                            *effect2),
+            CompositorAnimations::kUnsupportedCSSProperty);
+  auto it = state2.specific_reasons->Map().find(
+      SpecificCompositingDecision::kUnsupportedPropertyName);
+  ASSERT_NE(it, state2.specific_reasons->Map().end());
+  ASSERT_EQ(it->value.size(), 1U);
+  EXPECT_EQ(it->value.front().property->GetCSSPropertyName().ToAtomicString(),
             "height");
 
   StringKeyframeEffectModel* effect3 =
@@ -1455,19 +1587,21 @@ TEST_P(AnimationCompositorAnimationsTest,
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect3, timing_);
 
   Animation* animation3 = timeline_->Play(keyframe_effect3);
-  effect1->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
+  AnimationCompositingDecisionState& state3 =
+      animation3->GetCompositingDecisionState();
+  state3.Reset(true);
+  effect3->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
                                                      nullptr);
 
-  // Make sure only the unsupported properties are reported
-  PropertyHandleSet unsupported_properties_for_tracing3;
-  EXPECT_TRUE(CheckCanStartEffectOnCompositor(
-                  timing_, *inline_.Get(), animation3, *effect3,
-                  &unsupported_properties_for_tracing3) &
+  // Make sure none of the supported properties are reported as unsupported
+  EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *inline_.Get(),
+                                              animation3, *effect3) &
               CompositorAnimations::kUnsupportedCSSProperty);
-  EXPECT_EQ(unsupported_properties_for_tracing3.size(), 1U);
-  EXPECT_EQ(unsupported_properties_for_tracing3.begin()
-                ->GetCSSPropertyName()
-                .ToAtomicString(),
+  it = state3.specific_reasons->Map().find(
+      SpecificCompositingDecision::kUnsupportedPropertyName);
+  ASSERT_NE(it, state3.specific_reasons->Map().end());
+  ASSERT_EQ(it->value.size(), 1U);
+  EXPECT_EQ(it->value.front().property->GetCSSPropertyName().ToAtomicString(),
             "height");
 }
 
@@ -1594,7 +1728,8 @@ TEST_P(AnimationCompositorAnimationsTest, CreateSimpleOpacityAnimation) {
       ConvertToCompositorAnimation(*effect);
   EXPECT_EQ(cc::TargetProperty::OPACITY, keyframe_model->TargetProperty());
   EXPECT_EQ(1.0, keyframe_model->iterations());
-  EXPECT_EQ(0, keyframe_model->time_offset().InSecondsF());
+  EXPECT_EQ(base::TimeDelta(), keyframe_model->start_delay());
+  EXPECT_FALSE(keyframe_model->hold_time().has_value());
   EXPECT_EQ(cc::KeyframeModel::Direction::NORMAL, keyframe_model->direction());
   EXPECT_EQ(1.0, keyframe_model->playback_rate());
 
@@ -1656,7 +1791,8 @@ TEST_P(AnimationCompositorAnimationsTest,
       ConvertToCompositorAnimation(*effect, 2.0);
   EXPECT_EQ(cc::TargetProperty::OPACITY, keyframe_model->TargetProperty());
   EXPECT_EQ(5.0, keyframe_model->iterations());
-  EXPECT_EQ(0, keyframe_model->time_offset().InSecondsF());
+  EXPECT_EQ(base::TimeDelta(), keyframe_model->start_delay());
+  EXPECT_FALSE(keyframe_model->hold_time().has_value());
   EXPECT_EQ(cc::KeyframeModel::Direction::ALTERNATE_NORMAL,
             keyframe_model->direction());
   EXPECT_EQ(2.0, keyframe_model->playback_rate());
@@ -1712,7 +1848,8 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   EXPECT_EQ(cc::TargetProperty::OPACITY, keyframe_model->TargetProperty());
   EXPECT_EQ(5.0, keyframe_model->iterations());
-  EXPECT_EQ(-kStartDelay, keyframe_model->time_offset().InSecondsF());
+  EXPECT_EQ(kStartDelay, keyframe_model->start_delay().InSecondsF());
+  EXPECT_FALSE(keyframe_model->hold_time().has_value());
 
   std::unique_ptr<gfx::KeyframedFloatAnimationCurve> keyframed_float_curve =
       CreateKeyframedFloatAnimationCurve(keyframe_model.get());
@@ -1751,7 +1888,8 @@ TEST_P(AnimationCompositorAnimationsTest,
       ConvertToCompositorAnimation(*effect);
   EXPECT_EQ(cc::TargetProperty::OPACITY, keyframe_model->TargetProperty());
   EXPECT_EQ(10.0, keyframe_model->iterations());
-  EXPECT_EQ(0, keyframe_model->time_offset().InSecondsF());
+  EXPECT_EQ(base::TimeDelta(), keyframe_model->start_delay());
+  EXPECT_FALSE(keyframe_model->hold_time().has_value());
   EXPECT_EQ(cc::KeyframeModel::Direction::ALTERNATE_NORMAL,
             keyframe_model->direction());
   EXPECT_EQ(1.0, keyframe_model->playback_rate());
@@ -1817,7 +1955,8 @@ TEST_P(AnimationCompositorAnimationsTest, CreateReversedOpacityAnimation) {
       ConvertToCompositorAnimation(*effect);
   EXPECT_EQ(cc::TargetProperty::OPACITY, keyframe_model->TargetProperty());
   EXPECT_EQ(10.0, keyframe_model->iterations());
-  EXPECT_EQ(0, keyframe_model->time_offset().InSecondsF());
+  EXPECT_EQ(base::TimeDelta(), keyframe_model->start_delay());
+  EXPECT_FALSE(keyframe_model->hold_time().has_value());
   EXPECT_EQ(cc::KeyframeModel::Direction::ALTERNATE_REVERSE,
             keyframe_model->direction());
   EXPECT_EQ(1.0, keyframe_model->playback_rate());
@@ -1876,7 +2015,8 @@ TEST_P(AnimationCompositorAnimationsTest,
       ConvertToCompositorAnimation(*effect);
   EXPECT_EQ(cc::TargetProperty::OPACITY, keyframe_model->TargetProperty());
   EXPECT_EQ(5.0, keyframe_model->iterations());
-  EXPECT_EQ(-kNegativeStartDelay, keyframe_model->time_offset().InSecondsF());
+  EXPECT_EQ(kNegativeStartDelay, keyframe_model->start_delay().InSecondsF());
+  EXPECT_FALSE(keyframe_model->hold_time().has_value());
   EXPECT_EQ(cc::KeyframeModel::Direction::ALTERNATE_REVERSE,
             keyframe_model->direction());
   EXPECT_EQ(1.0, keyframe_model->playback_rate());
@@ -1900,9 +2040,7 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   std::unique_ptr<cc::KeyframeModel> keyframe_model =
       ConvertToCompositorAnimation(*effect);
-  // Time based animations implicitly fill forwards to remain active until
-  // the subsequent commit.
-  EXPECT_EQ(cc::KeyframeModel::FillMode::FORWARDS, keyframe_model->fill_mode());
+  EXPECT_EQ(cc::KeyframeModel::FillMode::NONE, keyframe_model->fill_mode());
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
@@ -1918,12 +2056,11 @@ TEST_P(AnimationCompositorAnimationsTest,
       ConvertToCompositorAnimation(*effect);
   EXPECT_EQ(cc::TargetProperty::OPACITY, keyframe_model->TargetProperty());
   EXPECT_EQ(1.0, keyframe_model->iterations());
-  EXPECT_EQ(0, keyframe_model->time_offset().InSecondsF());
+  EXPECT_EQ(base::TimeDelta(), keyframe_model->start_delay());
+  EXPECT_FALSE(keyframe_model->hold_time().has_value());
   EXPECT_EQ(cc::KeyframeModel::Direction::NORMAL, keyframe_model->direction());
   EXPECT_EQ(1.0, keyframe_model->playback_rate());
-  // Time based animations implicitly fill forwards to remain active until
-  // the subsequent commit.
-  EXPECT_EQ(cc::KeyframeModel::FillMode::FORWARDS, keyframe_model->fill_mode());
+  EXPECT_EQ(cc::KeyframeModel::FillMode::NONE, keyframe_model->fill_mode());
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
@@ -1973,8 +2110,6 @@ TEST_P(AnimationCompositorAnimationsTest,
 
 TEST_P(AnimationCompositorAnimationsTest,
        CreateCustomFloatPropertyAnimationWithNonAsciiName) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
-
   String property_name = "--東京都";
   RegisterProperty(GetDocument(), property_name, "<number>", "0", false);
   SetCustomProperty(property_name, "10");
@@ -1994,8 +2129,6 @@ TEST_P(AnimationCompositorAnimationsTest,
 
 TEST_P(AnimationCompositorAnimationsTest,
        CreateSimpleCustomFloatPropertyAnimation) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
-
   RegisterProperty(GetDocument(), "--foo", "<number>", "0", false);
   SetCustomProperty("--foo", "10");
 
@@ -2030,8 +2163,6 @@ TEST_P(AnimationCompositorAnimationsTest,
 
 TEST_P(AnimationCompositorAnimationsTest,
        CreateSimpleCustomColorPropertyAnimation) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
-
   RegisterProperty(GetDocument(), "--foo", "<color>", "rgb(0, 0, 0)", false);
   SetCustomProperty("--foo", "rgb(0, 0, 0)");
 
@@ -2065,8 +2196,6 @@ TEST_P(AnimationCompositorAnimationsTest,
 }
 
 TEST_P(AnimationCompositorAnimationsTest, MixedCustomPropertyAnimation) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
-
   RegisterProperty(GetDocument(), "--foo", "<number> | <color>", "0", false);
   SetCustomProperty("--foo", "0");
 
@@ -2101,9 +2230,11 @@ TEST_P(AnimationCompositorAnimationsTest,
   const auto& style = GetDocument().GetStyleResolver().InitialStyle();
   animation_effect1->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(),
                                                                style, nullptr);
+  UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(CheckCanStartEffectOnCompositor(timing, *element_.Get(), animation1,
                                             *animation_effect1),
             CompositorAnimations::kNoFailure);
+  animation1->NotifyReady(ANIMATION_TIME_DELTA_FROM_MILLISECONDS(0));
 
   // The second animation for opacity is not ok to run on compositor.
   auto* keyframe_effect2 = MakeGarbageCollected<KeyframeEffect>(
@@ -2167,13 +2298,13 @@ TEST_P(AnimationCompositorAnimationsTest,
   // Add a transform with a compositing reason, which should allow starting
   // animation.
   UpdateDummyTransformNode(properties,
-                           CompositingReason::kActiveTransformAnimation);
+                           {CompositingReason::kActiveTransformAnimation});
   EXPECT_EQ(
       CheckCanStartElementOnCompositor(*element, *keyframe_animation_effect2_),
       CompositorAnimations::kNoFailure);
 
   // Setting to CompositingReasonNone should produce false.
-  UpdateDummyTransformNode(properties, CompositingReason::kNone);
+  UpdateDummyTransformNode(properties, {});
   EXPECT_TRUE(
       CheckCanStartElementOnCompositor(*element, *keyframe_animation_effect2_) &
       CompositorAnimations::kTargetHasInvalidCompositingState);
@@ -2203,13 +2334,13 @@ TEST_P(AnimationCompositorAnimationsTest,
   // Add an effect with a compositing reason, which should allow starting
   // animation.
   UpdateDummyEffectNode(properties,
-                        CompositingReason::kActiveTransformAnimation);
+                        {CompositingReason::kActiveTransformAnimation});
   EXPECT_EQ(
       CheckCanStartElementOnCompositor(*element, *keyframe_animation_effect2_),
       CompositorAnimations::kNoFailure);
 
   // Setting to CompositingReasonNone should produce false.
-  UpdateDummyEffectNode(properties, CompositingReason::kNone);
+  UpdateDummyEffectNode(properties, {});
   EXPECT_TRUE(
       CheckCanStartElementOnCompositor(*element, *keyframe_animation_effect2_) &
       CompositorAnimations::kTargetHasInvalidCompositingState);
@@ -2421,18 +2552,70 @@ TEST_P(AnimationCompositorAnimationsTest,
   EXPECT_TRUE(cc_transform->is_currently_animating);
 }
 
-// Regression test for https://crbug.com/781305. When we have a transform
-// animation on a SVG element, the effect can be started on compositor but the
-// element itself cannot.
 TEST_P(AnimationCompositorAnimationsTest,
-       CannotStartElementOnCompositorEffectSVG) {
+       ContentVisibilityHiddenChildElementIsNOOP) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body {
+        content-visibility: hidden;
+      }
+    </style>
+    <div>
+      <div id="target"></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* target = GetElementById("target");
+
+  // We will not get a layout object if our parent has content-visibility:
+  // hidden.
+  EXPECT_EQ(target->GetLayoutObject(), nullptr);
+
+  // Page may force layout anyway, for example by polling clientHeight in
+  // javascript, or other layout properties.
+  GetDocument().UpdateStyleAndLayoutForNode(target,
+                                            DocumentUpdateReason::kTest);
+  UpdateAllLifecyclePhasesForTest();
+
+  // Our LO will attach at this point.
+  EXPECT_NE(target->GetLayoutObject(), nullptr);
+
+  // Typical animation started by WAAPI.
+  StringKeyframeEffectModel* effect = CreateKeyframeEffectModel(
+      CreateReplaceOpKeyframe(CSSPropertyID::kOpacity, "0", 0),
+      CreateReplaceOpKeyframe(CSSPropertyID::kOpacity, "1", 1.0));
+  Timing timing;
+  timing.iteration_duration = ANIMATION_TIME_DELTA_FROM_SECONDS(2);
+  auto* keyframe_effect =
+      MakeGarbageCollected<KeyframeEffect>(element_, effect, timing);
+  Animation* animation = timeline_->Play(keyframe_effect);
+  UpdateAllLifecyclePhasesForTest();
+
+  // The animation should not start because it is no-op.
+  // TODO(clchambers): Invalid compositing state should be removed from here.
+  EXPECT_EQ(CompositorAnimations::kAnimationHasNoVisibleChange |
+                CompositorAnimations::kTargetHasInvalidCompositingState,
+            animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+}
+
+TEST_P(AnimationCompositorAnimationsTest,
+       TransformsOnSVGChildrenStartOnCompositor) {
   LoadTestData("transform-animation-on-svg.html");
   Document* document = GetFrame()->GetDocument();
-  Element* target = document->getElementById(AtomicString("dots"));
-  EXPECT_TRUE(
-      CheckCanStartElementOnCompositor(*target, *keyframe_animation_effect2_) &
-      CompositorAnimations::kTargetHasInvalidCompositingState);
   EXPECT_EQ(document->Timeline().AnimationsNeedingUpdateCount(), 4u);
+  StaticElementList* rects = document->QuerySelectorAll(AtomicString("rect"));
+  for (unsigned i = 0; i < rects->length(); ++i) {
+    Element* rect = rects->item(i);
+    Animation* animation =
+        rect->GetElementAnimations()->Animations().begin()->key;
+    EXPECT_EQ(CompositorAnimations::kNoFailure,
+              animation->CheckCanStartAnimationOnCompositor(
+                  document->View()->GetPaintArtifactCompositor(),
+                  StartOnCompositorReason::kGeneric));
+    EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  }
 }
 
 // Regression test for https://crbug.com/999333. We were relying on the Document
@@ -2505,6 +2688,14 @@ TEST_P(AnimationCompositorAnimationsTest,
         <rect class="animate" vector-effect="non-scaling-stroke"/>
       </g>
       <svg id="nested-svg" class="animate"/>
+      <svg id="nested-svg-offset" class="animate" x="10"/>
+      <svg id="nested-svg-viewbox" class="animate" viewBox="0 0 50 50"/>
+      <svg id="nested-svg-identity-viewbox" class="animate"
+           viewBox="0 0 100 100"/>
+      <svg id="nested-svg-zoomed" class="animate" style="zoom: 1.5"/>
+      <svg id="nested-svg-vector-effect" class="animate">
+        <rect class="animate" vector-effect="non-scaling-stroke"/>
+      </svg>
       <foreignObject id="foreign" class="animate"/>
       <foreignObject id="foreign-zoomed" class="animate"
                      style="zoom: 1.5; will-change: opacity"/>
@@ -2523,11 +2714,16 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   EXPECT_TRUE(CanStartAnimation("svg"));
   EXPECT_TRUE(CanStartAnimation("rect"));
-  EXPECT_FALSE(CanStartAnimation("rect-useref"));
+  EXPECT_TRUE(CanStartAnimation("rect-useref"));
   EXPECT_FALSE(CanStartAnimation("rect-smil"));
   EXPECT_FALSE(CanStartAnimation("rect-effect"));
   EXPECT_FALSE(CanStartAnimation("g-effect"));
-  EXPECT_FALSE(CanStartAnimation("nested-svg"));
+  EXPECT_TRUE(CanStartAnimation("nested-svg"));
+  EXPECT_FALSE(CanStartAnimation("nested-svg-offset"));
+  EXPECT_FALSE(CanStartAnimation("nested-svg-viewbox"));
+  EXPECT_TRUE(CanStartAnimation("nested-svg-identity-viewbox"));
+  EXPECT_FALSE(CanStartAnimation("nested-svg-zoomed"));
+  EXPECT_FALSE(CanStartAnimation("nested-svg-vector-effect"));
   EXPECT_TRUE(CanStartAnimation("foreign"));
   EXPECT_FALSE(CanStartAnimation("foreign-zoomed"));
   EXPECT_TRUE(CanStartAnimation("use"));
@@ -2535,6 +2731,63 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   EXPECT_FALSE(CanStartAnimation("svg-zoomed"));
   EXPECT_FALSE(CanStartAnimation("rect-zoomed"));
+}
+
+TEST_P(AnimationCompositorAnimationsTest,
+       SVGUseInstancesIndependentlyAnimate) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes wave {
+        0% { transform: rotate(-5deg); }
+        100% { transform: rotate(5deg); }
+      }
+      .animate {
+        transform-origin: 50px 50px;
+        animation: wave 1s infinite;
+      }
+    </style>
+    <svg>
+      <g id="reference" class="animate">
+        <rect width="100" height="100"/>
+      </g>
+      <use id="use-1" href="#reference"/>
+      <use id="use-2" href="#reference" x="120"/>
+    </svg>
+  )HTML");
+
+  UpdateAllLifecyclePhasesForTest();
+
+  const SVGElement* reference = To<SVGElement>(GetElementById("reference"));
+  const SVGUseElement* use_1 = To<SVGUseElement>(GetElementById("use-1"));
+  const SVGUseElement* use_2 = To<SVGUseElement>(GetElementById("use-2"));
+  const SVGElement* instance_1 = use_1->InstanceRoot();
+  const SVGElement* instance_2 = use_2->InstanceRoot();
+
+  Animation* reference_animation =
+      reference->GetElementAnimations()->Animations().begin()->key;
+  Animation* instance_1_animation =
+      instance_1->GetElementAnimations()->Animations().begin()->key;
+  Animation* instance_2_animation =
+      instance_2->GetElementAnimations()->Animations().begin()->key;
+
+  // The animations all run on compositor
+  EXPECT_EQ(CompositorAnimations::kNoFailure,
+            reference_animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+  EXPECT_EQ(CompositorAnimations::kNoFailure,
+            instance_1_animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+  EXPECT_EQ(CompositorAnimations::kNoFailure,
+            instance_2_animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+
+  // The animations are all different
+  EXPECT_NE(reference_animation, instance_1_animation);
+  EXPECT_NE(reference_animation, instance_2_animation);
+  EXPECT_NE(instance_1_animation, instance_2_animation);
 }
 
 TEST_P(AnimationCompositorAnimationsTest, UnsupportedSVGCSSProperty) {
@@ -2551,8 +2804,8 @@ TEST_P(AnimationCompositorAnimationsTest, UnsupportedSVGCSSProperty) {
     </svg>
   )HTML");
 
-  Element* element = GetDocument().getElementById(AtomicString("rect"));
-  const Animation& animation =
+  Element* element = GetElementById("rect");
+  Animation& animation =
       *element->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty,
             animation.CheckCanStartAnimationOnCompositor(
@@ -2583,7 +2836,7 @@ TEST_P(AnimationCompositorAnimationsTest, UnsupportedSVGResource) {
 
   for (Element& child :
        ElementTraversal::DescendantsOf(*GetElementById("root"))) {
-    const Animation& animation =
+    Animation& animation =
         *child.GetElementAnimations()->Animations().begin()->key;
     EXPECT_TRUE(animation.CheckCanStartAnimationOnCompositor(
                     GetDocument().View()->GetPaintArtifactCompositor(),
@@ -2665,8 +2918,8 @@ TEST_P(AnimationCompositorAnimationsTest, Fragmented) {
     </div>
   )HTML");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
-  const Animation& animation =
+  Element* target = GetElementById("target");
+  Animation& animation =
       *target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_TRUE(target->GetLayoutObject()->IsFragmented());
   EXPECT_EQ(CompositorAnimations::kTargetHasInvalidCompositingState,
@@ -2677,8 +2930,6 @@ TEST_P(AnimationCompositorAnimationsTest, Fragmented) {
 
 TEST_P(AnimationCompositorAnimationsTest,
        CancelIncompatibleTransformCompositorAnimation) {
-  const auto& style = GetDocument().GetStyleResolver().InitialStyle();
-
   // The first animation for transform is ok to run on the compositor.
   StringKeyframeEffectModel* effect1 = CreateKeyframeEffectModel(
       CreateReplaceOpKeyframe(CSSPropertyID::kTransform, "none", 0.0),
@@ -2686,12 +2937,10 @@ TEST_P(AnimationCompositorAnimationsTest,
   auto* keyframe_effect1 =
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect1, timing_);
   Animation* animation1 = timeline_->Play(keyframe_effect1);
-  effect1->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
-                                                     nullptr);
+  UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
                                             animation1, *effect1),
             CompositorAnimations::kNoFailure);
-  UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(animation1->HasActiveAnimationsOnCompositor());
 
   // The animation for rotation is ok to run on the compositor as it is a
@@ -2702,12 +2951,10 @@ TEST_P(AnimationCompositorAnimationsTest,
   KeyframeEffect* keyframe_effect2 =
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect2, timing_);
   Animation* animation2 = timeline_->Play(keyframe_effect2);
-  effect2->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
-                                                     nullptr);
+  UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
                                             animation2, *effect2),
             CompositorAnimations::kNoFailure);
-  UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(animation1->HasActiveAnimationsOnCompositor());
   EXPECT_TRUE(animation2->HasActiveAnimationsOnCompositor());
 
@@ -2719,12 +2966,10 @@ TEST_P(AnimationCompositorAnimationsTest,
   KeyframeEffect* keyframe_effect3 =
       MakeGarbageCollected<KeyframeEffect>(element_.Get(), effect3, timing_);
   Animation* animation3 = timeline_->Play(keyframe_effect3);
-  effect3->SnapshotAllCompositorKeyframesIfNecessary(*element_.Get(), style,
-                                                     nullptr);
+  UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
                                             animation3, *effect3),
             CompositorAnimations::kTargetHasIncompatibleAnimations);
-  UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(animation1->HasActiveAnimationsOnCompositor());
   EXPECT_TRUE(animation2->HasActiveAnimationsOnCompositor());
   EXPECT_FALSE(animation3->HasActiveAnimationsOnCompositor());
@@ -2747,7 +2992,7 @@ TEST_P(AnimationCompositorAnimationsTest,
     </style>
     <div id="target"></div>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
@@ -2787,7 +3032,7 @@ class ScopedBackgroundColorPaintImageGenerator {
                                const Node* node) override {
       LayoutObject* layout_object = node->GetLayoutObject();
       layout_object->GetMutableForPainting().FirstFragment().EnsureId();
-      return BitmapImage::Create();
+      return BitmapImage::CreateForTesting();
     }
 
     Animation* GetAnimationIfCompositable(const Element* element) override {
@@ -2828,7 +3073,7 @@ class ScopedClipPathPaintImageGenerator {
                                const Node& node) override {
       LayoutObject* layout_object = node.GetLayoutObject();
       layout_object->GetMutableForPainting().FirstFragment().EnsureId();
-      return BitmapImage::Create();
+      return BitmapImage::CreateForTesting();
     }
 
     Animation* GetAnimationIfCompositable(const Element* element) override {
@@ -2856,9 +3101,6 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
   std::unique_ptr<ScopedCompositeClipPathAnimationForTest>
       scoped_composite_clip_path_animation =
           std::make_unique<ScopedCompositeClipPathAnimationForTest>(true);
-  std::unique_ptr<ScopedCompositeBGColorAnimationForTest>
-      scoped_composite_bgcolor_animation =
-          std::make_unique<ScopedCompositeBGColorAnimationForTest>(true);
 
   // Normally, we don't get image generators set up in a testing environment.
   // Construct fake ones to allow us to test that we are making the correct
@@ -2924,24 +3166,24 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
 
   UpdateAllLifecyclePhasesForTest();
 
-  Element* target = GetDocument().getElementById(AtomicString("target1"));
+  Element* target = GetElementById("target1");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(
       Animation::NativePaintWorkletProperties::kBackgroundColorPaintWorklet |
           Animation::NativePaintWorkletProperties::kClipPathPaintWorklet,
       animation->GetNativePaintWorkletReasons());
-  // Restricted to 1 native paint worklet property per animation.
-  EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty,
+  // Support multiple NPW-based properties on the same animation.
+  EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
                 GetDocument().View()->GetPaintArtifactCompositor(),
                 StartOnCompositorReason::kGeneric));
-  EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNotComposited,
+  EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedBackgroundColorStatus());
-  EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNotComposited,
+  EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedClipPathStatus());
 
-  target = GetDocument().getElementById(AtomicString("target2"));
+  target = GetElementById("target2");
   animation = target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(
       Animation::NativePaintWorkletProperties::kBackgroundColorPaintWorklet,
@@ -2955,7 +3197,7 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
             target->GetElementAnimations()->CompositedClipPathStatus());
 
-  target = GetDocument().getElementById(AtomicString("target3"));
+  target = GetElementById("target3");
   animation = target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(Animation::NativePaintWorkletProperties::kClipPathPaintWorklet,
             animation->GetNativePaintWorkletReasons());
@@ -2968,7 +3210,7 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedClipPathStatus());
 
-  target = GetDocument().getElementById(AtomicString("target4"));
+  target = GetElementById("target4");
 
   EXPECT_EQ(2U, target->GetElementAnimations()->Animations().size());
   auto it = target->GetElementAnimations()->Animations().begin();
@@ -2998,9 +3240,6 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletForcedColorsMode) {
   color_scheme_helper.SetInForcedColors(GetDocument(),
                                         /*in_forced_colors=*/true);
 
-  std::unique_ptr<ScopedCompositeBGColorAnimationForTest>
-      scoped_composite_bgcolor_animation =
-          std::make_unique<ScopedCompositeBGColorAnimationForTest>(true);
 
   // Normally, we don't get image generators set up in a testing environment.
   // Construct fake ones to allow us to test that we are making the correct
@@ -3032,7 +3271,7 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletForcedColorsMode) {
 
   UpdateAllLifecyclePhasesForTest();
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(Animation::NativePaintWorkletProperties::kNoPaintWorklet,
@@ -3046,9 +3285,6 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletForcedColorsMode) {
 }
 
 TEST_P(AnimationCompositorAnimationsTest, BackgroundShorthand) {
-  std::unique_ptr<ScopedCompositeBGColorAnimationForTest>
-      scoped_composite_bgcolor_animation =
-          std::make_unique<ScopedCompositeBGColorAnimationForTest>(true);
 
   // Normally, we don't get image generators set up in a testing environment.
   // Construct a fake one to allow us to test that we are making the correct
@@ -3072,7 +3308,7 @@ TEST_P(AnimationCompositorAnimationsTest, BackgroundShorthand) {
     <div id="target"></div>
   )HTML");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
 
@@ -3181,9 +3417,6 @@ TEST_P(AnimationCompositorAnimationsTest,
   std::unique_ptr<ScopedCompositeClipPathAnimationForTest>
       scoped_composite_clip_path_animation =
           std::make_unique<ScopedCompositeClipPathAnimationForTest>(true);
-  std::unique_ptr<ScopedCompositeBGColorAnimationForTest>
-      scoped_composite_background_color_animation =
-          std::make_unique<ScopedCompositeBGColorAnimationForTest>(true);
   ScopedClipPathPaintImageGenerator clip_image_generator(
       GetDocument().GetFrame());
   ScopedBackgroundColorPaintImageGenerator background_image_generator(
@@ -3226,13 +3459,13 @@ TEST_P(AnimationCompositorAnimationsTest,
     <div id="target3"></div>
   )HTML");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
-  Element* target2 = GetDocument().getElementById(AtomicString("target2"));
+  Element* target2 = GetElementById("target2");
   Animation* animation2 =
       target2->GetElementAnimations()->Animations().begin()->key;
-  Element* target3 = GetDocument().getElementById(AtomicString("target3"));
+  Element* target3 = GetElementById("target3");
   Animation* animation3 =
       target3->GetElementAnimations()->Animations().begin()->key;
 
@@ -3310,9 +3543,6 @@ TEST_P(AnimationCompositorAnimationsTest,
   std::unique_ptr<ScopedCompositeClipPathAnimationForTest>
       scoped_composite_clip_path_animation =
           std::make_unique<ScopedCompositeClipPathAnimationForTest>(true);
-  std::unique_ptr<ScopedCompositeBGColorAnimationForTest>
-      scoped_composite_background_color_animation =
-          std::make_unique<ScopedCompositeBGColorAnimationForTest>(true);
   ScopedClipPathPaintImageGenerator clip_image_generator(
       GetDocument().GetFrame());
   ScopedBackgroundColorPaintImageGenerator background_image_generator(
@@ -3344,9 +3574,9 @@ TEST_P(AnimationCompositorAnimationsTest,
   )HTML");
 
   // The clip animation being lower in composite order can't be composited.
-  // The multi-property animation also can't be composited.
-  // This test is currently failing, possible that understanding is wrong.
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  // The multi-property animation also can't be composited due to the overlap
+  // of affected properties.
+  Element* target = GetElementById("target");
   EXPECT_EQ(2U, target->GetElementAnimations()->Animations().size());
   HeapVector<Member<Animation>> animations = target->getAnimations();
   EXPECT_EQ(CompositorAnimations::kTargetHasIncompatibleAnimations,
@@ -3354,8 +3584,7 @@ TEST_P(AnimationCompositorAnimationsTest,
                 GetDocument().View()->GetPaintArtifactCompositor(),
                 StartOnCompositorReason::kGeneric));
   EXPECT_FALSE(animations[0]->HasActiveAnimationsOnCompositor());
-  EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty |
-                CompositorAnimations::kTargetHasIncompatibleAnimations,
+  EXPECT_EQ(CompositorAnimations::kTargetHasIncompatibleAnimations,
             animations[1]->CheckCanStartAnimationOnCompositor(
                 GetDocument().View()->GetPaintArtifactCompositor(),
                 StartOnCompositorReason::kGeneric));
@@ -3368,18 +3597,32 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   // Clear the effect of the multi-property animation. Now we only have a
   // single compositable animation on the target.
-  Animation* animation =
+  Animation* multi_prop_animation =
       GetAnimation(target, PropertyHandle(GetCSSPropertyBackgroundColor()));
-  ASSERT_TRUE(animation);
-  animation->setEffect(nullptr);
+  ASSERT_TRUE(multi_prop_animation);
+  AnimationEffect* effect = multi_prop_animation->effect();
+  multi_prop_animation->setEffect(nullptr);
 
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(1U, target->GetElementAnimations()->Animations().size());
-  EXPECT_FALSE(animation->HasActiveAnimationsOnCompositor());
-  animation = GetAnimation(target, PropertyHandle(GetCSSPropertyClipPath()));
-  ASSERT_TRUE(animation);
-  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  EXPECT_FALSE(multi_prop_animation->HasActiveAnimationsOnCompositor());
+  Animation* clip_path_animation =
+      GetAnimation(target, PropertyHandle(GetCSSPropertyClipPath()));
+  ASSERT_TRUE(clip_path_animation);
+  EXPECT_TRUE(clip_path_animation->HasActiveAnimationsOnCompositor());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
+            target->GetElementAnimations()->CompositedBackgroundColorStatus());
+  EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
+            target->GetElementAnimations()->CompositedClipPathStatus());
+
+  // restore the effect on the multi-property animations and clear on the
+  // clip-path animation.
+  multi_prop_animation->setEffect(effect);
+  clip_path_animation->setEffect(nullptr);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(clip_path_animation->HasActiveAnimationsOnCompositor());
+  EXPECT_TRUE(multi_prop_animation->HasActiveAnimationsOnCompositor());
+  EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedClipPathStatus());
@@ -3402,7 +3645,7 @@ TEST_P(AnimationCompositorAnimationsTest, StaticNonCompositableProperty) {
     <div id="target"></div>
   )HTML");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
@@ -3429,7 +3672,7 @@ TEST_P(AnimationCompositorAnimationsTest, StaticCompositableProperty) {
     <div id="target"></div>
   )HTML");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_TRUE(CompositorAnimations::kAnimationHasNoVisibleChange &
@@ -3453,7 +3696,7 @@ TEST_P(AnimationCompositorAnimationsTest, EmptyKeyframes) {
     </style>
     <div id="target"></div>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_TRUE(CompositorAnimations::kAnimationHasNoVisibleChange &
@@ -3480,7 +3723,7 @@ TEST_P(AnimationCompositorAnimationsTest, StaticPropertiesPlusStartDelay) {
     </style>
     <div id="target"></div>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
@@ -3537,8 +3780,8 @@ TEST_P(AnimationCompositorAnimationsTest,
     <div id="target2"></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  Element* target1 = GetDocument().getElementById(AtomicString("target1"));
-  Element* target2 = GetDocument().getElementById(AtomicString("target2"));
+  Element* target1 = GetElementById("target1");
+  Element* target2 = GetElementById("target2");
   Animation* animation1 =
       target1->GetElementAnimations()->Animations().begin()->key;
   Animation* animation2 =
@@ -3599,8 +3842,8 @@ TEST_P(AnimationCompositorAnimationsTest,
     </div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  Element* container = GetDocument().getElementById(AtomicString("container"));
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* container = GetElementById("container");
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
 
@@ -3640,7 +3883,7 @@ TEST_P(AnimationCompositorAnimationsTest, NeutralKeyframeCompositeAdd) {
     <div id="target"></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
 
@@ -3675,7 +3918,7 @@ TEST_P(AnimationCompositorAnimationsTest,
     </style>
     <div id="target"></div>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   Animation* animation =
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
@@ -3720,6 +3963,87 @@ class CompositorAnimationTriggerTest : public SimTest {
     return GetDocument().getElementById(AtomicString(id));
   }
 
+  struct ExpectedValue {
+    int property;
+    double float_val = 0.0;
+    cc::FilterOperations filter_val;
+  };
+
+  void VerifyCompositorOpacity(const gfx::KeyframeModel* km,
+                               base::TimeTicks time,
+                               double expected_value) {
+    base::TimeDelta iteration_time = km->TrimTimeToCurrentIteration(time);
+    const gfx::FloatAnimationCurve* opacity_curve =
+        gfx::FloatAnimationCurve::ToFloatAnimationCurve(km->curve());
+    EXPECT_NEAR(expected_value,
+                opacity_curve->GetTransformedValue(
+                    iteration_time, gfx::TimingFunction::LimitDirection::RIGHT),
+                0.001);
+  }
+
+  void VerifyCompositorScaleX(const gfx::KeyframeModel* km,
+                              base::TimeTicks time,
+                              double expected_scale_x) {
+    base::TimeDelta iteration_time = km->TrimTimeToCurrentIteration(time);
+    const gfx::TransformAnimationCurve* transform_curve =
+        gfx::TransformAnimationCurve::ToTransformAnimationCurve(km->curve());
+    gfx::TransformOperations ops = transform_curve->GetTransformedValue(
+        iteration_time, gfx::TimingFunction::LimitDirection::RIGHT);
+    gfx::Transform transform = ops.Apply();
+    EXPECT_NEAR(expected_scale_x, transform.rc(0, 0), 0.001);
+  }
+
+  void VerifyCompositorBackdropFilter(
+      const gfx::KeyframeModel* km,
+      base::TimeTicks time,
+      const cc::FilterOperations& expected_value) {
+    base::TimeDelta iteration_time = km->TrimTimeToCurrentIteration(time);
+    const cc::FilterAnimationCurve* filter_curve =
+        static_cast<const cc::FilterAnimationCurve*>(km->curve());
+    cc::FilterOperations filter = filter_curve->GetTransformedValue(
+        iteration_time, gfx::TimingFunction::LimitDirection::RIGHT);
+    EXPECT_EQ(expected_value, filter);
+  }
+
+  void VerifyCompositorKeyframeInBeforePhase(
+      const gfx::KeyframeModel* km,
+      const std::vector<ExpectedValue>& expected_values) {
+    EXPECT_EQ(km->run_state(), gfx::KeyframeModel::RunState::PAUSED_EXCLUSIVE);
+
+    bool has_backwards_fill =
+        (km->fill_mode() == gfx::KeyframeModel::FillMode::BACKWARDS ||
+         km->fill_mode() == gfx::KeyframeModel::FillMode::BOTH);
+    base::TimeTicks time =
+        GetLayerTreeHostImpl()->CurrentBeginFrameArgs().frame_time;
+    bool has_active_time = km->HasActiveTime(time);
+
+    EXPECT_EQ(has_active_time, has_backwards_fill);
+    if (!has_backwards_fill) {
+      return;
+    }
+
+    std::optional<ExpectedValue> expected;
+    for (const auto& ev : expected_values) {
+      if (ev.property == km->TargetProperty()) {
+        expected = ev;
+        break;
+      }
+    }
+    EXPECT_TRUE(expected.has_value());
+
+    switch (km->TargetProperty()) {
+      case cc::TargetProperty::TRANSFORM:
+        VerifyCompositorScaleX(km, time, expected->float_val);
+        break;
+      case cc::TargetProperty::OPACITY:
+        VerifyCompositorOpacity(km, time, expected->float_val);
+        break;
+      case cc::TargetProperty::BACKDROP_FILTER:
+        VerifyCompositorBackdropFilter(km, time, expected->filter_val);
+        break;
+    }
+  }
+
  private:
   std::unique_ptr<ScopedCompositorTimelineTriggerForTest>
       scoped_composited_timeline_triggers_;
@@ -3733,36 +4057,46 @@ TEST_F(CompositorAnimationTriggerTest, AddTimelineTriggers) {
     <!DOCTYPE html>
     <style>
       @keyframes expand {
-        from { transform: scaleX(1); }
+        from { transform: scaleX(2); }
         to { transform: scaleX(5); }
       }
       @keyframes fadein {
-        from { opacity: 0; }
+        from { opacity: 0.5; }
         to { opacity: 1; }
       }
       @keyframes blur {
-        to { backdrop-filter: blur(5px); }
+        from { backdrop-filter: blur(5px); }
       }
 
       .single-animation {
         timeline-trigger: --trigger view();
-        animation: expand .5s;
-        animation-trigger: --trigger none;
+        animation: expand .5s both;
+        animation-trigger: --trigger play;
       }
       .multiple-animations {
         timeline-trigger: --trigger view(), --trigger2 view(),
                           --trigger3 view();
-        animation: expand .5s, fadein .4s, blur .3s;
-        animation-trigger: --trigger none, --trigger2 none, --trigger3 none;
+        animation: expand .5s both, fadein .4s backwards, blur .3s forwards;
+        animation-trigger: --trigger play, --trigger2 play, --trigger3 play;
       }
 
+      #scroller {
+        overflow: scroll;
+        height: 100px;
+      }
+      #spacer {
+        height: 1000px;
+      }
       #target {
         background: green;
         height: 100px;
         width: 100px;
       }
     </style>
-    <div id="target"></div>
+    <div id="scroller">
+      <div id="spacer"></div>
+      <div id="target"></div>
+    </div>
   )HTML");
   Compositor().BeginFrame();
 
@@ -3778,48 +4112,152 @@ TEST_F(CompositorAnimationTriggerTest, AddTimelineTriggers) {
   // multiple animations but an animation may only be associated with a single
   // trigger. We will eventually support associating an animation with multiple
   // triggers.
-  auto test_for_n_triggers = [&](int n) {
-    EXPECT_EQ(triggers.size(), n);
-    for (auto& it : triggers) {
-      cc::AnimationTrigger* trigger = it.second.get();
-      EXPECT_TRUE(trigger->IsTimelineTrigger());
-      EXPECT_FALSE(trigger->IsEventTrigger());
-      EXPECT_EQ(trigger->GetAnimationDataForTest().size(), 1);
-      int timeline_id = trigger->GetAnimationDataForTest().begin()->timeline_id;
-      cc::AnimationTimeline* timeline = host->GetTimelineById(timeline_id);
-      int animation_id =
-          trigger->GetAnimationDataForTest().begin()->animation_id;
-      // TODO(crbug.com/451238244): Modify this to check that the animation *is*
-      // playing (perhaps after a few impl frames promoting the KeyframeModels)
-      // as the target is within the trigger range. For now,
-      // cc::AnimationTriggers are not functional, so the Keyframes remain
-      // paused.
-      cc::Animation* cc_animation = timeline->GetAnimationById(animation_id);
-      cc::KeyframeEffect* effect = cc_animation->keyframe_effect();
-      for (const auto& km : effect->keyframe_models()) {
-        EXPECT_EQ(km->run_state(), gfx::KeyframeModel::RunState::PAUSED);
-      }
-    }
-  };
+  auto test_for_n_triggers =
+      [&](int n, const std::vector<ExpectedValue>& expected_values) {
+        EXPECT_EQ(triggers.size(), n);
+        for (auto& it : triggers) {
+          cc::AnimationTrigger* trigger = it.second.get();
+          EXPECT_TRUE(trigger->IsTimelineTrigger());
+          EXPECT_FALSE(trigger->IsEventTrigger());
+          EXPECT_EQ(trigger->GetAnimationDataForTest().size(), 1);
+          int timeline_id =
+              trigger->GetAnimationDataForTest().begin()->timeline_id;
+          cc::AnimationTimeline* timeline = host->GetTimelineById(timeline_id);
+          int animation_id =
+              trigger->GetAnimationDataForTest().begin()->animation_id;
+          cc::Animation* cc_animation =
+              timeline->GetAnimationById(animation_id);
+          cc::KeyframeEffect* effect = cc_animation->keyframe_effect();
+          EXPECT_EQ(effect->keyframe_models().size(), 1);
+          const auto& km = effect->keyframe_models().front();
+          VerifyCompositorKeyframeInBeforePhase(km.get(), expected_values);
+        }
+      };
 
-  test_for_n_triggers(0);
+  test_for_n_triggers(0, {});
 
   target->classList().add({"single-animation"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
-  test_for_n_triggers(1);
+  test_for_n_triggers(1, {{cc::TargetProperty::TRANSFORM, 2.0}});
 
   target->classList().remove({"single-animation"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
-  test_for_n_triggers(0);
+  test_for_n_triggers(0, {});
 
   // This tests multiple animations, each with a single trigger.
   target->classList().add({"multiple-animations"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
-  test_for_n_triggers(3);
+  // n=3 case: expand (both), fadein (backwards), blur (forwards - inactive)
+  test_for_n_triggers(3, {{cc::TargetProperty::TRANSFORM, 2.0},
+                          {cc::TargetProperty::OPACITY, 0.5}});
 
   target->classList().remove({"multiple-animations"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
-  test_for_n_triggers(0);
+  test_for_n_triggers(0, {});
+}
+
+TEST_F(CompositorAnimationTriggerTest, PausedExclusiveFillMode) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      @keyframes expand {
+        from { transform: scaleX(1); }
+        to { transform: scaleX(5); }
+      }
+      .fill-both {
+        timeline-trigger: --trigger view();
+        animation: expand .5s both;
+        animation-trigger: --trigger none;
+      }
+      .fill-none {
+        timeline-trigger: --trigger2 view();
+        animation: expand .5s none;
+        animation-trigger: --trigger2 none;
+      }
+      div {
+        background: green;
+        height: 100px;
+        width: 100px;
+      }
+    </style>
+    <div id="fill_both_target" class="fill-both"></div>
+    <div id="fill_none_target" class="fill-none"></div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  // Grab the Blink animations.
+  Element* fill_both_target = GetElement("fill_both_target");
+  Animation* fill_both_animation =
+      fill_both_target->GetElementAnimations()->Animations().begin()->key;
+  ASSERT_TRUE(fill_both_animation);
+
+  Element* fill_none_target = GetElement("fill_none_target");
+  Animation* fill_none_animation =
+      fill_none_target->GetElementAnimations()->Animations().begin()->key;
+  ASSERT_TRUE(fill_none_animation);
+
+  cc::AnimationHost* host = GetAnimationHostImpl();
+  const cc::AnimationHost::IdToTriggerMap& triggers =
+      host->GetTriggersForTesting();
+
+  EXPECT_EQ(triggers.size(), 2);
+
+  auto get_km = [&](Animation* animation) {
+    int timeline_id = (*animation->GetTriggers().begin())
+                          ->CompositorTrigger()
+                          ->GetAnimationDataForTest()
+                          .begin()
+                          ->timeline_id;
+    cc::AnimationTimeline* timeline = host->GetTimelineById(timeline_id);
+
+    cc::Animation* cc_animation = timeline->GetAnimationById(
+        animation->GetCompositorAnimation()->CcAnimation()->id());
+    return cc::KeyframeModel::ToCcKeyframeModel(
+        cc_animation->keyframe_effect()->keyframe_models().front().get());
+  };
+
+  auto verify_state = [&](bool expect_finished) {
+    cc::KeyframeModel* fill_both_km = get_km(fill_both_animation);
+    cc::KeyframeModel* fill_none_km = get_km(fill_none_animation);
+
+    EXPECT_EQ(fill_both_km->run_state(),
+              expect_finished ? gfx::KeyframeModel::RunState::PAUSED
+                              : gfx::KeyframeModel::RunState::PAUSED_EXCLUSIVE);
+    EXPECT_EQ(fill_none_km->run_state(),
+              expect_finished ? gfx::KeyframeModel::RunState::PAUSED
+                              : gfx::KeyframeModel::RunState::PAUSED_EXCLUSIVE);
+
+    base::TimeTicks monotonic_time =
+        GetLayerTreeHostImpl()->CurrentBeginFrameArgs().frame_time;
+
+    EXPECT_EQ(fill_both_km->IsFinishedAtMonotonicTime(monotonic_time),
+              expect_finished);
+    EXPECT_EQ(fill_none_km->IsFinishedAtMonotonicTime(monotonic_time),
+              expect_finished);
+
+    // fill_both_km has fill mode BOTH, so it should always be in effect.
+    EXPECT_TRUE(fill_both_km->InEffect(monotonic_time));
+
+    // fill_none_km has fill mode NONE, so it should not be in effect in
+    // before/after phases.
+    EXPECT_FALSE(fill_none_km->InEffect(monotonic_time));
+  };
+
+  // Verify state before the animation is played.
+  verify_state(/*expect_finished=*/false);
+
+  // Finish the blink animations, the trigger should cause cc animations to be
+  // created for the cc animations.
+  fill_both_animation->finish(ASSERT_NO_EXCEPTION);
+  fill_none_animation->finish(ASSERT_NO_EXCEPTION);
+
+  // Run another frame to commit.
+  Compositor().BeginFrame();
+
+  // Verify state after the animation is finished.
+  verify_state(/*expect_finished=*/true);
 }
 
 TEST_F(CompositorAnimationTriggerTest, ChangeTimelineTrigger) {
@@ -3892,32 +4330,39 @@ TEST_F(CompositorAnimationTriggerTest, MultipleAnimationsPerTimelineTrigger) {
   request.Complete(R"HTML(
     <!DOCTYPE html>
     <style>
+      #scroller {
+        overflow: scroll;
+        height: 100px;
+      }
+      #spacer {
+        height: 1000px;
+      }
       @keyframes expand {
-        from { transform: scaleX(1); }
+        from { transform: scaleX(2); }
         to { transform: scaleX(5); }
       }
       @keyframes fadein {
-        from { opacity: 0; }
+        from { opacity: 0.5; }
         to { opacity: 1; }
       }
       @keyframes blur {
-        to { backdrop-filter: blur(5px); }
+        from { backdrop-filter: blur(5px); }
       }
 
       .one {
         timeline-trigger: --trigger view();
-        animation: expand .5s;
+        animation: expand .5s both;
         animation-trigger: --trigger play;
       }
       .two {
         timeline-trigger: --trigger view();
-        animation: expand .5s, fadein .4s;
-        animation-trigger: --trigger play, --trigger pause;
+        animation: expand .5s both, fadein .4s forwards;
+        animation-trigger: --trigger play, --trigger play;
       }
       .three {
         timeline-trigger: --trigger view();
-        animation: expand .5s, fadein .4s, blur .3s;
-        animation-trigger: --trigger play, --trigger pause, --trigger reset;
+        animation: expand .5s both, fadein .4s forwards, blur .3s backwards;
+        animation-trigger: --trigger play, --trigger play, --trigger play;
       }
 
       #target {
@@ -3926,7 +4371,10 @@ TEST_F(CompositorAnimationTriggerTest, MultipleAnimationsPerTimelineTrigger) {
         width: 100px;
       }
     </style>
-    <div id="target"></div>
+    <div id="scroller">
+      <div id="spacer"></div>
+      <div id="target"></div>
+    </div>
   )HTML");
   Compositor().BeginFrame();
 
@@ -3937,18 +4385,33 @@ TEST_F(CompositorAnimationTriggerTest, MultipleAnimationsPerTimelineTrigger) {
 
   EXPECT_EQ(trigger_map.size(), 0);
 
-  auto test_for_n_animations = [&](int n) {
+  cc::FilterOperations expected_blur_5px;
+  expected_blur_5px.Append(cc::FilterOperation::CreateBlurFilter(5.0f));
+
+  auto test_for_n_animations = [&](int n, const std::vector<ExpectedValue>&
+                                              expected_values) {
     EXPECT_EQ(GetAnimationHostImpl()->GetTriggersForTesting().size(), 1);
     cc::AnimationTrigger* trigger =
         GetAnimationHostImpl()->GetTriggersForTesting().begin()->second.get();
     EXPECT_TRUE(trigger->IsTimelineTrigger());
     EXPECT_FALSE(trigger->IsEventTrigger());
     EXPECT_EQ(trigger->GetAnimationDataForTest().size(), n);
+
+    for (const auto& data : trigger->GetAnimationDataForTest()) {
+      cc::AnimationTimeline* timeline =
+          GetAnimationHostImpl()->GetTimelineById(data.timeline_id);
+      cc::Animation* cc_animation =
+          timeline->GetAnimationById(data.animation_id);
+      cc::KeyframeEffect* effect = cc_animation->keyframe_effect();
+      EXPECT_EQ(effect->keyframe_models().size(), 1);
+      const auto& km = effect->keyframe_models().front();
+      VerifyCompositorKeyframeInBeforePhase(km.get(), expected_values);
+    }
   };
 
   target->classList().add({"one"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
-  test_for_n_animations(1);
+  test_for_n_animations(1, {{cc::TargetProperty::TRANSFORM, 2.0}});
 
   target->classList().remove({"one"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
@@ -3956,7 +4419,8 @@ TEST_F(CompositorAnimationTriggerTest, MultipleAnimationsPerTimelineTrigger) {
 
   target->classList().add({"two"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
-  test_for_n_animations(2);
+  // .two case: expand (both - active), fadein (forwards - inactive)
+  test_for_n_animations(2, {{cc::TargetProperty::TRANSFORM, 2.0}});
 
   target->classList().remove({"two"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
@@ -3964,7 +4428,11 @@ TEST_F(CompositorAnimationTriggerTest, MultipleAnimationsPerTimelineTrigger) {
 
   target->classList().add({"three"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
-  test_for_n_animations(3);
+  // .three case: expand (both), fadein (forwards - inactive), blur (backwards -
+  // active)
+  test_for_n_animations(
+      3, {{cc::TargetProperty::TRANSFORM, 2.0},
+          {cc::TargetProperty::BACKDROP_FILTER, 0.0, expected_blur_5px}});
 
   target->classList().remove({"three"}, ASSERT_NO_EXCEPTION);
   Compositor().BeginFrame();
@@ -4066,11 +4534,8 @@ TEST_F(CompositorAnimationTriggerTest, NonCompositedAnimation) {
   Compositor().BeginFrame(frame_count++ * time_delta_in_seconds,
                           /*raster=*/true);
 
-  // TODO(crbug.com/451238244): The composited animation should also be played
-  // by the trigger but as cc triggers are currently not functional, the
-  // animation remains paused.
   EXPECT_EQ(composited_animation->CalculateAnimationPlayState(),
-            V8AnimationPlayState::Enum::kPaused);
+            V8AnimationPlayState::Enum::kRunning);
   EXPECT_EQ(noncomposited_animation->CalculateAnimationPlayState(),
             V8AnimationPlayState::Enum::kRunning);
 }
@@ -4107,7 +4572,7 @@ TEST_P(AnimationCompositorAnimationsTest, ClipExpanderUpdate) {
 
   UpdateAllLifecyclePhasesForTest();
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   const auto* properties =
       target->GetLayoutObject()->FirstFragment().PaintProperties();
   gfx::RectF rect = properties->MaskClip()->LayoutClipRect().Rect();
@@ -4230,6 +4695,1663 @@ TEST_F(CompositorAnimationTriggerTest, SyncTimelineTriggerStateOnMain) {
 
   commit();
   EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kInverse);
+}
+
+class CompositorTimelineTriggerBehaviorTest
+    : public CompositorAnimationTriggerTest {
+ public:
+  CompositorTimelineTriggerBehaviorTest() = default;
+
+  const double kAnimationDurationMilliSeconds = 500;
+  static constexpr char kTestHtmlTemplate[] = R"HTML(
+       <!DOCTYPE html>
+        <style>
+          @keyframes expand {
+            from { transform: scaleX(1); }
+            to { transform: scaleX(5); }
+          }
+
+        .source {
+          timeline-trigger: --trigger view();
+        }
+
+        .target, .source {
+          background: green;
+          height: 100px;
+          width: 100px;
+        }
+
+        .target {
+          animation: expand .5s;
+                                       /* activate */ /* deactivate */
+          animation-trigger: --trigger       %s              %s;
+        }
+
+        .long {
+          height: 1000px;
+          width: 250px;
+        }
+        .scroller {
+          height: 500px;
+          width: 500px;
+          overflow-y: scroll;
+        }
+      </style>
+      <div id="target" class="target"></div>
+      <div id="scroller" class="scroller">
+        <div class="long"></div>
+        <div id="source" class="source"></div>
+        <div class="long"></div>
+      </div>
+        )HTML";
+
+  std::string ConstructTestHTML(const char* activate, const char* deactivate) {
+    return base::StringPrintf(kTestHtmlTemplate, activate, deactivate);
+  }
+
+  cc::TimelineTrigger* GetImplCcTrigger() {
+    const cc::AnimationHost::IdToTriggerMap& triggers =
+        impl_animation_host_->GetTriggersForTesting();
+    EXPECT_EQ(triggers.size(), 1);
+    cc::AnimationTrigger* trigger = triggers.begin()->second.get();
+    EXPECT_TRUE(trigger->IsTimelineTrigger());
+    return static_cast<cc::TimelineTrigger*>(trigger);
+  }
+
+  cc::Animation* GetImplCcAnimation() {
+    cc::TimelineTrigger* trigger = GetImplCcTrigger();
+    EXPECT_EQ(trigger->GetAnimationDataForTest().size(), 1);
+    int timeline_id = trigger->GetAnimationDataForTest().begin()->timeline_id;
+    cc::AnimationTimeline* timeline =
+        impl_animation_host_->GetTimelineById(timeline_id);
+    int animation_id = trigger->GetAnimationDataForTest().begin()->animation_id;
+    return timeline->GetAnimationById(animation_id);
+  }
+
+  cc::KeyframeModel* GetImplKeyframeModel() {
+    return cc::KeyframeModel::ToCcKeyframeModel(GetImplCcAnimation()
+                                                    ->keyframe_effect()
+                                                    ->keyframe_models()
+                                                    .front()
+                                                    .get());
+  }
+
+  cc::TimelineTrigger* GetMainCcTrigger() {
+    return static_cast<cc::TimelineTrigger*>(
+        blink_trigger_->CompositorTrigger());
+  }
+
+  cc::Animation* GetMainCcAnimation() {
+    return blink_animation_->GetCompositorAnimation()->CcAnimation();
+  }
+
+  cc::KeyframeModel* GetMainKeyframeModel() {
+    return cc::KeyframeModel::ToCcKeyframeModel(GetMainCcAnimation()
+                                                    ->keyframe_effect()
+                                                    ->keyframe_models()
+                                                    .front()
+                                                    .get());
+  }
+
+  void Initialize(const char* activate, const char* deactivate) {
+    SimRequest request("https://example.com/test.html", "text/html");
+    LoadURL("https://example.com/test.html");
+    request.Complete(String(ConstructTestHTML(activate, deactivate)));
+    Compositor().BeginFrame();
+
+    source_ = GetElement("source");
+    target_ = GetElement("target");
+    scroller_ = GetElement("scroller");
+
+    // The blink trigger should have 1 animation.
+    blink_trigger_ = source_->NamedTriggers()->begin()->value;
+    EXPECT_EQ(blink_trigger_->BehaviorMapForTest().size(), 1);
+
+    impl_animation_host_ = GetAnimationHostImpl();
+    impl_animation_host_->PromoteScrollTimelinesPendingToActive();
+
+    blink_animation_ =
+        target_->GetElementAnimations()->Animations().begin()->key;
+    EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+              V8AnimationPlayState::Enum::kPaused);
+
+    Compositor().BeginFrame();
+  }
+
+  void DoBeginFrame() {
+    Compositor().BeginFrame(frame_count_++ * time_delta_in_seconds_,
+                            /*raster=*/true);
+  }
+
+  bool ExpectImplAnimation(
+      const cc::Animation* animation,
+      std::optional<gfx::KeyframeModel::RunState> expected_run_state) {
+    const cc::AnimationHost::AnimationsList& ticking_animations =
+        impl_animation_host_->ticking_animations_for_testing();
+    bool has_expected_animation =
+        ticking_animations.size() == 1 && ticking_animations.at(0) == animation;
+    bool has_expected_run_state =
+        animation->GetRunState() == expected_run_state;
+    return has_expected_animation && has_expected_run_state;
+  }
+
+  bool ExpectMainAnimation(
+      const cc::Animation* animation,
+      std::optional<gfx::KeyframeModel::RunState> expected_run_state) {
+    bool has_expected_animation = GetMainCcAnimation() == animation;
+    bool has_expected_run_state =
+        animation->GetRunState() == expected_run_state;
+    return has_expected_animation && has_expected_run_state;
+  }
+
+  void VerifyAnimationStates(
+      const cc::Animation* impl_animation,
+      gfx::KeyframeModel::RunState expected_impl_run_state,
+      base::TimeDelta expected_impl_current_time,
+      const cc::Animation* main_animation,
+      gfx::KeyframeModel::RunState expected_main_run_state,
+      base::TimeDelta expected_main_current_time,
+      V8AnimationPlayState::Enum expected_blink_state) {
+    EXPECT_TRUE(ExpectImplAnimation(impl_animation, expected_impl_run_state));
+    EXPECT_TRUE(ExpectMainAnimation(main_animation, expected_main_run_state));
+    EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+              expected_blink_state);
+    EXPECT_NEAR(
+        impl_animation->CalculateCurrentTime(Compositor().LastFrameTime())
+            .InSecondsF(),
+        expected_impl_current_time.InSecondsF(), 0.001);
+    EXPECT_NEAR(
+        main_animation->CalculateCurrentTime(Compositor().LastFrameTime())
+            .InSecondsF(),
+        expected_main_current_time.InSecondsF(), 0.001);
+  }
+
+  void TestKeyframeModel(cc::KeyframeModel* keyframe_model,
+                         gfx::KeyframeModel::RunState run_state,
+                         std::optional<base::TimeDelta> hold_time,
+                         std::optional<base::TimeTicks> start_time) {
+    EXPECT_EQ(keyframe_model->run_state(), run_state);
+    EXPECT_EQ(keyframe_model->hold_time().has_value(), hold_time.has_value());
+    if (hold_time.has_value()) {
+      EXPECT_NEAR(keyframe_model->hold_time()->InSecondsF(),
+                  hold_time->InSecondsF(), 0.001);
+    }
+    EXPECT_EQ(keyframe_model->has_set_start_time(), start_time.has_value());
+    if (start_time.has_value()) {
+      EXPECT_NEAR(cc::ToMilliseconds(keyframe_model->start_time()),
+                  cc::ToMilliseconds(*start_time), 0.001);
+    }
+  }
+
+
+  const double time_delta_in_seconds_ = 0.016;
+  double frame_count_ = 1;
+
+  Persistent<Element> source_;
+  Persistent<Element> target_;
+  Persistent<Element> scroller_;
+  raw_ptr<cc::AnimationHost, UnprotectedInRelease | DanglingUntriaged>
+      impl_animation_host_;
+  Persistent<Animation> blink_animation_;
+  Persistent<AnimationTrigger> blink_trigger_;
+};
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformPlayOnNewAnimation) {
+  Initialize("play", "none");
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks start_time = Compositor().LastFrameTime();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/start_time);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/start_time);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformPlayOnPausedAnimation) {
+  Initialize("play", "none");
+
+  // Pause the animation half way. Blink should create a cc::Animation to
+  // replacement cc Animation waiting to be triggered.
+  blink_animation_->pause(ASSERT_NO_EXCEPTION);
+  blink_animation_->setCurrentTime(
+      MakeGarbageCollected<V8CSSNumberish>(kAnimationDurationMilliSeconds / 2),
+      ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds / 2)),
+      /* start_time=*/std::nullopt);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /*start_time=*/Compositor().LastFrameTime() -
+                        base::Milliseconds(kAnimationDurationMilliSeconds / 2));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/impl_keyframe_model->start_time());
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformPlayOnFinishedAnimation) {
+  Initialize("play", "none");
+
+  // Finish the animation. Blink should create a cc::Animation to replacement
+  // cc Animation waiting to be triggered.
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  main_keyframe_model = GetMainKeyframeModel();
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /*hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /*start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PlaySimple) {
+  Initialize("play", "none");
+
+  cc::Animation* impl_animation = GetImplCcAnimation();
+  source_->scrollIntoView(nullptr);
+  EXPECT_TRUE(ExpectImplAnimation(impl_animation,
+                                  gfx::KeyframeModel::PAUSED_EXCLUSIVE));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+
+  // We need one frame to commit the main thread scroll offset to cc.
+  // When cc sees this update the trigger plays the animation.
+  DoBeginFrame();
+  EXPECT_TRUE(ExpectImplAnimation(impl_animation, gfx::KeyframeModel::RUNNING));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+
+  // Then, we need one frame to notify the main thread that the animation has
+  // been triggered.
+  DoBeginFrame();
+  EXPECT_TRUE(ExpectImplAnimation(impl_animation, gfx::KeyframeModel::RUNNING));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+
+  // This scrolls out of the active range. The trigger should change state but
+  // not affect the animation.
+  scroller_->scrollTo(nullptr, 0, 0);
+  EXPECT_TRUE(ExpectImplAnimation(impl_animation, gfx::KeyframeModel::RUNNING));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+
+  DoBeginFrame();
+  // CC should see the update and update the trigger state.
+  EXPECT_EQ(GetImplCcTrigger()->GetStateForTest(),
+            cc::TimelineTrigger::State::kInverse);
+  EXPECT_TRUE(ExpectImplAnimation(impl_animation, gfx::KeyframeModel::RUNNING));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+
+  // Let the animation run to completion.
+  while (blink_animation_->CalculateAnimationPlayState() ==
+         V8AnimationPlayState::Enum::kRunning) {
+    DoBeginFrame();
+  }
+  // After the blink animation finishes, it creates a new cc Animation to
+  // replace the old one.
+  impl_animation = GetImplCcAnimation();
+  EXPECT_TRUE(ExpectImplAnimation(impl_animation, gfx::KeyframeModel::PAUSED));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformPauseOnRunningAnimation) {
+  Initialize("pause", "none");
+
+  // Play the animation. Blink should create a cc::Animation to replacement
+  // that should immediately enter the RUNNING state.
+  blink_animation_->play(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  base::TimeTicks start_time = Compositor().LastFrameTime();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/start_time);
+
+  DoBeginFrame();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /*start_time=*/impl_keyframe_model->start_time());
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeDelta hold_time = Compositor().LastFrameTime() - start_time;
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /*hold_time=*/hold_time,
+                    /*start_time=*/std::nullopt);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  impl_keyframe_model = GetImplKeyframeModel();
+  main_keyframe_model = GetMainKeyframeModel();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /*hold_time=*/hold_time,
+                    /*start_time=*/std::nullopt);
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /*hold_time=*/hold_time,
+                    /*start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformPauseOnPausedAnimation) {
+  Initialize("pause", "none");
+
+  // Pause the animation half way. Blink should create a cc::Animation to
+  // replacement cc Animation waiting to be triggered.
+  blink_animation_->pause(ASSERT_NO_EXCEPTION);
+  blink_animation_->setCurrentTime(
+      MakeGarbageCollected<V8CSSNumberish>(kAnimationDurationMilliSeconds / 2),
+      ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds / 2)),
+      /* start_time=*/std::nullopt);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds / 2)),
+      /* start_time=*/std::nullopt);
+
+  DoBeginFrame();
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds / 2)),
+      /* start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PlayPause) {
+  Initialize("play", "pause");
+
+  cc::Animation* impl_animation = GetImplCcAnimation();
+  cc::Animation* main_animation = GetMainCcAnimation();
+  source_->scrollIntoView(nullptr);
+  // The activation will be observed at the next commit when the updated scroll
+  // offset is visible to the impl thread.
+  VerifyAnimationStates(
+      impl_animation,
+      /*expected_impl_run_state=*/gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+      /*expected_impl_current_time=*/base::TimeDelta(), main_animation,
+      /*expected_main_run_state=*/gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+      /*expected_main_current_time=*/base::TimeDelta(),
+      /*expected_blink_state=*/V8AnimationPlayState::Enum::kPaused);
+
+  // We need one frame to commit the main thread scroll offset to cc.
+  // When cc sees this update the trigger plays the animation.
+  DoBeginFrame();
+  base::TimeTicks start_time = *impl_animation->GetStartTime();
+  VerifyAnimationStates(
+      impl_animation, /*expected_impl_run_state=*/gfx::KeyframeModel::RUNNING,
+      /*expected_impl_current_time=*/Compositor().LastFrameTime() - start_time,
+      main_animation,
+      /*expected_main_run_state=*/gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+      /*expected_main_current_time=*/base::TimeDelta(),
+      /*expected_blink_state=*/V8AnimationPlayState::Enum::kPaused);
+
+  // Then, we need one frame to notify the main thread that the animation has
+  // been triggered.
+  DoBeginFrame();
+  VerifyAnimationStates(
+      impl_animation, /*expected_impl_run_state=*/gfx::KeyframeModel::RUNNING,
+      /*expected_impl_current_time=*/Compositor().LastFrameTime() - start_time,
+      main_animation, /*expected_main_run_state=*/gfx::KeyframeModel::RUNNING,
+      /*expected_main_current_time=*/Compositor().LastFrameTime() - start_time,
+      /*expected_blink_state=*/V8AnimationPlayState::Enum::kRunning);
+
+  // This scrolls out of the active range. The trigger should pause the
+  // animation.
+  scroller_->scrollTo(nullptr, 0, 0);
+  // The deactivation will be observed at the next commit when the updated
+  // scroll offset is visible to the impl thread.
+  VerifyAnimationStates(
+      impl_animation, /*expected_impl_run_state=*/gfx::KeyframeModel::RUNNING,
+      /*expected_impl_current_time=*/Compositor().LastFrameTime() - start_time,
+      main_animation, /*expected_main_run_state=*/gfx::KeyframeModel::RUNNING,
+      /*expected_main_current_time=*/Compositor().LastFrameTime() - start_time,
+      /*expected_blink_state=*/V8AnimationPlayState::Enum::kRunning);
+
+  DoBeginFrame();
+  VerifyAnimationStates(
+      impl_animation, /*expected_impl_run_state=*/gfx::KeyframeModel::PAUSED,
+      /*expected_impl_current_time=*/Compositor().LastFrameTime() - start_time,
+      main_animation, /*expected_main_run_state=*/gfx::KeyframeModel::RUNNING,
+      /*expected_main_current_time=*/Compositor().LastFrameTime() - start_time,
+      /*expected_blink_state=*/V8AnimationPlayState::Enum::kRunning);
+  base::TimeDelta current_time_at_pause =
+      Compositor().LastFrameTime() - start_time;
+
+  DoBeginFrame();
+  // After the main thread has synchronized the pause, it will create a new
+  // PAUSED_EXCLUSIVE cc Animation.
+  impl_animation = GetImplCcAnimation();
+  main_animation = GetMainCcAnimation();
+
+  // After the next frame, blink creates a new cc Animation waiting to be
+  // triggered.
+  VerifyAnimationStates(
+      impl_animation,
+      /*expected_impl_run_state=*/gfx::KeyframeModel::PAUSED,
+      /*expected_impl_current_time=*/current_time_at_pause,
+      GetMainCcAnimation(),
+      /*expected_main_run_state=*/gfx::KeyframeModel::PAUSED,
+      /*expected_main_current_time=*/current_time_at_pause,
+      /*expected_blink_state=*/V8AnimationPlayState::Enum::kPaused);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, ReplayRunning) {
+  Initialize("replay", "replay");
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  // Trigger activation to make it running.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks play_time1 = Compositor().LastFrameTime();
+
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_time1);
+
+  // Deliver trigger activation to main thread.
+  DoBeginFrame();
+
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/play_time1);
+
+  // Scroll out to trigger replay on the running animation.
+  scroller_->scrollTo(nullptr, 0, 0);
+  DoBeginFrame();
+  base::TimeTicks play_time2 = Compositor().LastFrameTime();
+
+  // Replay on a running animation with positive playback rate should reset it
+  // to current time 0 and play it from the new start time, play_time2.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_time2);
+
+  // Deliver second trigger activation to main thread.
+  DoBeginFrame();
+
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/play_time2);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       ReplayRunningNegativePlaybackRate) {
+  Initialize("replay", "none");
+
+  blink_animation_->setPlaybackRate(-1.0);
+  // We need to sync the playback rate to the compositor.
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  // Trigger activation to make it running.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks play_time1 = Compositor().LastFrameTime();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /* hold_time=*/std::nullopt,
+      /* start_time=*/
+      play_time1 + base::Milliseconds(kAnimationDurationMilliSeconds));
+
+  // Deliver trigger activation to main thread.
+  DoBeginFrame();
+
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /*hold_time=*/std::nullopt,
+      /*start_time=*/
+      play_time1 + base::Milliseconds(kAnimationDurationMilliSeconds));
+
+  // Scroll out to re-arm the trigger.
+  scroller_->scrollTo(nullptr, 0, 0);
+  DoBeginFrame();
+
+  // Trigger activation again.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks play_time2 = Compositor().LastFrameTime();
+
+  // Replay on a running animation with negative playback rate should reset its
+  // current time to the end, i.e. with new start time of play_time2 + duration.
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /* hold_time=*/std::nullopt,
+      /* start_time=*/
+      play_time2 + base::Milliseconds(kAnimationDurationMilliSeconds));
+
+  // Deliver second trigger activation to main thread.
+  DoBeginFrame();
+
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /*hold_time=*/std::nullopt,
+      /*start_time=*/
+      play_time2 + base::Milliseconds(kAnimationDurationMilliSeconds));
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       ReplayFinishedNegativePlaybackRate) {
+  Initialize("replay", "none");
+
+  blink_animation_->setPlaybackRate(-1.0);
+  // We need to sync the playback rate to the compositor.
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  // Trigger activation to make it running.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks play_time1 = Compositor().LastFrameTime();
+
+  // It should start at end (500ms).
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /* hold_time=*/std::nullopt,
+      /* start_time=*/
+      play_time1 + base::Milliseconds(kAnimationDurationMilliSeconds));
+
+  // Dispatch the trigger event to the main thread.
+  DoBeginFrame();
+
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /*hold_time=*/std::nullopt,
+      /*start_time=*/
+      play_time1 + base::Milliseconds(kAnimationDurationMilliSeconds));
+
+  // Finish the animation.
+  blink_animation_->finish();
+  DoBeginFrame();
+
+  // Get the new keyframe model after finish and commit.
+  impl_keyframe_model = GetImplKeyframeModel();
+  main_keyframe_model = GetMainKeyframeModel();
+
+  // It should be finished (paused at 0 for negative playback rate).
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  // Scroll out to re-arm the trigger.
+  scroller_->scrollTo(nullptr, 0, 0);
+  DoBeginFrame();
+
+  // Trigger activation again.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks play_time2 = Compositor().LastFrameTime();
+
+  // Replay on a finished animation with negative playback rate should reset it
+  // to the end and play it backwards.
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /* hold_time=*/std::nullopt,
+      /* start_time=*/
+      play_time2 + base::Milliseconds(kAnimationDurationMilliSeconds));
+
+  // Simulate main thread sync.
+  DoBeginFrame();
+
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::RUNNING,
+      /*hold_time=*/std::nullopt,
+      /*start_time=*/
+      play_time2 + base::Milliseconds(kAnimationDurationMilliSeconds));
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformPlayOnceOnNewAnimation) {
+  Initialize("play-once", "none");
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  // Simulate trigger activation.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks start_time = Compositor().LastFrameTime();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/start_time);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/start_time);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayOnceOnPausedAnimation) {
+  Initialize("play-once", "none");
+
+  // Pause the animation half way. Blink should create a cc::Animation to
+  // replacement cc Animation waiting to be triggered.
+  blink_animation_->pause(ASSERT_NO_EXCEPTION);
+  blink_animation_->setCurrentTime(
+      MakeGarbageCollected<V8CSSNumberish>(kAnimationDurationMilliSeconds / 2),
+      ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds / 2)),
+      /* start_time=*/std::nullopt);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /*start_time=*/Compositor().LastFrameTime() -
+                        base::Milliseconds(kAnimationDurationMilliSeconds / 2));
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/impl_keyframe_model->start_time());
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayOnceOnFinishedAnimation) {
+  Initialize("play-once", "none");
+
+  // Finish the animation. Blink should create a cc::Animation to replacement
+  // cc Animation waiting to be triggered.
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /*hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /*start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayForwardsOnFinishedPositive) {
+  Initialize("play-forwards", "none");
+
+  // Finish the animation. Blink should create a cc::Animation to replacement
+  // cc Animation waiting to be triggered.
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+
+  DoBeginFrame();
+  main_keyframe_model = GetMainKeyframeModel();
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /*hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /*start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayForwardsOnFinishedNegative) {
+  Initialize("play-forwards", "none");
+
+  // Set playback rate to negative and finish.
+  blink_animation_->updatePlaybackRate(-1, ASSERT_NO_EXCEPTION);
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), -1);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks trigger_time = Compositor().LastFrameTime();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/trigger_time);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), 1);
+
+  DoBeginFrame();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/trigger_time);
+  EXPECT_EQ(main_keyframe_model->playback_rate(), 1);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayBackwardsOnFinishedPositive) {
+  Initialize("play-backwards", "none");
+
+  // Finish the animation (finished at end, rate = 1).
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), 1);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  base::TimeTicks trigger_time = Compositor().LastFrameTime();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/trigger_time +
+                        base::Milliseconds(kAnimationDurationMilliSeconds));
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), -1);
+
+  DoBeginFrame();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/trigger_time +
+                        base::Milliseconds(kAnimationDurationMilliSeconds));
+  EXPECT_EQ(main_keyframe_model->playback_rate(), -1);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayBackwardsOnFinishedNegative) {
+  Initialize("play-backwards", "none");
+
+  // Set playback rate to negative and finish. (Finished at start).
+  blink_animation_->updatePlaybackRate(-1, ASSERT_NO_EXCEPTION);
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), -1);
+
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), -1);
+
+  DoBeginFrame();
+  main_keyframe_model = GetMainKeyframeModel();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /*hold_time=*/base::TimeDelta(),
+                    /*start_time=*/std::nullopt);
+  EXPECT_EQ(main_keyframe_model->playback_rate(), -1);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayBackwardsOnRunningPositive) {
+  Initialize("play-backwards", "none");
+
+  // Play the animation.
+  blink_animation_->play(ASSERT_NO_EXCEPTION);
+
+  DoBeginFrame();
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  // Record start time picked up in the last impl frame.
+  base::TimeTicks play_start_time = Compositor().LastFrameTime();
+
+  DoBeginFrame();
+
+  // Main and impl should have the same start time.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), 1);
+
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+  EXPECT_EQ(main_keyframe_model->playback_rate(), 1);
+
+  // Trigger activation.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+
+  base::TimeTicks trigger_time = Compositor().LastFrameTime();
+  base::TimeDelta current_time_to_match = trigger_time - play_start_time;
+
+  // The impl keyframe model should now be reversed with its start time ahead of
+  // |trigger_time| by the current time at the time of activation.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/trigger_time + current_time_to_match);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), -1);
+  EXPECT_EQ(impl_keyframe_model->CalculateCurrentTime(
+                trigger_time, impl_keyframe_model->playback_rate()),
+            current_time_to_match);
+
+  // Deliver trigger event to main thread.
+  DoBeginFrame();
+
+  // The main thread keyframe model should also be reversed after the sync.
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/trigger_time + current_time_to_match);
+  EXPECT_EQ(main_keyframe_model->playback_rate(), -1);
+  EXPECT_EQ(main_keyframe_model->CalculateCurrentTime(
+                trigger_time, main_keyframe_model->playback_rate()),
+            current_time_to_match);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       PerformPlayForwardsOnRunningNegative) {
+  Initialize("play-forwards", "none");
+
+  // Reverse the animation to get it playing backwards.
+  // TODO(crbug.com/521374290): We should be able to just call reverse here.
+  blink_animation_->updatePlaybackRate(-1);
+  blink_animation_->play(ASSERT_NO_EXCEPTION);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  base::TimeTicks frame_time_at_start = Compositor().LastFrameTime();
+  // Negative playback rate pushes the start time ahead.
+  base::TimeTicks play_start_time =
+      frame_time_at_start + base::Milliseconds(kAnimationDurationMilliSeconds);
+
+  // Test the keyframe models after Frame 4 (before trigger).
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), -1);
+
+  DoBeginFrame();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+  EXPECT_EQ(main_keyframe_model->playback_rate(), -1);
+
+  // Trigger activation.
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+
+  base::TimeTicks trigger_time = Compositor().LastFrameTime();
+  base::TimeDelta current_time_to_match = play_start_time - trigger_time;
+
+  // On Impl thread, it should now be running forwards.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/trigger_time - current_time_to_match);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), 1);
+  EXPECT_EQ(impl_keyframe_model->CalculateCurrentTime(
+                trigger_time, impl_keyframe_model->playback_rate()),
+            current_time_to_match);
+
+  // Deliver trigger event to main thread.
+  DoBeginFrame();
+
+  // On Main thread, it should also be running forwards with same start time.
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/trigger_time - current_time_to_match);
+  EXPECT_EQ(main_keyframe_model->playback_rate(), 1);
+  EXPECT_EQ(main_keyframe_model->CalculateCurrentTime(
+                trigger_time, main_keyframe_model->playback_rate()),
+            current_time_to_match);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformResetOnRunningPositive) {
+  Initialize("reset", "none");
+
+  // Play the animation.
+  blink_animation_->play(ASSERT_NO_EXCEPTION);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  base::TimeTicks play_start_time = Compositor().LastFrameTime();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+
+  DoBeginFrame();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+
+  // Trigger activation (reset).
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+
+  // On Impl thread, it should still be running (reset is not handled on
+  // compositor) until the next commit.
+  // TODO(451238244): Implement reset on the compositor thread.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+
+  // Deliver trigger activation to main thread. Main thread resets (pauses at 0)
+  // and commits recreated keyframe model to CC.
+  DoBeginFrame();
+
+  // Verify blink animation current time is 0.
+  EXPECT_NEAR(blink_animation_->CurrentTimeInternal().value().InMillisecondsF(),
+              0.0, 1.0);
+  EXPECT_TRUE(blink_animation_->PausedForTrigger());
+
+  // Get pointers again because they will have been recreated.
+  impl_keyframe_model = GetImplKeyframeModel();
+  main_keyframe_model = GetMainKeyframeModel();
+
+  // Both should be PAUSED_EXCLUSIVE at 0.
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformResetOnRunningNegative) {
+  Initialize("reset", "none");
+
+  // Play the animation backwards.
+  blink_animation_->updatePlaybackRate(-1);
+  blink_animation_->play(ASSERT_NO_EXCEPTION);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  base::TimeTicks frame_time_at_start = Compositor().LastFrameTime();
+  base::TimeTicks play_start_time =
+      frame_time_at_start + base::Milliseconds(kAnimationDurationMilliSeconds);
+
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+  EXPECT_EQ(impl_keyframe_model->playback_rate(), -1);
+
+  DoBeginFrame();
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+  EXPECT_EQ(main_keyframe_model->playback_rate(), -1);
+
+  // Trigger activation (reset).
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+
+  // On Impl thread, it should still be running (reset is not handled on
+  // compositor) until the next commit.
+  // TODO(451238244): Implement reset on the compositor thread.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /* hold_time=*/std::nullopt,
+                    /* start_time=*/play_start_time);
+
+  // Deliver trigger activation to main thread.
+  DoBeginFrame();
+
+  // Verify blink animation current time is effect end.
+  EXPECT_NEAR(blink_animation_->CurrentTimeInternal().value().InMillisecondsF(),
+              kAnimationDurationMilliSeconds, 1.0);
+  EXPECT_TRUE(blink_animation_->PausedForTrigger());
+
+  // Re-evaluate pointers because they might have been recreated.
+  impl_keyframe_model = GetImplKeyframeModel();
+  main_keyframe_model = GetMainKeyframeModel();
+
+  // Both should be PAUSED_EXCLUSIVE at effect end.
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+      /* hold_time=*/base::Milliseconds(kAnimationDurationMilliSeconds),
+      /* start_time=*/std::nullopt);
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+      /* hold_time=*/base::Milliseconds(kAnimationDurationMilliSeconds),
+      /* start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformResetOnFinishedPositive) {
+  Initialize("reset", "none");
+
+  // Finish the animation.
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+
+  // Trigger activation (reset).
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+
+  // On Impl thread, it should still be PAUSED (reset is not handled on
+  // compositor) until the next commit.
+  // TODO(451238244): Implement reset on the compositor thread.
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+      /* hold_time=*/
+      base::TimeDelta(base::Milliseconds(kAnimationDurationMilliSeconds)),
+      /* start_time=*/std::nullopt);
+
+  // Deliver trigger activation to main thread.
+  DoBeginFrame();
+
+  // Verify blink animation current time is 0.
+  EXPECT_NEAR(blink_animation_->CurrentTimeInternal().value().InMillisecondsF(),
+              0.0, 1.0);
+  EXPECT_TRUE(blink_animation_->PausedForTrigger());
+
+  // Re-evaluate pointers because they might have been recreated.
+  impl_keyframe_model = GetImplKeyframeModel();
+  main_keyframe_model = GetMainKeyframeModel();
+
+  // Both should be PAUSED_EXCLUSIVE at 0.
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PerformResetOnFinishedNegative) {
+  Initialize("reset", "none");
+
+  // Finish the animation backwards.
+  blink_animation_->updatePlaybackRate(-1);
+  blink_animation_->finish(ASSERT_NO_EXCEPTION);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kFinished);
+  DoBeginFrame();
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  // For negative playback rate, finishing puts it at 0.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  // Trigger activation (reset).
+  source_->scrollIntoView(nullptr);
+  DoBeginFrame();
+
+  // On Impl thread, it should still be PAUSED (reset is not handled on
+  // compositor) until the next commit.
+  // TODO(451238244): Implement reset on the compositor thread.
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  // Deliver trigger activation to main thread.
+  DoBeginFrame();
+
+  // Verify blink animation current time is effect end.
+  EXPECT_NEAR(blink_animation_->CurrentTimeInternal().value().InMillisecondsF(),
+              kAnimationDurationMilliSeconds, 1.0);
+  EXPECT_TRUE(blink_animation_->PausedForTrigger());
+
+  // Re-evaluate pointers because they might have been recreated.
+  impl_keyframe_model = GetImplKeyframeModel();
+  main_keyframe_model = GetMainKeyframeModel();
+
+  // Both should be PAUSED_EXCLUSIVE at effect end.
+  TestKeyframeModel(
+      main_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+      /* hold_time=*/base::Milliseconds(kAnimationDurationMilliSeconds),
+      /* start_time=*/std::nullopt);
+  TestKeyframeModel(
+      impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+      /* hold_time=*/base::Milliseconds(kAnimationDurationMilliSeconds),
+      /* start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorTimelineTriggerBehaviorTest, PlayReset) {
+  Initialize("play", "reset");
+
+  cc::KeyframeModel* impl_keyframe_model = GetImplKeyframeModel();
+  cc::KeyframeModel* main_keyframe_model = GetMainKeyframeModel();
+
+  // Scroll to trigger play.
+  source_->scrollIntoView(nullptr);
+
+  // commit scroll to CC, CC starts playing.
+  DoBeginFrame();
+  base::TimeTicks play_start_time = Compositor().LastFrameTime();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/play_start_time);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+
+  // notify main thread of trigger activation, blink animation starts playing.
+  DoBeginFrame();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/play_start_time);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+
+  // Scroll to trigger reset.
+  scroller_->scrollTo(nullptr, 0, 0);
+
+  // commit scroll to CC, CC deactivates trigger.
+  // However, since reset is no-op on CC, it should still be running on CC until
+  // the next commit.
+  // TODO(451238244): Implement reset on the compositor thread.
+  DoBeginFrame();
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/play_start_time);
+  // Main thread hasn't received the event yet.
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::RUNNING,
+                    /*hold_time=*/std::nullopt,
+                    /*start_time=*/impl_keyframe_model->start_time());
+
+  // Ensure current time has advanced.
+  EXPECT_GT(blink_animation_->CurrentTimeInternal().value().InMillisecondsF(),
+            0.0);
+
+  // notify main thread of trigger deactivation, main performs reset (pauses at
+  // 0), commits to CC. CC should now also be paused at 0.
+  DoBeginFrame();
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  // Verify blink animation current time is 0.
+  EXPECT_NEAR(blink_animation_->CurrentTimeInternal().value().InMillisecondsF(),
+              0.0, 1.0);
+  EXPECT_TRUE(blink_animation_->PausedForTrigger());
+
+  impl_keyframe_model = GetImplKeyframeModel();
+  main_keyframe_model = GetMainKeyframeModel();
+
+  // On Main thread, it should be PAUSED_EXCLUSIVE at 0.
+  TestKeyframeModel(main_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+
+  // On Impl thread, it should also be PAUSED_EXCLUSIVE at 0 (synced from main).
+  TestKeyframeModel(impl_keyframe_model, gfx::KeyframeModel::PAUSED_EXCLUSIVE,
+                    /* hold_time=*/base::TimeDelta(),
+                    /* start_time=*/std::nullopt);
+}
+
+TEST_F(CompositorAnimationTriggerTest,
+       TriggeredSourceKeepsInheritanceWhileFinished) {
+  ScopedTrackAnimatedSourcesForTest track_animated_sources(true);
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!doctype html>
+    <style>
+      div {
+        width: 100px;
+        height: 100px;
+        will-change: opacity;
+      }
+      @keyframes fade {
+        from { opacity: 0.2; }
+        to { opacity: 0.8; }
+      }
+      #source {
+        animation: fade 1s;
+        timeline-trigger: --trigger view();
+        animation-trigger: --trigger replay;
+      }
+      #target {
+        opacity: inherit;
+      }
+    </style>
+    <div id=source><div id=target></div></div>
+  )HTML");
+  Compositor().BeginFrame();
+  Animation* source = GetElement("source")->getAnimations()[0];
+  EXPECT_FALSE(source->HasActiveAnimationsOnCompositor());
+
+  // Once finished, target no longer inherits from source, but the recorded
+  // inheritance still keeps the replayed animation off the compositor.
+  source->finish(ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  EXPECT_FALSE(source->HasActiveAnimationsOnCompositor());
+  EXPECT_EQ(source->GetCompositingDecisionState().disposition,
+            CompositorAnimations::kUnsupportedInheritance);
+}
+
+// The main thread receives a compositor trigger event at the start of its next
+// main frame, before "update animations and send events". The event takes
+// effect after that step, so that if the animation reached its end by then, its
+// finish event listeners and finished promise callbacks run first.
+class CompositorTimelineTriggerFinishRaceTest
+    : public CompositorTimelineTriggerBehaviorTest {
+ public:
+  // The finish event listener cancels the animation, so that the animation's
+  // state shows whether the listener ran before the trigger acted.
+  void ObserveFinish() {
+    ClassicScript::CreateUnspecifiedScript(R"JS(
+      window.finishEventCount = 0;
+      window.finishedPromiseFulfilled = false;
+      window.currentTimeOnFinish = -1;
+      const anim = document.getElementById('target').getAnimations()[0];
+      anim.finished.then(() => { window.finishedPromiseFulfilled = true; });
+      anim.addEventListener('finish', () => {
+        window.finishEventCount++;
+        window.currentTimeOnFinish = anim.currentTime;
+        anim.cancel();
+      });
+    )JS")
+        ->RunScript(&Window());
+  }
+
+  double EvaluateNumber(const char* expression) {
+    ScriptState* script_state =
+        ToScriptStateForMainWorld(GetDocument().GetFrame());
+    ScriptState::Scope scope(script_state);
+    return ClassicScript::CreateUnspecifiedScript(expression)
+        ->RunScriptAndReturnValue(&Window())
+        .GetSuccessValue()
+        ->ToNumber(script_state->GetContext())
+        .ToLocalChecked()
+        ->Value();
+  }
+
+  // Scrolls the source into or out of view, and runs a frame in which the
+  // compositor trigger observes the scroll. The main thread receives the
+  // trigger's activation or deactivation at the start of the next frame.
+  void ScrollToActivate() {
+    source_->scrollIntoView(nullptr);
+    Compositor().BeginFrame(0.016);
+  }
+  void ScrollToDeactivate() {
+    scroller_->scrollTo(nullptr, 0, 0);
+    Compositor().BeginFrame(0.016);
+  }
+};
+
+// The main thread receives a replay in the frame in which it observes that the
+// animation finished. The finish event listeners and finished promise callbacks
+// run first.
+TEST_F(CompositorTimelineTriggerFinishRaceTest,
+       ReplayAfterEndRunsFinishNotificationFirst) {
+  Initialize("play", "replay");
+  ObserveFinish();
+
+  // The compositor starts the 500ms animation.
+  ScrollToActivate();
+
+  // The main thread receives the activation. The current time is now ~450ms.
+  Compositor().BeginFrame(0.45);
+
+  // Scroll out of the trigger range. The current time is now ~466ms, before the
+  // animation's end.
+  ScrollToDeactivate();
+
+  // The current time is now ~530ms (450ms + 16ms + 64ms). In this frame, the
+  // main thread receives the deactivation and sees that the animation finished.
+  // The finish listener runs before the replay.
+  Compositor().BeginFrame(0.064);
+
+  EXPECT_EQ(EvaluateNumber("window.finishEventCount"), 1);
+  EXPECT_EQ(EvaluateNumber("window.finishedPromiseFulfilled"), 1);
+  EXPECT_NEAR(EvaluateNumber("window.currentTimeOnFinish"), 500, 0.001);
+  // The finish listener cancelled the animation before the replay.
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kIdle);
+}
+
+// A style update forced before "update animations and send events" doesn't run
+// the trigger's behavior before the finish event listeners and finished promise
+// callbacks.
+TEST_F(CompositorTimelineTriggerFinishRaceTest,
+       ReplayAfterEndWaitsForFinishDespiteForcedStyleUpdate) {
+  Initialize("play", "replay");
+  ObserveFinish();
+
+  // The compositor starts the 500ms animation.
+  ScrollToActivate();
+
+  // The main thread receives the activation. The current time is now ~450ms.
+  Compositor().BeginFrame(0.45);
+
+  // Scroll out of the trigger range. The current time is now ~466ms, before the
+  // animation's end.
+  ScrollToDeactivate();
+
+  // A scroll event listener forces a style update. Scroll events are dispatched
+  // before "update animations and send events".
+  ClassicScript::CreateUnspecifiedScript(R"JS(
+    window.scrollEventCount = 0;
+    document.getElementById('scroller').addEventListener('scroll', () => {
+      window.scrollEventCount++;
+      document.getElementById('target').getBoundingClientRect();
+    });
+  )JS")
+      ->RunScript(&Window());
+
+  // Scroll by a pixel, staying out of the trigger range, so that the next frame
+  // dispatches a scroll event.
+  scroller_->setScrollTop(scroller_->scrollTop() + 1);
+
+  // The current time is now ~530ms (450ms + 16ms + 64ms). In this frame, the
+  // main thread receives the deactivation, the scroll event listener forces a
+  // style update, and then the main thread sees that the animation finished.
+  // The forced style update doesn't run the replay, so the finish listener
+  // still runs before the replay.
+  Compositor().BeginFrame(0.064);
+
+  EXPECT_EQ(EvaluateNumber("window.scrollEventCount"), 1);
+  EXPECT_EQ(EvaluateNumber("window.finishEventCount"), 1);
+  EXPECT_EQ(EvaluateNumber("window.finishedPromiseFulfilled"), 1);
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kIdle);
+}
+
+// Cancelling a CSS animation detaches it from its trigger, and the next trigger
+// attachment update doesn't attach it again.
+TEST_F(CompositorTimelineTriggerBehaviorTest, CancelDetachesFromTrigger) {
+  Initialize("play", "none");
+  blink_animation_->cancel();
+  DoBeginFrame();
+  EXPECT_TRUE(blink_trigger_->BehaviorMapForTest().empty());
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kIdle);
+}
+
+// Style updates, including ones that change animation-trigger, don't attach a
+// cancelled CSS animation to its trigger again.
+TEST_F(CompositorTimelineTriggerBehaviorTest,
+       StyleUpdateDoesNotReattachCancelledAnimation) {
+  Initialize("play", "none");
+  blink_animation_->cancel();
+  DoBeginFrame();
+  ASSERT_TRUE(blink_trigger_->BehaviorMapForTest().empty());
+
+  // This style update re-applies animation-trigger.
+  target_->SetInlineStyleProperty(CSSPropertyID::kBackgroundColor, "blue");
+  DoBeginFrame();
+  EXPECT_TRUE(blink_trigger_->BehaviorMapForTest().empty());
+
+  // This style update also updates the animation.
+  target_->SetInlineStyleProperty(CSSPropertyID::kAnimationDuration, "1s");
+  DoBeginFrame();
+  EXPECT_TRUE(blink_trigger_->BehaviorMapForTest().empty());
+
+  // This style update changes animation-trigger.
+  target_->SetInlineStyleProperty(CSSPropertyID::kAnimationTrigger,
+                                  "--trigger replay");
+  DoBeginFrame();
+  EXPECT_TRUE(blink_trigger_->BehaviorMapForTest().empty());
+  EXPECT_EQ(blink_animation_->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kIdle);
+}
+
+TEST_F(CompositorAnimationTriggerTest, InactiveTimeline) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+     @keyframes anim {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      #target {
+        animation: anim 1s both;
+        width: 100px; height: 50px; background: blue;
+        timeline-trigger: --trigger scroll(self);
+        animation-trigger: --trigger play;
+      }
+    </style>
+    <div id='target'></div>
+  )HTML");
+
+  Compositor().BeginFrame();
+
+  Element* target = GetElement("target");
+  ASSERT_NE(target, nullptr);
+  ASSERT_NE(target->NamedTriggers(), nullptr);
+  ASSERT_FALSE(target->NamedTriggers()->empty());
+
+  TimelineTrigger* trigger =
+      DynamicTo<TimelineTrigger>(target->NamedTriggers()->begin()->value.Get());
+  ASSERT_NE(trigger, nullptr);
+
+  EXPECT_FALSE(trigger->Timeline()->IsActive());
+  EXPECT_EQ(trigger->CompositorTrigger(), nullptr);
+}
+
+TEST_F(CompositorAnimationTriggerTest,
+       InactiveMainTimelineCompositorUpdateSkipped) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #scroller {
+        width: 100px;
+        height: 200px;
+        overflow: scroll;
+      }
+      #content {
+        height: 300px;
+      }
+      @keyframes anim {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      #target {
+        width: 100px;
+        height: 50px;
+        background: blue;
+      }
+      #target.trigger-active {
+        animation: anim 1s both;
+        timeline-trigger: --trigger scroll(nearest);
+        animation-trigger: --trigger play;
+      }
+    </style>
+    <div id='scroller'>
+      <div id='content'></div>
+      <div id='target' class='trigger-active'></div>
+    </div>
+  )HTML");
+
+  Compositor().BeginFrame();
+
+  Element* scroller = GetElement("scroller");
+  Element* target = GetElement("target");
+
+  // Verify active and composited.
+  TimelineTrigger* trigger =
+      DynamicTo<TimelineTrigger>(target->NamedTriggers()->begin()->value.Get());
+  EXPECT_TRUE(trigger->Timeline()->IsActive());
+  EXPECT_NE(trigger->CompositorTrigger(), nullptr);
+
+  // Remove animation to destroy compositor trigger.
+  target->removeAttribute(html_names::kClassAttr);
+  Compositor().BeginFrame();
+  EXPECT_EQ(trigger->CompositorTrigger(), nullptr);
+
+  // Make timeline inactive AND restore trigger.
+  scroller->setAttribute(html_names::kStyleAttr,
+                         AtomicString("display: none;"));
+  target->setAttribute(html_names::kClassAttr, AtomicString("trigger-active"));
+
+  // Use kJavaScript to update layout but defer snapshotting, keeping the
+  // compositor timeline offsets stale (active) while main thread is inactive.
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kJavaScript);
+
+  // Trigger creation while mismatched.
+  GetDocument().GetDocumentAnimations().UpdateAnimations(
+      DocumentLifecycle::kLayoutClean, nullptr, false);
 }
 
 }  // namespace blink

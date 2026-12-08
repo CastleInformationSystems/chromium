@@ -11,6 +11,7 @@
 #include "ash/system/privacy_hub/privacy_hub_controller.h"
 #include "ash/webui/settings/public/constants/routes.mojom-forward.h"
 #include "ash/webui/settings/public/constants/routes_util.h"
+#include "base/functional/bind.h"
 #include "base/notreached.h"
 #include "chrome/browser/ash/login/login_manager_test.h"
 #include "chrome/browser/ash/login/test/device_state_mixin.h"
@@ -26,6 +27,8 @@
 #include "chromeos/ash/components/geolocation/system_location_provider.h"
 #include "components/account_id/account_id.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -296,17 +299,24 @@ IN_PROC_BROWSER_TEST_F(PrivacyHubGeolocationBrowsertestCheckSystemSettingsLink,
           ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
               primary_user_)))
       ->InstallSystemAppsForTesting();
+
+  const GURL expected_url = chromeos::settings::GetOSSettingsUrl(
+      chromeos::settings::mojom::kPrivacyHubGeolocationSubpagePath);
+  auto settings_filter = base::BindRepeating(
+      [](const GURL& expected_url, content::WebContents* web_contents) {
+        return web_contents->GetLastCommittedURL() == expected_url;
+      },
+      expected_url);
+
   {
-    content::CreateAndLoadWebContentsObserver app_loaded_observer;
+    content::CreateAndLoadWebContentsObserver app_loaded_observer(
+        /*num_expected_contents=*/1, settings_filter);
     // Directly call the underlying method to simulate the link click.
     privacy_hub_util::OpenSystemSettings(
         privacy_hub_util::ContentType::GEOLOCATION);
     auto* web_contents = app_loaded_observer.Wait();
     ASSERT_TRUE(web_contents);
-    EXPECT_EQ(
-        web_contents->GetURL(),
-        chromeos::settings::GetOSSettingsUrl(
-            chromeos::settings::mojom::kPrivacyHubGeolocationSubpagePath));
+    EXPECT_EQ(web_contents->GetURL(), expected_url);
     EXPECT_EQ(primary_user_,
               *ash::AnnotatedAccountId::Get(web_contents->GetBrowserContext()));
   }
@@ -314,8 +324,10 @@ IN_PROC_BROWSER_TEST_F(PrivacyHubGeolocationBrowsertestCheckSystemSettingsLink,
   // Add another/secondary user to the session and log in.
   ash::UserAddingScreen::Get()->Start();
   AddUser(secondary_user_);
-  EXPECT_EQ(secondary_user_,
-            user_manager::UserManager::Get()->GetActiveUser()->GetAccountId());
+  const session_manager::Session* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  ASSERT_TRUE(active_session);
+  EXPECT_EQ(secondary_user_, active_session->account_id());
   ash::SystemWebAppManager::Get(
       Profile::FromBrowserContext(
           ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
@@ -323,16 +335,14 @@ IN_PROC_BROWSER_TEST_F(PrivacyHubGeolocationBrowsertestCheckSystemSettingsLink,
       ->InstallSystemAppsForTesting();
 
   {
-    content::CreateAndLoadWebContentsObserver app_loaded_observer;
+    content::CreateAndLoadWebContentsObserver app_loaded_observer(
+        /*num_expected_contents=*/1, settings_filter);
     // Directly call the underlying method to simulate the link click.
     privacy_hub_util::OpenSystemSettings(
         privacy_hub_util::ContentType::GEOLOCATION);
     auto* web_contents = app_loaded_observer.Wait();
     ASSERT_TRUE(web_contents);
-    EXPECT_EQ(
-        web_contents->GetURL(),
-        chromeos::settings::GetOSSettingsUrl(
-            chromeos::settings::mojom::kPrivacyHubGeolocationSubpagePath));
+    EXPECT_EQ(web_contents->GetURL(), expected_url);
     EXPECT_EQ(secondary_user_,
               *ash::AnnotatedAccountId::Get(web_contents->GetBrowserContext()));
   }

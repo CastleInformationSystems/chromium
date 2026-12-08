@@ -10,21 +10,33 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "chrome/browser/sessions/session_service.h"
 #include "components/sync_sessions/open_tabs_ui_delegate.h"
-#include "content/public/browser/web_ui_message_handler.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
+#include "ui/webui/resources/cr_components/history/foreign_sessions.mojom.h"
+
+namespace sessions {
+struct SessionTab;
+struct SessionWindow;
+}  // namespace sessions
 
 namespace content {
-class WebUI;
-}
+class WebContents;
+}  // namespace content
 
 namespace user_prefs {
 class PrefRegistrySyncable;
 }
 
+class Profile;
+class TabsFromOtherDevicesSidePanelUI;
 namespace browser_sync {
 
 // Keep in sync with //chrome/browser/resources/history/constants.js.
@@ -43,76 +55,81 @@ enum class SyncedTabsHistogram {
   HAS_FOREIGN_DATA = 9,
   HIDE_FOR_NOW = 10,
   OPENED_LINK_VIA_CONTEXT_MENU = 11,
-  LIMIT = 12  // Should always be the last one.
+  OPEN_WINDOW = 12,
+  LIMIT = 13  // Should always be the last one.
 };
 
-class ForeignSessionHandler : public content::WebUIMessageHandler {
+class ForeignSessionHandler : public history::mojom::ForeignSessionPageHandler {
  public:
-  // WebUIMessageHandler implementation.
-  void RegisterMessages() override;
-  void OnJavascriptAllowed() override;
-  void OnJavascriptDisallowed() override;
+  using RestoreForeignSessionTabCallback = base::RepeatingCallback<void(
+      content::WebContents* source_web_contents,
+      const ::sessions::SessionTab& tab,
+      ui::mojom::WindowOpenDisposition disposition)>;
 
-  ForeignSessionHandler();
+  using RestoreForeignSessionWindowsCallback = base::RepeatingCallback<void(
+      Profile* profile,
+      const std::vector<const ::sessions::SessionWindow*>& windows)>;
+
+  ForeignSessionHandler(
+      mojo::PendingReceiver<history::mojom::ForeignSessionPageHandler>
+          pending_page_handler,
+      mojo::PendingRemote<history::mojom::ForeignSessionPage> pending_page,
+      Profile* profile,
+      content::WebContents* web_contents,
+      RestoreForeignSessionTabCallback restore_tab_callback,
+      RestoreForeignSessionWindowsCallback restore_windows_callback,
+      TabsFromOtherDevicesSidePanelUI* side_panel_ui = nullptr);
 
   ForeignSessionHandler(const ForeignSessionHandler&) = delete;
   ForeignSessionHandler& operator=(const ForeignSessionHandler&) = delete;
 
   ~ForeignSessionHandler() override;
 
-  void InitializeForeignSessions();
+  // history::mojom::ForeignSessionPageHandler implementation.
+  void GetForeignSessions(GetForeignSessionsCallback callback) override;
+  void OpenForeignSessionAllTabs(const std::string& session_tag) override;
+  void OpenForeignSessionWindow(const std::string& session_tag,
+                                int32_t window_id) override;
+  void OpenForeignSessionTab(const std::string& session_tag,
+                             int32_t tab_id,
+                             ui::mojom::ClickModifiersPtr modifiers) override;
+  void DeleteForeignSession(const std::string& session_tag) override;
+  void SetForeignSessionCollapsed(const std::string& session_tag,
+                                  bool collapsed) override;
+  void ShowUi() override;
 
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
-  static void OpenForeignSessionTab(content::WebUI* web_ui,
-                                    const std::string& session_string_value,
-                                    SessionID tab_id,
-                                    const WindowOpenDisposition& disposition);
-
-  static void OpenForeignSessionWindows(
-      content::WebUI* web_ui,
-      const std::string& session_string_value);
-
   // Returns a pointer to the current session model associator or nullptr.
   static sync_sessions::OpenTabsUIDelegate* GetOpenTabsUIDelegate(
-      content::WebUI* web_ui);
+      Profile* profile);
 
-  void SetWebUIForTesting(content::WebUI* web_ui) { set_web_ui(web_ui); }
+  // Returns a string used to show the user when a session or tab was last
+  // modified (e.g. "2 hours ago").
+  static std::u16string FormatSessionTime(const base::Time& time);
 
  private:
-  FRIEND_TEST_ALL_PREFIXES(ForeignSessionHandlerTest,
-                           HandleOpenForeignSessionAllTabs);
-  FRIEND_TEST_ALL_PREFIXES(ForeignSessionHandlerTest,
-                           HandleOpenForeignSessionTab);
-
   void OnForeignSessionUpdated();
 
-  base::ListValue GetForeignSessions();
+  std::vector<history::mojom::ForeignSessionPtr> GetForeignSessionsInternal();
 
-  // Returns a string used to show the user when a session was last modified.
-  std::u16string FormatSessionTime(const base::Time& time);
+  raw_ptr<Profile> profile_;
 
-  // Opens all the tabs of a foreign session, potentially spanning multiple
-  // windows. This as a javascript callback handler.
-  void HandleOpenForeignSessionAllTabs(const base::ListValue& args);
+  // The WebContents that hosts the WebUI. If opened in a regular tab
+  // (chrome://history/syncedTabs), this corresponds to that tab. If opened in
+  // the side panel, this corresponds to the side panel's contents.
+  raw_ptr<content::WebContents> web_contents_;
 
-  // Opens a single foreign session tab. This is a javascript callback handler.
-  void HandleOpenForeignSessionTab(const base::ListValue& args);
+  // Interface to send information to the web ui page.
+  mojo::Remote<history::mojom::ForeignSessionPage> page_;
+  // Allows handling received messages from the web ui page.
+  mojo::Receiver<history::mojom::ForeignSessionPageHandler> receiver_;
 
-  // Determines whether foreign sessions should be obtained from the sync model.
-  // This is a javascript callback handler, and it is also called when the sync
-  // model has changed and the new tab page needs to reflect the changes.
-  void HandleGetForeignSessions(const base::ListValue& args);
+  // Non-null if the handler is being used by the side panel UI.
+  raw_ptr<TabsFromOtherDevicesSidePanelUI> side_panel_ui_;
 
-  // Delete a foreign session. This will remove it from the list of foreign
-  // sessions on all devices. It will reappear if the session is re-activated
-  // on the original device.
-  // This is a javascript callback handler.
-  void HandleDeleteForeignSession(const base::ListValue& args);
-
-  void HandleSetForeignSessionCollapsed(const base::ListValue& args);
-
-  std::optional<base::ListValue> initial_session_list_;
+  RestoreForeignSessionTabCallback restore_tab_callback_;
+  RestoreForeignSessionWindowsCallback restore_windows_callback_;
 
   base::CallbackListSubscription foreign_session_updated_subscription_;
 };

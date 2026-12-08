@@ -23,9 +23,12 @@
 #include "ui/aura/client/aura_constants.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
+#include "ui/compositor/layer_solid_color.h"
 #include "ui/gfx/geometry/rect.h"
 
 namespace ash {
+
+using chromeos::AppType;
 namespace {
 
 using ::testing::Eq;
@@ -86,7 +89,7 @@ class FrameThrottlingControllerTest : public AshTestBase {
   std::unique_ptr<aura::Window> CreateTestBrowserWindow(
       const viz::FrameSinkId frame_sink_id) {
     std::unique_ptr<aura::Window> browser_window =
-        CreateAppWindow(gfx::Rect(100, 100), chromeos::AppType::BROWSER);
+        CreateWindowWithAppType(AppType::BROWSER, {100, 100});
     browser_window->SetEmbedFrameSinkId(frame_sink_id);
     return browser_window;
   }
@@ -97,18 +100,15 @@ class FrameThrottlingControllerTest : public AshTestBase {
 };
 
 TEST_F(FrameThrottlingControllerTest, ManualThrottling) {
-  std::unique_ptr<aura::Window> window_1 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window_1 = CreateWindowWithAppType();
   window_1->SetEmbedFrameSinkId({1, 1});
-  std::unique_ptr<aura::Window> window_2 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window_2 = CreateWindowWithAppType();
   window_2->SetEmbedFrameSinkId({2, 2});
 
-  // 10 Hz is lower than the default, but there are no other windows actively
-  // being throttled, so 10 Hz should be used.
-  controller_.StartThrottling({window_1.get(), window_2.get()},
-                              base::Hertz(10));
+  controller_.StartThrottling({window_1.get(), window_2.get()});
   base::RunLoop().RunUntilIdle();
   EXPECT_THAT(frame_sink_manager_impl_.throttled_interval(),
-              Eq(base::Hertz(10)));
+              Eq(base::Hertz(kDefaultThrottleFps)));
   EXPECT_THAT(
       frame_sink_manager_impl_.throttled_frame_sink_ids(),
       UnorderedElementsAre(viz::FrameSinkId({1, 1}), viz::FrameSinkId({2, 2})));
@@ -152,11 +152,10 @@ TEST_F(FrameThrottlingControllerTest, ManualAndCompositingBasedThrottling) {
       ash_test_helper()->GetHost(), {kBrowserWindowFrameSinkId});
   base::RunLoop().RunUntilIdle();
 
-  std::unique_ptr<aura::Window> manual_window = CreateTestWindow();
+  std::unique_ptr<aura::Window> manual_window = CreateWindowWithAppType();
   manual_window->SetEmbedFrameSinkId(kManualWindowFrameSinkId);
 
-  // 10 Hz is lower than the default frame rate, so it should be rejected.
-  controller_.StartThrottling({manual_window.get()}, base::Hertz(10));
+  controller_.StartThrottling({manual_window.get()});
   base::RunLoop().RunUntilIdle();
 
   EXPECT_THAT(frame_sink_manager_impl_.throttled_interval(),
@@ -165,17 +164,8 @@ TEST_F(FrameThrottlingControllerTest, ManualAndCompositingBasedThrottling) {
               UnorderedElementsAre(kBrowserWindowFrameSinkId,
                                    kManualWindowFrameSinkId));
 
-  // 30 Hz is higher than the default frame rate, so it should be respected.
-  controller_.StartThrottling({manual_window.get()}, base::Hertz(30));
-  base::RunLoop().RunUntilIdle();
-
-  EXPECT_THAT(frame_sink_manager_impl_.throttled_interval(),
-              Eq(base::Hertz(30)));
-  EXPECT_THAT(frame_sink_manager_impl_.throttled_frame_sink_ids(),
-              UnorderedElementsAre(kBrowserWindowFrameSinkId,
-                                   kManualWindowFrameSinkId));
-
-  // The frame rate should return to default after manual window is removed.
+  // The browser window should still be throttled after the manual window is
+  // removed.
   controller_.EndThrottling();
   base::RunLoop().RunUntilIdle();
   EXPECT_THAT(frame_sink_manager_impl_.throttled_interval(),

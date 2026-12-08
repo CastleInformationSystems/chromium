@@ -4,16 +4,18 @@
 
 // clang-format off
 import {isChromeOS} from 'chrome://resources/js/platform.js';
+import {assert} from 'chrome://resources/js/assert.js';
 import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {SiteDetailsElement, WebsiteUsageBrowserProxy} from 'chrome://settings/lazy_load.js';
 import {ChooserType, ContentSetting, ContentSettingsTypes, JavascriptOptimizerSetting, SiteSettingSource, SiteSettingsBrowserProxyImpl, WebsiteUsageBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
-import {loadTimeData, MetricsBrowserProxyImpl, PrivacyElementInteractions, Router, routes} from 'chrome://settings/settings.js';
+import {loadTimeData, MetricsBrowserProxyImpl, PrefService, PrefsBrowserProxy, PrivacyElementInteractions, Router, routes} from 'chrome://settings/settings.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
 import {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
+import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
 import {TestSiteSettingsBrowserProxy} from './test_site_settings_browser_proxy.js';
 import type {SiteSettingsPref} from './test_util.js';
 import {createContentSettingTypeToValuePair, createRawChooserException, createRawSiteException, createSiteSettingsPrefs} from './test_util.js';
@@ -33,6 +35,16 @@ class TestWebsiteUsageBrowserProxy extends TestBrowserProxy implements
   clearUsage(origin: string) {
     this.methodCalled('clearUsage', origin);
   }
+}
+
+function getInitialPrefs(): chrome.settingsPrivate.PrefObject[] {
+  return [
+    {
+      key: 'generated.javascript_optimizer',
+      type: chrome.settingsPrivate.PrefType.NUMBER,
+      value: JavascriptOptimizerSetting.BLOCKED_FOR_UNFAMILIAR_SITES,
+    },
+  ];
 }
 
 /** Suite of tests for site-details. */
@@ -55,10 +67,18 @@ suite('SiteDetails', function() {
   //
   // It may also be required to add the ContentSettingsType in the constructor
   // in test_site_settings_prefs_browser_proxy.ts.
-  setup(function() {
+  setup(async function() {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    PrefService.resetInstanceForTesting();
+    const prefsBrowserProxy = new TestPrefsBrowserProxy(getInitialPrefs());
+    PrefsBrowserProxy.setInstance(prefsBrowserProxy);
+    await PrefService.getInstance().whenInitialized();
+
     loadTimeData.overrideValues({
-      // <if expr="is_chromeos">
+      // <if expr="enable_smart_card">
       enableSmartCardReadersContentSetting: true,
+      // </if>
+      // <if expr="is_chromeos">
       enableWebPrintingContentSetting: true,
       // </if>
     });
@@ -130,12 +150,14 @@ suite('SiteDetails', function() {
           createContentSettingTypeToValuePair(
               ContentSettingsTypes.PAYMENT_HANDLER,
               [createRawSiteException('https://foo.com:443')]),
-          // <if expr="is_chromeos">
+          // <if expr="enable_smart_card">
           createContentSettingTypeToValuePair(
               ContentSettingsTypes.SMART_CARD_READERS,
               [createRawSiteException('https://foo.com:443', {
                 setting: ContentSetting.BLOCK,
               })]),
+          // </if>
+          // <if expr="is_chromeos">
           createContentSettingTypeToValuePair(
               ContentSettingsTypes.WEB_PRINTING,
               [createRawSiteException('https://foo.com:443')]),
@@ -197,9 +219,6 @@ suite('SiteDetails', function() {
               ContentSettingsTypes.POINTER_LOCK,
               [createRawSiteException('https://foo.com:443')]),
           createContentSettingTypeToValuePair(
-              ContentSettingsTypes.LOCAL_NETWORK_ACCESS,
-              [createRawSiteException('https://foo.com:443')]),
-          createContentSettingTypeToValuePair(
               ContentSettingsTypes.LOCAL_NETWORK,
               [createRawSiteException('https://foo.com:443')]),
           createContentSettingTypeToValuePair(
@@ -220,18 +239,16 @@ suite('SiteDetails', function() {
         ]);
 
     browserProxy = new TestSiteSettingsBrowserProxy();
+    browserProxy.setPrefs(prefs);
     SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     testMetricsBrowserProxy = new TestMetricsBrowserProxy();
     MetricsBrowserProxyImpl.setInstance(testMetricsBrowserProxy);
     websiteUsageProxy = new TestWebsiteUsageBrowserProxy();
     WebsiteUsageBrowserProxyImpl.setInstance(websiteUsageProxy);
-
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
   });
 
-  function createSiteDetails(origin: string, prefs?: {[key: string]: any}) {
+  function createSiteDetails(origin: string) {
     const siteDetailsElement = document.createElement('site-details');
-    siteDetailsElement.prefs = prefs;
     document.body.appendChild(siteDetailsElement);
     Router.getInstance().navigateTo(
         routes.SITE_SETTINGS_SITE_DETAILS,
@@ -240,7 +257,6 @@ suite('SiteDetails', function() {
   }
 
   test('usage heading shows properly', async function() {
-    browserProxy.setPrefs(prefs);
     testElement = createSiteDetails('https://foo.com:443');
     await websiteUsageProxy.whenCalled('fetchUsageTotal');
 
@@ -264,7 +280,6 @@ suite('SiteDetails', function() {
 
   test('storage gets trashed properly', async function() {
     const origin = 'https://foo.com:443';
-    browserProxy.setPrefs(prefs);
     testElement = createSiteDetails(origin);
 
     flush();
@@ -294,7 +309,6 @@ suite('SiteDetails', function() {
 
   test('cookies gets deleted properly', async function() {
     const origin = 'https://foo.com:443';
-    browserProxy.setPrefs(prefs);
     testElement = createSiteDetails(origin);
 
     const results = await Promise.all([
@@ -328,12 +342,11 @@ suite('SiteDetails', function() {
   });
 
   test('correct pref settings are shown', async function() {
-    browserProxy.setPrefs(prefs);
     testElement = createSiteDetails('https://foo.com:443');
 
-    await browserProxy.whenCalled('isOriginValid').then(async () => {
-      await browserProxy.whenCalled('getOriginPermissions');
-    });
+    await browserProxy.whenCalled('isOriginValid');
+    await browserProxy.whenCalled('getOriginPermissions');
+    await flushTasks();
 
     const siteDetailsPermissions =
         testElement.shadowRoot!.querySelectorAll('site-details-permission');
@@ -352,10 +365,12 @@ suite('SiteDetails', function() {
       // For all the categories with non-user-set 'Allow' preferences,
       // update expected values.
       const categoriesWithNonUserSetAllow = [
-        ContentSettingsTypes.NOTIFICATIONS, ContentSettingsTypes.JAVASCRIPT,
-        ContentSettingsTypes.IMAGES, ContentSettingsTypes.POPUPS,
+        ContentSettingsTypes.NOTIFICATIONS,
+        ContentSettingsTypes.JAVASCRIPT,
+        ContentSettingsTypes.IMAGES,
+        ContentSettingsTypes.POPUPS,
         ContentSettingsTypes.FILE_SYSTEM_WRITE,
-        // <if expr="is_chromeos">
+        // <if expr="enable_smart_card">
         ContentSettingsTypes.SMART_CARD_READERS,
         // </if>
       ];
@@ -379,16 +394,16 @@ suite('SiteDetails', function() {
   test(
       'javascript optimizer pref sets use-block-if-unfamiliar-label-for-default property',
       async function() {
+        await PrefService.getInstance().whenInitialized();
         const testCases = [
           JavascriptOptimizerSetting.BLOCKED_FOR_UNFAMILIAR_SITES,
           JavascriptOptimizerSetting.BLOCKED,
         ];
 
         for (const testCase of testCases) {
-          const prefs = {
-            generated: {javascript_optimizer: {value: testCase}},
-          };
-          testElement = createSiteDetails('https://foo.com:443', prefs);
+          await PrefService.getInstance().setPrefValue(
+              'generated.javascript_optimizer', testCase);
+          testElement = createSiteDetails('https://foo.com:443');
 
           await browserProxy.whenCalled('isOriginValid');
           await browserProxy.whenCalled('getOriginPermissions');
@@ -397,7 +412,7 @@ suite('SiteDetails', function() {
               testElement.shadowRoot!.querySelectorAll(
                   'site-details-permission');
           const javascriptOptimizerPermission =
-              siteDetailsPermissions.values().find(siteDetailsPermission => {
+              Array.from(siteDetailsPermissions).find(siteDetailsPermission => {
                 return siteDetailsPermission.category ===
                     ContentSettingsTypes.JAVASCRIPT_OPTIMIZER;
               });
@@ -407,11 +422,13 @@ suite('SiteDetails', function() {
                JavascriptOptimizerSetting.BLOCKED_FOR_UNFAMILIAR_SITES),
               javascriptOptimizerPermission!
                   .useBlockIfUnfamiliarLabelForDefault);
+
+          testElement.remove();
+          browserProxy.reset();
         }
       });
 
   test('categories can be hidden', async function() {
-    browserProxy.setPrefs(prefs);
     // Only the categories in this list should be visible to the user.
     browserProxy.setCategoryList(
         [ContentSettingsTypes.NOTIFICATIONS, ContentSettingsTypes.GEOLOCATION]);
@@ -432,7 +449,6 @@ suite('SiteDetails', function() {
   });
 
   test('show confirmation dialog on reset settings', async function() {
-    browserProxy.setPrefs(prefs);
     const origin = 'https://foo.com:443';
     testElement = createSiteDetails(origin);
     flush();
@@ -458,7 +474,6 @@ suite('SiteDetails', function() {
   });
 
   test('show confirmation dialog on clear storage', function() {
-    browserProxy.setPrefs(prefs);
     testElement = createSiteDetails('https://foo.com:443');
     flush();
 
@@ -476,8 +491,7 @@ suite('SiteDetails', function() {
     });
   });
 
-  test('permissions update dynamically', function() {
-    browserProxy.setPrefs(prefs);
+  test('permissions update dynamically', async function() {
     const origin = 'https://foo.com:443';
     testElement = createSiteDetails(origin);
 
@@ -487,44 +501,37 @@ suite('SiteDetails', function() {
         elem => elem.category === ContentSettingsTypes.NOTIFICATIONS)!;
 
     // Wait for all the permissions to be populated initially.
-    return browserProxy.whenCalled('isOriginValid')
-        .then(() => {
-          return browserProxy.whenCalled('getOriginPermissions');
-        })
-        .then(() => {
-          // Make sure initial state is as expected.
-          assertEquals(ContentSetting.ASK, notificationPermission.site.setting);
-          assertEquals(
-              SiteSettingSource.POLICY, notificationPermission.site.source);
-          assertEquals(
-              ContentSetting.ASK, notificationPermission.$.permission.value);
+    await browserProxy.whenCalled('isOriginValid');
+    await browserProxy.whenCalled('getOriginPermissions');
+    await flushTasks();
 
-          // Set new prefs and make sure only that permission is updated.
-          const newException = createRawSiteException(origin, {
-            embeddingOrigin: origin,
-            origin: origin,
-            setting: ContentSetting.BLOCK,
-            source: SiteSettingSource.DEFAULT,
-          });
-          browserProxy.resetResolver('getOriginPermissions');
-          browserProxy.setSingleException(
-              ContentSettingsTypes.NOTIFICATIONS, newException);
-          return browserProxy.whenCalled('getOriginPermissions');
-        })
-        .then((args) => {
-          // The notification pref was just updated, so make sure the call to
-          // getOriginPermissions was to check notifications.
-          assertTrue(args[1].includes(ContentSettingsTypes.NOTIFICATIONS));
+    // Make sure initial state is as expected.
+    assertEquals(ContentSetting.ASK, notificationPermission.site.setting);
+    assertEquals(SiteSettingSource.POLICY, notificationPermission.site.source);
+    assertEquals(ContentSetting.ASK, notificationPermission.$.permission.value);
 
-          // Check |notificationPermission| now shows the new permission value.
-          assertEquals(
-              ContentSetting.BLOCK, notificationPermission.site.setting);
-          assertEquals(
-              SiteSettingSource.DEFAULT, notificationPermission.site.source);
-          assertEquals(
-              ContentSetting.DEFAULT,
-              notificationPermission.$.permission.value);
-        });
+    // Set new prefs and make sure only that permission is updated.
+    const newException = createRawSiteException(origin, {
+      embeddingOrigin: origin,
+      origin: origin,
+      setting: ContentSetting.BLOCK,
+      source: SiteSettingSource.DEFAULT,
+    });
+    browserProxy.resetResolver('getOriginPermissions');
+    browserProxy.setSingleException(
+        ContentSettingsTypes.NOTIFICATIONS, newException);
+    const args = await browserProxy.whenCalled('getOriginPermissions');
+    await flushTasks();
+
+    // The notification pref was just updated, so make sure the call to
+    // getOriginPermissions was to check notifications.
+    assertTrue(args[1].includes(ContentSettingsTypes.NOTIFICATIONS));
+
+    // Check |notificationPermission| now shows the new permission value.
+    assertEquals(ContentSetting.BLOCK, notificationPermission.site.setting);
+    assertEquals(SiteSettingSource.DEFAULT, notificationPermission.site.source);
+    assertEquals(
+        ContentSetting.DEFAULT, notificationPermission.$.permission.value);
   });
 
   test('invalid origins navigate back', async function() {
@@ -547,7 +554,6 @@ suite('SiteDetails', function() {
 
   test('call fetch block autoplay status', async function() {
     const origin = 'https://foo.com:443';
-    browserProxy.setPrefs(prefs);
     testElement = createSiteDetails(origin);
     await browserProxy.whenCalled('fetchBlockAutoplayStatus');
   });
@@ -556,7 +562,6 @@ suite('SiteDetails', function() {
       'check related website set membership label empty string',
       async function() {
         const origin = 'https://foo.com:443';
-        browserProxy.setPrefs(prefs);
         testElement = createSiteDetails(origin);
 
         const results = await Promise.all([
@@ -575,7 +580,6 @@ suite('SiteDetails', function() {
       'check related website set membership label populated string',
       async function() {
         const origin = 'https://foo.com:443';
-        browserProxy.setPrefs(prefs);
         testElement = createSiteDetails(origin);
 
         const results = await Promise.all([
@@ -602,7 +606,6 @@ suite('SiteDetails', function() {
       'related website set policy shown when managed key is set to true',
       async function() {
         const origin = 'https://foo.com:443';
-        browserProxy.setPrefs(prefs);
         testElement = createSiteDetails(origin);
 
         const results = await Promise.all([
@@ -629,7 +632,6 @@ suite('SiteDetails', function() {
       'clear data dialog warns about ad personalization data removal',
       function() {
         const origin = 'https://foo.com:443';
-        browserProxy.setPrefs(prefs);
         testElement = createSiteDetails(origin);
 
         flush();
@@ -659,4 +661,116 @@ suite('SiteDetails', function() {
             routes.SITE_SETTINGS_ALL.path,
             Router.getInstance().getCurrentRoute().path);
       });
+
+  test('sub app permission explanation', async function() {
+    const isolatedAppOrigin = 'isolated-app://hubeit66v45f5a2n';
+    const regularOrigin = 'https://foo.com:443';
+
+    // Add exceptions for isolatedAppOrigin to prefs so that getOriginPermissions
+    // doesn't assert.
+    browserProxy.getCategoryListForTest(isolatedAppOrigin).forEach(category => {
+      prefs.exceptions[category].push(createRawSiteException(isolatedAppOrigin));
+    });
+
+    browserProxy.setSubAppsPermissionExplanation({
+      isSubApp: true,
+      hasSubApps: false,
+      appName: 'Sub App',
+      parentAppName: 'Parent App',
+      parentAppOrigin: 'isolated-app://hubeit66v45f5a2n',
+    });
+
+    testElement = createSiteDetails(isolatedAppOrigin);
+    await browserProxy.whenCalled('getSubAppsPermissionExplanation');
+    await flushTasks();
+
+    const explanation = testElement.shadowRoot!.querySelector<HTMLElement>(
+        '#subAppsPermissionExplanation');
+    assert(explanation);
+    assertFalse(explanation.hidden);
+    const linkElement = explanation.querySelector('localized-link');
+    assert(linkElement);
+
+    // Should contain both app name and parent app name.
+    assertTrue(linkElement.localizedString.includes('Sub App'));
+    assertTrue(linkElement.localizedString.includes('Parent App'));
+
+    browserProxy.resetResolver('getSubAppsPermissionExplanation');
+    browserProxy.setSubAppsPermissionExplanation({
+      isSubApp: false,
+      hasSubApps: true,
+      appName: 'Parent App',
+    });
+
+    // Navigate again with isolated app origin.
+    Router.getInstance().navigateTo(
+        routes.SITE_SETTINGS_SITE_DETAILS,
+        new URLSearchParams('site=' + isolatedAppOrigin));
+
+    await browserProxy.whenCalled('getSubAppsPermissionExplanation');
+    await flushTasks();
+
+    assertFalse(explanation.hidden);
+    assertTrue(linkElement.localizedString.includes('Parent App'));
+
+    browserProxy.resetResolver('getSubAppsPermissionExplanation');
+    browserProxy.setSubAppsPermissionExplanation({
+      isSubApp: false,
+      hasSubApps: false,
+    });
+
+    // Navigate with a regular origin
+    Router.getInstance().navigateTo(
+        routes.SITE_SETTINGS_SITE_DETAILS,
+        new URLSearchParams('site=' + regularOrigin));
+
+    await browserProxy.whenCalled('getSubAppsPermissionExplanation');
+    await flushTasks();
+
+    assertTrue(explanation.hidden);
+    assertEquals('', linkElement.localizedString);
+  });
+
+  test('sub app permission explanation link click', async function() {
+    const subAppOrigin = 'isolated-app://sub-app';
+    const parentAppOrigin = 'isolated-app://parent-app';
+
+    // Add exceptions for subAppOrigin and parentAppOrigin to prefs so that
+    // getOriginPermissions doesn't assert.
+    browserProxy.getCategoryListForTest(subAppOrigin).forEach(category => {
+      prefs.exceptions[category].push(createRawSiteException(subAppOrigin));
+    });
+    browserProxy.getCategoryListForTest(parentAppOrigin).forEach(category => {
+      prefs.exceptions[category].push(createRawSiteException(parentAppOrigin));
+    });
+
+    browserProxy.setSubAppsPermissionExplanation({
+      isSubApp: true,
+      hasSubApps: false,
+      appName: 'Sub App',
+      parentAppName: 'Parent App',
+      parentAppOrigin: parentAppOrigin,
+    });
+
+    testElement = createSiteDetails(subAppOrigin);
+    await browserProxy.whenCalled('getSubAppsPermissionExplanation');
+    await flushTasks();
+
+    const explanation = testElement.shadowRoot!.querySelector<HTMLElement>(
+        '#subAppsPermissionExplanation');
+    assert(explanation);
+    assertFalse(explanation.hidden);
+    const linkElement = explanation.querySelector('localized-link');
+    assert(linkElement);
+
+    // Click the link and verify navigation.
+    linkElement.dispatchEvent(new CustomEvent('link-clicked'));
+
+    assertEquals(
+        routes.SITE_SETTINGS_SITE_DETAILS.path,
+        Router.getInstance().getCurrentRoute().path);
+    assertEquals(
+        parentAppOrigin,
+        Router.getInstance().getQueryParameters().get('site'));
+  });
 });

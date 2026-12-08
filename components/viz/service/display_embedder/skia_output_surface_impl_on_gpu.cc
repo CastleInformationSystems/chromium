@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/strings/strcat.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/common/task_annotator.h"
 #include "base/threading/thread_checker.h"
@@ -32,7 +34,6 @@
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/viz/common/frame_sinks/copy_output_util.h"
-#include "components/viz/common/gpu/vulkan_context_provider.h"
 #include "components/viz/common/resources/release_callback.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "components/viz/common/skia_helper.h"
@@ -62,6 +63,7 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "gpu/command_buffer/service/skia_utils.h"
+#include "gpu/command_buffer/service/vulkan_context_provider.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_preferences.h"
 #include "gpu/ipc/common/gpu_client_ids.h"
@@ -85,6 +87,7 @@
 #include "third_party/skia/include/gpu/ganesh/SkSurfaceGanesh.h"
 #include "third_party/skia/include/gpu/ganesh/gl/GrGLBackendSurface.h"
 #include "third_party/skia/include/gpu/graphite/Context.h"
+#include "third_party/skia/include/gpu/graphite/GraphiteTypes.h"
 #include "third_party/skia/include/gpu/graphite/Surface.h"
 #include "third_party/skia/include/private/chromium/GrDeferredDisplayList.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
@@ -277,15 +280,13 @@ std::unique_ptr<SkiaOutputSurfaceImplOnGpu> SkiaOutputSurfaceImplOnGpu::Create(
     return nullptr;
   }
 
-  // Even with Vulkan/Dawn compositing, the SharedImageFactory constructor
-  // always initializes a GL-backed SharedImage factory to fall back on.
-  // Creating the GLTextureImageBackingFactory invokes GL API calls, so
-  // we need to ensure there is a current GL context.
-  if (!context_state->MakeCurrent(nullptr, true /* need_gl */)) {
-    LOG(ERROR) << "Failed to make current during initialization.";
-    return nullptr;
+  if (context_state->IsGLInitialized()) {
+    if (!context_state->MakeCurrent(nullptr, true /* need_gl */)) {
+      LOG(ERROR) << "Failed to make current during initialization.";
+      return nullptr;
+    }
+    context_state->set_need_context_state_reset(true);
   }
-  context_state->set_need_context_state_reset(true);
 
   auto impl_on_gpu = std::make_unique<SkiaOutputSurfaceImplOnGpu>(
       base::PassKey<SkiaOutputSurfaceImplOnGpu>(), deps,
@@ -389,26 +390,31 @@ SkiaOutputSurfaceImplOnGpu::~SkiaOutputSurfaceImplOnGpu() {
   // SharedContextState, we need to explicitly invoke the factory's destructor
   // before deleting ImplOnGpu's other member variables.
   shared_image_factory_.reset();
-  if (has_context && gr_context()) {
-    TRACE_EVENT0("viz", "Cleanup");
-    std::optional<gpu::raster::GrShaderCache::ScopedCacheUse> cache_use;
-    if (dependency_->GetGrShaderCache()) {
-      cache_use.emplace(dependency_->GetGrShaderCache(),
-                        gpu::kDisplayCompositorClientId);
+  if (has_context) {
+    if (gr_context()) {
+      TRACE_EVENT0("viz", "Cleanup");
+      std::optional<gpu::raster::GrShaderCache::ScopedCacheUse> cache_use;
+      if (dependency_->GetGrShaderCache()) {
+        cache_use.emplace(dependency_->GetGrShaderCache(),
+                          gpu::kDisplayCompositorClientId);
+      }
+      // This ensures any outstanding callbacks for promise images are
+      // performed.
+      GrFlushInfo flush_info = {};
+      gpu::AddVulkanCleanupTaskForSkiaFlush(
+          context_state_->vk_context_provider(), &flush_info);
+      gl::ScopedProgressReporter scoped_process_reporter(
+          context_state_->progress_reporter());
+      gr_context()->flush(flush_info);
+      gr_context()->submit(GrSyncCpu::kYes);
+    } else if (context_state_->IsGraphiteVulkan()) {
+      context_state_->FlushAndSubmit(/*sync_to_cpu=*/true);
     }
-    // This ensures any outstanding callbacks for promise images are
-    // performed.
-    GrFlushInfo flush_info = {};
-    gpu::AddVulkanCleanupTaskForSkiaFlush(context_state_->vk_context_provider(),
-                                          &flush_info);
-    gl::ScopedProgressReporter scoped_process_reporter(
-        context_state_->progress_reporter());
-    gr_context()->flush(flush_info);
-    gr_context()->submit(GrSyncCpu::kYes);
 
 #if BUILDFLAG(ENABLE_VULKAN)
     // No frame will come for us, make sure that all the cleanup is done.
-    if (context_state_->GrContextIsVulkan()) {
+    if (context_state_->GrContextIsVulkan() ||
+        context_state_->IsGraphiteVulkan()) {
       DCHECK(context_state_->vk_context_provider());
       auto* fence_helper = context_state_->vk_context_provider()
                                ->GetDeviceQueue()
@@ -557,12 +563,11 @@ void SkiaOutputSurfaceImplOnGpu::FinishPaintCurrentFrame(
 #endif
 
     const bool end_semaphores_empty = end_semaphores.empty();
-    auto result = scoped_output_device_paint_->Flush(vulkan_context_provider_,
+    bool result = scoped_output_device_paint_->Flush(vulkan_context_provider_,
                                                      std::move(end_semaphores),
                                                      std::move(on_finished));
 
-    if (result != GrSemaphoresSubmitted::kYes &&
-        !(begin_semaphores.empty() && end_semaphores_empty)) {
+    if (!result && !(begin_semaphores.empty() && end_semaphores_empty)) {
       if (!return_release_fence_cb.is_null()) {
         std::move(return_release_fence_cb).Run(gfx::GpuFenceHandle());
         return_release_fence_cb.Reset();
@@ -642,14 +647,15 @@ void SkiaOutputSurfaceImplOnGpu::FinishPaintRenderPass(
   std::vector<GrBackendSemaphore> begin_semaphores;
   std::vector<GrBackendSemaphore> end_semaphores;
 
-  int sample_count = 0;
   SkSurfaceProps surface_props;
   if (ddl) {
-    sample_count = ddl->characterization().sampleCount();
     surface_props = ddl->characterization().surfaceProps();
   }
+  // Render pass DDLs are always characterized without MSAA (see
+  // SkiaOutputSurfaceImpl::CreateGrSurfaceCharacterizationRenderPass()), and
+  // Graphite ignores the sample count.
   auto local_scoped_access = skia_representation->BeginScopedWriteAccess(
-      sample_count, surface_props, update_rect, &begin_semaphores,
+      /*final_msaa_count=*/1, surface_props, update_rect, &begin_semaphores,
       &end_semaphores,
       gpu::SharedImageRepresentation::AllowUnclearedAccess::kYes);
   if (!local_scoped_access) {
@@ -714,6 +720,7 @@ void SkiaOutputSurfaceImplOnGpu::FinishPaintRenderPass(
     }
     bool insert_success = graphite_shared_context()->insertRecording(info);
     RecordInsertRenderPassRecording(insert_success);
+    scoped_access->ApplyBackendSurfaceEndState();
     if (local_scoped_access &&
         local_scoped_access->NeedGraphiteContextSubmit()) {
       graphite_shared_context()->submit();
@@ -775,7 +782,7 @@ void SkiaOutputSurfaceImplOnGpu::FinishPaintRenderPass(
   scoped_access->ApplyBackendSurfaceEndState();
   auto result = gr_context()->flush(surface, flush_info, nullptr);
 
-  if (result != GrSemaphoresSubmitted::kYes &&
+  if (!result.fSuccess &&
       !(begin_semaphores.empty() && end_semaphores.empty())) {
     if (!return_release_fence_cb.is_null()) {
       std::move(return_release_fence_cb).Run(gfx::GpuFenceHandle());
@@ -815,16 +822,19 @@ SkiaOutputSurfaceImplOnGpu::CreateSharedImageRepresentationSkia(
     std::string_view debug_label) {
   gpu::Mailbox mailbox = gpu::Mailbox::Generate();
   bool result = shared_image_factory_->CreateSharedImage(
-      mailbox, format, size, color_space, kTopLeft_GrSurfaceOrigin,
-      kPremul_SkAlphaType, gpu::kNullSurfaceHandle,
-      CopyOutputResult::kDefaultSharedImageUsage, std::string(debug_label));
+      mailbox,
+      gpu::SharedImageInfo(format, size, color_space,
+                           CopyOutputResult::kDefaultSharedImageUsage,
+                           debug_label),
+      gpu::kNullSurfaceHandle);
   if (!result) {
     DLOG(ERROR) << "Failed to create shared image.";
     return nullptr;
   }
 
   auto representation = dependency_->GetSharedImageManager()->ProduceSkia(
-      mailbox, context_state_->memory_type_tracker(), context_state_);
+      mailbox, context_state_->memory_type_tracker(), context_state_,
+      /*required_usages=*/{});
   shared_image_factory_->DestroySharedImage(mailbox);
 
   return representation;
@@ -863,9 +873,9 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputRGBAInMemory(
       geometry.result_selection.width(), geometry.result_selection.height(),
       color_type, kPremul_SkAlphaType, sk_color_space);
   std::unique_ptr<ReadPixelsContext> context =
-      std::make_unique<ReadPixelsContext>(std::move(request),
-                                          geometry.result_selection,
-                                          dest_color_space, weak_ptr_);
+      std::make_unique<ReadPixelsContext>(
+          std::move(request), geometry.result_selection, dest_color_space,
+          geometry.tracked_element_rects, weak_ptr_);
   // Skia readback could be synchronous. Incremement counter in case
   // ReadbackCompleted is called immediately.
   num_readbacks_pending_++;
@@ -969,7 +979,8 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputRGBAInTexture(
         request->blit_request().shared_image()->mailbox();
 
     representation = dependency_->GetSharedImageManager()->ProduceSkia(
-        mailbox, context_state_->memory_type_tracker(), context_state_);
+        mailbox, context_state_->memory_type_tracker(), context_state_,
+        /*required_usages=*/{gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE});
   } else {
     auto plane_format =
         request->result_format() == CopyOutputRequest::ResultFormat::RGBA
@@ -1053,8 +1064,6 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputRGBAInTexture(
                         request->blit_request());
   }
 
-  bool should_submit_gr_context = !end_semaphores.empty();
-
   // If we are not the ones allocating the textures, they may come from a
   // GMB, in which case we need to delay sending the results until we
   // receive a callback that the GPU work has completed - otherwise,
@@ -1063,8 +1072,6 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputRGBAInTexture(
   const bool should_wait_for_gpu_work =
       request->has_blit_request() &&
       request->blit_request().populates_mappable_shared_image();
-
-  std::unique_ptr<ReadbackContextTexture> readback_context;
 
   if (should_wait_for_gpu_work) {
     // Treat the fact that we're waiting for GPU work to finish the same way
@@ -1075,70 +1082,46 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputRGBAInTexture(
 
     const gpu::Mailbox& mailbox =
         request->blit_request().shared_image()->mailbox();
-    readback_context = std::make_unique<ReadbackContextTexture>(
+    auto readback_context = std::make_unique<ReadbackContextTexture>(
         weak_ptr_, std::move(request), geometry.result_selection, mailbox,
         color_space);
-  }
-
-  bool flush_succeeded = false;
-  if (gr_context()) {
-    flush_succeeded = FlushSurface(
-        scoped_write->surface(), end_semaphores, scoped_write.get(),
-        should_wait_for_gpu_work ? &ReadbackContextTexture::OnMailboxReady
-                                 : nullptr,
-        /*graphite_finished_proc=*/nullptr, readback_context.release());
-  } else {
-    CHECK(graphite_shared_context());
-    skgpu::graphite::GpuFinishedProc graphite_proc =
-        [](void* context, skgpu::CallbackResult result) {
-          ReadbackContextTexture::OnMailboxReady(context);
-        };
-    flush_succeeded = FlushSurface(
-        scoped_write->surface(), end_semaphores, scoped_write.get(),
-        /*ganesh_finished_proc=*/nullptr,
-        should_wait_for_gpu_work ? graphite_proc : nullptr,
-        readback_context.release());
-  }
-
-  if (!flush_succeeded) {
-    // TODO(penghuang): handle vulkan device lost.
-    FailedSkiaFlush("CopyOutputRGBA FlushSurface(scoped_write->surface())");
-    return;
-  }
-
-  if (should_submit_gr_context && !gr_context()->submit()) {
-    DLOG(ERROR) << "CopyOutputRGBA gr_context->submit() failed";
-    return;
-  }
-
-  if (graphite_shared_context() && scoped_write->NeedGraphiteContextSubmit()) {
-    graphite_shared_context()->submit();
-  }
-
-  representation->SetCleared();
-
-  if (should_wait_for_gpu_work) {
     // Flow will continue after GPU work is done - see
     // `ReadbackContextTexture::OnMailboxReady()` that eventually gets
     // called.
+    std::ignore = FlushAndSubmitCopyOutput(
+        "CopyOutputRGBA", scoped_write->surface(), end_semaphores,
+        representation.get(), scoped_write.get(), std::move(readback_context));
     return;
-  }
-
-  if (request->has_blit_request()) {
-    request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
-        CopyOutputResult::Format::RGBA, geometry.result_selection,
-        request->blit_request().shared_image(),
-        std::move(blit_release_callback)));
   } else {
-    DCHECK(!blit_release_callback);
-    // Grab the mailbox before we transfer `representation`'s ownership:
-    gpu::Mailbox mailbox = representation->mailbox();
-    auto release_callback = CreateDestroyCopyOutputResourcesOnGpuThreadCallback(
-        std::move(representation));
+    // This path does not require CPU-visible GPU completion, so normal shared
+    // image synchronization is sufficient and no finished callback is needed.
+    if (!FlushAndSubmitCopyOutput("CopyOutputRGBA", scoped_write->surface(),
+                                  end_semaphores, representation.get(),
+                                  scoped_write.get())) {
+      return;
+    }
 
-    request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
-        request->result_format(), geometry.result_selection, mailbox,
-        color_space, "CopyOutputRGBAInTexture", std::move(release_callback)));
+    // End write access before sending the result to avoid racing with the
+    // client's subsequent readback.
+    scoped_write.reset();
+
+    if (request->has_blit_request()) {
+      request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
+          CopyOutputResult::Format::RGBA, geometry.result_selection,
+          request->blit_request().shared_image(),
+          std::move(blit_release_callback)));
+    } else {
+      DCHECK(!blit_release_callback);
+      // Grab the mailbox before we transfer `representation`'s ownership:
+      gpu::Mailbox mailbox = representation->mailbox();
+      auto release_callback =
+          CreateDestroyCopyOutputResourcesOnGpuThreadCallback(
+              std::move(representation));
+
+      request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
+          request->result_format(), geometry.result_selection, mailbox,
+          color_space, "CopyOutputRGBAInTexture", std::move(release_callback)));
+    }
   }
 }
 
@@ -1196,27 +1179,78 @@ bool SkiaOutputSurfaceImplOnGpu::FlushSurface(
     flush_info.fFinishedContext = finished_context;
     gpu::AddVulkanCleanupTaskForSkiaFlush(vulkan_context_provider_,
                                           &flush_info);
-    GrSemaphoresSubmitted flush_result =
+    GrDirectContext::FlushResult flush_result =
         surface ? gr_context()->flush(surface, flush_info)
                 : gr_context()->flush(flush_info);
     if (scoped_write_access) {
       scoped_write_access->ApplyBackendSurfaceEndState();
     }
-    return flush_result == GrSemaphoresSubmitted::kYes ||
-           end_semaphores.empty();
+    return flush_result.fSuccess || end_semaphores.empty();
   }
 
   CHECK(graphite_recorder());
   auto recording = graphite_recorder()->snap();
+  bool success = false;
   if (recording) {
     skgpu::graphite::InsertRecordingInfo info = {};
     info.fRecording = recording.get();
     info.fTargetSurface = surface;
     info.fFinishedContext = finished_context;
     info.fFinishedProc = graphite_finished_proc;
-    return graphite_shared_context()->insertRecording(info);
+    success = graphite_shared_context()->insertRecording(info);
   }
-  return false;
+  if (scoped_write_access) {
+    scoped_write_access->ApplyBackendSurfaceEndState();
+  }
+  return success;
+}
+
+bool SkiaOutputSurfaceImplOnGpu::FlushAndSubmitCopyOutput(
+    std::string_view copy_output_type,
+    SkSurface* surface,
+    std::vector<GrBackendSemaphore>& end_semaphores,
+    gpu::SkiaImageRepresentation* representation,
+    gpu::SkiaImageRepresentation::ScopedWriteAccess* scoped_write_access,
+    std::unique_ptr<ReadbackContextTexture> readback_context) {
+  GrGpuFinishedProc ganesh_finished_proc = nullptr;
+  skgpu::graphite::GpuFinishedProc graphite_finished_proc = nullptr;
+  if (readback_context) {
+    if (gr_context()) {
+      ganesh_finished_proc = &ReadbackContextTexture::OnMailboxReady;
+    } else {
+      CHECK(graphite_shared_context());
+      graphite_finished_proc = [](void* context, skgpu::CallbackResult result) {
+        ReadbackContextTexture::OnMailboxReady(context);
+      };
+    }
+  }
+  // The finished proc takes ownership once it is registered by FlushSurface(),
+  // including when the flush reports failure.
+  ReadbackContextTexture* finished_context = readback_context.release();
+  if (!FlushSurface(surface, end_semaphores, scoped_write_access,
+                    ganesh_finished_proc, graphite_finished_proc,
+                    finished_context)) {
+    // TODO(penghuang): handle vulkan device lost.
+    FailedSkiaFlush(base::StrCat({copy_output_type, " FlushSurface failed"}));
+    return false;
+  }
+
+  if (!end_semaphores.empty()) {
+    CHECK(gr_context());
+    if (!gr_context()->submit()) {
+      DLOG(ERROR) << copy_output_type << " gr_context->submit() failed";
+      return false;
+    }
+  }
+
+  if (graphite_shared_context() && scoped_write_access &&
+      scoped_write_access->NeedGraphiteContextSubmit()) {
+    graphite_shared_context()->submit();
+  }
+  // Mark the destination initialized only after its writes have been
+  // successfully flushed and submitted.
+  representation->SetCleared();
+  return true;
 }
 
 SkiaOutputSurfaceImplOnGpu::MailboxAccessData::MailboxAccessData() = default;
@@ -1237,7 +1271,8 @@ bool SkiaOutputSurfaceImplOnGpu::CreateDestinationImageIfNeededAndBeginAccess(
         request->blit_request().shared_image()->mailbox();
 
     representation = dependency_->GetSharedImageManager()->ProduceSkia(
-        mailbox, context_state_->memory_type_tracker(), context_state_);
+        mailbox, context_state_->memory_type_tracker(), context_state_,
+        /*required_usages=*/{gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE});
   } else {
     representation = CreateSharedImageRepresentationSkia(
         MultiPlaneFormat::kNV12, intermediate_dst_size, color_space,
@@ -1390,6 +1425,7 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputNV12(
 
   if (!intermediate_surface) {
     DVLOG(1) << "failed to create surface for the intermediate texture";
+    mailbox_access_data.scoped_write->ApplyBackendSurfaceEndState();
     // Send empty result.
     return;
   }
@@ -1418,6 +1454,7 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputNV12(
   auto intermediate_image = intermediate_surface->makeImageSnapshot();
   if (!intermediate_image) {
     DLOG(ERROR) << "failed to retrieve `intermediate_image`.";
+    mailbox_access_data.scoped_write->ApplyBackendSurfaceEndState();
     return;
   }
 
@@ -1466,22 +1503,6 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputNV12(
       request->has_blit_request() &&
       request->blit_request().populates_mappable_shared_image();
 
-  std::unique_ptr<ReadbackContextTexture> readback_context;
-  if (should_wait_for_gpu_work) {
-    // Prepare a per-CopyOutputRequest context that will be responsible for
-    // sending the CopyOutputResult:
-    readback_context = std::make_unique<ReadbackContextTexture>(
-        weak_ptr_, std::move(request), geometry.result_selection,
-        mailbox_access_data.mailbox, color_space);
-    // Treat the fact that we're waiting for GPU work to finish the same way
-    // as a readback request. This would allow us to nudge Skia to fire the
-    // callbacks. See `SkiaOutputSurfaceImplOnGpu::CheckReadbackCompletion()`.
-    ++num_readbacks_pending_;
-  }
-
-  bool should_submit_gr_context = !mailbox_access_data.end_semaphores.empty();
-  mailbox_access_data.representation->SetCleared();
-
   if (gr_context()) {
     // Flush the individual surfaces followed by flushing the context and
     // signaling.
@@ -1489,101 +1510,92 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputNV12(
     gr_context()->flush(plane_surfaces[1], GrFlushInfo());
   }
 
-  bool flush_succeeded = false;
-  if (gr_context()) {
-    flush_succeeded = FlushSurface(
-        nullptr, mailbox_access_data.end_semaphores,
-        mailbox_access_data.scoped_write.get(),
-        should_wait_for_gpu_work ? &ReadbackContextTexture::OnMailboxReady
-                                 : nullptr,
-        /*graphite_finished_proc=*/nullptr, readback_context.release());
-  } else {
-    CHECK(graphite_shared_context());
-    skgpu::graphite::GpuFinishedProc graphite_proc =
-        [](void* context, skgpu::CallbackResult result) {
-          ReadbackContextTexture::OnMailboxReady(context);
-        };
-    flush_succeeded =
-        FlushSurface(nullptr, mailbox_access_data.end_semaphores,
-                     mailbox_access_data.scoped_write.get(),
-                     /*ganesh_finished_proc=*/nullptr,
-                     should_wait_for_gpu_work ? graphite_proc : nullptr,
-                     readback_context.release());
-  }
-  if (!flush_succeeded) {
-    // TODO(penghuang): handle vulkan device lost.
-    FailedSkiaFlush("CopyOutputNV12 plane_surfaces[i]->flush()");
-    return;
-  }
-
-  if (should_submit_gr_context && !gr_context()->submit()) {
-    DLOG(ERROR) << "CopyOutputNV12 gr_context->submit() failed";
-    return;
-  }
-
-  if (graphite_shared_context() &&
-      mailbox_access_data.scoped_write->NeedGraphiteContextSubmit()) {
-    graphite_shared_context()->submit();
-  }
-
   if (should_wait_for_gpu_work) {
+    // Prepare a per-CopyOutputRequest context that will be responsible for
+    // sending the CopyOutputResult:
+    auto readback_context = std::make_unique<ReadbackContextTexture>(
+        weak_ptr_, std::move(request), geometry.result_selection,
+        mailbox_access_data.mailbox, color_space);
+    // Treat the fact that we're waiting for GPU work to finish the same way
+    // as a readback request. This would allow us to nudge Skia to fire the
+    // callbacks. See `SkiaOutputSurfaceImplOnGpu::CheckReadbackCompletion()`.
+    ++num_readbacks_pending_;
     // Flow will continue after GPU work is done - see
     // `ReadbackContextTexture::OnMailboxReady()` that eventually gets
     // called.
+    std::ignore = FlushAndSubmitCopyOutput(
+        "CopyOutputNV12", /*surface=*/nullptr,
+        mailbox_access_data.end_semaphores,
+        mailbox_access_data.representation.get(),
+        mailbox_access_data.scoped_write.get(), std::move(readback_context));
     return;
-  }
-
-  // We conditionally move from request (if `should_wait_for_gpu_work` is true),
-  // DCHECK that we don't accidentally enter this codepath after the request was
-  // moved from.
-  DCHECK(request);
-
-  switch (request->result_destination()) {
-    case CopyOutputRequest::ResultDestination::kSharedImage: {
-      if (request->has_blit_request()) {
-        request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
-            CopyOutputResult::Format::NV12, geometry.result_selection,
-            request->blit_request().shared_image(),
-            std::move(blit_release_callback)));
-      } else {
-        // In blit requests, we are not responsible for releasing the textures
-        // (the issuer of the request owns them), create the callbacks only if
-        // we don't have blit request:
-        DCHECK(!blit_release_callback);
-        auto release_callback =
-            CreateDestroyCopyOutputResourcesOnGpuThreadCallback(
-                std::move(mailbox_access_data.representation));
-
-        request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
-            CopyOutputResult::Format::NV12, geometry.result_selection,
-            mailbox_access_data.mailbox, color_space, "CopyOutputNV12",
-            std::move(release_callback)));
-      }
-      break;
+  } else {
+    // This path does not require CPU-visible GPU completion, so normal shared
+    // image synchronization is sufficient and no finished callback is needed.
+    if (!FlushAndSubmitCopyOutput("CopyOutputNV12", /*surface=*/nullptr,
+                                  mailbox_access_data.end_semaphores,
+                                  mailbox_access_data.representation.get(),
+                                  mailbox_access_data.scoped_write.get())) {
+      return;
     }
-    case CopyOutputRequest::ResultDestination::kSystemMemory: {
-      auto nv12_readback = base::MakeRefCounted<NV12PlanesReadbackContext>(
-          weak_ptr_, std::move(request), geometry.result_selection);
 
-      // Issue readbacks from the surfaces:
-      for (size_t i = 0; i < CopyOutputResult::kNV12MaxPlanes; ++i) {
-        SkISize size(plane_surfaces[i]->width(), plane_surfaces[i]->height());
-        SkImageInfo dst_info = SkImageInfo::Make(
-            size, (i == 0) ? kR8_unorm_SkColorType : kR8G8_unorm_SkColorType,
-            kUnpremul_SkAlphaType);
+    switch (request->result_destination()) {
+      case CopyOutputRequest::ResultDestination::kSharedImage: {
+        // End write access before sending the result to avoid racing with the
+        // client's subsequent readback. Nothing below borrows from it.
+        mailbox_access_data.scoped_write.reset();
 
-        auto context =
-            std::make_unique<NV12PlanePixelReadContext>(nv12_readback, i);
+        if (request->has_blit_request()) {
+          request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
+              CopyOutputResult::Format::NV12, geometry.result_selection,
+              request->blit_request().shared_image(),
+              std::move(blit_release_callback)));
+        } else {
+          // In blit requests, we are not responsible for releasing the textures
+          // (the issuer of the request owns them), create the callbacks only if
+          // we don't have blit request:
+          DCHECK(!blit_release_callback);
+          auto release_callback =
+              CreateDestroyCopyOutputResourcesOnGpuThreadCallback(
+                  std::move(mailbox_access_data.representation));
 
-        num_readbacks_pending_++;
-        plane_surfaces[i]->asyncRescaleAndReadPixels(
-            dst_info, SkIRect::MakeSize(size), SkSurface::RescaleGamma::kSrc,
-            SkSurface::RescaleMode::kRepeatedLinear,
-            &CopyOutputResultSkiaNV12::OnNV12PlaneReadbackDone,
-            context.release());
+          request->SendResult(std::make_unique<CopyOutputSharedImageResult>(
+              CopyOutputResult::Format::NV12, geometry.result_selection,
+              mailbox_access_data.mailbox, color_space, "CopyOutputNV12",
+              std::move(release_callback)));
+        }
+        break;
       }
+      case CopyOutputRequest::ResultDestination::kSystemMemory: {
+        auto nv12_readback = base::MakeRefCounted<NV12PlanesReadbackContext>(
+            weak_ptr_, std::move(request), geometry.result_selection);
 
-      break;
+        // Issue readbacks from the surfaces:
+        for (size_t i = 0; i < CopyOutputResult::kNV12MaxPlanes; ++i) {
+          SkISize size(plane_surfaces[i]->width(), plane_surfaces[i]->height());
+          SkImageInfo dst_info = SkImageInfo::Make(
+              size, (i == 0) ? kR8_unorm_SkColorType : kR8G8_unorm_SkColorType,
+              kUnpremul_SkAlphaType);
+
+          auto context =
+              std::make_unique<NV12PlanePixelReadContext>(nv12_readback, i);
+
+          num_readbacks_pending_++;
+          plane_surfaces[i]->asyncRescaleAndReadPixels(
+              dst_info, SkIRect::MakeSize(size), SkSurface::RescaleGamma::kSrc,
+              SkSurface::RescaleMode::kRepeatedLinear,
+              &CopyOutputResultSkiaNV12::OnNV12PlaneReadbackDone,
+              context.release());
+        }
+
+        // `plane_surfaces` is borrowed from `scoped_write`, and
+        // SkiaImageRepresentation::ScopedWriteAccess requires every reference
+        // to the surfaces it returns to be gone before it is destroyed, so end
+        // write access only once the readbacks have been issued.
+        mailbox_access_data.scoped_write.reset();
+
+        break;
+      }
     }
   }
 }
@@ -1765,7 +1777,7 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutput(
                         geometry.result_selection.height());
       auto context = std::make_unique<ReadPixelsContext>(
           std::move(request), geometry.result_selection, color_space,
-          weak_ptr_);
+          geometry.tracked_element_rects, weak_ptr_);
       // Skia readback could be synchronous. Incremement counter in case
       // ReadbackCompleted is called immediately.
       num_readbacks_pending_++;
@@ -1886,8 +1898,9 @@ void SkiaOutputSurfaceImplOnGpu::ScheduleOverlays(
   overlays_ = std::move(overlays);
 }
 
-void SkiaOutputSurfaceImplOnGpu::SetVSyncDisplayID(int64_t display_id) {
-  output_device_->SetVSyncDisplayID(display_id);
+void SkiaOutputSurfaceImplOnGpu::SetVSyncDisplayID(int64_t display_id,
+                                                   bool force_update) {
+  output_device_->SetVSyncDisplayID(display_id, force_update);
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -1989,7 +2002,8 @@ bool SkiaOutputSurfaceImplOnGpu::InitializeForGL() {
     }
 
 #if BUILDFLAG(IS_MAC)
-    presenter_->SetVSyncDisplayID(renderer_settings_.display_id);
+    presenter_->SetVSyncDisplayID(renderer_settings_.display_id,
+                                  /*force_update=*/false);
 #endif
 
     if (MakeCurrent(/*need_framebuffer=*/true)) {
@@ -2005,7 +2019,7 @@ bool SkiaOutputSurfaceImplOnGpu::InitializeForGL() {
         AddChildWindowToBrowser(presenter_->GetWindow());
         output_device_ = std::make_unique<SkiaOutputDeviceDComp>(
             shared_image_representation_factory_.get(), context_state_.get(),
-            std::move(presenter), feature_info_,
+            std::move(presenter), feature_info_->workarounds(),
             shared_gpu_deps_->memory_tracker(),
             GetDidSwapBuffersCompleteCallback());
 #endif  // BUILDFLAG(IS_WIN)
@@ -2035,11 +2049,8 @@ bool SkiaOutputSurfaceImplOnGpu::InitializeForGL() {
   if (dependency_->IsOffscreen()) {
     DCHECK(!gl_surface_);
   } else if (gl_surface_) {
-    // OnScreen GLSurfaces are never Surfaceless except on windows where a bit
-    // of work needed to make it use Presenter.
-#if !BUILDFLAG(IS_WIN)
+    // OnScreen GLSurfaces are never Surfaceless.
     DCHECK(!gl_surface_->IsSurfaceless());
-#endif
   } else {
     // If there is no gl_surface there must be presenter.
     DCHECK(presenter_);
@@ -2162,7 +2173,8 @@ bool SkiaOutputSurfaceImplOnGpu::InitializeForDawn() {
     AddChildWindowToBrowser(presenter_->GetWindow());
     output_device_ = std::make_unique<SkiaOutputDeviceDComp>(
         shared_image_representation_factory_.get(), context_state_.get(),
-        std::move(presenter), feature_info_, shared_gpu_deps_->memory_tracker(),
+        std::move(presenter), feature_info_->workarounds(),
+        shared_gpu_deps_->memory_tracker(),
         GetDidSwapBuffersCompleteCallback());
   } else {
     auto output_device = SkiaOutputDeviceDawn::Create(
@@ -2193,7 +2205,8 @@ bool SkiaOutputSurfaceImplOnGpu::InitializeForDawn() {
     return !!output_device_;
   }
 #elif BUILDFLAG(IS_MAC)
-  presenter_->SetVSyncDisplayID(renderer_settings_.display_id);
+  presenter_->SetVSyncDisplayID(renderer_settings_.display_id,
+                                /*force_update=*/false);
 #elif BUILDFLAG(IS_CHROMEOS)
   if (!presenter_) {
     return false;
@@ -2217,20 +2230,14 @@ bool SkiaOutputSurfaceImplOnGpu::InitializeForDawn() {
 }
 
 bool SkiaOutputSurfaceImplOnGpu::MakeCurrent(bool need_framebuffer) {
-  // Windows still uses gl_surface for DComp presentation. Once that's switched
-  // over to presenter, these DCHECKs will be actual on all platforms and code
-  // can be simplified.
-#if !BUILDFLAG(IS_WIN)
   if (gl_surface_) {
     DCHECK(context_state_->GrContextIsGL());
-    DCHECK(!gl_surface_->IsSurfaceless() || gl_surface_->IsOffscreen());
   }
-#endif
 
-  // If GL is not being used or GLSurface is not surfaceless, we can ignore
-  // making current the GLSurface for better performance.
-  bool need_fbo0 = need_framebuffer && context_state_->GrContextIsGL() &&
-                   gl_surface_ && !gl_surface_->IsSurfaceless();
+  // If GL is not being used, we can ignore making current the GLSurface for
+  // better performance.
+  bool need_fbo0 =
+      need_framebuffer && context_state_->GrContextIsGL() && gl_surface_;
 
   // need_fbo0 implies need_gl too.
   bool need_gl = need_fbo0;
@@ -2308,17 +2315,24 @@ void SkiaOutputSurfaceImplOnGpu::PostSubmit(
   overlay_pass_accesses_.clear();
 
 #if BUILDFLAG(ENABLE_VULKAN)
-  std::vector<VkSemaphore> semaphores;
+  std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>> semaphores;
   semaphores.reserve(pending_release_fence_cbs_.size());
 
   while (!pending_release_fence_cbs_.empty()) {
+    gfx::GpuFenceHandle release_fence;
+
     auto& item = pending_release_fence_cbs_.front();
-    auto release_fence = CreateReleaseFenceForVulkan(item.first);
-    if (release_fence.is_null()) {
-      LOG(ERROR) << "Unable to create a release fence for Vulkan.";
-    } else {
-      semaphores.emplace_back(GrBackendSemaphores::GetVkSemaphore(item.first));
+    VkSemaphore semaphore = GrBackendSemaphores::GetVkSemaphore(item.first);
+
+    if (semaphore != VK_NULL_HANDLE) {
+      semaphores.emplace_back(semaphore);
+
+      release_fence = CreateReleaseFenceForVulkan(semaphore);
+      if (release_fence.is_null()) {
+        LOG(ERROR) << "Unable to create a release fence for Vulkan.";
+      }
     }
+
     std::move(item.second).Run(std::move(release_fence));
     pending_release_fence_cbs_.pop_front();
   }
@@ -2457,7 +2471,7 @@ void SkiaOutputSurfaceImplOnGpu::DidSwapBuffersCompleteInternal(
   }
 
   PostTaskToClientThread(base::BindOnce(did_swap_buffer_complete_callback_,
-                                        params, pixel_size,
+                                        std::move(params), pixel_size,
                                         std::move(release_fence)));
 }
 
@@ -2584,25 +2598,14 @@ void SkiaOutputSurfaceImplOnGpu::DiscardBackbuffer() {
 
 #if BUILDFLAG(ENABLE_VULKAN)
 gfx::GpuFenceHandle SkiaOutputSurfaceImplOnGpu::CreateReleaseFenceForVulkan(
-    const GrBackendSemaphore& semaphore) {
+    VkSemaphore semaphore) {
   DCHECK(is_using_vulkan());
-
-  if (GrBackendSemaphores::GetVkSemaphore(semaphore) == VK_NULL_HANDLE) {
-    return {};
-  }
 
   auto* implementation = vulkan_context_provider_->GetVulkanImplementation();
   VkDevice device =
       vulkan_context_provider_->GetDeviceQueue()->GetVulkanDevice();
 
-  auto handle = implementation->GetSemaphoreHandle(
-      device, GrBackendSemaphores::GetVkSemaphore(semaphore));
-  if (!handle.is_valid()) {
-    vkDestroySemaphore(device, GrBackendSemaphores::GetVkSemaphore(semaphore),
-                       /*pAllocator=*/nullptr);
-    LOG(ERROR) << "Failed to create a release fence for Vulkan.";
-    return {};
-  }
+  auto handle = implementation->GetSemaphoreHandle(device, semaphore);
   return std::move(handle).ToGpuFenceHandle();
 }
 
@@ -2630,7 +2633,7 @@ gfx::GpuFenceHandle SkiaOutputSurfaceImplOnGpu::CreateReleaseFenceForGL() {
   if (gl::GLFence::IsGpuFenceSupported()) {
     auto fence = gl::GLFence::CreateForGpuFence();
     if (fence) {
-      return fence->GetGpuFence()->GetGpuFenceHandle().Clone();
+      return fence->GetGpuFenceHandle();
     }
   }
   return {};
@@ -2649,8 +2652,10 @@ void SkiaOutputSurfaceImplOnGpu::CreateSharedImage(
     return;
   }
   shared_image_factory_->CreateSharedImage(
-      mailbox, format, size, color_space, kTopLeft_GrSurfaceOrigin, alpha_type,
-      surface_handle, usage, std::move(debug_label));
+      mailbox,
+      gpu::SharedImageInfo(format, size, color_space, kTopLeft_GrSurfaceOrigin,
+                           alpha_type, usage, std::move(debug_label)),
+      surface_handle);
   skia_representations_.emplace(mailbox, nullptr);
 }
 
@@ -2667,10 +2672,13 @@ void SkiaOutputSurfaceImplOnGpu::CreateSolidColorSharedImage(
   auto pixel_span = base::byte_span_from_ref(premul_bytes);
 
   shared_image_factory_->CreateSharedImage(
-      mailbox, SinglePlaneFormat::kRGBA_8888, size, color_space,
-      kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
-      gpu::SHARED_IMAGE_USAGE_SCANOUT | gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
-      "SkiaSolidColor", pixel_span);
+      mailbox,
+      gpu::SharedImageInfo(SinglePlaneFormat::kRGBA_8888, size, color_space,
+                           kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
+                           gpu::SHARED_IMAGE_USAGE_SCANOUT |
+                               gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
+                           "SkiaSolidColor"),
+      pixel_span);
   solid_color_images_.insert(mailbox);
 }
 

@@ -4,7 +4,7 @@
 
 #include "third_party/blink/renderer/core/paint/paint_and_raster_invalidation_test.h"
 
-#include "base/test/trace_test_utils.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource_content.h"
@@ -12,6 +12,7 @@
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/testing/find_cc_layer.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -89,9 +90,12 @@ INSTANTIATE_PAINT_TEST_SUITE_P(PaintAndRasterInvalidationTest);
 class ScopedEnablePaintInvalidationTracing {
  public:
   ScopedEnablePaintInvalidationTracing() {
-    trace_event::EnableTracing(TRACE_DISABLED_BY_DEFAULT("blink.invalidation"));
+    trace_event::EnableTracingForTesting(
+        TRACE_DISABLED_BY_DEFAULT("blink.invalidation"));
   }
-  ~ScopedEnablePaintInvalidationTracing() { trace_event::DisableTracing(); }
+  ~ScopedEnablePaintInvalidationTracing() {
+    trace_event::DisableTracingForTesting();
+  }
 };
 
 TEST_P(PaintAndRasterInvalidationTest, TrackingForTracing) {
@@ -99,7 +103,7 @@ TEST_P(PaintAndRasterInvalidationTest, TrackingForTracing) {
     <style>#target { width: 100px; height: 100px; background: blue }</style>
     <div id="target"></div>
   )HTML");
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   auto& cc_layer = *GetDocument()
                         .View()
                         ->GetPaintArtifactCompositor()
@@ -131,7 +135,7 @@ TEST_P(PaintAndRasterInvalidationTest, TrackingForTracing) {
 
 TEST_P(PaintAndRasterInvalidationTest, IncrementalInvalidationExpand) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -152,7 +156,7 @@ TEST_P(PaintAndRasterInvalidationTest, IncrementalInvalidationExpand) {
 
 TEST_P(PaintAndRasterInvalidationTest, IncrementalInvalidationShrink) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -173,7 +177,7 @@ TEST_P(PaintAndRasterInvalidationTest, IncrementalInvalidationShrink) {
 
 TEST_P(PaintAndRasterInvalidationTest, IncrementalInvalidationMixed) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -194,7 +198,7 @@ TEST_P(PaintAndRasterInvalidationTest, IncrementalInvalidationMixed) {
 
 TEST_P(PaintAndRasterInvalidationTest, ResizeEmptyContent) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   // Make the view not solid color so that we can track raster invalidations.
   GetDocument().body()->setAttribute(
       html_names::kStyleAttr,
@@ -213,7 +217,7 @@ TEST_P(PaintAndRasterInvalidationTest, ResizeEmptyContent) {
 
 TEST_P(PaintAndRasterInvalidationTest, SubpixelChange) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -247,7 +251,7 @@ TEST_P(PaintAndRasterInvalidationTest, SubpixelChange) {
 
 TEST_P(PaintAndRasterInvalidationTest, SubpixelVisualRectChangeWithTransform) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
   target->setAttribute(html_names::kClassAttr, AtomicString("solid transform"));
   UpdateAllLifecyclePhasesForTest();
@@ -283,7 +287,7 @@ TEST_P(PaintAndRasterInvalidationTest, SubpixelVisualRectChangeWithTransform) {
 
 TEST_P(PaintAndRasterInvalidationTest, SubpixelWithinPixelsChange) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   LayoutObject* object = target->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -311,7 +315,7 @@ TEST_P(PaintAndRasterInvalidationTest, SubpixelWithinPixelsChange) {
 
 TEST_P(PaintAndRasterInvalidationTest, ResizeRotated) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
   target->setAttribute(html_names::kStyleAttr,
                        AtomicString("transform: rotate(45deg)"));
@@ -333,14 +337,14 @@ TEST_P(PaintAndRasterInvalidationTest, ResizeRotated) {
 
 TEST_P(PaintAndRasterInvalidationTest, ResizeRotatedChild) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(html_names::kStyleAttr,
                        AtomicString("transform: rotate(45deg); width: 200px"));
   target->SetInnerHTMLWithoutTrustedTypes(
       "<div id=child style='width: 50px; height: 50px; background: "
       "red'></div>");
   UpdateAllLifecyclePhasesForTest();
-  Element* child = GetDocument().getElementById(AtomicString("child"));
+  Element* child = GetElementById("child");
   auto* child_object = child->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -359,7 +363,7 @@ TEST_P(PaintAndRasterInvalidationTest, ResizeRotatedChild) {
 
 TEST_P(PaintAndRasterInvalidationTest, CompositedLayoutViewResize) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(html_names::kClassAttr, g_empty_atom);
   target->setAttribute(html_names::kStyleAttr, AtomicString("height: 2000px"));
   // Make the scrolling contents layer not solid color so that we can track
@@ -394,7 +398,7 @@ TEST_P(PaintAndRasterInvalidationTest, CompositedLayoutViewGradientResize) {
   SetUpHTML(*this);
   GetDocument().body()->setAttribute(html_names::kClassAttr,
                                      AtomicString("gradient"));
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(html_names::kClassAttr, g_empty_atom);
   target->setAttribute(html_names::kStyleAttr, AtomicString("height: 2000px"));
   UpdateAllLifecyclePhasesForTest();
@@ -440,7 +444,7 @@ TEST_P(PaintAndRasterInvalidationTest, NonCompositedLayoutViewResize) {
     <div id='content' style='width: 200px; height: 200px'></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  Element* iframe = GetDocument().getElementById(AtomicString("iframe"));
+  Element* iframe = GetElementById("iframe");
   LayoutView* iframe_layout_view = ChildDocument().View()->GetLayoutView();
   Element* content = ChildDocument().getElementById(AtomicString("content"));
   EXPECT_EQ(kBackgroundPaintInContentsSpace,
@@ -514,7 +518,7 @@ TEST_P(PaintAndRasterInvalidationTest, NonCompositedLayoutViewGradientResize) {
     <div id='content' style='width: 200px; height: 200px'></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  Element* iframe = GetDocument().getElementById(AtomicString("iframe"));
+  Element* iframe = GetElementById("iframe");
   const auto* iframe_layout_view = ChildDocument().View()->GetLayoutView();
   Element* content = ChildDocument().getElementById(AtomicString("content"));
 
@@ -558,7 +562,7 @@ TEST_P(PaintAndRasterInvalidationTest, NonCompositedLayoutViewGradientResize) {
 TEST_P(PaintAndRasterInvalidationTest,
        CompositedBackgroundAttachmentLocalResize) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(
       html_names::kClassAttr,
       AtomicString("solid composited scroll local-attachment border"));
@@ -566,7 +570,7 @@ TEST_P(PaintAndRasterInvalidationTest,
   target->SetInnerHTMLWithoutTrustedTypes(
       "<div id=child style='width: 500px; height: 500px'></div>",
       ASSERT_NO_EXCEPTION);
-  Element* child = GetDocument().getElementById(AtomicString("child"));
+  Element* child = GetElementById("child");
   UpdateAllLifecyclePhasesForTest();
 
   auto* target_obj = target->GetLayoutBox();
@@ -615,14 +619,14 @@ TEST_P(PaintAndRasterInvalidationTest,
 TEST_P(PaintAndRasterInvalidationTest,
        CompositedBackgroundAttachmentLocalGradientResize) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(
       html_names::kClassAttr,
       AtomicString("gradient composited scroll local-attachment border"));
   target->SetInnerHTMLWithoutTrustedTypes(
       "<div id='child' style='width: 500px; height: 500px'></div>",
       ASSERT_NO_EXCEPTION);
-  Element* child = GetDocument().getElementById(AtomicString("child"));
+  Element* child = GetElementById("child");
   UpdateAllLifecyclePhasesForTest();
 
   auto* target_obj = target->GetLayoutBox();
@@ -672,14 +676,14 @@ TEST_P(PaintAndRasterInvalidationTest,
 TEST_P(PaintAndRasterInvalidationTest,
        NonCompositedBackgroundAttachmentLocalResize) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutBox();
   target->setAttribute(html_names::kClassAttr,
                        AtomicString("translucent local-attachment scroll"));
   target->SetInnerHTMLWithoutTrustedTypes(
       "<div id=child style='width: 500px; height: 500px'></div>",
       ASSERT_NO_EXCEPTION);
-  Element* child = GetDocument().getElementById(AtomicString("child"));
+  Element* child = GetElementById("child");
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(kBackgroundPaintInContentsSpace,
             object->GetBackgroundPaintLocation());
@@ -710,7 +714,7 @@ TEST_P(PaintAndRasterInvalidationTest, CompositedSolidBackgroundResize) {
   SetPreferCompositingToLCDText(false);
 
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(html_names::kClassAttr,
                        AtomicString("solid composited scroll"));
   target->SetInnerHTMLWithoutTrustedTypes(
@@ -768,7 +772,7 @@ TEST_P(PaintAndRasterInvalidationTest, RecalcOverflowInvalidatesBackground) {
   EXPECT_FALSE(
       GetDocument().GetLayoutView()->ShouldCheckForPaintInvalidation());
 
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* container = GetElementById("container");
   container->setAttribute(html_names::kStyleAttr,
                           AtomicString("transform: translateY(1000px);"));
   GetDocument().UpdateStyleAndLayoutTree();
@@ -880,9 +884,29 @@ TEST_P(PaintAndRasterInvalidationTest, SVGWithFilterNoOpStyleUpdate) {
   GetDocument().View()->SetTracksRasterInvalidations(false);
 }
 
+TEST_P(PaintAndRasterInvalidationTest, SVGWithMultipleFiltersNoOpStyleUpdate) {
+  SetBodyInnerHTML(R"HTML(
+    <svg>
+      <filter id="f">
+        <feGaussianBlur stdDeviation="5"/>
+      </filter>
+      <rect width="100" height="100" style="filter: url(#f) blur(0px)"/>
+    </svg>
+  )HTML");
+
+  UpdateAllLifecyclePhasesForTest();
+
+  GetDocument().View()->SetTracksRasterInvalidations(true);
+  GetDocument().body()->setAttribute(html_names::kStyleAttr,
+                                     AtomicString("--x: 42"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(GetRasterInvalidationTracking()->HasInvalidations());
+  GetDocument().View()->SetTracksRasterInvalidations(false);
+}
+
 TEST_P(PaintAndRasterInvalidationTest, PaintPropertyChange) {
   SetUpHTML(*this);
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
   target->setAttribute(html_names::kClassAttr, AtomicString("solid transform"));
   UpdateAllLifecyclePhasesForTest();
@@ -922,7 +946,7 @@ TEST_P(PaintAndRasterInvalidationTest, ResizeContainerOfFixedSizeSVG) {
     </div>
   )HTML");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   LayoutObject* rect = GetLayoutObjectByElementId("rect");
   EXPECT_TRUE(static_cast<const DisplayItemClient*>(rect)->IsValid());
 
@@ -953,7 +977,7 @@ TEST_P(PaintAndRasterInvalidationTest, ScrollingInvalidatesStickyOffset) {
     </div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   scroller->setScrollTop(100);
 
   const auto* sticky = GetLayoutObjectByElementId("sticky");
@@ -1011,13 +1035,13 @@ TEST_P(PaintAndRasterInvalidationTest, NoDamageDueToFloatingPointError) {
       </div>
   )HTML");
 
-  auto* canvas = GetDocument().getElementById(AtomicString("canvas"));
+  auto* canvas = GetElementById("canvas");
   for (double x = 0; x < 200; x += 1) {
     GetDocument().View()->SetTracksRasterInvalidations(true);
     canvas->setAttribute(
         html_names::kStyleAttr,
-        AtomicString(String::Format("transform: translateX(%lfpx) scale(1.8)",
-                                    x / 1.8)));
+        AtomicString(
+            Format("transform: translateX({}px) scale(1.8)", x / 1.8)));
     UpdateAllLifecyclePhasesForTest();
     EXPECT_FALSE(GetRasterInvalidationTracking(0, "tile")->HasInvalidations());
     GetDocument().View()->SetTracksRasterInvalidations(false);
@@ -1040,7 +1064,7 @@ TEST_P(PaintAndRasterInvalidationTest, ResizeElementWhichHasNonCustomResizer) {
     <div id='target'></div>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   auto* object = target->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -1057,10 +1081,10 @@ TEST_P(PaintAndRasterInvalidationTest, ResizeElementWhichHasNonCustomResizer) {
                                   ->GetScrollableArea()
                                   ->GetScrollCornerDisplayItemClient();
   invalidations.push_back(RasterInvalidationInfo{
-      scroll_corner.Id(), scroll_corner.DebugName(), gfx::Rect(93, 93, 7, 7),
+      scroll_corner.Id(), scroll_corner.DebugName(), gfx::Rect(85, 85, 15, 15),
       PaintInvalidationReason::kLayout});
   invalidations.push_back(RasterInvalidationInfo{
-      scroll_corner.Id(), scroll_corner.DebugName(), gfx::Rect(193, 93, 7, 7),
+      scroll_corner.Id(), scroll_corner.DebugName(), gfx::Rect(185, 85, 15, 15),
       PaintInvalidationReason::kLayout});
   EXPECT_THAT(GetRasterInvalidationTracking()->Invalidations(),
               UnorderedElementsAreArray(invalidations));
@@ -1079,7 +1103,7 @@ TEST_P(PaintAndRasterInvalidationTest, VisibilityChange) {
     <div id="target"></div>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   const DisplayItemClient* client = target->GetLayoutObject();
 
   GetDocument().View()->SetTracksRasterInvalidations(true);
@@ -1128,8 +1152,7 @@ TEST_P(PaintAndRasterInvalidationTest,
   EXPECT_FALSE(target->ShouldDelayFullPaintInvalidation());
 
   // Simulate an image change notification on #target.
-  auto* anim_background_image =
-      target->StyleRef().BackgroundLayers().GetImage();
+  auto* anim_background_image = target->Style().BackgroundLayers().GetImage();
   ASSERT_TRUE(anim_background_image);
   auto* anim_image_resource_content = anim_background_image->CachedImage();
   ASSERT_TRUE(anim_image_resource_content);
@@ -1211,7 +1234,7 @@ TEST_P(PaintAndRasterInvalidationTest,
     </svg>
   )HTML");
 
-  auto* rect = GetDocument().getElementById(AtomicString("rect"));
+  auto* rect = GetElementById("rect");
   EXPECT_FALSE(rect->GetLayoutObject()->ShouldDoFullPaintInvalidation());
   rect->setAttribute(svg_names::kTransformAttr,
                      AtomicString("translate(200,100)"));
@@ -1236,7 +1259,7 @@ TEST_P(PaintAndRasterInvalidationTest, NonCompositedScrollAndRepaint) {
     After
   )HTML");
 
-  auto* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  auto* scroller = GetElementById("scroller");
   auto* child1 = GetLayoutBoxByElementId("child1");
   auto child1_id = child1->Layer()->Id();
   auto child1_name = child1->Layer()->DebugName();
@@ -1335,7 +1358,7 @@ TEST_P(PaintAndRasterInvalidationTest, NonCompositedScrollAndRepaintChild) {
     After
   )HTML");
 
-  auto* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  auto* scroller = GetElementById("scroller");
   auto* child1 = GetLayoutBoxByElementId("child1");
   auto child1_id = child1->Layer()->Id();
   auto child1_name = child1->Layer()->DebugName();
@@ -1400,7 +1423,7 @@ TEST_F(PaintInvalidatorCustomClientTest,
   // be issued via InvalidateChromeClient.
   SetBodyInnerHTML("<div id=target style='opacity: 0.99'></div>");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   ASSERT_TRUE(target);
 
   ResetInvalidationRecorded();
@@ -1415,7 +1438,7 @@ TEST_F(PaintInvalidatorCustomClientTest,
        NoInvalidationRepeatedUpdateLifecyleExceptPaint) {
   SetBodyInnerHTML("<div id=target style='opacity: 0.99'></div>");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   ASSERT_TRUE(target);
   ResetInvalidationRecorded();
 

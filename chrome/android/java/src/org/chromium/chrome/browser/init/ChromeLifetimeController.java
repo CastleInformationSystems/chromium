@@ -20,6 +20,9 @@ import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.BrowserRestartActivity;
 import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.SessionStartupPolicy;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.multiwindow.TabbedStartupCoordinator;
 
 /**
  * Answers requests to kill and (potentially) restart Chrome's main browser process.
@@ -27,9 +30,9 @@ import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
  * <p>This class fires an Intent to start the {@link BrowserRestartActivity}, which will ultimately
  * kill the main browser process from its own process.
  *
- * <p>https://crbug.com/515919 details why another Activity is used instead of using the
- * AlarmManager. https://crbug.com/545453 details why the BrowserRestartActivity handles the process
- * killing.
+ * <p>https://crbug.com/41191765 details why another Activity is used instead of using the
+ * AlarmManager. https://crbug.com/40441017 details why the BrowserRestartActivity handles the
+ * process killing.
  */
 @NullMarked
 class ChromeLifetimeController
@@ -65,24 +68,32 @@ class ChromeLifetimeController
 
     private ChromeLifetimeController() {
         mHandler = new Handler(Looper.getMainLooper());
-        mRestartRunnable =
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        fireBrowserRestartActivityIntent();
-                    }
-                };
+        mRestartRunnable = this::fireBrowserRestartActivityIntent;
     }
 
     @Override
     public void onTerminate(boolean restart) {
         mRestartChromeOnDestroy = restart;
+        // If the app is deterministically terminating (e.g. via an explicit restart or quit
+        // request), maybe persist the session state so that it can be restored on next launch
+        // when applicable.
+        TabbedStartupCoordinator.onSessionTerminated(SessionStartupPolicy.RESTORE_ALL);
 
-        // Tell all Chrome Activities to finish themselves.
+        // Tell all Chrome Activities to finish themselves. When startup window policy is enabled,
+        // the feature supports restoring all windows/tasks on subsequent launch, making it safe to
+        // remove tasks from Android Recents so they do not linger as stray tasks or interfere with
+        // instance allocation on restart.
+        boolean removeTask =
+                MultiWindowUtils.isNewStartupWindowPolicyEnabled()
+                        || MultiWindowUtils.isRestoreOnStartupPrefSupported();
         for (Activity activity : ApplicationStatus.getRunningActivities()) {
             ApplicationStatus.registerStateListenerForActivity(this, activity);
             mRemainingActivitiesCount++;
-            activity.finish();
+            if (removeTask) {
+                activity.finishAndRemoveTask();
+            } else {
+                activity.finish();
+            }
         }
 
         if (BuildCompat.isAtLeastV()) {
@@ -91,8 +102,7 @@ class ChromeLifetimeController
             mHandler.post(mRestartRunnable);
         } else {
             // Kick off a timer to kill the process after a delay, which fires only if the
-            // Activities
-            // take too long to be finished.
+            // Activities take too long to be finished.
             mHandler.postDelayed(mRestartRunnable, WATCHDOG_DELAY_MS);
         }
     }

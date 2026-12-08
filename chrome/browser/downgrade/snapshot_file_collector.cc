@@ -22,16 +22,10 @@
 #if BUILDFLAG(IS_WIN)
 #include "chrome/browser/profiles/profile_shortcut_manager_win.h"
 #include "chrome/browser/web_applications/chrome_pwa_launcher/last_browser_file_util.h"
+#include "chrome/installer/util/client_id_backup_file_manager.h"
 #endif
 
 namespace downgrade {
-
-SnapshotItemDetails::SnapshotItemDetails(base::FilePath path,
-                                         ItemType item_type,
-                                         uint64_t data_types)
-    : path(std::move(path)),
-      is_directory(item_type == ItemType::kDirectory),
-      data_types(data_types) {}
 
 // Returns a list of items to snapshot that should be directly under the user
 // data  directory.
@@ -42,6 +36,8 @@ std::vector<SnapshotItemDetails> CollectUserDataItems() {
       SnapshotItemDetails(base::FilePath(profiles::kHighResAvatarFolderName),
                           SnapshotItemDetails::ItemType::kDirectory, 0)};
 #if BUILDFLAG(IS_WIN)
+  user_data_items.emplace_back(ClientIdBackupFileManager::GetBackupFileName(),
+                               SnapshotItemDetails::ItemType::kFile, 0);
   user_data_items.emplace_back(base::FilePath(web_app::kLastBrowserFilename),
                                SnapshotItemDetails::ItemType::kFile, 0);
 #endif  // BUILDFLAG(IS_WIN)
@@ -83,11 +79,22 @@ std::vector<SnapshotItemDetails> CollectProfileItems() {
           base::FilePath(bookmarks::kLocalOrSyncableBookmarksFileName),
           SnapshotItemDetails::ItemType::kFile,
           chrome_browsing_data_remover::DATA_TYPE_BOOKMARKS),
+      SnapshotItemDetails(
+          base::FilePath(bookmarks::kEncryptedLocalOrSyncableBookmarksFileName),
+          SnapshotItemDetails::ItemType::kFile,
+          chrome_browsing_data_remover::DATA_TYPE_BOOKMARKS),
       SnapshotItemDetails(base::FilePath(bookmarks::kAccountBookmarksFileName),
                           SnapshotItemDetails::ItemType::kFile,
                           chrome_browsing_data_remover::DATA_TYPE_BOOKMARKS),
+      SnapshotItemDetails(
+          base::FilePath(bookmarks::kEncryptedAccountBookmarksFileName),
+          SnapshotItemDetails::ItemType::kFile,
+          chrome_browsing_data_remover::DATA_TYPE_BOOKMARKS),
       // Tab Restore and sessions
       SnapshotItemDetails(base::FilePath(sessions::kSessionsDirectory),
+                          SnapshotItemDetails::ItemType::kDirectory,
+                          chrome_browsing_data_remover::DATA_TYPE_HISTORY),
+      SnapshotItemDetails(base::FilePath(sessions::kEncryptedSessionsDirectory),
                           SnapshotItemDetails::ItemType::kDirectory,
                           chrome_browsing_data_remover::DATA_TYPE_HISTORY),
       // Sign-in state

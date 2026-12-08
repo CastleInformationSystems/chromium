@@ -6,8 +6,9 @@
 
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/tab_group_sync/tab_group_sync_tab_state.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/data_sharing/public/features.h"
@@ -17,12 +18,15 @@
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/saved_tab_group_tab.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
+#include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/page_transition_types.h"
 
 namespace {
 
@@ -109,7 +113,9 @@ class ListenerDeferredTest : public InProcessBrowserTest {
     saved_tab_guid_ = tab.saved_tab_guid();
   }
 
-  void AttemptNavigationFromSync(const GURL& url) {
+  void AttemptNavigationFromSync(
+      const GURL& url,
+      std::optional<std::u16string> title = std::nullopt) {
     ASSERT_FALSE(test_tab_->GetContents()->IsLoading());
 
     tab_groups::SavedTabGroupModel* stg_model = saved_tab_group_model();
@@ -129,8 +135,11 @@ class ListenerDeferredTest : public InProcessBrowserTest {
     // Create a new SavedTabGroupTab representing the remote update
     tab_groups::SavedTabGroupTab remote_tab = *existing_tab;
 
-    // Update the URL to simulate the sync change
+    // Update the URL and optional title to simulate the sync change
     remote_tab.SetURL(url);
+    if (title.has_value()) {
+      remote_tab.SetTitle(title.value());
+    }
 
     // Merge the remote tab into the model
     const tab_groups::SavedTabGroupTab* merged_tab =
@@ -149,11 +158,11 @@ class ListenerDeferredTest : public InProcessBrowserTest {
     return test_tab_->GetContents()->GetLastCommittedURL();
   }
 
- private:
+ protected:
   base::test::ScopedFeatureList features_;
 
   TabStripModel* tab_strip_model() { return browser()->tab_strip_model(); }
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
   tab_groups::SavedTabGroupModel* saved_tab_group_model() {
     tab_groups::TabGroupSyncService* service =
         tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile());
@@ -212,12 +221,14 @@ IN_PROC_BROWSER_TEST_F(ListenerDeferredTest,
   SaveGroup();
   EXPECT_EQ(GURL(kFirstURL), CurrentTabURL());
 
-  AttemptNavigationFromSync(GURL(kSecondURL));
+  AttemptNavigationFromSync(GURL(kSecondURL), u"Deferred Remote Title");
   EXPECT_EQ(GURL(kFirstURL), CurrentTabURL());
+  EXPECT_EQ(u"Deferred Remote Title", TabUIHelper::From(test_tab_)->GetTitle());
   ForegroundTestTab();
   WaitForNavigationCompleted();
 
   EXPECT_EQ(GURL(kSecondURL), CurrentTabURL());
+  EXPECT_NE(u"Deferred Remote Title", TabUIHelper::From(test_tab_)->GetTitle());
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -249,4 +260,55 @@ IN_PROC_BROWSER_TEST_F(ListenerDeferredTest,
   ForegroundTestTab();
   WaitForNavigationCompleted();
   EXPECT_EQ(GURL(kThirdURL), CurrentTabURL());
+}
+
+IN_PROC_BROWSER_TEST_F(ListenerDeferredTest, KeywordNavigationClearsTabState) {
+  ForegroundTestTab();
+  SaveGroup();
+
+  // 1. Simulate a navigation from sync to set up a "restricted" tab state.
+  // This likely creates the TabGroupSyncTabState.
+  AttemptNavigationFromSync(GURL(kSecondURL));
+
+  // Verify the tab state exists.
+  ASSERT_TRUE(TabGroupSyncTabState::FromWebContents(test_tab_->GetContents()));
+
+  // 2. Perform a browser-initiated navigation with PAGE_TRANSITION_KEYWORD
+  // and no user gesture.
+  content::NavigationController::LoadURLParams params((GURL(kThirdURL)));
+  params.transition_type = ui::PAGE_TRANSITION_KEYWORD;
+  params.has_user_gesture = false;
+
+  content::TestNavigationObserver navigation_observer(test_tab_->GetContents());
+  test_tab_->GetContents()->GetController().LoadURLWithParams(params);
+  navigation_observer.Wait();
+
+  // 3. Verify that the tab state WAS cleared.
+  // In the old code, KEYWORD (9) would have matched RELOAD (8) & mask,
+  // returning false and failing to clear the state.
+  // With the fix, it correctly identifies it as NOT a reload and clears it.
+  EXPECT_FALSE(TabGroupSyncTabState::FromWebContents(test_tab_->GetContents()));
+}
+
+IN_PROC_BROWSER_TEST_F(ListenerDeferredTest,
+                       ReloadNavigationDoesNotClearTabState) {
+  ForegroundTestTab();
+  SaveGroup();
+
+  // 1. Simulate a navigation from sync.
+  AttemptNavigationFromSync(GURL(kSecondURL));
+
+  ASSERT_TRUE(TabGroupSyncTabState::FromWebContents(test_tab_->GetContents()));
+
+  // 2. Perform a browser-initiated navigation with PAGE_TRANSITION_RELOAD.
+  content::NavigationController::LoadURLParams params((GURL(kSecondURL)));
+  params.transition_type = ui::PAGE_TRANSITION_RELOAD;
+  params.has_user_gesture = false;
+
+  content::TestNavigationObserver navigation_observer(test_tab_->GetContents());
+  test_tab_->GetContents()->GetController().LoadURLWithParams(params);
+  navigation_observer.Wait();
+
+  // 3. Verify that the tab state was NOT cleared.
+  EXPECT_TRUE(TabGroupSyncTabState::FromWebContents(test_tab_->GetContents()));
 }

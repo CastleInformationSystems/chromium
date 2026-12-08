@@ -7,6 +7,7 @@
 #include "base/types/pass_key.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/user_education/browser_help_bubble.h"
 #include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_preconditions.h"
 #include "chrome/browser/ui/views/user_education/impl/browser_user_education_context.h"
@@ -16,10 +17,11 @@
 #include "components/user_education/common/feature_promo/feature_promo_specification.h"
 #include "components/user_education/common/user_education_context.h"
 #include "components/user_education/webui/help_bubble_handler.h"
-#include "components/user_education/webui/tracked_element_help_bubble_webui_anchor.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/views/interaction/element_tracker_views.h"
+#include "ui/webui/tracked_element/tracked_element_handler.h"
+#include "ui/webui/tracked_element/tracked_element_web_ui.h"
 
 BrowserFeaturePromoController::~BrowserFeaturePromoController() {
   OnDestroying();
@@ -197,10 +199,9 @@ BrowserFeaturePromoController::GetContextForHelpBubbleImpl(
           anchor_element->AsA<views::TrackedElementViews>()) {
     browser = GetBrowserForView(view_element->view());
   } else if (auto* const webui_element =
-                 anchor_element->AsA<
-                     user_education::TrackedElementHelpBubbleWebUIAnchor>()) {
+                 anchor_element->AsA<ui::TrackedElementWebUI>()) {
     browser = webui::GetBrowserWindowInterface(
-        webui_element->handler()->GetWebContents());
+        webui_element->handler()->web_contents());
   }
   if (browser) {
     if (auto* interface = BrowserUserEducationInterface::From(browser)) {

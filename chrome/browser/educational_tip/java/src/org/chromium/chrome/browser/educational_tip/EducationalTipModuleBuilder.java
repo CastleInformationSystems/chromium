@@ -12,7 +12,6 @@ import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType;
 import org.chromium.chrome.browser.magic_stack.ModuleProvider;
@@ -41,13 +40,10 @@ public class EducationalTipModuleBuilder implements ModuleProviderBuilder {
     @Override
     public boolean build(
             ModuleDelegate moduleDelegate, Callback<ModuleProvider> onModuleBuiltCallback) {
-        if (!EducationalTipModuleUtils.isEducationalTipActive()) {
-            return false;
-        }
-
-        if (mModuleType == ModuleType.DEFAULT_BROWSER_PROMO
-                && !ChromeFeatureList.sEducationalTipDefaultBrowserPromoCard.isEnabled()) {
-            return false;
+        if (!SetupListModuleUtils.isSetupListModule(mModuleType)) {
+            if (!EducationalTipModuleUtils.isEducationalTipActive()) {
+                return false;
+            }
         }
 
         EducationalTipModuleCoordinator coordinator =
@@ -94,13 +90,8 @@ public class EducationalTipModuleBuilder implements ModuleProviderBuilder {
 
     @Override
     public boolean isEligible() {
-        if (SetupListModuleUtils.isSetupListActive()) {
-            // While the Setup List is active, it takes priority. Only modules acting as Setup List
-            // items (including dual-purpose ones like Default Browser) are eligible.
-            if (SetupListModuleUtils.isSetupListModule(mModuleType)) {
-                return SetupListModuleUtils.isModuleEligible(mModuleType);
-            }
-            return false;
+        if (SetupListModuleUtils.isSetupListModule(mModuleType)) {
+            return SetupListModuleUtils.isModuleEligible(mModuleType);
         }
 
         // When the Setup List is inactive, check if Educational Tips are active globally.

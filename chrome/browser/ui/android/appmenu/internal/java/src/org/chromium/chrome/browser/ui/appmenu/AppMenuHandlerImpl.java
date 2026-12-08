@@ -20,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
 import android.widget.Adapter;
+import android.widget.ListView;
 import android.widget.PopupWindow;
 
 import androidx.annotation.ColorInt;
@@ -28,12 +29,14 @@ import androidx.annotation.VisibleForTesting;
 import androidx.core.content.ContextCompat;
 
 import org.chromium.base.Callback;
+import org.chromium.base.CallbackUtils;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.build.annotations.RequiresNonNull;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.ConfigurationChangedObserver;
 import org.chromium.chrome.browser.lifecycle.StartStopWithNativeObserver;
@@ -58,8 +61,8 @@ import org.chromium.ui.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.BiFunction;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -73,7 +76,8 @@ class AppMenuHandlerImpl
                 AppMenu.AppMenuVisibilityDelegate,
                 StartStopWithNativeObserver,
                 ConfigurationChangedObserver,
-                FlyoutHandler<AppMenuPopup> {
+                FlyoutHandler<AppMenuPopup>,
+                HierarchicalMenuController.SubmenuObserver {
 
     /** An {@link Adapter} for the list of items in the app menu. */
     private static final class AppMenuAdapter extends ModelListAdapter {
@@ -93,7 +97,9 @@ class AppMenuHandlerImpl
 
         @Override
         public boolean isEnabled(int position) {
-            return getItemViewType(position) != AppMenuItemType.DIVIDER
+            int type = getItemViewType(position);
+            return type != AppMenuItemType.DIVIDER
+                    && type != AppMenuItemType.HEADER
                     && ((ListItem) getItem(position)).model.get(AppMenuItemProperties.ENABLED);
         }
     }
@@ -113,7 +119,7 @@ class AppMenuHandlerImpl
     private final WindowAndroid mWindowAndroid;
     private final BrowserControlsStateProvider mBrowserControlsStateProvider;
     private @Nullable ModelList mModelList;
-    private @Nullable HierarchicalMenuController mHierarchicalMenuController;
+    private @Nullable HierarchicalMenuController<AppMenuPopup> mHierarchicalMenuController;
     private final SubmenuHeaderFactory mSubmenuHeaderFactory;
     private final ListObserver<Void> mListObserver;
     private @Nullable Callback<Integer> mTestOptionsItemSelectedListener;
@@ -125,6 +131,8 @@ class AppMenuHandlerImpl
      * null} means no item will be highlighted. This value will be cleared after the menu is opened.
      */
     private @Nullable Integer mHighlightMenuId;
+
+    private boolean mShouldScrollHighlight;
 
     /**
      * Constructs an AppMenuHandlerImpl object.
@@ -225,6 +233,9 @@ class AppMenuHandlerImpl
 
     /** Called when the containing activity is being destroyed. */
     void destroy() {
+        if (mHierarchicalMenuController != null) {
+            mHierarchicalMenuController.removeObserver(this);
+        }
         // Prevent the menu window from leaking.
         if (mKeyboardVisibilityListener != null) {
             mWindowAndroid
@@ -244,15 +255,24 @@ class AppMenuHandlerImpl
     @Override
     public void setMenuHighlight(@Nullable Integer highlightItemId) {
         boolean highlighting = highlightItemId != null;
-        setMenuHighlight(highlightItemId, highlighting);
+        setMenuHighlight(highlightItemId, highlighting, /* shouldScroll= */ false);
     }
 
     @Override
     public void setMenuHighlight(
             @Nullable Integer highlightItemId, boolean shouldHighlightMenuButton) {
+        setMenuHighlight(highlightItemId, shouldHighlightMenuButton, /* shouldScroll= */ false);
+    }
+
+    @Override
+    public void setMenuHighlight(
+            @Nullable Integer highlightItemId,
+            boolean shouldHighlightMenuButton,
+            boolean shouldScroll) {
         if (mHighlightMenuId == null && highlightItemId == null) return;
         if (mHighlightMenuId != null && mHighlightMenuId.equals(highlightItemId)) return;
         mHighlightMenuId = highlightItemId;
+        mShouldScrollHighlight = shouldScroll;
         for (AppMenuObserver observer : mObservers) {
             observer.onMenuHighlightChanged(shouldHighlightMenuButton);
         }
@@ -279,6 +299,13 @@ class AppMenuHandlerImpl
     // TODO(crbug.com/40479664): Fix this properly.
     @SuppressLint("ResourceType")
     public boolean showAppMenu(@Nullable View anchorView, boolean startDragging) {
+        return showAppMenu(anchorView, startDragging, false);
+    }
+
+    @Override
+    @SuppressLint("ResourceType")
+    public boolean showAppMenu(
+            @Nullable View anchorView, boolean startDragging, boolean isFromBottomBar) {
         if (!shouldShowAppMenu() || isAppMenuShowing()) return false;
 
         TextBubble.dismissBubbles();
@@ -301,7 +328,7 @@ class AppMenuHandlerImpl
 
         // If the anchor view used to show the popup or the activity's decor view is not attached
         // to window, we don't show the app menu because the window manager might have revoked
-        // the window token for this activity. See https://crbug.com/1105831.
+        // the window token for this activity. See https://crbug.com/40706027.
         if (!mDecorView.isAttachedToWindow()
                 || !anchorView.isAttachedToWindow()
                 || !anchorView.getRootView().isAttachedToWindow()) {
@@ -321,20 +348,16 @@ class AppMenuHandlerImpl
 
         if (mHierarchicalMenuController == null) {
             mHierarchicalMenuController =
-                    new HierarchicalMenuController(
+                    new HierarchicalMenuController<>(
                             mContext, new AppMenuUtil.AppMenuKeyProvider(), mSubmenuHeaderFactory);
+            mHierarchicalMenuController.addObserver(this);
         }
 
-        mHierarchicalMenuController.setupCallbacksRecursively(
-                /* headerModelList= */ null, mModelList, () -> {});
+        mHierarchicalMenuController.setupCallbacks(
+                /* headerModelList= */ null, mModelList, CallbackUtils.emptyRunnable());
 
         if (mAppMenu == null) {
-            mAppMenu =
-                    new AppMenu(
-                            this,
-                            mContext.getResources(),
-                            mHierarchicalMenuController,
-                            mAppMenuDelegate.shouldDisableVerticalScrollbar());
+            mAppMenu = new AppMenu(this, mContext.getResources(), mHierarchicalMenuController);
             mAppMenuDragHelper = new AppMenuDragHelper(mContext, mAppMenu, itemRowHeight);
         }
 
@@ -368,7 +391,8 @@ class AppMenuHandlerImpl
                             assert false : "ModelList is null";
                             return false;
                         }
-                        return mModelList.get(index).type != AppMenuItemType.DIVIDER;
+                        int type = mModelList.get(index).type;
+                        return type != AppMenuItemType.DIVIDER && type != AppMenuItemType.HEADER;
                     }
                 };
 
@@ -381,7 +405,13 @@ class AppMenuHandlerImpl
                 mWindowAndroid.getKeyboardDelegate();
 
         // If keyboard is showing, wait until keyboard disappears to set appRect
-        if (keyboardVisibilityDelegate.isKeyboardShowing(anchorView)) {
+        if (keyboardVisibilityDelegate.isKeyboardObscuring(anchorView)) {
+            // A show may already be waiting on the keyboard. Replace it, or the listener
+            // below would remove the new one instead of itself and never be removed.
+            if (mKeyboardVisibilityListener != null) {
+                keyboardVisibilityDelegate.removeKeyboardVisibilityListener(
+                        mKeyboardVisibilityListener);
+            }
             View finalAnchorView = anchorView;
             boolean finalIsByPermanentButton = isByPermanentButton;
             mKeyboardVisibilityListener =
@@ -394,7 +424,8 @@ class AppMenuHandlerImpl
                                     finalIsByPermanentButton,
                                     rotation,
                                     mAppRect.get(),
-                                    startDragging);
+                                    startDragging,
+                                    isFromBottomBar);
                             // https://github.com/uber/NullAway/issues/1190
                             assumeNonNull(mKeyboardVisibilityListener);
                             keyboardVisibilityDelegate.removeKeyboardVisibilityListener(
@@ -410,7 +441,8 @@ class AppMenuHandlerImpl
                     isByPermanentButton,
                     rotation,
                     mAppRect.get(),
-                    startDragging);
+                    startDragging,
+                    isFromBottomBar);
         }
         return true;
     }
@@ -483,6 +515,7 @@ class AppMenuHandlerImpl
         if (!model.get(AppMenuItemProperties.ENABLED)) return;
 
         int itemId = model.get(AppMenuItemProperties.MENU_ITEM_ID);
+
         mAppMenu.setSelectedItemBeforeDismiss(true);
         mAppMenu.dismiss();
 
@@ -492,7 +525,7 @@ class AppMenuHandlerImpl
         }
 
         mAppMenuDelegate.onOptionsItemSelected(
-                itemId, mDelegate.getBundleForMenuItem(itemId), triggeringMotion);
+                itemId, mDelegate.getBundleForMenuItem(model), triggeringMotion);
     }
 
     @Override
@@ -570,7 +603,11 @@ class AppMenuHandlerImpl
 
         adapter.registerType(
                 AppMenuItemType.STANDARD,
-                new LayoutViewBuilder(standardItemResId),
+                new LayoutViewBuilder<>(standardItemResId),
+                AppMenuItemViewBinder::bindStandardItem);
+        adapter.registerType(
+                AppMenuItemType.STANDARD_NO_ICON,
+                new LayoutViewBuilder<>(R.layout.menu_item_no_icon),
                 AppMenuItemViewBinder::bindStandardItem);
         adapter.registerType(
                 AppMenuItemType.TITLE_BUTTON,
@@ -579,28 +616,65 @@ class AppMenuHandlerImpl
                     protected ViewGroup postInflationInit(ViewGroup view) {
                         ViewStub stub = view.findViewById(R.id.menu_item_container_stub);
                         stub.setLayoutResource(standardItemResId);
-                        View inflatedView = stub.inflate();
-                        inflatedView.setDuplicateParentStateEnabled(true);
+                        stub.inflate();
+                        // Omit setDuplicateParentStateEnabled(true) to allow independent focus on
+                        // primary container.
                         return view;
                     }
                 },
                 AppMenuItemViewBinder::bindTitleButtonItem);
         adapter.registerType(
                 AppMenuItemType.BUTTON_ROW,
-                new LayoutViewBuilder(R.layout.icon_row_menu_item),
+                new LayoutViewBuilder<>(R.layout.icon_row_menu_item),
                 AppMenuItemViewBinder::bindIconRowItem);
         adapter.registerType(
                 AppMenuItemType.MENU_ITEM_WITH_SUBMENU,
-                new LayoutViewBuilder(R.layout.menu_item_with_submenu),
+                new LayoutViewBuilder<>(R.layout.menu_item_with_submenu),
+                AppMenuItemViewBinder::bindItemWithSubmenu);
+        adapter.registerType(
+                AppMenuItemType.MENU_ITEM_WITH_SUBMENU_NO_ICON,
+                new LayoutViewBuilder<>(R.layout.menu_item_with_submenu_no_icon),
                 AppMenuItemViewBinder::bindItemWithSubmenu);
         adapter.registerType(
                 AppMenuItemType.SUBMENU_HEADER,
-                new LayoutViewBuilder(R.layout.submenu_header),
+                new LayoutViewBuilder<>(R.layout.submenu_header),
                 AppMenuItemViewBinder::bindSubmenuHeader);
         adapter.registerType(
                 AppMenuItemType.DIVIDER,
-                new LayoutViewBuilder(R.layout.divider_line_menu_item),
+                new LayoutViewBuilder<>(R.layout.divider_line_menu_item),
                 DividerLineMenuItemViewBinder::bind);
+        adapter.registerType(
+                AppMenuItemType.BOOKMARK,
+                new LayoutViewBuilder<>(standardItemResId),
+                AppMenuItemViewBinder::bindStandardItem);
+        adapter.registerType(
+                AppMenuItemType.TAB,
+                new LayoutViewBuilder<>(standardItemResId),
+                AppMenuItemViewBinder::bindStandardItem);
+        adapter.registerType(
+                AppMenuItemType.RECENT_ENTRY,
+                new LayoutViewBuilder<>(standardItemResId),
+                AppMenuItemViewBinder::bindStandardItem);
+        adapter.registerType(
+                AppMenuItemType.RECENT_ENTRY_NO_ICON,
+                new LayoutViewBuilder<>(R.layout.menu_item_no_icon),
+                AppMenuItemViewBinder::bindStandardItem);
+        adapter.registerType(
+                AppMenuItemType.EMPTY,
+                new LayoutViewBuilder<>(R.layout.menu_item_empty),
+                AppMenuItemViewBinder::bindStandardItem);
+        adapter.registerType(
+                AppMenuItemType.HEADER,
+                new LayoutViewBuilder<>(R.layout.menu_header),
+                AppMenuItemViewBinder::bindHeaderItem);
+        adapter.registerType(
+                AppMenuItemType.TAB_GROUP,
+                new LayoutViewBuilder<>(standardItemResId),
+                AppMenuItemViewBinder::bindStandardItem);
+        adapter.registerType(
+                AppMenuItemType.TAB_GROUP_NO_ICON,
+                new LayoutViewBuilder<>(R.layout.menu_item_no_icon),
+                AppMenuItemViewBinder::bindStandardItem);
     }
 
     private void registerViewBinders(
@@ -614,6 +688,8 @@ class AppMenuHandlerImpl
                 AppMenuItemType.BUTTON_ROW, AppMenuItemViewBinder::getIconRowItemPixelHeight);
         customSizingProviders.append(
                 AppMenuItemType.SUBMENU_HEADER, AppMenuItemViewBinder::getSubmenuHeaderPixelHeight);
+        customSizingProviders.append(
+                AppMenuItemType.HEADER, AppMenuItemViewBinder::getHeaderPixelHeight);
 
         mDelegate.registerCustomViewBinders(adapter, customSizingProviders);
     }
@@ -630,49 +706,32 @@ class AppMenuHandlerImpl
                 /* withAssertions= */ true);
     }
 
-    private void updateModelForHighlightAndClick(
-            ModelList modelList,
-            @Nullable Integer highlightedId,
-            AppMenuClickHandler appMenuClickHandler,
-            int startIndex,
-            boolean withAssertions) {
-        if (modelList == null) {
-            return;
-        }
-
-        updateModelForHighlightAndClickRecursively(
-                modelList::get,
-                modelList::size,
-                highlightedId,
-                appMenuClickHandler,
-                startIndex,
-                withAssertions);
-    }
-
     /**
-     * Recursively sets the click handler, position, and highlight state for all items in a
-     * list-like structure and its nested sub-lists. This helper is abstracted to work on any
-     * list-like structure (e.g., {@link ModelList} or {@link java.util.List}) by using function
-     * references.
+     * Sets the click handler, position, and highlight state for all items in a list-like structure.
+     * This helper is abstracted to work on any list-like structure (e.g., {@link ModelList} or
+     * {@link java.util.List}) by using function references.
      *
-     * @param itemGetter A function to retrieve a {@link ListItem} by its index (e.g., {@code
-     *     list::get}).
-     * @param sizeGetter A supplier for the list's total size (e.g., {@code list::size}).
+     * @param items A list of {@link ListItem}s.
      * @param highlightedId The menu item ID to mark as highlighted. If null, no item will be
      *     marked.
      * @param appMenuClickHandler The {@link AppMenuClickHandler} to attach to each menu item.
      * @param startIndex The index in the list to start processing from.
      * @param withAssertions Whether to run assertions (e.g., that handlers aren't already set).
      */
-    private void updateModelForHighlightAndClickRecursively(
-            Function<Integer, ListItem> itemGetter,
-            Supplier<Integer> sizeGetter,
+    private void updateModelForHighlightAndClick(
+            Iterable<ListItem> items,
             @Nullable Integer highlightedId,
             AppMenuClickHandler appMenuClickHandler,
             int startIndex,
             boolean withAssertions) {
-        for (int i = startIndex; i < sizeGetter.get(); i++) {
-            PropertyModel model = itemGetter.apply(i).model;
+        int i = 0;
+        for (ListItem item : items) {
+            if (i < startIndex) {
+                i++;
+                continue;
+            }
+
+            PropertyModel model = item.model;
 
             if (withAssertions) {
                 // Not like other keys which is set by AppMenuPropertiesDelegateImpl, CLICK_HANDLER
@@ -699,9 +758,8 @@ class AppMenuHandlerImpl
             if (model.containsKey(AppMenuItemProperties.ADDITIONAL_ICONS)) {
                 ModelList additionalIcons = model.get(AppMenuItemProperties.ADDITIONAL_ICONS);
                 if (additionalIcons != null) {
-                    updateModelForHighlightAndClickRecursively(
-                            additionalIcons::get,
-                            additionalIcons::size,
+                    updateModelForHighlightAndClick(
+                            additionalIcons,
                             highlightedId,
                             appMenuClickHandler,
                             /* startIndex= */ 0,
@@ -709,19 +767,7 @@ class AppMenuHandlerImpl
                 }
             }
 
-            if (model.containsKey(AppMenuItemWithSubmenuProperties.SUBMENU_ITEMS)) {
-                List<ListItem> submenuItems =
-                        model.get(AppMenuItemWithSubmenuProperties.SUBMENU_ITEMS);
-                if (submenuItems != null) {
-                    updateModelForHighlightAndClickRecursively(
-                            submenuItems::get,
-                            submenuItems::size,
-                            highlightedId,
-                            appMenuClickHandler,
-                            /* startIndex= */ 0,
-                            withAssertions);
-                }
-            }
+            i++;
         }
     }
 
@@ -747,7 +793,8 @@ class AppMenuHandlerImpl
             boolean isByPermanentButton,
             Integer rotation,
             Rect appRect,
-            boolean startDragging) {
+            boolean startDragging,
+            boolean isFromBottomBar) {
         // Use full size of window for abnormal appRect.
         if (appRect.left < 0 && appRect.top < 0) {
             appRect.left = 0;
@@ -755,6 +802,16 @@ class AppMenuHandlerImpl
             appRect.right = mDecorView.getWidth();
             appRect.bottom = mDecorView.getHeight();
         }
+
+        // When anchored to the bottom bar with top-anchored controls, keep the menu from growing
+        // over the top controls unless the delegate says there is nothing there to protect.
+        int reservedTopSpace =
+                isFromBottomBar
+                                && mBrowserControlsStateProvider.getControlsPosition()
+                                        == ControlsPosition.TOP
+                                && mDelegate.shouldKeepMenuBelowTopControls()
+                        ? mBrowserControlsStateProvider.getTopControlsHeight()
+                        : 0;
 
         mAppMenu.show(
                 wrapper,
@@ -768,9 +825,32 @@ class AppMenuHandlerImpl
                 mDelegate.isMenuIconAtStart(),
                 mBrowserControlsStateProvider.getControlsPosition(),
                 addTopPaddingBeforeFirstRow(),
+                isFromBottomBar,
+                reservedTopSpace,
                 this);
         assumeNonNull(mAppMenuDragHelper);
         mAppMenuDragHelper.onShow(startDragging);
+
+        // This code is responsible for scrolling the menu to show the highlighted menu,
+        // and this will apply only if requested (such as for certain IPH highlights).
+        if (mHighlightMenuId != null
+                && mModelList != null
+                && mAppMenu != null
+                && mShouldScrollHighlight) {
+            ListView listView = mAppMenu.getListView();
+            if (listView != null) {
+                for (int i = 0; i < mModelList.size(); i++) {
+                    if (Objects.equals(
+                            mModelList.get(i).model.get(AppMenuItemProperties.MENU_ITEM_ID),
+                            mHighlightMenuId)) {
+                        final int position = i;
+                        listView.post(() -> listView.smoothScrollToPosition(position));
+                        break;
+                    }
+                }
+            }
+        }
+
         clearMenuHighlight();
         RecordUserAction.record("MobileMenuShow");
         mDelegate.onMenuShown();
@@ -793,6 +873,7 @@ class AppMenuHandlerImpl
 
     @Override
     public void setWindowFocus(AppMenuPopup popupWindow, boolean hasFocus) {
+        popupWindow.setFocusable(hasFocus);
         ViewGroup contentView = (ViewGroup) popupWindow.getContentView();
         if (contentView == null) return;
 
@@ -800,22 +881,41 @@ class AppMenuHandlerImpl
     }
 
     @Override
+    public void onSubmenuLoaded(List<ListItem> items) {
+        // Submenu items are instantiated lazily via SUBMENU_PROVIDER when a submenu is opened
+        // (not present in mAdapter during AppMenu#show). Clear their hints before they are
+        // measured or displayed if the root menu hid shortcuts.
+        if (mAppMenu != null && mAppMenu.shouldHideShortcutHints()) {
+            AppMenu.clearShortcutHints(items);
+        }
+        updateModelForHighlightAndClick(
+                items, mHighlightMenuId, this, /* startIndex= */ 0, /* withAssertions= */ false);
+    }
+
+    @Override
+    public void onSubmenuEntered() {
+        if (mAppMenu != null && mAppMenu.getListView() != null) {
+            mAppMenu.getListView().setSelection(0);
+        }
+    }
+
+    @Override
     public AppMenuPopup createAndShowFlyoutPopup(
-            ListItem item, View view, Runnable dismissRunnable) {
-        AppMenuAdapter adapter = new AppMenuAdapter(getModelListSubtree(item));
+            List<ListItem> items,
+            View view,
+            Runnable dismissRunnable,
+            View.OnScrollChangeListener scrollListener) {
+        ModelList modelList = new ModelList();
+
+        assert (items.size() > 0);
+        modelList.addAll(items);
+
+        AppMenuAdapter adapter = new AppMenuAdapter(modelList);
         SparseArray<BiFunction<Context, PropertyModel, Integer>> customSizingProviders =
                 new SparseArray<>();
         registerViewBinders(adapter, customSizingProviders, mDelegate.shouldShowIconBeforeItem());
 
         assert mAppMenu != null;
-        return mAppMenu.createAndShowFlyoutPopup(adapter, view, item, dismissRunnable);
-    }
-
-    private static ModelList getModelListSubtree(ListItem item) {
-        ModelList modelList = new ModelList();
-        for (ListItem listItem : item.model.get(AppMenuItemWithSubmenuProperties.SUBMENU_ITEMS)) {
-            modelList.add(listItem);
-        }
-        return modelList;
+        return mAppMenu.createAndShowFlyoutPopup(adapter, view, dismissRunnable, scrollListener);
     }
 }

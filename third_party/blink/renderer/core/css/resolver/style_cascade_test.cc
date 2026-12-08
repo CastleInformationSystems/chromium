@@ -48,6 +48,7 @@
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
 #include "third_party/blink/renderer/core/testing/color_scheme_helper.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
@@ -192,7 +193,8 @@ class TestCascade {
   }
 
   String ComputedValue(String name) const {
-    CSSPropertyRef ref(name, GetDocument());
+    AtomicString atomic_name(name);
+    CSSPropertyRef ref(&atomic_name, GetDocument());
     DCHECK(ref.IsValid());
     const LayoutObject* layout_object = nullptr;
     bool allow_visited_style = false;
@@ -266,17 +268,17 @@ class TestCascade {
                                        const ComputedStyle* parent_style) {
     state.GetDocument().GetStyleEngine().UpdateViewportSize();
     if (parent_style) {
-      state.CreateNewStyle(*InitialStyle(state.GetDocument()), *parent_style);
-      state.SetParentStyle(parent_style);
+      state.CreateNewStyle(InitialStyle(state.GetDocument()), *parent_style);
+      state.SetParentStyle(*parent_style);
     } else {
-      state.CreateNewClonedStyle(*InitialStyle(state.GetDocument()));
+      state.CreateNewClonedStyle(InitialStyle(state.GetDocument()));
       state.SetParentStyle(InitialStyle(state.GetDocument()));
     }
     state.SetOldStyle(state.GetElement().GetComputedStyle());
     return state;
   }
 
-  static const ComputedStyle* InitialStyle(Document& document) {
+  static const ComputedStyle& InitialStyle(Document& document) {
     return document.GetStyleResolver().InitialStyleForElement();
   }
 
@@ -316,7 +318,7 @@ class TestCascade {
         true /* can_trigger_animations */);
     CSSAnimations::CalculateAnimationUpdate(
         state_.AnimationUpdate(), state_.GetElement(), state_.GetElement(),
-        state_.StyleBuilder(), state_.ParentStyle(),
+        state_.StyleBuilder(), state_.OldStyle(), state_.ParentStyle(),
         &GetDocument().GetStyleResolver(), true /* can_trigger_animations */);
   }
 
@@ -717,8 +719,9 @@ TEST_F(StyleCascadeTest, DetectCycleByName) {
   TestCascadeResolver resolver;
 
   // Two different CustomProperty instances with the same name:
-  CustomProperty a1(AtomicString("--a"), GetDocument());
-  CustomProperty a2(AtomicString("--a"), GetDocument());
+  AtomicString a_name("--a");
+  CustomProperty a1(&a_name, GetDocument());
+  CustomProperty a2(&a_name, GetDocument());
 
   {
     TestCascadeAutoLock lock(a1, resolver);
@@ -736,9 +739,12 @@ TEST_F(StyleCascadeTest, ResolverDetectCycle) {
   TestCascade cascade(GetDocument());
   TestCascadeResolver resolver;
 
-  CustomProperty a(AtomicString("--a"), GetDocument());
-  CustomProperty b(AtomicString("--b"), GetDocument());
-  CustomProperty c(AtomicString("--c"), GetDocument());
+  AtomicString a_name("--a");
+  AtomicString b_name("--b");
+  AtomicString c_name("--c");
+  CustomProperty a(&a_name, GetDocument());
+  CustomProperty b(&b_name, GetDocument());
+  CustomProperty c(&c_name, GetDocument());
 
   {
     TestCascadeAutoLock lock_a(a, resolver);
@@ -764,10 +770,14 @@ TEST_F(StyleCascadeTest, ResolverDetectNoCycle) {
   TestCascade cascade(GetDocument());
   TestCascadeResolver resolver;
 
-  CustomProperty a(AtomicString("--a"), GetDocument());
-  CustomProperty b(AtomicString("--b"), GetDocument());
-  CustomProperty c(AtomicString("--c"), GetDocument());
-  CustomProperty x(AtomicString("--x"), GetDocument());
+  AtomicString a_name("--a");
+  AtomicString b_name("--b");
+  AtomicString c_name("--c");
+  AtomicString x_name("--x");
+  CustomProperty a(&a_name, GetDocument());
+  CustomProperty b(&b_name, GetDocument());
+  CustomProperty c(&c_name, GetDocument());
+  CustomProperty x(&x_name, GetDocument());
 
   {
     TestCascadeAutoLock lock_a(a, resolver);
@@ -793,7 +803,8 @@ TEST_F(StyleCascadeTest, ResolverDetectCycleSelf) {
   TestCascade cascade(GetDocument());
   TestCascadeResolver resolver;
 
-  CustomProperty a(AtomicString("--a"), GetDocument());
+  AtomicString a_name("--a");
+  CustomProperty a(&a_name, GetDocument());
 
   {
     TestCascadeAutoLock lock(a, resolver);
@@ -811,10 +822,14 @@ TEST_F(StyleCascadeTest, ResolverDetectMultiCycle) {
   TestCascade cascade(GetDocument());
   TestCascadeResolver resolver;
 
-  CustomProperty a(AtomicString("--a"), GetDocument());
-  CustomProperty b(AtomicString("--b"), GetDocument());
-  CustomProperty c(AtomicString("--c"), GetDocument());
-  CustomProperty d(AtomicString("--d"), GetDocument());
+  AtomicString a_name("--a");
+  AtomicString b_name("--b");
+  AtomicString c_name("--c");
+  AtomicString d_name("--d");
+  CustomProperty a(&a_name, GetDocument());
+  CustomProperty b(&b_name, GetDocument());
+  CustomProperty c(&c_name, GetDocument());
+  CustomProperty d(&d_name, GetDocument());
 
   {
     AutoLock lock_a(a, resolver);
@@ -853,10 +868,14 @@ TEST_F(StyleCascadeTest, ResolverDetectMultiCycleReverse) {
   TestCascade cascade(GetDocument());
   TestCascadeResolver resolver;
 
-  CustomProperty a(AtomicString("--a"), GetDocument());
-  CustomProperty b(AtomicString("--b"), GetDocument());
-  CustomProperty c(AtomicString("--c"), GetDocument());
-  CustomProperty d(AtomicString("--d"), GetDocument());
+  AtomicString a_name("--a");
+  AtomicString b_name("--b");
+  AtomicString c_name("--c");
+  AtomicString d_name("--d");
+  CustomProperty a(&a_name, GetDocument());
+  CustomProperty b(&b_name, GetDocument());
+  CustomProperty c(&c_name, GetDocument());
+  CustomProperty d(&d_name, GetDocument());
 
   {
     AutoLock lock_a(a, resolver);
@@ -895,9 +914,12 @@ TEST_F(StyleCascadeTest, CurrentProperty) {
   TestCascade cascade(GetDocument());
   TestCascadeResolver resolver;
 
-  CustomProperty a(AtomicString("--a"), GetDocument());
-  CustomProperty b(AtomicString("--b"), GetDocument());
-  CustomProperty c(AtomicString("--c"), GetDocument());
+  AtomicString a_name("--a");
+  AtomicString b_name("--b");
+  AtomicString c_name("--c");
+  CustomProperty a(&a_name, GetDocument());
+  CustomProperty b(&b_name, GetDocument());
+  CustomProperty c(&c_name, GetDocument());
 
   EXPECT_FALSE(resolver.CurrentProperty());
   {
@@ -923,10 +945,14 @@ TEST_F(StyleCascadeTest, CycleWithExtraEdge) {
   TestCascade cascade(GetDocument());
   TestCascadeResolver resolver;
 
-  CustomProperty a(AtomicString("--a"), GetDocument());
-  CustomProperty b(AtomicString("--b"), GetDocument());
-  CustomProperty c(AtomicString("--c"), GetDocument());
-  CustomProperty d(AtomicString("--d"), GetDocument());
+  AtomicString a_name("--a");
+  AtomicString b_name("--b");
+  AtomicString c_name("--c");
+  AtomicString d_name("--d");
+  CustomProperty a(&a_name, GetDocument());
+  CustomProperty b(&b_name, GetDocument());
+  CustomProperty c(&c_name, GetDocument());
+  CustomProperty d(&d_name, GetDocument());
 
   {
     AutoLock lock_a(a, resolver);
@@ -1360,6 +1386,56 @@ TEST_F(StyleCascadeTest, CycleAttrWithVar) {
 
   cascade.Reset();
   cascade.Add("--x", "attr(data-foo type(*), abc)");
+  cascade.Apply();
+
+  EXPECT_FALSE(cascade.ComputedValue("--x"));
+}
+
+TEST_F(StyleCascadeTest, AttrInvalidArgumentGrammar) {
+  Element* element = DocumentElement();
+  TestCascade cascade(GetDocument(), element);
+  element->setAttribute(AtomicString("data-foo"), AtomicString("abc"));
+
+  cascade.Reset();
+  cascade.Add("--x", "attr(data-foo string)");
+  cascade.Apply();
+
+  EXPECT_FALSE(cascade.ComputedValue("--x"));
+}
+
+TEST_F(StyleCascadeTest, AttrArgumentGrammarWithAttr) {
+  Element* element = DocumentElement();
+  TestCascade cascade(GetDocument(), element);
+  element->setAttribute(AtomicString("data-bar"), AtomicString("3"));
+  element->setAttribute(AtomicString("data-foo"), AtomicString("data-bar"));
+
+  cascade.Reset();
+  cascade.Add("--x", "attr(attr(data-foo type(<custom-ident>)))");
+  cascade.Apply();
+
+  EXPECT_EQ("\"3\"", cascade.ComputedValue("--x"));
+}
+
+TEST_F(StyleCascadeTest, AttrArgumentGrammarWithVar) {
+  Element* element = DocumentElement();
+  TestCascade cascade(GetDocument(), element);
+
+  element->setAttribute(AtomicString("data-foo"), AtomicString("3"));
+
+  cascade.Reset();
+  cascade.Add("--y", "data-foo type(<number>)");
+  cascade.Add("--x", "attr(var(--y))");
+  cascade.Apply();
+
+  EXPECT_EQ("3", cascade.ComputedValue("--x"));
+}
+
+TEST_F(StyleCascadeTest, AttrArgumentGrammarCycle) {
+  Element* element = DocumentElement();
+  TestCascade cascade(GetDocument(), element);
+
+  cascade.Reset();
+  cascade.Add("--x", "attr(var(--x))");
   cascade.Apply();
 
   EXPECT_FALSE(cascade.ComputedValue("--x"));
@@ -2745,6 +2821,7 @@ TEST_F(StyleCascadeTest, AnimatedVisitedHighPrio) {
     )HTML");
 
   TestCascade cascade(GetDocument());
+  cascade.State().StyleBuilder().SetInsideLink(EInsideLink::kInsideVisitedLink);
   cascade.Add("color:red");
   cascade.Add("animation:test 10s -5s linear");
   cascade.Apply();
@@ -3264,7 +3341,7 @@ TEST_F(StyleCascadeTest, ApplyAfterWritingModeAdjustment) {
 }
 
 TEST_F(StyleCascadeTest, InitialTextSizeAdjust) {
-  GetDocument().GetSettings()->SetTextAutosizingEnabled(true);
+  GetDocument().GetSettings()->SetTextSizeAdjustEnabled(true);
 
   TestCascade cascade(GetDocument());
   cascade.Add("font-size:10px");
@@ -3276,7 +3353,7 @@ TEST_F(StyleCascadeTest, InitialTextSizeAdjust) {
 }
 
 TEST_F(StyleCascadeTest, NonInitialTextSizeAdjust) {
-  GetDocument().GetSettings()->SetTextAutosizingEnabled(true);
+  GetDocument().GetSettings()->SetTextSizeAdjustEnabled(true);
 
   TestCascade cascade(GetDocument());
   cascade.Add("font-size:10px");
@@ -3410,6 +3487,83 @@ TEST_F(StyleCascadeTest, VarInInternalVisitedColorShorthand) {
   const css_longhand::OutlineColor& outline_color =
       GetCSSPropertyOutlineColor();
   EXPECT_EQ(red, cascade.TakeStyle()->VisitedDependentColor(outline_color));
+}
+
+TEST_F(StyleCascadeTest, SubstituteAnimationTaintedInInternalVisitedProperty) {
+  TestCascade parent(GetDocument());
+  parent.Add("color:blue");
+  parent.Apply();
+
+  TestCascade cascade(GetDocument(), parent.TakeStyle());
+  cascade.Add(AnimationTaintedSet("--x", "green"));
+  cascade.Add("color:var(--x)");
+  cascade.Add("background-color:red",
+              {.link_match_type = CSSSelector::kMatchLink});
+  cascade.Add("background-color:var(--x)",
+              {.link_match_type = CSSSelector::kMatchVisited});
+
+  cascade.State().StyleBuilder().SetInsideLink(EInsideLink::kInsideVisitedLink);
+  cascade.Apply();
+
+  EXPECT_EQ("rgb(0, 128, 0)", cascade.ComputedValue("color"));
+  EXPECT_EQ("rgb(255, 0, 0)", cascade.ComputedValue("background-color"));
+
+  Color green(0, 128, 0);
+  const auto* style = cascade.TakeStyle();
+  EXPECT_EQ(green, style->VisitedDependentColor(GetCSSPropertyColor()));
+  EXPECT_EQ(green,
+            style->VisitedDependentColor(GetCSSPropertyBackgroundColor()));
+}
+
+TEST_F(StyleCascadeTest,
+       SubstituteAnimationTaintedInInternalVisitedPropertyDisabled) {
+  ScopedVisitedAnimationTaintedSubstitutionForTest scoped_feature(false);
+
+  TestCascade parent(GetDocument());
+  parent.Add("color:blue");
+  parent.Apply();
+
+  TestCascade cascade(GetDocument(), parent.TakeStyle());
+  cascade.Add(AnimationTaintedSet("--x", "green"));
+  cascade.Add("color:var(--x)");
+
+  cascade.State().StyleBuilder().SetInsideLink(EInsideLink::kInsideVisitedLink);
+  cascade.Apply();
+
+  // The visited color is invalid at computed-value time, and therefore
+  // inherits from the parent.
+  EXPECT_EQ("rgb(0, 128, 0)", cascade.ComputedValue("color"));
+  EXPECT_EQ(Color(0, 0, 255),
+            cascade.TakeStyle()->VisitedDependentColor(GetCSSPropertyColor()));
+}
+
+TEST_F(StyleCascadeTest, AnimatedCustomPropertyInInternalVisitedColor) {
+  RegisterProperty(GetDocument(), "--x", "<color>", "black", true);
+
+  AppendSheet(R"HTML(
+     @keyframes test {
+        from { --x: rgb(100, 100, 100); }
+        to { --x: rgb(200, 200, 200); }
+     }
+    )HTML");
+
+  TestCascade parent(GetDocument());
+  parent.Add("color:blue");
+  parent.Apply();
+
+  TestCascade cascade(GetDocument(), parent.TakeStyle());
+  cascade.State().StyleBuilder().SetInsideLink(EInsideLink::kInsideVisitedLink);
+  cascade.Add("--x:red");
+  cascade.Add("color:var(--x)");
+  cascade.Add("animation:test 10s -5s linear");
+  cascade.Apply();
+
+  cascade.AddInterpolations();
+  cascade.Apply();
+
+  EXPECT_EQ("rgb(150, 150, 150)", cascade.ComputedValue("color"));
+  EXPECT_EQ(Color(150, 150, 150),
+            cascade.TakeStyle()->VisitedDependentColor(GetCSSPropertyColor()));
 }
 
 TEST_F(StyleCascadeTest, ApplyWithFilter) {
@@ -3827,7 +3981,7 @@ TEST_F(StyleCascadeTest, UnicodeEscapeInCustomProperty) {
   cascade.Add("content", "var(--a)");
   cascade.Apply();
 
-  EXPECT_EQ(String::FromUTF8("\"日本\""), cascade.ComputedValue("content"));
+  EXPECT_EQ(String::FromUtf8("\"日本\""), cascade.ComputedValue("content"));
 }
 
 TEST_F(StyleCascadeTest, GetCascadedValues) {
@@ -4072,13 +4226,12 @@ class NullAnchorEvaluator : public AnchorEvaluator {
  public:
   std::optional<LayoutUnit> Evaluate(
       const AnchorQuery&,
-      const StylePositionAnchor& position_anchor,
+      const DefaultAnchorData&,
       const std::optional<PositionAreaOffsets>&) override {
     return std::nullopt;
   }
   std::optional<PositionAreaOffsets> ComputePositionAreaOffsetsForLayout(
-      const StylePositionAnchor&,
-      PositionArea) override {
+      const DefaultAnchorData&) override {
     return PositionAreaOffsets();
   }
   std::optional<PhysicalOffset> ComputeAnchorCenterOffsets(
@@ -4359,7 +4512,7 @@ class TopAnchorEvaluator : public NullAnchorEvaluator {
  public:
   std::optional<LayoutUnit> Evaluate(
       const AnchorQuery&,
-      const StylePositionAnchor& position_anchor,
+      const DefaultAnchorData&,
       const std::optional<PositionAreaOffsets>&) override {
     if (GetMode() == Mode::kTop) {
       return LayoutUnit(1);
@@ -4389,7 +4542,7 @@ TEST_F(StyleCascadeTest, FlipToAnchorInvalid) {
 
 TEST_F(StyleCascadeTest, AutoBaseValueShorthand) {
   SetBodyInnerHTML("<select id=select></select>");
-  Element* select = GetDocument().getElementById(AtomicString("select"));
+  Element* select = GetElementById("select");
   ASSERT_TRUE(select);
 
   const CSSPropertyValueSet* set = css_test_helpers::ParseDeclarationBlock(
@@ -4408,7 +4561,7 @@ TEST_F(StyleCascadeTest, AutoBaseValueShorthand) {
 
 TEST_F(StyleCascadeTest, RevertInAutoBaseValue) {
   SetBodyInnerHTML("<select id=select></select>");
-  Element* select = GetDocument().getElementById(AtomicString("select"));
+  Element* select = GetElementById("select");
   ASSERT_TRUE(select);
 
   const CSSPropertyValueSet* set = css_test_helpers::ParseDeclarationBlock(
@@ -4426,7 +4579,7 @@ TEST_F(StyleCascadeTest, RevertInAutoBaseValue) {
 
 TEST_F(StyleCascadeTest, EnvInAutoBaseValue) {
   SetBodyInnerHTML("<select id=select></select>");
-  Element* select = GetDocument().getElementById(AtomicString("select"));
+  Element* select = GetElementById("select");
   ASSERT_TRUE(select);
 
   // UA styles don't use var(), but they could conceivably use env().
@@ -4445,7 +4598,7 @@ TEST_F(StyleCascadeTest, EnvInAutoBaseValue) {
 
 TEST_F(StyleCascadeTest, AutoBaseCycle) {
   SetBodyInnerHTML("<select id=select></select>");
-  Element* select = GetDocument().getElementById(AtomicString("select"));
+  Element* select = GetElementById("select");
   ASSERT_TRUE(select);
 
   const CSSPropertyValueSet* set = css_test_helpers::ParseDeclarationBlock(
@@ -4468,7 +4621,7 @@ TEST_F(StyleCascadeTest, RevertRuleInInternalAutoBase_NoBase) {
   ScopedCSSRevertRuleForTest revert_rule_feature(false);
 
   SetBodyInnerHTML("<select id=select></select>");
-  Element* select = GetDocument().getElementById(AtomicString("select"));
+  Element* select = GetElementById("select");
   ASSERT_TRUE(select);
 
   const CSSPropertyValueSet* ua_set = css_test_helpers::ParseDeclarationBlock(
@@ -4494,7 +4647,7 @@ TEST_F(StyleCascadeTest, RevertRuleInInternalAutoBase_Base) {
   ScopedCSSRevertRuleForTest revert_rule_feature(false);
 
   SetBodyInnerHTML("<select id=select></select>");
-  Element* select = GetDocument().getElementById(AtomicString("select"));
+  Element* select = GetElementById("select");
   ASSERT_TRUE(select);
 
   const CSSPropertyValueSet* ua_set = css_test_helpers::ParseDeclarationBlock(
@@ -4816,4 +4969,37 @@ TEST_F(StyleCascadeTest, CSSFunctionDoesNotExistInShorthand) {
   }
 }
 
+// When `line-clamp` is exposed as a longhand, it overlaps with
+// `-alternative-webkit-line-clamp`.
+TEST_F(StyleCascadeTest, LineClampCascadeOrder) {
+  ScopedCSSLineClampForTest scoped_feature1(true);
+  ScopedCSSLineClampAsShorthandForTest scoped_feature2(false);
+
+  {
+    TestCascade cascade(GetDocument());
+    cascade.Add("line-clamp", "6 auto");
+    cascade.Add("-webkit-line-clamp", "3");
+    cascade.Apply();
+    EXPECT_EQ("3 -webkit-legacy", cascade.ComputedValue("line-clamp"));
+    EXPECT_EQ("3", cascade.ComputedValue("-webkit-line-clamp"));
+  }
+
+  {
+    TestCascade cascade(GetDocument());
+    cascade.Add("-webkit-line-clamp", "3");
+    cascade.Add("line-clamp", "none");
+    cascade.Apply();
+    EXPECT_EQ("none", cascade.ComputedValue("line-clamp"));
+    EXPECT_EQ("none", cascade.ComputedValue("-webkit-line-clamp"));
+  }
+
+  {
+    TestCascade cascade(GetDocument());
+    cascade.Add("-webkit-line-clamp", "3", Origin::kUser);
+    cascade.Add("line-clamp", "6 auto", Origin::kAuthor);
+    cascade.Apply();
+    EXPECT_EQ("6 auto", cascade.ComputedValue("line-clamp"));
+    EXPECT_EQ(nullptr, cascade.ComputedValue("-webkit-line-clamp"));
+  }
+}
 }  // namespace blink

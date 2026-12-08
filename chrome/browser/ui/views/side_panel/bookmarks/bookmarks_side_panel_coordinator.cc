@@ -5,11 +5,10 @@
 #include "chrome/browser/ui/views/side_panel/bookmarks/bookmarks_side_panel_coordinator.h"
 
 #include "base/functional/callback.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -22,6 +21,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/base/unowned_user_data/user_data_factory.h"
 #include "ui/views/vector_icons.h"
 #include "ui/views/view_class_properties.h"
 
@@ -31,17 +31,29 @@ BEGIN_TEMPLATE_METADATA(SidePanelWebUIViewT_BookmarksSidePanelUI,
                         SidePanelWebUIViewT)
 END_METADATA
 
-BookmarksSidePanelCoordinator::BookmarksSidePanelCoordinator() = default;
+DEFINE_USER_DATA(BookmarksSidePanelCoordinator);
 
-void BookmarksSidePanelCoordinator::CreateAndRegisterEntry(
-    SidePanelRegistry* global_registry) {
-  global_registry->Register(std::make_unique<SidePanelEntry>(
+// static
+BookmarksSidePanelCoordinator* BookmarksSidePanelCoordinator::From(
+    BrowserWindowInterface* browser) {
+  return browser ? BookmarksSidePanelCoordinator::Get(
+                       browser->GetUnownedUserDataHost())
+                 : nullptr;
+}
+
+BookmarksSidePanelCoordinator::BookmarksSidePanelCoordinator(
+    ui::UnownedUserDataHost& unowned_user_data_host,
+    SidePanelRegistry& global_registry)
+    : scoped_unowned_user_data_(unowned_user_data_host, *this) {
+  global_registry.Register(std::make_unique<SidePanelEntry>(
       SidePanelEntry::Key(SidePanelEntry::Id::kBookmarks),
       base::BindRepeating(
           &BookmarksSidePanelCoordinator::CreateBookmarksWebView,
           base::Unretained(this)),
       /*default_content_width_callback=*/base::NullCallback()));
 }
+
+BookmarksSidePanelCoordinator::~BookmarksSidePanelCoordinator() = default;
 
 std::unique_ptr<views::View>
 BookmarksSidePanelCoordinator::CreateBookmarksWebView(

@@ -29,13 +29,13 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.RuntimeEnvironment;
-
 import org.chromium.base.Callback;
+import org.chromium.base.ContextUtils;
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.actor.ActorKeyedService;
 import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
+import org.chromium.chrome.browser.actor.StoppedReason;
 import org.chromium.chrome.browser.collaboration.CollaborationServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabGroupUtils.GroupsPendingDestroy;
@@ -54,7 +54,6 @@ import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
 import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.data_sharing.DataSharingService;
 import org.chromium.components.data_sharing.member_role.MemberRole;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
@@ -71,16 +70,13 @@ public class TabModelRemoverUnitTest {
     private static final String COLLABORATION_ID = "collaboration";
     private static final String TAB_GROUP_TITLE = "My Title";
     private static final LocalTabGroupId TAB_GROUP_1 = new LocalTabGroupId(new Token(1L, 2L));
-    private static final int ROOT_ID_1 = 1;
     private static final LocalTabGroupId TAB_GROUP_2 = new LocalTabGroupId(new Token(2L, 3L));
-    private static final int ROOT_ID_2 = 3;
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private Profile mProfile;
     @Mock private IdentityServicesProvider mIdentityServicesProvider;
     @Mock private IdentityManager mIdentityManager;
-    @Mock private TabGroupModelFilterInternal mTabGroupModelFilter;
     @Mock private TabModelRemoverFlowHandler mHandler;
     @Mock private ModalDialogManager mModalDialogManager;
     @Mock private TabCreator mTabCreator;
@@ -110,8 +106,7 @@ public class TabModelRemoverUnitTest {
 
         IdentityServicesProvider.setInstanceForTests(mIdentityServicesProvider);
         when(mIdentityServicesProvider.getIdentityManager(mProfile)).thenReturn(mIdentityManager);
-        when(mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN))
-                .thenReturn(TestAccounts.ACCOUNT1);
+        when(mIdentityManager.getPrimaryAccountInfo()).thenReturn(TestAccounts.ACCOUNT1);
 
         DataSharingServiceFactory.setForTesting(mDataSharingService);
         CollaborationServiceFactory.setForTesting(mCollaborationService);
@@ -125,10 +120,9 @@ public class TabModelRemoverUnitTest {
         mTabModel.setActive(true);
 
         when(mTabModel.isIncognitoBranded()).thenReturn(false);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
-        when(mTabGroupModelFilter.tabGroupExists(TAB_GROUP_1.tabGroupId)).thenReturn(true);
-        when(mTabGroupModelFilter.tabGroupExists(TAB_GROUP_2.tabGroupId)).thenReturn(true);
-        when(mTabGroupModelFilter.getTabGroupTitle(any(Token.class))).thenReturn(TAB_GROUP_TITLE);
+        when(mTabModel.containsTabGroup(TAB_GROUP_1.tabGroupId)).thenReturn(true);
+        when(mTabModel.containsTabGroup(TAB_GROUP_2.tabGroupId)).thenReturn(true);
+        when(mTabModel.getTabGroupTitle(any(Token.class))).thenReturn(TAB_GROUP_TITLE);
 
         doAnswer(
                         invocation -> {
@@ -141,9 +135,9 @@ public class TabModelRemoverUnitTest {
 
         mTabModelRemover =
                 new TabModelRemover(
-                        RuntimeEnvironment.application,
+                        ContextUtils.getApplicationContext(),
                         mModalDialogManager,
-                        () -> mTabGroupModelFilter);
+                        () -> mTabModel);
         mHandlerInOrder = inOrder(mHandler);
 
         mSavedTabGroup1 = new SavedTabGroup();
@@ -169,8 +163,8 @@ public class TabModelRemoverUnitTest {
     }
 
     @Test
-    public void testGetTabGroupModelFilter() {
-        assertEquals(mTabGroupModelFilter, mTabModelRemover.getTabGroupModelFilter());
+    public void testGetTabModelInternal() {
+        assertEquals(mTabModel, mTabModelRemover.getTabModelInternal());
     }
 
     @Test
@@ -501,6 +495,7 @@ public class TabModelRemoverUnitTest {
         mOnResultCaptor.getValue().onResult(ActionConfirmationResult.CONFIRMATION_POSITIVE);
 
         mHandlerInOrder.verify(mHandler).getOngoingActorTasks();
+        verify(mActorKeyedService).stopTask(1, StoppedReason.STOPPED_BY_USER);
         mHandlerInOrder.verify(mHandler).performAction();
         verifyNoMoreInteractions(mHandler);
     }

@@ -6,7 +6,9 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
+#include "base/byte_size.h"
 #include "base/check_op.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -175,7 +177,9 @@ void SyncLoadContext::OnReceivedRedirect(
     const net::RedirectInfo& redirect_info,
     network::mojom::URLResponseHeadPtr head,
     FollowRedirectCallback follow_redirect_callback) {
-  DCHECK(!Completed());
+  CHECK(!Completed());
+  CHECK(!follow_redirect_callback_);
+  CHECK(!deferred_completion_status_);
 
   if (has_authorization_header_ &&
       !url::IsSameOriginWith(response_->url, redirect_info.new_url)) {
@@ -194,19 +198,29 @@ void SyncLoadContext::OnReceivedRedirect(
 void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
                                      net::HttpRequestHeaders modified_headers) {
   CHECK(follow_redirect_callback_);
+  if (deferred_completion_status_) {
+    follow_redirect_callback_.Reset();
+    response_->redirect_info.reset();
+    *context_for_redirect_ = nullptr;
+    OnCompletedRequest(
+        *std::exchange(deferred_completion_status_, std::nullopt));
+    return;
+  }
   if (!signals_->RestartAfterRedirect()) {
     CancelRedirect();
     return;
   }
 
-  response_->redirect_info = net::RedirectInfo();
+  response_->redirect_info.reset();
   *context_for_redirect_ = nullptr;
   std::move(follow_redirect_callback_)
       .Run(std::move(removed_headers), std::move(modified_headers));
 }
 
 void SyncLoadContext::CancelRedirect() {
-  response_->redirect_info = net::RedirectInfo();
+  follow_redirect_callback_.Reset();
+  deferred_completion_status_.reset();
+  response_->redirect_info.reset();
   *context_for_redirect_ = nullptr;
 
   response_->error_code = net::ERR_ABORTED;
@@ -217,7 +231,9 @@ void SyncLoadContext::OnReceivedResponse(
     network::mojom::URLResponseHeadPtr head,
     mojo::ScopedDataPipeConsumerHandle body,
     std::optional<mojo_base::BigBuffer> cached_metadata) {
-  DCHECK(!Completed());
+  CHECK(!Completed());
+  CHECK(!follow_redirect_callback_);
+  CHECK(!deferred_completion_status_);
   response_->head = std::move(head);
 
   if (!body) {
@@ -231,7 +247,7 @@ void SyncLoadContext::OnReceivedResponse(
     blob_response_started_ = true;
 
     download_to_blob_registry_->RegisterFromStream(
-        String(response_->head->mime_type), "",
+        String(response_->head->mime_type),
         std::max<int64_t>(0, response_->head->content_length), std::move(body),
         mojo::NullAssociatedRemote(),
         base::BindOnce(&SyncLoadContext::OnFinishCreatingBlob,
@@ -251,7 +267,8 @@ void SyncLoadContext::OnReceivedResponse(
   body_watcher_.ArmOrNotify();
 }
 
-void SyncLoadContext::OnTransferSizeUpdated(int transfer_size_diff) {}
+void SyncLoadContext::OnTransferSizeUpdated(base::ByteSize transfer_size_diff) {
+}
 
 void SyncLoadContext::OnCompletedRequest(
     const network::URLLoaderCompletionStatus& status) {
@@ -260,16 +277,33 @@ void SyncLoadContext::OnCompletedRequest(
     // the response.
     return;
   }
+  if (follow_redirect_callback_) {
+    // Defer completion until FollowRedirect() or CancelRedirect() runs so
+    // `response_` is not mutated and `this` is not deleted while the calling
+    // thread is handling the redirect.
+    if (!deferred_completion_status_) {
+      network::URLLoaderCompletionStatus deferred_status = status;
+      // Completing with `net::OK` before the redirect is followed means no
+      // final `OnReceivedResponse()` was received. Coerce it to `ERR_FAILED`
+      // so `URLLoader::LoadSynchronously()` does not treat the unfollowed
+      // redirect's URL and headers as a valid final response in release builds
+      // (where `MojoURLLoaderClient::OnComplete()`'s `DCHECK` is compiled out).
+      if (deferred_status.error_code == net::OK) {
+        deferred_status.error_code = net::ERR_FAILED;
+      }
+      deferred_completion_status_ = std::move(deferred_status);
+    }
+    return;
+  }
   request_completed_ = true;
   response_->error_code = status.error_code;
   response_->extended_error_code = status.extended_error_code;
   response_->resolve_error_info = status.resolve_error_info;
   response_->should_collapse_initiator = status.should_collapse_initiator;
   response_->cors_error = status.cors_error_status;
-  response_->head->encoded_data_length = status.encoded_data_length;
-  DCHECK_GE(status.encoded_body_length, 0);
-  response_->head->encoded_body_length =
-      network::mojom::EncodedBodyLength::New(status.encoded_body_length);
+  response_->head->encoded_data_length = status.encoded_data_length.InBytes();
+  response_->head->encoded_body_length = network::mojom::EncodedBodyLength::New(
+      status.encoded_body_length.InBytes());
   if ((blob_response_started_ && !blob_finished_) || body_handle_.is_valid()) {
     // The body is still begin downloaded as a Blob, or being read through the
     // handle. Wait until it's completed.
@@ -345,6 +379,9 @@ void SyncLoadContext::OnTimeout() {
 void SyncLoadContext::CompleteRequest() {
   DCHECK(blob_finished_ || (mode_ != Mode::kBlob));
   DCHECK(!body_handle_.is_valid());
+  CHECK(!follow_redirect_callback_);
+  CHECK(!deferred_completion_status_);
+  CHECK(!*context_for_redirect_);
   body_watcher_.Cancel();
   signals_->SignalRedirectOrResponseComplete();
   signals_ = nullptr;

@@ -7,7 +7,7 @@
 #include <memory>
 
 #include "ash/constants/ash_features.h"
-#include "ash/constants/ash_pref_names.h"
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/login/mock_login_screen_client.h"
 #include "ash/public/cpp/reauth_reason.h"
 #include "ash/test/ash_test_helper.h"
@@ -17,11 +17,9 @@
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/saml/mock_lock_handler.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/common/pref_names.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
@@ -140,6 +138,7 @@ void LockScreenReauthManagerTest::SetUp() {
 }
 
 void LockScreenReauthManagerTest::TearDown() {
+  DestroyLockScreenReauthManager();
   ash_test_helper_.TearDown();
   proximity_auth::ScreenlockBridge::Get()->SetLockHandler(nullptr);
 }
@@ -147,7 +146,8 @@ void LockScreenReauthManagerTest::TearDown() {
 void LockScreenReauthManagerTest::CreateLockScreenReauthManager() {
   DestroyLockScreenReauthManager();
   manager_ = std::make_unique<LockScreenReauthManager>(
-      TestingBrowserProcess::GetGlobal()->local_state(), primary_profile_);
+      TestingBrowserProcess::GetGlobal()->local_state(), primary_profile_,
+      IdentityManagerFactory::GetForProfile(primary_profile_));
   manager_->SetClockForTesting(test_environment_.GetMockClock());
   manager_->SetGetAuthfactorsConfigurationCallbackForTesting(
       auth_configuration_exit_future.GetRepeatingCallback());
@@ -236,7 +236,7 @@ TEST_F(LockScreenReauthManagerTest, ReauthenticateRequiredByTimelimitPolicy) {
 
 TEST_F(LockScreenReauthManagerTest, ReauthenticateResetByToken) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, true);
+      ash::prefs::kLockScreenReauthenticationEnabled, true);
   CreateLockScreenReauthManager();
   fake_user_manager_->SaveForceOnlineSignin(saml_login_account_id1_, true);
   MaybeForceReauthOnLockScreen(
@@ -246,7 +246,7 @@ TEST_F(LockScreenReauthManagerTest, ReauthenticateResetByToken) {
 
 TEST_F(LockScreenReauthManagerTest, ReauthenticateSetOnLock) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, true);
+      ash::prefs::kLockScreenReauthenticationEnabled, true);
   CreateLockScreenReauthManager();
   EXPECT_CALL(lock_handler_,
               SetAuthType(saml_login_account_id1_,
@@ -263,7 +263,7 @@ TEST_F(LockScreenReauthManagerTest, ReauthenticateSetOnLock) {
 // user who locked the screen. As a result screen remains locked.
 TEST_F(LockScreenReauthManagerTest, AuthenticateWithIncorrectUser) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, true);
+      ash::prefs::kLockScreenReauthenticationEnabled, true);
   CreateLockScreenReauthManager();
   EXPECT_CALL(lock_handler_,
               SetAuthType(saml_login_account_id1_,
@@ -361,7 +361,7 @@ TEST_F(LockScreenReauthManagerTest, FlowTriggeredByPolicyAndInvalidToken) {
 
 TEST_F(LockScreenReauthManagerTest, PolicySetToFalse) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, false);
+      ash::prefs::kLockScreenReauthenticationEnabled, false);
   CreateLockScreenReauthManager();
   EXPECT_FALSE(manager_->ShouldPasswordSyncTriggerReauth());
 }
@@ -373,7 +373,7 @@ TEST_F(LockScreenReauthManagerTest, PolicyNotSet) {
 
 TEST_F(LockScreenReauthManagerTest, ReauthWithLocalPasswordEnabled) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, true);
+      ash::prefs::kLockScreenReauthenticationEnabled, true);
   // Remove the online password as an auth factor to test local password only.
   ClearAuthFactors(saml_login_account_id1_);
   SetCryptohomePassword(saml_login_account_id1_,
@@ -388,7 +388,7 @@ TEST_F(LockScreenReauthManagerTest, ReauthWithLocalPasswordEnabled) {
 
 TEST_F(LockScreenReauthManagerTest, ReauthWithGaiaPasswordEnabled) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, true);
+      ash::prefs::kLockScreenReauthenticationEnabled, true);
   // Online Password is already added as a factor.
   CreateLockScreenReauthManager();
   LockScreen();
@@ -400,7 +400,7 @@ TEST_F(LockScreenReauthManagerTest, ReauthWithGaiaPasswordEnabled) {
 
 TEST_F(LockScreenReauthManagerTest, ReauthWithPinAndGaiaPasswordEnabled) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, true);
+      ash::prefs::kLockScreenReauthenticationEnabled, true);
   // Online Password is already added as a factor.
   SetCryptohomePin(saml_login_account_id1_);
   CreateLockScreenReauthManager();
@@ -413,7 +413,7 @@ TEST_F(LockScreenReauthManagerTest, ReauthWithPinAndGaiaPasswordEnabled) {
 
 TEST_F(LockScreenReauthManagerTest, ReauthWithPinEnabled) {
   primary_profile_->GetPrefs()->SetBoolean(
-      prefs::kLockScreenReauthenticationEnabled, true);
+      ash::prefs::kLockScreenReauthenticationEnabled, true);
   // Remove the online password as an auth factor to test pin only.
   ClearAuthFactors(saml_login_account_id1_);
   SetCryptohomePin(saml_login_account_id1_);
@@ -448,7 +448,7 @@ TEST_P(AutoStartLockScreenReauthManagerTest,
        ForceOnlineReauthOnSessionStateChanged) {
   const bool is_auto_start_enabled = GetParam();
   primary_profile_->GetPrefs()->SetBoolean(
-      ::prefs::kLockScreenAutoStartOnlineReauth, is_auto_start_enabled);
+      ash::prefs::kLockScreenAutoStartOnlineReauth, is_auto_start_enabled);
   CreateLockScreenReauthManager();
   MaybeForceReauthOnLockScreen(ReauthReason::kSamlLockScreenReauthPolicy);
   EXPECT_CALL(lock_handler_,

@@ -14,7 +14,7 @@
 #include "base/memory/ref_counted.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/webid/identity_request_account.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom-forward.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom-forward.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -53,6 +53,50 @@ struct CONTENT_EXPORT IdentityCredentialTokenError {
   GURL url;
 };
 
+// Everything a native identity provider application needs in order to take
+// over both halves of an active mode FedCM request: rendering the account
+// chooser, and issuing the assertion token that the id_assertion_endpoint would
+// otherwise have returned.
+//
+// `assertion_params` carries the request parameters destined for the IdP. It is
+// produced by ComputeUrlEncodedTokenPostData(), the same function that builds
+// the id_assertion_endpoint POST body, so a native application receives exactly
+// what an HTTP endpoint would and the two paths cannot drift as new request
+// parameters are added. Anything the application needs in order to render its
+// account chooser (`fields`, for instance) is in there too, so it is
+// deliberately not duplicated as a separate member.
+struct CONTENT_EXPORT NativeAppRequestOptions {
+  NativeAppRequestOptions();
+  NativeAppRequestOptions(const GURL& config_url,
+                          const url::Origin& rp_origin,
+                          const std::string& assertion_params,
+                          const std::string& login_hint,
+                          const std::string& domain_hint);
+  NativeAppRequestOptions(const NativeAppRequestOptions& other);
+  NativeAppRequestOptions(NativeAppRequestOptions&& other);
+  NativeAppRequestOptions& operator=(const NativeAppRequestOptions& other);
+  NativeAppRequestOptions& operator=(NativeAppRequestOptions&& other);
+  ~NativeAppRequestOptions();
+
+  // The IdP config URL. Identifies which IdP this request is for and is the
+  // origin that the application's Digital Asset Links are verified against.
+  GURL config_url;
+
+  // The top frame (embedding) origin of the page that invoked FedCM. This
+  // matches the origin used for the browser's own IdP network requests.
+  url::Origin rp_origin;
+
+  // URL-encoded id_assertion_endpoint request parameters (client_id, nonce,
+  // mode, fields, params, type, ...). See ComputeUrlEncodedTokenPostData().
+  std::string assertion_params;
+
+  // Account filtering hints. Per spec these are used by the user agent and are
+  // not forwarded to the IdP, so they are deliberately not part of
+  // `assertion_params`. Empty when unspecified by the relying party.
+  std::string login_hint;
+  std::string domain_hint;
+};
+
 // The metadata about the identity provider that will be used to display a FedCM
 // dialog. This data is extracted from the config file which is fetched when the
 // FedCM API is invoked.
@@ -82,6 +126,12 @@ struct CONTENT_EXPORT IdentityProviderMetadata {
   bool has_filtered_out_account{false};
   // This will be an empty image if fetching failed.
   gfx::Image brand_decoded_icon;
+  // The identity provider's account management page, privacy policy and terms
+  // of service, parsed from the config file. Each is empty if it's missing,
+  // isn't HTTP(S) or isn't same-site with `config_url`.
+  GURL account_management_url;
+  GURL privacy_policy_url;
+  GURL terms_of_service_url;
 };
 
 // This class contains all of the data specific to an identity provider that is
@@ -175,15 +225,39 @@ class CONTENT_EXPORT IdentityRequestDialogController {
   // A Java counterpart will be generated for this enum.
   // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.content.webid
   // GENERATED_JAVA_CLASS_NAME_OVERRIDE: IdentityRequestDialogLinkType
-  enum class LinkType { PRIVACY_POLICY, TERMS_OF_SERVICE };
+  enum class LinkType {
+    // The RP's privacy policy and terms of service.
+    PRIVACY_POLICY,
+    TERMS_OF_SERVICE,
+    // Any of the identity provider's links: its account management page,
+    // privacy policy or terms of service.
+    // TODO(crbug.com/581372729): Replace with one value per link, so that
+    // ShowUrl() and DevTools can tell the links apart, e.g. for metrics.
+    IDP_LINK,
+  };
 
-  using ShouldShowAccountsPassiveDialogCallback =
-      base::OnceCallback<void(bool)>;
+  // The volume of the dialog to show when in passive mode.
+  enum class PassiveDialogVolume {
+    // The standard volume UI (e.g. widget on desktop, bottom sheet on Android).
+    kDefault,
+    // The quieter volume UI (e.g. omnibox chip).
+    kAmbient,
+  };
+
+  using GetPassiveDialogVolumeCallback =
+      base::OnceCallback<void(PassiveDialogVolume)>;
   using AccountSelectionCallback =
       base::OnceCallback<void(const GURL& idp_config_url,
                               const std::string& /*account_id*/,
                               bool /*is_sign_in*/)>;
-  using TokenCallback = base::OnceCallback<void(const std::string& /*token*/)>;
+  struct CONTENT_EXPORT NativeAppResult {
+    enum class Type { kToken, kError, kLoginFinished };
+    Type type = Type::kError;
+    std::string token;
+    std::optional<IdentityCredentialTokenError> error;
+  };
+
+  using NativeAppResultCallback = base::OnceCallback<void(NativeAppResult)>;
 
   using DismissCallback =
       base::OnceCallback<void(DismissReason dismiss_reason)>;
@@ -192,6 +266,8 @@ class CONTENT_EXPORT IdentityRequestDialogController {
                                    GURL /*idp_login_url*/)>;
   using MoreDetailsCallback = base::OnceCallback<void()>;
   using AccountsDisplayedCallback = base::OnceCallback<void()>;
+  using ShownModalAsyncCallback =
+      base::OnceCallback<void(content::WebContents*)>;
 
   IdentityRequestDialogController() = default;
 
@@ -213,11 +289,9 @@ class CONTENT_EXPORT IdentityRequestDialogController {
   // When this is true, the dialog should not be immediately auto-accepted.
   virtual void SetIsInterceptionEnabled(bool enabled);
 
-  // Computes whether to show the dialog. Will be called before
-  // ShowAccountsDialog, but only in passive mode. If false is passed to the
-  // callback, the request will be cancelled.
-  virtual void ShouldShowAccountsPassiveDialog(
-      ShouldShowAccountsPassiveDialogCallback cb);
+  // Computes the passive dialog volume to show. Will be called before
+  // ShowAccountsDialog, but only in passive mode.
+  virtual void GetPassiveDialogVolume(GetPassiveDialogVolumeCallback cb);
 
   // Shows and accounts selections for the given IDP. The `on_selected` callback
   // is called with the selected account id or empty string otherwise. Accounts
@@ -298,6 +372,12 @@ class CONTENT_EXPORT IdentityRequestDialogController {
       blink::mojom::RpMode rp_mode,
       AccountsDisplayedCallback accounts_displayed_callback);
 
+  // Shows the native app UI flow. Returns true if the native app UI was
+  // initiated. When false, the caller should assume the flow cannot be shown.
+  virtual bool ShowNativeAppUi(const NativeAppRequestOptions& request_options,
+                               DismissCallback dismiss_callback,
+                               NativeAppResultCallback native_result_callback);
+
   // Only to be called after a dialog is shown.
   virtual std::string GetTitle() const;
   virtual std::optional<std::string> GetSubtitle() const;
@@ -306,15 +386,19 @@ class CONTENT_EXPORT IdentityRequestDialogController {
   virtual void ShowUrl(LinkType type, const GURL& url);
 
   // Show a modal dialog that loads content from the IdP.
-  virtual WebContents* ShowModalDialog(const GURL& url,
-                                       blink::mojom::RpMode rp_mode,
-                                       DismissCallback dismiss_callback);
+  // `dismiss_callback` is called when the dialog is dismissed or closed without
+  // completing. `on_shown_async` is called when the modal WebContents surface
+  // is created asynchronously. `native_result_callback` is called when a native
+  // application completes a continuation flow (with a token) or a login flow.
+  virtual WebContents* ShowModalDialog(
+      const GURL& url,
+      blink::mojom::RpMode rp_mode,
+      DismissCallback dismiss_callback,
+      ShownModalAsyncCallback on_shown_async,
+      NativeAppResultCallback native_result_callback);
 
   // Closes the modal dialog.
   virtual void CloseModalDialog();
-
-  // Informs the controller that the flow has completed.
-  virtual void OnFlowCompleted(webid::FederatedLoginResult result);
 
   // When called on an object corresponding to the popup opened by
   // ShowModalDialog, returns the web contents for the original RP page.
@@ -329,9 +413,6 @@ class CONTENT_EXPORT IdentityRequestDialogController {
 
   // Notifies when the autofill data source is ready to be queried.
   virtual void NotifyAutofillSourceReadyForTesting();
-
-  // Whether UI has been shown or not.
-  virtual bool DidShowUi() const;
 
  protected:
   bool is_interception_enabled_{false};

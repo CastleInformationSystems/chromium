@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -29,7 +30,6 @@
 #include "third_party/omnibox_proto/chrome_aim_entry_point.pb.h"
 #include "url/gurl.h"
 
-class AimEligibilityService;
 class PrefService;
 
 namespace signin {
@@ -50,11 +50,11 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
       version_info::Channel channel,
       syncer::RepeatingDataTypeStoreFactory data_type_store_factory,
       std::unique_ptr<CompositeContextDecorator> composite_context_decorator,
-      AimEligibilityService* aim_eligibility_service,
       signin::IdentityManager* identity_manager,
       PrefService* pref_service,
       bool supports_ephemeral_only,
-      base::RepeatingCallback<size_t()> get_active_task_count_callback);
+      base::RepeatingCallback<size_t()> get_active_task_count_callback,
+      base::RepeatingCallback<bool()> is_gemini_threads_enabled);
   ~ContextualTasksServiceImpl() override;
 
   ContextualTasksServiceImpl(const ContextualTasksServiceImpl&) = delete;
@@ -62,7 +62,6 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
       delete;
 
   // ContextualTasksService implementation.
-  FeatureEligibility GetFeatureEligibility() override;
   bool IsInitialized() override;
   ContextualTask CreateTask() override;
   ContextualTask CreateTaskFromUrl(const GURL& url) override;
@@ -97,6 +96,7 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
       SessionID tab_id) const override;
   std::vector<SessionID> GetTabsAssociatedWithTask(
       const base::Uuid& tab_id) const override;
+  void SetLastActiveTask(const base::Uuid& task_id) override;
   void GetContextForTask(
       const base::Uuid& task_id,
       const std::set<ContextualTaskContextSource>& sources,
@@ -113,6 +113,7 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
   GetAiThreadControllerDelegate() override;
   base::WeakPtr<syncer::DataTypeControllerDelegate>
   GetGeminiThreadControllerDelegate() override;
+  bool IsGeminiThreadsEligible() override;
 
   size_t GetTabIdMapSizeForTesting() const;
 
@@ -131,6 +132,9 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
   void OnThreadRemovedRemotelyInternal(
       ThreadType thread_filter,
       const std::vector<base::Uuid>& thread_ids);
+  void OnThreadRemovedRemotelyInternal(
+      ThreadType thread_filter,
+      const std::vector<std::string>& thread_server_ids);
 
   void SetAiThreadSyncBridgeForTesting(
       std::unique_ptr<AiThreadSyncBridge> bridge);
@@ -143,6 +147,8 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
       const std::vector<proto::AiThreadEntity>& threads) override;
   void OnThreadRemovedRemotely(
       const std::vector<base::Uuid>& thread_ids) override;
+  void OnThreadRemovedRemotely(
+      const std::vector<std::string>& thread_server_ids) override;
 
   // GeminiThreadSyncBridge::Observer implementation.
   void OnGeminiThreadDataStoreLoaded() override;
@@ -171,10 +177,13 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
   // given tab.
   std::map<SessionID, base::Uuid> tab_to_task_;
 
+  // The ID of the last active task, used as a fallback for sticky chat.
+  std::optional<base::Uuid> last_active_task_id_;
+
   // The entry point for the decorator chain that enriches the context.
   std::unique_ptr<CompositeContextDecorator> composite_context_decorator_;
 
-  // Obsevers of the model.
+  // Observers of the model.
   base::ObserverList<ContextualTasksService::Observer> observers_;
 
   std::unique_ptr<AiThreadSyncBridge> ai_thread_sync_bridge_;
@@ -187,10 +196,12 @@ class ContextualTasksServiceImpl : public ContextualTasksService,
   // Callback to retrieve the number of active tasks.
   base::RepeatingCallback<size_t()> get_active_task_count_callback_;
 
+  // Callback to determine if the profile is eligible for Gemini threads.
+  base::RepeatingCallback<bool()> is_gemini_threads_enabled_callback_;
+
   // Whether the service is initialized.
   bool is_initialized_ = false;
 
-  raw_ptr<AimEligibilityService> aim_eligibility_service_;
   raw_ptr<signin::IdentityManager> identity_manager_;
 
   const raw_ptr<PrefService> pref_service_;

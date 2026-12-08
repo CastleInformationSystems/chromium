@@ -8,6 +8,7 @@
 #include "third_party/blink/renderer/platform/graphics/paint/drawing_display_item.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_artifact.h"
 #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
@@ -22,7 +23,7 @@ struct SameSizeAsPaintChunk {
   Member<HitTestData> hit_test_data;
   Member<RegionCaptureData> region_capture_data;
   Member<LayerSelectionData> layer_selection;
-  Member<TrackedElementData> tracked_element_data;
+  Member<TrackedElementRects> tracked_element_rects;
   gfx::Rect bounds;
   gfx::Rect drawable_bounds;
   gfx::Rect rect_known_to_be_opaque;
@@ -40,8 +41,8 @@ bool PaintChunk::EqualsForUnderInvalidationChecking(
          base::ValuesEquivalent(hit_test_data, other.hit_test_data) &&
          base::ValuesEquivalent(region_capture_data,
                                 other.region_capture_data) &&
-         base::ValuesEquivalent(tracked_element_data,
-                                other.tracked_element_data) &&
+         base::ValuesEquivalent(tracked_element_rects,
+                                other.tracked_element_rects) &&
          drawable_bounds == other.drawable_bounds &&
          raster_effect_outset == other.raster_effect_outset &&
          hit_test_opaqueness == other.hit_test_opaqueness &&
@@ -65,8 +66,8 @@ size_t PaintChunk::MemoryUsageInBytes() const {
   if (region_capture_data) {
     total_size += sizeof(*region_capture_data);
   }
-  if (tracked_element_data) {
-    total_size += sizeof(*tracked_element_data);
+  if (tracked_element_rects) {
+    total_size += sizeof(*tracked_element_rects);
   }
   if (layer_selection_data) {
     total_size += sizeof(*layer_selection_data);
@@ -78,18 +79,16 @@ static String ToStringImpl(const PaintChunk& c,
                            const String& id_string,
                            bool concise) {
   StringBuilder sb;
-  sb.AppendFormat("PaintChunk(%u-%u id=%s cacheable=%d bounds=%s from_cache=%d",
-                  c.begin_index, c.end_index, id_string.Utf8().c_str(),
-                  c.is_cacheable, c.bounds.ToString().c_str(),
-                  c.is_moved_from_cached_subsequence);
+  FormatTo(sb, "PaintChunk({}-{} id={} cacheable={} bounds={} from_cache={}",
+           c.begin_index, c.end_index, id_string, c.is_cacheable,
+           c.bounds.ToString(), c.is_moved_from_cached_subsequence);
   if (!concise) {
-    UNSAFE_TODO(sb.AppendFormat(
-        " props=(%s) rect_known_to_be_opaque=%s hit_test_opaqueness=%s "
-        "effectively_invisible=%d drawscontent=%d",
-        c.properties.ToString().Utf8().c_str(),
-        c.rect_known_to_be_opaque.ToString().c_str(),
-        cc::HitTestOpaquenessToString(c.hit_test_opaqueness),
-        c.effectively_invisible, c.DrawsContent()));
+    FormatTo(sb,
+             " props=({}) rect_known_to_be_opaque={} hit_test_opaqueness={} "
+             "effectively_invisible={} drawscontent={}",
+             c.properties.ToString(), c.rect_known_to_be_opaque.ToString(),
+             cc::HitTestOpaquenessToString(c.hit_test_opaqueness),
+             c.effectively_invisible, c.DrawsContent());
     if (c.hit_test_data) {
       sb.Append(" hit_test_data=");
       sb.Append(c.hit_test_data->ToString());
@@ -98,13 +97,13 @@ static String ToStringImpl(const PaintChunk& c,
       sb.Append(" region_capture_data=");
       sb.Append(c.region_capture_data->ToString());
     }
-    if (c.tracked_element_data) {
-      sb.Append(" tracked_element_data=");
-      sb.Append(c.tracked_element_data->ToString());
+    if (c.tracked_element_rects) {
+      sb.Append(" tracked_element_rects=");
+      sb.Append(c.tracked_element_rects->ToString());
     }
   }
   sb.Append(')');
-  return sb.ToString();
+  return sb.ReleaseString();
 }
 
 String PaintChunk::ToString(bool concise) const {

@@ -29,6 +29,7 @@
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
 #include "third_party/blink/renderer/platform/web_test_support.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -46,12 +47,13 @@ class ValidationMessageChromeClient : public EmptyChromeClient {
   }
 
   void ScheduleAnimation(const LocalFrameView*,
+                         cc::BeginMainFrameReason reason,
                          base::TimeDelta delay,
                          bool urgent) override {
     // Need to pass LocalFrameView for the anchor element because the Frame for
     // this overlay doesn't have an associated WebFrameWidget, which schedules
     // animation.
-    main_chrome_client_->ScheduleAnimation(anchor_view_, delay, urgent);
+    main_chrome_client_->ScheduleAnimation(anchor_view_, reason, delay, urgent);
     anchor_view_->SetVisualViewportOrOverlayNeedsRepaint();
   }
 
@@ -158,8 +160,10 @@ void ValidationMessageOverlayDelegate::CreatePage(const FrameOverlay& overlay) {
       nullptr, FrameInsertType::kInsertInConstructor, LocalFrameToken(),
       nullptr, nullptr, mojo::NullRemote());
   frame->SetView(MakeGarbageCollected<LocalFrameView>(*frame, view_size));
-  frame->Init(/*opener=*/nullptr, DocumentToken(), /*policy_container=*/nullptr,
-              StorageKey(), /*document_ukm_source_id=*/ukm::kInvalidSourceId,
+  frame->Init(/*opener=*/nullptr, DocumentToken(),
+              /*initiator_state_token=*/InitiatorStateToken(),
+              /*policy_container=*/nullptr, StorageKey(),
+              /*document_ukm_source_id=*/ukm::kInvalidSourceId,
               /*creator_base_url=*/NullUrl());
   frame->View()->SetCanHaveScrollbars(false);
   frame->View()->SetBaseBackgroundColor(Color::kTransparent);
@@ -173,7 +177,7 @@ void ValidationMessageOverlayDelegate::CreatePage(const FrameOverlay& overlay) {
   LayoutObject* anchor_layout = anchor_->GetLayoutObject();
   page_->GetSettings().SetPreferredColorScheme(
       !in_forced_colors_mode && anchor_layout &&
-              anchor_layout->StyleRef().UsedColorScheme() ==
+              anchor_layout->Style().UsedColorScheme() ==
                   mojom::blink::ColorScheme::kDark
           ? mojom::blink::PreferredColorScheme::kDark
           : mojom::blink::PreferredColorScheme::kLight);
@@ -212,16 +216,16 @@ void ValidationMessageOverlayDelegate::CreatePage(const FrameOverlay& overlay) {
 }
 
 void ValidationMessageOverlayDelegate::WriteDocument(SegmentedBuffer& data) {
-  PagePopupClient::AddString(
+  PagePopupClient::AddLiteral(
       "<!DOCTYPE html><head><meta charset='UTF-8'><meta name='color-scheme' "
       "content='light dark'><style>",
       data);
   data.Append(UncompressResourceAsBinary(IDR_VALIDATION_BUBBLE_CSS));
-  PagePopupClient::AddString("</style></head>", data);
-  PagePopupClient::AddString(
-      Locale::DefaultLocale().IsRTL() ? "<body dir=rtl>" : "<body dir=ltr>",
+  PagePopupClient::AddLiteral("</style></head>", data);
+  PagePopupClient::AddLiteral(
+      Locale::DefaultLocale().IsRtl() ? "<body dir=rtl>" : "<body dir=ltr>",
       data);
-  PagePopupClient::AddString(
+  PagePopupClient::AddLiteral(
       "<div id=container>"
       "<div id=outer-arrow-top></div>"
       "<div id=inner-arrow-top></div>"
@@ -229,15 +233,15 @@ void ValidationMessageOverlayDelegate::WriteDocument(SegmentedBuffer& data) {
       "<main id=bubble-body>",
       data);
   data.Append(UncompressResourceAsBinary(IDR_VALIDATION_BUBBLE_ICON));
-  PagePopupClient::AddString(message_dir_ == TextDirection::kLtr
-                                 ? "<div dir=ltr id=main-message></div>"
-                                 : "<div dir=rtl id=main-message></div>",
-                             data);
-  PagePopupClient::AddString(sub_message_dir_ == TextDirection::kLtr
-                                 ? "<div dir=ltr id=sub-message></div>"
-                                 : "<div dir=rtl id=sub-message></div>",
-                             data);
-  PagePopupClient::AddString(
+  PagePopupClient::AddLiteral(message_dir_ == TextDirection::kLtr
+                                  ? "<div dir=ltr id=main-message></div>"
+                                  : "<div dir=rtl id=main-message></div>",
+                              data);
+  PagePopupClient::AddLiteral(sub_message_dir_ == TextDirection::kLtr
+                                  ? "<div dir=ltr id=sub-message></div>"
+                                  : "<div dir=rtl id=sub-message></div>",
+                              data);
+  PagePopupClient::AddLiteral(
       "</main>"
       "<div id=outer-arrow-bottom></div>"
       "<div id=inner-arrow-bottom></div>"
@@ -314,7 +318,7 @@ void ValidationMessageOverlayDelegate::AdjustBubblePosition(
   double arrow_anchor_x;
   const int kOffsetToAnchorRect = 8;
   double anchor_rect_center = anchor_rect.x() + anchor_rect.width() / 2;
-  if (!Locale::DefaultLocale().IsRTL()) {
+  if (!Locale::DefaultLocale().IsRtl()) {
     double anchor_rect_left =
         anchor_rect.x() + kOffsetToAnchorRect * zoom_factor;
     if (anchor_rect_left > anchor_rect_center)
@@ -352,7 +356,7 @@ void ValidationMessageOverlayDelegate::AdjustBubblePosition(
                            AtomicString("shown-fully bottom-arrow"));
     container.SetInlineStyleProperty(
         CSSPropertyID::kTransformOrigin,
-        String::Format("%.2f%% bottom", arrow_anchor_percent));
+        Format("{:.2f}% bottom", arrow_anchor_percent));
   } else {
     GetElementById(AtomicString("outer-arrow-top"))
         .SetInlineStyleProperty(CSSPropertyID::kLeft, arrow_x,
@@ -363,7 +367,7 @@ void ValidationMessageOverlayDelegate::AdjustBubblePosition(
     container.setAttribute(html_names::kClassAttr, AtomicString("shown-fully"));
     container.SetInlineStyleProperty(
         CSSPropertyID::kTransformOrigin,
-        String::Format("%.2f%% top", arrow_anchor_percent));
+        Format("{:.2f}% top", arrow_anchor_percent));
   }
 }
 

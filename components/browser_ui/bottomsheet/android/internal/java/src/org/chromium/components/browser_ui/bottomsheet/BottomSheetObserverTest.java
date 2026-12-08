@@ -22,17 +22,19 @@ import org.junit.ClassRule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import org.chromium.base.Callback;
 import org.chromium.base.MathUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
+import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager.ScrimClient;
 import org.chromium.ui.KeyboardVisibilityDelegate;
+import org.chromium.ui.base.ImmutableWeakReference;
+import org.chromium.ui.insets.InsetObserver;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 
 import java.util.concurrent.ExecutionException;
@@ -43,21 +45,48 @@ import java.util.function.Supplier;
 @RunWith(BaseJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
 public class BottomSheetObserverTest {
-    /** An observer used to record events that occur with respect to the bottom sheet. */
-    public static class TestSheetObserver extends EmptyBottomSheetObserver {
-        /** A {@link CallbackHelper} that can wait for the bottom sheet to be closed. */
-        public final CallbackHelper mClosedCallbackHelper = new CallbackHelper();
+    /**
+     * An observer used to record events that occur with respect to the bottom
+     * sheet.
+     */
+    public static class TestSheetObserver implements BottomSheetObserver {
+        /**
+         * A {@link CallbackHelper} that can wait for the bottom sheet to be
+         * closed.
+         */
+        public final CallbackHelper mClosedCallbackHelper =
+                new CallbackHelper();
 
-        /** A {@link CallbackHelper} that can wait for the bottom sheet to be opened. */
+        /**
+         * A {@link CallbackHelper} that can wait for the bottom sheet to be
+         * opened.
+         */
         public final CallbackHelper mOpenedCallbackHelper = new CallbackHelper();
 
-        /** A {@link CallbackHelper} that can wait for the onOffsetChanged event. */
-        public final CallbackHelper mOffsetChangedCallbackHelper = new CallbackHelper();
+        /**
+         * A {@link CallbackHelper} that can wait for the onOffsetChanged event.
+         */
+        public final CallbackHelper mOffsetChangedCallbackHelper =
+                new CallbackHelper();
 
-        /** A {@link CallbackHelper} that can wait for the onSheetContentChanged event. */
-        public final CallbackHelper mContentChangedCallbackHelper = new CallbackHelper();
+        /**
+         * A {@link CallbackHelper} that can wait for the
+         * onContainerBottomMarginChanged event.
+         */
+        public final CallbackHelper mBottomMarginChangedCallbackHelper =
+                new CallbackHelper();
 
-        /** A {@link CallbackHelper} that can wait for the sheet to be in its full state. */
+        /**
+         * A {@link CallbackHelper} that can wait for the onSheetContentChanged
+         * event.
+         */
+        public final CallbackHelper mContentChangedCallbackHelper =
+                new CallbackHelper();
+
+        /**
+         * A {@link CallbackHelper} that can wait for the sheet to be in its
+         * full state.
+         */
         public final CallbackHelper mFullCallbackHelper = new CallbackHelper();
 
         /** A {@link CallbackHelper} that can wait for the sheet to be hidden. */
@@ -65,6 +94,8 @@ public class BottomSheetObserverTest {
 
         /** The last value that the onOffsetChanged event sent. */
         private float mLastOffsetChangedValue;
+
+        private int mLastBottomMargin;
 
         @Override
         public void onSheetOffsetChanged(float heightFraction, float offsetPx) {
@@ -100,6 +131,16 @@ public class BottomSheetObserverTest {
         public float getLastOffsetChangedValue() {
             return mLastOffsetChangedValue;
         }
+
+        @Override
+        public void onContainerBottomMarginChanged(int bottomMargin) {
+            mLastBottomMargin = bottomMargin;
+            mBottomMarginChangedCallbackHelper.notifyCalled();
+        }
+
+        public int getLastBottomMargin() {
+            return mLastBottomMargin;
+        }
     }
 
     @ClassRule
@@ -126,20 +167,34 @@ public class BottomSheetObserverTest {
         mBottomSheetController =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
+                            InsetObserver insetObserver =
+                                    new InsetObserver(
+                                            new ImmutableWeakReference<>(
+                                                    sTestRule
+                                                            .getActivity()
+                                                            .getWindow()
+                                                            .getDecorView()),
+                                            new ImmutableWeakReference<>(
+                                                    sTestRule
+                                                            .getActivity()
+                                                            .getApplicationContext()),
+                                            /* enableKeyboardOverlayMode= */ false,
+                                            /* enableExtraEdgeToEdgeLogging= */ false);
+
                             mScrimManager =
                                     new ScrimManager(
                                             sTestRule.getActivity(), rootView, ScrimClient.NONE);
                             Supplier<ScrimManager> scrimSupplier = () -> mScrimManager;
-                            Callback<View> initializedCallback = (v) -> {};
                             return new BottomSheetControllerImpl(
                                     scrimSupplier,
-                                    initializedCallback,
                                     sTestRule.getActivity().getWindow(),
                                     KeyboardVisibilityDelegate.getInstance(),
                                     () -> rootView,
                                     false,
                                     () -> 0,
-                                    /* desktopWindowStateManager= */ null);
+                                    /* desktopWindowStateManager= */ null,
+                                    insetObserver,
+                                    /* enableLargeFormFactorUi= */ false);
                         });
 
         mTestSupport = new BottomSheetTestSupport(mBottomSheetController);
@@ -155,6 +210,7 @@ public class BottomSheetObserverTest {
                     mObserver = new TestSheetObserver();
                     mBottomSheetController.addObserver(mObserver);
                 });
+        CriteriaHelper.pollUiThread(() -> mBottomSheetController.getContainerHeight() > 0);
     }
 
     @After
@@ -351,39 +407,55 @@ public class BottomSheetObserverTest {
     /** Test the onOffsetChanged event. */
     @Test
     @MediumTest
-    public void testOffsetChangedEvent() throws TimeoutException {
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> mTestSupport.setSheetState(BottomSheetController.SheetState.FULL, false));
-        CallbackHelper callbackHelper = mObserver.mOffsetChangedCallbackHelper;
+    public void testOffsetChangedEvent() {
+        // setSheetOffsetFromBottom() doesn't change the sheet state, which stays FULL. Any layout
+        // pass that re-settles the sheet (e.g. the toolbar resize on the sheet's first layout)
+        // moves it back to the full height and sends 1 to observers. Move the sheet and read the
+        // sent values in a single UI thread task so that no layout pass can run in between.
+        float[] heightFractions =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            mTestSupport.setSheetState(
+                                    BottomSheetController.SheetState.FULL, false);
 
-        float hiddenHeight =
-                mTestSupport.getHiddenRatio() * mBottomSheetController.getContainerHeight();
-        float fullHeight =
-                mTestSupport.getFullRatio() * mBottomSheetController.getContainerHeight();
+                            float containerHeight = mBottomSheetController.getContainerHeight();
+                            float hiddenHeight = mTestSupport.getHiddenRatio() * containerHeight;
+                            float fullHeight = mTestSupport.getFullRatio() * containerHeight;
 
-        // The sheet's half state is not necessarily 50% of the way to the top.
-        float midPeekFull = (hiddenHeight + fullHeight) / 2f;
+                            // The sheet's half state is not necessarily 50% of the way to the top.
+                            float midPeekFull = (hiddenHeight + fullHeight) / 2f;
+
+                            return new float[] {
+                                setSheetOffsetAndGetHeightFraction(hiddenHeight),
+                                setSheetOffsetAndGetHeightFraction(fullHeight),
+                                setSheetOffsetAndGetHeightFraction(midPeekFull)
+                            };
+                        });
 
         // When in the hidden state, the transition value should be 0.
-        int callbackCount = callbackHelper.getCallCount();
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> mTestSupport.setSheetOffsetFromBottom(hiddenHeight, StateChangeReason.NONE));
-        callbackHelper.waitForCallback(callbackCount, 1);
-        assertEquals(0f, mObserver.getLastOffsetChangedValue(), MathUtils.EPSILON);
+        assertEquals(0f, heightFractions[0], MathUtils.EPSILON);
 
         // When in the full state, the transition value should be 1.
-        callbackCount = callbackHelper.getCallCount();
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> mTestSupport.setSheetOffsetFromBottom(fullHeight, StateChangeReason.NONE));
-        callbackHelper.waitForCallback(callbackCount, 1);
-        assertEquals(1f, mObserver.getLastOffsetChangedValue(), MathUtils.EPSILON);
+        assertEquals(1f, heightFractions[1], MathUtils.EPSILON);
 
         // Halfway between peek and full should send 0.5.
-        callbackCount = callbackHelper.getCallCount();
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> mTestSupport.setSheetOffsetFromBottom(midPeekFull, StateChangeReason.NONE));
-        callbackHelper.waitForCallback(callbackCount, 1);
-        assertEquals(0.5f, mObserver.getLastOffsetChangedValue(), MathUtils.EPSILON);
+        assertEquals(0.5f, heightFractions[2], MathUtils.EPSILON);
+    }
+
+    /**
+     * Sets the sheet's offset and returns the height fraction that this sent to {@link
+     * BottomSheetObserver#onSheetOffsetChanged}. Must be called on the UI thread.
+     *
+     * @param offsetPx The offset from the bottom in pixels.
+     */
+    private float setSheetOffsetAndGetHeightFraction(float offsetPx) {
+        CallbackHelper callbackHelper = mObserver.mOffsetChangedCallbackHelper;
+        int callCount = callbackHelper.getCallCount();
+        mTestSupport.setSheetOffsetFromBottom(offsetPx, StateChangeReason.NONE);
+        assertTrue(
+                "onSheetOffsetChanged() should be called synchronously.",
+                callbackHelper.getCallCount() > callCount);
+        return mObserver.getLastOffsetChangedValue();
     }
 
     @Test
@@ -437,5 +509,16 @@ public class BottomSheetObserverTest {
         // Check the offset.
         assertEquals(
                 wrappedContentHeight, mBottomSheetController.getCurrentOffset(), MathUtils.EPSILON);
+    }
+
+    @Test
+    @MediumTest
+    public void testBottomMarginChangedEvent() throws TimeoutException {
+        CallbackHelper callbackHelper = mObserver.mBottomMarginChangedCallbackHelper;
+        int callbackCount = callbackHelper.getCallCount();
+        int newMargin = 100;
+        ThreadUtils.runOnUiThreadBlocking(() -> mTestSupport.setBottomMargin(newMargin));
+        callbackHelper.waitForCallback(callbackCount, 1);
+        assertEquals(newMargin, mObserver.getLastBottomMargin());
     }
 }

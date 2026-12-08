@@ -1,9 +1,8 @@
 Name: federated-compute
 URL: https://github.com/google-parfait/federated-compute/
 Version: N/A
-Date: 2026-03-06
-Revision: 271aa00f8aec5bc801f542710efe1b2f0b5f0ef9
-Update Mechanism: Manual
+Revision: 84ee1e5e8102b9dbcc700a738428342b85e05df0
+Update Mechanism: Autoroll
 License: Apache-2.0
 License File: src/LICENSE
 Shipped: yes
@@ -13,4 +12,25 @@ Description:
 Libraries for executing federated programs and computations.
 
 Local Modifications:
-None
+
+- fcp/confidentialcompute/cose.cc
+  fcp/confidentialcompute/cose_test.cc
+
+  These files wire up //components/cbor (which Chromium uses) instead of
+  libcppbor.
+
+- fcp/client/cache/file_backed_resource_cache.h
+  fcp/client/secagg_runner.cc
+
+  Not used by Chromium, stubbed out.
+
+- fcp/protos/*
+  fcp/secagg/shared/secagg_messages.proto
+
+  Removed unused parts, which are incompatible with Chromium.
+
+- fcp/client/attestation/attestation_transparency_verifier.h
+- fcp/client/attestation/attestation_transparency_verifier.cc
+
+  Removed unused by Chromium record logger which introduces a large dependency
+  on verification record proto, and transitively, access policy proto.

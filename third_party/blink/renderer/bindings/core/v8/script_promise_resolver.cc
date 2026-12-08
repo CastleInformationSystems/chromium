@@ -32,16 +32,16 @@ ScriptPromiseResolverBase::ScriptPromiseResolverBase(
       exception_context_(exception_context) {
   // A call pro Promise::Resolver::New() would reset a pending
   // excepiton, so make sure we don't get here with one.
-  CHECK(!script_state_->GetIsolate()->HasPendingException());
+  v8::Isolate* isolate = script_state->GetIsolate();
+  ExceptionState::AssertNoPendingException(isolate);
   resolver_.Reset(
-      script_state->GetIsolate(),
+      isolate,
       v8::Promise::Resolver::New(script_state->GetContext()).ToLocalChecked());
   if (RuntimeEnabledFeatures::LongAnimationFrameSourceCharPositionEnabled()) {
-    lazy_source_location_ =
-        LazySourceLocation::FromCurrentStack(script_state->GetIsolate());
+    lazy_source_location_ = LazySourceLocation::FromCurrentStack(isolate);
   } else {
     lazy_source_location_ = MakeGarbageCollected<LazySourceLocation>(
-        CaptureCurrentScriptUrl(script_state->GetIsolate()));
+        CaptureCurrentScriptUrl(isolate));
   }
 }
 
@@ -137,13 +137,6 @@ void ScriptPromiseResolverBase::RejectWithRangeError(const String& message) {
       script_state_->GetIsolate(), AddContext(exception_context_, message)));
 }
 
-void ScriptPromiseResolverBase::RejectWithWasmCompileError(
-    const String& message) {
-  ScriptState::Scope scope(script_state_.Get());
-  Reject(V8ThrowException::CreateWasmCompileError(
-      script_state_->GetIsolate(), AddContext(exception_context_, message)));
-}
-
 void ScriptPromiseResolverBase::Detach() {
   // Reset state even if we're already kDone. The resolver_ will not have been
   // reset yet if this was marked kDone due to resolve/reject, and an explicit
@@ -154,7 +147,16 @@ void ScriptPromiseResolverBase::Detach() {
 }
 
 void ScriptPromiseResolverBase::NotifyResolveOrReject() {
-  if (GetExecutionContext()->IsContextPaused()) {
+  ExecutionContext* execution_context = GetExecutionContext();
+  if (!execution_context) {
+    // Cross-world serialization when setting `value_` in `ResolveOrReject`
+    // may invoke getters that synchronously detach the context. Keep
+    // `resolver_` intact so `Promise()` still works.
+    state_ = kDone;
+    value_.Reset();
+    return;
+  }
+  if (execution_context->IsContextPaused()) {
     ScheduleResolveOrReject();
     return;
   }
@@ -184,8 +186,7 @@ void ScriptPromiseResolverBase::ResolveOrRejectImmediately() {
   auto resolver = resolver_.Get(script_state_->GetIsolate());
   if (state_ == kResolving) {
     // TODO(462010740): clean up call sites with pending exceptions.
-    CHECK(!script_state_->GetIsolate()->HasPendingException(),
-          base::NotFatalUntil::M150);
+    ExceptionState::AssertNoPendingException(script_state_->GetIsolate());
     std::ignore = resolver->Resolve(script_state_->GetContext(),
                                     value_.Get(script_state_->GetIsolate()));
   } else {

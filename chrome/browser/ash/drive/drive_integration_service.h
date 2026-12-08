@@ -14,6 +14,7 @@
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
@@ -73,31 +74,6 @@ enum class DriveMountStatus {
   kMaxValue = kTimeout,
 };
 
-struct QuickAccessItem {
-  base::FilePath path;
-  double confidence;
-};
-
-// Notifications/Errors coming from DriveFs side which we need to persist in
-// the Chrome side.
-struct PersistedMessage {
-  // Where does the message come from in DriveFs.
-  enum Source {
-    kNotification = 0,
-    kError = 1,
-  };
-  Source source;
-
-  // DriveFs Notification/Error types which require persistence.
-  using Type = std::variant<drivefs::mojom::DriveFsNotification::Tag,
-                            drivefs::mojom::MirrorSyncError::Type>;
-  Type type;
-
-  base::FilePath path;
-
-  int64_t stable_id;
-};
-
 // DriveIntegrationService is used to integrate Drive to Chrome. This class
 // exposes the file system representation built on top of Drive and some
 // other Drive related objects to the file manager, and some other sub
@@ -113,8 +89,6 @@ class DriveIntegrationService : public KeyedService,
  public:
   using DriveFsMojoListenerFactory = base::RepeatingCallback<
       std::unique_ptr<drivefs::DriveFsBootstrapListener>()>;
-  using GetQuickAccessItemsCallback =
-      base::OnceCallback<void(FileError, std::vector<QuickAccessItem>)>;
   using SearchDriveByFileNameCallback =
       drivefs::mojom::SearchQuery::GetNextPageCallback;
   using GetThumbnailCallback =
@@ -127,10 +101,12 @@ class DriveIntegrationService : public KeyedService,
   // test_drivefs_mojo_listener_factory are used by tests to inject customized
   // instances.
   // Pass NULL or the empty value when not interested.
-  // `local_state` must be non-null and must outlive `this`.
+  // `local_state` and `identity_manager` must be non-null and must outlive
+  // `this`.
   DriveIntegrationService(
       PrefService* local_state,
       Profile* profile,
+      signin::IdentityManager* identity_manager,
       const std::string& test_mount_point_name,
       const base::FilePath& test_cache_root,
       DriveFsMojoListenerFactory test_drivefs_mojo_listener_factory = {});
@@ -175,7 +151,7 @@ class DriveIntegrationService : public KeyedService,
   // DriveIntegrationService. All events are notified on the UI thread.
   class Observer : public base::CheckedObserver {
    public:
-    ~Observer() override;
+    ~Observer() override = default;
 
     // Triggered when the `DriveIntegrationService` is being destroyed.
     virtual void OnDriveIntegrationServiceDestroyed() {}
@@ -190,12 +166,6 @@ class DriveIntegrationService : public KeyedService,
     // not be automatically retried.
     virtual void OnFileSystemMountFailed() {}
 
-    // Triggered when the mirroring functionality is enabled.
-    virtual void OnMirroringEnabled() {}
-
-    // Triggered when the mirroring functionality is disabled.
-    virtual void OnMirroringDisabled() {}
-
     // Triggered when the bulk pinning manager reports progress.
     virtual void OnBulkPinProgress(const drivefs::pinning::Progress& progress) {
     }
@@ -207,19 +177,12 @@ class DriveIntegrationService : public KeyedService,
     virtual void OnDriveConnectionStatusChanged(util::ConnectionStatus status) {
     }
 
-    // Starts observing the given service.
-    void Observe(DriveIntegrationService* service);
-
-    // Stops observing the service.
-    void Reset();
-
-    // Gets a pointer to the service being observed.
-    DriveIntegrationService* GetService() const { return service_; }
-
-   private:
-    // The service being observed.
-    raw_ptr<DriveIntegrationService> service_ = nullptr;
+    // Triggered when the DriveIntegrationService is being disabled soon.
+    virtual void OnDriveWillBeDisabled() {}
   };
+
+  void AddObserver(Observer* observer);
+  void RemoveObserver(Observer* observer);
 
   // MountObserver implementation.
   void OnMounted(const base::FilePath& mount_path) override;
@@ -249,9 +212,6 @@ class DriveIntegrationService : public KeyedService,
   // Returns the mojo interface to the DriveFs daemon if it is enabled and
   // connected.
   drivefs::mojom::DriveFs* GetDriveFsInterface() const;
-
-  void GetQuickAccessItems(int max_number,
-                           GetQuickAccessItemsCallback callback);
 
   void SearchDriveByFileName(
       std::string query,
@@ -327,27 +287,8 @@ class DriveIntegrationService : public KeyedService,
                     bool crop_to_square,
                     GetThumbnailCallback callback);
 
-  // Toggle mirroring on or off defined by |enabled|.
-  void ToggleMirroring(
-      bool enabled,
-      drivefs::mojom::DriveFs::ToggleMirroringCallback callback);
-
-  // Toggle syncing for a specific path. Should only be called once mirroring
-  // has been enabled via |ToggleMirroring|.
-  void ToggleSyncForPath(
-      const base::FilePath& path,
-      drivefs::mojom::MirrorPathStatus status,
-      drivefs::mojom::DriveFs::ToggleSyncForPathCallback callback);
-
-  // Retrieves a list of paths being synced.
-  void GetSyncingPaths(
-      drivefs::mojom::DriveFs::GetSyncingPathsCallback callback);
-
   // Tells DriveFS to update its cached pin states of hosted files (once).
   void PollHostedFilePinStates();
-
-  // Returns whether mirroring is enabled.
-  bool IsMirroringEnabled();
 
   // Requests Drive to resync the office file at |local_path| from the cloud.
   void ForceReSyncFile(const base::FilePath& local_path,
@@ -376,17 +317,6 @@ class DriveIntegrationService : public KeyedService,
   // Gets counts of files in docs offline extension.
   void GetDocsOfflineStats(
       drivefs::mojom::DriveFs::GetDocsOfflineStatsCallback callback);
-
-  // Gets the mirror sync status for a specific file.
-  void GetMirrorSyncStatusForFile(
-      const base::FilePath& path,
-      drivefs::mojom::DriveFs::GetMirrorSyncStatusForFileCallback callback);
-
-  // Gets the mirror sync status for a specific directory.
-  void GetMirrorSyncStatusForDirectory(
-      const base::FilePath& path,
-      drivefs::mojom::DriveFs::GetMirrorSyncStatusForDirectoryCallback
-          callback);
 
   void OnNetworkChanged();
 
@@ -458,12 +388,6 @@ class DriveIntegrationService : public KeyedService,
   // the metadata initialization is successful.
   void InitializeAfterMetadataInitialized(FileError error);
 
-  // Change the download directory to the local "Downloads" if the download
-  // destination is set under Drive. This must be called when disabling Drive.
-  void AvoidDriveAsDownloadDirectoryPreference();
-
-  bool DownloadDirectoryPreferenceIsInDrive();
-
   // Migrate pinned files from the old Drive integration to DriveFS.
   void MigratePinnedFiles();
 
@@ -490,34 +414,10 @@ class DriveIntegrationService : public KeyedService,
       FileError error,
       std::optional<std::vector<drivefs::mojom::QueryItemPtr>> results);
 
-  void OnGetQuickAccessItems(
-      GetQuickAccessItemsCallback callback,
-      FileError error,
-      std::optional<std::vector<drivefs::mojom::QueryItemPtr>> items);
-
   void OnSearchDriveByFileName(
       SearchDriveByFileNameCallback callback,
       FileError error,
       std::optional<std::vector<drivefs::mojom::QueryItemPtr>> items);
-
-  void OnEnableMirroringStatusUpdate(drivefs::mojom::MirrorSyncStatus status);
-  void OnMyFilesSyncPathAdded(drive::FileError status);
-
-  void OnDisableMirroringStatusUpdate(drivefs::mojom::MirrorSyncStatus status);
-
-  // Before adding a new root, get all existing roots first to see if it exists
-  // or not. If it exists, do nothing.
-  void OnGetSyncPathsForAddingPath(
-      const base::FilePath& path_to_add,
-      drivefs::mojom::DriveFs::ToggleSyncForPathCallback callback,
-      drive::FileError status,
-      const std::vector<base::FilePath>& paths);
-
-  // Toggle syncing for |path| if the the directory exists.
-  void ToggleSyncForPathIfDirectoryExists(
-      const base::FilePath& path,
-      drivefs::mojom::DriveFs::ToggleSyncForPathCallback callback,
-      bool exists);
 
   void OnUpdateFromPairedDocComplete(const base::FilePath& drive_path,
                                      base::OnceClosure callback,
@@ -529,7 +429,6 @@ class DriveIntegrationService : public KeyedService,
 
   void RegisterPrefs();
   void OnDrivePrefChanged();
-  void OnMirroringPrefChanged();
 
   // NetworkStateHandler::Observer implementation.
   void PortalStateChanged(const ash::NetworkState*,
@@ -540,6 +439,7 @@ class DriveIntegrationService : public KeyedService,
   friend class DriveIntegrationServiceFactory;
 
   const raw_ptr<Profile> profile_;
+  const raw_ref<signin::IdentityManager> identity_manager_;
 
   State state_ = State::kNone;
   bool enabled_ = false;
@@ -548,7 +448,6 @@ class DriveIntegrationService : public KeyedService,
 
   // Is the bulk-pinning preference sampling task currently scheduled?
   bool bulk_pinning_pref_sampling_ = false;
-  bool mirroring_enabled_ = false;
   bool is_online_ = true;
   bool remount_when_online_ = false;
 
@@ -560,7 +459,12 @@ class DriveIntegrationService : public KeyedService,
   std::unique_ptr<internal::ResourceMetadataStorage, util::DestroyHelper>
       metadata_storage_;
 
-  base::ObserverList<Observer, true> observers_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      Observer,
+      true,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observers_;
 
   std::unique_ptr<DriveFsHolder> drivefs_holder_;
 

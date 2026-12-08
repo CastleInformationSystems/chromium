@@ -11,6 +11,7 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.provider.Browser;
 
+import androidx.annotation.StringRes;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.preference.Preference;
 
@@ -22,8 +23,6 @@ import org.chromium.base.CommandLine;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.base.task.PostTask;
-import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
@@ -33,13 +32,13 @@ import org.chromium.chrome.browser.browserservices.permissiondelegation.Installe
 import org.chromium.chrome.browser.browsing_data.BrowsingDataBridge;
 import org.chromium.chrome.browser.customtabs.CustomTabIntentDataProvider;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
+import org.chromium.chrome.browser.feedback.HelpAndFeedbackLauncher;
 import org.chromium.chrome.browser.feedback.HelpAndFeedbackLauncherImpl;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.notifications.channels.SiteChannelsManager;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.privacy_sandbox.PrivacySandboxBridge;
-import org.chromium.chrome.browser.privacy_sandbox.PrivacySandboxSnackbarController;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.settings.ChromeManagedPreferenceDelegate;
 import org.chromium.chrome.browser.settings.FaviconLoader;
@@ -57,7 +56,6 @@ import org.chromium.components.embedder_support.util.Origin;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.permissions.PermissionUtil;
-import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.BrowserContextHandle;
 import org.chromium.content_public.browser.ContentFeatureList;
@@ -77,10 +75,8 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
     private final Context mContext;
     private final Profile mProfile;
     private final PrivacySandboxBridge mPrivacySandboxBridge;
-    private @Nullable BrowsingDataModel mBrowsingDataModel;
     private @Nullable ManagedPreferenceDelegate mManagedPreferenceDelegate;
     private @Nullable SnackbarManager mSnackbarManager;
-    private @Nullable PrivacySandboxSnackbarController mPrivacySandboxController;
     private @Nullable LargeIconBridge mLargeIconBridge;
 
     public ChromeSiteSettingsDelegate(Context context, Profile profile) {
@@ -95,11 +91,6 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
             mLargeIconBridge.destroy();
             mLargeIconBridge = null;
         }
-
-        if (mBrowsingDataModel != null) {
-            mBrowsingDataModel.destroy();
-            mBrowsingDataModel = null;
-        }
     }
 
     /** Used to set an instance of {@link SnackbarManager} by the parent activity. */
@@ -108,8 +99,6 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
         snackbarManagerSupplier.onAvailable(
                 (snackbarManager) -> {
                     mSnackbarManager = snackbarManager;
-                    mPrivacySandboxController =
-                            new PrivacySandboxSnackbarController(mContext, snackbarManager);
                 });
     }
 
@@ -160,6 +149,8 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
             case SiteSettingsCategory.Type.BLUETOOTH:
                 return ContentFeatureMap.isEnabled(
                         ContentFeatureList.WEB_BLUETOOTH_NEW_PERMISSIONS_BACKEND);
+            case SiteSettingsCategory.Type.HID_DEVICES:
+                return ContentFeatureMap.isEnabled(ContentFeatureList.WEB_HID);
             case SiteSettingsCategory.Type.BLUETOOTH_SCANNING:
                 return CommandLine.getInstance()
                         .hasSwitch(ContentSwitches.ENABLE_EXPERIMENTAL_WEB_PLATFORM_FEATURES);
@@ -170,19 +161,9 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
             case SiteSettingsCategory.Type.REQUEST_DESKTOP_SITE:
                 // Desktop Android always requests desktop sites, so hide the category.
                 return !DeviceInfo.isDesktop();
-            case SiteSettingsCategory.Type.LOCAL_NETWORK_ACCESS:
-                // Use LOCAL_NETWORK_ACCESS if LNA is enabled, but LNA Split permissions is not
-                // enabled.
-                return ChromeFeatureList.isEnabled(ChromeFeatureList.LOCAL_NETWORK_ACCESS)
-                        && !ChromeFeatureList.isEnabled(
-                                ChromeFeatureList.LOCAL_NETWORK_ACCESS_SPLIT_PERMISSIONS);
             case SiteSettingsCategory.Type.LOCAL_NETWORK:
             case SiteSettingsCategory.Type.LOOPBACK_NETWORK:
-                // Use LOCAL_NETWORK and LOOPBACK_NETWORK if LNA is enabled and LNA Split
-                // permissions are enabled.
-                return ChromeFeatureList.isEnabled(ChromeFeatureList.LOCAL_NETWORK_ACCESS)
-                        && ChromeFeatureList.isEnabled(
-                                ChromeFeatureList.LOCAL_NETWORK_ACCESS_SPLIT_PERMISSIONS);
+                return ChromeFeatureList.isEnabled(ChromeFeatureList.LOCAL_NETWORK_ACCESS);
             case SiteSettingsCategory.Type.WINDOW_MANAGEMENT:
                 return ChromeFeatureList.sAndroidWindowManagementWebApi.isEnabled()
                         && DisplayAndroidManager.isDisplayTopologyAvailable();
@@ -248,21 +229,40 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
     }
 
     @Override
+    public @StringRes int getHelpMenuStringRes() {
+        return HelpAndFeedbackLauncher.getHelpMenuStringRes();
+    }
+
+    @Override
     public void launchSettingsHelpAndFeedbackActivity(Activity currentActivity) {
-        HelpAndFeedbackLauncherImpl.getForProfile(mProfile)
-                .show(
-                        currentActivity,
-                        currentActivity.getString(R.string.help_context_settings),
-                        null);
+        // TODO(crbug.com/365755043): Always use help_context_site_settings once UsePLinkInHelp is
+        // removed.
+        int helpContextRes =
+                ChromeFeatureList.isEnabled(ChromeFeatureList.USE_P_LINK_IN_HELP)
+                        ? R.string.help_context_site_settings
+                        : R.string.help_context_settings;
+        showHelpAndFeedback(currentActivity, helpContextRes);
     }
 
     @Override
     public void launchProtectedContentHelpAndFeedbackActivity(Activity currentActivity) {
+        showHelpAndFeedback(currentActivity, R.string.help_context_protected_content);
+    }
+
+    @Override
+    public void launchCookiesHelpAndFeedbackActivity(Activity currentActivity) {
+        // TODO(crbug.com/365755043): Always use help_context_cookies_settings once UsePLinkInHelp
+        // is removed.
+        int helpContextRes =
+                ChromeFeatureList.isEnabled(ChromeFeatureList.USE_P_LINK_IN_HELP)
+                        ? R.string.help_context_cookies_settings
+                        : R.string.help_context_settings;
+        showHelpAndFeedback(currentActivity, helpContextRes);
+    }
+
+    private void showHelpAndFeedback(Activity activity, int helpContextRes) {
         HelpAndFeedbackLauncherImpl.getForProfile(mProfile)
-                .show(
-                        currentActivity,
-                        currentActivity.getString(R.string.help_context_protected_content),
-                        null);
+                .show(activity, activity.getString(helpContextRes), null);
     }
 
     // TODO(crbug.com/40286347): Migrate to `HelpAndFeedbackLauncherImpl` when
@@ -321,32 +321,6 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
     }
 
     @Override
-    public void maybeDisplayPrivacySandboxSnackbar() {
-        if (mPrivacySandboxController == null) return;
-
-        // Only show the snackbar when Privacy Sandbox APIs are enabled.
-        if (!isAnyPrivacySandboxApiEnabledV4()) return;
-
-        if (mPrivacySandboxBridge.isPrivacySandboxRestricted()) return;
-
-        mPrivacySandboxController.showSnackbar();
-    }
-
-    private boolean isAnyPrivacySandboxApiEnabledV4() {
-        PrefService prefs = UserPrefs.get(mProfile);
-        return prefs.getBoolean(Pref.PRIVACY_SANDBOX_M1_TOPICS_ENABLED)
-                || prefs.getBoolean(Pref.PRIVACY_SANDBOX_M1_AD_MEASUREMENT_ENABLED)
-                || prefs.getBoolean(Pref.PRIVACY_SANDBOX_M1_FLEDGE_ENABLED);
-    }
-
-    @Override
-    public void dismissPrivacySandboxSnackbar() {
-        if (mPrivacySandboxController != null) {
-            mPrivacySandboxController.dismissSnackbar();
-        }
-    }
-
-    @Override
     public boolean isRelatedWebsiteSetsDataAccessEnabled() {
         return mPrivacySandboxBridge.isRelatedWebsiteSetsDataAccessEnabled();
     }
@@ -367,7 +341,7 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
     }
 
     @Override
-    public String getRelatedWebsiteSetOwner(String memberOrigin) {
+    public @Nullable String getRelatedWebsiteSetOwner(String memberOrigin) {
         return mPrivacySandboxBridge.getRelatedWebsiteSetOwner(memberOrigin);
     }
 
@@ -378,7 +352,7 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
 
     @Override
     public void launchClearBrowsingDataDialog(Activity currentActivity) {
-        SettingsNavigationFactory.createSettingsNavigation()
+        SettingsNavigationFactory.createSettingsNavigation(currentActivity)
                 .startSettings(
                         currentActivity,
                         SettingsNavigation.SettingsFragment.CLEAR_BROWSING_DATA,
@@ -398,17 +372,7 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
         BrowsingDataBridge.buildBrowsingDataModelFromDisk(
                 mProfile,
                 model -> {
-                    if (mBrowsingDataModel != null) {
-                        // Posting the task to destroy the model to avoid ANR hangs/crashes caused
-                        // by sometimes slow model building and JNI deadlock.
-                        // The old model reference needs to be captured before posting the destroy
-                        // task to avoid crashing caused by destroying the new model instead of the
-                        // old model.
-                        BrowsingDataModel oldModel = mBrowsingDataModel;
-                        PostTask.postTask(TaskTraits.UI_DEFAULT, oldModel::destroy);
-                    }
-                    mBrowsingDataModel = model;
-                    callback.onResult(mBrowsingDataModel);
+                    callback.onResult(model);
                 });
     }
 
@@ -420,11 +384,6 @@ public class ChromeSiteSettingsDelegate implements SiteSettingsDelegate {
     @Override
     public boolean isRelatedWebsiteSetsUiEnabled() {
         return ChromeFeatureList.isEnabled(ChromeFeatureList.RELATED_WEBSITE_SETS_UI);
-    }
-
-    @Override
-    public boolean isSettingsContainmentEnabled() {
-        return ChromeFeatureList.sAndroidSettingsContainment.isEnabled();
     }
 
     @Override

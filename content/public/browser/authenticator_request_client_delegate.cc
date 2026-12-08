@@ -22,7 +22,6 @@
 #include "device/fido/fido_discovery_base.h"
 #include "device/fido/fido_discovery_factory.h"
 #include "device/fido/fido_request_handler_base.h"
-#include "device/fido/public/cable_discovery_data.h"
 #include "device/fido/public/fido_constants.h"
 #include "device/fido/public/fido_types.h"
 #include "device/fido/public/public_key_credential_descriptor.h"
@@ -43,6 +42,9 @@ void AuthenticatorRequestClientDelegate::SetRelyingPartyId(const std::string&) {
 void AuthenticatorRequestClientDelegate::SetUIPresentation(
     UIPresentation ui_presentation) {}
 
+void AuthenticatorRequestClientDelegate::SetAmbientChipOnly(
+    bool ambient_chip_only) {}
+
 bool AuthenticatorRequestClientDelegate::DoesBlockRequestOnFailure(
     InterestingFailureReason reason) {
   return false;
@@ -52,6 +54,10 @@ void AuthenticatorRequestClientDelegate::OnTransactionSuccessful(
     RequestSource request_source,
     device::FidoRequestType request_type,
     device::AuthenticatorType authenticator_type) {}
+
+void AuthenticatorRequestClientDelegate::OnTransactionFailed(
+    std::optional<device::AuthenticatorType> authenticator_type,
+    InterestingFailureReason reason) {}
 
 void AuthenticatorRequestClientDelegate::RegisterActionCallbacks(
     base::OnceClosure cancel_callback,
@@ -73,8 +79,8 @@ void AuthenticatorRequestClientDelegate::ConfigureDiscoveries(
     device::FidoRequestType request_type,
     std::optional<device::ResidentKeyRequirement> resident_key_requirement,
     device::UserVerificationRequirement user_verification_requirement,
+    bool cmtg_key_requested,
     std::optional<std::string_view> user_name,
-    base::span<const device::CableDiscoveryData> pairings_from_extension,
     bool is_enclave_authenticator_available,
     device::FidoDiscoveryFactory* fido_discovery_factory) {}
 
@@ -114,11 +120,6 @@ std::vector<std::unique_ptr<device::FidoDiscoveryBase>>
 AuthenticatorRequestClientDelegate::CreatePlatformDiscoveries() {
   return {};
 }
-
-void AuthenticatorRequestClientDelegate::ProvideChallengeUrl(
-    const GURL& url,
-    base::OnceCallback<void(std::optional<base::span<const uint8_t>>)>
-        callback) {}
 
 void AuthenticatorRequestClientDelegate::StartObserving(
     device::FidoRequestHandlerBase* request_handler) {}

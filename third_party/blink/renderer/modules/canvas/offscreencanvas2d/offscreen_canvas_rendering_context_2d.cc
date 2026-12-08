@@ -6,8 +6,11 @@
 
 #include <optional>
 
-#include "base/metrics/histogram_functions.h"
+#include "base/check.h"
+#include "base/feature_list.h"
+#include "base/rand_util.h"
 #include "base/trace_event/trace_event.h"
+#include "build/build_config.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_font_stretch.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_text_rendering.h"
@@ -26,15 +29,18 @@
 #include "third_party/blink/renderer/core/workers/worker_settings.h"
 #include "third_party/blink/renderer/modules/canvas/htmlcanvas/canvas_context_creation_attributes_helpers.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
+#include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
+#include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/wtf/linked_hash_set.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "ui/gfx/geometry/skia_conversions.h"
 
 namespace blink {
 
@@ -107,8 +113,7 @@ OffscreenCanvasRenderingContext2D::OffscreenCanvasRenderingContext2D(
                              attrs,
                              canvas->GetTopExecutionContext()->GetTaskRunner(
                                  TaskType::kInternalDefault)) {
-  is_valid_size_ = Host()->IsValidImageSize();
-
+  FlushForImageListener::Get()->AddObserver(this);
   ExecutionContext* execution_context = canvas->GetTopExecutionContext();
   if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
     if (window->GetFrame() && window->GetFrame()->GetSettings() &&
@@ -116,7 +121,6 @@ OffscreenCanvasRenderingContext2D::OffscreenCanvasRenderingContext2D(
       canvas->SetDisableReadingFromCanvasTrue();
     return;
   }
-  dirty_rect_for_commit_.setEmpty();
   WorkerSettings* worker_settings =
       To<WorkerGlobalScope>(execution_context)->GetWorkerSettings();
   if (worker_settings && worker_settings->DisableReadingFromCanvas())
@@ -133,22 +137,15 @@ void OffscreenCanvasRenderingContext2D::FinalizeFrame(FlushReason reason) {
 
   // Make sure surface is ready for painting: fix the rendering mode now
   // because it will be too late during the paint invalidation phase.
-  if (!GetOrCreateResourceProvider()) {
+  if (!InitializeBacking()) {
     return;
   }
-  resource_provider_->FlushCanvas(reason);
+
+  FlushCanvas(reason);
   Host()->NotifyCachesOfSwitchingFrame();
 }
 
 // BaseRenderingContext2D implementation
-bool OffscreenCanvasRenderingContext2D::OriginClean() const {
-  return Host()->OriginClean();
-}
-
-void OffscreenCanvasRenderingContext2D::SetOriginTainted() {
-  Host()->SetOriginTainted();
-}
-
 int OffscreenCanvasRenderingContext2D::Width() const {
   return Host()->Size().width();
 }
@@ -157,48 +154,43 @@ int OffscreenCanvasRenderingContext2D::Height() const {
   return Host()->Size().height();
 }
 
-bool OffscreenCanvasRenderingContext2D::CanCreateResourceProvider() {
+bool OffscreenCanvasRenderingContext2D::CanCreateBacking() {
   const CanvasRenderingContextHost* const host = Host();
   if (host == nullptr || host->Size().IsEmpty()) [[unlikely]] {
     return false;
   }
-  return !!GetOrCreateResourceProvider();
+  return InitializeBacking();
 }
 
-CanvasResourceProvider*
-OffscreenCanvasRenderingContext2D::GetOrCreateResourceProvider() {
+bool OffscreenCanvasRenderingContext2D::InitializeBacking() {
   DCHECK(Host() && Host()->IsOffscreenCanvas());
   OffscreenCanvas* host = HostAsOffscreenCanvas();
   if (host == nullptr) [[unlikely]] {
-    return nullptr;
+    return false;
   }
   if (isContextLost() && !IsContextBeingRestored()) {
-    return nullptr;
+    return false;
   }
 
-  if (resource_provider_) {
-    if (!resource_provider_->IsValid()) {
-      // The canvas context is not lost but the provider is invalid. This
-      // happens if the GPU process dies in the middle of a render task. The
-      // canvas is notified of GPU context losses via the `NotifyGpuContextLost`
-      // callback and restoration happens in `TryRestoreContextEvent`. Both
-      // callbacks are executed in their own separate task. If the GPU context
-      // goes invalid in the middle of a render task, the canvas won't
-      // immediately know about it and canvas APIs will continue using the
-      // provider that is now invalid. We can early return here, trying to
-      // re-create the provider right away would just fail. We need to let
-      // `TryRestoreContextEvent` wait for the GPU process to up again.
-      return nullptr;
-    }
-    return resource_provider_.get();
+  if (HasBacking()) {
+    // The canvas context is not lost but the backing may be invalid if the
+    // GPU process dies in the middle of a render task. The canvas is notified
+    // of GPU context losses via the `NotifyGpuContextLost` callback and
+    // restoration happens in `TryRestoreContextEvent`. Both callbacks are
+    // executed in their own separate task. If the GPU context goes invalid in
+    // the middle of a render task, the canvas won't immediately know about it
+    // and canvas APIs will continue using the backing that is now invalid. We
+    // can early return here, trying to re-create the backing right away would
+    // just fail. We need to let `TryRestoreContextEvent` wait for the GPU
+    // process to up again.
+    return IsBackingValid();
   }
 
   if (!host->IsValidImageSize() && !host->Size().IsEmpty()) {
     LoseContext(CanvasRenderingContext::kInvalidCanvasSize);
-    return nullptr;
+    return false;
   }
 
-  std::unique_ptr<CanvasResourceProvider> provider;
   gfx::Size surface_size(host->width(), host->height());
   const bool use_gpu_raster =
       SharedGpuContext::IsGpuCompositingEnabled() &&
@@ -214,107 +206,95 @@ OffscreenCanvasRenderingContext2D::GetOrCreateResourceProvider() {
   // buffers are supported (e.g., IOSurface), but is not generically true on all
   // platforms. CanvasRenderingContext2D handles this by using a SharedImage
   // provider with SW raster/GPU compositing *only if* native mappable buffers
-  // are provided. However, in that case the fallback usage of a bitmap provider
-  // is still able to display to the screen, which is not the case here. We need
-  // to determine a proper fix for this use case.
+  // are provided. However, in that case the fallback usage of a software
+  // surface is still able to display to the screen, which is not the case here.
+  // We need to determine a proper fix for this use case.
   const bool use_shared_image =
       use_gpu_raster || (host->HasPlaceholderCanvas() &&
                          SharedGpuContext::IsGpuCompositingEnabled());
-  const SkAlphaType alpha_type = GetAlphaType();
-  const viz::SharedImageFormat format = GetSharedImageFormat();
-  const gfx::ColorSpace color_space = GetColorSpace();
   if (use_shared_image) {
     gpu::SharedImageUsageSet shared_image_usage_flags =
         gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
-    if (host->HasPlaceholderCanvas() &&
-        SharedGpuContext::UseOverlaysForCanvas2D()) {
+    if (host->HasPlaceholderCanvas() && UseOverlaysForCanvas2D()) {
       shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
     }
+#if BUILDFLAG(IS_MAC)
+    // VTVideoEncodeAccelerator encodes an opaque SharedImage without readback
+    // only if it carries SCANOUT or MACOS_VIDEO_TOOLBOX usage, and reaches its
+    // IOSurface via ProduceVideo(). A standalone OffscreenCanvas has no
+    // SCANOUT, so MACOS_VIDEO_TOOLBOX marks it as eligible. The usage must be
+    // decided at allocation time, and it is not allocation-neutral:
+    // BaseRenderingContext2D::CreateSharedImageProvider() allocates BGRA_8888
+    // instead of RGBA_8888 when it is present, which ANGLE and
+    // VTVideoEncodeAccelerator require for an IOSurface, and on
+    // Graphite-Dawn-Vulkan it forces an IOSurface backing instead of
+    // WrappedSkImage.
+    // TODO(crbug.com/576960275): Use
+    // SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR once
+    // IOSurfaceImageBackingFactory supports it. MACOS_VIDEO_TOOLBOX is
+    // documented as marking CVPixelBuffer-backed IOSurfaces from VideoToolbox.
+    if (base::FeatureList::IsEnabled(features::kWebRtcMacSharedImageEncode)) {
+      shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX;
+    }
+#endif
 
-    provider = Canvas2DResourceProviderSharedImage::CreateWithClear(
-        host->Size(), format, alpha_type, color_space,
-        SharedGpuContext::ContextProviderWrapper(),
+    CreateSharedImageProvider(
         use_gpu_raster ? RasterMode::kGPU : RasterMode::kCPU,
-        shared_image_usage_flags, host);
+        shared_image_usage_flags);
   } else if (host->HasPlaceholderCanvas()) {
     // using the software compositor
-    base::WeakPtr<CanvasResourceDispatcher> dispatcher_weakptr =
-        host->GetOrCreateResourceDispatcher()->GetWeakPtr();
-    provider = Canvas2DResourceProviderSharedImage::
-        CreateWithClearForSoftwareCompositor(
-            host->Size(), format, alpha_type, color_space,
-            SharedGpuContext::SharedImageInterfaceProvider(), host);
+    host->GetOrCreateResourceDispatcher();
+    CreateSharedImageProviderForSoftwareCompositor();
   }
 
-  if (!provider) {
-    // Last resort fallback is to use the bitmap provider. Using this
+  if (!HasBacking()) {
+    // Last resort fallback is to use a software surface. Using this
     // path is normal for software-rendered OffscreenCanvases that have no
     // placeholder canvas. If there is a placeholder, its content will not be
     // visible on screen, but at least readbacks will work. Failure to create
-    // another type of resource prover above is a sign that the graphics
+    // a SharedImage provider above is a sign that the graphics
     // pipeline is in a bad state (e.g. gpu process crashed, out of memory)
-    provider = Canvas2DResourceProviderBitmap::CreateWithClear(
-        host->Size(), format, alpha_type, color_space, host);
+    CreateSoftwareSurface();
   }
 
-  resource_provider_ = std::move(provider);
+  if (HasBacking()) {
+    ConfigureRecorder(host->Size(), IsGraphite());
+  } else {
+    ResetRecorder();
+  }
+
   Host()->UpdateMemoryUsage();
 
-  if (resource_provider_ && resource_provider_->IsValid()) {
-    base::UmaHistogramBoolean("Blink.Canvas.ResourceProviderIsAccelerated",
-                              resource_provider_->IsAccelerated());
-    base::UmaHistogramEnumeration("Blink.Canvas.ResourceProviderType",
-                                  resource_provider_->GetType());
-    host->DidDraw();
+  if (!HasBacking()) {
+    return false;
   }
-  return resource_provider_.get();
+
+  RecordBackingHistograms();
+  host->DidDraw();
+  return true;
 }
 
-std::unique_ptr<CanvasResourceProvider>
-OffscreenCanvasRenderingContext2D::ReplaceResourceProvider(
-    std::unique_ptr<CanvasResourceProvider> provider) {
-  std::unique_ptr<CanvasResourceProvider> old_resource_provider =
-      std::move(resource_provider_);
-  resource_provider_ = std::move(provider);
-  Host()->UpdateMemoryUsage();
-  if (old_resource_provider) {
-    old_resource_provider->SetDelegate(nullptr);
+void OffscreenCanvasRenderingContext2D::Reshape(gfx::Size old_size,
+                                                gfx::Size new_size) {
+  if (old_size != new_size && isContextLost()) {
+    RestoreFromInvalidSizeIfNeeded();
   }
-  return old_resource_provider;
-}
 
-CanvasResourceProvider* OffscreenCanvasRenderingContext2D::GetResourceProvider()
-    const {
-  return resource_provider_.get();
-}
-
-void OffscreenCanvasRenderingContext2D::Reset() {
-  resource_provider_ = nullptr;
+  ResetBacking();
+  ResetRecorder();
   Host()->DiscardResources();
   BaseRenderingContext2D::ResetInternal();
-  // Because the host may have changed to a zero size
-  is_valid_size_ = Host()->IsValidImageSize();
-  // We must resize the damage rect to avoid a potentially larger damage than
-  // actual canvas size. See: crbug.com/1227165
-  dirty_rect_for_commit_ = SkIRect::MakeWH(Width(), Height());
+  DidDraw(CanvasPerformanceMonitor::DrawType::kOther);
 }
 
-scoped_refptr<CanvasResource>
+scoped_refptr<ExportedCanvasResource>
 OffscreenCanvasRenderingContext2D::ProduceCanvasResource(FlushReason reason) {
-  CanvasResourceProvider* provider = GetOrCreateResourceProvider();
-  if (!provider) {
+  if (!InitializeBacking()) {
     return nullptr;
   }
 
-  // Only CRPSI can produce CanvasResources.
-  Canvas2DResourceProviderSharedImage* si_provider =
-      provider->As2DSharedImageProvider();
-  if (!si_provider) {
-    return nullptr;
-  }
-
-  scoped_refptr<CanvasResource> frame =
-      si_provider->ProduceCanvasResource(reason);
+  scoped_refptr<ExportedCanvasResource> frame =
+      PaintRenderingResultsToResource(kBackBuffer, reason);
   if (!frame)
     return nullptr;
 
@@ -322,17 +302,15 @@ OffscreenCanvasRenderingContext2D::ProduceCanvasResource(FlushReason reason) {
   return frame;
 }
 
-bool OffscreenCanvasRenderingContext2D::PushFrame() {
-  if (dirty_rect_for_commit_.isEmpty())
-    return false;
-
-  SkIRect damage_rect(dirty_rect_for_commit_);
+scoped_refptr<ExportedCanvasResource>
+OffscreenCanvasRenderingContext2D::GetResourceForPushFrame(
+    bool& should_call_push_frame) {
+  should_call_push_frame = true;
   FinalizeFrame(FlushReason::kOther);
-  bool ret = Host()->PushFrame(ProduceCanvasResource(FlushReason::kOther),
-                               damage_rect);
-  dirty_rect_for_commit_.setEmpty();
+  scoped_refptr<ExportedCanvasResource> resource =
+      ProduceCanvasResource(FlushReason::kOther);
   GetOffscreenFontCache().PruneLocalFontCache(kMaxCachedFonts);
-  return ret;
+  return resource;
 }
 
 CanvasRenderingContextHost*
@@ -357,7 +335,7 @@ ImageBitmap* OffscreenCanvasRenderingContext2D::TransferToImageBitmap(
     return nullptr;
   }
 
-  if (!GetOrCreateResourceProvider()) {
+  if (!InitializeBacking()) {
     return nullptr;
   }
   scoped_refptr<StaticBitmapImage> image = GetImage();
@@ -365,7 +343,7 @@ ImageBitmap* OffscreenCanvasRenderingContext2D::TransferToImageBitmap(
     return nullptr;
   image->SetOriginClean(OriginClean());
 
-  resource_provider_ = nullptr;
+  ResetBacking();
   Host()->DiscardResources();
 
   return MakeGarbageCollected<ImageBitmap>(std::move(image));
@@ -375,9 +353,7 @@ scoped_refptr<StaticBitmapImage> OffscreenCanvasRenderingContext2D::GetImage() {
   FinalizeFrame(FlushReason::kOther);
   if (!IsPaintable())
     return nullptr;
-  scoped_refptr<StaticBitmapImage> image = resource_provider_->Snapshot();
-
-  return image;
+  return Snapshot();
 }
 
 V8RenderingContext* OffscreenCanvasRenderingContext2D::AsV8RenderingContext() {
@@ -395,41 +371,26 @@ Color OffscreenCanvasRenderingContext2D::GetCurrentColor() const {
 
 MemoryManagedPaintCanvas*
 OffscreenCanvasRenderingContext2D::GetOrCreatePaintCanvas() {
-  if (!is_valid_size_ || isContextLost() || !GetOrCreateResourceProvider())
-      [[unlikely]] {
+  if (isContextLost() || !InitializeBacking()) [[unlikely]] {
     return nullptr;
   }
   return GetPaintCanvas();
 }
 
-const MemoryManagedPaintCanvas*
-OffscreenCanvasRenderingContext2D::GetPaintCanvas() const {
-  if (!is_valid_size_ || isContextLost()) [[unlikely]] {
-    return nullptr;
-  }
-  auto* recorder = Recorder();
-  return recorder ? &recorder->getRecordingCanvas() : nullptr;
-}
-
-const MemoryManagedPaintRecorder* OffscreenCanvasRenderingContext2D::Recorder()
-    const {
-  return resource_provider_ ? &resource_provider_->Recorder() : nullptr;
-}
-
 void OffscreenCanvasRenderingContext2D::WillDraw(
-    const SkIRect& dirty_rect,
+    const gfx::Rect& dirty_rect,
     CanvasPerformanceMonitor::DrawType draw_type) {
-  dirty_rect_for_commit_.join(dirty_rect);
-  GetCanvasPerformanceMonitor().DidDraw(draw_type);
+  CHECK(HasBacking());
+  gfx::Rect adjusted_dirty_rect = dirty_rect;
   if (GetState().ShouldAntialias()) {
-    SkIRect inflated_dirty_rect = dirty_rect_for_commit_.makeOutset(1, 1);
-    Host()->DidDraw(inflated_dirty_rect);
-  } else {
-    Host()->DidDraw(dirty_rect_for_commit_);
+    adjusted_dirty_rect.Outset(1);
   }
-  if (layer_count_ == 0 && resource_provider_ != nullptr) [[likely]] {
+
+  CanvasRenderingContext::DidDraw(adjusted_dirty_rect, draw_type);
+
+  if (layer_count_ == 0) [[likely]] {
     // TODO(crbug.com/1246486): Make auto-flushing layer friendly.
-    resource_provider_->FlushIfRecordingLimitExceeded();
+    FlushIfRecordingLimitExceeded();
   }
 }
 
@@ -438,7 +399,9 @@ sk_sp<PaintFilter> OffscreenCanvasRenderingContext2D::StateGetFilter() {
 }
 
 void OffscreenCanvasRenderingContext2D::Dispose() {
-  resource_provider_.reset();
+  FlushForImageListener::Get()->RemoveObserver(this);
+  ResetBacking();
+  ResetRecorder();
   CanvasRenderingContext::Dispose();
 }
 
@@ -447,8 +410,9 @@ void OffscreenCanvasRenderingContext2D::LoseContext(LostContextMode lost_mode) {
     return;
   context_lost_mode_ = lost_mode;
   ResetInternal();
+  ResetRecorder();
   if (CanvasRenderingContextHost* host = Host()) [[likely]] {
-    resource_provider_ = nullptr;
+    ResetBacking();
     host->DiscardResources();
     host->DiscardResourceDispatcher();
   }
@@ -457,28 +421,20 @@ void OffscreenCanvasRenderingContext2D::LoseContext(LostContextMode lost_mode) {
                                                   FROM_HERE);
 }
 
-bool OffscreenCanvasRenderingContext2D::IsPaintable() const {
-  return !!resource_provider_;
-}
-
 bool OffscreenCanvasRenderingContext2D::WritePixels(
     const SkImageInfo& orig_info,
     const void* pixels,
     size_t row_bytes,
     int x,
     int y) {
-  if (!resource_provider_ || !resource_provider_->IsValid()) {
+  if (!IsBackingValid()) {
     return false;
   }
-
-  resource_provider_->FlushCanvas();
-
-  // Short-circuit out if an error occurred while flushing the recording.
-  if (!resource_provider_->IsValid()) {
+  FlushCanvas(FlushReason::kOther);
+  if (!IsBackingValid()) {
     return false;
   }
-
-  return resource_provider_->WritePixels(orig_info, pixels, row_bytes, x, y);
+  return WritePixelsToBacking(orig_info, pixels, row_bytes, x, y);
 }
 
 bool OffscreenCanvasRenderingContext2D::ResolveFont(const String& new_font) {
@@ -513,8 +469,7 @@ bool OffscreenCanvasRenderingContext2D::ResolveFont(const String& new_font) {
 
 std::optional<cc::PaintRecord> OffscreenCanvasRenderingContext2D::FlushCanvas(
     FlushReason reason) {
-  return resource_provider_ ? resource_provider_->FlushCanvas(reason)
-                            : std::nullopt;
+  return FlushCanvasInternal(reason);
 }
 
 OffscreenCanvas* OffscreenCanvasRenderingContext2D::HostAsOffscreenCanvas()

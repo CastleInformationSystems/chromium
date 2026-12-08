@@ -19,6 +19,7 @@
 #include "chrome/browser/speech/speech_recognizer_delegate.h"
 #include "chrome/browser/ui/ash/projector/projector_drivefs_provider.h"
 #include "chrome/browser/ui/ash/projector/projector_soda_installation_controller.h"
+#include "components/account_id/account_id.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/core/session_manager_observer.h"
@@ -75,23 +76,25 @@ class ProjectorClientImpl : public ash::ProjectorClient,
   void OnFileSystemMounted() override;
   void OnFileSystemBeingUnmounted() override;
   void OnFileSystemMountFailed() override;
+  void OnDriveIntegrationServiceDestroyed() override;
 
   // session_manager::SessionManagerObserver:
   void OnUserSessionStarted(bool is_primary_user) override;
 
   // Maybe observe the Drive integration service of active profile when
   // ActiveUserChanged and OnUserProfileLoaded.
-  void MaybeSwitchDriveIntegrationServiceObservation();
+  void MaybeSwitchDriveIntegrationServiceObservation(
+      const AccountId& account_id);
 
  private:
   void SpeechRecognitionEnded(bool forced);
 
   // Called when any of the policies change that control whether the Projector
   // app is enabled.
-  void OnEnablementPolicyChanged();
+  void OnEnablementPolicyChanged(const AccountId& account_id);
 
   // Called when app registry becomes ready.
-  void SetAppIsDisabled(bool disabled);
+  void SetAppIsDisabled(const AccountId& account_id, bool disabled);
 
   raw_ref<ApplicationLocaleStorage> application_locale_storage_;
 
@@ -104,7 +107,15 @@ class ProjectorClientImpl : public ash::ProjectorClient,
                           session_manager::SessionManagerObserver>
       session_observation_{this};
 
+  base::ScopedObservation<drive::DriveIntegrationService,
+                          drive::DriveIntegrationService::Observer>
+      drive_observation_{this};
+
   PrefChangeRegistrar pref_change_registrar_;
+
+  // The account whose DriveFS is currently observed; empty before the first
+  // observation starts.
+  AccountId account_id_;
 
   ProjectorDriveFsProvider drive_helper_;
 

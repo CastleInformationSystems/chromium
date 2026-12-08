@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/check.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/pickle.h"
 #include "base/strings/strcat.h"
@@ -104,7 +106,7 @@ StringType BytesTo(PlatformClipboard::Data bytes) {
 }
 
 void AddString(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M163);
 
   if (data->as_vector().empty()) {
     return;
@@ -114,7 +116,7 @@ void AddString(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
 }
 
 void AddHtml(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M163);
 
   if (data->as_vector().empty()) {
     return;
@@ -129,7 +131,7 @@ void AddHtml(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
 // 3.  Lines are terminated with a CRLF pair.
 // 4.  URL encoding is used.
 void AddFiles(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M163);
 
   std::string data_as_string = BytesTo<std::string>(data);
 
@@ -158,14 +160,13 @@ void AddFiles(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
 void AddFileContents(const std::string& filename,
                      PlatformClipboard::Data data,
                      OSExchangeDataProvider* provider) {
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M163);
 
   if (filename.empty()) {
     return;
   }
 
-  provider->SetFileContents(base::FilePath(filename),
-                            BytesTo<std::string>(data));
+  provider->SetFileContents(base::FilePath(filename), data->as_vector());
 }
 
 // Parses |data| as if it had text/x-moz-url format, which is basically
@@ -173,7 +174,7 @@ void AddFileContents(const std::string& filename,
 // the second one is page title.  The unpleasant feature of text/x-moz-url is
 // that the URL has UTF-16 encoding.
 void AddUrl(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M163);
 
   if (data->as_vector().empty()) {
     return;
@@ -219,16 +220,6 @@ std::unique_ptr<OSExchangeDataProvider> WaylandExchangeDataProvider::Clone()
 void WaylandExchangeDataProvider::SetFilenames(
     const std::vector<FileInfo>& filenames) {
   OSExchangeDataProviderNonBacked::SetFilenames(filenames);
-
-#if BUILDFLAG(IS_LINUX)
-  // Synchronously register files to get the key. This blocks the UI thread
-  // briefly but ensures the key is ready for the data offer.
-  std::string key = ui::clipboard_util::RegisterFilesWithPortal(filenames);
-  if (!key.empty()) {
-    additional_data_[kMimeTypePortalFileTransfer] = key;
-    additional_data_[kMimeTypePortalFiles] = key;
-  }
-#endif
 }
 
 std::vector<std::string> WaylandExchangeDataProvider::BuildMimeTypesList()
@@ -279,8 +270,8 @@ std::vector<std::string> WaylandExchangeDataProvider::BuildMimeTypesList()
 // TODO(crbug.com/40192823): Support custom formats/pickled data.
 void WaylandExchangeDataProvider::AddData(PlatformClipboard::Data data,
                                           const std::string& mime_type) {
-  DCHECK(data);
-  DCHECK(IsMimeTypeSupported(mime_type));
+  CHECK(data, base::NotFatalUntil::M163);
+  CHECK(IsMimeTypeSupported(mime_type), base::NotFatalUntil::M163);
 
 #if BUILDFLAG(IS_LINUX)
   if (mime_type == ui::kMimeTypePortalFileTransfer ||
@@ -313,8 +304,8 @@ void WaylandExchangeDataProvider::AddData(PlatformClipboard::Data data,
 // TODO(crbug.com/40192823): Support custom formats/pickled data.
 bool WaylandExchangeDataProvider::ExtractData(const std::string& mime_type,
                                               std::string* out_content) const {
-  DCHECK(out_content);
-  DCHECK(IsMimeTypeSupported(mime_type));
+  CHECK(out_content, base::NotFatalUntil::M163);
+  CHECK(IsMimeTypeSupported(mime_type), base::NotFatalUntil::M163);
 
   if (mime_type == ui::kMimeTypeMozillaUrl ||
       mime_type == ui::kMimeTypeUriList) {
@@ -345,7 +336,10 @@ bool WaylandExchangeDataProvider::ExtractData(const std::string& mime_type,
   }
   if (mime_type.starts_with(ui::kMimeTypeOctetStream) && HasFileContents()) {
     std::optional<FileContentsInfo> file_contents = GetFileContents();
-    out_content->append(file_contents->file_contents);
+    // Transforming from the vector<int8_t> to string is awkward; should
+    // ExtractData() also return vector<int8_t>?
+    out_content->append(std::string_view(
+        base::as_chars(base::span(file_contents->file_contents))));
     return true;
   }
   if (mime_type == ui::kMimeTypeDataTransferCustomData &&

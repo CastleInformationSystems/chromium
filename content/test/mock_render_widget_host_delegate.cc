@@ -27,8 +27,20 @@ void MockRenderWidgetHostDelegate::ResizeDueToAutoResize(
 KeyboardEventProcessingResult
 MockRenderWidgetHostDelegate::PreHandleKeyboardEvent(
     const input::NativeWebKeyboardEvent& event) {
-  last_event_ = std::make_unique<input::NativeWebKeyboardEvent>(event);
+  last_keyboard_event_ = std::make_unique<input::NativeWebKeyboardEvent>(event);
   return pre_handle_keyboard_event_result_;
+}
+
+bool MockRenderWidgetHostDelegate::PreHandleMouseEvent(
+    const blink::WebMouseEvent& event) {
+  last_mouse_event_ = std::make_unique<blink::WebMouseEvent>(event);
+  return pre_handle_mouse_event_result_;
+}
+
+bool MockRenderWidgetHostDelegate::PreHandleGestureEvent(
+    const blink::WebGestureEvent& event) {
+  last_gesture_event_ = std::make_unique<blink::WebGestureEvent>(event);
+  return pre_handle_gesture_event_result_;
 }
 
 void MockRenderWidgetHostDelegate::ExecuteEditCommand(
@@ -65,6 +77,11 @@ RenderWidgetHostImpl* MockRenderWidgetHostDelegate::GetFocusedRenderWidgetHost(
   return !!focused_widget_ ? focused_widget_.get() : widget_host;
 }
 
+RenderWidgetHostImpl*
+MockRenderWidgetHostDelegate::GetRenderWidgetHostWithPageFocus() {
+  return focused_widget_;
+}
+
 void MockRenderWidgetHostDelegate::SendScreenRects() {
   if (rwh_)
     rwh_->SendScreenRects();
@@ -72,6 +89,12 @@ void MockRenderWidgetHostDelegate::SendScreenRects() {
 
 TextInputManager* MockRenderWidgetHostDelegate::GetTextInputManager() {
   return &text_input_manager_;
+}
+
+bool MockRenderWidgetHostDelegate::IsWidgetForPrimaryMainFrame(
+    RenderWidgetHostImpl* render_widget_host) {
+  return !primary_main_frame_widget_.has_value() ||
+         primary_main_frame_widget_.value() == render_widget_host;
 }
 
 bool MockRenderWidgetHostDelegate::IsFullscreen() {
@@ -102,13 +125,13 @@ MockRenderWidgetHostDelegate::GetDelegatedInkRenderer(
   return delegated_ink_point_renderer_.get();
 }
 
-void MockRenderWidgetHostDelegate::OnInputIgnored(
-    const blink::WebInputEvent& event) {}
-
 input::TouchEmulator* MockRenderWidgetHostDelegate::GetTouchEmulator(
     bool create_if_necessary) {
   NOTIMPLEMENTED();
   return nullptr;
 }
+
+void MockRenderWidgetHostDelegate::CancelAutoscroll(
+    input::RenderWidgetHostViewInput* view) {}
 
 }  // namespace content

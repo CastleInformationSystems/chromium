@@ -16,8 +16,6 @@ import './signin_error_dialog.js';
 
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
 import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
-import type {CrCheckboxElement} from 'chrome://resources/cr_elements/cr_checkbox/cr_checkbox.js';
-import type {CrToggleElement} from 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
 import {assert} from 'chrome://resources/js/assert.js';
@@ -29,20 +27,24 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {DraggableTileListInterface} from './drag_drop_reorder_tile_list_delegate.js';
 import {DragDropReorderTileListDelegate} from './drag_drop_reorder_tile_list_delegate.js';
 import type {ManageProfilesBrowserProxy, ProfileState} from './manage_profiles_browser_proxy.js';
-import {ManageProfilesBrowserProxyImpl} from './manage_profiles_browser_proxy.js';
+import {ManageProfilesBrowserProxyImpl, ProfileOrderUpdateType} from './manage_profiles_browser_proxy.js';
 import {navigateTo, NavigationMixin, Routes} from './navigation_mixin.js';
-import {isAskOnStartupAllowed, isGlicVersion, isProfileCreationAllowed, isUseRefreshedUI} from './profile_picker_flags.js';
+import type {ProfileCardElement} from './profile_card.js';
+import {isAskOnStartupAllowed, isGlicVersion, isProfileCreationAllowed, isProfilesReorderingEnabled, isUseRefreshedUI} from './profile_picker_flags.js';
 import {getCss} from './profile_picker_main_view.css.js';
 import {getHtml} from './profile_picker_main_view.html.js';
 import type {SigninErrorDialogElement} from './signin_error_dialog.js';
 
+export enum MoveProfileDirection {
+  LEFT = -1,
+  RIGHT = 1,
+}
+
 export interface ProfilePickerMainViewElement {
   $: {
     addProfile: CrButtonElement,
-    askOnStartup: CrCheckboxElement|CrToggleElement,
     pickerLogo: HTMLElement,
     browseAsGuestButton: HTMLElement,
-    openAllProfilesButton: HTMLElement,
     profilesContainer: HTMLElement,
     profilesWrapper: HTMLElement,
     signinErrorDialog: SigninErrorDialogElement,
@@ -78,18 +80,16 @@ export class ProfilePickerMainViewElement extends
       guestModeEnabled_: {type: Boolean},
       profileCreationAllowed_: {type: Boolean},
       pickerButtonsDisabled_: {type: Boolean},
-      shouldShowOpenAllProfilesButton_: {type: Boolean},
       // Exposed to CSS as 'is-glic_'.
       isGlic_: {type: Boolean, reflect: true},
-      // Exposed to CSS as 'is-open-all-profiles-button-experiment-enabled_'.
-      isOpenAllProfilesButtonExperimentEnabled_: {type: Boolean, reflect: true},
       // Exposed to CSS as 'is-refreshed-ui_'.
       isRefreshedUI_: {type: Boolean, reflect: true},
+      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
   protected accessor profilesList_: ProfileState[] = [];
-  protected accessor profilesListLoaded_: boolean = false;
+  private accessor profilesListLoaded_: boolean = false;
   protected accessor hideAskOnStartup_: boolean = false;
   protected accessor askOnStartup_: boolean =
       loadTimeData.getBoolean('askOnStartup');
@@ -110,17 +110,9 @@ export class ProfilePickerMainViewElement extends
 
   protected accessor pickerButtonsDisabled_: boolean = false;
 
-  protected accessor isOpenAllProfilesButtonExperimentEnabled_: boolean =
-      loadTimeData.getBoolean('isOpenAllProfilesButtonExperimentEnabled');
-  private maxProfilesCountToShowOpenAllProfilesButton_: number =
-      loadTimeData.getInteger('maxProfilesCountToShowOpenAllProfilesButton');
-  protected accessor shouldShowOpenAllProfilesButton_: boolean = false;
-
   protected accessor isRefreshedUI_: boolean = isUseRefreshedUI();
-  private showProfilePickerToAllUsersExperiment_: boolean =
-      loadTimeData.getBoolean('showProfilePickerToAllUsersExperiment');
-  private isProfilePickerTextVariationsEnabled_: boolean =
-      loadTimeData.getBoolean('isProfilePickerTextVariationsEnabled');
+  protected accessor webuiRoundedIconsEnabled_: boolean =
+      loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   private eventTracker_: EventTracker = new EventTracker();
 
@@ -176,12 +168,6 @@ export class ProfilePickerMainViewElement extends
       // The strings containing the link may appear dynamically, so we need to
       // update their `click` events accordingly.
       this.updateLearnMoreLinkEvents_();
-      this.computeShouldShowOpenAllProfilesButton_();
-    }
-
-    if (changedPrivateProperties.has('shouldShowOpenAllProfilesButton_') &&
-        this.shouldShowOpenAllProfilesButton_) {
-      this.manageProfilesBrowserProxy_.recordOpenAllProfilesButtonShown();
     }
   }
 
@@ -241,7 +227,7 @@ export class ProfilePickerMainViewElement extends
    * one.
    */
   private initializeDragDelegate_() {
-    if (loadTimeData.getBoolean('profilesReorderingEnabled')) {
+    if (isProfilesReorderingEnabled()) {
       if (this.dragDelegate_) {
         this.dragDelegate_.clearListeners();
       }
@@ -288,22 +274,6 @@ export class ProfilePickerMainViewElement extends
     this.manageProfilesBrowserProxy_.launchGuestProfile();
   }
 
-  protected onOpenAllProfilesClick_() {
-    this.disableAllPickerButtons_();
-    chrome.metricsPrivate.recordUserAction(
-        'ProfilePicker_OpenAllProfilesClicked');
-    this.manageProfilesBrowserProxy_.launchAllProfiles(
-        this.profilesList_.map(profile => profile.profilePath));
-  }
-
-  private computeShouldShowOpenAllProfilesButton_() {
-    this.shouldShowOpenAllProfilesButton_ =
-        this.isOpenAllProfilesButtonExperimentEnabled_ &&
-        1 < this.profilesList_.length &&
-        this.profilesList_.length <=
-            this.maxProfilesCountToShowOpenAllProfilesButton_;
-  }
-
   private maybeUpdateGuestMode_(enableGuestMode: boolean) {
     if (enableGuestMode === this.guestModeEnabled_) {
       return;
@@ -322,15 +292,10 @@ export class ProfilePickerMainViewElement extends
     assert(index !== -1);
     this.profilesList_.splice(index, 1);
     this.requestUpdate();
-    this.computeShouldShowOpenAllProfilesButton_();
   }
 
   private computeHideAskOnStartup_(): boolean {
-    const shouldShowBasedOnProfilesCount = this.profilesList_.length >= 2 ||
-        (this.profilesList_.length >= 1 &&
-         this.showProfilePickerToAllUsersExperiment_);
-
-    return !isAskOnStartupAllowed() || !shouldShowBasedOnProfilesCount;
+    return !isAskOnStartupAllowed() || this.profilesList_.length < 2;
   }
 
   protected onToggleDrag_(e: CustomEvent<{toggle: boolean}>) {
@@ -339,6 +304,27 @@ export class ProfilePickerMainViewElement extends
     }
 
     this.dragDelegate_.toggleDrag(e.detail.toggle);
+  }
+
+  protected onMoveProfile_(e: CustomEvent<{direction: MoveProfileDirection}>) {
+    if (!isProfilesReorderingEnabled()) {
+      return;
+    }
+
+    const card = e.currentTarget as ProfileCardElement;
+    const initialIndex = card.profileIndex;
+    const finalIndex = initialIndex + e.detail.direction;
+    if (initialIndex < 0 || initialIndex >= this.profilesList_.length ||
+        finalIndex < 0 || finalIndex >= this.profilesList_.length) {
+      return;
+    }
+
+    const [movedProfile] = this.profilesList_.splice(initialIndex, 1);
+    assert(movedProfile);
+    this.profilesList_.splice(finalIndex, 0, movedProfile);
+    this.requestUpdate();
+    this.manageProfilesBrowserProxy_.updateProfileOrder(
+        initialIndex, finalIndex, ProfileOrderUpdateType.CONTEXT_MENU_BUTTON);
   }
 
   protected onDisableAllPickerButtons_() {
@@ -367,30 +353,23 @@ export class ProfilePickerMainViewElement extends
   }
 
   protected getTitle_(): TrustedHTML {
-    if (this.isProfileListLoadedAndEmptyAndGlic_()) {
-      // Special styling through 'class' attribute in some version of the title.
-      return this.i18nAdvanced('glicTitleNoProfile', {attrs: ['class']});
+    return this.i18nAdvanced(
+        this.isProfileListLoadedAndEmptyAndGlic_() ? 'glicTitleNoProfile' :
+                                                     'mainViewTitle',
+        // Special styling through 'class' attribute in some version of the
+        // title.
+        {attrs: ['class']});
     }
-    const titleStringResouce = this.isProfilePickerTextVariationsEnabled_ &&
-            this.profilesList_.length === 1 ?
-        'mainViewSingleProfileTitle' :
-        'mainViewTitle';
-    return this.i18nAdvanced(titleStringResouce, {attrs: ['class']});
-  }
 
   protected getSubtitle_(): TrustedHTML {
-    if (this.isProfileListLoadedAndEmptyAndGlic_()) {
-      // Special tagging through 'class' attribute in some version of the
-      // subtitle.
-      return this.i18nAdvanced(
-          'mainViewSubtitleGlicNoProfile', {attrs: ['class']});
+    return this.i18nAdvanced(
+        this.isProfileListLoadedAndEmptyAndGlic_() ?
+            'mainViewSubtitleGlicNoProfile' :
+            'mainViewSubtitle',
+        // Special styling through 'class' attribute in some version of the
+        // subtitle.
+        {attrs: ['class']});
     }
-    const subtitleStringResource = this.isProfilePickerTextVariationsEnabled_ &&
-            this.profilesList_.length === 1 ?
-        'mainViewSingleProfileSubtitle' :
-        'mainViewSubtitle';
-    return this.i18nAdvanced(subtitleStringResource, {attrs: ['class']});
-  }
 
   protected shouldHideProfilesWrapper_(): boolean {
     if (!this.profilesListLoaded_) {
@@ -435,7 +414,7 @@ export class ProfilePickerMainViewElement extends
   // @override
   onDragEnd(initialIndex: number, finalIndex: number): void {
     this.manageProfilesBrowserProxy_.updateProfileOrder(
-        initialIndex, finalIndex);
+        initialIndex, finalIndex, ProfileOrderUpdateType.DRAG_AND_DROP);
   }
 
   // @override
@@ -447,6 +426,11 @@ export class ProfilePickerMainViewElement extends
   // @override
   getDraggableTileIndex(tile: HTMLElement): number {
     return Number(tile.dataset['index']);
+  }
+
+  // @override
+  getScrollableContainer(): HTMLElement {
+    return this.$.profilesContainer;
   }
 
   setDraggingTransitionDurationForTesting(duration: number) {

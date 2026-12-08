@@ -14,9 +14,7 @@
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
 #include "components/back_forward_cache/back_forward_cache_disable.h"
 #include "components/tabs/public/tab_interface.h"
@@ -26,6 +24,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "ui/base/base_window.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/animation/animation.h"
@@ -47,6 +46,8 @@ extern const void* kConstrainedWindowWidgetIdentifier;
 }  // namespace constrained_window
 
 namespace tabs {
+
+DEFINE_USER_DATA(TabDialogManager);
 
 class TabDialogWidgetObserver : public views::WidgetObserver {
  public:
@@ -126,7 +127,8 @@ gfx::Rect GetModalDialogBounds(views::Widget* widget,
 
     // The requested dialog bounds should never fall outside the bounds of the
     // transient parent.
-    DCHECK(dialog_screen_bounds.Intersects(host_screen_bounds));
+    CHECK(dialog_screen_bounds.Intersects(host_screen_bounds),
+          base::NotFatalUntil::M162);
 
     // Adjust the dialog bound to ensure it remains visible on the display.
     const gfx::Rect display_work_area =
@@ -217,10 +219,9 @@ class TabDialogManager::BrowserWindowWidgetObserver
   void OnWidgetShowStateChanged(views::Widget* widget) override {
     bool minimized = widget->IsMinimized();
     bool activated = tab_->IsActivated();
-    auto* tab_dialog_manager = tab_->GetTabFeatures()->tab_dialog_manager();
-    dialog_widget_->SetVisible(
-        GetWidgetVisibility(activated, minimized,
-                            tab_dialog_manager->params_->should_show_callback));
+    dialog_widget_->SetVisible(GetWidgetVisibility(
+        activated, minimized,
+        tab_dialog_manager_->params_->should_show_callback));
   }
 
  private:
@@ -284,7 +285,9 @@ TabDialogManager::Params::~Params() = default;
 
 TabDialogManager::TabDialogManager(TabInterface* tab_interface)
     : content::WebContentsObserver(tab_interface->GetContents()),
-      tab_interface_(tab_interface) {
+      tab_interface_(tab_interface),
+      scoped_unowned_user_data_(tab_interface->GetUnownedUserDataHost(),
+                                *this) {
   tab_subscriptions_.push_back(
       tab_interface_->RegisterDidBecomeVisible(base::BindRepeating(
           &TabDialogManager::TabDidEnterForeground, base::Unretained(this))));
@@ -294,13 +297,22 @@ TabDialogManager::TabDialogManager(TabInterface* tab_interface)
   tab_subscriptions_.push_back(
       tab_interface_->RegisterWillDetach(base::BindRepeating(
           &TabDialogManager::TabWillDetach, base::Unretained(this))));
+  tab_subscriptions_.push_back(
+      tab_interface->RegisterWillDiscardContents(base::BindRepeating(
+          &TabDialogManager::OnDiscardContents, base::Unretained(this))));
 }
 
 TabDialogManager::~TabDialogManager() = default;
 
+// static
+TabDialogManager* TabDialogManager::From(TabInterface* tab) {
+  return tab ? Get(tab->GetUnownedUserDataHost()) : nullptr;
+}
+
 std::unique_ptr<views::Widget> TabDialogManager::CreateTabScopedDialog(
     views::DialogDelegate* delegate) {
-  DCHECK_EQ(ui::mojom::ModalType::kChild, delegate->GetModalType());
+  CHECK_EQ(ui::mojom::ModalType::kChild, delegate->GetModalType(),
+           base::NotFatalUntil::M162);
   views::Widget* host = GetHostWidget();
   CHECK(host);
 
@@ -352,11 +364,17 @@ void TabDialogManager::ShowDialog(views::Widget* widget,
       std::make_unique<WebContentsModalDialogHostObserver>(this,
                                                            tab_interface_);
 
-  if (params_->should_show_inactive) {
-    widget_->ShowInactive();
-  } else {
+  // Only show as active if the primary window widget (usually the browser
+  // window) is painted as active. This prevents a background browser window
+  // from becoming foreground on showing the dialog.
+  views::Widget* const host_widget = GetHostWidget();
+  if (host_widget && host_widget->ShouldPaintAsActive() &&
+      !params_->should_show_inactive) {
     widget_->Show();
+  } else {
+    widget->ShowInactive();
   }
+
   UpdateDialogVisibility();
 }
 
@@ -399,15 +417,25 @@ bool TabDialogManager::MaybeActivateDialog() {
 
 void TabDialogManager::WidgetDestroyed(views::Widget* widget) {
   CHECK_EQ(widget, widget_.get());
+  // Check if we had blocked the web contents in this iteration.
+  const bool did_block_web_contents = params_ && params_->disable_input;
   widget_ = nullptr;
   params_.reset();
   tab_dialog_widget_observer_.reset();
   scoped_ignore_input_events_.reset();
   web_contents_modal_dialog_host_observer_.reset();
   bounds_animation_.reset();
-  tab_interface_->GetBrowserWindowInterface()
-      ->capabilities()
-      ->SetWebContentsBlocked(tab_interface_->GetContents(), /*blocked=*/false);
+  // Only clobber the blocked web contents bit if we were also the one that
+  // blocked it. Otherwise leave it alone, since it may have been set by some
+  // other legacy dialog.
+  if (did_block_web_contents) {
+    if (auto* const browser_window_interface =
+            tab_interface_->GetBrowserWindowInterface()) {
+      browser_window_interface->capabilities()->SetWebContentsBlocked(
+          tab_interface_->GetContents(),
+          /*blocked=*/false);
+    }
+  }
   // Resetting ScopedTabModalUI may cause the showing of a new dialog.
   // Leaving it at the end of the function to prevent its side effects
   // from being overridden.
@@ -415,8 +443,15 @@ void TabDialogManager::WidgetDestroyed(views::Widget* widget) {
 }
 
 views::Widget* TabDialogManager::GetHostWidget() const {
-  return BrowserElementsViews::From(tab_interface_->GetBrowserWindowInterface())
-      ->GetPrimaryWindowWidget();
+  auto* const browser_window_interface =
+      tab_interface_->GetBrowserWindowInterface();
+  if (!browser_window_interface) {
+    return nullptr;
+  }
+  auto* const browser_elements =
+      BrowserElementsViews::From(browser_window_interface);
+  return browser_elements ? browser_elements->GetPrimaryWindowWidget()
+                          : nullptr;
 }
 
 void TabDialogManager::UpdateModalDialogBounds() {
@@ -477,17 +512,12 @@ void TabDialogManager::UpdateModalDialogHost() {
 
 bool TabDialogManager::UpdateDialogVisibility(
     std::optional<bool> requested_visibility) {
-  if (!widget_) {
-    return false;
+  if (widget_) {
+    widget_->SetVisible(GetDialogWidgetVisibility() &&
+                        requested_visibility.value_or(true));
+    return widget_->IsVisible();
   }
-  const bool should_be_visible =
-      GetDialogWidgetVisibility() && requested_visibility.value_or(true);
-  if (should_be_visible) {
-    params_->should_show_inactive ? widget_->ShowInactive() : widget_->Show();
-  } else {
-    widget_->Hide();
-  }
-  return widget_->IsVisible();
+  return false;
 }
 
 bool TabDialogManager::IsDialogManaged(views::Widget* widget) {
@@ -538,7 +568,7 @@ void TabDialogManager::TabDidEnterForeground(TabInterface* tab_interface) {
     // Check if the tab was detached and dragged to a new browser window. This
     // ensures the widget is properly reparented.
     auto* parent_widget = GetHostWidget();
-    if (parent_widget != widget_->parent()) {
+    if (parent_widget && parent_widget != widget_->parent()) {
       widget_->Reparent(parent_widget);
     }
     UpdateDialogVisibility();
@@ -558,19 +588,30 @@ void TabDialogManager::TabWillEnterBackground(TabInterface* tab_interface) {
 
 void TabDialogManager::TabWillDetach(TabInterface* tab_interface,
                                      TabInterface::DetachReason reason) {
-  if (widget_ && params_->close_on_detach) {
+  if (widget_ && (reason == TabInterface::DetachReason::kDelete ||
+                  params_->close_on_detach)) {
     CloseDialog();
   }
+}
+
+void TabDialogManager::OnDiscardContents(TabInterface* tab,
+                                         content::WebContents* old_contents,
+                                         content::WebContents* new_contents) {
+  CHECK_EQ(tab, tab_interface_);
+  Observe(new_contents);
 }
 
 bool TabDialogManager::GetDialogWidgetVisibility() {
   // The dialog widget should be visible if and only if the tab is in the
   // foreground and the host window is not minimized. The inactive tab in a
   // split view can show a modal dialog.
-  return GetWidgetVisibility(
-      tab_interface_->IsVisible(),
-      tab_interface_->GetBrowserWindowInterface()->GetWindow()->IsMinimized(),
-      params_->should_show_callback);
+  auto* const browser_window_interface =
+      tab_interface_->GetBrowserWindowInterface();
+  const bool is_minimized =
+      browser_window_interface && browser_window_interface->GetWindow() &&
+      browser_window_interface->GetWindow()->IsMinimized();
+  return GetWidgetVisibility(tab_interface_->IsVisible(), is_minimized,
+                             params_->should_show_callback);
 }
 
 void TabDialogManager::AnimationProgressed(const gfx::Animation* animation) {

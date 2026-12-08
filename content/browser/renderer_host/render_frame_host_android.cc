@@ -12,6 +12,7 @@
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
 #include "base/android/unguessable_token_android.h"
+#include "base/check.h"
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
@@ -60,7 +61,7 @@ void JavaScriptResultCallback(
 // static
 RenderFrameHost* RenderFrameHost::FromJavaRenderFrameHost(
     const JavaRef<jobject>& jrender_frame_host_android) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI);
   if (jrender_frame_host_android.is_null())
     return nullptr;
 
@@ -124,6 +125,10 @@ ScopedJavaLocalRef<jobject> RenderFrameHostAndroid::GetMainFrame(JNIEnv* env) {
   return render_frame_host_->GetMainFrame()->GetJavaRenderFrameHost();
 }
 
+bool RenderFrameHostAndroid::IsOutermostMainFrame(JNIEnv* env) const {
+  return render_frame_host_->IsOutermostMainFrame();
+}
+
 void RenderFrameHostAndroid::GetCanonicalUrlForSharing(
     base::OnceCallback<void(const std::optional<GURL>&)> callback) const {
   render_frame_host_->GetCanonicalUrl(std::move(callback));
@@ -155,6 +160,10 @@ void RenderFrameHostAndroid::NotifyUserActivation(JNIEnv* env) {
       blink::mojom::UserActivationNotificationType::kVoiceSearch);
 }
 
+bool RenderFrameHostAndroid::ConsumeTransientUserActivation(JNIEnv* env) {
+  return render_frame_host_->ConsumeTransientUserActivation();
+}
+
 void RenderFrameHostAndroid::NotifyWebAuthnAssertionRequestSucceeded(
     JNIEnv* env) {
   render_frame_host_->WebAuthnAssertionRequestSucceeded();
@@ -180,6 +189,8 @@ void RenderFrameHostAndroid::GetInterfaceToRendererFrame(
     JNIEnv* env,
     const base::android::JavaRef<jstring>& interface_name,
     int64_t message_pipe_raw_handle) const {
+  // TODO(https://crbug.com/526542746): CHECK-exclusion: Convert to CHECK once
+  // we are sure this isn't hit.
   DCHECK(render_frame_host_->IsRenderFrameLive());
   render_frame_host_->GetRemoteInterfaces()->GetInterfaceByName(
       ConvertJavaStringToUTF8(env, interface_name),
@@ -190,7 +201,7 @@ void RenderFrameHostAndroid::GetInterfaceToRendererFrame(
 void RenderFrameHostAndroid::TerminateRendererDueToBadMessage(
     JNIEnv* env,
     int32_t reason) const {
-  DCHECK_LT(reason, bad_message::BAD_MESSAGE_MAX);
+  CHECK_LT(reason, bad_message::BAD_MESSAGE_MAX);
   ReceivedBadMessage(render_frame_host_->GetProcess(),
                      static_cast<bad_message::BadMessageReason>(reason));
 }
@@ -206,6 +217,7 @@ void RenderFrameHostAndroid::PerformGetAssertionWebAuthSecurityChecks(
     bool is_payment_credential_get_assertion,
     const base::android::JavaRef<jobject>&
         remote_desktop_client_override_origin,
+    const base::android::JavaRef<jstring>& app_id,
     const base::android::JavaRef<jobject>& callback) const {
   url::Origin origin = url::Origin::FromJavaObject(env, effective_origin);
   std::optional<url::Origin> remote_desktop_client_override_origin_optional;
@@ -213,10 +225,14 @@ void RenderFrameHostAndroid::PerformGetAssertionWebAuthSecurityChecks(
     remote_desktop_client_override_origin_optional =
         url::Origin::FromJavaObject(env, remote_desktop_client_override_origin);
   }
+  std::optional<std::string> app_id_optional;
+  if (!app_id.is_null()) {
+    app_id_optional = ConvertJavaStringToUTF8(env, app_id);
+  }
   render_frame_host_->PerformGetAssertionWebAuthSecurityChecks(
       ConvertJavaStringToUTF8(env, relying_party_id), origin,
       is_payment_credential_get_assertion,
-      remote_desktop_client_override_origin_optional,
+      remote_desktop_client_override_origin_optional, app_id_optional,
       base::BindOnce(
           [](base::android::ScopedJavaGlobalRef<jobject> callback,
              blink::mojom::AuthenticatorStatus status, bool is_cross_origin) {
@@ -236,6 +252,7 @@ void RenderFrameHostAndroid::PerformMakeCredentialWebAuthSecurityChecks(
     bool is_payment_credential_creation,
     const base::android::JavaRef<jobject>&
         remote_desktop_client_override_origin,
+    const base::android::JavaRef<jstring>& app_id,
     const base::android::JavaRef<jobject>& callback) const {
   url::Origin origin = url::Origin::FromJavaObject(env, effective_origin);
   std::optional<url::Origin> remote_desktop_client_override_origin_optional;
@@ -243,10 +260,14 @@ void RenderFrameHostAndroid::PerformMakeCredentialWebAuthSecurityChecks(
     remote_desktop_client_override_origin_optional =
         url::Origin::FromJavaObject(env, remote_desktop_client_override_origin);
   }
+  std::optional<std::string> app_id_optional;
+  if (!app_id.is_null()) {
+    app_id_optional = ConvertJavaStringToUTF8(env, app_id);
+  }
   render_frame_host_->PerformMakeCredentialWebAuthSecurityChecks(
       ConvertJavaStringToUTF8(env, relying_party_id), origin,
       is_payment_credential_creation,
-      remote_desktop_client_override_origin_optional,
+      remote_desktop_client_override_origin_optional, app_id_optional,
       base::BindOnce(
           [](base::android::ScopedJavaGlobalRef<jobject> callback,
              blink::mojom::AuthenticatorStatus status, bool is_cross_origin) {
@@ -293,8 +314,8 @@ void RenderFrameHostAndroid::ExecuteJavaScriptInIsolatedWorld(
         ConvertJavaStringToUTF16(env, jscript), base::DoNothing(), jworldId);
     return;
   }
-  // Secure the Java callback in a scoped object and give ownership of it to the
-  // base::OnceCallback below.
+  // Secure the Java callback in a scoped object and give ownership of it to
+  // the base::OnceCallback below.
   base::android::ScopedJavaGlobalRef<jobject> java_callback;
   java_callback.Reset(env, jcallback);
 
@@ -335,6 +356,11 @@ bool RenderFrameHostAndroid::HasHitTestDataForTesting(JNIEnv* env) {
 
 void RenderFrameHostAndroid::ViewSource(JNIEnv* env) {
   render_frame_host()->ViewSource();
+}
+
+bool RenderFrameHostAndroid::IsCrossOriginIsolated(JNIEnv* env) const {
+  return render_frame_host_->GetWebExposedIsolationLevel() !=
+         WebExposedIsolationLevel::kNotIsolated;
 }
 
 }  // namespace content

@@ -13,8 +13,8 @@
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/gtest_prod_util.h"
-#include "base/memory/advanced_memory_safety_checks.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/sanitized_object.h"
 #include "base/memory/weak_ptr.h"
 #include "build/build_config.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -51,7 +51,7 @@ class VIEWS_EXPORT Button : public View, public AnimationDelegateViews {
   METADATA_HEADER(Button, View)
 
   // TODO(crbug.com/451373711): Remove this macro once the bug gets fixed.
-  ADVANCED_MEMORY_SAFETY_CHECKS();
+  SANITIZED_OBJECT();
 
  public:
   // Button states for various button sub-types.
@@ -285,6 +285,8 @@ class VIEWS_EXPORT Button : public View, public AnimationDelegateViews {
   View* ink_drop_view() const { return ink_drop_view_; }
   void SetInkDropView(View* view);
 
+  base::WeakPtr<Button> GetWeakPtr();
+
  protected:
   explicit Button(PressedCallback callback = PressedCallback());
 
@@ -345,8 +347,6 @@ class VIEWS_EXPORT Button : public View, public AnimationDelegateViews {
 
   // Getter used by metadata only.
   const PressedCallback& GetCallback() const { return callback_; }
-
-  base::WeakPtr<Button> GetWeakPtr();
 
   virtual void OnEnabledChanged();
 

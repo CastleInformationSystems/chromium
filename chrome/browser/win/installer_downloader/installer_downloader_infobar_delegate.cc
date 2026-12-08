@@ -11,10 +11,10 @@
 #include "base/check.h"
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
+#include "chrome/browser/infobars/confirm_infobar_creation_allowlist.h"
 #include "chrome/browser/ui/views/infobars/confirm_infobar.h"
-#include "chrome/browser/win/installer_downloader/installer_downloader_feature.h"
+#include "chrome/browser/win/installer_downloader/installer_downloader_constants.h"
 #include "chrome/grit/branded_strings.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar.h"
 #include "components/infobars/core/infobar_manager.h"
@@ -22,6 +22,7 @@
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "url/gurl.h"
 
@@ -35,8 +36,9 @@ infobars::InfoBar* InstallerDownloaderInfoBarDelegate::Show(
   std::unique_ptr<InstallerDownloaderInfoBarDelegate> delegate =
       std::make_unique<InstallerDownloaderInfoBarDelegate>(std::move(accept_cb),
                                                            std::move(close_cb));
-  return infobar_manager->AddInfoBar(
-      std::make_unique<ConfirmInfoBar>(std::move(delegate)));
+  return infobar_manager->AddInfoBar(ConfirmInfoBar::Create(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForMigration(),
+      std::move(delegate)));
 }
 
 InstallerDownloaderInfoBarDelegate::InstallerDownloaderInfoBarDelegate(
@@ -55,7 +57,9 @@ InstallerDownloaderInfoBarDelegate::GetIdentifier() const {
 
 const gfx::VectorIcon& InstallerDownloaderInfoBarDelegate::GetVectorIcon()
     const {
-  return dark_mode() ? omnibox::kProductChromeRefreshIcon
+  return dark_mode() ? features::IsRoundedIconsEnabled()
+                           ? omnibox::kChromeProductIcon
+                           : omnibox::kProductChromeRefreshOldIcon
                      : vector_icons::kProductRefreshIcon;
 }
 
@@ -79,7 +83,13 @@ std::u16string InstallerDownloaderInfoBarDelegate::GetMessageText() const {
 }
 
 std::u16string InstallerDownloaderInfoBarDelegate::GetLinkText() const {
-  return l10n_util::GetStringUTF16(IDS_INSTALLER_DOWNLOADER_LINK);
+  return l10n_util::GetStringUTF16(IDS_INSTALLER_DOWNLOADER_LINK_TEXT);
+}
+
+std::optional<std::u16string>
+InstallerDownloaderInfoBarDelegate::GetLinkAccessibleText() const {
+  return l10n_util::GetStringUTF16(
+      IDS_INSTALLER_DOWNLOADER_LINK_ACCESSIBLE_TEXT);
 }
 
 int InstallerDownloaderInfoBarDelegate::GetButtons() const {
@@ -92,8 +102,7 @@ std::u16string InstallerDownloaderInfoBarDelegate::GetButtonLabel(
 }
 
 GURL InstallerDownloaderInfoBarDelegate::GetLinkURL() const {
-  const std::string learn_more_url_str = kLearnMoreUrl.Get();
-  GURL learn_more_url(learn_more_url_str);
+  GURL learn_more_url(kLearnMoreUrl);
   CHECK(learn_more_url.is_valid());
 
   return learn_more_url;

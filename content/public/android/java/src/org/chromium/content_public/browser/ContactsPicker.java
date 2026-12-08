@@ -26,6 +26,8 @@ public final class ContactsPicker {
      */
     private static @Nullable Object sPicker;
 
+    private static @Nullable WebContentsObserver sWebContentsObserver;
+
     private ContactsPicker() {}
 
     /**
@@ -47,6 +49,14 @@ public final class ContactsPicker {
         }
 
         return webContents.getVisibility() == Visibility.VISIBLE;
+    }
+
+    public static @Nullable Object getObserverForTesting() {
+        return sWebContentsObserver;
+    }
+
+    public static boolean hasPickerForTesting() {
+        return sPicker != null;
     }
 
     /**
@@ -75,7 +85,7 @@ public final class ContactsPicker {
             boolean includeAddresses,
             boolean includeIcons,
             String formattedOrigin,
-            ContactsFetcher contactsFetcher) {
+            @Nullable ContactsFetcher contactsFetcher) {
         if (sContactsPickerDelegate == null) return false;
         assert sPicker == null;
 
@@ -94,12 +104,60 @@ public final class ContactsPicker {
                         includeIcons,
                         formattedOrigin,
                         contactsFetcher);
+
+        if (sPicker != null) {
+            assert sWebContentsObserver == null;
+            sWebContentsObserver =
+                    new WebContentsObserver(webContents) {
+                        @Override
+                        public void onVisibilityChanged(@Visibility int visibility) {
+                            if (visibility != Visibility.VISIBLE) {
+                                if (sContactsPickerDelegate != null
+                                        && sContactsPickerDelegate
+                                                .shouldCancelOnVisibilityChange()) {
+                                    dismissAndCleanup();
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void webContentsDestroyed() {
+                            dismissAndCleanup();
+                        }
+
+                        private void dismissAndCleanup() {
+                            if (sPicker != null && sContactsPickerDelegate != null) {
+                                sContactsPickerDelegate.cancelContactsPicker(sPicker);
+                            }
+                        }
+                    };
+
+            // Defensive check in case visibility changed during picker creation.
+            if (webContents.getVisibility() != Visibility.VISIBLE) {
+                if (sContactsPickerDelegate != null
+                        && sContactsPickerDelegate.shouldCancelOnVisibilityChange()) {
+                    sContactsPickerDelegate.cancelContactsPicker(sPicker);
+                }
+            }
+        }
+
         return true;
     }
 
     /** Called when the contacts picker dialog has been dismissed. */
     public static void onContactsPickerDismissed() {
-        assert sPicker != null;
+        if (sPicker == null) return;
         sPicker = null;
+        if (sWebContentsObserver != null) {
+            sWebContentsObserver.observe(null);
+            sWebContentsObserver = null;
+        }
+    }
+
+    public static void resetForTesting() {
+        if (sPicker != null && sContactsPickerDelegate != null) {
+            sContactsPickerDelegate.cancelContactsPicker(sPicker);
+        }
+        onContactsPickerDismissed();
     }
 }

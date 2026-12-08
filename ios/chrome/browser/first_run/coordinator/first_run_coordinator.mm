@@ -10,7 +10,6 @@
 #import "base/feature_list.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/notreached.h"
-#import "base/time/time.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/metrics/metrics_service.h"
@@ -66,12 +65,14 @@ class FirstRunCoordinatorMetricsHelper final {
 
   // Triggers an UMA metrics log upload.
   void StartOutOfBandUploadIfPossible() {
-    metrics_service_->StartOutOfBandUploadIfPossible(
-        metrics::MetricsService::OutOfBandUploadPasskey());
+    if (metrics_service_) {
+      metrics_service_->StartOutOfBandUploadIfPossible(
+          metrics::MetricsService::OutOfBandUploadPasskey());
+    }
   }
 
  private:
-  raw_ptr<metrics::MetricsService> metrics_service_;
+  raw_ptr<metrics::MetricsService> metrics_service_ = nullptr;
 };
 
 }  // namespace first_run
@@ -87,16 +88,19 @@ class FirstRunCoordinatorMetricsHelper final {
 @implementation FirstRunCoordinator {
   // First Run navigation controller.
   UINavigationController* _navigationController;
+  // Completion block called when the First Run UI finishes dismissing.
+  ProceduralBlock _completion;
 }
 
 - (instancetype)initWithBaseViewController:(UIViewController*)viewController
                                    browser:(Browser*)browser
-                            screenProvider:(ScreenProvider*)screenProvider {
+                            screenProvider:(ScreenProvider*)screenProvider
+                                completion:(ProceduralBlock)completion {
   self = [super initWithBaseViewController:viewController browser:browser];
   if (self) {
-    CHECK_EQ(browser->type(), Browser::Type::kRegular,
-             base::NotFatalUntil::M145);
+    CHECK_EQ(browser->type(), Browser::Type::kRegular);
     _screenProvider = screenProvider;
+    _completion = [completion copy];
     _navigationController =
         [[UINavigationController alloc] initWithNavigationBarClass:nil
                                                       toolbarClass:nil];
@@ -122,41 +126,30 @@ class FirstRunCoordinatorMetricsHelper final {
                                       completion:completion];
 }
 
-- (void)stopWithCompletion:(ProceduralBlock)completionHandler {
-  if (self.childCoordinator) {
-    // If the child coordinator is not nil, then the FRE is stopped because
-    // Chrome is being shutdown.
-    base::UmaHistogramEnumeration(first_run::kFirstRunStageHistogram,
-                                  first_run::kFirstRunInterrupted);
-    [self stopChildCoordinator];
-  }
-  [_navigationController.presentingViewController
-      dismissViewControllerAnimated:YES
-                         completion:completionHandler];
-  _navigationController = nil;
-  [super stop];
+- (void)stopWithCompletion {
+  [self stopWithExecuteCompletion:YES];
 }
 
 - (void)stop {
-  [self stopWithCompletion:nil];
+  [self stopWithExecuteCompletion:NO];
 }
 
 #pragma mark - FirstRunScreenDelegate
 
-- (void)screenWillFinishPresenting {
+- (void)firstRunScreenCoordinatorWantsToBeStopped:
+    (ChromeCoordinator*)coordinator {
+  CHECK_EQ(coordinator, self.childCoordinator, base::NotFatalUntil::M155);
   [self stopChildCoordinator];
   [self presentScreen:[self.screenProvider nextScreenType]];
 
-  if (base::FeatureList::IsEnabled(first_run::kManualLogUploadsInTheFRE)) {
-    // Trigger a metrics log upload with the MetricsService.
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(^{
-          std::unique_ptr<first_run::FirstRunCoordinatorMetricsHelper>
-              metricsHelper = std::make_unique<
-                  first_run::FirstRunCoordinatorMetricsHelper>();
-          metricsHelper->StartOutOfBandUploadIfPossible();
-        }));
-  }
+  // Trigger a metrics log upload with the MetricsService.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(^{
+        std::unique_ptr<first_run::FirstRunCoordinatorMetricsHelper>
+            metricsHelper =
+                std::make_unique<first_run::FirstRunCoordinatorMetricsHelper>();
+        metricsHelper->StartOutOfBandUploadIfPossible();
+      }));
 }
 
 #pragma mark - Helper
@@ -180,20 +173,31 @@ class FirstRunCoordinatorMetricsHelper final {
     WriteFirstRunSentinel();
     [self.delegate didFinishFirstRun];
 
-    if (self.browser == nullptr) {
-      // Speculative fix for some of the crashes in crbug.com/474279386. There
-      // is most likely an underlying issue somewhere in the cleanup logic, but
-      // null checking here should at least prevent some crashes.
-      return;
-    }
-    if (IsBestOfAppLensAnimatedPromoEnabled()) {
-      // Present the Lens entrypoint IPH.
-      [HandlerForProtocol(self.browser->GetCommandDispatcher(),
-                          NewTabPageCommands) presentLensIconBubble];
-    } else {
-      // Present feed swipe IPH.
-      [HandlerForProtocol(self.browser->GetCommandDispatcher(),
-                          NewTabPageCommands) presentFeedSwipeFirstRunBubble];
+    if (!first_run::IsPostFREIphInProfileAgentEnabled()) {
+      if (self.browser == nullptr) {
+        // Speculative fix for some of the crashes in crbug.com/474279386. There
+        // is most likely an underlying issue somewhere in the cleanup logic,
+        // but null checking here should at least prevent some crashes.
+        return;
+      }
+
+      if (self.profile && self.profile->GetPrefs() &&
+          self.profile->GetPrefs()->GetBoolean(
+              prefs::kAppStoreGeminiPromoTriggered)) {
+        // If first run started due to app store external action, do not show
+        // any follow up IPH.
+        return;
+      }
+
+      if (IsBestOfAppLensAnimatedPromoEnabled()) {
+        // Present the Lens entrypoint IPH.
+        [HandlerForProtocol(self.browser->GetCommandDispatcher(),
+                            NewTabPageCommands) presentLensIconBubble];
+      } else {
+        // Present feed swipe IPH.
+        [HandlerForProtocol(self.browser->GetCommandDispatcher(),
+                            NewTabPageCommands) presentFeedSwipeFirstRunBubble];
+      }
     }
 
     PrefService* prefs = self.browser->GetProfile()->GetPrefs();
@@ -299,7 +303,6 @@ class FirstRunCoordinatorMetricsHelper final {
                                    browser:self.browser
                                   delegate:self];
     }
-    case kDockingPromo:
     case kSyncedSetUp:
     case kGuidedTour:
     case kSafariImport:
@@ -314,12 +317,34 @@ class FirstRunCoordinatorMetricsHelper final {
 - (void)historySyncCoordinator:(HistorySyncCoordinator*)historySyncCoordinator
                     withResult:(HistorySyncResult)result {
   CHECK_EQ(self.childCoordinator, historySyncCoordinator);
-  [self screenWillFinishPresenting];
+  [self firstRunScreenCoordinatorWantsToBeStopped:historySyncCoordinator];
 }
 
 #pragma mark - Private
 
+// Stops the coordinator and optionally executes `_completion` after dismissal.
+- (void)stopWithExecuteCompletion:(BOOL)executeCompletion {
+  if (self.childCoordinator) {
+    // If the child coordinator is not nil, then the FRE is stopped because
+    // Chrome is being shutdown.
+    base::UmaHistogramEnumeration(first_run::kFirstRunStageHistogram,
+                                  first_run::kFirstRunInterrupted);
+    [self stopChildCoordinator];
+  }
+  ProceduralBlock completion = nil;
+  if (executeCompletion) {
+    completion = _completion;
+  }
+  _completion = nil;
+  [_navigationController.presentingViewController
+      dismissViewControllerAnimated:YES
+                         completion:completion];
+  _navigationController = nil;
+  [super stop];
+}
+
 - (void)stopChildCoordinator {
+  // The child's `stop` method must unset the delegate.
   [self.childCoordinator stop];
   self.childCoordinator = nil;
 }

@@ -110,14 +110,6 @@ constexpr const int kInputRowFocusRingRadiusDp =
 // ending result will be 8dp.
 constexpr const int kHorizontalSpacingBetweenIconsAndTextfieldDp = 6;
 
-const ui::ImageModel kCapslockIconHighlighted =
-    ui::ImageModel::FromVectorIcon(kLockScreenCapsLockIcon,
-                                   cros_tokens::kCrosSysOnSurface);
-
-const ui::ImageModel kCapslockIconBlurred =
-    ui::ImageModel::FromVectorIcon(kLockScreenCapsLockIcon,
-                                   cros_tokens::kCrosSysDisabled);
-
 }  // namespace
 
 AuthInputRowView::TestApi::TestApi(AuthInputRowView* view) : view_(view) {}
@@ -226,6 +218,10 @@ void AuthInputRowView::CreateAndConfigureTextfieldContainer() {
           auth_type_ == AuthType::kPassword ? AuthTextfield::AuthType::kPassword
                                             : AuthTextfield::AuthType::kPin));
   textfield_->AddObserver(this);
+  // Update focus ring on textfield active state change.
+  textfield_->SetActiveStateChangedCallback(
+      base::BindRepeating(&AuthInputRowView::OnTextfieldActiveStateChanged,
+                          weak_ptr_factory_.GetWeakPtr()));
 
   input_row_layout_->SetFlexForView(textfield_container, 1);
 }
@@ -427,8 +423,9 @@ void AuthInputRowView::Escape() {
 }
 
 void AuthInputRowView::SetCapsLockHighlighted(bool highlight) {
-  capslock_icon_->SetImage(highlight ? kCapslockIconHighlighted
-                                     : kCapslockIconBlurred);
+  capslock_icon_->SetImage(ui::ImageModel::FromVectorIcon(
+      kLockScreenCapsLockIcon, highlight ? cros_tokens::kCrosSysOnSurface
+                                         : cros_tokens::kCrosSysDisabled));
 }
 
 void AuthInputRowView::SetAccessibleNameOnTextfield(
@@ -468,6 +465,10 @@ void AuthInputRowView::AddObserver(Observer* observer) {
 
 void AuthInputRowView::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
+}
+
+void AuthInputRowView::OnTextfieldActiveStateChanged() {
+  views::FocusRing::Get(input_row_)->Refresh();
 }
 
 BEGIN_METADATA(AuthInputRowView)

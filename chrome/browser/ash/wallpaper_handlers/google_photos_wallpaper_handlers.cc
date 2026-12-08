@@ -13,6 +13,7 @@
 #include "ash/webui/personalization_app/mojom/personalization_app.mojom.h"
 #include "base/functional/bind.h"
 #include "base/i18n/time_formatting.h"
+#include "base/json/json_reader.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -20,7 +21,7 @@
 #include "base/values.h"
 #include "chrome/browser/ash/wallpaper_handlers/wallpaper_prefs.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
+#include "chromeos/ash/components/signin/identity_manager_provider.h"
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/primary_account_access_token_fetcher.h"
 #include "content/public/browser/browser_thread.h"
@@ -30,12 +31,10 @@
 #include "net/base/url_util.h"
 #include "net/http/http_status_code.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
-#include "services/data_decoder/public/cpp/data_decoder.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
-#include "wallpaper_handlers_metric_utils.h"
 
 namespace wallpaper_handlers {
 
@@ -215,42 +214,25 @@ void AddGooglePhotosPhotoIfValid(
           date, GURL(*url),
           location ? std::make_optional(*location) : std::nullopt));
 }
-
-// Returns the `GooglePhotosApi` associated with the specified `url`.
-std::optional<GooglePhotosApi> ToGooglePhotosApi(const GURL& url) {
-  const std::string& spec = url.spec();
-  if (base::StartsWith(spec, kGooglePhotosEnabledUrl)) {
-    return GooglePhotosApi::kGetEnabled;
-  }
-  if (base::StartsWith(spec, kGooglePhotosAlbumUrl)) {
-    return GooglePhotosApi::kGetAlbum;
-  }
-  if (base::StartsWith(spec, kGooglePhotosAlbumsUrl)) {
-    return GooglePhotosApi::kGetAlbums;
-  }
-  if (base::StartsWith(spec, kGooglePhotosSharedAlbumsUrl)) {
-    return GooglePhotosApi::kGetSharedAlbums;
-  }
-  if (base::StartsWith(spec, kGooglePhotosPhotoUrl)) {
-    return GooglePhotosApi::kGetPhoto;
-  }
-  if (base::StartsWith(spec, kGooglePhotosPhotosUrl)) {
-    return GooglePhotosApi::kGetPhotos;
-  }
-  return std::nullopt;
-}
 }  // namespace
 
 template <typename T>
 GooglePhotosFetcher<T>::GooglePhotosFetcher(
     Profile* profile,
+    const AccountId& account_id,
     const net::NetworkTrafficAnnotationTag& traffic_annotation)
     : profile_(profile),
-      identity_manager_(IdentityManagerFactory::GetForProfile(profile)),
+      identity_manager_(ash::IdentityManagerProvider::Get().Find(account_id)),
       traffic_annotation_(traffic_annotation) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK(profile_);
-  DCHECK(identity_manager_);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
+  CHECK(profile_, base::NotFatalUntil::M160);
+  // These fetchers are only created for a signed-in user's profile, so the
+  // AccountId resolves to an IdentityManager. CHECK rather than DCHECK
+  // because Observe() below dereferences the pointer either way, and the
+  // caller's GetAccountId() returns EmptyAccountId() for a profile with no
+  // User -- a case that should not reach here.
+  CHECK(account_id.is_valid());
+  CHECK(identity_manager_);
   identity_manager_observation_.Observe(identity_manager_.get());
 }
 
@@ -271,9 +253,9 @@ void GooglePhotosFetcher<T>::AddRequestAndStartIfNecessary(
       signin::PrimaryAccountAccessTokenFetcher::Mode::kWaitUntilAvailable,
       signin::ConsentLevel::kSignin);
   auto* fetcher_ptr = fetcher.get();
-  fetcher_ptr->Start(base::BindOnce(
-      &GooglePhotosFetcher::OnTokenReceived, weak_factory_.GetWeakPtr(),
-      std::move(fetcher), service_url, /*start_time=*/base::TimeTicks::Now()));
+  fetcher_ptr->Start(base::BindOnce(&GooglePhotosFetcher::OnTokenReceived,
+                                    weak_factory_.GetWeakPtr(),
+                                    std::move(fetcher), service_url));
 }
 
 template <typename T>
@@ -286,13 +268,12 @@ template <typename T>
 void GooglePhotosFetcher<T>::OnTokenReceived(
     std::unique_ptr<signin::PrimaryAccountAccessTokenFetcher> fetcher,
     const GURL& service_url,
-    base::TimeTicks start_time,
     GoogleServiceAuthError error,
     signin::AccessTokenInfo token_info) {
   if (error.state() != GoogleServiceAuthError::NONE) {
     LOG(ERROR) << "Failed to authenticate Google Photos API request to "
                << service_url.spec() << ". Error message: " << error.ToString();
-    OnResponseReady(service_url, start_time, std::nullopt);
+    OnResponseReady(service_url, std::nullopt);
     return;
   }
 
@@ -327,15 +308,14 @@ void GooglePhotosFetcher<T>::OnTokenReceived(
   loader_ptr->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
       profile_->GetURLLoaderFactory().get(),
       base::BindOnce(&GooglePhotosFetcher::OnJsonReceived,
-                     weak_factory_.GetWeakPtr(), std::move(loader), service_url,
-                     start_time));
+                     weak_factory_.GetWeakPtr(), std::move(loader),
+                     service_url));
 }
 
 template <typename T>
 void GooglePhotosFetcher<T>::OnJsonReceived(
     std::unique_ptr<network::SimpleURLLoader> loader,
     const GURL& service_url,
-    base::TimeTicks start_time,
     std::optional<std::string> response_body) {
   const int net_error = loader->NetError();
   if (net_error != net::OK || !response_body) {
@@ -349,48 +329,32 @@ void GooglePhotosFetcher<T>::OnJsonReceived(
       error_response =
           CreateErrorResponse(response_info->headers->response_code());
     }
-    OnResponseReady(service_url, start_time, std::move(error_response));
+    OnResponseReady(service_url, std::move(error_response));
     return;
   }
 
-  data_decoder::DataDecoder::ParseJsonIsolated(
-      *response_body,
-      base::BindOnce(
-          [](const GURL& service_url,
-             data_decoder::DataDecoder::ValueOrError result)
-              -> std::optional<base::Value> {
-            if (!result.has_value()) {
-              LOG(ERROR) << "Failed to parse JSON response from Google Photos "
-                            "API request to "
-                         << service_url.spec()
-                         << ". Error message: " << result.error();
-              return std::nullopt;
-            }
-            return std::move(*result);
-          },
-          service_url)
-          .Then(base::BindOnce(&GooglePhotosFetcher::OnResponseReady,
-                               weak_factory_.GetWeakPtr(), service_url,
-                               start_time)));
+  // JSONReader is now safe for rule of 2.
+  base::JSONReader::Result result =
+      base::JSONReader::ReadAndReturnValueWithError(*response_body,
+                                                    base::JSON_PARSE_RFC);
+  if (!result.has_value()) {
+    LOG(ERROR) << "Failed to parse JSON response from Google Photos "
+                  "API request to "
+               << service_url.spec()
+               << ". Error message: " << result.error().message;
+    OnResponseReady(service_url, std::nullopt);
+    return;
+  }
+
+  OnResponseReady(service_url, std::move(*result));
 }
 
 template <typename T>
 void GooglePhotosFetcher<T>::OnResponseReady(
     const GURL& service_url,
-    base::TimeTicks start_time,
     std::optional<base::Value> response) {
   auto result =
       ParseResponse(response.has_value() ? response->GetIfDict() : nullptr);
-
-  if (auto api = ToGooglePhotosApi(service_url)) {
-    RecordGooglePhotosApiResponseParsed(
-        api.value(), /*response_time=*/base::TimeTicks::Now() - start_time,
-        GetResultCount(result));
-  } else {
-    NOTREACHED()
-        << "Google Photos API request made to an unrecognized endpoint: "
-        << service_url.spec();
-  }
 
   for (auto& callback : pending_client_callbacks_[service_url]) {
     std::move(callback).Run(mojo::Clone(result));
@@ -405,17 +369,16 @@ bool GooglePhotosFetcher<T>::IsGooglePhotosIntegrationPolicyEnabled() const {
       prefs::kWallpaperGooglePhotosIntegrationEnabled);
 }
 
-GooglePhotosAlbumsFetcher::GooglePhotosAlbumsFetcher(Profile* profile)
-    : GooglePhotosFetcher(profile, kGooglePhotosAlbumsTrafficAnnotation) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+GooglePhotosAlbumsFetcher::GooglePhotosAlbumsFetcher(
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosFetcher(profile,
+                          account_id,
+                          kGooglePhotosAlbumsTrafficAnnotation) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 }
 
-GooglePhotosAlbumsFetcher::~GooglePhotosAlbumsFetcher() {
-  // Records Ash.Wallpaper.GooglePhotos.Api.GetAlbums.RefreshCount metric
-  // at the end of the session.
-  RecordGooglePhotosApiRefreshCount(GooglePhotosApi::kGetAlbums,
-                                    albums_api_refresh_counter_);
-}
+GooglePhotosAlbumsFetcher::~GooglePhotosAlbumsFetcher() = default;
 
 void GooglePhotosAlbumsFetcher::AddRequestAndStartIfNecessary(
     const std::optional<std::string>& resume_token,
@@ -424,9 +387,6 @@ void GooglePhotosAlbumsFetcher::AddRequestAndStartIfNecessary(
   if (resume_token.has_value()) {
     service_url = net::AppendQueryParameter(service_url, "resume_token",
                                             resume_token.value());
-    // Increase the refresh counter every time the user scrolls down to the
-    // bottom of the page to fetch more albums with a valid refresh token.
-    albums_api_refresh_counter_++;
   }
   GooglePhotosFetcher::AddRequestAndStartIfNecessary(service_url,
                                                      std::move(callback));
@@ -453,7 +413,7 @@ GooglePhotosAlbumsCbkArgs GooglePhotosAlbumsFetcher::ParseResponse(
   parsed_response->albums =
       std::vector<ash::personalization_app::mojom::GooglePhotosAlbumPtr>();
   for (const auto& untyped_response_album : *response_albums) {
-    DCHECK(untyped_response_album.is_dict());
+    CHECK(untyped_response_album.is_dict(), base::NotFatalUntil::M160);
     const auto& response_album = untyped_response_album.GetDict();
     const auto* album_id =
         response_album.FindStringByDottedPath("collectionId.mediaKey");
@@ -482,24 +442,16 @@ GooglePhotosAlbumsCbkArgs GooglePhotosAlbumsFetcher::ParseResponse(
   return parsed_response;
 }
 
-std::optional<size_t> GooglePhotosAlbumsFetcher::GetResultCount(
-    const GooglePhotosAlbumsCbkArgs& result) {
-  return result && result->albums ? std::make_optional(result->albums->size())
-                                  : std::nullopt;
-}
-
 GooglePhotosSharedAlbumsFetcher::GooglePhotosSharedAlbumsFetcher(
-    Profile* profile)
-    : GooglePhotosFetcher(profile, kGooglePhotosAlbumsTrafficAnnotation) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosFetcher(profile,
+                          account_id,
+                          kGooglePhotosAlbumsTrafficAnnotation) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 }
 
-GooglePhotosSharedAlbumsFetcher::~GooglePhotosSharedAlbumsFetcher() {
-  // Records Ash.Wallpaper.GooglePhotos.Api.GetSharedAlbums.RefreshCount metric
-  // at the end of the session.
-  RecordGooglePhotosApiRefreshCount(GooglePhotosApi::kGetSharedAlbums,
-                                    shared_albums_api_refresh_counter_);
-}
+GooglePhotosSharedAlbumsFetcher::~GooglePhotosSharedAlbumsFetcher() = default;
 
 void GooglePhotosSharedAlbumsFetcher::AddRequestAndStartIfNecessary(
     const std::optional<std::string>& resume_token,
@@ -517,10 +469,6 @@ void GooglePhotosSharedAlbumsFetcher::AddRequestAndStartIfNecessary(
   if (resume_token.has_value()) {
     service_url = net::AppendQueryParameter(service_url, "resume_token",
                                             resume_token.value());
-    // Increase the refresh counter every time the user scrolls down to the
-    // bottom of the page to fetch more shared albums with a valid refresh
-    // token.
-    shared_albums_api_refresh_counter_++;
   }
   GooglePhotosFetcher::AddRequestAndStartIfNecessary(service_url,
                                                      std::move(callback));
@@ -547,7 +495,7 @@ GooglePhotosAlbumsCbkArgs GooglePhotosSharedAlbumsFetcher::ParseResponse(
   parsed_response->albums =
       std::vector<ash::personalization_app::mojom::GooglePhotosAlbumPtr>();
   for (const auto& untyped_response_album : *response_albums) {
-    DCHECK(untyped_response_album.is_dict());
+    CHECK(untyped_response_album.is_dict(), base::NotFatalUntil::M160);
     const auto& response_album = untyped_response_album.GetDict();
     const auto* album_id =
         response_album.FindStringByDottedPath("collectionId.mediaKey");
@@ -573,15 +521,13 @@ GooglePhotosAlbumsCbkArgs GooglePhotosSharedAlbumsFetcher::ParseResponse(
   return parsed_response;
 }
 
-std::optional<size_t> GooglePhotosSharedAlbumsFetcher::GetResultCount(
-    const GooglePhotosAlbumsCbkArgs& result) {
-  return result && result->albums ? std::make_optional(result->albums->size())
-                                  : std::nullopt;
-}
-
-GooglePhotosEnabledFetcher::GooglePhotosEnabledFetcher(Profile* profile)
-    : GooglePhotosFetcher(profile, kGooglePhotosEnabledTrafficAnnotation) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+GooglePhotosEnabledFetcher::GooglePhotosEnabledFetcher(
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosFetcher(profile,
+                          account_id,
+                          kGooglePhotosEnabledTrafficAnnotation) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 }
 
 GooglePhotosEnabledFetcher::~GooglePhotosEnabledFetcher() = default;
@@ -619,23 +565,17 @@ GooglePhotosEnablementState GooglePhotosEnabledFetcher::ParseResponse(
              : GooglePhotosEnablementState::kError;
 }
 
-std::optional<size_t> GooglePhotosEnabledFetcher::GetResultCount(
-    const GooglePhotosEnablementState& result) {
-  return result != GooglePhotosEnablementState::kError ? std::make_optional(1u)
-                                                       : std::nullopt;
+GooglePhotosPhotosFetcher::GooglePhotosPhotosFetcher(
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosFetcher(profile,
+                          account_id,
+                          kGooglePhotosPhotosTrafficAnnotation) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 }
 
-GooglePhotosPhotosFetcher::GooglePhotosPhotosFetcher(Profile* profile)
-    : GooglePhotosFetcher(profile, kGooglePhotosPhotosTrafficAnnotation) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-}
+GooglePhotosPhotosFetcher::~GooglePhotosPhotosFetcher() = default;
 
-GooglePhotosPhotosFetcher::~GooglePhotosPhotosFetcher() {
-  // Records Ash.Wallpaper.GooglePhotos.Api.GetPhotos.RefreshCount metric
-  // at the end of the session.
-  RecordGooglePhotosApiRefreshCount(GooglePhotosApi::kGetPhotos,
-                                    photos_api_refresh_counter_);
-}
 void GooglePhotosPhotosFetcher::AddRequestAndStartIfNecessary(
     const std::optional<std::string>& item_id,
     const std::optional<std::string>& album_id,
@@ -656,7 +596,8 @@ void GooglePhotosPhotosFetcher::AddRequestAndStartIfNecessary(
 
   GURL service_url;
   if (item_id.has_value()) {
-    DCHECK(!album_id.has_value() && !resume_token.has_value() && !shuffle);
+    CHECK(!album_id.has_value() && !resume_token.has_value() && !shuffle,
+          base::NotFatalUntil::M160);
     service_url = net::AppendQueryParameter(GURL(kGooglePhotosPhotoUrl),
                                             "item_id", item_id.value());
   } else if (album_id.has_value()) {
@@ -667,16 +608,13 @@ void GooglePhotosPhotosFetcher::AddRequestAndStartIfNecessary(
                                   shuffle ? kGooglePhotosAlbumShuffledOrder
                                           : kGooglePhotosAlbumCollectionOrder);
   } else {
-    DCHECK(!shuffle);
+    CHECK(!shuffle, base::NotFatalUntil::M160);
     service_url = GURL(kGooglePhotosPhotosUrl);
   }
 
   if (resume_token.has_value()) {
     service_url = net::AppendQueryParameter(service_url, "resume_token",
                                             resume_token.value());
-    // Increase the refresh counter every time the user scrolls down to the
-    // bottom of the page to fetch more photos with a valid refresh token.
-    photos_api_refresh_counter_++;
   }
   GooglePhotosFetcher::AddRequestAndStartIfNecessary(service_url,
                                                      std::move(callback));
@@ -725,9 +663,4 @@ GooglePhotosPhotosCbkArgs GooglePhotosPhotosFetcher::ParseResponse(
   return parsed_response;
 }
 
-std::optional<size_t> GooglePhotosPhotosFetcher::GetResultCount(
-    const GooglePhotosPhotosCbkArgs& result) {
-  return result && result->photos ? std::make_optional(result->photos->size())
-                                  : std::nullopt;
-}
 }  // namespace wallpaper_handlers

@@ -59,15 +59,15 @@ ProtectionLevel RemoveFlags(ProtectionLevel protection_level,
 }  // namespace
 
 HRESULT Elevator::RunRecoveryCRXElevated(const wchar_t* crx_path,
-                                         const wchar_t* browser_appid,
+                                         const wchar_t* /*browser_appid*/,
                                          const wchar_t* browser_version,
                                          const wchar_t* session_id,
                                          DWORD caller_proc_id,
                                          ULONG_PTR* proc_handle) {
   base::win::ScopedHandle scoped_proc_handle;
-  HRESULT hr = RunChromeRecoveryCRX(base::FilePath(crx_path), browser_appid,
-                                    browser_version, session_id, caller_proc_id,
-                                    &scoped_proc_handle);
+  HRESULT hr =
+      RunChromeRecoveryCRX(base::FilePath(crx_path), browser_version,
+                           session_id, caller_proc_id, &scoped_proc_handle);
   *proc_handle = base::win::HandleToUint32(scoped_proc_handle.Take());
   return hr;
 }
@@ -185,6 +185,8 @@ HRESULT Elevator::DecryptData(const BSTR ciphertext,
   base::win::ScopedLocalAlloc intermediate_freer(intermediate.pbData);
 
   std::string plaintext_str;
+  bool should_reencrypt = false;
+
   if (ScopedClientImpersonation impersonate; impersonate.is_valid()) {
     DATA_BLOB output = {};
     // Decrypt using the user store.
@@ -217,11 +219,13 @@ HRESULT Elevator::DecryptData(const BSTR ciphertext,
       *last_error = ::GetLastError();
       return validation_result;
     }
+    if (validation_result == kSuccessShouldReencrypt) {
+      should_reencrypt = true;
+    }
     plaintext_str = PopFromStringFront(mutable_plaintext);
   } else {
     return impersonate.result();
   }
-  bool should_reencrypt = false;
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   InternalFlags flags;
   auto post_process_result = PostProcessData(plaintext_str, &flags);
@@ -301,25 +305,112 @@ HRESULT Elevator::RunIsolatedChrome(DWORD flags,
 
   base::CommandLine untrusted_command_line =
       base::CommandLine::FromString(command_line);
-  std::optional<base::CommandLine> trusted_command_line;
+  base::FilePath chrome_exe;
 
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
           switches::kAllowUntrustedPathForTesting)) {
-    trusted_command_line.emplace(untrusted_command_line.GetProgram());
+    chrome_exe = untrusted_command_line.GetProgram();
   } else {
-    base::FilePath chrome_exe;
     if (!base::PathService::Get(base::DIR_EXE, &chrome_exe)) {
       return kErrorChromePathNotFound;
     }
+    // The elevation service binary resides in the versioned subdirectory, so
+    // navigate to the parent directory (`Application`) to locate `chrome.exe`.
     chrome_exe = chrome_exe.DirName().Append(installer::kChromeExe);
     if (!base::PathExists(chrome_exe)) {
       LOG(ERROR) << "Chrome path does not exist at " << chrome_exe;
       return kErrorChromePathNotFound;
     }
-
-    trusted_command_line.emplace(chrome_exe);
   }
-  const auto other_args = untrusted_command_line.GetArgs();
+
+  std::wstring writeable_command_line =
+      GenerateIsolatedCommandLine(chrome_exe, untrusted_command_line);
+
+  DWORD creation_flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+  if (startup_information.has_extended_startup_info()) {
+    creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+  }
+  LPVOID env;
+  if (!::CreateEnvironmentBlock(&env, primary_token->get(),
+                                /*bInherit=*/false)) {
+    PLOG(ERROR) << "Cannot create user environment.";
+    return kErrorCouldNotObtainUserEnvironment;
+  }
+
+  // TODO(wfh): Sanitize environment especially the PATH.
+  absl::Cleanup destroy_environment = [&env] {
+    ::DestroyEnvironmentBlock(env);
+  };
+
+  PROCESS_INFORMATION temp_process_info = {};
+  if (!::CreateProcessAsUserW(
+          primary_token->get(), std::data(chrome_exe.value()),
+          std::data(writeable_command_line),
+          /*lpProcessAttributes=*/nullptr, /*lpThreadAttributes=*/nullptr,
+          /*bInheritHandles=*/FALSE,
+          /*dwCreationFlags=*/creation_flags,
+          /*lpEnvironment=*/env,
+          /*lpCurrentDirectory=*/std::data(chrome_exe.DirName().value()),
+          startup_information.startup_info(), &temp_process_info)) {
+    PLOG(ERROR) << "Cannot create browser process.";
+    return kErrorCouldNotLaunchBrowser;
+  }
+  base::win::ScopedProcessInformation process_info(temp_process_info);
+
+  // At this point, the process is launched. Any failures from this point on
+  // should terminate the process.
+  absl::Cleanup maybe_terminate = [&process_info, &success] {
+    if (!success) {
+      // Hold the last error, so it does not get overwritten by the call to
+      // TerminateProcess - this ensures that whatever last error was present
+      // from the previously failing API call is returned to the caller.
+      const auto gle = ::GetLastError();
+      ::TerminateProcess(process_info.process_handle(), gle);
+      ::SetLastError(gle);
+    }
+  };
+
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  {
+    HRESULT post_launch_status = PostLaunch(process_info);
+    if (FAILED(post_launch_status)) {
+      return post_launch_status;
+    }
+  }
+#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+
+  if (::ResumeThread(process_info.thread_handle()) == static_cast<DWORD>(-1)) {
+    return kErrorCouldNotResumeThread;
+  }
+
+  HANDLE duplicate_proc_handle = nullptr;
+  if (!::DuplicateHandle(
+          /*hSourceProcessHandle=*/::GetCurrentProcess(),
+          /*hSourceHandle=*/process_info.process_handle(),
+          /*hTargetProcessHandle=*/calling_process.Handle(),
+          /*lpTargetHandle=*/&duplicate_proc_handle,
+          /*dwDesiredAccess=*/PROCESS_QUERY_LIMITED_INFORMATION |
+              PROCESS_TERMINATE | SYNCHRONIZE,
+          /*bInheritHandle=*/FALSE, /*dwOptions=*/0)) {
+    PLOG(ERROR) << "Cannot duplicate browser process handle.";
+    return kErrorCouldNotDuplicateHandle;
+  }
+
+  *proc_handle = base::win::HandleToUint32(duplicate_proc_handle);
+
+  success = true;
+  return S_OK;
+}
+
+HRESULT Elevator::AcceptInvitation(const wchar_t* server_name) {
+  return E_NOTIMPL;
+}
+
+// static
+std::wstring Elevator::GenerateIsolatedCommandLine(
+    const base::FilePath& program_path,
+    const base::CommandLine& untrusted_command_line) {
+  base::CommandLine trusted_command_line(program_path);
 
   const char* const kAllowedSwitches[] = {
       // Allow selection of profile.
@@ -332,9 +423,11 @@ HRESULT Elevator::RunIsolatedChrome(DWORD flags,
       // Restore last session.
       ::switches::kRestoreLastSession,
       // Window control.
+      ::switches::kNoStartupWindow,
       ::switches::kOpenInNewWindow,
       // For rendez-vous metrics.
       ::switches::kSourceShortcut,
+      ::switches::kSourceShortcutLocation,
       ::switches::kSourceAppId,
       // Switches for launching apps and PWAs.
       ::switches::kAppId,
@@ -360,79 +453,45 @@ HRESULT Elevator::RunIsolatedChrome(DWORD flags,
       ::switches::kUninstall,
       ::switches::kUninstallAppId,
       // Logging.
+      ::switches::kEnableLogging,
       ::switches::kLoggingLevel,
       ::switches::kLogFile,
   };
 
-  trusted_command_line->CopySwitchesFrom(untrusted_command_line,
-                                         kAllowedSwitches);
-
-  trusted_command_line->AppendSwitch(::switches::kIsolated);
-  for (const auto& arg : other_args) {
-    // Safety check.
-    if (arg[0] == L'-') {
-      continue;
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          switches::kAllowUntrustedSwitchesForTesting)) {
+    for (const auto& untrusted_switch : untrusted_command_line.GetSwitches()) {
+      trusted_command_line.AppendSwitchNative(untrusted_switch.first,
+                                              untrusted_switch.second);
     }
-    trusted_command_line->AppendArgNative(arg);
+  } else {
+    trusted_command_line.CopySwitchesFrom(untrusted_command_line,
+                                          kAllowedSwitches);
   }
 
-  std::wstring writeable_command_line(
-      trusted_command_line->GetCommandLineString());
+  trusted_command_line.AppendSwitch(::switches::kIsolated);
 
-  DWORD creation_flags = CREATE_UNICODE_ENVIRONMENT;
-  if (startup_information.has_extended_startup_info()) {
-    creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
-  }
-  LPVOID env;
-  if (!::CreateEnvironmentBlock(&env, primary_token->get(),
-                                /*bInherit=*/false)) {
-    PLOG(ERROR) << "Cannot create user environment.";
-    return kErrorCouldNotObtainUserEnvironment;
+  // If the untrusted command line was launched via a Windows shell handler
+  // with `--single-argument`, record that fact using `--source-single-argument`
+  // so the isolated browser can still report accurate `Launch.Mode2` metrics
+  // (`kProtocolHandler` and `kFileTypeHandler`). The single argument itself is
+  // placed after `--` below so that it is quoted for `CommandLineToArgvW`.
+  if (untrusted_command_line.HasSingleArgumentSwitch()) {
+    trusted_command_line.AppendSwitch(::switches::kSourceSingleArgument);
   }
 
-  // TODO(wfh): Sanitize environment especially the PATH.
-  absl::Cleanup destroy_environment = [&env] {
-    ::DestroyEnvironmentBlock(env);
-  };
-
-  PROCESS_INFORMATION temp_process_info = {};
-  if (!::CreateProcessAsUserW(
-          primary_token->get(),
-          std::data(trusted_command_line->GetProgram().value()),
-          std::data(writeable_command_line),
-          /*lpProcessAttributes=*/nullptr, /*lpThreadAttributes=*/nullptr,
-          /*bInheritHandles=*/FALSE,
-          /*dwCreationFlags=*/creation_flags,
-          /*lpEnvironment=*/env, /*lpCurrentDirectory=*/
-          std::data(trusted_command_line->GetProgram().DirName().value()),
-          startup_information.startup_info(), &temp_process_info)) {
-    PLOG(ERROR) << "Cannot create browser process.";
-    return kErrorCouldNotLaunchBrowser;
-  }
-  base::win::ScopedProcessInformation process_info(temp_process_info);
-
-  HANDLE duplicate_proc_handle = nullptr;
-
-  if (!::DuplicateHandle(
-          /*hSourceProcessHandle=*/::GetCurrentProcess(),
-          /*hSourceHandle=*/process_info.process_handle(),
-          /*hTargetProcessHandle=*/calling_process.Handle(),
-          /*lpTargetHandle=*/&duplicate_proc_handle,
-          /*dwDesiredAccess=*/PROCESS_QUERY_LIMITED_INFORMATION |
-              PROCESS_TERMINATE | SYNCHRONIZE,
-          /*bInheritHandle=*/FALSE, /*dwOptions=*/0)) {
-    PLOG(ERROR) << "Cannot duplicate browser process handle.";
-    return kErrorCouldNotDuplicateHandle;
+  if (!untrusted_command_line.GetArgs().empty()) {
+    // Additional arguments can come after a `--` to distinguish them from
+    // switches. The base::CommandLine argument parser already handles this
+    // internally, so ensure this behavior is matched when constructing the
+    // command line for the isolated process.
+    trusted_command_line.AppendArgNative(L"--");
+    for (const auto& arg : untrusted_command_line.GetArgs()) {
+      trusted_command_line.AppendArgNative(arg);
+    }
   }
 
-  *proc_handle = base::win::HandleToUint32(duplicate_proc_handle);
-
-  success = true;
-  return S_OK;
-}
-
-HRESULT Elevator::AcceptInvitation(const wchar_t* server_name) {
-  return E_NOTIMPL;
+  return trusted_command_line.GetCommandLineString();
 }
 
 // static

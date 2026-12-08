@@ -4,6 +4,7 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/public/cpp/desk_template.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/simple_test_clock.h"
 #include "base/uuid.h"
@@ -12,7 +13,7 @@
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "chrome/browser/sync/test/integration/workspace_desk_helper.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/desks_storage/core/desk_model.h"
 #include "components/desks_storage/core/desk_sync_service.h"
 #include "components/sync/base/time.h"
@@ -59,7 +60,9 @@ class DownloadStatusChecker : public SingleClientStatusChangeChecker {
   }
 };
 
-class SingleClientWorkspaceDeskSyncTest : public SyncTest {
+class SingleClientWorkspaceDeskSyncTest
+    : public SyncTest,
+      public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
   SingleClientWorkspaceDeskSyncTest() : SyncTest(SINGLE_CLIENT) {
     kTestUuid1_ =
@@ -72,9 +75,8 @@ class SingleClientWorkspaceDeskSyncTest : public SyncTest {
       const SingleClientWorkspaceDeskSyncTest&) = delete;
   ~SingleClientWorkspaceDeskSyncTest() override = default;
 
-  // This test suite is ChromeOS specific, where there's only Sync-the-feature.
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
-    return SetupSyncMode::kSyncTheFeature;
+    return GetParam();
   }
 
   base::Time AdvanceAndGetTime(base::TimeDelta delta = base::Milliseconds(10)) {
@@ -102,7 +104,16 @@ class SingleClientWorkspaceDeskSyncTest : public SyncTest {
   base::SimpleTestClock clock_;
 };
 
-IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest,
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SingleClientWorkspaceDeskSyncTest,
+    // TODO(crbug.com/509847617): Use GetSyncTestModes() when the sync
+    // integration tests get parameterized on ChromeOS.
+    testing::Values(SyncTest::SetupSyncMode::kSyncTransportOnly,
+                    SyncTest::SetupSyncMode::kSyncTheFeature),
+    testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(SingleClientWorkspaceDeskSyncTest,
                        DownloadDeskTemplateWhenSyncEnabled) {
   // Inject a test desk template to Sync.
   sync_pb::EntitySpecifics specifics;
@@ -127,14 +138,15 @@ IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest,
           .Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientWorkspaceDeskSyncTest,
                        PRE_DownloadDeskTemplateWhenUpToDate) {
   ASSERT_TRUE(SetupSync());
-}
 
-IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest,
-                       DownloadDeskTemplateWhenUpToDate) {
-  // Inject a test desk template to Sync.
+  // Simulate going offline and receiving a server-side desk template update
+  // while offline, so the invalidation is delivered upon browser restart in
+  // the main test.
+  DisableNetwork();
+
   sync_pb::EntitySpecifics specifics;
   WorkspaceDeskSpecifics* desk = specifics.mutable_workspace_desk();
   desk->CopyFrom(CreateWorkspaceDeskSpecifics(1, AdvanceAndGetTime()));
@@ -144,7 +156,10 @@ IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest,
           "non_unique_name", kTestUuid1_.AsLowercaseString(), specifics,
           /*creation_time=*/syncer::TimeToProtoTime(AdvanceAndGetTime()),
           /*last_modified_time=*/syncer::TimeToProtoTime(AdvanceAndGetTime())));
+}
 
+IN_PROC_BROWSER_TEST_P(SingleClientWorkspaceDeskSyncTest,
+                       DownloadDeskTemplateWhenUpToDate) {
   ASSERT_TRUE(SetupClients());
   ASSERT_TRUE(DownloadStatusChecker(GetSyncService(0)).Wait());
 
@@ -154,7 +169,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest,
   EXPECT_THAT(desk_model->GetAllEntryUuids(), Contains(kTestUuid1_));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest, IsReady) {
+IN_PROC_BROWSER_TEST_P(SingleClientWorkspaceDeskSyncTest, IsReady) {
   ASSERT_TRUE(SetupSync());
 
   EXPECT_TRUE(workspace_desk_helper::DeskModelReadyChecker(
@@ -162,7 +177,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest, IsReady) {
                   .Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest, DeleteDeskTemplate) {
+IN_PROC_BROWSER_TEST_P(SingleClientWorkspaceDeskSyncTest, DeleteDeskTemplate) {
   sync_pb::EntitySpecifics specifics;
   WorkspaceDeskSpecifics* desk = specifics.mutable_workspace_desk();
   desk->CopyFrom(CreateWorkspaceDeskSpecifics(1, AdvanceAndGetTime()));
@@ -199,7 +214,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest, DeleteDeskTemplate) {
           .Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientWorkspaceDeskSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientWorkspaceDeskSyncTest,
                        ShouldAllowAddTemplateLocallyWhenSyncIsDisabled) {
   ASSERT_TRUE(SetupSync());
 

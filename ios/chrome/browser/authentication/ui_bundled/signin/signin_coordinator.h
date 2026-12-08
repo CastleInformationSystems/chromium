@@ -8,16 +8,18 @@
 #import <UIKit/UIKit.h>
 
 #import "base/ios/block_types.h"
+#import "components/signin/public/base/signin_deep_link_payload.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "ios/chrome/browser/authentication/ui_bundled/change_profile_continuation_provider.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/buggy_authentication_view_owner.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_context_style.h"
 #import "ios/chrome/browser/shared/coordinator/chrome_coordinator/animated_coordinator.h"
-#import "ios/chrome/browser/shared/coordinator/chrome_coordinator/chrome_coordinator.h"
 
 enum class AccountMenuAccessPoint;
 class Browser;
+@class ScreenProvider;
+@class ShowSigninCommand;
 @protocol SystemIdentity;
 namespace syncer {
 enum class TrustedVaultUserActionTriggerForUMA;
@@ -28,7 +30,6 @@ enum class SecurityDomainId;
 namespace user_prefs {
 class PrefRegistrySyncable;
 }  // namespace user_prefs
-@class ShowSigninCommand;
 
 // Main class for sign-in coordinator. This class should not be instantiated
 // directly, this should be done using the class methods.
@@ -36,6 +37,10 @@ class PrefRegistrySyncable;
 // `SystemIdentityInteractionManager` may be removed by UIKit without the
 // signoutCompletion being called. Use `viewWillPersist` to
 // check whether it currently is possible. See crbug.com/395959814.
+// All `SystemIdentity` parameters and completion results in this class
+// correspond to accounts on the device that match
+// `prefs::kRestrictAccountsToPatterns`, whereas `prefilledEmail` and
+// `selectedAccountEmail` do not need to correspond to an account on the device.
 @interface SigninCoordinator
     : AnimatedCoordinator <BuggyAuthenticationViewOwner>
 
@@ -175,11 +180,10 @@ class PrefRegistrySyncable;
                                         (const ChangeProfileContinuationProvider&)
                                             continuationProvider;
 
-// Returns a coordinator to display the account consistency promo with a list
-// of accounts available on the device for sign-in.
+// Returns a coordinator to display the account consistency promo, which offers
+// to sign in with an account available on the device, or to add an account if
+// none are available.
 // `viewController` presents the promo.
-// This method can return nil if sign-in is not authorized or if there is no
-// account on the device.
 // The owner must be aware that the authentication view may have disappeared
 // silently if `viewWillPersist` is NO.
 + (SigninCoordinator*)
@@ -191,6 +195,9 @@ class PrefRegistrySyncable;
                                                 accessPoint:
                                                     (signin_metrics::
                                                          AccessPoint)accessPoint
+                                       confirmChangeProfile:
+                                           (SigninChangeProfileConfirmationBlock)
+                                               confirmChangeProfile
                                        prepareChangeProfile:
                                            (ProceduralBlock)prepareChangeProfile
                                        continuationProvider:
@@ -237,6 +244,19 @@ class PrefRegistrySyncable;
                                      promoAction:(signin_metrics::PromoAction)
                                                      promoAction
                                     showSnackbar:(BOOL)showSnackbar;
+
+// Returns a coordinator for signing users in using the `selectedAccountEmail`.
++ (SigninCoordinator*)
+    deeplinkSigninCoordinatorWithBaseViewController:
+        (UIViewController*)viewController
+                                            browser:(Browser*)browser
+                               selectedAccountEmail:
+                                   (NSString*)selectedAccountEmail
+                  changeProfileContinuationProvider:
+                      (const ChangeProfileContinuationProvider&)
+                          changeProfileContinuationProvider
+                                 externalEntryPoint:(signin::ExternalEntryPoint)
+                                                        externalEntryPoint;
 
 // ChromeCoordinator.
 - (void)start NS_REQUIRES_SUPER;

@@ -2,14 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"
+
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/view_ids.h"
-#include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/commerce/shopping_collection_iph_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
@@ -17,14 +18,11 @@
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/test/bookmark_test_helpers.h"
-#include "components/commerce/core/commerce_feature_list.h"
 #include "components/commerce/core/price_tracking_utils.h"
 #include "components/commerce/core/test_utils.h"
-#include "components/feature_engagement/public/tracker.h"
 #include "components/feature_engagement/test/mock_tracker.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/signin/public/base/consent_level.h"
-#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/sync/base/features.h"
 #include "content/public/test/browser_test.h"
@@ -101,15 +99,15 @@ class BookmarkBubbleViewIPHInteractiveTest
 
   bookmarks::BookmarkModel* CreateBookmarkModel() {
     signin::ConsentLevel consent_level =
-        base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+        syncer::IsReplaceSyncPromosWithSignInPromosEnabled()
             ? signin::ConsentLevel::kSignin
             : signin::ConsentLevel::kSync;
     signin::MakePrimaryAccountAvailable(
-        IdentityManagerFactory::GetForProfile(browser()->profile()),
+        IdentityManagerFactory::GetForProfile(browser()->GetProfile()),
         "test@email.com", consent_level);
 
     bookmarks::BookmarkModel* bookmark_model =
-        BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+        BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
     bookmarks::test::WaitForBookmarkModelToLoad(bookmark_model);
 
     // If we are not syncing, we need to add account nodes in order to use the
@@ -125,15 +123,11 @@ class BookmarkBubbleViewIPHInteractiveTest
   feature_engagement::test::MockTracker* GetMockTracker(Profile* profile) {
     return static_cast<feature_engagement::test::MockTracker*>(
         feature_engagement::TrackerFactory::GetInstance()->GetForBrowserContext(
-            browser()->profile()));
+            browser()->GetProfile()));
   }
 
  private:
   base::CallbackListSubscription create_services_subscription_;
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-  base::test::ScopedFeatureList feature_list_{
-      syncer::kReplaceSyncPromosWithSignInPromos};
-#endif
 
   base::WeakPtrFactory<BookmarkBubbleViewIPHInteractiveTest> weak_ptr_factory_{
       this};
@@ -143,7 +137,7 @@ IN_PROC_BROWSER_TEST_F(BookmarkBubbleViewIPHInteractiveTest,
                        ShoppingCollectionIPH_Shown) {
   bookmarks::BookmarkModel* model = CreateBookmarkModel();
 
-  ON_CALL(*GetMockTracker(browser()->profile()),
+  ON_CALL(*GetMockTracker(browser()->GetProfile()),
           ShouldTriggerHelpUI(
               testing::Ref(feature_engagement::kIPHShoppingCollectionFeature)))
       .WillByDefault(testing::Return(true));
@@ -156,11 +150,11 @@ IN_PROC_BROWSER_TEST_F(BookmarkBubbleViewIPHInteractiveTest,
   const bookmarks::BookmarkNode* node = model->AddURL(
       commerce::GetShoppingCollectionBookmarkFolder(model, true), 0,
       u"bookmark",
-      browser()->tab_strip_model()->GetActiveWebContents()->GetURL());
+      browser()->GetTabStripModel()->GetActiveWebContents()->GetURL());
 
   commerce::AddProductInfoToExistingBookmark(model, node, u"Product", 12345L);
 
-  EXPECT_CALL(*GetMockTracker(browser()->profile()),
+  EXPECT_CALL(*GetMockTracker(browser()->GetProfile()),
               Dismissed(testing::Ref(
                   feature_engagement::kIPHShoppingCollectionFeature)));
 
@@ -174,7 +168,7 @@ IN_PROC_BROWSER_TEST_F(BookmarkBubbleViewIPHInteractiveTest,
                        ShoppingCollectionIPH_NotShown) {
   bookmarks::BookmarkModel* model = CreateBookmarkModel();
 
-  ON_CALL(*GetMockTracker(browser()->profile()),
+  ON_CALL(*GetMockTracker(browser()->GetProfile()),
           ShouldTriggerHelpUI(testing::_))
       .WillByDefault(testing::Return(false));
 
@@ -186,7 +180,7 @@ IN_PROC_BROWSER_TEST_F(BookmarkBubbleViewIPHInteractiveTest,
   const bookmarks::BookmarkNode* node = model->AddURL(
       commerce::GetShoppingCollectionBookmarkFolder(model, true), 0,
       u"bookmark",
-      browser()->tab_strip_model()->GetActiveWebContents()->GetURL());
+      browser()->GetTabStripModel()->GetActiveWebContents()->GetURL());
 
   commerce::AddProductInfoToExistingBookmark(model, node, u"Product", 12345L);
 

@@ -8,21 +8,18 @@
 #include "chrome/browser/ui/autofill/payments/webauthn_dialog_model.h"
 #include "chrome/browser/ui/autofill/payments/webauthn_dialog_state.h"
 #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.h"
 #include "chrome/browser/ui/views/webauthn/sheet_view_factory.h"
 #include "chrome/browser/ui/webauthn/authenticator_request_sheet_model.h"
 #include "components/constrained_window/constrained_window_views.h"
 #include "components/tabs/public/tab_interface.h"
-#include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
-#include "ui/views/controls/button/label_button.h"
+#include "ui/views/layout/layout_provider.h"
 
 namespace autofill {
 
@@ -70,8 +67,7 @@ WebauthnDialog* WebauthnDialog::CreateAndShow(
   auto* dialog_delegate = new WebauthnDialogView(controller, dialog_state);
   tabs::TabInterface* tab_interface =
       tabs::TabInterface::GetFromContents(controller->GetWebContents());
-  tab_interface->GetTabFeatures()
-      ->tab_dialog_manager()
+  tabs::TabDialogManager::From(tab_interface)
       ->CreateAndShowDialog(dialog_delegate,
                             std::make_unique<tabs::TabDialogManager::Params>())
       .release();
@@ -99,7 +95,8 @@ void WebauthnDialogView::OnDialogStateChanged() {
 }
 
 bool WebauthnDialogView::Accept() {
-  DCHECK_EQ(model_->dialog_state(), WebauthnDialogState::kOffer);
+  CHECK_EQ(model_->dialog_state(), WebauthnDialogState::kOffer,
+           base::NotFatalUntil::M162);
   controller_->OnOkButtonClicked();
   return false;
 }
@@ -142,7 +139,7 @@ void WebauthnDialogView::RefreshContent() {
   SetButtonLabel(ui::mojom::DialogButton::kOk, model_->GetAcceptButtonLabel());
   SetButtonLabel(ui::mojom::DialogButton::kCancel,
                  model_->GetCancelButtonLabel());
-  DCHECK(model_->IsCancelButtonVisible());
+  CHECK(model_->IsCancelButtonVisible(), base::NotFatalUntil::M162);
   SetButtons(model_->GetAcceptButtonState() != AcceptButtonState::kNotVisible
                  ? static_cast<int>(ui::mojom::DialogButton::kOk) |
                        static_cast<int>(ui::mojom::DialogButton::kCancel)

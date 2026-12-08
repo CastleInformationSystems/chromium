@@ -4,9 +4,14 @@
 
 package org.chromium.chrome.browser.ui.extensions;
 
+import android.view.KeyEvent;
+
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.lifetime.Destroyable;
@@ -28,11 +33,10 @@ import org.chromium.content_public.browser.WebContents;
 @NullMarked
 @JNINamespace("extensions")
 public class ExtensionActionPopupContents implements Destroyable {
-    /**
-     * Pointer to the native C++ ExtensionActionPopupContents object. This is 0 if the native object
-     * has been destroyed.
-     */
-    private long mNativeExtensionActionPopupContents;
+    @JniType("::extensions::ExtensionActionPopupContents")
+    interface NativeExtensionActionPopupContents extends JniTypeToken {}
+
+    private final JniUniquePtr<NativeExtensionActionPopupContents> mNative;
 
     /** The WebContents hosting the extension popup's UI. */
     private final WebContents mWebContents;
@@ -42,15 +46,10 @@ public class ExtensionActionPopupContents implements Destroyable {
 
     @CalledByNative
     private ExtensionActionPopupContents(
-            long nativeExtensionActionPopupContents,
+            JniUniquePtr<NativeExtensionActionPopupContents> nativeExtensionActionPopupContents,
             @JniType("content::WebContents*") WebContents webContents) {
-        mNativeExtensionActionPopupContents = nativeExtensionActionPopupContents;
+        mNative = nativeExtensionActionPopupContents;
         mWebContents = webContents;
-    }
-
-    /** Creates an {@link ExtensionActionPopupContents} instance. */
-    public static ExtensionActionPopupContents create(long extensionViewHostPtr) {
-        return ExtensionActionPopupContentsJni.get().create(extensionViewHostPtr);
     }
 
     /**
@@ -61,11 +60,7 @@ public class ExtensionActionPopupContents implements Destroyable {
      */
     @Override
     public void destroy() {
-        if (mNativeExtensionActionPopupContents == 0) {
-            return;
-        }
-        ExtensionActionPopupContentsJni.get().destroy(mNativeExtensionActionPopupContents);
-        mNativeExtensionActionPopupContents = 0;
+        mNative.destroy();
     }
 
     /** Returns the {@link WebContents} that hosts the extension popup's UI. */
@@ -79,8 +74,7 @@ public class ExtensionActionPopupContents implements Destroyable {
      * <p>This should be called after the popup is created and its view is ready to display content.
      */
     public void loadInitialPage() {
-        assert mNativeExtensionActionPopupContents != 0;
-        ExtensionActionPopupContentsJni.get().loadInitialPage(mNativeExtensionActionPopupContents);
+        ExtensionActionPopupContentsJni.get().loadInitialPage(mNative);
     }
 
     /**
@@ -114,6 +108,17 @@ public class ExtensionActionPopupContents implements Destroyable {
         }
     }
 
+    @CalledByNative
+    private boolean handleKeyboardEvent(@Nullable KeyEvent event) {
+        if (event == null) {
+            return false;
+        }
+        if (mDelegate != null) {
+            return mDelegate.handleKeyboardEvent(event);
+        }
+        return false;
+    }
+
     /**
      * Interface for receiving UI-related callbacks from an {@link ExtensionActionPopupContents}.
      *
@@ -122,6 +127,13 @@ public class ExtensionActionPopupContents implements Destroyable {
     public interface Delegate {
         /** Called when the renderer requested to resize the window to fit the content size. */
         void resizeDueToAutoResize(int width, int height);
+
+        /**
+         * Allows delegates to handle unhandled keyboard messages coming back from the renderer.
+         *
+         * @return True if the event was handled, otherwise false.
+         */
+        boolean handleKeyboardEvent(@Nullable KeyEvent event);
 
         /** Called when it finished loading the initial page. */
         void onLoaded();
@@ -133,27 +145,12 @@ public class ExtensionActionPopupContents implements Destroyable {
     }
 
     @NativeMethods
-    public interface Natives {
-        /**
-         * Creates the native ExtensionActionPopupContents object and returns its Java peer.
-         *
-         * @param extensionViewHostPtr The address of a native {@code ExtensionViewHost}.
-         * @return The Java {@link ExtensionActionPopupContents} object, or {@code null} on failure.
-         */
-        ExtensionActionPopupContents create(long extensionViewHostPtr);
-
-        /**
-         * Destroys the native ExtensionActionPopupContents object.
-         *
-         * @param nativeExtensionActionPopupContents The pointer to the native object.
-         */
-        void destroy(long nativeExtensionActionPopupContents);
-
+    interface Natives {
         /**
          * Triggers the loading of the initial URL in the native ExtensionActionPopupContents.
          *
-         * @param nativeExtensionActionPopupContents The pointer to the native object.
+         * @param self The pointer to the native object.
          */
-        void loadInitialPage(long nativeExtensionActionPopupContents);
+        void loadInitialPage(JniPtr<NativeExtensionActionPopupContents> self);
     }
 }

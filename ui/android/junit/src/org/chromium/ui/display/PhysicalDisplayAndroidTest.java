@@ -45,6 +45,7 @@ import org.chromium.base.DeviceInfo;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 
 import java.util.Arrays;
+import java.util.Collections;
 
 @RunWith(BaseRobolectricTestRunner.class)
 public class PhysicalDisplayAndroidTest {
@@ -94,8 +95,15 @@ public class PhysicalDisplayAndroidTest {
     private static final int DEFAULT_BITS_PER_PIXEL = 24;
     private static final int DEFAULT_BITS_PER_COMPONENT = 8;
 
+    // From CINNAMON_BUN, PhysicalDisplayAndroid reads Display#getFrameRateVelocityMapping(), which
+    // the mocked Display answers with an empty list.
     private static final DisplayAndroid.AdaptiveRefreshRateInfo DEFAULT_ADAPTIVE_REFRESH_RATE_INFO =
-            new DisplayAndroid.AdaptiveRefreshRateInfo(false, 0.0f, null);
+            new DisplayAndroid.AdaptiveRefreshRateInfo(
+                    false,
+                    0.0f,
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
+                            ? Collections.emptyList()
+                            : null);
 
     private static final boolean DEFAULT_IS_WIDE_COLOR_GAMUT = false;
     private static final boolean DEFAULT_DISPLAY_IS_HDR = false;
@@ -308,7 +316,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidGeneralUpdateFromConfiguration() {
         final PhysicalDisplayAndroid physicalDisplayAndroid =
                 new PhysicalDisplayAndroid(mDisplay, null, false);
@@ -323,7 +331,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidUpdateFromConfigurationWithForcedDIPScale() {
         PhysicalDisplayAndroid.setHasForcedDIPScaleForTesting(TEST_FORCERD_DIP_SCALE);
 
@@ -340,7 +348,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidlUpdateFromConfigurationForAutomotive() {
         setupAutomotive();
 
@@ -357,7 +365,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidlUpdateFromConfigurationForXr() {
         setupXr();
 
@@ -374,7 +382,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidWithAbsoluteCoordinates() {
         final PhysicalDisplayAndroid physicalDisplayAndroid =
                 new PhysicalDisplayAndroid(mDisplay, TEST_DISPLAY_DIP_ABSOLUTE_COORDINATES, false);
@@ -389,7 +397,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidWithAbsoluteCoordinatesAndForcedDIPScale() {
         PhysicalDisplayAndroid.setHasForcedDIPScaleForTesting(TEST_FORCERD_DIP_SCALE);
 
@@ -406,7 +414,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidlWithAbsoluteCoordinatesForAutomotive() {
         setupAutomotive();
 
@@ -423,7 +431,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidlWithAbsoluteCoordinatesForXr() {
         setupXr();
 
@@ -440,7 +448,7 @@ public class PhysicalDisplayAndroidTest {
     }
 
     @Test
-    @Config(sdk = {Build.VERSION_CODES.S, 36})
+    @Config(sdk = {Build.VERSION_CODES.S, BaseRobolectricTestRunner.MAX_SDK})
     public void testPhysicalDisplayAndroidIsInternal() {
         final DeviceProductInfo deviceProductInfo = mock(DeviceProductInfo.class);
         doReturn(deviceProductInfo).when(mDisplay).getDeviceProductInfo();

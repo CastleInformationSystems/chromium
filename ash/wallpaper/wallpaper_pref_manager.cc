@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,18 +24,23 @@
 #include "ash/wallpaper/wallpaper_utils/wallpaper_online_variant_utils.h"
 #include "base/check.h"
 #include "base/check_is_test.h"
-#include "base/containers/adapters.h"
 #include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "chromeos/ash/components/sync/sync_service_provider.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/sync/service/sync_service.h"
+#include "components/sync/service/sync_user_settings.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 
 namespace ash {
 
@@ -43,7 +49,7 @@ namespace {
 // Populates |info| with the data from |pref_name| sourced from |pref_service|.
 bool GetWallpaperInfo(const AccountId& account_id,
                       const PrefService* const pref_service,
-                      const std::string& pref_name,
+                      std::string_view pref_name,
                       WallpaperInfo* info) {
   if (!pref_service) {
     return false;
@@ -68,7 +74,7 @@ bool GetWallpaperInfo(const AccountId& account_id,
 bool SetWallpaperInfo(const AccountId& account_id,
                       const WallpaperInfo& info,
                       PrefService* const pref_service,
-                      const std::string& pref_name) {
+                      std::string_view pref_name) {
   if (!pref_service) {
     return false;
   }
@@ -85,7 +91,7 @@ bool SetWallpaperInfo(const AccountId& account_id,
 // Deletes the entry in |pref_name| for |account_id| from |pref_service|.
 void RemoveWallpaperInfo(const AccountId& account_id,
                          PrefService* const pref_service,
-                         const std::string& pref_name) {
+                         std::string_view pref_name) {
   if (!pref_service)
     return;
   ScopedDictPrefUpdate prefs_wallpapers_info_update(pref_service, pref_name);
@@ -119,8 +125,23 @@ class WallpaperProfileHelperImpl : public WallpaperProfileHelper {
   }
 
   bool IsWallpaperSyncEnabled(const AccountId& id) const override {
-    DCHECK(wallpaper_controller_client_);
-    return wallpaper_controller_client_->IsWallpaperSyncEnabled(id);
+    syncer::SyncService* sync_service = SyncServiceProvider::Get().Find(id);
+    if (!sync_service) {
+      return false;
+    }
+    if (sync_service->GetUserSettings()->IsSyncAllOsTypesEnabled()) {
+      return true;
+    }
+    const user_manager::User* user =
+        user_manager::UserManager::Get()->FindUser(id);
+    if (!user) {
+      return false;
+    }
+    const PrefService* pref_service = user->GetProfilePrefs();
+    if (!pref_service) {
+      return false;
+    }
+    return pref_service->GetBoolean(prefs::kSyncOsWallpaper);
   }
 
   bool IsActiveUserSessionStarted() const override {
@@ -160,6 +181,10 @@ class WallpaperPrefManagerImpl : public WallpaperPrefManager {
 
   void SetClient(WallpaperControllerClient* client) override {
     profile_helper_->SetClient(client);
+  }
+
+  bool IsWallpaperSyncEnabled(const AccountId& id) const override {
+    return profile_helper_->IsWallpaperSyncEnabled(id);
   }
 
   void AddObserver(Observer* observer) override {
@@ -291,7 +316,7 @@ class WallpaperPrefManagerImpl : public WallpaperPrefManager {
     ScopedDictPrefUpdate daily_google_photos_ids_update(
         local_state_, prefs::kRecentDailyGooglePhotosWallpapers);
     base::ListValue id_list;
-    for (const auto& id : base::Reversed(ids)) {
+    for (const auto& id : std::views::reverse(ids)) {
       id_list.Append(base::NumberToString(id));
     }
     base::Value id_list_value(std::move(id_list));
@@ -387,7 +412,7 @@ class WallpaperPrefManagerImpl : public WallpaperPrefManager {
 
  private:
   // Caches a single `color` in the dictionary for `pref_name`.
-  void CacheSingleColor(const std::string& pref_name,
+  void CacheSingleColor(std::string_view pref_name,
                         std::string_view location,
                         SkColor color) {
     // Blank keys are not allowed and will not be stored.
@@ -400,7 +425,7 @@ class WallpaperPrefManagerImpl : public WallpaperPrefManager {
   }
 
   // Returns the cached color for `location` in `pref_name` if it can be found.
-  std::optional<SkColor> GetSingleCachedColor(const std::string& pref_name,
+  std::optional<SkColor> GetSingleCachedColor(std::string_view pref_name,
                                               std::string_view location) const {
     // We don't support blank keys.
     if (location.empty()) {
@@ -417,7 +442,7 @@ class WallpaperPrefManagerImpl : public WallpaperPrefManager {
 
   // Deletes the cached color for the current wallpaper of `account_id` in
   // `pref_name`.
-  void RemoveCachedColor(const std::string& pref_name,
+  void RemoveCachedColor(std::string_view pref_name,
                          const AccountId& account_id) {
     WallpaperInfo old_info;
     if (!GetLocalWallpaperInfo(account_id, &old_info)) {

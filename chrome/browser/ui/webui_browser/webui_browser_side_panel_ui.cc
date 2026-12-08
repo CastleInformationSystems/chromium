@@ -6,12 +6,12 @@
 
 #include <optional>
 
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_waiter.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_util.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/side_panel/side_panel_web_ui_view.h"
 #include "chrome/browser/ui/webui_browser/webui_browser_window.h"
 #include "content/public/browser/web_contents.h"
@@ -29,26 +29,19 @@ content::WebContents* GetContainingWebContents(views::View* view) {
 
 }  // namespace
 
-WebUIBrowserSidePanelUI::WebUIBrowserSidePanelUI(Browser* browser)
-    : SidePanelUIBase(browser) {
-  // TODO(webium): Currently only reading list and bookmarks side panel
-  // coordinators are constructed prior to this call. For the remaining
-  // global entries, we should either move construction to
-  // BrowserWindowFeatures::Init() or else explicitly disable support.
-  SidePanelUtil::PopulateGlobalEntries(browser,
-                                       SidePanelRegistry::From(browser));
-}
+WebUIBrowserSidePanelUI::WebUIBrowserSidePanelUI(
+    BrowserWindowInterface* browser)
+    : SidePanelUIBase(browser) {}
 
 WebUIBrowserSidePanelUI::~WebUIBrowserSidePanelUI() = default;
 
-void WebUIBrowserSidePanelUI::Close(SidePanelEntry::PanelType panel_type,
-                                    SidePanelEntryHideReason reason,
+void WebUIBrowserSidePanelUI::Close(SidePanelEntryHideReason reason,
                                     bool supress_animations) {
-  if (!IsSidePanelShowing(panel_type)) {
+  if (!IsSidePanelShowing()) {
     return;
   }
 
-  if (SidePanelEntry* entry = GetEntryForUniqueKey(*current_key(panel_type))) {
+  if (SidePanelEntry* entry = GetEntryForUniqueKey(*current_key())) {
     entry->OnEntryWillHide(reason);
   }
   // Asynchronously close the side panel in webshell.
@@ -73,6 +66,14 @@ void WebUIBrowserSidePanelUI::ShowFrom(
   SidePanelUI::Show(entry_key);
 }
 
+void WebUIBrowserSidePanelUI::OverrideContentsWidth(int width) {
+  // TODO(crbug.com/580036068): Implement.
+}
+
+void WebUIBrowserSidePanelUI::ResetContentsWidthOverride() {
+  // TODO(crbug.com/580036068): Implement.
+}
+
 void WebUIBrowserSidePanelUI::DisableAnimationsForTesting() {}
 
 void WebUIBrowserSidePanelUI::SetNoDelaysForTesting(
@@ -90,14 +91,13 @@ void WebUIBrowserSidePanelUI::Show(
     std::optional<SidePanelOpenTrigger> open_trigger,
     bool suppress_animations) {
   // Side panel is not supported for non-normal browsers.
-  if (!browser()->is_type_normal()) {
+  if (browser()->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL) {
     return;
   }
 
   SidePanelEntry* entry = GetEntryForUniqueKey(input);
-  if (IsSidePanelShowing(entry->type()) &&
-      *current_key(entry->type()) == input) {
-    waiter(entry->type())->ResetLoadingEntryIfNecessary();
+  if (IsSidePanelShowing() && *current_key() == input) {
+    waiter()->ResetLoadingEntryIfNecessary();
 
     // TODO(webium): Implement the following:
     // If the side panel is in the process of closing, show it instead.
@@ -109,12 +109,10 @@ void WebUIBrowserSidePanelUI::Show(
     return;
   }
 
-  waiter(entry->type())
-      ->WaitForEntry(
-          entry,
-          base::BindOnce(&WebUIBrowserSidePanelUI::PopulateSidePanel,
-                         base::Unretained(this), suppress_animations, input,
-                         /*open_trigger=*/std::nullopt));
+  waiter()->WaitForEntry(
+      entry, base::BindOnce(&WebUIBrowserSidePanelUI::PopulateSidePanel,
+                            base::Unretained(this), suppress_animations, input,
+                            /*open_trigger=*/std::nullopt));
 }
 
 void WebUIBrowserSidePanelUI::PopulateSidePanel(
@@ -123,9 +121,8 @@ void WebUIBrowserSidePanelUI::PopulateSidePanel(
     std::optional<SidePanelOpenTrigger> open_trigger,
     SidePanelEntry* entry,
     std::optional<std::unique_ptr<views::View>> content_view) {
-  if (IsSidePanelShowing(entry->type())) {
-    SidePanelEntry* previous_entry =
-        GetEntryForUniqueKey(*current_key(entry->type()));
+  if (IsSidePanelShowing()) {
+    SidePanelEntry* previous_entry = GetEntryForUniqueKey(*current_key());
     if (previous_entry) {
       previous_entry->OnEntryWillHide(SidePanelEntryHideReason::kReplaced);
 
@@ -145,12 +142,11 @@ void WebUIBrowserSidePanelUI::PopulateSidePanel(
   current_side_panel_view_->SetProperty(
       views::kDetachedViewFocusManagerKey,
       GetWebUIBrowserWindow()->widget()->GetFocusManager());
-  SetCurrentKey(entry->type(), unique_key);
+  SetCurrentKey(unique_key);
   GetWebUIBrowserWindow()->ShowSidePanel(entry->key());
 
   if (auto* contextual_registry = GetActiveContextualRegistry()) {
-    contextual_registry->ResetActiveEntryFor(
-        SidePanelEntry::PanelType::kContent);
+    contextual_registry->ResetActiveEntry();
   }
 
   entry->OnEntryShown();
@@ -167,15 +163,12 @@ void WebUIBrowserSidePanelUI::MaybeShowEntryOnTabStripModelChanged(
     SidePanelRegistry* new_contextual_registry) {
   // Show an entry in the following fallback order: new contextual registry's
   // active entry > active global entry > none (close the side panel).
-  SidePanelEntry::PanelType panel_type = SidePanelEntry::PanelType::kContent;
   std::optional<UniqueKey> unique_key =
-      IsSidePanelShowing(panel_type) ? GetNewActiveKeyOnTabChanged(panel_type)
-                                     : std::nullopt;
+      IsSidePanelShowing() ? GetNewActiveKeyOnTabChanged() : std::nullopt;
   if (!unique_key.has_value() && new_contextual_registry &&
-      new_contextual_registry->GetActiveEntryFor(panel_type).has_value()) {
-    unique_key = UniqueKey{
-        browser()->GetActiveTabInterface()->GetHandle(),
-        (*new_contextual_registry->GetActiveEntryFor(panel_type))->key()};
+      new_contextual_registry->GetActiveEntry().has_value()) {
+    unique_key = UniqueKey{browser()->GetActiveTabInterface()->GetHandle(),
+                           (*new_contextual_registry->GetActiveEntry())->key()};
   }
 
   if (unique_key.has_value()) {
@@ -186,29 +179,27 @@ void WebUIBrowserSidePanelUI::MaybeShowEntryOnTabStripModelChanged(
 
   // Store the old side panel, if there is one.
   if (old_contextual_registry &&
-      old_contextual_registry->GetActiveEntryFor(panel_type).has_value() &&
-      IsSidePanelShowing(panel_type) &&
-      (*old_contextual_registry->GetActiveEntryFor(panel_type))->key() ==
-          current_key(panel_type)->key &&
-      current_key(panel_type)->tab_handle) {
-    auto* active_entry =
-        old_contextual_registry->GetActiveEntryFor(panel_type).value();
+      old_contextual_registry->GetActiveEntry().has_value() &&
+      IsSidePanelShowing() &&
+      (*old_contextual_registry->GetActiveEntry())->key() ==
+          current_key()->key &&
+      current_key()->tab_handle) {
+    auto* active_entry = old_contextual_registry->GetActiveEntry().value();
     active_entry->CacheView(std::move(current_side_panel_view_));
     current_side_panel_view_.reset();
   }
 
-  Close(panel_type, SidePanelEntryHideReason::kSidePanelClosed,
+  Close(SidePanelEntryHideReason::kSidePanelClosed,
         /*suppress_animations=*/true);
 }
 
-void WebUIBrowserSidePanelUI::OnSidePanelClosed(
-    SidePanelEntry::PanelType type) {
-  if (!IsSidePanelShowing(type)) {
+void WebUIBrowserSidePanelUI::OnSidePanelClosed() {
+  if (!IsSidePanelShowing()) {
     return;
   }
 
-  SidePanelEntry* previous_entry = GetEntryForUniqueKey(*current_key(type));
-  SetCurrentKey(type, std::nullopt);
+  SidePanelEntry* previous_entry = GetEntryForUniqueKey(*current_key());
+  SetCurrentKey(std::nullopt);
   if (previous_entry) {
     previous_entry->OnEntryHidden();
   }
@@ -217,12 +208,10 @@ void WebUIBrowserSidePanelUI::OnSidePanelClosed(
   // everything except remaining active entries (i.e. if another tab has an
   // active contextual entry).
   if (auto* contextual_registry = GetActiveContextualRegistry()) {
-    contextual_registry->ResetActiveEntryFor(
-        SidePanelEntry::PanelType::kContent);
+    contextual_registry->ResetActiveEntry();
   }
 
-  SidePanelRegistry::From(browser())->ResetActiveEntryFor(
-      SidePanelEntry::PanelType::kContent);
+  SidePanelRegistry::From(browser())->ResetActiveEntry();
 
   current_side_panel_view_.reset();
   // TODO(webium): Clear cached views for registry entries for global and
@@ -230,5 +219,5 @@ void WebUIBrowserSidePanelUI::OnSidePanelClosed(
 }
 
 WebUIBrowserWindow* WebUIBrowserSidePanelUI::GetWebUIBrowserWindow() {
-  return static_cast<WebUIBrowserWindow*>(browser()->window());
+  return WebUIBrowserWindow::FromBrowser(browser());
 }

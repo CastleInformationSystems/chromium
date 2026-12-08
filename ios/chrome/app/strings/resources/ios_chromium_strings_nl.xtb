@@ -2,20 +2,19 @@
 <!DOCTYPE translationbundle>
 <translationbundle lang="nl">
 <translation id="1000436330784933699">Je kunt Lens hier openen.</translation>
+<translation id="1005291068154454184">Video op volledig scherm over hoe je Jatter instelt als standaardbrowser</translation>
 <translation id="1042296835509784301">Opent Wachtwoordmanager in Jatter.</translation>
 <translation id="1047130070405668746">Selecteer Jatter</translation>
 <translation id="1091252999271033193">Dit betekent dat Jatter altijd de mobiele site opvraagt.</translation>
 <translation id="1115463765356382667">Voer de voorgestelde acties hieronder uit om het maximale uit Jatter te halen.</translation>
 <translation id="1185134272377778587">Over Jatter</translation>
-<translation id="119044033865561140">Open Jatter meteen als je je iPad gebruikt</translation>
-<translation id="1211450393895337634">Open Jatter sneller wanneer je wilt browsen op je iPad.</translation>
 <translation id="1229234641991056119">Gebruik je Safari-wachtwoorden, geschiedenis, bookmarks en creditcards in Jatter</translation>
 <translation id="1257458525759135959">Als je afbeeldingen wilt opslaan, tik je op Instellingen om ze door Jatter aan je foto's te laten toevoegen</translation>
 <translation id="1260702988262336471">Het Jatter-menu openen</translation>
 <translation id="12739128458173458">Als je dit tabblad naar een ander apparaat wilt sturen, log je op beide apparaten in bij Jatter.</translation>
-<translation id="1279797561821266129">Jatter sneller openen via het dock</translation>
 <translation id="1361748954329991663">Jatter is verouderd. Als er geen update beschikbaar is in de <ph name="BEGIN_LINK" />App Store<ph name="END_LINK" />, ondersteunt je apparaat nieuwe versies van Jatter mogelijk niet.</translation>
 <translation id="1383876407941801731">Zoeken</translation>
+<translation id="1421604911662901100">Log in op deze site en bij Jatter om onder andere je opgeslagen informatie op al je apparaten te gebruiken</translation>
 <translation id="1423007117030725713">Start een zoekopdracht op een nieuw Jatter-tabblad.</translation>
 <translation id="1431818719585918472">Laat Jatter je incognitotabbladen vergrendelen.</translation>
 <translation id="1451665391191990528">Geopende incognitotabbladen verbergen als je Jatter verlaat</translation>
@@ -32,7 +31,6 @@
 <translation id="1553657876656159572">Een aangepaste feed voor jou. Inclusief nieuws, sport en weer.</translation>
 <translation id="1561849081734670621">Als je de Lockdown-modus in Jatter wilt uitzetten, zet je deze uit op je iPhone.</translation>
 <translation id="1569258826720962327">Jatter-acties gebruiken op iOS</translation>
-<translation id="1573441572176948907">Jatter naar je dock verplaatsen</translation>
 <translation id="159029779861043703">Jatter beveiligt je gevoelige gegevens met Face ID.</translation>
 <translation id="1591119736686995611">Opent het Jatter-tabbladraster.</translation>
 <translation id="16001233025397167">Veiligheidscheck beschermt je onder andere tegen gegevenslekken en onveilige websites. Krijg meldingen over privacy- of beveiligingsproblemen die Jatter voor je opspoort.</translation>
@@ -56,23 +54,22 @@ Je kunt pas nieuwe bookmarks opslaan in je account als je er een paar hebt verwi
 <translation id="1965068424387304464">Jatter-tip: Wachtwoorden opslaan</translation>
 <translation id="1992653360331625459">Je hebt al wachtwoorden voor deze accounts in je Wachtwoordmanager. Als je ervoor kiest een van de wachtwoorden hieronder te importeren, vervangt dit het bestaande wachtwoord.</translation>
 <translation id="2006345422933397527">Jatter kan niet checken op updates. Check de internetverbinding.</translation>
+<translation id="2025935492422922097">Jatter verwerkt paginatitels en URL's in een privégedeelte in de cloud</translation>
+<translation id="2027881372245801507">Als je suggesties uitzet, heeft dit geen invloed op de verwerking van paginatitels en URL's door Jatter voor andere functies. Je kunt de toegang tot deze gegevens beheren in je <ph name="BEGIN_LINK" />synchronisatie-instellingen<ph name="END_LINK" />.</translation>
+<translation id="2036929290919363111">Log in op deze site en bij Jatter om onder andere je wachtwoorden op al je apparaten te gebruiken</translation>
 <translation id="2042889939382983733">Je Jatter-geschiedenis bekijken</translation>
-<translation id="2052320862053429062">Jatter vergelijkt periodiek je wachtwoorden met lijsten die online zijn gepubliceerd. Als dit wordt gedaan, zijn je wachtwoorden en gebruikersnamen versleuteld, zodat ze door niemand (inclusief Google) kunnen worden gelezen.</translation>
 <translation id="2059365270911640413">Jatter instellen afronden</translation>
 <translation id="2168108852149185974">Sommige add-ons kunnen ervoor zorgen dat Jatter crasht. Verwijder de volgende add-ons:</translation>
 <translation id="2168593389981132306">Jatter verbeteren</translation>
 <translation id="2178608107313874732">Jatter kan je camera momenteel niet gebruiken</translation>
 <translation id="2195025571279539885">Wil je dat Jatter de volgende keer aanbiedt om pagina's in het <ph name="LANGUAGE_NAME" /> op deze site te vertalen?</translation>
+<translation id="2200643763959651131">Stel Jatter in als je standaardbrowser zodat je links uit andere apps niet meer hoeft te kopiëren.</translation>
 <translation id="22313767259766852">Dit adres is op dit moment opgeslagen in Jatter. Als je het wilt gebruiken in andere Google-producten, sla je het op in je Google-account (<ph name="USER_EMAIL" />).</translation>
 <translation id="2236584955986023187">Dit betekent dat Jatter altijd de desktopsite opvraagt.</translation>
 <translation id="2245694534483711162">Gemini kan je exacte locatie gebruiken, afhankelijk van de rechten die je Jatter al hebt gegeven</translation>
 <translation id="2270466829363945454">Winkelen</translation>
-<translation id="2313870531055795960">Checkt URL's aan de hand van een lijst met onveilige sites die is opgeslagen in Jatter. Als een site je wachtwoord probeert te stelen of als je een schadelijk bestand downloadt, kan Jatter ook URL's, inclusief delen van de paginacontent, naar Safe Browsing sturen.</translation>
 <translation id="2314220608288760290">Jatter opent YouTube-incognitolinks automatisch in de incognitomodus.</translation>
 <translation id="231828342043114302">Log in bij Jatter om gepersonaliseerde content op basis van je interesses te krijgen.</translation>
-<translation id="2326738825692478496">Sommige van je Jatter-gegevens zijn nog niet opgeslagen in je Google-account.
-
-Wacht een paar minuten voordat je uitlogt. Als je nu uitlogt, worden deze gegevens verwijderd.</translation>
 <translation id="2334943301233020675">De volgende toegangssleutels zijn niet in Wachtwoordmanager geïmporteerd omdat ze niet aan de vereisten voldoen.</translation>
 <translation id="2337722506862731008">Jatter delen</translation>
 <translation id="2340423701577464731">Item toevoegen aan leeslijst in Jatter</translation>
@@ -80,6 +77,7 @@ Wacht een paar minuten voordat je uitlogt. Als je nu uitlogt, worden deze gegeve
 <translation id="2386292341327187942">Typ 'Jatter' in het vak Widgets zoeken</translation>
 <translation id="2389827884654658221">Open Jatter sneller via het startscherm van je iPad.</translation>
 <translation id="2426113998523353159">Je organisatie vereist dat je inlogt om Jatter te gebruiken.</translation>
+<translation id="244367646885670394">Laat verifiëren dat jij het bent om dit wachtwoord op te slaan en Jatter-gegevens op al je apparaten te krijgen</translation>
 <translation id="2450140762465183767">Je kunt Jatter nu gebruiken als je op links in berichten, documenten en andere apps tikt.</translation>
 <translation id="2459183986985456602">Open mijn nieuwste tabblad in Jatter.</translation>
 <translation id="2476409803017965813">Je kunt je selecties op elk moment updaten in de Jatter-instellingen.</translation>
@@ -87,38 +85,40 @@ Wacht een paar minuten voordat je uitlogt. Als je nu uitlogt, worden deze gegeve
 <translation id="2485774047568879945">Stel Jatter in als je standaardbrowser om links makkelijk te delen en te openen</translation>
 <translation id="2512597191798760956">Houd je vinger op het Jatter-icoon en klik op Startscherm bewerken</translation>
 <translation id="2517624234762908348">Je Jatter-gegevens synchroniseren</translation>
-<translation id="2575968074225731646">Open Jatter sneller via het Dock van je iPhone.</translation>
 <translation id="2592940277904433508">Jatter blijven gebruiken</translation>
 <translation id="2601766165676560303">Jatter-thema voor iPhone en iPad</translation>
 <translation id="2607609479243848905">Als je je wachtwoordzin bent vergeten of deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Jatter-gegevens in je account<ph name="END_LINK" />.</translation>
 <translation id="2640367368802736659">Jatter-tip: Zoek wat je ziet met Google Lens</translation>
 <translation id="2650312721222849884">Zet de synchronisatie aan om je tabbladen te bekijken vanaf elk apparaat waarop je Jatter gebruikt</translation>
 <translation id="2684230048001240293">Stel Jatter in als je standaardbrowser om je tabbladen, wachtwoorden en betalingsgegevens op al je apparaten te synchroniseren</translation>
-<translation id="2729836253097154631">Log in bij Jatter om je items te krijgen</translation>
 <translation id="2730884209570016437">Jatter kan je camera niet gebruiken omdat deze wordt gebruikt door een andere app</translation>
-<translation id="2742952311155593352">Je bent bijna klaar met het instellen van Jatter.</translation>
 <translation id="2798503587425057129">Opent de Jatter-leeslijst.</translation>
 <translation id="28276745681323897">Je kunt <ph name="BEGIN_LINK" />beheren welke Jatter-gegevens worden opgeslagen<ph name="END_LINK" /> in je Google-account.
 
 Ga naar <ph name="BEGIN_LINK" />Google-services<ph name="END_LINK" /> voor meer instellingen die gegevens gebruiken om de functionaliteit van Jatter te verbeteren.</translation>
 <translation id="2832168932648876507">Zoek met je stem in Jatter.</translation>
 <translation id="2843571538056574338">Jatter gebruiken voor automatisch invullen</translation>
-<translation id="2899085719655668655">Video-instructies in beeld-in-beeld over hoe je Jatter instelt als standaardbrowser</translation>
+<translation id="2844923129028437362">Vermijd kopiëren. Stel Jatter in als je standaard iOS-browser.</translation>
+<translation id="2876793692921835457">Log in op deze site en bij Jatter om onder andere je bookmarks op al je apparaten te gebruiken</translation>
 <translation id="2918709798697875261">Je organisatie vereist dat je uitgelogd blijft bij Jatter.</translation>
 <translation id="2942241131342758843">Gebruik standaard Jatter om links te openen, te zoeken via widgets en om wachtwoorden in andere apps automatisch in te vullen</translation>
 <translation id="2977470724722393594">Jatter is up-to-date</translation>
 <translation id="3044857325852340337">Jatter-gegevens verwijderd</translation>
 <translation id="3054480780637153380">Open de Jatter-instellingen in iOS, tik op Standaard browser-app en selecteer Jatter.</translation>
+<translation id="3072591112723064972">Stel Jatter in als je standaardbrowser om links meteen hier te openen.</translation>
 <translation id="3115956258722352278">Jatter instellen als je standaardbrowser?</translation>
 <translation id="3180939591219927904">Zet 'Incognitotabbladen vergrendelen als je Jatter sluit' aan</translation>
+<translation id="3239426886813624481">Als je je locatie wilt delen met websites, tik je op Instellingen om Jatter je locatie te laten gebruiken.</translation>
+<translation id="327628223428512207">Voer een wachtwoordzin in om dit wachtwoord op te slaan en Jatter-gegevens op al je apparaten te krijgen</translation>
 <translation id="328933489847748230">{count,plural, =1{Er wordt nu 1 Jatter-venster getoond}other{Er worden nu {count} Jatter-vensters getoond}}</translation>
+<translation id="3344204225393848305">Jatter instellen als standaard</translation>
 <translation id="3344973607274501920">Jatter kan je wachtwoorden niet checken. Check de internetverbinding.</translation>
 <translation id="3366305173356742781">Jatter-gegevens in je account</translation>
 <translation id="3387107508582892610">{THRESHOLD,plural, =1{Dit gebeurt als Jatter {THRESHOLD} minuut niet wordt gebruikt. Dit kunnen onder andere de geschiedenis en gegevens voor automatisch invullen zijn.}other{Dit gebeurt als Jatter {THRESHOLD} minuten niet wordt gebruikt. Dit kunnen onder andere de geschiedenis en gegevens voor automatisch invullen zijn.}}</translation>
 <translation id="3410395242749598859">Sommige van je Jatter-gegevens zijn nog niet opgeslagen in <ph name="EMAIL" />.
 Wacht een paar minuten voordat je van account wisselt. Als je nu van account wisselt, worden deze gegevens verwijderd.</translation>
-<translation id="3420586870838853527">Jatter-tip: De uitgebreide versie van Safe Browsing kan je dag redden</translation>
 <translation id="3440830787838130530">Deel makkelijk en beveiligd een kopie van een wachtwoord met je gezinsgroep in Google Wachtwoordmanager</translation>
+<translation id="3445351634096573377">Open links uit berichten en documenten rechtstreeks in Jatter.</translation>
 <translation id="3472200483164753384">Niet ondersteund in Jatter Canary</translation>
 <translation id="347967311580159871">Ga naar <ph name="BEGIN_LINK" />Google-services<ph name="END_LINK" /> voor meer instellingen die gegevens gebruiken om de functionaliteit van Jatter te verbeteren.</translation>
 <translation id="3512168799938877162">Je wachtwoord is niet gedeeld. Check je internetverbinding en zorg dat je bent ingelogd bij Jatter. Probeer het daarna opnieuw.</translation>
@@ -137,6 +137,7 @@ Wacht een paar minuten voordat je van account wisselt. Als je nu van account wis
 <translation id="377649297473651452">Uitgebreide weergave voor automatisch invullen in Jatter</translation>
 <translation id="3780779443901618967">Geeft je waarschuwingen over gevaarlijke sites, zelfs sites die Google niet eerder kende, door meer gegevens van sites te analyseren dan de standaardbeveiliging. Je kunt ervoor kiezen om waarschuwingen voor Jatter over te slaan.</translation>
 <translation id="3805899903892079518">Jatter heeft geen toegang tot je foto's of video's. Geef in iOS toegang via Instellingen &gt; Privacy &gt; Foto's.</translation>
+<translation id="3809591243528646631">Als je functies voor kindveiligheid wilt gebruiken, kun je een Google-account gebruiken dat is ingesteld voor een kind of Jatter gebruiken zonder account. <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
 <translation id="3816686541346279443">Jatter biedt aan om je wachtwoord op te slaan.</translation>
 <translation id="3827545470516145620">Je krijgt standaardbeveiliging op dit apparaat</translation>
 <translation id="3833326979834193417">Jatter voert elke dag automatisch de Veiligheidscheck uit om je te beschermen tegen onder andere gegevenslekken en onveilige websites. Je vindt meer informatie over de Veiligheidscheck in Instellingen.</translation>
@@ -145,8 +146,10 @@ Wacht een paar minuten voordat je van account wisselt. Als je nu van account wis
 <translation id="3855938650519180865">Nieuw in Jatter</translation>
 <translation id="3886689467633467988">Log in op deze site en bij Jatter om onder andere je bookmarks op al je apparaten te gebruiken.</translation>
 <translation id="3949514465204582407">Jatter-tip: Krijg je wachtwoorden in elke app</translation>
+<translation id="3983298990898629929">Stel Jatter in als je standaardbrowser om links met één tik te openen</translation>
 <translation id="4005283307739974863">Opent de Veiligheidscheck in Jatter en voert deze uit.</translation>
 <translation id="4043291146360695975">Wachtwoorden worden alleen opgeslagen in Wachtwoordmanager op dit apparaat.</translation>
+<translation id="4046625794029820944">Stop met het kopiëren van URL's. Stel Jatter in als standaardbrowser om pagina's rechtstreeks te laden.</translation>
 <translation id="4066426933127344530">Jatter standaard gebruiken</translation>
 <translation id="4087314024407094071">Opent Instellingen in Jatter.</translation>
 <translation id="4099085513035183040">Niet ondersteund in Jatter (bèta)</translation>
@@ -172,6 +175,7 @@ Je gegevens zijn versleuteld met je wachtwoordzin. Voer deze in om Jatter-gegeve
 Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Jatter-gegevens in je account<ph name="END_LINK" />.</translation>
 <translation id="4578500311756617174">Jatter-tip: gebruik Jatter standaard</translation>
 <translation id="458786853569524949">Je kunt Jatter nu gebruiken als je op links in e-mails, documenten en andere apps tikt.</translation>
+<translation id="4625730353066900738">Ontdek nuttige basisprincipes van Jatter om aan de slag te gaan</translation>
 <translation id="4633738821577273991">Gebruik ook de uitgebreide versie van Safe Browsing voor dit Jatter-profiel</translation>
 <translation id="4654936625574199632">Jatter stuurt gebruiks- en crashgegevens naar Google om de app te helpen verbeteren. <ph name="BEGIN_LINK" />Beheren<ph name="END_LINK" /></translation>
 <translation id="4681781466797808448">Jatter-scanner aanzetten</translation>
@@ -180,9 +184,7 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="4790638144988730920">Blijf de Jatter-gegevens in je Google-account gebruiken.</translation>
 <translation id="4828317641996116749">Jatter kan niet alle wachtwoorden checken. Probeer het later opnieuw.</translation>
 <translation id="4856138222358683580">Jatter-acties</translation>
-<translation id="4869706986935301458">Open Jatter meteen als je je iPhone gebruikt</translation>
 <translation id="4904452304169763785">Meldingen over privacy- of beveiligingsproblemen die Jatter voor je opspoort.</translation>
-<translation id="4908570938463711775">Ontdek nuttige basisprincipes van Jatter om aan de slag te gaan</translation>
 <translation id="4962295957157529683">Maak af wat je aan het doen was in het andere geopende Chrome-venster.</translation>
 <translation id="4985291216379576555">Offline. Jatter kan niet checken op updates</translation>
 <translation id="4996471330284142407">Krijg meer gedaan met Jatter. Nu nog makkelijker, veiliger en sneller dan ooit.</translation>
@@ -195,8 +197,8 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="5124429847818367226">Je kunt Jatter nu gebruiken als je browst of op links in berichten, documenten en andere apps tikt.</translation>
 <translation id="5131565040785979529">Je organisatie, <ph name="DOMAIN" />, beheert het account waarop je bent ingelogd en hoe Jatter wordt gebruikt.</translation>
 <translation id="5134464247000681876">Open links uit Gmail, Maps, YouTube en andere apps in Jatter</translation>
+<translation id="5190583032791290546">Jatter-tips krijgen</translation>
 <translation id="5203244847421322551">Wachtwoorden opslaan en automatisch invullen in Jatter</translation>
-<translation id="5218806323985098884">Ontdek wat er nieuw is in Jatter</translation>
 <translation id="5224391634244552924">Geen opgeslagen wachtwoorden. Jatter kan je wachtwoorden checken als je deze hebt opgeslagen.</translation>
 <translation id="5259423875997548710">Zoek visuele elementen in Jatter.</translation>
 <translation id="5284913972719948193">Importeer je gegevens om je wachtwoorden, geschiedenis, bookmarks en creditcards te gebruiken in Jatter</translation>
@@ -225,9 +227,12 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="5671188105328420281">Jatter-tips</translation>
 <translation id="5688047395118852662">Op deze kaart zie je suggesties voor hoe je het maximale uit Jatter kunt halen.</translation>
 <translation id="5700709190537129682">Jatter kan je wachtwoorden niet checken</translation>
+<translation id="5714479833576517588">Log in op deze site en bij Jatter om onder andere je wachtwoorden van <ph name="DEVICE_TYPE" /> te gebruiken</translation>
 <translation id="5731004036450828399">Als je je toegangssleutels wilt beveiligen, moet je eerst een herstelpincode maken.
 
         Toegangssleutels worden opgeslagen in Wachtwoordmanager, zodat je ze op elk apparaat in Jatter kunt gebruiken.</translation>
+<translation id="575593940213760950">In Wachtwoordmanager voor <ph name="EMAIL" /></translation>
+<translation id="5786958731263984543">Bespaar jezelf het gedoe van kopiëren. Open links rechtstreeks in Jatter.</translation>
 <translation id="584550191241316896">Ingelogd bij Jatter</translation>
 <translation id="5862307444128926510">Welkom bij Jatter</translation>
 <translation id="5889847953983052353">Als dit aanstaat:
@@ -239,7 +244,9 @@ Aandachtspunten:
   • Als Jatter crasht, kunnen de gegevens over de crash wat persoonlijke informatie bevatten.
 
   • Als je je geschiedenis synchroniseert met je Google-account, kunnen de statistieken ook informatie bevatten over de URL's die je bezoekt.<ph name="END_INDENT" /></translation>
+<translation id="5908771460212301718">Voer snelle taken uit en ontdek manieren om het maximale uit Jatter te halen:</translation>
 <translation id="5932787118589620366">Verwijder browsegegevens in Jatter.</translation>
+<translation id="59347837447331606">Log in op deze site en bij Jatter om onder andere je opgeslagen informatie van <ph name="DEVICE_TYPE" /> te gebruiken</translation>
 <translation id="593808800391107017">Krijg meldingen over privacy- of beveiligingsproblemen die Jatter automatisch voor je opspoort.</translation>
 <translation id="5951593919357934226">Haal het maximale uit Jatter.</translation>
 <translation id="5985254578475526217">Als je meldingen van Jatter wilt krijgen, zet je meldingen aan via je iOS-instellingen.</translation>
@@ -247,10 +254,12 @@ Aandachtspunten:
 <translation id="6104024151682120539">Openen in Jatter</translation>
 <translation id="61109258320235597">Geef je wachtwoordzin op als je Jatter-gegevens wilt gebruiken en opslaan in je Google-account.</translation>
 <translation id="6132149203299792222">Log in met je Google-account om onder andere je wachtwoorden en bookmarks te synchroniseren.</translation>
+<translation id="6139490926154511684">Stel Jatter in als standaardbrowser om links met één tik te openen in plaats van ze te kopiëren.</translation>
 <translation id="6148377327556085395">Bookmarks toevoegen aan Jatter</translation>
 <translation id="6154098560469640583">Gebruik Jatter als je op links in berichten, documenten en andere apps tikt.</translation>
 <translation id="6157162508956739031">Log snel in bij apps en sites door je wachtwoorden en toegangssleutels automatisch in te vullen vanuit Jatter</translation>
 <translation id="6170619162539716595">Sta toe dat Jatter Google Maps gebruikt om je routes en lokale informatie over gevonden adressen te geven.</translation>
+<translation id="6170834619568075230">Je kunt Google Lens in Jatter gebruiken om te zoeken naar alles wat je ziet</translation>
 <translation id="6244277266078678766">Je gegevens worden opgeslagen in Wachtwoordmanager voor <ph name="USER_EMAIL" /></translation>
 <translation id="6268381023930128611">Uitloggen bij Jatter?</translation>
 <translation id="6301717043141881464">Kies Jatter voor automatisch invullen om je opgeslagen wachtwoorden makkelijk te gebruiken in je andere apps</translation>
@@ -268,21 +277,23 @@ Aandachtspunten:
 <translation id="6566303693324540692">Jatter-tip: Verplaats Jatter naar je startscherm</translation>
 <translation id="6574750762636192517">Wachtwoorden beheren in Jatter</translation>
 <translation id="6590232959690355435">Opent de pagina met je Jatter-geschiedenis.</translation>
-<translation id="6649269674808477353">Open Jatter sneller wanneer je wilt browsen op je iPhone.</translation>
 <translation id="6674470628873622334">Opent een nieuw Jatter-incognitotabblad.</translation>
 <translation id="6680609900732453726">Houd je browsen privé met apparaatverificatie als je Jatter sluit</translation>
+<translation id="6696512128741076907">Stel Jatter in als standaardbrowser om links meteen te openen vanuit andere apps.</translation>
 <translation id="6752854822223394465">Je organisatie stelt Jatter in…</translation>
+<translation id="6777348401413221846">Video op volledig scherm over hoe je Jatter instelt als standaardbrowser: open de Jatter-instellingen in iOS, tik op Standaard browser-app en selecteer Jatter.</translation>
 <translation id="6794054469102824109">Opent de Jatter Dino-game.</translation>
 <translation id="6820823224820483452">Jatter kan niet alle wachtwoorden checken. Probeer het morgen opnieuw.</translation>
 <translation id="6830782797004194206">Log sneller in met automatisch invullen in Jatter</translation>
 <translation id="6831043979455480757">Vertalen</translation>
 <translation id="6852419005633611413">Open Jatter sneller via het dock op het startscherm</translation>
 <translation id="6852799557929001644">Krijg toegang tot je Jatter-wachtwoorden en meer in andere apps op dit apparaat.</translation>
-<translation id="6887138405044152640">Als je dit tabblad naar een ander apparaat wilt sturen, log je daar in bij Jatter.</translation>
 <translation id="6911341667534646387">Blijf de Jatter-gegevens in je Google-account gebruiken</translation>
+<translation id="6992760259282302305">Jatter standaard gebruiken</translation>
 <translation id="7018284295775193585">Jatter kan niet updaten</translation>
 <translation id="7055269218854630176">Je organisatie, <ph name="DOMAIN" />, beheert het account waarop je inlogt en hoe Jatter kan worden gebruikt. Je beheerder kan bepaalde functies instellen of beperken.</translation>
 <translation id="7099326575020694068">Jatter kan je camera niet gebruiken in de modus 'Gesplitste weergave'</translation>
+<translation id="7110290529575835890">Open links de volgende keer rechtstreeks in Jatter zonder eerst URL's te kopiëren.</translation>
 <translation id="7165402419892018581">Jatter kiezen voor automatisch invullen</translation>
 <translation id="7175400662502680481">Je wachtwoord is gelekt bij een gegevenslek. Wachtwoordmanager raadt je aan dit wachtwoord nu te wijzigen.</translation>
 <translation id="7185731475720473450">Betaalmethoden en adressen worden niet versleuteld. De browsegeschiedenis in Jatter wordt niet gesynchroniseerd.
@@ -296,11 +307,12 @@ Alleen iemand met je wachtwoordzin kan je versleutelde gegevens lezen. De wachtw
 <translation id="725427773388857052">Jatter kan je beschermen tegen gegevenslekken, niet-beveiligde websites en meer.</translation>
 <translation id="7269362888766543920">Sommige add-ons kunnen ervoor zorgen dat Jatter crasht. Verwijder deze add-ons.</translation>
 <translation id="7285031092584344905">Krijg toegang tot je Jatter-wachtwoorden en meer in andere apps.</translation>
+<translation id="7291896724424825868">Log in op deze site en bij Jatter om onder andere je bookmarks van <ph name="DEVICE_TYPE" /> te gebruiken</translation>
 <translation id="7337881442233988129">Jatter</translation>
 <translation id="7395825497086981028">Je wachtwoord wordt opgeslagen in Wachtwoordmanager voor <ph name="EMAIL" />.</translation>
 <translation id="7434848749522628428">Deze toegangssleutel wordt opgeslagen in Wachtwoordmanager voor <ph name="USER_EMAIL" />.</translation>
+<translation id="7453822113116681031">Stel Jatter in als je standaardbrowser om links met één tik te openen</translation>
 <translation id="7504829997542308412">Open Jatter</translation>
-<translation id="7507535968973352823">Plaats Jatter in het onderste gedeelte om er op elk moment toegang toe te hebben</translation>
 <translation id="7531461704633548377">Van Jatter</translation>
 <translation id="7554983317097061001">Jatter-tip: verplaats Jatter naar het dock</translation>
 <translation id="7576863740961052505">Jatter-instellingen beheren</translation>
@@ -311,7 +323,9 @@ Alleen iemand met je wachtwoordzin kan je versleutelde gegevens lezen. De wachtw
 <translation id="7762622637388462191">Vergrendel de incognitotabbladen als je Jatter verlaat of overschakelt naar een andere app.</translation>
 <translation id="7763454117143368771">Gebruik Jatter als je standaardbrowser voor bescherming tegen gevaarlijke sites en om je wachtwoorden te beveiligen</translation>
 <translation id="7784950022329154821">Incognitotabbladen vergrendelen als je Jatter sluit</translation>
+<translation id="7798616345453618228">Stel Jatter in als je standaardbrowser en open webcontent automatisch.</translation>
 <translation id="78025249032851484">Je Jatter is verouderd.</translation>
+<translation id="784098351033299289">Jatter gebruikt Google Maps om je routes en lokale informatie te geven voor Maps-links</translation>
 <translation id="7859018312476869945">Als je in de adresbalk of het zoekvak typt, stuurt Jatter wat je typt naar je standaard zoekmachine om betere suggesties te krijgen. Dit staat uit in de incognitomodus.</translation>
 <translation id="7890287942691234100">Jatter-scanner gebruiken</translation>
 <translation id="7905064834449738336">Als je een wachtwoord gebruikt, waarschuwt Jatter je als het online is gepubliceerd. Als dit wordt gedaan, zijn je wachtwoorden en gebruikersnamen versleuteld, zodat ze door niemand (ook niet Google) kunnen worden gelezen.</translation>
@@ -319,7 +333,6 @@ Alleen iemand met je wachtwoordzin kan je versleutelde gegevens lezen. De wachtw
 <translation id="7934404985878918282">Jatter-leeslijst bekijken</translation>
 <translation id="7935734571048689933">Jatter wordt beheerd</translation>
 <translation id="7951793218148208717">Opent een nieuw tabblad in Jatter.</translation>
-<translation id="7957726318578167662">Gebruik Jatter makkelijk als je op links in berichten of andere apps tikt.</translation>
 <translation id="7980860476903281594">Jatter deelt je locatie met sites die je toestaat.</translation>
 <translation id="7994322153108931467">Zet meldingen aan via de iOS-instellingen om nuttige Jatter-tips te krijgen.</translation>
 <translation id="7997159823054171568">Jatter instellen als standaardbrowser</translation>
@@ -327,7 +340,9 @@ Alleen iemand met je wachtwoordzin kan je versleutelde gegevens lezen. De wachtw
 <translation id="8013573822802650211">Log in op al je apparaten om je tabbladen te bekijken vanaf elk apparaat waarop je Jatter gebruikt</translation>
 <translation id="8014091604604659473">Je bent uitgelogd bij Jatter</translation>
 <translation id="8104697640054703121">Gebruik de krachtigste beveiliging van Jatter tegen gevaarlijke sites</translation>
+<translation id="8105840573057009683">Jatter heeft locatierechten nodig voor deze site</translation>
 <translation id="8119542592987737574">Open Jatter sneller via het dock op het startscherm van je iPhone.</translation>
+<translation id="8119553494985516751">Open sneller links als je Jatter instelt als standaardbrowser</translation>
 <translation id="8164086860209325020">Naar de Jatter-instellingen</translation>
 <translation id="8197822717502700527">Je kunt nu het maximale uit Jatter halen op je apparaat.</translation>
 <translation id="8236210361418193126">Importeren in Wachtwoordmanager</translation>
@@ -337,17 +352,18 @@ Alleen iemand met je wachtwoordzin kan je versleutelde gegevens lezen. De wachtw
 <translation id="8385503371191508165">Sla toegangssleutels op met Wachtwoordmanager</translation>
 <translation id="8390323835464055390">Log in met je opgeslagen wachtwoorden en toegangssleutels vanuit elke app via Jatter voor automatisch invullen</translation>
 <translation id="8409374867500149834">Je hebt de krachtigste beveiliging van Jatter tegen schadelijke websites</translation>
-<translation id="8543509361021925846">{THRESHOLD,plural, =1{Dit gebeurt als Jatter {THRESHOLD} minuut niet wordt gebruikt. Gegevens die alleen op dit apparaat zijn opgeslagen terwijl je was ingelogd, worden verwijderd. Dit kunnen onder andere geschiedenis en wachtwoorden zijn.}other{Dit gebeurt als Jatter {THRESHOLD} minuten niet wordt gebruikt. Gegevens die alleen op dit apparaat zijn opgeslagen terwijl je was ingelogd, worden verwijderd. Dit kunnen onder andere geschiedenis en wachtwoorden zijn.}}</translation>
+<translation id="8428449554948979733">Jatter als standaard gebruiken verbergen</translation>
 <translation id="8586442755830160949">Copyright <ph name="YEAR" /> De auteurs van Jatter. Alle rechten voorbehouden.</translation>
 <translation id="8602103377623855616">Jatter-pagina</translation>
 <translation id="865600487977764604">Beschermt je op Jatter en kan worden gebruikt om de beveiliging in andere Google-apps te verbeteren als je bent ingelogd.</translation>
 <translation id="8663480472502753423">Houd Jatter up-to-date</translation>
 <translation id="8685813584220679697">Log in bij deze site en Jatter.</translation>
+<translation id="8697693743327341604">Als je een suggestie selecteert of negeert, past Jatter zich aan om je in de toekomst relevantere suggesties te tonen.</translation>
+<translation id="869832267508702259">Stel Jatter in als je standaardbrowser om Gemini-inzichten te krijgen, waar je ook browst</translation>
 <translation id="8698780336333802489">Importeren naar Jatter</translation>
 <translation id="8730503818204408000">Opent de Jatter-instelling om Jatter in te stellen als standaardbrowser.</translation>
 <translation id="8754966941001340678">Jatter raadt Geoptimaliseerde beveiliging aan</translation>
 <translation id="8759037115129007407">Je gezinslid kan op dit moment geen wachtwoorden krijgen. Vraag hun Jatter te updaten en hun wachtwoorden te synchroniseren. <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
-<translation id="8769418653786388149">Neem je Jatter mee</translation>
 <translation id="8776843108004031667">Dit account en niet-opgeslagen gegevens worden verwijderd uit Jatter.</translation>
 <translation id="8793333988063379360">Je vindt hier onder andere Jatter-instellingen</translation>
 <translation id="8805148242934787134">Jatter instellen als standaardbrowser</translation>
@@ -356,8 +372,8 @@ Alleen iemand met je wachtwoordzin kan je versleutelde gegevens lezen. De wachtw
 <translation id="8860548555286245440">URL's in Jatter openen in de incognitomodus</translation>
 <translation id="8880024619507699923">Je organisatie vereist dat je inlogt om Jatter te gebruiken. <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
 <translation id="8900052431807804054">Krijg het hoogste beveiligingsniveau van Jatter</translation>
-<translation id="8908791447256515663">Open Jatter sneller via het Dock van je iPad.</translation>
 <translation id="8925569192291721236">Blijf op de hoogte van updates voor prijzen volgen en Jatter-tips.</translation>
+<translation id="8939412301975414416">Als je functies voor kindveiligheid in Jatter wilt gebruiken, kun je een Google-account gebruiken dat is ingesteld voor een kind of Jatter gebruiken zonder account.</translation>
 <translation id="8950326149985259075">{THRESHOLD,plural, =1{Dit gebeurt als Jatter {THRESHOLD} minuut niet wordt gebruikt}other{Dit gebeurt als Jatter {THRESHOLD} minuten niet wordt gebruikt}}</translation>
 <translation id="8963279154877372067">Jatter-meldingen toestaan om meldingen over prijsdalingen te krijgen</translation>
 <translation id="8975812008711371178">Zoeken met je stem in Jatter</translation>
@@ -374,6 +390,7 @@ Wacht een paar minuten voordat je uitlogt. Als je nu uitlogt, worden deze gegeve
 <translation id="9177628952266852500"><ph name="EMAIL" />. Jatter wordt beheerd.</translation>
 <translation id="921174536258924340">Jatter kan niet alle wachtwoorden checken. Probeer het morgen opnieuw of <ph name="BEGIN_LINK" />check de wachtwoorden in je Google-account<ph name="END_LINK" />.</translation>
 <translation id="924957577793602335">Personaliseer Jatter</translation>
+<translation id="925642420047255224">Je kunt Jatter gebruiken als je op links in berichten, documenten en andere apps tikt</translation>
 <translation id="981812233959540767">Jatter Dino-game spelen</translation>
 <translation id="985602178874221306">De auteurs van Jatter</translation>
 <translation id="986520777495807752">Jatter instellen als standaard</translation>

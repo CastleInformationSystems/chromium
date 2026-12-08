@@ -5,33 +5,44 @@
 #ifndef CHROME_BROWSER_ACTOR_ACTOR_TEST_UTIL_H_
 #define CHROME_BROWSER_ACTOR_ACTOR_TEST_UTIL_H_
 
+#include <stdint.h>
+
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
 
 #include "base/base64.h"
 #include "base/callback_list.h"
+#include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "chrome/browser/actor/actor_proto_conversion.h"
+#include "chrome/browser/actor/actor_surface_tab_helper.h"
 #include "chrome/browser/actor/actor_tab_data.h"
 #include "chrome/browser/actor/actor_task.h"
-#include "chrome/browser/actor/enterprise_policy_url_checker.h"
+#include "chrome/browser/actor/actor_task_delegate.h"
+#include "chrome/browser/actor/enterprise_policy_checker.h"
 #include "chrome/browser/actor/execution_engine.h"
-#include "chrome/browser/actor/shared_types.h"
-#include "chrome/browser/actor/tools/media_control_tool_request.h"
+#include "chrome/browser/actor/tools/scroll_tool_request.h"
 #include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/browser/actor/ui/event_dispatcher.h"
 #include "chrome/common/actor.mojom-forward.h"
 #include "chrome/common/actor/action_result.h"
-#include "chrome/common/actor/task_id.h"
+#include "components/actor/core/aggregated_journal.h"
+#include "components/actor/core/shared_types.h"
+#include "components/actor/core/task_id.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
 #include "components/sessions/core/session_id.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/tabs/public/tab_interface.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/protobuf/src/google/protobuf/descriptor.h"
 #include "ui/gfx/geometry/point.h"
 
@@ -48,6 +59,10 @@ class TabInterface;
 }  // namespace tabs
 
 namespace actor {
+
+class TabObservationStrategy;
+struct TaskSourceInfo;
+
 template <typename T>
 auto UiEventDispatcherCallback(
     base::RepeatingCallback<mojom::ActionResultPtr()> result_fn) {
@@ -58,14 +73,27 @@ auto UiEventDispatcherCallback(
   };
 }
 
-using ActResultFuture =
-    base::test::TestFuture<mojom::ActionResultPtr,
-                           std::optional<size_t>,
-                           std::vector<ActionResultWithLatencyInfo>>;
-using PerformActionsFuture =
-    base::test::TestFuture<mojom::ActionResultCode,
-                           std::optional<size_t>,
-                           std::vector<ActionResultWithLatencyInfo>>;
+class ActResultFuture
+    : public base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+                                    TabObservationStrategy> {
+ public:
+  const std::vector<ActionResultWithLatencyInfo>& Get() {
+    return std::get<0>(
+        base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+                               TabObservationStrategy>::Get());
+  }
+  std::vector<ActionResultWithLatencyInfo> Take() {
+    return std::get<0>(
+        base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+                               TabObservationStrategy>::Take());
+  }
+  const TabObservationStrategy& GetStrategy() {
+    return std::get<1>(
+        base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+                               TabObservationStrategy>::Get());
+  }
+};
+using PerformActionsFuture = ActResultFuture;
 
 /////////////////////////
 // Proto action makers
@@ -169,26 +197,53 @@ optimization_guide::proto::Actions MakeScriptTool(
     const std::string& name,
     const std::string& input_arguments,
     std::optional<actor::TaskId> task_id = std::nullopt);
-optimization_guide::proto::Actions MakeMediaControl(
+optimization_guide::proto::Actions MakePlayMedia(
     tabs::TabHandle tab_handle,
-    MediaControl media_control,
+    std::optional<actor::TaskId> task_id = std::nullopt);
+optimization_guide::proto::Actions MakePauseMedia(
+    tabs::TabHandle tab_handle,
+    std::optional<actor::TaskId> task_id = std::nullopt);
+optimization_guide::proto::Actions MakeSeekMedia(
+    tabs::TabHandle tab_handle,
+    base::TimeDelta seek_time,
+    std::optional<actor::TaskId> task_id = std::nullopt);
+optimization_guide::proto::Actions MakeTranslatePage(
+    tabs::TabHandle tab_handle,
+    std::string target_language = "",
     std::optional<actor::TaskId> task_id = std::nullopt);
 
 /////////////////////////
 // ToolRequest action makers
 
-std::unique_ptr<ToolRequest> MakeClickRequest(content::RenderFrameHost& rfh,
-                                              int content_node_id);
-std::unique_ptr<ToolRequest> MakeClickRequest(tabs::TabInterface& tab,
-                                              const gfx::Point& click_point);
+std::unique_ptr<ToolRequest> MakeClickRequest(
+    content::RenderFrameHost& rfh,
+    int content_node_id,
+    mojom::ClickType type = mojom::ClickType::kLeft,
+    mojom::ClickCount count = mojom::ClickCount::kSingle);
+std::unique_ptr<ToolRequest> MakeDirectElementActivationClickRequest(
+    content::RenderFrameHost& rfh,
+    int content_node_id);
+std::unique_ptr<ToolRequest> MakeClickRequest(
+    tabs::TabInterface& tab,
+    const gfx::Point& click_point,
+    mojom::ClickType type = mojom::ClickType::kLeft,
+    mojom::ClickCount count = mojom::ClickCount::kSingle);
 std::unique_ptr<ToolRequest> MakeHistoryBackRequest(tabs::TabInterface& tab);
 std::unique_ptr<ToolRequest> MakeHistoryForwardRequest(tabs::TabInterface& tab);
+std::unique_ptr<ToolRequest> MakeReloadPageRequest(tabs::TabInterface& tab,
+                                                   bool bypass_cache = false);
 std::unique_ptr<ToolRequest> MakeMouseMoveRequest(content::RenderFrameHost& rfh,
                                                   int content_node_id);
 std::unique_ptr<ToolRequest> MakeMouseMoveRequest(tabs::TabInterface& tab,
                                                   const gfx::Point& move_point);
 std::unique_ptr<ToolRequest> MakeNavigateRequest(tabs::TabInterface& tab,
                                                  std::string_view target_url);
+std::unique_ptr<ToolRequest> MakePerformSearchRequest(tabs::TabInterface& tab,
+                                                      std::string_view query);
+std::unique_ptr<ToolRequest> MakeSiteBasedSearchRequest(
+    tabs::TabInterface& tab,
+    std::string_view query,
+    std::optional<std::string> document_identifier = std::nullopt);
 std::unique_ptr<ToolRequest> MakeTypeRequest(content::RenderFrameHost& rfh,
                                              int content_node_id,
                                              std::string_view text,
@@ -197,14 +252,22 @@ std::unique_ptr<ToolRequest> MakeTypeRequest(tabs::TabInterface& tab,
                                              const gfx::Point& type_point,
                                              std::string_view text,
                                              bool follow_by_enter);
-std::unique_ptr<ToolRequest> MakeSelectRequest(content::RenderFrameHost& rfh,
-                                               int content_node_id,
-                                               std::string_view value);
+std::unique_ptr<ToolRequest> MakeSelectRequest(
+    content::RenderFrameHost& rfh,
+    int content_node_id,
+    std::string_view value,
+    mojom::SelectAction::OptionMatchMode match_mode =
+        mojom::SelectAction::OptionMatchMode::kValue);
 std::unique_ptr<ToolRequest> MakeScrollRequest(
     content::RenderFrameHost& rfh,
     std::optional<int> content_node_id,
     float scroll_offset_x,
     float scroll_offset_y);
+std::unique_ptr<ToolRequest> MakeScrollPageRequest(
+    content::RenderFrameHost& rfh,
+    std::optional<int> content_node_id,
+    ScrollPageToolRequest::Granularity granularity,
+    ScrollPageToolRequest::Direction direction);
 std::unique_ptr<ToolRequest> MakeScrollToRequest(content::RenderFrameHost& rfh,
                                                  int content_node_id);
 std::unique_ptr<ToolRequest> MakeDragAndReleaseRequest(
@@ -221,13 +284,25 @@ std::unique_ptr<ToolRequest> MakeAttemptLoginRequest(
     tabs::TabInterface& tab,
     std::optional<PageTarget> password_button = std::nullopt,
     std::optional<PageTarget> sign_in_with_google_button = std::nullopt);
+std::unique_ptr<ToolRequest> MakeAttemptLoginRequestByNodeIds(
+    tabs::TabInterface& tab,
+    std::optional<int> password_button_id,
+    std::optional<int> sign_in_with_google_button_id);
 std::unique_ptr<ToolRequest> MakeScriptToolRequest(
     content::RenderFrameHost& rfh,
     const std::string& name,
     const std::string& input_arguments);
-std::unique_ptr<ToolRequest> MakeMediaControlRequest(
+std::unique_ptr<ToolRequest> MakePlayMediaRequest(tabs::TabInterface& tab);
+std::unique_ptr<ToolRequest> MakePauseMediaRequest(tabs::TabInterface& tab);
+std::unique_ptr<ToolRequest> MakeSeekMediaRequest(tabs::TabInterface& tab,
+                                                  base::TimeDelta seek_time);
+std::unique_ptr<ToolRequest> MakeTranslatePageRequest(tabs::TabInterface& tab);
+std::unique_ptr<ToolRequest> MakeTranslatePageRequest(
     tabs::TabInterface& tab,
-    MediaControl media_control);
+    std::string_view target_language);
+std::unique_ptr<ToolRequest> MakeFindAndHighlightRequest(
+    tabs::TabInterface& tab,
+    const std::string& query);
 
 // A helper to create a vector of ToolRequests suitable for passing to
 // ExecutionEngine::Act. Note that this will necessarily move the ToolRequest
@@ -255,9 +330,14 @@ void ExpectOkResult(base::test::TestFuture<mojom::ActionResultPtr>& future);
 void ExpectOkResult(ActResultFuture& future);
 void ExpectErrorResult(ActResultFuture& future,
                        mojom::ActionResultCode expected_code);
-void ExpectOkResult(PerformActionsFuture& future);
-void ExpectErrorResult(PerformActionsFuture& future,
-                       mojom::ActionResultCode expected_code);
+// Checks the standard disabled-target error and its reason-specific message.
+void ExpectElementDisabledResultWithReason(ActResultFuture& future,
+                                           std::string_view reason);
+
+// Gets the DOM node matching `query_selector` in `rfh`, or returns
+// `std::nullopt` when the node ID or document identifier cannot be retrieved.
+std::optional<DomNode> GetDomNodeOnPage(content::RenderFrameHost& rfh,
+                                        std::string_view query_selector);
 
 // Sets up GLIC_ACTION_PAGE_BLOCK to block the given host via component updater.
 bool SetUpOptimizationGuideComponentBlocklist(const base::FilePath& path,
@@ -315,7 +395,7 @@ class ActorTaskStateWaiter {
   ~ActorTaskStateWaiter();
 
  private:
-  void StateChanged(TaskId task_id, ActorTask::State state);
+  void StateChanged(ActorTask& task);
 
   base::OnceClosure callback_;
   TaskId task_id_;
@@ -333,22 +413,116 @@ class ScopedExecutionEngineFactory {
   ~ScopedExecutionEngineFactory();
 };
 
-class MockPolicyChecker : public EnterprisePolicyUrlChecker {
+class MockActorTaskDelegate : public ActorTaskDelegate {
  public:
-  explicit MockPolicyChecker(EnterprisePolicyBlockReason reason);
-  ~MockPolicyChecker();
+  MockActorTaskDelegate();
+  ~MockActorTaskDelegate() override;
 
-  EnterprisePolicyBlockReason Evaluate(const GURL& url) const override;
+  MOCK_METHOD(void,
+              OnTabAddedToTask,
+              (TaskId task_id, const tabs::TabInterface::Handle& tab_handle),
+              (override));
+
+  MOCK_METHOD(void,
+              OnTaskTabsVisibilityChanged,
+              (TaskId task_id, bool has_visible_tab),
+              (override));
+
+  MOCK_METHOD(void,
+              RequestToShowCredentialSelectionDialog,
+              (TaskId task_id,
+               (const base::flat_map<std::string, gfx::Image>&)icons,
+               const std::vector<actor_login::Credential>& credentials,
+               CredentialSelectedCallback callback),
+              (override));
+
+  MOCK_METHOD(void,
+              RequestToShowUserConfirmationDialog,
+              (TaskId task_id,
+               const url::Origin& destination,
+               bool for_blocklisted_origin,
+               UserConfirmationDialogCallback callback),
+              (override));
+
+  MOCK_METHOD(void,
+              RequestToConfirmNavigation,
+              (TaskId task_id,
+               const url::Origin& destination,
+               NavigationConfirmationCallback callback),
+              (override));
+
+  MOCK_METHOD(void,
+              RequestToShowAutofillSuggestionsDialog,
+              (actor::TaskId task_id,
+               std::vector<autofill::ActorFormFillingRequest> requests,
+               base::WeakPtr<AutofillSelectionDialogEventHandler> handler,
+               AutofillSuggestionSelectedCallback callback),
+              (override));
+
+  MOCK_METHOD(void,
+              RequestToShowGmailOtpOptInDialog,
+              (TaskId task_id, GmailOtpOptInCallback callback),
+              (override));
+
+  MOCK_METHOD(void,
+              RequestToShowGmailOtpConfirmationDialog,
+              (TaskId task_id,
+               const std::string& verification_code,
+               GmailOtpConfirmationCallback callback),
+              (override));
+
+  base::WeakPtr<MockActorTaskDelegate> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
  private:
-  EnterprisePolicyBlockReason reason_;
+  base::WeakPtrFactory<MockActorTaskDelegate> weak_factory_{this};
 };
 
-// Returns a passthrough EnterprisePolicyUrlChecker tests can use to avoid
+class MockPolicyChecker : public EnterprisePolicyChecker {
+ public:
+  explicit MockPolicyChecker(
+      UrlBlockReason reason,
+      std::optional<ContentValidationReason> content_reason =
+          ContentValidationReason::kAllowed);
+  ~MockPolicyChecker() override;
+
+  UrlBlockReason Evaluate(const GURL& url) const override;
+  void set_reason(UrlBlockReason reason) { reason_ = reason; }
+  void ValidateContentSentToRenderer(
+      content::RenderFrameHost* frame,
+      const std::string& content,
+      ContentValidationCallback callback) const override;
+
+ private:
+  UrlBlockReason reason_;
+  std::optional<ContentValidationReason> content_reason_;
+};
+
+// Returns a passthrough EnterprisePolicyChecker tests can use to avoid
 // policy checks.
-const EnterprisePolicyUrlChecker* NoEnterprisePolicyChecker();
+const EnterprisePolicyChecker* NoEnterprisePolicyChecker();
+
+// Returns a common mock TaskSourceInfo used by actor tests.
+const TaskSourceInfo& TestTaskSourceInfo();
+
+// Adds a tab to a task and waits for the operation to complete.
+void AddTabToTask(tabs::TabInterface& tab, ActorTask& actor_task);
+
+// Helper to mock the result returned on a TabObservation built using
+// actor::BuildActionsResultWithObservations. While live, use the provided
+// function to set TabObservationResults. Unset on destruction.
+class ScopedMockTabObservationResult {
+ public:
+  explicit ScopedMockTabObservationResult(
+      TabObservationResultOverrideCallback callback);
+  ~ScopedMockTabObservationResult();
+};
 
 // Helper struct for unit tests that require a mock TabInterface and its
-// associated ActorTabData.
+// associated ActorTabData. When `web_contents` is provided, the tab also gets
+// an ActorSurfaceTabHelper so it has a surface in ActorSurfaceRegistry, as
+// real tabs do via TabFeatures.
 struct TestTabState {
   explicit TestTabState(content::WebContents* web_contents = nullptr);
   ~TestTabState();
@@ -361,6 +535,40 @@ struct TestTabState {
   tabs::MockTabInterface tab;
   ::ui::UnownedUserDataHost user_data_host;
   std::unique_ptr<ActorTabData> tab_data;
+  std::unique_ptr<ActorSurfaceTabHelper> actor_surface_tab_helper;
+};
+
+// Records the entries added to an actor journal while it's alive.
+class ActorJournalRecorder : public AggregatedJournal::Observer {
+ public:
+  struct Entry {
+    Entry();
+    Entry(const Entry&);
+    Entry& operator=(const Entry&);
+    ~Entry();
+
+    mojom::JournalEntryType type = mojom::JournalEntryType::kInstant;
+    std::string event;
+    TaskId task_id;
+    uint64_t track_uuid = 0;
+    std::map<std::string, std::string> details;
+  };
+
+  explicit ActorJournalRecorder(AggregatedJournal& journal);
+  ActorJournalRecorder(const ActorJournalRecorder&) = delete;
+  ActorJournalRecorder& operator=(const ActorJournalRecorder&) = delete;
+  ~ActorJournalRecorder() override;
+
+  // Returns the recorded entries for `event`, in the order they were added.
+  std::vector<Entry> GetEntries(std::string_view event) const;
+
+  // AggregatedJournal::Observer:
+  void WillAddJournalEntry(const AggregatedJournal::Entry& entry) override;
+
+ private:
+  std::vector<Entry> entries_;
+  base::ScopedObservation<AggregatedJournal, AggregatedJournal::Observer>
+      observation_{this};
 };
 
 }  // namespace actor

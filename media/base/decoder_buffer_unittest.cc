@@ -5,17 +5,18 @@
 #include "media/base/decoder_buffer.h"
 
 #include <stdint.h>
-#include <string.h>
 
 #include <memory>
 #include <variant>
 
 #include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
+#include "base/containers/span.h"
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/strings/string_util.h"
+#include "base/test/gtest_util.h"
 #include "build/build_config.h"
 #include "media/base/test_data_util.h"
 #include "media/base/test_helpers.h"
@@ -99,7 +100,7 @@ TEST(DecoderBufferTest, FromPlatformSharedMemoryRegion) {
   auto region = base::UnsafeSharedMemoryRegion::Create(kDataSize);
   auto mapping = region.Map();
   ASSERT_TRUE(mapping.IsValid());
-  UNSAFE_TODO(memcpy(mapping.GetMemoryAs<uint8_t>(), kData, kDataSize));
+  base::span(mapping).copy_from(kData);
 
   scoped_refptr<DecoderBuffer> buffer(
       DecoderBuffer::FromSharedMemoryRegion(std::move(region), 0, kDataSize));
@@ -118,7 +119,7 @@ TEST(DecoderBufferTest, FromPlatformSharedMemoryRegion_Unaligned) {
   auto region = base::UnsafeSharedMemoryRegion::Create(kDataSize);
   auto mapping = region.Map();
   ASSERT_TRUE(mapping.IsValid());
-  UNSAFE_TODO(memcpy(mapping.GetMemoryAs<uint8_t>(), kData, kDataSize));
+  base::span(mapping).copy_from(kData);
 
   scoped_refptr<DecoderBuffer> buffer(DecoderBuffer::FromSharedMemoryRegion(
       std::move(region), kDataOffset, kDataSize - kDataOffset));
@@ -136,7 +137,7 @@ TEST(DecoderBufferTest, FromPlatformSharedMemoryRegion_ZeroSize) {
   auto region = base::UnsafeSharedMemoryRegion::Create(kDataSize);
   auto mapping = region.Map();
   ASSERT_TRUE(mapping.IsValid());
-  UNSAFE_TODO(memcpy(mapping.memory(), kData, kDataSize));
+  base::span(mapping).copy_from(kData);
 
   scoped_refptr<DecoderBuffer> buffer(
       DecoderBuffer::FromSharedMemoryRegion(std::move(region), 0, 0));
@@ -149,8 +150,7 @@ TEST(DecoderBufferTest, FromSharedMemoryRegion) {
 
   auto mapping_region = base::ReadOnlySharedMemoryRegion::Create(kDataSize);
   ASSERT_TRUE(mapping_region.IsValid());
-  UNSAFE_TODO(
-      memcpy(mapping_region.mapping.GetMemoryAs<uint8_t>(), kData, kDataSize));
+  base::span(mapping_region.mapping).copy_from(kData);
 
   scoped_refptr<DecoderBuffer> buffer(DecoderBuffer::FromSharedMemoryRegion(
       std::move(mapping_region.region), 0, kDataSize));
@@ -168,8 +168,7 @@ TEST(DecoderBufferTest, FromSharedMemoryRegion_Unaligned) {
 
   auto mapping_region = base::ReadOnlySharedMemoryRegion::Create(kDataSize);
   ASSERT_TRUE(mapping_region.IsValid());
-  UNSAFE_TODO(
-      memcpy(mapping_region.mapping.GetMemoryAs<uint8_t>(), kData, kDataSize));
+  base::span(mapping_region.mapping).copy_from(kData);
 
   scoped_refptr<DecoderBuffer> buffer(DecoderBuffer::FromSharedMemoryRegion(
       std::move(mapping_region.region), kDataOffset, kDataSize - kDataOffset));
@@ -186,8 +185,7 @@ TEST(DecoderBufferTest, FromSharedMemoryRegion_ZeroSize) {
   const size_t kDataSize = std::size(kData);
 
   auto mapping_region = base::ReadOnlySharedMemoryRegion::Create(kDataSize);
-  UNSAFE_TODO(
-      memcpy(mapping_region.mapping.GetMemoryAs<uint8_t>(), kData, kDataSize));
+  base::span(mapping_region.mapping).copy_from(kData);
 
   scoped_refptr<DecoderBuffer> buffer(DecoderBuffer::FromSharedMemoryRegion(
       std::move(mapping_region.region), 0, 0));
@@ -196,15 +194,14 @@ TEST(DecoderBufferTest, FromSharedMemoryRegion_ZeroSize) {
 }
 
 TEST(DecoderBufferTest, FromExternalMemory) {
-  constexpr uint8_t kData[] = "hello";
-  constexpr size_t kDataSize = std::size(kData);
+  static constexpr uint8_t kData[] = "hello";
+  static constexpr base::span<const uint8_t> kDataSpan(kData);
 
-  auto external_memory = std::make_unique<ExternalMemoryAdapterForTesting>(
-      UNSAFE_TODO(base::span(kData, kDataSize)));
-  auto buffer = DecoderBuffer::FromExternalMemory(std::move(external_memory));
+  const auto buffer = DecoderBuffer::FromExternalMemory(
+      std::make_unique<ExternalMemoryAdapterForTesting>(kDataSpan));
   ASSERT_TRUE(buffer.get());
-  EXPECT_EQ(buffer->size(), kDataSize);
-  EXPECT_EQ(base::span(*buffer), base::span(kData));
+  EXPECT_EQ(buffer->size(), kDataSpan.size());
+  EXPECT_EQ(base::span(*buffer), kDataSpan);
   EXPECT_FALSE(buffer->end_of_stream());
   EXPECT_FALSE(buffer->is_key_frame());
 }
@@ -264,20 +261,18 @@ TEST(DecoderBufferTest, SideData) {
   constexpr uint64_t kSecureHandle = 42;
   const std::vector<uint32_t> kSpatialLayers = {1, 2, 3};
   const std::vector<uint8_t> kAlphaData = {9, 8, 7};
-  const std::vector<uint8_t> kItuT35Data = {5, 6, 7};
+  const std::vector<uint8_t> kAgtmData = {0x00, 0x80, 0x07, 0xd0};
 
   buffer->WritableSideData().secure_handle = kSecureHandle;
   buffer->WritableSideData().spatial_layers = kSpatialLayers;
   buffer->WritableSideData().alpha_data =
       base::HeapArray<uint8_t>::CopiedFrom(kAlphaData);
-  buffer->WritableSideData().itu_t35_data =
-      base::HeapArray<uint8_t>::CopiedFrom(kItuT35Data);
+  buffer->WritableSideData().hdr_metadata.SetSerializedAgtm(kAgtmData);
   EXPECT_TRUE(buffer->side_data());
   EXPECT_EQ(buffer->side_data()->secure_handle, kSecureHandle);
   EXPECT_EQ(buffer->side_data()->spatial_layers, kSpatialLayers);
   EXPECT_EQ(buffer->side_data()->alpha_data.as_span(), base::span(kAlphaData));
-  EXPECT_EQ(buffer->side_data()->itu_t35_data.as_span(),
-            base::span(kItuT35Data));
+  EXPECT_TRUE(buffer->side_data()->hdr_metadata.HasAgtm());
 
   auto cloned_side_data = buffer->side_data()->Clone();
 
@@ -287,8 +282,9 @@ TEST(DecoderBufferTest, SideData) {
             cloned_side_data->spatial_layers);
   EXPECT_EQ(buffer->side_data()->alpha_data.as_span(),
             cloned_side_data->alpha_data.as_span());
-  EXPECT_EQ(buffer->side_data()->itu_t35_data.as_span(),
-            cloned_side_data->itu_t35_data.as_span());
+  ASSERT_TRUE(buffer->side_data()->hdr_metadata.HasAgtm());
+  EXPECT_EQ(buffer->side_data()->hdr_metadata.GetAgtm().fHdrReferenceWhite,
+            400.f);
 
   buffer->set_side_data(nullptr);
   EXPECT_FALSE(buffer->side_data());
@@ -311,6 +307,48 @@ TEST(DecoderBufferTest, IsEncrypted) {
       DecryptConfig::CreateCencConfig(kKeyId, kIv, subsamples));
 
   EXPECT_TRUE(buffer->is_encrypted());
+}
+
+TEST(DecoderBufferTest, CopyMetadataClearBufferFrom) {
+  auto src = base::MakeRefCounted<DecoderBuffer>(10);
+  src->set_timestamp(base::Microseconds(123));
+  src->set_duration(base::Microseconds(456));
+  src->set_is_key_frame(true);
+  src->WritableSideData().secure_handle = 42;
+  ASSERT_EQ(src->decrypt_config(), nullptr);
+
+  auto dst = base::MakeRefCounted<DecoderBuffer>(5);
+  dst->CopyMetadataClearBufferFrom(*src);
+  ASSERT_EQ(dst->decrypt_config(), nullptr);
+  EXPECT_TRUE(dst->MatchesMetadataForTesting(*src));
+
+  // Test that side_data is cleared if source doesn't have it.
+  auto src_no_side_data = base::MakeRefCounted<DecoderBuffer>(10);
+  dst->CopyMetadataClearBufferFrom(*src_no_side_data);
+  EXPECT_FALSE(dst->side_data());
+
+  // Test that decrypt_config is NOT copied.
+  auto src_encrypted = base::MakeRefCounted<DecoderBuffer>(10);
+  src_encrypted->set_decrypt_config(
+      DecryptConfig::CreateCencConfig("key_id", "0123456789abcdef", {}));
+  auto dst_clear = base::MakeRefCounted<DecoderBuffer>(5);
+  dst_clear->CopyMetadataClearBufferFrom(*src_encrypted);
+  EXPECT_EQ(dst_clear->decrypt_config(), nullptr);
+  src_encrypted->set_decrypt_config(nullptr);
+  EXPECT_TRUE(dst_clear->MatchesMetadataForTesting(*src_encrypted));
+
+  // Test that copying to a destination with decrypt_config triggers CHECK.
+  auto dst_encrypted = base::MakeRefCounted<DecoderBuffer>(5);
+  dst_encrypted->set_decrypt_config(
+      DecryptConfig::CreateCencConfig("key_id", "0123456789abcdef", {}));
+  EXPECT_CHECK_DEATH(dst_encrypted->CopyMetadataClearBufferFrom(*src));
+
+  // Test that EOS buffers cannot be used as source or destination.
+  auto src_eos = DecoderBuffer::CreateEOSBuffer();
+  auto dst_eos = DecoderBuffer::CreateEOSBuffer();
+  EXPECT_CHECK_DEATH(dst_eos->CopyMetadataClearBufferFrom(*src_eos));
+  EXPECT_CHECK_DEATH(dst->CopyMetadataClearBufferFrom(*src_eos));
+  EXPECT_CHECK_DEATH(dst_eos->CopyMetadataClearBufferFrom(*src));
 }
 
 }  // namespace media

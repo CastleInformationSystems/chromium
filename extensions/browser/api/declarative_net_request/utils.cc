@@ -5,12 +5,14 @@
 #include "extensions/browser/api/declarative_net_request/utils.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <set>
 #include <string_view>
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/containers/fixed_flat_map.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -29,15 +31,16 @@
 #include "extensions/browser/api/declarative_net_request/flat/extension_ruleset_generated.h"
 #include "extensions/browser/api/declarative_net_request/ruleset_matcher.h"
 #include "extensions/browser/api/web_request/web_request_info.h"
-#include "extensions/browser/api/web_request/web_request_resource_type.h"
 #include "extensions/browser/extensions_browser_client.h"
 #include "extensions/common/api/declarative_net_request/constants.h"
 #include "extensions/common/api/declarative_net_request/dnr_manifest_data.h"
+#include "extensions/common/api/web_request/web_request_resource_type.h"
 #include "extensions/common/error_utils.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/features/feature_channel.h"
 #include "extensions/common/permissions/api_permission.h"
 #include "extensions/common/permissions/permissions_data.h"
+#include "services/network/public/cpp/cors/cors.h"
 #include "third_party/flatbuffers/src/include/flatbuffers/flatbuffers.h"
 
 namespace extensions::declarative_net_request {
@@ -51,7 +54,7 @@ namespace flat_rule = url_pattern_index::flat;
 // url_pattern_index.fbs. Whenever an extension with an indexed ruleset format
 // version different from the one currently used by Chrome is loaded, the
 // extension ruleset will be reindexed.
-constexpr int kIndexedRulesetFormatVersion = 36;
+constexpr int kIndexedRulesetFormatVersion = 37;
 
 // This static assert is meant to catch cases where
 // url_pattern_index::kUrlPatternIndexFormatVersion is incremented without
@@ -59,6 +62,9 @@ constexpr int kIndexedRulesetFormatVersion = 36;
 static_assert(url_pattern_index::kUrlPatternIndexFormatVersion == 16,
               "kUrlPatternIndexFormatVersion has changed, make sure you've "
               "also updated kIndexedRulesetFormatVersion above.");
+
+// Maximum size in bytes of a single ruleset file.
+constexpr size_t kMaxRulesetJsonBytes = std::numeric_limits<int>::max() - 1;
 
 constexpr int kInvalidIndexedRulesetFormatVersion = -1;
 int g_indexed_ruleset_format_version_for_testing =
@@ -76,6 +82,9 @@ int g_unsafe_dynamic_rule_limit_for_testing = kInvalidRuleLimit;
 int g_session_rule_limit_for_testing = kInvalidRuleLimit;
 int g_unsafe_session_rule_limit_for_testing = kInvalidRuleLimit;
 int g_disabled_static_rule_limit_for_testing = kInvalidRuleLimit;
+
+constexpr size_t kInvalidSizeLimit = 0;
+size_t g_max_ruleset_size_for_testing = kInvalidSizeLimit;
 
 int GetIndexedRulesetFormatVersion() {
   return g_indexed_ruleset_format_version_for_testing ==
@@ -165,8 +174,15 @@ bool PersistIndexedRuleset(const base::FilePath& path,
   // static rulesets). Also the file persisting logic here is simpler than for
   // dynamic rules where we need to persist both the JSON and indexed rulesets
   // and keep them in sync.
-  base::File ruleset_file(
-      path, base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE);
+  // Unlink any existing file first so that a new inode is created and a process
+  // still holding a file descriptor to the old file cannot modify the newly
+  // written ruleset.
+  if (!base::DeleteFile(path)) {
+    return false;
+  }
+
+  base::File ruleset_file(path,
+                          base::File::FLAG_CREATE | base::File::FLAG_WRITE);
   if (!ruleset_file.IsValid()) {
     return false;
   }
@@ -426,6 +442,12 @@ int GetDisabledStaticRuleLimit() {
              : g_disabled_static_rule_limit_for_testing;
 }
 
+size_t GetMaximumRulesetFileSize() {
+  return g_max_ruleset_size_for_testing == kInvalidSizeLimit
+             ? kMaxRulesetJsonBytes
+             : g_max_ruleset_size_for_testing;
+}
+
 ScopedRuleLimitOverride CreateScopedStaticGuaranteedMinimumOverrideForTesting(
     int minimum) {
   return base::AutoReset<int>(&g_static_guaranteed_minimum_for_testing,
@@ -471,6 +493,15 @@ ScopedRuleLimitOverride CreateScopedDisabledStaticRuleLimitOverrideForTesting(
   return base::AutoReset<int>(&g_disabled_static_rule_limit_for_testing, limit);
 }
 
+base::AutoReset<size_t> CreateScopedMaxRulesetSizeOverrideForTesting(
+    size_t maximum_size) {
+  return base::AutoReset<size_t>(&g_max_ruleset_size_for_testing, maximum_size);
+}
+
+bool IsRulesetStatic(const RulesetID& id) {
+  return id != kDynamicRulesetID && id != kSessionRulesetID;
+}
+
 size_t GetEnabledStaticRuleCount(const CompositeMatcher* composite_matcher) {
   if (!composite_matcher) {
     return 0;
@@ -479,7 +510,7 @@ size_t GetEnabledStaticRuleCount(const CompositeMatcher* composite_matcher) {
   size_t enabled_static_rule_count = 0;
   for (const std::unique_ptr<RulesetMatcher>& matcher :
        composite_matcher->matchers()) {
-    if (matcher->id() == kDynamicRulesetID) {
+    if (!IsRulesetStatic(matcher->id())) {
       continue;
     }
 
@@ -814,28 +845,34 @@ flat_rule::RequestMethod GetRequestMethod(bool http_or_https,
     return flat_rule::RequestMethod_NON_HTTP;
   }
 
-  using net::HttpRequestHeaders;
-  static const base::NoDestructor<
-      base::flat_map<std::string_view, flat_rule::RequestMethod>>
-      kRequestMethods(
-          {{HttpRequestHeaders::kDeleteMethod, flat_rule::RequestMethod_DELETE},
-           {HttpRequestHeaders::kGetMethod, flat_rule::RequestMethod_GET},
-           {HttpRequestHeaders::kHeadMethod, flat_rule::RequestMethod_HEAD},
-           {HttpRequestHeaders::kOptionsMethod,
-            flat_rule::RequestMethod_OPTIONS},
-           {HttpRequestHeaders::kPatchMethod, flat_rule::RequestMethod_PATCH},
-           {HttpRequestHeaders::kPostMethod, flat_rule::RequestMethod_POST},
-           {HttpRequestHeaders::kPutMethod, flat_rule::RequestMethod_PUT},
-           {HttpRequestHeaders::kConnectMethod,
-            flat_rule::RequestMethod_CONNECT}});
+  static const auto kRequestMethods = []() {
+    using net::HttpRequestHeaders;
+    const auto kRequestMethodsArray = std::to_array<
+        std::pair<const std::string_view, flat_rule::RequestMethod>>({
+        // keep-sorted start
+        {HttpRequestHeaders::kConnectMethod, flat_rule::RequestMethod_CONNECT},
+        {HttpRequestHeaders::kDeleteMethod, flat_rule::RequestMethod_DELETE},
+        {HttpRequestHeaders::kGetMethod, flat_rule::RequestMethod_GET},
+        {HttpRequestHeaders::kHeadMethod, flat_rule::RequestMethod_HEAD},
+        {HttpRequestHeaders::kOptionsMethod, flat_rule::RequestMethod_OPTIONS},
+        {HttpRequestHeaders::kPatchMethod, flat_rule::RequestMethod_PATCH},
+        {HttpRequestHeaders::kPostMethod, flat_rule::RequestMethod_POST},
+        {HttpRequestHeaders::kPutMethod, flat_rule::RequestMethod_PUT}
+        // keep-sorted end
+    });
 
-  DCHECK(std::ranges::all_of(*kRequestMethods, [](const auto& key_value) {
-    return std::ranges::none_of(key_value.first, base::IsAsciiLower<char>);
-  }));
+    DCHECK(std::ranges::all_of(kRequestMethodsArray, [](const auto& key_value) {
+      return std::ranges::none_of(key_value.first, base::IsAsciiLower<char>);
+    }));
+
+    return base::fixed_flat_map<std::string_view, flat_rule::RequestMethod,
+                                kRequestMethodsArray.size()>(
+        base::sorted_unique, kRequestMethodsArray);
+  }();
 
   std::string normalized_method = base::ToUpperASCII(method);
-  auto it = kRequestMethods->find(normalized_method);
-  if (it == kRequestMethods->end()) {
+  auto it = kRequestMethods.find(normalized_method);
+  if (it == kRequestMethods.end()) {
     return flat_rule::RequestMethod_OTHER_HTTP;
   }
   return it->second;
@@ -909,6 +946,15 @@ bool IsResponseHeaderMatchingEnabled() {
 bool IsHeaderSubstitutionEnabled() {
   return base::FeatureList::IsEnabled(
       extensions_features::kDeclarativeNetRequestHeaderSubstitution);
+}
+
+bool CanMatchResponseHeaderValuesWithoutHostPermissions(
+    std::string_view header_name) {
+  // Content-Encoding is not CORS-safelisted, but its values are determined by
+  // the server's configuration and the browser's Accept-Encoding header rather
+  // than the user.
+  return network::cors::IsCorsSafelistedResponseHeaderName(header_name) ||
+         base::EqualsCaseInsensitiveASCII(header_name, "content-encoding");
 }
 
 }  // namespace extensions::declarative_net_request

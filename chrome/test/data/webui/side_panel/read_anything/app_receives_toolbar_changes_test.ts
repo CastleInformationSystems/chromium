@@ -4,26 +4,38 @@
 
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
-import type {AppElement} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {BrowserProxy, LineFocusController, LineFocusMovement, LineFocusStyle, setInstance, SpeechBrowserProxyImpl, SpeechController, ToolbarEvent, VoiceLanguageController} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import type {AppElement, ContentController, LanguageToastElement, LineFocusController, SpeechController, VoiceLanguageController, VoiceNotificationManager} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {ContentType, LineFocusMovement, LineFocusStyle, ReadAloudSettingsChange, ReadAnythingSettingsChange, ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import {assertArrayEquals, assertEquals, assertFalse, assertLT, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
+import {keyDownOn} from 'chrome-untrusted://webui-test/keyboard_mock_interactions.js';
 import {hasStyle, microtasksFinished, whenCheck} from 'chrome-untrusted://webui-test/test_util.js';
 
-import {createApp, createSpeechSynthesisVoice, emitEvent, mockMetrics, setContent, setupBasicSpeech} from './common.js';
-import {FakeReadingMode} from './fake_reading_mode.js';
-import {TestColorUpdaterBrowserProxy} from './test_color_updater_browser_proxy.js';
+import {createAndSetVoices, createSpeechSynthesisVoice, emitEvent, setContent, setupAppTestEnvironment, setupBasicSpeech} from './common.js';
+import type {TestAudioBrowserProxy} from './test_audio_browser_proxy.js';
+import type {TestContentBrowserProxy} from './test_content_browser_proxy.js';
 import type {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
-import {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
-import {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
+import type {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
+import type {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
+import type {TestVisualBrowserProxy} from './test_visual_browser_proxy.js';
 
 suite('AppReceivesToolbarChanges', () => {
   let app: AppElement;
-  let speech: TestSpeechBrowserProxy;
-  let metrics: TestMetricsBrowserProxy;
-  let voiceLanguageController: VoiceLanguageController;
-  let speechController: SpeechController;
+  let audioBrowserProxy: TestAudioBrowserProxy;
+  let contentBrowserProxy: TestContentBrowserProxy;
+  let contentController: ContentController;
   let lineFocusController: LineFocusController;
+  let metrics: TestMetricsBrowserProxy;
+  let notificationManager: VoiceNotificationManager;
   let readAloudModel: TestReadAloudModelBrowserProxy;
+  let speech: TestSpeechBrowserProxy;
+  let speechController: SpeechController;
+  let visualBrowserProxy: TestVisualBrowserProxy;
+  let voiceLanguageController: VoiceLanguageController;
+
+  function getLineFocusPadding(): number {
+    const val = app.style.getPropertyValue('--line-focus-padding');
+    return val ? parseInt(val) : 0;
+  }
 
   function containerLetterSpacing(): number {
     return +window.getComputedStyle(app.$.container)
@@ -54,28 +66,34 @@ suite('AppReceivesToolbarChanges', () => {
   }
 
   function emitFont(fontName: string): void {
-    chrome.readingMode.fontName = fontName;
-    emitEvent(app, ToolbarEvent.FONT);
+    emitEvent(app, ToolbarEvent.FONT, {detail: {data: fontName}});
   }
 
-  function emitFontSize(size: number): void {
-    chrome.readingMode.fontSize = size;
-    emitEvent(app, ToolbarEvent.FONT_SIZE);
+  function emitFontSize(increase: boolean): void {
+    emitEvent(app, ToolbarEvent.FONT_SIZE, {detail: {data: increase}});
   }
 
   function emitLineSpacing(spacingEnumValue: number): void {
-    chrome.readingMode.onLineSpacingChange(spacingEnumValue);
-    emitEvent(app, ToolbarEvent.LINE_SPACING);
+    emitEvent(
+        app, ToolbarEvent.LINE_SPACING, {detail: {data: spacingEnumValue}});
   }
 
   function emitLetterSpacing(spacingEnumValue: number): void {
-    chrome.readingMode.onLetterSpacingChange(spacingEnumValue);
-    emitEvent(app, ToolbarEvent.LETTER_SPACING);
+    emitEvent(
+        app, ToolbarEvent.LETTER_SPACING, {detail: {data: spacingEnumValue}});
   }
 
   function emitColorTheme(colorEnumValue: number): void {
-    chrome.readingMode.onThemeChange(colorEnumValue);
-    emitEvent(app, ToolbarEvent.THEME);
+    emitEvent(app, ToolbarEvent.THEME, {detail: {data: colorEnumValue}});
+  }
+
+  function emitRate(rate: number): void {
+    emitEvent(app, ToolbarEvent.RATE, {detail: {data: rate}});
+  }
+
+  function emitHighlight(granularity: number): void {
+    emitEvent(
+        app, ToolbarEvent.HIGHLIGHT_CHANGE, {detail: {data: granularity}});
   }
 
   function emitPlayPause(): Promise<void> {
@@ -84,23 +102,19 @@ suite('AppReceivesToolbarChanges', () => {
   }
 
   setup(async () => {
-    // Clearing the DOM should always be done first.
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    BrowserProxy.setInstance(new TestColorUpdaterBrowserProxy());
-    speech = new TestSpeechBrowserProxy();
-    SpeechBrowserProxyImpl.setInstance(speech);
-    const readingMode = new FakeReadingMode();
-    chrome.readingMode = readingMode as unknown as typeof chrome.readingMode;
-    metrics = mockMetrics();
-    readAloudModel = new TestReadAloudModelBrowserProxy();
-    setInstance(readAloudModel);
-    voiceLanguageController = new VoiceLanguageController();
-    VoiceLanguageController.setInstance(voiceLanguageController);
-    speechController = new SpeechController();
-    SpeechController.setInstance(speechController);
-    lineFocusController = new LineFocusController();
-    LineFocusController.setInstance(lineFocusController);
-    app = await createApp();
+    const result = await setupAppTestEnvironment();
+    app = result.app;
+    audioBrowserProxy = result.audioBrowserProxy;
+    contentBrowserProxy = result.contentBrowserProxy;
+    contentController = result.contentController;
+    lineFocusController = result.lineFocusController;
+    metrics = result.metrics;
+    notificationManager = result.notificationManager;
+    readAloudModel = result.readAloudModel;
+    speech = result.speech;
+    speechController = result.speechController;
+    visualBrowserProxy = result.visualBrowserProxy;
+    voiceLanguageController = result.voiceLanguageController;
   });
 
   test('on letter spacing change container letter spacing updated', () => {
@@ -114,22 +128,22 @@ suite('AppReceivesToolbarChanges', () => {
   test('on line spacing change container line spacing updated', () => {
     for (let lineSpacingEnum = 0; lineSpacingEnum < 4; lineSpacingEnum++) {
       emitLineSpacing(lineSpacingEnum);
-      assertEquals(lineSpacingEnum, containerLineSpacing());
+      assertEquals(
+          visualBrowserProxy.getLineSpacingValue(lineSpacingEnum),
+          containerLineSpacing());
     }
   });
 
   test('on font size change container font size updated', () => {
-    const fontSize1 = 12;
-    emitFontSize(fontSize1);
-    assertEquals(fontSize1, containerFontSize());
+    const startingSize = visualBrowserProxy.fontSize;
+    emitFontSize(true);
+    assertEquals(startingSize + 1, containerFontSize());
 
-    const fontSize2 = 16;
-    emitFontSize(fontSize2);
-    assertEquals(fontSize2, containerFontSize());
+    emitFontSize(true);
+    assertEquals(startingSize + 2, containerFontSize());
 
-    const fontSize3 = 9;
-    emitFontSize(fontSize3);
-    assertEquals(fontSize3, containerFontSize());
+    emitFontSize(false);
+    assertEquals(startingSize + 1, containerFontSize());
   });
 
   suite('on color theme change', () => {
@@ -152,28 +166,28 @@ suite('AppReceivesToolbarChanges', () => {
           '--color-read-anything-background-low-contrast-dark',
           'LowContrastDark');
 
-      emitColorTheme(chrome.readingMode.darkTheme);
+      emitColorTheme(visualBrowserProxy.darkTheme);
       assertTrue(
           hasStyle(app.$.container, '--background-color', 'DarkSlateGray'));
 
-      emitColorTheme(chrome.readingMode.lightTheme);
+      emitColorTheme(visualBrowserProxy.lightTheme);
       assertTrue(hasStyle(app.$.container, '--background-color', 'LightGray'));
 
-      emitColorTheme(chrome.readingMode.yellowTheme);
+      emitColorTheme(visualBrowserProxy.yellowTheme);
       assertTrue(hasStyle(app.$.container, '--background-color', 'yellow'));
 
-      emitColorTheme(chrome.readingMode.blueTheme);
+      emitColorTheme(visualBrowserProxy.blueTheme);
       assertTrue(hasStyle(app.$.container, '--background-color', 'blue'));
 
-      emitColorTheme(chrome.readingMode.highContrastTheme);
+      emitColorTheme(visualBrowserProxy.highContrastTheme);
       assertTrue(
           hasStyle(app.$.container, '--background-color', 'HighContrast'));
 
-      emitColorTheme(chrome.readingMode.lowContrastLightTheme);
+      emitColorTheme(visualBrowserProxy.lowContrastLightTheme);
       assertTrue(
           hasStyle(app.$.container, '--background-color', 'LowContrastLight'));
 
-      emitColorTheme(chrome.readingMode.lowContrastDarkTheme);
+      emitColorTheme(visualBrowserProxy.lowContrastDarkTheme);
       assertTrue(
           hasStyle(app.$.container, '--background-color', 'LowContrastDark'));
     });
@@ -182,7 +196,7 @@ suite('AppReceivesToolbarChanges', () => {
       // Set background color css variables. In prod code this is done in a
       // parent element.
       app.style.setProperty('--color-sys-base-container-elevated', 'grey');
-      emitColorTheme(chrome.readingMode.defaultTheme);
+      emitColorTheme(visualBrowserProxy.defaultTheme);
 
       assertTrue(hasStyle(app.$.container, '--background-color', 'grey'));
     });
@@ -198,29 +212,82 @@ suite('AppReceivesToolbarChanges', () => {
     assertFontsEqual(containerFont(), font2);
   });
 
+  test(
+      'connected callback adds line focus mouse listener in toolbar',
+      async () => {
+        emitEvent(
+            app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
+            {detail: {data: LineFocusMovement.CURSOR}});
+        emitEvent(
+            app, ToolbarEvent.LINE_FOCUS_STYLE,
+            {detail: {data: LineFocusStyle.UNDERLINE}});
+        await microtasksFinished();
+        let mouseMoveInToolbar = false;
+        let mouseMove = false;
+        lineFocusController.onMouseMove = () => {
+          mouseMove = true;
+        };
+        lineFocusController.onMouseMoveInToolbar = () => {
+          mouseMoveInToolbar = true;
+        };
+
+        app.$.toolbar.dispatchEvent(new MouseEvent('mousemove', {clientY: 10}));
+
+        assertTrue(mouseMoveInToolbar);
+        assertFalse(mouseMove);
+      });
+
+  test('line focus shortcut updates padding', async () => {
+    // Start with static line focus on.
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
+        {detail: {data: LineFocusMovement.STATIC}});
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_STYLE,
+        {detail: {data: LineFocusStyle.UNDERLINE}});
+    await microtasksFinished();
+    assertEquals(0, getLineFocusPadding());
+    // Ensure there's content so that padding can be added.
+    app.updateContent();
+    await whenCheck(app, () => getLineFocusPadding() !== 0);
+    assertLT(0, getLineFocusPadding());
+
+    // Toggling off should remove padding.
+    keyDownOn(app, 0, ['alt'], 'l');
+    await microtasksFinished();
+    assertEquals(0, getLineFocusPadding());
+
+    // Toggling on should add padding.
+    keyDownOn(app, 0, ['alt'], 'l');
+    await microtasksFinished();
+    assertLT(0, getLineFocusPadding());
+  });
+
   test('line focus style change updates line focus', async () => {
-    chrome.readingMode.isLineFocusEnabled = true;
-    const lineFocus =
-        app.$.containerParent.querySelector<HTMLElement>('#lineFocus');
+    app.updateContent();
+    await microtasksFinished();
+    const lineFocus = app.$.lineFocus;
     assertTrue(!!lineFocus);
 
-    let expectedData = LineFocusStyle.UNDERLINE;
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+    await microtasksFinished();
+
+    const expectedData = LineFocusStyle.UNDERLINE;
     emitEvent(
         app, ToolbarEvent.LINE_FOCUS_STYLE, {detail: {data: expectedData}});
     await microtasksFinished();
     assertEquals('block', window.getComputedStyle(lineFocus).display);
     assertEquals(expectedData, lineFocusController.getCurrentLineFocusStyle());
 
-    expectedData = LineFocusStyle.OFF;
-    emitEvent(
-        app, ToolbarEvent.LINE_FOCUS_STYLE, {detail: {data: expectedData}});
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: false}});
     await microtasksFinished();
     assertEquals('none', window.getComputedStyle(lineFocus).display);
-    assertEquals(expectedData, lineFocusController.getCurrentLineFocusStyle());
+    assertFalse(lineFocusController.isEnabled());
   });
 
   test('line focus style change updates padding', async () => {
-    chrome.readingMode.isLineFocusEnabled = true;
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
     emitEvent(
         app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
         {detail: {data: LineFocusMovement.STATIC}});
@@ -237,29 +304,29 @@ suite('AppReceivesToolbarChanges', () => {
         +window.getComputedStyle(app.$.container).paddingTop.replace('px', '');
     assertLT(0, padding);
 
-    emitEvent(
-        app, ToolbarEvent.LINE_FOCUS_STYLE,
-        {detail: {data: LineFocusStyle.OFF}});
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: false}});
     await microtasksFinished();
     assertEquals('0px', window.getComputedStyle(app.$.container).paddingTop);
   });
 
   test('line focus movement change updates line focus', () => {
-    chrome.readingMode.isLineFocusEnabled = true;
-
     emitEvent(
         app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
         {detail: {data: LineFocusMovement.CURSOR}});
-    assertFalse(lineFocusController.isStatic());
+    assertEquals(
+        LineFocusMovement.CURSOR,
+        lineFocusController.getCurrentLineFocusMovement());
 
     emitEvent(
         app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
         {detail: {data: LineFocusMovement.STATIC}});
-    assertTrue(lineFocusController.isStatic());
+    assertEquals(
+        LineFocusMovement.STATIC,
+        lineFocusController.getCurrentLineFocusMovement());
   });
 
   test('line focus movement change updates padding', async () => {
-    chrome.readingMode.isLineFocusEnabled = true;
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
     emitEvent(
         app, ToolbarEvent.LINE_FOCUS_STYLE,
         {detail: {data: LineFocusStyle.UNDERLINE}});
@@ -281,13 +348,63 @@ suite('AppReceivesToolbarChanges', () => {
     assertLT(0, padding);
   });
 
+  test('line focus classes update line focus padding', async () => {
+    app.updateContent();
+    await microtasksFinished();
+    const lineFocus = app.$.lineFocus;
+    assertTrue(!!lineFocus);
+
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+    await microtasksFinished();
+
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_STYLE,
+        {detail: {data: LineFocusStyle.UNDERLINE}});
+    await microtasksFinished();
+    assertTrue(lineFocus.classList.contains('line-mode'));
+    assertEquals('8px', window.getComputedStyle(lineFocus).left);
+    assertEquals('8px', window.getComputedStyle(lineFocus).right);
+
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_STYLE,
+        {detail: {data: LineFocusStyle.SMALL_WINDOW}});
+    await microtasksFinished();
+    assertTrue(lineFocus.classList.contains('window-mode'));
+    assertEquals('0px', window.getComputedStyle(lineFocus).left);
+    assertEquals('0px', window.getComputedStyle(lineFocus).right);
+  });
+
+  test('immersive view updates line focus padding', async () => {
+    app.isImmersiveMode = () => true;
+    app.updateContent();
+    await microtasksFinished();
+    const lineFocus = app.$.lineFocus;
+    assertTrue(!!lineFocus);
+
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+    await microtasksFinished();
+
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_STYLE,
+        {detail: {data: LineFocusStyle.UNDERLINE}});
+    await microtasksFinished();
+    assertTrue(lineFocus.classList.contains('line-mode'));
+    assertEquals('8px', window.getComputedStyle(lineFocus).left);
+    assertEquals('14px', window.getComputedStyle(lineFocus).right);
+
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_STYLE,
+        {detail: {data: LineFocusStyle.SMALL_WINDOW}});
+    await microtasksFinished();
+    assertTrue(lineFocus.classList.contains('window-mode'));
+    assertEquals('0px', window.getComputedStyle(lineFocus).left);
+    assertEquals('0px', window.getComputedStyle(lineFocus).right);
+  });
+
   test(
       'line focus movement change does nothing with line focus off',
       async () => {
-        chrome.readingMode.isLineFocusEnabled = true;
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_STYLE,
-            {detail: {data: LineFocusStyle.OFF}});
+        emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: false}});
         // The app needs content so it has a non-zero height.
         app.updateContent();
 
@@ -306,32 +423,17 @@ suite('AppReceivesToolbarChanges', () => {
         assertEquals('', app.$.container.style.paddingTop);
       });
 
-  test('line focus change does nothing with flag disabled', async () => {
-    chrome.readingMode.isLineFocusEnabled = false;
-    const lineFocus =
-        app.$.containerParent.querySelector<HTMLElement>('#lineFocus');
-    assertTrue(!!lineFocus);
-
-    emitEvent(
-        app, ToolbarEvent.LINE_FOCUS_STYLE,
-        {detail: {data: LineFocusStyle.UNDERLINE}});
-    await microtasksFinished();
-    assertEquals(
-        '',
-        window.getComputedStyle(lineFocus).getPropertyValue(
-            '--line-focus-display'));
-  });
-
   test('font size change updates line focus line height', async () => {
-    chrome.readingMode.isLineFocusEnabled = true;
+    app.updateContent();
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
     emitEvent(
         app, ToolbarEvent.LINE_FOCUS_STYLE,
         {detail: {data: LineFocusStyle.UNDERLINE}});
     await microtasksFinished();
     const startingHeight = app.style.getPropertyValue('--line-focus-height');
 
-    chrome.readingMode.fontSize = 4;
-    emitEvent(app, ToolbarEvent.FONT_SIZE);
+    visualBrowserProxy.fontSize = 3;
+    emitFontSize(true);
     await microtasksFinished();
 
     const newHeight = app.style.getPropertyValue('--line-focus-height');
@@ -341,7 +443,7 @@ suite('AppReceivesToolbarChanges', () => {
 
   test(
       'font size change does not change line focus window height', async () => {
-        chrome.readingMode.isLineFocusEnabled = true;
+        emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
         emitEvent(
             app, ToolbarEvent.LINE_FOCUS_STYLE,
             {detail: {data: LineFocusStyle.SMALL_WINDOW}});
@@ -349,12 +451,68 @@ suite('AppReceivesToolbarChanges', () => {
         const startingHeight =
             app.style.getPropertyValue('--line-focus-height');
 
-        chrome.readingMode.fontSize = 4;
-        emitEvent(app, ToolbarEvent.FONT_SIZE);
+        visualBrowserProxy.fontSize = 3;
+        emitFontSize(true);
         await microtasksFinished();
 
         const newHeight = app.style.getPropertyValue('--line-focus-height');
         assertEquals(startingHeight, newHeight);
+      });
+
+  test('line focus is not shown on empty page', async () => {
+    // Enable line focus and set style on an empty page.
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_STYLE,
+        {detail: {data: LineFocusStyle.UNDERLINE}});
+    await microtasksFinished();
+
+    // Verify line focus element is hidden and line focus display style is
+    // none.
+    assertTrue(app.$.lineFocus.hasAttribute('hidden'));
+    assertEquals('none', app.style.getPropertyValue('--line-focus-display'));
+  });
+
+  test(
+      'toggling line focus on empty page does not set dark toolbar icon color',
+      async () => {
+        // Set line focus style to window mode while line focus is disabled.
+        emitEvent(
+            app, ToolbarEvent.LINE_FOCUS_STYLE,
+            {detail: {data: LineFocusStyle.SMALL_WINDOW}});
+        await microtasksFinished();
+
+        // Enable line focus while page is empty.
+        emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+        await microtasksFinished();
+
+        assertNotEquals(
+            'var(--color-read-anything-toolbar-icon-dark)',
+            app.style.getPropertyValue('--toolbar-icon-color'));
+      });
+
+  test(
+      'line focus style applied to toolbar icon color when content' +
+          ' becomes available',
+      async () => {
+        // Enable line focus and set to window mode while page is empty.
+        emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+        emitEvent(
+            app, ToolbarEvent.LINE_FOCUS_STYLE,
+            {detail: {data: LineFocusStyle.SMALL_WINDOW}});
+        await microtasksFinished();
+
+        assertNotEquals(
+            'var(--color-read-anything-toolbar-icon-dark)',
+            app.style.getPropertyValue('--toolbar-icon-color'));
+
+        // Draw content on the page so content state becomes HAS_CONTENT.
+        app.updateContent();
+        await microtasksFinished();
+
+        assertEquals(
+            'var(--color-read-anything-toolbar-icon-dark)',
+            app.style.getPropertyValue('--toolbar-icon-color'));
       });
 
   suite('on language toggle', () => {
@@ -366,13 +524,13 @@ suite('AppReceivesToolbarChanges', () => {
       const firstLanguage = 'en-us';
       emitLanguageToggle(firstLanguage);
       assertTrue(voiceLanguageController.isLangEnabled(firstLanguage));
-      assertTrue(chrome.readingMode.getLanguagesEnabledInPref().includes(
+      assertTrue(audioBrowserProxy.getLanguagesEnabledInPref().includes(
           firstLanguage));
 
       const secondLanguage = 'fr';
       emitLanguageToggle(secondLanguage);
       assertTrue(voiceLanguageController.isLangEnabled(secondLanguage));
-      assertTrue(chrome.readingMode.getLanguagesEnabledInPref().includes(
+      assertTrue(audioBrowserProxy.getLanguagesEnabledInPref().includes(
           secondLanguage));
     });
 
@@ -380,36 +538,38 @@ suite('AppReceivesToolbarChanges', () => {
       const firstLanguage = 'en-us';
       emitLanguageToggle(firstLanguage);
       assertTrue(voiceLanguageController.isLangEnabled(firstLanguage));
-      assertTrue(chrome.readingMode.getLanguagesEnabledInPref().includes(
+      assertTrue(audioBrowserProxy.getLanguagesEnabledInPref().includes(
           firstLanguage));
 
       emitLanguageToggle(firstLanguage);
       assertFalse(voiceLanguageController.isLangEnabled(firstLanguage));
-      assertFalse(chrome.readingMode.getLanguagesEnabledInPref().includes(
+      assertFalse(audioBrowserProxy.getLanguagesEnabledInPref().includes(
           firstLanguage));
+    });
+
+    test('language toggle is logged', async () => {
+      emitLanguageToggle('en-us');
+      assertEquals(
+          ReadAloudSettingsChange.LANGUAGE_TOGGLE,
+          await metrics.whenCalled('recordSpeechSettingsChange'));
     });
   });
 
   test('on speech rate change speech rate updated', async () => {
     setupBasicSpeech(speech);
     readAloudModel.setInitialized(true);
-    setContent('we mean no harm', readAloudModel);
+    const node = setContent('we mean no harm', readAloudModel);
     app.updateContent();
+    app.$.container.appendChild(node);
     await emitPlayPause();
 
-    const speechRate1 = 2;
-    chrome.readingMode.speechRate = speechRate1;
-    emitEvent(app, ToolbarEvent.RATE);
+    emitRate(2);
     assertEquals(2, speech.getCallCount('speak'));
 
-    const speechRate2 = 0.5;
-    chrome.readingMode.speechRate = speechRate2;
-    emitEvent(app, ToolbarEvent.RATE);
+    emitRate(0.5);
     assertEquals(3, speech.getCallCount('speak'));
 
-    const speechRate3 = 4;
-    chrome.readingMode.speechRate = speechRate3;
-    emitEvent(app, ToolbarEvent.RATE);
+    emitRate(4);
     assertEquals(4, speech.getCallCount('speak'));
 
     const speechRates =
@@ -426,16 +586,28 @@ suite('AppReceivesToolbarChanges', () => {
     // </if>
   });
 
-  test('on voice selected, current voice updated', () => {
+  test('on voice selected, current voice updated and logged', async () => {
     const voice = createSpeechSynthesisVoice({lang: 'es-us', name: 'Poodle'});
     emitEvent(app, ToolbarEvent.VOICE, {detail: {selectedVoice: voice}});
     assertEquals(voice, voiceLanguageController.getCurrentVoice());
+    assertEquals(
+        ReadAloudSettingsChange.VOICE_NAME_CHANGE,
+        await metrics.whenCalled('recordSpeechSettingsChange'));
+  });
+
+  test('on language selected, accent change is logged', async () => {
+    emitEvent(
+        app, ToolbarEvent.LANGUAGE_SELECTED, {detail: {language: 'en-us'}});
+    assertEquals(
+        ReadAloudSettingsChange.ACCENT_CHANGE,
+        await metrics.whenCalled('recordSpeechSettingsChange'));
   });
 
   suite('play/pause', () => {
     setup(() => {
       readAloudModel.setInitialized(true);
-      setContent('We come in peace', readAloudModel);
+      const node = setContent('We come in peace', readAloudModel);
+      app.$.container.appendChild(node);
     });
 
     test('on first click starts speech', async () => {
@@ -452,6 +624,38 @@ suite('AppReceivesToolbarChanges', () => {
       assertFalse(speechController.isSpeechActive());
       assertTrue(speechController.isSpeechTreeInitialized());
       assertTrue(speechController.hasSpeechBeenTriggered());
+    });
+
+    test('voice change while playing restarts speech', async () => {
+      setupBasicSpeech(speech);
+      await emitPlayPause();
+      createAndSetVoices(speech, [
+        {lang: 'en', name: 'Google Sheldon'},
+        {lang: 'en', name: 'Google Mary'},
+      ]);
+      speech.reset();
+
+      emitEvent(
+          app, ToolbarEvent.VOICE,
+          {detail: {selectedVoice: speech.getVoices()[1]}});
+
+      assertEquals(2, speech.getCallCount('cancel'));
+      assertEquals(1, speech.getCallCount('speak'));
+      assertEquals(0, speech.getCallCount('pause'));
+    });
+
+    test('not playable until speech engine loads', async () => {
+      setupBasicSpeech(speech);
+      contentController.setState(ContentType.HAS_CONTENT);
+      await microtasksFinished();
+      assertTrue(app.$.toolbar.isReadAloudPlayable);
+
+      await emitPlayPause();
+      assertFalse(app.$.toolbar.isReadAloudPlayable);
+
+      speech.getArgs('speak')[0].onstart();
+      await microtasksFinished();
+      assertTrue(app.$.toolbar.isReadAloudPlayable);
     });
 
     suite('on keyboard k pressed', () => {
@@ -476,7 +680,7 @@ suite('AppReceivesToolbarChanges', () => {
 
         assertFalse(speechController.isSpeechActive());
         assertEquals(
-            chrome.readingMode.keyboardShortcutStopSource,
+            audioBrowserProxy.keyboardShortcutStopSource,
             await metrics.whenCalled('recordSpeechStopSource'));
       });
 
@@ -497,26 +701,19 @@ suite('AppReceivesToolbarChanges', () => {
           .getPropertyValue('--current-highlight-bg-color');
     }
 
-    function emitHighlight(granularity: number) {
-      chrome.readingMode.onHighlightGranularityChanged(granularity);
-      emitEvent(app, ToolbarEvent.HIGHLIGHT_CHANGE, {
-        detail: {data: granularity},
-      });
-    }
-
     setup(() => {
       app.updateContent();
     });
 
     test('new theme uses colored highlight with highlights on', () => {
-      emitHighlight(chrome.readingMode.wordHighlighting);
-      emitColorTheme(chrome.readingMode.blueTheme);
+      emitHighlight(audioBrowserProxy.wordHighlighting);
+      emitColorTheme(visualBrowserProxy.blueTheme);
       assertNotEquals('transparent', highlightColor());
     });
 
     test('new theme uses transparent highlight with highlights off', () => {
-      emitHighlight(chrome.readingMode.noHighlighting);
-      emitColorTheme(chrome.readingMode.yellowTheme);
+      emitHighlight(audioBrowserProxy.noHighlighting);
+      emitColorTheme(visualBrowserProxy.yellowTheme);
       assertEquals('transparent', highlightColor());
     });
   });
@@ -525,8 +722,9 @@ suite('AppReceivesToolbarChanges', () => {
     setup(() => {
       setupBasicSpeech(speech);
       readAloudModel.setInitialized(true);
-      setContent('we mean no harm', readAloudModel);
+      const node = setContent('we mean no harm', readAloudModel);
       app.updateContent();
+      app.$.container.appendChild(node);
       return emitPlayPause();
     });
 
@@ -542,6 +740,402 @@ suite('AppReceivesToolbarChanges', () => {
       const currentHighlight =
           app.$.container.querySelector('.current-read-highlight');
       assertTrue(!!currentHighlight!.textContent);
+    });
+  });
+
+  test('onPinStateReceived updates toolbar isReadAnythingPinned', async () => {
+    app.$.toolbar.isReadAnythingPinned = false;
+
+    visualBrowserProxy.onPinStateReceived.callListeners(true);
+    await microtasksFinished();
+    assertTrue(app.$.toolbar.isReadAnythingPinned);
+
+    visualBrowserProxy.onPinStateReceived.callListeners(false);
+    await microtasksFinished();
+    assertFalse(app.$.toolbar.isReadAnythingPinned);
+  });
+
+  test('languageChanged updates page language on toolbar', async () => {
+    audioBrowserProxy.baseLanguageForSpeech = 'fr';
+
+    audioBrowserProxy.languageChanged.callListeners();
+    await microtasksFinished();
+
+    assertEquals('fr', app.$.toolbar.pageLanguage);
+  });
+
+  test('restoreSettingsFromPrefs updates styles', async () => {
+    visualBrowserProxy.letterSpacing = 1;  // wide
+    visualBrowserProxy.lineSpacing = 2;    // very loose
+    visualBrowserProxy.fontName = 'Serif';
+
+    visualBrowserProxy.restoreSettingsFromPrefs.callListeners();
+    await microtasksFinished();
+
+    assertEquals(
+        visualBrowserProxy.getLetterSpacingValue(1), containerLetterSpacing());
+    assertEquals(
+        visualBrowserProxy.getLineSpacingValue(2), containerLineSpacing());
+    assertFontsEqual(containerFont(), 'Serif');
+  });
+
+  test('restoreSettingsFromPrefs updates toolbar settings', async () => {
+    visualBrowserProxy.letterSpacing = 1;
+    visualBrowserProxy.lineSpacing = 2;
+    visualBrowserProxy.fontName = 'Serif';
+    visualBrowserProxy.colorTheme = visualBrowserProxy.darkTheme;
+    visualBrowserProxy.linksEnabled = false;
+    visualBrowserProxy.imagesEnabled = false;
+    audioBrowserProxy.speechRate = 1.5;
+    audioBrowserProxy.highlightGranularity = audioBrowserProxy.wordHighlighting;
+
+    visualBrowserProxy.restoreSettingsFromPrefs.callListeners();
+    await microtasksFinished();
+
+    const toolbar = app.$.toolbar;
+    assertEquals(1, toolbar.letterSpacing);
+    assertEquals(2, toolbar.lineSpacing);
+    assertEquals('Serif', toolbar.font);
+    assertEquals(visualBrowserProxy.darkTheme, toolbar.theme);
+    assertFalse(toolbar.linksEnabled);
+    assertFalse(toolbar.imagesEnabled);
+    assertEquals(1.5, toolbar.speechRate);
+    assertEquals(
+        audioBrowserProxy.wordHighlighting, toolbar.highlightGranularity);
+  });
+
+  suite('on links toggle', () => {
+    const linkId = 44;
+    const textId = 45;
+    const linkText = 'Try to keep it hidden';
+    const url = 'www.mountainview.gov';
+
+    setup(() => {
+      contentBrowserProxy.rootId = linkId;
+      contentBrowserProxy.htmlTagMap = {[linkId]: 'a'};
+      contentBrowserProxy.textContentMap = {[textId]: linkText};
+      contentBrowserProxy.childrenMap = {[linkId]: [textId]};
+      contentBrowserProxy.urlMap = {[linkId]: url};
+    });
+
+    test('shows links when enabled', async () => {
+      const expectedHtml = '<a href="' + url + '">' + linkText + '</a>';
+      app.updateContent();
+      await microtasksFinished();
+      assertTrue(contentController.hasContent());
+
+      // The toggle flips the pref, so start disabled.
+      visualBrowserProxy.linksEnabled = false;
+      emitEvent(app, ToolbarEvent.LINKS);
+      await microtasksFinished();
+
+      assertEquals(
+          expectedHtml, app.$.container.innerHTML, app.$.container.innerHTML);
+    });
+
+    test('hides links when disabled', async () => {
+      const expectedHtml =
+          '<span data-link="' + url + '">' + linkText + '</span>';
+      app.updateContent();
+      await microtasksFinished();
+      assertTrue(contentController.hasContent());
+
+      visualBrowserProxy.linksEnabled = true;
+      emitEvent(app, ToolbarEvent.LINKS);
+      await microtasksFinished();
+
+      assertEquals(
+          expectedHtml, app.$.container.innerHTML, app.$.container.innerHTML);
+    });
+
+    test('toggles pref, logs, and updates toolbar', async () => {
+      visualBrowserProxy.linksEnabled = true;
+      emitEvent(app, ToolbarEvent.LINKS);
+      await microtasksFinished();
+      assertEquals(1, visualBrowserProxy.getCallCount('onLinksEnabledToggled'));
+      assertEquals(
+          ReadAnythingSettingsChange.LINKS_ENABLED_CHANGE,
+          await metrics.whenCalled('recordTextSettingsChange'));
+      assertFalse(app.$.toolbar.linksEnabled);
+
+      emitEvent(app, ToolbarEvent.LINKS);
+      await microtasksFinished();
+      assertTrue(app.$.toolbar.linksEnabled);
+    });
+  });
+
+  suite('on image toggle', () => {
+    const altText = 'No man is worth the aggravation';
+    const textNodeContent = 'Some text';
+
+    setup(() => {
+      contentBrowserProxy.rootId = 1;
+      contentBrowserProxy.htmlTagMap = {1: 'div', 2: 'img'};
+      contentBrowserProxy.altText = altText;
+      contentBrowserProxy.childrenMap = {1: [2, 3]};
+      contentBrowserProxy.textContentMap = {3: textNodeContent};
+    });
+
+    test('shows images when enabled', async () => {
+      app.updateContent();
+      await microtasksFinished();
+      assertTrue(contentController.hasContent());
+
+      // The toggle flips the pref, so start disabled.
+      visualBrowserProxy.imagesEnabled = false;
+      const expectedHtmlWithImage = '<div><canvas alt="' + altText +
+          '" class="downloaded-image"></canvas>' + textNodeContent + '</div>';
+      emitEvent(app, ToolbarEvent.IMAGES);
+      await microtasksFinished();
+
+      assertEquals(expectedHtmlWithImage, app.$.container.innerHTML);
+    });
+
+    test('hides images when disabled', async () => {
+      const expectedHtml = '<div><canvas alt="' + altText +
+          '" class="downloaded-image" style="display: none;"></canvas>' +
+          textNodeContent + '</div>';
+      app.updateContent();
+      await microtasksFinished();
+      assertTrue(contentController.hasContent());
+
+      visualBrowserProxy.imagesEnabled = true;
+      emitEvent(app, ToolbarEvent.IMAGES);
+      await microtasksFinished();
+
+      assertEquals(expectedHtml, app.$.container.innerHTML);
+    });
+
+    test('toggles pref, logs, and updates toolbar', async () => {
+      visualBrowserProxy.imagesEnabled = true;
+      emitEvent(app, ToolbarEvent.IMAGES);
+      await microtasksFinished();
+      assertEquals(
+          1, visualBrowserProxy.getCallCount('onImagesEnabledToggled'));
+      assertEquals(
+          ReadAnythingSettingsChange.IMAGES_ENABLED_CHANGE,
+          await metrics.whenCalled('recordTextSettingsChange'));
+      assertFalse(app.$.toolbar.imagesEnabled);
+
+      emitEvent(app, ToolbarEvent.IMAGES);
+      await microtasksFinished();
+      assertTrue(app.$.toolbar.imagesEnabled);
+    });
+  });
+
+  suite('language toast', () => {
+    let toast: LanguageToastElement;
+
+    setup(() => {
+      toast = app.$.languageToast;
+    });
+
+    test('shows error toasts', async () => {
+      notificationManager.onNoEngineConnection();
+      await microtasksFinished();
+      assertTrue(toast.$.toast.open);
+    });
+
+    test('does not shows error toast with language menu open', async () => {
+      emitEvent(app, ToolbarEvent.LANGUAGE_MENU_OPEN);
+
+      notificationManager.onNoEngineConnection();
+      await microtasksFinished();
+
+      assertFalse(toast.$.toast.open);
+    });
+
+    test('shows error toast after language menu is closed', async () => {
+      emitEvent(app, ToolbarEvent.LANGUAGE_MENU_OPEN);
+      emitEvent(app, ToolbarEvent.LANGUAGE_MENU_CLOSE);
+
+      notificationManager.onNoEngineConnection();
+      await microtasksFinished();
+
+      assertTrue(toast.$.toast.open);
+    });
+  });
+
+  suite('settings events write prefs, log, and update toolbar', () => {
+    test('theme', async () => {
+      emitColorTheme(visualBrowserProxy.darkTheme);
+      await microtasksFinished();
+
+      assertEquals(
+          visualBrowserProxy.darkTheme,
+          await visualBrowserProxy.whenCalled('onThemeChange'));
+      assertEquals(
+          ReadAnythingSettingsChange.THEME_CHANGE,
+          await metrics.whenCalled('recordTextSettingsChange'));
+      assertEquals(visualBrowserProxy.darkTheme, app.$.toolbar.theme);
+    });
+
+    test('line spacing', async () => {
+      emitLineSpacing(2);
+      await microtasksFinished();
+
+      assertEquals(
+          2, await visualBrowserProxy.whenCalled('onLineSpacingChange'));
+      assertEquals(
+          ReadAnythingSettingsChange.LINE_HEIGHT_CHANGE,
+          await metrics.whenCalled('recordTextSettingsChange'));
+      assertEquals(2, app.$.toolbar.lineSpacing);
+    });
+
+    test('letter spacing', async () => {
+      emitLetterSpacing(2);
+      await microtasksFinished();
+
+      assertEquals(
+          2, await visualBrowserProxy.whenCalled('onLetterSpacingChange'));
+      assertEquals(
+          ReadAnythingSettingsChange.LETTER_SPACING_CHANGE,
+          await metrics.whenCalled('recordTextSettingsChange'));
+      assertEquals(2, app.$.toolbar.letterSpacing);
+    });
+
+    test('font', async () => {
+      emitFont('Andika');
+      await microtasksFinished();
+
+      assertEquals(
+          'Andika', await visualBrowserProxy.whenCalled('onFontChange'));
+      assertEquals(
+          ReadAnythingSettingsChange.FONT_CHANGE,
+          await metrics.whenCalled('recordTextSettingsChange'));
+      assertEquals('Andika', app.$.toolbar.font);
+    });
+
+    test('speech rate', async () => {
+      emitRate(1.5);
+      await microtasksFinished();
+
+      assertEquals(
+          1.5, await audioBrowserProxy.whenCalled('onSpeechRateChange'));
+      assertEquals(
+          ReadAloudSettingsChange.VOICE_SPEED_CHANGE,
+          await metrics.whenCalled('recordSpeechSettingsChange'));
+      // Voice speed is logged by its index in the rate menu.
+      assertEquals(4, await metrics.whenCalled('recordVoiceSpeed'));
+      assertEquals(1.5, app.$.toolbar.speechRate);
+
+      emitRate(0.8);
+      await microtasksFinished();
+      assertEquals(0.8, app.$.toolbar.speechRate);
+    });
+
+    test('highlight granularity', async () => {
+      emitHighlight(audioBrowserProxy.wordHighlighting);
+      await microtasksFinished();
+
+      assertEquals(
+          audioBrowserProxy.wordHighlighting,
+          await audioBrowserProxy.whenCalled('onHighlightGranularityChanged'));
+      assertEquals(
+          ReadAloudSettingsChange.HIGHLIGHT_CHANGE,
+          await metrics.whenCalled('recordSpeechSettingsChange'));
+      assertEquals(
+          audioBrowserProxy.wordHighlighting,
+          await metrics.whenCalled('recordHighlightGranularity'));
+      assertEquals(
+          audioBrowserProxy.wordHighlighting,
+          app.$.toolbar.highlightGranularity);
+
+      emitHighlight(audioBrowserProxy.noHighlighting);
+      await microtasksFinished();
+      assertEquals(
+          audioBrowserProxy.noHighlighting, app.$.toolbar.highlightGranularity);
+    });
+
+    test('font size', async () => {
+      const startingSize = visualBrowserProxy.fontSize;
+      emitFontSize(true);
+      await microtasksFinished();
+
+      assertTrue(await visualBrowserProxy.whenCalled('onFontSizeChanged'));
+      assertEquals(
+          ReadAnythingSettingsChange.FONT_SIZE_CHANGE,
+          await metrics.whenCalled('recordTextSettingsChange'));
+      assertEquals(startingSize + 1, app.$.toolbar.fontSize);
+
+      emitEvent(app, ToolbarEvent.FONT_SIZE_RESET);
+      await microtasksFinished();
+
+      assertEquals(1, visualBrowserProxy.getCallCount('onFontSizeReset'));
+      assertEquals(2, metrics.getCallCount('recordTextSettingsChange'));
+      assertEquals(startingSize, app.$.toolbar.fontSize);
+    });
+
+    test('line focus', async () => {
+      emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+      emitEvent(
+          app, ToolbarEvent.LINE_FOCUS_STYLE,
+          {detail: {data: LineFocusStyle.UNDERLINE}});
+      emitEvent(
+          app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
+          {detail: {data: LineFocusMovement.CURSOR}});
+      await microtasksFinished();
+
+      assertArrayEquals(
+          [
+            ReadAnythingSettingsChange.LINE_FOCUS_TOGGLE,
+            ReadAnythingSettingsChange.LINE_FOCUS_STYLE_CHANGE,
+            ReadAnythingSettingsChange.LINE_FOCUS_MOVEMENT_CHANGE,
+          ],
+          metrics.getArgs('recordTextSettingsChange'));
+    });
+
+    test('presentation', async () => {
+      const immersiveState =
+          visualBrowserProxy.getInImmersiveOverlayPresentationState();
+      emitEvent(
+          app, ToolbarEvent.PRESENTATION_CHANGE,
+          {detail: {data: immersiveState}});
+      await microtasksFinished();
+
+      assertEquals(1, visualBrowserProxy.getCallCount('togglePresentation'));
+      assertEquals(immersiveState, app.$.toolbar.presentationState);
+
+      // Selecting the current state does nothing.
+      emitEvent(
+          app, ToolbarEvent.PRESENTATION_CHANGE,
+          {detail: {data: immersiveState}});
+      await microtasksFinished();
+
+      assertEquals(1, visualBrowserProxy.getCallCount('togglePresentation'));
+    });
+
+    test('pin', () => {
+      const pinRequests =
+          visualBrowserProxy.getCallCount('sendPinStateRequest');
+      emitEvent(app, ToolbarEvent.PIN);
+
+      assertEquals(1, visualBrowserProxy.getCallCount('togglePinState'));
+      assertEquals(
+          pinRequests + 1,
+          visualBrowserProxy.getCallCount('sendPinStateRequest'));
+    });
+
+    test('translation requested', () => {
+      visualBrowserProxy.translateEntryPointEnabled = true;
+      emitEvent(app, ToolbarEvent.TRANSLATION_REQUESTED);
+
+      assertEquals(
+          1, visualBrowserProxy.getCallCount('onTranslationRequested'));
+    });
+
+    test('send feedback requested', () => {
+      contentBrowserProxy.sendFeedbackEnabled = true;
+      emitEvent(app, ToolbarEvent.SEND_FEEDBACK);
+
+      assertEquals(1, contentBrowserProxy.getCallCount('onSendFeedback'));
+    });
+
+    test('send feedback ignored when flag disabled', () => {
+      contentBrowserProxy.sendFeedbackEnabled = false;
+      emitEvent(app, ToolbarEvent.SEND_FEEDBACK);
+
+      assertEquals(0, contentBrowserProxy.getCallCount('onSendFeedback'));
     });
   });
 });

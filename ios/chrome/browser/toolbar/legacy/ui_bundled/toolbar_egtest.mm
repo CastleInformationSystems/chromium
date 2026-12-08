@@ -9,7 +9,6 @@
 #import "ios/chrome/browser/omnibox/eg_tests/omnibox_matchers.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_constants.h"
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/start_surface/ui_bundled/start_surface_features.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/public/toolbar_constants.h"
 #import "ios/chrome/grit/ios_strings.h"
@@ -18,6 +17,7 @@
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/testing/test_tag_registry.h"
 #import "net/test/embedded_test_server/default_handlers.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "ui/base/l10n/l10n_util_mac.h"
@@ -92,6 +92,7 @@ void WaitForEmpyOmnibox() {
 }
 
 // Verifies opening a new tab from the tools menu.
+TAG_SMOKE_TEST(LegacyToolbarTestCase, testNewTabFromMenu);
 - (void)testNewTabFromMenu {
   [ChromeEarlGrey waitForMainTabCount:1];
 
@@ -149,12 +150,6 @@ void WaitForEmpyOmnibox() {
 // button and asserts it doesn't commit the omnibox contents if the input is
 // canceled.
 - (void)testToolbarOmniboxHideKeyboard {
-  // TODO(crbug.com/41272886): Enable the test for iPad when typing bug is
-  // fixed.
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    EARL_GREY_TEST_DISABLED(@"Disabled for iPad due to a simulator bug.");
-  }
-
   // Tablet only (handset keyboard does not have "hide keyboard" button).
   if (![ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_SKIPPED(@"Test not support on iPhone");
@@ -243,9 +238,7 @@ void WaitForEmpyOmnibox() {
 }
 
 // Verifies that copying and pasting a URL includes the hidden protocol prefix.
-// TODO(crbug.com/40572353): Enable this test when long press on the steady
-// location bar is supported.
-- (void)DISABLED_testCopyPasteURL {
+- (void)testCopyPasteURL {
   // Clear generalPasteboard before and after the test.
   [UIPasteboard generalPasteboard].string = @"";
   [self setTearDownHandler:^{
@@ -304,6 +297,7 @@ void WaitForEmpyOmnibox() {
 }
 
 // Verifies that the clear text button clears any text in the omnibox.
+TAG_SMOKE_TEST(LegacyToolbarTestCase, testOmniboxClearTextButton);
 - (void)testOmniboxClearTextButton {
   const GURL URL = self.testServer->GetURL("/echo");
 
@@ -324,14 +318,7 @@ void WaitForEmpyOmnibox() {
 }
 
 // Types JavaScript into Omnibox and verify that an alert is displayed.
-// TODO(crbug.com/483956342): Re-enable test on asan bot.
-#if defined(ADDRESS_SANITIZER)
-#define MAYBE_testTypeJavaScriptIntoOmnibox \
-  DISABLED_testTypeJavaScriptIntoOmnibox
-#else
-#define MAYBE_testTypeJavaScriptIntoOmnibox testTypeJavaScriptIntoOmnibox
-#endif
-- (void)MAYBE_testTypeJavaScriptIntoOmnibox {
+- (void)testTypeJavaScriptIntoOmnibox {
   [ChromeEarlGrey openNewTab];
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/echo")];
 
@@ -414,38 +401,6 @@ void WaitForEmpyOmnibox() {
   GREYAssert(base::test::ios::WaitUntilConditionOrTimeout(
                  base::test::ios::kWaitForUIElementTimeout, condition),
              @"NTP view not visible");
-}
-
-// Tests typing in the omnibox using the keyboard accessory view.
-- (void)testToolbarOmniboxKeyboardAccessoryView {
-  if ([ChromeEarlGrey isComposeboxIOSEnabled]) {
-    EARL_GREY_TEST_SKIPPED(@"Test is not relevant when composebox is enabled "
-                           @"as the accessory view is disabled.");
-  }
-  // Select the omnibox to get the keyboard up.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
-      performAction:grey_tap()];
-  [ChromeEarlGrey
-      waitForSufficientlyVisibleElementWithMatcher:chrome_test_util::Omnibox()];
-
-  // Tap the "/" keyboard accessory button.
-  id<GREYMatcher> slashButtonMatcher = grey_allOf(
-      grey_accessibilityLabel(@"/"), grey_kindOfClass([UIButton class]), nil);
-
-  [[EarlGrey selectElementWithMatcher:slashButtonMatcher]
-      performAction:grey_tap()];
-
-  // Tap the ".com" keyboard accessory button.
-  id<GREYMatcher> dotComButtonMatcher =
-      grey_allOf(grey_accessibilityLabel(@".com"),
-                 grey_kindOfClass([UIButton class]), nil);
-
-  [[EarlGrey selectElementWithMatcher:dotComButtonMatcher]
-      performAction:grey_tap()];
-
-  // Verify that the omnibox contains "/.com"
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::OmniboxText("/.com")]
-      assertWithMatcher:grey_notNil()];
 }
 
 @end

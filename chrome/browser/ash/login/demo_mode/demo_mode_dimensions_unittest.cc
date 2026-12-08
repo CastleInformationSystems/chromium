@@ -6,6 +6,7 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
+#include "base/check_deref.h"
 #include "base/metrics/field_trial.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_chromeos_version_info.h"
@@ -16,7 +17,6 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "components/prefs/pref_service.h"
@@ -41,28 +41,30 @@ class DemoModeDimensionsTest : public testing::Test {
 TEST_F(DemoModeDimensionsTest, Country) {
   TestingBrowserProcess::GetGlobal()->local_state()->SetString(
       prefs::kDemoModeCountry, "DE");
-  ASSERT_EQ(ash::demo_mode::Country(), "DE");
+  ASSERT_EQ(ash::demo_mode::Country(
+                CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())),
+            "DE");
   TestingBrowserProcess::GetGlobal()->local_state()->SetString(
       prefs::kDemoModeCountry, "ca");
-  ASSERT_EQ(ash::demo_mode::Country(), "CA");
+  ASSERT_EQ(ash::demo_mode::Country(
+                CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())),
+            "CA");
 }
 
 TEST_F(DemoModeDimensionsTest, RetailerName) {
   TestingBrowserProcess::GetGlobal()->local_state()->SetString(
       prefs::kDemoModeRetailerId, "retailer");
-  ASSERT_EQ(ash::demo_mode::RetailerName(), "retailer");
+  ASSERT_EQ(ash::demo_mode::RetailerName(
+                CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())),
+            "retailer");
 }
 
 TEST_F(DemoModeDimensionsTest, StoreNumber) {
   TestingBrowserProcess::GetGlobal()->local_state()->SetString(
       prefs::kDemoModeStoreId, "1234");
-  ASSERT_EQ(ash::demo_mode::StoreNumber(), "1234");
-}
-
-TEST_F(DemoModeDimensionsTest, IsCloudGamingDevice) {
-  ASSERT_FALSE(ash::demo_mode::IsCloudGamingDevice());
-  feature_list_.InitAndEnableFeature(chromeos::features::kCloudGamingDevice);
-  ASSERT_TRUE(ash::demo_mode::IsCloudGamingDevice());
+  ASSERT_EQ(ash::demo_mode::StoreNumber(
+                CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())),
+            "1234");
 }
 
 TEST_F(DemoModeDimensionsTest, IsFeatureAwareDevice) {
@@ -156,14 +158,14 @@ TEST_F(DemoModeDimensionsTest, Model) {
 TEST_F(DemoModeDimensionsTest, Locale) {
   TestingBrowserProcess::GetGlobal()->local_state()->SetString(
       language::prefs::kApplicationLocale, "fr-CA");
-  ASSERT_EQ(ash::demo_mode::Locale(), "fr-CA");
+  ASSERT_EQ(ash::demo_mode::Locale(
+                CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())),
+            "fr-CA");
 }
 
 TEST_F(DemoModeDimensionsTest, GetDemoModeDimensions) {
   feature_list_.InitWithFeatures(
-      {chromeos::features::kCloudGamingDevice,
-       ash::features::kFeatureManagementFeatureAwareDeviceDemoMode},
-      {});
+      {ash::features::kFeatureManagementFeatureAwareDeviceDemoMode}, {});
   TestingBrowserProcess::GetGlobal()->local_state()->SetString(
       prefs::kDemoModeCountry, "CA");
   TestingBrowserProcess::GetGlobal()->local_state()->SetString(
@@ -176,12 +178,11 @@ TEST_F(DemoModeDimensionsTest, GetDemoModeDimensions) {
   expected.set_retailer_name("retailer");
   expected.set_store_number("1234");
   expected.add_customization_facets(
-      enterprise_management::DemoModeDimensions::CLOUD_GAMING_DEVICE);
-  expected.add_customization_facets(
       enterprise_management::DemoModeDimensions::FEATURE_AWARE_DEVICE);
 
   enterprise_management::DemoModeDimensions actual =
-      ash::demo_mode::GetDemoModeDimensions();
+      ash::demo_mode::GetDemoModeDimensions(
+          CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state()));
   ash::test::AssertDemoDimensionsEqual(actual, expected);
 }
 

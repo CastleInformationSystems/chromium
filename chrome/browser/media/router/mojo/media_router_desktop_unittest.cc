@@ -37,6 +37,8 @@
 #include "components/media_router/common/media_route.h"
 #include "components/media_router/common/media_source.h"
 #include "components/media_router/common/test/test_helper.h"
+#include "content/public/test/test_renderer_host.h"
+#include "content/public/test/web_contents_tester.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -49,7 +51,6 @@ using media_router::mojom::RouteMessagePtr;
 using testing::_;
 using testing::Eq;
 using testing::Invoke;
-using testing::InvokeWithoutArgs;
 using testing::IsEmpty;
 using testing::Mock;
 using testing::NiceMock;
@@ -177,6 +178,16 @@ class MediaRouterDesktopTest : public MediaRouterMojoTest {
                       result_code, expected_count);
   }
 
+  void JoinRoute(const MediaSource::Id& source_id,
+                 const std::string& presentation_id,
+                 const url::Origin& origin,
+                 content::WebContents* web_contents,
+                 MediaRouteResponseCallback callback,
+                 base::TimeDelta timeout) {
+    router()->JoinRoute(source_id, presentation_id, origin, web_contents,
+                        std::move(callback), timeout);
+  }
+
   std::unique_ptr<MediaRouterDesktop> CreateMediaRouter() override {
     auto router = std::unique_ptr<MediaRouterDesktop>(
         new StubMediaRouterDesktop(profile()));
@@ -243,6 +254,71 @@ TEST_F(MediaRouterDesktopTest, CreateRoute) {
                               1);
 }
 
+TEST_F(MediaRouterDesktopTest, CreateRouteWithRemotePlaybackSource) {
+  const char kRemotePlaybackSource[] =
+      "remote-playback:media-session?&video_codec=vp8&audio_codec=aac";
+  ProvideTestSink(mojom::MediaRouteProviderId::CAST, kSinkId);
+  content::RenderViewHostTestEnabler rvh_test_enabler;
+  std::unique_ptr<content::WebContents> web_contents(
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr));
+
+  MediaRoute route(kRouteId, MediaSource(kRemotePlaybackSource), kSinkId,
+                   kDescription, true);
+  EXPECT_CALL(mock_cast_provider_,
+              CreateRouteInternal(kRemotePlaybackSource, kSinkId, _,
+                                  url::Origin::Create(GURL(kOrigin)), _, _, _))
+      .WillOnce(WithArg<6>(
+          [&route](mojom::MediaRouteProvider::CreateRouteCallback& cb) {
+            std::move(cb).Run(route, nullptr, std::nullopt,
+                              mojom::RouteRequestResultCode::OK);
+          }));
+
+  RouteResponseCallbackHandler handler;
+  base::RunLoop run_loop;
+  EXPECT_CALL(handler, DoInvoke(testing::Pointee(route), Not(""), "",
+                                mojom::RouteRequestResultCode::OK, _))
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
+  static_cast<MediaRouter*>(router())->CreateRoute(
+      kRemotePlaybackSource, kSinkId, url::Origin::Create(GURL(kOrigin)),
+      web_contents.get(),
+      base::BindOnce(&RouteResponseCallbackHandler::Invoke,
+                     base::Unretained(&handler)),
+      base::Milliseconds(kTimeoutMillis));
+  run_loop.Run();
+}
+
+TEST_F(MediaRouterDesktopTest,
+       CreateRouteWithRemotePlaybackSourceFailsAndResetsPermission) {
+  const char kRemotePlaybackSource[] =
+      "remote-playback:media-session?&video_codec=vp8&audio_codec=aac";
+  ProvideTestSink(mojom::MediaRouteProviderId::CAST, kSinkId);
+  content::RenderViewHostTestEnabler rvh_test_enabler;
+  std::unique_ptr<content::WebContents> web_contents(
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr));
+
+  EXPECT_CALL(mock_cast_provider_,
+              CreateRouteInternal(kRemotePlaybackSource, kSinkId, _,
+                                  url::Origin::Create(GURL(kOrigin)), _, _, _))
+      .WillOnce(
+          WithArg<6>([](mojom::MediaRouteProvider::CreateRouteCallback& cb) {
+            std::move(cb).Run(std::nullopt, nullptr, "Route creation failed",
+                              mojom::RouteRequestResultCode::TIMED_OUT);
+          }));
+
+  RouteResponseCallbackHandler handler;
+  base::RunLoop run_loop;
+  EXPECT_CALL(handler, DoInvoke(nullptr, "", "Route creation failed",
+                                mojom::RouteRequestResultCode::TIMED_OUT, _))
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
+  static_cast<MediaRouter*>(router())->CreateRoute(
+      kRemotePlaybackSource, kSinkId, url::Origin::Create(GURL(kOrigin)),
+      web_contents.get(),
+      base::BindOnce(&RouteResponseCallbackHandler::Invoke,
+                     base::Unretained(&handler)),
+      base::Milliseconds(kTimeoutMillis));
+  run_loop.Run();
+}
+
 // Tests that MediaRouter is aware when a route is created, even if
 // MediaRouteProvider doesn't call OnRoutesUpdated().
 TEST_F(MediaRouterDesktopTest, RouteRecognizedAfterCreation) {
@@ -273,7 +349,7 @@ TEST_F(MediaRouterDesktopTest, CreateRouteFails) {
   base::RunLoop run_loop;
   EXPECT_CALL(handler, DoInvoke(nullptr, "", kError,
                                 mojom::RouteRequestResultCode::TIMED_OUT, _))
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
   router()->CreateRoute(kSource, kSinkId, url::Origin::Create(GURL(kOrigin)),
                         nullptr,
                         base::BindOnce(&RouteResponseCallbackHandler::Invoke,
@@ -296,12 +372,12 @@ TEST_F(MediaRouterDesktopTest, JoinRouteNotFoundFails) {
   EXPECT_CALL(handler,
               DoInvoke(nullptr, "", "Route not found",
                        mojom::RouteRequestResultCode::ROUTE_NOT_FOUND, _))
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
-  router()->JoinRoute(kSource, kPresentationId,
-                      url::Origin::Create(GURL(kOrigin)), nullptr,
-                      base::BindOnce(&RouteResponseCallbackHandler::Invoke,
-                                     base::Unretained(&handler)),
-                      base::Milliseconds(kTimeoutMillis));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
+  JoinRoute(kSource, kPresentationId, url::Origin::Create(GURL(kOrigin)),
+            nullptr,
+            base::BindOnce(&RouteResponseCallbackHandler::Invoke,
+                           base::Unretained(&handler)),
+            base::Milliseconds(kTimeoutMillis));
   run_loop.Run();
   ExpectResultBucketCount("JoinRoute",
                           mojom::RouteRequestResultCode::ROUTE_NOT_FOUND, 1);
@@ -312,7 +388,6 @@ TEST_F(MediaRouterDesktopTest, JoinRouteTimedOutFails) {
   // is a route to join.
   const std::vector<MediaRoute> routes{CreateMediaRoute()};
   UpdateRoutes(mojom::MediaRouteProviderId::CAST, routes);
-  EXPECT_TRUE(router()->HasJoinableRoute());
 
   EXPECT_CALL(mock_cast_provider_,
               JoinRouteInternal(
@@ -328,15 +403,71 @@ TEST_F(MediaRouterDesktopTest, JoinRouteTimedOutFails) {
   base::RunLoop run_loop;
   EXPECT_CALL(handler, DoInvoke(nullptr, "", kError,
                                 mojom::RouteRequestResultCode::TIMED_OUT, _))
-      .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
-  router()->JoinRoute(kSource, kPresentationId,
-                      url::Origin::Create(GURL(kOrigin)), nullptr,
-                      base::BindOnce(&RouteResponseCallbackHandler::Invoke,
-                                     base::Unretained(&handler)),
-                      base::Milliseconds(kTimeoutMillis));
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
+  JoinRoute(kSource, kPresentationId, url::Origin::Create(GURL(kOrigin)),
+            nullptr,
+            base::BindOnce(&RouteResponseCallbackHandler::Invoke,
+                           base::Unretained(&handler)),
+            base::Milliseconds(kTimeoutMillis));
   run_loop.Run();
   ExpectCastResultBucketCount("JoinRoute",
                               mojom::RouteRequestResultCode::TIMED_OUT, 1);
+}
+
+TEST_F(MediaRouterDesktopTest, JoinRoute_EscalationFromTabToDesktopFails) {
+  MediaRoute route(kRouteId, MediaSource(kTabSourceOne), kSinkId, kDescription,
+                   true);
+  route.set_presentation_id(kPresentationId);
+  route.set_controller_type(RouteControllerType::kGeneric);
+
+  const std::vector<MediaRoute> routes{route};
+  UpdateRoutes(mojom::MediaRouteProviderId::CAST, routes);
+
+  const std::string desktop_source =
+      "urn:x-org.chromium.media:source:desktop:screen:0:0";
+  RouteResponseCallbackHandler handler;
+  base::RunLoop run_loop;
+
+  EXPECT_CALL(handler,
+              DoInvoke(nullptr, "",
+                       "Cannot switch to desktop capture without user consent",
+                       mojom::RouteRequestResultCode::USER_NOT_ALLOWED, _))
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
+
+  JoinRoute(desktop_source, kPresentationId, url::Origin::Create(GURL(kOrigin)),
+            nullptr,
+            base::BindOnce(&RouteResponseCallbackHandler::Invoke,
+                           base::Unretained(&handler)),
+            base::Milliseconds(kTimeoutMillis));
+  run_loop.Run();
+}
+
+TEST_F(MediaRouterDesktopTest, JoinRoute_AutoJoinEscalationFails) {
+  MediaRoute route(kRouteId, MediaSource(kTabSourceOne), kSinkId, kDescription,
+                   true);
+  route.set_presentation_id(kPresentationId);
+  route.set_controller_type(RouteControllerType::kGeneric);
+
+  const std::vector<MediaRoute> routes{route};
+  UpdateRoutes(mojom::MediaRouteProviderId::CAST, routes);
+
+  const std::string desktop_source =
+      "urn:x-org.chromium.media:source:desktop:screen:0:0";
+  RouteResponseCallbackHandler handler;
+  base::RunLoop run_loop;
+
+  EXPECT_CALL(handler,
+              DoInvoke(nullptr, "",
+                       "Cannot switch to desktop capture without user consent",
+                       mojom::RouteRequestResultCode::USER_NOT_ALLOWED, _))
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
+
+  JoinRoute(desktop_source, kAutoJoinPresentationId,
+            url::Origin::Create(GURL(kOrigin)), nullptr,
+            base::BindOnce(&RouteResponseCallbackHandler::Invoke,
+                           base::Unretained(&handler)),
+            base::Milliseconds(kTimeoutMillis));
+  run_loop.Run();
 }
 
 TEST_F(MediaRouterDesktopTest, DetachRoute) {
@@ -719,7 +850,7 @@ TEST_F(MediaRouterDesktopTest, PresentationConnectionStateChangedCallback) {
     closed_info.message = "Foo";
 
     EXPECT_CALL(callback, Run(StateChangeInfoEquals(closed_info)))
-        .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+        .WillOnce([&run_loop]() { run_loop.Quit(); });
     router()->OnPresentationConnectionClosed(
         route_id, PresentationConnectionCloseReason::WENT_AWAY, "Foo");
     run_loop.Run();
@@ -731,7 +862,7 @@ TEST_F(MediaRouterDesktopTest, PresentationConnectionStateChangedCallback) {
   {
     base::RunLoop run_loop;
     EXPECT_CALL(callback, Run(StateChangeInfoEquals(terminated_info)))
-        .WillOnce(InvokeWithoutArgs([&run_loop]() { run_loop.Quit(); }));
+        .WillOnce([&run_loop]() { run_loop.Quit(); });
     router()->OnPresentationConnectionStateChanged(
         route_id, PresentationConnectionState::TERMINATED);
     run_loop.Run();

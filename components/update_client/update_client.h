@@ -72,13 +72,13 @@
 // Otherwise, the version of the CRX set in the CrxComponent may not be correct.
 //
 // The UpdateClient public interface includes two functions: Install and
-// Update. These functions correspond to installing one CRX immediately as a
-// foreground activity (Install), and updating a group of CRXs silently in the
-// background (Update). This distinction is important. Background updates are
-// queued up and their actions run serially, one at a time, for the purpose of
-// conserving local resources such as CPU, network, and I/O.
-// On the other hand, installs are never queued up but run concurrently, as
-// requested by the user.
+// Update. The primary distinction between them relates to concurrency and
+// queuing. Calls to Update result in a queuing behavior, where the execution of
+// each call is serialized for the purpose of conserving local resources such
+// as CPU, network, and I/O. On the other hand, calls to Install are never
+// queued up but run concurrently. While Install is used for immediate
+// foreground installation of a single item, Update supports both background
+// and foreground operations for a set of items.
 //
 // The update client introduces a runtime constraint regarding interleaving
 // updates and installs. If installs or updates for a given CRX are in progress,
@@ -269,10 +269,12 @@ struct CrxComponent {
   CrxComponent();
   CrxComponent(const CrxComponent& other);
   CrxComponent& operator=(const CrxComponent& other);
+  CrxComponent(CrxComponent&& other) noexcept;
+  CrxComponent& operator=(CrxComponent&& other) noexcept;
   ~CrxComponent();
 
-  // Optional SHA256 hash of the CRX's public key. If not supplied, the
-  // unpacker can accept any CRX for this app, provided that the CRX meets the
+  // Optional SHA256 hash of the CRX's public key. If not supplied, the unpacker
+  // can accept any CRX for this app, provided that the CRX meets the
   // VerifierFormat requirements specified by the service's configurator.
   // Callers that know or need a specific developer signature on acceptable CRX
   // files must provide this.
@@ -453,12 +455,11 @@ class UpdateClient : public base::RefCountedThreadSafe<UpdateClient> {
   // instances of CrxComponent to be used for this update. Provides state change
   // notifications through invocations of the optional
   // |crx_state_change_callback| callback.
-  // The |Update| function is intended to be used for background updates of
-  // several CRXs. Overlapping calls to this function result in a queuing
-  // behavior, and the execution of each call is serialized. In addition,
-  // updates are always queued up when installs are running. The |is_foreground|
-  // parameter must be set to true if the invocation of this function is a
-  // result of a user initiated update.
+  // The |Update| function updates the specified CRXs. Overlapping calls to
+  // this function result in a queuing behavior, and the execution of each call
+  // is serialized. In addition, updates are always queued up when installs are
+  // running. The |is_foreground| parameter must be set to true if the
+  // invocation of this function is a result of a user initiated update.
   virtual void Update(const std::vector<std::string>& ids,
                       CrxDataCallback crx_data_callback,
                       CrxStateChangeCallback crx_state_change_callback,
@@ -486,6 +487,15 @@ class UpdateClient : public base::RefCountedThreadSafe<UpdateClient> {
   // case, the updates will run to completion. Calling this function has no
   // effect if updates are not currently executed or queued up.
   virtual void Stop() = 0;
+
+  // Cancels the update of the CRX associated with `id`, whether that update is
+  // queued or in progress. Other CRXs in the same update task are not affected:
+  // a queued task still runs when scheduled, and only `id` transitions to
+  // `ComponentState::kUpdateError` with `ServiceError::CANCELLED` (aborting its
+  // download if in progress, or preventing it if queued). This is a best-effort
+  // request; an update that is past the point where it can be cancelled runs to
+  // completion. Returns true if an active or queued task for `id` was found.
+  virtual bool Cancel(const std::string& id) = 0;
 
   // Perform a best-effort cleanup up of temporary download directories older
   // than the given time.

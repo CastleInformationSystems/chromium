@@ -12,17 +12,20 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/utility/safe_browsing/mac/read_stream.h"
-#include "testing/libfuzzer/libfuzzer_exports.h"
+#include "components/safe_browsing/core/common/features.h"
+#include "testing/libfuzzer/libfuzzer_base_wrappers.h"
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  // SAFETY: libfuzzer guarantees a valid pointer and size pair.
-  safe_browsing::dmg::MemoryReadStream input(
-      UNSAFE_BUFFERS(base::span(data, size)));
+namespace {
+
+void FuzzHfs(base::span<const uint8_t> data) {
+  safe_browsing::dmg::MemoryReadStream input(data);
   safe_browsing::dmg::HFSIterator hfs_iterator(&input);
 
-  if (!hfs_iterator.Open())
-    return 0;
+  if (!hfs_iterator.Open()) {
+    return;
+  }
 
   std::vector<uint8_t> buffer(getpagesize(), 0);
 
@@ -32,8 +35,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     std::ignore = hfs_iterator.IsDecmpfsCompressed();
     std::ignore = hfs_iterator.GetPath();
 
-    if (hfs_iterator.IsDirectory() || hfs_iterator.IsHardLink())
+    if (hfs_iterator.IsDirectory() || hfs_iterator.IsHardLink()) {
       continue;
+    }
 
     // Read out file contents.
     std::unique_ptr<safe_browsing::dmg::ReadStream> file(
@@ -45,6 +49,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       }
     } while (read_this_pass != 0);
   }
+}
 
+}  // namespace
+
+DEFINE_LLVM_FUZZER_TEST_ONE_INPUT_SPAN(const base::span<const uint8_t> data) {
+  FuzzHfs(data);
+  {
+    base::test::ScopedFeatureList enable_rust(
+        safe_browsing::kSafeBrowsingRustDmgParser);
+    FuzzHfs(data);
+  }
   return 0;
 }

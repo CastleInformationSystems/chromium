@@ -21,6 +21,7 @@
 #include "device/vr/openxr/openxr_stage_bounds_provider.h"
 #include "device/vr/openxr/openxr_unbounded_space_provider.h"
 #include "device/vr/public/mojom/xr_session.mojom-forward.h"
+#include "device/vr/vr_export.h"
 #include "third_party/openxr/dev/xr_android.h"
 #include "third_party/openxr/src/include/openxr/openxr.h"
 
@@ -108,6 +109,15 @@ struct OpenXrExtensionMethods {
   OPENXR_DECLARE_FN(xrEnumerateDepthSwapchainImagesANDROID);
   OPENXR_DECLARE_FN(xrEnumerateDepthResolutionsANDROID);
   OPENXR_DECLARE_FN(xrAcquireDepthSwapchainImagesANDROID);
+
+  // Meshing
+  OPENXR_DECLARE_FN(xrEnumerateSupportedSemanticLabelSetsANDROID);
+  OPENXR_DECLARE_FN(xrCreateSceneMeshingTrackerANDROID);
+  OPENXR_DECLARE_FN(xrDestroySceneMeshingTrackerANDROID);
+  OPENXR_DECLARE_FN(xrCreateSceneMeshSnapshotANDROID);
+  OPENXR_DECLARE_FN(xrDestroySceneMeshSnapshotANDROID);
+  OPENXR_DECLARE_FN(xrGetAllSubmeshStatesANDROID);
+  OPENXR_DECLARE_FN(xrGetSubmeshDataANDROID);
 #endif
 };
 // Ensure that we don't export our helper macro.
@@ -125,7 +135,7 @@ class OpenXrExtensionEnumeration {
   std::vector<XrExtensionProperties> extension_properties_;
 };
 
-class OpenXrExtensionHelper {
+class DEVICE_VR_EXPORT OpenXrExtensionHelper {
  public:
   // Gets the set of extensions required to support WebXR Layers.
   static std::vector<const char*> GetRequiredExtensionsForLayers();
@@ -148,6 +158,13 @@ class OpenXrExtensionHelper {
   // return true for that feature as we assume the entire core spec is
   // supported.
   bool IsFeatureSupported(device::mojom::XRSessionFeature feature) const;
+
+  // Returns whether the given required/optional features contain any scene
+  // understanding features (anchors, hit-test, plane detection). Used to
+  // decide when CreateSceneUnderstandingManager should be invoked.
+  bool HasSceneUnderstandingFeatures(
+      const std::vector<mojom::XRSessionFeature>& required_features,
+      const std::vector<mojom::XRSessionFeature>& optional_features) const;
 
   // Feature Implementation Helpers ---------------------------------------
   //
@@ -176,6 +193,10 @@ class OpenXrExtensionHelper {
       XrSpace base_space,
       const std::vector<mojom::XRSessionFeature>& required_features,
       const std::vector<mojom::XRSessionFeature>& optional_features) const;
+
+  std::unique_ptr<OpenXrMeshManager> CreateMeshManager(
+      XrSession session,
+      XrSpace mojo_space) const;
 
   std::unique_ptr<OpenXrStageBoundsProvider> CreateStageBoundsProvider(
       XrSession session) const;

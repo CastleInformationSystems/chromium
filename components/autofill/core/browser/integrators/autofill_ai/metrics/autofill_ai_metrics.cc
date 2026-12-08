@@ -4,15 +4,24 @@
 
 #include "components/autofill/core/browser/integrators/autofill_ai/metrics/autofill_ai_metrics.h"
 
-#include <algorithm>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <array>
+#include <string_view>
+#include <utility>
 
 #include "base/containers/flat_map.h"
+#include "base/containers/span.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
-#include "base/strings/stringprintf.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
+#include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "components/autofill/core/common/dense_set.h"
 
 namespace autofill {
 namespace {
@@ -26,8 +35,17 @@ constexpr std::string_view kNumberOfEntitiesDedupedHistogramName =
 
 }  // namespace
 
-void LogOptInFunnelEvent(AutofillAiOptInFunnelEvents event) {
-  base::UmaHistogramEnumeration("Autofill.Ai.OptIn.Funnel", event);
+void LogWalletNoticeFunnelEvent(AutofillAiWalletNoticeFunnelEvents event,
+                                bool in_settings) {
+  base::UmaHistogramEnumeration(in_settings
+                                    ? "Autofill.Ai.WalletNotice.Settings.Funnel"
+                                    : "Autofill.Ai.WalletNotice.Save.Funnel",
+                                event);
+}
+
+void LogUpsertDetailsCacheStatus(AutofillAiUpsertDetailsCacheStatus status) {
+  base::UmaHistogramEnumeration("Autofill.Ai.WalletNotice.Settings.CacheStatus",
+                                status);
 }
 
 void LogLocalEntitiesDeduplicationMetrics(
@@ -73,27 +91,88 @@ void LogLocalEntitiesDeduplicationMetrics(
 void LogStoredEntitiesCount(base::span<const EntityInstance> entities) {
   static constexpr std::string_view kHistogramPrefix =
       "Autofill.Ai.StoredEntitiesCount";
-  base::flat_map<EntityType, std::vector<const EntityInstance*>>
-      entities_by_type;
+  std::array<
+      std::array<size_t,
+                 std::to_underlying(EntityInstance::RecordType::kMaxValue) + 1>,
+      std::to_underlying(EntityTypeName::kMaxValue) + 1>
+      counts = {};
   for (const EntityInstance& entity : entities) {
-    entities_by_type[entity.type()].push_back(&entity);
+    ++counts[std::to_underlying(entity.type().name())]
+            [std::to_underlying(entity.record_type())];
   }
 
-  for (EntityType entity_type : DenseSet<EntityType>::all()) {
-    for (EntityInstance::RecordType record_type :
+  for (const EntityType entity_type : DenseSet<EntityType>::all()) {
+    size_t total_count = 0;
+    for (const EntityInstance::RecordType record_type :
          DenseSet<EntityInstance::RecordType>::all()) {
+      const size_t count = counts[std::to_underlying(entity_type.name())]
+                                 [std::to_underlying(record_type)];
+      total_count += count;
       base::UmaHistogramCounts1000(
           base::StrCat({kHistogramPrefix, ".",
                         EntityTypeToMetricsString(entity_type), ".",
                         EntityRecordTypeToMetricsString(record_type)}),
-          std::ranges::count(entities_by_type[entity_type], record_type,
-                             &EntityInstance::record_type));
+          count);
     }
     base::UmaHistogramCounts1000(
         base::StrCat(
             {kHistogramPrefix, ".", EntityTypeToMetricsString(entity_type)}),
-        entities_by_type[entity_type].size());
+        total_count);
   }
+}
+
+void LogEntityDeletedFromSettings(EntityType type,
+                                  EntityInstance::RecordType record_type) {
+  static constexpr std::string_view kHistogramPrefix =
+      "Autofill.Ai.EntityDeletedFromSettings";
+  const std::string_view type_string = EntityTypeToMetricsString(type);
+  const std::string_view record_type_string =
+      EntityRecordTypeToMetricsString(record_type);
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {kHistogramPrefix, ".", type_string, ".", record_type_string}),
+      type.name());
+  base::UmaHistogramEnumeration(
+      base::StrCat({kHistogramPrefix, ".", record_type_string}), type.name());
+  base::UmaHistogramEnumeration(
+      base::StrCat({kHistogramPrefix, ".", type_string}), type.name());
+  base::UmaHistogramEnumeration(kHistogramPrefix, type.name());
+}
+
+void LogEntityUpdatedFromSettings(EntityType type,
+                                  EntityInstance::RecordType record_type) {
+  static constexpr std::string_view kHistogramPrefix =
+      "Autofill.Ai.EntityUpdatedFromSettings";
+  const std::string_view type_string = EntityTypeToMetricsString(type);
+  const std::string_view record_type_string =
+      EntityRecordTypeToMetricsString(record_type);
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {kHistogramPrefix, ".", type_string, ".", record_type_string}),
+      type.name());
+  base::UmaHistogramEnumeration(
+      base::StrCat({kHistogramPrefix, ".", record_type_string}), type.name());
+  base::UmaHistogramEnumeration(
+      base::StrCat({kHistogramPrefix, ".", type_string}), type.name());
+  base::UmaHistogramEnumeration(kHistogramPrefix, type.name());
+}
+
+void LogEntityAddedFromSettings(EntityType type,
+                                EntityInstance::RecordType record_type) {
+  static constexpr std::string_view kHistogramPrefix =
+      "Autofill.Ai.EntityAddedFromSettings";
+  const std::string_view type_string = EntityTypeToMetricsString(type);
+  const std::string_view record_type_string =
+      EntityRecordTypeToMetricsString(record_type);
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {kHistogramPrefix, ".", type_string, ".", record_type_string}),
+      type.name());
+  base::UmaHistogramEnumeration(
+      base::StrCat({kHistogramPrefix, ".", record_type_string}), type.name());
+  base::UmaHistogramEnumeration(
+      base::StrCat({kHistogramPrefix, ".", type_string}), type.name());
+  base::UmaHistogramEnumeration(kHistogramPrefix, type.name());
 }
 
 // LINT.IfChange(EntityTypeToMetricsString)
@@ -115,6 +194,8 @@ std::string_view EntityTypeToMetricsString(EntityType type) {
       return "FlightReservation";
     case EntityTypeName::kOrder:
       return "Order";
+    case EntityTypeName::kShipment:
+      return "Shipment";
   }
   NOTREACHED();
 }
@@ -128,8 +209,8 @@ std::string_view EntityRecordTypeToMetricsString(
       return "Local";
     case EntityInstance::RecordType::kServerWallet:
       return "ServerWallet";
-    case EntityInstance::RecordType::kAccessibilityAnnotator:
-      return "AccessibilityAnnotator";
+    case EntityInstance::RecordType::kPersonalContext:
+      return "PersonalContext";
   }
   NOTREACHED();
 }
@@ -166,6 +247,14 @@ void LogReauthToFillResultPerFieldType(const FieldTypeSet& ai_field_types,
                              GetBucketForAutofillAiReauthResultByFieldType(
                                  field_type, auth_succeeded));
   }
+}
+
+void LogUnmaskResult(EntityInstance::RecordType record_type,
+                     AutofillAiUnmaskResult result) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Autofill.Ai.Unmask.Result.",
+                    EntityRecordTypeToMetricsString(record_type)}),
+      result);
 }
 
 }  // namespace autofill

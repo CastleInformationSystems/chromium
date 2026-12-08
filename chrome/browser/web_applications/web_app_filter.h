@@ -37,6 +37,9 @@ class WebAppFilter {
   // Only consider isolated web apps installed in developer mode, that are not
   // scheduled for uninstallation, like stub ones.
   static WebAppFilter IsDevModeIsolatedApp();
+  // Only consider sub apps of isolated web apps installed in developer mode
+  // (connected via parent_app_id).
+  static WebAppFilter IsDevModeIsolatedSubApp();
   // Only consider force-installed Isolated Web Apps.
   static WebAppFilter PolicyInstalledIsolatedWebApp();
   // Only consider user installed Isolated Web Apps
@@ -74,7 +77,10 @@ class WebAppFilter {
   static WebAppFilter LaunchableFromInstallApi();
 
   // Only consider web apps that have been installed in Chrome by trusted
-  // sources, like admin or preinstalled apps.
+  // sources, like admin or preinstalled apps. Useful in a variety of cases,
+  // like to skip showing of the manifest update dialog. Extending this logic
+  // to cover more use-cases could have security complications, please
+  // consult a web_applications/ OWNER if in doubt.
   static WebAppFilter IsTrusted();
 
   // Only consider web apps that are in the middle of an app migration, and will
@@ -86,6 +92,12 @@ class WebAppFilter {
   // migration are not included here.
   static WebAppFilter IsAppSurfaceableToUser();
 
+  // Only consider web apps that can store pending migration metadata to
+  // identify if it should be migrated to a different app or not. This can
+  // usually include all apps installed with OS integration, just not
+  // isolated ones.
+  static WebAppFilter CanAppInstallTargetMigrationApp();
+
   // Only consider web apps that are valid sources to be migrated to a different
   // app. This mainly includes apps that have valid OS integration and are not
   // installed by policy.
@@ -95,6 +107,10 @@ class WebAppFilter {
   // includes apps in all states (including suggested from migration and
   // suggested from sync) as long as they are not marked for uninstallation.
   static WebAppFilter IsAppEligibleForManifestUpdate();
+
+  // Only consider web apps that are eligible for exposing window capture
+  // handle. This includes IWAs and standalone PWAs.
+  static WebAppFilter IsWindowCaptureHandleAllowed();
 
   WebAppFilter(const WebAppFilter&);
   WebAppFilter(WebAppFilter&&) noexcept;
@@ -123,7 +139,9 @@ class WebAppFilter {
     kIsolatedApp,
     kIsolatedAppDevMode,
     kIsolatedSubApp,
-    kOpensInDedicatedWindow
+    kIsolatedSubAppDevMode,
+    kOpensInDedicatedWindow,
+    kIsPlaceholder
   };
 
   using InstallStateSet = base::EnumSet<proto::InstallState,

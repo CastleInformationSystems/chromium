@@ -10,7 +10,7 @@
 #import "base/metrics/histogram_macros.h"
 #import "base/strings/string_number_conversions.h"
 #import "base/strings/utf_string_conversions.h"
-#import "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
+#import "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
 #import "components/security_interstitials/core/metrics_helper.h"
 #import "components/security_interstitials/core/ssl_error_options_mask.h"
 #import "components/security_interstitials/core/ssl_error_ui.h"
@@ -38,7 +38,7 @@ IOSSSLBlockingPage::IOSSSLBlockingPage(
     const net::SSLInfo& ssl_info,
     const GURL& request_url,
     int options_mask,
-    const base::Time& time_triggered,
+    base::Time time_triggered,
     std::unique_ptr<security_interstitials::IOSBlockingPageControllerClient>
         client)
     : IOSSecurityInterstitialPage(web_state, request_url, client.get()),
@@ -54,9 +54,9 @@ IOSSSLBlockingPage::IOSSSLBlockingPage(
     options_mask &= ~SSLErrorOptionsMask::SOFT_OVERRIDE_ENABLED;
   }
 
-  ssl_error_ui_.reset(new SSLErrorUI(request_url, cert_error, ssl_info,
-                                     options_mask, time_triggered, GURL(),
-                                     controller_.get()));
+  ssl_error_ui_.reset(new SSLErrorUI(request_url, (net::Error)cert_error,
+                                     ssl_info, options_mask, time_triggered,
+                                     GURL(), controller_.get()));
 
   ProfileIOS* profile =
       ProfileIOS::FromBrowserState(web_state_->GetBrowserState());
@@ -91,13 +91,16 @@ bool IOSSSLBlockingPage::IsOverridable(int options_mask) {
 
 void IOSSSLBlockingPage::HandleCommand(
     security_interstitials::SecurityInterstitialCommand command) {
-  // If a proceed command is received, allowlist the certificate and reload
-  // the page to re-initiate the original navigation.
+  // If a proceed command is received for an overridable error, allowlist the
+  // certificate and reload the page to re-initiate the original navigation.
   if (command == security_interstitials::CMD_PROCEED) {
-    web_state_->GetSessionCertificatePolicyCache()->RegisterAllowedCertificate(
-        ssl_info_.cert, request_url().GetHost(), ssl_info_.cert_status);
-    web_state_->GetNavigationManager()->Reload(web::ReloadType::NORMAL,
-                                               /*check_for_repost=*/true);
+    if (overridable_) {
+      web_state_->GetSessionCertificatePolicyCache()
+          ->RegisterAllowedCertificate(ssl_info_.cert, request_url().GetHost(),
+                                       ssl_info_.cert_status);
+      web_state_->GetNavigationManager()->Reload(web::ReloadType::NORMAL,
+                                                 /*check_for_repost=*/true);
+    }
     return;
   }
 

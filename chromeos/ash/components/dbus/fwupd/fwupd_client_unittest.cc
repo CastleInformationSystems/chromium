@@ -494,7 +494,6 @@ TEST_F(FwupdClientTest, RequestDevicesFlexEnabled) {
   // Enable reven firmware updates.
   base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
   command_line.AppendSwitch(switches::kRevenBranding);
-  EnableFeatureFlag(features::kFlexFirmwareUpdate);
 
   fwupd_client_->RequestDevices();
 
@@ -518,7 +517,6 @@ TEST_F(FwupdClientTest, RequestDevicesEnrolledFlexEnabled) {
   // Enable reven firmware updates.
   base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
   command_line.AppendSwitch(switches::kRevenBranding);
-  EnableFeatureFlag(features::kFlexFirmwareUpdate);
 
   // Set enrolled.
   test_install_attributes_.Get()->SetCloudManaged("test-domain",
@@ -547,7 +545,6 @@ TEST_F(FwupdClientTestPolicyEnabled,
   // Enable reven firmware updates.
   base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
   command_line.AppendSwitch(switches::kRevenBranding);
-  EnableFeatureFlag(features::kFlexFirmwareUpdate);
 
   // Set enrolled.
   test_install_attributes_.Get()->SetCloudManaged("test-domain",
@@ -780,7 +777,6 @@ TEST_F(FwupdClientTest, NoTrustedReportsFlexEnabled) {
   // Enable reven firmware updates.
   base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
   command_line.AppendSwitch(switches::kRevenBranding);
-  EnableFeatureFlag(features::kFlexFirmwareUpdate);
 
   SetExpectedDescription(kFakeUpdateDescriptionForTesting);
   SetExpectedChecksum(kFakeSha256ForTesting);
@@ -923,17 +919,8 @@ TEST_F(FwupdClientTest, NoDescription) {
   run_loop_.Run();
 }
 
-TEST_F(FwupdClientTest, SetFeatureFlagsWithV2FlagDisabled) {
-  // Fwupd feature flags should not be set if the v2 flag is disabled.
-  // To test this, verify that no D-Bus method calls are made.
-  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _)).Times(0);
-  DisableFeatureFlag(ash::features::kFirmwareUpdateUIV2);
-  CallSetFwupdFeatureFlags();
-}
-
-TEST_F(FwupdClientTest, SetFeatureFlagsWithV2FlagEnabled) {
-  // Expect that the D-Bus method "SetFeatureFlags" is called when the Firmware
-  // Updates v2 flag is enabled.
+TEST_F(FwupdClientTest, SetFeatureFlags) {
+  // Expect that the D-Bus method "SetFeatureFlags" is called.
 
   // Helper function to get the uint64 args passed to the given method_call.
   auto GetUint64ArgumentOfMethod =
@@ -962,7 +949,6 @@ TEST_F(FwupdClientTest, SetFeatureFlagsWithV2FlagEnabled) {
           _, _))
       .Times(1);
 
-  EnableFeatureFlag(ash::features::kFirmwareUpdateUIV2);
   CallSetFwupdFeatureFlags();
 }
 

@@ -6,21 +6,23 @@
 
 #include <cstddef>
 #include <ranges>
-#include <variant>
 
 #include "base/check_op.h"
-#include "base/notreached.h"
+#include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend.h"
-#include "components/password_manager/core/browser/password_store/password_store_change.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 
 namespace password_manager {
 
 namespace {
 
-bool IsAutofillableCredential(const PasswordForm& form) {
-  return !form.blocked_by_user && !form.IsFederatedCredential() &&
-         form.scheme != PasswordForm::Scheme::kUsernameOnly;
+bool IsAutofillableCredential(const StoredCredential& credential) {
+  return !credential.blocked_by_user &&
+         !credential.federation_origin.IsValid() &&
+         credential.scheme != PasswordForm::Scheme::kUsernameOnly;
 }
+
 
 }  // namespace
 
@@ -47,14 +49,15 @@ void PasswordCounter::RemoveObserver(Observer* observer) {
 
 void PasswordCounter::OnGetPasswordStoreResultsOrErrorFrom(
     PasswordStoreInterface* store,
-    LoginsResultOrError results_or_error) {
-  if (std::holds_alternative<password_manager::PasswordStoreBackendError>(
-          results_or_error)) {
+    base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+        results_or_error) {
+  if (!results_or_error) {
     return;
   }
   size_t counter = std::ranges::count_if(
-      std::get<password_manager::LoginsResult>(results_or_error),
-      &IsAutofillableCredential);
+      *results_or_error, [](const StoredCredential& cred) {
+        return IsAutofillableCredential(cred);
+      });
   if (store == profile_store_) {
     profile_passwords_ = counter;
     profile_observer_.Observe(store);
@@ -74,14 +77,14 @@ void PasswordCounter::OnLoginsChanged(PasswordStoreInterface* store,
   for (const PasswordStoreChange& change : changes) {
     switch (change.type()) {
       case PasswordStoreChange::ADD:
-        if (IsAutofillableCredential(change.form())) {
+        if (IsAutofillableCredential(change.credential())) {
           counter++;
         }
         break;
       case PasswordStoreChange::UPDATE:
         break;
       case PasswordStoreChange::REMOVE:
-        if (IsAutofillableCredential(change.form())) {
+        if (IsAutofillableCredential(change.credential())) {
           counter--;
         }
         break;
@@ -94,8 +97,16 @@ void PasswordCounter::OnLoginsChanged(PasswordStoreInterface* store,
 
 void PasswordCounter::OnLoginsRetained(
     PasswordStoreInterface* store,
-    const std::vector<PasswordForm>& retained_passwords) {
-  NOTREACHED() << "Needs to be implemented for Android if needed";
+    const std::vector<StoredCredential>& retained_credentials) {
+  size_t& counter = profile_observer_.IsObservingSource(store)
+                        ? profile_passwords_
+                        : account_passwords_;
+  const size_t old_value = counter;
+  counter =
+      std::ranges::count_if(retained_credentials, &IsAutofillableCredential);
+  if (old_value != counter) {
+    NotifyObservers();
+  }
 }
 
 void PasswordCounter::NotifyObservers() {

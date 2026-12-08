@@ -82,14 +82,15 @@ NSEvent* KeyEventForWindow(NSWindow* window, NSEvent* event) {
   return NO;
 }
 
-// |_delegate| may be nil in this method. Rather than adding nil checks to every
-// call, we rely on the fact that method calls to nil return nil, and that nil
-// == ui::PerformKeyEquivalentResult::kUnhandled;
+// NativeWidgetMacNSWindow always installs a DefaultCommandDispatcherDelegate,
+// which a more specific delegate may later replace. Tests and other
+// CommandDispatchingWindow hosts may still leave |_delegate| nil; calls on
+// nil return nil, and nil == ui::PerformKeyEquivalentResult::kUnhandled.
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
   // TODO(bokan): Tracing added temporarily to diagnose crbug.com/1039833.
   TRACE_EVENT2("ui", "CommandDispatcher::performKeyEquivalent", "window num",
                _owner.windowNumber, "is keyWin", NSApp.keyWindow == _owner);
-  DCHECK_EQ(NSEventTypeKeyDown, event.type);
+  CHECK_EQ(NSEventTypeKeyDown, event.type, base::NotFatalUntil::M163);
 
   // If the event is being redispatched, then this is the second time
   // performKeyEquivalent: is being called on the event. The first time, a
@@ -103,13 +104,12 @@ NSEvent* KeyEventForWindow(NSWindow* window, NSEvent* event) {
   // triggered on the first pass of the event.
   if ([self isEventBeingRedispatched:event]) {
     // TODO(bokan): Tracing added temporarily to diagnose crbug.com/1039833.
-    TRACE_EVENT_INSTANT0("ui", "IsRedispatch", TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("ui", "IsRedispatch");
     ui::PerformKeyEquivalentResult result =
         [_delegate postPerformKeyEquivalent:event
                                      window:_owner
                                isRedispatch:YES];
-    TRACE_EVENT_INSTANT1("ui", "postPerformKeyEquivalent",
-                         TRACE_EVENT_SCOPE_THREAD, "result", result);
+    TRACE_EVENT_INSTANT("ui", "postPerformKeyEquivalent", "result", result);
     if (result == ui::PerformKeyEquivalentResult::kHandled)
       return YES;
     if (result == ui::PerformKeyEquivalentResult::kPassToMainMenu)
@@ -164,8 +164,9 @@ NSEvent* KeyEventForWindow(NSWindow* window, NSEvent* event) {
     }
 
     id appController = [NSApp delegate];
-    DCHECK([appController
-        respondsToSelector:@selector(validateUserInterfaceItem:)]);
+    CHECK([appController
+              respondsToSelector:@selector(validateUserInterfaceItem:)],
+          base::NotFatalUntil::M163);
     if ([appController validateUserInterfaceItem:item])
       return YES;
   }
@@ -190,13 +191,22 @@ NSEvent* KeyEventForWindow(NSWindow* window, NSEvent* event) {
   TRACE_EVENT2("ui", "CommandDispatcher::redispatchKeyEvent", "window num",
                _owner.windowNumber, "event window num",
                event.window.windowNumber);
+  // TODO(crbug.com/585026723): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!_isRedispatchingKeyEvent);
   base::AutoReset<BOOL> resetter(&_isRedispatchingKeyEvent, YES);
 
-  DCHECK(event);
+  CHECK(event, base::NotFatalUntil::M163);
   NSEventType eventType = event.type;
   CHECK(eventType == NSEventTypeKeyDown || eventType == NSEventTypeKeyUp ||
         eventType == NSEventTypeFlagsChanged);
+
+  // To avoid incorrectly routing events, only redispatch if the target window
+  // is still key (https://crbug.com/514063409, https://crbug.com/517173918).
+  NSWindow* target_window = event.window ? event.window : _owner;
+  if (target_window && !target_window.keyWindow) {
+    return NO;
+  }
 
   // Sometimes, an event will be redispatched from a child window to a parent
   // window to allow the parent window a chance to handle it. In that case, fix

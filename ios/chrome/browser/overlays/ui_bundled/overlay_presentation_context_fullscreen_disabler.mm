@@ -7,7 +7,11 @@
 #import "base/check.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/animated_scoped_fullscreen_disabler.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
+#import "ios/chrome/browser/fullscreen/ui_bundled/scoped_fullscreen_disabler.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 
 #pragma mark - OverlayContainerFullscreenDisabler
 
@@ -25,6 +29,11 @@ OverlayContainerFullscreenDisabler::FullscreenDisabler::FullscreenDisabler(
     Browser* browser,
     OverlayModality modality)
     : browser_(browser) {
+  // Watermarks are passive, non-interactive, and persistent, so showing them
+  // should not disable fullscreen.
+  if (modality == OverlayModality::kWatermark) {
+    return;
+  }
   OverlayPresenter* overlay_presenter =
       OverlayPresenter::FromBrowser(browser, modality);
   DCHECK(overlay_presenter);
@@ -38,15 +47,22 @@ void OverlayContainerFullscreenDisabler::FullscreenDisabler::WillShowOverlay(
     OverlayPresenter* presenter,
     OverlayRequest* request,
     bool initial_presentation) {
-  disabler_ = std::make_unique<AnimatedScopedFullscreenDisabler>(
-      FullscreenController::FromBrowser(browser_));
-  disabler_->StartAnimation();
+  if (IsFullscreenRefactoringEnabled()) {
+    id<FullscreenCommands> handler = HandlerForProtocol(
+        browser_->GetCommandDispatcher(), FullscreenCommands);
+    disabler_ = std::make_unique<ScopedFullscreenDisabler>(handler);
+  } else {
+    legacy_disabler_ = std::make_unique<AnimatedScopedFullscreenDisabler>(
+        FullscreenController::FromBrowser(browser_));
+    legacy_disabler_->StartAnimation();
+  }
 }
 
 void OverlayContainerFullscreenDisabler::FullscreenDisabler::DidHideOverlay(
     OverlayPresenter* presenter,
     OverlayRequest* request) {
   disabler_ = nullptr;
+  legacy_disabler_ = nullptr;
 }
 
 void OverlayContainerFullscreenDisabler::FullscreenDisabler::
@@ -54,4 +70,5 @@ void OverlayContainerFullscreenDisabler::FullscreenDisabler::
   DCHECK(scoped_observation_.IsObservingSource(presenter));
   scoped_observation_.Reset();
   disabler_ = nullptr;
+  legacy_disabler_ = nullptr;
 }

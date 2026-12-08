@@ -5,19 +5,17 @@
 // This class runs CUJ tests for lens overlay. These tests simulate input events
 // and cannot be run in parallel.
 
+#include "chrome/browser/ui/lens/lens_overlay_controller.h"
+
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/autocomplete/chrome_aim_eligibility_service.h"
-#include "chrome/browser/contextual_search/contextual_search_service_factory.h"
-#include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
-#include "chrome/browser/contextual_tasks/contextual_tasks_service_factory.h"
-#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
-#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -28,31 +26,36 @@
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
-#include "chrome/browser/ui/lens/lens_overlay_controller.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/lens/lens_overlay_gen204_controller.h"
+#include "chrome/browser/ui/lens/lens_overlay_interactive_test_base.h"
+#include "chrome/browser/ui/lens/lens_preselection_bubble.h"
 #include "chrome/browser/ui/lens/lens_search_controller.h"
 #include "chrome/browser/ui/lens/test_lens_search_controller.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
+#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
-#include "chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_icon_view.h"
+#include "chrome/browser/ui/views/toolbar/webui_test_utils.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/search_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "chrome/test/user_education/interactive_feature_promo_test.h"
-#include "components/contextual_search/internal/composebox_query_controller.h"
-#include "components/contextual_tasks/public/contextual_tasks_service.h"
 #include "components/contextual_tasks/public/features.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/lens/lens_features.h"
 #include "components/lens/lens_overlay_invocation_source.h"
+#include "components/lens/lens_overlay_metrics.h"
 #include "components/lens/lens_overlay_permission_utils.h"
 #include "components/pdf/browser/pdf_document_helper.h"
 #include "components/prefs/pref_service.h"
@@ -72,6 +75,7 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/views/controls/webview/webview.h"
 
 namespace lens {
 class LensQueryFlowRouterTestApi {
@@ -90,317 +94,75 @@ class LensQueryFlowRouterTestApi {
 
 namespace {
 
-constexpr char kDocumentWithNamedElement[] = "/select.html";
-constexpr char kDocumentWithImage[] = "/test_visual.html";
-constexpr char kDocumentWithVideo[] = "/media/bigbuck-player.html";
-constexpr char kPdfDocument[] = "/pdf/test.pdf";
-
-// A test AimEligibilityService that returns a fixed eligibility value.
-class TestingAimEligibilityService : public ChromeAimEligibilityService {
- public:
-  explicit TestingAimEligibilityService(
-      bool is_locally_eligible,
-      bool is_server_eligible,
-      bool server_eligibility_enabled,
-      PrefService& pref_service,
-      TemplateURLService* template_url_service)
-      : ChromeAimEligibilityService(
-            pref_service,
-            /*template_url_service=*/template_url_service,
-            /*url_loader_factory=*/nullptr,
-            /*identity_manager=*/nullptr,
-            /*configuration=*/{}),
-        is_locally_eligible_(is_locally_eligible),
-        is_server_eligible_(is_server_eligible),
-        server_eligibility_enabled_(server_eligibility_enabled) {}
-
-  ~TestingAimEligibilityService() override = default;
-
-  bool IsAimLocallyEligible() const override { return is_locally_eligible_; }
-  bool IsServerEligibilityEnabled() const override {
-    return server_eligibility_enabled_;
-  }
-  bool IsAimEligible() const override {
-    if (!IsAimLocallyEligible()) {
-      return false;
-    }
-    if (IsServerEligibilityEnabled()) {
-      return is_server_eligible_;
-    }
-    return true;
-  }
-
- private:
-  bool is_locally_eligible_;
-  bool is_server_eligible_;
-  bool server_eligibility_enabled_;
-};
-
-class TestingContextualTasksUiService
-    : public contextual_tasks::ContextualTasksUiService {
- public:
-  TestingContextualTasksUiService(
-      Profile* profile,
-      contextual_tasks::ContextualTasksService* contextual_tasks_service,
-      signin::IdentityManager* identity_manager,
-      AimEligibilityService* aim_eligibility_service)
-      : ContextualTasksUiService(profile,
-                                 contextual_tasks_service,
-                                 identity_manager,
-                                 aim_eligibility_service) {}
-  ~TestingContextualTasksUiService() override = default;
-
-  bool CookieJarContainsPrimaryAccount() override {
-    return cookie_jar_contains_primary_account_;
-  }
-
-  void SetCookieJarContainsPrimaryAccount(bool contains) {
-    cookie_jar_contains_primary_account_ = contains;
-  }
-
- private:
-  bool cookie_jar_contains_primary_account_ = true;
-};
-
-class LensOverlayControllerCUJTest : public InteractiveFeaturePromoTest {
+class LensOverlayControllerCUJTest : public LensOverlayInteractiveTestBase {
  public:
   template <typename... Args>
   explicit LensOverlayControllerCUJTest(Args&&... args)
-      : InteractiveFeaturePromoTest(
-            UseDefaultTrackerAllowingPromos({std::forward<Args>(args)...})) {
-    lens_search_controller_override_ =
-        tabs::TabFeatures::GetUserDataFactoryForTesting().AddOverrideForTesting(
-            base::BindRepeating([](tabs::TabInterface& tab) {
-              return std::make_unique<lens::TestLensSearchController>(&tab);
-            }));
-  }
+      : LensOverlayInteractiveTestBase(std::forward<Args>(args)...) {}
   ~LensOverlayControllerCUJTest() override = default;
+};
 
-  void SetUp() override {
-    SetUpFeatureList();
-    ASSERT_TRUE(embedded_test_server()->InitializeAndListen());
-    InteractiveFeaturePromoTest::SetUp();
+class ParameterizedLensOverlayControllerCUJTest
+    : public LensOverlayControllerCUJTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  ParameterizedLensOverlayControllerCUJTest() = default;
+  ~ParameterizedLensOverlayControllerCUJTest() override = default;
+
+  void SetUpFeatureList() override {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {lens::features::kLensOverlay, {}},
+        {lens::features::kLensOverlayTranslateButton, {}},
+        {media::kContextMenuSearchForVideoFrame, {}},
+        {lens::features::kLensOverlayContextualSearchbox,
+         {{"use-pdfs-as-context", "true"}, {"auto-focus-searchbox", "false"}}}};
+    std::vector<base::test::FeatureRef> disabled_features = {
+        features::kNonBlockingOsClipboardReads};
+
+    if (GetParam()) {
+      enabled_features.push_back({features::kMenuSimplification, {}});
+    } else {
+      disabled_features.push_back(features::kMenuSimplification);
+    }
+
+    feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                disabled_features);
   }
 
-  virtual void SetUpFeatureList() {
-    feature_list_.InitWithFeaturesAndParameters(
-        /*enabled_features=*/{{lens::features::kLensOverlay, {}},
-                              {lens::features::kLensOverlayTranslateButton, {}},
-                              {media::kContextMenuSearchForVideoFrame, {}},
-                              {lens::features::kLensOverlayContextualSearchbox,
-                               {{"use-pdfs-as-context", "true"},
-                                {"auto-focus-searchbox", "false"}}}},
-        /*disabled_features=*/{contextual_tasks::kContextualTasks,
-                               lens::features::kLensSearchZeroStateCsb,
-                               features::kNonBlockingOsClipboardReads});
+  InteractiveTestApi::MultiStep OpenLensOverlayFromVideo() override {
+    if (GetParam()) {
+      DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
+      DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kVideoIsPlaying);
+
+      const GURL url = embedded_test_server()->GetURL(kDocumentWithVideo);
+      const char kPlayVideo[] = "(el) => { el.play(); }";
+      const DeepQuery kPathToVideo{"video"};
+      constexpr char kMediaIsPlaying[] =
+          "(el) => { return el.currentTime > 0.1 && !el.paused && !el.ended && "
+          "el.readyState > 2; }";
+
+      StateChange video_is_playing;
+      video_is_playing.event = kVideoIsPlaying;
+      video_is_playing.where = kPathToVideo;
+      video_is_playing.test_function = kMediaIsPlaying;
+
+      return Steps(
+          InstrumentTab(kActiveTab), NavigateWebContents(kActiveTab, url),
+          EnsurePresent(kActiveTab, kPathToVideo),
+          WaitForWebContentsPainted(kActiveTab),
+          WaitForWebContentsReady(kActiveTab, url),
+          ExecuteJsAt(kActiveTab, kPathToVideo, kPlayVideo),
+          WaitForStateChange(kActiveTab, video_is_playing),
+          RightClickInWebContents(kActiveTab, kPathToVideo),
+          WaitForShow(RenderViewContextMenu::kVideoFrameSubmenuItem),
+          SelectMenuItem(RenderViewContextMenu::kVideoFrameSubmenuItem),
+          WaitForShow(RenderViewContextMenu::kSearchForVideoFrameItem),
+          SelectMenuItem(RenderViewContextMenu::kSearchForVideoFrameItem,
+                         InputType::kMouse));
+    } else {
+      return LensOverlayControllerCUJTest::OpenLensOverlayFromVideo();
+    }
   }
-
-  void WaitForTemplateURLServiceToLoad() {
-    auto* const template_url_service =
-        TemplateURLServiceFactory::GetForProfile(browser()->profile());
-    search_test_utils::WaitForTemplateURLServiceToLoad(template_url_service);
-  }
-
-  void SetUpOnMainThread() override {
-    InteractiveFeaturePromoTest::SetUpOnMainThread();
-    embedded_test_server()->StartAcceptingConnections();
-
-    // Permits sharing the page screenshot by default.
-    PrefService* prefs = browser()->profile()->GetPrefs();
-    prefs->SetBoolean(lens::prefs::kLensSharingPageScreenshotEnabled, true);
-    prefs->SetBoolean(lens::prefs::kLensSharingPageContentEnabled, true);
-  }
-
-  void TearDownOnMainThread() override {
-    EXPECT_TRUE(embedded_test_server()->ShutdownAndWaitUntilComplete());
-    InteractiveFeaturePromoTest::TearDownOnMainThread();
-
-    // Disallow sharing the page screenshot by default.
-    PrefService* prefs = browser()->profile()->GetPrefs();
-    prefs->SetBoolean(lens::prefs::kLensSharingPageScreenshotEnabled, false);
-  }
-
-  InteractiveTestApi::MultiStep OpenArbitraryNewTab() {
-    DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kNewTab);
-    const GURL url = embedded_test_server()->GetURL(kDocumentWithNamedElement);
-
-    // In kDocumentWithNamedElement.
-    const DeepQuery kPathToBody{
-        "body",
-    };
-
-    return Steps(AddInstrumentedTab(kNewTab, url),
-                 EnsurePresent(kNewTab, kPathToBody),
-                 WaitForWebContentsReady(kNewTab));
-  }
-
-  InteractiveTestApi::MultiStep OpenLensOverlay() {
-    DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
-    const GURL url = embedded_test_server()->GetURL(kDocumentWithNamedElement);
-
-    // In kDocumentWithNamedElement.
-    const DeepQuery kPathToBody{
-        "body",
-    };
-
-    return Steps(InstrumentTab(kActiveTab),
-                 NavigateWebContents(kActiveTab, url),
-                 EnsurePresent(kActiveTab, kPathToBody),
-                 WaitForWebContentsPainted(kActiveTab),
-
-                 // Open the three dot menu and select the Lens Overlay option.
-                 PressButton(kToolbarAppMenuButtonElementId),
-                 WaitForShow(AppMenuModel::kShowLensOverlay),
-                 SelectMenuItem(AppMenuModel::kShowLensOverlay));
-  }
-
-  InteractiveTestApi::MultiStep OpenLensOverlayFromImage() {
-    DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
-    const GURL url = embedded_test_server()->GetURL(kDocumentWithImage);
-
-    // In kDocumentWithImage.
-    const DeepQuery kPathToImg{
-        "img",
-    };
-
-    return Steps(InstrumentTab(kActiveTab),
-                 NavigateWebContents(kActiveTab, url),
-                 WaitForWebContentsPainted(kActiveTab),
-
-                 MoveMouseTo(kActiveTab, kPathToImg),
-                 MayInvolveNativeContextMenu(
-                     ClickMouse(ui_controls::RIGHT),
-                     SelectMenuItem(RenderViewContextMenu::kSearchForImageItem,
-                                    InputType::kMouse)));
-  }
-
-  InteractiveTestApi::MultiStep OpenLensOverlayFromVideo() {
-    DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
-    DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kVideoIsPlaying);
-
-    const GURL url = embedded_test_server()->GetURL(kDocumentWithVideo);
-    const char kPlayVideo[] = "(el) => { el.play(); }";
-    const DeepQuery kPathToVideo{"video"};
-    constexpr char kMediaIsPlaying[] =
-        "(el) => { return el.currentTime > 0.1 && !el.paused && !el.ended && "
-        "el.readyState > 2; }";
-
-    StateChange video_is_playing;
-    video_is_playing.event = kVideoIsPlaying;
-    video_is_playing.where = kPathToVideo;
-    video_is_playing.test_function = kMediaIsPlaying;
-
-    return Steps(
-        InstrumentTab(kActiveTab), NavigateWebContents(kActiveTab, url),
-        EnsurePresent(kActiveTab, kPathToVideo),
-        ExecuteJsAt(kActiveTab, kPathToVideo, kPlayVideo),
-        WaitForStateChange(kActiveTab, video_is_playing),
-        MoveMouseTo(kActiveTab, kPathToVideo),
-        MayInvolveNativeContextMenu(
-            ClickMouse(ui_controls::RIGHT),
-            SelectMenuItem(RenderViewContextMenu::kSearchForVideoFrameItem,
-                           InputType::kMouse)));
-  }
-
-  InteractiveTestApi::MultiStep WaitForScreenshotRendered(
-      ui::ElementIdentifier overlayId) {
-    DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kScreenshotIsRendered);
-
-    const DeepQuery kPathToSelectionOverlay{"lens-overlay-app",
-                                            "lens-selection-overlay"};
-    constexpr char kSelectionOverlayHasBounds[] =
-        "(el) => { return el.getBoundingClientRect().width > 0 && "
-        "el.getBoundingClientRect().height > 0; }";
-
-    StateChange screenshot_is_rendered;
-    screenshot_is_rendered.event = kScreenshotIsRendered;
-    screenshot_is_rendered.where = kPathToSelectionOverlay;
-    screenshot_is_rendered.test_function = kSelectionOverlayHasBounds;
-
-    return Steps(EnsurePresent(overlayId),
-                 WaitForStateChange(overlayId, screenshot_is_rendered));
-  }
-
-  InteractiveTestApi::MultiStep FinishScreenshotUpload(int tab_id = 0) {
-    // Get composebox query controller from session handle and router to
-    // update file upload status to success for testing.
-    return Steps(Do([this, tab_id]() {
-      content::WebContents* web_contents =
-          browser()->tab_strip_model()->GetWebContentsAt(tab_id);
-      auto* controller = LensSearchController::FromTabWebContents(web_contents);
-      auto* router = controller->query_router();
-      auto file_token = router->overlay_tab_context_file_token();
-
-      auto* session_handle = lens::LensQueryFlowRouterTestApi(router)
-                                 .GetContextualSearchSessionHandle();
-      auto* context_controller = static_cast<ComposeboxQueryController*>(
-          session_handle->GetController());
-      context_controller->update_context_upload_status_for_testing(
-          *file_token,
-          contextual_search::ContextUploadStatus::kUploadSuccessful,
-          std::nullopt);
-    }));
-  }
-
-  template <typename T>
-  InteractiveTestApi::MultiStep OpenLensOverlayWithRegionSearch(
-      ui::ElementIdentifier tab_id,
-      ui::ElementIdentifier overlay_id,
-      T&& target_point,
-      int tab_id_int = 0) {
-    DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-    const GURL url = embedded_test_server()->GetURL(kDocumentWithImage);
-
-    // In kDocumentWithNamedElement.
-    const DeepQuery kPathToBody{
-        "body",
-    };
-
-    const DeepQuery kPathToRegionSelection{
-        "lens-overlay-app",
-        "lens-selection-overlay",
-        "#regionSelectionLayer",
-    };
-    return Steps(
-        InAnyContext(
-            InstrumentTab(tab_id), NavigateWebContents(tab_id, url),
-            EnsurePresent(tab_id, kPathToBody),
-            WaitForWebContentsPainted(tab_id),
-            WaitForWebContentsReady(tab_id, url),
-
-            // Open the three dot menu and select the Lens Overlay option.
-            PressButton(kToolbarAppMenuButtonElementId),
-            WaitForShow(AppMenuModel::kShowLensOverlay),
-            SelectMenuItem(AppMenuModel::kShowLensOverlay)),
-        InAnyContext(
-            InstrumentNonTabWebView(overlay_id,
-                                    LensOverlayController::kOverlayId),
-            WaitForWebContentsReady(
-                overlay_id, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-        InSameContext(WaitForShow(LensOverlayController::kOverlayId),
-                      WaitForScreenshotRendered(overlay_id),
-                      EnsurePresent(overlay_id, kPathToRegionSelection),
-                      MoveMouseTo(LensOverlayController::kOverlayId),
-                      DragMouseTo(std::forward<T>(target_point)),
-                      FinishScreenshotUpload(tab_id_int)));
-  }
-
-  bool TriggerLenOverlayHomeworkPageAction() {
-    auto* icon_view =
-        BrowserElementsViews::From(browser())->GetViewAs<IconLabelBubbleView>(
-            kLensOverlayHomeworkPageActionIconElementId);
-
-    views::FocusManager* focus_manager = icon_view->GetFocusManager();
-    focus_manager->ClearFocus();
-    EXPECT_FALSE(focus_manager->GetFocusedView());
-    return icon_view->GetVisible();
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-
- private:
-  ui::UserDataFactory::ScopedOverride lens_search_controller_override_;
 };
 
 // This tests the following CUJ:
@@ -447,13 +209,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, OpenAndClose) {
 //  (1) User navigates to a website.
 //  (2) User opens lens overlay.
 //  (3) User presses the escape key to close lens overlay.
-#if BUILDFLAG(IS_LINUX) && defined(ADDRESS_SANITIZER)
-// Flaky on ASAN on Linux.
-#define MAYBE_EscapeKeyClose DISABLED_EscapeKeyClose
-#else
-#define MAYBE_EscapeKeyClose EscapeKeyClose
-#endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, MAYBE_EscapeKeyClose) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, EscapeKeyClose) {
   WaitForTemplateURLServiceToLoad();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
 
@@ -479,245 +235,145 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, MAYBE_EscapeKeyClose) {
               kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL)),
           WaitForWebContentsPainted(kOverlayId)),
       // Wait for the webview to finish loading to prevent re-entrancy.
-      InSameContext(FocusWebContents(kOverlayId),
-                    SendAccelerator(kOverlayId, escape_key),
-                    WaitForHide(kOverlayId)));
+      InSameContext(WaitForShow(LensOverlayController::kOverlayId),
+                    WaitForScreenshotRendered(kOverlayId)),
+      FocusWebContents(kOverlayId), SendAccelerator(kOverlayId, escape_key),
+      InAnyContext(WaitForHide(kOverlayId)));
 }
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
 //  (2) User opens lens overlay.
-//  (3) User selects a region with text.
-//  (4) User presses CTRL+C on some text.
-//  (5) Text in region gets copied.
-// TODO(crbug.com/399520257): Fix test failure on Linux, and ASAN.
-#if BUILDFLAG(IS_LINUX) || defined(ADDRESS_SANITIZER)
-// Flaky on ASAN, and on Linux.
-#define MAYBE_CopyKeyCommandCopies DISABLED_CopyKeyCommandCopies
-#else
-#define MAYBE_CopyKeyCommandCopies CopyKeyCommandCopies
-#endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest,
-                       MAYBE_CopyKeyCommandCopies) {
+//  (3) User selects a region with text, which opens the Contextual Tasks
+//      side panel.
+//  (4) User presses CTRL+C while focused on the overlay.
+//  (5) Detected text in the selected region is copied to the clipboard.
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, CopyKeyCommandCopies) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
+  DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kDetectedTextOptionsShown);
   DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<bool>,
                                       kTextCopiedState);
 
-  const GURL url = embedded_test_server()->GetURL(kDocumentWithNamedElement);
-  auto top_left_point = base::BindLambdaForTesting([&](ui::TrackedElement* el) {
-    return gfx::Point(el->AsA<views::TrackedElementViews>()
-                          ->view()
-                          ->GetBoundsInScreen()
-                          .origin());
+  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  auto top_left_point = base::BindLambdaForTesting([browser_view]() {
+    return browser_view->GetContentsView()->GetBoundsInScreen().origin();
   });
 
-  // Path to region selection layer.
-  const DeepQuery kPathToRegionSelection{
+  const DeepQuery kPathToSelectionOverlay{
       "lens-overlay-app",
       "lens-selection-overlay",
-      "region-selection",
   };
+  StateChange detected_text_options_shown;
+  detected_text_options_shown.event = kDetectedTextOptionsShown;
+  detected_text_options_shown.where = kPathToSelectionOverlay;
+  detected_text_options_shown.test_function =
+      "(el) => el.getShowDetectedTextContextMenuOptionsForTesting()";
 
   const ui::Accelerator ctrl_c_accelerator(ui::VKEY_C, ui::EF_CONTROL_DOWN);
+  ui::ClipboardSequenceNumberToken initial_sequence_number;
 
   RunTestSequence(
-      OpenLensOverlay(),
+      OpenLensOverlay(), SelectRegionInLensOverlay(kOverlayId, top_left_point),
 
-      // The overlay controller is an independent floating widget associated
-      // with a tab rather than a browser window, so by convention gets its own
-      // element context.
+      // Wait for the full-image text response to be received and text in the
+      // selected region to be detected before issuing the copy accelerator.
+      InAnyContext(WaitForStateChange(kOverlayId, detected_text_options_shown)),
+
+      // Selecting a region should have opened the Contextual Tasks side panel.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId),
+
+      // Focus the overlay, press CTRL+C, and ensure the detected text in the
+      // selected region is saved to the clipboard.
       InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-
-      // Wait for the webview to finish loading to prevent re-entrancy. Then
-      // click the center of the region selection layer to select a region.
-      // Flush tasks after click to prevent flakiness.
-      InSameContext(
-          WaitForShow(LensOverlayController::kOverlayId),
-          WaitForScreenshotRendered(kOverlayId),
-          EnsurePresent(kOverlayId, kPathToRegionSelection),
-          MoveMouseTo(kOverlayId, kPathToRegionSelection),
-          DragMouseTo(LensOverlayController::kOverlayId, top_left_point)),
-
-      // Clicking the overlay should have opened the side panel with the results
-      // frame.
-      InAnyContext(InstrumentNonTabWebView(
-                       kOverlaySidePanelWebViewId,
-                       LensOverlayController::kOverlaySidePanelWebViewId),
-                   WaitForWebContentsReady(kOverlaySidePanelWebViewId),
-                   WaitForWebContentsPainted(kOverlaySidePanelWebViewId)),
-
-      // Press CTRL+C command and ensure the selected region is saved to
-      // clipboard. Send the command to the side panel web view because in
-      // actual usage, the side panel is the view with focus so it receives
-      // the event right after selecting the region.
-      InSameContext(
-          WaitForShow(kOverlaySidePanelWebViewId),
-          FocusWebContents(kOverlaySidePanelWebViewId),
-          SendAccelerator(kOverlaySidePanelWebViewId, ctrl_c_accelerator),
+          FocusWebContents(kOverlayId), Do([&]() {
+            ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
+            clipboard->Clear(ui::ClipboardBuffer::kCopyPaste);
+            initial_sequence_number =
+                clipboard->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste);
+          }),
+          SendAccelerator(kOverlayId, ctrl_c_accelerator),
           PollState(
               kTextCopiedState,
               [&]() {
-                ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
-                std::u16string clipboard_text =
-                    ui::clipboard_test_util::ReadText(
-                        clipboard, ui::ClipboardBuffer::kCopyPaste,
-                        /* data_dst = */ nullptr);
-                return base::EqualsASCII(clipboard_text, "This is test text.");
+                return ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
+                           ui::ClipboardBuffer::kCopyPaste) !=
+                       initial_sequence_number;
               }),
-          WaitForState(kTextCopiedState, true)));
+          WaitForState(kTextCopiedState, true), Check([&]() {
+            ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
+            std::u16string clipboard_text = ui::clipboard_test_util::ReadText(
+                clipboard, ui::ClipboardBuffer::kCopyPaste,
+                /* data_dst = */ nullptr);
+            return base::EqualsASCII(clipboard_text, "This is test text.");
+          })));
 }
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
 //  (2) User opens lens overlay.
-//  (3) User makes a selection that opens the results side panel.
+//  (3) User makes a selection that opens the Contextual Tasks side panel.
 //  (4) User presses the escape key to close lens overlay.
-#if BUILDFLAG(IS_LINUX) && defined(ADDRESS_SANITIZER)
-// Flaky on ASAN on Linux.
-#define MAYBE_EscapeKeyCloseWithResultsPanel \
-  DISABLED_EscapeKeyCloseWithResultsPanel
-#else
-#define MAYBE_EscapeKeyCloseWithResultsPanel EscapeKeyCloseWithResultsPanel
-#endif
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest,
-                       MAYBE_EscapeKeyCloseWithResultsPanel) {
+                       EscapeKeyCloseWithResultsPanel) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
 
-  const GURL url = embedded_test_server()->GetURL(kDocumentWithNamedElement);
-
-  // In kDocumentWithNamedElement.
-  const DeepQuery kPathToBody{
-      "body",
-  };
-
-  const DeepQuery kPathToRegionSelection{
-      "lens-overlay-app",
-      "lens-selection-overlay",
-      "#regionSelectionLayer",
-  };
-  const DeepQuery kPathToResultsFrame{
-      "lens-side-panel-app",
-      "#results",
-  };
-
-  auto off_center_point =
-      base::BindLambdaForTesting([&](ui::TrackedElement* el) {
-        return el->AsA<views::TrackedElementViews>()
-                   ->view()
-                   ->GetBoundsInScreen()
-                   .CenterPoint() +
-               gfx::Vector2d(50, 50);
-      });
+  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  auto off_center_point = base::BindLambdaForTesting([browser_view]() {
+    gfx::Point off_center =
+        browser_view->GetContentsView()->GetBoundsInScreen().CenterPoint();
+    off_center.Offset(50, 50);
+    return off_center;
+  });
 
   const ui::Accelerator escape_key(ui::VKEY_ESCAPE, ui::EF_NONE);
 
   RunTestSequence(
       OpenLensOverlay(),
+      SelectRegionInLensOverlay(kOverlayId, off_center_point),
 
-      // The overlay controller is an independent floating widget
-      // associated with a tab rather than a browser window, so by
-      // convention gets its own element context.
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-      // Wait for the webview to finish loading to prevent re-entrancy. Then do
-      // a drag offset from the center. Flush tasks after drag to prevent
-      // flakiness.
-      InSameContext(
-          WaitForShow(LensOverlayController::kOverlayId),
-          WaitForScreenshotRendered(kOverlayId),
-          EnsurePresent(kOverlayId, kPathToRegionSelection),
-          MoveMouseTo(LensOverlayController::kOverlayId),
-          DragMouseTo(LensOverlayController::kOverlayId, off_center_point)),
+      // Selecting a region should have opened the Contextual Tasks side panel.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId),
 
-      // The drag should have opened the side panel with the results frame.
-      InAnyContext(
-          InstrumentNonTabWebView(
-              kOverlaySidePanelWebViewId,
-              LensOverlayController::kOverlaySidePanelWebViewId),
-          WaitForWebContentsReady(kOverlaySidePanelWebViewId),
-          WaitForWebContentsPainted(kOverlaySidePanelWebViewId),
-          EnsurePresent(kOverlaySidePanelWebViewId, kPathToResultsFrame)),
-      // Press the escape key to and ensure the overlay closes.
-      InSameContext(WaitForShow(kOverlaySidePanelWebViewId),
-                    FocusWebContents(kOverlaySidePanelWebViewId),
-                    SendAccelerator(kOverlaySidePanelWebViewId, escape_key),
-                    WaitForHide(kOverlayId)));
+      // Press the escape key and ensure the overlay closes.
+      InAnyContext(FocusWebContents(kOverlayId),
+                   SendAccelerator(kOverlayId, escape_key),
+                   WaitForHide(kOverlayId)));
 }
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
 //  (2) User opens lens overlay.
 //  (3) User drags to select a manual region on the overlay.
-//  (4) Side panel opens with results.
-// TODO(crbug.com/355224013): Re-enable this test
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest,
-                       DISABLED_SelectManualRegion) {
+//  (4) The Contextual Tasks side panel opens.
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, SelectManualRegion) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
 
   auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-
-  const DeepQuery kPathToRegionSelection{
-      "lens-overlay-app",
-      "lens-selection-overlay",
-      "#regionSelectionLayer",
-  };
-  const DeepQuery kPathToResultsFrame{
-      "lens-side-panel-app",
-      "#results",
-  };
-
   auto off_center_point = base::BindLambdaForTesting([browser_view]() {
     gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
+        browser_view->GetContentsView()->GetBoundsInScreen().CenterPoint();
     off_center.Offset(100, 100);
     return off_center;
   });
 
   RunTestSequence(
       OpenLensOverlay(),
+      SelectRegionInLensOverlay(kOverlayId, off_center_point),
 
-      // The overlay controller is an independent floating widget
-      // associated with a tab rather than a browser window, so by
-      // convention gets its own element context.
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-      // Wait for the webview to finish loading to prevent re-entrancy. Then do
-      // a drag offset from the center. Flush tasks after drag to prevent
-      // flakiness.
-      InSameContext(WaitForShow(LensOverlayController::kOverlayId),
-                    WaitForScreenshotRendered(kOverlayId),
-                    EnsurePresent(kOverlayId, kPathToRegionSelection),
-                    MoveMouseTo(LensOverlayController::kOverlayId),
-                    DragMouseTo(off_center_point)),
-
-      // The drag should have opened the side panel with the results frame.
-      InAnyContext(
-          InstrumentNonTabWebView(
-              kOverlaySidePanelWebViewId,
-              LensOverlayController::kOverlaySidePanelWebViewId),
-          EnsurePresent(kOverlaySidePanelWebViewId, kPathToResultsFrame)));
+      // Selecting a region should have opened the Contextual Tasks side panel.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId));
 }
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
 //  (2) User right-clicks an image and opens lens overlay.
-//  (3) Side panel opens with results.
+//  (3) The Contextual Tasks side panel opens.
 // Disabled on mac because the mac interaction test
 // util implementation does not support setting the input (mouse / keyboard)
 // type for a context menu item selection.
@@ -728,18 +384,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest,
 #endif
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, MAYBE_SearchForImage) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
-
-  const DeepQuery kPathToRegionSelection{
-      "lens-overlay-app",
-      "lens-selection-overlay",
-      "#regionSelectionLayer",
-  };
-  const DeepQuery kPathToResultsFrame{
-      "lens-side-panel-app",
-      "#results",
-  };
 
   RunTestSequence(
       OpenLensOverlayFromImage(),
@@ -753,18 +399,14 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, MAYBE_SearchForImage) {
           WaitForWebContentsReady(
               kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
 
-      // The side panel should open with the results frame.
-      InAnyContext(
-          InstrumentNonTabWebView(
-              kOverlaySidePanelWebViewId,
-              LensOverlayController::kOverlaySidePanelWebViewId),
-          EnsurePresent(kOverlaySidePanelWebViewId, kPathToResultsFrame)));
+      // The Contextual Tasks side panel should open.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId));
 }
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
 //  (2) User right-clicks a video and opens "Search with Google Lens".
-//  (3) Side panel opens with results.
+//  (3) The Contextual Tasks side panel opens.
 // Disabled on mac because the mac interaction test
 // util implementation does not support setting the input (mouse / keyboard)
 // type for a context menu item selection.
@@ -773,21 +415,11 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, MAYBE_SearchForImage) {
 #else
 #define MAYBE_SearchForVideoFrame SearchForVideoFrame
 #endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest,
+IN_PROC_BROWSER_TEST_P(ParameterizedLensOverlayControllerCUJTest,
                        MAYBE_SearchForVideoFrame) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
-
-  const DeepQuery kPathToRegionSelection{
-      "lens-overlay-app",
-      "lens-selection-overlay",
-      "#regionSelectionLayer",
-  };
-  const DeepQuery kPathToResultsFrame{
-      "lens-side-panel-app",
-      "#results",
-  };
 
   RunTestSequence(
       OpenLensOverlayFromVideo(),
@@ -801,27 +433,23 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest,
           WaitForWebContentsReady(
               kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
 
-      // The side panel should open with the results frame.
-      InAnyContext(
-          InstrumentNonTabWebView(
-              kOverlaySidePanelWebViewId,
-              LensOverlayController::kOverlaySidePanelWebViewId),
-          EnsurePresent(kOverlaySidePanelWebViewId, kPathToResultsFrame)));
+      // The Contextual Tasks side panel should open.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId));
 }
 
 // This tests the following CUJ:
-//  (1) User navigates to a PDF.
+//  (1) User navigates to a webpage.
 //  (2) User opens lens overlay.
-//  (3) The CSB should say "Ask about this document"
-//  (3) User make a query
-//  (4) This side panel opens
-//  (5) The CSB should say "Ask about this document"
-//  (6) The user navigates to a webpage.
-//  (7) The CSB should say "Ask about this page"
+//  (3) The CSB should say "Ask about this page".
+//  (4) User submits a query in the overlay searchbox, closing the overlay and
+//      opening the Contextual Tasks side panel.
+//  (5) The user navigates to a PDF and reopens the lens overlay.
+//  (6) The CSB should say "Ask about this document".
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, NavigationsUpdateCSB) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondOverlayId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
   DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kHintTextUpdatedEvent);
 
@@ -830,20 +458,12 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, NavigationsUpdateCSB) {
   // Paths to searchbox hint text.
   const DeepQuery kPathToOverlaySearchboxInput{
       "lens-overlay-app",
-      "cr-searchbox",
-      "cr-searchbox-input",
-      "input",
-  };
-  const DeepQuery kPathToSidePanelSearchboxInput{
-      "lens-side-panel-app",
-      "cr-searchbox",
+      "cr-lens-searchbox",
       "cr-searchbox-input",
       "input",
   };
   const DeepQuery kPathToOverlayGhostLoaderText{
       "lens-overlay-app", "cr-searchbox-ghost-loader", "#hint-text1"};
-  const DeepQuery kPathToSidePanelGhostLoaderText{
-      "lens-side-panel-app", "cr-searchbox-ghost-loader", "#hint-text1"};
 
   // Helper function to check for specific text in an element.
   auto CheckSearchboxHintText = [](ui::ElementIdentifier web_contents_id,
@@ -866,15 +486,11 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, NavigationsUpdateCSB) {
   StateChange hint_text_updated;
   hint_text_updated.event = kHintTextUpdatedEvent;
   hint_text_updated.type = StateChange::Type::kExistsAndConditionTrue;
-  hint_text_updated.where = kPathToSidePanelSearchboxInput;
+  hint_text_updated.where = kPathToOverlaySearchboxInput;
   hint_text_updated.test_function =
       "el => el.placeholder === 'Ask about this document'";
 
   RunTestSequence(
-      // TODO(crbug.com/355224013): Ideally, this opens with a PDF to start,
-      // but the right click menu item is not accessible in the UI test on PDF.
-      // Once these tests can open without the rigth click menu, this should be
-      // updated to open a PDF.
       OpenLensOverlay(),
 
       // The overlay controller is an independent floating widget associated
@@ -886,8 +502,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, NavigationsUpdateCSB) {
           WaitForWebContentsReady(
               kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
 
-      // The CSB should be in the overlay with the text "Ask about this
-      // document".
+      // The CSB should be in the overlay with the text "Ask about this page".
       InSameContext(
           WaitForShow(LensOverlayController::kOverlayId),
           WaitForScreenshotRendered(kOverlayId),
@@ -896,7 +511,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, NavigationsUpdateCSB) {
           CheckGhostLoaderText(kOverlayId, kPathToOverlayGhostLoaderText,
                                "Generating suggestions for this page…")),
 
-      // The use makes a query in the searchbox and the side panel opens.
+      // Submit a query in the overlay searchbox.
       InSameContext(
           // Focus the overlay to receive input events.
           FocusWebContents(kOverlayId),
@@ -906,7 +521,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, NavigationsUpdateCSB) {
                       "(el) => { el.focus(); }",
                       ExecuteJsMode::kWaitForCompletion),
 
-          // Emulate focus into the searchbox.
+          // Enter a query into the searchbox.
           ExecuteJsAt(
               kOverlayId, kPathToOverlaySearchboxInput,
               base::StringPrintf(
@@ -921,37 +536,39 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCUJTest, NavigationsUpdateCSB) {
               kOverlayId, kPathToOverlaySearchboxInput,
               base::StringPrintf(
                   "(el) => { el.dispatchEvent(new KeyboardEvent('keydown', { "
-                  "key:'%s', bubbles: true, cancelable: true, composed: true }));}",
+                  "key:'%s', bubbles: true, cancelable: true, composed: true "
+                  "}));}",
                   "Enter"),
               ExecuteJsMode::kFireAndForget)),
 
-      // Side panel should open.
-      InAnyContext(InstrumentNonTabWebView(
-                       kOverlaySidePanelWebViewId,
-                       LensOverlayController::kOverlaySidePanelWebViewId),
-                   WaitForWebContentsReady(kOverlaySidePanelWebViewId)),
+      // Screenshot is implicitly uploaded with CSB query, closing the overlay
+      // and opening the Contextual Tasks side panel.
+      FinishScreenshotUpload(), WaitForHide(kOverlayId),
+      WaitForShow(kContextualTasksSidePanelWebViewElementId),
 
-      // The CSB in the side panel should say "Ask about this document"
-      InSameContext(
-          CheckSearchboxHintText(kOverlaySidePanelWebViewId,
-                                 kPathToSidePanelSearchboxInput,
-                                 "Ask about this page"),
-          CheckGhostLoaderText(kOverlaySidePanelWebViewId,
-                               kPathToSidePanelGhostLoaderText,
-                               "Generating suggestions for this page…")),
-
-      // The user navigates to a webpage.
+      // The user navigates to a PDF and reopens the Lens overlay.
       InAnyContext(InstrumentTab(kActiveTab),
-                   NavigateWebContents(kActiveTab, pdf_url)),
+                   NavigateWebContents(kActiveTab, pdf_url),
+                   WaitForWebContentsReady(kActiveTab, pdf_url),
+                   EnsurePresent(kContextualTasksSidePanelWebViewElementId),
+                   PressButton(kToolbarAppMenuButtonElementId),
+                   WaitForShow(AppMenuModel::kShowLensOverlay),
+                   SelectMenuItem(AppMenuModel::kShowLensOverlay)),
 
-      // The CSB in the overlay should eventually say "Ask about this page"
-      InAnyContext(
-          WaitForStateChange(kOverlaySidePanelWebViewId, hint_text_updated),
-          CheckSearchboxHintText(kOverlaySidePanelWebViewId,
-                                 kPathToSidePanelSearchboxInput,
+      InAnyContext(InstrumentNonTabWebView(kSecondOverlayId,
+                                           LensOverlayController::kOverlayId),
+                   WaitForWebContentsReady(
+                       kSecondOverlayId,
+                       GURL(chrome::kChromeUILensOverlayUntrustedURL))),
+
+      // The CSB in the overlay should say "Ask about this document".
+      InSameContext(
+          WaitForShow(LensOverlayController::kOverlayId),
+          WaitForScreenshotRendered(kSecondOverlayId),
+          WaitForStateChange(kSecondOverlayId, hint_text_updated),
+          CheckSearchboxHintText(kSecondOverlayId, kPathToOverlaySearchboxInput,
                                  "Ask about this document"),
-          CheckGhostLoaderText(kOverlaySidePanelWebViewId,
-                               kPathToSidePanelGhostLoaderText,
+          CheckGhostLoaderText(kSecondOverlayId, kPathToOverlayGhostLoaderText,
                                "Generating suggestions for this document…")));
 }
 
@@ -959,10 +576,22 @@ class LensOverlayControllerPromoTest : public LensOverlayControllerCUJTest {
  public:
   LensOverlayControllerPromoTest()
       : LensOverlayControllerCUJTest(
-            feature_engagement::kIPHSidePanelLensOverlayPinnableFeature,
-            feature_engagement::
-                kIPHSidePanelLensOverlayPinnableFollowupFeature) {}
+            feature_engagement::kIPHSidePanelContextualTasksPinnableFeature) {}
   ~LensOverlayControllerPromoTest() override = default;
+
+  void SetUpFeatureList() override {
+    feature_list_.InitWithFeaturesAndParameters(
+        /*enabled_features=*/
+        {{lens::features::kLensOverlay, {}},
+         {lens::features::kLensOverlayTranslateButton, {}},
+         {media::kContextMenuSearchForVideoFrame, {}},
+         {lens::features::kLensOverlayContextualSearchbox,
+          {{"use-pdfs-as-context", "true"}, {"auto-focus-searchbox", "false"}}},
+         {contextual_tasks::kContextualTasksPinningV2, {}},
+         {contextual_tasks::kEnableContextualTasksPinButtonInToolbar, {}},
+         {contextual_tasks::kContextualTasksForceEntryPointEligibility, {}}},
+        /*disabled_features=*/{features::kNonBlockingOsClipboardReads});
+  }
 };
 
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerPromoTest, ShowsPromo) {
@@ -970,57 +599,40 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerPromoTest, ShowsPromo) {
   // order to trigger the side panel.
 
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
 
   auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
 
-  const DeepQuery kPathToRegionSelection{
-      "lens-overlay-app",
-      "lens-selection-overlay",
-      "#regionSelectionLayer",
-  };
-  const DeepQuery kPathToResultsFrame{
-      "lens-side-panel-app",
-      "#results",
-  };
-
   auto off_center_point = base::BindLambdaForTesting([browser_view]() {
     gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
+        browser_view->GetContentsView()->GetBoundsInScreen().CenterPoint();
     off_center.Offset(100, 100);
     return off_center;
   });
 
   RunTestSequence(
       OpenLensOverlay(),
+      SelectRegionInLensOverlay(kOverlayId, off_center_point),
 
-      // The overlay controller is an independent floating widget
-      // associated with a tab rather than a browser window, so by
-      // convention gets its own element context.
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-      // Wait for the webview to finish loading to prevent re-entrancy. Then do
-      // a drag offset from the center. Flush tasks after drag to prevent
-      // flakiness.
-      InSameContext(WaitForShow(LensOverlayController::kOverlayId),
-                    WaitForScreenshotRendered(kOverlayId),
-                    EnsurePresent(kOverlayId, kPathToRegionSelection),
-                    MoveMouseTo(LensOverlayController::kOverlayId),
-                    DragMouseTo(off_center_point)),
+      // Selecting a region should have opened the Contextual Tasks side panel
+      // and shown the ephemeral toolbar button.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId),
+      WaitForShow(kPinnedToolbarActionShowSidePanelContextualTasksElementId),
 
-      // The drag should have opened the side panel with the results frame.
-      WaitForShow(LensOverlayController::kOverlaySidePanelWebViewId),
+      // Show the pinnable Contextual Tasks IPH promo anchored to the ephemeral
+      // toolbar button.
+      Do([this]() {
+        BrowserUserEducationInterface::From(browser())->MaybeShowFeaturePromo(
+            feature_engagement::kIPHSidePanelContextualTasksPinnableFeature);
+      }),
+      WaitForPromo(
+          feature_engagement::kIPHSidePanelContextualTasksPinnableFeature),
 
-      // Wait for the initial "do you want to pin this?" help bubble.
-      WaitForPromo(feature_engagement::kIPHSidePanelLensOverlayPinnableFeature),
-
-      // Pin the side panel. This should dismiss the IPH, but also launch
-      // another, so wait for the first hide to avoid the next check picking up
-      // the wrong help bubble.
-      PressButton(kSidePanelPinButtonElementId),
+      // Pin the side panel via the promo's action button. This dismisses the
+      // IPH, pins the toolbar button, and launches the follow-up tutorial help
+      // bubble showing where the item was pinned.
+      PressButton(user_education::HelpBubbleView::kDefaultButtonIdForTesting),
 
       // Specifying transition-only-on-event here means even if there is a
       // different help bubble already in-frame, this step will succeed when any
@@ -1029,60 +641,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerPromoTest, ShowsPromo) {
           user_education::HelpBubbleView::kHelpBubbleElementIdForTesting)
           .SetTransitionOnlyOnEvent(true),
 
-      // A second IPH should appear showing where the item was pinned.
-      WaitForPromo(
-          feature_engagement::kIPHSidePanelLensOverlayPinnableFollowupFeature));
-}
-
-class LensOverlayControllerTranslatePromoTest
-    : public LensOverlayControllerCUJTest {
- public:
-  LensOverlayControllerTranslatePromoTest()
-      : LensOverlayControllerCUJTest(
-            feature_engagement::kIPHLensOverlayTranslateButtonFeature) {}
-  ~LensOverlayControllerTranslatePromoTest() override = default;
-};
-
-// This tests the following promo flow:
-//  (1) User opens the Lens Overlay.
-//  (2) Promo shows. After, user clicks the translate button.
-//  (3) Promo hides.
-// TODO(crbug.com/392907122): Re-enable this test once the translate button is
-// in a launchable state.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerTranslatePromoTest,
-                       DISABLED_ShowsTranslatePromo) {
-  WaitForTemplateURLServiceToLoad();
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-
-  const DeepQuery kPathToTranslateButton{
-      "lens-overlay-app",
-      "#translateButton",
-      "#translateEnableButton",
-  };
-  RunTestSequence(
-      OpenLensOverlay(),
-
-      // The overlay controller is an independent floating widget
-      // associated with a tab rather than a browser window, so by
-      // convention gets its own element context.
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-
-      // Wait for the webview to finish loading to prevent re-entrancy.
-      InSameContext(WaitForShow(LensOverlayController::kOverlayId),
-                    WaitForScreenshotRendered(kOverlayId),
-                    EnsurePresent(kOverlayId, kPathToTranslateButton)),
-
-      // Wait for the initial translate promo help bubble.
-      WaitForPromo(feature_engagement::kIPHLensOverlayTranslateButtonFeature),
-
-      // Click the translate button element.
-      ClickElement(kOverlayId, kPathToTranslateButton),
-
-      WaitForHide(
+      WaitForShow(kPinnedToolbarActionShowSidePanelContextualTasksElementId),
+      WaitForShow(
           user_education::HelpBubbleView::kHelpBubbleElementIdForTesting));
 }
 
@@ -1122,93 +682,139 @@ class LensPreselectionBubbleInteractiveUiTest
 //  (3) The overlay should close.
 IN_PROC_BROWSER_TEST_F(LensPreselectionBubbleInteractiveUiTest,
                        PermissionBubbleOffline) {
-  RunTestSequence(EnsureNotPresent(kLensPreselectionBubbleExitButtonElementId),
-                  SetConnectionOffline(), OpenLensOverlay(),
-                  WaitForShow(kLensPreselectionBubbleExitButtonElementId),
-                  PressButton(kLensPreselectionBubbleExitButtonElementId),
-                  WaitForHide(LensOverlayController::kOverlayId));
+  RunTestSequence(
+      EnsureNotPresent(lens::LensPreselectionBubble::kExitButtonElementId),
+      SetConnectionOffline(), OpenLensOverlay(),
+      WaitForShow(lens::LensPreselectionBubble::kExitButtonElementId),
+      PressButton(lens::LensPreselectionBubble::kExitButtonElementId),
+      WaitForHide(LensOverlayController::kOverlayId));
+}
+
+// Runs with the contextual searchbox disabled so that the omnibox, rather than
+// the overlay searchbox, is what takes focus.
+class LensPreselectionBubbleOmniboxFocusInteractiveUiTest
+    : public LensOverlayInteractiveTestBase {
+ public:
+  LensPreselectionBubbleOmniboxFocusInteractiveUiTest() = default;
+  ~LensPreselectionBubbleOmniboxFocusInteractiveUiTest() override = default;
+
+  void SetUpFeatureList() override {
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/{lens::features::kLensOverlay},
+        /*disabled_features=*/{
+            lens::features::kLensOverlayContextualSearchbox,
+            lens::features::kLensOverlayNonBlockingPrivacyNotice,
+            features::kNonBlockingOsClipboardReads});
+  }
+
+  auto FocusLocationBar() {
+    return Do([this]() {
+      BrowserWindow::FromBrowser(browser())->GetLocationBar()->FocusLocation(
+          /*is_user_initiated=*/false, /*clear_focus_if_failed=*/false);
+    });
+  }
+
+  auto FocusOverlayWebView() {
+    return WithElement(LensOverlayController::kOverlayId,
+                       [this](ui::TrackedElement* el) {
+                         AsView<views::WebView>(el)->RequestFocus();
+                       });
+  }
+};
+
+// This tests the following CUJ:
+//  (1) User opens the Lens Overlay; the preselection toast is shown.
+//  (2) Focus moves to the omnibox; the toast is hidden.
+//  (3) Focus moves back to the overlay; the toast is shown again.
+//
+// This depends on the browser window being active, since views only grants
+// focus (and hence the omnibox only reports a focus change) on an active
+// widget, so it must run as an interactive UI test.
+IN_PROC_BROWSER_TEST_F(LensPreselectionBubbleOmniboxFocusInteractiveUiTest,
+                       PreselectionToastOmniboxFocusState) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
+
+  // With WebUILocationBar enabled, the toolbar WebUI initializes
+  // asynchronously; make sure it is ready before changing omnibox focus.
+  WaitForInitialWebUIToolbar(browser());
+
+  RunTestSequence(
+      EnsureNotPresent(kLensPreselectionBubbleElementId), OpenLensOverlay(),
+      InAnyContext(
+          InstrumentNonTabWebView(kOverlayId,
+                                  LensOverlayController::kOverlayId),
+          WaitForWebContentsReady(
+              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
+      InSameContext(WaitForShow(LensOverlayController::kOverlayId),
+                    WaitForScreenshotRendered(kOverlayId)),
+      // The toast is visible while the overlay is showing.
+      InAnyContext(WaitForShow(kLensPreselectionBubbleElementId)),
+      // The toast is hidden while the omnibox has focus.
+      FocusLocationBar(),
+      InAnyContext(WaitForHide(kLensPreselectionBubbleElementId)),
+      // The toast is shown again once focus returns to the overlay.
+      FocusOverlayWebView(),
+      InAnyContext(WaitForShow(kLensPreselectionBubbleElementId)));
 }
 
 using LensOverlayControllerReturnToPageCUJTest = LensOverlayControllerCUJTest;
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
-//  (2) User opens lens overlay and the side panel opens.
+//  (2) User opens lens overlay and selects a region, opening the Contextual
+//      Tasks side panel.
 //  (3) User navigates to a new page in the same tab.
-//  (4) The overlay should close, but the side panel should remain open.
+//  (4) The overlay should close, while the Contextual Tasks side panel remains
+//      open.
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerReturnToPageCUJTest,
                        HidesOverlayOnClobberTab) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
 
   const GURL second_url = embedded_test_server()->GetURL(kDocumentWithVideo);
   auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
 
-  const DeepQuery kPathToRegionSelection{
-      "lens-overlay-app",
-      "lens-selection-overlay",
-      "#regionSelectionLayer",
-  };
-
   auto off_center_point = base::BindLambdaForTesting([browser_view]() {
     gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
+        browser_view->GetContentsView()->GetBoundsInScreen().CenterPoint();
     off_center.Offset(100, 100);
     return off_center;
   });
 
   RunTestSequence(
-      // Open lens overlay.
+      // Open lens overlay and select a region.
       OpenLensOverlay(),
+      SelectRegionInLensOverlay(kOverlayId, off_center_point),
 
-      // The overlay controller is an independent floating widget associated
-      // with a tab rather than a browser window, so by convention gets its own
-      // element context.
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-
-      // Wait for the webview to finish loading to prevent re-entrancy. Then do
-      // a drag offset from the center.
-      InSameContext(WaitForShow(LensOverlayController::kOverlayId),
-                    WaitForScreenshotRendered(kOverlayId),
-                    EnsurePresent(kOverlayId, kPathToRegionSelection),
-                    MoveMouseTo(LensOverlayController::kOverlayId),
-                    DragMouseTo(off_center_point)),
-
-      // The drag should have opened the side panel with the results frame.
-      WaitForShow(LensOverlayController::kOverlaySidePanelWebViewId),
+      // Selecting a region should have opened the Contextual Tasks side panel.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId),
 
       // Navigate to another page in the same tab.
-      // The user navigates to a webpage.
       InAnyContext(InstrumentTab(kActiveTab),
                    NavigateWebContents(kActiveTab, second_url)),
 
-      // Ensure overlay is not visible but side panel is.
+      // Ensure the overlay is hidden while the Contextual Tasks side panel
+      // remains visible.
       WaitForHide(kOverlayId), EnsureNotPresent(kOverlayId),
-      EnsurePresent(LensOverlayController::kOverlaySidePanelWebViewId));
+      EnsurePresent(kContextualTasksSidePanelWebViewElementId));
 }
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
 //  (2) User opens lens overlay.
-//  (3) User searches a region and the side panel opens.
+//  (3) User selects a region and the Contextual Tasks side panel opens.
 //  (4) User clicks the close button.
-//  (5) The overlay should close, but the side panel should remain open.
+//  (5) The overlay should close, while the Contextual Tasks side panel remains
+//      open.
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerReturnToPageCUJTest,
                        CloseButtonHidesOnlyOverlay) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
 
   auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-
-  // In kDocumentWithNamedElement.
-  const DeepQuery kPathToBody{
-      "body",
-  };
 
   // In the lens overlay.
   const DeepQuery kPathToCloseButton{
@@ -1216,258 +822,74 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerReturnToPageCUJTest,
       "lens-selection-overlay",
       "#closeButton",
   };
-  const DeepQuery kPathToRegionSelection{
-      "lens-overlay-app",
-      "lens-selection-overlay",
-      "#regionSelectionLayer",
-  };
   constexpr char kClickFn[] = "(el) => { el.click(); }";
 
   auto off_center_point = base::BindLambdaForTesting([browser_view]() {
     gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
+        browser_view->GetContentsView()->GetBoundsInScreen().CenterPoint();
     off_center.Offset(100, 100);
     return off_center;
   });
 
   RunTestSequence(
       OpenLensOverlay(),
+      SelectRegionInLensOverlay(kOverlayId, off_center_point),
 
-      // The overlay controller is an independent floating widget associated
-      // with a tab rather than a browser window, so by convention gets its own
-      // element context.
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-      // Wait for the webview to finish loading to prevent re-entrancy. Then do
-      // a drag offset from the center.
-      InSameContext(WaitForShow(LensOverlayController::kOverlayId),
-                    WaitForScreenshotRendered(kOverlayId),
-                    EnsurePresent(kOverlayId, kPathToRegionSelection),
-                    MoveMouseTo(LensOverlayController::kOverlayId),
-                    DragMouseTo(off_center_point)),
+      // Selecting a region should have opened the Contextual Tasks side panel.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId),
 
-      // The drag should have opened the side panel with the results frame.
-      WaitForShow(LensOverlayController::kOverlaySidePanelWebViewId),
+      // Click the overlay close button and wait for the overlay to hide.
+      InAnyContext(EnsurePresent(kOverlayId, kPathToCloseButton),
+                   ExecuteJsAt(kOverlayId, kPathToCloseButton, kClickFn,
+                               ExecuteJsMode::kFireAndForget),
+                   WaitForHide(kOverlayId)),
 
-      // Wait for the webview to finish loading to prevent re-entrancy.
-      InSameContext(EnsurePresent(kOverlayId, kPathToCloseButton),
-                    ExecuteJsAt(kOverlayId, kPathToCloseButton, kClickFn,
-                                ExecuteJsMode::kFireAndForget),
-                    WaitForHide(kOverlayId)),
-
-      // Ensure side panel is still visible.
-      EnsurePresent(LensOverlayController::kOverlaySidePanelWebViewId));
+      // Ensure the Contextual Tasks side panel remains visible.
+      EnsurePresent(kContextualTasksSidePanelWebViewElementId));
 }
 
 // This tests the following CUJ:
 //  (1) User navigates to a website.
 //  (2) User opens lens overlay.
-//  (3) User searches a region and the side panel opens.
+//  (3) User selects a region and the Contextual Tasks side panel opens.
 //  (4) User opens a new tab.
-//  (5) The overlay and side panel should close/hide.
-//  (6) User navigates back to the original tab.
-//  (7) The overlay and side panel should reshow.
-// NOTE: The image context menu item is not supported on Mac.
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_OverlayReshowsWhenTabIsSwitchedBackToForeground \
-  DISABLED_OverlayReshowsWhenTabIsSwitchedBackToForeground
-#else
-#define MAYBE_OverlayReshowsWhenTabIsSwitchedBackToForeground \
-  OverlayReshowsWhenTabIsSwitchedBackToForeground
-#endif
+//  (5) The overlay and Contextual Tasks side panel should hide.
+//  (6) User switches back to the original tab.
+//  (7) The overlay and Contextual Tasks side panel should reshow.
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerReturnToPageCUJTest,
-                       MAYBE_OverlayReshowsWhenTabIsSwitchedBackToForeground) {
+                       OverlayReshowsWhenTabIsSwitchedBackToForeground) {
   WaitForTemplateURLServiceToLoad();
+  SidePanelUI::From(browser())->DisableAnimationsForTesting();
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
 
   auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-
   auto off_center_point = base::BindLambdaForTesting([browser_view]() {
     gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
+        browser_view->GetContentsView()->GetBoundsInScreen().CenterPoint();
     off_center.Offset(100, 100);
     return off_center;
   });
 
   RunTestSequence(
-      OpenLensOverlayFromImage(),
+      OpenLensOverlay(),
+      SelectRegionInLensOverlay(kOverlayId, off_center_point),
 
-      // The overlay controller is an independent floating widget associated
-      // with a tab rather than a browser window, so by convention gets its own
-      // element context.
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
+      // Selecting a region should have opened the Contextual Tasks side panel.
+      WaitForShow(kContextualTasksSidePanelWebViewElementId),
 
-      // The opening from an image should have opened the side panel with the
-      // results frame.
-      WaitForShow(LensOverlayController::kOverlaySidePanelWebViewId),
-
-      // Wait for the webview to finish loading to prevent re-entrancy.
+      // Open a new tab to background the original tab.
       OpenArbitraryNewTab(),
 
-      // Ensure side panel and overlay are not visible.
+      // Ensure the overlay and Contextual Tasks side panel are hidden.
       EnsureNotPresent(LensOverlayController::kOverlayId),
-      EnsureNotPresent(LensOverlayController::kOverlaySidePanelWebViewId),
+      EnsureNotPresent(kContextualTasksSidePanelWebViewElementId),
 
       // Switch back to the original tab.
       SelectTab(kTabStripElementId, 0),
 
-      // Overlay and side panel should be visible again.
+      // Ensure the overlay and Contextual Tasks side panel reshow.
       WaitForShow(LensOverlayController::kOverlayId),
-      WaitForShow(LensOverlayController::kOverlaySidePanelWebViewId));
-}
-
-class LensOverlayControllerStraightToSrpTest
-    : public LensOverlayControllerCUJTest {
- public:
-  LensOverlayControllerStraightToSrpTest() = default;
-  ~LensOverlayControllerStraightToSrpTest() override = default;
-  LensOverlayControllerStraightToSrpTest(
-      const LensOverlayControllerStraightToSrpTest&) = delete;
-  void operator=(const LensOverlayControllerStraightToSrpTest&) = delete;
-
-  void SetUpFeatureList() override {
-    feature_list_.InitWithFeaturesAndParameters(
-        {base::test::FeatureRefAndParams(
-             lens::features::kLensOverlayStraightToSrp, {}),
-         base::test::FeatureRefAndParams(
-             lens::features::kLensOverlayEduActionChip,
-             {{"url-allow-filters", "[\"*\"]"},
-              {"url-path-match-allow-filters", "[\"select\"]"}})},
-        {contextual_tasks::kContextualTasks,
-         lens::features::kLensOverlayOptimizationFilter,
-         features::kNonBlockingOsClipboardReads});
-  }
-};
-
-// This tests the following CUJ:
-//  (1) User navigates to a website that triggers the homework action chip.
-//  (2) User clicks the action chip and the side panel opens with CSB results.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerStraightToSrpTest,
-                       HomeworkActionChipOpensCsbResults) {
-  WaitForTemplateURLServiceToLoad();
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
-
-  const DeepQuery kPathToSidePanelSearchboxInput{
-      "lens-side-panel-app",
-      "cr-searchbox",
-      "cr-searchbox-input",
-      "input",
-  };
-
-  // Helper function to check for specific text in an element.
-  auto CheckSearchboxValue = [](ui::ElementIdentifier web_contents_id,
-                                const DeepQuery& query,
-                                const std::string& expected_text) {
-    return CheckJsResultAt(
-        web_contents_id, query,
-        base::StringPrintf("el => el.value === '%s'", expected_text.c_str()));
-  };
-
-  const GURL url = embedded_test_server()->GetURL(kDocumentWithNamedElement);
-  // Navigate to a matching page.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(url)));
-  // We need to wait for paint in order to take a screenshot of the page.
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return browser()
-        ->tab_strip_model()
-        ->GetActiveTab()
-        ->GetContents()
-        ->CompletedFirstVisuallyNonEmptyPaint();
-  }));
-  ASSERT_TRUE(TriggerLenOverlayHomeworkPageAction());
-
-  RunTestSequence(
-      PressButton(kLensOverlayHomeworkPageActionIconElementId),
-      // Side panel should open.
-      InAnyContext(InstrumentNonTabWebView(
-                       kOverlaySidePanelWebViewId,
-                       LensOverlayController::kOverlaySidePanelWebViewId),
-                   WaitForWebContentsReady(kOverlaySidePanelWebViewId)),
-
-      // The CSB query in the side panel should say "help me with this"
-      InSameContext(CheckSearchboxValue(kOverlaySidePanelWebViewId,
-                                        kPathToSidePanelSearchboxInput,
-                                        "help me with this")));
-}
-
-class LensOverlayControllerStraightToSrpCustomQueryTest
-    : public LensOverlayControllerCUJTest {
- public:
-  LensOverlayControllerStraightToSrpCustomQueryTest() = default;
-  ~LensOverlayControllerStraightToSrpCustomQueryTest() override = default;
-  LensOverlayControllerStraightToSrpCustomQueryTest(
-      const LensOverlayControllerStraightToSrpCustomQueryTest&) = delete;
-  void operator=(const LensOverlayControllerStraightToSrpCustomQueryTest&) =
-      delete;
-
-  void SetUpFeatureList() override {
-    feature_list_.InitWithFeaturesAndParameters(
-        {base::test::FeatureRefAndParams(
-             lens::features::kLensOverlayStraightToSrp,
-             {{"query", "use this query instead"}}),
-         base::test::FeatureRefAndParams(
-             lens::features::kLensOverlayEduActionChip,
-             {{"url-allow-filters", "[\"*\"]"},
-              {"url-path-match-allow-filters", "[\"select\"]"}})},
-        {contextual_tasks::kContextualTasks,
-         lens::features::kLensOverlayOptimizationFilter,
-         features::kNonBlockingOsClipboardReads});
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerStraightToSrpCustomQueryTest,
-                       HomeworkActionChipOpensCsbResults) {
-  WaitForTemplateURLServiceToLoad();
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
-
-  const DeepQuery kPathToSidePanelSearchboxInput{
-      "lens-side-panel-app",
-      "cr-searchbox",
-      "cr-searchbox-input",
-      "input",
-  };
-
-  // Helper function to check for specific text in an element.
-  auto CheckSearchboxValue = [](ui::ElementIdentifier web_contents_id,
-                                const DeepQuery& query,
-                                const std::string& expected_text) {
-    return CheckJsResultAt(
-        web_contents_id, query,
-        base::StringPrintf("el => el.value === '%s'", expected_text.c_str()));
-  };
-
-  const GURL url = embedded_test_server()->GetURL(kDocumentWithNamedElement);
-  // Navigate to a matching page.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(url)));
-  // We need to wait for paint in order to take a screenshot of the page.
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return browser()
-        ->tab_strip_model()
-        ->GetActiveTab()
-        ->GetContents()
-        ->CompletedFirstVisuallyNonEmptyPaint();
-  }));
-  ASSERT_TRUE(TriggerLenOverlayHomeworkPageAction());
-
-  RunTestSequence(
-      PressButton(kLensOverlayHomeworkPageActionIconElementId),
-      // Side panel should open.
-      InAnyContext(InstrumentNonTabWebView(
-                       kOverlaySidePanelWebViewId,
-                       LensOverlayController::kOverlaySidePanelWebViewId),
-                   WaitForWebContentsReady(kOverlaySidePanelWebViewId)),
-
-      // The CSB query in the side panel should say "use this query instead"
-      InSameContext(CheckSearchboxValue(kOverlaySidePanelWebViewId,
-                                        kPathToSidePanelSearchboxInput,
-                                        "use this query instead")));
+      WaitForShow(kContextualTasksSidePanelWebViewElementId));
 }
 
 class LensOverlayControllerEduActionChipTest
@@ -1482,19 +904,15 @@ class LensOverlayControllerEduActionChipTest
   void SetUpFeatureList() override {
     feature_list_.InitWithFeaturesAndParameters(
         {base::test::FeatureRefAndParams(
-             lens::features::kLensOverlayEduActionChip,
-             {{"max-shown-count", "5"}}),
-         base::test::FeatureRefAndParams(
-             lens::features::kLensOverlayOptimizationFilter, {})},
-        {lens::features::kLensOverlayStraightToSrp,
-         lens::features::kLensSearchZeroStateCsb,
-         features::kNonBlockingOsClipboardReads});
+            lens::features::kLensOverlayEduActionChip,
+            {{"max-shown-count", "5"}})},
+        {features::kNonBlockingOsClipboardReads});
   }
 
   void SetupOptimizationFilter() {
     auto* optimization_guide_decider =
         OptimizationGuideKeyedServiceFactory::GetForProfile(
-            browser()->profile());
+            browser()->GetProfile());
     // Simulate the URL being allowed by both the allowlist and the blocklist.
     optimization_guide_decider->AddHintWithMultipleOptimizationsForTesting(
         GURL(embedded_test_server()->GetURL(kDocumentWithNamedElement)),
@@ -1533,7 +951,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerEduActionChipTest,
   // We need to wait for paint in order to take a screenshot of the page.
   ASSERT_TRUE(base::test::RunUntil([&]() {
     return browser()
-        ->tab_strip_model()
+        ->GetTabStripModel()
         ->GetActiveTab()
         ->GetContents()
         ->CompletedFirstVisuallyNonEmptyPaint();
@@ -1542,7 +960,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerEduActionChipTest,
 
   RunTestSequence(
       // Ensure homework chip is visible.
-      EnsurePresent(kLensOverlayHomeworkPageActionIconElementId),
+      WaitForShow(kLensOverlayHomeworkPageActionIconElementId),
 
       PressButton(kLensOverlayHomeworkPageActionIconElementId),
 
@@ -1556,7 +974,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerEduActionChipTest,
               kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
 
       // Ensure homework chip is not visible after the overlay opens.
-      EnsureNotPresent(kLensOverlayHomeworkPageActionIconElementId),
+      WaitForHide(kLensOverlayHomeworkPageActionIconElementId),
 
       OpenArbitraryNewTab(),
 
@@ -1572,466 +990,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerEduActionChipTest,
                     WaitForHide(kOverlayId)),
 
       // Ensure homework chip is visible again.
-      EnsurePresent(kLensOverlayHomeworkPageActionIconElementId));
-}
-
-class LensOverlayControllerZeroStateCsbTest
-    : public LensOverlayControllerCUJTest {
- public:
-  LensOverlayControllerZeroStateCsbTest() = default;
-  ~LensOverlayControllerZeroStateCsbTest() override = default;
-  LensOverlayControllerZeroStateCsbTest(
-      const LensOverlayControllerStraightToSrpTest&) = delete;
-  void operator=(const LensOverlayControllerZeroStateCsbTest&) = delete;
-
-  void SetUpFeatureList() override {
-    feature_list_.InitWithFeaturesAndParameters(
-        {base::test::FeatureRefAndParams(
-            lens::features::kLensSearchZeroStateCsb, {})},
-        {features::kNonBlockingOsClipboardReads});
-  }
-};
-
-// This tests the following CUJ:
-//  (1) User navigates to a website.
-//  (2) User opens lens overlay and the side panel opens with CSB results.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerZeroStateCsbTest,
-                       OpenLensOverlayOpensResults) {
-  WaitForTemplateURLServiceToLoad();
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
-
-  const DeepQuery kPathToSidePanelSearchboxInput{
-      "lens-side-panel-app",
-      "cr-searchbox",
-      "cr-searchbox-input",
-      "input",
-  };
-
-  // Helper function to check for specific text in an element.
-  auto CheckSearchboxValue = [](ui::ElementIdentifier web_contents_id,
-                                const DeepQuery& query,
-                                const std::string& expected_text) {
-    return CheckJsResultAt(
-        web_contents_id, query,
-        base::StringPrintf("el => el.value === '%s'", expected_text.c_str()));
-  };
-
-  RunTestSequence(
-      OpenLensOverlay(),
-      // Side panel should open.
-      InAnyContext(InstrumentNonTabWebView(
-                       kOverlaySidePanelWebViewId,
-                       LensOverlayController::kOverlaySidePanelWebViewId),
-                   WaitForWebContentsReady(kOverlaySidePanelWebViewId)),
-
-      // The CSB query in the side panel should be empty.
-      InSameContext(CheckSearchboxValue(kOverlaySidePanelWebViewId,
-                                        kPathToSidePanelSearchboxInput, "")));
-}
-
-class ContextualTasksLensOverlayControllerInteractiveUiTest
-    : public LensOverlayControllerCUJTest {
- public:
-  ContextualTasksLensOverlayControllerInteractiveUiTest() = default;
-  ~ContextualTasksLensOverlayControllerInteractiveUiTest() override = default;
-
-  void SetUpFeatureList() override {
-    feature_list_.InitWithFeaturesAndParameters(
-        /*enabled_features=*/{{contextual_tasks::kContextualTasks, {}},
-                              {contextual_tasks::
-                                   kContextualTasksForceEntryPointEligibility,
-                               {}}},
-        /*disabled_features=*/{lens::features::kLensSearchZeroStateCsb,
-                               features::kNonBlockingOsClipboardReads});
-  }
-
-  void SetUpInProcessBrowserTestFixture() override {
-    LensOverlayControllerCUJTest::SetUpInProcessBrowserTestFixture();
-    create_services_subscription_ =
-        BrowserContextDependencyManager::GetInstance()
-            ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
-                &ContextualTasksLensOverlayControllerInteractiveUiTest::
-                    OnWillCreateBrowserContextServices,
-                base::Unretained(this)));
-  }
-
-  void OnWillCreateBrowserContextServices(content::BrowserContext* context) {
-    IdentityTestEnvironmentProfileAdaptor::
-        SetIdentityTestEnvironmentFactoriesOnBrowserContext(context);
-    AimEligibilityServiceFactory::GetInstance()->SetTestingFactory(
-        context, base::BindRepeating([](content::BrowserContext* context)
-                                         -> std::unique_ptr<KeyedService> {
-          Profile* profile = Profile::FromBrowserContext(context);
-          return std::make_unique<TestingAimEligibilityService>(
-              /*is_locally_eligible=*/true,
-              /*is_server_eligible=*/true,
-              /*server_eligibility_enabled=*/true, *profile->GetPrefs(),
-              /*template_url_service=*/nullptr);
-        }));
-    contextual_tasks::ContextualTasksUiServiceFactory::GetInstance()
-        ->SetTestingFactory(
-            context,
-            base::BindLambdaForTesting([](content::BrowserContext* context) {
-              Profile* profile = Profile::FromBrowserContext(context);
-              return static_cast<std::unique_ptr<KeyedService>>(
-                  std::make_unique<TestingContextualTasksUiService>(
-                      profile,
-                      contextual_tasks::ContextualTasksServiceFactory::
-                          GetForProfile(profile),
-                      IdentityManagerFactory::GetForProfile(profile),
-                      AimEligibilityServiceFactory::GetForProfile(profile)));
-            }));
-  }
-
-  void SetUpOnMainThread() override {
-    LensOverlayControllerCUJTest::SetUpOnMainThread();
-
-    WaitForTemplateURLServiceToLoad();
-
-    identity_test_environment_adaptor_ =
-        std::make_unique<IdentityTestEnvironmentProfileAdaptor>(
-            browser()->profile());
-
-    identity_test_environment_adaptor_->identity_test_env()
-        ->MakePrimaryAccountAvailable("user@example.com",
-                                      signin::ConsentLevel::kSignin);
-    identity_test_environment_adaptor_->identity_test_env()
-        ->SetAutomaticIssueOfAccessTokens(true);
-  }
-
-  void TearDownOnMainThread() override {
-    identity_test_environment_adaptor_.reset();
-    LensOverlayControllerCUJTest::TearDownOnMainThread();
-  }
-
-  InteractiveTestApi::MultiStep WaitForContextualPanelAndLensToClose(
-      int tab_index = 0) {
-    return Steps(
-        WaitForHide(kContextualTasksSidePanelWebViewElementId),
-        Do([this, tab_index]() {
-          // Verify Lens Overlay is closed.
-          content::WebContents* web_contents =
-              browser()->tab_strip_model()->GetWebContentsAt(tab_index);
-          auto* lens_controller =
-              LensSearchController::FromTabWebContents(web_contents);
-          EXPECT_TRUE(lens_controller->IsClosing() || lens_controller->IsOff());
-        }));
-  }
-
- private:
-  base::CallbackListSubscription create_services_subscription_;
-  std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
-      identity_test_environment_adaptor_;
-};
-
-IN_PROC_BROWSER_TEST_F(ContextualTasksLensOverlayControllerInteractiveUiTest,
-                       LensSessionClosesOnSidePanelClose) {
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTab);
-
-  browser()->GetFeatures().side_panel_ui()->DisableAnimationsForTesting();
-  contextual_tasks::ContextualTasksPanelController* controller =
-      contextual_tasks::ContextualTasksPanelController::From(browser());
-
-  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto off_center_point = base::BindLambdaForTesting([browser_view]() {
-    gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
-    off_center.Offset(100, 100);
-    return off_center;
-  });
-
-  RunTestSequence(
-      OpenLensOverlayWithRegionSearch(kFirstTab, kOverlayId, off_center_point),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Close the panel after it is opened.
-        controller->Close();
-      }),
-      WaitForContextualPanelAndLensToClose());
-}
-
-IN_PROC_BROWSER_TEST_F(ContextualTasksLensOverlayControllerInteractiveUiTest,
-                       LensSessionsCloseOnSidePanelClose_MultiTab) {
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTab);
-
-  browser()->GetFeatures().side_panel_ui()->DisableAnimationsForTesting();
-  contextual_tasks::ContextualTasksPanelController* controller =
-      contextual_tasks::ContextualTasksPanelController::From(browser());
-  contextual_tasks::ContextualTasksService* contextual_tasks_service =
-      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
-          browser()->profile());
-
-  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto off_center_point = base::BindLambdaForTesting([browser_view]() {
-    gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
-    off_center.Offset(100, 100);
-    return off_center;
-  });
-
-  RunTestSequence(
-      OpenLensOverlayWithRegionSearch(kFirstTab, kOverlayId, off_center_point),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId),
-      OpenArbitraryNewTab(),
-      EnsureNotPresent(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Associate the task from tab0 to this new tab.
-        SessionID tab_id0 = sessions::SessionTabHelper::IdForTab(
-            browser()->tab_strip_model()->GetWebContentsAt(0));
-        auto task = contextual_tasks_service->GetContextualTaskForTab(tab_id0);
-        contextual_tasks_service->AssociateTabWithTask(
-            task->GetTaskId(),
-            sessions::SessionTabHelper::IdForTab(
-                browser()->tab_strip_model()->GetWebContentsAt(1)));
-
-        // Show contextual tasks side panel.
-        controller->Show();
-      }),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Close the panel after it is opened.
-        controller->Close();
-      }),
-      WaitForContextualPanelAndLensToClose());
-}
-
-IN_PROC_BROWSER_TEST_F(ContextualTasksLensOverlayControllerInteractiveUiTest,
-                       LensSessionsCloseOnSidePanelClose_MultipleLensSessions) {
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTab);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTab);
-
-  browser()->GetFeatures().side_panel_ui()->DisableAnimationsForTesting();
-  contextual_tasks::ContextualTasksPanelController* controller =
-      contextual_tasks::ContextualTasksPanelController::From(browser());
-
-  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto off_center_point = base::BindLambdaForTesting([browser_view]() {
-    gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
-    off_center.Offset(100, 100);
-    return off_center;
-  });
-
-  RunTestSequence(
-      OpenLensOverlayWithRegionSearch(kFirstTab, kOverlayId, off_center_point,
-                                      0),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId),
-      OpenArbitraryNewTab(),
-      EnsureNotPresent(kContextualTasksSidePanelWebViewElementId),
-      OpenLensOverlayWithRegionSearch(kSecondTab, kSecondOverlayId,
-                                      off_center_point, 1),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Close the panel after it is opened.
-        controller->Close();
-      }),
-      WaitForHide(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Verify Lens Overlay is not closing on the first tab.
-        content::WebContents* web_contents =
-            browser()->tab_strip_model()->GetWebContentsAt(0);
-        auto* lens_controller =
-            LensSearchController::FromTabWebContents(web_contents);
-        EXPECT_FALSE(lens_controller->IsClosing() || lens_controller->IsOff());
-
-        // Verify Lens Overlay is closed on the second tab.
-        content::WebContents* web_contents1 =
-            browser()->tab_strip_model()->GetWebContentsAt(1);
-        auto* lens_controller1 =
-            LensSearchController::FromTabWebContents(web_contents1);
-        EXPECT_TRUE(lens_controller1->IsClosing() || lens_controller1->IsOff());
-      }));
-}
-
-IN_PROC_BROWSER_TEST_F(ContextualTasksLensOverlayControllerInteractiveUiTest,
-                       ContextualTextQueryClosesOverlay) {
-  WaitForTemplateURLServiceToLoad();
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-
-  const DeepQuery kPathToOverlaySearchboxInput{
-      "lens-overlay-app",
-      "cr-searchbox",
-      "cr-searchbox-input",
-      "input",
-  };
-
-  RunTestSequence(
-      OpenLensOverlay(),
-      InAnyContext(
-          InstrumentNonTabWebView(kOverlayId,
-                                  LensOverlayController::kOverlayId),
-          WaitForWebContentsReady(
-              kOverlayId, GURL(chrome::kChromeUILensOverlayUntrustedURL))),
-      InSameContext(
-          WaitForShow(LensOverlayController::kOverlayId),
-          WaitForScreenshotRendered(kOverlayId),
-          EnsurePresent(kOverlayId, kPathToOverlaySearchboxInput),
-          ExecuteJsAt(kOverlayId, kPathToOverlaySearchboxInput,
-                      "(el) => { el.focus(); }",
-                      ExecuteJsMode::kWaitForCompletion),
-          ExecuteJsAt(
-              kOverlayId, kPathToOverlaySearchboxInput,
-              "(el) => { el.value = 'test query'; el.dispatchEvent(new "
-              "Event('input', { bubbles: true })); el.dispatchEvent(new "
-              "Event('change', { bubbles: true }));}",
-              ExecuteJsMode::kWaitForCompletion),
-          ExecuteJsAt(
-              kOverlayId, kPathToOverlaySearchboxInput,
-              "(el) => { el.dispatchEvent(new KeyboardEvent('keydown', { "
-              "key:'Enter', bubbles: true, cancelable: true, composed: true })); }",
-              ExecuteJsMode::kFireAndForget)),
-      // Screenshot is implicitly uploaded with CSB query.
-      FinishScreenshotUpload(), WaitForHide(kOverlayId),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId));
-}
-
-IN_PROC_BROWSER_TEST_F(ContextualTasksLensOverlayControllerInteractiveUiTest,
-                       ComposeboxLensButtonClearsThenTogglesOverlay) {
-  WaitForTemplateURLServiceToLoad();
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTab);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelWebContentsId);
-  DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kLensButtonExists);
-
-  const DeepQuery kPathToLensButton{"contextual-tasks-app",
-                                    "contextual-tasks-composebox",
-                                    "cr-composebox", "#lensIcon"};
-
-  const GURL url = embedded_test_server()->GetURL(kDocumentWithNamedElement);
-
-  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto off_center_point = base::BindLambdaForTesting([browser_view]() {
-    gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
-    off_center.Offset(100, 100);
-    return off_center;
-  });
-
-  StateChange lens_button_exists;
-  lens_button_exists.event = kLensButtonExists;
-  lens_button_exists.where = kPathToLensButton;
-  lens_button_exists.type = StateChange::Type::kExists;
-
-  RunTestSequence(
-      // 1. Open Lens Overlay and make a selection to open the side panel.
-      OpenLensOverlayWithRegionSearch(kFirstTab, kOverlayId, off_center_point),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId),
-      InstrumentNonTabWebView(kSidePanelWebContentsId,
-                              kContextualTasksSidePanelWebViewElementId),
-      // Fix load-abort in the side panel by navigating the embedded frame
-      // to a local URL. This keeps the searchbox visible.
-      ExecuteJsAt(
-          kSidePanelWebContentsId, {"contextual-tasks-app", "#threadFrame"},
-          base::StringPrintf("el => { el.src = '%s'; }", url.spec().c_str())),
-      // Force the searchbox to stay visible by mimicking an AI page status.
-      ExecuteJsAt(kSidePanelWebContentsId, DeepQuery{"contextual-tasks-app"},
-                  "el => { el.isAiPage_ = true; }"),
-      WaitForWebContentsReady(kSidePanelWebContentsId),
-
-      // 2. Click the Lens button in the side panel to clear the overlay.
-      WaitForStateChange(kSidePanelWebContentsId, lens_button_exists),
-      ClickElement(kSidePanelWebContentsId, kPathToLensButton),
-
-      // 3. Click the Lens button again to close the overlay.
-      EnsurePresent(kOverlayId),
-      ClickElement(kSidePanelWebContentsId, kPathToLensButton),
-      WaitForHide(LensOverlayController::kOverlayId));
-}
-
-class TabScopedContextualTasksLensOverlayControllerInteractiveUiTest
-    : public ContextualTasksLensOverlayControllerInteractiveUiTest {
- public:
-  TabScopedContextualTasksLensOverlayControllerInteractiveUiTest() = default;
-  ~TabScopedContextualTasksLensOverlayControllerInteractiveUiTest() override =
-      default;
-
-  void SetUpFeatureList() override {
-    feature_list_.InitWithFeaturesAndParameters(
-        /*enabled_features=*/{{
-            contextual_tasks::kContextualTasks,
-            {{"ContextualTasksTaskScopedSidePanel", "false"}},
-        }},
-        /*disabled_features=*/{lens::features::kLensSearchZeroStateCsb,
-                               features::kNonBlockingOsClipboardReads});
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(
-    TabScopedContextualTasksLensOverlayControllerInteractiveUiTest,
-    LensSessionClosesOnSidePanelClose) {
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTab);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-
-  browser()->GetFeatures().side_panel_ui()->DisableAnimationsForTesting();
-  contextual_tasks::ContextualTasksPanelController* controller =
-      contextual_tasks::ContextualTasksPanelController::From(browser());
-
-  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto off_center_point = base::BindLambdaForTesting([browser_view]() {
-    gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
-    off_center.Offset(100, 100);
-    return off_center;
-  });
-
-  RunTestSequence(
-      OpenLensOverlayWithRegionSearch(kFirstTab, kOverlayId, off_center_point),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Close the panel after it is opened.
-        controller->Close();
-      }),
-      WaitForContextualPanelAndLensToClose());
-}
-
-IN_PROC_BROWSER_TEST_F(
-    TabScopedContextualTasksLensOverlayControllerInteractiveUiTest,
-    LensSessionsCloseOnSidePanelClose_MultiTab) {
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTab);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
-
-  browser()->GetFeatures().side_panel_ui()->DisableAnimationsForTesting();
-  contextual_tasks::ContextualTasksPanelController* controller =
-      contextual_tasks::ContextualTasksPanelController::From(browser());
-  contextual_tasks::ContextualTasksService* contextual_tasks_service =
-      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
-          browser()->profile());
-
-  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto off_center_point = base::BindLambdaForTesting([browser_view]() {
-    gfx::Point off_center =
-        browser_view->contents_web_view()->bounds().CenterPoint();
-    off_center.Offset(100, 100);
-    return off_center;
-  });
-
-  RunTestSequence(
-      OpenLensOverlayWithRegionSearch(kFirstTab, kOverlayId, off_center_point),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId),
-      OpenArbitraryNewTab(),
-      EnsureNotPresent(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Associate the task from tab0 to this new tab.
-        SessionID tab_id0 = sessions::SessionTabHelper::IdForTab(
-            browser()->tab_strip_model()->GetWebContentsAt(0));
-        auto task = contextual_tasks_service->GetContextualTaskForTab(tab_id0);
-        contextual_tasks_service->AssociateTabWithTask(
-            task->GetTaskId(),
-            sessions::SessionTabHelper::IdForTab(
-                browser()->tab_strip_model()->GetWebContentsAt(1)));
-
-        // Show contextual tasks side panel.
-        controller->Show();
-      }),
-      WaitForShow(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Close the panel after it is opened.
-        controller->Close();
-      }),
-      WaitForHide(kContextualTasksSidePanelWebViewElementId), Do([&]() {
-        // Verify Lens Overlay did not close.
-        content::WebContents* web_contents =
-            browser()->tab_strip_model()->GetWebContentsAt(0);
-        auto* lens_controller =
-            LensSearchController::FromTabWebContents(web_contents);
-        EXPECT_FALSE(lens_controller->IsClosing() || lens_controller->IsOff());
-      }));
+      WaitForShow(kLensOverlayHomeworkPageActionIconElementId));
 }
 
 class LensOverlayControllerCsbTest : public LensOverlayControllerCUJTest {
@@ -2054,7 +1013,7 @@ class LensOverlayControllerCsbTest : public LensOverlayControllerCUJTest {
         EnsurePresent(kActiveTab, kPathToBody),
         WaitForWebContentsPainted(kActiveTab), Do([=, this]() {
           content::WebContents* web_contents =
-              browser()->tab_strip_model()->GetActiveWebContents();
+              browser()->GetTabStripModel()->GetActiveWebContents();
           auto* controller =
               LensSearchController::FromTabWebContents(web_contents);
           controller->OpenLensOverlay(
@@ -2069,7 +1028,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCsbTest, ShowsCsbWhenEnabled) {
 
   const DeepQuery kPathToOverlaySearchboxInput{
       "lens-overlay-app",
-      "cr-searchbox",
+      "cr-lens-searchbox",
       "cr-searchbox-input",
       "input",
   };
@@ -2092,7 +1051,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCsbTest, HidesCsbWhenDisabled) {
 
   const DeepQuery kPathToOverlaySearchboxInput{
       "lens-overlay-app",
-      "cr-searchbox",
+      "cr-lens-searchbox",
       "cr-searchbox-input",
       "input",
   };
@@ -2112,5 +1071,9 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerCsbTest, HidesCsbWhenDisabled) {
                           "el.getBoundingClientRect().width === 0 || "
                           "el.getBoundingClientRect().height === 0")));
 }
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         ParameterizedLensOverlayControllerCUJTest,
+                         testing::Bool());
 
 }  // namespace

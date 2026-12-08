@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/check_op.h"
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -89,7 +90,7 @@ std::variant<url::SchemeHostPort, std::string> GetCacheHost(
 std::optional<HostCache::Entry> CreateCacheEntry(
     std::string_view canonical_name,
     const std::vector<HostResolverEndpointResult>& endpoint_results,
-    const std::set<std::string>& aliases) {
+    const base::flat_set<std::string>& aliases) {
   std::optional<std::vector<net::IPEndPoint>> ip_endpoints;
   std::multimap<HttpsRecordPriority, ConnectionEndpointMetadata>
       endpoint_metadatas;
@@ -183,7 +184,7 @@ class MockHostResolverBase::RequestBase {
   // Also sets `error` to OK.
   void SetEndpointResults(
       std::vector<HostResolverEndpointResult> endpoint_results,
-      std::set<std::string> aliases,
+      base::flat_set<std::string> aliases,
       std::optional<HostCache::EntryStaleness> staleness) {
     DCHECK(!complete_);
     DCHECK(endpoint_results_.empty());
@@ -238,6 +239,10 @@ class MockHostResolverBase::RequestBase {
 
   RequestPriority priority() const { return priority_; }
 
+  size_t num_change_request_priority_calls() const {
+    return num_change_request_priority_calls_;
+  }
+
   void set_id(size_t id) {
     DCHECK_GT(id, 0u);
     DCHECK_EQ(0u, id_);
@@ -273,9 +278,10 @@ class MockHostResolverBase::RequestBase {
     return corrected;
   }
 
-  std::set<std::string> FixupAliases(const std::set<std::string> aliases) {
+  base::flat_set<std::string> FixupAliases(
+      const base::flat_set<std::string> aliases) {
     if (aliases.empty()) {
-      return std::set<std::string>{
+      return base::flat_set<std::string>{
           std::string(request_endpoint_.GetHostnameWithoutBrackets())};
     }
     return aliases;
@@ -288,11 +294,12 @@ class MockHostResolverBase::RequestBase {
   const NetworkAnonymizationKey network_anonymization_key_;
   const ResolveHostParameters parameters_;
   RequestPriority priority_;
+  size_t num_change_request_priority_calls_ = 0;
   int host_resolver_flags_;
 
   AddressList address_results_;
   std::vector<HostResolverEndpointResult> endpoint_results_;
-  std::set<std::string> fixed_up_dns_alias_results_;
+  base::flat_set<std::string> fixed_up_dns_alias_results_;
   std::optional<HostCache::EntryStaleness> staleness_;
   ResolveErrorInfo resolve_error_info_;
 
@@ -367,7 +374,7 @@ class MockHostResolverBase::RequestImpl
     return {};
   }
 
-  const std::set<std::string>& GetDnsAliasResults() const override {
+  const base::flat_set<std::string>& GetDnsAliasResults() const override {
     DCHECK(complete_);
     return fixed_up_dns_alias_results_;
   }
@@ -384,7 +391,15 @@ class MockHostResolverBase::RequestImpl
   }
 
   void ChangeRequestPriority(RequestPriority priority) override {
+    num_change_request_priority_calls_++;
     priority_ = priority;
+  }
+
+  std::optional<ResolutionDetails> GetResolutionDetails() const override {
+    if (resolver_) {
+      return resolver_->default_resolution_details_;
+    }
+    return std::nullopt;
   }
 };
 
@@ -436,7 +451,7 @@ class MockHostResolverBase::ServiceEndpointRequestImpl
     return service_endpoint_results_;
   }
 
-  const std::set<std::string>& GetDnsAliasResults() override {
+  const base::flat_set<std::string>& GetDnsAliasResults() override {
     return fixed_up_dns_alias_results_;
   }
 
@@ -450,10 +465,20 @@ class MockHostResolverBase::ServiceEndpointRequestImpl
     return nullptr;
   }
 
-  bool IsStaleWhileRefresing() const override { return false; }
+  bool IsStaleWhileRefreshing() const override {
+    return resolver_ ? resolver_->is_stale_while_refreshing_ : false;
+  }
 
   void ChangeRequestPriority(RequestPriority priority) override {
+    num_change_request_priority_calls_++;
     priority_ = priority;
+  }
+
+  std::optional<ResolutionDetails> GetResolutionDetails() const override {
+    if (resolver_) {
+      return resolver_->default_resolution_details_;
+    }
+    return std::nullopt;
   }
 
  private:
@@ -594,7 +619,7 @@ MockHostResolverBase::RuleResolver::RuleResult::RuleResult() = default;
 
 MockHostResolverBase::RuleResolver::RuleResult::RuleResult(
     std::vector<HostResolverEndpointResult> endpoints,
-    std::set<std::string> aliases)
+    base::flat_set<std::string> aliases)
     : endpoints(std::move(endpoints)), aliases(std::move(aliases)) {}
 
 MockHostResolverBase::RuleResolver::RuleResult::~RuleResult() = default;
@@ -746,9 +771,10 @@ void MockHostResolverBase::RuleResolver::AddIPLiteralRule(
   RuleKey key;
   key.hostname_pattern = std::string(hostname_pattern);
 
-  std::set<std::string> aliases;
-  if (!canonical_name.empty())
+  base::flat_set<std::string> aliases;
+  if (!canonical_name.empty()) {
     aliases.emplace(canonical_name);
+  }
 
   std::vector<HostResolverEndpointResult> endpoints;
   endpoints.emplace_back();
@@ -764,15 +790,14 @@ void MockHostResolverBase::RuleResolver::AddIPLiteralRuleWithDnsAliases(
   endpoints.emplace_back();
   CHECK_EQ(ParseAddressList(ip_literal, &endpoints[0].ip_endpoints), OK);
   AddRule(hostname_pattern,
-          RuleResult(
-              std::move(endpoints),
-              std::set<std::string>(dns_aliases.begin(), dns_aliases.end())));
+          RuleResult(std::move(endpoints),
+                     base::flat_set<std::string>(std::move(dns_aliases))));
 }
 
 void MockHostResolverBase::RuleResolver::AddIPLiteralRuleWithDnsAliases(
     std::string_view hostname_pattern,
     std::string_view ip_literal,
-    std::set<std::string> dns_aliases) {
+    base::flat_set<std::string> dns_aliases) {
   std::vector<std::string> aliases_vector;
   std::ranges::move(dns_aliases, std::back_inserter(aliases_vector));
 
@@ -798,9 +823,9 @@ void MockHostResolverBase::RuleResolver::AddRuleWithFlags(
   std::vector<HostResolverEndpointResult> endpoints;
   endpoints.emplace_back();
   CHECK_EQ(ParseAddressList(ip_literal, &endpoints[0].ip_endpoints), OK);
-  AddRule(host_pattern, RuleResult(std::move(endpoints),
-                                   std::set<std::string>(dns_aliases.begin(),
-                                                         dns_aliases.end())));
+  AddRule(host_pattern,
+          RuleResult(std::move(endpoints),
+                     base::flat_set<std::string>(std::move(dns_aliases))));
 }
 
 MockHostResolverBase::State::State() = default;
@@ -834,6 +859,7 @@ std::unique_ptr<HostResolver::ResolveHostRequest>
 MockHostResolverBase::CreateRequest(
     url::SchemeHostPort host,
     NetworkAnonymizationKey network_anonymization_key,
+    handles::NetworkHandle target_network,
     NetLogWithSource net_log,
     std::optional<ResolveHostParameters> optional_parameters) {
   last_observed_host_ = Host(host);
@@ -846,6 +872,7 @@ std::unique_ptr<HostResolver::ResolveHostRequest>
 MockHostResolverBase::CreateRequest(
     const HostPortPair& host,
     const NetworkAnonymizationKey& network_anonymization_key,
+    handles::NetworkHandle target_network,
     const NetLogWithSource& source_net_log,
     const std::optional<ResolveHostParameters>& optional_parameters) {
   last_observed_host_ = Host(host);
@@ -858,6 +885,7 @@ std::unique_ptr<HostResolver::ServiceEndpointRequest>
 MockHostResolverBase::CreateServiceEndpointRequest(
     Host host,
     NetworkAnonymizationKey network_anonymization_key,
+    handles::NetworkHandle target_network,
     NetLogWithSource net_log,
     ResolveHostParameters parameters) {
   last_observed_host_ = host;
@@ -886,16 +914,6 @@ bool MockHostResolverBase::IsHappyEyeballsV3Enabled() const {
   return base::FeatureList::IsEnabled(features::kHappyEyeballsV3);
 }
 
-std::unique_ptr<CanaryDomainService>
-MockHostResolverBase::CreateCanaryDomainService() {
-  if (!resolve_context_) {
-    return nullptr;
-  }
-
-  return std::make_unique<CanaryDomainService>(resolve_context_->AsSafeRef(),
-                                               weak_ptr_factory_.GetSafeRef());
-}
-
 int MockHostResolverBase::LoadIntoCache(
     std::variant<url::SchemeHostPort, HostPortPair> endpoint,
     const NetworkAnonymizationKey& network_anonymization_key,
@@ -915,7 +933,7 @@ int MockHostResolverBase::LoadIntoCache(
       optional_parameters.value_or(ResolveHostParameters());
 
   std::vector<HostResolverEndpointResult> endpoints;
-  std::set<std::string> aliases;
+  base::flat_set<std::string> aliases;
   std::optional<HostCache::EntryStaleness> stale_info;
   int rv = ResolveFromIPLiteralOrCache(
       endpoint, network_anonymization_key, parameters.dns_query_type,
@@ -983,6 +1001,11 @@ const HostResolver::Host& MockHostResolverBase::request_full_host(size_t id) {
 RequestPriority MockHostResolverBase::request_priority(size_t id) {
   DCHECK(request(id));
   return request(id)->priority();
+}
+
+size_t MockHostResolverBase::num_change_request_priority_calls(size_t id) {
+  DCHECK(request(id));
+  return request(id)->num_change_request_priority_calls();
 }
 
 const NetworkAnonymizationKey&
@@ -1069,7 +1092,7 @@ int MockHostResolverBase::Resolve(RequestBase* request) {
   last_secure_dns_policy_ = request->parameters().secure_dns_policy;
   state_->IncrementNumResolve();
   std::vector<HostResolverEndpointResult> endpoints;
-  std::set<std::string> aliases;
+  base::flat_set<std::string> aliases;
   std::optional<HostCache::EntryStaleness> stale_info;
   // TODO(crbug.com/40203587): Allow caching `ConnectionEndpoint` results.
   int rv = ResolveFromIPLiteralOrCache(
@@ -1123,7 +1146,7 @@ int MockHostResolverBase::ResolveFromIPLiteralOrCache(
     HostResolverSource source,
     HostResolver::ResolveHostParameters::CacheUsage cache_usage,
     std::vector<HostResolverEndpointResult>* out_endpoints,
-    std::set<std::string>* out_aliases,
+    base::flat_set<std::string>* out_aliases,
     std::optional<HostCache::EntryStaleness>* out_stale_info) {
   DCHECK(out_endpoints);
   DCHECK(out_aliases);
@@ -1147,8 +1170,9 @@ int MockHostResolverBase::ResolveFromIPLiteralOrCache(
     *out_endpoints = std::vector<HostResolverEndpointResult>(1);
     (*out_endpoints)[0].ip_endpoints.emplace_back(ip_address,
                                                   endpoint.GetPort());
-    if (flags & HOST_RESOLVER_CANONNAME)
+    if (flags & HOST_RESOLVER_CANONNAME) {
       *out_aliases = {ip_address.ToString()};
+    }
     return OK;
   }
 
@@ -1172,7 +1196,8 @@ int MockHostResolverBase::ResolveFromIPLiteralOrCache(
         source == HostResolverSource::LOCAL_ONLY ? HostResolverSource::ANY
                                                  : source;
     HostCache::Key key(GetCacheHost(endpoint), dns_query_type, flags,
-                       effective_source, network_anonymization_key);
+                       effective_source, network_anonymization_key,
+                       handles::kInvalidNetworkHandle);
     const std::pair<const HostCache::Key, HostCache::Entry>* cache_result;
     HostCache::EntryStaleness stale_info = HostCache::kNotStale;
     if (cache_usage ==
@@ -1241,7 +1266,8 @@ int MockHostResolverBase::DoSynchronousResolution(RequestBase& request) {
     HostCache::Key key(
         GetCacheHost(request.request_endpoint()),
         request.parameters().dns_query_type, request.host_resolver_flags(),
-        request.parameters().source, request.network_anonymization_key());
+        request.parameters().source, request.network_anonymization_key(),
+        handles::kInvalidNetworkHandle);
     // Storing a failure with TTL 0 so that it overwrites previous value.
     base::TimeDelta ttl;
     if (error == OK) {
@@ -1382,8 +1408,9 @@ void RuleBasedHostResolverProc::AddIPLiteralRuleWithDnsAliases(
   IPAddress ip_address;
   DCHECK(!ip_address.AssignFromIPLiteral(host_pattern));
   HostResolverFlags flags = HOST_RESOLVER_LOOPBACK_ONLY;
-  if (!dns_aliases.empty())
+  if (!dns_aliases.empty()) {
     flags |= HOST_RESOLVER_CANONNAME;
+  }
 
   Rule rule(Rule::kResolverTypeIPLiteral, host_pattern,
             ADDRESS_FAMILY_UNSPECIFIED, flags, ip_literal,
@@ -1513,8 +1540,9 @@ int RuleBasedHostResolverProc::Resolve(const std::string& host,
           }
           addrlist->SetDnsAliases(aliases);
 
-          if (result == OK && addrlist->empty())
+          if (result == OK && addrlist->empty()) {
             return ERR_NAME_NOT_RESOLVED;
+          }
           return result;
         }
         default:
@@ -1566,6 +1594,61 @@ scoped_refptr<RuleBasedHostResolverProc> CreateCatchAllHostResolverProc() {
 
 //-----------------------------------------------------------------------------
 
+// Implementation of ServiceEndpointRequest that tracks cancellations when the
+// request is destroyed after being started.
+class HangingHostResolver::ServiceEndpointRequestImpl
+    : public HostResolver::ServiceEndpointRequest {
+ public:
+  explicit ServiceEndpointRequestImpl(
+      base::WeakPtr<HangingHostResolver> resolver)
+      : resolver_(std::move(resolver)) {}
+
+  ServiceEndpointRequestImpl(const ServiceEndpointRequestImpl&) = delete;
+  ServiceEndpointRequestImpl& operator=(const ServiceEndpointRequestImpl&) =
+      delete;
+
+  ~ServiceEndpointRequestImpl() override {
+    if (is_running_ && resolver_) {
+      resolver_->state_->IncrementNumCancellations();
+    }
+  }
+
+  int Start(Delegate* delegate) override {
+    CHECK(delegate);
+    CHECK(resolver_);
+    is_running_ = true;
+    return ERR_IO_PENDING;
+  }
+
+  base::span<const ServiceEndpoint> GetEndpointResults() override { return {}; }
+
+  const base::flat_set<std::string>& GetDnsAliasResults() override {
+    return dns_alias_utility::EmptyDnsAliases();
+  }
+
+  bool EndpointsCryptoReady() override { return false; }
+
+  ResolveErrorInfo GetResolveErrorInfo() override { return ResolveErrorInfo(); }
+
+  const HostCache::EntryStaleness* GetStaleInfo() const override {
+    return nullptr;
+  }
+
+  bool IsStaleWhileRefreshing() const override { return false; }
+
+  void ChangeRequestPriority(RequestPriority priority) override {}
+
+  std::optional<ResolutionDetails> GetResolutionDetails() const override {
+    return std::nullopt;
+  }
+
+ private:
+  // The resolver may be destroyed while there are still outstanding request
+  // objects, so use a WeakPtr.
+  base::WeakPtr<HangingHostResolver> resolver_;
+  bool is_running_ = false;
+};
+
 // Implementation of ResolveHostRequest that tracks cancellations when the
 // request is destroyed after being started.
 class HangingHostResolver::RequestImpl
@@ -1606,7 +1689,7 @@ class HangingHostResolver::RequestImpl
     NOTREACHED();
   }
 
-  const std::set<std::string>& GetDnsAliasResults() const override {
+  const base::flat_set<std::string>& GetDnsAliasResults() const override {
     NOTREACHED();
   }
 
@@ -1618,6 +1701,10 @@ class HangingHostResolver::RequestImpl
   }
 
   void ChangeRequestPriority(RequestPriority priority) override {}
+
+  std::optional<ResolutionDetails> GetResolutionDetails() const override {
+    return std::nullopt;
+  }
 
  private:
   // Use a WeakPtr as the resolver may be destroyed while there are still
@@ -1642,17 +1729,20 @@ std::unique_ptr<HostResolver::ResolveHostRequest>
 HangingHostResolver::CreateRequest(
     url::SchemeHostPort host,
     NetworkAnonymizationKey network_anonymization_key,
+    handles::NetworkHandle target_network,
     NetLogWithSource net_log,
     std::optional<ResolveHostParameters> optional_parameters) {
   // TODO(crbug.com/40181080): Propagate scheme and make affect behavior.
   return CreateRequest(HostPortPair::FromSchemeHostPort(host),
-                       network_anonymization_key, net_log, optional_parameters);
+                       network_anonymization_key, target_network, net_log,
+                       optional_parameters);
 }
 
 std::unique_ptr<HostResolver::ResolveHostRequest>
 HangingHostResolver::CreateRequest(
     const HostPortPair& host,
     const NetworkAnonymizationKey& network_anonymization_key,
+    handles::NetworkHandle target_network,
     const NetLogWithSource& source_net_log,
     const std::optional<ResolveHostParameters>& optional_parameters) {
   last_host_ = host;
@@ -1673,10 +1763,24 @@ std::unique_ptr<HostResolver::ServiceEndpointRequest>
 HangingHostResolver::CreateServiceEndpointRequest(
     Host host,
     NetworkAnonymizationKey network_anonymization_key,
+    handles::NetworkHandle target_network,
     NetLogWithSource net_log,
     ResolveHostParameters parameters) {
-  NOTIMPLEMENTED();
-  return nullptr;
+  last_host_ = host.HasScheme()
+                   ? HostPortPair::FromSchemeHostPort(host.AsSchemeHostPort())
+                   : host.AsHostPortPair();
+  last_network_anonymization_key_ = network_anonymization_key;
+
+  if (shutting_down_) {
+    return CreateFailingServiceEndpointRequest(ERR_CONTEXT_SHUT_DOWN);
+  }
+
+  if (parameters.source == HostResolverSource::LOCAL_ONLY) {
+    return CreateFailingServiceEndpointRequest(ERR_DNS_CACHE_MISS);
+  }
+
+  return std::make_unique<ServiceEndpointRequestImpl>(
+      weak_ptr_factory_.GetWeakPtr());
 }
 
 std::unique_ptr<HostResolver::ProbeRequest>

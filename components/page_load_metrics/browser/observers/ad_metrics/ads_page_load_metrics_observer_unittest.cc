@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -61,6 +61,8 @@
 #include "content/public/test/test_utils.h"
 #include "content/public/test/web_contents_tester.h"
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
+#include "mojo/public/cpp/test_support/fake_message_dispatch_context.h"
+#include "mojo/public/cpp/test_support/test_utils.h"
 #include "net/base/host_port_pair.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
@@ -79,10 +81,10 @@ namespace page_load_metrics {
 namespace {
 
 struct ExpectedFrameBytes {
-  ExpectedFrameBytes(base::ByteCount cached, base::ByteCount uncached)
+  ExpectedFrameBytes(base::ByteSize cached, base::ByteSize uncached)
       : cached(cached), uncached(uncached) {}
-  base::ByteCount cached;
-  base::ByteCount uncached;
+  base::ByteSize cached;
+  base::ByteSize uncached;
 
   bool operator<(const ExpectedFrameBytes& other) const {
     return cached < other.cached ||
@@ -105,12 +107,6 @@ struct CreativeOriginTestWithThrottling {
   OriginStatusWithThrottling expected_origin_status;
 };
 
-struct CompleteAuctionResult {
-  bool is_server_auction;
-  bool is_on_device_auction;
-  content::AuctionResult result;
-};
-
 enum class ResourceCached { kNotCached = 0, kCachedHttp, kCachedMemory };
 enum class FrameType { AD = 0, NON_AD };
 
@@ -131,7 +127,7 @@ constexpr char kAdClickHistoryQueryCountHistogramId[] =
 constexpr char kAdClickEtldPlusOneHistoryQueryCountHistogramId[] =
     "PageLoad.Clients.Ads.AdClick.EtldPlusOneHistoryQueryCount2";
 
-constexpr base::ByteCount kMaxHeavyAdNetworkBytes =
+constexpr base::ByteSize kMaxHeavyAdNetworkBytes =
     heavy_ad_thresholds::kMaxNetworkBytes +
     AdsPageLoadMetricsObserver::HeavyAdThresholdNoiseProvider::
         kMaxNetworkThresholdNoiseBytes;
@@ -220,7 +216,8 @@ class ResourceLoadingCancellingThrottle
         std::vector<mojom::EventTimingPtr>(), std::nullopt,
         std::vector<mojom::SoftNavigationMetricsPtr>(),
         std::vector<mojom::LargestContentfulPaintTimingPtr>(),
-        std::vector<mojom::CustomUserTimingMarkPtr>());
+        std::vector<mojom::CustomUserTimingMarkPtr>(),
+        mojom::FontLoadingMetricsPtr());
   }
 };
 
@@ -229,16 +226,16 @@ class ResourceLoadingCancellingThrottle
 class MockNoiseProvider
     : public AdsPageLoadMetricsObserver::HeavyAdThresholdNoiseProvider {
  public:
-  explicit MockNoiseProvider(base::ByteCount noise)
+  explicit MockNoiseProvider(base::ByteSize noise)
       : HeavyAdThresholdNoiseProvider(/*use_noise=*/true), noise_(noise) {}
   ~MockNoiseProvider() override = default;
 
-  base::ByteCount GetNetworkThresholdNoiseForFrame() const override {
+  base::ByteSize GetNetworkThresholdNoiseForFrame() const override {
     return noise_;
   }
 
  private:
-  base::ByteCount noise_;
+  base::ByteSize noise_;
 };
 
 std::string SuffixedHistogram(const std::string& suffix) {
@@ -251,14 +248,14 @@ std::string SuffixedHistogram(const std::string& suffix) {
 void TestHistograms(const base::HistogramTester& histograms,
                     const ukm::TestAutoSetUkmRecorder& ukm_recorder,
                     const std::vector<ExpectedFrameBytes>& ad_frames,
-                    base::ByteCount non_ad_cached,
-                    base::ByteCount non_ad_uncached) {
-  base::ByteCount total_ad_uncached;
-  base::ByteCount total_ad;
+                    base::ByteSize non_ad_cached,
+                    base::ByteSize non_ad_uncached) {
+  base::ByteSize total_ad_uncached;
+  base::ByteSize total_ad;
   size_t ad_frame_count = 0;
 
-  std::map<base::ByteCount, int> frames_with_total_byte_count;
-  std::map<base::ByteCount, int> frames_with_network_byte_count;
+  std::map<base::ByteSize, int> frames_with_total_byte_count;
+  std::map<base::ByteSize, int> frames_with_network_byte_count;
   std::map<size_t, int> frames_with_percent_network_count;
 
   // This map is keyed by (total bytes, network bytes).
@@ -272,7 +269,7 @@ void TestHistograms(const base::HistogramTester& histograms,
 
     ad_frame_count += 1;
 
-    base::ByteCount total_frame = bytes.cached + bytes.uncached;
+    base::ByteSize total_frame = bytes.cached + bytes.uncached;
 
     frames_with_total_byte_count[total_frame] += 1;
     frames_with_network_byte_count[bytes.uncached] += 1;
@@ -423,6 +420,9 @@ class FrameRemoteTester : public content::FakeLocalFrame {
   // Sends an empty message and waits for it to be received. Returns true if any
   // other messages were received.
   bool FlushForTesting(RenderFrameHost* render_frame_host) {
+    // Run any pending async heavy ad intervention tasks so their Mojo report
+    // messages are queued before the empty sentinel report is sent.
+    base::RunLoop().RunUntilIdle();
     base::RunLoop run_loop;
     on_empty_report_callback_ = run_loop.QuitClosure();
     render_frame_host->SendInterventionReport("", "", nullptr);
@@ -446,6 +446,21 @@ class FrameRemoteTester : public content::FakeLocalFrame {
   std::string last_message_;
   base::OnceClosure on_empty_report_callback_;
   mojo::AssociatedReceiverSet<blink::mojom::LocalFrame> receivers_;
+};
+
+class TestAdsPageLoadMetricsObserver : public AdsPageLoadMetricsObserver {
+ public:
+  using AdsPageLoadMetricsObserver::AdsPageLoadMetricsObserver;
+  void OnMainFrameRectChanged(const gfx::Rect& main_frame_rect) override {
+    AdsPageLoadMetricsObserver::OnMainFrameRectChanged(main_frame_rect);
+    on_main_frame_rect_changed_called_ = true;
+  }
+  bool on_main_frame_rect_changed_called() const {
+    return on_main_frame_rect_changed_called_;
+  }
+
+ private:
+  bool on_main_frame_rect_changed_called_ = false;
 };
 
 }  // namespace
@@ -476,14 +491,14 @@ class AdsPageLoadMetricsObserverTest
         web_contents(), this,
         base::BindRepeating(&AdsPageLoadMetricsObserverTest::RegisterObservers,
                             base::Unretained(this)));
-    ConfigureAsSubresourceFilterOnlyURL(GURL(kAdUrl));
+    ConfigureAsBetterAdsURL(GURL(kAdUrl));
 
     // Run all sites in dry run mode, so that AdTagging works as expected. In
     // browser environments, all sites activate with dry run by default.
     scoped_configuration().ResetConfiguration(subresource_filter::Configuration(
         subresource_filter::mojom::ActivationLevel::kDryRun,
         subresource_filter::ActivationScope::ALL_SITES,
-        subresource_filter::ActivationList::SUBRESOURCE_FILTER));
+        subresource_filter::ActivationList::BETTER_ADS));
   }
 
   // Returns the final RenderFrameHost after navigation commits.
@@ -507,8 +522,9 @@ class AdsPageLoadMetricsObserverTest
   }
 
   void OnCpuTimingUpdate(RenderFrameHost* render_frame_host,
-                         base::TimeDelta cpu_time_spent) {
-    mojom::CpuTiming cpu_timing(cpu_time_spent);
+                         base::TimeDelta cpu_time_spent,
+                         base::TimeDelta ad_time_spent = base::TimeDelta()) {
+    mojom::CpuTiming cpu_timing(cpu_time_spent, ad_time_spent);
     tester_->SimulateCpuTimingUpdate(cpu_timing, render_frame_host);
   }
 
@@ -571,14 +587,14 @@ class AdsPageLoadMetricsObserverTest
 
   void ResourceDataUpdate(RenderFrameHost* render_frame_host,
                           ResourceCached resource_cached,
-                          base::ByteCount resource_size,
+                          base::ByteSize resource_size,
                           std::string mime_type = "",
                           bool is_ad_resource = false) {
     std::vector<mojom::ResourceDataUpdatePtr> resources;
     mojom::ResourceDataUpdatePtr resource = mojom::ResourceDataUpdate::New();
     resource->received_data_length =
         resource_cached == ResourceCached::kNotCached ? resource_size
-                                                      : base::ByteCount(0);
+                                                      : base::ByteSize(0);
     resource->delta_bytes = resource->received_data_length;
     resource->encoded_body_length = resource_size;
     resource->reported_as_ad_resource = is_ad_resource;
@@ -775,34 +791,6 @@ class AdsPageLoadMetricsObserverTest
         creative_origin_test.expected_origin_status, 1);
   }
 
-  void SimulateFCPPostAuctions(
-      std::vector<CompleteAuctionResult> auction_results) {
-    base::TimeTicks start = base::TimeTicks::Now();
-    RenderFrameHost* main_frame =
-        NavigateFrame(kNonAdUrl, web_contents()->GetPrimaryMainFrame(), start);
-
-    auto* recorder =
-        page_load_metrics::MetricsWebContentsObserver::FromWebContents(
-            content::WebContents::FromRenderFrameHost(main_frame));
-    for (const CompleteAuctionResult& auction_result : auction_results) {
-      recorder->OnAdAuctionComplete(
-          main_frame, auction_result.is_server_auction,
-          auction_result.is_on_device_auction, auction_result.result);
-    }
-
-    RenderFrameHost* ad_frame = CreateAndNavigateSubFrame(
-        kAdUrl, main_frame, start + base::Milliseconds(100));
-
-    // Load some bytes so that the frame is recorded.
-    ResourceDataUpdate(ad_frame, ResourceCached::kNotCached, base::KiB(100));
-
-    // Set FirstContentfulPaint.
-    SimulateFirstContentfulPaint(ad_frame, base::Milliseconds(100));
-
-    // Navigate away.
-    NavigateFrame(kNonAdUrl, main_frame);
-  }
-
   PageLoadMetricsObserverTester* tester() { return tester_.get(); }
 
   base::HistogramTester& histogram_tester() { return histogram_tester_; }
@@ -882,6 +870,10 @@ class AdsPageLoadMetricsObserverTest
 
   bool WithFencedFrames() { return GetParam(); }
 
+  TestAdsPageLoadMetricsObserver* GetAdsObserver() const {
+    return static_cast<TestAdsPageLoadMetricsObserver*>(ads_observer_.get());
+  }
+
   base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<PageLoadMetricsObserverTester> tester_;
 
@@ -895,7 +887,7 @@ class AdsPageLoadMetricsObserverTest
   }
 
   void RegisterObservers(PageLoadTracker* tracker) {
-    auto observer = std::make_unique<AdsPageLoadMetricsObserver>(
+    auto observer = std::make_unique<TestAdsPageLoadMetricsObserver>(
         /*heavy_ad_service=*/nullptr,
         /*history_service=*/nullptr,
         base::BindRepeating([]() { return std::string("en-US"); }),
@@ -903,7 +895,7 @@ class AdsPageLoadMetricsObserverTest
     // Mock the noise provider to make tests deterministic. Tests can override
     // this again to test non-zero noise.
     observer->SetHeavyAdThresholdNoiseProviderForTesting(
-        std::make_unique<MockNoiseProvider>(/*noise=*/base::ByteCount(0)));
+        std::make_unique<MockNoiseProvider>(/*noise=*/base::ByteSize(0)));
 
     // Install the observer into each PageLoadTracker, but as now tests are
     // interested only in behaviors of the observer for the outermost page,
@@ -951,12 +943,61 @@ TEST_P(AdsPageLoadMetricsObserverTest, PageWithNoAds) {
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
                  std::vector<ExpectedFrameBytes>(),
-                 /*non_ad_cached=*/base::ByteCount(0),
+                 /*non_ad_cached=*/base::ByteSize(0),
                  /*non_ad_uncached=*/base::KiB(30));
 
   // Verify that other UMA wasn't written.
   histogram_tester().ExpectTotalCount(
       "PageLoad.Clients.Ads.Bytes.AdFrames.Aggregate.Total", 0);
+}
+
+// Regression test for https://crbug.com/502327205.
+// Verifies that `OnTimingUpdated` messages containing outermost main frame
+// metadata (e.g., `main_frame_rect`) are rejected if they originate from a
+// fenced frame. This simulates a compromised renderer attempting to spoof
+// metadata that should only be reported by the outermost main frame. We verify
+// that a bad message is reported and that the observer is not notified.
+TEST_P(AdsPageLoadMetricsObserverTest,
+       CompromisedRendererSendsMainFrameMetadataFromFencedFrame) {
+  if (!WithFencedFrames()) {
+    GTEST_SKIP() << "Test requires fenced frames";
+  }
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+
+  content::RenderFrameHostTester* rfh_tester =
+      content::RenderFrameHostTester::For(main_frame);
+  RenderFrameHost* fenced_frame = rfh_tester->AppendFencedFrame();
+  fenced_frame = content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL(kNonAdUrl), fenced_frame);
+
+  mojo::FakeMessageDispatchContext fake_dispatch_context;
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  mojom::PageLoadTiming timing;
+  page_load_metrics::InitPageLoadTimingForTest(&timing);
+  timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(2);
+
+  // Simulate a compromised renderer's message from a fenced frame that sets the
+  // main frame rectangle.
+  mojom::FrameMetadata metadata;
+  metadata.main_frame_rect = gfx::Rect(100, 100);
+
+  tester_->metrics_web_contents_observer()->OnTimingUpdated(
+      fenced_frame, timing.Clone(), metadata.Clone(), {},
+      std::vector<mojom::ResourceDataUpdatePtr>(),
+      mojom::FrameRenderDataUpdate::New(), mojom::CpuTiming::New(),
+      std::vector<mojom::EventTimingPtr>(), std::nullopt,
+      std::vector<mojom::SoftNavigationMetricsPtr>(),
+      std::vector<mojom::LargestContentfulPaintTimingPtr>(),
+      std::vector<mojom::CustomUserTimingMarkPtr>(),
+      mojom::FontLoadingMetricsPtr());
+
+  // Verify that a bad message was received.
+  EXPECT_TRUE(!bad_message_observer.WaitForBadMessage().empty());
+
+  // Verify that the observer was not notified of the main frame rect change.
+  EXPECT_FALSE(GetAdsObserver()->on_main_frame_rect_changed_called());
 }
 
 TEST_P(AdsPageLoadMetricsObserverTest, PageWithAds) {
@@ -971,7 +1012,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, PageWithAds) {
   NavigateFrame(kNonAdUrl, main_frame);
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(10)}},
+                 {{base::ByteSize(0), base::KiB(10)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(20));
 }
@@ -1065,7 +1106,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, ResourceBeforeAdFrameCommits) {
   NavigateFrame(kNonAdUrl, main_frame);
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(10)}},
+                 {{base::ByteSize(0), base::KiB(10)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(10));
 }
@@ -1166,7 +1207,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, PageWithAdFrameThatRenavigates) {
   NavigateFrame(kNonAdUrl, main_frame);
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(20)}},
+                 {{base::ByteSize(0), base::KiB(20)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(10));
 }
@@ -1198,11 +1239,11 @@ TEST_P(AdsPageLoadMetricsObserverTest, PageWithNonAdFrameThatRenavigatesToAd) {
   // Navigate again to trigger histograms.
   NavigateFrame(kNonAdUrl, main_frame);
 
-  TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(10)},
-                  {base::ByteCount(0), base::KiB(10)}},
-                 /*non_ad_cached=*/base::KiB(0),
-                 /*non_ad_uncached=*/base::KiB(20));
+  TestHistograms(
+      histogram_tester(), test_ukm_recorder(),
+      {{base::ByteSize(0), base::KiB(10)}, {base::ByteSize(0), base::KiB(10)}},
+      /*non_ad_cached=*/base::KiB(0),
+      /*non_ad_uncached=*/base::KiB(20));
 }
 
 TEST_P(AdsPageLoadMetricsObserverTest, CountAbortedNavigation) {
@@ -1215,7 +1256,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, CountAbortedNavigation) {
   auto navigation_simulator = CreateNavigationSimulator(kAdUrl, subframe_ad);
   // The sub-frame renavigates before it commits.
   navigation_simulator->Start();
-  SetIsAdFrame(subframe_ad, /*is_ad_frame=*/true);
+  UpdateToAdFrame(subframe_ad);
   navigation_simulator->Fail(net::ERR_ABORTED);
 
   // Load resources for the aborted frame (e.g., simulate the navigation
@@ -1228,7 +1269,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, CountAbortedNavigation) {
   NavigateFrame(kNonAdUrl, main_frame);
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(20)}},
+                 {{base::ByteSize(0), base::KiB(20)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(10));
 }
@@ -1245,7 +1286,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, CountAbortedSecondNavigationForFrame) {
   auto navigation_simulator = CreateNavigationSimulator(kAdUrl, sub_frame);
   // The sub-frame renavigates before it commits.
   navigation_simulator->Start();
-  SetIsAdFrame(sub_frame, /*is_ad_frame=*/true);
+  UpdateToAdFrame(sub_frame);
   navigation_simulator->Fail(net::ERR_ABORTED);
 
   // Load resources for the aborted frame (e.g., simulate the navigation
@@ -1258,7 +1299,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, CountAbortedSecondNavigationForFrame) {
   NavigateFrame(kNonAdUrl, main_frame);
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(20)}},
+                 {{base::ByteSize(0), base::KiB(20)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(20));
 }
@@ -1276,7 +1317,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, TwoResourceLoadsBeforeCommit) {
 
   // The sub-frame renavigates before it commits.
   navigation_simulator->Start();
-  SetIsAdFrame(subframe_ad, /*is_ad_frame=*/true);
+  UpdateToAdFrame(subframe_ad);
   navigation_simulator->Fail(net::ERR_ABORTED);
 
   // Renavigate the subframe to a successful commit. But again, the resource
@@ -1288,33 +1329,9 @@ TEST_P(AdsPageLoadMetricsObserverTest, TwoResourceLoadsBeforeCommit) {
   NavigateFrame(kNonAdUrl, main_frame);
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(20)}},
+                 {{base::ByteSize(0), base::KiB(20)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(10));
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest, UntaggingAdFrame) {
-  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
-  RenderFrameHost* ad_frame = CreateAndNavigateSubFrame(kAdUrl, main_frame);
-
-  ResourceDataUpdate(main_frame, ResourceCached::kNotCached, base::KiB(10));
-  ResourceDataUpdate(ad_frame, ResourceCached::kNotCached, base::KiB(10));
-
-  // Renavigate and untag the ad frame.
-  auto navigation_simulator = CreateNavigationSimulator(kNonAdUrl, ad_frame);
-  SetIsAdFrame(ad_frame, /*is_ad_frame=*/false);
-  navigation_simulator->Commit();
-
-  ResourceDataUpdate(navigation_simulator->GetFinalRenderFrameHost(),
-                     ResourceCached::kNotCached, base::KiB(10));
-
-  // Navigate again to trigger histograms.
-  NavigateFrame(kNonAdUrl, main_frame);
-
-  // As the frame was untagged, no ad bytes should have been recorded.
-  TestHistograms(histogram_tester(), test_ukm_recorder(), {},
-                 /*non_ad_cached=*/base::KiB(0),
-                 /*non_ad_uncached=*/base::KiB(20));
 }
 
 TEST_P(AdsPageLoadMetricsObserverTest, MainFrameResource) {
@@ -1351,15 +1368,15 @@ TEST_P(AdsPageLoadMetricsObserverTest, MainFrameResource) {
   histogram_tester().ExpectUniqueSample(
       "PageLoad.Clients.Ads.AllPages.NonAdNetworkBytes", 10, 1);
 
-  // Verify that the average-viewport-ad-density was recorded as zero.
-  histogram_tester().ExpectUniqueSample(
-      "PageLoad.Clients.Ads.AverageViewportAdDensity", 0, 1);
+  // AverageViewportAdDensity should not be recorded for a page with no density
+  // data.
+  histogram_tester().ExpectTotalCount(
+      "PageLoad.Clients.Ads.AverageViewportAdDensity", 0);
 
   // There are three FrameCounts.AdFrames.Total histograms (one for each
-  // visibility type), three AllPages histograms, and one
-  // AverageViewportAdDensity histogram recorded for each page load. There
-  // shouldn't be any other histograms for a page with no ad resources.
-  EXPECT_EQ(7u, histogram_tester()
+  // visibility type) and three AllPages histograms. There shouldn't be any
+  // other histograms for a page with no ad resources.
+  EXPECT_EQ(6u, histogram_tester()
                     .GetTotalCountsForPrefix("PageLoad.Clients.Ads.")
                     .size());
   EXPECT_EQ(0u, test_ukm_recorder()
@@ -1376,11 +1393,13 @@ TEST_P(AdsPageLoadMetricsObserverTest, NoBytesLoaded_NoHistogramsRecorded) {
 
   NavigateMainFrame(kNonAdUrl);
 
-  histogram_tester().ExpectUniqueSample(
-      "PageLoad.Clients.Ads.AverageViewportAdDensity", 0, 1);
+  // AverageViewportAdDensity should not be recorded for a page with no density
+  // data.
+  histogram_tester().ExpectTotalCount(
+      "PageLoad.Clients.Ads.AverageViewportAdDensity", 0);
 
   // Other histograms should not be recorded for a page with no bytes.
-  EXPECT_EQ(1u, histogram_tester()
+  EXPECT_EQ(0u, histogram_tester()
                     .GetTotalCountsForPrefix("PageLoad.Clients.Ads.")
                     .size());
   EXPECT_EQ(0u, test_ukm_recorder()
@@ -1422,7 +1441,7 @@ TEST_P(AdsPageLoadMetricsObserverTest,
   scoped_configuration().ResetConfiguration(subresource_filter::Configuration(
       subresource_filter::mojom::ActivationLevel::kDisabled,
       subresource_filter::ActivationScope::ALL_SITES,
-      subresource_filter::ActivationList::SUBRESOURCE_FILTER));
+      subresource_filter::ActivationList::BETTER_ADS));
 
   RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
   RenderFrameHost* ad_frame = CreateAndNavigateSubFrame(kAdUrl, main_frame);
@@ -1449,9 +1468,9 @@ TEST_P(AdsPageLoadMetricsObserverTest, FilterAds_DoNotLogMetrics) {
   scoped_configuration().ResetConfiguration(subresource_filter::Configuration(
       subresource_filter::mojom::ActivationLevel::kEnabled,
       subresource_filter::ActivationScope::ACTIVATION_LIST,
-      subresource_filter::ActivationList::SUBRESOURCE_FILTER));
+      subresource_filter::ActivationList::BETTER_ADS));
 
-  ConfigureAsSubresourceFilterOnlyURL(GURL(kNonAdUrl));
+  ConfigureAsBetterAdsURL(GURL(kNonAdUrl));
   NavigateMainFrame(kNonAdUrl);
 
   ResourceDataUpdate(main_rfh(), ResourceCached::kNotCached, base::KiB(10),
@@ -1521,7 +1540,7 @@ TEST_P(AdsPageLoadMetricsObserverTest,
 
   // Verify histograms are logged correctly for the whole page.
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(20)}},
+                 {{base::ByteSize(0), base::KiB(20)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(10));
 }
@@ -1534,7 +1553,7 @@ TEST_P(AdsPageLoadMetricsObserverTest,
   RenderFrameHost* subframe = AppendChildFrame(main_frame);
   auto navigation_simulator =
       CreateNavigationSimulator("https://foo.com", subframe);
-  SetIsAdFrame(subframe, /*is_ad_frame=*/true);
+  UpdateToAdFrame(subframe);
   navigation_simulator->Commit();
 
   subframe = navigation_simulator->GetFinalRenderFrameHost();
@@ -1561,7 +1580,7 @@ TEST_P(AdsPageLoadMetricsObserverTest,
 
   // Verify histograms for the frame.
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::KiB(10)}},
+                 {{base::ByteSize(0), base::KiB(10)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(0));
 }
@@ -1633,7 +1652,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, MemoryCacheAdBytesRecorded) {
   NavigateFrame(kNonAdUrl, main_frame);
 
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::KiB(10), base::ByteCount(0)}},
+                 {{base::KiB(10), base::ByteSize(0)}},
                  /*non_ad_cached=*/base::KiB(10),
                  /*non_ad_uncached=*/base::KiB(10));
 }
@@ -1717,7 +1736,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, ZeroBytesNonZeroCpuFrame_Recorded) {
 
   // We expect the frame to be recorded as it has non-zero CPU usage
   TestHistograms(histogram_tester(), test_ukm_recorder(),
-                 {{base::ByteCount(0), base::ByteCount(0)}},
+                 {{base::ByteSize(0), base::ByteSize(0)}},
                  /*non_ad_cached=*/base::KiB(0),
                  /*non_ad_uncached=*/base::KiB(10));
 
@@ -1785,7 +1804,7 @@ TEST_P(AdsPageLoadMetricsObserverTest, AdDensityDistributionMoments) {
   RenderFrameHost* ad_frame = CreateAndNavigateSubFrame(kAdUrl, main_frame);
 
   page_load_metrics::mojom::FrameMetadata metadata1;
-  metadata1.main_frame_intersection_rect = gfx::Rect(0, 0, 1, 100);
+  metadata1.main_frame_rect = gfx::Rect(0, 0, 1, 100);
   metadata1.main_frame_viewport_rect = gfx::Rect(0, 0, 1, 100);
   tester_->SimulateMetadataUpdate(metadata1, main_frame);
 
@@ -1835,23 +1854,170 @@ TEST_P(AdsPageLoadMetricsObserverTest, AdDensityDistributionMoments) {
       SuffixedHistogram("AverageViewportAdDensity"), 20, 1);
 }
 
-TEST_P(AdsPageLoadMetricsObserverTest, AdDensityOnPageWithoutAdBytes) {
+TEST_P(AdsPageLoadMetricsObserverTest, AdCountDistributionMoments) {
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
   OverrideWithMockClock();
 
   RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
 
-  // No ad resource so that only AdPageLoadCustomSampling4 is recorded in the
-  // end.
+  page_load_metrics::mojom::FrameMetadata metadata;
+  metadata.main_frame_rect = gfx::Rect(0, 0, 100, 1000);
+  metadata.main_frame_viewport_rect = gfx::Rect(0, 0, 100, 1000);
+  tester_->SimulateMetadataUpdate(metadata, main_frame);
 
-  AdvancePageDuration(base::Seconds(1));
+  const int id1 = 1;
+  const int id2 = 2;
+
+  // Simulate 2 ads being in the viewport for 1 millisecond.
+  page_load_metrics::mojom::FrameMetadata metadata2;
+  metadata2.main_frame_ad_rects = {{id1, gfx::Rect(0, 0, 100, 100)},
+                                   {id2, gfx::Rect(0, 200, 100, 100)}};
+
+  tester_->SimulateMetadataUpdate(metadata2, main_frame);
+  AdvancePageDuration(base::Milliseconds(1));
+
+  // Simulate 0 ads being in the viewport for 99 milliseconds.
+  page_load_metrics::mojom::FrameMetadata metadata3;
+  metadata3.main_frame_ad_rects = {{id1, gfx::Rect()}, {id2, gfx::Rect()}};
+  tester_->SimulateMetadataUpdate(metadata3, main_frame);
+  AdvancePageDuration(base::Milliseconds(99));
 
   NavigateFrame(kNonAdUrl, main_frame);
 
   auto entries = ukm_recorder.GetEntriesByName(
       ukm::builders::AdPageLoadCustomSampling4::kEntryName);
   EXPECT_EQ(1u, entries.size());
+
+  // Verify that an average ad count of 0.02 was correctly recorded as 2
+  // (0.02 * 100).
+  ukm_recorder.ExpectEntryMetric(
+      entries.front(),
+      ukm::builders::AdPageLoadCustomSampling4::kAverageViewportAdCountX100Name,
+      2);
+  ukm_recorder.ExpectEntryMetric(entries.front(),
+                                 ukm::builders::AdPageLoadCustomSampling4::
+                                     kAverageViewportAdCountX100_V2Name,
+                                 0);
+
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("AverageViewportAdCountX100"), 2, 1);
+}
+
+TEST_P(AdsPageLoadMetricsObserverTest,
+       AdCountDistributionMoments_LinearBucketed) {
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  OverrideWithMockClock();
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+
+  page_load_metrics::mojom::FrameMetadata metadata;
+  metadata.main_frame_rect = gfx::Rect(0, 0, 100, 1000);
+  metadata.main_frame_viewport_rect = gfx::Rect(0, 0, 100, 1000);
+  tester_->SimulateMetadataUpdate(metadata, main_frame);
+
+  // Simulate 1 ad in the viewport for 95ms and 0 ads for 5ms (average ad count
+  // = 0.95, x100 = 95).
+  page_load_metrics::mojom::FrameMetadata metadata2;
+  metadata2.main_frame_ad_rects = {{1, gfx::Rect(0, 0, 100, 100)}};
+  tester_->SimulateMetadataUpdate(metadata2, main_frame);
+  AdvancePageDuration(base::Milliseconds(95));
+
+  page_load_metrics::mojom::FrameMetadata metadata3;
+  metadata3.main_frame_ad_rects = {{1, gfx::Rect()}};
+  tester_->SimulateMetadataUpdate(metadata3, main_frame);
+  AdvancePageDuration(base::Milliseconds(5));
+
+  NavigateFrame(kNonAdUrl, main_frame);
+
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::AdPageLoadCustomSampling4::kEntryName);
+  EXPECT_EQ(1u, entries.size());
+
+  // `AverageViewportAdCountX100` is exponentially bucketed (1.15 spacing,
+  // where 95 maps to 88), whereas `AverageViewportAdCountX100_V2` is linearly
+  // bucketed with bucket size 10 (where 95 maps to 90).
+  ukm_recorder.ExpectEntryMetric(
+      entries.front(),
+      ukm::builders::AdPageLoadCustomSampling4::kAverageViewportAdCountX100Name,
+      88);
+  ukm_recorder.ExpectEntryMetric(entries.front(),
+                                 ukm::builders::AdPageLoadCustomSampling4::
+                                     kAverageViewportAdCountX100_V2Name,
+                                 90);
+
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("AverageViewportAdCountX100"), 95, 1);
+}
+
+TEST_P(AdsPageLoadMetricsObserverTest, AdCountDistributionMoments_CappedAt500) {
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  OverrideWithMockClock();
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+
+  page_load_metrics::mojom::FrameMetadata metadata;
+  metadata.main_frame_rect = gfx::Rect(0, 0, 100, 1000);
+  metadata.main_frame_viewport_rect = gfx::Rect(0, 0, 100, 1000);
+  tester_->SimulateMetadataUpdate(metadata, main_frame);
+
+  // Simulate 6 ads in the viewport for 100ms (average ad count = 6.00,
+  // x100 = 600, which should be capped at 500 for
+  // `AverageViewportAdCountX100_V2`).
+  page_load_metrics::mojom::FrameMetadata metadata2;
+  metadata2.main_frame_ad_rects = {
+      {1, gfx::Rect(0, 0, 100, 100)},   {2, gfx::Rect(0, 100, 100, 100)},
+      {3, gfx::Rect(0, 200, 100, 100)}, {4, gfx::Rect(0, 300, 100, 100)},
+      {5, gfx::Rect(0, 400, 100, 100)}, {6, gfx::Rect(0, 500, 100, 100)}};
+  tester_->SimulateMetadataUpdate(metadata2, main_frame);
+  AdvancePageDuration(base::Milliseconds(100));
+
+  NavigateFrame(kNonAdUrl, main_frame);
+
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::AdPageLoadCustomSampling4::kEntryName);
+  EXPECT_EQ(1u, entries.size());
+
+  ukm_recorder.ExpectEntryMetric(entries.front(),
+                                 ukm::builders::AdPageLoadCustomSampling4::
+                                     kAverageViewportAdCountX100_V2Name,
+                                 500);
+}
+
+TEST_P(AdsPageLoadMetricsObserverTest,
+       AdDensityDistributionMoments_ZeroDensity) {
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  OverrideWithMockClock();
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+
+  page_load_metrics::mojom::FrameMetadata metadata;
+  metadata.main_frame_rect = gfx::Rect(0, 0, 1, 100);
+  metadata.main_frame_viewport_rect = gfx::Rect(0, 0, 1, 100);
+  tester_->SimulateMetadataUpdate(metadata, main_frame);
+
+  // Main frame update (No ad/subframe rects provided)
+  page_load_metrics::mojom::FrameMetadata metadata2;
+  tester_->SimulateMetadataUpdate(metadata2, main_frame);
+
+  // Omit ad bytes to explicitly verify that viewport ad density metrics are
+  // recorded on pages without any ad bytes.
+
+  // Advance time to simulate the user staying on the page with 0 ad density.
+  AdvancePageDuration(base::Seconds(4));
+
+  // Trigger metric recording.
+  NavigateFrame(kNonAdUrl, main_frame);
+
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::AdPageLoadCustomSampling4::kEntryName);
+  EXPECT_EQ(1u, entries.size());
+
+  // We expect all statistical moments to be default values since the density
+  // was 0 the whole time.
   ukm_recorder.ExpectEntryMetric(
       entries.front(),
       ukm::builders::AdPageLoadCustomSampling4::kAverageViewportAdDensityName,
@@ -1871,6 +2037,31 @@ TEST_P(AdsPageLoadMetricsObserverTest, AdDensityOnPageWithoutAdBytes) {
 
   histogram_tester().ExpectUniqueSample(
       SuffixedHistogram("AverageViewportAdDensity"), 0, 1);
+}
+
+TEST_P(AdsPageLoadMetricsObserverTest, AdDensityOnPageWithoutRectUpdate) {
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  OverrideWithMockClock();
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+
+  AdvancePageDuration(base::Seconds(1));
+
+  NavigateFrame(kNonAdUrl, main_frame);
+
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::AdPageLoadCustomSampling4::kEntryName);
+
+  // The event was emitted.
+  EXPECT_EQ(1u, entries.size());
+
+  // The emitted event has no metrics recorded inside it.
+  EXPECT_TRUE(entries.front()->metrics.empty());
+
+  // The histogram is also not recorded.
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("AverageViewportAdDensity"), 0);
 }
 
 TEST_P(AdsPageLoadMetricsObserverTest, TestCpuTimingMetricsWindowedActivated) {
@@ -2021,6 +2212,137 @@ TEST_P(AdsPageLoadMetricsObserverTest, TestCpuTimingMetricsOnActivation) {
   test_ukm_recorder().ExpectEntryMetric(
       entries.front(), ukm::builders::AdFrameLoad::kCpuTime_PreActivationName,
       1000);
+}
+
+TEST_P(AdsPageLoadMetricsObserverTest,
+       TestCpuTimingMetricsWithAdFramesAndNonAdFrameAdScripts) {
+  OverrideWithMockClock();
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+  RenderFrameHost* non_ad_frame =
+      CreateAndNavigateSubFrame(kNonAdUrl, main_frame);
+  RenderFrameHost* ad_frame = CreateAndNavigateSubFrame(kAdUrl, main_frame);
+
+  // Add some data to the ad frame so it gets reported.
+  ResourceDataUpdate(ad_frame, ResourceCached::kNotCached, base::KiB(10),
+                     /*mime_type=*/"", /*is_ad_resource=*/true);
+
+  // Ad frame performs CPU work.
+  OnCpuTimingUpdate(ad_frame, base::Milliseconds(500));
+
+  // Non-ad subframe performs CPU work, including ad script time.
+  OnCpuTimingUpdate(non_ad_frame, base::Milliseconds(300),
+                    base::Milliseconds(100));
+
+  // Main frame performs CPU work, including ad script time.
+  OnCpuTimingUpdate(main_frame, base::Milliseconds(600),
+                    base::Milliseconds(200));
+
+  // Navigate away to record histograms and UKM.
+  AdvancePageDuration(base::Milliseconds(4000));
+  NavigateFrame(kNonAdUrl, main_frame);
+
+  // Verify UKM AdPageLoad.
+  auto entries = test_ukm_recorder().GetEntriesByName(
+      ukm::builders::AdPageLoad::kEntryName);
+  EXPECT_EQ(1u, entries.size());
+  // Total ad CPU time: 500 (ad frame) + 100 (non-ad subframe) + 200 (main
+  // frame) = 800ms
+  EXPECT_EQ(800,
+            *test_ukm_recorder().GetEntryMetric(
+                entries.front(), ukm::builders::AdPageLoad::kAdCpuTimeName));
+  // Non-ad frame ad CPU time: 100 + 200 = 300ms
+  EXPECT_EQ(ukm::GetExponentialBucketMinForFineUserTiming(300),
+            *test_ukm_recorder().GetEntryMetric(
+                entries.front(),
+                ukm::builders::AdPageLoad::kNonAdFrameAdCpuTimeMsName));
+
+  // Verify new UMA histograms.
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("Cpu.NonAdFrames.Aggregate.AdScripts.TotalUsage"), 300,
+      1);
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("Cpu.FullPage.TotalAdsUsage"), 800, 1);
+
+  // Verify existing frame-based UMA histograms maintain frame-based semantics.
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("Cpu.AdFrames.Aggregate.TotalUsage2"), 500, 1);
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("Cpu.NonAdFrames.Aggregate.TotalUsage2"), 300 + 600, 1);
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("Cpu.FullPage.TotalUsage2"), 500 + 300 + 600, 1);
+}
+
+TEST_P(AdsPageLoadMetricsObserverTest,
+       TestCpuTimingMetricsWithNonAdFrameAdScriptsOnly_NoAdFrames) {
+  OverrideWithMockClock();
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+
+  // Load an ad resource in the main frame so AdPageLoad UKM is recorded.
+  ResourceDataUpdate(main_frame, ResourceCached::kNotCached, base::KiB(10),
+                     /*mime_type=*/"", /*is_ad_resource=*/true);
+
+  // Main frame performs CPU work with ad script time (no ad frames exist on
+  // page).
+  OnCpuTimingUpdate(main_frame, base::Milliseconds(500),
+                    base::Milliseconds(250));
+
+  // Navigate away to record histograms and UKM.
+  AdvancePageDuration(base::Milliseconds(4000));
+  NavigateFrame(kNonAdUrl, main_frame);
+
+  // Verify UKM AdPageLoad.
+  auto entries = test_ukm_recorder().GetEntriesByName(
+      ukm::builders::AdPageLoad::kEntryName);
+  EXPECT_EQ(1u, entries.size());
+  // Total ad CPU time = 250ms (only from non-ad frame ad scripts).
+  EXPECT_EQ(250,
+            *test_ukm_recorder().GetEntryMetric(
+                entries.front(), ukm::builders::AdPageLoad::kAdCpuTimeName));
+  EXPECT_EQ(ukm::GetExponentialBucketMinForFineUserTiming(250),
+            *test_ukm_recorder().GetEntryMetric(
+                entries.front(),
+                ukm::builders::AdPageLoad::kNonAdFrameAdCpuTimeMsName));
+
+  // Verify new UMA histograms recorded even without ad frames.
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("Cpu.NonAdFrames.Aggregate.AdScripts.TotalUsage"), 250,
+      1);
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("Cpu.FullPage.TotalAdsUsage"), 250, 1);
+
+  // Existing frame-based aggregate histograms require frames > 0, so should not
+  // be recorded.
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.AdFrames.Aggregate.TotalUsage2"), 0);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.NonAdFrames.Aggregate.TotalUsage2"), 0);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.FullPage.TotalUsage2"), 0);
+}
+
+TEST_P(AdsPageLoadMetricsObserverTest,
+       TestCpuTimingMetricsWithNoAdFramesAndNoAdScripts_HistogramsNotRecorded) {
+  OverrideWithMockClock();
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+
+  // Main frame performs CPU work with no ad script time.
+  OnCpuTimingUpdate(main_frame, base::Milliseconds(500));
+
+  // Navigate away.
+  AdvancePageDuration(base::Milliseconds(4000));
+  NavigateFrame(kNonAdUrl, main_frame);
+
+  // Neither new nor old ad CPU histograms should be recorded.
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.NonAdFrames.Aggregate.AdScripts.TotalUsage"), 0);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.FullPage.TotalAdsUsage"), 0);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.AdFrames.Aggregate.TotalUsage2"), 0);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.NonAdFrames.Aggregate.TotalUsage2"), 0);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("Cpu.FullPage.TotalUsage2"), 0);
 }
 
 // Tests that creative origin status is computed as intended, i.e. as the origin
@@ -2287,6 +2609,184 @@ TEST_P(AdsPageLoadMetricsObserverTest, HeavyAdFeatureOff_UMARecorded) {
       SuffixedHistogram("HeavyAds.NetworkBytesAtFrameUnload"), 0);
 }
 
+// Checks re-entrancy: replaying a stashed navigation resource can trigger the
+// heavy ad intervention, which synchronously destroys another in-flight
+// NavigationRequest in the same frame. The resulting DidFinishNavigation
+// re-enters ProcessOngoingNavigationResource for the same frame while the
+// outer call is still in progress.
+TEST_P(AdsPageLoadMetricsObserverTest,
+       HeavyAdIntervention_ReentrantNavigationFinish) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {heavy_ad_intervention::features::kHeavyAdIntervention},
+      {heavy_ad_intervention::features::kHeavyAdPrivacyMitigations});
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+  RenderFrameHost* subframe = AppendChildFrame(main_frame);
+
+  // Start a navigation in the subframe but don't commit it yet.
+  auto nav1 = CreateNavigationSimulator(kAdUrl, subframe);
+  nav1->Start();
+  nav1->ReadyToCommit();
+
+  // Start a second navigation in the same subframe to give us an in-flight
+  // NavigationRequest that will be cancelled when the intervention triggers.
+  auto nav2 = content::NavigationSimulator::CreateRendererInitiated(
+      GURL(kAdUrl), subframe);
+  nav2->Start();
+
+  // Stash a complete primary frame resource for the subframe under `nav1` that
+  // exceeds the heavy-ad network limit. It is replayed when nav1 finishes.
+  ResourceDataUpdate(subframe, ResourceCached::kNotCached,
+                     heavy_ad_thresholds::kMaxNetworkBytes + base::KiB(1));
+
+  // The intervention triggers synchronously during nav1's commit, canceling
+  // nav2 and navigating the frame to the error page. `waiter` confirms it.
+  ErrorPageWaiter waiter(web_contents());
+  nav1->Commit();
+
+  RenderFrameHost* final_ad_frame = nav1->GetFinalRenderFrameHost();
+  waiter.WaitForError();
+
+  // The stashed resource must be processed exactly once, even though the
+  // intervention re-enters this code path for the same frame.
+  histogram_tester().ExpectUniqueSample(
+      SuffixedHistogram("HeavyAds.InterventionType2"), HeavyAdStatus::kNetwork,
+      1);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("HeavyAds.NetworkBytesAtFrameUnload"), 1);
+
+  content::RenderFrameHostTester* rfh_tester =
+      content::RenderFrameHostTester::For(final_ad_frame);
+  EXPECT_EQ(
+      rfh_tester->GetHeavyAdIssueCount(
+          content::RenderFrameHostTester::HeavyAdIssueType::kNetworkTotal),
+      1);
+  EXPECT_EQ(rfh_tester->GetHeavyAdIssueCount(
+                content::RenderFrameHostTester::HeavyAdIssueType::kAll),
+            1);
+}
+
+// Verify that metrics/timing IPCs from a pending-commit (uncommitted /
+// non-active) RenderFrameHost on a FrameTreeNode that already has an ad frame
+// are ignored.
+TEST_P(AdsPageLoadMetricsObserverTest,
+       HeavyAdIntervention_PendingCommitSubframeResourceUpdateIgnored) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {heavy_ad_intervention::features::kHeavyAdIntervention},
+      {heavy_ad_intervention::features::kHeavyAdPrivacyMitigations});
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+  RenderFrameHost* ad_subframe = CreateAndNavigateSubFrame(kAdUrl, main_frame);
+
+  // Start a cross-site navigation in that ad subframe and advance to
+  // ReadyToCommit() so that a kPendingCommit RenderFrameHost exists on the same
+  // FrameTreeNode.
+  auto nav =
+      CreateNavigationSimulator("https://another-ad-site.com/ad", ad_subframe);
+  nav->Start();
+  nav->ReadyToCommit();
+
+  RenderFrameHost* pending_commit_rfh = nav->GetFinalRenderFrameHost();
+  ASSERT_NE(pending_commit_rfh, ad_subframe);
+  ASSERT_FALSE(pending_commit_rfh->IsActive());
+  ASSERT_TRUE(pending_commit_rfh->IsInLifecycleState(
+      RenderFrameHost::LifecycleState::kPendingCommit));
+
+  // Simulate a multi-resource update targeting the pending-commit RFH.
+  std::vector<mojom::ResourceDataUpdatePtr> resources;
+  mojom::ResourceDataUpdatePtr resource1 = mojom::ResourceDataUpdate::New();
+  resource1->received_data_length =
+      heavy_ad_thresholds::kMaxNetworkBytes + base::KiB(1);
+  resource1->delta_bytes = resource1->received_data_length;
+  resource1->encoded_body_length = resource1->received_data_length;
+  resource1->cache_type = mojom::CacheType::kNotCached;
+  resource1->is_complete = true;
+  resources.push_back(std::move(resource1));
+
+  mojom::ResourceDataUpdatePtr resource2 = mojom::ResourceDataUpdate::New();
+  resource2->received_data_length = base::KiB(10);
+  resource2->delta_bytes = resource2->received_data_length;
+  resource2->encoded_body_length = resource2->received_data_length;
+  resource2->cache_type = mojom::CacheType::kNotCached;
+  resource2->is_complete = true;
+  resources.push_back(std::move(resource2));
+
+  tester()->SimulateResourceDataUseUpdate(resources, pending_commit_rfh);
+
+  // Also simulate CPU timing update targeting pending_commit_rfh.
+  mojom::CpuTiming cpu_timing(
+      base::Milliseconds(heavy_ad_thresholds::kMaxCpuTime + 1),
+      base::TimeDelta());
+  tester()->SimulateCpuTimingUpdate(cpu_timing, pending_commit_rfh);
+
+  // Verify that the pending-commit RFH IPCs were ignored: no intervention fired
+  // and no reports were sent.
+  EXPECT_FALSE(HasInterventionReportsAfterFlush(ad_subframe));
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("HeavyAds.InterventionType2"), 0);
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("HeavyAds.NetworkBytesAtFrameUnload"), 0);
+}
+
+// Updates from a speculative RenderFrameHost (a navigation that hasn't been
+// asked to commit yet) must be ignored.
+TEST_P(AdsPageLoadMetricsObserverTest,
+       HeavyAdIntervention_SpeculativeRfhUpdateIgnored) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {heavy_ad_intervention::features::kHeavyAdIntervention},
+      {heavy_ad_intervention::features::kHeavyAdPrivacyMitigations});
+
+  RenderFrameHost* main_frame = NavigateMainFrame(kNonAdUrl);
+  RenderFrameHost* ad_frame = CreateAndNavigateSubFrame(kAdUrl, main_frame);
+
+  // Defer a cross-site navigation of the ad frame at WillProcessResponse, so
+  // that a speculative RenderFrameHost exists but hasn't been asked to commit.
+  content::TestNavigationThrottleInserter throttle_inserter(
+      web_contents(),
+      base::BindRepeating([](content::NavigationThrottleRegistry& registry) {
+        auto throttle = std::make_unique<TestNavigationThrottle>(registry);
+        throttle->SetResponse(TestNavigationThrottle::WILL_PROCESS_RESPONSE,
+                              TestNavigationThrottle::SYNCHRONOUS,
+                              content::NavigationThrottle::DEFER);
+        registry.AddThrottle(std::move(throttle));
+      }));
+  std::unique_ptr<NavigationSimulator> navigation =
+      NavigationSimulator::CreateRendererInitiated(GURL(kOtherAdUrl), ad_frame);
+  navigation->Start();
+  navigation->SetAutoAdvance(false);
+  navigation->ReadyToCommit();
+  ASSERT_TRUE(navigation->IsDeferred());
+  RenderFrameHost* speculative_rfh =
+      navigation->GetNavigationHandle()->GetRenderFrameHost();
+  ASSERT_NE(speculative_rfh, ad_frame);
+  ASSERT_FALSE(speculative_rfh->IsActive());
+  ASSERT_FALSE(speculative_rfh->IsInLifecycleState(
+      RenderFrameHost::LifecycleState::kPendingCommit));
+  content::RenderFrameDeletedObserver deleted_observer(speculative_rfh);
+
+  // Two resources, each over the heavy ad network limit.
+  std::vector<mojom::ResourceDataUpdatePtr> resources;
+  for (int i = 0; i < 2; ++i) {
+    mojom::ResourceDataUpdatePtr resource = mojom::ResourceDataUpdate::New();
+    resource->request_id = 1000 + i;
+    resource->received_data_length =
+        heavy_ad_thresholds::kMaxNetworkBytes + base::KiB(1);
+    resource->delta_bytes = resource->received_data_length;
+    resource->encoded_body_length = resource->received_data_length;
+    resource->cache_type = mojom::CacheType::kNotCached;
+    resources.push_back(std::move(resource));
+  }
+  tester()->SimulateResourceDataUseUpdate(resources, speculative_rfh);
+
+  EXPECT_FALSE(deleted_observer.deleted());
+  EXPECT_TRUE(navigation->IsDeferred());
+  histogram_tester().ExpectTotalCount(
+      SuffixedHistogram("HeavyAds.InterventionType2"), 0);
+}
+
 TEST_P(AdsPageLoadMetricsObserverTest, HeavyAdNetworkUsage_InterventionFired) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(
@@ -2298,8 +2798,9 @@ TEST_P(AdsPageLoadMetricsObserverTest, HeavyAdNetworkUsage_InterventionFired) {
       content::RenderFrameHostTester::For(ad_frame);
 
   // Load just under the threshold amount of bytes.
-  ResourceDataUpdate(ad_frame, ResourceCached::kNotCached,
-                     heavy_ad_thresholds::kMaxNetworkBytes - base::KiB(1));
+  ResourceDataUpdate(
+      ad_frame, ResourceCached::kNotCached,
+      (heavy_ad_thresholds::kMaxNetworkBytes - base::KiB(1)).AsByteSize());
 
   // Verify we did not trigger the intervention.
   EXPECT_FALSE(HasInterventionReportsAfterFlush(ad_frame));
@@ -2403,8 +2904,9 @@ TEST_P(AdsPageLoadMetricsObserverTest,
   RenderFrameHost* ad_frame = CreateAndNavigateSubFrame(kAdUrl, main_frame);
 
   // Load just under the threshold amount of bytes.
-  ResourceDataUpdate(ad_frame, ResourceCached::kNotCached,
-                     heavy_ad_thresholds::kMaxNetworkBytes - base::KiB(1));
+  ResourceDataUpdate(
+      ad_frame, ResourceCached::kNotCached,
+      (heavy_ad_thresholds::kMaxNetworkBytes - base::KiB(1)).AsByteSize());
 
   // Verify we did not trigger the intervention.
   EXPECT_FALSE(HasInterventionReportsAfterFlush(ad_frame));
@@ -2666,6 +3168,11 @@ TEST_P(AdsPageLoadMetricsObserverTest, HeavyAdPeakCpuUsage_InterventionFired) {
 
 TEST_P(AdsPageLoadMetricsObserverTest,
        ErrorPageNavigationReplaceNavigationEntry) {
+  if (WithFencedFrames()) {
+    // Fenced frames are deprecated and no longer have independent frame trees.
+    return;
+  }
+
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(
       heavy_ad_intervention::features::kHeavyAdIntervention);
@@ -3110,354 +3617,12 @@ TEST_P(AdsPageLoadMetricsObserverTest, FirstContentfulPaint_Recorded) {
       SuffixedHistogram(
           "AdPaintTiming.TopFrameNavigationToFirstContentfulPaint"),
       200, 1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      0);
-
   auto entries = test_ukm_recorder().GetEntriesByName(
       ukm::builders::AdFrameLoad::kEntryName);
   EXPECT_EQ(1u, entries.size());
   test_ukm_recorder().ExpectEntryMetric(
       entries.front(),
       ukm::builders::AdFrameLoad::kTiming_FirstContentfulPaintName, 100);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintPostDeviceAuctionNoWinner_Recorded) {
-  SimulateFCPPostAuctions(
-      {CompleteAuctionResult(/*is_server_auction=*/false,
-                             /*is_on_device_auction=*/true,
-                             content::AuctionResult::kNoInterestGroups)});
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      0);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintPostDeviceAuctionWinner_Recorded) {
-  SimulateFCPPostAuctions({CompleteAuctionResult(
-      /*is_server_auction=*/false,
-      /*is_on_device_auction=*/true, content::AuctionResult::kSuccess)});
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      0);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintPostServerAuctionNoWinner_Recorded) {
-  SimulateFCPPostAuctions({CompleteAuctionResult(
-      /*is_server_auction=*/true,
-      /*is_on_device_auction=*/false, content::AuctionResult::kNoBids)});
-
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      0);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintPostServerAuctionWinner_Recorded) {
-  SimulateFCPPostAuctions({CompleteAuctionResult(
-      /*is_server_auction=*/true,
-      /*is_on_device_auction=*/false, content::AuctionResult::kSuccess)});
-
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      0);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintPostServerAuctionsWithWinnerAndNoWinner_Recorded) {
-  SimulateFCPPostAuctions(
-      {CompleteAuctionResult(
-           /*is_server_auction=*/true,
-           /*is_on_device_auction=*/false, content::AuctionResult::kSuccess),
-       CompleteAuctionResult(
-           /*is_server_auction=*/true,
-           /*is_on_device_auction=*/false, content::AuctionResult::kNoBids)});
-
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      1);
-  // Only record
-  // TopFrameNavigationToFirstAdFirstContentfulPaintAfterWinningServerAuction
-  // if *only* winning auctions happened.
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      0);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintPostAbortedOnDeviceAuction_NotRecorded) {
-  SimulateFCPPostAuctions({CompleteAuctionResult(
-      /*is_server_auction=*/false,
-      /*is_on_device_auction=*/true, content::AuctionResult::kAbortSignal)});
-
-  histogram_tester().ExpectUniqueSample(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      200, 0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  // No auction *completed* so the following metric is still recorded.
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      1);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      0);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintPostServerAndDeviceAuction_Recorded) {
-  SimulateFCPPostAuctions(
-      {CompleteAuctionResult(/*is_server_auction=*/true,
-                             /*is_on_device_auction=*/true,
-                             content::AuctionResult::kNoInterestGroups)});
-
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      1);
-}
-
-TEST_P(AdsPageLoadMetricsObserverTest,
-       FirstContentfulPaintOneServerAuctionAndOneDeviceAuction_Recorded) {
-  SimulateFCPPostAuctions(
-      {CompleteAuctionResult(/*is_server_auction=*/true,
-                             /*is_on_device_auction=*/false,
-                             content::AuctionResult::kNoInterestGroups),
-       CompleteAuctionResult(/*is_server_auction=*/false,
-                             /*is_on_device_auction=*/true,
-                             content::AuctionResult::kSuccess)});
-
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningDeviceAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWi"
-                        "nningServerAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram(
-          "AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction"),
-      0);
-  histogram_tester().ExpectTotalCount(
-      SuffixedHistogram("AdPaintTiming."
-                        "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-                        "ServerAndDeviceAuctions"),
-      1);
 }
 
 TEST_P(AdsPageLoadMetricsObserverTest,
@@ -3621,7 +3786,6 @@ TEST_P(AdsPageLoadMetricsObserverTest,
       entries.front(),
       ukm::builders::AdFrameLoad::kTiming_FirstContentfulPaintName, 90);
 }
-
 
 class AdsPageLoadMetricsObserverAdUrlInHistoryTest : public testing::Test {
  public:

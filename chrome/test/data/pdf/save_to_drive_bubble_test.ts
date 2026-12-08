@@ -48,7 +48,9 @@ async function testEventDispatchedFromButtonClick(
     expectedEvent: SaveToDriveBubbleRequestType) {
   const button =
       element.shadowRoot.querySelector<HTMLButtonElement>(buttonSelector)!;
-  const eventPromise = eventToPromise('save-to-drive-bubble-action', element);
+  const eventPromise =
+      eventToPromise<CustomEvent<SaveToDriveBubbleRequestType>>(
+          'save-to-drive-bubble-action', element);
   button.click();
   const e: CustomEvent<SaveToDriveBubbleRequestType> = await eventPromise;
   chrome.test.assertEq(expectedEvent, e.detail);
@@ -76,8 +78,8 @@ const tests = [
     const element = createBubbleElement();
     const anchor = document.createElement('div');
     anchor.style.position = 'fixed';
-    anchor.style.top = `400px`;
-    anchor.style.left = `400px`;
+    anchor.style.top = '400px';
+    anchor.style.left = '400px';
     document.body.appendChild(anchor);
     element.showAt(anchor);
 

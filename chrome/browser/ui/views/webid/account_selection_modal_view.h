@@ -14,7 +14,7 @@
 #include "content/public/browser/webid/identity_request_account.h"
 #include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/md_text_button.h"
@@ -94,6 +94,10 @@ class AccountSelectionModalView : public views::BoxLayoutView,
 
   void ShowRequestPermissionDialog(
       const IdentityRequestAccountPtr& account) override;
+
+  void ShowIdpPicker(const std::vector<IdentityProviderDataPtr>& idp_list,
+                     const gfx::Image& rp_icon,
+                     bool show_back_button) override;
 
   std::string GetDialogTitle() const override;
   std::optional<std::string> GetDialogSubtitle() const override;
@@ -186,14 +190,36 @@ class AccountSelectionModalView : public views::BoxLayoutView,
                                       const GURL& idp_login_url,
                                       const ui::Event& event);
 
-  // Updates the button to have a spinner appear in the middle of it.
-  void ReplaceButtonWithSpinner(
-      views::MdTextButton* button,
-      ui::ColorId spinner_color = ui::kColorButtonForeground,
-      ui::ColorId button_color = ui::kColorButtonBackground);
+  // Notifies the observer that the user wants to pick an IDP to use a different
+  // account from. Only used when there are multiple IDPs.
+  void OnShowIdpPickerButtonClicked(const ui::Event& event);
+
+  // Returns a scrollable View containing one clickable row per IDP.
+  std::unique_ptr<views::View> CreateIdpRows(
+      const std::vector<IdentityProviderDataPtr>& idp_list);
+
+  // Returns a single clickable IDP row: brand icon, IDP domain and arrow.
+  std::unique_ptr<views::View> CreateIdpRow(
+      const IdentityProviderDataPtr& idp_data);
+
+  // Shows `icon` in the header, or a globe icon if `icon` is empty.
+  void SetHeaderIcon(const gfx::Image& icon);
+
+  // Returns the text for `body_label_`: the subtitle if there is one,
+  // otherwise a prompt to pick an IDP or an account depending on the sheet.
+  // This text is only meant for the account chooser and the IDP picker. The
+  // verifying sheet keeps the body label of the sheet it was shown from, and
+  // the other sheets either hide `body_label_` or set their own text.
+  std::u16string GetBodyText() const;
+
+  // Updates the button to have a spinner appear in the middle of it. The
+  // spinner and background colors are based on the button's style.
+  void ReplaceButtonWithSpinner(views::MdTextButton* button);
 
   // Helper method to show the given accounts.
   void ShowAccounts(const std::vector<IdentityRequestAccountPtr>& accounts,
+                    const std::vector<IdentityProviderDataPtr>& idp_list,
+                    const gfx::Image& rp_icon,
                     bool is_single_account_chooser);
 
   // The following are raw_ptrs for views in the header. These do not need to be
@@ -237,6 +263,8 @@ class AccountSelectionModalView : public views::BoxLayoutView,
   raw_ptr<views::View> cancel_button_ = nullptr;
   // View containing the account chooser.
   raw_ptr<views::View> account_chooser_ = nullptr;
+  // View containing the IDP rows of the IDP picker.
+  raw_ptr<views::View> idp_picker_ = nullptr;
   // View containing the view to focus on in the verifying sheet.
   raw_ptr<views::View> verifying_focus_view_ = nullptr;
 

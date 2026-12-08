@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/chrome_pref_names.h"
 #include "base/barrier_callback.h"
 #include "base/barrier_closure.h"
 #include "base/check_is_test.h"
@@ -44,7 +45,6 @@
 #include "chrome/browser/ash/crostini/crostini_features.h"
 #include "chrome/browser/ash/crostini/crostini_manager_factory.h"
 #include "chrome/browser/ash/crostini/crostini_metrics_service.h"
-#include "chrome/browser/ash/crostini/crostini_mount_provider.h"
 #include "chrome/browser/ash/crostini/crostini_port_forwarder.h"
 #include "chrome/browser/ash/crostini/crostini_port_forwarder_factory.h"
 #include "chrome/browser/ash/crostini/crostini_pref_names.h"
@@ -72,8 +72,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/crostini/crostini_update_filesystem_view.h"
 #include "chrome/browser/ui/webui/ash/system_web_dialog/system_web_dialog_delegate.h"
-#include "chrome/common/chrome_features.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/dbus/anomaly_detector/anomaly_detector_client.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/dbus/vm_applications/apps.pb.h"
@@ -81,13 +79,14 @@
 #include "chromeos/ash/components/network/device_state.h"
 #include "chromeos/ash/components/network/network_state.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
-#include "chromeos/ash/components/scheduler_config/scheduler_configuration_manager.h"
+#include "chromeos/ash/components/system/scheduler_configuration_manager_base.h"
 #include "chromeos/dbus/common/dbus_callback.h"
 #include "components/component_updater/ash/component_manager_ash.h"
 #include "components/component_updater/component_updater_service.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace crostini {
 
@@ -212,7 +211,7 @@ void EmitTimeInStageHistogram(base::TimeDelta duration,
       name = "Crostini.RestarterTimeInState2.ConfigureContainer";
       break;
   }
-  DCHECK(!name.empty());
+  CHECK(!name.empty(), base::NotFatalUntil::M160);
   base::UmaHistogramCustomTimes(name, duration, base::Milliseconds(10),
                                 base::Hours(6), 50);
 }
@@ -265,7 +264,7 @@ class CrostiniManager::CrostiniRestarter
   };
 
   CrostiniRestarter(
-      ash::SchedulerConfigurationManager* scheduler_configuration_manager,
+      ash::SchedulerConfigurationManagerBase* scheduler_configuration_manager,
       Profile* profile,
       CrostiniManager* crostini_manager,
       guest_os::GuestId container_id,
@@ -363,7 +362,7 @@ class CrostiniManager::CrostiniRestarter
   void OnConciergeAvailable(std::optional<base::ScopedFD> disk_iamge,
                             bool service_available);
 
-  const raw_ptr<ash::SchedulerConfigurationManager>
+  const raw_ptr<ash::SchedulerConfigurationManagerBase>
       scheduler_configuration_manager_;
 
   base::OneShotTimer stage_timeout_timer_;
@@ -429,7 +428,7 @@ class CrostiniManager::CrostiniRestarter
 };
 
 CrostiniManager::CrostiniRestarter::CrostiniRestarter(
-    ash::SchedulerConfigurationManager* scheduler_configuration_manager,
+    ash::SchedulerConfigurationManagerBase* scheduler_configuration_manager,
     Profile* profile,
     CrostiniManager* crostini_manager,
     guest_os::GuestId container_id,
@@ -452,7 +451,7 @@ CrostiniManager::CrostiniRestarter::~CrostiniRestarter() {
 }
 
 void CrostiniManager::CrostiniRestarter::Restart() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   if (!CrostiniFeatures::Get()->IsAllowedNow(profile_)) {
     LOG(ERROR) << "Crostini UI not allowed for profile "
                << profile_->GetProfileUserName();
@@ -482,7 +481,7 @@ void CrostiniManager::CrostiniRestarter::Restart() {
 
 void CrostiniManager::CrostiniRestarter::AddRequest(RestartRequest request) {
   // CrostiniManager doesn't add requests to aborted restarts.
-  DCHECK(abort_callbacks_.empty());
+  CHECK(abort_callbacks_.empty(), base::NotFatalUntil::M160);
 
   if (request.observer) {
     observer_list_.AddObserver(request.observer.get());
@@ -559,7 +558,7 @@ void CrostiniManager::CrostiniRestarter::CancelRequest(RestartId restart_id) {
           },
           restart_id),
       CrostiniResult::RESTART_REQUEST_CANCELLED);
-  DCHECK_LE(requests_.size(), num_requests);
+  CHECK_LE(requests_.size(), num_requests, base::NotFatalUntil::M160);
 
   if (requests_.empty()) {
     MaybeCancelCurrentOperation();
@@ -612,7 +611,7 @@ void CrostiniManager::CrostiniRestarter::OnLxdContainerStarting(
 
 void CrostiniManager::CrostiniRestarter::StartLxdContainerFinished(
     CrostiniResult result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   CloseCrostiniUpdateFilesystemView();
   if (ReturnEarlyIfNeeded()) {
@@ -653,7 +652,8 @@ void CrostiniManager::CrostiniRestarter::StartStage(
   this->stage_ = stage;
   stage_start_ = base::TimeTicks::Now();
 
-  DCHECK(stage_timeouts_.find(stage) != stage_timeouts_.end());
+  CHECK(stage_timeouts_.find(stage) != stage_timeouts_.end(),
+        base::NotFatalUntil::M160);
   auto delay = stage_timeouts_.at(stage);
 
   if (requests_[0].options.restart_source != RestartSource::kInstaller) {
@@ -788,7 +788,7 @@ void CrostiniManager::CrostiniRestarter::CreateDiskImageFinished(
     int64_t disk_size_bytes,
     CrostiniResult result,
     const base::FilePath& result_path) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (result == CrostiniResult::CREATE_DISK_IMAGE_ALREADY_EXISTS &&
       is_initial_install_) {
@@ -865,7 +865,7 @@ void CrostiniManager::CrostiniRestarter::OnConfigureContainerFinished(
 }
 
 void CrostiniManager::CrostiniRestarter::StartTerminaVmFinished(bool success) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   VLOG(2) << "StartTerminaVmFinished for " << container_id_;
   if (ReturnEarlyIfNeeded()) {
     return;
@@ -930,7 +930,7 @@ void CrostiniManager::CrostiniRestarter::SharePathsFinished(
 
 void CrostiniManager::CrostiniRestarter::StartLxdFinished(
     CrostiniResult result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   if (ReturnEarlyIfNeeded()) {
     return;
   }
@@ -958,7 +958,7 @@ void CrostiniManager::CrostiniRestarter::StartLxdFinished(
 
 void CrostiniManager::CrostiniRestarter::SetUpBaguetteUserFinished(
     CrostiniResult result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   if (ReturnEarlyIfNeeded()) {
     return;
   }
@@ -1018,7 +1018,7 @@ void CrostiniManager::CrostiniRestarter::WaitUntilBaguetteReady(
 
 void CrostiniManager::CrostiniRestarter::CreateLxdContainerFinished(
     CrostiniResult result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   if (ReturnEarlyIfNeeded()) {
     return;
   }
@@ -1038,7 +1038,7 @@ void CrostiniManager::CrostiniRestarter::CreateLxdContainerFinished(
 
 void CrostiniManager::CrostiniRestarter::SetUpLxdContainerUserFinished(
     bool success) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (ReturnEarlyIfNeeded()) {
     return;
@@ -1080,8 +1080,8 @@ void CrostiniManager::CrostiniRestarter::FinishRestart(CrostiniResult result) {
     closure = base::DoNothing();
   }
 
-  DCHECK(requests_.empty());
-  DCHECK(observer_list_.empty());
+  CHECK(requests_.empty(), base::NotFatalUntil::M160);
+  CHECK(observer_list_.empty(), base::NotFatalUntil::M160);
 
   // CrostiniManager::RestartCompleted deletes |this|
   crostini_manager_->RestartCompleted(this, std::move(closure));
@@ -1121,9 +1121,8 @@ void CrostiniManager::CrostiniRestarter::LogRestarterResult(
   }
 }
 
-// TODO(drmasquatch): MaybeUpdateCrostini was removed, does this now fail?
 // Unit tests need these to be initialized to sensible values. In Browser tests
-// and real life, they are updated via MaybeUpdateCrostini.
+// and real life, they are updated via MaybeResumeFromChromeCrash.
 bool CrostiniManager::is_dev_kvm_present_ = true;
 bool CrostiniManager::is_vm_launch_allowed_ = true;
 
@@ -1148,7 +1147,7 @@ CrostiniManager::TerminaFlavor CrostiniManager::GetTerminaFlavor(
 
   termina_flavor = TerminaFlavor::UNKNOWN;
 
-  // We are uninterested in bru and plugin vm types here.
+  // Only Termina guests are relevant here.
   for (const auto& container : container_list) {
     guest_os::GuestId id(container);
     if (id.vm_type == vm_tools::apps::VmType::BAGUETTE) {
@@ -1215,8 +1214,7 @@ void CrostiniManager::AddStoppingVmForTesting(std::string vm_name) {
 void CrostiniManager::ConfigureForArcSideload() {
   ash::SessionManagerClient* session_manager_client =
       ash::SessionManagerClient::Get();
-  if (!base::FeatureList::IsEnabled(features::kCrostiniArcSideload) ||
-      !session_manager_client) {
+  if (!session_manager_client) {
     return;
   }
   session_manager_client->QueryAdbSideload(base::BindOnce(
@@ -1304,7 +1302,7 @@ CrostiniManager::CrostiniManager(
     const component_updater::ComponentUpdateService* component_update_service,
     scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
     scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
-    ash::SchedulerConfigurationManager* scheduler_configuration_manager,
+    ash::SchedulerConfigurationManagerBase* scheduler_configuration_manager,
     Profile* profile)
     : component_update_service_(component_update_service),
       component_manager_ash_(component_manager_ash),
@@ -1322,7 +1320,7 @@ CrostiniManager::CrostiniManager(
   if (!scheduler_configuration_manager_) {
     CHECK_IS_TEST();
   }
-  DCHECK(!profile_->IsOffTheRecord());
+  CHECK(!profile_->IsOffTheRecord(), base::NotFatalUntil::M160);
   GetCiceroneClient()->AddObserver(this);
   GetConciergeClient()->AddVmObserver(this);
   GetConciergeClient()->AddDiskImageObserver(this);
@@ -1396,6 +1394,35 @@ bool CrostiniManager::IsDevKvmPresent() {
 // static
 bool CrostiniManager::IsVmLaunchAllowed() {
   return is_vm_launch_allowed_;
+}
+
+void CrostiniManager::OnUserProfilePrepared() {
+  // This is a new user session, perhaps using an old CrostiniManager.
+  base::ThreadPool::PostTaskAndReply(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce(&CrostiniManager::CheckPaths),
+      base::BindOnce(&CrostiniManager::CheckConciergeAvailable,
+                     weak_ptr_factory_.GetWeakPtr()));
+
+  // Probe Concierge - if it's still running after an unclean shutdown, a
+  // success response will be received.
+  vm_tools::concierge::GetVmInfoRequest concierge_request;
+  concierge_request.set_owner_id(owner_id_);
+  concierge_request.set_name(kCrostiniDefaultVmName);
+  GetConciergeClient()->GetVmInfo(
+      std::move(concierge_request),
+      base::BindOnce(
+          [](base::WeakPtr<CrostiniManager> weak_this,
+             std::optional<vm_tools::concierge::GetVmInfoResponse> reply) {
+            if (weak_this) {
+              weak_this->is_unclean_startup_ =
+                  reply.has_value() && reply->success();
+              if (weak_this->is_unclean_startup_) {
+                weak_this->RemoveUncleanSshfsMounts();
+              }
+            }
+          },
+          weak_ptr_factory_.GetWeakPtr()));
 }
 
 // static
@@ -1627,11 +1654,12 @@ void CrostiniManager::StartTerminaVm(std::string name,
     request.set_enable_gpu(true);
   }
   if (profile_->GetPrefs()->GetBoolean(prefs::kCrostiniMicAllowed) &&
-      profile_->GetPrefs()->GetBoolean(::prefs::kAudioCaptureAllowed)) {
+      profile_->GetPrefs()->GetBoolean(
+          ash::chrome_prefs::kAudioCaptureAllowed)) {
     request.set_enable_audio_capture(true);
   }
   const int32_t cpus = base::SysInfo::NumberOfProcessors() - num_cores_disabled;
-  DCHECK_LT(0, cpus);
+  CHECK_LT(0, cpus, base::NotFatalUntil::M160);
   request.set_cpus(cpus);
 
   vm_tools::concierge::DiskImage* disk_image = request.add_disks();
@@ -2008,7 +2036,6 @@ void CrostiniManager::ExportDiskImage(guest_os::GuestId vm_id,
   vm_tools::concierge::ExportDiskImageRequest request;
   request.set_vm_name(vm_id.vm_name);
   request.set_cryptohome_id(user_id_hash);
-  // Digest file is only used for pluginVM which will be deprecated soon.
   request.set_generate_sha256_digest(false);
   request.set_force(force);
 
@@ -2103,8 +2130,7 @@ void CrostiniManager::ImportDiskImage(guest_os::GuestId vm_id,
   request.set_vm_name(vm_id.vm_name);
   request.set_cryptohome_id(user_id_hash);
   request.set_vm_type(ToConciergeServiceVmType(vm_id.vm_type));
-  // All vm's are stored in root except pluginvm, which is not supported in this
-  // flow.
+  // All supported VMs are stored in root.
   request.set_storage_location(vm_tools::concierge::STORAGE_CRYPTOHOME_ROOT);
 
   // Blocking calls may not be made from the main thread (base::File() here),
@@ -2425,30 +2451,25 @@ void CrostiniManager::GetContainerAppIcons(
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
 }
 
-bool CrostiniManager::GetCrostiniDialogStatus(DialogType dialog_type) const {
-  return open_crostini_dialogs_.count(dialog_type) == 1;
+bool CrostiniManager::IsCrostiniInstallerOpen() const {
+  return crostini_installer_open_;
 }
 
-void CrostiniManager::SetCrostiniDialogStatus(DialogType dialog_type,
-                                              bool open) {
-  if (open) {
-    open_crostini_dialogs_.insert(dialog_type);
-  } else {
-    open_crostini_dialogs_.erase(dialog_type);
-  }
-  for (auto& observer : crostini_dialog_status_observers_) {
-    observer.OnCrostiniDialogStatusChanged(dialog_type, open);
+void CrostiniManager::SetCrostiniInstallerOpen(bool open) {
+  crostini_installer_open_ = open;
+  for (auto& observer : crostini_installer_status_observers_) {
+    observer.OnCrostiniInstallerStatusChanged(open);
   }
 }
 
-void CrostiniManager::AddCrostiniDialogStatusObserver(
-    CrostiniDialogStatusObserver* observer) {
-  crostini_dialog_status_observers_.AddObserver(observer);
+void CrostiniManager::AddCrostiniInstallerStatusObserver(
+    CrostiniInstallerStatusObserver* observer) {
+  crostini_installer_status_observers_.AddObserver(observer);
 }
 
-void CrostiniManager::RemoveCrostiniDialogStatusObserver(
-    CrostiniDialogStatusObserver* observer) {
-  crostini_dialog_status_observers_.RemoveObserver(observer);
+void CrostiniManager::RemoveCrostiniInstallerStatusObserver(
+    CrostiniInstallerStatusObserver* observer) {
+  crostini_installer_status_observers_.RemoveObserver(observer);
 }
 void CrostiniManager::AddContainerShutdownObserver(
     ContainerShutdownObserver* observer) {
@@ -2473,12 +2494,12 @@ CrostiniManager::RestartId CrostiniManager::RestartCrostiniWithOptions(
     RestartOptions options,
     CrostiniResultCallback callback,
     RestartObserver* observer) {
-  if (GetCrostiniDialogStatus(DialogType::INSTALLER)) {
+  if (IsCrostiniInstallerOpen()) {
     base::UmaHistogramBoolean("Crostini.Setup.Started", true);
   } else {
     base::UmaHistogramBoolean("Crostini.Restarter.Started", true);
   }
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   // Currently, |remove_crostini_callbacks_| is only used just before running
   // guest_os::GuestOsRemover. If that changes, then we should check for a
   // currently running uninstaller in some other way.
@@ -2542,6 +2563,10 @@ CrostiniManager::RestartId CrostiniManager::RestartCrostiniWithOptions(
     it->second->AddRequest(std::move(request));
   }
 
+  if (!IsRestartPending(restart_id)) {
+    return kUninitializedRestartId;
+  }
+
   return restart_id;
 }
 
@@ -2557,7 +2582,8 @@ void CrostiniManager::CancelRestartCrostini(
     return;
   }
   auto restarter_it = restarters_by_container_.find(container_it->second);
-  DCHECK(restarter_it != restarters_by_container_.end());
+  CHECK(restarter_it != restarters_by_container_.end(),
+        base::NotFatalUntil::M160);
   restarter_it->second->CancelRequest(restart_id);
 }
 
@@ -2581,16 +2607,6 @@ void CrostiniManager::AddShutdownContainerCallback(
 void CrostiniManager::AddRemoveCrostiniCallback(
     RemoveCrostiniCallback remove_callback) {
   remove_crostini_callbacks_.emplace_back(std::move(remove_callback));
-}
-
-void CrostiniManager::AddPendingAppListUpdatesObserver(
-    PendingAppListUpdatesObserver* observer) {
-  pending_app_list_updates_observers_.AddObserver(observer);
-}
-
-void CrostiniManager::RemovePendingAppListUpdatesObserver(
-    PendingAppListUpdatesObserver* observer) {
-  pending_app_list_updates_observers_.RemoveObserver(observer);
 }
 
 void CrostiniManager::AddExportContainerProgressObserver(
@@ -2721,16 +2737,21 @@ void CrostiniManager::OnStartTerminaVm(
   InvokeAndErasePendingCallbacks(
       &export_lxd_container_callbacks_, vm_name,
       CrostiniResult::CONTAINER_EXPORT_IMPORT_FAILED_VM_STARTED, 0, 0);
-  InvokeAndErasePendingCallbacks(&disk_image_callbacks_, vm_name,
-                                 CrostiniResult::DISK_IMAGE_FAILED);
   InvokeAndErasePendingCallbacks(
       &import_lxd_container_callbacks_, vm_name,
       CrostiniResult::CONTAINER_EXPORT_IMPORT_FAILED_VM_STARTED);
-  // Same for mappings, no longer valid.
-  EraseCommandUuid(&disk_image_uuid_to_guest_id_, vm_name);
+  if (response->status() !=
+      vm_tools::concierge::VM_STATUS_DISK_OP_IN_PROGRESS) {
+    InvokeAndErasePendingCallbacks(&disk_image_callbacks_, vm_name,
+                                   CrostiniResult::DISK_IMAGE_FAILED);
+    // Same for mappings, no longer valid.
+    EraseCommandUuid(&disk_image_uuid_to_guest_id_, vm_name);
+  }
 
   if (response->status() == vm_tools::concierge::VM_STATUS_FAILURE ||
-      response->status() == vm_tools::concierge::VM_STATUS_UNKNOWN) {
+      response->status() == vm_tools::concierge::VM_STATUS_UNKNOWN ||
+      response->status() ==
+          vm_tools::concierge::VM_STATUS_DISK_OP_IN_PROGRESS) {
     LOG(ERROR) << "Failed to start VM: " << response->failure_reason();
     // If we thought vms and containers were running before, they aren't now.
     running_vms_.erase(vm_name);
@@ -2740,6 +2761,8 @@ void CrostiniManager::OnStartTerminaVm(
 
   // Otherwise, record the vm start and run the callback after the VM
   // starts.
+  // TODO(crbug.com/568430332): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_EQ(response->status(), vm_tools::concierge::VM_STATUS_STARTING);
   bool wait_for_tremplin = running_vms_.find(vm_name) == running_vms_.end();
 
@@ -3159,7 +3182,7 @@ void CrostiniManager::OnSetUpLxdContainerUser(
       // possible cause is we weren't able to read the /etc/passwd file.
       // We're in one of the following cases:
       // - Users are already set up but hit a transient error reading the file
-      //   e.g. crbug/1216305. This would be a no-op so safe to continue.
+      //   e.g. crbug.com/40770402. This would be a no-op so safe to continue.
       // - The container is in a bad state e.g. file is missing entirely.
       //   Once we start the container (next step) the system will try to repair
       //   this. It won't recover enough for restart to succeed, but it will
@@ -3718,15 +3741,6 @@ void CrostiniManager::OnCancelImportLxdContainer(
   }
 }
 
-void CrostiniManager::OnPendingAppListUpdates(
-    const vm_tools::cicerone::PendingAppListUpdatesSignal& signal) {
-  guest_os::GuestId container_id(kCrostiniDefaultVmType, signal.vm_name(),
-                                 signal.container_name());
-  for (auto& observer : pending_app_list_updates_observers_) {
-    observer.OnPendingAppListUpdates(container_id, signal.count());
-  }
-}
-
 // TODO(danielng): Consider handling instant tethering.
 void CrostiniManager::ActiveNetworksChanged(
     const std::vector<const ash::NetworkState*>& active_networks) {
@@ -3915,9 +3929,10 @@ void CrostiniManager::CallRestarterStartLxdContainerFinishedForTesting(
     CrostiniManager::RestartId id,
     CrostiniResult result) {
   auto container_it = restarters_by_id_.find(id);
-  DCHECK(container_it != restarters_by_id_.end());
+  CHECK(container_it != restarters_by_id_.end(), base::NotFatalUntil::M160);
   auto restarter_it = restarters_by_container_.find(container_it->second);
-  DCHECK(restarter_it != restarters_by_container_.end());
+  CHECK(restarter_it != restarters_by_container_.end(),
+        base::NotFatalUntil::M160);
   restarter_it->second->StartLxdContainerFinished(result);
 }
 
@@ -3966,15 +3981,6 @@ void CrostiniManager::UnregisterContainer(
     terminal_provider_ids_.erase(it);
   }
 
-  auto* mount_registry =
-      guest_os::GuestOsServiceFactory::GetForProfile(profile_)
-          ->MountProviderRegistry();
-  it = mount_provider_ids_.find(container_id);
-  if (it != mount_provider_ids_.end()) {
-    mount_registry->Unregister(it->second);
-    mount_provider_ids_.erase(it);
-  }
-
   guest_os::GuestOsSharePathFactory::GetForProfile(profile_)->UnregisterGuest(
       container_id);
 }
@@ -3988,20 +3994,13 @@ void CrostiniManager::UnregisterAllContainers() {
   }
   terminal_provider_ids_.clear();
 
-  auto* mount_registry =
-      guest_os::GuestOsServiceFactory::GetForProfile(profile_)
-          ->MountProviderRegistry();
-  for (const auto& pair : mount_provider_ids_) {
-    mount_registry->Unregister(pair.second);
-  }
-  mount_provider_ids_.clear();
-
   auto* share_service =
       guest_os::GuestOsSharePathFactory::GetForProfile(profile_);
   // Copy the list since we're going to iterate+mutate.
   auto guests = base::flat_set<guest_os::GuestId>(share_service->ListGuests());
   for (const auto& guest : guests) {
-    if (guest.vm_type == kCrostiniDefaultVmType) {
+    if (guest.vm_type == kCrostiniDefaultVmType ||
+        guest.vm_type == kBaguetteDefaultVmType) {
       share_service->UnregisterGuest(guest);
     }
   }
@@ -4086,7 +4085,7 @@ void CrostiniManager::SetCreateOptionsUsed(
 
 bool CrostiniManager::FetchCreateOptions(const guest_os::GuestId& container_id,
                                          RestartOptions* options) {
-  DCHECK(options != nullptr);
+  CHECK(options != nullptr, base::NotFatalUntil::M160);
 
   const base::Value* create_options_val = guest_os::GetContainerPrefValue(
       profile_, container_id, guest_os::prefs::kContainerCreateOptions);

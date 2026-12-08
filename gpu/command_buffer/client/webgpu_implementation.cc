@@ -10,15 +10,16 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/feature_list.h"
 #include "base/notimplemented.h"
 #include "base/numerics/checked_math.h"
 #include "base/run_loop.h"
 #include "base/trace_event/trace_event.h"
-#include "base/types/optional_util.h"
 #include "gpu/command_buffer/client/dawn_client_memory_transfer_service.h"
 #include "gpu/command_buffer/client/dawn_client_serializer.h"
 #include "gpu/command_buffer/client/gpu_control.h"
 #include "gpu/command_buffer/client/shared_memory_limits.h"
+#include "gpu/config/gpu_finch_features.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 #define GPU_CLIENT_SINGLE_THREAD_CHECK()
@@ -27,6 +28,7 @@ namespace gpu {
 namespace webgpu {
 
 #if BUILDFLAG(USE_DAWN)
+
 DawnWireServices::~DawnWireServices() {
   wgpuDawnWireClientInstanceRelease(wgpu_instance_);
 }
@@ -35,10 +37,11 @@ DawnWireServices::DawnWireServices(
     WebGPUImplementation* webgpu_implementation,
     WebGPUCmdHelper* helper,
     MappedMemoryManager* mapped_memory,
-    std::unique_ptr<TransferBuffer> transfer_buffer,
-    bool support_locking)
-    : lock_(support_locking ? std::make_optional<base::Lock>() : std::nullopt),
-      memory_transfer_service_(mapped_memory),
+    std::unique_ptr<TransferBuffer> transfer_buffer)
+    : memory_transfer_service_(
+          mapped_memory,
+          base::FeatureList::IsEnabled(
+              features::kWebGPUUseDedicatedTransferBuffer)),
       serializer_(webgpu_implementation,
                   helper,
                   &memory_transfer_service_,
@@ -66,27 +69,33 @@ WGPUInstance DawnWireServices::GetWGPUInstance() const {
 
 void DawnWireServices::Disconnect() {
   {
-    base::AutoLockMaybe lock(OptionalToPtr(lock_));
+    base::AutoLock lock(lock_);
+    if (disconnected_) {
+      return;
+    }
     disconnected_ = true;
   }
-  wire_client_.Disconnect();
+  // Disconnect command-buffer-backed services before `wire_client_` because
+  // `wire_client_.Disconnect()` synchronously invokes callbacks that may tear
+  // down `WebGPUImplementation` and `WebGPUCmdHelper`.
   serializer_.Disconnect();
   memory_transfer_service_.Disconnect();
+  wire_client_.Disconnect();
 }
 
-void DawnWireServices::HandleCommands(const cmds::DawnReturnCommandsInfo& info,
-                                      size_t size) {
+void DawnWireServices::HandleCommands(
+    uint64_t trace_id,
+    base::span<const volatile uint8_t> commands) {
   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("gpu.dawn"), "DawnReturnCommands",
-              perfetto::TerminatingFlow::Global(
-                  info.header.return_data_header.trace_id));
+              perfetto::TerminatingFlow::Global(trace_id));
 
-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
+  base::AutoLock lock(lock_);
   if (disconnected_) {
     return;
   }
 
   // Commands from the GPU process are expected to be well-formed.
-  CHECK(wire_client_.HandleCommands(info.deserialized_buffer, size));
+  CHECK(wire_client_.HandleCommands(commands));
 }
 
 void DawnWireServices::ProcessEvents() {
@@ -96,29 +105,29 @@ void DawnWireServices::ProcessEvents() {
 dawn::wire::ReservedBuffer DawnWireServices::ReserveBuffer(
     WGPUDevice device,
     const WGPUBufferDescriptor* desc) {
-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
+  base::AutoLock lock(lock_);
   return wire_client_.ReserveBuffer(device, desc);
 }
 
 dawn::wire::ReservedTexture DawnWireServices::ReserveTexture(
     WGPUDevice device,
     const WGPUTextureDescriptor* desc) {
-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
+  base::AutoLock lock(lock_);
   return wire_client_.ReserveTexture(device, desc);
 }
 
 void DawnWireServices::Commit() {
-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
+  base::AutoLock lock(lock_);
   serializer_.Commit();
 }
 
 void DawnWireServices::SetAwaitingFlush(bool awaiting_flush) {
-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
+  base::AutoLock lock(lock_);
   serializer_.SetAwaitingFlush(awaiting_flush);
 }
 
 bool DawnWireServices::EnsureAwaitingFlush() {
-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
+  base::AutoLock lock(lock_);
   // If there is already a flush waiting, we don't need to flush.
   // We only want to ask for a flush on state transition from
   // false -> true.
@@ -132,7 +141,7 @@ bool DawnWireServices::EnsureAwaitingFlush() {
 }
 
 void DawnWireServices::FreeMappedResources(WebGPUCmdHelper* helper) {
-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
+  base::AutoLock lock(lock_);
   memory_transfer_service_.FreeHandles(helper);
 }
 #endif
@@ -146,15 +155,13 @@ WebGPUImplementation::WebGPUImplementation(
     WebGPUCmdHelper* helper,
     TransferBufferInterface* transfer_buffer,
     GpuControl* gpu_control,
-    bool support_locking)
+    scoped_refptr<base::SequencedTaskRunner> main_task_runner)
     : ImplementationBase(helper, transfer_buffer, gpu_control),
       helper_(helper),
-      main_task_runner_(support_locking
-                            ? base::SequencedTaskRunner::GetCurrentDefault()
-                            : nullptr) {}
+      main_task_runner_(std::move(main_task_runner)) {}
 
 WebGPUImplementation::~WebGPUImplementation() {
-  LoseContext();
+  lost_ = true;
 
   // Before destroying WebGPUImplementation, all mappable buffers
   // must be destroyed first. This means that all shared memory mappings are
@@ -164,7 +171,9 @@ WebGPUImplementation::~WebGPUImplementation() {
   // blocks that are no longer in use as free.
 #if BUILDFLAG(USE_DAWN)
   if (dawn_wire_) {
+    dawn_wire_->Disconnect();
     dawn_wire_->FreeMappedResources(helper_);
+    dawn_wire_.reset();
   }
 #endif
 
@@ -175,15 +184,6 @@ WebGPUImplementation::~WebGPUImplementation() {
   helper_->Finish();
 }
 
-void WebGPUImplementation::LoseContext() {
-  lost_ = true;
-#if BUILDFLAG(USE_DAWN)
-  if (dawn_wire_) {
-    dawn_wire_->Disconnect();
-  }
-#endif
-}
-
 gpu::ContextResult WebGPUImplementation::Initialize(
     const SharedMemoryLimits& limits) {
   TRACE_EVENT0("gpu", "WebGPUImplementation::Initialize");
@@ -192,6 +192,7 @@ gpu::ContextResult WebGPUImplementation::Initialize(
     return result;
   }
 
+#if BUILDFLAG(USE_DAWN)
   std::unique_ptr<TransferBuffer> transfer_buffer =
       std::make_unique<TransferBuffer>(helper_);
   if (!transfer_buffer->Initialize(
@@ -201,10 +202,8 @@ gpu::ContextResult WebGPUImplementation::Initialize(
     return gpu::ContextResult::kFatalFailure;
   }
 
-#if BUILDFLAG(USE_DAWN)
   dawn_wire_ = base::MakeRefCounted<DawnWireServices>(
-      this, helper_, mapped_memory_.get(), std::move(transfer_buffer),
-      main_task_runner_ != nullptr);
+      this, helper_, mapped_memory_.get(), std::move(transfer_buffer));
 #endif
 
   return gpu::ContextResult::kSuccess;
@@ -292,7 +291,17 @@ void WebGPUImplementation::SetGLError(GLenum error,
 
 // GpuControlClient implementation.
 void WebGPUImplementation::OnGpuControlLostContext() {
-  LoseContext();
+  lost_ = true;
+#if BUILDFLAG(USE_DAWN)
+  if (dawn_wire_) {
+    // Post `Disconnect` to `main_task_runner_` so Dawn callbacks (such as
+    // `device.lost`) run in a fresh call stack and cannot re-entrantly destroy
+    // `this`.
+    CHECK(main_task_runner_);
+    main_task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(&DawnWireServices::Disconnect, dawn_wire_));
+  }
+#endif
 
   // This should never occur more than once.
   DCHECK(!lost_context_callback_run_);
@@ -333,22 +342,18 @@ void WebGPUImplementation::OnGpuControlReturnData(
     case DawnReturnDataType::kDawnCommands: {
       CHECK_GE(data.size(), sizeof(cmds::DawnReturnCommandsInfo));
 
-      const cmds::DawnReturnCommandsInfo* dawn_return_commands_info =
-          reinterpret_cast<const cmds::DawnReturnCommandsInfo*>(data.data());
       dawn_wire_->HandleCommands(
-          *dawn_return_commands_info,
-          data.size() -
-              offsetof(cmds::DawnReturnCommandsInfo, deserialized_buffer));
+          dawnReturnDataHeader.trace_id,
+          data.subspan(
+              offsetof(cmds::DawnReturnCommandsInfo, deserialized_buffer)));
 
-      // Call ProcessEvents now, potentially posting the task to do so to the
-      // runner if necessary.
-      if (main_task_runner_) {
-        main_task_runner_->PostTask(
-            FROM_HERE, base::BindOnce(&DawnWireServices::ProcessEvents,
-                                      dawn_wire_->AsWeakPtr()));
-      } else {
-        dawn_wire_->ProcessEvents();
-      }
+      // Call ProcessEvents now, always posting the task to do so to the
+      // runner to handle the callbacks in a fresh call stack to avoid
+      // re-entrancy.
+      CHECK(main_task_runner_);
+      main_task_runner_->PostTask(
+          FROM_HERE, base::BindOnce(&DawnWireServices::ProcessEvents,
+                                    dawn_wire_->AsWeakPtr()));
     } break;
 
     default:

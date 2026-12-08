@@ -6,12 +6,12 @@
 
 #include <stdint.h>
 
+#include "ash/constants/chrome_pref_names.h"
 #include "base/files/file_path.h"
 #include "base/json/json_writer.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/dbus/cros_disks/cros_disks_client.h"
@@ -195,8 +195,9 @@ class AppInstallEventLoggerTest : public testing::Test {
     event_.set_event_type(em::AppInstallReportLogEvent::CANCELED);
     RunAndVerifyAdd(
         [&]() {
-          logger_ =
-              std::make_unique<ArcAppInstallEventLogger>(&delegate_, &profile_);
+          logger_ = std::make_unique<ArcAppInstallEventLogger>(
+              TestingBrowserProcess::GetGlobal()->local_state(), &delegate_,
+              &profile_, base::FilePath(kStatefulPath));
         },
         {});
     event_.set_event_type(em::AppInstallReportLogEvent::SUCCESS);
@@ -362,7 +363,6 @@ TEST_F(AppInstallEventLoggerTest, DoesNotAddsAndroidId) {
 // added with valid disk space info.
 TEST_F(AppInstallEventLoggerTest, AddSetsDiskSpaceInfo) {
   CreateLogger();
-  logger_->SetStatefulPathForTesting(base::FilePath(kStatefulPath));
 
   event_.set_timestamp(kTimestamp);
   std::unique_ptr<em::AppInstallReportLogEvent> event =
@@ -395,7 +395,6 @@ TEST_F(AppInstallEventLoggerTest, AddSetsDiskSpaceInfo) {
 // before posting the background task.
 TEST_F(AppInstallEventLoggerTest, AddSetsTimestampAndDiskSpaceInfo) {
   CreateLogger();
-  logger_->SetStatefulPathForTesting(base::FilePath(kStatefulPath));
 
   std::unique_ptr<em::AppInstallReportLogEvent> event =
       std::make_unique<em::AppInstallReportLogEvent>();
@@ -429,7 +428,6 @@ TEST_F(AppInstallEventLoggerTest, AddSetsTimestampAndDiskSpaceInfo) {
 
 TEST_F(AppInstallEventLoggerTest, UpdatePolicy) {
   CreateLogger();
-  logger_->SetStatefulPathForTesting(base::FilePath(kStatefulPath));
 
   PolicyMap new_policy_map;
 
@@ -490,12 +488,12 @@ TEST_F(AppInstallEventLoggerTest, UpdatePolicy) {
   EXPECT_GT(stateful_free, 0);
 
   // To avoid extra logging.
-  g_browser_process->local_state()->SetBoolean(prefs::kWasRestarted, true);
+  g_browser_process->local_state()->SetBoolean(ash::chrome_prefs::kWasRestarted,
+                                               true);
 }
 
 TEST_F(AppInstallEventLoggerTest, PolicySuccessRate_AddPolicyData) {
   CreateLogger();
-  logger_->SetStatefulPathForTesting(base::FilePath(kStatefulPath));
   PolicyMap policy = CreatePolicyWithForceInstalls({kPackageName});
 
   logger_->OnPolicyUpdated(PolicyNamespace(), /* previous */ PolicyMap(),
@@ -504,7 +502,6 @@ TEST_F(AppInstallEventLoggerTest, PolicySuccessRate_AddPolicyData) {
 
 TEST_F(AppInstallEventLoggerTest, PolicySuccessRate_UpdatePolicySuccessRate) {
   CreateLogger();
-  logger_->SetStatefulPathForTesting(base::FilePath(kStatefulPath));
   logger_->UpdatePolicySuccessRate(kPackageName, true);
 }
 

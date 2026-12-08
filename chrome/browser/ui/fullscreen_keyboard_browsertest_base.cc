@@ -11,21 +11,25 @@
 #include "base/strings/to_string.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/view_ids.h"
+#include "chrome/browser/ui/views/toolbar/webui_test_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_utils.h"
 #include "third_party/blink/public/common/switches.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -72,9 +76,7 @@ bool FullscreenKeyboardBrowserTestBase::IsActiveTabFullscreen() const {
 }
 
 bool FullscreenKeyboardBrowserTestBase::IsInBrowserFullscreen() const {
-  return GetActiveBrowser()
-      ->GetFeatures()
-      .exclusive_access_manager()
+  return ExclusiveAccessManager::From(GetActiveBrowser())
       ->fullscreen_controller()
       ->IsFullscreenForBrowser();
 }
@@ -93,7 +95,7 @@ int FullscreenKeyboardBrowserTestBase::GetTabCount() const {
 }
 
 size_t FullscreenKeyboardBrowserTestBase::GetBrowserCount() const {
-  return chrome::GetTotalBrowserCount();
+  return GlobalBrowserCollection::GetInstance()->GetSize();
 }
 
 BrowserWindowInterface* FullscreenKeyboardBrowserTestBase::GetActiveBrowser()
@@ -104,11 +106,12 @@ BrowserWindowInterface* FullscreenKeyboardBrowserTestBase::GetActiveBrowser()
 BrowserWindowInterface*
 FullscreenKeyboardBrowserTestBase::CreateNewBrowserInstance() {
   BrowserWindowInterface* const first_instance = GetActiveBrowser();
-  const size_t initial_browser_count = GetBrowserCount();
+  ui_test_utils::BrowserCreatedObserver creation_observer;
   EXPECT_NO_FATAL_FAILURE(SendShortcut(ui::VKEY_N));
-  WaitForBrowserCount(initial_browser_count + 1);
-  BrowserWindowInterface* const second_instance = GetActiveBrowser();
+  BrowserWindowInterface* const second_instance = creation_observer.Wait();
+  ui_test_utils::WaitForBrowserSetLastActive(second_instance);
   EXPECT_NE(first_instance, second_instance);
+  WaitForInitialWebUIToolbar(second_instance);
 
   return second_instance;
 }
@@ -158,8 +161,11 @@ void FullscreenKeyboardBrowserTestBase::StartFullscreenLockPage() {
   ui_test_utils::NavigateToURLWithDisposition(
       GetActiveBrowser(),
       GetEmbeddedTestServer()->GetURL(kFullscreenKeyboardLockHTML),
-      WindowOpenDisposition::CURRENT_TAB,
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  ASSERT_NO_FATAL_FAILURE(FocusOnLastActiveBrowser());
+  GetActiveWebContents()->Focus();
+  ui_test_utils::FocusView(GetActiveBrowser(), VIEW_ID_TAB_CONTAINER);
 }
 
 void FullscreenKeyboardBrowserTestBase::SendShortcut(ui::KeyboardCode key,
@@ -195,9 +201,7 @@ void FullscreenKeyboardBrowserTestBase::SendShiftShortcut(
 void FullscreenKeyboardBrowserTestBase::SendFullscreenShortcutAndWait() {
   // On MacOSX, entering and exiting fullscreen are not synchronous. So we wait
   // for the observer to notice the change of fullscreen state.
-  bool current = GetActiveBrowser()
-                     ->GetFeatures()
-                     .exclusive_access_manager()
+  bool current = ExclusiveAccessManager::From(GetActiveBrowser())
                      ->context()
                      ->IsFullscreen();
   ui_test_utils::FullscreenWaiter waiter(
@@ -227,6 +231,8 @@ void FullscreenKeyboardBrowserTestBase::SendFullscreenShortcutAndWait() {
 #if !BUILDFLAG(IS_MAC)
   waiter.Wait();
 #endif
+  GetActiveWebContents()->Focus();
+  ui_test_utils::FocusView(GetActiveBrowser(), VIEW_ID_TAB_CONTAINER);
 }
 
 void FullscreenKeyboardBrowserTestBase::SendJsFullscreenShortcutAndWait() {
@@ -237,6 +243,8 @@ void FullscreenKeyboardBrowserTestBase::SendJsFullscreenShortcutAndWait() {
   expected_result_ += "KeyS ctrl:false shift:false alt:false meta:false\n";
   waiter.Wait();
   ASSERT_TRUE(IsActiveTabFullscreen());
+  GetActiveWebContents()->Focus();
+  ui_test_utils::FocusView(GetActiveBrowser(), VIEW_ID_TAB_CONTAINER);
 }
 
 void FullscreenKeyboardBrowserTestBase::SendEscape() {
@@ -253,6 +261,8 @@ void FullscreenKeyboardBrowserTestBase::
       GetActiveBrowser(), ui::VKEY_ESCAPE, false, false, false, false));
   waiter.Wait();
   ASSERT_FALSE(IsActiveTabFullscreen());
+  GetActiveWebContents()->Focus();
+  ui_test_utils::FocusView(GetActiveBrowser(), VIEW_ID_TAB_CONTAINER);
 }
 
 void FullscreenKeyboardBrowserTestBase::SendShortcutsAndExpectPrevented() {
@@ -306,7 +316,7 @@ void FullscreenKeyboardBrowserTestBase::SendShortcutsAndExpectNotPrevented(
             "</script></html>";
         ui_test_utils::NavigateToURLWithDisposition(
             this->GetActiveBrowser(), GURL("data:text/html," + page),
-            WindowOpenDisposition::CURRENT_TAB,
+            ui::mojom::WindowOpenDisposition::kCurrentTab,
             ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
         ASSERT_NO_FATAL_FAILURE(this->SendJsFullscreenShortcutAndWait());
       }
@@ -364,10 +374,13 @@ void FullscreenKeyboardBrowserTestBase::SendShortcutsAndExpectNotPrevented(
 
   ASSERT_NO_FATAL_FAILURE(enter_fullscreen());
 
+  ui_test_utils::BrowserCreatedObserver creation_observer;
   // A new window should be created and focused.
   ASSERT_NO_FATAL_FAILURE(SendShortcut(ui::VKEY_N));
-  WaitForBrowserCount(initial_browser_count + 1);
+  BrowserWindowInterface* new_browser = creation_observer.Wait();
+  ui_test_utils::WaitForBrowserSetLastActive(new_browser);
   ASSERT_EQ(initial_browser_count + 1, GetBrowserCount());
+  WaitForInitialWebUIToolbar(new_browser);
 
   ASSERT_NO_FATAL_FAILURE(enter_fullscreen());
 
@@ -418,10 +431,13 @@ void FullscreenKeyboardBrowserTestBase::VerifyShortcutsAreNotPrevented() {
   WaitForTabCount(initial_tab_count);
   ASSERT_EQ(initial_active_index, GetActiveTabIndex());
 
+  ui_test_utils::BrowserCreatedObserver creation_observer;
   // A new window should be created and focused.
   ASSERT_NO_FATAL_FAILURE(SendShortcut(ui::VKEY_N));
-  WaitForBrowserCount(initial_browser_count + 1);
+  BrowserWindowInterface* new_browser = creation_observer.Wait();
+  ui_test_utils::WaitForBrowserSetLastActive(new_browser);
   ASSERT_EQ(initial_browser_count + 1, GetBrowserCount());
+  WaitForInitialWebUIToolbar(new_browser);
 
   // The newly created window should be closed.
   ASSERT_NO_FATAL_FAILURE(SendShiftShortcut(ui::VKEY_W));
@@ -455,6 +471,7 @@ std::string FullscreenKeyboardBrowserTestBase::GetFullscreenFramePath() {
 
 void FullscreenKeyboardBrowserTestBase::SetUpOnMainThread() {
   ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(GetActiveBrowser()));
+  WaitForInitialWebUIToolbar(GetActiveBrowser());
 }
 
 void FullscreenKeyboardBrowserTestBase::SetUpCommandLine(

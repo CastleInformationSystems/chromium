@@ -8,7 +8,11 @@
 #include <vector>
 
 #include "cc/cc_export.h"
-#include "cc/metrics/event_latency_tracker.h"
+#include "cc/metrics/latency_data.h"
+
+namespace viz {
+struct BeginFrameArgs;
+}
 
 namespace cc {
 
@@ -17,13 +21,9 @@ class CC_EXPORT CustomMetricRecorder {
  public:
   static CustomMetricRecorder* Get();
 
-  // Invoked to report "PercentDroppedFrames_1sWindow2".
-  virtual void ReportPercentDroppedFramesInOneSecondWindow2(double percent) = 0;
-
   // Invoked to report event latencies.
-  virtual void ReportEventLatency(
-      const viz::BeginFrameArgs& args,
-      std::vector<EventLatencyTracker::LatencyData> latencies) = 0;
+  virtual void ReportEventLatency(const viz::BeginFrameArgs& args,
+                                  std::vector<LatencyData> latencies) = 0;
 
  protected:
   CustomMetricRecorder();

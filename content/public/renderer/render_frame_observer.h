@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/time/time.h"
@@ -28,6 +28,7 @@
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
+#include "third_party/blink/public/mojom/scroll/scroll_enums.mojom-shared.h"
 #include "third_party/blink/public/web/web_meaningful_layout.h"
 #include "third_party/blink/public/web/web_navigation_type.h"
 #include "third_party/blink/public/web/web_performance_metrics_for_reporting.h"
@@ -83,10 +84,6 @@ class CONTENT_EXPORT RenderFrameObserver {
   // Called when the RenderFrame visiblity is changed.
   virtual void WasHidden() {}
   virtual void WasShown() {}
-
-  // Called when the RenderFrame's visibility status changes.
-  virtual void OnFrameVisibilityChanged(
-      blink::mojom::FrameVisibility render_status) {}
 
   // Navigation callbacks.
   //
@@ -144,18 +141,11 @@ class CONTENT_EXPORT RenderFrameObserver {
   virtual void WillReleaseScriptContext(v8::Local<v8::Context> context,
                                         int32_t world_id) {}
   virtual void DidClearWindowObject() {}
-  virtual void DidChangeScrollOffset() {}
+  virtual void DidChangeScrollOffset(blink::mojom::ScrollType) {}
   virtual void WillSubmitForm(const blink::WebFormElement& form) {}
   virtual void DidMatchCSS(
       const std::vector<blink::WebString>& newly_matching_selectors,
       const std::vector<blink::WebString>& stopped_matching_selectors) {}
-
-  // Called when the RenderFrame creates a FencedFrame and provides the
-  // RemoteFrameToken to identify the `blink::RemoteFrame` to the inner
-  // RenderFrame. This is called immediately after the FencedFrame is created
-  // in the browser and the `blink::RemoteFrame` initialized in this renderer.
-  virtual void DidCreateFencedFrame(
-      const blink::RemoteFrameToken& placeholder_token) {}
 
   // Called when same-document navigation finishes.
   // This is the only callback for same-document navigations,
@@ -207,25 +197,34 @@ class CONTENT_EXPORT RenderFrameObserver {
   // user interaction can be built up from multiple input events (e.g. keydown
   // then keyup). Each of these events has an input to next frame latency. This
   // reports the timings of the max input-to-frame latency for each interaction.
-  // `max_event_start` is when input was received, `max_event_end` is when
-  // the next frame was presented, `max_event_queued_main_thread` is when the
-  // input was queued and `max_event_commit_finish` is when the next commit
-  // finished after event has been processed. See
-  // https://web.dev/inp/#whats-in-an-interaction for more detailed motivation
-  // and explanation.
+  // `max_event_start`: when input was received.
+  // `max_event_queued_main_thread`: when the input was queued.
+  // `max_event_processing_start`: when input event processing started.
+  // `max_event_commit_finish`: when the next commit finished after the event
+  // was processed.
+  // `max_event_end`: when the next frame was presented.
+  // `interaction_offset`: unique interaction index within the frame.
+  // `performance_timeline_navigation_id`: the Performance Timeline navigation
+  // ID (1 for the initial document navigation, 2+ for subsequent soft
+  // navigations in the document; distinct from browser-side navigation IDs).
+  // See https://web.dev/inp/#whats-in-an-interaction for more detailed
+  // motivation and explanation.
   virtual void DidObserveUserInteraction(
       base::TimeTicks max_event_start,
       base::TimeTicks max_event_queued_main_thread,
+      base::TimeTicks max_event_processing_start,
       base::TimeTicks max_event_commit_finish,
       base::TimeTicks max_event_end,
-      uint64_t interaction_offset) {}
+      uint64_t interaction_offset,
+      uint64_t performance_timeline_navigation_id) {}
 
   // Notification when the First Scroll Delay becomes available.
   virtual void DidObserveFirstScrollDelay(base::TimeDelta first_scroll_delay) {}
 
   // Notifications when a cpu timing update becomes available, when a frame
   // has performed at least 100ms of tasks.
-  virtual void DidChangeCpuTiming(base::TimeDelta time) {}
+  virtual void DidChangeCpuTiming(base::TimeDelta time,
+                                  base::TimeDelta ad_time) {}
 
   // Notification when the renderer uses a particular code path during a page
   // load. This is used for metrics collection.
@@ -263,6 +262,11 @@ class CONTENT_EXPORT RenderFrameObserver {
   virtual void DidObserveSoftNavigation(
       blink::SoftNavigationMetricsForReporting metrics) {}
 
+  // A new First Contentful Paint was observed for a soft navigation.
+  virtual void DidObserveSoftNavigationFirstContentfulPaint(
+      uint64_t performance_timeline_navigation_id,
+      base::TimeDelta first_contentful_paint) {}
+
   // A new largest contentful paint candidate relating to the most recent
   // soft navigation was observed. Also see DidObserveSoftNavigation().
   virtual void DidObserveSoftLargestContentfulPaint(
@@ -272,10 +276,16 @@ class CONTENT_EXPORT RenderFrameObserver {
   // This is called once for each animation frame containing any layout shift,
   // and receives the layout shift (LS) score for that frame.  The cumulative
   // layout shift (CLS) score can be inferred by summing the LS scores.
-  // |after_input_or_scroll| indicates whether the given |score| was observed
-  // after an input or scroll occurred in the associated document.
-  virtual void DidObserveLayoutShift(double score, bool after_input_or_scroll) {
-  }
+  // `score`: the layout shift score for the animation frame.
+  // `after_input_or_scroll`: whether the given `score` was observed after an
+  // input or scroll occurred in the associated document.
+  // `performance_timeline_navigation_id`: the Performance Timeline navigation
+  // ID (1 for the initial document navigation, 2+ for subsequent soft
+  // navigations in the document; distinct from browser-side navigation IDs).
+  virtual void DidObserveLayoutShift(
+      double score,
+      bool after_input_or_scroll,
+      uint64_t performance_timeline_navigation_id) {}
 
   // Notification when the renderer a response started, completed or canceled.
   // Complete or Cancel is guaranteed to be called for a response that started.
@@ -305,7 +315,7 @@ class CONTENT_EXPORT RenderFrameObserver {
   virtual void DidLoadResourceFromMemoryCache(
       const GURL& response_url,
       int request_id,
-      base::ByteCount encoded_body_length,
+      base::ByteSize encoded_body_length,
       const std::string& mime_type,
       bool from_archive) {}
 
@@ -315,7 +325,7 @@ class CONTENT_EXPORT RenderFrameObserver {
   // render frame.
   virtual void DidReceiveTransferSizeUpdate(
       int resource_id,
-      base::ByteCount received_data_length) {}
+      base::ByteSize received_data_length) {}
 
   // Called when the focused element has changed to |element|.
   virtual void FocusedElementChanged(const blink::WebElement& element) {}
@@ -329,26 +339,22 @@ class CONTENT_EXPORT RenderFrameObserver {
   // Called when a worker fetch context will be created.
   virtual void WillCreateWorkerFetchContext(blink::WebWorkerFetchContext*) {}
 
-  // For the main frame, called when the main frame's dimensions have changed,
-  // e.g. resizing a tab causes the document width to change; loading additional
-  // content causes the document height to increase; explicitly changing the
-  // height of the body element.
-  //
-  // For a subframe, called when the intersection rect between the main frame
-  // and the subframe has changed, e.g. the subframe is initially added; the
-  // subframe's position is updated explicitly or inherently (e.g. sticky
-  // position while the page is being scrolled).
-  virtual void OnMainFrameIntersectionChanged(
-      const gfx::Rect& main_frame_intersection_rect) {}
+  // Called when the main frame's document rectangle changed, e.g. resizing a
+  // tab causes the document width to change, or loading additional content
+  // causes the document height to increase. Only invoked on the outermost main
+  // frame.
+  virtual void OnMainFrameRectangleChanged(const gfx::Rect& main_frame_rect) {}
 
   // Called when the main frame's viewport rectangle (the viewport dimensions
   // and the scroll position) changed, e.g. the user scrolled the main frame or
-  // the viewport dimensions themselves changed. Only invoked on the main frame.
+  // the viewport dimensions themselves changed. Only invoked on the outermost
+  // main frame.
   virtual void OnMainFrameViewportRectangleChanged(
       const gfx::Rect& main_frame_viewport_rect) {}
 
   // Called when an ad element's geometry changed. An empty `ad_rect` is used to
-  // signal the removal of the element. Only invoked on the main frame.
+  // signal the removal of the element. Only invoked on the outermost main
+  // frame.
   virtual void OnMainFrameAdRectangleChanged(int element_id,
                                              const gfx::Rect& ad_rect) {}
 
@@ -379,12 +385,6 @@ class CONTENT_EXPORT RenderFrameObserver {
   virtual bool OnAssociatedInterfaceRequestForFrame(
       const std::string& interface_name,
       mojo::ScopedInterfaceEndpointHandle* handle);
-
-  // The dropped frames metrics is shared over shared-memory. The
-  // interested observer should invalidate |shared_memory| (by std::move()'ing
-  // it), and return true. All other observers should return false (default).
-  virtual bool SetUpDroppedFramesReporting(
-      base::ReadOnlySharedMemoryRegion& shared_memory_dropped_frames);
 
   RenderFrame* render_frame() const;
 

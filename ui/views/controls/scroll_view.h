@@ -11,7 +11,7 @@
 
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "ui/color/color_variant.h"
 #include "ui/compositor/layer_type.h"
 #include "ui/views/controls/focus_ring.h"
@@ -71,6 +71,25 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
 
   using ScrollViewCallbackList = base::RepeatingClosureList;
   using ScrollViewCallback = ScrollViewCallbackList::CallbackType;
+
+  // While held, the `ScrollView` will disable optimizations to prioritize the
+  // ability to synchronize other layout updates with scroll updates.
+  class VIEWS_EXPORT ScopedScrollSynchronizer : public ViewObserver {
+   public:
+    explicit ScopedScrollSynchronizer(base::PassKey<ScrollView>,
+                                      ScrollView& scroll_view);
+    ScopedScrollSynchronizer(const ScopedScrollSynchronizer&) = delete;
+    ScopedScrollSynchronizer& operator=(const ScopedScrollSynchronizer&) =
+        delete;
+    ~ScopedScrollSynchronizer() override;
+
+    // ViewObserver
+    void OnViewIsDeleting(View* observed_view) override;
+
+   private:
+    base::ScopedObservation<ScrollView, ViewObserver> scroll_view_observation_{
+        this};
+  };
 
   ScrollView();
 
@@ -181,7 +200,15 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
                                    bool fills_opaquely);
 
   // Direction of linear opacity gradient applied when overflow content exists.
-  enum class GradientDirection { kNone = 0, kHorizontal = 1, kVertical = 2 };
+  enum class GradientDirection {
+    kNone = 0,
+    kHorizontal = 1,
+    kVertical = 2,
+    kHorizontalLeading = 3,
+    kHorizontalTrailing = 4,
+    kVerticalLeading = 5,
+    kVerticalTrailing = 6,
+  };
 
   // Sets which direction a opacity gradient should be shown when content
   // overflows. Gradient can only be applied to one direction at a time, so in
@@ -197,7 +224,8 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   bool is_bounded() const { return max_height_ >= 0 && min_height_ >= 0; }
 
   // Retrieves the width/height reserved for scrollbars. These return 0 if the
-  // scrollbar has not yet been created or in the case of overlay scrollbars.
+  // scrollbar has not yet been created, if the scrollbar is not visible, or in
+  // the case of overlay scrollbars.
   int GetScrollBarLayoutWidth() const;
   int GetScrollBarLayoutHeight() const;
 
@@ -219,6 +247,10 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // along the horizontal and vertical axes respectively.
   bool IsHorizontalContentOverflowing() const;
   bool IsVerticalContentOverflowing() const;
+
+  // Ensures that this will disabled optimizations to prioritize the ability
+  // to synchronize other layout updates with scrolling updates.
+  std::unique_ptr<ScopedScrollSynchronizer> EnableScrollSynchronization();
 
   // Called when |contents_| scrolled. This can be triggered by each single
   // event that is able to scroll the contents. KeyEvents like ui::VKEY_LEFT,
@@ -268,23 +300,12 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   void RegisterPostLayoutCallback(
       base::RepeatingCallback<void(ScrollView*)> post_layout_callback);
 
-  // Registers a callback that will be invoked after the compositor has
-  // submitted the next successful frame following the next layout pass. Waiting
-  // for the next frame post layout is necessary as a given layout pass will not
-  // be reflected on a content view's layer until a frame has been produced.
-  // Failing to wait for frame production will result in incorrect scroll
-  // behavior of APIs such as `ScrollToOffset()` and `ScrollByOffset()`.
-  // TODO(tluk): Remove this once remaining callsites have been migrated.
-  void RegisterNextSuccessfulFramePostLayoutCallback(
-      base::OnceClosure callback);
-
   bool is_scrolling() const {
     return horiz_sb_->is_scrolling() || vert_sb_->is_scrolling();
   }
 
-  void SetUseContentsPreferredSize(bool use_contents_preferred_size) {
-    use_contents_preferred_size_ = use_contents_preferred_size;
-  }
+  bool GetUseContentsPreferredSize() const;
+  void SetUseContentsPreferredSize(bool use_contents_preferred_size);
 
  private:
   friend class test::ScrollViewTestApi;
@@ -359,6 +380,9 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // scrolling content within the viewport.
   void UpdateOverflowIndicatorVisibility(const gfx::PointF& offset);
 
+  void OnScopedScrollSynchronizerDestroyed();
+  void UpdateMainSideScrollingEnabledState();
+
   View* GetContentsViewportForTest() const;
 
   // Update gradient mask for a single direction - horizontal or vertical.
@@ -386,18 +410,18 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   raw_ptr<ScrollBar> vert_sb_;
 
   // Corner view.
-  std::unique_ptr<View> corner_view_;
+  raw_ptr<View> corner_view_;
 
   // Hidden content indicators
   // TODO(crbug.com/40742414): Use preferred width/height instead of
   // thickness members.
-  std::unique_ptr<View> more_content_left_ = std::make_unique<Separator>();
+  raw_ptr<View> more_content_left_;
   int more_content_left_thickness_ = Separator::kThickness;
-  std::unique_ptr<View> more_content_top_ = std::make_unique<Separator>();
+  raw_ptr<View> more_content_top_;
   int more_content_top_thickness_ = Separator::kThickness;
-  std::unique_ptr<View> more_content_right_ = std::make_unique<Separator>();
+  raw_ptr<View> more_content_right_;
   int more_content_right_thickness_ = Separator::kThickness;
-  std::unique_ptr<View> more_content_bottom_ = std::make_unique<Separator>();
+  raw_ptr<View> more_content_bottom_;
   int more_content_bottom_thickness_ = Separator::kThickness;
 
   // The min and max height for the bounded scroll view. These are negative
@@ -452,8 +476,6 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // Post-layout callback.
   base::RepeatingCallback<void(ScrollView*)> post_layout_callback_;
 
-  base::OnceClosure next_successful_frame_post_layout_callback_;
-
   GradientDirection gradient_direction_ = GradientDirection::kNone;
 
   // Track if the leading gradient is shown
@@ -462,7 +484,7 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // Track if the trailing gradient is shown
   bool is_trailing_gradient_visible_ = false;
 
-  base::WeakPtrFactory<ScrollView> weak_ptr_factory_{this};
+  int scroll_synchronizer_count_ = 0;
 };
 
 // When building with GCC this ensures that an instantiation of the

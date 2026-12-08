@@ -35,7 +35,7 @@ assert_eq!(locale, "ja-Latn-alalc97-fonipa".parse::<Locale>().unwrap());
 ```
 
 ```rust
-use icu::locale::{locale, LocaleExpander, TransformResult};
+use icu::locale::{LocaleExpander, TransformResult, locale};
 
 let lc = LocaleExpander::new_common();
 
@@ -49,7 +49,7 @@ assert_eq!(locale, locale!("zh-Hant-TW"));
 ```
 
 ```rust
-use icu::locale::{locale, LocaleExpander, TransformResult};
+use icu::locale::{LocaleExpander, TransformResult, locale};
 use writeable::assert_writeable_eq;
 
 let lc = LocaleExpander::new_common();
@@ -64,9 +64,9 @@ assert_eq!(locale, locale!("zh"));
 ```
 
 [`ICU4X`]: ../icu/index.html
-[`CLDR`]: http://cldr.unicode.org/
+[`CLDR`]: https://cldr.unicode.org/
 [`UTS #35: Unicode LDML 3. Likely Subtags`]: https://www.unicode.org/reports/tr35/#Likely_Subtags.
-[`UTS #35: Unicode LDML 3. LocaleId Canonicalization`]: http://unicode.org/reports/tr35/#LocaleId_Canonicalization,
+[`UTS #35: Unicode LDML 3. LocaleId Canonicalization`]: https://unicode.org/reports/tr35/#LocaleId_Canonicalization,
 
 <!-- cargo-rdme end -->
 

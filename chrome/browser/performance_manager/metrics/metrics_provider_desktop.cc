@@ -4,15 +4,13 @@
 
 #include "chrome/browser/performance_manager/metrics/metrics_provider_desktop.h"
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/power_monitor/cpu_frequency_utils.h"
 #include "base/process/process_metrics.h"
 #include "base/strings/strcat.h"
 #include "base/system/sys_info.h"
-#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/timer/timer.h"
 #include "base/trace_event/trace_event.h"
@@ -26,6 +24,7 @@
 #include "ui/accessibility/platform/ax_platform_node.h"
 
 #if BUILDFLAG(IS_WIN)
+#include "base/time/time.h"
 #include "base/win/registry.h"
 #endif
 
@@ -337,17 +336,17 @@ class ScopedTimeInModeTracker {
 
 // static
 MetricsProviderDesktop* MetricsProviderDesktop::GetInstance() {
-  DCHECK(g_metrics_provider);
+  CHECK(g_metrics_provider, base::NotFatalUntil::M163);
   return g_metrics_provider;
 }
 
 MetricsProviderDesktop::~MetricsProviderDesktop() {
-  DCHECK_EQ(this, g_metrics_provider);
+  CHECK_EQ(this, g_metrics_provider, base::NotFatalUntil::M163);
   g_metrics_provider = nullptr;
 }
 
 void MetricsProviderDesktop::Initialize() {
-  DCHECK(!initialized_);
+  CHECK(!initialized_, base::NotFatalUntil::M163);
 
   pref_change_registrar_.Init(local_state_);
   pref_change_registrar_.Add(
@@ -397,10 +396,8 @@ void MetricsProviderDesktop::ProvideCurrentSessionData(
 }
 
 MetricsProviderDesktop::MetricsProviderDesktop(PrefService* local_state)
-    : local_state_(local_state),
-      disk_metrics_getter_(
-          base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()})) {
-  DCHECK(!g_metrics_provider);
+    : local_state_(local_state) {
+  CHECK(!g_metrics_provider, base::NotFatalUntil::M163);
   g_metrics_provider = this;
 
 #if SHOULD_COLLECT_CPU_FREQUENCY_METRICS()
@@ -524,7 +521,7 @@ void MetricsProviderDesktop::RecordCpuFrequencyMetrics(
   base::UmaHistogramBoolean("CPU.Experimental.CpuEstimationTaskMigrated",
                             cpu_throughput->migrated);
 
-  std::optional<double> cpu_frequency_percent = std::nullopt;
+  std::optional<double> cpu_frequency_percent;
   if (!cpu_throughput->migrated) {
     // Don't record frequency metrics if the code migrated from one CPU to
     // another in the middle of the estimation loop. This is because the nominal
@@ -599,28 +596,28 @@ void MetricsProviderDesktop::PostCpuFrequencyEstimation() {
 
 void MetricsProviderDesktop::RecordDiskMetrics() {
   if (!pending_disk_metrics_) {
-    // The measurements aren't ready yet, don't report anything.
+    // The measurements aren't ready yet, or the disk query failed.
     return;
   }
 
-  if (pending_disk_metrics_->free_bytes.is_negative() ||
-      !pending_disk_metrics_->total_bytes.is_positive()) {
+  base::SysInfo::DiskSpaceInfo disk_metrics = *pending_disk_metrics_;
+  pending_disk_metrics_.reset();
+
+  if (disk_metrics.total.is_zero()) {
+    // Avoid division by 0.
     return;
   }
 
   base::UmaHistogramCustomCounts(
       "PerformanceManager.DiskStats.UserDataDirFreeSpaceMb",
-      pending_disk_metrics_->free_bytes.InMiB(), 0,
+      disk_metrics.available.InMiB(), 0,
       base::GiB(10)
           .InMiB(),  // It's fine to bucket everything >10Gb as "large enough"
       100);
   // Also report as a percentage of capacity
   base::UmaHistogramPercentage(
       "PerformanceManager.DiskStats.UserDataDirFreeSpacePercent",
-      pending_disk_metrics_->free_bytes.InBytes() * 100 /
-          pending_disk_metrics_->total_bytes.InBytes());
-
-  pending_disk_metrics_ = std::nullopt;
+      disk_metrics.available.InBytes() * 100 / disk_metrics.total.InBytes());
 }
 
 void MetricsProviderDesktop::PostDiskMetricsTask() {
@@ -634,35 +631,15 @@ void MetricsProviderDesktop::PostDiskMetricsTask() {
   ProfileManager* profile_manager = g_browser_process->profile_manager();
   const base::FilePath& user_data_dir = profile_manager->user_data_dir();
 
-  disk_metrics_getter_
-      .AsyncCall(&MetricsProviderDesktop::DiskMetricsThreadPoolGetter::
-                     ComputeDiskMetrics)
-      .WithArgs(user_data_dir)
-      .Then(base::BindOnce(&MetricsProviderDesktop::SavePendingDiskMetrics,
-                           base::Unretained(this)));
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce(&base::SysInfo::AmountOfDiskSpace, user_data_dir),
+      base::BindOnce(&MetricsProviderDesktop::SavePendingDiskMetrics,
+                     weak_factory_.GetWeakPtr()));
 }
 
-void MetricsProviderDesktop::SetDiskMetricsForTesting(
-    std::optional<DiskMetrics> metrics) {
-  disk_metrics_for_testing_ = metrics;
-}
-
-MetricsProviderDesktop::DiskMetrics
-MetricsProviderDesktop::DiskMetricsThreadPoolGetter::ComputeDiskMetrics(
-    const base::FilePath& user_data_dir) {
-  return {
-      .free_bytes = base::ByteCount(
-          base::SysInfo::AmountOfFreeDiskSpace(user_data_dir).value_or(-1)),
-      .total_bytes = base::ByteCount(
-          base::SysInfo::AmountOfTotalDiskSpace(user_data_dir).value_or(-1)),
-  };
-}
-
-void MetricsProviderDesktop::SavePendingDiskMetrics(DiskMetrics metrics) {
-  if (disk_metrics_for_testing_) {
-    pending_disk_metrics_ = *disk_metrics_for_testing_;
-    return;
-  }
+void MetricsProviderDesktop::SavePendingDiskMetrics(
+    std::optional<base::SysInfo::DiskSpaceInfo> metrics) {
   pending_disk_metrics_ = metrics;
 }
 

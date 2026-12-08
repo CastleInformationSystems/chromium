@@ -18,11 +18,11 @@
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component_test_api.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_test_utils.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_utils.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_test_util.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_util.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/alternative_state_name_map.h"
-#include "components/autofill/core/browser/geo/alternative_state_name_map_test_utils.h"
+#include "components/autofill/core/browser/geo/alternative_state_name_map_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -881,12 +881,12 @@ class MergeStatesWithCanonicalNamesTest
     AlternativeStateNameMap::GetInstance()
         ->ClearAlternativeStateNameMapForTesting();
 
-    autofill::test::PopulateAlternativeStateNameMapForTesting(
+    test::PopulateAlternativeStateNameMapForTesting(
         "XX", "CS",
         {{.canonical_name = "CanonicalState",
           .abbreviations = {"AS"},
           .alternative_names = {"CoolState"}}});
-    autofill::test::PopulateAlternativeStateNameMapForTesting(
+    test::PopulateAlternativeStateNameMapForTesting(
         "XX", "OS",
         {{.canonical_name = "OtherState",
           .abbreviations = {"OS"},
@@ -939,8 +939,8 @@ TEST_P(MergeStatesWithCanonicalNamesTest, MergeTest) {
   SetTestValues(newer_address.Root(), newer_values);
 
   EXPECT_EQ(
-      test_case.is_mergeable,
-      older_address.Root()->IsMergeableWithComponent(*newer_address.Root()));
+      older_address.Root()->IsMergeableWithComponent(*newer_address.Root()),
+      test_case.is_mergeable);
 
   AddressComponentsStore expectation_address =
       i18n_model_definition::CreateAddressComponentModel();
@@ -3185,11 +3185,7 @@ struct HouseNumberTestCase {
 
 class AutofillStructuredAddressHouseNumberTest
     : public AutofillStructuredAddress,
-      public testing::WithParamInterface<HouseNumberTestCase> {
- private:
-  base::test::ScopedFeatureList features_{
-      features::kAutofillEnableStreetAddressMergeModes};
-};
+      public testing::WithParamInterface<HouseNumberTestCase> {};
 
 // TODO(crbug.com/447111009) Reenable when fixed.
 TEST_P(AutofillStructuredAddressHouseNumberTest,
@@ -3238,15 +3234,10 @@ struct MergeChildrenAndReformatTestCase {
 
 class AutofillStructuredAddressMergeReformatTest
     : public AutofillStructuredAddress,
-      public testing::WithParamInterface<MergeChildrenAndReformatTestCase> {
- private:
-  base::test::ScopedFeatureList features_{
-      features::kAutofillEnableStreetAddressMergeModes};
-};
+      public testing::WithParamInterface<MergeChildrenAndReformatTestCase> {};
 
 // Tests that the merge and reformat logic works as expected for different
-// countries with the `kAutofillEnableStreetAddressMergeModes` feature
-// enabled.
+// countries.
 // TODO(crbug.com/447111009) Reenable when fix is present.
 TEST_P(AutofillStructuredAddressMergeReformatTest, DISABLED_MergeAndReformat) {
   const MergeChildrenAndReformatTestCase& test_case = GetParam();

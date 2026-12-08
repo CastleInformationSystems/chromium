@@ -33,8 +33,8 @@ message UserConsentTypes {
   // ===========================================================================
   // Keep sorted alphabetically.
   // Don't forget to update proto_visitors.h and potentially
-  // proto_enum_conversions.{h, cc}. Never TBR proto changes, because they need
-  // to be manually imported on the Sync server.
+  // proto_enum_conversions.{h, cc}. Proto changes need to be manually
+  // imported on the Sync server.
   // ===========================================================================
 
   // The user consent for the ARC Backup And Restore feature. The consent
@@ -184,5 +184,14 @@ message UserConsentTypes {
     // The status of the Recorder speaker label consent. This specifies whether
     // the consent was given or not given/revoked.
     optional ConsentStatus status = 3;
+  }
+
+  // The User Consent for saving a new private pass to Google Wallet.
+  message WalletPrivatePassConsent {
+    // Ids of the strings in the save prompt presented to the user.
+    repeated int32 description_grd_ids = 1;
+
+    // Id of the string of the UI element the user clicked when consenting.
+    optional int32 confirmation_grd_id = 2;
   }
 }

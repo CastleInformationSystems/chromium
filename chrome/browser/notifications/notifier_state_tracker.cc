@@ -9,7 +9,11 @@
 #include <memory>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
+#include "base/notreached.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
@@ -107,7 +111,8 @@ bool NotifierStateTracker::IsNotifierEnabled(
 void NotifierStateTracker::SetNotifierEnabled(
     const NotifierId& notifier_id,
     bool enabled) {
-  DCHECK_NE(message_center::NotifierType::WEB_PAGE, notifier_id.type);
+  CHECK_NE(message_center::NotifierType::WEB_PAGE, notifier_id.type,
+           base::NotFatalUntil::M161);
 
   bool add_new_item = false;
   const char* pref_name = nullptr;
@@ -126,7 +131,7 @@ void NotifierStateTracker::SetNotifierEnabled(
     default:
       NOTREACHED();
   }
-  DCHECK(pref_name != nullptr);
+  CHECK(pref_name != nullptr, base::NotFatalUntil::M161);
 
   ScopedListPrefUpdate update(profile_->GetPrefs(), pref_name);
   base::ListValue& update_list = update.Get();
@@ -167,7 +172,8 @@ void NotifierStateTracker::OnExtensionUninstalled(
 
 void NotifierStateTracker::FirePermissionLevelChangedEvent(
     const NotifierId& notifier_id, bool enabled) {
-  DCHECK_EQ(message_center::NotifierType::APPLICATION, notifier_id.type);
+  CHECK_EQ(message_center::NotifierType::APPLICATION, notifier_id.type,
+           base::NotFatalUntil::M161);
   extensions::EventRouter* event_router =
       extensions::EventRouter::Get(profile_);
   if (!event_router) {
@@ -178,8 +184,8 @@ void NotifierStateTracker::FirePermissionLevelChangedEvent(
   extensions::api::notifications::PermissionLevel permission =
       enabled ? extensions::api::notifications::PermissionLevel::kGranted
               : extensions::api::notifications::PermissionLevel::kDenied;
-  base::ListValue args;
-  args.Append(extensions::api::notifications::ToString(permission));
+  auto args = base::MakeRefCounted<extensions::EventArgs>();
+  args->data.Append(extensions::api::notifications::ToString(permission));
   auto event = std::make_unique<extensions::Event>(
       extensions::events::NOTIFICATIONS_ON_PERMISSION_LEVEL_CHANGED,
       extensions::api::notifications::OnPermissionLevelChanged::kEventName,

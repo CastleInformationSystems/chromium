@@ -34,7 +34,6 @@
 #include "base/compiler_specific.h"
 #include "base/memory/values_equivalent.h"
 #include "base/notreached.h"
-#include "base/strings/to_string.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/platform/web_font_description.h"
 #include "third_party/blink/renderer/platform/geometry/evaluation_input.h"
@@ -42,6 +41,7 @@
 #include "third_party/blink/renderer/platform/wtf/hash_functions.h"
 #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string_hash.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hasher.h"
 
@@ -65,6 +65,8 @@ struct SameSizeAsFontDescription {
   FontSizeAdjust size_adjust_;
   ResolvedFontFeatures resolved_font_features_;
   FontSelectionRequest selection_request_;
+  FontSelectionValue original_slope_;
+  FontDescription::StyleSyntax style_syntax_;
   FieldsAsUnsignedType bitfields;
   AtomicString language_override_;
 };
@@ -76,27 +78,19 @@ bool FontDescription::use_subpixel_text_positioning_ = false;
 // static
 FontDescription FontDescription::CreateHashTableEmptyValue() {
   FontDescription result;
-  UNSAFE_TODO(memset(&result, 0, sizeof(FontDescription)));
+  result.fields_.hash_category_ = kHashEmptyValue;
   DCHECK(result.IsHashTableEmptyValue());
   return result;
 }
 
-FontDescription::FontDescription(HashTableDeletedValueType) {
-  UNSAFE_TODO(memset(this, 0, sizeof(FontDescription)));
+FontDescription::FontDescription(HashTableDeletedValueType)
+    : FontDescription() {
   fields_.hash_category_ = kHashDeletedValue;
 }
 
-FontDescription::FontDescription()
-    : specified_size_(0),
-      computed_size_(0),
-      adjusted_size_(0),
-      letter_spacing_(Length(0, Length::kFixed)),
-      word_spacing_(Length(0, Length::kFixed)),
-      font_selection_request_(kNormalWeightValue,
-                              kNormalWidthValue,
-                              kNormalSlopeValue) {
-  fields_.orientation_ = static_cast<unsigned>(FontOrientation::kHorizontal);
-  fields_.width_variant_ = kRegularWidth;
+FontDescription::FontDescription() {
+  fields_.orientation_ = std::to_underlying(FontOrientation::kHorizontal);
+  fields_.width_variant_ = std::to_underlying(FontWidthVariant::kRegular);
   fields_.variant_caps_ = kCapsNormal;
   fields_.is_absolute_size_ = false;
   fields_.generic_family_ = kNoFamily;
@@ -106,7 +100,7 @@ FontDescription::FontDescription()
   fields_.historical_ligatures_state_ = kNormalLigaturesState;
   fields_.contextual_ligatures_state_ = kNormalLigaturesState;
   fields_.keyword_size_ = 0;
-  fields_.font_smoothing_ = kAutoSmoothing;
+  fields_.font_smoothing_ = std::to_underlying(FontSmoothingMode::kAuto);
   fields_.text_rendering_ = kAutoTextRendering;
   fields_.synthetic_bold_ = false;
   fields_.synthetic_italic_ = false;
@@ -116,15 +110,15 @@ FontDescription::FontDescription()
   fields_.variant_numeric_ = FontVariantNumeric().fields_as_unsigned_;
   fields_.variant_east_asian_ = 0;
   fields_.subpixel_ascent_descent_ = false;
-  fields_.font_optical_sizing_ = OpticalSizing::kAutoOpticalSizing;
+  fields_.font_optical_sizing_ = std::to_underlying(OpticalSizing::kAuto);
   fields_.has_size_adjust_descriptor_ = false;
   fields_.hash_category_ = kHashRegularValue;
   fields_.font_synthesis_weight_ = kAutoFontSynthesisWeight;
   fields_.font_synthesis_style_ = kAutoFontSynthesisStyle;
   fields_.font_synthesis_small_caps_ = kAutoFontSynthesisSmallCaps;
   fields_.variant_position_ = kNormalVariantPosition;
-  fields_.variant_emoji_ = kNormalVariantEmoji;
-  fields_.text_spacing_trim_ = static_cast<unsigned>(TextSpacingTrim::kInitial);
+  fields_.variant_emoji_ = std::to_underlying(FontVariantEmoji::kNormal);
+  fields_.text_spacing_trim_ = std::to_underlying(TextSpacingTrim::kInitial);
 }
 
 FontDescription::FontDescription(const FontDescription&) = default;
@@ -140,6 +134,7 @@ bool FontDescription::operator==(const FontDescription& other) const {
          letter_spacing_ == other.letter_spacing_ &&
          word_spacing_ == other.word_spacing_ &&
          font_selection_request_ == other.font_selection_request_ &&
+         style_syntax_ == other.style_syntax_ &&
          fields_as_unsigned_.parts[0] == other.fields_as_unsigned_.parts[0] &&
          fields_as_unsigned_.parts[1] == other.fields_as_unsigned_.parts[1] &&
          (feature_settings_ == other.feature_settings_ ||
@@ -305,16 +300,16 @@ FontDescription FontDescription::SizeAdjustedFontDescription(
 FontCacheKey FontDescription::CacheKey(
     const FontFaceCreationParams& creation_params,
     bool is_unique_match) const {
-  unsigned options =
-      static_cast<unsigned>(fields_.variant_emoji_) << 10 |         // bit 11-12
-      static_cast<unsigned>(fields_.font_synthesis_style_) << 9 |   // bit 10
-      static_cast<unsigned>(fields_.font_synthesis_weight_) << 8 |  // bit 9
-      static_cast<unsigned>(fields_.font_optical_sizing_) << 7 |    // bit 8
-      static_cast<unsigned>(fields_.synthetic_italic_) << 6 |       // bit 7
-      static_cast<unsigned>(fields_.synthetic_bold_) << 5 |         // bit 6
-      static_cast<unsigned>(fields_.text_rendering_) << 3 |         // bits 4-5
-      static_cast<unsigned>(fields_.orientation_) << 1 |            // bit 2-3
-      static_cast<unsigned>(fields_.subpixel_text_position_);       // bit 1
+  uint32_t options =
+      static_cast<uint32_t>(fields_.variant_emoji_) << 10 |         // bit 11-12
+      static_cast<uint32_t>(fields_.font_synthesis_style_) << 9 |   // bit 10
+      static_cast<uint32_t>(fields_.font_synthesis_weight_) << 8 |  // bit 9
+      static_cast<uint32_t>(fields_.font_optical_sizing_) << 7 |    // bit 8
+      static_cast<uint32_t>(fields_.synthetic_italic_) << 6 |       // bit 7
+      static_cast<uint32_t>(fields_.synthetic_bold_) << 5 |         // bit 6
+      static_cast<uint32_t>(fields_.text_rendering_) << 3 |         // bits 4-5
+      static_cast<uint32_t>(fields_.orientation_) << 1 |            // bit 2-3
+      static_cast<uint32_t>(fields_.subpixel_text_position_);       // bit 1
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   float device_scale_factor_for_key = FontCache::DeviceScaleFactor();
@@ -389,14 +384,12 @@ void FontDescription::UpdateTypesettingFeatures() {
     fields_.typesetting_features_ |= blink::kCaps;
 }
 
-unsigned FontDescription::StyleHashWithoutFamilyList() const {
-  unsigned hash = 0;
-  const FontFeatureSettings* settings = FeatureSettings();
-  if (settings) {
-    unsigned num_features = settings->size();
-    for (unsigned i = 0; i < num_features; ++i) {
-      AddIntToHash(hash, settings->at(i).Tag());
-      AddIntToHash(hash, settings->at(i).Value());
+uint32_t FontDescription::StyleHashWithoutFamilyList() const {
+  uint32_t hash = 0;
+  if (const FontFeatureSettings* settings = FeatureSettings()) {
+    for (const auto& feature : *settings) {
+      AddIntToHash(hash, feature.Tag());
+      AddIntToHash(hash, feature.Value());
     }
   }
 
@@ -425,13 +418,14 @@ unsigned FontDescription::StyleHashWithoutFamilyList() const {
   AddIntToHash(hash, fields_as_unsigned_.parts[0]);
   AddIntToHash(hash, fields_as_unsigned_.parts[1]);
   AddIntToHash(hash, font_selection_request_.GetHash());
+  AddIntToHash(hash, static_cast<uint32_t>(style_syntax_));
   AddIntToHash(hash, size_adjust_.GetHash());
 
   return hash;
 }
 
-unsigned FontDescription::GetHash() const {
-  unsigned hash = StyleHashWithoutFamilyList();
+uint32_t FontDescription::GetHash() const {
+  uint32_t hash = StyleHashWithoutFamilyList();
   for (const FontFamily* family = &family_list_; family;
        family = family->Next()) {
     if (family->FamilyName().empty())
@@ -443,13 +437,16 @@ unsigned FontDescription::GetHash() const {
 }
 
 void FontDescription::SetOrientation(FontOrientation orientation) {
-  fields_.orientation_ = static_cast<unsigned>(orientation);
+  fields_.orientation_ = std::to_underlying(orientation);
   UpdateSyntheticOblique();
 }
 
 void FontDescription::SetStyle(FontSelectionValue value) {
   font_selection_request_.slope = value;
   original_slope = value;
+  // Since this value did not come from authored CSS, serialization falls
+  // back to the slope alone.
+  style_syntax_ = StyleSyntax::kImplicitAngle;
   UpdateSyntheticOblique();
 }
 
@@ -608,8 +605,8 @@ void FontDescription::MergeFontVariationSettingsWithDescriptor(
   SetVariationSettings(font_variation_settings);
 }
 
-String FontDescription::ToString(GenericFamilyType familyType) {
-  switch (familyType) {
+String FontDescription::ToString(GenericFamilyType family_type) {
+  switch (family_type) {
     case GenericFamilyType::kNoFamily:
       return "None";
     case GenericFamilyType::kStandardFamily:
@@ -698,26 +695,6 @@ String FontDescription::ToString(FontVariantCaps variant) {
   return "Unknown";
 }
 
-String FontDescription::ToStringForIdl(FontVariantCaps variant) {
-  switch (variant) {
-    case FontVariantCaps::kCapsNormal:
-      return "normal";
-    case FontVariantCaps::kSmallCaps:
-      return "small-caps";
-    case FontVariantCaps::kAllSmallCaps:
-      return "all-small-caps";
-    case FontVariantCaps::kPetiteCaps:
-      return "petite-caps";
-    case FontVariantCaps::kAllPetiteCaps:
-      return "all-petite-caps";
-    case FontVariantCaps::kUnicase:
-      return "unicase";
-    case FontVariantCaps::kTitlingCaps:
-      return "titling-caps";
-  }
-  return "Unknown";
-}
-
 String FontDescription::ToString(FontSynthesisWeight font_synthesis_weight) {
   switch (font_synthesis_weight) {
     case FontSynthesisWeight::kAutoFontSynthesisWeight:
@@ -750,33 +727,25 @@ String FontDescription::ToString(
 }
 
 String FontDescription::VariantLigatures::ToString() const {
-  return UNSAFE_TODO(String::Format(
-      "common=%s, discretionary=%s, historical=%s, contextual=%s",
-      FontDescription::ToString(static_cast<LigaturesState>(common))
-          .Ascii()
-          .data(),
-      FontDescription::ToString(static_cast<LigaturesState>(discretionary))
-          .Ascii()
-          .data(),
-      FontDescription::ToString(static_cast<LigaturesState>(historical))
-          .Ascii()
-          .data(),
-      FontDescription::ToString(static_cast<LigaturesState>(contextual))
-          .Ascii()
-          .data()));
+  return StrCat(
+      {"common=",
+       FontDescription::ToString(static_cast<LigaturesState>(common)),
+       ", discretionary=",
+       FontDescription::ToString(static_cast<LigaturesState>(discretionary)),
+       ", historical=",
+       FontDescription::ToString(static_cast<LigaturesState>(historical)),
+       ", contextual=",
+       FontDescription::ToString(static_cast<LigaturesState>(contextual))});
 }
 
 String FontDescription::Size::ToString() const {
-  return String::Format(
-      "keyword_size=%u, specified_size=%f, is_absolute_size=%s", keyword, value,
-      base::ToString(is_absolute).c_str());
+  return Format("keyword_size={}, specified_size={:f}, is_absolute_size={}",
+                keyword, value, is_absolute);
 }
 
 String FontDescription::FamilyDescription::ToString() const {
-  return String::Format(
-      "generic_family=%s, family=[%s]",
-      FontDescription::ToString(generic_family).Ascii().c_str(),
-      family.ToString().Ascii().c_str());
+  return StrCat({"generic_family=", FontDescription::ToString(generic_family),
+                 ", family=[", family.ToString(), "]"});
 }
 
 String FontDescription::ToString(FontVariantPosition variant_position) {
@@ -792,59 +761,45 @@ String FontDescription::ToString(FontVariantPosition variant_position) {
 }
 
 String FontDescription::ToString() const {
-  return UNSAFE_TODO(String::Format(
-      "family_list=[%s], feature_settings=[%s], variation_settings=[%s], "
-      "locale=%s, "
-      "specified_size=%f, computed_size=%f, adjusted_size=%f, "
-      "size_adjust=%s, letter_spacing=%f, word_spacing=%f, "
-      "font_selection_request=[%s], "
-      "typesetting_features=[%s], "
-      "orientation=%s, width_variant=%s, variant_caps=%s, "
-      "is_absolute_size=%s, generic_family=%s, kerning=%s, "
-      "variant_ligatures=[%s], "
-      "keyword_size=%u, font_smoothing=%s, text_rendering=%s, "
-      "synthetic_bold=%s, synthetic_italic=%s, subpixel_positioning=%s, "
-      "subpixel_ascent_descent=%s, variant_numeric=[%s], "
-      "variant_east_asian=[%s], font_optical_sizing=%s, "
-      "font_synthesis_weight=%s, font_synthesis_style=%s, "
-      "font_synthesis_small_caps=%s, font_variant_position=%s, "
-      "font_variant_emoji=%s",
-      family_list_.ToString().Ascii().c_str(),
-      (feature_settings_ ? feature_settings_->ToString().Ascii().c_str() : ""),
-      (variation_settings_ ? variation_settings_->ToString().Ascii().c_str()
-                           : ""),
+  return Format(
+      "family_list=[{}], feature_settings=[{}], variation_settings=[{}], "
+      "locale={}, specified_size={:f}, computed_size={:f}, adjusted_size={:f}, "
+      "size_adjust={}, letter_spacing={:f}, word_spacing={:f}, "
+      "font_selection_request=[{}], typesetting_features=[{}], orientation={}, "
+      "width_variant={}, variant_caps={}, is_absolute_size={}, "
+      "generic_family={}, kerning={}, variant_ligatures=[{}], keyword_size={}, "
+      "font_smoothing={}, text_rendering={}, synthetic_bold={}, "
+      "synthetic_italic={}, subpixel_positioning={}, "
+      "subpixel_ascent_descent={}, variant_numeric=[{}], "
+      "variant_east_asian=[{}], font_optical_sizing={}, "
+      "font_synthesis_weight={}, font_synthesis_style={}, "
+      "font_synthesis_small_caps={}, font_variant_position={}, "
+      "font_variant_emoji={}",
+      family_list_.ToString(),
+      (feature_settings_ ? feature_settings_->ToString() : ""),
+      (variation_settings_ ? variation_settings_->ToString() : ""),
       // TODO(wkorman): Locale has additional internal fields such as
       // hyphenation and script. Consider adding a more detailed
       // string method.
-      (locale_ ? locale_->LocaleString().Ascii().c_str() : ""), specified_size_,
-      computed_size_, adjusted_size_, size_adjust_.ToString().Ascii().c_str(),
-      LetterSpacing(), WordSpacing(),
-      font_selection_request_.ToString().Ascii().c_str(),
+      (locale_ ? locale_->LocaleString() : g_empty_atom), specified_size_,
+      computed_size_, adjusted_size_, size_adjust_.ToString(), LetterSpacing(),
+      WordSpacing(), font_selection_request_.ToString(),
       blink::ToString(
-          static_cast<TypesettingFeatures>(fields_.typesetting_features_))
-          .Ascii()
-          .data(),
-      blink::ToString(Orientation()).Ascii().c_str(),
-      blink::ToString(WidthVariant()).Ascii().c_str(),
-      FontDescription::ToString(VariantCaps()).Ascii().c_str(),
-      base::ToString(IsAbsoluteSize()).c_str(),
-      FontDescription::ToString(GenericFamily()).Ascii().c_str(),
-      FontDescription::ToString(Kerning()).Ascii().c_str(),
-      GetVariantLigatures().ToString().Ascii().c_str(), KeywordSize(),
-      blink::ToString(FontSmoothing()).Ascii().c_str(),
-      blink::ToString(TextRendering()).Ascii().c_str(),
-      base::ToString(IsSyntheticBold()).c_str(),
-      base::ToString(IsSyntheticItalic()).c_str(),
-      base::ToString(UseSubpixelPositioning()).c_str(),
-      base::ToString(SubpixelAscentDescent()).c_str(),
-      VariantNumeric().ToString().Ascii().c_str(),
-      VariantEastAsian().ToString().Ascii().c_str(),
-      blink::ToString(FontOpticalSizing()).Ascii().c_str(),
-      FontDescription::ToString(GetFontSynthesisWeight()).Ascii().c_str(),
-      FontDescription::ToString(GetFontSynthesisStyle()).Ascii().c_str(),
-      FontDescription::ToString(GetFontSynthesisSmallCaps()).Ascii().c_str(),
-      FontDescription::ToString(VariantPosition()).Ascii().c_str(),
-      blink::ToString(VariantEmoji()).Ascii().c_str()));
+          static_cast<TypesettingFeatures>(fields_.typesetting_features_)),
+      blink::ToString(Orientation()), blink::ToString(WidthVariant()),
+      FontDescription::ToString(VariantCaps()), IsAbsoluteSize(),
+      FontDescription::ToString(GenericFamily()),
+      FontDescription::ToString(Kerning()), GetVariantLigatures().ToString(),
+      KeywordSize(), blink::ToString(FontSmoothing()),
+      blink::ToString(TextRendering()), IsSyntheticBold(), IsSyntheticItalic(),
+      UseSubpixelPositioning(), SubpixelAscentDescent(),
+      VariantNumeric().ToString(), VariantEastAsian().ToString(),
+      blink::ToString(FontOpticalSizing()),
+      FontDescription::ToString(GetFontSynthesisWeight()),
+      FontDescription::ToString(GetFontSynthesisStyle()),
+      FontDescription::ToString(GetFontSynthesisSmallCaps()),
+      FontDescription::ToString(VariantPosition()),
+      blink::ToString(VariantEmoji()));
 }
 
 }  // namespace blink

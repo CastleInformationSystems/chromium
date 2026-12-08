@@ -28,7 +28,6 @@
 #include "base/types/pass_key.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/user_education/common/help_bubble/help_bubble_params.h"
-#include "components/vector_icons/vector_icons.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_targeter.h"
@@ -38,6 +37,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/color/color_provider.h"
@@ -159,16 +159,14 @@ class ClosePromoButton : public views::ImageButton {
     SetImageModel(
         views::ImageButton::STATE_NORMAL,
         ui::ImageModel::FromVectorIcon(
-            views::kIcCloseIcon, cros_tokens::kCrosSysOnSurface, kIconSize));
+            ::features::IsRoundedIconsEnabled() ? views::kCloseIcon
+                                                : views::kIcCloseOldIcon,
+            cros_tokens::kCrosSysOnSurface, kIconSize));
 
+    StyleUtil::SetUpInkDropForButton(this);
     constexpr float kCloseButtonFocusRingHaloThickness = 1.25f;
     views::FocusRing::Get(this)->SetHaloThickness(
         kCloseButtonFocusRingHaloThickness);
-  }
-
-  void OnThemeChanged() override {
-    views::ImageButton::OnThemeChanged();
-    StyleUtil::SetUpInkDropForButton(this);
     views::FocusRing::Get(this)->SetColorId(cros_tokens::kCrosSysOnSurface);
   }
 };
@@ -278,10 +276,10 @@ HelpBubbleViewAsh::HelpBubbleViewAsh(
     HelpBubbleId id,
     const internal::HelpBubbleAnchorParams& anchor,
     user_education::HelpBubbleParams params)
-    : BubbleDialogDelegateView(anchor.view,
-                               TranslateArrow(params.arrow),
-                               views::BubbleBorder::STANDARD_SHADOW),
+    : BubbleDialogDelegateView(anchor.view, TranslateArrow(params.arrow)),
       id_(id) {
+  set_shadow_config({.shadow_type = views::BubbleBorder::STANDARD_SHADOW,
+                     .elevation = kBubbleShadowElevation});
   SetBackgroundColor(cros_tokens::kCrosSysDialogContainer);
   SetCanActivate(true);
 
@@ -395,6 +393,8 @@ HelpBubbleViewAsh::HelpBubbleViewAsh(
                 kBodyIconSize))
             .SetPreferredSize(
                 gfx::Size(kBodyIconBackgroundSize, kBodyIconBackgroundSize))
+            .SetBackground(
+                views::CreatePillBackground(cros_tokens::kCrosSysOnSurface))
             .SetProperty(views::kElementIdentifierKey, kBodyIconIdForTesting)
             .Build(),
         0);
@@ -422,6 +422,8 @@ HelpBubbleViewAsh::HelpBubbleViewAsh(
     label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     label->SetMultiLine(true);
     label->SetElideBehavior(gfx::NO_ELIDE);
+    label->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+    label->SetBackgroundColor(cros_tokens::kCrosSysDialogContainer);
   }
 
   // Add close button.
@@ -638,11 +640,44 @@ HelpBubbleViewAsh::HelpBubbleViewAsh(
   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   set_close_on_deactivate(false);
   set_focus_traversable_from_anchor_view(false);
+  SetUseAnchorWindowBounds(false);
   set_parent_window(
       anchor_widget()->GetNativeWindow()->GetRootWindow()->GetChildById(
           kShellWindowId_HelpBubbleContainer));
 
-  views::Widget* widget = views::BubbleDialogDelegateView::CreateBubble(this);
+  auto* const anchor_bubble =
+      anchor.view->GetWidget()->widget_delegate()->AsBubbleDialogDelegate();
+  if (anchor_bubble) {
+    anchor_pin_ = anchor_bubble->PreventCloseOnDeactivate();
+  }
+}
+
+HelpBubbleViewAsh::~HelpBubbleViewAsh() {
+  // NOTE: `controller` may be `nullptr` in testing.
+  if (auto* controller = UserEducationHelpBubbleController::Get()) {
+    controller->NotifyHelpBubbleClosed(base::PassKey<HelpBubbleViewAsh>(),
+                                       /*help_bubble_view=*/this);
+  }
+}
+
+// static
+user_education::HelpBubbleViewInfo HelpBubbleViewAsh::Create(
+    HelpBubbleId id,
+    const internal::HelpBubbleAnchorParams& anchor,
+    user_education::HelpBubbleParams params) {
+  auto bubble =
+      base::WrapUnique(new HelpBubbleViewAsh(id, anchor, std::move(params)));
+  auto* const bubble_ptr = bubble.get();
+  // TODO(https://crbug.com/510617577): Fix leaks in
+  // views::BubbleDialogDelegate.
+  std::unique_ptr<views::Widget> widget =
+      views::BubbleDialogDelegate::CreateBubble(bubble.release());
+  bubble_ptr->InitializeAndShow();
+  return user_education::HelpBubbleViewInfo(std::move(widget), bubble_ptr);
+}
+
+void HelpBubbleViewAsh::InitializeAndShow() {
+  views::Widget* widget = GetWidget();
 
   // This gets reset to the platform default when we call `CreateBubble()`, so
   // we have to change it afterwards. Note that rounded corners are updated
@@ -667,25 +702,12 @@ HelpBubbleViewAsh::HelpBubbleViewAsh(
     widget->ShowInactive();
   }
 
-  auto* const anchor_bubble =
-      anchor.view->GetWidget()->widget_delegate()->AsBubbleDialogDelegate();
-  if (anchor_bubble) {
-    anchor_pin_ = anchor_bubble->PreventCloseOnDeactivate();
-  }
   MaybeStartAutoCloseTimer();
 
   // NOTE: `controller` may be `nullptr` in testing.
   if (auto* controller = UserEducationHelpBubbleController::Get()) {
     controller->NotifyHelpBubbleShown(base::PassKey<HelpBubbleViewAsh>(),
                                       /*help_bubble_view=*/this);
-  }
-}
-
-HelpBubbleViewAsh::~HelpBubbleViewAsh() {
-  // NOTE: `controller` may be `nullptr` in testing.
-  if (auto* controller = UserEducationHelpBubbleController::Get()) {
-    controller->NotifyHelpBubbleClosed(base::PassKey<HelpBubbleViewAsh>(),
-                                       /*help_bubble_view=*/this);
   }
 }
 
@@ -701,15 +723,6 @@ void HelpBubbleViewAsh::MaybeStartAutoCloseTimer() {
 void HelpBubbleViewAsh::OnTimeout() {
   std::move(timeout_callback_).Run();
   GetWidget()->Close();
-}
-
-std::unique_ptr<views::FrameView> HelpBubbleViewAsh::CreateFrameView(
-    views::Widget* widget) {
-  auto frame = BubbleDialogDelegateView::CreateFrameView(widget);
-  auto* frame_ptr = static_cast<views::BubbleFrameView*>(frame.get());
-  frame_ptr->bubble_border()->set_md_shadow_elevation(kBubbleShadowElevation);
-  frame_ptr->set_use_anchor_window_bounds(false);
-  return frame;
 }
 
 void HelpBubbleViewAsh::OnAnchorBoundsChanged() {
@@ -751,25 +764,6 @@ void HelpBubbleViewAsh::OnWidgetBoundsChanged(views::Widget* widget,
                                               const gfx::Rect& bounds) {
   views::BubbleDialogDelegateView::OnWidgetBoundsChanged(widget, bounds);
   UpdateRoundedCorners();
-}
-
-void HelpBubbleViewAsh::OnThemeChanged() {
-  views::BubbleDialogDelegateView::OnThemeChanged();
-
-  const auto* color_provider = GetColorProvider();
-  const SkColor foreground_color =
-      color_provider->GetColor(cros_tokens::kCrosSysOnSurface);
-  if (icon_view_) {
-    icon_view_->SetBackground(views::CreateRoundedRectBackground(
-        foreground_color, icon_view_->GetPreferredSize().height() / 2));
-  }
-
-  const SkColor background_color =
-      color_provider->GetColor(cros_tokens::kCrosSysDialogContainer);
-  for (views::Label* label : labels_) {
-    label->SetBackgroundColor(background_color);
-    label->SetEnabledColor(foreground_color);
-  }
 }
 
 gfx::Size HelpBubbleViewAsh::CalculatePreferredSize(

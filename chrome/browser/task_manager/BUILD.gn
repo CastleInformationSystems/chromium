@@ -5,6 +5,7 @@
 import("//chrome/common/features.gni")
 import("//components/guest_view/buildflags/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
+import("//pdf/features.gni")
 
 if (is_android) {
   import("//build/config/android/rules.gni")
@@ -27,10 +28,11 @@ source_set("task_manager") {
     "providers/web_contents/back_forward_cache_task.h",
     "providers/web_contents/devtools_tag.h",
     "providers/web_contents/devtools_task.h",
-    "providers/web_contents/fenced_frame_task.h",
     "providers/web_contents/isolated_web_app_task.h",
     "providers/web_contents/no_state_prefetch_tag.h",
     "providers/web_contents/no_state_prefetch_task.h",
+    "providers/web_contents/prerender_new_tab_tag.h",
+    "providers/web_contents/prerender_new_tab_task.h",
     "providers/web_contents/prerender_task.h",
     "providers/web_contents/printing_tag.h",
     "providers/web_contents/printing_task.h",
@@ -51,6 +53,7 @@ source_set("task_manager") {
     "sampling/task_group.h",
     "sampling/task_group_sampler.h",
     "sampling/task_manager_impl.h",
+    "sampling/vm_memory_sampler.h",
     "task_manager_interface.h",
     "task_manager_metrics_recorder.h",
     "task_manager_observer.h",
@@ -82,7 +85,6 @@ source_set("task_manager") {
       "providers/arc/arc_process_task.h",
       "providers/arc/arc_process_task_provider.h",
       "providers/vm/crostini_process_task.h",
-      "providers/vm/plugin_vm_process_task.h",
       "providers/vm/vm_process_task.h",
       "providers/vm/vm_process_task_provider.h",
       "sampling/arc_shared_sampler.h",
@@ -106,6 +108,7 @@ source_set("task_manager") {
       "providers/web_contents/guest_tag.h",
       "providers/web_contents/guest_task.h",
       "providers/web_contents/guest_task_mparch.h",
+      "task_manager_prefs.h",
     ]
     public_deps += [
       "//extensions/browser",
@@ -119,8 +122,6 @@ source_set("task_manager") {
 # interface. This does have circular dependencies with //chrome/browser and
 # //chrome/browser/ui.
 source_set("impl") {
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   sources = [
     "providers/browser_process_task.cc",
     "providers/browser_process_task_provider.cc",
@@ -135,10 +136,11 @@ source_set("impl") {
     "providers/web_contents/back_forward_cache_task.cc",
     "providers/web_contents/devtools_tag.cc",
     "providers/web_contents/devtools_task.cc",
-    "providers/web_contents/fenced_frame_task.cc",
     "providers/web_contents/isolated_web_app_task.cc",
     "providers/web_contents/no_state_prefetch_tag.cc",
     "providers/web_contents/no_state_prefetch_task.cc",
+    "providers/web_contents/prerender_new_tab_tag.cc",
+    "providers/web_contents/prerender_new_tab_task.cc",
     "providers/web_contents/prerender_task.cc",
     "providers/web_contents/printing_tag.cc",
     "providers/web_contents/printing_task.cc",
@@ -173,9 +175,11 @@ source_set("impl") {
     "//chrome/app/theme:theme_resources",
     "//chrome/app/theme:theme_resources_grit",
     "//chrome/browser:browser_process",
+    "//chrome/browser:process_resource_usage",
     "//chrome/browser/favicon",
     "//chrome/browser/glic",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/task_manager",
     "//chrome/browser/task_manager/common",
     "//chrome/browser/ui:url_identity",
@@ -218,7 +222,6 @@ source_set("impl") {
       "providers/arc/arc_process_task.cc",
       "providers/arc/arc_process_task_provider.cc",
       "providers/vm/crostini_process_task.cc",
-      "providers/vm/plugin_vm_process_task.cc",
       "providers/vm/vm_process_task.cc",
       "providers/vm/vm_process_task_provider.cc",
       "sampling/arc_shared_sampler.cc",
@@ -226,7 +229,6 @@ source_set("impl") {
     deps += [
       "//chrome/app/theme:chrome_unscaled_resources_grit",
       "//chrome/browser/ash/crostini",
-      "//chrome/browser/ash/plugin_vm",
       "//chromeos/ash/components/dbus/concierge",
       "//chromeos/ash/experiences/arc:arc_base_utils",
       "//chromeos/ash/experiences/arc/intent_helper",
@@ -235,10 +237,14 @@ source_set("impl") {
     ]
   }
   if (!is_android) {
-    deps += [ "//chrome/browser/background" ]
+    deps += [
+      "//chrome/browser/background",
+      "//chrome/browser/ui:chrome_pages",
+    ]
     sources += [
       "providers/web_contents/background_contents_tag.cc",
       "providers/web_contents/background_contents_task.cc",
+      "task_manager_prefs.cc",
     ]
   }
   if (enable_guest_view) {
@@ -252,6 +258,8 @@ source_set("impl") {
   if (enable_extensions_core) {
     deps += [
       "//chrome/browser/extensions",
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/navigator",
       "//extensions:extensions_browser_resources",
       "//extensions:extensions_browser_resources_grit",
       "//extensions/browser",
@@ -263,15 +271,156 @@ source_set("impl") {
       "providers/web_contents/extension_task.cc",
     ]
   }
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (is_android) {
   java_cpp_enum("java_enum_srcjar") {
     visibility = [ "//chrome/browser/task_manager/internal/android:*" ]
-    sources = [ "task_manager_observer.h" ]
+    sources = [
+      "providers/task.h",
+      "task_manager_observer.h",
+    ]
+  }
+}
+
+source_set("test_support") {
+  testonly = true
+
+  sources = [
+    "mock_web_contents_task_manager.cc",
+    "mock_web_contents_task_manager.h",
+  ]
+
+  deps = [
+    ":task_manager",
+    "//chrome/app:generated_resources",
+    "//content/public/browser",
+    "//testing/gtest",
+  ]
+
+  if (enable_extensions) {
+    sources += [
+      "task_manager_browsertest_util.cc",
+      "task_manager_browsertest_util.h",
+      "task_manager_tester.cc",
+      "task_manager_tester.h",
+    ]
+    deps += [
+      "//base/test:test_config",
+      "//chrome/browser:browser_process",
+      "//chrome/browser/ui/dialogs:browser_dialogs",
+      "//chrome/common:constants",
+      "//extensions/strings",
+    ]
+
+    # TODO(crbug.com/429171097): Remove this dependency when
+    # `task_manager_tester.h` gets modularized.
+    public_deps = [ "//chrome/browser/ui/task_manager" ]
+  }
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [
+    "providers/browser_process_task_unittest.cc",
+    "providers/child_process_task_unittest.cc",
+    "providers/fallback_task_provider_unittest.cc",
+    "providers/spare_render_process_host_task_unittest.cc",
+  ]
+
+  deps = [
+    ":task_manager",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser/task_manager/common",
+    "//chrome/test:test_support",
+    "//chrome/test/base:testing_browser_process",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//testing/gmock",
+    "//testing/gtest",
+  ]
+
+  if (!is_android) {
+    sources += [
+      "sampling/task_group_unittest.cc",
+      "sampling/task_manager_impl_unittest.cc",
+      "task_manager_metrics_recorder_unittest.cc",
+      "task_manager_observer_unittest.cc",
+      "test_task_manager.cc",
+      "test_task_manager.h",
+    ]
+  }
+
+  if (is_win) {
+    sources += [ "sampling/shared_sampler_win_unittest.cc" ]
+  }
+}
+
+source_set("browser_tests") {
+  testonly = true
+
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = []
+  deps = [
+    ":task_manager",
+    ":test_support",
+    "//base",
+    "//chrome/browser/ui/dialogs:browser_dialogs",
+    "//chrome/test/base:testing_browser_process",
+    "//content/public/browser",
+    "//content/test:test_support",
+  ]
+
+  if (!is_android) {
+    sources += [
+      "providers/web_contents/background_contents_tag_browsertest.cc",
+      "providers/web_contents/devtools_tag_browsertest.cc",
+      "providers/web_contents/subframe_task_browsertest.cc",
+      "providers/web_contents/tab_contents_tag_browsertest.cc",
+      "providers/web_contents/web_app_tag_browsertest.cc",
+      "providers/worker_task_provider_browsertest.cc",
+      "task_manager_browsertest.cc",
+    ]
+
+    deps += [
+      "//base/test:test_support",
+      "//chrome/browser/background:test_support",
+      "//chrome/browser/devtools:test_support",
+      "//chrome/browser/task_manager/common",
+      "//chrome/browser/ui:browser_commands",
+      "//chrome/browser/ui:browser_window_header",
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/task_manager",
+      "//chrome/browser/web_applications:web_applications_test_support",
+      "//chrome/browser/web_applications/extensions",
+      "//chrome/common",
+      "//chrome/test:test_support",
+      "//components/embedder_support",
+      "//components/favicon/content",
+      "//components/infobars/content",
+      "//components/sessions",
+      "//content/test:browsertest_support",
+      "//pdf:features",
+      "//services/strings",
+      "//testing/gmock",
+      "//testing/gtest",
+    ]
+  }
+
+  if (enable_pdf) {
+    deps += [ "//chrome/browser/pdf:pdf_extension_test_base" ]
+  }
+
+  if (enable_extensions_core) {
+    sources += [ "providers/web_contents/extension_tag_browsertest.cc" ]
+    deps += [
+      "//chrome/browser/extensions:test_support",
+      "//chrome/common:non_code_constants",
+      "//extensions:test_support",
+      "//extensions/common:common_constants",
+      "//ui/gfx",
+    ]
   }
 }

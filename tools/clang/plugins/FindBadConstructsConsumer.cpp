@@ -299,7 +299,9 @@ void FindBadConstructsConsumer::Traverse(ASTContext& context) {
     layout_visitor_->VisitLayoutObjectMethods(context);
   }
 
-  if (options_.check_std_ranges_pipe_operator) {
+  // This check needs to look at template instantiations, which is a second,
+  // slower traversal of the AST. Only do it if it could find something.
+  if (MayCallStdRangesPipeOperator(context)) {
     llvm::TimeTraceScope TimeScope(
         "CheckStdRangesPipeOperator in FindBadConstructsConsumer::Traverse");
     StdRangesPipeOperatorVisitor visitor(*this);
@@ -488,6 +490,12 @@ void FindBadConstructsConsumer::CheckCtorDtorWeight(
     return;
   }
 
+  // Aggregate types are exempt from the complex ctor/dtor checks despite the
+  // potential for binary bloat to allow the use of designated initializers.
+  if (IsRecursivelyAggregate(record)) {
+    return;
+  }
+
   // Skip records that derive from ignored base classes.
   if (HasIgnoredBases(record)) {
     return;
@@ -618,6 +626,21 @@ void FindBadConstructsConsumer::CheckCtorDtorWeight(
       }
     }
   }
+}
+
+bool FindBadConstructsConsumer::IsRecursivelyAggregate(CXXRecordDecl* record) {
+  if (!record->isAggregate()) {
+    return false;
+  }
+  // Also make sure all base classes are aggregates, which `isAggregate()` does
+  // not currently enforce.
+  for (const auto& base : record->bases()) {
+    CXXRecordDecl* base_record = base.getType()->getAsCXXRecordDecl();
+    if (base_record && !IsRecursivelyAggregate(base_record)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 SuppressibleDiagnosticBuilder
@@ -1403,6 +1426,39 @@ void FindBadConstructsConsumer::CheckConstructingSpanFromStringLiteral(
     ReportIfSpellingLocNotIgnored(loc, diag_span_from_string_literal_);
     ReportIfSpellingLocNotIgnored(loc, diag_note_span_from_string_literal1_);
   }
+}
+
+bool FindBadConstructsConsumer::MayCallStdRangesPipeOperator(
+    ASTContext& context) {
+  // A call that CheckStdRangesPipeOperator() reports has a callee: an
+  // `operator|` in std::ranges (or in an inline namespace in it) that is
+  // referenced, or a specialization of an `operator|` template there. Most
+  // translation units don't have any, even if they include <ranges>.
+  NamespaceDecl* std_namespace = instance().getSema().getStdNamespace();
+  if (!std_namespace) {
+    return false;
+  }
+  DeclarationName pipe_name =
+      context.DeclarationNames.getCXXOperatorName(OO_Pipe);
+  // lookup() also finds declarations in inline namespaces, and friends.
+  for (NamedDecl* ranges_decl :
+       std_namespace->lookup(&context.Idents.get("ranges"))) {
+    auto* ranges_namespace = dyn_cast<NamespaceDecl>(ranges_decl);
+    if (!ranges_namespace) {
+      continue;
+    }
+    for (NamedDecl* decl : ranges_namespace->lookup(pipe_name)) {
+      decl = decl->getUnderlyingDecl();
+      if (auto* function_template = dyn_cast<FunctionTemplateDecl>(decl)) {
+        if (!function_template->specializations().empty()) {
+          return true;
+        }
+      } else if (decl->isReferenced()) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 void FindBadConstructsConsumer::CheckStdRangesPipeOperator(

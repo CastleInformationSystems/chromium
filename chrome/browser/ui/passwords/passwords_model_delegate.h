@@ -12,6 +12,8 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/passwords/passwords_leak_dialog_delegate.h"
 #include "components/password_manager/core/browser/manage_passwords_referrer.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/ui/password_check_referrer.h"
 #include "components/password_manager/core/common/credential_manager_types.h"
 #include "components/password_manager/core/common/password_manager_ui.h"
@@ -29,7 +31,6 @@ enum class CredentialSourceType;
 enum class MoveToAccountStoreTrigger;
 }  // namespace metrics_util
 }  // namespace password_manager
-class PasswordChangeDelegate;
 
 // An interface for ManagePasswordsBubbleModel implemented by
 // ManagePasswordsUIController. Allows to retrieve the current state of the tab
@@ -128,8 +129,9 @@ class PasswordsModelDelegate {
   // Called from the model when the user chooses to save a password. The
   // username and password seen on the ui is sent as a parameter, and
   // handled accordingly if user had edited them.
-  virtual void SavePassword(const std::u16string& username,
-                            const std::u16string& password) = 0;
+  virtual void SavePassword(
+      const std::u16string& username,
+      const password_manager::PasswordString& password) = 0;
 
   // Called from the dialog controller when a user confirms moving the recently
   // used or selected credential to their account store.
@@ -201,9 +203,6 @@ class PasswordsModelDelegate {
   // Called from the Relaunch Chrome bubble to gracefully restart the Chrome.
   virtual void RelaunchChrome() = 0;
 
-  // Returns the delegate for the password change flow.
-  virtual PasswordChangeDelegate* GetPasswordChangeDelegate() const = 0;
-
   virtual PasswordsLeakDialogDelegate* GetPasswordsLeakDialogDelegate() = 0;
 
   // Opens the password change settings page as a separate tab.
@@ -214,6 +213,24 @@ class PasswordsModelDelegate {
 
   // Called when the mouse exits the bubble view.
   virtual void OnMouseExited() = 0;
+
+  // The model observes changes in the password store's error state. Calling
+  // this method instructs the model to save the pending password once the
+  // blocking error state is resolved (or immediately if no error is blocking).
+  // The `username` and `password` seen on the UI are sent as parameters, and
+  // handled accordingly if the user had edited them.
+  virtual void SavePasswordAfterErrorResolution(
+      const std::u16string& username,
+      const password_manager::PasswordString& password) = 0;
+
+  // Starts the UI flow for resolving `error`.
+  virtual void StartErrorResolutionFlow(
+      password_manager::ActionableError error) = 0;
+
+  // Returns the recoverable password store error that currently blocks saving
+  // the password, or `ActionableError::kNoError` if saving is not blocked by a
+  // recoverable error.
+  virtual password_manager::ActionableError GetErrorBlockingSaving() const = 0;
 
  protected:
   virtual ~PasswordsModelDelegate() = default;

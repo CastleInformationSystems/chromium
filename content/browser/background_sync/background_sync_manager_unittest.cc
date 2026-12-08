@@ -24,6 +24,7 @@
 #include "base/test/simple_test_clock.h"
 #include "build/build_config.h"
 #include "content/browser/background_sync/background_sync_launcher.h"
+#include "content/browser/background_sync/background_sync_metrics.h"
 #include "content/browser/background_sync/background_sync_network_observer.h"
 #include "content/browser/background_sync/background_sync_status.h"
 #include "content/browser/devtools/devtools_background_services_context_impl.h"
@@ -31,6 +32,7 @@
 #include "content/browser/service_worker/service_worker_container_host.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
+#include "content/browser/service_worker/service_worker_context_wrapper_test_api.h"
 #include "content/browser/service_worker/service_worker_registration_object_host.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/public/browser/background_sync_parameters.h"
@@ -156,7 +158,8 @@ class BackgroundSyncManagerTest
     storage_partition_impl_ = static_cast<StoragePartitionImpl*>(
         helper_->browser_context()->GetStoragePartitionForUrl(
             GURL("https://example.com")));
-    helper_->context_wrapper()->set_storage_partition(storage_partition_impl_);
+    ServiceWorkerContextWrapperTestApi(helper_->context_wrapper())
+        .set_storage_partition(storage_partition_impl_);
     render_process_host_ =
         std::make_unique<MockRenderProcessHost>(helper_->browser_context());
 
@@ -2471,7 +2474,7 @@ TEST_F(BackgroundSyncManagerTest, EventsLoggedForPeriodicSyncRegistration) {
   }
 }
 
-TEST_F(BackgroundSyncManagerTest, UkmRecordedAtCompletion) {
+TEST_F(BackgroundSyncManagerTest, HistogramsRecordedAtCompletion) {
   InitSyncEventTest();
   {
     base::HistogramTester histogram_tester;
@@ -2483,11 +2486,8 @@ TEST_F(BackgroundSyncManagerTest, UkmRecordedAtCompletion) {
     EXPECT_FALSE(GetRegistration(sync_options_1_));
 
     histogram_tester.ExpectBucketCount(
-        "BackgroundSync.Registration.OneShot.EventSucceededAtCompletion", true,
-        1);
-    histogram_tester.ExpectBucketCount(
-        "BackgroundSync.Registration.OneShot.NumAttemptsForSuccessfulEvent", 1,
-        1);
+        "BackgroundSync.Event.OneShotResultPattern",
+        BackgroundSyncMetrics::RESULT_PATTERN_SUCCESS_FOREGROUND, 1);
   }
 
   SetMaxSyncAttemptsAndRestartManager(1);
@@ -2502,11 +2502,8 @@ TEST_F(BackgroundSyncManagerTest, UkmRecordedAtCompletion) {
     EXPECT_FALSE(GetRegistration(sync_options_2_));
 
     histogram_tester.ExpectBucketCount(
-        "BackgroundSync.Registration.OneShot.EventSucceededAtCompletion", false,
-        1);
-    histogram_tester.ExpectBucketCount(
-        "BackgroundSync.Registration.OneShot.NumAttemptsForSuccessfulEvent", 1,
-        0);
+        "BackgroundSync.Event.OneShotResultPattern",
+        BackgroundSyncMetrics::RESULT_PATTERN_FAILED_FOREGROUND, 1);
   }
 }
 

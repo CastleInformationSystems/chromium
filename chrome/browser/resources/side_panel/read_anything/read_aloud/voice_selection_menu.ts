@@ -21,17 +21,12 @@ import type {ShowAtConfigPrefs} from '../content/read_anything_types.js';
 import {ToolbarEvent} from '../content/read_anything_types.js';
 import type {ToolbarMenu} from '../menus/menu_util.js';
 import {openMenu, spinnerDebounceTimeout} from '../shared/common.js';
-import {ReadAloudSettingsChange} from '../shared/metrics_browser_proxy.js';
-import {ReadAnythingLogger} from '../shared/read_anything_logger.js';
 
-import type {LanguageMenuElement} from './language_menu.js';
-// clang-format off
-// <if expr="not is_chromeos">
-import {isGoogle} from './voice_language_conversions.js';
-// </if>
-// clang-format on
-
-import {areVoicesEqual, convertLangOrLocaleForVoicePackManager, isNatural, NotificationType} from './voice_language_conversions.js';
+import type {AudioBrowserProxy} from './audio_browser_proxy.js';
+import {AudioBrowserProxyImpl} from './audio_browser_proxy.js';
+import type {NotificationType} from './voice_language_conversions.js';
+import type {VoiceDropdownGroup, VoiceDropdownItem} from './voice_menu_display.js';
+import {computeDownloadingMessages, computeErrorMessages, computeVoiceDropdown, isVoicePreviewSpinning} from './voice_menu_display.js';
 import {VoiceNotificationManager} from './voice_notification_manager.js';
 import type {VoiceNotificationListener} from './voice_notification_manager.js';
 import {getCss} from './voice_selection_menu.css.js';
@@ -40,28 +35,7 @@ import {getHtml} from './voice_selection_menu.html.js';
 export interface VoiceSelectionMenuElement {
   $: {
     voiceSelectionMenu: CrLazyRenderLitElement<CrActionMenuElement>,
-    languageMenu: LanguageMenuElement,
   };
-}
-
-interface VoiceDropdownGroup {
-  language: string;
-  voices: VoiceDropdownItem[];
-}
-
-interface VoiceDropdownItem {
-  title: string;
-  voice: SpeechSynthesisVoice;
-  selected: boolean;
-  // If a preview has been initiated on a voice. This may be true before
-  // the speech engine actually starts playing the preview.
-  previewInitiated: boolean;
-  // If a preview has actually begun playing, corresponding to .onstart
-  // being called on the preview in app.ts.
-  previewActuallyPlaying: boolean;
-  // This ID is currently just used for testing purposes and does not ensure
-  // uniqueness
-  id: string;
 }
 
 const VoiceSelectionMenuElementBase = WebUiListenerMixinLit(CrLitElement);
@@ -90,13 +64,15 @@ export class VoiceSelectionMenuElement extends VoiceSelectionMenuElementBase
       previewVoiceInitiated: {type: Object},
       localeToDisplayName: {type: Object},
       showLanguageMenuDialog_: {type: Boolean},
-      downloadingMessages_: {type: Boolean},
-      voiceGroups_: {type: Object},
+      downloadingMessages_: {type: Array},
+      voiceGroups_: {type: Array},
       nonModal: {type: Boolean},
+      errorMessages_: {type: Array},
+      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
-  accessor selectedVoice: SpeechSynthesisVoice|undefined;
+  accessor selectedVoice: SpeechSynthesisVoice|null = null;
   accessor localeToDisplayName: {[lang: string]: string} = {};
   accessor previewVoicePlaying: SpeechSynthesisVoice|null = null;
   accessor enabledLangs: string[] = [];
@@ -108,17 +84,20 @@ export class VoiceSelectionMenuElement extends VoiceSelectionMenuElementBase
       {[language: string]: NotificationType} = {};
 
   private accessor previewVoiceInitiated: SpeechSynthesisVoice|null = null;
-  protected errorMessages_: string[] = [];
+  protected accessor errorMessages_: string[] = [];
   protected accessor downloadingMessages_: string[] = [];
   protected accessor voiceGroups_: VoiceDropdownGroup[] = [];
   protected accessor showLanguageMenuDialog_: boolean = false;
+  protected accessor webuiRoundedIconsEnabled_: boolean =
+      loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   private readonly spBodyPadding_ = Number.parseInt(
       window.getComputedStyle(document.body)
           .getPropertyValue('--sp-body-padding'),
       10);
-  private logger_: ReadAnythingLogger = ReadAnythingLogger.getInstance();
   private notificationManager_ = VoiceNotificationManager.getInstance();
+  private audioBrowserProxy_: AudioBrowserProxy =
+      AudioBrowserProxyImpl.getInstance();
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -196,79 +175,19 @@ export class VoiceSelectionMenuElement extends VoiceSelectionMenuElementBase
     return (groupIndex + voiceIndex) === 0 ? 0 : -1;
   }
 
-  private computeEnabledVoices_(): SpeechSynthesisVoice[] {
-    if (!this.availableVoices || !this.enabledLangs) {
-      return [];
-    }
-    const enablesLangsLowerCase: Set<string> =
-        new Set(this.enabledLangs.map(lang => lang.toLowerCase()));
-    return this.availableVoices.filter(
-        ({lang}) => enablesLangsLowerCase.has(lang.toLowerCase()));
-  }
-
-  private getLangDisplayName(lang: string): string {
-    const langLower = lang.toLowerCase();
-    return this.localeToDisplayName[langLower] || langLower;
-  }
-
   private computeVoiceDropdown_(): VoiceDropdownGroup[] {
-    const enabledVoices = this.computeEnabledVoices_();
-    if (!enabledVoices) {
-      return [];
-    }
-    const languageToVoices =
-        enabledVoices.reduce((languageToDropdownItems, voice) => {
-          const dropdownItem: VoiceDropdownItem = {
-            title: this.getVoiceTitle_(voice),
-            voice,
-            id: this.stringToHtmlTestId_(voice.name),
-            selected: areVoicesEqual(this.selectedVoice, voice),
-            previewActuallyPlaying:
-                areVoicesEqual(this.previewVoicePlaying, voice),
-            previewInitiated: areVoicesEqual(this.previewVoiceInitiated, voice),
-          };
-
-          const lang = this.getLangDisplayName(voice.lang);
-
-          if (languageToDropdownItems[lang]) {
-            languageToDropdownItems[lang].push(dropdownItem);
-          } else {
-            languageToDropdownItems[lang] = [dropdownItem];
-          }
-
-          return languageToDropdownItems;
-        }, {} as {[language: string]: VoiceDropdownItem[]});
-
-    for (const lang of Object.keys(languageToVoices)) {
-      languageToVoices[lang]!.sort(voiceQualityRankComparator);
-    }
-
-    return Object.entries(languageToVoices).map(([
-                                                  language,
-                                                  voices,
-                                                ]) => ({language, voices}));
-  }
-
-  private getVoiceTitle_(voice: SpeechSynthesisVoice): string {
-    let title = voice.name;
-    // <if expr="not is_chromeos">
-    // We only use the system label outside of ChromeOS.
-    if (!isGoogle(voice)) {
-      title = loadTimeData.getString('systemVoiceLabel');
-    }
-    // </if>
-    return title;
-  }
-
-  // This ID does not ensure uniqueness and is just used for testing purposes.
-  private stringToHtmlTestId_(s: string): string {
-    return s.replace(/\s/g, '-').replace(/[()]/g, '');
+    const {groups} = computeVoiceDropdown({
+      availableVoices: this.availableVoices,
+      enabledLangs: this.enabledLangs,
+      selectedVoice: this.selectedVoice,
+      previewVoicePlaying: this.previewVoicePlaying,
+      previewVoiceInitiated: this.previewVoiceInitiated,
+      localeToDisplayName: this.localeToDisplayName,
+    });
+    return groups;
   }
 
   protected onVoiceSelectClick_(e: Event) {
-    this.logger_.logSpeechSettingsChange(
-        ReadAloudSettingsChange.VOICE_NAME_CHANGE);
-
     const selectedVoice = this.getVoiceItemForEvent_(e).voice;
     this.fire(ToolbarEvent.VOICE, {selectedVoice});
   }
@@ -400,9 +319,7 @@ export class VoiceSelectionMenuElement extends VoiceSelectionMenuElementBase
   }
 
   protected hideSpinner_(voiceDropdown: VoiceDropdownItem): boolean {
-    return !(
-        voiceDropdown.previewInitiated &&
-        !voiceDropdown.previewActuallyPlaying);
+    return !isVoicePreviewSpinning(voiceDropdown);
   }
 
   protected voiceLabel_(selected: boolean, voiceName: string) {
@@ -413,16 +330,18 @@ export class VoiceSelectionMenuElement extends VoiceSelectionMenuElementBase
   }
 
   protected shouldDisableButton_(voiceDropdown: VoiceDropdownItem) {
-    return (
-        voiceDropdown.previewInitiated &&
-        !voiceDropdown.previewActuallyPlaying);
+    return isVoicePreviewSpinning(voiceDropdown);
   }
 
   protected previewIcon_(previewInitiated: boolean): string {
     if (previewInitiated) {
-      return 'read-anything-20:stop-circle';
+      return loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+          'read-anything-20:stop-circle' :
+          'read-anything-20:stop-circle-old';
     } else {
-      return 'read-anything-20:play-circle';
+      return loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+          'read-anything-20:play-circle' :
+          'read-anything-20:play-circle-old';
     }
   }
 
@@ -436,61 +355,14 @@ export class VoiceSelectionMenuElement extends VoiceSelectionMenuElementBase
   }
 
   private computeErrorMessages_(): string[] {
-    const allocationErrors = this.computeMessages_(
-        ([_, notification]) => notification === NotificationType.NO_SPACE,
-        'readingModeVoiceMenuNoSpace');
-    const noInternetErrors = this.computeMessages_(
-        ([_, notification]) => notification === NotificationType.NO_INTERNET,
-        'readingModeVoiceMenuNoInternet');
-    return allocationErrors.concat(noInternetErrors);
+    return computeErrorMessages(
+        this.currentNotifications_, this.audioBrowserProxy_);
   }
 
   private computeDownloadingMessages_(): string[] {
-    return this.computeMessages_(
-        ([_, notification]) => notification === NotificationType.DOWNLOADING,
-        'readingModeVoiceMenuDownloading');
+    return computeDownloadingMessages(
+        this.currentNotifications_, this.audioBrowserProxy_);
   }
-
-  private computeMessages_(
-      filterFn: (value: [string, NotificationType]) => boolean,
-      message: string) {
-    // We need to redeclare the type here otherwise the filterFn type
-    // declaration doesn't work.
-    const entries: Array<[string, NotificationType]> =
-        Object.entries(this.currentNotifications_);
-    return entries.filter(filterFn)
-        .map(([lang, _]) => this.getDisplayNameForLocale(lang))
-        .filter(possibleName => possibleName.length > 0)
-        .map(displayName => loadTimeData.getStringF(message, displayName));
-  }
-
-  private getDisplayNameForLocale(language: string): string {
-    const voicePackLang = convertLangOrLocaleForVoicePackManager(language);
-    return voicePackLang ? chrome.readingMode.getDisplayNameForLocale(
-                               voicePackLang, voicePackLang) :
-                           '';
-  }
-}
-
-function voiceQualityRankComparator(
-    voice1: VoiceDropdownItem,
-    voice2: VoiceDropdownItem,
-    ): number {
-  if (isNatural(voice1.voice) && isNatural(voice2.voice)) {
-    return 0;
-  }
-
-  if (!isNatural(voice1.voice) && !isNatural(voice2.voice)) {
-    return 0;
-  }
-
-  // voice1 is a Natural voice and voice2 is not
-  if (isNatural(voice1.voice)) {
-    return -1;
-  }
-
-  // voice2 is a Natural voice and voice1 is not
-  return 1;
 }
 
 declare global {

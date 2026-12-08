@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_WIDGET_H_
 #define CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_WIDGET_H_
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "build/build_config.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
@@ -24,7 +25,6 @@ enum class BrowserThemeChangeType;
 class BrowserView;
 class BrowserNativeWidget;
 class SystemMenuModelBuilder;
-class ThemeService;
 
 namespace input {
 struct NativeWebKeyboardEvent;
@@ -133,12 +133,21 @@ class BrowserWidget : public views::Widget,
   void SetTabDragKind(TabDragKind tab_drag_kind);
   TabDragKind tab_drag_kind() const { return tab_drag_kind_; }
 
+  // Registers `callback` to run when a tab drag starts or ends in this window,
+  // i.e. when `tab_drag_kind()` changes to or from `TabDragKind::kNone`.
+  using TabDraggingStatusChangedCallback =
+      base::RepeatingCallback<void(bool is_dragging)>;
+  base::CallbackListSubscription RegisterTabDraggingStatusChanged(
+      TabDraggingStatusChangedCallback callback);
+
  protected:
   // views::Widget:
   void OnNativeThemeUpdated(ui::NativeTheme* observed_theme) override;
   ui::ColorProviderKey GetColorProviderKey() const override;
 
  private:
+  const ui::ThemeProvider* GetBaseThemeProvider() const;
+
   void OnTouchUiChanged();
 
   // Callback for MenuRunner.
@@ -156,7 +165,9 @@ class BrowserWidget : public views::Widget,
   // Returns true if the browser instance belongs to an incognito profile.
   bool IsIncognitoBrowser() const;
 
-  ThemeService* GetThemeService() const;
+  // Returns true if the browser instance belongs to an enterprise isolated mode
+  // profile.
+  bool IsEnterpriseIsolatedModeBrowser() const;
 
   raw_ptr<BrowserNativeWidget> browser_native_widget_;
 
@@ -170,9 +181,6 @@ class BrowserWidget : public views::Widget,
 
   // The BrowserView is our ClientView. This is a pointer to it.
   raw_ptr<BrowserView> browser_view_;
-
-  // Cache theme_service_ if feature BrowserWidgetCacheThemeService is enabled.
-  raw_ptr<ThemeService> theme_service_;
 
   std::unique_ptr<SystemMenuModelBuilder> menu_model_builder_;
 
@@ -192,6 +200,9 @@ class BrowserWidget : public views::Widget,
   // may change, the fast resize strategy will be used to resize its web
   // contents for smoother dragging.
   TabDragKind tab_drag_kind_ = TabDragKind::kNone;
+
+  base::RepeatingCallbackList<void(bool is_dragging)>
+      tab_dragging_status_changed_callbacks_;
 
 #if BUILDFLAG(IS_LINUX)
   bool tiled_ = false;

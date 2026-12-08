@@ -8,7 +8,9 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "base/bits.h"
 #include "base/files/file_util.h"
 #include "base/format_macros.h"
 #include "base/i18n/file_util_icu.h"
@@ -37,9 +39,12 @@
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "url/origin.h"
+#include "url/url_constants.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/android/android_info.h"
 #include "components/download/internal/common/android/download_collection_bridge.h"
+#include "components/download/internal/common/android/download_document_uri_bridge.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace download {
@@ -63,6 +68,9 @@ const int kDefaultOverwrittenDownloadExpiredTimeInDays = 90;
 
 // Default buffer size in bytes to write to the download file.
 const int kDefaultDownloadFileBufferSize = 524288;
+
+// Maximum size of a data URL. URLs larger than this will be truncated.
+const size_t kMaxDataURLSize = 8192u;
 
 #if BUILDFLAG(IS_ANDROID)
 // Default maximum length of a downloaded file name on Android.
@@ -135,6 +143,25 @@ void AppendRangeHeader(net::HttpRequestHeaders* headers,
 }
 
 #if BUILDFLAG(IS_ANDROID)
+base::FilePath GetDisplayName(const base::FilePath& download_uri) {
+  if (DownloadDocumentUriBridge::IsDocumentUri(download_uri)) {
+    return DownloadDocumentUriBridge::GetDisplayName(download_uri);
+  }
+  return DownloadCollectionBridge::GetDisplayName(download_uri);
+}
+
+DisplayNames GetDisplayNamesOnBackgroundThread(
+    std::vector<base::FilePath> content_uris) {
+  auto result = std::make_unique<std::map<std::string, base::FilePath>>();
+  for (const auto& uri : content_uris) {
+    base::FilePath display_name = GetDisplayName(uri);
+    if (!display_name.empty()) {
+      result->emplace(uri.value(), std::move(display_name));
+    }
+  }
+  return result;
+}
+
 struct CreateIntermediateUriResult {
  public:
   CreateIntermediateUriResult(const base::FilePath& content_uri,
@@ -158,7 +185,7 @@ CreateIntermediateUriResult CreateIntermediateUri(
                 original_url, referrer_url, suggested_name, mime_type);
   base::FilePath file_name;
   if (!content_path.empty()) {
-    file_name = DownloadCollectionBridge::GetDisplayName(content_path);
+    file_name = GetDisplayName(content_path);
   }
   if (file_name.empty())
     file_name = suggested_name;
@@ -175,12 +202,48 @@ void OnInterMediateUriCreated(LocalPathCallback callback,
 
 const uint32_t DownloadItem::kInvalidId = 0;
 
+bool TruncateDataUrlAtTheEndIfNeeded(GURL& url) {
+  constexpr std::string_view kBase64Substr = "base64,";
+  if (!url.SchemeIs(url::kDataScheme)) {
+    return false;
+  }
+  const std::string& data_url = url.spec();
+  if (data_url.size() <= kMaxDataURLSize) {
+    return false;
+  }
+  size_t data_url_end = kMaxDataURLSize;
+  // If there is a base64 substr, trim the following data only if it is within
+  // the max limit.
+  if (size_t pos = data_url.find(kBase64Substr);
+      pos != std::string::npos &&
+      pos + kBase64Substr.size() < kMaxDataURLSize) {
+    size_t max_base64_length = base::bits::AlignDown(
+        kMaxDataURLSize - pos - kBase64Substr.size(), static_cast<size_t>(4));
+    // If the prefix before the base64 data is not divisible by 4, adjust the
+    // truncation end pos so the base64 data can be strictly decoded.
+    data_url_end = pos + kBase64Substr.size() + max_base64_length;
+  }
+
+  GURL truncated_url(data_url.substr(0, data_url_end));
+  url.Swap(&truncated_url);
+  return true;
+}
+
+bool TruncateDataUrlAtTheEndIfNeeded(std::vector<GURL>* url_chain) {
+  bool truncated = false;
+  for (GURL& url : *url_chain) {
+    truncated |= TruncateDataUrlAtTheEndIfNeeded(url);
+  }
+  return truncated;
+}
+
 DownloadInterruptReason HandleRequestCompletionStatus(
     net::Error error_code,
     bool has_strong_validators,
     net::CertStatus cert_status,
     bool is_partial_request,
-    DownloadInterruptReason abort_reason) {
+    DownloadInterruptReason abort_reason,
+    bool is_served_from_service_worker) {
   if (error_code == net::ERR_ABORTED) {
     // ERR_ABORTED == something outside of the network
     // stack cancelled the request.  There aren't that many things that
@@ -191,10 +254,22 @@ DownloadInterruptReason HandleRequestCompletionStatus(
     // TODO(asanka): A lid close or other power event should result in an
     // interruption that doesn't discard the partial state, unlike
     // USER_CANCELLED. (https://crbug.com/166179)
-    if (net::IsCertStatusError(cert_status))
+    if (net::IsCertStatusError(cert_status)) {
       return DOWNLOAD_INTERRUPT_REASON_SERVER_CERT_PROBLEM;
-    else
-      return DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+    }
+    // For a download served by a Service Worker, an aborted response body
+    // stream (e.g. the fetch handler's ReadableStream calling
+    // controller.error()) is a transient body-transmission failure, not a user
+    // action: a genuine user cancellation goes through DownloadItem::Cancel().
+    // Per the Fetch standard this is a plain "network error", distinct from an
+    // "aborted network error" driven by the request's AbortSignal. Map it to a
+    // resumable NETWORK_FAILED so the download interrupts (and can restart on
+    // resume) instead of terminating as a non-resumable CANCELLED.
+    // (https://crbug.com/40410035)
+    if (is_served_from_service_worker) {
+      return DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED;
+    }
+    return DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
   } else if (abort_reason != DOWNLOAD_INTERRUPT_REASON_NONE) {
     // If a more specific interrupt reason was specified before the request
     // was explicitly cancelled, then use it.
@@ -293,7 +368,7 @@ DownloadInterruptReason HandleSuccessfulServerResponse(
   }
 
   // The caller is expecting a partial response.
-  if (save_info && save_info->offset > 0) {
+  if (save_info) {
     if (http_headers.response_code() != net::HTTP_PARTIAL_CONTENT) {
       // Requested a partial range, but received the entire response, when
       // the range request header is "Range:bytes={offset}-".
@@ -331,11 +406,15 @@ void HandleResponseHeaders(const net::HttpResponseHeaders* headers,
   if (!headers)
     return;
 
+  std::optional<std::string_view> last_modified =
+      headers->EnumerateHeader(nullptr, "Last-Modified");
+  if (create_info->save_info && last_modified.has_value()) {
+    create_info->save_info->last_modified = *last_modified;
+  }
+
   if (headers->HasStrongValidators()) {
     // If we don't have strong validators as per RFC 7232 section 2, then
     // we neither store nor use them for range requests.
-    std::optional<std::string_view> last_modified =
-        headers->EnumerateHeader(nullptr, "Last-Modified");
     create_info->last_modified = last_modified.value_or(std::string_view());
 
     std::optional<std::string_view> etag =
@@ -417,7 +496,13 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
   // See also:
   // - https://crbug.com/952834
   // - https://github.com/whatwg/fetch/issues/896#issuecomment-484423278
-  request->mode = network::mojom::RequestMode::kNavigate;
+  //
+  // Note that while top-level navigations use kNavigate (which bypasses CORS
+  // restrictions in the network service), Background Fetch requests require
+  // strict adoption of the originating fetch request mode (kCors) to prevent
+  // cross-origin information leaks.
+  request->mode = params->fetch_request_mode();
+  request->credentials_mode = params->credentials_mode();
 
   bool has_upload_data = false;
   if (params->post_body()) {
@@ -561,9 +646,12 @@ DownloadDBEntry CreateDownloadDBEntryFromItem(const DownloadItemImpl& item) {
   in_progress_info.bytes_wasted = item.GetBytesWasted();
   in_progress_info.auto_resume_count = item.GetAutoResumeCount();
   in_progress_info.credentials_mode = item.GetCredentialsMode();
+  in_progress_info.fetch_request_mode = item.GetFetchRequestMode();
   auto range_request_offset = item.GetRangeRequestOffset();
   in_progress_info.range_request_from = range_request_offset.first;
   in_progress_info.range_request_to = range_request_offset.second;
+  in_progress_info.fetched_via_service_worker =
+      item.fetched_via_service_worker();
 
   download_info.in_progress_info = std::move(in_progress_info);
 
@@ -584,10 +672,15 @@ std::unique_ptr<DownloadEntry> CreateDownloadEntryFromDownloadDBEntry(
   if (!ukm_info || !in_progress_info)
     return nullptr;
 
-  return std::make_unique<DownloadEntry>(
+  auto download_entry = std::make_unique<DownloadEntry>(
       entry->download_info->guid, std::string(), ukm_info->download_source,
       in_progress_info->fetch_error_body, in_progress_info->request_headers,
       ukm_info->ukm_download_id);
+  download_entry->fetched_via_service_worker =
+      in_progress_info->fetched_via_service_worker;
+  download_entry->credentials_mode = in_progress_info->credentials_mode;
+  download_entry->fetch_request_mode = in_progress_info->fetch_request_mode;
+  return download_entry;
 }
 
 uint64_t GetUniqueDownloadId() {
@@ -820,6 +913,20 @@ void DetermineSavePackagePath(const GURL& url,
   }
   std::move(callback).Run(mhtml_path, mhtml_path.BaseName());
 }
+
+void GetDisplayNamesForDownloads(std::vector<base::FilePath> content_uris,
+                                 GetDisplayNamesCallback callback) {
+  if (content_uris.empty() || base::android::android_info::sdk_int() <
+                                  base::android::android_info::SDK_VERSION_Q) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+  GetDownloadTaskRunner()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&GetDisplayNamesOnBackgroundThread,
+                     std::move(content_uris)),
+      std::move(callback));
+}
 #endif
 
 bool IsInterruptedDownloadAutoResumable(download::DownloadItem* download_item,
@@ -862,12 +969,9 @@ bool IsContentDispositionAttachmentInHead(
   if (!response_head.headers) {
     return false;
   }
-  std::string disposition =
-      response_head.headers->GetNormalizedHeader("content-disposition")
-          .value_or(std::string());
-  return !disposition.empty() &&
-         net::HttpContentDisposition(disposition, std::string())
-             .is_attachment();
+  return net::HttpContentDisposition(*response_head.headers,
+                                     /*referrer_charset=*/std::string())
+      .is_attachment();
 }
 
 }  // namespace download

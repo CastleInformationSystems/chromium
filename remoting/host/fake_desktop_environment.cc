@@ -17,12 +17,15 @@
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "remoting/base/fifo_buffer.h"
+#include "remoting/base/ipc_fifo_buffer.h"
 #include "remoting/host/audio_capturer.h"
 #include "remoting/host/base/desktop_environment_options.h"
 #include "remoting/host/base/screen_controls.h"
 #include "remoting/host/desktop_display_info_monitor.h"
 #include "remoting/host/desktop_environment.h"
 #include "remoting/host/fake_active_display_monitor.h"
+#include "remoting/host/fake_agent_integration_configurator.h"
 #include "remoting/host/fake_keyboard_layout_monitor.h"
 #include "remoting/host/fake_mouse_cursor_monitor.h"
 #include "remoting/host/file_transfer/file_operations.h"
@@ -38,6 +41,36 @@
 #include "third_party/webrtc/modules/desktop_capture/desktop_capture_types.h"
 
 namespace remoting {
+
+FakeAudioCapturer::FakeAudioCapturer() = default;
+FakeAudioCapturer::~FakeAudioCapturer() = default;
+
+bool FakeAudioCapturer::Start(const PacketCapturedCallback& callback) {
+  return true;
+}
+
+FakeAudioInjector::FakeAudioInjector(
+    std::unique_ptr<IpcFifoBufferReader> reader)
+    : reader_(std::move(reader)) {}
+FakeAudioInjector::~FakeAudioInjector() = default;
+
+bool FakeAudioInjector::Start(base::WeakPtr<Delegate> delegate) {
+  delegate_ = std::move(delegate);
+  start_called_ = true;
+  return true;
+}
+
+void FakeAudioInjector::SetSampleInfo(const protocol::AudioSampleInfo& info,
+                                      OnInfoSet done) {
+  last_sample_info_ = info;
+  if (done) {
+    std::move(done).Run(true);
+  }
+}
+
+base::WeakPtr<AudioInjector> FakeAudioInjector::GetWeakPtr() {
+  return weak_factory_.GetWeakPtr();
+}
 
 FakeInputInjector::FakeInputInjector() = default;
 FakeInputInjector::~FakeInputInjector() = default;
@@ -81,10 +114,16 @@ FakeScreenControls::~FakeScreenControls() = default;
 
 void FakeScreenControls::SetScreenResolution(
     const ScreenResolution& resolution,
-    std::optional<webrtc::ScreenId> screen_id) {}
+    std::optional<webrtc::ScreenId> screen_id) {
+  last_resolution_ = resolution;
+  set_resolution_called_ = true;
+}
 
 void FakeScreenControls::SetVideoLayout(
-    const protocol::VideoLayout& video_layout) {}
+    const protocol::VideoLayout& video_layout) {
+  last_video_layout_ = video_layout;
+  set_video_layout_called_ = true;
+}
 
 FakeDesktopEnvironment::FakeDesktopEnvironment(
     scoped_refptr<base::SingleThreadTaskRunner> capture_thread,
@@ -99,7 +138,7 @@ std::unique_ptr<ActionExecutor> FakeDesktopEnvironment::CreateActionExecutor() {
 }
 
 std::unique_ptr<AudioCapturer> FakeDesktopEnvironment::CreateAudioCapturer() {
-  return nullptr;
+  return std::make_unique<FakeAudioCapturer>();
 }
 
 std::unique_ptr<InputInjector> FakeDesktopEnvironment::CreateInputInjector() {
@@ -109,7 +148,9 @@ std::unique_ptr<InputInjector> FakeDesktopEnvironment::CreateInputInjector() {
 }
 
 std::unique_ptr<ScreenControls> FakeDesktopEnvironment::CreateScreenControls() {
-  return std::make_unique<FakeScreenControls>();
+  auto result = std::make_unique<FakeScreenControls>();
+  last_screen_controls_ = result->GetWeakPtr();
+  return result;
 }
 
 std::unique_ptr<DesktopCapturer> FakeDesktopEnvironment::CreateVideoCapturer(
@@ -156,6 +197,11 @@ FakeDesktopEnvironment::CreateUrlForwarderConfigurator() {
   return std::make_unique<FakeUrlForwarderConfigurator>();
 }
 
+std::unique_ptr<AgentIntegrationConfigurator>
+FakeDesktopEnvironment::CreateAgentIntegrationConfigurator() {
+  return std::make_unique<FakeAgentIntegrationConfigurator>();
+}
+
 std::string FakeDesktopEnvironment::GetCapabilities() const {
   return capabilities_;
 }
@@ -164,13 +210,16 @@ void FakeDesktopEnvironment::SetCapabilities(const std::string& capabilities) {
   capabilities_ = capabilities;
 }
 
-std::uint32_t FakeDesktopEnvironment::GetDesktopSessionId() const {
-  return desktop_session_id_;
-}
-
 std::unique_ptr<RemoteWebAuthnStateChangeNotifier>
 FakeDesktopEnvironment::CreateRemoteWebAuthnStateChangeNotifier() {
   return nullptr;
+}
+
+std::unique_ptr<AudioInjector> FakeDesktopEnvironment::CreateAudioInjector(
+    std::unique_ptr<IpcFifoBufferReader> reader) {
+  auto result = std::make_unique<FakeAudioInjector>(std::move(reader));
+  last_audio_injector_ = result->GetWeakPtrForTest();
+  return result;
 }
 
 const DesktopEnvironmentOptions& FakeDesktopEnvironment::options() const {
@@ -192,7 +241,6 @@ void FakeDesktopEnvironmentFactory::Create(
   std::unique_ptr<FakeDesktopEnvironment> result(
       new FakeDesktopEnvironment(capture_thread_, options));
   result->set_frame_generator(frame_generator_);
-  result->set_desktop_session_id(desktop_session_id_);
   result->SetCapabilities(capabilities_);
   last_desktop_environment_ = result->weak_factory_.GetWeakPtr();
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -200,7 +248,7 @@ void FakeDesktopEnvironmentFactory::Create(
 }
 
 bool FakeDesktopEnvironmentFactory::SupportsAudioCapture() const {
-  return false;
+  return true;
 }
 
 }  // namespace remoting

@@ -55,6 +55,9 @@ public class TestBottomSheetContent implements BottomSheetContent {
     /** The full height of this content. */
     private float mFullHeight;
 
+    /** The max resize content height ratio of this content. */
+    private float mMaxResizeContentHeightRatio = MAX_HEIGHT_RATIO;
+
     /** If set to true, the half state will be skipped when scrolling down the FULL sheet. */
     private boolean mSkipHalfStateScrollingDown;
 
@@ -63,6 +66,9 @@ public class TestBottomSheetContent implements BottomSheetContent {
      * sheet is open.
      */
     private boolean mCanSuppressInAnyState;
+
+    /** The sheet type for this test content. */
+    private BottomSheetType mSheetType = new BottomSheetType.Builder().build();
 
     /**
      * @param context A context to inflate views with.
@@ -139,6 +145,15 @@ public class TestBottomSheetContent implements BottomSheetContent {
         destroyCallbackHelper.notifyCalled();
     }
 
+    public void setSheetType(BottomSheetType sheetType) {
+        mSheetType = sheetType;
+    }
+
+    @Override
+    public BottomSheetType getSheetType() {
+        return mSheetType;
+    }
+
     @Override
     public int getPriority() {
         return mPriority;
@@ -183,6 +198,20 @@ public class TestBottomSheetContent implements BottomSheetContent {
     @Override
     public float getFullHeightRatio() {
         return mFullHeight;
+    }
+
+    /**
+     * Sets the maximum full-height ratio cap for this test content.
+     *
+     * @param ratio The maximum full-height ratio cap.
+     */
+    public void setMaxResizeContentHeightRatio(float ratio) {
+        mMaxResizeContentHeightRatio = ratio;
+    }
+
+    @Override
+    public float getMaxResizeContentHeightRatio() {
+        return mMaxResizeContentHeightRatio;
     }
 
     public void setHasCustomScrimLifecycle(boolean hasCustomScrimLifecycle) {
@@ -239,11 +268,16 @@ public class TestBottomSheetContent implements BottomSheetContent {
     }
 
     @Override
-    public boolean canSuppressInAnyState() {
+    public @StringRes int getSheetHiddenAccessibilityStringId() {
+        return android.R.string.copy;
+    }
+
+    @Override
+    public boolean canBeSuppressed(BottomSheetContent nextContent) {
         return mCanSuppressInAnyState;
     }
 
-    public void setCanSuppressInAnyState(boolean value) {
+    public void setCanBeSuppressed(boolean value) {
         mCanSuppressInAnyState = value;
     }
 }

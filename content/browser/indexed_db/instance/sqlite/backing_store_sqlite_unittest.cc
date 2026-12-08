@@ -2,14 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <memory>
 #include <string>
 
 #include "base/files/file_util.h"
+#include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "content/browser/indexed_db/file_path_util.h"
 #include "content/browser/indexed_db/instance/backing_store.h"
@@ -17,8 +20,7 @@
 #include "content/browser/indexed_db/instance/sqlite/backing_store_database_impl.h"
 #include "content/browser/indexed_db/instance/sqlite/backing_store_impl.h"
 #include "content/browser/indexed_db/instance/sqlite/database_connection.h"
-#include "mojo/public/cpp/bindings/receiver.h"
-#include "mojo/public/cpp/system/data_pipe_drainer.h"
+#include "content/browser/indexed_db/instance/test_blob_consumer.h"
 #include "sql/database.h"
 #include "sql/statement.h"
 #include "sql/test/test_helpers.h"
@@ -33,54 +35,6 @@ namespace {
 
 using blink::IndexedDBKey;
 using blink::IndexedDBKeyPath;
-
-class WholeBlobReader : public mojo::DataPipeDrainer::Client,
-                        public blink::mojom::BlobReaderClient {
- public:
-  WholeBlobReader(base::OnceCallback<void(std::string)> on_complete)
-      : on_complete_(std::move(on_complete)) {}
-
-  ~WholeBlobReader() override = default;
-
-  void Start(mojo::Remote<blink::mojom::Blob>& blob) {
-    mojo::ScopedDataPipeProducerHandle producer_handle;
-    mojo::ScopedDataPipeConsumerHandle consumer_handle;
-    MojoResult result =
-        CreateDataPipe(/*options=*/nullptr, producer_handle, consumer_handle);
-    EXPECT_EQ(result, MOJO_RESULT_OK);
-
-    drainer_ = std::make_unique<mojo::DataPipeDrainer>(
-        this, std::move(consumer_handle));
-
-    blob->ReadAll(std::move(producer_handle),
-                  receiver_.BindNewPipeAndPassRemote());
-  }
-
-  // mojo::DataPipeDrainer::Client
-  void OnDataAvailable(base::span<const uint8_t> data) override {
-    data_.append(reinterpret_cast<const char*>(data.data()), data.size());
-  }
-  void OnDataComplete() override {
-    std::move(on_complete_).Run(std::move(data_));
-    delete this;
-  }
-
-  // blink::mojom::BlobReaderClient
-  void OnCalculatedSize(uint64_t total_size,
-                        uint64_t expected_content_size) override {}
-  void OnComplete(int32_t status, uint64_t data_length) override {}
-
- private:
-  mojo::Receiver<blink::mojom::BlobReaderClient> receiver_{this};
-  base::OnceCallback<void(std::string)> on_complete_;
-  std::unique_ptr<mojo::DataPipeDrainer> drainer_;
-  std::string data_;
-};
-
-void ReadWholeBlob(mojo::Remote<blink::mojom::Blob>& blob,
-                   base::OnceCallback<void(std::string)> on_complete) {
-  (new WholeBlobReader(std::move(on_complete)))->Start(blob);
-}
 
 }  // namespace
 
@@ -103,7 +57,7 @@ class BackingStoreSqliteTest : public BackingStoreTestBase {
     transaction->Begin(CreateDummyLock());
     EXPECT_TRUE(transaction->PutRecord(object_store_id, key, value.Clone())
                     .has_value());
-    CommitTransactionAndVerify(*transaction);
+    CommitTransactionAndVerify(std::move(transaction));
   }
 
   // Gets the value pointed to by `key` and reads and returns its first blob.
@@ -123,23 +77,80 @@ class BackingStoreSqliteTest : public BackingStoreTestBase {
         transaction->BuildMojoValue(std::move(result_value), base::DoNothing());
     mojo::Remote<blink::mojom::Blob> blob(
         std::move(mojo_value->external_objects[0]->get_blob_or_file()->blob));
-    CommitTransactionAndVerify(*transaction);
+    CommitTransactionAndVerify(std::move(transaction));
 
-    std::string output_blob_contents;
-    base::RunLoop run_loop;
-    ReadWholeBlob(blob, base::BindLambdaForTesting([&](std::string data) {
-                    output_blob_contents = std::move(data);
-                    run_loop.Quit();
-                  }));
-    run_loop.Run();
+    // This loop blocks until some of the data has been read, but not all.
+    // This allows verifying what happens if a blob is actively being read.
+    base::RunLoop some_loop;
+    base::test::TestFuture<std::string> output_future;
+    TestBlobConsumer::ReadWholeBlob(blob, output_future.GetCallback(),
+                                    some_loop.QuitClosure());
+    some_loop.Run();
+
+    std::string output_blob_contents = output_future.Get();
 
     // Verify that it's possible to checkpoint the database. This makes sure
     // that the `ActiveBlobStreamer` represented by `blob` is not holding onto
     // database resources that prevent this operation.
-    EXPECT_TRUE(reinterpret_cast<BackingStoreDatabaseImpl&>(db)
-                    .db_->db_->CheckpointDatabase());
-
+    EXPECT_TRUE(
+        reinterpret_cast<BackingStoreDatabaseImpl&>(db).db_->Checkpoint(false));
     return output_blob_contents;
+  }
+
+  // Drops the connection to a `DatabaseConnection` and makes sure it's fully
+  // closed.
+  void DropDbAndDestructDatabaseConnection(
+      std::unique_ptr<BackingStore::Database> db) {
+    const std::u16string name = db->GetMetadata().name;
+    db.reset();
+    // This step is necessary to get past the closing grace period.
+    task_environment_.FastForwardBy(
+        DatabaseConnection::GetDestructionGracePeriodForTesting());
+    // This step ensures cleanup is done before proceeding.
+    AcquireDatabaseLocks(name);
+  }
+
+  // Creates a database with an object store, writes enough blob data to create
+  // many pages, then clears the object store to produce freelist pages.
+  std::unique_ptr<BackingStore::Database> CreateDatabaseWithFreelistPages(
+      const std::u16string& db_name) {
+    const int64_t object_store_id = 1;
+    auto result = backing_store()->CreateOrOpenDatabase(db_name);
+    CHECK(result.has_value());
+    std::unique_ptr<BackingStore::Database> db = std::move(result.value());
+    {
+      std::unique_ptr<BackingStore::Transaction> transaction =
+          CreateAndBeginTransaction(
+              *db, blink::mojom::IDBTransactionMode::VersionChange);
+      EXPECT_TRUE(transaction
+                      ->CreateObjectStore(object_store_id, u"store",
+                                          IndexedDBKeyPath(u"key"),
+                                          /*auto_increment=*/true)
+                      .ok());
+      EXPECT_TRUE(transaction->SetDatabaseVersion(1).ok());
+      // Blobs are not compressed, so this will increase page usage.
+      std::string blob_data(1000, 'x');
+      for (int i = 0; i < 100; ++i) {
+        EXPECT_TRUE(
+            transaction
+                ->PutRecord(
+                    object_store_id,
+                    IndexedDBKey(i, blink::mojom::IDBKeyType::Number),
+                    IndexedDBValue("non_blob_payload",
+                                   {CreateBlobInfo(u"type", blob_data)}))
+                .has_value());
+      }
+      CommitTransactionAndVerify(std::move(transaction));
+    }
+    {
+      std::unique_ptr<BackingStore::Transaction> transaction =
+          db->CreateTransaction(blink::mojom::IDBTransactionDurability::Relaxed,
+                                blink::mojom::IDBTransactionMode::ReadWrite);
+      transaction->Begin(CreateDummyLock());
+      EXPECT_TRUE(transaction->ClearObjectStore(object_store_id).ok());
+      CommitTransactionAndVerify(std::move(transaction));
+    }
+    return db;
   }
 
   base::FilePath GetDatabasePath(std::u16string_view name) {
@@ -152,8 +163,22 @@ class BackingStoreSqliteTest : public BackingStoreTestBase {
   // standalone files, as if they had been migrated from a LevelDB store.
   std::vector<base::FilePath> ConvertInlinedBlobsToLegacyFileBlobs(
       std::u16string_view name) {
-    AcquireDatabaseLocks(std::u16string(name));
     base::FilePath db_path = GetDatabasePath(name);
+    AcquireDatabaseLocks(std::u16string(name));
+
+    int64_t size_before;
+    BackingStoreImpl* backing_store_impl =
+        reinterpret_cast<BackingStoreImpl*>(backing_store());
+
+    {
+      std::unique_ptr<DatabaseConnection> connection =
+          DatabaseConnection::Open(name, db_path, *backing_store_impl).value();
+      size_before = connection->GetSize();
+      std::move(*connection).GetCleanupTask().Run(/*is_force_closing=*/true);
+      connection.reset();
+      AcquireDatabaseLocks(std::u16string(name));
+    }
+
     sql::Database db(
         sql::DatabaseOptions().set_wal_mode(true).set_enable_triggers(true),
         sql::test::kTestTag);
@@ -183,9 +208,62 @@ class BackingStoreSqliteTest : public BackingStoreTestBase {
       EXPECT_TRUE(statement.Run());
     }
     db.Close();
+
+    {
+      std::unique_ptr<DatabaseConnection> connection =
+          DatabaseConnection::Open(name, db_path, *backing_store_impl).value();
+      // Pulling the legacy blobs out into separate files increases the size of
+      // the database since the legacy files are included, and the space in the
+      // database is not reclaimed (vacuumed) due to `is_force_closing`.
+      EXPECT_GT(connection->GetSize(), size_before);
+      std::move(*connection).GetCleanupTask().Run(/*is_force_closing=*/true);
+      connection.reset();
+      AcquireDatabaseLocks(std::u16string(name));
+    }
+
     return blob_files;
   }
 };
+
+TEST_F(BackingStoreSqliteTest, SumSizesOfDatabaseFiles) {
+  const base::FilePath directory = GetDatabasePath(u"").DirName();
+  ASSERT_TRUE(base::CreateDirectory(directory));
+  EXPECT_EQ(BackingStoreImpl::SumSizesOfDatabaseFiles(
+                directory, /*include_legacy_blobs=*/true),
+            0U);
+
+  const base::FilePath first_db = GetDatabasePath(u"");
+  const base::FilePath second_db = GetDatabasePath(u"second");
+  ASSERT_TRUE(base::WriteFile(first_db, std::string(10, 'd')));
+  ASSERT_TRUE(base::WriteFile(second_db, std::string(20, 'd')));
+  EXPECT_EQ(BackingStoreImpl::SumSizesOfDatabaseFiles(
+                directory, /*include_legacy_blobs=*/true),
+            30U);
+
+  const base::FilePath first_blob_dir =
+      first_db.InsertBeforeExtensionASCII("_");
+  const base::FilePath second_blob_dir =
+      second_db.InsertBeforeExtensionASCII("_");
+  ASSERT_TRUE(base::CreateDirectory(first_blob_dir));
+  ASSERT_TRUE(base::CreateDirectory(second_blob_dir));
+  // `SumSizesOfDatabaseFiles` doesn't bother to verify whether the files in the
+  // blob directory are actually blob files, since doing so would require
+  // opening the SQLite DB. It could at least check if the file looks like a
+  // blob based on its name, but even that is skipped for simplicity.
+  ASSERT_TRUE(
+      base::WriteFile(first_blob_dir.AppendASCII("1"), std::string(100, 'b')));
+  ASSERT_TRUE(
+      base::WriteFile(first_blob_dir.AppendASCII("a"), std::string(200, 'b')));
+  ASSERT_TRUE(base::WriteFile(second_blob_dir.AppendASCII("10"),
+                              std::string(400, 'b')));
+  ASSERT_TRUE(base::WriteFile(directory.AppendASCII("unrelated"), "ignored"));
+  EXPECT_EQ(BackingStoreImpl::SumSizesOfDatabaseFiles(
+                directory, /*include_legacy_blobs=*/true),
+            730U);
+  EXPECT_EQ(BackingStoreImpl::SumSizesOfDatabaseFiles(
+                directory, /*include_legacy_blobs=*/false),
+            30U);
+}
 
 TEST_F(BackingStoreSqliteTest, BlobBasics) {
   base::HistogramTester histogram_tester;
@@ -240,7 +318,9 @@ TEST_F(BackingStoreSqliteTest, LegacyBlobBasics) {
                     .has_value());
     EXPECT_TRUE(transaction->PutRecord(object_store_id, key3, value.Clone())
                     .has_value());
-    CommitTransactionAndVerify(*transaction);
+    CommitTransactionAndVerify(std::move(transaction));
+
+    DropDbAndDestructDatabaseConnection(std::move(db));
   }
 
   // Test hack: convert these blobs to standalone files, as if they'd been
@@ -253,6 +333,10 @@ TEST_F(BackingStoreSqliteTest, LegacyBlobBasics) {
   EXPECT_TRUE(base::PathExists(blob_files[2]));
 
   {
+    // Necessary to reset the "preclose" period, which would normally happen via
+    // `BucketContext::Open()`, which is shortcut here.
+    auto scoper = SimulateFactoryRequest();
+
     ASSERT_OK_AND_ASSIGN(std::unique_ptr<BackingStore::Database> db,
                          backing_store()->CreateOrOpenDatabase(db_name));
     // Verify that one of these blobs can be read correctly.
@@ -283,22 +367,22 @@ TEST_F(BackingStoreSqliteTest, LegacyBlobBasics) {
 
     // And finally, the blob that was not overwritten is still there.
     EXPECT_TRUE(base::PathExists(blob_files[2]));
-  }
 
-  // Let the cleanup complete, which releases database locks.
-  AcquireDatabaseLocks(db_name);
+    DropDbAndDestructDatabaseConnection(std::move(db));
+  }
 
   // Re-create a blob file, as if it had failed to be deleted at some point.
   // It will be cleaned up when the database is opened then closed again.
   EXPECT_TRUE(base::WriteFile(blob_files[0], "some bytes"));
   {
+    auto scoper = SimulateFactoryRequest();
+
     ASSERT_OK_AND_ASSIGN(std::unique_ptr<BackingStore::Database> db,
                          backing_store()->CreateOrOpenDatabase(db_name));
     // Currently cleanup only occurs if there happens to be a Put.
     IndexedDBValue value_without_blob("non_blob_payload", {});
     PutRecord(*db, object_store_id, key2, value_without_blob);
-    db.reset();
-    AcquireDatabaseLocks(db_name);
+    DropDbAndDestructDatabaseConnection(std::move(db));
     // The artificially resurrected blob is now gone.
     EXPECT_FALSE(base::PathExists(blob_files[0]));
     // The blob that was not resurrected is still gone.
@@ -335,7 +419,9 @@ TEST_F(BackingStoreSqliteTest, DeleteDatabaseCleansUpLegacyBlobs) {
                          {CreateBlobInfo(u"type", payload)});
     EXPECT_TRUE(transaction->PutRecord(object_store_id, key, value.Clone())
                     .has_value());
-    CommitTransactionAndVerify(*transaction);
+    CommitTransactionAndVerify(std::move(transaction));
+
+    DropDbAndDestructDatabaseConnection(std::move(db));
   }
 
   // Convert this blob to a standalone file, as if it had been migrated from a
@@ -347,6 +433,7 @@ TEST_F(BackingStoreSqliteTest, DeleteDatabaseCleansUpLegacyBlobs) {
 
   // Delete the database.
   {
+    auto scoper = SimulateFactoryRequest();
     ASSERT_OK_AND_ASSIGN(std::unique_ptr<BackingStore::Database> db,
                          backing_store()->CreateOrOpenDatabase(db_name));
     EXPECT_TRUE(
@@ -383,7 +470,7 @@ TEST_F(BackingStoreSqliteTest, PutPutCommitBlob) {
   // *In the same transaction*, put the record again (replace the blob).
   EXPECT_TRUE(
       transaction->PutRecord(object_store_id, key, value2.Clone()).has_value());
-  CommitTransactionAndVerify(*transaction);
+  CommitTransactionAndVerify(std::move(transaction));
 
   EXPECT_EQ(ReadBlobContents(*db, object_store_id, key), payload + payload);
 }
@@ -418,7 +505,7 @@ TEST_F(BackingStoreSqliteTest, PutDeleteCommitBlob) {
                                                     /*lower_open=*/false,
                                                     /*upper_open=*/false))
           .ok());
-  CommitTransactionAndVerify(*transaction);
+  CommitTransactionAndVerify(std::move(transaction));
 }
 
 // Verifies that chunking of blobs too big to fit in a single row works. The
@@ -442,6 +529,7 @@ TEST_F(BackingStoreSqliteTest, BlobChunking) {
                         1543, 2053, 3079, 4099, 6151, 8209};
   std::string data;
   data.reserve(blob_sizes.back());
+  EXPECT_GT(blob_sizes.back(), TestBlobConsumer::kPipeCapacity);
   for (int i = 0; i < blob_sizes.back(); ++i) {
     data += static_cast<char>('A' + (i % 26));
   }
@@ -475,7 +563,7 @@ TEST_F(BackingStoreSqliteTest,
                                         /*auto_increment=*/true)
                     .ok());
     EXPECT_TRUE(transaction->SetDatabaseVersion(1).ok());
-    CommitTransactionAndVerify(*transaction);
+    CommitTransactionAndVerify(std::move(transaction));
   }
 
   // Create a database that's left in a zygotic state. Since we don't run the
@@ -490,7 +578,7 @@ TEST_F(BackingStoreSqliteTest,
       std::unique_ptr<DatabaseConnection> connection,
       DatabaseConnection::Open(kDbName, db_path, *backing_store_impl));
   EXPECT_TRUE(base::PathExists(db_path));
-  std::ignore = std::move(*connection).GetCleanupTask(/*force_closing=*/true);
+  std::ignore = std::move(*connection).GetCleanupTask();
   EXPECT_TRUE(base::PathExists(db_path));
 
   // `GetDatabaseNamesAndVersions()` won't return the zygotic database, and
@@ -509,15 +597,98 @@ TEST_F(BackingStoreSqliteTest,
 }
 
 TEST_F(BackingStoreSqliteTest, VacuumOnClose) {
-  base::HistogramTester histograms;
-
   const std::u16string db_name(u"vacuum_test");
-  const int64_t object_store_id = 1;
+  base::FilePath db_path = GetDatabasePath(db_name);
+  int64_t pre_vacuum_size = 0;
 
-  // Create an object store and write enough data to create many pages.
+  // Create a database with freelist pages, then force-close to skip vacuum.
   {
+    base::HistogramTester histograms;
+    std::ignore = CreateDatabaseWithFreelistPages(db_name);
+    backing_store_ = nullptr;
+    bucket_context_->ForceClose(/*doom=*/false);
+    ASSERT_OK_AND_ASSIGN(pre_vacuum_size, base::GetFileSize(db_path));
+
+    histograms.ExpectTotalCount("IndexedDB.SQLite.FreelistPercentageAtClose",
+                                1);
+#if BUILDFLAG(IS_ANDROID)
+    // Autovacuum is enabled by default on Android, so vacuum is not triggered.
+    histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 0);
+#else
+    histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 2);
+    histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent",
+                                 1 /*kRequestedOnClose*/, 1);
+    histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent",
+                                 3 /*kForceClosing*/, 1);
+#endif
+  }
+
+  // Reopen the database and expect vacuum to succeed on "regular" close.
+  {
+    base::HistogramTester histograms;
+    CreateFactoryAndBackingStore();
+
     ASSERT_OK_AND_ASSIGN(std::unique_ptr<BackingStore::Database> db,
                          backing_store()->CreateOrOpenDatabase(db_name));
+    DropDbAndDestructDatabaseConnection(std::move(db));
+    ASSERT_OK_AND_ASSIGN(int64_t post_vacuum_size, base::GetFileSize(db_path));
+
+    histograms.ExpectTotalCount("IndexedDB.SQLite.FreelistPercentageAtClose",
+                                1);
+#if BUILDFLAG(IS_ANDROID)
+    EXPECT_EQ(post_vacuum_size, pre_vacuum_size);
+    histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 0);
+#else
+    EXPECT_LT(post_vacuum_size, pre_vacuum_size);
+    histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 2);
+    histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent",
+                                 1 /*kRequestedOnClose*/, 1);
+    histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent",
+                                 2 /*kSucceeded*/, 1);
+#endif
+  }
+}
+
+TEST_F(BackingStoreSqliteTest, VacuumOnIdle) {
+  const std::u16string db_name(u"long_idle_vacuum_test");
+  base::FilePath db_path = GetDatabasePath(db_name);
+  base::HistogramTester histograms;
+
+  // Create a database with freelist pages and keep it open.
+  std::unique_ptr<BackingStore::Database> db =
+      CreateDatabaseWithFreelistPages(db_name);
+
+  // Short idle checkpoints but does not vacuum.
+  backing_store()->RunIdleTasks(/*long_idle=*/false);
+  ASSERT_OK_AND_ASSIGN(int64_t pre_vacuum_size, base::GetFileSize(db_path));
+  histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 0);
+
+  // Long idle vacuums.
+  backing_store()->RunIdleTasks(/*long_idle=*/true);
+  ASSERT_OK_AND_ASSIGN(int64_t post_vacuum_size, base::GetFileSize(db_path));
+
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_EQ(post_vacuum_size, pre_vacuum_size);
+  histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 0);
+#else
+  EXPECT_LT(post_vacuum_size, pre_vacuum_size);
+  histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent",
+                               7 /*kRequestedOnLongIdle*/, 1);
+  histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent", 2 /*kSucceeded*/,
+                               1);
+#endif
+}
+
+// Verifies that writing enough to a database will cause a checkpoint
+// independently of "idle" maintenance.
+TEST_F(BackingStoreSqliteTest, NonIdleCheckpoint) {
+  const std::u16string db_name(u"wal_checkpoint_test");
+  const int64_t object_store_id = 1;
+
+  // Create the database and object store.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<BackingStore::Database> db,
+                       backing_store()->CreateOrOpenDatabase(db_name));
+  {
     std::unique_ptr<BackingStore::Transaction> transaction =
         CreateAndBeginTransaction(
             *db, blink::mojom::IDBTransactionMode::VersionChange);
@@ -527,66 +698,52 @@ TEST_F(BackingStoreSqliteTest, VacuumOnClose) {
                                         /*auto_increment=*/true)
                     .ok());
     EXPECT_TRUE(transaction->SetDatabaseVersion(1).ok());
-    // Blobs are not compressed, so this will increase page usage.
-    std::string blob_data(1000, 'x');
-    for (int i = 0; i < 100; ++i) {
-      EXPECT_TRUE(
-          transaction
-              ->PutRecord(object_store_id,
-                          IndexedDBKey(i, blink::mojom::IDBKeyType::Number),
-                          IndexedDBValue("non_blob_payload",
-                                         {CreateBlobInfo(u"type", blob_data)}))
-              .has_value());
-    }
-    CommitTransactionAndVerify(*transaction);
+    CommitTransactionAndVerify(std::move(transaction));
   }
 
-  // Wait for database close and measure the size of the database file.
-  AcquireDatabaseLocks(db_name);
   base::FilePath db_path = GetDatabasePath(db_name);
-  int64_t initial_size = 0;
-  ASSERT_OK_AND_ASSIGN(initial_size, base::GetFileSize(db_path));
+  base::FilePath wal_path =
+      base::FilePath(db_path.value() + FILE_PATH_LITERAL("-wal"));
 
-  histograms.ExpectBucketCount("IndexedDB.SQLite.FreelistPercentageAtClose", 0,
-                               1);
-  histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 0);
+  // Get the initial database size.
+  ASSERT_OK_AND_ASSIGN(int64_t initial_db_size, base::GetFileSize(db_path));
 
-  // Now clear the object store to create freelist pages.
-  {
-    ASSERT_OK_AND_ASSIGN(std::unique_ptr<BackingStore::Database> db,
-                         backing_store()->CreateOrOpenDatabase(db_name));
+  std::string large_payload = base::RandBytesAsString(50000);
+  int64_t wal_size = 0;
+  int64_t max_wal_size = 0;
 
+  // Keep writing until we observe the WAL being truncated.
+  for (int iteration = 0; iteration < 1000; ++iteration) {
     std::unique_ptr<BackingStore::Transaction> transaction =
         db->CreateTransaction(blink::mojom::IDBTransactionDurability::Relaxed,
                               blink::mojom::IDBTransactionMode::ReadWrite);
     transaction->Begin(CreateDummyLock());
-    EXPECT_TRUE(transaction->ClearObjectStore(object_store_id).ok());
-    CommitTransactionAndVerify(*transaction);
+
+    for (int i = 0; i < 10; ++i) {
+      EXPECT_TRUE(
+          transaction
+              ->PutRecord(
+                  object_store_id,
+                  IndexedDBKey(iteration, blink::mojom::IDBKeyType::Number),
+                  IndexedDBValue(large_payload, {}))
+              .has_value());
+    }
+    CommitTransactionAndVerify(std::move(transaction));
+
+    // Check WAL file size.
+    ASSERT_OK_AND_ASSIGN(wal_size, base::GetFileSize(wal_path));
+    max_wal_size = std::max(max_wal_size, wal_size);
+    if (max_wal_size > 0 && wal_size == 0) {
+      break;
+    }
   }
 
-  // The database size should have reduced.
-  AcquireDatabaseLocks(db_name);
-  int64_t post_vacuum_size = 0;
-  ASSERT_OK_AND_ASSIGN(post_vacuum_size, base::GetFileSize(db_path));
-  EXPECT_LT(post_vacuum_size, initial_size);
+  EXPECT_GT(max_wal_size, 10000 * 4096);
+  EXPECT_EQ(wal_size, 0U);
 
-  histograms.ExpectTotalCount("IndexedDB.SQLite.FreelistPercentageAtClose", 2);
-#if BUILDFLAG(IS_ANDROID)
-  // Autovacuum is enabled by default on Android.
-  histograms.ExpectBucketCount("IndexedDB.SQLite.FreelistPercentageAtClose", 0,
-                               2);
-  histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 0);
-#else
-  histograms.ExpectBucketCount("IndexedDB.SQLite.FreelistPercentageAtClose", 0,
-                               1);
-  histograms.ExpectTotalCount("IndexedDB.SQLite.VacuumEvent", 3);
-  histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent", 0 /*kNeeded*/,
-                               1);
-  histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent", 2 /*kRequested*/,
-                               1);
-  histograms.ExpectBucketCount("IndexedDB.SQLite.VacuumEvent", 3 /*kSucceeded*/,
-                               1);
-#endif
+  ASSERT_OK_AND_ASSIGN(int64_t final_db_size, base::GetFileSize(db_path));
+  EXPECT_GT(final_db_size, initial_db_size)
+      << "Database file should have grown after checkpoint";
 }
 
 }  // namespace content::indexed_db::sqlite

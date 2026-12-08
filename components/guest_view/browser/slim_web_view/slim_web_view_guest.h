@@ -5,14 +5,18 @@
 #ifndef COMPONENTS_GUEST_VIEW_BROWSER_SLIM_WEB_VIEW_SLIM_WEB_VIEW_GUEST_H_
 #define COMPONENTS_GUEST_VIEW_BROWSER_SLIM_WEB_VIEW_SLIM_WEB_VIEW_GUEST_H_
 
+#include <memory>
 #include <optional>
+#include <vector>
 
 #include "base/memory/weak_ptr.h"
+#include "base/types/expected.h"
 #include "components/guest_view/browser/guest_view.h"
 #include "components/guest_view/browser/guest_view_base.h"
 #include "components/guest_view/browser/slim_web_view/request_utils.h"
 #include "components/guest_view/browser/slim_web_view/slim_web_view_permission_helper.h"
 #include "net/base/net_errors.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 class GURL;
 
@@ -48,6 +52,21 @@ class SlimWebViewGuest : public GuestView<SlimWebViewGuest> {
   }
 
   void Navigate(const GURL& url);
+  void SetUserAgentOverride(const std::string& user_agent_override);
+  void SetZoom(double zoom_factor);
+  double GetZoom() const;
+
+  // Returns true if an origin allowlist was provided at creation time.
+  bool HasAllowedOrigins() const;
+  // Returns true if an origin allowlist was provided at creation time for the
+  // specified resource type.
+  bool HasAllowedOrigins(RequestResourceType resource_type) const;
+
+  // Returns an error message if the URL is not allowed, based on scheme and
+  // allowed origins.
+  base::expected<void, std::string> IsUrlAllowed(
+      RequestResourceType resource_type,
+      const GURL& url) const;
 
  private:
   explicit SlimWebViewGuest(content::RenderFrameHost* owner_render_frame_host);
@@ -71,10 +90,10 @@ class SlimWebViewGuest : public GuestView<SlimWebViewGuest> {
       const GURL& opener_url,
       const std::string& frame_name,
       const GURL& target_url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& window_features,
       const content::StoragePartitionConfig& partition_config,
-      content::SessionStorageNamespace* session_storage_namespace) final;
+      content::SessionStorageNamespaceHandle* session_storage_namespace) final;
   void RendererUnresponsive(
       content::WebContents* source,
       content::RenderWidgetHost* render_widget_host,
@@ -83,6 +102,9 @@ class SlimWebViewGuest : public GuestView<SlimWebViewGuest> {
       content::WebContents* web_contents,
       const content::MediaStreamRequest& request,
       content::MediaResponseCallback callback) final;
+  void CanDownload(const GURL& url,
+                   const std::string& request_method,
+                   base::OnceCallback<void(bool)> callback) final;
 
   // content::WebContentsObserver:
   void DidStartNavigation(content::NavigationHandle* navigation_handle) final;
@@ -106,12 +128,20 @@ class SlimWebViewGuest : public GuestView<SlimWebViewGuest> {
                        const base::DictValue& create_params,
                        GuestPageCreatedCallback callback) final;
   void GuestViewDidStopLoading() final;
+  void GuestZoomChanged(double old_zoom_level, double new_zoom_level) final;
+  bool ZoomPropagatesFromEmbedderToGuest() const final;
 
   void LoadAbort(bool is_top_level, const GURL& url, net::Error error_code);
 
   std::optional<BeforeSendHeadersParams> before_send_headers_params_;
 
   SlimWebViewPermissionHelper permission_helper_{this};
+
+  std::optional<OriginCheckParams> allowed_origins_params_;
+  bool is_overriding_user_agent_ = false;
+  // Whether SetZoom() has been called, after which the guest no longer follows
+  // the embedder's zoom.
+  bool did_set_explicit_zoom_ = false;
 
   base::WeakPtrFactory<SlimWebViewGuest> weak_ptr_factory_{this};
 };

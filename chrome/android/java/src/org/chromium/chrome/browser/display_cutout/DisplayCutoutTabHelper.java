@@ -4,18 +4,19 @@
 
 package org.chromium.chrome.browser.display_cutout;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.app.Activity;
 
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.UserData;
-import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.blink.mojom.DisplayMode;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.customtabs.BaseCustomTabActivity;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
+import org.chromium.chrome.browser.customtabs.features.WebappInsetsConsumer;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSelectionType;
@@ -24,6 +25,8 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.insets.InsetObserver;
+import org.chromium.ui.util.TokenHolder;
+import org.chromium.url.GURL;
 
 /**
  * Wraps a {@link DisplayCutoutController} for a Chrome {@link Tab}.
@@ -41,7 +44,7 @@ public class DisplayCutoutTabHelper implements UserData {
 
     /** Listens to various Tab events. */
     private final TabObserver mTabObserver =
-            new EmptyTabObserver() {
+            new TabObserver() {
                 @Override
                 public void onShown(Tab tab, @TabSelectionType int type) {
                     assert tab == mTab;
@@ -67,19 +70,35 @@ public class DisplayCutoutTabHelper implements UserData {
                 public void onContentChanged(Tab tab) {
                     mCutoutController.onContentChanged();
                 }
+
+                @Override
+                public void onPageLoadFinished(Tab tab, GURL url) {
+                    // Re-push safe-area into Blink once the new document is committed. On
+                    // reload, Blink may finish parsing and run page scripts before our
+                    // viewport-fit-driven push lands. Pushing again here makes CSS
+                    // env(safe-area-inset-*) consistent with the current cover state on Android
+                    // versions where the inset observer does not retrigger after refresh.
+                    mCutoutController.onPageLoadFinished();
+                }
             };
 
     public static DisplayCutoutTabHelper from(Tab tab) {
-        UserDataHost host = tab.getUserDataHost();
-        DisplayCutoutTabHelper tabHelper = host.getUserData(USER_DATA_KEY);
-        return tabHelper == null
-                ? host.setUserData(USER_DATA_KEY, new DisplayCutoutTabHelper(tab))
-                : tabHelper;
+        DisplayCutoutTabHelper tabHelper = get(tab);
+        return tabHelper != null
+                ? tabHelper
+                : tab.getUserDataHost().setUserData(USER_DATA_KEY, new DisplayCutoutTabHelper(tab));
+    }
+
+    /** Returns the helper of {@code tab}, or null when the tab never set a viewport fit. */
+    public static @Nullable DisplayCutoutTabHelper get(Tab tab) {
+        return tab.getUserDataHost().getUserData(USER_DATA_KEY);
     }
 
     @VisibleForTesting
     static class ChromeDisplayCutoutDelegate implements DisplayCutoutController.Delegate {
         private final Tab mTab;
+        private @Nullable WebappInsetsConsumer mWebappInsetsConsumer;
+        private int mWebappInsetsToken = TokenHolder.INVALID_TOKEN;
 
         ChromeDisplayCutoutDelegate(Tab tab) {
             mTab = tab;
@@ -115,25 +134,75 @@ public class DisplayCutoutTabHelper implements UserData {
         }
 
         @Override
-        public boolean isInBrowserFullscreen() {
+        public @DisplayMode.EnumType int getDisplayMode() {
             Activity activity = getAttachedActivity();
-            if (!(activity instanceof BaseCustomTabActivity)) {
-                return false;
+            if (!(activity instanceof BaseCustomTabActivity baseCustomTabActivity)) {
+                return DisplayMode.BROWSER;
             }
-
-            BaseCustomTabActivity baseCustomTabActivity = (BaseCustomTabActivity) activity;
-            return baseCustomTabActivity.getIntentDataProvider().getResolvedDisplayMode()
-                    == DisplayMode.FULLSCREEN;
+            // The resolved display mode comes from the launch intent and does not change when
+            // app mode ends.
+            if (!baseCustomTabActivity.isInAppMode()) return DisplayMode.BROWSER;
+            return assumeNonNull(baseCustomTabActivity.getIntentDataProvider())
+                    .getResolvedDisplayMode();
         }
 
         @Override
         public boolean isDrawEdgeToEdgeEnabled() {
             return true;
         }
+
+        @Override
+        public boolean isShortEdgesCutoutModeEnabled() {
+            Activity activity = getAttachedActivity();
+            if (!(activity instanceof BaseCustomTabActivity baseCustomTabActivity)) return false;
+            return baseCustomTabActivity.isInAppMode()
+                    && BaseCustomTabActivity.isShortEdgesCutoutModeEnabledForApp(
+                            assumeNonNull(baseCustomTabActivity.getIntentDataProvider()));
+        }
+
+        /**
+         * Returns the inset consumer of the attached activity, or null if this delegate is not
+         * attached to a {@link BaseCustomTabActivity} running the short-edges cutout paths.
+         */
+        private @Nullable WebappInsetsConsumer getWebappInsetsConsumerOrNull() {
+            Activity activity = getAttachedActivity();
+            if (!(activity instanceof BaseCustomTabActivity baseCustomTabActivity)) return null;
+            return baseCustomTabActivity.getWebappInsetsConsumer();
+        }
+
+        @Override
+        public void setEdgeToEdgeState(boolean drawEdgeToEdge) {
+            WebappInsetsConsumer consumer = getWebappInsetsConsumerOrNull();
+            if (mWebappInsetsConsumer != null && mWebappInsetsConsumer != consumer) {
+                // The tab was reparented into a different activity (another web app, or a
+                // non-CCT activity entirely). Release the token so this delegate stops pinning
+                // the old (possibly destroyed) activity in memory.
+                releaseWebappInsetsToken();
+            }
+            if (consumer == null) return;
+
+            if (drawEdgeToEdge) {
+                if (mWebappInsetsToken == TokenHolder.INVALID_TOKEN) {
+                    mWebappInsetsConsumer = consumer;
+                    mWebappInsetsToken = consumer.acquireEdgeToEdgeToken();
+                }
+            } else {
+                releaseWebappInsetsToken();
+            }
+        }
+
+        private void releaseWebappInsetsToken() {
+            if (mWebappInsetsConsumer == null) return;
+
+            mWebappInsetsConsumer.releaseEdgeToEdgeToken(mWebappInsetsToken);
+            mWebappInsetsConsumer = null;
+            mWebappInsetsToken = TokenHolder.INVALID_TOKEN;
+        }
     }
 
     /**
      * Constructs a new DisplayCutoutTabHelper for a specific tab.
+     *
      * @param tab The tab that this object belongs to.
      */
     @VisibleForTesting
@@ -146,10 +215,16 @@ public class DisplayCutoutTabHelper implements UserData {
 
     /**
      * Set the viewport fit value for the tab.
+     *
      * @param value The new viewport fit value.
      */
     public void setViewportFit(@WebContentsObserver.ViewportFitType int value) {
         mCutoutController.setViewportFit(value);
+    }
+
+    /** Re-evaluates the window's cutout mode and edge-to-edge state for the current page. */
+    public void maybeUpdateLayout() {
+        mCutoutController.maybeUpdateLayout();
     }
 
     /**
@@ -167,7 +242,11 @@ public class DisplayCutoutTabHelper implements UserData {
         mCutoutController.destroy();
     }
 
-    static void initForTesting(Tab tab, DisplayCutoutController controller) {
+    public static void initForTesting(Tab tab, DisplayCutoutController controller) {
+        // Destroy any helper installed earlier so its observers don't outlive it.
+        DisplayCutoutTabHelper oldHelper = tab.getUserDataHost().getUserData(USER_DATA_KEY);
+        if (oldHelper != null) oldHelper.destroy();
+
         DisplayCutoutTabHelper tabHelper = new DisplayCutoutTabHelper(tab);
         tabHelper.mCutoutController = controller;
         tab.getUserDataHost().setUserData(USER_DATA_KEY, tabHelper);

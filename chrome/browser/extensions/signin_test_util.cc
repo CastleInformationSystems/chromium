@@ -19,8 +19,6 @@ AccountInfo SimulateExplicitSignIn(
     Profile* profile,
     signin::IdentityTestEnvironment* identity_test_env,
     std::optional<std::string> email) {
-  CHECK(switches::IsExtensionsExplicitBrowserSigninEnabled());
-
   auto account_info = identity_test_env->MakeAccountAvailable(
       signin::AccountAvailabilityOptionsBuilder()
           .AsPrimary(signin::ConsentLevel::kSignin)
@@ -30,7 +28,7 @@ AccountInfo SimulateExplicitSignIn(
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   bool has_explicit_sign_in =
       SigninPrefs(*profile->GetPrefs())
-          .GetExtensionsExplicitBrowserSignin(account_info.gaia);
+          .GetExtensionsExplicitBrowserSignin(account_info.GetGaiaId());
   CHECK(has_explicit_sign_in);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 

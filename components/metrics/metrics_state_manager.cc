@@ -18,6 +18,7 @@
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/debug/leak_annotations.h"
+#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
@@ -36,10 +37,12 @@
 #include "components/metrics/cloned_install_detector.h"
 #include "components/metrics/enabled_state_provider.h"
 #include "components/metrics/entropy_state.h"
+#include "components/metrics/metrics_features.h"
 #include "components/metrics/metrics_log.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_provider.h"
 #include "components/metrics/metrics_switches.h"
+#include "components/metrics/startup_visibility.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/variations/entropy_provider.h"
@@ -375,15 +378,15 @@ void MetricsStateManager::ForceClientIdCreation() {
   // kMetricsRecordingOnly is used by Chromedriver tests.
   DCHECK(enabled_state_provider_->IsConsentGiven() ||
          IsMetricsReportingForceEnabled() || IsMetricsRecordingOnlyEnabled());
-#if BUILDFLAG(IS_CHROMEOS)
-  std::string previous_client_id = client_id_;
-#endif  // BUILDFLAG(IS_CHROMEOS)
   {
     std::string client_id_from_prefs = ReadClientId(local_state_);
     // If client id in prefs matches the cached copy, return early.
     if (!client_id_from_prefs.empty() && client_id_from_prefs == client_id_) {
       base::UmaHistogramEnumeration("UMA.ClientIdSource",
                                     ClientIdSource::kClientIdMatches);
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
+      MaybeRepairClientInfoBackup();
+#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
       return;
     }
     client_id_.swap(client_id_from_prefs);
@@ -392,6 +395,9 @@ void MetricsStateManager::ForceClientIdCreation() {
   if (!client_id_.empty()) {
     base::UmaHistogramEnumeration("UMA.ClientIdSource",
                                   ClientIdSource::kClientIdFromLocalState);
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
+    MaybeRepairClientInfoBackup();
+#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
     return;
   }
 
@@ -454,6 +460,10 @@ void MetricsStateManager::ForceClientIdCreation() {
                          base::Time::Now().ToTimeT());
 
   BackUpCurrentClientInfo();
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
+  base::UmaHistogramEnumeration("UMA.ClientIdBackupFixMethod",
+                                ClientIdBackupFixMethod::kBackupNewlyCreated);
+#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
 }
 
 const ClonedInstallDetector& MetricsStateManager::GetClonedInstallDetector()
@@ -560,6 +570,37 @@ std::unique_ptr<ClientInfo> MetricsStateManager::LoadClientInfo() {
   return client_info;
 }
 
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
+void MetricsStateManager::MaybeRepairClientInfoBackup() {
+  if (client_info_backup_checked_ || metrics_ids_were_reset_) {
+    return;
+  }
+  if (!base::FeatureList::GetInstance()) {
+    return;
+  }
+  client_info_backup_checked_ = true;
+  if (!base::FeatureList::IsEnabled(features::kClientIdBackupCorrectnessFix)) {
+    return;
+  }
+
+  std::unique_ptr<ClientInfo> backup_info = load_client_info_.Run();
+  if (!backup_info ||
+      base::Uuid::ParseLowercase(backup_info->client_id).is_valid()) {
+    return;
+  }
+
+  if (base::Uuid::ParseLowercase(client_id_).is_valid()) {
+    BackUpCurrentClientInfo();
+    base::UmaHistogramEnumeration("UMA.ClientIdBackupFixMethod",
+                                  ClientIdBackupFixMethod::kFromLocalState);
+  } else {
+    store_client_info_.Run(ClientInfo());
+    base::UmaHistogramEnumeration("UMA.ClientIdBackupFixMethod",
+                                  ClientIdBackupFixMethod::kClearBackup);
+  }
+}
+#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
+
 std::string_view MetricsStateManager::GetLimitedEntropyRandomizationSource() {
   // No limited entropy randomization source will be generated if limited
   // entropy randomization is not supported in this context (e.g. in Android
@@ -609,11 +650,12 @@ void MetricsStateManager::ResetMetricsIDsIfNecessary() {
 
   local_state_->ClearPref(prefs::kMetricsClientID);
   local_state_->ClearPref(prefs::kMetricsLogRecordId);
+  local_state_->ClearPref(prefs::kInstallDate);
   EntropyState::ClearPrefs(local_state_);
 
   cloned_install_detector_.RecordClonedInstallInfo(local_state_);
 
-  // Also clear the backed up client info. This is asynchronus; any reads
+  // Also clear the backed up client info. This is asynchronous; any reads
   // shortly after may retrieve the old ClientInfo from the backup.
   store_client_info_.Run(ClientInfo());
 }
@@ -627,8 +669,8 @@ bool MetricsStateManager::ShouldGenerateProvisionalClientId(bool is_first_run) {
   // that via settings page after they unchecked it on the download page.
   //
   // Note: Windows first run is covered by browser tests
-  // FirstRunMasterPrefsVariationsSeedTest.PRE_SecondRun and
-  // FirstRunMasterPrefsVariationsSeedTest.SecondRun. If the platform ifdef
+  // FirstRunInitialPrefsVariationsSeedTest.PRE_SecondRun and
+  // FirstRunInitialPrefsVariationsSeedTest.SecondRun. If the platform ifdef
   // for this logic changes, the tests should be updated as well.
   return false;
 #else

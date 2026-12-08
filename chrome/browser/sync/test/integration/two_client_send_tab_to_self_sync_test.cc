@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "base/callback_list.h"
+#include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/test/run_until.h"
 #include "build/build_config.h"
@@ -10,22 +11,22 @@
 #include "chrome/browser/send_tab_to_self/send_tab_to_self_util.h"
 #include "chrome/browser/sync/device_info_sync_service_factory.h"
 #include "chrome/browser/sync/send_tab_to_self_sync_service_factory.h"
-#include "chrome/browser/sync/test/integration/secondary_account_helper.h"
 #include "chrome/browser/sync/test/integration/send_tab_to_self_helper.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/send_tab_to_self/metrics_util.h"
 #include "components/send_tab_to_self/page_context.h"
-#include "components/send_tab_to_self/send_tab_to_self_bridge.h"
 #include "components/send_tab_to_self/send_tab_to_self_model.h"
 #include "components/send_tab_to_self/send_tab_to_self_sync_service.h"
-#include "components/send_tab_to_self/target_device_info.h"
 #include "components/sync_device_info/device_info.h"
 #include "components/sync_device_info/device_info_sync_service.h"
 #include "components/sync_device_info/local_device_info_provider.h"
+#include "components/sync_device_info/remote_device_info.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -44,12 +45,7 @@ class TwoClientSendTabToSelfSyncTest
     : public SyncTest,
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  TwoClientSendTabToSelfSyncTest() : SyncTest(TWO_CLIENT) {
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-  }
+  TwoClientSendTabToSelfSyncTest() : SyncTest(TWO_CLIENT) {}
 
   TwoClientSendTabToSelfSyncTest(const TwoClientSendTabToSelfSyncTest&) =
       delete;
@@ -61,9 +57,6 @@ class TwoClientSendTabToSelfSyncTest
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
     return GetParam();
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(,
@@ -93,8 +86,10 @@ IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest,
       SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(0))
           ->GetSendTabToSelfModel();
 
-  ASSERT_TRUE(model0->AddEntry(kUrl, kTitle, kTargetDeviceSyncCacheGuid,
-                               send_tab_to_self::PageContext()));
+  ASSERT_TRUE(model0->SendEntry(
+      kUrl, kTitle, kTargetDeviceSyncCacheGuid, send_tab_to_self::PageContext(),
+      send_tab_to_self::NavigationHistory(), base::DoNothing(),
+      send_tab_to_self::ShareEntryPoint::kShareSheet));
 
   send_tab_to_self::SendTabToSelfSyncService* service1 =
       SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(1));
@@ -123,16 +118,23 @@ IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest,
       SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(0))
           ->GetSendTabToSelfModel();
 
-  ASSERT_TRUE(model0->AddEntry(kGurl0, kTitle0, kTargetDeviceSyncCacheGuid0,
-                               send_tab_to_self::PageContext()));
+  ASSERT_TRUE(model0->SendEntry(
+      kGurl0, kTitle0, kTargetDeviceSyncCacheGuid0,
+      send_tab_to_self::PageContext(), send_tab_to_self::NavigationHistory(),
+      base::DoNothing(), send_tab_to_self::ShareEntryPoint::kShareSheet));
 
-  ASSERT_TRUE(model0->AddEntry(kGurl1, kTitle1, kTargetDeviceSyncCacheGuid1,
-                               send_tab_to_self::PageContext()));
+  ASSERT_TRUE(model0->SendEntry(
+      kGurl1, kTitle1, kTargetDeviceSyncCacheGuid1,
+      send_tab_to_self::PageContext(), send_tab_to_self::NavigationHistory(),
+      base::DoNothing(), send_tab_to_self::ShareEntryPoint::kShareSheet));
 
   ASSERT_TRUE(SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(1))
                   ->GetSendTabToSelfModel()
-                  ->AddEntry(kGurl2, kTitle2, kTargetDeviceSyncCacheGuid2,
-                             send_tab_to_self::PageContext()));
+                  ->SendEntry(kGurl2, kTitle2, kTargetDeviceSyncCacheGuid2,
+                              send_tab_to_self::PageContext(),
+                              send_tab_to_self::NavigationHistory(),
+                              base::DoNothing(),
+                              send_tab_to_self::ShareEntryPoint::kShareSheet));
 
   EXPECT_TRUE(send_tab_to_self_helper::SendTabToSelfModelEqualityChecker(
                   SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(1)),
@@ -148,31 +150,8 @@ IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest, IsActive) {
                   .Wait());
 }
 
-IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest,
-                       SendTabToSelfReceivingEnabled) {
-  ASSERT_TRUE(SetupSync());
-
-  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(1))
-      ->GetDeviceInfoTracker()
-      ->ForcePulseForTest();
-  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(0))
-      ->GetDeviceInfoTracker()
-      ->ForcePulseForTest();
-
-  ASSERT_TRUE(send_tab_to_self_helper::SendTabToSelfMultiDeviceActiveChecker(
-                  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(1))
-                      ->GetDeviceInfoTracker())
-                  .Wait());
-
-  std::vector<const syncer::DeviceInfo*> device_infos =
-      DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(1))
-          ->GetDeviceInfoTracker()
-          ->GetAllDeviceInfo();
-  ASSERT_EQ(2u, device_infos.size());
-  EXPECT_TRUE(device_infos[0]->send_tab_to_self_receiving_enabled());
-  EXPECT_TRUE(device_infos[1]->send_tab_to_self_receiving_enabled());
-}
-
+// Verifies that each syncing client populates its target device list with the
+// other active client and reports a valid target device.
 IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest,
                        SendTabToSelfTargetDeviceInfoList) {
   ASSERT_TRUE(SetupSync());
@@ -188,38 +167,16 @@ IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest,
                   DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(1))
                       ->GetDeviceInfoTracker())
                   .Wait());
+  ASSERT_TRUE(send_tab_to_self_helper::SendTabToSelfMultiDeviceActiveChecker(
+                  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(0))
+                      ->GetDeviceInfoTracker())
+                  .Wait());
 
-  // Explicitly set the two profiles to have different client names to simulate
-  // them being on different devices. Otherwise their device infos will get
-  // deduped.
-  // TODO(crbug.com/40200734): This is rather misleading. The
-  // "device1"/"device2" strings below are never sent to the server, they just
-  // ensure the local device name is different from the other entry. The same
-  // string could even be used in both calls. The most robust test would be:
-  // update the device info name and wait for the right value of
-  // GetTargetDeviceInfoSortedList().
-  static_cast<send_tab_to_self::SendTabToSelfBridge*>(
-      SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(0))
-          ->GetSendTabToSelfModel())
-      ->SetLocalDeviceNameForTest("device1");
-  static_cast<send_tab_to_self::SendTabToSelfBridge*>(
-      SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(1))
-          ->GetSendTabToSelfModel())
-      ->SetLocalDeviceNameForTest("device2");
-
-  // Emulate a device info update to force the target device list to refresh.
-  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(1))
-      ->GetDeviceInfoTracker()
-      ->ForcePulseForTest();
-  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(0))
-      ->GetDeviceInfoTracker()
-      ->ForcePulseForTest();
-
-  std::vector<send_tab_to_self::TargetDeviceInfo> profile1_target_devices =
+  std::vector<syncer::RemoteDeviceInfo> profile1_target_devices =
       SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(0))
           ->GetSendTabToSelfModel()
           ->GetTargetDeviceInfoSortedList();
-  std::vector<send_tab_to_self::TargetDeviceInfo> profile2_target_devices =
+  std::vector<syncer::RemoteDeviceInfo> profile2_target_devices =
       SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(1))
           ->GetSendTabToSelfModel()
           ->GetTargetDeviceInfoSortedList();
@@ -258,8 +215,10 @@ IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest,
   send_tab_to_self::SendTabToSelfModel* model0 =
       service0->GetSendTabToSelfModel();
 
-  ASSERT_TRUE(model0->AddEntry(kUrl, kTitle, kTargetDeviceSyncCacheGuid,
-                               send_tab_to_self::PageContext()));
+  ASSERT_TRUE(model0->SendEntry(
+      kUrl, kTitle, kTargetDeviceSyncCacheGuid, send_tab_to_self::PageContext(),
+      send_tab_to_self::NavigationHistory(), base::DoNothing(),
+      send_tab_to_self::ShareEntryPoint::kShareSheet));
 
   send_tab_to_self::SendTabToSelfSyncService* service1 =
       SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(1));
@@ -306,11 +265,19 @@ IN_PROC_BROWSER_TEST_P(TwoClientSendTabToSelfSyncTest,
 
   // Trigger sending.
   const std::string target_guid = GetCacheGuid(1);
+  send_tab_to_self::PageContext context;
+  context.form_field_info =
+      send_tab_to_self::ExtractFormFieldsFromWebContents(sender_web_contents);
   SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(0))
       ->GetSendTabToSelfModel()
-      ->AddEntry(kUrl, "example", target_guid,
-                 send_tab_to_self::ExtractFormFieldsFromWebContents(
-                     sender_web_contents));
+      ->SendEntry(kUrl, "example", target_guid, context,
+                  send_tab_to_self::NavigationHistory(), base::DoNothing(),
+                  send_tab_to_self::ShareEntryPoint::kShareSheet);
+
+  // Ensure receiver browser is active so notification is handled immediately,
+  // as opposed to getting queued and executing during teardown.
+  AddBrowser(1);
+  GetBrowser(1)->GetWindow()->Activate();
 
   // Client 1: Wait for entry and fill.
   send_tab_to_self::SendTabToSelfSyncService* service1 =
@@ -362,6 +329,8 @@ class TwoClientSendTabToSelfTransportModeSyncTest : public SyncTest {
   }
 };
 
+// Verifies that a Sync-the-feature client and a signed-in transport-mode
+// client discover each other as valid Send Tab to Self target devices.
 IN_PROC_BROWSER_TEST_F(TwoClientSendTabToSelfTransportModeSyncTest,
                        SignedInClientCanReceive) {
   ASSERT_TRUE(SetupClients());
@@ -370,7 +339,7 @@ IN_PROC_BROWSER_TEST_F(TwoClientSendTabToSelfTransportModeSyncTest,
   ASSERT_TRUE(GetClient(0)->SetupSync());
   ASSERT_TRUE(GetSyncService(0)->IsSyncFeatureActive());
 
-  ASSERT_TRUE(GetClient(1)->SignInPrimaryAccount());
+  ASSERT_TRUE(GetClient(1)->SignInNoWaitForCompletion());
   ASSERT_TRUE(GetClient(1)->AwaitSyncTransportActive());
   ASSERT_FALSE(GetSyncService(1)->IsSyncFeatureActive());
 
@@ -385,14 +354,17 @@ IN_PROC_BROWSER_TEST_F(TwoClientSendTabToSelfTransportModeSyncTest,
                   DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(1))
                       ->GetDeviceInfoTracker())
                   .Wait());
+  ASSERT_TRUE(send_tab_to_self_helper::SendTabToSelfMultiDeviceActiveChecker(
+                  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(0))
+                      ->GetDeviceInfoTracker())
+                  .Wait());
 
-  std::vector<const syncer::DeviceInfo*> device_infos =
-      DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(1))
-          ->GetDeviceInfoTracker()
-          ->GetAllDeviceInfo();
-  ASSERT_EQ(2u, device_infos.size());
-  EXPECT_TRUE(device_infos[0]->send_tab_to_self_receiving_enabled());
-  EXPECT_TRUE(device_infos[1]->send_tab_to_self_receiving_enabled());
+  EXPECT_TRUE(SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(0))
+                  ->GetSendTabToSelfModel()
+                  ->HasValidTargetDevice());
+  EXPECT_TRUE(SendTabToSelfSyncServiceFactory::GetForProfile(GetProfile(1))
+                  ->GetSendTabToSelfModel()
+                  ->HasValidTargetDevice());
 }
 
 #endif  // !BUILDFLAG(IS_CHROMEOS)

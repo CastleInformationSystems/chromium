@@ -4,42 +4,56 @@
 
 import 'chrome://skills/skills_dialog_app.js';
 
+import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
+import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_input.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PromiseResolver} from 'chrome://resources/js/promise_resolver.js';
 import type {Skill} from 'chrome://skills/skill.mojom-webui.js';
 import {SkillsDialogType, SkillSource} from 'chrome://skills/skill.mojom-webui.js';
+import {SkillsPromptRefinementOutcome} from 'chrome://skills/skill_metrics.mojom-webui.js';
 import {DialogHandlerRemote} from 'chrome://skills/skills.mojom-webui.js';
-import {MAX_NAME_CHAR_COUNT, MAX_PROMPT_CHAR_COUNT, WindowProxyImpl} from 'chrome://skills/skills_dialog_app.js';
+import {AUTOCOMPLETE_MIN_CHARS, MAX_NAME_CHAR_COUNT, MAX_PROMPT_CHAR_COUNT, REFINE_SKILL_TIMEOUT_MS, WindowProxyImpl} from 'chrome://skills/skills_dialog_app.js';
 import type {SkillsDialogAppElement, WindowProxy} from 'chrome://skills/skills_dialog_app.js';
 import {SkillsDialogBrowserProxy} from 'chrome://skills/skills_dialog_browser_proxy.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertFalse, assertNull, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 class TestWindowProxy implements WindowProxy {
-  private callback_: Function|null = null;
+  private customTimeouts_ = new Map<number, Function>();
+  // Start at a high number to avoid colliding with native setTimeout ids
+  private nextTimeoutId_ = 10000;
 
   setTimeout(handler: TimerHandler, timeout?: number): number {
-    if (timeout === 5000) {
-      this.callback_ = handler as Function;
-      return 12345;
+    if (timeout === REFINE_SKILL_TIMEOUT_MS) {
+      const id = this.nextTimeoutId_++;
+      this.customTimeouts_.set(id, handler as Function);
+      return id;
     }
     return window.setTimeout(handler, timeout);
   }
-
   runTimeout() {
-    if (this.callback_) {
-      this.callback_();
+    const callbacks = Array.from(this.customTimeouts_.values());
+    this.customTimeouts_.clear();
+    for (const callback of callbacks) {
+      callback();
     }
   }
 
   hasScheduledTimeout(): boolean {
-    return !!this.callback_;
+    return this.customTimeouts_.size > 0;
   }
 }
 
 suite('SkillsDialogAppPage', function() {
+  function getRequiredElement<T extends HTMLElement = HTMLElement>(id: string):
+      T {
+    const el = skillsDialogApp.shadowRoot.querySelector<T>(`#${id}`);
+    assertTrue(!!el);
+    return el;
+  }
+
   let skillsDialogApp: SkillsDialogAppElement;
   let dialogHandler: TestMock<DialogHandlerRemote>&DialogHandlerRemote;
   let testWindowProxy: TestWindowProxy;
@@ -48,30 +62,44 @@ suite('SkillsDialogAppPage', function() {
     loadTimeData.overrideValues({
       MAX_PROMPT_CHAR_COUNT: 20000,
       MAX_NAME_CHAR_COUNT: 100,
+      isRefinementEnabled: true,
+      isAutocompleteEnabled: true,
     });
     dialogHandler = TestMock.fromClass(DialogHandlerRemote);
     SkillsDialogBrowserProxy.setInstance(
         {handler: dialogHandler} as SkillsDialogBrowserProxy);
     dialogHandler.setResultFor('submitSkill', Promise.resolve({success: true}));
     dialogHandler.setResultFor(
-        'refineSkill', Promise.resolve({refinedSkill: {}}));
+        'refineSkill', Promise.resolve({refinedSkill: createSkill()}));
+    dialogHandler.setResultFor(
+        'generateNameAndEmoji', Promise.resolve({refinedSkill: createSkill()}));
     dialogHandler.setResultFor(
         'getSignedInEmail', Promise.resolve({email: ''}));
-    const emptySkill: Skill = {
+    const emptySkill = createSkill();
+    testWindowProxy = new TestWindowProxy();
+    WindowProxyImpl.setInstance(testWindowProxy);
+    await setupDialogInitialState(emptySkill);
+  });
+
+  // Helper to create a valid Skill object with defaults.
+  function createSkill(overrides: Partial<Skill> = {}): Skill {
+    return {
       id: '',
       sourceSkillId: '',
       name: '',
       icon: '',
       prompt: '',
       description: '',
+      curatedBy: '',
+      imageUrl: '',
       source: SkillSource.kUnknown,
+      enabled: true,
       creationTime: {internalValue: 0n},
       lastUpdateTime: {internalValue: 0n},
+      category: '',
+      ...overrides,
     };
-    testWindowProxy = new TestWindowProxy();
-    WindowProxyImpl.setInstance(testWindowProxy);
-    await setupDialogInitialState(emptySkill);
-  });
+  }
 
   async function setupDialogInitialState(
       initialSkill: Skill,
@@ -86,7 +114,7 @@ suite('SkillsDialogAppPage', function() {
   }
 
   async function updateName(name: string) {
-    const nameInput = skillsDialogApp.$.nameText;
+    const nameInput = getRequiredElement<CrInputElement>('nameText');
 
     nameInput.value = name;
     nameInput.dispatchEvent(
@@ -95,7 +123,8 @@ suite('SkillsDialogAppPage', function() {
   }
 
   async function updateInstructions(prompt: string) {
-    const instructionsInput = skillsDialogApp.$.instructionsText;
+    const instructionsInput =
+        getRequiredElement<HTMLTextAreaElement>('instructionsText');
 
     instructionsInput.value = prompt;
     instructionsInput.dispatchEvent(new Event('input'));
@@ -103,63 +132,54 @@ suite('SkillsDialogAppPage', function() {
   }
 
   test('SkillsDialogAppLoads', function() {
-    assertEquals('Add skill', skillsDialogApp.$.header.textContent);
+    assertEquals('Add skill', getRequiredElement('header').textContent);
   });
 
   test('SkillsDialogPrepopulatesInitialSkill', async function() {
-    const testSkill: Skill = {
+    const testSkill = createSkill({
       id: '123',
-      sourceSkillId: '',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kUserCreated,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(testSkill);
 
-    assertEquals(testSkill.name, skillsDialogApp.$.nameText.value);
-    assertEquals(testSkill.prompt, skillsDialogApp.$.instructionsText.value);
+    assertEquals(
+        testSkill.name, getRequiredElement<CrInputElement>('nameText').value);
+    assertEquals(
+        testSkill.prompt,
+        getRequiredElement<HTMLTextAreaElement>('instructionsText').value);
   });
 
   test('AddingFirstPartySkill', async function() {
-    const testSkill: Skill = {
+    const testSkill = createSkill({
       id: 'first-party-skill',
-      sourceSkillId: '',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kFirstParty,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(testSkill);
 
-    assertEquals('Add skill', skillsDialogApp.$.header.textContent);
+    assertEquals('Add skill', getRequiredElement('header').textContent);
   });
 
   test('EditingUserCreatedSkill', async function() {
-    const testSkill: Skill = {
+    const testSkill = createSkill({
       id: '123',
-      sourceSkillId: '',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kUserCreated,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(testSkill, SkillsDialogType.kEdit);
 
-    assertEquals('Edit skill', skillsDialogApp.$.header.textContent);
+    assertEquals('Edit skill', getRequiredElement('header').textContent);
   });
 
   test('SaveButtonDisabledStates', async function() {
-    const saveButton = skillsDialogApp.$.saveButton;
+    const saveButton = getRequiredElement<CrButtonElement>('saveButton');
 
     // 1. Initial state: disabled.
     assertTrue(saveButton.disabled);
@@ -185,30 +205,29 @@ suite('SkillsDialogAppPage', function() {
     await updateInstructions(testPrompt);
 
     // Click the save button and verify the proxy call.
-    skillsDialogApp.$.saveButton.click();
+    getRequiredElement<CrButtonElement>('saveButton').click();
     await microtasksFinished();
-    const submittedSkill = await dialogHandler.whenCalled('submitSkill');
+    const [submittedSkill, refinementOutcome] =
+        await dialogHandler.whenCalled('submitSkill');
+    assertEquals(SkillsPromptRefinementOutcome.kNotRefined, refinementOutcome);
     assertEquals('', submittedSkill.id);
     assertEquals(testName, submittedSkill.name);
     assertEquals(testPrompt, submittedSkill.prompt);
     assertEquals(SkillSource.kUserCreated, submittedSkill.source);
 
     // Verify save error message is not shown.
-    assertTrue(skillsDialogApp.$.saveErrorContainer.hidden);
+    assertTrue(getRequiredElement('saveErrorContainer').hidden);
   });
 
   test('SubmitsRemixedSkill', async function() {
-    const firstPartySkill: Skill = {
+    const firstPartySkill = createSkill({
       id: 'first-party-skill',
       sourceSkillId: 'sourceSkillId',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kFirstParty,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(firstPartySkill);
 
     // Remix the fields.
@@ -218,8 +237,10 @@ suite('SkillsDialogAppPage', function() {
     await updateInstructions(remixedPrompt);
 
     // Click the save button and verify the proxy call.
-    skillsDialogApp.$.saveButton.click();
-    const submittedSkill = await dialogHandler.whenCalled('submitSkill');
+    getRequiredElement<CrButtonElement>('saveButton').click();
+    const [submittedSkill, refinementOutcome] =
+        await dialogHandler.whenCalled('submitSkill');
+    assertEquals(SkillsPromptRefinementOutcome.kNotRefined, refinementOutcome);
     assertEquals('', submittedSkill.id);
     assertEquals(firstPartySkill.id, submittedSkill.sourceSkillId);
     assertEquals(SkillSource.kDerivedFromFirstParty, submittedSkill.source);
@@ -228,17 +249,13 @@ suite('SkillsDialogAppPage', function() {
   });
 
   test('EditUserCreatedSkill', async function() {
-    const userCreatedSkill: Skill = {
+    const userCreatedSkill = createSkill({
       id: 'user-created-skill',
-      sourceSkillId: '',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kUserCreated,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(userCreatedSkill, SkillsDialogType.kEdit);
 
     // Edit the fields.
@@ -248,8 +265,10 @@ suite('SkillsDialogAppPage', function() {
     await updateInstructions(editedPrompt);
 
     // Click the save button and verify the proxy call.
-    skillsDialogApp.$.saveButton.click();
-    const submittedSkill = await dialogHandler.whenCalled('submitSkill');
+    getRequiredElement<CrButtonElement>('saveButton').click();
+    const [submittedSkill, refinementOutcome] =
+        await dialogHandler.whenCalled('submitSkill');
+    assertEquals(SkillsPromptRefinementOutcome.kNotRefined, refinementOutcome);
     assertEquals(userCreatedSkill.id, submittedSkill.id);
     assertEquals(editedName, submittedSkill.name);
     assertEquals(editedPrompt, submittedSkill.prompt);
@@ -257,17 +276,14 @@ suite('SkillsDialogAppPage', function() {
   });
 
   test('EditDerivedFromFirstPartySkill', async function() {
-    const derivedFromFirstPartySkill: Skill = {
+    const derivedFromFirstPartySkill = createSkill({
       id: 'derived-from-first-party-skill',
       sourceSkillId: 'first-party-skill',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kDerivedFromFirstParty,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(
         derivedFromFirstPartySkill, SkillsDialogType.kEdit);
 
@@ -278,8 +294,10 @@ suite('SkillsDialogAppPage', function() {
     await updateInstructions(editedPrompt);
 
     // Click the save button and verify the proxy call.
-    skillsDialogApp.$.saveButton.click();
-    const submittedSkill = await dialogHandler.whenCalled('submitSkill');
+    getRequiredElement<CrButtonElement>('saveButton').click();
+    const [submittedSkill, refinementOutcome] =
+        await dialogHandler.whenCalled('submitSkill');
+    assertEquals(SkillsPromptRefinementOutcome.kNotRefined, refinementOutcome);
     assertEquals(derivedFromFirstPartySkill.id, submittedSkill.id);
     assertEquals(editedName, submittedSkill.name);
     assertEquals(editedPrompt, submittedSkill.prompt);
@@ -295,7 +313,7 @@ suite('SkillsDialogAppPage', function() {
     await microtasksFinished();
 
     // Verify save error message is not shown initially.
-    assertTrue(skillsDialogApp.$.saveErrorContainer.hidden);
+    assertTrue(getRequiredElement('saveErrorContainer').hidden);
 
     // Populate the fields to enable the save button.
     const testName = 'test skill';
@@ -304,53 +322,44 @@ suite('SkillsDialogAppPage', function() {
     await updateInstructions(testPrompt);
 
     // Verify save error message is shown.
-    skillsDialogApp.$.saveButton.click();
+    getRequiredElement<CrButtonElement>('saveButton').click();
     await microtasksFinished();
     await dialogHandler.whenCalled('submitSkill');
-    assertFalse(skillsDialogApp.$.saveErrorContainer.hidden);
+    assertFalse(getRequiredElement('saveErrorContainer').hidden);
   });
 
   test('HidesDeleteButtonForAddingSkill', function() {
-    assertTrue(skillsDialogApp.$.deleteButton.hidden);
+    assertTrue(getRequiredElement<CrButtonElement>('deleteButton').hidden);
   });
 
   test('DeleteSkill', async function() {
-    const testSkill: Skill = {
+    const testSkill = createSkill({
       id: '123',
-      sourceSkillId: '',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kUserCreated,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(testSkill, SkillsDialogType.kEdit);
 
-    assertFalse(skillsDialogApp.$.deleteButton.hidden);
+    assertFalse(getRequiredElement<CrButtonElement>('deleteButton').hidden);
 
-    skillsDialogApp.$.deleteButton.click();
+    getRequiredElement<CrButtonElement>('deleteButton').click();
     assertEquals(1, dialogHandler.getCallCount('deleteSkill'));
   });
 
   test('EmojiZeroStateVisibility', async function() {
     // 1. Setup with empty icon
-    const emptyIconSkill: Skill = {
-      id: '',
-      sourceSkillId: '',
+    const emptyIconSkill = createSkill({
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kUserCreated,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(emptyIconSkill, SkillsDialogType.kAdd);
 
-    const zeroStateIcon = skillsDialogApp.$.emojiZeroStateIcon;
-    const emojiTrigger = skillsDialogApp.$.emojiTrigger;
+    const zeroStateIcon = getRequiredElement('emojiZeroStateIcon');
+    const emojiTrigger = getRequiredElement<HTMLInputElement>('emojiTrigger');
 
     // Verify initial state: Icon should be visible (hidden=false) because icon
     // is empty.
@@ -369,15 +378,16 @@ suite('SkillsDialogAppPage', function() {
   });
 
   test('EmojiTriggerOpensPicker', async function() {
-    const emojiTrigger = skillsDialogApp.$.emojiTrigger;
+    const emojiTrigger = getRequiredElement<HTMLInputElement>('emojiTrigger');
 
     emojiTrigger.click();
 
-    await dialogHandler.whenCalled('showEmojiPicker');
+    await microtasksFinished();
+    assertTrue(!!skillsDialogApp.shadowRoot.querySelector('#emojiPicker'));
   });
 
   test('EmojiInputUpdatesStateAndSanitizes', async function() {
-    const emojiTrigger = skillsDialogApp.$.emojiTrigger;
+    const emojiTrigger = getRequiredElement<HTMLInputElement>('emojiTrigger');
 
     emojiTrigger.value = '⚡🐶';
     emojiTrigger.dispatchEvent(new InputEvent('input'));
@@ -389,51 +399,48 @@ suite('SkillsDialogAppPage', function() {
     await updateName('name');
     await updateInstructions('prompt');
 
-    skillsDialogApp.$.saveButton.click();
-    const submittedSkill = await dialogHandler.whenCalled('submitSkill');
+    getRequiredElement<CrButtonElement>('saveButton').click();
+    const [submittedSkill] = await dialogHandler.whenCalled('submitSkill');
     assertEquals('🐶', submittedSkill.icon);
   });
 
+  test('EmojiSelectedUpdatesStateAndClosesPicker', async function() {
+    const emojiTrigger = getRequiredElement<HTMLInputElement>('emojiTrigger');
+    emojiTrigger.click();
+    await microtasksFinished();
+
+    const picker =
+        skillsDialogApp.shadowRoot.querySelector('skills-emoji-picker');
+    assertTrue(!!picker);
+
+    const testEmoji = '😊';
+    picker.fire('emoji-selected', {emoji: testEmoji});
+
+    await microtasksFinished();
+    assertEquals(testEmoji, emojiTrigger.value);
+    assertFalse(
+        !!skillsDialogApp.shadowRoot.querySelector('skills-emoji-picker'));
+  });
+
   test('EmojiInputHandlesEmptyAndAppliesDefaultOnSubmit', async function() {
-    const emptyIconSkill: Skill = {
+    const emptyIconSkill = createSkill({
       id: 'empty-icon-skill',
       sourceSkillId: 'sourceSkillId',
       name: 'test skill',
-      icon: '',
       prompt: 'test prompt',
       description: 'test description',
       source: SkillSource.kFirstParty,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
     await setupDialogInitialState(emptyIconSkill, SkillsDialogType.kEdit);
 
     // Click the save button and verify the proxy call.
-    skillsDialogApp.$.saveButton.click();
-    const submittedSkill = await dialogHandler.whenCalled('submitSkill');
+    getRequiredElement<CrButtonElement>('saveButton').click();
+    const [submittedSkill] = await dialogHandler.whenCalled('submitSkill');
     assertEquals('⚡', submittedSkill.icon);
   });
 
   test('EmojiPreventsManualTyping', async function() {
-    const emojiTrigger = skillsDialogApp.$.emojiTrigger;
-    const letterEvent = new KeyboardEvent('keydown', {
-      key: 'a',
-      cancelable: true,
-      bubbles: true,
-      composed: true,
-    });
-    emojiTrigger.dispatchEvent(letterEvent);
-    assertTrue(letterEvent.defaultPrevented);
-
-    const tabEvent = new KeyboardEvent('keydown', {
-      key: 'Tab',
-      cancelable: true,
-      bubbles: true,
-      composed: true,
-    });
-    emojiTrigger.dispatchEvent(tabEvent);
-    assertFalse(tabEvent.defaultPrevented);
-
+    const emojiTrigger = getRequiredElement<HTMLInputElement>('emojiTrigger');
     const enterEvent = new KeyboardEvent('keydown', {
       key: 'Enter',
       cancelable: true,
@@ -442,30 +449,31 @@ suite('SkillsDialogAppPage', function() {
     });
     emojiTrigger.dispatchEvent(enterEvent);
     assertTrue(enterEvent.defaultPrevented);
-    await dialogHandler.whenCalled('showEmojiPicker');
+    await microtasksFinished();
+    assertTrue(!!skillsDialogApp.shadowRoot.querySelector('#emojiPicker'));
   });
 
   test('RefineUndoRedoFlow', async function() {
     // 1. Initial State: Empty
-    assertTrue(skillsDialogApp.$.iconRefine.disabled);
-    assertTrue(skillsDialogApp.$.iconUndo.disabled);
-    assertTrue(skillsDialogApp.$.iconRedo.disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconRefine').disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconRedo').disabled);
 
     // 2. Type something
     const originalText = 'Original Prompt';
     await updateInstructions(originalText);
 
-    assertFalse(skillsDialogApp.$.iconRefine.disabled);
-    assertTrue(skillsDialogApp.$.iconUndo.disabled);
+    assertFalse(getRequiredElement<CrIconButtonElement>('iconRefine').disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
 
     // 3. Mock the refine call and Click Refine
     const refinedMockText = 'AI Refined Prompt';
 
-    dialogHandler.setResultFor(
-        'refineSkill',
-        Promise.resolve({refinedSkill: {prompt: refinedMockText}}));
+    dialogHandler.setResultFor('refineSkill', Promise.resolve({
+      refinedSkill: createSkill({prompt: refinedMockText}),
+    }));
 
-    skillsDialogApp.$.iconRefine.click();
+    getRequiredElement<CrIconButtonElement>('iconRefine').click();
     await dialogHandler.whenCalled('refineSkill');
     await microtasksFinished();
 
@@ -479,34 +487,68 @@ suite('SkillsDialogAppPage', function() {
     assertEquals(refinedMockText, instructionsInput.value);
 
     // Check buttons
-    assertFalse(skillsDialogApp.$.iconUndo.disabled);
-    assertTrue(skillsDialogApp.$.iconRedo.disabled);
+    assertFalse(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconRedo').disabled);
 
     // 4. Click Undo
-    skillsDialogApp.$.iconUndo.click();
+    getRequiredElement<CrIconButtonElement>('iconUndo').click();
     await microtasksFinished();
 
     instructionsInput = skillsDialogApp.shadowRoot.querySelector('textarea');
     assertTrue(!!instructionsInput);
     assertEquals(originalText, instructionsInput.value);
-    assertTrue(skillsDialogApp.$.iconUndo.disabled);
-    assertFalse(skillsDialogApp.$.iconRedo.disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
+    assertFalse(getRequiredElement<CrIconButtonElement>('iconRedo').disabled);
 
     // 5. Click Redo
-    skillsDialogApp.$.iconRedo.click();
+    getRequiredElement<CrIconButtonElement>('iconRedo').click();
     await microtasksFinished();
 
     instructionsInput = skillsDialogApp.shadowRoot.querySelector('textarea');
     assertTrue(!!instructionsInput);
     assertEquals(refinedMockText, instructionsInput.value);
-    assertFalse(skillsDialogApp.$.iconUndo.disabled);
-    assertTrue(skillsDialogApp.$.iconRedo.disabled);
+    assertFalse(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconRedo').disabled);
 
     // 6. Manual edit clears history
     await updateInstructions('New manual edit');
 
-    assertTrue(skillsDialogApp.$.iconUndo.disabled);
-    assertTrue(skillsDialogApp.$.iconRedo.disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconRedo').disabled);
+  });
+
+  test('SubmitsRefinedSkillLogsOutcome', async function() {
+    await updateName('Test Name');
+    await updateInstructions('Original Prompt');
+
+    // 1. Refine
+    const refinedText = 'Refined Prompt';
+    dialogHandler.setResultFor('refineSkill', Promise.resolve({
+      refinedSkill: createSkill({prompt: refinedText}),
+    }));
+
+    getRequiredElement<CrIconButtonElement>('iconRefine').click();
+    await dialogHandler.whenCalled('refineSkill');
+    await microtasksFinished();
+
+    // 2. Submit
+    getRequiredElement<CrButtonElement>('saveButton').click();
+    await microtasksFinished();
+
+    const [submittedSkill, refinementOutcome] =
+        await dialogHandler.whenCalled('submitSkill');
+    assertEquals(
+        SkillsPromptRefinementOutcome.kUsedRefinedPrompt, refinementOutcome);
+    assertEquals(refinedText, submittedSkill.prompt);
+  });
+
+  test('RefinementDisabled', async function () {
+    loadTimeData.overrideValues({ isRefinementEnabled: false });
+    await setupDialogInitialState(createSkill());
+
+    assertNull(skillsDialogApp.shadowRoot.querySelector('#iconRefine'));
+    assertNull(skillsDialogApp.shadowRoot.querySelector('#iconUndo'));
+    assertNull(skillsDialogApp.shadowRoot.querySelector('#iconRedo'));
   });
 
   test('RefineUsesOriginalPromptForSubsequentRefines', async function() {
@@ -516,11 +558,11 @@ suite('SkillsDialogAppPage', function() {
 
     // 2. Perform the first refinement
     const firstRefinedText = 'AI Refined Prompt 1';
-    dialogHandler.setResultFor(
-        'refineSkill',
-        Promise.resolve({refinedSkill: {prompt: firstRefinedText}}));
+    dialogHandler.setResultFor('refineSkill', Promise.resolve({
+      refinedSkill: createSkill({prompt: firstRefinedText}),
+    }));
 
-    skillsDialogApp.$.iconRefine.click();
+    getRequiredElement<CrIconButtonElement>('iconRefine').click();
 
     let calledSkill = await dialogHandler.whenCalled('refineSkill');
     assertEquals(originalText, calledSkill.prompt);
@@ -535,11 +577,11 @@ suite('SkillsDialogAppPage', function() {
 
     // 3. Perform a second refinement immediately after (without manual edits)
     const secondRefinedText = 'AI Refined Prompt 2';
-    dialogHandler.setResultFor(
-        'refineSkill',
-        Promise.resolve({refinedSkill: {prompt: secondRefinedText}}));
+    dialogHandler.setResultFor('refineSkill', Promise.resolve({
+      refinedSkill: createSkill({prompt: secondRefinedText}),
+    }));
 
-    skillsDialogApp.$.iconRefine.click();
+    getRequiredElement<CrIconButtonElement>('iconRefine').click();
 
     calledSkill = await dialogHandler.whenCalled('refineSkill');
     assertEquals(originalText, calledSkill.prompt);
@@ -565,17 +607,17 @@ suite('SkillsDialogAppPage', function() {
 
     await microtasksFinished();
 
-    const accountInfoElement = skillsDialogApp.$.accountInfo;
+    const accountInfoElement = getRequiredElement('accountInfo');
 
     assertTrue(!!accountInfoElement);
     assertTrue(accountInfoElement.textContent.includes(testEmail));
   });
 
   test('RefineShowsErrorOnFailure', async function() {
-    const refineBtn = skillsDialogApp.$.iconRefine;
+    const refineBtn = getRequiredElement<CrIconButtonElement>('iconRefine');
     // Query these elements dynamically in assertion to ensure freshness
-    const textareaWrapper = skillsDialogApp.$.textareaWrapper;
-    const errorMessage = skillsDialogApp.$.errorMessage;
+    const textareaWrapper = getRequiredElement('textareaWrapper');
+    const errorMessage = getRequiredElement('errorMessage');
 
     // 1. Setup Input
     await updateInstructions('Start text');
@@ -593,11 +635,11 @@ suite('SkillsDialogAppPage', function() {
   });
 
   test('TypingClearsRefineError', async function() {
-    const refineBtn = skillsDialogApp.$.iconRefine;
+    const refineBtn = getRequiredElement<CrIconButtonElement>('iconRefine');
 
     // Helper functions to get fresh DOM elements
-    const textareaWrapper = skillsDialogApp.$.textareaWrapper;
-    const errorMessage = skillsDialogApp.$.errorMessage;
+    const textareaWrapper = getRequiredElement('textareaWrapper');
+    const errorMessage = getRequiredElement('errorMessage');
 
     // 1. Setup Input and Trigger Error
     await updateInstructions('Start');
@@ -618,7 +660,7 @@ suite('SkillsDialogAppPage', function() {
   });
 
   test('RefineLoadingState', async function() {
-    const refineBtn = skillsDialogApp.$.iconRefine;
+    const refineBtn = getRequiredElement<CrIconButtonElement>('iconRefine');
 
     // 1. Setup Input
     await updateInstructions('Start');
@@ -632,9 +674,9 @@ suite('SkillsDialogAppPage', function() {
 
     // 3. ASSERT LOADING STATE
     assertTrue(refineBtn.disabled);
-    assertTrue(skillsDialogApp.$.iconUndo.disabled);
-    assertTrue(skillsDialogApp.$.iconRedo.disabled);
-    assertTrue(skillsDialogApp.$.textareaWrapper.hasAttribute('loading'));
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
+    assertTrue(getRequiredElement<CrIconButtonElement>('iconRedo').disabled);
+    assertTrue(getRequiredElement('textareaWrapper').hasAttribute('loading'));
     const textarea =
         skillsDialogApp.shadowRoot.querySelector('#instructionsText');
     assertEquals(null, textarea);
@@ -644,25 +686,15 @@ suite('SkillsDialogAppPage', function() {
 
     // 4. Resolve Request
     resolver.resolve({
-      refinedSkill: {
-        id: '',
-        sourceSkillId: '',
-        name: '',
-        icon: '',
-        prompt: 'Done',
-        description: '',
-        source: SkillSource.kUserCreated,
-        creationTime: {internalValue: 0n},
-        lastUpdateTime: {internalValue: 0n},
-      },
+      refinedSkill: createSkill({prompt: 'Done'}),
     });
 
     await microtasksFinished();
 
     // 5. ASSERT NORMAL STATE
     assertFalse(refineBtn.disabled);
-    assertFalse(skillsDialogApp.$.iconUndo.disabled);
-    assertFalse(skillsDialogApp.$.textareaWrapper.hasAttribute('loading'));
+    assertFalse(getRequiredElement<CrIconButtonElement>('iconUndo').disabled);
+    assertFalse(getRequiredElement('textareaWrapper').hasAttribute('loading'));
     const loaderAfter =
         skillsDialogApp.shadowRoot.querySelector('#instructionsLoader');
     assertEquals(null, loaderAfter);
@@ -673,9 +705,9 @@ suite('SkillsDialogAppPage', function() {
   });
 
   test('LateResponseDoesNotOverwriteError', async function() {
-    const refineBtn = skillsDialogApp.$.iconRefine;
-    const textareaWrapper = skillsDialogApp.$.textareaWrapper;
-    const errorMessage = skillsDialogApp.$.errorMessage;
+    const refineBtn = getRequiredElement<CrIconButtonElement>('iconRefine');
+    const textareaWrapper = getRequiredElement('textareaWrapper');
+    const errorMessage = getRequiredElement('errorMessage');
 
     // 1. Setup Initial State
     await updateInstructions('Original Text');
@@ -706,17 +738,7 @@ suite('SkillsDialogAppPage', function() {
 
     // 6. Resolve the "Late" Response
     resolver.resolve({
-      refinedSkill: {
-        id: '',
-        sourceSkillId: '',
-        name: '',
-        icon: '',
-        prompt: 'Late Response',
-        description: '',
-        source: SkillSource.kUserCreated,
-        creationTime: {internalValue: 0n},
-        lastUpdateTime: {internalValue: 0n},
-      },
+      refinedSkill: createSkill({prompt: 'Late Response'}),
     });
 
     await microtasksFinished();
@@ -730,90 +752,96 @@ suite('SkillsDialogAppPage', function() {
     // 1. Setup the mock response for the auto-population call.
     const generatedName = 'Auto Generated Name';
     const generatedIcon = '🤖';
-    dialogHandler.setResultFor('refineSkill', Promise.resolve({
-      refinedSkill: {
-        id: '',
-        sourceSkillId: '',
+    dialogHandler.setResultFor('generateNameAndEmoji', Promise.resolve({
+      refinedSkill: createSkill({
         name: generatedName,
         icon: generatedIcon,
         prompt: 'refined prompt',
-        description: '',
-        source: SkillSource.kUserCreated,
-        creationTime: {internalValue: 0n},
-        lastUpdateTime: {internalValue: 0n},
-      },
+      }),
     }));
 
     // 2. Initialize a new skill with a prompt but no name/icon.
-    const newSkill: Skill = {
-      id: '',
-      sourceSkillId: '',
-      name: '',
-      icon: '⚡',  // Default
-      prompt: 'Instruction that triggers auto-gen',
-      description: '',
-      source: SkillSource.kUserCreated,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    const newSkill =
+        createSkill({prompt: 'Instruction that triggers auto-gen'});
 
     // 3. Mount the component
     await setupDialogInitialState(newSkill, SkillsDialogType.kAdd);
 
     // 4. Assert that values updated automatically
-    assertEquals(generatedName, skillsDialogApp.$.nameText.value);
-    assertEquals(generatedIcon, skillsDialogApp.$.emojiTrigger.value);
+    assertEquals(
+        generatedName, getRequiredElement<CrInputElement>('nameText').value);
+    assertEquals(
+        generatedIcon,
+        getRequiredElement<HTMLInputElement>('emojiTrigger').value);
+  });
+
+  test('AutoPopulatesNameAndIconOnLoadDisabledByFlag', async function() {
+    loadTimeData.overrideValues({
+      isAutocompleteEnabled: false,
+    });
+
+    dialogHandler.setResultFor('generateNameAndEmoji', Promise.resolve({
+      refinedSkill: {
+        id: '',
+        sourceSkillId: '',
+        name: 'Auto Generated Name',
+        icon: '🤖',
+        prompt: 'refined prompt',
+        description: '',
+        source: SkillSource.kUserCreated,
+      },
+    }));
+
+    const newSkill =
+        createSkill({prompt: 'Instruction that triggers auto-gen'});
+
+    await setupDialogInitialState(newSkill, SkillsDialogType.kAdd);
+
+    // Verify it was never called because the flag is off
+    assertEquals(0, dialogHandler.getCallCount('generateNameAndEmoji'));
+    assertEquals('', getRequiredElement<CrInputElement>('nameText').value);
+    assertEquals(
+        '', getRequiredElement<HTMLInputElement>('emojiTrigger').value);
   });
 
   test('AutoPopulateDoesNotOverwriteExistingData', async function() {
     // 1. Setup mock response
-    dialogHandler.setResultFor('refineSkill', Promise.resolve({
-      refinedSkill: {
+    dialogHandler.setResultFor('generateNameAndEmoji', Promise.resolve({
+      refinedSkill: createSkill({
         name: 'Should Not Be Used',
         icon: '❌',
-        prompt: '',
-      },
+      }),
     }));
 
     // 2. Initialize with user-defined name and icon
     const existingName = 'My Custom Name';
     const existingIcon = '✅';
-    const customSkill: Skill = {
-      id: '',
-      sourceSkillId: '',
+    const customSkill = createSkill({
       name: existingName,
       icon: existingIcon,
       prompt: 'Instructions',
-      source: SkillSource.kUserCreated,
-      description: '',
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
 
     // 3. Mount
     await setupDialogInitialState(customSkill);
 
     // 4. Assert values were preserved
-    assertEquals(existingName, skillsDialogApp.$.nameText.value);
-    assertEquals(existingIcon, skillsDialogApp.$.emojiTrigger.value);
+    assertEquals(
+        existingName, getRequiredElement<CrInputElement>('nameText').value);
+    assertEquals(
+        existingIcon,
+        getRequiredElement<HTMLInputElement>('emojiTrigger').value);
   });
 
   test('AutoPopulateLoadingState', async function() {
     // 1. Control the promise to check loading state
     const resolver = new PromiseResolver<{refinedSkill: Skill}>();
-    dialogHandler.refineSkill = () => resolver.promise;
+    dialogHandler.generateNameAndEmoji = () => resolver.promise;
 
-    const newSkill: Skill = {
-      id: '',
-      sourceSkillId: '',
-      name: '',
+    const newSkill = createSkill({
       icon: '⚡',
       prompt: 'Instructions',
-      source: SkillSource.kUserCreated,
-      description: '',
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
 
     // 2. Mount - this triggers the call immediately in connectedCallback
     await setupDialogInitialState(newSkill, SkillsDialogType.kAdd);
@@ -828,17 +856,10 @@ suite('SkillsDialogAppPage', function() {
 
     // 4. Resolve the request
     resolver.resolve({
-      refinedSkill: {
+      refinedSkill: createSkill({
         name: 'Done',
         icon: '🏁',
-        prompt: '',
-        id: '',
-        sourceSkillId: '',
-        description: '',
-        source: SkillSource.kUserCreated,
-        creationTime: {internalValue: 0n},
-        lastUpdateTime: {internalValue: 0n},
-      },
+      }),
     });
 
     await microtasksFinished();
@@ -855,21 +876,14 @@ suite('SkillsDialogAppPage', function() {
   });
 
   test('AutoPopulateTimesOut', async function() {
-    // 1. Setup a hanging promise for refineSkill
+    // 1. Setup a hanging promise for generateNameAndEmoji
     const resolver = new PromiseResolver<{refinedSkill: Skill}>();
-    dialogHandler.refineSkill = () => resolver.promise;
+    dialogHandler.generateNameAndEmoji = () => resolver.promise;
 
-    const newSkill: Skill = {
-      id: '',
-      sourceSkillId: '',
-      name: '',
+    const newSkill = createSkill({
       icon: '⚡',
       prompt: 'Trigger auto-pop',
-      description: '',
-      source: SkillSource.kUserCreated,
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
 
     // 2. Mount
     await setupDialogInitialState(newSkill, SkillsDialogType.kAdd);
@@ -894,35 +908,32 @@ suite('SkillsDialogAppPage', function() {
 
     // Values should remain defaults
     assertEquals('', (nameInput as CrInputElement).value);
-    assertEquals('⚡', skillsDialogApp.$.emojiTrigger.value);
+    assertEquals(
+        '⚡', getRequiredElement<HTMLInputElement>('emojiTrigger').value);
   });
 
   test('AutoPopulateSkippedWhenNameIsNotEmpty', async function() {
     // 1. Define a skill that looks like a "new" skill (no ID) so it triggers
     // the "Add" flow, but give it a name to test the guard clause.
-    const preNamedSkill: Skill = {
-      id: '',
-      sourceSkillId: '',
+    const preNamedSkill = createSkill({
       name: 'Pre-existing Name',
       icon: '⚡',
       prompt: 'Instructions triggering auto-pop logic',
-      source: SkillSource.kUserCreated,
-      description: '',
-      creationTime: {internalValue: 0n},
-      lastUpdateTime: {internalValue: 0n},
-    };
+    });
 
     // 2. Mount the component.
     await setupDialogInitialState(preNamedSkill, SkillsDialogType.kAdd);
 
-    // 3. Verify that refineSkill was NEVER called.
-    assertEquals(0, dialogHandler.getCallCount('refineSkill'));
+    // 3. Verify that generateNameAndEmoji was NEVER called.
+    assertEquals(0, dialogHandler.getCallCount('generateNameAndEmoji'));
 
     // 4. Verify no loading state is shown and name remains unchanged.
     const loader =
         skillsDialogApp.shadowRoot.querySelector('#nameLoaderContainer');
     assertEquals(null, loader);
-    assertEquals('Pre-existing Name', skillsDialogApp.$.nameText.value);
+    assertEquals(
+        'Pre-existing Name',
+        getRequiredElement<CrInputElement>('nameText').value);
   });
 
   test('CharLimitErrorDisplaysCorrectly', async function() {
@@ -933,15 +944,15 @@ suite('SkillsDialogAppPage', function() {
     await updateInstructions(longPrompt);
 
     // Check error message visibility
-    const charLimitErrorMessage = skillsDialogApp.$.errorMessage;
+    const charLimitErrorMessage = getRequiredElement('errorMessage');
     assertTrue(!!charLimitErrorMessage);
     assertFalse(charLimitErrorMessage.hidden);
-    assertTrue(skillsDialogApp.$.textareaWrapper.hasAttribute('error'));
+    assertTrue(getRequiredElement('textareaWrapper').hasAttribute('error'));
 
     // 2. Under limit again: enabled.
     await updateInstructions('a');
     assertTrue(charLimitErrorMessage.hidden);
-    assertFalse(skillsDialogApp.$.textareaWrapper.hasAttribute('error'));
+    assertFalse(getRequiredElement('textareaWrapper').hasAttribute('error'));
   });
 
   test('NameCharLimitErrorDisplaysCorrectly', async function() {
@@ -949,14 +960,132 @@ suite('SkillsDialogAppPage', function() {
     const longName = 'a'.repeat(MAX_NAME_CHAR_COUNT);
     await updateName(longName);
 
-    const nameErrorMessage = skillsDialogApp.$.nameErrorMessage;
+    const nameErrorMessage = getRequiredElement('nameErrorMessage');
     assertTrue(!!nameErrorMessage);
     assertFalse(nameErrorMessage.hidden);
-    assertTrue(skillsDialogApp.$.nameText.hasAttribute('invalid'));
+    assertTrue(
+        getRequiredElement<CrInputElement>('nameText').hasAttribute('invalid'));
 
     // 2. Under limit again: returns to normal.
     await updateName('Valid Name');
     assertTrue(nameErrorMessage.hidden);
-    assertFalse(skillsDialogApp.$.nameText.hasAttribute('invalid'));
+    assertFalse(
+        getRequiredElement<CrInputElement>('nameText').hasAttribute('invalid'));
+  });
+
+  test('AutocompleteIgnoresShortPromptOnNameFocus', async function() {
+    // Type a short prompt, shouldn't trigger
+    await updateInstructions('short');
+    getRequiredElement<CrInputElement>('nameText')
+        .dispatchEvent(new Event('focus'));
+    await microtasksFinished();
+    assertEquals(0, dialogHandler.getCallCount('generateNameAndEmoji'));
+  });
+
+  test('AutocompleteFetchesOnNameFocus', async function() {
+    // Setup mock
+    const generatedName = 'Generated Name';
+    const generatedIcon = '🧠';
+    dialogHandler.setResultFor('generateNameAndEmoji', Promise.resolve({
+      refinedSkill: {
+        id: '',
+        sourceSkillId: '',
+        name: generatedName,
+        icon: generatedIcon,
+        prompt: '1'.repeat(AUTOCOMPLETE_MIN_CHARS),
+        description: '',
+        source: SkillSource.kUserCreated,
+        creationTime: {internalValue: 0n},
+        lastUpdateTime: {internalValue: 0n},
+      },
+    }));
+
+    // Type a long prompt
+    const longPrompt = '1'.repeat(AUTOCOMPLETE_MIN_CHARS);
+    await updateInstructions(longPrompt);
+
+    // Verify it didn't queue a timeout
+    assertFalse(testWindowProxy.hasScheduledTimeout());
+    assertEquals(0, dialogHandler.getCallCount('generateNameAndEmoji'));
+
+    // Focus the name input
+    getRequiredElement<CrInputElement>('nameText')
+        .dispatchEvent(new Event('focus'));
+    await microtasksFinished();
+
+    // Verify proxy was called
+    await dialogHandler.whenCalled('generateNameAndEmoji');
+    await microtasksFinished();
+
+    // Placeholders should be hidden initially (already done above implicitly or
+    // explicitly via tests logic but let's keep assertions)
+    assertFalse(getRequiredElement('generatedPlaceholder').hidden);
+    const generatedNameText =
+        getRequiredElement('generatedNameText').textContent;
+    assertEquals(generatedName, generatedNameText);
+    assertEquals(
+        generatedIcon,
+        getRequiredElement<HTMLInputElement>('emojiTrigger').value);
+    assertTrue(getRequiredElement('emojiZeroStateIcon').hidden);
+    assertEquals(
+        '', getRequiredElement<CrInputElement>('nameText').placeholder);
+
+    // Ensure icon got the gray styling
+    assertTrue(
+        getRequiredElement<HTMLInputElement>('emojiTrigger')
+            .classList.contains('placeholder-icon'));
+  });
+
+  test('AutocompleteTabAcceptsSuggestion', async function() {
+    // Setup mock
+    const generatedName = 'Generated Name';
+    const generatedIcon = '🧠';
+    dialogHandler.setResultFor('generateNameAndEmoji', Promise.resolve({
+      refinedSkill: {
+        id: '',
+        sourceSkillId: '',
+        name: generatedName,
+        icon: generatedIcon,
+        prompt: '1'.repeat(AUTOCOMPLETE_MIN_CHARS),
+        description: '',
+        source: SkillSource.kUserCreated,
+        creationTime: {internalValue: 0n},
+        lastUpdateTime: {internalValue: 0n},
+      },
+    }));
+
+    const longPrompt = '1'.repeat(AUTOCOMPLETE_MIN_CHARS);
+    await updateInstructions(longPrompt);
+
+    // Focus to trigger the fetch
+    getRequiredElement<CrInputElement>('nameText')
+        .dispatchEvent(new Event('focus'));
+    await dialogHandler.whenCalled('generateNameAndEmoji');
+    await microtasksFinished();
+
+    // Tab key event
+    const tabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      cancelable: true,
+      bubbles: true,
+      composed: true,
+    });
+    getRequiredElement<CrInputElement>('nameText').dispatchEvent(tabEvent);
+
+    await microtasksFinished();
+
+    // Event should be prevented (so focus doesn't actually fly away)
+    assertTrue(tabEvent.defaultPrevented);
+
+    // The attributes should be formally set on the skill, removing placeholder
+    // styling
+    assertEquals(
+        generatedName, getRequiredElement<CrInputElement>('nameText').value);
+    assertEquals(
+        generatedIcon,
+        getRequiredElement<HTMLInputElement>('emojiTrigger').value);
+    assertFalse(
+        getRequiredElement<HTMLInputElement>('emojiTrigger')
+            .classList.contains('placeholder-icon'));
   });
 });

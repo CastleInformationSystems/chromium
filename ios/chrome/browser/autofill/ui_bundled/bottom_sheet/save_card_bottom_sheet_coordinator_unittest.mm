@@ -17,8 +17,11 @@
 #import "ios/chrome/browser/autofill/model/bottom_sheet/autofill_bottom_sheet_java_script_feature.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/autofill_bottom_sheet_tab_helper.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/save_card_bottom_sheet_model.h"
-#import "ios/chrome/browser/autofill/ui_bundled/bottom_sheet/scanned_card_bottom_sheet_view_controller.h"
+#import "ios/chrome/browser/autofill/scan_save_and_fill/ui/payments_scan_save_and_fill_edit_view_controller.h"
 #import "ios/chrome/browser/net/model/crurl.h"
+#import "ios/chrome/browser/settings/ui_bundled/credit_card_scanner/credit_card_scanner_coordinator.h"
+#import "ios/chrome/browser/settings/ui_bundled/credit_card_scanner/credit_card_scanner_coordinator_delegate.h"
+#import "ios/chrome/browser/settings/ui_bundled/credit_card_scanner/credit_card_scanner_view_controller.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
@@ -33,6 +36,7 @@
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
+#import "url/gurl.h"
 
 class SaveCardBottomSheetCoordinatorTest : public PlatformTest {
  public:
@@ -56,6 +60,8 @@ class SaveCardBottomSheetCoordinatorTest : public PlatformTest {
     autofill::AutofillSaveCardUiInfo ui_info =
         autofill::AutofillSaveCardUiInfo();
     ui_info.logo_icon_id = IDR_AUTOFILL_GOOGLE_PAY;
+    // Coordinator tests simulate a server upload save flow.
+    ui_info.is_for_upload = true;
     ui_info.card_label = std::u16string(u"CardName ****2345");
     ui_info.card_sub_label = std::u16string(u"01/29");
 
@@ -134,6 +140,31 @@ TEST_F(SaveCardBottomSheetCoordinatorTest, OpensNewTabForLinkClicked) {
       /*expected_count=*/1);
 }
 
+// Test that tapping a link with a non-HTTP(S) scheme or an invalid HTTP(S) URL
+// does not open a new tab or record metrics.
+TEST_F(SaveCardBottomSheetCoordinatorTest,
+       DoesNotOpenNewTabForNonHttpOrHttpsOrInvalidURL) {
+  base::HistogramTester histogram_tester;
+
+  [coordinator_ start];
+
+  CrURL* non_http_url = [[CrURL alloc] initWithGURL:GURL("chrome://version")];
+  CrURL* invalid_http_url =
+      [[CrURL alloc] initWithGURL:GURL("http://example.com:9999999")];
+
+  OCMReject([scene_handler_ openURLInNewTab:[OCMArg any]]);
+
+  [coordinator_ didTapLinkURL:non_http_url];
+  [coordinator_ didTapLinkURL:invalid_http_url];
+  [coordinator_ stop];
+
+  histogram_tester.ExpectBucketCount(
+      "Autofill.SaveCreditCardPromptResult.IOS.Server.BottomSheet.NumStrikes.0."
+      "NoFixFlow.SavingWithoutCvc",
+      autofill::autofill_metrics::SaveCreditCardPromptResultIOS::kLinkClicked,
+      /*expected_count=*/0);
+}
+
 // Test `OnViewDisappeared` dismisses bottomsheet and bottomsheet result
 // `kSwiped` is logged.
 TEST_F(SaveCardBottomSheetCoordinatorTest, OnViewDisappeared) {
@@ -155,6 +186,11 @@ TEST_F(SaveCardBottomSheetCoordinatorTest, OnViewDisappeared) {
 
 // Tests that starting the coordinator for a scan-and-save flow presents the
 // ScannedCardBottomSheetViewController and executes the completion block.
+@interface SaveCardBottomSheetCoordinator (Testing)
+- (void)creditCardScannerCoordinatorDidFinish:
+    (CreditCardScannerCoordinator*)coordinator;
+@end
+
 TEST_F(SaveCardBottomSheetCoordinatorTest,
        ScanAndSaveFlowPresentsScannedCardBottomSheet) {
   web::WebState* web_state = browser_->GetWebStateList()->GetWebStateAt(0);
@@ -181,20 +217,31 @@ TEST_F(SaveCardBottomSheetCoordinatorTest,
                          browser:browser_.get()];
 
   OCMExpect([mock_base_view_controller
-                presentViewController:
-                    [OCMArg isKindOfClass:[ScannedCardBottomSheetViewController
-                                              class]]
-                             animated:YES
-                           completion:[OCMArg any]])
-      .andDo(^(NSInvocation* invocation) {
-        void (^completionBlock)(void);
-        [invocation getArgument:&completionBlock atIndex:4];
-        if (completionBlock) {
-          completionBlock();
-        }
-      });
+      presentViewController:[OCMArg checkWithBlock:^BOOL(id viewController) {
+        return [viewController
+            isKindOfClass:[CreditCardScannerViewController class]];
+      }]
+                   animated:YES
+                 completion:[OCMArg any]]);
 
   [coordinator_ start];
+
+  EXPECT_OCMOCK_VERIFY(mock_base_view_controller);
+
+  OCMExpect([mock_base_view_controller
+      presentViewController:[OCMArg checkWithBlock:^BOOL(id viewController) {
+        if ([viewController isKindOfClass:[UINavigationController class]]) {
+          UINavigationController* navigationController =
+              (UINavigationController*)viewController;
+          return [navigationController.viewControllers.firstObject
+              isKindOfClass:[PaymentsScanSaveAndFillEditViewController class]];
+        }
+        return NO;
+      }]
+                   animated:YES
+                 completion:[OCMArg any]]);
+
+  [coordinator_ creditCardScannerCoordinatorDidFinish:nil];
 
   EXPECT_OCMOCK_VERIFY(mock_base_view_controller);
 }

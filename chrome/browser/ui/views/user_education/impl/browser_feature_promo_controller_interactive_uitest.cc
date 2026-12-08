@@ -7,10 +7,9 @@
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
-#include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/notreached.h"
 #include "base/run_loop.h"
-#include "base/scoped_observation.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -24,15 +23,15 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/toolbar_controller_util.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
-#include "chrome/browser/ui/views/frame/test_with_browser_view.h"
-#include "chrome/browser/ui/views/interaction/browser_elements_views.h"
-#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_button.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_controller.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_preconditions.h"
@@ -71,13 +70,14 @@
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/controls/webview/webview.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/interaction/widget_focus_observer.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/view.h"
-#include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_utils.h"
+#include "ui/webui/tracked_element/tracked_element_web_ui.h"
 
 using ::testing::_;
 using ::testing::AnyNumber;
@@ -91,13 +91,10 @@ using user_education::FeaturePromoSpecification;
 
 namespace {
 BASE_FEATURE(kToastTestFeature,
-             "ToastTestFeature",
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kCustomActionTestFeature,
-             "CustomActionTestFeature",
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kLegalNoticeTestFeature,
-             "LegalNoticeTestFeature",
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kCustomUiTestFeature,
              "TEST_CustomUiTestFeature",
@@ -135,11 +132,14 @@ class BrowserFeaturePromoControllerUiTestBase
 
   auto UseFeature(const base::Feature& iph_feature) {
     return Steps(Do(base::BindLambdaForTesting([this, &iph_feature]() {
+      auto* const interface = BrowserUserEducationInterface::From(browser());
       EXPECT_TRUE(promo_controller()->IsPromoActive(iph_feature));
+      EXPECT_TRUE(interface->IsAnyFeaturePromoActive());
       promo_controller()->EndPromo(iph_feature,
                                    EndFeaturePromoReason::kFeatureEngaged);
 
       EXPECT_FALSE(promo_controller()->IsPromoActive(iph_feature));
+      EXPECT_FALSE(interface->IsAnyFeaturePromoActive());
     })));
   }
 
@@ -213,28 +213,28 @@ class BrowserFeaturePromoControllerUiTestBase
   }
 
   auto PressEscAndWaitForClose(ElementSpecifier spec) {
-    auto widget =
-        base::MakeRefCounted<base::RefCountedData<const views::Widget*>>(
-            nullptr);
-    return Steps(
-        WaitForShow(spec),
-        IfView(
-            spec,
-            [widget](const views::View* view) {
-              widget.get()->data = view->GetWidget();
-              return !view->GetWidget()->IsActive();
-            },
-            Then(ObserveState(views::test::kCurrentWidgetFocus),
-                 WaitForState(views::test::kCurrentWidgetFocus,
-                              [widget]() { return widget.get()->data; }))),
-        SendAccelerator(spec,
-                        ui::Accelerator(ui::VKEY_ESCAPE, ui::MODIFIER_NONE)),
-        WaitForHide(spec));
+    INTERACTIVE_TEST_TEMPORARY_VALUE(raw_ptr<const views::Widget>, kWidget);
+    return Steps(WaitForShow(spec),
+                 IfView(
+                     spec,
+                     [this, kWidget](const views::View* view) {
+                       SetTemporaryValue(kWidget, view->GetWidget());
+                       return !view->GetWidget()->IsActive();
+                     },
+                     Then(ObserveState(views::test::kCurrentWidgetFocus),
+                          WaitForState(views::test::kCurrentWidgetFocus,
+                                       [this, kWidget]() {
+                                         return GetTemporaryValue(kWidget);
+                                       }))),
+                 Do([this, kWidget] { ClearTemporaryValue(kWidget); }),
+                 SendAccelerator(
+                     spec, ui::Accelerator(ui::VKEY_ESCAPE, ui::MODIFIER_NONE)),
+                 WaitForHide(spec));
   }
 
   user_education::FeaturePromoController* promo_controller() const {
     return UserEducationServiceFactory::GetForBrowserContext(
-               browser()->profile())
+               browser()->GetProfile())
         ->GetFeaturePromoControllerForTesting();
   }
 
@@ -297,16 +297,50 @@ class BrowserFeaturePromoControllerUiTest
                            build_params) {
                       auto* const anchor_element =
                           build_params.anchor_element.get();
+                      views::View* anchor_view = nullptr;
+                      if (auto* const view_el =
+                              anchor_element
+                                  ->AsA<views::TrackedElementViews>()) {
+                        anchor_view = view_el->view();
+                      } else if (auto* const webui_el =
+                                     anchor_element
+                                         ->AsA<ui::TrackedElementWebUI>()) {
+                        anchor_view = webui_el->GetWebView();
+                      } else {
+                        NOTREACHED();
+                      }
                       return std::make_unique<
                           user_education::test::TestCustomHelpBubbleView>(
-                          anchor_element->AsA<views::TrackedElementViews>()
-                              ->view(),
+                          anchor_view,
                           user_education::HelpBubbleViews::TranslateArrow(
                               build_params.arrow));
                     })),
             base::BindRepeating(&BrowserFeaturePromoControllerUiTestBase::
                                     OnCustomUiCustomAction,
                                 weak_ptr_factory_.GetWeakPtr())));
+  }
+
+  // Waits for the app menu button anchor in `browser()` to be shown, hides
+  // its underlying View or WebView so promos cannot anchor in `browser()`,
+  // and waits for the anchor in `other` to become visible.
+  auto HideFirstBrowserAnchorAndWaitForSecond(BrowserWindowInterface* other) {
+    return Steps(
+        WaitForShow(kToolbarAppMenuButtonElementId),
+        WithElement(kToolbarAppMenuButtonElementId,
+                    [](ui::TrackedElement* el) {
+                      if (auto* const view_el =
+                              el->AsA<views::TrackedElementViews>()) {
+                        view_el->view()->SetVisible(false);
+                      } else if (auto* const webui_el =
+                                     el->AsA<ui::TrackedElementWebUI>()) {
+                        webui_el->GetWebView()->SetVisible(false);
+                      } else {
+                        NOTREACHED();
+                      }
+                    }),
+        WaitForHide(kToolbarAppMenuButtonElementId),
+        InContext(BrowserElements::From(other)->GetContext(),
+                  WaitForShow(kToolbarAppMenuButtonElementId)));
   }
 
   base::MockCallback<FeaturePromoSpecification::CustomActionCallback>
@@ -549,41 +583,33 @@ MATCHER_P(MatchesContext, expected, "Matches the expected context") {
 IN_PROC_BROWSER_TEST_F(BrowserFeaturePromoControllerUiTest,
                        CustomActionCallbackInSecondWindow) {
   // Create a second browser.
-  Browser* const other = CreateBrowser(browser()->profile());
-
-  // Hide the anchor element in the first browser.
-  auto* const app_menu_button = BrowserElementsViews::From(browser())->GetView(
-      kToolbarAppMenuButtonElementId);
-  app_menu_button->SetVisible(false);
+  BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
 
   auto& context = BrowserUserEducationInterface::From(other)
                       ->GetUserEducationContextForTesting();
   EXPECT_CALL(custom_action_callback_, Run(MatchesContext(context), testing::_))
       .Times(1);
 
-  RunTestSequence(InAnyContext(
-      // This will always try to trigger the promo from the original `browser()`
-      // because the default context is always checked first in Kombucha, and
-      // the original window is still visible.
-      //
-      // However, the bubble can only show in the `other` browser because we hid
-      // the first browser's app menu button (and the IPH specifies that it need
-      // not show in the original context).
-      MaybeShowPromo(kCustomActionTestFeature),
-      // Perform the action, and verify that the second browser's context is
-      // used when the action button is clicked.
-      PressNonDefaultPromoButton()));
+  RunTestSequence(
+      HideFirstBrowserAnchorAndWaitForSecond(other),
+      InAnyContext(
+          // This will always try to trigger the promo from the original
+          // `browser()` because the default context is always checked first in
+          // Kombucha, and the original window is still visible.
+          //
+          // However, the bubble can only show in the `other` browser because we
+          // hid the first browser's app menu button (and the IPH specifies that
+          // it need not show in the original context).
+          MaybeShowPromo(kCustomActionTestFeature),
+          // Perform the action, and verify that the second browser's context is
+          // used when the action button is clicked.
+          PressNonDefaultPromoButton()));
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserFeaturePromoControllerUiTest,
                        CustomActionCallbackInSecondWindowAfterFirstCloses) {
   // Create a second browser.
-  Browser* const other = CreateBrowser(browser()->profile());
-
-  // Hide the anchor element in the first browser.
-  auto* const app_menu_button = BrowserElementsViews::From(browser())->GetView(
-      kToolbarAppMenuButtonElementId);
-  app_menu_button->SetVisible(false);
+  BrowserWindowInterface* const other = CreateBrowser(browser()->GetProfile());
 
   // The promo should now show in the second window.
   auto& context = BrowserUserEducationInterface::From(other)
@@ -591,13 +617,15 @@ IN_PROC_BROWSER_TEST_F(BrowserFeaturePromoControllerUiTest,
   EXPECT_CALL(custom_action_callback_, Run(MatchesContext(context), testing::_))
       .Times(1);
 
-  RunTestSequence(InAnyContext(
-      MaybeShowPromo(kCustomActionTestFeature),
-      Do([this]() { browser()->window()->Close(); }),
-      WaitForHide(kBrowserViewElementId).SetTransitionOnlyOnEvent(true),
-      EnsurePresent(
-          user_education::HelpBubbleView::kHelpBubbleElementIdForTesting),
-      PressNonDefaultPromoButton()));
+  RunTestSequence(
+      HideFirstBrowserAnchorAndWaitForSecond(other),
+      InAnyContext(
+          MaybeShowPromo(kCustomActionTestFeature),
+          Do([this]() { browser()->GetWindow()->Close(); }),
+          WaitForHide(kBrowserViewElementId).SetTransitionOnlyOnEvent(true),
+          EnsurePresent(
+              user_education::HelpBubbleView::kHelpBubbleElementIdForTesting),
+          PressNonDefaultPromoButton()));
 }
 
 class BrowserFeaturePromoControllerLiveTrackerUiTest
@@ -703,7 +731,7 @@ IN_PROC_BROWSER_TEST_F(BrowserFeaturePromoControllerWithPromosUiTest,
             AutocompleteInput input(
                 u"chrome", metrics::OmniboxEventProto::NTP,
                 ChromeAutocompleteSchemeClassifier(browser_view->GetProfile()));
-            browser_view->GetLocationBarView()
+            browser_view->GetLocationBar()
                 ->GetOmniboxController()
                 ->autocomplete_controller()
                 ->Start(input);
@@ -743,22 +771,19 @@ IN_PROC_BROWSER_TEST_F(BrowserFeaturePromoControllerOverflowUiTest,
                        PromoExemptFromToolbarNotCollapsed) {
   RunTestSequence(
       WaitForShow(kBrowserViewElementId),
+      WaitForShow(kToolbarForwardButtonElementId),
       WithView(
           kBrowserViewElementId,
           [](BrowserView* browser_view) {
             const ToolbarController* const controller =
                 browser_view->toolbar()->toolbar_controller();
-            CHECK(controller);
-            auto* const forward_button =
-                views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
-                    kToolbarForwardButtonElementId,
-                    browser_view->GetElementContext());
             auto* const container_view =
                 views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
                     ToolbarView::kToolbarElementId,
                     browser_view->GetElementContext());
             constexpr gfx::Size kButtonSize{16, 16};
-            while (forward_button->GetVisible()) {
+            while (!ToolbarNotCollapsedPrecondition::IsOverflowedForTesting(
+                controller, container_view)) {
               auto* const button = container_view->AddChildView(
                   std::make_unique<ToolbarButton>());
               button->SetPreferredSize(kButtonSize);
@@ -779,8 +804,7 @@ namespace {
 // Class that allows the injection of a startup promo when the browser user
 // education interface is initialized.
 class BrowserUserEducationInterfaceWithStartupPromo
-    : public BrowserUserEducationInterfaceImpl,
-      public views::ViewObserver {
+    : public BrowserUserEducationInterfaceImpl {
  public:
   BrowserUserEducationInterfaceWithStartupPromo(
       BrowserWindowInterface* browser,
@@ -790,22 +814,16 @@ class BrowserUserEducationInterfaceWithStartupPromo
   ~BrowserUserEducationInterfaceWithStartupPromo() override = default;
 
   void Init(BrowserView* browser_view) override {
+    CHECK(browser_view->GetWidget());
     BrowserUserEducationInterfaceImpl::Init(browser_view);
-    browser_view_observation_.Observe(browser_view);
-  }
-
- private:
-  void OnViewAddedToWidget(views::View* observed_view) override {
-    browser_view_observation_.Reset();
     // This is about the same point where startup promos are queued; when the
     // BrowserView is added to the widget, but after browser window features are
     // initialized.
     MaybeShowStartupFeaturePromo(std::move(startup_promo_params_));
   }
 
+ private:
   user_education::FeaturePromoParams startup_promo_params_;
-  base::ScopedObservation<views::View, views::ViewObserver>
-      browser_view_observation_{this};
 };
 
 }  // namespace

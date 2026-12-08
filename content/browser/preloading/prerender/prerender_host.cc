@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "base/check_is_test.h"
+#include "base/containers/fixed_flat_set.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
@@ -20,9 +21,12 @@
 #include "base/time/time.h"
 #include "base/trace_event/named_trigger.h"
 #include "base/trace_event/typed_macros.h"
+#include "content/browser/back_forward_cache/back_forward_cache_impl.h"
 #include "content/browser/client_hints/client_hints.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/preloading/prefetch/no_vary_search_helper.h"
+#include "content/browser/preloading/preload_activation_report_manager.h"
+#include "content/browser/preloading/preload_activation_report_utils.h"
 #include "content/browser/preloading/preloading_attempt_impl.h"
 #include "content/browser/preloading/preloading_trigger_type_impl.h"
 #include "content/browser/preloading/prerender/devtools_prerender_attempt.h"
@@ -39,6 +43,8 @@
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/page_impl.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
+#include "content/browser/renderer_host/render_view_host_impl.h"
+#include "content/browser/site_instance_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/content_browser_client.h"
@@ -46,9 +52,11 @@
 #include "content/public/browser/preloading_trigger_type.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/content_client.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/referrer.h"
 #include "net/base/load_flags.h"
 #include "net/http/http_request_headers.h"
+#include "services/network/public/cpp/headers_matcher.h"
 #include "services/network/public/mojom/supports_loading_mode.mojom.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/blink/public/common/client_hints/enabled_client_hints.h"
@@ -128,15 +136,13 @@ void CheckPrerenderAttributes(const PrerenderAttributes& attributes) {
   if (attributes.IsBrowserInitiated()) {
     CHECK(!attributes.initiator_origin.has_value());
     CHECK(!attributes.initiator_frame_token.has_value());
-    CHECK_EQ(attributes.initiator_process_id,
-             ChildProcessHost::kInvalidUniqueID);
+    CHECK(attributes.initiator_process_id.is_null());
     CHECK_EQ(attributes.initiator_ukm_id, ukm::kInvalidSourceId);
     CHECK(attributes.initiator_frame_tree_node_id.is_null());
   } else {
     CHECK(attributes.initiator_origin.has_value());
     CHECK(attributes.initiator_frame_token.has_value());
-    CHECK_NE(attributes.initiator_process_id,
-             ChildProcessHost::kInvalidUniqueID);
+    CHECK(attributes.initiator_process_id);
     CHECK_NE(attributes.initiator_ukm_id, ukm::kInvalidSourceId);
     CHECK(attributes.initiator_frame_tree_node_id);
   }
@@ -163,6 +169,25 @@ std::string SerializeHttpRequestHeaders(
 PrerenderHostId NextPrerenderHostId() {
   static PrerenderHostId::Generator generator;
   return generator.GenerateNextId();
+}
+
+GURL FindActivationBeaconURL(NavigationRequest& navigation_request) {
+  std::optional<GURL> endpoint;
+  if (navigation_request.response() &&
+      navigation_request.response()->parsed_headers &&
+      navigation_request.response()
+          ->parsed_headers->prefetch_activation_beacon_endpoint) {
+    endpoint = *navigation_request.response()
+                    ->parsed_headers->prefetch_activation_beacon_endpoint;
+  }
+
+  if (endpoint && endpoint->is_valid() &&
+      url::Origin::Create(*endpoint).IsSameOriginWith(
+          url::Origin::Create(navigation_request.GetURL()))) {
+    return *endpoint;
+  }
+
+  return GURL();
 }
 
 }  // namespace
@@ -192,6 +217,11 @@ void PrerenderHost::PrerenderFrameTreeDelegate::DidStopLoading() {
 
 bool PrerenderHost::PrerenderFrameTreeDelegate::IsHidden() {
   return true;
+}
+
+BackForwardCacheImpl&
+PrerenderHost::PrerenderFrameTreeDelegate::GetBackForwardCache() {
+  NOTREACHED();
 }
 
 FrameTree* PrerenderHost::PrerenderFrameTreeDelegate::LoadingTree() {
@@ -350,6 +380,39 @@ FrameTreeNodeId PrerenderHost::GetFrameTreeNodeIdForId(PrerenderHostId id) {
   return it->second;
 }
 
+namespace {
+
+struct CaseInsensitiveCompare {
+  constexpr bool operator()(std::string_view a, std::string_view b) const {
+    return base::CompareCaseInsensitiveASCII(a, b) < 0;
+  }
+};
+
+constexpr auto kIgnoredHeaders =
+    base::MakeFixedFlatSet<std::string_view, CaseInsensitiveCompare>({
+        // `prerender_headers` contains the "Sec-Purpose: prefetch;prerender" to
+        // notify servers of prerender requests, while
+        // `potential_activation_headers` doesn't contain it. Ignore it so that
+        // activation works with the header. Ditto for "Sec-Speculation-Tags".
+        blink::kSecPurposeHeaderName,
+        blink::kSecSpeculationTagsHeaderName,
+
+        "rtt",
+        "downlink",
+        "ect",
+
+        // The viewport size of the initiator page can be changed during
+        // prerendering. See also https://crbug.com/1401244.
+        "viewport-width",
+        "sec-ch-viewport-width",
+
+        // Don't need to handle "viewport-height" as it is not defined in the
+        // specs.
+        "sec-ch-viewport-height",
+    });
+
+}  // namespace
+
 // static
 bool PrerenderHost::AreHttpRequestHeadersCompatible(
     const std::string& potential_activation_headers_str,
@@ -372,71 +435,42 @@ bool PrerenderHost::AreHttpRequestHeadersCompatible(
       potential_activation_additional_headers_str);
 #endif  // BUILDFLAG(IS_ANDROID)
 
-  // `prerender_headers` contains the "Purpose: prefetch" and "Sec-Purpose:
-  // prefetch;prerender" to notify servers of prerender requests, while
-  // `potential_activation_headers` doesn't contain it. Remove "Purpose" and
-  // "Sec-Purpose" matching from consideration so that activation works with the
-  // header.
-  prerender_headers.RemoveHeader(blink::kPurposeHeaderName);
-  potential_activation_headers.RemoveHeader(blink::kPurposeHeaderName);
-  prerender_headers.RemoveHeader(blink::kSecPurposeHeaderName);
-  potential_activation_headers.RemoveHeader(blink::kSecPurposeHeaderName);
-  // Ditto for "Sec-Speculation-Tags".
-  prerender_headers.RemoveHeader(blink::kSecSpeculationTagsHeaderName);
   CHECK(!potential_activation_headers.HasHeader(
       blink::kSecSpeculationTagsHeaderName));
 
-  prerender_headers.RemoveHeader("RTT");
-  potential_activation_headers.RemoveHeader("RTT");
-  prerender_headers.RemoveHeader("Downlink");
-  potential_activation_headers.RemoveHeader("Downlink");
+  const auto should_ignore = [allow_x_header_mismatch,
+                              trigger_type](const std::string& lowered_key) {
+    // Ignore X-Geo header for embedder triggers (e.g. search prefetch) as it
+    // can change easily.
+    // TODO(crbug.com/40244149): Instead of handling headers added by embedders
+    // specifically, prerender should expose an interface to embedders to set
+    // url parameters.
+    if (trigger_type == PreloadingTriggerType::kEmbedder &&
+        lowered_key == "x-geo") {
+      return true;
+    }
 
-  // TODO(crbug.com/40244149): Instead of handling headers added by
-  // embedders specifically, prerender should expose an interface to embedders
-  // to set url parameters.
-#if BUILDFLAG(IS_ANDROID)
-  // Used by Android devices only.
-  if (trigger_type == PreloadingTriggerType::kEmbedder) {
-    prerender_headers.RemoveHeader("X-Geo");
-    potential_activation_headers.RemoveHeader("X-Geo");
+    // Allow mismatches on `X-` headers. Currently this is allowed only on the
+    // WebView.
+    // TODO(crbug.com/40244149): Expand this to other platforms and
+    // non-x-headers.
+    if (allow_x_header_mismatch && lowered_key.starts_with("x-")) {
+      return true;
+    }
+
+    return kIgnoredHeaders.contains(lowered_key);
+  };
+
+  auto mismatched_headers = network::MatchHttpRequestHeaders(
+      prerender_headers, potential_activation_headers,
+      network::MatchHttpRequestHeadersValueOption::kEqualsCaseInsensitiveASCII,
+      should_ignore);
+
+  if (mismatched_headers.empty()) {
+    return true;
   }
-#endif  // BUILDFLAG(IS_ANDROID)
-
-  // Remove the viewport headers as the viewport size of the initiator page can
-  // be changed during prerendering. See also https://crbug.com/1401244.
-  prerender_headers.RemoveHeader("viewport-width");
-  potential_activation_headers.RemoveHeader("viewport-width");
-  prerender_headers.RemoveHeader("sec-ch-viewport-width");
-  potential_activation_headers.RemoveHeader("sec-ch-viewport-width");
-  // Don't need to handle "viewport-height" as it is not defined in the specs.
-  prerender_headers.RemoveHeader("sec-ch-viewport-height");
-  potential_activation_headers.RemoveHeader("sec-ch-viewport-height");
-
-  // Allow mismatches on `X-` headers. Currently this is allowed only on the
-  // WebView.
-  // TODO(crbug.com/40244149): Expand this to other platforms and non-x-headers.
-  if (allow_x_header_mismatch) {
-    absl::flat_hash_set<std::string> headers_to_be_removed;
-    for (net::HttpRequestHeaders::Iterator it(prerender_headers);
-         it.GetNext();) {
-      if (it.name().starts_with("X-") || it.name().starts_with("x-")) {
-        headers_to_be_removed.insert(it.name());
-      }
-    }
-    for (net::HttpRequestHeaders::Iterator it(potential_activation_headers);
-         it.GetNext();) {
-      if (it.name().starts_with("X-") || it.name().starts_with("x-")) {
-        headers_to_be_removed.insert(it.name());
-      }
-    }
-    for (const std::string& name : headers_to_be_removed) {
-      prerender_headers.RemoveHeader(name);
-      potential_activation_headers.RemoveHeader(name);
-    }
-  }
-
-  return PrerenderHost::IsActivationHeaderMatch(potential_activation_headers,
-                                                prerender_headers, reason);
+  reason.SetPrerenderMismatchedHeaders(std::move(mismatched_headers));
+  return false;
 }
 
 // static
@@ -454,8 +488,7 @@ PrerenderHost::PrerenderHost(
     : attributes_(attributes),
       prerender_host_id_(NextPrerenderHostId()),
       metric_suffix_(
-          GeneratePrerenderHistogramSuffix(trigger_type(),
-                                           embedder_histogram_suffix())),
+          GeneratePrerenderHistogramSuffix(trigger_type(), histogram_suffix())),
       attempt_(std::move(attempt)),
       devtools_attempt_(std::move(devtools_attempt)),
       web_contents_(web_contents),
@@ -483,21 +516,39 @@ PrerenderHost::PrerenderHost(
     GetFrameTree()->root()->ResetNavigationRequest(
         NavigationDiscardReason::kExplicitCancellation);
     frame_tree_delegate_->prerender_host_ = *this;
+
+    CHECK(!reuse_host->process_reuse_closure_runner_);
   } else {
     frame_tree_delegate_ = std::make_unique<PrerenderFrameTreeDelegate>(
         web_contents.GetBrowserContext(), web_contents, *this);
+
     scoped_refptr<SiteInstanceImpl> site_instance =
         base::FeatureList::IsEnabled(kCreatePrerenderSiteInstanceWithURL)
             ? SiteInstanceImpl::CreateForURL(web_contents.GetBrowserContext(),
                                              attributes.prerendering_url)
             : SiteInstanceImpl::Create(web_contents.GetBrowserContext());
+
+    if (ShouldAllowProcessReuse() &&
+        attributes.initiator_frame_token.has_value()) {
+      RenderFrameHostImpl* initiator_rfh = RenderFrameHostImpl::FromFrameToken(
+          attributes.initiator_process_id,
+          attributes.initiator_frame_token.value());
+      if (initiator_rfh) {
+        site_instance->ReuseExistingProcessIfPossible(
+            initiator_rfh->GetProcess());
+        process_reuse_closure_runner_ =
+            web_contents_->GetPrerenderHostRegistry()
+                ->IncrementProcessReuseCount();
+      }
+    }
+
     GetFrameTree()->Init(site_instance.get(),
                          /*renderer_initiated_creation=*/false,
                          /*main_frame_name=*/"", /*opener_for_origin=*/nullptr,
                          /*frame_policy=*/blink::FramePolicy(),
                          base::UnguessableToken::Create());
 
-    // Use the same SessionStorageNamespace as the primary page for the
+    // Use the same SessionStorageNamespaceHandle as the primary page for the
     // prerendering page.
     GetFrameTree()->controller().SetSessionStorageNamespace(
         site_instance->GetSecurityPrincipal().GetStoragePartitionConfig(),
@@ -519,82 +570,6 @@ PrerenderHost::PrerenderHost(
     CHECK_IS_TEST();
     std::move(GetHostCreationCallback()).Run(prerender_host_id_);
   }
-}
-
-// static
-bool PrerenderHost::IsActivationHeaderMatch(
-    const net::HttpRequestHeaders& potential_activation_headers,
-    const net::HttpRequestHeaders& prerender_headers,
-    PrerenderCancellationReason& reason) {
-  // Normalize the headers.
-  using HeaderPair = net::HttpRequestHeaders::HeaderKeyValuePair;
-  auto cmp = [](const HeaderPair& a, const HeaderPair& b) {
-    return a.key < b.key;
-  };
-  auto lower_case = [](HeaderPair& x) { x.key = base::ToLowerASCII(x.key); };
-  auto same_predicate = [](const HeaderPair& a, const HeaderPair& b) {
-    return a.key == b.key && base::EqualsCaseInsensitiveASCII(a.value, b.value);
-  };
-
-  std::vector<HeaderPair> potential_header_list(
-      potential_activation_headers.GetHeaderVector());
-  std::vector<HeaderPair> prerender_header_list(
-      prerender_headers.GetHeaderVector());
-  std::for_each(potential_header_list.begin(), potential_header_list.end(),
-                lower_case);
-  std::for_each(prerender_header_list.begin(), prerender_header_list.end(),
-                lower_case);
-  std::sort(potential_header_list.begin(), potential_header_list.end(), cmp);
-  std::sort(prerender_header_list.begin(), prerender_header_list.end(), cmp);
-
-  std::unique_ptr<std::vector<PrerenderMismatchedHeaders>> mismatched_headers =
-      std::make_unique<std::vector<PrerenderMismatchedHeaders>>();
-
-  auto prerender_header_list_it = prerender_header_list.begin();
-  auto potential_header_list_it = potential_header_list.begin();
-
-  while (prerender_header_list_it != prerender_header_list.end() &&
-         potential_header_list_it != potential_header_list.end()) {
-    if (same_predicate(*prerender_header_list_it, *potential_header_list_it)) {
-      prerender_header_list_it++;
-      potential_header_list_it++;
-    } else if (prerender_header_list_it->key == potential_header_list_it->key) {
-      mismatched_headers->emplace_back(prerender_header_list_it->key,
-                                       prerender_header_list_it->value,
-                                       potential_header_list_it->value);
-      prerender_header_list_it++;
-      potential_header_list_it++;
-    } else if (prerender_header_list_it->key < potential_header_list_it->key) {
-      mismatched_headers->emplace_back(prerender_header_list_it->key,
-                                       prerender_header_list_it->value,
-                                       std::nullopt);
-      prerender_header_list_it++;
-    } else {
-      mismatched_headers->emplace_back(potential_header_list_it->key,
-                                       std::nullopt,
-                                       potential_header_list_it->value);
-      potential_header_list_it++;
-    }
-  }
-
-  while (prerender_header_list_it != prerender_header_list.end()) {
-    mismatched_headers->emplace_back(prerender_header_list_it->key,
-                                     prerender_header_list_it->value,
-                                     std::nullopt);
-    prerender_header_list_it++;
-  }
-
-  while (potential_header_list_it != potential_header_list.end()) {
-    mismatched_headers->emplace_back(potential_header_list_it->key,
-                                     std::nullopt,
-                                     potential_header_list_it->value);
-    potential_header_list_it++;
-  }
-  if (mismatched_headers->empty()) {
-    return true;
-  }
-  reason.SetPrerenderMismatchedHeaders(std::move(mismatched_headers));
-  return false;
 }
 
 PrerenderHost::~PrerenderHost() {
@@ -623,6 +598,8 @@ bool PrerenderHost::StartPrerendering() {
   load_url_params.initiator_origin = attributes_.initiator_origin;
   load_url_params.initiator_process_id = attributes_.initiator_process_id;
   load_url_params.initiator_frame_token = attributes_.initiator_frame_token;
+  load_url_params.initiator_navigation_state =
+      attributes_.initiator_navigation_state;
 #if BUILDFLAG(IS_ANDROID)
   if (!attributes_.additional_headers.IsEmpty()) {
     load_url_params.extra_headers =
@@ -704,7 +681,12 @@ bool PrerenderHost::StartPrerendering() {
 
 void PrerenderHost::DidStartNavigation(NavigationHandle* navigation_handle) {
   auto* navigation_request = NavigationRequest::From(navigation_handle);
-  CHECK(navigation_request->IsInPrerenderedMainFrame());
+  if (!navigation_request->IsInPrerenderedMainFrame()) {
+    UpdateDevtoolsAttemptForSubFrame(navigation_request->GetFrameTreeNodeId(),
+                                     navigation_handle->GetURL(),
+                                     PreloadingTriggeringOutcome::kRunning);
+    return;
+  }
 
   // Do nothing for the initial navigation.
   if (IsInitialNavigation(*navigation_request)) {
@@ -757,6 +739,13 @@ void PrerenderHost::ReadyToCommitNavigation(
       GetContentClient()->browser()->LogWebFeatureForCurrentPage(
           navigation_request->GetRenderFrameHost(),
           blink::mojom::WebFeature::kPrerender2CrossOriginIframes);
+    }
+
+    if (GetPrerenderActivationBeaconFeatureState(
+            navigation_request->GetURL(),
+            navigation_request->GetResponseHeaders()) ==
+        PreloadActivationBeaconFeatureState::kEnabled) {
+      activation_beacon_url_ = FindActivationBeaconURL(*navigation_request);
     }
   }
   if (!has_no_vary_search_with_parse_error_header) {
@@ -828,12 +817,18 @@ void PrerenderHost::DidFinishNavigation(NavigationHandle* navigation_handle) {
   // The prerendered contents are considered ready for activation when the
   // main frame navigation reaches DidFinishNavigation and the prerender host
   // has not been canceled yet.
-  if (is_prerender_main_frame && !final_status_) {
-    CHECK(!is_ready_for_activation_);
-    is_ready_for_activation_ = true;
+  if (!final_status_) {
+    if (is_prerender_main_frame) {
+      CHECK(!is_ready_for_activation_);
+      is_ready_for_activation_ = true;
 
-    // Prerender is ready to activate. Set the status to kReady.
-    SetTriggeringOutcome(PreloadingTriggeringOutcome::kReady);
+      // Prerender is ready to activate. Set the status to kReady.
+      SetTriggeringOutcome(PreloadingTriggeringOutcome::kReady);
+    } else if (navigation_request->HasCommitted()) {
+      UpdateDevtoolsAttemptForSubFrame(navigation_request->GetFrameTreeNodeId(),
+                                       navigation_handle->GetURL(),
+                                       PreloadingTriggeringOutcome::kReady);
+    }
   }
 }
 
@@ -845,6 +840,18 @@ std::unique_ptr<StoredPage> PrerenderHost::Activate(
   CHECK(is_ready_for_activation_);
   is_ready_for_activation_ = false;
 
+  if (!activation_beacon_url_.is_empty()) {
+    auto* manager =
+        PreloadActivationReportManager::GetOrCreateForBrowserContext(
+            web_contents_->GetBrowserContext());
+    manager->ReportActivation(activation_beacon_url_,
+                              GetFrameTree()->root()->current_frame_host(),
+                              PreloadActivationReportType::kPrerender);
+    GetContentClient()->browser()->LogWebFeatureForCurrentPage(
+        GetFrameTree()->root()->current_frame_host(),
+        blink::mojom::WebFeature::kPrefetchAndPrerenderActivationBeacon);
+  }
+
   FrameTree& target_frame_tree = web_contents_->GetPrimaryFrameTree();
 
   // There should be no ongoing main-frame navigation during activation.
@@ -855,6 +862,27 @@ std::unique_ptr<StoredPage> PrerenderHost::Activate(
   FrameTree::NodeRange node_range = GetFrameTree()->Nodes();
   std::vector<FrameTreeNode*> subframe_nodes(std::next(node_range.begin()),
                                              node_range.end());
+
+  // Delete the RenderFrameHosts in the subframes' pending deletion lists (i.e.,
+  // the ones swapped out on navigation and still waiting for unload
+  // completion), as if their unload timeout expired. They are owned by the
+  // RenderFrameHostManagers of `subframe_nodes`, so they would be moved to
+  // `target_frame_tree` along with the subframes. However,
+  // FrameTreeNode::SetFrameTree() below doesn't update their FrameTree (nor
+  // the ones of their descendants), which would dangle once the prerendering
+  // FrameTree is destroyed, while they can still receive messages from the
+  // renderer (see https://crbug.com/583734992). The RenderFrameHosts in the
+  // root's pending deletion list are not moved, and are deleted when the
+  // prerendering FrameTree is shut down.
+  //
+  // This needs to happen before TakePrerenderedPage() below, as deleting a
+  // RenderFrameHost notifies observers.
+  //
+  // TODO(crbug.com/40177949): Consider moving these RenderFrameHosts to
+  // `target_frame_tree` instead, so that their unload handlers can complete.
+  for (FrameTreeNode* subframe_node : subframe_nodes) {
+    subframe_node->render_manager()->ClearRFHsPendingShutdown();
+  }
 
   // Before the root's current_frame_host is cleared, collect the replication
   // state so that it can be used for post-activation validation.
@@ -925,14 +953,9 @@ std::unique_ptr<StoredPage> PrerenderHost::Activate(
   // associated frame tree. Note that subframe proxies don't need their
   // FrameTrees independently updated, since their FrameTreeNodes don't
   // change, and FrameTree references in those FrameTreeNodes will be updated
-  // through RenderFrameHosts.
-  //
-  // TODO(crbug.com/40177949): Need to investigate if and how
-  // pending delete RenderFrameHost objects should be handled if prerendering
-  // runs all of the unload handlers; they are not currently handled here.
-  // This is because pending delete RenderFrameHosts can still receive and
-  // process some messages while the RenderFrameHost FrameTree and
-  // FrameTreeNode are stale.
+  // through RenderFrameHosts. The RenderFrameHosts in the subframes' pending
+  // deletion lists don't need to be updated either, as they were deleted
+  // above.
   for (FrameTreeNode* subframe_node : subframe_nodes) {
     subframe_node->SetFrameTree(target_frame_tree);
   }
@@ -981,7 +1004,7 @@ std::unique_ptr<StoredPage> PrerenderHost::Activate(
   // Prerender is activated. Set the status to kSuccess.
   SetTriggeringOutcome(PreloadingTriggeringOutcome::kSuccess);
   devtools_instrumentation::DidActivatePrerender(
-      navigation_request, initiator_devtools_navigation_token());
+      navigation_request, initiator_web_contents().get());
   return page;
 }
 
@@ -1160,14 +1183,22 @@ PrerenderHost::AreBeginNavigationParamsCompatibleWithNavigation(
     return ActivationNavigationParamsMatch::kIsFormSubmission;
   }
 
-  if (potential_activation.searchable_form_url !=
-      begin_params_->searchable_form_url) {
-    return ActivationNavigationParamsMatch::kSearchableFormUrl;
-  }
+  // `searchable_form_url` and `searchable_form_encoding` are generated by
+  // heuristic mechanism. Prerender form submission initial navigation code path
+  // will not reach the same part, so it will be not possible to pass the checks
+  // if the navigation happens to trigger the heuristic mechanism. These checks
+  // are dropped to allow prerender form submission when `form_submission` is
+  // true.
+  if (!form_submission()) {
+    if (potential_activation.searchable_form_url !=
+        begin_params_->searchable_form_url) {
+      return ActivationNavigationParamsMatch::kSearchableFormUrl;
+    }
 
-  if (potential_activation.searchable_form_encoding !=
-      begin_params_->searchable_form_encoding) {
-    return ActivationNavigationParamsMatch::kSearchableFormEncoding;
+    if (potential_activation.searchable_form_encoding !=
+        begin_params_->searchable_form_encoding) {
+      return ActivationNavigationParamsMatch::kSearchableFormEncoding;
+    }
   }
 
   // Trust token params can be set only on subframe navigations, so both values
@@ -1190,12 +1221,6 @@ PrerenderHost::AreBeginNavigationParamsCompatibleWithNavigation(
       break;
     default:
       return ActivationNavigationParamsMatch::kRequestContextType;
-  }
-
-  // Since impression should not be set, no need to compare contents.
-  CHECK(!begin_params_->impression);
-  if (potential_activation.impression.has_value()) {
-    return ActivationNavigationParamsMatch::kImpressionHasValue;
   }
 
   // No need to test for devtools_initiator because this field is used for
@@ -1380,7 +1405,9 @@ void PrerenderHost::RecordFailedFinalStatusImpl(
   CHECK_NE(reason.final_status(), PrerenderFinalStatus::kActivated);
   final_status_ = reason.final_status();
   RecordFailedPrerenderFinalStatus(reason, attributes_);
-
+  if (process_reuse_closure_runner_) {
+    process_reuse_closure_runner_.RunAndReset();
+  }
   // Set failure reason for this PreloadingAttempt specific to the
   // FinalStatus.
   SetFailureReason(reason);
@@ -1392,6 +1419,9 @@ void PrerenderHost::RecordFailedFinalStatusImpl(
 
 void PrerenderHost::RecordActivation(NavigationRequest& navigation_request) {
   CHECK(!final_status_);
+  if (process_reuse_closure_runner_) {
+    process_reuse_closure_runner_.RunAndReset();
+  }
   final_status_ = PrerenderFinalStatus::kActivated;
   ReportSuccessActivation(attributes_,
                           navigation_request.GetNextPageUkmSourceId());
@@ -1399,6 +1429,102 @@ void PrerenderHost::RecordActivation(NavigationRequest& navigation_request) {
 
 PrerenderHost::LoadingOutcome PrerenderHost::WaitForLoadStopForTesting() {
   return frame_tree_delegate_->WaitForLoadStopForTesting();  // IN-TEST
+}
+
+bool PrerenderHost::ShouldAllowProcessReuse() const {
+  if (attributes_.IsBrowserInitiated()) {
+    return false;
+  }
+
+  if (!attributes_.initiator_origin->IsSameOriginWith(
+          attributes_.prerendering_url)) {
+    return false;
+  }
+
+  if (attributes_.GetTargetHint() ==
+      blink::mojom::SpeculationTargetHint::kBlank) {
+    return false;
+  }
+
+  int max_reuse_count =
+      features::kPrerender2ReuseInitiatorProcessMaxReuseCount.Get();
+  if (web_contents_->GetPrerenderHostRegistry()->GetProcessReuseCount() >=
+      max_reuse_count) {
+    return false;
+  }
+
+  auto get_eagerness_score = [](blink::mojom::SpeculationEagerness e) {
+    switch (e) {
+      case blink::mojom::SpeculationEagerness::kConservative:
+        return 0;
+      case blink::mojom::SpeculationEagerness::kModerate:
+        return 1;
+      case blink::mojom::SpeculationEagerness::kEager:
+        return 2;
+      case blink::mojom::SpeculationEagerness::kImmediate:
+        return 3;
+    }
+  };
+
+  CHECK(attributes_.GetEagerness().has_value());
+  int current_score = get_eagerness_score(attributes_.GetEagerness().value());
+  CHECK_GE(current_score, 0);
+
+  if (base::FeatureList::IsEnabled(
+          features::kPrerender2ReuseInitiatorProcess)) {
+    std::string allowed_action =
+        features::kPrerender2ReuseInitiatorProcessActionType.Get();
+
+    bool action_matches = false;
+    if (allowed_action == "all") {
+      action_matches = true;
+    } else if (allowed_action == "prerender" &&
+               attributes_.prerender_action_type ==
+                   blink::mojom::SpeculationAction::kPrerender) {
+      action_matches = true;
+    } else if (allowed_action == "prerender-until-script" &&
+               attributes_.prerender_action_type ==
+                   blink::mojom::SpeculationAction::kPrerenderUntilScript) {
+      action_matches = true;
+    }
+
+    if (action_matches) {
+      std::string allowed_eagerness =
+          features::kPrerender2ReuseInitiatorProcessEagerness.Get();
+      if (allowed_eagerness == "all") {
+        return true;
+      }
+
+      int allowed_score = 1;  // Default Moderate
+      if (allowed_eagerness == "conservative") {
+        allowed_score = 0;
+      } else if (allowed_eagerness == "moderate") {
+        allowed_score = 1;
+      } else if (allowed_eagerness == "eager") {
+        allowed_score = 2;
+      } else if (allowed_eagerness == "immediate") {
+        allowed_score = 3;
+      } else {
+        allowed_score = -1;
+      }
+
+      if (current_score <= allowed_score) {
+        return true;
+      }
+    }
+  }
+
+  // By default, process reuse is enabled for prerender-until-script with
+  // moderate or conservative eagerness.
+  if (attributes_.prerender_action_type ==
+          blink::mojom::SpeculationAction::kPrerenderUntilScript &&
+      base::FeatureList::IsEnabled(
+          features::kPrerenderUntilScriptProcessReuse)) {
+    constexpr int kDefaultAllowedScore = 1;  // Moderate
+    return current_score <= kDefaultAllowedScore;
+  }
+
+  return false;
 }
 
 const GURL& PrerenderHost::GetInitialUrl() const {
@@ -1441,8 +1567,23 @@ void PrerenderHost::SetTriggeringOutcome(PreloadingTriggeringOutcome outcome) {
   }
 }
 
-void PrerenderHost::SetFailureReason(
-    const PrerenderCancellationReason& reason) {
+void PrerenderHost::UpdateDevtoolsAttemptForSubFrame(
+    FrameTreeNodeId ftn_id,
+    const GURL& url,
+    PreloadingTriggeringOutcome outcome) {
+  if (!AllowCrossOriginSubframeNavigation() || url.IsAboutBlank()) {
+    return;
+  }
+  if (devtools_attempt_) {
+    PrerenderAttributes attributes = attributes_;
+    attributes.prerendering_url = url;
+    devtools_attempt_->SetTriggeringOutcome(attributes, outcome, ftn_id);
+  }
+}
+
+void PrerenderHost::SetFailureReason(const PrerenderCancellationReason& reason,
+                                     std::optional<GURL> subframe_url,
+                                     FrameTreeNodeId subframe_ftn_id) {
   switch (reason.final_status()) {
     // When adding a new failure reason, consider whether it should be
     // propagated to `attempt_`. Most values should be propagated, but we
@@ -1524,9 +1665,10 @@ void PrerenderHost::SetFailureReason(
     case PrerenderFinalStatus::kJavaScriptInterfaceRemoved:
     case PrerenderFinalStatus::kAllPrerenderingCanceled:
     case PrerenderFinalStatus::kWindowClosed:
-    case PrerenderFinalStatus::kSlowNetwork:
     case PrerenderFinalStatus::kPrerenderFailedDuringPrefetch:
     case PrerenderFinalStatus::kBrowsingDataRemoved:
+    case PrerenderFinalStatus::kFormSubmitWhenPrerendering:
+    case PrerenderFinalStatus::kCrossDocumentRestart:
       if (attempt_) {
         attempt_->SetFailureReason(
             ToPreloadingFailureReason(reason.final_status()));
@@ -1541,6 +1683,14 @@ void PrerenderHost::SetFailureReason(
         devtools_attempt_.reset();
       }
 
+      return;
+    case PrerenderFinalStatus::kPrefetchFailedCrossOriginSubframe:
+      if (devtools_attempt_ && subframe_url.has_value()) {
+        PrerenderAttributes attributes = attributes_;
+        attributes.prerendering_url = *subframe_url;
+        devtools_attempt_->SetFailureReason(attributes, reason,
+                                            subframe_ftn_id);
+      }
       return;
     case PrerenderFinalStatus::kActivated:
       // The activation path does not call this method, so it should never reach
@@ -1746,8 +1896,6 @@ void PrerenderHost::OnWaitingForHeadersFinished(
 }
 
 bool PrerenderHost::ShouldAbortNavigationBecausePrefetchUnavailable() const {
-  CHECK(features::UsePrefetchPrerenderIntegration());
-
   auto is_ineligibility_admissible =
       [](PreloadingEligibility prefetch_eligibility) -> bool {
     switch (prefetch_eligibility) {
@@ -1791,6 +1939,7 @@ bool PrerenderHost::ShouldAbortNavigationBecausePrefetchUnavailable() const {
       case PreloadingEligibility::kPreloadingEligibilityContentEnd:
       case PreloadingEligibility::kPreloadingEligibilityContentStart2:
       case PreloadingEligibility::kPreloadingEligibilityContentEnd2:
+      case PreloadingEligibility::kBlockedByConnectionAllowlist:
         return false;
     }
   };
@@ -1851,11 +2000,6 @@ void PrerenderHost::AddAdditionalRequestHeaders(
   // https://github.com/WICG/nav-speculation/issues/133).
   headers.SetHeader(blink::kSecPurposeHeaderName,
                     blink::kSecPurposePrefetchPrerenderHeaderValue);
-  if (!base::FeatureList::IsEnabled(
-          blink::features::kRemovePurposeHeaderForPrefetch)) {
-    headers.SetHeader(blink::kPurposeHeaderName,
-                      blink::kSecPurposePrefetchHeaderValue);
-  }
 
   // Add the "Sec-Speculation-Tags" header to main frame initial prerender
   // navigation.
@@ -1949,6 +2093,40 @@ bool PrerenderHost::IsInitiatorOverridingUserAgent() {
 
 base::WeakPtr<PrerenderHost> PrerenderHost::GetWeakPtr() {
   return weak_factory_.GetWeakPtr();
+}
+
+void PrerenderHost::UpgradeToFullPrerender() {
+  CHECK(base::FeatureList::IsEnabled(features::kPrerenderUntilScriptUpgrade));
+  CHECK_EQ(attributes_.prerender_action_type,
+           blink::mojom::SpeculationAction::kPrerenderUntilScript);
+
+  if (upgraded_to_full_prerender_) {
+    return;
+  }
+
+  // Verify the IPC target exists before committing state. If the renderer
+  // crashed or the frame was destroyed, keep the host in prerender-until-script
+  // state (JS paused) rather than entering a half-upgraded state where the
+  // browser thinks JS is running but it isn't.
+  RenderFrameHostImpl* main_rfh =
+      GetPrerenderFrameTree().root()->current_frame_host();
+  if (!main_rfh || !main_rfh->render_view_host()) {
+    return;
+  }
+
+  upgraded_to_full_prerender_ = true;
+  if (devtools_attempt_) {
+    devtools_attempt_->SetEffectiveAction(
+        attributes_, blink::mojom::SpeculationAction::kPrerender);
+  }
+
+  // Send the upgrade IPC to every RenderViewHost in the prerender frame tree,
+  // mirroring how PageImpl::Activate propagates activation. This ensures all
+  // renderer-side pages backing this prerender clear their paused-JS state.
+  GetPrerenderFrameTree().ForEachRenderViewHost([](RenderViewHostImpl* rvh) {
+    rvh->GetAssociatedPageBroadcast()
+        ->UpgradePrerenderUntilScriptToFullPrerender();
+  });
 }
 
 }  // namespace content

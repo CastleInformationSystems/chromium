@@ -4,6 +4,9 @@
 
 #include "chrome/browser/ui/extensions/extensions_toolbar_view_model.h"
 
+#include <optional>
+
+#include "base/auto_reset.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -19,7 +22,9 @@
 #include "content/public/test/browser_test.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/host_access_request_helper.h"
 #include "extensions/browser/permissions_manager.h"
+#include "extensions/browser/pref_names.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_builder.h"
 #include "net/dns/mock_host_resolver.h"
@@ -43,13 +48,15 @@ class FakeExtensionActionDelegate : public ExtensionActionDelegate {
   void UnregisterCommand() override {}
   bool IsShowingPopup() const override { return false; }
   void HidePopup() override {}
-  gfx::NativeView GetPopupNativeView() override { return gfx::NativeView(); }
+  gfx::NativeView GetPopupNativeViewForTesting() override {
+    return gfx::NativeView();
+  }
   void TriggerPopup(std::unique_ptr<extensions::ExtensionViewHost> host,
                     PopupShowAction show_action,
                     bool by_user,
                     ShowPopupCallback callback) override {}
   void ShowContextMenuAsFallback() override {}
-  bool CloseOverflowMenuIfOpen() override { return false; }
+  void CloseExtensionsMenuIfOpen() override {}
 };
 
 // The test delegate that acts as the factory for Action ViewModels.
@@ -68,7 +75,7 @@ class TestExtensionsToolbarDelegate
   }
 
   void HideActivePopup() override {}
-  bool CloseOverflowMenuIfOpen() override { return false; }
+  void CloseExtensionsMenuIfOpen() override {}
   void ToggleExtensionsMenu() override {}
   bool CanShowToolbarActionPopupForAPICall(
       const std::string& action_id) override {
@@ -99,7 +106,10 @@ class MockExtensionsToolbarObserver
               (const ToolbarActionsModel::ActionId&),
               (override));
   MOCK_METHOD(void, OnPinnedActionsChanged, (), (override));
-  MOCK_METHOD(void, OnActiveWebContentsChanged, (bool), (override));
+  MOCK_METHOD(void,
+              OnActiveWebContentsChanged,
+              (bool, content::WebContents*),
+              (override));
 };
 
 }  // namespace
@@ -137,6 +147,7 @@ class ExtensionsToolbarViewModelBrowserTest
   std::unique_ptr<ExtensionsToolbarViewModel> toolbar_model_;
 
   testing::NiceMock<MockExtensionsToolbarObserver> mock_observer_;
+  std::optional<base::AutoReset<base::TimeDelta>> cooldown_reset_;
 };
 
 scoped_refptr<const extensions::Extension>
@@ -152,7 +163,6 @@ ExtensionsToolbarViewModelBrowserTest::AddExtension(
     bool withhold_permissions) {
   scoped_refptr<const extensions::Extension> extension =
       extensions::ExtensionBuilder(name)
-          .SetManifestVersion(3)
           .AddAPIPermissions(permissions)
           .AddHostPermissions(host_permissions)
           .SetAction(extensions::ActionInfo::Type::kBrowser)
@@ -176,6 +186,10 @@ void ExtensionsToolbarViewModelBrowserTest::SetUpOnMainThread() {
   ExtensionBrowserTest::SetUpOnMainThread();
   host_resolver()->AddRule("*", "127.0.0.1");
   ASSERT_TRUE(embedded_test_server()->Start());
+
+  cooldown_reset_.emplace(
+      extensions::HostAccessRequestsHelper::SetCooldownForTesting(
+          base::TimeDelta()));
 
   toolbar_delegate_ = std::make_unique<TestExtensionsToolbarDelegate>(
       browser_window_interface());
@@ -311,7 +325,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
 // Tests that the observer is notified when navigation happens.
 IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
                        ObserverCalledOnNavigation) {
-  EXPECT_CALL(mock_observer(), OnActiveWebContentsChanged(_))
+  EXPECT_CALL(mock_observer(), OnActiveWebContentsChanged(_, _))
       .Times(testing::AtLeast(1));
 
   NavigateTo("example.com");
@@ -320,7 +334,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
 // Tests that the observer is notified when the active tab changes.
 IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
                        ObserverCalledOnActiveTabChanged) {
-  EXPECT_CALL(mock_observer(), OnActiveWebContentsChanged(_))
+  EXPECT_CALL(mock_observer(), OnActiveWebContentsChanged(_, _))
       .Times(testing::AtLeast(1));
 
   TabListInterface* tab_list =
@@ -337,6 +351,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
       toolbar_model()->GetRequestAccessButtonParams(GetActiveWebContents());
   EXPECT_TRUE(params.extension_ids.empty());
   EXPECT_TRUE(params.tooltip_text.empty());
+  EXPECT_TRUE(params.origin.opaque());
 }
 
 IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
@@ -358,6 +373,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
   EXPECT_THAT(params.extension_ids, testing::ElementsAre(extension_a->id()));
   EXPECT_NE(params.tooltip_text.find(u"Extension A"), std::u16string::npos);
   EXPECT_NE(params.tooltip_text.find(u"example.com"), std::u16string::npos);
+  EXPECT_EQ(params.origin,
+            web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin());
 
   // Add a second request
   const std::string extension_b_id =
@@ -371,6 +388,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
                                         extension_a->id(), extension_b->id()));
   EXPECT_NE(params.tooltip_text.find(u"Extension A"), std::u16string::npos);
   EXPECT_NE(params.tooltip_text.find(u"Extension B"), std::u16string::npos);
+  EXPECT_EQ(params.origin,
+            web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin());
 
   // Remove the request for extension A
   permissions_manager->RemoveHostAccessRequest(tab_id, extension_a->id());
@@ -378,12 +397,15 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
   EXPECT_THAT(params.extension_ids, testing::ElementsAre(extension_b->id()));
   EXPECT_EQ(params.tooltip_text.find(u"Extension A"), std::u16string::npos);
   EXPECT_NE(params.tooltip_text.find(u"Extension B"), std::u16string::npos);
+  EXPECT_EQ(params.origin,
+            web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin());
 
   // Remove the second request to return to the initial state
   permissions_manager->RemoveHostAccessRequest(tab_id, extension_b->id());
   params = toolbar_model()->GetRequestAccessButtonParams(web_contents);
   EXPECT_TRUE(params.extension_ids.empty());
   EXPECT_TRUE(params.tooltip_text.empty());
+  EXPECT_TRUE(params.origin.opaque());
 }
 
 // Tests that GetRequestAccessButtonParams returns empty when an extension has
@@ -398,4 +420,145 @@ IN_PROC_BROWSER_TEST_F(
       toolbar_model()->GetRequestAccessButtonParams(GetActiveWebContents());
   EXPECT_TRUE(params.extension_ids.empty());
   EXPECT_TRUE(params.tooltip_text.empty());
+  EXPECT_TRUE(params.origin.opaque());
+}
+
+// Tests that GrantSiteAccess succeeds when the expected origin matches the
+// current web contents origin.
+IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
+                       GrantSiteAccess_SucceedsIfOriginMatches) {
+  auto extension = AddExtension("Test Extension", {}, {"*://example.com/*"},
+                                /*withhold_permissions=*/true);
+
+  NavigateTo("example.com");
+  auto* web_contents = GetActiveWebContents();
+  auto origin = web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+
+  auto* permissions_manager = extensions::PermissionsManager::Get(profile());
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(
+                *extension, web_contents->GetLastCommittedURL()),
+            extensions::PermissionsManager::UserSiteAccess::kOnClick);
+
+  toolbar_model()->GrantSiteAccess(web_contents, {extension->id()}, origin);
+
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(
+                *extension, web_contents->GetLastCommittedURL()),
+            extensions::PermissionsManager::UserSiteAccess::kOnSite);
+}
+
+// Tests that GrantSiteAccess fails to grant site access if the expected origin
+// does not match the current web contents origin.
+IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
+                       GrantSiteAccess_FailsIfOriginChanges) {
+  auto extension = AddExtension("Test Extension", {}, {"*://example.com/*"},
+                                /*withhold_permissions=*/true);
+
+  NavigateTo("example.com");
+  auto* web_contents = GetActiveWebContents();
+  auto origin_a = web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+
+  auto* permissions_manager = extensions::PermissionsManager::Get(profile());
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(
+                *extension, web_contents->GetLastCommittedURL()),
+            extensions::PermissionsManager::UserSiteAccess::kOnClick);
+
+  // Navigate to a different site before the action is executed.
+  NavigateTo("other.com");
+
+  // Attempt to grant site access using the origin of the previous site.
+  toolbar_model()->GrantSiteAccess(web_contents, {extension->id()}, origin_a);
+
+  // Site access should NOT be granted for either the previous site or the new
+  // site.
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(*extension,
+                                                   GURL("http://example.com/")),
+            extensions::PermissionsManager::UserSiteAccess::kOnClick);
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(*extension,
+                                                   GURL("http://other.com/")),
+            extensions::PermissionsManager::UserSiteAccess::kOnClick);
+}
+
+// Tests that a pinned action is draggable.
+IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
+                       IsDraggable_Basic) {
+  auto extension = AddExtension("Alpha");
+  const std::string& id = extension->id();
+
+  // By default, the extension is not pinned, so it should not be draggable.
+  EXPECT_FALSE(toolbar_model()->IsActionDraggable(id));
+
+  // Pin the extension.
+  ToolbarActionsModel::Get(profile())->SetActionVisibility(id, true);
+  EXPECT_TRUE(toolbar_model()->IsActionDraggable(id));
+
+  // Unpin the extension.
+  ToolbarActionsModel::Get(profile())->SetActionVisibility(id, false);
+  EXPECT_FALSE(toolbar_model()->IsActionDraggable(id));
+}
+
+// Tests that actions are never draggable in an Incognito window, even if
+// pinned.
+IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
+                       IsDraggable_Incognito) {
+  auto extension = AddExtension("Alpha");
+  const std::string& id = extension->id();
+
+  // Pin the extension in the main profile.
+  ToolbarActionsModel::Get(profile())->SetActionVisibility(id, true);
+  // Verify it is draggable in the regular profile.
+  EXPECT_TRUE(toolbar_model()->IsActionDraggable(id));
+
+  // Create an Incognito browser.
+  BrowserWindowInterface* incognito_window = CreateIncognitoBrowserWindow();
+
+  // Create a view model specific to the Incognito browser.
+  auto incognito_delegate =
+      std::make_unique<TestExtensionsToolbarDelegate>(incognito_window);
+  auto incognito_model = std::make_unique<ExtensionsToolbarViewModel>(
+      incognito_delegate.get(), incognito_window,
+      ToolbarActionsModel::Get(incognito_window->GetProfile()));
+
+  // Verify the extension is NOT draggable in the Incognito model.
+  EXPECT_FALSE(incognito_model->IsActionDraggable(id));
+}
+
+// Tests that force-pinned extensions (e.g. by enterprise policy) are NOT
+// draggable.
+IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
+                       IsDraggable_ForcePinned) {
+  auto extension = AddExtension("Alpha");
+  const std::string& id = extension->id();
+
+  // Force-pin the extension via the ExtensionManagement preference.
+  base::DictValue management;
+  management.Set(id, base::DictValue().Set("toolbar_pin", "force_pinned"));
+  profile()->GetPrefs()->SetDict(extensions::pref_names::kExtensionManagement,
+                                 std::move(management));
+
+  // Verify the action is not draggable.
+  EXPECT_FALSE(toolbar_model()->IsActionDraggable(id));
+}
+
+// Tests that OnWebContentsReplaced updates the observed WebContents and
+// notifies observers.
+IN_PROC_BROWSER_TEST_F(ExtensionsToolbarViewModelBrowserTest,
+                       OnWebContentsReplaced_NotifiesObservers) {
+  MockExtensionsToolbarObserver observer;
+  toolbar_model()->AddObserver(&observer);
+
+  auto* tab_list = TabListInterface::From(browser_window_interface());
+  tabs::TabInterface* active_tab = tab_list->GetActiveTab();
+  content::WebContents* old_contents = active_tab->GetContents();
+
+  // Create a new WebContents to simulate replacing the tab's WebContents.
+  std::unique_ptr<content::WebContents> new_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile()));
+
+  EXPECT_CALL(observer, OnActiveWebContentsChanged(false, new_contents.get()));
+
+  toolbar_model()->OnWebContentsReplaced(*tab_list, active_tab, old_contents,
+                                         new_contents.get());
+
+  toolbar_model()->RemoveObserver(&observer);
 }

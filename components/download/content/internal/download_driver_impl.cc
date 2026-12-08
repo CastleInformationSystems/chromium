@@ -120,8 +120,7 @@ DriverEntry DownloadDriverImpl::CreateDriverEntry(
 DownloadDriverImpl::DownloadDriverImpl(
     SimpleDownloadManagerCoordinator* download_manager_coordinator)
     : client_(nullptr),
-      download_manager_coordinator_(download_manager_coordinator),
-      is_ready_(false) {
+      download_manager_coordinator_(download_manager_coordinator) {
   DCHECK(download_manager_coordinator_);
   DETACH_FROM_SEQUENCE(sequence_checker_);
 }
@@ -145,6 +144,21 @@ void DownloadDriverImpl::Initialize(DownloadDriver::Client* client) {
   }
 
   download_manager_coordinator_->GetNotifier()->AddObserver(this);
+
+  if (base::FeatureList::IsEnabled(
+          download::features::kDeferredDownloadHistoryLoading)) {
+    download_manager_coordinator_->WaitForActiveDownloadsInitialization(
+        base::BindOnce(&DownloadDriverImpl::NotifyDriverReady,
+                       weak_ptr_factory_.GetWeakPtr()));
+  }
+}
+
+void DownloadDriverImpl::NotifyDriverReady() {
+  if (!client_ || is_ready_ || !download_manager_coordinator_) {
+    return;
+  }
+  is_ready_ = true;
+  client_->OnDriverReady(true);
 }
 
 void DownloadDriverImpl::HardRecover() {
@@ -155,6 +169,10 @@ void DownloadDriverImpl::HardRecover() {
 }
 
 bool DownloadDriverImpl::IsReady() const {
+  if (base::FeatureList::IsEnabled(
+          download::features::kDeferredDownloadHistoryLoading)) {
+    return client_ && download_manager_coordinator_ && is_ready_;
+  }
   return client_ && download_manager_coordinator_ &&
          download_manager_coordinator_->initialized();
 }
@@ -210,6 +228,8 @@ void DownloadDriverImpl::Start(
   download_url_params->set_transient(true);
   download_url_params->set_method(request_params.method);
   download_url_params->set_credentials_mode(request_params.credentials_mode);
+  download_url_params->set_fetch_request_mode(
+      request_params.fetch_request_mode);
   download_url_params->set_file_path(file_path);
   if (request_params.fetch_error_body)
     download_url_params->set_fetch_error_body(true);
@@ -231,6 +251,10 @@ void DownloadDriverImpl::Start(
       request_params.update_first_party_url_on_redirect);
   if (request_params.initiator) {
     download_url_params->set_initiator(request_params.initiator.value());
+  }
+  if (request_params.url_loader_factory) {
+    download_url_params->set_url_loader_factory(
+        request_params.url_loader_factory->Clone());
   }
 
   download_manager_coordinator_->DownloadUrl(std::move(download_url_params));
@@ -269,12 +293,26 @@ void DownloadDriverImpl::Pause(const std::string& guid) {
     item->Pause();
 }
 
-void DownloadDriverImpl::Resume(const std::string& guid) {
+void DownloadDriverImpl::ResumeWithFactory(
+    const std::string& guid,
+    scoped_refptr<network::SharedURLLoaderFactory> factory,
+    const std::optional<url::Origin>& request_initiator,
+    const std::optional<net::IsolationInfo>& isolation_info) {
   if (!download_manager_coordinator_)
     return;
   DownloadItem* item = download_manager_coordinator_->GetDownloadByGuid(guid);
-  if (item)
+  if (item) {
+    if (factory) {
+      item->SetURLLoaderFactory(std::move(factory));
+    }
+    if (request_initiator) {
+      item->SetRequestInitiator(request_initiator);
+    }
+    if (isolation_info) {
+      item->SetIsolationInfo(isolation_info);
+    }
     item->Resume(true);
+  }
 }
 
 std::optional<DriverEntry> DownloadDriverImpl::Find(const std::string& guid) {
@@ -320,13 +358,31 @@ void DownloadDriverImpl::OnDownloadUpdated(
   download::DownloadInterruptReason reason = item->GetLastReason();
   DriverEntry entry = CreateDriverEntry(item);
 
-  if (state == DownloadState::COMPLETE) {
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&DownloadDriverImpl::NotifyClientOfUpdatedState,
+                     weak_ptr_factory_.GetWeakPtr(), entry, state, reason));
+}
+
+void DownloadDriverImpl::NotifyClientOfUpdatedState(
+    const DriverEntry& entry,
+    download::DownloadItem::DownloadState state,
+    download::DownloadInterruptReason reason) {
+  if (!client_) {
+    return;
+  }
+  if (guid_to_remove_.find(entry.guid) != guid_to_remove_.end()) {
+    return;
+  }
+
+  if (state == download::DownloadItem::DownloadState::COMPLETE) {
     client_->OnDownloadSucceeded(entry);
-  } else if (state == DownloadState::IN_PROGRESS) {
+  } else if (state == download::DownloadItem::DownloadState::IN_PROGRESS) {
     client_->OnDownloadUpdated(entry);
   } else if (reason != DOWNLOAD_INTERRUPT_REASON_NONE) {
-    if (client_->IsTrackingDownload(item->GetGuid()))
+    if (client_->IsTrackingDownload(entry.guid)) {
       LogDownloadInterruptReason(reason);
+    }
     client_->OnDownloadFailed(entry, FailureTypeFromInterruptReason(reason));
   }
 }
@@ -353,12 +409,39 @@ void DownloadDriverImpl::OnDownloadCreated(
 
   // Listens to all downloads.
   DCHECK(client_);
+
+  if (base::FeatureList::IsEnabled(
+          download::features::kDeferredDownloadHistoryLoading)) {
+    // Ignore restored historical downloads loaded from disk after active
+    // download initialization.
+    if (item->GetState() != download::DownloadItem::IN_PROGRESS &&
+        !coordinator->has_all_history_downloads()) {
+      return;
+    }
+  }
+
   DriverEntry entry = CreateDriverEntry(item);
 
   // Only notifies the client about new downloads. Existing download data will
   // be loaded before the driver is ready.
-  if (IsReady())
+  if (IsReady()) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&DownloadDriverImpl::NotifyClientOfCreatedState,
+                       weak_ptr_factory_.GetWeakPtr(), entry));
+  }
+}
+
+void DownloadDriverImpl::NotifyClientOfCreatedState(const DriverEntry& entry) {
+  if (!client_) {
+    return;
+  }
+  if (guid_to_remove_.find(entry.guid) != guid_to_remove_.end()) {
+    return;
+  }
+  if (IsReady()) {
     client_->OnDownloadCreated(entry);
+  }
 }
 
 void DownloadDriverImpl::OnUploadProgress(const std::string& guid,
@@ -373,6 +456,12 @@ void DownloadDriverImpl::OnDownloadsInitialized(
   DCHECK_EQ(download_manager_coordinator_, coordinator);
   DCHECK(download_manager_coordinator_);
 
+  if (base::FeatureList::IsEnabled(
+          download::features::kDeferredDownloadHistoryLoading)) {
+    NotifyDriverReady();
+    return;
+  }
+
   if (!client_)
     return;
 
@@ -386,7 +475,11 @@ void DownloadDriverImpl::OnDownloadsInitialized(
 void DownloadDriverImpl::OnManagerGoingDown(
     SimpleDownloadManagerCoordinator* coordinator) {
   DCHECK_EQ(download_manager_coordinator_, coordinator);
+  if (!is_ready_ && client_) {
+    client_->OnDriverReady(false);
+  }
   download_manager_coordinator_ = nullptr;
+  weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
 void DownloadDriverImpl::OnHardRecoverComplete(bool success) {

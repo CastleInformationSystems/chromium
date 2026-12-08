@@ -19,26 +19,30 @@
 #import "ios/chrome/browser/enterprise/data_controls/model/data_controls_tab_helper.h"
 #import "ios/chrome/browser/find_in_page/model/find_tab_helper.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_tab_helper.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
+#import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cueing_tab_helper.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/itunes_urls/model/itunes_urls_handler_tab_helper.h"
 #import "ios/chrome/browser/lens/model/lens_tab_helper.h"
+#import "ios/chrome/browser/mini_map/model/mini_map_tab_helper.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/overscroll_actions/model/overscroll_actions_tab_helper.h"
 #import "ios/chrome/browser/passwords/model/password_tab_helper.h"
 #import "ios/chrome/browser/prerender/model/prerender_tab_helper.h"
 #import "ios/chrome/browser/print/coordinator/print_coordinator.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_tab_helper.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/autofill_commands.h"
-#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
+#import "ios/chrome/browser/shared/public/commands/browser_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_sheet_commands.h"
 #import "ios/chrome/browser/shared/public/commands/enterprise_commands.h"
 #import "ios/chrome/browser/shared/public/commands/file_upload_panel_commands.h"
+#import "ios/chrome/browser/shared/public/commands/form_input_accessory_commands.h"
+#import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
+#import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
 #import "ios/chrome/browser/shared/public/commands/help_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_commands.h"
 #import "ios/chrome/browser/shared/public/commands/mini_map_commands.h"
@@ -167,6 +171,9 @@
   data_controls::DataControlsTabHelper::FromWebState(webState)
       ->SetSnackbarHandler(
           static_cast<id<SnackbarCommands>>(_commandDispatcher));
+  data_controls::DataControlsTabHelper::FromWebState(webState)
+      ->SetBrowserHandler(
+          HandlerForProtocol(_commandDispatcher, BrowserCommands));
 
   // DownloadManagerTabHelper cannot function without its delegate.
   DCHECK(_downloadManagerTabHelperDelegate);
@@ -194,6 +201,9 @@
     autofillTabHelper->SetAutofillHandler(autofillHandler);
     autofillTabHelper->SetSnackbarHandler(
         static_cast<id<SnackbarCommands>>(_commandDispatcher));
+    id<FormInputAccessoryCommands> formInputAccessoryHandler =
+        HandlerForProtocol(_commandDispatcher, FormInputAccessoryCommands);
+    autofillTabHelper->SetFormInputAccessoryHandler(formInputAccessoryHandler);
   }
 
   ReaderModeTabHelper* readerModeTabHelper =
@@ -227,6 +237,12 @@
         HandlerForProtocol(_commandDispatcher, UnitConversionCommands));
   }
 
+  MiniMapTabHelper* miniMapTabHelper = MiniMapTabHelper::FromWebState(webState);
+  if (miniMapTabHelper) {
+    miniMapTabHelper->SetMiniMapCommands(
+        HandlerForProtocol(_commandDispatcher, MiniMapCommands));
+  }
+
   PriceNotificationsTabHelper* priceNotificationsTabHelper =
       PriceNotificationsTabHelper::FromWebState(webState);
   if (priceNotificationsTabHelper) {
@@ -255,38 +271,47 @@
     editMenuTabHelper->SetEditMenuBuilder(self.editMenuBuilder);
   }
 
-  BwgTabHelper* BWGTabHelper = BwgTabHelper::FromWebState(webState);
-  if (BWGTabHelper) {
-    id<BWGCommands> BWGCommandsHandler =
-        HandlerForProtocol(_commandDispatcher, BWGCommands);
-    BWGTabHelper->SetBwgCommandsHandler(BWGCommandsHandler);
+  GeminiTabHelper* geminiTabHelper = GeminiTabHelper::FromWebState(webState);
+  if (geminiTabHelper) {
+    id<GeminiCommands> geminiHandler =
+        HandlerForProtocol(_commandDispatcher, GeminiCommands);
+    geminiTabHelper->SetGeminiHandler(geminiHandler);
 
-    if (IsAskGeminiChipEnabled()) {
-      BWGTabHelper->SetLocationBarBadgeCommandsHandler(
-          id<LocationBarBadgeCommands>(_commandDispatcher));
-    }
+    geminiTabHelper->SetLocationBarBadgeCommandsHandler(
+        id<LocationBarBadgeCommands>(_commandDispatcher));
 
-    if (IsGeminiImageRemixToolEnabled()) {
-      id<HelpCommands> helpCommandsHandler =
-          HandlerForProtocol(_commandDispatcher, HelpCommands);
-      BWGTabHelper->SetHelpCommandsHandler(helpCommandsHandler);
-    }
+    id<HelpCommands> helpCommandsHandler =
+        HandlerForProtocol(_commandDispatcher, HelpCommands);
+    geminiTabHelper->SetHelpCommandsHandler(helpCommandsHandler);
+  }
+
+  contextual_cueing::ContextualCueingTabHelper* contextualCueingTabHelper =
+      contextual_cueing::ContextualCueingTabHelper::FromWebState(webState);
+  if (contextualCueingTabHelper) {
+    contextualCueingTabHelper->SetLocationBarBadgeCommandsHandler(
+        id<LocationBarBadgeCommands>(_commandDispatcher));
+    contextualCueingTabHelper->SetGeminiHandler(
+        HandlerForProtocol(_commandDispatcher, GeminiCommands));
   }
 
   FindTabHelper* findTabHelper = FindTabHelper::FromWebState(webState);
   if (findTabHelper) {
-    FullscreenController* fullscreenController =
-        FullscreenController::FromBrowser(self.browser);
-    findTabHelper->SetFullscreenController(fullscreenController);
+    if (IsFullscreenRefactoringEnabled()) {
+      id<FullscreenCommands> fullscreenHandler = HandlerForProtocol(
+          self.browser->GetCommandDispatcher(), FullscreenCommands);
+      findTabHelper->SetFullscreenHandler(fullscreenHandler);
+    } else {
+      FullscreenController* fullscreenController =
+          FullscreenController::FromBrowser(self.browser);
+      findTabHelper->SetFullscreenController(fullscreenController);
+    }
   }
 
-  if (base::FeatureList::IsEnabled(kIOSCustomFileUploadMenu)) {
-    ChooseFileTabHelper* chooseFileTabHelper =
-        ChooseFileTabHelper::FromWebState(webState);
-    if (chooseFileTabHelper) {
-      chooseFileTabHelper->SetFileUploadPanelHandler(
-          HandlerForProtocol(_commandDispatcher, FileUploadPanelCommands));
-    }
+  ChooseFileTabHelper* chooseFileTabHelper =
+      ChooseFileTabHelper::FromWebState(webState);
+  if (chooseFileTabHelper) {
+    chooseFileTabHelper->SetFileUploadPanelHandler(
+        HandlerForProtocol(_commandDispatcher, FileUploadPanelCommands));
   }
 }
 
@@ -350,6 +375,7 @@
     autofillTabHelper->SetBaseViewController(nil);
     autofillTabHelper->SetAutofillHandler(nil);
     autofillTabHelper->SetSnackbarHandler(nil);
+    autofillTabHelper->SetFormInputAccessoryHandler(nil);
   }
 
   ReaderModeTabHelper* readerModeTabHelper =
@@ -373,6 +399,11 @@
     annotationsTabHelper->SetBaseViewController(nil);
     annotationsTabHelper->SetMiniMapCommands(nil);
     annotationsTabHelper->SetUnitConversionCommands(nil);
+  }
+
+  MiniMapTabHelper* miniMapTabHelper = MiniMapTabHelper::FromWebState(webState);
+  if (miniMapTabHelper) {
+    miniMapTabHelper->SetMiniMapCommands(nil);
   }
 
   PriceNotificationsTabHelper* priceNotificationsTabHelper =
@@ -401,28 +432,33 @@
 
   FormSuggestionTabHelper::RemoveFromWebState(webState);
 
-  BwgTabHelper* BWGTabHelper = BwgTabHelper::FromWebState(webState);
-  if (BWGTabHelper) {
-    BWGTabHelper->SetBwgCommandsHandler(nil);
-    if (IsAskGeminiChipEnabled()) {
-      BWGTabHelper->SetLocationBarBadgeCommandsHandler(nil);
-    }
-    if (IsGeminiImageRemixToolEnabled()) {
-      BWGTabHelper->SetHelpCommandsHandler(nil);
-    }
+  GeminiTabHelper* geminiTabHelper = GeminiTabHelper::FromWebState(webState);
+  if (geminiTabHelper) {
+    geminiTabHelper->SetGeminiHandler(nil);
+    geminiTabHelper->SetLocationBarBadgeCommandsHandler(nil);
+    geminiTabHelper->SetHelpCommandsHandler(nil);
+  }
+
+  contextual_cueing::ContextualCueingTabHelper* contextualCueingTabHelper =
+      contextual_cueing::ContextualCueingTabHelper::FromWebState(webState);
+  if (contextualCueingTabHelper) {
+    contextualCueingTabHelper->SetLocationBarBadgeCommandsHandler(nil);
+    contextualCueingTabHelper->SetGeminiHandler(nil);
   }
 
   FindTabHelper* findTabHelper = FindTabHelper::FromWebState(webState);
   if (findTabHelper) {
-    findTabHelper->SetFullscreenController(nullptr);
+    if (IsFullscreenRefactoringEnabled()) {
+      findTabHelper->SetFullscreenHandler(nil);
+    } else {
+      findTabHelper->SetFullscreenController(nullptr);
+    }
   }
 
-  if (base::FeatureList::IsEnabled(kIOSCustomFileUploadMenu)) {
-    ChooseFileTabHelper* chooseFileTabHelper =
-        ChooseFileTabHelper::FromWebState(webState);
-    if (chooseFileTabHelper) {
-      chooseFileTabHelper->SetFileUploadPanelHandler(nil);
-    }
+  ChooseFileTabHelper* chooseFileTabHelper =
+      ChooseFileTabHelper::FromWebState(webState);
+  if (chooseFileTabHelper) {
+    chooseFileTabHelper->SetFileUploadPanelHandler(nil);
   }
 }
 

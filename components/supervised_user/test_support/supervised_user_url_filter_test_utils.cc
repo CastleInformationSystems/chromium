@@ -6,11 +6,9 @@
 
 #include <cstddef>
 #include <deque>
-#include <string>
 #include <utility>
 
 #include "base/test/bind.h"
-#include "base/version_info/channel.h"
 #include "components/safe_search_api/fake_url_checker_client.h"
 #include "components/safe_search_api/url_checker_client.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -19,16 +17,6 @@ namespace supervised_user {
 
 bool FakeURLFilterDelegate::SupportsWebstoreURL(const GURL& url) const {
   return false;
-}
-
-std::string FakePlatformDelegate::GetCountryCode() const {
-  // Country code information is not used in tests.
-  return std::string();
-}
-
-version_info::Channel FakePlatformDelegate::GetChannel() const {
-  // Channel information is not used in tests.
-  return version_info::Channel::UNKNOWN;
 }
 
 // The fake should be used in supervised user context, true is a reasonable
@@ -64,18 +52,29 @@ MockUrlCheckerClient::PendingCheck::PendingCheck(
     safe_search_api::URLCheckerClient::ClientCheckCallback callback)
     : url(url), callback(std::move(callback)) {}
 MockUrlCheckerClient::PendingCheck::~PendingCheck() = default;
+MockUrlCheckerClient::PendingCheck::PendingCheck(
+    PendingCheck&& other) noexcept = default;
+MockUrlCheckerClient::PendingCheck&
+MockUrlCheckerClient::PendingCheck::operator=(PendingCheck&& other) noexcept =
+    default;
 
-void MockUrlCheckerClient::RunFirstCallack(
-    safe_search_api::ClientClassification classification) {
-  const GURL& url = pending_checks_.front().url;
-  std::move(pending_checks_.front().callback).Run(url, classification);
-  pending_checks_.pop_front();
+void MockUrlCheckerClient::RunFrontCallback(
+    safe_search_api::ClientClassification classification,
+    std::size_t count) {
+  while (count-- > 0) {
+    PendingCheck check = std::move(pending_checks_.front());
+    pending_checks_.pop_front();
+    std::move(check.callback).Run(check.url, classification);
+  }
 }
-void MockUrlCheckerClient::RunLastCallack(
-    safe_search_api::ClientClassification classification) {
-  const GURL& url = pending_checks_.back().url;
-  std::move(pending_checks_.back().callback).Run(url, classification);
-  pending_checks_.pop_back();
+void MockUrlCheckerClient::RunBackCallback(
+    safe_search_api::ClientClassification classification,
+    std::size_t count) {
+  while (count-- > 0) {
+    PendingCheck check = std::move(pending_checks_.back());
+    pending_checks_.pop_back();
+    std::move(check.callback).Run(check.url, classification);
+  }
 }
 void MockUrlCheckerClient::ScheduleResolution(
     safe_search_api::ClientClassification classification) {

@@ -33,6 +33,7 @@ namespace {
 
 using variations::kDefaultServerUrl;
 using variations::switches::kFakeVariationsChannel;
+using variations::switches::kFakeVariationsPlatform;
 using variations::switches::kVariationsSeedCorpus;
 using variations::switches::kVariationsServerURL;
 
@@ -42,10 +43,10 @@ const char kSeedFetchResultHistogram[] =
 const char kSeedFetchTimeHistogram[] = "IOS.Variations.FirstRun.SeedFetchTime";
 
 // Fake server url.
-const NSString* test_server = @"https://test.finch.server";
+NSString* const test_server = @"https://test.finch.server";
 
 // Fake value for "Date" header for testing.
-const NSString* test_date_header_value = @"Tue, 15 Nov 1994 12:45:26 GMT";
+NSString* const test_date_header_value = @"Tue, 15 Nov 1994 12:45:26 GMT";
 
 // Type definition of a block that retrieves the value of an HTTP header from a
 // custom NSDictionary instead of actual NSURLHTTPRequest header.
@@ -111,11 +112,10 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   // Instantiate mocks.
   BOOL (^request_matcher)(NSMutableURLRequest* request) =
       ^BOOL(NSMutableURLRequest* request) {
-        // The NSString method `hasPrefix` does not take parameter of type
-        // 'const NSString *__strong`.
-        NSString* prefix = [NSString stringWithFormat:@"%@", test_server];
-        return [request.URL.absoluteString hasPrefix:prefix] &&
-               [request.allHTTPHeaderFields[@"A-IM"] isEqualToString:@"gzip"];
+        return [request.URL.absoluteString hasPrefix:test_server] &&
+               [request.allHTTPHeaderFields[@"A-IM"] isEqualToString:@"gzip"] &&
+               [[request valueForHTTPHeaderField:@"X-Seed-Key-Ids"]
+                   isEqualToString:@"1,2,3,0"];
       };
   id mock_url_session = OCMClassMock([NSURLSession class]);
   OCMStub([mock_url_session sharedSession]).andReturn(mock_url_session);
@@ -234,15 +234,18 @@ TEST_F(IOSChromeVariationsSeedFetcherTest, TestVariationsURLWithDogfood) {
   EXPECT_OCMOCK_VERIFY(mock_url_session);
 }
 
-// Tests that the variations url is correct with a fake channel.
-TEST_F(IOSChromeVariationsSeedFetcherTest, TestVariationsURLWithFakeChannel) {
+// Tests that the variations url is correct with a fake channel and platform.
+TEST_F(IOSChromeVariationsSeedFetcherTest,
+       TestVariationsURLWithFakeChannelAndPlatform) {
   NSString* test_channel = @"fake_channel";
+  NSString* test_platform = @"android";
   // Instantiate mocks.
   BOOL (^request_matcher)(NSMutableURLRequest* request) =
       ^BOOL(NSMutableURLRequest* request) {
         NSString* expected_url = [NSString
-            stringWithFormat:@"%@?osname=ios&milestone=%@&channel=%@",
+            stringWithFormat:@"%@?osname=%@&milestone=%@&channel=%@",
                              base::SysUTF8ToNSString(kDefaultServerUrl),
+                             test_platform,
                              base::SysUTF8ToNSString(
                                  version_info::GetMajorVersionNumber()),
                              test_channel];
@@ -254,15 +257,18 @@ TEST_F(IOSChromeVariationsSeedFetcherTest, TestVariationsURLWithFakeChannel) {
       dataTaskWithRequest:[OCMArg checkWithBlock:request_matcher]
         completionHandler:[OCMArg any]]);
 
-  // Pass a fake value for `kFakeVariationsChannel` to make sure it's
-  // represented in the URL.
-  NSString* test_channel_argument = [NSString
+  // Pass fake channel and platform values.
+  NSString* test_channel_arg = [NSString
       stringWithFormat:@"--%@=%@",
                        base::SysUTF8ToNSString(kFakeVariationsChannel),
                        test_channel];
+  NSString* test_platform_arg = [NSString
+      stringWithFormat:@"--%@=%@",
+                       base::SysUTF8ToNSString(kFakeVariationsPlatform),
+                       test_platform];
   IOSChromeVariationsSeedFetcher* fetcher =
       [[IOSChromeVariationsSeedFetcher alloc]
-          initWithArguments:@[ test_channel_argument ]];
+          initWithArguments:@[ test_channel_arg, test_platform_arg ]];
   [fetcher doActualFetch];
   base::test::ios::SpinRunLoopWithMinDelay(base::Seconds(0.05));
   EXPECT_OCMOCK_VERIFY(mock_url_session);
@@ -413,7 +419,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
 TEST_F(IOSChromeVariationsSeedFetcherTest, testNoIMHeader) {
   // Set up.
   NSDictionary<NSString*, NSString*>* header = @{
-    @"Date" : [NSString stringWithFormat:@"%@", test_date_header_value],
+    @"Date" : test_date_header_value,
     @"X-Seed-Signature" : [NSDate now].description,
     @"X-Country" : @"US",
   };
@@ -434,7 +440,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest, testNoIMHeader) {
 TEST_F(IOSChromeVariationsSeedFetcherTest, testBadIMHeader) {
   // Set up.
   NSDictionary<NSString*, NSString*>* header = @{
-    @"Date" : [NSString stringWithFormat:@"%@", test_date_header_value],
+    @"Date" : test_date_header_value,
     @"X-Seed-Signature" : [NSDate now].description,
     @"X-Country" : @"US",
     @"IM" : @"not_gzip"
@@ -456,7 +462,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest, testBadIMHeader) {
 TEST_F(IOSChromeVariationsSeedFetcherTest, tesMoreThanOneIMHeaders) {
   // Set up.
   NSDictionary<NSString*, NSString*>* header = @{
-    @"Date" : [NSString stringWithFormat:@"%@", test_date_header_value],
+    @"Date" : test_date_header_value,
     @"X-Seed-Signature" : [NSDate now].description,
     @"X-Country" : @"US",
     @"IM" : @"gzip,somethingelse"
@@ -481,10 +487,12 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   base::HistogramTester histogram_tester;
   NSString* signature = [NSDate now].description;
   NSString* country = @"US";
+  NSString* geo_level1 = @"us-ca";
   NSDictionary<NSString*, NSString*>* headers = @{
-    @"Date" : [NSString stringWithFormat:@"%@", test_date_header_value],
+    @"Date" : test_date_header_value,
     @"X-Seed-Signature" : signature,
     @"X-Country" : country,
+    @"X-Geo-Level-1" : geo_level1,
     @"IM" : @" gzip"
   };
   id response = OCMClassMock([NSHTTPURLResponse class]);
@@ -512,6 +520,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   ASSERT_NE(seed, nullptr);
   EXPECT_EQ(seed->signature, base::SysNSStringToUTF8(signature));
   EXPECT_EQ(seed->country, base::SysNSStringToUTF8(country));
+  EXPECT_EQ(seed->geo_level1, base::SysNSStringToUTF8(geo_level1));
   EXPECT_EQ(seed->data, "");
   base::Time::Exploded date_exploded;
   seed->date.UTCExplode(&date_exploded);
@@ -525,4 +534,27 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
                                       1);
   EXPECT_OCMOCK_VERIFY(response);
   EXPECT_OCMOCK_VERIFY(delegate);
+}
+
+// Tests that the seed is still created with an empty geo_level1 string when
+// the X-Geo-Level-1 header is omitted from the HTTP response.
+TEST_F(IOSChromeVariationsSeedFetcherTest,
+       testValidHTTPResponseWithoutGeoLevel1Header) {
+  NSDictionary<NSString*, NSString*>* headers = @{
+    @"Date" : test_date_header_value,
+    @"X-Seed-Signature" : @"signature",
+    @"X-Country" : @"US",
+    @"IM" : @"gzip"
+  };
+  id response = OCMClassMock([NSHTTPURLResponse class]);
+  OCMStub([response valueForHTTPHeaderField:[OCMArg any]])
+      .andDo(GetMockMethodWithHeader(headers));
+  IOSChromeVariationsSeedFetcher* fetcher =
+      [[IOSChromeVariationsSeedFetcher alloc] initWithArguments:@[]];
+  std::unique_ptr<variations::SeedResponse> seed =
+      [fetcher seedResponseForHTTPResponse:response data:nil];
+  ASSERT_NE(seed, nullptr);
+  EXPECT_EQ(seed->country, "US");
+  EXPECT_EQ(seed->geo_level1, "");
+  EXPECT_OCMOCK_VERIFY(response);
 }

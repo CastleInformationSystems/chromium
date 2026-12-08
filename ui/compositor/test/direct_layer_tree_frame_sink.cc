@@ -90,8 +90,9 @@ void DirectLayerTreeFrameSink::DetachFromClient() {
 void DirectLayerTreeFrameSink::SubmitCompositorFrame(
     viz::CompositorFrame frame,
     bool hit_test_data_changed) {
-  DCHECK(frame.metadata.begin_frame_ack.has_damage);
-  DCHECK(frame.metadata.begin_frame_ack.frame_id.IsSequenceValid());
+  CHECK(frame.metadata.begin_frame_ack.has_damage, base::NotFatalUntil::M163);
+  CHECK(frame.metadata.begin_frame_ack.frame_id.IsSequenceValid(),
+        base::NotFatalUntil::M163);
 
   if (frame.size_in_pixels() != last_swap_frame_size_ ||
       frame.device_scale_factor() != device_scale_factor_ ||
@@ -113,8 +114,9 @@ void DirectLayerTreeFrameSink::SubmitCompositorFrame(
     // Do not send duplicate hit-test data.
     if (viz::HitTestRegionList::IsEqual(*hit_test_region_list,
                                         last_hit_test_data_)) {
-      DCHECK(!viz::HitTestRegionList::IsEqual(*hit_test_region_list,
-                                              viz::HitTestRegionList()));
+      CHECK(!viz::HitTestRegionList::IsEqual(*hit_test_region_list,
+                                             viz::HitTestRegionList()),
+            base::NotFatalUntil::M163);
       hit_test_region_list = std::nullopt;
     } else {
       last_hit_test_data_ = *hit_test_region_list;
@@ -131,8 +133,8 @@ void DirectLayerTreeFrameSink::SubmitCompositorFrame(
 void DirectLayerTreeFrameSink::DidNotProduceFrame(
     const viz::BeginFrameAck& ack,
     cc::FrameSkippedReason reason) {
-  DCHECK(!ack.has_damage);
-  DCHECK(ack.frame_id.IsSequenceValid());
+  CHECK(!ack.has_damage, base::NotFatalUntil::M163);
+  CHECK(ack.frame_id.IsSequenceValid(), base::NotFatalUntil::M163);
   support_->DidNotProduceFrame(ack);
 }
 
@@ -154,12 +156,12 @@ void DirectLayerTreeFrameSink::DisplayWillDrawAndSwap(
 }
 
 void DirectLayerTreeFrameSink::DisplayDidReceiveCALayerParams(
-    const gfx::CALayerParams& ca_layer_params) {
+    gfx::CALayerParams ca_layer_params) {
 #if BUILDFLAG(IS_APPLE)
   ui::CALayerFrameSink* ca_layer_frame_sink =
       ui::CALayerFrameSink::FromAcceleratedWidget(widget_);
   if (ca_layer_frame_sink) {
-    ca_layer_frame_sink->UpdateCALayerTree(ca_layer_params);
+    ca_layer_frame_sink->UpdateCALayerTree(std::move(ca_layer_params));
   } else {
     DLOG(WARNING) << "Received frame for non-existent widget.";
   }
@@ -223,6 +225,17 @@ void DirectLayerTreeFrameSink::OnBeginFramePausedChanged(bool paused) {
 void DirectLayerTreeFrameSink::OnNeedsBeginFrames(bool needs_begin_frames) {
   needs_begin_frames_ = needs_begin_frames;
   support_->SetNeedsBeginFrame(needs_begin_frames);
+}
+
+void DirectLayerTreeFrameSink::DisplayAddChildWindowToBrowser(
+    gpu::SurfaceHandle child_window) {
+#if BUILDFLAG(IS_WIN)
+  if (widget_ != gfx::kNullAcceleratedWidget && child_window) {
+    ::SetParent(child_window, widget_);
+    ::SetWindowPos(child_window, HWND_BOTTOM, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+#endif
 }
 
 }  // namespace ui

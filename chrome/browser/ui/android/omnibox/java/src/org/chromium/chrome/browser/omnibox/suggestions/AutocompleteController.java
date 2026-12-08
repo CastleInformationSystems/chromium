@@ -8,29 +8,35 @@ import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.base.ObserverList;
+import org.chromium.base.ResettersForTesting;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.omnibox.OmniboxMetrics;
 import org.chromium.chrome.browser.omnibox.fusebox.ComposeboxQueryControllerBridge;
-import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler.VoiceResult;
+import org.chromium.chrome.browser.omnibox.fusebox.ComposeboxQueryControllerBridge.NativeComposeboxQueryControllerBridge;
+import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionIntentHandler.VoiceResult;
 import org.chromium.chrome.browser.preloading.PreloadingFeatureMap;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.components.metrics.OmniboxEventProtosIntDef.PageClassification;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.AutocompleteResult;
 import org.chromium.components.omnibox.AutocompleteResult.VerificationPoint;
-import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.components.omnibox.AutocompleteStopReason;
+import org.chromium.components.omnibox.ToolModeProtoIntDef.ToolMode;
 import org.chromium.components.omnibox.action.OmniboxAction;
+import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.url.GURL;
 
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Optional;
 
 /**
  * Bridge to the native AutocompleteControllerAndroid.
@@ -49,10 +55,13 @@ import java.util.Set;
  */
 @NullMarked
 public class AutocompleteController {
+    /** Instance to be used for testing - null value permitted to signify no controller. */
+    private static @Nullable Optional<AutocompleteController> sInstanceForTesting;
+
     // Maximum number of voice suggestions to show.
     private static final int MAX_VOICE_SUGGESTION_COUNT = 3;
 
-    private final Set<OnSuggestionsReceivedListener> mListeners = new HashSet<>();
+    private final ObserverList<OnSuggestionsReceivedListener> mListeners = new ObserverList<>();
     private long mNativeController;
     private @Nullable AutocompleteResult mAutocompleteResult;
 
@@ -72,8 +81,7 @@ public class AutocompleteController {
     /**
      * Acquire an instance of AutocompleteController associated with the supplied Profile.
      *
-     * @return An existing (if one is available) or new (otherwise) instance of the
-     *     AutocompleteController associated with the supplied profile.
+     * @param nativeController Pointer to the native AutocompleteControllerAndroid object.
      */
     @CalledByNative
     private AutocompleteController(long nativeController) {
@@ -84,19 +92,20 @@ public class AutocompleteController {
      * @param listener The listener to be notified when new suggestions are available.
      */
     public void addOnSuggestionsReceivedListener(OnSuggestionsReceivedListener listener) {
-        mListeners.add(listener);
+        mListeners.addObserver(listener);
     }
 
     /**
      * @param listener A previously registered new suggestions listener to be removed.
      */
     public void removeOnSuggestionsReceivedListener(OnSuggestionsReceivedListener listener) {
-        mListeners.remove(listener);
+        mListeners.removeObserver(listener);
     }
 
     /**
      * Starts querying for omnibox suggestions for a given text.
      *
+     * @param webContents The WebContents for the current tab.
      * @param input The AutocompleteInput describing current input context.
      * @param cursorPosition The position of the cursor within the text. Set to -1 if the cursor is
      *     not focused on the text.
@@ -104,20 +113,24 @@ public class AutocompleteController {
      */
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     public void start(
-            AutocompleteInput input, int cursorPosition, boolean preventInlineAutocomplete) {
+            @Nullable WebContents webContents,
+            AutocompleteInput input,
+            int cursorPosition,
+            boolean preventInlineAutocomplete) {
         if (mNativeController == 0) return;
 
         AutocompleteControllerJni.get()
                 .start(
                         mNativeController,
-                        input.getUserText(),
-                        cursorPosition,
+                        webContents,
+                        input.getTextForAutocomplete(),
+                        input.getCursorPositionForAutocomplete(cursorPosition),
                         null,
-                        input.getPageUrl().getSpec(),
+                        input.getPageUrl(),
                         input.getPageClassification(),
-                        input.getToolModeSupplier().get(),
+                        input.getToolMode(),
                         preventInlineAutocomplete,
-                        OmniboxFeatures.sOmniboxSiteSearch.isEnabled(),
+                        /* inKeywordMode= */ input.getSiteSearchData() != null,
                         input.allowExactKeywordMatch(),
                         true);
     }
@@ -136,10 +149,10 @@ public class AutocompleteController {
      * Issue a prefetch request for zero prefix suggestions. Prefetch is a fire-and-forget operation
      * that yields no results.
      *
-     * @param input The AutocompleteInput containing page URL and classification.
      * @param webContents The WebContents for the current tab.
+     * @param input The AutocompleteInput containing page URL and classification.
      */
-    public void startPrefetch(AutocompleteInput input, @Nullable WebContents webContents) {
+    public void startPrefetch(@Nullable WebContents webContents, AutocompleteInput input) {
         if (mNativeController == 0) return;
         if (PreloadingFeatureMap.getInstance().shouldPrewarmOnZeroSuggest()) {
             startPrewarm(webContents);
@@ -147,9 +160,9 @@ public class AutocompleteController {
         AutocompleteControllerJni.get()
                 .startPrefetch(
                         mNativeController,
-                        input.getPageUrl().getSpec(),
-                        input.getPageClassification(),
-                        webContents);
+                        webContents,
+                        input.getPageUrl(),
+                        input.getPageClassification());
     }
 
     /**
@@ -173,18 +186,20 @@ public class AutocompleteController {
     /**
      * Starts a query for suggestions before any input is available from the user.
      *
+     * @param webContents The WebContents for the current tab.
      * @param input The AutocompleteInput describing current input context.
      */
-    public void startZeroSuggest(AutocompleteInput input) {
+    public void startZeroSuggest(@Nullable WebContents webContents, AutocompleteInput input) {
         if (mNativeController == 0) return;
 
         AutocompleteControllerJni.get()
                 .onOmniboxFocused(
                         mNativeController,
+                        webContents,
                         input.getUserText(),
-                        input.getPageUrl().getSpec(),
+                        input.getPageUrl(),
                         input.getPageClassification(),
-                        input.getToolModeSupplier().get(),
+                        input.getToolMode(),
                         input.getPageTitle());
     }
 
@@ -192,14 +207,15 @@ public class AutocompleteController {
      * Stops generating autocomplete suggestions for the currently specified text from {@link
      * #start(AutocompleteInput, int, boolean)}.
      *
-     * @param clear Whether to clear the most recent autocomplete results. When true, the {@link
+     * @param stopReason The reason for stopping the autocomplete controller. If {@link
+     *     AutocompleteStopReason#CLOBBERED} is passed, {@link
      *     #onSuggestionsReceived(AutocompleteResult, String)} will be called with an empty result
      *     set.
      */
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
-    public void stop(boolean clear) {
+    public void stop(@AutocompleteStopReason int stopReason) {
         if (mNativeController == 0) return;
-        AutocompleteControllerJni.get().stop(mNativeController, clear);
+        AutocompleteControllerJni.get().stop(mNativeController, stopReason);
     }
 
     /**
@@ -260,7 +276,6 @@ public class AutocompleteController {
     public void onSuggestionsReceived(AutocompleteResult autocompleteResult, boolean isFinal) {
         mAutocompleteResult = autocompleteResult;
 
-        // Notify callbacks of suggestions.
         for (OnSuggestionsReceivedListener listener : mListeners) {
             listener.onSuggestionsReceived(autocompleteResult, isFinal);
         }
@@ -275,6 +290,7 @@ public class AutocompleteController {
      * Called whenever a navigation happens from the omnibox to record metrics about the user's
      * interaction with the omnibox.
      *
+     * @param webContents the web contents for the tab where the selected suggestion will be shown
      * @param match AutocompleteMatch that was selected by the user
      * @param suggestionLine the index of the line the match is presented on
      * @param disposition the window open disposition
@@ -283,18 +299,18 @@ public class AutocompleteController {
      * @param elapsedTimeSinceModified the number of ms that passed between the user first modifying
      *     text in the omnibox and selecting a suggestion
      * @param completedLength the length of the default match's inline autocompletion if any
-     * @param webContents the web contents for the tab where the selected suggestion will be shown
+     * @param action Optional OmniboxAction executed alongside the suggestion selection.
      */
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     public void onSuggestionSelected(
+            @Nullable WebContents webContents,
             AutocompleteMatch match,
             int suggestionLine,
             int disposition,
             GURL currentPageUrl,
-            int pageClassification,
+            @PageClassification int pageClassification,
             long elapsedTimeSinceModified,
             int completedLength,
-            @Nullable WebContents webContents,
             @Nullable OmniboxAction action) {
         if (mNativeController == 0) return;
         if (!hasValidNativeObjectRef(match, VerificationPoint.SELECT_MATCH)) return;
@@ -302,19 +318,19 @@ public class AutocompleteController {
         AutocompleteControllerJni.get()
                 .onSuggestionSelected(
                         mNativeController,
+                        webContents,
                         match.getNativeObjectRef(),
                         suggestionLine,
                         disposition,
-                        currentPageUrl.getSpec(),
+                        currentPageUrl,
                         pageClassification,
                         elapsedTimeSinceModified,
                         completedLength,
-                        webContents,
                         action != null ? action.getNativeInstance() : 0);
     }
 
     /**
-     * Create a native navigation observser on native side.
+     * Create a native navigation observer on native side.
      *
      * @param navigationHandle The NavigationHandle for the current navigation.
      * @param match AutocompleteMatch that was selected by the user
@@ -333,26 +349,28 @@ public class AutocompleteController {
     /**
      * Called when the user touches down on a suggestion. Only called for search suggestions.
      *
+     * @param webContents the web contents for the tab where the selected suggestion will be shown
      * @param match the match that received the touch
      * @param matchIndex the vertical position at which the match is located
-     * @param webContents the web contents for the tab where suggestion could be used
      * @return whether or not a prefetch was started
      */
     public boolean onSuggestionTouchDown(
-            AutocompleteMatch match, int matchIndex, @Nullable WebContents webContents) {
+            @Nullable WebContents webContents, AutocompleteMatch match, int matchIndex) {
         if (mNativeController == 0) return false;
         if (!hasValidNativeObjectRef(match, VerificationPoint.ON_TOUCH_MATCH)) return false;
 
         return AutocompleteControllerJni.get()
                 .onSuggestionTouchDown(
-                        mNativeController, match.getNativeObjectRef(), matchIndex, webContents);
+                        mNativeController, webContents, match.getNativeObjectRef(), matchIndex);
     }
 
     public void setComposeboxQueryControllerBridge(
             @Nullable ComposeboxQueryControllerBridge bridge) {
+        // This may - and occasionally will - happen during shutdown.
+        if (mNativeController == 0) return;
         AutocompleteControllerJni.get()
                 .setComposeboxQueryControllerBridge(
-                        mNativeController, bridge == null ? 0L : bridge.getNativeInstance());
+                        mNativeController, bridge == null ? null : bridge.getNativeInstance());
     }
 
     /**
@@ -375,15 +393,15 @@ public class AutocompleteController {
     }
 
     /**
-     * Updates searchbox stats parameters on the selected match that we will navigate to and
-     * returns the updated URL.
+     * Updates searchbox stats parameters on the selected match that we will navigate to and returns
+     * the updated URL.
      *
      * @param match the AutocompleteMatch object to get the updated destination URL for
      * @param elapsedTimeSinceInputChange the number of ms between the time the user started typing
      *     in the omnibox and the time the user has selected a suggestion
+     * @return The updated destination GURL with searchbox stats, or null if native is invalid.
      */
-    @Nullable
-    GURL updateMatchDestinationUrlWithQueryFormulationTime(
+    @Nullable GURL updateMatchDestinationUrlWithQueryFormulationTime(
             AutocompleteMatch match, long elapsedTimeSinceInputChange) {
         if (mNativeController == 0) return null;
         if (!hasValidNativeObjectRef(match, VerificationPoint.UPDATE_MATCH)) return null;
@@ -415,8 +433,29 @@ public class AutocompleteController {
      * @return An existing (if one is available) or new (otherwise) instance of the
      *     AutocompleteController associated with the supplied profile.
      */
-    public static AutocompleteController getForProfile(Profile profile) {
+    public static @Nullable AutocompleteController getForProfile(Profile profile) {
+        if (sInstanceForTesting != null) return sInstanceForTesting.orElse(null);
         return AutocompleteControllerJni.get().getForProfile(profile);
+    }
+
+    /**
+     * Extracts a valid keyword from the provided text and returns the corresponding TemplateUrl.
+     *
+     * @param text The text to evaluate (e.g. "youtube.com query").
+     * @return A valid TemplateUrl if the text begins with a valid, active keyword; null otherwise.
+     */
+    public @Nullable TemplateUrl getTemplateUrlForText(String text) {
+        if (mNativeController == 0) return null;
+        return AutocompleteControllerJni.get().getTemplateUrlForText(mNativeController, text);
+    }
+
+    public static void setInstanceForTesting(@Nullable AutocompleteController instance) {
+        sInstanceForTesting = Optional.ofNullable(instance);
+        ResettersForTesting.register(AutocompleteController::resetInstanceForTesting);
+    }
+
+    public static void resetInstanceForTesting() {
+        sInstanceForTesting = null;
     }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
@@ -424,48 +463,56 @@ public class AutocompleteController {
     public interface Natives {
         void start(
                 long nativeAutocompleteControllerAndroid,
-                String text,
+                @Nullable @JniType("content::WebContents*") WebContents webContents,
+                @JniType("std::u16string") String text,
                 int cursorPosition,
-                @Nullable String desiredTld,
-                String currentUrl,
-                @JniType("metrics::OmniboxEventProto::PageClassification") int pageClassification,
-                @JniType("omnibox::ToolMode") int toolMode,
+                @Nullable @JniType("std::string") String desiredTld,
+                @JniType("GURL") GURL currentUrl,
+                @PageClassification @JniType("metrics::OmniboxEventProto::PageClassification")
+                        int pageClassification,
+                @ToolMode @JniType("omnibox::ToolMode") int toolMode,
                 boolean preventInlineAutocomplete,
-                boolean preferKeyword,
+                boolean inKeywordMode,
                 boolean allowExactKeywordMatch,
                 boolean wantAsynchronousMatches);
 
-        AutocompleteMatch classify(long nativeAutocompleteControllerAndroid, String text);
+        @Nullable AutocompleteMatch classify(
+                long nativeAutocompleteControllerAndroid, @JniType("std::u16string") String text);
 
-        void stop(long nativeAutocompleteControllerAndroid, boolean clearResults);
+        void stop(
+                long nativeAutocompleteControllerAndroid,
+                @JniType("AutocompleteStopReason") int stopReason);
 
         void resetSession(long nativeAutocompleteControllerAndroid);
 
         void onSuggestionSelected(
                 long nativeAutocompleteControllerAndroid,
+                @Nullable @JniType("content::WebContents*") WebContents webContents,
                 long nativeAutocompleteMatch,
                 int matchIndex,
                 int disposition,
-                String currentPageUrl,
-                @JniType("metrics::OmniboxEventProto::PageClassification") int pageClassification,
+                @JniType("GURL") GURL currentPageUrl,
+                @PageClassification @JniType("metrics::OmniboxEventProto::PageClassification")
+                        int pageClassification,
                 long elapsedTimeSinceModified,
                 int completedLength,
-                @Nullable WebContents webContents,
                 long nativeOmniboxAction);
 
         boolean onSuggestionTouchDown(
                 long nativeAutocompleteControllerAndroid,
+                @Nullable @JniType("content::WebContents*") WebContents webContents,
                 long nativeAutocompleteMatch,
-                int matchIndex,
-                @Nullable WebContents webContents);
+                int matchIndex);
 
         void onOmniboxFocused(
                 long nativeAutocompleteControllerAndroid,
-                String omniboxText,
-                String currentUrl,
-                @JniType("metrics::OmniboxEventProto::PageClassification") int pageClassification,
-                @JniType("omnibox::ToolMode") int toolMode,
-                String currentTitle);
+                @Nullable @JniType("content::WebContents*") WebContents webContents,
+                @JniType("std::u16string") String omniboxText,
+                @JniType("GURL") GURL currentUrl,
+                @PageClassification @JniType("metrics::OmniboxEventProto::PageClassification")
+                        int pageClassification,
+                @ToolMode @JniType("omnibox::ToolMode") int toolMode,
+                @JniType("std::u16string") String currentTitle);
 
         void deleteMatchElement(
                 long nativeAutocompleteControllerAndroid,
@@ -474,6 +521,7 @@ public class AutocompleteController {
 
         void deleteMatch(long nativeAutocompleteControllerAndroid, long nativeAutocompleteMatch);
 
+        @JniType("GURL")
         GURL updateMatchDestinationURLWithAdditionalSearchboxStats(
                 long nativeAutocompleteControllerAndroid,
                 long nativeAutocompleteMatch,
@@ -481,21 +529,23 @@ public class AutocompleteController {
 
         void setComposeboxQueryControllerBridge(
                 long nativeAutocompleteControllerAndroid,
-                long nativeComposeboxQueryControllerBridge);
+                @Nullable JniPtr<NativeComposeboxQueryControllerBridge>
+                        composeboxQueryControllerBridge);
 
         void setVoiceMatches(
                 long nativeAutocompleteControllerAndroid,
-                String[] matches,
-                float[] confidenceScores);
+                @JniType("std::vector<std::u16string>") String[] matches,
+                @JniType("std::vector<float>") float[] confidenceScores);
 
         // Sends a zero suggest request to the server in order to pre-populate the result cache.
         void startPrefetch(
                 long nativeAutocompleteControllerAndroid,
-                String currentUrl,
-                @JniType("metrics::OmniboxEventProto::PageClassification") int pageClassification,
-                @Nullable WebContents webContents);
+                @Nullable @JniType("content::WebContents*") WebContents webContents,
+                @JniType("GURL") GURL currentUrl,
+                @PageClassification @JniType("metrics::OmniboxEventProto::PageClassification")
+                        int pageClassification);
 
-        // Create a navigation observser.
+        // Create a navigation observer.
         void createNavigationObserver(
                 long nativeAutocompleteControllerAndroid,
                 long mNativeNavigationHandle,
@@ -510,9 +560,14 @@ public class AutocompleteController {
 
         // Start prewarming a tab.
         void startPrewarm(
-                long nativeAutocompleteControllerAndroid, @Nullable WebContents webContents);
+                long nativeAutocompleteControllerAndroid,
+                @Nullable @JniType("content::WebContents*") WebContents webContents);
 
         /** Acquire an instance of AutocompleteController associated with the supplied profile. */
         AutocompleteController getForProfile(@JniType("Profile*") Profile profile);
+
+        /** Get TemplateUrl for the given text. */
+        TemplateUrl getTemplateUrlForText(
+                long nativeAutocompleteControllerAndroid, @JniType("std::u16string") String text);
     }
 }

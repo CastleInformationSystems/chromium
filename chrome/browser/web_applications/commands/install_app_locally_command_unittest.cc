@@ -4,15 +4,16 @@
 
 #include "chrome/browser/web_applications/commands/install_app_locally_command.h"
 
-#include <map>
 #include <memory>
 #include <utility>
 
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/proto/web_app_os_integration_state.pb.h"
+#include "chrome/browser/web_applications/test/fake_web_app_origin_association_manager.h"
 #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
@@ -56,8 +57,14 @@ class InstallAppLocallyCommandTest : public WebAppTest {
     auto os_integration_manager = std::make_unique<OsIntegrationManager>(
         profile(), std::move(file_handler_manager),
         std::move(protocol_handler_manager));
-
     fake_provider().SetOsIntegrationManager(std::move(os_integration_manager));
+
+    auto origin_association_manager =
+        std::make_unique<FakeWebAppOriginAssociationManager>(*profile());
+    origin_association_manager->set_pass_through(true);
+    fake_provider().SetOriginAssociationManager(
+        std::move(origin_association_manager));
+
     test::AwaitStartWebAppProviderAndSubsystems(profile());
   }
 
@@ -73,7 +80,7 @@ class InstallAppLocallyCommandTest : public WebAppTest {
   }
 
   webapps::AppId InstallNonLocallyInstalledAppWithIcons(
-      std::map<SquareSizePx, SkBitmap> icon_map,
+      OrderedSizeToBitmap icon_map,
       proto::InstallState install_state =
           proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE) {
     std::unique_ptr<WebAppInstallInfo> info =
@@ -172,7 +179,7 @@ TEST_F(InstallAppLocallyCommandTest, BasicBehavior) {
   // Create an app that is not locally installed, i.e. has the
   // is_locally_installed bit set to false and there is no OS integration
   // defined for it.
-  std::map<SquareSizePx, SkBitmap> icon_map;
+  OrderedSizeToBitmap icon_map;
   icon_map[icon_size::k16] = CreateSolidColorIcon(icon_size::k16, SK_ColorBLUE);
   icon_map[icon_size::k24] = CreateSolidColorIcon(icon_size::k24, SK_ColorRED);
   icon_map[icon_size::k128] =
@@ -237,7 +244,7 @@ TEST_F(InstallAppLocallyCommandTest, AppNotInRegistrar) {
 }
 
 TEST_F(InstallAppLocallyCommandTest, MigrationPWAsNotAllowed) {
-  std::map<SquareSizePx, SkBitmap> icon_map;
+  OrderedSizeToBitmap icon_map;
   icon_map[icon_size::k128] =
       CreateSolidColorIcon(icon_size::k128, SK_ColorGREEN);
   const webapps::AppId& app_id = InstallNonLocallyInstalledAppWithIcons(

@@ -64,6 +64,14 @@ void DesktopEnvironmentOptions::set_enable_curtaining(bool enabled) {
   enable_curtaining_ = enabled;
 }
 
+bool DesktopEnvironmentOptions::enable_privacy_overlay() const {
+  return enable_privacy_overlay_;
+}
+
+void DesktopEnvironmentOptions::set_enable_privacy_overlay(bool enabled) {
+  enable_privacy_overlay_ = enabled;
+}
+
 bool DesktopEnvironmentOptions::enable_user_interface() const {
   return enable_user_interface_;
 }
@@ -94,6 +102,14 @@ bool DesktopEnvironmentOptions::enable_remote_webauthn() const {
 
 void DesktopEnvironmentOptions::set_enable_remote_webauthn(bool enabled) {
   enable_remote_webauthn_ = enabled;
+}
+
+bool DesktopEnvironmentOptions::enable_security_key() const {
+  return enable_security_key_;
+}
+
+void DesktopEnvironmentOptions::set_enable_security_key(bool enabled) {
+  enable_security_key_ = enabled;
 }
 
 base::TimeDelta DesktopEnvironmentOptions::maximum_session_duration() const {
@@ -133,30 +149,29 @@ void DesktopEnvironmentOptions::set_audio_playback_mode(
 void DesktopEnvironmentOptions::ApplySessionOptions(
     const SessionOptions& options) {
   // This field is for test purpose. Usually it should not be set to false.
-  std::optional<bool> detect_updated_region =
-      options.GetBool("Detect-Updated-Region");
-  if (detect_updated_region.has_value()) {
-    desktop_capture_options_.set_detect_updated_region(*detect_updated_region);
+  if (options.detect_updated_region.has_value()) {
+    desktop_capture_options_.set_detect_updated_region(
+        *options.detect_updated_region);
   }
-  std::optional<bool> capture_video_on_dedicated_thread =
-      options.GetBool("Capture-Video-On-Dedicated-Thread");
-  if (capture_video_on_dedicated_thread.has_value()) {
-    set_capture_video_on_dedicated_thread(*capture_video_on_dedicated_thread);
+  if (options.capture_video_on_dedicated_thread.has_value()) {
+    set_capture_video_on_dedicated_thread(
+        *options.capture_video_on_dedicated_thread);
+  }
+  if (options.enable_privacy_overlay.has_value()) {
+    set_enable_privacy_overlay(*options.enable_privacy_overlay);
   }
 
 #if BUILDFLAG(IS_MAC)
-  std::optional<bool> enable_sck_capturer =
-      options.GetBool("Enable-Sck-Capturer");
-  if (enable_sck_capturer.has_value()) {
-    desktop_capture_options_.set_allow_sck_capturer(*enable_sck_capturer);
+  if (options.enable_sck_capturer.has_value()) {
+    desktop_capture_options_.set_allow_sck_capturer(
+        *options.enable_sck_capturer);
   }
 #endif  // IS_MAC
 
 #if BUILDFLAG(IS_WIN)
-  std::optional<bool> allow_dxgi_capturer =
-      options.GetBool("Allow-Dxgi-Capturer");
-  if (allow_dxgi_capturer.has_value()) {
-    desktop_capture_options_.set_allow_directx_capturer(*allow_dxgi_capturer);
+  if (options.allow_dxgi_capturer.has_value()) {
+    desktop_capture_options_.set_allow_directx_capturer(
+        *options.allow_dxgi_capturer);
   }
 #endif  // IS_WIN
 
@@ -164,6 +179,26 @@ void DesktopEnvironmentOptions::ApplySessionOptions(
   desktop_capture_options_.set_allow_pipewire(true);
   desktop_capture_options_.set_pipewire_use_damage_region(true);
 #endif  // defined(WEBRTC_USE_PIPEWIRE)
+}
+
+void DesktopEnvironmentOptions::ApplySessionPolicies(
+    const SessionPolicies& policies) {
+  if (policies.curtain_required.has_value()) {
+    set_enable_curtaining(*policies.curtain_required);
+  }
+  // `allow_webauthn_forwarding` should not override the existing value for
+  // `enable_remote_webauthn` if it was not enabled for this connection mode.
+  if (enable_remote_webauthn() &&
+      policies.allow_webauthn_forwarding.has_value()) {
+    set_enable_remote_webauthn(*policies.allow_webauthn_forwarding);
+  }
+  if (enable_security_key() &&
+      policies.allow_security_key_forwarding.has_value()) {
+    set_enable_security_key(*policies.allow_security_key_forwarding);
+  }
+  if (!policies.is_host_to_client_audio_allowed()) {
+    set_audio_playback_mode(AudioPlaybackMode::kLocalOnly);
+  }
 }
 
 }  // namespace remoting

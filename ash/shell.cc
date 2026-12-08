@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <iterator>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <utility>
 
@@ -30,6 +31,7 @@
 #include "ash/accessibility/magnifier/fullscreen_magnifier_controller.h"
 #include "ash/accessibility/magnifier/partial_magnifier_controller.h"
 #include "ash/accessibility/mouse_keys/mouse_keys_controller.h"
+#include "ash/accessibility/mouse_locator/mouse_shake_to_locate_controller.h"
 #include "ash/accessibility/sticky_keys/sticky_keys_controller.h"
 #include "ash/accessibility/ui/accessibility_focus_ring_controller_impl.h"
 #include "ash/ambient/ambient_controller.h"
@@ -59,7 +61,6 @@
 #include "ash/detachable_base/detachable_base_notification_controller.h"
 #include "ash/display/cros_display_config.h"
 #include "ash/display/cursor_window_controller.h"
-#include "ash/display/display_alignment_controller.h"
 #include "ash/display/display_color_manager.h"
 #include "ash/display/display_configuration_controller.h"
 #include "ash/display/display_configuration_observer.h"
@@ -91,7 +92,6 @@
 #include "ash/frame_throttler/frame_throttling_controller.h"
 #include "ash/game_dashboard/game_dashboard_controller.h"
 #include "ash/glanceables/glanceables_controller.h"
-#include "ash/glanceables/post_login_glanceables_metrics_recorder.h"
 #include "ash/host/ash_window_tree_host_init_params.h"
 #include "ash/hud_display/hud_display.h"
 #include "ash/ime/ime_controller_impl.h"
@@ -140,7 +140,6 @@
 #include "ash/shell_tab_handler.h"
 #include "ash/shutdown_controller_impl.h"
 #include "ash/style/ash_color_mixer.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/style/color_palette_controller.h"
 #include "ash/style/dark_light_mode_controller_impl.h"
 #include "ash/style/style_util.h"
@@ -215,7 +214,6 @@
 #include "ash/wm/event_client_impl.h"
 #include "ash/wm/float/float_controller.h"
 #include "ash/wm/gestures/back_gesture/back_gesture_event_handler.h"
-#include "ash/wm/immersive_context_ash.h"
 #include "ash/wm/lock_state_controller.h"
 #include "ash/wm/mru_window_tracker.h"
 #include "ash/wm/multi_display/multi_display_metrics_controller.h"
@@ -240,14 +238,13 @@
 #include "ash/wm/window_properties.h"
 #include "ash/wm/window_restore/informed_restore_controller.h"
 #include "ash/wm/window_restore/window_restore_controller.h"
+#include "ash/wm/window_state.h"
 #include "ash/wm/window_util.h"
-#include "ash/wm/wm_shadow_controller_delegate.h"
+#include "ash/wm/wm_decoration_controller_delegate.h"
 #include "ash/wm/workspace_controller.h"
-#include "ash/wm_mode/wm_mode_controller.h"
 #include "base/check.h"
 #include "base/check_is_test.h"
 #include "base/command_line.h"
-#include "base/containers/adapters.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_forward.h"
@@ -267,6 +264,7 @@
 #include "chromeos/dbus/power/power_policy_controller.h"
 #include "chromeos/ui/clipboard_history/clipboard_history_types.h"
 #include "chromeos/ui/clipboard_history/clipboard_history_util.h"
+#include "chromeos/ui/frame/immersive/immersive_fullscreen_controller.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/viz/host/host_frame_sink_manager.h"
@@ -311,8 +309,8 @@
 #include "ui/wm/core/accelerator_filter.h"
 #include "ui/wm/core/capture_controller.h"
 #include "ui/wm/core/compound_event_filter.h"
+#include "ui/wm/core/decoration_controller.h"
 #include "ui/wm/core/focus_controller.h"
-#include "ui/wm/core/shadow_controller.h"
 #include "ui/wm/core/visibility_controller.h"
 #include "ui/wm/core/window_modality_controller.h"
 
@@ -366,11 +364,7 @@ Shell* Shell::instance_ = nullptr;
 Shell* Shell::CreateInstance(ShellInitParams init_params) {
   CHECK(!instance_);
   instance_ = new Shell(std::move(init_params.delegate));
-  instance_->Init(init_params.context_factory, init_params.local_state,
-                  std::move(init_params.keyboard_ui_factory),
-                  std::move(init_params.quick_pair_mediator_factory),
-                  init_params.dbus_bus,
-                  std::move(init_params.native_display_delegate));
+  instance_->Init(std::move(init_params));
   return instance_;
 }
 
@@ -578,6 +572,11 @@ void Shell::SetCursorColor(SkColor cursor_color) {
   cursor_manager_->SetCursorColor(cursor_color);
 }
 
+void Shell::SetCursorInverted(bool inverted) {
+  window_tree_host_manager_->cursor_window_controller()->SetCursorInverted(
+      inverted);
+}
+
 void Shell::UpdateCursorCompositingEnabled() {
   SetCursorCompositingEnabled(
       window_tree_host_manager_->cursor_window_controller()
@@ -648,7 +647,7 @@ void Shell::NotifyFullscreenStateChanged(bool is_fullscreen,
     return;
   }
   // A fullscreen state change may trigger another fullscreen state change.
-  // TODO(crbug.com/484371187): Investigate if we can remove the recentrancy.
+  // TODO(crbug.com/484371187): Investigate if we can remove the reentrancy.
   shell_observers_.NotifyAllowReentrancyUntriaged(
       &ShellObserver::OnFullscreenStateChanged, is_fullscreen, container);
 }
@@ -666,9 +665,12 @@ void Shell::NotifyUserWorkAreaInsetsChanged(aura::Window* root_window) {
   if (shutting_down_) {
     return;
   }
-  for (auto& observer : shell_observers_) {
-    observer.OnUserWorkAreaInsetsChanged(root_window);
-  }
+  // Allow reentrancy here. A fullscreen state change in
+  // `NotifyFullscreenStateChanged` could move the accessibility panel which
+  // triggers this call to update shelf components' layout.
+  // See crbug.com/525739020 for details.
+  shell_observers_.NotifyAllowReentrancy(
+      &ShellObserver::OnUserWorkAreaInsetsChanged, root_window);
 }
 
 void Shell::NotifyShelfAlignmentChanged(aura::Window* root_window,
@@ -710,11 +712,6 @@ void Shell::RemoveAccessibilityEventHandler(ui::EventHandler* handler) {
 bool Shell::AddStatusTrayIcon(const TrayIconConfiguration& configuration,
                               int64_t display_id,
                               base::RepeatingClosure callback) {
-  if (!base::FeatureList::IsEnabled(
-          chromeos::features::kSupportCustomIconsInStatusArea)) {
-    return false;
-  }
-
   aura::Window* root_window = GetRootWindowForDisplayId(display_id);
   auto* status_area = StatusAreaWidget::ForWindow(root_window);
   return status_area->AddTrayIcon(configuration, std::move(callback));
@@ -722,11 +719,6 @@ bool Shell::AddStatusTrayIcon(const TrayIconConfiguration& configuration,
 
 bool Shell::UpdateStatusTrayIcon(const TrayIconConfiguration& configuration,
                                  int64_t display_id) {
-  if (!base::FeatureList::IsEnabled(
-          chromeos::features::kSupportCustomIconsInStatusArea)) {
-    return false;
-  }
-
   aura::Window* root_window = GetRootWindowForDisplayId(display_id);
   auto* status_area = StatusAreaWidget::ForWindow(root_window);
   return status_area->UpdateTrayIcon(configuration);
@@ -734,11 +726,6 @@ bool Shell::UpdateStatusTrayIcon(const TrayIconConfiguration& configuration,
 
 bool Shell::RemoveStatusTrayIcon(const TrayIconConfiguration& configuration,
                                  int64_t display_id) {
-  if (!base::FeatureList::IsEnabled(
-          chromeos::features::kSupportCustomIconsInStatusArea)) {
-    return false;
-  }
-
   aura::Window* root_window = GetRootWindowForDisplayId(display_id);
   auto* status_area = StatusAreaWidget::ForWindow(root_window);
   return status_area->RemoveTrayIcon(configuration);
@@ -760,7 +747,6 @@ WebAuthNDialogController* Shell::webauthn_dialog_controller() {
 Shell::Shell(std::unique_ptr<ShellDelegate> shell_delegate)
     : focus_cycler_(std::make_unique<FocusCycler>()),
       ime_controller_(std::make_unique<ImeControllerImpl>()),
-      immersive_context_(std::make_unique<ImmersiveContextAsh>()),
       webauthn_dialog_controller_(
           std::make_unique<WebAuthNDialogControllerImpl>()),
       in_session_auth_dialog_controller_(
@@ -837,7 +823,6 @@ Shell::~Shell() {
   cros_display_config_.reset();
   display_configuration_observer_.reset();
   display_prefs_.reset();
-  display_alignment_controller_.reset();
 
   // Remove the focus from any window and set ShutdowFocusRules. This will
   // prevent overhead and side effects (e.g. crashes) from changing focus
@@ -871,13 +856,9 @@ Shell::~Shell() {
   }
   RemovePreTargetHandler(system_gesture_filter_.get());
   RemoveAccessibilityEventHandler(mouse_cursor_filter_.get());
-  if (features::IsPeripheralCustomizationEnabled()) {
-    RemovePreTargetHandler(shortcut_input_handler_.get());
-  }
+  RemovePreTargetHandler(shortcut_input_handler_.get());
   RemovePreTargetHandler(modality_filter_.get());
-  if (::features::IsAccessibilityMouseKeysEnabled()) {
-    RemovePreTargetHandler(mouse_keys_controller_.get());
-  }
+  RemovePreTargetHandler(mouse_keys_controller_.get());
   RemovePreTargetHandler(tooltip_controller_.get());
 
   // Resets the implementation of clipboard history utility functions.
@@ -890,11 +871,14 @@ Shell::~Shell() {
   views::ViewsTextServicesContextMenuChromeos::SetImplFactory(
       base::NullCallback());
 
+  // Cancel any active or pending Alt+Tab window cycling before closing app
+  // windows and resetting `event_rewriter_controller_`, which
+  // `WindowCycleList::~WindowCycleList()` depends on.
+  window_cycle_controller_->CancelCycling();
+
   // Close and destroy all application windows here, so that the window manager
   // related objects, which app windows relies on, can be sefely deleted.
   CloseAllAppWindows();
-
-  wm_mode_controller_.reset();
 
   // `shortcut_input_handler_` must be cleaned up before
   // `event_rewriter_controller_`.
@@ -949,6 +933,8 @@ Shell::~Shell() {
 
   ambient_controller_.reset();
 
+  mouse_shake_to_locate_controller_.reset();
+
   // Because this function will call |TabletModeController::RemoveObserver|, do
   // it before destroying |tablet_mode_controller_|.
   accessibility_controller_->Shutdown();
@@ -996,7 +982,7 @@ Shell::~Shell() {
   video_detector_.reset();
   color_enhancement_controller_.reset();
 
-  shadow_controller_.reset();
+  decoration_controller_.reset();
   resize_shadow_controller_.reset();
 
   // Has to happen before ~MruWindowTracker.
@@ -1028,9 +1014,6 @@ Shell::~Shell() {
   // need to access those windows and it will be a UAF.
   // https://crbug.com/1350711.
   capture_mode_controller_.reset();
-
-  // Relies on `overview_controller`.
-  post_login_glanceables_metrics_reporter_.reset();
 
   // Has to happen before `~OverviewController` since it's an observer.
   informed_restore_controller_.reset();
@@ -1126,8 +1109,6 @@ Shell::~Shell() {
   keyboard_backlight_color_controller_.reset();
   rgb_keyboard_manager_.reset();
 
-  ash_color_provider_.reset();
-
   // Depends on `dark_light_mode_controller_` and `wallpaper_controller_` so it
   // should be destroyed first.
   color_palette_controller_.reset();
@@ -1191,6 +1172,8 @@ Shell::~Shell() {
   // `autozoom_controller_` since they will destruct `SystemNudgeController`.
   system_nudge_pause_manager_.reset();
 
+  partial_magnifier_controller_.reset();
+
   // This also deletes all RootWindows. Note that we invoke Shutdown() on
   // WindowTreeHostManager before resetting |window_tree_host_manager_|, since
   // destruction of its owned RootWindowControllers relies on the value.
@@ -1212,8 +1195,6 @@ Shell::~Shell() {
 
   display_color_manager_.reset();
   projecting_observer_.reset();
-
-  partial_magnifier_controller_.reset();
 
   laser_pointer_controller_.reset();
 
@@ -1294,19 +1275,20 @@ Shell::~Shell() {
     observer.OnShellDestroyed();
   }
 
+  native_cursor_manager_ = nullptr;
   DCHECK(instance_ == this);
   instance_ = nullptr;
 }
 
-void Shell::Init(
-    ui::ContextFactory* context_factory,
-    PrefService* local_state,
-    std::unique_ptr<keyboard::KeyboardUIFactory> keyboard_ui_factory,
-    std::unique_ptr<ash::quick_pair::Mediator::Factory>
-        quick_pair_mediator_factory,
-    scoped_refptr<dbus::Bus> dbus_bus,
-    std::unique_ptr<display::NativeDisplayDelegate> native_display_delegate) {
-  native_display_delegate_ = std::move(native_display_delegate);
+void Shell::Init(ShellInitParams init_params) {
+  ui::ContextFactory* context_factory = init_params.context_factory;
+  PrefService* local_state = init_params.local_state;
+  std::unique_ptr<keyboard::KeyboardUIFactory> keyboard_ui_factory =
+      std::move(init_params.keyboard_ui_factory);
+  std::unique_ptr<quick_pair::Mediator::Factory> quick_pair_mediator_factory =
+      std::move(init_params.quick_pair_mediator_factory);
+  scoped_refptr<dbus::Bus> dbus_bus = std::move(init_params.dbus_bus);
+  native_display_delegate_ = std::move(init_params.native_display_delegate);
   login_unlock_throughput_recorder_ =
       std::make_unique<LoginUnlockThroughputRecorder>();
   unlock_throughput_recorder_ = std::make_unique<UnlockThroughputRecorder>();
@@ -1445,7 +1427,6 @@ void Shell::Init(
     env->set_context_factory(context_factory);
   }
 
-  ash_color_provider_ = std::make_unique<AshColorProvider>();
   ui::ColorProviderManager::Get().AppendColorProviderInitializer(
       base::BindRepeating(AddCrosStylesColorMixer));
   ui::ColorProviderManager::Get().AppendColorProviderInitializer(
@@ -1704,9 +1685,12 @@ void Shell::Init(
 
   autoclick_controller_ = std::make_unique<AutoclickController>();
 
-  if (::features::IsAccessibilityMouseKeysEnabled()) {
-    mouse_keys_controller_ = std::make_unique<MouseKeysController>();
-    AddPreTargetHandler(mouse_keys_controller_.get());
+  mouse_keys_controller_ = std::make_unique<MouseKeysController>();
+  AddPreTargetHandler(mouse_keys_controller_.get());
+
+  if (::features::IsAccessibilityShakeToLocateEnabled()) {
+    mouse_shake_to_locate_controller_ =
+        std::make_unique<MouseShakeToLocateController>();
   }
 
   color_enhancement_controller_ =
@@ -1729,17 +1713,15 @@ void Shell::Init(
   modality_filter_ = std::make_unique<SystemModalContainerEventFilter>(this);
   AddPreTargetHandler(modality_filter_.get());
 
-  if (features::IsPeripheralCustomizationEnabled()) {
-    shortcut_input_handler_ = std::make_unique<ShortcutInputHandler>();
-    AddPreTargetHandler(shortcut_input_handler_.get());
-  }
+  shortcut_input_handler_ = std::make_unique<ShortcutInputHandler>();
+  AddPreTargetHandler(shortcut_input_handler_.get());
 
   event_client_ = std::make_unique<EventClientImpl>();
 
   resize_shadow_controller_ = std::make_unique<ResizeShadowController>();
-  shadow_controller_ = std::make_unique<::wm::ShadowController>(
-      focus_controller_.get(), std::make_unique<WmShadowControllerDelegate>(),
-      env);
+  decoration_controller_ = std::make_unique<::wm::DecorationController>(
+      focus_controller_.get(),
+      std::make_unique<WmDecorationControllerDelegate>(), env);
 
   tasks_controller_ = std::make_unique<api::TasksController>(
       shell_delegate_->CreateTasksDelegate());
@@ -1794,13 +1776,6 @@ void Shell::Init(
       std::make_unique<DetachableBaseNotificationController>(
           detachable_base_handler_.get());
 
-  // WmModeController should be created before initializing the window tree
-  // hosts, since the latter will initialize the shelf on each display, which
-  // hosts the WM mode tray button.
-  if (features::IsWmModeEnabled()) {
-    wm_mode_controller_ = std::make_unique<WmModeController>();
-  }
-
   hotspot_icon_animation_ = std::make_unique<HotspotIconAnimation>();
   hotspot_info_cache_ = std::make_unique<HotspotInfoCache>();
 
@@ -1845,7 +1820,7 @@ void Shell::Init(
   screen_orientation_controller_ =
       std::make_unique<ScreenOrientationController>();
 
-  cros_display_config_ = std::make_unique<CrosDisplayConfig>();
+  cros_display_config_ = std::make_unique<CrosDisplayConfigImpl>();
 
   screen_layout_observer_ = std::make_unique<ScreenLayoutObserver>();
   sms_observer_ = std::make_unique<SmsObserver>();
@@ -1857,21 +1832,12 @@ void Shell::Init(
   // is started.
   display_manager_->CreateMirrorWindowAsyncIfAny();
 
-  // TODO(1091497): Consider combining DisplayHighlightController and
-  // DisplayAlignmentController.
   display_highlight_controller_ =
       std::make_unique<DisplayHighlightController>();
-
-  if (features::IsDisplayAlignmentAssistanceEnabled()) {
-    display_alignment_controller_ =
-        std::make_unique<DisplayAlignmentController>();
-  }
 
   if (features::AreAnyGlanceablesTimeManagementViewsEnabled()) {
     glanceables_controller_ = std::make_unique<GlanceablesController>();
   }
-  post_login_glanceables_metrics_reporter_ =
-      std::make_unique<PostLoginGlanceablesMetricsRecorder>();
 
   projector_controller_ = std::make_unique<ProjectorControllerImpl>();
   annotator_controller_ = std::make_unique<AnnotatorController>();
@@ -1883,10 +1849,8 @@ void Shell::Init(
   multitask_menu_nudge_delegate_ =
       std::make_unique<MultitaskMenuNudgeDelegateAsh>();
 
-  if (features::IsUserEducationEnabled()) {
-    user_education_controller_ = std::make_unique<UserEducationController>(
-        shell_delegate_->CreateUserEducationDelegate());
-  }
+  user_education_controller_ = std::make_unique<UserEducationController>(
+      shell_delegate_->CreateUserEducationDelegate());
 
   quick_insert_controller_ = std::make_unique<QuickInsertController>();
 
@@ -2041,7 +2005,7 @@ void Shell::CloseAllAppWindows() {
     tracker.Add(window.get());
   }
   // Delete from the bottom of mru list so that it won't affect activation.
-  for (auto window : base::Reversed(list)) {
+  for (auto window : std::views::reverse(list)) {
     // Make sure that the window in the `list` is still alive.
     if (tracker.Contains(window)) {
       delete window;

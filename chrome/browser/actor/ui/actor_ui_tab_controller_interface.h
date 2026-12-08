@@ -5,14 +5,24 @@
 #ifndef CHROME_BROWSER_ACTOR_UI_ACTOR_UI_TAB_CONTROLLER_INTERFACE_H_
 #define CHROME_BROWSER_ACTOR_UI_ACTOR_UI_TAB_CONTROLLER_INTERFACE_H_
 
+#include <string>
+
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "chrome/browser/actor/actor_navigation_throttle.h"
 #include "chrome/browser/actor/ui/states/actor_overlay_state.h"
 #include "chrome/browser/actor/ui/states/handoff_button_state.h"
 #include "chrome/browser/actor/ui/states/tab_indicator_state.h"
-#include "chrome/common/actor/task_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+namespace views {
+class Widget;
+}  // namespace views
+#endif
 
 namespace actor::ui {
 #if !BUILDFLAG(IS_ANDROID)
@@ -41,11 +51,11 @@ inline std::ostream& operator<<(std::ostream& os, UiTabState state) {
             << "}";
 }
 
-class ActorUiTabControllerInterface {
+class ActorUiTabControllerInterface : public ActorNavigationThrottle::Delegate {
  public:
   DECLARE_USER_DATA(ActorUiTabControllerInterface);
   explicit ActorUiTabControllerInterface(tabs::TabInterface& tab);
-  virtual ~ActorUiTabControllerInterface();
+  ~ActorUiTabControllerInterface() override;
 
   // Called whenever the UiTabState changes. These calls will be debounced by a
   // kUpdateUiDebounceDelay period of time. This means the callback will always
@@ -71,7 +81,16 @@ class ActorUiTabControllerInterface {
   // nullptr if it does not exist.
   static ActorUiTabControllerInterface* From(tabs::TabInterface* tab);
 
+  using ActorTabIndicatorStateChangedCallback =
+      base::RepeatingCallback<void(TabIndicatorStatus)>;
+  [[nodiscard]] base::ScopedClosureRunner
+  RegisterActorTabIndicatorStateChangedCallback(
+      ActorTabIndicatorStateChangedCallback callback);
+
 #if !BUILDFLAG(IS_ANDROID)
+  virtual views::Widget* GetActiveNavigationConfirmDialogWidgetForTesting()
+      const;
+
   // Called whenever web contents are attached to this tab.
   virtual void OnWebContentsAttached() = 0;
 
@@ -98,11 +117,6 @@ class ActorUiTabControllerInterface {
   virtual void OnWindowOmniboxPopupVisibilityChanged() = 0;
 
   // Callbacks:
-  using ActorTabIndicatorStateChangedCallback =
-      base::RepeatingCallback<void(TabIndicatorStatus)>;
-  [[nodiscard]] virtual base::ScopedClosureRunner
-  RegisterActorTabIndicatorStateChangedCallback(
-      ActorTabIndicatorStateChangedCallback callback) = 0;
   using ActorOverlayStateChangeCallback =
       base::RepeatingCallback<void(bool, ActorOverlayState, base::OnceClosure)>;
   [[nodiscard]] virtual base::ScopedClosureRunner
@@ -112,11 +126,33 @@ class ActorUiTabControllerInterface {
   [[nodiscard]] virtual base::ScopedClosureRunner
   RegisterActorOverlayBackgroundChange(
       ActorOverlayBackgroundChangeCallback callback) = 0;
+
+  // Sets the text of the chip next to the magic cursor. Empty text hides it.
+  // A change runs only the cursor chip callback, not the overlay state one.
+  // Repeating the current text is a no-op. The text persists until cleared and
+  // is re-sent each time the overlay shows.
+  virtual void SetCursorChipText(const std::string& text) = 0;
+  virtual std::string GetCursorChipText() const = 0;
+  using CursorChipTextChangeCallback =
+      base::RepeatingCallback<void(const std::string&)>;
+  [[nodiscard]] virtual base::ScopedClosureRunner RegisterCursorChipTextChange(
+      CursorChipTextChangeCallback callback) = 0;
 #endif
 
+ protected:
+  void NotifyActorTabIndicatorStateChanged(
+      TabIndicatorStatus tab_indicator_status);
+
  private:
+  void UnregisterActorTabIndicatorStateChange();
+
+  ActorTabIndicatorStateChangedCallback
+      on_actor_tab_indicator_changed_callback_;
+
   ::ui::ScopedUnownedUserData<ActorUiTabControllerInterface>
       scoped_unowned_user_data_;
+
+  base::WeakPtrFactory<ActorUiTabControllerInterface> weak_factory_{this};
 };
 
 }  // namespace actor::ui

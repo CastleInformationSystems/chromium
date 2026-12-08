@@ -116,8 +116,7 @@ ScriptValue ModuleRecord::Instantiate(ScriptState* script_state,
 
   // Script IDs are not available on errored modules or on non-source text
   // modules, so we give them a default value.
-  probe::ExecuteScript probe(ExecutionContext::From(script_state), context,
-                             source_url,
+  probe::ExecuteScript probe(ExecutionContext::From(script_state), source_url,
                              record->GetStatus() != v8::Module::kErrored &&
                                      record->IsSourceTextModule()
                                  ? record->ScriptId()
@@ -186,9 +185,11 @@ Vector<ModuleRequest> ModuleRecord::ModuleRequests(
   return requests;
 }
 
-v8::Local<v8::Value> ModuleRecord::V8Namespace(v8::Local<v8::Module> record) {
+v8::Local<v8::Value> ModuleRecord::V8Namespace(
+    v8::Local<v8::Module> record,
+    v8::ModuleImportPhase import_phase) {
   DCHECK(!record.IsEmpty());
-  return record->GetModuleNamespace();
+  return record->GetModuleNamespace(import_phase);
 }
 
 v8::MaybeLocal<v8::Module> ModuleRecord::ResolveModuleCallback(

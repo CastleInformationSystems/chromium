@@ -6,6 +6,7 @@
 #define CONTENT_PUBLIC_TEST_TEST_UTILS_H_
 
 #include <memory>
+#include <optional>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -17,6 +18,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/fetch/fetch_api_request_headers_map.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-forward.h"
@@ -128,10 +130,6 @@ bool WillSameSiteNavigationChangeRenderFrameHosts(bool is_main_frame,
 // above, this will not be true when RenderDocument for main-frame is enabled.
 bool CanSameSiteMainFrameNavigationsChangeSiteInstances();
 
-// Returns true if navigation queueing is fully enabled, where we will queue new
-// navigations that happen when there is an existing pending commit navigation.
-bool IsNavigationQueueingEnabled();
-
 // Makes sure that navigations that start in |rfh| won't result in a proactive
 // BrowsingInstance swap (note they might still result in a normal
 // BrowsingInstance swap, e.g. in the case of cross-site navigations).
@@ -150,7 +148,9 @@ std::string GetWebUIURLString(const std::string& host);
 // Returns a pointer to the inner WebContents, which is now owned by the outer
 // WebContents. The caller should be careful when retaining the pointer, as the
 // inner WebContents will be deleted if the frame it's attached to goes away.
-WebContents* CreateAndAttachInnerContents(RenderFrameHost* rfh);
+WebContents* CreateAndAttachInnerContents(
+    RenderFrameHost* rfh,
+    std::optional<WebContents::CreateParams> create_params = std::nullopt);
 
 // Spins a run loop until IsDocumentOnLoadCompletedInPrimaryMainFrame() is true.
 void AwaitDocumentOnLoadCompleted(WebContents* web_contents);
@@ -473,6 +473,10 @@ void WaitForBrowserCompositorFramePresented(WebContents* web_contents);
 // in the viewport. Use `WaitForBrowserCompositorFramePresented()` to wait for
 // the frame's presentation.
 void ForceNewCompositorFrameFromBrowser(WebContents* web_contents);
+
+// Forces the StorageService to run in-process instead of spawning a utility
+// process.
+void ForceInProcessStorageServiceForTesting();
 
 }  // namespace content
 

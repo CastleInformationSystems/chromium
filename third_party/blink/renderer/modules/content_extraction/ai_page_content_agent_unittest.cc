@@ -9,32 +9,45 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
+#include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_log.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/trace_event/trace_event.h"
+#include "build/build_config.h"
+#include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/frame/frame_ad_evidence.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
-#include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom-shared.h"
+#include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom-blink.h"
+#include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_script_source.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/core/accessibility/ax_context.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+#include "third_party/blink/renderer/core/css/css_default_style_sheets.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
+#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/editing/editing_utilities.h"
+#include "third_party/blink/renderer/core/exported/web_page_popup_impl.h"
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+#include "third_party/blink/renderer/core/html/forms/html_select_element.h"
+#include "third_party/blink/renderer/core/html/forms/internal_popup_menu.h"
 #include "third_party/blink/renderer/core/html/html_collection.h"
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
@@ -46,6 +59,7 @@
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/layout/map_coordinates_flags.h"
+#include "third_party/blink/renderer/core/loader/empty_clients.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/scroll/scrollable_area.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
@@ -56,12 +70,15 @@
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/geometry/physical_offset.h"
 #include "third_party/blink/renderer/platform/graphics/visual_rect_flags.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
+#include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
+#include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_mode.h"
@@ -162,6 +179,25 @@ class AIPageContentAgentTest : public testing::Test {
     return false;
   }
 
+  const mojom::blink::AIPageContentNode* FindFormControlNodeWithTextSubstring(
+      const mojom::blink::AIPageContentNode& node,
+      const String& substring) {
+    const auto& attributes = *node.content_attributes;
+    if (attributes.attribute_type ==
+            mojom::blink::AIPageContentAttributeType::kFormControl &&
+        TreeContainsTextSubstring(node, substring)) {
+      return &node;
+    }
+
+    for (const auto& child : node.children_nodes) {
+      if (const auto* match =
+              FindFormControlNodeWithTextSubstring(*child, substring)) {
+        return match;
+      }
+    }
+    return nullptr;
+  }
+
   void CheckTextSize(const mojom::blink::AIPageContentNode& node,
                      mojom::blink::AIPageContentTextSize expected_text_size) {
     const auto& attributes = *node.content_attributes;
@@ -185,12 +221,14 @@ class AIPageContentAgentTest : public testing::Test {
   }
 
   void CheckImageNode(const mojom::blink::AIPageContentNode& node,
-                      const String& expected_caption) {
+                      const String& expected_caption,
+                      const KURL& expected_url) {
     const auto& attributes = *node.content_attributes;
     EXPECT_EQ(attributes.attribute_type,
               mojom::blink::AIPageContentAttributeType::kImage);
     ASSERT_TRUE(attributes.image_info);
     EXPECT_EQ(attributes.image_info->image_caption, expected_caption);
+    EXPECT_EQ(attributes.image_info->url, expected_url);
   }
 
   void CheckAnchorNode(
@@ -203,7 +241,7 @@ class AIPageContentAgentTest : public testing::Test {
     ASSERT_TRUE(attributes.anchor_data);
     EXPECT_EQ(attributes.anchor_data->url, expected_url);
     ASSERT_EQ(attributes.anchor_data->rel.size(), expected_rels.size());
-    for (size_t i = 0; i < expected_rels.size(); ++i) {
+    for (wtf_size_t i = 0; i < expected_rels.size(); ++i) {
       EXPECT_EQ(attributes.anchor_data->rel[i], expected_rels[i]);
     }
   }
@@ -239,6 +277,34 @@ class AIPageContentAgentTest : public testing::Test {
     const auto& attributes = *node.content_attributes;
     EXPECT_EQ(attributes.attribute_type,
               mojom::blink::AIPageContentAttributeType::kContainer);
+  }
+
+  void CheckModalDialogNode(const mojom::blink::AIPageContentNode& node) {
+    const auto& attributes = *node.content_attributes;
+    EXPECT_EQ(attributes.attribute_type,
+              mojom::blink::AIPageContentAttributeType::kDialogModal);
+  }
+
+  void CheckModelessDialogNode(const mojom::blink::AIPageContentNode& node) {
+    const auto& attributes = *node.content_attributes;
+    EXPECT_EQ(attributes.attribute_type,
+              mojom::blink::AIPageContentAttributeType::kDialogModeless);
+  }
+
+  void CheckMathNode(const mojom::blink::AIPageContentNode& node,
+                     const String& expected_stripped_mathml,
+                     bool expected_is_block) {
+    const auto& attributes = *node.content_attributes;
+    EXPECT_EQ(attributes.attribute_type,
+              mojom::blink::AIPageContentAttributeType::kMath);
+    ASSERT_TRUE(attributes.math_data);
+    if (!expected_stripped_mathml.IsNull()) {
+      EXPECT_EQ(attributes.math_data->stripped_mathml,
+                expected_stripped_mathml);
+    } else {
+      EXPECT_TRUE(attributes.math_data->stripped_mathml.IsNull());
+    }
+    EXPECT_EQ(attributes.math_data->is_block, expected_is_block);
   }
 
   void CheckHeadingNode(const mojom::blink::AIPageContentNode& node) {
@@ -341,41 +407,42 @@ class AIPageContentAgentTest : public testing::Test {
 
   void GetAIPageContentWithActionableElements() {
     auto options = GetAIPageContentOptionsForTest();
-    options.mode = mojom::blink::AIPageContentMode::kActionableElements;
-    GetAIPageContent(options);
+    options->mode = mojom::blink::AIPageContentMode::kActionableElements;
+    GetAIPageContent(std::move(options));
   }
 
-  static mojom::blink::AIPageContentOptions GetAIPageContentOptionsForTest() {
-    mojom::blink::AIPageContentOptions options;
-    options.on_critical_path = true;
-    options.mode = mojom::blink::AIPageContentMode::kDefault;
+  static mojom::blink::AIPageContentOptionsPtr
+  GetAIPageContentOptionsForTest() {
+    auto options = mojom::blink::AIPageContentOptions::New();
+    options->on_critical_path = true;
+    options->mode = mojom::blink::AIPageContentMode::kDefault;
     return options;
   }
 
   static void SetNodeIdAllowlistForTest(
-      mojom::blink::AIPageContentOptions& options,
+      mojom::blink::AIPageContentOptionsPtr& options,
       std::initializer_list<mojom::blink::AIPageContentAttributeType>
           allowlisted_attribute_types) {
     // Centralize node-id options setup so test bodies focus on policy intent.
     // `emplace()` means the policy is explicitly requested for this test.
-    options.node_id_allowlist.emplace();
+    options->node_id_allowlist.emplace();
     for (const auto attribute_type : allowlisted_attribute_types) {
-      options.node_id_allowlist->push_back(attribute_type);
+      options->node_id_allowlist->push_back(attribute_type);
     }
   }
 
-  static mojom::blink::AIPageContentOptions CreateNodeIdPolicyOptionsForTest(
+  static mojom::blink::AIPageContentOptionsPtr CreateNodeIdPolicyOptionsForTest(
       std::initializer_list<mojom::blink::AIPageContentAttributeType>
           allowlisted_attribute_types = {},
       mojom::blink::AIPageContentMode mode =
           mojom::blink::AIPageContentMode::kDefault) {
     auto options = GetAIPageContentOptionsForTest();
-    options.mode = mode;
+    options->mode = mode;
     SetNodeIdAllowlistForTest(options, allowlisted_attribute_types);
     return options;
   }
 
-  static mojom::blink::AIPageContentOptions CreateNodeIdPolicyOptionsForTest(
+  static mojom::blink::AIPageContentOptionsPtr CreateNodeIdPolicyOptionsForTest(
       mojom::blink::AIPageContentMode mode) {
     return CreateNodeIdPolicyOptionsForTest(
         /*allowlisted_attribute_types=*/{}, mode);
@@ -392,14 +459,14 @@ class AIPageContentAgentTest : public testing::Test {
         url_test_helpers::ToKURL("http://foobar.com"));
   }
 
-  void GetAIPageContent(std::optional<mojom::blink::AIPageContentOptions>
-                            options = std::nullopt) {
+  void GetAIPageContent(
+      mojom::blink::AIPageContentOptionsPtr options = nullptr) {
     auto* agent = AIPageContentAgent::GetOrCreateForTesting(
         *helper_.LocalMainFrame()->GetFrame()->GetDocument());
     EXPECT_TRUE(agent);
 
-    last_options_ = options ? *options : default_options_;
-    auto content = agent->GetAIPageContentInternal(last_options_);
+    last_options_ = options ? std::move(options) : default_options_->Clone();
+    auto content = agent->GetAIPageContentInternal(*last_options_);
     CHECK(content);
     CHECK(content->root_node);
 
@@ -428,7 +495,7 @@ class AIPageContentAgentTest : public testing::Test {
     CHECK(last_content_);
 
     EXPECT_TRUE(last_content_->root_node);
-    if (last_options_.mode !=
+    if (last_options_->mode !=
         mojom::blink::AIPageContentMode::kActionableElements) {
       return *last_content_->root_node;
     }
@@ -441,8 +508,8 @@ class AIPageContentAgentTest : public testing::Test {
   }
 
   const mojom::blink::AIPageContentNode* FindNodeByDomNodeId(
+      const mojom::blink::AIPageContentNode& root,
       DOMNodeId dom_node_id) {
-    const auto& root = ContentRootNode();
     Vector<const mojom::blink::AIPageContentNode*> stack;
     stack.push_back(&root);
     while (!stack.empty()) {
@@ -453,11 +520,16 @@ class AIPageContentAgentTest : public testing::Test {
           *node->content_attributes->dom_node_id == dom_node_id) {
         return node;
       }
-      for (size_t i = node->children_nodes.size(); i > 0; --i) {
+      for (wtf_size_t i = node->children_nodes.size(); i > 0; --i) {
         stack.push_back(node->children_nodes[i - 1].get());
       }
     }
     return nullptr;
+  }
+
+  const mojom::blink::AIPageContentNode* FindNodeByDomNodeId(
+      DOMNodeId dom_node_id) {
+    return FindNodeByDomNodeId(ContentRootNode(), dom_node_id);
   }
 
   DOMNodeId GetDomNodeIdForSelector(String selector) {
@@ -518,7 +590,7 @@ class AIPageContentAgentTest : public testing::Test {
   const mojom::blink::AIPageContentPtr& Content() { return last_content_; }
 
  protected:
-  const mojom::blink::AIPageContentOptions default_options_ =
+  const mojom::blink::AIPageContentOptionsPtr default_options_ =
       GetAIPageContentOptionsForTest();
   test::TaskEnvironment task_environment_;
   frame_test_helpers::WebViewHelper helper_;
@@ -529,7 +601,7 @@ class AIPageContentAgentTest : public testing::Test {
   }
 
   mojom::blink::AIPageContentPtr last_content_;
-  mojom::blink::AIPageContentOptions last_options_;
+  mojom::blink::AIPageContentOptionsPtr last_options_;
 };
 
 TEST_F(AIPageContentAgentTest, Basic) {
@@ -835,12 +907,12 @@ TEST_F(AIPageContentAgentTest,
   // Extract APC using the HighDPI document. We intentionally don't use the
   // AIPageContentAgentTest fixture helpers here because those are wired to the
   // fixture's `helper_` WebView, not the HighDPI helper created above.
-  mojom::blink::AIPageContentOptions options =
+  mojom::blink::AIPageContentOptionsPtr options =
       AIPageContentAgentTest::GetAIPageContentOptionsForTest();
-  options.mode = mojom::blink::AIPageContentMode::kActionableElements;
+  options->mode = mojom::blink::AIPageContentMode::kActionableElements;
   auto* agent = AIPageContentAgent::GetOrCreateForTesting(*document);
   ASSERT_TRUE(agent);
-  auto content = agent->GetAIPageContentInternal(options);
+  auto content = agent->GetAIPageContentInternal(*options);
   ASSERT_TRUE(content);
   ASSERT_TRUE(content->root_node);
 
@@ -911,9 +983,117 @@ TEST_F(AIPageContentAgentTest, Image) {
   EXPECT_EQ(root.children_nodes.size(), 1u);
 
   auto& image_node = *root.children_nodes[0];
-  CheckImageNode(image_node, "missing");
+  CheckImageNode(image_node, "missing", KURL());
   CheckGeometry(image_node, gfx::Rect(-20, -10, 30, 40),
                 gfx::Rect(0, 0, 10, 30));
+  ASSERT_TRUE(image_node.content_attributes->image_info);
+  ASSERT_TRUE(image_node.content_attributes->image_info->source_origin);
+  EXPECT_TRUE(
+      image_node.content_attributes->image_info->source_origin->IsOpaque());
+}
+
+TEST_F(AIPageContentAgentTest, ImageWithC2PAManifest) {
+  // 1x1 JPEG containing an APP11 JUMBF C2PA manifest header.
+  constexpr char kSmallC2paImage[] =
+      "data:image/jpeg;base64,/9j/6wAeSlAAAQAAAAEAAAAUanVtYgAAAAxqdW1kYzJwYf/"
+      "gABBKRklGAAEBAAABAAEAAP/"
+      "bAEMAAwICAgICAwICAgMDAwMEBgQEBAQECAYGBQYJCAoKCQgJCQoMDwwKCw4LCQkNEQ0ODxA"
+      "QERAKDBITEhATDxAQEP/"
+      "bAEMBAwMDBAMECAQECBALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA"
+      "QEBAQEBAQEBAQEBAQEP/AABEIAAEAAQMBIgACEQEDEQH/"
+      "xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/"
+      "xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQz"
+      "YnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5"
+      "eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna"
+      "4eLj5OXm5+jp6vHy8/T19vf4+fr/"
+      "xAAfAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgv/"
+      "xAC1EQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVi"
+      "ctEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4"
+      "eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY"
+      "2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/AP7+KKKKAP/Z";
+
+  constexpr char kSmallPngImage[] =
+      "data:image/png;base64,"
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA"
+      "hKmMIQAAAABJRU5ErkJggg==";
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <img alt='c2pa'></img>"
+      "  <img alt='no-c2pa'></img>"
+      "  <img alt='png'></img>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  auto& document = *helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  document.getElementsByTagName(AtomicString("img"))
+      ->item(0)
+      ->setAttribute(html_names::kSrcAttr, AtomicString(kSmallC2paImage));
+  document.getElementsByTagName(AtomicString("img"))
+      ->item(1)
+      ->setAttribute(html_names::kSrcAttr, AtomicString(kSmallImage));
+  document.getElementsByTagName(AtomicString("img"))
+      ->item(2)
+      ->setAttribute(html_names::kSrcAttr, AtomicString(kSmallPngImage));
+
+  test::RunPendingTasks();
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 3u);
+
+  const auto& c2pa_image_node = *root.children_nodes[0];
+  CheckImageNode(c2pa_image_node, "c2pa", KURL());
+  ASSERT_TRUE(c2pa_image_node.content_attributes->image_info);
+  EXPECT_EQ(c2pa_image_node.content_attributes->image_info->has_c2pa_manifest,
+            true);
+
+  const auto& non_c2pa_image_node = *root.children_nodes[1];
+  CheckImageNode(non_c2pa_image_node, "no-c2pa", KURL());
+  ASSERT_TRUE(non_c2pa_image_node.content_attributes->image_info);
+  EXPECT_EQ(
+      non_c2pa_image_node.content_attributes->image_info->has_c2pa_manifest,
+      false);
+
+  const auto& png_image_node = *root.children_nodes[2];
+  CheckImageNode(png_image_node, "png", KURL());
+  ASSERT_TRUE(png_image_node.content_attributes->image_info);
+  EXPECT_FALSE(png_image_node.content_attributes->image_info->has_c2pa_manifest
+                   .has_value());
+}
+
+TEST_F(AIPageContentAgentTest, ImageWithUrl) {
+  url_test_helpers::RegisterMockedURLLoad(
+      url_test_helpers::ToKURL("https://example.com/image.jpg"),
+      test::CoreTestDataPath("white-1x1.png"), "image/png");
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <img id='img' src='https://example.com/image.jpg' alt='hello alt "
+      "text'></img>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& root = ContentRootNode();
+  EXPECT_EQ(root.children_nodes.size(), 1u);
+
+  auto& image_node = *root.children_nodes[0];
+  CheckImageNode(image_node, "hello alt text",
+                 blink::KURL("https://example.com/image.jpg"));
+  ASSERT_TRUE(image_node.content_attributes->image_info);
+  EXPECT_FALSE(
+      image_node.content_attributes->image_info->has_c2pa_manifest.has_value());
+  ASSERT_TRUE(image_node.content_attributes->image_info->source_origin);
+  EXPECT_EQ(
+      image_node.content_attributes->image_info->source_origin->ToString(),
+      "https://example.com");
+
+  url_test_helpers::RegisterMockedURLUnregister(
+      url_test_helpers::ToKURL("https://example.com/image.jpg"));
 }
 
 TEST_F(AIPageContentAgentTest, ImageWithAriaLabel) {
@@ -943,7 +1123,7 @@ TEST_F(AIPageContentAgentTest, ImageIsAdRelated) {
 
   auto& document = *helper_.LocalMainFrame()->GetFrame()->GetDocument();
   To<HTMLImageElement>(document.getElementById(AtomicString("ads")))
-      ->SetIsAdRelated();
+      ->SetIsAdRelated(AdProvenance{});
 
   GetAIPageContentWithActionableElements();
 
@@ -952,6 +1132,28 @@ TEST_F(AIPageContentAgentTest, ImageIsAdRelated) {
 
   auto& image_node = *root.children_nodes[0];
   EXPECT_TRUE(image_node.content_attributes->is_ad_related);
+}
+
+TEST_F(AIPageContentAgentTest, ImageIsAdRelatedExcluded) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <img id='ads'></img>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  auto& document = *helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  To<HTMLImageElement>(document.getElementById(AtomicString("ads")))
+      ->SetIsAdRelated(AdProvenance{});
+
+  auto options = GetAIPageContentOptionsForTest();
+  options->non_salient_content_config =
+      mojom::blink::NonSalientContentConfig::New();
+  options->non_salient_content_config->exclude_ad_related = true;
+  GetAIPageContent(std::move(options));
+
+  const auto& root = ContentRootNode();
+  EXPECT_EQ(root.children_nodes.size(), 0u);
 }
 
 TEST_F(AIPageContentAgentTest, ImageNoAltText) {
@@ -992,6 +1194,9 @@ TEST_F(AIPageContentAgentTest, Video) {
   ASSERT_TRUE(video1.content_attributes->video_data);
   EXPECT_EQ(video1.content_attributes->video_data->url,
             blink::KURL("https://example.com/video.mp4"));
+  ASSERT_TRUE(video1.content_attributes->video_data->source_origin);
+  EXPECT_EQ(video1.content_attributes->video_data->source_origin->ToString(),
+            "https://example.com");
 
   const auto& video2 = *root.children_nodes[1];
   EXPECT_EQ(video2.content_attributes->attribute_type,
@@ -1000,6 +1205,9 @@ TEST_F(AIPageContentAgentTest, Video) {
   EXPECT_EQ(
       video2.content_attributes->video_data->url,
       blink::KURL("https://example.com/video.mp4?param1=value1&param2=value2"));
+  ASSERT_TRUE(video2.content_attributes->video_data->source_origin);
+  EXPECT_EQ(video2.content_attributes->video_data->source_origin->ToString(),
+            "https://example.com");
 }
 
 TEST_F(AIPageContentAgentTest, Headings) {
@@ -1191,6 +1399,78 @@ TEST_F(AIPageContentAgentTest, IFrameAds) {
   EXPECT_TRUE(iframe_attributes.is_ad_related);
 }
 
+TEST_F(AIPageContentAgentTest, IFrameAdsExcluded) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <iframe src='about:blank'></iframe>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  auto* iframe_element =
+      To<HTMLIFrameElement>(helper_.LocalMainFrame()
+                                ->GetFrame()
+                                ->GetDocument()
+                                ->getElementsByTagName(AtomicString("iframe"))
+                                ->item(0));
+  ASSERT_TRUE(iframe_element);
+
+  // Mark iframe's ad evidence.
+  blink::FrameAdEvidence ad_evidence;
+  ad_evidence.set_created_by_ad_script(
+      blink::mojom::FrameCreationStackEvidence::kCreatedByAdScript);
+  ad_evidence.set_is_complete();
+  To<LocalFrame>(iframe_element->ContentFrame())->SetAdEvidence(ad_evidence);
+
+  auto options = GetAIPageContentOptionsForTest();
+  options->non_salient_content_config =
+      mojom::blink::NonSalientContentConfig::New();
+  options->non_salient_content_config->exclude_ad_related = true;
+  GetAIPageContent(std::move(options));
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 0u);
+}
+
+TEST_F(AIPageContentAgentTest, RootFrameAdExcluded) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <iframe src='about:blank'></iframe>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  auto* iframe_element =
+      To<HTMLIFrameElement>(helper_.LocalMainFrame()
+                                ->GetFrame()
+                                ->GetDocument()
+                                ->getElementsByTagName(AtomicString("iframe"))
+                                ->item(0));
+  ASSERT_TRUE(iframe_element);
+
+  // Mark iframe's ad evidence.
+  blink::FrameAdEvidence ad_evidence;
+  ad_evidence.set_created_by_ad_script(
+      blink::mojom::FrameCreationStackEvidence::kCreatedByAdScript);
+  ad_evidence.set_is_complete();
+  auto* child_frame = To<LocalFrame>(iframe_element->ContentFrame());
+  child_frame->SetAdEvidence(ad_evidence);
+  ASSERT_TRUE(child_frame->IsAdFrame());
+
+  auto* agent =
+      AIPageContentAgent::GetOrCreateForTesting(*child_frame->GetDocument());
+  ASSERT_TRUE(agent);
+
+  auto options = GetAIPageContentOptionsForTest();
+  options->non_salient_content_config =
+      mojom::blink::NonSalientContentConfig::New();
+  options->non_salient_content_config->exclude_ad_related = true;
+  auto content = agent->GetAIPageContentInternal(*options);
+
+  // The entire content should be null because the frame is an ad.
+  ASSERT_FALSE(content);
+}
+
 TEST_F(AIPageContentAgentTest, CrossSiteIframeIncluded) {
   KURL main_url = url_test_helpers::ToKURL("http://example.com/main.html");
   KURL cross_origin_url =
@@ -1200,13 +1480,13 @@ TEST_F(AIPageContentAgentTest, CrossSiteIframeIncluded) {
 
   // Mock the cross origin, same-site iframe's content.
   url_test_helpers::RegisterMockedURLLoadFromBase(
-      WebString::FromUTF8("http://www.example.com/"), test::CoreTestDataPath(),
-      WebString::FromUTF8("frame.html"));
+      WebString("http://www.example.com/"), test::CoreTestDataPath(),
+      WebString("frame.html"));
 
   // Mock the cross-site iframe's content.
   url_test_helpers::RegisterMockedURLLoadFromBase(
-      WebString::FromUTF8("http://altostrat.com/"), test::CoreTestDataPath(),
-      WebString::FromUTF8("frame_another.html"));
+      WebString("http://altostrat.com/"), test::CoreTestDataPath(),
+      WebString("frame_another.html"));
 
   // Load the main page which contains the same-site iframe and the cross-origin
   // iframe.
@@ -1223,8 +1503,8 @@ TEST_F(AIPageContentAgentTest, CrossSiteIframeIncluded) {
 
   auto options = GetAIPageContentOptionsForTest();
 
-  options.include_same_site_only = false;
-  GetAIPageContent(options);
+  options->include_same_site_only = false;
+  GetAIPageContent(std::move(options));
 
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 2u);
@@ -1262,13 +1542,13 @@ TEST_F(AIPageContentAgentTest, CrossSiteIframeExcluded) {
 
   // Mock the cross origin, same-site iframe's content.
   url_test_helpers::RegisterMockedURLLoadFromBase(
-      WebString::FromUTF8("http://www.example.com/"), test::CoreTestDataPath(),
-      WebString::FromUTF8("frame.html"));
+      WebString("http://www.example.com/"), test::CoreTestDataPath(),
+      WebString("frame.html"));
 
   // Mock the cross-site iframe's content.
   url_test_helpers::RegisterMockedURLLoadFromBase(
-      WebString::FromUTF8("http://altostrat.com/"), test::CoreTestDataPath(),
-      WebString::FromUTF8("frame_another.html"));
+      WebString("http://altostrat.com/"), test::CoreTestDataPath(),
+      WebString("frame_another.html"));
 
   // Load the main page which contains the same-site iframe and the cross-origin
   // iframe.
@@ -1285,8 +1565,8 @@ TEST_F(AIPageContentAgentTest, CrossSiteIframeExcluded) {
 
   auto options = GetAIPageContentOptionsForTest();
 
-  options.include_same_site_only = true;
-  GetAIPageContent(options);
+  options->include_same_site_only = true;
+  GetAIPageContent(std::move(options));
 
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 2u);
@@ -2061,7 +2341,1019 @@ TEST_F(AIPageContentAgentTest, Anchors) {
   CheckTextNode(link_with_rel_text, "YouTube");
 }
 
-TEST_F(AIPageContentAgentTest, TopLayerContainer) {
+TEST_F(AIPageContentAgentTest, MathML_Fraction) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math display='block'>"
+      "    <mfrac>"
+      "      <mi>x</mi>"
+      "      <mrow>"
+      "        <mi>y</mi>"
+      "        <mo>+</mo>"
+      "        <mn>1</mn>"
+      "      </mrow>"
+      "    </mfrac>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(
+      math_node,
+      "<math><mfrac><mi>x</mi><mrow><mi>y</mi><mo>+</mo><mn>1</mn></mrow></"
+      "mfrac></math>",
+      /*expected_is_block=*/true);
+
+  // Non-root elements (<mfrac>, <mrow>, <mi>) fall through to standard layout
+  // extraction, attaching child kText nodes under kMath. Single characters in
+  // <mi> default to text-transform: math-auto (Mathematical Italic).
+  ASSERT_EQ(math_node.children_nodes.size(), 4u);
+  // Mathematical italic small x (U+1D465)
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D465}"));
+  // Mathematical italic small y (U+1D466)
+  CheckTextNode(*math_node.children_nodes[1], String(u"\u{1D466}"));
+  CheckTextNode(*math_node.children_nodes[2], "+");
+  CheckTextNode(*math_node.children_nodes[3], "1");
+}
+
+TEST_F(AIPageContentAgentTest, MathML_TableAndMatrix) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <mtable>"
+      "      <mtr>"
+      "        <mtd><mi>a</mi></mtd>"
+      "        <mtd><mi>b</mi></mtd>"
+      "      </mtr>"
+      "      <mtr>"
+      "        <mtd><mi>c</mi></mtd>"
+      "        <mtd><mi>d</mi></mtd>"
+      "      </mtr>"
+      "    </mtable>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(
+      math_node,
+      "<math><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr>"
+      "<mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable></math>",
+      /*expected_is_block=*/false);
+
+  // <mtable>/<mtr>/<mtd> use LayoutTable/LayoutTableRow/LayoutTableCell and
+  // extract as a standard table subtree beneath kMath.
+  ASSERT_EQ(math_node.children_nodes.size(), 1u);
+  const auto& table_node = *math_node.children_nodes[0];
+  CheckTableNode(table_node);
+  ASSERT_EQ(table_node.children_nodes.size(), 2u);
+
+  const auto& first_row = *table_node.children_nodes[0];
+  CheckTableRowNode(first_row, mojom::blink::AIPageContentTableRowType::kBody);
+  ASSERT_EQ(first_row.children_nodes.size(), 2u);
+  CheckTableCellNode(*first_row.children_nodes[0]);
+  ASSERT_EQ(first_row.children_nodes[0]->children_nodes.size(), 1u);
+  // Mathematical italic small a (U+1D44E)
+  CheckTextNode(*first_row.children_nodes[0]->children_nodes[0],
+                String(u"\u{1D44E}"));
+  CheckTableCellNode(*first_row.children_nodes[1]);
+  ASSERT_EQ(first_row.children_nodes[1]->children_nodes.size(), 1u);
+  // Mathematical italic small b (U+1D44F)
+  CheckTextNode(*first_row.children_nodes[1]->children_nodes[0],
+                String(u"\u{1D44F}"));
+
+  const auto& second_row = *table_node.children_nodes[1];
+  CheckTableRowNode(second_row, mojom::blink::AIPageContentTableRowType::kBody);
+  ASSERT_EQ(second_row.children_nodes.size(), 2u);
+  CheckTableCellNode(*second_row.children_nodes[0]);
+  ASSERT_EQ(second_row.children_nodes[0]->children_nodes.size(), 1u);
+  // Mathematical italic small c (U+1D450)
+  CheckTextNode(*second_row.children_nodes[0]->children_nodes[0],
+                String(u"\u{1D450}"));
+  CheckTableCellNode(*second_row.children_nodes[1]);
+  ASSERT_EQ(second_row.children_nodes[1]->children_nodes.size(), 1u);
+  // Mathematical italic small d (U+1D451)
+  CheckTextNode(*second_row.children_nodes[1]->children_nodes[0],
+                String(u"\u{1D451}"));
+}
+
+TEST_F(AIPageContentAgentTest, MathML_TokenVsEmptySpace) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <mi>x</mi>"
+      "    <mspace width='10px'/>"
+      "    <mo>+</mo>"
+      "    <mn>2</mn>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node,
+                "<math><mi>x</mi><mspace></mspace><mo>+</mo><mn>2</mn></math>",
+                /*expected_is_block=*/false);
+
+  // mspace produces no LayoutText, so only the text from mi, mo, mn is
+  // extracted.
+  ASSERT_EQ(math_node.children_nodes.size(), 3u);
+  // Mathematical italic small x (U+1D465) due to text-transform: math-auto.
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D465}"));
+  CheckTextNode(*math_node.children_nodes[1], "+");
+  CheckTextNode(*math_node.children_nodes[2], "2");
+}
+
+TEST_F(AIPageContentAgentTest, MathML_ComplexElements) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <msubsup>"
+      "      <mi>x</mi>"
+      "      <mn>1</mn>"
+      "      <mn>2</mn>"
+      "    </msubsup>"
+      "    <msqrt>"
+      "      <mi>y</mi>"
+      "    </msqrt>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(
+      math_node,
+      "<math><msubsup><mi>x</mi><mn>1</mn><mn>2</mn></msubsup><msqrt><mi>y</"
+      "mi></msqrt></math>",
+      /*expected_is_block=*/false);
+
+  // As in MathML_Fraction, the non-root MathML elements are skipped by
+  // the generic branches for having no content of their own, so their text is
+  // extracted as direct child kText nodes under the root kMath node.
+  ASSERT_EQ(math_node.children_nodes.size(), 4u);
+  // Mathematical italic small x (U+1D465)
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D465}"));
+  CheckTextNode(*math_node.children_nodes[1], "1");
+  CheckTextNode(*math_node.children_nodes[2], "2");
+  // Mathematical italic small y (U+1D466)
+  CheckTextNode(*math_node.children_nodes[3], String(u"\u{1D466}"));
+}
+
+// MathJax/KaTeX commonly place assistive MathML inside a 1x1 clipped container
+// for screen readers; verify it is still extracted because it is technically
+// displayed.
+TEST_F(AIPageContentAgentTest, MathML_VisuallyClippedAssistiveContent) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <nobr aria-hidden='true'><span>2pi / 6</span></nobr>"
+      "  <span style='position: absolute !important; clip: rect(1px, 1px, 1px, "
+      "1px); width: 1px; height: 1px; overflow: hidden;'>"
+      "    <math>"
+      "      <mfrac>"
+      "        <mrow><mn>2</mn><mi>π</mi></mrow>"
+      "        <mn>6</mn>"
+      "      </mfrac>"
+      "    </math>"
+      "  </span>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto* math_node = FindNodeBySelector("math");
+  ASSERT_TRUE(math_node);
+  CheckMathNode(
+      *math_node,
+      String(u"<math><mfrac><mrow><mn>2</mn><mi>\u03C0</mi></mrow><mn>6</mn></"
+             u"mfrac></math>"),
+      /*expected_is_block=*/false);
+  ASSERT_EQ(math_node->children_nodes.size(), 3u);
+  CheckTextNode(*math_node->children_nodes[0], "2");
+  // Mathematical italic small pi (U+1D70B) due to text-transform: math-auto.
+  CheckTextNode(*math_node->children_nodes[1], String(u"\u{1D70B}"));
+  CheckTextNode(*math_node->children_nodes[2], "6");
+}
+
+// Invisible <math> roots (display:none and visibility:hidden) are omitted from
+// extracted page content.
+TEST_F(AIPageContentAgentTest, MathML_HiddenRootsOmitted) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math style='display: none;'><mi>x</mi></math>"
+      "  <math style='visibility: hidden;'><mi>y</mi></math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  EXPECT_TRUE(ContentRootNode().children_nodes.empty());
+}
+
+// Hidden subtrees inside a visible <math> formula (display:none,
+// visibility:hidden, and <mphantom>) are omitted from both stripped_mathml and
+// descendant text nodes.
+TEST_F(AIPageContentAgentTest, MathML_HiddenSubtreeInsideVisibleFormula) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <mrow>"
+      "      <mi>a</mi>"
+      "      <mrow style='display: none'><mi>b</mi></mrow>"
+      "      <mrow style='visibility: hidden'><mi>c</mi></mrow>"
+      "      <mphantom><mi>d</mi></mphantom>"
+      "      <mi>e</mi>"
+      "    </mrow>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node, "<math><mrow><mi>a</mi><mi>e</mi></mrow></math>",
+                /*expected_is_block=*/false);
+
+  ASSERT_EQ(math_node.children_nodes.size(), 2u);
+  // Mathematical italic small a (U+1D44E) and e (U+1D452).
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D44E}"));
+  CheckTextNode(*math_node.children_nodes[1], String(u"\u{1D452}"));
+}
+
+// Non-first children of <semantics> (including <annotation>, <annotation-xml>,
+// and additional MathML children hidden by UA stylesheet rules) are omitted
+// from stripped_mathml and do not generate layout text.
+TEST_F(AIPageContentAgentTest, MathML_SemanticsAndAnnotations) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <semantics>"
+      "      <mrow><mi>x</mi></mrow>"
+      "      <mrow><mi>y</mi></mrow>"
+      "      <annotation encoding='application/x-tex'>x</annotation>"
+      "      <annotation-xml encoding='MathML-Content'>"
+      "        <ci>x</ci>"
+      "      </annotation-xml>"
+      "    </semantics>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node,
+                "<math><semantics><mrow><mi>x</mi></mrow></semantics></math>",
+                /*expected_is_block=*/false);
+  ASSERT_EQ(math_node.children_nodes.size(), 1u);
+  // Mathematical italic small x (U+1D465)
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D465}"));
+}
+
+TEST_F(AIPageContentAgentTest, MathML_ActionableElements) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math style='display: block; width: 100px; height: 50px;'>"
+      "    <mi style='display: inline-block; width: 40px; height: "
+      "20px;'>sin</mi>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  auto options = mojom::blink::AIPageContentOptions::New();
+  options->mode = mojom::blink::AIPageContentMode::kActionableElements;
+  GetAIPageContent(std::move(options));
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node, "<math><mi>sin</mi></math>",
+                /*expected_is_block=*/true);
+  ASSERT_TRUE(math_node.content_attributes->geometry);
+  EXPECT_FALSE(
+      math_node.content_attributes->geometry->outer_bounding_box.IsEmpty());
+
+  // The <mi> is an explicitly sized inline-block, so in actionable mode the
+  // generic path keeps it as a container - the same node it produces when the
+  // MathML feature is disabled. The text sits below it.
+  ASSERT_EQ(math_node.children_nodes.size(), 1u);
+  const auto& mi_node = *math_node.children_nodes[0];
+  CheckContainerNode(mi_node);
+  ASSERT_EQ(mi_node.children_nodes.size(), 1u);
+  const auto& text_node = *mi_node.children_nodes[0];
+  CheckTextNode(text_node, "sin");
+  ASSERT_TRUE(text_node.content_attributes->geometry);
+  EXPECT_FALSE(
+      text_node.content_attributes->geometry->outer_bounding_box.IsEmpty());
+}
+
+TEST_F(AIPageContentAgentTest, MathML_Anchor_FeatureEnabled) {
+  ScopedMathMLAnchorElementForTest enable_anchor(true);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <mrow>"
+      "      <a href='https://example.com/variable_x' rel='noopener "
+      "noreferrer'>"
+      "        <mi>x</mi>"
+      "      </a>"
+      "      <mo>+</mo>"
+      "      <mn>1</mn>"
+      "    </mrow>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node,
+                "<math><mrow><a><mi>x</mi></a><mo>+</mo><mn>1</mn></mrow></"
+                "math>",
+                /*expected_is_block=*/false);
+  ASSERT_EQ(math_node.children_nodes.size(), 3u);
+
+  const auto& anchor_node = *math_node.children_nodes[0];
+  CheckAnchorNode(anchor_node, blink::KURL("https://example.com/variable_x"),
+                  {mojom::blink::AIPageContentAnchorRel::kRelationNoOpener,
+                   mojom::blink::AIPageContentAnchorRel::kRelationNoReferrer});
+  ASSERT_EQ(anchor_node.children_nodes.size(), 1u);
+
+  // Mathematical italic small x (U+1D465) due to text-transform: math-auto.
+  CheckTextNode(*anchor_node.children_nodes[0], String(u"\u{1D465}"));
+
+  CheckTextNode(*math_node.children_nodes[1], "+");
+  CheckTextNode(*math_node.children_nodes[2], "1");
+}
+
+TEST_F(AIPageContentAgentTest, MathML_Anchor_FeatureDisabled) {
+  CSSDefaultStyleSheets::TestingScope reset_ua_style_sheets;
+  ScopedMathMLAnchorElementForTest disable_anchor(false);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <mrow>"
+      "      <a href='https://example.com/variable_x' rel='noopener "
+      "noreferrer'>"
+      "        <mi>x</mi>"
+      "      </a>"
+      "      <mo>+</mo>"
+      "      <mn>1</mn>"
+      "    </mrow>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node,
+                "<math><mrow><a><mi>x</mi></a><mo>+</mo><mn>1</mn></mrow></"
+                "math>",
+                /*expected_is_block=*/false);
+
+  // When MathMLAnchorElement is disabled, <a> is a generic MathMLElement
+  // rather than an anchor node, so it is omitted from the content tree.
+  // Its text child is directly attached under kMath.
+  ASSERT_EQ(math_node.children_nodes.size(), 3u);
+  // Mathematical italic small x (U+1D465) due to text-transform: math-auto.
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D465}"));
+  CheckTextNode(*math_node.children_nodes[1], "+");
+  CheckTextNode(*math_node.children_nodes[2], "1");
+}
+
+TEST_F(AIPageContentAgentTest, MathML_AnchorInteractive) {
+  ScopedMathMLAnchorElementForTest enable_anchor(true);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <mrow>"
+      "      <a href='https://example.com'><mi>sin</mi></a>"
+      "    </mrow>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  auto options = mojom::blink::AIPageContentOptions::New();
+  options->mode = mojom::blink::AIPageContentMode::kActionableElements;
+  GetAIPageContent(std::move(options));
+
+  const auto* anchor_node = FindNodeBySelector("a");
+  ASSERT_TRUE(anchor_node);
+  CheckAnchorNode(*anchor_node, blink::KURL("https://example.com/"), {});
+  ASSERT_TRUE(anchor_node->content_attributes->node_interaction_info);
+  EXPECT_FALSE(anchor_node->content_attributes->node_interaction_info
+                   ->clickability_reasons.empty());
+}
+
+TEST_F(AIPageContentAgentTest, MathML_FeatureDisabled) {
+  ScopedAIPageContentIncludeMathMLForTest disable_mathml(false);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math><mrow><mi>x</mi></mrow></math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  // With AIPageContentIncludeMathML disabled, no kMath nodes are extracted.
+  EXPECT_FALSE(FindNodeBySelector("math"));
+  // However, layout text inside the math element is still extracted
+  // (transformed to mathematical italic small x U+1D465 due to text-transform:
+  // math-auto).
+  EXPECT_TRUE(
+      TreeContainsTextSubstring(ContentRootNode(), String(u"\u{1D465}")));
+}
+
+TEST_F(AIPageContentAgentTest, MathML_InsideHtmlTable) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <table>"
+      "    <caption>Matrix Operations</caption>"
+      "    <tr>"
+      "      <td>Identity Matrix</td>"
+      "      <td>"
+      "        <math>"
+      "          <mtable>"
+      "            <mtr>"
+      "              <mtd><mn>1</mn></mtd>"
+      "              <mtd><mn>0</mn></mtd>"
+      "            </mtr>"
+      "            <mtr>"
+      "              <mtd><mn>0</mn></mtd>"
+      "              <mtd><mn>1</mn></mtd>"
+      "            </mtr>"
+      "          </mtable>"
+      "        </math>"
+      "      </td>"
+      "    </tr>"
+      "  </table>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  // Outer HTML table
+  const auto& table = *root.children_nodes[0];
+  CheckTableNode(table, "Matrix Operations");
+  ASSERT_EQ(table.children_nodes.size(), 2u);
+
+  const auto& caption_text = *table.children_nodes[0];
+  CheckTextNode(caption_text, "Matrix Operations");
+
+  const auto& row = *table.children_nodes[1];
+  CheckTableRowNode(row, mojom::blink::AIPageContentTableRowType::kBody);
+  ASSERT_EQ(row.children_nodes.size(), 2u);
+
+  // Cell 1: regular text
+  const auto& cell1 = *row.children_nodes[0];
+  CheckTableCellNode(cell1);
+  ASSERT_EQ(cell1.children_nodes.size(), 1u);
+  CheckTextNode(*cell1.children_nodes[0], "Identity Matrix");
+
+  // Cell 2: contains MathML matrix
+  const auto& cell2 = *row.children_nodes[1];
+  CheckTableCellNode(cell2);
+  ASSERT_EQ(cell2.children_nodes.size(), 1u);
+
+  const auto& math_node = *cell2.children_nodes[0];
+  CheckMathNode(math_node,
+                "<math><mtable><mtr><mtd><mn>1</mn></mtd><mtd><mn>0</mn></"
+                "mtd></mtr><mtr><mtd><mn>0</mn></mtd><mtd><mn>1</mn></mtd></"
+                "mtr></mtable></math>",
+                /*expected_is_block=*/false);
+  // As in MathML_TableAndMatrix, the <mtable> extracts as a standard table
+  // subtree beneath kMath.
+  ASSERT_EQ(math_node.children_nodes.size(), 1u);
+  const auto& math_table = *math_node.children_nodes[0];
+  CheckTableNode(math_table);
+  EXPECT_EQ(math_table.children_nodes.size(), 2u);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_InHeadingAndParagraph) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <h1>Euler's Identity: <math><msup><mi>e</mi><mrow><mi>i</mi><mi>π</"
+      "mi></mrow></msup><mo>+</mo><mn>1</mn><mo>=</mo><mn>0</mn></math></h1>"
+      "  <p>Consider <math><msqrt><mi>x</mi></msqrt></math> for real x.</p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 2u);
+
+  // Heading containing text and math
+  const auto& h1 = *root.children_nodes[0];
+  CheckHeadingNode(h1);
+  ASSERT_EQ(h1.children_nodes.size(), 2u);
+  CheckTextNode(*h1.children_nodes[0], "Euler's Identity: ");
+  const auto& math1 = *h1.children_nodes[1];
+  CheckMathNode(math1,
+                String(u"<math><msup><mi>e</mi><mrow><mi>i</mi><mi>\u03C0</"
+                       u"mi></mrow></msup><mo>+</mo><mn>1</mn><mo>=</mo>"
+                       u"<mn>0</mn></math>"),
+                /*expected_is_block=*/false);
+
+  // Paragraph containing text and math
+  const auto& p = *root.children_nodes[1];
+  CheckParagraphNode(p);
+  ASSERT_EQ(p.children_nodes.size(), 3u);
+  CheckTextNode(*p.children_nodes[0], "Consider ");
+  const auto& math2 = *p.children_nodes[1];
+  CheckMathNode(math2, "<math><msqrt><mi>x</mi></msqrt></math>",
+                /*expected_is_block=*/false);
+  CheckTextNode(*p.children_nodes[2], " for real x.");
+}
+
+TEST_F(AIPageContentAgentTest, MathML_AttributeStrippingAndPreservation) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math alttext='Quadratic formula' class='math-display' "
+      "style='font-size: 20px;' id='eq1' data-test='math' aria-label='Math "
+      "formula' display='block'>"
+      "    <mtable>"
+      "      <mtr>"
+      "        <mtd rowspan='2' columnspan='3' class='cell-class'>"
+      "          <mi mathvariant='bold' id='varX' "
+      "style='color:red'>x</mi>"
+      "          <mo stretchy='true' lspace='0.2em'>+</mo>"
+      "        </mtd>"
+      "      </mtr>"
+      "    </mtable>"
+      "  </math>"
+      "  <script>"
+      "    document.getElementById('eq1').setAttributeNS("
+      "        'http://example.com/ns', 'ns:alttext', 'collision');"
+      "    document.getElementById('eq1').setAttribute('ALTTEXT', 'upper');"
+      "  </script>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  // Verify alttext, mathvariant, rowspan, and columnspan are preserved while
+  // display, class, style, id, data-*, aria-*, stretchy, lspace, namespaced
+  // ns:alttext, and case-mismatched ALTTEXT are stripped.
+  CheckMathNode(
+      math_node,
+      "<math alttext=\"Quadratic formula\"><mtable><mtr><mtd rowspan=\"2\" "
+      "columnspan=\"3\"><mi mathvariant=\"bold\">x</mi><mo>+</mo></mtd></mtr>"
+      "</mtable></math>",
+      /*expected_is_block=*/true);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_OmitWhenExceedingSizeLimit) {
+  base::HistogramTester histogram_tester;
+
+  const String ten_k_xs(Vector<UChar>(10000, 'x'));
+  StringBuilder mathml_builder;
+  // ~100 KiB equation: exceeds the 64 KiB limit.
+  mathml_builder.Append("<body><math>");
+  for (int i = 0; i < 10; ++i) {
+    mathml_builder.Append("<mrow><mi>");
+    mathml_builder.Append(ten_k_xs);
+    mathml_builder.Append("</mi></mrow>");
+  }
+  mathml_builder.Append("</math></body>");
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), mathml_builder.ToString().Utf8(),
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node1 = *root.children_nodes[0];
+  // Because the serialized size exceeds 64 KiB, stripped_mathml must be
+  // omitted (null), while descendant text nodes are still extracted.
+  CheckMathNode(math_node1,
+                /*expected_stripped_mathml=*/String(),
+                /*expected_is_block=*/false);
+  ASSERT_EQ(math_node1.children_nodes.size(), 10u);
+  CheckTextNode(*math_node1.children_nodes[0], ten_k_xs);
+
+  // Verify MathSerializedSize is not recorded when serialization aborts.
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AIPageContent.MathSerializedSize", 0);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_WhitespaceHandlingInMtextVsContainer) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>\n"
+      "    <mrow>\n"
+      "      <mi>x</mi>\n"
+      "      <mo>=</mo>\n"
+      "      <ms>  str  </ms>\n"
+      "      <mtext>  if  </mtext>\n"
+      "      <mi>y</mi>\n"
+      "      <mo>&gt;</mo>\n"
+      "      <mn>1</mn>\n"
+      "    </mrow>\n"
+      "  </math>\n"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& math_node = *root.children_nodes[0];
+  // Verify indentation whitespace is stripped, <mtext> and <ms> spaces
+  // preserved, > escaped to &gt;.
+  CheckMathNode(math_node,
+                "<math><mrow><mi>x</mi><mo>=</mo><ms>  str  </ms><mtext>  if  "
+                "</mtext><mi>y</mi><mo>&gt;</mo><mn>1</mn></mrow></math>",
+                /*expected_is_block=*/false);
+
+  ASSERT_EQ(math_node.children_nodes.size(), 7u);
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D465}"));  // x
+  CheckTextNode(*math_node.children_nodes[1], "=");
+  CheckTextNode(*math_node.children_nodes[2], "  str  ");
+  CheckTextNode(*math_node.children_nodes[3], "  if  ");
+  CheckTextNode(*math_node.children_nodes[4], String(u"\u{1D466}"));  // y
+  CheckTextNode(*math_node.children_nodes[5], ">");
+  CheckTextNode(*math_node.children_nodes[6], "1");
+}
+
+TEST_F(AIPageContentAgentTest, MathML_EntityAndAttributeEscaping) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math alttext='f(x) &lt; g(x) &amp; \"test\" $x$'>"
+      "    <mrow>"
+      "      <mi>a</mi>"
+      "      <mo>&lt;</mo>"
+      "      <mi>b</mi>"
+      "      <mo>&amp;</mo>"
+      "      <mi>c</mi>"
+      "      <mtext>costs $5</mtext>"
+      "    </mrow>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  // '$' is escaped in both text and attribute values: left bare, a model
+  // reading this inside math delimiters would take it for the end of the
+  // equation.
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(
+      math_node,
+      "<math alttext=\"f(x) &lt; g(x) &amp; &quot;test&quot; &#36;x&#36;\">"
+      "<mrow><mi>a</mi><mo>&lt;</mo><mi>b</mi><mo>&amp;</mo><mi>c</mi>"
+      "<mtext>costs &#36;5</mtext></mrow></math>",
+      /*expected_is_block=*/false);
+  ASSERT_EQ(math_node.children_nodes.size(), 6u);
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D44E}"));  // a
+  CheckTextNode(*math_node.children_nodes[1], "<");
+  CheckTextNode(*math_node.children_nodes[2], String(u"\u{1D44F}"));  // b
+  CheckTextNode(*math_node.children_nodes[3], "&");
+  CheckTextNode(*math_node.children_nodes[4], String(u"\u{1D450}"));  // c
+  CheckTextNode(*math_node.children_nodes[5], "costs $5");
+}
+
+TEST_F(AIPageContentAgentTest, MathML_WrappedByHtmlAnchor) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <a href='https://example.com/math'>"
+      "    <math><mi>x</mi><mo>+</mo><mn>1</mn></math>"
+      "  </a>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& anchor_node = *root.children_nodes[0];
+  CheckAnchorNode(anchor_node, blink::KURL("https://example.com/math"), {});
+  ASSERT_EQ(anchor_node.children_nodes.size(), 1u);
+
+  const auto& math_node = *anchor_node.children_nodes[0];
+  CheckMathNode(math_node, "<math><mi>x</mi><mo>+</mo><mn>1</mn></math>",
+                /*expected_is_block=*/false);
+  ASSERT_EQ(math_node.children_nodes.size(), 3u);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_EmptyMathElement) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), "<body><math></math></body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node, "<math></math>", /*expected_is_block=*/false);
+  EXPECT_TRUE(math_node.children_nodes.empty());
+}
+
+TEST_F(AIPageContentAgentTest, MathML_ScriptAndStyleDropped) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <mi>x</mi>"
+      "    <script>var bad = 1;</script>"
+      "    <style>mi { color: red; }</style>"
+      "    <mtext>ok<script>var bad2 = 2;</script><style>b{}</style></mtext>"
+      "    <mo>+</mo>"
+      "    <mn>1</mn>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node,
+                "<math><mi>x</mi><mtext>ok</mtext><mo>+</mo><mn>1</mn></math>",
+                /*expected_is_block=*/false);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_ForeignElementsUnwrapped) {
+  // Verifies that foreign HTML/SVG elements inside MathML token elements are
+  // unwrapped to their visible text while stray/hidden text is omitted and
+  // nested <math> is serialized inline.
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      // Stray text outside token elements is omitted, whereas text in <mtd>
+      // is layout-backed and kept.
+      "    <mrow>stray</mrow>"
+      "    <mtable><mtr><mtd>1</mtd></mtr></mtable>"
+      // Foreign <svg><text> inside <mi> is unwrapped to its text.
+      "    <mi><svg><text>x</text></svg></mi>"
+      // Inside <mtext>, inline HTML tags are unwrapped while preserving
+      // spaces, hidden spans and SVG formatting whitespace are omitted, and
+      // nested <math> is serialized inline.
+      "    <mtext>if <b>n</b><span> </span>"
+      "<span style='display: none'>hidden</span>"
+      "<span style='visibility: hidden'>invisible</span>"
+      "<i>is</i> odd <svg>stray\n <text>w</text></svg> "
+      "<math><mi>k</mi></math></mtext>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(math_node,
+                "<math><mrow></mrow>"
+                "<mtable><mtr><mtd>1</mtd></mtr></mtable><mi>x</mi>"
+                "<mtext>if n is odd w <math><mi>k</mi></math></mtext></math>",
+                /*expected_is_block=*/false);
+  // Nested <math> inside <mtext> does not generate a duplicate kMath node.
+  EXPECT_FALSE(math_node.children_nodes.empty());
+  for (const auto& child : math_node.children_nodes) {
+    EXPECT_NE(child->content_attributes->attribute_type,
+              mojom::blink::AIPageContentAttributeType::kMath);
+  }
+}
+
+TEST_F(AIPageContentAgentTest, MathML_UnknownMathMLTagsPreserved) {
+  // Unrecognized or deprecated MathML tags (like <menclose> and <foo>) are
+  // parsed into the MathML namespace as MathMLElements and preserve their tag
+  // names and allowlisted attributes.
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math>"
+      "    <msup>"
+      "      <menclose notation='box' alttext='boxed x'><mi>x</mi></menclose>"
+      "      <foo><mn>2</mn></foo>"
+      "    </msup>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& math_node = *root.children_nodes[0];
+  CheckMathNode(
+      math_node,
+      "<math><msup><menclose alttext=\"boxed x\"><mi>x</mi></menclose>"
+      "<foo><mn>2</mn></foo></msup></math>",
+      /*expected_is_block=*/false);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_RecursionDepthCapped) {
+  base::HistogramTester histogram_tester;
+
+  // Override <mrow>'s default math display to inline to avoid slow O(N^3)
+  // MathML layout and deep block layout recursion on deeply nested rows.
+  StringBuilder html;
+  html.Append("<body><style>mrow { display: inline; }</style><math>");
+  // <math> is depth 1, 62 <mrow>s are depths 2..63, <mi> is depth 64, and its
+  // text node "x" is depth 65, one past the 64-level cap.
+  for (int i = 0; i < 62; ++i) {
+    html.Append("<mrow>");
+  }
+  html.Append("<mi>x</mi>");
+  for (int i = 0; i < 62; ++i) {
+    html.Append("</mrow>");
+  }
+  html.Append("</math></body>");
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), html.ToString().Utf8(),
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& math_node = *root.children_nodes[0];
+
+  // Exceeding the 64-level depth cap omits stripped_mathml so consumers fall
+  // back to descendant nodes rather than reading a truncated equation.
+  CheckMathNode(math_node, /*expected_stripped_mathml=*/String(),
+                /*expected_is_block=*/false);
+
+  ASSERT_EQ(math_node.children_nodes.size(), 1u);
+  // Mathematical italic small x (U+1D465)
+  CheckTextNode(*math_node.children_nodes[0], String(u"\u{1D465}"));
+
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AIPageContent.MathSerializedSize", 0);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_RecursionDepthAtCapSucceeds) {
+  base::HistogramTester histogram_tester;
+
+  // Override <mrow>'s default math display to inline to avoid slow O(N^3)
+  // MathML layout and deep block layout recursion on deeply nested rows.
+  StringBuilder html;
+  StringBuilder expected;
+  html.Append("<body><style>mrow { display: inline; }</style><math>");
+  expected.Append("<math>");
+  // <math> is depth 1, 61 <mrow>s are depths 2..62, <mi> is depth 63, and its
+  // text node "x" is depth 64 (right at the 64-level cap).
+  for (int i = 0; i < 61; ++i) {
+    html.Append("<mrow>");
+    expected.Append("<mrow>");
+  }
+  html.Append("<mi>x</mi>");
+  expected.Append("<mi>x</mi>");
+  for (int i = 0; i < 61; ++i) {
+    html.Append("</mrow>");
+    expected.Append("</mrow>");
+  }
+  html.Append("</math></body>");
+  expected.Append("</math>");
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), html.ToString().Utf8(),
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  CheckMathNode(*root.children_nodes[0], expected.ToString(),
+                /*expected_is_block=*/false);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AIPageContent.MathSerializedSize", 1);
+}
+
+TEST_F(AIPageContentAgentTest, MathML_WebkitTextSecurityRedacts) {
+  // Verifies that -webkit-text-security on a <math> subtree redacts masked
+  // token elements from both stripped_mathml and child text nodes, and that
+  // redaction persists if the masking style is later removed.
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <math id='masked_math' style='-webkit-text-security: disc;'>"
+      "    <mi>x</mi><mo>=</mo><mn>42</mn>"
+      "  </math>"
+      "  <math>"
+      "    <mi>y</mi><mo>=</mo>"
+      "    <mtext id='masked_mtext' style='-webkit-text-security: disc;'>"
+      "secret</mtext>"
+      "  </math>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 2u);
+
+  // 1. <math> with -webkit-text-security: all masked token children (<mi>,
+  // <mo>, <mn>) are omitted from stripped_mathml and children_nodes.
+  const auto& redacted_math = *root.children_nodes[0];
+  CheckMathNode(redacted_math, "<math></math>", /*expected_is_block=*/false);
+  EXPECT_TRUE(redacted_math.children_nodes.empty());
+
+  // 2. <math> with redacted descendants: omits redacted token elements from
+  // stripped_mathml and children_nodes while preserving unredacted siblings.
+  const auto& partial_math = *root.children_nodes[1];
+  CheckMathNode(partial_math, "<math><mi>y</mi><mo>=</mo></math>",
+                /*expected_is_block=*/false);
+  ASSERT_EQ(partial_math.children_nodes.size(), 2u);
+  CheckTextNode(*partial_math.children_nodes[0], String(u"\u{1D466}"));  // y
+  CheckTextNode(*partial_math.children_nodes[1], "=");
+
+  // 3. Remove the masking style (simulating a "show password" toggle) and
+  // verify redaction persists.
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  document->getElementById(AtomicString("masked_math"))
+      ->setAttribute(html_names::kStyleAttr,
+                     AtomicString("-webkit-text-security: none;"));
+  document->getElementById(AtomicString("masked_mtext"))
+      ->setAttribute(html_names::kStyleAttr,
+                     AtomicString("-webkit-text-security: none;"));
+  document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  GetAIPageContent();
+
+  const auto& root2 = ContentRootNode();
+  ASSERT_EQ(root2.children_nodes.size(), 2u);
+  CheckMathNode(*root2.children_nodes[0], "<math></math>",
+                /*expected_is_block=*/false);
+  EXPECT_TRUE(root2.children_nodes[0]->children_nodes.empty());
+  CheckMathNode(*root2.children_nodes[1], "<math><mi>y</mi><mo>=</mo></math>",
+                /*expected_is_block=*/false);
+  ASSERT_EQ(root2.children_nodes[1]->children_nodes.size(), 2u);
+}
+
+TEST_F(AIPageContentAgentTest, NativeModalDialog) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
       "<body>"
@@ -2084,11 +3376,100 @@ TEST_F(AIPageContentAgentTest, TopLayerContainer) {
   CheckContainerNode(backdrop);
 
   const auto& dialog = *root.children_nodes[1];
-  CheckContainerNode(dialog);
+  CheckModalDialogNode(dialog);
 
   ASSERT_EQ(dialog.children_nodes.size(), 1u);
   const auto& dialog_text = *dialog.children_nodes[0];
   CheckTextNode(dialog_text, "This is a dialog.");
+}
+
+TEST_F(AIPageContentAgentTest, NativeModelessDialog) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <dialog id='welcomeDialog'>This is a modeless dialog.</dialog>"
+      "  <script>"
+      "    const dialog = document.getElementById('welcomeDialog');"
+      "    dialog.show();"
+      "  </script>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& dialog = *root.children_nodes[0];
+  CheckModelessDialogNode(dialog);
+
+  ASSERT_EQ(dialog.children_nodes.size(), 1u);
+  const auto& dialog_text = *dialog.children_nodes[0];
+  CheckTextNode(dialog_text, "This is a modeless dialog.");
+}
+
+TEST_F(AIPageContentAgentTest, AriaModalDialog) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <div role='dialog' aria-modal='true'>This is an ARIA modal dialog."
+      "</div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& dialog = *root.children_nodes[0];
+  CheckModalDialogNode(dialog);
+
+  ASSERT_EQ(dialog.children_nodes.size(), 1u);
+  const auto& dialog_text = *dialog.children_nodes[0];
+  CheckTextNode(dialog_text, "This is an ARIA modal dialog.");
+}
+
+TEST_F(AIPageContentAgentTest, AriaModelessDialog) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <div role='dialog'>This is an ARIA modeless dialog.</div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& dialog = *root.children_nodes[0];
+  CheckModelessDialogNode(dialog);
+
+  ASSERT_EQ(dialog.children_nodes.size(), 1u);
+  const auto& dialog_text = *dialog.children_nodes[0];
+  CheckTextNode(dialog_text, "This is an ARIA modeless dialog.");
+}
+
+TEST_F(AIPageContentAgentTest, AriaAlertDialogDefaultsToModal) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <div role='alertdialog'>This is an ARIA alert dialog.</div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& dialog = *root.children_nodes[0];
+  CheckModalDialogNode(dialog);
+
+  ASSERT_EQ(dialog.children_nodes.size(), 1u);
+  const auto& dialog_text = *dialog.children_nodes[0];
+  CheckTextNode(dialog_text, "This is an ARIA alert dialog.");
 }
 
 TEST_F(AIPageContentAgentTest, TableWithAnonymousCells) {
@@ -2209,6 +3590,14 @@ TEST_F(AIPageContentAgentTest, ContentVisibilityHiddenIframeActionable) {
   // when display locks block layout/prepaint on children.
   EXPECT_TRUE(iframe_node.children_nodes.empty());
   ASSERT_TRUE(iframe_node.content_attributes->geometry);
+  ASSERT_TRUE(iframe_node.content_attributes->iframe_data->content);
+  EXPECT_TRUE(iframe_node.content_attributes->iframe_data->content
+                  ->is_local_frame_data());
+  // Display-locked iframes still provide frame data for browser conversion.
+  EXPECT_GT(iframe_node.content_attributes->iframe_data->content
+                ->get_local_frame_data()
+                ->default_line_height_px,
+            0u);
 
   const auto& visible_text_node = *root.children_nodes[1];
   CheckTextNode(visible_text_node, "  visible text");
@@ -2228,20 +3617,124 @@ TEST_F(AIPageContentAgentTest, ContentVisibilityAuto) {
       "      content-visibility: auto"
       "    }"
       "  </style>"
-      "  <div id=foo><div>far text</div></div>"
+      "  <p id=foo>far text</p>"
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
   GetAIPageContent();
 
   const auto& root = ContentRootNode();
-  EXPECT_EQ(root.children_nodes.size(), 1u);
+  ASSERT_EQ(root.children_nodes.size(), 1u);
 
-  const auto& text_node = *root.children_nodes[0];
+  const auto& foo_node = *root.children_nodes[0];
+  CheckParagraphNode(foo_node);
+  EXPECT_TRUE(foo_node.children_nodes.empty());
+}
+
+TEST_F(AIPageContentAgentTest, ContentVisibilityAutoInsideIframe) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <iframe srcdoc='"
+      "    <style>"
+      "      #foo {"
+      "        position: relative;"
+      "        top: 8000px;"
+      "        content-visibility: auto;"
+      "      }"
+      "    </style>"
+      "    <p id=foo>far text</p>"
+      "  '></iframe>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& iframe_node = *root.children_nodes[0];
+  EXPECT_EQ(iframe_node.content_attributes->attribute_type,
+            mojom::blink::AIPageContentAttributeType::kIframe);
+  ASSERT_EQ(iframe_node.children_nodes.size(), 1u);
+  const auto& iframe_root = *iframe_node.children_nodes[0];
+
+  ASSERT_EQ(iframe_root.children_nodes.size(), 1u);
+  const auto& foo_node = *iframe_root.children_nodes[0];
+  CheckParagraphNode(foo_node);
+  EXPECT_TRUE(foo_node.children_nodes.empty());
+}
+
+TEST_F(AIPageContentAgentTest, ContentVisibilityAutoFlagDisabled) {
+  ScopedAIPageContentSkipContentVisibilityAutoForTest scoped_feature(false);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <style>"
+      "    #foo {"
+      "      position: relative;"
+      "      top: 8000px;"
+      "      content-visibility: auto"
+      "    }"
+      "  </style>"
+      "  <p id=foo>far text</p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& foo_node = *root.children_nodes[0];
+  CheckParagraphNode(foo_node);
+  ASSERT_EQ(foo_node.children_nodes.size(), 1u);
+
+  const auto& text_node = *foo_node.children_nodes[0];
   CheckTextNode(text_node, "far text");
+}
 
-  const auto& attributes = *text_node.content_attributes;
-  EXPECT_TRUE(attributes.dom_node_id.has_value());
+TEST_F(AIPageContentAgentTest, ContentVisibilityAutoWithHiddenUntilFound) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <style>"
+      "    #foo {"
+      "      position: relative;"
+      "      top: 8000px;"
+      "      content-visibility: auto;"
+      "    }"
+      "  </style>"
+      "  <div hidden=until-found>outside hidden text</div>"
+      "  <div id=foo>"
+      "    <div hidden=until-found>inside auto hidden text</div>"
+      "  </div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  EXPECT_TRUE(TreeContainsTextSubstring(root, "outside hidden text"));
+  EXPECT_FALSE(TreeContainsTextSubstring(root, "inside auto hidden text"));
+}
+
+TEST_F(AIPageContentAgentTest, ClosedDetails) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <details>"
+      "    <summary>summary text</summary>"
+      "    details hidden text"
+      "  </details>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  EXPECT_TRUE(TreeContainsTextSubstring(root, "summary text"));
+  EXPECT_TRUE(TreeContainsTextSubstring(root, "details hidden text"));
 }
 
 TEST_F(AIPageContentAgentTest, HiddenUntilFound) {
@@ -2337,13 +3830,9 @@ TEST_F(AIPageContentAgentTest, HiddenUntilFoundGeometry) {
        mojom::blink::AIPageContentAnnotatedRole::kContentHidden});
   EXPECT_EQ(hidden_container.children_nodes.size(), 1u);
 
-  // The hidden container continues to have an empty layout size even when
-  // display locks are forced.
   ASSERT_TRUE(hidden_container.content_attributes->geometry);
   const auto& hidden_container_geometry =
       *hidden_container.content_attributes->geometry;
-  EXPECT_TRUE(hidden_container_geometry.outer_bounding_box.IsEmpty());
-  EXPECT_TRUE(hidden_container_geometry.visible_bounding_box.IsEmpty());
 
   const auto& hidden_text_node = *hidden_container.children_nodes[0];
   CheckTextNode(hidden_text_node, "hidden text");
@@ -2354,6 +3843,14 @@ TEST_F(AIPageContentAgentTest, HiddenUntilFoundGeometry) {
                     gfx::Point(0, 0));
   EXPECT_FALSE(hidden_text_geometry.outer_bounding_box.IsEmpty());
   EXPECT_TRUE(hidden_text_geometry.visible_bounding_box.IsEmpty());
+
+  // The container's own layout size is empty. APC repairs its outer box from
+  // the hidden descendant, but does not give it visible geometry or fragments.
+  EXPECT_EQ(hidden_container_geometry.outer_bounding_box,
+            hidden_text_geometry.outer_bounding_box);
+  EXPECT_TRUE(hidden_container_geometry.visible_bounding_box.IsEmpty());
+  EXPECT_TRUE(
+      hidden_container_geometry.fragment_visible_bounding_boxes.empty());
 
   const auto& visible_text_node = *root.children_nodes[1];
   CheckTextNode(visible_text_node, "visible text");
@@ -2432,6 +3929,45 @@ TEST_F(AIPageContentAgentTest, HiddenUntilFoundOnIframe) {
 
   const auto& hidden_text_node = *iframe_root.children_nodes[0];
   CheckTextNode(hidden_text_node, "hidden text");
+}
+
+TEST_F(AIPageContentAgentTest, HiddenUntilFoundAcrossMultipleFrames) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <div hidden=until-found>main hidden text</div>"
+      "  <iframe srcdoc='<div hidden=until-found>iframe 1 hidden "
+      "text</div>'></iframe>"
+      "  <iframe srcdoc='<div hidden=until-found>iframe 2 hidden "
+      "text</div>'></iframe>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  EXPECT_TRUE(TreeContainsTextSubstring(root, "main hidden text"));
+  EXPECT_TRUE(TreeContainsTextSubstring(root, "iframe 1 hidden text"));
+  EXPECT_TRUE(TreeContainsTextSubstring(root, "iframe 2 hidden text"));
+
+  Document* main_doc = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(main_doc);
+  EXPECT_FALSE(
+      main_doc->GetDisplayLockDocumentState().ActivatableDisplayLocksForced(
+          /*is_auto=*/true));
+  EXPECT_FALSE(
+      main_doc->GetDisplayLockDocumentState().ActivatableDisplayLocksForced(
+          /*is_auto=*/false));
+  main_doc->View()->ForAllChildLocalFrameViews([](LocalFrameView& frame_view) {
+    if (Document* child_doc = frame_view.GetFrame().GetDocument()) {
+      EXPECT_FALSE(child_doc->GetDisplayLockDocumentState()
+                       .ActivatableDisplayLocksForced(
+                           /*is_auto=*/true));
+      EXPECT_FALSE(child_doc->GetDisplayLockDocumentState()
+                       .ActivatableDisplayLocksForced(
+                           /*is_auto=*/false));
+    }
+  });
 }
 
 #if DCHECK_IS_ON()
@@ -2621,6 +4157,41 @@ TEST_F(AIPageContentAgentTest, VisibilityHiddenOnIframe) {
   EXPECT_EQ(root.children_nodes.size(), 0u);
 }
 
+TEST_F(AIPageContentAgentTest,
+       SkipUnclickableFixedOverlaysRespectsFeatureFlag) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <body style="margin: 0;">
+          <div id="unclickable"
+               style="position: fixed; inset: 0; pointer-events: none;">
+            Readable text
+          </div>
+          <div id="clickable" style="position: fixed;"></div>
+        </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  {
+    ScopedAIPageContentSkipUnclickableFixedOverlaysForTest disable_feature(
+        false);
+    GetAIPageContentWithActionableElements();
+
+    // Preserve the legacy output while the feature is off.
+    EXPECT_TRUE(FindNodeBySelector("#unclickable"));
+  }
+
+  {
+    ScopedAIPageContentSkipUnclickableFixedOverlaysForTest enable_feature(true);
+    GetAIPageContentWithActionableElements();
+
+    // Flatten the pointer-transparent wrapper without dropping its text.
+    ExpectSelectorNotInApcOutput("#unclickable");
+    EXPECT_TRUE(TreeContainsTextSubstring(ContentRootNode(), "Readable text"));
+    EXPECT_TRUE(FindNodeBySelector("#clickable"));
+  }
+}
+
 TEST_F(AIPageContentAgentTest, NoGeometry) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
@@ -2680,9 +4251,8 @@ TEST_F(AIPageContentAgentTest, FormWithTextInput) {
             "LI");
   EXPECT_EQ(text_input1.content_attributes->form_control_data->field_value,
             "Lorem");
-  EXPECT_EQ(
-      text_input1.content_attributes->form_control_data->redaction_decision,
-      mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
+  EXPECT_EQ(text_input1.content_attributes->redaction_decision,
+            mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
   EXPECT_FALSE(text_input1.content_attributes->form_control_data->is_required);
   EXPECT_EQ(text_input1.children_nodes.size(), 1u);
   CheckContainerNode(*text_input1.children_nodes[0]);
@@ -2697,9 +4267,8 @@ TEST_F(AIPageContentAgentTest, FormWithTextInput) {
             "ID");
   EXPECT_EQ(text_input2.content_attributes->form_control_data->field_value,
             "Ipsum");
-  EXPECT_EQ(
-      text_input2.content_attributes->form_control_data->redaction_decision,
-      mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
+  EXPECT_EQ(text_input2.content_attributes->redaction_decision,
+            mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
   EXPECT_TRUE(text_input2.content_attributes->form_control_data->is_required);
   EXPECT_EQ(text_input2.children_nodes.size(), 1u);
   CheckContainerNode(*text_input2.children_nodes[0]);
@@ -2828,6 +4397,68 @@ TEST_F(AIPageContentAgentTest, NativeReadOnlyTextInput) {
   EXPECT_TRUE(input->content_attributes->form_control_data->is_readonly);
 }
 
+TEST_F(AIPageContentAgentTest, FrameDefaultLineHeightUsesCssPixels) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<html style='font-size: 10px; line-height: 24px; zoom: 2'>"
+      "<body>"
+      // CSS zoom scales layout values internally, so this verifies APC reports
+      // the author-facing CSS px value rather than the zoomed layout value.
+      "  <input id='input' type='text' "
+      "style='font-size: 10px'>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto* input = FindNodeBySelector("#input");
+  ASSERT_TRUE(input);
+  CheckFormControlNode(*input, mojom::blink::FormControlType::kInputText);
+  // The default line height is frame data because popups are frame-owned.
+  EXPECT_EQ(Content()->frame_data->default_line_height_px, 24u);
+}
+
+TEST_F(AIPageContentAgentTest,
+       FrameDefaultLineHeightFallsBackWithoutDocumentElementLayoutObject) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<html style='display: none'>"
+      "<body>"
+      // The <html> element has no LayoutObject when it is display:none.
+      // APC should still emit frame data instead of crashing the renderer.
+      "  <input id='input' type='text'>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  ASSERT_TRUE(Content()->frame_data);
+  // Without a <html> LayoutObject, APC uses a fixed fallback row size.
+  EXPECT_EQ(Content()->frame_data->default_line_height_px, 12u);
+}
+
+TEST_F(AIPageContentAgentTest,
+       FrameDefaultLineHeightFallsBackWithoutDocumentElement) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<html>"
+      "<body>"
+      "  <input id='input' type='text'>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  ASSERT_TRUE(document->documentElement());
+  // APC can still serialize from the frame LayoutView after script removes
+  // the document element, but no author line-height source remains.
+  document->documentElement()->remove();
+
+  GetAIPageContent();
+
+  ASSERT_TRUE(Content()->frame_data);
+  EXPECT_EQ(Content()->frame_data->default_line_height_px, 12u);
+}
+
 TEST_F(AIPageContentAgentTest, AriaCheckedDoesNotOverrideNativeCheckbox) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
@@ -2878,7 +4509,7 @@ TEST_F(AIPageContentAgentTest, FormWithSelect) {
 
   const auto& select = *form.children_nodes[0];
   CheckFormControlNode(select, mojom::blink::FormControlType::kSelectOne);
-  EXPECT_EQ(select.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(select.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
 
   const auto& select_options =
@@ -2904,8 +4535,7 @@ TEST_F(AIPageContentAgentTest, FormWithCheckbox) {
       "  <form name='vehicles'>"
       "    <input type='checkbox' id='vehicle1' name='vehicle1' value='Bike'>"
       "    <label for='vehicle1'>I have a bike</label><br>"
-      "    <input type='checkbox' id='vehicle2' name='vehicle2' value='Car' "
-      "     checked>"
+      "    <input type='checkbox' id='vehicle2' name='vehicle2' checked>"
       "    <label for='vehicle2'>I have a car</label><br>"
       "  </form>"
       "</body>",
@@ -2932,7 +4562,7 @@ TEST_F(AIPageContentAgentTest, FormWithCheckbox) {
   EXPECT_EQ(checkbox1.content_attributes->form_control_data->field_name,
             "vehicle1");
   EXPECT_EQ(checkbox1.content_attributes->form_control_data->field_value,
-            "Bike");
+            nullptr);
   EXPECT_FALSE(checkbox1.content_attributes->form_control_data->is_checked);
   EXPECT_EQ(checkbox1.children_nodes.size(), 0u);
 
@@ -2944,7 +4574,7 @@ TEST_F(AIPageContentAgentTest, FormWithCheckbox) {
   EXPECT_EQ(checkbox2.content_attributes->form_control_data->field_name,
             "vehicle2");
   EXPECT_EQ(checkbox2.content_attributes->form_control_data->field_value,
-            "Car");
+            nullptr);
   EXPECT_TRUE(checkbox2.content_attributes->form_control_data->is_checked);
   EXPECT_EQ(checkbox2.children_nodes.size(), 0u);
 
@@ -2958,8 +4588,7 @@ TEST_F(AIPageContentAgentTest, FormWithRadio) {
       "  <form name='vehicles'>"
       "    <input type='radio' id='vehicle1' name='vehicle1' value='Bike'>"
       "    <label for='vehicle1'>I have a bike</label><br>"
-      "    <input type='radio' id='vehicle2' name='vehicle2' value='Car' "
-      "     checked>"
+      "    <input type='radio' id='vehicle2' name='vehicle2' checked>"
       "    <label for='vehicle2'>I have a car</label><br>"
       "  </form>"
       "</body>",
@@ -2984,8 +4613,8 @@ TEST_F(AIPageContentAgentTest, FormWithRadio) {
   CheckFormControlNode(radio1, mojom::blink::FormControlType::kInputRadio);
   EXPECT_EQ(radio1.content_attributes->form_control_data->field_name,
             "vehicle1");
-  EXPECT_EQ(radio1.content_attributes->form_control_data->field_value, "Bike");
-  EXPECT_EQ(radio1.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(radio1.content_attributes->form_control_data->field_value, nullptr);
+  EXPECT_EQ(radio1.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
   EXPECT_FALSE(radio1.content_attributes->form_control_data->is_checked);
   EXPECT_EQ(radio1.children_nodes.size(), 0u);
@@ -2996,7 +4625,7 @@ TEST_F(AIPageContentAgentTest, FormWithRadio) {
   CheckFormControlNode(radio2, mojom::blink::FormControlType::kInputRadio);
   EXPECT_EQ(radio2.content_attributes->form_control_data->field_name,
             "vehicle2");
-  EXPECT_EQ(radio2.content_attributes->form_control_data->field_value, "Car");
+  EXPECT_EQ(radio2.content_attributes->form_control_data->field_value, nullptr);
   EXPECT_TRUE(radio2.content_attributes->form_control_data->is_checked);
   EXPECT_EQ(radio2.children_nodes.size(), 0u);
 
@@ -3034,7 +4663,7 @@ TEST_F(AIPageContentAgentTest, FormWithPassword) {
             "Enter password");
   EXPECT_EQ(password.content_attributes->form_control_data->field_value,
             nullptr);
-  EXPECT_EQ(password.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(password.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_HasBeenPassword);
   EXPECT_EQ(password.children_nodes.size(), 0u);
 
@@ -3070,8 +4699,7 @@ TEST_F(AIPageContentAgentTest, FormWithPassword) {
   EXPECT_EQ(
       revealed_password.content_attributes->form_control_data->field_value,
       nullptr);
-  EXPECT_EQ(revealed_password.content_attributes->form_control_data
-                ->redaction_decision,
+  EXPECT_EQ(revealed_password.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_HasBeenPassword);
   EXPECT_EQ(revealed_password.children_nodes.size(), 0u);
 
@@ -3098,9 +4726,8 @@ TEST_F(AIPageContentAgentTest, FormWithPassword) {
             "Enter password");
   EXPECT_EQ(empty_password.content_attributes->form_control_data->field_value,
             "");
-  EXPECT_EQ(
-      empty_password.content_attributes->form_control_data->redaction_decision,
-      mojom::AIPageContentRedactionDecision::kUnredacted_EmptyPassword);
+  EXPECT_EQ(empty_password.content_attributes->redaction_decision,
+            mojom::AIPageContentRedactionDecision::kUnredacted_EmptyPassword);
   EXPECT_EQ(empty_password.children_nodes.size(), 1u);
 }
 
@@ -3136,7 +4763,7 @@ TEST_F(AIPageContentAgentTest, FormWithWebkitTextSecurityRedactsAndPersists) {
             "Enter secret");
   EXPECT_EQ(field.content_attributes->form_control_data->field_value, nullptr);
   EXPECT_EQ(
-      field.content_attributes->form_control_data->redaction_decision,
+      field.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
 
   // Now remove the masking style (simulating a "show password" eye icon).
@@ -3162,7 +4789,7 @@ TEST_F(AIPageContentAgentTest, FormWithWebkitTextSecurityRedactsAndPersists) {
   CheckFormControlNode(field2, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field2.content_attributes->form_control_data->field_value, nullptr);
   EXPECT_EQ(
-      field2.content_attributes->form_control_data->redaction_decision,
+      field2.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
 }
 
@@ -3195,7 +4822,7 @@ TEST_F(AIPageContentAgentTest, FormWithMaskedValuePatternRedactsAndPersists) {
   const auto& field = *form.children_nodes[0];
   CheckFormControlNode(field, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 
   // Now set an unmasked value; the field should remain redacted since it was
@@ -3216,7 +4843,7 @@ TEST_F(AIPageContentAgentTest, FormWithMaskedValuePatternRedactsAndPersists) {
   const auto& field2 = *form2.children_nodes[0];
   CheckFormControlNode(field2, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field2.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field2.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field2.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 }
 
@@ -3243,7 +4870,7 @@ TEST_F(AIPageContentAgentTest, FormWithAllMaskCharactersRedacts) {
   const auto& field = *form.children_nodes[0];
   CheckFormControlNode(field, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 }
 
@@ -3270,7 +4897,7 @@ TEST_F(AIPageContentAgentTest, FormWithMaskedValuePatternWithSpaceNotRedacted) {
   const auto& field = *form.children_nodes[0];
   CheckFormControlNode(field, mojom::blink::FormControlType::kInputText);
   EXPECT_NE(field.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
 }
 
@@ -3297,7 +4924,7 @@ TEST_F(AIPageContentAgentTest, FormWithEarlyJSMaskedValueRedacts) {
   const auto& field = *form.children_nodes[0];
   CheckFormControlNode(field, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 }
 
@@ -3323,7 +4950,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordJSBecomesEmptyThenRedactsAgain) {
   const auto& field = *form.children_nodes[0];
   CheckFormControlNode(field, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 
   Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
@@ -3342,7 +4969,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordJSBecomesEmptyThenRedactsAgain) {
   CheckFormControlNode(field2, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field2.content_attributes->form_control_data->field_value, "");
   EXPECT_EQ(
-      field2.content_attributes->form_control_data->redaction_decision,
+      field2.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kUnredacted_EmptyCustomPassword);
 
   input_element->SetValue("notmaskedanymore");
@@ -3356,7 +4983,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordJSBecomesEmptyThenRedactsAgain) {
   const auto& field3 = *form3.children_nodes[0];
   CheckFormControlNode(field3, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field3.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field3.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field3.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 }
 
@@ -3392,10 +5019,10 @@ TEST_F(AIPageContentAgentTest, CustomPasswordJSPlainTextThenMaskedAgain) {
   const auto& field2 = *form2.children_nodes[0];
   CheckFormControlNode(field2, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field2.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field2.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field2.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 
-  input_element->SetValue(String::FromUTF8("••••z"));
+  input_element->SetValue(String::FromUtf8("••••z"));
   document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
 
   GetAIPageContent();
@@ -3406,7 +5033,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordJSPlainTextThenMaskedAgain) {
   const auto& field3 = *form3.children_nodes[0];
   CheckFormControlNode(field3, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field3.content_attributes->form_control_data->field_value, nullptr);
-  EXPECT_EQ(field3.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(field3.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_JS);
 }
 
@@ -3433,7 +5060,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordCSSBecomesEmptyThenRedactsAgain) {
   CheckFormControlNode(field, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field.content_attributes->form_control_data->field_value, nullptr);
   EXPECT_EQ(
-      field.content_attributes->form_control_data->redaction_decision,
+      field.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
 
   Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
@@ -3452,7 +5079,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordCSSBecomesEmptyThenRedactsAgain) {
   CheckFormControlNode(field2, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field2.content_attributes->form_control_data->field_value, "");
   EXPECT_EQ(
-      field2.content_attributes->form_control_data->redaction_decision,
+      field2.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kUnredacted_EmptyCustomPassword);
 
   input_element->setAttribute(html_names::kStyleAttr,
@@ -3469,7 +5096,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordCSSBecomesEmptyThenRedactsAgain) {
   CheckFormControlNode(field3, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field3.content_attributes->form_control_data->field_value, nullptr);
   EXPECT_EQ(
-      field3.content_attributes->form_control_data->redaction_decision,
+      field3.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
 }
 
@@ -3508,7 +5135,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordCSSPlainTextThenMaskedAgain) {
   CheckFormControlNode(field2, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field2.content_attributes->form_control_data->field_value, nullptr);
   EXPECT_EQ(
-      field2.content_attributes->form_control_data->redaction_decision,
+      field2.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
 
   input_element->setAttribute(html_names::kStyleAttr,
@@ -3525,7 +5152,7 @@ TEST_F(AIPageContentAgentTest, CustomPasswordCSSPlainTextThenMaskedAgain) {
   CheckFormControlNode(field3, mojom::blink::FormControlType::kInputText);
   EXPECT_EQ(field3.content_attributes->form_control_data->field_value, nullptr);
   EXPECT_EQ(
-      field3.content_attributes->form_control_data->redaction_decision,
+      field3.content_attributes->redaction_decision,
       mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
 }
 
@@ -3614,7 +5241,7 @@ TEST_F(AIPageContentAgentTest, InteractiveElementsTextArea) {
 
   const auto& text_area = *root.children_nodes[0];
   CheckFormControlNode(text_area, mojom::blink::FormControlType::kTextArea);
-  EXPECT_EQ(text_area.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(text_area.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
   CheckHitTestableAndInteractive(text_area,
                                  {ClickabilityReason::kClickableControl});
@@ -3646,10 +5273,11 @@ TEST_F(AIPageContentAgentTest, InteractiveElementsButton) {
 
   const auto& button = *root.children_nodes[0];
   CheckFormControlNode(button, mojom::blink::FormControlType::kButtonSubmit);
-  EXPECT_EQ(button.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(button.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
   CheckHitTestableAndInteractive(button,
-                                 {ClickabilityReason::kClickableControl});
+                                 {ClickabilityReason::kClickableControl,
+                                  ClickabilityReason::kHoverPseudoClass});
   EXPECT_TRUE(button.content_attributes->node_interaction_info->is_focusable);
 
   ASSERT_EQ(button.children_nodes.size(), 1u);
@@ -3735,6 +5363,88 @@ TEST_F(AIPageContentAgentTest, Selection) {
             paragraph2.children_nodes[0]->content_attributes->dom_node_id);
   EXPECT_EQ(selection.start_offset, 10);
   EXPECT_EQ(selection.end_offset, 9);
+}
+
+TEST_F(AIPageContentAgentTest, SelectionFromEditContext) {
+  // Editors using EditContext may keep their selection out of the DOM. A
+  // backwards selection is returned in order.
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <div id='editor'></div>"
+      "  <script>"
+      "    const editor = document.getElementById('editor');"
+      "    editor.editContext = new EditContext("
+      "        {text: 'Hello world', selectionStart: 11, selectionEnd: 6});"
+      "    editor.focus();"
+      "  </script>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& frame_interaction_info =
+      Content()->frame_data->frame_interaction_info;
+  ASSERT_TRUE(frame_interaction_info->selection);
+  const auto& selection = *frame_interaction_info->selection;
+  EXPECT_EQ(selection.selected_text, "world");
+  const DOMNodeId editor_id = DOMNodeIds::IdForNode(
+      helper_.LocalMainFrame()->GetFrame()->GetDocument()->getElementById(
+          AtomicString("editor")));
+  EXPECT_EQ(selection.start_dom_node_id, editor_id);
+  EXPECT_EQ(selection.end_dom_node_id, editor_id);
+  EXPECT_EQ(selection.start_offset, 6);
+  EXPECT_EQ(selection.end_offset, 11);
+}
+
+TEST_F(AIPageContentAgentTest, EditContextSelectionPreferredOverDOMSelection) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <p id='dom'>DOM text</p>"
+      "  <div id='editor'></div>"
+      "  <script>"
+      "    const editor = document.getElementById('editor');"
+      "    editor.editContext = new EditContext("
+      "        {text: 'Hello world', selectionStart: 6, selectionEnd: 11});"
+      "    editor.focus();"
+      "    const text = document.getElementById('dom').firstChild;"
+      "    getSelection().setBaseAndExtent(text, 0, text, 3);"
+      "  </script>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& frame_interaction_info =
+      Content()->frame_data->frame_interaction_info;
+  ASSERT_TRUE(frame_interaction_info->selection);
+  EXPECT_EQ(frame_interaction_info->selection->selected_text, "world");
+}
+
+TEST_F(AIPageContentAgentTest, DOMSelectionUsedWhenEditContextSelectionEmpty) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <p id='dom'>DOM text</p>"
+      "  <div id='editor'></div>"
+      "  <script>"
+      "    const editor = document.getElementById('editor');"
+      "    editor.editContext = new EditContext("
+      "        {text: 'Hello world', selectionStart: 5, selectionEnd: 5});"
+      "    editor.focus();"
+      "    const text = document.getElementById('dom').firstChild;"
+      "    getSelection().setBaseAndExtent(text, 0, text, 3);"
+      "  </script>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& frame_interaction_info =
+      Content()->frame_data->frame_interaction_info;
+  ASSERT_TRUE(frame_interaction_info->selection);
+  EXPECT_EQ(frame_interaction_info->selection->selected_text, "DOM");
 }
 
 TEST_F(AIPageContentAgentTest, SelectionInIframe) {
@@ -3944,9 +5654,9 @@ TEST_F(AIPageContentAgentTest, MetaTags) {
   document.getElementById(AtomicString("nullcontent"))
       ->setAttribute(html_names::kContentAttr, g_null_atom);
 
-  mojom::blink::AIPageContentOptions options;
-  options.max_meta_elements = 32;
-  GetAIPageContent(options);
+  auto options = mojom::blink::AIPageContentOptions::New();
+  options->max_meta_elements = 32;
+  GetAIPageContent(std::move(options));
 
   EXPECT_EQ(Content()->frame_data->meta_data.size(), 5u);
 
@@ -4005,9 +5715,9 @@ TEST_F(AIPageContentAgentTest, NestedIframesMetaTags) {
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
-  mojom::blink::AIPageContentOptions options;
-  options.max_meta_elements = 32;
-  GetAIPageContent(options);
+  auto options = mojom::blink::AIPageContentOptions::New();
+  options->max_meta_elements = 32;
+  GetAIPageContent(std::move(options));
 
   EXPECT_EQ(Content()->frame_data->meta_data.size(), 1u);
 
@@ -4057,9 +5767,8 @@ TEST_F(AIPageContentAgentTest, NodeIdAllowlist_DefaultModeTypePolicy) {
   // descendants.
   LoadNodeIdPolicyParagraphFixture();
 
-  auto options = CreateNodeIdPolicyOptionsForTest(
-      {mojom::blink::AIPageContentAttributeType::kParagraph});
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
+      {mojom::blink::AIPageContentAttributeType::kParagraph}));
 
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 1u);
@@ -4081,8 +5790,7 @@ TEST_F(AIPageContentAgentTest,
   // If `node_id_allowlist` is unset, APC should preserve legacy broad emission.
   LoadNodeIdPolicyParagraphFixture();
 
-  auto options = GetAIPageContentOptionsForTest();
-  GetAIPageContent(options);
+  GetAIPageContent(GetAIPageContentOptionsForTest());
 
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 1u);
@@ -4097,13 +5805,14 @@ TEST_F(AIPageContentAgentTest,
 TEST_F(AIPageContentAgentTest,
        NodeIdAllowlist_EmptyOptionsSuppressTypeBasedIds) {
   // With explicit but empty options, regular structural nodes should not emit
-  // ids.
+  // ids. The APC root still needs one so later metadata can point back to it.
   LoadNodeIdPolicyParagraphFixture();
 
-  auto options = CreateNodeIdPolicyOptionsForTest();
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest());
 
   const auto& root = ContentRootNode();
+  ASSERT_TRUE(root.content_attributes);
+  ASSERT_TRUE(root.content_attributes->dom_node_id.has_value());
   ASSERT_EQ(root.children_nodes.size(), 1u);
   const auto& paragraph = *root.children_nodes[0];
   EXPECT_FALSE(paragraph.content_attributes->dom_node_id.has_value());
@@ -4135,8 +5844,7 @@ TEST_F(AIPageContentAgentTest,
   // text node.
   ASSERT_EQ(DOMNodeIds::ExistingIdForNode(text_node), kInvalidDOMNodeId);
 
-  auto options = CreateNodeIdPolicyOptionsForTest();
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest());
 
   // The text node is suppressed by policy, so APC must not generate its id.
   EXPECT_EQ(DOMNodeIds::ExistingIdForNode(text_node), kInvalidDOMNodeId);
@@ -4171,9 +5879,8 @@ TEST_F(
   document->body()->appendChild(paragraph);
   ASSERT_EQ(DOMNodeIds::ExistingIdForNode(text_node), kInvalidDOMNodeId);
 
-  auto options = CreateNodeIdPolicyOptionsForTest(
-      {mojom::blink::AIPageContentAttributeType::kParagraph});
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
+      {mojom::blink::AIPageContentAttributeType::kParagraph}));
 
   EXPECT_EQ(DOMNodeIds::ExistingIdForNode(text_node), kInvalidDOMNodeId);
 
@@ -4196,9 +5903,8 @@ TEST_F(AIPageContentAgentTest, NodeIdAllowlist_ActionableNodesAlwaysShowId) {
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
-  auto options = CreateNodeIdPolicyOptionsForTest(
-      mojom::blink::AIPageContentMode::kActionableElements);
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
+      mojom::blink::AIPageContentMode::kActionableElements));
 
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 1u);
@@ -4206,6 +5912,46 @@ TEST_F(AIPageContentAgentTest, NodeIdAllowlist_ActionableNodesAlwaysShowId) {
   ASSERT_TRUE(button.content_attributes->node_interaction_info);
   ASSERT_TRUE(button.content_attributes->dom_node_id.has_value());
   EXPECT_GT(*button.content_attributes->dom_node_id, kInvalidDOMNodeId);
+}
+
+TEST_F(AIPageContentAgentTest,
+       NodeIdAllowlist_AnchoredOffscreenActionableNodeLosesActionableState) {
+  // A fixed popup item parked below the viewport is not reachable by
+  // scrolling. It should therefore lose actionable metadata even if earlier
+  // output-policy decisions already caused APC to mint a DOM id for it.
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <button id='trigger'>Open sizes</button>"
+      "  <div id='sheet' style='position: fixed; left: 0; right: 0; bottom: 0;"
+      "      transform: translateY(100%);'>"
+      "    <button id='item'>Size 6.5</button>"
+      "  </div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
+      mojom::blink::AIPageContentMode::kActionableElements));
+
+  const auto* trigger_node = FindNodeBySelector("#trigger");
+  ASSERT_TRUE(trigger_node);
+  ASSERT_TRUE(trigger_node->content_attributes->node_interaction_info);
+  ASSERT_TRUE(trigger_node->content_attributes->dom_node_id.has_value());
+
+  const auto* item_node =
+      FindFormControlNodeWithTextSubstring(ContentRootNode(), "Size 6.5");
+  ASSERT_TRUE(item_node);
+  ASSERT_TRUE(item_node->content_attributes->node_interaction_info);
+  EXPECT_TRUE(item_node->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(
+      item_node->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(item_node->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      item_node->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
 }
 
 TEST_F(AIPageContentAgentTest, NodeIdAllowlist_FocusedNodeAlwaysShowsId) {
@@ -4222,8 +5968,7 @@ TEST_F(AIPageContentAgentTest, NodeIdAllowlist_FocusedNodeAlwaysShowsId) {
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
-  auto options = CreateNodeIdPolicyOptionsForTest();
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest());
 
   const auto& page_interaction_info = Content()->page_interaction_info;
   ASSERT_TRUE(page_interaction_info->focused_dom_node_id.has_value());
@@ -4252,9 +5997,8 @@ TEST_F(AIPageContentAgentTest, NodeIdAllowlist_LabelForTargetAlwaysShowsId) {
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
-  auto options = CreateNodeIdPolicyOptionsForTest(
-      mojom::blink::AIPageContentMode::kActionableElements);
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
+      mojom::blink::AIPageContentMode::kActionableElements));
 
   const auto* label_node = FindNodeBySelector("#name_label");
   ASSERT_TRUE(label_node);
@@ -4281,9 +6025,8 @@ TEST_F(AIPageContentAgentTest,
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
-  auto options = CreateNodeIdPolicyOptionsForTest(
-      mojom::blink::AIPageContentMode::kActionableElements);
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
+      mojom::blink::AIPageContentMode::kActionableElements));
 
   const auto* label_node = FindNodeBySelector("#name_label");
   ASSERT_TRUE(label_node);
@@ -4326,8 +6069,7 @@ TEST_F(AIPageContentAgentTest,
   action_data.action = ax::mojom::blink::Action::kSetAccessibilityFocus;
   button_ax_object->PerformAction(action_data);
 
-  auto options = CreateNodeIdPolicyOptionsForTest();
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest());
 
   const auto& page_interaction_info = Content()->page_interaction_info;
   ASSERT_TRUE(
@@ -4367,8 +6109,7 @@ TEST_F(AIPageContentAgentTest, NodeIdAllowlist_SelectionNodesAlwaysShowId) {
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
-  auto options = CreateNodeIdPolicyOptionsForTest();
-  GetAIPageContent(options);
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest());
 
   const auto& frame_interaction_info =
       Content()->frame_data->frame_interaction_info;
@@ -4401,10 +6142,9 @@ TEST_F(AIPageContentAgentTest,
       "</body>",
       url_test_helpers::ToKURL("http://foobar.com"));
 
-  auto options = CreateNodeIdPolicyOptionsForTest(
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
       {mojom::blink::AIPageContentAttributeType::kParagraph,
-       mojom::blink::AIPageContentAttributeType::kHeading});
-  GetAIPageContent(options);
+       mojom::blink::AIPageContentAttributeType::kHeading}));
 
   const auto* heading_node = FindNodeBySelector("#heading");
   ASSERT_TRUE(heading_node);
@@ -5137,7 +6877,7 @@ TEST_F(AIPageContentAgentTest, LabelWithForSibling) {
   ASSERT_TRUE(input.content_attributes->node_interaction_info);
   CheckHitTestableAndInteractive(input,
                                  {ClickabilityReason::kClickableControl});
-  EXPECT_EQ(input.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(input.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
 
   const auto& label = *root.children_nodes[1];
@@ -5178,7 +6918,7 @@ TEST_F(AIPageContentAgentTest, LabelGeometry) {
   ASSERT_TRUE(input.content_attributes->node_interaction_info);
   CheckHitTestableAndInteractive(input,
                                  {ClickabilityReason::kClickableControl});
-  EXPECT_EQ(input.content_attributes->form_control_data->redaction_decision,
+  EXPECT_EQ(input.content_attributes->redaction_decision,
             mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
 
   EXPECT_EQ(label.content_attributes->label_for_dom_node_id,
@@ -5393,6 +7133,600 @@ TEST_F(AIPageContentAgentTest, AriaLabelledBy) {
   EXPECT_EQ(input.content_attributes->label, "on element and first and second");
 }
 
+TEST_F(AIPageContentAgentTest, RedundantLabelRemovalDisabledByDefault) {
+  EXPECT_FALSE(
+      RuntimeEnabledFeatures::AIPageContentLabelRemoveRedundantEnabled());
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<button id='duplicate' aria-label='Open'>Open</button>"
+      "<button id='fallback' title='Tooltip'>Other text</button>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  for (bool additional : {false, true}) {
+    SCOPED_TRACE(additional);
+    ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(
+        additional);
+    for (bool whole_word : {false, true}) {
+      SCOPED_TRACE(whole_word);
+      ScopedAIPageContentLabelRemoveRedundantWholeWordMatchingForTest matching(
+          whole_word);
+      for (bool remove : {false, true}) {
+        SCOPED_TRACE(remove);
+        ScopedAIPageContentLabelRemoveRedundantForTest removal(remove);
+        GetAIPageContentWithActionableElements();
+        const auto* duplicate = FindNodeBySelector("#duplicate");
+        ASSERT_TRUE(duplicate);
+        EXPECT_EQ(duplicate->content_attributes->label, remove ? "" : "Open");
+        const auto* fallback = FindNodeBySelector("#fallback");
+        ASSERT_TRUE(fallback);
+        EXPECT_EQ(fallback->content_attributes->label,
+                  additional ? "Tooltip" : "");
+      }
+    }
+  }
+}
+
+TEST_F(AIPageContentAgentTest, ImageFallbackLabelsDoNotRepeatCaptions) {
+  ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(true);
+  ScopedAIPageContentIncludeSVGSubtreeForTest include_svg_subtree(true);
+  struct TestCase {
+    const char* html;
+    const char* caption;
+    const char* label;
+  };
+  const TestCase cases[] = {
+      // A missing alt uses title as the caption; an empty alt is decorative.
+      {"<img id='target' src='IMAGE' title='Tooltip'>", "Tooltip", ""},
+      {"<img id='target' src='IMAGE' alt='' title='Tooltip'>", "", ""},
+      // A separate tooltip and ARIA text must still supply labels.
+      {"<img id='target' src='IMAGE' alt='Caption' title='Tooltip'>", "Caption",
+       "Tooltip"},
+      {"<img id='target' src='IMAGE' title='Tooltip' aria-label='ARIA'>",
+       "Tooltip", "ARIA"},
+      // SVG title and description are already captured in image_caption.
+      {"<svg><image id='target' width='20' height='20' href='IMAGE'>"
+       "<title>Caption</title></image></svg>",
+       "Caption", ""},
+      {"<svg><image id='target' width='20' height='20' href='IMAGE'>"
+       "<desc>Caption</desc></image></svg>",
+       "Caption", ""},
+      {"<svg><image id='target' width='20' height='20' href='IMAGE' "
+       "aria-label='ARIA'><title>Caption</title></image></svg>",
+       "Caption", "ARIA"},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.html);
+    String html(test_case.html);
+    html.Replace("IMAGE", kSmallImage);
+    frame_test_helpers::LoadHTMLString(
+        helper_.LocalMainFrame(), html.Utf8(),
+        url_test_helpers::ToKURL("http://foobar.com"));
+    // Avoid producing duplicate fallbacks even when the removal pass is off.
+    for (bool remove : {false, true}) {
+      SCOPED_TRACE(remove);
+      ScopedAIPageContentLabelRemoveRedundantForTest removal(remove);
+      GetAIPageContentWithActionableElements();
+      const auto* node = FindNodeBySelector("#target");
+      ASSERT_TRUE(node);
+      ASSERT_TRUE(node->content_attributes->image_info);
+      EXPECT_EQ(node->content_attributes->image_info->image_caption,
+                test_case.caption);
+      EXPECT_EQ(node->content_attributes->label, test_case.label);
+    }
+  }
+}
+
+TEST_F(AIPageContentAgentTest, AdditionalLabelFallbacks) {
+  class DefaultLabelsPlatform final : public TestingPlatformSupport {
+   public:
+    WebString QueryLocalizedString(int) override {
+      return WebString("Default label");
+    }
+  };
+  // Return nonempty default labels so the test detects them if they are used.
+  // The test platform normally has no translations and returns empty strings.
+  ScopedTestingPlatformSupport<DefaultLabelsPlatform> platform;
+  ScopedAIPageContentIncludeSVGSubtreeForTest include_svg_subtree(true);
+  struct TestCase {
+    const char* html;
+    const char* expected_label;
+    const char* baseline_label = "";
+    const char* svg_image_caption = nullptr;
+  };
+  const TestCase cases[] = {
+      {"<button id='target' title='Open settings'></button>", "Open settings"},
+      {"<button id='target' title='   '></button>", ""},
+      // Keep surrounding spaces when a label contains text.
+      {"<button id='target' title='  Open settings  '></button>",
+       "  Open settings  "},
+      // Skip whitespace-only labels and try the next source.
+      {"<input id='target' type='image' src='IMAGE' alt='  ' value='Send' "
+       "title='Tooltip'>",
+       "Send"},
+      {"<input id='target' type='image' src='IMAGE' alt='  ' value='  ' "
+       "title='Tooltip'>",
+       "Tooltip"},
+      {"<table id='target' summary='  ' title='Tooltip'>"
+       "<tr><td>2026</td></tr></table>",
+       "Tooltip"},
+      {"<img id='target' alt='Caption' title='Tooltip' "
+       "style='content: url(IMAGE) / \"  \"'>",
+       "Tooltip"},
+      {"<svg><a id='target' xmlns:xlink='http://www.w3.org/1999/xlink' "
+       "xlink:title='  ' href='/link'><title> </title><desc>Details</desc>"
+       "<rect width='20' height='20'/></a></svg>",
+       "Details"},
+      {"<button id='target' title='Open'>Open</button>", ""},
+      {"<button id='target' title='  Open  '>Open</button>", ""},
+      // By default, remove a label only if it matches an entire text node.
+      // Keep it if it matches only part of that text or is longer than it.
+      {"<button id='target' title='Open'>Please Open settings</button>",
+       "Open"},
+      {"<button id='target' title='  Open  '>Please Open settings</button>",
+       "  Open  "},
+      {"<button id='target' title='sett'>Open settings</button>", "sett"},
+      {"<button id='target' title='Open settings'>Open</button>",
+       "Open settings"},
+      {"<button id='target' aria-label='lock'>currently unlocked</button>",
+       "lock", "lock"},
+      {"<button id='target' title='Open'>open</button>", "Open"},
+      {"<img id='target' src='IMAGE' alt='caption' title='Caption'>",
+       "Caption"},
+      // Match against individual extracted text nodes without joining them.
+      {"<button id='target' aria-label='Open'><span>Open</span>"
+       "<span> settings</span></button>",
+       "", "Open"},
+      {"<button id='target' aria-label='Open settings'><span>Open</span>"
+       "<span> settings</span></button>",
+       "Open settings", "Open settings"},
+      // Text in an earlier sibling must not remove this element's label.
+      {"<button>Open</button><button id='target' title='Open'>Close</button>",
+       "Open"},
+      {R"(<button id='target' aria-label='Open'>
+            <iframe srcdoc="<span>Open</span>"></iframe></button>)",
+       "Open", "Open"},
+      {"<img id='target' alt='Caption' title='Tooltip' "
+       "style='content: url(IMAGE) / \"\"'>",
+       ""},
+      // ARIA labels use exact matching by default. Keep them when the flag is
+      // off. After removing a repeated label, do not try fallback label
+      // sources.
+      {"<button id='target' aria-label='Open'>Please Open settings</button>",
+       "Open", "Open"},
+      {"<button id='target' aria-label='Open' title='Tooltip'>Open</button>",
+       "", "Open"},
+      {"<button id='target' aria-label='  Open  '>Please Open "
+       "settings</button>",
+       "  Open  ", "  Open  "},
+      {"<button id='target' aria-label='Open settings'>Open</button>",
+       "Open settings", "Open settings"},
+      {"<span id='name' hidden>Open</span>"
+       "<button id='target' aria-labelledby='name'>Please Open "
+       "settings</button>",
+       "Open", "Open"},
+      {"<span id='name' hidden>Open</span>"
+       "<button id='target' aria-labeledby='name'>Please Open "
+       "settings</button>",
+       "Open", "Open"},
+      {"<button id='target' aria-label='ARIA' title='Tooltip'></button>",
+       "ARIA", "ARIA"},
+      {"<span id='name' hidden>Reference</span>"
+       "<button id='target' aria-labelledby='name' title='Tooltip'></button>",
+       "Reference", "Reference"},
+      {"<span id='name' hidden> </span>"
+       "<button id='target' aria-label=' ' aria-labelledby='name' "
+       "title='Tooltip'></button>",
+       "Tooltip"},
+      {"<button id='target' aria-labelledby='missing' "
+       "title='Tooltip'></button>",
+       "Tooltip"},
+      // Accept the older aria-labeledby spelling too.
+      // The standard spelling wins when both attributes are present.
+      {"<span id='name' hidden>Reference</span>"
+       "<button id='target' aria-labeledby='name' title='Tooltip'></button>",
+       "Reference", "Reference"},
+      {"<span id='name' hidden>Standard</span>"
+       "<span id='legacy' hidden>Legacy</span>"
+       "<button id='target' aria-labelledby='name' aria-labeledby='legacy' "
+       "title='Tooltip'></button>",
+       "Standard", "Standard"},
+      {"<span id='legacy' hidden>Legacy</span>"
+       "<button id='target' aria-labelledby='' aria-labeledby='legacy' "
+       "title='Tooltip'></button>",
+       "Tooltip"},
+      {"<input id='target' type='image' src='IMAGE' alt='Search' "
+       "title='Tooltip'>",
+       "Search"},
+      {"<input id='target' type='image' src='IMAGE' alt='' title='Search'>",
+       "Search"},
+      {"<input id='target' type='image' src='IMAGE' value='Send'>", "Send"},
+      // Leave image buttons unlabeled when the page provides no label text.
+      {"<input id='target' type='image' src='IMAGE'>", ""},
+      {"<input id='target' type='image' src='IMAGE' alt=' ' value=' ' "
+       "title=' '>",
+       ""},
+      {"<input id='target' type='image' src='IMAGE' aria-label='ARIA' "
+       "alt='Alt'>",
+       "ARIA", "ARIA"},
+      {"<table id='target' summary='Annual sales' title='Tooltip'>"
+       "<tr><td>2026</td></tr></table>",
+       "Annual sales"},
+      // Select the fallback label before checking for repeated text. If it
+      // repeats that text, remove it without trying another label source.
+      {"<table id='target' summary='Annual sales' title='Tooltip'>"
+       "<tr><td>Annual sales</td></tr></table>",
+       ""},
+      {"<svg id='target'><title>Chart</title><text y='20'>Chart</text></svg>",
+       ""},
+      {"<svg id='target'><title>Chart</title><text y='20'>Sales "
+       "Chart</text></svg>",
+       "Chart"},
+      {"<svg id='target'><title>Chart</title><text y='20'>Sales</text></svg>",
+       "Chart"},
+      {"<svg id='target'><title>Chart</title><desc>Annual sales</desc></svg>",
+       "Chart"},
+      {"<svg id='target'><title> </title><desc>Annual sales</desc></svg>",
+       "Annual sales"},
+      {"<svg id='target' aria-label='ARIA'><title>Chart</title></svg>", "ARIA",
+       "ARIA"},
+      {"<svg id='target'><g><title>Nested title</title></g></svg>", ""},
+      {"<svg><a id='target' xmlns:xlink='http://www.w3.org/1999/xlink' "
+       "xlink:title='SVG link' href='/link'><rect width='20' height='20'/>"
+       "</a></svg>",
+       "SVG link"},
+      {"<svg><image id='target' width='20' height='20' href='IMAGE'>"
+       "<title>SVG image</title></image></svg>",
+       "", "", "SVG image"},
+      {"<svg><image id='target' width='20' height='20' href='IMAGE' "
+       "aria-label='ARIA'><desc>SVG description</desc></image></svg>",
+       "ARIA", "ARIA", "SVG description"},
+      {"<img id='target' style='content: url(IMAGE) / \"CSS alternative\"'>",
+       "CSS alternative"},
+      // Compare fallback and ARIA labels with the image caption. By default,
+      // keep labels that differ from the caption or match only part of it.
+      {"<img id='target' alt='Caption' "
+       "style='content: url(IMAGE) / \"Caption\"'>",
+       ""},
+      {"<img id='target' alt='Caption' "
+       "style='content: url(IMAGE) / \"Different text\"'>",
+       "Different text"},
+      {"<img id='target' src='IMAGE' alt='Caption' title='Caption'>", ""},
+      {"<img id='target' src='IMAGE' alt='An Open settings icon' title='Open'>",
+       "Open"},
+      {"<img id='target' src='IMAGE' alt='An Open settings icon' title='  Open "
+       " '>",
+       "  Open  "},
+      {"<img id='target' src='IMAGE' alt='Open' title='Open settings'>",
+       "Open settings"},
+      {"<img id='target' src='IMAGE' alt='An Open settings icon' "
+       "aria-label='Open'>",
+       "Open", "Open"},
+      {"<span id='name' hidden>Open</span>"
+       "<img id='target' src='IMAGE' alt='An Open settings icon' "
+       "aria-labelledby='name'>",
+       "Open", "Open"},
+      {"<img id='target' src='IMAGE' alt='Caption' title='Different text'>",
+       "Different text"},
+      {"<img id='target' src='IMAGE' alt='Caption' aria-label='Caption'>", "",
+       "Caption"},
+      // This text already appears in image captions, form fields, or text
+      // nodes.
+      {"<img id='target' src='IMAGE' alt='Image caption'>", ""},
+      {"<img id='target' src='IMAGE' title='Image caption'>", ""},
+      {"<img id='target' src='IMAGE' alt='' title='Decorative image'>", ""},
+      {"<input id='target' placeholder='Placeholder'>", ""},
+      {"<input id='target' type='submit' value='Send'>", ""},
+      {"<label for='target'>Name</label><input id='target'>", ""},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.html);
+    String html(test_case.html);
+    html.Replace("IMAGE", kSmallImage);
+    frame_test_helpers::LoadHTMLString(
+        helper_.LocalMainFrame(), html.Utf8(),
+        url_test_helpers::ToKURL("http://foobar.com"));
+    const DOMNodeId target_id = GetDomNodeIdForSelector("#target");
+
+    // Check new label sources with AIPageContentLabelExpandFallbackSources on
+    // and off. The disabled flag must preserve existing behavior.
+    for (bool enabled : {false, true}) {
+      SCOPED_TRACE(enabled);
+      auto options = GetAIPageContentOptionsForTest();
+      options->mode = mojom::blink::AIPageContentMode::kActionableElements;
+      ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(
+          enabled);
+      ScopedAIPageContentLabelRemoveRedundantForTest removal(enabled);
+      GetAIPageContent(std::move(options));
+      const auto* node = FindNodeByDomNodeId(target_id);
+      ASSERT_TRUE(node);
+      EXPECT_EQ(node->content_attributes->label,
+                String(enabled ? test_case.expected_label
+                               : test_case.baseline_label));
+      if (test_case.svg_image_caption) {
+        ASSERT_TRUE(node->content_attributes->image_info);
+        const String& caption =
+            node->content_attributes->image_info->image_caption;
+        if (enabled) {
+          EXPECT_EQ(caption, test_case.svg_image_caption);
+        } else {
+          EXPECT_TRUE(caption.empty());
+        }
+      }
+    }
+  }
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(AIPageContentAgentTest, PopupRedundantLabels) {
+  base::test::ScopedFeatureList popup_feature;
+  popup_feature.InitAndEnableFeature(
+      blink::features::kAIPageContentIncludePopupWindows);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<select id='opener'><option>Option</option></select>"
+      "<p>Main page text</p>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  auto& document = *helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  auto* opener =
+      To<HTMLSelectElement>(document.getElementById(AtomicString("opener")));
+  auto* menu = MakeGarbageCollected<InternalPopupMenu>(
+      MakeGarbageCollected<EmptyChromeClient>(), *opener);
+  auto* web_view = document.GetPage()->GetChromeClient().GetWebView();
+  auto* popup = web_view->OpenPagePopup(menu);
+  ASSERT_TRUE(popup);
+  popup->DidShowPopup();
+  auto& popup_document = *popup->GetDocument().Unwrap<Document>();
+  popup_document.body()->SetInnerHTMLWithoutTrustedTypes(
+      "<button id='duplicate' aria-label='Same'>Same</button>"
+      "<button id='sibling' aria-label='Same'>Other text</button>"
+      "<button id='main-text' aria-label='Main page text'>Popup text</button>");
+  popup_document.View()->UpdateAllLifecyclePhasesForTest();
+  const DOMNodeId duplicate_id =
+      popup_document.getElementById(AtomicString("duplicate"))->GetDomNodeId();
+  const DOMNodeId sibling_id =
+      popup_document.getElementById(AtomicString("sibling"))->GetDomNodeId();
+  const DOMNodeId main_text_id =
+      popup_document.getElementById(AtomicString("main-text"))->GetDomNodeId();
+
+  for (bool enabled : {false, true}) {
+    SCOPED_TRACE(enabled);
+    ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(
+        enabled);
+    ScopedAIPageContentLabelRemoveRedundantForTest removal(enabled);
+    GetAIPageContentWithActionableElements();
+    ASSERT_TRUE(Content()->frame_data->popup);
+    const auto& popup_root = *Content()->frame_data->popup->root_node;
+    const auto* duplicate = FindNodeByDomNodeId(popup_root, duplicate_id);
+    ASSERT_TRUE(duplicate);
+    EXPECT_EQ(duplicate->content_attributes->label, enabled ? "" : "Same");
+    const auto* sibling = FindNodeByDomNodeId(popup_root, sibling_id);
+    ASSERT_TRUE(sibling);
+    EXPECT_EQ(sibling->content_attributes->label, "Same");
+    const auto* main_text = FindNodeByDomNodeId(popup_root, main_text_id);
+    ASSERT_TRUE(main_text);
+    EXPECT_EQ(main_text->content_attributes->label, "Main page text");
+  }
+  popup->ClosePopup();
+}
+#endif
+
+TEST_F(AIPageContentAgentTest, LabelWholeWordMatching) {
+  ScopedAIPageContentLabelRemoveRedundantForTest remove_redundant_labels(true);
+  ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(true);
+  EXPECT_FALSE(RuntimeEnabledFeatures::
+                   AIPageContentLabelRemoveRedundantWholeWordMatchingEnabled());
+  struct TestCase {
+    const char* label;
+    const char* text;
+    bool remove_exact;
+    bool remove_whole_word;
+  };
+  const TestCase cases[] = {
+      {"Password", "Password", true, true},
+      {"Password", "Enter your password", false, true},
+      {"Password", "Password:", false, true},
+      {"United States", "The United States of America", false, true},
+      {"United States", "The United Stateside", false, false},
+      {"Open", "open", false, true},
+      {"lock", "currently unlocked", false, false},
+      {"lock", "Please lock the door", false, true},
+      {"lock", "unlocked; lock", false, true},
+      {"sett", "Open settings", false, false},
+      {"your password", "Enter your password here", false, true},
+      {"password", "Password, please", false, true},
+      {"Go", "Go ahead", false, true},
+      {"CAF&#201;", "Un caf&#233; chaud", false, true},
+      {"caf", "caf&#233;", false, false},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    SCOPED_TRACE(test_case.text);
+    for (bool image : {false, true}) {
+      SCOPED_TRACE(image);
+      String html =
+          image ? String("<img id='target' src='IMAGE' aria-label='") +
+                      test_case.label + "' alt='" + test_case.text + "'>"
+                : String("<button id='target' aria-label='") + test_case.label +
+                      "'>" + test_case.text + "</button>";
+      html.Replace("IMAGE", kSmallImage);
+      frame_test_helpers::LoadHTMLString(
+          helper_.LocalMainFrame(), html.Utf8(),
+          url_test_helpers::ToKURL("http://foobar.com"));
+      for (bool enabled : {false, true}) {
+        SCOPED_TRACE(enabled);
+        ScopedAIPageContentLabelRemoveRedundantWholeWordMatchingForTest
+            matching(enabled);
+        GetAIPageContentWithActionableElements();
+        const auto* node = FindNodeBySelector("#target");
+        ASSERT_TRUE(node);
+        EXPECT_EQ(
+            node->content_attributes->label.empty(),
+            enabled ? test_case.remove_whole_word : test_case.remove_exact);
+      }
+    }
+  }
+
+  // Whole-word matching must not use text from a sibling or an embedded frame.
+  for (const char* html :
+       {"<button>Enter your password</button>"
+        "<button id='target' aria-label='Password'>Other text</button>",
+        R"(<button id='target' aria-label='Password'>
+                <iframe srcdoc="Enter your password"></iframe></button>)"}) {
+    SCOPED_TRACE(html);
+    frame_test_helpers::LoadHTMLString(
+        helper_.LocalMainFrame(), html,
+        url_test_helpers::ToKURL("http://foobar.com"));
+    ScopedAIPageContentLabelRemoveRedundantWholeWordMatchingForTest matching(
+        true);
+    GetAIPageContentWithActionableElements();
+    const auto* node = FindNodeBySelector("#target");
+    ASSERT_TRUE(node);
+    EXPECT_EQ(node->content_attributes->label, "Password");
+  }
+}
+
+TEST_F(AIPageContentAgentTest, SVGRedundantRootText) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<svg id='target'><text y='20'>Visible</text></svg>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  for (bool additional : {false, true}) {
+    SCOPED_TRACE(additional);
+    ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(
+        additional);
+    for (bool remove : {false, true}) {
+      SCOPED_TRACE(remove);
+      ScopedAIPageContentLabelRemoveRedundantForTest removal(remove);
+      for (bool include_subtree : {false, true}) {
+        SCOPED_TRACE(include_subtree);
+        ScopedAIPageContentIncludeSVGSubtreeForTest subtree(include_subtree);
+        for (bool actionable : {false, true}) {
+          SCOPED_TRACE(actionable);
+          auto options = GetAIPageContentOptionsForTest();
+          if (actionable) {
+            options->mode =
+                mojom::blink::AIPageContentMode::kActionableElements;
+          }
+          GetAIPageContent(std::move(options));
+          const auto* node = FindNodeBySelector("#target");
+          ASSERT_TRUE(node);
+          ASSERT_TRUE(node->content_attributes->svg_root_data);
+          if (actionable && remove && include_subtree) {
+            EXPECT_TRUE(
+                node->content_attributes->svg_root_data->inner_text.empty());
+          } else {
+            EXPECT_EQ(node->content_attributes->svg_root_data->inner_text,
+                      "Visible");
+          }
+          EXPECT_EQ(TreeContainsTextSubstring(*node, "Visible"),
+                    include_subtree);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(AIPageContentAgentTest, AdditionalSVGTextFallbacks) {
+  ScopedAIPageContentLabelRemoveRedundantForTest removal(false);
+  struct TestCase {
+    const char* children;
+    const char* rendered_text = "";
+    const char* expected_label = "";
+  };
+  const TestCase cases[] = {
+      {"<title>Chart</title>", "", "Chart"},
+      {"<desc>Annual sales</desc>", "", "Annual sales"},
+      {"<desc>Annual sales</desc><title>Chart</title>", "", "Chart"},
+      {"<title> </title><desc>Annual sales</desc>", "", "Annual sales"},
+      {"<title>First</title><title>Second</title>", "", "First"},
+      {"<g><title>Nested</title><desc>Nested description</desc></g>"},
+      {"<text y='20'>Visible</text>", "Visible"},
+      // Keep visible text in the root when removal is disabled. The title
+      // supplies the fallback label.
+      {"<title>Chart</title><desc>Annual sales</desc><text "
+       "y='20'>Visible</text>",
+       "Visible", "Chart"},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.children);
+    const String html =
+        String("<svg id='target'>") + test_case.children + "</svg>";
+    frame_test_helpers::LoadHTMLString(
+        helper_.LocalMainFrame(), html.Utf8(),
+        url_test_helpers::ToKURL("http://foobar.com"));
+    const DOMNodeId target_id = GetDomNodeIdForSelector("#target");
+    for (bool actionable : {false, true}) {
+      for (bool enabled : {false, true}) {
+        SCOPED_TRACE(actionable);
+        SCOPED_TRACE(enabled);
+        ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(
+            enabled);
+        for (bool include_subtree : {false, true}) {
+          SCOPED_TRACE(include_subtree);
+          ScopedAIPageContentIncludeSVGSubtreeForTest svg_subtree(
+              include_subtree);
+          auto options = GetAIPageContentOptionsForTest();
+          if (actionable) {
+            options->mode =
+                mojom::blink::AIPageContentMode::kActionableElements;
+          }
+          GetAIPageContent(std::move(options));
+          const auto* node = FindNodeByDomNodeId(target_id);
+          ASSERT_TRUE(node);
+          ASSERT_TRUE(node->content_attributes->svg_root_data);
+          const String expected_text = test_case.rendered_text;
+          const String& actual_text =
+              node->content_attributes->svg_root_data->inner_text;
+          if (expected_text.empty()) {
+            EXPECT_TRUE(actual_text.empty());
+          } else {
+            EXPECT_EQ(actual_text, expected_text);
+          }
+          const String expected_label =
+              actionable && enabled ? test_case.expected_label : "";
+          if (expected_label.empty()) {
+            EXPECT_TRUE(node->content_attributes->label.empty());
+          } else {
+            EXPECT_EQ(node->content_attributes->label, expected_label);
+          }
+
+          // Check that the child nodes contain the visible text when enabled.
+          // Otherwise, keep the text in the root.
+          if (!String(test_case.rendered_text).empty()) {
+            EXPECT_EQ(TreeContainsTextSubstring(*node, test_case.rendered_text),
+                      include_subtree);
+          }
+          if (!include_subtree) {
+            EXPECT_TRUE(node->children_nodes.empty());
+          }
+          if (!actionable) {
+            EXPECT_TRUE(node->content_attributes->label.empty());
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(AIPageContentAgentTest, SVGDescriptionWithARIALabel) {
+  ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(true);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<svg id='target' aria-label='ARIA'><title>Chart</title>"
+      "<desc>Annual sales</desc></svg>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  for (bool include_subtree : {false, true}) {
+    SCOPED_TRACE(include_subtree);
+    ScopedAIPageContentIncludeSVGSubtreeForTest svg_subtree(include_subtree);
+    GetAIPageContentWithActionableElements();
+    const auto* node = FindNodeBySelector("#target");
+    ASSERT_TRUE(node);
+    EXPECT_EQ(node->content_attributes->label, "ARIA");
+    ASSERT_TRUE(node->content_attributes->svg_root_data);
+    EXPECT_TRUE(node->content_attributes->svg_root_data->inner_text.empty());
+  }
+}
+
 TEST_F(AIPageContentAgentTest, DisabledButton) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
@@ -5431,7 +7765,228 @@ TEST_F(AIPageContentAgentTest, InertButton) {
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 1u);
   const auto& button = *root.children_nodes.at(0);
-  EXPECT_FALSE(button.content_attributes->node_interaction_info);
+  ASSERT_TRUE(button.content_attributes->node_interaction_info);
+  EXPECT_FALSE(button.content_attributes->node_interaction_info->is_disabled);
+  EXPECT_FALSE(button.content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_TRUE(button.content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_THAT(
+      button.content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kPointerEventsNone));
+}
+
+TEST_F(AIPageContentAgentTest,
+       PointerEventsNoneControlsInViewportAndOffscreen) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <body style="margin: 0;">
+          <button id="btn_in" style="pointer-events: none;">In Viewport</button>
+          <input id="input_in" style="pointer-events: none;" value="test">
+          <a id="link_in" href="https://example.com" style="pointer-events: none;">Link</a>
+          <div style="height: 5000px;"></div>
+          <button id="btn_off" style="pointer-events: none;">Offscreen</button>
+          <input id="input_off" style="pointer-events: none;" value="offscreen">
+          <a id="link_off" href="https://example.com" style="pointer-events: none;">Off Link</a>
+        </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  for (const char* id : {"#btn_in", "#input_in", "#link_in", "#btn_off",
+                         "#input_off", "#link_off"}) {
+    const auto* node = FindNodeBySelector(id);
+    ASSERT_TRUE(node) << id;
+    ASSERT_TRUE(node->content_attributes->node_interaction_info) << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info->is_disabled)
+        << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info
+                     ->document_scoped_z_order.has_value())
+        << id;
+    EXPECT_TRUE(node->content_attributes->node_interaction_info
+                    ->clickability_reasons.empty())
+        << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info->is_focusable)
+        << id;
+    EXPECT_THAT(
+        node->content_attributes->node_interaction_info
+            ->interaction_disabled_reasons,
+        testing::ElementsAre(InteractionDisabledReason::kPointerEventsNone))
+        << id;
+  }
+}
+
+TEST_F(AIPageContentAgentTest, InertSubtreeNodes) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <body style="margin: 0;">
+          <div inert>
+            <button id="inert_btn">Click</button>
+            <input id="inert_input" type="text" value="text">
+            <a id="inert_link" href="https://example.com">Link</a>
+          </div>
+        </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  for (const char* id : {"#inert_btn", "#inert_input", "#inert_link"}) {
+    const auto* node = FindNodeBySelector(id);
+    ASSERT_TRUE(node) << id;
+    ASSERT_TRUE(node->content_attributes->node_interaction_info) << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info->is_disabled)
+        << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info
+                     ->document_scoped_z_order.has_value())
+        << id;
+    EXPECT_TRUE(node->content_attributes->node_interaction_info
+                    ->clickability_reasons.empty())
+        << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info->is_focusable)
+        << id;
+    EXPECT_THAT(
+        node->content_attributes->node_interaction_info
+            ->interaction_disabled_reasons,
+        testing::ElementsAre(InteractionDisabledReason::kPointerEventsNone))
+        << id;
+  }
+}
+
+TEST_F(AIPageContentAgentTest, OffscreenDisabledFormControl) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <body style="margin: 0;">
+          <button id="btn_on" disabled>Onscreen Disabled</button>
+          <div style="height: 5000px;"></div>
+          <button id="btn_off" disabled>Offscreen Disabled</button>
+          <input id="input_off" disabled value="offscreen">
+        </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* btn_on = FindNodeBySelector("#btn_on");
+  ASSERT_TRUE(btn_on);
+  ASSERT_TRUE(btn_on->content_attributes->node_interaction_info);
+  EXPECT_TRUE(btn_on->content_attributes->node_interaction_info->is_disabled);
+  EXPECT_TRUE(btn_on->content_attributes->node_interaction_info
+                  ->document_scoped_z_order.has_value());
+  EXPECT_THAT(btn_on->content_attributes->node_interaction_info
+                  ->interaction_disabled_reasons,
+              testing::ElementsAre(InteractionDisabledReason::kDisabled));
+
+  for (const char* id : {"#btn_off", "#input_off"}) {
+    const auto* node = FindNodeBySelector(id);
+    ASSERT_TRUE(node) << id;
+    ASSERT_TRUE(node->content_attributes->node_interaction_info) << id;
+    EXPECT_TRUE(node->content_attributes->node_interaction_info->is_disabled)
+        << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info
+                     ->document_scoped_z_order.has_value())
+        << id;
+    EXPECT_TRUE(node->content_attributes->node_interaction_info
+                    ->clickability_reasons.empty())
+        << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info->is_focusable)
+        << id;
+    EXPECT_THAT(node->content_attributes->node_interaction_info
+                    ->interaction_disabled_reasons,
+                testing::ElementsAre(InteractionDisabledReason::kDisabled))
+        << id;
+  }
+}
+
+TEST_F(AIPageContentAgentTest, AnchoredOffscreenCollapsedOverflow) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <body style="margin: 0;">
+          <div style="max-height: 0; overflow: hidden;">
+            <button id="clipped_btn">Hidden button</button>
+            <a id="clipped_link" href="https://example.com">Hidden link</a>
+          </div>
+        </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  for (const char* id : {"#clipped_btn", "#clipped_link"}) {
+    const auto* node = FindNodeBySelector(id);
+    ASSERT_TRUE(node) << id;
+    ASSERT_TRUE(node->content_attributes->node_interaction_info) << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info
+                     ->document_scoped_z_order.has_value())
+        << id;
+    EXPECT_TRUE(node->content_attributes->node_interaction_info
+                    ->clickability_reasons.empty())
+        << id;
+    EXPECT_FALSE(node->content_attributes->node_interaction_info->is_focusable)
+        << id;
+    EXPECT_THAT(
+        node->content_attributes->node_interaction_info
+            ->interaction_disabled_reasons,
+        testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable))
+        << id;
+  }
+}
+
+TEST_F(AIPageContentAgentTest, UnspecializedPointerEventsNoneDivIsSkipped) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <body style="margin: 0;">
+          <div id="wrapper" style="pointer-events: none;">
+            <p>Some text</p>
+          </div>
+        </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  ExpectSelectorNotInApcOutput("#wrapper");
+  EXPECT_TRUE(TreeContainsTextSubstring(ContentRootNode(), "Some text"));
+}
+
+TEST_F(AIPageContentAgentTest,
+       SelectiveNodeIdModePointerEventsNoneNotAllocated) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <body style="margin: 0;">
+          <p id="p_none" style="pointer-events: none;">Text with pointer-events none</p>
+          <button id="btn_actionable">Actionable button</button>
+        </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent(CreateNodeIdPolicyOptionsForTest(
+      mojom::blink::AIPageContentMode::kActionableElements));
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 2u);
+
+  const auto& p_node = *root.children_nodes.at(0);
+  EXPECT_EQ(p_node.content_attributes->attribute_type,
+            mojom::blink::AIPageContentAttributeType::kParagraph);
+  ASSERT_TRUE(p_node.content_attributes->node_interaction_info);
+  EXPECT_FALSE(p_node.content_attributes->dom_node_id.has_value());
+  EXPECT_THAT(
+      p_node.content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kPointerEventsNone));
+
+  const auto* btn = FindNodeBySelector("#btn_actionable");
+  ASSERT_TRUE(btn);
+  EXPECT_TRUE(btn->content_attributes->dom_node_id.has_value());
 }
 
 TEST_F(AIPageContentAgentTest, ActionablePseudoElements) {
@@ -5518,26 +8073,92 @@ TEST_F(AIPageContentAgentTest, AriaDisabled) {
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 1u);
 
-  // The first node is not actionable anymore.
+  // aria-disabled is advisory, so the section keeps its normal clickability
+  // signal while also reporting why an actor may want to avoid it.
   const auto& section = *root.children_nodes.at(0);
   CheckContainerNode(section);
-  CheckHitTestableButNotInteractive(section);
-  EXPECT_TRUE(section.content_attributes->node_interaction_info->is_disabled);
+  CheckHitTestableAndInteractive(section, {ClickabilityReason::kCursorPointer});
+  EXPECT_FALSE(section.content_attributes->node_interaction_info->is_disabled);
   EXPECT_THAT(
       section.content_attributes->node_interaction_info
           ->interaction_disabled_reasons,
       testing::UnorderedElementsAre(InteractionDisabledReason::kAriaDisabled));
 
-  // The child is also not actionable.
+  // The inherited reason is also advisory for descendants. A child-level
+  // aria-disabled=false does not override the ancestor's true value.
   ASSERT_EQ(section.children_nodes.size(), 1u);
   const auto& input = *section.children_nodes.at(0);
-  CheckHitTestableButNotInteractive(input);
-  // Parent element `aria-disable` value overrides child element's.
-  EXPECT_TRUE(input.content_attributes->node_interaction_info->is_disabled);
+  CheckHitTestableAndInteractive(input,
+                                 {ClickabilityReason::kClickableControl});
+  EXPECT_FALSE(input.content_attributes->node_interaction_info->is_disabled);
   EXPECT_THAT(
       input.content_attributes->node_interaction_info
           ->interaction_disabled_reasons,
       testing::UnorderedElementsAre(InteractionDisabledReason::kAriaDisabled));
+}
+
+TEST_F(AIPageContentAgentTest, AriaHiddenInteractionReason) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body>
+        <section aria-hidden=true>
+          <button>Text</button>
+        </section>
+      </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  const auto& section = *root.children_nodes.at(0);
+  CheckContainerNode(section);
+  ASSERT_EQ(section.children_nodes.size(), 1u);
+
+  // aria-hidden is inherited, so the button carries the reason even though the
+  // attribute is on its section ancestor.
+  const auto& button = *section.children_nodes.at(0);
+  CheckHitTestableAndInteractive(button,
+                                 {ClickabilityReason::kClickableControl,
+                                  ClickabilityReason::kHoverPseudoClass});
+  EXPECT_FALSE(button.content_attributes->node_interaction_info->is_disabled);
+  EXPECT_THAT(
+      button.content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::UnorderedElementsAre(InteractionDisabledReason::kAriaHidden));
+}
+
+TEST_F(AIPageContentAgentTest, AriaPresentationalRoleInteractionReason) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body>
+        <button role=presentation>Presentation</button>
+        <button role=none>None</button>
+      </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 2u);
+
+  for (const auto& button : root.children_nodes) {
+    // role=presentation and role=none are synonymous ARIA roles.
+    EXPECT_EQ(button->content_attributes->aria_role,
+              ax::mojom::blink::Role::kNone);
+    CheckHitTestableAndInteractive(*button,
+                                   {ClickabilityReason::kClickableControl,
+                                    ClickabilityReason::kHoverPseudoClass});
+    EXPECT_FALSE(
+        button->content_attributes->node_interaction_info->is_disabled);
+    EXPECT_THAT(button->content_attributes->node_interaction_info
+                    ->interaction_disabled_reasons,
+                testing::UnorderedElementsAre(
+                    InteractionDisabledReason::kAriaRolePresentational));
+  }
 }
 
 TEST_F(AIPageContentAgentTest, DisabledInheritance) {
@@ -5684,6 +8305,94 @@ TEST_F(AIPageContentAgentTest, AriaRole) {
             ax::mojom::blink::Role::kButton);
 }
 
+TEST_F(AIPageContentAgentTest, UnknownAriaRoleIsOmitted) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+        <button id="missing">Missing role</button>
+        <button id="empty" role="">Empty role</button>
+        <button id="invalid" role="invalid-role">Invalid role</button>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  // Native buttons remain actionable, but their implicit role must not be
+  // serialized as an explicit ARIA role, including when parsing fails.
+  for (const char* selector : {"#missing", "#empty", "#invalid"}) {
+    SCOPED_TRACE(selector);
+    const auto* node = FindNodeBySelector(selector);
+    ASSERT_TRUE(node);
+    EXPECT_FALSE(node->content_attributes->aria_role.has_value());
+    ASSERT_TRUE(node->content_attributes->node_interaction_info);
+    EXPECT_THAT(
+        node->content_attributes->node_interaction_info->clickability_reasons,
+        testing::Not(testing::Contains(ClickabilityReason::kAriaRole)));
+  }
+}
+
+TEST_F(AIPageContentAgentTest, AriaRoleUsesFirstValidToken) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(<div id="button" role="invalid-role BUTTON link">Hello</div>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  // Skip invalid tokens and preserve the first recognized role regardless of
+  // case. Later valid tokens must not override it.
+  const auto* button = FindNodeBySelector("#button");
+  ASSERT_TRUE(button);
+  EXPECT_EQ(button->content_attributes->aria_role,
+            ax::mojom::blink::Role::kButton);
+  CheckHitTestableAndInteractive(*button, {ClickabilityReason::kAriaRole});
+}
+
+TEST_F(AIPageContentAgentTest,
+       ActionableModeKeepsInteractiveContainersButDropsEmptySpan) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body>
+        <div id="outer" onclick="void(0)">
+          <div id="option" role="option">
+            <span id="empty"></span>
+          </div>
+        </div>
+      </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  // The outer wrapper has a click handler, so actionable mode should keep it
+  // as a generic container with click-event metadata.
+  const mojom::blink::AIPageContentNode* outer = FindNodeBySelector("#outer");
+  ASSERT_TRUE(outer);
+  CheckContainerNode(*outer);
+  ASSERT_TRUE(outer->content_attributes->node_interaction_info);
+  EXPECT_THAT(
+      outer->content_attributes->node_interaction_info->clickability_reasons,
+      testing::Contains(ClickabilityReason::kClickEvents));
+
+  // The inner wrapper has role=option. APC still uses a generic container
+  // here, but actionable mode should preserve the node because the ARIA role
+  // makes it interactive.
+  const mojom::blink::AIPageContentNode* option = FindNodeBySelector("#option");
+  ASSERT_TRUE(option);
+  CheckContainerNode(*option);
+  EXPECT_EQ(option->content_attributes->aria_role,
+            ax::mojom::blink::Role::kListBoxOption);
+  ASSERT_TRUE(option->content_attributes->node_interaction_info);
+  EXPECT_THAT(
+      option->content_attributes->node_interaction_info->clickability_reasons,
+      testing::Contains(ClickabilityReason::kAriaRole));
+
+  // The span has no text and no interactive signal, so APC should flatten it
+  // away instead of emitting an empty wrapper node.
+  ExpectSelectorNotInApcOutput("#empty");
+}
+
 TEST_F(AIPageContentAgentTest, LabelNotActionable) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
@@ -5705,7 +8414,15 @@ TEST_F(AIPageContentAgentTest, LabelNotActionable) {
                                  {ClickabilityReason::kClickableControl});
 
   const auto& label = *root.children_nodes.at(1);
-  EXPECT_FALSE(label.content_attributes->node_interaction_info);
+  ASSERT_TRUE(label.content_attributes->node_interaction_info);
+  EXPECT_FALSE(label.content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_TRUE(label.content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_THAT(
+      label.content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kPointerEventsNone));
   EXPECT_EQ(*label.content_attributes->label_for_dom_node_id,
             button.content_attributes->dom_node_id);
 }
@@ -5776,8 +8493,8 @@ TEST_F(AIPageContentAgentTest, ClickabilityReasonClickEvents) {
           mojom::blink::AIPageContentClickabilityReason::kClickEvents));
 }
 
-TEST_F(AIPageContentAgentTest, ClickabilityReasonMouseHover) {
-  // An element with various mouse event listeners.
+TEST_F(AIPageContentAgentTest, ClickabilityReasonMouseOver) {
+  // An element with a mouseover event listener.
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
       "<body><div id='testDiv'>Mouse Events</div>"
@@ -5794,8 +8511,62 @@ TEST_F(AIPageContentAgentTest, ClickabilityReasonMouseHover) {
   ASSERT_TRUE(div_node.content_attributes->node_interaction_info);
   EXPECT_THAT(
       div_node.content_attributes->node_interaction_info->clickability_reasons,
-      testing::Contains(
-          mojom::blink::AIPageContentClickabilityReason::kMouseHover));
+      testing::AllOf(
+          testing::Contains(
+              mojom::blink::AIPageContentClickabilityReason::kMouseOver),
+          testing::Not(testing::Contains(
+              mojom::blink::AIPageContentClickabilityReason::kMouseEnter))));
+}
+
+TEST_F(AIPageContentAgentTest, ClickabilityReasonMouseEnter) {
+  // An element with a mouseenter event listener.
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body><div id='testDiv'>Mouse Events</div>"
+      "<script>"
+      "  const div = document.getElementById('testDiv');"
+      "  div.onmouseenter = function(){};"
+      "</script>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& div_node = *ContentRootNode().children_nodes[0];
+  ASSERT_TRUE(div_node.content_attributes->node_interaction_info);
+  EXPECT_THAT(
+      div_node.content_attributes->node_interaction_info->clickability_reasons,
+      testing::AllOf(
+          testing::Contains(
+              mojom::blink::AIPageContentClickabilityReason::kMouseEnter),
+          testing::Not(testing::Contains(
+              mojom::blink::AIPageContentClickabilityReason::kMouseOver))));
+}
+
+TEST_F(AIPageContentAgentTest, ClickabilityReasonMouseOverAndEnter) {
+  // An element with both mouseover and mouseenter event listeners.
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body><div id='testDiv'>Mouse Events</div>"
+      "<script>"
+      "  const div = document.getElementById('testDiv');"
+      "  div.onmouseover = function(){};"
+      "  div.onmouseenter = function(){};"
+      "</script>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& div_node = *ContentRootNode().children_nodes[0];
+  ASSERT_TRUE(div_node.content_attributes->node_interaction_info);
+  EXPECT_THAT(
+      div_node.content_attributes->node_interaction_info->clickability_reasons,
+      testing::AllOf(
+          testing::Contains(
+              mojom::blink::AIPageContentClickabilityReason::kMouseEnter),
+          testing::Contains(
+              mojom::blink::AIPageContentClickabilityReason::kMouseOver)));
 }
 
 TEST_F(AIPageContentAgentTest, ClickabilityReasonMouseClick) {
@@ -5920,11 +8691,12 @@ TEST_F(AIPageContentAgentTest, ClickabilityReasonMultipleReasons) {
       testing::UnorderedElementsAre(
           mojom::blink::AIPageContentClickabilityReason::kClickableControl,
           mojom::blink::AIPageContentClickabilityReason::kClickEvents,
-          mojom::blink::AIPageContentClickabilityReason::kMouseHover,
+          mojom::blink::AIPageContentClickabilityReason::kMouseOver,
           mojom::blink::AIPageContentClickabilityReason::kMouseClick,
           mojom::blink::AIPageContentClickabilityReason::kKeyEvents,
           mojom::blink::AIPageContentClickabilityReason::kEditable,
           mojom::blink::AIPageContentClickabilityReason::kCursorPointer,
+          mojom::blink::AIPageContentClickabilityReason::kHoverPseudoClass,
           mojom::blink::AIPageContentClickabilityReason::kAriaRole));
 }
 
@@ -5995,6 +8767,41 @@ TEST_F(AIPageContentAgentTest, AriaExpandedFalse) {
           mojom::blink::AIPageContentClickabilityReason::kAriaExpandedFalse));
 }
 
+TEST_F(AIPageContentAgentTest, ClickabilityReasonAriaToggleAndSelectable) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), R"(
+      <body>
+        <button aria-pressed="false">Toggle Button</button>
+        <div role="checkbox" aria-checked="mixed">Toggle Checkbox</div>
+        <div role="option" aria-selected="false">Selectable Option</div>
+      </body>)",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& pressed_node = *ContentRootNode().children_nodes[0];
+  ASSERT_TRUE(pressed_node.content_attributes->node_interaction_info);
+  EXPECT_THAT(pressed_node.content_attributes->node_interaction_info
+                  ->clickability_reasons,
+              testing::Contains(
+                  mojom::blink::AIPageContentClickabilityReason::kAriaToggle));
+
+  const auto& checked_node = *ContentRootNode().children_nodes[1];
+  ASSERT_TRUE(checked_node.content_attributes->node_interaction_info);
+  EXPECT_THAT(checked_node.content_attributes->node_interaction_info
+                  ->clickability_reasons,
+              testing::Contains(
+                  mojom::blink::AIPageContentClickabilityReason::kAriaToggle));
+
+  const auto& selected_node = *ContentRootNode().children_nodes[2];
+  ASSERT_TRUE(selected_node.content_attributes->node_interaction_info);
+  EXPECT_THAT(
+      selected_node.content_attributes->node_interaction_info
+          ->clickability_reasons,
+      testing::Contains(
+          mojom::blink::AIPageContentClickabilityReason::kAriaSelectable));
+}
+
 TEST_F(AIPageContentAgentTest, Autocomplete) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(), R"(<body>
@@ -6050,6 +8857,76 @@ TEST_F(AIPageContentAgentTest, TabIndex) {
   EXPECT_THAT(interaction_info.clickability_reasons,
               testing::Contains(
                   mojom::blink::AIPageContentClickabilityReason::kTabIndex));
+}
+
+TEST_F(AIPageContentAgentTest, IsTabbable) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), R"(
+      <body>
+        <button tabindex="-1">Programmatic Focus</button>
+        <div tabindex="0">Tab Stop</div>
+      </body>)",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& focusable_only_node = *ContentRootNode().children_nodes[0];
+  ASSERT_TRUE(focusable_only_node.content_attributes->node_interaction_info);
+  const auto& focusable_only_interaction_info =
+      *focusable_only_node.content_attributes->node_interaction_info;
+  EXPECT_TRUE(focusable_only_interaction_info.is_focusable);
+  EXPECT_FALSE(focusable_only_interaction_info.is_tabbable);
+
+  const auto& tabbable_node = *ContentRootNode().children_nodes[1];
+  ASSERT_TRUE(tabbable_node.content_attributes->node_interaction_info);
+  const auto& tabbable_interaction_info =
+      *tabbable_node.content_attributes->node_interaction_info;
+  EXPECT_TRUE(tabbable_interaction_info.is_focusable);
+  EXPECT_TRUE(tabbable_interaction_info.is_tabbable);
+}
+
+TEST_F(AIPageContentAgentTest, HasAriaActivedescendant) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), R"(
+      <body>
+        <div role="listbox" tabindex="0" aria-activedescendant="active-option">
+          <div id="active-option" role="option">Active Option</div>
+        </div>
+      </body>)",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& listbox_node = *ContentRootNode().children_nodes[0];
+  ASSERT_TRUE(listbox_node.content_attributes->node_interaction_info);
+  EXPECT_TRUE(listbox_node.content_attributes->node_interaction_info
+                  ->has_aria_activedescendant);
+}
+
+TEST_F(AIPageContentAgentTest, AriaActionTargetNodeIds) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), R"(
+      <body>
+        <div role="tab" tabindex="0" aria-actions="close-action">
+          Closable Tab
+          <button id="close-action">Close</button>
+        </div>
+      </body>)",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& tab_node = *ContentRootNode().children_nodes[0];
+  ASSERT_TRUE(tab_node.content_attributes->node_interaction_info);
+  ASSERT_EQ(tab_node.content_attributes->node_interaction_info
+                ->aria_action_target_node_ids.size(),
+            1u);
+
+  const auto& close_button_node = *tab_node.children_nodes[1];
+  ASSERT_TRUE(close_button_node.content_attributes->dom_node_id.has_value());
+  EXPECT_EQ(tab_node.content_attributes->node_interaction_info
+                ->aria_action_target_node_ids[0],
+            *close_button_node.content_attributes->dom_node_id);
 }
 
 TEST_F(AIPageContentAgentTest, ClipPathCircle) {
@@ -6331,7 +9208,7 @@ TEST_F(AIPageContentAgentTest, InlineWithOnlyFloatGeometry) {
       break;
     }
     // Push children in reverse so traversal order matches natural order.
-    for (size_t i = node->children_nodes.size(); i > 0; --i) {
+    for (wtf_size_t i = node->children_nodes.size(); i > 0; --i) {
       stack.push_back(node->children_nodes[i - 1].get());
     }
   }
@@ -6368,8 +9245,7 @@ TEST_F(AIPageContentAgentTest, StructuralWrapperWithoutPaintGeometry) {
   EXPECT_TRUE(wrapper_node->content_attributes->anchor_data);
   ASSERT_TRUE(wrapper_node->content_attributes->geometry);
   const auto& wrapper_geometry = *wrapper_node->content_attributes->geometry;
-  EXPECT_TRUE(wrapper_geometry.visible_bounding_box.IsEmpty());
-  EXPECT_TRUE(wrapper_geometry.outer_bounding_box.IsEmpty());
+  ASSERT_EQ(wrapper_geometry.fragment_visible_bounding_boxes.size(), 1u);
 
   auto* child_node = FindNodeBySelector("#child");
   ASSERT_TRUE(child_node);
@@ -6377,6 +9253,376 @@ TEST_F(AIPageContentAgentTest, StructuralWrapperWithoutPaintGeometry) {
   const auto& child_geometry = *child_node->content_attributes->geometry;
   EXPECT_FALSE(child_geometry.visible_bounding_box.IsEmpty());
   EXPECT_FALSE(child_geometry.outer_bounding_box.IsEmpty());
+  EXPECT_EQ(wrapper_geometry.outer_bounding_box,
+            child_geometry.outer_bounding_box);
+  EXPECT_EQ(wrapper_geometry.visible_bounding_box,
+            child_geometry.visible_bounding_box);
+  EXPECT_EQ(wrapper_geometry.fragment_visible_bounding_boxes[0],
+            child_geometry.visible_bounding_box);
+}
+
+TEST_F(AIPageContentAgentTest,
+       NonActionableZeroAreaContainerUsesChildGeometry) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0; font: 10px/10px Ahem;">
+        <article id="container" style="position: relative; width: 0;
+                                       height: 0;">
+          <button id="child" style="position: absolute; left: 10px; top: 20px;
+                                    width: 20px; height: 10px;">X</button>
+        </article>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://example.com"));
+
+  LoadAhem();
+  GetAIPageContentWithActionableElements();
+
+  const auto* container = FindNodeBySelector("#container");
+  const auto* child = FindNodeBySelector("#child");
+  ASSERT_TRUE(container);
+  ASSERT_TRUE(child);
+  ASSERT_TRUE(container->content_attributes->geometry);
+  ASSERT_TRUE(child->content_attributes->geometry);
+  // The article is included for its structure, not because it is actionable.
+  EXPECT_FALSE(container->content_attributes->node_interaction_info);
+
+  const auto& container_geometry = *container->content_attributes->geometry;
+  const auto& child_geometry = *child->content_attributes->geometry;
+  // Ensure equality cannot pass because both source and repaired boxes are
+  // empty.
+  EXPECT_FALSE(child_geometry.outer_bounding_box.IsEmpty());
+  EXPECT_FALSE(child_geometry.visible_bounding_box.IsEmpty());
+  EXPECT_EQ(container_geometry.outer_bounding_box,
+            child_geometry.outer_bounding_box);
+  EXPECT_EQ(container_geometry.visible_bounding_box,
+            child_geometry.visible_bounding_box);
+  EXPECT_THAT(container_geometry.fragment_visible_bounding_boxes,
+              testing::ElementsAre(child_geometry.visible_bounding_box));
+}
+
+TEST_F(AIPageContentAgentTest,
+       ZeroAreaAnchorsUseVisibleOutOfFlowChildrenAsFragments) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0; font: 10px/10px Ahem;">
+        <a id="float" href="#" class="zero">
+          <span id="float-child-1" class="float-child" onclick="void(0)">A</span>
+          <span id="float-child-2" class="float-child" onclick="void(0)">B</span>
+        </a>
+        <a id="absolute" href="#" class="zero">
+          <span id="absolute-child-1" class="absolute-child"
+                onclick="void(0)">C</span>
+          <span id="absolute-child-2" class="absolute-child second"
+                onclick="void(0)">D</span>
+        </a>
+        <a id="fixed" href="#" class="zero">
+          <span id="fixed-child-1" class="fixed-child"
+                onclick="void(0)">E</span>
+          <span id="fixed-child-2" class="fixed-child second"
+                onclick="void(0)">F</span>
+        </a>
+        <style>
+          .zero {
+            display: inline-block;
+            position: relative;
+            width: 0;
+            height: 0;
+          }
+          .float-child { float: left; width: 20px; height: 10px; }
+          .absolute-child {
+            position: absolute;
+            left: 0;
+            top: 20px;
+            width: 20px;
+            height: 10px;
+          }
+          .fixed-child {
+            position: fixed;
+            left: 0;
+            top: 40px;
+            width: 20px;
+            height: 10px;
+          }
+          .second { left: 30px; }
+        </style>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://example.com"));
+
+  LoadAhem();
+  GetAIPageContentWithActionableElements();
+
+  auto expect_anchor_geometry_from_children =
+      [this](const char* anchor_selector, const char* first_child_selector,
+             const char* second_child_selector) {
+        const auto* anchor_node = FindNodeBySelector(anchor_selector);
+        ASSERT_TRUE(anchor_node);
+        ASSERT_TRUE(anchor_node->content_attributes->geometry);
+        const auto& anchor_geometry =
+            *anchor_node->content_attributes->geometry;
+
+        const auto* first_child = FindNodeBySelector(first_child_selector);
+        ASSERT_TRUE(first_child);
+        ASSERT_TRUE(first_child->content_attributes->geometry);
+        const gfx::Rect first_child_box =
+            first_child->content_attributes->geometry->visible_bounding_box;
+        EXPECT_FALSE(first_child_box.IsEmpty());
+
+        const auto* second_child = FindNodeBySelector(second_child_selector);
+        ASSERT_TRUE(second_child);
+        ASSERT_TRUE(second_child->content_attributes->geometry);
+        const gfx::Rect second_child_box =
+            second_child->content_attributes->geometry->visible_bounding_box;
+        EXPECT_FALSE(second_child_box.IsEmpty());
+
+        EXPECT_THAT(
+            anchor_geometry.fragment_visible_bounding_boxes,
+            testing::UnorderedElementsAre(first_child_box, second_child_box));
+
+        gfx::Rect expected_outer_box =
+            first_child->content_attributes->geometry->outer_bounding_box;
+        expected_outer_box.Union(
+            second_child->content_attributes->geometry->outer_bounding_box);
+        EXPECT_EQ(anchor_geometry.outer_bounding_box, expected_outer_box);
+
+        gfx::Rect expected_visible_box = first_child_box;
+        expected_visible_box.Union(second_child_box);
+        EXPECT_EQ(anchor_geometry.visible_bounding_box, expected_visible_box);
+      };
+
+  expect_anchor_geometry_from_children("#float", "#float-child-1",
+                                       "#float-child-2");
+  expect_anchor_geometry_from_children("#absolute", "#absolute-child-1",
+                                       "#absolute-child-2");
+  expect_anchor_geometry_from_children("#fixed", "#fixed-child-1",
+                                       "#fixed-child-2");
+}
+
+TEST_F(AIPageContentAgentTest,
+       ZeroAreaAncestorUsesFirstNonemptyGeometryFromEachBranch) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0; font: 10px/10px Ahem;">
+        <a id="anchor" href="#" class="zero">
+          <span id="deep-zero-1" class="zero" onclick="void(0)">
+            <span id="deep-zero-2" class="zero" onclick="void(0)">
+              <span id="deep-leaf" class="deep-leaf"
+                    onclick="void(0)">A</span>
+            </span>
+          </span>
+          <span id="nonempty-branch" class="nonempty-branch"
+                onclick="void(0)">
+            <span id="far-leaf" class="far-leaf"
+                  onclick="void(0)">B</span>
+          </span>
+        </a>
+        <style>
+          .zero {
+            display: inline-block;
+            position: relative;
+            width: 0;
+            height: 0;
+          }
+          .deep-leaf, .far-leaf {
+            position: absolute;
+            display: block;
+            width: 10px;
+            height: 10px;
+          }
+          .deep-leaf { left: 20px; top: 10px; }
+          .nonempty-branch {
+            display: inline-block;
+            position: relative;
+            width: 5px;
+            height: 5px;
+          }
+          .far-leaf { left: 100px; top: 100px; }
+        </style>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://example.com"));
+
+  LoadAhem();
+  GetAIPageContentWithActionableElements();
+
+  const auto* anchor = FindNodeBySelector("#anchor");
+  const auto* deep_zero_1 = FindNodeBySelector("#deep-zero-1");
+  const auto* deep_zero_2 = FindNodeBySelector("#deep-zero-2");
+  const auto* deep_leaf = FindNodeBySelector("#deep-leaf");
+  const auto* nonempty_branch = FindNodeBySelector("#nonempty-branch");
+  const auto* far_leaf = FindNodeBySelector("#far-leaf");
+  ASSERT_TRUE(anchor);
+  ASSERT_TRUE(deep_zero_1);
+  ASSERT_TRUE(deep_zero_2);
+  ASSERT_TRUE(deep_leaf);
+  ASSERT_TRUE(nonempty_branch);
+  ASSERT_TRUE(far_leaf);
+  ASSERT_TRUE(anchor->content_attributes->geometry);
+  ASSERT_TRUE(deep_zero_1->content_attributes->geometry);
+  ASSERT_TRUE(deep_zero_2->content_attributes->geometry);
+  ASSERT_TRUE(deep_leaf->content_attributes->geometry);
+  ASSERT_TRUE(nonempty_branch->content_attributes->geometry);
+  ASSERT_TRUE(far_leaf->content_attributes->geometry);
+
+  const auto& anchor_geometry = *anchor->content_attributes->geometry;
+  const auto& deep_leaf_geometry = *deep_leaf->content_attributes->geometry;
+  const auto& nonempty_branch_geometry =
+      *nonempty_branch->content_attributes->geometry;
+  const auto& far_leaf_geometry = *far_leaf->content_attributes->geometry;
+
+  // Each zero-area level on the deep branch receives the same first nonempty
+  // geometry from below it.
+  EXPECT_EQ(deep_zero_2->content_attributes->geometry->visible_bounding_box,
+            deep_leaf_geometry.visible_bounding_box);
+  EXPECT_EQ(deep_zero_1->content_attributes->geometry->visible_bounding_box,
+            deep_leaf_geometry.visible_bounding_box);
+
+  // The anchor receives one contribution from each branch. The far leaf does
+  // not contribute because its branch already has nonempty container geometry.
+  EXPECT_THAT(anchor_geometry.fragment_visible_bounding_boxes,
+              testing::UnorderedElementsAre(
+                  deep_leaf_geometry.visible_bounding_box,
+                  nonempty_branch_geometry.visible_bounding_box));
+  EXPECT_THAT(
+      anchor_geometry.fragment_visible_bounding_boxes,
+      testing::Not(testing::Contains(far_leaf_geometry.visible_bounding_box)));
+}
+
+TEST_F(AIPageContentAgentTest,
+       ZeroAreaAnchorsUseGeometryThroughNonpaintingWrappers) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0; font: 10px/10px Ahem;">
+        <a id="collapse-anchor" href="#" class="zero">
+          <span style="visibility: collapse;">
+            <span id="collapse-child" class="collapse-child"
+                  onclick="void(0)">A</span>
+          </span>
+        </a>
+        <a id="contents-anchor" href="#" class="zero">
+          <span style="display: contents;">
+            <span id="contents-child" class="contents-child"
+                  onclick="void(0)">B</span>
+          </span>
+        </a>
+        <style>
+          .zero {
+            display: inline-block;
+            position: relative;
+            width: 0;
+            height: 0;
+          }
+          .collapse-child, .contents-child {
+            position: absolute;
+            display: block;
+            width: 20px;
+            height: 10px;
+            visibility: visible;
+          }
+          .collapse-child { left: 10px; top: 20px; }
+          .contents-child { left: 40px; top: 20px; }
+        </style>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://example.com"));
+
+  LoadAhem();
+  GetAIPageContentWithActionableElements();
+
+  auto expect_anchor_matches_child = [this](const char* anchor_selector,
+                                            const char* child_selector) {
+    const auto* anchor = FindNodeBySelector(anchor_selector);
+    const auto* child = FindNodeBySelector(child_selector);
+    ASSERT_TRUE(anchor);
+    ASSERT_TRUE(child);
+    ASSERT_TRUE(anchor->content_attributes->geometry);
+    ASSERT_TRUE(child->content_attributes->geometry);
+
+    const auto& anchor_geometry = *anchor->content_attributes->geometry;
+    const auto& child_geometry = *child->content_attributes->geometry;
+    EXPECT_EQ(anchor_geometry.outer_bounding_box,
+              child_geometry.outer_bounding_box);
+    EXPECT_EQ(anchor_geometry.visible_bounding_box,
+              child_geometry.visible_bounding_box);
+    EXPECT_THAT(anchor_geometry.fragment_visible_bounding_boxes,
+                testing::ElementsAre(child_geometry.visible_bounding_box));
+  };
+
+  expect_anchor_matches_child("#collapse-anchor", "#collapse-child");
+  expect_anchor_matches_child("#contents-anchor", "#contents-child");
+}
+
+TEST_F(AIPageContentAgentTest,
+       ZeroAreaAnchorCombinesFragmentsFromMultipleSources) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0; font: 10px/10px Ahem;">
+        <a id="anchor" href="#">AB CD<span id="sibling"
+            onclick="void(0)">E</span></a>
+        <style>
+          #anchor {
+            display: block;
+            position: relative;
+            width: 20px;
+            height: 0;
+          }
+          #sibling {
+            position: absolute;
+            left: 50px;
+            top: 30px;
+            width: 10px;
+            height: 10px;
+          }
+        </style>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://example.com"));
+
+  LoadAhem();
+  GetAIPageContentWithActionableElements();
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  Element* anchor = document->getElementById(AtomicString("anchor"));
+  ASSERT_TRUE(anchor);
+  Node* wrapping_text = anchor->firstChild();
+  ASSERT_TRUE(wrapping_text);
+  ASSERT_TRUE(wrapping_text->IsTextNode());
+
+  const auto* anchor_node = FindNodeBySelector("#anchor");
+  const auto* text_node =
+      FindNodeByDomNodeId(DOMNodeIds::IdForNode(wrapping_text));
+  const auto* sibling_node = FindNodeBySelector("#sibling");
+  ASSERT_TRUE(anchor_node);
+  ASSERT_TRUE(text_node);
+  ASSERT_TRUE(sibling_node);
+  ASSERT_TRUE(anchor_node->content_attributes->geometry);
+  ASSERT_TRUE(text_node->content_attributes->geometry);
+  ASSERT_TRUE(sibling_node->content_attributes->geometry);
+
+  const auto& anchor_geometry = *anchor_node->content_attributes->geometry;
+  const auto& text_geometry = *text_node->content_attributes->geometry;
+  const auto& sibling_geometry = *sibling_node->content_attributes->geometry;
+  ASSERT_EQ(text_geometry.fragment_visible_bounding_boxes.size(), 2u);
+  ASSERT_TRUE(sibling_geometry.fragment_visible_bounding_boxes.empty());
+
+  // `#sibling` is inside the anchor and is the wrapping text node's sibling.
+  // The empty anchor therefore combines the first nonempty geometry from both
+  // child branches.
+  Vector<gfx::Rect> expected_fragments =
+      text_geometry.fragment_visible_bounding_boxes;
+  expected_fragments.push_back(sibling_geometry.visible_bounding_box);
+  EXPECT_THAT(anchor_geometry.fragment_visible_bounding_boxes,
+              testing::UnorderedElementsAreArray(expected_fragments));
+
+  gfx::Rect expected_outer_box = text_geometry.outer_bounding_box;
+  expected_outer_box.Union(sibling_geometry.outer_bounding_box);
+  EXPECT_EQ(anchor_geometry.outer_bounding_box, expected_outer_box);
+
+  gfx::Rect expected_visible_box = text_geometry.visible_bounding_box;
+  expected_visible_box.Union(sibling_geometry.visible_bounding_box);
+  EXPECT_EQ(anchor_geometry.visible_bounding_box, expected_visible_box);
 }
 
 TEST_F(AIPageContentAgentTest, InlinePreWrapGeometry) {
@@ -6417,8 +9663,8 @@ TEST_F(AIPageContentAgentTest, InlinePreWrapGeometry) {
 }
 
 TEST_F(AIPageContentAgentTest, IframeOuterBoxNotViewportClipped) {
-  // Enable the experimental outer-box mapping so GeometryMapper is used for
-  // both the visible and unclipped bounds.
+  // Force outer-box mapping on so GeometryMapper is used for both the visible
+  // and unclipped bounds.
   ScopedAIPageContentOuterBoxMapToAncestorSpaceForTest enable_outer_box_mapping(
       true);
   frame_test_helpers::LoadHTMLString(
@@ -6538,6 +9784,36 @@ TEST_F(AIPageContentAgentTest, InlineBlockFixedDescendantKeepsGeometry) {
   EXPECT_EQ(geometry.outer_bounding_box, geometry.visible_bounding_box);
 }
 
+TEST_F(AIPageContentAgentTest, GeometryIncludesCssPosition) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <style>
+        body { margin: 0; font: 10px/10px Ahem; }
+        #fixed {
+          position: fixed;
+          top: 0;
+          left: 0;
+          width: 50px;
+          height: 10px;
+        }
+      </style>
+      <body>
+        <button id="fixed">Action</button>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://example.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* fixed_node = FindNodeBySelector("#fixed");
+  ASSERT_TRUE(fixed_node);
+  ASSERT_TRUE(fixed_node->content_attributes);
+  ASSERT_TRUE(fixed_node->content_attributes->geometry);
+  // A fixed control should carry its computed CSS position alongside geometry.
+  EXPECT_EQ(fixed_node->content_attributes->geometry->css_position,
+            mojom::blink::AIPageContentCssPosition::kFixed);
+}
+
 TEST_F(AIPageContentAgentTest, TableTextClippedByScrollerBeforeScroll) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
@@ -6602,7 +9878,7 @@ TEST_F(AIPageContentAgentTest, TableTextClippedByScrollerBeforeScroll) {
 
   const auto& geometry = *text_node->content_attributes->geometry;
   const auto& fragments = geometry.fragment_visible_bounding_boxes;
-  const ComputedStyle& before_style = text->GetLayoutObject()->StyleRef();
+  const ComputedStyle& before_style = text->GetLayoutObject()->Style();
   LocalFrame* local_frame = document->GetFrame();
   ASSERT_TRUE(local_frame);
   EXPECT_NEAR(before_style.ComputedFontSize(), 10.0f, 0.01f);
@@ -6687,9 +9963,9 @@ TEST_F(AIPageContentAgentTest, TableTextClippedByScrollerAfterScroll) {
 
   const auto& geometry = *text_node->content_attributes->geometry;
   const auto& fragments = geometry.fragment_visible_bounding_boxes;
-  const ComputedStyle& after_style = text->GetLayoutObject()->StyleRef();
+  const ComputedStyle& after_style = text->GetLayoutObject()->Style();
   std::string fragments_trace;
-  for (size_t i = 0; i < fragments.size(); ++i) {
+  for (wtf_size_t i = 0; i < fragments.size(); ++i) {
     if (!fragments_trace.empty()) {
       fragments_trace.append("; ");
     }
@@ -6782,9 +10058,9 @@ TEST_F(AIPageContentAgentTest, IframeInlineTextClippedWhenViewportScrolled) {
 
   const auto& geometry = *text_node->content_attributes->geometry;
   const auto& fragments = geometry.fragment_visible_bounding_boxes;
-  const ComputedStyle& iframe_style = inner_text->GetLayoutObject()->StyleRef();
+  const ComputedStyle& iframe_style = inner_text->GetLayoutObject()->Style();
   std::string fragments_trace;
-  for (size_t i = 0; i < fragments.size(); ++i) {
+  for (wtf_size_t i = 0; i < fragments.size(); ++i) {
     if (!fragments_trace.empty()) {
       fragments_trace.append("; ");
     }
@@ -6975,9 +10251,17 @@ TEST_F(AIPageContentAgentTestZOrder, HitTestElementsPointerNone) {
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 2u);
 
-  // The first node is not actionable anymore.
+  // The first node is not actionable and records kPointerEventsNone.
   const auto& p1 = *root.children_nodes.at(0);
-  EXPECT_FALSE(p1.content_attributes->node_interaction_info);
+  ASSERT_TRUE(p1.content_attributes->node_interaction_info);
+  EXPECT_FALSE(p1.content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_TRUE(p1.content_attributes->node_interaction_info->clickability_reasons
+                  .empty());
+  EXPECT_THAT(
+      p1.content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kPointerEventsNone));
 
   const auto& p2 = *root.children_nodes.at(1);
   ASSERT_TRUE(p2.content_attributes->node_interaction_info);
@@ -6997,12 +10281,851 @@ TEST_F(AIPageContentAgentTestZOrder, HitTestElementsOffscreen) {
   const auto& root = ContentRootNode();
   ASSERT_EQ(root.children_nodes.size(), 1u);
 
-  // The first node is actionable but not in viewport
+  // A viewport-anchored node parked offscreen cannot be reached by scrolling,
+  // so APC clears its actionable metadata and marks it unreachable.
   const auto& p1 = *root.children_nodes.at(0);
   ASSERT_TRUE(p1.content_attributes->node_interaction_info);
-  const auto& interaction_info = *p1.content_attributes->node_interaction_info;
+  EXPECT_FALSE(p1.content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_TRUE(p1.content_attributes->node_interaction_info->clickability_reasons
+                  .empty());
+  EXPECT_THAT(
+      p1.content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder, HitTestElementsOffscreenFeatureDisabled) {
+  ScopedAIPageContentAnchoredFixedOffscreenNonActionabilityForTest
+      scoped_feature(false);
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <p style='cursor:pointer; position:fixed; top:110vh;'>Text 1</p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  // With the new gate disabled, APC keeps the previous behavior and still
+  // serializes actionability for the offscreen fixed node.
+  const auto& p1 = *root.children_nodes.at(0);
+  ASSERT_TRUE(p1.content_attributes->node_interaction_info);
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsNestedScrollerOffscreenFeaturesDisabled) {
+  ScopedAIPageContentAnchoredFixedOffscreenNonActionabilityForTest
+      scoped_fixed_feature(false);
+  ScopedAIPageContentAnchoredNonFixedOffscreenNonActionabilityForTest
+      scoped_non_fixed_feature(false);
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: relative;">
+          <p id="target" style="cursor: pointer; position: absolute; left: -9999px; top: 100px;">Text 1</p>
+          <div style="height: 1000px;"></div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  // Overflow-container state is tracked during traversal even when the
+  // actionability gates are off. With both gates disabled, APC should keep the
+  // older behavior and leave this offscreen nested-scroller target actionable.
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsFixedScrollableAncestorKeepsOffscreenChildActionable) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body style='margin: 0;'>"
+      "  <div id='dialog' style='position: fixed; inset: 0;'>"
+      "    <div id='scroller' style='height: 100px; overflow-y: auto;'>"
+      "      <div style='height: 1200px;'></div>"
+      "      <button id='target'>Bottom action</button>"
+      "    </div>"
+      "  </div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  // The button is below the current scrollport inside the fixed dialog, but it
+  // is still reachable by scrolling #scroller. APC should keep it actionable so
+  // downstream clients can scroll the ancestor before clicking the button.
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+
+  const auto& interaction_info =
+      *target->content_attributes->node_interaction_info;
   EXPECT_FALSE(interaction_info.clickability_reasons.empty());
-  EXPECT_FALSE(interaction_info.document_scoped_z_order);
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsFixedScrollerEscapesUnreachableAncestorScroller) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body style='margin: 0;'>"
+      "  <div id='outer-scroller' style='overflow: auto; width: 200px;"
+      "      height: 200px; position: absolute; left: -9999px; top: 0;'>"
+      "    <div id='fixed-scroller' style='position: fixed; overflow: auto;"
+      "        width: 100px; height: 100px; left: 10px; top: 10px;'>"
+      "      <p id='target' style='cursor: pointer;'>Text 1</p>"
+      "      <div style='height: 200px;'></div>"
+      "    </div>"
+      "  </div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  // The fixed scroller escapes the offscreen ancestor scroller and is visible
+  // in the viewport. Its target should not inherit the ancestor's unreachable
+  // overflow state.
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+
+  const auto& interaction_info =
+      *target->content_attributes->node_interaction_info;
+  EXPECT_FALSE(interaction_info.clickability_reasons.empty());
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsOffscreenFixedInsideTransform) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body style='margin: 0; height: 2500px;'>"
+      "  <div style='height: 1200px;'></div>"
+      "  <div style='transform: translateZ(0); position: relative;'>"
+      "    <p id='target' style='cursor:pointer; position:fixed; top:0;'>"
+      "      Text 1"
+      "    </p>"
+      "  </div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+
+  const auto& interaction_info =
+      *target->content_attributes->node_interaction_info;
+  EXPECT_FALSE(interaction_info.clickability_reasons.empty());
+}
+
+TEST_F(AIPageContentAgentTestZOrder, HitTestElementsAbsoluteNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <p id='target' style='cursor:pointer; position:absolute;"
+      "      left:-9999px; top:0;'>"
+      "    Text 1"
+      "  </p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder, HitTestElementsAbsoluteReachableByScroll) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body style='margin: 0; height: 7000px;'>"
+      "  <p id='target' style='cursor:pointer; position:absolute;"
+      "      left:0; top:5000px;'>"
+      "    Text 1"
+      "  </p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+
+  const auto& interaction_info =
+      *target->content_attributes->node_interaction_info;
+  EXPECT_FALSE(interaction_info.clickability_reasons.empty());
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsAbsoluteReachableWhenScrolledPast) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body style='margin: 0; height: 7000px;'>"
+      "  <p id='target' style='cursor:pointer; position:absolute;"
+      "      left:0; top:200px;'>"
+      "    Text 1"
+      "  </p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  // Scroll the page so the target moves above the current viewport. The node
+  // should still stay actionable because the user can scroll back to it.
+  helper_.LocalMainFrame()->ExecuteScript(
+      WebScriptSource("window.scrollTo(0, 2000);"));
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  ASSERT_TRUE(document->View());
+  document->View()->UpdateAllLifecyclePhasesForTest();
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+
+  const auto& interaction_info =
+      *target->content_attributes->node_interaction_info;
+  EXPECT_FALSE(interaction_info.clickability_reasons.empty());
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsAbsoluteReachableWhenScrolledPastOnHighDPI) {
+  // This regression combines the two coordinate transforms the offscreen check
+  // now relies on: a visual-viewport shift from browser controls and a scaled
+  // page surface. The node is above the current viewport, but it should remain
+  // actionable because the user can scroll back to it.
+  frame_test_helpers::WebViewHelper high_dpi_helper(base::BindRepeating(
+      [](base::PassKey<WebLocalFrame> pass_key,
+         CrossVariantMojoAssociatedRemote<
+             mojom::blink::FrameWidgetHostInterfaceBase> frame_widget_host,
+         CrossVariantMojoAssociatedReceiver<
+             mojom::blink::FrameWidgetInterfaceBase> frame_widget,
+         CrossVariantMojoAssociatedRemote<mojom::blink::WidgetHostInterfaceBase>
+             widget_host,
+         CrossVariantMojoAssociatedReceiver<mojom::blink::WidgetInterfaceBase>
+             widget,
+         scoped_refptr<base::SingleThreadTaskRunner> task_runner,
+         const viz::FrameSinkId& frame_sink_id, bool hidden,
+         bool never_composited, bool is_for_child_local_root,
+         bool is_for_nested_main_frame,
+         bool is_for_scalable_page) -> frame_test_helpers::TestWebFrameWidget* {
+        auto* test_web_frame_widget =
+            MakeGarbageCollected<frame_test_helpers::TestWebFrameWidget>(
+                std::move(pass_key), std::move(frame_widget_host),
+                std::move(frame_widget), std::move(widget_host),
+                std::move(widget), std::move(task_runner), frame_sink_id,
+                hidden, never_composited, is_for_child_local_root,
+                is_for_nested_main_frame, is_for_scalable_page);
+        display::ScreenInfo screen_info;
+        screen_info.device_scale_factor = 2.f;
+        test_web_frame_widget->SetInitialScreenInfo(screen_info);
+        return test_web_frame_widget;
+      }));
+  high_dpi_helper.InitializeWithSettings(
+      [](WebSettings* settings) { settings->SetTextAreasAreResizable(true); });
+  high_dpi_helper.LoadAhem();
+  ASSERT_TRUE(high_dpi_helper.LocalMainFrame());
+
+  constexpr gfx::Size kDipViewportSize{464, 828};
+  constexpr int kDeviceScaleFactor = 2;
+  high_dpi_helper.Resize(
+      gfx::Size(kDipViewportSize.width() * kDeviceScaleFactor,
+                kDipViewportSize.height() * kDeviceScaleFactor));
+
+  frame_test_helpers::LoadHTMLString(
+      high_dpi_helper.LocalMainFrame(),
+      "<body style='margin: 0; height: 7000px;'>"
+      "  <p id='target' style='cursor:pointer; position:absolute;"
+      "      left:0; top:200px;'>"
+      "    Text 1"
+      "  </p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  Document* document =
+      high_dpi_helper.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  LocalFrameView* view = document->View();
+  ASSERT_TRUE(view);
+
+  // Establish layout before applying viewport transforms.
+  view->UpdateAllLifecyclePhasesForTest();
+
+  constexpr int kVisualViewportOffsetDip = 20;
+  document->GetPage()->GetChromeClient().SetBrowserControlsState(
+      kVisualViewportOffsetDip, 0, /*shrinks_layout=*/true);
+
+  ScriptState* script_state =
+      ToScriptStateForMainWorld(high_dpi_helper.LocalMainFrame()->GetFrame());
+  ScriptState::Scope scope(script_state);
+  ViewTransitionSupplement::startViewTransition(script_state, *document,
+                                                IGNORE_EXCEPTION_FOR_TESTING);
+  test::RunPendingTasks();
+
+  high_dpi_helper.LocalMainFrame()->ExecuteScript(
+      WebScriptSource("window.scrollTo(0, 2000);"));
+  view->UpdateAllLifecyclePhasesForTest();
+
+  Element* target_element = document->getElementById(AtomicString("target"));
+  ASSERT_TRUE(target_element);
+  const DOMNodeId target_dom_node_id = DOMNodeIds::IdForNode(target_element);
+  ASSERT_GT(target_dom_node_id, kInvalidDOMNodeId);
+
+  auto options = GetAIPageContentOptionsForTest();
+  options->mode = mojom::blink::AIPageContentMode::kActionableElements;
+  auto* agent = AIPageContentAgent::GetOrCreateForTesting(*document);
+  ASSERT_TRUE(agent);
+  auto content = agent->GetAIPageContentInternal(*options);
+  ASSERT_TRUE(content);
+  ASSERT_TRUE(content->root_node);
+
+  const auto* target_node =
+      FindNodeByDomNodeId(*content->root_node, target_dom_node_id);
+  ASSERT_TRUE(target_node);
+  ASSERT_TRUE(target_node->content_attributes->node_interaction_info);
+
+  const auto& interaction_info =
+      *target_node->content_attributes->node_interaction_info;
+  EXPECT_FALSE(interaction_info.clickability_reasons.empty());
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsNestedScrollerAbsoluteReachable) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: relative;">
+          <div style="height: 2000px;">
+            <p id="target" style="cursor: pointer; position: absolute; left: 0; top: 1500px;">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  Element* scroller = document->getElementById(AtomicString("scroller"));
+  ASSERT_TRUE(scroller);
+  scroller->setScrollTop(1000);
+
+  LocalFrameView* view = document->View();
+  ASSERT_TRUE(view);
+  test::RunPendingTasks();
+  view->UpdateAllLifecyclePhasesForTest();
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsNestedScrollerAbsoluteReachableWhenScrolledPast) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: relative;">
+          <div style="height: 2000px;">
+            <p id="target" style="cursor: pointer; position: absolute; left: 0; top: 200px;">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  Element* scroller = document->getElementById(AtomicString("scroller"));
+  ASSERT_TRUE(scroller);
+  // The target is above the scroller's current viewport, but the user can
+  // scroll the container back to it.
+  scroller->setScrollTop(1000);
+
+  LocalFrameView* view = document->View();
+  ASSERT_TRUE(view);
+  test::RunPendingTasks();
+  view->UpdateAllLifecyclePhasesForTest();
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsFixedNestedScrollerAbsoluteReachable) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: fixed; left: 0; top: 0;">
+          <div style="height: 2000px; position: relative;">
+            <p id="target" style="cursor: pointer; position: absolute; left: 0; top: 1500px;">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  // The fixed container is visible, so the user can scroll it to the target.
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsFixedChildOfScrollerNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: relative;">
+          <div style="height: 2000px;">
+            <p id="target" style="cursor: pointer; position: fixed; left: 0; top: 1500px;">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  // The target is fixed to the viewport, so scrolling its DOM scroller cannot
+  // bring it into view.
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsNestedScrollerAbsoluteNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: relative;">
+          <div style="height: 2000px;">
+            <p id="target" style="cursor: pointer; position: absolute; left: -9999px; top: 100px;">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsOverflowHiddenAbsoluteNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="clipper" style="overflow: hidden; width: 200px; height: 200px; position: relative;">
+          <div style="height: 2000px;">
+            <p id="target" style="cursor: pointer; position: absolute; left: 0; top: 1500px;">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  // `overflow: hidden` clips the target, but the user cannot scroll the
+  // clipper.
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsOffscreenScrollerSelfNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="cursor: pointer; overflow: auto; width: 200px; height: 200px; position: absolute; left: -9999px; top: 0;">
+          <div style="height: 2000px;">Text 1</div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* scroller = FindNodeBySelector("#scroller");
+  ASSERT_TRUE(scroller);
+  // A scroller must be reachable through its parent before it can be
+  // actionable.
+  ASSERT_TRUE(scroller->content_attributes->node_interaction_info);
+  EXPECT_TRUE(scroller->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(
+      scroller->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(scroller->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      scroller->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsOffscreenNestedScrollerAbsoluteNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: absolute; left: -9999px; top: 0;">
+          <div style="height: 2000px; position: relative;">
+            <p id="target" style="cursor: pointer; position: absolute; left: 0; top: 100px;">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  // A child cannot be reached when its nearest scroller is itself offscreen.
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsOffscreenScrollerIframeChildNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: absolute; left: -9999px; top: 0;">
+          <iframe id="target-frame"
+                  src="about:blank"
+                  style="border: 0; width: 200px; height: 200px;"></iframe>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  auto* iframe_element = DynamicTo<HTMLIFrameElement>(
+      document->getElementById(AtomicString("target-frame")));
+  ASSERT_TRUE(iframe_element);
+  auto* child_frame = DynamicTo<LocalFrame>(iframe_element->ContentFrame());
+  ASSERT_TRUE(child_frame);
+  Document* child_document = child_frame->GetDocument();
+  ASSERT_TRUE(child_document);
+  ASSERT_TRUE(child_document->body());
+
+  child_document->body()->SetInnerHTMLWithoutTrustedTypes(
+      "<body style='margin: 0;'>"
+      "  <button id='target'>Text 1</button>"
+      "</body>");
+
+  LocalFrameView* child_view = child_document->View();
+  ASSERT_TRUE(child_view);
+  test::RunPendingTasks();
+  child_view->UpdateAllLifecyclePhasesForTest();
+
+  Element* target_element =
+      child_document->getElementById(AtomicString("target"));
+  ASSERT_TRUE(target_element);
+  const DOMNodeId target_dom_node_id = DOMNodeIds::IdForNode(target_element);
+  ASSERT_GT(target_dom_node_id, kInvalidDOMNodeId);
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target_node = FindNodeByDomNodeId(target_dom_node_id);
+  ASSERT_TRUE(target_node);
+  // The iframe is inside an unreachable scroller, so its child cannot be
+  // directly actionable in this APC snapshot.
+  ASSERT_TRUE(target_node->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target_node->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(
+      target_node->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target_node->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target_node->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder, HitTestElementsStaticNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <p id='target' style='cursor:pointer; transform: translate(-9999px, "
+      "-9999px);'>"
+      "    Text 1"
+      "  </p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsNestedScrollerStaticNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px;">
+          <div style="height: 2000px;">
+            <p id="target" style="cursor: pointer; transform: translate(-9999px, -9999px);">Text 1</p>
+          </div>
+        </div>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder, HitTestElementsRelativeNegativeTrap) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <p id='target' style='cursor:pointer; position:relative; "
+      "left:-9999px; top:0;'>"
+      "    Text 1"
+      "  </p>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target = FindNodeBySelector("#target");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(target->content_attributes->node_interaction_info);
+  EXPECT_TRUE(target->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(target->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(target->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      target->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
+}
+
+TEST_F(AIPageContentAgentTestZOrder,
+       HitTestElementsIFrameAbsoluteReachableWhenScrolledPast) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <iframe id="target-frame"
+                src="about:blank"
+                style="border: 0; width: 200px; height: 200px;"></iframe>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  auto* iframe_element = DynamicTo<HTMLIFrameElement>(
+      document->getElementById(AtomicString("target-frame")));
+  ASSERT_TRUE(iframe_element);
+  auto* child_frame = DynamicTo<LocalFrame>(iframe_element->ContentFrame());
+  ASSERT_TRUE(child_frame);
+  Document* child_document = child_frame->GetDocument();
+  ASSERT_TRUE(child_document);
+  ASSERT_TRUE(child_document->body());
+
+  child_document->body()->SetInnerHTMLWithoutTrustedTypes(
+      "<style>"
+      "  body { margin: 0; height: 7000px; }"
+      "  #target { cursor: pointer; position: absolute; left: 0; top: 200px; }"
+      "</style>"
+      "<p id='target'>Text 1</p>");
+
+  // Scroll the iframe document so the target moves above the iframe viewport.
+  // The node should stay actionable because the iframe can scroll back to it.
+  Element* child_scrolling_element = child_document->scrollingElement();
+  ASSERT_TRUE(child_scrolling_element);
+  child_scrolling_element->setScrollTop(2000);
+
+  LocalFrameView* child_view = child_document->View();
+  ASSERT_TRUE(child_view);
+  test::RunPendingTasks();
+  child_view->UpdateAllLifecyclePhasesForTest();
+
+  Element* target_element =
+      child_document->getElementById(AtomicString("target"));
+  ASSERT_TRUE(target_element);
+  const DOMNodeId target_dom_node_id = DOMNodeIds::IdForNode(target_element);
+  ASSERT_GT(target_dom_node_id, kInvalidDOMNodeId);
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* target_node = FindNodeByDomNodeId(target_dom_node_id);
+  ASSERT_TRUE(target_node);
+  ASSERT_TRUE(target_node->content_attributes->node_interaction_info);
+
+  const auto& interaction_info =
+      *target_node->content_attributes->node_interaction_info;
+  EXPECT_FALSE(interaction_info.clickability_reasons.empty());
+}
+
+TEST_F(AIPageContentAgentTestZOrder, HitTestElementsIFrameFixedOffscreen) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body style="margin: 0;">
+        <iframe id="target-frame"
+                src="about:blank"
+                style="border: 0; width: 200px; height: 200px;"></iframe>
+      </body>)HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  auto* iframe_element = DynamicTo<HTMLIFrameElement>(
+      document->getElementById(AtomicString("target-frame")));
+  ASSERT_TRUE(iframe_element);
+  auto* child_frame = DynamicTo<LocalFrame>(iframe_element->ContentFrame());
+  ASSERT_TRUE(child_frame);
+  Document* child_document = child_frame->GetDocument();
+  ASSERT_TRUE(child_document);
+  ASSERT_TRUE(child_document->body());
+
+  child_document->body()->SetInnerHTMLWithoutTrustedTypes(
+      "<style>"
+      "  body { margin: 0; min-height: 400px; }"
+      "  #sheet {"
+      "    position: fixed;"
+      "    left: 0;"
+      "    right: 0;"
+      "    bottom: 0;"
+      "    transform: translateY(100%);"
+      "  }"
+      "</style>"
+      "<button id='trigger'>Open sizes</button>"
+      "<div id='sheet'><button id='item'>Size 6.5</button></div>");
+
+  LocalFrameView* child_view = child_document->View();
+  ASSERT_TRUE(child_view);
+  test::RunPendingTasks();
+  child_view->UpdateAllLifecyclePhasesForTest();
+
+  Element* trigger_element =
+      child_document->getElementById(AtomicString("trigger"));
+  ASSERT_TRUE(trigger_element);
+  const DOMNodeId trigger_dom_node_id = DOMNodeIds::IdForNode(trigger_element);
+  ASSERT_GT(trigger_dom_node_id, kInvalidDOMNodeId);
+
+  Element* item_element = child_document->getElementById(AtomicString("item"));
+  ASSERT_TRUE(item_element);
+  const DOMNodeId item_dom_node_id = DOMNodeIds::IdForNode(item_element);
+  ASSERT_GT(item_dom_node_id, kInvalidDOMNodeId);
+
+  GetAIPageContentWithActionableElements();
+
+  const auto* trigger_node = FindNodeByDomNodeId(trigger_dom_node_id);
+  ASSERT_TRUE(trigger_node);
+  ASSERT_TRUE(trigger_node->content_attributes->node_interaction_info);
+
+  const auto* item_node = FindNodeByDomNodeId(item_dom_node_id);
+  ASSERT_TRUE(item_node);
+  ASSERT_TRUE(item_node->content_attributes->node_interaction_info);
+  EXPECT_TRUE(item_node->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(
+      item_node->content_attributes->node_interaction_info->is_focusable);
+  EXPECT_FALSE(item_node->content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_THAT(
+      item_node->content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kVisuallyUnreachable));
 }
 
 TEST_F(AIPageContentAgentTestZOrder, HitTestElementsIframe) {
@@ -7245,6 +11368,164 @@ TEST_F(AIPageContentAgentTestZOrder, HitTestElementsAnchorWithSpanParent) {
             9);
 }
 
+TEST_F(AIPageContentAgentTestZOrder, CulledInlineWithSelfPaintingChild) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <style>
+        .rel { position: relative; }
+      </style>
+      <body>
+        <span id="btn" role="button" tabindex="0" aria-label="Button" style="cursor:pointer">
+          <span class="rel">
+            <svg width="14" height="14" viewBox="0 0 24 24">
+              <path d="M11 17h2v-6h-2v6zm1-15C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zM11 9h2V7h-2v2z"></path>
+            </svg>
+          </span>
+        </span>
+      </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& root = *Content()->root_node;
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& html = *root.children_nodes.at(0);
+  ASSERT_EQ(html.children_nodes.size(), 1u);
+  const auto& body = *html.children_nodes.at(0);
+  ASSERT_EQ(body.children_nodes.size(), 1u);
+
+  // The culled inline button must receive a document_scoped_z_order lower than
+  // its self-painting child, matching paint order.
+  const auto& btn = *body.children_nodes.at(0);
+  ASSERT_TRUE(btn.content_attributes->node_interaction_info);
+  ASSERT_TRUE(btn.content_attributes->node_interaction_info
+                  ->document_scoped_z_order.has_value());
+
+  const auto& inner_span = *btn.children_nodes.at(0);
+  ASSERT_TRUE(inner_span.content_attributes->node_interaction_info);
+  ASSERT_TRUE(inner_span.content_attributes->node_interaction_info
+                  ->document_scoped_z_order.has_value());
+
+  EXPECT_LT(
+      *btn.content_attributes->node_interaction_info->document_scoped_z_order,
+      *inner_span.content_attributes->node_interaction_info
+           ->document_scoped_z_order);
+}
+
+TEST_F(AIPageContentAgentTestZOrder, CulledInlineThroughDisplayContents) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body>
+        <a href="https://example.com">
+          <span style="display: contents">
+            <span style="position: relative">Link</span>
+          </span>
+        </a>
+      </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& root = *Content()->root_node;
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& html = *root.children_nodes.at(0);
+  ASSERT_EQ(html.children_nodes.size(), 1u);
+  const auto& body = *html.children_nodes.at(0);
+  ASSERT_EQ(body.children_nodes.size(), 1u);
+
+  // The display: contents span has no layout object, so the anchor must be
+  // found through the layout tree rather than the DOM.
+  const auto& anchor = *body.children_nodes.at(0);
+  ASSERT_TRUE(anchor.content_attributes->node_interaction_info);
+  ASSERT_TRUE(anchor.content_attributes->node_interaction_info
+                  ->document_scoped_z_order.has_value());
+
+  const auto& inner_span = *anchor.children_nodes.at(0);
+  ASSERT_TRUE(inner_span.content_attributes->node_interaction_info);
+  EXPECT_LT(*anchor.content_attributes->node_interaction_info
+                 ->document_scoped_z_order,
+            *inner_span.content_attributes->node_interaction_info
+                 ->document_scoped_z_order);
+}
+
+TEST_F(AIPageContentAgentTestZOrder, CulledInlinePointerEventsNone) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body>
+        <a href="https://example.com" style="pointer-events: none">
+          <span style="position: relative; pointer-events: auto">Link</span>
+        </a>
+      </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& root = *Content()->root_node;
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& html = *root.children_nodes.at(0);
+  ASSERT_EQ(html.children_nodes.size(), 1u);
+  const auto& body = *html.children_nodes.at(0);
+  ASSERT_EQ(body.children_nodes.size(), 1u);
+
+  // The anchor has pointer-events: none, so it must not receive z-order
+  // or clickability reasons even though its child is hit-testable, but
+  // records kPointerEventsNone.
+  const auto& anchor = *body.children_nodes.at(0);
+  ASSERT_TRUE(anchor.content_attributes->node_interaction_info);
+  EXPECT_FALSE(anchor.content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+  EXPECT_TRUE(anchor.content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_THAT(
+      anchor.content_attributes->node_interaction_info
+          ->interaction_disabled_reasons,
+      testing::ElementsAre(InteractionDisabledReason::kPointerEventsNone));
+
+  const auto& inner_span = *anchor.children_nodes.at(0);
+  ASSERT_TRUE(inner_span.content_attributes->node_interaction_info);
+  EXPECT_TRUE(inner_span.content_attributes->node_interaction_info
+                  ->document_scoped_z_order.has_value());
+}
+
+TEST_F(AIPageContentAgentTestZOrder, CulledInlineVisibilityHidden) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <body>
+        <a href="https://example.com" style="visibility: hidden">
+          <span style="position: relative; visibility: visible">Link</span>
+        </a>
+      </body>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& root = *Content()->root_node;
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& html = *root.children_nodes.at(0);
+  ASSERT_EQ(html.children_nodes.size(), 1u);
+  const auto& body = *html.children_nodes.at(0);
+  ASSERT_EQ(body.children_nodes.size(), 1u);
+
+  // The anchor has visibility: hidden, so it must not receive z-order.
+  const auto& anchor = *body.children_nodes.at(0);
+  ASSERT_TRUE(anchor.content_attributes->node_interaction_info);
+  EXPECT_FALSE(anchor.content_attributes->node_interaction_info
+                   ->document_scoped_z_order.has_value());
+
+  const auto& inner_span = *anchor.children_nodes.at(0);
+  ASSERT_TRUE(inner_span.content_attributes->node_interaction_info);
+  EXPECT_TRUE(inner_span.content_attributes->node_interaction_info
+                  ->document_scoped_z_order.has_value());
+}
+
 TEST_F(AIPageContentAgentTest, LinkWithOverflowGeometry) {
   frame_test_helpers::LoadHTMLString(
       helper_.LocalMainFrame(),
@@ -7299,7 +11580,8 @@ TEST_F(AIPageContentAgentTest, CursorNotAllowedButton) {
   ASSERT_EQ(root.children_nodes.size(), 1u);
   const auto& button = *root.children_nodes.at(0);
   CheckHitTestableAndInteractive(button,
-                                 {ClickabilityReason::kClickableControl});
+                                 {ClickabilityReason::kClickableControl,
+                                  ClickabilityReason::kHoverPseudoClass});
   EXPECT_FALSE(button.content_attributes->node_interaction_info->is_disabled);
   EXPECT_THAT(button.content_attributes->node_interaction_info
                   ->interaction_disabled_reasons,
@@ -7400,6 +11682,218 @@ TEST_F(AIPageContentAgentTest, ZeroSizeContainerWithVisibleChild) {
   EXPECT_TRUE(found);
 }
 
+TEST_F(AIPageContentAgentTest, GetImageBytes) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <img alt=testimg></img>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  auto& document = *helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  document.getElementsByTagName(AtomicString("img"))
+      ->item(0)
+      ->setAttribute(html_names::kSrcAttr, AtomicString(kSmallImage));
+
+  test::RunPendingTasks();
+
+  GetAIPageContentWithActionableElements();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+
+  auto& image_node = *root.children_nodes[0];
+  CheckImageNode(image_node, "testimg", KURL());
+  ASSERT_TRUE(image_node.content_attributes->dom_node_id.has_value());
+  int32_t dom_node_id = image_node.content_attributes->dom_node_id.value();
+
+  auto* agent = AIPageContentAgent::From(document);
+  ASSERT_TRUE(agent);
+
+  base::HistogramTester histogram_tester;
+
+  base::RunLoop run_loop;
+  agent->GetImageBytes(
+      dom_node_id,
+      base::BindLambdaForTesting(
+          [&](mojom::blink::AIPageContentImageBytesResultPtr result) {
+            ASSERT_TRUE(result);
+            EXPECT_GT(result->image_bytes.size(), 0u);
+            EXPECT_EQ(result->image_info->mime_type, "image/jpeg");
+            ASSERT_TRUE(result->image_info);
+            EXPECT_EQ(result->image_info->image_caption, "testimg");
+            run_loop.Quit();
+          }));
+  run_loop.Run();
+
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.AIPageContent.GetImageBytes.Status", 0 /* kSuccess */,
+      1);
+}
+
+TEST_F(AIPageContentAgentTest, GetSVGImageBytesCaption) {
+  ScopedAIPageContentIncludeSVGSubtreeForTest include_svg_subtree(true);
+  String html(
+      "<svg><image id='target' width='20' height='20' href='IMAGE'>"
+      "<title>SVG image</title></image></svg>");
+  html.Replace("IMAGE", kSmallImage);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), html.Utf8(),
+      url_test_helpers::ToKURL("http://foobar.com"));
+  auto& document = *helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  const DOMNodeId target_id = GetDomNodeIdForSelector("#target");
+
+  for (bool enabled : {false, true}) {
+    SCOPED_TRACE(enabled);
+    ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(
+        enabled);
+    const String expected_caption = enabled ? String("SVG image") : String();
+    for (bool actionable : {false, true}) {
+      SCOPED_TRACE(actionable);
+      auto options = GetAIPageContentOptionsForTest();
+      if (actionable) {
+        options->mode = mojom::blink::AIPageContentMode::kActionableElements;
+      }
+      GetAIPageContent(std::move(options));
+      const auto* node = FindNodeByDomNodeId(target_id);
+      ASSERT_TRUE(node);
+      ASSERT_TRUE(node->content_attributes->image_info);
+      EXPECT_EQ(node->content_attributes->image_info->image_caption,
+                expected_caption);
+
+      auto* agent = AIPageContentAgent::From(document);
+      ASSERT_TRUE(agent);
+      base::RunLoop run_loop;
+      agent->GetImageBytes(
+          target_id,
+          base::BindLambdaForTesting(
+              [&](mojom::blink::AIPageContentImageBytesResultPtr result) {
+                EXPECT_TRUE(result);
+                if (result) {
+                  EXPECT_GT(result->image_bytes.size(), 0u);
+                  EXPECT_TRUE(result->image_info);
+                  if (result->image_info) {
+                    EXPECT_EQ(result->image_info->image_caption,
+                              expected_caption);
+                  }
+                }
+                run_loop.Quit();
+              }));
+      run_loop.Run();
+    }
+  }
+}
+
+TEST_F(AIPageContentAgentTest, GetImageBytesFailures) {
+  base::HistogramTester histogram_tester;
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <img id='img' alt='testimg'></img>"
+      "  <div id='not-image'>hello</div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  auto& document = *helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  document.getElementById(AtomicString("img"))
+      ->setAttribute(html_names::kSrcAttr, AtomicString(kSmallImage));
+
+  test::RunPendingTasks();
+
+  auto* agent = AIPageContentAgent::GetOrCreateForTesting(document);
+  ASSERT_TRUE(agent);
+
+  int32_t image_node_id =
+      DOMNodeIds::IdForNode(document.getElementById(AtomicString("img")));
+  int32_t div_node_id =
+      DOMNodeIds::IdForNode(document.getElementById(AtomicString("not-image")));
+
+  // 1. Invalid Node ID
+  {
+    base::RunLoop run_loop;
+    agent->GetImageBytes(
+        image_node_id + 9999,
+        base::BindLambdaForTesting(
+            [&](mojom::blink::AIPageContentImageBytesResultPtr result) {
+              EXPECT_FALSE(result);
+              run_loop.Quit();
+            }));
+    run_loop.Run();
+    histogram_tester.ExpectBucketCount(
+        "OptimizationGuide.AIPageContent.GetImageBytes.Status",
+        1 /* kNodeNotFound */, 1);
+  }
+
+  // 2. Cross-Tree Query (different LocalFrameRoot / different WebView)
+  {
+    frame_test_helpers::WebViewHelper helper2;
+    helper2.Initialize();
+    frame_test_helpers::LoadHTMLString(
+        helper2.LocalMainFrame(),
+        "<body>"
+        "  <img id='img2' alt='testimg2'></img>"
+        "</body>",
+        url_test_helpers::ToKURL("http://foobar2.com"));
+    auto& document2 = *helper2.LocalMainFrame()->GetFrame()->GetDocument();
+    document2.getElementById(AtomicString("img2"))
+        ->setAttribute(html_names::kSrcAttr, AtomicString(kSmallImage));
+
+    test::RunPendingTasks();
+
+    int32_t helper2_image_node_id =
+        DOMNodeIds::IdForNode(document2.getElementById(AtomicString("img2")));
+
+    base::RunLoop run_loop;
+    agent->GetImageBytes(
+        helper2_image_node_id,
+        base::BindLambdaForTesting(
+            [&](mojom::blink::AIPageContentImageBytesResultPtr result) {
+              EXPECT_FALSE(result);
+              run_loop.Quit();
+            }));
+    run_loop.Run();
+    histogram_tester.ExpectBucketCount(
+        "OptimizationGuide.AIPageContent.GetImageBytes.Status",
+        4 /* kCrossTreeQuery */, 1);
+  }
+
+  // 3. Non-Image Node
+  {
+    base::RunLoop run_loop;
+    agent->GetImageBytes(
+        div_node_id,
+        base::BindLambdaForTesting(
+            [&](mojom::blink::AIPageContentImageBytesResultPtr result) {
+              EXPECT_FALSE(result);
+              run_loop.Quit();
+            }));
+    run_loop.Run();
+    histogram_tester.ExpectBucketCount(
+        "OptimizationGuide.AIPageContent.GetImageBytes.Status",
+        5 /* kNotAnImage */, 1);
+  }
+
+  // 4. Image resource error (broken image)
+  {
+    document.getElementById(AtomicString("img"))
+        ->setAttribute(html_names::kSrcAttr,
+                       AtomicString("data:image/jpeg;base64,invalid"));
+    document.UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+    test::RunPendingTasks();
+
+    base::RunLoop run_loop;
+    agent->GetImageBytes(
+        image_node_id,
+        base::BindLambdaForTesting(
+            [&](mojom::blink::AIPageContentImageBytesResultPtr result) {
+              EXPECT_FALSE(result);
+              run_loop.Quit();
+            }));
+    run_loop.Run();
+    histogram_tester.ExpectBucketCount(
+        "OptimizationGuide.AIPageContent.GetImageBytes.Status",
+        6 /* kImageError */, 1);
+  }
+}
+
 class AIPageContentAgentTestTextEncoding : public AIPageContentAgentTest {
  private:
   // All of these tests assume the UTF-8 conversion feature is enabled.
@@ -7448,7 +11942,8 @@ TEST_F(AIPageContentAgentTestTextEncoding, ImageCaptionCorrected) {
   img->setAttribute(html_names::kSrcAttr, AtomicString(kSmallImage));
 
   // Confirm that on the Blink side, we have a valid UTF-16 string.
-  EXPECT_EQ(DynamicTo<HTMLImageElement>(img)->AltText(), String(u"Hello"));
+  ASSERT_TRUE(IsA<HTMLImageElement>(*img));
+  EXPECT_EQ(To<HTMLImageElement>(*img).AltText(), String(u"Hello"));
 
   // The only way to get an invalid UTF-16 string into the element is via
   // Javascript, which isn't required to match surrogates. In this case, the
@@ -7460,12 +11955,12 @@ TEST_F(AIPageContentAgentTestTextEncoding, ImageCaptionCorrected) {
   GetAIPageContentWithActionableElements();
 
   auto* image_node = FindNodeBySelector("#wrong");
-  CheckImageNode(*image_node, String(u"Hello\uFFFD"));
+  CheckImageNode(*image_node, String(u"Hello\uFFFD"), KURL());
 }
 
 TEST_F(AIPageContentAgentTestTextEncoding, SVGRootCorrected) {
-  ScopedAIPageContentIncludeSVGSubtreeForTest scoped_feature(
-      /*enabled=*/true);
+  ScopedAIPageContentLabelRemoveRedundantForTest removal(true);
+  ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(false);
 
   // Start with a basic valid UTF-16 string.
   frame_test_helpers::LoadHTMLString(
@@ -7491,19 +11986,24 @@ TEST_F(AIPageContentAgentTestTextEncoding, SVGRootCorrected) {
           .textContent = '      Hello\uD83D    '
       )"));
 
-  GetAIPageContentWithActionableElements();
+  for (bool include_subtree : {false, true}) {
+    SCOPED_TRACE(include_subtree);
+    ScopedAIPageContentIncludeSVGSubtreeForTest svg_subtree(include_subtree);
+    GetAIPageContentWithActionableElements();
 
-  const auto& svg = *ContentRootNode().children_nodes[0];
-  EXPECT_EQ(svg.content_attributes->attribute_type,
-            mojom::blink::AIPageContentAttributeType::kSvgRoot);
-  ASSERT_TRUE(svg.content_attributes->svg_root_data);
-  EXPECT_EQ(svg.content_attributes->svg_root_data->inner_text, u"Hello\uFFFD");
-
-  const auto& text_child = *svg.children_nodes[0];
-  EXPECT_EQ(text_child.content_attributes->attribute_type,
-            mojom::blink::AIPageContentAttributeType::kText);
-  // Note that whitespace is kept.
-  CheckTextNode(text_child, u"      Hello\uFFFD    ");
+    const auto& svg = *ContentRootNode().children_nodes[0];
+    ASSERT_TRUE(svg.content_attributes->svg_root_data);
+    if (include_subtree) {
+      EXPECT_TRUE(svg.content_attributes->svg_root_data->inner_text.empty());
+      ASSERT_EQ(svg.children_nodes.size(), 1u);
+      // The child keeps whitespace and replaces the unpaired Unicode surrogate.
+      CheckTextNode(*svg.children_nodes[0], u"      Hello\uFFFD    ");
+    } else {
+      EXPECT_EQ(svg.content_attributes->svg_root_data->inner_text,
+                u"Hello\uFFFD");
+      EXPECT_TRUE(svg.children_nodes.empty());
+    }
+  }
 }
 
 TEST_F(AIPageContentAgentTestTextEncoding, TableNameCorrected) {
@@ -7704,14 +12204,76 @@ TEST_F(AIPageContentAgentTestTextEncoding, MetadataCorrected) {
       )"));
 
   auto options = GetAIPageContentOptionsForTest();
-  options.mode = mojom::blink::AIPageContentMode::kActionableElements;
-  options.max_meta_elements = 1;
-  GetAIPageContent(options);
+  options->mode = mojom::blink::AIPageContentMode::kActionableElements;
+  options->max_meta_elements = 1;
+  GetAIPageContent(std::move(options));
 
   const mojom::blink::AIPageContentMetaPtr& meta =
       Content()->frame_data->meta_data[0];
   EXPECT_EQ(meta->name, u"Hello\uFFFD");
   EXPECT_EQ(meta->content, u"World\uFFFD");
+}
+
+TEST_F(AIPageContentAgentTestTextEncoding, AdditionalLabelsCorrected) {
+  ScopedAIPageContentLabelRemoveRedundantForTest remove_redundant_labels(true);
+  ScopedAIPageContentLabelExpandFallbackSourcesForTest additional_labels(true);
+  ScopedAIPageContentIncludeSVGSubtreeForTest include_svg_subtree(true);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<button id='button'></button>"
+      "<button id='duplicate'></button>"
+      "<input id='input' type='image'>"
+      "<svg id='svg'><title id='title'></title><desc id='desc'></desc>"
+      "<image id='svg-image' width='20' height='20'>"
+      "<title id='image-title'></title></image></svg>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+  // DOM text can contain unpaired Unicode surrogates. Replace them in fallback
+  // labels and captions so Mojo can serialize the text, as it does for ARIA
+  // labels.
+  helper_.LocalMainFrame()->ExecuteScript(WebScriptSource(R"(
+    document.getElementById('button').title = 'Tooltip\uD83D';
+    document.getElementById('duplicate').title = 'Same\uD83D';
+    document.getElementById('duplicate').textContent = 'Same\uD83D';
+    document.getElementById('input').alt = 'Image\uD83D';
+    document.getElementById('title').textContent = 'Chart\uD83D';
+    document.getElementById('desc').textContent = 'Details\uD83D';
+    document.getElementById('image-title').textContent = 'Caption\uD83D';
+  )"));
+  GetAIPageContentWithActionableElements();
+
+  const auto* button = FindNodeBySelector("#button");
+  ASSERT_TRUE(button);
+  EXPECT_EQ(button->content_attributes->label, u"Tooltip\uFFFD");
+  const auto* duplicate = FindNodeBySelector("#duplicate");
+  ASSERT_TRUE(duplicate);
+  EXPECT_TRUE(duplicate->content_attributes->label.empty());
+  const auto* input = FindNodeBySelector("#input");
+  ASSERT_TRUE(input);
+  EXPECT_EQ(input->content_attributes->label, u"Image\uFFFD");
+  const auto* svg = FindNodeBySelector("#svg");
+  ASSERT_TRUE(svg);
+  EXPECT_EQ(svg->content_attributes->label, u"Chart\uFFFD");
+  ASSERT_TRUE(svg->content_attributes->svg_root_data);
+  EXPECT_TRUE(svg->content_attributes->svg_root_data->inner_text.empty());
+  const auto* image = FindNodeBySelector("#svg-image");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(image->content_attributes->image_info);
+  EXPECT_EQ(image->content_attributes->image_info->image_caption,
+            u"Caption\uFFFD");
+  // Compare after replacing unpaired surrogates. The caption already has a
+  // replacement character, while the DOM title still has the unpaired
+  // surrogate.
+  EXPECT_TRUE(image->content_attributes->label.empty());
+
+  // Without a title, the description supplies the fallback label.
+  helper_.LocalMainFrame()->ExecuteScript(
+      WebScriptSource("document.getElementById('title').remove();"));
+  GetAIPageContentWithActionableElements();
+  const auto* svg_with_description = FindNodeBySelector("#svg");
+  ASSERT_TRUE(svg_with_description);
+  EXPECT_EQ(svg_with_description->content_attributes->label, u"Details\uFFFD");
+  EXPECT_TRUE(svg_with_description->content_attributes->svg_root_data
+                  ->inner_text.empty());
 }
 
 TEST_F(AIPageContentAgentTestTextEncoding, AriaLabelCorrected) {
@@ -7859,6 +12421,360 @@ TEST_F(AIPageContentAgentTestTextEncoding, FlagDisabled) {
 
   // The last character should be 0xD83D.
   EXPECT_EQ(text_attributes.text_info->text_content.Span16().back(), 0xD83D);
+}
+
+TEST_F(AIPageContentAgentTest, DivWithWebkitTextSecurityRedactsAndPersists) {
+  ScopedAIPageContentElementCSSRedactionForTest scoped_feature(
+      /*enabled=*/true);
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <div id='masked' style='-webkit-text-security: disc;'>secret</div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  EXPECT_EQ(root.children_nodes.size(), 0u);
+
+  // Now remove the masking style (simulating a "show password" eye icon).
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  auto* div_element =
+      To<HTMLDivElement>(document->getElementById(AtomicString("masked")));
+  ASSERT_TRUE(div_element);
+  div_element->setAttribute(html_names::kStyleAttr,
+                            AtomicString("-webkit-text-security: none;"));
+
+  // Ensure the DOM is updated.
+  document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  // Extract again: the field should remain redacted since it was previously
+  // classified as password-like.
+  GetAIPageContent();
+
+  const auto& root2 = ContentRootNode();
+  EXPECT_EQ(root2.children_nodes.size(), 0u);
+}
+
+TEST_F(AIPageContentAgentTest,
+       FormWithWebkitTextSecuritySelectRedactsAndPersists) {
+  ScopedAIPageContentElementCSSRedactionForTest scoped_feature(
+      /*enabled=*/true);
+
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <form>"
+      "    <select id='masked' style='-webkit-text-security: disc;'>"
+      "      <option value='Lorem'>Lorem Text</option>"
+      "      <option value='Ipsum'>Ipsum Text</option>"
+      "    </select>"
+      "  </form>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& form = *root.children_nodes[0];
+  ASSERT_EQ(form.children_nodes.size(), 1u);
+
+  const auto& select = *form.children_nodes[0];
+  CheckFormControlNode(select, mojom::blink::FormControlType::kSelectOne);
+  EXPECT_EQ(
+      select.content_attributes->redaction_decision,
+      mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
+  EXPECT_TRUE(
+      select.content_attributes->form_control_data->select_options.empty());
+
+  // Now remove the masking style.
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  auto* select_element =
+      To<HTMLSelectElement>(document->getElementById(AtomicString("masked")));
+  ASSERT_TRUE(select_element);
+  select_element->setAttribute(html_names::kStyleAttr,
+                               AtomicString("-webkit-text-security: none;"));
+
+  // Ensure the DOM is updated.
+  document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  // Extract again: the field should remain redacted.
+  GetAIPageContent();
+
+  const auto& root2 = ContentRootNode();
+  const auto& form2 = *root2.children_nodes[0];
+  const auto& select2 = *form2.children_nodes[0];
+  CheckFormControlNode(select2, mojom::blink::FormControlType::kSelectOne);
+  EXPECT_EQ(
+      select2.content_attributes->redaction_decision,
+      mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
+  EXPECT_TRUE(
+      select2.content_attributes->form_control_data->select_options.empty());
+}
+
+class AIPageContentAgentTestElementCSSRedactionDisabled
+    : public AIPageContentAgentTest {
+ private:
+  ScopedAIPageContentElementCSSRedactionForTest scoped_feature{false};
+};
+
+TEST_F(AIPageContentAgentTestElementCSSRedactionDisabled,
+       DivWithWebkitTextSecurityNotRedacted) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <div id='masked' style='-webkit-text-security: disc;'>secret</div>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  // Since the feature is disabled, the div is flattened (it's generic)
+  // and the text node is extracted without redaction.
+  // Note: the text is still masked by the layout engine (bullets),
+  // but it's not explicitly redacted by our logic.
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& text_node = *root.children_nodes[0];
+  EXPECT_EQ(text_node.content_attributes->attribute_type,
+            mojom::blink::AIPageContentAttributeType::kText);
+  ASSERT_TRUE(text_node.content_attributes->text_info);
+  // The text should be masked (bullets), but NOT redacted.
+  // We check that it's not the original text and has the same length.
+  EXPECT_NE(text_node.content_attributes->text_info->text_content, "secret");
+  EXPECT_EQ(text_node.content_attributes->text_info->text_content.length(), 6u);
+  EXPECT_EQ(text_node.content_attributes->redaction_decision,
+            mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
+}
+
+TEST_F(AIPageContentAgentTestElementCSSRedactionDisabled,
+       FormWithWebkitTextSecuritySelectNotRedacted) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <select id='masked' style='-webkit-text-security: disc;'>"
+      "    <option value='Lorem'>Lorem Text</option>"
+      "  </select>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  // root -> <select>
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& select = *root.children_nodes[0];
+  CheckFormControlNode(select, mojom::blink::FormControlType::kSelectOne);
+  EXPECT_EQ(select.content_attributes->redaction_decision,
+            mojom::AIPageContentRedactionDecision::kNoRedactionNecessary);
+  // Options should be present.
+  EXPECT_FALSE(
+      select.content_attributes->form_control_data->select_options.empty());
+  EXPECT_EQ(select.content_attributes->form_control_data->select_options.size(),
+            1u);
+  EXPECT_EQ(
+      select.content_attributes->form_control_data->select_options[0]->text,
+      "Lorem Text");
+}
+
+TEST_F(AIPageContentAgentTestElementCSSRedactionDisabled,
+       FormWithWebkitTextSecurityInputStillRedacted) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      "<body>"
+      "  <form>"
+      "    <input id='masked' type='text' name='Enter secret' "
+      "style='-webkit-text-security: disc;' value='supersecret'>"
+      "  </form>"
+      "</body>",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContent();
+
+  const auto& root = ContentRootNode();
+  ASSERT_EQ(root.children_nodes.size(), 1u);
+  const auto& form = *root.children_nodes[0];
+  ASSERT_EQ(form.children_nodes.size(), 1u);
+
+  const auto& field = *form.children_nodes[0];
+  CheckFormControlNode(field, mojom::blink::FormControlType::kInputText);
+  EXPECT_EQ(field.content_attributes->form_control_data->field_name,
+            "Enter secret");
+  EXPECT_EQ(field.content_attributes->form_control_data->field_value, nullptr);
+  EXPECT_EQ(
+      field.content_attributes->redaction_decision,
+      mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
+
+  // Now remove the masking style (simulating a "show password" eye icon).
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  auto* input_element =
+      To<HTMLInputElement>(document->getElementById(AtomicString("masked")));
+  ASSERT_TRUE(input_element);
+  input_element->setAttribute(html_names::kStyleAttr,
+                              AtomicString("-webkit-text-security: none;"));
+
+  // Ensure the DOM is updated.
+  document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  // Extract again: the field should remain redacted since it was previously
+  // classified as password-like.
+  GetAIPageContent();
+
+  const auto& root2 = ContentRootNode();
+  ASSERT_EQ(root2.children_nodes.size(), 1u);
+  const auto& form2 = *root2.children_nodes[0];
+  ASSERT_EQ(form2.children_nodes.size(), 1u);
+  const auto& field2 = *form2.children_nodes[0];
+  CheckFormControlNode(field2, mojom::blink::FormControlType::kInputText);
+  EXPECT_EQ(field2.content_attributes->form_control_data->field_value, nullptr);
+  EXPECT_EQ(
+      field2.content_attributes->redaction_decision,
+      mojom::AIPageContentRedactionDecision::kRedacted_CustomPassword_CSS);
+}
+
+TEST_F(AIPageContentAgentTest, DetailsSummaryElementAriaExpandedOverride) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <details open>
+        <summary id="open-summary" aria-expanded="false">Open Summary</summary>
+      </details>
+      <details>
+        <summary id="closed-summary" aria-expanded="true">Closed Summary</summary>
+      </details>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+  for (const auto& [id, reason] :
+       {std::pair{"open-summary", ClickabilityReason::kAriaExpandedFalse},
+        std::pair{"closed-summary", ClickabilityReason::kAriaExpandedTrue}}) {
+    Element* summary = document->getElementById(AtomicString(id));
+    ASSERT_TRUE(summary);
+    const auto* summary_node =
+        FindNodeByDomNodeId(DOMNodeIds::IdForNode(summary));
+    ASSERT_TRUE(summary_node);
+    CheckFormControlNode(*summary_node,
+                         mojom::blink::FormControlType::kButtonButton);
+    CheckHitTestableAndInteractive(
+        *summary_node, {ClickabilityReason::kClickableControl, reason});
+  }
+}
+
+TEST_F(AIPageContentAgentTest, DetailsSummaryElement) {
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(),
+      R"HTML(
+      <details id="closed-details">
+        <summary id="main-summary">Main Summary</summary>
+        Closed content
+      </details>
+      <details open id="open-details">
+        <summary id="open-summary">Open Summary</summary>
+        <summary id="extra-summary">Extra Summary</summary>
+        Open content
+      </details>
+      <summary id="standalone-summary">Standalone Summary</summary>
+      )HTML",
+      url_test_helpers::ToKURL("http://foobar.com"));
+
+  GetAIPageContentWithActionableElements();
+
+  Document* document = helper_.LocalMainFrame()->GetFrame()->GetDocument();
+  ASSERT_TRUE(document);
+
+  // 1. Closed <details><summary>
+  Element* main_summary =
+      document->getElementById(AtomicString("main-summary"));
+  ASSERT_TRUE(main_summary);
+  const auto* main_summary_node =
+      FindNodeByDomNodeId(DOMNodeIds::IdForNode(main_summary));
+  ASSERT_TRUE(main_summary_node);
+  CheckFormControlNode(*main_summary_node,
+                       mojom::blink::FormControlType::kButtonButton);
+  CheckHitTestableAndInteractive(*main_summary_node,
+                                 {ClickabilityReason::kClickableControl,
+                                  ClickabilityReason::kAriaExpandedFalse});
+  EXPECT_TRUE(main_summary_node->content_attributes->node_interaction_info
+                  ->is_focusable);
+
+  // 2. Open <details open><summary>
+  Element* open_summary =
+      document->getElementById(AtomicString("open-summary"));
+  ASSERT_TRUE(open_summary);
+  const auto* open_summary_node =
+      FindNodeByDomNodeId(DOMNodeIds::IdForNode(open_summary));
+  ASSERT_TRUE(open_summary_node);
+  CheckFormControlNode(*open_summary_node,
+                       mojom::blink::FormControlType::kButtonButton);
+  CheckHitTestableAndInteractive(*open_summary_node,
+                                 {ClickabilityReason::kClickableControl,
+                                  ClickabilityReason::kAriaExpandedTrue});
+  EXPECT_TRUE(open_summary_node->content_attributes->node_interaction_info
+                  ->is_focusable);
+
+  // 3. Non-main <summary> elements (a second <summary> inside <details> or a
+  // standalone <summary> outside <details>) remain generic containers without
+  // button form control data or clickability reasons.
+  Element* extra_summary =
+      document->getElementById(AtomicString("extra-summary"));
+  ASSERT_TRUE(extra_summary);
+  const auto* extra_summary_node =
+      FindNodeByDomNodeId(DOMNodeIds::IdForNode(extra_summary));
+  ASSERT_TRUE(extra_summary_node);
+  CheckContainerNode(*extra_summary_node);
+  ASSERT_TRUE(extra_summary_node->content_attributes->node_interaction_info);
+  EXPECT_TRUE(extra_summary_node->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(extra_summary_node->content_attributes->node_interaction_info
+                   ->is_focusable);
+
+  Element* standalone_summary =
+      document->getElementById(AtomicString("standalone-summary"));
+  ASSERT_TRUE(standalone_summary);
+  const auto* standalone_summary_node =
+      FindNodeByDomNodeId(DOMNodeIds::IdForNode(standalone_summary));
+  ASSERT_TRUE(standalone_summary_node);
+  CheckContainerNode(*standalone_summary_node);
+  ASSERT_TRUE(
+      standalone_summary_node->content_attributes->node_interaction_info);
+  EXPECT_TRUE(standalone_summary_node->content_attributes->node_interaction_info
+                  ->clickability_reasons.empty());
+  EXPECT_FALSE(standalone_summary_node->content_attributes
+                   ->node_interaction_info->is_focusable);
+}
+
+TEST_F(AIPageContentAgentTest, ScriptToolsWithDebuggingAnnotationFiltered) {
+  ScopedWebMCPForTest scoped_webmcp(/*enabled=*/true);
+  frame_test_helpers::LoadHTMLString(
+      helper_.LocalMainFrame(), "<body></body>",
+      url_test_helpers::ToKURL("https://example.com"));
+  helper_.LocalMainFrame()->ExecuteScript(WebScriptSource(R"JS(
+    document.modelContext.registerTool({
+      name: "regular_tool",
+      description: "A regular tool",
+      execute: () => {},
+    });
+    document.modelContext.registerTool({
+      name: "debugging_tool",
+      description: "A tool for developer debugging",
+      annotations: {debugging: true},
+      execute: () => {},
+    });
+  )JS"));
+
+  GetAIPageContent();
+  Vector<String> names;
+  for (const auto& tool : Content()->frame_data->script_tools) {
+    names.push_back(tool->name);
+  }
+  EXPECT_THAT(names, testing::ElementsAre("regular_tool"));
 }
 
 }  // namespace

@@ -15,11 +15,9 @@
 #include "ash/style/ash_color_id.h"
 #include "ash/system/tray/imaged_tray_icon.h"
 #include "ash/system/tray/tray_container.h"
-#include "ui/accessibility/accessibility_features.h"
-#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
-#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/controls/image_view.h"
 
 namespace ash {
 
@@ -36,8 +34,10 @@ MouseKeysTray::MouseKeysTray(Shelf* shelf,
                              TrayBackgroundViewCatalogName catalog_name)
     : ImagedTrayIcon(shelf,
                      GetMouseKeysIcon(),
-                     l10n_util::GetStringUTF16(
-                         IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_PAUSE),
+                     /*tooltip=*/
+                     IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_PAUSE,
+                     /*accessibility_name=*/
+                     IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_PAUSE,
                      catalog_name) {
   SetCallback(
       base::BindRepeating(&MouseKeysTray::OnMouseKeyIconPressed, GetWeakPtr()));
@@ -45,9 +45,6 @@ MouseKeysTray::MouseKeysTray(Shelf* shelf,
   // Observe the accessibility controller state changes to know when mouse keys
   // state is updated or when it is disabled/enabled.
   Shell::Get()->accessibility_controller()->AddObserver(this);
-
-  GetViewAccessibility().SetName(l10n_util::GetStringUTF16(
-      IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_PAUSE));
 }
 
 MouseKeysTray::~MouseKeysTray() {
@@ -70,11 +67,6 @@ void MouseKeysTray::OnMouseKeyIconPressed(const ui::Event& event) {
 void MouseKeysTray::Initialize() {
   TrayBackgroundView::Initialize();
   OnAccessibilityStatusChanged();
-  HandleLocaleChange();
-}
-
-void MouseKeysTray::HandleLocaleChange() {
-  UpdateStatus();
 }
 
 void MouseKeysTray::UpdateTrayItemColor(bool is_active) {
@@ -93,8 +85,7 @@ void MouseKeysTray::UpdateStatus() {
     return;
   }
 
-  bool is_mouse_keys_enabled = ::features::IsAccessibilityMouseKeysEnabled() &&
-                               mouse_keys_controller->enabled();
+  bool is_mouse_keys_enabled = mouse_keys_controller->enabled();
 
   SetVisiblePreferred(is_mouse_keys_enabled);
 
@@ -105,14 +96,12 @@ void MouseKeysTray::UpdateStatus() {
 }
 
 void MouseKeysTray::SetMouseKeysStatusText(bool is_active) {
-  auto tooltip_string =
-      is_active ? l10n_util::GetStringUTF16(
-                      IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_PAUSE)
-                : l10n_util::GetStringUTF16(
-                      IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_RESUME);
+  auto message_id = is_active
+                        ? IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_PAUSE
+                        : IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MOUSE_KEYS_RESUME;
 
-  GetViewAccessibility().SetName(tooltip_string);
-  image_view()->SetTooltipText(tooltip_string);
+  SetAccessibilityName(message_id);
+  SetTooltip(message_id);
 }
 
 void MouseKeysTray::OnSessionStateChanged(session_manager::SessionState state) {

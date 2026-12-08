@@ -31,12 +31,12 @@
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #else
 #include "chrome/browser/enterprise/idle/dialog_manager.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck crbug.com/40147906
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/idle_bubble.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace enterprise_idle {
@@ -45,7 +45,7 @@ namespace {
 
 #if !BUILDFLAG(IS_ANDROID)
 bool ProfileHasBrowsers(const Profile* profile) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M161);
   profile = profile->GetOriginalProfile();
   bool has_browsers = false;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
@@ -287,17 +287,15 @@ class ReloadPagesAction : public Action {
 
   void Run(Profile* profile, Continuation continuation) override {
 #if BUILDFLAG(IS_ANDROID)
-    // This covers regular tabs, PWAs, and CCTs.
-    for (TabModel* model : TabModelList::models()) {
-      if (model->GetProfile() != profile) {
-        continue;  // Deliberately ignore incognito.
-      }
+    // This covers regular tabs, PWAs, and CCTs. Deliberately ignore incognito.
+    TabModelList::ForEach(profile, [](TabModel* model) {
       for (int i = 0; i < model->GetTabCount(); i++) {
         model->GetWebContentsAt(i)->GetController().Reload(
             content::ReloadType::NORMAL,
             /*check_for_repost=*/true);
       }
-    }
+      return true;
+    });
 #else
     // This covers regular tabs and PWAs.
     ForEachCurrentBrowserWindowInterfaceOrderedByActivation(

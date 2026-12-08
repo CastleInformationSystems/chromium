@@ -11,20 +11,33 @@
 #include "base/memory/weak_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
+#include "chrome/browser/ash/browser_delegate/keyed_service_provider/identity_manager_provider_impl.h"
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
 #include "chrome/browser/ash/login/session/user_session_manager_test_api.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
+#include "chrome/browser/ash/login/users/scoped_account_id_annotator.h"
+#include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
+#include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/browser/signin/chrome_device_id_helper.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
+#include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/login/auth/public/key.h"
 #include "chromeos/ash/components/login/auth/public/user_context.h"
+#include "components/account_id/account_id.h"
+#include "components/account_id/account_id_literal.h"
 #include "components/language/core/browser/pref_names.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/base/device_id_helper.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/user_manager/fake_user_manager.h"
 #include "components/user_manager/known_user.h"
@@ -32,6 +45,9 @@
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/test/browser_task_environment.h"
 #include "google_apis/gaia/gaia_id.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -42,40 +58,74 @@ using testing::Not;
 namespace ash {
 namespace {
 
+// The account both LoginTestUser() and LoginGaiaTestUser() log in, and the
+// key ash::IdentityManagerProvider lookups are made under.
+constexpr auto kTestAccountId =
+    AccountId::Literal::FromUserEmailGaiaId("demo@test.com",
+                                            GaiaId::Literal("demo_user"));
+
 constexpr char kFakePassword[] = "p4zzw0r(|";
 
-// Publicly exposes lifetime methods. Note that the singleton instance
-// UserSessionManager::GetInstance() can't be used since it would be reused
-// between tests.
-class TestUserSessionManager : public UserSessionManager {
- public:
-  TestUserSessionManager() = default;
-  ~TestUserSessionManager() override = default;
-};
+static_assert(
+    static_cast<int>(UserSessionManager::PasswordConsumingService::kCount) == 2,
+    "Update PasswordConsumerService_* tests");
 
 class UserSessionManagerTest : public testing::Test {
  public:
-  UserSessionManagerTest()
-      : fake_user_manager_(std::make_unique<FakeChromeUserManager>()),
-        profile_manager_(std::make_unique<TestingProfileManager>(
-            TestingBrowserProcess::GetGlobal())) {
-    static_assert(
-        static_cast<int>(
-            UserSessionManager::PasswordConsumingService::kCount) == 2,
-        "Update PasswordConsumerService_* tests");
-
-    SessionManagerClient::InitializeFake();
-    user_session_manager_ = std::make_unique<TestUserSessionManager>();
-  }
-
-  void SetUp() override { ASSERT_TRUE(profile_manager_->SetUp()); }
-
+  UserSessionManagerTest() = default;
   UserSessionManagerTest(const UserSessionManagerTest&) = delete;
   UserSessionManagerTest& operator=(const UserSessionManagerTest&) = delete;
+  ~UserSessionManagerTest() override = default;
 
-  ~UserSessionManagerTest() override {
-    profile_manager_->DeleteAllTestingProfiles();
+  void SetUp() override {
+    SessionManagerClient::InitializeFake();
+
+    // Use the production IdentityManagerProvider rather than a fake. It
+    // resolves an AccountId to a Profile through BrowserContextHelper, which
+    // ProfileHelper::Get() already creates with its production delegate; that
+    // delegate works off g_browser_process->profile_manager(), which this
+    // fixture provides. See AnnotateAndLogIn() for the per-user setup that
+    // makes the lookup resolve.
+    identity_manager_provider_ =
+        std::make_unique<ash::IdentityManagerProviderImpl>();
+
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
+        test_url_loader_factory_.GetSafeWeakWrapper());
+
+    fake_user_manager_.Reset(std::make_unique<FakeChromeUserManager>());
+    user_session_manager_ = std::make_unique<UserSessionManager>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        TestingBrowserProcess::GetGlobal()
+            ->GetFeatures()
+            ->application_locale_storage(),
+        TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->browser_policy_connector_ash(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->component_manager_ash());
+
+    profile_manager_ = std::make_unique<TestingProfileManager>(
+        TestingBrowserProcess::GetGlobal());
+    ASSERT_TRUE(profile_manager_->SetUp());
+  }
+
+  void TearDown() override {
+    identity_manager_provider_.reset();
+    // Pairs with the OnUserProfileCreated() in
+    // LogInAndCreateProfile(): the User holds the profile's PrefService
+    // and must drop it before the profile is destroyed, as production does
+    // from ProfileUserManagerController::OnProfileWillBeDestroyed().
+    if (test_user_) {
+      fake_user_manager_->OnUserProfileWillBeDestroyed(
+          test_user_->GetAccountId());
+    }
+    profile_manager_.reset();
+    test_user_ = nullptr;
     user_session_manager_.reset();
+    fake_user_manager_.Reset();
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
     SessionManagerClient::Shutdown();
   }
 
@@ -96,36 +146,62 @@ class UserSessionManagerTest : public testing::Test {
     return user_session_manager_->user_context().GetPasswordKey()->GetSecret();
   }
 
-  // Creates a dummy user with a testing profile and logs in.
   TestingProfile* LoginTestUser() {
-    const AccountId account_id(
-        AccountId::FromUserEmailGaiaId("demo@test.com", GaiaId("demo_user")));
+    const AccountId account_id(kTestAccountId);
     // TODO(http://b/310599489): We are logging a Gaia type user as a Public
     // Session user here. This is inconsistent.
     test_user_ = fake_user_manager_->AddPublicAccountUser(account_id);
 
-    auto prefs =
-        std::make_unique<sync_preferences::TestingPrefServiceSyncable>();
-    RegisterUserProfilePrefs(prefs->registry());
-    TestingProfile* profile = profile_manager_->CreateTestingProfile(
-        account_id.GetUserEmail(), std::move(prefs), u"Test profile",
-        /*avatar_id=*/1, TestingProfile::TestingFactories());
-
-    fake_user_manager_->LoginUser(account_id);
-    return profile;
+    return LogInAndCreateProfile(account_id);
   }
 
-  std::unique_ptr<TestUserSessionManager> user_session_manager_;
+  // Creates a dummy Gaia user with a testing profile and logs in.
+  TestingProfile* LoginGaiaTestUser() {
+    const AccountId account_id(kTestAccountId);
+    test_user_ = fake_user_manager_->AddUser(account_id);
+
+    return LogInAndCreateProfile(account_id);
+  }
+
+  // NOTE: InstallAttributes is required to construct BrowserPolicyConnectorAsh.
+  // CrosSettings is needed because otherwise TestingProfile automatically
+  // creates ScopedCrosSettingsTestHelper, which conflicts with
+  // ScopedStubInstallAttributes.
+  ScopedTestingCrosSettings scoped_testing_cros_settings_;
+  ScopedStubInstallAttributes scoped_stub_install_attributes_;
 
   // Allows UserSessionManager to request the NetworkConnectionTracker in its
   // constructor.
   content::BrowserTaskEnvironment task_environment_;
+  network::TestURLLoaderFactory test_url_loader_factory_;
 
   user_manager::TypedScopedUserManager<FakeChromeUserManager>
       fake_user_manager_;
-
+  std::unique_ptr<UserSessionManager> user_session_manager_;
   std::unique_ptr<TestingProfileManager> profile_manager_;
-  raw_ptr<user_manager::User> test_user_;
+  std::unique_ptr<ash::IdentityManagerProviderImpl> identity_manager_provider_;
+  raw_ptr<user_manager::User> test_user_ = nullptr;
+
+ private:
+  // Logs `account_id` in and then creates its profile, in that order, as
+  // production does.
+  TestingProfile* LogInAndCreateProfile(const AccountId& account_id) {
+    fake_user_manager_->LoginUser(account_id,
+                                  /*set_profile_created_flag=*/false);
+
+    auto prefs =
+        std::make_unique<sync_preferences::TestingPrefServiceSyncable>();
+    RegisterUserProfilePrefs(prefs->registry());
+
+    ash::ScopedAccountIdAnnotator annotator(profile_manager_->profile_manager(),
+                                            account_id);
+    TestingProfile* profile = profile_manager_->CreateTestingProfile(
+        account_id.GetUserEmail(), std::move(prefs), u"Test profile",
+        /*avatar_id=*/1, TestingProfile::TestingFactories());
+
+    fake_user_manager_->OnUserProfileCreated(account_id, profile->GetPrefs());
+    return profile;
+  }
 };
 
 // Calling VoteForSavingLoginPassword() with `save_password` set to false for
@@ -242,7 +318,7 @@ TEST_F(UserSessionManagerTest, RespectLocale_WithoutProfileLocale) {
 TEST_F(UserSessionManagerTest, RespectLocale_Demo_WithProfileLocale) {
   TestingProfile* profile = LoginTestUser();
   // Enable Demo Mode.
-  profile->ScopedCrosSettingsTestHelper()->InstallAttributes()->SetDemoMode();
+  scoped_stub_install_attributes_.Get()->SetDemoMode();
   DemoSession::SetDemoConfigForTesting(DemoSession::DemoModeConfig::kOnline);
 
   profile->GetPrefs()->SetString(language::prefs::kApplicationLocale, "fr-CA");
@@ -262,7 +338,7 @@ TEST_F(UserSessionManagerTest, RespectLocale_Demo_WithProfileLocale) {
 TEST_F(UserSessionManagerTest, RespectLocale_Demo_WithoutProfileLocale) {
   TestingProfile* profile = LoginTestUser();
   // Enable Demo Mode.
-  profile->ScopedCrosSettingsTestHelper()->InstallAttributes()->SetDemoMode();
+  scoped_stub_install_attributes_.Get()->SetDemoMode();
   DemoSession::SetDemoConfigForTesting(DemoSession::DemoModeConfig::kOnline);
 
   g_browser_process->SetApplicationLocale("fr");
@@ -308,7 +384,7 @@ TEST_F(UserSessionManagerTest, InitializeDeviceIdForExistingUsers) {
   user_session_manager_->mutable_user_context_for_testing()->SetAccountId(
       test_user_->GetAccountId());
   const std::string device_id =
-      GenerateSigninScopedDeviceId(/*for_ephemeral=*/false);
+      signin::GenerateSigninScopedDeviceId(/*for_ephemeral=*/false);
   // For an existing user, we should already have a device id on disk.
   known_user.SetDeviceId(test_user_->GetAccountId(), device_id);
   ASSERT_THAT(user_session_manager_->user_context().GetDeviceId(), IsEmpty());
@@ -320,6 +396,68 @@ TEST_F(UserSessionManagerTest, InitializeDeviceIdForExistingUsers) {
   EXPECT_THAT(stored_device_id, Eq(device_id));
   EXPECT_THAT(stored_device_id,
               Eq(user_session_manager_->user_context().GetDeviceId()));
+}
+
+TEST_F(UserSessionManagerTest,
+       MaybeMigrateConsentLevelToSync_UpgradeToSyncWhenRollbackFlagEnabled) {
+  base::test::ScopedFeatureList features;
+  // Enable UndoChromeOsUseConsentLevelSignin.
+  features.InitWithFeatures(
+      /*enabled_features=*/{::switches::kUndoChromeOsUseConsentLevelSignin},
+      /*disabled_features=*/{});
+
+  TestingProfile* profile = LoginGaiaTestUser();
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile);
+  ASSERT_TRUE(identity_manager);
+
+  // Sign in the user at kSignin consent level.
+  signin::MakePrimaryAccountAvailable(identity_manager, "demo@test.com",
+                                      signin::ConsentLevel::kSignin);
+  ASSERT_TRUE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
+
+  // Call MaybeMigrateConsentLevelToSync.
+  test::UserSessionManagerTestApi test_api(user_session_manager_.get());
+  test_api.MaybeMigrateConsentLevelToSync(profile);
+
+  // Since the flag is disabled, the user should be upgraded to kSync.
+  EXPECT_TRUE(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
+}
+
+TEST_F(UserSessionManagerTest,
+       MaybeMigrateConsentLevelToSync_KeepSigninWhenRollbackFlagDisabled) {
+  base::test::ScopedFeatureList features;
+  // Disable UndoChromeOsUseConsentLevelSignin.
+  features.InitWithFeatures(
+      /*enabled_features=*/{},
+      /*disabled_features=*/{::switches::kUndoChromeOsUseConsentLevelSignin});
+
+  TestingProfile* profile = LoginGaiaTestUser();
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile);
+  ASSERT_TRUE(identity_manager);
+
+  // Sign in the user at kSignin consent level.
+  signin::MakePrimaryAccountAvailable(identity_manager, "demo@test.com",
+                                      signin::ConsentLevel::kSignin);
+  ASSERT_TRUE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
+
+  // Call MaybeMigrateConsentLevelToSync.
+  test::UserSessionManagerTestApi test_api(user_session_manager_.get());
+  test_api.MaybeMigrateConsentLevelToSync(profile);
+
+  // Since the flag is enabled, the user should remain at kSignin (not
+  // upgraded).
+  EXPECT_TRUE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  EXPECT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
 }
 
 }  // namespace

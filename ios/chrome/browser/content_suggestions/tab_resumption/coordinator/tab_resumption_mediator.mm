@@ -10,19 +10,17 @@
 #import "base/command_line.h"
 #import "base/containers/flat_set.h"
 #import "base/memory/raw_ptr.h"
+#import "base/sequence_checker.h"
 #import "base/strings/string_number_conversions.h"
 #import "base/strings/string_util.h"
 #import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "base/task/sequenced_task_runner.h"
 #import "components/application_locale_storage/application_locale_storage.h"
-#import "components/bookmarks/browser/bookmark_model.h"
-#import "components/bookmarks/browser/bookmark_node.h"
 #import "components/commerce/core/commerce_constants.h"
 #import "components/commerce/core/commerce_feature_list.h"
 #import "components/commerce/core/commerce_types.h"
-#import "components/commerce/core/commerce_utils.h"
-#import "components/commerce/core/price_tracking_utils.h"
 #import "components/commerce/core/proto/price_tracking.pb.h"
 #import "components/commerce/core/shopping_service.h"
 #import "components/ntp_tiles/pref_names.h"
@@ -33,6 +31,7 @@
 #import "components/page_image_service/mojom/page_image_service.mojom.h"
 #import "components/payments/core/currency_formatter.h"
 #import "components/sessions/core/session_id.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "components/sync/base/user_selectable_type.h"
 #import "components/sync/service/sync_service.h"
@@ -40,10 +39,8 @@
 #import "components/sync_sessions/open_tabs_ui_delegate.h"
 #import "components/sync_sessions/session_sync_service.h"
 #import "components/url_formatter/elide_url.h"
-#import "ios/chrome/browser/content_suggestions/impression_limits/model/impression_limit_service.h"
 #import "ios/chrome/browser/content_suggestions/model/content_suggestions_metrics_recorder.h"
 #import "ios/chrome/browser/content_suggestions/public/content_suggestions_constants.h"
-#import "ios/chrome/browser/content_suggestions/shop_card/public/shop_card_constants.h"
 #import "ios/chrome/browser/content_suggestions/shop_card/ui/shop_card_data.h"
 #import "ios/chrome/browser/content_suggestions/tab_resumption/coordinator/tab_resumption_mediator_delegate.h"
 #import "ios/chrome/browser/content_suggestions/tab_resumption/public/tab_resumption_constants.h"
@@ -58,29 +55,15 @@
 #import "ios/chrome/browser/ntp_tiles/model/tab_resumption/tab_resumption_prefs.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service.h"
 #import "ios/chrome/browser/page_image/model/page_image_service_factory.h"
-#import "ios/chrome/browser/push_notification/model/push_notification_service.h"
-#import "ios/chrome/browser/push_notification/model/push_notification_util.h"
 #import "ios/chrome/browser/sessions/model/session_util.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/browser/browser_list.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_backed_boolean.h"
-#import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/model/utils/observable_boolean.h"
-#import "ios/chrome/browser/shared/model/web_state_list/tab_utils.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
-#import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
-#import "ios/chrome/browser/shared/public/commands/price_tracked_items_commands.h"
-#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
-#import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
-#import "ios/chrome/browser/shared/public/features/system_flags.h"
-#import "ios/chrome/browser/shared/public/snackbar/snackbar_message.h"
-#import "ios/chrome/browser/shared/public/snackbar/snackbar_message_action.h"
-#import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_browser_agent.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_id.h"
 #import "ios/chrome/browser/start_surface/ui_bundled/start_surface_features.h"
@@ -102,7 +85,6 @@
 #import "ios/chrome/common/ui/favicon/favicon_constants.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/web/public/thread/web_task_traits.h"
-#import "ios/web/public/thread/web_thread.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 
@@ -111,13 +93,18 @@ namespace {
 // A command line flag to override the default sync threshold.
 const char kTabResumptionThresholdParameter[] = "tab-resumption-sync-threshold";
 
+// Type of the parameter of OnDemandOptimizationGuideDecisionRepeatingCallback.
+using OnDemandOptimizationGuideDecisionResult =
+    base::flat_map<optimization_guide::proto::OptimizationType,
+                   optimization_guide::OptimizationGuideDecisionWithMetadata>;
+
 const base::TimeDelta TabResumptionForXDevicesTimeThreshold() {
   const base::CommandLine* command_line =
       base::CommandLine::ForCurrentProcess();
-  std::string paramter =
+  std::string parameter =
       command_line->GetSwitchValueASCII(kTabResumptionThresholdParameter);
   int threshold = 0;
-  if (!base::StringToInt(kTabResumptionThresholdParameter, &threshold)) {
+  if (!base::StringToInt(parameter, &threshold)) {
     threshold = 12 * 3600;
   }
   return base::Seconds(threshold);
@@ -128,12 +115,6 @@ bool ShouldShowItemImmediately() {
   return base::CommandLine::ForCurrentProcess()->HasSwitch(
       kTabResumptionShowItemImmediately);
 }
-
-enum class ShopCardTrackItemResult {
-  kTrackSuccess,
-  kTrackSuccesNoNotification,
-  kTrackError,
-};
 
 // Salient images should come from gstatic.com.
 const char kGStatic[] = ".gstatic.com";
@@ -178,28 +159,6 @@ bool HasPriceDropDataForTabResumption(
          price_tracking_data->buyable_product().has_title();
 }
 
-bool HasCurrentPriceDataForTabResumption(
-    const std::optional<const commerce::PriceTrackingData>&
-        price_tracking_data) {
-  return price_tracking_data.has_value() &&
-         price_tracking_data->has_buyable_product() &&
-         price_tracking_data->buyable_product().has_current_price() &&
-         price_tracking_data->buyable_product()
-             .current_price()
-             .has_currency_code() &&
-         price_tracking_data->buyable_product()
-             .current_price()
-             .has_amount_micros();
-}
-
-// A Product Detail Page is price trackable if it has a cluster ID.
-bool IsPriceTrackable(const std::optional<const commerce::PriceTrackingData>&
-                          price_tracking_data) {
-  return price_tracking_data.has_value() &&
-         price_tracking_data->has_buyable_product() &&
-         price_tracking_data->buyable_product().has_product_cluster_id();
-}
-
 std::u16string GetHostnameFromGURL(const GURL& url) {
   return url_formatter::
       FormatUrlForDisplayOmitSchemePathTrivialSubdomainsAndMobilePrefix(url);
@@ -216,9 +175,7 @@ void AddProductImageIfApplicable(
 }
 
 void ConfigureTabResumptionItemForShopCard(
-    const base::flat_map<
-        optimization_guide::proto::OptimizationType,
-        optimization_guide::OptimizationGuideDecisionWithMetadata>& decisions,
+    const OnDemandOptimizationGuideDecisionResult& decisions,
     TabResumptionConfig* config,
     const GURL& url) {
   auto iter = decisions.find(optimization_guide::proto::PRICE_TRACKING);
@@ -236,16 +193,17 @@ void ConfigureTabResumptionItemForShopCard(
       decisionWithMetadata.metadata
           .ParsedMetadata<commerce::PriceTrackingData>();
 
-  if ((commerce::kShopCardVariation.Get().contains(commerce::kShopCardArm3) ||
-       commerce::kShopCardVariation.Get() == commerce::kShopCardArm6) &&
-      HasPriceDropDataForTabResumption(price_tracking_data)) {
+  if (HasPriceDropDataForTabResumption(price_tracking_data)) {
     config.shopCardData = [[ShopCardData alloc] init];
     config.shopCardData.shopCardItemType = ShopCardItemType::kPriceDropOnTab;
 
     std::unique_ptr<payments::CurrencyFormatter> formatter =
         std::make_unique<payments::CurrencyFormatter>(
             price_tracking_data->product_update().new_price().currency_code(),
-            GetApplicationContext()->GetApplicationLocaleStorage()->Get());
+            std::string(GetApplicationContext()
+                            ->GetApplicationLocaleStorage()
+                            ->GetTag()
+                            .tag_string()));
     config.shopCardData.priceDrop = GetPriceDrop(
         formatter.get(),
         price_tracking_data->product_update().new_price().amount_micros(),
@@ -258,64 +216,6 @@ void ConfigureTabResumptionItemForShopCard(
         base::UTF8ToUTF16(price_tracking_data->buyable_product().title()),
         GetHostnameFromGURL(url));
   }
-
-  // A URL is price trackable if it has a cluster ID.
-  if (commerce::kShopCardVariation.Get() == commerce::kShopCardArm4 &&
-      IsPriceTrackable(price_tracking_data)) {
-    config.shopCardData = [[ShopCardData alloc] init];
-    config.shopCardData.shopCardItemType =
-        ShopCardItemType::kPriceTrackableProductOnTab;
-
-    std::unique_ptr<commerce::ProductInfo> info =
-        commerce::OptGuideResultToProductInfo(decisionWithMetadata.metadata);
-    if (info) {
-      config.shopCardData.productInfo = std::move(*info);
-    }
-
-    if (HasCurrentPriceDataForTabResumption(price_tracking_data)) {
-      std::unique_ptr<payments::CurrencyFormatter> formatter =
-          std::make_unique<payments::CurrencyFormatter>(
-              price_tracking_data->buyable_product()
-                  .current_price()
-                  .currency_code(),
-              GetApplicationContext()->GetApplicationLocaleStorage()->Get());
-      config.shopCardData.currentPrice = GetFormattedPrice(
-          formatter.get(), price_tracking_data->buyable_product()
-                               .current_price()
-                               .amount_micros());
-    }
-    config.shopCardData.accessibilityString = l10n_util::GetNSStringF(
-        IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_ACCESSIBILITY_LABEL,
-        base::SysNSStringToUTF16(config.tabTitle),
-        base::SysNSStringToUTF16(config.shopCardData.currentPrice),
-        GetHostnameFromGURL(url));
-    AddProductImageIfApplicable(price_tracking_data.value(), config);
-  }
-}
-
-bool IsShopCardImpressionLimitsEnabled() {
-  return base::FeatureList::IsEnabled(commerce::kShopCardImpressionLimits) &&
-         (commerce::kShopCardVariation.Get().contains(
-              commerce::kShopCardArm3) ||
-          commerce::kShopCardVariation.Get() == commerce::kShopCardArm4 ||
-          commerce::kShopCardVariation.Get() == commerce::kShopCardArm5);
-}
-
-int GetImpressionLimit() {
-  return base::GetFieldTrialParamByFeatureAsInt(
-      commerce::kTabResumptionShopCard, commerce::kShopCardMaxImpressions,
-      kShopCardMaxImpressions);
-}
-
-const char* GetImpressionLimitPref() {
-  if (commerce::kShopCardVariation.Get().contains(commerce::kShopCardArm3)) {
-    return tab_resumption_prefs::kTabResumptionWithPriceDropUrlImpressions;
-  } else if (commerce::kShopCardVariation.Get() == commerce::kShopCardArm4) {
-    return tab_resumption_prefs::kTabResumptionWithPriceTrackableUrlImpressions;
-  } else if (commerce::kShopCardVariation.Get() == commerce::kShopCardArm5) {
-    return tab_resumption_prefs::kTabResumptionRegularUrlImpressions;
-  }
-  NOTREACHED();
 }
 
 }  // namespace
@@ -348,7 +248,7 @@ class TabResumptionMediatorProxy {
 };
 
 @interface TabResumptionMediator () <BooleanObserver,
-                                     IdentityManagerObserverBridgeDelegate,
+                                     IdentityManagerObserving,
                                      MagicStackModuleDelegate,
                                      StartSurfaceRecentTabObserving,
                                      SyncedSessionsObserver,
@@ -394,11 +294,8 @@ class TabResumptionMediatorProxy {
   raw_ptr<page_image_service::ImageService> _pageImageService;
   // Other KeyedServices.
   raw_ptr<OptimizationGuideService> _optimizationGuideService;
-  raw_ptr<ImpressionLimitService> _impressionLimitService;
+
   raw_ptr<commerce::ShoppingService> _shoppingService;
-  raw_ptr<bookmarks::BookmarkModel> _bookmarkModel;
-  raw_ptr<PushNotificationService> _pushNotificationService;
-  raw_ptr<AuthenticationService> _authenticationService;
   // LINT.ThenChange(//ios/chrome/browser/content_suggestions/tab_resumption/coordinator/tab_resumption_mediator.mm:ClearDependencies)
 
   // Observer bridge for mediator to listen to
@@ -416,19 +313,19 @@ class TabResumptionMediatorProxy {
   // Whether the item is currently presented as Top Module by Magic Stack.
   BOOL _currentlyTopModule;
   PrefBackedBoolean* _tabResumptionDisabled;
+
+  // Used to ensure that the methods of TabResumptionMediator are called on
+  // the correct sequence (as the object is sequence bound).
+  SEQUENCE_CHECKER(_sequenceChecker);
 }
 
-- (instancetype)
-          initWithLocalState:(PrefService*)localState
-                 prefService:(PrefService*)prefService
-             identityManager:(signin::IdentityManager*)identityManager
-                     browser:(Browser*)browser
-    optimizationGuideService:(OptimizationGuideService*)optimizationGuideService
-      impressionLimitService:(ImpressionLimitService*)impressionLimitService
-             shoppingService:(commerce::ShoppingService*)shoppingService
-               bookmarkModel:(bookmarks::BookmarkModel*)bookmarkModel
-     pushNotificationService:(PushNotificationService*)pushNotificationService
-       authenticationService:(AuthenticationService*)authenticationService {
+- (instancetype)initWithLocalState:(PrefService*)localState
+                       prefService:(PrefService*)prefService
+                   identityManager:(signin::IdentityManager*)identityManager
+                           browser:(Browser*)browser
+          optimizationGuideService:
+              (OptimizationGuideService*)optimizationGuideService
+                   shoppingService:(commerce::ShoppingService*)shoppingService {
   self = [super init];
   if (self) {
     _profilePrefs = prefService;
@@ -471,16 +368,14 @@ class TabResumptionMediatorProxy {
       _optimizationGuideService->RegisterOptimizationTypes(
           {optimization_guide::proto::PRICE_TRACKING});
     }
-    _impressionLimitService = impressionLimitService;
+
     _shoppingService = shoppingService;
-    _bookmarkModel = bookmarkModel;
-    _pushNotificationService = pushNotificationService;
-    _authenticationService = authenticationService;
   }
   return self;
 }
 
 - (void)disconnect {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   _syncedSessionsObserverBridge.reset();
   if (_startSurfaceObserver) {
     _recentTabBrowserAgent->RemoveObserver(_startSurfaceObserver.get());
@@ -504,18 +399,16 @@ class TabResumptionMediatorProxy {
   _webStateList = nullptr;
   _pageImageService = nullptr;
   _optimizationGuideService = nullptr;
-  _impressionLimitService = nullptr;
+
   _shoppingService = nullptr;
-  _bookmarkModel = nullptr;
-  _pushNotificationService = nullptr;
-  _authenticationService = nullptr;
   // LINT.ThenChange(//ios/chrome/browser/content_suggestions/tab_resumption/coordinator/tab_resumption_mediator.mm:Dependencies)
 }
 
 #pragma mark - Public methods
 
 - (void)openTabResumptionItem:(TabResumptionConfig*)config {
-  [self.contentSuggestionsMetricsRecorder
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
+  [ContentSuggestionsMetricsRecorder
       recordTabResumptionTabOpened:config.shopCardData];
   tab_resumption_prefs::SetTabResumptionLastOpenedTabURL(config.tabURL,
                                                          _profilePrefs);
@@ -557,132 +450,10 @@ class TabResumptionMediatorProxy {
   [self.delegate removeTabResumptionModule];
 }
 
-- (void)trackShopCardItem:(TabResumptionConfig*)config {
-  __weak TabResumptionMediator* weakSelf = self;
 
-  [PushNotificationUtil requestPushNotificationPermission:^(
-                            BOOL granted, BOOL promptShown, NSError* error) {
-    web::GetUIThreadTaskRunner({})->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](__typeof(self) strongSelf,
-               TabResumptionConfig* tabResumptionConfig, BOOL granted,
-               BOOL promptShown, NSError* error) {
-              if (error) {
-                [strongSelf onTracked:ShopCardTrackItemResult::kTrackError
-                                 item:tabResumptionConfig];
-                return;
-              }
-              [strongSelf
-                  onNotificationPermissionVerifiedOrGranted:tabResumptionConfig
-                                                    granted:granted];
-            },
-            weakSelf, config, granted, promptShown, error));
-  }];
-  [self.delegate removeTabResumptionModule];
-}
-
-- (void)onNotificationPermissionVerifiedOrGranted:(TabResumptionConfig*)config
-                                          granted:(BOOL)granted {
-  id<SystemIdentity> identity =
-      _authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
-  _pushNotificationService->SetPreference(
-      identity.gaiaId, PushNotificationClientId::kCommerce, true);
-
-  const bookmarks::BookmarkNode* bookmark =
-      _bookmarkModel->GetMostRecentlyAddedUserNodeForURL(config.tabURL);
-  bool isNewBookmark = bookmark == nullptr;
-  __weak TabResumptionMediator* weakSelf = self;
-
-  auto completionHandler = ^(TabResumptionConfig* tabResumptionConfig,
-                             bool success) {
-    if (success) {
-      [weakSelf
-          onTracked:granted
-                        ? ShopCardTrackItemResult::kTrackSuccess
-                        : ShopCardTrackItemResult::kTrackSuccesNoNotification
-               item:tabResumptionConfig];
-    } else {
-      [weakSelf onTracked:ShopCardTrackItemResult::kTrackError
-                     item:tabResumptionConfig];
-    }
-  };
-
-  if (!bookmark) {
-    const bookmarks::BookmarkNode* defaultFolder =
-        _bookmarkModel->account_mobile_node();
-    if (!defaultFolder) {
-      [self onTracked:ShopCardTrackItemResult::kTrackError item:config];
-      return;
-    }
-    bookmark = _bookmarkModel->AddURL(
-        defaultFolder, defaultFolder->children().size(),
-        base::SysNSStringToUTF16(config.tabTitle), config.tabURL);
-  }
-
-  commerce::SetPriceTrackingStateForBookmark(
-      _shoppingService, _bookmarkModel, bookmark, true,
-      base::BindOnce(completionHandler, config), isNewBookmark,
-      config.shopCardData.productInfo);
-}
-
-- (void)onTracked:(ShopCardTrackItemResult)result
-             item:(TabResumptionConfig*)config {
-  [self.dispatcher showSnackbarMessage:[self snackbarMessage:result
-                                                        item:config]];
-}
-
-- (SnackbarMessage*)snackbarMessage:(ShopCardTrackItemResult)result
-                               item:(TabResumptionConfig*)config {
-  SnackbarMessageAction* action = [[SnackbarMessageAction alloc] init];
-
-  if (result != ShopCardTrackItemResult::kTrackError) {
-    // Tracking was successful. Give option to go to price tracking menu.
-    action.handler = ^{
-      [self.dispatcher showPriceTrackedItems];
-    };
-  } else {
-    // Failed to track - try again.
-    action.handler = ^{
-      [self trackShopCardItem:config];
-    };
-  }
-
-  if (result != ShopCardTrackItemResult::kTrackError) {
-    action.title = l10n_util::GetNSString(
-        IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_SUCCESS_SNACKBAR_ACTION);
-    action.accessibilityLabel = l10n_util::GetNSString(
-        IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_SUCCESS_SNACKBAR_ACTION);
-  } else {
-    action.title = l10n_util::GetNSString(
-        IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_FAILURE_SNACKBAR_ACTION);
-    action.accessibilityLabel = l10n_util::GetNSString(
-        IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_FAILURE_SNACKBAR_ACTION);
-  }
-
-  SnackbarMessage* message;
-  if (result == ShopCardTrackItemResult::kTrackSuccess) {
-    message = [[SnackbarMessage alloc]
-        initWithTitle:
-            l10n_util::GetNSString(
-                IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_SUCCESS_SNACKBAR)];
-  } else if (result == ShopCardTrackItemResult::kTrackSuccesNoNotification) {
-    message = [[SnackbarMessage alloc]
-        initWithTitle:
-            l10n_util::GetNSString(
-                IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_NO_PUSH_PERMISSION_SNACKBAR)];
-  } else {
-    message = [[SnackbarMessage alloc]
-        initWithTitle:
-            l10n_util::GetNSString(
-                IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_FAILURE_SNACKBAR)];
-  }
-
-  message.action = action;
-  return message;
-}
 
 - (void)openDistantTab:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   ProfileIOS* profile = _browser->GetProfile();
   sync_sessions::OpenTabsUIDelegate* openTabsDelegate =
       SessionSyncServiceFactory::GetForProfile(profile)
@@ -712,10 +483,12 @@ class TabResumptionMediatorProxy {
 }
 
 - (void)disableModule {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   tab_resumption_prefs::DisableTabResumption(_profilePrefs);
 }
 
 - (void)setDelegate:(id<TabResumptionMediatorDelegate>)delegate {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   _delegate = delegate;
   if (_delegate) {
     [self fetchLastTabResumptionItem];
@@ -726,6 +499,7 @@ class TabResumptionMediatorProxy {
 
 - (void)magicStackModule:(MagicStackModule*)magicStackModule
      wasDisplayedAtIndex:(NSUInteger)index {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   CHECK(self.itemConfig == magicStackModule);
   _currentlyTopModule = (index == 0);
   switch (self.itemConfig.itemType) {
@@ -736,21 +510,16 @@ class TabResumptionMediatorProxy {
       [self.NTPActionsDelegate recentTabTileDisplayedAtIndex:index];
       break;
   }
-  [self.contentSuggestionsMetricsRecorder
+  [ContentSuggestionsMetricsRecorder
       recordTabResumptionImpressionWithCustomization:
           static_cast<TabResumptionConfig*>(magicStackModule).shopCardData
                                              atIndex:index];
-
-  if (IsShopCardImpressionLimitsEnabled() && index == 0 &&
-      _impressionLimitService) {
-    _impressionLimitService->LogImpressionForURL(self.itemConfig.tabURL,
-                                                 GetImpressionLimitPref());
-  }
 }
 
 #pragma mark - Boolean Observer
 
 - (void)booleanDidChange:(id<ObservableBoolean>)observableBoolean {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (observableBoolean == _tabResumptionDisabled) {
     if (!observableBoolean.value) {
       [self.delegate removeTabResumptionModule];
@@ -761,6 +530,7 @@ class TabResumptionMediatorProxy {
 #pragma mark - SyncObserverBridge
 
 - (void)onSyncStateChanged {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   // If tabs are not synced, hide the tab resumption tile.
   if (!_syncService->GetUserSettings()->GetSelectedTypes().Has(
           syncer::UserSelectableType::kTabs)) {
@@ -768,10 +538,11 @@ class TabResumptionMediatorProxy {
   }
 }
 
-#pragma mark - IdentityManagerObserverBridgeDelegate
+#pragma mark - IdentityManagerObserving
 
-- (void)onPrimaryAccountChanged:
+- (void)primaryAccountDidChange:
     (const signin::PrimaryAccountChangeEvent&)event {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   switch (event.GetEventTypeFor(signin::ConsentLevel::kSignin)) {
     case signin::PrimaryAccountChangeEvent::Type::kCleared: {
       // If the user is signed out, remove the tab resumption tile.
@@ -787,12 +558,14 @@ class TabResumptionMediatorProxy {
 #pragma mark - SyncedSessionsObserver
 
 - (void)onForeignSessionsChanged {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   [self fetchLastTabResumptionItem];
 }
 
 #pragma mark - StartSurfaceRecentTabObserving
 
 - (void)mostRecentTabWasRemoved:(web::WebState*)webState {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (self.itemConfig && self.itemConfig.itemType == kMostRecentTab) {
     [self.delegate removeTabResumptionModule];
     _currentlyTopModule = NO;
@@ -802,10 +575,12 @@ class TabResumptionMediatorProxy {
 
 - (void)mostRecentTab:(web::WebState*)webState
     faviconUpdatedWithImage:(UIImage*)image {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
 }
 
 - (void)mostRecentTab:(web::WebState*)webState
       titleWasUpdated:(NSString*)title {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
 }
 
 #pragma mark - Private
@@ -813,12 +588,14 @@ class TabResumptionMediatorProxy {
 // Updates the Tab Resumption card view for the configuration of a given
 // `config`.
 - (void)updateCardWithConfig:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   [self.itemConfig reconfigureWithConfig:config];
   [self.delegate tabResumptionMediatorDidReconfigureItem];
 }
 
 // Fetches the item to display from the model.
 - (void)fetchLastTabResumptionItem {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (tab_resumption_prefs::IsTabResumptionDisabled(_profilePrefs)) {
     return;
   }
@@ -859,8 +636,7 @@ class TabResumptionMediatorProxy {
     return;
   }
 
-  if (lastSyncedTabSyncedTime > mostRecentTabOpenedTime &&
-      !base::FeatureList::IsEnabled(kIOSRemoteTabResumptionKillSwitch)) {
+  if (lastSyncedTabSyncedTime > mostRecentTabOpenedTime) {
     [self fetchLastSyncedTabItemFromLastActiveDistantTab:tab session:session];
     _sessionTag = session->tag;
     _tabId = tab->tab_id;
@@ -871,79 +647,9 @@ class TabResumptionMediatorProxy {
   }
 }
 
-- (void)fetchShopCardDataForItemIfApplicable:(TabResumptionConfig*)item
-                                         url:(const GURL&)resumptionURL {
-  if (IsShopCardImpressionLimitsEnabled() && _impressionLimitService) {
-    // TODO(crbug.com/408252386) Add unit tests for impression count
-    // integration.
-    std::optional<int> count = _impressionLimitService->GetImpressionCount(
-        resumptionURL, GetImpressionLimitPref());
-    if (count.has_value() && count.value() >= GetImpressionLimit()) {
-      return;
-    }
-  }
-
-  if (commerce::kShopCardVariation.Get().contains(commerce::kShopCardArm3) ||
-      commerce::kShopCardVariation.Get() == commerce::kShopCardArm4) {
-    GURL url = resumptionURL;
-    __weak __typeof(self) weakSelf = self;
-    _shoppingService->GetAllPriceTrackedBookmarks(base::BindOnce(
-        ^(std::vector<const bookmarks::BookmarkNode*> subscriptions) {
-          TabResumptionMediator* strongSelf = weakSelf;
-          if (!strongSelf || !strongSelf.delegate) {
-            return;
-          }
-          if (subscriptions.empty()) {
-            [strongSelf fetchImageForItem:item];
-          } else {
-            [strongSelf onPriceTrackedBookmarksReceived:subscriptions
-                                                    url:url
-                                                   item:item];
-          }
-        }));
-  } else {
-    // Fetch the favicon.
-    [self fetchImageForItem:item];
-  }
-}
-
-- (void)onPriceTrackedBookmarksReceived:
-            (std::vector<const bookmarks::BookmarkNode*>)subscriptions
-                                    url:(const GURL&)resumptionUrl
-                                   item:(TabResumptionConfig*)config {
-  if (!resumptionUrl.is_valid()) {
-    return;
-  }
-  // Remove module if already tracking the product.
-  if (std::ranges::any_of(subscriptions, [&](const auto& bookmark) {
-        return bookmark->url() == resumptionUrl;
-      })) {
-    [self.delegate removeTabResumptionModule];
-    return;
-  }
-
-  __weak __typeof(self) weakSelf = self;
-  TabResumptionMediatorProxy::CanApplyOptimizationOnDemand(
-      _optimizationGuideService, resumptionUrl,
-      optimization_guide::proto::PRICE_TRACKING,
-      optimization_guide::proto::RequestContext::CONTEXT_SHOP_CARD,
-      base::BindRepeating(
-          ^(const GURL& url,
-            const base::flat_map<
-                optimization_guide::proto::OptimizationType,
-                optimization_guide::OptimizationGuideDecisionWithMetadata>&
-                decisions) {
-            ConfigureTabResumptionItemForShopCard(decisions, config, url);
-            // Fetch the favicon.
-            web::GetUIThreadTaskRunner({})->PostTask(
-                FROM_HERE, base::BindOnce(^{
-                  [weakSelf fetchImageForItem:config];
-                }));
-          }));
-}
-
 // Fetches a relevant image for the `config` to display.
 - (void)fetchImageForItem:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if ([self isPendingItem:config]) {
     // The item was already fetched or is being fetched, ignore it.
     return;
@@ -970,55 +676,68 @@ class TabResumptionMediatorProxy {
 // product image and updates the card when this data is availalbe.
 // This reduces the overall latency of the card.
 - (void)fetchPriceDropIfApplicable:(TabResumptionConfig*)config {
-  if (commerce::kShopCardVariation.Get() != commerce::kShopCardArm6) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
+  if (!_shoppingService || !_shoppingService->IsRegionLockedFeatureEnabled(
+                               commerce::kTabResumptionShopCard)) {
     return;
   }
   __weak TabResumptionMediator* weakSelf = self;
-  web::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, base::BindOnce(^{
-                                             [weakSelf fetchPriceDrop:config];
-                                           }));
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(^{
+        [weakSelf fetchPriceDrop:config];
+      }));
 }
 
 - (void)fetchPriceDrop:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   __weak __typeof(self) weakSelf = self;
   TabResumptionMediatorProxy::CanApplyOptimizationOnDemand(
       _optimizationGuideService, config.tabURL,
       optimization_guide::proto::PRICE_TRACKING,
       optimization_guide::proto::RequestContext::CONTEXT_SHOP_CARD,
-      base::BindRepeating(^(
-          const GURL& url,
-          const base::flat_map<
-              optimization_guide::proto::OptimizationType,
-              optimization_guide::OptimizationGuideDecisionWithMetadata>&
-              decisions) {
-        TabResumptionMediator* strongSelf = weakSelf;
-        if (!strongSelf) {
-          return;
-        }
+      base::BindRepeating(
+          ^(const GURL& url,
+            const OnDemandOptimizationGuideDecisionResult& decisions) {
+            [weakSelf configureItem:config withDecisions:decisions URL:url];
+          }));
+}
 
-        ConfigureTabResumptionItemForShopCard(decisions, config, url);
-        if (![strongSelf isPendingItem:config]) {
-          // The item was already fetched or is being fetched, ignore it.
-          return;
-        }
+// Invoked from OptimizationGuideService with the decision whether the
+// optimization can be applied for `config`.
+- (void)configureItem:(TabResumptionConfig*)config
+        withDecisions:(const OnDemandOptimizationGuideDecisionResult&)decisions
+                  URL:(const GURL&)URL {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
+  ConfigureTabResumptionItemForShopCard(decisions, config, URL);
+  if (![self isPendingItem:config]) {
+    // The item was already fetched or is being fetched, ignore it.
+    return;
+  }
 
-        web::GetUIThreadTaskRunner({})->PostTask(
-            FROM_HERE, base::BindOnce(^{
-              if (config.shopCardData.productImageURL.has_value()) {
-                [strongSelf
-                    salientImageURLReceived:GURL(config.shopCardData
-                                                     .productImageURL.value())
-                                    forItem:config
-                                updateImage:YES];
-              } else {
-                [self updateCardWithConfig:config];
-              }
-            }));
+  __weak __typeof(self) weakSelf = self;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(^{
+        [weakSelf priceDropFetched:config];
       }));
+}
+
+// Invoked to update the item for `config` after the price drop has been
+// fetched and the optimization guide decision received.
+- (void)priceDropFetched:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
+  const auto& productImageURL = config.shopCardData.productImageURL;
+  if (productImageURL.has_value()) {
+    [self salientImageURLReceived:GURL(productImageURL.value())
+                          forItem:config
+                      updateImage:YES];
+  } else {
+    [self updateCardWithConfig:config];
+  }
 }
 
 // Fetches the snapshot of the tab showing `config`.
 - (void)fetchSnapshotForItem:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (!config.localWebState) {
     return;
   }
@@ -1044,6 +763,7 @@ class TabResumptionMediatorProxy {
 
 // The snapshot of the tab showing `config` was fetched.
 - (void)snapshotFetched:(UIImage*)image forItem:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (!image) {
     return;
   }
@@ -1056,6 +776,7 @@ class TabResumptionMediatorProxy {
 - (void)salientImageURLReceived:(const GURL&)URL
                         forItem:(TabResumptionConfig*)config
                     updateImage:(BOOL)updateImage {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   __weak TabResumptionMediator* weakSelf = self;
   if (!URL.is_valid() || !URL.SchemeIsCryptographic() ||
       !base::EndsWith(URL.GetHost(), kGStatic)) {
@@ -1076,6 +797,7 @@ class TabResumptionMediatorProxy {
 - (void)salientImageReceived:(const std::string&)imageData
                      forItem:(TabResumptionConfig*)config
                  updateImage:(BOOL)updateImage {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   UIImage* image =
       [UIImage imageWithData:[NSData dataWithBytes:imageData.c_str()
                                             length:imageData.size()]];
@@ -1092,6 +814,7 @@ class TabResumptionMediatorProxy {
 
 // Fetches the favicon for `config`.
 - (void)fetchFaviconForItem:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   __weak TabResumptionMediator* weakSelf = self;
   if (!_faviconLoader) {
     return;
@@ -1108,6 +831,7 @@ class TabResumptionMediatorProxy {
 - (void)faviconReceived:(FaviconAttributes*)attributes
                  cached:(BOOL)cached
                 forItem:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (config.faviconImage || !cached) {
     if ([UIImagePNGRepresentation(config.faviconImage)
             isEqual:UIImagePNGRepresentation(attributes.faviconImage)]) {
@@ -1120,6 +844,7 @@ class TabResumptionMediatorProxy {
 
 // Sends `config` to  TabResumption to be displayed.
 - (void)showItem:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (![self isPendingItem:config]) {
     // A new item has been fetched, ignore.
     return;
@@ -1143,6 +868,7 @@ class TabResumptionMediatorProxy {
                                                session:(const synced_sessions::
                                                             DistantSession*)
                                                            session {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   TabResumptionConfig* config = [[TabResumptionConfig alloc]
       initWithItemType:TabResumptionItemType::kLastSyncedTab];
   config.sessionName = base::SysUTF8ToNSString(session->name);
@@ -1152,15 +878,13 @@ class TabResumptionMediatorProxy {
   config.commandHandler = self;
   config.delegate = self;
   config.shouldShowSeeMore = YES;
-  if (commerce::kShopCardVariation.Get() == commerce::kShopCardArm4) {
-    config.shouldShowSeeMore = NO;
-  }
-  [self fetchShopCardDataForItemIfApplicable:config url:tab->virtual_url];
+  [self fetchImageForItem:config];
 }
 
 // Creates a TabResumptionConfig corresponding to the `webState`.
 - (void)fetchMostRecentTabItemFromWebState:(web::WebState*)webState
                                 openedTime:(base::Time)openedTime {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   TabResumptionConfig* config = [[TabResumptionConfig alloc]
       initWithItemType:TabResumptionItemType::kMostRecentTab];
   config.tabTitle = base::SysUTF16ToNSString(webState->GetTitle());
@@ -1170,15 +894,13 @@ class TabResumptionMediatorProxy {
   config.commandHandler = self;
   config.delegate = self;
   config.shouldShowSeeMore = YES;
-  if (commerce::kShopCardVariation.Get() == commerce::kShopCardArm4) {
-    config.shouldShowSeeMore = NO;
-  }
-  [self fetchShopCardDataForItemIfApplicable:config
-                                         url:webState->GetLastCommittedURL()];
+
+  [self fetchImageForItem:config];
 }
 
 // Compares `config` and `_pendingItem` on tabURL and tabTitle field.
 - (BOOL)isPendingItem:(TabResumptionConfig*)config {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   if (_pendingItem == nil) {
     return NO;
   }

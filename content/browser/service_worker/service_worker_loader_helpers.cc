@@ -9,6 +9,7 @@
 
 #include "base/byte_size.h"
 #include "base/command_line.h"
+#include "base/containers/lru_cache.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -17,7 +18,10 @@
 #include "components/network_session_configurator/common/network_switches.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/loader/browser_initiated_resource_request.h"
+#include "content/browser/renderer_preferences_util.h"
 #include "content/browser/service_worker/service_worker_consts.h"
+#include "content/browser/service_worker/service_worker_context_core.h"
+#include "content/browser/service_worker/service_worker_metrics.h"
 #include "content/browser/service_worker/service_worker_synthetic_response_manager.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/common/features.h"
@@ -49,11 +53,11 @@ bool IsPathRestrictionSatisfiedInternal(
     bool service_worker_allowed_header_supported,
     const std::optional<std::string_view>& service_worker_allowed_header_value,
     std::string* error_message) {
-  DCHECK(scope.is_valid());
-  DCHECK(!scope.has_ref());
-  DCHECK(script_url.is_valid());
-  DCHECK(!script_url.has_ref());
-  DCHECK(error_message);
+  CHECK(scope.is_valid(), base::NotFatalUntil::M159);
+  CHECK(!scope.has_ref(), base::NotFatalUntil::M159);
+  CHECK(script_url.is_valid(), base::NotFatalUntil::M159);
+  CHECK(!script_url.has_ref(), base::NotFatalUntil::M159);
+  CHECK(error_message, base::NotFatalUntil::M159);
 
   if (blink::ServiceWorkerScopeOrScriptUrlContainsDisallowedCharacter(
           scope, script_url, error_message)) {
@@ -245,7 +249,7 @@ void CheckVersionStatusBeforeWorkerScriptLoad(
     blink::mojom::ScriptType script_type) {
   if (is_main_script) {
     // The service worker main script should be fetched during worker startup.
-    DCHECK_EQ(status, ServiceWorkerVersion::NEW);
+    CHECK_EQ(status, ServiceWorkerVersion::NEW, base::NotFatalUntil::M159);
     return;
   }
 
@@ -254,13 +258,14 @@ void CheckVersionStatusBeforeWorkerScriptLoad(
   switch (script_type) {
     case blink::mojom::ScriptType::kClassic:
       // importScripts() should be called until completion of the install event.
-      DCHECK(status == ServiceWorkerVersion::NEW ||
-             status == ServiceWorkerVersion::INSTALLING);
+      CHECK(status == ServiceWorkerVersion::NEW ||
+                status == ServiceWorkerVersion::INSTALLING,
+            base::NotFatalUntil::M159);
       break;
     case blink::mojom::ScriptType::kModule:
       // Static-import should be handled during worker startup along with the
       // main script.
-      DCHECK_EQ(status, ServiceWorkerVersion::NEW);
+      CHECK_EQ(status, ServiceWorkerVersion::NEW, base::NotFatalUntil::M159);
       break;
   }
 }
@@ -273,7 +278,7 @@ network::ResourceRequest CreateRequestForServiceWorkerScript(
     blink::mojom::ScriptType worker_script_type,
     const blink::mojom::FetchClientSettingsObject& fetch_client_settings_object,
     BrowserContext& browser_context) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   network::ResourceRequest request;
   request.url = script_url;
@@ -289,12 +294,12 @@ network::ResourceRequest CreateRequestForServiceWorkerScript(
   request.do_not_prompt_for_login = true;
 
   blink::RendererPreferences renderer_preferences;
-  GetContentClient()->browser()->UpdateRendererPreferencesForWorker(
-      &browser_context, &renderer_preferences);
+  UpdateRendererPreferencesForWorkerHelper(&browser_context,
+                                           &renderer_preferences);
   UpdateAdditionalHeadersForBrowserInitiatedRequest(
       &request.headers, &browser_context,
       /*should_update_existing_headers=*/false, renderer_preferences,
-      /*is_for_worker_script=*/true);
+      BrowserInitiatedRequestSource::kWorkerScript);
 
   // Set the accept header to '*/*'.
   // https://fetch.spec.whatwg.org/#concept-fetch
@@ -349,7 +354,8 @@ network::ResourceRequest CreateRequestForServiceWorkerScript(
       // about mode and credentials mode. Use the default value, which is
       // "no-cors".
       // https://html.spec.whatwg.org/C/#fetch-a-classic-worker-imported-script
-      DCHECK_EQ(network::mojom::RequestMode::kNoCors, request.mode);
+      CHECK_EQ(network::mojom::RequestMode::kNoCors, request.mode,
+               base::NotFatalUntil::M159);
 
       // The request's destination is "script" for the imported script.
       // https://w3c.github.io/ServiceWorker/#update-algorithm
@@ -403,6 +409,34 @@ bool IsPathRestrictionSatisfiedWithoutHeader(const GURL& scope,
                                              std::string* error_message) {
   return IsPathRestrictionSatisfiedInternal(scope, script_url, false,
                                             std::nullopt, error_message);
+}
+
+ServiceWorkerMainScriptRequestValidationResult ValidateMainScriptRequest(
+    const network::ResourceRequest& resource_request,
+    const ServiceWorkerVersion& version) {
+  const bool is_url_match = (resource_request.url == version.script_url());
+  const bool is_dest_match =
+      (resource_request.destination ==
+       network::mojom::RequestDestination::kServiceWorker);
+  const bool is_mode_match =
+      (resource_request.mode == network::mojom::RequestMode::kSameOrigin);
+
+  if (is_dest_match) {
+    if (!is_mode_match) {
+      return ServiceWorkerMainScriptRequestValidationResult::kForgedMode;
+    }
+    if (!is_url_match) {
+      return ServiceWorkerMainScriptRequestValidationResult::kForgedUrl;
+    }
+    return ServiceWorkerMainScriptRequestValidationResult::kOk;
+  }
+
+  if (is_mode_match && is_url_match) {
+    return ServiceWorkerMainScriptRequestValidationResult::kForgedDestination;
+  }
+
+  // Not a main script request (or not forged in a way we track).
+  return ServiceWorkerMainScriptRequestValidationResult::kOk;
 }
 
 const base::flat_set<std::string> FetchHandlerBypassedHashStrings() {
@@ -478,17 +512,65 @@ bool IsSyntheticResponseDryRunModeEnabled() {
 }
 
 storage::mojom::ServiceWorkerFindRegistrationResultPtr
-CreateSyntheticRegistration(const GURL& client_url,
-                            const blink::StorageKey& key) {
+GetOrCreateSyntheticRegistration(ServiceWorkerContextCore* context,
+                                 const GURL& client_url,
+                                 const blink::StorageKey& key) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  // Extract the first path segment (e.g. "/foo" from
+  // "https://example.com/foo/bar") to establish a broader synthetic scope. This
+  // guarantees that subsequent navigations across different paths within the
+  // same search feature (e.g. "/foo/baz") successfully match the registration
+  // scope without triggering longest-scope mismatch crashes.
+  std::string_view path = client_url.path();
+  size_t second_slash = path.find('/', 1);
+  std::string first_path_segment(path.substr(0, second_slash));
+
+  GURL::Replacements replacements_for_scope;
+  replacements_for_scope.ClearQuery();
+  replacements_for_scope.SetPathStr(first_path_segment);
+  const auto kScope = client_url.ReplaceComponents(replacements_for_scope);
+
+  // Cache registration IDs based on the StorageKey so that subsequent calls
+  // for the same key return the same registration object. Using LRUCache to
+  // prevent unbounded memory growth.
+  constexpr int kMaxCachedRegistrations = 100;
+  static base::NoDestructor<base::LRUCache<blink::StorageKey, int64_t>>
+      key_to_registration_id_map(kMaxCachedRegistrations);
+
+  static int64_t synthetic_id_counter = 0;
+  int64_t registration_id;
+
+  auto it = key_to_registration_id_map->Get(key);
+  if (it != key_to_registration_id_map->end()) {
+    registration_id = it->second;
+    // If an in-memory registration already exists but its scope does not match
+    // the requested synthetic scope (e.g. navigation across independent search
+    // paths like /foo vs /baz), evict the cached ID and allocate a new one.
+    // This prevents longest-scope mismatch crashes during navigation
+    // validation.
+    if (context) {
+      if (scoped_refptr<ServiceWorkerRegistration> live_reg =
+              context->GetLiveRegistration(registration_id);
+          live_reg && live_reg->scope() != kScope) {
+        key_to_registration_id_map->Erase(it);
+        it = key_to_registration_id_map->end();
+      }
+    }
+  }
+
+  if (it == key_to_registration_id_map->end()) {
+    registration_id =
+        blink::mojom::kSyntheticResponseServiceWorkerRegistrationId -
+        synthetic_id_counter;
+    synthetic_id_counter++;
+    key_to_registration_id_map->Put(key, registration_id);
+  }
+
   GURL::Replacements replacements_for_script;
   replacements_for_script.ClearQuery();
   replacements_for_script.SetPathStr(
       "/service-worker-for-synthetic-response.js");
   const auto kScript = client_url.ReplaceComponents(replacements_for_script);
-
-  GURL::Replacements replacements_for_scope;
-  replacements_for_scope.ClearQuery();
-  const auto kScope = client_url.ReplaceComponents(replacements_for_scope);
 
   std::vector<storage::mojom::ServiceWorkerResourceRecordPtr> resources;
   {
@@ -500,14 +582,17 @@ CreateSyntheticRegistration(const GURL& client_url,
   }
 
   auto data = storage::mojom::ServiceWorkerRegistrationData::New();
-  data->registration_id =
-      blink::mojom::kSyntheticResponseServiceWorkerRegistrationId;
+  data->registration_id = registration_id;
   data->scope = kScope;
   data->key = key;
   data->script = kScript;
   data->script_type = blink::mojom::ScriptType::kModule;
   data->update_via_cache = blink::mojom::ServiceWorkerUpdateViaCache::kNone;
-  data->version_id = blink::mojom::kSyntheticResponseServiceWorkerVersionId;
+  // Use `registration_id` as `version_id` to ensure each distinct StorageKey
+  // gets its own unique ServiceWorkerVersion instance in memory, avoiding
+  // cross-origin collisions in ServiceWorkerContextCore::live_versions_
+  // (crbug.com/513205374).
+  data->version_id = registration_id;
   data->is_active = true;
   data->fetch_handler_type =
       blink::mojom::ServiceWorkerFetchHandlerType::kNoHandler;
@@ -528,48 +613,6 @@ CreateSyntheticRegistration(const GURL& client_url,
   data->ancestor_frame_type = blink::mojom::AncestorFrameType::kNormalFrame;
   data->policy_container_policies =
       blink::mojom::PolicyContainerPolicies::New();
-
-  // Add the router rules to let all requests go to network source.
-  {
-    blink::ServiceWorkerRouterRules router_rules;
-    {
-      blink::ServiceWorkerRouterRule rule;
-      {
-        blink::ServiceWorkerRouterOrCondition or_condition;
-        {
-          blink::ServiceWorkerRouterRequestCondition request;
-          request.mode = network::mojom::RequestMode::kNavigate;
-          or_condition.conditions.push_back(
-              blink::ServiceWorkerRouterCondition::WithRequest(
-                  std::move(request)));
-        }
-        {
-          blink::ServiceWorkerRouterNotCondition not_condition;
-          {
-            blink::ServiceWorkerRouterRequestCondition request;
-            request.mode = network::mojom::RequestMode::kNavigate;
-            not_condition.condition =
-                std::make_unique<blink::ServiceWorkerRouterCondition>(
-                    blink::ServiceWorkerRouterCondition::WithRequest(
-                        std::move(request)));
-          }
-          or_condition.conditions.push_back(
-              blink::ServiceWorkerRouterCondition::WithNotCondition(
-                  std::move(not_condition)));
-        }
-        rule.condition = blink::ServiceWorkerRouterCondition::WithOrCondition(
-            std::move(or_condition));
-      }
-      {
-        blink::ServiceWorkerRouterSource source;
-        source.type = network::mojom::ServiceWorkerRouterSourceType::kNetwork;
-        source.network_source = blink::ServiceWorkerRouterNetworkSource{};
-        rule.sources.emplace_back(std::move(source));
-      }
-      router_rules.rules.emplace_back(std::move(rule));
-    }
-    data->router_rules = std::move(router_rules);
-  }
 
   mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>
       remote_reference;

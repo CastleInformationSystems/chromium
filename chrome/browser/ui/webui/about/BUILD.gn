@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//ui/webui/webui_features.gni")
+
 assert(is_win || is_mac || is_linux || is_chromeos || is_android)
 
 source_set("about") {
@@ -19,19 +21,25 @@ source_set("about") {
 source_set("impl") {
   sources = [ "about_ui.cc" ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     ":about",
     "//chrome/browser:browser_process",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser:flags",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/webui/chrome_urls",
     "//components/language/core/common",
+    "//components/resources:components_resources",
     "//components/webui/about",
   ]
 
+  if (!is_android) {
+    deps += [ "//chrome/browser/ui/webui:theme_source" ]
+  }
+
   if (is_chromeos) {
     deps += [
+      "//ash/strings:strings_grit",
       "//chrome/browser/ash/borealis",
       "//chrome/browser/ash/crostini",
       "//chrome/browser/ash/customization",
@@ -57,6 +65,7 @@ if (is_chromeos) {
       "//chrome/browser/ui/webui/ash/login",
       "//chrome/common",
       "//chrome/test:test_support",
+      "//chrome/test/base:chrome_test_scoped_utils",
       "//chromeos/ash/components/dbus",
       "//chromeos/ash/components/system",
       "//content/public/browser",

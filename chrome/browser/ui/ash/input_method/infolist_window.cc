@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/ash/input_method/candidate_window_constants.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -62,7 +63,7 @@ class InfolistBorder : public views::BubbleBorder {
 InfolistBorder::InfolistBorder()
     : views::BubbleBorder(views::BubbleBorder::LEFT_CENTER,
                           views::BubbleBorder::STANDARD_SHADOW) {
-  SetColor(SK_ColorTRANSPARENT);
+  set_color(SK_ColorTRANSPARENT);
 }
 
 InfolistBorder::~InfolistBorder() = default;
@@ -227,14 +228,16 @@ InfolistWindow::InfolistWindow(views::View* candidate_window,
 
 InfolistWindow::~InfolistWindow() = default;
 
-void InfolistWindow::InitWidget() {
-  views::Widget* widget = views::BubbleDialogDelegateView::CreateBubble(this);
+std::unique_ptr<views::Widget> InfolistWindow::InitWidget() {
+  std::unique_ptr<views::Widget> widget =
+      views::BubbleDialogDelegate::CreateBubble(this);
   wm::SetWindowVisibilityAnimationType(
       widget->GetNativeView(), wm::WINDOW_VISIBILITY_ANIMATION_TYPE_FADE);
 
   // BubbleFrameView will be initialized through CreateBubble.
   GetBubbleFrameView()->SetBubbleBorder(std::make_unique<InfolistBorder>());
   SizeToContents();
+  return widget;
 }
 
 void InfolistWindow::Relayout(const std::vector<ui::InfolistEntry>& entries) {

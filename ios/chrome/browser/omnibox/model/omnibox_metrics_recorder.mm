@@ -18,19 +18,19 @@
 #import "components/omnibox/browser/autocomplete_match_type.h"
 #import "components/omnibox/browser/autocomplete_provider.h"
 #import "components/omnibox/browser/autocomplete_provider_client.h"
-#import "components/omnibox/browser/history_fuzzy_provider.h"
-#import "components/omnibox/browser/omnibox_client.h"
 #import "components/omnibox/browser/omnibox_event_global_tracker.h"
 #import "components/omnibox/browser/omnibox_log.h"
 #import "components/omnibox/browser/omnibox_logging_utils.h"
 #import "components/omnibox/browser/omnibox_popup_selection.h"
 #import "components/search_engines/template_url_service.h"
 #import "ios/chrome/browser/omnibox/model/omnibox_autocomplete_controller.h"
+#import "ios/chrome/browser/omnibox/model/omnibox_client_ios.h"
 #import "ios/chrome/browser/omnibox/model/omnibox_text_model.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "net/cookies/cookie_util.h"
 #import "third_party/metrics_proto/omnibox_event.pb.h"
 #import "third_party/metrics_proto/omnibox_focus_type.pb.h"
+#import "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 using bookmarks::BookmarkModel;
 using metrics::OmniboxEventProto;
@@ -45,7 +45,7 @@ constexpr base::TimeDelta kDefaultTimeDelta = base::Milliseconds(-1);
 
 @implementation OmniboxMetricsRecorder {
   /// The omnibox client.
-  raw_ptr<OmniboxClient, DanglingUntriaged> _omniboxClient;
+  raw_ptr<OmniboxClientIOS, DanglingUntriaged> _omniboxClient;
   /// The omnibox text model used to retrieve the text state.
   raw_ptr<const OmniboxTextModel, DanglingUntriaged> _omniboxTextModel;
   /// The autocomplete controller.
@@ -55,7 +55,7 @@ constexpr base::TimeDelta kDefaultTimeDelta = base::Milliseconds(-1);
   NSInteger _numberOfLines;
 }
 
-- (instancetype)initWithClient:(OmniboxClient*)omniboxClient
+- (instancetype)initWithClient:(OmniboxClientIOS*)omniboxClient
                      textModel:(const OmniboxTextModel*)omniboxTextModel {
   self = [super init];
   if (self) {
@@ -85,21 +85,19 @@ constexpr base::TimeDelta kDefaultTimeDelta = base::Milliseconds(-1);
            destinationURL:(GURL)destinationURL
                 inputText:(const std::u16string&)inputText
            popupSelection:(OmniboxPopupSelection)selection
-    windowOpenDisposition:(WindowOpenDisposition)disposition
+    windowOpenDisposition:(ui::mojom::WindowOpenDisposition)disposition
                  isAction:(BOOL)isAction
              isPastedText:(BOOL)isPastedText {
   if (_numberOfLines) {
     base::UmaHistogramExactLinear("IOS.Omnibox.NumberOfLines", _numberOfLines,
                                   20);
   }
-  const base::TimeTicks& now(base::TimeTicks::Now());
+  base::TimeTicks now(base::TimeTicks::Now());
   base::TimeDelta elapsedTimeSinceUserFirstModifiedOmnibox = [self
       elapsedTimeSinceUserFirstModifiedOmniboxWithPastedText:isPastedText];
 
   omnibox::RecordActionShownForAllActions(_autocompleteController->result(),
                                           selection);
-  HistoryFuzzyProvider::RecordOpenMatchMetrics(
-      _autocompleteController->result(), match);
 
   base::TimeDelta elapsedTimeSinceLastChangeToDefaultMatch(
       now - _autocompleteController->last_time_default_match_changed());
@@ -172,8 +170,9 @@ constexpr base::TimeDelta kDefaultTimeDelta = base::Milliseconds(-1);
   log.elapsed_time_since_user_focused_omnibox =
       elapsedTimeSinceUserFocusedOmnibox;
   log.ukm_source_id = _omniboxClient->GetUKMSourceId();
+  log.input_state = _omniboxTextModel->input.input_state();
 
-  if ((disposition == WindowOpenDisposition::CURRENT_TAB) &&
+  if ((disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) &&
       _omniboxClient->CurrentPageExists()) {
     // If we know the destination is being opened in the current tab,
     // we can easily get the tab ID.  (If it's being opened in a new
@@ -191,7 +190,6 @@ constexpr base::TimeDelta kDefaultTimeDelta = base::Milliseconds(-1);
   OmniboxEventGlobalTracker::GetInstance()->OnURLOpened(&log);
 
   LOCAL_HISTOGRAM_BOOLEAN("Omnibox.EventCount", true);
-  omnibox::answer_data_parser::LogAnswerUsed(match.answer_type);
 
   TemplateURLService* service = _omniboxClient->GetTemplateURLService();
   TemplateURL* templateURL = match.GetTemplateURL(service);
@@ -247,7 +245,7 @@ constexpr base::TimeDelta kDefaultTimeDelta = base::Milliseconds(-1);
 
 - (base::TimeDelta)elapsedTimeSinceUserFirstModifiedOmniboxWithPastedText:
     (BOOL)isPastedText {
-  const base::TimeTicks& now(base::TimeTicks::Now());
+  base::TimeTicks now(base::TimeTicks::Now());
   base::TimeDelta elapsedTimeSinceUserFirstModifiedOmnibox(
       now - _omniboxTextModel->time_user_first_modified_omnibox);
   // These elapsed times don't really make sense for matches that come from

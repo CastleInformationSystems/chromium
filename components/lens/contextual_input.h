@@ -17,6 +17,9 @@
 #include "url/gurl.h"
 
 namespace lens {
+
+enum LensOverlayContextualInputUploadType : int;
+
 // Data struct representing context input data bytes.
 // Moved from lens::PageContent
 struct ContextualInput {
@@ -44,8 +47,16 @@ struct ContextualInputData {
   std::optional<lens::MimeType> primary_content_type;
   // The mime type string of this content, if the file was uploaded manually.
   std::optional<std::string> mime_type_string;
-  // If the context is a webpage pr pdf, this is the URL associated with it.
+  // If the context is a webpage or pdf document, this is the canonicalized URL.
+  // Note: For unresolved URL uploads (where the raw URL is parsed from a
+  // composebox query), this field must be left empty, and `parsed_url` must be
+  // set instead to preserve exact raw formatting.
   std::optional<GURL> page_url;
+  // The raw parsed URL string of an unresolved URL upload (e.g., extracted from
+  // a query box query). Keeping this as a raw string avoids GURL
+  // canonicalization which adds trailing slashes to host-only URLs.
+  // Note: `page_url` and `parsed_url` are mutually exclusive.
+  std::optional<std::string> parsed_url;
   // If the context is a webpage or pdf, this is the title of it.
   std::optional<std::string> page_title;
   // If the context is a file, this is the file name.
@@ -61,6 +72,11 @@ struct ContextualInputData {
   // If the context is a webpage or pdf, and viewport_screenshot_bytes is null,
   // this is the viewport screenshot.
   std::optional<SkBitmap> viewport_screenshot;
+  // If the context originated from a Google Drive file, this is its drive ID.
+  std::optional<std::string> drive_id;
+  // If the context originated from a Google Drive file, this is its resource
+  // key.
+  std::optional<std::string> resource_key;
   // Whether or not webpage or pdf context is eligible.
   std::optional<bool> is_page_context_eligible;
   // If set, the context id to use for referring to this context in the server.
@@ -79,6 +95,11 @@ struct ContextualInputData {
   // Whether or not the request is for an implicit context upload.
   // e.g. a viewport screenshot from the Lens overlay contextual searchbox.
   bool is_implicit_upload = false;
+  // Whether or not the tab was added exclusively by the smart tab selection
+  // mechanism.
+  bool was_smart_tab_selection = false;
+  // The upload type associated with the contextual input.
+  std::optional<lens::LensOverlayContextualInputUploadType> upload_type;
 };
 
 }  // namespace lens

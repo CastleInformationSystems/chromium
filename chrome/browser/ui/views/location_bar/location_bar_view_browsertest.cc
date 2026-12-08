@@ -5,90 +5,119 @@
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 
 #include <algorithm>
+#include <string>
+#include <string_view>
 
-#include "base/feature_list.h"
-#include "base/files/file_path.h"
+#include "base/auto_reset.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "build/build_config.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
+#include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+#include "chrome/browser/ui/omnibox/omnibox_popup_webui_creation.h"
+#include "chrome/browser/ui/page_action/page_action_controller.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/location_bar/location_icon_view.h"
+#include "chrome/browser/ui/views/location_bar/webui_content_setting_image_control.h"
+#include "chrome/browser/ui/views/location_bar/webui_location_bar.h"
 #include "chrome/browser/ui/views/location_bar/zoom_bubble_coordinator.h"
 #include "chrome/browser/ui/views/location_bar/zoom_bubble_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_context_menu.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/page_action/page_action_container_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_controller.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_controller.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
 #include "chrome/browser/ui/views/page_action/page_action_view.h"
-#include "chrome/common/chrome_paths.h"
+#include "chrome/browser/ui/views/page_action/page_action_view_interface.h"
+#include "chrome/browser/ui/views/page_action/test_support/page_action_test_accessor.h"
+#include "chrome/browser/ui/views/toolbar/webui_toolbar_web_view.h"
+#include "chrome/common/chrome_features.h"
+#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/lens/lens_features.h"
-#include "components/omnibox/browser/location_bar_model_impl.h"
-#include "components/omnibox/browser/omnibox_field_trial.h"
+#include "components/omnibox/browser/aim_eligibility_service_features.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
-#include "components/omnibox/common/omnibox_features.h"
 #include "components/permissions/permission_request_manager.h"
-#include "components/security_state/content/security_state_tab_helper.h"
 #include "components/security_state/core/security_state.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/zoom/zoom_controller.h"
-#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "net/cert/ct_policy_status.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
-#include "net/ssl/ssl_info.h"
-#include "net/test/cert_test_util.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
-#include "net/test/test_data_directory.h"
 #include "services/device/public/cpp/test/scoped_geolocation_overrider.h"
-#include "services/network/public/cpp/features.h"
-#include "services/network/public/mojom/url_response_head.mojom.h"
-#include "testing/gmock/include/gmock/gmock.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
+#include "ui/actions/actions.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/clipboard_buffer.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/pointer/touch_ui_controller.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/background.h"
+#include "ui/views/controls/focus_ring.h"
 #include "ui/views/test/views_test_utils.h"
+#include "url/gurl.h"
+
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
+#endif
 
 namespace {
-void FocusNextView(views::FocusManager* focus_manager) {
-  views::View* const focused_view = focus_manager->GetFocusedView();
-  views::View* const next_view =
-      focus_manager->GetNextFocusableView(focused_view, nullptr, false, false);
-  focus_manager->SetFocusedView(next_view);
-}
+
+class TestLocationBarObserver : public LocationBar::Observer {
+ public:
+  explicit TestLocationBarObserver(base::OnceClosure on_bounds_changed)
+      : on_bounds_changed_(std::move(on_bounds_changed)) {}
+
+  void OnLocationBarBoundsChanged() override {
+    ASSERT_FALSE(on_bounds_changed_.is_null());
+    std::move(on_bounds_changed_).Run();
+  }
+
+ private:
+  base::OnceClosure on_bounds_changed_;
+};
+
 }  // namespace
 
 class LocationBarViewBrowserTest : public InProcessBrowserTest {
  protected:
-  LocationBarViewBrowserTest() = default;
+  LocationBarViewBrowserTest() {
+    scoped_feature_list_.InitAndDisableFeature(features::kWebUILocationBar);
+  }
 
   LocationBarViewBrowserTest(const LocationBarViewBrowserTest&) = delete;
   LocationBarViewBrowserTest& operator=(const LocationBarViewBrowserTest&) =
@@ -107,87 +136,139 @@ class LocationBarViewBrowserTest : public InProcessBrowserTest {
     return browser_view->GetLocationBarView();
   }
 
-  views::View* GetZoomView() {
-    auto* toolbar_button_provider =
-        BrowserView::GetBrowserViewForBrowser(browser())
-            ->toolbar_button_provider();
-    return toolbar_button_provider->GetPageActionView(kActionZoomNormal);
+  page_actions::PageActionTestAccessor GetZoomAccessor() {
+    return page_actions::PageActionTestAccessor(browser(),
+                                                kActionShowZoomBubble);
   }
 
   ContentSettingImageView& GetContentSettingImageView(
       ContentSettingImageModel::ImageType image_type) {
     LocationBarView* location_bar_view =
         BrowserView::GetBrowserViewForBrowser(browser())->GetLocationBarView();
+    CHECK(location_bar_view);
     return **std::ranges::find(
         location_bar_view->GetContentSettingViewsForTest(), image_type,
         &ContentSettingImageView::GetType);
   }
 
+  bool IsContentSettingImageVisible(
+      ContentSettingImageModel::ImageType image_type) {
+    auto* location_bar =
+        BrowserWindow::FromBrowser(browser())->GetLocationBar();
+    CHECK(location_bar);
+    auto* testing = location_bar->GetLocationBarForTesting();
+    CHECK(testing);
+    return testing->IsContentSettingImageVisible(
+        ContentSettingImageModel::GetContentSettingImageModelIndexForTesting(
+            image_type));
+  }
+
   raw_ptr<ZoomBubbleCoordinator> zoom_bubble_coordinator_;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // Ensure the location bar decoration is added when zooming, and is removed when
 // the bubble is closed, but only if zoom was reset.
 IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest, LocationBarDecoration) {
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   zoom::ZoomController* zoom_controller =
       zoom::ZoomController::FromWebContents(web_contents);
-  auto* zoom_view = GetZoomView();
 
-  ASSERT_TRUE(zoom_view);
-  EXPECT_FALSE(zoom_view->GetVisible());
+  EXPECT_FALSE(GetZoomAccessor().GetVisible());
   EXPECT_FALSE(zoom_bubble_coordinator_->bubble());
 
   // Altering zoom should display a bubble. Note ZoomBubbleView closes
   // asynchronously, so precede checks with a run loop flush.
   zoom_controller->SetZoomLevel(blink::ZoomFactorToZoomLevel(1.5));
   base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(zoom_view->GetVisible());
+  EXPECT_TRUE(GetZoomAccessor().GetVisible());
   EXPECT_TRUE(zoom_bubble_coordinator_->bubble());
 
   // Close the bubble at other than 100% zoom. Icon should remain visible.
   zoom_bubble_coordinator_->Hide();
   base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(zoom_view->GetVisible());
+  EXPECT_TRUE(GetZoomAccessor().GetVisible());
   EXPECT_FALSE(zoom_bubble_coordinator_->bubble());
 
   // Show the bubble again.
   zoom_controller->SetZoomLevel(blink::ZoomFactorToZoomLevel(2.0));
   base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(zoom_view->GetVisible());
+  EXPECT_TRUE(GetZoomAccessor().GetVisible());
   EXPECT_TRUE(zoom_bubble_coordinator_->bubble());
 
   // Remains visible at 100% until the bubble is closed.
   zoom_controller->SetZoomLevel(blink::ZoomFactorToZoomLevel(1.0));
   base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(zoom_view->GetVisible());
+  EXPECT_TRUE(GetZoomAccessor().GetVisible());
   EXPECT_TRUE(zoom_bubble_coordinator_->bubble());
 
   // Closing at 100% hides the icon.
   zoom_bubble_coordinator_->Hide();
   base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(zoom_view->GetVisible());
+  EXPECT_FALSE(GetZoomAccessor().GetVisible());
   EXPECT_FALSE(zoom_bubble_coordinator_->bubble());
+}
+
+// Ensure that middle-clicking the location icon performs a "paste and go".
+IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest, MiddleClickPasteAndGo) {
+  if (!ui::Clipboard::IsMiddleClickPasteEnabled() ||
+      !ui::Clipboard::IsSupportedClipboardBuffer(
+          ui::ClipboardBuffer::kSelection)) {
+    return;
+  }
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL paste_url = embedded_test_server()->GetURL("/title1.html");
+
+  LocationBarView* location_bar_view = GetLocationBarView();
+  LocationIconView* location_icon_view =
+      location_bar_view->location_icon_view();
+
+  // Set some text in the selection clipboard.
+  const std::u16string kPasteText = base::UTF8ToUTF16(paste_url.spec());
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kSelection);
+    writer.WriteText(kPasteText);
+  }
+
+  // Set up an observer to wait for the navigation.
+  content::TestNavigationObserver observer(
+      browser()->GetTabStripModel()->GetActiveWebContents());
+
+  // Simulate a middle-click on the location icon.
+  ui::MouseEvent middle_click_event(ui::EventType::kMousePressed, gfx::Point(),
+                                    gfx::Point(), base::TimeTicks::Now(),
+                                    ui::EF_MIDDLE_MOUSE_BUTTON,
+                                    ui::EF_MIDDLE_MOUSE_BUTTON);
+  location_icon_view->OnMousePressed(middle_click_event);
+
+  // Wait for the navigation to finish.
+  observer.Wait();
+
+  EXPECT_EQ(paste_url, browser()
+                           ->GetTabStripModel()
+                           ->GetActiveWebContents()
+                           ->GetLastCommittedURL());
 }
 
 // Ensure that location bar bubbles close when the webcontents hides.
 IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest, BubblesCloseOnHide) {
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   zoom::ZoomController* zoom_controller =
       zoom::ZoomController::FromWebContents(web_contents);
-  auto* zoom_view = GetZoomView();
 
-  ASSERT_TRUE(zoom_view);
-  EXPECT_FALSE(zoom_view->GetVisible());
+  EXPECT_FALSE(GetZoomAccessor().GetVisible());
 
   zoom_controller->SetZoomLevel(blink::ZoomFactorToZoomLevel(1.5));
   base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(zoom_view->GetVisible());
+  EXPECT_TRUE(GetZoomAccessor().GetVisible());
   EXPECT_TRUE(zoom_bubble_coordinator_->bubble());
 
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   chrome::SelectNextTab(browser());
 
   base::RunLoop().RunUntilIdle();
@@ -195,7 +276,7 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest, BubblesCloseOnHide) {
 }
 
 // Check that the script blocked icon shows up when user disables javascript.
-// Regression test for http://crbug.com/35011
+// Regression test for http://crbug.com/41093462
 IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest, ScriptBlockedIcon) {
   const char kHtml[] =
       "<html>"
@@ -209,22 +290,36 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest, ScriptBlockedIcon) {
   GURL url(std::string("data:text/html,") + kHtml);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
-  // Get the script blocked icon on the omnibox. It should be hidden.
-  ContentSettingImageView& script_blocked_icon = GetContentSettingImageView(
-      ContentSettingImageModel::ImageType::JAVASCRIPT);
-  EXPECT_FALSE(script_blocked_icon.GetVisible());
+  // Check that the script blocked icon on the omnibox is hidden.
+  EXPECT_FALSE(IsContentSettingImageVisible(
+      ContentSettingImageModel::ImageType::kJavaScript));
 
   // Disable javascript.
-  HostContentSettingsMapFactory::GetForProfile(browser()->profile())
+  HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
       ->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT,
                                  CONTENT_SETTING_BLOCK);
   // Reload the page
-  chrome::Reload(browser(), WindowOpenDisposition::CURRENT_TAB);
+  chrome::Reload(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
 
-  // Waits until the geolocation icon is visible, or aborts the tests otherwise.
+  // Waits until the script blocked icon is visible, or aborts the tests
+  // otherwise.
   ASSERT_TRUE(base::test::RunUntil([&]() {
-    return script_blocked_icon.GetVisible();
+    return IsContentSettingImageVisible(
+        ContentSettingImageModel::ImageType::kJavaScript);
   })) << "Timeout waiting for the script blocked icon to become visible.";
+}
+
+IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest, BoundsObserver) {
+  // Make sure that bounds change observer gets notified.
+  base::RunLoop run_loop;
+  TestLocationBarObserver bounds_observer(run_loop.QuitClosure());
+  base::ScopedObservation<LocationBar, LocationBar::Observer> obs(
+      &bounds_observer);
+  obs.Observe(GetLocationBarView());
+  auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  browser_view->SetSize(
+      gfx::Size(browser_view->width() - 100, browser_view->height()));
+  run_loop.Run();
 }
 
 class TouchLocationBarViewBrowserTest : public LocationBarViewBrowserTest {
@@ -294,21 +389,16 @@ IN_PROC_BROWSER_TEST_F(TouchLocationBarViewBrowserTest, AccessibleProperties) {
   EXPECT_EQ(data.role, ax::mojom::Role::kGroup);
 }
 
-class SecurityIndicatorTest : public InProcessBrowserTest {
+class SecurityIndicatorTest : public LocationBarViewBrowserTest {
  public:
-  void SetUpOnMainThread() override {
-    host_resolver()->AddRule("*", "127.0.0.1");
-  }
-
   SecurityIndicatorTest() = default;
 
   SecurityIndicatorTest(const SecurityIndicatorTest&) = delete;
   SecurityIndicatorTest& operator=(const SecurityIndicatorTest&) = delete;
 
-  LocationBarView* GetLocationBarView() {
-    BrowserView* browser_view =
-        BrowserView::GetBrowserViewForBrowser(browser());
-    return browser_view->GetLocationBarView();
+  void SetUpOnMainThread() override {
+    LocationBarViewBrowserTest::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
   }
 };
 
@@ -327,22 +417,70 @@ IN_PROC_BROWSER_TEST_F(SecurityIndicatorTest, CheckIndicatorText) {
       embedded_test_server()->GetURL("example.test", "/empty.html");
 
   content::WebContents* tab =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(tab);
-  SecurityStateTabHelper* helper = SecurityStateTabHelper::FromWebContents(tab);
-  ASSERT_TRUE(helper);
   LocationBarView* location_bar_view = GetLocationBarView();
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), kMockSecureURL));
-  EXPECT_EQ(security_state::SECURE, helper->GetSecurityLevel());
+  EXPECT_EQ(security_state::SECURE,
+            chrome_security_state::GetSecurityLevel(tab));
   EXPECT_FALSE(location_bar_view->location_icon_view()->ShouldShowLabel());
   EXPECT_TRUE(location_bar_view->location_icon_view()->GetText().empty());
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), kMockNonsecureURL));
-  EXPECT_EQ(security_state::WARNING, helper->GetSecurityLevel());
+  EXPECT_EQ(security_state::WARNING,
+            chrome_security_state::GetSecurityLevel(tab));
   EXPECT_TRUE(location_bar_view->location_icon_view()->ShouldShowLabel());
   EXPECT_TRUE(base::EqualsCaseInsensitiveASCII(
       location_bar_view->location_icon_view()->GetText(), "not secure"));
+}
+
+// Tests that `LocationBarView::Update()` animates security indicator changes on
+// in-tab navigations (`contents == nullptr`), suppresses the animation on tab
+// switches (`contents != nullptr`), and invalidates layout.
+// TODO(crbug.com/580096852): Flaky across platforms because the security chip
+// animation can complete before NavigateToURL returns.
+IN_PROC_BROWSER_TEST_F(
+    SecurityIndicatorTest,
+    DISABLED_UpdateAnimationAndLayoutOnNavigationAndTabSwitch) {
+  net::EmbeddedTestServer secure_server(net::EmbeddedTestServer::TYPE_HTTPS);
+  secure_server.SetSSLConfig(
+      net::test_server::EmbeddedTestServer::CERT_TEST_NAMES);
+  secure_server.AddDefaultHandlers(GetChromeTestDataDir());
+  ASSERT_TRUE(secure_server.Start());
+  const GURL mock_secure_url = secure_server.GetURL("a.test", "/empty.html");
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL mock_nonsecure_url =
+      embedded_test_server()->GetURL("example.test", "/empty.html");
+
+  LocationBarView* location_bar_view = GetLocationBarView();
+  LocationIconView* icon_view = location_bar_view->location_icon_view();
+
+  // In-tab navigation from SECURE to WARNING (`Update(nullptr)`) animates the
+  // security chip.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), mock_secure_url));
+  EXPECT_FALSE(icon_view->is_animating_label());
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), mock_nonsecure_url));
+  EXPECT_TRUE(icon_view->ShouldShowLabel());
+  EXPECT_TRUE(icon_view->is_animating_label());
+
+  // Open a second SECURE tab, then switch back to the WARNING tab
+  // (`Update(contents)` with non-null `contents`): animation is suppressed and
+  // layout is invalidated.
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      browser(), mock_secure_url,
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  EXPECT_FALSE(icon_view->ShouldShowLabel());
+  views::test::RunScheduledLayout(location_bar_view);
+  EXPECT_FALSE(location_bar_view->needs_layout());
+
+  browser()->GetTabStripModel()->ActivateTabAt(0);
+  EXPECT_TRUE(icon_view->ShouldShowLabel());
+  EXPECT_FALSE(icon_view->is_animating_label());
+  EXPECT_TRUE(location_bar_view->needs_layout());
 }
 
 class LocationBarViewGeolocationBackForwardCacheBrowserTest
@@ -359,12 +497,13 @@ class LocationBarViewGeolocationBackForwardCacheBrowserTest
   }
 
   void SetUpOnMainThread() override {
+    LocationBarViewBrowserTest::SetUpOnMainThread();
     // Replace any hostname to 127.0.0.1. (e.g. b.com -> 127.0.0.1)
     host_resolver()->AddRule("*", "127.0.0.1");
   }
 
   content::WebContents* web_contents() const {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
  private:
@@ -392,12 +531,9 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewGeolocationBackForwardCacheBrowserTest,
   EXPECT_TRUE(content::NavigateToURL(web_contents(), url_a));
   EXPECT_TRUE(content::WaitForLoadStop(web_contents()));
 
-  // Get the geolocation icon on the omnibox.
-  ContentSettingImageView& geolocation_icon = GetContentSettingImageView(
-      ContentSettingImageModel::ImageType::GEOLOCATION);
-
   // Geolocation icon should be off in the beginning.
-  EXPECT_FALSE(geolocation_icon.GetVisible());
+  EXPECT_FALSE(IsContentSettingImageVisible(
+      ContentSettingImageModel::ImageType::kGeolocation));
 
   // Query current position, and wait for the query to complete.
   content::RenderFrameHost* rfh_a = web_contents()->GetPrimaryMainFrame();
@@ -408,7 +544,8 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewGeolocationBackForwardCacheBrowserTest,
   )"));
 
   // Geolocation icon should be on since geolocation API is used.
-  EXPECT_TRUE(geolocation_icon.GetVisible());
+  EXPECT_TRUE(IsContentSettingImageVisible(
+      ContentSettingImageModel::ImageType::kGeolocation));
 
   content::RenderFrameDeletedObserver deleted(rfh_a);
 
@@ -418,7 +555,8 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewGeolocationBackForwardCacheBrowserTest,
   content::RenderFrameHost* rfh_b = web_contents()->GetPrimaryMainFrame();
 
   // Geolocation icon should be off after navigation.
-  EXPECT_FALSE(geolocation_icon.GetVisible());
+  EXPECT_FALSE(IsContentSettingImageVisible(
+      ContentSettingImageModel::ImageType::kGeolocation));
 
   // The previous page should be bfcached.
   EXPECT_FALSE(deleted.deleted());
@@ -434,7 +572,8 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewGeolocationBackForwardCacheBrowserTest,
             content::RenderFrameHost::LifecycleState::kInBackForwardCache);
 
   // Geolocation icon should be on again.
-  EXPECT_TRUE(geolocation_icon.GetVisible());
+  EXPECT_TRUE(IsContentSettingImageVisible(
+      ContentSettingImageModel::ImageType::kGeolocation));
 
   // 4) Navigate forward to B. |RenderFrameHost| have to be restored from
   // BackForwardCache and be the primary main frame.
@@ -443,107 +582,35 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewGeolocationBackForwardCacheBrowserTest,
   EXPECT_TRUE(rfh_b->IsInPrimaryMainFrame());
 
   // Geolocation icon should be off.
-  EXPECT_FALSE(geolocation_icon.GetVisible());
-}
-
-class LocationBarViewPageActionsMigrationTest
-    : public LocationBarViewBrowserTest {
- public:
-  LocationBarViewPageActionsMigrationTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{::features::kPageActionsMigration,
-          {{::features::kPageActionsMigrationBookmarkStar.name, "false"}}},
-         {lens::features::kLensOverlayOmniboxEntryPoint, {}}},
-        {omnibox::kAiModeOmniboxEntryPoint});
-  }
-  ~LocationBarViewPageActionsMigrationTest() override = default;
-
-  LocationBarViewPageActionsMigrationTest(
-      const LocationBarViewPageActionsMigrationTest&) = delete;
-  LocationBarViewPageActionsMigrationTest& operator=(
-      const LocationBarViewPageActionsMigrationTest&) = delete;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// Wayland doesn't support changing window activation programmatically.
-// TODO(crbug.com/376285664): Remove this test altogether once the migration
-// is complete.
-#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
-#define MAYBE_LocationBarFocusOrder DISABLED_LocationBarFocusOrder
-#else
-#define MAYBE_LocationBarFocusOrder LocationBarFocusOrder
-#endif
-
-// Tests that shifting focus from the omnibox will focus the migrated page
-// actions first, followed by the legacy page actions.
-IN_PROC_BROWSER_TEST_F(LocationBarViewPageActionsMigrationTest,
-                       MAYBE_LocationBarFocusOrder) {
-  actions::ActionItem* const lens_action =
-      actions::ActionManager::Get().FindAction(
-          kActionSidePanelShowLensOverlayResults);
-  ASSERT_NE(lens_action, nullptr);
-  lens_action->SetVisible(true);
-  lens_action->SetEnabled(true);
-  browser()
-      ->GetActiveTabInterface()
-      ->GetTabFeatures()
-      ->page_action_controller()
-      ->Show(kActionSidePanelShowLensOverlayResults);
-
-  views::View* const lens_overlay_page_action_view =
-      GetLocationBarView()->page_action_container()->GetPageActionView(
-          kActionSidePanelShowLensOverlayResults);
-  views::View* const bookmark_page_action_view =
-      GetLocationBarView()->page_action_icon_controller()->GetIconView(
-          PageActionIconType::kBookmarkStar);
-  ASSERT_TRUE(bookmark_page_action_view->GetVisible());
-
-  views::FocusManager* const focus_manager =
-      GetLocationBarView()->GetFocusManager();
-
-  GetLocationBarView()->FocusLocation(/*is_user_initiated=*/true,
-                                      /*clear_focus_if_failed=*/false);
-  OmniboxViewViews* const omnibox = GetLocationBarView()->omnibox_view();
-  ASSERT_EQ(focus_manager->GetFocusedView(), omnibox);
-
-  FocusNextView(focus_manager);
-  EXPECT_EQ(focus_manager->GetFocusedView(), lens_overlay_page_action_view);
-
-  FocusNextView(focus_manager);
-  EXPECT_EQ(focus_manager->GetFocusedView(), bookmark_page_action_view);
+  EXPECT_FALSE(IsContentSettingImageVisible(
+      ContentSettingImageModel::ImageType::kGeolocation));
 }
 
 class LocationBarViewPageActionHideWhileEditingTests
-    : public InProcessBrowserTest {
+    : public LocationBarViewBrowserTest {
  public:
-  LocationBarViewPageActionHideWhileEditingTests() {
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        ::features::kPageActionsMigration,
-        {
-            {features::kPageActionsMigrationZoom.name, "true"},
-        });
-  }
+  LocationBarViewPageActionHideWhileEditingTests() = default;
 
   void SetUpOnMainThread() override {
+    LocationBarViewBrowserTest::SetUpOnMainThread();
+
     // 1. Ensure the Zoom action is globally visible/enabled.
-    auto* zoom_action =
-        actions::ActionManager::Get().FindAction(kActionZoomNormal);
+    auto* zoom_action = actions::ActionManager::Get().FindAction(
+        kActionShowZoomBubble,
+        BrowserActions::From(browser())->root_action_item());
     ASSERT_TRUE(zoom_action);
     zoom_action->SetVisible(true);
     zoom_action->SetEnabled(true);
 
     // 2. For the active tab, actually show it in the new PageActionController.
-    auto* tab_features = browser()->GetActiveTabInterface()->GetTabFeatures();
-    ASSERT_TRUE(tab_features);
     page_actions::PageActionController* controller =
-        tab_features->page_action_controller();
+        page_actions::PageActionController::From(
+            browser()->GetActiveTabInterface());
     ASSERT_TRUE(controller);
-    controller->Show(kActionZoomNormal);
+    controller->Show(kActionShowZoomBubble);
 
     // 3. Make the Zoom icon visible by actually adjusting page zoom from 100%.
-    auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+    auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
     auto* zoom_controller = zoom::ZoomController::FromWebContents(web_contents);
     ASSERT_TRUE(zoom_controller);
     zoom_controller->SetZoomLevel(
@@ -553,12 +620,7 @@ class LocationBarViewPageActionHideWhileEditingTests
  protected:
   page_actions::PageActionView* GetZoomPageActionView() {
     return GetLocationBarView()->page_action_container()->GetPageActionView(
-        kActionZoomNormal);
-  }
-
-  LocationBarView* GetLocationBarView() {
-    return BrowserView::GetBrowserViewForBrowser(browser())
-        ->GetLocationBarView();
+        kActionShowZoomBubble);
   }
 
   OmniboxView* GetOmniboxView() {
@@ -566,8 +628,6 @@ class LocationBarViewPageActionHideWhileEditingTests
   }
 
   void EnsureLayout() { views::test::RunScheduledLayout(GetLocationBarView()); }
-
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(LocationBarViewPageActionHideWhileEditingTests,
@@ -612,23 +672,104 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewPageActionHideWhileEditingTests,
   EXPECT_TRUE(zoom_view->GetVisible());
 }
 
+class LocationBarViewFullWebUIPopupAppearanceTest
+    : public LocationBarViewPageActionHideWhileEditingTests {
+ private:
+  base::test::ScopedFeatureList feature_list_{
+      omnibox::internal::kWebUIOmniboxFullPopup};
+};
+
+// Under `kFull`, the native location bar keeps its focused look (focus ring,
+// unindented location icon with background, visible page actions) underneath
+// the full WebUI popup, while `kAim` uses the popup-open look. The native ring
+// stays only until the popup's web content has painted.
+IN_PROC_BROWSER_TEST_F(LocationBarViewFullWebUIPopupAppearanceTest,
+                       KeepsFocusedLookUnderFullPopupAndNotAimPopup) {
+  LocationBarView* location_bar = GetLocationBarView();
+  auto* focus_ring = views::FocusRing::Get(location_bar);
+  ASSERT_TRUE(focus_ring);
+  page_actions::PageActionView* zoom_view = GetZoomPageActionView();
+  ASSERT_TRUE(zoom_view);
+
+  auto* state_manager =
+      location_bar->GetOmniboxController()->popup_state_manager();
+  auto* presenter = location_bar->GetOmniboxPopupPresenterForTesting();
+  ASSERT_TRUE(presenter);
+
+  // The initial tab focuses the omnibox, which can open the full popup and
+  // paint its web content before the test body runs. Start from a closed
+  // popup whose content hasn't painted.
+  state_manager->SetPopupState(OmniboxPopupState::kNone);
+  presenter->SetCompletedFirstVisuallyNonEmptyPaintForTesting(false);
+
+  // Set focus directly on the edit model rather than via `SetFocus()`, which
+  // relies on `RequestFocus()` before the WebUI popup finishes loading and
+  // no-ops on inactive windows when `browser_tests` runs in parallel.
+  location_bar->GetOmniboxController()->edit_model()->OnSetFocus(
+      /*control_down=*/false);
+  EnsureLayout();
+  const int focused_icon_x = location_bar->location_icon_view()->bounds().x();
+  EXPECT_TRUE(focus_ring->ShouldPaintForTesting());
+  EXPECT_NE(location_bar->location_icon_view()->GetBackground()->color(),
+            SK_ColorTRANSPARENT);
+  EXPECT_TRUE(zoom_view->GetVisible());
+
+  state_manager->SetPopupState(OmniboxPopupState::kFull);
+  EnsureLayout();
+  EXPECT_TRUE(focus_ring->ShouldPaintForTesting());
+  EXPECT_EQ(location_bar->location_icon_view()->bounds().x(), focused_icon_x);
+  EXPECT_NE(location_bar->location_icon_view()->GetBackground()->color(),
+            SK_ColorTRANSPARENT);
+  EXPECT_TRUE(zoom_view->GetVisible());
+
+  presenter->SetCompletedFirstVisuallyNonEmptyPaintForTesting(true);
+  EnsureLayout();
+  EXPECT_FALSE(focus_ring->ShouldPaintForTesting());
+  EXPECT_FALSE(focus_ring->GetVisible());
+  EXPECT_EQ(location_bar->location_icon_view()->bounds().x(), focused_icon_x);
+  EXPECT_NE(location_bar->location_icon_view()->GetBackground()->color(),
+            SK_ColorTRANSPARENT);
+  EXPECT_TRUE(zoom_view->GetVisible());
+
+  state_manager->SetPopupState(OmniboxPopupState::kAim);
+  EnsureLayout();
+  EXPECT_FALSE(focus_ring->ShouldPaintForTesting());
+  EXPECT_GT(location_bar->location_icon_view()->bounds().x(), focused_icon_x);
+  EXPECT_EQ(location_bar->location_icon_view()->GetBackground()->color(),
+            SK_ColorTRANSPARENT);
+  EXPECT_FALSE(zoom_view->GetVisible());
+}
+
 class LocationBarViewAddContextButtonBrowserTest
     : public LocationBarViewBrowserTest {
  public:
   LocationBarViewAddContextButtonBrowserTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
+    feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
         {{omnibox::internal::kWebUIOmniboxAimPopup,
+          {{omnibox::kShowToolsAndModels.name, "true"}}},
+         {omnibox::internal::kWebUIOmniboxSimplification,
           {{omnibox::kWebUIOmniboxAimPopupAddContextButtonVariantParam.name,
             "inline"}}},
-         {omnibox::kWebUIOmniboxPopup, {}}},
+         {omnibox::internal::kWebUIOmniboxPopup, {}},
+         {omnibox::kAimEnabled, {}}},
         /*disabled_features=*/{omnibox::kAimServerEligibilityEnabled,
-                               omnibox::kAimFuseboxEligibilityCheckEnabled});
+                               omnibox::kAimFuseboxEligibilityCheckEnabled,
+                               omnibox::kAimUsePecApi});
   }
+
   ~LocationBarViewAddContextButtonBrowserTest() override = default;
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
+  base::test::ScopedFeatureList feature_list_;
+  // The inline add-context button reads the AI Mode popup's page while the
+  // classic popup is shown, so it needs that page to exist before the AI Mode
+  // popup is shown. Browser tests otherwise create it only when shown (see
+  // `InProcessBrowserTest`).
+  // TODO(crbug.com/542347163): Remove the inline add-context button variant,
+  // which is not planned to launch, along with these tests and this override.
+  base::AutoReset<bool> create_popup_webui_on_demand_ =
+      omnibox::SetCreatePopupWebUIOnDemandForTesting(false);
 };
 
 // TODO(crbug.com/459561205): This test is flaky on Linux.
@@ -652,6 +793,15 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewAddContextButtonBrowserTest,
   EXPECT_FALSE(location_bar_view->ShouldShowAddContextButton());
   const auto icon_when_closed =
       location_icon_view->GetImageModel(views::Button::STATE_NORMAL);
+
+  // The button needs the AI Mode popup's content, which the deferral creates
+  // after the window's first frame. The location icon refreshes on popup state
+  // changes and typing, so wait for the content before opening the popup.
+  OmniboxPopupAimPresenter* aim_presenter =
+      location_bar_view->GetOmniboxPopupAimPresenter();
+  ASSERT_TRUE(aim_presenter);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return aim_presenter->GetWebUIContent() != nullptr; }));
 
   // The "Add Context" button does show up when the Omnibox popup is open.
   location_bar_view->FocusLocation(/*is_user_initiated=*/true,
@@ -693,7 +843,7 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewAddContextButtonBrowserTest,
                        MAYBE_PrefChangesAddContextButtonVisibility) {
   LocationBarView* location_bar_view = GetLocationBarView();
   OmniboxViewViews* omnibox_view = location_bar_view->omnibox_view();
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
 
   // pref is initially true to show the button.
   prefs->SetBoolean(omnibox::kShowAiModeOmniboxButton, true);
@@ -716,4 +866,186 @@ IN_PROC_BROWSER_TEST_F(LocationBarViewAddContextButtonBrowserTest,
   prefs->SetBoolean(omnibox::kShowAiModeOmniboxButton, true);
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return location_bar_view->ShouldShowAddContextButton(); }));
+}
+
+namespace {
+
+struct BlockedClipboardUrlTestCase {
+  std::string_view test_name;
+  std::u16string_view clipboard_text;
+};
+
+}  // namespace
+
+class LocationBarViewBlockedClipboardUrlBrowserTest
+    : public LocationBarViewBrowserTest,
+      public testing::WithParamInterface<BlockedClipboardUrlTestCase> {};
+
+// Tests that non-HTTP(S) schemes (including web-safe schemes such as
+// filesystem:, blob:, data:, chrome-extension:, and ws:) are not allowed to be
+// opened from middle clicks.
+IN_PROC_BROWSER_TEST_P(LocationBarViewBlockedClipboardUrlBrowserTest,
+                       MiddleClickPasteAndGoBlocksUnsafeScheme) {
+  content::BrowserTestClipboardScope clipboard_scope;
+  if (!ui::Clipboard::IsMiddleClickPasteEnabled() ||
+      !ui::Clipboard::IsSupportedClipboardBuffer(
+          ui::ClipboardBuffer::kSelection)) {
+    return;
+  }
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL start_url = embedded_test_server()->GetURL("/title1.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), start_url));
+
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kSelection);
+    writer.WriteText(GetParam().clipboard_text);
+  }
+
+  const ui::MouseEvent middle_click_event(
+      ui::EventType::kMousePressed, gfx::Point(), gfx::Point(),
+      base::TimeTicks::Now(), ui::EF_MIDDLE_MOUSE_BUTTON,
+      ui::EF_MIDDLE_MOUSE_BUTTON);
+  GetLocationBarView()->location_icon_view()->OnMousePressed(
+      middle_click_event);
+
+  content::WebContents* const web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_EQ(nullptr, web_contents->GetController().GetPendingEntry());
+  EXPECT_EQ(start_url, web_contents->GetVisibleURL());
+  EXPECT_EQ(start_url, web_contents->GetLastCommittedURL());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    LocationBarViewBlockedClipboardUrlBrowserTest,
+    testing::Values(
+        BlockedClipboardUrlTestCase{"File", u"file:///etc/passwd"},
+        BlockedClipboardUrlTestCase{"ChromeUI", u"chrome://version"},
+        BlockedClipboardUrlTestCase{"ChromeUntrusted",
+                                    u"chrome-untrusted://terminal"},
+        BlockedClipboardUrlTestCase{
+            "ChromeExtension",
+            u"chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+            u"manifest.json"},
+        BlockedClipboardUrlTestCase{
+            "ChromeSearch", u"chrome-search://local-ntp/local-ntp.html"},
+        BlockedClipboardUrlTestCase{
+            "Filesystem", u"filesystem:http://127.0.0.1/temporary/test.html"},
+        BlockedClipboardUrlTestCase{
+            "Blob",
+            u"blob:http://127.0.0.1/550e8400-e29b-41d4-a716-446655440000"},
+        BlockedClipboardUrlTestCase{"Data", u"data:text/html,<h1>hi</h1>"},
+        BlockedClipboardUrlTestCase{
+            "JavascriptFilesystem",
+            u"javascript:filesystem:http://127.0.0.1/temporary/test.html"},
+        BlockedClipboardUrlTestCase{"JavascriptEmpty", u"javascript:"},
+        BlockedClipboardUrlTestCase{"AboutBlank", u"about:blank"},
+        BlockedClipboardUrlTestCase{
+            "ViewSource", u"view-source:http://127.0.0.1/title1.html"},
+        BlockedClipboardUrlTestCase{"Ws", u"ws://127.0.0.1/socket"},
+        BlockedClipboardUrlTestCase{"Wss", u"wss://127.0.0.1/socket"},
+        BlockedClipboardUrlTestCase{
+            "DevTools", u"devtools://devtools/bundled/inspector.html"},
+        BlockedClipboardUrlTestCase{"Whitespace", u"   "}),
+    [](const testing::TestParamInfo<BlockedClipboardUrlTestCase>& info) {
+      return std::string(info.param.test_name);
+    });
+
+class LocationBarViewElevatedToolbarBrowserTest
+    : public LocationBarViewBrowserTest {
+ public:
+  LocationBarViewElevatedToolbarBrowserTest() {
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kPageActionsElevatedToolbar);
+  }
+
+  ~LocationBarViewElevatedToolbarBrowserTest() override = default;
+
+ protected:
+  LocationBarView* GetLocationBarView() {
+    return BrowserView::GetBrowserViewForBrowser(browser())
+        ->GetLocationBarView();
+  }
+
+  void EnsureLayout() { views::test::RunScheduledLayout(GetLocationBarView()); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(LocationBarViewElevatedToolbarBrowserTest,
+                       LayoutWithElevatedToolbarActiveAndInactive) {
+  LocationBarView* location_bar = GetLocationBarView();
+  ASSERT_TRUE(location_bar);
+
+  auto* controller = page_actions::PageActionController::From(
+      browser()->GetActiveTabInterface());
+  ASSERT_TRUE(controller);
+  auto* const root_action_item =
+      BrowserActions::From(browser())->root_action_item();
+
+  // Hide any default actions to test clean transitions.
+  for (views::View* child : location_bar->page_action_container()->children()) {
+    if (auto* page_action_view =
+            views::AsViewClass<page_actions::PageActionView>(child)) {
+      controller->Hide(page_action_view->GetActionId());
+    }
+  }
+  EnsureLayout();
+
+  // Layout when no page actions are visible.
+  EXPECT_FALSE(location_bar->page_action_container()->IsCapsuleActive());
+  EnsureLayout();
+
+  // Make Zoom page action visible (capsule inactive, not a chip).
+  auto* zoom_action = actions::ActionManager::Get().FindAction(
+      kActionShowZoomBubble, root_action_item);
+  ASSERT_TRUE(zoom_action);
+  zoom_action->SetVisible(true);
+  zoom_action->SetEnabled(true);
+  controller->Show(kActionShowZoomBubble);
+
+  auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto* zoom_controller = zoom::ZoomController::FromWebContents(web_contents);
+  ASSERT_TRUE(zoom_controller);
+  zoom_controller->SetZoomLevel(
+      blink::ZoomFactorToZoomLevel(/*zoom_factor=*/1.5));
+
+  EnsureLayout();
+  EXPECT_TRUE(location_bar->page_action_container()->GetVisible());
+  EXPECT_FALSE(location_bar->page_action_container()->IsCapsuleActive());
+  EXPECT_FALSE(location_bar->page_action_container()->IsFirstVisibleViewChip());
+
+  // Make a second action visible (capsule active).
+  auto* cookie_action = actions::ActionManager::Get().FindAction(
+      kActionShowCookieControls, root_action_item);
+  if (cookie_action) {
+    cookie_action->SetVisible(true);
+    cookie_action->SetEnabled(true);
+    controller->Show(kActionShowCookieControls);
+    EnsureLayout();
+    EXPECT_TRUE(location_bar->page_action_container()->IsCapsuleActive());
+  }
+
+  // Test suggestion chip branch when capsule is inactive.
+  if (cookie_action) {
+    controller->Hide(kActionShowCookieControls);
+  }
+  controller->ShowSuggestionChip(kActionShowZoomBubble);
+  EnsureLayout();
+  EXPECT_TRUE(location_bar->page_action_container()->IsFirstVisibleViewChip());
+  EXPECT_FALSE(location_bar->page_action_container()->IsCapsuleActive());
+}
+
+IN_PROC_BROWSER_TEST_F(LocationBarViewBrowserTest,
+                       ContentSettingImageViewUsesSemanticColorId) {
+  LocationBarView* location_bar_view = GetLocationBarView();
+  ASSERT_TRUE(location_bar_view);
+
+  for (ContentSettingImageView* image_view :
+       location_bar_view->GetContentSettingViewsForTest()) {
+    EXPECT_EQ(image_view->GetIconColor(),
+              ui::ColorVariant(kColorOmniboxActionIcon));
+  }
 }

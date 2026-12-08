@@ -7,7 +7,10 @@
 #include <limits>
 
 #include "cc/base/region.h"
+#include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/paint/timing/container_timing_paint_attribution_tracker.h"
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 
 namespace blink {
@@ -37,33 +40,29 @@ ContainerTiming& ContainerTiming::From(LocalDOMWindow& window) {
 
 ContainerTiming::ContainerTiming(LocalDOMWindow& window)
     : Supplement<LocalDOMWindow>(window),
-      performance_(DOMWindowPerformance::performance(window)) {}
-
-bool ContainerTiming::CanReportToContainerTiming() const {
-  DCHECK(performance_);
-  return performance_->HasObserverFor(PerformanceEntry::kContainer) ||
-         !performance_->IsContainerTimingBufferFull();
+      performance_(DOMWindowPerformance::performance(window)),
+      paint_attribution_tracker_(
+          MakeGarbageCollected<ContainerTimingPaintAttributionTracker>()) {
+  CHECK(RuntimeEnabledFeatures::ContainerTimingEnabled(&window));
 }
 
 // static
-Element* ContainerTiming::GetContainerRoot(Element* element) {
-  DCHECK(element->SelfOrAncestorHasContainerTiming());
-  if (element->FastHasAttribute(html_names::kContainertimingAttr)) {
-    return element;
+bool ContainerTiming::ContributesToContainerTiming(Element* element) {
+  if (!element || element->IsInShadowTree()) {
+    return false;
   }
-  if (Element* parent = element->parentElement()) {
-    return GetContainerRoot(parent);
+  // Check the feature before From(), which would create the supplement: this
+  // runs for every text record considered for timing.
+  LocalDOMWindow* window = element->GetDocument().domWindow();
+  if (!window || !RuntimeEnabledFeatures::ContainerTimingEnabled(window)) {
+    return false;
   }
-  return nullptr;
-}
-
-// static
-Element* ContainerTiming::GetParentContainerRoot(Element* element) {
-  Element* parent = element->parentElement();
-  if (!parent || !parent->SelfOrAncestorHasContainerTiming()) {
-    return nullptr;
-  }
-  return GetContainerRoot(parent);
+  // The paint attribution tracker, populated during the pre-paint walk (which
+  // runs before paint), keys images by their generating node and text by its
+  // aggregation node, which is exactly `element` either way.
+  ContainerTimingPaintAttributionTracker* tracker =
+      From(*window).PaintAttributionTracker();
+  return tracker->GetContainerRootFor(element) != nullptr;
 }
 
 ContainerTiming::Record::Record(const DOMPaintTimingInfo& paint_timing_info,
@@ -71,39 +70,32 @@ ContainerTiming::Record::Record(const DOMPaintTimingInfo& paint_timing_info,
     : first_paint_timing_info_(paint_timing_info), identifier_(identifier) {}
 
 void ContainerTiming::Record::MaybeUpdateLastNewPaintedArea(
-    ContainerTiming* container_timing,
     const DOMPaintTimingInfo& paint_timing_info,
-    Element* container_root,
     Element* element,
     const gfx::Rect& enclosing_rect) {
+  // Nominate the element by its own clipped area, the way LCP selects its
+  // candidates, rather than by the area it newly contributed to the container.
+  // Selecting by the contributed area would hand the overlap between two
+  // elements to whichever happened to paint first, both within a frame and
+  // across loads of the same page. Ties keep the earlier element.
+  //
+  // This runs before the containment check below: content painting entirely
+  // inside the region painted so far is still a contentful paint, it just does
+  // not grow the container. Nothing re-nominates on a repaint, because each
+  // element reaches container timing only once per content it paints.
+  const uint64_t own_painted_area = enclosing_rect.size().Area64();
+  if (own_painted_area > largest_painted_area_) {
+    largest_painted_area_ = own_painted_area;
+    largest_painted_area_element_ = element;
+  }
+
   if (painted_region_.Contains(enclosing_rect)) {
     return;
   }
 
   painted_region_.Union(enclosing_rect);
-
   last_new_painted_area_paint_timing_info_ = paint_timing_info;
-  last_new_painted_area_element_ = element;
-
   has_pending_changes_ = true;
-
-  // A container timing root with the ignore attribute will not report to
-  // ancestor roots.
-  if (container_root->FastGetAttribute(
-          html_names::kContainertimingIgnoreAttr)) {
-    return;
-  }
-
-  Element* parent_container_root = GetParentContainerRoot(container_root);
-  if (!parent_container_root) {
-    return;
-  }
-
-  Record* parent_record = container_timing->GetOrCreateRecord(
-      paint_timing_info, parent_container_root);
-  parent_record->MaybeUpdateLastNewPaintedArea(
-      container_timing, paint_timing_info, parent_container_root, element,
-      enclosing_rect);
 }
 
 void ContainerTiming::Record::MaybeEmitPerformanceEntry(
@@ -115,27 +107,33 @@ void ContainerTiming::Record::MaybeEmitPerformanceEntry(
   performance->AddContainerTiming(
       last_new_painted_area_paint_timing_info_, painted_region_.bounds(),
       GetRegionSize(painted_region_), container_root, identifier_,
-      last_new_painted_area_element_, first_paint_timing_info_);
+      largest_painted_area_element_, first_paint_timing_info_);
   has_pending_changes_ = false;
+  // Start the comparison over, so the next entry reports the largest element
+  // painted since this one.
+  largest_painted_area_ = 0;
+  largest_painted_area_element_ = nullptr;
 }
 
 void ContainerTiming::Record::Trace(Visitor* visitor) const {
-  visitor->Trace(last_new_painted_area_element_);
+  visitor->Trace(largest_painted_area_element_);
 }
 
 ContainerTiming::Record* ContainerTiming::GetOrCreateRecord(
     const DOMPaintTimingInfo& paint_timing_info,
     Element* container_root) {
-  Record* record;
+  Record* record = nullptr;
   auto it = container_root_records_.find(container_root);
-  if (it == container_root_records_.end()) {
+
+  if (it != container_root_records_.end()) {
+    record = it->value;
+  } else {
     record = MakeGarbageCollected<Record>(
         paint_timing_info,
         container_root->FastGetAttribute(html_names::kContainertimingAttr));
     container_root_records_.insert(container_root, record);
-  } else {
-    record = it->value;
   }
+
   return record;
 }
 
@@ -155,36 +153,95 @@ void ContainerTiming::MaybeUpdateContainerRootIdentifier(
   }
 }
 
+void ContainerTiming::OnContainerRootDisconnected(Element* element) {
+  container_root_records_.erase(element);
+}
+
 void ContainerTiming::OnElementPainted(
     const DOMPaintTimingInfo& paint_timing_info,
     Element* element,
     const gfx::RectF& intersection_rect) {
-  if (!ContributesToContainerTiming(element)) {
+  if (!element) {
     return;
   }
-
-  Element* container_root = GetContainerRoot(element);
+  // The tracker only maps elements that are actually attributed to a container
+  // root. A null result means this paint (e.g. a text record that only exists
+  // for LCP) is not under any container root and must be ignored.
+  //
+  // This runs at presentation time, not during paint, so we deliberately don't
+  // assert that ContainerTimingChanged() is clean: an attribute change between
+  // paint and now marks the layout object for re-attribution on a future
+  // pre-paint, which doesn't affect this callback. We report the paint that
+  // already happened using the attribution captured at the last pre-paint.
+  Element* container_root =
+      paint_attribution_tracker_->GetContainerRootFor(element);
   if (!container_root) {
-    // Detached nodes should not report timing events
+    // ElementTiming sends elements that contribute to either element timing or
+    // container timing, so `container_root` will be null if the `element`
+    // doesn't contribute to container timing. The element may have also been
+    // detached since paint, leaving no reachable container root.
+    //
+    // TODO(crbug.com/535107494, crbug.com/559075199): decoupling
+    // ContainerTiming from ElementTiming and attributing at paint time would
+    // let this become a CHECK.
     return;
   }
-  Record* record = GetOrCreateRecord(paint_timing_info, container_root);
 
-  gfx::Rect enclosing_rect = gfx::ToEnclosingRect(intersection_rect);
-  record->MaybeUpdateLastNewPaintedArea(this, paint_timing_info, container_root,
-                                        element, enclosing_rect);
+  const gfx::Rect enclosing_rect = gfx::ToEnclosingRect(intersection_rect);
+  // The attribute and connected re-checks are not redundant: this runs at
+  // presentation time, so the tracker can be stale relative to the live DOM if
+  // the containertiming attribute was removed, or the root disconnected, since
+  // the last pre-paint. Skip roots that are no longer roots. See
+  // StaleTrackerGuard_* tests.
+  while (container_root && container_root->isConnected() &&
+         container_root->FastHasAttribute(html_names::kContainertimingAttr)) {
+    Record* record = GetOrCreateRecord(paint_timing_info, container_root);
+    record->MaybeUpdateLastNewPaintedArea(paint_timing_info, element,
+                                          enclosing_rect);
+    // A container root with containertimingignore does not propagate to
+    // ancestor roots.
+    if (container_root->FastHasAttribute(
+            html_names::kContainertimingignoreAttr)) {
+      break;
+    }
+    container_root =
+        paint_attribution_tracker_->GetParentContainerRootFor(container_root);
+  }
+}
 
-  performance_->SetHasContainerTimingChanges();
+void ContainerTiming::MaybeQueuePaint(Element& element,
+                                      const gfx::RectF& intersection_rect) {
+  if (paint_attribution_tracker_->GetContainerRootFor(&element)) {
+    pending_paints_.push_back(
+        MakeGarbageCollected<PendingPaint>(intersection_rect, &element));
+  }
+}
+
+OptionalPaintTimingCallback ContainerTiming::TakePaintTimingCallback() {
+  if (pending_paints_.empty()) {
+    return std::nullopt;
+  }
+  auto* paints = MakeGarbageCollected<GCedHeapVector<Member<PendingPaint>>>(
+      std::move(pending_paints_));
+  return blink::BindOnce(&ContainerTiming::FlushTimingsOnFramePresented,
+                         WrapWeakPersistent(this), WrapPersistent(paints));
+}
+
+void ContainerTiming::FlushTimingsOnFramePresented(
+    GCedHeapVector<Member<PendingPaint>>* paints,
+    const base::TimeTicks&,
+    const DOMPaintTimingInfo& paint_timing_info,
+    uint64_t) {
+  for (const PendingPaint* paint : *paints) {
+    OnElementPainted(paint_timing_info, paint->element,
+                     paint->intersection_rect);
+  }
+  EmitPerformanceEntries();
 }
 
 void ContainerTiming::EmitPerformanceEntries() {
-  const bool can_report = CanReportToContainerTiming();
   for (const auto& pair : container_root_records_) {
-    Record* record = pair.value;
-
-    if (can_report) {
-      record->MaybeEmitPerformanceEntry(performance_.Get(), pair.key.Get());
-    }
+    pair.value->MaybeEmitPerformanceEntry(performance_.Get(), pair.key.Get());
   }
 }
 
@@ -192,6 +249,8 @@ void ContainerTiming::Trace(Visitor* visitor) const {
   Supplement<LocalDOMWindow>::Trace(visitor);
   visitor->Trace(performance_);
   visitor->Trace(container_root_records_);
+  visitor->Trace(pending_paints_);
+  visitor->Trace(paint_attribution_tracker_);
 }
 
 }  // namespace blink

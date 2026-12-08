@@ -4,8 +4,11 @@
 
 #include "chrome/updater/test/integration_tests_win.h"
 
+#include <inttypes.h>
 #include <regstr.h>
 #include <shlobj.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
 
@@ -14,13 +17,14 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
-#include "base/containers/adapters.h"
+#include "base/containers/to_vector.h"
 #include "base/file_version_info.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
@@ -38,7 +42,6 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
@@ -49,17 +52,21 @@
 #include "base/test/gmock_expected_support.h"
 #include "base/test/test_timeouts.h"
 #include "base/threading/platform_thread.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/types/expected_macros.h"
 #include "base/values.h"
 #include "base/version.h"
+#include "base/win/access_token.h"
 #include "base/win/elevation_util.h"
 #include "base/win/registry.h"
 #include "base/win/scoped_bstr.h"
 #include "base/win/scoped_variant.h"
+#include "base/win/sid.h"
 #include "base/win/win_util.h"
 #include "base/win/window_enumerator.h"
+#include "base/win/windows_version.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/updater/activity.h"
@@ -93,6 +100,7 @@
 #include "components/crx_file/crx_verifier.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "url/gurl.h"
 
 namespace updater::test {
@@ -464,7 +472,7 @@ base::Process LaunchOfflineInstallProcess(bool is_legacy_install,
 DISPID GetDispId(Microsoft::WRL::ComPtr<IDispatch> dispatch,
                  std::wstring name) {
   DISPID id = 0;
-  LPOLESTR name_ptr = &name[0];
+  LPOLESTR name_ptr = name.data();
   EXPECT_HRESULT_SUCCEEDED(dispatch->GetIDsOfNames(IID_NULL, &name_ptr, 1,
                                                    LOCALE_USER_DEFAULT, &id));
   VLOG(2) << __func__ << ": " << name << ": " << id;
@@ -475,17 +483,13 @@ void CallDispatchMethod(
     Microsoft::WRL::ComPtr<IDispatch> dispatch,
     const std::wstring& method_name,
     const std::vector<base::win::ScopedVariant>& variant_params) {
-  std::vector<VARIANT> params;
-  params.reserve(variant_params.size());
-
   // IDispatch::Invoke() expects the parameters in reverse order.
-  std::ranges::transform(base::Reversed(variant_params),
-                         std::back_inserter(params),
-                         &base::win::ScopedVariant::Copy);
+  std::vector<VARIANT> params = base::ToVector(
+      std::views::reverse(variant_params), &base::win::ScopedVariant::Copy);
 
   DISPPARAMS dp = {};
   if (!params.empty()) {
-    dp.rgvarg = &params[0];
+    dp.rgvarg = params.data();
     dp.cArgs = params.size();
   }
 
@@ -529,7 +533,7 @@ bool BuildTestAppInstaller(const base::FilePath& installer_script,
   }
   const base::FilePath installer_dir = exe_path.Append(L"test_installer");
 #if defined(ADDRESS_SANITIZER)
-  static const char kAsanRuntime[] = "clang_rt.asan_dynamic-x86_64.dll";
+  static constexpr char kAsanRuntime[] = "clang_rt.asan_dynamic-x86_64.dll";
   const base::FilePath asan_runtime = exe_path.AppendUTF8(kAsanRuntime);
   EXPECT_TRUE(base::CopyFile(
       asan_runtime, output_installer.DirName().AppendUTF8(kAsanRuntime)));
@@ -627,7 +631,7 @@ void RunOfflineInstallWithManifest(UpdaterScope scope,
 
     std::vector<std::string> commands;
     for (const auto& reg_item : reg_items) {
-      commands.push_back(base::StringPrintf(
+      commands.push_back(absl::StrFormat(
           "REG.exe ADD \"%s\\%s\" /v %s /t %s /d %s /f /reg:32",
           reg_hive.c_str(), reg_item.subkey.c_str(), reg_item.value_name,
           reg_item.type,
@@ -666,7 +670,7 @@ void RunOfflineInstallWithManifest(UpdaterScope scope,
     </data>
   </app>
 </response>)";
-  const std::string manifest = base::StringPrintf(
+  const std::string manifest = absl::StrFormat(
       kManifestFormat, platform.c_str(), kTestAppID, /*pv=*/"",
       kAppInstallerName, app_installer_size.value(), kAppInstallerName);
   EXPECT_TRUE(base::WriteFile(manifest_path, manifest));
@@ -912,7 +916,9 @@ void ExpectClean(UpdaterScope scope) {
                return files;
              }(),
              FILE_PATH_LITERAL(","));
-  ASSERT_NO_FATAL_FAILURE(ExpectEnterpriseCompanionAppNotInstalled());
+  if (IsSystemInstall(scope)) {
+    ASSERT_NO_FATAL_FAILURE(ExpectEnterpriseCompanionAppNotInstalled());
+  }
 }
 
 void ExpectCandidateUninstalled(UpdaterScope scope) {
@@ -1329,7 +1335,7 @@ HRESULT DoUpdate(UpdaterScope scope,
         state->get_totalBytesToDownload(&total_bytes_to_download);
         LONG download_time_remaining_ms = 0;
         state->get_downloadTimeRemainingMs(&download_time_remaining_ms);
-        extra_data = base::UTF8ToWide(base::StringPrintf(
+        extra_data = base::UTF8ToWide(absl::StrFormat(
             "[Bytes downloaded: %lu][Bytes total: %lu][Time remaining: %ld]",
             bytes_downloaded, total_bytes_to_download,
             download_time_remaining_ms));
@@ -1351,8 +1357,8 @@ HRESULT DoUpdate(UpdaterScope scope,
         ULONG total_bytes_to_download = 0;
         state->get_totalBytesToDownload(&total_bytes_to_download);
         extra_data = base::UTF8ToWide(
-            base::StringPrintf("[Bytes downloaded: %lu][Bytes total: %lu]",
-                               bytes_downloaded, total_bytes_to_download));
+            absl::StrFormat("[Bytes downloaded: %lu][Bytes total: %lu]",
+                            bytes_downloaded, total_bytes_to_download));
         EXPECT_HRESULT_SUCCEEDED(bundle->install());
         break;
       }
@@ -1365,8 +1371,8 @@ HRESULT DoUpdate(UpdaterScope scope,
         LONG install_time_remaining_ms = 0;
         state->get_installTimeRemainingMs(&install_time_remaining_ms);
         extra_data = base::UTF8ToWide(
-            base::StringPrintf("[Install Progress: %ld][Time remaining: %ld]",
-                               install_progress, install_time_remaining_ms));
+            absl::StrFormat("[Install Progress: %ld][Time remaining: %ld]",
+                            install_progress, install_time_remaining_ms));
         break;
       }
 
@@ -1390,7 +1396,7 @@ HRESULT DoUpdate(UpdaterScope scope,
         LONG installer_result_code = 0;
         EXPECT_HRESULT_SUCCEEDED(
             state->get_installerResultCode(&installer_result_code));
-        extra_data = base::UTF8ToWide(base::StringPrintf(
+        extra_data = base::UTF8ToWide(absl::StrFormat(
             "[errorCode: %ld][completionMessage: %ls][installerResultCode: "
             "%ld]",
             error_code, completion_message.Get(), installer_result_code));
@@ -1536,7 +1542,10 @@ void ExpectProcessLauncherLaunchCmdLineSucceeds(UpdaterScope scope) {
   if (!IsSystemInstall(scope)) {
     return;
   }
-  ASSIGN_OR_RETURN(const DWORD explorer_pid, GetExplorerPid(), [] {});
+  const base::ProcessId explorer_pid = base::win::GetExplorerPid();
+  if (!explorer_pid) {
+    return;
+  }
 
   Microsoft::WRL::ComPtr<IUnknown> unknown;
   ASSERT_HRESULT_SUCCEEDED(
@@ -1562,14 +1571,33 @@ void ExpectLegacyAppCommandWebSucceeds(UpdaterScope scope,
                                        const std::string& command_id,
                                        const base::ListValue& parameters,
                                        int expected_exit_code) {
-  const size_t kMaxParameters = 9;
+  constexpr size_t kMaxParameters = 9;
   ASSERT_LE(parameters.size(), kMaxParameters);
+
+  std::wstring pv;
+  ASSERT_EQ(ERROR_SUCCESS,
+            base::win::RegKey(UpdaterScopeToHKeyRoot(scope),
+                              GetAppClientsKey(kUpdaterAppId).c_str(),
+                              Wow6432(KEY_READ))
+                .ReadValue(kRegValuePV, &pv));
+  const bool supports_caller_sid = (pv == kUpdaterVersionUtf16);
+
+  ASSERT_OK_AND_ASSIGN(const base::win::AccessToken token,
+                       base::win::AccessToken::FromCurrentProcess(
+                           /*impersonation=*/false, TOKEN_QUERY));
+  ASSERT_NE(token.User(),
+            base::win::Sid(base::win::WellKnownSid::kLocalSystem));
+  ASSERT_OK_AND_ASSIGN(const std::wstring expected_sddl,
+                       token.User().ToSddlString());
 
   base::ScopedTempDir temp_dir;
   const std::wstring appid = base::UTF8ToWide(app_id);
   const std::wstring commandid = base::UTF8ToWide(command_id);
 
-  SetupAppCommand(scope, appid, commandid, L" /c \"exit %1\"", temp_dir);
+  SetupAppCommand(scope, appid, commandid,
+                  supports_caller_sid ? L" /c \"echo %CALLER_SID%& exit %1\""
+                                      : L" /c \"exit %1\"",
+                  temp_dir);
 
   Microsoft::WRL::ComPtr<IAppBundleWeb> bundle;
   InitializeBundle(scope, bundle);
@@ -1596,13 +1624,11 @@ void ExpectLegacyAppCommandWebSucceeds(UpdaterScope scope,
                              : __uuidof(IAppCommandWebUser),
       IID_PPV_ARGS_Helper(&app_command_web)));
 
-  std::vector<base::win::ScopedVariant> variant_params;
-  variant_params.reserve(kMaxParameters);
-  std::ranges::transform(parameters, std::back_inserter(variant_params),
-                         [](const auto& param) {
-                           return base::win::ScopedVariant(
-                               base::UTF8ToWide(param.GetString()).c_str());
-                         });
+  std::vector<base::win::ScopedVariant> variant_params =
+      base::ToVector(parameters, [](const auto& param) {
+        return base::win::ScopedVariant(
+            base::UTF8ToWide(param.GetString()).c_str());
+      });
   for (size_t i = parameters.size(); i < kMaxParameters; ++i) {
     variant_params.emplace_back(base::win::ScopedVariant::kEmptyVariant);
   }
@@ -1622,6 +1648,12 @@ void ExpectLegacyAppCommandWebSucceeds(UpdaterScope scope,
   EXPECT_HRESULT_SUCCEEDED(app_command_web->get_exitCode(&exit_code));
   EXPECT_EQ(exit_code, static_cast<DWORD>(expected_exit_code));
 
+  if (supports_caller_sid) {
+    base::win::ScopedBstr output;
+    ASSERT_HRESULT_SUCCEEDED(app_command_web->get_output(output.Receive()));
+    EXPECT_EQ(output.Get(), base::StrCat({expected_sddl, L"\r\n"}));
+  }
+
   // Now also run the AppCommand using the IDispatch methods.
   command_dispatch.Reset();
   ASSERT_HRESULT_SUCCEEDED(app->get_command(
@@ -1639,6 +1671,14 @@ void ExpectLegacyAppCommandWebSucceeds(UpdaterScope scope,
       GetDispatchProperty(command_dispatch, L"exitCode");
   EXPECT_EQ(V_UI4(command_exit_code.ptr()),
             static_cast<DWORD>(expected_exit_code));
+
+  if (supports_caller_sid) {
+    base::win::ScopedVariant command_output =
+        GetDispatchProperty(command_dispatch, L"output");
+    ASSERT_EQ(V_VT(command_output.ptr()), VT_BSTR);
+    EXPECT_EQ(V_BSTR(command_output.ptr()),
+              base::StrCat({expected_sddl, L"\r\n"}));
+  }
 
   DeleteAppClientKey(scope, appid);
 }
@@ -1743,6 +1783,19 @@ void InvokeTestServiceFunction(const std::string& function_name,
 
 std::vector<TestUpdaterVersion> GetRealUpdaterLowerVersions(
     const std::string& arch_suffix) {
+  if (arch_suffix.empty() &&
+      base::win::GetVersion() < base::win::Version::WIN10_RS1) {
+    // TODO(crbug.com/579543435): Remove once `old_updater` is rolled to a
+    // version containing the fix for dynamic USER32 DPI imports on Windows 10
+    // 1507 (10.0.10240). `arch_suffix.empty()` selects the default
+    // `old_updater` CIPD packages (which currently statically import
+    // `USER32.dll!GetDpiForWindow` and fail to load on 10.0.10240), whereas the
+    // `arch_suffix == "_sans_iid"` CIPD packages are pinned in `DEPS` to older
+    // instances that predate the static `GetDpiForWindow` import and still load
+    // on 10.0.10240.
+    return {};
+  }
+
   std::vector<std::string> supported_archs;
 
 #if defined(ARCH_CPU_ARM64)
@@ -1769,10 +1822,8 @@ std::vector<TestUpdaterVersion> GetRealUpdaterLowerVersions(
 #endif
   path_suffix = path_suffix.Append(FILE_PATH_LITERAL("UpdaterSetup_test.exe"));
 
-  std::vector<TestUpdaterVersion> updater_versions;
-  std::ranges::transform(
-      supported_archs, std::back_inserter(updater_versions),
-      [&](const std::string& arch) -> TestUpdaterVersion {
+  return base::ToVector(
+      supported_archs, [&](const std::string& arch) -> TestUpdaterVersion {
         const base::FilePath updater_setup_path =
             old_updater_path.AppendUTF8(base::StrCat({arch, arch_suffix}))
                 .Append(path_suffix);
@@ -1781,7 +1832,6 @@ std::vector<TestUpdaterVersion> GetRealUpdaterLowerVersions(
                     FileVersionInfo::CreateFileVersionInfo(updater_setup_path)
                         ->file_version()))};
       });
-  return updater_versions;
 }
 
 void RunUninstallCmdLine(UpdaterScope scope) {
@@ -1920,13 +1970,17 @@ void SetupFakeLegacyUpdater(UpdaterScope scope) {
   key.Close();
 
   if (IsSystemInstall(scope)) {
-    // Install mock GoogleUpdate services "gupdate" and "gupdatem".
+    // Install mock GoogleUpdate services "gupdate" and "gupdatem". Distinct
+    // display names are required because `::CreateServiceW` on Windows 10
+    // 10.0.10240 fails with `ERROR_DUPLICATE_SERVICE_NAME` if two services
+    // share the same display name.
     EXPECT_TRUE(CreateService(kLegacyServiceNamePrefix,
                               kLegacyServiceDisplayNamePrefix,
                               L"C:\\temp\\temp.exe"));
-    EXPECT_TRUE(CreateService(base::StrCat({kLegacyServiceNamePrefix, L"m"}),
-                              kLegacyServiceDisplayNamePrefix,
-                              L"C:\\temp\\temp.exe"));
+    EXPECT_TRUE(
+        CreateService(base::StrCat({kLegacyServiceNamePrefix, L"m"}),
+                      base::StrCat({kLegacyServiceDisplayNamePrefix, L"m"}),
+                      L"C:\\temp\\temp.exe"));
   } else {
     // Install mock GoogleUpdate run value.
     base::win::RegKey run_key;
@@ -2190,7 +2244,7 @@ void RunMockOfflineMetaInstall(UpdaterScope scope,
   const base::FilePath manifest_path =
       temp_dir.GetPath().Append(L"OfflineManifest.gup");
   ASSERT_TRUE(base::WriteFile(
-      manifest_path, base::StringPrintf(
+      manifest_path, absl::StrFormat(
                          R"(<?xml version="1.0" encoding="UTF-8"?>
 <response protocol="3.0">
   <systemrequirements platform="%s"/>
@@ -2242,8 +2296,8 @@ void SetPlatformPolicies(const base::DictValue& values) {
   for (const auto [app_id, policies] : values) {
     ASSERT_TRUE(policies.is_dict());
     for (const auto [name, value] : policies.GetDict()) {
-      const std::wstring& key = base::UTF8ToWide(
-          base::StringPrintf("%s%s", name.c_str(), app_id.c_str()));
+      const std::wstring& key =
+          base::UTF8ToWide(absl::StrFormat("%s%s", name, app_id));
       if (value.is_string()) {
         policy_key.WriteValue(key.c_str(),
                               base::UTF8ToWide(value.GetString()).c_str());

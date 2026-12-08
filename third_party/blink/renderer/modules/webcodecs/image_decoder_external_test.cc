@@ -15,6 +15,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_image_decoder_init.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_image_track.h"
 #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
+#include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/streams/readable_stream.h"
 #include "third_party/blink/renderer/core/streams/test_underlying_source.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer.h"
@@ -22,6 +23,7 @@
 #include "third_party/blink/renderer/modules/webcodecs/image_track_list.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/scheduler/public/page_scheduler.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
@@ -90,7 +92,7 @@ class ImageDecoderTest : public testing::Test {
   }
 
   static bool HasAv1Decoder() {
-#if BUILDFLAG(ENABLE_AV1_DECODER)
+#if BUILDFLAG(ENABLE_DAV1D_DECODER)
     return true;
 #else
     return false;
@@ -133,10 +135,18 @@ TEST_F(ImageDecoderTest, DecodeEmpty) {
   init->setType("image/png");
   init->setData(MakeGarbageCollected<V8ImageBufferSource>(
       DOMArrayBuffer::Create(SharedBuffer::Create())));
+  std::string extra_data = "extra";
+  auto* transfer_buffer =
+      DOMArrayBuffer::Create(base::as_byte_span(extra_data));
+  HeapVector<Member<DOMArrayBuffer>> transfer;
+  transfer.push_back(Member<DOMArrayBuffer>(transfer_buffer));
+  init->setTransfer(std::move(transfer));
+
   auto* decoder = ImageDecoderExternal::Create(v8_scope.GetScriptState(), init,
                                                v8_scope.GetExceptionState());
   EXPECT_FALSE(decoder);
   EXPECT_TRUE(v8_scope.GetExceptionState().HadException());
+  EXPECT_FALSE(transfer_buffer->IsDetached());
 }
 
 TEST_F(ImageDecoderTest, DecodeNeuteredAtConstruction) {
@@ -682,7 +692,7 @@ TEST_F(ImageDecoderTest, DecoderReadableStreamAvif) {
 
   // Verify decode completes successfully.
   decode_tester.WaitUntilSettled();
-#if BUILDFLAG(ENABLE_AV1_DECODER)
+#if BUILDFLAG(ENABLE_DAV1D_DECODER)
   ASSERT_TRUE(decode_tester.IsFulfilled());
   auto* result = ToImageDecodeResult(&v8_scope, decode_tester.Value());
   EXPECT_TRUE(result->complete());
@@ -756,7 +766,7 @@ TEST_F(ImageDecoderTest, ReadableStreamAvifStillYuvDecoding) {
     auto promise = decoder->decode();
     ScriptPromiseTester tester(v8_scope.GetScriptState(), promise);
     tester.WaitUntilSettled();
-#if BUILDFLAG(ENABLE_AV1_DECODER)
+#if BUILDFLAG(ENABLE_DAV1D_DECODER)
     ASSERT_TRUE(tester.IsFulfilled());
     auto* result = ToImageDecodeResult(&v8_scope, tester.Value());
     EXPECT_TRUE(result->complete());
@@ -1160,6 +1170,96 @@ TEST_F(ImageDecoderTest, TransferBuffer) {
     EXPECT_EQ(frame->duration(), 0u);
     EXPECT_EQ(frame->displayWidth(), 16u);
     EXPECT_EQ(frame->displayHeight(), 16u);
+  }
+}
+
+TEST_F(ImageDecoderTest, DecodeRotatedJpeg) {
+  V8TestingScope v8_scope;
+
+  auto* decoder = CreateDecoder(
+      &v8_scope, "images/resources/jpeg-height-exif-orientation.jpg",
+      "image/jpeg");
+  ASSERT_TRUE(decoder);
+
+  auto promise = decoder->decode(MakeOptions(0, true));
+  ScriptPromiseTester tester(v8_scope.GetScriptState(), promise);
+  tester.WaitUntilSettled();
+  ASSERT_TRUE(tester.IsFulfilled());
+  auto* result = ToImageDecodeResult(&v8_scope, tester.Value());
+  EXPECT_TRUE(result->complete());
+
+  auto* frame = result->image();
+  EXPECT_EQ(frame->codedWidth(), 1281u);
+  EXPECT_EQ(frame->codedHeight(), 82u);
+  EXPECT_EQ(frame->displayWidth(), 82u);
+  EXPECT_EQ(frame->displayHeight(), 1281u);
+  EXPECT_EQ(frame->rotation(), 90u);
+
+  auto media_frame = frame->frame();
+  ASSERT_TRUE(media_frame);
+  EXPECT_EQ(media_frame->coded_size(), gfx::Size(1281, 82));
+  EXPECT_EQ(media_frame->visible_rect(), gfx::Rect(0, 0, 1281, 82));
+  EXPECT_EQ(media_frame->natural_size(), gfx::Size(1281, 82));
+  EXPECT_EQ(media_frame->metadata().transformation->rotation,
+            media::VIDEO_ROTATION_90);
+
+  SourceImageStatus status = kInvalidSourceImageStatus;
+  CanvasImageSource* image_source = frame;
+  auto image = image_source->GetSourceImageForCanvas(&status, gfx::SizeF());
+  ASSERT_TRUE(image);
+  EXPECT_EQ(status, kNormalSourceImageStatus);
+  EXPECT_EQ(image->Size(), gfx::Size(82, 1281));
+  EXPECT_EQ(image->SizeAsFloat(kRespectImageOrientation), gfx::SizeF(1281, 82));
+}
+
+TEST_F(ImageDecoderTest, CallbacksDeferredWhileFrozenOrPaused) {
+  for (bool freeze : {true, false}) {
+    SCOPED_TRACE(freeze ? "Frozen" : "Paused");
+    V8TestingScope v8_scope;
+    auto* script_state = v8_scope.GetScriptState();
+
+    auto set_suspended = [&](bool suspended) {
+      if (freeze) {
+        if (suspended) {
+          v8_scope.GetPage().GetPageScheduler()->SetPageVisible(false);
+          v8_scope.GetPage().GetPageScheduler()->SetPageFrozen(true);
+        } else {
+          v8_scope.GetPage().GetPageScheduler()->SetPageFrozen(false);
+          v8_scope.GetPage().GetPageScheduler()->SetPageVisible(true);
+        }
+      } else {
+        v8_scope.GetPage().SetPaused(suspended);
+      }
+    };
+
+    // 1. Verify DecodeMetadata() -> OnMetadata() is deferred while suspended.
+    set_suspended(true);
+    auto* decoder = CreateDecoder(&v8_scope, "images/resources/png-simple.png",
+                                  "image/png");
+    ASSERT_TRUE(decoder);
+    ASSERT_FALSE(v8_scope.GetExceptionState().HadException());
+
+    auto ready_promise = decoder->tracks().ready(script_state);
+    task_environment_.RunUntilIdle();
+    v8_scope.PerformMicrotaskCheckpoint();
+    EXPECT_EQ(v8::Promise::kPending, ready_promise.V8Promise()->State());
+
+    set_suspended(false);
+    ScriptPromiseTester ready_tester(script_state, ready_promise);
+    ready_tester.WaitUntilSettled();
+    ASSERT_TRUE(ready_tester.IsFulfilled());
+
+    // 2. Verify Decode() -> OnDecodeReady() is deferred while suspended.
+    set_suspended(true);
+    auto decode_promise = decoder->decode(MakeOptions(0, true));
+    task_environment_.RunUntilIdle();
+    v8_scope.PerformMicrotaskCheckpoint();
+    EXPECT_EQ(v8::Promise::kPending, decode_promise.V8Promise()->State());
+
+    set_suspended(false);
+    ScriptPromiseTester decode_tester(script_state, decode_promise);
+    decode_tester.WaitUntilSettled();
+    EXPECT_TRUE(decode_tester.IsFulfilled());
   }
 }
 

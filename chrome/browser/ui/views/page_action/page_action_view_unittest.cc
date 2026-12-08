@@ -5,49 +5,61 @@
 #include "chrome/browser/ui/views/page_action/page_action_view.h"
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
+#include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
+#include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
-#include "chrome/browser/ui/layout_constants.h"
+#include "chrome/browser/ui/page_action/page_action_controller.h"
+#include "chrome/browser/ui/page_action/page_action_model.h"
+#include "chrome/browser/ui/page_action/page_action_triggers.h"
+#include "chrome/browser/ui/page_action/test_support/fake_tab_interface.h"
+#include "chrome/browser/ui/page_action/test_support/mock_page_action_model.h"
+#include "chrome/browser/ui/page_action/test_support/test_page_action_properties_provider.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_controller.h"
-#include "chrome/browser/ui/views/page_action/page_action_model.h"
-#include "chrome/browser/ui/views/page_action/page_action_model_observer.h"
-#include "chrome/browser/ui/views/page_action/page_action_triggers.h"
 #include "chrome/browser/ui/views/page_action/page_action_view_params.h"
-#include "chrome/browser/ui/views/page_action/test_support/fake_tab_interface.h"
-#include "chrome/browser/ui/views/page_action/test_support/mock_page_action_model.h"
-#include "chrome/browser/ui/views/page_action/test_support/test_page_action_properties_provider.h"
+#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
-#include "components/tabs/public/mock_tab_interface.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/test/test_web_contents_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/actions/actions.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/interaction_test_util.h"
+#include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/compositor/layer.h"
+#include "ui/compositor/layer_animator.h"
 #include "ui/events/base_event_utils.h"
-#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/test/test_event.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/animation/animation_test_api.h"
+#include "ui/gfx/image/image_unittest_util.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/actions/action_view_controller.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/background.h"
+#include "ui/views/bubble/bubble_frame_view.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/interaction/interaction_test_util_views.h"
 #include "ui/views/test/ax_event_counter.h"
+#include "ui/views/test/widget_test.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_observer.h"
 
 namespace page_actions {
 namespace {
@@ -83,7 +95,7 @@ class MockIconLabelViewDelegate : public IconLabelBubbleView::Delegate {
 
 class AlwaysActiveTabInterface : public FakeTabInterface {
  public:
-  explicit AlwaysActiveTabInterface(TestingProfile* profile)
+  explicit AlwaysActiveTabInterface(TestingProfile* profile = nullptr)
       : FakeTabInterface(profile) {}
 
   ~AlwaysActiveTabInterface() override = default;
@@ -100,25 +112,34 @@ class PageActionViewWithControllerTest : public ChromeViewsTestBase {
     ChromeViewsTestBase::SetUp();
     // Use any arbitrary vector icon.
     auto image = ui::ImageModel::FromVectorIcon(
-        vector_icons::kBackArrowIcon, ui::kColorSysPrimary, kDefaultIconSize);
+        features::IsRoundedIconsEnabled() ? vector_icons::kArrowBackIcon
+                                          : vector_icons::kBackArrowOldIcon,
+        ui::kColorSysPrimary, kDefaultIconSize);
     action_item_ = actions::ActionManager::Get().AddAction(
         actions::ActionItem::Builder()
             .SetActionId(kTestPageActionId)
             .SetImage(image)
             .Build());
-    test_page_action_view_ = std::make_unique<PageActionView>(
-        action_item_,
-        PageActionViewParams{
-            .icon_size = kDefaultIconSize,
-            .icon_label_bubble_delegate = &icon_label_view_delegate_,
-        },
-        ui::ElementIdentifier());
+    widget_ = CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+    widget_->SetBounds(gfx::Rect(0, 0, 800, 600));
+    widget_->Show();
+
+    test_page_action_view_ =
+        widget_->SetContentsView(std::make_unique<PageActionView>(
+            action_item_,
+            PageActionViewParams{
+                .icon_size = kDefaultIconSize,
+                .icon_label_bubble_delegate = &icon_label_view_delegate_,
+            },
+            PageActionIconType::kLensOverlay, ui::ElementIdentifier()));
 
     pinned_actions_model_ =
         std::make_unique<PinnedToolbarActionsModel>(&profile_);
   }
 
   void TearDown() override {
+    test_page_action_view_ = nullptr;
+    widget_.reset();
     ChromeViewsTestBase::TearDown();
     action_item_ = nullptr;
     actions::ActionManager::Get().ResetActions();
@@ -127,11 +148,11 @@ class PageActionViewWithControllerTest : public ChromeViewsTestBase {
 
   std::unique_ptr<PageActionController> NewPageActionController(
       tabs::TabInterface& tab) const {
-    auto controller =
-        std::make_unique<PageActionControllerImpl>(pinned_actions_model_.get());
-    controller->Initialize(tab, {action_item_->GetActionId().value()},
-                           TestPageActionPropertiesProvider(kTestProperties));
-    return controller;
+    return std::make_unique<PageActionControllerImpl>(
+        tab,
+        std::vector<actions::ActionId>{action_item_->GetActionId().value()},
+        TestPageActionPropertiesProvider(kTestProperties),
+        pinned_actions_model_.get());
   }
 
   PageActionView* page_action_view() { return test_page_action_view_.get(); }
@@ -141,7 +162,8 @@ class PageActionViewWithControllerTest : public ChromeViewsTestBase {
   TestingProfile profile_;
 
  private:
-  std::unique_ptr<PageActionView> test_page_action_view_;
+  std::unique_ptr<views::Widget> widget_;
+  raw_ptr<PageActionView> test_page_action_view_;
   raw_ptr<actions::ActionItem> action_item_;
 
   testing::NiceMock<MockIconLabelViewDelegate> icon_label_view_delegate_;
@@ -165,6 +187,7 @@ class PageActionViewTest : public ChromeViewsTestBase {
 
     // Host the view in a Widget so it can handle things like mouse input.
     widget_ = CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+    widget_->SetBounds(gfx::Rect(0, 0, 800, 600));
     widget_->Show();
 
     page_action_view_ =
@@ -173,7 +196,7 @@ class PageActionViewTest : public ChromeViewsTestBase {
             PageActionViewParams{
                 .icon_size = view_icon_size_,
                 .icon_label_bubble_delegate = &icon_label_view_delegate_},
-            ui::ElementIdentifier()));
+            PageActionIconType::kLensOverlay, ui::ElementIdentifier()));
 
     page_action_view_->GetSlideAnimationForTesting().SetSlideDuration(
         base::Seconds(0));
@@ -204,6 +227,23 @@ class PageActionViewTest : public ChromeViewsTestBase {
   MockPageActionModel* model() { return &mock_model_; }
   actions::ActionItem* action_item() { return action_item_.get(); }
   int view_icon_size() const { return view_icon_size_; }
+  views::Widget* widget() { return widget_.get(); }
+
+  AnchoredMessageBubbleView* ShowTestAnchoredMessage() {
+    EXPECT_CALL(mock_model_, GetVisible()).WillRepeatedly(Return(true));
+    EXPECT_CALL(mock_model_, ShouldShowAnchoredMessage())
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(mock_model_, GetAnchoredMessageText())
+        .WillRepeatedly(ReturnRef(mock_string_));
+    EXPECT_CALL(mock_model_, GetAnchoredMessageIcon())
+        .WillRepeatedly(ReturnRef(no_anchored_message_icon_));
+    EXPECT_CALL(mock_model_, GetAnchoredMessageExpandableContent())
+        .WillRepeatedly(ReturnRef(no_expandable_content_));
+    EXPECT_CALL(mock_model_, GetAnchoredMessageActionIconType())
+        .WillRepeatedly(Return(AnchoredMessageActionIconType::kNone));
+    page_action_view_->OnPageActionModelChanged(mock_model_);
+    return page_action_view_->GetAnchoredMessageForTesting();
+  }
 
  protected:
   testing::NiceMock<MockIconLabelViewDelegate> icon_label_view_delegate_;
@@ -221,11 +261,14 @@ class PageActionViewTest : public ChromeViewsTestBase {
 
   // Mock model and associated placeholder data.
   testing::NiceMock<MockPageActionModel> mock_model_;
-  const ui::ImageModel mock_image_ =
-      ui::ImageModel::FromVectorIcon(vector_icons::kBackArrowIcon,
-                                     ui::kColorSysPrimary,
-                                     kDefaultIconSize);
+  const ui::ImageModel mock_image_ = ui::ImageModel::FromVectorIcon(
+      features::IsRoundedIconsEnabled() ? vector_icons::kArrowBackIcon
+                                        : vector_icons::kBackArrowOldIcon,
+      ui::kColorSysPrimary,
+      kDefaultIconSize);
   std::u16string mock_string_ = kTestText;
+  std::optional<ui::ImageModel> no_anchored_message_icon_;
+  std::optional<AnchoredMessageExpandableContent> no_expandable_content_;
 
   const int view_icon_size_ = kDefaultIconSize;
 };
@@ -239,7 +282,7 @@ TEST_F(PageActionViewTest, ViewHasCorrectElementIdentifier) {
       PageActionViewParams{
           .icon_size = view_icon_size(),
           .icon_label_bubble_delegate = &icon_label_view_delegate_},
-      kCustomIdentifier);
+      PageActionIconType::kLensOverlay, kCustomIdentifier);
 
   EXPECT_EQ(view_with_id->GetProperty(views::kElementIdentifierKey),
             kCustomIdentifier);
@@ -248,10 +291,11 @@ TEST_F(PageActionViewTest, ViewHasCorrectElementIdentifier) {
 // Tests that calling Show/Hide on an inactive controller will not affect the
 // view.
 TEST_F(PageActionViewWithControllerTest, ViewIgnoresInactiveController) {
-  // Use an always-active tab to ensure consistent visibility updates.
-  AlwaysActiveTabInterface tab(&profile_);
-  auto controller_a = NewPageActionController(tab);
-  auto controller_b = NewPageActionController(tab);
+  // Use always-active tabs to ensure consistent visibility updates.
+  AlwaysActiveTabInterface tab_a;
+  AlwaysActiveTabInterface tab_b;
+  auto controller_a = NewPageActionController(tab_a);
+  auto controller_b = NewPageActionController(tab_b);
   actions::ActionItem* item = action_item();
   item->SetEnabled(true);
   item->SetVisible(true);
@@ -293,6 +337,103 @@ TEST_F(PageActionViewWithControllerTest, NoActiveController) {
 
   view->OnNewActiveController(nullptr);
   EXPECT_FALSE(view->GetVisible());
+}
+
+TEST_F(PageActionViewWithControllerTest,
+       AnchoredMessagePersistsOnSameActiveController) {
+  AlwaysActiveTabInterface tab_a;
+  AlwaysActiveTabInterface tab_b;
+  auto controller_a = NewPageActionController(tab_a);
+  auto controller_b = NewPageActionController(tab_b);
+
+  actions::ActionItem* item = action_item();
+  item->SetEnabled(true);
+  item->SetVisible(true);
+  item->SetText(kTestText);
+
+  PageActionView* view = page_action_view();
+  view->OnNewActiveController(controller_a.get());
+  controller_a->Show(kTestPageActionId);
+  controller_a->SetAnchoredMessageText(kTestPageActionId, kTestText);
+  controller_a->ShowAnchoredMessage(kTestPageActionId, {});
+
+  AnchoredMessageBubbleView* bubble = view->GetAnchoredMessageForTesting();
+  ASSERT_TRUE(bubble);
+  EXPECT_TRUE(view->IsAnchoredMessageVisible());
+
+  view->OnNewActiveController(controller_a.get());
+  EXPECT_TRUE(view->IsAnchoredMessageVisible());
+  ASSERT_EQ(view->GetAnchoredMessageForTesting(), bubble);
+
+  views::test::WidgetDestroyedWaiter destroyed_waiter(bubble->GetWidget());
+  view->OnNewActiveController(controller_b.get());
+  EXPECT_FALSE(view->GetAnchoredMessageForTesting());
+  destroyed_waiter.Wait();
+}
+
+// Verifies that if an animation ends after the active controller has
+// been reset to nullptr, the deferred task does not crash.
+TEST_F(PageActionViewWithControllerTest,
+       AnimationEndedAfterControllerResetDoesNotCrash) {
+  AlwaysActiveTabInterface tab(&profile_);
+  auto controller = NewPageActionController(tab);
+
+  actions::ActionItem* item = action_item();
+  item->SetEnabled(true);
+  item->SetVisible(true);
+  item->SetText(kTestText);
+
+  PageActionView* view = page_action_view();
+  view->OnNewActiveController(controller.get());
+  controller->Show(kTestPageActionId);
+  controller->ShowSuggestionChip(kTestPageActionId, {.should_animate = false});
+  EXPECT_TRUE(view->GetVisible());
+  EXPECT_TRUE(view->IsChipVisible());
+
+  view->OnNewActiveController(nullptr);
+  EXPECT_FALSE(view->GetVisible());
+
+  view->AnimationEnded(nullptr);
+
+  // Post a callback to the same sequence.
+  base::test::TestFuture<void> future;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(PageActionViewWithControllerTest,
+       HiddenAnchoredMessageClosesOnControllerChange) {
+  gfx::ScopedAnimationDurationScaleMode non_zero(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+
+  FakeTabInterface tab(&profile_);
+  tab.Activate();
+  auto controller = NewPageActionController(tab);
+
+  actions::ActionItem* item = action_item();
+  item->SetEnabled(true);
+  item->SetVisible(true);
+  item->SetText(kTestText);
+
+  PageActionView* view = page_action_view();
+  view->OnNewActiveController(controller.get());
+  controller->Show(kTestPageActionId);
+  controller->SetAnchoredMessageText(kTestPageActionId, kTestText);
+  controller->ShowAnchoredMessage(kTestPageActionId, {});
+
+  AnchoredMessageBubbleView* bubble = view->GetAnchoredMessageForTesting();
+  ASSERT_TRUE(bubble);
+  views::test::WidgetDestroyedWaiter destroyed_waiter(bubble->GetWidget());
+
+  // Simulates the tab being deactivated while the message should still show.
+  tab.Deactivate();
+  EXPECT_FALSE(view->IsAnchoredMessageVisible());
+  EXPECT_EQ(view->GetAnchoredMessageForTesting(), bubble);
+
+  view->OnNewActiveController(nullptr);
+  EXPECT_FALSE(view->GetAnchoredMessageForTesting());
+  destroyed_waiter.Wait();
 }
 
 TEST_F(PageActionViewTest, Visibility) {
@@ -362,15 +503,107 @@ TEST_F(PageActionViewTest, ChipStateUpdatesForegroundColor) {
   EXPECT_EQ(page_action_view()->GetCurrentTextColor(), expected_color);
 }
 
+// `SetEnabled(false)` paints the same visual state as an inactive Mac window.
+TEST_F(PageActionViewTest, ChipProvidesInactiveColors) {
+  const auto icon_image = ui::ImageModel::FromVectorIcon(
+      vector_icons::kBackArrowOldIcon, ui::kColorSysPrimary, view_icon_size());
+  EXPECT_CALL(*model(), GetImage()).WillRepeatedly(ReturnRef(icon_image));
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), ShouldShowSuggestionChip())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), GetText()).WillRepeatedly(ReturnRef(kTestText));
+  page_action_view()->OnPageActionModelChanged(*model());
+  ASSERT_TRUE(page_action_view()->IsChipVisible());
+
+  EXPECT_EQ(page_action_view()->GetImageModel(views::Button::STATE_DISABLED),
+            ui::ImageModel::FromVectorIcon(
+                vector_icons::kBackArrowOldIcon,
+                kColorOmniboxIconForegroundTonalInactive, view_icon_size()));
+  page_action_view()->SetEnabled(false);
+  EXPECT_EQ(page_action_view()->GetCurrentTextColor(),
+            page_action_view()->GetColorProvider()->GetColor(
+                kColorOmniboxIconForegroundTonalInactive));
+}
+
+// `SetEnabled(false)` paints the same visual state as an inactive Mac window.
+TEST_F(PageActionViewTest, IconProvidesInactiveColors) {
+  const auto icon_image = ui::ImageModel::FromVectorIcon(
+      vector_icons::kBackArrowOldIcon, ui::kColorSysPrimary, view_icon_size());
+  EXPECT_CALL(*model(), GetImage()).WillRepeatedly(ReturnRef(icon_image));
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), ShouldShowSuggestionChip())
+      .WillRepeatedly(Return(false));
+  page_action_view()->OnPageActionModelChanged(*model());
+  ASSERT_FALSE(page_action_view()->IsChipVisible());
+
+  EXPECT_EQ(page_action_view()->GetImageModel(views::Button::STATE_DISABLED),
+            ui::ImageModel::FromVectorIcon(vector_icons::kBackArrowOldIcon,
+                                           kColorOmniboxActionIconInactive,
+                                           view_icon_size()));
+  page_action_view()->SetEnabled(false);
+  EXPECT_EQ(page_action_view()->GetCurrentTextColor(),
+            page_action_view()->GetColorProvider()->GetColor(
+                kColorOmniboxActionIconInactive));
+}
+
+TEST_F(PageActionViewTest, NonVectorIconProvidesDisabledImage) {
+  const auto icon_image =
+      ui::ImageModel::FromImageSkia(gfx::test::CreateImageSkia(16));
+  EXPECT_CALL(*model(), GetImage()).WillRepeatedly(ReturnRef(icon_image));
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  page_action_view()->OnPageActionModelChanged(*model());
+
+  const std::optional<ui::ImageModel> disabled_image =
+      page_action_view()->GetImageModel(views::Button::STATE_DISABLED);
+  ASSERT_TRUE(disabled_image.has_value() && disabled_image->IsImage());
+  EXPECT_LT(SkColorGetA(disabled_image->GetImage().AsBitmap().getColor(0, 0)),
+            SK_AlphaOPAQUE);
+}
+
 TEST_F(PageActionViewTest, SuggestionText) {
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
   EXPECT_CALL(*model(), GetText()).WillRepeatedly(ReturnRef(kTestText));
   page_action_view()->OnPageActionModelChanged(*model());
   EXPECT_EQ(page_action_view()->GetText(), kTestText);
 }
 
 TEST_F(PageActionViewTest, TooltipText) {
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
   EXPECT_CALL(*model(), GetTooltipText()).WillRepeatedly(ReturnRef(kTestText));
   page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_EQ(page_action_view()->GetTooltipText(), kTestText);
+}
+
+TEST_F(PageActionViewTest, TooltipTextWithAnchoredMessage) {
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), GetTooltipText()).WillRepeatedly(ReturnRef(kTestText));
+  page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_EQ(page_action_view()->GetTooltipText(), kTestText);
+
+  std::u16string anchored_text = u"Test Anchored Message";
+  std::optional<ui::ImageModel> icon = std::nullopt;
+  std::optional<AnchoredMessageExpandableContent> content = std::nullopt;
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), GetAnchoredMessageText())
+      .WillRepeatedly(ReturnRef(anchored_text));
+  EXPECT_CALL(*model(), GetAnchoredMessageIcon())
+      .WillRepeatedly(ReturnRef(icon));
+  EXPECT_CALL(*model(), GetAnchoredMessageExpandableContent())
+      .WillRepeatedly(ReturnRef(content));
+  EXPECT_CALL(*model(), GetAnchoredMessageActionIconType())
+      .WillRepeatedly(Return(AnchoredMessageActionIconType::kNone));
+
+  page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_TRUE(page_action_view()->IsAnchoredMessageVisible());
+  EXPECT_EQ(page_action_view()->GetTooltipText(),
+            l10n_util::GetStringFUTF16(IDS_PAGE_ACTION_ANCHORED_MESSAGE_SHOWING,
+                                       kTestText));
+
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(false));
+  page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_FALSE(page_action_view()->IsAnchoredMessageVisible());
   EXPECT_EQ(page_action_view()->GetTooltipText(), kTestText);
 }
 
@@ -396,6 +629,57 @@ TEST_F(PageActionViewTest, Highlight) {
   EXPECT_FALSE(ink_drop->GetHighlighted());
 }
 
+TEST_F(PageActionViewTest, AnchoredMessageUpdatesBackground) {
+  auto scoped_mode = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+      gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+
+  views::InkDropHost* const ink_drop =
+      views::InkDrop::Get(page_action_view()->ink_drop_view());
+
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), ShouldShowSuggestionChip())
+      .WillRepeatedly(Return(false));
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(true));
+  std::u16string test_message = u"Message";
+  EXPECT_CALL(*model(), GetAnchoredMessageText())
+      .WillRepeatedly(ReturnRef(test_message));
+
+  std::optional<ui::ImageModel> mock_icon;
+  EXPECT_CALL(*model(), GetAnchoredMessageIcon())
+      .WillRepeatedly(ReturnRef(mock_icon));
+
+  std::optional<AnchoredMessageExpandableContent> mock_content;
+  EXPECT_CALL(*model(), GetAnchoredMessageExpandableContent())
+      .WillRepeatedly(ReturnRef(mock_content));
+
+  EXPECT_CALL(*model(), GetAnchoredMessageActionIconType())
+      .WillRepeatedly(Return(AnchoredMessageActionIconType::kNone));
+
+  page_action_view()->OnPageActionModelChanged(*model());
+
+  ASSERT_TRUE(page_action_view()->IsAnchoredMessageVisible());
+  ASSERT_NE(page_action_view()->GetBackground(), nullptr);
+  EXPECT_EQ(page_action_view()->GetBackground()->color().ResolveToSkColor(
+                page_action_view()->GetColorProvider()),
+            page_action_view()->GetColorProvider()->GetColor(
+                kColorOmniboxIconBackgroundTonal));
+  EXPECT_EQ(page_action_view()->GetForegroundColorForTesting(),
+            page_action_view()->GetColorProvider()->GetColor(
+                kColorOmniboxIconForegroundTonal));
+  EXPECT_FALSE(ink_drop->GetHighlighted());
+
+  // Close the anchored message.
+  page_action_view()->GetAnchoredMessageForTesting()->GetWidget()->Close();
+
+  ASSERT_FALSE(page_action_view()->IsAnchoredMessageVisible());
+  EXPECT_EQ(page_action_view()->GetBackground(), nullptr);
+  EXPECT_NE(page_action_view()->GetForegroundColorForTesting(),
+            page_action_view()->GetColorProvider()->GetColor(
+                kColorOmniboxIconForegroundTonal));
+  EXPECT_FALSE(ink_drop->GetHighlighted());
+}
+
 // Regression test to ensure proper clean up when the view is destroyed while
 // highlighted.
 TEST_F(PageActionViewTest, HandleDestructionWhileHighlighted) {
@@ -416,9 +700,12 @@ TEST_F(PageActionViewTest, OnThemeChangedUpdatesIconImage) {
   // If the default size is the intended icon size, this test is useless.
   const int kOriginalIconSize = view_icon_size() + 1;
   auto icon_image = ui::ImageModel::FromVectorIcon(
-      vector_icons::kBackArrowIcon, ui::kColorSysPrimary, kOriginalIconSize);
+      features::IsRoundedIconsEnabled() ? vector_icons::kArrowBackIcon
+                                        : vector_icons::kBackArrowOldIcon,
+      ui::kColorSysPrimary, kOriginalIconSize);
   EXPECT_CALL(*model(), GetImage()).WillRepeatedly(ReturnRef(icon_image));
 
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
   page_action_view()->OnPageActionModelChanged(*model());
   EXPECT_EQ(page_action_view()
                 ->GetImageModel(views::Button::STATE_NORMAL)
@@ -446,6 +733,7 @@ TEST_F(PageActionViewTest, UpdateIconImageHandlesDifferentImageTypes) {
   EXPECT_CALL(*model(), GetImage()).WillRepeatedly(ReturnRef(bitmap_image));
 
   // Trigger the icon update.
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
   page_action_view()->OnPageActionModelChanged(*model());
 
   // Check that the image model in the PageActionView is correctly set and is
@@ -467,7 +755,9 @@ TEST_F(PageActionViewTest, ChipCornerRadiiConsistentForVectorAndBitmapIcons) {
       ui::ImageModel::FromImage(gfx::Image::CreateFrom1xBitmap(bitmap));
 
   const ui::ImageModel vector_image = ui::ImageModel::FromVectorIcon(
-      vector_icons::kBackArrowIcon, ui::kColorSysPrimary, kDefaultIconSize);
+      features::IsRoundedIconsEnabled() ? vector_icons::kArrowBackIcon
+                                        : vector_icons::kBackArrowOldIcon,
+      ui::kColorSysPrimary, kDefaultIconSize);
 
   EXPECT_CALL(*model(), ShouldShowSuggestionChip())
       .WillRepeatedly(Return(true));
@@ -558,6 +848,168 @@ TEST_F(PageActionViewTest, ChipExpandedCallbackNoAnimation) {
   second_loop.Run();
 }
 
+TEST_F(PageActionViewTest, AnchoredMessageChipClickCallbackOrder) {
+  base::MockCallback<base::RepeatingCallback<void(PageActionTrigger)>>
+      click_callback;
+  base::MockCallback<base::RepeatingClosure> close_callback;
+
+  page_action_view()->SetClickCallback(click_callback.Get());
+  page_action_view()->SetAnchoredMessageCloseCallback(close_callback.Get());
+
+  testing::InSequence s;
+  EXPECT_CALL(click_callback, Run(PageActionTrigger::kMouse));
+  EXPECT_CALL(close_callback, Run());
+
+  page_action_view()->AnchoredMessageChipClick();
+}
+
+TEST_F(PageActionViewTest, AnchoredMessageCloseOnDeactivateNoCrash) {
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(true));
+
+  std::u16string text = u"Test Anchored Message";
+  std::optional<ui::ImageModel> icon = std::nullopt;
+  std::optional<AnchoredMessageExpandableContent> content = std::nullopt;
+
+  EXPECT_CALL(*model(), GetAnchoredMessageText())
+      .WillRepeatedly(ReturnRef(text));
+  EXPECT_CALL(*model(), GetAnchoredMessageIcon())
+      .WillRepeatedly(ReturnRef(icon));
+  EXPECT_CALL(*model(), GetAnchoredMessageExpandableContent())
+      .WillRepeatedly(ReturnRef(content));
+  EXPECT_CALL(*model(), GetAnchoredMessageActionIconType())
+      .WillRepeatedly(Return(AnchoredMessageActionIconType::kNone));
+
+  // Show anchored message
+  page_action_view()->OnPageActionModelChanged(*model());
+  ASSERT_TRUE(page_action_view()->IsAnchoredMessageVisible());
+
+  // Get bubble widget
+  views::Widget* bubble_widget =
+      page_action_view()->GetAnchoredMessageForTesting()->GetWidget();
+  ASSERT_TRUE(bubble_widget);
+
+  page_action_view()->GetAnchoredMessageForTesting()->set_close_on_deactivate(
+      true);
+#if BUILDFLAG(IS_MAC)
+  bubble_widget->Activate();
+  // Deactivate the bubble widget by activating the parent widget.
+  widget()->Activate();
+
+  // Wait for the deferred close task to execute.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !page_action_view()->IsAnchoredMessageVisible(); }));
+#else
+  // Close the bubble widget directly. On non-Mac Aura platforms, simulating
+  // native activation loss during unit tests is unreliable due to window
+  // manager constraints, but calling CloseWithReason(kLostFocus) executes the
+  // exact same deactivation close codepath.
+  bubble_widget->CloseWithReason(views::Widget::ClosedReason::kLostFocus);
+
+  // Since CloseWithReason is synchronous on non-Mac, verify visibility
+  // immediately.
+  EXPECT_FALSE(page_action_view()->IsAnchoredMessageVisible());
+#endif
+}
+
+TEST_F(PageActionViewTest, AnchoredMessageCreateBeforeAsyncDestroy) {
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(true));
+
+  std::u16string text = u"Test message";
+  std::optional<ui::ImageModel> icon = std::nullopt;
+  std::optional<AnchoredMessageExpandableContent> content = std::nullopt;
+
+  EXPECT_CALL(*model(), GetAnchoredMessageText())
+      .WillRepeatedly(ReturnRef(text));
+  EXPECT_CALL(*model(), GetAnchoredMessageIcon())
+      .WillRepeatedly(ReturnRef(icon));
+  EXPECT_CALL(*model(), GetAnchoredMessageExpandableContent())
+      .WillRepeatedly(ReturnRef(content));
+  EXPECT_CALL(*model(), GetAnchoredMessageActionIconType())
+      .WillRepeatedly(Return(AnchoredMessageActionIconType::kNone));
+
+  // 1. Show the first bubble.
+  page_action_view()->OnPageActionModelChanged(*model());
+  ASSERT_TRUE(page_action_view()->IsAnchoredMessageVisible());
+
+  views::Widget* first_bubble_widget =
+      page_action_view()->GetAnchoredMessageForTesting()->GetWidget();
+  ASSERT_TRUE(first_bubble_widget);
+
+  // 2. Close the first bubble, which posts the deferred destroy task.
+  first_bubble_widget->CloseWithReason(views::Widget::ClosedReason::kLostFocus);
+
+  // 3. Immediately show a second bubble (before the task runs).
+  page_action_view()->OnPageActionModelChanged(*model());
+  ASSERT_TRUE(page_action_view()->IsAnchoredMessageVisible());
+
+  views::Widget* second_bubble_widget =
+      page_action_view()->GetAnchoredMessageForTesting()->GetWidget();
+  ASSERT_TRUE(second_bubble_widget);
+  ASSERT_NE(first_bubble_widget, second_bubble_widget);
+
+  // 4. Flush the task queue to run the first bubble's deferred close task
+  // and verify it does not close the second bubble.
+  base::RunLoop run_loop;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+
+  // 5. Verify the second bubble remains visible and was NOT deleted by the
+  // first task.
+  EXPECT_TRUE(page_action_view()->IsAnchoredMessageVisible());
+  EXPECT_EQ(second_bubble_widget,
+            page_action_view()->GetAnchoredMessageForTesting()->GetWidget());
+}
+
+TEST_F(PageActionViewTest, AnchoredMessageAnimation) {
+  gfx::ScopedAnimationDurationScaleMode non_zero(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+
+  AnchoredMessageBubbleView* bubble = ShowTestAnchoredMessage();
+  ASSERT_TRUE(bubble);
+  views::View* frame = bubble->GetBubbleFrameView();
+  ASSERT_TRUE(frame->layer());
+  EXPECT_EQ(frame->layer()->GetTargetOpacity(), 1.0f);
+
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(false));
+  page_action_view()->OnPageActionModelChanged(*model());
+
+  EXPECT_EQ(frame->layer()->GetTargetOpacity(), 0.0f);
+  EXPECT_FALSE(page_action_view()->IsAnchoredMessageVisible());
+  EXPECT_EQ(page_action_view()->GetAnchoredMessageForTesting(), bubble);
+
+  frame->layer()->GetAnimator()->StopAnimating();
+  EXPECT_FALSE(page_action_view()->GetAnchoredMessageForTesting());
+}
+
+TEST_F(PageActionViewTest, AnchoredMessageAnimatesOutWhenPageActionHidden) {
+  gfx::ScopedAnimationDurationScaleMode non_zero(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+
+  AnchoredMessageBubbleView* bubble = ShowTestAnchoredMessage();
+  ASSERT_TRUE(bubble);
+  views::View* frame = bubble->GetBubbleFrameView();
+  views::Widget* bubble_widget = bubble->GetWidget();
+  views::test::WidgetDestroyedWaiter destroyed_waiter(bubble_widget);
+
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(false));
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(false));
+  page_action_view()->OnPageActionModelChanged(*model());
+
+  EXPECT_FALSE(page_action_view()->IsAnchoredMessageVisible());
+  EXPECT_TRUE(bubble_widget->IsVisible());
+  EXPECT_EQ(frame->layer()->GetTargetOpacity(), 0.0f);
+
+  frame->layer()->GetAnimator()->StopAnimating();
+  destroyed_waiter.Wait();
+}
+
 class PageActionViewTriggerTest : public PageActionViewTest {
  public:
   PageActionViewTriggerTest() = default;
@@ -617,6 +1069,40 @@ TEST_F(PageActionViewTriggerTest, PageActionGestureTriggerPropagation) {
   page_action_view()->NotifyClick(ui::test::TestEvent(EventType::kGestureTap));
   EXPECT_EQ(1, gesture_trigger_count());
   EXPECT_EQ(1, TotalTriggerCount());
+}
+
+TEST_F(PageActionViewTriggerTest,
+       ClickWhenAnchoredMessageVisibleDowngradesWithoutTriggeringAction) {
+  base::MockCallback<base::RepeatingClosure> downgrade_callback;
+  page_action_view()->SetAnchoredMessageDowngradeCallback(
+      downgrade_callback.Get());
+
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), GetActionItemIsShowingBubble())
+      .WillRepeatedly(Return(false));
+  EXPECT_CALL(*model(), ShouldShowAnchoredMessage())
+      .WillRepeatedly(Return(true));
+
+  std::u16string text = u"Test Anchored Message";
+  std::optional<ui::ImageModel> icon = std::nullopt;
+  std::optional<AnchoredMessageExpandableContent> content = std::nullopt;
+
+  EXPECT_CALL(*model(), GetAnchoredMessageText())
+      .WillRepeatedly(ReturnRef(text));
+  EXPECT_CALL(*model(), GetAnchoredMessageIcon())
+      .WillRepeatedly(ReturnRef(icon));
+  EXPECT_CALL(*model(), GetAnchoredMessageExpandableContent())
+      .WillRepeatedly(ReturnRef(content));
+  EXPECT_CALL(*model(), GetAnchoredMessageActionIconType())
+      .WillRepeatedly(Return(AnchoredMessageActionIconType::kNone));
+
+  page_action_view()->OnPageActionModelChanged(*model());
+  ASSERT_TRUE(page_action_view()->IsAnchoredMessageVisible());
+
+  EXPECT_CALL(downgrade_callback, Run()).Times(1);
+  views::test::InteractionTestUtilSimulatorViews::PressButton(
+      page_action_view(), ui::test::InteractionTestUtil::InputType::kMouse);
+  EXPECT_EQ(0, TotalTriggerCount());
 }
 
 TEST_F(PageActionViewTriggerTest, PageActionTriggersOnKeyboardClick) {
@@ -914,6 +1400,113 @@ INSTANTIATE_TEST_SUITE_P(
           NOTREACHED();
       }
     });
+
+TEST_F(PageActionViewTest, CollapsedDueToSpaceMetrics) {
+  base::HistogramTester histogram_tester;
+
+  // 1. Show the chip in a large widget.
+  widget()->SetSize(gfx::Size(400, 100));
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), ShouldShowSuggestionChip())
+      .WillRepeatedly(Return(true));
+  page_action_view()->OnPageActionModelChanged(*model());
+  page_action_view()->GetWidget()->LayoutRootViewIfNecessary();
+
+  EXPECT_TRUE(page_action_view()->GetVisible());
+  EXPECT_TRUE(page_action_view()->IsChipVisible());
+
+  // Verify no metrics logged yet (because it is expanded).
+  histogram_tester.ExpectTotalCount(
+      "PageActionController.Chip.CollapsedDueToSpace.ActionType", 0);
+  histogram_tester.ExpectUniqueSample(
+      "PageActionController.ChipCollapseAnalysisCount.ActionType",
+      PageActionIconType::kLensOverlay, 1);
+
+  // 2. Hide the VIEW completely (not just the chip).
+  // This resets the flag and also allows us to change bounds while invisible.
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(false));
+  page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_FALSE(page_action_view()->GetVisible());
+
+  // 3. Resize the widget to be small.
+  int min_width = page_action_view()->GetMinimumSize().width();
+  widget()->SetSize(gfx::Size(min_width, 100));
+
+  // 4. Show the view and the chip again.
+  // When it becomes visible, it should be laid out at the new small size,
+  // triggering OnBoundsChanged and logging the metric.
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+  EXPECT_CALL(*model(), ShouldShowSuggestionChip())
+      .WillRepeatedly(Return(true));
+  page_action_view()->OnPageActionModelChanged(*model());
+
+  page_action_view()->GetWidget()->LayoutRootViewIfNecessary();
+
+  EXPECT_TRUE(page_action_view()->GetVisible());
+  EXPECT_TRUE(page_action_view()->IsChipVisible());
+  EXPECT_LE(page_action_view()->width(), min_width);
+
+  // Verify metrics.
+  histogram_tester.ExpectUniqueSample(
+      "PageActionController.Chip.CollapsedDueToSpace.ActionType",
+      PageActionIconType::kLensOverlay, 1);
+  histogram_tester.ExpectUniqueSample(
+      "PageActionController.ChipCollapseAnalysisCount.ActionType",
+      PageActionIconType::kLensOverlay, 2);
+
+  histogram_tester.ExpectTotalCount(
+      "PageActionController.Chip.CollapsedDueToSpace.PreferredWidth", 1);
+  std::vector<base::Bucket> buckets = histogram_tester.GetAllSamples(
+      "PageActionController.Chip.CollapsedDueToSpace.PreferredWidth");
+  ASSERT_EQ(buckets.size(), 1u);
+  EXPECT_GT(buckets[0].min, 0);
+}
+
+TEST_F(PageActionViewTest, SlideAndCrossfadeAnimationPropagated) {
+  ON_CALL(*model(), GetVisible()).WillByDefault(Return(true));
+  ON_CALL(*model(), GetAnimationStyle())
+      .WillByDefault(Return(PageActionAnimationStyle::kSlideAndCrossfade));
+  ON_CALL(*model(), GetShowTrailingIcon()).WillByDefault(Return(false));
+
+  const ui::ImageModel trailing_icon = ui::ImageModel::FromVectorIcon(
+      vector_icons::kArrowForwardIcon, ui::kColorSysPrimary, view_icon_size());
+  ON_CALL(*model(), GetTrailingImage()).WillByDefault(Return(trailing_icon));
+
+  page_action_view()->OnPageActionModelChanged(*model());
+
+  EXPECT_EQ(page_action_view()->animation_style(),
+            IconLabelBubbleView::AnimationStyle::kSlideAndCrossfade);
+}
+
+TEST_F(PageActionViewTest, DoesNotFlipNonVectorIconInRtl) {
+  EXPECT_CALL(*model(), GetVisible()).WillRepeatedly(Return(true));
+
+  // Vector icons should flip in RTL.
+  page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_TRUE(page_action_view()
+                  ->GetImageContainerView()
+                  ->GetFlipCanvasOnPaintForRTLUI());
+
+  // Non-vector (bitmap/favicon) icons should not flip in RTL.
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(kDefaultIconSize, kDefaultIconSize);
+  const ui::ImageModel bitmap_image =
+      ui::ImageModel::FromImage(gfx::Image::CreateFrom1xBitmap(bitmap));
+  EXPECT_CALL(*model(), GetImage()).WillRepeatedly(ReturnRef(bitmap_image));
+  page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_FALSE(page_action_view()
+                   ->GetImageContainerView()
+                   ->GetFlipCanvasOnPaintForRTLUI());
+
+  // Switching back to a vector icon should re-enable RTL flipping.
+  const ui::ImageModel vector_image = ui::ImageModel::FromVectorIcon(
+      vector_icons::kArrowBackIcon, ui::kColorSysPrimary, kDefaultIconSize);
+  EXPECT_CALL(*model(), GetImage()).WillRepeatedly(ReturnRef(vector_image));
+  page_action_view()->OnPageActionModelChanged(*model());
+  EXPECT_TRUE(page_action_view()
+                  ->GetImageContainerView()
+                  ->GetFlipCanvasOnPaintForRTLUI());
+}
 
 }  // namespace
 }  // namespace page_actions

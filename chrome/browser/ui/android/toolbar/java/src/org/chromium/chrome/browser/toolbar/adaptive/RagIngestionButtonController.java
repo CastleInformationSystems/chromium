@@ -45,19 +45,24 @@ public class RagIngestionButtonController implements ButtonDataProvider, RagInge
         
         Drawable icon = AppCompatResources.getDrawable(context, R.drawable.ic_rag_ingestion_24);
         
-        mButtonData = new ButtonDataImpl(
-                /* canShow= */ false,
-                /* drawable= */ icon,
-                /* onClickListener= */ (view) -> { 
-                    if (mCurrentBridge != null) mCurrentBridge.handleIconClick(); 
-                },
-                /* contentDescription= */ "RAG Ingestion",
-                /* supportsTinting= */ false,
-                /* iphCommandBuilder= */ null,
-                /* isEnabled= */ true,
-                /* buttonVariant= */ AdaptiveToolbarButtonVariant.RAG_INGESTION,
-                /* tooltipTextResId= */ 0
-        );
+        // 159: ButtonDataImpl takes a ButtonSpec, built here with the values M147 passed to the
+        // old 9-argument constructor (no IPH, no tooltip).
+        mButtonData =
+                new ButtonDataImpl(
+                        /* canShow= */ false,
+                        /* isEnabled= */ true,
+                        new ButtonData.ButtonSpec.Builder(
+                                        /* drawable= */ icon,
+                                        /* contentDescription= */ "RAG Ingestion",
+                                        /* supportsTinting= */ false)
+                                .setOnClickListener(
+                                        (view) -> {
+                                            if (mCurrentBridge != null) {
+                                                mCurrentBridge.handleIconClick();
+                                            }
+                                        })
+                                .setButtonVariant(AdaptiveToolbarButtonVariant.RAG_INGESTION)
+                                .build());
 
         mTabSupplier.addObserver(mTabCallback, 1 /* NOTIFY_ON_ADD */);
     }

@@ -29,8 +29,9 @@ public class Profile implements BrowserContextHandle {
 
     private boolean mDestroyNotified;
 
+    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
     @CalledByNative
-    private Profile(long nativeProfile, @Nullable OtrProfileId otrProfileId) {
+    Profile(long nativeProfile, @Nullable OtrProfileId otrProfileId) {
         mNativeProfile = nativeProfile;
         mOtrProfileId = otrProfileId;
     }
@@ -79,6 +80,14 @@ public class Profile implements BrowserContextHandle {
 
     public Profile getOriginalProfile() {
         return ProfileJni.get().getOriginalProfile(mNativeProfile);
+    }
+
+    /**
+     * Returns the creation time of the profile in milliseconds since Unix epoch. Directly
+     * comparable with the value returned from `System.currentTimeMillis()`
+     */
+    public long getCreationTime() {
+        return ProfileJni.get().getCreationTime(mNativeProfile);
     }
 
     /** Return whether this Profile represents the initially created "Default" Profile. */
@@ -260,6 +269,8 @@ public class Profile implements BrowserContextHandle {
         @Nullable Profile fromWebContents(@Nullable WebContents webContents);
 
         Profile getOriginalProfile(long ptr);
+
+        long getCreationTime(long ptr);
 
         boolean isInitialProfile(long ptr);
 

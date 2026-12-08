@@ -16,6 +16,7 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/idle/scoped_set_idle_state.h"
 
 namespace smart_restart {
 namespace {
@@ -71,6 +72,7 @@ class SmartRestartMetricsObserverTest : public testing::Test {
   void set_browser_count(size_t count) { browser_count_ = count; }
 
  protected:
+  ui::ScopedSetIdleState scoped_idle_state_{ui::IDLE_STATE_ACTIVE};
   base::test::TaskEnvironment task_environment_;
   FakeUpgradeDetector upgrade_detector_;
   TestingProfileManager profile_manager_;
@@ -87,14 +89,14 @@ TEST_F(SmartRestartMetricsObserverTest, RecordZeroWindowDuration) {
 
   // 2. Simulate entering "Zero Window" state.
   set_browser_count(0);
-  observer_->OnBrowserRemoved(nullptr);
+  observer_->OnBrowserClosed(nullptr);
 
   // 3. Advance time to simulate a 1-minute background duration.
   task_environment_.FastForwardBy(base::Minutes(1));
 
   // 4. End the "Zero Window" state.
   set_browser_count(1);
-  observer_->OnBrowserAdded(nullptr);
+  observer_->OnBrowserCreated(nullptr);
 
   // 5. Verify that the duration was recorded correctly.
   histogram_tester.ExpectUniqueTimeSample("Session.ZeroWindowDuration",
@@ -110,14 +112,14 @@ TEST_F(SmartRestartMetricsObserverTest, RecordZeroWindowDurationWithUpdate) {
 
   // 2. Enter Zero Window state.
   set_browser_count(0);
-  observer_->OnBrowserRemoved(nullptr);
+  observer_->OnBrowserClosed(nullptr);
 
   // 3. Advance time.
   task_environment_.FastForwardBy(base::Minutes(5));
 
   // 4. Exit Zero Window state.
   set_browser_count(1);
-  observer_->OnBrowserAdded(nullptr);
+  observer_->OnBrowserCreated(nullptr);
 
   // 5. Verify both metrics.
   histogram_tester.ExpectUniqueTimeSample("Session.ZeroWindowDuration",
@@ -125,7 +127,7 @@ TEST_F(SmartRestartMetricsObserverTest, RecordZeroWindowDurationWithUpdate) {
   histogram_tester.ExpectUniqueTimeSample(
       "Session.ZeroWindowDuration.WithUpdate", base::Minutes(5), 1);
   histogram_tester.ExpectUniqueSample(
-      "Session.ZeroWindowDuration.Restartability.5To10Min",
+      "Session.ZeroWindowDuration.RestartabilityV2.5To10Min",
       32 /* kTotalBrowserCountZero */, 1);
 }
 
@@ -137,20 +139,20 @@ TEST_F(SmartRestartMetricsObserverTest, NoRecordIfNotEmpty) {
 
   // 2. Remove one. Count is 1, not 0.
   set_browser_count(1);
-  observer_->OnBrowserRemoved(nullptr);
+  observer_->OnBrowserClosed(nullptr);
 
   task_environment_.FastForwardBy(base::Minutes(1));
 
   // 3. Remove the final browser.
   set_browser_count(0);
-  observer_->OnBrowserRemoved(nullptr);
+  observer_->OnBrowserClosed(nullptr);
 
   // 4. Advance time for 2 minutes.
   task_environment_.FastForwardBy(base::Minutes(2));
 
   // 5. Re-add browser.
   set_browser_count(1);
-  observer_->OnBrowserAdded(nullptr);
+  observer_->OnBrowserCreated(nullptr);
 
   // 6. Only the 2-minute duration should be recorded.
   histogram_tester.ExpectUniqueTimeSample("Session.ZeroWindowDuration",
@@ -162,7 +164,7 @@ TEST_F(SmartRestartMetricsObserverTest, RecordOnDestruction) {
 
   // 1. Enter Zero Window state.
   set_browser_count(0);
-  observer_->OnBrowserRemoved(nullptr);
+  observer_->OnBrowserClosed(nullptr);
 
   // 2. Advance time.
   task_environment_.FastForwardBy(base::Minutes(10));
@@ -215,7 +217,7 @@ TEST_F(SmartRestartMetricsObserverTest, RecordLockedDurationWithUpdate) {
   histogram_tester.ExpectUniqueTimeSample("Session.LockedDuration.WithUpdate",
                                           base::Minutes(30), 1);
   histogram_tester.ExpectUniqueSample(
-      "Session.LockedDuration.Restartability.Over10Min",
+      "Session.LockedDuration.RestartabilityV2.Over10Min",
       32 /* kTotalBrowserCountZero */, 1);
 }
 

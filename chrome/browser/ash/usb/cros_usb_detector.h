@@ -12,18 +12,23 @@
 #include <vector>
 
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/scoped_observation_traits.h"
 #include "chrome/browser/ash/guest_os/guest_id.h"
 #include "chromeos/ash/components/dbus/cicerone/cicerone_client.h"
 #include "chromeos/ash/components/dbus/concierge/concierge_client.h"
-#include "chromeos/ash/components/dbus/vm_plugin_dispatcher/vm_plugin_dispatcher_client.h"
 #include "chromeos/ash/components/disks/disk_mount_manager.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/session_manager/core/session_manager_observer.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/device/public/mojom/usb_enumeration_options.mojom-forward.h"
 #include "services/device/public/mojom/usb_manager.mojom.h"
 #include "services/device/public/mojom/usb_manager_client.mojom.h"
+
+class AccountId;
+class Profile;
 
 namespace ash {
 
@@ -74,22 +79,6 @@ enum UsbSubclassCode : uint8_t {
   USB_COMM_SUBCLASS_NETWORK_CTL = 0x0d,
 };
 
-// Reasons the notification may be closed. These are used in histograms so do
-// not remove/reorder entries. Only add at the end just before kMaxValue. Also
-// remember to update the enum listing in
-// tools/metrics/histograms/histograms.xml.
-enum class CrosUsbNotificationClosed {
-  // The notification was dismissed but not by the user (either automatically
-  // or because the device was unplugged).
-  kUnknown,
-  // The user closed the notification via the close box.
-  kByUser,
-  // The user clicked on the Connect to Linux button of the notification.
-  kConnectToLinux,
-  // Maximum value for the enum.
-  kMaxValue = kConnectToLinux
-};
-
 // Represents a USB device tracked by a CrosUsbDetector instance. The
 // CrosUsbDetector only exposes devices which can be shared with Guest OSes.
 struct CrosUsbDeviceInfo {
@@ -127,8 +116,8 @@ class CrosUsbDeviceObserver : public base::CheckedObserver {
 class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
                         public CiceroneClient::Observer,
                         public ConciergeClient::VmObserver,
-                        public VmPluginDispatcherClient::Observer,
-                        public disks::DiskMountManager::Observer {
+                        public disks::DiskMountManager::Observer,
+                        public session_manager::SessionManagerObserver {
  public:
   // Used to namespace USB notifications to avoid clashes with WebUsbDetector.
   static std::string MakeNotificationId(const std::string& guid);
@@ -217,18 +206,14 @@ class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
   void OnVmStarted(const vm_tools::concierge::VmStartedSignal& signal) override;
   void OnVmStopped(const vm_tools::concierge::VmStoppedSignal& signal) override;
 
-  // VmPluginDispatcherClient::Observer:
-  void OnVmToolsStateChanged(
-      const vm_tools::plugin_dispatcher::VmToolsStateChangedSignal& signal)
-      override;
-  void OnVmStateChanged(
-      const vm_tools::plugin_dispatcher::VmStateChangedSignal& signal) override;
-
   // disks::DiskMountManager::Observer:
   void OnMountEvent(
       disks::DiskMountManager::MountEvent event,
       MountError error_code,
       const disks::DiskMountManager::MountPoint& mount_info) override;
+
+  // session_manager::SessionManagerObserver:
+  void OnUserSessionStarted(bool is_primary_user) override;
 
   // Called after USB device access has been checked.
   void OnDeviceChecked(device::mojom::UsbDeviceInfoPtr device,
@@ -245,6 +230,13 @@ class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
   void OnListAttachedDevices(
       std::vector<device::mojom::UsbDeviceInfoPtr> devices);
 
+  // Detaches the device for `account_id`, the user who started the
+  // operation.
+  void DetachUsbDeviceFromVm(const AccountId& account_id,
+                             const std::string& vm_name,
+                             const std::string& guid,
+                             base::OnceCallback<void(bool success)> callback);
+
   // Attaching a device goes through the flow:
   // AttachUsbDeviceToVm() -> UnmountFilesystems() -> OnUnmountFilesystems()
   //  -> AttachAfterDetach() -> OnAttachUsbDeviceOpened() -> DoVmAttach()
@@ -256,40 +248,47 @@ class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
   // ejecting USB drives. A corresponding mount step when detaching from a VM is
   // not necessary as PermissionBroker reattaches the usb-storage drivers,
   // causing the drive to get mounted as usual.
-  void UnmountFilesystems(const guest_os::GuestId& guest_id,
+  void UnmountFilesystems(const AccountId& account_id,
+                          const guest_os::GuestId& guest_id,
                           const std::string& guid,
                           base::OnceCallback<void(bool success)> callback);
 
-  void OnUnmountFilesystems(const guest_os::GuestId& guest_id,
+  void OnUnmountFilesystems(const AccountId& account_id,
+                            const guest_os::GuestId& guest_id,
                             const std::string& guid,
                             base::OnceCallback<void(bool success)> callback,
                             bool unmount_success);
 
   // Devices will be auto-detached if they are attached to another VM.
-  void AttachAfterDetach(const guest_os::GuestId& guest_id,
+  void AttachAfterDetach(const AccountId& account_id,
+                         const guest_os::GuestId& guest_id,
                          const std::string& guid,
                          base::OnceCallback<void(bool success)> callback,
                          bool detach_success);
 
   // Callback for AttachUsbDeviceToVm after opening a file handler.
-  void OnAttachUsbDeviceOpened(const guest_os::GuestId& guest_id,
+  void OnAttachUsbDeviceOpened(const AccountId& account_id,
+                               const guest_os::GuestId& guest_id,
                                device::mojom::UsbDeviceInfoPtr device,
                                base::OnceCallback<void(bool success)> callback,
                                base::File file);
 
-  void DoVmAttach(const guest_os::GuestId& guest_id,
+  void DoVmAttach(const AccountId& account_id,
+                  const guest_os::GuestId& guest_id,
                   device::mojom::UsbDeviceInfoPtr device_info,
                   base::ScopedFD fd,
                   base::OnceCallback<void(bool success)> callback);
 
   // Callbacks for when the USB device state has been updated.
   void OnUsbDeviceAttachFinished(
+      const AccountId& account_id,
       const guest_os::GuestId& guest_id,
       device::mojom::UsbDeviceInfoPtr device_info,
       base::OnceCallback<void(bool success)> callback,
       std::optional<vm_tools::concierge::AttachUsbDeviceResponse> response);
 
   void AttachUsbDeviceToContainer(
+      const AccountId& account_id,
       const guest_os::GuestId& guest_id,
       uint8_t guest_port,
       const std::string& guid,
@@ -302,6 +301,7 @@ class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
       std::optional<vm_tools::cicerone::AttachUsbToContainerResponse> response);
 
   void DetachUsbDeviceFromContainer(
+      const AccountId& account_id,
       const std::string& vm_name,
       uint8_t guest_port,
       const std::string& guid,
@@ -315,6 +315,7 @@ class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
           response);
 
   void ContainerAttachAfterDetach(
+      const AccountId& account_id,
       const guest_os::GuestId& guest_id,
       uint8_t guest_port,
       const std::string& guid,
@@ -328,7 +329,7 @@ class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
       std::optional<vm_tools::concierge::SuccessFailureResponse> response);
 
   // Returns true when a device should show a notification when attached.
-  bool ShouldShowNotification(const UsbDevice& device);
+  bool ShouldShowNotification(Profile& profile, const UsbDevice& device);
 
   void RelinquishDeviceClaim(const std::string& guid);
 
@@ -357,6 +358,10 @@ class CrosUsbDetector : public device::mojom::UsbDeviceManagerClient,
   std::map<std::string, DeviceClaim> devices_claimed_;
 
   base::ObserverList<CrosUsbDeviceObserver> usb_device_observers_;
+
+  base::ScopedObservation<session_manager::SessionManager,
+                          session_manager::SessionManagerObserver>
+      session_manager_observation_{this};
 
   // Note: This should remain the last member so it'll be destroyed and
   // invalidate its weak pointers before any other members are destroyed.

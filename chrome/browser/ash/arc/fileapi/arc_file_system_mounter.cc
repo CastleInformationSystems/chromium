@@ -5,7 +5,7 @@
 #include "chrome/browser/ash/arc/fileapi/arc_file_system_mounter.h"
 
 #include "base/files/file_path.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "chrome/browser/ash/arc/fileapi/arc_content_file_system_url_util.h"
 #include "chrome/browser/ash/arc/fileapi/arc_documents_provider_util.h"
 #include "chromeos/ash/experiences/arc/arc_browser_context_keyed_service_factory_base.h"
@@ -27,11 +27,12 @@ class ArcFileSystemMounterFactory
   static constexpr const char* kName = "ArcFileSystemMounterFactory";
 
   static ArcFileSystemMounterFactory* GetInstance() {
-    return base::Singleton<ArcFileSystemMounterFactory>::get();
+    static base::NoDestructor<ArcFileSystemMounterFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcFileSystemMounterFactory>;
+  friend base::NoDestructor<ArcFileSystemMounterFactory>;
   ArcFileSystemMounterFactory() = default;
   ~ArcFileSystemMounterFactory() override = default;
 };
@@ -46,7 +47,7 @@ ArcFileSystemMounter* ArcFileSystemMounter::GetForBrowserContext(
 
 ArcFileSystemMounter::ArcFileSystemMounter(content::BrowserContext* context,
                                            ArcBridgeService* bridge_service) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   storage::ExternalMountPoints* mount_points =
       storage::ExternalMountPoints::GetSystemInstance();
@@ -63,7 +64,7 @@ ArcFileSystemMounter::ArcFileSystemMounter(content::BrowserContext* context,
 }
 
 ArcFileSystemMounter::~ArcFileSystemMounter() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   storage::ExternalMountPoints* mount_points =
       storage::ExternalMountPoints::GetSystemInstance();

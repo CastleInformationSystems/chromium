@@ -37,10 +37,12 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.UrlUtils;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.reengagement.ReengagementActivity;
 import org.chromium.chrome.browser.customtabs.CustomTabActivityTestRule;
 import org.chromium.chrome.browser.customtabs.CustomTabsIntentTestUtils;
@@ -49,10 +51,10 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
-import org.chromium.chrome.browser.tabmodel.TabModelSelectorObserver;
+import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 import org.chromium.chrome.browser.util.DefaultBrowserInfo;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.page.WebPageStation;
@@ -62,6 +64,9 @@ import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.content_public.common.ContentUrlConstants;
+import org.chromium.ui.base.DeviceFormFactor;
+
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Integration tests for {@link ReengagementNotificationController}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
@@ -96,7 +101,7 @@ public class ReengagementNotificationControllerIntegrationTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/1464558")
+    @DisabledTest(message = "https://crbug.com/40275653")
     public void testReengagementNotificationSent() {
         DefaultBrowserInfo.setDefaultInfoForTests(
                 createDefaultInfo(/* passesPrecondition= */ true));
@@ -119,7 +124,7 @@ public class ReengagementNotificationControllerIntegrationTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "Flaky on multiple bots, see crbug.com/1459539")
+    @DisabledTest(message = "Flaky on multiple bots, see crbug.com/40919490")
     public void testReengagementDifferentNotificationSent() {
         DefaultBrowserInfo.setDefaultInfoForTests(
                 createDefaultInfo(/* passesPrecondition= */ true));
@@ -142,7 +147,7 @@ public class ReengagementNotificationControllerIntegrationTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/1464323")
+    @DisabledTest(message = "https://crbug.com/40275569")
     public void testReengagementNotificationNotSentDueToIph() {
         DefaultBrowserInfo.setDefaultInfoForTests(
                 createDefaultInfo(/* passesPrecondition= */ true));
@@ -232,7 +237,7 @@ public class ReengagementNotificationControllerIntegrationTest {
     @Test
     @SmallTest
     @DisableFeatures(ChromeFeatureList.REENGAGEMENT_NOTIFICATION)
-    @DisabledTest(message = "crbug.com/1112519 - Disabled while safety guard is in place.")
+    @DisabledTest(message = "crbug.com/40709747 - Disabled while safety guard is in place.")
     public void testEngagementTrackedWhenDisabled() {
         mTabbedActivityTestRule.startFromLauncherAtNtp();
         verify(mTracker, times(1)).notifyEvent(EventConstants.STARTED_FROM_MAIN_INTENT);
@@ -273,6 +278,7 @@ public class ReengagementNotificationControllerIntegrationTest {
 
     @Test
     @MediumTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // Flaky on desktop crbug.com/497812812
     public void testReengagementActivity() throws Exception {
         WebPageStation blankPage = mTabbedActivityTestRule.startOnBlankPage();
         int initialTabCount =
@@ -280,39 +286,56 @@ public class ReengagementNotificationControllerIntegrationTest {
                         () -> blankPage.getTabModelSelector().getTotalTabCount());
 
         final CallbackHelper tabAddedCallback = new CallbackHelper();
-        TabModelSelectorObserver selectorObserver =
-                new TabModelSelectorObserver() {
-                    @Override
-                    public void onNewTabCreated(Tab tab, @TabCreationState int creationState) {
-                        tabAddedCallback.notifyCalled();
-                    }
-                };
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mTabbedActivityTestRule
-                            .getActivity()
-                            .getTabModelSelector()
-                            .addObserver(selectorObserver);
-                });
+        AtomicReference<TabModelSelectorTabModelObserver> tabModelObserver =
+                new AtomicReference<>();
+        try {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        tabModelObserver.set(
+                                new TabModelSelectorTabModelObserver(
+                                        mTabbedActivityTestRule
+                                                .getActivity()
+                                                .getTabModelSelector()) {
+                                    @Override
+                                    public void didAddTab(
+                                            Tab tab,
+                                            @TabLaunchType int type,
+                                            @TabCreationState int creationState,
+                                            boolean markedForSelection) {
+                                        tabAddedCallback.notifyCalled();
+                                    }
+                                });
+                    });
 
-        Intent intent =
-                new Intent(ApplicationProvider.getApplicationContext(), ReengagementActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        intent.setAction(ReengagementNotificationController.LAUNCH_NTP_ACTION);
-        InstrumentationRegistry.getInstrumentation().startActivitySync(intent);
+            Intent intent =
+                    new Intent(
+                            ApplicationProvider.getApplicationContext(),
+                            ReengagementActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.setAction(ReengagementNotificationController.LAUNCH_NTP_ACTION);
+            InstrumentationRegistry.getInstrumentation().startActivitySync(intent);
 
-        tabAddedCallback.waitForCallback(0);
-        Tab tab = mTabbedActivityTestRule.getActivityTab();
-        Assert.assertTrue(UrlUtilities.isNtpUrl(ChromeTabUtils.getUrlOnUiThread(tab)));
-        Assert.assertFalse(tab.isIncognito());
-        int finalTotalTabCount =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () ->
-                                mTabbedActivityTestRule
-                                        .getActivity()
-                                        .getTabModelSelector()
-                                        .getTotalTabCount());
-        Assert.assertEquals(initialTabCount + 1, finalTotalTabCount);
+            tabAddedCallback.waitForCallback(0);
+            Tab tab = mTabbedActivityTestRule.getActivityTab();
+            Assert.assertTrue(UrlUtilities.isNtpUrl(ChromeTabUtils.getUrlOnUiThread(tab)));
+            Assert.assertFalse(tab.isIncognito());
+            int finalTotalTabCount =
+                    ThreadUtils.runOnUiThreadBlocking(
+                            () ->
+                                    mTabbedActivityTestRule
+                                            .getActivity()
+                                            .getTabModelSelector()
+                                            .getTotalTabCount());
+            Assert.assertEquals(initialTabCount + 1, finalTotalTabCount);
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        TabModelSelectorTabModelObserver observer = tabModelObserver.get();
+                        if (observer != null) {
+                            observer.destroy();
+                        }
+                    });
+        }
     }
 
     private void verifyNotification(@StringRes int title, @StringRes int description) {
@@ -383,6 +406,7 @@ public class ReengagementNotificationControllerIntegrationTest {
                 /* isDefaultSystem= */ true,
                 browserCount,
                 /* systemCount= */ 0,
-                /* isChromePreStableInstalled */ false);
+                /* isChromePreStableInstalled= */ false,
+                /* defaultBrowserResolveInfo= */ null);
     }
 }

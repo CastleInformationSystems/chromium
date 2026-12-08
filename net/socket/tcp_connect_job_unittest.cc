@@ -25,6 +25,7 @@
 #include "net/base/ip_address.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
 #include "net/cert/mock_cert_verifier.h"
 #include "net/dns/public/secure_dns_policy.h"
 #include "net/http/http_stream_pool_test_util.h"
@@ -36,6 +37,7 @@
 #include "net/socket/transport_client_socket_pool_test_util.h"
 #include "net/ssl/ssl_config_service.h"
 #include "net/ssl/test_ssl_config_service.h"
+#include "net/ssl/test_static_ech_mode_getter.h"
 #include "net/test/gtest_util.h"
 #include "net/test/test_with_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -50,10 +52,29 @@ const char kHostName[] = "host.test";
 using test::IsError;
 using test::IsOk;
 
-class TcpConnectJobTest : public TestWithTaskEnvironment {
+class TcpConnectJobTestBase {
  public:
-  TcpConnectJobTest()
-      : TestWithTaskEnvironment(
+  explicit TcpConnectJobTestBase(
+      const std::vector<base::test::FeatureRefAndParams>& enabled_features =
+          {{features::kHappyEyeballsV2, {}}},
+      const std::vector<base::test::FeatureRef>& disabled_features = {}) {
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+class TcpConnectJobTest : public TcpConnectJobTestBase,
+                          public TestWithTaskEnvironment {
+ public:
+  explicit TcpConnectJobTest(
+      const std::vector<base::test::FeatureRefAndParams>& enabled_features =
+          {{features::kHappyEyeballsV2, {}}},
+      const std::vector<base::test::FeatureRef>& disabled_features = {})
+      : TcpConnectJobTestBase(enabled_features, disabled_features),
+        TestWithTaskEnvironment(
             base::test::TaskEnvironment::TimeSource::MOCK_TIME),
         common_connect_job_params_(
             &client_socket_factory_,
@@ -70,13 +91,11 @@ class TcpConnectJobTest : public TestWithTaskEnvironment {
             /*network_quality_estimator=*/nullptr,
             NetLog::Get(),
             /*websocket_endpoint_lock_manager=*/nullptr,
-            /*http_server_properties=*/nullptr,
+            &http_server_properties_,
             /*alpn_protos=*/nullptr,
             /*application_settings=*/nullptr,
             /*ignore_certificate_errors=*/nullptr,
-            /*enable_early_data=*/nullptr) {
-    scoped_feature_list_.InitAndEnableFeature(features::kHappyEyeballsV2);
-  }
+            /*enable_early_data=*/nullptr) {}
 
   ~TcpConnectJobTest() override {
     EXPECT_TRUE(client_socket_factory_.AllDataProvidersUsed());
@@ -127,7 +146,8 @@ class TcpConnectJobTest : public TestWithTaskEnvironment {
   scoped_refptr<TransportSocketParams> SocketParams() {
     return base::MakeRefCounted<TransportSocketParams>(
         destination_, NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        on_host_resolution_callback_, GetSupportedAplns());
+        handles::kInvalidNetworkHandle, on_host_resolution_callback_,
+        GetSupportedAplns());
   }
 
   // Initializes `test_delegate_` and `connect_job_`, tearing down old ones
@@ -142,7 +162,7 @@ class TcpConnectJobTest : public TestWithTaskEnvironment {
     connect_job_ = std::make_unique<TcpConnectJob>(
         initial_priority_, SocketTag(), &common_connect_job_params_,
         SocketParams(), test_delegate_.get(), /*net_log=*/nullptr,
-        service_endpoint_override_);
+        service_endpoint_override_, disable_stale_dns_);
     start_time_ = base::TimeTicks::Now();
   }
 
@@ -287,7 +307,7 @@ class TcpConnectJobTest : public TestWithTaskEnvironment {
   // validation.
   struct HostResolutionCallbackInfo {
     std::vector<ServiceEndpoint> service_endpoints;
-    std::set<std::string> aliases;
+    base::flat_set<std::string> aliases;
 
     bool operator==(const HostResolutionCallbackInfo&) const = default;
   };
@@ -306,7 +326,7 @@ class TcpConnectJobTest : public TestWithTaskEnvironment {
   OnHostResolutionCallbackResult OnHostResolution(
       const HostPortPair& host_port_pair,
       const HostResolverEndpointsOrServiceEndpoints& endpoint_results,
-      const std::set<std::string>& aliases) {
+      const base::flat_set<std::string>& aliases) {
     // These are the same for all tests, so can test them here.
     EXPECT_EQ(host_port_pair.host(), kHostName);
     EXPECT_EQ(host_port_pair.port(), 443);
@@ -340,9 +360,7 @@ class TcpConnectJobTest : public TestWithTaskEnvironment {
   const ResolveErrorInfo kResolveErrorInfo{ERR_DNS_TIMED_OUT,
                                            /*is_secure_network_error=*/true};
 
-  const std::set<std::string> kDnsAliases{"bar", "foo"};
-
-  base::test::ScopedFeatureList scoped_feature_list_;
+  const base::flat_set<std::string> kDnsAliases{"bar", "foo"};
 
   // Socket data for `client_socket_factory_`. Only the connect data matters.
   std::vector<std::unique_ptr<SequencedSocketData>> socket_data_;
@@ -368,9 +386,11 @@ class TcpConnectJobTest : public TestWithTaskEnvironment {
   // Passed in to TcpConnectJob constructor.
   std::optional<TcpConnectJob::ServiceEndpointOverride>
       service_endpoint_override_;
+  bool disable_stale_dns_ = false;
 
   // Use pointers so can easily re-initialize these.
   std::unique_ptr<TestConnectJobDelegate> test_delegate_;
+  HttpServerProperties http_server_properties_;
   std::unique_ptr<TcpConnectJob> connect_job_;
 
   // Time `connect_job_` was started. Set by InitConnectJob(), rather than on
@@ -1297,11 +1317,11 @@ TEST_F(TcpConnectJobTest, H2Disabled) {
                           /*expect_sync_result=*/true);
 }
 
-// Test that disabling ECH makes `svcb_optional_` true.
-TEST_F(TcpConnectJobTest, EchDisabled) {
-  SSLContextConfig ssl_context_config;
-  ssl_context_config.ech_enabled = false;
-  ssl_config_service_.UpdateSSLConfigAndNotify(ssl_context_config);
+
+// Test that setting EchMode::kDisabled makes `svcb_optional_` true.
+TEST_F(TcpConnectJobTest, EchModeDisabled) {
+  ssl_config_service_.SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kDisabled, kHostName));
 
   // IPs with H3 alpns still rejected.
   host_resolver_.ConfigureDefaultResolution()
@@ -1311,7 +1331,7 @@ TEST_F(TcpConnectJobTest, EchDisabled) {
       ERR_NAME_NOT_RESOLVED, /*expect_sync_result=*/true,
       /*expected_connection_attempts=*/{{IPEndPoint(), ERR_NAME_NOT_RESOLVED}});
 
-  // Ech will no longer disable non-svcb records.
+  // ECH mode kDisabled will no longer disable non-svcb records.
   host_resolver_.ConfigureDefaultResolution()
       .add_endpoint(
           CreateServiceEndpoint({kIpV4Endpoint1}, {"h3"}, /*ech=*/true))
@@ -2039,6 +2059,57 @@ TEST_F(TcpConnectJobTest, OnHostResolutionCallbackMayBeDeletedAsyncAndItIs) {
   }
 }
 
+// This tests the case where there are a bunch of OnHostResolutionCallback
+// results of kMayBeDeletedAsync received at once (with one kContinue mixed in).
+// establishing a connection should be delayed until all callbacks have been
+// run. This test doesn't actually check when connection establishment takes
+// place (if it happens too early, we'll just start connecting instead of
+// waiting for a potential deletion), but it does make sure that the ConnectJob
+// doesn't stall indefinitely, or CHECK if that happens.
+TEST_F(TcpConnectJobTest,
+       OnHostResolutionCallbackMultipleMayBeDeletedAsyncCallsInARowButItIsNot) {
+  const auto service_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+  AddConnect(MockConnect(ASYNC, OK), kIpV4Endpoint1);
+
+  bool callback_run = false;
+  EnableHostResolutionCallbacks(
+      {OnHostResolutionCallbackResult::kMayBeDeletedAsync,
+       OnHostResolutionCallbackResult::kMayBeDeletedAsync,
+       OnHostResolutionCallbackResult::kContinue,
+       OnHostResolutionCallbackResult::kMayBeDeletedAsync,
+       OnHostResolutionCallbackResult::kMayBeDeletedAsync},
+      base::BindLambdaForTesting([&]() {
+        // The ConnectJob will only continue after another PostTask triggered by
+        // the last `kMayBeDeletedAsync` result has been executed, which should
+        // not have happened yet, since this task should be posted immediately
+        // before the PostTask triggered by the last `kMayBeDeletedAsync`.
+        EXPECT_FALSE(client_socket_factory_.AllDataProvidersUsed());
+        callback_run = true;
+      }));
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // Add the endpoint, provide a number of CallOnServiceEndpointsUpdated() calls
+  // without modifying the data at all, and then complete the DNS request.
+  request->add_endpoint(service_endpoint).set_aliases(kDnsAliases);
+  for (int i = 0; i < 4; ++i) {
+    request->CallOnServiceEndpointsUpdated();
+  }
+  request->CallOnServiceEndpointRequestFinished(OK);
+
+  WaitForSuccess(kIpV4Endpoint1, service_endpoint);
+  const HostResolutionCallbackInfo expected_host_resolution_info{
+      {service_endpoint}, kDnsAliases};
+  EXPECT_THAT(host_resolution_callback_info_,
+              testing::ElementsAre(
+                  expected_host_resolution_info, expected_host_resolution_info,
+                  expected_host_resolution_info, expected_host_resolution_info,
+                  expected_host_resolution_info));
+  EXPECT_TRUE(callback_run);
+  EXPECT_TRUE(client_socket_factory_.AllDataProvidersUsed());
+}
+
 // This test covers the case where multiple calls return kMayBeDeletedAsync,
 // while a Connector is busy doing different things.
 TEST_F(TcpConnectJobTest, OnHostResolutionCallbackMultipleMayBeDeletedAsync) {
@@ -2136,7 +2207,7 @@ TEST_F(TcpConnectJobTest, OneConnectorSlowDns) {
       .CallOnServiceEndpointRequestFinished(OK);
   connect_completer.WaitForConnect();
 
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   // Since there's only one Connector, the kIpV4Endpoint1 connection should
   // still be pending.
   EXPECT_FALSE(client_socket_factory_.AllDataProvidersUsed());
@@ -2168,9 +2239,9 @@ TEST_F(TcpConnectJobTest, TwoConnectorsOneIpSuccess) {
 
   EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
   connect_completer.WaitForConnect();
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
 
   connect_completer.Complete(OK);
   WaitForSuccess(kIpV4Endpoint1, service_endpoint);
@@ -2193,9 +2264,9 @@ TEST_F(TcpConnectJobTest, TwoConnectorsOneIpFailure) {
 
   EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
   connect_completer.WaitForConnect();
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
 
   connect_completer.Complete(ERR_FAILED);
   WaitForError(ERR_FAILED,
@@ -2224,9 +2295,9 @@ TEST_F(TcpConnectJobTest, TwoConnectorsOneUsedTwoIpsSuccess) {
   connect_completer.WaitForConnect();
   // Check time to make sure that the IPv4 Connector wasn't created.
   EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
 
   connect_completer.Complete(OK);
   WaitForSuccess(
@@ -2257,13 +2328,13 @@ TEST_F(TcpConnectJobTest, TwoConnectorsTwoIpsOneNeverCompletes) {
 
     EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
     connect_completers[0].WaitForConnect();
-    EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
     EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
 
     // Wait for the second Connector to start, which should mean the fallback
     // time has passed.
     connect_completers[1].WaitForConnect();
-    EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+    EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
     EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
 
     connect_completers[successful_index].Complete(OK);
@@ -2295,13 +2366,13 @@ TEST_F(TcpConnectJobTest, TwoConnectorsTwoIpsOneFails) {
 
     EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
     connect_completers[0].WaitForConnect();
-    EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
     EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
 
     // Wait for the second Connector to start, which should mean the fallback
     // time has passed.
     connect_completers[1].WaitForConnect();
-    EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+    EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
     EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
 
     connect_completers[1 - successful_index].Complete(ERR_FAILED);
@@ -2336,7 +2407,7 @@ TEST_F(TcpConnectJobTest, TwoConnectorsBlockedOnCryptoReady) {
   FastForwardBy(base::Milliseconds(5));
   connect_completers[0].WaitForConnect();
   connect_completers[1].WaitForConnect();
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
 
   // Both connections complete, but have to wait for crypto ready.
   connect_completers[0].Complete(OK);
@@ -2380,7 +2451,7 @@ TEST_F(TcpConnectJobTest, TwoConnectorsOneBlockedOnCryptoReady) {
     FastForwardBy(base::Milliseconds(5));
     connect_completers[0].WaitForConnect();
     connect_completers[1].WaitForConnect();
-    EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+    EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
 
     // One connection completes, but has to wait for crypto ready.
     connect_completers[endpoint_to_connect].Complete(OK);
@@ -2425,13 +2496,13 @@ TEST_F(TcpConnectJobTest, TwoConnectorsTwoIpsBothFail) {
 
     EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
     connect_completers[0].WaitForConnect();
-    EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
     EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
 
     // Wait for the second Connector to start, which should mean the fallback
     // time has passed.
     connect_completers[1].WaitForConnect();
-    EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+    EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
     EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
 
     connect_completers[first_failure].Complete(errors[first_failure]);
@@ -2472,13 +2543,13 @@ TEST_F(TcpConnectJobTest, TwoConnectorsSixIps) {
   EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
 
   connect_completers[0].WaitForConnect();
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
 
   // Wait for the second Connector to start, which should mean the fallback time
   // has passed.
   connect_completers[1].WaitForConnect();
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
 
   // kIpV4Endpoint1 fails. The IPv4 Connector should try kIpV4Endpoint2.
@@ -2513,13 +2584,14 @@ TEST_F(TcpConnectJobTest, TwoConnectorsSixIps) {
 }
 
 // Test the case where there are two Connectors, and all the IPv6 IPs come in
-// and fail and only then do the IPv4 ones come in. both Connectors should try
-// both IPv4 and IPv6 IPs. There's only a single ServiceEndpoint in this test,
-// though it's updated half-way through.
+// and fail and only then do the IPv4 ones come in. Only the primary connector
+// should try IPv6, and only the secondary IPv4, since the DNS lookup doesn't
+// complete until we're trying the last IPv4 endpoint. There's only a single
+// ServiceEndpoint in this test, though it's updated half-way through.
 TEST_F(TcpConnectJobTest, TwoConnectorsIPv6ThenIpv4) {
-  const auto service_endpoint = CreateServiceEndpoint(
-      {kIpV6Endpoint1, kIpV6Endpoint2, kIpV6Endpoint3, kIpV6Endpoint4,
-       kIpV4Endpoint1, kIpV4Endpoint2, kIpV4Endpoint3, kIpV4Endpoint4});
+  const auto service_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV6Endpoint2, kIpV6Endpoint3,
+                             kIpV4Endpoint1, kIpV4Endpoint2, kIpV4Endpoint3});
 
   base::Time start_time = base::Time::Now();
 
@@ -2529,69 +2601,65 @@ TEST_F(TcpConnectJobTest, TwoConnectorsIPv6ThenIpv4) {
   AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
   AddConnect(MockConnect(&connect_completers[1]), kIpV6Endpoint2);
   AddConnect(MockConnect(&connect_completers[2]), kIpV6Endpoint3);
-  AddConnect(MockConnect(&connect_completers[3]), kIpV6Endpoint4);
-  AddConnect(MockConnect(&connect_completers[4]), kIpV4Endpoint1);
-  AddConnect(MockConnect(&connect_completers[5]), kIpV4Endpoint2);
-  AddConnect(MockConnect(&connect_completers[6]), kIpV4Endpoint3);
-  AddConnect(MockConnect(&connect_completers[7]), kIpV4Endpoint4);
+  AddConnect(MockConnect(&connect_completers[3]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[4]), kIpV4Endpoint2);
+  AddConnect(MockConnect(&connect_completers[5]), kIpV4Endpoint3);
 
   EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
   // Temporary endpoint that only includes AAAA results.
   request
       ->add_endpoint(CreateServiceEndpoint(
-          {kIpV6Endpoint1, kIpV6Endpoint2, kIpV6Endpoint3, kIpV6Endpoint4}))
+          {kIpV6Endpoint1, kIpV6Endpoint2, kIpV6Endpoint3}))
       .CallOnServiceEndpointsUpdated();
 
   connect_completers[0].WaitForConnect();
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
 
-  // Wait for the second Connector to start, which should mean the fallback time
-  // has passed.
-  connect_completers[1].WaitForConnect();
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
-  EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
+  // Wait for the IPv4 job to start.
+  FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
+  // Since only IPv6 IPs are available, it should not connect.
+  EXPECT_FALSE(connect_completers[1].is_connecting());
 
-  // kIpV6Endpoint2 fails. The IPv4 Connector should try kIpV6Endpoint3.
+  // The IPv6 endpoints fail one at a time. The primary connector should advance
+  // through them, while the IPv4 connector is still stalled.
+  connect_completers[0].Complete(ERR_FAILED);
+  connect_completers[1].WaitForConnect();
+  EXPECT_FALSE(connect_completers[2].is_connecting());
   connect_completers[1].Complete(ERR_FAILED);
   connect_completers[2].WaitForConnect();
+  EXPECT_FALSE(connect_completers[3].is_connecting());
+  connect_completers[2].Complete(ERR_FAILED);
+  EXPECT_FALSE(connect_completers[3].is_connecting());
 
-  // kIpV6Endpoint1 fails. The primary Connector should try kIpV6Endpoint4,
-  // which also fails.
-  connect_completers[0].Complete(ERR_FAILED);
-  connect_completers[3].WaitForConnectAndComplete(ERR_UNEXPECTED);
+  // At this point, we're stalled waiting for more IPs.
 
-  // kIpV6Endpoint3 fails.
-  connect_completers[2].Complete(ERR_UNEXPECTED);
+  // IPv4 IPs come in, but DNS does not yet complete.
+  request->set_endpoints({service_endpoint}).CallOnServiceEndpointsUpdated();
 
-  // IPv4 IPs come in, and DNS completes.
-  request->set_endpoints({service_endpoint})
-      .CallOnServiceEndpointRequestFinished(OK);
-
-  // Both connectors now try IPv4 IPs. Use a similar completion pattern as
-  // before, though flipping the order so the first one fails first, and failing
-  // with ERR_UNEXPECTED before ERR_FAILED. Again, each Connector should try two
-  // IPs. One IP succeeds, this time.
+  // Now the IPv4 connector tries the IPv4 IPs one-at-a-time.
+  connect_completers[3].WaitForConnect();
+  EXPECT_FALSE(connect_completers[4].is_connecting());
+  connect_completers[3].Complete(ERR_UNEXPECTED);
   connect_completers[4].WaitForConnect();
-  connect_completers[5].WaitForConnect();
-
+  EXPECT_FALSE(connect_completers[5].is_connecting());
   connect_completers[4].Complete(ERR_UNEXPECTED);
-  connect_completers[6].WaitForConnect();
 
-  connect_completers[5].Complete(ERR_UNEXPECTED);
-  connect_completers[7].WaitForConnectAndComplete(ERR_FAILED);
+  // The final connector completes.
+  connect_completers[5].WaitForConnectAndComplete(OK);
+  EXPECT_FALSE(test_delegate_->has_result());
 
-  connect_completers[6].Complete(OK);
+  // The DNS lookup completes, which should complete the request.
+  request->CallOnServiceEndpointRequestFinished(OK);
 
   WaitForSuccess(kIpV4Endpoint3, service_endpoint,
                  /*expected_connection_attempts=*/
-                 {{kIpV6Endpoint2, ERR_FAILED},
-                  {kIpV6Endpoint1, ERR_FAILED},
-                  {kIpV6Endpoint4, ERR_UNEXPECTED},
-                  {kIpV6Endpoint3, ERR_UNEXPECTED},
+                 {{kIpV6Endpoint1, ERR_FAILED},
+                  {kIpV6Endpoint2, ERR_FAILED},
+                  {kIpV6Endpoint3, ERR_FAILED},
                   {kIpV4Endpoint1, ERR_UNEXPECTED},
-                  {kIpV4Endpoint2, ERR_UNEXPECTED},
-                  {kIpV4Endpoint4, ERR_FAILED}});
+                  {kIpV4Endpoint2, ERR_UNEXPECTED}});
   // No more time should have passed since the slow job was started, since time
   // wasn't simulated advancing, and there should have been no other timed delay
   // by TcpConnectJob.
@@ -2634,13 +2702,13 @@ TEST_F(TcpConnectJobTest, TwoConnectorsMultipleServiceEndpoints) {
   EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
 
   connect_completers[0].WaitForConnect();
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
 
   // Wait for the second Connector to start, which should mean the fallback time
   // has passed.
   connect_completers[1].WaitForConnect();
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
 
   // kIpV6Endpoint1 and kIpV6Endpoint2 fail. The primary Connector should sit
@@ -2751,13 +2819,13 @@ TEST_F(TcpConnectJobTest, TwoConnectorsEndpointIndexBackwards) {
   // first IPv4 IP in `service_endpoint4`.
   connect_completers[0].WaitForConnectAndComplete(ERR_FAILED);
   connect_completers[1].WaitForConnect();
-  EXPECT_FALSE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
 
   // Wait for the second Connector to start, which should mean the fallback time
   // has passed.
   connect_completers[2].WaitForConnect();
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
 
   // DNS request completes, with two more ServiceEndpoints.
@@ -2809,6 +2877,166 @@ TEST_F(TcpConnectJobTest, TwoConnectorsEndpointIndexBackwards) {
                 {kIpV6Endpoint2, ERR_FAILED}});
 }
 
+// Test the case where there are two connectors with multiple ServiceEndpoints,
+// and each connector blocks waiting for the other to complete, when the other
+// connector has IPs that the blocked on cannot try.
+TEST_F(TcpConnectJobTest, TwoConnectorsBlockedOnOtherConnector) {
+  const auto service_endpoint1 =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV6Endpoint2});
+  const auto service_endpoint2 =
+      CreateServiceEndpoint({kIpV4Endpoint1, kIpV4Endpoint2});
+  const auto service_endpoint3 =
+      CreateServiceEndpoint({kIpV6Endpoint3, kIpV4Endpoint3});
+
+  base::Time start_time = base::Time::Now();
+
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 8> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV6Endpoint2);
+  AddConnect(MockConnect(&connect_completers[2]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[3]), kIpV4Endpoint2);
+  AddConnect(MockConnect(&connect_completers[4]), kIpV4Endpoint3);
+  AddConnect(MockConnect(&connect_completers[5]), kIpV6Endpoint3);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+  // Add all endpoints, but the DNS lookup does not complete.
+  request
+      ->set_endpoints({service_endpoint1, service_endpoint2, service_endpoint3})
+      .CallOnServiceEndpointsUpdated();
+
+  connect_completers[0].WaitForConnect();
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
+
+  // Wait for the IPv4 job to start.
+  FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
+  // Since only IPv6 IPs are available, it should not connect.
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+
+  // The first two IPv6 endpoints fail one at a time. Only the primary connector
+  // should be connecting.
+  connect_completers[0].Complete(ERR_FAILED);
+  connect_completers[1].WaitForConnect();
+  EXPECT_FALSE(connect_completers[2].is_connecting());
+  connect_completers[1].Complete(ERR_UNEXPECTED);
+
+  // After the last IPv6 IP from `service_endpoint1` fails, we switch to
+  // `service_endpoint2`, and now only the IPv4 connector tries to connect.
+  connect_completers[2].WaitForConnect();
+  EXPECT_FALSE(connect_completers[3].is_connecting());
+  connect_completers[2].Complete(ERR_FAILED);
+  connect_completers[3].WaitForConnect();
+  EXPECT_FALSE(connect_completers[4].is_connecting());
+  EXPECT_FALSE(connect_completers[5].is_connecting());
+  connect_completers[3].Complete(ERR_UNEXPECTED);
+
+  // Now that both endpoints in `service_endpoint2` have failed, we advance to
+  // `service_endpoint3`. Both connectors can now try endpoints, since both an
+  // IPv4 and IPv6 endpoint is available.
+  connect_completers[4].WaitForConnect();
+  connect_completers[5].WaitForConnect();
+
+  // The DNS lookup completes, as does one of the connectors, which should
+  // complete the job.
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[5].Complete(OK);
+
+  WaitForSuccess(kIpV6Endpoint3, service_endpoint3,
+                 /*expected_connection_attempts=*/
+                 {{kIpV6Endpoint1, ERR_FAILED},
+                  {kIpV6Endpoint2, ERR_UNEXPECTED},
+                  {kIpV4Endpoint1, ERR_FAILED},
+                  {kIpV4Endpoint2, ERR_UNEXPECTED}});
+  // No more time should have passed since the second connector was started,
+  // since time wasn't simulated advancing, and there should have been no other
+  // timed delay by TcpConnectJob.
+  EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
+}
+
+// Just like the above test, but the DNS request completes immediately, rather
+// than being stalled after returning endpoints, so both jobs can connect to
+// IPv4/IPv6 destinations, if there are no destinations of the matching type
+// available.
+TEST_F(TcpConnectJobTest, TwoConnectorsNotBlockedOnOtherConnector) {
+  const auto service_endpoint1 =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV6Endpoint2});
+  const auto service_endpoint2 =
+      CreateServiceEndpoint({kIpV4Endpoint1, kIpV4Endpoint2});
+  const auto service_endpoint3 =
+      CreateServiceEndpoint({kIpV6Endpoint3, kIpV4Endpoint3});
+
+  base::Time start_time = base::Time::Now();
+
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 8> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV6Endpoint2);
+  AddConnect(MockConnect(&connect_completers[2]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[3]), kIpV4Endpoint2);
+  AddConnect(MockConnect(&connect_completers[4]), kIpV6Endpoint3);
+  AddConnect(MockConnect(&connect_completers[5]), kIpV4Endpoint3);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+  // Add all endpoints, but the DNS lookup does not complete.
+  request
+      ->set_endpoints({service_endpoint1, service_endpoint2, service_endpoint3})
+      .CallOnServiceEndpointRequestFinished(OK);
+
+  connect_completers[0].WaitForConnect();
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
+
+  // Wait for the IPv4 connector to start.
+  connect_completers[1].WaitForConnect();
+  EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
+
+  // The first IPv6 destination fails. Primary connector should stall, waiting
+  // for the "IPv4" connector to fail before advancing to the next
+  // ServiceEndpoint.
+  connect_completers[0].Complete(ERR_FAILED);
+  EXPECT_FALSE(connect_completers[2].is_connecting());
+  EXPECT_FALSE(connect_completers[3].is_connecting());
+
+  // Second IPv6 destination fails. Both connectors should start connecting to
+  // `service_endpoint2` IPs.
+  connect_completers[1].Complete(ERR_UNEXPECTED);
+  connect_completers[2].WaitForConnect();
+  connect_completers[3].WaitForConnect();
+
+  // The first IPv4 destination fails. One connector (the IPv4 one) should
+  // stall, waiting for the other connector to fail before advancing to the next
+  // ServiceEndpoint.
+  connect_completers[2].Complete(ERR_FAILED);
+  EXPECT_FALSE(connect_completers[4].is_connecting());
+  EXPECT_FALSE(connect_completers[5].is_connecting());
+
+  // Second IPv4 destination fails. Both connectors should start connecting to
+  // `service_endpoint3` IPs. The IPv6 one gets the IPv6 IP first, but that's
+  // not a major detail.
+  connect_completers[3].Complete(ERR_UNEXPECTED);
+  connect_completers[4].WaitForConnect();
+  connect_completers[5].WaitForConnect();
+
+  // One connector completes successfully, ending the job.
+  connect_completers[5].Complete(OK);
+
+  WaitForSuccess(kIpV4Endpoint3, service_endpoint3,
+                 /*expected_connection_attempts=*/
+                 {{kIpV6Endpoint1, ERR_FAILED},
+                  {kIpV6Endpoint2, ERR_UNEXPECTED},
+                  {kIpV4Endpoint1, ERR_FAILED},
+                  {kIpV4Endpoint2, ERR_UNEXPECTED}});
+  // No more time should have passed since the second connector was started,
+  // since time wasn't simulated advancing, and there should have been no other
+  // timed delay by TcpConnectJob.
+  EXPECT_EQ(base::Time::Now() - start_time, TcpConnectJob::kIPv6FallbackTime);
+}
+
 ////////////////////////
 // GetLoadState tests //
 ////////////////////////
@@ -2830,7 +3058,6 @@ TEST_F(TcpConnectJobTest, OneConnectorGetLoadState) {
 
   // Start the request, initially waiting on DNS.
   EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
-  std::vector<ConnectionAttempt> expected_connection_attempts;
   EXPECT_EQ(connect_job_->GetLoadState(), LOAD_STATE_RESOLVING_HOST);
 
   // DNS request returns some IP addresses, but does not complete. We start
@@ -2876,7 +3103,6 @@ TEST_F(TcpConnectJobTest, TwoConnectorsGetLoadState) {
 
   // Start the request, initially waiting on DNS.
   EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
-  std::vector<ConnectionAttempt> expected_connection_attempts;
   EXPECT_EQ(connect_job_->GetLoadState(), LOAD_STATE_RESOLVING_HOST);
 
   // DNS request returns some IP addresses, but does not complete. We start
@@ -2892,7 +3118,7 @@ TEST_F(TcpConnectJobTest, TwoConnectorsGetLoadState) {
   // Waiting takes a while, so we create a second connector, and return to
   // connecting load state.
   connect_completers[1].WaitForConnect();
-  EXPECT_TRUE(connect_job_->has_two_connectors_for_testing());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
   EXPECT_EQ(connect_job_->GetLoadState(), LOAD_STATE_CONNECTING);
 
   // Second connection attempt also succeeds, and also must wait on crypto
@@ -2904,6 +3130,1311 @@ TEST_F(TcpConnectJobTest, TwoConnectorsGetLoadState) {
   // socket.
   request->CallOnServiceEndpointRequestFinished(OK);
   WaitForSuccess(kIpV6Endpoint1, service_endpoint);
+}
+
+class TcpConnectJobRTTFallbackTest : public TcpConnectJobTest {
+ public:
+  TcpConnectJobRTTFallbackTest()
+      : TcpConnectJobTest(
+            /*enabled_features=*/
+            {{features::kHappyEyeballsV2, {}},
+             {features::kIPv6FallbackBasedOnRTT,
+              {{"IPv6FallbackRTTMultiplier", "2.0"},
+               {"IPv6FallbackMin", "10ms"},
+               {"IPv6FallbackMax", "1s"}}}},
+            /*disabled_features=*/{}) {}
+};
+
+TEST_F(TcpConnectJobRTTFallbackTest, UsesRTTForFallback) {
+  // Set up HttpServerProperties with a specific RTT.
+  url::SchemeHostPort server(url::kHttpsScheme, kHostName, 443);
+  ServerNetworkStats stats;
+  stats.srtt = base::Milliseconds(50);
+  http_server_properties_.SetServerNetworkStats(
+      server, NetworkAnonymizationKey(), stats);
+
+  const auto service_endpoint =
+      CreateServiceEndpoint({kIpV4Endpoint1, kIpV6Endpoint1});
+  host_resolver_.ConfigureDefaultResolution()
+      .add_endpoint(service_endpoint)
+      .CompleteStartSynchronously(OK);
+
+  AddConnect(MockConnect(ASYNC, ERR_FAILED), kIpV6Endpoint1);
+  MockConnectCompleter connect_completer;
+  AddConnect(MockConnect(&connect_completer), kIpV4Endpoint1);
+
+  base::Time start_time = base::Time::Now();
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+  connect_completer.WaitForConnect();
+  // Check time to make sure that the IPv4 Connector wasn't created.
+  EXPECT_EQ(base::Time::Now() - start_time, base::TimeDelta());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // RTT is 50ms, multiplier is 2.0, so fallback should be 100ms.
+  FastForwardBy(base::Milliseconds(100));
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
+
+  connect_completer.Complete(OK);
+  WaitForSuccess(
+      kIpV4Endpoint1, service_endpoint,
+      /*expected_connection_attempts=*/{{kIpV6Endpoint1, ERR_FAILED}});
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  CheckConnectTiming(/*dns_start=*/start_time_, /*dns_end=*/start_time_);
+}
+
+class TcpConnectJobOptimisticDnsTest
+    : public TcpConnectJobTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  TcpConnectJobOptimisticDnsTest()
+      : TcpConnectJobTest(
+            {{features::kOptimisticDnsForTcp,
+              {{features::kUseStaleConnectorsForOptimisticDns.name,
+                GetParam() ? "true" : "false"}}},
+             {features::kHappyEyeballsV2, {}}},
+            {}) {}
+
+  bool UseStaleConnectors() const { return GetParam(); }
+};
+
+INSTANTIATE_TEST_SUITE_P(All, TcpConnectJobOptimisticDnsTest, testing::Bool());
+
+TEST_P(TcpConnectJobOptimisticDnsTest, OptimisticDnsRequiresTlsEnabled) {
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 1> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+
+  // Explicitly disable stale DNS to simulate a plain text connection (or a
+  // TLS connection retry) where optimistic DNS is disallowed.
+  disable_stale_dns_ = true;
+  InitConnectJob();
+  EXPECT_THAT(connect_job_->Connect(), IsError(ERR_IO_PENDING));
+
+  // The request should not have requested stale results because it is not for
+  // TLS.
+  EXPECT_NE(request->resolve_host_params().cache_usage,
+            HostResolver::ResolveHostParameters::CacheUsage::
+                STALE_ALLOWED_WHILE_REFRESHING);
+
+  // Since it didn't request stale endpoints, the HostResolver will only
+  // provide fresh endpoints.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+
+  connect_completers[0].Complete(OK);
+  CheckConnection(kIpV4Endpoint1, fresh_endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, StaleAThenFreshA) {
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint2});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  EXPECT_EQ(request->resolve_host_params().cache_usage,
+            HostResolver::ResolveHostParameters::CacheUsage::
+                STALE_ALLOWED_WHILE_REFRESHING);
+
+  // t=0: Stale A provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+
+  // t=50ms: Fresh A provided.
+  constexpr base::TimeDelta kFreshAArrivalTime = base::Milliseconds(50);
+  CHECK_LT(kFreshAArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshAArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  if (!UseStaleConnectors()) {
+    // The TCPConnectJob should not immediately connect to the Fresh A
+    // because it is waiting for Stale A to complete or the slow_timer_ (300ms)
+    // to fire.
+    EXPECT_TRUE(connect_completers[0].is_connecting());
+    EXPECT_FALSE(connect_completers[1].is_connecting());
+
+    // Fast forward to t=299ms. Still no new connection.
+    FastForwardBy(TcpConnectJob::kIPv6FallbackTime - kFreshAArrivalTime -
+                  base::Milliseconds(1));
+    EXPECT_FALSE(connect_completers[1].is_connecting());
+
+    // Fast forward to t=300ms. Now the slow_timer_ fires.
+    FastForwardBy(base::Milliseconds(1));
+
+    // Since DNS is not complete, the second connector is restricted to IPv6.
+    // Fresh A is IPv4, so it is ignored.
+    EXPECT_FALSE(connect_completers[1].is_connecting());
+
+    // Now, DNS request completes.
+    request->CallOnServiceEndpointRequestFinished(OK);
+
+    // Now that DNS is complete, the second connector is no longer restricted to
+    // IPv6. It should pick up Fresh A and connect.
+    EXPECT_TRUE(connect_completers[1].is_connecting());
+  } else {
+    // With dual race, fresh endpoints run in fresh_state_ concurrently.
+    // Fresh A should start immediately because fresh_state_ has no active
+    // attempts.
+    EXPECT_TRUE(connect_completers[0].is_connecting());
+    EXPECT_TRUE(connect_completers[1].is_connecting());
+
+    FastForwardBy(TcpConnectJob::kIPv6FallbackTime - kFreshAArrivalTime);
+    request->CallOnServiceEndpointRequestFinished(OK);
+    EXPECT_TRUE(connect_completers[0].is_connecting());
+    EXPECT_TRUE(connect_completers[1].is_connecting());
+  }
+
+  // Complete Fresh A.
+  connect_completers[1].Complete(OK);
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint2, fresh_endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StalePrimaryPromoted_StaleIPv4ContinuesConnecting) {
+  // Connector promotion only applies when dual-race mode is enabled.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV4Endpoint1});
+  const auto fresh_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV4Endpoint2});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 3> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]),
+             kIpV6Endpoint1);  // Stale AAAA
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint1);  // Stale A
+  AddConnect(MockConnect(&connect_completers[2]), kIpV4Endpoint2);  // Fresh A
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale endpoints provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());   // Stale AAAA starts
+  EXPECT_FALSE(connect_completers[1].is_connecting());  // Stale A is queued
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=300ms: slow_timer_ fires.
+  FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
+  EXPECT_TRUE(connect_completers[1].is_connecting());  // Stale A starts
+  EXPECT_EQ(2u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Now fresh DNS arrives with only Stale AAAA and Fresh A
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // Stale AAAA is promoted to fresh_state_.primary_connector.
+  // Stale A stays in stale_state_.ipv4_connector.
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Now we fail fresh_state_.primary_connector (Stale AAAA).
+  connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+
+  // Fresh A starts connecting.
+  EXPECT_TRUE(connect_completers[2].is_connecting());
+
+  // We fail Fresh A as well, meaning all fresh endpoints are exhausted.
+  connect_completers[2].Complete(ERR_CONNECTION_REFUSED);
+
+  // Complete the DNS request. The connect job should not complete because
+  // stale_state_.ipv4_connector (Stale A) is still running.
+  request->CallOnServiceEndpointRequestFinished(OK);
+  EXPECT_FALSE(connect_job_->HasEstablishedConnection());
+  EXPECT_FALSE(test_delegate_->has_result());
+
+  // Now we complete Stale A with OK.
+  connect_completers[1].Complete(OK);
+
+  // The job should now succeed.
+  WaitForSuccess(kIpV4Endpoint1, stale_endpoint,
+                 {ConnectionAttempt(kIpV6Endpoint1, ERR_CONNECTION_REFUSED),
+                  ConnectionAttempt(kIpV4Endpoint2, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StaleSlowTimerNotRestartedAfterFreshDNSArrives) {
+  // This test only makes sense when dual-race mode is enabled.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV6Endpoint2, kIpV4Endpoint1});
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint2});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  // Order of connection attempts:
+  // 1. Stale AAAA
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  // 2. Fresh A
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale endpoints provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());  // Stale AAAA starts
+
+  // Now fresh DNS arrives with only Fresh A
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // Fresh A starts connecting.
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+
+  // Wait for the slow timer duration.
+  // Because the slow timer was stopped by fresh DNS and should not be
+  // restarted, Stale A should not start.
+  FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
+
+  // Complete the DNS request.
+  request->CallOnServiceEndpointRequestFinished(OK);
+
+  // Succeed Fresh A.
+  connect_completers[1].Complete(OK);
+
+  // Stale AAAA is still connecting, but the job completes successfully because
+  // Fresh A succeeded.
+  WaitForSuccess(kIpV4Endpoint2, fresh_endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, StaleAThenFreshAAAAThenFreshA) {
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  const auto fresh_endpoint_v6 = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint_merged =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV4Endpoint2});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 3> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);  // Stale A
+  AddConnect(MockConnect(&connect_completers[1]),
+             kIpV6Endpoint1);  // Fresh AAAA
+  AddConnect(MockConnect(&connect_completers[2]), kIpV4Endpoint2);  // Fresh A
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale A provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+  EXPECT_FALSE(connect_completers[2].is_connecting());
+  if (GetParam()) {
+    EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  // t=15ms: Fresh AAAA provided.
+  constexpr base::TimeDelta kFreshAAAAArrivalTime = base::Milliseconds(15);
+  CHECK_LT(kFreshAAAAArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshAAAAArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint_v6})
+      .CallOnServiceEndpointsUpdated();
+
+  if (!UseStaleConnectors()) {
+    EXPECT_FALSE(connect_completers[1].is_connecting());
+  } else {
+    // Fresh AAAA starts immediately in fresh_state_.
+    EXPECT_TRUE(connect_completers[1].is_connecting());
+    EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  // t=20ms: Fresh A provided.
+  constexpr base::TimeDelta kFreshAArrivalTime = base::Milliseconds(20);
+  CHECK_LT(kFreshAArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshAArrivalTime - kFreshAAAAArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint_merged})
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_FALSE(connect_completers[2].is_connecting());
+
+  if (!UseStaleConnectors()) {
+    // t=300ms: slow_timer_ fires. It should start connecting to the preferred
+    // Fresh AAAA.
+    FastForwardBy(TcpConnectJob::kIPv6FallbackTime - kFreshAArrivalTime);
+    EXPECT_TRUE(connect_completers[1].is_connecting());
+
+    // t=600ms: another slow_timer_ fires, but TcpConnectJob only supports 2
+    // concurrent connections.
+    FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
+    EXPECT_FALSE(connect_completers[2].is_connecting());
+  } else {
+    // For dual race, fresh_state_ has Fresh AAAA (v6) running. It started at
+    // t=15ms. The slow timer for fresh_state_ will fire 300ms after t=15ms,
+    // which is t=315ms.
+
+    // First, fast forward exactly to t=300ms to ensure the fresh_state_ timer
+    // didn't start prematurely at t=0ms.
+    FastForwardBy(TcpConnectJob::kIPv6FallbackTime - kFreshAArrivalTime);
+    EXPECT_FALSE(connect_completers[2].is_connecting());
+    EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+    // Now fast forward the remaining 15ms to t=315ms.
+    FastForwardBy(kFreshAAAAArrivalTime);
+
+    // Since the Fresh A IPv4 address is part of the same ServiceEndpoint as
+    // Fresh AAAA, the ipv4_connector is not blocked by current_endpoint_index
+    // and starts immediately.
+    EXPECT_TRUE(connect_completers[2].is_connecting());
+    EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+
+  if (!UseStaleConnectors()) {
+    // If Fresh AAAA fails, primary_connector_ will immediately start Fresh A
+    // because they are in the same ServiceEndpoint, avoiding the index
+    // advancement block.
+    connect_completers[1].Complete(ERR_CONNECTION_REFUSED);
+    EXPECT_TRUE(connect_completers[2].is_connecting());
+
+    // Now Stale A fails.
+    connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+  } else {
+    EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
+    // For dual race, Fresh A is already running.
+    connect_completers[1].Complete(ERR_CONNECTION_REFUSED);
+    connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+  }
+
+  // Complete Fresh A.
+  connect_completers[2].Complete(OK);
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint2, fresh_endpoint_merged,
+                 {ConnectionAttempt(kIpV6Endpoint1, ERR_CONNECTION_REFUSED),
+                  ConnectionAttempt(kIpV4Endpoint1, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, StaleAAAAThenDelayedFreshA) {
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint1);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale AAAA provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+  if (GetParam()) {
+    EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  // t=500ms: Fresh A provided.
+  constexpr base::TimeDelta kFreshAArrivalTime = base::Milliseconds(500);
+  CHECK_GT(kFreshAArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshAArrivalTime);
+
+  // Since 500ms > 300ms, the slow_timer_ has already fired and created
+  // `ipv4_connector_`. When Fresh A arrives, `ipv4_connector_` is free and
+  // handles IPv4.
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // It should immediately start connecting to Fresh A.
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  if (GetParam()) {
+    EXPECT_EQ(2u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  // Complete Fresh A.
+  connect_completers[1].Complete(OK);
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, fresh_endpoint);
+}
+
+// Verify that enabling Optimistic DNS does not break standard Happy Eyeballs
+// behavior when no stale records are available.
+TEST_P(TcpConnectJobOptimisticDnsTest, NoStale_DelayedFreshAAAAThenA) {
+  const auto fresh_endpoint_v6 = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint_v4 = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint1);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=50ms: Fresh AAAA provided.
+  constexpr base::TimeDelta kFreshAAAAArrivalTime = base::Milliseconds(50);
+  CHECK_LT(kFreshAAAAArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshAAAAArrivalTime);
+  request->set_crypto_ready(true)
+      .set_endpoints({fresh_endpoint_v6})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+  if (GetParam()) {
+    EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  // t=100ms: Fresh A provided.
+  constexpr base::TimeDelta kFreshAArrivalTime = base::Milliseconds(100);
+  CHECK_LT(kFreshAArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshAArrivalTime - kFreshAAAAArrivalTime);
+  request->set_endpoints({fresh_endpoint_v6, fresh_endpoint_v4})
+      .CallOnServiceEndpointsUpdated();
+
+  // Because it has only been 50ms since the FIRST connection (Fresh AAAA)
+  // started, we do not start connecting to Fresh A yet.
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+  if (GetParam()) {
+    EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  // t=350ms (300ms after Fresh AAAA started):
+  FastForwardBy(TcpConnectJob::kIPv6FallbackTime -
+                (kFreshAArrivalTime - kFreshAAAAArrivalTime));
+  // ipv4_connector_ is created, but it is queued because primary_connector_ is
+  // still occupied.
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+  if (GetParam()) {
+    EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+    EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
+  }
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+
+  // Fail Fresh AAAA.
+  connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+  // Now primary_connector_ can advance to fresh_endpoint_v4.
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+
+  // Complete Fresh A.
+  connect_completers[1].Complete(OK);
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, fresh_endpoint_v4,
+                 {ConnectionAttempt(kIpV6Endpoint1, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, StaleAAAA_FailsBeforeFreshArrives) {
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint1);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale AAAA provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+
+  // t=100ms: Stale AAAA connection fails.
+  constexpr base::TimeDelta kStaleFailureTime = base::Milliseconds(100);
+  CHECK_LT(kStaleFailureTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kStaleFailureTime);
+  connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+
+  // No connection is established yet.
+  EXPECT_FALSE(connect_job_->HasEstablishedConnection());
+
+  // t=200ms: Fresh A arrives.
+  constexpr base::TimeDelta kFreshAArrivalTime = base::Milliseconds(200);
+  CHECK_LT(kFreshAArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshAArrivalTime - kStaleFailureTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // Since there are no active connections, it should immediately start
+  // connecting to Fresh A.
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+
+  connect_completers[1].Complete(OK);
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, fresh_endpoint,
+                 {ConnectionAttempt(kIpV6Endpoint1, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, StalePromotedToFresh) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 1> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=50ms: Fresh endpoint (same IP) arrives.
+  constexpr base::TimeDelta kFreshArrivalTime = base::Milliseconds(50);
+  CHECK_LT(kFreshArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // The running stale attempt should have been promoted to fresh.
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fast forward past the fallback time (e.g., 400ms) to prove there's no
+  // waiting for the 300ms stale timer or any secondary fallback if it's
+  // already promoted.
+  constexpr base::TimeDelta kFutureTime = base::Milliseconds(400);
+  CHECK_GT(kFutureTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFutureTime - kFreshArrivalTime);
+
+  // The connection should still be running as a fresh attempt.
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[0].Complete(OK);
+
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, StalePromotedToFresh_AfterFreshFails) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  const auto fresh_endpoint1 = CreateServiceEndpoint({kIpV4Endpoint2});
+  const auto fresh_endpoint2 =
+      CreateServiceEndpoint({kIpV4Endpoint2, kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided with endpoint1.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=50ms: Fresh endpoint (endpoint2) arrives.
+  constexpr base::TimeDelta kFreshArrivalTime = base::Milliseconds(50);
+  FastForwardBy(kFreshArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint1})
+      .CallOnServiceEndpointsUpdated();
+
+  // Fresh connector starts.
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh connector fails.
+  connect_completers[1].Complete(ERR_CONNECTION_REFUSED);
+  // Stale connector is still running, job should not be done yet.
+  EXPECT_FALSE(test_delegate_->has_result());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=100ms: Fresh endpoint updates to include endpoint1 as well.
+  constexpr base::TimeDelta kFreshUpdateArrivalTime = base::Milliseconds(50);
+  FastForwardBy(kFreshUpdateArrivalTime);
+  request->set_endpoints({fresh_endpoint2}).CallOnServiceEndpointsUpdated();
+
+  // The running stale attempt should have been promoted to fresh because it
+  // matches endpoint1.
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Complete the DNS request to prove fresh state can finish normally.
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[0].Complete(OK);
+
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, fresh_endpoint2,
+                 {ConnectionAttempt(kIpV4Endpoint2, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StalePromotedToFresh_FailsAndFallsBackToNextFresh) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  const auto fresh_endpoint =
+      CreateServiceEndpoint({kIpV4Endpoint1, kIpV4Endpoint2});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=50ms: Fresh endpoint (same IP, plus another) arrives.
+  constexpr base::TimeDelta kFreshArrivalTime = base::Milliseconds(50);
+  CHECK_LT(kFreshArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // The running stale attempt should have been promoted to fresh.
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // The promoted connection fails.
+  connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+
+  // The connection should not prematurely complete, but instead start
+  // connecting to the next available fresh endpoint.
+  EXPECT_FALSE(connect_job_->HasEstablishedConnection());
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[1].Complete(OK);
+
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint2, fresh_endpoint,
+                 {ConnectionAttempt(kIpV4Endpoint1, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StaleIpv4CompletesAfterStalePrimaryFailsAndFreshArrives) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV4Endpoint1});
+  const auto fresh_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint2, kIpV4Endpoint2});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 3> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[2]), kIpV6Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided with v6 and v4.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  // Primary stale connector starts (IPv6).
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=300ms: Fast-forward to trigger Happy Eyeballs for stale IPv4.
+  FastForwardBy(TcpConnectJob::kIPv6FallbackTime);
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(2u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // The primary stale connector fails.
+  connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+  EXPECT_EQ(2u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh endpoints arrive, but they do not match the stale endpoints,
+  // so no promotion happens.
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // Fresh primary connector starts (IPv6).
+  EXPECT_TRUE(connect_completers[2].is_connecting());
+  EXPECT_EQ(2u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // The stale IPv4 connector completes successfully.
+  // Ensure that the stale state does not hang, since the primary connector is
+  // already done.
+  connect_completers[1].Complete(OK);
+
+  // The job should complete successfully using the stale IPv4 endpoint.
+  EXPECT_TRUE(test_delegate_->has_result());
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, stale_endpoint,
+                 {ConnectionAttempt(kIpV6Endpoint1, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StalePromotedToFresh_StaggeredResults_FreshBusy) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint_batch1 = CreateServiceEndpoint({kIpV6Endpoint2});
+  const auto fresh_endpoint_batch2 =
+      CreateServiceEndpoint({kIpV6Endpoint2, kIpV6Endpoint1});
+
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV6Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided with v6.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  // Primary stale connector starts (IPv6 Endpoint 1).
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh batch 1 arrives, which doesn't match with the stale endpoint.
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint_batch1})
+      .CallOnServiceEndpointsUpdated();
+
+  // Fresh primary connector starts (IPv6 Endpoint 2).
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh batch 2 arrives. Matches stale endpoint, but fresh_primary is busy
+  // connecting to Endpoint 2.
+  request->set_endpoints({fresh_endpoint_batch2})
+      .CallOnServiceEndpointsUpdated();
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // If stale was incorrectly promoted, the fresh_primary (connecting to
+  // Endpoint 2) would be destroyed. We verify it's still alive by completing it
+  // successfully.
+  connect_completers[1].Complete(OK);
+
+  EXPECT_TRUE(test_delegate_->has_result());
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV6Endpoint2, fresh_endpoint_batch2, {});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StalePromotedToFresh_StaggeredResults_FreshIdle) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint_batch1 = CreateServiceEndpoint({kIpV6Endpoint2});
+  const auto fresh_endpoint_batch2 =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV6Endpoint3});
+
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 3> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV6Endpoint2);
+  AddConnect(MockConnect(&connect_completers[2]), kIpV6Endpoint3);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided with v6.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  // Primary stale connector starts (IPv6 Endpoint 1).
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh batch 1 arrives. Does NOT match.
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint_batch1})
+      .CallOnServiceEndpointsUpdated();
+
+  // Fresh primary connector starts (IPv6 Endpoint 2).
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh primary fails Endpoint 2.
+  connect_completers[1].Complete(ERR_CONNECTION_REFUSED);
+  // It is now idle, waiting for endpoints.
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh batch 2 arrives. Matches stale endpoint.
+  request->set_endpoints({fresh_endpoint_batch2})
+      .CallOnServiceEndpointsUpdated();
+
+  // If stale was correctly promoted, fresh_primary is now Endpoint 1.
+  // Endpoint 1 is still connecting, so fresh_primary is busy.
+  // So Endpoint 3 should not be connecting.
+  EXPECT_FALSE(connect_completers[2].is_connecting());
+  EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Now fail the promoted connector (Endpoint 1).
+  connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+
+  // Now Endpoint 3 should start connecting, because the slot opened up.
+  EXPECT_TRUE(connect_completers[2].is_connecting());
+
+  // Complete Endpoint 3 successfully.
+  connect_completers[2].Complete(OK);
+
+  EXPECT_TRUE(test_delegate_->has_result());
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV6Endpoint3, fresh_endpoint_batch2,
+                 {ConnectionAttempt(kIpV6Endpoint2, ERR_CONNECTION_REFUSED),
+                  ConnectionAttempt(kIpV6Endpoint1, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StalePromotedToFresh_StaleFails_FreshProceeds) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV6Endpoint2});
+
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV6Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided with v6.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh arrives, matches stale endpoint, and is promoted.
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+  EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fail the promoted connector.
+  connect_completers[0].Complete(ERR_CONNECTION_REFUSED);
+
+  // Fresh should seamlessly proceed to the next IP.
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(0u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  connect_completers[1].Complete(OK);
+
+  EXPECT_TRUE(test_delegate_->has_result());
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV6Endpoint2, fresh_endpoint,
+                 {ConnectionAttempt(kIpV6Endpoint1, ERR_CONNECTION_REFUSED)});
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StalePromotedToFresh_TimerAccountsForElapsedTime) {
+  // Only run this when we have stale connectors to promote.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV4Endpoint1});
+  const auto fresh_endpoint =
+      CreateServiceEndpoint({kIpV6Endpoint1, kIpV4Endpoint1});
+
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint1);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale provided.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+
+  // Fast forward 200ms. The timer for IPv4 fallback needs 300ms, so it
+  // shouldn't fire.
+  FastForwardBy(base::Milliseconds(200));
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+
+  // Fresh arrives, matches stale endpoint, and is promoted.
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // The fresh state's timer should have been started with 100ms remaining,
+  // since 200ms of the 300ms fallback time has already elapsed.
+  FastForwardBy(base::Milliseconds(99));
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+
+  // 1ms later, the 300ms total elapsed time is reached, and the IPv4 fallback
+  // starts.
+  FastForwardBy(base::Milliseconds(1));
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[1].Complete(OK);
+
+  EXPECT_TRUE(test_delegate_->has_result());
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, fresh_endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, StaleAndFreshRacingIndependently) {
+  // Only run this when we have dual race support.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint2});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint2);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Stale A provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_FALSE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=50ms: Fresh B provided (different IP).
+  constexpr base::TimeDelta kFreshBArrivalTime = base::Milliseconds(50);
+  CHECK_LT(kFreshBArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshBArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // Fresh B should start immediately, racing independently with Stale A.
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[1].Complete(OK);
+
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint2, fresh_endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, UnstartedStaleCleared) {
+  // Only run this when we have dual race support.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint_1 = CreateServiceEndpoint({kIpV4Endpoint1});
+  const auto stale_endpoint_2 = CreateServiceEndpoint({kIpV4Endpoint2});
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint3});
+  auto request = host_resolver_.AddFakeRequest();
+
+  // Two connect completers, since the second stale endpoint should never start.
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint3);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // t=0: Both Stale endpoints provided
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint_1, stale_endpoint_2})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  // Only the first one starts immediately.
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // t=50ms: Fresh endpoint arrives. It does not include the stale endpoints.
+  constexpr base::TimeDelta kFreshArrivalTime = base::Milliseconds(50);
+  CHECK_LT(kFreshArrivalTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFreshArrivalTime);
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  // Fresh endpoint should start immediately alongside the running stale
+  // endpoint.
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fast forward past the 300ms timer point (e.g. 400ms).
+  // The unstarted Stale IP 2 should not start because it was cleared.
+  constexpr base::TimeDelta kFutureTime = base::Milliseconds(400);
+  CHECK_GT(kFutureTime, TcpConnectJob::kIPv6FallbackTime);
+  FastForwardBy(kFutureTime - kFreshArrivalTime);
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(2u, connect_job_->GetFreshConnectorCountForTesting());
+
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[1].Complete(OK);
+
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint3, fresh_endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest,
+       StaleWhileRefreshing_FreshStateDoesNotAdvance) {
+  // This test only applies to dual-race mode.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 1> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV4Endpoint1);
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // Stale endpoint is provided.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  // The crucial check for step 2: fresh_state_ should not be advanced.
+  // It is created in the constructor, so the count is 1, but it hasn't started.
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Triggering another event (e.g. crypto ready change) should still not
+  // advance fresh_state_ while IsStaleWhileRefreshing() is true.
+  request->set_crypto_ready(false).CallOnServiceEndpointsUpdated();
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Complete the stale connection.
+  request->CallOnServiceEndpointRequestFinished(OK);
+  connect_completers[0].Complete(OK);
+
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV4Endpoint1, stale_endpoint);
+}
+
+TEST_P(TcpConnectJobOptimisticDnsTest, FreshDone_DnsCompletes_DoesNotCrash) {
+  // This test only applies to dual-race mode.
+  if (!UseStaleConnectors()) {
+    GTEST_SKIP()
+        << "Connector promotion only applies when dual-race mode is enabled.";
+  }
+
+  const auto stale_endpoint = CreateServiceEndpoint({kIpV6Endpoint1});
+  const auto fresh_endpoint = CreateServiceEndpoint({kIpV4Endpoint1});
+  auto request = host_resolver_.AddFakeRequest();
+
+  std::array<MockConnectCompleter, 2> connect_completers;
+  AddConnect(MockConnect(&connect_completers[0]), kIpV6Endpoint1);  // Stale
+  AddConnect(MockConnect(&connect_completers[1]), kIpV4Endpoint1);  // Fresh
+
+  EXPECT_THAT(InitAndStart(), IsError(ERR_IO_PENDING));
+
+  // Stale arrives.
+  request->set_crypto_ready(true)
+      .set_is_stale_while_refreshing(true)
+      .set_endpoints({stale_endpoint})
+      .set_aliases(kDnsAliases)
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[0].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+
+  // Fresh arrives.
+  request->set_is_stale_while_refreshing(false)
+      .set_endpoints({fresh_endpoint})
+      .CallOnServiceEndpointsUpdated();
+
+  EXPECT_TRUE(connect_completers[1].is_connecting());
+  EXPECT_EQ(1u, connect_job_->GetStaleConnectorCountForTesting());
+  EXPECT_EQ(1u, connect_job_->GetFreshConnectorCountForTesting());
+
+  // Fresh fails immediately, exhausting all its endpoints and becoming "done".
+  connect_completers[1].Complete(ERR_CONNECTION_REFUSED);
+  // Job is not done because stale is still running.
+  EXPECT_FALSE(test_delegate_->has_result());
+
+  // Now the DNS request finishes. This triggers
+  // DoTryAdvanceWaitingConnectors(). It shouldn't crash trying to advance the
+  // completed fresh_state_!
+  request->CallOnServiceEndpointRequestFinished(OK);
+
+  // Still not done, stale is running.
+  EXPECT_FALSE(test_delegate_->has_result());
+
+  // Stale completes successfully.
+  connect_completers[0].Complete(OK);
+  EXPECT_TRUE(connect_job_->HasEstablishedConnection());
+  WaitForSuccess(kIpV6Endpoint1, stale_endpoint,
+                 {ConnectionAttempt(kIpV4Endpoint1, ERR_CONNECTION_REFUSED)});
 }
 
 }  // namespace

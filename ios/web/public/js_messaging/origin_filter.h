@@ -16,6 +16,11 @@ enum class OriginFilter {
   // added, remove the temporary origin and use the new origins in tests.
   // TODO(crbug.com/481255908): Remove the placeholder filter.
   kValidTestOriginForTesting,
+  kCobalt,
+  kGoogleSearch,
+  // Origins for Sync TabContext container decryption. See
+  // //components/sync_tab_context/README.md for details.
+  kSyncTabContext,
 };
 
 // Converts `filter` in the actual list of allowed origins.

@@ -182,7 +182,8 @@ export class ExtensionsErrorPageElement extends ExtensionsErrorPageElementBase {
 
   protected computeErrorIcon_(error: ManifestError|RuntimeError): string {
     // Do not i18n these strings, they're icon names.
-    return getErrorSeverityText(error, 'cr:info', 'cr:warning', 'cr:error');
+    return getErrorSeverityText(
+        error, 'cr:info-filled', 'cr:warning-filled', 'cr:error-filled');
   }
 
   protected computeErrorTypeLabel_(error: ManifestError|RuntimeError): string {
@@ -232,7 +233,7 @@ export class ExtensionsErrorPageElement extends ExtensionsErrorPageElementBase {
         } catch (e) {
           // Swallow the invalid URL error and return early. This prevents the
           // uncaught error from causing a runtime error as seen in
-          // crbug.com/1257170.
+          // crbug.com/40200545.
           return;
         }
         args.lineNumber =

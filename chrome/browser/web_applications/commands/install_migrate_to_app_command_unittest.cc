@@ -32,19 +32,19 @@
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
 #include "content/public/browser/web_contents.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 
 namespace web_app {
 
 class InstallMigrateToAppCommandTest : public WebAppTest {
  public:
-  const GURL kSourceUrl = GURL("https://source.com");
+  const GURL kSourceUrl = GURL("https://app.com/source");
   const webapps::ManifestId kSourceManifestId =
-      webapps::ManifestId(GURL("https://source.com/id"));
-  const GURL kTargetUrl = GURL("https://target.com");
+      webapps::ManifestId(GURL("https://app.com/source/id"));
+  const GURL kTargetUrl = GURL("https://app.com/target");
   const webapps::ManifestId kTargetManifestId =
-      webapps::ManifestId(GURL("https://target.com/id"));
-  const GURL kTargetInstallUrl = GURL("https://target.com/install");
+      webapps::ManifestId(GURL("https://app.com/target/id"));
+  const GURL kTargetInstallUrl = GURL("https://app.com/target/install");
 
   InstallMigrateToAppCommandTest() = default;
 
@@ -53,7 +53,7 @@ class InstallMigrateToAppCommandTest : public WebAppTest {
     fake_provider().SetWebContentsManager(
         std::make_unique<FakeWebContentsManager>());
     auto origin_association_manager =
-        std::make_unique<FakeWebAppOriginAssociationManager>();
+        std::make_unique<FakeWebAppOriginAssociationManager>(*profile());
     origin_association_manager->set_pass_through(true);
     fake_provider().SetOriginAssociationManager(
         std::move(origin_association_manager));
@@ -82,16 +82,17 @@ class InstallMigrateToAppCommandTest : public WebAppTest {
     page_state.valid_manifest_for_web_app = true;
     page_state.error_code = webapps::InstallableStatusCode::NO_ERROR_DETECTED;
 
-    auto manifest = blink::mojom::Manifest::New();
-    manifest->start_url = kTargetUrl;
-    manifest->id = manifest_id;
-    manifest->name = u"Target App";
+    blink::Manifest::MigrateFrom migrate_from;
+    migrate_from.id = migrate_from_id;
 
-    auto migrate_from = blink::mojom::ManifestMigrateFrom::New();
-    migrate_from->id = migrate_from_id;
-    manifest->migrate_from.push_back(std::move(migrate_from));
-
-    page_state.manifest_before_default_processing = std::move(manifest);
+    page_state.manifest_url = kTargetUrl;
+    page_state.opt_manifest =
+        blink::Manifest::Builder(kTargetUrl, manifest_id,
+                                 blink::Manifest::GetDefaultScope(kTargetUrl))
+            .SetName(u"Target App")
+            .SetManifestUrl(kTargetUrl)
+            .SetMigrateFrom({std::move(migrate_from)})
+            .BuildChecked();
   }
 
   InstallMigrateToAppResult ScheduleCommandAndWait(
@@ -109,8 +110,8 @@ class InstallMigrateToAppCommandTest : public WebAppTest {
 };
 
 TEST_F(InstallMigrateToAppCommandTest, SuccessInstall) {
-  webapps::AppId source_app_id = InstallSourceApp();
-  SetupTargetPageState(kTargetManifestId, kSourceManifestId);
+  InstallSourceApp();
+  SetupTargetPageState(kTargetManifestId.value(), kSourceManifestId.value());
 
   EXPECT_EQ(ScheduleCommandAndWait(kSourceManifestId, kTargetManifestId,
                                    kTargetInstallUrl),
@@ -129,8 +130,8 @@ TEST_F(InstallMigrateToAppCommandTest, SuccessInstall) {
 }
 
 TEST_F(InstallMigrateToAppCommandTest, SuccessUpdate) {
-  webapps::AppId source_app_id = InstallSourceApp();
-  SetupTargetPageState(kTargetManifestId, kSourceManifestId);
+  InstallSourceApp();
+  SetupTargetPageState(kTargetManifestId.value(), kSourceManifestId.value());
 
   // Pre-install the target app.
   auto web_app_install_info =
@@ -154,9 +155,9 @@ TEST_F(InstallMigrateToAppCommandTest, SuccessUpdate) {
 }
 
 TEST_F(InstallMigrateToAppCommandTest, SuccessUpdateSuggested) {
-  webapps::AppId source_app_id = InstallSourceApp();
+  InstallSourceApp();
   webapps::AppId target_app_id = GenerateAppIdFromManifestId(kTargetManifestId);
-  SetupTargetPageState(kTargetManifestId, kSourceManifestId);
+  SetupTargetPageState(kTargetManifestId.value(), kSourceManifestId.value());
 
   // Pre-install the target app as suggested-from-another-device.
   syncer::EntityData entity_data;
@@ -186,7 +187,9 @@ TEST_F(InstallMigrateToAppCommandTest, SuccessUpdateSuggested) {
   // Update target page state with a new name to verify identity update.
   auto& page_state =
       web_contents_manager().GetOrCreatePageState(kTargetInstallUrl);
-  page_state.manifest_before_default_processing->name = u"New Target Name";
+  page_state.opt_manifest = page_state.opt_manifest->ToBuilder()
+                                .SetName(u"New Target Name")
+                                .BuildChecked();
 
   EXPECT_EQ(ScheduleCommandAndWait(kSourceManifestId, kTargetManifestId,
                                    kTargetInstallUrl),
@@ -203,7 +206,7 @@ TEST_F(InstallMigrateToAppCommandTest, SuccessUpdateSuggested) {
 }
 
 TEST_F(InstallMigrateToAppCommandTest, UrlLoadFailure) {
-  webapps::AppId source_app_id = InstallSourceApp();
+  InstallSourceApp();
   auto& page_state =
       web_contents_manager().GetOrCreatePageState(kTargetInstallUrl);
   page_state.url_load_result =
@@ -218,8 +221,8 @@ TEST_F(InstallMigrateToAppCommandTest, UrlLoadFailure) {
 }
 
 TEST_F(InstallMigrateToAppCommandTest, ManifestIdMismatch) {
-  webapps::AppId source_app_id = InstallSourceApp();
-  SetupTargetPageState(GURL("https://wrong-id.com"), kSourceManifestId);
+  InstallSourceApp();
+  SetupTargetPageState(GURL("https://app.com/wrong-id"), kSourceManifestId.value());
 
   EXPECT_EQ(ScheduleCommandAndWait(kSourceManifestId, kTargetManifestId,
                                    kTargetInstallUrl),
@@ -230,8 +233,8 @@ TEST_F(InstallMigrateToAppCommandTest, ManifestIdMismatch) {
 }
 
 TEST_F(InstallMigrateToAppCommandTest, MigrateFromMismatch) {
-  webapps::AppId source_app_id = InstallSourceApp();
-  SetupTargetPageState(kTargetManifestId, GURL("https://wrong-source.com"));
+  InstallSourceApp();
+  SetupTargetPageState(kTargetManifestId.value(), GURL("https://app.com/wrong-source"));
 
   EXPECT_EQ(ScheduleCommandAndWait(kSourceManifestId, kTargetManifestId,
                                    kTargetInstallUrl),
@@ -239,6 +242,54 @@ TEST_F(InstallMigrateToAppCommandTest, MigrateFromMismatch) {
   histogram_tester_.ExpectUniqueSample(
       "WebApp.InstallMigrateToApp.Result",
       InstallMigrateToAppResult::kMigrateFromMismatch, 1);
+}
+
+TEST_F(InstallMigrateToAppCommandTest, SuccessInstallSameSiteCrossOrigin) {
+  const GURL kSourceUrl = GURL("https://a.app.com/source");
+  const webapps::ManifestId kSourceManifestId =
+      webapps::ManifestId(GURL("https://a.app.com/source/id"));
+  const GURL kTargetUrl = GURL("https://b.app.com/target");
+  const webapps::ManifestId kTargetManifestId =
+      webapps::ManifestId(GURL("https://b.app.com/target/id"));
+  const GURL kTargetInstallUrl = GURL("https://b.app.com/target/install");
+
+  // Install Source App at a.app.com
+  auto web_app_install_info =
+      WebAppInstallInfo::CreateWithStartUrlForTesting(kSourceUrl);
+  web_app_install_info->title = u"Source App";
+  web_app_install_info->SetManifestIdAndStartUrl(kSourceManifestId, kSourceUrl);
+  test::InstallWebApp(profile(), std::move(web_app_install_info));
+
+  // Setup Target App at b.app.com with migrate_from pointing to a.app.com
+  auto& page_state =
+      web_contents_manager().GetOrCreatePageState(kTargetInstallUrl);
+  page_state.url_load_result = webapps::WebAppUrlLoaderResult::kUrlLoaded;
+  page_state.valid_manifest_for_web_app = true;
+  page_state.error_code = webapps::InstallableStatusCode::NO_ERROR_DETECTED;
+
+  blink::Manifest::MigrateFrom migrate_from;
+  migrate_from.id = kSourceManifestId.value();
+
+  page_state.manifest_url = kTargetUrl;
+  page_state.opt_manifest =
+      blink::Manifest::Builder(kTargetUrl, kTargetManifestId.value(),
+                               blink::Manifest::GetDefaultScope(kTargetUrl))
+          .SetName(u"Target App")
+          .SetManifestUrl(kTargetUrl)
+          .SetMigrateFrom({std::move(migrate_from)})
+          .BuildChecked();
+
+  EXPECT_EQ(ScheduleCommandAndWait(kSourceManifestId, kTargetManifestId,
+                                   kTargetInstallUrl),
+            InstallMigrateToAppResult::kSuccessNewInstall);
+
+  webapps::AppId target_app_id = GenerateAppIdFromManifestId(kTargetManifestId);
+  EXPECT_TRUE(fake_provider()
+                  .registrar_unsafe()
+                  .GetInstallState(target_app_id)
+                  .has_value());
+  EXPECT_EQ(fake_provider().registrar_unsafe().GetInstallState(target_app_id),
+            proto::InstallState::SUGGESTED_FROM_MIGRATION);
 }
 
 }  // namespace web_app

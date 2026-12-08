@@ -2,17 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "partition_alloc/partition_alloc_base/debug/proc_maps_linux.h"
 
 #include <fcntl.h>
 #include <stddef.h>
 
 #include "partition_alloc/build_config.h"
+#include "partition_alloc/buildflags.h"
+#include "partition_alloc/partition_alloc_base/compiler_specific.h"
 #include "partition_alloc/partition_alloc_base/files/file_util.h"
 #include "partition_alloc/partition_alloc_base/logging.h"
 #include "partition_alloc/partition_alloc_base/posix/eintr_wrapper.h"
@@ -105,7 +102,7 @@ bool ReadProcMaps(std::string* proc_maps) {
   return true;
 }
 
-bool ParseProcMaps(const std::string& input,
+bool ParseProcMaps(std::string_view input,
                    std::vector<MappedMemoryRegion>* regions_out) {
   PA_CHECK(regions_out);
   std::vector<MappedMemoryRegion> regions;
@@ -118,29 +115,25 @@ bool ParseProcMaps(const std::string& input,
   int start = 0;
   for (size_t i = 0; i < input.size(); ++i) {
     if (input[i] == '\n') {
-      lines.push_back(input.substr(start, i - start));
+      lines.emplace_back(input.substr(start, i - start));
       start = i + 1;
     }
   }
-  lines.push_back(input.substr(start));
+  // Due to splitting on '\n' the last line should be empty.
+  if (!input.substr(start).empty()) {
+    PA_DLOG(WARNING) << "Last line not empty";
+    return false;
+  }
 
-  for (size_t i = 0; i < lines.size(); ++i) {
-    // Due to splitting on '\n' the last line should be empty.
-    if (i == lines.size() - 1) {
-      if (!lines[i].empty()) {
-        PA_DLOG(WARNING) << "Last line not empty";
-        return false;
-      }
-      break;
-    }
+  regions.reserve(lines.size());
 
+  for (const auto& line : lines) {
     MappedMemoryRegion region;
-    const char* line = lines[i].c_str();
     char permissions[5] = {'\0'};  // Ensure NUL-terminated string.
     uint8_t dev_major = 0;
     uint8_t dev_minor = 0;
     long inode = 0;
-    int path_index = 0;
+    size_t path_index = 0;
 
     // Sample format from man 5 proc:
     //
@@ -150,10 +143,12 @@ bool ParseProcMaps(const std::string& input,
     // The final %n term captures the offset in the input string, which is used
     // to determine the path name. It *does not* increment the return value.
     // Refer to man 3 sscanf for details.
-    if (sscanf(line, "%" SCNxPTR "-%" SCNxPTR " %4c %llx %hhx:%hhx %ld %n",
-               &region.start, &region.end, permissions, &region.offset,
-               &dev_major, &dev_minor, &inode, &path_index) < 7) {
-      PA_LOG(WARNING) << "sscanf failed for line: " << line;
+    if (PA_UNSAFE_TODO(
+            sscanf(line.c_str(),
+                   "%" SCNxPTR "-%" SCNxPTR " %4c %llx %hhx:%hhx %ld %zn",
+                   &region.start, &region.end, permissions, &region.offset,
+                   &dev_major, &dev_minor, &inode, &path_index)) < 7) {
+      PA_LOG(WARNING) << "sscanf failed for line: " << line.c_str();
       return false;
     }
 
@@ -186,7 +181,7 @@ bool ParseProcMaps(const std::string& input,
 
     // Pushing then assigning saves us a string copy.
     regions.push_back(region);
-    regions.back().path.assign(line + path_index);
+    regions.back().path.assign(line, path_index);
   }
 
   regions_out->swap(regions);

@@ -17,7 +17,6 @@ import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabT
 import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.IS_INCOGNITO;
 import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.MENU_BUTTON_VISIBLE;
 import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.MINIMIZE_BUTTON;
-import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.OMNIBOX_ENABLED;
 import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.OPTIONAL_BUTTON_VISIBLE;
 import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.SIDE_SHEET_MAXIMIZE_BUTTON;
 import static org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.TINT;
@@ -46,6 +45,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browserservices.intents.CustomButtonParams.ButtonType;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.SideSheetMaximizeButtonData;
 import org.chromium.components.browser_ui.widget.TintedDrawable;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.modelutil.ListModelChangeProcessor;
@@ -183,8 +183,7 @@ public class CustomTabToolbarButtonsViewBinder
         int toolbarHorizontalPadding =
                 resources.getDimensionPixelSize(R.dimen.custom_tabs_toolbar_horizontal_padding);
         int locationBarMinWidth =
-                getLocationBarMinWidth(
-                        view.getResources(), model.get(OMNIBOX_ENABLED), model.get(TITLE_VISIBLE));
+                getLocationBarMinWidth(view.getResources(), model.get(TITLE_VISIBLE));
         var posParams = new ButtonPositioningParams();
         posParams.availableWidth = model.get(TOOLBAR_WIDTH);
         posParams.availableWidth -= 2 * toolbarHorizontalPadding;
@@ -324,6 +323,8 @@ public class CustomTabToolbarButtonsViewBinder
         if (minimizeButtonHidden && visFlipper.maybeFlipVisibility()) {
             // If button visibility got flipped, run this method again to reflect the change.
             inflateAndPositionToolbarElements(view, model, visFlipper);
+        } else {
+            updateAllButtonsTint(view, model.get(TINT));
         }
     }
 
@@ -444,13 +445,6 @@ public class CustomTabToolbarButtonsViewBinder
         var titleUrlContainer = view.findViewById(R.id.title_url_container);
         var titleUrlLp = ((ViewGroup.MarginLayoutParams) titleUrlContainer.getLayoutParams());
         titleUrlLp.leftMargin = 0;
-        boolean omniboxEnabled = model.get(OMNIBOX_ENABLED);
-        if (omniboxEnabled) {
-            // TODO(crbug.com/402213312): Revisit this when cleaning up CCTNestedSecurityIcon.
-            // The security button is static when omnibox is enabled, so offset the url bar for it.
-            int buttonWidth = resources.getDimensionPixelSize(R.dimen.toolbar_button_width);
-            titleUrlLp.leftMargin += buttonWidth;
-        }
         if (model.get(IS_INCOGNITO)) {
             int incognitoIconWidth =
                     resources.getDimensionPixelSize(R.dimen.custom_tabs_incognito_icon_width);
@@ -459,18 +453,16 @@ public class CustomTabToolbarButtonsViewBinder
         titleUrlContainer.setLayoutParams(titleUrlLp);
 
         // Ensure correct spacing between the last start aligned button and the location bar.
-        int remainingSpace;
-        if (omniboxEnabled) {
-            remainingSpace =
-                    resources.getDimensionPixelSize(
-                            R.dimen.custom_tabs_url_bar_bg_horizontal_padding);
-        } else {
-            int desiredSpace =
-                    resources.getDimensionPixelSize(R.dimen.custom_tabs_location_bar_start_spacing);
-            remainingSpace =
-                    Math.max(0, desiredSpace - posParams.spacingFromLastStartAlignedButton);
-        }
-        setHorizontalPadding(locationBar, remainingSpace, locationBar.getPaddingEnd());
+        int desiredSpace =
+                resources.getDimensionPixelSize(R.dimen.custom_tabs_location_bar_start_spacing);
+        int remainingSpace =
+                Math.max(0, desiredSpace - posParams.spacingFromLastStartAlignedButton);
+        int endPadding =
+                model.get(IS_INCOGNITO)
+                        ? 0
+                        : resources.getDimensionPixelSize(
+                                R.dimen.custom_tabs_location_bar_horizontal_padding);
+        setHorizontalPadding(locationBar, remainingSpace, endPadding);
     }
 
     /**
@@ -568,13 +560,10 @@ public class CustomTabToolbarButtonsViewBinder
     }
 
     @Px
-    static int getLocationBarMinWidth(
-            Resources resources, boolean omniboxEnabled, boolean titleVisible) {
+    static int getLocationBarMinWidth(Resources resources, boolean titleVisible) {
         int locationBarMinWidth =
                 resources.getDimensionPixelSize(R.dimen.location_bar_min_url_width);
-        if (omniboxEnabled) {
-            locationBarMinWidth += resources.getDimensionPixelSize(R.dimen.toolbar_button_width);
-        } else if (!titleVisible) {
+        if (!titleVisible) {
             locationBarMinWidth +=
                     resources.getDimensionPixelSize(R.dimen.custom_tabs_security_icon_width);
         }
@@ -592,9 +581,8 @@ public class CustomTabToolbarButtonsViewBinder
 
     private static void sideSheetMaximizeButtonCallback(PropertyModel model) {
         var data = model.get(SIDE_SHEET_MAXIMIZE_BUTTON);
-        var newData =
-                new CustomTabToolbarButtonsProperties.SideSheetMaximizeButtonData(
-                        data.visible, !data.maximized, data.callback);
+        SideSheetMaximizeButtonData newData =
+                new SideSheetMaximizeButtonData(data.visible, !data.maximized, data.callback);
         model.set(SIDE_SHEET_MAXIMIZE_BUTTON, newData);
         data.callback.onClick();
     }

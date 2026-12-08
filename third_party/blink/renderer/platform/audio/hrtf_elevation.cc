@@ -32,17 +32,17 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <utility>
 
 #include "base/compiler_specific.h"
 #include "base/memory/ptr_util.h"
 #include "base/synchronization/lock.h"
-#include "media/base/audio_bus.h"
 #include "third_party/blink/renderer/platform/audio/audio_bus.h"
 #include "third_party/blink/renderer/platform/audio/hrtf_database.h"
 #include "third_party/blink/renderer/platform/audio/hrtf_panner.h"
-#include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
+#include "third_party/blink/renderer/platform/wtf/hash_map.h"
 
 namespace blink {
 
@@ -117,7 +117,7 @@ constexpr auto kMaxElevations = std::to_array<int>({
 // local hash table to ensure quick efficient future retrievals.
 scoped_refptr<AudioBus> GetConcatenatedImpulseResponsesForSubject(
     int subject_resource_id) {
-  typedef HashMap<int, scoped_refptr<AudioBus>> AudioBusMap;
+  using AudioBusMap = HashMap<int, scoped_refptr<AudioBus>>;
   DEFINE_THREAD_SAFE_STATIC_LOCAL(AudioBusMap, audio_bus_map, ());
   DEFINE_THREAD_SAFE_STATIC_LOCAL(base::Lock, lock, ());
 
@@ -146,9 +146,12 @@ scoped_refptr<AudioBus> GetConcatenatedImpulseResponsesForSubject(
   return bus;
 }
 
-}  // namespace
-
-bool HRTFElevation::CalculateKernelsForAzimuthElevation(
+// Given a specific azimuth and elevation angle, returns the left and right
+// HRTFKernel.
+// Valid values for azimuth are 0 -> 345 in 15 degree increments.
+// Valid values for elevation are -45 -> +90 in 15 degree increments.
+// Returns true on success.
+bool CalculateKernelsForAzimuthElevation(
     int azimuth,
     int elevation,
     float sample_rate,
@@ -204,8 +207,14 @@ bool HRTFElevation::CalculateKernelsForAzimuthElevation(
   unsigned stop_frame = start_frame + kResponseFrameSize;
   scoped_refptr<AudioBus> pre_sample_rate_converted_response(
       AudioBus::CreateBufferFromRange(bus.get(), start_frame, stop_frame));
-  scoped_refptr<AudioBus> response(AudioBus::CreateBySampleRateConverting(
+  if (!pre_sample_rate_converted_response) {
+    return false;
+  }
+  scoped_refptr<AudioBus> response(AudioBus::TryCreateBySampleRateConverting(
       pre_sample_rate_converted_response.get(), false, sample_rate));
+  if (!response) {
+    return false;
+  }
 
   // Note that depending on the fftSize returned by the panner, we may be
   // truncating the impulse response we just loaded in, or we might zero-pad it.
@@ -216,12 +225,16 @@ bool HRTFElevation::CalculateKernelsForAzimuthElevation(
     // Create a new response of the right length and copy over the current
     // response.
     scoped_refptr<AudioBus> padded_response(
-        AudioBus::Create(response->NumberOfChannels(), fft_size / 2));
+        AudioBus::TryCreate(response->NumberOfChannels(), fft_size / 2));
+    if (!padded_response) {
+      return false;
+    }
     for (unsigned channel = 0; channel < response->NumberOfChannels();
          ++channel) {
-      UNSAFE_TODO(memcpy(padded_response->Channel(channel)->MutableData(),
-                         response->Channel(channel)->Data(),
-                         response->length() * sizeof(float)));
+      padded_response->Channel(channel)
+          ->MutableSpan()
+          .first(response->length())
+          .copy_from(response->Channel(channel)->Span());
     }
     response = padded_response;
   }
@@ -239,6 +252,8 @@ bool HRTFElevation::CalculateKernelsForAzimuthElevation(
 
   return true;
 }
+
+}  // namespace
 
 std::unique_ptr<HRTFElevation> HRTFElevation::CreateForSubject(
     int subject_resource_id,
@@ -323,8 +338,8 @@ std::unique_ptr<HRTFElevation> HRTFElevation::CreateByInterpolatingSlices(
   }
 
   // Interpolate elevation angle.
-  const double angle = (1.0 - x) * hrtf_elevation1->elevation_angle_ +
-                       x * hrtf_elevation2->elevation_angle_;
+  const double angle = std::lerp(hrtf_elevation1->elevation_angle_,
+                                 hrtf_elevation2->elevation_angle_, x);
 
   std::unique_ptr<HRTFElevation> hrtf_elevation = base::WrapUnique(
       new HRTFElevation(std::move(kernel_list_l), std::move(kernel_list_r),
@@ -361,10 +376,8 @@ void HRTFElevation::GetKernelsFromAzimuth(double azimuth_blend,
   const double frame_delay2r = kernel_list_r_->at(azimuth_index2)->FrameDelay();
 
   // Linearly interpolate delays.
-  frame_delay_l =
-      (1.0 - azimuth_blend) * frame_delay_l + azimuth_blend * frame_delay2l;
-  frame_delay_r =
-      (1.0 - azimuth_blend) * frame_delay_r + azimuth_blend * frame_delay2r;
+  frame_delay_l = std::lerp(frame_delay_l, frame_delay2l, azimuth_blend);
+  frame_delay_r = std::lerp(frame_delay_r, frame_delay2r, azimuth_blend);
 }
 
 }  // namespace blink

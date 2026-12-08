@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/core/fragment_directive/text_fragment_handler.h"
 
+#include <algorithm>
+
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
 #include "components/shared_highlighting/core/common/disabled_sites.h"
@@ -33,6 +35,7 @@
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/core/scroll/scrollable_area.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -64,6 +67,13 @@ void TextFragmentHandler::RequestSelector(RequestSelectorCallback callback) {
   DCHECK(shared_highlighting::ShouldOfferLinkToText(
       GURL(GetFrame()->GetDocument()->Url())));
 
+  if (response_callback_) {
+    std::move(response_callback_)
+        .Run(g_empty_string,
+             shared_highlighting::LinkGenerationError::kNotGenerated,
+             shared_highlighting::LinkGenerationReadyStatus::
+                 kRequestedBeforeReady);
+  }
   response_callback_ = std::move(callback);
   selector_ready_status_ =
       preemptive_generation_result_.has_value()
@@ -91,8 +101,17 @@ void TextFragmentHandler::RequestSelector(RequestSelectorCallback callback) {
     InvokeReplyCallback(preemptive_generation_result_.value(), error_);
 }
 
-void TextFragmentHandler::RequestSelectorForViewportCenter(
-    RequestSelectorForViewportCenterCallback callback) {
+void TextFragmentHandler::RequestSelectorForSelection(
+    RequestSelectorForSelectionCallback callback) {
+  preemptive_generation_result_.reset();
+  error_ = shared_highlighting::LinkGenerationError::kNone;
+  if (response_callback_) {
+    std::move(response_callback_)
+        .Run(g_empty_string,
+             shared_highlighting::LinkGenerationError::kNotGenerated,
+             shared_highlighting::LinkGenerationReadyStatus::
+                 kRequestedBeforeReady);
+  }
   response_callback_ = std::move(callback);
   selector_ready_status_ =
       shared_highlighting::LinkGenerationReadyStatus::kRequestedBeforeReady;
@@ -106,7 +125,78 @@ void TextFragmentHandler::RequestSelectorForViewportCenter(
     return;
   }
 
-  RangeInFlatTree* range = GetRangeForViewportCenter();
+  GetFrame()->GetDocument()->UpdateStyleAndLayout(
+      DocumentUpdateReason::kSelection);
+
+  VisibleSelectionInFlatTree selection =
+      GetFrame()->Selection().ComputeVisibleSelectionInFlatTree();
+  EphemeralRangeInFlatTree selection_range(selection.Start(), selection.End());
+
+  bool has_valid_selection;
+  if (RuntimeEnabledFeatures::
+          NonEmptyVisibleTextSelectionForTextFragmentEnabled()) {
+    has_valid_selection = GetFrame()->Selection().HasVisibleText();
+  } else {
+    has_valid_selection = !GetFrame()->Selection().SelectedText().empty();
+  }
+
+  if (!has_valid_selection) {
+    error_ = shared_highlighting::LinkGenerationError::kEmptySelection;
+    InvokeReplyCallback(
+        TextFragmentSelector(TextFragmentSelector::SelectorType::kInvalid),
+        error_);
+    return;
+  }
+
+  RangeInFlatTree* current_selection_range =
+      MakeGarbageCollected<RangeInFlatTree>(selection_range.StartPosition(),
+                                            selection_range.EndPosition());
+
+  if (!GetTextFragmentSelectorGenerator()) {
+    text_fragment_selector_generator_ =
+        MakeGarbageCollected<TextFragmentSelectorGenerator>(GetFrame());
+  }
+
+  GetTextFragmentSelectorGenerator()->Generate(
+      *current_selection_range,
+      BindOnce(&TextFragmentHandler::DidFinishSelectorGeneration,
+               WrapWeakPersistent(this)));
+}
+
+void TextFragmentHandler::RequestSelectorForViewportCenter(
+    RequestSelectorForViewportCenterCallback callback) {
+  if (response_callback_) {
+    std::move(response_callback_)
+        .Run(g_empty_string,
+             shared_highlighting::LinkGenerationError::kNotGenerated,
+             shared_highlighting::LinkGenerationReadyStatus::
+                 kRequestedBeforeReady);
+  }
+  response_callback_ = std::move(callback);
+  selector_ready_status_ =
+      shared_highlighting::LinkGenerationReadyStatus::kRequestedBeforeReady;
+
+  // Skip selector generation if the page has not been scrolled.
+  LocalFrameView* view = GetFrame()->View();
+  ScrollableArea* scrollable_area = view ? view->GetScrollableArea() : nullptr;
+  if (!scrollable_area || scrollable_area->GetScrollOffset().y() <= 0) {
+    error_ = shared_highlighting::LinkGenerationError::kNotScrolled;
+    InvokeReplyCallback(
+        TextFragmentSelector(TextFragmentSelector::SelectorType::kInvalid),
+        error_);
+    return;
+  }
+
+  if (!shared_highlighting::ShouldOfferLinkToText(
+          GURL(GetFrame()->GetDocument()->Url()))) {
+    error_ = shared_highlighting::LinkGenerationError::kBlockList;
+    InvokeReplyCallback(
+        TextFragmentSelector(TextFragmentSelector::SelectorType::kInvalid),
+        error_);
+    return;
+  }
+
+  RangeInFlatTree* range = GetRangeForReadingPosition();
 
   if (!range) {
     error_ = shared_highlighting::LinkGenerationError::kEmptySelection;
@@ -234,10 +324,13 @@ void TextFragmentHandler::StartGeneratingForCurrentSelection() {
   error_ = shared_highlighting::LinkGenerationError::kNone;
   selector_ready_status_.reset();
 
-  // It is possible we have unserved callback, but if we are starting a new
-  // generation, then we have a new selection, in which case it is safe to
-  // assume that the client is not waiting for the callback return.
-  response_callback_.Reset();
+  if (response_callback_) {
+    std::move(response_callback_)
+        .Run(g_empty_string,
+             shared_highlighting::LinkGenerationError::kNotGenerated,
+             shared_highlighting::LinkGenerationReadyStatus::
+                 kRequestedBeforeReady);
+  }
 
   VisibleSelectionInFlatTree selection =
       GetFrame()->Selection().ComputeVisibleSelectionInFlatTree();
@@ -255,17 +348,22 @@ void TextFragmentHandler::StartGeneratingForCurrentSelection() {
                WrapWeakPersistent(this)));
 }
 
-RangeInFlatTree* TextFragmentHandler::GetRangeForViewportCenter() {
+RangeInFlatTree* TextFragmentHandler::GetRangeForReadingPosition() {
   LocalFrameView* view = GetFrame()->View();
   if (!view) {
     return nullptr;
   }
 
-  // Hit-test at the center of the visual viewport.
   VisualViewport& visual_viewport = GetFrame()->GetPage()->GetVisualViewport();
-  gfx::PointF center_in_viewport = visual_viewport.VisibleRect().CenterPoint();
+  const gfx::RectF visible_rect = visual_viewport.VisibleRect();
+  // Eye-tracking research indicates that users typically focus around the
+  // upper third (35%) of the viewport when reading digital content.
+  constexpr float kViewportHitTestYRatio = 0.35f;
+  const gfx::PointF hit_point_in_viewport(
+      visible_rect.CenterPoint().x(),
+      visible_rect.y() + visible_rect.height() * kViewportHitTestYRatio);
 
-  HitTestLocation location(view->ViewportToFrame(center_in_viewport));
+  HitTestLocation location(view->ViewportToFrame(hit_point_in_viewport));
 
   HitTestRequest::HitTestRequestType hit_type = HitTestRequest::kReadOnly |
                                                 HitTestRequest::kActive |

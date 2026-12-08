@@ -8,6 +8,7 @@
 
 #include "base/check_op.h"
 #include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
 #include "components/guest_view/common/guest_view_constants.h"
 #include "content/public/browser/child_process_host.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -26,9 +27,11 @@
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_attach_helper.h"
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_constants.h"
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_guest_delegate.h"
+#include "extensions/browser/mime_handler/stream_container.h"
 #include "extensions/browser/view_type_utils.h"
 #include "extensions/common/api/mime_handler_private.h"
 #include "extensions/common/constants.h"
+#include "extensions/common/event_args.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/mojom/guest_view.mojom.h"
 #include "extensions/strings/grit/extensions_strings.h"
@@ -39,39 +42,12 @@
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
 #include "third_party/blink/public/common/input/web_gesture_event.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 using content::WebContents;
 using guest_view::GuestViewBase;
 
 namespace extensions {
-
-StreamContainer::StreamContainer(
-    int tab_id,
-    bool embedded,
-    const GURL& handler_url,
-    const ExtensionId& extension_id,
-    blink::mojom::TransferrableURLLoaderPtr transferrable_loader,
-    const GURL& original_url)
-    : embedded_(embedded),
-      tab_id_(tab_id),
-      handler_url_(handler_url),
-      extension_id_(extension_id),
-      transferrable_loader_(std::move(transferrable_loader)),
-      mime_type_(transferrable_loader_->head->mime_type),
-      original_url_(original_url),
-      stream_url_(transferrable_loader_->url),
-      response_headers_(transferrable_loader_->head->headers) {}
-
-StreamContainer::~StreamContainer() = default;
-
-base::WeakPtr<StreamContainer> StreamContainer::GetWeakPtr() {
-  return weak_factory_.GetWeakPtr();
-}
-
-blink::mojom::TransferrableURLLoaderPtr
-StreamContainer::TakeTransferrableURLLoader() {
-  return std::move(transferrable_loader_);
-}
 
 // static
 const char MimeHandlerViewGuest::Type[] = "mimehandler";
@@ -134,7 +110,8 @@ void MimeHandlerViewGuest::SetBeforeUnloadController(
 }
 
 const char* MimeHandlerViewGuest::GetAPINamespace() const {
-  return mime_handler_view::kAPINamespace;
+  // No associated API. Implicitly available to all contexts.
+  return nullptr;
 }
 
 int MimeHandlerViewGuest::GetTaskPrefix() const {
@@ -337,8 +314,8 @@ bool MimeHandlerViewGuest::PluginDoSave() {
   if (!attached() || !plugin_can_save_)
     return false;
 
-  base::ListValue args;
-  args.Append(stream_->stream_url().spec());
+  auto args = base::MakeRefCounted<EventArgs>();
+  args->data.Append(stream_->stream_url().spec());
 
   auto event =
       std::make_unique<Event>(events::MIME_HANDLER_PRIVATE_SAVE,
@@ -425,15 +402,17 @@ content::WebContents* MimeHandlerViewGuest::CreateCustomWebContents(
     const GURL& opener_url,
     const std::string& frame_name,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     const content::StoragePartitionConfig& partition_config,
-    content::SessionStorageNamespace* session_storage_namespace) {
+    content::SessionStorageNamespaceHandle* session_storage_namespace) {
   CHECK(!base::FeatureList::IsEnabled(features::kGuestViewMPArch));
 
-  content::OpenURLParams open_params(target_url, content::Referrer(),
-                                     WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                                     ui::PAGE_TRANSITION_LINK, true);
+  content::OpenURLParams open_params =
+      content::OpenURLParams::CreateRendererInitiated(
+          target_url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK, content::Referrer(),
+          opener->GetCurrentInitiatorNavigationState());
   open_params.initiator_origin = opener->GetLastCommittedOrigin();
   open_params.source_site_instance = source_site_instance;
 

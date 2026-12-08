@@ -57,6 +57,10 @@ class TestMetricsRenderFrameObserver : public MetricsRenderFrameObserver,
                                             base::Milliseconds(100));
   }
 
+  mojom::FontLoadingMetricsPtr GetFontLoadingMetrics() const override {
+    return nullptr;
+  }
+
   bool HasNoRenderFrame() const override { return false; }
 
   bool IsMainFrame() const override { return true; }
@@ -110,7 +114,7 @@ TEST_F(MetricsRenderFrameObserverTest,
        MainFrameIntersectionUpdateBeforeMetricsSenderCreated) {
   base::Time nav_start = base::Time::FromSecondsSinceUnixEpoch(10);
 
-  observer_.OnMainFrameIntersectionChanged(gfx::Rect(1, 2, 3, 4));
+  observer_.OnMainFrameRectangleChanged(gfx::Rect(1, 2, 3, 4));
 
   mojom::PageLoadTiming timing;
   page_load_metrics::InitPageLoadTimingForTest(&timing);
@@ -120,7 +124,7 @@ TEST_F(MetricsRenderFrameObserverTest,
   observer_.DidStartNavigation(GURL(), std::nullopt);
   observer_.ReadyToCommitNavigation(nullptr);
   observer_.DidCommitProvisionalLoad(ui::PAGE_TRANSITION_LINK);
-  validator_.UpdateExpectedMainFrameIntersectionRect(gfx::Rect(1, 2, 3, 4));
+  validator_.UpdateExpectedMainFrameRect(gfx::Rect(1, 2, 3, 4));
 
   observer_.GetMockTimer()->Fire();
 }
@@ -141,9 +145,36 @@ TEST_F(MetricsRenderFrameObserverTest, SingleCpuMetric) {
   observer_.DidCommitProvisionalLoad(ui::PAGE_TRANSITION_LINK);
 
   // Send cpu timing updates and verify the expected result.
-  observer_.DidChangeCpuTiming(base::Milliseconds(110));
-  observer_.DidChangeCpuTiming(base::Milliseconds(50));
+  observer_.DidChangeCpuTiming(base::Milliseconds(110), base::TimeDelta());
+  observer_.DidChangeCpuTiming(base::Milliseconds(50), base::TimeDelta());
   validator_.ExpectCpuTiming(base::Milliseconds(160));
+  observer_.GetMockTimer()->Fire();
+}
+
+TEST_F(MetricsRenderFrameObserverTest, SingleCpuMetricWithAdTime) {
+  base::Time nav_start = base::Time::FromSecondsSinceUnixEpoch(42);
+
+  mojom::PageLoadTiming timing;
+  page_load_metrics::InitPageLoadTimingForTest(&timing);
+  timing.navigation_start = nav_start;
+  observer_.SetFakePageLoadTiming(timing);
+  validator_.ExpectPageLoadTiming(timing);
+  observer_.DidStartNavigation(GURL(), std::nullopt);
+  observer_.ReadyToCommitNavigation(nullptr);
+  observer_.DidCommitProvisionalLoad(ui::PAGE_TRANSITION_LINK);
+
+  // Send cpu timing updates with ad time and verify the expected result.
+  observer_.DidChangeCpuTiming(base::Milliseconds(110), base::Milliseconds(40));
+  observer_.DidChangeCpuTiming(base::Milliseconds(50), base::Milliseconds(20));
+  validator_.ExpectCpuTiming(base::Milliseconds(160), base::Milliseconds(60));
+  observer_.GetMockTimer()->Fire();
+
+  // Verify that ad_task_time and task_time are properly reset after sending,
+  // and subsequent timing updates are not accumulated on top of the previous
+  // batch.
+  validator_.ExpectPageLoadTiming(timing);
+  observer_.DidChangeCpuTiming(base::Milliseconds(70), base::Milliseconds(30));
+  validator_.ExpectCpuTiming(base::Milliseconds(70), base::Milliseconds(30));
   observer_.GetMockTimer()->Fire();
 }
 
@@ -184,20 +215,38 @@ TEST_F(MetricsRenderFrameObserverTest, MultipleMetricsAndSoftNavigations) {
   validator_.ExpectPageLoadTiming(timing);
 
   auto soft_navigation_metrics = mojom::SoftNavigationMetrics::New();
-  soft_navigation_metrics->same_document_metrics_token =
+  soft_navigation_metrics->performance_timeline_navigation_id = 2;
+  soft_navigation_metrics->commit = mojom::SoftNavigationCommit::New();
+  soft_navigation_metrics->commit->start_time = base::Milliseconds(221.1);
+  soft_navigation_metrics->commit->same_document_metrics_token =
       base::UnguessableToken::Create();
-  soft_navigation_metrics->soft_navigation_offset = 1;
-  soft_navigation_metrics->start_time = base::Milliseconds(221.1);
   validator_.ExpectSoftNavigationMetrics(*soft_navigation_metrics);
 
   observer_.DidObserveSoftNavigation(blink::SoftNavigationMetricsForReporting{
-      .soft_navigation_offset = soft_navigation_metrics->soft_navigation_offset,
+      .performance_timeline_navigation_id =
+          soft_navigation_metrics->performance_timeline_navigation_id,
       .start_time = timing.navigation_start - base::Time::UnixEpoch() +
-                    soft_navigation_metrics->start_time,
+                    soft_navigation_metrics->commit->start_time,
       .same_document_metrics_token =
-          soft_navigation_metrics->same_document_metrics_token,
+          soft_navigation_metrics->commit->same_document_metrics_token,
   });
 
+  observer_.GetMockTimer()->Fire();
+  validator_.VerifyExpectedTimings();
+  validator_.VerifyExpectedSoftNavigationMetrics();
+  ASSERT_FALSE(observer_.GetMockTimer()->IsRunning());
+
+  //
+  // Soft FCP: 250 milliseconds after navigation start.
+  //
+  auto expected_soft_fcp_metrics = mojom::SoftNavigationMetrics::New();
+  expected_soft_fcp_metrics->performance_timeline_navigation_id = 2;
+  expected_soft_fcp_metrics->first_contentful_paint = base::Milliseconds(250.0);
+  validator_.ExpectSoftNavigationMetrics(*expected_soft_fcp_metrics);
+  observer_.DidObserveSoftNavigationFirstContentfulPaint(
+      2, timing.navigation_start - base::Time::UnixEpoch() +
+             base::Milliseconds(250.0));
+  validator_.ExpectPageLoadTiming(timing);
   observer_.GetMockTimer()->Fire();
   validator_.VerifyExpectedTimings();
   validator_.VerifyExpectedSoftNavigationMetrics();
@@ -209,18 +258,23 @@ TEST_F(MetricsRenderFrameObserverTest, MultipleMetricsAndSoftNavigations) {
   auto soft_largest_contentful_paint = CreateLargestContentfulPaintTiming();
   base::TimeDelta soft_lcp = base::Milliseconds(120);
   soft_largest_contentful_paint->largest_image_paint =
-      soft_lcp + soft_navigation_metrics->start_time;
+      soft_lcp + soft_navigation_metrics->commit->start_time;
   soft_largest_contentful_paint->largest_image_paint_size = 2500;
 
+  soft_largest_contentful_paint->performance_timeline_navigation_id =
+      soft_navigation_metrics->performance_timeline_navigation_id;
   validator_.ExpectSoftLargestContentfulPaint(*soft_largest_contentful_paint);
   observer_.DidObserveSoftLargestContentfulPaint(
       blink::LargestContentfulPaintDetailsForReporting{
           .image_paint_time =
               (timing.navigation_start - base::Time::UnixEpoch() +
-               soft_navigation_metrics->start_time + soft_lcp)
+               soft_largest_contentful_paint->largest_image_paint.value())
                   .InSecondsF(),
           .image_paint_size =
-              soft_largest_contentful_paint->largest_image_paint_size});
+              soft_largest_contentful_paint->largest_image_paint_size,
+          .performance_timeline_navigation_id =
+              soft_largest_contentful_paint
+                  ->performance_timeline_navigation_id});
   validator_.ExpectPageLoadTiming(timing);
   observer_.GetMockTimer()->Fire();
   validator_.VerifyExpectedTimings();
@@ -236,17 +290,19 @@ TEST_F(MetricsRenderFrameObserverTest, MultipleMetricsAndSoftNavigations) {
   validator_.ExpectPageLoadTiming(timing);
 
   soft_navigation_metrics = mojom::SoftNavigationMetrics::New();
-  soft_navigation_metrics->same_document_metrics_token =
+  soft_navigation_metrics->performance_timeline_navigation_id = 3;
+  soft_navigation_metrics->commit = mojom::SoftNavigationCommit::New();
+  soft_navigation_metrics->commit->start_time = base::Milliseconds(4020.71);
+  soft_navigation_metrics->commit->same_document_metrics_token =
       base::UnguessableToken::Create();
-  soft_navigation_metrics->soft_navigation_offset = 2;
-  soft_navigation_metrics->start_time = base::Milliseconds(4020.71);
 
   observer_.DidObserveSoftNavigation(blink::SoftNavigationMetricsForReporting{
-      .soft_navigation_offset = soft_navigation_metrics->soft_navigation_offset,
+      .performance_timeline_navigation_id =
+          soft_navigation_metrics->performance_timeline_navigation_id,
       .start_time = timing.navigation_start - base::Time::UnixEpoch() +
-                    soft_navigation_metrics->start_time,
+                    soft_navigation_metrics->commit->start_time,
       .same_document_metrics_token =
-          soft_navigation_metrics->same_document_metrics_token,
+          soft_navigation_metrics->commit->same_document_metrics_token,
   });
 
   validator_.ExpectSoftNavigationMetrics(*soft_navigation_metrics);

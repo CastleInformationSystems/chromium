@@ -7,10 +7,14 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "base/barrier_closure.h"
-#include "base/functional/callback_forward.h"
+#include "base/check.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/cancelable_task_tracker.h"
@@ -23,7 +27,10 @@
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/extensions/controlled_home_dialog_controller.h"
+#include "chrome/browser/ui/extensions/search_override_stack.h"
 #include "chrome/browser/ui/extensions/settings_api_bubble_helpers.h"
+#include "chrome/browser/ui/hats/survey_config.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/extensions/manifest_handlers/settings_overrides_handler.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
@@ -32,6 +39,8 @@
 #include "components/image_fetcher/core/image_fetcher.h"
 #include "components/image_fetcher/core/image_fetcher_service.h"
 #include "components/image_fetcher/core/request_metadata.h"
+#include "components/regional_capabilities/regional_capabilities_utils.h"
+#include "components/search_engines/search_engine_utils.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data_util.h"
 #include "components/search_engines/template_url_service.h"
@@ -39,18 +48,21 @@
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/browser_url_handler.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/browser/extension_icon_placeholder.h"
 #include "extensions/browser/extension_pref_value_map.h"
 #include "extensions/browser/extension_pref_value_map_factory.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/ui_util.h"
+#include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/extension_set.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "third_party/search_engines_data/resources/definitions/prepopulated_engines.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_operations.h"
 
 namespace settings_overridden_params {
@@ -81,6 +93,40 @@ bool GoogleIsDefaultSearchProvider(Profile* profile) {
 }
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// Formats a search URL for display in the explicit choice dialog.
+std::u16string FormatSearchUrl(const GURL& search_url) {
+  return url_formatter::FormatUrlForDisplayOmitSchemePathAndTrivialSubdomains(
+      search_url);
+}
+
+// Helper to find the matching built-in prepopulated engine for a search URL,
+// if any, by matching the URL's domain against known prepopulated engines.
+const TemplateURLPrepopulateData::PrepopulatedEngine*
+GetPrepopulatedEngineForSearchUrl(const GURL& search_url) {
+  if (!search_url.is_valid()) {
+    return nullptr;
+  }
+
+  // First, look up the search engine type by matching the URL's domain against
+  // known prepopulated engines (including alternate URLs and migrated engines).
+  const SearchEngineType engine_type =
+      search_engine_utils::GetEngineType(search_url);
+  if (engine_type == SEARCH_ENGINE_OTHER) {
+    return nullptr;
+  }
+
+  // Next, locate the corresponding entry in the full list of prepopulated
+  // engines.
+  // TODO(http://crbug.com/562972276): Improve this lookup to disambiguate
+  // regional variants that share the same search engine type.
+  const auto all_engines = regional_capabilities::GetAllPrepopulatedEngines();
+  for (const auto& engine : all_engines) {
+    if (engine->type == engine_type) {
+      return engine.get();
+    }
+  }
+  return nullptr;
+}
 
 // Returns the number of extensions that are currently enabled that override the
 // default search setting.
@@ -126,7 +172,7 @@ SecondarySearchInfo GetSecondarySearchInfo(Profile* profile) {
       GetNumberOfExtensionsThatOverrideSearch(profile);
   // This method should only be called when there's an extension that overrides
   // the search engine.
-  DCHECK_GE(num_overriding_extensions, 1u);
+  CHECK_GE(num_overriding_extensions, 1u, base::NotFatalUntil::M162);
 
   // Another extension would take over.
   std::optional<const TemplateURL> secondary_extension_search;
@@ -140,11 +186,14 @@ SecondarySearchInfo GetSecondarySearchInfo(Profile* profile) {
     std::string primary_ext_id =
         extension_prefs_value_map->GetExtensionControllingPref(search_pref_key);
 
+    // Search overrides are registered in the regular profile
+    // (TemplateURLService is redirected to the original profile in OTR
+    // profiles), so always query the regular profile's effective pref value.
     const base::Value* secondary_pref =
         extension_prefs_value_map->GetEffectivePrefValue(
-            search_pref_key, profile->IsIncognitoProfile(),
-            /* from_incognito= */ nullptr,
-            /* ignore_extension_id= */ primary_ext_id);
+            search_pref_key, /*incognito=*/false,
+            /*from_incognito=*/nullptr,
+            /*ignore_extension_id=*/primary_ext_id);
 
     if (secondary_pref) {
       std::unique_ptr<TemplateURLData> url_data =
@@ -155,7 +204,7 @@ SecondarySearchInfo GetSecondarySearchInfo(Profile* profile) {
     }
   }
 
-  const TemplateURLService* const template_url_service =
+  TemplateURLService* const template_url_service =
       TemplateURLServiceFactory::GetForProfile(profile);
   const TemplateURL* const secondary_search =
       secondary_extension_search
@@ -172,13 +221,30 @@ SecondarySearchInfo GetSecondarySearchInfo(Profile* profile) {
 
   const GURL search_url = secondary_search->GenerateSearchURL(
       template_url_service->search_terms_data());
-  const GURL origin = search_url.DeprecatedGetOriginAsURL();
   SecondarySearchInfo search_info;
-  search_info.origin = origin;
-  search_info.name = secondary_search->short_name();
+  search_info.origin = search_url.DeprecatedGetOriginAsURL();
+
   if (base::FeatureList::IsEnabled(
           extensions_features::kSearchEngineExplicitChoiceDialog)) {
-    search_info.favicon_url = secondary_search->favicon_url();
+    if (secondary_extension_search) {
+      // Display the known name and favicon for the secondary extension's
+      // search, if it is known by the browser. Otherwise, show the formatted
+      // search URL and supply no favicon (downstream code can use a fallback
+      // icon).
+      if (const auto* prepopulated_engine =
+              GetPrepopulatedEngineForSearchUrl(search_url)) {
+        search_info.name = std::u16string(prepopulated_engine->name);
+        search_info.favicon_url = GURL(prepopulated_engine->favicon_url);
+      } else {
+        search_info.name = FormatSearchUrl(search_url);
+        search_info.favicon_url = GURL();
+      }
+    } else {
+      search_info.name = secondary_search->short_name();
+      search_info.favicon_url = secondary_search->favicon_url();
+    }
+  } else {
+    search_info.name = secondary_search->short_name();
   }
   if (google_util::IsGoogleSearchUrl(search_url)) {
     search_info.type = SecondarySearchInfo::Type::kGoogle;
@@ -195,16 +261,11 @@ inline constexpr extension_misc::ExtensionIcons kDialogIconSize =
     extension_misc::EXTENSION_ICON_SMALLISH;
 
 // Creates a fallback icon for a search engine, in case a favicon can't be
-// fetched. If an extension is provided, it derives an icon from that name.
-ui::ImageModel CreateFallbackSearchIcon(const std::string& extension_name) {
-  if (!extension_name.empty()) {
-    return ui::ImageModel::FromImage(
-        extensions::ExtensionIconPlaceholder::CreateImage(kDialogIconSize,
-                                                          extension_name));
-  }
-
-  // This icon doesn't pertain to an extension. Fall back to a fixed icon.
-  return ui::ImageModel::FromVectorIcon(vector_icons::kGlobeIcon,
+// fetched.
+ui::ImageModel CreateFallbackSearchIcon() {
+  return ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                            ? vector_icons::kGlobeIcon
+                                            : vector_icons::kGlobeOldIcon,
                                         ui::kColorIcon, kDialogIconSize);
 }
 
@@ -213,10 +274,6 @@ ui::ImageModel CreateFallbackSearchIcon(const std::string& extension_name) {
 struct IconFetchParams {
   // The URL from which to fetch.
   GURL url;
-
-  // If not empty, the name of the Extension to which this icon pertains. Used
-  // to generate a fallback icon if necessary.
-  std::string extension_name;
 
   // The destination image into which the fetched icon will be written.
   raw_ptr<ui::ImageModel> image = nullptr;
@@ -255,12 +312,30 @@ inline constexpr net::NetworkTrafficAnnotationTag traffic_annotation =
 
 // A utility function that kicks off asynchronous resource load operations, to
 // collect one or more icon images. A supplied callback is invoked when all
-// requested icons have been loaded (or a placeholder supplied, if unavailable).
-void FetchIconsThenRun(std::vector<IconFetchParams>& lookups,
-                       Profile* profile,
-                       base::OnceClosure done_callback) {
+// requested icons have been loaded (leaving the param's image unchanged if the
+// fetch fails).
+void FetchIconsThenRun(
+    std::unique_ptr<ExtensionSettingsOverriddenDialog::Params> params,
+    Profile* profile,
+    base::OnceCallback<
+        void(std::unique_ptr<ExtensionSettingsOverriddenDialog::Params>)>
+        done_callback) {
   CHECK(base::FeatureList::IsEnabled(
       extensions_features::kSearchEngineExplicitChoiceDialog));
+  CHECK(params);
+  CHECK(profile);
+
+  std::vector<IconFetchParams> lookups;
+  if (params->content.previous_setting &&
+      !params->content.previous_setting->favicon_url.is_empty()) {
+    lookups.emplace_back(params->content.previous_setting->favicon_url,
+                         &params->content.previous_setting->image);
+  }
+  if (params->content.new_setting &&
+      !params->content.new_setting->favicon_url.is_empty()) {
+    lookups.emplace_back(params->content.new_setting->favicon_url,
+                         &params->content.new_setting->image);
+  }
 
   // A barrier closure will invoke the callback when called once per resource.
   // Post the callback task so it always runs asynchronously, even if all
@@ -268,10 +343,11 @@ void FetchIconsThenRun(std::vector<IconFetchParams>& lookups,
   // the code that's queuing it finishes (dangling pointer issues).
   base::RepeatingClosure barrier_closure = base::BarrierClosure(
       lookups.size(),
-      base::BindPostTask(base::SequencedTaskRunner::GetCurrentDefault(),
-                         std::move(done_callback)));
+      base::BindPostTask(
+          base::SequencedTaskRunner::GetCurrentDefault(),
+          base::BindOnce(std::move(done_callback), std::move(params))));
 
-  // If there were no lookups, the barrier closer will have just executed,
+  // If there were no lookups, the barrier closure will have just executed,
   // and we can bail out.
   if (lookups.empty()) {
     return;
@@ -282,9 +358,8 @@ void FetchIconsThenRun(std::vector<IconFetchParams>& lookups,
           ->GetImageFetcher(image_fetcher::ImageFetcherConfig::kNetworkOnly);
 
   for (auto& lookup : lookups) {
-    if (!lookup.url.is_valid() || !image_fetcher) {
-      // Fallback if the service is unavailable.
-      *lookup.image = CreateFallbackSearchIcon(lookup.extension_name);
+    if (!lookup.url.is_valid() || !lookup.url.SchemeIsHTTPOrHTTPS() ||
+        !image_fetcher) {
       barrier_closure.Run();
       continue;
     }
@@ -299,8 +374,8 @@ void FetchIconsThenRun(std::vector<IconFetchParams>& lookups,
     image_fetcher->FetchImage(
         lookup.url,
         base::BindOnce(
-            [](const std::string& extension_name, ui::ImageModel* image_spot,
-               base::RepeatingClosure barrier, const gfx::Image& image,
+            [](ui::ImageModel* image_spot, base::RepeatingClosure barrier,
+               const gfx::Image& image,
                const image_fetcher::RequestMetadata& metadata) {
               if (!image.IsEmpty()) {
                 // Resize the result to the intended icon size.
@@ -311,22 +386,36 @@ void FetchIconsThenRun(std::vector<IconFetchParams>& lookups,
                         skia, skia::ImageOperations::RESIZE_BEST, icon_size);
 
                 *image_spot = ui::ImageModel::FromImageSkia(resized);
-              } else {
-                *image_spot = CreateFallbackSearchIcon(extension_name);
               }
               barrier.Run();
             },
-            lookup.extension_name, lookup.image, barrier_closure),
+            lookup.image, barrier_closure),
         fetch_params);
   }
 }
+
+// The explicit choice dialog requires names for the options. One prior bug
+// yielded a case where no name was returned for an option. Instrument this
+// to detect whether we ever show users a dialog with missing information.
+void LogMissingParams(const ExtensionSettingsOverriddenDialog::Params& params) {
+  MissingParams param = MissingParams::kNone;
+  if (!params.content.new_setting || params.content.new_setting->text.empty()) {
+    param = MissingParams::kMissingNewSearchName;
+  } else if (!params.content.previous_setting ||
+             params.content.previous_setting->text.empty()) {
+    param = MissingParams::kMissingPreviousSearchName;
+  }
+  base::UmaHistogramEnumeration("Extensions.SettingsOverridden.MissingParams",
+                                param);
+}
+
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 }  // namespace
 
 std::optional<ExtensionSettingsOverriddenDialog::Params> GetNtpOverriddenParams(
     Profile* profile) {
-  const GURL ntp_url(chrome::kChromeUINewTabURL);
+  const GURL& ntp_url = chrome::ChromeUINewTabURLAsGURL();
   const extensions::Extension* extension =
       ExtensionUrlOverrides::GetExtensionControllingURL(ntp_url, profile);
   if (!extension) {
@@ -341,7 +430,7 @@ std::optional<ExtensionSettingsOverriddenDialog::Params> GetNtpOverriddenParams(
       content::BrowserURLHandler::GetInstance()->GetPossibleRewrites(ntp_url,
                                                                      profile);
   // We already know that the extension is the primary NTP controller.
-  DCHECK(!possible_rewrites.empty());
+  CHECK(!possible_rewrites.empty(), base::NotFatalUntil::M162);
   DCHECK_EQ(extension->url().host(), possible_rewrites[0].host())
       << "Unexpected NTP URL: " << possible_rewrites[0];
 
@@ -352,7 +441,7 @@ std::optional<ExtensionSettingsOverriddenDialog::Params> GetNtpOverriddenParams(
   if (possible_rewrites.size() > 1) {
     default_ntp_is_secondary =
         possible_rewrites[1] == ntp_url ||
-        possible_rewrites[1] == GURL(chrome::kChromeUINewTabPageURL) ||
+        possible_rewrites[1] == chrome::ChromeUINewTabPageURLAsGURL() ||
         possible_rewrites[1] == GURL(chrome::kChromeUINewTabPageThirdPartyURL);
   }
   // Check if there's another extension that would take over (this isn't
@@ -387,8 +476,8 @@ std::optional<ExtensionSettingsOverriddenDialog::Params> GetNtpOverriddenParams(
         IDS_EXTENSION_NTP_OVERRIDDEN_DIALOG_TITLE_GENERIC);
     histogram_name = kGenericDialogHistogramName;
   }
-  DCHECK(!dialog_title.empty());
-  DCHECK(histogram_name);
+  CHECK(!dialog_title.empty(), base::NotFatalUntil::M162);
+  CHECK(histogram_name, base::NotFatalUntil::M162);
 
   std::u16string dialog_message = l10n_util::GetStringFUTF16(
       IDS_EXTENSION_NTP_OVERRIDDEN_DIALOG_BODY_GENERIC,
@@ -398,27 +487,99 @@ std::optional<ExtensionSettingsOverriddenDialog::Params> GetNtpOverriddenParams(
   SettingsOverriddenDialogController::ShowParams show_params(
       std::move(dialog_title), std::move(dialog_message), icon);
   return ExtensionSettingsOverriddenDialog::Params(
-      extension->id(), preference_name, histogram_name, std::move(show_params));
+      extension->id(), extension->name(), preference_name, histogram_name,
+      std::move(show_params));
 }
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-void GetSearchOverriddenParamsThenRun(
-    content::WebContents* web_contents,
-    base::OnceCallback<
-        void(std::unique_ptr<ExtensionSettingsOverriddenDialog::Params>)>
-        done_callback) {
-  Profile* profile =
-      Profile::FromBrowserContext(web_contents->GetBrowserContext());
+bool ExtensionSearchOverrideMatchesExistingEngine(Profile* profile) {
   if (!profile) {
-    std::move(done_callback).Run(nullptr);
-    return;
+    return false;
+  }
+
+  if (!extensions::GetExtensionOverridingSearchEngine(profile)) {
+    return false;
+  }
+
+  TemplateURLService* template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile);
+  CHECK(template_url_service);
+  if (!template_url_service->IsExtensionControlledDefaultSearch()) {
+    return false;
+  }
+
+  const TemplateURL* default_search =
+      template_url_service->GetDefaultSearchProvider();
+  if (!default_search) {
+    return false;
+  }
+
+  const GURL search_url(default_search->url());
+  if (!search_url.is_valid()) {
+    return false;
+  }
+
+  // NOTE: Normally, we wouldn't want to use direct equality comparison of
+  // GURL::GetOrigin() because of edge cases like inner URLs with filesystem,
+  // etc. This is okay here, because if the origins don't match we fall through
+  // to showing the dialog. That's likely good if any extension is doing
+  // something as crazy as using filesystem: URLs as a search engine.
+  const SecondarySearchInfo secondary_search = GetSecondarySearchInfo(profile);
+  return !secondary_search.origin.is_empty() &&
+         secondary_search.origin == search_url.DeprecatedGetOriginAsURL();
+}
+
+bool HasUnacknowledgedMatchingDseExtension(Profile* profile) {
+  if (!profile) {
+    return false;
   }
 
   const extensions::Extension* extension =
       extensions::GetExtensionOverridingSearchEngine(profile);
   if (!extension) {
-    std::move(done_callback).Run(nullptr);
-    return;
+    return false;
+  }
+
+  if (!ExtensionSearchOverrideMatchesExistingEngine(profile)) {
+    return false;
+  }
+
+  return !ExtensionSettingsOverriddenDialog::HasAcknowledgedExtension(
+      *profile, extension->id(),
+      ControlledHomeDialogController::kAcknowledgedPreference);
+}
+
+namespace {
+
+std::unique_ptr<ExtensionSettingsOverriddenDialog::Params>
+GetSearchOverriddenParams(Profile* profile) {
+  if (!profile) {
+    return nullptr;
+  }
+
+  const extensions::Extension* extension =
+      extensions::GetExtensionOverridingSearchEngine(profile);
+  if (!extension) {
+    return nullptr;
+  }
+
+  // Find the active search engine. This is normally the one provided by
+  // `extension`, but GetExtensionOverridingSearchEngine() only consults
+  // extension prefs, while a default search engine set (or disabled) by
+  // mandatory enterprise policy takes precedence over the extension's. In that
+  // case the extension isn't actually controlling search, so there is nothing
+  // to show.
+  TemplateURLService* template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile);
+  if (!template_url_service ||
+      !template_url_service->IsExtensionControlledDefaultSearch()) {
+    return nullptr;
+  }
+  const TemplateURL* default_search =
+      template_url_service->GetDefaultSearchProvider();
+  if (!default_search ||
+      default_search->type() != TemplateURL::NORMAL_CONTROLLED_BY_EXTENSION) {
+    return nullptr;
   }
 
   // For historical reasons, the search override preference is the same as the
@@ -428,41 +589,26 @@ void GetSearchOverriddenParamsThenRun(
   const char* preference_name =
       ControlledHomeDialogController::kAcknowledgedPreference;
 
-  // Find the active search engine (which is provided by the extension).
-  TemplateURLService* template_url_service =
-      TemplateURLServiceFactory::GetForProfile(profile);
-  DCHECK(template_url_service->IsExtensionControlledDefaultSearch());
-  const TemplateURL* default_search =
-      template_url_service->GetDefaultSearchProvider();
-  DCHECK(default_search);
-  DCHECK_EQ(TemplateURL::NORMAL_CONTROLLED_BY_EXTENSION,
-            default_search->type());
-
   // NOTE: For most TemplateURLs, there's no guarantee that search_url is a
   // valid URL (it could contain placeholders, etc). However, for extension-
   // provided search engines, we require they be valid URLs.
   GURL search_url(default_search->url());
   DCHECK(search_url.is_valid()) << default_search->url();
 
-  // Check whether the secondary search is the same search the extension set.
-  // This can happen if the user set a search engine, and then installed an
-  // extension that set the same one.
-  SecondarySearchInfo secondary_search = GetSecondarySearchInfo(profile);
-  // NOTE: Normally, we wouldn't want to use direct equality comparison of
-  // GURL::GetOrigin() because of edge cases like inner URLs with filesystem,
-  // etc. This okay here, because if the origins don't match, we'll show the
-  // dialog to the user. That's likely good if any extension is doing something
-  // as crazy as using filesystem: URLs as a search engine.
-  if (!secondary_search.origin.is_empty() &&
-      secondary_search.origin == search_url.DeprecatedGetOriginAsURL()) {
-    std::move(done_callback).Run(nullptr);
-    return;
+  // Nothing was actually overridden; there is nothing to confirm. Callers check
+  // this synchronously before withholding a navigation; re-check here in case
+  // extension state changed in between.
+  if (ExtensionSearchOverrideMatchesExistingEngine(profile)) {
+    return nullptr;
   }
 
-  // Format the URL for display.
-  std::u16string formatted_search_url =
-      url_formatter::FormatUrlForDisplayOmitSchemePathAndTrivialSubdomains(
-          search_url);
+  SecondarySearchInfo secondary_search = GetSecondarySearchInfo(profile);
+
+  // Extension preferences live on the original profile, so an incognito
+  // window sees the same stack.
+  std::optional<extensions::SearchOverrideStackInfo> search_override_stack =
+      extensions::GetSearchOverrideStackInfo(*profile->GetOriginalProfile(),
+                                             extension->id());
 
   constexpr char kGenericDialogHistogramName[] =
       "Extensions.SettingsOverridden.GenericSearchOverriddenDialogResult";
@@ -477,7 +623,7 @@ void GetSearchOverriddenParamsThenRun(
       histogram_name = kBackToGoogleHistogramName;
       break;
     case SecondarySearchInfo::Type::kNonGoogleInDefaultList:
-      DCHECK(!secondary_search.name.empty());
+      CHECK(!secondary_search.name.empty(), base::NotFatalUntil::M162);
       histogram_name = kBackToOtherHistogramName;
       break;
     case SecondarySearchInfo::Type::kOther:
@@ -496,16 +642,25 @@ void GetSearchOverriddenParamsThenRun(
             extension->name());
     std::u16string dialog_message = l10n_util::GetStringFUTF16(
         IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_BODY_EXPLICIT_CHOICE,
-        extension_name_for_ui, default_search->short_name());
+        extension_name_for_ui);
 
     // On the 'explicit choice' dialog, there is no icon at the title level.
     SettingsOverriddenDialogController::ShowParams show_params(
         std::move(dialog_title), std::move(dialog_message), /*icon=*/nullptr);
     auto params = std::make_unique<ExtensionSettingsOverriddenDialog::Params>(
-        extension->id(), preference_name, histogram_name,
+        extension->id(), extension->name(), preference_name, histogram_name,
         std::move(show_params));
-
-    std::vector<IconFetchParams> icon_lookups;
+    params->search_override_stack = search_override_stack;
+    if (base::FeatureList::IsEnabled(
+            features::kHappinessTrackingSurveysForDesktopSEHijacking)) {
+      params->hats_survey_trigger = kHatsSurveyTriggerSEHijacking;
+    }
+    // The explicit choice dialog needs to be shown until a choice is made,
+    // so suppress the mechanism that limits the number of times the dialog is
+    // shown. This is Finch-controlled in case it's proven undesirable.
+    params->unlimited_shows =
+        extensions_features::kSearchEngineExplicitChoiceDialogUnlimitedShows
+            .Get();
 
     // Previous search engine before the extension overrode it.
     SettingsOverriddenDialogController::SettingOption& previous_setting =
@@ -513,24 +668,40 @@ void GetSearchOverriddenParamsThenRun(
     previous_setting.text = secondary_search.name;
     previous_setting.description = l10n_util::GetStringUTF16(
         IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_PREVIOUS_CHOICE);
-    icon_lookups.emplace_back(secondary_search.favicon_url,
-                              /*extension_name=*/std::string(),
-                              &previous_setting.image);
+    previous_setting.image = CreateFallbackSearchIcon();
+    if (secondary_search.favicon_url.is_valid()) {
+      previous_setting.favicon_url = secondary_search.favicon_url;
+    }
+
     // New search engine from the overriding extension:
     SettingsOverriddenDialogController::SettingOption& new_setting =
         params->content.new_setting.emplace();
-    new_setting.text = default_search->short_name();
-    new_setting.description = l10n_util::GetStringFUTF16(
-        IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_RECENT_CHANGE,
-        extension_name_for_ui);
-    icon_lookups.emplace_back(default_search->favicon_url(), extension->name(),
-                              &new_setting.image);
+    new_setting.description = l10n_util::GetStringUTF16(
+        IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_RECENT_CHANGE);
+    new_setting.image = CreateFallbackSearchIcon();
 
-    // Asynchronously look up icons (if needed) then continue.
-    FetchIconsThenRun(
-        icon_lookups, profile,
-        base::BindOnce(std::move(done_callback), std::move(params)));
-    return;
+    // Display the known name and favicon for the extension's search,
+    // if it is known by the browser. Otherwise, show the formatted search URL
+    // and a generic fallback icon.
+    if (const auto* prepopulated_engine =
+            GetPrepopulatedEngineForSearchUrl(search_url)) {
+      new_setting.text = prepopulated_engine->name;
+      new_setting.favicon_url = GURL(prepopulated_engine->favicon_url);
+    } else {
+      new_setting.text = FormatSearchUrl(search_url);
+    }
+
+    LogMissingParams(*params);
+
+    // After logging any missing parameters, attempt to fill in placeholders.
+    // This is a temporary workaround until we've figured out which scenario(s)
+    // yield no default search information. See http://crbug.com/513310356.
+    if (previous_setting.text.empty()) {
+      previous_setting.text = l10n_util::GetStringUTF16(
+          IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_DEFAULT_SEARCH_ENGINE);
+    }
+
+    return params;
   }
 
   const gfx::VectorIcon* icon = nullptr;
@@ -544,7 +715,7 @@ void GetSearchOverriddenParamsThenRun(
 #endif
       break;
     case SecondarySearchInfo::Type::kNonGoogleInDefaultList:
-      DCHECK(!secondary_search.name.empty());
+      CHECK(!secondary_search.name.empty(), base::NotFatalUntil::M162);
       dialog_title = l10n_util::GetStringFUTF16(
           IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_TITLE_BACK_TO_OTHER,
           secondary_search.name);
@@ -555,18 +726,46 @@ void GetSearchOverriddenParamsThenRun(
       break;
   }
   std::u16string dialog_message = l10n_util::GetStringFUTF16(
-      IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_BODY_GENERIC, formatted_search_url,
+      IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_BODY_GENERIC,
+      url_formatter::FormatUrlForDisplayOmitSchemePathAndTrivialSubdomains(
+          search_url),
       extensions::ui_util::GetFixupExtensionNameForUIDisplay(
           extension->name()));
 
   SettingsOverriddenDialogController::ShowParams show_params(
       std::move(dialog_title), std::move(dialog_message), icon);
   auto params = std::make_unique<ExtensionSettingsOverriddenDialog::Params>(
-      extension->id(), preference_name, histogram_name, std::move(show_params));
+      extension->id(), extension->name(), preference_name, histogram_name,
+      std::move(show_params));
+  params->search_override_stack = search_override_stack;
+  if (base::FeatureList::IsEnabled(
+          features::kHappinessTrackingSurveysForDesktopSEHijacking)) {
+    params->hats_survey_trigger = kHatsSurveyTriggerSEHijacking;
+  }
 
-  // There are no async operations needed for the non-explicit-choice dialog,
-  // so trigger the callback immediately.
-  std::move(done_callback).Run(std::move(params));
+  return params;
+}
+
+}  // namespace
+
+void GetSearchOverriddenParamsThenRun(
+    content::WebContents* web_contents,
+    base::OnceCallback<
+        void(std::unique_ptr<ExtensionSettingsOverriddenDialog::Params>)>
+        done_callback) {
+  Profile* profile =
+      web_contents
+          ? Profile::FromBrowserContext(web_contents->GetBrowserContext())
+          : nullptr;
+  std::unique_ptr<ExtensionSettingsOverriddenDialog::Params> params =
+      GetSearchOverriddenParams(profile);
+  if (!params || !base::FeatureList::IsEnabled(
+                     extensions_features::kSearchEngineExplicitChoiceDialog)) {
+    std::move(done_callback).Run(std::move(params));
+    return;
+  }
+
+  FetchIconsThenRun(std::move(params), profile, std::move(done_callback));
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 

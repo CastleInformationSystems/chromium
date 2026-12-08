@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.media;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
@@ -23,33 +21,50 @@ import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.MathUtils;
 import org.chromium.base.library_loader.LibraryLoader;
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
-import org.chromium.chrome.browser.infobar.InfoBarContainer;
 import org.chromium.chrome.browser.notifications.NotificationIntentInterceptor;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
 import org.chromium.content_public.browser.MediaSession;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
+import org.chromium.media_session.mojom.MediaSession.SuspendType;
 import org.chromium.ui.base.WindowAndroid;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /** A controller for entering Picture in Picture mode with fullscreen videos. */
 @NullMarked
 public class FullscreenVideoPictureInPictureController {
     private static final String TAG = "VideoPersist";
+
+    @VisibleForTesting
+    public static final String DURATION_HISTOGRAM =
+            "Media.FullscreenVideoPictureInPicture.Android.Duration";
+
+    @VisibleForTesting
+    public static final String ENTERED_HISTOGRAM =
+            "Media.FullscreenVideoPictureInPicture.Android.Entered";
+
+    @VisibleForTesting
+    public static final String EXIT_REASON_HISTOGRAM =
+            "Media.FullscreenVideoPictureInPicture.Android.ExitReason";
+
     private static final int AUTO_PIP_UPDATE_DELAY = 500 /* msec */;
 
     // Metrics
@@ -65,7 +80,7 @@ public class FullscreenVideoPictureInPictureController {
         MetricsEndReason.START
     })
     @Retention(RetentionPolicy.SOURCE)
-    private @interface MetricsEndReason {
+    public @interface MetricsEndReason {
         int RESUME = 0;
         // Obsolete: NAVIGATION = 1;
         int CLOSE = 2;
@@ -75,6 +90,20 @@ public class FullscreenVideoPictureInPictureController {
         int LEFT_FULLSCREEN = 6;
         int WEB_CONTENTS_LEFT_FULLSCREEN = 7;
         int START = 8;
+        int COUNT = 9;
+    }
+
+    @IntDef({
+        PipEntered.ENTERED,
+        PipEntered.FAILED_NO_WEB_CONTENTS,
+        PipEntered.FAILED_NO_ACTIVITY_TAB
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface PipEntered {
+        int ENTERED = 0;
+        int FAILED_NO_WEB_CONTENTS = 1;
+        int FAILED_NO_ACTIVITY_TAB = 2;
+        int COUNT = 3;
     }
 
     private static final float MIN_ASPECT_RATIO = 1 / 2.39f;
@@ -83,7 +112,7 @@ public class FullscreenVideoPictureInPictureController {
     // Somewhat arbitrarily-chosen minimum interval between when we're notified that we have entered
     // Picture in Picture, and when we'll try to exit it.  Otherwise, Android can get into a bad
     // state when chrome is broght to the foreground again -- it still is clipped to a pip-sized
-    // area, complete with rounded corners.  See https://crbug.com/1421703 for more details.
+    // area, complete with rounded corners.  See https://crbug.com/40259376 for more details.
     /* package */ static final long MIN_EXIT_DELAY_MILLIS = 50;
 
     // Short delay after we're notified that video is being unstashed until we unpause it, if it was
@@ -96,10 +125,17 @@ public class FullscreenVideoPictureInPictureController {
     private static final boolean ENABLE_AUTO_ENTER =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
 
-    // Components names that won't trigger the pip mode. Use cases like notification clicks won't
-    // trigger pip.
-    private static final Set<String> NO_PIP_COMPONENT_NAMES =
-            Collections.singleton(NotificationIntentInterceptor.TrampolineActivity.class.getName());
+    // Component names that won't trigger the pip mode. Use cases like notification clicks or
+    // launching immersive video playback won't trigger pip.
+    private static final Set<String> sNoPipComponentNames =
+            Collections.synchronizedSet(new HashSet<>());
+
+    static {
+        sNoPipComponentNames.add(NotificationIntentInterceptor.TrampolineActivity.class.getName());
+    }
+
+    private static final Map<Activity, FullscreenVideoPictureInPictureController> sControllers =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     // If true, then we will use `setSourceRectHint()` to enable fancy transitions into pip.
     // However, since this also causes visible flicker especially when transitioning from landscape
@@ -110,7 +146,7 @@ public class FullscreenVideoPictureInPictureController {
     private final List<Runnable> mOnLeavePipCallbacks = new ArrayList<>();
 
     /** Current observers, if any. */
-    @Nullable DismissActivityOnTabChangeObserver mActivityTabObserver;
+    private @Nullable DismissActivityOnTabChangeObserver mActivityTabObserver;
 
     FullscreenManager.@Nullable Observer mFullscreenListener;
 
@@ -137,6 +173,12 @@ public class FullscreenVideoPictureInPictureController {
     /** Was pip dismissed while the screen was off? */
     private boolean mDismissPending;
 
+    /** Is a dismiss deferred because pip was entered very recently? */
+    private boolean mIsDismissDeferred;
+
+    /** Should media be suspended if the activity stops, i.e. was the pip window closed? */
+    private boolean mShouldSuspendMediaOnStop;
+
     public FullscreenVideoPictureInPictureController(
             Activity activity,
             ActivityTabProvider activityTabProvider,
@@ -145,6 +187,8 @@ public class FullscreenVideoPictureInPictureController {
         mActivityTabProvider = activityTabProvider;
         mFullscreenManager = fullscreenManager;
         mPowerManager = (PowerManager) mActivity.getSystemService(Activity.POWER_SERVICE);
+
+        sControllers.put(mActivity, this);
 
         if (ENABLE_AUTO_ENTER) {
             addObserversIfNeeded();
@@ -178,10 +222,8 @@ public class FullscreenVideoPictureInPictureController {
             return false;
         }
 
-        if (!mActivity
-                .getPackageManager()
-                .hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            Log.d(TAG, "Activity does not have PiP feature.");
+        if (!PictureInPicture.isEnabled(mActivity)) {
+            Log.d(TAG, "Picture-in-Picture is not enabled.");
             return false;
         }
 
@@ -214,8 +256,47 @@ public class FullscreenVideoPictureInPictureController {
 
     private boolean canStartPipBasedOnRecentTasks() {
         return AndroidTaskUtils.getRecentAppTasksMatchingComponentNames(
-                        mActivity, NO_PIP_COMPONENT_NAMES)
+                        mActivity, sNoPipComponentNames, /* matchTopAndBaseActivities= */ true)
                 .isEmpty();
+    }
+
+    /**
+     * Register a component class name that should prevent entering Picture-in-Picture mode when
+     * present in recent tasks.
+     *
+     * @param className The fully qualified class name to register.
+     */
+    public static void registerNoPipComponentName(String className) {
+        sNoPipComponentNames.add(className);
+    }
+
+    /**
+     * Disable auto-enter Picture-in-Picture immediately on the given activity (e.g. before
+     * launching an activity that should not trigger PiP).
+     *
+     * @param activity The activity on which to disable auto-PiP.
+     */
+    public static void disableAutoPictureInPicture(@Nullable Activity activity) {
+        if (!ENABLE_AUTO_ENTER || activity == null) {
+            return;
+        }
+
+        FullscreenVideoPictureInPictureController controller = sControllers.get(activity);
+        if (controller != null) {
+            controller.mIsAutoEnterAllowed = false;
+        }
+
+        if (!activity.getPackageManager()
+                .hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return;
+        }
+
+        try {
+            activity.setPictureInPictureParams(
+                    new PictureInPictureParams.Builder().setAutoEnterEnabled(false).build());
+        } catch (IllegalStateException e) {
+            Log.e(TAG, "Error disabling auto PiP", e);
+        }
     }
 
     /**
@@ -234,9 +315,7 @@ public class FullscreenVideoPictureInPictureController {
     public void attemptPictureInPicture() {
         // If there are already callbacks registered, then do nothing.
         final boolean allowed = canDoPictureInPicture();
-        Log.i(
-                TAG,
-                "Attempted picture-in-picture with result: " + (allowed ? "success" : "failure"));
+        Log.i(TAG, "Attempted picture-in-picture with result: %s", allowed ? "success" : "failure");
 
         if (!allowed) return;
 
@@ -256,7 +335,6 @@ public class FullscreenVideoPictureInPictureController {
             if (!mActivity.enterPictureInPictureMode(builder.build())) return;
         } catch (IllegalStateException | IllegalArgumentException e) {
             Log.e(TAG, "Error entering PiP with bounds %s", bounds, e);
-            return;
         }
     }
 
@@ -281,7 +359,7 @@ public class FullscreenVideoPictureInPictureController {
         // `stashed`.  Also note that `mIsSuspendedForStash` can be reset elsewhere, to help to
         // account for missed events from Android.
         if (mIsPlaying && stashed && !mIsSuspendedForStash) {
-            mediaSession.suspend();
+            mediaSession.suspend(SuspendType.SYSTEM);
             mIsSuspendedForStash = true;
         } else if (!mIsPlaying && !stashed && mIsSuspendedForStash) {
             // Don't resume if we didn't pause it on the transition into stash.  For example, don't
@@ -309,7 +387,7 @@ public class FullscreenVideoPictureInPictureController {
         if (mediaSession == null || mIsPlaying || !mIsSuspendedForStash) {
             return;
         }
-        mediaSession.resume();
+        mediaSession.resume(SuspendType.SYSTEM);
         mIsSuspendedForStash = false;
     }
 
@@ -323,23 +401,23 @@ public class FullscreenVideoPictureInPictureController {
         mLastOnEnteredTimeMillis = SystemClock.elapsedRealtime();
 
         // Inform the WebContents when we enter and when we leave PiP.
-        final WebContents webContents = getWebContents();
-        // If we're closing the tab, just stop here.
+        final Tab activityTab = mActivityTabProvider.get();
+        if (activityTab == null) {
+            Log.i(TAG, "Activity tab is null, not entering Picture-in-picture");
+            RecordHistogram.recordEnumeratedHistogram(
+                    ENTERED_HISTOGRAM, PipEntered.FAILED_NO_ACTIVITY_TAB, PipEntered.COUNT);
+            return;
+        }
+
+        final WebContents webContents = activityTab.getWebContents();
         if (webContents == null) {
             Log.i(TAG, "Tab is closing, not entering Picture-in-picture");
+            RecordHistogram.recordEnumeratedHistogram(
+                    ENTERED_HISTOGRAM, PipEntered.FAILED_NO_WEB_CONTENTS, PipEntered.COUNT);
             return;
         }
 
         webContents.setHasPersistentVideo(true);
-
-        final Tab activityTab = mActivityTabProvider.get();
-        if (activityTab == null) {
-            Log.i(TAG, "Activity tab is null, not entering Picture-in-picture");
-            return;
-        }
-
-        // We don't want InfoBars displaying while in PiP, they cover too much content.
-        assumeNonNull(getInfoBarContainerForTab(activityTab)).setHidden(true);
 
         mOnLeavePipCallbacks.add(
                 () -> {
@@ -347,17 +425,16 @@ public class FullscreenVideoPictureInPictureController {
                     if (!webContents.isDestroyed()) {
                         webContents.setHasPersistentVideo(false);
                     }
-                    if (!activityTab.isDestroyed()) {
-                        InfoBarContainer container = getInfoBarContainerForTab(activityTab);
-                        if (container != null) {
-                            container.setHidden(false);
-                        }
-                    }
                 });
 
         // Setup observers to dismiss the Activity on events that should end PiP.  In auto-enter
         // mode, these might be registered already.
         addObserversIfNeeded();
+
+        mShouldSuspendMediaOnStop = true;
+
+        RecordHistogram.recordEnumeratedHistogram(
+                ENTERED_HISTOGRAM, PipEntered.ENTERED, PipEntered.COUNT);
     }
 
     /**
@@ -365,6 +442,7 @@ public class FullscreenVideoPictureInPictureController {
      * later, when the activity is restarted.
      */
     public void onDestroy() {
+        sControllers.remove(mActivity);
         removeObserversIfNeeded();
     }
 
@@ -375,7 +453,23 @@ public class FullscreenVideoPictureInPictureController {
         }
     }
 
+    // Stopping while pip is open means the window was closed, since restoring it resumes instead.
+    // Closing used to suspend media as a side-effect of hiding the page, but that no longer happens
+    // on large form factors (see IsBackgroundMediaSuspendEnabled), so suspend it here.
+    public void onStop() {
+        if (mShouldSuspendMediaOnStop) {
+            mShouldSuspendMediaOnStop = false;
+
+            final MediaSession mediaSession = getMediaSession();
+            if (mediaSession != null && mIsPlaying) {
+                mediaSession.suspend(SuspendType.SYSTEM);
+            }
+        }
+    }
+
     public void onResume() {
+        // Pip was restored rather than closed, so media should keep playing.
+        mShouldSuspendMediaOnStop = false;
         // Unconditionally dismiss pip, because the activity has been resumed.  This can happen if
         // we get out of sync; we rely on exiting fullscreen to exit pip, and sometimes that just
         // doesn't happen.  This exits pip if the user starts chrome again while in pip.
@@ -435,15 +529,24 @@ public class FullscreenVideoPictureInPictureController {
      * It's okay if we're not currently in Picture in Picture mode.
      */
     private void onExitedPictureInPicture(@MetricsEndReason int reason) {
-        Log.i(TAG, "Exited picture in picture with reason: " + reason);
+        Log.i(TAG, "Exited picture in picture with reason: %d", reason);
 
         // Any pending dismiss is no longer pending.
         mDismissPending = true;
 
         // If we don't believe that a Picture in Picture session is active, it means that the
         // cleanup call happened while Chrome was not PIP'ing. The early return also avoid recording
-        // the reason why the (non-)PIP session ended.
+        // the reason why the (non-)PIP session ended and the duration.
         if (!isPipSessionActive()) return;
+
+        RecordHistogram.recordEnumeratedHistogram(
+                EXIT_REASON_HISTOGRAM, reason, MetricsEndReason.COUNT);
+
+        if (mLastOnEnteredTimeMillis > 0) {
+            long duration = SystemClock.elapsedRealtime() - mLastOnEnteredTimeMillis;
+            RecordHistogram.recordLongTimesHistogram(DURATION_HISTOGRAM, duration);
+            mLastOnEnteredTimeMillis = 0;
+        }
 
         // This method can be called when we haven't been PiPed. We use Callbacks to ensure we only
         // do cleanup if it is required.
@@ -565,13 +668,18 @@ public class FullscreenVideoPictureInPictureController {
     private void dismissActivityIfNeeded(Activity activity, @MetricsEndReason int reason) {
         // Something interesting happened -- make sure we've updated our preference for auto-PiP
         // with the framework, if applicable.
-        Log.i(TAG, "Dismiss activity with reason " + reason);
+        Log.i(TAG, "Dismiss activity with reason %d", reason);
         updateAutoPictureInPictureStatusIfNeeded();
         mDismissPending = false;
 
         if (!isPipSessionActive()) {
             return;
         }
+
+        // If a dismiss is already deferred, then let it close PiP.  Otherwise, a later request that
+        // arrives before it runs, such as the WebContents reporting that it left fullscreen right
+        // after we were told that the tab left fullscreen, would record its own reason instead.
+        if (mIsDismissDeferred) return;
 
         // If we just entered PiP, then re-post this.  There are corner cases where we exit PiP via
         // some other way, then re-enter it that might go wrong if we don't cancel this, but all of
@@ -581,9 +689,13 @@ public class FullscreenVideoPictureInPictureController {
         // try to pro-rate the exit delay; it's short and arbitrary anyway.
         if (SystemClock.elapsedRealtime() - mLastOnEnteredTimeMillis < MIN_EXIT_DELAY_MILLIS) {
             Log.i(TAG, "Posting deferred callback to dismiss activity.");
+            mIsDismissDeferred = true;
             PostTask.postDelayedTask(
                     TaskTraits.UI_USER_BLOCKING,
-                    () -> dismissActivityIfNeeded(activity, reason),
+                    () -> {
+                        mIsDismissDeferred = false;
+                        dismissActivityIfNeeded(activity, reason);
+                    },
                     MIN_EXIT_DELAY_MILLIS);
             return;
         }
@@ -604,7 +716,7 @@ public class FullscreenVideoPictureInPictureController {
             final MediaSession mediaSession = getMediaSession();
 
             if (mediaSession != null && mIsPlaying) {
-                mediaSession.suspend();
+                mediaSession.suspend(SuspendType.SYSTEM);
             }
         }
     }
@@ -613,7 +725,7 @@ public class FullscreenVideoPictureInPictureController {
      * A class to dismiss the Activity when the tab closes /re-parents (attaches to a different
      * activity) / crashes / leaves fullscreen.
      */
-    private class DismissActivityOnTabEventObserver extends EmptyTabObserver {
+    private class DismissActivityOnTabEventObserver implements TabObserver {
         private final Activity mActivity;
         private final Tab mTab;
         private @Nullable WebContents mWebContents;
@@ -775,7 +887,7 @@ public class FullscreenVideoPictureInPictureController {
 
         @Override
         public void hasEffectivelyFullscreenVideoChange(boolean isFullscreen) {
-            Log.i(TAG, "Effective video fullscreen change: " + isFullscreen);
+            Log.i(TAG, "Effective video fullscreen change: %s", isFullscreen);
             if (isFullscreen) {
                 updateAutoPictureInPictureStatusIfNeeded();
                 // Also post a delayed handler to update the status again, once things have had some
@@ -791,16 +903,9 @@ public class FullscreenVideoPictureInPictureController {
         }
     }
 
-    /** Protected to allow tests to override, since mocking statics is error-prone. */
-    @VisibleForTesting
-    /* package */ @Nullable InfoBarContainer getInfoBarContainerForTab(@Nullable Tab tab) {
-        if (tab == null) return null;
-        return InfoBarContainer.get(tab);
-    }
-
     /**
-     * Protected to allow tests to override, since it breaks in N.  It's also not clear that we
-     * need this at all.
+     * Protected to allow tests to override, since it breaks in N. It's also not clear that we need
+     * this at all.
      */
     @VisibleForTesting
     /* package */ void assertLibraryLoaderIsInitialized() {

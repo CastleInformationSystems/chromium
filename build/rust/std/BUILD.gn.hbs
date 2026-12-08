@@ -4,6 +4,7 @@
 
 # @generated from build/rust/std/BUILD.gn.hbs by tools/crates/gnrt. Do not edit!
 
+import("//build/config/rust.gni")
 import("//build/rust/cargo_crate.gni")
 
 config("max_codegen_units") {
@@ -18,6 +19,9 @@ config("max_codegen_units") {
 {{#with this.detail}}
 cargo_crate("{{../name}}") {
   crate_type = "{{crate_type}}"
+  {{#if extra_kv.override_crate_type_as_dylib_in_component_builds}}
+  override_crate_type_as_dylib_in_component_builds = true
+  {{/if}}
   crate_root = "{{crate_root}}"
   {{#if cond}}
   enabled = {{cond}}
@@ -33,6 +37,19 @@ cargo_crate("{{../name}}") {
     {{/each}}
   ]
   no_std = true
+
+  {{#if_key_present "cpp_api_from_rust" extra_kv}}
+    cpp_api_from_rust = {
+      target_name = "{{../name}}_bindings"
+      cpp_namespace = "rs::{{../name}}"
+      h_out = "$root_gen_dir/third_party/crubit/support/rs_std/rs_{{../name}}.h"
+      bindings_deps = [
+        {{#each extra_kv.cpp_api_from_rust.bindings_deps}}
+        ":{{this}}_bindings",
+        {{/each}}
+      ]
+    }
+  {{/if_key_present}}
 
   # Unit tests skipped. Generate with --with-tests to include them.
   build_native_rust_unit_tests = false
@@ -88,14 +105,22 @@ cargo_crate("{{../name}}") {
   {{#each deps}}
   {{#if @first}}
     {{#each this.packages}}
+    {{#if this.target}}
+    "{{this.target}}",
+    {{else}}
     ":{{this.name}}",
+    {{/if}}
     {{/each}}
   ]
   {{else}}
   if ({{this.cond}}) {
     deps += [
       {{#each this.packages}}
+      {{#if this.target}}
+      "{{this.target}}",
+      {{else}}
       ":{{this.name}}",
+      {{/if}}
       {{/each}}
     ]
   }
@@ -104,7 +129,11 @@ cargo_crate("{{../name}}") {
   {{#if aliased_deps}}
   aliased_deps = {
     {{#each aliased_deps}}
+    {{#if this.1.target}}
+    {{this.0}} = "{{this.1.target}}"
+    {{else}}
     {{this.0}} = ":{{this.1.name}}"
+    {{/if}}
     {{/each}}
   }
   {{/if}}
@@ -141,14 +170,22 @@ cargo_crate("{{../name}}") {
       {{#if @first}}
         build_deps = [
           {{#each this.packages}}
+            {{#if this.target}}
+            "{{this.target}}",
+            {{else}}
             ":{{this.name}}",
+            {{/if}}
           {{/each}}
         ]
       {{else}}
         if ({{this.cond}}) {
           build_deps += [
           {{#each this.packages}}
+            {{#if this.target}}
+            "{{this.target}}",
+            {{else}}
             ":{{this.name}}",
+            {{/if}}
           {{/each}}
           ]
         }
@@ -169,28 +206,6 @@ cargo_crate("{{../name}}") {
     {{/if}}
   ]
   output_dir = "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
-  cpp_api_from_rust = {
-    target_name = "{{../name}}_bindings"
-    cpp_namespace = "rs_{{../name}}"
-    deps = []
-    {{#each deps}}
-      {{#if @first}}
-        deps += [
-          {{#each this.packages}}
-          ":{{this.name}}_bindings",
-          {{/each}}
-        ]
-      {{else}}
-        if ({{this.cond}}) {
-          deps += [
-            {{#each this.packages}}
-            ":{{this.name}}_bindings",
-            {{/each}}
-          ]
-        }
-      {{/if}}
-    {{/each}}
-  }
 }
 {{/with}}
 {{/each}}

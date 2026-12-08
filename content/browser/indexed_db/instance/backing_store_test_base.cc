@@ -116,7 +116,7 @@ void BackingStoreTestBase::UpdateDatabaseVersion(
                            blink::mojom::IDBTransactionMode::VersionChange);
   transaction->Begin(CreateDummyLock());
   EXPECT_TRUE(transaction->SetDatabaseVersion(version).ok());
-  CommitTransactionAndVerify(*transaction);
+  CommitTransactionAndVerify(std::move(transaction));
 }
 
 std::unique_ptr<indexed_db::BackingStore::Transaction>
@@ -131,9 +131,9 @@ BackingStoreTestBase::CreateAndBeginTransaction(
 }
 
 void BackingStoreTestBase::CommitTransactionAndVerify(
-    BackingStore::Transaction& transaction) {
-  ASSERT_TRUE(CommitTransactionPhaseOneAndVerify(transaction));
-  EXPECT_TRUE(transaction.CommitPhaseTwo().ok());
+    std::unique_ptr<BackingStore::Transaction> transaction) {
+  ASSERT_TRUE(CommitTransactionPhaseOneAndVerify(*transaction));
+  EXPECT_TRUE(transaction->CommitPhaseTwo().ok());
 }
 
 bool BackingStoreTestBase::CommitTransactionPhaseOneAndVerify(
@@ -151,6 +151,7 @@ bool BackingStoreTestBase::CommitTransactionPhaseOneAndVerify(
                 token_clone;
             token_remote.Clone(token_clone.InitWithNewPipeAndPassReceiver());
             file_system_access_context_->SerializeHandle(
+                bucket_context_->bucket_info().storage_key,
                 std::move(token_clone), std::move(deliver_serialized_token));
           }));
   if (!async_work_to_be_done.has_value()) {
@@ -197,7 +198,7 @@ void BackingStoreTestBase::CreateObjectStore(BackingStore::Database& db) {
                                       /*auto_increment=*/true)
                   .ok());
   EXPECT_TRUE(transaction->SetDatabaseVersion(1).ok());
-  CommitTransactionAndVerify(*transaction);
+  CommitTransactionAndVerify(std::move(transaction));
 }
 
 void BackingStoreTestBase::DestroyFactoryAndBackingStore() {
@@ -327,6 +328,10 @@ void BackingStoreTestBase::MigrateAndVerifyBackingStore() {
       EXPECT_EQ(original_snapshot, other_snapshot);
     }
   }
+}
+
+base::ScopedClosureRunner BackingStoreTestBase::SimulateFactoryRequest() {
+  return bucket_context_->ScopedHandlingRequest();
 }
 
 // This just checks the data that survive getting stored and recalled, e.g.

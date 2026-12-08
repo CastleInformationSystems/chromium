@@ -14,6 +14,8 @@
 
 #include "base/auto_reset.h"
 #include "base/base_paths.h"
+#include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/json/values_util.h"
@@ -22,6 +24,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/path_service.h"
+#include "base/strings/escape.h"
 #include "base/strings/strcat.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
@@ -43,7 +46,6 @@
 #include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/file_system_access/file_system_access_dialogs.h"
 #include "chrome/browser/ui/file_system_access/file_system_access_restricted_directory_dialog.h"
 #include "chrome/common/chrome_paths.h"
@@ -64,26 +66,32 @@
 #include "content/public/browser/disallow_activation_reason.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/buildflags/buildflags.h"
+#include "storage/browser/file_system/external_mount_points.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_manager.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/display/types/display_constants.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/apk_info.h"
+#include "base/android/content_uri_utils.h"
 #include "base/strings/string_util.h"
+#include "chrome/browser/glic/host/guest_util.h"  // nogncheck
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #else
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"  // nogncheck crbug.com/40147906
-#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/file_system_access/file_system_access_page_action_controller.h"
-#include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
+#include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"  // nogncheck
 #include "chrome/browser/web_applications/web_app_install_manager.h"
 #include "chrome/browser/web_applications/web_app_install_manager_observer.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
@@ -94,6 +102,11 @@
 #include "extensions/common/extension.h"
 #endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)
 #endif  // BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/ash/file_manager/fileapi_util.h"
+#include "chrome/browser/ash/fusebox/fusebox_server.h"
+#include "content/public/browser/storage_partition.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
 #include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
@@ -104,7 +117,7 @@
 #include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
 #include "chrome/browser/ui/file_system_access/file_system_access_dangerous_file_dialog.h"
-#include "components/safe_browsing/content/common/file_type_policies.h"
+#include "components/safe_browsing/content/common/file_type_policies/file_type_policies.h"
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE) && BUILDFLAG(ENABLE_GUEST_VIEW)
@@ -113,10 +126,46 @@
 
 namespace {
 
+#if BUILDFLAG(IS_CHROMEOS)
+base::FilePath GetExternalPath(Profile* profile,
+                               storage::FileSystemContext* file_system_context,
+                               storage::ExternalMountPoints* mount_points,
+                               const base::FilePath& virtual_path) {
+  std::string ignored_mount_name;
+  storage::FileSystemMountOption ignored_mount_option;
+  base::FilePath physical_path;
+  if (!mount_points || !mount_points->CrackVirtualPath(
+                           virtual_path, &ignored_mount_name, nullptr, nullptr,
+                           &physical_path, &ignored_mount_option)) {
+    return base::FilePath();
+  }
+
+  base::FilePath resolved_path = physical_path;
+  if (file_system_context && profile) {
+    GURL external_gurl;
+    if (file_manager::util::ConvertAbsoluteFilePathToFileSystemUrl(
+            profile, physical_path, file_manager::util::GetFileManagerURL(),
+            &external_gurl)) {
+      storage::FileSystemURL external_cracked_url =
+          file_system_context->CrackURLInFirstPartyContext(external_gurl);
+      if (external_cracked_url.is_valid()) {
+        base::FilePath fusebox_path =
+            fusebox::Server::SubstituteFuseboxFilePath(external_cracked_url);
+        if (!fusebox_path.empty()) {
+          resolved_path = std::move(fusebox_path);
+        }
+      }
+    }
+  }
+  return resolved_path;
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 using FileRequestData =
     FileSystemAccessPermissionRequestManager::FileRequestData;
 using RequestAccess = FileSystemAccessPermissionRequestManager::Access;
 using HandleType = content::FileSystemAccessPermissionContext::HandleType;
+using AccessTrigger = content::FileSystemAccessPermissionContext::AccessTrigger;
 using PersistedGrantStatus =
     ChromeFileSystemAccessPermissionContext::PersistedGrantStatus;
 using GrantType = ChromeFileSystemAccessPermissionContext::GrantType;
@@ -162,10 +211,11 @@ void ShowFileSystemAccessRestrictedDirectoryDialogOnUIThread(
     content::GlobalRenderFrameHostId frame_id,
     const url::Origin& origin,
     HandleType handle_type,
+    AccessTrigger access_trigger,
     base::OnceCallback<
         void(ChromeFileSystemAccessPermissionContext::SensitiveEntryResult)>
         callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
   if (!rfh || !rfh->IsActive()) {
     // Requested from a no longer valid RenderFrameHost.
@@ -184,7 +234,7 @@ void ShowFileSystemAccessRestrictedDirectoryDialogOnUIThread(
   }
 
   ShowFileSystemAccessRestrictedDirectoryDialog(
-      origin, handle_type, std::move(callback), web_contents);
+      origin, handle_type, access_trigger, std::move(callback), web_contents);
 }
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
@@ -195,7 +245,7 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
     base::OnceCallback<
         void(ChromeFileSystemAccessPermissionContext::SensitiveEntryResult)>
         callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
   if (!rfh || !rfh->IsActive()) {
     // Requested from a no longer valid RenderFrameHost.
@@ -230,6 +280,35 @@ bool ContainsInvalidDNSCharacter(base::FilePath::StringType hostname) {
   return false;
 }
 
+bool IsLocalUNCServer(base::FilePath::StringViewType server) {
+  if (server.size() > 1 && server.back() == FILE_PATH_LITERAL('.')) {
+    server.remove_suffix(1);
+  }
+  static constexpr base::FilePath::StringViewType kLocalServers[] = {
+      FILE_PATH_LITERAL("localhost"),
+      FILE_PATH_LITERAL("wsl.localhost"),
+      // Hypervisor host-share redirectors (Parallels, VMware, VirtualBox).
+      FILE_PATH_LITERAL("mac"),
+      FILE_PATH_LITERAL("psf"),
+      FILE_PATH_LITERAL("vmware-host"),
+      FILE_PATH_LITERAL(".host"),
+      FILE_PATH_LITERAL("vboxsvr"),
+      FILE_PATH_LITERAL("vboxsrv"),
+      // Remote desktop client-drive redirectors (RDP/Horizon, Citrix HDX).
+      FILE_PATH_LITERAL("tsclient"),
+      FILE_PATH_LITERAL("client"),
+  };
+  for (const auto& candidate : kLocalServers) {
+    if (base::FilePath::CompareEqualIgnoreCase(server, candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns true if the path is a Universal Naming Convention (UNC) path pointing
+// to a local system path, device namespace, WSL loopback redirector,
+// hypervisor host-share namespace, or remote-session client drive redirector.
 bool MaybeIsLocalUNCPath(const base::FilePath& path) {
   if (!path.IsNetwork()) {
     return false;
@@ -238,12 +317,11 @@ bool MaybeIsLocalUNCPath(const base::FilePath& path) {
   const std::vector<base::FilePath::StringType> components =
       path.GetComponents();
 
-  // Check for server name that could represent a local system. We only
+  // Check for server name that could represent a local or host system. We only
   // check for a very short list, as it is impossible to cover all different
   // variants on Windows.
   if (components.size() >= 2 &&
-      (base::FilePath::CompareEqualIgnoreCase(components[1],
-                                              FILE_PATH_LITERAL("localhost")) ||
+      (IsLocalUNCServer(components[1]) ||
        components[1] == FILE_PATH_LITERAL("127.0.0.1") ||
        components[1] == FILE_PATH_LITERAL(".") ||
        components[1] == FILE_PATH_LITERAL("?") ||
@@ -259,7 +337,6 @@ bool MaybeIsLocalUNCPath(const base::FilePath& path) {
 
     // component ends with "$"
     if (!component.empty() && component.back() == L'$') {
-
       // Drive admin share: "C$".."Z$" (case-insensitive on the letter).
       if (component.size() == 2 &&
           ((component[0] >= L'A' && component[0] <= L'Z') ||
@@ -268,14 +345,14 @@ bool MaybeIsLocalUNCPath(const base::FilePath& path) {
       }
 
       // Named admin shares: "ADMIN$", "IPC$", "PRINT$", and "FAX$"
-      if (base::FilePath::CompareEqualIgnoreCase(
-              component, FILE_PATH_LITERAL("ADMIN$")) ||
-          base::FilePath::CompareEqualIgnoreCase(
-              component, FILE_PATH_LITERAL("IPC$")) ||
-          base::FilePath::CompareEqualIgnoreCase(
-              component, FILE_PATH_LITERAL("PRINT$")) ||
-          base::FilePath::CompareEqualIgnoreCase(
-              component, FILE_PATH_LITERAL("FAX$"))) {
+      if (base::FilePath::CompareEqualIgnoreCase(component,
+                                                 FILE_PATH_LITERAL("ADMIN$")) ||
+          base::FilePath::CompareEqualIgnoreCase(component,
+                                                 FILE_PATH_LITERAL("IPC$")) ||
+          base::FilePath::CompareEqualIgnoreCase(component,
+                                                 FILE_PATH_LITERAL("PRINT$")) ||
+          base::FilePath::CompareEqualIgnoreCase(component,
+                                                 FILE_PATH_LITERAL("FAX$"))) {
         return true;
       }
 
@@ -285,11 +362,74 @@ bool MaybeIsLocalUNCPath(const base::FilePath& path) {
 
   return false;
 }
+
+// Kill switch for the WSL home exemption below, see crbug.com/573422635.
+BASE_FEATURE(kFileSystemAccessAllowWslHomeSubfolders,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Returns true if `path` is inside a home directory of a WSL distribution, such
+// as \\wsl.localhost\Ubuntu\home\user\src, and not inside one of the home
+// directory's dot entries, such as .ssh or .bashrc, or its bin directory. The
+// home-relative rules resolve to drive-letter paths and cannot match WSL paths,
+// so `ShouldBlockAccessToPath()` rejects all other WSL paths through
+// `MaybeIsLocalUNCPath()`.
+bool IsAllowedWslHomePath(const base::FilePath& path) {
+  if (!base::FeatureList::IsEnabled(kFileSystemAccessAllowWslHomeSubfolders) ||
+      !path.IsNetwork() || path.ReferencesParent()) {
+    return false;
+  }
+
+  // {\\, wsl.localhost, <distro>, home, <user>, <child>, ...}. Linux paths are
+  // case-sensitive, so "home" must match exactly.
+  const std::vector<base::FilePath::StringType> components =
+      path.GetComponents();
+  if (components.size() < 6 ||
+      !base::FilePath::CompareEqualIgnoreCase(
+          components[1], FILE_PATH_LITERAL("wsl.localhost")) ||
+      components[3] != FILE_PATH_LITERAL("home")) {
+    return false;
+  }
+
+  // Rejects dot entries, and names that Windows path normalization can drop
+  // (".", " .", " "), which could make the path resolve to a home directory.
+  const auto is_plain_name = [](base::FilePath::StringViewType name) {
+    return !name.empty() && name.front() != FILE_PATH_LITERAL('.') &&
+           name.back() != FILE_PATH_LITERAL('.') &&
+           name.back() != FILE_PATH_LITERAL(' ');
+  };
+  // ~/bin is on the default PATH, and files created from Windows in WSL can be
+  // executable.
+  return is_plain_name(components[2]) && is_plain_name(components[4]) &&
+         is_plain_name(components[5]) &&
+         components[5] != FILE_PATH_LITERAL("bin");
+}
 #endif
 
-// Sentinel used to indicate that no PathService key is specified for a path in
-// the struct below.
-constexpr const int kNoBasePathKey = -1;
+#if BUILDFLAG(IS_MAC)
+// Returns a file path with the "/System/Volumes/Data" firmlink prefix stripped,
+// mapping paths on the macOS Data volume back to the root "/" namespace.
+//
+// On macOS 10.15+, storage is split into a read-only System volume mounted at
+// "/" and a read-write Data volume mounted at "/System/Volumes/Data". APFS
+// firmlinks map system directories (e.g., "/Users", "/Applications",
+// "/Library") between the two volumes without modifying standard POSIX
+// `realpath` representations. Stripping this prefix allows blocklist rules
+// defined against root-relative paths to match targets accessed through the
+// Data volume firmlink path.
+base::FilePath MaybeStripMacDataVolumePrefix(const base::FilePath& path) {
+  static constexpr base::FilePath::CharType kDataVolumePrefix[] =
+      FILE_PATH_LITERAL("/System/Volumes/Data");
+  base::FilePath data_volume_prefix(kDataVolumePrefix);
+  if (path == data_volume_prefix) {
+    return base::FilePath(FILE_PATH_LITERAL("/"));
+  }
+  base::FilePath stripped_path(FILE_PATH_LITERAL("/"));
+  if (data_volume_prefix.AppendRelativePath(path, &stripped_path)) {
+    return stripped_path;
+  }
+  return path;
+}
+#endif
 
 // A wrapper around `base::NormalizeFilePath` that returns its result instead of
 // using an out parameter.
@@ -316,160 +456,464 @@ base::FilePath NormalizeFilePath(const base::FilePath& path) {
   return normalized_path;
 }
 
+// Normalizes `path` for sensitive directory blocklist checking. Resolves
+// symbolic links and canonicalizes the path when `should_normalize_file_path`
+// is true. On macOS, additionally strips the "/System/Volumes/Data" firmlink
+// prefix so paths on the Data volume map onto the root "/" blocklist namespace.
+base::FilePath NormalizeFilePathForBlocklist(const base::FilePath& path,
+                                             bool should_normalize_file_path) {
+  base::FilePath normalized_path =
+      should_normalize_file_path ? NormalizeFilePath(path) : path;
+#if BUILDFLAG(IS_MAC)
+  normalized_path = MaybeStripMacDataVolumePrefix(normalized_path);
+#endif
+  return normalized_path;
+}
+
 using BlockType = ChromeFileSystemAccessPermissionContext::BlockType;
+
+// ChromeOS supports multi-user sign-in. `base::DIR_HOME` only returns the
+// profile path for the primary user, the first user to sign in. We want to use
+// the `profile_path` instead since that is associated with the user that
+// initiated this blocklist check.
+//
+// TODO(crbug.com/375490221): Improve the ChromeOS blocklist logic.
+constexpr bool kUseProfilePathForDirHome = BUILDFLAG(IS_CHROMEOS);
 
 std::unique_ptr<ChromeFileSystemAccessPermissionContext::BlockPathRules>
 GenerateBlockPaths(bool should_normalize_file_path) {
-  static constexpr ChromeFileSystemAccessPermissionContext::BlockPath
-      kBlockPaths[] = {
-          // Don't allow users to share their entire home directory, entire
-          // desktop or entire documents folder, but do allow sharing anything
-          // inside those directories not otherwise blocked.
-          {base::DIR_HOME, nullptr, BlockType::kDontBlockChildren},
-          {base::DIR_USER_DESKTOP, nullptr, BlockType::kDontBlockChildren},
-          {chrome::DIR_USER_DOCUMENTS, nullptr, BlockType::kDontBlockChildren},
-          // Similar restrictions for the downloads directory.
-          {chrome::DIR_DEFAULT_DOWNLOADS, nullptr,
-           BlockType::kDontBlockChildren},
-          {chrome::DIR_DEFAULT_DOWNLOADS_SAFE, nullptr,
-           BlockType::kDontBlockChildren},
-          // The Chrome installation itself should not be modified by the web.
-          {base::DIR_EXE, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_MODULE, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_ASSETS, nullptr, BlockType::kBlockAllChildren},
-          // And neither should the configuration of at least the currently
-          // running Chrome instance (note that this does not take
-          // --user-data-dir command line overrides into account).
-          {chrome::DIR_USER_DATA, nullptr, BlockType::kBlockAllChildren},
-          // ~/.ssh is pretty sensitive on all platforms, so block access to
-          // that.
-          {base::DIR_HOME, FILE_PATH_LITERAL(".ssh"),
-           BlockType::kBlockAllChildren},
-          // And limit access to ~/.gnupg as well.
-          {base::DIR_HOME, FILE_PATH_LITERAL(".gnupg"),
-           BlockType::kBlockAllChildren},
+  using BlockPath = ChromeFileSystemAccessPermissionContext::BlockPath;
+  static constexpr BlockPath kBlockPaths[] = {
+      // Don't allow users to share their entire home directory, entire desktop
+      // or entire documents folder, but do allow sharing anything inside those
+      // directories not otherwise blocked.
+      BlockPath::CreateRelative(base::DIR_HOME, BlockType::kDontBlockChildren),
+      BlockPath::CreateRelative(base::DIR_USER_DESKTOP,
+                                BlockType::kDontBlockChildren),
+      BlockPath::CreateRelative(chrome::DIR_USER_DOCUMENTS,
+                                BlockType::kDontBlockChildren),
+      // Similar restrictions for the downloads directory.
+      BlockPath::CreateRelative(chrome::DIR_DEFAULT_DOWNLOADS,
+                                BlockType::kDontBlockChildren),
+      BlockPath::CreateRelative(chrome::DIR_DEFAULT_DOWNLOADS_SAFE,
+                                BlockType::kDontBlockChildren),
+      // The Chrome installation itself should not be modified by the web.
+      BlockPath::CreateRelative(base::DIR_EXE, BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_MODULE, BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_ASSETS, BlockType::kBlockAllChildren),
+      // And neither should the configuration of at least the currently running
+      // Chrome instance (note that this does not take --user-data-dir command
+      // line overrides into account).
+      BlockPath::CreateRelative(chrome::DIR_USER_DATA,
+                                BlockType::kBlockAllChildren),
+      // ~/.ssh is pretty sensitive on all platforms, so block access to that.
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".ssh"),
+                                BlockType::kBlockAllChildren),
+      // And limit access to ~/.gnupg as well.
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".gnupg"),
+                                BlockType::kBlockAllChildren),
+      // ~/.config holds configuration for many cross-platform tools, so block
+      // it on all platforms, see crbug.com/569012015.
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".config"),
+                                BlockType::kBlockAllChildren),
+      // ~/.cache holds caches and virtual environments for cross-platform
+      // tools, so block it on all platforms, see crbug.com/577400245.
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".cache"),
+                                BlockType::kBlockAllChildren),
+      // Shell startup files in the home directory, including the ones read by
+      // Git Bash on Windows, see crbug.com/558362029.
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL(".bash_profile"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL(".bash_login"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".bashrc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".profile"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".zshenv"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".zprofile"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".zshrc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".zlogin"),
+                                BlockType::kBlockAllChildren),
+      // Vim startup directories and files in the home directory, including the
+      // ones read by Git for Windows' bundled Vim and native Windows Vim, see
+      // crbug.com/578510310.
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".vim"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL("vimfiles"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".vimrc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL("_vimrc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".gvimrc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL("_gvimrc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".exrc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL("_exrc"),
+                                BlockType::kBlockAllChildren),
+      // Block write access to */.git by default (covering .git directory and
+      // gitfile creation, config, hooks, modules, commondir, worktrees, info,
+      // and arbitrary subdirectories); `ShouldBlockAccessToGitPath()` carves
+      // out safe repository data, ref, and index paths under an existing .git
+      // directory so web-based Git clients (e.g. isomorphic-git) continue to
+      // work. See crbug.com/465668234, crbug.com/553115714,
+      // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
+      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
+                              BlockType::kBlockWrite),
+      // Block write access to */.mvn, which holds Maven project and JVM
+      // configuration (such as jvm.config, maven.config, and extensions.xml),
+      // see crbug.com/578500839.
+      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".mvn"),
+                              BlockType::kBlockWrite),
 #if BUILDFLAG(IS_WIN)
-          // Some Windows specific directories to block, basically all apps, the
-          // operating system itself, as well as configuration data for apps.
-          {base::DIR_PROGRAM_FILES, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_PROGRAM_FILESX86, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_PROGRAM_FILES6432, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_WINDOWS, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_ROAMING_APP_DATA, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_LOCAL_APP_DATA, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_COMMON_APP_DATA, nullptr, BlockType::kBlockAllChildren},
-          // Opening a file from an MTP device, such as a smartphone or a
-          // camera, is
-          // implemented by Windows as opening a file in the temporary internet
-          // files directory. To support that, allow opening files in that
-          // directory, but not whole directories.
-          {base::DIR_IE_INTERNET_CACHE, nullptr,
-           BlockType::kBlockNestedDirectories},
+      // Some Windows specific directories to block, basically all apps, the
+      // operating system itself, as well as configuration data for apps.
+      BlockPath::CreateRelative(base::DIR_PROGRAM_FILES,
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_PROGRAM_FILESX86,
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_PROGRAM_FILES6432,
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_WINDOWS,
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_ROAMING_APP_DATA,
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_LOCAL_APP_DATA,
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_COMMON_APP_DATA,
+                                BlockType::kBlockAllChildren),
+      // Opening a file from an MTP device, such as a smartphone or a camera, is
+      // implemented by Windows as opening a file in the temporary internet
+      // files directory. To support that, allow opening files in that
+      // directory, but not whole directories.
+      BlockPath::CreateRelative(base::DIR_IE_INTERNET_CACHE,
+                                BlockType::kBlockNestedDirectories),
 #endif
 #if BUILDFLAG(IS_MAC)
-          // Similar Mac specific blocks.
-          {base::DIR_APP_DATA, nullptr, BlockType::kBlockAllChildren},
-          // Block access to the current bundle directory.
-          {chrome::DIR_OUTER_BUNDLE, nullptr, BlockType::kBlockAllChildren},
-          // Block access to the user's Applications directory.
-          {base::DIR_HOME, FILE_PATH_LITERAL("Applications"),
-           BlockType::kBlockAllChildren},
-          // Block access to the root Applications directory.
-          {kNoBasePathKey, FILE_PATH_LITERAL("/Applications"),
-           BlockType::kBlockAllChildren},
-          {base::DIR_HOME, FILE_PATH_LITERAL("Library"),
-           BlockType::kBlockAllChildren},
-          // Allow access to other cloud files, such as Google Drive.
-          {base::DIR_HOME, FILE_PATH_LITERAL("Library/CloudStorage"),
-           BlockType::kDontBlockChildren},
-          // Allow the site to interact with data from its corresponding
-          // natively
-          // installed (sandboxed) application. It would be nice to limit a site
-          // to
-          // access only _its_ corresponding natively installed application, but
-          // unfortunately there's no straightforward way to do that. See
-          // https://crbug.com/40095723#c22.
-          {base::DIR_HOME, FILE_PATH_LITERAL("Library/Containers"),
-           BlockType::kDontBlockChildren},
-          // Allow access to iCloud files...
-          {base::DIR_HOME, FILE_PATH_LITERAL("Library/Mobile Documents"),
-           BlockType::kDontBlockChildren},
-          // ... which may also appear at this directory.
-          {base::DIR_HOME,
-           FILE_PATH_LITERAL("Library/Mobile Documents/com~apple~CloudDocs"),
-           BlockType::kDontBlockChildren},
+      // Similar Mac specific blocks.
+      // Block access to /System/Volumes (internal system and container
+      // volumes).
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/System/Volumes"),
+                                BlockType::kBlockAllChildren),
+      // Block access to devices via /dev, matching Linux, see
+      // crbug.com/569012543.
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/dev"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_APP_DATA,
+                                BlockType::kBlockAllChildren),
+      // Block access to the current bundle directory.
+      BlockPath::CreateRelative(chrome::DIR_OUTER_BUNDLE,
+                                BlockType::kBlockAllChildren),
+      // Block access to the user's Applications directory.
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL("Applications"),
+                                BlockType::kBlockAllChildren),
+      // Block access to the root Applications directory.
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/Applications"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL("Library"),
+                                BlockType::kBlockAllChildren),
+      // Allow access to other cloud files, such as Google Drive.
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL("Library/CloudStorage"),
+                                BlockType::kDontBlockChildren),
+      // Allow the site to interact with data from its corresponding natively
+      // installed (sandboxed) application. It would be nice to limit a site to
+      // access only _its_ corresponding natively installed application, but
+      // unfortunately there's no straightforward way to do that. See
+      // https://crbug.com/40095723#comment23.
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL("Library/Containers"),
+                                BlockType::kDontBlockChildren),
+      // Allow access to iCloud files...
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL("Library/Mobile Documents"),
+                                BlockType::kDontBlockChildren),
+      // ... which may also appear at this directory.
+      BlockPath::CreateRelative(
+          base::DIR_HOME,
+          FILE_PATH_LITERAL("Library/Mobile Documents/com~apple~CloudDocs"),
+          BlockType::kDontBlockChildren),
 #endif
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
-          // On Linux also block access to devices via /dev.
-          {kNoBasePathKey, FILE_PATH_LITERAL("/dev"),
-           BlockType::kBlockAllChildren},
-          // And security sensitive data in /proc and /sys.
-          {kNoBasePathKey, FILE_PATH_LITERAL("/proc"),
-           BlockType::kBlockAllChildren},
-          {kNoBasePathKey, FILE_PATH_LITERAL("/sys"),
-           BlockType::kBlockAllChildren},
-          // And system files in /boot and /etc.
-          {kNoBasePathKey, FILE_PATH_LITERAL("/boot"),
-           BlockType::kBlockAllChildren},
-          {kNoBasePathKey, FILE_PATH_LITERAL("/etc"),
-           BlockType::kBlockAllChildren},
-          // And block all of ~/.config, matching the similar restrictions on
-          // mac
-          // and windows.
-          {base::DIR_HOME, FILE_PATH_LITERAL(".config"),
-           BlockType::kBlockAllChildren},
-          // Block ~/.dbus as well, just in case, although there probably isn't
-          // much
-          // a website can do with access to that directory and its contents.
-          {base::DIR_HOME, FILE_PATH_LITERAL(".dbus"),
-           BlockType::kBlockAllChildren},
+      // On Linux also block access to devices via /dev.
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/dev"),
+                                BlockType::kBlockAllChildren),
+      // And security sensitive data in /proc and /sys.
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/proc"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/sys"),
+                                BlockType::kBlockAllChildren),
+      // And system files in /boot and /etc.
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/boot"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/etc"),
+                                BlockType::kBlockAllChildren),
+      // And runtime data in /run, including per-session runtime directories
+      // (/run/user/<uid>, the default $XDG_RUNTIME_DIR), see
+      // crbug.com/577376424.
+      BlockPath::CreateAbsolute(FILE_PATH_LITERAL("/run"),
+                                BlockType::kBlockAllChildren),
+      // Block ~/.dbus as well, just in case, although there probably isn't much
+      // a website can do with access to that directory and its contents.
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".dbus"),
+                                BlockType::kBlockAllChildren),
+      // Block per-user application data, see crbug.com/561996724.
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL(".local/share"),
+                                BlockType::kBlockAllChildren),
+      // Block the legacy per-user fontconfig configuration, see
+      // crbug.com/559780982. The current location is under ~/.config.
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL(".fonts.conf"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL(".fonts.conf.d"),
+                                BlockType::kBlockAllChildren),
+      // Block the legacy per-user fontconfig cache and font directories. The
+      // current locations are under ~/.cache and ~/.local/share.
+      BlockPath::CreateRelative(base::DIR_HOME,
+                                FILE_PATH_LITERAL(".fontconfig"),
+                                BlockType::kBlockAllChildren),
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".fonts"),
+                                BlockType::kBlockAllChildren),
+      // Block the per-user NSS database, see crbug.com/557367241.
+      BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".pki"),
+                                BlockType::kBlockAllChildren),
+      // Also block base::DIR_CACHE to cover $XDG_CACHE_HOME overrides on Linux
+      // and ChromeOS, and the app cache directory on Android.
+      BlockPath::CreateRelative(base::DIR_CACHE, BlockType::kBlockAllChildren),
 #endif
 #if BUILDFLAG(IS_ANDROID)
-          {base::DIR_ANDROID_APP_DATA, nullptr, BlockType::kBlockAllChildren},
-          {base::DIR_CACHE, nullptr, BlockType::kBlockAllChildren},
+      BlockPath::CreateRelative(base::DIR_ANDROID_APP_DATA,
+                                BlockType::kBlockAllChildren),
 #endif
-          // TODO(crbug.com/40095723): Refine this list, for example add
-          // XDG_CONFIG_HOME when it is not set ~/.config?
-      };
+      // TODO(crbug.com/40095723): Refine this list, for example add
+      // XDG_CONFIG_HOME when it is not set ~/.config?
+  };
 
-  // ChromeOS supports multi-user sign-in. base::DIR_HOME only returns the
-  // profile path for the primary user, the first user to sign in. We want to
-  // use the `profile_path` instead since that's associated with user that
-  // initiated this blocklist check.
-  //
-  // TODO(crbug.com/375490221): Improve the ChromeOS blocklist logic.
-  constexpr bool kUseProfilePathForDirHome = BUILDFLAG(IS_CHROMEOS);
   // Populate the hard-coded rules.
   auto block_path_rules = std::make_unique<
       ChromeFileSystemAccessPermissionContext::BlockPathRules>();
 
   for (const auto& blocked_path : kBlockPaths) {
     base::FilePath path;
-    if (blocked_path.base_path_key != kNoBasePathKey) {
-      if (kUseProfilePathForDirHome &&
-          blocked_path.base_path_key == base::DIR_HOME) {
-        block_path_rules->profile_based_block_path_rules_.emplace_back(
-            blocked_path.path, blocked_path.type);
+    switch (blocked_path.block_path_type) {
+      case ChromeFileSystemAccessPermissionContext::BlockPathType::kAbsolute: {
+        CHECK(blocked_path.path);
+        path = base::FilePath(blocked_path.path);
+        break;
+      }
+      case ChromeFileSystemAccessPermissionContext::BlockPathType::kRelative: {
+        CHECK(blocked_path.base_path_key);
+        if (kUseProfilePathForDirHome &&
+            blocked_path.base_path_key == base::DIR_HOME) {
+          block_path_rules->profile_based_block_path_rules_.emplace_back(
+              blocked_path.path, blocked_path.block_type);
+          continue;
+        }
+
+        if (!base::PathService::Get(blocked_path.base_path_key.value(),
+                                    &path)) {
+          continue;
+        }
+
+        if (blocked_path.path) {
+          path = path.Append(blocked_path.path);
+        }
+        break;
+      }
+      case ChromeFileSystemAccessPermissionContext::BlockPathType::kSuffix: {
+        block_path_rules->suffix_block_path_rules_.emplace_back(
+            blocked_path.path, blocked_path.block_type);
         continue;
       }
-
-      if (!base::PathService::Get(blocked_path.base_path_key, &path)) {
-        continue;
-      }
-
-      if (blocked_path.path) {
-        path = path.Append(blocked_path.path);
-      }
-    } else {
-      DCHECK(blocked_path.path);
-      path = base::FilePath(blocked_path.path);
     }
-    block_path_rules->block_path_rules_.emplace_back(
-        should_normalize_file_path ? NormalizeFilePath(path) : path,
-        blocked_path.type);
+
+    base::FilePath normalized_path =
+        NormalizeFilePathForBlocklist(path, should_normalize_file_path);
+    if (blocked_path.base_path_key == base::DIR_HOME && !blocked_path.path) {
+      block_path_rules->home_path_ = normalized_path;
+    }
+    block_path_rules->block_path_rules_.emplace_back(std::move(normalized_path),
+                                                     blocked_path.block_type);
   }
 
   return block_path_rules;
+}
+
+// Returns true if `child_components` is the same as or a descendant of
+// `parent_components`, ignoring case differences.
+bool IsPathOrDescendantIgnoreCase(
+    const std::vector<base::FilePath::StringType>& parent_components,
+    const std::vector<base::FilePath::StringType>& child_components) {
+  if (parent_components.empty() ||
+      parent_components.size() > child_components.size()) {
+    return false;
+  }
+
+  return std::equal(parent_components.begin(), parent_components.end(),
+                    child_components.begin(),
+                    base::FilePath::CompareEqualIgnoreCase);
+}
+
+// Returns true if `child_path` is the same as or a descendant of
+// `parent_path`, ignoring case differences. Unlike
+// `base::FilePath::IsParent()`, this handles case-variant paths returned by
+// native pickers on case-insensitive filesystems.
+bool IsPathOrDescendantIgnoreCase(
+    const base::FilePath& parent_path,
+    const std::vector<base::FilePath::StringType>& parent_components,
+    const base::FilePath& child_path) {
+  // Fast path: Exact match or case-sensitive parent match.
+  if (child_path == parent_path || parent_path.IsParent(child_path)) {
+    return true;
+  }
+  return IsPathOrDescendantIgnoreCase(parent_components,
+                                      child_path.GetComponents());
+}
+
+// Returns true if `parent_components` is a strict parent of
+// `child_components`, ignoring case differences.
+bool IsParentIgnoreCase(
+    const std::vector<base::FilePath::StringType>& parent_components,
+    const std::vector<base::FilePath::StringType>& child_components) {
+  return parent_components.size() < child_components.size() &&
+         IsPathOrDescendantIgnoreCase(parent_components, child_components);
+}
+
+// If `path_components` represents a hidden dot-file or dot-directory (`.*`)
+// directly under `home_dir` (or a descendant of one), returns that direct
+// child path under `home_dir`. Otherwise returns an empty `base::FilePath`.
+base::FilePath GetBlockedHomeDotPath(
+    const std::vector<base::FilePath::StringType>& path_components,
+    const base::FilePath& home_dir) {
+  if (home_dir.empty()) {
+    return base::FilePath();
+  }
+  const std::vector<base::FilePath::StringType> home_components =
+      home_dir.GetComponents();
+  if (!IsParentIgnoreCase(home_components, path_components)) {
+    return base::FilePath();
+  }
+  const auto& direct_child_name = path_components[home_components.size()];
+  if (direct_child_name.starts_with(FILE_PATH_LITERAL('.')) &&
+      direct_child_name != base::FilePath::kCurrentDirectory &&
+      direct_child_name != base::FilePath::kParentDirectory) {
+    return home_dir.Append(direct_child_name);
+  }
+  return base::FilePath();
+}
+
+// Checks if write access (`kSave` or `kProgrammaticWrite`) to `path` should be
+// blocked by a `*/.git` rule rooted at `git_dir`.
+//
+// Creating or overwriting the `.git` entry itself (directory or gitfile
+// pointer) is always blocked, as are configuration, hook, submodule, worktree,
+// `commondir`, and `objects/info` paths that control what Git executes. A
+// narrow allowlist of repository data, ref, and index paths under an existing
+// `.git` directory remains writable so web-based Git clients (e.g.
+// isomorphic-git) continue to work.
+bool ShouldBlockAccessToGitPath(const base::FilePath& git_dir,
+                                const base::FilePath& path,
+                                HandleType handle_type) {
+  base::FilePath relative_path;
+  if (!git_dir.AppendRelativePath(path, &relative_path) ||
+      relative_path.ReferencesParent()) {
+    return true;
+  }
+
+  const std::vector<base::FilePath::StringType> rel_components =
+      relative_path.GetComponents();
+  // `FilePath(".").GetComponents()` is empty when `path` is `<repo>/.git/.`.
+  if (rel_components.empty()) {
+    return true;
+  }
+
+  for (const auto& component : rel_components) {
+    if (component == base::FilePath::kCurrentDirectory ||
+        base::FilePath::CompareEqualIgnoreCase(component,
+                                               FILE_PATH_LITERAL(".git"))) {
+      return true;
+    }
+  }
+
+  // Subtrees under `.git` whose contents hold repository data, refs, or
+  // reflogs rather than executable hooks or configuration.
+  static constexpr base::FilePath::StringViewType kAllowedGitDirectories[] = {
+      FILE_PATH_LITERAL("objects"),
+      FILE_PATH_LITERAL("refs"),
+      FILE_PATH_LITERAL("reftable"),
+      FILE_PATH_LITERAL("logs"),
+  };
+  for (const auto& allowed_dir : kAllowedGitDirectories) {
+    if (base::FilePath::CompareEqualIgnoreCase(rel_components[0],
+                                               allowed_dir)) {
+      if (rel_components.size() == 1) {
+        return handle_type != HandleType::kDirectory;
+      }
+      // Block `.git/objects/info` (such as `alternates` and `http-alternates`),
+      // which can redirect object lookups outside the repository.
+      if (allowed_dir == FILE_PATH_LITERAL("objects") &&
+          base::FilePath::CompareEqualIgnoreCase(rel_components[1],
+                                                 FILE_PATH_LITERAL("info"))) {
+        return true;
+      }
+      return false;
+    }
+  }
+
+  // Top-level files (and atomic lock/staging files) directly under `.git` that
+  // web-based Git clients (e.g. isomorphic-git) update during normal staging,
+  // commit, checkout, branch, fetch, and merge workflows. These files are safe
+  // to allow because Git parses them strictly as binary index entries, hex
+  // object IDs, `ref:` targets, or plain-text commit messages; unlike `config`,
+  // `hooks/*`, `commondir`, `gitdir`, or `objects/info/alternates`, they cannot
+  // configure external commands or redirect Git's repository/object lookup.
+  if (rel_components.size() == 1 && handle_type == HandleType::kFile) {
+    static constexpr base::FilePath::StringViewType kAllowedGitFiles[] = {
+        // Staging area updated by `add`, `checkout`, and `reset`.
+        FILE_PATH_LITERAL("index"),
+        FILE_PATH_LITERAL("index.lock"),
+        // Compacted ref table (`<oid> <refname>`) updated by `fetch` / `gc`.
+        FILE_PATH_LITERAL("packed-refs"),
+        FILE_PATH_LITERAL("packed-refs.lock"),
+        FILE_PATH_LITERAL("packed-refs.new"),
+        // Shallow-clone commit boundary OIDs updated by shallow `fetch`.
+        FILE_PATH_LITERAL("shallow"),
+        FILE_PATH_LITERAL("shallow.lock"),
+        // Current branch symref / commit OID and pseudorefs updated by
+        // `commit`, `checkout`, `fetch`, `merge`, `cherry-pick`, and `revert`.
+        FILE_PATH_LITERAL("HEAD"),
+        FILE_PATH_LITERAL("HEAD.lock"),
+        FILE_PATH_LITERAL("ORIG_HEAD"),
+        FILE_PATH_LITERAL("ORIG_HEAD.lock"),
+        FILE_PATH_LITERAL("FETCH_HEAD"),
+        FILE_PATH_LITERAL("MERGE_HEAD"),
+        FILE_PATH_LITERAL("CHERRY_PICK_HEAD"),
+        FILE_PATH_LITERAL("REVERT_HEAD"),
+        // Plain-text commit/merge message and mode state (`no-ff`).
+        FILE_PATH_LITERAL("MERGE_MSG"),
+        FILE_PATH_LITERAL("MERGE_MODE"),
+        FILE_PATH_LITERAL("COMMIT_EDITMSG"),
+    };
+    for (const auto& allowed_file : kAllowedGitFiles) {
+      if (base::FilePath::CompareEqualIgnoreCase(rel_components[0],
+                                                 allowed_file)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
 }
 
 // Checks if `path` should be blocked by the `rules`.
@@ -483,42 +927,62 @@ bool ShouldBlockAccessToPath(
     bool should_normalize_file_path,
     base::FilePath path,
     HandleType handle_type,
+    AccessTrigger access_trigger,
     std::vector<ChromeFileSystemAccessPermissionContext::BlockPathRule>
         extra_rules,
     ChromeFileSystemAccessPermissionContext::BlockPathRules block_path_rules,
     base::FilePath profile_path) {
-  DCHECK(!path.empty());
-  DCHECK(path.IsAbsolute());
+  CHECK(!path.empty(), base::NotFatalUntil::M161);
+  CHECK(path.IsAbsolute(), base::NotFatalUntil::M161);
 
-  if (should_normalize_file_path) {
-    path = NormalizeFilePath(path);
-    profile_path = NormalizeFilePath(profile_path);
-    for (auto& rule : extra_rules) {
-      rule.path = NormalizeFilePath(rule.path);
-    }
+  path = NormalizeFilePathForBlocklist(path, should_normalize_file_path);
+  profile_path =
+      NormalizeFilePathForBlocklist(profile_path, should_normalize_file_path);
+  for (auto& rule : extra_rules) {
+    rule.path =
+        NormalizeFilePathForBlocklist(rule.path, should_normalize_file_path);
   }
 
 #if BUILDFLAG(IS_WIN)
   // On Windows, local UNC paths are rejected, as UNC path can be written in a
   // way that can bypass the blocklist.
-  if (MaybeIsLocalUNCPath(path)) {
+  if (MaybeIsLocalUNCPath(path) && !IsAllowedWslHomePath(path)) {
     return true;
   }
 #endif
 
+  const std::vector<base::FilePath::StringType> path_components =
+      path.GetComponents();
   base::FilePath nearest_ancestor;
+  std::vector<base::FilePath::StringType> nearest_ancestor_components;
   BlockType nearest_ancestor_block_type = BlockType::kDontBlockChildren;
   auto should_block_with_rule = [&](const base::FilePath& block_path,
                                     BlockType block_type) -> bool {
-    if (path == block_path || path.IsParent(block_path)) {
+    if (block_type == BlockType::kBlockWrite &&
+        access_trigger != AccessTrigger::kSave &&
+        access_trigger != AccessTrigger::kProgrammaticWrite) {
+      return false;
+    }
+
+    if (block_type == BlockType::kBlockWrite &&
+        base::FilePath::CompareEqualIgnoreCase(block_path.BaseName().value(),
+                                               FILE_PATH_LITERAL(".git"))) {
+      return ShouldBlockAccessToGitPath(block_path, path, handle_type);
+    }
+
+    std::vector<base::FilePath::StringType> block_components =
+        block_path.GetComponents();
+    if (IsPathOrDescendantIgnoreCase(path_components, block_components)) {
       LOG(ERROR) << "Blocking access to " << path
                  << " because it is a parent of " << block_path;
       return true;
     }
 
-    if (block_path.IsParent(path) &&
-        (nearest_ancestor.empty() || nearest_ancestor.IsParent(block_path))) {
+    if (IsParentIgnoreCase(block_components, path_components) &&
+        (nearest_ancestor.empty() ||
+         IsParentIgnoreCase(nearest_ancestor_components, block_components))) {
       nearest_ancestor = block_path;
+      nearest_ancestor_components = std::move(block_components);
       nearest_ancestor_block_type = block_type;
     }
     return false;
@@ -538,6 +1002,59 @@ bool ShouldBlockAccessToPath(
             rule.path ? profile_path.Append(rule.path) : profile_path,
             rule.type)) {
       return true;
+    }
+  }
+
+  // Block hidden dot-files and dot-directories (`.*`) directly under the home
+  // directory (and all of their descendants), while allowing dotfiles inside
+  // normal subdirectories of the home directory, see crbug.com/578803790.
+  if (base::FeatureList::IsEnabled(
+          features::kFileSystemAccessBlockHomeDotFiles)) {
+    const base::FilePath& home_dir =
+        kUseProfilePathForDirHome ? profile_path : block_path_rules.home_path_;
+    base::FilePath blocked_dot_path =
+        GetBlockedHomeDotPath(path_components, home_dir);
+    if (!blocked_dot_path.empty() &&
+        should_block_with_rule(blocked_dot_path,
+                               BlockType::kBlockAllChildren)) {
+      return true;
+    }
+  }
+
+  // Checks if the path components contain the components of the suffix rule.
+  // For example, if the rule is `.git/hooks`, it will block paths like
+  // `/foo/bar/.git/hooks`. The `std::search` identifies the matching subrange
+  // using case-insensitive comparison and constructs a `current_path` from the
+  // root up to the end of the matched subrange (e.g., `/foo/bar/.git/hooks`).
+  // This path is then evaluated against the regular block rules.
+  for (const auto& rule : block_path_rules.suffix_block_path_rules_) {
+    base::FilePath rule_path(rule.path);
+    std::vector<base::FilePath::StringType> rule_components =
+        rule_path.GetComponents();
+    if (rule_components.empty()) {
+      continue;
+    }
+
+    auto it = path_components.begin();
+    while (true) {
+      it = std::search(it, path_components.end(), rule_components.begin(),
+                       rule_components.end(),
+                       base::FilePath::CompareEqualIgnoreCase);
+      if (it == path_components.end()) {
+        break;
+      }
+
+      base::FilePath current_path = base::FilePath(path_components[0]);
+      for (auto path_it = path_components.begin() + 1;
+           path_it != it + rule_components.size(); ++path_it) {
+        current_path = current_path.Append(*path_it);
+      }
+
+      if (should_block_with_rule(current_path, rule.type)) {
+        return true;
+      }
+
+      ++it;
     }
   }
 
@@ -567,10 +1084,11 @@ bool ShouldBlockAccessToPath(
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 void DoSafeBrowsingCheckOnUIThread(
+    base::WeakPtr<ChromeFileSystemAccessPermissionContext> permission_context,
     content::GlobalRenderFrameHostId frame_id,
     std::unique_ptr<content::FileSystemAccessWriteItem> item,
     safe_browsing::CheckDownloadCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 #if BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
   safe_browsing::SafeBrowsingService* sb_service =
       g_browser_process->safe_browsing_service();
@@ -581,20 +1099,25 @@ void DoSafeBrowsingCheckOnUIThread(
   }
 
   if (!item->browser_context) {
-    content::RenderProcessHost* rph =
-        content::RenderProcessHost::FromID(frame_id.child_id);
-    if (!rph) {
-      std::move(callback).Run(safe_browsing::DownloadCheckResult::UNKNOWN);
+    if (permission_context) {
+      item->browser_context = permission_context->profile();
+    } else if (content::RenderProcessHost* rph =
+                   content::RenderProcessHost::FromID(frame_id.child_id)) {
+      item->browser_context = rph->GetBrowserContext();
+    }
+    if (!item->browser_context) {
+      std::move(callback).Run(
+          safe_browsing::DownloadCheckResult::BLOCKED_SCAN_FAILED);
       return;
     }
-    item->browser_context = rph->GetBrowserContext();
   }
 
   if (!item->web_contents) {
     content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
     if (rfh) {
-      DCHECK_NE(rfh->GetLifecycleState(),
-                content::RenderFrameHost::LifecycleState::kPrerendering);
+      CHECK_NE(rfh->GetLifecycleState(),
+               content::RenderFrameHost::LifecycleState::kPrerendering,
+               base::NotFatalUntil::M161);
       item->web_contents =
           content::WebContents::FromRenderFrameHost(rfh)->GetWeakPtr();
     }
@@ -667,11 +1190,12 @@ std::string_view GetGrantKeyFromGrantType(GrantType type) {
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 safe_browsing::DownloadFileType::DangerLevel GetFileTypeDangerLevel(
-    const base::FilePath& path,
-    const url::Origin& origin,
-    Profile* profile) {
+    const base::FilePath& path) {
+  // Passing an empty source URL and null prefs ensures the result reflects
+  // only the configured danger level for the file type, without applying any
+  // download-specific overrides.
   return safe_browsing::FileTypePolicies::GetInstance()->GetFileDangerLevel(
-      path, origin.GetURL(), profile->GetPrefs());
+      path, GURL(), /*prefs=*/nullptr);
 }
 #endif
 
@@ -685,6 +1209,24 @@ bool PathInfosContains(const std::vector<content::PathInfo>& path_infos,
                              [&path](const content::PathInfo& path_info) {
                                return path_info.path == path;
                              });
+}
+
+// Chrome UI and enterprise policy only ever write `ASK` or `BLOCK` for the
+// File System Access guard settings; `ALLOW` is produced solely by allowlist
+// providers (WebUI / component extensions / DevTools). A user-sourced `ALLOW`
+// can therefore only come from an unvalidated `Preferences` file, so treat it
+// as `ASK`. See crbug.com/584014474.
+ContentSetting GetGuardContentSetting(const HostContentSettingsMap& map,
+                                      const url::Origin& origin,
+                                      ContentSettingsType type) {
+  content_settings::SettingInfo info;
+  ContentSetting setting =
+      map.GetContentSetting(origin.GetURL(), origin.GetURL(), type, &info);
+  if (setting == CONTENT_SETTING_ALLOW &&
+      info.source == content_settings::SettingSource::kUser) {
+    return CONTENT_SETTING_ASK;
+  }
+  return setting;
 }
 
 }  // namespace
@@ -704,20 +1246,20 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
       const content::PathInfo& path_info,
       HandleType handle_type,
       GrantType type,
-      UserAction user_action)
+      AccessTrigger access_trigger)
       : context_(std::move(context)),
         origin_(origin),
         handle_type_(handle_type),
         type_(type),
         path_info_(path_info),
-        user_action_(user_action) {}
+        access_trigger_(access_trigger) {}
 
   // FileSystemAccessPermissionGrant:
   PermissionStatus GetStatus() override {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     // TODO(crbug.com/40101962): Determine if this should return denied for
     // guard block, and how ancestor permission should be handled.
-    if (status_ == PermissionStatus::ASK &&
+    if (status_ == PermissionStatus::ASK && context_ &&
         context_->CanAutoGrantViaPersistentPermission(origin_, path_info_.path,
                                                       handle_type_, type_)) {
       return PermissionStatus::GRANTED;
@@ -725,7 +1267,7 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
     return status_;
   }
 
-  PermissionStatus GetActivePermissionStatus() {
+  PermissionStatus GetActivePermissionStatus() const {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     return status_;
   }
@@ -740,11 +1282,55 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
     return path_info_.display_name;
   }
 
+  // Validates that the requesting frame is authorized to access the File System
+  // Access API before checking or granting permissions.
+  //
+  // Returns a failure outcome if `rfh` is null, embedded within a fenced frame,
+  // or executing in a cross-origin or third-party context. Returns base::ok()
+  // when the frame context is authorized.
+  base::expected<void, PermissionRequestOutcome> ValidateRequestingFrame(
+      content::RenderFrameHost* rfh) {
+    if (!rfh) {
+      return base::unexpected(PermissionRequestOutcome::kInvalidFrame);
+    }
+
+    // Fenced frames must not access local file system data or prompt the user.
+    if (rfh->IsNestedWithinFencedFrame()) {
+      return base::unexpected(PermissionRequestOutcome::kInvalidFrame);
+    }
+
+    // Reject third-party iframes and partitioned contexts before checking
+    // existing grants. This prevents cross-origin frames from inheriting or
+    // upgrading permissions granted to the top-level origin.
+    url::Origin embedding_origin = url::Origin::Create(
+        permissions::PermissionUtil::GetLastCommittedOriginAsURL(
+            rfh->GetMainFrame()));
+    if (embedding_origin != origin_ ||
+        rfh->GetStorageKey().IsThirdPartyContext()) {
+      return base::unexpected(PermissionRequestOutcome::kThirdPartyContext);
+    }
+
+    return base::ok();
+  }
+
   void RequestPermission(
       content::GlobalRenderFrameHostId frame_id,
       UserActivationState user_activation_state,
       base::OnceCallback<void(PermissionRequestOutcome)> callback) override {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    scoped_refptr<PermissionGrantImpl> self(this);
+
+    content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
+
+    // Validate the security context of the calling frame before evaluating
+    // grants. Cross-origin frames must be rejected even if the target origin
+    // already holds an active or persisted grant.
+    if (auto validation_result = ValidateRequestingFrame(rfh);
+        !validation_result.has_value()) {
+      RunCallbackAndRecordPermissionRequestOutcome(std::move(callback),
+                                                   validation_result.error());
+      return;
+    }
 
     // Check if a permission request has already been processed previously. This
     // check is done first because we don't want to reset the status of a
@@ -811,24 +1397,9 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
       return;
     }
 
-    // Otherwise, perform checks and ask the user for permission.
-
-    content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
-    if (!rfh) {
-      // Requested from a no longer valid RenderFrameHost.
-      RunCallbackAndRecordPermissionRequestOutcome(
-          std::move(callback), PermissionRequestOutcome::kInvalidFrame);
-      return;
-    }
-
-    // Don't show request permission UI for an inactive RenderFrameHost as the
-    // page might not distinguish properly between user denying the permission
-    // and automatic rejection, leading to an inconsistent UX once the page
-    // becomes active again.
-    // - If this is called when RenderFrameHost is in BackForwardCache, evict
-    //   the document from the cache.
-    // - If this is called when RenderFrameHost is in prerendering, cancel
-    //   prerendering.
+    // Verify prerequisites for prompting the user. Inactive documents in
+    // BackForwardCache or prerendering cannot present dialogs; evict or cancel
+    // them to prevent inconsistent UI state.
     if (rfh->IsInactiveAndDisallowActivation(
             content::DisallowActivationReasonId::
                 kFileSystemAccessPermissionRequest)) {
@@ -836,13 +1407,8 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
           std::move(callback), PermissionRequestOutcome::kInvalidFrame);
       return;
     }
-    // We don't allow file system access from fenced frames.
-    if (rfh->IsNestedWithinFencedFrame()) {
-      RunCallbackAndRecordPermissionRequestOutcome(
-          std::move(callback), PermissionRequestOutcome::kInvalidFrame);
-      return;
-    }
 
+    // Prevent background permission dialog spam by requiring a user gesture.
     if (user_activation_state == UserActivationState::kRequired &&
         !rfh->HasTransientUserActivation()) {
       // No permission prompts without user activation.
@@ -857,16 +1423,6 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
       // Requested from a worker, or a no longer existing tab.
       RunCallbackAndRecordPermissionRequestOutcome(
           std::move(callback), PermissionRequestOutcome::kInvalidFrame);
-      return;
-    }
-
-    url::Origin embedding_origin = url::Origin::Create(
-        permissions::PermissionUtil::GetLastCommittedOriginAsURL(
-            rfh->GetMainFrame()));
-    if (embedding_origin != origin_) {
-      // Third party iframes are not allowed to request more permissions.
-      RunCallbackAndRecordPermissionRequestOutcome(
-          std::move(callback), PermissionRequestOutcome::kThirdPartyContext);
       return;
     }
 
@@ -917,12 +1473,37 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
     }
 
     // Drop fullscreen mode so that the user sees the URL bar.
-    base::ScopedClosureRunner fullscreen_block =
-        web_contents->ForSecurityDropFullscreen(
-            /*display_id=*/display::kInvalidDisplayId);
+    auto blocker = web_contents->ForSecurityDropFullscreen(
+        /*display_id=*/display::kInvalidDisplayId);
+
+    // Exiting fullscreen can run nested message loops during which the
+    // permission context may be destroyed, or concurrent operations may have
+    // already resolved or changed the grant status away from `ASK` (e.g. user
+    // accepted/denied another prompt or permission was revoked/granted). Abort
+    // if the prompt is no longer needed or if the context is gone.
+    if (!blocker || !context_ ||
+        GetActivePermissionStatus() != PermissionStatus::ASK) {
+      RunCallbackAndRecordPermissionRequestOutcome(
+          std::move(callback), PermissionRequestOutcome::kRequestAborted);
+      return;
+    }
+
+    // Exiting fullscreen can run nested message loops during which the frame,
+    // WebContents, or permission manager could be destroyed or navigated.
+    // Re-resolve and validate before proceeding.
+    base::expected<FileSystemAccessPermissionRequestManager*,
+                   PermissionRequestOutcome>
+        request_manager_or_error =
+            RevalidateRequestManagerAfterFullscreenDrop(frame_id);
+    if (!request_manager_or_error.has_value()) {
+      RunCallbackAndRecordPermissionRequestOutcome(
+          std::move(callback), request_manager_or_error.error());
+      return;
+    }
+    request_manager = *request_manager_or_error;
 
     if (context_->IsEligibleToUpgradePermissionRequestToRestorePrompt(
-            origin_, path_info_.path, handle_type_, user_action_, type_)) {
+            origin_, path_info_.path, handle_type_, access_trigger_, type_)) {
       std::vector<FileRequestData> request_data_list =
           context_->GetFileRequestDataForRestorePermissionPrompt(origin_);
       request_manager->AddRequest(
@@ -931,7 +1512,7 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
            origin_, request_data_list},
           base::BindOnce(&PermissionGrantImpl::OnRestorePermissionRequestResult,
                          this, std::move(callback)),
-          std::move(fullscreen_block));
+          std::move(*blocker));
       return;
     }
 
@@ -949,7 +1530,7 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
          {file_request_data}},
         base::BindOnce(&PermissionGrantImpl::OnPermissionRequestResult, this,
                        std::move(callback)),
-        std::move(fullscreen_block));
+        std::move(*blocker));
   }
 
   const url::Origin& origin() const {
@@ -972,6 +1553,7 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
   void SetStatus(PermissionStatus new_status,
                  PersistedPermissionOptions update_options) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    scoped_refptr<PermissionGrantImpl> self(this);
 
     auto permission_changed = status_ != new_status;
     status_ = new_status;
@@ -1060,7 +1642,7 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
       const content::PathInfo& old_path,
       const content::PathInfo& new_path,
       bool allow_overwrite) {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
     auto old_path_it =
         std::ranges::find_if(grants, [&old_path](const auto& entry) {
           return entry.first == old_path.path;
@@ -1075,10 +1657,8 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
       return;
     }
 
-    DCHECK_EQ(old_path_it->second->GetActivePermissionStatus(),
-              PermissionStatus::GRANTED);
-
-    auto* const grant_to_move = old_path_it->second.get();
+    scoped_refptr<PermissionGrantImpl> grant_to_move =
+        old_path_it->second.get();
 
     if (allow_overwrite) {
       // Check for a collision at the new path. If a different grant already
@@ -1103,10 +1683,13 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
       // pass regardless of destruction order.
       auto new_path_it = grants.find(new_path.path);
       if (new_path_it != grants.end() &&
-          new_path_it->second.get() != grant_to_move) {
+          new_path_it->second.get() != grant_to_move.get()) {
         // A different grant exists at the destination. Revoke it before it gets
         // orphaned.
-        new_path_it->second->SetStatus(
+        scoped_refptr<PermissionGrantImpl> grant_to_revoke =
+            new_path_it->second.get();
+        grants.erase(new_path_it);
+        grant_to_revoke->SetStatus(
             PermissionStatus::DENIED,
             // Only update the in-memory permission, as the persistent
             // permission should be updated by the call site.
@@ -1114,40 +1697,31 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
       }
     }
 
-    grant_to_move->SetPath(new_path);
-
     // `insert_or_assign` is used when overwriting is allowed, as it will
     // replace any grant that already exists at the destination path. `emplace`
     // is used otherwise to preserve the old behavior of not overwriting
-    // existing grants.
-    grants.erase(old_path_it);
+    // existing grants. Update `grants` before `SetPath()` notifies observers,
+    // which may destroy the last external reference to `grant_to_move`.
+    grants.erase(old_path.path);
     if (allow_overwrite) {
-      grants.insert_or_assign(new_path.path, grant_to_move);
+      grants.insert_or_assign(new_path.path, grant_to_move.get());
     } else {
-      grants.emplace(new_path.path, grant_to_move);
+      grants.emplace(new_path.path, grant_to_move.get());
     }
+
+    grant_to_move->SetPath(new_path);
   }
 
-  // Downgrades the in-memory read permission grant for the `path` if it exist
-  //  in `grants`. This is different from
+  // Downgrades the in-memory read permission grant. This is different from
   // ChromeFileSystemAccessPermissionContext::RevokeGrant in that this method
   // does not reset the persisted permission state.
-  static void DowngradeReadGrantInMemory(
-      std::map<base::FilePath, raw_ptr<PermissionGrantImpl, CtnExperimental>>&
-          grants,
-      const content::PathInfo& path) {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  void DowngradeActiveReadGrant() {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-    auto entry_it = std::ranges::find_if(grants, [&path](const auto& entry) {
-      return entry.first == path.path;
-    });
-    if (entry_it == grants.end()) {
+    if (GetActivePermissionStatus() != PermissionStatus::GRANTED) {
       return;
     }
 
-    DCHECK_EQ(entry_it->second->GetActivePermissionStatus(),
-              PermissionStatus::GRANTED);
-    auto* const grant_impl = entry_it->second.get();
     // Updates the in-memory status of the grant synchronously. This ensures
     // that any existing handle instances that hold a `scoped_refptr` to this
     // grant will immediately see the updated permission status.
@@ -1160,9 +1734,8 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
     // asynchronously after a `remove()`, a subsequent query for a new handle
     // (e.g., from IndexedDB) could read the stale on-disk state and
     // incorrectly return `GRANTED`.
-    grant_impl->SetStatus(
-        PermissionStatus::DENIED,
-        PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
+    SetStatus(PermissionStatus::DENIED,
+              PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
   }
 
  protected:
@@ -1211,7 +1784,6 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
         break;
       case PermissionAction::REVOKED:
       case PermissionAction::GRANTED_ONCE:
-      case PermissionAction::NUM:
         NOTREACHED();
     }
   }
@@ -1284,7 +1856,6 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
             std::move(callback), PermissionRequestOutcome::kRequestAborted);
         break;
       case PermissionAction::REVOKED:
-      case PermissionAction::NUM:
         NOTREACHED();
     }
   }
@@ -1340,6 +1911,7 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
 
   void SetPath(const content::PathInfo& new_path) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    scoped_refptr<PermissionGrantImpl> self(this);
 
     if (path_info_ == new_path) {
       return;
@@ -1347,8 +1919,8 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
 
     path_info_ = new_path;
 
-    if (base::FeatureList::IsEnabled(
-            features::kFileSystemAccessPersistentPermissions)) {
+    if (context_ && base::FeatureList::IsEnabled(
+                        features::kFileSystemAccessPersistentPermissions)) {
       const std::unique_ptr<Object> object = context_->GetGrantedObject(
           origin_, PathAsPermissionKey(path_info_.path));
       if (object) {
@@ -1365,6 +1937,56 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
     NotifyPermissionStatusChanged();
   }
 
+ private:
+  // Re-validates the RenderFrameHost, WebContents, embedding origin, and
+  // permission request manager after exiting fullscreen mode.
+  //
+  // Exiting fullscreen mode can invoke nested modal message loops on some
+  // platforms. During these loops, events such as tab closure or navigation
+  // can asynchronously destroy the RenderFrameHost, WebContents, or the
+  // permission manager.
+  //
+  // Returns the active `FileSystemAccessPermissionRequestManager` on success,
+  // or a `PermissionRequestOutcome` error if the frame or context became
+  // invalid.
+  base::expected<FileSystemAccessPermissionRequestManager*,
+                 PermissionRequestOutcome>
+  RevalidateRequestManagerAfterFullscreenDrop(
+      content::GlobalRenderFrameHostId frame_id) const {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+    content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
+    if (!rfh ||
+        rfh->IsInactiveAndDisallowActivation(
+            content::DisallowActivationReasonId::
+                kFileSystemAccessPermissionRequest) ||
+        rfh->IsNestedWithinFencedFrame()) {
+      return base::unexpected(PermissionRequestOutcome::kInvalidFrame);
+    }
+
+    content::WebContents* web_contents =
+        content::WebContents::FromRenderFrameHost(rfh);
+    if (!web_contents) {
+      return base::unexpected(PermissionRequestOutcome::kInvalidFrame);
+    }
+
+    url::Origin embedding_origin = url::Origin::Create(
+        permissions::PermissionUtil::GetLastCommittedOriginAsURL(
+            rfh->GetMainFrame()));
+    if (embedding_origin != origin_ ||
+        rfh->GetStorageKey().IsThirdPartyContext()) {
+      return base::unexpected(PermissionRequestOutcome::kThirdPartyContext);
+    }
+
+    auto* request_manager =
+        FileSystemAccessPermissionRequestManager::FromWebContents(web_contents);
+    if (!request_manager) {
+      return base::unexpected(PermissionRequestOutcome::kRequestAborted);
+    }
+
+    return request_manager;
+  }
+
   SEQUENCE_CHECKER(sequence_checker_);
 
   base::WeakPtr<ChromeFileSystemAccessPermissionContext> const context_;
@@ -1373,7 +1995,7 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
   const GrantType type_;
   // `path_info_.path` can be updated if the entry is moved.
   content::PathInfo path_info_;
-  const UserAction user_action_;
+  const AccessTrigger access_trigger_;
 
   // This member should only be updated via SetStatus(), to make sure
   // observers are properly notified about any change in status.
@@ -1449,8 +2071,8 @@ ChromeFileSystemAccessPermissionContext::
     // persisted permission implementation.
     std::set<url::Origin> origins =
         ObjectPermissionContextBase::GetOriginsWithGrants();
-    for (auto& origin : origins) {
-      for (auto& object :
+    for (const auto& origin : origins) {
+      for (const auto& object :
            ObjectPermissionContextBase::GetGrantedObjects(origin)) {
         if (object->value.contains(kDeprecatedPermissionLastUsedTimeKey)) {
           RevokeObjectPermission(origin, GetKeyForObject(object->value));
@@ -1494,7 +2116,7 @@ void ChromeFileSystemAccessPermissionContext::UpdateBlockPaths(
 
 bool ChromeFileSystemAccessPermissionContext::RevokeActiveGrants(
     const url::Origin& origin,
-    base::FilePath file_path) {
+    const base::FilePath& file_path) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   bool grant_revoked = false;
@@ -1502,6 +2124,18 @@ bool ChromeFileSystemAccessPermissionContext::RevokeActiveGrants(
   auto origin_it = active_permissions_map_.find(origin);
   if (origin_it != active_permissions_map_.end()) {
     OriginState& origin_state = origin_it->second;
+
+    if (file_path.empty()) {
+      if (!origin_state.downgraded_read_paths.empty()) {
+        origin_state.downgraded_read_paths.clear();
+        grant_revoked = true;
+      }
+    } else {
+      if (origin_state.downgraded_read_paths.erase(file_path)) {
+        grant_revoked = true;
+      }
+    }
+
     for (auto grant_iter = origin_state.read_grants.begin(),
               grant_end = origin_state.read_grants.end();
          grant_iter != grant_end;) {
@@ -1546,6 +2180,8 @@ void ChromeFileSystemAccessPermissionContext::RevokeAllActiveGrants() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   for (auto& [origin, origin_state] : active_permissions_map_) {
+    origin_state.downgraded_read_paths.clear();
+
     // Only update `persisted_grant_status` if the state has not already been
     // set via tab backgrounding. We do this before iterating over grants so
     // `FileSystemAccessPermissionGrant::Observer`s can update their state
@@ -1583,32 +2219,33 @@ ChromeFileSystemAccessPermissionContext::GetReadPermissionGrant(
     const url::Origin& origin,
     const content::PathInfo& path_info,
     HandleType handle_type,
-    UserAction user_action) {
+    AccessTrigger access_trigger) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // operator[] might insert a new OriginState in |active_permissions_map_|,
   // but that is exactly what we want.
   auto& origin_state = active_permissions_map_[origin];
-  auto& existing_grant = origin_state.read_grants[path_info.path];
-  scoped_refptr<PermissionGrantImpl> grant;
+  auto existing_grant_it = origin_state.read_grants.find(path_info.path);
+  scoped_refptr<PermissionGrantImpl> grant =
+      existing_grant_it != origin_state.read_grants.end()
+          ? existing_grant_it->second.get()
+          : nullptr;
 
-  if (existing_grant && existing_grant->handle_type() != handle_type) {
+  if (grant && grant->handle_type() != handle_type) {
     // |path| changed from being a directory to being a file or vice versa,
     // don't just re-use the existing grant but revoke the old grant before
     // creating a new grant.
-    existing_grant->SetStatus(
-        PermissionStatus::DENIED,
-        PersistedPermissionOptions::kUpdatePersistedPermission);
-    existing_grant = nullptr;
+    origin_state.read_grants.erase(existing_grant_it);
+    grant->SetStatus(PermissionStatus::DENIED,
+                     PersistedPermissionOptions::kUpdatePersistedPermission);
+    grant.reset();
   }
 
-  bool creating_new_grant = !existing_grant;
+  bool creating_new_grant = !grant;
   if (creating_new_grant) {
     grant = base::MakeRefCounted<PermissionGrantImpl>(
         weak_factory_.GetWeakPtr(), origin, path_info, handle_type,
-        GrantType::kRead, user_action);
-    existing_grant = grant.get();
-  } else {
-    grant = existing_grant;
+        GrantType::kRead, access_trigger);
+    origin_state.read_grants[path_info.path] = grant.get();
   }
 
   const ContentSetting content_setting = GetReadGuardContentSetting(origin);
@@ -1629,22 +2266,23 @@ ChromeFileSystemAccessPermissionContext::GetReadPermissionGrant(
             PersistedPermissionOptions::kUpdatePersistedPermission);
         break;
       }
-      switch (user_action) {
-        case UserAction::kOpen:
-        case UserAction::kSave:
+      switch (access_trigger) {
+        case AccessTrigger::kOpen:
+        case AccessTrigger::kSave:
           // Open and Save dialog only grant read access for individual files.
           if (handle_type == HandleType::kDirectory) {
             break;
           }
           [[fallthrough]];
-        case UserAction::kDragAndDrop:
+        case AccessTrigger::kDragAndDrop:
           // Drag&drop grants read access for all handles.
           grant->SetStatus(
               PermissionStatus::GRANTED,
               PersistedPermissionOptions::kUpdatePersistedPermission);
           break;
-        case UserAction::kLoadFromStorage:
-        case UserAction::kNone:
+        case AccessTrigger::kLoadFromStorage:
+        case AccessTrigger::kProgrammaticRead:
+        case AccessTrigger::kProgrammaticWrite:
           break;
       }
       break;
@@ -1676,32 +2314,33 @@ ChromeFileSystemAccessPermissionContext::GetWritePermissionGrant(
     const url::Origin& origin,
     const content::PathInfo& path_info,
     HandleType handle_type,
-    UserAction user_action) {
+    AccessTrigger access_trigger) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // operator[] might insert a new OriginState in |active_permissions_map_|,
   // but that is exactly what we want.
   auto& origin_state = active_permissions_map_[origin];
-  auto& existing_grant = origin_state.write_grants[path_info.path];
-  scoped_refptr<PermissionGrantImpl> grant;
+  auto existing_grant_it = origin_state.write_grants.find(path_info.path);
+  scoped_refptr<PermissionGrantImpl> grant =
+      existing_grant_it != origin_state.write_grants.end()
+          ? existing_grant_it->second.get()
+          : nullptr;
 
-  if (existing_grant && existing_grant->handle_type() != handle_type) {
+  if (grant && grant->handle_type() != handle_type) {
     // |path| changed from being a directory to being a file or vice versa,
     // don't just re-use the existing grant but revoke the old grant before
     // creating a new grant.
-    existing_grant->SetStatus(
-        PermissionStatus::DENIED,
-        PersistedPermissionOptions::kUpdatePersistedPermission);
-    existing_grant = nullptr;
+    origin_state.write_grants.erase(existing_grant_it);
+    grant->SetStatus(PermissionStatus::DENIED,
+                     PersistedPermissionOptions::kUpdatePersistedPermission);
+    grant.reset();
   }
 
-  bool creating_new_grant = !existing_grant;
+  bool creating_new_grant = !grant;
   if (creating_new_grant) {
     grant = base::MakeRefCounted<PermissionGrantImpl>(
         weak_factory_.GetWeakPtr(), origin, path_info, handle_type,
-        GrantType::kWrite, user_action);
-    existing_grant = grant.get();
-  } else {
-    grant = existing_grant;
+        GrantType::kWrite, access_trigger);
+    origin_state.write_grants[path_info.path] = grant.get();
   }
 
   const ContentSetting content_setting = GetWriteGuardContentSetting(origin);
@@ -1723,17 +2362,18 @@ ChromeFileSystemAccessPermissionContext::GetWritePermissionGrant(
             PersistedPermissionOptions::kUpdatePersistedPermission);
         break;
       }
-      switch (user_action) {
-        case UserAction::kSave:
+      switch (access_trigger) {
+        case AccessTrigger::kSave:
           // Only automatically grant write access for save dialogs.
           grant->SetStatus(
               PermissionStatus::GRANTED,
               PersistedPermissionOptions::kUpdatePersistedPermission);
           break;
-        case UserAction::kOpen:
-        case UserAction::kDragAndDrop:
-        case UserAction::kLoadFromStorage:
-        case UserAction::kNone:
+        case AccessTrigger::kOpen:
+        case AccessTrigger::kDragAndDrop:
+        case AccessTrigger::kLoadFromStorage:
+        case AccessTrigger::kProgrammaticRead:
+        case AccessTrigger::kProgrammaticWrite:
           break;
       }
       break;
@@ -1807,7 +2447,7 @@ ChromeFileSystemAccessPermissionContext::GetGrantedObjects(
         // Persisted permissions include both read and write information in
         // one object. If a write grant for this origin/path exists, then
         // update the value to store a writable key as well.
-        auto file_path = grant.first;
+        const auto& file_path = grant.first;
         auto write_grant_it = it->second.write_grants.find(file_path);
         if (write_grant_it != it->second.write_grants.end() &&
             HasGrantedActivePermissionStatus(write_grant_it->second)) {
@@ -1878,7 +2518,7 @@ std::string ChromeFileSystemAccessPermissionContext::GetKeyForObject(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const auto optional_path =
       base::ValueToFilePath(object.Find(kPermissionPathKey));
-  DCHECK(optional_path);
+  CHECK(optional_path, base::NotFatalUntil::M161);
   return std::string(PathAsPermissionKey(optional_path.value()));
 }
 
@@ -1910,39 +2550,45 @@ std::u16string ChromeFileSystemAccessPermissionContext::GetObjectDisplayName(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const auto optional_path =
       base::ValueToFilePath(object.Find(kPermissionPathKey));
-  DCHECK(optional_path);
+  CHECK(optional_path, base::NotFatalUntil::M161);
   return optional_path->LossyDisplayName();
+}
+
+// `ObjectPermissionContextBase` reads the raw write guard from
+// `HostContentSettingsMap` to gate persisted-object lookups
+// (`GetGrantedObjects()`, `GrantObjectPermission()`, ...). Route it through
+// `GetWriteGuardContentSetting()` so the user-`ALLOW` -> `ASK` downgrade is
+// applied consistently there too.
+bool ChromeFileSystemAccessPermissionContext::CanRequestObjectPermission(
+    const url::Origin& origin) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return GetWriteGuardContentSetting(origin) == CONTENT_SETTING_ASK;
 }
 
 ContentSetting
 ChromeFileSystemAccessPermissionContext::GetReadGuardContentSetting(
     const url::Origin& origin) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return content_settings_->GetContentSetting(
-      origin.GetURL(), origin.GetURL(),
-      ContentSettingsType::FILE_SYSTEM_READ_GUARD);
+  return GetGuardContentSetting(*content_settings_, origin,
+                                ContentSettingsType::FILE_SYSTEM_READ_GUARD);
 }
 
 ContentSetting
 ChromeFileSystemAccessPermissionContext::GetWriteGuardContentSetting(
     const url::Origin& origin) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return content_settings_->GetContentSetting(
-      origin.GetURL(), origin.GetURL(),
-      ContentSettingsType::FILE_SYSTEM_WRITE_GUARD);
+  return GetGuardContentSetting(*content_settings_, origin,
+                                ContentSettingsType::FILE_SYSTEM_WRITE_GUARD);
 }
 
 std::vector<base::FilePath>
 ChromeFileSystemAccessPermissionContext::GetGrantedPaths(
     const url::Origin& origin) {
-  std::vector<base::FilePath> granted_paths;
-  auto granted_objects = GetGrantedObjects(origin);
-  for (auto& granted_object : granted_objects) {
-    auto* const optional_path = granted_object->value.Find(kPermissionPathKey);
-    DCHECK(optional_path);
-    granted_paths.push_back(base::ValueToFilePath(optional_path).value());
-  }
-  return granted_paths;
+  return base::ToVector(GetGrantedObjects(origin), [](const auto& object) {
+    const auto* path = object->value.Find(kPermissionPathKey);
+    CHECK(path, base::NotFatalUntil::M161);
+    return base::ValueToFilePath(path).value();
+  });
 }
 
 bool ChromeFileSystemAccessPermissionContext::CanObtainReadPermission(
@@ -1960,11 +2606,9 @@ bool ChromeFileSystemAccessPermissionContext::CanObtainWritePermission(
 }
 
 bool ChromeFileSystemAccessPermissionContext::IsFileTypeDangerous(
-    const base::FilePath& path,
-    const url::Origin& origin) {
+    const base::FilePath& path) {
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-  return GetFileTypeDangerLevel(path, origin,
-                                Profile::FromBrowserContext(profile_)) ==
+  return GetFileTypeDangerLevel(path) ==
          safe_browsing::DownloadFileType::DANGEROUS;
 #else
   return false;
@@ -1975,7 +2619,7 @@ void ChromeFileSystemAccessPermissionContext::ConfirmSensitiveEntryAccess(
     const url::Origin& origin,
     const content::PathInfo& path_info,
     HandleType handle_type,
-    UserAction user_action,
+    AccessTrigger access_trigger,
     content::GlobalRenderFrameHostId frame_id,
     base::OnceCallback<void(SensitiveEntryResult)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -1984,9 +2628,9 @@ void ChromeFileSystemAccessPermissionContext::ConfirmSensitiveEntryAccess(
 
   auto after_blocklist_check_callback = base::BindOnce(
       &ChromeFileSystemAccessPermissionContext::DidCheckPathAgainstBlocklist,
-      GetWeakPtr(), origin, path_info, handle_type, user_action, frame_id,
+      GetWeakPtr(), origin, path_info, handle_type, access_trigger, frame_id,
       start_time, std::move(callback));
-  CheckPathAgainstBlocklist(path_info, handle_type,
+  CheckPathAgainstBlocklist(path_info, handle_type, access_trigger,
                             std::move(after_blocklist_check_callback));
 }
 
@@ -1996,9 +2640,9 @@ void ChromeFileSystemAccessPermissionContext::CheckPathsAgainstEnterprisePolicy(
     EntriesAllowedByEnterprisePolicyCallback callback) {
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   // Get WebContents pointer in order to perform enterprise content analysis.
+  content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
   content::WebContents* web_contents = nullptr;
   if (!entries.empty()) {
-    content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(frame_id);
     if (rfh && rfh->IsActive()) {
       web_contents = content::WebContents::FromRenderFrameHost(rfh);
     }
@@ -2009,10 +2653,10 @@ void ChromeFileSystemAccessPermissionContext::CheckPathsAgainstEnterprisePolicy(
     return;
   }
 
+  Profile* browser_profile = Profile::FromBrowserContext(profile());
   enterprise_connectors::ContentAnalysisDelegate::Data data;
   if (!enterprise_connectors::ContentAnalysisDelegate::IsEnabled(
-          Profile::FromBrowserContext(profile()),
-          web_contents->GetLastCommittedURL(), &data,
+          browser_profile, web_contents->GetLastCommittedURL(), &data,
           enterprise_connectors::AnalysisConnector::FILE_ATTACHED)) {
     std::move(callback).Run(std::move(entries));
     return;
@@ -2020,19 +2664,44 @@ void ChromeFileSystemAccessPermissionContext::CheckPathsAgainstEnterprisePolicy(
 
   data.reason =
       enterprise_connectors::ContentAnalysisRequest::FILE_PICKER_DIALOG;
+  data.initiating_frame_id = frame_id;
 
-  // Move the paths from `entries` to `data.paths` to minimize memory copies.
-  // Later the paths will be recombined with the type left in `entries` for
-  // those files that pass enterprise policy checks.
-  std::transform(
-      std::make_move_iterator(entries.begin()),
-      std::make_move_iterator(entries.end()), std::back_inserter(data.paths),
-      [](content::PathInfo&& entry) { return std::move(entry.path); });
+#if BUILDFLAG(IS_CHROMEOS)
+  storage::FileSystemContext* file_system_context = nullptr;
+  if (rfh) {
+    content::SiteInstance* site_instance = rfh->GetSiteInstance();
+    if (site_instance && browser_profile) {
+      file_system_context = browser_profile->GetStoragePartition(site_instance)
+                                ->GetFileSystemContext();
+    }
+  }
+  storage::ExternalMountPoints* mount_points =
+      storage::ExternalMountPoints::GetSystemInstance();
+#endif
 
-  // TODO: crbug.com/326618625 - Handle kExternal files correctly.
-  // CreateForFilesInWebContents() only handles real OS files, so these entries
-  // are ignored and passed directly to OnContentAnalysisComplete() unchanged.
-  // kExternal files only exist in ChromeOS.
+  // Resolve virtual paths for kExternal files to their physical paths
+  // so they can be scanned, but keep the original entries (with virtual paths)
+  // to return to the caller.
+  data.paths.reserve(entries.size());
+  for (const auto& entry : entries) {
+    base::FilePath path_to_scan = entry.path;
+#if BUILDFLAG(IS_CHROMEOS)
+    if (entry.type == content::PathType::kExternal) {
+      base::FilePath resolved_path = GetExternalPath(
+          browser_profile, file_system_context, mount_points, entry.path);
+      if (!resolved_path.empty()) {
+        path_to_scan = std::move(resolved_path);
+      }
+    }
+#endif  // BUILDFLAG(IS_CHROMEOS)
+    data.paths.push_back(std::move(path_to_scan));
+  }
+
+  // CreateForFilesInWebContents() only handles real OS files. Any kExternal
+  // entries that failed to resolve will be ignored by the scanner and
+  // reconciled based on the policy's default action (fail-open or fail-closed).
+  // TODO(crbug.com/535207208): Add a test to validate that unscannedFileEvent
+  // is reported for these unresolved files.
   enterprise_connectors::ContentAnalysisDelegate::CreateForFilesInWebContents(
       web_contents, std::move(data),
       base::BindOnce(
@@ -2046,6 +2715,7 @@ void ChromeFileSystemAccessPermissionContext::CheckPathsAgainstEnterprisePolicy(
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
+// TODO(crbug.com/534804380): Remove the unused `paths` parameter.
 void ChromeFileSystemAccessPermissionContext::OnContentAnalysisComplete(
     std::vector<content::PathInfo> entries,
     EntriesAllowedByEnterprisePolicyCallback callback,
@@ -2057,8 +2727,8 @@ void ChromeFileSystemAccessPermissionContext::OnContentAnalysisComplete(
   std::vector<content::PathInfo> result_entries;
   for (size_t i = 0; i < paths.size(); ++i) {
     if (allowed[i]) {
-      result_entries.emplace_back(entries[i].type, std::move(paths[i]),
-                                  entries[i].display_name);
+      result_entries.emplace_back(entries[i].type, std::move(entries[i].path),
+                                  std::move(entries[i].display_name));
     }
   }
 
@@ -2071,13 +2741,15 @@ void ChromeFileSystemAccessPermissionContext::
     CheckShouldBlockAccessToPathAndReply(
         base::FilePath path,
         HandleType handle_type,
+        AccessTrigger access_trigger,
         std::vector<BlockPathRule> extra_rules,
         base::OnceCallback<void(bool)> callback,
         BlockPathRules block_path_rules) {
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&ShouldBlockAccessToPath, should_normalize_file_path_,
-                     path, handle_type, extra_rules, block_path_rules,
+                     std::move(path), handle_type, access_trigger,
+                     std::move(extra_rules), std::move(block_path_rules),
                      profile_path_override_.value_or(profile_->GetPath())),
       std::move(callback));
 }
@@ -2085,6 +2757,7 @@ void ChromeFileSystemAccessPermissionContext::
 void ChromeFileSystemAccessPermissionContext::CheckPathAgainstBlocklist(
     const content::PathInfo& path_info,
     HandleType handle_type,
+    AccessTrigger access_trigger,
     base::OnceCallback<void(bool)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (path_info.type == content::PathType::kExternal) {
@@ -2096,11 +2769,10 @@ void ChromeFileSystemAccessPermissionContext::CheckPathAgainstBlocklist(
   // The only check for content-URIs is that they are not from an internal
   // FileProvider.
   if (path_info.path.IsContentUri()) {
-    std::move(callback).Run(base::StartsWith(
-        path_info.path.value(),
-        base::StrCat(
-            {"content://", base::android::apk_info::package_name(), "."}),
-        base::CompareCase::INSENSITIVE_ASCII));
+    base::ContentUriOwner owner = base::ResolveContentUriOwner(path_info.path);
+    std::move(callback).Run(
+        owner == base::ContentUriOwner::kExportedFromCurrentApp ||
+        owner == base::ContentUriOwner::kNonExportedFromCurrentApp);
     return;
   }
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -2123,9 +2795,9 @@ void ChromeFileSystemAccessPermissionContext::CheckPathAgainstBlocklist(
     case BlockPathRulesStatus::kInitialized:
       // If the `block_path_rules_status_` is already initilizaed, we can just
       // post the task to a anonymous blocking traits.
-      CheckShouldBlockAccessToPathAndReply(path_info.path, handle_type,
-                                           extra_rules, std::move(callback),
-                                           *block_path_rules_.get());
+      CheckShouldBlockAccessToPathAndReply(
+          path_info.path, handle_type, access_trigger, std::move(extra_rules),
+          std::move(callback), *block_path_rules_.get());
       return;
 
     case BlockPathRulesStatus::kNotInitialized:
@@ -2139,11 +2811,12 @@ void ChromeFileSystemAccessPermissionContext::CheckPathAgainstBlocklist(
     case BlockPathRulesStatus::kInitializationStarted:
       // The check must be performed after the rules initialization is done.
       block_rules_check_subscription_.push_back(
-          block_rules_check_callbacks_.Add(
-              base::BindOnce(&ChromeFileSystemAccessPermissionContext::
-                                 CheckShouldBlockAccessToPathAndReply,
-                             weak_factory_.GetWeakPtr(), path_info.path,
-                             handle_type, extra_rules, std::move(callback))));
+          block_rules_check_callbacks_.Add(base::BindOnce(
+              &ChromeFileSystemAccessPermissionContext::
+                  CheckShouldBlockAccessToPathAndReply,
+              weak_factory_.GetWeakPtr(), path_info.path, handle_type,
+              access_trigger, std::move(extra_rules), std::move(callback))));
+      break;
   }
 }
 
@@ -2156,7 +2829,8 @@ void ChromeFileSystemAccessPermissionContext::PerformAfterWriteChecks(
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
       base::BindOnce(
-          &DoSafeBrowsingCheckOnUIThread, frame_id, std::move(item),
+          &DoSafeBrowsingCheckOnUIThread, weak_factory_.GetWeakPtr(), frame_id,
+          std::move(item),
           base::BindOnce(
               [](scoped_refptr<base::TaskRunner> task_runner,
                  base::OnceCallback<void(AfterWriteCheckResult result)>
@@ -2202,6 +2876,26 @@ ChromeFileSystemAccessPermissionContext::CanShowFilePicker(
   }
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) && BUILDFLAG(ENABLE_GUEST_VIEW)
 
+  // Because permission is scoped to the profile, guest contexts (like
+  // <controlledframe> and SlimWebView), despite having isolated
+  // StoragePartitions, would share File System Access permissions with the rest
+  // of the profile. Therefore, we disable File System Access for guest
+  // contexts. Note that on desktop, <webview> is explicitly allowed to use FSA
+  // in the block above to avoid breaking existing usage.
+  if (rfh->GetSiteInstance()->GetSecurityPrincipal().IsGuest()) {
+#if BUILDFLAG(IS_ANDROID)
+    // Allow Glic guest contexts to use File System Access API file pickers.
+    content::WebContents* web_contents =
+        content::WebContents::FromRenderFrameHost(rfh);
+    if (glic::IsGlicGuest(web_contents) &&
+        glic::GetGuestOrigin(rfh->GetBrowserContext())
+            .IsSameOriginWith(rfh->GetLastCommittedOrigin())) {
+      return base::ok();
+    }
+#endif  // BUILDFLAG(IS_ANDROID)
+    return base::unexpected(kDefaultNotAllowedMessage);
+  }
+
   // Disable any other non-default StoragePartition contexts. However, unique
   // schemes (e.g. isolated-app://) are exempt here.
   if (rfh->GetStoragePartition() !=
@@ -2217,7 +2911,7 @@ void ChromeFileSystemAccessPermissionContext::DidCheckPathAgainstBlocklist(
     const url::Origin& origin,
     const content::PathInfo& path_info,
     HandleType handle_type,
-    UserAction user_action,
+    AccessTrigger access_trigger,
     content::GlobalRenderFrameHostId frame_id,
     const base::TimeTicks start_time,
     base::OnceCallback<void(SensitiveEntryResult)> callback,
@@ -2228,7 +2922,8 @@ void ChromeFileSystemAccessPermissionContext::DidCheckPathAgainstBlocklist(
       "Storage.FileSystemAccess.ConfirmSensitiveEntryAccessDuration",
       base::TimeTicks::Now() - start_time);
 
-  if (user_action == UserAction::kNone) {
+  if (access_trigger == AccessTrigger::kProgrammaticRead ||
+      access_trigger == AccessTrigger::kProgrammaticWrite) {
     std::move(callback).Run(should_block ? SensitiveEntryResult::kAbort
                                          : SensitiveEntryResult::kAllowed);
     return;
@@ -2240,7 +2935,7 @@ void ChromeFileSystemAccessPermissionContext::DidCheckPathAgainstBlocklist(
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE,
         base::BindOnce(&ShowFileSystemAccessRestrictedDirectoryDialogOnUIThread,
-                       frame_id, origin, handle_type,
+                       frame_id, origin, handle_type, access_trigger,
                        std::move(result_callback)));
     return;
   }
@@ -2248,11 +2943,12 @@ void ChromeFileSystemAccessPermissionContext::DidCheckPathAgainstBlocklist(
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   // If attempting to save a file with a dangerous extension, prompt the user
   // to make them confirm they actually want to save the file.
-  if (handle_type == HandleType::kFile && user_action == UserAction::kSave) {
-    // See https://crbug.com/1320877#c4 for justification for why we show the
-    // prompt if `danger_level` is ALLOW_ON_USER_GESTURE as well as DANGEROUS.
-    auto danger_level = GetFileTypeDangerLevel(
-        path_info.path, origin, Profile::FromBrowserContext(profile_));
+  if (handle_type == HandleType::kFile &&
+      access_trigger == AccessTrigger::kSave) {
+    // See https://crbug.com/40059513#comment5 for justification for why we show
+    // the prompt if `danger_level` is ALLOW_ON_USER_GESTURE as well as
+    // DANGEROUS.
+    auto danger_level = GetFileTypeDangerLevel(path_info.path);
     if (danger_level == safe_browsing::DownloadFileType::DANGEROUS ||
         danger_level ==
             safe_browsing::DownloadFileType::ALLOW_ON_USER_GESTURE) {
@@ -2272,11 +2968,22 @@ void ChromeFileSystemAccessPermissionContext::DidCheckPathAgainstBlocklist(
 }
 
 void ChromeFileSystemAccessPermissionContext::MaybeEvictEntries(
-    base::DictValue& dict) {
+    base::DictValue& dict) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  std::vector<std::pair<base::Time, std::string>> entries;
-  entries.reserve(dict.size());
+  size_t num_candidates = dict.size();
+  if (dict.contains(kDefaultLastPickedDirectoryKey)) {
+    num_candidates--;
+  }
+
+  if (num_candidates <= max_ids_per_origin_) {
+    return;
+  }
+
+  const size_t entries_to_remove = num_candidates - max_ids_per_origin_;
+  std::vector<std::pair<base::Time, std::string>> oldest_entries;
+  oldest_entries.reserve(entries_to_remove);
+
   for (auto entry : dict) {
     // Don't evict the default ID.
     if (entry.first == kDefaultLastPickedDirectoryKey) {
@@ -2285,22 +2992,26 @@ void ChromeFileSystemAccessPermissionContext::MaybeEvictEntries(
     // If the data is corrupted and `entry.second` is for some reason not a
     // dict, it should be first in line for eviction.
     auto timestamp = base::Time::Min();
-    if (entry.second.is_dict()) {
-      timestamp = base::ValueToTime(entry.second.GetDict().Find(kTimestampKey))
+    if (base::DictValue* as_dict = entry.second.GetIfDict()) {
+      timestamp = base::ValueToTime(as_dict->Find(kTimestampKey))
                       .value_or(base::Time::Min());
     }
-    entries.emplace_back(timestamp, entry.first);
+
+    if (oldest_entries.size() < entries_to_remove) {
+      oldest_entries.emplace_back(timestamp, entry.first);
+      if (oldest_entries.size() == entries_to_remove) {
+        std::ranges::make_heap(oldest_entries);
+      }
+    } else if (timestamp < oldest_entries.front().first) {
+      std::ranges::pop_heap(oldest_entries);
+      oldest_entries.back() = {timestamp, entry.first};
+      std::ranges::push_heap(oldest_entries);
+    }
   }
 
-  if (entries.size() <= max_ids_per_origin_) {
-    return;
-  }
-
-  std::ranges::sort(entries);
-  size_t entries_to_remove = entries.size() - max_ids_per_origin_;
-  for (size_t i = 0; i < entries_to_remove; ++i) {
-    bool did_remove_entry = dict.Remove(entries[i].second);
-    DCHECK(did_remove_entry);
+  for (const auto& entry : oldest_entries) {
+    bool did_remove_entry = dict.Remove(entry.second);
+    CHECK(did_remove_entry, base::NotFatalUntil::M161);
   }
 }
 
@@ -2346,11 +3057,12 @@ ChromeFileSystemAccessPermissionContext::GetLastPickedDirectory(
       /*info=*/nullptr);
 
   content::PathInfo path_info;
-  if (!value.is_dict()) {
+  const auto* dict = value.GetIfDict();
+  if (!dict) {
     return path_info;
   }
 
-  auto* entry = value.GetDict().FindDict(GenerateLastPickedDirectoryKey(id));
+  const auto* entry = dict->FindDict(GenerateLastPickedDirectoryKey(id));
   if (!entry) {
     return path_info;
   }
@@ -2458,6 +3170,7 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryMoved(
       features::kFileSystemAccessMoveWithOverwrite);
 
   bool updated = false;
+  bool old_path_was_downgraded = false;
   auto it = active_permissions_map_.find(origin);
   if (it != active_permissions_map_.end()) {
     // TODO(crbug.com/40245144): Consolidate superfluous child grants.
@@ -2465,6 +3178,14 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryMoved(
                                          new_path, allow_overwrite);
     PermissionGrantImpl::UpdateGrantPath(it->second.read_grants, old_path,
                                          new_path, allow_overwrite);
+    if (base::FeatureList::IsEnabled(
+            blink::features::kFileSystemAccessRevokeReadOnRemove) &&
+        it->second.downgraded_read_paths.erase(old_path.path)) {
+      // The downgraded read grant moved along with the entry; carry the
+      // downgraded state to `new_path` so a later write there can restore it.
+      it->second.downgraded_read_paths.insert(new_path.path);
+      old_path_was_downgraded = true;
+    }
     updated = true;
   }
   if (base::FeatureList::IsEnabled(
@@ -2495,7 +3216,10 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryMoved(
   }
 
   if (base::FeatureList::IsEnabled(
-          blink::features::kFileSystemAccessRevokeReadOnRemove)) {
+          blink::features::kFileSystemAccessRevokeReadOnRemove) &&
+      !old_path_was_downgraded) {
+    // Only restore if the moved entry was readable at `old_path`; otherwise
+    // the origin has not authored the content now at `new_path`.
     MaybeRestoreReadPermission(origin, new_path.path);
   }
 }
@@ -2513,24 +3237,49 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryRemoved(
     return;
   }
 
+  const std::vector<base::FilePath::StringType> removed_components =
+      path.path.GetComponents();
+  auto is_path_or_descendant = [&](const base::FilePath& file_path) {
+    return IsPathOrDescendantIgnoreCase(path.path, removed_components,
+                                        file_path);
+  };
+
   bool updated = false;
   auto it = active_permissions_map_.find(origin);
   if (it != active_permissions_map_.end()) {
-    PermissionGrantImpl::DowngradeReadGrantInMemory(it->second.read_grants,
-                                                    path);
-    // Marks the path as downgraded so that it can be restored later.
-    it->second.downgraded_read_paths.insert(path.path);
+    auto& origin_state = it->second;
+    // Always insert the removed path itself into downgraded read paths.
+    origin_state.downgraded_read_paths.insert(path.path);
     updated = true;
+
+    // Revoke active read grants for the removed entry and its descendants.
+    for (auto grant_iter = origin_state.read_grants.begin(),
+              grant_end = origin_state.read_grants.end();
+         grant_iter != grant_end;) {
+      // The grant may be removed from `read_grants`, so increase the iterator
+      // before continuing.
+      auto& [grant_path, grant] = *(grant_iter++);
+      if (!is_path_or_descendant(grant_path)) {
+        continue;
+      }
+      origin_state.downgraded_read_paths.insert(grant_path);
+      grant->DowngradeActiveReadGrant();
+    }
   }
 
   if (base::FeatureList::IsEnabled(
           features::kFileSystemAccessPersistentPermissions)) {
     // Active grants are a subset of persisted grants, so we also need to update
-    // persisted grants, which is not covered by
-    // `PermissionGrantImpl::DowngradeReadGrantInMemory()` above.
-    const std::unique_ptr<Object> object =
-        GetGrantedObject(origin, PathAsPermissionKey(path.path));
-    if (object) {
+    // persisted grants, which is not covered by `DowngradeActiveReadGrant()`
+    // above.
+    // Revoke persisted read grants for the removed entry and its descendants.
+    for (const auto& object : GetGrantedObjects(origin)) {
+      std::optional<base::FilePath> grant_path =
+          base::ValueToFilePath(object->value.Find(kPermissionPathKey));
+      if (!grant_path || !is_path_or_descendant(*grant_path)) {
+        continue;
+      }
+
       base::DictValue new_object = object->value.Clone();
       new_object.Set(GetGrantKeyFromGrantType(GrantType::kRead), false);
       UpdateObjectPermission(origin, object->value, std::move(new_object));
@@ -2563,12 +3312,9 @@ void ChromeFileSystemAccessPermissionContext::MaybeRestoreReadPermission(
   OriginState& origin_state = it->second;
 
   // Return early if the path was not previously downgraded.
-  if (origin_state.downgraded_read_paths.find(path) ==
-      origin_state.downgraded_read_paths.end()) {
+  if (!origin_state.downgraded_read_paths.erase(path)) {
     return;
   }
-
-  origin_state.downgraded_read_paths.erase(path);
 
   // Set the grant's status back to GRANTED if it was previously downgraded.
   auto grant_it = origin_state.read_grants.find(path);
@@ -2955,24 +3701,28 @@ void ChromeFileSystemAccessPermissionContext::MaybeCleanupPermissions(
   // Iterate over all top-level frames by iterating over all tabs in all browser
   // windows. This also counts PWAs in windows without tab strips.
 #if BUILDFLAG(IS_ANDROID)
-  for (TabModel* tabs : TabModelList::models()) {
-    if (tabs->GetProfile() != profile()) {
-      continue;
-    }
-    int tab_count = tabs->GetTabCount();
-    for (int i = 0; i < tab_count; ++i) {
-      content::WebContents* web_contents = tabs->GetWebContentsAt(i);
-      if (!web_contents) {
-        continue;
-      }
-      url::Origin tab_origin = url::Origin::Create(
-          permissions::PermissionUtil::GetLastCommittedOriginAsURL(
-              web_contents->GetPrimaryMainFrame()));
-      // Found a tab for this origin, so early exit and don't revoke grants.
-      if (tab_origin == origin) {
-        return;
-      }
-    }
+  bool found_origin = false;
+  TabModelList::ForEach(
+      Profile::FromBrowserContext(profile()), [&](TabModel* tabs) {
+        int tab_count = tabs->GetTabCount();
+        for (int i = 0; i < tab_count; ++i) {
+          content::WebContents* web_contents = tabs->GetWebContentsAt(i);
+          if (!web_contents) {
+            continue;
+          }
+          url::Origin tab_origin = url::Origin::Create(
+              permissions::PermissionUtil::GetLastCommittedOriginAsURL(
+                  web_contents->GetPrimaryMainFrame()));
+          // Found a tab for this origin, so early exit and don't revoke grants.
+          if (tab_origin == origin) {
+            found_origin = true;
+            return false;
+          }
+        }
+        return true;
+      });
+  if (found_origin) {
+    return;
   }
 #else
   bool found_origin = false;
@@ -3054,26 +3804,30 @@ void ChromeFileSystemAccessPermissionContext::
   }
   // Use the persisted grants to find the matching active permission, and
   // set it to `granted`.
-  for (auto& dormant_grant :
+  for (const auto& dormant_grant :
        ObjectPermissionContextBase::GetGrantedObjects(origin)) {
-    base::DictValue& object_dict = dormant_grant->value;
+    const base::DictValue& object_dict = dormant_grant->value;
     base::FilePath path =
         base::ValueToFilePath(object_dict.Find(kPermissionPathKey)).value();
     auto handle_type = object_dict.FindBool(kPermissionIsDirectoryKey).value()
                            ? HandleType::kDirectory
                            : HandleType::kFile;
     if (object_dict.FindBool(kPermissionReadableKey).value_or(false)) {
-      auto& read_grant = it->second.read_grants[path];
-      if (read_grant && read_grant->handle_type() == handle_type) {
-        read_grant->SetStatus(
+      auto read_grant_it = it->second.read_grants.find(path);
+      if (read_grant_it != it->second.read_grants.end() &&
+          read_grant_it->second &&
+          read_grant_it->second->handle_type() == handle_type) {
+        read_grant_it->second->SetStatus(
             PermissionStatus::GRANTED,
             PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
       }
     }
     if (object_dict.FindBool(kPermissionWritableKey).value_or(false)) {
-      auto& write_grant = it->second.write_grants[path];
-      if (write_grant && write_grant->handle_type() == handle_type) {
-        write_grant->SetStatus(
+      auto write_grant_it = it->second.write_grants.find(path);
+      if (write_grant_it != it->second.write_grants.end() &&
+          write_grant_it->second &&
+          write_grant_it->second->handle_type() == handle_type) {
+        write_grant_it->second->SetStatus(
             PermissionStatus::GRANTED,
             PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
       }
@@ -3159,7 +3913,7 @@ bool ChromeFileSystemAccessPermissionContext::AncestorHasActivePermission(
 }
 
 bool ChromeFileSystemAccessPermissionContext::HasGrantedActivePermissionStatus(
-    PermissionGrantImpl* grant) const {
+    const PermissionGrantImpl* grant) const {
   return grant &&
          grant->GetActivePermissionStatus() == PermissionStatus::GRANTED;
 }
@@ -3169,7 +3923,7 @@ bool ChromeFileSystemAccessPermissionContext::
         const url::Origin& origin,
         const base::FilePath& file_path,
         HandleType handle_type,
-        UserAction user_action,
+        AccessTrigger access_trigger,
         GrantType grant_type) {
 #if BUILDFLAG(IS_ANDROID)
   // TODO(crbug.com/40101963): Enable when android persisted permissions are
@@ -3220,7 +3974,7 @@ bool ChromeFileSystemAccessPermissionContext::
   // which is previously granted (i.e. dormant grant exists for this file path).
   if (origin_state.persisted_grant_status ==
           PersistedGrantStatus::kBackgrounded ||
-      user_action == UserAction::kLoadFromStorage) {
+      access_trigger == AccessTrigger::kLoadFromStorage) {
     return HasPersistedGrantObject(origin, file_path, handle_type, grant_type);
   }
 
@@ -3232,7 +3986,7 @@ std::vector<FileRequestData> ChromeFileSystemAccessPermissionContext::
     GetFileRequestDataForRestorePermissionPrompt(const url::Origin& origin) {
   std::vector<FileRequestData> file_request_data_list;
   auto dormant_grants = ObjectPermissionContextBase::GetGrantedObjects(origin);
-  for (auto& dormant_grant : dormant_grants) {
+  for (const auto& dormant_grant : dormant_grants) {
     if (!IsValidObject(dormant_grant->value)) {
       continue;
     }
@@ -3241,7 +3995,7 @@ std::vector<FileRequestData> ChromeFileSystemAccessPermissionContext::
         base::ValueToFilePath(object_dict.Find(kPermissionPathKey)).value();
     std::string display_name =
         StringOrEmpty(object_dict.FindString(kPermissionDisplayNameKey));
-    FileRequestData file_request_data = {
+    file_request_data_list.emplace_back(
         content::PathInfo(path, !display_name.empty()
                                     ? display_name
                                     : path.BaseName().AsUTF8Unsafe()),
@@ -3250,8 +4004,7 @@ std::vector<FileRequestData> ChromeFileSystemAccessPermissionContext::
             : HandleType::kFile,
         object_dict.FindBool(kPermissionWritableKey).value_or(false)
             ? RequestAccess::kWrite
-            : RequestAccess::kRead};
-    file_request_data_list.push_back(file_request_data);
+            : RequestAccess::kRead);
   }
   return file_request_data_list;
 }
@@ -3296,8 +4049,8 @@ ChromeFileSystemAccessPermissionContext::
         const content::PathInfo& path_info,
         HandleType handle_type) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  auto grant =
-      GetReadPermissionGrant(origin, path_info, handle_type, UserAction::kOpen);
+  auto grant = GetReadPermissionGrant(origin, path_info, handle_type,
+                                      AccessTrigger::kOpen);
 
   static_cast<PermissionGrantImpl*>(grant.get())
       ->SetStatus(PermissionStatus::GRANTED,
@@ -3313,7 +4066,7 @@ ChromeFileSystemAccessPermissionContext::
         HandleType handle_type) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto grant = GetWritePermissionGrant(origin, path_info, handle_type,
-                                       UserAction::kSave);
+                                       AccessTrigger::kSave);
 
   static_cast<PermissionGrantImpl*>(grant.get())
       ->SetStatus(PermissionStatus::GRANTED,
@@ -3422,7 +4175,7 @@ bool ChromeFileSystemAccessPermissionContext::OriginHasExtendedPermission(
            WebAppInstallStatus::kInstalled;
   }
   // No cached value for web app install status. Retrieve the install status.
-  DCHECK(profile());
+  CHECK(profile(), base::NotFatalUntil::M161);
   auto* web_app_provider = web_app::WebAppProvider::GetForWebApps(
       Profile::FromBrowserContext(profile()));
   if (!web_app_provider) {
@@ -3572,7 +4325,8 @@ void ChromeFileSystemAccessPermissionContext::PermissionGrantDestroyed(
   // be granted but won't be visible in any UI because the permission context
   // isn't tracking them anymore.
   if (grant_it == grants.end()) {
-    DCHECK_EQ(PermissionStatus::DENIED, grant->GetActivePermissionStatus());
+    CHECK_EQ(PermissionStatus::DENIED, grant->GetActivePermissionStatus(),
+             base::NotFatalUntil::M161);
     return;
   }
 
@@ -3608,24 +4362,16 @@ void ChromeFileSystemAccessPermissionContext::DoUsageIconUpdate() {
         if (browser_window_interface->GetProfile() != profile()) {
           return true;
         }
-        if (IsPageActionMigrated(PageActionIconType::kFileSystemAccess)) {
-          tabs::TabInterface* const tab_interface =
-              browser_window_interface->GetActiveTabInterface();
-          // TODO(crbug.com/411109399): DoUsageIconUpdate() can be run during
-          // browser destruction, and therefore we need to check for null here.
-          // This should be updated to never run during browser destruction.
-          if (!tab_interface) {
-            return true;
-          }
-          auto* const tab_features = tab_interface->GetTabFeatures();
-          CHECK(tab_features);
-          UpdatePageAction(
-              tab_features->file_system_access_page_action_controller());
-        } else {
-          browser_window_interface->GetBrowserForMigrationOnly()
-              ->window()
-              ->UpdatePageActionIcon(PageActionIconType::kFileSystemAccess);
+        tabs::TabInterface* const tab_interface =
+            browser_window_interface->GetActiveTabInterface();
+        // TODO(crbug.com/411109399): DoUsageIconUpdate() can be run during
+        // browser destruction, and therefore we need to check for null here.
+        // This should be updated to never run during browser destruction.
+        if (!tab_interface) {
+          return true;
         }
+        UpdatePageAction(
+            FileSystemAccessPageActionController::From(tab_interface));
         return true;
       });
 #endif
@@ -3642,14 +4388,14 @@ void ChromeFileSystemAccessPermissionContext::UpdatePageAction(
   CHECK(controller);
   controller->UpdateVisibility();
 }
+#endif
 
 bool ChromeFileSystemAccessPermissionContext::
     IsPathInDowngradedReadPathsForTesting(const url::Origin& origin,
-                                          const base::FilePath& path) {
+                                          const base::FilePath& path) const {
   auto it = active_permissions_map_.find(origin);
   if (it == active_permissions_map_.end()) {
     return false;
   }
-  return it->second.downgraded_read_paths.count(path) > 0;
+  return it->second.downgraded_read_paths.contains(path);
 }
-#endif

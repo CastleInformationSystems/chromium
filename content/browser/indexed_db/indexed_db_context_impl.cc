@@ -9,6 +9,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "base/barrier_callback.h"
+#include "base/barrier_closure.h"
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/flat_map.h"
@@ -143,26 +145,42 @@ class TaskRunnerMap {
 
   // Returns the task runner for the bucket represented by `key`. If there is no
   // task runner, creates one, unless `fallback_task_runner` is provided, in
-  // which case that one is used.
-  scoped_refptr<base::SequencedTaskRunner> GetTaskRunner(
+  // which case that one is used. This also returns a `ScopedClosureRunner`
+  // wrapping a closure that needs to run when the bucket no longer needs the
+  // task runner --- this scoped runner can be held/destroyed on any sequence.
+  std::tuple<scoped_refptr<base::SequencedTaskRunner>,
+             base::ScopedClosureRunner>
+  GetOrCreateTaskRunner(
       Key key,
       scoped_refptr<base::SequencedTaskRunner> fallback_task_runner) {
+    base::ScopedClosureRunner decrement_refcount(base::BindOnce(
+        &TaskRunnerMap::DropTaskRunnerRef, base::Unretained(this), key));
+
     base::AutoLock lock(sequences_for_buckets_lock_);
     auto iter = sequences_for_buckets_.find(key);
     if (iter != sequences_for_buckets_.end()) {
       Value& value = iter->second;
       ++value.ref_count;
-      return value.task_runner;
+      return {value.task_runner, std::move(decrement_refcount)};
     }
     if (!fallback_task_runner) {
       fallback_task_runner =
           base::ThreadPool::CreateSequencedTaskRunner(GetTaskTraits());
     }
     sequences_for_buckets_[key] = {fallback_task_runner, 1U};
-    return fallback_task_runner;
+    return {fallback_task_runner, std::move(decrement_refcount)};
   }
 
-  void MaybeCleanupTaskRunner(Key key) {
+  // Does not increment the ref count for the returned task runner.
+  scoped_refptr<base::SequencedTaskRunner> LookUpTaskRunner(Key key) {
+    base::AutoLock lock(sequences_for_buckets_lock_);
+    auto iter = sequences_for_buckets_.find(key);
+    CHECK(iter != sequences_for_buckets_.end());
+    return iter->second.task_runner;
+  }
+
+ private:
+  void DropTaskRunnerRef(Key key) {
     base::AutoLock lock(sequences_for_buckets_lock_);
     auto iter = sequences_for_buckets_.find(key);
     CHECK(iter != sequences_for_buckets_.end());
@@ -171,7 +189,6 @@ class TaskRunnerMap {
     }
   }
 
- private:
   base::Lock sequences_for_buckets_lock_;
   // Maps from a bucket to the sequence used for that bucket, if the bucket has
   // a BucketContext. Otherwise, there shouldn't be an entry present in the map
@@ -217,7 +234,8 @@ class MissingBucketErrorEndpoint : public blink::mojom::IDBFactory {
             mojo::PendingAssociatedReceiver<blink::mojom::IDBTransaction>
                 transaction_receiver,
             int64_t transaction_id,
-            int scheduling_priority) override {
+            int scheduling_priority,
+            std::optional<int64_t> shared_connection_id) override {
     mojo::AssociatedRemote<blink::mojom::IDBFactoryClient> remote(
         std::move(factory_client));
     remote->Error(blink::mojom::IDBException::kUnknownError,
@@ -292,20 +310,6 @@ void FinishGetAllBucketsDetails(
   std::move(callback).Run(std::move(origins));
 }
 
-std::string GetForceCloseReasonString(storage::mojom::ForceCloseReason reason) {
-  // TODO(crbug.com/410456906): make these messages more meaningful.
-  switch (reason) {
-    case storage::mojom::ForceCloseReason::FORCE_CLOSE_DELETE_ORIGIN:
-      return "Force close delete origin";
-    case storage::mojom::ForceCloseReason::FORCE_CLOSE_BACKING_STORE_FAILURE:
-      return "Force close backing store failure";
-    case storage::mojom::ForceCloseReason::FORCE_CLOSE_INTERNALS_PAGE:
-      return "Unknown";
-    default:
-      NOTREACHED();
-  }
-}
-
 }  // namespace
 
 IndexedDBContextImpl::IndexedDBContextImpl(
@@ -315,12 +319,14 @@ IndexedDBContextImpl::IndexedDBContextImpl(
         blob_storage_context,
     mojo::PendingRemote<storage::mojom::FileSystemAccessContext>
         file_system_access_context,
-    scoped_refptr<base::SequencedTaskRunner> custom_task_runner)
+    scoped_refptr<base::SequencedTaskRunner> custom_task_runner,
+    DisallowInactiveClientCallback client_state_checker)
     : idb_task_runner_(custom_task_runner),
       base_data_path_(base_data_path),
       quota_manager_proxy_(std::move(quota_manager_proxy)),
       quota_client_receiver_(&quota_client_wrapper_),
-      force_single_thread_(!!custom_task_runner) {
+      force_single_thread_(!!custom_task_runner),
+      client_state_checker_(std::move(client_state_checker)) {
   TRACE_EVENT0("IndexedDB", "init");
 
   if (!idb_task_runner_) {
@@ -356,7 +362,8 @@ void IndexedDBContextImpl::BindPipesOnIDBSequence(
         pending_blob_storage_context,
     mojo::PendingRemote<storage::mojom::FileSystemAccessContext>
         pending_file_system_access_context) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   if (pending_quota_client_receiver) {
     quota_client_receiver_.Bind(std::move(pending_quota_client_receiver));
   }
@@ -371,7 +378,8 @@ void IndexedDBContextImpl::BindPipesOnIDBSequence(
 
 void IndexedDBContextImpl::BindControlOnIDBSequence(
     mojo::PendingReceiver<storage::mojom::IndexedDBControl> control) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   // We cannot run this in the constructor it needs to be async, but the async
   // tasks might not finish before the destructor runs.
   InitializeFromFilesIfNeeded(base::DoNothing());
@@ -389,21 +397,18 @@ void IndexedDBContextImpl::BindControl(
 void IndexedDBContextImpl::BindIndexedDB(
     const BucketLocator& bucket_locator,
     const storage::BucketClientInfo& client_info,
-    mojo::PendingRemote<storage::mojom::IndexedDBClientStateChecker>
-        client_state_checker_remote,
     mojo::PendingReceiver<blink::mojom::IDBFactory> receiver) {
   // Fast path when the `BucketContext` already exists.
   auto iter = bucket_contexts_.find(bucket_locator);
   if (iter != bucket_contexts_.end()) {
     iter->second.AsyncCall(&BucketContext::AddReceiver)
-        .WithArgs(client_info, std::move(client_state_checker_remote),
-                  std::move(receiver));
+        .WithArgs(client_info, std::move(receiver));
     return;
   }
 
-  auto on_got_bucket = base::BindOnce(
-      &IndexedDBContextImpl::BindIndexedDBImpl, weak_factory_.GetWeakPtr(),
-      client_info, std::move(client_state_checker_remote), std::move(receiver));
+  auto on_got_bucket = base::BindOnce(&IndexedDBContextImpl::BindIndexedDBImpl,
+                                      weak_factory_.GetWeakPtr(), client_info,
+                                      std::move(receiver));
 
   // Need to create the `BucketContext`: first get the full `BucketInfo`.
   if (bucket_locator.is_default) {
@@ -411,18 +416,16 @@ void IndexedDBContextImpl::BindIndexedDB(
     // without an ID, meaning the bucket may still need to be created.
     quota_manager_proxy_->UpdateOrCreateBucket(
         storage::BucketInitParams::ForDefaultBucket(bucket_locator.storage_key),
-        idb_task_runner_, std::move(on_got_bucket));
+        std::move(on_got_bucket));
   } else {
     // Query the database to make sure the bucket still exists.
-    quota_manager_proxy_->GetBucketById(bucket_locator.id, idb_task_runner_,
+    quota_manager_proxy_->GetBucketById(bucket_locator.id,
                                         std::move(on_got_bucket));
   }
 }
 
 void IndexedDBContextImpl::BindIndexedDBImpl(
     const storage::BucketClientInfo& client_info,
-    mojo::PendingRemote<storage::mojom::IndexedDBClientStateChecker>
-        client_state_checker_remote,
     mojo::PendingReceiver<blink::mojom::IDBFactory> pending_receiver,
     storage::QuotaErrorOr<storage::BucketInfo> bucket_info) {
   std::optional<storage::BucketInfo> bucket;
@@ -430,12 +433,11 @@ void IndexedDBContextImpl::BindIndexedDBImpl(
     bucket = bucket_info.value();
   }
   if (bucket) {
-    EnsureBucketContext(*bucket, GetDataPath(bucket->ToBucketLocator()));
+    EnsureBucketContext(*bucket);
     auto iter = bucket_contexts_.find(bucket->ToBucketLocator());
     CHECK(iter != bucket_contexts_.end());
     iter->second.AsyncCall(&BucketContext::AddReceiver)
-        .WithArgs(client_info, std::move(client_state_checker_remote),
-                  std::move(pending_receiver));
+        .WithArgs(client_info, std::move(pending_receiver));
   } else {
     mojo::MakeSelfOwnedReceiver(std::make_unique<MissingBucketErrorEndpoint>(),
                                 std::move(pending_receiver));
@@ -444,11 +446,12 @@ void IndexedDBContextImpl::BindIndexedDBImpl(
 
 void IndexedDBContextImpl::DeleteBucketData(const BucketLocator& bucket_locator,
                                             DeleteBucketDataCallback callback) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
-  DCHECK(!callback.is_null());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
+  CHECK(!callback.is_null(), base::NotFatalUntil::M158);
   ForceClose(
       bucket_locator,
-      storage::mojom::ForceCloseReason::FORCE_CLOSE_DELETE_ORIGIN,
+      /*delete_bucket_data=*/true,
       base::BindOnce(&IndexedDBContextImpl::DidForceCloseForDeleteBucketData,
                      weak_factory_.GetWeakPtr(), bucket_locator,
                      std::move(callback)));
@@ -457,8 +460,11 @@ void IndexedDBContextImpl::DeleteBucketData(const BucketLocator& bucket_locator,
 void IndexedDBContextImpl::DidForceCloseForDeleteBucketData(
     const storage::BucketLocator& bucket_locator,
     DeleteBucketDataCallback callback) {
-  // The `BucketContext` should have initiated its own deletion by now.
-  CHECK(!bucket_contexts_.contains(bucket_locator));
+  if (bucket_contexts_.contains(bucket_locator)) {
+    DestroyBucketContext(bucket_locator);
+  }
+
+  NotifyObserversBucketSizeChanged(bucket_locator);
 
   if (in_memory()) {
     bucket_set_.erase(bucket_locator);
@@ -467,7 +473,6 @@ void IndexedDBContextImpl::DidForceCloseForDeleteBucketData(
     return;
   }
 
-  NotifyOfBucketModification(bucket_locator);
   bool success =
       !std::ranges::any_of(GetStoragePaths(bucket_locator), &base::PathExists);
   if (success) {
@@ -479,33 +484,31 @@ void IndexedDBContextImpl::DidForceCloseForDeleteBucketData(
 }
 
 void IndexedDBContextImpl::ForceClose(storage::BucketId bucket_id,
-                                      storage::mojom::ForceCloseReason reason,
                                       base::OnceClosure closure) {
-  auto bucket_locator = LookUpBucket(bucket_id);
+  std::optional<BucketLocator> bucket_locator = LookUpBucket(bucket_id);
   if (bucket_locator) {
-    ForceClose(*bucket_locator, reason, std::move(closure));
+    ForceClose(*bucket_locator, /*delete_bucket_data=*/false,
+               std::move(closure));
   } else if (closure) {
     std::move(closure).Run();
   }
 }
 
 void IndexedDBContextImpl::ForceClose(const storage::BucketLocator& bucket,
-                                      storage::mojom::ForceCloseReason reason,
+                                      bool delete_bucket_data,
                                       base::OnceClosure closure) {
-  const bool doom =
-      reason == storage::mojom::ForceCloseReason::FORCE_CLOSE_DELETE_ORIGIN;
   auto iter = bucket_contexts_.find(bucket);
   if (iter != bucket_contexts_.end()) {
     if (closure) {
       iter->second.AsyncCall(&BucketContext::ForceClose)
-          .WithArgs(doom, GetForceCloseReasonString(reason))
+          .WithArgs(delete_bucket_data)
           .Then(std::move(closure));
     } else {
       iter->second.AsyncCall(&BucketContext::ForceClose)
-          .WithArgs(doom, GetForceCloseReasonString(reason));
+          .WithArgs(delete_bucket_data);
     }
   } else {
-    if (doom) {
+    if (delete_bucket_data) {
       std::ranges::for_each(GetStoragePaths(bucket),
                             &base::DeletePathRecursively);
     }
@@ -548,7 +551,7 @@ void IndexedDBContextImpl::DownloadBucketData(
     DownloadBucketDataCallback callback) {
   bool success = false;
 
-  auto bucket_locator = LookUpBucket(bucket_id);
+  std::optional<BucketLocator> bucket_locator = LookUpBucket(bucket_id);
   // Make sure the database hasn't been deleted.
   if (!bucket_locator) {
     std::move(callback).Run(success, base::FilePath(), base::FilePath());
@@ -579,7 +582,8 @@ void IndexedDBContextImpl::DownloadBucketData(
 
 void IndexedDBContextImpl::GetAllBucketsDetails(
     GetAllBucketsDetailsCallback callback) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   InitializeFromFilesIfNeeded(base::BindOnce(
       [](base::WeakPtr<IndexedDBContextImpl> handler,
          GetAllBucketsDetailsCallback callback) {
@@ -595,8 +599,8 @@ void IndexedDBContextImpl::GetAllBucketsDetails(
                     handler, std::move(callback)));
 
         for (const BucketLocator& bucket_locator : handler->bucket_set_) {
-          handler->quota_manager_proxy_->GetBucketById(
-              bucket_locator.id, handler->idb_task_runner_, collect_buckets);
+          handler->quota_manager_proxy_->GetBucketById(bucket_locator.id,
+                                                       collect_buckets);
         }
       },
       weak_factory_.GetWeakPtr(), std::move(callback)));
@@ -605,7 +609,8 @@ void IndexedDBContextImpl::GetAllBucketsDetails(
 void IndexedDBContextImpl::ContinueGetAllBucketsDetails(
     GetAllBucketsDetailsCallback callback,
     std::vector<storage::QuotaErrorOr<storage::BucketInfo>> bucket_infos) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
 
   // This barrier receives the bucket info from individual bucket contexts and
   // invokes the next step in the process, `FinishGetAllBucketsDetails`.
@@ -638,13 +643,15 @@ void IndexedDBContextImpl::ContinueGetAllBucketsDetails(
 }
 
 void IndexedDBContextImpl::SetForceKeepSessionState() {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   force_keep_session_state_ = true;
 }
 
 void IndexedDBContextImpl::ApplyPolicyUpdates(
     std::vector<storage::mojom::StoragePolicyUpdatePtr> policy_updates) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   for (const storage::mojom::StoragePolicyUpdatePtr& update : policy_updates) {
     if (!update->purge_on_shutdown) {
       origins_to_purge_on_shutdown_.erase(update->origin);
@@ -656,7 +663,8 @@ void IndexedDBContextImpl::ApplyPolicyUpdates(
 
 void IndexedDBContextImpl::BindTestInterfaceForTesting(
     mojo::PendingReceiver<storage::mojom::IndexedDBControlTest> receiver) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   test_receivers_.Add(this, std::move(receiver));
 }
 
@@ -737,6 +745,20 @@ void IndexedDBContextImpl::FlushBucketSequenceForTesting(
       std::move(callback), idb_task_runner()));
 }
 
+void IndexedDBContextImpl::PerformAndVerifySqliteMigrationForTesting(
+    const storage::BucketLocator& bucket_locator,
+    PerformAndVerifySqliteMigrationForTestingCallback callback) {
+  base::SequenceBound<BucketContext>* bucket_context =
+      GetBucketContextForTesting(bucket_locator);
+  if (!bucket_context) {
+    std::move(callback).Run();
+    return;
+  }
+  bucket_context
+      ->AsyncCall(&BucketContext::PerformAndVerifySqliteMigrationForTesting)
+      .Then(std::move(callback));
+}
+
 void IndexedDBContextImpl::GetUsageForTesting(
     GetUsageForTestingCallback callback) {
   auto barrier = base::BarrierCallback<int64_t>(
@@ -760,7 +782,8 @@ void IndexedDBContextImpl::BindMockFailureSingletonForTesting(
 
 std::optional<BucketLocator> IndexedDBContextImpl::LookUpBucket(
     storage::BucketId bucket_id) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   auto bucket_locator =
       std::ranges::find(bucket_set_, bucket_id, &BucketLocator::id);
   if (bucket_locator == bucket_set_.end()) {
@@ -779,7 +802,8 @@ IndexedDBContextImpl::GetBucketContextForTesting(
 
 base::Time IndexedDBContextImpl::GetBucketLastModified(
     const BucketLocator& bucket_locator) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   if (!LookUpBucket(bucket_locator.id)) {
     return base::Time();
   }
@@ -843,7 +867,18 @@ const base::FilePath IndexedDBContextImpl::GetFirstPartyDataPathForTesting()
 
 void IndexedDBContextImpl::OnFilesWritten(const BucketLocator& bucket_locator,
                                           bool flushed) {
-  NotifyOfBucketModification(bucket_locator);
+  NotifyObserversBucketSizeChanged(bucket_locator);
+
+  // This method is called very frequently, for example after every transaction
+  // commits. Recalculating disk usage is expensive and often unnecessary (e.g.
+  // when many transactions commit in a row). Therefore, use a null delta to
+  // notify the quota system to invalidate its cache but defer updates to
+  // `bucket_size_map_`.
+  bucket_size_map_.erase(bucket_locator);
+  quota_manager_proxy_->NotifyBucketModified(
+      storage::QuotaClientType::kIndexedDatabase, bucket_locator,
+      /*delta=*/std::nullopt, base::Time::Now(), base::DoNothing());
+
   if (!flushed) {
     // A negative value indicates "not cached, and LevelDB file write is
     // potentially in progress". See `bucket_size_map_` docs.
@@ -862,31 +897,44 @@ void IndexedDBContextImpl::NotifyIndexedDBContentChanged(
 }
 
 IndexedDBContextImpl::~IndexedDBContextImpl() {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
 
-  // Invalidate the weak pointers that bind `on_ready_for_destruction` (among
-  // other callbacks) so that `ForceClose()` below doesn't mutate
-  // `bucket_contexts_` while it's being iterated.
+  // Cancel `BackingStore::Delegate` callbacks.
   weak_factory_.InvalidateWeakPtrs();
-  for (auto& [_, context] : bucket_contexts_) {
-    context.AsyncCall(&BucketContext::ForceClose)
-        .WithArgs(/*doom=*/false, "IndexedDBContext is destructed.");
+
+  if (shutdown_timer_) {
+    base::RepeatingClosure barrier = base::BarrierClosure(
+        bucket_contexts_.size(), base::BindOnce(
+                                     [](base::ElapsedTimer shutdown_timer) {
+                                       base::UmaHistogramTimes(
+                                           "IndexedDB.ContextShutdownDuration2",
+                                           shutdown_timer.Elapsed());
+                                     },
+                                     *shutdown_timer_));
+
+    for (auto& [locator, context] : bucket_contexts_) {
+      base::FilePath bucket_key = GetStoragePaths(locator).front();
+      scoped_refptr<base::SequencedTaskRunner> bucket_task_runner =
+          GetTaskRunnerMap().LookUpTaskRunner(bucket_key);
+      context.Reset();
+      bucket_task_runner->PostTaskAndReply(FROM_HERE, base::DoNothing(),
+                                           barrier);
+    }
   }
   bucket_contexts_.clear();
   task_runner_limiters_.clear();
-
-  if (!in_memory()) {
-    base::UmaHistogramTimes("IndexedDB.ContextShutdownDuration",
-                            base::TimeTicks::Now() - shutdown_start_time_);
-  }
 }
 
 void IndexedDBContextImpl::ShutdownOnIDBSequence(
-    base::TimeTicks start_time,
+    base::ElapsedTimer shutdown_timer,
     base::OnceClosure purge_origins) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
 
-  shutdown_start_time_ = start_time;
+  if (!in_memory()) {
+    shutdown_timer_ = shutdown_timer;
+  }
 
   if (force_keep_session_state_ || origins_to_purge_on_shutdown_.empty() ||
       in_memory()) {
@@ -898,7 +946,8 @@ void IndexedDBContextImpl::ShutdownOnIDBSequence(
 }
 
 void IndexedDBContextImpl::PurgeOrigins() {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   // `this` will be destroyed when this method returns.
 
   for (const BucketLocator& bucket_locator : bucket_set_) {
@@ -917,9 +966,7 @@ void IndexedDBContextImpl::PurgeOrigins() {
     }
 
     if (delete_bucket) {
-      ForceClose(bucket_locator,
-                 storage::mojom::ForceCloseReason::FORCE_CLOSE_DELETE_ORIGIN,
-                 {});
+      ForceClose(bucket_locator, /*delete_bucket_data=*/true, {});
     }
   }
 }
@@ -933,23 +980,13 @@ void IndexedDBContextImpl::Shutdown(
   context_ptr->idb_task_runner()->PostTask(
       FROM_HERE,
       base::BindOnce(&IndexedDBContextImpl::ShutdownOnIDBSequence,
-                     base::Unretained(context_ptr), base::TimeTicks::Now(),
+                     base::Unretained(context_ptr), base::ElapsedTimer(),
                      base::BindOnce(&IndexedDBContextImpl::PurgeOrigins,
                                     std::move(context))));
 }
 
-void IndexedDBContextImpl::NotifyOfBucketModification(
+void IndexedDBContextImpl::NotifyObserversBucketSizeChanged(
     const BucketLocator& bucket_locator) {
-  // This method is called very frequently, for example after every transaction
-  // commits. Recalculating disk usage is expensive and often unnecessary (e.g.
-  // when many transactions commit in a row). Therefore, use a null delta to
-  // notify the quota system to invalidate its cache but defer updates to
-  // `bucket_size_map_`.
-  bucket_size_map_.erase(bucket_locator);
-  quota_manager_proxy_->NotifyBucketModified(
-      storage::QuotaClientType::kIndexedDatabase, bucket_locator,
-      /*delta=*/std::nullopt, base::Time::Now(),
-      base::SequencedTaskRunner::GetCurrentDefault(), base::DoNothing());
   for (auto& observer : observers_) {
     observer->OnIndexedDBListChanged(bucket_locator);
   }
@@ -957,7 +994,8 @@ void IndexedDBContextImpl::NotifyOfBucketModification(
 
 void IndexedDBContextImpl::InitializeFromFilesIfNeeded(
     base::OnceClosure callback) {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
   if (did_initialize_from_files_) {
     std::move(callback).Run();
     return;
@@ -1017,12 +1055,11 @@ void IndexedDBContextImpl::InitializeFromFilesIfNeeded(
   for (const auto& [storage_key, file_path] : storage_key_to_file_path) {
     quota_manager_proxy_->UpdateOrCreateBucket(
         storage::BucketInitParams::ForDefaultBucket(storage_key),
-        idb_task_runner_, on_lookup_done);
+        on_lookup_done);
   }
 
   for (const auto& bucket_id : bucket_ids) {
-    quota_manager_proxy_->GetBucketById(bucket_id, idb_task_runner_,
-                                        on_lookup_done);
+    quota_manager_proxy_->GetBucketById(bucket_id, on_lookup_done);
   }
 }
 
@@ -1034,7 +1071,8 @@ void IndexedDBContextImpl::ForceInitializeFromFilesForTesting(
 
 std::map<StorageKey, base::FilePath>
 IndexedDBContextImpl::FindLegacyIndexedDBFiles() const {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
 
   base::FilePath data_path = GetLegacyDataPath();
   if (data_path.empty())
@@ -1069,7 +1107,8 @@ IndexedDBContextImpl::FindLegacyIndexedDBFiles() const {
 
 std::vector<storage::BucketId>
 IndexedDBContextImpl::FindBucketsWithIndexedDBDirs() const {
-  DCHECK(idb_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(idb_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M158);
 
   std::vector<storage::BucketId> bucket_ids;
   if (base_data_path_.empty())
@@ -1100,7 +1139,7 @@ size_t IndexedDBContextImpl::GetOpenBucketCountForTesting() const {
 
 base::SequenceBound<BucketContext>*
 IndexedDBContextImpl::GetBucketContextForTesting(const storage::BucketId& id) {
-  auto bucket_locator = LookUpBucket(id);
+  std::optional<BucketLocator> bucket_locator = LookUpBucket(id);
   if (!bucket_locator) {
     return nullptr;
   }
@@ -1134,8 +1173,7 @@ void IndexedDBContextImpl::DestroyBucketContext(
 }
 
 void IndexedDBContextImpl::EnsureBucketContext(
-    const storage::BucketInfo& bucket,
-    const base::FilePath& data_directory) {
+    const storage::BucketInfo& bucket) {
   TRACE_EVENT0("IndexedDB", "indexed_db::EnsureBucketContext");
 
   const BucketLocator bucket_locator = bucket.ToBucketLocator();
@@ -1156,14 +1194,11 @@ void IndexedDBContextImpl::EnsureBucketContext(
       idb_task_runner_,
       base::BindRepeating(&IndexedDBContextImpl::NotifyIndexedDBContentChanged,
                           weak_factory_.GetWeakPtr(), bucket_locator));
-  bucket_delegate.on_receiver_bounced = base::BindPostTask(
-      idb_task_runner_,
-      base::BindRepeating(&IndexedDBContextImpl::BindIndexedDB,
-                          weak_factory_.GetWeakPtr(), bucket_locator));
   bucket_delegate.on_files_written = base::BindPostTask(
       idb_task_runner_,
       base::BindRepeating(&IndexedDBContextImpl::OnFilesWritten,
                           weak_factory_.GetWeakPtr(), bucket_locator));
+  bucket_delegate.client_state_checker = client_state_checker_;
 
   mojo::PendingRemote<storage::mojom::BlobStorageContext>
       cloned_blob_storage_context;
@@ -1194,19 +1229,16 @@ void IndexedDBContextImpl::EnsureBucketContext(
   }
 
   base::FilePath bucket_key = GetStoragePaths(bucket_locator).front();
-  bucket_task_runner = GetTaskRunnerMap().GetTaskRunner(
-      bucket_key, std::move(bucket_task_runner));
-  // Note that this one can run on any sequence.
-  bucket_delegate.on_destroyed =
-      base::BindOnce(&TaskRunnerMap::MaybeCleanupTaskRunner,
-                     base::Unretained(&GetTaskRunnerMap()), bucket_key);
+  std::tie(bucket_task_runner, bucket_delegate.on_destroyed) =
+      GetTaskRunnerMap().GetOrCreateTaskRunner(bucket_key,
+                                               std::move(bucket_task_runner));
 
   const auto& [iter, inserted] = bucket_contexts_.emplace(
       bucket_locator,
       base::SequenceBound<BucketContext>(
           force_single_thread_ ? idb_task_runner()
                                : std::move(bucket_task_runner),
-          bucket, data_directory, std::move(bucket_delegate),
+          bucket, GetDataPath(bucket_locator), std::move(bucket_delegate),
           quota_manager_proxy_, std::move(cloned_blob_storage_context),
           std::move(fsa_context)));
   CHECK(inserted);

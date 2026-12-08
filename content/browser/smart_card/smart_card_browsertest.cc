@@ -27,6 +27,7 @@
 #include "content/public/test/content_mock_cert_verifier.h"
 #include "content/public/test/test_utils.h"
 #include "content/shell/browser/shell.h"
+#include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "net/dns/mock_host_resolver.h"
@@ -1100,6 +1101,30 @@ IN_PROC_BROWSER_TEST_F(SmartCardTest, GetStatusChange) {
      })())"));
 }
 
+IN_PROC_BROWSER_TEST_F(SmartCardTest, GetStatusChangeTimeout) {
+  MockSmartCardContextFactory& mock_context_factory =
+      GetFakeSmartCardDelegate().mock_context_factory;
+
+  EXPECT_CALL(mock_context_factory, GetStatusChange)
+      .WillOnce(RunOnceCallback<2>(
+          device::mojom::SmartCardStatusChangeResult::NewError(
+              SmartCardError::kTimeout)));
+
+  ASSERT_TRUE(NavigateToURL(shell(), GetIsolatedContextUrl()));
+
+  EXPECT_EQ("TimeoutError", EvalJs(shell(), R"((async () => {
+       let context = await navigator.smartCard.establishContext();
+       try {
+         await context.getStatusChange(
+             [{readerName: "Fake Reader", currentState: {empty: true}}],
+             {timeout: 4321});
+         return "success";
+       } catch (e) {
+         return e.name;
+       }
+     })())"));
+}
+
 IN_PROC_BROWSER_TEST_F(SmartCardTest, GetStatusChangeInterruptedByClose) {
   std::optional<SmartCardContext::GetStatusChangeCallback> callback_holder;
   MockSmartCardContextFactory& mock_context_factory =
@@ -1941,6 +1966,8 @@ IN_PROC_BROWSER_TEST_F(SmartCardTest, EndTransactionAfterContextOperation) {
   mojo::AssociatedReceiver<SmartCardTransaction> transaction_receiver(
       &mock_transaction);
 
+  TestFuture<SmartCardContext::ListReadersCallback> list_readers_callback;
+
   {
     InSequence s;
 
@@ -1950,15 +1977,20 @@ IN_PROC_BROWSER_TEST_F(SmartCardTest, EndTransactionAfterContextOperation) {
 
     mock_connection.ExpectBeginTransaction(transaction_receiver);
 
-    mock_context_factory.ExpectListReaders({"Foo", "Bar"});
-
     mock_transaction.ExpectEndTransaction(SmartCardDisposition::kEject);
   }
 
-  EXPECT_EQ(
-      "startTransaction: InvalidStateError, Transaction callback returned "
-      "while an operation was still in progress.",
-      EvalJs(shell(), R"(
+  // Provide a mock expectation for ListReaders so it doesn't crash, but don't
+  // resolve it immediately so it remains pending when the transaction callback
+  // returns. Kept outside InSequence because Mojo messages on different pipes
+  // may arrive in any order.
+  EXPECT_CALL(mock_context_factory, ListReaders(_))
+      .WillOnce([&list_readers_callback](
+                    SmartCardContext::ListReadersCallback callback) {
+        list_readers_callback.SetValue(std::move(callback));
+      });
+
+  EXPECT_EQ("ok", EvalJs(shell(), R"(
     (async () => {
       let context = await navigator.smartCard.establishContext();
 
@@ -1967,17 +1999,34 @@ IN_PROC_BROWSER_TEST_F(SmartCardTest, EndTransactionAfterContextOperation) {
           {preferredProtocols: ["t1"]})).connection;
 
       let transaction = () => {
+        // Start an operation but don't await it so it's pending when returning
         context.listReaders();
         return "eject";
       };
 
+      window.transactionPromise = connection.startTransaction(transaction);
+
+      return "ok";
+    })())"));
+
+  // Let context.listReaders() conclude. This doesn't trigger the error (the
+  // InvalidStateError state is already locked in the moment the JS transaction
+  // callback returned), but we must ensure it concludes so the test doesn't
+  // time out or crash on teardown.
+  list_readers_callback.Take().Run(
+      SmartCardListReadersResult::NewReaders({kFakeReader}));
+
+  EXPECT_EQ(
+      "startTransaction: InvalidStateError, Transaction callback returned "
+      "while an operation was still in progress.",
+      EvalJs(shell(), R"(
+    (async () => {
       try {
-        await connection.startTransaction(transaction);
+        await window.transactionPromise;
       } catch (e) {
         return `startTransaction: ${e.name}, ${e.message}`;
       }
-
-      return "ok";
+      return "startTransaction succeeded unexpectedly";
     })())"));
 }
 
@@ -2034,6 +2083,7 @@ IN_PROC_BROWSER_TEST_F(SmartCardTest, WatcherClosedWhenPermissionExpired) {
             }));
     EXPECT_CALL(delegate, HasReaderPermission(_, "Fake reader"))
         .WillOnce(Return(false));
+    EXPECT_CALL(delegate, NotifyLastConnectionLost(_));
   }
 
   EXPECT_TRUE(ExecJs(shell(), R"(
@@ -2063,6 +2113,378 @@ IN_PROC_BROWSER_TEST_F(SmartCardTest, WatcherClosedWhenPermissionExpired) {
       SmartCardConnectionClosedReason::
           kSmartCardConnectionClosedPermissionRevoked,
       1);
+}
+
+IN_PROC_BROWSER_TEST_F(SmartCardTest, TransactionBlocksOtherConnection) {
+  ASSERT_TRUE(NavigateToURL(shell(), GetIsolatedContextUrl()));
+
+  MockSmartCardContextFactory& mock_context_factory =
+      GetFakeSmartCardDelegate().mock_context_factory;
+
+  // Connection 1.
+  MockSmartCardConnection mock_connection1;
+  mojo::Receiver<SmartCardConnection> connection_receiver1(&mock_connection1);
+
+  // Connection 2.
+  MockSmartCardConnection mock_connection2;
+  mojo::Receiver<SmartCardConnection> connection_receiver2(&mock_connection2);
+
+  MockSmartCardTransaction mock_transaction1;
+  mojo::AssociatedReceiver<SmartCardTransaction> transaction_receiver1(
+      &mock_transaction1);
+
+  {
+    InSequence s;
+
+    auto& delegate = GetFakeSmartCardDelegate();
+    delegate.ExpectHasReaderPermission(kFakeReader);
+
+    // Connect 1.
+    mock_context_factory.ExpectConnectFakeReaderSharedT1(connection_receiver1);
+
+    // Connect 2.
+    delegate.ExpectHasReaderPermission(kFakeReader);
+    mock_context_factory.ExpectConnectFakeReaderSharedT1(connection_receiver2);
+
+    // Connection 1 starts transaction.
+    mock_connection1.ExpectBeginTransaction(transaction_receiver1);
+
+    // Connection 1 can transmit while holding the transaction.
+    EXPECT_CALL(mock_connection1, Transmit(SmartCardProtocol::kT1, _, _))
+        .WillOnce(RunOnceCallback<2>(
+            device::mojom::SmartCardDataResult::NewData({1u, 2u, 3u})));
+
+    // Connection 1 ends transaction.
+    mock_transaction1.ExpectEndTransaction(SmartCardDisposition::kReset);
+
+    // Connection 2 can now transmit.
+    EXPECT_CALL(mock_connection2, Transmit(SmartCardProtocol::kT1, _, _))
+        .WillOnce(RunOnceCallback<2>(
+            device::mojom::SmartCardDataResult::NewData({1u, 2u, 3u})));
+  }
+
+  EXPECT_EQ("ok", EvalJs(shell(), R"(
+    (async () => {
+      const context = await navigator.smartCard.establishContext();
+
+      const c1 = (await context.connect("Fake reader", "shared",
+          {preferredProtocols: ["t1"]})).connection;
+
+      const c2 = (await context.connect("Fake reader", "shared",
+          {preferredProtocols: ["t1"]})).connection;
+
+      const anotherConnectionHoldsTransaction =
+          'Another connection holds an active transaction on this reader.';
+      const connectionAlreadyHoldsTransaction =
+          'A connection already holds an active transaction on this reader.';
+
+      const check = async (operation, name, msg, callStr) => {
+        try {
+          await operation();
+          return `${callStr} should have failed`;
+        } catch (e) {
+          if (e.name !== name || !e.message.endsWith(msg)) {
+            return `${callStr} failed with error: ${e.name}, ${e.message}`;
+          }
+        }
+      };
+
+      await c1.startTransaction(async () => {
+        const apdu1 = new Uint8Array([0x00, 0x01, 0x02]);
+        await c1.transmit(apdu1);
+
+        const blockedOperations = [
+          {
+            call: () => c2.transmit(apdu1),
+            name: 'c2.transmit()',
+            msg: anotherConnectionHoldsTransaction
+          },
+          {
+            call: () => c2.startTransaction(async () => {}),
+            name: 'c2.startTransaction()',
+            msg: connectionAlreadyHoldsTransaction
+          },
+          {
+            call: () => c2.control(42, new Uint8Array([0x03, 0x02, 0x01])),
+            name: 'c2.control()',
+            msg: anotherConnectionHoldsTransaction
+          },
+          {
+            call: () => c2.status(),
+            name: 'c2.status()',
+            msg: anotherConnectionHoldsTransaction
+          },
+          {
+            call: () => c2.getAttribute(42),
+            name: 'c2.getAttribute()',
+            msg: anotherConnectionHoldsTransaction
+          },
+          {
+            call: () => c2.setAttribute(42, new Uint8Array([0x03, 0x02, 0x01])),
+            name: 'c2.setAttribute()',
+            msg: anotherConnectionHoldsTransaction
+          }
+        ];
+
+        for (const op of blockedOperations) {
+          const err = await check(
+              op.call, 'InvalidStateError', op.msg, op.name);
+          if (err) {
+            return err;
+          }
+        }
+
+        return "reset";
+      });
+
+      // Now that the transaction is over, c2.transmit() should work.
+      const apdu = new Uint8Array([0x00, 0x01, 0x02]);
+      await c2.transmit(apdu);
+
+      return "ok";
+    })())"));
+}
+
+IN_PROC_BROWSER_TEST_F(SmartCardTest, TransactionReleasedOnDisconnect) {
+  ASSERT_TRUE(NavigateToURL(shell(), GetIsolatedContextUrl()));
+
+  MockSmartCardContextFactory& mock_context_factory =
+      GetFakeSmartCardDelegate().mock_context_factory;
+
+  // Connection 1.
+  MockSmartCardConnection mock_connection1;
+  mojo::Receiver<SmartCardConnection> connection_receiver1(&mock_connection1);
+
+  // Connection 2.
+  MockSmartCardConnection mock_connection2;
+  mojo::Receiver<SmartCardConnection> connection_receiver2(&mock_connection2);
+
+  MockSmartCardTransaction mock_transaction1;
+  mojo::AssociatedReceiver<SmartCardTransaction> transaction_receiver1(
+      &mock_transaction1);
+
+  {
+    InSequence s;
+
+    auto& delegate = GetFakeSmartCardDelegate();
+    delegate.ExpectHasReaderPermission(kFakeReader);
+
+    // Connect 1.
+    mock_context_factory.ExpectConnectFakeReaderSharedT1(connection_receiver1);
+
+    // Connect 2.
+    delegate.ExpectHasReaderPermission(kFakeReader);
+    mock_context_factory.ExpectConnectFakeReaderSharedT1(connection_receiver2);
+
+    // Connection 1 starts transaction.
+    mock_connection1.ExpectBeginTransaction(transaction_receiver1);
+
+    // Connection 1 is disconnected.
+    EXPECT_CALL(mock_connection1, Disconnect(SmartCardDisposition::kLeave, _))
+        .WillOnce(
+            WithArg<1>([](SmartCardConnection::DisconnectCallback callback) {
+              std::move(callback).Run(
+                  SmartCardResult::NewSuccess(SmartCardSuccess::kOk));
+            }));
+
+    // Connection 2 can now transmit.
+    EXPECT_CALL(mock_connection2, Transmit(SmartCardProtocol::kT1, _, _))
+        .WillOnce(RunOnceCallback<2>(
+            device::mojom::SmartCardDataResult::NewData({1u, 2u, 3u})));
+  }
+
+  EXPECT_EQ("ok", EvalJs(shell(), R"(
+    (async () => {
+      const context = await navigator.smartCard.establishContext();
+
+      const c1 = (await context.connect("Fake reader", "shared",
+          {preferredProtocols: ["t1"]})).connection;
+
+      const c2 = (await context.connect("Fake reader", "shared",
+          {preferredProtocols: ["t1"]})).connection;
+
+      // c1 starts a transaction and never finishes it.
+      // It disconnects instead.
+      const txPromise = c1.startTransaction(async () => {
+        await c1.disconnect();
+        await new Promise(r => {}); // Never returns
+      });
+
+      try {
+        await txPromise;
+      } catch (e) {
+        // Expected to reject with InvalidStateError
+      }
+
+      // Connection 2 should now be able to transmit.
+      const apdu = new Uint8Array([0x00, 0x01, 0x02]);
+      await c2.transmit(apdu);
+
+      return "ok";
+    })())"));
+}
+
+IN_PROC_BROWSER_TEST_F(SmartCardTest, TransactionIsolation) {
+  ASSERT_TRUE(NavigateToURL(shell(), GetIsolatedContextUrl()));
+
+  MockSmartCardContextFactory& mock_context_factory =
+      GetFakeSmartCardDelegate().mock_context_factory;
+
+  MockSmartCardConnection mock_connection1;
+  mojo::Receiver<SmartCardConnection> connection_receiver1(&mock_connection1);
+
+  MockSmartCardConnection mock_connection2;
+  mojo::Receiver<SmartCardConnection> connection_receiver2(&mock_connection2);
+
+  MockSmartCardTransaction mock_transaction1;
+  mojo::AssociatedReceiver<SmartCardTransaction> transaction_receiver1(
+      &mock_transaction1);
+
+  MockSmartCardTransaction mock_transaction2;
+  mojo::AssociatedReceiver<SmartCardTransaction> transaction_receiver2(
+      &mock_transaction2);
+
+  {
+    InSequence s;
+
+    auto& delegate = GetFakeSmartCardDelegate();
+    delegate.ExpectHasReaderPermission(kFakeReader);
+
+    mock_context_factory.ExpectConnectFakeReaderSharedT1(connection_receiver1);
+
+    delegate.ExpectHasReaderPermission("Another reader");
+    EXPECT_CALL(mock_context_factory,
+                Connect("Another reader",
+                        device::mojom::SmartCardShareMode::kShared, _, _, _))
+        .WillOnce(
+            [&connection_receiver2](
+                const std::string& reader,
+                device::mojom::SmartCardShareMode share_mode,
+                device::mojom::SmartCardProtocolsPtr preferred_protocols,
+                mojo::PendingRemote<device::mojom::SmartCardConnectionWatcher>
+                    watcher,
+                SmartCardContext::ConnectCallback callback) {
+              auto success = device::mojom::SmartCardConnectSuccess::New(
+                  connection_receiver2.BindNewPipeAndPassRemote(),
+                  device::mojom::SmartCardProtocol::kT1);
+              std::move(callback).Run(
+                  device::mojom::SmartCardConnectResult::NewSuccess(
+                      std::move(success)));
+            });
+
+    mock_connection1.ExpectBeginTransaction(transaction_receiver1);
+
+    mock_connection2.ExpectBeginTransaction(transaction_receiver2);
+
+    mock_transaction2.ExpectEndTransaction(SmartCardDisposition::kLeave);
+
+    EXPECT_CALL(mock_connection2, Transmit(SmartCardProtocol::kT1, _, _))
+        .WillOnce(RunOnceCallback<2>(
+            device::mojom::SmartCardDataResult::NewData({1u, 2u, 3u})));
+
+    mock_transaction1.ExpectEndTransaction(SmartCardDisposition::kReset);
+  }
+
+  EXPECT_EQ("ok", EvalJs(shell(), R"(
+    (async () => {
+      const context = await navigator.smartCard.establishContext();
+
+      const c1 = (await context.connect("Fake reader", "shared",
+          {preferredProtocols: ["t1"]})).connection;
+
+      const c2 = (await context.connect("Another reader", "shared",
+          {preferredProtocols: ["t1"]})).connection;
+
+      await c1.startTransaction(async () => {
+        await c2.startTransaction(async () => {
+          return "leave";
+        });
+
+        const apdu = new Uint8Array([0x00, 0x01, 0x02]);
+        await c2.transmit(apdu);
+        return "reset";
+      });
+
+      return "ok";
+    })())"));
+}
+
+IN_PROC_BROWSER_TEST_F(SmartCardTest, TransactionBlocksConnect) {
+  ASSERT_TRUE(NavigateToURL(shell(), GetIsolatedContextUrl()));
+
+  MockSmartCardContextFactory& mock_context_factory =
+      GetFakeSmartCardDelegate().mock_context_factory;
+
+  MockSmartCardConnection mock_connection1;
+  mojo::Receiver<SmartCardConnection> connection_receiver1(&mock_connection1);
+
+  MockSmartCardConnection mock_connection2;
+  mojo::Receiver<SmartCardConnection> connection_receiver2(&mock_connection2);
+
+  MockSmartCardTransaction mock_transaction1;
+  mojo::AssociatedReceiver<SmartCardTransaction> transaction_receiver1(
+      &mock_transaction1);
+
+  {
+    InSequence s;
+
+    auto& delegate = GetFakeSmartCardDelegate();
+    delegate.ExpectHasReaderPermission(kFakeReader);
+
+    mock_context_factory.ExpectConnectFakeReaderSharedT1(connection_receiver1);
+
+    mock_connection1.ExpectBeginTransaction(transaction_receiver1);
+
+    delegate.ExpectHasReaderPermission("Another reader");
+    EXPECT_CALL(mock_context_factory,
+                Connect("Another reader",
+                        device::mojom::SmartCardShareMode::kShared, _, _, _))
+        .WillOnce(
+            [&connection_receiver2](
+                const std::string& reader,
+                device::mojom::SmartCardShareMode share_mode,
+                device::mojom::SmartCardProtocolsPtr preferred_protocols,
+                mojo::PendingRemote<device::mojom::SmartCardConnectionWatcher>
+                    watcher,
+                SmartCardContext::ConnectCallback callback) {
+              auto success = device::mojom::SmartCardConnectSuccess::New(
+                  connection_receiver2.BindNewPipeAndPassRemote(),
+                  device::mojom::SmartCardProtocol::kT1);
+              std::move(callback).Run(
+                  device::mojom::SmartCardConnectResult::NewSuccess(
+                      std::move(success)));
+            });
+
+    mock_transaction1.ExpectEndTransaction(SmartCardDisposition::kReset);
+  }
+
+  EXPECT_EQ("ok", EvalJs(shell(), R"(
+    (async () => {
+      const context = await navigator.smartCard.establishContext();
+
+      const c1 = (await context.connect("Fake reader", "shared",
+          {preferredProtocols: ["t1"]})).connection;
+
+      let connectRejected = false;
+      await c1.startTransaction(async () => {
+        try {
+          await context.connect("Fake reader", "shared",
+              {preferredProtocols: ["t1"]});
+        } catch (e) {
+          if (e.name === 'InvalidStateError') {
+            connectRejected = true;
+          }
+        }
+
+        // Should succeed
+        await context.connect("Another reader", "shared",
+              {preferredProtocols: ["t1"]});
+
+        return "reset";
+      });
+
+      return connectRejected ? "ok" : "context.connect() should have failed";
+    })())"));
 }
 
 }  // namespace content

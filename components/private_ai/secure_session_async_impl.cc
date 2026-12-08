@@ -14,9 +14,9 @@
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "components/private_ai/crypto/constants.h"
 #include "components/private_ai/mojom/oak_session.mojom.h"
-#include "content/public/browser/service_process_host.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/oak/chromium/proto/session/session.pb.h"
@@ -77,22 +77,9 @@ std::vector<uint8_t> ConvertToBytes(
 
 }  // namespace
 
-// static
-std::unique_ptr<SecureSessionAsyncImpl>
-SecureSessionAsyncImpl::CreateForTesting(  // IN-TEST
-    mojo::Remote<mojom::OakSession> service) {
-  return base::WrapUnique(new SecureSessionAsyncImpl(std::move(service)));
-}
-
 SecureSessionAsyncImpl::SecureSessionAsyncImpl(
-    mojo::Remote<mojom::OakSession> service)
-    : service_(std::move(service)) {}
-
-SecureSessionAsyncImpl::SecureSessionAsyncImpl()
-    : service_(content::ServiceProcessHost::Launch<mojom::OakSession>(
-          content::ServiceProcessHost::Options()
-              .WithDisplayName("Oak Session Service")
-              .Pass())) {}
+    PrivateAiOakSessionDriver* oak_session_driver)
+    : service_(oak_session_driver->BindOakSessionService()) {}
 
 SecureSessionAsyncImpl::~SecureSessionAsyncImpl() = default;
 
@@ -114,7 +101,8 @@ void SecureSessionAsyncImpl::GetHandshakeMessage(
             base::UmaHistogramBoolean(
                 "PrivateAi.OakSessionSandboxStability.InitiateHandshake",
                 false);
-            std::move(callback).Run(std::nullopt);
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, base::BindOnce(std::move(callback), std::nullopt));
           },
           std::move(split_callback.second)));
 
@@ -146,7 +134,8 @@ void SecureSessionAsyncImpl::ProcessHandshakeResponse(
             base::UmaHistogramBoolean(
                 "PrivateAi.OakSessionSandboxStability.CompleteHandshake",
                 false);
-            std::move(callback).Run(false);
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, base::BindOnce(std::move(callback), false));
           },
           std::move(split_callback.second)));
 
@@ -171,7 +160,8 @@ void SecureSessionAsyncImpl::Encrypt(const Request& data,
           [](EncryptOnceCallback callback) {
             base::UmaHistogramBoolean(
                 "PrivateAi.OakSessionSandboxStability.Encrypt", false);
-            std::move(callback).Run(std::nullopt);
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, base::BindOnce(std::move(callback), std::nullopt));
           },
           std::move(split_callback.second)));
 
@@ -196,7 +186,8 @@ void SecureSessionAsyncImpl::Decrypt(
           [](DecryptOnceCallback callback) {
             base::UmaHistogramBoolean(
                 "PrivateAi.OakSessionSandboxStability.Decrypt", false);
-            std::move(callback).Run(std::nullopt);
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, base::BindOnce(std::move(callback), std::nullopt));
           },
           std::move(split_callback.second)));
 

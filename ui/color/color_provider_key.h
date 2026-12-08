@@ -15,6 +15,11 @@
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/color/system_theme.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/jni_weak_ref.h"
+#include "base/android/scoped_java_ref.h"
+#endif
+
 namespace color_utils {
 struct HSL;
 }
@@ -141,19 +146,18 @@ struct COMPONENT_EXPORT(COLOR_PROVIDER_KEY) ColorProviderKey {
   // compare addresses during lookup.
   raw_ptr<InitializerSupplier, AcrossTasksDanglingUntriaged> app_controller =
       nullptr;  // unowned
+  std::optional<SkColor> app_background_color = std::nullopt;
+  size_t system_theme_version = 0;
 
-  bool operator<(const ColorProviderKey& other) const {
-    auto* lhs_app_controller = app_controller.get();
-    auto* rhs_app_controller = other.app_controller.get();
-    return std::tie(color_mode, contrast_mode, forced_colors, system_theme,
-                    frame_type, frame_style, user_color_source, user_color,
-                    scheme_variant, custom_theme, lhs_app_controller) <
-           std::tie(other.color_mode, other.contrast_mode, other.forced_colors,
-                    other.system_theme, other.frame_type, other.frame_style,
-                    other.user_color_source, other.user_color,
-                    other.scheme_variant, other.custom_theme,
-                    rhs_app_controller);
-  }
+  // TODO(crbug.com/537023567): Populate the hash and context from
+  // WindowAndroid.
+#if BUILDFLAG(IS_ANDROID)
+  int64_t context_hash = 0;
+  JavaObjectWeakGlobalRef context;
+#endif
+
+  bool operator==(const ColorProviderKey& other) const;
+  bool operator<(const ColorProviderKey& other) const;
 };
 
 }  // namespace ui

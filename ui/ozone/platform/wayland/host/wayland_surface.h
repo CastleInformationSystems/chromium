@@ -108,8 +108,9 @@ class WaylandSurface {
   // Sets an optional transformation for how the Wayland compositor interprets
   // the contents of the buffer attached to this surface.
   void set_buffer_transform(gfx::OverlayTransform transform) {
-    DCHECK(!apply_state_immediately_);
-    DCHECK(transform != gfx::OVERLAY_TRANSFORM_INVALID);
+    CHECK(!apply_state_immediately_, base::NotFatalUntil::M163);
+    CHECK(transform != gfx::OVERLAY_TRANSFORM_INVALID,
+          base::NotFatalUntil::M163);
     pending_state_.buffer_transform = transform;
     return;
   }
@@ -145,14 +146,14 @@ class WaylandSurface {
   // Note this method does not send corresponding wayland requests until
   // attaching the next buffer.
   void set_buffer_crop(const gfx::RectF& crop) {
-    DCHECK(!apply_state_immediately_);
+    CHECK(!apply_state_immediately_, base::NotFatalUntil::M163);
     pending_state_.crop = crop == gfx::RectF{1.f, 1.f} ? gfx::RectF() : crop;
   }
 
   // Sets the opacity of the wl_surface using zcr_blending_v1_set_alpha.
   // See: alpha-compositing-unstable-v1.xml
   void set_opacity(const float opacity) {
-    DCHECK(!apply_state_immediately_);
+    CHECK(!apply_state_immediately_, base::NotFatalUntil::M163);
     if (blending())
       pending_state_.opacity = opacity;
   }
@@ -160,7 +161,7 @@ class WaylandSurface {
   // Sets the blending equation of the wl_surface using
   // zcr_blending_v1_set_blending. See: alpha-compositing-unstable-v1.xml
   void set_blending(const bool use_blending) {
-    DCHECK(!apply_state_immediately_);
+    CHECK(!apply_state_immediately_, base::NotFatalUntil::M163);
     if (blending())
       pending_state_.use_blending = use_blending;
   }
@@ -170,7 +171,7 @@ class WaylandSurface {
   // Note this method sends corresponding wayland requests immediately because
   // it does not need a new buffer attach to take effect.
   void set_viewport_destination(const gfx::SizeF& dest_size_px) {
-    DCHECK(!apply_state_immediately_);
+    CHECK(!apply_state_immediately_, base::NotFatalUntil::M163);
     pending_state_.viewport_px = dest_size_px;
   }
 
@@ -234,6 +235,7 @@ class WaylandSurface {
   FRIEND_TEST_ALL_PREFIXES(WaylandWindowTest, UiScale_InitScaleAndBounds);
   FRIEND_TEST_ALL_PREFIXES(WaylandWindowTest, UiScale_HandlePopupGeometry);
   FRIEND_TEST_ALL_PREFIXES(WaylandSurfaceTest, SetExplicitSyncSuccess);
+  FRIEND_TEST_ALL_PREFIXES(WaylandSurfaceScaleTest, GetWaylandScaleSubOne);
   FRIEND_TEST_ALL_PREFIXES(WaylandSurfaceExplicitSyncTest,
                            ConfigureWithExplicitSync);
   FRIEND_TEST_ALL_PREFIXES(WaylandSurfaceExplicitSyncTest,
@@ -310,11 +312,12 @@ class WaylandSurface {
   };
 
   // The wayland scale refers to the scale factor between the buffer coordinates
-  // and Wayland surface coordinates. When SurfaceSubmissionInPixelCoordinates
-  // is true, this is always 1. Otherwise, this is buffer_scale_float unless the
-  // value is less than 1. In that case 1 is returned. Additionally, if
-  // viewporter surface scaling is disabled, the value will be rounded up to the
-  // next integer.
+  // and Wayland surface coordinates.
+  // - If viewporter surface scaling is enabled, buffer_scale_float is returned
+  //   as-is, including values less than 1 (wp_viewport handles the scaling).
+  // - If viewporter surface scaling is disabled, the value is rounded up to the
+  //   next integer and clamped to at least 1, since wl_surface_set_buffer_scale
+  //   only accepts integers >= 1.
   float GetWaylandScale(const State& state);
 
   bool IsViewportScaled(const State& state);

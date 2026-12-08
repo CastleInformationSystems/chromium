@@ -4,11 +4,9 @@
 
 #include "ash/system/phonehub/camera_roll_thumbnail.h"
 
-#include "ash/constants/ash_features.h"
 #include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/style/ash_color_id.h"
-#include "ash/style/ash_color_provider.h"
 #include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
@@ -179,8 +177,6 @@ class CameraRollThumbnailTest : public views::ViewsTestBase {
     return gfx::Image::CreateFrom1xBitmap(bitmap);
   }
 
-  // This is required in order for the context to find color provider
-  AshColorProvider color_provider_;
   raw_ptr<views::Widget> widget_ = nullptr;
   std::unique_ptr<CameraRollThumbnail> camera_roll_thumbnail_;
   std::unique_ptr<phonehub::FakeUserActionRecorder> fake_user_action_recorder_;
@@ -283,8 +279,9 @@ TEST_F(CameraRollThumbnailTest, LeftClickDownloadWithBackoff) {
   EXPECT_EQ(fake_camera_roll_manager()->GetDownloadRequestCount(), 1);
 
   // Wait for enough time to pass to be able to download again
-  task_environment()->FastForwardBy(
-      features::kPhoneHubCameraRollThrottleInterval.Get());
+  constexpr base::TimeDelta kPhoneHubCameraRollThrottleInterval =
+      base::Seconds(2);
+  task_environment()->FastForwardBy(kPhoneHubCameraRollThrottleInterval);
   generator()->ClickLeftButton();
 
   // Menu model of type CameraRollMenuModel is not created

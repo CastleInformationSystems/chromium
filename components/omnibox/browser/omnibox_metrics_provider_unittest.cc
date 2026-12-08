@@ -12,10 +12,13 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "components/omnibox/browser/actions/contextual_search_action.h"
+#include "components/omnibox/browser/actions/cross_device_tab_action.h"
+#include "components/omnibox/browser/actions/omnibox_action.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/autocomplete_provider.h"
 #include "components/omnibox/browser/autocomplete_result.h"
+#include "components/omnibox/browser/cross_device_tab_provider.h"
 #include "components/omnibox/browser/fake_autocomplete_provider.h"
 #include "components/omnibox/browser/match_compare.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
@@ -27,7 +30,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/metrics_proto/omnibox_scoring_signals.pb.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 using ScoringSignals = ::metrics::OmniboxEventProto::Suggestion::ScoringSignals;
 using OmniboxScoringSignals = ::metrics::OmniboxScoringSignals;
@@ -39,7 +42,7 @@ class OmniboxMetricsProviderTest : public testing::Test {
 
   void SetUp() override {
     autocomplete_provider_ =
-        new FakeAutocompleteProvider(AutocompleteProvider::TYPE_SEARCH);
+        new FakeAutocompleteProvider(AutocompleteProvider::Type::kSearch);
     metrics_provider_ = std::make_unique<OmniboxMetricsProvider>();
   }
 
@@ -56,9 +59,9 @@ class OmniboxMetricsProviderTest : public testing::Test {
         metrics::OmniboxEventProto_KeywordModeEntryMethod_INVALID,
         /*is_popup_open=*/false,
         /*selection=*/OmniboxPopupSelection(selected_index),
-        /*disposition=*/WindowOpenDisposition::CURRENT_TAB,
+        /*disposition=*/ui::mojom::WindowOpenDisposition::kCurrentTab,
         /*is_paste_and_go=*/false,
-        /*tab_id=*/SessionID::NewUnique(),
+        /*tab_id=*/SessionID::FromSerializedValue(1),
         /*current_page_classification=*/
         metrics::OmniboxEventProto_PageClassification_NTP_REALBOX,
         /*elapsed_time_since_user_first_modified_omnibox=*/base::TimeDelta(),
@@ -70,7 +73,7 @@ class OmniboxMetricsProviderTest : public testing::Test {
         /*session=*/session_data);
   }
 
-  AutocompleteMatch BuildMatch(AutocompleteMatch::Type type) {
+  AutocompleteMatch BuildMatch(omnibox::AutocompleteMatchType type) {
     return AutocompleteMatch(autocomplete_provider_.get(), /*relevance=*/0,
                              /*deletable=*/false, type);
   }
@@ -81,6 +84,10 @@ class OmniboxMetricsProviderTest : public testing::Test {
 
   void RecordContextualSearchPrecisionRecallUsage(const OmniboxLog& log) {
     metrics_provider_->RecordContextualSearchPrecisionRecallUsage(log);
+  }
+
+  void RecordAgenticUpdatePrecisionRecallUsage(const OmniboxLog& log) {
+    metrics_provider_->RecordAgenticUpdatePrecisionRecallUsage(log);
   }
 
   void RecordLogAndVerifyScoringSignals(
@@ -150,7 +157,7 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_SingleURL) {
 
     AutocompleteResult result;
     result.AppendMatches(
-        {BuildMatch(AutocompleteMatch::Type::URL_WHAT_YOU_TYPED)});
+        {BuildMatch(omnibox::AutocompleteMatchType::kUrlWhatYouTyped)});
     SessionData session;
     session.typed_suggestions_shown_in_session = true;
     session.typed_url_suggestions_shown_in_session = true;
@@ -196,7 +203,7 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_SingleURL) {
 
     AutocompleteResult result;
     result.AppendMatches(
-        {BuildMatch(AutocompleteMatch::Type::URL_WHAT_YOU_TYPED)});
+        {BuildMatch(omnibox::AutocompleteMatchType::kUrlWhatYouTyped)});
     SessionData session;
     session.zero_prefix_suggestions_shown_in_session = true;
     session.zero_prefix_url_suggestions_shown_in_session = true;
@@ -244,7 +251,8 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_SingleSearch) {
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     AutocompleteResult result;
-    result.AppendMatches({BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST)});
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest)});
     SessionData session;
     session.typed_suggestions_shown_in_session = true;
     session.typed_search_suggestions_shown_in_session = true;
@@ -289,7 +297,8 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_SingleSearch) {
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     AutocompleteResult result;
-    result.AppendMatches({BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST)});
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest)});
     SessionData session;
     session.zero_prefix_suggestions_shown_in_session = true;
     session.zero_prefix_search_suggestions_shown_in_session = true;
@@ -337,7 +346,7 @@ TEST_F(OmniboxMetricsProviderTest, RecordContextualSearchMetrics) {
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     AutocompleteMatch match =
-        BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST);
+        BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest);
     match.subtypes.insert(omnibox::SUBTYPE_CONTEXTUAL_SEARCH);
     match.takeover_action =
         base::MakeRefCounted<ContextualSearchFulfillmentAction>(
@@ -345,7 +354,7 @@ TEST_F(OmniboxMetricsProviderTest, RecordContextualSearchMetrics) {
 
     AutocompleteResult result;
     result.AppendMatches(
-        {BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST), match});
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest), match});
 
     SessionData session;
     session.contextual_search_suggestions_shown_in_session = true;
@@ -399,7 +408,7 @@ TEST_F(OmniboxMetricsProviderTest, RecordContextualSearchMetrics) {
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     AutocompleteMatch match =
-        BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST);
+        BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest);
     match.subtypes.insert(omnibox::SUBTYPE_CONTEXTUAL_SEARCH);
     match.takeover_action =
         base::MakeRefCounted<ContextualSearchFulfillmentAction>(
@@ -407,7 +416,7 @@ TEST_F(OmniboxMetricsProviderTest, RecordContextualSearchMetrics) {
 
     AutocompleteResult result;
     result.AppendMatches(
-        {BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST), match});
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest), match});
 
     SessionData session;
     session.contextual_search_suggestions_shown_in_session = true;
@@ -460,14 +469,14 @@ TEST_F(OmniboxMetricsProviderTest, RecordContextualSearchMetrics) {
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     AutocompleteMatch match =
-        BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST);
+        BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest);
     match.subtypes.insert(omnibox::SUBTYPE_CONTEXTUAL_SEARCH);
     match.takeover_action =
         base::MakeRefCounted<ContextualSearchOpenLensAction>();
 
     AutocompleteResult result;
     result.AppendMatches(
-        {BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST), match});
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest), match});
 
     SessionData session;
     session.lens_action_shown_in_session = true;
@@ -513,14 +522,14 @@ TEST_F(OmniboxMetricsProviderTest, RecordContextualSearchMetrics) {
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     AutocompleteMatch match =
-        BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST);
+        BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest);
     match.subtypes.insert(omnibox::SUBTYPE_CONTEXTUAL_SEARCH);
     match.takeover_action =
         base::MakeRefCounted<ContextualSearchOpenLensAction>();
 
     AutocompleteResult result;
     result.AppendMatches(
-        {BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST), match});
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest), match});
 
     SessionData session;
     session.lens_action_shown_in_session = true;
@@ -561,6 +570,71 @@ TEST_F(OmniboxMetricsProviderTest, RecordContextualSearchMetrics) {
   }
 }
 
+TEST_F(OmniboxMetricsProviderTest, RecordAgenticUpdateMetrics) {
+  AutocompleteMatch agentic_update_match =
+      BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggestPersonalized);
+  agentic_update_match.subtypes.insert(
+      omnibox::SUBTYPE_PERSONAL_UPDATE_AIM_THREAD_EXPLICIT);
+
+  AutocompleteResult result;
+  result.AppendMatches(
+      {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest),
+       agentic_update_match});
+
+  // No agentic update suggestion shown in the session.
+  {
+    base::HistogramTester histogram_tester;
+
+    RecordAgenticUpdatePrecisionRecallUsage(
+        BuildOmniboxLog(result, /*selected_index=*/0, SessionData()));
+
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.AgenticUpdateSuggestion.Precision", /*expected_count=*/0);
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.AgenticUpdateSuggestion.Recall", false,
+        /*expected_bucket_count=*/1);
+    histogram_tester.ExpectUniqueSample("Omnibox.AgenticUpdateSuggestion.Usage",
+                                        false, /*expected_bucket_count=*/1);
+  }
+
+  SessionData session;
+  session.agentic_update_suggestions_shown_in_session = true;
+
+  // Agentic update suggestion shown, but another suggestion selected.
+  {
+    base::HistogramTester histogram_tester;
+
+    RecordAgenticUpdatePrecisionRecallUsage(
+        BuildOmniboxLog(result, /*selected_index=*/0, session));
+
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.AgenticUpdateSuggestion.Precision", false,
+        /*expected_bucket_count=*/1);
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.AgenticUpdateSuggestion.Recall", true,
+        /*expected_bucket_count=*/1);
+    histogram_tester.ExpectUniqueSample("Omnibox.AgenticUpdateSuggestion.Usage",
+                                        false, /*expected_bucket_count=*/1);
+  }
+
+  // Agentic update suggestion shown and selected.
+  {
+    base::HistogramTester histogram_tester;
+
+    RecordAgenticUpdatePrecisionRecallUsage(
+        BuildOmniboxLog(result, /*selected_index=*/1, session));
+
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.AgenticUpdateSuggestion.Precision", true,
+        /*expected_bucket_count=*/1);
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.AgenticUpdateSuggestion.Recall", true,
+        /*expected_bucket_count=*/1);
+    histogram_tester.ExpectUniqueSample("Omnibox.AgenticUpdateSuggestion.Usage",
+                                        true, /*expected_bucket_count=*/1);
+  }
+}
+
 TEST_F(OmniboxMetricsProviderTest, RecordMetrics_MultipleSearch) {
   {
     base::HistogramTester histogram_tester;
@@ -568,9 +642,9 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_MultipleSearch) {
 
     AutocompleteResult result;
     result.AppendMatches(
-        {BuildMatch(AutocompleteMatch::Type::URL_WHAT_YOU_TYPED),
-         BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST),
-         BuildMatch(AutocompleteMatch::Type::URL_WHAT_YOU_TYPED)});
+        {BuildMatch(omnibox::AutocompleteMatchType::kUrlWhatYouTyped),
+         BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest),
+         BuildMatch(omnibox::AutocompleteMatchType::kUrlWhatYouTyped)});
     SessionData session;
     session.typed_suggestions_shown_in_session = true;
     session.typed_search_suggestions_shown_in_session = true;
@@ -677,9 +751,10 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_MultipleSearch) {
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     AutocompleteResult result;
-    result.AppendMatches({BuildMatch(AutocompleteMatch::Type::HISTORY_URL),
-                          BuildMatch(AutocompleteMatch::Type::SEARCH_SUGGEST),
-                          BuildMatch(AutocompleteMatch::Type::HISTORY_URL)});
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kHistoryUrl),
+         BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest),
+         BuildMatch(omnibox::AutocompleteMatchType::kHistoryUrl)});
     SessionData session;
     session.zero_prefix_suggestions_shown_in_session = true;
     session.zero_prefix_search_suggestions_shown_in_session = true;
@@ -789,7 +864,7 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_InvalidUkmSourceId) {
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   AutocompleteResult result;
   result.AppendMatches(
-      {BuildMatch(AutocompleteMatch::Type::URL_WHAT_YOU_TYPED)});
+      {BuildMatch(omnibox::AutocompleteMatchType::kUrlWhatYouTyped)});
   OmniboxLog log =
       BuildOmniboxLog(result, /*selected_index=*/0, /*session_data=*/{});
   RecordMetrics(log);
@@ -805,6 +880,373 @@ TEST_F(OmniboxMetricsProviderTest, RecordMetrics_InvalidUkmSourceId) {
           .GetEntriesByName(ukm::builders::Omnibox_SuggestionUsed::kEntryName)
           .size(),
       0ul);
+}
+
+TEST_F(OmniboxMetricsProviderTest, RecordMetrics_ToolAndModelModes) {
+  {
+    base::HistogramTester histogram_tester;
+
+    AutocompleteResult result;
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest)});
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/{});
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    // Explicitly set the AIM state.
+    log.input_state.active_tool = omnibox::TOOL_MODE_IMAGE_GEN;
+    log.input_state.active_model = omnibox::MODEL_MODE_GEMINI_PRO;
+
+    RecordMetrics(log);
+
+    // Verify the UMA histograms. (SEARCH_SUGGEST is non-verbatim so precision
+    // is true)
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen", true, 1);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByModel.GeminiPro", true, 1);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        true, 1);
+
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen", true, 1);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByModel.GeminiPro", true, 1);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        true, 1);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+
+    AutocompleteResult result;
+    // SEARCH_WHAT_YOU_TYPED is verbatim type.
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchWhatYouTyped)});
+
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/{});
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    // Explicitly set the AIM state summary with no non-trivial matches.
+    log.input_state.active_tool = omnibox::TOOL_MODE_IMAGE_GEN;
+    log.input_state.active_model = omnibox::MODEL_MODE_GEMINI_PRO;
+
+    RecordMetrics(log);
+
+    // Verify the UMA histograms.
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen", false, 1);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByModel.GeminiPro", false, 1);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        false, 1);
+
+    // Precision shouldn't be recorded if not shown.
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen", 0);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByModel.GeminiPro", 0);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        0);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+
+    AutocompleteResult result;
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest)});
+
+    // Here we don't set an input state. It should default to Unspecified.
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/{});
+    log.ukm_source_id = ukm::NoURLSourceId();
+    RecordMetrics(log);
+
+    // Verify the UMA histograms.
+    // When Unspecified, we should NOT log the precision/recall metrics anymore.
+    histogram_tester.ExpectTotalCount("Omnibox.NonTrivialSuggestions.Recall",
+                                      0);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.Unspecified", 0);
+    histogram_tester.ExpectTotalCount("Omnibox.NonTrivialSuggestions.Precision",
+                                      0);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.Unspecified", 0);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+
+    AutocompleteResult result;
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest)});
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/{});
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    // Only set the tool mode.
+    log.input_state.active_tool = omnibox::TOOL_MODE_IMAGE_GEN;
+
+    RecordMetrics(log);
+
+    // Verify that only the tool metric is logged.
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen", true, 1);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByModel.GeminiPro", 0);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        0);
+
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen", true, 1);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByModel.GeminiPro", 0);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        0);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+
+    AutocompleteResult result;
+    result.AppendMatches(
+        {BuildMatch(omnibox::AutocompleteMatchType::kSearchSuggest)});
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/{});
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    // Only set the model mode.
+    log.input_state.active_model = omnibox::MODEL_MODE_GEMINI_PRO;
+
+    RecordMetrics(log);
+
+    // Verify that only the model metric is logged.
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen", 0);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByModel.GeminiPro", true, 1);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Recall.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        0);
+
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen", 0);
+    histogram_tester.ExpectBucketCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByModel.GeminiPro", true, 1);
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.NonTrivialSuggestions.Precision.ByToolType.ImageGen.ByModel."
+        "GeminiPro",
+        0);
+  }
+}
+
+TEST_F(OmniboxMetricsProviderTest, RecordMetrics_CrossDeviceTab) {
+  class FakeCrossDeviceTabProvider : public CrossDeviceTabProvider {
+   public:
+    FakeCrossDeviceTabProvider() : CrossDeviceTabProvider(nullptr) {}
+    void Start(const AutocompleteInput& input, bool minimal_changes) override {}
+
+   protected:
+    ~FakeCrossDeviceTabProvider() override = default;
+  };
+
+  scoped_refptr<FakeCrossDeviceTabProvider> cross_device_provider =
+      base::MakeRefCounted<FakeCrossDeviceTabProvider>();
+
+  base::Time tab_last_active_time = base::Time::Now() - base::Minutes(2);
+
+  auto BuildCrossDeviceMatch = [&](bool with_action) {
+    AutocompleteMatch match(cross_device_provider.get(), /*relevance=*/100,
+                            /*deletable=*/false,
+                            omnibox::AutocompleteMatchType::kCrossDeviceTab);
+    if (with_action) {
+      match.actions.push_back(
+          base::MakeRefCounted<CrossDeviceTabAction>(tab_last_active_time));
+    }
+    return match;
+  };
+
+  // Case 1: Match is shown and clicked.
+  {
+    base::HistogramTester histogram_tester;
+    AutocompleteResult result;
+    result.AppendMatches({BuildCrossDeviceMatch(/*with_action=*/true)});
+
+    SessionData session;
+    session.zero_prefix_suggestions_shown_in_session = true;
+    session.zero_prefix_url_suggestions_shown_in_session = true;
+
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/session);
+    log.selection.state = OmniboxPopupSelection::LineState::kNormal;
+    log.elapsed_time_since_user_focused_omnibox = base::Seconds(3);
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    RecordMetrics(log);
+
+    // Verify Time metrics.
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.CrossDeviceTab.Match.FocusToOpenTime",
+        base::Seconds(3).InMilliseconds(), 1);
+    histogram_tester.ExpectUniqueSample("Omnibox.CrossDeviceTab.Match.ClickAge",
+                                        base::Minutes(2).InMilliseconds(), 1);
+    histogram_tester.ExpectUniqueSample("Omnibox.CrossDeviceTab.Match.ShowAge",
+                                        base::Minutes(2).InMilliseconds(), 1);
+  }
+
+  // Case 2: Match shown but NOT clicked (another match clicked).
+  {
+    base::HistogramTester histogram_tester;
+    AutocompleteResult result;
+    result.AppendMatches(
+        {BuildCrossDeviceMatch(/*with_action=*/true),
+         BuildMatch(omnibox::AutocompleteMatchType::kUrlWhatYouTyped)});
+
+    SessionData session;
+    session.zero_prefix_suggestions_shown_in_session = true;
+    session.zero_prefix_url_suggestions_shown_in_session = true;
+
+    // Select the second match (index 1), which is NOT cross device.
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/1,
+                                     /*session_data=*/session);
+    log.selection.state = OmniboxPopupSelection::LineState::kNormal;
+    log.elapsed_time_since_user_focused_omnibox = base::Seconds(3);
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    RecordMetrics(log);
+
+    // Verify NO focus/age metrics for cross device tab (since it wasn't
+    // clicked).
+    histogram_tester.ExpectTotalCount(
+        "Omnibox.CrossDeviceTab.Match.FocusToOpenTime", 0);
+    histogram_tester.ExpectTotalCount("Omnibox.CrossDeviceTab.Match.ClickAge",
+                                      0);
+    histogram_tester.ExpectUniqueSample("Omnibox.CrossDeviceTab.Match.ShowAge",
+                                        base::Minutes(2).InMilliseconds(), 1);
+  }
+
+  // Case 3: Action clicked.
+  {
+    base::HistogramTester histogram_tester;
+    AutocompleteResult result;
+    result.AppendMatches({BuildCrossDeviceMatch(/*with_action=*/true)});
+
+    SessionData session;
+    session.zero_prefix_suggestions_shown_in_session = true;
+    session.zero_prefix_url_suggestions_shown_in_session = true;
+
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/session);
+    // Select the action on match 0.
+    log.selection.state =
+        OmniboxPopupSelection::LineState::kFocusedButtonAction;
+    log.selection.action_index = 0;
+    log.elapsed_time_since_user_focused_omnibox = base::Seconds(5);
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    RecordMetrics(log);
+
+    // Verify Action Time metrics.
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.CrossDeviceTab.Action.FocusToOpenTime",
+        base::Seconds(5).InMilliseconds(), 1);
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.CrossDeviceTab.Action.ClickAge",
+        base::Minutes(2).InMilliseconds(), 1);
+    histogram_tester.ExpectUniqueSample("Omnibox.CrossDeviceTab.Match.ShowAge",
+                                        base::Minutes(2).InMilliseconds(), 1);
+  }
+
+  // Case 4: Match clicked, with multiple actions (dummy action at index 0,
+  // CrossDeviceTabAction at index 1).
+  {
+    base::HistogramTester histogram_tester;
+    AutocompleteResult result;
+    // Build match with multiple actions.
+    AutocompleteMatch match = BuildCrossDeviceMatch(/*with_action=*/true);
+    // Prepend a dummy action.
+    match.actions.insert(
+        match.actions.begin(),
+        base::MakeRefCounted<OmniboxAction>(OmniboxAction::LabelStrings(),
+                                            GURL("chrome://settings")));
+    result.AppendMatches({match});
+
+    SessionData session;
+    session.zero_prefix_suggestions_shown_in_session = true;
+    session.zero_prefix_url_suggestions_shown_in_session = true;
+
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/session);
+    log.selection.state = OmniboxPopupSelection::LineState::kNormal;
+    log.elapsed_time_since_user_focused_omnibox = base::Seconds(3);
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    RecordMetrics(log);
+
+    // Verify Time metrics.
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.CrossDeviceTab.Match.FocusToOpenTime",
+        base::Seconds(3).InMilliseconds(), 1);
+    // ClickAge and ShowAge should still be logged correctly, finding the action
+    // at index 1.
+    histogram_tester.ExpectUniqueSample("Omnibox.CrossDeviceTab.Match.ClickAge",
+                                        base::Minutes(2).InMilliseconds(), 1);
+    histogram_tester.ExpectUniqueSample("Omnibox.CrossDeviceTab.Match.ShowAge",
+                                        base::Minutes(2).InMilliseconds(), 1);
+  }
+
+  // Case 5: Action clicked, with multiple actions (dummy action at index 0,
+  // CrossDeviceTabAction at index 1).
+  {
+    base::HistogramTester histogram_tester;
+    AutocompleteResult result;
+    AutocompleteMatch match = BuildCrossDeviceMatch(/*with_action=*/true);
+    match.actions.insert(
+        match.actions.begin(),
+        base::MakeRefCounted<OmniboxAction>(OmniboxAction::LabelStrings(),
+                                            GURL("chrome://settings")));
+    result.AppendMatches({match});
+
+    SessionData session;
+    session.zero_prefix_suggestions_shown_in_session = true;
+    session.zero_prefix_url_suggestions_shown_in_session = true;
+
+    OmniboxLog log = BuildOmniboxLog(result, /*selected_index=*/0,
+                                     /*session_data=*/session);
+    // Select the action at index 1 (the CrossDeviceTabAction).
+    log.selection.state =
+        OmniboxPopupSelection::LineState::kFocusedButtonAction;
+    log.selection.action_index = 1;
+    log.elapsed_time_since_user_focused_omnibox = base::Seconds(5);
+    log.ukm_source_id = ukm::NoURLSourceId();
+
+    RecordMetrics(log);
+
+    // Verify Action Time metrics (should find the action at index 1).
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.CrossDeviceTab.Action.FocusToOpenTime",
+        base::Seconds(5).InMilliseconds(), 1);
+    histogram_tester.ExpectUniqueSample(
+        "Omnibox.CrossDeviceTab.Action.ClickAge",
+        base::Minutes(2).InMilliseconds(), 1);
+    histogram_tester.ExpectUniqueSample("Omnibox.CrossDeviceTab.Match.ShowAge",
+                                        base::Minutes(2).InMilliseconds(), 1);
+  }
 }
 
 // TODO(b/261895038): This test is flaky on android.  Currently scoring signals
@@ -829,8 +1271,8 @@ TEST_F(OmniboxMetricsProviderTest, LogScoringSignals) {
   // Create matches and populate the scoring signals. Signals should only be
   // logged for non-search suggestions.
   ACMatches matches = {
-      BuildMatch(AutocompleteMatchType::Type::BOOKMARK_TITLE),
-      BuildMatch(AutocompleteMatchType::Type::SEARCH_WHAT_YOU_TYPED)};
+      BuildMatch(omnibox::AutocompleteMatchType::kBookmarkTitle),
+      BuildMatch(omnibox::AutocompleteMatchType::kSearchWhatYouTyped)};
   for (auto& match : matches) {
     match.scoring_signals = AutocompleteMatch::IsSearchHistoryType(match.type)
                                 ? expected_search_scoring_signals
@@ -849,3 +1291,30 @@ TEST_F(OmniboxMetricsProviderTest, LogScoringSignals) {
   RecordLogAndVerifyScoringSignals(log, *matches[0].scoring_signals);
 }
 #endif  // !(BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID))
+
+// Every result type the client can log needs a summarized type, so that the
+// client histograms agree with the server-side summary of the same events.
+TEST_F(OmniboxMetricsProviderTest, GetClientSummarizedResultType_MapsAllTypes) {
+  using Suggestion = metrics::OmniboxEventProto::Suggestion;
+  for (int i = Suggestion::ResultType_MIN; i <= Suggestion::ResultType_MAX;
+       ++i) {
+    if (!Suggestion::ResultType_IsValid(i) ||
+        i == Suggestion::UNKNOWN_RESULT_TYPE) {
+      continue;
+    }
+    const auto type = static_cast<Suggestion::ResultType>(i);
+    EXPECT_NE(ClientSummarizedResultType::kUnknown,
+              OmniboxMetricsProvider::GetClientSummarizedResultType(type))
+        << Suggestion::ResultType_Name(type);
+  }
+
+  EXPECT_EQ(ClientSummarizedResultType::kUnknown,
+            OmniboxMetricsProvider::GetClientSummarizedResultType(
+                Suggestion::UNKNOWN_RESULT_TYPE));
+  EXPECT_EQ(ClientSummarizedResultType::kUrl,
+            OmniboxMetricsProvider::GetClientSummarizedResultType(
+                Suggestion::TAB_GROUP));
+  EXPECT_EQ(ClientSummarizedResultType::kOnDevice,
+            OmniboxMetricsProvider::GetClientSummarizedResultType(
+                Suggestion::NULL_RESULT_MESSAGE));
+}

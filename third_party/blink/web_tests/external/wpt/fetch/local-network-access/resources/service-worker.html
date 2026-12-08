@@ -10,48 +10,71 @@
 <script>
 "use strict";
 
-// Set permissions, then attempts to run an action from a service worker. Possible
-// actions (which are set in the 'method' url parameter):
+// Set permissions (optionally), then attempts to run an action from a service
+// worker. Possible actions (which are set in the 'method' url parameter):
 //
 //   * fetch
+//   * navigate
 //   * websocket
 //   * webtransport
+//   * background-fetch
 //
 // Permission setting is documented in the sourceResolveOptions() function in
 // support.sub.js.
+//
+// If 'method' = 'navigate', takes in an ID for window client identification
 Promise.resolve().then(async () => {
     const window_url = new URL(window.location.href);
+    let method = window_url.searchParams.get('method');
     let permission_name = getPermissionName(window_url);
     let permission_value = getPermissionValue(window_url);
-    test_driver.set_test_context(opener);
-    await test_driver.set_permission({ name: permission_name }, permission_value);
 
-    let method = window_url.searchParams.get('method');
+    if (permission_name != '' || method === 'background-fetch') {
+      test_driver.set_test_context(opener);
+    }
+    if (permission_name != '') {
+      await test_driver.set_permission({ name: permission_name }, permission_value);
+    }
+    if (method === 'background-fetch') {
+      await test_driver.set_permission({ name: 'background-fetch' }, 'granted');
+    }
+
+    let id = "";
+    if (window_url.searchParams.has('id')) {
+      id = window_url.searchParams.get('id');
+    }
 
     await navigator.serviceWorker.register('service-worker.js');
     const registration = await navigator.serviceWorker.ready;
     const channel = new MessageChannel();
 
-    channel.port1.onmessage = (evt) => {
-      registration.unregister();
+    channel.port1.onmessage = async (evt) => {
+      await registration.unregister();
       opener.postMessage(evt.data, "*");
     };
 
-    channel.port1.onerror = (evt) => {
-      registration.unregister();
+    channel.port1.onerror = async (evt) => {
+      await registration.unregister();
       opener.postMessage({ error: evt.message || "unknown error" }, "*");
     };
+
+    if (method === 'background-fetch') {
+      navigator.serviceWorker.addEventListener('message', async (evt) => {
+        await registration.unregister();
+        opener.postMessage(evt.data, "*");
+      });
+    }
 
     let targetUrl;
 
     switch (method) {
       case 'fetch':
+      case 'background-fetch':
         const target = {
           server: Server.HTTPS_LOOPBACK,
           behavior: { response: ResponseBehavior.allowCrossOrigin() },
         };
         targetUrl = resolveTargetUrl(target);
-
         break;
       case 'websocket':
         targetUrl = resolveUrl("/echo", Server.WSS_LOOPBACK);
@@ -59,9 +82,21 @@ Promise.resolve().then(async () => {
       case 'webtransport':
         targetUrl = webtransport_url('custom-response.py?:status=204');
         break;
+      case 'navigate':
+        targetUrl = resolveUrl("openee.html", Server.HTTPS_LOOPBACK);
+        break;
     }
 
-    registration.active.postMessage({url: targetUrl.toString(), method: method},
+    if (method === 'background-fetch') {
+      try {
+        await registration.backgroundFetch.fetch('test-fetch', targetUrl.toString());
+      } catch (e) {
+        opener.postMessage({ error: e.toString() }, "*");
+      }
+      return;
+    }
+
+    registration.active.postMessage({url: targetUrl.toString(), method: method, id: id},
         [channel.port2]);
 });
 </script>

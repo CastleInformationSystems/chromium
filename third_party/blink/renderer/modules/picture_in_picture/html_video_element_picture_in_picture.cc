@@ -70,25 +70,6 @@ bool HTMLVideoElementPictureInPicture::FastHasAttribute(
 }
 
 // static
-void HTMLVideoElementPictureInPicture::SetBooleanAttribute(
-    HTMLVideoElement& element,
-    const QualifiedName& name,
-    bool value) {
-  DCHECK(name == html_names::kDisablepictureinpictureAttr);
-  element.SetBooleanAttribute(name, value);
-
-  Document& document = element.GetDocument();
-  TreeScope& scope = element.GetTreeScope();
-  PictureInPictureController& controller =
-      PictureInPictureController::From(document);
-
-  if (name == html_names::kDisablepictureinpictureAttr && value &&
-      controller.PictureInPictureElement(scope) == &element) {
-    controller.ExitPictureInPicture(&element, nullptr);
-  }
-}
-
-// static
 void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
     HTMLVideoElement& element,
     ExceptionState& exception_state) {
@@ -136,8 +117,20 @@ void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
   // `kFrameDetached`.
   LocalFrame* frame = document.GetFrame();
   DCHECK(frame);
-  if (!controller.PictureInPictureElement() &&
-      !LocalFrame::ConsumeTransientUserActivation(frame)) {
+
+  // Picture-in-Picture can also be authorized by the Picture-in-Picture request
+  // token (for example, during `MediaSession` `enterpictureinpicture`), which
+  // is consumed immediately here. If either is present, both are consumed to
+  // avoid leaving dangling activation or Picture-in-Picture request tokens.
+  if (controller.PictureInPictureElement()) {
+    return;
+  }
+
+  const bool consumed_pip_request_token =
+      controller.ConsumePictureInPictureRequestToken();
+  const bool consumed_user_activation =
+      LocalFrame::ConsumeTransientUserActivation(frame);
+  if (!consumed_pip_request_token && !consumed_user_activation) {
     exception_state.ThrowDOMException(DOMExceptionCode::kNotAllowedError,
                                       kUserGestureRequired);
   }

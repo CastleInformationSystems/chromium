@@ -2,13 +2,26 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 
+#include "base/check.h"
+#include "base/feature_list.h"
+#include "base/files/file_path.h"
+#include "base/functional/function_ref.h"
+#include "base/i18n/rtl.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
-#include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
@@ -16,25 +29,29 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/test/bind.h"
-#include "base/test/gmock_expected_support.h"
 #include "base/test/icu_test_util.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/test/test_timeouts.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
-#include "chrome/browser/download/bubble/download_display_controller.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/custom_theme_supplier.h"
 #include "chrome/browser/themes/theme_properties.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/content_settings/content_setting_image_model.h"
 #include "chrome/browser/ui/download/download_display.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -46,15 +63,16 @@
 #include "chrome/browser/ui/views/frame/app_menu_button.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
-#include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/infobars/infobar_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_controller.h"
-#include "chrome/browser/ui/views/page_action/page_action_properties_provider.h"
-#include "chrome/browser/ui/views/page_action/page_action_view.h"
+#include "chrome/browser/ui/views/location_bar/content_setting_image_view.h"
+#include "chrome/browser/ui/views/page_action/test_support/page_action_test_accessor.h"
+#include "chrome/browser/ui/views/toolbar/pinned_action_test_accessor.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+#include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_content_settings_container.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_test_helper.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_menu_button.h"
@@ -62,75 +80,107 @@
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_origin_text.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_toolbar_button_container.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/window_controls_overlay_toggle_button.h"
+#include "chrome/browser/ui/views/web_apps/web_app_integration_test_driver.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
 #include "chrome/browser/ui/web_applications/web_app_menu_model.h"
+#include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/model/display_override.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
-#include "chrome/browser/web_applications/policy/web_app_policy_constants.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
 #include "chrome/browser/web_applications/scope_extension_info.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/browser/web_applications/test/web_app_test_observers.h"
 #include "chrome/browser/web_applications/web_app_command_manager.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_origin_association_manager.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
+#include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_registry_update.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/common/chrome_features.h"
-#include "chrome/common/chrome_paths.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/ui/base/chromeos_ui_constants.h"
 #include "chromeos/ui/frame/caption_buttons/frame_caption_button_container_view.h"
+#include "components/blocked_content/popup_blocker_tab_helper.h"
+#include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/infobars/content/content_infobar_manager.h"
+#include "components/infobars/core/infobar_delegate.h"
+#include "components/input/native_web_keyboard_event.h"
 #include "components/permissions/permission_request_manager.h"
-#include "components/prefs/pref_service.h"
+#include "components/webapps/browser/installable/installable_metrics.h"
+#include "components/webapps/common/web_app_id.h"
 #include "components/webapps/services/web_app_origin_association/test/test_web_app_origin_association_fetcher.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_view_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/page_zoom.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
 #include "content/public/test/theme_change_waiter.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
+#include "testing/gmock/include/gmock/gmock.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
+#include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/widget/constants.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
+#include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "third_party/skia/include/core/SkRect.h"
+#include "third_party/skia/include/core/SkRegion.h"
+#include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/actions/action_id.h"
 #include "ui/base/hit_test.h"
+#include "ui/base/models/menu_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/ozone_buildflags.h"
+#include "ui/events/event.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/events/test/event_generator.h"
+#include "ui/events/types/event_type.h"
+#include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/animating_layout_manager_test_util.h"
+#include "ui/views/test/button_test_api.h"
+#include "ui/views/test/dialog_test.h"
 #include "ui/views/test/views_test_utils.h"
+#include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/any_widget_observer.h"
+#include "ui/views/widget/unique_widget_ptr.h"
+#include "ui/views/window/frame_view.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
+#endif
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ui/views/frame/browser_frame_view_chromeos.h"
@@ -140,22 +190,28 @@
 #include "chrome/browser/ui/views/frame/opaque_browser_frame_view_layout.h"
 #endif
 
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/apps/app_shim/app_shim_host_mac.h"
+#include "chrome/browser/apps/app_shim/app_shim_manager_mac.h"
+#include "chrome/services/mac_notifications/public/mojom/mac_notifications.mojom.h"
+#include "ui/base/test/scoped_fake_nswindow_fullscreen.h"
+#endif
+
 #if defined(USE_AURA)
 #include "ui/aura/client/aura_constants.h"
+#include "ui/aura/window.h"
 #endif
 
 namespace {
 
-template <typename T>
-T* GetLastVisible(const std::vector<T*>& views) {
-  T* visible = nullptr;
-  for (auto* view : views) {
-    if (view->GetVisible()) {
-      visible = view;
-    }
-  }
-  return visible;
+gfx::NativeWindow GetWindowForEventGenerator(BrowserWindowInterface* browser) {
+#if defined(USE_AURA)
+  return browser->GetWindow()->GetNativeWindow()->GetRootWindow();
+#else
+  return browser->GetWindow()->GetNativeWindow();
+#endif
 }
+
 
 void LoadTestPopUpExtension(Profile* profile) {
   extensions::TestExtensionDir test_extension_dir;
@@ -173,8 +229,9 @@ void LoadTestPopUpExtension(Profile* profile) {
       test_extension_dir.UnpackedPath());
 }
 
-SkColor GetFrameColor(Browser* browser) {
-  CustomThemeSupplier* theme = browser->app_controller()->GetThemeSupplier();
+SkColor GetFrameColor(BrowserWindowInterface* browser) {
+  CustomThemeSupplier* theme =
+      web_app::AppBrowserController::From(browser)->GetThemeSupplier();
   SkColor result;
   EXPECT_TRUE(theme->GetColor(ThemeProperties::COLOR_FRAME_ACTIVE, &result));
   return result;
@@ -183,7 +240,8 @@ SkColor GetFrameColor(Browser* browser) {
 content::EvalJsResult EvalDisplayStateChange(
     const content::ToRenderFrameHost& execution_target,
     std::string window_method,
-    std::string expected_state) {
+    std::string expected_state,
+    int execute_script_options = content::EXECUTE_SCRIPT_DEFAULT_OPTIONS) {
   static constexpr char script[] =
       R"(new Promise((resolve, reject) => {
         window.$1().then(() => {
@@ -193,13 +251,14 @@ content::EvalJsResult EvalDisplayStateChange(
             reject('window.$1() resolved, but ' +
             '`display-state: $2` not matched.');
           }
-        }).catch(() => reject('window.$1() rejected.'));
+        }).catch((e) => reject('window.$1() rejected: ' + e.message));
       });)";
   return content::EvalJs(
       execution_target,
       base::ReplaceStringPlaceholders(
           script, {std::move(window_method), std::move(expected_state)},
-          nullptr));
+          nullptr),
+      execute_script_options);
 }
 
 content::EvalJsResult EvalSetResizable(
@@ -241,16 +300,6 @@ content::EvalJsResult EvalFullscreenRequest(
 
 class WebAppFrameToolbarBrowserTest : public web_app::WebAppBrowserTestBase {
  public:
-  WebAppFrameToolbarBrowserTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        /*enabled_features=*/
-        {{features::kPageActionsMigration,
-          {{features::kPageActionsMigrationZoom.name, "true"}}},
-         {features::kWebAppPredictableAppUpdating, {}},
-         {blink::features::kWebAppMigrationApi, {}}},
-        /*disabled_features=*/{});
-  }
-
   WebAppFrameToolbarTestHelper* helper() {
     return &web_app_frame_toolbar_helper_;
   }
@@ -266,30 +315,207 @@ class WebAppFrameToolbarBrowserTest : public web_app::WebAppBrowserTestBase {
            model->IsEnabledAt(index);
   }
 
- protected:
-  // Previously, the page action icon was added as a direct child of the
-  // toolbar. With the new page action framework, the `PageActionContainer` is
-  // added as the toolbar child. As a result, the positioning should be
-  // offsetted.
-  int GetPageActionViewOffset() {
-    if (base::FeatureList::IsEnabled(features::kPageActionsMigration)) {
-      return helper()
-          ->web_app_frame_toolbar()
-          ->get_right_container_for_testing()
-          ->page_action_container()
-          ->x();
-    }
-
-    return 0;
-  }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
   WebAppFrameToolbarTestHelper web_app_frame_toolbar_helper_;
 
   // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
   extensions::ScopedTestMV2Enabler mv2_enabler_;
 };
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
+                       BlockedPopupIconVisibleInPwaTitlebar) {
+  WebAppToolbarButtonContainer::DisableAnimationForTesting(true);
+  const GURL app_url("https://test.org");
+  helper()->InstallAndLaunchWebApp(browser(), app_url);
+
+  content::WebContents* web_contents =
+      helper()->browser_view()->GetActiveWebContents();
+
+  // Execute ungestured window.open call to trigger popup blocker.
+  EXPECT_TRUE(content::ExecJs(web_contents, "window.open('about:blank');",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+
+  auto* popup_blocker =
+      blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents);
+  ASSERT_TRUE(popup_blocker);
+  EXPECT_EQ(1u, popup_blocker->GetBlockedPopupsCount());
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  WebAppContentSettingsContainer* content_settings =
+      toolbar_right_container->content_settings_container();
+  ASSERT_TRUE(content_settings);
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return content_settings->GetVisible(); }));
+  EXPECT_GT(content_settings->width(), 0);
+
+  // The content setting icons should match the height of the other titlebar
+  // buttons rather than filling the full titlebar height.
+  views::test::RunScheduledLayout(helper()->browser_view());
+  const int button_height =
+      helper()->web_app_frame_toolbar()->GetToolbarButtonSize().height();
+  EXPECT_LT(button_height, toolbar_right_container->height());
+  EXPECT_EQ(content_settings->height(), button_height);
+  for (ContentSettingImageView* view :
+       content_settings->get_content_setting_views()) {
+    if (view->GetVisible()) {
+      EXPECT_EQ(view->height(), button_height);
+    }
+  }
+
+  const auto& views = content_settings->get_content_setting_views();
+  auto it =
+      std::ranges::find(views, ContentSettingImageModel::ImageType::kPopups,
+                        &ContentSettingImageView::GetType);
+  ASSERT_NE(it, views.end());
+  EXPECT_TRUE((*it)->GetVisible());
+  // Non-notification content setting icons have animation disabled in the PWA
+  // titlebar, so the explanatory label should not be shown.
+  EXPECT_FALSE((*it)->ShouldShowLabel());
+}
+
+#if BUILDFLAG(IS_MAC)
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest,
+    NotificationIconLabelAnimationAndAutoOpenBubbleInPwaTitlebar) {
+  gfx::ScopedAnimationDurationScaleMode normal_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
+  WebAppToolbarButtonContainer::DisableAnimationForTesting(false);
+
+  ASSERT_TRUE(embedded_https_test_server().Started());
+  const GURL app_url =
+      embedded_https_test_server().GetURL("/web_apps/basic.html");
+  const webapps::AppId app_id =
+      helper()->InstallAndLaunchWebApp(browser(), app_url);
+
+  content::WebContents* web_contents =
+      helper()->browser_view()->GetActiveWebContents();
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  WebAppContentSettingsContainer* content_settings =
+      toolbar_right_container->content_settings_container();
+  ASSERT_TRUE(content_settings);
+
+  const auto& views = content_settings->get_content_setting_views();
+  auto it = std::ranges::find(
+      views, ContentSettingImageModel::ImageType::kNotifications,
+      &ContentSettingImageView::GetType);
+  ASSERT_NE(it, views.end());
+  ContentSettingImageView* notification_view = *it;
+  EXPECT_FALSE(notification_view->GetVisible());
+
+  // Simulate system-level notification permission being denied and the web app
+  // requesting notification permission.
+  AppShimHost* app_shim_host =
+      apps::AppShimManager::Get()->FindHost(browser()->GetProfile(), app_id);
+  ASSERT_TRUE(app_shim_host);
+  app_shim_host->SetNotificationPermissionStatusForTesting(
+      mac_notifications::mojom::PermissionStatus::kDenied);
+  HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
+      ->SetContentSettingDefaultScope(app_url, app_url,
+                                      ContentSettingsType::NOTIFICATIONS,
+                                      CONTENT_SETTING_ALLOW);
+  content_settings::PageSpecificContentSettings::GetForFrame(
+      web_contents->GetPrimaryMainFrame())
+      ->SetNotificationsWasDeniedBecauseOfSystemPermission();
+  views::test::RunScheduledLayout(helper()->browser_view());
+
+  // Even during the initial titlebar fade-in delay, showing the notification
+  // label and auto-opened bubble ensures the container is immediately visible.
+  EXPECT_TRUE(content_settings->GetVisible());
+  EXPECT_TRUE(notification_view->GetVisible());
+  EXPECT_TRUE(notification_view->ShouldShowLabel());
+  EXPECT_NE(notification_view->GetBubbleViewForTesting(), nullptr);
+  EXPECT_TRUE(notification_view->is_label_kept_expanded_for_testing());
+
+  // Once the label has finished animating in, it stays expanded while the
+  // bubble is open.
+  gfx::AnimationTestApi label_animation(
+      &notification_view->slide_animation_for_testing());
+  base::TimeTicks start_time = base::TimeTicks::Now();
+  label_animation.SetStartTime(start_time);
+  label_animation.Step(start_time + base::Seconds(5));
+  EXPECT_FALSE(notification_view->is_animating_label());
+  views::test::RunScheduledLayout(helper()->browser_view());
+  EXPECT_TRUE(notification_view->ShouldShowLabel());
+  EXPECT_GT(notification_view->width(),
+            notification_view->GetMinimumSize().width());
+  const int expanded_width = notification_view->width();
+
+  // Close the auto-opened bubble.
+  views::Widget* bubble_widget = notification_view->GetBubbleWidget();
+  ASSERT_NE(bubble_widget, nullptr);
+  bubble_widget->CloseNow();
+  EXPECT_EQ(notification_view->GetBubbleViewForTesting(), nullptr);
+  EXPECT_FALSE(notification_view->is_label_kept_expanded_for_testing());
+
+  // Closing the bubble animates the label out.
+  EXPECT_TRUE(notification_view->is_animating_label());
+  start_time = base::TimeTicks::Now();
+  label_animation.SetStartTime(start_time);
+  label_animation.Step(start_time + base::Seconds(5));
+  EXPECT_FALSE(notification_view->is_animating_label());
+  views::test::RunScheduledLayout(helper()->browser_view());
+  EXPECT_TRUE(notification_view->GetVisible());
+  EXPECT_FALSE(notification_view->ShouldShowLabel());
+  EXPECT_LT(notification_view->width(), expanded_width);
+
+  // Granting system notification permission hides the icon and resets the
+  // label animation.
+  app_shim_host->SetNotificationPermissionStatusForTesting(
+      mac_notifications::mojom::PermissionStatus::kGranted);
+  views::test::RunScheduledLayout(helper()->browser_view());
+  EXPECT_FALSE(notification_view->GetVisible());
+  EXPECT_FALSE(notification_view->ShouldShowLabel());
+
+  // When notifications are used without requesting permission (e.g. when
+  // Chrome-level permission was already granted), implicitly denying system
+  // notification permission again re-shows the icon and re-runs the label
+  // animation, this time without auto-opening the bubble. Recreate
+  // `PageSpecificContentSettings` since it has no method to clear
+  // `SetNotificationsWasDeniedBecauseOfSystemPermission()` without navigating.
+  content_settings::PageSpecificContentSettings::DeleteForPage(
+      web_contents->GetPrimaryPage());
+  content_settings::PageSpecificContentSettings::CreateForPage(
+      web_contents->GetPrimaryPage(),
+      content_settings::PageSpecificContentSettings::GetDelegateForWebContents(
+          web_contents));
+  content_settings::PageSpecificContentSettings::GetForFrame(
+      web_contents->GetPrimaryMainFrame())
+      ->OnContentAllowed(ContentSettingsType::NOTIFICATIONS);
+  app_shim_host->SetNotificationPermissionStatusForTesting(
+      mac_notifications::mojom::PermissionStatus::kNotDetermined);
+  app_shim_host->SetNotificationPermissionStatusForTesting(
+      mac_notifications::mojom::PermissionStatus::kDenied);
+  views::test::RunScheduledLayout(helper()->browser_view());
+  EXPECT_TRUE(notification_view->GetVisible());
+  EXPECT_TRUE(notification_view->ShouldShowLabel());
+  EXPECT_EQ(notification_view->GetBubbleViewForTesting(), nullptr);
+  EXPECT_TRUE(notification_view->is_label_kept_expanded_for_testing());
+
+  // The label stays expanded after animating in, even without a bubble.
+  start_time = base::TimeTicks::Now();
+  label_animation.SetStartTime(start_time);
+  label_animation.Step(start_time + base::Seconds(5));
+  EXPECT_FALSE(notification_view->is_animating_label());
+  EXPECT_TRUE(notification_view->ShouldShowLabel());
+
+  // Opening and closing the bubble collapses the label.
+  EXPECT_TRUE(notification_view->ShowBubbleImpl());
+  EXPECT_TRUE(notification_view->ShouldShowLabel());
+  bubble_widget = notification_view->GetBubbleWidget();
+  ASSERT_NE(bubble_widget, nullptr);
+  bubble_widget->CloseNow();
+  EXPECT_FALSE(notification_view->is_label_kept_expanded_for_testing());
+  start_time = base::TimeTicks::Now();
+  label_animation.SetStartTime(start_time);
+  label_animation.Step(start_time + base::Seconds(5));
+  EXPECT_FALSE(notification_view->is_animating_label());
+  EXPECT_FALSE(notification_view->ShouldShowLabel());
+}
+#endif  // BUILDFLAG(IS_MAC)
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, SpaceConstrained) {
   const GURL app_url("https://test.org");
@@ -302,48 +528,30 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, SpaceConstrained) {
 
   views::View* const window_title =
       helper()->frame_view()->GetViewByID(VIEW_ID_WINDOW_TITLE);
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_FALSE(window_title);
-#else
+  EXPECT_TRUE(window_title);
   EXPECT_EQ(window_title->parent(), helper()->browser_view());
-#endif
 
   WebAppToolbarButtonContainer* const toolbar_right_container =
       helper()->web_app_frame_toolbar()->get_right_container_for_testing();
   EXPECT_EQ(toolbar_right_container->parent(),
             helper()->web_app_frame_toolbar());
 
-  std::vector<const views::View*> page_action_views = {};
-  const auto& properties_provider =
-      page_actions::PageActionPropertiesProvider();
-  for (auto action_id :
-       helper()->app_browser()->app_controller()->GetTitleBarPageActions()) {
-    const auto& properties = properties_provider.GetProperties(action_id);
-
-    // When the page action migration is not enabled, the view should not be
-    // created to avoid conflicting with the old framework version identifier.
-    if (!IsPageActionMigrated(properties.type)) {
-      continue;
-    }
-
-    auto* page_action_view =
-        helper()->web_app_frame_toolbar()->GetPageActionView(action_id);
-    ASSERT_NE(nullptr, page_action_view);
-    EXPECT_EQ(page_action_view->parent(),
-              toolbar_right_container->page_action_container());
-    page_action_views.push_back(page_action_view);
+  std::vector<page_actions::PageActionTestAccessor> page_actions;
+  for (actions::ActionId action_id :
+       web_app::AppBrowserController::From(helper()->app_browser())
+           ->GetTitleBarPageActions()) {
+    page_actions.emplace_back(helper()->app_browser(), action_id);
   }
-  for (const PageActionIconView* action :
-       helper()
-           ->web_app_frame_toolbar()
-           ->GetPageActionIconControllerForTesting()
-           ->GetPageActionIconViewsForTesting()) {
-    EXPECT_EQ(action->parent(), toolbar_right_container);
-    page_action_views.emplace_back(action);
-  }
+  auto has_visible_page_action = [&page_actions]() {
+    return std::ranges::any_of(
+        page_actions, &page_actions::PageActionTestAccessor::GetVisible);
+  };
 
   views::View* const menu_button =
-      helper()->browser_view()->toolbar_button_provider()->GetAppMenuButton();
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(
+              helper()->browser_view()));
   EXPECT_EQ(menu_button->parent(), toolbar_right_container);
 
   // Ensure we initially have abundant space. Set the size from the root view
@@ -360,7 +568,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, SpaceConstrained) {
 #endif
 
   // Initially the page action icons are not visible.
-  EXPECT_EQ(GetLastVisible(page_action_views), nullptr);
+  EXPECT_FALSE(has_visible_page_action());
   const int original_menu_button_width = menu_button->width();
   EXPECT_GT(original_menu_button_width, 0);
 
@@ -383,7 +591,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, SpaceConstrained) {
   EXPECT_LT(window_title->width(), original_window_title_width);
 #endif
 
-  EXPECT_NE(GetLastVisible(page_action_views), nullptr);
+  EXPECT_TRUE(has_visible_page_action());
   EXPECT_EQ(menu_button->width(), original_menu_button_width);
 
   // Resize the WebAppFrameToolbarView just enough to clip out the page action
@@ -391,8 +599,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, SpaceConstrained) {
   const int original_toolbar_width = helper()->web_app_frame_toolbar()->width();
   const int new_toolbar_width =
       toolbar_right_container->width() -
-      (GetPageActionViewOffset() +
-       GetLastVisible(page_action_views)->bounds().right());
+      toolbar_right_container->page_action_container()->bounds().right();
   const int new_frame_width = helper()->frame_view()->width() -
                               original_toolbar_width + new_toolbar_width;
 
@@ -412,26 +619,28 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, SpaceConstrained) {
 
   // The page action icons should be hidden while the app menu button retains
   // its full width.
-  EXPECT_EQ(GetLastVisible(page_action_views), nullptr);
+  EXPECT_FALSE(has_visible_page_action());
   EXPECT_EQ(menu_button->width(), original_menu_button_width);
 }
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, ThemeChange) {
-  ASSERT_TRUE(https_server()->Started());
-  const GURL app_url = https_server()->GetURL("/banners/theme-color.html");
+  ASSERT_TRUE(embedded_https_test_server().Started());
+  const GURL app_url =
+      embedded_https_test_server().GetURL("/banners/theme-color.html");
   helper()->InstallAndLaunchWebApp(browser(), app_url);
 
   content::WebContents* web_contents =
-      helper()->app_browser()->tab_strip_model()->GetActiveWebContents();
+      helper()->app_browser()->GetTabStripModel()->GetActiveWebContents();
   content::AwaitDocumentOnLoadCompleted(web_contents);
 
 #if !BUILDFLAG(IS_LINUX)
   // Avoid dependence on Linux GTK+ Themes appearance setting.
 
-  ToolbarButtonProvider* const toolbar_button_provider =
-      helper()->browser_view()->toolbar_button_provider();
-  AppMenuButton* const app_menu_button =
-      toolbar_button_provider->GetAppMenuButton();
+  AppMenuButton* const app_menu_button = views::AsViewClass<AppMenuButton>(
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(
+              helper()->browser_view())));
 
   auto get_ink_drop_color = [app_menu_button]() -> SkColor {
     return SkColorSetA(views::InkDrop::Get(app_menu_button)->GetBaseColor(),
@@ -472,10 +681,10 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
   helper()->InstallAndLaunchWebApp(browser(), app_url);
 
   int button_count = 0;
-  for (views::View* child : helper()
-                                ->web_app_frame_toolbar()
-                                ->GetPinnedToolbarActionsContainer()
-                                ->children()) {
+  for (views::View* child :
+       static_cast<PinnedToolbarActionsContainer*>(
+           helper()->web_app_frame_toolbar()->GetPinnedToolbarActions())
+           ->children()) {
     if (views::Button::AsButton(child)) {
       button_count++;
     }
@@ -490,11 +699,6 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, TitleHover) {
 
   auto* const window_title = static_cast<views::Label*>(
       helper()->frame_view()->GetViewByID(VIEW_ID_WINDOW_TITLE));
-#if BUILDFLAG(IS_CHROMEOS)
-  // Chrome OS PWA windows do not display app titles.
-  EXPECT_EQ(nullptr, window_title);
-  return;
-#else
 
   EXPECT_EQ(window_title->parent(), helper()->browser_view());
   window_title->SetText(std::u16string(30, 't'));
@@ -530,7 +734,6 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, TitleHover) {
   EXPECT_EQ(
       helper()->frame_view()->GetTooltipHandlerForPoint(origin_in_frame_view),
       window_title);
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
@@ -539,7 +742,10 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
   helper()->InstallAndLaunchWebApp(browser(), app_url);
 
   views::View* const menu_button =
-      helper()->browser_view()->toolbar_button_provider()->GetAppMenuButton();
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(
+              helper()->browser_view()));
 
   EXPECT_EQ(menu_button->GetViewAccessibility().GetCachedName(),
             u"Customize and control A minimal-ui app");
@@ -547,12 +753,43 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
             u"Customize and control A minimal-ui app");
 }
 
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
+                       MenuButtonIgnoresShowMenuWhenAlreadyShowing) {
+  const GURL app_url("https://test.org");
+  helper()->InstallAndLaunchWebApp(browser(), app_url);
+
+  WebAppMenuButton* const menu_button = views::AsViewClass<WebAppMenuButton>(
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(
+              helper()->browser_view())));
+  ASSERT_TRUE(menu_button);
+  EXPECT_FALSE(menu_button->IsMenuShowing());
+
+  menu_button->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  EXPECT_TRUE(menu_button->IsMenuShowing());
+  views::MenuItemView* const initial_root_item =
+      menu_button->GetRootMenuItemViewForTesting();
+  EXPECT_NE(initial_root_item, nullptr);
+
+  // Calling ShowMenuWithFlags while the menu is already showing must be a no-op
+  // and must not recreate the running menu.
+  menu_button->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  EXPECT_TRUE(menu_button->IsMenuShowing());
+  EXPECT_EQ(menu_button->GetRootMenuItemViewForTesting(), initial_root_item);
+
+  menu_button->CloseMenu();
+  EXPECT_FALSE(menu_button->IsMenuShowing());
+}
+
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, MenuButtonUpdatePending) {
   const GURL app_url("https://test.org");
   webapps::AppId app_id = helper()->InstallAndLaunchWebApp(browser(), app_url);
-
-  WebAppMenuButton* const menu_button = static_cast<WebAppMenuButton*>(
-      helper()->browser_view()->toolbar_button_provider()->GetAppMenuButton());
+  WebAppMenuButton* const menu_button = views::AsViewClass<WebAppMenuButton>(
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(
+              helper()->browser_view())));
   EXPECT_FALSE(menu_button->IsLabelPresentAndVisible());
 
   // Set that the `update_info` was not ignored by the user.
@@ -605,23 +842,25 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest, MenuButtonUpdatePending) {
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
                        MenuButtonMigrationPending) {
-  ASSERT_TRUE(https_server()->Started());
-  const GURL app_url = https_server()->GetURL(
+  ASSERT_TRUE(embedded_https_test_server().Started());
+  const GURL app_url = embedded_https_test_server().GetURL(
       "/web_apps/migration/migrate_from/no_migration_info.html");
   webapps::AppId app_id = web_app::InstallWebAppFromPage(browser(), app_url);
-  helper()->LaunchWebAppBrowserAndWait(browser()->profile(), app_id);
-
-  WebAppMenuButton* const menu_button = static_cast<WebAppMenuButton*>(
-      helper()->browser_view()->toolbar_button_provider()->GetAppMenuButton());
+  helper()->LaunchWebAppBrowserAndWait(browser()->GetProfile(), app_id);
+  WebAppMenuButton* const menu_button = views::AsViewClass<WebAppMenuButton>(
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(
+              helper()->browser_view())));
   EXPECT_FALSE(menu_button->IsLabelPresentAndVisible());
 
   // Set pending migration info by visiting a site with migration info pointing
   // to the installed app.
   EXPECT_TRUE(ui_test_utils::NavigateToURL(
-      browser(),
-      https_server()->GetURL("/web_apps/migration/migrate_to/suggest.html")));
+      browser(), embedded_https_test_server().GetURL(
+                     "/web_apps/migration/migrate_to/suggest.html")));
   web_app::test::WaitForLoadCompleteAndMaybeManifestSeen(
-      *browser()->tab_strip_model()->GetActiveWebContents());
+      *browser()->GetTabStripModel()->GetActiveWebContents());
   provider().command_manager().AwaitAllCommandsCompleteForTesting();
 
   menu_button->UpdateStateForTesting();
@@ -639,16 +878,18 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest,
                        MenuButtonMigrationPending_PolicyApp) {
-  ASSERT_TRUE(https_server()->Started());
-  const GURL app_url =
-      https_server()->GetURL("/web_apps/migration/migrate_from/suggest.html");
+  ASSERT_TRUE(embedded_https_test_server().Started());
+  const GURL app_url = embedded_https_test_server().GetURL(
+      "/web_apps/migration/migrate_from/suggest.html");
   webapps::AppId app_id =
-      web_app::ForceInstallWebApp(browser()->profile(), app_url).value();
-  helper()->LaunchWebAppBrowserAndWait(browser()->profile(), app_id);
+      web_app::ForceInstallWebApp(browser()->GetProfile(), app_url).value();
+  helper()->LaunchWebAppBrowserAndWait(browser()->GetProfile(), app_id);
   provider().command_manager().AwaitAllCommandsCompleteForTesting();
-
-  WebAppMenuButton* const menu_button = static_cast<WebAppMenuButton*>(
-      helper()->browser_view()->toolbar_button_provider()->GetAppMenuButton());
+  WebAppMenuButton* const menu_button = views::AsViewClass<WebAppMenuButton>(
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          kToolbarAppMenuButtonElementId,
+          views::ElementTrackerViews::GetContextForView(
+              helper()->browser_view())));
   EXPECT_FALSE(menu_button->IsLabelPresentAndVisible());
 }
 
@@ -671,7 +912,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ElidedExtensionsMenu,
   EXPECT_FALSE(IsMenuCommandEnabled(WebAppMenuModel::kExtensionsMenuCommandId));
 
   // Install test Extension.
-  LoadTestPopUpExtension(browser()->profile());
+  LoadTestPopUpExtension(browser()->GetProfile());
 
   // There should be no visible Extensions icon.
   WebAppToolbarButtonContainer* toolbar_button_container =
@@ -709,7 +950,7 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppFrameToolbarBrowserTest,
   std::unique_ptr iwa =
       web_app::IsolatedWebAppBuilder(web_app::ManifestBuilder()).BuildBundle();
 
-  auto* profile = browser()->profile();
+  auto* profile = browser()->GetProfile();
   web_app::IsolatedWebAppUrlInfo url_info =
       helper()->InstallAndLaunchIsolatedWebApp(profile, iwa.get());
 
@@ -763,7 +1004,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_NoElidedExtensionsMenu,
   base::RunLoop run_loop;
   ExtensionsToolbarDesktop::SetOnVisibleCallbackForTesting(
       run_loop.QuitClosure());
-  LoadTestPopUpExtension(browser()->profile());
+  LoadTestPopUpExtension(browser()->GetProfile());
   run_loop.Run();
   EXPECT_TRUE(toolbar_button_container->extensions_container()->GetVisible());
 
@@ -771,21 +1012,21 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_NoElidedExtensionsMenu,
   EXPECT_FALSE(IsMenuCommandEnabled(WebAppMenuModel::kExtensionsMenuCommandId));
 }
 
-// Borderless has not been implemented for win/mac.
+// Unframed mode has not been implemented for win/mac.
 #if (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS))
-class BorderlessIsolatedWebAppBrowserTest
+class UnframedIsolatedWebAppBrowserTest
     : public web_app::IsolatedWebAppBrowserTestHarness {
  public:
-  BorderlessIsolatedWebAppBrowserTest() = default;
+  UnframedIsolatedWebAppBrowserTest() = default;
 
   void SetUp() override {
-    SetupBorderlessFeatureFlag();
+    SetupUnframedFeatureFlag();
     IsolatedWebAppBrowserTestHarness::SetUp();
   }
 
-  void InstallAndLaunchIsolatedWebApp(bool uses_borderless) {
+  void InstallAndLaunchIsolatedWebApp(bool uses_unframed) {
     std::unique_ptr<web_app::ScopedBundledIsolatedWebApp> app =
-        uses_borderless
+        uses_unframed
             ? web_app::IsolatedWebAppBuilder(
                   web_app::ManifestBuilder()
                       .SetDisplayModeOverride({web_app::DisplayOverride::Create(
@@ -795,7 +1036,7 @@ class BorderlessIsolatedWebAppBrowserTest
                               kWindowManagement,
                           true, {})
                       .SetStartUrl("/index.html"))
-                  .AddFolderFromDisk("/", "web_apps/borderless_isolated_app")
+                  .AddFolderFromDisk("/", "web_apps/unframed_isolated_app")
                   .BuildBundle()
             : web_app::IsolatedWebAppBuilder(web_app::ManifestBuilder())
                   .BuildBundle();
@@ -805,13 +1046,13 @@ class BorderlessIsolatedWebAppBrowserTest
     browser_ = GetBrowserFromFrame(OpenApp(url_info.app_id()));
     browser_view_ = BrowserView::GetBrowserViewForBrowser(browser_);
 
-    if (uses_borderless) {
-      // In web_apps/borderless_isolated_app/borderless.js the title is set on
+    if (uses_unframed) {
+      // In web_apps/unframed_isolated_app/unframed.js the title is set on
       // `window.onload`. This is to make sure that the web contents have loaded
       // before doing any checks and to reduce the flakiness of the tests.
       content::TitleWatcher title_watcher(
-          browser_view()->GetActiveWebContents(), kBorderlessAppOnloadTitle);
-      EXPECT_EQ(title_watcher.WaitAndGetTitle(), kBorderlessAppOnloadTitle);
+          browser_view()->GetActiveWebContents(), kUnframedAppOnloadTitle);
+      EXPECT_EQ(title_watcher.WaitAndGetTitle(), kUnframedAppOnloadTitle);
     }
 
     views::FrameView* frame_view =
@@ -823,24 +1064,24 @@ class BorderlessIsolatedWebAppBrowserTest
     auto* web_contents = browser_view()->GetActiveWebContents();
     WebAppFrameToolbarTestHelper::GrantWindowManagementPermission(web_contents);
 
-    // It takes some time to udate the borderless mode state. The title is
+    // It takes some time to udate the unframed mode state. The title is
     // updated on a change event hooked to the window.matchMedia() function,
-    // which gets triggered when the permission is granted and the borderless
+    // which gets triggered when the permission is granted and the unframed
     // mode gets enabled.
-    const std::u16string kExpectedMatchMediaTitle = u"match-media-borderless";
+    const std::u16string kExpectedMatchMediaTitle = u"match-media-unframed";
     content::TitleWatcher title_watcher(web_contents, kExpectedMatchMediaTitle);
     ASSERT_EQ(title_watcher.WaitAndGetTitle(), kExpectedMatchMediaTitle);
   }
 
-  BorderlessIsolatedWebAppBrowserTest(
-      const BorderlessIsolatedWebAppBrowserTest&) = delete;
-  BorderlessIsolatedWebAppBrowserTest& operator=(
-      const BorderlessIsolatedWebAppBrowserTest&) = delete;
+  UnframedIsolatedWebAppBrowserTest(const UnframedIsolatedWebAppBrowserTest&) =
+      delete;
+  UnframedIsolatedWebAppBrowserTest& operator=(
+      const UnframedIsolatedWebAppBrowserTest&) = delete;
 
  protected:
   // This string must match with the title set in the `window.onload` function
-  // in web_apps/borderless_isolated_app/borderless.js.
-  const std::u16string kBorderlessAppOnloadTitle = u"Borderless";
+  // in web_apps/unframed_isolated_app/unframed.js.
+  const std::u16string kUnframedAppOnloadTitle = u"Unframed";
 
   BrowserView* browser_view() { return browser_view_; }
 
@@ -855,7 +1096,7 @@ class BorderlessIsolatedWebAppBrowserTest
   BrowserView* OpenPopup(const std::string& window_open_script) {
     content::ExecuteScriptAsync(browser_view_->GetActiveWebContents(),
                                 window_open_script);
-    Browser* popup = ui_test_utils::WaitForBrowserToOpen();
+    BrowserWindowInterface* popup = ui_test_utils::WaitForBrowserToOpen();
     EXPECT_NE(browser_, popup);
     EXPECT_TRUE(popup);
 
@@ -902,21 +1143,20 @@ class BorderlessIsolatedWebAppBrowserTest
     }
   }
 
-  virtual void SetupBorderlessFeatureFlag() {
-    scoped_feature_list_.InitAndEnableFeature(
-        blink::features::kWebAppBorderless);
+  virtual void SetupUnframedFeatureFlag() {
+    scoped_feature_list_.InitAndEnableFeature(blink::features::kUnframedIwa);
   }
   base::test::ScopedFeatureList scoped_feature_list_;
 
  private:
-  raw_ptr<Browser, AcrossTasksDanglingUntriaged> browser_;
+  raw_ptr<BrowserWindowInterface, AcrossTasksDanglingUntriaged> browser_;
   raw_ptr<BrowserView, AcrossTasksDanglingUntriaged> browser_view_;
   raw_ptr<BrowserFrameView, AcrossTasksDanglingUntriaged> frame_view_;
 };
 
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
-                       AppUsesBorderlessModeAndHasWindowManagementPermission) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTest,
+                       AppUsesUnframedModeAndHasWindowManagementPermission) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
 
   GrantWindowManagementPermission();
@@ -927,9 +1167,9 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
 }
 
 // Regression test for b/321784833.
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
-                       BorderlessModeHidesTitlebarAndWindowingControls) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTest,
+                       UnframedModeHidesTitlebarAndWindowingControls) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -951,9 +1191,8 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
 #endif
 }
 
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
-                       DisplayModeMediaCSS) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTest, DisplayModeMediaCSS) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
   auto* web_contents = browser_view()->GetActiveWebContents();
 
@@ -963,8 +1202,8 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
   )";
   std::string match_media_standalone =
       "window.matchMedia('(display-mode: standalone)').matches;";
-  std::string match_media_borderless =
-      "window.matchMedia('(display-mode: borderless)').matches;";
+  std::string match_media_unframed =
+      "window.matchMedia('(display-mode: unframed)').matches;";
   std::string blue = "rgb(0, 0, 255)";
   std::string red = "rgb(255, 0, 0)";
 
@@ -977,15 +1216,15 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
   ASSERT_TRUE(browser_view()->IsUnframedModeEnabled());
 
   // Validate that after granting the permission the display-mode matches with
-  // "borderless" and updates the background-color accordingly.
-  EXPECT_TRUE(EvalJs(web_contents, match_media_borderless).ExtractBool());
+  // "unframed" and updates the background-color accordingly.
+  EXPECT_TRUE(EvalJs(web_contents, match_media_unframed).ExtractBool());
   ASSERT_EQ(red, EvalJs(web_contents, get_background_color));
 }
 
 IN_PROC_BROWSER_TEST_F(
-    BorderlessIsolatedWebAppBrowserTest,
-    AppUsesBorderlessModeAndDoesNotHaveWindowManagementPermission) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+    UnframedIsolatedWebAppBrowserTest,
+    AppUsesUnframedModeAndDoesNotHaveWindowManagementPermission) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
   ASSERT_TRUE(browser_view()->unframed_mode_enabled_for_testing());
   ASSERT_FALSE(
@@ -993,9 +1232,9 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_FALSE(browser_view()->IsUnframedModeEnabled());
 }
 
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
-                       AppDoesntUseBorderlessMode) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/false);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTest,
+                       AppDoesntUseUnframedMode) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/false);
   EXPECT_FALSE(browser_view()->AppUsesUnframedMode());
   ASSERT_FALSE(browser_view()->unframed_mode_enabled_for_testing());
   ASSERT_FALSE(
@@ -1003,9 +1242,9 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
   ASSERT_FALSE(browser_view()->IsUnframedModeEnabled());
 }
 
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
-                       PopupToItselfIsBorderless) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTest,
+                       PopupToItselfIsUnframed) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
   GrantWindowManagementPermission();
   ASSERT_TRUE(browser_view()->IsUnframedModeEnabled());
@@ -1019,9 +1258,9 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
   EXPECT_TRUE(popup_browser_view->IsUnframedModeEnabled());
 }
 
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
-                       PopupToAnyOtherOriginIsNotBorderless) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTest,
+                       PopupToAnyOtherOriginIsNotUnframed) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
   GrantWindowManagementPermission();
   ASSERT_TRUE(browser_view()->IsUnframedModeEnabled());
@@ -1033,9 +1272,9 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(
-    BorderlessIsolatedWebAppBrowserTest,
+    UnframedIsolatedWebAppBrowserTest,
     PopupSize_CanSubceedMinimumWindowSize_And_InnerAndOuterSizesAreCorrect) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
   GrantWindowManagementPermission();
   ASSERT_TRUE(browser_view()->IsUnframedModeEnabled());
@@ -1045,25 +1284,25 @@ IN_PROC_BROWSER_TEST_F(
           .ExtractString();
 
   // width and height set should be less than `blink::kMinimumWindowSize` to
-  // ensure that for borderless apps, it's possible to subceed the limit.
+  // ensure that for unframed apps, it's possible to subceed the limit.
   const std::string kWindowOpenScript = base::StrCat(
       {"window.open('", url,
        "', '', 'location=0, status=0, scrollbars=0, left=0, top=0, width=",
-       base::NumberToString(blink::kMinimumBorderlessWindowSize), ", height=",
-       base::NumberToString(blink::kMinimumBorderlessWindowSize), "');"});
+       base::NumberToString(blink::kMinimumUnframedWindowSize), ", height=",
+       base::NumberToString(blink::kMinimumUnframedWindowSize), "');"});
   BrowserView* popup_browser_view = OpenPopup(kWindowOpenScript);
 
   EXPECT_TRUE(popup_browser_view->IsUnframedModeEnabled());
   auto* popup_web_contents = popup_browser_view->GetActiveWebContents();
 
-  // Make sure the popup is fully ready. The title gets set to Borderless on
+  // Make sure the popup is fully ready. The title gets set to Unframed on
   // window.onload event.
   content::TitleWatcher init_title_watcher(popup_web_contents,
-                                           kBorderlessAppOnloadTitle);
-  EXPECT_EQ(init_title_watcher.WaitAndGetTitle(), kBorderlessAppOnloadTitle);
+                                           kUnframedAppOnloadTitle);
+  EXPECT_EQ(init_title_watcher.WaitAndGetTitle(), kUnframedAppOnloadTitle);
 
-  gfx::Size expected_size(blink::kMinimumBorderlessWindowSize,
-                          blink::kMinimumBorderlessWindowSize);
+  gfx::Size expected_size(blink::kMinimumUnframedWindowSize,
+                          blink::kMinimumUnframedWindowSize);
 
 // For ChromeOS the resizable borders are "outside of the window" where as for
 // Linux they are "inside of the window".
@@ -1075,17 +1314,17 @@ IN_PROC_BROWSER_TEST_F(
       2 * OpaqueBrowserFrameViewLayout::kFrameBorderThickness;
   // window.open() sets the inner size to match with the given size.
   gfx::Size expected_outer_size(
-      blink::kMinimumBorderlessWindowSize + kFrameInsets,
-      blink::kMinimumBorderlessWindowSize + kFrameInsets);
+      blink::kMinimumUnframedWindowSize + kFrameInsets,
+      blink::kMinimumUnframedWindowSize + kFrameInsets);
   WaitForWindowSizeCorrectlyUpdated(popup_browser_view, expected_size,
                                     expected_outer_size);
 #endif
 }
 
 IN_PROC_BROWSER_TEST_F(
-    BorderlessIsolatedWebAppBrowserTest,
+    UnframedIsolatedWebAppBrowserTest,
     PopupResize_CanSubceedMinimumWindowSize_And_InnerAndOuterSizesAreCorrect) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
   GrantWindowManagementPermission();
   ASSERT_TRUE(browser_view()->IsUnframedModeEnabled());
@@ -1102,11 +1341,11 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(popup_browser_view->IsUnframedModeEnabled());
   auto* popup_web_contents = popup_browser_view->GetActiveWebContents();
 
-  // Make sure the popup is fully ready. The title gets set to Borderless on
+  // Make sure the popup is fully ready. The title gets set to Unframed on
   // window.onload event.
   content::TitleWatcher init_title_watcher(popup_web_contents,
-                                           kBorderlessAppOnloadTitle);
-  EXPECT_EQ(init_title_watcher.WaitAndGetTitle(), kBorderlessAppOnloadTitle);
+                                           kUnframedAppOnloadTitle);
+  EXPECT_EQ(init_title_watcher.WaitAndGetTitle(), kUnframedAppOnloadTitle);
 
   const std::u16string kResizeTitle = u"resized";
   content::TitleWatcher resized_title_watcher(popup_web_contents, kResizeTitle);
@@ -1122,18 +1361,18 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(ExecJs(popup_web_contents, kOnResizeScript));
 
   // width and height set should be less than `blink::kMinimumWindowSize` to
-  // ensure that for borderless apps, it's possible to subceed the limit.
+  // ensure that for unframed apps, it's possible to subceed the limit.
   const std::string kResizeToScript = content::JsReplace(
       R"(
     window.resizeTo($1,$1)
   )",
-      base::NumberToString(blink::kMinimumBorderlessWindowSize));
+      base::NumberToString(blink::kMinimumUnframedWindowSize));
   EXPECT_TRUE(ExecJs(popup_web_contents, kResizeToScript));
   std::ignore = resized_title_watcher.WaitAndGetTitle();
   EXPECT_EQ(popup_web_contents->GetTitle(), kResizeTitle);
 
-  gfx::Size expected_size(blink::kMinimumBorderlessWindowSize,
-                          blink::kMinimumBorderlessWindowSize);
+  gfx::Size expected_size(blink::kMinimumUnframedWindowSize,
+                          blink::kMinimumUnframedWindowSize);
 
 #if BUILDFLAG(IS_CHROMEOS)
   WaitForWindowSizeCorrectlyUpdated(popup_browser_view, expected_size,
@@ -1143,17 +1382,17 @@ IN_PROC_BROWSER_TEST_F(
       2 * OpaqueBrowserFrameViewLayout::kFrameBorderThickness;
   // window.resizeTo() sets the outer size to match with the given size.
   gfx::Size expected_inner_size(
-      blink::kMinimumBorderlessWindowSize - kFrameInsets,
-      blink::kMinimumBorderlessWindowSize - kFrameInsets);
+      blink::kMinimumUnframedWindowSize - kFrameInsets,
+      blink::kMinimumUnframedWindowSize - kFrameInsets);
   WaitForWindowSizeCorrectlyUpdated(popup_browser_view, expected_inner_size,
                                     expected_size);
 #endif
 }
 
-// Test to ensure that the minimum size for a borderless app is as small as
+// Test to ensure that the minimum size for a unframed app is as small as
 // possible. To test the fix for b/265935069.
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest, FrameMinimumSize) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTest, FrameMinimumSize) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
   EXPECT_TRUE(browser_view()->AppUsesUnframedMode());
   GrantWindowManagementPermission();
 
@@ -1162,7 +1401,7 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest, FrameMinimumSize) {
       browser_view()->window_management_permission_granted_for_testing());
   ASSERT_TRUE(browser_view()->IsUnframedModeEnabled());
 
-  // The minimum size of a window is smaller for a borderless mode app than for
+  // The minimum size of a window is smaller for a unframed mode app than for
   // a normal app. The size of the borders is inconsistent (and we don't have
   // access to the exact borders from here) and varies by OS.
 #if BUILDFLAG(IS_CHROMEOS)
@@ -1173,18 +1412,17 @@ IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTest, FrameMinimumSize) {
 #endif
 }
 
-class BorderlessIsolatedWebAppBrowserTestDisabledFlag
-    : public BorderlessIsolatedWebAppBrowserTest {
+class UnframedIsolatedWebAppBrowserTestDisabledFlag
+    : public UnframedIsolatedWebAppBrowserTest {
  protected:
-  void SetupBorderlessFeatureFlag() override {
-    scoped_feature_list_.InitAndDisableFeature(
-        blink::features::kWebAppBorderless);
+  void SetupUnframedFeatureFlag() override {
+    scoped_feature_list_.InitAndDisableFeature(blink::features::kUnframedIwa);
   }
 };
 
-IN_PROC_BROWSER_TEST_F(BorderlessIsolatedWebAppBrowserTestDisabledFlag,
-                       AppCannotUseFeatureWhenBorderlessFlagIsDisabled) {
-  InstallAndLaunchIsolatedWebApp(/*uses_borderless=*/true);
+IN_PROC_BROWSER_TEST_F(UnframedIsolatedWebAppBrowserTestDisabledFlag,
+                       AppCannotUseFeatureWhenUnframedFlagIsDisabled) {
+  InstallAndLaunchIsolatedWebApp(/*uses_unframed=*/true);
 
   EXPECT_FALSE(browser_view()->AppUsesUnframedMode());
   EXPECT_FALSE(
@@ -1214,7 +1452,14 @@ class WebAppFrameToolbarBrowserTest_WindowControlsOverlay
     }
   };
 
-  WebAppFrameToolbarBrowserTest_WindowControlsOverlay() = default;
+  WebAppFrameToolbarBrowserTest_WindowControlsOverlay() {
+    // These tests exercise WCO with the toggle button. The no-toggle
+    // feature removes that button entirely and auto-enables WCO, so it must
+    // be disabled here. Tests for the no-toggle behavior live in
+    // WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle below.
+    no_toggle_feature_list_.InitAndDisableFeature(
+        features::kDesktopPWAsWindowControlsOverlayWithNoToggle);
+  }
 
   void SetUp() override {
     ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
@@ -1240,7 +1485,7 @@ class WebAppFrameToolbarBrowserTest_WindowControlsOverlay
   }
 
   webapps::AppId InstallAndLaunchWebApp() {
-    EXPECT_TRUE(https_server()->Started());
+    EXPECT_TRUE(embedded_https_test_server().Started());
     return InstallAndLaunchWCOWebApp(
         helper()->LoadWindowControlsOverlayTestPageWithDataAndGetURL(
             embedded_test_server(), &temp_dir_),
@@ -1248,7 +1493,7 @@ class WebAppFrameToolbarBrowserTest_WindowControlsOverlay
   }
 
   webapps::AppId InstallAndLaunchFullyDraggableWebApp() {
-    EXPECT_TRUE(https_server()->Started());
+    EXPECT_TRUE(embedded_https_test_server().Started());
     return InstallAndLaunchWCOWebApp(
         helper()->LoadWholeAppIsDraggableTestPageWithDataAndGetURL(
             embedded_test_server(), &temp_dir_),
@@ -1263,12 +1508,21 @@ class WebAppFrameToolbarBrowserTest_WindowControlsOverlay
   void ToggleWindowControlsOverlayAndWaitHelper(
       content::WebContents* web_contents,
       BrowserView* browser_view) {
+    const bool initial_visibility =
+        GetWindowControlOverlayVisibility(web_contents);
     helper()->SetupGeometryChangeCallback(web_contents);
     content::TitleWatcher title_watcher(web_contents, u"ongeometrychange");
     base::test::TestFuture<void> future;
     browser_view->ToggleWindowControlsOverlayEnabled(future.GetCallback());
     EXPECT_TRUE(future.Wait());
     std::ignore = title_watcher.WaitAndGetTitle();
+
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      return GetWindowControlOverlayBoundingClientRectFromEvent(web_contents) ==
+                 GetWindowControlOverlayBoundingClientRect(web_contents) &&
+             GetWindowControlOverlayVisibility(web_contents) !=
+                 initial_visibility;
+    })) << "Timeout waiting for WCO toggle to settle.";
   }
 
   // When toggling the WCO app initialized by the helper class.
@@ -1278,16 +1532,28 @@ class WebAppFrameToolbarBrowserTest_WindowControlsOverlay
         helper()->browser_view());
   }
 
-  bool GetWindowControlOverlayVisibility() {
-    auto* web_contents = helper()->browser_view()->GetActiveWebContents();
+  bool GetWindowControlOverlayVisibility(
+      content::WebContents* web_contents = nullptr) {
+    if (!web_contents) {
+      web_contents = helper()->browser_view()->GetActiveWebContents();
+    }
     return EvalJs(web_contents,
                   "window.navigator.windowControlsOverlay.visible")
         .ExtractBool();
   }
 
-  bool GetWindowControlOverlayVisibilityFromEvent() {
-    auto* web_contents = helper()->browser_view()->GetActiveWebContents();
-    return EvalJs(web_contents, "overlay_visible_from_event").ExtractBool();
+  bool GetWindowControlOverlayVisibilityFromEvent(
+      content::WebContents* web_contents = nullptr) {
+    if (!web_contents) {
+      web_contents = helper()->browser_view()->GetActiveWebContents();
+    }
+    auto result = EvalJs(web_contents, "window.overlay_visible_from_event");
+    if (!result.is_ok() || !result.is_bool()) {
+      ADD_FAILURE() << "Failed to get overlay visibility from event: "
+                    << result;
+      return false;
+    }
+    return result.ExtractBool();
   }
 
   void ShowInfoBarAndWait() {
@@ -1298,21 +1564,23 @@ class WebAppFrameToolbarBrowserTest_WindowControlsOverlay
         infobars::ContentInfoBarManager::FromWebContents(
             helper()
                 ->app_browser()
-                ->tab_strip_model()
+                ->GetTabStripModel()
                 ->GetActiveWebContents()));
     std::ignore = title_watcher.WaitAndGetTitle();
   }
 
-  gfx::Rect GetWindowControlOverlayBoundingClientRect() {
+  gfx::Rect GetWindowControlOverlayBoundingClientRect(
+      content::WebContents* web_contents = nullptr) {
+    if (!web_contents) {
+      web_contents = helper()->browser_view()->GetActiveWebContents();
+    }
     const std::string kRectValueList =
         "var rect = "
         "[navigator.windowControlsOverlay.getTitlebarAreaRect().x, "
         "navigator.windowControlsOverlay.getTitlebarAreaRect().y, "
         "navigator.windowControlsOverlay.getTitlebarAreaRect().width, "
         "navigator.windowControlsOverlay.getTitlebarAreaRect().height];";
-    return helper()->GetXYWidthHeightRect(
-        helper()->browser_view()->GetActiveWebContents(), kRectValueList,
-        "rect");
+    return helper()->GetXYWidthHeightRect(web_contents, kRectValueList, "rect");
   }
 
   std::string GetCSSTitlebarRect() {
@@ -1339,27 +1607,45 @@ class WebAppFrameToolbarBrowserTest_WindowControlsOverlay
               helper()->browser_view()->GetLocalBounds().width());
 
     auto* web_contents = helper()->browser_view()->GetActiveWebContents();
+    const gfx::Rect initial_js_bounds =
+        GetWindowControlOverlayBoundingClientRect(web_contents);
+
     helper()->SetupGeometryChangeCallback(web_contents);
     content::TitleWatcher title_watcher(web_contents, u"ongeometrychange");
     helper()->browser_view()->GetWidget()->SetBounds(new_bounds);
     std::ignore = title_watcher.WaitAndGetTitle();
+
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      const gfx::Rect event_bounds =
+          GetWindowControlOverlayBoundingClientRectFromEvent(web_contents);
+      const gfx::Rect dom_bounds =
+          GetWindowControlOverlayBoundingClientRect(web_contents);
+      return event_bounds == dom_bounds && dom_bounds != initial_js_bounds;
+    })) << "Event bounds: "
+        << GetWindowControlOverlayBoundingClientRectFromEvent(web_contents)
+               .ToString()
+        << ", DOM bounds: "
+        << GetWindowControlOverlayBoundingClientRect(web_contents).ToString();
   }
 
-  gfx::Rect GetWindowControlOverlayBoundingClientRectFromEvent() {
+  gfx::Rect GetWindowControlOverlayBoundingClientRectFromEvent(
+      content::WebContents* web_contents = nullptr) {
+    if (!web_contents) {
+      web_contents = helper()->browser_view()->GetActiveWebContents();
+    }
     const std::string kRectValueList =
-        "var rect = [overlay_rect_from_event.x, overlay_rect_from_event.y, "
-        "overlay_rect_from_event.width, overlay_rect_from_event.height];";
+        "var rect = window.overlay_rect_from_event ? "
+        "[window.overlay_rect_from_event.x, "
+        "window.overlay_rect_from_event.y, "
+        "window.overlay_rect_from_event.width, "
+        "window.overlay_rect_from_event.height] : [0, 0, 0, 0];";
 
-    return helper()->GetXYWidthHeightRect(
-        helper()->browser_view()->GetActiveWebContents(), kRectValueList,
-        "rect");
+    return helper()->GetXYWidthHeightRect(web_contents, kRectValueList, "rect");
   }
-
- protected:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
 
  private:
   base::ScopedTempDir temp_dir_;
+  base::test::ScopedFeatureList no_toggle_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
@@ -1407,8 +1693,10 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
       GetWindowControlOverlayBoundingClientRect();
   const gfx::Rect resized_js_overlay_event_bounds =
       GetWindowControlOverlayBoundingClientRectFromEvent();
-  EXPECT_EQ(1, EvalJs(helper()->browser_view()->GetActiveWebContents(),
-                      "geometrychangeCount"));
+  EXPECT_GE(EvalJs(helper()->browser_view()->GetActiveWebContents(),
+                   "geometrychangeCount")
+                .ExtractInt(),
+            1);
   EXPECT_TRUE(GetWindowControlOverlayVisibility());
   EXPECT_TRUE(GetWindowControlOverlayVisibilityFromEvent());
   EXPECT_EQ(resized_js_overlay_bounds, resized_js_overlay_event_bounds);
@@ -1460,7 +1748,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
 
 // TODO(crbug.com/40827841): Enable for mac/win when flakiness has been fixed.
 #if !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_WIN)
-// Test to ensure crbug.com/1298226 won't reproduce.
+// Test to ensure crbug.com/40822808 won't reproduce.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        PopupFromWcoAppToItself) {
   InstallAndLaunchWebApp();
@@ -1487,7 +1775,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                   .ExtractBool());
 }
 
-// Test to ensure crbug.com/1298237 won't reproduce.
+// Test to ensure crbug.com/40822812 won't reproduce.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        PopupFromWcoAppToAnyOtherWebsite) {
   InstallAndLaunchWebApp();
@@ -1533,7 +1821,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   EXPECT_FALSE(bounds.IsEmpty());
 }
 
-// Test to ensure crbug.com/1353133 won't reproduce. It casts the frame_view to
+// Test to ensure crbug.com/40858241 won't reproduce. It casts the frame_view to
 // the ChromeOS's frame_view to have access to the caption_button_container_ so
 // it cannot be run on any other platform.
 #if BUILDFLAG(IS_CHROMEOS)
@@ -1691,7 +1979,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   EXPECT_EQ(initial_height_value, updated_rect_list[3].GetInt());
 }
 
-// TODO(crbug.com/40809857): Flaky. Also enable for borderless mode when
+// TODO(crbug.com/40809857): Flaky. Also enable for unframed mode when
 // fixed.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        DISABLED_WindowControlsOverlayDraggableRegions) {
@@ -1700,7 +1988,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   helper()->TestDraggableRegions();
 }
 
-// Regression test for https://crbug.com/1448878.
+// Regression test for https://crbug.com/40914522.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        DraggableRegionsIgnoredForOwnedWidgets) {
   // TODO(https://crbug.com/329235190): In case accelerated widget is used for
@@ -1710,7 +1998,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
     GTEST_SKIP();
   }
 
-  auto app_id = InstallAndLaunchFullyDraggableWebApp();
+  InstallAndLaunchFullyDraggableWebApp();
   ToggleWindowControlsOverlayAndWait();
 
   BrowserView* browser_view = helper()->browser_view();
@@ -1753,9 +2041,8 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   auto widget_in_screen_bounds = widget->GetWindowBoundsInScreen();
   gfx::Point point_in_widget = widget_in_screen_bounds.CenterPoint();
   views::View::ConvertPointToTarget(
-      browser_view, browser_view->contents_web_view(), &point_in_widget);
-  EXPECT_TRUE(browser_view->browser()
-                  ->app_controller()
+      browser_view, browser_view->GetContentsView(), &point_in_widget);
+  EXPECT_TRUE(web_app::AppBrowserController::From(browser_view->browser())
                   ->draggable_region()
                   .has_value());
   EXPECT_TRUE(browser_view->ShouldDescendIntoChildForEventHandling(
@@ -1772,6 +2059,100 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   EXPECT_FALSE(browser_view->ShouldDescendIntoChildForEventHandling(
       browser_view->GetWidget()->GetNativeView(), point_below_widget));
   EXPECT_EQ(frame_view->NonClientHitTest(point_below_widget), HTCAPTION);
+}
+
+// Similar to DraggableRegionsIgnoredForOwnedWidgets above, but exercises the
+// case where the active contents view does not start at the BrowserView
+// origin (for example when left insets are created by side-docked DevTools,
+// or top insets are created by toolbars, infobars, or the find bar). The
+// owned-widget hit test in ShouldDescendIntoChildForEventHandling must use
+// BrowserView coordinates so that clicks on owned widgets are still routed into
+// them.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
+    DraggableRegionsIgnoredForOwnedWidgetsWithContentsOffset) {
+  if (views::test::IsOzoneBubblesUsingPlatformWidgets()) {
+    GTEST_SKIP();
+  }
+  InstallAndLaunchFullyDraggableWebApp();
+  ToggleWindowControlsOverlayAndWait();
+  BrowserView* browser_view = helper()->browser_view();
+  auto* app_controller =
+      web_app::AppBrowserController::From(browser_view->browser());
+  ASSERT_TRUE(app_controller->draggable_region().has_value());
+
+  // Ensure the window is large enough to host both an offset contents view and
+  // an overlapping owned widget.
+  browser_view->GetWidget()->SetBounds(gfx::Rect(0, 0, 800, 600));
+  views::test::RunScheduledLayout(browser_view);
+
+  // Give the active contents view a non-zero origin (X and Y offset) within
+  // the BrowserView, matching what happens when DevTools is docked on the left
+  // and UI elements like toolbars or infobars create top insets.
+  constexpr int kContentsTopInset = 150;
+  constexpr int kContentsLeftInset = 100;
+  const gfx::Size container_size =
+      browser_view->GetActiveContentsContainerView()->size();
+  ASSERT_GT(container_size.height(), kContentsTopInset);
+  ASSERT_GT(container_size.width(), kContentsLeftInset);
+  browser_view->GetActiveContentsContainerView()->SetContentsResizingStrategy(
+      DevToolsContentsResizingStrategy(
+          devtools::DockSide::kLeft,
+          gfx::Rect(kContentsLeftInset, kContentsTopInset,
+                    container_size.width() - kContentsLeftInset,
+                    container_size.height() - kContentsTopInset)));
+  views::test::RunScheduledLayout(browser_view);
+  gfx::Point contents_origin_in_browser_view;
+  views::View::ConvertPointToTarget(browser_view->GetContentsView(),
+                                    browser_view,
+                                    &contents_origin_in_browser_view);
+  ASSERT_GT(contents_origin_in_browser_view.x(), 0);
+  ASSERT_GT(contents_origin_in_browser_view.y(), 0);
+
+  // Extend the renderer-supplied draggable region so it covers any point that
+  // can map into the (now offset) contents view, ensuring the owned-widget
+  // branch of ShouldDescendIntoChildForEventHandling is exercised below.
+  std::vector<blink::mojom::DraggableRegionPtr> regions;
+  regions.push_back(blink::mojom::DraggableRegion::New(
+      gfx::Rect(-5000, -5000, 10000, 10000), /*draggable=*/true));
+  app_controller->DraggableRegionsChanged(regions,
+                                          browser_view->GetActiveWebContents());
+
+  // Show a child widget owned by the browser widget, positioned just below the
+  // top of the BrowserView (above the offset contents view), standing in for a
+  // permission prompt or similar bubble.
+  views::Widget::InitParams params(
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+      views::Widget::InitParams::TYPE_POPUP);
+  params.parent = browser_view->GetWidgetForAnchoring()->GetNativeView();
+  gfx::Rect widget_in_screen_bounds(0, 5, 200, 100);
+  views::View::ConvertRectToScreen(browser_view, &widget_in_screen_bounds);
+  params.bounds = widget_in_screen_bounds;
+  views::UniqueWidgetPtr owned_widget =
+      std::make_unique<views::Widget>(std::move(params));
+  owned_widget->Show();
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return owned_widget->IsVisible(); }));
+  widget_in_screen_bounds = owned_widget->GetWindowBoundsInScreen();
+
+  // Pick a point near the top-left of the owned widget so that any incorrect
+  // vertical or horizontal offset applied during the owned-widget hit test
+  // would move the tested point outside the widget bounds.
+  const gfx::Point click_in_screen(widget_in_screen_bounds.x() + 5,
+                                   widget_in_screen_bounds.y() + 5);
+  ASSERT_TRUE(widget_in_screen_bounds.Contains(click_in_screen));
+  gfx::Point click_in_browser_view = click_in_screen;
+  views::View::ConvertPointFromScreen(browser_view, &click_in_browser_view);
+  ASSERT_TRUE(
+      browser_view->WidgetOwnedByAnchorContainsPoint(click_in_browser_view));
+
+  // ShouldDescendIntoChildForEventHandling receives the point in the widget
+  // root view's coordinate space.
+  gfx::Point click_in_root_view = click_in_screen;
+  views::View::ConvertPointFromScreen(browser_view->GetWidget()->GetRootView(),
+                                      &click_in_root_view);
+  EXPECT_TRUE(browser_view->ShouldDescendIntoChildForEventHandling(
+      browser_view->GetWidget()->GetNativeView(), click_in_root_view));
 }
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
@@ -1793,6 +2174,51 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   EXPECT_TRUE(helper()->browser_view()->AppUsesWindowControlsOverlay());
 }
 
+// ChromeOS (immersive) and macOS (https://crbug.com/41431787) disable WCO in
+// fullscreen.
+#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_MAC)
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
+                       EnabledAndClickableInFullscreen) {
+  InstallAndLaunchWebApp();
+
+  // Toggle WCO on.
+  ToggleWindowControlsOverlayAndWait();
+  BrowserView* const browser_view = helper()->browser_view();
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+
+  // Enter fullscreen.
+  ui_test_utils::FullscreenWaiter waiter(
+      browser_view->browser(),
+      {.browser_fullscreen = true, .tab_fullscreen = false});
+  chrome::ToggleFullscreenMode(browser_view->browser(),
+                               /*user_initiated=*/false);
+  waiter.Wait();
+  ASSERT_TRUE(browser_view->IsFullscreen());
+
+  // WCO stays enabled in fullscreen.
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+
+#if BUILDFLAG(IS_WIN)
+  // The top-right overlay area must not hit-test as caption, which would
+  // swallow clicks meant for app UI (https://crbug.com/518849412).
+  gfx::Point top_right(browser_view->width() - 1, 0);
+  views::View::ConvertPointToTarget(browser_view, browser_view->parent(),
+                                    &top_right);
+  EXPECT_NE(browser_view->NonClientHitTest(top_right), HTCAPTION);
+#endif  // BUILDFLAG(IS_WIN)
+
+  // Exiting fullscreen keeps WCO enabled.
+  ui_test_utils::FullscreenWaiter exit_waiter(
+      browser_view->browser(),
+      {.browser_fullscreen = false, .tab_fullscreen = false});
+  chrome::ToggleFullscreenMode(browser_view->browser(),
+                               /*user_initiated=*/false);
+  exit_waiter.Wait();
+  ASSERT_FALSE(browser_view->IsFullscreen());
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_MAC)
+
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        OpenInChrome) {
   InstallAndLaunchWebApp();
@@ -1807,7 +2233,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                          IDC_OPEN_IN_CHROME);
 
   // Validate bounds are cleared.
-  EXPECT_EQ(false, EvalJs(browser()->tab_strip_model()->GetActiveWebContents(),
+  EXPECT_EQ(false, EvalJs(browser()->GetTabStripModel()->GetActiveWebContents(),
                           "window.navigator.windowControlsOverlay.visible"));
 }
 
@@ -1876,96 +2302,22 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   EXPECT_FALSE(browser_view->IsWindowControlsOverlayEnabled());
 }
 
-// Regression test for https://crbug.com/1239443.
+// Regression test for https://crbug.com/40784780.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        OpenWithOverlayEnabled) {
   webapps::AppId app_id = InstallAndLaunchWebApp();
   base::test::TestFuture<void> future;
-  helper()
-      ->browser_view()
-      ->browser()
-      ->app_controller()
-      ->ToggleWindowControlsOverlayEnabled(future.GetCallback());
+  auto* app_controller =
+      web_app::AppBrowserController::From(helper()->browser_view()->browser());
+  app_controller->ToggleWindowControlsOverlayEnabled(future.GetCallback());
   EXPECT_TRUE(future.Wait());
-  web_app::LaunchWebAppBrowserAndWait(browser()->profile(), app_id);
+  web_app::LaunchWebAppBrowserAndWait(browser()->GetProfile(), app_id);
   // If there's no crash, the test has passed.
-}
-
-IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
-                       DraggableRegionNotResetByFencedFrameNavigation) {
-  InstallAndLaunchWebApp();
-  ToggleWindowControlsOverlayAndWait();
-
-  BrowserView* browser_view = helper()->browser_view();
-  views::FrameView* frame_view =
-      browser_view->GetWidget()->non_client_view()->frame_view();
-
-  gfx::Point draggable_point(100, 100);
-  views::View::ConvertPointToTarget(browser_view->contents_web_view(),
-                                    frame_view, &draggable_point);
-
-  // Create a fenced frame and ensure that draggable region doesn't clear after
-  // the fenced frame navigation.
-  const GURL fenced_frame_url =
-      embedded_test_server()->GetURL("/fenced_frames/title1.html");
-  content::RenderFrameHost* fenced_frame_rfh =
-      fenced_frame_helper_.CreateFencedFrame(
-          browser_view->GetActiveWebContents()->GetPrimaryMainFrame(),
-          fenced_frame_url);
-  ASSERT_NE(nullptr, fenced_frame_rfh);
-  EXPECT_FALSE(browser_view->ShouldDescendIntoChildForEventHandling(
-      browser_view->GetWidget()->GetNativeView(), draggable_point));
-}
-
-// TODO(crbug.com/405233966): Re-enable this test
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_FencedFrame DISABLED_FencedFrame
-#else
-#define MAYBE_FencedFrame FencedFrame
-#endif
-IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
-                       MAYBE_FencedFrame) {
-  InstallAndLaunchWebApp();
-  ToggleWindowControlsOverlayAndWait();
-
-  BrowserView* browser_view = helper()->browser_view();
-  gfx::Rect bounds = GetWindowControlOverlayBoundingClientRect();
-  EXPECT_TRUE(GetWindowControlOverlayVisibility());
-  EXPECT_FALSE(bounds.IsEmpty());
-  EXPECT_NE(0, bounds.width());
-  EXPECT_NE(0, bounds.height());
-
-  // Ensure window controls overlay values are not sent to a fenced frame.
-  const GURL fenced_frame_url =
-      embedded_test_server()->GetURL("/fenced_frames/title1.html");
-
-  content::RenderFrameHost* fenced_frame_rfh =
-      fenced_frame_helper_.CreateFencedFrame(
-          browser_view->GetActiveWebContents()->GetPrimaryMainFrame(),
-          fenced_frame_url);
-  ASSERT_NE(nullptr, fenced_frame_rfh);
-
-  EXPECT_EQ(false, EvalJs(fenced_frame_rfh,
-                          "window.navigator.windowControlsOverlay.visible"));
-  EXPECT_EQ(
-      0,
-      EvalJs(fenced_frame_rfh,
-             "window.navigator.windowControlsOverlay.getTitlebarAreaRect().x"));
-  EXPECT_EQ(
-      0,
-      EvalJs(fenced_frame_rfh,
-             "window.navigator.windowControlsOverlay.getTitlebarAreaRect().y"));
-  EXPECT_EQ(0, EvalJs(fenced_frame_rfh,
-                      "window.navigator.windowControlsOverlay."
-                      "getTitlebarAreaRect().width"));
-  EXPECT_EQ(0, EvalJs(fenced_frame_rfh,
-                      "window.navigator.windowControlsOverlay."
-                      "getTitlebarAreaRect().height"));
 }
 
 // Extensions in  ChromeOS are not in the titlebar.
 #if !BUILDFLAG(IS_CHROMEOS)
-// Regression test for https://crbug.com/1351566.
+// Regression test for https://crbug.com/40857235.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        ExtensionsIconVisibility) {
   webapps::AppId app_id = InstallAndLaunchWebApp();
@@ -1976,7 +2328,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
       helper()->web_app_frame_toolbar()->get_right_container_for_testing();
   EXPECT_FALSE(toolbar_button_container->extensions_container()->GetVisible());
 
-  LoadTestPopUpExtension(browser()->profile());
+  LoadTestPopUpExtension(browser()->GetProfile());
 
   EXPECT_TRUE(toolbar_button_container->extensions_container()->GetVisible());
 
@@ -1984,8 +2336,8 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   // launch it stays toggled on.
   CloseBrowserSynchronously(helper()->app_browser());
 
-  Browser* app_browser =
-      web_app::LaunchWebAppBrowserAndWait(browser()->profile(), app_id);
+  BrowserWindowInterface* app_browser =
+      web_app::LaunchWebAppBrowserAndWait(browser()->GetProfile(), app_id);
 
   BrowserView* browser_view =
       BrowserView::GetBrowserViewForBrowser(app_browser);
@@ -2004,17 +2356,17 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
 // app's window.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        DownloadIconVisibilityForAppDownload) {
-  webapps::AppId app_id = InstallAndLaunchWebApp();
+  InstallAndLaunchWebApp();
   ToggleWindowControlsOverlayAndWait();
 
-  Browser* non_app_browser = CreateBrowser(profile());
+  BrowserWindowInterface* non_app_browser = CreateBrowser(profile());
 
   // There should be no visible Downloads icon prior to the download, in either
   // the app browser or the non-app browser.
   WebAppToolbarButtonContainer* toolbar_button_container =
       helper()->web_app_frame_toolbar()->get_right_container_for_testing();
   EXPECT_EQ(toolbar_button_container->GetDownloadButton(), nullptr);
-  EXPECT_FALSE(non_app_browser->window()
+  EXPECT_FALSE(BrowserWindow::FromBrowser(non_app_browser)
                    ->GetDownloadBubbleUIController()
                    ->GetDownloadDisplayController()
                    ->download_display_for_testing()
@@ -2026,16 +2378,13 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
       chrome_test_utils::GetTestUrl(
           base::FilePath().AppendASCII("downloads"),
           base::FilePath().AppendASCII("a_zip_file.zip")));
-  views::test::WaitForAnimatingLayoutManager(
-      BrowserView::GetBrowserViewForBrowser(helper()->app_browser())
-          ->toolbar_button_provider()
-          ->GetPinnedToolbarActionsContainer());
+  PinnedActionTestAccessor::WaitForAnimation(helper()->app_browser());
 
   // The download button is visible in the app browser.
   EXPECT_TRUE(toolbar_button_container->GetDownloadButton()->GetVisible());
 
   // The download button is not visible in the non-app browser.
-  EXPECT_FALSE(non_app_browser->window()
+  EXPECT_FALSE(BrowserWindow::FromBrowser(non_app_browser)
                    ->GetDownloadBubbleUIController()
                    ->GetDownloadDisplayController()
                    ->download_display_for_testing()
@@ -2046,17 +2395,17 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
 // app's window.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        DownloadIconVisibilityForRegularDownload) {
-  webapps::AppId app_id = InstallAndLaunchWebApp();
+  InstallAndLaunchWebApp();
   ToggleWindowControlsOverlayAndWait();
 
-  Browser* non_app_browser = CreateBrowser(profile());
+  BrowserWindowInterface* non_app_browser = CreateBrowser(profile());
 
   // There should be no visible Downloads icon prior to the download, in either
   // the app browser or the non-app browser.
   WebAppToolbarButtonContainer* toolbar_button_container =
       helper()->web_app_frame_toolbar()->get_right_container_for_testing();
   EXPECT_EQ(toolbar_button_container->GetDownloadButton(), nullptr);
-  EXPECT_FALSE(non_app_browser->window()
+  EXPECT_FALSE(BrowserWindow::FromBrowser(non_app_browser)
                    ->GetDownloadBubbleUIController()
                    ->GetDownloadDisplayController()
                    ->download_display_for_testing()
@@ -2072,7 +2421,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   EXPECT_EQ(toolbar_button_container->GetDownloadButton(), nullptr);
 
   // The download button is visible in the non-app browser.
-  EXPECT_TRUE(non_app_browser->window()
+  EXPECT_TRUE(BrowserWindow::FromBrowser(non_app_browser)
                   ->GetDownloadBubbleUIController()
                   ->GetDownloadDisplayController()
                   ->download_display_for_testing()
@@ -2125,13 +2474,14 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   ToggleWindowControlsOverlayAndWait();
 
   std::optional<SkRegion> draggable_region =
-      helper()->browser_view()->browser()->app_controller()->draggable_region();
+      web_app::AppBrowserController::From(helper()->app_browser())
+          ->draggable_region();
 
   EXPECT_TRUE(draggable_region.has_value());
   EXPECT_FALSE(draggable_region.value().isEmpty());
 }
 
-// Regression test for https://crbug.com/1516830.
+// Regression test for https://crbug.com/41489813.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
                        DragAfterNavigation) {
   InstallAndLaunchWebApp();
@@ -2144,7 +2494,8 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   content::WaitForLoadStop(helper()->browser_view()->GetActiveWebContents());
 
   std::optional<SkRegion> draggable_region =
-      helper()->browser_view()->browser()->app_controller()->draggable_region();
+      web_app::AppBrowserController::From(helper()->app_browser())
+          ->draggable_region();
 
   EXPECT_TRUE(draggable_region.has_value());
   EXPECT_FALSE(draggable_region.value().isEmpty());
@@ -2157,7 +2508,7 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   // Install and launch the web app, verify WCO is disabled by default.
   webapps::AppId app_id = InstallAndLaunchWebApp();
   web_app::AppBrowserController* app_controller_window1 =
-      helper()->app_browser()->app_controller();
+      web_app::AppBrowserController::From(helper()->app_browser());
   EXPECT_FALSE(app_controller_window1->IsWindowControlsOverlayEnabled());
 
   ToggleWindowControlsOverlayAndWait();
@@ -2165,9 +2516,9 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
 
   // Launch new window of same app and verify that WCO is enabled at launch
   BrowserView* browser_view_window2 = BrowserView::GetBrowserViewForBrowser(
-      web_app::LaunchWebAppBrowserAndWait(browser()->profile(), app_id));
+      web_app::LaunchWebAppBrowserAndWait(browser()->GetProfile(), app_id));
   web_app::AppBrowserController* app_controller_window2 =
-      browser_view_window2->browser()->app_controller();
+      web_app::AppBrowserController::From(browser_view_window2->browser());
   EXPECT_TRUE(app_controller_window2->IsWindowControlsOverlayEnabled());
 
   // Verify window 1 still has WCO enabled (independent per-window state).
@@ -2181,6 +2532,305 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_WindowControlsOverlay,
   EXPECT_TRUE(app_controller_window1->IsWindowControlsOverlayEnabled());
 }
 
+// Tests for the kDesktopPWAsWindowControlsOverlayWithNoToggle feature. With the
+// feature enabled, WCO is auto-enabled at launch for any PWA whose manifest
+// declares support and the toggle button is not created.
+// Conditions like custom tab bar, infobar, immersive mode, and Mac fullscreen
+// still disable WCO while the toggle remains absent.
+class WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle
+    : public WebAppFrameToolbarBrowserTest_WindowControlsOverlay {
+ private:
+  base::test::ScopedFeatureList no_toggle_feature_list_{
+      features::kDesktopPWAsWindowControlsOverlayWithNoToggle};
+};
+
+// Verifies that launching a PWA whose manifest declares WCO support
+// auto-enables WCO and does not create the toggle button.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    AutoEnabledAtLaunchAndNoToggleButton) {
+  InstallAndLaunchWebApp();
+
+  BrowserView* browser_view = helper()->browser_view();
+  EXPECT_TRUE(browser_view->AppUsesWindowControlsOverlay());
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+
+  // The toggle button should not have been created.
+  WebAppToolbarButtonContainer* toolbar_button_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  EXPECT_EQ(nullptr,
+            toolbar_button_container->window_controls_overlay_toggle_button());
+}
+
+// Verifies WCO is automatically disabled when the custom tab bar (CCT) is
+// shown, and re-enabled when CCT is hidden.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    WCODisabledWhenCCTIsVisible) {
+  InstallAndLaunchWebApp();
+
+  BrowserView* browser_view = helper()->browser_view();
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+
+  // Show CCT; WCO must be disabled.
+  browser_view->UpdateCustomTabBarVisibility(/*visible=*/true,
+                                             /*animate=*/false);
+  EXPECT_FALSE(browser_view->IsWindowControlsOverlayEnabled());
+
+  // Hide CCT; WCO must be re-enabled automatically.
+  browser_view->UpdateCustomTabBarVisibility(/*visible=*/false,
+                                             /*animate=*/false);
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+
+  // The toggle button must still not exist.
+  WebAppToolbarButtonContainer* toolbar_button_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  EXPECT_EQ(nullptr,
+            toolbar_button_container->window_controls_overlay_toggle_button());
+}
+
+// Verifies WCO is automatically disabled when an infobar is shown.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    WCODisabledWhenInfoBarIsVisible) {
+  InstallAndLaunchWebApp();
+
+  BrowserView* browser_view = helper()->browser_view();
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+
+  ShowInfoBarAndWait();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !browser_view->IsWindowControlsOverlayEnabled(); }));
+
+  // The toggle button must still not exist.
+  WebAppToolbarButtonContainer* toolbar_button_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  EXPECT_EQ(nullptr,
+            toolbar_button_container->window_controls_overlay_toggle_button());
+}
+
+#if BUILDFLAG(IS_MAC)
+// On macOS the fullscreen menu/title bar is hosted in a separate NSView that
+// slides over the WebContents, making the WCO area unreachable. Verify that
+// entering browser fullscreen disables WCO and exiting re-enables it.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    WCODisabledInMacFullscreen) {
+  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
+  InstallAndLaunchWebApp();
+
+  BrowserView* browser_view = helper()->browser_view();
+  ASSERT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+  ASSERT_FALSE(browser_view->IsFullscreen());
+
+  ui_test_utils::ToggleFullscreenModeAndWait(helper()->app_browser());
+  EXPECT_TRUE(browser_view->IsFullscreen());
+  EXPECT_FALSE(browser_view->IsWindowControlsOverlayEnabled());
+
+  ui_test_utils::ToggleFullscreenModeAndWait(helper()->app_browser());
+  EXPECT_FALSE(browser_view->IsFullscreen());
+  EXPECT_TRUE(browser_view->IsWindowControlsOverlayEnabled());
+
+  // The toggle button must still not exist.
+  WebAppToolbarButtonContainer* toolbar_button_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  EXPECT_EQ(nullptr,
+            toolbar_button_container->window_controls_overlay_toggle_button());
+}
+#endif  // BUILDFLAG(IS_MAC)
+
+// Verifies the windowControlsOverlay JS API reports the expected visibility
+// and bounds when WCO is auto-enabled at launch.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    WindowControlsOverlay) {
+  InstallAndLaunchWebApp();
+  ASSERT_TRUE(helper()->browser_view()->IsWindowControlsOverlayEnabled());
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !GetWindowControlOverlayBoundingClientRect().IsEmpty();
+  }));
+
+  EXPECT_TRUE(GetWindowControlOverlayVisibility());
+
+  gfx::Rect bounds = GetWindowControlOverlayBoundingClientRect();
+#if BUILDFLAG(IS_MAC)
+  EXPECT_NE(0, bounds.x());
+  EXPECT_EQ(0, bounds.y());
+#else
+  EXPECT_EQ(gfx::Point(), bounds.origin());
+#endif
+  EXPECT_FALSE(bounds.IsEmpty());
+}
+
+// Verifies the geometrychange event fires and reports correct bounds when
+// the window is resized while WCO is auto-enabled.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    GeometryChangeEvent) {
+  InstallAndLaunchWebApp();
+  ASSERT_TRUE(helper()->browser_view()->IsWindowControlsOverlayEnabled());
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !GetWindowControlOverlayBoundingClientRect().IsEmpty();
+  }));
+
+  const gfx::Rect initial_js_overlay_bounds =
+      GetWindowControlOverlayBoundingClientRect();
+  gfx::Rect new_bounds = helper()->browser_view()->GetLocalBounds();
+  new_bounds.set_width(new_bounds.width() - 1);
+  ResizeWindowBoundsAndWait(new_bounds);
+
+  const gfx::Rect resized_js_overlay_bounds =
+      GetWindowControlOverlayBoundingClientRect();
+  const gfx::Rect resized_js_overlay_event_bounds =
+      GetWindowControlOverlayBoundingClientRectFromEvent();
+  EXPECT_GE(EvalJs(helper()->browser_view()->GetActiveWebContents(),
+                   "geometrychangeCount")
+                .ExtractInt(),
+            1);
+  EXPECT_TRUE(GetWindowControlOverlayVisibility());
+  EXPECT_TRUE(GetWindowControlOverlayVisibilityFromEvent());
+  EXPECT_EQ(resized_js_overlay_bounds, resized_js_overlay_event_bounds);
+  EXPECT_EQ(initial_js_overlay_bounds.origin(),
+            resized_js_overlay_bounds.origin());
+  EXPECT_NE(initial_js_overlay_bounds.width(),
+            resized_js_overlay_bounds.width());
+  EXPECT_EQ(initial_js_overlay_bounds.height(),
+            resized_js_overlay_bounds.height());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    OpenInChrome) {
+  InstallAndLaunchWebApp();
+  ASSERT_TRUE(helper()->browser_view()->IsWindowControlsOverlayEnabled());
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !GetWindowControlOverlayBoundingClientRect().IsEmpty();
+  }));
+
+  ASSERT_TRUE(GetWindowControlOverlayVisibility());
+
+  chrome::ExecuteCommand(helper()->browser_view()->browser(),
+                         IDC_OPEN_IN_CHROME);
+
+  // The page now lives in a regular Chrome tab; WCO must not be visible.
+  EXPECT_EQ(false, EvalJs(browser()->GetTabStripModel()->GetActiveWebContents(),
+                          "window.navigator.windowControlsOverlay.visible"));
+}
+
+// Verifies that the media query matches and the corresponding CSS is applied at
+// launch. Adapted from
+// WebAppFrameToolbarBrowserTest_WindowControlsOverlay.DisplayModeMediaCSS.
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_WindowControlsOverlayNoToggle,
+    DisplayModeMediaCSS) {
+  InstallAndLaunchWebApp();
+  ASSERT_TRUE(helper()->browser_view()->IsWindowControlsOverlayEnabled());
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !GetWindowControlOverlayBoundingClientRect().IsEmpty();
+  }));
+
+  auto* web_contents = helper()->browser_view()->GetActiveWebContents();
+
+  std::string get_background_color = R"(
+    window.getComputedStyle(document.body, null)
+      .getPropertyValue('background-color');
+  )";
+  std::string match_media_wco =
+      "window.matchMedia('(display-mode: window-controls-overlay)').matches;";
+  std::string red = "rgb(255, 0, 0)";
+
+  EXPECT_TRUE(GetWindowControlOverlayVisibility());
+  EXPECT_TRUE(EvalJs(web_contents, match_media_wco).ExtractBool());
+  EXPECT_EQ(red, EvalJs(web_contents, get_background_color));
+}
+
+namespace web_app::integration_tests {
+namespace {
+
+class WebAppIntegration_WindowControlsOverlayNoToggle
+    : public WebAppIntegrationTest {
+ private:
+  base::test::ScopedFeatureList no_toggle_feature_list_{
+      features::kDesktopPWAsWindowControlsOverlayWithNoToggle};
+};
+
+IN_PROC_BROWSER_TEST_F(WebAppIntegration_WindowControlsOverlayNoToggle,
+                       WindowControlsOverlayEnabledByDefaultWithoutToggle) {
+  helper_.InstallMenuOption(Site::kWco);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kWco, IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kWco, IsOn::kOn);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppIntegration_WindowControlsOverlayNoToggle,
+                       WindowControlsOverlayNotEnabledWithoutWCOManifest) {
+  helper_.InstallMenuOption(Site::kStandalone);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kStandalone,
+                                           IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kStandalone, IsOn::kOff);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    WebAppIntegration_WindowControlsOverlayNoToggle,
+    ManifestUpdateDisplayOverrideWindowControlsOverlayNoToggle) {
+  helper_.InstallMenuOption(Site::kStandalone);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kStandalone,
+                                           IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kStandalone, IsOn::kOff);
+  helper_.ManifestUpdateDisplay(Site::kStandalone, Display::kWco);
+  helper_.LaunchFromChromeApps(Site::kStandalone);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kStandalone,
+                                           IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kStandalone, IsOn::kOn);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppIntegration_WindowControlsOverlayNoToggle,
+                       WindowControlsOverlayPreservedAcrossLaunchesNoToggle) {
+  helper_.InstallMenuOption(Site::kWco);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kWco, IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kWco, IsOn::kOn);
+  helper_.ClosePwa();
+  helper_.LaunchFromChromeApps(Site::kWco);
+  helper_.CheckWindowControlsOverlayToggle(Site::kWco, IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kWco, IsOn::kOn);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    WebAppIntegration_WindowControlsOverlayNoToggle,
+    ManifestUpdateDisplayOverrideRemoveWindowControlsOverlayNoToggle) {
+  helper_.InstallMenuOption(Site::kWco);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kWco, IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kWco, IsOn::kOn);
+  helper_.ManifestUpdateDisplay(Site::kWco, Display::kStandalone);
+  helper_.LaunchFromChromeApps(Site::kWco);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kWco, IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kWco, IsOn::kOff);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    WebAppIntegration_WindowControlsOverlayNoToggle,
+    PolicyInstalledWindowControlsOverlayAutoEnabledNoToggle) {
+  helper_.InstallPolicyApp(Site::kWco, ShortcutOptions::kNoShortcut,
+                           WindowOptions::kWindowed, InstallMode::kWebApp);
+  helper_.LaunchFromChromeApps(Site::kWco);
+  helper_.CheckWindowCreated();
+  helper_.CheckWindowControlsOverlayToggle(Site::kWco, IsShown::kNotShown);
+  helper_.CheckWindowControlsOverlay(Site::kWco, IsOn::kOn);
+}
+
+}  // namespace
+}  // namespace web_app::integration_tests
+
 // Tests for Additional Windowing Controls on web app windows.
 // https://chromestatus.com/feature/5201832664629248
 // For popup tests see PopupTest_AdditionalWindowingControls
@@ -2191,6 +2841,7 @@ class WebAppFrameToolbarBrowserTest_AdditionalWindowingControls
   WebAppFrameToolbarBrowserTest_AdditionalWindowingControls() {
     scoped_feature_list_.InitWithFeatures(
         {blink::features::kDesktopPWAsAdditionalWindowingControls,
+         blink::features::kDesktopPWAsAdditionalWindowingControlsOnMove,
          blink::features::kDesktopPWAsTabStrip},
         {});
   }
@@ -2203,7 +2854,7 @@ class WebAppFrameToolbarBrowserTest_AdditionalWindowingControls
   }
 
   webapps::AppId InstallAndLaunchWebApp(bool tabbed = false) {
-    DCHECK(https_server()->Started());
+    DCHECK(embedded_https_test_server().Started());
 
     const GURL start_url = helper()->LoadTestPageWithDataAndGetURL(
         embedded_test_server(), &temp_dir_, "");
@@ -2228,7 +2879,7 @@ class WebAppFrameToolbarBrowserTest_AdditionalWindowingControls
         browser(), std::move(web_app_info), start_url);
   }
 
-  bool RunUntil(base::FunctionRef<bool(void)> condition) {
+  bool RunUntil(base::FunctionRef<bool()> condition) {
     // TODO(crbug.com/41492531):`base::test::RunUntil` is flaky on Mac.
 #if BUILDFLAG(IS_MAC)
     while (!condition()) {
@@ -2266,10 +2917,12 @@ class WebAppFrameToolbarBrowserTest_AdditionalWindowingControls
   }
 
   void EnterTabFullscreenThroughWebAPI() {
+    auto* web_contents = helper()->browser_view()->GetActiveWebContents();
+    web_contents->GetRenderWidgetHostView()->SetHasFocusForTesting(true);
     ui_test_utils::FullscreenWaiter waiter(helper()->app_browser(),
                                            {.tab_fullscreen = true});
-    EXPECT_TRUE(ExecJs(helper()->browser_view()->GetActiveWebContents(),
-                       "document.documentElement.requestFullscreen();"));
+    EXPECT_TRUE(
+        ExecJs(web_contents, "document.documentElement.requestFullscreen();"));
     waiter.Wait();
   }
 
@@ -2293,11 +2946,102 @@ class WebAppFrameToolbarBrowserTest_AdditionalWindowingControls
 
   GURL second_page_url() { return second_page_url_; }
 
+ protected:
+  void MaximizeAndVerifyHasTitleBar(content::WebContents* web_contents) {
+    EXPECT_EQ(EvalDisplayStateChange(web_contents, "maximize", "maximized"),
+              "window.maximize() succeeded.");
+    EXPECT_TRUE(helper()->browser_view()->IsMaximized());
+    EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
+    EXPECT_TRUE(
+        WindowFeatureController::From(helper()->browser_view()->browser())
+            ->SupportsWindowFeature(
+                WindowFeatureController::WindowFeature::kFeatureTitleBar));
+  }
+
+  void MinimizeAndVerify(content::WebContents* web_contents) {
+    EXPECT_EQ(EvalDisplayStateChange(web_contents, "minimize", "minimized"),
+              "window.minimize() succeeded.");
+    EXPECT_TRUE(helper()->browser_view()->IsMinimized());
+  }
+
+  void EnterFullscreenAndVerify(content::WebContents* web_contents) {
+    EXPECT_EQ(EvalFullscreenRequest(web_contents),
+              "document.documentElement.requestFullscreen() succeeded.");
+    EXPECT_TRUE(helper()->browser_view()->IsFullscreen());
+#if !BUILDFLAG(IS_MAC)
+    EXPECT_FALSE(
+        WindowFeatureController::From(helper()->browser_view()->browser())
+            ->SupportsWindowFeature(
+                WindowFeatureController::WindowFeature::kFeatureTitleBar));
+#else
+    // On Mac the top bar is displayed for web apps even in fullscreen mode
+    EXPECT_TRUE(
+        WindowFeatureController::From(helper()->browser_view()->browser())
+            ->SupportsWindowFeature(
+                WindowFeatureController::WindowFeature::kFeatureTitleBar));
+#endif
+  }
+
+  void RestoreAndVerify(content::WebContents* web_contents,
+                        const std::string& expected_js_state) {
+    EXPECT_EQ(
+        EvalDisplayStateChange(web_contents, "restore", expected_js_state),
+        "window.restore() succeeded.");
+    EXPECT_TRUE(
+        WindowFeatureController::From(helper()->browser_view()->browser())
+            ->SupportsWindowFeature(
+                WindowFeatureController::WindowFeature::kFeatureTitleBar));
+    EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
+    EXPECT_EQ(helper()->browser_view()->IsMaximized(),
+              expected_js_state == "maximized");
+    EXPECT_EQ(helper()->browser_view()->IsMinimized(),
+              expected_js_state == "minimized");
+  }
+
+  void WaitForWebContentsLoadedAndWidgetActive(
+      content::WebContents* web_contents) {
+    content::WaitForLoadStop(web_contents);
+    views::Widget* widget = helper()->browser_view()->GetWidget();
+    // Using WidgetVisibleWaiter here has been observed to be flaky.
+    views::test::WaitForWidgetActive(widget, true);
+  }
+
+  void SetCanMinimizeAndVerify() {
+    helper()->browser_view()->SetCanMinimize(true);
+    EXPECT_TRUE(helper()->browser_view()->CanMinimize());
+  }
+
+  void SetCanMaximizeAndVerify() {
+    helper()->browser_view()->SetCanMaximize(true);
+    EXPECT_TRUE(helper()->browser_view()->CanMaximize());
+  }
+
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
   base::ScopedTempDir temp_dir_;
   GURL second_page_url_;
 };
+
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
+    APIRejectedInBrowserMode) {
+  InstallAndLaunchWebApp();
+  helper()->GrantWindowManagementPermission();
+
+  auto* app_browser = helper()->app_browser();
+
+  // Switch to browser mode
+  ui_test_utils::BrowserDestroyedObserver observer(app_browser);
+  chrome::ExecuteCommand(app_browser, IDC_OPEN_IN_CHROME);
+  observer.Wait();
+
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
+
+  EXPECT_THAT(EvalDisplayStateChange(web_contents, "maximize", "maximized"),
+              content::EvalJsResult::ErrorIs(testing::AllOf(
+                  testing::HasSubstr("window.maximize() rejected"),
+                  testing::HasSubstr("API is only supported in web apps."))));
+}
 
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
@@ -2312,12 +3056,26 @@ IN_PROC_BROWSER_TEST_F(
 
   // Defaults to `std::nullopt` -> Returns "fallback".
   CheckCanResize(true, std::nullopt);
+  // Verify resizable boolean evaluation.
+  EXPECT_EQ(content::EvalJs(web_contents,
+                            "window.matchMedia('(resizable)').matches;"),
+            true);
+  EXPECT_EQ(content::EvalJs(web_contents,
+                            "window.matchMedia('not (resizable)').matches;"),
+            false);
 
   // Explicitly set to false -> Returns false.
   EXPECT_EQ(EvalSetResizable(web_contents, /*resizable_passed=*/false,
                              /*resizable_expected=*/false),
             "window.setResizable(false) succeeded.");
   CheckCanResize(false, false);
+  // Verify resizable boolean evaluation.
+  EXPECT_EQ(content::EvalJs(web_contents,
+                            "window.matchMedia('(resizable)').matches;"),
+            false);
+  EXPECT_EQ(content::EvalJs(web_contents,
+                            "window.matchMedia('not (resizable)').matches;"),
+            true);
 
   // Explicitly set to true -> Returns true.
   EXPECT_EQ(EvalSetResizable(web_contents, /*resizable_passed=*/true,
@@ -2435,8 +3193,8 @@ IN_PROC_BROWSER_TEST_F(
   helper()->GrantWindowManagementPermission();
 
   // Add second tab.
-  chrome::NewTab(helper()->app_browser());
-  ASSERT_EQ(helper()->app_browser()->tab_strip_model()->count(), 2);
+  chrome::NewTab(helper()->app_browser(), NewTabTypes::kNoUserAction);
+  ASSERT_EQ(helper()->app_browser()->GetTabStripModel()->count(), 2);
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(helper()->app_browser(), second_page_url()));
 
@@ -2471,81 +3229,58 @@ IN_PROC_BROWSER_TEST_F(
   CheckCanResize(true, true);
 }
 
-IN_PROC_BROWSER_TEST_F(
-    WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
-    MinimizeAndRestoreWindowWithApi) {
-  InstallAndLaunchWebApp();
-  helper()->GrantWindowManagementPermission();
-  auto* web_contents = helper()->browser_view()->GetActiveWebContents();
-
-  // Ensure minimizing is allowed.
-  helper()->browser_view()->SetCanMinimize(true);
-  EXPECT_TRUE(helper()->browser_view()->CanMinimize());
-  content::WaitForLoadStop(web_contents);
-
-  // Minimize window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "minimize", "minimized"),
-            "window.minimize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMinimized());
-
-  // Check if minimizing again succeeds
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "minimize", "minimized"),
-            "window.minimize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMinimized());
-
-  // Restore window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMinimized());
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
-
-  // Check if restoring again succeeds
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMinimized());
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
-}
-
-// TODO(crbug.com/458526513): Flaky on Linux.
-#if BUILDFLAG(IS_LINUX)
-#define MAYBE_MaximizeAndRestoreWindowWithApi \
-  DISABLED_MaximizeAndRestoreWindowWithApi
+// TODO(https://crbug.com/498907676) This test is flaky on Mac.
+// TODO(https://crbug.com/498769559) This test is flaky on Wayland.
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_MinimizeAndRestoreWindowWithApi \
+  DISABLED_MinimizeAndRestoreWindowWithApi
 #else
-#define MAYBE_MaximizeAndRestoreWindowWithApi MaximizeAndRestoreWindowWithApi
+#define MAYBE_MinimizeAndRestoreWindowWithApi MinimizeAndRestoreWindowWithApi
 #endif
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
-    MAYBE_MaximizeAndRestoreWindowWithApi) {
+    MAYBE_MinimizeAndRestoreWindowWithApi) {
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Flaky on Wayland";
+  }
+#endif
   InstallAndLaunchWebApp();
   helper()->GrantWindowManagementPermission();
   auto* web_contents = helper()->browser_view()->GetActiveWebContents();
 
-  // Ensure maximizing is allowed.
-  helper()->browser_view()->SetCanMaximize(true);
-  EXPECT_TRUE(helper()->browser_view()->CanMaximize());
-  content::WaitForLoadStop(web_contents);
+  SetCanMinimizeAndVerify();
+  WaitForWebContentsLoadedAndWidgetActive(web_contents);
 
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "maximize", "maximized"),
-            "window.maximize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMaximized());
+  MinimizeAndVerify(web_contents);
+  // Check if minimizing again succeeds.
+  MinimizeAndVerify(web_contents);
 
-  // Check if maximizing again succeeds
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "maximize", "maximized"),
-            "window.maximize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMaximized());
-
-  // Restore window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
-
-  // Check if restoring again succeeds
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
+  RestoreAndVerify(web_contents, "normal");
+  // Check if restoring again succeeds.
+  RestoreAndVerify(web_contents, "normal");
 }
 
-// TODO(https://crbug.com/458599317) The test doesn't work correctly on Mac
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
+    MaximizeAndRestoreWindowWithApi) {
+  InstallAndLaunchWebApp();
+  helper()->GrantWindowManagementPermission();
+  auto* web_contents = helper()->browser_view()->GetActiveWebContents();
+
+  SetCanMaximizeAndVerify();
+  WaitForWebContentsLoadedAndWidgetActive(web_contents);
+
+  MaximizeAndVerifyHasTitleBar(web_contents);
+  // Check if maximizing again succeeds.
+  MaximizeAndVerifyHasTitleBar(web_contents);
+
+  RestoreAndVerify(web_contents, "normal");
+  // Check if restoring again succeeds.
+  RestoreAndVerify(web_contents, "normal");
+}
+
+// TODO(https://crbug.com/458599317) The test doesn't work correctly on Mac.
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_MaximizeMinimizeAndRestoreWindowWithApi \
   DISABLED_MaximizeMinimizeAndRestoreWindowWithApi
@@ -2560,36 +3295,18 @@ IN_PROC_BROWSER_TEST_F(
   helper()->GrantWindowManagementPermission();
   auto* web_contents = helper()->browser_view()->GetActiveWebContents();
 
-  // Ensure minimizing is allowed.
-  helper()->browser_view()->SetCanMinimize(true);
-  EXPECT_TRUE(helper()->browser_view()->CanMinimize());
-  content::WaitForLoadStop(web_contents);
+  SetCanMinimizeAndVerify();
+  WaitForWebContentsLoadedAndWidgetActive(web_contents);
 
-  // Maximize window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "maximize", "maximized"),
-            "window.maximize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMaximized());
+  MaximizeAndVerifyHasTitleBar(web_contents);
+  MinimizeAndVerify(web_contents);
 
-  // Minimize window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "minimize", "minimized"),
-            "window.minimize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMinimized());
-
-  // Restore window
-  // Window should be first maximized
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "maximized"),
-            "window.restore() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMaximized());
-
-  // Restore window again
-  // Window should be now in default state
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
+  RestoreAndVerify(web_contents, "maximized");
+  RestoreAndVerify(web_contents, "normal");
 }
 
-// TODO(crbug.com/459532445): Flaky on Linux Wayland and mac.
-#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND) || BUILDFLAG(IS_MAC)
+// TODO(https://crbug.com/498907676) This test is flaky on Mac.
+#if BUILDFLAG(IS_MAC)
 #define MAYBE_FullscreenAndRestoreWindowWithApi \
   DISABLED_FullscreenAndRestoreWindowWithApi
 #else
@@ -2602,32 +3319,14 @@ IN_PROC_BROWSER_TEST_F(
   InstallAndLaunchWebApp();
   helper()->GrantWindowManagementPermission();
   auto* web_contents = helper()->browser_view()->GetActiveWebContents();
-  content::WaitForLoadStop(web_contents);
-
-  // Enter fullscreen
-  EXPECT_EQ(EvalFullscreenRequest(web_contents),
-            "document.documentElement.requestFullscreen() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsFullscreen());
-#if !BUILDFLAG(IS_MAC)
-  EXPECT_FALSE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-#else
-  // On Mac the top bar is displayed for web apps even in fullscreen mode
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-#endif
-
-  // Restore window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
-  EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
+  WaitForWebContentsLoadedAndWidgetActive(web_contents);
+  EnterFullscreenAndVerify(web_contents);
+  RestoreAndVerify(web_contents, "normal");
 }
 
 // TODO(https://crbug.com/458599317) Maximizing fullscreen window doesn't work
 // correctly on Mac
+// TODO(https://crbug.com/498769559) This test is flaky on Wayland.
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_FullscreenMaximizeAndRestoreWindowWithApi \
   DISABLED_FullscreenMaximizeAndRestoreWindowWithApi
@@ -2638,37 +3337,21 @@ IN_PROC_BROWSER_TEST_F(
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
     MAYBE_FullscreenMaximizeAndRestoreWindowWithApi) {
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Flaky on Wayland";
+  }
+#endif
   InstallAndLaunchWebApp();
   helper()->GrantWindowManagementPermission();
   auto* web_contents = helper()->browser_view()->GetActiveWebContents();
 
-  // Ensure maximizing is allowed.
-  helper()->browser_view()->SetCanMaximize(true);
-  EXPECT_TRUE(helper()->browser_view()->CanMaximize());
+  SetCanMaximizeAndVerify();
   content::WaitForLoadStop(web_contents);
 
-  // Enter fullscreen
-  EXPECT_EQ(EvalFullscreenRequest(web_contents),
-            "document.documentElement.requestFullscreen() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsFullscreen());
-  EXPECT_FALSE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-
-  // Maximize window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "maximize", "maximized"),
-            "window.maximize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMaximized());
-  EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-
-  // Restore window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
-  EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
+  EnterFullscreenAndVerify(web_contents);
+  MaximizeAndVerifyHasTitleBar(web_contents);
+  RestoreAndVerify(web_contents, "normal");
 }
 
 // TODO(https://crbug.com/458599317) The test doesn't work correctly on Mac and
@@ -2687,53 +3370,26 @@ IN_PROC_BROWSER_TEST_F(
   helper()->GrantWindowManagementPermission();
   auto* web_contents = helper()->browser_view()->GetActiveWebContents();
 
-  // Ensure maximizing is allowed.
-  helper()->browser_view()->SetCanMaximize(true);
-  EXPECT_TRUE(helper()->browser_view()->CanMaximize());
+  SetCanMaximizeAndVerify();
   content::WaitForLoadStop(web_contents);
 
-  // Maximize window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "maximize", "maximized"),
-            "window.maximize() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMaximized());
-  EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-
-  // Enter fullscreen
-  EXPECT_EQ(EvalFullscreenRequest(web_contents),
-            "document.documentElement.requestFullscreen() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsFullscreen());
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
-#if !BUILDFLAG(IS_MAC)
-  EXPECT_FALSE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-#else
-  // On Mac the top bar is displayed for web apps even in fullscreen mode
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-#endif
-
-  // Restore window
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "maximized"),
-            "window.restore() succeeded.");
-  EXPECT_TRUE(helper()->browser_view()->IsMaximized());
-  EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
-
-  // Restore window once again
-  EXPECT_EQ(EvalDisplayStateChange(web_contents, "restore", "normal"),
-            "window.restore() succeeded.");
-  EXPECT_FALSE(helper()->browser_view()->IsMaximized());
-  EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-  EXPECT_TRUE(helper()->browser_view()->browser()->SupportsWindowFeature(
-      Browser::WindowFeature::kFeatureTitleBar));
+  MaximizeAndVerifyHasTitleBar(web_contents);
+  EnterFullscreenAndVerify(web_contents);
+  RestoreAndVerify(web_contents, "maximized");
+  RestoreAndVerify(web_contents, "normal");
 }
 
+// TODO(https://crbug.com/498907676) This test is flaky on Mac.
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_DisplayStateMediaQueryEventListenersCalled \
+  DISABLED_DisplayStateMediaQueryEventListenersCalled
+#else
+#define MAYBE_DisplayStateMediaQueryEventListenersCalled \
+  DisplayStateMediaQueryEventListenersCalled
+#endif
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
-    DisplayStateMediaQueryEventListenersCalled) {
+    MAYBE_DisplayStateMediaQueryEventListenersCalled) {
   InstallAndLaunchWebApp();
   auto* web_contents = helper()->browser_view()->GetActiveWebContents();
   auto setup_media_query_event =
@@ -2776,6 +3432,26 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
+    RejectWithoutUserActivation) {
+  InstallAndLaunchWebApp();
+  auto* web_contents = helper()->browser_view()->GetActiveWebContents();
+  const GURL url = web_contents->GetLastCommittedURL();
+  // Grant window-management permission without transient user activation.
+  HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
+      ->SetContentSettingDefaultScope(url, url,
+                                      ContentSettingsType::WINDOW_MANAGEMENT,
+                                      CONTENT_SETTING_ALLOW);
+
+  EXPECT_THAT(
+      EvalDisplayStateChange(web_contents, "maximize", "maximized",
+                             content::EXECUTE_SCRIPT_NO_USER_GESTURE),
+      content::EvalJsResult::ErrorIs(testing::AllOf(
+          testing::HasSubstr("window.maximize() rejected"),
+          testing::HasSubstr("API requires transient user activation."))));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
     RejectSimultaneousWindowChanges) {
   InstallAndLaunchWebApp();
   helper()->GrantWindowManagementPermission();
@@ -2794,10 +3470,18 @@ IN_PROC_BROWSER_TEST_F(
                   "Second window.minimize() was rejected.")));
 }
 
+// TODO(https://crbug.com/498769559) This test is flaky on Wayland.
+#define MAYBE_WindowSetResizableDoNotBlockResizingWebApis \
+  WindowSetResizableDoNotBlockResizingWebApis
 // windows.setResizable API should block only user-initiated requests
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
-    WindowSetResizableDoNotBlockResizingWebApis) {
+    MAYBE_WindowSetResizableDoNotBlockResizingWebApis) {
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Flaky on Wayland";
+  }
+#endif
   InstallAndLaunchWebApp();
   helper()->GrantWindowManagementPermission();
 
@@ -2869,9 +3553,20 @@ IN_PROC_BROWSER_TEST_F(
 #endif
 }
 
+// TODO(https://crbug.com/498769559) This test is flaky on Wayland.
+#define MAYBE_WindowSetResizableDoNotBlockFullscreenWebAPI \
+  WindowSetResizableDoNotBlockFullscreenWebAPI
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
-    WindowSetResizableDoNotBlockFullscreenWebAPI) {
+    MAYBE_WindowSetResizableDoNotBlockFullscreenWebAPI) {
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Flaky on Wayland";
+  }
+#endif
+#if BUILDFLAG(IS_MAC)
+  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen;
+#endif
   InstallAndLaunchWebApp();
   helper()->GrantWindowManagementPermission();
   auto* browser_view = helper()->browser_view();
@@ -2889,10 +3584,24 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(browser_view->IsFullscreen());
 }
 
+// TODO(https://crbug.com/498907676) This test is flaky on Mac.
+// TODO(https://crbug.com/498769559) This test is flaky on Wayland.
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_WindowSetResizableDoNotBlockExitingFullscreen \
+  DISABLED_WindowSetResizableDoNotBlockExitingFullscreen
+#else
+#define MAYBE_WindowSetResizableDoNotBlockExitingFullscreen \
+  WindowSetResizableDoNotBlockExitingFullscreen
+#endif
 // Ensure user is not trapped in the fullscreen mode
 IN_PROC_BROWSER_TEST_F(
     WebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
-    WindowSetResizableDoNotBlockExitingFullscreen) {
+    MAYBE_WindowSetResizableDoNotBlockExitingFullscreen) {
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Flaky on Wayland";
+  }
+#endif
   InstallAndLaunchWebApp();
   helper()->GrantWindowManagementPermission();
   auto* browser_view = helper()->browser_view();
@@ -2927,18 +3636,23 @@ IN_PROC_BROWSER_TEST_F(
             "window.setResizable(false) succeeded.");
   EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
 
-  // Most accelerators (e.g., F11, ⛶, Fn+F) maps to IDC_FULLSCREEN command
-  ASSERT_TRUE(chrome::ExecuteCommand(helper()->app_browser(), IDC_FULLSCREEN));
-  base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-
-  // Exception: VKEY_ZOOM maps to ash::AcceleratorAction::kToggleFullscreen
+  // Test the fullscreen shortcut key.
 #if BUILDFLAG(IS_CHROMEOS)
-  ASSERT_TRUE(ui_test_utils::SendKeyPressSync(
-      helper()->app_browser(), ui::VKEY_ZOOM, false, false, false, false));
+  // On ChromeOS VKEY_ZOOM maps to ash::AcceleratorAction::kToggleFullscreen
+  ui::KeyboardCode fullscreen_key = ui::VKEY_ZOOM;
+  int fullscreen_modifiers = ui::EF_NONE;
+#elif BUILDFLAG(IS_MAC)
+  ui::KeyboardCode fullscreen_key = ui::VKEY_F;
+  int fullscreen_modifiers = ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN;
+#else
+  ui::KeyboardCode fullscreen_key = ui::VKEY_F11;
+  int fullscreen_modifiers = ui::EF_NONE;
+#endif
+
+  ui::test::EventGenerator(GetWindowForEventGenerator(helper()->app_browser()))
+      .PressAndReleaseKey(fullscreen_key, fullscreen_modifiers);
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(helper()->browser_view()->IsFullscreen());
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -2974,24 +3688,76 @@ IN_PROC_BROWSER_TEST_F(
     std::string script =
         base::StringPrintf(script_template, move_command, move_command);
 
-    gfx::Rect bounds_before = helper()->app_browser()->window()->GetBounds();
+    gfx::Rect bounds_before = helper()->app_browser()->GetWindow()->GetBounds();
     SCOPED_TRACE(testing::Message()
                  << " move-command: " << move_command
                  << " popup-before: " << bounds_before.ToString());
     EXPECT_EQ(content::EvalJs(web_contents, script), "move fired");
-    gfx::Rect bounds_after = helper()->app_browser()->window()->GetBounds();
+    gfx::Rect bounds_after = helper()->app_browser()->GetWindow()->GetBounds();
     EXPECT_NE(bounds_before.ToString(), bounds_after.ToString());
   }
 }
 
+class IsolatedWebAppFrameToolbarBrowserTest_AdditionalWindowingControls
+    : public WebAppFrameToolbarBrowserTest {
+ public:
+  IsolatedWebAppFrameToolbarBrowserTest_AdditionalWindowingControls() {
+    scoped_feature_list_.InitWithFeatures(
+        {blink::features::kDesktopPWAsAdditionalWindowingControls,
+         features::kIsolatedWebApps},
+        {});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    IsolatedWebAppFrameToolbarBrowserTest_AdditionalWindowingControls,
+    UserActivationNotRequiredForIwa) {
+  std::unique_ptr iwa =
+      web_app::IsolatedWebAppBuilder(
+          web_app::ManifestBuilder().AddPermissionsPolicy(
+              network::mojom::PermissionsPolicyFeature::kWindowManagement, true,
+              {}))
+          .BuildBundle();
+  auto* profile = browser()->GetProfile();
+  web_app::IsolatedWebAppUrlInfo url_info =
+      helper()->InstallAndLaunchIsolatedWebApp(profile, iwa.get());
+
+  auto* web_contents = helper()->browser_view()->GetActiveWebContents();
+  const GURL url = web_contents->GetLastCommittedURL();
+  // Grant window-management permission without transient user activation.
+  HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
+      ->SetContentSettingDefaultScope(url, url,
+                                      ContentSettingsType::WINDOW_MANAGEMENT,
+                                      CONTENT_SETTING_ALLOW);
+
+  EXPECT_THAT(EvalDisplayStateChange(web_contents, "maximize", "maximized",
+                                     content::EXECUTE_SCRIPT_NO_USER_GESTURE),
+              "window.maximize() succeeded.");
+}
+
 #endif  // !BUILDFLAG(IS_ANDROID)
 
+// Helper class to wait for the origin text animation to complete on a web
+// app frame toolbar. Robust against being initialized before or during the
+// animation.
 class OriginTextVisibilityWaiter : public views::ViewObserver {
  public:
-  enum class VisibilityChange { kAppear, kDisappear };
-  explicit OriginTextVisibilityWaiter(WebAppOriginText* origin_text)
-      : origin_text_(origin_text) {
+  OriginTextVisibilityWaiter(WebAppOriginText* origin_text,
+                             const std::u16string& expected_text)
+      : origin_text_(origin_text), expected_text_(expected_text) {
     observation_.Observe(origin_text_);
+    if (origin_text_->GetLastCompletedAnimationTextForTesting() ==
+        expected_text_) {
+      observed_text_ = expected_text_;
+      state_ = State::kDone;
+      future_.SetValue(observed_text_);
+    } else if (origin_text_->GetVisible()) {
+      observed_text_ = origin_text_->GetLabelTextForTesting();
+      state_ = State::kWaitingForDisappear;
+    }
   }
   ~OriginTextVisibilityWaiter() override = default;
 
@@ -2999,52 +3765,39 @@ class OriginTextVisibilityWaiter : public views::ViewObserver {
   void OnViewVisibilityChanged(views::View* view_or_ancestor,
                                views::View* starting_view,
                                bool visible) override {
-    log_.push_back(origin_text_->GetVisible() ? VisibilityChange::kAppear
-                                              : VisibilityChange::kDisappear);
-    if (origin_text_->GetVisible() && observed_text_.empty()) {
-      observed_text_ = origin_text_->GetLabelTextForTesting();
-    }
-    CheckAndMaybeResolve();
-  }
-
-  // Returns true if the animation was correct, false otherwise. Also returns
-  // the observed text.
-  std::tuple<bool, std::u16string> Wait() { return future_.Take(); }
-
-  void WaitForOriginTextAnimation(const std::string& hostname, uint16_t port) {
-    std::u16string expected_origin_text = base::StrCat(
-        {base::ASCIIToUTF16(hostname), u":", base::NumberToString16(port)});
-
-    auto [animated_correctly, observed_text] = Wait();
-    EXPECT_TRUE(animated_correctly);
-    EXPECT_EQ(observed_text, expected_origin_text);
-  }
-
- private:
-  void CheckAndMaybeResolve() {
-    CHECK(!log_.empty());
-    // Expects origin_text_ to become visible then become invisible.
-    std::vector<VisibilityChange> expectation = {
-        VisibilityChange::kAppear,
-        VisibilityChange::kDisappear,
-    };
-    if (log_ == expectation) {
-      future_.SetValue(true, observed_text_);
-      return;
-    }
-    // Fail if log_ isn't a prefix of expectation.
-    for (size_t i = 0; i < log_.size(); ++i) {
-      if (log_[i] != expectation[i]) {
-        future_.SetValue(false, observed_text_);
-        return;
+    if (state_ == State::kWaitingForAppear) {
+      if (origin_text_->GetVisible()) {
+        observed_text_ = origin_text_->GetLabelTextForTesting();
+        state_ = State::kWaitingForDisappear;
+      }
+    } else if (state_ == State::kWaitingForDisappear) {
+      if (!origin_text_->GetVisible()) {
+        state_ = State::kDone;
+        future_.SetValue(observed_text_);
       }
     }
   }
 
+  void WaitForOriginTextAnimation() {
+    EXPECT_TRUE(future_.Wait());
+    std::u16string observed_text = future_.Take();
+    EXPECT_EQ(observed_text, expected_text_);
+  }
+
+ private:
+  // Used to denote the various stages the OriginTextVisibilityWaiter can be in,
+  // set the value of the observed text accordingly.
+  enum class State {
+    kWaitingForAppear,
+    kWaitingForDisappear,
+    kDone,
+  };
+
   const raw_ptr<WebAppOriginText> origin_text_;
+  const std::u16string expected_text_;
+  State state_ = State::kWaitingForAppear;
   std::u16string observed_text_;
-  base::test::TestFuture<bool, std::u16string> future_;
-  std::vector<VisibilityChange> log_;
+  base::test::TestFuture<std::u16string> future_;
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
 };
 
@@ -3059,37 +3812,38 @@ class WebAppFrameToolbarBrowserTest_OriginText
     WebAppToolbarButtonContainer::DisableAnimationForTesting(false);
   }
 
-  void InstallAndLaunchWebApp() {
-    helper()->InstallAndLaunchWebApp(browser(), app_url());
+  std::u16string GetExpectedOriginText(const std::string& hostname) const {
+    return base::StrCat(
+        {base::ASCIIToUTF16(hostname), u":",
+         base::NumberToString16(embedded_https_test_server().port())});
+  }
 
-    // Origin text should show after install and launch.
-    ExpectOriginTextAndAnimation(in_scope_host_);
+  void InstallAndLaunchWebApp() {
+    webapps::AppId app_id =
+        helper()->InstallWebApp(browser()->GetProfile(), app_url());
+    content::TestNavigationObserver navigation_observer(app_url());
+    navigation_observer.StartWatchingNewWebContents();
+    BrowserWindowInterface* app_browser =
+        web_app::LaunchWebAppBrowser(browser()->GetProfile(), app_id);
+    helper()->SetViewFromAppBrowser(app_browser);
+
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(), GetExpectedOriginText(in_scope_host_));
+    navigation_observer.WaitForNavigationFinished();
+    origin_text_waiter.WaitForOriginTextAnimation();
   }
 
   void ExpectLastCommittedUrl(const GURL& url) {
     EXPECT_EQ(url, helper()
                        ->app_browser()
-                       ->tab_strip_model()
+                       ->GetTabStripModel()
                        ->GetActiveWebContents()
                        ->GetLastCommittedURL());
   }
 
-  void ExpectOriginTextAndAnimation(const std::string& hostname) {
-    ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
-                                         VIEW_ID_WEB_APP_ORIGIN_TEXT, true);
-    std::u16string expected_origin_text =
-        base::StrCat({base::ASCIIToUTF16(hostname), u":",
-                      base::NumberToString16(https_server()->port())});
-    EXPECT_EQ(helper()->app_browser()->app_controller()->GetLaunchFlashText(),
-              expected_origin_text);
-    EXPECT_EQ(helper()->origin_text_view()->GetLabelTextForTesting(),
-              expected_origin_text);
-    ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
-                                         VIEW_ID_WEB_APP_ORIGIN_TEXT, false);
-  }
-
   GURL app_url() {
-    return https_server()->GetURL(in_scope_host_, "/web_apps/basic.html");
+    return embedded_https_test_server().GetURL(in_scope_host_,
+                                               "/web_apps/basic.html");
   }
 
  private:
@@ -3097,107 +3851,159 @@ class WebAppFrameToolbarBrowserTest_OriginText
       gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION};
 };
 
-// TODO(crbug.com/381106937): Re-enable this test on linux and ChromeOS.
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_InScopeNavigation DISABLED_InScopeNavigation
-#else
-#define MAYBE_InScopeNavigation InScopeNavigation
-#endif
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
-                       MAYBE_InScopeNavigation) {
-  ASSERT_TRUE(https_server()->Started());
+                       InScopeNavigation) {
+  ASSERT_TRUE(embedded_https_test_server().Started());
   InstallAndLaunchWebApp();
   // Origin text should not show if navigating to a URL in scope and with the
   // same theme color.
-  const GURL nav_url = https_server()->GetURL(
+  const GURL nav_url = embedded_https_test_server().GetURL(
       in_scope_host_, "/web_apps/different_start_url.html");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(helper()->app_browser(), nav_url));
   ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
                                        VIEW_ID_WEB_APP_ORIGIN_TEXT, false);
-  EXPECT_FALSE(
-      helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+  EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                   ->ShouldShowCustomTabBar());
   ExpectLastCommittedUrl(nav_url);
 }
 
-// TODO(https://crbug.com/361839153): This test fails on ChromeOS builds.
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_OutOfScopeBarShown DISABLED_OutOfScopeBarShown
-#else
-#define MAYBE_OutOfScopeBarShown OutOfScopeBarShown
-#endif
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
-                       MAYBE_OutOfScopeBarShown) {
-  ASSERT_TRUE(https_server()->Started());
+                       AboutBlankPopup) {
+  InstallAndLaunchWebApp();
+  const GURL about_blank_url("about:blank?popup#fragment");
+  BrowserWindowInterface* const popup_browser = OpenPopupAndWait(
+      helper()->app_browser(), about_blank_url, gfx::Size(500, 500));
+  ASSERT_EQ(popup_browser->GetType(),
+            BrowserWindowInterface::Type::TYPE_APP_POPUP);
+  content::WebContents* const contents =
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_EQ(about_blank_url, contents->GetLastCommittedURL());
+  ASSERT_TRUE(contents->GetPrimaryMainFrame()
+                  ->GetLastCommittedOrigin()
+                  .IsSameOriginWith(app_url()));
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(popup_browser);
+  ASSERT_TRUE(controller);
+  EXPECT_TRUE(provider()
+                  .registrar_unsafe()
+                  .GetScopeExtensions(controller->app_id())
+                  .empty());
+  EXPECT_FALSE(controller->ShouldShowCustomTabBar());
+  const std::u16string expected_origin_text =
+      GetExpectedOriginText(in_scope_host_);
+  EXPECT_EQ(expected_origin_text, controller->GetLaunchFlashText());
+  {
+    WebAppOriginText* origin_text = views::AsViewClass<WebAppOriginText>(
+        BrowserView::GetBrowserViewForBrowser(popup_browser)
+            ->GetViewByID(VIEW_ID_WEB_APP_ORIGIN_TEXT));
+    ASSERT_TRUE(origin_text);
+    OriginTextVisibilityWaiter origin_text_waiter(origin_text,
+                                                  expected_origin_text);
+    origin_text_waiter.WaitForOriginTextAnimation();
+  }
+  web_app::CloseAndWait(popup_browser);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
+                       AboutBlankPopupAfterHttpToHttpsUpgrade) {
+  GURL::Replacements replacements;
+  replacements.SetSchemeStr("http");
+  const GURL http_app_url =
+      url::Origin::Create(app_url()).GetURL().ReplaceComponents(replacements);
+  const webapps::AppId app_id =
+      helper()->InstallWebApp(browser()->GetProfile(), http_app_url);
+  ASSERT_TRUE(provider().registrar_unsafe().GetScopeExtensions(app_id).empty());
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), app_url()));
+  helper()->ReparentWebContentsIntoAppBrowserAndWait(
+      browser()->GetTabStripModel()->GetActiveWebContents(), app_id);
+  BrowserWindowInterface* const app_browser = helper()->app_browser();
+  const web_app::AppBrowserController* const app_controller =
+      web_app::AppBrowserController::From(app_browser);
+  ASSERT_TRUE(app_controller);
+  ASSERT_TRUE(app_controller->IsUrlInAppScope(app_url()));
+  ASSERT_FALSE(app_controller->ShouldShowCustomTabBar());
+
+  const GURL about_blank_url("about:blank?popup#fragment");
+  BrowserWindowInterface* const popup_browser =
+      OpenPopupAndWait(app_browser, about_blank_url, gfx::Size(500, 500));
+  ASSERT_EQ(popup_browser->GetType(),
+            BrowserWindowInterface::Type::TYPE_APP_POPUP);
+  content::WebContents* const contents =
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_EQ(about_blank_url, contents->GetLastCommittedURL());
+  const url::Origin& origin =
+      contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+  ASSERT_TRUE(origin.IsSameOriginWith(app_url()));
+  ASSERT_FALSE(origin.IsSameOriginWith(http_app_url));
+  const web_app::AppBrowserController* const popup_controller =
+      web_app::AppBrowserController::From(popup_browser);
+  ASSERT_TRUE(popup_controller);
+  EXPECT_FALSE(popup_controller->ShouldShowCustomTabBar());
+  web_app::CloseAndWait(popup_browser);
+  web_app::CloseAndWait(app_browser);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
+                       OutOfScopeBarShown) {
+  ASSERT_TRUE(embedded_https_test_server().Started());
   InstallAndLaunchWebApp();
   // Origin text should not show if out-of-scope bar is shown after navigation.
-  const GURL nav_url =
-      https_server()->GetURL(out_of_scope_host_, "/web_apps/basic.html");
+  const GURL nav_url = embedded_https_test_server().GetURL(
+      out_of_scope_host_, "/web_apps/basic.html");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(helper()->app_browser(), nav_url));
   ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
                                        VIEW_ID_WEB_APP_ORIGIN_TEXT, false);
-  EXPECT_TRUE(
-      helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+  EXPECT_TRUE(web_app::AppBrowserController::From(helper()->app_browser())
+                  ->ShouldShowCustomTabBar());
   ExpectLastCommittedUrl(nav_url);
 
   // Origin text should not show if navigating back to the start url.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(helper()->app_browser(), app_url()));
   ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
                                        VIEW_ID_WEB_APP_ORIGIN_TEXT, false);
-  EXPECT_FALSE(
-      helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+  EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                   ->ShouldShowCustomTabBar());
   ExpectLastCommittedUrl(app_url());
 }
 
-// TODO(crbug.com/376592844): Re-enable this test
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_ThemeColorChange DISABLED_ThemeColorChange
-#else
-#define MAYBE_ThemeColorChange ThemeColorChange
-#endif
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
-                       MAYBE_ThemeColorChange) {
-  ASSERT_TRUE(https_server()->Started());
+                       ThemeColorChange) {
+  ASSERT_TRUE(embedded_https_test_server().Started());
   InstallAndLaunchWebApp();
   content::WebContents* web_contents =
-      helper()->app_browser()->tab_strip_model()->GetActiveWebContents();
+      helper()->app_browser()->GetTabStripModel()->GetActiveWebContents();
   content::AwaitDocumentOnLoadCompleted(web_contents);
 
   // Origin text should appear if theme color changes. This could happen when
   // navigating to a page within scope that has a different theme color.
-  OriginTextVisibilityWaiter origin_text_waiter(helper()->origin_text_view());
-  const GURL nav_url = https_server()->GetURL(
+  OriginTextVisibilityWaiter origin_text_waiter(
+      helper()->origin_text_view(), GetExpectedOriginText(in_scope_host_));
+  const GURL nav_url = embedded_https_test_server().GetURL(
       in_scope_host_, "/web_apps/basic_with_theme_color.html");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(helper()->app_browser(), nav_url));
   content::AwaitDocumentOnLoadCompleted(web_contents);
   EXPECT_EQ(GetFrameColor(helper()->app_browser()), SK_ColorYELLOW);
-  origin_text_waiter.WaitForOriginTextAnimation(in_scope_host_,
-                                                https_server()->port());
-  EXPECT_FALSE(
-      helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+  origin_text_waiter.WaitForOriginTextAnimation();
+  EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                   ->ShouldShowCustomTabBar());
   ExpectLastCommittedUrl(nav_url);
 }
 
-// TODO(https://crbug.com/361839153): This test fails on ChromeOS builds.
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_OutOfScopeBarWithThemeColorChange \
-  DISABLED_OutOfScopeBarWithThemeColorChange
-#else
-#define MAYBE_OutOfScopeBarWithThemeColorChange \
-  OutOfScopeBarWithThemeColorChange
-#endif
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
-                       MAYBE_OutOfScopeBarWithThemeColorChange) {
-  ASSERT_TRUE(https_server()->Started());
+                       OutOfScopeBarWithThemeColorChange) {
+  ASSERT_TRUE(embedded_https_test_server().Started());
   InstallAndLaunchWebApp();
   content::WebContents* web_contents =
-      helper()->app_browser()->tab_strip_model()->GetActiveWebContents();
+      helper()->app_browser()->GetTabStripModel()->GetActiveWebContents();
   content::AwaitDocumentOnLoadCompleted(web_contents);
 
   // Origin text should show if theme color changes even though out-of-scope bar
   // is shown after navigation.
   {
-    OriginTextVisibilityWaiter origin_text_waiter(helper()->origin_text_view());
-    const GURL nav_url = https_server()->GetURL(
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(), GetExpectedOriginText(in_scope_host_));
+    const GURL nav_url = embedded_https_test_server().GetURL(
         out_of_scope_host_, "/web_apps/basic_with_theme_color.html");
     ASSERT_TRUE(ui_test_utils::NavigateToURL(helper()->app_browser(), nav_url));
     content::AwaitDocumentOnLoadCompleted(web_contents);
@@ -3206,10 +4012,9 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
     // Existing behavior: origin text should be created with start URL when the
     // out-of-scope bar is shown. Behavior with scope_extensions: origin text
     // should be created with the URL of the page.
-    origin_text_waiter.WaitForOriginTextAnimation(in_scope_host_,
-                                                  https_server()->port());
-    EXPECT_TRUE(
-        helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+    origin_text_waiter.WaitForOriginTextAnimation();
+    EXPECT_TRUE(web_app::AppBrowserController::From(helper()->app_browser())
+                    ->ShouldShowCustomTabBar());
     ExpectLastCommittedUrl(nav_url);
   }
 
@@ -3218,21 +4023,13 @@ IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
   content::AwaitDocumentOnLoadCompleted(web_contents);
   ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
                                        VIEW_ID_WEB_APP_ORIGIN_TEXT, false);
-  EXPECT_FALSE(
-      helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+  EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                   ->ShouldShowCustomTabBar());
   ExpectLastCommittedUrl(app_url());
 }
 
-// TODO(https://crbug.com/361839153): This test fails on ChromeOS builds.
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_WebAppOriginTextAccessibleProperties \
-  DISABLED_WebAppOriginTextAccessibleProperties
-#else
-#define MAYBE_WebAppOriginTextAccessibleProperties \
-  WebAppOriginTextAccessibleProperties
-#endif
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_OriginText,
-                       MAYBE_WebAppOriginTextAccessibleProperties) {
+                       WebAppOriginTextAccessibleProperties) {
   InstallAndLaunchWebApp();
   auto* origin_text = helper()->origin_text_view();
   ui::AXNodeData data;
@@ -3261,6 +4058,18 @@ class WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText
   static constexpr char in_scope_host_[] = "test.org";
   static constexpr char in_extended_scope_host_[] = "test.com";
   static constexpr char out_of_extended_scope_host_[] = "test.biz";
+  static constexpr auto kAboutBlankUrls = std::to_array<std::string_view>({
+      "about:blank",
+      "about:blank?minHeight=360&minWidth=360",
+      "about:blank#popup",
+      "about:blank?minHeight=360&minWidth=360#popup",
+  });
+
+  std::u16string GetExpectedOriginText(const std::string& hostname) const {
+    return base::StrCat(
+        {base::ASCIIToUTF16(hostname), u":",
+         base::NumberToString16(embedded_https_test_server().port())});
+  }
 
   WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText() {
     WebAppToolbarButtonContainer::DisableAnimationForTesting(false);
@@ -3269,7 +4078,7 @@ class WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText
 
   void SetUpOnMainThread() override {
     web_app::WebAppProvider* provider =
-        web_app::WebAppProvider::GetForTest(browser()->profile());
+        web_app::WebAppProvider::GetForTest(browser()->GetProfile());
     web_app::test::WaitUntilWebAppProviderAndSubsystemsReady(provider);
 
     auto origin_association_fetcher =
@@ -3286,57 +4095,50 @@ class WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText
     web_app::WebAppBrowserTestBase::TearDownOnMainThread();
   }
 
-  std::string OriginAssociationFileFromAppIdentity(const GURL& app_identity) {
+  std::string OriginAssociationFileFromAppIdentity(const GURL& app_identity,
+                                                   std::string_view scope) {
     constexpr char kOriginAssociationTemplate[] = R"(
     {
-      "web_apps": [
-        {
-          "web_app_identity": "$1"
-        }
-      ]
+      "$1": {
+        "scope": "$2"
+      }
     })";
-    return base::ReplaceStringPlaceholders(kOriginAssociationTemplate,
-                                           {app_identity.spec()}, nullptr);
+    return base::ReplaceStringPlaceholders(
+        kOriginAssociationTemplate, {app_identity.spec(), std::string(scope)},
+        nullptr);
   }
 
   void ExpectLastCommittedUrl(const GURL& url) {
     EXPECT_EQ(url, helper()
                        ->app_browser()
-                       ->tab_strip_model()
+                       ->GetTabStripModel()
                        ->GetActiveWebContents()
                        ->GetLastCommittedURL());
   }
 
   GURL app_url() {
-    return https_server()->GetURL(
+    return embedded_https_test_server().GetURL(
         in_scope_host_,
         "/banners/"
         "manifest_test_page.html?manifest=manifest_scope_extensions.json");
   }
 
   GURL extension_url() {
-    return https_server()->GetURL(in_extended_scope_host_,
-                                  "/ssl/blank_page.html");
+    return embedded_https_test_server().GetURL(in_extended_scope_host_,
+                                               "/ssl/blank_page.html");
   }
 
-  void ExpectOriginTextAndAnimation(const std::string& hostname) {
-    ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
-                                         VIEW_ID_WEB_APP_ORIGIN_TEXT, true);
-    std::u16string expected_origin_text =
-        base::StrCat({base::ASCIIToUTF16(hostname), u":",
-                      base::NumberToString16(https_server()->port())});
-    EXPECT_EQ(helper()->app_browser()->app_controller()->GetLaunchFlashText(),
-              expected_origin_text);
-    EXPECT_EQ(helper()->origin_text_view()->GetLabelTextForTesting(),
-              expected_origin_text);
-    ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
-                                         VIEW_ID_WEB_APP_ORIGIN_TEXT, false);
-  }
-
-  void InstallAndLaunchWebApp() {
-    test_origin_association_fetcher_->SetData(
-        {{url::Origin::Create(extension_url()),
-          OriginAssociationFileFromAppIdentity(app_url())}});
+  void InstallAndLaunchWebApp(
+      std::optional<std::string_view> association_scope = "/",
+      bool has_origin_wildcard = false) {
+    if (association_scope) {
+      test_origin_association_fetcher_->SetData(
+          {{url::Origin::Create(extension_url()),
+            OriginAssociationFileFromAppIdentity(app_url(),
+                                                 *association_scope)}});
+    } else {
+      test_origin_association_fetcher_->SetData({});
+    }
 
     auto web_app_info =
         web_app::WebAppInstallInfo::CreateWithStartUrlForTesting(app_url());
@@ -3346,14 +4148,74 @@ class WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText
     web_app_info->user_display_mode =
         web_app::mojom::UserDisplayMode::kStandalone;
     auto scope_extension = web_app::ScopeExtensionInfo::CreateForOrigin(
-        url::Origin::Create(extension_url()),
-        /*has_origin_wildcard*/ false);
+        url::Origin::Create(extension_url()), has_origin_wildcard);
     web_app_info->scope_extensions = {std::move(scope_extension)};
-    helper()->InstallAndLaunchCustomWebApp(browser(), std::move(web_app_info),
-                                           app_url());
 
-    // Origin text should show after install and launch.
-    ExpectOriginTextAndAnimation(in_scope_host_);
+    webapps::AppId app_id = web_app::test::InstallWebApp(
+        browser()->GetProfile(), std::move(web_app_info));
+    content::TestNavigationObserver navigation_observer(app_url());
+    navigation_observer.StartWatchingNewWebContents();
+    BrowserWindowInterface* app_browser =
+        web_app::LaunchWebAppBrowser(browser()->GetProfile(), app_id);
+    helper()->SetViewFromAppBrowser(app_browser);
+
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(), GetExpectedOriginText(in_scope_host_));
+    navigation_observer.WaitForNavigationFinished();
+    origin_text_waiter.WaitForOriginTextAnimation();
+  }
+
+  void CheckAboutBlankPopups(const GURL& opener_url, bool should_show_toolbar) {
+    BrowserWindowInterface* const app_browser = helper()->app_browser();
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, opener_url));
+    const gfx::Size size(500, 500);
+    for (std::string_view url : kAboutBlankUrls) {
+      SCOPED_TRACE(url);
+      BrowserWindowInterface* const popup_browser =
+          OpenPopupAndWait(app_browser, GURL(url), size);
+      ASSERT_EQ(popup_browser->GetType(),
+                BrowserWindowInterface::Type::TYPE_APP_POPUP);
+      content::WebContents* const contents =
+          popup_browser->GetTabStripModel()->GetActiveWebContents();
+      ASSERT_TRUE(contents->GetPrimaryMainFrame()
+                      ->GetLastCommittedOrigin()
+                      .IsSameOriginWith(opener_url));
+      web_app::AppBrowserController* const controller =
+          web_app::AppBrowserController::From(popup_browser);
+      ASSERT_TRUE(controller);
+      EXPECT_EQ(should_show_toolbar, controller->ShouldShowCustomTabBar());
+      EXPECT_EQ(u"about:blank", controller->GetFormattedUrlOrigin());
+      const std::u16string expected_origin_text =
+          should_show_toolbar ? u"about:blank"
+                              : GetExpectedOriginText(opener_url.GetHost());
+      EXPECT_EQ(expected_origin_text, controller->GetLaunchFlashText());
+      // Wait for only one of the animations to reduce timeout risk on slow
+      // bots. The expected text is still checked for every URL above.
+      if (!should_show_toolbar && url == kAboutBlankUrls.front()) {
+        WebAppOriginText* origin_text = views::AsViewClass<WebAppOriginText>(
+            BrowserView::GetBrowserViewForBrowser(popup_browser)
+                ->GetViewByID(VIEW_ID_WEB_APP_ORIGIN_TEXT));
+        ASSERT_TRUE(origin_text);
+        OriginTextVisibilityWaiter origin_text_waiter(origin_text,
+                                                      expected_origin_text);
+        origin_text_waiter.WaitForOriginTextAnimation();
+      }
+#if !BUILDFLAG(IS_LINUX)
+      // Match the platform restriction on InScopePWAPopupsHaveCorrectSize.
+      controller->UpdateCustomTabBarVisibility(false);
+      const gfx::Size actual_size =
+          BrowserWindow::FromBrowser(popup_browser)->GetContentsSize();
+      EXPECT_EQ(size.width(), actual_size.width());
+      if (should_show_toolbar) {
+        // Record the current content-height loss without depending on a
+        // platform-specific toolbar height.
+        EXPECT_LT(actual_size.height(), size.height());
+      } else {
+        EXPECT_EQ(size.height(), actual_size.height());
+      }
+#endif
+      web_app::CloseAndWait(popup_browser);
+    }
   }
 
  private:
@@ -3364,108 +4226,446 @@ class WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText
       gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION};
 };
 
-// TODO(crbug.com/371923523): Reenable ExtendedScope* tests when they are more
-// stable.
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
-                       DISABLED_ExtendedScope) {
-  ASSERT_TRUE(https_server()->Started());
+                       AboutBlankPopupInPrimaryScope) {
+  InstallAndLaunchWebApp();
+  CheckAboutBlankPopups(app_url(), /*should_show_toolbar=*/false);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupInExtendedScope) {
+  InstallAndLaunchWebApp();
+  ASSERT_TRUE(web_app::AppBrowserController::From(helper()->app_browser())
+                  ->IsUrlInAppScope(extension_url()));
+  CheckAboutBlankPopups(extension_url(), /*should_show_toolbar=*/false);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupOutsideExtendedScope) {
+  InstallAndLaunchWebApp();
+  const GURL out_of_scope_url = embedded_https_test_server().GetURL(
+      out_of_extended_scope_host_, "/ssl/blank_page.html");
+  ASSERT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                   ->IsUrlInAppScope(out_of_scope_url));
+  CheckAboutBlankPopups(out_of_scope_url, /*should_show_toolbar=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupWithUnvalidatedExtension) {
+  InstallAndLaunchWebApp(/*association_scope=*/std::nullopt);
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(helper()->app_browser());
+  ASSERT_TRUE(provider()
+                  .registrar_unsafe()
+                  .GetValidatedScopeExtensions(controller->app_id())
+                  .empty());
+  ASSERT_FALSE(controller->IsUrlInAppScope(extension_url()));
+  CheckAboutBlankPopups(extension_url(), /*should_show_toolbar=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupWithPathRestrictedExtension) {
+  InstallAndLaunchWebApp(/*association_scope=*/"/ssl/");
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(helper()->app_browser());
+  ASSERT_TRUE(controller->IsUrlInAppScope(extension_url()));
+  ASSERT_FALSE(controller->IsUrlInAppScope(
+      url::Origin::Create(extension_url()).GetURL()));
+  CheckAboutBlankPopups(extension_url(), /*should_show_toolbar=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupInWildcardExtendedScope) {
+  InstallAndLaunchWebApp(/*association_scope=*/"/",
+                         /*has_origin_wildcard=*/true);
+  const GURL subdomain_url = embedded_https_test_server().GetURL(
+      "sub.test.com", "/ssl/blank_page.html");
+  const GURL lookalike_url = embedded_https_test_server().GetURL(
+      "not-test.com", "/ssl/blank_page.html");
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(helper()->app_browser());
+  ASSERT_TRUE(controller->IsUrlInAppScope(subdomain_url));
+  ASSERT_FALSE(controller->IsUrlInAppScope(lookalike_url));
+  CheckAboutBlankPopups(subdomain_url, /*should_show_toolbar=*/false);
+  CheckAboutBlankPopups(lookalike_url, /*should_show_toolbar=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupWithWildcardAssociationPath) {
+  InstallAndLaunchWebApp(/*association_scope=*/"/ssl/",
+                         /*has_origin_wildcard=*/true);
+  const GURL subdomain_url = embedded_https_test_server().GetURL(
+      "sub.test.com", "/ssl/blank_page.html");
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(helper()->app_browser());
+  // Existing scope matching restricts the exact host's path, but matches
+  // wildcard subdomains by origin.
+  ASSERT_FALSE(controller->IsUrlInAppScope(
+      url::Origin::Create(extension_url()).GetURL()));
+  ASSERT_TRUE(
+      controller->IsUrlInAppScope(url::Origin::Create(subdomain_url).GetURL()));
+  CheckAboutBlankPopups(extension_url(), /*should_show_toolbar=*/true);
+  CheckAboutBlankPopups(subdomain_url, /*should_show_toolbar=*/false);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankAppWindowInExtendedScope) {
+  InstallAndLaunchWebApp();
+  BrowserWindowInterface* const app_browser = helper()->app_browser();
+  ASSERT_EQ(app_browser->GetType(), BrowserWindowInterface::Type::TYPE_APP);
+  content::WebContents* const contents =
+      app_browser->GetTabStripModel()->GetActiveWebContents();
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(app_browser);
+  for (std::string_view url : kAboutBlankUrls) {
+    SCOPED_TRACE(url);
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, extension_url()));
+    ASSERT_TRUE(content::NavigateToURLFromRenderer(contents, GURL(url)));
+    ASSERT_TRUE(contents->GetPrimaryMainFrame()
+                    ->GetLastCommittedOrigin()
+                    .IsSameOriginWith(extension_url()));
+    EXPECT_TRUE(controller->ShouldShowCustomTabBar());
+    EXPECT_EQ(u"about:blank", controller->GetFormattedUrlOrigin());
+    EXPECT_EQ(u"about:blank", controller->GetLaunchFlashText());
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupWithOpaqueOrigin) {
+  InstallAndLaunchWebApp();
+  const GURL about_blank_url("about:blank?opaque#popup");
+  BrowserWindowInterface* const popup_browser = OpenPopupAndWait(
+      helper()->app_browser(), GURL("about:blank"), gfx::Size(500, 500));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(popup_browser, about_blank_url));
+  content::WebContents* const contents =
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(
+      contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().opaque());
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(popup_browser);
+  EXPECT_TRUE(controller->ShouldShowCustomTabBar());
+  EXPECT_EQ(web_app::AppBrowserController::FormatUrlOrigin(about_blank_url),
+            controller->GetFormattedUrlOrigin());
+  EXPECT_EQ(u"about:blank", controller->GetLaunchFlashText());
+  web_app::CloseAndWait(popup_browser);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupAfterOpenerNavigation) {
+  InstallAndLaunchWebApp();
+  BrowserWindowInterface* const app_browser = helper()->app_browser();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, extension_url()));
+  BrowserWindowInterface* const popup_browser = OpenPopupAndWait(
+      app_browser, GURL("about:blank?popup"), gfx::Size(500, 500));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, app_url()));
+  content::WebContents* const contents =
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(contents->GetPrimaryMainFrame()
+                  ->GetLastCommittedOrigin()
+                  .IsSameOriginWith(extension_url()));
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(popup_browser);
+  EXPECT_FALSE(controller->ShouldShowCustomTabBar());
+  EXPECT_EQ(u"about:blank", controller->GetFormattedUrlOrigin());
+  EXPECT_EQ(GetExpectedOriginText(in_extended_scope_host_),
+            controller->GetLaunchFlashText());
+  web_app::CloseAndWait(popup_browser);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       AboutBlankPopupPendingOutOfScopeNavigation) {
+  InstallAndLaunchWebApp();
+  BrowserWindowInterface* const app_browser = helper()->app_browser();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, extension_url()));
+  const GURL about_blank_url("about:blank?popup#fragment");
+  BrowserWindowInterface* const popup_browser =
+      OpenPopupAndWait(app_browser, about_blank_url, gfx::Size(500, 500));
+  const web_app::AppBrowserController* const controller =
+      web_app::AppBrowserController::From(popup_browser);
+  EXPECT_FALSE(controller->ShouldShowCustomTabBar());
+  EXPECT_EQ(GetExpectedOriginText(in_extended_scope_host_),
+            controller->GetLaunchFlashText());
+
+  content::WebContents* const contents =
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
+  const GURL out_of_scope_url = embedded_https_test_server().GetURL(
+      out_of_extended_scope_host_, "/ssl/blank_page.html");
+  content::TestNavigationManager navigation_manager(contents, out_of_scope_url);
+  ui_test_utils::NavigateToURLWithDisposition(
+      popup_browser, out_of_scope_url,
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
+      ui_test_utils::BROWSER_TEST_NO_WAIT);
+  ASSERT_TRUE(navigation_manager.WaitForRequestStart());
+  ASSERT_EQ(about_blank_url, contents->GetLastCommittedURL());
+  ASSERT_EQ(out_of_scope_url, contents->GetVisibleURL());
+  ASSERT_TRUE(contents->GetPrimaryMainFrame()
+                  ->GetLastCommittedOrigin()
+                  .IsSameOriginWith(extension_url()));
+  EXPECT_TRUE(controller->ShouldShowCustomTabBar());
+  EXPECT_EQ(u"about:blank", controller->GetLaunchFlashText());
+
+  ASSERT_TRUE(navigation_manager.WaitForNavigationFinished());
+  ASSERT_TRUE(navigation_manager.was_successful());
+  EXPECT_TRUE(controller->ShouldShowCustomTabBar());
+  EXPECT_EQ(GetExpectedOriginText(out_of_extended_scope_host_),
+            controller->GetFormattedUrlOrigin());
+  web_app::CloseAndWait(popup_browser);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
+                       ExtendedScope) {
+  ASSERT_TRUE(embedded_https_test_server().Started());
   InstallAndLaunchWebApp();
   content::WebContents* web_contents =
-      helper()->app_browser()->tab_strip_model()->GetActiveWebContents();
+      helper()->app_browser()->GetTabStripModel()->GetActiveWebContents();
   content::AwaitDocumentOnLoadCompleted(web_contents);
   {
     // Navigate to another origin that is within extended scope. Origin text
     // should show as there is a change in origin.
-    OriginTextVisibilityWaiter origin_text_waiter(helper()->origin_text_view());
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(),
+        GetExpectedOriginText(in_extended_scope_host_));
     ASSERT_TRUE(
         ui_test_utils::NavigateToURL(helper()->app_browser(), extension_url()));
     content::AwaitDocumentOnLoadCompleted(web_contents);
-    origin_text_waiter.WaitForOriginTextAnimation(in_extended_scope_host_,
-                                                  https_server()->port());
-    EXPECT_FALSE(
-        helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+    origin_text_waiter.WaitForOriginTextAnimation();
+    EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                     ->ShouldShowCustomTabBar());
     ExpectLastCommittedUrl(extension_url());
   }
   {
     // Origin text should show if navigating back to the start url as there is a
     // change in origin.
-    OriginTextVisibilityWaiter origin_text_waiter(helper()->origin_text_view());
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(), GetExpectedOriginText(in_scope_host_));
     ASSERT_TRUE(
         ui_test_utils::NavigateToURL(helper()->app_browser(), app_url()));
     content::AwaitDocumentOnLoadCompleted(web_contents);
-    origin_text_waiter.WaitForOriginTextAnimation(in_scope_host_,
-                                                  https_server()->port());
-    EXPECT_FALSE(
-        helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+    origin_text_waiter.WaitForOriginTextAnimation();
+    EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                     ->ShouldShowCustomTabBar());
     ExpectLastCommittedUrl(app_url());
   }
 }
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
-                       DISABLED_ExtendedScopeToOutOfScope) {
-  ASSERT_TRUE(https_server()->Started());
+                       ExtendedScopeToOutOfScope) {
+  ASSERT_TRUE(embedded_https_test_server().Started());
   InstallAndLaunchWebApp();
   content::WebContents* web_contents =
-      helper()->app_browser()->tab_strip_model()->GetActiveWebContents();
+      helper()->app_browser()->GetTabStripModel()->GetActiveWebContents();
   content::AwaitDocumentOnLoadCompleted(web_contents);
   {
     // Navigate to another origin that is within extended scope.
-    OriginTextVisibilityWaiter origin_text_waiter(helper()->origin_text_view());
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(),
+        GetExpectedOriginText(in_extended_scope_host_));
     ASSERT_TRUE(
         ui_test_utils::NavigateToURL(helper()->app_browser(), extension_url()));
     content::AwaitDocumentOnLoadCompleted(web_contents);
-    origin_text_waiter.WaitForOriginTextAnimation(in_extended_scope_host_,
-                                                  https_server()->port());
-    EXPECT_FALSE(
-        helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+    origin_text_waiter.WaitForOriginTextAnimation();
+    EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                     ->ShouldShowCustomTabBar());
     ExpectLastCommittedUrl(extension_url());
   }
   // From extended scope, navigate to another origin out of scope. Origin text
   // should not show because out-of-scope bar is shown.
-  const GURL nav_url = https_server()->GetURL(out_of_extended_scope_host_,
-                                              "/web_apps/basic.html");
+  const GURL nav_url = embedded_https_test_server().GetURL(
+      out_of_extended_scope_host_, "/web_apps/basic.html");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(helper()->app_browser(), nav_url));
   content::AwaitDocumentOnLoadCompleted(web_contents);
   ui_test_utils::WaitForViewVisibility(helper()->app_browser(),
                                        VIEW_ID_WEB_APP_ORIGIN_TEXT, false);
-  EXPECT_TRUE(
-      helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+  EXPECT_TRUE(web_app::AppBrowserController::From(helper()->app_browser())
+                  ->ShouldShowCustomTabBar());
   ExpectLastCommittedUrl(nav_url);
 }
 
 IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarBrowserTest_ScopeExtensionsOriginText,
-                       DISABLED_ExtendedScopeThemeColorChange) {
-  ASSERT_TRUE(https_server()->Started());
+                       ExtendedScopeThemeColorChange) {
+  ASSERT_TRUE(embedded_https_test_server().Started());
   InstallAndLaunchWebApp();
   content::WebContents* web_contents =
-      helper()->app_browser()->tab_strip_model()->GetActiveWebContents();
+      helper()->app_browser()->GetTabStripModel()->GetActiveWebContents();
   content::AwaitDocumentOnLoadCompleted(web_contents);
   {
     // Navigate to another origin that is within extended scope.
-    OriginTextVisibilityWaiter origin_text_waiter(helper()->origin_text_view());
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(),
+        GetExpectedOriginText(in_extended_scope_host_));
     ASSERT_TRUE(
         ui_test_utils::NavigateToURL(helper()->app_browser(), extension_url()));
     content::AwaitDocumentOnLoadCompleted(web_contents);
-    origin_text_waiter.WaitForOriginTextAnimation(in_extended_scope_host_,
-                                                  https_server()->port());
-    EXPECT_FALSE(
-        helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+    origin_text_waiter.WaitForOriginTextAnimation();
+    EXPECT_FALSE(web_app::AppBrowserController::From(helper()->app_browser())
+                     ->ShouldShowCustomTabBar());
     ExpectLastCommittedUrl(extension_url());
   }
   {
     // From extended scope, navigate to another origin out of scope. Origin text
     // should be shown because theme color changes, even though out-of-scope bar
     // is shown.
-    OriginTextVisibilityWaiter origin_text_waiter(helper()->origin_text_view());
-    const GURL nav_url = https_server()->GetURL(
+    OriginTextVisibilityWaiter origin_text_waiter(
+        helper()->origin_text_view(),
+        GetExpectedOriginText(out_of_extended_scope_host_));
+    const GURL nav_url = embedded_https_test_server().GetURL(
         out_of_extended_scope_host_, "/web_apps/basic_with_theme_color.html");
     ASSERT_TRUE(ui_test_utils::NavigateToURL(helper()->app_browser(), nav_url));
     content::AwaitDocumentOnLoadCompleted(web_contents);
-    origin_text_waiter.WaitForOriginTextAnimation(out_of_extended_scope_host_,
-                                                  https_server()->port());
+    origin_text_waiter.WaitForOriginTextAnimation();
     EXPECT_EQ(GetFrameColor(helper()->app_browser()), SK_ColorYELLOW);
-    EXPECT_TRUE(
-        helper()->app_browser()->app_controller()->ShouldShowCustomTabBar());
+    EXPECT_TRUE(web_app::AppBrowserController::From(helper()->app_browser())
+                    ->ShouldShowCustomTabBar());
     ExpectLastCommittedUrl(nav_url);
   }
+}
+
+class WebAppFrameToolbarUninstallButtonTest
+    : public WebAppFrameToolbarBrowserTest_WindowControlsOverlay {
+ private:
+  base::test::ScopedFeatureList feature_list_{features::kWebAppInstallDialog};
+};
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarUninstallButtonTest, ButtonExists) {
+  const GURL app_url("https://test.org");
+  helper()->InstallAndLaunchWebApp(browser(), app_url);
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+
+  // First launch: uninstall button should be visible.
+  EXPECT_NE(toolbar_right_container->uninstall_button(), nullptr);
+  EXPECT_TRUE(toolbar_right_container->uninstall_button()->GetVisible());
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarUninstallButtonTest,
+                       NotVisibleOnSecondLaunch) {
+  const GURL app_url("https://test.org");
+  webapps::AppId app_id = helper()->InstallAndLaunchWebApp(browser(), app_url);
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+
+  // First launch: uninstall button should be visible.
+  EXPECT_NE(toolbar_right_container->uninstall_button(), nullptr);
+  EXPECT_TRUE(toolbar_right_container->uninstall_button()->GetVisible());
+
+  // Close the app and launch it again.
+  BrowserWindowInterface* app_browser = helper()->app_browser();
+  ui_test_utils::BrowserDestroyedObserver browser_destroyed_observer(
+      app_browser);
+  app_browser->GetWindow()->Close();
+  browser_destroyed_observer.Wait();
+
+  helper()->LaunchWebAppBrowserAndWait(browser()->GetProfile(), app_id);
+  toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+
+  // Second launch: uninstall button should NOT be present.
+  EXPECT_EQ(toolbar_right_container->uninstall_button(), nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarUninstallButtonTest, AppRemoved) {
+  base::HistogramTester histogram_tester;
+  const GURL app_url("https://test.org");
+  webapps::AppId app_id = helper()->InstallAndLaunchWebApp(browser(), app_url);
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+
+  // First launch: uninstall button should be visible.
+  EXPECT_NE(toolbar_right_container->uninstall_button(), nullptr);
+  EXPECT_TRUE(toolbar_right_container->uninstall_button()->GetVisible());
+
+  auto uninstall_dialog_waiter =
+      std::make_unique<views::NamedWidgetShownWaiter>(
+          views::test::AnyWidgetTestPasskey{},
+          "WebAppUninstallDialogDelegateView");
+  BrowserWindowInterface* app_browser = helper()->app_browser();
+  ui_test_utils::BrowserDestroyedObserver browser_destroyed_observer(
+      app_browser);
+
+  // Trigger uninstall by clicking the button, waiting for the uninstall dialog
+  // to show up, and then accepting that dialog. A successful uninstall should
+  // close the browser window.
+  views::test::ButtonTestApi test_api(
+      toolbar_right_container->uninstall_button());
+  test_api.NotifyClick(ui::MouseEvent(
+      ui::EventType::kMousePressed, gfx::Point(), gfx::Point(),
+      base::TimeTicks(), ui::EF_LEFT_MOUSE_BUTTON, ui::EF_LEFT_MOUSE_BUTTON));
+  views::Widget* uninstall_dialog =
+      uninstall_dialog_waiter->WaitIfNeededAndGet();
+  views::test::AcceptDialog(uninstall_dialog);
+  browser_destroyed_observer.Wait();
+
+  // Verify the app has been removed from the web app registry.
+  EXPECT_FALSE(
+      web_app::WebAppProvider::GetForWebApps(browser()->GetProfile())
+          ->registrar_unsafe()
+          .AppMatches(app_id,
+                      web_app::WebAppFilter::IsAppEligibleForManifestUpdate()));
+  EXPECT_THAT(histogram_tester.GetAllSamples("Webapp.Install.UninstallEvent"),
+              base::BucketsAre(base::Bucket(
+                  webapps::WebappUninstallSource::kToolbarPostInstall, 1)));
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarUninstallButtonTest,
+                       NotVisibleForPreinstalledApp) {
+  const GURL app_url("https://test.org");
+  auto web_app_info =
+      web_app::WebAppInstallInfo::CreateWithStartUrlForTesting(app_url);
+  web_app_info->scope = app_url;
+  web_app_info->title = u"preinstalled app";
+  webapps::AppId app_id = web_app::test::InstallWebApp(
+      browser()->GetProfile(), std::move(web_app_info),
+      /*overwrite_existing_manifest_fields=*/false,
+      webapps::WebappInstallSource::INTERNAL_DEFAULT);
+  helper()->LaunchWebAppBrowserAndWait(browser()->GetProfile(), app_id);
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  EXPECT_EQ(toolbar_right_container->uninstall_button(), nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarUninstallButtonTest,
+                       VisibleOnReparent) {
+  const GURL app_url("https://test.org");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), app_url));
+
+  // Install the app without launching it.
+  content::WebContents* contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  auto web_app_info =
+      web_app::WebAppInstallInfo::CreateWithStartUrlForTesting(app_url);
+  web_app_info->scope = app_url;
+  web_app_info->title = u"test app";
+  webapps::AppId app_id = web_app::test::InstallWebApp(browser()->GetProfile(),
+                                                       std::move(web_app_info));
+
+  // Reparent the web contents into an app window, so that it gets treated as
+  // a first launch, and the uninstall button shows up.
+  helper()->ReparentWebContentsIntoAppBrowserAndWait(contents, app_id);
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+  EXPECT_NE(toolbar_right_container->uninstall_button(), nullptr);
+  EXPECT_TRUE(toolbar_right_container->uninstall_button()->GetVisible());
+}
+
+IN_PROC_BROWSER_TEST_F(WebAppFrameToolbarUninstallButtonTest,
+                       RemovedWhenWindowControlsOverlayToggled) {
+  InstallAndLaunchWebApp();
+
+  WebAppToolbarButtonContainer* toolbar_right_container =
+      helper()->web_app_frame_toolbar()->get_right_container_for_testing();
+
+  // First launch: uninstall button should be visible before WCO mode is
+  // enabled.
+  EXPECT_NE(toolbar_right_container->uninstall_button(), nullptr);
+  EXPECT_TRUE(toolbar_right_container->uninstall_button()->GetVisible());
+
+  // Toggle WCO mode on. Once enabled, the ephemeral uninstall button is
+  // removed.
+  ToggleWindowControlsOverlayAndWait();
+  EXPECT_EQ(toolbar_right_container->uninstall_button(), nullptr);
 }

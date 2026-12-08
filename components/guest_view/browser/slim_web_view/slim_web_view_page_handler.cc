@@ -61,12 +61,9 @@ void SlimWebViewPageHandler::Navigate(int32_t guest_instance_id,
     mojo::ReportBadMessage("Invalid guest instance id.");
     return;
   }
-  if (!url.is_valid()) {
-    mojo::ReportBadMessage("Invalid URL.");
-    return;
-  }
-  if (!url.SchemeIsHTTPOrHTTPS() && !url.IsAboutBlank()) {
-    mojo::ReportBadMessage("URL must be https, http, or about:blank.");
+  if (auto result = guest->IsUrlAllowed(RequestResourceType::kMainFrame, url);
+      !result.has_value()) {
+    mojo::ReportBadMessage(result.error());
     return;
   }
   guest->Navigate(url);
@@ -90,6 +87,44 @@ void SlimWebViewPageHandler::SetPermission(
   }
   std::move(callback).Run(
       result == SlimWebViewPermissionHelper::SetPermissionResult::kAllowed);
+}
+
+void SlimWebViewPageHandler::SetUserAgentOverride(
+    int32_t guest_instance_id,
+    const std::string& user_agent_override) {
+  auto* guest = SlimWebViewGuest::FromInstanceID(
+      render_frame_host().GetProcess()->GetID(), guest_instance_id);
+  if (!guest) {
+    mojo::ReportBadMessage("Invalid guest instance id.");
+    return;
+  }
+  guest->SetUserAgentOverride(user_agent_override);
+}
+
+void SlimWebViewPageHandler::SetZoom(int32_t guest_instance_id,
+                                     double zoom_factor,
+                                     SetZoomCallback callback) {
+  auto* guest = SlimWebViewGuest::FromInstanceID(
+      render_frame_host().GetProcess()->GetID(), guest_instance_id);
+  if (!guest) {
+    mojo::ReportBadMessage("Invalid guest instance id.");
+    std::move(callback).Run();
+    return;
+  }
+  guest->SetZoom(zoom_factor);
+  std::move(callback).Run();
+}
+
+void SlimWebViewPageHandler::GetZoom(int32_t guest_instance_id,
+                                     GetZoomCallback callback) {
+  auto* guest = SlimWebViewGuest::FromInstanceID(
+      render_frame_host().GetProcess()->GetID(), guest_instance_id);
+  if (!guest) {
+    mojo::ReportBadMessage("Invalid guest instance id.");
+    std::move(callback).Run(1.0);
+    return;
+  }
+  std::move(callback).Run(guest->GetZoom());
 }
 
 SlimWebViewPageHandler::SlimWebViewPageHandler(

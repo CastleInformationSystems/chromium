@@ -1,18 +1,18 @@
 //! Contains an implementation of pull-based XML parser.
 
-use crate::reader::DoctypeRef;
 use crate::common::{is_xml10_char, is_xml11_char, is_xml11_char_not_restricted, is_name_char, is_name_start_char, is_whitespace_char};
 use crate::common::{Position, TextPosition, XmlVersion};
+use crate::attribute::OwnedAttribute;
 use crate::name::OwnedName;
-use crate::namespace::NamespaceStack;
+use crate::namespace::{self, Namespace, NamespaceStack};
 use crate::reader::config::ParserConfig;
-use crate::reader::error::{ImmutableEntitiesError, SyntaxError};
-use crate::reader::error::Error;
+use crate::reader::error::{Error, ImmutableEntitiesError, SyntaxError};
 use crate::reader::events::XmlEvent;
-use crate::reader::indexset::AttributesSet;
 use crate::reader::lexer::{Lexer, Token};
+use crate::reader::DoctypeRef;
+use crate::util::AsciiRunClass;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 static STRING_RESERVE_CAPACITY: usize = 20;
@@ -41,7 +41,9 @@ gen_takes!(
     element_name -> take_element_name, Option<OwnedName>, None;
 
     attr_name    -> take_attr_name, Option<OwnedName>, None;
-    attributes   -> take_attributes, AttributesSet, AttributesSet::new()
+    attr_pos     -> take_attr_pos, Option<TextPosition>, None;
+    attributes   -> take_attributes, Vec<OwnedAttribute>, Vec::with_capacity(8);
+    attribute_positions -> take_attribute_positions, Vec<TextPosition>, Vec::with_capacity(8)
 );
 
 mod inside_cdata;
@@ -76,6 +78,9 @@ pub(crate) struct PullParser {
 
     /// From DTD internal subset
     entities: HashMap<String, String>,
+    default_attributes: HashMap<String, Vec<OwnedAttribute>>,
+    attlist_element_name: Option<String>,
+    attlist_attr_name: Option<OwnedName>,
 
     nst: NamespaceStack,
 
@@ -89,6 +94,8 @@ pub(crate) struct PullParser {
     inside_whitespace: bool,
     seen_prefix_separator: bool,
     pop_namespace: bool,
+    /// The top of `nst` belongs to the element of the event just emitted
+    emitted_element_event: bool,
 }
 
 // Keeps track when XML declaration can happen
@@ -127,6 +134,9 @@ impl PullParser {
             buf: String::with_capacity(STRING_RESERVE_CAPACITY),
             qualified_name_buf: String::with_capacity(STRING_RESERVE_CAPACITY),
             entities: HashMap::new(),
+            default_attributes: HashMap::new(),
+            attlist_element_name: None,
+            attlist_attr_name: None,
             nst: NamespaceStack::default(),
 
             data: MarkupData {
@@ -142,7 +152,9 @@ impl PullParser {
                 element_name: None,
                 quote: None,
                 attr_name: None,
-                attributes: AttributesSet::new(),
+                attr_pos: None,
+                attributes: Vec::with_capacity(8),
+                attribute_positions: Vec::with_capacity(8),
             },
             final_result: None,
             next_event: None,
@@ -153,6 +165,7 @@ impl PullParser {
             inside_whitespace: true,
             seen_prefix_separator: false,
             pop_namespace: false,
+            emitted_element_event: false,
         }
     }
 
@@ -173,6 +186,14 @@ impl PullParser {
             public_id: self.data.doctype_public_id.as_deref(),
             system_id: self.data.doctype_system_id.as_deref(),
         })
+    }
+
+    pub fn declared_namespaces(&self) -> Option<&Namespace> {
+        // The namespace stack is pushed when an element starts and popped only when
+        // the next event is pulled after its `EndElement`, so its top describes the
+        // element just reported. In between it may hold a partially parsed namespace
+        // of an element that hasn't been reported yet.
+        self.emitted_element_event.then(|| self.nst.peek())
     }
 
     #[inline(never)]
@@ -259,9 +280,15 @@ pub(crate) enum DoctypeSubstate {
     /// name definition
     PEReferenceDefinitionStart,
     PEReferenceDefinition,
-    IgnorePI,
+    PI(ProcessingInstructionSubstate),
     SkipDeclaration,
     Comment,
+    AttlistElementName,
+    AttlistInside,
+    AttlistAttributeName,
+    AttlistType,
+    AttlistDefaultDeclKeyword,
+    AttlistDefaultValue,
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -285,8 +312,8 @@ pub(crate) enum ClosingTagSubstate {
 
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub(crate) enum ProcessingInstructionSubstate {
-    PIInsideName,
-    PIInsideData,
+    PIReadingName,
+    PIReadingData,
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -364,7 +391,9 @@ struct MarkupData {
 
     quote: Option<QuoteToken>,  // used to hold opening quote for attribute value
     attr_name: Option<OwnedName>,  // used to hold attribute name
-    attributes: AttributesSet,   // used to hold all accumulated attributes
+    attr_pos: Option<TextPosition>, // used to hold attribute name start position
+    attributes: Vec<OwnedAttribute>,   // used to hold all accumulated attributes
+    attribute_positions: Vec<TextPosition>, // used to hold all accumulated attributes start positions
 }
 
 impl PullParser {
@@ -373,11 +402,16 @@ impl PullParser {
     /// This method should be always called with the same buffer. If you call it
     /// providing different buffers each time, the result will be undefined.
     pub fn next<R: Read>(&mut self, r: &mut R) -> Result {
+        // Every event invalidates it; only element events are emitted while the
+        // element's own namespace declarations are on top of `nst`.
+        self.emitted_element_event = false;
+
         if let Some(ref ev) = self.final_result {
             return ev.clone();
         }
 
         if let Some(ev) = self.next_event.take() {
+            self.emitted_element_event = matches!(ev, Ok(XmlEvent::StartElement { .. } | XmlEvent::EndElement { .. }));
             return ev;
         }
 
@@ -392,7 +426,11 @@ impl PullParser {
 
             // While lexer gives us Ok(maybe_token) -- we loop.
             // Upon having a complete XML-event -- we return from the whole function.
-            match self.lexer.next_token(r) {
+            let token = match self.read_plain_run(r) {
+                Ok(()) => self.lexer.next_token(r),
+                Err(e) => Err(e),
+            };
+            match token {
                 Ok(Token::Eof) => {
                     // Forward pos to the lexer head
                     self.next_pos();
@@ -402,6 +440,7 @@ impl PullParser {
                     None => continue,
                     Some(Ok(xml_event)) => {
                         self.next_pos();
+                        self.emitted_element_event = matches!(xml_event, XmlEvent::StartElement { .. } | XmlEvent::EndElement { .. });
                         return Ok(xml_event);
                     },
                     Some(Err(xml_error)) => {
@@ -411,18 +450,80 @@ impl PullParser {
                 },
                 Err(lexer_error) => {
                     self.next_pos();
+                    if self.config.ignore_end_of_stream {
+                        self.lexer.reset_eof_handled();
+                        return Err(lexer_error);
+                    }
                     return self.set_final_result(Err(lexer_error));
                 },
             }
         }
     }
 
+    /// Fast path for the most common runs of plain characters: attribute
+    /// values, the remainder of element and attribute names, and character
+    /// data.
+    ///
+    /// Tokenizing and dispatching every character individually is expensive,
+    /// and attribute values (e.g. SVG path data) or text content can make up
+    /// the majority of a document. Runs of ASCII characters that would have
+    /// been appended verbatim to the corresponding buffer by the per-token
+    /// state machine are appended directly instead. Any other character
+    /// (quotes, markup, references, non-ASCII, newlines, ...) ends the run and
+    /// is handled by the regular per-token path, as is the first character of
+    /// a name or text run, so that all validation and position bookkeeping
+    /// stays in one place.
+    ///
+    /// `/` and `]` are never part of a run, because they switch the lexer into
+    /// a lookahead state (for `/>` and `]]>`), which affects error reporting
+    /// at the end of the stream and error positions.
+    #[inline]
+    fn read_plain_run<R: Read>(&mut self, r: &mut R) -> std::result::Result<(), Error> {
+        match self.st {
+            State::InsideOpeningTag(OpeningTagSubstate::InsideAttributeValue) if self.data.quote.is_some() => {
+                // Every printable ASCII character except the quotes, `&` and `<` is
+                // appended as-is by `read_attribute_value()` (see above for `/`
+                // and `]`). The space is the only whitespace character that is not
+                // normalized.
+                self.lexer.read_plain_run(r, &mut self.buf, self.config.max_attribute_length, AsciiRunClass::AttValue)
+            },
+            State::InsideOpeningTag(OpeningTagSubstate::InsideName | OpeningTagSubstate::InsideAttributeName) |
+            State::InsideClosingTag(ClosingTagSubstate::CTInsideName) if !self.qualified_name_buf.is_empty() => {
+                // After the first character, `read_qualified_name()` appends every
+                // name character as-is, except for the prefix separator `:`.
+                self.lexer.read_plain_run(r, &mut self.qualified_name_buf, self.config.max_name_length, AsciiRunClass::NameChar)
+            },
+            State::OutsideTag if self.depth() > 0 && self.buf_has_data() => {
+                // Inside the root element, with a text run already started (so the
+                // event position has been recorded and whitespace trimming of
+                // leading whitespace no longer applies), `outside_tag()` appends
+                // every printable ASCII character as-is, except for `<` and `&`
+                // (markup and references; see above for `/` and `]`).
+                let start = self.buf.len();
+                let res = self.lexer.read_plain_run(r, &mut self.buf, self.config.max_data_length, AsciiRunClass::CharData);
+                if self.inside_whitespace && self.buf.as_bytes()[start..].iter().any(|&b| b != b' ') {
+                    self.inside_whitespace = false;
+                }
+                res
+            },
+            _ => Ok(()),
+        }
+    }
+
     /// Handle end of stream
     #[cold]
-    fn handle_eof(&mut self) -> std::result::Result<XmlEvent, super::Error> {
+    fn handle_eof(&mut self) -> std::result::Result<XmlEvent, Error> {
         let ev = if self.depth() == 0 {
             if self.encountered == Encountered::Element && self.st == State::OutsideTag {  // all is ok
                 Ok(XmlEvent::EndDocument)
+            } else if self.config.ignore_end_of_stream {
+                self.final_result = None;
+                self.lexer.reset_eof_handled();
+                return if self.encountered < Encountered::Element {
+                    self.error(SyntaxError::NoRootElement)
+                } else {
+                    self.error(SyntaxError::UnexpectedEof)
+                };
             } else if self.encountered < Encountered::Element {
                 self.error(SyntaxError::NoRootElement)
             } else {  // self.st != State::OutsideTag
@@ -450,6 +551,12 @@ impl PullParser {
     #[allow(clippy::needless_pass_by_value)]
     fn error(&self, e: SyntaxError) -> Result {
         Err(Error::syntax(e.to_cow(), self.lexer.position()))
+    }
+
+    #[cold]
+    #[allow(clippy::needless_pass_by_value)]
+    fn error_at(e: SyntaxError, pos: TextPosition) -> Result {
+        Err(Error::syntax(e.to_cow(), pos))
     }
 
     #[inline]
@@ -639,7 +746,10 @@ impl PullParser {
                 if self.buf.len() > self.config.max_attribute_length {
                     return Some(self.error(SyntaxError::ExceededConfiguredLimit));
                 }
-                t.push_to_string(&mut self.buf);
+                match t {
+                    Token::Character(c) if is_whitespace_char(c) => self.buf.push(' '),
+                    _ => t.push_to_string(&mut self.buf),
+                }
                 None
             },
 
@@ -649,7 +759,32 @@ impl PullParser {
 
     fn emit_start_element(&mut self, emit_end_element: bool) -> Option<Result> {
         let mut name = self.data.take_element_name()?;
-        let mut attributes = self.data.take_attributes().into_vec();
+        let mut attributes = self.data.take_attributes();
+        let mut attribute_positions = self.data.take_attribute_positions();
+
+        // Apply default attributes defined in DTD ATTLIST declarations for this element.
+        let elem_repr = name.borrow().to_repr();
+        if let Some(defaults) = self.default_attributes.get(&elem_repr) {
+            for default_attr in defaults {
+                let is_present = attributes.iter().any(|attr| {
+                    attr.name.local_name == default_attr.name.local_name
+                        && attr.name.prefix == default_attr.name.prefix
+                });
+                if !is_present {
+                    if default_attr.name.prefix.as_deref() == Some(namespace::NS_XMLNS_PREFIX) {
+                        self.nst.put(default_attr.name.local_name.clone(), default_attr.value.clone());
+                    } else if default_attr.name.prefix.is_none() && default_attr.name.local_name == namespace::NS_XMLNS_PREFIX {
+                        self.nst.put(namespace::NS_NO_PREFIX, default_attr.value.clone());
+                    } else {
+                        if attributes.len() >= self.config.max_attributes {
+                            return Some(self.error(SyntaxError::ExceededConfiguredLimit));
+                        }
+                        attributes.push(default_attr.clone());
+                        attribute_positions.push(self.lexer.position());
+                    }
+                }
+            }
+        }
 
         // check whether the name prefix is bound and fix its namespace
         match self.nst.get(name.borrow().prefix_repr()) {
@@ -658,16 +793,22 @@ impl PullParser {
             None => return Some(self.error(SyntaxError::UnboundElementPrefix(name.to_string().into()))),
         }
 
-        // check and fix accumulated attributes prefixes
-        for attr in &mut attributes {
-            if let Some(ref pfx) = attr.name.prefix {
-                let new_ns = match self.nst.get(pfx) {
+        // Fix attribute namespaces
+        for i in 0..attributes.len() {
+            if let Some(ref pfx) = attributes[i].name.prefix {
+                attributes[i].name.namespace = match self.nst.get(pfx) {
                     Some("") => None, // default namespace
                     Some(ns) => Some(ns.into()),
-                    None => return Some(self.error(SyntaxError::UnboundAttribute(attr.name.to_string().into()))),
+                    None => return Some(Self::error_at(SyntaxError::UnboundAttribute(attributes[i].name.to_string().into()), attribute_positions[i])),
                 };
-                attr.name.namespace = new_ns;
             }
+        }
+
+        // check for duplicates (namespace-aware)
+        if let Some(idx) = Self::find_duplicate_attribute(&attributes) {
+            let attr = &attributes[idx];
+            let pos = attribute_positions[idx];
+            return Some(Self::error_at(SyntaxError::RedefinedAttribute(attr.name.to_string().into()), pos));
         }
 
         if emit_end_element {
@@ -678,7 +819,11 @@ impl PullParser {
         } else {
             self.est.push(name.clone());
         }
-        let namespace = self.nst.squash();
+        let namespace = if self.config.start_element_namespace {
+            self.nst.squash()
+        } else {
+            Namespace::empty()
+        };
         self.into_state_emit(State::OutsideTag, Ok(XmlEvent::StartElement {
             name,
             attributes,
@@ -703,6 +848,23 @@ impl PullParser {
             self.into_state_emit(State::OutsideTag, Ok(XmlEvent::EndElement { name }))
         } else {
             Some(self.error(SyntaxError::UnexpectedClosingTag(format!("{name} != {op_name}").into())))
+        }
+    }
+
+    fn find_duplicate_attribute(attributes: &[OwnedAttribute]) -> Option<usize> {
+        if attributes.len() >= 8 {
+            let mut seen = HashSet::with_capacity(attributes.len());
+            attributes.iter().enumerate().find(|(_, attr)| {
+                !seen.insert((attr.name.namespace.as_deref(), &attr.name.local_name))
+            }).map(|(i, _)| i)
+        } else {
+            // Linear search for duplicates for small number of attributes.
+            attributes.iter().enumerate().find(|&(i, attr)| {
+                let identity = (attr.name.namespace.as_deref(), &attr.name.local_name);
+                attributes[..i].iter().any(|prev| {
+                    identity == (prev.name.namespace.as_deref(), &prev.name.local_name)
+                })
+            }).map(|(i, _)| i)
         }
     }
 
@@ -848,7 +1010,7 @@ mod tests {
 
     #[test]
     fn processing_instruction_in_attribute_value() {
-        use crate::reader::error::{SyntaxError, Error};
+        use crate::reader::error::{Error, SyntaxError};
 
         let (mut r, mut p) = test_data!(r#"
             <y F="<?abc"><x G="/">

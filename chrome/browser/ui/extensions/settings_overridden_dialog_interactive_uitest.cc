@@ -2,9 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/extensions/settings_overridden_dialog.h"
+
 #include <algorithm>
 
 #include "base/i18n/rtl.h"
+#include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/memory/raw_ptr.h"
 #include "base/path_service.h"
 #include "base/test/scoped_feature_list.h"
@@ -15,9 +18,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/extensions/settings_overridden_dialog.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/extensions/extension_settings_overridden_dialog.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/mock_hats_service.h"
@@ -34,14 +38,17 @@
 #include "components/image_fetcher/core/mock_image_fetcher.h"
 #include "components/image_fetcher/core/request_metadata.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
+#include "components/regional_capabilities/regional_capabilities_utils.h"
 #include "components/search_engines/search_engines_test_util.h"
 #include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_prepopulate_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/common/extension_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/paint_vector_icon.h"
 #include "ui/native_theme/mock_os_settings_provider.h"
@@ -55,6 +62,17 @@ namespace {
 // as the search URL.
 constexpr char kExtensionSearchUrl[] = "https://www.example.com/?q=Penguin";
 
+// Used to override the prepopulated search engine to a fake default search.
+constexpr TemplateURLPrepopulateData::PrepopulatedEngine kDefaultSearch = {
+    .name = u"Default Search",
+    .keyword = u"defaultsearch.com",
+    .favicon_url = "https://www.defaultsearch.com/favicon.ico",
+    .search_url = "https://www.defaultsearch.com/search?q={searchTerms}",
+    .encoding = "UTF-8",
+    .type = SEARCH_ENGINE_OTHER,
+    .id = 999999,
+};
+
 enum class DefaultSearch {
   kUseDefault,
   kUseNonGoogleFromDefaultList,
@@ -63,7 +81,11 @@ enum class DefaultSearch {
 
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kWebContentsId);
 
-using testing::_;
+using ::testing::_;
+using ::testing::Contains;
+using ::testing::IsEmpty;
+using ::testing::Not;
+using ::testing::Pair;
 
 // This makes icon fetching testable on the dialog, without resorting to
 // fallback/placeholder icons.
@@ -86,7 +108,7 @@ class MockImageFetcherService : public image_fetcher::ImageFetcherService {
   image_fetcher::MockImageFetcher mock_image_fetcher_;
 };
 
-class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
+class SettingsOverriddenDialogInteractiveUiTest
     : public InteractiveBrowserTest {
  protected:
   const ui::ElementIdentifier kPreviousSettingButtonId =
@@ -95,27 +117,26 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
       kSettingsOverriddenDialogNewSettingButtonId;
   const ui::ElementIdentifier kSaveButtonId =
       kSettingsOverriddenDialogSaveButtonId;
+  const ui::ElementIdentifier kKeepItButtonId =
+      kSettingsOverriddenDialogKeepItButtonId;
 
-  SettingsOverriddenExplicitChoiceDialogInteractiveUiTest() {
-    feature_list_.InitAndEnableFeature(
-        extensions_features::kSearchEngineExplicitChoiceDialog);
-
+  SettingsOverriddenDialogInteractiveUiTest() {
     // Register a mock image-fetcher factory service so that it's created
     // in place of the default image-fetcher service.
     create_services_subscription_ =
         BrowserContextDependencyManager::GetInstance()
-            ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
-                &SettingsOverriddenExplicitChoiceDialogInteractiveUiTest::
-                    OnWillCreateBrowserContextServices,
-                base::Unretained(this)));
+            ->RegisterCreateServicesCallbackForTesting(
+                base::BindRepeating(&SettingsOverriddenDialogInteractiveUiTest::
+                                        OnWillCreateBrowserContextServices,
+                                    base::Unretained(this)));
   }
-  ~SettingsOverriddenExplicitChoiceDialogInteractiveUiTest() override = default;
+  ~SettingsOverriddenDialogInteractiveUiTest() override = default;
 
   void SetUpOnMainThread() override {
     InteractiveBrowserTest::SetUpOnMainThread();
     SetUpMockImageFetcher();
     search_test_utils::WaitForTemplateURLServiceToLoad(
-        TemplateURLServiceFactory::GetForProfile(browser()->profile()));
+        TemplateURLServiceFactory::GetForProfile(browser()->GetProfile()));
   }
 
   virtual void OnWillCreateBrowserContextServices(
@@ -136,7 +157,7 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
       }
 
       TemplateURLService* const template_url_service =
-          TemplateURLServiceFactory::GetForProfile(browser()->profile());
+          TemplateURLServiceFactory::GetForProfile(browser()->GetProfile());
 
       bool new_search_shows_in_default_list = true;
       // If the test requires a search engine that doesn't show in the default
@@ -170,7 +191,7 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
       ASSERT_TRUE(
           base::PathService::Get(chrome::DIR_TEST_DATA, &test_root_path));
 
-      Profile* const profile = browser()->profile();
+      Profile* const profile = browser()->GetProfile();
       scoped_refptr<const extensions::Extension> extension =
           extensions::ChromeTestExtensionLoader(profile).LoadExtension(
               test_root_path.AppendASCII(
@@ -179,11 +200,12 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
     });
   }
 
-  auto PerformSearchFromOmnibox() {
-    return Do([this]() {
+  auto PerformSearchFromOmnibox(
+      BrowserWindowInterface* target_browser = nullptr) {
+    return Do([this, target_browser]() {
       ui_test_utils::SendToOmniboxAndSubmit(
-          browser(), "Penguin", base::TimeTicks::Now(),
-          /*wait_for_autocomplete_done=*/false);
+          target_browser ? target_browser : browser(), "Penguin",
+          base::TimeTicks::Now(), /*wait_for_autocomplete_done=*/false);
     });
   }
 
@@ -205,7 +227,7 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
               ScreenshotSurface(
                   kSettingsOverriddenDialogId,
                   /*screenshot_name=*/"ExtensionSettingsOverridenDialog",
-                  /*baseline_cl=*/"7568622"));
+                  /*baseline_cl=*/"7645077"));
     return steps;
   }
 
@@ -213,7 +235,7 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
     return CheckResult(
         [this]() {
           return browser()
-              ->tab_strip_model()
+              ->GetTabStripModel()
               ->GetActiveWebContents()
               ->GetLastCommittedURL();
         },
@@ -228,7 +250,7 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
     return CheckResult(
         [this]() {
           return browser()
-              ->tab_strip_model()
+              ->GetTabStripModel()
               ->GetActiveWebContents()
               ->GetLastCommittedURL()
               .host();
@@ -266,11 +288,13 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
   void SetUpMockImageFetcher() {
     auto* service = static_cast<MockImageFetcherService*>(
         ImageFetcherServiceFactory::GetForKey(
-            browser()->profile()->GetProfileKey()));
+            browser()->GetProfile()->GetProfileKey()));
     // These icons are arbitrary. The goal is to ensure icons are fetched, vs.
     // falling back to generated placeholder icons.
     constexpr int kFaviconSize = 32;
-    gfx::Image icon(gfx::CreateVectorIcon(vector_icons::kBusinessIcon,
+    gfx::Image icon(gfx::CreateVectorIcon(features::IsRoundedIconsEnabled()
+                                              ? vector_icons::kDomainIcon
+                                              : vector_icons::kBusinessOldIcon,
                                           kFaviconSize, SK_ColorRED));
     gfx::Image google_icon(gfx::CreateVectorIcon(vector_icons::kGoogleColorIcon,
                                                  kFaviconSize, SK_ColorBLUE));
@@ -290,8 +314,29 @@ class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
 
  private:
   base::CallbackListSubscription create_services_subscription_;
-  base::test::ScopedFeatureList feature_list_;
   extensions::ScopedTestMV2Enabler mv2_enabler_;
+
+  // Override the list of prepopulated search engines to a deterministic set.
+  // This prevents test breaks when the production list changes. See
+  // crbug.com/530120931.
+  regional_capabilities::ScopedPrepopulatedEnginesOverride
+      prepopulated_engines_override_ =
+          regional_capabilities::SetPrepopulatedEnginesOverrideForTesting(
+              /*regional_engines=*/{&TemplateURLPrepopulateData::google,
+                                    &kDefaultSearch},
+              /*other_known_engines=*/{});
+};
+
+class SettingsOverriddenExplicitChoiceDialogInteractiveUiTest
+    : public SettingsOverriddenDialogInteractiveUiTest {
+ protected:
+  SettingsOverriddenExplicitChoiceDialogInteractiveUiTest() {
+    feature_list_.InitWithFeatures(
+        {extensions_features::kSearchEngineExplicitChoiceDialog}, {});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
@@ -354,7 +399,7 @@ IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
 
 IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
                        ScreenshotRtlLayout) {
-  base::i18n::SetRTLForTesting(true);
+  base::i18n::ScopedRTLForTesting scoped_rtl(true);
   RunTestSequence(InstrumentTab(kWebContentsId),
                   SetNewSearchProvider(DefaultSearch::kUseDefault),
                   LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
@@ -415,6 +460,90 @@ IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
                   WaitForHide(kSettingsOverriddenDialogId));
 }
 
+IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
+                       ClosingInitiatingTabDropsSearch) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTabId);
+  const GURL kSecondTabUrl("chrome://version/");
+
+  RunTestSequence(
+      InstrumentTab(kWebContentsId),
+      // Open a second tab so the browser stays open when tab 0 is closed.
+      AddInstrumentedTab(kSecondTabId, kSecondTabUrl),
+      // Switch back to tab 0 to initiate the search.
+      SelectTab(kTabStripElementId, 0),
+      SetNewSearchProvider(DefaultSearch::kUseDefault),
+      LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
+      WaitForDialogToShow(),
+      // Close tab 0 (the initiating tab) while the dialog is visible.
+      Do([this]() {
+        browser()->tab_strip_model()->CloseWebContentsAt(
+            0, TabCloseTypes::CLOSE_USER_GESTURE);
+      }),
+      // Verify dialog is still present.
+      EnsurePresent(kSettingsOverriddenDialogId),
+      // Select the new search setting and save.
+      PressButton(kNewSettingButtonId), PressButton(kSaveButtonId),
+      WaitForHide(kSettingsOverriddenDialogId),
+      // Verify the active tab (kSecondTabId) was not navigated to the search
+      // URL.
+      CheckActiveUrl(kSecondTabUrl));
+}
+
+IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
+                       SwitchingTabsDuringDialogDropsSearch) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTabId);
+  const GURL kSecondTabUrl("chrome://version/");
+
+  RunTestSequence(InstrumentTab(kWebContentsId),
+                  // Open a second tab.
+                  AddInstrumentedTab(kSecondTabId, kSecondTabUrl),
+                  // Switch back to tab 0 to initiate the search.
+                  SelectTab(kTabStripElementId, 0),
+                  SetNewSearchProvider(DefaultSearch::kUseDefault),
+                  LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
+                  WaitForDialogToShow(),
+                  // Switch to tab 1 (leaving tab 0 alive in the background)
+                  // while the dialog is visible.
+                  SelectTab(kTabStripElementId, 1),
+                  // Verify dialog is still present.
+                  EnsurePresent(kSettingsOverriddenDialogId),
+                  // Select the new search setting and save.
+                  PressButton(kNewSettingButtonId), PressButton(kSaveButtonId),
+                  WaitForHide(kSettingsOverriddenDialogId),
+                  // Verify the active tab (kSecondTabId) was not navigated to
+                  // the search URL.
+                  CheckActiveUrl(kSecondTabUrl));
+}
+
+IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
+                       OnlyOneDialogShownAtATimeAcrossWindows) {
+  // Create a second browser window.
+  BrowserWindowInterface* second_browser =
+      CreateBrowser(browser()->GetProfile());
+  ASSERT_TRUE(second_browser);
+
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondWebContentsId);
+
+  RunTestSequence(
+      InstrumentTab(kWebContentsId),
+      InstrumentTab(kSecondWebContentsId, /*tab_index=*/std::nullopt,
+                    second_browser),
+
+      SetNewSearchProvider(DefaultSearch::kUseDefault),
+      LoadExtensionOverridingSearch(),
+
+      // Perform search from the first browser's omnibox to trigger the dialog.
+      PerformSearchFromOmnibox(browser()), WaitForDialogToShow(),
+
+      // Now perform search from the second browser's omnibox. Since a dialog is
+      // already showing, it should NOT show the dialog in the second window and
+      // the second window navigation should complete immediately.
+      PerformSearchFromOmnibox(second_browser),
+      // Verify second window navigated to the extension URL immediately.
+      WaitForWebContentsNavigation(kSecondWebContentsId,
+                                   GURL(kExtensionSearchUrl)));
+}
+
 class SettingsOverriddenExplicitChoiceDialogEscapableInteractiveUiTest
     : public SettingsOverriddenExplicitChoiceDialogInteractiveUiTest {
  public:
@@ -437,20 +566,22 @@ class SettingsOverriddenExplicitChoiceDialogEscapableInteractiveUiTest
 IN_PROC_BROWSER_TEST_F(
     SettingsOverriddenExplicitChoiceDialogEscapableInteractiveUiTest,
     MAYBE_EscapeClosesDialog) {
+  const GURL kInitialUrl("https://www.google.com/");
+
   // This test verifies that pressing Escape closes the dialog when the
   // "escapable" feature parameter is set.
-  RunTestSequence(
-      InstrumentTab(kWebContentsId),
-      SetNewSearchProvider(DefaultSearch::kUseDefault),
-      LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
-      WaitForDialogToShow(),
-      SendKeyPress(kSettingsOverriddenDialogId, ui::VKEY_ESCAPE),
-      // Verify dialog is dismissed.
-      WaitForHide(kSettingsOverriddenDialogId),
-      // Verify navigation proceeds to the extension's search URL since the
-      // dialog was dismissed without saving changes (default behavior is to
-      // keep new settings).
-      WaitForWebContentsNavigation(kWebContentsId, GURL(kExtensionSearchUrl)));
+  RunTestSequence(InstrumentTab(kWebContentsId),
+                  NavigateWebContents(kWebContentsId, kInitialUrl),
+                  SetNewSearchProvider(DefaultSearch::kUseDefault),
+                  LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
+                  WaitForDialogToShow(),
+                  SendKeyPress(kSettingsOverriddenDialogId, ui::VKEY_ESCAPE),
+                  // Verify dialog is dismissed.
+                  WaitForHide(kSettingsOverriddenDialogId),
+                  // Verify that no navigation happens.
+                  CheckActiveUrl(kInitialUrl)
+
+  );
 }
 
 IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
@@ -466,8 +597,8 @@ IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
       SetNewSearchProvider(DefaultSearch::kUseDefault),
       LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
       WaitForDialogToShow(),
-      // Visible URL should still be the initial site, not the extension's
-      // search.
+      // Visible URL should still be the initial site, not the
+      // extension's search.
       CheckActiveUrl(kInitialUrl),
       // Select previous search setting.
       PressButton(kNewSettingButtonId), PressButton(kSaveButtonId),
@@ -478,7 +609,7 @@ IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
 
 class SettingsOverriddenExplicitChoiceDialogHatsInteractiveUiTest
     : public SettingsOverriddenExplicitChoiceDialogInteractiveUiTest {
- public:
+ protected:
   SettingsOverriddenExplicitChoiceDialogHatsInteractiveUiTest() {
     feature_list_.InitAndEnableFeature(
         features::kHappinessTrackingSurveysForDesktopSEHijacking);
@@ -486,7 +617,7 @@ class SettingsOverriddenExplicitChoiceDialogHatsInteractiveUiTest
 
   void OnWillCreateBrowserContextServices(
       content::BrowserContext* context) override {
-    SettingsOverriddenExplicitChoiceDialogInteractiveUiTest::
+    SettingsOverriddenDialogInteractiveUiTest::
         OnWillCreateBrowserContextServices(context);
     Profile* profile = Profile::FromBrowserContext(context);
     HatsServiceFactory::GetInstance()->SetTestingFactory(
@@ -504,21 +635,60 @@ class SettingsOverriddenExplicitChoiceDialogHatsInteractiveUiTest
 IN_PROC_BROWSER_TEST_F(
     SettingsOverriddenExplicitChoiceDialogHatsInteractiveUiTest,
     HatsSurveyTriggered) {
+  using HatsDialog = ExtensionSettingsOverriddenDialog;
   RunTestSequence(
       SetNewSearchProvider(DefaultSearch::kUseDefault),
       LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
       WaitForDialogToShow(), Do([this]() {
         HatsService* hats_service = HatsServiceFactory::GetForProfile(
-            browser()->profile(), /*create_if_necessary=*/true);
+            browser()->GetProfile(), /*create_if_necessary=*/true);
         CHECK(hats_service);
         MockHatsService* mock_hats_service =
             static_cast<MockHatsService*>(hats_service);
         EXPECT_CALL(
             *mock_hats_service,
-            LaunchDelayedSurvey(kHatsSurveyTriggerSEHijacking, 5000, _, _))
-            .WillOnce(testing::Return(true));
+            LaunchDelayedSurvey(
+                kHatsSurveyTriggerSEHijacking, 5000, _,
+                testing::AllOf(
+                    Contains(Pair(HatsDialog::kHatsPsdChannel, _)),
+                    Contains(Pair(HatsDialog::kHatsPsdUserChoice,
+                                  HatsDialog::kHatsUserChoiceNewProvider)),
+                    Contains(Pair(HatsDialog::kHatsPsdTimeDialogVisible, _)),
+                    Contains(Pair(HatsDialog::kHatsPsdNewExtensionId,
+                                  Not(IsEmpty()))),
+                    Contains(Pair(HatsDialog::kHatsPsdNewExtensionName,
+                                  "Search Override Extension")))))
+            .WillOnce(testing::Return(HatsService::LaunchError::kNone));
       }),
       PressButton(kNewSettingButtonId), PressButton(kSaveButtonId),
+      WaitForHide(kSaveButtonId));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    SettingsOverriddenExplicitChoiceDialogHatsInteractiveUiTest,
+    HatsSurveyTriggered_Reject) {
+  using HatsDialog = ExtensionSettingsOverriddenDialog;
+  RunTestSequence(
+      SetNewSearchProvider(DefaultSearch::kUseDefault),
+      LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
+      WaitForDialogToShow(), Do([this]() {
+        HatsService* hats_service = HatsServiceFactory::GetForProfile(
+            browser()->GetProfile(), /*create_if_necessary=*/true);
+        CHECK(hats_service);
+        MockHatsService* mock_hats_service =
+            static_cast<MockHatsService*>(hats_service);
+        EXPECT_CALL(*mock_hats_service,
+                    LaunchDelayedSurvey(
+                        kHatsSurveyTriggerSEHijacking, 5000, _,
+                        testing::AllOf(
+                            // No need to check all parameters here, they are
+                            // covered in other HaTS tests.
+                            Contains(Pair(
+                                HatsDialog::kHatsPsdUserChoice,
+                                HatsDialog::kHatsUserChoicePreviousProvider)))))
+            .WillOnce(testing::Return(HatsService::LaunchError::kNone));
+      }),
+      PressButton(kPreviousSettingButtonId), PressButton(kSaveButtonId),
       WaitForHide(kSaveButtonId));
 }
 
@@ -528,13 +698,21 @@ IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
   auto kFirstOption = kPreviousSettingButtonId;
   auto kSecondOption = kNewSettingButtonId;
 
+// See implementation. Depending on platform, the descriptive paragraph in the
+// dialog either acts as a focusable element, or not.
+#if BUILDFLAG(IS_WIN)
+  const bool focusable_description = true;
+#else
+  const bool focusable_description = false;
+#endif
+
   RunTestSequence(
       InstrumentTab(kWebContentsId),
       SetNewSearchProvider(DefaultSearch::kUseDefault),
       LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
       WaitForDialogToShow(), CheckActiveUrl(GURL("about:blank")),
 
-      // Initially, nothing is focused or selected.
+      // Initially, neither option is focused or selected.
       CheckSelectedAndFocused(kFirstOption, false),
       CheckSelectedAndFocused(kSecondOption, false),
 
@@ -548,7 +726,14 @@ IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
       CheckSelected(kFirstOption, true), CheckFocused(kFirstOption, false),
       CheckSelectedAndFocused(kSecondOption, false),
 
-      // Press Tab. First radio button should focus.
+      // Press Tab. Focus should rotate back to the descriptive paragraph,
+      // if selectable.
+      focusable_description
+          ? Steps(SendKeyPress(kSettingsOverriddenDialogId, ui::VKEY_TAB),
+                  CheckFocused(kSettingsOverriddenDialogParagraphId, true))
+          : Steps(),
+
+      // Press Tab again. First radio button should focus.
       SendKeyPress(kSettingsOverriddenDialogId, ui::VKEY_TAB),
       CheckSelectedAndFocused(kFirstOption, true),
       CheckSelectedAndFocused(kSecondOption, false),
@@ -566,6 +751,84 @@ IN_PROC_BROWSER_TEST_F(SettingsOverriddenExplicitChoiceDialogInteractiveUiTest,
 
       // Finish the dialog to clean up.
       PressButton(kSaveButtonId), WaitForHide(kSettingsOverriddenDialogId));
+}
+
+class SettingsOverriddenLegacyDialogInteractiveUiTest
+    : public SettingsOverriddenDialogInteractiveUiTest {
+ protected:
+  SettingsOverriddenLegacyDialogInteractiveUiTest() {
+    feature_list_.InitAndDisableFeature(
+        extensions_features::kSearchEngineExplicitChoiceDialog);
+  }
+
+  // Waits for the legacy dialog to show.
+  auto WaitForDialogToShow() {
+    auto steps =
+        Steps(WaitForShow(kSettingsOverriddenDialogId),
+              EnsurePresent(kSaveButtonId), EnsurePresent(kKeepItButtonId));
+    AddDescriptionPrefix(steps, __func__);
+    return steps;
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Don't bother moving HaTS logic into the base class, because this survey will
+// only live for the duration of the experimental rollout.  Keeping it separate
+// makes for easier cleanup.
+class SettingsOverriddenLegacyDialogHatsInteractiveUiTest
+    : public SettingsOverriddenLegacyDialogInteractiveUiTest {
+ protected:
+  SettingsOverriddenLegacyDialogHatsInteractiveUiTest() {
+    feature_list_.InitAndEnableFeature(
+        features::kHappinessTrackingSurveysForDesktopSEHijacking);
+  }
+
+  void OnWillCreateBrowserContextServices(
+      content::BrowserContext* context) override {
+    SettingsOverriddenDialogInteractiveUiTest::
+        OnWillCreateBrowserContextServices(context);
+    Profile* profile = Profile::FromBrowserContext(context);
+    HatsServiceFactory::GetInstance()->SetTestingFactory(
+        profile, base::BindRepeating([](content::BrowserContext* context)
+                                         -> std::unique_ptr<KeyedService> {
+          return std::make_unique<testing::NiceMock<MockHatsService>>(
+              Profile::FromBrowserContext(context));
+        }));
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// This test covers the HaTS survey launched after interacting with the
+// original (non-explicit-choice) confirmation dialog.  We how a survey in that
+// case as well, to compare user experience across the two dialogs types.
+IN_PROC_BROWSER_TEST_F(SettingsOverriddenLegacyDialogHatsInteractiveUiTest,
+                       HatsSurveyTriggered) {
+  using HatsDialog = ExtensionSettingsOverriddenDialog;
+  RunTestSequence(
+      SetNewSearchProvider(DefaultSearch::kUseDefault),
+      LoadExtensionOverridingSearch(), PerformSearchFromOmnibox(),
+      WaitForDialogToShow(), Do([this]() {
+        HatsService* hats_service = HatsServiceFactory::GetForProfile(
+            browser()->GetProfile(), /*create_if_necessary=*/true);
+        CHECK(hats_service);
+        MockHatsService* mock_hats_service =
+            static_cast<MockHatsService*>(hats_service);
+        EXPECT_CALL(*mock_hats_service,
+                    LaunchDelayedSurvey(
+                        kHatsSurveyTriggerSEHijacking, 5000, _,
+                        testing::AllOf(
+                            // No need to check all parameters here, they are
+                            // covered in other HaTS tests.
+                            Contains(Pair(HatsDialog::kHatsPsdNewExtensionName,
+                                          "Search Override Extension")))))
+            .WillOnce(testing::Return(HatsService::LaunchError::kNone));
+      }),
+      // Press "Keep it" button.
+      PressButton(kKeepItButtonId), WaitForHide(kKeepItButtonId));
 }
 
 }  // namespace

@@ -4,17 +4,16 @@
 
 #include "chrome/browser/ui/webui/ash/settings/services/metrics/per_session_settings_user_action_tracker.h"
 
+#include "ash/constants/ash_login_pref_names.h"
+#include "ash/constants/ash_pref_names.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/time/time.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/metrics/chrome_metrics_service_client.h"
 #include "chrome/browser/ui/webui/ash/settings/services/metrics/os_settings_metrics_provider.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/test/base/browser_with_test_window_test.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
@@ -28,6 +27,8 @@
 #include "components/prefs/testing_pref_service.h"
 #include "components/user_manager/scoped_user_manager.h"
 #include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
+#include "content/public/test/browser_task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 using chromeos::settings::mojom::Setting;
@@ -37,16 +38,16 @@ namespace {
 class TestUserMetricsServiceClient
     : public ::metrics::TestMetricsServiceClient {
  public:
-  std::optional<bool> GetCurrentUserMetricsConsent() const override {
-    return current_user_metrics_consent_;
+  std::optional<bool> GetCurrentUserMetricsChoice() const override {
+    return current_user_choice_;
   }
 
-  void UpdateCurrentUserMetricsConsent(bool metrics_consent) override {
-    current_user_metrics_consent_ = metrics_consent;
+  void UpdateCurrentUserMetricsChoice(bool user_choice) override {
+    current_user_choice_ = user_choice;
   }
 
  private:
-  bool current_user_metrics_consent_ = true;
+  bool current_user_choice_ = true;
 };
 }  // namespace
 
@@ -102,6 +103,9 @@ class PerSessionSettingsUserActionTrackerTest : public testing::Test {
   }
 
   void TearDown() override {
+    // The prefs have to be detached before the profile holding them dies.
+    user_manager::UserManager::Get()->OnUserProfileWillBeDestroyed(account_id_);
+
     TestingBrowserProcess::GetGlobal()->SetMetricsService(nullptr);
 
     LoginState::Shutdown();
@@ -109,19 +113,25 @@ class PerSessionSettingsUserActionTrackerTest : public testing::Test {
 
   // Creates regular_user profile and user then sets that account to active.
   void LoginTestUser(FakeChromeUserManager* fake_user_manager) {
-    const AccountId id = AccountId::FromUserEmail(kProfileName);
-    auto* user = fake_user_manager->AddUser(id);
+    account_id_ = AccountId::FromUserEmail(kProfileName);
+    auto* user = fake_user_manager->AddUser(account_id_);
     testing_profile_ = profile_manager_->CreateTestingProfile(kProfileName);
     ProfileHelper::Get()->SetUserToProfileMappingForTesting(user,
                                                             testing_profile_);
-    LoginAndSetActiveUserInUserManager(id, fake_user_manager);
+    LoginAndSetActiveUserInUserManager(account_id_, fake_user_manager);
+    // Attach the profile's prefs to the User, as the production
+    // ProfileUserManagerController does once the profile exists.
+    ASSERT_TRUE(fake_user_manager->OnUserProfileCreated(
+        account_id_, testing_profile_->GetPrefs()));
   }
 
   // Helper to set active user in the UserManager.
   void LoginAndSetActiveUserInUserManager(
       const AccountId& id,
       FakeChromeUserManager* fake_user_manager) {
-    fake_user_manager->LoginUser(id);
+    // The profile-created flag is left to OnUserProfileCreated(), which is
+    // what attaches the prefs along with it.
+    fake_user_manager->LoginUser(id, /*set_profile_created_flag=*/false);
     fake_user_manager->SwitchActiveUser(id);
   }
 
@@ -133,6 +143,7 @@ class PerSessionSettingsUserActionTrackerTest : public testing::Test {
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   base::HistogramTester histogram_tester_;
   std::unique_ptr<TestingProfileManager> profile_manager_;
+  AccountId account_id_;
   raw_ptr<TestingProfile> testing_profile_;
   raw_ptr<PrefService> test_pref_service_;
   std::unique_ptr<PerSessionSettingsUserActionTracker> tracker_;
@@ -316,7 +327,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest, TestEndSessionWithBlur) {
 
 TEST_F(PerSessionSettingsUserActionTrackerTest, TestUniqueChangedSettings) {
   // Simulate that the user has granted UMA consent by default.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
   std::set<std::string> expected_set;
 
   // Flip the WiFi toggle in Settings, this is a unique Setting that is changing
@@ -394,7 +406,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
   test_pref_service_->SetTime(::ash::prefs::kOobeOnboardingTime,
                               base::Time::Now());
   // Simulate that the user has granted UMA consent by default.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
 
   std::set<std::string> expected_set;
 
@@ -632,7 +645,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
   test_pref_service_->SetTime(::ash::prefs::kOobeOnboardingTime,
                               base::Time::Now());
   // Simulate that the user has granted UMA consent by default.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
   std::set<std::string> expected_set;
 
   // Flip the Do Not Disturb and WiFi toggles in Settings, these are unique
@@ -677,7 +691,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
   test_pref_service_->SetTime(::ash::prefs::kOobeOnboardingTime,
                               base::Time::Now());
   // Simulate that the user has granted UMA consent by default.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
   std::set<std::string> expected_set;
   // Fast forward the time for 7 days and 1 second. We will now record data to
   // .SubsequentWeeks instead of .FirstWeek.
@@ -723,7 +738,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 TEST_F(PerSessionSettingsUserActionTrackerTest,
        TestNoTimeDeltaOpenCloseSettings) {
   // Simulate that the user has granted UMA consent by default.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
   // Focus on page, close the page immediately. total_time_session_active_
   // should be 0 seconds.
   tracker_->RecordPageFocus();
@@ -740,7 +756,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 TEST_F(PerSessionSettingsUserActionTrackerTest,
        TestTotalTimeSessionActiveWithBlurAndFocus) {
   // Simulate that the user has granted UMA consent by default.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
   // Focus on page, wait for 16 seconds to pass, and blur the page.
   // total active time should be 16 seconds.
   tracker_->RecordPageFocus();
@@ -780,7 +797,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 TEST_F(PerSessionSettingsUserActionTrackerTest,
        TestMultipleTotalTimeSessionActive) {
   // Simulate that the user has granted UMA consent by default.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
   // Focus on page, wait for 22 seconds to pass.
   tracker_->RecordPageFocus();
   task_environment_.FastForwardBy(base::Seconds(22));
@@ -839,13 +857,14 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
   test_pref_service_->SetTime(::ash::prefs::kOobeOnboardingTime,
                               base::Time::Now());
   // Simulate the initial state, ie the user has not yet set their consent pref.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
 
   // Simulate that the user has granted UMA consent initially.
   // NOTE: revoking UMA consent will clear the pref that stores the current
   // unique settings that the user has used. Now that the consent has been
   // granted, we will record that Settings changes to .DeviceLifetime histogram.
-  test_metrics_service_client_->UpdateCurrentUserMetricsConsent(true);
+  test_metrics_service_client_->UpdateCurrentUserMetricsChoice(true);
   std::set<std::string> expected_set;
 
   tracker_->RecordPageFocus();
@@ -909,7 +928,7 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Simulate that the user has revoked UMA consent, no data will be recorded
   // to UMA.
-  test_metrics_service_client_->UpdateCurrentUserMetricsConsent(false);
+  test_metrics_service_client_->UpdateCurrentUserMetricsChoice(false);
 
   // Flip the WiFi toggle in Settings, the is a unique Setting that is changing
   // so the number of unique settings that have been changed is 1.
@@ -965,8 +984,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
   // to UMA because they have previously revoked their consent and have made a
   // change in Settings. The data we are recording is no longer accurate so we
   // will no longer record the data to UMA. See
-  // ::prefs::kHasEverRevokedMetricsConsent for more information.
-  test_metrics_service_client_->UpdateCurrentUserMetricsConsent(true);
+  // ash::prefs::kHasEverRevokedMetricsChoice for more information.
+  test_metrics_service_client_->UpdateCurrentUserMetricsChoice(true);
 
   // Flip the WiFi toggle in Settings, the is a unique Setting that is changing
   // so the number of unique settings that have been changed is 1.
@@ -1043,26 +1062,27 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
   test_pref_service_->SetTime(::ash::prefs::kOobeOnboardingTime,
                               base::Time::Now());
   // Simulate the initial state, ie the user has not yet set their consent pref.
-  test_pref_service_->SetBoolean(::prefs::kHasEverRevokedMetricsConsent, false);
+  test_pref_service_->SetBoolean(ash::prefs::kHasEverRevokedMetricsConsent,
+                                 false);
 
   // Simulate that the user has granted UMA consent initially.
   // NOTE: revoking UMA consent will clear the pref that stores the current
   // unique settings that the user has used. Now that the consent has been
   // granted, we will record that Settings changes to .DeviceLifetime histogram.
-  test_metrics_service_client_->UpdateCurrentUserMetricsConsent(true);
+  test_metrics_service_client_->UpdateCurrentUserMetricsChoice(true);
   std::set<std::string> expected_set;
 
   // Simulate that the user has revoked UMA consent, the function
   // ProvideCurrentSessionData will not get called and no data will be recorded
   // to UMA.
-  test_metrics_service_client_->UpdateCurrentUserMetricsConsent(false);
+  test_metrics_service_client_->UpdateCurrentUserMetricsChoice(false);
 
   // Simulate that the user has re-granted UMA consent, no data will be recorded
   // to UMA because they have previously revoked their consent. Once a user
   // revokes their consent, re-granting it without making a Setting change will
   // result in recording of their data, since we will not have any discrepancy
   // in the data we are recording.
-  test_metrics_service_client_->UpdateCurrentUserMetricsConsent(true);
+  test_metrics_service_client_->UpdateCurrentUserMetricsChoice(true);
 
   // Flip the WiFi toggle in Settings, the is a unique Setting that is changing
   // so the number of unique settings that have been changed is 1.

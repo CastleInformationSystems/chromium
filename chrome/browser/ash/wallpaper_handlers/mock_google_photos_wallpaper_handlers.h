@@ -21,7 +21,7 @@ namespace wallpaper_handlers {
 // in unit tests.
 class MockGooglePhotosAlbumsFetcher : public GooglePhotosAlbumsFetcher {
  public:
-  explicit MockGooglePhotosAlbumsFetcher(Profile* profile);
+  MockGooglePhotosAlbumsFetcher(Profile* profile, const AccountId& account_id);
 
   MockGooglePhotosAlbumsFetcher(const MockGooglePhotosAlbumsFetcher&) = delete;
   MockGooglePhotosAlbumsFetcher& operator=(
@@ -40,10 +40,6 @@ class MockGooglePhotosAlbumsFetcher : public GooglePhotosAlbumsFetcher {
               ParseResponse,
               (const base::DictValue* response),
               (override));
-
-  // Overridden to increase visibility.
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosAlbumsCbkArgs& result) override;
 };
 
 // Fetcher that returns an empty album list and no resume token in response to a
@@ -52,7 +48,8 @@ class MockGooglePhotosAlbumsFetcher : public GooglePhotosAlbumsFetcher {
 class MockGooglePhotosSharedAlbumsFetcher
     : public GooglePhotosSharedAlbumsFetcher {
  public:
-  explicit MockGooglePhotosSharedAlbumsFetcher(Profile* profile);
+  MockGooglePhotosSharedAlbumsFetcher(Profile* profile,
+                                      const AccountId& account_id);
 
   MockGooglePhotosSharedAlbumsFetcher(
       const MockGooglePhotosSharedAlbumsFetcher&) = delete;
@@ -72,17 +69,13 @@ class MockGooglePhotosSharedAlbumsFetcher
               ParseResponse,
               (const base::DictValue* response),
               (override));
-
-  // Overridden to increase visibility.
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosAlbumsCbkArgs& result) override;
 };
 
 // Fetcher that claims the user is allowed to access Google Photos data. Used to
 // avoid network requests in unit tests.
 class MockGooglePhotosEnabledFetcher : public GooglePhotosEnabledFetcher {
  public:
-  explicit MockGooglePhotosEnabledFetcher(Profile* profile);
+  MockGooglePhotosEnabledFetcher(Profile* profile, const AccountId& account_id);
 
   MockGooglePhotosEnabledFetcher(const MockGooglePhotosEnabledFetcher&) =
       delete;
@@ -101,10 +94,6 @@ class MockGooglePhotosEnabledFetcher : public GooglePhotosEnabledFetcher {
               ParseResponse,
               (const base::DictValue* response),
               (override));
-
-  // Overridden to increase visibility.
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosEnablementState& result) override;
 };
 
 // Fetcher that returns an empty photo list and no resume token in response to a
@@ -112,7 +101,7 @@ class MockGooglePhotosEnabledFetcher : public GooglePhotosEnabledFetcher {
 // network requests in unit tests.
 class MockGooglePhotosPhotosFetcher : public GooglePhotosPhotosFetcher {
  public:
-  explicit MockGooglePhotosPhotosFetcher(Profile* profile);
+  MockGooglePhotosPhotosFetcher(Profile* profile, const AccountId& account_id);
 
   MockGooglePhotosPhotosFetcher(const MockGooglePhotosPhotosFetcher&) = delete;
   MockGooglePhotosPhotosFetcher& operator=(
@@ -134,10 +123,6 @@ class MockGooglePhotosPhotosFetcher : public GooglePhotosPhotosFetcher {
               ParseResponse,
               (const base::DictValue* response),
               (override));
-
-  // Overridden to increase visibility.
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosPhotosCbkArgs& result) override;
 };
 
 }  // namespace wallpaper_handlers

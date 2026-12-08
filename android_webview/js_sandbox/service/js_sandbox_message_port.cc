@@ -22,10 +22,12 @@
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "gin/arguments.h"
+#include "gin/array_buffer.h"
 #include "gin/converter.h"
 #include "gin/function_template.h"
 #include "gin/object_template_builder.h"
 #include "gin/public/context_holder.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "v8/include/cppgc/allocation.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-cppgc.h"
@@ -56,10 +58,10 @@ size_t MemoryAllocationSize(size_t size) {
 gin::ObjectTemplateBuilder JsSandboxMessagePort::GetObjectTemplateBuilder(
     v8::Isolate* isolate) {
   return gin::Wrappable<JsSandboxMessagePort>::GetObjectTemplateBuilder(isolate)
-      .SetMethod("postMessage", &JsSandboxMessagePort::PostMessage)
-      .SetMethod("close", &JsSandboxMessagePort::Close)
-      .SetProperty("onmessage", &JsSandboxMessagePort::GetOnMessage,
-                   &JsSandboxMessagePort::SetOnMessage);
+      .SetMethod<&JsSandboxMessagePort::PostMessage>("postMessage")
+      .SetMethod<&JsSandboxMessagePort::Close>("close")
+      .SetProperty<&JsSandboxMessagePort::GetOnMessage,
+                   &JsSandboxMessagePort::SetOnMessage>("onmessage");
 }
 
 const gin::WrapperInfo* JsSandboxMessagePort::wrapper_info() const {
@@ -87,9 +89,8 @@ JsSandboxMessagePort::JsSandboxMessagePort(
     const base::android::JavaRef<jobject>& j_message_port)
     : js_sandbox_isolate_(js_sandbox_isolate) {
   JNIEnv* env = base::android::AttachCurrentThread();
-  intptr_t native_js_sandbox_message_port = reinterpret_cast<intptr_t>(this);
   j_js_sandbox_message_port_ = Java_JsSandboxMessagePort_create(
-      env, j_message_port, native_js_sandbox_message_port);
+      env, j_message_port, jni_zero::MakeRaw(this));
 }
 
 JsSandboxMessagePort::~JsSandboxMessagePort() {
@@ -148,15 +149,9 @@ void JsSandboxMessagePort::PostMessage(gin::Arguments* args) {
     android_webview::Java_JsSandboxMessagePort_postString(
         env, j_js_sandbox_message_port_, string);
   } else if (value->IsArrayBuffer()) {
-    v8::Local<v8::ArrayBuffer> v8_array_buffer = value.As<v8::ArrayBuffer>();
-    auto backing_store = v8_array_buffer->GetBackingStore();
-
-    // Not going to get out of sync or become invalid.
-    // SAFETY: This runs on isolate thread, and length is handled by V8.
     base::android::ScopedJavaLocalRef<jbyteArray> j_array_buffer =
-        UNSAFE_BUFFERS(base::android::ToJavaByteArray(
-            env, static_cast<const uint8_t*>(backing_store->Data()),
-            backing_store->ByteLength()));
+        base::android::ToJavaByteArray(
+            env, gin::ArrayBuffer(value.As<v8::ArrayBuffer>()).span());
 
     android_webview::Java_JsSandboxMessagePort_postArrayBuffer(
         env, j_js_sandbox_message_port_, j_array_buffer);

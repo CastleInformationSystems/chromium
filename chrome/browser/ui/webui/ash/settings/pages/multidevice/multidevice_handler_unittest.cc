@@ -16,7 +16,6 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/nearby_sharing/common/nearby_share_prefs.h"
 #include "chrome/browser/nearby_sharing/nearby_sharing_service_factory.h"
 #include "chrome/test/base/testing_profile.h"
@@ -194,16 +193,10 @@ void VerifyPageContentDict(
   std::optional<int> phone_hub_camera_roll_state =
       page_content_dict.FindInt("phoneHubCameraRollState");
   ASSERT_TRUE(phone_hub_camera_roll_state);
-  if (base::FeatureList::IsEnabled(ash::features::kPhoneHubCameraRoll)) {
-    it = feature_states_map.find(
-        multidevice_setup::mojom::Feature::kPhoneHubCameraRoll);
-    EXPECT_EQ(static_cast<int>(it->second), *phone_hub_camera_roll_state);
-  } else {
-    EXPECT_EQ(
-        static_cast<int>(
-            multidevice_setup::mojom::FeatureState::kNotSupportedByChromebook),
-        *phone_hub_camera_roll_state);
-  }
+
+  it = feature_states_map.find(
+      multidevice_setup::mojom::Feature::kPhoneHubCameraRoll);
+  EXPECT_EQ(static_cast<int>(it->second), *phone_hub_camera_roll_state);
 
   std::optional<int> phone_hub_task_continuation_state =
       page_content_dict.FindInt("phoneHubTaskContinuationState");
@@ -215,15 +208,8 @@ void VerifyPageContentDict(
   std::optional<int> phone_hub_apps_state =
       page_content_dict.FindInt("phoneHubAppsState");
   ASSERT_TRUE(phone_hub_apps_state);
-  if (base::FeatureList::IsEnabled(ash::features::kEcheSWA)) {
-    it = feature_states_map.find(multidevice_setup::mojom::Feature::kEche);
-    EXPECT_EQ(static_cast<int>(it->second), *phone_hub_apps_state);
-  } else {
-    EXPECT_EQ(
-        static_cast<int>(
-            multidevice_setup::mojom::FeatureState::kNotSupportedByChromebook),
-        *phone_hub_apps_state);
-  }
+  it = feature_states_map.find(multidevice_setup::mojom::Feature::kEche);
+  EXPECT_EQ(static_cast<int>(it->second), *phone_hub_apps_state);
 
   std::optional<int> wifi_sync_state =
       page_content_dict.FindInt("wifiSyncState");
@@ -251,8 +237,7 @@ void VerifyPageContentDict(
 
   EXPECT_THAT(
       page_content_dict.FindBool("isPhoneHubPermissionsDialogSupported"),
-      Optional(features::IsEcheSWAEnabled() ||
-               features::IsPhoneHubCameraRollEnabled()));
+      Optional(true));
 
   EXPECT_THAT(page_content_dict.FindInt("cameraRollAccessStatus"),
               Optional(expected_is_camera_roll_access_status_granted_ ? 2 : 1));
@@ -937,8 +922,7 @@ TEST_F(MultideviceHandlerTest, NotificationSetupFlow) {
 }
 
 TEST_F(MultideviceHandlerTest, AppsSetupFlow) {
-  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub,
-                                           ash::features::kEcheSWA},
+  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub},
                    /* disabled_features */ {});
   using Status = eche_app::AppsAccessSetupOperation::Status;
 
@@ -1183,8 +1167,7 @@ TEST_F(MultideviceHandlerTest, LogUmaMetricsForSetUpFinishedScreenSetupMode) {
 }
 
 TEST_F(MultideviceHandlerTest, PageContentData) {
-  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub,
-                                           ash::features::kEcheSWA},
+  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub},
                    /* disabled_features */ {});
   CallGetPageContentData();
   CallGetPageContentData();
@@ -1253,45 +1236,15 @@ TEST_F(MultideviceHandlerTest, RemoveHostDevice) {
   CallRemoveHostDevice();
 }
 
-TEST_F(MultideviceHandlerTest, PageContentDataWhenEcheSWADisabled) {
-  InitWithFeatures(
-      /* enabled_features */ {ash::features::kPhoneHub},
-      /* disabled_features */ {ash::features::kEcheSWA});
-
-  multidevice_setup::MultiDeviceSetupClient::FeatureStatesMap
-      feature_states_map = GenerateDefaultFeatureStatesMap();
-
-  feature_states_map[multidevice_setup::mojom::Feature::kEche] =
-      multidevice_setup::mojom::FeatureState::kProhibitedByPolicy;
-  SimulateFeatureStatesUpdate(feature_states_map);
-}
-
-TEST_F(MultideviceHandlerTest, PageContentDataWhenPhoneHubCameraRollDisabled) {
-  InitWithFeatures(
-      /* enabled_features */ {ash::features::kPhoneHub},
-      /* disabled_features */ {ash::features::kPhoneHubCameraRoll});
-
-  multidevice_setup::MultiDeviceSetupClient::FeatureStatesMap
-      feature_states_map = GenerateDefaultFeatureStatesMap();
-
-  feature_states_map[multidevice_setup::mojom::Feature::kPhoneHubCameraRoll] =
-      multidevice_setup::mojom::FeatureState::kProhibitedByPolicy;
-  SimulateFeatureStatesUpdate(feature_states_map);
-}
-
 TEST_F(MultideviceHandlerTest, EnableScreenLockChanged) {
-  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub,
-                                           ash::features::kEcheSWA},
-                   {});
+  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub}, {});
   SetUpHandlerWithEmptyManagers();
 
   SimulateEnableScreenLockChanged();
 }
 
 TEST_F(MultideviceHandlerTest, ScreenLockStatusChanged) {
-  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub,
-                                           ash::features::kEcheSWA},
-                   {});
+  InitWithFeatures(/* enabled_features */ {ash::features::kPhoneHub}, {});
   SetUpHandlerWithEmptyManagers();
 
   SimulateScreenLockStatusChanged();

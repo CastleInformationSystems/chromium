@@ -5,27 +5,35 @@
 #include "components/autofill/core/browser/payments/full_card_request.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/check_op.h"
 #include "base/functional/bind.h"
+#include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "base/values.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/better_auth_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/card_unmask_authentication_metrics.h"
 #include "components/autofill/core/browser/payments/autofill_payments_feature_availability.h"
+#include "components/autofill/core/browser/payments/card_unmask_challenge_option.h"
+#include "components/autofill/core/browser/payments/client_behavior_constants.h"
 #include "components/autofill/core/browser/payments/payments_network_interface.h"
+#include "components/autofill/core/browser/payments/payments_request_details.h"
 #include "components/autofill/core/browser/payments/payments_util.h"
-#include "components/autofill/core/common/autofill_clock.h"
-#include "components/autofill/core/common/autofill_payments_features.h"
+#include "components/autofill/core/browser/ui/payments/card_unmask_prompt_options.h"
 #include "url/origin.h"
 
 namespace autofill::payments {
@@ -99,16 +107,19 @@ void FullCardRequest::GetFullCardImpl(
   DCHECK_NE(fido_assertion_info.has_value(), !!ui_delegate);
   DCHECK(result_delegate);
 
-  CreditCard::RecordType card_type = card.record_type();
-
-  // Full server cards are the temporarily-cached result of unmasking a masked
-  // card, and so we should never reach a GetFullCardImpl request for one.
-  DCHECK_NE(card_type, CreditCard::RecordType::kFullServerCard);
+  // Only masked server cards and virtual cards are unmasked through
+  // FullCardRequest. Local cards and cached full server cards are handled by
+  // CreditCardAccessManager without reaching here, so fail any non-masked card.
+  if (!card.masked()) {
+    result_delegate->OnFullCardRequestFailed(card.record_type(),
+                                             FailureType::GENERIC_FAILURE);
+    return;
+  }
 
   // Only one request can be active at a time. If the member variable
   // `result_delegate_` is already set, then immediately reject the new request.
   if (result_delegate_) {
-    result_delegate->OnFullCardRequestFailed(card_type,
+    result_delegate->OnFullCardRequestFailed(card.record_type(),
                                              FailureType::GENERIC_FAILURE);
     return;
   }
@@ -127,13 +138,9 @@ void FullCardRequest::GetFullCardImpl(
   request_->context_token = std::move(context_token).value_or({});
   request_->selected_challenge_option = std::move(selected_challenge_option);
 
-  should_unmask_card_ = request_->card.masked() ||
-                        card_type == CreditCard::RecordType::kVirtualCard;
-  if (should_unmask_card_) {
-    GetPaymentsNetworkInterface()->Prepare();
-    request_->billing_customer_number =
-        GetBillingCustomerId(GetPaymentsDataManager());
-  }
+  GetPaymentsNetworkInterface()->Prepare();
+  request_->billing_customer_number =
+      GetBillingCustomerId(GetPaymentsDataManager());
 
   request_->fido_assertion_info = std::move(fido_assertion_info);
 
@@ -157,11 +164,9 @@ void FullCardRequest::GetFullCardImpl(
         weak_ptr_factory_.GetWeakPtr());
   }
 
-  if (should_unmask_card_) {
-    autofill_client_->GetPaymentsAutofillClient()->LoadRiskData(
-        base::BindOnce(&FullCardRequest::OnDidGetUnmaskRiskData,
-                       weak_ptr_factory_.GetWeakPtr()));
-  }
+  autofill_client_->GetPaymentsAutofillClient()->LoadRiskData(
+      base::BindOnce(&FullCardRequest::OnDidGetUnmaskRiskData,
+                     weak_ptr_factory_.GetWeakPtr()));
 }
 
 void FullCardRequest::OnUnmaskPromptAccepted(
@@ -172,23 +177,6 @@ void FullCardRequest::OnUnmaskPromptAccepted(
   if (!user_response.exp_year.empty())
     request_->card.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR,
                               user_response.exp_year);
-
-  if (request_->card.record_type() == CreditCard::RecordType::kLocalCard &&
-      !request_->card.guid().empty() &&
-      (!user_response.exp_month.empty() || !user_response.exp_year.empty())) {
-    GetPaymentsDataManager().UpdateCreditCard(request_->card);
-  }
-
-  if (!should_unmask_card_) {
-    if (result_delegate_)
-      result_delegate_->OnFullCardRequestSucceeded(*this, request_->card,
-                                                   user_response.cvc);
-    if (ui_delegate_)
-      ui_delegate_->OnUnmaskVerificationResult(PaymentsRpcResult::kSuccess);
-    Reset();
-
-    return;
-  }
 
   request_->user_response = user_response;
 #if BUILDFLAG(IS_ANDROID)
@@ -377,7 +365,6 @@ void FullCardRequest::Reset() {
   result_delegate_ = nullptr;
   ui_delegate_ = nullptr;
   request_.reset();
-  should_unmask_card_ = false;
   unmask_response_details_ = UnmaskResponseDetails();
 }
 

@@ -14,7 +14,6 @@
 #include "third_party/blink/renderer/core/streams/readable_stream.h"
 #include "third_party/blink/renderer/core/streams/test_underlying_source.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
-#include "third_party/blink/renderer/platform/bindings/v8_binding_macros.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
@@ -264,7 +263,7 @@ TEST(ReadableStreamBytesConsumerTest, TwoPhaseReadDetachedDuringRead) {
   checkpoint.Call(4);
   EXPECT_EQ(Result::kOk, consumer->BeginRead(buffer));
   EXPECT_THAT(buffer, ElementsAre(0x43, 0x44, 0x45, 0x46));
-  chunk->DetachForTesting();
+  chunk->buffer()->DetachForTesting();
   EXPECT_EQ(Result::kError, consumer->EndRead(4));
   EXPECT_EQ(PublicState::kErrored, consumer->GetPublicState());
 }
@@ -310,7 +309,7 @@ TEST(ReadableStreamBytesConsumerTest, TwoPhaseReadDetachedBetweenReads) {
   EXPECT_EQ(Result::kOk, consumer->BeginRead(buffer));
   EXPECT_THAT(buffer, ElementsAre(0x43, 0x44, 0x45, 0x46));
   EXPECT_EQ(Result::kOk, consumer->EndRead(1));
-  chunk->DetachForTesting();
+  chunk->buffer()->DetachForTesting();
   EXPECT_EQ(Result::kError, consumer->BeginRead(buffer));
   EXPECT_EQ(PublicState::kErrored, consumer->GetPublicState());
 }

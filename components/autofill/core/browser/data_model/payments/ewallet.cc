@@ -4,13 +4,19 @@
 
 #include "components/autofill/core/browser/data_model/payments/ewallet.h"
 
+#include <stdint.h>
+
 #include <algorithm>
-#include <cstdint>
+#include <compare>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/containers/flat_set.h"
 #include "base/strings/utf_string_conversions.h"
+#include "build/buildflag.h"
+#include "components/autofill/core/browser/data_model/payments/payment_instrument.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "third_party/re2/src/re2/re2.h"
 #include "url/gurl.h"
 
@@ -18,7 +24,7 @@
 #include "base/containers/to_vector.h"
 #include "url/android/gurl_android.h"
 
-// Must come after all headers that specialize FromJniType() / ToJniType().
+// Must come after headers that provide symbols used by @JniType.
 #include "components/autofill/android/payments_jni_headers/Ewallet_jni.h"
 #include "components/autofill/android/payments_jni_headers/PaymentInstrument_jni.h"
 #endif
@@ -69,18 +75,13 @@ base::android::ScopedJavaLocalRef<jobject> CreateJavaEwalletFromNative(
   std::vector<int32_t> supported_payment_rails_array =
       base::ToVector(payment_instrument_supported_rails,
                      [](PaymentInstrument::PaymentRail rail) {
-                       return static_cast<int32_t>(rail);
+                       return std::to_underlying(rail);
                      });
-
-  base::android::ScopedJavaLocalRef<jobject> jdisplay_icon_url = nullptr;
-  if (!ewallet.payment_instrument().display_icon_url().is_empty()) {
-    jdisplay_icon_url = url::GURLAndroid::FromNativeGURL(
-        env, ewallet.payment_instrument().display_icon_url());
-  }
 
   return Java_Ewallet_create(env, ewallet.payment_instrument().instrument_id(),
                              ewallet.payment_instrument().nickname(),
-                             jdisplay_icon_url, supported_payment_rails_array,
+                             ewallet.payment_instrument().display_icon_url(),
+                             supported_payment_rails_array,
                              ewallet.payment_instrument().is_fido_enrolled(),
                              ewallet.ewallet_name(),
                              ewallet.account_display_name());
@@ -91,12 +92,8 @@ Ewallet CreateNativeEwalletFromJava(
     const base::android::JavaRef<jobject>& jewallet) {
   int64_t instrument_id = Java_PaymentInstrument_getInstrumentId(env, jewallet);
   std::u16string nickname = Java_PaymentInstrument_getNickname(env, jewallet);
-  const base::android::ScopedJavaLocalRef<jobject>& jdisplay_icon_url =
+  GURL display_icon_url =
       Java_PaymentInstrument_getDisplayIconUrl(env, jewallet);
-  GURL display_icon_url;
-  if (!jdisplay_icon_url.is_null()) {
-    display_icon_url = url::GURLAndroid::ToNativeGURL(env, jdisplay_icon_url);
-  }
   bool is_fido_enrolled =
       Java_PaymentInstrument_getIsFidoEnrolled(env, jewallet);
   std::u16string ewallet_name = Java_Ewallet_getEwalletName(env, jewallet);

@@ -19,16 +19,12 @@
 #include "chrome/browser/ai/ai_context_bound_object_set.h"
 #include "components/on_device_ai/ai_utils.h"
 #include "components/optimization_guide/core/model_execution/model_broker_client.h"
-#include "components/optimization_guide/core/model_execution/multimodal_message.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
-#include "components/optimization_guide/core/model_execution/safety_checker.h"
 #include "components/optimization_guide/core/optimization_guide_logger.h"
 #include "components/optimization_guide/proto/features/prompt_api.pb.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom.h"
-#include "content/public/browser/browser_context.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
-#include "mojo/public/cpp/bindings/remote_set.h"
 #include "services/on_device_model/public/mojom/on_device_model.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_common.mojom-forward.h"
 #include "third_party/blink/public/mojom/ai/ai_language_model.mojom.h"
@@ -39,7 +35,7 @@
 // for model execution.
 class AILanguageModel : public AIContextBoundObject,
                         public blink::mojom::AILanguageModel,
-                        public optimization_guide::TextSafetyClient {
+                        public on_device_model::mojom::ContextClient {
  public:
   using PromptApiMetadata = optimization_guide::proto::PromptApiMetadata;
 
@@ -139,7 +135,7 @@ class AILanguageModel : public AIContextBoundObject,
 
   ~AILanguageModel() override;
 
-  // Returns the the metadata parsed to the `PromptApiMetadata` from `any`.
+  // Returns the metadata parsed to the `PromptApiMetadata` from `any`.
   static PromptApiMetadata ParseMetadata(
       const optimization_guide::proto::Any& any);
 
@@ -154,6 +150,7 @@ class AILanguageModel : public AIContextBoundObject,
   // and reports to `create_client`.
   void Initialize(
       std::vector<blink::mojom::AILanguageModelPromptPtr> initial_prompts,
+      std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools,
       mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
           create_client);
 
@@ -176,10 +173,8 @@ class AILanguageModel : public AIContextBoundObject,
   // AIContextBoundObject:
   void SetPriority(on_device_model::mojom::Priority priority) override;
 
-  // optimization_guide::TextSafetyClient:
-  void StartSession(
-      mojo::PendingReceiver<on_device_model::mojom::TextSafetySession> session)
-      override;
+  // on_device_model::mojom::ContextClient:
+  void OnComplete(uint32_t tokens_processed) override;
 
   blink::mojom::AILanguageModelInstanceInfoPtr GetLanguageModelInstanceInfo();
 
@@ -195,11 +190,6 @@ class AILanguageModel : public AIContextBoundObject,
       mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
           create_client,
       std::optional<uint32_t> token_count);
-  void InitializeSafetyChecksComplete(
-      on_device_model::mojom::InputPtr input,
-      mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
-          create_client,
-      optimization_guide::SafetyChecker::Result safety_result);
 
   void ForkInternal(
       mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
@@ -215,6 +205,11 @@ class AILanguageModel : public AIContextBoundObject,
   void PromptGetInputSizeComplete(base::OnceClosure on_complete,
                                   std::optional<uint32_t> result);
   void OnPromptOutputComplete();
+
+  // Called if the create client disconnects while appending initial prompts.
+  void OnCreateClientDisconnected();
+  // Called if the receiver for initial prompt appending is disconnected.
+  void OnInitialAppendDisconnected();
 
   void AppendInternal(
       std::vector<blink::mojom::AILanguageModelPromptPtr> prompts,
@@ -240,6 +235,8 @@ class AILanguageModel : public AIContextBoundObject,
   // remotes (e.g. a service crash).
   mojo::Remote<on_device_model::mojom::Session> initial_session_;
   on_device_model::mojom::InputPtr initial_input_;
+  // The tools declared for this session.
+  std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools_;
 
   // Contains the current committed session state. This will be replaced after a
   // successful prompt with the latest session state.
@@ -259,16 +256,20 @@ class AILanguageModel : public AIContextBoundObject,
   // Whether a task is currently running.
   bool task_running_ = false;
 
-  std::unique_ptr<optimization_guide::SafetyChecker> safety_checker_;
   base::WeakPtr<optimization_guide::ModelClient> model_client_;
 
-  // Holds state for any currently active prompt. This holds a reference to
-  // `safety_checker_` so must be ordered after that member.
+  // Holds state for any currently active prompt.
   std::unique_ptr<PromptState> prompt_state_;
 
   base::WeakPtr<OptimizationGuideLogger> logger_;
 
   mojo::Receiver<blink::mojom::AILanguageModel> receiver_{this};
+
+  // Held while processing initial prompts, before resolving session creation.
+  mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient> create_client_;
+  // Handles results from appending initial prompts to the session.
+  mojo::Receiver<on_device_model::mojom::ContextClient>
+      initial_append_receiver_{this};
 
   base::WeakPtrFactory<AILanguageModel> weak_ptr_factory_{this};
 };

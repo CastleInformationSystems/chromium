@@ -11,7 +11,6 @@ import androidx.test.core.app.ApplicationProvider;
 import org.junit.runner.Description;
 import org.junit.runners.model.Statement;
 
-import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
@@ -26,21 +25,23 @@ import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
-import org.chromium.chrome.test.ChromeBrowserTestRule;
+import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
 
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Supplier;
 
 /** Basis for testing tab model selector observers. */
-public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
+public class TabModelSelectorObserverTestRule extends SigninTestRule {
     // Test activity type that does not restore tab on cold restart.
     // Any type other than ActivityType.TABBED works.
     private static final @ActivityType int NO_RESTORE_TYPE = ActivityType.CUSTOM_TAB;
     private TabModelSelectorBase mSelector;
     private TabModelSelectorTestTabModel mNormalTabModel;
     private TabModelSelectorTestIncognitoTabModel mIncognitoTabModel;
+    private TabContentManager mTabContentManager;
 
     public TabModelSelectorBase getSelector() {
         return mSelector;
@@ -60,17 +61,36 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
                 new Statement() {
                     @Override
                     public void evaluate() throws Throwable {
-                        setUp();
-                        base.evaluate();
+                        try {
+                            setUp();
+                            base.evaluate();
+                        } finally {
+                            tearDown();
+                        }
                     }
                 },
                 description);
     }
 
     private void setUp() {
+        NativeLibraryTestUtils.loadNativeLibraryAndInitBrowserProcess();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     initialize();
+                });
+    }
+
+    private void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    if (mSelector != null) {
+                        mSelector.destroy();
+                        mSelector = null;
+                    }
+                    if (mTabContentManager != null) {
+                        mTabContentManager.destroy();
+                        mTabContentManager = null;
+                    }
                 });
     }
 
@@ -81,11 +101,6 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
                     public void requestToShowTab(Tab tab, int type) {}
 
                     @Override
-                    public boolean isTabModelRestored() {
-                        return true;
-                    }
-
-                    @Override
                     public Tab openNewTab(
                             LoadUrlParams loadUrlParams,
                             @TabLaunchType int type,
@@ -93,17 +108,22 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
                             boolean incognito) {
                         return null;
                     }
+
+                    @Override
+                    public @Nullable Profile getProfile(boolean offTheRecord) {
+                        return null;
+                    }
                 };
 
         TabModelOrderController orderController = new TabModelOrderControllerImpl(mSelector);
-        TabContentManager tabContentManager =
+        mTabContentManager =
                 new TabContentManager(
                         ApplicationProvider.getApplicationContext(),
                         null,
                         false,
                         mSelector::getTabById,
                         TabWindowManagerSingleton.getInstance());
-        tabContentManager.initWithNative();
+        mTabContentManager.initWithNative();
         NextTabPolicySupplier nextTabPolicySupplier = () -> NextTabPolicy.HIERARCHICAL;
         AsyncTabParamsManager asyncTabParamsManager = AsyncTabParamsManagerSingleton.getInstance();
 
@@ -118,18 +138,13 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
                     public void requestToShowTab(Tab tab, @TabSelectionType int type) {}
 
                     @Override
-                    public boolean isTabModelRestored() {
+                    public boolean isTabStateInitialized() {
                         return true;
                     }
 
                     @Override
                     public TabModel getModel(boolean incognito) {
                         return mSelector.getModel(incognito);
-                    }
-
-                    @Override
-                    public TabGroupModelFilter getFilter(boolean incognito) {
-                        return mSelector.getTabGroupModelFilter(incognito);
                     }
 
                     @Override
@@ -145,17 +160,15 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
 
         Profile regularProfile = ProfileManager.getLastUsedRegularProfile();
         TabRemover normalTabRemover =
-                new PassthroughTabRemover(
-                        () -> mSelector.getTabGroupModelFilter(/* isIncognito= */ false));
+                new PassthroughTabRemover(() -> mSelector.getModel(/* incognito= */ false));
         TabUngrouper normalTabUngrouper =
-                new PassthroughTabUngrouper(
-                        () -> mSelector.getTabGroupModelFilter(/* isIncognito= */ false));
+                new PassthroughTabUngrouper(() -> mSelector.getModel(/* incognito= */ false));
         Supplier<ScopedStorageBatch> batchFactory = () -> createBatch(regularProfile);
         mNormalTabModel =
                 new TabModelSelectorTestTabModel(
                         regularProfile,
                         orderController,
-                        tabContentManager,
+                        mTabContentManager,
                         nextTabPolicySupplier,
                         asyncTabParamsManager,
                         NO_RESTORE_TYPE,
@@ -165,16 +178,14 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
                         batchFactory);
 
         TabRemover incognitoTabRemover =
-                new PassthroughTabRemover(
-                        () -> mSelector.getTabGroupModelFilter(/* isIncognito= */ true));
+                new PassthroughTabRemover(() -> mSelector.getModel(/* incognito= */ true));
         TabUngrouper incognitoTabUngrouper =
-                new PassthroughTabUngrouper(
-                        () -> mSelector.getTabGroupModelFilter(/* isIncognito= */ true));
+                new PassthroughTabUngrouper(() -> mSelector.getModel(/* incognito= */ true));
         mIncognitoTabModel =
                 new TabModelSelectorTestIncognitoTabModel(
                         regularProfile.getPrimaryOtrProfile(/* createIfNeeded= */ true),
                         orderController,
-                        tabContentManager,
+                        mTabContentManager,
                         nextTabPolicySupplier,
                         asyncTabParamsManager,
                         delegate,
@@ -182,9 +193,7 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
                         incognitoTabUngrouper,
                         batchFactory);
 
-        mSelector.initialize(
-                new TabModelHolder(mNormalTabModel, mNormalTabModel),
-                new IncognitoTabModelHolder(mIncognitoTabModel, mIncognitoTabModel));
+        mSelector.initialize(mNormalTabModel, mIncognitoTabModel);
     }
 
     /** Test TabModel that exposes the needed capabilities for testing. */
@@ -248,9 +257,6 @@ public class TabModelSelectorObserverTestRule extends ChromeBrowserTestRule {
             super.removeObserver(observer);
             mObserverSet.remove(observer);
         }
-
-        @Override
-        public void addDelegateModelObserver(Callback<TabModelInternal> callback) {}
 
         @Override
         public void addIncognitoObserver(IncognitoTabModelObserver observer) {}

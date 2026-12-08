@@ -45,7 +45,7 @@ SidePanelRegistry::~SidePanelRegistry() = default;
 SidePanelRegistry* SidePanelRegistry::GetDeprecated(
     content::WebContents* web_contents) {
   tabs::TabInterface* tab = tabs::TabInterface::GetFromContents(web_contents);
-  return tab->GetTabFeatures()->side_panel_registry();
+  return Get(tab->GetUnownedUserDataHost());
 }
 
 // static
@@ -54,21 +54,25 @@ SidePanelRegistry* SidePanelRegistry::From(
   return Get(browser_window_interface->GetUnownedUserDataHost());
 }
 
+// static
+SidePanelRegistry* SidePanelRegistry::From(tabs::TabInterface* tab_interface) {
+  return Get(tab_interface->GetUnownedUserDataHost());
+}
+
 SidePanelEntry* SidePanelRegistry::GetEntryForKey(
     const SidePanelEntry::Key& entry_key) {
   auto it = std::ranges::find(entries_, entry_key, &SidePanelEntry::key);
   return it == entries_.end() ? nullptr : it->get();
 }
 
-void SidePanelRegistry::ResetActiveEntryFor(SidePanelEntry::PanelType type) {
-  active_entries_[type].reset();
+void SidePanelRegistry::ResetActiveEntry() {
+  active_entry_.reset();
 }
 
-void SidePanelRegistry::ClearCachedEntryViews(SidePanelEntry::PanelType type) {
+void SidePanelRegistry::ClearCachedEntryViews(bool include_active_entry) {
   for (auto const& entry : entries_) {
-    if (entry->type() == type &&
-        (!active_entries_[type].has_value() ||
-         entry.get() != active_entries_[type].value())) {
+    if (include_active_entry || !active_entry_.has_value() ||
+        entry.get() != active_entry_.value()) {
       entry.get()->ClearCachedView();
     }
   }
@@ -97,30 +101,37 @@ bool SidePanelRegistry::Deregister(const SidePanelEntry::Key& key) {
                  deregistering_entry_key_.value() == key)) {
     return false;
   }
-  SidePanelEntry::PanelType panel_type = entry->type();
 
   base::AutoReset<std::optional<SidePanelEntryKey>> deregistering_entry_key(
       &deregistering_entry_key_, key);
 
   entry->RemoveObserver(this);
   entry->set_scope(nullptr);
-  if (active_entries_[panel_type].has_value() &&
-      entry->key() == active_entries_[panel_type].value()->key()) {
-    active_entries_[panel_type].reset();
+  if (active_entry_.has_value() && entry == active_entry_.value()) {
+    active_entry_.reset();
   }
 
-  // TODO(https://crbug.com/360163254): This is nullptr in
+  const bool for_tab = get_scope_type() == SidePanelEntryScope::ScopeType::kTab;
+  // A tab-scoped registry's tab may be detached from any window (e.g. while
+  // being dragged between windows), in which case there is no side panel UI to
+  // close.
+  BrowserWindowInterface* const browser_window_interface =
+      for_tab ? std::get<raw_ptr<tabs::TabInterface>>(owner_)
+                    ->GetBrowserWindowInterface()
+              : std::get<raw_ptr<BrowserWindowInterface>>(owner_).get();
+  // TODO(https://crbug.com/360163254): side_panel_ui() is nullptr in
   // BrowserWithTestWindowTest. When the test suite goes away the nullptr check
   // can be removed.
-  if (auto* const side_panel_ui =
-          GetBrowserWindowInterface().GetFeatures().side_panel_ui()) {
-    const bool for_tab =
-        get_scope_type() == SidePanelEntryScope::ScopeType::kTab;
-    // If the entry with the same key and scope is showing, synchronously close.
-    if (side_panel_ui->IsSidePanelEntryShowing(key, for_tab)) {
-      side_panel_ui->Close(panel_type,
-                           SidePanelEntryHideReason::kSidePanelClosed,
-                           /*suppress_animations=*/true);
+  if (browser_window_interface) {
+    if (auto* const side_panel_ui =
+            SidePanelUI::From(browser_window_interface)) {
+      // If the entry with the same key and scope is showing, synchronously
+      // close. A tab-scoped entry only shows for the active tab.
+      if (side_panel_ui->IsSidePanelEntryShowing(key, for_tab) &&
+          (!for_tab || GetTabInterface().IsActivated())) {
+        side_panel_ui->Close(SidePanelEntryHideReason::kSidePanelClosed,
+                             /*suppress_animations=*/true);
+      }
     }
   }
 
@@ -133,27 +144,26 @@ bool SidePanelRegistry::Deregister(const SidePanelEntry::Key& key) {
 }
 
 void SidePanelRegistry::SetActiveEntry(SidePanelEntry* entry) {
-  active_entries_[entry->type()] = entry;
+  active_entry_ = entry;
 }
 
-std::optional<SidePanelEntry*> SidePanelRegistry::GetActiveEntryFor(
-    SidePanelEntry::PanelType type) {
-  return active_entries_[type];
+std::optional<SidePanelEntry*> SidePanelRegistry::GetActiveEntry() {
+  return active_entry_;
 }
 
 void SidePanelRegistry::OnEntryShown(SidePanelEntry* entry) {
-  active_entries_[entry->type()] = entry;
+  active_entry_ = entry;
 }
 
 const tabs::TabInterface& SidePanelRegistry::GetTabInterface() const {
   CHECK_EQ(SidePanelEntryScope::ScopeType::kTab, get_scope_type());
-  return *std::get<tabs::TabInterface*>(owner_);
+  return *std::get<raw_ptr<tabs::TabInterface>>(owner_);
 }
 
 const BrowserWindowInterface& SidePanelRegistry::GetBrowserWindowInterface()
     const {
   return get_scope_type() == SidePanelEntryScope::ScopeType::kTab
-             ? *std::get<tabs::TabInterface*>(owner_)
+             ? *std::get<raw_ptr<tabs::TabInterface>>(owner_)
                     ->GetBrowserWindowInterface()
-             : *std::get<BrowserWindowInterface*>(owner_);
+             : *std::get<raw_ptr<BrowserWindowInterface>>(owner_);
 }

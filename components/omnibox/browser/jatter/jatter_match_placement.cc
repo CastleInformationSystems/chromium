@@ -19,7 +19,7 @@ namespace jatter {
 namespace {
 
 bool IsSearchWhatYouTyped(const AutocompleteMatch& match) {
-  return match.type == AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED;
+  return match.type == omnibox::AutocompleteMatchType::kSearchWhatYouTyped;
 }
 
 // Upstream's default match is the plain search for the typed text: not a URL
@@ -95,7 +95,7 @@ std::optional<AutocompleteMatch> PlaceAskJatterMatch(
 
   // Rule 3.
   const bool jatter_is_default =
-      prefers_jatter && !input.InKeywordMode() && search_index == 0u &&
+      prefers_jatter && !input.in_keyword_mode() && search_index == 0u &&
       IsPlainSearchDefault(*result.match_at(0));
 
   // Rule 4.

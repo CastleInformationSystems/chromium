@@ -9,46 +9,46 @@
 #include <memory>
 #include <utility>
 
-#include "base/command_line.h"
+#include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
-#include "base/strings/utf_string_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/layout_constants.h"
-#include "chrome/browser/ui/tabs/alert/tab_alert.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/collaboration_messaging_tab_data.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/tabs/tab_types.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/tabs/fake_base_tab_strip_controller.h"
 #include "chrome/browser/ui/views/tabs/fake_tab_slot_controller.h"
+#include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
 #include "chrome/browser/ui/views/tabs/tab/alert_indicator_button.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_close_button.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_icon.h"
-#include "chrome/browser/ui/views/tabs/tab_hover_card_controller.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_title.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_controller.h"
-#include "chrome/browser/ui/views/tabs/tab_slot_view.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/tabs/tab_style_views.h"
+#include "chrome/grit/theme_resources.h"
+#include "chrome/test/base/test_theme_provider.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chrome/test/views/chrome_test_widget.h"
 #include "chrome/test/views/chrome_views_test_base.h"
 #include "components/collaboration/public/messaging/message.h"
-#include "components/content_settings/core/common/features.h"
-#include "components/tab_groups/tab_group_id.h"
-#include "components/tab_groups/tab_group_visual_data.h"
 #include "components/tabs/public/mock_tab_interface.h"
+#include "components/tabs/public/tab_alert.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
-#include "ui/base/models/list_selection_model.h"
 #include "ui/base/pointer/touch_ui_controller.h"
-#include "ui/base/ui_base_switches.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
-#include "ui/gfx/color_palette.h"
+#include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/favicon_size.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/label.h"
@@ -82,6 +82,26 @@ PersistentMessage CreateMessage(std::string given_name,
   return message;
 }
 
+// Provides a custom toolbar image, so active tabs paint a theme image fill.
+class ToolbarImageThemeProvider : public TestThemeProvider {
+ public:
+  ToolbarImageThemeProvider() {
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(16, 16);
+    bitmap.eraseColor(SK_ColorRED);
+    image_ = gfx::ImageSkia::CreateFrom1xBitmap(bitmap);
+  }
+
+  // TestThemeProvider:
+  gfx::ImageSkia* GetImageSkiaNamed(int id) const override {
+    return id == IDR_THEME_TOOLBAR ? &image_ : nullptr;
+  }
+  bool HasCustomImage(int id) const override { return id == IDR_THEME_TOOLBAR; }
+
+ private:
+  mutable gfx::ImageSkia image_;
+};
+
 }  // namespace
 
 class TabTest : public ChromeViewsTestBase {
@@ -107,6 +127,12 @@ class TabTest : public ChromeViewsTestBase {
   static void EndTitleAnimation(Tab* tab) { tab->title_animation_.End(); }
 
   static void LayoutTab(Tab* tab) { views::test::RunScheduledLayout(tab); }
+
+  static SkPath GetTabPath(Tab* tab,
+                           TabStyle::PathType path_type,
+                           float scale) {
+    return tab->tab_style_views()->GetPath(path_type, scale, {});
+  }
 
   static int VisibleIconCount(const Tab& tab) {
     return tab.showing_icon_ + tab.showing_alert_indicator_ +
@@ -459,7 +485,7 @@ TEST_F(TabTest, LayoutAndVisibilityOfElements) {
         data.pinned = is_pinned_tab;
         controller->set_active_tab(is_active_tab ? tab : nullptr);
         data.alert_state = alert_state;
-        tab->SetData(data);
+        tab->SetDataForTesting(data);
         StopFadeAnimationIfNecessary(*tab);
 
         // Test layout for every width from standard to minimum.
@@ -485,8 +511,8 @@ TEST_F(TabTest, LayoutAndVisibilityOfElements) {
   }
 }
 
-// Regression test for http://crbug.com/226253. Performing layout more than once
-// shouldn't change the insets of the close button.
+// Regression test for http://crbug.com/40310973. Performing layout more than
+// once shouldn't change the insets of the close button.
 TEST_F(TabTest, CloseButtonLayout) {
   FakeTabSlotController tab_slot_controller;
   Tab tab(tabs::TabHandle(1), &tab_slot_controller);
@@ -501,7 +527,7 @@ TEST_F(TabTest, CloseButtonLayout) {
   EXPECT_EQ(close_button_insets.right(), close_button_insets_2.right());
 }
 
-// Regression test for http://crbug.com/609701. Ensure TabCloseButton does not
+// Regression test for http://crbug.com/40468176. Ensure TabCloseButton does not
 // get focus on right click.
 TEST_F(TabTest, CloseButtonFocus) {
   auto controller = std::make_unique<FakeTabSlotController>();
@@ -536,65 +562,65 @@ TEST_F(TabTest, LayeredThrobber) {
   tabs::TabData data;
   data.visible_url = GURL("http://example.com");
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
-  EXPECT_EQ(TabNetworkState::kNone, tab->data().network_state);
+  EXPECT_EQ(tabs::TabNetworkState::kNone, tab->data().network_state);
 
   // Simulate a "normal" tab load: should paint to a layer.
-  data.network_state = TabNetworkState::kWaiting;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  tab->SetDataForTesting(data);
   EXPECT_TRUE(tab_slot_controller->CanPaintThrobberToLayer());
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
   EXPECT_TRUE(icon->layer());
-  data.network_state = TabNetworkState::kLoading;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kLoading;
+  tab->SetDataForTesting(data);
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
   EXPECT_TRUE(icon->layer());
-  data.network_state = TabNetworkState::kNone;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kNone;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
 
   // Simulate a tab that should hide throbber.
   data.should_hide_throbber = true;
-  tab->SetData(data);
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
-  data.network_state = TabNetworkState::kWaiting;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
-  data.network_state = TabNetworkState::kLoading;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kLoading;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
-  data.network_state = TabNetworkState::kNone;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kNone;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
 
   // Simulate a tab that should not hide throbber.
   data.should_hide_throbber = false;
-  data.network_state = TabNetworkState::kWaiting;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  tab->SetDataForTesting(data);
   EXPECT_TRUE(tab_slot_controller->CanPaintThrobberToLayer());
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
   EXPECT_TRUE(icon->layer());
-  data.network_state = TabNetworkState::kLoading;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kLoading;
+  tab->SetDataForTesting(data);
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
   EXPECT_TRUE(icon->layer());
-  data.network_state = TabNetworkState::kNone;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kNone;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
 
   // After loading is done, simulate another resource starting to load.
-  data.network_state = TabNetworkState::kWaiting;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  tab->SetDataForTesting(data);
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
 
   // Reset.
-  data.network_state = TabNetworkState::kNone;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kNone;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
 
   // Simulate a drag started and stopped during a load: layer painting stops
   // temporarily.
-  data.network_state = TabNetworkState::kWaiting;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  tab->SetDataForTesting(data);
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
   EXPECT_TRUE(icon->layer());
   tab_slot_controller->set_paint_throbber_to_layer(false);
@@ -605,20 +631,62 @@ TEST_F(TabTest, LayeredThrobber) {
   tab->StepLoadingAnimation(base::Milliseconds(100));
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
   EXPECT_TRUE(icon->layer());
-  data.network_state = TabNetworkState::kNone;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kNone;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
 
   // Simulate a tab load starting and stopping during tab dragging:
   // no layer painting.
   tab_slot_controller->set_paint_throbber_to_layer(false);
-  data.network_state = TabNetworkState::kWaiting;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  tab->SetDataForTesting(data);
   EXPECT_TRUE(icon->GetShowingLoadingAnimation());
   EXPECT_FALSE(icon->layer());
-  data.network_state = TabNetworkState::kNone;
-  tab->SetData(data);
+  data.network_state = tabs::TabNetworkState::kNone;
+  tab->SetDataForTesting(data);
   EXPECT_FALSE(icon->GetShowingLoadingAnimation());
+}
+
+TEST_F(TabTest, EmptyBoundsDeferPaintToLayer) {
+  TabIcon icon;
+  ASSERT_TRUE(icon.GetContentsBounds().IsEmpty());
+
+  tabs::TabData data;
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  icon.SetData(data, /*can_paint_to_layer=*/true);
+  EXPECT_FALSE(icon.layer());
+
+  icon.SetBounds(0, 0, gfx::kFaviconSize, gfx::kFaviconSize);
+  ASSERT_FALSE(icon.GetContentsBounds().IsEmpty());
+  EXPECT_TRUE(icon.layer());
+
+  icon.SetBounds(0, 0, 0, 0);
+  EXPECT_TRUE(icon.layer());
+
+  data.network_state = tabs::TabNetworkState::kNone;
+  icon.SetData(data, /*can_paint_to_layer=*/true);
+  EXPECT_FALSE(icon.layer());
+
+  icon.SetBounds(0, 0, gfx::kFaviconSize, gfx::kFaviconSize);
+  EXPECT_FALSE(icon.layer());
+}
+
+TEST_F(TabTest, SetDataUpdatesCanPaintToLayerBeforeUpdateThrobber) {
+  TabIcon icon;
+  icon.SetBounds(0, 0, 100, 100);
+  ASSERT_FALSE(icon.GetContentsBounds().IsEmpty());
+
+  tabs::TabData data;
+  data.network_state = tabs::TabNetworkState::kNone;
+  icon.SetData(data, /*can_paint_to_layer=*/true);
+  ASSERT_FALSE(icon.layer());
+
+  base::HistogramTester histogram_tester;
+  data.network_state = tabs::TabNetworkState::kWaiting;
+  icon.SetData(data, /*can_paint_to_layer=*/false);
+  EXPECT_FALSE(icon.layer());
+  histogram_tester.ExpectTotalCount("Tab.Icon.UpdateThrobber.Time.NotCached",
+                                    0);
 }
 
 TEST_F(TabTest, TitleHiddenWhenSmall) {
@@ -645,7 +713,7 @@ TEST_F(TabTest, FaviconDoesntMoveWhenShowingAlertIndicator) {
     int icon_x = icon->x();
     tabs::TabData data;
     data.alert_state = {tabs::TabAlert::kAudioPlaying};
-    tab->SetData(data);
+    tab->SetDataForTesting(data);
     EXPECT_EQ(icon_x, icon->x());
   }
 }
@@ -676,27 +744,38 @@ TEST_F(TabTest, CloseButtonVisibilityInDeclutteredState) {
       CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
   Tab* tab = widget->SetContentsView(
       std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
-  const int min_width = ui::TouchUiController::Get()->touch_ui()
-                            ? Tab::kTouchMinimumContentsWidthForCloseButtons
-                            : Tab::kMinimumContentsWidthForCloseButtons;
-  const int width =
-      tab->tab_style_views()->GetContentsInsets().width() + min_width;
-  tab->SetBounds(0, 0, width, 50);
+
+  // Use a large enough initial width to ensure non-decluttered state.
+  const int initial_available_width = 150;
+  const int initial_width =
+      tab->tab_style_views()->GetContentsInsets().width() +
+      initial_available_width + gfx::kFaviconSize;
+  tab->parent()->SetBounds(0, 0, initial_width, 50);
   const views::View* close = GetCloseButton(tab);
 
   widget->Show();
   widget->Activate();
+  tab->GetFocusManager()->ClearFocus();
 
-  // In non-decluttered state (tab count < min), close button should be visible.
-  controller->set_tab_count(TabStyle::kTabStripDeclutterMinTabsForCloseHide -
-                            1);
+  // In non-decluttered state (available width > max), close button should be
+  // visible. We add favicon width because it's subtracted before the declutter
+  // check.
+  const int non_decluttered_available_width = 150;
+  const int non_decluttered_width =
+      tab->tab_style_views()->GetContentsInsets().width() +
+      non_decluttered_available_width + gfx::kFaviconSize;
+  tab->parent()->SetBounds(0, 0, non_decluttered_width, 50);
   tab->InvalidateLayout();
   LayoutTab(tab);
   EXPECT_TRUE(close->GetVisible());
 
-  // In decluttered state (tab count >= min), close button should be hidden for
-  // an inactive, unhovered tab.
-  controller->set_tab_count(TabStyle::kTabStripDeclutterMinTabsForCloseHide);
+  // In decluttered state (available width <= max), close button should be
+  // hidden for an inactive, unhovered tab.
+  const int decluttered_available_width = 80;
+  const int decluttered_width =
+      tab->tab_style_views()->GetContentsInsets().width() +
+      decluttered_available_width + gfx::kFaviconSize;
+  tab->parent()->SetBounds(0, 0, decluttered_width, 50);
   tab->InvalidateLayout();
   LayoutTab(tab);
   EXPECT_FALSE(close->GetVisible());
@@ -717,23 +796,224 @@ TEST_F(TabTest, CloseButtonVisibilityInDeclutteredState) {
   // If the tab is focused, the close button becomes visible and can then be
   // focused.
   tab->GetFocusManager()->SetFocusedView(tab);
+  tab->InvalidateLayout();
   LayoutTab(tab);
   EXPECT_TRUE(close->GetVisible());
 
   // If focus moves to the close button, it should remain visible.
   tab->GetFocusManager()->SetFocusedView(const_cast<views::View*>(close));
+  tab->InvalidateLayout();
   LayoutTab(tab);
   EXPECT_TRUE(close->GetVisible());
 
   tab->GetFocusManager()->ClearFocus();
+  tab->InvalidateLayout();
   LayoutTab(tab);
   EXPECT_FALSE(close->GetVisible());
 
-  // Active tab should always show close button.
+  // Active tab should show close button at decluttered width.
   controller->set_active_tab(tab);
   tab->InvalidateLayout();
   LayoutTab(tab);
   EXPECT_TRUE(close->GetVisible());
+}
+
+TEST_F(TabTest, ActiveTabFaviconSwapWithCloseOnHover) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kTabStripDeclutter);
+
+  auto controller = std::make_unique<FakeTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  Tab* tab = widget->SetContentsView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+  controller->set_active_tab(tab);
+
+  tabs::TabData data;
+  data.should_display_favicon = true;
+  tab->SetDataForTesting(data);
+
+  const int close_button_width =
+      GetLayoutConstant(LayoutConstant::kTabCloseButtonSize) +
+      GetLayoutConstant(LayoutConstant::kTabAfterTitlePadding);
+  const int favicon_width = gfx::kFaviconSize;
+
+  // Set width such that it can fit favicon OR close button, but not both.
+  const int insets_width = tab->tab_style_views()->GetContentsInsets().width();
+  const int available_width = favicon_width + close_button_width - 1;
+  const int total_width = available_width + insets_width;
+
+  widget->SetBounds(gfx::Rect(0, 0, total_width, 50));
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+
+  const views::View* close = GetCloseButton(tab);
+  const views::View* icon = GetTabIcon(tab);
+
+  // Active tab should show favicon and hide close button when space is limited.
+  EXPECT_FALSE(close->GetVisible());
+  EXPECT_TRUE(icon->GetVisible());
+
+  // On hover, it should show close button and hide favicon.
+  tab->OnMouseEntered(ui::MouseEvent(ui::EventType::kMouseMoved, gfx::Point(),
+                                     gfx::Point(), base::TimeTicks(), 0, 0));
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+  EXPECT_TRUE(close->GetVisible());
+  EXPECT_FALSE(icon->GetVisible());
+
+  // On exit, it should swap back.
+  tab->OnMouseExited(ui::MouseEvent(ui::EventType::kMouseMoved, gfx::Point(),
+                                    gfx::Point(), base::TimeTicks(), 0, 0));
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+  EXPECT_FALSE(close->GetVisible());
+  EXPECT_TRUE(icon->GetVisible());
+}
+
+TEST_F(TabTest, ActiveTabCloseHideDisabledByParam) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kTabStripDeclutter,
+      {{features::kTabStripDeclutterActiveTabCloseHideEnabled.name, "false"}});
+
+  auto controller = std::make_unique<FakeTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  Tab* tab = widget->SetContentsView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+  controller->set_active_tab(tab);
+
+  tabs::TabData data;
+  data.should_display_favicon = true;
+  tab->SetDataForTesting(data);
+
+  const int close_button_width =
+      GetLayoutConstant(LayoutConstant::kTabCloseButtonSize) +
+      GetLayoutConstant(LayoutConstant::kTabAfterTitlePadding);
+  const int favicon_width = gfx::kFaviconSize;
+
+  // Set width such that it can fit favicon OR close button, but not both.
+  const int insets_width = tab->tab_style_views()->GetContentsInsets().width();
+  const int available_width = favicon_width + close_button_width - 1;
+  const int total_width = available_width + insets_width;
+
+  widget->SetBounds(gfx::Rect(0, 0, total_width, 50));
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+
+  const views::View* close = GetCloseButton(tab);
+  const views::View* icon = GetTabIcon(tab);
+
+  // With active_tab_close_hide disabled, the active tab should always show the
+  // close button and hide the favicon when space is limited, even unhovered.
+  EXPECT_TRUE(close->GetVisible());
+  EXPECT_FALSE(icon->GetVisible());
+}
+
+TEST_F(TabTest, CloseButtonVisibilityCustomMaxTabWidthParam) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kTabStripDeclutter,
+      {{features::kTabStripDeclutterMaxTabWidthForCloseHide.name, "120"}});
+
+  auto controller = std::make_unique<FakeTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  Tab* tab = widget->SetContentsView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+
+  const int insets_width = tab->tab_style_views()->GetContentsInsets().width();
+  const views::View* close = GetCloseButton(tab);
+
+  widget->Show();
+  widget->Activate();
+  tab->GetFocusManager()->ClearFocus();
+
+  // At available width 110 (above the default 100, but <= custom 120), close
+  // button should be hidden for an inactive, unhovered tab.
+  tab->parent()->SetBounds(0, 0, insets_width + 110 + gfx::kFaviconSize, 50);
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+  EXPECT_FALSE(close->GetVisible());
+
+  // At available width 130 (> custom 120), close button should be visible.
+  tab->parent()->SetBounds(0, 0, insets_width + 130 + gfx::kFaviconSize, 50);
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+  EXPECT_TRUE(close->GetVisible());
+}
+
+TEST_F(TabTest, InactiveTabCloseHideDisabledByParam) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kTabStripDeclutter,
+      {{features::kTabStripDeclutterInactiveTabCloseHideEnabled.name,
+        "false"}});
+
+  auto controller = std::make_unique<FakeTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  Tab* tab = widget->SetContentsView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+
+  const int insets_width = tab->tab_style_views()->GetContentsInsets().width();
+  const views::View* close = GetCloseButton(tab);
+
+  widget->Show();
+  widget->Activate();
+  tab->GetFocusManager()->ClearFocus();
+
+  // At available width 80 (<= default 100, but >= minimum width for close
+  // buttons), close button should remain visible when inactive_tab_close_hide
+  // is false.
+  tab->parent()->SetBounds(0, 0, insets_width + 80 + gfx::kFaviconSize, 50);
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+  EXPECT_TRUE(close->GetVisible());
+}
+
+TEST_F(TabTest, CloseButtonOnlyIconShowingOnHoverAndCentered) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kTabStripDeclutter);
+
+  auto controller = std::make_unique<FakeTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  Tab* tab = widget->SetContentsView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+  controller->set_active_tab(tab);
+
+  tabs::TabData data;
+  data.should_display_favicon = true;
+  tab->SetDataForTesting(data);
+
+  // Make the tab small enough so that only the close button shows
+  // and it is centered.
+  const int max_width_to_center_icon =
+      GetLayoutConstant(LayoutConstant::kTabPreTitlePadding) +
+      GetLayoutConstant(LayoutConstant::kTabAfterTitlePadding);
+
+  const int insets_width = tab->tab_style_views()->GetContentsInsets().width();
+  const int total_width =
+      insets_width + GetLayoutConstant(LayoutConstant::kTabCloseButtonSize) +
+      max_width_to_center_icon - 1;
+
+  widget->SetBounds(gfx::Rect(0, 0, total_width, 50));
+  LayoutTab(tab);
+  // On hover, it should show close button and hide favicon.
+  tab->OnMouseEntered(ui::MouseEvent(ui::EventType::kMouseMoved, gfx::Point(),
+                                     gfx::Point(), base::TimeTicks(), 0, 0));
+  tab->InvalidateLayout();
+  LayoutTab(tab);
+
+  // Active tab should show favicon and hide close button when space is limited.
+  EXPECT_TRUE(GetCloseButton(tab)->GetVisible());
+  EXPECT_FALSE(GetTabIcon(tab)->GetVisible());
+  // Close button should be centered.
+  EXPECT_LE(std::abs(tab->width() / 2 -
+                     GetCloseButton(tab)->bounds().CenterPoint().x()),
+            1);
 }
 
 TEST_F(TabTest, ExtraLeftPaddingShownOnSiteWithoutFavicon) {
@@ -750,7 +1030,7 @@ TEST_F(TabTest, ExtraLeftPaddingShownOnSiteWithoutFavicon) {
   // Remove the favicon.
   tabs::TabData data;
   data.should_display_favicon = false;
-  tab->SetData(data);
+  tab->SetDataForTesting(data);
   EndTitleAnimation(tab);
   EXPECT_FALSE(icon->GetVisible());
   // Title should be placed where the favicon was.
@@ -766,7 +1046,7 @@ TEST_F(TabTest, ExtraAlertPaddingNotShownOnSmallActiveTab) {
   controller->set_active_tab(tab);
   tabs::TabData data;
   data.alert_state = {tabs::TabAlert::kAudioPlaying};
-  tab->SetData(data);
+  tab->SetDataForTesting(data);
 
   tab->SetBounds(0, 0, 200, 50);
   EXPECT_TRUE(GetTabIcon(tab)->GetVisible());
@@ -858,11 +1138,60 @@ TEST_F(TabTest, TitleTextHasSufficientContrast) {
   }
 }
 
+// Painting an active tab with a custom theme image must not crash when the
+// tab has no BrowserView to align the image to.
+TEST_F(TabTest, PaintActiveTabWithThemeImageWithoutBrowserView) {
+  FakeTabSlotController controller;
+  ASSERT_FALSE(controller.GetBrowserWindowInterface());
+  auto widget = std::make_unique<ChromeTestWidget>();
+  widget->Init(CreateParams(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+                            views::Widget::InitParams::TYPE_WINDOW_FRAMELESS));
+  widget->SetThemeProvider(std::make_unique<ToolbarImageThemeProvider>());
+  Tab* tab = widget->SetContentsView(
+      std::make_unique<Tab>(tabs::TabHandle(1), &controller));
+  controller.set_active_tab(tab);
+  tab->SetBounds(0, 0, 100, GetLayoutConstant(LayoutConstant::kTabHeight));
+
+  gfx::Canvas canvas(tab->size(), 1.0f, false);
+  tab->tab_style_views()->PaintTab(&canvas);
+}
+
+TEST_F(TabTest, GlassFrameTabBackgroundColors) {
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  const ui::ColorProvider* color_provider = widget->GetColorProvider();
+
+  // In a glass frame, selected tabs should have 80% opacity, and hovering a
+  // selected tab should blend the hover state over the translucent color.
+  constexpr SkAlpha kExpectedSelectedAlpha = 0.80 * SK_AlphaOPAQUE;
+  for (bool frame_active : {false, true}) {
+    const SkColor selected_bg = TabStyle::Get()->GetTabBackgroundColor(
+        TabStyle::TabSelectionState::kSelected, /*hovered=*/false, frame_active,
+        /*frame_glass=*/true, color_provider);
+    EXPECT_EQ(SkColorGetA(selected_bg), kExpectedSelectedAlpha);
+
+    const SkColor selected_hovered_bg = TabStyle::Get()->GetTabBackgroundColor(
+        TabStyle::TabSelectionState::kSelected, /*hovered=*/true, frame_active,
+        /*frame_glass=*/true, color_provider);
+    EXPECT_NE(selected_hovered_bg, selected_bg);
+    EXPECT_LT(SkColorGetA(selected_hovered_bg), SK_AlphaOPAQUE);
+  }
+
+  // Unhovered inactive tabs in a glass frame should be fully transparent.
+  for (bool frame_active : {false, true}) {
+    const SkColor inactive_bg = TabStyle::Get()->GetTabBackgroundColor(
+        TabStyle::TabSelectionState::kInactive, /*hovered=*/false, frame_active,
+        /*frame_glass=*/true, color_provider);
+    EXPECT_EQ(SkColorGetA(inactive_bg), 0u);
+  }
+}
+
 // This test verifies that the tab has its icon state updated when the alert
 // animation fade-out finishes.
 TEST_F(TabContentsTest, ShowsAndHidesAlertIndicator) {
   controller_->AddTab(0, TabActive::kInactive, TabPinned::kPinned);
   controller_->AddTab(1, TabActive::kActive);
+  views::test::RunScheduledLayout(tab_strip_);
   Tab* media_tab = tab_strip_->tab_at(0);
 
   // Pinned inactive tab only has an icon.
@@ -873,7 +1202,7 @@ TEST_F(TabContentsTest, ShowsAndHidesAlertIndicator) {
   tabs::TabData start_media;
   start_media.alert_state = {tabs::TabAlert::kAudioPlaying};
   start_media.pinned = media_tab->data().pinned;
-  media_tab->SetData(std::move(start_media));
+  media_tab->SetDataForTesting(std::move(start_media));
 
   // When audio starts, pinned inactive tab shows indicator.
   EXPECT_FALSE(showing_icon(media_tab));
@@ -882,7 +1211,7 @@ TEST_F(TabContentsTest, ShowsAndHidesAlertIndicator) {
 
   tabs::TabData stop_media;
   stop_media.pinned = media_tab->data().pinned;
-  media_tab->SetData(std::move(stop_media));
+  media_tab->SetDataForTesting(std::move(stop_media));
 
   // When audio ends, pinned inactive tab fades out indicator.
   EXPECT_FALSE(showing_icon(media_tab));
@@ -905,6 +1234,7 @@ TEST_F(TabContentsTest, MinHoldDurationTest) {
   base::test::ScopedFeatureList scoped_feature_list_;
 
   controller_->AddTab(0, TabActive::kActive);
+  views::test::RunScheduledLayout(tab_strip_);
   Tab* media_tab = tab_strip_->tab_at(0);
 
   EXPECT_FALSE(showing_alert_indicator(media_tab));
@@ -914,7 +1244,7 @@ TEST_F(TabContentsTest, MinHoldDurationTest) {
   tabs::TabData start_media;
   start_media.alert_state = {tabs::TabAlert::kMediaRecording};
   start_media.pinned = media_tab->data().pinned;
-  media_tab->SetData(std::move(start_media));
+  media_tab->SetDataForTesting(std::move(start_media));
 
   // When audio starts, pinned inactive tab shows indicator.
   EXPECT_TRUE(showing_alert_indicator(media_tab));
@@ -922,7 +1252,7 @@ TEST_F(TabContentsTest, MinHoldDurationTest) {
 
   tabs::TabData stop_media;
   stop_media.pinned = media_tab->data().pinned;
-  media_tab->SetData(std::move(stop_media));
+  media_tab->SetDataForTesting(std::move(stop_media));
 
   // The indicator's start time should be reset.
   EXPECT_EQ(base::Time(), get_camera_mic_indicator_start_time(media_tab));
@@ -936,6 +1266,7 @@ TEST_F(TabContentsTest, 1SecondFadeoutAnimationTest) {
   base::test::ScopedFeatureList scoped_feature_list_;
 
   controller_->AddTab(0, TabActive::kActive);
+  views::test::RunScheduledLayout(tab_strip_);
   Tab* media_tab = tab_strip_->tab_at(0);
 
   EXPECT_FALSE(showing_alert_indicator(media_tab));
@@ -945,7 +1276,7 @@ TEST_F(TabContentsTest, 1SecondFadeoutAnimationTest) {
   tabs::TabData start_media;
   start_media.alert_state = {tabs::TabAlert::kMediaRecording};
   start_media.pinned = media_tab->data().pinned;
-  media_tab->SetData(std::move(start_media));
+  media_tab->SetDataForTesting(std::move(start_media));
 
   // When audio starts, pinned inactive tab shows indicator.
   EXPECT_TRUE(showing_alert_indicator(media_tab));
@@ -958,7 +1289,7 @@ TEST_F(TabContentsTest, 1SecondFadeoutAnimationTest) {
 
   tabs::TabData stop_media;
   stop_media.pinned = media_tab->data().pinned;
-  media_tab->SetData(std::move(stop_media));
+  media_tab->SetDataForTesting(std::move(stop_media));
 
   // The indicator's start time should be reset.
   EXPECT_EQ(base::Time(), get_camera_mic_indicator_start_time(media_tab));
@@ -1106,3 +1437,197 @@ TEST_F(TabTest, TabCloseButtonSizeInTouchMode) {
   EXPECT_EQ(24, GetLayoutConstant(LayoutConstant::kTabCloseButtonSize));
   EXPECT_EQ(gfx::Size(36, 36), button->GetPreferredSize());
 }
+
+TEST_F(TabTest, SingleElementCentering) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kTabStripDeclutter);
+
+  auto controller = std::make_unique<FakeTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+
+  // Put the tab in a container to prevent the widget from resizing it.
+  views::View* container =
+      widget->SetContentsView(std::make_unique<views::View>());
+  Tab* tab = container->AddChildView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(16, 16);
+
+  {
+    SCOPED_TRACE("Favicon only");
+    tabs::TabData data;
+    data.favicon = ui::ImageModel::FromImageSkia(
+        gfx::ImageSkia::CreateFrom1xBitmap(bitmap));
+    data.should_display_favicon = true;
+    data.alert_state = std::nullopt;
+    tab->SetDataForTesting(data);
+    StopFadeAnimationIfNecessary(*tab);
+    // Inactive tab doesn't show close button by default if small.
+    controller->set_active_tab(nullptr);
+    // Small width to hide title, but large enough for favicon.
+    tab->SetBounds(0, 0, 40, 50);
+    LayoutTab(tab);
+    EXPECT_TRUE(tab->showing_icon());
+    EXPECT_FALSE(tab->showing_alert_indicator());
+    EXPECT_FALSE(tab->showing_close_button());
+    EXPECT_FALSE(GetTabTitle(tab)->GetVisible());
+    EXPECT_EQ(tab->width() / 2, GetTabIcon(tab)->bounds().CenterPoint().x());
+  }
+
+  {
+    SCOPED_TRACE("Alert indicator only");
+    tabs::TabData data;
+    data.should_display_favicon = false;
+    data.alert_state = {tabs::TabAlert::kAudioPlaying};
+    tab->SetDataForTesting(data);
+    StopFadeAnimationIfNecessary(*tab);
+    tab->SetBounds(0, 0, 40, 50);
+    LayoutTab(tab);
+    EXPECT_FALSE(tab->showing_icon());
+    EXPECT_TRUE(tab->showing_alert_indicator());
+    EXPECT_FALSE(tab->showing_close_button());
+    EXPECT_EQ(tab->width() / 2,
+              GetAlertIndicator(tab)->bounds().CenterPoint().x());
+  }
+
+  {
+    SCOPED_TRACE("Close button only");
+    tabs::TabData data;
+    data.should_display_favicon = false;
+    data.alert_state = std::nullopt;
+    tab->SetDataForTesting(data);
+    StopFadeAnimationIfNecessary(*tab);
+    // Active tab always shows close button.
+    controller->set_active_tab(tab);
+    tab->ActiveStateChanged();
+    // Width small enough that favicon/alert wouldn't fit, and title is hidden.
+    tab->SetBounds(0, 0, 40, 50);
+    tab->OnMouseEntered(ui::MouseEvent(ui::EventType::kMouseMoved, gfx::Point(),
+                                       gfx::Point(), base::TimeTicks(), 0, 0));
+    tab->InvalidateLayout();
+    LayoutTab(tab);
+    EXPECT_TRUE(tab->IsActive());
+    EXPECT_FALSE(tab->showing_icon());
+    EXPECT_FALSE(tab->showing_alert_indicator());
+    EXPECT_TRUE(tab->showing_close_button());
+    EXPECT_EQ(tab->width() / 2,
+              GetCloseButton(tab)->bounds().CenterPoint().x());
+  }
+
+  {
+    SCOPED_TRACE("Title only (no icons or close button)");
+    tabs::TabData data;
+    data.should_display_favicon = false;
+    data.alert_state = std::nullopt;
+    tab->SetDataForTesting(data);
+    StopFadeAnimationIfNecessary(*tab);
+    controller->set_active_tab(nullptr);
+    tab->ActiveStateChanged();
+    tab->OnMouseExited(ui::MouseEvent(ui::EventType::kMouseMoved, gfx::Point(),
+                                      gfx::Point(), base::TimeTicks(), 0, 0));
+    tab->SetBounds(0, 0, 60, 50);
+    LayoutTab(tab);
+    EXPECT_FALSE(tab->IsActive());
+    EXPECT_FALSE(tab->showing_icon());
+    EXPECT_FALSE(tab->showing_alert_indicator());
+    EXPECT_FALSE(tab->showing_close_button());
+    EXPECT_TRUE(GetTabTitle(tab)->GetVisible());
+  }
+}
+
+namespace {
+class SeparatorTestTabSlotController : public FakeTabSlotController {
+ public:
+  void SetTabs(std::vector<raw_ptr<Tab>> tabs) { tabs_ = std::move(tabs); }
+
+  Tab* GetAdjacentTab(const Tab* tab, int offset) override {
+    auto it = std::find(tabs_.begin(), tabs_.end(), tab);
+    if (it == tabs_.end()) {
+      return nullptr;
+    }
+    int index = std::distance(tabs_.begin(), it) + offset;
+    if (index >= 0 && index < static_cast<int>(tabs_.size())) {
+      return tabs_[index];
+    }
+    return nullptr;
+  }
+
+  int GetTabCount() const override { return static_cast<int>(tabs_.size()); }
+
+ private:
+  std::vector<raw_ptr<Tab>> tabs_;
+};
+}  // namespace
+
+TEST_F(TabTest, HorizontalSeparators) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({}, {tabs::kTabStripUnification});
+
+  auto controller = std::make_unique<SeparatorTestTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  views::View* contents_view =
+      widget->SetContentsView(std::make_unique<views::View>());
+
+  Tab* tab0 = contents_view->AddChildView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+  Tab* tab1 = contents_view->AddChildView(
+      std::make_unique<Tab>(tabs::TabHandle(2), controller.get()));
+  Tab* tab2 = contents_view->AddChildView(
+      std::make_unique<Tab>(tabs::TabHandle(3), controller.get()));
+
+  controller->SetTabs({tab0, tab1, tab2});
+
+  // When unification is disabled (legacy), trailing separators are drawn as
+  // well.
+  auto opacities0 = tab0->tab_style_views()->GetSeparatorOpacitiesForTesting();
+  EXPECT_EQ(opacities0.left, 0.0f);
+  EXPECT_EQ(opacities0.right, 1.0f);
+
+  auto opacities1 = tab1->tab_style_views()->GetSeparatorOpacitiesForTesting();
+  EXPECT_EQ(opacities1.left, 1.0f);
+  EXPECT_EQ(opacities1.right, 1.0f);
+
+  auto opacities2 = tab2->tab_style_views()->GetSeparatorOpacitiesForTesting();
+  EXPECT_EQ(opacities2.left, 1.0f);
+  EXPECT_EQ(opacities2.right, 1.0f);
+
+  controller->SetTabs({});
+}
+
+#if BUILDFLAG(IS_MAC)
+class TestContextMenuController : public views::ContextMenuController {
+ public:
+  TestContextMenuController() = default;
+  ~TestContextMenuController() override = default;
+
+  void ShowContextMenuForViewImpl(
+      views::View* source,
+      const gfx::Point& point,
+      ui::mojom::MenuSourceType source_type) override {
+    opened_ = true;
+  }
+
+  bool opened() const { return opened_; }
+
+ private:
+  bool opened_ = false;
+};
+
+TEST_F(TabTest, ContextMenuFromControlReturnMac) {
+  auto controller = std::make_unique<FakeTabSlotController>();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  Tab* tab = widget->SetContentsView(
+      std::make_unique<Tab>(tabs::TabHandle(1), controller.get()));
+
+  TestContextMenuController menu_controller;
+  tab->set_context_menu_controller(&menu_controller);
+
+  EXPECT_TRUE(tab->OnKeyPressed(ui::KeyEvent(
+      ui::EventType::kKeyPressed, ui::VKEY_RETURN, ui::EF_CONTROL_DOWN)));
+  EXPECT_TRUE(menu_controller.opened());
+}
+#endif

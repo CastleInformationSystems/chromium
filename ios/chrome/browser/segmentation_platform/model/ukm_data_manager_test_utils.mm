@@ -6,7 +6,6 @@
 
 #import "base/run_loop.h"
 #import "components/history/core/browser/history_service.h"
-#import "components/keyed_service/core/service_access_type.h"
 #import "components/segmentation_platform/embedder/model_provider_factory_impl.h"
 #import "components/segmentation_platform/internal/database/ukm_database.h"
 #import "components/segmentation_platform/internal/execution/mock_model_provider.h"
@@ -71,7 +70,9 @@ std::optional<float> RunQueryAndGetResult(UkmDatabase* database,
 UkmDataManagerTestUtils::UkmDataManagerTestUtils(
     ukm::TestUkmRecorder* ukm_recorder,
     bool owned_db_client)
-    : ukm_recorder_(ukm_recorder) {
+    : ukm_recorder_(ukm_recorder),
+      test_default_model_override_(
+          std::make_unique<TestDefaultModelOverride>()) {
   if (owned_db_client) {
     owned_db_client_ = std::make_unique<UkmDatabaseClient>();
     ukm_database_client_ = owned_db_client_.get();
@@ -79,6 +80,7 @@ UkmDataManagerTestUtils::UkmDataManagerTestUtils(
     ukm_database_client_ = &UkmDatabaseClientHolder::GetClientInstance(nullptr);
   }
 }
+
 UkmDataManagerTestUtils::~UkmDataManagerTestUtils() {
 #if !BUILDFLAG(IS_ANDROID)
   // The client should be torn down after profile is destroyed. On Android
@@ -101,8 +103,8 @@ void UkmDataManagerTestUtils::PreProfileInit(
 
     default_overrides_[segment.first] = provider.get();
     // Default model must be overridden before the platform is created:
-    TestDefaultModelOverride::GetInstance().SetModelForTesting(
-        segment.first, std::move(provider));
+    test_default_model_override_->SetModelForTesting(segment.first,
+                                                     std::move(provider));
   }
 
   if (owned_db_client_) {
@@ -115,8 +117,7 @@ void UkmDataManagerTestUtils::SetupForProfile(ProfileIOS* profile) {
                                                   ukm_database_client_.get());
   CHECK_EQ(ukm_database_client_.get(),
            &UkmDatabaseClientHolder::GetClientInstance(profile));
-  history_service_ = ios::HistoryServiceFactory::GetForProfile(
-      profile, ServiceAccessType::EXPLICIT_ACCESS);
+  history_service_ = ios::HistoryServiceFactory::GetForProfile(profile);
   // Create the platform to kick off initialization.
   segmentation_platform::SegmentationPlatformServiceFactory::GetForProfile(
       profile);

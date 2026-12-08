@@ -4,6 +4,8 @@
 
 #include "chrome/updater/app/app_server.h"
 
+#include <stdint.h>
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -12,14 +14,18 @@
 
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/process/launch.h"
 #include "base/process/process.h"
 #include "base/run_loop.h"
+#include "base/synchronization/lock.h"
 #include "base/time/time.h"
 #include "base/version.h"
+#include "build/build_config.h"
 #include "chrome/updater/activity.h"
 #include "chrome/updater/app/app_utils.h"
 #include "chrome/updater/configurator.h"
@@ -91,15 +97,24 @@ base::OnceClosure AppServer::ModeCheck() {
 
   if (active_version != base::Version("0") && this_version > active_version) {
     scoped_refptr<LocalPrefs> local_prefs = CreateLocalPrefs(updater_scope());
+    if (!local_prefs) {
+      return base::BindOnce(&AppServer::Shutdown, this,
+                            kErrorFailedToCreateLocalPrefs);
+    }
     if (!local_prefs->GetQualified()) {
       global_prefs = nullptr;
       prefs_ = local_prefs;
-      config_ = base::MakeRefCounted<Configurator>(prefs_, external_constants_,
-                                                   updater_scope());
+      scoped_refptr<Configurator> config;
+      {
+        base::AutoLock lock(config_lock_);
+        config_ = base::MakeRefCounted<Configurator>(
+            prefs_, external_constants_, updater_scope());
+        config = config_;
+      }
       if (IsInternalService()) {
         return base::BindOnce(
             &AppServer::ActiveDutyInternal, this,
-            MakeQualifyingUpdateServiceInternal(config_, local_prefs));
+            MakeQualifyingUpdateServiceInternal(config, local_prefs));
       }
 
 #if BUILDFLAG(IS_WIN)
@@ -130,17 +145,26 @@ base::OnceClosure AppServer::ModeCheck() {
 
   if (IsInternalService()) {
     prefs_ = CreateLocalPrefs(updater_scope());
+    if (!prefs_) {
+      return base::BindOnce(&AppServer::Shutdown, this,
+                            kErrorFailedToCreateLocalPrefs);
+    }
     return base::BindOnce(&AppServer::ActiveDutyInternal, this,
                           base::MakeRefCounted<UpdateServiceInternalImpl>());
   }
 
   server_starts_ = global_prefs->CountServerStarts();
   prefs_ = global_prefs;
-  config_ = base::MakeRefCounted<Configurator>(prefs_, external_constants_,
-                                               updater_scope());
+  scoped_refptr<Configurator> config;
+  {
+    base::AutoLock lock(config_lock_);
+    config_ = base::MakeRefCounted<Configurator>(prefs_, external_constants_,
+                                                 updater_scope());
+    config = config_;
+  }
   return base::BindOnce(
       &AppServer::ActiveDuty, this,
-      base::MakeRefCounted<UpdateServiceImpl>(updater_scope(), config_));
+      base::MakeRefCounted<UpdateServiceImpl>(updater_scope(), config));
 }
 
 void AppServer::TaskStarted() {
@@ -172,9 +196,14 @@ bool AppServer::IsIdle() const {
 }
 
 void AppServer::Uninitialize() {
-  if (config_ && config_->GetEventLogger()) {
+  scoped_refptr<Configurator> config;
+  {
+    base::AutoLock lock(config_lock_);
+    config = config_;
+  }
+  if (config && config->GetEventLogger()) {
     base::RunLoop run_loop;
-    config_->GetEventLogger()->Flush(run_loop.QuitClosure());
+    config->GetEventLogger()->Flush(run_loop.QuitClosure());
     run_loop.Run();
   }
   // Simply stopping the timer does not destroy its task. The task holds a
@@ -195,16 +224,24 @@ void AppServer::Uninitialize() {
   // Because this instance is leaky when running on Windows, the following
   // references must be reset to destroy the objects, otherwise `Prefs` leaks.
   prefs_ = nullptr;
-  config_ = nullptr;
+  {
+    base::AutoLock lock(config_lock_);
+    config_ = nullptr;
+  }
 }
 
 void AppServer::MaybeUninstall() {
-  if (!config_ || IsInternalService()) {
+  scoped_refptr<Configurator> config;
+  {
+    base::AutoLock lock(config_lock_);
+    config = config_;
+  }
+  if (!config || IsInternalService()) {
     return;
   }
 
   scoped_refptr<PersistedData> persisted_data =
-      config_->GetUpdaterPersistedData();
+      config->GetUpdaterPersistedData();
   if (ShouldUninstall(persisted_data->GetAppIds(), server_starts_,
                       persisted_data->GetHadApps())) {
     std::optional<base::FilePath> executable =
@@ -242,6 +279,9 @@ void AppServer::FirstTaskRun() {
 
 bool AppServer::SwapVersions(GlobalPrefs* global_prefs,
                              scoped_refptr<LocalPrefs> local_prefs) {
+  if (!global_prefs || !local_prefs) {
+    return false;
+  }
   global_prefs->SetSwapping(true);
   PrefsCommitPendingWrites(global_prefs->GetPrefService());
   if (!global_prefs->GetMigratedLegacyUpdaters()) {

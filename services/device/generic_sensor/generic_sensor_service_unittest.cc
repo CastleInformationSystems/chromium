@@ -14,6 +14,7 @@
 #include "base/run_loop.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/device/device_service.h"
@@ -245,7 +246,8 @@ TEST_F(GenericSensorServiceTest, GetSensorTest) {
   auto client = std::make_unique<TestSensorClient>(SensorType::ACCELEROMETER);
   base::RunLoop run_loop;
   sensor_provider_->GetSensor(
-      SensorType::ACCELEROMETER,
+      SensorType::ACCELEROMETER, mojo::NullReceiver(),
+      /*initially_suspended=*/false,
       base::BindOnce(&TestSensorClient::OnSensorCreated,
                      base::Unretained(client.get()), run_loop.QuitClosure()));
   run_loop.Run();
@@ -260,7 +262,8 @@ TEST_F(GenericSensorServiceTest, GetDefaultConfigurationTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -285,7 +288,8 @@ TEST_F(GenericSensorServiceTest, ValidAddConfigurationTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::AMBIENT_LIGHT,
+        SensorType::AMBIENT_LIGHT, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -307,7 +311,8 @@ TEST_F(GenericSensorServiceTest, InvalidAddConfigurationTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::LINEAR_ACCELERATION,
+        SensorType::LINEAR_ACCELERATION, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -329,11 +334,13 @@ TEST_F(GenericSensorServiceTest, MultipleClientsTest) {
     base::RunLoop run_loop;
     auto barrier_closure = base::BarrierClosure(2, run_loop.QuitClosure());
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client_1.get()), barrier_closure));
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client_2.get()), barrier_closure));
     run_loop.Run();
@@ -360,11 +367,13 @@ TEST_F(GenericSensorServiceTest, ClientMojoConnectionBrokenTest) {
     base::RunLoop run_loop;
     auto barrier_closure = base::BarrierClosure(2, run_loop.QuitClosure());
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client_1.get()), barrier_closure));
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client_2.get()), barrier_closure));
     run_loop.Run();
@@ -389,7 +398,8 @@ TEST_F(GenericSensorServiceTest, AddAndRemoveConfigurationTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -430,7 +440,8 @@ TEST_F(GenericSensorServiceTest, SuspendTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::AMBIENT_LIGHT,
+        SensorType::AMBIENT_LIGHT, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -462,7 +473,8 @@ TEST_F(GenericSensorServiceTest, ErrorWhileSuspendedTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::AMBIENT_LIGHT,
+        SensorType::AMBIENT_LIGHT, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -495,7 +507,8 @@ TEST_F(GenericSensorServiceTest, SuspendThenResumeTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -541,11 +554,13 @@ TEST_F(GenericSensorServiceTest, MultipleClientsSuspendAndResumeTest) {
     base::RunLoop run_loop;
     auto barrier_closure = base::BarrierClosure(2, run_loop.QuitClosure());
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client_1.get()), barrier_closure));
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client_2.get()), barrier_closure));
     run_loop.Run();
@@ -571,7 +586,8 @@ TEST_F(GenericSensorServiceTest, MojoReceiverDisconnectionTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -608,7 +624,8 @@ TEST_F(GenericSensorServiceTest, MojoReceiverDisconnectionTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(new_client.get()),
                        run_loop.QuitClosure()));
@@ -664,7 +681,8 @@ TEST_F(GenericSensorServiceTest,
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::AMBIENT_LIGHT,
+        SensorType::AMBIENT_LIGHT, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -693,7 +711,8 @@ TEST_F(GenericSensorServiceTest, SameVirtualAndNonVirtualPlatformSensorsTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -751,7 +770,8 @@ TEST_F(GenericSensorServiceTest, VirtualEulerAngleSensorCreationTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::RELATIVE_ORIENTATION_EULER_ANGLES,
+        SensorType::RELATIVE_ORIENTATION_EULER_ANGLES, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client.get()), run_loop.QuitClosure()));
     run_loop.Run();
@@ -773,7 +793,8 @@ TEST_F(GenericSensorServiceTest, VirtualPlatformOverridesNonVirtualTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client1.get()),
                        run_loop.QuitClosure()));
@@ -788,7 +809,8 @@ TEST_F(GenericSensorServiceTest, VirtualPlatformOverridesNonVirtualTest) {
   {
     base::RunLoop run_loop;
     sensor_provider_->GetSensor(
-        SensorType::ACCELEROMETER,
+        SensorType::ACCELEROMETER, mojo::NullReceiver(),
+        /*initially_suspended=*/false,
         base::BindOnce(&TestSensorClient::OnSensorCreated,
                        base::Unretained(client2.get()),
                        run_loop.QuitClosure()));
@@ -832,6 +854,91 @@ TEST_F(GenericSensorServiceTest, GetNonOverriddenSensorTest) {
 TEST_F(GenericSensorServiceTest, UpdateNonOverriddenSensorTest) {
   EXPECT_EQ(UpdateVirtualSensorSync(SensorType::ACCELEROMETER, 42.0),
             mojom::UpdateVirtualSensorResult::kSensorTypeNotOverridden);
+}
+
+TEST_F(GenericSensorServiceTest,
+       VirtualSensorImmuneToControllerSuspensionTest) {
+  EXPECT_EQ(CreateVirtualSensorSync(SensorType::ACCELEROMETER),
+            mojom::CreateVirtualSensorResult::kSuccess);
+
+  mojo::Remote<mojom::SensorClientController> controller;
+  auto client = std::make_unique<TestSensorClient>(SensorType::ACCELEROMETER);
+  base::test::TestFuture<mojom::SensorCreationResult,
+                         mojom::SensorInitParamsPtr>
+      future;
+  sensor_provider_->GetSensor(
+      SensorType::ACCELEROMETER, controller.BindNewPipeAndPassReceiver(),
+      /*initially_suspended=*/false, future.GetCallback());
+  auto [result, params] = future.Take();
+  EXPECT_EQ(mojom::SensorCreationResult::SUCCESS, result);
+  client->OnSensorCreated(base::DoNothing(), result, std::move(params));
+
+  EXPECT_TRUE(client->AddConfigurationSync(PlatformSensorConfiguration(20.0)));
+
+  // Suspend via controller (simulating FrameSensorProviderProxy suspending on
+  // tab visibility loss).
+  controller->Suspend();
+
+  // Virtual sensors are immune to controller suspension, so updates are still
+  // processed and received by the client.
+  EXPECT_EQ(UpdateVirtualSensorSync(SensorType::ACCELEROMETER, 15.0),
+            mojom::UpdateVirtualSensorResult::kSuccess);
+  EXPECT_DOUBLE_EQ(client->WaitForReading(), 15.0);
+
+  // But client-side suspension (simulating Blink page visibility suspension)
+  // must still take effect and reset the shared buffer.
+  client->sensor()->Suspend();
+
+  base::test::TestFuture<void> flush_future;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, flush_future.GetCallback());
+  EXPECT_TRUE(flush_future.Wait());
+  SensorReading reading;
+  client->FetchSensorReading(&reading);
+  EXPECT_DOUBLE_EQ(reading.accel.x, 0.0);
+
+  // Resuming client-side allows updates again.
+  client->sensor()->Resume();
+  EXPECT_EQ(UpdateVirtualSensorSync(SensorType::ACCELEROMETER, 30.0),
+            mojom::UpdateVirtualSensorResult::kSuccess);
+  EXPECT_DOUBLE_EQ(client->WaitForReading(), 30.0);
+}
+
+TEST_F(GenericSensorServiceTest,
+       NonVirtualSensorSuspendsOnControllerSuspendTest) {
+  EXPECT_CALL(*fake_platform_sensor_provider_, CreateSensorInternal).Times(1);
+  mojo::Remote<mojom::SensorClientController> controller;
+  auto client = std::make_unique<TestSensorClient>(SensorType::ACCELEROMETER);
+  base::test::TestFuture<mojom::SensorCreationResult,
+                         mojom::SensorInitParamsPtr>
+      future;
+  sensor_provider_->GetSensor(
+      SensorType::ACCELEROMETER, controller.BindNewPipeAndPassReceiver(),
+      /*initially_suspended=*/false, future.GetCallback());
+  auto [result, params] = future.Take();
+  EXPECT_EQ(mojom::SensorCreationResult::SUCCESS, result);
+  client->OnSensorCreated(base::DoNothing(), result, std::move(params));
+
+  EXPECT_TRUE(client->AddConfigurationSync(PlatformSensorConfiguration(46.0)));
+  EXPECT_DOUBLE_EQ(client->WaitForReading(), 46.0);
+
+  // Suspend via controller.
+  controller->Suspend();
+
+  // For a non-virtual sensor, controller suspension stops the sensor and
+  // resets the shared buffer.
+  base::test::TestFuture<void> flush_future;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, flush_future.GetCallback());
+  EXPECT_TRUE(flush_future.Wait());
+
+  SensorReading reading;
+  client->FetchSensorReading(&reading);
+  EXPECT_DOUBLE_EQ(reading.accel.x, 0.0);
+
+  // Resume via controller and verify that a new reading is received.
+  controller->Resume();
+  EXPECT_DOUBLE_EQ(client->WaitForReading(), 46.0);
 }
 
 }  //  namespace device

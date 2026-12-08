@@ -41,7 +41,7 @@ namespace blink {
 // See comments in text_resource_decoder_options.h.
 //
 // To construct a string from known-UTF-8 data without BOM, please use
-// blink::String::FromUTF8 instead.
+// blink::String::FromUtf8 instead.
 // TODO(crbug.com/1373623): Move this to blink/renderer/platform and remove
 // BodyTextDecoder.
 class CORE_EXPORT TextResourceDecoder : public BodyTextDecoder {
@@ -68,6 +68,12 @@ class CORE_EXPORT TextResourceDecoder : public BodyTextDecoder {
 
   void SetEncoding(const TextEncoding&, EncodingSource);
   const TextEncoding& Encoding() const { return encoding_; }
+  // True if the encoding is fixed to UTF-8 and SetEncoding() (e.g. from a
+  // charset parameter) and content sniffing are ignored.
+  bool AlwaysUseUTF8() const {
+    return options_.GetEncodingDetectionOption() ==
+           TextResourceDecoderOptions::kAlwaysUseUTF8ForText;
+  }
   bool EncodingWasDetectedHeuristically() const {
     return source_ == kAutoDetectedEncoding ||
            source_ == kEncodingFromContentSniffing;

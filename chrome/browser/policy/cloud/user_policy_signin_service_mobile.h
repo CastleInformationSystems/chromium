@@ -96,6 +96,10 @@ class UserPolicySigninService : public UserPolicySigninServiceBase,
   void Shutdown() override;
 
   // UserPolicySigninServiceBase implementation:
+  // Returns the delay before attempting registration. If the policy store is in
+  // an error state (status() != CloudPolicyStore::STATUS_OK), clears
+  // policy_prefs::kLastPolicyCheckTime and returns a zero delay so registration
+  // retries immediately.
   base::TimeDelta GetTryRegistrationDelay() override;
   void UpdateLastPolicyCheckTime() override;
   bool CanApplyPolicies(bool check_for_refresh_token) override;
@@ -121,6 +125,7 @@ class UserPolicySigninService : public UserPolicySigninServiceBase,
   // from the test fixture. This is used to bypass the check on the profile
   // attributes entry.
   bool profile_can_be_managed_for_testing_ = false;
+  bool has_logged_profile_can_be_managed_metric_ = false;
 
   // Observer bridge for profile added events.
   ProfileManagerObserverBridge profile_manager_observer_bridge_{this};

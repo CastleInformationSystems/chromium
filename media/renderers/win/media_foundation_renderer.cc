@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/clamped_math.h"
@@ -25,6 +26,7 @@
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/trace_event/trace_event.h"
 #include "base/win/scoped_bstr.h"
 #include "base/win/scoped_hdc.h"
 #include "base/win/scoped_propvariant.h"
@@ -49,8 +51,22 @@ using Microsoft::WRL::MakeAndInitialize;
 
 namespace {
 
+// The MF_MEDIA_ENGINE_COMPATIBILITY_MODE value Chromium requests. It opts the
+// Media Engine into behavior tailored for Chromium, notably raising
+// MF_MEDIA_ENGINE_EVENT_ENGINE_SEEK_REQUESTED when the Media Engine needs
+// Chromium to seek in response to an internal change. Not declared by the
+// Windows SDK yet.
+// {44C4A580-FC8D-473A-A703-D0C31557AB0C}
+constexpr GUID MF_MEDIA_ENGINE_COMPATIBILITY_MODE_CHROMIUM = {
+    0x44c4a580,
+    0xfc8d,
+    0x473a,
+    {0xa7, 0x03, 0xd0, 0xc3, 0x15, 0x57, 0xab, 0x0c}};
+
 ATOM g_video_window_class = 0;
 
+constexpr int kVirtualWindowDefaultX = 0;
+constexpr int kVirtualWindowDefaultY = 0;
 constexpr int kVirtualWindowDefaultWidth = 1;
 constexpr int kVirtualWindowDefaultHeight = 1;
 
@@ -72,6 +88,7 @@ static constexpr char kSetOutputRectHresultUmaName[] =
     "Media.MediaFoundationRenderer.SetOutputRect.Hresult";
 
 // Reported to UMA. Do NOT change or reuse existing values.
+// LINT.IfChange(GpuOrDisplayCount)
 enum class GpuOrDisplayCount {
   kUnknown = 0,
   kOne = 1,
@@ -79,8 +96,10 @@ enum class GpuOrDisplayCount {
                    // and two or more is enough.
   kMaxValue = kTwoOrMore
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:GpuOrDisplayCount)
 
 // Reported to UMA. Do NOT change or reuse existing values.
+// LINT.IfChange(ActiveGpuInfo)
 enum class ActiveGpuInfo : uint32_t {
   kNone = 0,
   kIntel = kGpuBitmaskIntel,
@@ -105,14 +124,17 @@ enum class ActiveGpuInfo : uint32_t {
   kOtherOther = kOther | (kOther << kMakeGpuNonActive),
   kMaxValue = kOtherOther
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:ActiveGpuInfo)
 
 // Reported to UMA. Do NOT change or reuse existing values.
+// LINT.IfChange(ActiveGpuDisplayInfo)
 enum class ActiveGpuDisplayInfo {
   kUnknown = 0,
   kLikelyBuiltIn = 1,   // Likely built-in display
   kLikelyExternal = 2,  // Likely external display
   kMaxValue = kLikelyExternal
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:ActiveGpuDisplayInfo)
 
 // The |g_video_window_class| atom obtained is used as the |lpClassName|
 // parameter in CreateWindowEx().
@@ -379,6 +401,40 @@ LUID GetDisplayGpuLuid(const std::wstring& display_device_name) {
   return {};
 }
 
+// Returns the GPU adapter whose output is connected to the monitor nearest
+// to hwnd. Returns a null adapter if it cannot be determined. This is used
+// for multi-GPU adapter selection so that the D3D11 device is created on the
+// adapter matching the display where the video is playing. The caller must
+// provide a valid factory.
+Microsoft::WRL::ComPtr<IDXGIAdapter> GetAdapterForWindow(
+    HWND hwnd,
+    IDXGIFactory1* factory) {
+  CHECK(hwnd);
+  CHECK(factory);
+
+  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (!monitor) {
+    DVLOG(1) << __func__ << ": MonitorFromWindow failed.";
+    return nullptr;
+  }
+
+  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+  for (UINT i = 0; SUCCEEDED(factory->EnumAdapters(i, &adapter)); ++i) {
+    Microsoft::WRL::ComPtr<IDXGIOutput> output;
+    for (UINT j = 0; SUCCEEDED(adapter->EnumOutputs(j, &output)); ++j) {
+      DXGI_OUTPUT_DESC output_desc;
+      HRESULT hr = output->GetDesc(&output_desc);
+      CHECK_EQ(hr, S_OK);
+      if (output_desc.Monitor == monitor) {
+        return adapter;
+      }
+    }
+  }
+
+  DVLOG(1) << __func__ << ": No matching adapter found for window's monitor.";
+  return nullptr;
+}
+
 // Get the display device name for the nearest display to the specified window.
 std::wstring GetNearestDisplayDeviceNameFromWindow(HWND virtual_video_window) {
   DCHECK(virtual_video_window);
@@ -576,6 +632,9 @@ MediaFoundationRenderer::~MediaFoundationRenderer() {
 
   StopSendingStatistics(StopSendingStatisticsReason::kShutdown);
 
+  base::UmaHistogramCounts1000("Media.MediaFoundationRenderer.MFSeekRequested",
+                               mf_seek_requested_count_);
+
   // 'mf_media_engine_notify_' should be shutdown first as errors are possible
   // if source is being created while shutdown is called (causing
   // ERROR_FILE_NOT_FOUND from Media Foundations). These errors should be
@@ -630,7 +689,8 @@ void MediaFoundationRenderer::Initialize(MediaResource* media_resource,
 
 HRESULT MediaFoundationRenderer::CreateMediaEngine(
     MediaResource* media_resource) {
-  DVLOG_FUNC(1);
+  bool has_cdm = cdm_context_ != nullptr;
+  DVLOG_FUNC(1) << "has_cdm=" << has_cdm;
 
   if (!InitializeMediaFoundation())
     return kErrorInitializeMediaFoundation;
@@ -652,8 +712,8 @@ HRESULT MediaFoundationRenderer::CreateMediaEngine(
   for (media::DemuxerStream* stream : media_resource->GetAllStreams()) {
     if (stream->type() == media::DemuxerStream::VIDEO) {
       video_decoder_config = stream->video_decoder_config();
-      RETURN_IF_FAILED(InitializeDXGIDeviceManager());
       RETURN_IF_FAILED(InitializeVirtualVideoWindow());
+      RETURN_IF_FAILED(InitializeDXGIDeviceManager());
       break;
     } else if (stream->type() == media::DemuxerStream::AUDIO) {
       audio_decoder_config = stream->audio_decoder_config();
@@ -684,10 +744,12 @@ HRESULT MediaFoundationRenderer::CreateMediaEngine(
           &MediaFoundationRenderer::OnFrameStepCompleted, weak_this)),
       base::BindPostTaskToCurrentDefault(base::BindRepeating(
           &MediaFoundationRenderer::OnTimeUpdate, weak_this)),
+      base::BindPostTaskToCurrentDefault(base::BindRepeating(
+          &MediaFoundationRenderer::OnMFSeekRequested, weak_this)),
       video_decoder_config, audio_decoder_config));
 
   ComPtr<IMFAttributes> creation_attributes;
-  RETURN_IF_FAILED(MFCreateAttributes(&creation_attributes, 6));
+  RETURN_IF_FAILED(MFCreateAttributes(&creation_attributes, 7));
   RETURN_IF_FAILED(creation_attributes->SetUnknown(
       MF_MEDIA_ENGINE_CALLBACK, mf_media_engine_notify_.Get()));
   RETURN_IF_FAILED(
@@ -695,6 +757,14 @@ HRESULT MediaFoundationRenderer::CreateMediaEngine(
                                      MF_MEDIA_ENGINE_ENABLE_PROTECTED_CONTENT));
   RETURN_IF_FAILED(creation_attributes->SetUINT32(
       MF_MEDIA_ENGINE_AUDIO_CATEGORY, AudioCategory_Media));
+  if (base::FeatureList::IsEnabled(kMediaFoundationChromiumCompatibilityMode)) {
+    // MF_MEDIA_ENGINE_COMPATIBILITY_MODE_CHROMIUM will allow the Media Engine
+    // to raise the new MF_MEDIA_ENGINE_EVENT_ENGINE_SEEK_REQUESTED event to
+    // allow Chromium drive seeks generated from Media Engine.
+    RETURN_IF_FAILED(creation_attributes->SetGUID(
+        MF_MEDIA_ENGINE_COMPATIBILITY_MODE,
+        MF_MEDIA_ENGINE_COMPATIBILITY_MODE_CHROMIUM));
+  }
   if (virtual_video_window_) {
     RETURN_IF_FAILED(creation_attributes->SetUINT64(
         MF_MEDIA_ENGINE_OPM_HWND,
@@ -718,6 +788,9 @@ HRESULT MediaFoundationRenderer::CreateMediaEngine(
                                     IID_PPV_ARGS(&class_factory)));
 
   DWORD creation_flags = 0;
+  if (audio_decoder_config.has_value() && !video_decoder_config.has_value()) {
+    creation_flags |= MF_MEDIA_ENGINE_AUDIOONLY;
+  }
   // Enable low-latency mode if latency hint is low.
   if (latency_hint_.has_value() && (*latency_hint_ <= base::Milliseconds(50))) {
     creation_flags |= MF_MEDIA_ENGINE_REAL_TIME_MODE;
@@ -733,12 +806,22 @@ HRESULT MediaFoundationRenderer::CreateMediaEngine(
   RETURN_IF_FAILED(mf_media_engine_->SetDefaultPlaybackRate(0.0));
 
   RETURN_IF_FAILED(MakeAndInitialize<MediaFoundationSourceWrapper>(
-      &mf_source_, media_resource, media_log_.get(), task_runner_));
+      &mf_source_, media_resource, media_log_.get(), task_runner_, has_cdm));
 
-  std::ignore = SetDCompModeInternal();
+  if (video_decoder_config.has_value()) {
+    std::ignore = SetDCompModeInternal();
+  }
 
-  if (!mf_source_->HasEncryptedStream()) {
-    // Supports clear stream for testing.
+  // If we don't have a CDM and there is no encrypted stream, we can early out
+  // and start playback immediately. This is true for pure clear playback when
+  // `kMediaFoundationClearPlayback` is enabled, or during testing. However, if
+  // a CDM is attached, we must bypass this early-out (even if the initial
+  // stream is clear) to ensure the Protection Manager is fully set up.
+  // This correctly prepares the pipeline for clear leads (e.g., a clear
+  // pre-roll ad followed by an encrypted movie) so that the Decryptor MFT is
+  // included in the topology from the start.
+  if (!mf_source_->HasEncryptedStream() && !has_cdm) {
+    DVLOG_FUNC(1) << "Supports clear stream for testing";
     return SetSourceOnMediaEngine();
   }
 
@@ -787,10 +870,49 @@ HRESULT MediaFoundationRenderer::SetSourceOnMediaEngine() {
   return S_OK;
 }
 
+// At initialization, `target_window_rect_` positions the virtual video window
+// on the correct monitor so that the D3D11 device is created on the matching
+// GPU adapter. After initialization, SetOutputRect() continuously repositions
+// the virtual video window via SetWindowPos() throughout playback. This is
+// driven by DCOMPTexture::SendOutputRect(), which combines the browser
+// window's screen position with the video element's compositor-transformed
+// rect (scrolling, fullscreen, CSS transforms, responsive layout, etc.).
+//
+// Mid-playback adapter changes (e.g. dragging to a monitor on a different GPU)
+// cannot be handled in-place: ResetDevice() on the singleton DXGI device
+// manager invalidates all open handles, MF Media Engine has no API for device
+// swaps, and the DRM context (PlayReady trust chain, OPM session, protection
+// manager) is bound to the original adapter with no public migration API. The
+// existing PIPELINE_ERROR_HARDWARE_CONTEXT_RESET -> ScheduleRestart() path
+// handles this by tearing down the pipeline and creating a fresh
+// MediaFoundationRenderer, which re-runs adapter selection with the updated
+// window position.
 HRESULT MediaFoundationRenderer::InitializeDXGIDeviceManager() {
   UINT device_reset_token;
   RETURN_IF_FAILED(
       MFLockDXGIDeviceManager(&device_reset_token, &dxgi_device_manager_));
+
+  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+  RETURN_IF_FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+
+  // Determine the target adapter. When the feature is enabled, use the
+  // adapter connected to the display where the virtual video window is
+  // located. When disabled, fall back to the GPU process adapter LUID.
+  LUID target_adapter_luid = {};
+  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter_to_use;
+  if (base::FeatureList::IsEnabled(kMediaFoundationMultiGpuAdapterSelection) &&
+      virtual_video_window_) {
+    adapter_to_use = GetAdapterForWindow(virtual_video_window_, factory.Get());
+    if (adapter_to_use) {
+      DXGI_ADAPTER_DESC desc;
+      HRESULT hr = adapter_to_use->GetDesc(&desc);
+      CHECK_EQ(hr, S_OK);
+      target_adapter_luid = desc.AdapterLuid;
+    }
+  } else {
+    target_adapter_luid = gpu_process_adapter_luid_;
+  }
+
   // `dxgi_device_manager_` returned is a singleton object, thus all
   // MediaFoundationRenderer instances will all receive the
   // `dxgi_device_manager_` pointing to the same object. Therefore we only need
@@ -800,8 +922,52 @@ HRESULT MediaFoundationRenderer::InitializeDXGIDeviceManager() {
   // handle to error out.
   // https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nf-mfobjects-imfdxgidevicemanager-resetdevice
   DXGIDeviceScopedHandle dxgi_device_handle(dxgi_device_manager_.Get());
-  if (dxgi_device_handle.GetDevice()) {
-    return S_OK;
+  ComPtr<ID3D11Device> existing_device = dxgi_device_handle.GetDevice();
+  if (existing_device) {
+    // If we have no target adapter preference (empty LUID), keep the
+    // existing device rather than recreating it and invalidating all
+    // open device handles from other MediaFoundationRenderer instances.
+    if (!target_adapter_luid.LowPart && !target_adapter_luid.HighPart) {
+      return S_OK;
+    }
+
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> existing_adapter;
+    DXGI_ADAPTER_DESC desc = {};
+    HRESULT hr = existing_device.As(&dxgi_device);
+    CHECK_EQ(hr, S_OK);
+    hr = dxgi_device->GetAdapter(&existing_adapter);
+    CHECK_EQ(hr, S_OK);
+    hr = existing_adapter->GetDesc(&desc);
+    CHECK_EQ(hr, S_OK);
+    if (desc.AdapterLuid.LowPart == target_adapter_luid.LowPart &&
+        desc.AdapterLuid.HighPart == target_adapter_luid.HighPart) {
+      return S_OK;
+    }
+    // The existing device is on the wrong adapter. Fall through to create
+    // a new device on the correct adapter. Note: this will invalidate all
+    // open device handles from other MediaFoundationRenderer instances.
+    DVLOG(1) << __func__
+             << ": Existing device adapter mismatch. Existing LUID={"
+             << desc.AdapterLuid.HighPart << "," << desc.AdapterLuid.LowPart
+             << "}, effective LUID={" << target_adapter_luid.HighPart << ","
+             << target_adapter_luid.LowPart << "}. Recreating device.";
+  }
+
+  // When the feature flag is off, find the adapter matching the GPU process
+  // LUID. When the flag is on, adapter_to_use is already set from the window.
+  if (!adapter_to_use &&
+      (target_adapter_luid.LowPart || target_adapter_luid.HighPart)) {
+    Microsoft::WRL::ComPtr<IDXGIAdapter> temp_adapter;
+    for (UINT i = 0; SUCCEEDED(factory->EnumAdapters(i, &temp_adapter)); i++) {
+      DXGI_ADAPTER_DESC desc;
+      RETURN_IF_FAILED(temp_adapter->GetDesc(&desc));
+      if (desc.AdapterLuid.LowPart == target_adapter_luid.LowPart &&
+          desc.AdapterLuid.HighPart == target_adapter_luid.HighPart) {
+        adapter_to_use = std::move(temp_adapter);
+        break;
+      }
+    }
   }
 
   ComPtr<ID3D11Device> d3d11_device;
@@ -812,26 +978,6 @@ HRESULT MediaFoundationRenderer::InitializeDXGIDeviceManager() {
       D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
       D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_2,
       D3D_FEATURE_LEVEL_9_1};
-
-  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-  RETURN_IF_FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
-
-  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter_to_use;
-  // TODO(crbug.com/40899242): Need to handle the case when Adapter LUID is
-  // specific per instance of the video playback. This will now allow all
-  // instances to use the default DXGI device manager.
-  if (gpu_process_adapter_luid_.LowPart || gpu_process_adapter_luid_.HighPart) {
-    Microsoft::WRL::ComPtr<IDXGIAdapter> temp_adapter;
-    for (UINT i = 0; SUCCEEDED(factory->EnumAdapters(i, &temp_adapter)); i++) {
-      DXGI_ADAPTER_DESC desc;
-      RETURN_IF_FAILED(temp_adapter->GetDesc(&desc));
-      if (desc.AdapterLuid.LowPart == gpu_process_adapter_luid_.LowPart &&
-          desc.AdapterLuid.HighPart == gpu_process_adapter_luid_.HighPart) {
-        adapter_to_use = std::move(temp_adapter);
-        break;
-      }
-    }
-  }
 
   HRESULT hr = D3D11CreateDevice(
       adapter_to_use.Get(),
@@ -866,21 +1012,41 @@ HRESULT MediaFoundationRenderer::InitializeDXGIDeviceManager() {
   RETURN_IF_FAILED(d3d11_device.As(&multithreaded_device));
   multithreaded_device->SetMultithreadProtected(TRUE);
 
-  return dxgi_device_manager_->ResetDevice(d3d11_device.Get(),
-                                           device_reset_token);
+  hr =
+      dxgi_device_manager_->ResetDevice(d3d11_device.Get(), device_reset_token);
+  if (SUCCEEDED(hr)) {
+    // Update the stored LUID to reflect the adapter actually in use.
+    gpu_process_adapter_luid_ = target_adapter_luid;
+  }
+  return hr;
 }
 
 HRESULT MediaFoundationRenderer::InitializeVirtualVideoWindow() {
   if (!InitializeVideoWindowClass())
     return kErrorInitializeVideoWindowClass;
 
+  // Use target_window_rect_ to position the virtual video window at the
+  // correct screen location. This ensures Media Foundation selects the
+  // appropriate GPU adapter for HWDRM playback on multi-adapter systems.
+  // If target_window_rect_ is empty, fall back to (0, 0, 1, 1).
+  int x = kVirtualWindowDefaultX;
+  int y = kVirtualWindowDefaultY;
+  int width = kVirtualWindowDefaultWidth;
+  int height = kVirtualWindowDefaultHeight;
+  if (base::FeatureList::IsEnabled(kMediaFoundationMultiGpuAdapterSelection) &&
+      !target_window_rect_.IsEmpty()) {
+    x = target_window_rect_.x();
+    y = target_window_rect_.y();
+    width = target_window_rect_.width();
+    height = target_window_rect_.height();
+  }
+
   virtual_video_window_ =
       CreateWindowEx(WS_EX_NOPARENTNOTIFY | WS_EX_LAYERED | WS_EX_TRANSPARENT |
                          WS_EX_NOREDIRECTIONBITMAP,
                      reinterpret_cast<wchar_t*>(g_video_window_class), L"",
-                     WS_POPUP | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0,
-                     kVirtualWindowDefaultWidth, kVirtualWindowDefaultHeight,
-                     nullptr, nullptr, nullptr, nullptr);
+                     WS_POPUP | WS_DISABLED | WS_CLIPSIBLINGS, x, y, width,
+                     height, nullptr, nullptr, nullptr, nullptr);
   if (!virtual_video_window_) {
     HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
     DLOG(ERROR) << "Failed to create virtual window: " << PrintHr(hr);
@@ -954,6 +1120,9 @@ void MediaFoundationRenderer::OnCdmProxyReceived() {
 void MediaFoundationRenderer::Flush(base::OnceClosure flush_cb) {
   DVLOG_FUNC(2);
 
+  // Only the StartPlayingFrom() that follows may resume playback.
+  awaiting_start_playing_from_ = true;
+
   HRESULT hr = PauseInternal();
   // Ignore any Pause() error. We can continue to flush |mf_source_| instead of
   // stopping the playback with error.
@@ -967,6 +1136,8 @@ void MediaFoundationRenderer::Flush(base::OnceClosure flush_cb) {
 void MediaFoundationRenderer::StartPlayingFrom(base::TimeDelta time) {
   double current_time = time.InSecondsF();
   DVLOG_FUNC(2) << "current_time=" << current_time;
+
+  awaiting_start_playing_from_ = false;
 
   // Note: It is okay for |waiting_for_mf_cdm_| to be true here. The
   // MFMediaEngine supports calls to Play/SetCurrentTime before a source is set
@@ -1073,7 +1244,7 @@ void MediaFoundationRenderer::SetVideoStreamEnabled(bool enabled) {
     return;
 
   const bool needs_restart = mf_source_->SetVideoStreamEnabled(enabled);
-  if (needs_restart) {
+  if (needs_restart && !awaiting_start_playing_from_) {
     // If the media source indicates that we need to restart playback (e.g due
     // to a newly enabled stream being EOS), queue a pause and play operation.
     PauseInternal();
@@ -1133,8 +1304,6 @@ HRESULT MediaFoundationRenderer::UpdateVideoStream(const gfx::Size rect_size) {
     return S_OK;
   }
 
-  current_video_rect_size_ = rect_size;
-
   ComPtr<IMFMediaEngineEx> mf_media_engine_ex;
   RETURN_IF_FAILED(mf_media_engine_.As(&mf_media_engine_ex));
 
@@ -1148,6 +1317,10 @@ HRESULT MediaFoundationRenderer::UpdateVideoStream(const gfx::Size rect_size) {
   // rect set in SetWindowPos.
   RETURN_IF_FAILED(mf_media_engine_ex->UpdateVideoStream(
       /*pSrc=*/nullptr, &dest_rect, /*pBorderClr=*/nullptr));
+
+  // Cache only if size is applied. A failed update should not make a later
+  // request for the same size report success without updating Media Engine.
+  current_video_rect_size_ = rect_size;
 
   // Set the start time for the rendered video frame detection.
   RestartRenderedVideoFrameDetectionTimerInNotReported();
@@ -1384,9 +1557,18 @@ void MediaFoundationRenderer::SetGpuProcessAdapterLuid(
   gpu_process_adapter_luid_ = gpu_process_adapter_luid;
 }
 
+void MediaFoundationRenderer::SetTargetWindowRect(
+    const gfx::Rect& target_window_rect) {
+  target_window_rect_ = target_window_rect;
+}
+
 MediaEngineNotifyImpl* MediaFoundationRenderer::GetMediaEngineNotifyForTesting()
     const {
   return mf_media_engine_notify_.Get();
+}
+
+IMFMediaEngine* MediaFoundationRenderer::GetMediaEngineForTesting() const {
+  return mf_media_engine_.Get();
 }
 
 base::TimeDelta MediaFoundationRenderer::GetMediaTime() {
@@ -1498,9 +1680,34 @@ void MediaFoundationRenderer::OnTimeUpdate() {
   DCHECK(task_runner_->RunsTasksInCurrentSequence());
 }
 
-void MediaFoundationRenderer::OnFrameStepCompleted() {
+void MediaFoundationRenderer::OnMFSeekRequested() {
   DVLOG_FUNC(2);
   DCHECK(task_runner_->RunsTasksInCurrentSequence());
+
+  TRACE_EVENT0("media", "MediaFoundationRenderer::OnMFSeekRequested");
+  if (!base::FeatureList::IsEnabled(
+          kMediaFoundationChromiumCompatibilityMode)) {
+    // If kMediaFoundationChromiumCompatibilityMode is not enabled, the
+    // MF_MEDIA_ENGINE_COMPATIBILITY_MODE_CHROMIUM mode is not set, therefore we
+    // should not handle the MF_MEDIA_ENGINE_EVENT_ENGINE_SEEK_REQUESTED event.
+    return;
+  }
+  mf_seek_requested_count_++;
+  renderer_client_->OnWaiting(WaitingReason::kDecoderStateLost);
+}
+
+void MediaFoundationRenderer::OnFrameStepCompleted() {
+  DVLOG_FUNC(2) << "awaiting_start_playing_from="
+                << awaiting_start_playing_from_;
+  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+
+  // The Media Engine has a single paused state, so this Play() would also
+  // clear the pause that Flush() issued. StartPlayingFrom()'s Play() would
+  // then find the engine unpaused and send no PLAYING event, which
+  // BUFFERING_HAVE_ENOUGH is derived from. StartPlayingFrom() resumes.
+  if (awaiting_start_playing_from_) {
+    return;
+  }
 
   // Frame-Stepping causes Media engine to be in a paused state after finishing.
   // Thus play and set playback rate is needed to change the state to be

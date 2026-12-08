@@ -4,9 +4,10 @@
 
 #include "chrome/browser/ui/views/record_replay/save_recording_bubble_view.h"
 
-#include "base/functional/callback.h"
+#include "base/i18n/icubridge/date_time_formatter.h"
+#include "base/i18n/icubridge/icu_bridge.h"
+#include "base/i18n/language_tag.h"
 #include "base/i18n/time_formatting.h"
-#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/record_replay/save_recording_bubble_controller.h"
@@ -15,17 +16,11 @@
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
-#include "ui/base/ui_base_types.h"
 #include "ui/color/color_id.h"
-#include "ui/gfx/image/image.h"
-#include "ui/gfx/paint_vector_icon.h"
-#include "ui/views/bubble/bubble_frame_view.h"
-#include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/layout_provider.h"
-#include "ui/views/style/typography.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
@@ -33,26 +28,23 @@
 namespace record_replay {
 
 // static
-void SaveRecordingBubbleView::Show(
-    views::View* anchor_view,
+views::Widget* SaveRecordingBubbleView::Show(
+    views::BubbleAnchor anchor,
     content::WebContents* web_contents,
     std::unique_ptr<SaveRecordingBubbleController> controller) {
   CHECK(controller);
-  auto* bubble = new SaveRecordingBubbleView(anchor_view, web_contents,
-                                             std::move(controller));
-  bubble->SetMainImage(
-      ui::ImageModel::FromImage(gfx::Image(gfx::CreateVectorIcon(
-          vector_icons::kPhotoIcon, 100,
-          anchor_view->GetColorProvider()->GetColor(ui::kColorIcon)))));
-  views::BubbleDialogDelegateView::CreateBubble(bubble);
+  auto* bubble =
+      new SaveRecordingBubbleView(anchor, web_contents, std::move(controller));
+  views::Widget* widget = views::BubbleDialogDelegateView::CreateBubble(bubble);
   bubble->ShowForReason(LocationBarBubbleDelegateView::USER_GESTURE);
+  return widget;
 }
 
 SaveRecordingBubbleView::SaveRecordingBubbleView(
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     content::WebContents* web_contents,
     std::unique_ptr<SaveRecordingBubbleController> controller)
-    : LocationBarBubbleDelegateView(anchor_view, web_contents),
+    : LocationBarBubbleDelegateView(anchor, web_contents),
       controller_(std::move(controller)) {
   SetShowTitle(true);
   SetShowCloseButton(true);
@@ -70,6 +62,9 @@ SaveRecordingBubbleView::SaveRecordingBubbleView(
 SaveRecordingBubbleView::~SaveRecordingBubbleView() = default;
 
 void SaveRecordingBubbleView::Init() {
+  SetMainImage(ui::ImageModel::FromVectorIcon(vector_icons::kPhotoOldIcon,
+                                              ui::kColorIcon, 100));
+
   const auto* layout_provider = views::LayoutProvider::Get();
 
   // Vertical Layout for content
@@ -115,16 +110,24 @@ void SaveRecordingBubbleView::Init() {
       domain = domain.substr(0, dot_pos);
     }
 
+    using base::i18n::GetKnownLanguageTag;
+    using base::i18n::IcuBridge;
+    using base::i18n::datetime_options::YMD;
+
     base::Time now = base::Time::Now();
     std::string date_str =
-        base::UnlocalizedTimeFormatWithPattern(now, "dd-MM-yyyy");
+        base::UTF16ToUTF8(IcuBridge::GetInstance()
+                              .date_time_formatter(GetKnownLanguageTag("en-US"))
+                              .Format(now, YMD::Short()));
 
     placeholder_text =
         base::UTF8ToUTF16(domain) + u"_" + base::UTF8ToUTF16(date_str);
   }
 
-  name_textfield_->SetPlaceholderText(placeholder_text);
+  name_textfield_->SetText(placeholder_text);
   name_textfield_->SetAccessibleName(placeholder_text);
+  SetButtonEnabled(ui::mojom::DialogButton::kOk, !placeholder_text.empty());
+  DialogModelChanged();
   row_layout->SetFlexForView(name_textfield_, 1);
 
   // Focus the textfield initially.

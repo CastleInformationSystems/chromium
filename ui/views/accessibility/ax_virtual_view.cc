@@ -8,9 +8,9 @@
 
 #include <algorithm>
 #include <map>
+#include <ranges>
 #include <utility>
 
-#include "base/containers/adapters.h"
 #include "base/functional/callback.h"
 #include "base/no_destructor.h"
 #include "base/notimplemented.h"
@@ -61,7 +61,7 @@ AXVirtualView::AXVirtualView() : ViewAccessibility(nullptr) {
   // duplicate.
   if (!ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
     ax_platform_node_ = ui::AXPlatformNode::Create(*this);
-    DCHECK(ax_platform_node_);
+    CHECK(ax_platform_node_, base::NotFatalUntil::M163);
   }
   SetClassName(GetViewClassName());
 }
@@ -80,7 +80,7 @@ AXVirtualView::~AXVirtualView() {
 }
 
 void AXVirtualView::AddChildView(std::unique_ptr<AXVirtualView> view) {
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M163);
   if (view->virtual_parent_view_ == this) {
     return;  // Already a child of this virtual view.
   }
@@ -89,7 +89,7 @@ void AXVirtualView::AddChildView(std::unique_ptr<AXVirtualView> view) {
 
 void AXVirtualView::AddChildViewAt(std::unique_ptr<AXVirtualView> view,
                                    size_t index) {
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M163);
   CHECK_NE(view.get(), this)
       << "You cannot add an AXVirtualView as its own child.";
   DCHECK(!view->parent_view_) << "This |view| already has a View "
@@ -97,7 +97,7 @@ void AXVirtualView::AddChildViewAt(std::unique_ptr<AXVirtualView> view,
   DCHECK(!view->virtual_parent_view_) << "This |view| already has an "
                                          "AXVirtualView parent. Call "
                                          "RemoveChildView first.";
-  DCHECK_LE(index, virtual_children_.size());
+  CHECK_LE(index, virtual_children_.size(), base::NotFatalUntil::M163);
 
   view->virtual_parent_view_ = this;
   virtual_children_.insert(
@@ -109,8 +109,11 @@ void AXVirtualView::AddChildViewAt(std::unique_ptr<AXVirtualView> view,
   added_view->OnViewHasNewAncestor(
       /* ancestor_focusable */ data().HasState(ax::mojom::State::kFocusable) ||
       has_focusable_ancestor());
+  added_view->OnOwnerViewChanged();
 
   AXUpdateNotifier::Get()->NotifyChildAdded(added_view, this);
+  added_view->OnVirtualViewAddedToWidget();
+  FireLiveRegionChangedIfNeeded(LiveRegionEventTrigger::kAdditions);
 
   if (owner_view) {
     owner_view->NotifyAccessibilityEventDeprecated(
@@ -119,10 +122,10 @@ void AXVirtualView::AddChildViewAt(std::unique_ptr<AXVirtualView> view,
 }
 
 void AXVirtualView::ReorderChildView(AXVirtualView* view, size_t index) {
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M163);
   index = std::min(index, virtual_children_.size() - 1);
 
-  DCHECK_EQ(view->virtual_parent_view_, this);
+  CHECK_EQ(view->virtual_parent_view_, this, base::NotFatalUntil::M163);
   if (virtual_children_[index].get() == view) {
     return;
   }
@@ -157,16 +160,16 @@ std::unique_ptr<AXVirtualView> AXVirtualView::RemoveFromParentView() {
 
 std::unique_ptr<AXVirtualView> AXVirtualView::RemoveChildView(
     AXVirtualView* view) {
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M163);
   auto cur_index = GetIndexOf(view);
   if (!cur_index.has_value()) {
     return {};
   }
 
+  View* owner_view = GetOwnerView();
   bool active_descendant_removed = false;
-  if (GetOwnerView()) {
-    ViewAccessibility& view_accessibility =
-        GetOwnerView()->GetViewAccessibility();
+  if (owner_view) {
+    ViewAccessibility& view_accessibility = owner_view->GetViewAccessibility();
     if (ViewAccessibility* active_view =
             view_accessibility.GetActiveDescendantView()) {
       if (Contains(static_cast<AXVirtualView*>(active_view))) {
@@ -177,15 +180,20 @@ std::unique_ptr<AXVirtualView> AXVirtualView::RemoveChildView(
 
   std::unique_ptr<AXVirtualView> child =
       std::move(virtual_children_[cur_index.value()]);
+  child->OnVirtualViewRemovedFromWidget();
   virtual_children_.erase(virtual_children_.begin() +
                           static_cast<ptrdiff_t>(cur_index.value()));
-  child->virtual_parent_view_ = nullptr;
 
-  if (GetOwnerView()) {
+  FireLiveRegionChangedIfNeeded(LiveRegionEventTrigger::kRemovals);
+
+  child->virtual_parent_view_ = nullptr;
+  child->OnOwnerViewChanged();
+
+  if (owner_view) {
     if (active_descendant_removed) {
-      GetOwnerView()->GetViewAccessibility().ClearActiveDescendant();
+      owner_view->GetViewAccessibility().ClearActiveDescendant();
     }
-    GetOwnerView()->NotifyAccessibilityEventDeprecated(
+    owner_view->NotifyAccessibilityEventDeprecated(
         ax::mojom::Event::kChildrenChanged, true);
   }
 
@@ -201,7 +209,7 @@ void AXVirtualView::RemoveAllChildViews() {
 }
 
 bool AXVirtualView::Contains(const AXVirtualView* view) const {
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M163);
   for (const AXVirtualView* v = view; v; v = v->virtual_parent_view_) {
     if (v == this) {
       return true;
@@ -212,7 +220,7 @@ bool AXVirtualView::Contains(const AXVirtualView* view) const {
 
 std::optional<size_t> AXVirtualView::GetIndexOf(
     const AXVirtualView* view) const {
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M163);
   const auto iter = std::ranges::find(virtual_children_, view,
                                       &std::unique_ptr<AXVirtualView>::get);
   return iter != virtual_children_.end()
@@ -229,7 +237,7 @@ gfx::NativeViewAccessible AXVirtualView::GetNativeObject() const {
   if (ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
     return ViewAccessibility::GetNativeObject();
   }
-  DCHECK(ax_platform_node_);
+  CHECK(ax_platform_node_, base::NotFatalUntil::M163);
   return ax_platform_node_->GetNativeViewAccessible();
 }
 
@@ -269,7 +277,6 @@ void AXVirtualView::NotifyEvent(ax::mojom::Event event_type,
     return;
   }
 
-  DCHECK(ax_platform_node_);
   if (event_type == ax::mojom::Event::kAlert) {
     CHECK(ui::IsAlert(GetRole()))
         << "On some platforms, the alert event does not work correctly unless "
@@ -284,8 +291,10 @@ void AXVirtualView::NotifyEvent(ax::mojom::Event event_type,
     }
   }
 
-  // This is used on platforms that have a native accessibility API.
-  ax_platform_node_->NotifyAccessibilityEvent(event_type);
+  if (!ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+    CHECK(ax_platform_node_, base::NotFatalUntil::M163);
+    ax_platform_node_->NotifyAccessibilityEvent(event_type);
+  }
 
   // This is used on platforms that don't have a native accessibility API.
   AXUpdateNotifier::Get()->NotifyVirtualViewEvent(this, event_type);
@@ -293,6 +302,24 @@ void AXVirtualView::NotifyEvent(ax::mojom::Event event_type,
 
 void AXVirtualView::NotifyDataChanged() {
   AXUpdateNotifier::Get()->NotifyVirtualViewDataChanged(this);
+}
+
+ui::AXNodeID AXVirtualView::GetOffsetContainerId() const {
+  // Virtual view bounds are relative to the owner View, no matter how deeply
+  // the virtual view is nested.
+  // TODO(crbug.com/539373399): Make these bounds relative to the parent
+  // virtual view instead.
+  View* owner_view = GetOwnerView();
+  return owner_view ? static_cast<ui::AXNodeID>(
+                          owner_view->GetViewAccessibility().GetUniqueId())
+                    : ui::kInvalidAXNodeID;
+}
+
+void AXVirtualView::OnOwnerViewChanged() {
+  UpdateOffsetContainerId();
+  for (auto& child : virtual_children_) {
+    child->OnOwnerViewChanged();
+  }
 }
 
 // ui::AXPlatformNodeDelegate
@@ -369,7 +396,8 @@ gfx::Rect AXVirtualView::GetBoundsRect(
     const ui::AXClippingBehavior clipping_behavior,
     ui::AXOffscreenResult* offscreen_result) const {
   // We could optionally add clipping here if ever needed.
-  // TODO(nektar): Implement bounds that are relative to the parent.
+  // TODO(crbug.com/539373399): Implement bounds that are relative to the
+  // parent.
   gfx::Rect bounds = gfx::ToEnclosingRect(GetData().relative_bounds.bounds);
   View* owner_view = GetOwnerView();
   if (owner_view && owner_view->GetWidget()) {
@@ -407,7 +435,7 @@ gfx::NativeViewAccessible AXVirtualView::HitTestSync(
   // deepest child, since it does not support relative bounds.
   // Search the greater indices first, since they're on top in the z-order.
   for (const std::unique_ptr<AXVirtualView>& child :
-       base::Reversed(virtual_children_)) {
+       std::views::reverse(virtual_children_)) {
     gfx::NativeViewAccessible result =
         child->HitTestSync(screen_physical_pixel_x, screen_physical_pixel_y);
     if (result) {
@@ -529,7 +557,7 @@ bool AXVirtualView::HandleAccessibleAction(
 
 bool AXVirtualView::HandleAccessibleActionInOwnerView(
     const ui::AXActionData& action_data) {
-  DCHECK(GetOwnerView());
+  CHECK(GetOwnerView(), base::NotFatalUntil::M163);
   // Save the node id so that the owner view can determine which virtual view
   // is being targeted for action.
   ui::AXActionData forwarded_action_data = action_data;
@@ -561,7 +589,7 @@ View* AXVirtualView::GetOwnerView() const {
 }
 
 ViewAXPlatformNodeDelegate* AXVirtualView::GetDelegate() const {
-  DCHECK(GetOwnerView());
+  CHECK(GetOwnerView(), base::NotFatalUntil::M163);
 #if BUILDFLAG(HAS_NATIVE_ACCESSIBILITY)
   return static_cast<ViewAXPlatformNodeDelegate*>(
       &GetOwnerView()->GetViewAccessibility());
@@ -650,6 +678,7 @@ void AXVirtualView::OnViewHasNewAncestor(bool ancestor_focusable) {
   parent_view_is_drawn_ = !parent_invisible;
 
   UpdateInvisibleState();
+  UpdateContainerLiveStatus();
 
   // We only want to propagate the `ancestor_focusable` value if it's true. This
   // is because if this view is unfocusable, and it gets added to a tree with a

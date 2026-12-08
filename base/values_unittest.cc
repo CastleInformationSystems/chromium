@@ -450,10 +450,75 @@ TEST(ValuesTest, ConstructDictWithIterators) {
   values.emplace_back("Int", 123);
 
   Value blank;
-  blank = Value(DictValue(std::make_move_iterator(values.begin()),
-                          std::make_move_iterator(values.end())));
+  blank = Value(DictValue(std::move_iterator(values.begin()),
+                          std::move_iterator(values.end())));
   EXPECT_EQ(Value::Type::DICT, blank.type());
   EXPECT_EQ(123, blank.GetDict().Find("Int")->GetInt());
+}
+
+TEST(ValuesTest, InvalidUtf8KeyDchecks) {
+  static constexpr std::string_view kInvalidUtf8 = "\xff";
+  static constexpr std::string_view kInvalidUtf8Path = "a.\xff.b";
+
+  // Constructors.
+  std::vector<std::pair<std::string, Value>> values;
+  values.emplace_back(kInvalidUtf8, 123);
+  EXPECT_DCHECK_DEATH(DictValue(std::move_iterator(values.begin()),
+                                std::move_iterator(values.end())));
+
+  // Setters.
+  DictValue dict;
+
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, Value()));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, true));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, 123));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, 1.23));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, "value"));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, u"value"));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, std::string("value")));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, BlobStorage()));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, DictValue()));
+  EXPECT_DCHECK_DEATH(dict.Set(kInvalidUtf8, ListValue()));
+
+  EXPECT_DCHECK_DEATH(dict.Set_HintAtEnd(kInvalidUtf8, Value()));
+
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, Value()));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, true));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, 123));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, 1.23));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, "value"));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, u"value"));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, std::string("value")));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, BlobStorage()));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, DictValue()));
+  EXPECT_DCHECK_DEATH(DictValue().Set(kInvalidUtf8, ListValue()));
+
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, Value()));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, true));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, 123));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, 1.23));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, "value"));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, u"value"));
+  EXPECT_DCHECK_DEATH(
+      dict.SetByDottedPath(kInvalidUtf8Path, std::string("value")));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, BlobStorage()));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, DictValue()));
+  EXPECT_DCHECK_DEATH(dict.SetByDottedPath(kInvalidUtf8Path, ListValue()));
+
+  EXPECT_DCHECK_DEATH(DictValue().SetByDottedPath(kInvalidUtf8Path, Value()));
+  EXPECT_DCHECK_DEATH(DictValue().SetByDottedPath(kInvalidUtf8Path, true));
+  EXPECT_DCHECK_DEATH(DictValue().SetByDottedPath(kInvalidUtf8Path, 123));
+  EXPECT_DCHECK_DEATH(DictValue().SetByDottedPath(kInvalidUtf8Path, 1.23));
+  EXPECT_DCHECK_DEATH(DictValue().SetByDottedPath(kInvalidUtf8Path, "value"));
+  EXPECT_DCHECK_DEATH(DictValue().SetByDottedPath(kInvalidUtf8Path, u"value"));
+  EXPECT_DCHECK_DEATH(
+      DictValue().SetByDottedPath(kInvalidUtf8Path, std::string("value")));
+  EXPECT_DCHECK_DEATH(
+      DictValue().SetByDottedPath(kInvalidUtf8Path, BlobStorage()));
+  EXPECT_DCHECK_DEATH(
+      DictValue().SetByDottedPath(kInvalidUtf8Path, DictValue()));
+  EXPECT_DCHECK_DEATH(
+      DictValue().SetByDottedPath(kInvalidUtf8Path, ListValue()));
 }
 
 TEST(ValuesTest, MoveList) {
@@ -1602,6 +1667,7 @@ TEST(ValuesTest, StringValue) {
   ASSERT_EQ(std::string("utf16"), utf16_value->GetString());
 }
 
+// Tests that calling `clear()` on a `DictValue` removes all its entries.
 TEST(ValuesTest, DictionaryDeletion) {
   std::string key = "test";
   DictValue dict;
@@ -1614,6 +1680,76 @@ TEST(ValuesTest, DictionaryDeletion) {
   EXPECT_EQ(0U, dict.size());
 }
 
+// Tests that `DictValue::EraseIf()` removes matching entries from a `DictValue`
+// and returns the count of erased entries.
+TEST(ValuesTest, DictEraseIf) {
+  DictValue dict;
+  dict.Set("a", 1);
+  dict.Set("b", 2);
+  dict.Set("c", 3);
+  dict.Set("d", 4);
+
+  // Erase by value.
+  EXPECT_EQ(2u, dict.EraseIf([](const auto& entry) {
+    return entry.second.GetInt() % 2 == 0;
+  }));
+  EXPECT_EQ(2u, dict.size());
+  EXPECT_EQ(1, dict.FindInt("a"));
+  EXPECT_EQ(nullptr, dict.Find("b"));
+  EXPECT_EQ(3, dict.FindInt("c"));
+  EXPECT_EQ(nullptr, dict.Find("d"));
+
+  // Erase by key.
+  DictValue keys_to_keep;
+  keys_to_keep.Set("a", 1);
+  EXPECT_EQ(1u, dict.EraseIf([&](const auto& entry) {
+    return !keys_to_keep.contains(entry.first);
+  }));
+  EXPECT_EQ(1u, dict.size());
+  EXPECT_EQ(1, dict.FindInt("a"));
+  EXPECT_EQ(nullptr, dict.Find("c"));
+
+  // Erase remaining with structured binding.
+  EXPECT_EQ(1u, dict.EraseIf([](const auto& entry) {
+    const auto& [key, value] = entry;
+    return key == "a" && value == Value(1);
+  }));
+  EXPECT_TRUE(dict.empty());
+}
+
+// Tests edge cases for `DictValue::EraseIf()`, including empty dictionaries and
+// predicates matching all or no entries.
+TEST(ValuesTest, DictEraseIfEdgeCases) {
+  // Calling `EraseIf()` on an empty dictionary returns 0.
+  {
+    DictValue empty_dict;
+    EXPECT_EQ(0u, empty_dict.EraseIf([](const auto&) { return true; }));
+    EXPECT_TRUE(empty_dict.empty());
+  }
+
+  // Predicate matching none leaves dictionary unchanged.
+  {
+    DictValue dict;
+    dict.Set("a", 1);
+    dict.Set("b", 2);
+    EXPECT_EQ(0u, dict.EraseIf([](const auto&) { return false; }));
+    EXPECT_EQ(2u, dict.size());
+    EXPECT_EQ(1, dict.FindInt("a"));
+    EXPECT_EQ(2, dict.FindInt("b"));
+  }
+
+  // Predicate matching all empties the dictionary.
+  {
+    DictValue dict;
+    dict.Set("a", 1);
+    dict.Set("b", 2);
+    EXPECT_EQ(2u, dict.EraseIf([](const auto&) { return true; }));
+    EXPECT_TRUE(dict.empty());
+  }
+}
+
+// Tests that `DictValue::Set()` returns a pointer to the inserted or updated
+// `Value`.
 TEST(ValuesTest, DictionarySetReturnsPointer) {
   {
     DictValue dict;

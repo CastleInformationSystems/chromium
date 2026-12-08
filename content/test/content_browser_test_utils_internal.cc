@@ -37,8 +37,10 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/file_select_listener.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test_utils.h"
@@ -51,6 +53,7 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "net/test/embedded_test_server/request_handler_util.h"
 #include "third_party/blink/public/common/frame/frame_visual_properties.h"
+#include "ui/base/page_transition_types.h"
 
 namespace content {
 
@@ -118,6 +121,23 @@ bool NavigateToURLInSameBrowsingInstance(Shell* window, const GURL& url) {
   }
 
   return true;
+}
+
+bool NavigateToURLWithPdf(WebContents* web_contents, const GURL& url) {
+  NavigationController::LoadURLParams params(url);
+  params.transition_type = ui::PageTransitionFromInt(
+      ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR);
+  params.is_pdf = true;
+  NavigateToURLBlockUntilNavigationsComplete(
+      web_contents, params, 1,
+      /*ignore_uncommitted_navigations=*/false);
+  RenderFrameHost* main_frame = web_contents->GetPrimaryMainFrame();
+  return IsLastCommittedEntryOfPageType(web_contents, PAGE_TYPE_NORMAL) &&
+         web_contents->GetLastCommittedURL() == url &&
+         static_cast<SiteInstanceImpl*>(main_frame->GetSiteInstance())
+             ->GetSiteInfo()
+             .is_pdf() &&
+         main_frame->GetProcess()->IsPdf();
 }
 
 bool IsExpectedSubframeErrorTransition(SiteInstance* start_site_instance,
@@ -419,13 +439,15 @@ std::string FrameTreeVisualizer::DepictFrameTree(FrameTreeNode* root) {
     SiteInstanceImpl* site_instance =
         static_cast<SiteInstanceImpl*>(legend_entry.second);
     std::string description =
-        GetUrlWithoutPort(site_instance->GetSiteURL()).spec();
+        GetUrlWithoutPort(
+            site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL())
+            .spec();
 
     // data: URLs have site URLs of the form data:nonce, where the nonce is an
     // UnguessableToken. Make these deterministic for testing by using the
     // abbreviated letter for the site in the nonce. For example,
     // "data:nonce_A".
-    if (site_instance->GetSiteURL().SchemeIs(url::kDataScheme)) {
+    if (site_instance->GetSecurityPrincipal().SchemeIs(url::kDataScheme)) {
       description =
           base::StringPrintf("data:nonce_%s", legend_entry.first.c_str());
     }
@@ -774,11 +796,9 @@ void RenderFrameHostCreatedObserver::RenderFrameCreated(
 }
 
 BackForwardCache::DisabledReason RenderFrameHostDisabledForTestingReason() {
-  static const BackForwardCache::DisabledReason reason =
-      BackForwardCache::DisabledReason(
-          BackForwardCache::DisabledSource::kTesting, 0, "disabled for testing",
-          /*context=*/"", "disabled");
-  return reason;
+  return BackForwardCache::DisabledReason(
+      BackForwardCache::DisabledSource::kTesting, 0, "disabled for testing",
+      /*context=*/"", "disabled");
 }
 
 void DisableBFCacheForRFHForTesting(

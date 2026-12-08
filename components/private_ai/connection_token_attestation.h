@@ -6,25 +6,19 @@
 #define COMPONENTS_PRIVATE_AI_CONNECTION_TOKEN_ATTESTATION_H_
 
 #include <memory>
-#include <optional>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/types/expected.h"
 #include "components/private_ai/connection.h"
 #include "components/private_ai/phosphor/data_types.h"
+#include "components/private_ai/phosphor/token_manager.h"
+#include "components/version_info/channel.h"
 
 namespace private_ai {
 
 class PrivateAiLogger;
-
-namespace phosphor {
-class TokenManager;
-}
-
-namespace internal {
-std::string Base64ToWebSafeBase64(std::string str);
-}  // namespace internal
 
 // A decorator for `Connection` that ensures that client attestation request
 // is sent first before sending any other requests.
@@ -36,9 +30,11 @@ class ConnectionTokenAttestation : public Connection {
   // When `on_disconnect` callback is invoked, all follow-up `Send()` calls will
   // fail immediately without attempting to send a request over the wire.
   ConnectionTokenAttestation(std::unique_ptr<Connection> inner_connection,
+                             proto::FeatureName feature_name,
                              phosphor::TokenManager* token_manager,
                              PrivateAiLogger* logger,
-                             base::OnceCallback<void(ErrorCode)> on_disconnect);
+                             base::OnceCallback<void(StatusCode)> on_disconnect,
+                             version_info::Channel channel);
   ~ConnectionTokenAttestation() override;
 
   ConnectionTokenAttestation(const ConnectionTokenAttestation&) = delete;
@@ -50,7 +46,7 @@ class ConnectionTokenAttestation : public Connection {
             base::TimeDelta timeout,
             OnRequestCallback callback) override;
 
-  void OnDestroy(ErrorCode error) override;
+  void OnDestroy(StatusCode status_code) override;
 
  private:
   struct PendingRequest {
@@ -77,18 +73,21 @@ class ConnectionTokenAttestation : public Connection {
   };
 
   void FetchToken();
-  void OnTokenFetched(std::optional<phosphor::BlindSignedAuthToken> auth_token);
+  void OnTokenFetched(base::expected<phosphor::BlindSignedAuthToken,
+                                     phosphor::TokenManager::Error> auth_token);
   void OnInnerConnectionResponse(
       OnRequestCallback original_callback,
-      base::expected<proto::PrivateAiResponse, ErrorCode> result);
-  void CallOnDisconnect(ErrorCode error_code);
+      base::expected<proto::PrivateAiResponse, StatusCode> result);
+  void CallOnDisconnect(StatusCode status_code);
 
   const std::unique_ptr<Connection> inner_connection_;
+  const proto::FeatureName feature_name_;
   raw_ptr<phosphor::TokenManager> token_manager_;
   raw_ptr<PrivateAiLogger> logger_;
+  const version_info::Channel channel_;
 
   // Called to trigger a disconnect and destruction of the connection.
-  base::OnceCallback<void(ErrorCode)> on_disconnect_;
+  base::OnceCallback<void(StatusCode)> on_disconnect_;
 
   AttestationState attestation_state_ = AttestationState::kFetchingToken;
   std::vector<PendingRequest> pending_requests_;

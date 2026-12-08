@@ -13,10 +13,12 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 
-import org.chromium.base.Callback;
+import org.chromium.base.TriState;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.printing.PrintingDelegate;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.share.ChromeCustomShareAction;
 import org.chromium.chrome.browser.share.ChromeProvidedSharingOptionsProviderBase;
@@ -31,14 +33,18 @@ import org.chromium.chrome.browser.share.long_screenshots.LongScreenshotsCoordin
 import org.chromium.chrome.browser.share.share_sheet.ChromeOptionShareCallback;
 import org.chromium.chrome.browser.share.share_sheet.ShareSheetLinkToggleCoordinator.LinkToggleState;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.share.ShareParams;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -74,7 +80,7 @@ class AndroidCustomActionProvider extends ChromeProvidedSharingOptionsProviderBa
      * @param tabProvider Supplier for the current activity tab.
      * @param bottomSheetController The {@link BottomSheetController} for the current activity.
      * @param shareParams The {@link ShareParams} for the current share.
-     * @param printTab A {@link Callback} that will print a given Tab.
+     * @param printingDelegate Prints tabs, or null if printing is unavailable.
      * @param tabGroupSharingController Controller for handling tab group sharing action.
      * @param isIncognito Whether incognito mode is enabled.
      * @param chromeOptionShareCallback A ChromeOptionShareCallback that can be used by
@@ -87,6 +93,10 @@ class AndroidCustomActionProvider extends ChromeProvidedSharingOptionsProviderBa
      * @param linkToTextCoordinator Link to text generator used for this share.
      * @param deviceLockActivityLauncher The launcher to start up the device lock page.
      * @param shareStartTime The start time of the current share.
+     * @param signinAndHistorySyncActivityLauncher The launcher for sign-in and history sync.
+     * @param activityResultTracker The launcher to track activity results.
+     * @param mModalDialogManagerSupplier The manager supplier for modal dialogs.
+     * @param snackbarManager The manager for snackbars.
      */
     AndroidCustomActionProvider(
             Activity activity,
@@ -94,7 +104,7 @@ class AndroidCustomActionProvider extends ChromeProvidedSharingOptionsProviderBa
             Supplier<@Nullable Tab> tabProvider,
             BottomSheetController bottomSheetController,
             ShareParams shareParams,
-            Callback<Tab> printTab,
+            @Nullable PrintingDelegate printingDelegate,
             TabGroupSharingController tabGroupSharingController,
             boolean isIncognito,
             ChromeOptionShareCallback chromeOptionShareCallback,
@@ -105,20 +115,28 @@ class AndroidCustomActionProvider extends ChromeProvidedSharingOptionsProviderBa
             boolean isMultiWindow,
             @Nullable LinkToTextCoordinator linkToTextCoordinator,
             DeviceLockActivityLauncher deviceLockActivityLauncher,
-            long shareStartTime) {
+            long shareStartTime,
+            SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher,
+            ActivityResultTracker activityResultTracker,
+            MonotonicObservableSupplier<ModalDialogManager> modalDialogManagerSupplier,
+            SnackbarManager snackbarManager) {
         super(
                 activity,
                 windowAndroid,
                 tabProvider,
                 bottomSheetController,
                 shareParams,
-                printTab,
+                printingDelegate,
                 isIncognito,
                 chromeOptionShareCallback,
                 featureEngagementTracker,
                 url,
                 profile,
-                deviceLockActivityLauncher);
+                deviceLockActivityLauncher,
+                signinAndHistorySyncActivityLauncher,
+                activityResultTracker,
+                modalDialogManagerSupplier,
+                snackbarManager);
         mChromeShareExtras = chromeShareExtras;
         mLinkToTextCoordinator = linkToTextCoordinator;
         mShareStartTime = shareStartTime;
@@ -185,8 +203,7 @@ class AndroidCustomActionProvider extends ChromeProvidedSharingOptionsProviderBa
     @Override
     protected void maybeAddCopyFirstPartyOption() {
         // getLinkToTextSuccessful is only populated when an link is generated for share.
-        if (mShareParams.getLinkToTextSuccessful() != null
-                && mShareParams.getLinkToTextSuccessful()
+        if (mShareParams.getLinkToTextSuccessful() == TriState.TRUE
                 && mChromeShareExtras != null
                 && mChromeShareExtras.getDetailedContentType()
                         == ChromeShareExtras.DetailedContentType.HIGHLIGHTED_TEXT) {

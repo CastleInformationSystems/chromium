@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -16,13 +17,17 @@
 
 #include "android_webview/js_sandbox/service/js_sandbox_array_buffer_allocator.h"
 #include "android_webview/js_sandbox/service/js_sandbox_isolate_callback.h"
+#include "base/allocator/partition_alloc_features.h"
+#include "base/allocator/partition_alloc_support.h"
 #include "base/android/callback_android.h"
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/i18n/icu_util.h"
@@ -30,6 +35,8 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/message_loop/message_pump_type.h"
+#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_math.h"
 #include "base/strings/strcat.h"
@@ -37,6 +44,7 @@
 #include "base/synchronization/waitable_event.h"
 #include "base/system/sys_info.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/task/single_thread_task_executor.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
@@ -50,6 +58,7 @@
 #include "gin/try_catch.h"
 #include "gin/v8_initializer.h"
 #include "js_sandbox_isolate.h"
+#include "third_party/jni_zero/default_conversions.h"
 #include "v8/include/v8-array-buffer.h"
 #include "v8/include/v8-function.h"
 #include "v8/include/v8-inspector.h"
@@ -61,8 +70,6 @@
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "android_webview/js_sandbox/js_sandbox_jni_headers/JsSandboxIsolate_jni.h"
 
-using base::android::ConvertJavaStringToUTF8;
-using base::android::ConvertUTF8ToJavaString;
 using base::android::JavaRef;
 
 namespace {
@@ -72,6 +79,11 @@ namespace {
 constexpr std::string_view resource_name = "<expression>";
 constexpr int64_t kUnknownAssetFileDescriptorLength = -1;
 constexpr int64_t kDefaultChunkSize = 1 << 16;
+// This is defined in content/public/common/content_switches.h, which
+// js_sandbox does not depend on. They must be kept in sync.
+constexpr char kProcessTypeSwitch[] = "type";
+// Value of kProcessTypeSwitch for this process.
+constexpr char kJsSandboxProcessType[] = "js-sandbox";
 
 size_t GetAllocatePageSize() {
   return gin::V8Platform::Get()->GetPageAllocator()->AllocatePageSize();
@@ -360,10 +372,8 @@ JsSandboxIsolate::~JsSandboxIsolate() {
 // for thread-affine v8 APIs. The callback is invoked from the
 // isolate_task_runner_.
 bool JsSandboxIsolate::EvaluateJavascript(
-    JNIEnv* env,
-    const base::android::JavaRef<jstring>& jcode,
+    std::string&& code,
     const base::android::JavaRef<jobject>& j_callback) {
-  std::string code = ConvertJavaStringToUTF8(env, jcode);
   scoped_refptr<JsSandboxIsolateCallback> callback =
       base::MakeRefCounted<JsSandboxIsolateCallback>(
           base::android::ScopedJavaGlobalRef<jobject>(j_callback), false);
@@ -379,7 +389,6 @@ bool JsSandboxIsolate::EvaluateJavascript(
 // Refer to comment above EvaluateJavascript method. In addition, this method
 // checks for streaming failures.
 bool JsSandboxIsolate::EvaluateJavascriptWithFd(
-    JNIEnv* env,
     const int32_t fd,
     const int64_t length,
     const int64_t offset,
@@ -400,19 +409,16 @@ bool JsSandboxIsolate::EvaluateJavascriptWithFd(
 }
 
 // Called from Binder thread.
-void JsSandboxIsolate::DestroyNative(JNIEnv* env) {
+void JsSandboxIsolate::DestroyNative() {
   control_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&JsSandboxIsolate::DestroyWhenPossible,
                                 base::Unretained(this)));
 }
 
 // Called from Binder thread.
-bool JsSandboxIsolate::ProvideNamedData(
-    JNIEnv* env,
-    const base::android::JavaRef<jstring>& jname,
-    const int32_t fd,
-    const int32_t length) {
-  std::string name = ConvertJavaStringToUTF8(env, jname);
+bool JsSandboxIsolate::ProvideNamedData(const std::string& name,
+                                        const int32_t fd,
+                                        const int32_t length) {
   base::AutoLock hold(named_fd_lock_);
   FdWithLength fd_with_length(fd, length);
   return named_fd_.insert(std::make_pair(name, std::move(fd_with_length)))
@@ -420,7 +426,7 @@ bool JsSandboxIsolate::ProvideNamedData(
 }
 
 // Called from Binder thread.
-void JsSandboxIsolate::SetConsoleEnabled(JNIEnv* env, const bool enable) {
+void JsSandboxIsolate::SetConsoleEnabled(const bool enable) {
   control_task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(&JsSandboxIsolate::SetConsoleEnabledOnControlThread,
@@ -484,72 +490,10 @@ void JsSandboxIsolate::NotifyInitComplete() {
   isolate_init_complete = true;
 }
 
-// Called from control sequence.
-void JsSandboxIsolate::ConvertPromiseToArrayBufferInControlSequence(
-    std::string name,
-    std::unique_ptr<v8::Global<v8::ArrayBuffer>> array_buffer,
-    std::unique_ptr<v8::Global<v8::Promise::Resolver>> resolver) {
-  cancelable_task_tracker_->PostTask(
-      isolate_task_runner_.get(), FROM_HERE,
-      base::BindOnce(
-          &JsSandboxIsolate::ConvertPromiseToArrayBufferInIsolateSequence,
-          base::Unretained(this), std::move(name), std::move(array_buffer),
-          std::move(resolver)));
-}
-
-// Called from control sequence.
-//
-// The array_buffer's API must only be used from the isolate thread.
-void JsSandboxIsolate::ConvertPromiseToFailureInControlSequence(
-    std::string name,
-    std::unique_ptr<v8::Global<v8::ArrayBuffer>> array_buffer,
-    std::unique_ptr<v8::Global<v8::Promise::Resolver>> resolver,
-    std::string reason) {
-  cancelable_task_tracker_->PostTask(
-      isolate_task_runner_.get(), FROM_HERE,
-      base::BindOnce(
-          &JsSandboxIsolate::ConvertPromiseToFailureInIsolateSequence,
-          base::Unretained(this), std::move(name), std::move(array_buffer),
-          std::move(resolver), std::move(reason)));
-}
-
-// Called from Thread pool.
-//
-// The array_buffer's API must only be used from the isolate thread, but the
-// internal data (inner_buffer) may be accessed in whatever thread is currently
-// processing the task, so long as array_buffer remains alive.
-void JsSandboxIsolate::ConvertPromiseToArrayBufferInThreadPool(
-    base::ScopedFD fd,
-    ssize_t length,
-    std::string name,
-    std::unique_ptr<v8::Global<v8::ArrayBuffer>> array_buffer,
-    std::unique_ptr<v8::Global<v8::Promise::Resolver>> resolver,
-    void* inner_buffer) {
-  if (base::ReadFromFD(fd.get(), UNSAFE_TODO(base::span(
-                                     static_cast<char*>(inner_buffer),
-                                     base::checked_cast<size_t>(length))))) {
-    control_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            &JsSandboxIsolate::ConvertPromiseToArrayBufferInControlSequence,
-            base::Unretained(this), std::move(name), std::move(array_buffer),
-            std::move(resolver)));
-  } else {
-    std::string failure_reason = "Reading data failed.";
-    control_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            &JsSandboxIsolate::ConvertPromiseToFailureInControlSequence,
-            base::Unretained(this), std::move(name), std::move(array_buffer),
-            std::move(resolver), std::move(failure_reason)));
-  }
-}
 
 // Called from isolate thread.
 v8::Local<v8::ObjectTemplate> JsSandboxIsolate::CreateAndroidNamespaceTemplate(
     v8::Isolate* isolate) {
-  v8::Local<v8::ObjectTemplate> android_namespace_template =
-      v8::ObjectTemplate::New(isolate);
   v8::Local<v8::ObjectTemplate> android_object_template =
       v8::ObjectTemplate::New(isolate);
   android_object_template->Set(
@@ -563,8 +507,7 @@ v8::Local<v8::ObjectTemplate> JsSandboxIsolate::CreateAndroidNamespaceTemplate(
       gin::CreateFunctionTemplate(
           isolate, base::BindRepeating(&JsSandboxIsolate::GetNamedPort,
                                        base::Unretained(this))));
-  android_namespace_template->Set(isolate, "android", android_object_template);
-  return android_namespace_template;
+  return android_object_template;
 }
 
 // Called from isolate thread.
@@ -619,14 +562,13 @@ void JsSandboxIsolate::ReadFileDescriptorOnThread(
   JNIEnv* env = base::android::AttachCurrentThread();
 
   // check for error on the client side irrespective of errorCode
-  base::android::ScopedJavaLocalRef<jstring> error =
+  std::string error =
       android_webview::Java_JsSandboxIsolate_checkStreamingErrorAndClosePfd(
           env, pfd);
 
-  if (error) {
+  if (!error.empty()) {
     callback->ReportFileDescriptorIOFailedError(
-        base::StrCat({"Failed to read data from file descriptor: ",
-                      ConvertJavaStringToUTF8(env, error)}));
+        base::StrCat({"Failed to read data from file descriptor: ", error}));
     return;
   }
 
@@ -641,13 +583,12 @@ void JsSandboxIsolate::ReportFileDescriptorIOError(
   JNIEnv* env = base::android::AttachCurrentThread();
 
   // check for error on the client side irrespective of errorCode
-  base::android::ScopedJavaLocalRef<jstring> error =
+  std::string error =
       android_webview::Java_JsSandboxIsolate_checkStreamingErrorAndClosePfd(
           env, pfd);
 
-  if (error) {
-    errorMessage += base::StrCat(
-        {"; Application sent error: ", ConvertJavaStringToUTF8(env, error)});
+  if (!error.empty()) {
+    errorMessage += base::StrCat({"; Application sent error: ", error});
   }
 
   callback->ReportFileDescriptorIOFailedError(errorMessage);
@@ -681,13 +622,18 @@ void JsSandboxIsolate::InitializeIsolateOnThread() {
   isolate->SetOOMErrorHandler(&OOMErrorCallback, this);
   v8::HandleScope handle_scope(isolate);
 
-  v8::Local<v8::ObjectTemplate> android_template =
-      CreateAndroidNamespaceTemplate(isolate);
-  v8::Local<v8::Context> context =
-      v8::Context::New(isolate, nullptr, android_template);
+  v8::Local<v8::Context> context = v8::Context::New(isolate);
 
   context_holder_ = std::make_unique<gin::ContextHolder>(isolate);
   context_holder_->SetContext(context);
+
+  v8::Context::Scope context_scope(context);
+  v8::Local<v8::ObjectTemplate> android_template =
+      CreateAndroidNamespaceTemplate(isolate);
+  context->Global()
+      ->Set(context, gin::StringToV8(isolate, "android"),
+            android_template->NewInstance(context).ToLocalChecked())
+      .Check();
 
   control_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&JsSandboxIsolate::NotifyInitComplete,
@@ -801,41 +747,6 @@ void JsSandboxIsolate::PromiseRejectCallback(
       JsSandboxIsolateCallback::ErrorType::kJsEvaluationError, error_message);
 }
 
-// Called from isolate thread.
-void JsSandboxIsolate::ConvertPromiseToArrayBufferInIsolateSequence(
-    std::string name,
-    std::unique_ptr<v8::Global<v8::ArrayBuffer>> array_buffer,
-    std::unique_ptr<v8::Global<v8::Promise::Resolver>> resolver) {
-  v8::HandleScope handle_scope(isolate_holder_->isolate());
-  v8::Context::Scope scope(context_holder_->context());
-
-  resolver->Get(isolate_holder_->isolate())
-      ->Resolve(context_holder_->context(),
-                array_buffer->Get(isolate_holder_->isolate()))
-      .ToChecked();
-}
-
-// Called from isolate thread.
-//
-// We pass the array_buffer to the isolate thread so that it (or the handle)
-// only gets destructed from the isolate thread.
-void JsSandboxIsolate::ConvertPromiseToFailureInIsolateSequence(
-    std::string name,
-    std::unique_ptr<v8::Global<v8::ArrayBuffer>> array_buffer,
-    std::unique_ptr<v8::Global<v8::Promise::Resolver>> resolver,
-    std::string reason) {
-  v8::HandleScope handle_scope(isolate_holder_->isolate());
-  v8::Context::Scope scope(context_holder_->context());
-
-  // Allow array buffer to be garbage collectable before further V8 calls.
-  array_buffer = nullptr;
-
-  resolver->Get(isolate_holder_->isolate())
-      ->Reject(context_holder_->context(),
-               v8::Exception::Error(
-                   gin::StringToV8(isolate_holder_->isolate(), reason)))
-      .ToChecked();
-}
 
 // Called from isolate thread.
 void JsSandboxIsolate::ConsumeNamedDataAsArrayBuffer(gin::Arguments* args) {
@@ -900,22 +811,20 @@ void JsSandboxIsolate::ConsumeNamedDataAsArrayBuffer(gin::Arguments* args) {
 
   v8::Local<v8::ArrayBuffer> local_array_buffer =
       maybe_array_buffer.ToLocalChecked();
-  void* const inner_buffer = local_array_buffer->Data();
-  // V8 documentation provides no guarantees about the thread-safety of Globals
-  // - even move construction/destruction. Wrap it in a unique_ptr so that it
-  // can be treated as an opaque pointer until it's handed back to the isolate
-  // thread.
-  std::unique_ptr<v8::Global<v8::ArrayBuffer>> global_array_buffer(
-      std::make_unique<v8::Global<v8::ArrayBuffer>>(
-          isolate, std::move(local_array_buffer)));
-  base::ThreadPool::PostTask(
-      FROM_HERE, {base::MayBlock()},
-      base::BindOnce(&JsSandboxIsolate::ConvertPromiseToArrayBufferInThreadPool,
-                     base::Unretained(this), std::move(fd), length,
-                     std::move(name), std::move(global_array_buffer),
-                     std::make_unique<v8::Global<v8::Promise::Resolver>>(
-                         std::move(global_resolver)),
-                     inner_buffer));
+  gin::ArrayBuffer gin_array_buffer(local_array_buffer);
+  if (base::ReadFromFD(fd.get(),
+                       base::as_writable_chars(gin_array_buffer.span()))) {
+    global_resolver.Get(isolate_holder_->isolate())
+        ->Resolve(context_holder_->context(), local_array_buffer)
+        .ToChecked();
+  } else {
+    std::string reason = "Reading data failed.";
+    global_resolver.Get(isolate_holder_->isolate())
+        ->Reject(context_holder_->context(),
+                 v8::Exception::Error(
+                     gin::StringToV8(isolate_holder_->isolate(), reason)))
+        .ToChecked();
+  }
   args->Return(promise);
 }
 
@@ -957,7 +866,7 @@ void JsSandboxIsolate::GetNamedPort(gin::Arguments* args) {
   }
 }
 
-// Called from isolate thread.
+// Called from the isolate thread or a V8 worker thread.
 [[noreturn]] void JsSandboxIsolate::OOMErrorCallback(
     const char* location,
     const v8::OOMDetails& details,
@@ -982,20 +891,18 @@ void JsSandboxIsolate::ExternalMemoryLimitExceeded() {
   isolate_holder_->isolate()->TerminateExecution();
 }
 
-// Called from isolate thread.
+// Called from the isolate thread or a V8 worker thread.
 [[noreturn]] void JsSandboxIsolate::MemoryLimitExceeded() {
   ReportOutOfMemory();
   FreezeThread();
 }
 
-// Called from isolate thread
+// Called from the isolate thread or a V8 worker thread.
 void JsSandboxIsolate::ReportOutOfMemory() {
   LOG(ERROR) << "Isolate has OOMed";
 
+  const bool on_isolate_thread = isolate_task_runner_->BelongsToCurrentThread();
   const uint64_t memory_limit = uint64_t{isolate_max_heap_size_bytes_};
-  v8::HeapStatistics heap_statistics;
-  isolate_holder_->isolate()->GetHeapStatistics(&heap_statistics);
-  const uint64_t v8_heap_usage = heap_statistics.used_heap_size();
   // Note that we use our own memory accounting, and not V8's external memory
   // accounting, for non-heap usage. These numbers can differ, particularly as
   // our own memory accounting considers whole pages rather than just bytes.
@@ -1008,9 +915,17 @@ void JsSandboxIsolate::ReportOutOfMemory() {
   } else {
     details << "Memory limit not explicitly configured\n";
   }
-  details << "V8 heap usage: " << v8_heap_usage << " bytes\n";
+  if (on_isolate_thread) {
+    v8::HeapStatistics heap_statistics;
+    isolate_holder_->isolate()->GetHeapStatistics(&heap_statistics);
+    const uint64_t v8_heap_usage = heap_statistics.used_heap_size();
+    details << "V8 heap usage: " << v8_heap_usage << " bytes\n";
+  } else {
+    details << "Limit exceeded from a non-isolate thread\n";
+  }
   details << "Non-V8 heap usage: " << non_v8_heap_usage << " bytes\n";
   const std::string details_str = details.str();
+  LOG(ERROR) << details_str;
 
   JNIEnv* const env = base::android::AttachCurrentThread();
 
@@ -1018,33 +933,37 @@ void JsSandboxIsolate::ReportOutOfMemory() {
       android_webview::Java_JsSandboxIsolate_sendTermination(
           env, j_isolate_,
           static_cast<int32_t>(TerminationStatus::kMemoryLimitExceeded),
-          base::android::ConvertUTF8ToJavaString(env, details_str));
+          details_str);
   if (client_got_termination) {
     // Don't send any evaluation errors - the client will deal with them itself.
     return;
   }
 
-  bool client_notified_via_evaluation = false;
-  if (ongoing_evaluation_callbacks_.size() > 0) {
-    // It is safe to erase items from a std::set while iterating through it.
-    auto callback_it = ongoing_evaluation_callbacks_.begin();
-    while (callback_it != ongoing_evaluation_callbacks_.end()) {
-      UseCallback(*callback_it)
-          ->ReportError(
-              JsSandboxIsolateCallback::ErrorType::kMemoryLimitExceeded,
-              details_str);
-      callback_it++;
-    }
-    client_notified_via_evaluation = true;
+  // Some pre-stable clients do not support termination notifications and only
+  // support signaling OOMs via evaluation callbacks. Ensure the client was or
+  // can be notified through at least one mechanism, or crash the sandbox.
+  if (!on_isolate_thread) {
+    // The current thread is not allowed to touch ongoing_evaluation_callbacks_.
+    LOG(ERROR) << "Isolate ran out of memory on a non-isolate thread and the "
+               << "client does not support termination notifications.";
+    base::ImmediateCrash();
   }
 
-  // Some pre-stable clients do not support termination notifications and only
-  // support signaling OOMs via evaluation callbacks. Ensure the client has been
-  // notified through at least one mechanism.
-  CHECK(client_notified_via_evaluation)
-      << "Isolate ran out of memory but the client does not support "
-      << "termination notifications and there are no ongoing evaluations "
-      << "through which to signal an error.";
+  if (ongoing_evaluation_callbacks_.size() == 0) {
+    LOG(ERROR) << "Isolate ran out of memory but the client does not support "
+               << "termination notifications and there are no ongoing "
+               << "evaluations through which to signal an error.";
+    base::ImmediateCrash();
+  }
+
+  // It is safe to erase items from a std::set while iterating through it,
+  // provided the iterator is advanced before erasing the element.
+  auto callback_it = ongoing_evaluation_callbacks_.begin();
+  while (callback_it != ongoing_evaluation_callbacks_.end()) {
+    UseCallback(*(callback_it++))
+        ->ReportError(JsSandboxIsolateCallback::ErrorType::kMemoryLimitExceeded,
+                      details_str);
+  }
 }
 
 // Halt thread until process dies.
@@ -1058,7 +977,8 @@ void JsSandboxIsolate::ReportOutOfMemory() {
   // has accumulated up to this point. C++20's <stop_token> (not permitted in
   // Chromium at time of writing) may contribute to such a future solution.
 
-  base::ScopedAllowBaseSyncPrimitives allow_base_sync_primitives;
+  base::ScopedAllowBaseSyncPrimitivesOutsideBlockingScope
+      allow_base_sync_primitives;
   base::WaitableEvent().Wait();
   // Unreachable. Make sure the compiler understands that.
   base::ImmediateCrash();
@@ -1156,11 +1076,11 @@ void JsSandboxIsolate::SetConsoleEnabledOnIsolateThread(const bool enable) {
   EnableOrDisableInspectorAsNeeded();
 }
 
-const scoped_refptr<JsSandboxIsolateCallback>& JsSandboxIsolate::UseCallback(
+scoped_refptr<JsSandboxIsolateCallback> JsSandboxIsolate::UseCallback(
     const scoped_refptr<JsSandboxIsolateCallback>& callback) {
-  const size_t removed = ongoing_evaluation_callbacks_.erase(callback);
-  CHECK_EQ(removed, size_t{1});
-  return callback;
+  auto node = ongoing_evaluation_callbacks_.extract(callback);
+  CHECK(!node.empty());
+  return std::move(node.value());
 }
 
 // Called from isolate thread.
@@ -1194,7 +1114,6 @@ void JsSandboxIsolate::ProvideMessagePortOnIsolateThread(
 
 // Called from binder thread
 void JsSandboxIsolate::ProvideMessagePort(
-    JNIEnv* env,
     std::string name,
     const base::android::JavaRef<jobject>& j_message_port) {
   isolate_task_runner_->PostTask(
@@ -1223,8 +1142,43 @@ JsSandboxMemoryBudget* JsSandboxIsolate::GetMemoryBudget() {
   return memory_budget_.get();
 }
 
-static void JNI_JsSandboxIsolate_InitializeEnvironment(JNIEnv* env) {
+// This method is called on the Android main looper once per process.
+static void JNI_JsSandboxIsolate_InitializeEnvironment() {
+  // This process does not initialize ContentMain, so PartitionAlloc has to be
+  // configured here. See crbug.com/570542820.
+  //
+  // PartitionAllocSupport CHECKs that the process type matches the --type
+  // switch, so give this process its own type.
+  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
+      kProcessTypeSwitch, kJsSandboxProcessType);
+  base::allocator::PartitionAllocSupport* partition_alloc_support =
+      base::allocator::PartitionAllocSupport::Get();
+  partition_alloc_support->ReconfigureEarlyish(kJsSandboxProcessType);
+
+  // FeatureList should be initialized before PartitionAlloc is reconfigured.
+  // All features keep their default state except for memory tagging.
+  // Memory tagging is kept OFF to maintain the same behavior as WebView.
+  base::FeatureList::InitInstance(
+      /*enable_features=*/"", /*disable_features=*/"",
+      {{std::cref(base::features::kPartitionAllocMemoryTagging),
+        base::FeatureList::OVERRIDE_DISABLE_FEATURE}});
+  // There is some special handling for known process types. Since this is not
+  // a process type known to the callee, it triggers the default configuration
+  // which is reasonable for this process. BackupRefPtr is enabled nevertheless.
+  partition_alloc_support->ReconfigureAfterFeatureListInit(
+      kJsSandboxProcessType);
+
+  // Bind a Chromium task runner to the service's main thread.
+  // ReconfigureAfterTaskRunnerInit() needs a task runner on the calling thread
+  // which in this case is the main thread.
+  static base::NoDestructor<base::SingleThreadTaskExecutor> main_task_executor(
+      base::MessagePumpType::JAVA);
+  // ReconfigureAfterTaskRunnerInit() posts to the ThreadPool, so the ThreadPool
+  // must be started before it.
   base::ThreadPoolInstance::CreateAndStartWithDefaultParams("JsSandboxIsolate");
+  partition_alloc_support->ReconfigureAfterTaskRunnerInit(
+      kJsSandboxProcessType);
+
 #if ICU_UTIL_DATA_IMPL == ICU_UTIL_DATA_FILE
   // Since we don't go through ContentMain, and we aren't a "browser" process,
   // we don't get ICU initialized for us, so we must do this ourselves.
@@ -1238,7 +1192,6 @@ static void JNI_JsSandboxIsolate_InitializeEnvironment(JNIEnv* env) {
 }
 
 static int64_t JNI_JsSandboxIsolate_CreateNativeJsSandboxIsolateWrapper(
-    JNIEnv* env,
     const base::android::JavaRef<jobject>& j_sandbox_isolate,
     int64_t max_heap_size_bytes) {
   CHECK_GE(max_heap_size_bytes, 0);

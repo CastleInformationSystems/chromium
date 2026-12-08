@@ -12,6 +12,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/strcat.h"
 #include "base/test/scoped_feature_list.h"
+#include "build/buildflag.h"
 #include "net/base/features.h"
 #include "net/base/host_port_pair.h"
 #include "net/base/network_anonymization_key.h"
@@ -21,6 +22,7 @@
 #include "net/base/schemeful_site.h"
 #include "net/dns/public/secure_dns_policy.h"
 #include "net/http/http_proxy_connect_job.h"
+#include "net/net_buildflags.h"
 #include "net/socket/connect_job_factory.h"
 #include "net/socket/next_proto.h"
 #include "net/socket/socks_connect_job.h"
@@ -365,7 +367,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpEndpoint) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<TransportSocketParams> transport_socket_params =
       ExpectTransportSocketParams(params);
@@ -385,7 +388,8 @@ TEST_P(ConnectJobParamsFactoryTest, UnencryptedEndpointWithoutScheme) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<TransportSocketParams> transport_socket_params =
       ExpectTransportSocketParams(params);
@@ -409,7 +413,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpoint) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SSLSocketParams> ssl_socket_params =
       ExpectSSLSocketParams(params);
@@ -439,7 +444,8 @@ TEST_P(ConnectJobParamsFactoryTest, EncryptedEndpointWithoutScheme) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SSLSocketParams> ssl_socket_params =
       ExpectSSLSocketParams(params);
@@ -468,7 +474,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaHttpsProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<HttpProxySocketParams> http_proxy_socket_params =
       ExpectHttpProxySocketParams(params);
@@ -495,12 +502,13 @@ TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaHttpsProxy) {
       AlpnProtoStringsForMode(alpn_mode()));
 }
 
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 // A connection to an HTTP endpoint via an QUIC proxy sets up an
 // HttpProxySocketParams, wrapping almost-unused SSLSocketParams, intending to
 // use GET to the proxy. This is not tunneled.
 TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaQuicProxy) {
   const url::SchemeHostPort kEndpoint(url::kHttpScheme, "test", 82);
-  ProxyChain proxy_chain = ProxyChain::ForIpProtection({
+  ProxyChain proxy_chain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC, "proxy",
                                          443),
   });
@@ -509,7 +517,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaQuicProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   auto http_proxy_socket_params = ExpectHttpProxySocketParams(params);
   SSLConfig quic_ssl_config = SSLConfigForProxy(proxy_chain, 0);
@@ -520,6 +529,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaQuicProxy) {
       HostPortPair::FromSchemeHostPort(kEndpoint), proxy_chain,
       /*proxy_chain_index=*/0, tunnel, kEndpointNak, secure_dns_policy());
 }
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 
 // A connection to an HTTPS endpoint via an HTTPS proxy,
 // sets up an SSLSocketParams, wrapping HttpProxySocketParams, wrapping
@@ -538,7 +548,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SSLSocketParams> endpoint_ssl_socket_params =
       ExpectSSLSocketParams(params);
@@ -573,6 +584,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxy) {
       AlpnProtoStringsForMode(alpn_mode()));
 }
 
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 // A connection to an HTTPS endpoint via a QUIC proxy,
 // sets up an SSLSocketParams, wrapping HttpProxySocketParams, wrapping
 // SSLSocketParams. This is always tunneled.
@@ -583,7 +595,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaQuicProxy) {
   }
 
   const url::SchemeHostPort kEndpoint(url::kHttpsScheme, "test", 82);
-  ProxyChain proxy_chain = ProxyChain::ForIpProtection({
+  ProxyChain proxy_chain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC, "proxy",
                                          443),
   });
@@ -592,7 +604,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaQuicProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   auto endpoint_ssl_socket_params = ExpectSSLSocketParams(params);
   SSLConfig endpoint_ssl_config = SSLConfigForEndpoint(proxy_chain, 1);
@@ -610,6 +623,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaQuicProxy) {
       /*proxy_chain_index=*/0,
       /*tunnel=*/true, kEndpointNak, secure_dns_policy());
 }
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 
 // A connection to an HTTPS endpoint via an HTTP proxy
 // sets up an SSLSocketParams, wrapping HttpProxySocketParams, wrapping
@@ -627,7 +641,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SSLSocketParams> endpoint_ssl_socket_params =
       ExpectSSLSocketParams(params);
@@ -666,7 +681,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaSOCKSProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SOCKSSocketParams> socks_socket_params =
       ExpectSOCKSSocketParams(params);
@@ -699,7 +715,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaSOCKSProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SSLSocketParams> endpoint_ssl_socket_params =
       ExpectSSLSocketParams(params);
@@ -723,11 +740,12 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaSOCKSProxy) {
       HostPortPair("proxy", 999), secure_dns_policy(), kProxyDnsNak, {});
 }
 
+#if BUILDFLAG(ENABLE_BRACKETED_PROXY_URIS)
 // A connection to an HTTP endpoint via a two-proxy HTTPS chain
 // sets up the required parameters.
 TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaHttpsProxyViaHttpsProxy) {
   const url::SchemeHostPort kEndpoint(url::kHttpScheme, "test", 82);
-  ProxyChain proxy_chain = ProxyChain::ForIpProtection({
+  ProxyChain proxy_chain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_HTTPS, "proxya",
                                          443),
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_HTTPS, "proxyb",
@@ -738,7 +756,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpEndpointViaHttpsProxyViaHttpsProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<HttpProxySocketParams> http_proxy_socket_params_b =
       ExpectHttpProxySocketParams(params);
@@ -793,7 +812,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxyViaHttpsProxy) {
   }
 
   const url::SchemeHostPort kEndpoint(url::kHttpsScheme, "test", 82);
-  ProxyChain proxy_chain = ProxyChain::ForIpProtection({
+  ProxyChain proxy_chain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_HTTPS, "proxya",
                                          443),
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_HTTPS, "proxyb",
@@ -804,7 +823,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxyViaHttpsProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SSLSocketParams> endpoint_ssl_socket_params =
       ExpectSSLSocketParams(params);
@@ -858,6 +878,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxyViaHttpsProxy) {
       AlpnProtoStringsForMode(alpn_mode()));
 }
 
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 // A connection to an HTTPS endpoint via a two-proxy chain mixing QUIC and HTTPS
 // sets up the required parameters.
 TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxyViaQuicProxy) {
@@ -867,7 +888,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxyViaQuicProxy) {
   }
 
   const url::SchemeHostPort kEndpoint(url::kHttpsScheme, "test", 82);
-  ProxyChain proxy_chain = ProxyChain::ForIpProtection({
+  ProxyChain proxy_chain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC, "proxya",
                                          443),
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_HTTPS, "proxyb",
@@ -878,7 +899,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaHttpsProxyViaQuicProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<SSLSocketParams> endpoint_ssl_socket_params =
       ExpectSSLSocketParams(params);
@@ -925,7 +947,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaQuicProxyViaQuicProxy) {
   }
 
   const url::SchemeHostPort kEndpoint(url::kHttpsScheme, "test", 82);
-  ProxyChain proxy_chain = ProxyChain::ForIpProtection({
+  ProxyChain proxy_chain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC, "proxya",
                                          443),
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC, "proxyb",
@@ -936,7 +958,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaQuicProxyViaQuicProxy) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   auto endpoint_ssl_socket_params = ExpectSSLSocketParams(params);
   SSLConfig endpoint_ssl_config = SSLConfigForEndpoint(proxy_chain, 2);
@@ -965,7 +988,7 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaMixedProxyChain) {
   }
 
   const url::SchemeHostPort kEndpoint(url::kHttpsScheme, "test", 82);
-  ProxyChain proxy_chain = ProxyChain::ForIpProtection({
+  ProxyChain proxy_chain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC, "proxya",
                                          443),
       ProxyServer::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC, "proxyb",
@@ -980,7 +1003,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaMixedProxyChain) {
       /*allowed_bad_certs=*/{}, alpn_mode(),
       /*force_tunnel=*/false, privacy_mode(), OnHostResolutionCallback(),
       kEndpointNak, secure_dns_policy(), disable_cert_network_fetches(),
-      &common_connect_job_params_, kProxyDnsNak);
+      &common_connect_job_params_, kProxyDnsNak,
+      handles::kInvalidNetworkHandle);
 
   auto endpoint_ssl_socket_params = ExpectSSLSocketParams(params);
   SSLConfig endpoint_ssl_config = SSLConfigForEndpoint(proxy_chain, 4);
@@ -1034,6 +1058,8 @@ TEST_P(ConnectJobParamsFactoryTest, HttpsEndpointViaMixedProxyChain) {
       /*proxy_chain_index=*/1,
       /*tunnel=*/true, NetworkAnonymizationKey(), secure_dns_policy());
 }
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
+#endif  // BUILDFLAG(ENABLE_BRACKETED_PROXY_URIS)
 
 INSTANTIATE_TEST_SUITE_P(
     All,

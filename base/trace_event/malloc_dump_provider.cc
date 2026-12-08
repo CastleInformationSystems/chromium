@@ -5,6 +5,7 @@
 #include "base/trace_event/malloc_dump_provider.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <unordered_map>
 
@@ -23,6 +24,7 @@
 
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC)
 #include "partition_alloc/bucket_lookup.h"           // nogncheck
+#include "partition_alloc/in_slot_metadata.h"        // nogncheck
 #include "partition_alloc/partition_alloc_config.h"  // nogncheck
 #endif
 
@@ -40,6 +42,7 @@
 #endif
 
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+#include "base/memory/sanitized_object.h"
 #include "base/no_destructor.h"
 #include "partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.h"
 #endif
@@ -57,52 +60,76 @@ namespace {
 // `MallocDumpProvider::OnMemoryDump`. This involves traversing the free list
 // which is expensive.
 BASE_FEATURE(kMallocDumpProviderPopulateDiscardableBytes,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
 
 #if BUILDFLAG(IS_WIN)
-// A structure containing some information about a given heap.
-struct WinHeapInfo {
-  size_t committed_size;
-  size_t uncommitted_size;
-  size_t allocated_size;
-  size_t block_count;
-};
-
-// NOTE: crbug.com/665516
-// Unfortunately, there is no safe way to collect information from secondary
-// heaps due to limitations and racy nature of this piece of WinAPI.
-void WinHeapMemoryDumpImpl(WinHeapInfo* crt_heap_info) {
-  // Iterate through whichever heap our CRT is using.
-  HANDLE crt_heap = reinterpret_cast<HANDLE>(_get_heap_handle());
-  ::HeapLock(crt_heap);
+internal::WinHeapInfo WinHeapInfoFromHandle(HANDLE heap_handle) {
+  internal::WinHeapInfo info;
+  ::HeapLock(heap_handle);
   PROCESS_HEAP_ENTRY heap_entry;
   heap_entry.lpData = nullptr;
-  // Walk over all the entries in the main heap.
-  while (::HeapWalk(crt_heap, &heap_entry) != FALSE) {
+
+  // HeapWalk emits a PROCESS_HEAP_REGION header before the blocks inside
+  // that region; large VirtualAlloc-backed allocations have no header and
+  // appear as orphan busy entries. See:
+  // https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-process_heap_entry
+  uintptr_t last_region_start = 0;
+  uintptr_t last_region_end = 0;
+
+  while (::HeapWalk(heap_handle, &heap_entry) != FALSE) {
+    const uintptr_t entry_addr = reinterpret_cast<uintptr_t>(heap_entry.lpData);
     if ((heap_entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0) {
-      crt_heap_info->allocated_size += heap_entry.cbData;
-      crt_heap_info->block_count++;
+      info.allocated_size += heap_entry.cbData;
+      info.block_count++;
+      if (entry_addr < last_region_start || entry_addr >= last_region_end) {
+        // Large allocations are returned by HeapWalk as orphan busy entries
+        // outside any PROCESS_HEAP_REGION. They are always committed since
+        // HeapAlloc never returns uncommitted memory.
+        info.committed_size +=
+            static_cast<size_t>(heap_entry.cbData) + heap_entry.cbOverhead;
+      }
     } else if ((heap_entry.wFlags & PROCESS_HEAP_REGION) != 0) {
-      crt_heap_info->committed_size += heap_entry.Region.dwCommittedSize;
-      crt_heap_info->uncommitted_size += heap_entry.Region.dwUnCommittedSize;
+      // dwCommittedSize / dwUnCommittedSize are documented as optional and
+      // reported as zero when unavailable. When their sum does not match
+      // cbData, fall back to treating the full reserved range as committed
+      // so the dump does not under-report.
+      if (heap_entry.Region.dwCommittedSize +
+              heap_entry.Region.dwUnCommittedSize ==
+          heap_entry.cbData) {
+        info.committed_size += heap_entry.Region.dwCommittedSize;
+        info.uncommitted_size += heap_entry.Region.dwUnCommittedSize;
+      } else {
+        info.committed_size += heap_entry.cbData;
+      }
+      last_region_start = entry_addr;
+      last_region_end = entry_addr + heap_entry.cbData;
     }
   }
-  CHECK(::HeapUnlock(crt_heap) == TRUE);
+  CHECK(::HeapUnlock(heap_handle) == TRUE);
+
+  return info;
 }
 
 void ReportWinHeapStats(MemoryDumpLevelOfDetail level_of_detail,
-                        ProcessMemoryDump* pmd,
+                        MemoryAllocatorDump* win_heap_dump,
+                        MemoryAllocatorDump* win_heap_objects_dump,
                         size_t* total_virtual_size,
                         size_t* resident_size,
                         size_t* allocated_objects_size,
-                        size_t* allocated_objects_count) {
+                        size_t* allocated_objects_count,
+                        size_t* wasted_size) {
   // This is too expensive on Windows, crbug.com/780735.
   if (level_of_detail == MemoryDumpLevelOfDetail::kDetailed) {
-    WinHeapInfo main_heap_info = {};
-    WinHeapMemoryDumpImpl(&main_heap_info);
-    *total_virtual_size +=
+    // NOTE: crbug.com/665516. Unfortunately, there is no safe way to collect
+    // information from secondary heaps due to limitations and racy nature of
+    // this piece of WinAPI. Walk only whichever heap our CRT is using.
+    auto main_heap_info =
+        WinHeapInfoFromHandle(reinterpret_cast<HANDLE>(_get_heap_handle()));
+
+    size_t virtual_size =
         main_heap_info.committed_size + main_heap_info.uncommitted_size;
+    *total_virtual_size += virtual_size;
     // Resident size is approximated with committed heap size. Note that it is
     // possible to do this with better accuracy on windows by intersecting the
     // working set with the virtual memory ranges occuipied by the heap. It's
@@ -111,13 +138,92 @@ void ReportWinHeapStats(MemoryDumpLevelOfDetail level_of_detail,
     *allocated_objects_size += main_heap_info.allocated_size;
     *allocated_objects_count += main_heap_info.block_count;
 
-    if (pmd) {
-      MemoryAllocatorDump* win_heap_dump =
-          pmd->CreateAllocatorDump("malloc/win_heap");
+    // Committed bytes not handed out to a live allocation: free blocks on the
+    // heap's free lists, block headers and alignment padding.
+    size_t wasted = 0;
+    if (main_heap_info.committed_size >= main_heap_info.allocated_size) {
+      wasted = main_heap_info.committed_size - main_heap_info.allocated_size;
+    }
+    *wasted_size = wasted;
+
+    // `size` is the resident footprint of the heap. Its objects are reported
+    // by `win_heap_objects_dump`, or by the pool where there is none.
+    if (win_heap_dump) {
       win_heap_dump->AddScalar(MemoryAllocatorDump::kNameSize,
                                MemoryAllocatorDump::kUnitsBytes,
+                               main_heap_info.committed_size);
+      win_heap_dump->AddScalar("virtual_committed_size",
+                               MemoryAllocatorDump::kUnitsBytes,
+                               main_heap_info.committed_size);
+      win_heap_dump->AddScalar("virtual_size", MemoryAllocatorDump::kUnitsBytes,
+                               virtual_size);
+      win_heap_dump->AddScalar("allocated_objects_size",
+                               MemoryAllocatorDump::kUnitsBytes,
                                main_heap_info.allocated_size);
+      win_heap_dump->AddScalar("wasted", MemoryAllocatorDump::kUnitsBytes,
+                               wasted);
+      win_heap_dump->AddScalar(
+          "fragmentation", "percent",
+          main_heap_info.committed_size == 0
+              ? 0
+              : uint64_t{100} * wasted / main_heap_info.committed_size);
     }
+    if (win_heap_objects_dump) {
+      win_heap_objects_dump->AddScalar(MemoryAllocatorDump::kNameSize,
+                                       MemoryAllocatorDump::kUnitsBytes,
+                                       main_heap_info.allocated_size);
+      win_heap_objects_dump->AddScalar(MemoryAllocatorDump::kNameObjectCount,
+                                       MemoryAllocatorDump::kUnitsObjects,
+                                       main_heap_info.block_count);
+    }
+  }
+}
+
+// Reports the WinHeap into its own dumps, whether or not PartitionAlloc is the
+// malloc implementation: WinHeap backs malloc in one configuration and the CRT
+// in the other, and the dumps should not depend on which.
+void ReportWinHeap(ProcessMemoryDump* pmd,
+                   MemoryDumpLevelOfDetail level_of_detail,
+                   size_t* total_virtual_size,
+                   size_t* resident_size,
+                   size_t* allocated_objects_size,
+                   size_t* allocated_objects_count,
+                   size_t* excluded_waste) {
+  MemoryAllocatorDump* win_heap_dump = nullptr;
+  MemoryAllocatorDump* win_heap_objects_dump = nullptr;
+  if (level_of_detail == MemoryDumpLevelOfDetail::kDetailed) {
+    win_heap_dump = pmd->CreateAllocatorDump(MallocDumpProvider::kWinHeap);
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+    // The objects allocated out of the WinHeap are accounted for under the
+    // system allocator pool, and reported as suballocated from the WinHeap
+    // dump. That keeps malloc/win_heap's effective size down to the part of the
+    // heap which is not already accounted for by malloc/allocated_objects. An
+    // ownership edge out of malloc/allocated_objects would not scale to several
+    // backends, as an allocator dump can only own a single target.
+    // Without PartitionAlloc-as-malloc, the pool is the WinHeap objects dump
+    // instead, see AttributeAllocatedObjectsPool().
+    win_heap_objects_dump =
+        pmd->CreateAllocatorDump(MallocDumpProvider::kWinHeapAllocatedObjects);
+    pmd->AddSuballocation(win_heap_objects_dump->guid(),
+                          MallocDumpProvider::kWinHeap);
+#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+  }
+
+  size_t wasted = 0;
+  ReportWinHeapStats(level_of_detail, win_heap_dump, win_heap_objects_dump,
+                     total_virtual_size, resident_size, allocated_objects_size,
+                     allocated_objects_count, &wasted);
+
+  // The wasted bytes are reported as a child of the WinHeap dump, so that
+  // malloc/win_heap accounts for the whole committed heap: its allocated
+  // objects, suballocated from it, plus what the heap holds but has not
+  // handed out.
+  if (win_heap_dump && wasted > 0) {
+    MemoryAllocatorDump* win_heap_waste_dump = pmd->CreateAllocatorDump(
+        win_heap_dump->absolute_name() + "/metadata_fragmentation_caches");
+    win_heap_waste_dump->AddScalar(MemoryAllocatorDump::kNameSize,
+                                   MemoryAllocatorDump::kUnitsBytes, wasted);
+    *excluded_waste += wasted;
   }
 }
 #endif  // BUILDFLAG(IS_WIN)
@@ -127,6 +233,8 @@ void ReportPartitionAllocStats(ProcessMemoryDump* pmd,
                                MemoryDumpLevelOfDetail level_of_detail,
                                size_t* total_virtual_size,
                                size_t* resident_size,
+                               size_t* committed_size,
+                               size_t* wasted_size,
                                size_t* allocated_objects_size,
                                size_t* allocated_objects_count,
                                uint64_t* syscall_count,
@@ -152,8 +260,18 @@ void ReportPartitionAllocStats(ProcessMemoryDump* pmd,
                                   &partition_stats_dumper);
   }
 
-  *total_virtual_size += partition_stats_dumper.total_resident_bytes();
+  // Obtain information from an allocator for leaked security object.
+  auto* leaked_security_object_allocator =
+      base::internal::LeakedSecurityObjectAllocator();
+  leaked_security_object_allocator->DumpStats("leaked", is_light_dump,
+                                              populate_discardable_bytes,
+                                              &partition_stats_dumper);
+
+  // virtual_size is address space, not resident memory.
+  *total_virtual_size += partition_stats_dumper.total_mmapped_bytes();
   *resident_size += partition_stats_dumper.total_resident_bytes();
+  *committed_size += partition_stats_dumper.total_committed_bytes();
+  *wasted_size += partition_stats_dumper.total_wasted_bytes();
   *allocated_objects_size += partition_stats_dumper.total_active_bytes();
   *allocated_objects_count += partition_stats_dumper.total_active_count();
   *syscall_count += partition_stats_dumper.syscall_count();
@@ -163,6 +281,11 @@ void ReportPartitionAllocStats(ProcessMemoryDump* pmd,
   *cumulative_brp_quarantined_count +=
       partition_stats_dumper.cumulative_brp_quarantined_count();
 #endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+
+  if (!is_light_dump) {
+    partition_alloc::PartitionRoot::DumpIntendedLeakStats(
+        &partition_stats_dumper);
+  }
 }
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
 
@@ -194,6 +317,7 @@ void ReportAppleAllocStats(size_t* total_virtual_size,
     (!PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) && !BUILDFLAG(IS_WIN) &&    \
      !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA))
 void ReportMallinfoStats(ProcessMemoryDump* pmd,
+                         MemoryDumpLevelOfDetail level_of_detail,
                          size_t* total_virtual_size,
                          size_t* resident_size,
                          size_t* allocated_objects_size,
@@ -211,19 +335,59 @@ void ReportMallinfoStats(ProcessMemoryDump* pmd,
   // In case of Android's jemalloc |arena| is 0 and the outer pages size is
   // reported by |hblkhd|. In case of dlmalloc the total is given by
   // |arena| + |hblkhd|. For more details see link: http://goo.gl/fMR8lF.
-  *total_virtual_size += checked_cast<size_t>(info.arena + info.hblkhd);
-  size_t total_allocated_size = checked_cast<size_t>(info.uordblks);
-  *resident_size += total_allocated_size;
-
+  const size_t held_size = checked_cast<size_t>(info.arena + info.hblkhd);
   // Total allocated space is given by |uordblks|.
+  const size_t total_allocated_size = checked_cast<size_t>(info.uordblks);
+  *total_virtual_size += held_size;
+  // mallinfo(3) has no resident figure, and the held bytes include pages the
+  // allocator has already released with madvise(), so only the live objects
+  // are taken to be resident. This underestimates the footprint.
+  *resident_size += total_allocated_size;
   *allocated_objects_size += total_allocated_size;
 
-  if (pmd) {
-    MemoryAllocatorDump* sys_alloc_dump =
-        pmd->CreateAllocatorDump("malloc/sys_malloc");
-    sys_alloc_dump->AddScalar(MemoryAllocatorDump::kNameSize,
-                              MemoryAllocatorDump::kUnitsBytes,
-                              total_allocated_size);
+  // Held bytes not handed out to a live allocation: free lists, block headers,
+  // alignment padding and released pages. Not part of the footprint above.
+  const size_t wasted =
+      held_size >= total_allocated_size ? held_size - total_allocated_size : 0;
+
+  if (!pmd) {
+    return;
+  }
+
+  MemoryAllocatorDump* sys_malloc_dump =
+      pmd->CreateAllocatorDump(MallocDumpProvider::kSysMalloc);
+  sys_malloc_dump->AddScalar(MemoryAllocatorDump::kNameSize,
+                             MemoryAllocatorDump::kUnitsBytes,
+                             total_allocated_size);
+  sys_malloc_dump->AddScalar("virtual_size", MemoryAllocatorDump::kUnitsBytes,
+                             held_size);
+  sys_malloc_dump->AddScalar("virtual_committed_size",
+                             MemoryAllocatorDump::kUnitsBytes, held_size);
+  sys_malloc_dump->AddScalar("allocated_objects_size",
+                             MemoryAllocatorDump::kUnitsBytes,
+                             total_allocated_size);
+  sys_malloc_dump->AddScalar("wasted", MemoryAllocatorDump::kUnitsBytes,
+                             wasted);
+  sys_malloc_dump->AddScalar(
+      "fragmentation", "percent",
+      held_size == 0 ? 0 : uint64_t{100} * wasted / held_size);
+
+  MemoryAllocatorDump* sys_malloc_objects_dump =
+      pmd->CreateAllocatorDump(MallocDumpProvider::kSysMallocAllocatedObjects);
+  sys_malloc_objects_dump->AddScalar(MemoryAllocatorDump::kNameSize,
+                                     MemoryAllocatorDump::kUnitsBytes,
+                                     total_allocated_size);
+  pmd->AddSuballocation(sys_malloc_objects_dump->guid(),
+                        MallocDumpProvider::kSysMalloc);
+  if (level_of_detail == MemoryDumpLevelOfDetail::kBackground) {
+    // AddSuballocation() creates no dumps at all in background mode. Without an
+    // edge of its own the objects would be counted once here and once under
+    // malloc/sys_malloc, inflating the malloc-wide total, so own the sys_malloc
+    // dump directly instead. Each backend's objects dump owns its own backend,
+    // so this still scales to several backends, unlike a single edge out of
+    // malloc/allocated_objects.
+    pmd->AddOwnershipEdge(sys_malloc_objects_dump->guid(),
+                          sys_malloc_dump->guid());
   }
 }
 #endif
@@ -294,6 +458,21 @@ void ReportPartitionAllocSchedulerLoopQuarantineStats(
 }
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC)
 
+// Where other providers suballocate from the pool itself, the pool is the
+// WinHeap objects dump, so suballocate it from the heap like the other objects
+// dumps are from their backend.
+void AttributeAllocatedObjectsPool(
+    ProcessMemoryDump* pmd,
+    MemoryAllocatorDump* allocated_objects_dump) {
+#if BUILDFLAG(IS_WIN) && !PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+  // Only reported at kDetailed level of detail.
+  if (pmd->GetAllocatorDump(MallocDumpProvider::kWinHeap)) {
+    pmd->AddSuballocation(allocated_objects_dump->guid(),
+                          MallocDumpProvider::kWinHeap);
+  }
+#endif  // BUILDFLAG(IS_WIN) && !PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+}
+
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
 void ReportExtremeLightweightDetectorQuarantineStats(
     MemoryAllocatorDump* dump,
@@ -312,8 +491,46 @@ void ReportExtremeLightweightDetectorQuarantineStats(
 
 }  // namespace
 
+#if BUILDFLAG(IS_WIN)
+namespace internal {
+
+WinHeapInfo WinHeapInfo::FromHandleForTesting(void* heap) {
+  HANDLE heap_handle = static_cast<HANDLE>(heap);
+  return WinHeapInfoFromHandle(heap_handle);
+}
+
+}  // namespace internal
+#endif  // BUILDFLAG(IS_WIN)
+
 // static
 const char MallocDumpProvider::kAllocatedObjects[] = "malloc/allocated_objects";
+const char MallocDumpProvider::kSuballocationTarget[] =
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+    "malloc/allocated_objects/partitions";
+#elif !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA)
+    // mallinfo(3) is the only backend, see ReportMallinfoStats().
+    "malloc/allocated_objects/sys_malloc";
+#else
+    // The pool, the only objects dump reported at every level of detail: the
+    // WinHeap one is kDetailed-only, Apple reports no backend dump, and
+    // Fuchsia reports nothing.
+    "malloc/allocated_objects";
+#endif
+const char MallocDumpProvider::kSysMalloc[] = "malloc/sys_malloc";
+const char MallocDumpProvider::kSysMallocAllocatedObjects[] =
+    "malloc/allocated_objects/sys_malloc";
+
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+const char MallocDumpProvider::kPartitions[] = "malloc/partitions";
+const char MallocDumpProvider::kPartitionsAllocatedObjects[] =
+    "malloc/allocated_objects/partitions";
+#endif
+
+#if BUILDFLAG(IS_WIN)
+const char MallocDumpProvider::kWinHeap[] = "malloc/win_heap";
+const char MallocDumpProvider::kWinHeapAllocatedObjects[] =
+    "malloc/allocated_objects/win_heap";
+#endif
 
 // static
 MallocDumpProvider* MallocDumpProvider::GetInstance() {
@@ -361,43 +578,59 @@ bool MallocDumpProvider::OnMemoryDump(const MemoryDumpArgs& args,
   uint64_t syscall_count = 0;
   size_t cumulative_brp_quarantined_size = 0;
   size_t cumulative_brp_quarantined_count = 0;
+  // Waste already reported under a backend dump, and which therefore must not
+  // be reported again in malloc/metadata_fragmentation_caches.
+  size_t excluded_waste = 0;
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
   uint64_t pa_only_resident_size;
   uint64_t pa_only_allocated_objects_size;
+  uint64_t pa_only_virtual_size;
+  size_t pa_only_committed_size = 0;
+  size_t pa_only_wasted_size = 0;
 #endif
 
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
   ReportPartitionAllocStats(
       pmd, args.level_of_detail, &total_virtual_size, &resident_size,
-      &allocated_objects_size, &allocated_objects_count, &syscall_count,
+      &pa_only_committed_size, &pa_only_wasted_size, &allocated_objects_size,
+      &allocated_objects_count, &syscall_count,
       &cumulative_brp_quarantined_size, &cumulative_brp_quarantined_count);
 
   pa_only_resident_size = resident_size;
   pa_only_allocated_objects_size = allocated_objects_size;
+  pa_only_virtual_size = total_virtual_size;
+  // Each partition reports its resident size, so the resident bytes not handed
+  // out to a live allocation are already part of the malloc/partitions subtree.
+  // This is not the reported `wasted`, which is relative to committed memory.
+  if (pa_only_resident_size >= pa_only_allocated_objects_size) {
+    excluded_waste += pa_only_resident_size - pa_only_allocated_objects_size;
+  }
 
   // Even when PartitionAlloc is used, WinHeap / System malloc is still used as
   // well, report its statistics.
 #if BUILDFLAG(IS_ANDROID)
-  ReportMallinfoStats(pmd, &total_virtual_size, &resident_size,
-                      &allocated_objects_size, &allocated_objects_count);
+  ReportMallinfoStats(pmd, args.level_of_detail, &total_virtual_size,
+                      &resident_size, &allocated_objects_size,
+                      &allocated_objects_count);
 #elif BUILDFLAG(IS_WIN)
-  ReportWinHeapStats(args.level_of_detail, pmd, &total_virtual_size,
-                     &resident_size, &allocated_objects_size,
-                     &allocated_objects_count);
+  ReportWinHeap(pmd, args.level_of_detail, &total_virtual_size, &resident_size,
+                &allocated_objects_size, &allocated_objects_count,
+                &excluded_waste);
 #endif  // BUILDFLAG(IS_ANDROID), BUILDFLAG(IS_WIN)
 
 #elif BUILDFLAG(IS_APPLE)
   ReportAppleAllocStats(&total_virtual_size, &resident_size,
                         &allocated_objects_size);
 #elif BUILDFLAG(IS_WIN)
-  ReportWinHeapStats(args.level_of_detail, nullptr, &total_virtual_size,
-                     &resident_size, &allocated_objects_size,
-                     &allocated_objects_count);
+  ReportWinHeap(pmd, args.level_of_detail, &total_virtual_size, &resident_size,
+                &allocated_objects_size, &allocated_objects_count,
+                &excluded_waste);
 #elif BUILDFLAG(IS_FUCHSIA)
 // TODO(fuchsia): Port, see https://crbug.com/706592.
 #else
-  ReportMallinfoStats(/*pmd=*/nullptr, &total_virtual_size, &resident_size,
-                      &allocated_objects_size, &allocated_objects_count);
+  ReportMallinfoStats(pmd, args.level_of_detail, &total_virtual_size,
+                      &resident_size, &allocated_objects_size,
+                      &allocated_objects_count);
 #endif
 
   MemoryAllocatorDump* outer_dump = pmd->CreateAllocatorDump("malloc");
@@ -405,6 +638,13 @@ bool MallocDumpProvider::OnMemoryDump(const MemoryDumpArgs& args,
                         total_virtual_size);
   outer_dump->AddScalar(MemoryAllocatorDump::kNameSize,
                         MemoryAllocatorDump::kUnitsBytes, resident_size);
+  // The same total as malloc/allocated_objects's size, kept here as well
+  // because that size is recomputed when the dump graph is processed: other
+  // providers (e.g. V8, Skia) suballocate from malloc/allocated_objects, which
+  // makes it larger than what malloc itself reported. This scalar is not.
+  outer_dump->AddScalar("allocated_objects_size",
+                        MemoryAllocatorDump::kUnitsBytes,
+                        allocated_objects_size);
 
   MemoryAllocatorDump* inner_dump = pmd->CreateAllocatorDump(kAllocatedObjects);
   inner_dump->AddScalar(MemoryAllocatorDump::kNameSize,
@@ -418,18 +658,10 @@ bool MallocDumpProvider::OnMemoryDump(const MemoryDumpArgs& args,
 
   int64_t waste = static_cast<int64_t>(resident_size - allocated_objects_size);
 
-  // With PartitionAlloc, reported size under malloc/partitions is the resident
-  // size, so it already includes fragmentation. Meaning that "malloc/"'s size
-  // would double-count fragmentation if we report it under
-  // "malloc/metadata_fragmentation_caches" as well.
-  //
-  // Still report waste, as on some platforms, PartitionAlloc doesn't capture
-  // all of malloc()'s memory footprint.
-#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
-  int64_t pa_waste = static_cast<int64_t>(pa_only_resident_size -
-                                          pa_only_allocated_objects_size);
-  waste -= pa_waste;
-#endif
+  // A backend which reports its own waste has already accounted for it, so only
+  // the remainder belongs here. Still report it, as on some platforms no
+  // backend captures all of malloc()'s memory footprint.
+  waste -= static_cast<int64_t>(excluded_waste);
 
   if (waste > 0) {
     // Explicitly specify why is extra memory resident. In mac and ios it
@@ -447,8 +679,45 @@ bool MallocDumpProvider::OnMemoryDump(const MemoryDumpArgs& args,
   base::trace_event::MemoryAllocatorDump* elud_dump_for_large_objects = nullptr;
   ExtremeLUDStats elud_stats_for_large_objects;
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
-  partitions_dump = pmd->CreateAllocatorDump("malloc/partitions");
-  pmd->AddOwnershipEdge(inner_dump->guid(), partitions_dump->guid());
+  partitions_dump = pmd->CreateAllocatorDump(kPartitions);
+  partitions_dump->AddScalar(MemoryAllocatorDump::kNameSize,
+                             MemoryAllocatorDump::kUnitsBytes,
+                             pa_only_resident_size);
+  partitions_dump->AddScalar("virtual_size", MemoryAllocatorDump::kUnitsBytes,
+                             pa_only_virtual_size);
+  partitions_dump->AddScalar("allocated_objects_size",
+                             MemoryAllocatorDump::kUnitsBytes,
+                             pa_only_allocated_objects_size);
+  partitions_dump->AddScalar("virtual_committed_size",
+                             MemoryAllocatorDump::kUnitsBytes,
+                             pa_only_committed_size);
+  // Summed over the partitions, so that `wasted` and `fragmentation` mean the
+  // same here as in each partition's own dump: committed bytes not handed out
+  // to a live allocation, and their share of the committed bytes.
+  partitions_dump->AddScalar("wasted", MemoryAllocatorDump::kUnitsBytes,
+                             pa_only_wasted_size);
+  partitions_dump->AddScalar(
+      "fragmentation", "percent",
+      pa_only_committed_size == 0
+          ? 0
+          : 100 * pa_only_wasted_size / pa_only_committed_size);
+#if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+  if (uint32_t max_ref_count = partition_alloc::internal::InSlotMetadata::
+          GetMaxRefCountForReporting();
+      max_ref_count > 0) {
+    partitions_dump->AddScalar("max_brp_ref_count", "count", max_ref_count);
+  }
+#endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+
+  // Other providers suballocate from this dump, so it must have no other
+  // children. Owning malloc/partitions keeps both out of the malloc total.
+  MemoryAllocatorDump* pa_allocated_objects_dump =
+      pmd->CreateAllocatorDump(kPartitionsAllocatedObjects);
+  pa_allocated_objects_dump->AddScalar(MemoryAllocatorDump::kNameSize,
+                                       MemoryAllocatorDump::kUnitsBytes,
+                                       pa_only_allocated_objects_size);
+  pmd->AddOwnershipEdge(pa_allocated_objects_dump->guid(),
+                        partitions_dump->guid());
 
   auto& extreme_lud_get_stats_callback = GetExtremeLUDGetStatsCallback();
   if (!extreme_lud_get_stats_callback.is_null()) {
@@ -466,6 +735,9 @@ bool MallocDumpProvider::OnMemoryDump(const MemoryDumpArgs& args,
         elud_dump_for_large_objects, elud_stats_for_large_objects);
   }
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+
+  // Must come after every backend dump, which it picks its target from.
+  AttributeAllocatedObjectsPool(pmd, inner_dump);
 
   ReportPerMinuteStats(
       syscall_count, cumulative_brp_quarantined_size,
@@ -634,6 +906,8 @@ void MemoryDumpPartitionStatsDumper::PartitionDumpTotals(
   if (total_committed_bytes >= total_active_bytes) {
     wasted = total_committed_bytes - total_active_bytes;
   }
+  total_committed_bytes_ += total_committed_bytes;
+  total_wasted_bytes_ += wasted;
   size_t fragmentation =
       total_committed_bytes == 0 ? 0 : 100 * wasted / total_committed_bytes;
 
@@ -677,6 +951,9 @@ void MemoryDumpPartitionStatsDumper::PartitionDumpTotals(
                             memory_stats->syscall_total_time_ns / 1e6);
   allocator_dump->AddScalar("fragmentation", "percent", fragmentation);
   allocator_dump->AddScalar("wasted", MemoryAllocatorDump::kUnitsBytes, wasted);
+  allocator_dump->AddScalar("aligned_alloc_wasted_size",
+                            MemoryAllocatorDump::kUnitsBytes,
+                            memory_stats->total_aligned_alloc_wasted_bytes);
 
   if (memory_stats->has_thread_cache) {
     const auto& thread_cache_stats = memory_stats->current_thread_cache_stats;
@@ -702,6 +979,10 @@ void MemoryDumpPartitionStatsDumper::PartitionDumpTotals(
         quarantine_dump_total,
         memory_stats->scheduler_loop_quarantine_stats_total);
   }
+
+  allocator_dump->AddScalar("intended_leak_size",
+                            MemoryAllocatorDump::kUnitsBytes,
+                            memory_stats->total_intended_leak_bytes);
 }
 
 void MemoryDumpPartitionStatsDumper::PartitionsDumpBucketStats(
@@ -719,6 +1000,7 @@ void MemoryDumpPartitionStatsDumper::PartitionsDumpBucketStats(
 
   MemoryAllocatorDump* allocator_dump =
       memory_dump_->CreateAllocatorDump(dump_name);
+
   allocator_dump->AddScalar(MemoryAllocatorDump::kNameSize,
                             MemoryAllocatorDump::kUnitsBytes,
                             memory_stats->resident_bytes);
@@ -749,6 +1031,16 @@ void MemoryDumpPartitionStatsDumper::PartitionsDumpBucketStats(
   allocator_dump->AddScalar("decommitted_slot_spans",
                             MemoryAllocatorDump::kUnitsObjects,
                             memory_stats->num_decommitted_slot_spans);
+}
+
+void MemoryDumpPartitionStatsDumper::DumpIntendedLeak(uint32_t type_id,
+                                                      size_t size) {
+  std::string dump_name = base::StringPrintf(
+      "%s/%s/leaked/LeakedSecurityObject/%08x", root_name_,
+      MemoryDumpPartitionStatsDumper::kPartitionsDumpName, type_id);
+  MemoryAllocatorDump* dump = memory_dump_->CreateAllocatorDump(dump_name);
+  dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
+                  base::trace_event::MemoryAllocatorDump::kUnitsBytes, size);
 }
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC)
 

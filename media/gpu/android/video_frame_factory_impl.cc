@@ -18,8 +18,6 @@
 #include "base/trace_event/trace_event.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/command_buffer/service/texture_owner.h"
-#include "gpu/config/gpu_finch_features.h"
-#include "media/base/media_switches.h"
 #include "media/base/video_frame.h"
 #include "media/gpu/android/codec_image.h"
 #include "media/gpu/android/codec_image_group.h"
@@ -68,7 +66,6 @@ static void AllocateTextureOwnerOnGpuThread(
 
 VideoFrameFactoryImpl::VideoFrameFactoryImpl(
     scoped_refptr<base::SingleThreadTaskRunner> gpu_task_runner,
-    const gpu::GpuPreferences& gpu_preferences,
     std::unique_ptr<SharedImageVideoProvider> image_provider,
     std::unique_ptr<MaybeRenderEarlyManager> mre_manager,
     std::unique_ptr<FrameInfoHelper> frame_info_helper,
@@ -76,9 +73,6 @@ VideoFrameFactoryImpl::VideoFrameFactoryImpl(
     : gpu::RefCountedLockHelperDrDc(std::move(drdc_lock)),
       image_provider_(std::move(image_provider)),
       gpu_task_runner_(std::move(gpu_task_runner)),
-      video_frame_copy_required_(
-          gpu_preferences.enable_threaded_texture_mailboxes &&
-          !features::NeedThreadSafeAndroidMedia()),
       mre_manager_(std::move(mre_manager)),
       frame_info_helper_(std::move(frame_info_helper)) {}
 
@@ -135,12 +129,14 @@ void VideoFrameFactoryImpl::CreateVideoFrame(
     std::unique_ptr<CodecOutputBuffer> output_buffer,
     base::TimeDelta timestamp,
     gfx::Size natural_size,
+    const gfx::ColorSpace& color_space,
+    const gfx::HDRMetadata& hdr_metadata,
     PromotionHintAggregator::NotifyPromotionHintCB promotion_hint_cb,
     OnceOutputCB output_cb) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  gfx::Size coded_size = output_buffer->size();
-  gfx::Rect visible_rect(coded_size);
+  gfx::Size visible_size = output_buffer->visible_size();
+  gfx::Rect visible_rect(visible_size);
 
   auto output_buffer_renderer = std::make_unique<CodecOutputBufferRenderer>(
       std::move(output_buffer), codec_buffer_wait_coordinator_, GetDrDcLock());
@@ -156,29 +152,33 @@ void VideoFrameFactoryImpl::CreateVideoFrame(
 
   // Check that we can create a VideoFrame for this config before trying to
   // create the textures for it.
+  // Note, that we use visible_size in place of the coded size here, because
+  // coded size not known yet.
   if (!VideoFrame::IsValidConfig(pixel_format, VideoFrame::STORAGE_OPAQUE,
-                                 coded_size, visible_rect, natural_size)) {
+                                 visible_size, visible_rect, natural_size)) {
     LOG(ERROR) << __func__ << " unsupported video frame format";
     std::move(output_cb).Run(nullptr);
     return;
   }
 
-  auto image_ready_cb =
-      base::BindOnce(&VideoFrameFactoryImpl::CreateVideoFrame_OnImageReady,
-                     weak_factory_.GetWeakPtr(), std::move(output_cb),
-                     timestamp, natural_size, !!codec_buffer_wait_coordinator_,
-                     std::move(promotion_hint_cb), pixel_format, overlay_mode_,
-                     video_frame_copy_required_, gpu_task_runner_);
+  auto image_ready_cb = base::BindOnce(
+      &VideoFrameFactoryImpl::CreateVideoFrame_OnImageReady,
+      weak_factory_.GetWeakPtr(), std::move(output_cb), timestamp, natural_size,
+      hdr_metadata, !!codec_buffer_wait_coordinator_,
+      std::move(promotion_hint_cb), pixel_format, overlay_mode_,
+      gpu_task_runner_);
 
-  RequestImage(std::move(output_buffer_renderer), std::move(image_ready_cb));
+  RequestImage(std::move(output_buffer_renderer), color_space,
+               std::move(image_ready_cb));
 }
 
 void VideoFrameFactoryImpl::RequestImage(
     std::unique_ptr<CodecOutputBufferRenderer> buffer_renderer,
+    const gfx::ColorSpace& image_color_space,
     ImageWithInfoReadyCB image_ready_cb) {
-  auto info_cb =
-      base::BindOnce(&VideoFrameFactoryImpl::CreateVideoFrame_OnFrameInfoReady,
-                     weak_factory_.GetWeakPtr(), std::move(image_ready_cb));
+  auto info_cb = base::BindOnce(
+      &VideoFrameFactoryImpl::CreateVideoFrame_OnFrameInfoReady,
+      weak_factory_.GetWeakPtr(), std::move(image_ready_cb), image_color_space);
 
   frame_info_helper_->GetFrameInfo(std::move(buffer_renderer),
                                    std::move(info_cb));
@@ -186,6 +186,7 @@ void VideoFrameFactoryImpl::RequestImage(
 
 void VideoFrameFactoryImpl::CreateVideoFrame_OnFrameInfoReady(
     ImageWithInfoReadyCB image_ready_cb,
+    gfx::ColorSpace image_color_space,
     std::unique_ptr<CodecOutputBufferRenderer> output_buffer_renderer,
     FrameInfoHelper::FrameInfo frame_info) {
   // If we don't have output buffer here we can't rely on reply from
@@ -195,7 +196,7 @@ void VideoFrameFactoryImpl::CreateVideoFrame_OnFrameInfoReady(
   // all RequestImage, so skip updating image_spec_ in this case.
   if (output_buffer_renderer) {
     image_spec_.coded_size = frame_info.coded_size;
-    image_spec_.color_space = output_buffer_renderer->color_space();
+    image_spec_.color_space = image_color_space;
   } else {
     // It is possible that we come here from RunAfterPendingVideoFrames before
     // CreateVideoFrame was called. In this case we don't have coded_size, but
@@ -221,11 +222,11 @@ void VideoFrameFactoryImpl::CreateVideoFrame_OnImageReady(
     OnceOutputCB output_cb,
     base::TimeDelta timestamp,
     gfx::Size natural_size,
+    gfx::HDRMetadata hdr_metadata,
     bool is_texture_owner_backed,
     PromotionHintAggregator::NotifyPromotionHintCB promotion_hint_cb,
     VideoPixelFormat pixel_format,
     OverlayMode overlay_mode,
-    bool video_frame_copy_required,
     scoped_refptr<base::SequencedTaskRunner> gpu_task_runner,
     std::unique_ptr<CodecOutputBufferRenderer> output_buffer_renderer,
     FrameInfoHelper::FrameInfo frame_info,
@@ -254,11 +255,11 @@ void VideoFrameFactoryImpl::CreateVideoFrame_OnImageReady(
   // record before we move it into |completion_cb|.
   auto codec_image_holder = std::move(record.codec_image_holder);
 
-  gfx::ColorSpace color_space = record.shared_image->color_space();
+  CHECK(record.shared_image);
   scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
       pixel_format, std::move(record.shared_image), gpu::SyncToken(),
-      VideoFrame::ReleaseMailboxCB(), frame_info.coded_size,
-      frame_info.visible_rect, natural_size, timestamp);
+      VideoFrame::ReleaseMailboxCB(), frame_info.visible_rect, natural_size,
+      timestamp);
 
   // If, for some reason, we failed to create a frame, then fail.  Note that we
   // don't need to call |release_cb|; dropping it is okay since the api says so.
@@ -269,30 +270,12 @@ void VideoFrameFactoryImpl::CreateVideoFrame_OnImageReady(
   }
 
   // For Vulkan.
-  frame->set_ycbcr_info(frame_info.ycbcr_info);
+  frame->metadata().ycbcr_info = frame_info.ycbcr_info;
 
-  frame->set_color_space(color_space);
+  frame->set_hdr_metadata(hdr_metadata);
 
-  frame->metadata().copy_required = video_frame_copy_required;
-
-  const bool is_surface_control =
-      overlay_mode == OverlayMode::kSurfaceControlSecure ||
-      overlay_mode == OverlayMode::kSurfaceControlInsecure;
   const bool wants_promotion_hints =
       overlay_mode == OverlayMode::kRequestPromotionHints;
-
-  bool allow_overlay = false;
-  if (is_surface_control) {
-    DCHECK(is_texture_owner_backed);
-    allow_overlay = true;
-  } else {
-    // We unconditionally mark the picture as overlayable, even if
-    // |!is_texture_owner_backed|, if we want to get hints.  It's
-    // required, else we won't get hints.
-    allow_overlay = !is_texture_owner_backed || wants_promotion_hints;
-  }
-
-  frame->metadata().allow_overlay = allow_overlay;
   frame->metadata().wants_promotion_hint = wants_promotion_hints;
   frame->metadata().in_surface_view = !is_texture_owner_backed;
 
@@ -344,7 +327,7 @@ void VideoFrameFactoryImpl::RunAfterPendingVideoFrames(
       },
       std::move(closure));
 
-  RequestImage(nullptr, std::move(image_ready_cb));
+  RequestImage(nullptr, gfx::ColorSpace(), std::move(image_ready_cb));
 }
 
 bool VideoFrameFactoryImpl::IsStalled() const {

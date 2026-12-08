@@ -4,7 +4,8 @@
 
 #include "chrome/browser/sync/test/integration/sync_test_tab_utils.h"
 
-#include "base/notreached.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/sync/test/integration/sync_datatype_helper.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
@@ -18,8 +19,8 @@
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #else
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/tabs/public/tab_group.h"
@@ -34,12 +35,16 @@ namespace {
 #if BUILDFLAG(IS_ANDROID)
 
 TabModel* GetActiveTabModel() {
-  for (TabModel* model : TabModelList::models()) {
+  TabModel* active_model = nullptr;
+  TabModelList::ForEachAll([&active_model](TabModel* model) {
     if (model->IsActiveModel()) {
-      return model;
+      active_model = model;
+      return false;
     }
-  }
-  NOTREACHED() << "No active tab model";
+    return true;
+  });
+  CHECK(active_model) << "No active tab model";
+  return active_model;
 }
 
 TabAndroid* GetFirstTabAtGroup(
@@ -57,10 +62,10 @@ TabAndroid* GetFirstTabAtGroup(
 
 #else  // BUILDFLAG(IS_ANDROID)
 
-Browser* GetBrowserOrDie() {
+BrowserWindowInterface* GetBrowserOrDie() {
   CHECK_EQ(test()->num_clients(), 1)
       << "Tab utils support only single-client tests";
-  Browser* browser = test()->GetBrowser(/*index=*/0);
+  BrowserWindowInterface* browser = test()->GetBrowser(/*index=*/0);
   CHECK(browser);
   return browser;
 }

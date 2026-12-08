@@ -8,6 +8,7 @@
 #include <cmath>
 #include <string>
 
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/raw_ref.h"
 #include "base/metrics/histogram_functions.h"
@@ -86,6 +87,72 @@ enum BackingStoreOpenResult {
   INDEXED_DB_BACKING_STORE_OPEN_MAX,
 };
 
+// The outcome of an `IDBFactory::Open` request from the browser's perspective,
+// after which subsequent outcomes are dependent on the client's behaviour.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(DatabaseConnectionOpenResult)
+enum class DatabaseConnectionOpenResult {
+  // Logged for all ostensibly valid requests before processing begins.
+  kReceivedRequest = 0,
+  // The connection was opened directly without a version change.
+  kSuccessDirectOpen = 1,
+  // The connection was opened successfully and a version change was needed.
+  kSuccessUpgradeNeeded = 2,
+  // A version change was needed, but the database had to be recreated due to
+  // data loss (e.g. corruption).
+  kSuccessUpgradeNeededWithDataLoss = 3,
+  // The backing store could not be initialized.
+  kErrorBackingStoreInitFailed = 4,
+  // Creating/opening the database in the backing store failed.
+  kErrorDatabaseOpenFailed = 5,
+  // The requested version was lower than the existing version.
+  kErrorVersionTooLow = 6,
+  kMaxValue = kErrorVersionTooLow,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/storage/enums.xml:DatabaseConnectionOpenResult)
+
+// Each value in this enum corresponds to a particular check in code that
+// validates an IPC from a renderer. Each enum value should appear in code
+// exactly once. These are used for logging to help track down invalid
+// assumptions in our code; if any value is logged more than a trivial amount,
+// there is likely a bug, and these validations should ideally only fail due to
+// misbehaving renderers.
+// LINT.IfChange(BadMessageReason)
+enum class BadMessageReason {
+  kBucketContextOpenInvalidVersion = 0,
+  kConnectionCreateTransactionInvalidMode = 1,
+  kConnectionCreateTransactionAlreadyExists = 2,
+  kConnectionGetAllInvalidMaxCount = 3,
+  kConnectionOpenCursorInvalidTaskType = 4,
+  kConnectionOpenCursorInvalidIteration = 5,
+  kConnectionCreateIndexInvalidMetadata = 6,
+  kConnectionWrongTransactionMode = 7,
+  kCursorAdvanceInvalidCount = 8,
+  kCursorContinueInvalidPrimaryKey = 9,
+  kCursorPrefetchResetInvalidCount = 10,
+  kCursorPrefetchResetFailedToReset = 11,
+  kCursorPrefetchResetInvalidUsedPrefetches = 12,
+  kTransactionCreateObjectStoreInvalidId = 13,
+  kTransactionPutReadOnly = 14,
+  // kTransactionPutInvalidValue = 15,
+  kTransactionPutInvalidExternalObjects = 16,
+  kTransactionDoPutInvalidObjectStoreId = 17,
+  kTransactionDoPutInvalidIndexId = 18,
+  kTransactionDoPutInvalidKey = 19,
+  kTransactionDoPutInvalidIndexKey = 20,
+  kTransactionDoPutInvalidRecord = 21,
+  kTransactionSetIndexKeysWrongMode = 22,
+  kTransactionSetIndexKeysInvalidKey = 23,
+  kTransactionSetIndexKeysDoneWrongMode = 24,
+  kTransactionSetIndexKeysDoneWithoutIndexing = 25,
+  kTransactionObjectStoreMustExistInvalidId = 26,
+  kTransactionObjectStoreAndIndexMustExistInvalidIndexId = 27,
+  kTransactionObjectStoreAndIndexMustExistInvalidIds = 28,
+  kMaxValue = kTransactionObjectStoreAndIndexMustExistInvalidIds,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/storage/enums.xml:IndexedDBBadMessageReason)
+
 // These values are used for UMA metrics and should never be changed.
 enum class IndexedDBAction {
   // This is recorded every time there is an attempt to open an unopened backing
@@ -126,6 +193,14 @@ void ReportInternalError(const char* type, BackingStoreErrorSource location);
 void ReportLevelDBError(const std::string& histogram_name,
                         const leveldb::Status& s);
 
+inline void Log(DatabaseConnectionOpenResult result,
+                std::string_view histogram_suffix) {
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {"IndexedDB.DatabaseConnectionOpenResult", histogram_suffix}),
+      result);
+}
+
 // Logs `duration` to `histogram_name` concatenated with `histogram_suffix`.
 inline void LogDuration(const base::TimeDelta& duration,
                         std::string_view histogram_name,
@@ -150,6 +225,11 @@ inline void LogNetError(std::string_view histogram_name,
   base::UmaHistogramSparse(base::StrCat({histogram_name, histogram_suffix}),
                            std::abs(result));
 }
+
+void ReportBadMessage(BadMessageReason reason,
+                      std::string_view message,
+                      base::OnceCallback<void(std::string_view)>
+                          report_bad_message_callback = {});
 
 // Performs `action` and logs its result (expected to be a `StatusOr<>`) to
 // `histogram_name` concatenated with `histogram_suffix`.

@@ -30,8 +30,9 @@
 
 #include "base/auto_reset.h"
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/gtest_prod_util.h"
-#include "base/memory/memory_pressure_listener.h"
+#include "base/memory_coordinator/memory_consumer.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "mojo/public/cpp/base/big_buffer.h"
@@ -42,7 +43,7 @@
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_counted_set.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/prefinalizer.h"
-#include "third_party/blink/renderer/platform/instrumentation/memory_pressure_listener.h"
+#include "third_party/blink/renderer/platform/instrumentation/memory_coordinator/memory_consumer_registration.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/web_process_memory_dump.h"
 #include "third_party/blink/renderer/platform/loader/fetch/integrity_metadata.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_client.h"
@@ -71,6 +72,13 @@ class Clock;
 }
 
 namespace blink {
+
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(
+    kPreventExtensionResourceFetchAcrossIsolatedWorlds);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(
+    kPreventCrossWorldServiceWorkerResourceReuse);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(
+    kPreventDifferentSkipServiceWorkerResourceReuse);
 
 class BackgroundResponseProcessorFactory;
 class BlobDataHandle;
@@ -104,12 +112,16 @@ enum class ResourceType : uint8_t {
   kMaxValue = kDictionary
 };
 
+// Returns the "as" attribute value string for a given ResourceType.
+// https://html.spec.whatwg.org/C/#preload-destination
+PLATFORM_EXPORT String GetAsAttributeFromResourceType(ResourceType);
+
 // A resource that is held in the cache. Classes who want to use this object
 // should derive from ResourceClient, to get the function calls in case the
 // requested data has arrived. This class also does the actual communication
 // with the loader to obtain the resource from the network.
 class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
-                                 public base::MemoryPressureListener {
+                                 public base::MemoryConsumer {
   USING_PRE_FINALIZER(Resource, Dispose);
 
  public:
@@ -155,6 +167,25 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
 
     // Match fails due to different script types.
     kScriptTypeDoesNotMatch,
+
+    // Match fails because it's a cross-world extension resource request.
+    kCrossWorldExtensionResourceMismatch,
+
+    // Match fails because it's a cross-world service worker resource request.
+    kCrossWorldServiceWorkerResourceMismatch,
+
+    // Match fails because the response status code is 304 (Not Modified)
+    // without a body, but all other request parameters matched.
+    k304NotModified,
+
+    // Match fails due to different ServiceWorker policies (SkipServiceWorker).
+    kSkipServiceWorkerDoesNotMatch,
+
+    // Match fails because cross-`WorldForCsp()` reuse is prevented.
+    kPreventAllCrossWorldForCspReuse,
+
+    // Match fails because cross-`TargetWorld()` reuse is prevented.
+    kPreventAllCrossTargetWorldReuse,
   };
 
   Resource(const Resource&) = delete;
@@ -219,7 +250,6 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
     return std::make_pair(std::nullopt, std::nullopt);
   }
 
-  virtual bool HasNonDegenerateContentSize() const { return false; }
   virtual bool IsAboveSpeculativeDecodeSizeThreshold() const { return false; }
 
   // If this Resource is already finished when AddClient is called, the
@@ -243,7 +273,10 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
   void SetStatus(ResourceStatus status) { status_ = status; }
   virtual ResourceStatus GetContentStatus() const { return status_; }
 
-  size_t size() const { return EncodedSize() + DecodedSize() + OverheadSize(); }
+  size_t size() const {
+    return (encoded_data_released_ ? 0u : EncodedSize()) + DecodedSize() +
+           OverheadSize();
+  }
 
   // Returns the size of content (response body) before decoding. Adding a new
   // usage of this function is not recommended (See the TODO below).
@@ -275,6 +308,9 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
   virtual scoped_refptr<const SharedBuffer> ResourceBuffer() const {
     return data_;
   }
+  // Whether ResourceBuffer() would return a buffer, without creating it.
+  // Must match ResourceBuffer(); override both together.
+  virtual bool HasResourceBuffer() const { return data_ != nullptr; }
   void SetResourceBuffer(scoped_refptr<SharedBuffer>);
 
   virtual bool WillFollowRedirect(const ResourceRequest&,
@@ -290,7 +326,7 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
       scoped_refptr<base::SingleThreadTaskRunner> loader_task_runner) {}
   virtual void DidReceiveDecodedData(
       const String& data,
-      std::unique_ptr<ParkableStringImpl::SecureDigest> digest) {}
+      std::unique_ptr<SecureStringDigest> digest) {}
   void SetResponse(const ResourceResponse&);
   const ResourceResponse& GetResponse() const { return response_; }
   ResourceResponse& GetMutableResponseForTesting() { return response_; }
@@ -348,7 +384,7 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
   bool StaleRevalidationStarted() const { return stale_revalidation_started_; }
   void SetStaleRevalidationStarted() { stale_revalidation_started_ = true; }
 
-  const IntegrityMetadataSet& IntegrityMetadata() const {
+  const IntegrityMetadataSet& GetIntegrityMetadata() const {
     return options_.integrity_metadata;
   }
   bool PassedIntegrityChecks() const {
@@ -529,9 +565,6 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
     return clients_;
   }
 
-  void SetCachePolicyBypassingCache();
-  void ClearRangeRequestHeader();
-
   SharedBuffer* Data() const { return data_.get(); }
   void ClearData();
 
@@ -540,6 +573,7 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
   // Call this when the resource is successfully retrieved from MemoryCache.
   void IncrementMemoryCacheHitCount() { ++memory_cache_hit_count_; }
   uint32_t MemoryCacheHitCount() const { return memory_cache_hit_count_; }
+  double DecayedHitScore() const { return decayed_hit_score_; }
 
  private:
   friend class ResourceLoader;
@@ -553,8 +587,9 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
 
   String ReasonNotDeletable() const;
 
-  // MemoryPressureListener overrides:
-  void OnMemoryPressure(base::MemoryPressureLevel) override;
+  // base::MemoryConsumer overrides:
+  void OnReleaseMemory() override;
+  void OnUpdateMemoryLimit() override;
 
   void CheckResourceIntegrity();
   void TriggerNotificationForFinishObservers(base::SingleThreadTaskRunner*);
@@ -574,10 +609,12 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
   base::TimeTicks load_response_end_;
   base::TimeTicks memory_cache_last_accessed_;
 
+  String cache_identifier_;
+
   size_t encoded_size_ = 0u;
   size_t decoded_size_ = 0u;
-
-  String cache_identifier_;
+  // True once the encoded data has been released.
+  bool encoded_data_released_ = false;
 
   bool link_preload_ = false;
   bool is_alive_ = false;
@@ -588,6 +625,7 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
   bool is_preloaded_by_early_hints_ = false;
 
   uint32_t memory_cache_hit_count_ = 0;
+  double decayed_hit_score_ = 0.0;
 
   enum class RevalidationStatus {
     kNoRevalidatingOrFailed,  // not in revalidate procedure or
@@ -632,7 +670,7 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
 
   WebScopedVirtualTimePauser virtual_time_pauser_;
 
-  MemoryPressureListenerRegistration memory_pressure_listener_registration_;
+  MemoryConsumerRegistration memory_consumer_registration_;
 };
 
 class ResourceFactory {

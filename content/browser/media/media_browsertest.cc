@@ -58,14 +58,18 @@ void MediaBrowserTest::SetUpCommandLine(base::CommandLine* command_line) {
   };
 
   std::vector<base::test::FeatureRef> disabled_features = {
-    // Disable fallback after decode error to avoid unexpected test pass on
-    // the fallback path.
-    media::kFallbackAfterDecodeError,
+      // Disable fallback after decode error to avoid unexpected test pass on
+      // the fallback path.
+      media::kFallbackAfterDecodeError,
+
+      // Disable hardware decoder deprioritization to retain control over
+      // hardware/software decoder selection.
+      media::kResolutionBasedDecoderPriority,
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-    // Disable out of process audio on Linux due to process spawn
-    // failures. http://crbug.com/986021
-    features::kAudioServiceOutOfProcess,
+      // Disable out of process audio on Linux due to process spawn
+      // failures. http://crbug.com/986021
+      features::kAudioServiceOutOfProcess,
 #endif
   };
 
@@ -432,7 +436,14 @@ IN_PROC_BROWSER_TEST_P(MediaTest, VideoBearWavPcm) {
   PlayAudio("bear_pcm.wav");
 }
 
-IN_PROC_BROWSER_TEST_P(MediaTest, VideoBearWavPcm3kHz) {
+// TODO(crbug.com/382588633): Times out on Android (and hits a SyncSocket
+// timeout DCHECK in DCHECK builds).
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_VideoBearWavPcm3kHz DISABLED_VideoBearWavPcm3kHz
+#else
+#define MAYBE_VideoBearWavPcm3kHz VideoBearWavPcm3kHz
+#endif
+IN_PROC_BROWSER_TEST_P(MediaTest, MAYBE_VideoBearWavPcm3kHz) {
   PlayAudio("bear_3kHz.wav");
 }
 

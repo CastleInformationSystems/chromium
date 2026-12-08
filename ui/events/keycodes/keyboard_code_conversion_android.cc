@@ -104,8 +104,9 @@ DomKey GetDomKeyFromAndroidKeycode(int keycode) {
     case AKEYCODE_CLEAR:
       return DomKey::CLEAR;
     case AKEYCODE_ALT_LEFT:
-    case AKEYCODE_ALT_RIGHT:
       return DomKey::ALT;
+    case AKEYCODE_ALT_RIGHT:
+      return DomKey::ALT_GRAPH;
     case AKEYCODE_SHIFT_LEFT:
     case AKEYCODE_SHIFT_RIGHT:
       return DomKey::SHIFT;
@@ -179,6 +180,8 @@ DomKey GetDomKeyFromAndroidKeycode(int keycode) {
       return DomKey::INSERT;
     case AKEYCODE_FORWARD:
       return DomKey::BROWSER_FORWARD;
+    case AKEYCODE_REFRESH:
+      return DomKey::BROWSER_REFRESH;
     case AKEYCODE_MEDIA_PLAY:
       return DomKey::MEDIA_PLAY;
     case AKEYCODE_MEDIA_PAUSE:
@@ -555,6 +558,12 @@ KeyboardCode KeyboardCodeFromAndroidKeyCode(int keycode) {
       return VKEY_BROWSER_BACK;
     case AKEYCODE_FORWARD:
       return VKEY_BROWSER_FORWARD;
+    case AKEYCODE_REFRESH:
+      return VKEY_BROWSER_REFRESH;
+    case AKEYCODE_SEARCH:
+      return VKEY_BROWSER_SEARCH;
+    case AKEYCODE_BOOKMARK:
+      return VKEY_BROWSER_FAVORITES;
     case AKEYCODE_SPACE:
       return VKEY_SPACE;
     case AKEYCODE_MOVE_HOME:
@@ -659,6 +668,7 @@ KeyboardCode KeyboardCodeFromAndroidKeyCode(int keycode) {
     case AKEYCODE_MINUS:
       return VKEY_OEM_MINUS;
     case AKEYCODE_EQUALS:
+    case AKEYCODE_PLUS:
       return VKEY_OEM_PLUS;
     case AKEYCODE_PERIOD:
       return VKEY_OEM_PERIOD;
@@ -683,7 +693,7 @@ KeyboardCode KeyboardCodeFromAndroidKeyCode(int keycode) {
     case AKEYCODE_ALT_LEFT:
       return VKEY_LMENU;
     case AKEYCODE_ALT_RIGHT:
-      return VKEY_RMENU;
+      return VKEY_ALTGR;
     case AKEYCODE_GRAVE:
       return VKEY_OEM_3;
     case AKEYCODE_APOSTROPHE:
@@ -774,6 +784,8 @@ KeyboardCode KeyboardCodeFromAndroidKeyCode(int keycode) {
       return VKEY_PRIOR;
     case AKEYCODE_CHANNEL_DOWN:
       return VKEY_NEXT;
+    case AKEYCODE_MENU:
+      return VKEY_APPS;
     default:
       return VKEY_UNKNOWN;
   }
@@ -797,6 +809,12 @@ int AndroidKeyCodeFromKeyboardCode(KeyboardCode key_code) {
       return AKEYCODE_BACK;
     case VKEY_BROWSER_FORWARD:
       return AKEYCODE_FORWARD;
+    case VKEY_BROWSER_REFRESH:
+      return AKEYCODE_REFRESH;
+    case VKEY_BROWSER_SEARCH:
+      return AKEYCODE_SEARCH;
+    case VKEY_BROWSER_FAVORITES:
+      return AKEYCODE_BOOKMARK;
     case VKEY_SPACE:
       return AKEYCODE_SPACE;
     case VKEY_HOME:
@@ -920,7 +938,7 @@ int AndroidKeyCodeFromKeyboardCode(KeyboardCode key_code) {
       return AKEYCODE_MOVE_END;
     case VKEY_LMENU:
       return AKEYCODE_ALT_LEFT;
-    case VKEY_RMENU:
+    case VKEY_ALTGR:
       return AKEYCODE_ALT_RIGHT;
     case VKEY_OEM_3:
       return AKEYCODE_GRAVE;
@@ -929,9 +947,9 @@ int AndroidKeyCodeFromKeyboardCode(KeyboardCode key_code) {
     case VKEY_OEM_104:
       return AKEYCODE_MEDIA_FAST_FORWARD;
     case VKEY_PRIOR:
-      return AKEYCODE_CHANNEL_UP;
+      return AKEYCODE_PAGE_UP;
     case VKEY_NEXT:
-      return AKEYCODE_CHANNEL_DOWN;
+      return AKEYCODE_PAGE_DOWN;
     case VKEY_DELETE:
       return AKEYCODE_FORWARD_DEL;
     case VKEY_LCONTROL:
@@ -1006,6 +1024,8 @@ int AndroidKeyCodeFromKeyboardCode(KeyboardCode key_code) {
       return AKEYCODE_NUMPAD_ADD;
     case VKEY_DECIMAL:
       return AKEYCODE_NUMPAD_DOT;
+    case VKEY_APPS:
+      return AKEYCODE_MENU;
     default:
       return AKEYCODE_UNKNOWN;
   }

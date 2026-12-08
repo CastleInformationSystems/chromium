@@ -15,7 +15,6 @@
 #include "ash/shell.h"
 #include "ash/webui/os_feedback_ui/backend/histogram_util.h"
 #include "ash/webui/os_feedback_ui/mojom/os_feedback_ui.mojom.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -26,20 +25,22 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
-#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/ash/multidevice_setup/multidevice_setup_client_factory.h"
 #include "chrome/browser/ash/os_feedback/os_feedback_screenshot_manager.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/feedback/feedback_uploader_chrome.h"
 #include "chrome/browser/feedback/feedback_uploader_factory_chrome.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/webui/ash/diagnostics_dialog/diagnostics_dialog.h"
 #include "chrome/browser/ui/webui/ash/os_feedback_dialog/os_feedback_dialog.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
+#include "chromeos/ash/components/signin/identity_manager_provider.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/ash/services/multidevice_setup/public/cpp/multidevice_setup_client.h"
+#include "components/account_id/account_id.h"
 #include "components/feedback/content/content_tracing_manager.h"
 #include "components/feedback/feedback_common.h"
 #include "components/feedback/feedback_data.h"
@@ -48,6 +49,7 @@
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/web_contents.h"
 #include "extensions/browser/api/feedback_private/feedback_private_api.h"
 #include "extensions/browser/api/feedback_private/feedback_service.h"
 #include "mojo/public/cpp/base/big_buffer.h"
@@ -78,6 +80,24 @@ scoped_refptr<base::RefCountedMemory> GetScreenshotData() {
     return screenshot_manager->GetScreenshotData();
   }
   return nullptr;
+}
+
+// Open-tab info is part of the system logs, and is only sent with the
+// screenshot (see `send_tab_titles`).
+os_feedback_ui::metrics::FeedbackAppScreenshotAndTabInfo
+GetScreenshotAndTabInfo(bool has_screenshot,
+                        const os_feedback_ui::mojom::Report& report) {
+  using os_feedback_ui::metrics::FeedbackAppScreenshotAndTabInfo;
+  if (!report.include_screenshot) {
+    if (!has_screenshot) {
+      return FeedbackAppScreenshotAndTabInfo::kNoScreenshotAvailable;
+    }
+    return FeedbackAppScreenshotAndTabInfo::kScreenshotAvailableButNotIncluded;
+  }
+  if (!report.include_system_logs_and_histograms) {
+    return FeedbackAppScreenshotAndTabInfo::kScreenshotIncludedButNoTabInfo;
+  }
+  return FeedbackAppScreenshotAndTabInfo::kScreenshotAndTabInfoIncluded;
 }
 
 constexpr std::size_t MAX_ATTACHED_FILE_SIZE_BYTES = 10 * 1024 * 1024;
@@ -119,10 +139,6 @@ constexpr char kFeedbackUserConsentGrantedValue[] = "true";
 // Consent value matches JavaScript: `String(false)`.
 constexpr char kFeedbackUserConsentDeniedValue[] = "false";
 constexpr char kExtraDiagnosticsKey[] = "EXTRA_DIAGNOSTICS";
-constexpr char kLinkCrossDeviceDogfoodFeedbackWithBluetoothLogs[] =
-    "linkCrossDeviceDogfoodFeedbackWithBluetoothLogs";
-constexpr char kLinkCrossDeviceDogfoodFeedbackWithoutBluetoothLogs[] =
-    "linkCrossDeviceDogfoodFeedbackWithoutBluetoothLogs";
 
 }  // namespace
 
@@ -188,10 +204,6 @@ ChromeOsFeedbackDelegate::~ChromeOsFeedbackDelegate() {
   }
 }
 
-std::string ChromeOsFeedbackDelegate::GetApplicationLocale() {
-  return g_browser_process->GetApplicationLocale();
-}
-
 std::optional<GURL> ChromeOsFeedbackDelegate::GetLastActivePageUrl() {
   // GetLastActivePageUrl will be called when the UI is about to be displayed.
   PreloadSystemLogs();
@@ -200,30 +212,17 @@ std::optional<GURL> ChromeOsFeedbackDelegate::GetLastActivePageUrl() {
 
 std::optional<std::string> ChromeOsFeedbackDelegate::GetSignedInUserEmail()
     const {
-  auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
+  // Guest profiles have no annotated account, so there's no signed-in email
+  // to report for them.
+  const AccountId* account_id = ash::AnnotatedAccountId::Get(profile_);
+  auto* identity_manager =
+      account_id ? ash::IdentityManagerProvider::Get().Find(*account_id)
+                 : nullptr;
   if (!identity_manager)
     return std::nullopt;
   // Browser sync consent is not required to use feedback.
   return identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
       .email;
-}
-
-std::optional<std::string>
-ChromeOsFeedbackDelegate::GetLinkedPhoneMacAddress() {
-  CHECK(features::IsLinkCrossDeviceDogfoodFeedbackEnabled());
-
-  auto* multidevice_setup_client =
-      ash::multidevice_setup::MultiDeviceSetupClientFactory::GetForProfile(
-          profile_);
-  if (!multidevice_setup_client) {
-    return std::nullopt;
-  }
-  std::optional<multidevice::RemoteDeviceRef> remote_device_ref =
-      multidevice_setup_client->GetHostStatus().second;
-  if (!remote_device_ref.has_value()) {
-    return std::nullopt;
-  }
-  return remote_device_ref.value().bluetooth_public_address();
 }
 
 bool ChromeOsFeedbackDelegate::IsWifiDebugLogsAllowed() const {
@@ -356,6 +355,9 @@ void ChromeOsFeedbackDelegate::SendReport(
   // report is submitted.
   ash::os_feedback_ui::metrics::EmitFeedbackAppIncludedSystemInfo(
       report->include_system_logs_and_histograms);
+  ash::os_feedback_ui::metrics::EmitFeedbackAppScreenshotAndTabInfo(
+      GetScreenshotAndTabInfo(
+          /*has_screenshot=*/png_data && png_data->size() > 0, *report));
   // Records the length of description in the textbox when the feedback
   // report is submitted.
   ash::os_feedback_ui::metrics::EmitFeedbackAppDescriptionLength(
@@ -378,26 +380,6 @@ void ChromeOsFeedbackDelegate::SendReport(
       base::BindOnce(&ChromeOsFeedbackDelegate::OnSendFeedbackDone,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
 
-  //  Only get and set the mac address if all the following are true:
-  //  1. The flag is enabled,
-  //  2. It is an internal account,
-  //  3. Category tag has a value, and
-  //  4. The value of the category tag is
-  //     kLinkCrossDeviceDogfoodFeedbackWithBluetoothLogs or
-  //     kLinkCrossDeviceDogfoodFeedbackWithoutBluetoothLogs.
-  bool is_linked_cross_device_feedback_report =
-      feedback_context->category_tag.has_value() &&
-      (feedback_context->category_tag.value() ==
-           kLinkCrossDeviceDogfoodFeedbackWithBluetoothLogs ||
-       feedback_context->category_tag.value() ==
-           kLinkCrossDeviceDogfoodFeedbackWithoutBluetoothLogs);
-
-  if (features::IsLinkCrossDeviceDogfoodFeedbackEnabled() &&
-      feedback_context->is_internal_account &&
-      feedback_context->category_tag.has_value() &&
-      is_linked_cross_device_feedback_report) {
-    feedback_data->set_mac_address(GetLinkedPhoneMacAddress());
-  }
 }
 
 void ChromeOsFeedbackDelegate::OnSendFeedbackDone(SendReportCallback callback,

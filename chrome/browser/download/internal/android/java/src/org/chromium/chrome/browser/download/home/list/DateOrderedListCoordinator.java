@@ -120,7 +120,7 @@ public class DateOrderedListCoordinator implements ToolbarCoordinator.ToolbarLis
      * @param dateOrderedListObserver A {@link DateOrderedListObserver}.
      * @param modalDialogManager A {@link ModalDialogManager}.
      * @param helpPageLauncher A helper to launch a URL in a CCT for the appropriate Profile.
-     * @param discardableReferencePool A {@linK DiscardableReferencePool} reference to use for large
+     * @param discardableReferencePool A {@link DiscardableReferencePool} reference to use for large
      *     objects (e.g. bitmaps) in the UI.
      */
     public DateOrderedListCoordinator(
@@ -135,6 +135,7 @@ public class DateOrderedListCoordinator implements ToolbarCoordinator.ToolbarLis
             ModalDialogManager modalDialogManager,
             DownloadHelpPageLauncher helpPageLauncher,
             FaviconProvider faviconProvider,
+            Callback<OfflineItem> openWithHandler,
             DiscardableReferencePool discardableReferencePool) {
         mContext = context;
 
@@ -157,6 +158,7 @@ public class DateOrderedListCoordinator implements ToolbarCoordinator.ToolbarLis
                         this::startShareIntent,
                         deleteController,
                         this::startRename,
+                        openWithHandler,
                         this::startShowWarningBypassDialog,
                         selectionDelegate,
                         config,
@@ -376,7 +378,7 @@ public class DateOrderedListCoordinator implements ToolbarCoordinator.ToolbarLis
         } catch (ActivityNotFoundException e) {
             Log.e(TAG, "Cannot find activity for sharing");
         } catch (Exception e) {
-            Log.e(TAG, "Cannot start activity for sharing, exception: " + e);
+            Log.e(TAG, "Cannot start activity for sharing", e);
         }
     }
 

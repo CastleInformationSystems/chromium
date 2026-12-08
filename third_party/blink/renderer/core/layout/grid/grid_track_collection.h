@@ -6,31 +6,13 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_GRID_GRID_TRACK_COLLECTION_H_
 
 #include "base/check_op.h"
+#include "base/dcheck_is_on.h"
+#include "base/memory/raw_ptr.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 
 namespace blink {
-
-// |GridTrackCollectionBase| provides an implementation for some shared
-// functionality on grid collections, specifically binary search on the
-// collection to get the range that contains a specific grid line.
-class CORE_EXPORT GridTrackCollectionBase {
- public:
-  virtual ~GridTrackCollectionBase() = default;
-
-  // Returns the number of track ranges in the collection.
-  virtual wtf_size_t RangeCount() const = 0;
-  // Returns the start line of a given track range.
-  virtual wtf_size_t RangeStartLine(wtf_size_t range_index) const = 0;
-  // Returns the number of tracks in a given track range.
-  virtual wtf_size_t RangeTrackCount(wtf_size_t range_index) const = 0;
-
-  // Returns the end line of a given track range.
-  wtf_size_t RangeEndLine(wtf_size_t range_index) const;
-  // Gets the index of the range that contains the given grid line.
-  wtf_size_t RangeIndexFromGridLine(wtf_size_t grid_line) const;
-};
 
 class CORE_EXPORT TrackSpanProperties {
  public:
@@ -84,6 +66,29 @@ struct CORE_EXPORT GridRange {
 
 using GridRangeVector = Vector<GridRange, 16>;
 
+struct CORE_EXPORT GridTrackBaselines
+    : public GarbageCollected<GridTrackBaselines> {
+  GridTrackBaselines() = default;
+  GridTrackBaselines(const GridTrackBaselines&) = default;
+  GridTrackBaselines& operator=(const GridTrackBaselines&) = default;
+
+  void Reset(wtf_size_t set_count) {
+    major.resize(set_count);
+    minor.resize(set_count);
+    std::fill(major.begin(), major.end(), LayoutUnit::Min());
+    std::fill(minor.begin(), minor.end(), LayoutUnit::Min());
+  }
+
+  bool operator==(const GridTrackBaselines& other) const {
+    return major == other.major && minor == other.minor;
+  }
+
+  void Trace(Visitor*) const {}
+
+  Vector<LayoutUnit, 16> major;
+  Vector<LayoutUnit, 16> minor;
+};
+
 class CORE_EXPORT GridRangeBuilder {
   STACK_ALLOCATED();
 
@@ -124,7 +129,8 @@ class CORE_EXPORT GridRangeBuilder {
         : grid_line(grid_line),
           grid_item_range_index_to_cache(grid_item_range_index_to_cache) {}
     wtf_size_t grid_line;
-    wtf_size_t* grid_item_range_index_to_cache;
+    raw_ptr<wtf_size_t, UnprotectedInRelease | DanglingUntriaged>
+        grid_item_range_index_to_cache;
   };
 
   GridRangeBuilder(const GridTrackList& explicit_tracks,
@@ -148,9 +154,8 @@ class CORE_EXPORT GridRangeBuilder {
   Vector<TrackBoundaryToRangePair, 16> end_lines_;
 };
 
-class CORE_EXPORT GridLayoutTrackCollection : public GridTrackCollectionBase {
-  USING_FAST_MALLOC(GridLayoutTrackCollection);
-
+class CORE_EXPORT GridLayoutTrackCollection
+    : public GarbageCollected<GridLayoutTrackCollection> {
  public:
   struct SetGeometry {
     explicit SetGeometry(LayoutUnit offset, wtf_size_t track_count = 0)
@@ -160,17 +165,31 @@ class CORE_EXPORT GridLayoutTrackCollection : public GridTrackCollectionBase {
     wtf_size_t track_count;
   };
 
+  explicit GridLayoutTrackCollection(GridTrackSizingDirection track_direction)
+      : track_direction_(track_direction) {}
+
   GridLayoutTrackCollection() = delete;
+  virtual ~GridLayoutTrackCollection() = default;
 
   // Don't allow this class to be used for grid sizing.
   virtual bool IsForSizing() const { return false; }
 
   bool operator==(const GridLayoutTrackCollection& other) const;
 
-  // GridTrackCollectionBase overrides.
-  wtf_size_t RangeCount() const override { return ranges_.size(); }
-  wtf_size_t RangeStartLine(wtf_size_t range_index) const override;
-  wtf_size_t RangeTrackCount(wtf_size_t range_index) const override;
+  // Compares the border/scrollbar/padding input in this collection's axis.
+  bool HasMatchingSubgridBorderScrollbarPadding(
+      const BoxStrut& border_scrollbar_padding) const;
+
+  // Returns the number of track ranges in the collection.
+  wtf_size_t RangeCount() const { return ranges_.size(); }
+  // Returns the start line of a given track range.
+  wtf_size_t RangeStartLine(wtf_size_t range_index) const;
+  // Returns the number of tracks in a given track range.
+  wtf_size_t RangeTrackCount(wtf_size_t range_index) const;
+  // Returns the end line of a given track range.
+  wtf_size_t RangeEndLine(wtf_size_t range_index) const;
+  // Gets the index of the range that contains the given grid line.
+  wtf_size_t RangeIndexFromGridLine(wtf_size_t grid_line) const;
 
   // Returns the number of sets spanned by a given track range.
   wtf_size_t RangeSetCount(wtf_size_t range_index) const;
@@ -192,11 +211,17 @@ class CORE_EXPORT GridLayoutTrackCollection : public GridTrackCollectionBase {
   LayoutUnit StartExtraMargin(wtf_size_t set_index = 0) const;
   LayoutUnit EndExtraMargin(wtf_size_t set_index = kNotFound) const;
 
-  bool HasBaselines() const { return baselines_.has_value(); }
-  LayoutUnit MajorBaseline(wtf_size_t set_index) const;
-  LayoutUnit MinorBaseline(wtf_size_t set_index) const;
+  // The accumulated difference between this subgrid's gutter size and its
+  // ancestors' gutter sizes. Positive when the subgrid's gutter is larger than
+  // the parent's gutter.
+  LayoutUnit AccumulatedGutterSizeDelta() const {
+    return accumulated_gutter_size_delta_;
+  }
 
-  // Increase by |delta| the offset of every set with index > |set_index|.
+  // Increase by `delta` the offset of the set at `set_index`.
+  void AdjustSingleSetOffset(wtf_size_t set_index, LayoutUnit delta);
+
+  // Increase by `delta` the offset of all sets starting from `set_index`.
   void AdjustSetOffsets(wtf_size_t set_index, LayoutUnit delta);
 
   // Returns the total size of all sets in the collection.
@@ -206,15 +231,32 @@ class CORE_EXPORT GridLayoutTrackCollection : public GridTrackCollectionBase {
                                   wtf_size_t end_set_index) const;
 
   // Creates a track collection containing every |Range| with index in the range
-  // [begin, end], including their respective |SetGeometry| and baselines.
-  GridLayoutTrackCollection CreateSubgridTrackCollection(
+  // [begin, end], including their respective |SetGeometry|.
+  //
+  // `is_subgrid_auto_placed` should be true when the subgrid's position in
+  // this parent is not yet known (e.g., it is auto-placed inside a grid-lanes
+  // ancestor).
+  GridLayoutTrackCollection* CreateSubgridTrackCollection(
       wtf_size_t begin_range_index,
       wtf_size_t end_range_index,
       LayoutUnit subgrid_gutter_size,
       const BoxStrut& subgrid_margin,
       const BoxStrut& subgrid_border_scrollbar_padding,
       GridTrackSizingDirection subgrid_track_direction,
-      bool is_opposite_direction_in_root_grid) const;
+      bool is_opposite_direction_in_root_grid,
+      bool is_subgrid_auto_placed = false) const;
+
+  // Creates adjusted baselines for a subgrid's span within its parent,
+  // accounting for margins, padding, and gutter size differences.
+  GridTrackBaselines* CreateSubgridBaselines(
+      wtf_size_t begin_range_index,
+      wtf_size_t end_range_index,
+      LayoutUnit subgrid_gutter_size,
+      const BoxStrut& subgrid_margin,
+      const BoxStrut& subgrid_border_scrollbar_padding,
+      GridTrackSizingDirection subgrid_track_direction,
+      bool is_opposite_direction_in_root_grid,
+      const GridTrackBaselines& parent_baselines) const;
 
   GridTrackSizingDirection Direction() const { return track_direction_; }
   LayoutUnit GutterSize() const { return gutter_size_; }
@@ -226,21 +268,41 @@ class CORE_EXPORT GridLayoutTrackCollection : public GridTrackCollectionBase {
   bool IsDependentOnAvailableSize() const;
 
   wtf_size_t FirstNonCollapsedLineIndex() const;
+  bool HasNonCollapsedLine() const {
+    return FirstNonCollapsedLineIndex() != kNotFound;
+  }
 
   const Vector<wtf_size_t>& CollapsedTrackIndexes() const {
     return collapsed_track_indexes_;
   }
 
+  virtual void ReleaseTrackSizingData() {
+    // `FinalizeSetsGeometry` empties this vector but only shrinks its size, so
+    // clearing here releases the backing buffer.
+    if (last_indefinite_index_.empty()) {
+      last_indefinite_index_.clear();
+    }
+#if DCHECK_IS_ON()
+    sizing_data_released_ = true;
+#endif
+  }
+
+  void ValidateSizingData() const {
+#if DCHECK_IS_ON()
+    DCHECK(!sizing_data_released_);
+#endif
+  }
+
+  void RestoreSizingData() {
+#if DCHECK_IS_ON()
+    sizing_data_released_ = false;
+#endif
+  }
+
+  virtual void Trace(Visitor* visitor) const {}
+
  protected:
   friend class GridLanesLayoutAlgorithmTest;
-
-  struct Baselines {
-    Vector<LayoutUnit, 16> major;
-    Vector<LayoutUnit, 16> minor;
-  };
-
-  explicit GridLayoutTrackCollection(GridTrackSizingDirection track_direction)
-      : track_direction_(track_direction) {}
 
   // Checks whether any set in the range [begin, end) is indefinite.
   bool IsSpanningIndefiniteSet(wtf_size_t begin_set_index,
@@ -251,9 +313,6 @@ class CORE_EXPORT GridLayoutTrackCollection : public GridTrackCollectionBase {
   TrackSpanProperties properties_;
   Vector<SetGeometry, 16> sets_geometry_;
   GridTrackSizingDirection track_direction_;
-
-  // Baselines are only created when there are items with baseline alignment.
-  std::optional<Baselines> baselines_;
 
   // Initially we only know some of the set sizes - others will be indefinite.
   // To represent this we store a vector of the last indefinite indices for each
@@ -283,9 +342,17 @@ class CORE_EXPORT GridLayoutTrackCollection : public GridTrackCollectionBase {
   LayoutUnit accumulated_start_extra_margin_;
   LayoutUnit accumulated_end_extra_margin_;
 
+  // Preserve the local construction input separately from ancestor adjustments.
+  LayoutUnit subgrid_border_scrollbar_padding_start_;
+  LayoutUnit subgrid_border_scrollbar_padding_end_;
+
   // Collapsed track indexes from auto-fit ranges, populated when
   // `should_store_collapsed_track_indexes` is true at construction.
   Vector<wtf_size_t> collapsed_track_indexes_;
+
+#if DCHECK_IS_ON()
+  bool sizing_data_released_ = false;
+#endif
 };
 
 // |GridRangeBuilder::EnsureTrackCoverage| may introduce a range start and/or
@@ -357,28 +424,16 @@ struct CORE_EXPORT GridSet {
   LayoutUnit fit_content_limit;
   LayoutUnit item_incurred_increase;
 
-  // Baseline tracking for grid-lanes layout on the stacking axis:
-  // - first_item_stacking_position: Position of the first item in this set,
-  //   used to decide whether this is the first item for baseline calculation
-  // - last_item_stacking_position: Position of the last item in this set,
-  //   used to decide whether this is the last item for baseline calculation
-  // - grid_lanes_first_baseline: The first baseline value for this set
-  // - grid_lanes_last_baseline: The last baseline value for this set
-  std::optional<LayoutUnit> first_item_stacking_position;
-  std::optional<LayoutUnit> grid_lanes_first_baseline;
-  std::optional<LayoutUnit> last_item_stacking_position;
-  std::optional<LayoutUnit> grid_lanes_last_baseline;
-
   bool is_infinitely_growable : 1;
 };
 
 class CORE_EXPORT GridSizingTrackCollection final
     : public GridLayoutTrackCollection {
-  USING_FAST_MALLOC(GridSizingTrackCollection);
-
  public:
   template <bool is_const>
   class CORE_EXPORT SetIteratorBase {
+    STACK_ALLOCATED();
+
    public:
     using TrackCollectionPtr =
         typename std::conditional<is_const,
@@ -423,16 +478,15 @@ class CORE_EXPORT GridSizingTrackCollection final
   typedef SetIteratorBase<true> ConstSetIterator;
 
   GridSizingTrackCollection() = delete;
-  GridSizingTrackCollection(GridSizingTrackCollection&&) = default;
+  GridSizingTrackCollection(GridSizingTrackCollection&&) = delete;
   GridSizingTrackCollection(const GridSizingTrackCollection&) = delete;
-  GridSizingTrackCollection& operator=(GridSizingTrackCollection&&) = default;
+  GridSizingTrackCollection& operator=(GridSizingTrackCollection&&) = delete;
   GridSizingTrackCollection& operator=(const GridSizingTrackCollection&) =
       delete;
 
   explicit GridSizingTrackCollection(
       GridRangeVector&& ranges,
       GridTrackSizingDirection track_direction = kForColumns,
-      bool must_create_baselines = false,
       bool should_store_collapsed_track_indexes = false);
 
   // This class should be specifically used for grid sizing.
@@ -458,6 +512,11 @@ class CORE_EXPORT GridSizingTrackCollection final
                  const LogicalSize& container_available_size);
   void SetIndefiniteGrowthLimitsToBaseSize();
 
+  void ReleaseTrackSizingData() override {
+    sets_.clear();
+    GridLayoutTrackCollection::ReleaseTrackSizingData();
+  }
+
   // Caches the geometry of definite sets; this is useful when building the sets
   // of a subgrid since we need to determine whether its available size (i.e.,
   // the grid area it spans on its parent grid) is definite or not.
@@ -468,10 +527,6 @@ class CORE_EXPORT GridSizingTrackCollection final
   // Caches the final geometry used to layout grid items.
   void FinalizeSetsGeometry(LayoutUnit first_set_offset,
                             LayoutUnit override_gutter_size);
-
-  void ResetBaselines();
-  void SetMajorBaseline(wtf_size_t set_index, LayoutUnit candidate_baseline);
-  void SetMinorBaseline(wtf_size_t set_index, LayoutUnit candidate_baseline);
 
  private:
   friend class GridLayoutAlgorithmTest;

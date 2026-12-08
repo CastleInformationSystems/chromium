@@ -5,6 +5,7 @@
 #include "content/browser/media/capture/pip_screen_capture_coordinator_impl.h"
 
 #include "base/functional/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/unguessable_token.h"
@@ -26,6 +27,8 @@ const content::GlobalRenderFrameHostId kOtherId(2, 2);
 constexpr content::DesktopMediaID::Id kPipWindowId = 123;
 constexpr content::DesktopMediaID::Id kDesktopId = 234;
 constexpr content::DesktopMediaID::Id kDiffDesktopId = 567;
+constexpr char kScreenCaptureExclusionHistogram[] =
+    "Media.DocumentPictureInPicture.ScreenCaptureExclusion";
 
 class MockObserver : public PipScreenCaptureCoordinatorImpl::Observer {
  public:
@@ -53,6 +56,12 @@ class MockProxyObserver : public PipScreenCaptureCoordinatorProxy::Observer {
        (const GlobalRenderFrameHostId&),
        (const std::vector<PipScreenCaptureCoordinatorProxy::CaptureInfo>&)),
       (override));
+};
+
+class MockPipExcludedObserver
+    : public desktop_capture::PipScreenCaptureExclusionObserver {
+ public:
+  MOCK_METHOD(void, OnExcludeFromScreenCaptureChanged, (bool), (override));
 };
 
 void CallOnPipShownAndWaitUntilDone(
@@ -129,8 +138,8 @@ class PipScreenCaptureCoordinatorImplTest : public testing::Test {
   void TearDown() override { coordinator_->ResetForTesting(); }
 
  protected:
-  content::BrowserTaskEnvironment task_environment_;
   base::test::ScopedFeatureList feature_list_;
+  content::BrowserTaskEnvironment task_environment_;
   raw_ptr<PipScreenCaptureCoordinatorImpl> coordinator_;
 };
 
@@ -525,6 +534,181 @@ TEST_F(PipScreenCaptureCoordinatorImplTest,
   coordinator_->RemoveCapture(session_other);
   EXPECT_EQ(coordinator_->GetPipWindowToExcludeFromScreenCapture(kDesktopId),
             std::make_optional(kPipWindowId));
+}
+
+TEST_F(PipScreenCaptureCoordinatorImplTest, IsExcludedFromScreenCapture) {
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+
+  // 1. Document PiP shown, no captures.
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+
+  // 2. Capture by opener.
+  const base::UnguessableToken session_owner = base::UnguessableToken::Create();
+  coordinator_->AddCapture(
+      {.session_id = session_owner,
+       .render_frame_host_id = kPipOwnerId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+  EXPECT_TRUE(coordinator_->IsExcludedFromScreenCapture());
+
+  // 3. Capture by other (not the opener).
+  const base::UnguessableToken session_other = base::UnguessableToken::Create();
+  coordinator_->AddCapture(
+      {.session_id = session_other,
+       .render_frame_host_id = kOtherId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+
+  // 4. Other (not the opener) stops.
+  coordinator_->RemoveCapture(session_other);
+  EXPECT_TRUE(coordinator_->IsExcludedFromScreenCapture());
+
+  // 5. Opener stops.
+  coordinator_->RemoveCapture(session_owner);
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+
+  // 6. Document PiP closed.
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+  coordinator_->OnPipClosed();
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+}
+
+TEST_F(PipScreenCaptureCoordinatorImplTest, ExcludeFromScreenCaptureObserver) {
+  MockPipExcludedObserver observer;
+  coordinator_->AddExclusionObserver(&observer);
+
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+
+  // Transition from false to true.
+  EXPECT_CALL(observer, OnExcludeFromScreenCaptureChanged(true));
+  coordinator_->AddCapture(
+      {.session_id = base::UnguessableToken::Create(),
+       .render_frame_host_id = kPipOwnerId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Transition from true to false.
+  EXPECT_CALL(observer, OnExcludeFromScreenCaptureChanged(false));
+  const base::UnguessableToken session_other = base::UnguessableToken::Create();
+  coordinator_->AddCapture(
+      {.session_id = session_other,
+       .render_frame_host_id = kOtherId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Transition from false to true.
+  EXPECT_CALL(observer, OnExcludeFromScreenCaptureChanged(true));
+  coordinator_->RemoveCapture(session_other);
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Verify OnPipClosed does not trigger the observer. Skipping the update
+  // for a closing window prevents potential flickering.
+  EXPECT_CALL(observer, OnExcludeFromScreenCaptureChanged(_)).Times(0);
+  coordinator_->OnPipClosed();
+
+  coordinator_->RemoveExclusionObserver(&observer);
+}
+
+TEST_F(PipScreenCaptureCoordinatorImplTest, RegisterMediaPickerAsCapture) {
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+
+  base::UnguessableToken session_id =
+      coordinator_->RegisterMediaPickerAsCapture(kPipOwnerId);
+  EXPECT_TRUE(coordinator_->IsExcludedFromScreenCapture());
+
+  coordinator_->UnregisterMediaPickerAsCapture(session_id);
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+}
+
+TEST_F(PipScreenCaptureCoordinatorImplTest,
+       OnPipInitiatedBeforePipShownExcludesCapture) {
+  // Capture is already active for the opener before PiP window is shown.
+  const base::UnguessableToken session_owner = base::UnguessableToken::Create();
+  coordinator_->AddCapture(
+      {.session_id = session_owner,
+       .render_frame_host_id = kPipOwnerId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+
+  // OnPipInitiated is called when PiP is initiated before native window is
+  // shown.
+  coordinator_->OnPipInitiated(kPipOwnerId);
+  EXPECT_TRUE(coordinator_->IsExcludedFromScreenCapture());
+
+  // Window becomes visible later.
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+  EXPECT_TRUE(coordinator_->IsExcludedFromScreenCapture());
+
+  // Window closed.
+  coordinator_->OnPipClosed();
+  EXPECT_FALSE(coordinator_->IsExcludedFromScreenCapture());
+}
+
+TEST_F(PipScreenCaptureCoordinatorImplTest,
+       OnPipInitiatedNotifiesExclusionObserver) {
+  MockPipExcludedObserver observer;
+  coordinator_->AddExclusionObserver(&observer);
+
+  const base::UnguessableToken session_owner = base::UnguessableToken::Create();
+  coordinator_->AddCapture(
+      {.session_id = session_owner,
+       .render_frame_host_id = kPipOwnerId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+
+  // Calling OnPipInitiated while capture is running should notify observer.
+  EXPECT_CALL(observer, OnExcludeFromScreenCaptureChanged(true));
+  coordinator_->OnPipInitiated(kPipOwnerId);
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  coordinator_->RemoveExclusionObserver(&observer);
+}
+
+TEST_F(PipScreenCaptureCoordinatorImplTest, ScreenCaptureExclusionMetric) {
+  base::HistogramTester histogram_tester;
+
+  // 1. Session not excluded -> records false on close.
+  coordinator_->OnPipInitiated(kPipOwnerId);
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+  coordinator_->OnPipClosed();
+  histogram_tester.ExpectUniqueSample(kScreenCaptureExclusionHistogram, false,
+                                      1);
+
+  // 2. Session excluded during its lifetime -> records true on close.
+  coordinator_->OnPipInitiated(kPipOwnerId);
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+  const base::UnguessableToken session_owner = base::UnguessableToken::Create();
+  coordinator_->AddCapture(
+      {.session_id = session_owner,
+       .render_frame_host_id = kPipOwnerId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+  coordinator_->RemoveCapture(session_owner);
+  coordinator_->OnPipClosed();
+  histogram_tester.ExpectBucketCount(kScreenCaptureExclusionHistogram, true, 1);
+  histogram_tester.ExpectTotalCount(kScreenCaptureExclusionHistogram, 2);
+
+  // 3. Capture already active before the PiP window is initiated and shown ->
+  // records true on close.
+  const base::UnguessableToken session_before =
+      base::UnguessableToken::Create();
+  coordinator_->AddCapture(
+      {.session_id = session_before,
+       .render_frame_host_id = kPipOwnerId,
+       .desktop_media_id = content::DesktopMediaID(
+           content::DesktopMediaID::TYPE_SCREEN, kDesktopId)});
+  coordinator_->OnPipInitiated(kPipOwnerId);
+  coordinator_->OnPipShown(kPipWindowId, kPipOwnerId);
+  coordinator_->OnPipClosed();
+  coordinator_->RemoveCapture(session_before);
+  histogram_tester.ExpectBucketCount(kScreenCaptureExclusionHistogram, true, 2);
+  histogram_tester.ExpectTotalCount(kScreenCaptureExclusionHistogram, 3);
 }
 
 }  // namespace content

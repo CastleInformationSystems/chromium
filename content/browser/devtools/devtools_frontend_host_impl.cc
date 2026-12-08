@@ -9,14 +9,15 @@
 #include <memory>
 #include <string>
 
+#include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "content/browser/bad_message.h"
-#include "content/browser/devtools/grit/devtools_resources_map.h"
 #include "content/common/features.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -58,7 +59,7 @@ std::string RedactURL(const GURL& url) {
 std::unique_ptr<DevToolsFrontendHost> DevToolsFrontendHost::Create(
     RenderFrameHost* frame_host,
     const HandleMessageCallback& handle_message_callback) {
-  DCHECK(!frame_host->GetParent());
+  CHECK(!frame_host->GetParent(), base::NotFatalUntil::M159);
   return std::make_unique<DevToolsFrontendHostImpl>(frame_host,
                                                     handle_message_callback);
 }
@@ -68,7 +69,7 @@ std::unique_ptr<DevToolsFrontendHostImpl>
 DevToolsFrontendHostImpl::CreateForTesting(
     RenderFrameHost* frame_host,
     const HandleMessageCallback& handle_message_callback) {
-  DCHECK(!frame_host->GetParent());
+  CHECK(!frame_host->GetParent(), base::NotFatalUntil::M159);
   return std::make_unique<DevToolsFrontendHostImpl>(frame_host,
                                                     handle_message_callback);
 }
@@ -77,16 +78,18 @@ DevToolsFrontendHostImpl::CreateForTesting(
 void DevToolsFrontendHost::SetupExtensionsAPI(
     RenderFrameHost* frame_host,
     const std::string& extension_api) {
-  DCHECK(frame_host->GetParent());
+  CHECK(frame_host->GetParent(), base::NotFatalUntil::M159);
   mojo::AssociatedRemote<blink::mojom::DevToolsFrontend> frontend;
   frame_host->GetRemoteAssociatedInterfaces()->GetInterface(&frontend);
   frontend->SetupDevToolsExtensionAPI(extension_api);
 }
 
+base::span<const webui::ResourcePath> GetDevToolsResources();
+
 // static
 scoped_refptr<base::RefCountedMemory>
 DevToolsFrontendHost::GetFrontendResourceBytes(std::string_view path) {
-  for (const auto& [resource_path, id, filepath] : kDevtoolsResources) {
+  for (const auto& [resource_path, id, filepath] : GetDevToolsResources()) {
     if (path == resource_path) {
       return GetContentClient()->GetDataResourceBytes(id);
     }

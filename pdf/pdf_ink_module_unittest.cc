@@ -6,23 +6,23 @@
 
 #include <algorithm>
 #include <array>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/check_op.h"
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
-#include "base/files/file_path.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/to_string.h"
-#include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/values_test_util.h"
 #include "base/time/time.h"
-#include "base/types/zip.h"
 #include "base/values.h"
 #include "pdf/page_orientation.h"
 #include "pdf/pdf_caret.h"
@@ -68,7 +68,9 @@ using testing::_;
 using testing::ElementsAre;
 using testing::ElementsAreArray;
 using testing::Field;
+using testing::HasSubstr;
 using testing::InSequence;
+using testing::Matcher;
 using testing::NiceMock;
 using testing::Pair;
 using testing::Pointwise;
@@ -78,6 +80,8 @@ using testing::SizeIs;
 namespace chrome_pdf {
 
 namespace {
+
+constexpr base::TimeDelta kInputTimeIncrement = base::Milliseconds(4);
 
 // Some commonly used points with InitializeSimpleSinglePageBasicLayout().
 constexpr gfx::PointF kLeftVerticalStrokePoint1(10.0f, 15.0f);
@@ -125,16 +129,15 @@ constexpr gfx::PointF kTwoPageVerticalLayoutVertLinePoint1Canonical(5.0f,
                                                                     15.0f);
 
 // The inputs for a stroke that starts in first page, leaves the bounds of that
-// page, but then moves back into the page results in one stroke with two
-// segments.
+// page, but then moves back into the page results in two strokes.
 constexpr gfx::PointF kTwoPageVerticalLayoutPageExitAndReentryPoints[] = {
     gfx::PointF(10.0f, 5.0f), gfx::PointF(10.0f, 0.0f),
     gfx::PointF(15.0f, 0.0f), gfx::PointF(15.0f, 5.0f),
     gfx::PointF(15.0f, 10.0f)};
-// The two segments created by the inputs above.
-constexpr gfx::PointF kTwoPageVerticalLayoutPageExitAndReentrySegment1[] = {
+// The two strokes created by the inputs above.
+constexpr gfx::PointF kTwoPageVerticalLayoutPageExitAndReentryStroke1[] = {
     gfx::PointF(5.0f, 5.0f), gfx::PointF(5.0f, 0.0f)};
-constexpr gfx::PointF kTwoPageVerticalLayoutPageExitAndReentrySegment2[] = {
+constexpr gfx::PointF kTwoPageVerticalLayoutPageExitAndReentryStroke2[] = {
     gfx::PointF(10.0f, 0.0f), gfx::PointF(10.0f, 5.0f),
     gfx::PointF(15.0f, 10.0f)};
 
@@ -144,21 +147,22 @@ constexpr gfx::PointF kTwoPageVerticalLayoutPageExitAndReentrySegment2[] = {
 constexpr auto kTwoPageVerticalLayoutHorzLinePage0Inputs =
     std::to_array<PdfInkInputData>({
         {kTwoPageVerticalLayoutHorzLinePoint0Canonical, base::Seconds(0)},
-        {kTwoPageVerticalLayoutHorzLinePoint1Canonical, base::Seconds(0)},
+        {kTwoPageVerticalLayoutHorzLinePoint1Canonical, kInputTimeIncrement},
     });
 constexpr auto kTwoPageVerticalLayoutVertLinePage0Inputs =
     std::to_array<PdfInkInputData>({
         {kTwoPageVerticalLayoutVertLinePoint0Canonical, base::Seconds(0)},
-        {kTwoPageVerticalLayoutVertLinePoint1Canonical, base::Seconds(0)},
+        {kTwoPageVerticalLayoutVertLinePoint1Canonical, kInputTimeIncrement},
     });
 constexpr auto kTwoPageVerticalLayoutHorzLinePage1Inputs =
     std::to_array<PdfInkInputData>({
         {kTwoPageVerticalLayoutHorzLinePoint0Canonical, base::Seconds(0)},
-        {kTwoPageVerticalLayoutHorzLinePoint1Canonical, base::Seconds(0)},
+        {kTwoPageVerticalLayoutHorzLinePoint1Canonical, kInputTimeIncrement},
     });
 
 // Commonly used test brush color. The color corresponds to "Yellow 1" for pen
-// brushes and "Light Yellow" for highlighter brushes.
+// brushes and "Light Yellow" for highlighter brushes. It is also "Yellow 1" for
+// text annotations.
 constexpr SkColor kYellow = SkColorSetRGB(0xFD, 0xD6, 0x63);
 
 // Commonly used test brush color and message params. The color corresponds to
@@ -237,7 +241,7 @@ blink::WebTouchEvent CreateTouchEvent(blink::WebInputEvent::Type type,
   constexpr int kNoModifiers = 0;
   blink::WebTouchEvent touch_event(
       type, kNoModifiers, blink::WebInputEvent::GetStaticTimeStampForTests());
-  for (auto [touch, point] : base::zip(touch_event.touches, points)) {
+  for (auto [touch, point] : std::views::zip(touch_event.touches, points)) {
     touch.SetPositionInWidget(point);
   }
   touch_event.touches_length = points.size();
@@ -274,8 +278,27 @@ class FakeClient : public PdfInkModuleClient {
 
   // PdfInkModuleClient:
   MOCK_METHOD(void,
+              AddFont,
+              (FontId font_id,
+               const std::string&,
+               base::span<const uint8_t> serialized_typeface),
+              (override));
+
+  MOCK_METHOD(void,
               DiscardStroke,
               (int page_index, InkStrokeId id),
+              (override));
+
+  MOCK_METHOD(void, DiscardText, (InkTextId id), (override));
+
+  MOCK_METHOD(void,
+              DrawText,
+              (int page_index,
+               InkTextId id,
+               base::span<const InkTextLine> text_lines,
+               float ascent,
+               double pdf_zoom,
+               const InkTextBoxAttributes& attributes),
               (override));
 
   MOCK_METHOD(void,
@@ -295,13 +318,6 @@ class FakeClient : public PdfInkModuleClient {
   MOCK_METHOD(PdfCaret*, GetPdfCaret, (), (override));
 
   MOCK_METHOD(SelectionRectMap, GetSelectionRectMap, (), (override));
-
-  gfx::Size GetThumbnailSize(int page_index) override {
-    CHECK_GE(page_index, 0);
-    CHECK_LT(static_cast<size_t>(page_index), page_layouts_.size());
-    return Thumbnail::CalculateImageSize(page_layouts_[page_index].size(),
-                                         /*device_pixel_ratio=*/1);
-  }
 
   gfx::Vector2dF GetViewportOriginOffset() override {
     return viewport_origin_offset_;
@@ -327,13 +343,14 @@ class FakeClient : public PdfInkModuleClient {
     invalidations_.push_back(rect);
   }
 
-  bool IsPageVisible(int page_index) override {
-    return visible_page_indices_.contains(page_index);
-  }
-
   MOCK_METHOD(bool,
               IsSelectableTextOrLinkArea,
               (const gfx::PointF& point),
+              (override));
+
+  MOCK_METHOD(DocumentInkTextBoxesMap,
+              LoadTextAnnotationsFromPdf,
+              (),
               (override));
 
   MOCK_METHOD(PdfInkModuleClient::DocumentV2InkPathShapesMap,
@@ -345,8 +362,6 @@ class FakeClient : public PdfInkModuleClient {
               OnTextOrLinkAreaClick,
               (const gfx::PointF& point, int click_count),
               (override));
-
-  MOCK_METHOD(int, PageIndexFromPoint, (const gfx::PointF& point), (override));
 
   MOCK_METHOD(void, PostMessage, (base::DictValue message), (override));
 
@@ -382,9 +397,15 @@ class FakeClient : public PdfInkModuleClient {
               (int page_index, InkStrokeId id, bool active),
               (override));
 
+  MOCK_METHOD(void,
+              UpdateTextActiveAndInvalidate,
+              (TextId id, bool active),
+              (override));
+
   int VisiblePageIndexFromPoint(const gfx::PointF& point) override {
     for (size_t i = 0; i < page_layouts_.size(); ++i) {
-      if (IsPageVisible(i) && page_layouts_[i].Contains(point)) {
+      if (visible_page_indices_.contains(i) &&
+          page_layouts_[i].Contains(point)) {
         return i;
       }
     }
@@ -476,16 +497,15 @@ class PdfInkModuleTest : public testing::TestWithParam<InkTestVariation> {
   void SetUp() override {
     feature_list_.InitAndEnableFeatureWithParameters(
         chrome_pdf::features::kPdfInk2,
-        {{features::kPdfInk2TextAnnotations.name,
-          base::ToString(UseTextAnnotations())},
-         {features::kPdfInk2TextHighlighting.name,
-          base::ToString(UseTextHighlighting())}});
+        {
+            {features::kPdfInk2TextAnnotations.name,
+             base::ToString(UseTextAnnotations())},
+        });
     ink_module_ = std::make_unique<PdfInkModule>(client_);
   }
 
  protected:
   bool UseTextAnnotations() const { return GetParam().use_text_annotations; }
-  bool UseTextHighlighting() const { return GetParam().use_text_highlighting; }
 
   void EnableDrawAnnotationMode() {
     EXPECT_TRUE(ink_module().OnMessage(
@@ -513,6 +533,67 @@ class PdfInkModuleTest : public testing::TestWithParam<InkTestVariation> {
 TEST_P(PdfInkModuleTest, UnknownMessage) {
   EXPECT_FALSE(
       ink_module().OnMessage(base::DictValue().Set("type", "nonInkMessage")));
+}
+
+TEST_P(PdfInkModuleTest, HandleGetAllTextAnnotationsMessage) {
+  std::vector<gfx::RectF> layouts(2, gfx::RectF(0, 0, 100, 100));
+  client().set_page_layouts(layouts);
+
+  std::vector<InkTextBox> test_boxes;
+  test_boxes.push_back(InkTextBox(
+      /*id=*/42, SampleInkTextBoxAttributesWithText("Hello World from Test!")));
+
+  DocumentInkTextBoxesMap map;
+  map[0] = std::move(test_boxes);
+
+  EXPECT_CALL(client(), LoadTextAnnotationsFromPdf())
+      .WillOnce(Return(std::move(map)));
+
+  EXPECT_CALL(client(), PostMessage).WillOnce([](const base::DictValue& dict) {
+    auto expected = base::test::ParseJsonDict(R"({
+            "type": "getAllTextAnnotationsReply",
+            "messageId": "bar",
+            "annotations": [
+              {
+                "id": 0,
+                "text": "Hello World from Test!",
+                "pageIndex": 0,
+                "pdfZoom": 1.0,
+                "textOrientation": 1,
+                "textBoxRect": {
+                  "height": 50.0,
+                  "locationX": 10.0,
+                  "locationY": 20.0,
+                  "width": 100.0
+                },
+                "textAttributes": {
+                  "typeface": "monospace",
+                  "size": 12.0,
+                  "color": {
+                    "r": 0,
+                    "g": 0,
+                    "b": 255
+                  },
+                  "alignment": "center",
+                  "styles": {
+                    "bold": false,
+                    "italic": true,
+                    "strikethrough": false,
+                    "underline": false
+                  }
+                },
+                "viewportOrientation": 0
+              }
+            ]
+        })");
+    EXPECT_THAT(dict, base::test::DictionaryHasValues(expected));
+  });
+
+  base::DictValue message = base::DictValue()
+                                .Set("type", "getAllTextAnnotations")
+                                .Set("messageId", "bar");
+
+  EXPECT_TRUE(ink_module().OnMessage(message));
 }
 
 // Verify that a get eraser message gets the eraser parameters.
@@ -894,6 +975,1588 @@ TEST_P(PdfInkModuleTest, MaybeSetCursorWhenChangingZoom) {
   ink_module().OnGeometryChanged();
 }
 
+class PdfInkModuleTextTest : public testing::Test {
+ public:
+  void SetUp() override {
+    feature_list_.InitAndEnableFeatureWithParameters(
+        chrome_pdf::features::kPdfInk2,
+        {
+            {features::kPdfInk2TextAnnotations.name, "true"},
+        });
+    ink_module_ = std::make_unique<PdfInkModule>(client_);
+  }
+
+ protected:
+  FakeClient& client() { return client_; }
+  PdfInkModule& ink_module() { return *ink_module_; }
+  const PdfInkModule& ink_module() const { return *ink_module_; }
+
+  void LoadSampleTextAnnotation() {
+    static constexpr int kPageIndex = 3;
+    static constexpr InkLoadedTextId kLoadedTextId{0};
+    static constexpr char kOriginalText[] = "hi";
+
+    std::vector<gfx::RectF> layouts(4, gfx::RectF(0, 0, 100, 100));
+    client().set_page_layouts(layouts);
+
+    std::vector<InkTextBox> test_boxes;
+    InkTextBox test_box(
+        /*id=*/42, InkTextBoxAttributes{
+                       .rect = gfx::RectF(10.0f, 20.0f, 100.0f, 15.0f),
+                       .color = kYellow,
+                       .css_font_size = 12.0f,
+                       .typeface = TextTypeface::kSerif,
+                       .alignment = TextAlignment::kCenter,
+                       .orientation = 1,
+                       .viewport_orientation = PageOrientation::kOriginal,
+                       .is_bold = true,
+                       .is_italic = true,
+                       .is_strikethrough = true,
+                       .is_underline = true,
+                       .text = kOriginalText,
+                   });
+    test_box.ink_loaded_text_id = kLoadedTextId;
+    test_boxes.push_back(std::move(test_box));
+
+    DocumentInkTextBoxesMap map;
+    map[kPageIndex] = std::move(test_boxes);
+
+    EXPECT_CALL(client(), LoadTextAnnotationsFromPdf())
+        .WillOnce(Return(std::move(map)));
+
+    base::DictValue message = base::DictValue()
+                                  .Set("type", "getAllTextAnnotations")
+                                  .Set("messageId", "bar");
+    EXPECT_TRUE(ink_module().OnMessage(message));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  void InitializeLoadedTextAnnotations(size_t count) {
+    std::vector<gfx::RectF> layouts(1, gfx::RectF(0, 0, 100, 100));
+    client().set_page_layouts(layouts);
+
+    std::vector<InkTextBox> text_boxes_loaded_from_pdf;
+    for (size_t i = 0; i < count; ++i) {
+      text_boxes_loaded_from_pdf.push_back(
+          InkTextBox(/*id=*/static_cast<int>(i + 1),
+                     SampleInkTextBoxAttributesWithText(
+                         base::StringPrintf("Box %zu", i))));
+    }
+
+    DocumentInkTextBoxesMap map;
+    map[0] = std::move(text_boxes_loaded_from_pdf);
+
+    EXPECT_CALL(client(), LoadTextAnnotationsFromPdf())
+        .WillOnce(Return(std::move(map)));
+    EXPECT_CALL(client(), PostMessage);
+
+    base::DictValue message = base::DictValue()
+                                  .Set("type", "getAllTextAnnotations")
+                                  .Set("messageId", "bar");
+    EXPECT_TRUE(ink_module().OnMessage(message));
+  }
+
+  void PerformUndo() {
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateSetAnnotationUndoRedoMessageForTesting(
+            TestAnnotationUndoRedoMessageType::kUndo)));
+  }
+  void PerformRedo() {
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateSetAnnotationUndoRedoMessageForTesting(
+            TestAnnotationUndoRedoMessageType::kRedo)));
+  }
+
+  void RunNegativeTextAnnotationMetricsTestScenarios(
+      int frontend_id,
+      FontId font_id,
+      int page_index,
+      double pdf_zoom,
+      const base::HistogramTester& histograms,
+      const std::vector<std::pair<std::string, int>>& expected_counts) {
+    {
+      // Starting an edit and aborting it does not record any new histograms.
+      EXPECT_TRUE(
+          ink_module().OnMessage(CreateEditTextAnnotationMessage(frontend_id)));
+      base::DictValue data = SampleFinishTextAnnotationData(
+          frontend_id, font_id, page_index, pdf_zoom);
+      data.Set("isEdited", false);
+
+      EXPECT_TRUE(ink_module().OnMessage(
+          CreateFinishTextAnnotationMessage(std::move(data))));
+
+      for (const auto& [metric_name, count] : expected_counts) {
+        histograms.ExpectTotalCount(metric_name, count);
+      }
+    }
+
+    {
+      // Undo does not record any new histograms.
+      EXPECT_TRUE(
+          ink_module().OnMessage(CreateDeleteTextAnnotationMessageWithSource(
+              frontend_id, page_index, /*source=*/"undo")));
+      PerformUndo();
+
+      for (const auto& [metric_name, count] : expected_counts) {
+        histograms.ExpectTotalCount(metric_name, count);
+      }
+    }
+
+    {
+      // Redo does not record any new histograms.
+      base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+          frontend_id, font_id, page_index, pdf_zoom, /*source=*/"redo");
+
+      EXPECT_TRUE(ink_module().OnMessage(
+          CreateFinishTextAnnotationMessage(std::move(data))));
+      PerformRedo();
+
+      for (const auto& [metric_name, count] : expected_counts) {
+        histograms.ExpectTotalCount(metric_name, count);
+      }
+    }
+
+    {
+      // Deletion does not record any new histograms.
+      EXPECT_TRUE(ink_module().OnMessage(
+          CreateDeleteTextAnnotationMessage(frontend_id, page_index)));
+
+      for (const auto& [metric_name, count] : expected_counts) {
+        histograms.ExpectTotalCount(metric_name, count);
+      }
+    }
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+
+  NiceMock<FakeClient> client_;
+  std::unique_ptr<PdfInkModule> ink_module_;
+};
+
+TEST_F(PdfInkModuleTextTest, HandleEditTextAnnotationMessage) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr InkTextId kBackendId(0);
+  static constexpr float kAscent = 0.5f;
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kBackendId, _, kAscent, kPdfZoom, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kBackendId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateEditTextAnnotationMessage(kFrontendId)));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest, HandleFinishTextAnnotationMessageNew) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId(0);
+  static constexpr float kAscent = 0.5f;
+
+  base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                        kPageIndex, kPdfZoom);
+
+  base::ListValue typefaces;
+  typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+  data.Set("newTypefaces", std::move(typefaces));
+
+  InSequence seq;
+  EXPECT_CALL(client(), AddFont(kFontId, HasSubstr(base::ToString(*kFontId)),
+                                ElementsAreArray(kTypefaceBlob)));
+  EXPECT_CALL(client(),
+              DrawText(kPageIndex, kTextId,
+                       ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                       kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+  EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+  EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+  EXPECT_TRUE(ink_module().OnMessage(
+      CreateFinishTextAnnotationMessage(std::move(data))));
+}
+
+TEST_F(PdfInkModuleTextTest, HandleFinishTextAnnotationMessageColorMetrics) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  base::HistogramTester histograms;
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationColor", 0);
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    // Change color to Cyan1 (#78d9ec)
+    base::DictValue text_attributes = SampleTextAttributesDict();
+    text_attributes.Set(
+        "color", base::DictValue().Set("r", 120).Set("g", 217).Set("b", 236));
+    data.Set("textAttributes", std::move(text_attributes));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationColor",
+                                  TextAnnotationColor::kCyan1, 1);
+  }
+
+  {
+    // Send an edited message with Cyan3 (#12a4af)
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit;
+    typefaces_edit.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit));
+
+    base::DictValue text_attributes_edit = SampleTextAttributesDict();
+    text_attributes_edit.Set(
+        "color", base::DictValue().Set("r", 18).Set("g", 164).Set("b", 175));
+    data.Set("textAttributes", std::move(text_attributes_edit));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationColor",
+                                 TextAnnotationColor::kCyan3, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationColor", 2);
+  }
+
+  RunNegativeTextAnnotationMetricsTestScenarios(
+      kFrontendId, kFontId, kPageIndex, kPdfZoom, histograms,
+      {{"PDF.Ink2TextAnnotationColor", 2}});
+}
+
+TEST_F(PdfInkModuleTextTest, HandleFinishTextAnnotationMessageTypefaceMetrics) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  base::HistogramTester histograms;
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationTypeface", 0);
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    base::DictValue text_attributes = SampleTextAttributesDict();
+    text_attributes.Set("typeface", "sans-serif");
+    data.Set("textAttributes", std::move(text_attributes));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationTypeface",
+                                  TextTypeface::kSansSerif, 1);
+  }
+
+  {
+    // Send an edited message with monospace
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit;
+    typefaces_edit.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit));
+
+    base::DictValue text_attributes_edit = SampleTextAttributesDict();
+    text_attributes_edit.Set("typeface", "monospace");
+    data.Set("textAttributes", std::move(text_attributes_edit));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationTypeface",
+                                 TextTypeface::kMonospace, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationTypeface", 2);
+  }
+
+  {
+    // Send another edited message with serif
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit2;
+    typefaces_edit2.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit2));
+
+    base::DictValue text_attributes_edit2 = SampleTextAttributesDict();
+    text_attributes_edit2.Set("typeface", "serif");
+    data.Set("textAttributes", std::move(text_attributes_edit2));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationTypeface",
+                                 TextTypeface::kSerif, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationTypeface", 3);
+  }
+
+  RunNegativeTextAnnotationMetricsTestScenarios(
+      kFrontendId, kFontId, kPageIndex, kPdfZoom, histograms,
+      {{"PDF.Ink2TextAnnotationTypeface", 3}});
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageAlignmentMetrics) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  base::HistogramTester histograms;
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationAlignment", 0);
+
+  {
+    // Send an edited message with left alignment.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    base::DictValue text_attributes = SampleTextAttributesDict();
+    text_attributes.Set("alignment", "left");
+    data.Set("textAttributes", std::move(text_attributes));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationAlignment",
+                                  TextAlignment::kLeft, 1);
+  }
+
+  {
+    // Send an edited message with center alignment.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit;
+    typefaces_edit.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit));
+
+    base::DictValue text_attributes_edit = SampleTextAttributesDict();
+    text_attributes_edit.Set("alignment", "center");
+    data.Set("textAttributes", std::move(text_attributes_edit));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationAlignment",
+                                 TextAlignment::kCenter, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationAlignment", 2);
+  }
+
+  {
+    // Send an edited message with right alignment.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit2;
+    typefaces_edit2.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit2));
+
+    base::DictValue text_attributes_edit2 = SampleTextAttributesDict();
+    text_attributes_edit2.Set("alignment", "right");
+    data.Set("textAttributes", std::move(text_attributes_edit2));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationAlignment",
+                                 TextAlignment::kRight, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationAlignment", 3);
+  }
+
+  RunNegativeTextAnnotationMetricsTestScenarios(
+      kFrontendId, kFontId, kPageIndex, kPdfZoom, histograms,
+      {{"PDF.Ink2TextAnnotationAlignment", 3}});
+}
+
+TEST_F(PdfInkModuleTextTest, HandleFinishTextAnnotationMessageStyleMetrics) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  base::HistogramTester histograms;
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationBold", 0);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationItalic", 0);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationStrikethrough", 0);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationUnderline", 0);
+
+  {
+    // Send an edited message with bold=true, italic=false, strikethrough=false,
+    // underline=false.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    base::DictValue text_attributes = SampleTextAttributesDict();
+    text_attributes.Set("styles", base::DictValue()
+                                      .Set("bold", true)
+                                      .Set("italic", false)
+                                      .Set("strikethrough", false)
+                                      .Set("underline", false));
+    data.Set("textAttributes", std::move(text_attributes));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationBold", true, 1);
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationItalic", false, 1);
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationStrikethrough", false,
+                                  1);
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationUnderline", false, 1);
+  }
+
+  {
+    // Send an edited message with bold=false, italic=true,
+    // strikethrough=false, underline=false.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit;
+    typefaces_edit.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit));
+
+    base::DictValue text_attributes_edit = SampleTextAttributesDict();
+    text_attributes_edit.Set("styles", base::DictValue()
+                                           .Set("bold", false)
+                                           .Set("italic", true)
+                                           .Set("strikethrough", false)
+                                           .Set("underline", false));
+    data.Set("textAttributes", std::move(text_attributes_edit));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationBold", false, 1);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationItalic", true, 1);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationStrikethrough", false,
+                                 2);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationUnderline", false, 2);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationBold", 2);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationItalic", 2);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationStrikethrough", 2);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationUnderline", 2);
+  }
+
+  {
+    // Send an edited message with bold=false, italic=false,
+    // strikethrough=true, underline=false.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit;
+    typefaces_edit.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit));
+
+    base::DictValue text_attributes_edit = SampleTextAttributesDict();
+    text_attributes_edit.Set("styles", base::DictValue()
+                                           .Set("bold", false)
+                                           .Set("italic", false)
+                                           .Set("strikethrough", true)
+                                           .Set("underline", false));
+    data.Set("textAttributes", std::move(text_attributes_edit));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationBold", false, 2);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationItalic", false, 2);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationStrikethrough", true,
+                                 1);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationUnderline", false, 3);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationBold", 3);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationItalic", 3);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationStrikethrough", 3);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationUnderline", 3);
+  }
+
+  {
+    // Send an edited message with bold=false, italic=false,
+    // strikethrough=false, underline=true.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit;
+    typefaces_edit.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit));
+
+    base::DictValue text_attributes_edit = SampleTextAttributesDict();
+    text_attributes_edit.Set("styles", base::DictValue()
+                                           .Set("bold", false)
+                                           .Set("italic", false)
+                                           .Set("strikethrough", false)
+                                           .Set("underline", true));
+    data.Set("textAttributes", std::move(text_attributes_edit));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationBold", false, 3);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationItalic", false, 3);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationStrikethrough", false,
+                                 3);
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationUnderline", true, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationBold", 4);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationItalic", 4);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationStrikethrough", 4);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationUnderline", 4);
+  }
+
+  RunNegativeTextAnnotationMetricsTestScenarios(
+      kFrontendId, kFontId, kPageIndex, kPdfZoom, histograms,
+      {{"PDF.Ink2TextAnnotationBold", 4},
+       {"PDF.Ink2TextAnnotationItalic", 4},
+       {"PDF.Ink2TextAnnotationStrikethrough", 4},
+       {"PDF.Ink2TextAnnotationUnderline", 4}});
+}
+
+TEST_F(PdfInkModuleTextTest, HandleFinishTextAnnotationMessageSizeMetrics) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  base::HistogramTester histograms;
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationSize", 0);
+
+  {
+    // Send an edited message with size 12.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    base::DictValue text_attributes = SampleTextAttributesDict();
+    text_attributes.Set("size", 12.0f);
+    data.Set("textAttributes", std::move(text_attributes));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationSize", 12, 1);
+  }
+
+  {
+    // Send an edited message with size 25.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    base::ListValue typefaces_edit;
+    typefaces_edit.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces_edit));
+
+    base::DictValue text_attributes_edit = SampleTextAttributesDict();
+    text_attributes_edit.Set("size", 25.0f);
+    data.Set("textAttributes", std::move(text_attributes_edit));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+
+    histograms.ExpectBucketCount("PDF.Ink2TextAnnotationSize", 25, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationSize", 2);
+  }
+
+  RunNegativeTextAnnotationMetricsTestScenarios(
+      kFrontendId, kFontId, kPageIndex, kPdfZoom, histograms,
+      {{"PDF.Ink2TextAnnotationSize", 2}});
+}
+
+TEST_F(PdfInkModuleTextTest, HandleFinishTextAnnotationMessageNoEdit) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId0(0);
+  static constexpr float kAscent = 0.5f;
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), AddFont(kFontId, HasSubstr(base::ToString(*kFontId)),
+                                  ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    data.Set("isEdited", false);
+
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/true));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+    EXPECT_CALL(client(), RequestThumbnail(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest, HandleFinishTextAnnotationMessageEdit) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId0(0);
+  static constexpr InkTextId kTextId1(1);
+  static constexpr float kAscent = 0.5f;
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), AddFont(kFontId, HasSubstr(base::ToString(*kFontId)),
+                                  ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    data.Set("text", "ah");
+
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kTextId1,
+                         ElementsAre(SampleInkTextLineMatcher(kFontId)),
+                         kAscent, kPdfZoom,
+                         SampleInkTextBoxAttributesMatcherWith(
+                             "ah", PageOrientation::kOriginal)));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest, HandleDeleteTextAnnotationMessage) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId(0);
+  static constexpr float kAscent = 0.5f;
+
+  {
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), AddFont(kFontId, _, ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateDeleteTextAnnotationMessage(kFrontendId, kPageIndex)));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageUndoRedoForAddEdit) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId0(0);
+  static constexpr InkTextId kTextId1(1);
+  static constexpr float kAscent = 0.5f;
+
+  {
+    // Draw text annotation `kTextId0`.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), AddFont(kFontId, _, ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Undoing the text annotation is effectively a non-user deletion of
+    // `kTextId0`.
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateDeleteTextAnnotationMessageWithSource(
+            kFrontendId, kPageIndex, /*source=*/"undo")));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Redo is effectively a non-user addition. It reuses `kTextId0`.
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"redo");
+
+    InSequence seq;
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformRedo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // The next edit is effectively a deletion of `kTextId0` followed by an
+    // addition. This uses the new `kTextId1`.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId1,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Undoing the edit is effectively a non-user deletion of `kTextId1`,
+    // followed by an addition of `kTextId0`.
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"undo");
+
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId1),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId1));
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Undoing the text annotation again is effectively another non-user
+    // deletion of `kTextId0`.
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateDeleteTextAnnotationMessageWithSource(
+            kFrontendId, kPageIndex, /*source=*/"undo")));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Draw a new text annotation. It uses `kTextId0` again because the previous
+    // use of `kTextId0` has been discarded in the undo/redo stack. Thus the ID
+    // has been reclaimed for reuse.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    InSequence seq;
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), RequestThumbnail(kPageIndex, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageUndoRedoForAddDelete) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId0(0);
+  static constexpr float kAscent = 0.5f;
+
+  {
+    // Draw text annotation `kTextId0`.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), AddFont(kFontId, _, ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Delete the text annotation.
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateDeleteTextAnnotationMessage(kFrontendId, kPageIndex)));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Undoing the deletion is effectively a non-user draw of `kTextId0`.
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"undo");
+
+    EXPECT_CALL(
+        client(),
+        DrawText(kPageIndex, kTextId0,
+                 ElementsAre(SampleInkTextLineMatcher(kFontId)), kAscent,
+                 kPdfZoom, SampleInkTextBoxAttributesMatcher()));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Redoing the deletion is effectively a non-user deletion of `kTextId0`.
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateDeleteTextAnnotationMessageWithSource(
+            kFrontendId, kPageIndex, /*source=*/"redo")));
+    PerformRedo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageLoadedDeleteUndoRedo) {
+  static constexpr int kFrontendId = 0;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr InkLoadedTextId kLoadedTextId(0);
+  static constexpr char kOriginalText[] = "hi";
+
+  LoadSampleTextAnnotation();
+
+  {
+    // Delete the loaded text annotation (User action).
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateDeleteTextAnnotationMessage(kFrontendId, kPageIndex)));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Undo the deletion (Non-user action).
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"undo");
+    data.Remove("mojoTextInfo");
+    data.Set("text", kOriginalText);
+
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/true));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Redo the deletion (Non-user action).
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateDeleteTextAnnotationMessageWithSource(
+            kFrontendId, kPageIndex, /*source=*/"redo")));
+    PerformRedo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageLoadedModifyUndoRedo) {
+  static constexpr int kFrontendId = 0;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr InkLoadedTextId kLoadedTextId(0);
+  static constexpr InkTextId kNewTextId(0);
+  static constexpr char kOriginalText[] = "hi";
+  static constexpr char kModifiedText[] = "modified";
+  static constexpr float kAscent = 0.5f;
+
+  LoadSampleTextAnnotation();
+
+  {
+    // Modify the loaded text annotation (User action).
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    data.Set("text", kModifiedText);
+
+    InSequence seq;
+    // Deactivate loaded text and draw new text.
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kNewTextId, _, kAscent, kPdfZoom, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Undo the modification (Non-user action).
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"undo");
+    data.Remove("mojoTextInfo");
+    data.Set("text", kOriginalText);
+
+    InSequence seq;
+    // Deactivate new text and reactivate loaded text.
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kNewTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kNewTextId));
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/true));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Redo the modification (Non-user action).
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"redo");
+    data.Set("text", kModifiedText);
+
+    InSequence seq;
+    // Deactivate loaded text and draw new text.
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kNewTextId, _, kAscent, kPdfZoom, _));
+    EXPECT_CALL(client(), AddFont(_, _, _)).Times(0);
+    EXPECT_CALL(client(), DiscardText(_)).Times(0);
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformRedo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageLoadedModifyUndoRedoRotatedViewport) {
+  static constexpr int kFrontendId = 0;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId0(0);
+  static constexpr InkLoadedTextId kLoadedTextId(0);
+  static constexpr char kOriginalText[] = "hi";
+  static constexpr char kModifiedText[] = "modified";
+  static constexpr float kAscent = 0.5f;
+
+  // Set viewport to 90 degrees CW.
+  client().set_orientation(PageOrientation::kClockwise90);
+
+  LoadSampleTextAnnotation();
+
+  {
+    // Modify the loaded text annotation (User action).
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    data.Set("text", kModifiedText);
+    data.Set("viewportOrientation", 1);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), AddFont(kFontId, _, ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kTextId0,
+                         ElementsAre(SampleInkTextLineMatcher(kFontId)),
+                         kAscent, kPdfZoom,
+                         SampleInkTextBoxAttributesMatcherWith(
+                             kModifiedText, PageOrientation::kClockwise90)));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  // Rotate viewport to 180 degrees CW.
+  client().set_orientation(PageOrientation::kClockwise180);
+
+  {
+    // Undo.
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"undo");
+    data.Remove("mojoTextInfo");
+    data.Set("text", kOriginalText);
+
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/true));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Redo under the 180 degrees viewport rotation. It should retrieve the
+    // cached commit-time viewport rotation.
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"redo");
+    data.Set("text", kModifiedText);
+    data.Set("viewportOrientation", 1);
+
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kLoadedTextId),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kTextId0,
+                         ElementsAre(SampleInkTextLineMatcher(kFontId)),
+                         kAscent, kPdfZoom,
+                         SampleInkTextBoxAttributesMatcherWith(
+                             kModifiedText, PageOrientation::kClockwise90)));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformRedo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageUndoRedoRotatedViewport) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId0(0);
+  static constexpr float kAscent = 0.5f;
+
+  // Set viewport to 90 degrees CW.
+  client().set_orientation(PageOrientation::kClockwise90);
+
+  {
+    // Draw text annotation `kTextId0` under 90 degrees viewport rotation.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    data.Set("viewportOrientation", 1);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), AddFont(kFontId, _, ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kTextId0,
+                         ElementsAre(SampleInkTextLineMatcher(kFontId)),
+                         kAscent, kPdfZoom,
+                         SampleInkTextBoxAttributesMatcherWith(
+                             "hi", PageOrientation::kClockwise90)));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  // Rotate viewport to 180 degrees CW.
+  client().set_orientation(PageOrientation::kClockwise180);
+
+  {
+    // Undo.
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateDeleteTextAnnotationMessageWithSource(
+            kFrontendId, kPageIndex, /*source=*/"undo")));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Redo under the 180 degrees viewport rotation. It should retrieve the
+    // cached commit-time viewport rotation.
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"redo");
+    data.Set("viewportOrientation", 1);
+
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kTextId0,
+                         ElementsAre(SampleInkTextLineMatcher(kFontId)),
+                         kAscent, kPdfZoom,
+                         SampleInkTextBoxAttributesMatcherWith(
+                             "hi", PageOrientation::kClockwise90)));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformRedo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest,
+       HandleFinishTextAnnotationMessageRotateViewportDuringEditUndoRedo) {
+  static constexpr int kFrontendId = 5;
+  static constexpr int kPageIndex = 3;
+  static constexpr FontId kFontId(123);
+  static constexpr double kPdfZoom = 2.0;
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+  static constexpr InkTextId kTextId0(0);
+  static constexpr float kAscent = 0.5f;
+
+  // Start editing at original view.
+  client().set_orientation(PageOrientation::kOriginal);
+
+  // Rotate viewport to 270 CW (90 CCW) before commit.
+  client().set_orientation(PageOrientation::kClockwise270);
+
+  {
+    // Commit text annotation at 270 CW.
+    base::DictValue data = SampleFinishTextAnnotationData(kFrontendId, kFontId,
+                                                          kPageIndex, kPdfZoom);
+    data.Set("viewportOrientation", 3);
+
+    base::ListValue typefaces;
+    typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+    data.Set("newTypefaces", std::move(typefaces));
+
+    InSequence seq;
+    EXPECT_CALL(client(), AddFont(kFontId, _, ElementsAreArray(kTypefaceBlob)));
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kTextId0,
+                         ElementsAre(SampleInkTextLineMatcher(kFontId)),
+                         kAscent, kPdfZoom,
+                         SampleInkTextBoxAttributesMatcherWith(
+                             "hi", PageOrientation::kClockwise270)));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  // Rotate viewport back to 0.
+  client().set_orientation(PageOrientation::kOriginal);
+
+  {
+    // Undo.
+    InSequence seq;
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(TextId(kTextId0),
+                                                        /*active=*/false));
+    EXPECT_CALL(client(), DiscardText(kTextId0));
+
+    EXPECT_TRUE(
+        ink_module().OnMessage(CreateDeleteTextAnnotationMessageWithSource(
+            kFrontendId, kPageIndex, /*source=*/"undo")));
+    PerformUndo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+
+  {
+    // Redo.
+    base::DictValue data = SampleFinishTextAnnotationDataWithSource(
+        kFrontendId, kFontId, kPageIndex, kPdfZoom, /*source=*/"redo");
+    data.Set("viewportOrientation", 3);
+
+    EXPECT_CALL(client(),
+                DrawText(kPageIndex, kTextId0,
+                         ElementsAre(SampleInkTextLineMatcher(kFontId)),
+                         kAscent, kPdfZoom,
+                         SampleInkTextBoxAttributesMatcherWith(
+                             "hi", PageOrientation::kClockwise270)));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(data))));
+    PerformRedo();
+    testing::Mock::VerifyAndClearExpectations(this);
+  }
+}
+
+TEST_F(PdfInkModuleTextTest, RecordMetricsOnSaveNoLoadedAnnotations) {
+  base::HistogramTester histograms;
+  ink_module().RecordMetricsOnSave();
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", false, 1);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationAddedCountOnSave", 0);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationRemovedCountOnSave", 0);
+}
+
+TEST_F(PdfInkModuleTextTest, RecordMetricsOnSaveNoChange) {
+  InitializeLoadedTextAnnotations(1);
+
+  base::HistogramTester histograms;
+  ink_module().RecordMetricsOnSave();
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", true, 1);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationAddedCountOnSave", 0);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationRemovedCountOnSave", 0);
+}
+
+TEST_F(PdfInkModuleTextTest, RecordMetricsOnSaveAdded) {
+  InitializeLoadedTextAnnotations(1);
+
+  static constexpr FontId kFontId(123);
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  base::DictValue finish_data =
+      SampleFinishTextAnnotationData(/*frontend_id=*/1, kFontId,
+                                     /*page_index=*/0, /*pdf_zoom=*/1.0);
+  base::ListValue typefaces;
+  typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+  finish_data.Set("newTypefaces", std::move(typefaces));
+
+  EXPECT_CALL(client(), AddFont(_, _, _));
+  EXPECT_CALL(client(), DrawText(_, _, _, _, _, _));
+  EXPECT_CALL(client(), RequestThumbnail(_, _));
+
+  EXPECT_TRUE(ink_module().OnMessage(
+      CreateFinishTextAnnotationMessage(std::move(finish_data))));
+
+  base::HistogramTester histograms;
+  ink_module().RecordMetricsOnSave();
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", true, 1);
+  histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationAddedCountOnSave", 1, 1);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationRemovedCountOnSave", 0);
+}
+
+TEST_F(PdfInkModuleTextTest, RecordMetricsOnSaveRemoved) {
+  InitializeLoadedTextAnnotations(2);
+
+  EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, false));
+  EXPECT_CALL(client(), RequestThumbnail(_, _));
+
+  EXPECT_TRUE(ink_module().OnMessage(
+      CreateDeleteTextAnnotationMessage(/*frontend_id=*/0, /*page_index=*/0)));
+
+  base::HistogramTester histograms;
+  ink_module().RecordMetricsOnSave();
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+  histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", true, 1);
+  histograms.ExpectTotalCount("PDF.Ink2TextAnnotationAddedCountOnSave", 0);
+  histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationRemovedCountOnSave", 1,
+                                1);
+}
+
+TEST_F(PdfInkModuleTextTest, RecordMetricsOnSaveMultipleSaves) {
+  InitializeLoadedTextAnnotations(5);
+
+  static constexpr FontId kFontId(123);
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  const auto typefaces = base::ListValue().Append(
+      SampleSerializedTypeface(kFontId, kTypefaceBlob));
+  {
+    // Add 1 annotation (total 6).
+    base::DictValue finish_data =
+        SampleFinishTextAnnotationData(/*frontend_id=*/10, kFontId,
+                                       /*page_index=*/0, /*pdf_zoom=*/1.0);
+    finish_data.Set("newTypefaces", typefaces.Clone());
+
+    EXPECT_CALL(client(), AddFont(_, _, _));
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _));
+    EXPECT_CALL(client(), RequestThumbnail(_, _));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(finish_data))));
+
+    base::HistogramTester histograms;
+    ink_module().RecordMetricsOnSave();
+    histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+    histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", true, 1);
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationAddedCountOnSave", 1,
+                                  1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationRemovedCountOnSave", 0);
+  }
+
+  {
+    // Add 2 more annotations (total 8).
+    base::DictValue finish_data_1 =
+        SampleFinishTextAnnotationData(/*frontend_id=*/11, kFontId,
+                                       /*page_index=*/0, /*pdf_zoom=*/1.0);
+    finish_data_1.Set("newTypefaces", typefaces.Clone());
+
+    EXPECT_CALL(client(), AddFont(_, _, _));
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _));
+    EXPECT_CALL(client(), RequestThumbnail(_, _));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(finish_data_1))));
+
+    base::DictValue finish_data_2 =
+        SampleFinishTextAnnotationData(/*frontend_id=*/12, kFontId,
+                                       /*page_index=*/0, /*pdf_zoom=*/1.0);
+    finish_data_2.Set("newTypefaces", typefaces.Clone());
+
+    EXPECT_CALL(client(), AddFont(_, _, _));
+    EXPECT_CALL(client(), DrawText(_, _, _, _, _, _));
+    EXPECT_CALL(client(), RequestThumbnail(_, _));
+
+    EXPECT_TRUE(ink_module().OnMessage(
+        CreateFinishTextAnnotationMessage(std::move(finish_data_2))));
+
+    base::HistogramTester histograms;
+    ink_module().RecordMetricsOnSave();
+    histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+    histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", true, 1);
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationAddedCountOnSave", 2,
+                                  1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationRemovedCountOnSave", 0);
+  }
+
+  {
+    // Remove 1 annotation (total 7).
+    EXPECT_CALL(client(), UpdateTextActiveAndInvalidate(_, false));
+    EXPECT_CALL(client(), RequestThumbnail(_, _));
+
+    EXPECT_TRUE(ink_module().OnMessage(CreateDeleteTextAnnotationMessage(
+        /*frontend_id=*/10, /*page_index=*/0)));
+
+    base::HistogramTester histograms;
+    ink_module().RecordMetricsOnSave();
+    histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+    histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", true, 1);
+    histograms.ExpectTotalCount("PDF.Ink2TextAnnotationAddedCountOnSave", 0);
+    histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationRemovedCountOnSave", 1,
+                                  1);
+  }
+}
+
 class PdfInkModuleStrokeTest : public PdfInkModuleTest {
  protected:
   // Mouse locations used for `RunStrokeCheckTest()`.
@@ -918,22 +2581,23 @@ class PdfInkModuleStrokeTest : public PdfInkModuleTest {
   void SetUp() override {
     PdfInkModuleTest::SetUp();
 
-    EXPECT_CALL(client(), PostMessage)
-        .WillRepeatedly([&](const base::DictValue& dict) {
+    ON_CALL(client(), PostMessage)
+        .WillByDefault([&](const base::DictValue& dict) {
           const std::string* type = dict.FindString("type");
           ASSERT_TRUE(type);
-          if (*type != "updateInk2Thumbnail") {
+          if (*type != "updateThumbnail") {
             return;
           }
 
           std::optional<int> page_number = dict.FindInt("pageNumber");
           ASSERT_TRUE(page_number.has_value());
 
-          std::optional<bool> is_ink = dict.FindBool("isInk");
-          ASSERT_TRUE(is_ink.has_value());
-          auto& updated = is_ink.value() ? updated_ink_thumbnail_page_indices_
-                                         : updated_pdf_thumbnail_page_indices_;
-          updated.push_back(page_number.value() - 1);
+          updated_thumbnail_page_indices_.push_back(page_number.value() - 1);
+        });
+
+    ON_CALL(client(), RequestThumbnail)
+        .WillByDefault([](int page_index, SendThumbnailCallback callback) {
+          std::move(callback).Run(Thumbnail(gfx::SizeF(100, 100), 1.0f));
         });
   }
 
@@ -1206,11 +2870,8 @@ class PdfInkModuleStrokeTest : public PdfInkModuleTest {
     EXPECT_EQ(unmodified_finished, client().unmodified_stroke_finished_count());
   }
 
-  const std::vector<int>& updated_ink_thumbnail_page_indices() const {
-    return updated_ink_thumbnail_page_indices_;
-  }
-  const std::vector<int>& updated_pdf_thumbnail_page_indices() const {
-    return updated_pdf_thumbnail_page_indices_;
+  const std::vector<int>& updated_thumbnail_page_indices() const {
+    return updated_thumbnail_page_indices_;
   }
 
  private:
@@ -1341,16 +3002,20 @@ class PdfInkModuleStrokeTest : public PdfInkModuleTest {
         CreateLeftClickWebMouseEventAtPosition(mouse_down_point);
     EXPECT_EQ(expect_mouse_events_handled,
               ink_module().HandleInputEvent(mouse_down_event));
-
+    base::TimeTicks time = mouse_down_event.TimeStamp();
     for (const gfx::PointF& mouse_move_point : mouse_move_points) {
       blink::WebMouseEvent mouse_move_event =
           CreateLeftClickWebMouseMoveEventAtPosition(mouse_move_point);
+      time += kInputTimeIncrement;
+      mouse_move_event.SetTimeStamp(time);
       EXPECT_EQ(expect_mouse_events_handled,
                 ink_module().HandleInputEvent(mouse_move_event));
     }
 
     blink::WebMouseEvent mouse_up_event =
         CreateLeftClickWebMouseUpEventAtPosition(mouse_up_point);
+    time += kInputTimeIncrement;
+    mouse_up_event.SetTimeStamp(time);
     EXPECT_EQ(expect_mouse_events_handled,
               ink_module().HandleInputEvent(mouse_up_event));
   }
@@ -1364,15 +3029,20 @@ class PdfInkModuleStrokeTest : public PdfInkModuleTest {
         blink::WebInputEvent::Type::kTouchStart, touch_start_points);
     EXPECT_EQ(expect_touch_events_handled,
               ink_module().HandleInputEvent(touch_start_event));
+    base::TimeTicks time = touch_start_event.TimeStamp();
     for (const auto& touch_move_points : all_touch_move_points) {
       blink::WebTouchEvent touch_move_event = CreateTouchEvent(
           blink::WebInputEvent::Type::kTouchMove, touch_move_points);
+      time += kInputTimeIncrement;
+      touch_move_event.SetTimeStamp(time);
       EXPECT_EQ(expect_touch_events_handled,
                 ink_module().HandleInputEvent(touch_move_event));
     }
 
     blink::WebTouchEvent touch_end_event = CreateTouchEvent(
         blink::WebInputEvent::Type::kTouchEnd, touch_end_points);
+    time += kInputTimeIncrement;
+    touch_end_event.SetTimeStamp(time);
     EXPECT_EQ(expect_touch_events_handled,
               ink_module().HandleInputEvent(touch_end_event));
   }
@@ -1386,15 +3056,20 @@ class PdfInkModuleStrokeTest : public PdfInkModuleTest {
         blink::WebInputEvent::Type::kTouchStart, pen_start_points);
     EXPECT_EQ(expect_pen_events_handled,
               ink_module().HandleInputEvent(pen_start_event));
+    base::TimeTicks time = pen_start_event.TimeStamp();
     for (const auto& pen_move_points : all_pen_move_points) {
       blink::WebTouchEvent pen_move_event = CreatePenEvent(
           blink::WebInputEvent::Type::kTouchMove, pen_move_points);
+      time += kInputTimeIncrement;
+      pen_move_event.SetTimeStamp(time);
       EXPECT_EQ(expect_pen_events_handled,
                 ink_module().HandleInputEvent(pen_move_event));
     }
 
     blink::WebTouchEvent pen_end_event =
         CreatePenEvent(blink::WebInputEvent::Type::kTouchEnd, pen_end_points);
+    time += kInputTimeIncrement;
+    pen_end_event.SetTimeStamp(time);
     EXPECT_EQ(expect_pen_events_handled,
               ink_module().HandleInputEvent(pen_end_event));
   }
@@ -1405,14 +3080,13 @@ class PdfInkModuleStrokeTest : public PdfInkModuleTest {
               client().modified_stroke_finished_count());
     EXPECT_EQ(0, client().unmodified_stroke_finished_count());
     if (expect_stroke_success) {
-      EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+      EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
     } else {
-      EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
+      EXPECT_TRUE(updated_thumbnail_page_indices().empty());
     }
   }
 
-  std::vector<int> updated_ink_thumbnail_page_indices_;
-  std::vector<int> updated_pdf_thumbnail_page_indices_;
+  std::vector<int> updated_thumbnail_page_indices_;
 };
 
 TEST_P(PdfInkModuleStrokeTest, NoAnnotationWithMouseIfNotEnabled) {
@@ -1670,7 +3344,8 @@ TEST_P(PdfInkModuleStrokeTest, BasicLayoutInvalidationsFromStroke) {
                                                  gfx::Size(14, 14));
   constexpr gfx::Rect kInvalidationAreaMouseUp(gfx::Point(18, 15),
                                                gfx::Size(14, 12));
-  constexpr gfx::Rect kInvalidationAreaFinishedStroke(7, 12, 27, 9);
+  constexpr gfx::Rect kInvalidationAreaFinishedStroke(gfx::Point(7, 12),
+                                                      gfx::Size(27, 12));
   EXPECT_THAT(
       client().invalidations(),
       ElementsAre(kInvalidationAreaMouseDown, kInvalidationAreaMouseMove,
@@ -1699,7 +3374,8 @@ TEST_P(PdfInkModuleStrokeTest, TransformedLayoutInvalidationsFromStroke) {
                                                  gfx::Size(14, 14));
   constexpr gfx::Rect kInvalidationAreaMouseUp(gfx::Point(18, 15),
                                                gfx::Size(14, 12));
-  constexpr gfx::Rect kInvalidationAreaFinishedStroke(6, 11, 29, 11);
+  constexpr gfx::Rect kInvalidationAreaFinishedStroke(gfx::Point(6, 11),
+                                                      gfx::Size(29, 15));
   EXPECT_THAT(
       client().invalidations(),
       ElementsAre(kInvalidationAreaMouseDown, kInvalidationAreaMouseMove,
@@ -1780,10 +3456,10 @@ TEST_P(PdfInkModuleStrokeTest, StrokePageExitAndReentry) {
       StrokeInputPositions(),
       ElementsAre(Pair(
           0,
-          ElementsAre(ElementsAreArray(
-                          kTwoPageVerticalLayoutPageExitAndReentrySegment1),
-                      ElementsAreArray(
-                          kTwoPageVerticalLayoutPageExitAndReentrySegment2)))));
+          ElementsAre(
+              ElementsAreArray(kTwoPageVerticalLayoutPageExitAndReentryStroke1),
+              ElementsAreArray(
+                  kTwoPageVerticalLayoutPageExitAndReentryStroke2)))));
 }
 
 TEST_P(PdfInkModuleStrokeTest, StrokePageExitAndReentryWithQuickMoves) {
@@ -1807,7 +3483,7 @@ TEST_P(PdfInkModuleStrokeTest, StrokePageExitAndReentryWithQuickMoves) {
       StrokeInputPositions(),
       ElementsAre(Pair(
           0, ElementsAre(ElementsAreArray(
-                             kTwoPageVerticalLayoutPageExitAndReentrySegment1),
+                             kTwoPageVerticalLayoutPageExitAndReentryStroke1),
                          ElementsAreArray({gfx::PointF(6.666667f, 0.0f),
                                            gfx::PointF(10.0f, 10.0f)})))));
 }
@@ -1822,7 +3498,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStroke) {
       ElementsAre(Pair(0, ElementsAre(ElementsAreArray(kMousePoints)))));
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // Stroke with the eraser tool.
   SelectEraserTool();
@@ -1833,7 +3509,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStroke) {
   // Erasing increments the modified stroke count.
   ExpectStrokeCounts(/*started=*/2, /*modified_finished=*/2,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Stroke again. The stroke that have already been erased should stay erased.
   ApplyStrokeWithMouseAtMouseDownPoint();
@@ -1844,10 +3520,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStroke) {
   // unmodified stroke count goes up by 1 instead.
   ExpectStrokeCounts(/*started=*/3, /*modified_finished=*/2,
                      /*unmodified_finished=*/1);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
-
-  // PDF thumbnail never needed to be updated.
-  EXPECT_TRUE(updated_pdf_thumbnail_page_indices().empty());
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraseOnPageWithoutStrokes) {
@@ -1866,7 +3539,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseOnPageWithoutStrokes) {
   EXPECT_TRUE(VisibleStrokeInputPositions().empty());
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/0,
                      /*unmodified_finished=*/1);
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraseStrokeEntirelyOffPage) {
@@ -1879,7 +3552,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeEntirelyOffPage) {
       ElementsAre(Pair(0, ElementsAre(ElementsAreArray(kMousePoints)))));
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // Stroke with the eraser tool outside of the page.
   SelectEraserTool();
@@ -1894,7 +3567,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeEntirelyOffPage) {
       ElementsAre(Pair(0, ElementsAre(ElementsAreArray(kMousePoints)))));
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraseStrokeErasesTwoStrokes) {
@@ -1905,26 +3578,27 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeErasesTwoStrokes) {
 
   // Draw a second stroke.
   constexpr gfx::PointF kMouseDownPoint2 = gfx::PointF(10.0f, 30.0f);
+  constexpr gfx::PointF kMouseMovePoint2 = gfx::PointF(20.0f, 30.0f);
   constexpr gfx::PointF kMouseUpPoint2 = gfx::PointF(30.0f, 30.0f);
   ApplyStrokeWithMouseAtPoints(
-      kMouseDownPoint2, base::span_from_ref(kMouseMovePoint), kMouseUpPoint2);
+      kMouseDownPoint2, base::span_from_ref(kMouseMovePoint2), kMouseUpPoint2);
 
   // Check that there are now some visible strokes.
   const auto kStroke2Matcher =
-      ElementsAre(kMouseDownPoint2, kMouseMovePoint, kMouseUpPoint2);
+      ElementsAre(kMouseDownPoint2, kMouseMovePoint2, kMouseUpPoint2);
   const auto kVisibleStrokesMatcher = ElementsAre(
       Pair(0, ElementsAre(ElementsAreArray(kMousePoints), kStroke2Matcher)));
   EXPECT_THAT(VisibleStrokeInputPositions(), kVisibleStrokesMatcher);
   ExpectStrokeCounts(/*started=*/2, /*modified_finished=*/2,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
-  // Stroke with the eraser tool at `kMouseMovePoint`, where it should
-  // intersect with both strokes, but does not because InkStrokeModeler modeled
-  // the "V" shaped input into an input with a much gentler line slope.
+  // Stroke with the eraser tool at `kEraseMissPoint`, where it should not
+  // intersect with either stroke.
+  static constexpr gfx::PointF kEraseMissPoint = gfx::PointF(1.0f, 1.0f);
   SelectEraserTool();
   ApplyStrokeWithMouseAtPoints(
-      kMouseMovePoint, base::span_from_ref(kMouseMovePoint), kMouseMovePoint);
+      kEraseMissPoint, base::span_from_ref(kEraseMissPoint), kEraseMissPoint);
 
   // Check that the visible strokes are still there since the eraser tool missed
   // the strokes. This third stroke causes the unmodified stroke finished count
@@ -1932,7 +3606,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeErasesTwoStrokes) {
   EXPECT_THAT(VisibleStrokeInputPositions(), kVisibleStrokesMatcher);
   ExpectStrokeCounts(/*started=*/3, /*modified_finished=*/2,
                      /*unmodified_finished=*/1);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Stroke with the eraser tool again, but follow the stroke inputs. This will
   // intersect with both strokes and erase them.
@@ -1943,13 +3617,13 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeErasesTwoStrokes) {
   ApplyStrokeWithMouseAtPoints(
       kMouseDownPoint, base::span_from_ref(kMouseMovePoint), kMouseUpPoint);
   ApplyStrokeWithMouseAtPoints(
-      kMouseDownPoint2, base::span_from_ref(kMouseMovePoint), kMouseUpPoint2);
+      kMouseDownPoint2, base::span_from_ref(kMouseMovePoint2), kMouseUpPoint2);
 
   // Check that there are now no visible strokes.
   EXPECT_TRUE(VisibleStrokeInputPositions().empty());
   ExpectStrokeCounts(/*started=*/5, /*modified_finished=*/4,
                      /*unmodified_finished=*/1);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0, 0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0, 0, 0));
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraseStrokesAcrossTwoPages) {
@@ -1960,7 +3634,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokesAcrossTwoPages) {
   EXPECT_TRUE(StrokeInputPositions().empty());
   ExpectStrokeCounts(/*started=*/0, /*modified_finished=*/0,
                      /*unmodified_finished=*/0);
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
 
   ExpectStrokesAdded(/*strokes_affected=*/2);
   ExpectNoUpdateStrokeActive();
@@ -1973,7 +3647,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokesAcrossTwoPages) {
   EXPECT_THAT(StrokeInputPositions(), ElementsAre(Pair(0, SizeIs(1))));
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // A stroke in the second page generates a stroke only for that page.
   ApplyStrokeWithMouseAtPoints(
@@ -1984,7 +3658,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokesAcrossTwoPages) {
               ElementsAre(Pair(0, SizeIs(1)), Pair(1, SizeIs(1))));
   ExpectStrokeCounts(/*started=*/2, /*modified_finished=*/2,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 1));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 1));
 
   // Erasing across the two pages should erase everything.
   SelectEraserTool();
@@ -1999,7 +3673,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokesAcrossTwoPages) {
   EXPECT_TRUE(VisibleStrokeInputPositions().empty());
   ExpectStrokeCounts(/*started=*/3, /*modified_finished=*/3,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 1, 0, 1));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 1, 0, 1));
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraseStrokePageExitAndReentry) {
@@ -2017,13 +3691,13 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokePageExitAndReentry) {
       StrokeInputPositions(),
       ElementsAre(Pair(
           0,
-          ElementsAre(ElementsAreArray(
-                          kTwoPageVerticalLayoutPageExitAndReentrySegment1),
-                      ElementsAreArray(
-                          kTwoPageVerticalLayoutPageExitAndReentrySegment2)))));
+          ElementsAre(
+              ElementsAreArray(kTwoPageVerticalLayoutPageExitAndReentryStroke1),
+              ElementsAreArray(
+                  kTwoPageVerticalLayoutPageExitAndReentryStroke2)))));
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // Select the eraser tool and call ApplyStrokeWithMouseAtPoints() again with
   // the same arguments.
@@ -2037,15 +3711,15 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokePageExitAndReentry) {
       StrokeInputPositions(),
       ElementsAre(Pair(
           0,
-          ElementsAre(ElementsAreArray(
-                          kTwoPageVerticalLayoutPageExitAndReentrySegment1),
-                      ElementsAreArray(
-                          kTwoPageVerticalLayoutPageExitAndReentrySegment2)))));
+          ElementsAre(
+              ElementsAreArray(kTwoPageVerticalLayoutPageExitAndReentryStroke1),
+              ElementsAreArray(
+                  kTwoPageVerticalLayoutPageExitAndReentryStroke2)))));
   EXPECT_TRUE(VisibleStrokeInputPositions().empty());
   // Erasing increments the modified stroke count.
   ExpectStrokeCounts(/*started=*/2, /*modified_finished=*/2,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithTouch) {
@@ -2058,7 +3732,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithTouch) {
       ElementsAre(Pair(0, ElementsAre(ElementsAreArray(kMousePoints)))));
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // Stroke with the eraser tool.
   SelectEraserTool();
@@ -2074,7 +3748,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithTouch) {
   // Erasing increments the modified stroke count.
   ExpectStrokeCounts(/*started=*/2, /*modified_finished=*/2,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Stroke again. The stroke that have already been erased should stay erased.
   ApplyStrokeWithTouchAtPoints(base::span_from_ref(kMouseDownPoint),
@@ -2087,7 +3761,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithTouch) {
   // unmodified stroke count goes up by 1 instead.
   ExpectStrokeCounts(/*started=*/3, /*modified_finished=*/2,
                      /*unmodified_finished=*/1);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Stroke again with the mouse gets the same results.
   ApplyStrokeWithMouseAtMouseDownPoint();
@@ -2098,7 +3772,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithTouch) {
   // unmodified stroke count goes up by 1 instead.
   ExpectStrokeCounts(/*started=*/4, /*modified_finished=*/2,
                      /*unmodified_finished=*/2);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithPen) {
@@ -2111,7 +3785,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithPen) {
       ElementsAre(Pair(0, ElementsAre(ElementsAreArray(kMousePoints)))));
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // Stroke with the eraser tool.
   SelectEraserTool();
@@ -2127,7 +3801,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithPen) {
   // Erasing increments the modified stroke count.
   ExpectStrokeCounts(/*started=*/2, /*modified_finished=*/2,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Stroke again. The stroke that have already been erased should stay erased.
   ApplyStrokeWithPenAtPoints(base::span_from_ref(kMouseDownPoint),
@@ -2140,7 +3814,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithPen) {
   // unmodified stroke count goes up by 1 instead.
   ExpectStrokeCounts(/*started=*/3, /*modified_finished=*/2,
                      /*unmodified_finished=*/1);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Stroke again with the mouse gets the same results.
   ApplyStrokeWithMouseAtMouseDownPoint();
@@ -2151,7 +3825,7 @@ TEST_P(PdfInkModuleStrokeTest, EraseStrokeWithPen) {
   // unmodified stroke count goes up by 1 instead.
   ExpectStrokeCounts(/*started=*/4, /*modified_finished=*/2,
                      /*unmodified_finished=*/2);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 }
 
 TEST_P(PdfInkModuleStrokeTest, EraserTipTemporarilySwitchesToEraseMode) {
@@ -2674,17 +4348,33 @@ TEST_P(PdfInkModuleStrokeTest, EventWithPastTimeStamp) {
   blink::WebMouseEvent mouse_move_event =
       CreateLeftClickWebMouseMoveEventAtPosition(kMouseMovePoint);
   // Simulate a condition from https://crbug.com/421120183 where the event time
-  // stamp goes backwards in time. This should not crash.
-  mouse_move_event.SetTimeStamp(mouse_move_event.TimeStamp() -
+  // stamp goes backwards in time before the stroke start time. This should not
+  // crash.
+  mouse_move_event.SetTimeStamp(mouse_down_event.TimeStamp() -
+                                base::Milliseconds(10));
+  EXPECT_TRUE(ink_module().HandleInputEvent(mouse_move_event));
+
+  mouse_move_event.SetPositionInWidget(kMouseDownPoint);
+  mouse_move_event.SetTimeStamp(mouse_down_event.TimeStamp() +
+                                base::Milliseconds(20));
+  EXPECT_TRUE(ink_module().HandleInputEvent(mouse_move_event));
+
+  // Simulate another move event whose timestamp is after the stroke start time,
+  // but before the previous move event's timestamp.
+  mouse_move_event.SetPositionInWidget(kMouseMovePoint);
+  mouse_move_event.SetTimeStamp(mouse_down_event.TimeStamp() +
                                 base::Milliseconds(10));
   EXPECT_TRUE(ink_module().HandleInputEvent(mouse_move_event));
 
   blink::WebMouseEvent mouse_up_event =
       CreateLeftClickWebMouseUpEventAtPosition(kMouseUpPoint);
+  mouse_up_event.SetTimeStamp(mouse_down_event.TimeStamp() +
+                              base::Milliseconds(30));
   EXPECT_TRUE(ink_module().HandleInputEvent(mouse_up_event));
 
-  EXPECT_EQ(2, GetInputOfTypeCountForPage(
+  EXPECT_EQ(3, GetInputOfTypeCountForPage(
                    /*page_index=*/0, ink::StrokeInput::ToolType::kMouse));
+  EXPECT_THAT(client().invalidations(), SizeIs(4));
 }
 
 class PdfInkModuleUndoRedoTest : public PdfInkModuleStrokeTest {
@@ -2732,7 +4422,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoBasic) {
   // RunStrokeCheckTest() performed the only stroke.
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   PerformUndo();
   EXPECT_THAT(StrokeInputPositions(), kMatcher);
@@ -2740,7 +4430,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoBasic) {
   // Undo/redo here and below do not trigger StrokeFinished().
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Spurious undo message is a no-op.
   VerifyAndClearExpectations();
@@ -2751,7 +4441,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoBasic) {
   EXPECT_TRUE(VisibleStrokeInputPositions().empty());
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   VerifyAndClearExpectations();
   ExpectNoStrokeAdded();
@@ -2761,7 +4451,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoBasic) {
   EXPECT_THAT(VisibleStrokeInputPositions(), kMatcher);
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0, 0));
 
   // Spurious redo message is a no-op.
   VerifyAndClearExpectations();
@@ -2772,7 +4462,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoBasic) {
   EXPECT_THAT(VisibleStrokeInputPositions(), kMatcher);
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0, 0));
 }
 
 TEST_P(PdfInkModuleUndoRedoTest, UndoRedoInvalidationsBasic) {
@@ -2787,11 +4477,8 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoInvalidationsBasic) {
                                                  gfx::Size(14, 14));
   constexpr gfx::Rect kInvalidationAreaMouseUp(gfx::Point(18, 15),
                                                gfx::Size(14, 12));
-  // This size is smaller than the area of the merged invalidation constants
-  // above because InkStrokeModeler modeled the "V" shaped input into an input
-  // with a much gentler line slope.
   constexpr gfx::Rect kInvalidationAreaEntireStroke(gfx::Point(7, 12),
-                                                    gfx::Size(27, 9));
+                                                    gfx::Size(27, 12));
   EXPECT_THAT(
       client().invalidations(),
       ElementsAre(kInvalidationAreaMouseDown, kInvalidationAreaMouseMove,
@@ -2827,11 +4514,8 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoInvalidationsScaledRotated90) {
                                                  gfx::Size(14, 14));
   constexpr gfx::Rect kInvalidationAreaMouseUp(gfx::Point(18, 15),
                                                gfx::Size(14, 12));
-  // This size is smaller than the area of the merged invalidation constants
-  // above because InkStrokeModeler modeled the "V" shaped input into an input
-  // with a much gentler line slope.
   constexpr gfx::Rect kInvalidationAreaEntireStroke(gfx::Point(6, 11),
-                                                    gfx::Size(29, 11));
+                                                    gfx::Size(29, 15));
   EXPECT_THAT(
       client().invalidations(),
       ElementsAre(kInvalidationAreaMouseDown, kInvalidationAreaMouseMove,
@@ -2864,7 +4548,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoAnnotationModeDisabled) {
   // RunStrokeCheckTest() performed the only stroke.
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // Disable annotation mode. Undo/redo should still work.
   EXPECT_TRUE(ink_module().OnMessage(
@@ -2876,14 +4560,14 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoAnnotationModeDisabled) {
   EXPECT_TRUE(VisibleStrokeInputPositions().empty());
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   PerformRedo();
   EXPECT_THAT(StrokeInputPositions(), kMatcher);
   EXPECT_THAT(VisibleStrokeInputPositions(), kMatcher);
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0, 0));
 }
 
 TEST_P(PdfInkModuleUndoRedoTest, UndoRedoBetweenDraws) {
@@ -3091,8 +4775,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoEraseLoadedV2Shapes) {
 
   InitializeSimpleSinglePageBasicLayout();
   EnableDrawAnnotationMode();
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
-  EXPECT_TRUE(updated_pdf_thumbnail_page_indices().empty());
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
 
   EXPECT_CALL(client(), RequestThumbnail)
       .WillRepeatedly([&](int page_index, SendThumbnailCallback callback) {
@@ -3106,7 +4789,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoEraseLoadedV2Shapes) {
   ApplyStrokeWithMouseAtPoints(
       gfx::PointF(), base::span_from_ref(gfx::PointF()), gfx::PointF());
   VerifyAndClearExpectations();
-  EXPECT_TRUE(updated_pdf_thumbnail_page_indices().empty());
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
 
   // Stroke twice where `shape0` is, and that should deactivate only that shape
   // and only once.
@@ -3120,7 +4803,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoEraseLoadedV2Shapes) {
   ApplyStrokeWithMouseAtPoints(
       kMouseDownPoint, base::span_from_ref(kMouseMovePoint), kMouseUpPoint);
   VerifyAndClearExpectations();
-  EXPECT_THAT(updated_pdf_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // Undo should reactivate `shape0`.
   ExpectNoStrokeAdded();
@@ -3130,7 +4813,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoEraseLoadedV2Shapes) {
   EXPECT_CALL(client(), UpdateShapeActive(_, kShapeId1, _)).Times(0);
   PerformUndo();
   VerifyAndClearExpectations();
-  EXPECT_THAT(updated_pdf_thumbnail_page_indices(), ElementsAre(0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0));
 
   // Redo should deactivate `shape0`.
   ExpectNoStrokeAdded();
@@ -3139,8 +4822,7 @@ TEST_P(PdfInkModuleUndoRedoTest, UndoRedoEraseLoadedV2Shapes) {
               UpdateShapeActive(kPageIndex, kShapeId0, /*active=*/false));
   EXPECT_CALL(client(), UpdateShapeActive(_, kShapeId1, _)).Times(0);
   PerformRedo();
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
-  EXPECT_THAT(updated_pdf_thumbnail_page_indices(), ElementsAre(0, 0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0, 0));
 }
 
 // Regression test for crbug.com/378724153.
@@ -3537,6 +5219,139 @@ TEST_P(PdfInkModuleMetricsTest, StrokeInputDevicePen) {
                                   StrokeMetricInputDeviceType::kPen, 2);
 }
 
+TEST_P(PdfInkModuleMetricsTest, RecordMetricsOnSaveWithStrokes) {
+  InitializeSimpleSinglePageBasicLayout();
+
+  {
+    base::HistogramTester save_histograms;
+    ink_module().RecordMetricsOnSave();
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", false,
+                                       1);
+  }
+
+  // Draw a pen stroke.
+  RunStrokeCheckTest(/*annotation_mode_enabled=*/true);
+
+  {
+    base::HistogramTester save_histograms;
+    ink_module().RecordMetricsOnSave();
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", true, 1);
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", false,
+                                       1);
+  }
+
+  // Undo the stroke.
+  PerformUndo();
+
+  {
+    base::HistogramTester save_histograms;
+    ink_module().RecordMetricsOnSave();
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", false,
+                                       1);
+  }
+
+  // Redo the stroke.
+  PerformRedo();
+
+  {
+    base::HistogramTester save_histograms;
+    ink_module().RecordMetricsOnSave();
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", true, 1);
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", false,
+                                       1);
+  }
+}
+
+TEST_P(PdfInkModuleMetricsTest, RecordMetricsOnSaveWithLoadedV2Shapes) {
+  constexpr int kPageIndex = 0;
+  constexpr InkModeledShapeId kShapeId0(0);
+
+  const auto ink_points = base::ToVector(
+      kMousePoints,
+      [](const gfx::PointF& point) { return InkPointFromGfxPoint(point); });
+  std::optional<ink::Mesh> mesh0 =
+      CreateInkMeshFromPolylineForTesting(ink_points);
+  ASSERT_TRUE(mesh0.has_value());
+  auto shape0 =
+      ink::PartitionedMesh::FromMeshes(base::span_from_ref(mesh0.value()));
+  ASSERT_TRUE(shape0.ok());
+
+  EXPECT_CALL(client(), LoadV2InkPathsFromPdf())
+      .WillOnce(Return(PdfInkModuleClient::DocumentV2InkPathShapesMap{
+          {kPageIndex, PdfInkModuleClient::PageV2InkPathShapesMap{
+                           {kShapeId0, *shape0},
+                       }}}));
+
+  InitializeSimpleSinglePageBasicLayout();
+  EnableDrawAnnotationMode();
+
+  {
+    base::HistogramTester save_histograms;
+    ink_module().RecordMetricsOnSave();
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", true, 1);
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", false,
+                                       1);
+  }
+
+  // Erase the loaded V2 shape.
+  EXPECT_CALL(client(),
+              UpdateShapeActive(kPageIndex, kShapeId0, /*active=*/false));
+  SelectEraserTool();
+  ApplyStrokeWithMouseAtPoints(
+      kMouseDownPoint, base::span_from_ref(kMouseMovePoint), kMouseUpPoint);
+
+  {
+    base::HistogramTester save_histograms;
+    ink_module().RecordMetricsOnSave();
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", false, 1);
+    save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", false,
+                                       1);
+  }
+}
+
+TEST_P(PdfInkModuleMetricsTest,
+       RecordMetricsOnSaveWithStrokesAndTextAnnotations) {
+  InitializeSimpleSinglePageBasicLayout();
+
+  EXPECT_CALL(client(), LoadTextAnnotationsFromPdf())
+      .WillOnce(Return(DocumentInkTextBoxesMap()));
+  EXPECT_TRUE(ink_module().OnMessage(base::DictValue()
+                                         .Set("type", "getAllTextAnnotations")
+                                         .Set("messageId", "bar")));
+
+  // Draw a pen stroke.
+  RunStrokeCheckTest(/*annotation_mode_enabled=*/true);
+
+  // Add a text annotation.
+  static constexpr FontId kFontId(123);
+  static constexpr auto kTypefaceBlob =
+      std::to_array<const uint8_t>({1, 2, 3, 4});
+
+  base::DictValue finish_data =
+      SampleFinishTextAnnotationData(/*frontend_id=*/1, kFontId,
+                                     /*page_index=*/0, /*pdf_zoom=*/1.0);
+  base::ListValue typefaces;
+  typefaces.Append(SampleSerializedTypeface(kFontId, kTypefaceBlob));
+  finish_data.Set("newTypefaces", std::move(typefaces));
+
+  EXPECT_CALL(client(), AddFont(_, _, _));
+  EXPECT_CALL(client(), DrawText(_, _, _, _, _, _));
+
+  EXPECT_TRUE(ink_module().OnMessage(
+      CreateFinishTextAnnotationMessage(std::move(finish_data))));
+
+  base::HistogramTester save_histograms;
+  ink_module().RecordMetricsOnSave();
+  save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasStrokes", true, 1);
+  save_histograms.ExpectUniqueSample("PDF.Ink2SaveHasTextAnnotations", true, 1);
+  save_histograms.ExpectUniqueSample("PDF.Ink2TextAnnotationAddedCountOnSave",
+                                     1, 1);
+  save_histograms.ExpectTotalCount("PDF.Ink2TextAnnotationRemovedCountOnSave",
+                                   0);
+}
+
 class PdfInkModuleTextHighlightTest : public PdfInkModuleUndoRedoTest {
  public:
   static constexpr TestAnnotationBrushMessageParams kOrangeBrushParams{
@@ -3549,6 +5364,12 @@ class PdfInkModuleTextHighlightTest : public PdfInkModuleUndoRedoTest {
   static constexpr SkColor kOrangeColor = SkColorSetRGB(0xFF, 0x63, 0x0C);
 
  protected:
+  static ink::Brush CreateTextHighlighterBrushWithSize(float size) {
+    const PdfInkBrush brush(PdfInkBrush::Type::kHighlighter, kOrangeColor,
+                            /*size=*/1);
+    return brush.CloneToPassthroughModelWithSize(size).value();
+  }
+
   // Helper method for running a simple text highlighting test using text
   // selected by mouse with a single selection rect on page zero.
   // `selection_rect` is in screen coordinates, so it is easier to see the
@@ -3637,18 +5458,16 @@ class PdfInkModuleTextHighlightTest : public PdfInkModuleUndoRedoTest {
       float expected_size) {
     ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                        /*unmodified_finished=*/0);
-    EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+    EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
     std::optional<ink::StrokeInputBatch> expected_batch =
         CreateInkInputBatch(expected_inputs);
     ASSERT_TRUE(expected_batch.has_value());
-
-    const PdfInkBrush expected_brush(PdfInkBrush::Type::kHighlighter,
-                                     kOrangeColor, expected_size);
-    EXPECT_THAT(
-        CollectVisibleStrokes(),
-        ElementsAre(Pair(0, Pointwise(InkStrokeEq(expected_brush.ink_brush()),
-                                      {expected_batch.value()}))));
+    EXPECT_THAT(CollectVisibleStrokes(),
+                ElementsAre(Pair(
+                    0, Pointwise(InkStrokeEq(CreateTextHighlighterBrushWithSize(
+                                     expected_size)),
+                                 {expected_batch.value()}))));
 
     // The current brush should remain a highlighter.
     const PdfInkBrush* brush = ink_module().GetPdfInkBrushForTesting();
@@ -3698,12 +5517,12 @@ TEST_P(PdfInkModuleTextHighlightTest, PenDoesNotSelectText) {
 
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   // The stroke inputs should match exactly.
-  std::optional<ink::StrokeInputBatch> expected_batch =
-      CreateInkInputBatch({PdfInkInputData(kStartPointInsidePage0),
-                           PdfInkInputData(kEndPointInsidePage0)});
+  std::optional<ink::StrokeInputBatch> expected_batch = CreateInkInputBatch(
+      {PdfInkInputData(kStartPointInsidePage0, base::Seconds(0)),
+       PdfInkInputData(kEndPointInsidePage0, kInputTimeIncrement)});
   ASSERT_TRUE(expected_batch.has_value());
 
   // The stroke should be a pen stroke.
@@ -3854,7 +5673,7 @@ TEST_P(PdfInkModuleTextHighlightTest, MultipleSelection) {
 
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   std::optional<ink::StrokeInputBatch> expected_selection0_batch =
       CreateInkInputBatch({PdfInkInputData(gfx::PointF(15.0, 20.0)),
@@ -3873,21 +5692,15 @@ TEST_P(PdfInkModuleTextHighlightTest, MultipleSelection) {
       collected_strokes[0];
   ASSERT_EQ(2u, strokes_on_page0.size());
 
-  const PdfInkBrush expected_selection0_brush(PdfInkBrush::Type::kHighlighter,
-                                              kOrangeColor, /*size=*/10.0f);
-
   raw_ref<const ink::Stroke> actual_selection0 = strokes_on_page0[0];
   EXPECT_THAT(actual_selection0->GetBrush(),
-              ink::BrushEq(expected_selection0_brush.ink_brush()));
+              ink::BrushEq(CreateTextHighlighterBrushWithSize(10.0f)));
   EXPECT_THAT(actual_selection0->GetInputs(),
               ink::StrokeInputBatchEq(expected_selection0_batch.value()));
 
-  const PdfInkBrush expected_selection1_brush(PdfInkBrush::Type::kHighlighter,
-                                              kOrangeColor, /*size=*/5.0f);
-
   raw_ref<const ink::Stroke> actual_selection1 = strokes_on_page0[1];
   EXPECT_THAT(actual_selection1->GetBrush(),
-              ink::BrushEq(expected_selection1_brush.ink_brush()));
+              ink::BrushEq(CreateTextHighlighterBrushWithSize(5.0f)));
   EXPECT_THAT(actual_selection1->GetInputs(),
               ink::StrokeInputBatchEq(expected_selection1_batch.value()));
 }
@@ -3910,7 +5723,7 @@ TEST_P(PdfInkModuleTextHighlightTest, OneClickCount) {
 
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/0,
                      /*unmodified_finished=*/1);
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
 
   EXPECT_TRUE(CollectVisibleStrokes().empty());
 }
@@ -3940,20 +5753,17 @@ TEST_P(PdfInkModuleTextHighlightTest, TwoClickCount) {
 
   ExpectStrokeCounts(/*started=*/2, /*modified_finished=*/1,
                      /*unmodified_finished=*/1);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   std::optional<ink::StrokeInputBatch> expected_batch =
       CreateInkInputBatch({PdfInkInputData(gfx::PointF(15.0, 20.0)),
                            PdfInkInputData(gfx::PointF(35.0, 20.0))});
   ASSERT_TRUE(expected_batch.has_value());
-
-  const PdfInkBrush expected_brush(PdfInkBrush::Type::kHighlighter,
-                                   kOrangeColor,
-                                   /*size=*/10.0f);
   EXPECT_THAT(
       CollectVisibleStrokes(),
-      ElementsAre(Pair(0, Pointwise(InkStrokeEq(expected_brush.ink_brush()),
-                                    {expected_batch.value()}))));
+      ElementsAre(Pair(
+          0, Pointwise(InkStrokeEq(CreateTextHighlighterBrushWithSize(10.0f)),
+                       {expected_batch.value()}))));
 
   // Mousemove and mouseup events will be handled but will not result in any
   // additional strokes.
@@ -4001,20 +5811,17 @@ TEST_P(PdfInkModuleTextHighlightTest, ThreeClickCount) {
   // undo, and another from the triple-click rect.
   ExpectStrokeCounts(/*started=*/3, /*modified_finished=*/2,
                      /*unmodified_finished=*/1);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 0, 0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 0, 0));
 
   std::optional<ink::StrokeInputBatch> expected_batch =
       CreateInkInputBatch({PdfInkInputData(gfx::PointF(11.0, 21.0)),
                            PdfInkInputData(gfx::PointF(44.0, 21.0))});
   ASSERT_TRUE(expected_batch.has_value());
-
-  const PdfInkBrush expected_brush(PdfInkBrush::Type::kHighlighter,
-                                   kOrangeColor,
-                                   /*size=*/12.0f);
   EXPECT_THAT(
       CollectVisibleStrokes(),
-      ElementsAre(Pair(0, Pointwise(InkStrokeEq(expected_brush.ink_brush()),
-                                    {expected_batch.value()}))));
+      ElementsAre(Pair(
+          0, Pointwise(InkStrokeEq(CreateTextHighlighterBrushWithSize(12.0f)),
+                       {expected_batch.value()}))));
 
   // Mousemove and mouseup events will be handled but will not result in any
   // additional strokes.
@@ -4062,20 +5869,17 @@ TEST_P(PdfInkModuleTextHighlightTest, MouseUpOnNonSelection) {
 
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
   std::optional<ink::StrokeInputBatch> expected_batch =
       CreateInkInputBatch({PdfInkInputData(gfx::PointF(11.0, 16.0)),
                            PdfInkInputData(gfx::PointF(11.0, 24.0))});
   ASSERT_TRUE(expected_batch.has_value());
-
-  const PdfInkBrush expected_brush(PdfInkBrush::Type::kHighlighter,
-                                   kOrangeColor,
-                                   /*size=*/2.0f);
   EXPECT_THAT(
       CollectVisibleStrokes(),
-      ElementsAre(Pair(0, Pointwise(InkStrokeEq(expected_brush.ink_brush()),
-                                    {expected_batch.value()}))));
+      ElementsAre(Pair(
+          0, Pointwise(InkStrokeEq(CreateTextHighlighterBrushWithSize(2.0f)),
+                       {expected_batch.value()}))));
 }
 
 TEST_P(PdfInkModuleTextHighlightTest, MultiplePages) {
@@ -4099,12 +5903,6 @@ TEST_P(PdfInkModuleTextHighlightTest, MultiplePages) {
   constexpr gfx::Rect kHorizontalSelectionInPage1{10, 75, 15, 14};
   SetSelectionRectMap(
       {{0, {kHorizontalSelection}}, {1, {kHorizontalSelectionInPage1}}});
-  EXPECT_CALL(client(),
-              PageIndexFromPoint(gfx::PointF(kHorizontalSelection.origin())))
-      .WillRepeatedly(Return(0));
-  EXPECT_CALL(client(), PageIndexFromPoint(
-                            gfx::PointF(kHorizontalSelectionInPage1.origin())))
-      .WillRepeatedly(Return(1));
 
   EXPECT_CALL(client(),
               ExtendSelectionByPoint(kTwoPageVerticalLayoutPoint1InsidePage1));
@@ -4122,7 +5920,7 @@ TEST_P(PdfInkModuleTextHighlightTest, MultiplePages) {
   // All the selection strokes are considered one stroke.
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                      /*unmodified_finished=*/0);
-  EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0, 1));
+  EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0, 1));
 
   std::optional<ink::StrokeInputBatch> expected_page0_batch =
       CreateInkInputBatch({PdfInkInputData(gfx::PointF(10.0, 15.0)),
@@ -4132,18 +5930,15 @@ TEST_P(PdfInkModuleTextHighlightTest, MultiplePages) {
       CreateInkInputBatch({PdfInkInputData(gfx::PointF(12.0, 12.0)),
                            PdfInkInputData(gfx::PointF(13.0, 12.0))});
   ASSERT_TRUE(expected_page1_batch.has_value());
-
-  const PdfInkBrush expected_page0_brush(PdfInkBrush::Type::kHighlighter,
-                                         kOrangeColor, /*size=*/10.0f);
-  const PdfInkBrush expected_page1_brush(PdfInkBrush::Type::kHighlighter,
-                                         kOrangeColor, /*size=*/14.0f);
   EXPECT_THAT(
       CollectVisibleStrokes(),
       ElementsAre(
-          Pair(0, Pointwise(InkStrokeEq(expected_page0_brush.ink_brush()),
-                            {expected_page0_batch.value()})),
-          Pair(1, Pointwise(InkStrokeEq(expected_page1_brush.ink_brush()),
-                            {expected_page1_batch.value()}))));
+          Pair(0,
+               Pointwise(InkStrokeEq(CreateTextHighlighterBrushWithSize(10.0f)),
+                         {expected_page0_batch.value()})),
+          Pair(1,
+               Pointwise(InkStrokeEq(CreateTextHighlighterBrushWithSize(14.0f)),
+                         {expected_page1_batch.value()}))));
 }
 
 TEST_P(PdfInkModuleTextHighlightTest,
@@ -4200,7 +5995,7 @@ TEST_P(PdfInkModuleTextHighlightTest, TouchOneClickCount) {
 
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/0,
                      /*unmodified_finished=*/1);
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
 
   EXPECT_TRUE(CollectVisibleStrokes().empty());
 }
@@ -4258,7 +6053,7 @@ TEST_P(PdfInkModuleTextHighlightTest, PenOneClickCount) {
 
   ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/0,
                      /*unmodified_finished=*/1);
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
 
   EXPECT_TRUE(CollectVisibleStrokes().empty());
 }
@@ -4421,9 +6216,9 @@ TEST_P(PdfInkModuleTextHighlightTest, IgnoreVerySmallTextSelection) {
 
   // The test case should not crash. Instead, the very small text selection
   // simply gets ignored.
-  ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
-                     /*unmodified_finished=*/0);
-  EXPECT_TRUE(updated_ink_thumbnail_page_indices().empty());
+  ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/0,
+                     /*unmodified_finished=*/1);
+  EXPECT_TRUE(updated_thumbnail_page_indices().empty());
   EXPECT_TRUE(CollectVisibleStrokes().empty());
 }
 
@@ -4794,18 +6589,17 @@ class PdfInkModuleTextHighlightCaretTest
 
     ExpectStrokeCounts(/*started=*/1, /*modified_finished=*/1,
                        /*unmodified_finished=*/0);
-    EXPECT_THAT(updated_ink_thumbnail_page_indices(), ElementsAre(0));
+    EXPECT_THAT(updated_thumbnail_page_indices(), ElementsAre(0));
 
     std::optional<ink::StrokeInputBatch> expected_batch =
         CreateInkInputBatch(expected_inputs);
     ASSERT_TRUE(expected_batch.has_value());
 
-    const PdfInkBrush expected_brush(PdfInkBrush::Type::kHighlighter,
-                                     kOrangeColor, /*size=*/expected_size);
-    EXPECT_THAT(
-        CollectVisibleStrokes(),
-        ElementsAre(Pair(0, Pointwise(InkStrokeEq(expected_brush.ink_brush()),
-                                      {expected_batch.value()}))));
+    EXPECT_THAT(CollectVisibleStrokes(),
+                ElementsAre(Pair(
+                    0, Pointwise(InkStrokeEq(CreateTextHighlighterBrushWithSize(
+                                     expected_size)),
+                                 {expected_batch.value()}))));
   }
 
   // `caret_client_` must be declared before `caret_`.
@@ -5361,25 +7155,20 @@ INSTANTIATE_TEST_SUITE_P(All,
 INSTANTIATE_TEST_SUITE_P(All,
                          PdfInkModuleMetricsTest,
                          testing::ValuesIn(GetAllInkTestVariations()));
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    PdfInkModuleTextHighlightTest,
-    testing::ValuesIn(GetInkTestVariationsWithTextHighlighting()));
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    PdfInkModuleTextHighlightToolChangeTest,
-    testing::ValuesIn(GetInkTestVariationsWithTextHighlighting()));
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    PdfInkModuleTextHighlightCaretTest,
-    testing::ValuesIn(GetInkTestVariationsWithTextHighlighting()));
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    PdfInkModuleTextHighlightMetricsTest,
-    testing::ValuesIn(GetInkTestVariationsWithTextHighlighting()));
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    PdfInkModuleTextHighlightCaretMetricsTest,
-    testing::ValuesIn(GetInkTestVariationsWithTextHighlighting()));
+INSTANTIATE_TEST_SUITE_P(All,
+                         PdfInkModuleTextHighlightTest,
+                         testing::ValuesIn(GetAllInkTestVariations()));
+INSTANTIATE_TEST_SUITE_P(All,
+                         PdfInkModuleTextHighlightToolChangeTest,
+                         testing::ValuesIn(GetAllInkTestVariations()));
+INSTANTIATE_TEST_SUITE_P(All,
+                         PdfInkModuleTextHighlightCaretTest,
+                         testing::ValuesIn(GetAllInkTestVariations()));
+INSTANTIATE_TEST_SUITE_P(All,
+                         PdfInkModuleTextHighlightMetricsTest,
+                         testing::ValuesIn(GetAllInkTestVariations()));
+INSTANTIATE_TEST_SUITE_P(All,
+                         PdfInkModuleTextHighlightCaretMetricsTest,
+                         testing::ValuesIn(GetAllInkTestVariations()));
 
 }  // namespace chrome_pdf

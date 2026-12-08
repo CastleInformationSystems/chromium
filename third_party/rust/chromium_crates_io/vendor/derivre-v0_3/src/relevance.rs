@@ -30,6 +30,11 @@ macro_rules! debug {
     };
 }
 
+/// Cache for relevance (language non-emptiness) and containment checks.
+///
+/// Relevance determines whether an expression can still match any string,
+/// and containment checks whether one expression's language is a subset
+/// of another's. Both are used during simplification.
 #[derive(Clone)]
 pub struct RelevanceCache {
     relevance_cache: HashMap<ExprRef, bool>,
@@ -714,11 +719,8 @@ fn simple_max_length(exprs: &ExprSet, e: ExprRef) -> Option<usize> {
         Expr::Or(_, args) => {
             let mut mx = 0;
             for a in args {
-                if let Some(l) = simple_max_length(exprs, *a) {
-                    mx = mx.max(l);
-                } else {
-                    return None;
-                }
+                let l = simple_max_length(exprs, *a)?;
+                mx = mx.max(l);
             }
             Some(mx)
         }
@@ -728,11 +730,7 @@ fn simple_max_length(exprs: &ExprSet, e: ExprRef) -> Option<usize> {
                 match a {
                     ConcatElement::Bytes(b) => sum += b.len(),
                     ConcatElement::Expr(a) => {
-                        if let Some(l) = simple_max_length(exprs, a) {
-                            sum += l;
-                        } else {
-                            return None;
-                        }
+                        sum += simple_max_length(exprs, a)?;
                     }
                 }
             }

@@ -8,27 +8,46 @@
 
 #include <list>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "base/containers/heap_array.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/run_until.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
+#include "content/browser/permissions/permission_controller_impl.h"
 #include "content/browser/speech/network_speech_recognition_engine_impl.h"
+#include "content/browser/speech/speech_recognition_dispatcher_host.h"
 #include "content/browser/speech/speech_recognition_manager_impl.h"
 #include "content/browser/speech/speech_recognizer_impl.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/google_streaming_api.pb.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/speech_recognition_event_listener.h"
+#include "content/public/browser/speech_recognition_manager.h"
+#include "content/public/browser/speech_recognition_session_config.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_browser_test.h"
@@ -36,15 +55,21 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
 #include "content/shell/browser/shell.h"
+#include "ipc/constants.mojom.h"
 #include "media/audio/audio_system.h"
 #include "media/base/audio_bus.h"
 #include "media/base/audio_capturer_source.h"
 #include "media/base/audio_glitch_info.h"
 #include "media/base/audio_sample_types.h"
+#include "media/mojo/mojom/speech_recognition_error.mojom.h"
+#include "media/mojo/mojom/speech_recognition_result.mojom.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/permissions/permission_utils.h"
+#include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
+#include "url/gurl.h"
 
 #if !BUILDFLAG(IS_FUCHSIA)
 #include "base/test/scoped_feature_list.h"
@@ -67,7 +92,6 @@ using CaptureCallback = media::AudioCapturerSource::CaptureCallback;
 
 #if !BUILDFLAG(IS_FUCHSIA)
 using testing::_;
-using testing::InvokeWithoutArgs;
 #endif  // !BUILDFLAG(IS_FUCHSIA)
 
 namespace content {
@@ -166,11 +190,9 @@ std::string MakeGoodResponse() {
   result->hypotheses.push_back(media::mojom::SpeechRecognitionHypothesis::New(
       u"Pictures of the moon", 1.0F));
   proto_result->set_final(!result->is_provisional);
-  for (size_t i = 0; i < result->hypotheses.size(); ++i) {
+  for (const auto& hypothesis : result->hypotheses) {
     proto::SpeechRecognitionAlternative* proto_alternative =
         proto_result->add_alternative();
-    const media::mojom::SpeechRecognitionHypothesisPtr& hypothesis =
-        result->hypotheses[i];
     proto_alternative->set_confidence(hypothesis->confidence);
     proto_alternative->set_transcript(base::UTF16ToUTF8(hypothesis->utterance));
   }
@@ -180,10 +202,206 @@ std::string MakeGoodResponse() {
 
   // Prepend 4 byte prefix length indication to the protobuf message as
   // envisaged by the google streaming recognition webservice protocol.
-  msg_string.insert(0u, base::as_string_view(base::U32ToBigEndian(
-                            base::checked_cast<uint32_t>(msg_string.size()))));
+  auto msg_size_bytes =
+      base::U32ToBigEndian(base::checked_cast<uint32_t>(msg_string.size()));
+  msg_string.insert(0u, base::as_string_view(msg_size_bytes));
   return msg_string;
 }
+
+class MockSpeechRecognitionSessionClient
+    : public media::mojom::SpeechRecognitionSessionClient {
+ public:
+  MockSpeechRecognitionSessionClient() = default;
+  ~MockSpeechRecognitionSessionClient() override = default;
+
+  void ResultRetrieved(std::vector<media::mojom::WebSpeechRecognitionResultPtr>
+                           results) override {}
+
+  void ErrorOccurred(media::mojom::SpeechRecognitionErrorPtr error) override {
+    error_code_ = error->code;
+    event_occurred_ = true;
+    if (error_closure_) {
+      std::move(error_closure_).Run();
+    }
+    if (event_closure_) {
+      std::move(event_closure_).Run();
+    }
+  }
+
+  void Started() override {
+    started_occurred_ = true;
+    event_occurred_ = true;
+    if (started_closure_) {
+      std::move(started_closure_).Run();
+    }
+    if (event_closure_) {
+      std::move(event_closure_).Run();
+    }
+  }
+
+  void AudioStarted() override {
+    audio_started_occurred_ = true;
+    event_occurred_ = true;
+    if (audio_started_closure_) {
+      std::move(audio_started_closure_).Run();
+    }
+    if (event_closure_) {
+      std::move(event_closure_).Run();
+    }
+  }
+
+  void SoundStarted() override {}
+  void SoundEnded() override {}
+
+  void AudioEnded() override {
+    audio_ended_occurred_ = true;
+    event_occurred_ = true;
+    if (audio_ended_closure_) {
+      std::move(audio_ended_closure_).Run();
+    }
+    if (event_closure_) {
+      std::move(event_closure_).Run();
+    }
+  }
+
+  void Ended() override {
+    ended_occurred_ = true;
+    event_occurred_ = true;
+    if (ended_closure_) {
+      std::move(ended_closure_).Run();
+    }
+    if (event_closure_) {
+      std::move(event_closure_).Run();
+    }
+  }
+
+  void WaitForStarted() {
+    if (started_occurred_) {
+      return;
+    }
+    base::RunLoop run_loop;
+    started_closure_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
+
+  void WaitForAudioStarted() {
+    if (audio_started_occurred_) {
+      return;
+    }
+    base::RunLoop run_loop;
+    audio_started_closure_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
+
+  void WaitForEnded() {
+    if (ended_occurred_) {
+      return;
+    }
+    base::RunLoop run_loop;
+    ended_closure_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
+
+  void WaitForError() {
+    if (error_code_ != media::mojom::SpeechRecognitionErrorCode::kNone) {
+      return;
+    }
+    base::RunLoop run_loop;
+    error_closure_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
+
+  void WaitForEvent() {
+    if (event_occurred_) {
+      return;
+    }
+    base::RunLoop run_loop;
+    event_closure_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
+
+  media::mojom::SpeechRecognitionErrorCode error_code() const {
+    return error_code_;
+  }
+  bool audio_started_occurred() const { return audio_started_occurred_; }
+  bool audio_ended_occurred() const { return audio_ended_occurred_; }
+
+  void OnDisconnected() {
+    event_occurred_ = true;
+    if (event_closure_) {
+      std::move(event_closure_).Run();
+    }
+  }
+
+  mojo::PendingRemote<media::mojom::SpeechRecognitionSessionClient>
+  BindNewPipeAndPassRemote() {
+    auto remote = receiver_.BindNewPipeAndPassRemote();
+    receiver_.set_disconnect_handler(
+        base::BindOnce(&MockSpeechRecognitionSessionClient::OnDisconnected,
+                       base::Unretained(this)));
+    return remote;
+  }
+
+ private:
+  mojo::Receiver<media::mojom::SpeechRecognitionSessionClient> receiver_{this};
+  base::OnceClosure started_closure_;
+  base::OnceClosure audio_started_closure_;
+  base::OnceClosure audio_ended_closure_;
+  base::OnceClosure ended_closure_;
+  base::OnceClosure error_closure_;
+  base::OnceClosure event_closure_;
+
+  media::mojom::SpeechRecognitionErrorCode error_code_ =
+      media::mojom::SpeechRecognitionErrorCode::kNone;
+  bool started_occurred_ = false;
+  bool audio_started_occurred_ = false;
+  bool audio_ended_occurred_ = false;
+  bool ended_occurred_ = false;
+  bool event_occurred_ = false;
+};
+
+class TestSpeechRecognitionEventListener
+    : public SpeechRecognitionEventListener {
+ public:
+  explicit TestSpeechRecognitionEventListener(
+      base::OnceClosure on_recognition_end)
+      : on_recognition_end_(std::move(on_recognition_end)) {}
+  TestSpeechRecognitionEventListener(
+      const TestSpeechRecognitionEventListener&) = delete;
+  TestSpeechRecognitionEventListener& operator=(
+      const TestSpeechRecognitionEventListener&) = delete;
+  ~TestSpeechRecognitionEventListener() override = default;
+
+  base::WeakPtr<SpeechRecognitionEventListener> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+  // SpeechRecognitionEventListener:
+  void OnRecognitionStart(int session_id) override {}
+  void OnAudioStart(int session_id) override {}
+  void OnSoundStart(int session_id) override {}
+  void OnSoundEnd(int session_id) override {}
+  void OnAudioEnd(int session_id) override {}
+  void OnRecognitionResults(
+      int session_id,
+      const std::vector<media::mojom::WebSpeechRecognitionResultPtr>& results)
+      override {}
+  void OnRecognitionError(
+      int session_id,
+      const media::mojom::SpeechRecognitionError& error) override {}
+  void OnAudioLevelsChange(int session_id,
+                           float volume,
+                           float noise_volume) override {}
+  void OnRecognitionEnd(int session_id) override {
+    if (on_recognition_end_) {
+      std::move(on_recognition_end_).Run();
+    }
+  }
+
+ private:
+  base::OnceClosure on_recognition_end_;
+  base::WeakPtrFactory<TestSpeechRecognitionEventListener> weak_factory_{this};
+};
 
 }  // namespace
 
@@ -265,11 +483,11 @@ class SpeechRecognitionBrowserTest : public ContentBrowserTest {
     ASSERT_EQ(NetworkSpeechRecognitionEngineImpl::kAudioPacketIntervalMs,
               capture_packet_interval_ms);
     FeedAudioCapturerSource(audio_parameters, capture_callback, 500 /* ms */,
-                            /*noise=*/false);
+                            /*feed_with_noise=*/false);
     FeedAudioCapturerSource(audio_parameters, capture_callback, 1000 /* ms */,
-                            /*noise=*/true);
+                            /*feed_with_noise=*/true);
     FeedAudioCapturerSource(audio_parameters, capture_callback, 1000 /* ms */,
-                            /*noise=*/false);
+                            /*feed_with_noise=*/false);
   }
 
   void OnCapturerSourceStop() {
@@ -347,13 +565,7 @@ IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest, DISABLED_Precheck) {
   EXPECT_EQ("success", GetPageFragment());
 }
 
-// Flaky on mac, see https://crbug.com/794645.
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_OneShotRecognition DISABLED_OneShotRecognition
-#else
-#define MAYBE_OneShotRecognition OneShotRecognition
-#endif
-IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest, MAYBE_OneShotRecognition) {
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest, OneShotRecognition) {
   // Set up a test server, with two response handlers.
   net::test_server::ControllableHttpResponse upstream_response(
       embedded_test_server(), "/foo/up?", true /* relative_url_is_prefix */);
@@ -404,6 +616,542 @@ IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest, MAYBE_OneShotRecognition) {
       nullptr);
 }
 
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       FrameSessionTrackerMemoryLeak) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  RenderFrameHost* rfh = shell()->web_contents()->GetPrimaryMainFrame();
+  content::GlobalRenderFrameHostId global_id = rfh->GetGlobalId();
+
+  const char kTriggerLeakScript[] = R"(
+    new Promise(resolve => {
+      const SpeechRecognition = window.SpeechRecognition ||
+        window.webkitSpeechRecognition;
+      const recognition = new SpeechRecognition();
+      recognition.onend = () => { resolve("ended"); };
+      recognition.onerror = () => { resolve("error"); };
+      recognition.start();
+    });
+  )";
+
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_EQ("error", EvalJs(rfh, kTriggerLeakScript));
+  }
+  // Wait for the asynchronously posted cleanup tasks from the IO thread to
+  // execute on the UI thread.
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_EQ(0, SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                   global_id));
+}
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       DestroyedRenderFrameAbortsSession) {
+  SpeechRecognizerImpl::SetAudioEnvironmentForTesting(nullptr, nullptr);
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  ChildProcessId process_id =
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID();
+  GlobalRenderFrameHostId destroyed_frame_id(process_id,
+                                             IPC::mojom::kRoutingIdNone);
+
+  base::test::TestFuture<void> ended_future;
+  std::unique_ptr<TestSpeechRecognitionEventListener,
+                  BrowserThread::DeleteOnIOThread>
+      listener(new TestSpeechRecognitionEventListener(base::BindPostTask(
+          GetUIThreadTaskRunner({}), ended_future.GetCallback())));
+
+  GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](TestSpeechRecognitionEventListener* listener,
+             GlobalRenderFrameHostId global_id) {
+            SpeechRecognitionSessionConfig config;
+            config.initial_context.global_id = global_id;
+            config.event_listener = listener->GetWeakPtr();
+            SpeechRecognitionManager::GetInstance()->CreateSession(config);
+          },
+          base::Unretained(listener.get()), destroyed_frame_id));
+
+  EXPECT_TRUE(ended_future.Wait());
+  EXPECT_EQ(0, SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                   destroyed_frame_id));
+}
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       BrowserInitiatedSessionWithoutRenderFrameHost) {
+  SpeechRecognizerImpl::SetAudioEnvironmentForTesting(nullptr, nullptr);
+  base::test::TestFuture<void> ended_future;
+  std::unique_ptr<TestSpeechRecognitionEventListener,
+                  BrowserThread::DeleteOnIOThread>
+      listener(new TestSpeechRecognitionEventListener(base::BindPostTask(
+          GetUIThreadTaskRunner({}), ended_future.GetCallback())));
+
+  base::test::TestFuture<int> session_id_future;
+  GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](TestSpeechRecognitionEventListener* listener,
+             base::OnceCallback<void(int)> session_id_callback) {
+            SpeechRecognitionSessionConfig config;
+            config.initial_context.global_id = GlobalRenderFrameHostId();
+            config.event_listener = listener->GetWeakPtr();
+            int session_id =
+                SpeechRecognitionManager::GetInstance()->CreateSession(config);
+            std::move(session_id_callback).Run(session_id);
+          },
+          base::Unretained(listener.get()),
+          base::BindPostTask(GetUIThreadTaskRunner({}),
+                             session_id_future.GetCallback())));
+
+  int session_id = session_id_future.Get();
+#if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS, browser-initiated sessions without a `RenderFrameHost` (such
+  // as Dictation) must not be aborted by `FrameSessionTracker`.
+  base::test::TestFuture<void> io_flushed;
+  GetIOThreadTaskRunner({})->PostTaskAndReply(FROM_HERE, base::DoNothing(),
+                                              io_flushed.GetCallback());
+  EXPECT_TRUE(io_flushed.Wait());
+  EXPECT_FALSE(ended_future.IsReady());
+
+  GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SpeechRecognitionManager::AbortSession,
+                     base::Unretained(SpeechRecognitionManager::GetInstance()),
+                     session_id));
+  EXPECT_TRUE(ended_future.Wait());
+#else
+  // On non-ChromeOS platforms, sessions without a `RenderFrameHost` are aborted
+  // by `FrameSessionTracker`.
+  (void)session_id;
+  EXPECT_TRUE(ended_future.Wait());
+#endif  // BUILDFLAG(IS_CHROMEOS)
+}
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       PermissionRevocationStopsAudioCapture) {
+  net::test_server::ControllableHttpResponse upstream_response(
+      embedded_test_server(), "/foo/up?", /*relative_url_is_prefix=*/true);
+  net::test_server::ControllableHttpResponse downstream_response(
+      embedded_test_server(), "/foo/down?", /*relative_url_is_prefix=*/true);
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  std::string web_service_base_url =
+      embedded_test_server()->base_url().spec() + "foo";
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      web_service_base_url.c_str());
+
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  RenderFrameHost* rfh = shell()->web_contents()->GetPrimaryMainFrame();
+  content::GlobalRenderFrameHostId global_id = rfh->GetGlobalId();
+  url::Origin origin = rfh->GetLastCommittedOrigin();
+
+  PermissionControllerImpl* permission_controller =
+      PermissionControllerImpl::FromBrowserContext(rfh->GetBrowserContext());
+  ASSERT_TRUE(permission_controller);
+
+  // Set initial microphone permission to GRANTED.
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> grant_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::GRANTED, grant_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            grant_future.Get());
+
+  mojo::Remote<media::mojom::SpeechRecognizer> speech_recognizer;
+  content::GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SpeechRecognitionDispatcherHost::Create, global_id,
+                     speech_recognizer.BindNewPipeAndPassReceiver()));
+
+  MockSpeechRecognitionSessionClient client;
+  media::mojom::StartSpeechRecognitionRequestParamsPtr params =
+      media::mojom::StartSpeechRecognitionRequestParams::New();
+  params->client = client.BindNewPipeAndPassRemote();
+  mojo::Remote<media::mojom::SpeechRecognitionSession> session_remote;
+  params->session_receiver = session_remote.BindNewPipeAndPassReceiver();
+  params->continuous = true;
+
+  speech_recognizer->Start(std::move(params));
+
+  // Wait for audio capture to start.
+  client.WaitForAudioStarted();
+
+  EXPECT_EQ(1, SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                   global_id));
+  EXPECT_EQ(kTestAudioCapturerSourceOpened, streaming_server_state());
+
+  // Revoke microphone permission by changing the setting to DENIED.
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> deny_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::DENIED, deny_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            deny_future.Get());
+
+  // Wait for the session to end following permission revocation.
+  client.WaitForEnded();
+
+  EXPECT_EQ(media::mojom::SpeechRecognitionErrorCode::kNotAllowed,
+            client.error_code());
+  EXPECT_EQ(kTestAudioCapturerSourceClosed, streaming_server_state());
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+               global_id) == 0;
+  }));
+
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       PermissionResetStopsAudioCapture) {
+  net::test_server::ControllableHttpResponse upstream_response(
+      embedded_test_server(), "/foo/up?", /*relative_url_is_prefix=*/true);
+  net::test_server::ControllableHttpResponse downstream_response(
+      embedded_test_server(), "/foo/down?", /*relative_url_is_prefix=*/true);
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  std::string web_service_base_url =
+      embedded_test_server()->base_url().spec() + "foo";
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      web_service_base_url.c_str());
+
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  RenderFrameHost* rfh = shell()->web_contents()->GetPrimaryMainFrame();
+  content::GlobalRenderFrameHostId global_id = rfh->GetGlobalId();
+  url::Origin origin = rfh->GetLastCommittedOrigin();
+
+  PermissionControllerImpl* permission_controller =
+      PermissionControllerImpl::FromBrowserContext(rfh->GetBrowserContext());
+  ASSERT_TRUE(permission_controller);
+
+  // Set initial microphone permission to GRANTED.
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> grant_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::GRANTED, grant_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            grant_future.Get());
+
+  mojo::Remote<media::mojom::SpeechRecognizer> speech_recognizer;
+  content::GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SpeechRecognitionDispatcherHost::Create, global_id,
+                     speech_recognizer.BindNewPipeAndPassReceiver()));
+
+  MockSpeechRecognitionSessionClient client;
+  media::mojom::StartSpeechRecognitionRequestParamsPtr params =
+      media::mojom::StartSpeechRecognitionRequestParams::New();
+  params->client = client.BindNewPipeAndPassRemote();
+  mojo::Remote<media::mojom::SpeechRecognitionSession> session_remote;
+  params->session_receiver = session_remote.BindNewPipeAndPassReceiver();
+  params->continuous = true;
+
+  speech_recognizer->Start(std::move(params));
+
+  // Wait for audio capture to start.
+  client.WaitForAudioStarted();
+
+  EXPECT_EQ(1, SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                   global_id));
+  EXPECT_EQ(kTestAudioCapturerSourceOpened, streaming_server_state());
+
+  // Reset microphone permission to ASK.
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> reset_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::ASK, reset_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            reset_future.Get());
+
+  // Wait for the session to end following permission reset.
+  client.WaitForEnded();
+
+  EXPECT_EQ(media::mojom::SpeechRecognitionErrorCode::kNotAllowed,
+            client.error_code());
+  EXPECT_EQ(kTestAudioCapturerSourceClosed, streaming_server_state());
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+               global_id) == 0;
+  }));
+
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    SpeechRecognitionBrowserTest,
+    AudioForwarderSessionUnaffectedByMicrophonePermissionRevocation) {
+  net::test_server::ControllableHttpResponse upstream_response(
+      embedded_test_server(), "/foo/up?", /*relative_url_is_prefix=*/true);
+  net::test_server::ControllableHttpResponse downstream_response(
+      embedded_test_server(), "/foo/down?", /*relative_url_is_prefix=*/true);
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  std::string web_service_base_url =
+      embedded_test_server()->base_url().spec() + "foo";
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      web_service_base_url.c_str());
+
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  RenderFrameHost* rfh = shell()->web_contents()->GetPrimaryMainFrame();
+  content::GlobalRenderFrameHostId global_id = rfh->GetGlobalId();
+  url::Origin origin = rfh->GetLastCommittedOrigin();
+
+  PermissionControllerImpl* permission_controller =
+      PermissionControllerImpl::FromBrowserContext(rfh->GetBrowserContext());
+  ASSERT_TRUE(permission_controller);
+
+  // Set initial microphone permission to GRANTED.
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> grant_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::GRANTED, grant_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            grant_future.Get());
+
+  mojo::Remote<media::mojom::SpeechRecognizer> speech_recognizer;
+  content::GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SpeechRecognitionDispatcherHost::Create, global_id,
+                     speech_recognizer.BindNewPipeAndPassReceiver()));
+
+  MockSpeechRecognitionSessionClient client;
+  media::mojom::StartSpeechRecognitionRequestParamsPtr params =
+      media::mojom::StartSpeechRecognitionRequestParams::New();
+  params->client = client.BindNewPipeAndPassRemote();
+  mojo::Remote<media::mojom::SpeechRecognitionSession> session_remote;
+  params->session_receiver = session_remote.BindNewPipeAndPassReceiver();
+
+  mojo::PendingRemote<media::mojom::SpeechRecognitionAudioForwarder>
+      audio_forwarder_remote;
+  params->audio_forwarder =
+      audio_forwarder_remote.InitWithNewPipeAndPassReceiver();
+  params->channel_count = 1;
+  params->sample_rate = 16000;
+
+  speech_recognizer->Start(std::move(params));
+
+  // Wait for the session to be fully started.
+  client.WaitForStarted();
+
+  EXPECT_EQ(1, SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                   global_id));
+
+  // Revoking microphone permission should NOT affect audio forwarder session.
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> deny_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::DENIED, deny_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            deny_future.Get());
+
+  base::RunLoop run_loop;
+  content::GetIOThreadTaskRunner({})->PostTaskAndReply(
+      FROM_HERE, base::DoNothing(), run_loop.QuitClosure());
+  run_loop.Run();
+
+  // The session should still be active.
+  EXPECT_EQ(1, SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                   global_id));
+  EXPECT_FALSE(client.audio_ended_occurred());
+
+  // Clean up session by aborting it explicitly.
+  session_remote->Abort();
+  client.WaitForEnded();
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+               global_id) == 0;
+  }));
+
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       WebSpeechPermissionRevocationEndsSession) {
+  net::test_server::ControllableHttpResponse upstream_response(
+      embedded_test_server(), "/foo/up?", /*relative_url_is_prefix=*/true);
+  net::test_server::ControllableHttpResponse downstream_response(
+      embedded_test_server(), "/foo/down?", /*relative_url_is_prefix=*/true);
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  std::string web_service_base_url =
+      embedded_test_server()->base_url().spec() + "foo";
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      web_service_base_url.c_str());
+
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  RenderFrameHost* rfh = shell()->web_contents()->GetPrimaryMainFrame();
+  content::GlobalRenderFrameHostId global_id = rfh->GetGlobalId();
+  url::Origin origin = rfh->GetLastCommittedOrigin();
+
+  PermissionControllerImpl* permission_controller =
+      PermissionControllerImpl::FromBrowserContext(rfh->GetBrowserContext());
+  ASSERT_TRUE(permission_controller);
+
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> grant_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::GRANTED, grant_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            grant_future.Get());
+
+  const char kStartScript[] = R"(
+    window.sessionEnded = false;
+    window.sessionError = '';
+    window.audioStartedPromise = new Promise(resolve => {
+      const SpeechRecognition = window.SpeechRecognition ||
+                                window.webkitSpeechRecognition;
+      window.recognition = new SpeechRecognition();
+      window.recognition.continuous = true;
+      window.recognition.onaudiostart = () => {
+        resolve('audiostarted');
+      };
+      window.recognition.onerror = (e) => { window.sessionError = e.error; };
+      window.endPromise = new Promise(endResolve => {
+        window.recognition.onend = () => {
+          window.sessionEnded = true;
+          endResolve(window.sessionError);
+        };
+      });
+      window.recognition.start();
+    });
+    'started';
+  )";
+
+  EXPECT_EQ("started", EvalJs(rfh, kStartScript));
+  EXPECT_EQ("audiostarted", EvalJs(rfh, "window.audioStartedPromise"));
+
+  EXPECT_EQ(1, SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                   global_id));
+  EXPECT_EQ(kTestAudioCapturerSourceOpened, streaming_server_state());
+
+  // Revoke microphone permission.
+  base::test::TestFuture<PermissionControllerImpl::OverrideStatus> deny_future;
+  permission_controller->SetPermissionOverride(
+      origin, origin, blink::PermissionType::AUDIO_CAPTURE,
+      blink::mojom::PermissionStatus::DENIED, deny_future.GetCallback());
+  EXPECT_EQ(PermissionControllerImpl::OverrideStatus::kOverrideSet,
+            deny_future.Get());
+
+  EXPECT_EQ("not-allowed", EvalJs(rfh, "window.endPromise"));
+  EXPECT_EQ(true, EvalJs(rfh, "window.sessionEnded"));
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+               global_id) == 0 &&
+           streaming_server_state() == kTestAudioCapturerSourceClosed;
+  }));
+
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      nullptr);
+}
+
+#if BUILDFLAG(IS_ANDROID)
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       CompromisedRendererVisibilityBypass) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  mojo::Remote<media::mojom::SpeechRecognizer> speech_recognizer;
+  content::GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          &SpeechRecognitionDispatcherHost::Create,
+          shell()->web_contents()->GetPrimaryMainFrame()->GetGlobalId(),
+          speech_recognizer.BindNewPipeAndPassReceiver()));
+
+  MockSpeechRecognitionSessionClient client;
+  media::mojom::StartSpeechRecognitionRequestParamsPtr params =
+      media::mojom::StartSpeechRecognitionRequestParams::New();
+  params->client = client.BindNewPipeAndPassRemote();
+  mojo::Remote<media::mojom::SpeechRecognitionSession> session_remote;
+  params->session_receiver = session_remote.BindNewPipeAndPassReceiver();
+
+  speech_recognizer->Start(std::move(params));
+
+  // Wait for the session to be fully started and tracked by the manager.
+  client.WaitForStarted();
+
+  // Verify the session is tracked.
+  EXPECT_EQ(1,
+            SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                shell()->web_contents()->GetPrimaryMainFrame()->GetGlobalId()));
+
+  // Hide the WebContents to simulate the user switching tabs or backgrounding
+  // Chrome.
+  shell()->web_contents()->WasHidden();
+
+  // Wait for the browser process to abort the session and signal the client.
+  client.WaitForEvent();
+
+  // Without the fix, the session tracker count would NOT be 0 because
+  // SpeechRecognitionManagerImpl did not observe visibility changes.
+  // The test asserts it is 0 to ensure the secure behavior is enforced.
+  EXPECT_EQ(0,
+            SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                shell()->web_contents()->GetPrimaryMainFrame()->GetGlobalId()));
+}
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
+                       CompromisedRendererStartWhileHiddenBypass) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  // Hide the WebContents to simulate the user switching tabs or backgrounding
+  // Chrome.
+  shell()->web_contents()->WasHidden();
+
+  mojo::Remote<media::mojom::SpeechRecognizer> speech_recognizer;
+  content::GetIOThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          &SpeechRecognitionDispatcherHost::Create,
+          shell()->web_contents()->GetPrimaryMainFrame()->GetGlobalId(),
+          speech_recognizer.BindNewPipeAndPassReceiver()));
+
+  MockSpeechRecognitionSessionClient client;
+  media::mojom::StartSpeechRecognitionRequestParamsPtr params =
+      media::mojom::StartSpeechRecognitionRequestParams::New();
+  params->client = client.BindNewPipeAndPassRemote();
+  mojo::Remote<media::mojom::SpeechRecognitionSession> session_remote;
+  params->session_receiver = session_remote.BindNewPipeAndPassReceiver();
+
+  speech_recognizer->Start(std::move(params));
+
+  // Wait for the session to either start (vulnerable) or error out/end
+  // (secure).
+  client.WaitForEvent();
+
+  // Without the fix, the session tracker count would NOT be 0
+  // even though the page is hidden, because SpeechRecognitionManagerImpl
+  // did not observe visibility changes during Start.
+  // The test asserts it is 0 to ensure the secure behavior is enforced.
+  EXPECT_EQ(0,
+            SpeechRecognitionManagerImpl::GetSessionTrackerCountForTesting(
+                shell()->web_contents()->GetPrimaryMainFrame()->GetGlobalId()));
+}
+#endif
+
 #if !BUILDFLAG(IS_FUCHSIA)
 IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
                        OnDeviceWebSpeechRecognition) {
@@ -428,11 +1176,11 @@ IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
   mock_soda_installer_.NotifySodaInstalledForTesting(
       speech::LanguageCode::kEnUs);
   EXPECT_CALL(mock_soda_installer_, GetAvailableLanguages())
-      .WillRepeatedly(InvokeWithoutArgs([]() {
+      .WillRepeatedly([]() {
         std::vector<std::string> langs;
         langs.push_back("en-US");
         return langs;
-      }));
+      });
 
   bool has_reponsed = false;
   EXPECT_CALL(*mock_speech_service, SendAudioToSpeechRecognitionService(_, _))
@@ -483,11 +1231,11 @@ IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
   mock_soda_installer_.NotifySodaInstalledForTesting(
       speech::LanguageCode::kEnUs);
   EXPECT_CALL(mock_soda_installer_, GetAvailableLanguages())
-      .WillRepeatedly(InvokeWithoutArgs([]() {
+      .WillRepeatedly([]() {
         std::vector<std::string> langs;
         langs.push_back("en-US");
         return langs;
-      }));
+      });
 
   auto* browser_context = shell()->web_contents()->GetBrowserContext();
   auto storage_partition_config = StoragePartitionConfig::Create(
@@ -579,6 +1327,156 @@ IN_PROC_BROWSER_TEST_F(SpeechRecognitionBrowserTest,
   EXPECT_THAT(shell->web_contents()->GetLastCommittedURL().GetRef(),
               testing::HasSubstr("error_service-not-allowed"));
 }
+
+class SpeechRecognitionCrossOriginBrowserTest
+    : public SpeechRecognitionBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    SpeechRecognitionBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch("use-fake-device-for-media-stream");
+    command_line->AppendSwitch("use-fake-ui-for-media-stream");
+    command_line->AppendSwitchASCII("autoplay-policy",
+                                    "no-user-gesture-required");
+    command_line->AppendSwitchASCII("enable-blink-features",
+                                    "MediaStreamTrackWebSpeech");
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionCrossOriginBrowserTest,
+                       OnDeviceWebSpeechCrossOriginIframeBypass) {
+  if (!speech::IsOnDeviceSpeechRecognitionSupported()) {
+    return;
+  }
+  mock_soda_installer_.NotifySodaInstalledForTesting();
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  std::string web_service_base_url =
+      embedded_test_server()->base_url().spec() + "foo";
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      web_service_base_url.c_str());
+
+  GURL main_url = embedded_test_server()->GetURL("127.0.0.1", "/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+
+  GURL iframe_url = embedded_test_server()->GetURL("localhost", "/empty.html");
+  std::string js_add_iframe =
+      "var iframe = document.createElement('iframe');"
+      "iframe.id = 'myiframe';"
+      "iframe.allow = 'microphone';"
+      "document.body.appendChild(iframe);";
+  EXPECT_TRUE(
+      ExecJs(shell()->web_contents()->GetPrimaryMainFrame(), js_add_iframe));
+  EXPECT_TRUE(
+      NavigateIframeToURL(shell()->web_contents(), "myiframe", iframe_url));
+
+  RenderFrameHost* iframe_rfh =
+      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(iframe_rfh);
+  EXPECT_EQ(iframe_url, iframe_rfh->GetLastCommittedURL());
+
+  const char js_to_execute[] = R"(
+    new Promise(async resolve => {
+      try {
+        let stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        let track = stream.getAudioTracks()[0];
+        if (!track) { resolve('no-track'); return; }
+
+        let recognition = new webkitSpeechRecognition();
+        recognition.onerror = function(event) {
+          resolve('error_' + event.error);
+        };
+        recognition.onstart = function() {
+          // do not resolve
+        };
+        recognition.onend = function() {
+          resolve('ended');
+        };
+
+        setTimeout(() => resolve('timeout_in_js'), 5000);
+
+        recognition.start(track);
+      } catch (e) {
+        resolve('exception_' + e.name);
+      }
+    })
+  )";
+
+  EXPECT_EQ("error_network", EvalJs(iframe_rfh, js_to_execute));
+
+  // Remove reference to URL string that's on the stack.
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(SpeechRecognitionCrossOriginBrowserTest,
+                       OnDeviceWebSpeechCrossOriginIframeBypassProcessLocally) {
+  if (!speech::IsOnDeviceSpeechRecognitionSupported()) {
+    return;
+  }
+  mock_soda_installer_.NotifySodaInstalledForTesting();
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  std::string web_service_base_url =
+      embedded_test_server()->base_url().spec() + "foo";
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      web_service_base_url.c_str());
+
+  GURL main_url = embedded_test_server()->GetURL("127.0.0.1", "/empty.html");
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+
+  GURL iframe_url = embedded_test_server()->GetURL("localhost", "/empty.html");
+  std::string js_add_iframe =
+      "var iframe = document.createElement('iframe');"
+      "iframe.id = 'myiframe';"
+      "iframe.allow = 'microphone';"
+      "document.body.appendChild(iframe);";
+  EXPECT_TRUE(
+      ExecJs(shell()->web_contents()->GetPrimaryMainFrame(), js_add_iframe));
+  EXPECT_TRUE(
+      NavigateIframeToURL(shell()->web_contents(), "myiframe", iframe_url));
+
+  RenderFrameHost* iframe_rfh =
+      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(iframe_rfh);
+  EXPECT_EQ(iframe_url, iframe_rfh->GetLastCommittedURL());
+
+  const char js_to_execute[] = R"(
+    new Promise(async resolve => {
+      try {
+        let stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        let track = stream.getAudioTracks()[0];
+        if (!track) { resolve('no-track'); return; }
+
+        let recognition = new webkitSpeechRecognition();
+        recognition.processLocally = true;
+        recognition.onerror = function(event) {
+          resolve('error_' + event.error);
+        };
+        recognition.onstart = function() {
+          // do not resolve
+        };
+        recognition.onend = function() {
+          resolve('ended');
+        };
+
+        setTimeout(() => resolve('timeout_in_js'), 5000);
+
+        recognition.start(track);
+      } catch (e) {
+        resolve('exception_' + e.name);
+      }
+    })
+  )";
+
+  EXPECT_EQ("exception_NotAllowedError", EvalJs(iframe_rfh, js_to_execute));
+
+  // Remove reference to URL string that's on the stack.
+  NetworkSpeechRecognitionEngineImpl::set_web_service_base_url_for_tests(
+      nullptr);
+}
+
 #endif  // !BUILDFLAG(IS_FUCHSIA)
 
 }  // namespace content

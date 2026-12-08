@@ -22,9 +22,62 @@ BASE_DECLARE_FEATURE(kOnDeviceModelForceCpuBackend);
 COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
 BASE_DECLARE_FEATURE(kOnDeviceModelCpuBackend);
 
-// Whether the on-device model should use the LiteRT-LM backend.
+// Whether the on-device model should use the conversation API for LiteRT-LM.
+// Enabling this feature implies usage of the LiteRT-LM backend framework.
 COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
-BASE_DECLARE_FEATURE(kOnDeviceModelLitertLmBackend);
+BASE_DECLARE_FEATURE(kOnDeviceModelConversationBackend);
+
+// Whether the GPU program cache is enabled for the on-device model.
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+BASE_DECLARE_FEATURE(kOnDeviceModelGpuProgramCache);
+
+// Whether the GPU weight cache is enabled for the on-device model.
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+BASE_DECLARE_FEATURE(kOnDeviceModelGpuWeightCache);
+
+// Whether speculative decoding / MTP is enabled for the on-device model.
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+BASE_DECLARE_FEATURE(kOnDeviceModelSpeculativeDecoding);
+
+// Controls the decoder prefill setting for on-device ASR stream.
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+BASE_DECLARE_FEATURE(kOnDeviceModelAsrDecoderPrefill);
+
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+extern const base::FeatureParam<int> kOnDeviceModelAsrDecoderPrefillBackoff;
+
+// Controls the token stability settings for on-device ASR stream.
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+BASE_DECLARE_FEATURE(kOnDeviceModelAsrTokenStability);
+
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+extern const base::FeatureParam<int> kOnDeviceModelAsrInterimTokenHoldback;
+
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+extern const base::FeatureParam<int> kOnDeviceModelAsrInterimReleaseSilenceMs;
+
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+extern const base::FeatureParam<int> kOnDeviceModelAsrInterimStabilitySteps;
+
+// Controls speculative decoding and decoder prefill settings for on-device ASR
+// stream.
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+BASE_DECLARE_FEATURE(kOnDeviceModelAsrSpeculativeDecoding);
+
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+extern const base::FeatureParam<bool> kOnDeviceModelAsrEnableDraftVerification;
+
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+extern const base::FeatureParam<int>
+    kOnDeviceModelAsrInterimDecoderPrefillBackoff;
+
+// End-of-session / final decoder prefill backoff setting:
+// -2 = unset (uses the same setting as `decoder_prefill_backoff`),
+// -1 = disable final prefill (`final_prefill_disabled`),
+// >= 0 = `final_decoder_prefill_backoff` token count.
+COMPONENT_EXPORT(ON_DEVICE_MODEL_CPP)
+extern const base::FeatureParam<int>
+    kOnDeviceModelAsrFinalDecoderPrefillBackoff;
 
 }  // namespace on_device_model::features
 

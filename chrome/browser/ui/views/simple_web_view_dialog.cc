@@ -13,10 +13,8 @@
 #include "chrome/browser/command_updater_impl.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ssl/chrome_security_state_tab_helper.h"
 #include "chrome/browser/themes/theme_properties.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/content_settings/content_setting_bubble_model_delegate.h"
 #include "chrome/browser/ui/view_ids.h"
 #include "chrome/browser/ui/views/toolbar/reload_button.h"
@@ -34,6 +32,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/theme_provider.h"
 #include "ui/color/color_id.h"
 #include "ui/display/display.h"
@@ -50,7 +49,7 @@
 #include "ui/views/widget/widget_delegate.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/safe_browsing/chrome_password_reuse_detection_manager_client.h"
+#include "chrome/browser/safe_browsing/password_protection/chrome_password_reuse_detection_manager_client.h"
 #endif
 
 namespace {
@@ -143,57 +142,49 @@ SimpleWebViewDialog::~SimpleWebViewDialog() {
   }
 
   if (web_view_ && web_view_->web_contents()) {
-    web_view_->web_contents()->SetDelegate(nullptr);
-    web_modal::WebContentsModalDialogManager::FromWebContents(
-        web_view_->web_contents())
-        ->SetDelegate(nullptr);
+    if (web_view_->web_contents()->GetDelegate() == this) {
+      web_view_->web_contents()->SetDelegate(nullptr);
+    }
+    if (auto* manager =
+            web_modal::WebContentsModalDialogManager::FromWebContents(
+                web_view_->web_contents())) {
+      if (manager->delegate() == this) {
+        manager->SetDelegate(nullptr);
+      }
+    }
   }
 }
 
+// views::View:
+void SimpleWebViewDialog::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+  views::View::OnBoundsChanged(previous_bounds);
+  NotifyPositionRequiresUpdate();
+}
+
+// views::SimpleWebView:
 views::View* SimpleWebViewDialog::GetView() {
   return this;
 }
 
-std::unique_ptr<views::View> SimpleWebViewDialog::TakeView(
-    std::unique_ptr<views::SimpleWebView> self) {
-  DCHECK_EQ(this, self.get());
-  self.release();
-  return base::WrapUnique<views::View>(this);
-}
-
-void SimpleWebViewDialog::StartLoad(const GURL& url) {
-  if (!web_view_container_) {
-    web_view_container_ = std::make_unique<views::WebView>(profile_);
+content::WebContents* SimpleWebViewDialog::GetWebViewWebContents() {
+  if (!web_view_) {
+    if (!web_view_container_) {
+      web_view_container_ = std::make_unique<views::WebView>(profile_);
+    }
+    web_view_ = web_view_container_.get();
+    if (content::WebContents* web_contents = web_view_->GetWebContents()) {
+      web_contents->SetDelegate(this);
+      web_modal::WebContentsModalDialogManager::CreateForWebContents(
+          web_contents);
+      web_modal::WebContentsModalDialogManager::FromWebContents(web_contents)
+          ->SetDelegate(this);
+    }
   }
-  web_view_ = web_view_container_.get();
-  web_view_->GetWebContents()->SetDelegate(this);
-  web_view_->LoadInitialURL(url,
-                            views::WebView::HttpsUpgradePolicy::kNoUpgrade);
-
-  WebContents* web_contents = web_view_->GetWebContents();
-  DCHECK(web_contents);
-
-  // Create the password manager and autofill client that are needed.
-  autofill::ChromeAutofillClient::CreateForWebContents(web_contents);
-  ChromePasswordManagerClient::CreateForWebContents(web_contents);
-
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-  // Create the password reuse detection manager for simple web view dialog.
-  ChromePasswordReuseDetectionManagerClient::CreateForWebContents(web_contents);
-#endif
-
-  // Set this as the web modal delegate so that web dialog can appear.
-  web_modal::WebContentsModalDialogManager::CreateForWebContents(web_contents);
-  web_modal::WebContentsModalDialogManager::FromWebContents(web_contents)
-      ->SetDelegate(this);
+  return web_view_->GetWebContents();
 }
 
 void SimpleWebViewDialog::Init() {
   // Create the security state model that the location bar model needs.
-  if (web_view_->GetWebContents()) {
-    ChromeSecurityStateTabHelper::CreateForWebContents(
-        web_view_->GetWebContents());
-  }
   location_bar_model_ = std::make_unique<LocationBarModelImpl>(
       this, content::kMaxURLDisplayChars);
 
@@ -242,7 +233,7 @@ void SimpleWebViewDialog::Init() {
   // Reload button.
   auto reload = std::make_unique<ReloadButton>(
       /*profile=*/nullptr, command_updater_.get(),
-      /*window_metrics_manager=*/nullptr);
+      /*metrics_dispatcher=*/nullptr);
   reload->SetTriggerableEventFlags(ui::EF_LEFT_MOUSE_BUTTON |
                                    ui::EF_MIDDLE_MOUSE_BUTTON);
   reload->SetTooltipText(l10n_util::GetStringUTF16(IDS_TOOLTIP_RELOAD));
@@ -267,12 +258,46 @@ void SimpleWebViewDialog::Init() {
   LoadImages();
 
   location_bar_->Init();
-  UpdateReload(web_view_->web_contents()->IsLoading(), true);
+  UpdateReload(GetWebViewWebContents()->IsLoading(), true);
 
   gfx::Rect screen_bounds =
       display::Screen::Get()->GetPrimaryDisplay().bounds();
   screen_bounds.Inset(kExternalMargin);
   SetPreferredSize(screen_bounds.size());
+}
+
+std::unique_ptr<views::WidgetDelegate>
+SimpleWebViewDialog::MakeWidgetDelegate() {
+  auto delegate = std::make_unique<views::WidgetDelegate>();
+  delegate->SetInitiallyFocusedView(web_view_);
+  if (delegate_) {
+    delegate = delegate_->MakeWidgetDelegate(std::move(delegate));
+  }
+  return delegate;
+}
+
+void SimpleWebViewDialog::StartLoad(const GURL& url) {
+  WebContents* web_contents = GetWebViewWebContents();
+  CHECK(web_contents, base::NotFatalUntil::M162);
+
+  // Create the password manager and autofill client that are needed.
+  autofill::ChromeAutofillClient::CreateForWebContents(web_contents);
+  ChromePasswordManagerClient::CreateForWebContents(web_contents);
+
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  // Create the password reuse detection manager for simple web view dialog.
+  ChromePasswordReuseDetectionManagerClient::CreateForWebContents(web_contents);
+#endif
+
+  web_view_->LoadInitialURL(url,
+                            views::WebView::HttpsUpgradePolicy::kNoUpgrade);
+}
+
+std::unique_ptr<views::View> SimpleWebViewDialog::TakeView(
+    std::unique_ptr<views::SimpleWebView> self) {
+  CHECK_EQ(this, self.get(), base::NotFatalUntil::M162);
+  self.release();
+  return base::WrapUnique<views::View>(this);
 }
 
 content::WebContents* SimpleWebViewDialog::OpenURL(
@@ -307,7 +332,10 @@ void SimpleWebViewDialog::LoadingStateChanged(WebContents* source,
   }
 }
 
-WebContents* SimpleWebViewDialog::GetWebContents() {
+// LocationBarView::Delegate:
+// Return nullptr to prevent LocationBarView from querying non-existent tab
+// helpers on captive portal and OOBE web contents.
+content::WebContents* SimpleWebViewDialog::GetWebContents() {
   return nullptr;
 }
 
@@ -328,8 +356,10 @@ content::WebContents* SimpleWebViewDialog::GetActiveWebContents() const {
   return web_view_->web_contents();
 }
 
-void SimpleWebViewDialog::ExecuteCommandWithDisposition(int id,
-                                                        WindowOpenDisposition) {
+void SimpleWebViewDialog::HandleCommandWithDisposition(
+    int id,
+    ui::mojom::WindowOpenDisposition,
+    base::TimeTicks) {
   WebContents* web_contents = web_view_->web_contents();
   switch (id) {
     case IDC_BACK:
@@ -358,17 +388,6 @@ void SimpleWebViewDialog::ExecuteCommandWithDisposition(int id,
     default:
       NOTREACHED();
   }
-}
-
-std::unique_ptr<views::WidgetDelegate>
-SimpleWebViewDialog::MakeWidgetDelegate() {
-  auto delegate = std::make_unique<views::WidgetDelegate>();
-  delegate->SetInitiallyFocusedView(web_view_);
-  delegate->SetOwnedByWidget(views::WidgetDelegate::OwnedByWidgetPassKey());
-  if (delegate_) {
-    delegate = delegate_->MakeWidgetDelegate(std::move(delegate));
-  }
-  return delegate;
 }
 
 void SimpleWebViewDialog::LoadImages() {
@@ -418,13 +437,16 @@ gfx::NativeView SimpleWebViewDialog::GetHostView() const {
 }
 
 gfx::Point SimpleWebViewDialog::GetDialogPosition(const gfx::Size& size) {
-  const gfx::Size& host_size = this->size();
-  return gfx::Point(host_size.width() / 2 - size.width() / 2,
-                    host_size.height() / 2 - size.height() / 2);
+  views::View* host = web_view_ ? static_cast<views::View*>(web_view_) : this;
+  const gfx::Size& host_size = host->size();
+  gfx::Point position(host_size.width() / 2 - size.width() / 2,
+                      host_size.height() / 2 - size.height() / 2);
+  views::View::ConvertPointToWidget(host, &position);
+  return position;
 }
 
 gfx::Size SimpleWebViewDialog::GetMaximumDialogSize() {
-  return size();
+  return web_view_ ? web_view_->size() : size();
 }
 
 void SimpleWebViewDialog::AddObserver(
@@ -435,6 +457,12 @@ void SimpleWebViewDialog::AddObserver(
 void SimpleWebViewDialog::RemoveObserver(
     web_modal::ModalDialogHostObserver* observer) {
   observers_.RemoveObserver(observer);
+}
+
+void SimpleWebViewDialog::NotifyPositionRequiresUpdate() {
+  for (auto& observer : observers_) {
+    observer.OnPositionRequiresUpdate();
+  }
 }
 
 BEGIN_METADATA(SimpleWebViewDialog)

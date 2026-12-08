@@ -7,13 +7,14 @@
 
 #include <jni.h>
 
-#include "base/android/jni_string.h"
+#include <string>
+
 #include "base/android/scoped_java_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
-#include "chrome/browser/password_manager/account_password_store_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/account_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 
@@ -39,13 +40,12 @@ class PasswordStoreBridge
       JNIEnv* env,
       const base::android::JavaRef<jobject>& credential);
 
-  void BlocklistForTesting(JNIEnv* env,
-                           const base::android::JavaRef<jstring>& jurl);
+  void BlocklistForTesting(const std::string& url);
 
   // Called by Java to edit a credential.
   bool EditPassword(JNIEnv* env,
                     const base::android::JavaRef<jobject>& credential,
-                    const base::android::JavaRef<jstring>& new_password);
+                    const std::u16string& new_password);
 
   // Called by Java to get the number of stored credentials for both profile and
   // account stores.
@@ -66,9 +66,6 @@ class PasswordStoreBridge
 
   // Called by Java to clear all stored passwords.
   void ClearAllPasswords(JNIEnv* env);
-
-  // Called by Java to clear all passwords from profile store.
-  void ClearAllPasswordsFromProfileStore(JNIEnv* env);
 
   // Called by Java to destroy `this`.
   void Destroy(JNIEnv* env);

@@ -135,13 +135,14 @@ WebThemeEngine* Platform::ThemeEngine() {
   return WebThemeEngineHelper::GetNativeThemeEngine();
 }
 
-void Platform::InitializeBlink() {
+void Platform::InitializeBlink(
+    std::optional<cppgc::StackStartMarker> stack_start_marker) {
   DCHECK(!did_initialize_blink_);
   Partitions::Initialize();
   InitializeWtf();
   Length::Initialize();
   ProcessHeap::Init();
-  ThreadState::AttachMainThread();
+  ThreadState::AttachMainThread(std::move(stack_start_marker));
   did_initialize_blink_ = true;
 }
 
@@ -312,6 +313,12 @@ Platform::SharedCompositorWorkerContextProvider(
   return nullptr;
 }
 
+void Platform::SharedMediaContextProvider(
+    base::OnceCallback<void(scoped_refptr<viz::RasterContextProvider>)>
+        callback) {
+  std::move(callback).Run(nullptr);
+}
+
 scoped_refptr<gpu::GpuChannelHost> Platform::EstablishGpuChannelSync() {
   return nullptr;
 }
@@ -323,6 +330,8 @@ bool Platform::IsGpuRemoteDisconnected() {
 void Platform::EstablishGpuChannel(EstablishGpuChannelCallback callback) {
   std::move(callback).Run(nullptr);
 }
+
+void Platform::FlushGpuChannelIfEstablished() {}
 
 gfx::ColorSpace Platform::GetRenderingColorSpace() const {
   return {};

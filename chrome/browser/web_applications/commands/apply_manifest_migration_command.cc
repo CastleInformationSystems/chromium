@@ -11,6 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/time/time.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/commands/command_result.h"
@@ -40,7 +41,7 @@
 #include "components/sync/protocol/web_app_specifics.pb.h"
 #include "components/webapps/browser/installable/installable_metrics.h"
 #include "components/webapps/browser/uninstall_result_code.h"
-#include "third_party/blink/public/common/features.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace web_app {
 
@@ -111,8 +112,6 @@ ApplyManifestMigrationCommand::~ApplyManifestMigrationCommand() = default;
 void ApplyManifestMigrationCommand::StartWithLock(
     std::unique_ptr<AllAppsLock> lock) {
   all_apps_lock_ = std::move(lock);
-
-  CHECK(base::FeatureList::IsEnabled(blink::features::kWebAppMigrationApi));
 
   // Exit early if the source app cannot be migrated to a different app.
   if (!all_apps_lock_->registrar().AppMatches(
@@ -251,6 +250,7 @@ void ApplyManifestMigrationCommand::OnMigrationSourceInfoGathered(
   {
     ScopedRegistryUpdate update = all_apps_lock_->sync_bridge().BeginUpdate();
     WebApp* destination_app = update->UpdateApp(destination_app_id_);
+    CHECK(destination_app);
 
     if (migration_state->run_on_os_login_mode != RunOnOsLoginMode::kNotRun) {
       destination_app->SetRunOnOsLoginMode(
@@ -258,6 +258,18 @@ void ApplyManifestMigrationCommand::OnMigrationSourceInfoGathered(
     }
     destination_app->SetInstallState(proto::INSTALLED_WITH_OS_INTEGRATION);
     destination_app->SetUserDisplayMode(migration_state->user_display_mode);
+
+    const WebApp* source_app =
+        all_apps_lock_->registrar().GetAppById(source_app_id_);
+    base::Time first_install_time =
+        source_app ? source_app->first_install_time() : base::Time::Now();
+    if (first_install_time.is_null()) {
+      first_install_time = base::Time::Now();
+    }
+    // Since this is a migration, have the first installed time be the same as
+    // that of the source app.
+    destination_app->SetFirstInstallTime(first_install_time);
+    destination_app->SetLatestInstallTime(base::Time::Now());
   }
 
   SynchronizeOsOptions os_options{
@@ -282,9 +294,10 @@ void ApplyManifestMigrationCommand::SynchronizeOsIntegration(
 
 void ApplyManifestMigrationCommand::SetupDestinationAppUninstallSourceApp() {
   // Set the destination app to be have all information necessary for syncing.
-  const webapps::ManifestId& source_manifest_id =
-      all_apps_lock_->registrar().GetComputedManifestId(source_app_id_);
-  CHECK(source_manifest_id.is_valid());
+  std::optional<webapps::ManifestId> source_manifest_id =
+      webapps::ManifestId::Create(
+          all_apps_lock_->registrar().GetComputedManifestId(source_app_id_));
+  CHECK(source_manifest_id.has_value());
   {
     ScopedRegistryUpdate update = all_apps_lock_->sync_bridge().BeginUpdate();
     WebApp* destination_app = update->UpdateApp(destination_app_id_);
@@ -294,7 +307,7 @@ void ApplyManifestMigrationCommand::SetupDestinationAppUninstallSourceApp() {
     }
 
     // Set the source app's manifest id to be synced.
-    destination_app->SetMigratedFromManifestIdInSyncProto(source_manifest_id);
+    destination_app->SetMigratedFromManifestIdInSyncProto(*source_manifest_id);
   }
   GetMutableDebugValue().Set("os_integration_set", true);
   const WebApp* source_app =
@@ -336,7 +349,7 @@ void ApplyManifestMigrationCommand::AppUninstalledCompleteMigration(
                                apps::LaunchContainer::kLaunchContainerWindow,
                                // Note: This is overridden with the web app
                                // config, as per kOverrideWithWebAppConfig.
-                               WindowOpenDisposition::NEW_WINDOW,
+                               ui::mojom::WindowOpenDisposition::kNewWindow,
                                apps::LaunchSource::kFromMigration);
   LaunchWebAppWindowSetting launch_setting =
       LaunchWebAppWindowSetting::kOverrideWithWebAppConfig;
@@ -349,7 +362,7 @@ void ApplyManifestMigrationCommand::AppUninstalledCompleteMigration(
 }
 
 void ApplyManifestMigrationCommand::OnAppLaunched(
-    base::WeakPtr<Browser> browser,
+    base::WeakPtr<BrowserWindowInterface> browser,
     base::WeakPtr<content::WebContents> web_contents,
     apps::LaunchContainer container,
     base::Value debug_value) {

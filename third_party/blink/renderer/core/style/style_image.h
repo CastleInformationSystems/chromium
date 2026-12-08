@@ -86,9 +86,8 @@ class CORE_EXPORT StyleImage : public GarbageCollected<StyleImage> {
   // Any underlying resources this <image> references failed to load.
   virtual bool ErrorOccurred() const { return false; }
 
-  // Is the <image> considered same-origin? `failing_url` is set to the
-  // (potentially formatted) URL of the first non-same-origin <image>.
-  virtual bool IsAccessAllowed(String& failing_url) const = 0;
+  // Is the <image> considered same-origin?
+  virtual bool IsCorsSameOrigin() const = 0;
 
   // Determine the natural dimensions (width, height, aspect ratio) of this
   // <image>, scaled by `multiplier`.
@@ -162,10 +161,8 @@ class CORE_EXPORT StyleImage : public GarbageCollected<StyleImage> {
 
   // Correct the image orientation preference for potentially cross-origin
   // content.
-  virtual RespectImageOrientationEnum ForceOrientationIfNecessary(
-      RespectImageOrientationEnum default_orientation) const {
-    return default_orientation;
-  }
+  RespectImageOrientationEnum ForceOrientationIfNecessary(
+      RespectImageOrientationEnum) const;
 
   // Whether this <image> depends on the current color.
   virtual bool DependsOnCurrentColor() const { return false; }
@@ -180,8 +177,6 @@ class CORE_EXPORT StyleImage : public GarbageCollected<StyleImage> {
   ALWAYS_INLINE bool IsMaskSource() const { return is_mask_source_; }
   ALWAYS_INLINE bool IsPaintImage() const { return is_paint_image_; }
   ALWAYS_INLINE bool IsCrossfadeImage() const { return is_crossfade_; }
-
-  virtual bool IsLoadedAfterMouseover() const { return false; }
 
   virtual void Trace(Visitor* visitor) const {}
 

@@ -73,7 +73,7 @@ class TabStripControlButton : public views::LabelButton,
 
   // Updates the styling and icons for the button. Should be called when colors
   // change.
-  void UpdateIcon();
+  virtual void UpdateIcon();
 
   virtual int GetCornerRadius() const;
   virtual int GetFlatCornerRadius() const;
@@ -117,12 +117,16 @@ class TabStripControlButton : public views::LabelButton,
   ui::ColorId GetBackgroundColor();
   ui::ColorId GetForegroundColor();
 
- protected:
   // Called whenever a color change occurs (theming/frame state). By default
   // this only changes the hover color and updates the icon. Override for any
   // additional changes.
   virtual void UpdateColors();
 
+  void set_paint_transparent_for_glass(bool paint_transparent_for_glass) {
+    paint_transparent_for_glass_ = paint_transparent_for_glass;
+  }
+
+ protected:
   // views::Button
   void NotifyClick(const ui::Event& event) override;
 
@@ -136,9 +140,11 @@ class TabStripControlButton : public views::LabelButton,
   // testing.
   virtual bool IsFrameCondensed() const;
 
+  virtual void UpdateBackground();
+
  private:
-  void UpdateBackground();
   void UpdateInkDrop();
+  void OnGlassFrameEligibilityChanged(bool is_eligible);
 
   bool IsWidgetAlive() const;
 
@@ -148,6 +154,7 @@ class TabStripControlButton : public views::LabelButton,
   raw_ref<const gfx::VectorIcon> icon_;
 
   bool paint_transparent_for_custom_image_theme_ = false;
+  bool paint_transparent_for_glass_ = false;
 
   // Button edge which should always render without rounded corners.
   Edge fixed_flat_edge_;
@@ -171,14 +178,17 @@ class TabStripControlButton : public views::LabelButton,
   ui::ColorId background_frame_inactive_color_id_;
 
   // ColorIds used for the InkDrop hover and ripple effects.
-  ChromeColorIds inkdrop_hover_color_id_;
-  ChromeColorIds inkdrop_ripple_color_id_;
+  ChromeColorIds inkdrop_hover_frame_active_color_id_;
+  ChromeColorIds inkdrop_hover_frame_inactive_color_id_;
+  ChromeColorIds inkdrop_ripple_frame_active_color_id_;
+  ChromeColorIds inkdrop_ripple_frame_inactive_color_id_;
 
   // Optional radii for setting different edges on each side of the button.
   std::optional<int> left_corner_radius_;
   std::optional<int> right_corner_radius_;
 
   base::CallbackListSubscription paint_as_active_subscription_;
+  base::CallbackListSubscription glass_frame_subscription_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_TABS_TAB_STRIP_CONTROL_BUTTON_H_

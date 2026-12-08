@@ -11,6 +11,7 @@
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/logging.h"
 #include "base/observer_list.h"
 #include "base/task/sequenced_task_runner.h"
 #include "services/device/generic_sensor/platform_sensor_provider.h"
@@ -91,6 +92,10 @@ bool PlatformSensor::StopListening(Client* client) {
   if (config_map_.erase(client) == 0)
     return false;
   return UpdateSensorInternal(config_map_);
+}
+
+bool PlatformSensor::IsVirtual() const {
+  return false;
 }
 
 void PlatformSensor::UpdateSensor() {

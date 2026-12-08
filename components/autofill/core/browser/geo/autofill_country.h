@@ -9,11 +9,10 @@
 #include <string>
 #include <string_view>
 
+#include "base/containers/span.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/country_data.h"
-#include "components/autofill/core/common/autofill_features.h"
-#include "third_party/libaddressinput/src/cpp/include/libaddressinput/address_field.h"
 
 namespace autofill {
 
@@ -27,6 +26,9 @@ class AutofillCountry {
   // `country_code`.
   // `locale` is used to translate the `name()` appropriately and can be ignored
   // if the name is not queried.
+  explicit AutofillCountry(
+      std::u16string_view country_code,
+      std::optional<std::string_view> locale = std::nullopt);
   explicit AutofillCountry(
       std::string_view country_code,
       std::optional<std::string_view> locale = std::nullopt);

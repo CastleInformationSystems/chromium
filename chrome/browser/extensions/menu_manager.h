@@ -116,6 +116,7 @@ class MenuItem {
     BROWSER_ACTION = 1024,
     PAGE_ACTION = 2048,
     ACTION = 4096,
+    TAB = 8192,
   };
 
   // An item can be only one of these types.
@@ -419,6 +420,14 @@ class MenuManager : public ProfileObserver,
   // This is a helper function which takes care of de-selecting any other radio
   // items in the same group (i.e. that are adjacent in the list).
   void RadioItemSelected(MenuItem* item);
+
+  // Dispatches the events for a click on the menu item with `menu_item_id`
+  // (helper for `ExecuteCommand`).  `properties` describe the click.
+  void DispatchClickEvents(content::BrowserContext* context,
+                           content::WebContents* web_contents,
+                           content::RenderFrameHost* render_frame_host,
+                           base::DictValue properties,
+                           const MenuItem::Id& menu_item_id);
 
   // Make sure that there is only one radio item selected at once in any run.
   // If there are no radio items selected, then the first item in the run

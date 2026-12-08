@@ -49,6 +49,7 @@
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #include "third_party/blink/public/mojom/frame/user_activation_update_types.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/loader/fetch_later.mojom-blink.h"
+#include "third_party/blink/public/mojom/scroll/scroll_enums.mojom-blink.h"
 #include "third_party/blink/public/platform/cross_variant_mojo_util.h"
 #include "third_party/blink/public/platform/modules/service_worker/web_service_worker_provider.h"
 #include "third_party/blink/public/platform/modules/service_worker/web_service_worker_provider_client.h"
@@ -309,13 +310,10 @@ void LocalFrameClientImpl::WillReleaseScriptContext(
   }
 }
 
-bool LocalFrameClientImpl::AllowScriptExtensions() {
-  return true;
-}
-
-void LocalFrameClientImpl::DidChangeScrollOffset() {
+void LocalFrameClientImpl::DidChangeScrollOffset(
+    mojom::blink::ScrollType scroll_type) {
   if (web_frame_->Client()) {
-    web_frame_->Client()->DidChangeScrollOffset();
+    web_frame_->Client()->DidChangeScrollOffset(scroll_type);
   }
 }
 
@@ -439,7 +437,8 @@ void LocalFrameClientImpl::DidFinishSameDocumentNavigation(
     bool is_client_redirect,
     bool is_browser_initiated,
     bool should_skip_screenshot,
-    base::UnguessableToken same_document_metrics_token) {
+    base::UnguessableToken same_document_metrics_token,
+    bool caused_by_ad) {
   bool should_create_history_entry = commit_type == kWebStandardCommit;
   // TODO(dglazkov): Does this need to be called for subframes?
   web_frame_->ViewImpl()->DidCommitLoad(should_create_history_entry, true);
@@ -512,7 +511,7 @@ void LocalFrameClientImpl::DidFinishSameDocumentNavigation(
     }
     web_frame_->Client()->DidFinishSameDocumentNavigation(
         commit_type, is_synchronously_committed, same_document_navigation_type,
-        is_client_redirect, token, same_document_metrics_token);
+        is_client_redirect, token, same_document_metrics_token, caused_by_ad);
   }
 
   // Set the layout shift exclusion window for the browser initiated same
@@ -584,13 +583,6 @@ void LocalFrameClientImpl::DispatchDidCommitLoad(
         frame_widget->UpdateNavigationStateForCompositor(
             web_frame_->GetDocument().GetUkmSourceId(),
             KURL(web_frame_->Client()->LastCommittedUrlForUKM()));
-
-        auto dropped_frames_shmem =
-            frame_widget->CreateSharedMemoryForDroppedFramesUkm();
-        if (dropped_frames_shmem.IsValid()) {
-          web_frame_->Client()->SetUpSharedMemoryForDroppedFrames(
-              std::move(dropped_frames_shmem));
-        }
       }
     }
   }
@@ -636,15 +628,18 @@ void LocalFrameClientImpl::BeginNavigation(
     base::TimeTicks input_start_time,
     base::TimeTicks actual_navigation_start,
     const String& href_translate,
-    const std::optional<Impression>& impression,
     const LocalFrameToken* initiator_frame_token,
+    const InitiatorStateToken& initiator_state_token,
+    const DocumentToken& initiator_document_token,
     SourceLocation* source_location,
     mojo::PendingRemote<mojom::blink::NavigationStateKeepAliveHandle>
         initiator_navigation_state_keep_alive_handle,
     bool is_container_initiated,
     bool has_rel_opener,
     mojo::PendingReceiver<mojom::blink::NavigationResumeDeferredCommitListener>
-        resume_defer_commit_listener) {
+        resume_defer_commit_listener,
+    std::optional<ToolInvocationToken> script_tool_invocation_id,
+    const String& script_injector_host) {
   if (!web_frame_->Client()) {
     return;
   }
@@ -665,12 +660,17 @@ void LocalFrameClientImpl::BeginNavigation(
   navigation_info->is_unfenced_top_navigation = is_unfenced_top_navigation;
   navigation_info->frame_load_type = frame_load_type;
   navigation_info->is_client_redirect = is_client_redirect;
+  navigation_info->script_injector_host = script_injector_host;
+  navigation_info->script_tool_invocation_id = script_tool_invocation_id;
+
   navigation_info->triggering_event_info = triggering_event_info;
   navigation_info->should_check_main_world_content_security_policy =
       should_check_main_world_content_security_policy;
   navigation_info->blob_url_token = std::move(blob_url_token);
   navigation_info->input_start = input_start_time;
   navigation_info->actual_navigation_start = actual_navigation_start;
+  navigation_info->initiator_state_token = initiator_state_token;
+  navigation_info->initiator_document_token = initiator_document_token;
   navigation_info->initiator_frame_token =
       base::OptionalFromPtr(initiator_frame_token);
   navigation_info->initiator_navigation_state_keep_alive_handle =
@@ -696,17 +696,6 @@ void LocalFrameClientImpl::BeginNavigation(
     // |initiator_navigation_state_keep_alive_handle| if |origin_window| is not
     // set.
   }
-
-  navigation_info->impression = impression;
-
-  // Allow cookie access via Storage Access API during the navigation, if the
-  // initiator has obtained storage access. Note that the network service still
-  // applies cookie semantics and user settings, and that this value is not
-  // trusted by the browser process. (The Storage Access API is only relevant
-  // when third-party cookies are blocked.)
-  navigation_info->storage_access_api_status =
-      origin_window ? origin_window->GetStorageAccessApiStatus()
-                    : net::StorageAccessApiStatus::kNone;
 
   // Can be null.
   LocalFrame* local_parent_frame = GetLocalParentFrame(web_frame_);
@@ -869,17 +858,23 @@ void LocalFrameClientImpl::DidChangePerformanceTiming() {
 void LocalFrameClientImpl::DidObserveUserInteraction(
     base::TimeTicks max_event_start,
     base::TimeTicks max_event_queued_main_thread,
+    base::TimeTicks max_event_processing_start,
     base::TimeTicks max_event_commit_finish,
     base::TimeTicks max_event_end,
-    uint64_t interaction_offset) {
-  web_frame_->Client()->DidObserveUserInteraction(
-      max_event_start, max_event_queued_main_thread, max_event_commit_finish,
-      max_event_end, interaction_offset);
+    PerformanceTimelineEntryIdInfo interaction_id,
+    PerformanceTimelineEntryIdInfo navigation_id) {
+  if (web_frame_->Client()) {
+    web_frame_->Client()->DidObserveUserInteraction(
+        max_event_start, max_event_queued_main_thread,
+        max_event_processing_start, max_event_commit_finish, max_event_end,
+        interaction_id.non_web_exposed_id, navigation_id.non_web_exposed_id);
+  }
 }
 
-void LocalFrameClientImpl::DidChangeCpuTiming(base::TimeDelta time) {
+void LocalFrameClientImpl::DidChangeCpuTiming(base::TimeDelta time,
+                                              base::TimeDelta ad_time) {
   if (web_frame_->Client()) {
-    web_frame_->Client()->DidChangeCpuTiming(time);
+    web_frame_->Client()->DidChangeCpuTiming(time, ad_time);
   }
 }
 
@@ -917,15 +912,27 @@ void LocalFrameClientImpl::DidObserveSoftNavigation(
   }
 }
 
+void LocalFrameClientImpl::DidObserveSoftNavigationFirstContentfulPaint(
+    uint64_t performance_timeline_navigation_id,
+    base::TimeDelta first_contentful_paint) {
+  if (WebLocalFrameClient* client = web_frame_->Client()) {
+    client->DidObserveSoftNavigationFirstContentfulPaint(
+        performance_timeline_navigation_id, first_contentful_paint);
+  }
+}
+
 void LocalFrameClientImpl::DidObserveSoftLargestContentfulPaint(
     const LargestContentfulPaintDetailsForReporting& lcp) {
   web_frame_->Client()->DidObserveSoftLargestContentfulPaint(lcp);
 }
 
-void LocalFrameClientImpl::DidObserveLayoutShift(double score,
-                                                 bool after_input_or_scroll) {
+void LocalFrameClientImpl::DidObserveLayoutShift(
+    double score,
+    bool after_input_or_scroll,
+    PerformanceTimelineEntryIdInfo navigation_id) {
   if (WebLocalFrameClient* client = web_frame_->Client()) {
-    client->DidObserveLayoutShift(score, after_input_or_scroll);
+    client->DidObserveLayoutShift(score, after_input_or_scroll,
+                                  navigation_id.non_web_exposed_id);
   }
 }
 
@@ -992,13 +999,6 @@ LocalFrame* LocalFrameClientImpl::CreateFrame(
     const AtomicString& name,
     HTMLFrameOwnerElement* owner_element) {
   return web_frame_->CreateChildFrame(name, owner_element);
-}
-
-RemoteFrame* LocalFrameClientImpl::CreateFencedFrame(
-    HTMLFencedFrameElement* fenced_frame,
-    mojo::PendingAssociatedReceiver<mojom::blink::FencedFrameOwnerHost>
-        receiver) {
-  return web_frame_->CreateFencedFrame(fenced_frame, std::move(receiver));
 }
 
 WebPluginContainerImpl* LocalFrameClientImpl::CreatePlugin(
@@ -1186,16 +1186,17 @@ void LocalFrameClientImpl::FocusedElementChanged(Element* element) {
   web_frame_->Client()->FocusedElementChanged(element);
 }
 
-void LocalFrameClientImpl::OnMainFrameIntersectionChanged(
-    const gfx::Rect& main_frame_intersection_rect) {
+void LocalFrameClientImpl::OnMainFrameRectangleChanged(
+    const gfx::Rect& main_frame_rect) {
   DCHECK(web_frame_->Client());
-  web_frame_->Client()->OnMainFrameIntersectionChanged(
-      main_frame_intersection_rect);
+  DCHECK(web_frame_->GetFrame()->IsOutermostMainFrame());
+  web_frame_->Client()->OnMainFrameRectangleChanged(main_frame_rect);
 }
 
 void LocalFrameClientImpl::OnMainFrameViewportRectangleChanged(
     const gfx::Rect& main_frame_viewport_rect) {
   DCHECK(web_frame_->Client());
+  DCHECK(web_frame_->GetFrame()->IsOutermostMainFrame());
   web_frame_->Client()->OnMainFrameViewportRectangleChanged(
       main_frame_viewport_rect);
 }
@@ -1204,6 +1205,7 @@ void LocalFrameClientImpl::OnMainFrameAdRectangleChanged(
     DOMNodeId element_id,
     const gfx::Rect& ad_rect) {
   DCHECK(web_frame_->Client());
+  DCHECK(web_frame_->GetFrame()->IsOutermostMainFrame());
   web_frame_->Client()->OnMainFrameAdRectangleChanged(element_id, ad_rect);
 }
 
@@ -1278,6 +1280,14 @@ void LocalFrameClientImpl::BindDevToolsAgent(
 
 bool LocalFrameClientImpl::IsDomStorageDisabled() const {
   return web_frame_->Client()->IsDomStorageDisabled();
+}
+
+bool LocalFrameClientImpl::AreDedicatedWorkersDisabled() const {
+  return web_frame_->Client()->AreDedicatedWorkersDisabled();
+}
+
+bool LocalFrameClientImpl::IsForInitialWebUI() const {
+  return web_frame_->Client() && web_frame_->Client()->IsForInitialWebUI();
 }
 
 }  // namespace blink

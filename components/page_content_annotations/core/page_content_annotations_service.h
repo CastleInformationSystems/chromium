@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/cancelable_callback.h"
+#include "base/containers/hashing_lru_cache.h"
 #include "base/containers/lru_cache.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_forward.h"
@@ -31,7 +32,6 @@
 #include "components/omnibox/common/zero_suggest_cache_service_interface.h"
 #include "components/optimization_guide/core/delivery/model_info.h"
 #include "components/optimization_guide/core/hints/optimization_guide_decision.h"
-#include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "components/optimization_guide/proto/hints.pb.h"
 #include "components/optimization_guide/proto/page_entities_metadata.pb.h"
 #include "components/optimization_guide/proto/salient_image_metadata.pb.h"
@@ -74,13 +74,16 @@ struct HistoryVisit {
   HistoryVisit();
   HistoryVisit(base::Time nav_entry_timestamp, GURL url);
   explicit HistoryVisit(history::VisitID visit_id);
-  ~HistoryVisit();
+
   HistoryVisit(const HistoryVisit&);
+  HistoryVisit(HistoryVisit&&);
+
+  ~HistoryVisit();
 
   base::Time nav_entry_timestamp;
   GURL url;
   int64_t navigation_id = 0;
-  std::optional<history::VisitID> visit_id;
+  history::VisitID visit_id = history::kInvalidVisitID;
   std::optional<std::string> text_to_annotate;
 
   struct Comp {
@@ -92,12 +95,8 @@ struct HistoryVisit {
       if (lhs.nav_entry_timestamp != rhs.nav_entry_timestamp) {
         return lhs.nav_entry_timestamp < rhs.nav_entry_timestamp;
       }
-      if (lhs.visit_id && rhs.visit_id) {
-        return *lhs.visit_id < *rhs.visit_id;
-      }
-      if (lhs.visit_id) {
-        // If we get here, this means that |rhs| does not have a visit ID.
-        return false;
+      if (lhs.visit_id != rhs.visit_id) {
+        return lhs.visit_id < rhs.visit_id;
       }
       return lhs.url < rhs.url;
     }
@@ -159,6 +158,9 @@ class PageContentAnnotationsService
   PageContentAnnotationsService& operator=(
       const PageContentAnnotationsService&) = delete;
 
+  // KeyedService implementation.
+  void Shutdown() override;
+
   // This is the main entry point for page content annotations by external
   // callers. Callers must call |RequestAndNotifyWhenModelAvailable| as close to
   // session start as possible to allow time for the model file to be
@@ -208,7 +210,8 @@ class PageContentAnnotationsService
   // Invoked when related searches have been extracted for |visit|, to store
   // the related searches in History Service.
   void OnRelatedSearchesExtracted(
-      const HistoryVisit& visit,
+      base::Time navigation_timestamp,
+      const GURL& navigation_url,
       continuous_search::SearchResultExtractorClientStatus status,
       continuous_search::mojom::CategoryResultsPtr results);
 
@@ -229,25 +232,22 @@ class PageContentAnnotationsService
           page_category_classifier_bridge);
 
   OnDeviceCategoryClassifier* on_device_category_classifier() const {
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
     return on_device_category_classifier_.get();
-#else
-    return nullptr;
-#endif
   }
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   // OnDeviceCategoryClassifier::Observer:
   void OnCategoriesClassified(const GURL& url,
                               ukm::SourceId source_id,
                               const std::vector<Category>& categories) override;
-#endif
 
  private:
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  // Updates whether the category classifier bridge should be observing based on
+  // whether there are any registered kCategoryClassifier observers.
+  void UpdateCategoryClassifierBridgeDemand();
+
   // Callback invoked when a single |visit| has been annotated.
   void OnPageContentAnnotated(
-      const HistoryVisit& visit,
+      HistoryVisit visit,
       const std::optional<history::VisitContentModelAnnotations>&
           content_annotations);
 
@@ -281,12 +281,10 @@ class PageContentAnnotationsService
   std::unique_ptr<PageContentAnnotationsModelManager> model_manager_;
 
   std::unique_ptr<OnDeviceCategoryClassifier> on_device_category_classifier_;
-#endif
 
   // A bridge that allows page category classification. The functionality of the
-  // bridge is type-erased at the 'core' level, but it's stored on this object
-  // because it shares the same lifetime -- hence it has an interface that only
-  // exposes a virtual destructor.
+  // bridge is implemented at the 'content' level, while exposing demand
+  // activation control to this service.
   std::unique_ptr<PageCategoryClassifierBridge>
       page_category_classifier_bridge_;
 
@@ -305,14 +303,15 @@ class PageContentAnnotationsService
   friend class PageContentAnnotationsWebContentsObserver;
   friend class PageContentAnnotationsServiceBrowserTest;
   // Virtualized for testing.
-  virtual void Annotate(const HistoryVisit& visit);
+  virtual void Annotate(HistoryVisit visit);
 
   // Annotates the provided `visit` in the history DB with the given list of
   // `related_searches`.
   //
   // Virtualized for testing.
   virtual void AddRelatedSearchesForVisit(
-      const HistoryVisit& visit,
+      base::Time navigation_timestamp,
+      const GURL& navigation_url,
       const std::vector<std::string>& related_searches);
 
   // Persist |page_entities_metadata| for |visit| in |history_service_|.
@@ -337,13 +336,14 @@ class PageContentAnnotationsService
   // |history_service| once the visits to the given URL have returned. The
   // |annotation_type| of data to be stored in History Service is passed along
   // for metrics purposes.
-  void QueryURL(const HistoryVisit& visit,
+  void QueryURL(base::Time navigation_timestamp,
+                const GURL& navigation_url,
                 PersistAnnotationsCallback callback,
                 PageContentAnnotationsType annotation_type);
   // Callback invoked when |history_service| has returned results for the visits
   // to a URL. In turn invokes |callback| to write the bound content annotations
   // to |history_service|.
-  void OnURLQueried(const HistoryVisit& visit,
+  void OnURLQueried(base::Time navigation_timestamp,
                     PersistAnnotationsCallback callback,
                     PageContentAnnotationsType annotation_type,
                     history::QueryURLAndVisitsResult url_result);
@@ -366,10 +366,6 @@ class PageContentAnnotationsService
   // Sends the page for annotation from |OnURLVisitedWithNavigationId| and
   // |OnURLsModified|.
   void OnWaitForTitleDone(const GURL& url);
-
-  // The minimum score that an allowlisted page category must have for it to be
-  // persisted.
-  const int min_page_category_score_to_persist_;
 
   // The history service to write content annotations to. Not owned. Guaranteed
   // to outlive |this|.
@@ -412,10 +408,8 @@ class PageContentAnnotationsService
   base::HashingLRUCache<std::string, history::VisitContentModelAnnotations>
       annotated_text_cache_;
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   // A LRU cache from URL to the latest history visit for that URL.
   base::LRUCache<GURL, HistoryVisit> last_visit_for_url_;
-#endif
 
   // The set of visits to be annotated, this is added to by Annotate requests
   // from the web content observer. These will be annotated when the set is full

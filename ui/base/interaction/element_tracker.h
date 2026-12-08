@@ -19,7 +19,7 @@
 #include "base/no_destructor.h"
 #include "ui/base/identifier/unique_identifier.h"
 #include "ui/base/interaction/element_identifier.h"
-#include "ui/base/interaction/framework_specific_implementation.h"
+#include "ui/base/interaction/safe_castable.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/native_ui_types.h"
 
@@ -46,7 +46,7 @@ DECLARE_UNIQUE_IDENTIFIER_TYPE(CustomElementEventType, ElementTracker);
 // track. See README.md for information on how to create your own framework
 // implementations.
 class COMPONENT_EXPORT(UI_BASE_INTERACTION) TrackedElement
-    : public FrameworkSpecificImplementation {
+    : public SafeCastable {
  public:
   ~TrackedElement() override;
 
@@ -68,7 +68,14 @@ class COMPONENT_EXPORT(UI_BASE_INTERACTION) TrackedElement
   // used as the parent window for anchoring secondary UIs.
   virtual gfx::NativeView GetNativeView() const;
 
-  // FrameworkSpecificImplementation:
+  // Returns a secondary identifier that can be used to differentiate between
+  // elements with the same `identifier()`. The rule is that for a given
+  // identifier and context, every secondary id must be unique. How secondary
+  // IDs are assigned is up to the platform, and for the majority of elements,
+  // they will be auto-generated according to a specific pattern.
+  virtual std::string GetSecondaryIdentifier() const;
+
+  // SafeCastable:
   std::string ToString() const override;
 
  protected:
@@ -118,7 +125,7 @@ class COMPONENT_EXPORT(UI_BASE_INTERACTION) ElementTracker
   using Contexts = std::set<ElementContext>;
 
   // Identifier that should be used by each framework to create a
-  // TrackedElement from an element that does not alreayd have an identifier.
+  // TrackedElement from an element that does not already have an identifier.
   //
   // Currently, the identifier is not removed when the code that needs the
   // element completes, but in the future we may implement a ref-counting

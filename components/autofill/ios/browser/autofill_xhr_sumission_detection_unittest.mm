@@ -12,7 +12,7 @@
 #import "base/time/time.h"
 #import "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #import "components/autofill/core/browser/foundations/test_autofill_client.h"
-#import "components/autofill/core/common/autofill_test_utils.h"
+#import "components/autofill/core/common/autofill_test_util.h"
 #import "components/autofill/core/common/field_data_manager.h"
 #import "components/autofill/core/common/form_data.h"
 #import "components/autofill/core/common/form_field_data.h"
@@ -30,6 +30,8 @@
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/platform_test.h"
 
+using ::autofill::test::FormDataEq;
+using ::autofill::test::WithoutValues;
 using ::testing::ElementsAre;
 using ::testing::Property;
 
@@ -41,9 +43,10 @@ class TestingAutofillManager : public BrowserAutofillManager {
       : BrowserAutofillManager(driver) {}
 
   void OnFormSubmitted(const FormData& form,
-                       const mojom::SubmissionSource source) override {
+                       const mojom::SubmissionSource source,
+                       RendererEventPassKey pass_key) override {
     submitted_form_ = form;
-    BrowserAutofillManager::OnFormSubmitted(form, source);
+    BrowserAutofillManager::OnFormSubmitted(form, source, pass_key);
   }
 
   const std::optional<FormData>& submitted_form() const {
@@ -78,9 +81,8 @@ class AutofillXHRSubmissionDetectionTest : public PlatformTest {
         std::make_unique<TestAutofillClientIOS>(&web_state_, /*bridge=*/nil);
 
     // Replace AutofillManager with the test implementation.
-    autofill_manager_injector_ =
-        std::make_unique<TestAutofillManagerInjector<TestingAutofillManager>>(
-            &web_state_);
+    autofill_manager_injector_ = std::make_unique<
+        TestAutofillManagerInjectorIOS<TestingAutofillManager>>(&web_state_);
 
     // Inject a fake main frame.
     auto main_frame =
@@ -105,7 +107,7 @@ class AutofillXHRSubmissionDetectionTest : public PlatformTest {
   std::unique_ptr<TestAutofillClientIOS> autofill_client_;
   web::FakeWebState web_state_;
   raw_ptr<web::FakeWebFramesManager> web_frames_manager_;
-  std::unique_ptr<TestAutofillManagerInjector<TestingAutofillManager>>
+  std::unique_ptr<TestAutofillManagerInjectorIOS<TestingAutofillManager>>
       autofill_manager_injector_;
   std::unique_ptr<base::HistogramTester> histogram_tester_;
 };
@@ -162,7 +164,7 @@ TEST_F(AutofillXHRSubmissionDetectionTest,
   auto& autofill_manager = main_frame_manager();
   ASSERT_TRUE(autofill_manager.submitted_form());
   // Check that the submitted form has the values "typed" in each field.
-  EXPECT_EQ(*autofill_manager.submitted_form(), form_data2);
+  EXPECT_THAT(*autofill_manager.submitted_form(), FormDataEq(form_data2));
   EXPECT_THAT(autofill_manager.submitted_form()->fields(),
               ElementsAre(Property(&FormFieldData::value, u"value2"),
                           Property(&FormFieldData::value, u"value3")));
@@ -207,7 +209,7 @@ TEST_F(AutofillXHRSubmissionDetectionTest,
   // AutofillManager.
   auto& autofill_manager = main_frame_manager();
   ASSERT_TRUE(autofill_manager.submitted_form());
-  EXPECT_EQ(*autofill_manager.submitted_form(), form_data);
+  EXPECT_THAT(*autofill_manager.submitted_form(), FormDataEq(form_data));
   EXPECT_THAT(autofill_manager.submitted_form()->fields(),
               ElementsAre(Property(&FormFieldData::value, u"value")));
 
@@ -288,7 +290,7 @@ TEST_F(AutofillXHRSubmissionDetectionTest,
   // Validate that the formless form was detected as submitted and sent to
   // AutofillManager.
   ASSERT_TRUE(autofill_manager.submitted_form());
-  EXPECT_EQ(*autofill_manager.submitted_form(), form_data);
+  EXPECT_THAT(*autofill_manager.submitted_form(), FormDataEq(form_data));
   EXPECT_THAT(autofill_manager.submitted_form()->fields(),
               ElementsAre(Property(&FormFieldData::value, u"value1"),
                           Property(&FormFieldData::value, u"value2")));
@@ -378,8 +380,8 @@ TEST_F(AutofillXHRSubmissionDetectionTest,
   // FieldDataManager.
   auto& autofill_manager = main_frame_manager();
   ASSERT_TRUE(autofill_manager.submitted_form());
-  EXPECT_EQ(test::WithoutValues(form_data),
-            test::WithoutValues(*autofill_manager.submitted_form()));
+  EXPECT_THAT(WithoutValues(form_data),
+              FormDataEq(WithoutValues(*autofill_manager.submitted_form())));
   EXPECT_THAT(autofill_manager.submitted_form()->fields(),
               ElementsAre(Property(&FormFieldData::value, u"value2")));
 }

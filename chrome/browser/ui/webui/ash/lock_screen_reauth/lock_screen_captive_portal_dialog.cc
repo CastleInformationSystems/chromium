@@ -4,9 +4,9 @@
 
 #include "chrome/browser/ui/webui/ash/lock_screen_reauth/lock_screen_captive_portal_dialog.h"
 
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/login/oobe_dialog_size_utils.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
 #include "chromeos/ash/components/network/network_connection_handler.h"
 #include "chromeos/ash/components/network/network_handler.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
@@ -17,12 +17,16 @@ namespace ash {
 LockScreenCaptivePortalDialog::LockScreenCaptivePortalDialog()
     : BaseLockDialog(
           GURL(captive_portal::CaptivePortalDetector::GetDefaultUrl()),
-          CalculateOobeDialogSizeForPrimaryDisplay()) {}
+          CalculateOobeDialogSizeForPrimaryDisplay()) {
+  // The dialog renders an untrusted, network-controlled portal page in the
+  // lock-screen profile with no download UI; never allow it to write files.
+  set_can_download(false);
+}
 
 LockScreenCaptivePortalDialog::~LockScreenCaptivePortalDialog() = default;
 
 void LockScreenCaptivePortalDialog::Show(Profile& profile) {
-  DCHECK(ProfileHelper::IsLockScreenProfile(&profile));
+  CHECK(IsLockScreenBrowserContext(&profile), base::NotFatalUntil::M162);
   if (!is_running_) {
     ShowSystemDialogForBrowserContext(&profile);
     is_running_ = true;
@@ -72,12 +76,17 @@ bool LockScreenCaptivePortalDialog::IsRunning() const {
   return is_running_;
 }
 
+captive_portal::CaptivePortalWindowType
+LockScreenCaptivePortalDialog::GetCaptivePortalWindowType() const {
+  return captive_portal::CaptivePortalWindowType::kPopup;
+}
+
 bool LockScreenCaptivePortalDialog::IsDialogClosedForTesting(
     base::OnceClosure callback) {
   if (!is_running_) {
     return true;
   }
-  DCHECK(!on_closed_callback_for_testing_);
+  CHECK(!on_closed_callback_for_testing_, base::NotFatalUntil::M162);
   on_closed_callback_for_testing_ = std::move(callback);
   return false;
 }
@@ -87,7 +96,7 @@ bool LockScreenCaptivePortalDialog::IsDialogShownForTesting(
   if (is_running_) {
     return true;
   }
-  DCHECK(!on_shown_callback_for_testing_);
+  CHECK(!on_shown_callback_for_testing_, base::NotFatalUntil::M162);
   on_shown_callback_for_testing_ = std::move(callback);
   return false;
 }

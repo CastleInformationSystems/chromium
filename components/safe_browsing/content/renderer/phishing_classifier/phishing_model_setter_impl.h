@@ -9,9 +9,20 @@
 #include "content/public/renderer/render_thread_observer.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "third_party/rust/cxx/v1/cxx.h"
 
 namespace safe_browsing {
 
+namespace rust_bridge {
+// Defined in rust/phishing_model_setter_bridge.rs. Forward-declared so that
+// files including this header don't also need the generated bridge header.
+struct PhishingModelSetterState;
+}  // namespace rust_bridge
+
+// TODO(crbug.com/561593066): Once `kRustPhishingModelSetter` has fully rolled
+// out, delete the flag and the mojom::PhishingModelSetter implementation here,
+// leaving only the RenderThreadObserver that owns the Rust state and forwards
+// receivers to it.
 class PhishingModelSetterImpl : public mojom::PhishingModelSetter,
                                 public content::RenderThreadObserver {
  public:
@@ -30,10 +41,6 @@ class PhishingModelSetterImpl : public mojom::PhishingModelSetter,
       blink::AssociatedInterfaceRegistry* associated_interfaces) override;
 
   // mojom::PhishingModelSetter overrides:
-  void SetImageEmbeddingAndPhishingFlatBufferModel(
-      base::ReadOnlySharedMemoryRegion flatbuffer_region,
-      base::File tflite_visual_model,
-      base::File image_embedding_model) override;
   void SetImageEmbeddingAndPhishingTfLiteModel(
       int classification_input_width,
       int classification_input_height,
@@ -41,13 +48,9 @@ class PhishingModelSetterImpl : public mojom::PhishingModelSetter,
       int image_embedding_input_width,
       int image_embedding_input_height,
       base::File image_embedding_model) override;
-  void SetPhishingFlatBufferModel(
-      base::ReadOnlySharedMemoryRegion flatbuffer_region,
-      base::File tflite_visual_model) override;
   void SetPhishingTfLiteModel(int classification_input_width,
                               int classification_input_height,
                               base::File tflite_visual_model) override;
-  void AttachImageEmbeddingModel(base::File image_embedding_model) override;
   void AttachImageEmbeddingModelAndDimensions(
       int image_embedding_input_width,
       int image_embedding_input_height,
@@ -63,6 +66,10 @@ class PhishingModelSetterImpl : public mojom::PhishingModelSetter,
   mojo::Remote<mojom::PhishingModelSetterTestObserver> observer_for_testing_;
 
   mojo::AssociatedReceiver<mojom::PhishingModelSetter> receiver_{this};
+
+  // State shared by every receiver bound to the Rust implementation, which is
+  // used instead of the C++ one when `kRustPhishingModelSetter` is enabled.
+  rust::Box<rust_bridge::PhishingModelSetterState> rust_state_;
 };
 }  // namespace safe_browsing
 

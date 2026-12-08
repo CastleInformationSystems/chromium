@@ -5,12 +5,14 @@
 
 #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
 #include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/dom_exception.h"
+#include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/space_split_string.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/inspector/inspector_audits_issue.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
-#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
@@ -21,12 +23,6 @@ using mojom::blink::PermissionName;
 
 namespace {
 
-PermissionDescriptorPtr CreatePermissionDescriptor(PermissionName name) {
-  auto descriptor = PermissionDescriptor::New();
-  descriptor->name = name;
-  return descriptor;
-}
-
 Vector<PermissionDescriptorPtr> ParsePermissionDescriptorsFromString(
     const AtomicString& type) {
   SpaceSplitString permissions(type);
@@ -35,10 +31,12 @@ Vector<PermissionDescriptorPtr> ParsePermissionDescriptorsFromString(
   for (unsigned i = 0; i < permissions.size(); i++) {
     if (permissions[i] == "camera") {
       permission_descriptors.push_back(
-          CreatePermissionDescriptor(PermissionName::VIDEO_CAPTURE));
+          HTMLMediaCaptureElementBase::CreatePermissionDescriptor(
+              PermissionName::VIDEO_CAPTURE));
     } else if (permissions[i] == "microphone") {
       permission_descriptors.push_back(
-          CreatePermissionDescriptor(PermissionName::AUDIO_CAPTURE));
+          HTMLMediaCaptureElementBase::CreatePermissionDescriptor(
+              PermissionName::AUDIO_CAPTURE));
     } else {
       return Vector<PermissionDescriptorPtr>();
     }
@@ -61,7 +59,6 @@ Vector<PermissionDescriptorPtr> ParsePermissionDescriptorsFromString(
 
   return Vector<PermissionDescriptorPtr>();
 }
-
 }  // namespace
 
 // static
@@ -70,14 +67,37 @@ bool HTMLUserMediaElement::isTypeSupported(const AtomicString& type) {
 }
 
 HTMLUserMediaElement::HTMLUserMediaElement(Document& document)
-    : HTMLCapabilityElementBase(document, html_names::kUsermediaTag) {
+    : HTMLMediaCaptureElementBase(document, html_names::kUsermediaTag) {
   CHECK(RuntimeEnabledFeatures::UserMediaElementEnabled(
       document.GetExecutionContext()));
+  if (!IsLegacyMode()) {
+    permission_descriptors_.push_back(
+        CreatePermissionDescriptor(PermissionName::VIDEO_CAPTURE));
+    permission_descriptors_.push_back(
+        CreatePermissionDescriptor(PermissionName::AUDIO_CAPTURE));
+  }
+}
+
+bool HTMLUserMediaElement::IsLegacyMode() const {
+  return RuntimeEnabledFeatures::UserMediaElementLegacyEnabled(
+      GetExecutionContext());
+}
+
+DOMException* HTMLUserMediaElement::error() const {
+  if (IsLegacyMode()) {
+    return nullptr;
+  }
+  return HTMLMediaCaptureElementBase::error();
 }
 
 void HTMLUserMediaElement::AttributeChanged(
     const AttributeModificationParams& params) {
   if (params.name == html_names::kTypeAttr) {
+    if (!RuntimeEnabledFeatures::UserMediaElementLegacyEnabled(
+            GetExecutionContext())) {
+      HTMLCapabilityElementBase::AttributeChanged(params);
+      return;
+    }
     // `type` should only take effect once, when is added to the permission
     // element. Removing, or modifying the attribute has no effect.
     if (!type_.IsNull()) {
@@ -104,21 +124,66 @@ void HTMLUserMediaElement::AttributeChanged(
     return;
   }
 
-  HTMLCapabilityElementBase::AttributeChanged(params);
+  HTMLMediaCaptureElementBase::AttributeChanged(params);
 }
 
-mojom::blink::EmbeddedPermissionRequestDescriptorPtr
-HTMLUserMediaElement::CreateEmbeddedPermissionRequestDescriptor() {
-  auto descriptor = mojom::blink::EmbeddedPermissionRequestDescriptor::New(
-      BoundsInWidget(),
-      mojom::blink::EmbeddedPermissionControlDescriptorExtension::NewUserMedia(
-          mojom::blink::UserMediaEmbeddedPermissionRequestDescriptor::New()));
-  return descriptor;
+void HTMLUserMediaElement::OnPermissionStatusChange(
+    mojom::blink::PermissionName permission_name,
+    mojom::blink::PermissionStatus status) {
+  if (IsLegacyMode()) {
+    HTMLCapabilityElementBase::OnPermissionStatusChange(permission_name,
+                                                        status);
+    return;
+  }
+  HTMLMediaCaptureElementBase::OnPermissionStatusChange(permission_name,
+                                                        status);
 }
 
-Vector<PermissionDescriptorPtr> HTMLUserMediaElement::ParseType(
+void HTMLUserMediaElement::OnEmbeddedPermissionsDecided(
+    mojom::blink::EmbeddedPermissionControlResult result) {
+  if (IsLegacyMode()) {
+    HTMLCapabilityElementBase::OnEmbeddedPermissionsDecided(result);
+    return;
+  }
+  HTMLMediaCaptureElementBase::OnEmbeddedPermissionsDecided(result);
+}
+
+void HTMLUserMediaElement::RunActivationBehavior(
+    Event& event,
+    EventDispatchHandlingState* handling_state) {
+  if (IsLegacyMode()) {
+    HTMLCapabilityElementBase::RunActivationBehavior(event, handling_state);
+    return;
+  }
+  HTMLMediaCaptureElementBase::RunActivationBehavior(event, handling_state);
+}
+
+void HTMLUserMediaElement::DefaultEventHandler(Event& event) {
+  if (IsLegacyMode()) {
+    HTMLCapabilityElementBase::DefaultEventHandler(event);
+    return;
+  }
+  HTMLMediaCaptureElementBase::DefaultEventHandler(event);
+}
+
+void HTMLUserMediaElement::OnActivationFailed(const String& error_message) {
+  if (IsLegacyMode()) {
+    return;
+  }
+  HTMLMediaCaptureElementBase::OnActivationFailed(error_message);
+}
+
+Vector<mojom::blink::PermissionDescriptorPtr> HTMLUserMediaElement::ParseType(
     const AtomicString& type) {
   return ParsePermissionDescriptorsFromString(type);
+}
+
+bool HTMLUserMediaElement::ShouldShowGrantedAppearance() const {
+  return IsLegacyMode() && PermissionsGranted();
+}
+
+void HTMLUserMediaElement::Trace(Visitor* visitor) const {
+  HTMLMediaCaptureElementBase::Trace(visitor);
 }
 
 }  // namespace blink

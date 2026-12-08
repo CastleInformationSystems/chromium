@@ -16,11 +16,13 @@
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 
 // static
 void PageInfoInfoBarDelegate::Create(
     infobars::ContentInfoBarManager* infobar_manager) {
   infobar_manager->AddInfoBar(CreateConfirmInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForMigration(),
       base::WrapUnique<ConfirmInfoBarDelegate>(new PageInfoInfoBarDelegate())));
 }
 
@@ -34,7 +36,9 @@ PageInfoInfoBarDelegate::GetIdentifier() const {
 }
 
 const gfx::VectorIcon& PageInfoInfoBarDelegate::GetVectorIcon() const {
-  return vector_icons::kSettingsChromeRefreshIcon;
+  return features::IsRoundedIconsEnabled()
+             ? vector_icons::kSettingsIcon
+             : vector_icons::kSettingsChromeRefreshOldIcon;
 }
 
 std::u16string PageInfoInfoBarDelegate::GetMessageText() const {
@@ -47,7 +51,7 @@ int PageInfoInfoBarDelegate::GetButtons() const {
 
 std::u16string PageInfoInfoBarDelegate::GetButtonLabel(
     InfoBarButton button) const {
-  DCHECK_EQ(BUTTON_OK, button);
+  CHECK_EQ(BUTTON_OK, button, base::NotFatalUntil::M162);
   return l10n_util::GetStringUTF16(IDS_PAGE_INFO_INFOBAR_BUTTON);
 }
 

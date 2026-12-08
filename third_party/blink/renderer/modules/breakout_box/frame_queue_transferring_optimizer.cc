@@ -6,11 +6,13 @@
 
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "media/base/audio_buffer.h"
 #include "media/base/video_frame.h"
+#include "third_party/blink/renderer/core/timing/performance.h"
+#include "third_party/blink/renderer/modules/breakout_box/breakout_box_util.h"
 #include "third_party/blink/renderer/modules/breakout_box/transferred_frame_queue_underlying_source.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 
 namespace blink {
@@ -18,40 +20,57 @@ namespace blink {
 template <typename NativeFrameType>
 FrameQueueTransferringOptimizer<NativeFrameType>::
     FrameQueueTransferringOptimizer(
-        FrameQueueHost* host,
+        CrossThreadWeakHandle<FrameQueueHost> host_handle,
         scoped_refptr<base::SequencedTaskRunner> host_runner,
-        wtf_size_t max_queue_size,
-        ConnectHostCallback connect_host_callback,
-        CrossThreadOnceClosure transferred_source_destroyed_callback)
-    : host_(host),
+        scoped_refptr<FrameQueue<NativeFrameType>> frame_queue,
+        std::string device_id,
+        wtf_size_t frame_pool_size,
+        std::optional<base::ThreadType> thread_type,
+        ConnectHostCallback connect_host_callback)
+    : host_handle_(std::move(host_handle)),
       host_runner_(std::move(host_runner)),
-      connect_host_callback_(std::move(connect_host_callback)),
-      transferred_source_destroyed_callback_(
-          std::move(transferred_source_destroyed_callback)),
-      max_queue_size_(max_queue_size) {}
+      frame_queue_(std::move(frame_queue)),
+      device_id_(std::move(device_id)),
+      frame_pool_size_(frame_pool_size),
+      thread_type_(thread_type),
+      connect_host_callback_(std::move(connect_host_callback)) {}
 
 template <typename NativeFrameType>
 UnderlyingSourceBase*
 FrameQueueTransferringOptimizer<NativeFrameType>::PerformInProcessOptimization(
     ScriptState* script_state) {
   ExecutionContext* context = ExecutionContext::From(script_state);
-
+  // A source created on a destroyed context would never get
+  // `ContextDestroyed()`, so the host would keep forwarding frames to a dead
+  // heap. Treat this like a transferred source whose context was destroyed.
+  if (!context || context->IsContextDestroyed()) {
+    PostCrossThreadTask(
+        *host_runner_, FROM_HERE,
+        CrossThreadBindOnce(&FrameQueueHost::Close,
+                            MakeUnwrappingCrossThreadWeakHandle(host_handle_)));
+    return nullptr;
+  }
   scoped_refptr<base::SingleThreadTaskRunner> current_runner =
       context->GetTaskRunner(TaskType::kInternalMediaRealTime);
 
-  auto host = host_.Lock();
-  if (!host)
-    return nullptr;
+  base::TimeTicks time_origin;
+  bool is_cross_origin_isolated = false;
+  Performance* performance = GetPerformanceFromExecutionContext(context);
+  if (performance) {
+    time_origin = performance->GetTimeOriginInternal();
+    is_cross_origin_isolated = performance->CrossOriginIsolatedCapability();
+  }
 
   auto* source = MakeGarbageCollected<
       TransferredFrameQueueUnderlyingSource<NativeFrameType>>(
-      script_state, host, host_runner_,
-      std::move(transferred_source_destroyed_callback_));
+      script_state, frame_queue_, host_runner_, host_handle_, device_id_,
+      frame_pool_size_, thread_type_);
 
   PostCrossThreadTask(
       *host_runner_, FROM_HERE,
       CrossThreadBindOnce(std::move(connect_host_callback_), current_runner,
-                          WrapCrossThreadPersistent(source)));
+                          MakeCrossThreadHandle<FrameQueueHost>(source),
+                          time_origin, is_cross_origin_isolated));
   return source;
 }
 

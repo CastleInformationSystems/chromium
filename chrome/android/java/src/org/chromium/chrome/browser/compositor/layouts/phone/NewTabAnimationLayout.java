@@ -9,6 +9,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.animation.Animator;
 import android.animation.AnimatorSet;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Point;
@@ -25,6 +26,7 @@ import androidx.annotation.Px;
 
 import org.chromium.base.Callback;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.build.annotations.EnsuresNonNull;
 import org.chromium.build.annotations.EnsuresNonNullIf;
@@ -55,15 +57,20 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabContextMenuData;
 import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabLaunchTypeUtils;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
+import org.chromium.chrome.browser.tabmodel.OverridableTabCount;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
-import org.chromium.chrome.browser.theme.ThemeUtils;
-import org.chromium.chrome.browser.toolbar.CustomTabCount;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.toolbar.ToolbarPositionController;
 import org.chromium.chrome.browser.toolbar.top.ToggleTabStackButton;
+import org.chromium.chrome.browser.ui.android.bars_common.TabSwitcherButtonView;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarUtils;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
 import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.widget.animation.CancelAwareAnimatorListener;
@@ -73,6 +80,7 @@ import org.chromium.components.sensitive_content.SensitiveContentFeatures;
 import org.chromium.ui.animation.RunOnNextLayout;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.base.ViewUtils;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeSupplier;
 import org.chromium.ui.resources.ResourceManager;
 import org.chromium.ui.util.TokenHolder;
 
@@ -95,11 +103,19 @@ public class NewTabAnimationLayout extends Layout {
     private final Handler mHandler;
     private final ToolbarManager mToolbarManager;
     private final NonNullObservableSupplier<Boolean> mScrimVisibilitySupplier;
-    private final CustomTabCount mCustomTabCount;
+    private final NonNullObservableSupplier<Float> mNtpSearchBoxTransitionPercentageSupplier;
+    private final OverridableTabCount mOverridableTabCount;
+    private final BrowserControlsManager mBrowserControlsManager;
     private final BrowserStateBrowserControlsVisibilityDelegate mBrowserVisibilityDelegate;
     private final TopInsetProvider mTopInsetProvider;
-    private final TopInsetProvider.Observer mTopInsetProviderObserver;
+    private final MonotonicObservableSupplier<EdgeToEdgeController> mEdgeToEdgeControllerSupplier;
+    private final NewBackgroundTabAnimationData mNewBackgroundTabAnimationData;
+    private final boolean mIsBottomBarEnabled;
 
+    private TopInsetProvider.@Nullable Observer mTopInsetProviderObserver;
+    private EdgeToEdgeSupplier.@Nullable ChangeObserver mEdgeToEdgeChangeObserver;
+    private @Nullable Callback<EdgeToEdgeController> mEdgeToEdgeControllerCallback;
+    private @Nullable EdgeToEdgeController mEdgeToEdgeController;
     private @Nullable StaticTabSceneLayer mSceneLayer;
     private @Nullable NewBackgroundTabAnimationHostView mBackgroundHostView;
     private @Nullable NewForegroundTabAnimationHostView mForegroundHostView;
@@ -112,11 +128,13 @@ public class NewTabAnimationLayout extends Layout {
     private @Nullable Callback<Boolean> mVisibilityObserver;
     private @TabId int mNextTabId = Tab.INVALID_TAB_ID;
     private int mBrowserControlsVisibilityToken = TokenHolder.INVALID_TOKEN;
-    private int mCustomTabCountToken = TokenHolder.INVALID_TOKEN;
+    private int mOverridableTabCountToken = TokenHolder.INVALID_TOKEN;
     private int mTopPadding;
     private boolean mSkipForceAnimationToFinish;
+    // Whether an initial system top inset has been supplied by either EdgeToEdgeController or the
+    // legacy TopInsetProvider.
     private boolean mTopInsetProviderAvailable;
-    private int mSystemTopInset = Insets.NONE.top;
+    private @Px int mSystemTopInset = Insets.NONE.top;
     private boolean mRunOnNextLayoutImmediatelyForTesting;
 
     /**
@@ -133,6 +151,7 @@ public class NewTabAnimationLayout extends Layout {
      * @param browserControlsManager The {@link BrowserControlsManager} instance.
      * @param scrimVisibilitySupplier Supplier for the Scrim visibility.
      * @param topInsetProvider The {@link TopInsetProvider} instance.
+     * @param edgeToEdgeControllerSupplier Supplier for {@link EdgeToEdgeController}.
      */
     public NewTabAnimationLayout(
             Context context,
@@ -145,7 +164,8 @@ public class NewTabAnimationLayout extends Layout {
             ToolbarManager toolbarManager,
             BrowserControlsManager browserControlsManager,
             NonNullObservableSupplier<Boolean> scrimVisibilitySupplier,
-            TopInsetProvider topInsetProvider) {
+            TopInsetProvider topInsetProvider,
+            MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier) {
         super(context, updateHost, renderHost);
         mLayoutStateProvider = layoutStateProvider;
         mContentContainer = contentContainer;
@@ -155,13 +175,42 @@ public class NewTabAnimationLayout extends Layout {
         mHandler = new Handler();
         mToolbarManager = toolbarManager;
         mScrimVisibilitySupplier = scrimVisibilitySupplier;
-        mCustomTabCount = mToolbarManager.getCustomTabCount();
+        mNtpSearchBoxTransitionPercentageSupplier =
+                toolbarManager.getNtpSearchBoxTransitionPercentageSupplier();
+        mOverridableTabCount = mToolbarManager.getOverridableTabCount();
+        mBrowserControlsManager = browserControlsManager;
         mBrowserVisibilityDelegate = browserControlsManager.getBrowserVisibilityDelegate();
         mTopInsetProvider = topInsetProvider;
+        mEdgeToEdgeControllerSupplier = edgeToEdgeControllerSupplier;
+        mNewBackgroundTabAnimationData =
+                new NewBackgroundTabAnimationData(animationHostView, toolbarManager);
 
         // Set up observer to handle edge-to-edge changes.
-        mTopInsetProviderObserver = this::onToEdgeChange;
-        mTopInsetProvider.addObserver(mTopInsetProviderObserver);
+        if (EdgeToEdgeUtils.isEdgeToEdgeRefactorEnabled()) {
+            EdgeToEdgeSupplier.ChangeObserver changeObserver =
+                    (bottomInset, isDrawingToEdge, isPageOptInToEdge) -> {
+                        if (mEdgeToEdgeController != null) {
+                            onToEdgeChange(mEdgeToEdgeController.getSystemTopInsetPx());
+                        }
+                    };
+            mEdgeToEdgeChangeObserver = changeObserver;
+            mEdgeToEdgeControllerCallback =
+                    controller -> {
+                        if (mEdgeToEdgeController != null) {
+                            mEdgeToEdgeController.unregisterObserver(changeObserver);
+                        }
+                        mEdgeToEdgeController = controller;
+                        controller.registerObserver(changeObserver);
+                        onToEdgeChange(controller.getSystemTopInsetPx());
+                    };
+            mEdgeToEdgeControllerSupplier.addSyncObserverAndCallIfNonNull(
+                    mEdgeToEdgeControllerCallback);
+        } else {
+            mTopInsetProviderObserver =
+                    (systemTopInset, consumeTopInset, layoutType) -> onToEdgeChange(systemTopInset);
+            mTopInsetProvider.addObserver(mTopInsetProviderObserver);
+        }
+        mIsBottomBarEnabled = BottomBarConfigUtils.isBottomBarEnabled(context);
     }
 
     @Override
@@ -171,7 +220,19 @@ public class NewTabAnimationLayout extends Layout {
 
     @Override
     public void destroy() {
-        mTopInsetProvider.removeObserver(mTopInsetProviderObserver);
+        if (mEdgeToEdgeControllerCallback != null) {
+            mEdgeToEdgeControllerSupplier.removeObserver(mEdgeToEdgeControllerCallback);
+            mEdgeToEdgeControllerCallback = null;
+        }
+        if (mEdgeToEdgeController != null && mEdgeToEdgeChangeObserver != null) {
+            mEdgeToEdgeController.unregisterObserver(mEdgeToEdgeChangeObserver);
+            mEdgeToEdgeController = null;
+        }
+        mEdgeToEdgeChangeObserver = null;
+        if (mTopInsetProviderObserver != null) {
+            mTopInsetProvider.removeObserver(mTopInsetProviderObserver);
+            mTopInsetProviderObserver = null;
+        }
         if (mSceneLayer != null) {
             mSceneLayer.destroy();
             mSceneLayer = null;
@@ -278,8 +339,7 @@ public class NewTabAnimationLayout extends Layout {
         mTopPadding = 0;
         Tab newTab = mTabModelSelector.getModel(newIsIncognito).getTabById(id);
         if (newTab != null
-                && (newTab.getLaunchType() == TabLaunchType.FROM_COLLABORATION_BACKGROUND_IN_GROUP
-                        || newTab.getLaunchType() == TabLaunchType.FROM_TIPS_NOTIFICATIONS)) {
+                && TabLaunchTypeUtils.shouldKeepCurrentTabOnAnimation(newTab.getLaunchType())) {
             // Tab selection will no-op for Tab.INVALID_TAB_ID. This operation should not change
             // the current tab. If for some reason this is the last tab it will be automatically
             // selected.
@@ -453,10 +513,12 @@ public class NewTabAnimationLayout extends Layout {
      */
     private @RectStart int getForegroundRectStart(@Nullable Tab oldTab, Tab newTab) {
         @TabLaunchType int tabLaunchType = newTab.getLaunchType();
-        if (oldTab == null
-                || tabLaunchType == TabLaunchType.FROM_LONGPRESS_FOREGROUND
-                || tabLaunchType == TabLaunchType.FROM_LONGPRESS_FOREGROUND_IN_GROUP) {
+        if (oldTab == null || TabLaunchTypeUtils.isLongpressForegroundLaunch(tabLaunchType)) {
             return RectStart.CENTER;
+        }
+
+        if (mIsBottomBarEnabled) {
+            return RectStart.BOTTOM_CENTER;
         }
 
         boolean oldTabHasTopToolbar = ToolbarPositionController.shouldShowToolbarOnTop(oldTab);
@@ -471,6 +533,39 @@ public class NewTabAnimationLayout extends Layout {
         } else {
             return RectStart.BOTTOM_TOOLBAR;
         }
+    }
+
+    private int getBottomControlsHeightForTab(
+            @Nullable Tab tab, @Nullable EdgeToEdgeController edgeToEdgeController) {
+        if (tab == null || tab.getUrl() == null) {
+            return 0;
+        }
+
+        Context context = getContext();
+        int height = 0;
+        boolean hasBottomToolbar = false;
+        if (!ToolbarPositionController.shouldShowToolbarOnTop(tab)) {
+            height +=
+                    context.getResources()
+                            .getDimensionPixelSize(R.dimen.control_container_height);
+            hasBottomToolbar = true;
+        }
+
+        if (mIsBottomBarEnabled) {
+            height += BottomBarUtils.getBottomBarHeight(context, hasBottomToolbar);
+        }
+
+        // Edge-to-Edge Bottom Chin Height
+        if (edgeToEdgeController != null && edgeToEdgeController.isDrawingToEdge()) {
+            boolean isTabOptedIn = EdgeToEdgeUtils.isPageOptedIntoBottomEdgeToEdge(tab);
+            boolean othersAreVisible = mIsBottomBarEnabled || hasBottomToolbar;
+            // Stacker shows the chin if the page is not opted in, OR if other layers are visible
+            // (VISIBLE_IF_OTHERS_VISIBLE resolves to true when othersAreVisible is true).
+            if (!isTabOptedIn || othersAreVisible) {
+                height += edgeToEdgeController.getSystemBottomInsetPx();
+            }
+        }
+        return height;
     }
 
     /**
@@ -545,6 +640,12 @@ public class NewTabAnimationLayout extends Layout {
         mAnimationHostView.getGlobalVisibleRect(hostViewRect);
         @RectStart int rectStart = getForegroundRectStart(oldTab, newTab);
 
+        @Nullable EdgeToEdgeController edgeToEdgeController = mEdgeToEdgeControllerSupplier.get();
+
+        int oldTabHeight = getBottomControlsHeightForTab(oldTab, edgeToEdgeController);
+        int newTabHeight = getBottomControlsHeightForTab(newTab, edgeToEdgeController);
+        int heightDifference = oldTabHeight - newTabHeight;
+
         if (rectStart != RectStart.CENTER) {
             RectF compositorViewportRectf = new RectF();
             mCompositorViewHolder.getVisibleViewport(compositorViewportRectf);
@@ -556,13 +657,19 @@ public class NewTabAnimationLayout extends Layout {
             if (rectStart == RectStart.TOP || rectStart == RectStart.TOP_TOOLBAR) {
                 startRadii[0] = 0;
                 mCompositorViewHolder.getWindowViewport(compositorViewportRectf);
-                finalRect.bottom = Math.round(compositorViewportRectf.bottom);
+                finalRect.bottom = Math.round(compositorViewportRectf.bottom) - newTabHeight;
                 finalRect.top = rectStart == RectStart.TOP ? -1 : finalRect.top - 1;
             } else {
                 startRadii[2] = 0;
+                if (rectStart == RectStart.BOTTOM_CENTER || rectStart == RectStart.BOTTOM_TOOLBAR) {
+                    startRadii[3] = 0;
+                }
+                if (rectStart == RectStart.BOTTOM_CENTER || rectStart == RectStart.BOTTOM_TOOLBAR) {
+                    finalRect.bottom += heightDifference;
+                }
                 finalRect.bottom =
                         rectStart == RectStart.BOTTOM
-                                ? hostViewRect.bottom + 1
+                                ? hostViewRect.bottom + 1 - newTabHeight
                                 : finalRect.bottom + 1;
 
                 // 0 instead of -1 since the rect is not expanding from this corner.
@@ -600,6 +707,12 @@ public class NewTabAnimationLayout extends Layout {
         }
 
         NewTabAnimationUtils.updateRects(rectStart, isRtl, initialRect, finalRect);
+
+        if (rectStart == RectStart.BOTTOM_CENTER
+                || rectStart == RectStart.BOTTOM_TOOLBAR
+                || rectStart == RectStart.BOTTOM) {
+            initialRect.offset(0, -heightDifference);
+        }
 
         float scaleFactor = (float) initialRect.width() / finalRect.width();
         int[] endRadii = new int[4];
@@ -666,16 +779,25 @@ public class NewTabAnimationLayout extends Layout {
         mSkipForceAnimationToFinish = true;
         forceHidingImmediatelyIfNeeded(isRegularNtp);
 
-        if (!isRegularNtp && mBrowserControlsVisibilityToken == TokenHolder.INVALID_TOKEN) {
+        // Acquire a persistent controls token for non-regular NTPs or when the bottom bar is
+        // enabled. This forces BrowserControlsState.SHOWN so NtpScrollListener pauses
+        // scroll-to-hide behavior and locks controls in place during the background tab animation.
+        if ((!isRegularNtp || mIsBottomBarEnabled)
+                && mBrowserControlsVisibilityToken == TokenHolder.INVALID_TOKEN) {
             mBrowserControlsVisibilityToken = mBrowserVisibilityDelegate.showControlsPersistent();
         }
+        // Immediately snap controls to offset 0 (fully visible) on a regular NTP when the bottom
+        // bar is enabled, ensuring mNewBackgroundTabAnimationData.captureState() measures the
+        // target tab switcher button in its resting visible position.
+        if (isRegularNtp && mIsBottomBarEnabled) {
+            mBrowserControlsManager.showAndroidControls(/* animate= */ false);
+        }
 
-        ToggleTabStackButton tabSwitcherButton =
-                mAnimationHostView.findViewById(R.id.tab_switcher_button);
-        assert tabSwitcherButton != null;
-        Rect tabSwitcherRect = new Rect();
-        boolean tabSwitcherButtonIsVisible =
-                tabSwitcherButton.getGlobalVisibleRect(tabSwitcherRect);
+        Rect compositorViewRect = new Rect();
+        mCompositorViewHolder.getGlobalVisibleRect(compositorViewRect);
+
+        int expectedToolbarTop = compositorViewRect.top + getTopInsetIfNeeded(animationTab);
+        mNewBackgroundTabAnimationData.captureState(animationTab, isRegularNtp, expectedToolbarTop);
 
         Context context = getContext();
         mBackgroundHostView =
@@ -687,59 +809,34 @@ public class NewTabAnimationLayout extends Layout {
                                         false);
         assumeNonNull(mTabModelSelector);
         int prevTabCount = mTabModelSelector.getModel(isIncognito).getCount() - 1;
-        mCustomTabCountToken = mCustomTabCount.setCount(prevTabCount);
+        mOverridableTabCountToken = mOverridableTabCount.setCount(prevTabCount);
 
-        @ColorInt
-        int toolbarColor =
-                isRegularNtp
-                        ? NewTabAnimationUtils.getBackgroundColor(context, isIncognito)
-                        : mToolbarManager.getPrimaryColor();
-        int[] toolbarPosition = new int[2];
-        mAnimationHostView.findViewById(R.id.toolbar).getLocationInWindow(toolbarPosition);
-        boolean isTopToolbar =
-                isRegularNtp || ToolbarPositionController.shouldShowToolbarOnTop(animationTab);
-        int toolbarHeight = toolbarPosition[1] + getTopInsetIfNeeded(animationTab);
+        Rect tabSwitcherRect = mNewBackgroundTabAnimationData.getTabSwitcherButtonRect();
+        View tabSwitcherButton = mNewBackgroundTabAnimationData.getTabSwitcherButton();
+        int buttonColor = mNewBackgroundTabAnimationData.getPrimaryColor();
 
-        Rect compositorViewRect = new Rect();
-        mCompositorViewHolder.getGlobalVisibleRect(compositorViewRect);
-
-        NonNullObservableSupplier<Float> ntpSearchBoxTransitionPercentageSupplier =
-                mToolbarManager.getNtpSearchBoxTransitionPercentageSupplier();
-
-        @AnimationType
-        int animationType =
-                NewBackgroundTabAnimationHostView.calculateAnimationType(
-                        tabSwitcherButtonIsVisible,
-                        isRegularNtp,
-                        ntpSearchBoxTransitionPercentageSupplier.get());
-
-        @BrandedColorScheme int brandedColorScheme;
-        if (isRegularNtp
-                && animationType == AnimationType.DEFAULT
-                && NtpCustomizationUtils.shouldAdjustIconTintForNtp(/* isTablet= */ false)) {
-            brandedColorScheme = BrandedColorScheme.DARK_BRANDED_THEME;
-        } else {
-            brandedColorScheme =
-                    ThemeUtils.getBrandedColorScheme(context, toolbarColor, isIncognito);
-        }
+        int animationType = mNewBackgroundTabAnimationData.getAnimationType();
+        @BrandedColorScheme
+        int brandedColorScheme = mNewBackgroundTabAnimationData.getBrandedColorScheme();
+        ColorStateList iconTint = mNewBackgroundTabAnimationData.getIconTint();
 
         if (mTopInsetProviderAvailable && animationType == AnimationType.DEFAULT) {
             mTabSwitcherButton = tabSwitcherButton;
-            toolbarColor = Color.TRANSPARENT;
+            buttonColor = Color.TRANSPARENT;
         }
 
         mBackgroundHostView.setUpAnimation(
-                tabSwitcherButton,
+                shouldShowNotificationIcon(tabSwitcherButton),
                 tabSwitcherRect,
                 isIncognito,
-                isTopToolbar,
-                toolbarColor,
+                mNewBackgroundTabAnimationData.isPositionOnTop(),
+                buttonColor,
                 animationType,
                 brandedColorScheme,
                 prevTabCount,
-                toolbarHeight,
                 compositorViewRect.top,
-                compositorViewRect.left);
+                compositorViewRect.left,
+                iconTint);
 
         // {@link View#INVISIBLE} is needed to generate the geometry information.
         mBackgroundHostView.setVisibility(View.INVISIBLE);
@@ -771,14 +868,16 @@ public class NewTabAnimationLayout extends Layout {
                     assumeNonNull(mTabModelSelector);
                     assumeNonNull(mBackgroundHostView);
                     boolean shouldObserveNtp =
-                            isRegularNtp && animationType == AnimationType.DEFAULT;
+                            isRegularNtp
+                                    && animationType == AnimationType.DEFAULT
+                                    && !mNewBackgroundTabAnimationData.isBottomBarEnabled();
                     AnimationInterruptor interruptor =
                             new AnimationInterruptor(
                                     mLayoutStateProvider,
                                     mTabModelSelector.getCurrentTabSupplier(),
                                     animationTab,
                                     mScrimVisibilitySupplier,
-                                    ntpSearchBoxTransitionPercentageSupplier,
+                                    mNtpSearchBoxTransitionPercentageSupplier,
                                     shouldObserveNtp,
                                     this::forceAnimationToFinish);
                     assumeNonNull(mBackgroundHostView);
@@ -799,12 +898,12 @@ public class NewTabAnimationLayout extends Layout {
                                     if (mTabSwitcherButton != null) {
                                         mTabSwitcherButton.setVisibility(View.INVISIBLE);
                                     }
-                                    // Release custom tab count as soon as the animation starts to
-                                    // avoid showing the old tab count if the user decides to scroll
-                                    // up during AnimationType.NTP_PARTIAL_SCROLL or
+                                    // Release overridable tab count as soon as the animation starts
+                                    // to avoid showing the old tab count if the user decides to
+                                    // scroll up during AnimationType.NTP_PARTIAL_SCROLL or
                                     // AnimationType.NTP_FULL_SCROLL.
-                                    mCustomTabCount.releaseCount(mCustomTabCountToken);
-                                    mCustomTabCountToken = TokenHolder.INVALID_TOKEN;
+                                    mOverridableTabCount.releaseCount(mOverridableTabCountToken);
+                                    mOverridableTabCountToken = TokenHolder.INVALID_TOKEN;
                                 }
 
                                 @Override
@@ -829,8 +928,8 @@ public class NewTabAnimationLayout extends Layout {
                     mTimeoutRunnable = null;
                     mAnimationRunnable = null;
                     cleanUpBackgroundAnimation();
-                    mCustomTabCount.releaseCount(mCustomTabCountToken);
-                    mCustomTabCountToken = TokenHolder.INVALID_TOKEN;
+                    mOverridableTabCount.releaseCount(mOverridableTabCountToken);
+                    mOverridableTabCountToken = TokenHolder.INVALID_TOKEN;
                     if (mVisibilityObserver != null) {
                         visibilitySupplier.removeObserver(mVisibilityObserver);
                         mVisibilityObserver = null;
@@ -874,6 +973,15 @@ public class NewTabAnimationLayout extends Layout {
         }
     }
 
+    private static boolean shouldShowNotificationIcon(View tabSwitcherButton) {
+        if (tabSwitcherButton instanceof ToggleTabStackButton toggleTabStackButton) {
+            return toggleTabStackButton.shouldShowNotificationIcon();
+        } else if (tabSwitcherButton instanceof TabSwitcherButtonView tabSwitcherButtonView) {
+            return tabSwitcherButtonView.isNotificationDotVisible();
+        }
+        return false;
+    }
+
     private int getTopInsetIfNeeded(@Nullable Tab tab) {
         if (mTopInsetProviderAvailable
                 && NtpCustomizationUtils.supportsEnableEdgeToEdgeOnTop(tab)) {
@@ -888,14 +996,11 @@ public class NewTabAnimationLayout extends Layout {
     }
 
     /**
-     * Called when the edge-to-edge state changes to update the suggestions container padding.
+     * Updates the top inset when the edge-to-edge state or system top inset changes.
      *
      * @param systemTopInset The top inset from the system in pixels.
-     * @param consumeTopInset Whether the top inset should be consumed.
-     * @param layoutType The current active layout type from {@link LayoutType}.
      */
-    private void onToEdgeChange(
-            int systemTopInset, boolean consumeTopInset, @LayoutType int layoutType) {
+    private void onToEdgeChange(@Px int systemTopInset) {
         mTopInsetProviderAvailable = true;
         mSystemTopInset = systemTopInset;
     }

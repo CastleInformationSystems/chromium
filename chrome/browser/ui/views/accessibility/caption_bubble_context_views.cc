@@ -8,15 +8,16 @@
 
 #include "base/location.h"
 #include "base/task/sequenced_task_runner.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/accessibility/caption_bubble_session_observer_views.h"
 #include "components/live_caption/caption_util.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/views/widget/widget.h"
 
 namespace captions {
@@ -63,11 +64,12 @@ void CaptionBubbleContextViews::Activate() {
   // Activate the web contents and the browser window that the web contents is
   // in. Order matters: web contents needs to be active in order for the widget
   // getter to work.
-  Browser* browser = chrome::FindBrowserWithTab(web_contents_);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
   if (!browser) {
     return;
   }
-  TabStripModel* tab_strip_model = browser->tab_strip_model();
+  TabStripModel* tab_strip_model = browser->GetTabStripModel();
   if (!tab_strip_model) {
     return;
   }
@@ -89,7 +91,8 @@ bool CaptionBubbleContextViews::IsActivatable() const {
 
 bool CaptionBubbleContextViews::ShouldAvoidOverlap() const {
   // Avoid overlap if web_contents_ doesn't belong to a tab.
-  return !chrome::FindBrowserWithTab(web_contents_);
+  return !GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+      web_contents_);
 }
 
 std::unique_ptr<CaptionBubbleSessionObserver>
@@ -110,10 +113,11 @@ CaptionBubbleContextViews::GetOpenCaptionSettingsCallback() {
 }
 
 void CaptionBubbleContextViews::OpenCaptionSettings() {
-  content::OpenURLParams params(GURL(GetCaptionSettingsUrl()),
-                                content::Referrer(),
-                                WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                                ui::PAGE_TRANSITION_LINK, false);
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          GURL(GetCaptionSettingsUrl()),
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK);
   web_contents_->OpenURL(params, /*navigation_handle_callback=*/{});
 }
 }  // namespace captions

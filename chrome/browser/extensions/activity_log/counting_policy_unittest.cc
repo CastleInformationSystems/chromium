@@ -35,6 +35,7 @@
 #include "chrome/test/base/testing_profile.h"
 #include "content/public/test/browser_task_environment.h"
 #include "extensions/browser/extension_registrar.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_builder.h"
 #include "sql/statement.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -48,12 +49,20 @@
 #include "components/user_manager/user_manager_impl.h"
 #endif
 
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+
 namespace extensions {
 
 class CountingPolicyTest : public testing::Test {
  public:
   CountingPolicyTest()
       : task_environment_(content::BrowserTaskEnvironment::IO_MAINLOOP) {
+    // Run activity log database tasks on the main thread. By default they run
+    // on a BEST_EFFORT thread pool thread, which on Windows has background
+    // priority with very low I/O priority. On loaded bots, database operations
+    // there can take long enough to exceed test timeouts.
+    SetActivityLogTaskRunnerForTesting(
+        base::SingleThreadTaskRunner::GetCurrentDefault().get());
     profile_ = std::make_unique<TestingProfile>();
     base::CommandLine::ForCurrentProcess()->
         AppendSwitch(switches::kEnableExtensionActivityLogging);
@@ -71,6 +80,7 @@ class CountingPolicyTest : public testing::Test {
     base::RunLoop().RunUntilIdle();
     profile_.reset();
     base::RunLoop().RunUntilIdle();
+    SetActivityLogTaskRunnerForTesting(nullptr);
   }
 
   // Waits for the task queue for the activity log sequence to empty.

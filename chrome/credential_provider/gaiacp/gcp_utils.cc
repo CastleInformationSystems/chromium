@@ -2,16 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/credential_provider/gaiacp/gcp_utils.h"
 
 #include <windows.h>
 #include <winsock2.h>
 
+#include <accctrl.h>
 #include <iphlpapi.h>
 #include <malloc.h>
 #include <memory.h>
@@ -20,22 +16,27 @@
 #include <stdlib.h>
 
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/base64.h"
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/i18n/win/embedded_i18n/language_selector.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/rand_util.h"
 #include "base/strings/strcat.h"
 #include "base/strings/strcat_win.h"
 #include "base/strings/string_number_conversions.h"
@@ -44,13 +45,14 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
-#include "base/win/atl.h"
 #include "base/win/current_module.h"
-#include "base/win/embedded_i18n/language_selector.h"
 #include "base/win/ntsecapi_shim.h"
+#include "base/win/security_descriptor.h"
+#include "base/win/sid.h"
 #include "base/win/wbemidl_shim.h"
 #include "base/win/win_util.h"
 #include "base/win/wincred_shim.h"
+#include "base/win/windows_handle_util.h"
 #include "base/win/wmi.h"
 #include "build/branding_buildflags.h"
 #include "chrome/common/chrome_version.h"
@@ -58,12 +60,14 @@
 #include "chrome/credential_provider/gaiacp/gaia_resources.h"
 #include "chrome/credential_provider/gaiacp/gcpw_strings.h"
 #include "chrome/credential_provider/gaiacp/logging.h"
+#include "chrome/credential_provider/gaiacp/os_device_manager.h"
 #include "chrome/credential_provider/gaiacp/reg_utils.h"
 #include "chrome/credential_provider/gaiacp/token_generator.h"
 #include "chrome/installer/launcher_support/chrome_launcher_support.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "google_apis/gaia/gaia_switches.h"
 #include "google_apis/gaia/gaia_urls.h"
+#include "services/device/public/mojom/hid.mojom.h"
 #include "third_party/re2/src/re2/re2.h"
 
 namespace credential_provider {
@@ -138,41 +142,25 @@ constexpr int kHoursToDisableGCPW = 10;
 // L$ prefix means this secret can only be accessed locally.
 constexpr wchar_t kLsaKeyDMTokenPrefix[] = L"L$GCPW-DM-Token-";
 
-constexpr base::win::i18n::LanguageSelector::LangToOffset
-    kLanguageOffsetPairs[] = {
+constexpr base::i18n::LanguageSelector::LangToOffset kLanguageOffsetPairs[] = {
 #define HANDLE_LANGUAGE(l_, o_) {L## #l_, o_},
-        DO_LANGUAGES
+    DO_LANGUAGES
 #undef HANDLE_LANGUAGE
 };
 
 base::FilePath GetStartupSentinelLocation(const std::wstring& version) {
-  base::FilePath sentinel_path;
-  if (!base::PathService::Get(base::DIR_COMMON_APP_DATA, &sentinel_path)) {
-    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
-    LOGFN(ERROR) << "PathService::Get(DIR_COMMON_APP_DATA) hr=" << putHR(hr);
+  base::FilePath sentinel_path = GetDataDirectory();
+  if (sentinel_path.empty()) {
     return base::FilePath();
   }
-
-  sentinel_path = sentinel_path.Append(GetInstallParentDirectoryName())
-                      .Append(kCredentialProviderFolder);
 
   return sentinel_path.Append(version).AppendASCII(kSentinelFilename);
 }
 
-const base::win::i18n::LanguageSelector& GetLanguageSelector() {
-  static base::NoDestructor<base::win::i18n::LanguageSelector> instance(
+const base::i18n::LanguageSelector& GetLanguageSelector() {
+  static base::NoDestructor<base::i18n::LanguageSelector> instance(
       std::wstring(), kLanguageOffsetPairs);
   return *instance;
-}
-
-// Opens |path| with options that prevent the file from being read or written
-// via another handle. As long as the returned object is alive, it is guaranteed
-// that |path| isn't in use. It can however be deleted.
-base::File GetFileLock(const base::FilePath& path) {
-  return base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ |
-                              base::File::FLAG_WIN_EXCLUSIVE_READ |
-                              base::File::FLAG_WIN_EXCLUSIVE_WRITE |
-                              base::File::FLAG_WIN_SHARE_DELETE);
 }
 
 // Deletes a specific GCP version from the disk.
@@ -180,7 +168,7 @@ void DeleteVersionDirectory(const base::FilePath& version_path) {
   // Lock all exes and dlls for exclusive access while allowing deletes.  Mark
   // the files for deletion and release them, causing them to actually be
   // deleted.  This allows the deletion of the version path itself.
-  std::vector<base::File> locks;
+  std::vector<base::win::ScopedHandle> locks;
   const int types = base::FileEnumerator::FILES;
   base::FileEnumerator enumerator_version(version_path, false, types,
                                           FILE_PATH_LITERAL("*"));
@@ -192,14 +180,17 @@ void DeleteVersionDirectory(const base::FilePath& version_path) {
       continue;
     }
 
-    // Open the file for exclusive access while allowing deletes.
-    locks.push_back(GetFileLock(path));
-    if (!locks.back().IsValid()) {
+    base::win::ScopedHandle handle =
+        SecureOpenFile(path, base::File::FLAG_OPEN | base::File::FLAG_READ |
+                                 base::File::FLAG_WIN_EXCLUSIVE_READ |
+                                 base::File::FLAG_WIN_EXCLUSIVE_WRITE);
+    if (!handle.is_valid()) {
       HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
       LOGFN(ERROR) << "Could not lock " << path << " hr=" << putHR(hr);
       all_deletes_succeeded = false;
       continue;
     }
+    locks.push_back(std::move(handle));
 
     // Mark the file for deletion.
     bool deleted = base::DeleteFile(path);
@@ -270,17 +261,11 @@ HRESULT GetGCPWDmTokenInternal(const std::wstring& sid,
 // and |file_dir|.
 base::FilePath GetDirectoryFilePath(const std::wstring& sid,
                                     const std::wstring& file_dir) {
-  base::FilePath path;
-  if (!base::PathService::Get(base::DIR_COMMON_APP_DATA, &path)) {
-    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
-    LOGFN(ERROR) << "PathService::Get(DIR_COMMON_APP_DATA) hr=" << putHR(hr);
+  base::FilePath path = GetDataDirectory();
+  if (path.empty()) {
     return base::FilePath();
   }
-  path = path.Append(GetInstallParentDirectoryName())
-             .Append(kCredentialProviderFolder)
-             .Append(file_dir)
-             .Append(sid);
-  return path;
+  return path.Append(file_dir).Append(sid);
 }
 
 }  // namespace
@@ -376,7 +361,7 @@ StdParentHandles::~StdParentHandles() = default;
 // ScopedStartupInfo //////////////////////////////////////////////////////////
 
 ScopedStartupInfo::ScopedStartupInfo() {
-  memset(&info_, 0, sizeof(info_));
+  UNSAFE_TODO(memset(&info_, 0, sizeof(info_)));
   info_.hStdInput = INVALID_HANDLE_VALUE;
   info_.hStdOutput = INVALID_HANDLE_VALUE;
   info_.hStdError = INVALID_HANDLE_VALUE;
@@ -457,11 +442,11 @@ HRESULT WaitForProcess(base::win::ScopedHandle::Handle process_handle,
 
   output_buffer[0] = 0;
 
-  HANDLE output_handle = parent_handles.hstdout_read.Get();
+  HANDLE output_handle = parent_handles.hstdout_read.get();
 
   for (bool is_done = false; !is_done;) {
-    char buffer[80];
-    DWORD length = std::size(buffer) - 1;
+    std::array<char, 80> buffer;
+    DWORD length = buffer.size() - 1;
     HRESULT hr = S_OK;
 
     const DWORD kThreeMinutesInMs = 3 * 60 * 1000;
@@ -471,7 +456,8 @@ HRESULT WaitForProcess(base::win::ScopedHandle::Handle process_handle,
       case WAIT_OBJECT_0: {
         int index = ret - WAIT_OBJECT_0;
         LOGFN(VERBOSE) << "WAIT_OBJECT_" << index;
-        if (!::ReadFile(output_handle, buffer, length, &length, nullptr)) {
+        if (!::ReadFile(output_handle, buffer.data(), length, &length,
+                        nullptr)) {
           hr = HRESULT_FROM_WIN32(::GetLastError());
           if (hr != HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE))
             LOGFN(ERROR) << "ReadFile(" << index << ") hr=" << putHR(hr);
@@ -507,7 +493,7 @@ HRESULT WaitForProcess(base::win::ScopedHandle::Handle process_handle,
       LOGFN(VERBOSE) << "Stop waiting for output buffer";
       break;
     } else {
-      strcat_s(output_buffer, buffer_size, buffer);
+      UNSAFE_TODO(strcat_s(output_buffer, buffer_size, buffer.data()));
     }
   }
 
@@ -553,7 +539,7 @@ HRESULT CreateLogonToken(const wchar_t* domain,
   }
   base::win::ScopedHandle primary_token(handle);
 
-  if (!::CreateRestrictedToken(primary_token.Get(), DISABLE_MAX_PRIVILEGE, 0,
+  if (!::CreateRestrictedToken(primary_token.get(), DISABLE_MAX_PRIVILEGE, 0,
                                nullptr, 0, nullptr, 0, nullptr, &handle)) {
     HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
     LOGFN(ERROR) << "CreateRestrictedToken hr=" << putHR(hr);
@@ -580,7 +566,7 @@ HRESULT CreateJobForSignin(base::win::ScopedHandle* job) {
       JOB_OBJECT_UILIMIT_HANDLES |           // Only access own handles.
       JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |  // Cannot set sys params.
       JOB_OBJECT_UILIMIT_WRITECLIPBOARD;     // Cannot write to clipboard.
-  if (!::SetInformationJobObject(job->Get(), JobObjectBasicUIRestrictions, &ui,
+  if (!::SetInformationJobObject(job->get(), JobObjectBasicUIRestrictions, &ui,
                                  sizeof(ui))) {
     HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
     LOGFN(ERROR) << "SetInformationJobObject hr=" << putHR(hr);
@@ -629,7 +615,7 @@ HRESULT CreatePipeForChildProcess(bool child_reads,
     writing->Set(temp_handle2);
 
     // Make sure parent side is not inherited.
-    if (!::SetHandleInformation(child_reads ? writing->Get() : reading->Get(),
+    if (!::SetHandleInformation(child_reads ? writing->get() : reading->get(),
                                 HANDLE_FLAG_INHERIT, 0)) {
       HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
       LOGFN(ERROR) << "SetHandleInformation(parent) hr=" << putHR(hr);
@@ -640,8 +626,43 @@ HRESULT CreatePipeForChildProcess(bool child_reads,
   return S_OK;
 }
 
+HRESULT CreateNamedPipeForChildProcess(base::win::ScopedHandle* server_handle,
+                                       base::win::ScopedHandle* client_handle) {
+  std::wstring pipe_name =
+      base::StrCat({L"\\\\.\\pipe\\gcpw-stdin-",
+                    base::NumberToWString(::GetCurrentProcessId()), L"-",
+                    base::NumberToWString(::GetCurrentThreadId()), L"-",
+                    base::NumberToWString(base::RandUint64())});
+
+  SECURITY_ATTRIBUTES sa_server = {};
+  sa_server.nLength = sizeof(sa_server);
+  sa_server.bInheritHandle = TRUE;
+  sa_server.lpSecurityDescriptor = nullptr;
+
+  server_handle->Set(
+      ::CreateNamedPipeW(pipe_name.c_str(), PIPE_ACCESS_DUPLEX,
+                         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1,
+                         4096, 4096, 0, &sa_server));
+  if (!server_handle->is_valid()) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "CreateNamedPipeW(stdin) hr=" << putHR(hr);
+    return hr;
+  }
+
+  client_handle->Set(::CreateFileW(pipe_name.c_str(),
+                                   GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                   OPEN_EXISTING, 0, nullptr));
+  if (!client_handle->is_valid()) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "CreateFileW(stdin) hr=" << putHR(hr);
+    return hr;
+  }
+  return S_OK;
+}
+
 HRESULT InitializeStdHandles(CommDirection direction,
                              StdHandlesToCreate to_create,
+                             bool create_named_pipe_for_stdin,
                              ScopedStartupInfo* startupinfo,
                              StdParentHandles* parent_handles) {
   LOGFN(VERBOSE);
@@ -651,13 +672,20 @@ HRESULT InitializeStdHandles(CommDirection direction,
   base::win::ScopedHandle hstdin_read;
   base::win::ScopedHandle hstdin_write;
   if ((to_create & kStdInput) != 0) {
-    HRESULT hr = CreatePipeForChildProcess(
-        true,                                            // child reads
-        direction == CommDirection::kChildToParentOnly,  // use nul
-        &hstdin_read, &hstdin_write);
-    if (FAILED(hr)) {
-      LOGFN(ERROR) << "CreatePipeForChildProcess(stdin) hr=" << putHR(hr);
-      return hr;
+    if (create_named_pipe_for_stdin) {
+      HRESULT hr = CreateNamedPipeForChildProcess(&hstdin_read, &hstdin_write);
+      if (FAILED(hr)) {
+        return hr;
+      }
+    } else {
+      HRESULT hr = CreatePipeForChildProcess(
+          true,                                            // child reads
+          direction == CommDirection::kChildToParentOnly,  // use nul
+          &hstdin_read, &hstdin_write);
+      if (FAILED(hr)) {
+        LOGFN(ERROR) << "CreatePipeForChildProcess(stdin) hr=" << putHR(hr);
+        return hr;
+      }
     }
   }
 
@@ -749,7 +777,8 @@ HRESULT GetEntryPointArgumentForRunDll(HINSTANCE dll_handle,
   // The unittest exe does not expose entrypoints, so return S_FALSE as a hint
   // that this will not work.  The command line is built anyway though so
   // tests of the command line construction can be written.
-  return wcsicmp(wcsrchr(path_to_dll.value().c_str(), L'.'), L".dll") == 0
+  return UNSAFE_TODO(
+             wcsicmp(wcsrchr(path_to_dll.value().c_str(), L'.'), L".dll") == 0)
              ? S_OK
              : S_FALSE;
 }
@@ -878,6 +907,152 @@ bool IsSentinelOlderThanSetTime(const base::File::Info info) {
          kHoursToDisableGCPW;
 }
 
+bool IsPathRedirected(const base::FilePath& path) {
+  base::FilePath path_to_check = base::PathExists(path) ? path : path.DirName();
+  base::FilePath long_path = base::MakeLongFilePath(path_to_check);
+  if (long_path.empty()) {
+    return true;
+  }
+  base::FilePath normalized_path;
+  if (base::NormalizeFilePath(path_to_check, &normalized_path) &&
+      long_path.StripTrailingSeparators() ==
+          normalized_path.StripTrailingSeparators()) {
+    return false;
+  }
+  return true;
+}
+
+bool SecureCreateDirectory(const base::FilePath& path,
+                           bool grant_read_on_children) {
+  if (path.empty()) {
+    return false;
+  }
+
+  // Create the parent directory, allowing ordinary inherited permissions.
+  base::File::Error error = base::File::FILE_OK;
+  if (base::FilePath parent = path.DirName();
+      !parent.empty() && parent != path) {
+    if (!base::CreateDirectoryAndGetError(parent, &error)) {
+      LOGFN(ERROR) << "Failed to create parent directory for " << path << "; "
+                   << base::File::ErrorToString(error);
+      return false;
+    }
+  }
+
+  if (IsPathRedirected(path)) {
+    LOGFN(ERROR) << "Path mismatch detected (possible reparse point, "
+                 << "redirect, or unresolvable path): " << path;
+    return false;
+  }
+
+  base::win::SecurityDescriptor sd;
+  // Set the owner explicitly. An object's owner implicitly holds WRITE_DAC, so
+  // if a pre-existing directory kept its creator as owner, that creator could
+  // undo the restrictive DACL applied below.
+  sd.set_owner(base::win::Sid(base::win::WellKnownSid::kBuiltinAdministrators));
+  sd.set_dacl_protected(true);  // Protects from inheriting parent DACLs
+
+  // Add DACL entries strictly for SYSTEM and BuiltinAdministrators with full
+  // control, plus optional inherit-only read access on child objects for
+  // Authenticated Users and All Application Packages (UWP shell components).
+  if (!sd.SetDaclEntry(base::win::WellKnownSid::kLocalSystem,
+                       base::win::SecurityAccessMode::kGrant,
+                       GENERIC_ALL | STANDARD_RIGHTS_ALL,
+                       SUB_CONTAINERS_AND_OBJECTS_INHERIT) ||
+      !sd.SetDaclEntry(base::win::WellKnownSid::kBuiltinAdministrators,
+                       base::win::SecurityAccessMode::kGrant,
+                       GENERIC_ALL | STANDARD_RIGHTS_ALL,
+                       SUB_CONTAINERS_AND_OBJECTS_INHERIT) ||
+      (grant_read_on_children &&
+       (!sd.SetDaclEntry(
+            base::win::WellKnownSid::kAuthenticatedUser,
+            base::win::SecurityAccessMode::kGrant,
+            GENERIC_READ | STANDARD_RIGHTS_READ,
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT | INHERIT_ONLY_ACE) ||
+        !sd.SetDaclEntry(
+            base::win::WellKnownSid::kAllApplicationPackages,
+            base::win::SecurityAccessMode::kGrant,
+            GENERIC_READ | STANDARD_RIGHTS_READ,
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT | INHERIT_ONLY_ACE)))) {
+    LOGFN(ERROR) << "Failed to set DACL entries for " << path;
+    return false;
+  }
+
+  // Attempt to create the directory with the security descriptor attached.
+  auto self_relative = sd.ToSelfRelative();
+  if (!self_relative) {
+    LOGFN(ERROR) << "Failed to convert SecurityDescriptor to self-relative for "
+                 << path;
+    return false;
+  }
+  SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), self_relative->get(),
+                         FALSE};
+
+  if (::CreateDirectory(path.value().c_str(), &sa)) {
+    return true;
+  }
+
+  // If CreateDirectory failed (e.g., because the directory already exists),
+  // open a handle to the directory to set the owner and DACL.
+  base::File handle(::CreateFile(
+      path.value().c_str(), WRITE_DAC | WRITE_OWNER | READ_CONTROL,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr));
+  if (!handle.IsValid()) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "Failed to open handle for existing path " << path
+                 << " hr=" << putHR(hr);
+    return false;
+  }
+
+  BY_HANDLE_FILE_INFORMATION file_info = {};
+  if (!::GetFileInformationByHandle(handle.GetPlatformFile(), &file_info)) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "GetFileInformationByHandle failed for " << path
+                 << " hr=" << putHR(hr);
+    return false;
+  }
+
+  // Verify that a directory (not a file) was just opened.
+  if ((file_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    LOGFN(ERROR) << "Path exists but is not a directory: " << path;
+    return false;
+  }
+
+  // Verify that the directory does not have a reparse point (e.g., it's not a
+  // symlink or a junction point).
+  if ((file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    LOGFN(ERROR) << "Path exists but is a reparse point (junction/symlink): "
+                 << path;
+    return false;
+  }
+
+  // Apply the owner and DACL to the directory.
+  if (!sd.WriteToHandle(
+          handle.GetPlatformFile(), base::win::SecurityObjectType::kFile,
+          DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION)) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "Failed to write SecurityDescriptor to handle for " << path
+                 << " hr=" << putHR(hr);
+    return false;
+  }
+
+  return true;
+}
+
+bool SecureCreateFile(const base::FilePath& path, std::string_view data) {
+  base::win::ScopedHandle handle = SecureOpenFile(
+      path, base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE |
+                base::File::FLAG_WIN_EXCLUSIVE_READ |
+                base::File::FLAG_WIN_EXCLUSIVE_WRITE);
+  if (!handle.is_valid()) {
+    return false;
+  }
+  base::File file(std::move(handle));
+  return file.WriteAtCurrentPosAndCheck(base::as_byte_span(data));
+}
+
 bool WriteToStartupSentinel() {
   LOGFN(VERBOSE);
   // Always try to write to the startup sentinel file. If writing or opening
@@ -896,27 +1071,24 @@ bool WriteToStartupSentinel() {
       GetStartupSentinelLocation(TEXT(CHROME_VERSION_STRING));
   if (!startup_sentinel_path.empty()) {
     base::FilePath startup_sentinel_directory = startup_sentinel_path.DirName();
-    if (!base::DirectoryExists(startup_sentinel_directory)) {
-      base::File::Error error;
-      if (!base::CreateDirectoryAndGetError(startup_sentinel_directory,
-                                            &error)) {
-        LOGFN(ERROR) << "Could not create sentinel directory='"
-                     << startup_sentinel_directory << "' error=" << error;
-        return false;
-      }
-    }
-    base::File startup_sentinel(
-        startup_sentinel_path,
-        base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_APPEND);
 
-    // Keep writing to the sentinel file until we have reached
-    // |kMaxConsecutiveCrashCount| at which point it is assumed that GCPW
-    // is crashing continuously and should be disabled.
-    if (!startup_sentinel.IsValid()) {
-      LOGFN(ERROR) << "Could not open the sentinel path "
+    if (!SecureCreateDirectory(startup_sentinel_directory)) {
+      LOGFN(ERROR) << "Could not securely create sentinel directory='"
+                   << startup_sentinel_directory << "'";
+      return false;
+    }
+
+    base::win::ScopedHandle handle =
+        SecureOpenFile(startup_sentinel_path,
+                       base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_APPEND);
+
+    if (!handle.is_valid()) {
+      LOGFN(ERROR) << "Could not open the sentinel path securely: "
                    << startup_sentinel_path.value();
       return false;
     }
+
+    base::File startup_sentinel(std::move(handle));
 
     if (startup_sentinel.GetLength() >= kMaxConsecutiveCrashCount) {
       LOGFN(ERROR) << "Sentinel file length indicates "
@@ -958,10 +1130,15 @@ std::wstring GetStringResource(UINT base_message_id) {
 
   UINT message_id =
       static_cast<UINT>(base_message_id + GetLanguageSelector().offset());
-  const ATLSTRINGRESOURCEIMAGE* image =
-      AtlGetStringResourceImage(_AtlBaseModule.GetModuleInstance(), message_id);
-  if (image) {
-    localized_string = std::wstring(image->achString, image->nLength);
+  wchar_t* str_ptr;
+  // reinterpret_cast<wchar_t*> is needed as 0 tells LoadString to provide
+  // a pointer to the string instead of filling the buffer.
+  // The 'W' version is explicitly called as it's semantically different from
+  // LoadStringA for 0 length buffers.
+  const int str_len = ::LoadStringW(CURRENT_MODULE(), message_id,
+                                    reinterpret_cast<wchar_t*>(&str_ptr), 0);
+  if (str_len > 0 && str_ptr) {
+    localized_string = std::wstring(str_ptr, static_cast<size_t>(str_len));
   } else {
     NOTREACHED() << "Unable to find resource id " << message_id;
   }
@@ -979,7 +1156,8 @@ std::wstring GetStringResource(UINT base_message_id,
 }
 
 std::wstring GetSelectedLanguage() {
-  return GetLanguageSelector().matched_candidate();
+  return base::ASCIIToWide(
+      GetLanguageSelector().matched_candidate().tag_string());
 }
 
 void SecurelyClearDictionaryValue(base::optional_ref<base::DictValue> dict) {
@@ -1069,6 +1247,24 @@ HRESULT SearchForListInStringDictUTF8(
     }
   }
   return S_OK;
+}
+
+base::FilePath GetDataDirectory() {
+  base::FilePath path;
+  if (!base::PathService::Get(base::DIR_COMMON_APP_DATA, &path)) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "PathService::Get(DIR_COMMON_APP_DATA) hr=" << putHR(hr);
+    return base::FilePath();
+  }
+  path = path.Append(GetInstallParentDirectoryName())
+             .Append(kCredentialProviderFolder);
+  if (!SecureCreateDirectory(path)) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "Could not create or secure directory " << path
+                 << "; hr=" << putHR(hr);
+    return base::FilePath();
+  }
+  return path;
 }
 
 base::FilePath::StringType GetInstallParentDirectoryName() {
@@ -1208,8 +1404,8 @@ void GetOsVersion(std::string* version) {
 
   if (SUCCEEDED(hr1) && SUCCEEDED(hr2) && SUCCEEDED(hr3)) {
     char version_buffer[kVersionStringSize];
-    snprintf(version_buffer, kVersionStringSize, "%lu.%lu.%ls", major, minor,
-             build);
+    UNSAFE_TODO(snprintf(version_buffer, kVersionStringSize, "%lu.%lu.%ls",
+                         major, minor, build));
     *version = version_buffer;
     return;
   }
@@ -1354,42 +1550,116 @@ std::wstring GetDevelopmentUrl(const std::wstring& url,
   return url;
 }
 
+base::win::ScopedHandle SecureOpenFile(const base::FilePath& file_path,
+                                       uint32_t open_flags) {
+  // Map base::File flags to Windows API flags
+  DWORD access = 0;
+  if (open_flags & base::File::FLAG_READ) {
+    access |= GENERIC_READ;
+  }
+  if (open_flags & base::File::FLAG_WRITE) {
+    access |= GENERIC_WRITE;
+  }
+  if (open_flags & base::File::FLAG_APPEND) {
+    access |= FILE_APPEND_DATA;
+  }
+
+  // We need at least read attributes access to get file info, and we need
+  // to synchronize if we aren't using overlapped IO.
+  access |= FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+  DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  if (open_flags & base::File::FLAG_WIN_EXCLUSIVE_READ) {
+    share &= ~FILE_SHARE_READ;
+  }
+  if (open_flags & base::File::FLAG_WIN_EXCLUSIVE_WRITE) {
+    share &= ~FILE_SHARE_WRITE;
+  }
+
+  // Determine disposition based on flags, but avoid CREATE_ALWAYS and
+  // OPEN_TRUNCATED because we must verify the handle BEFORE truncating.
+  DWORD disposition = OPEN_EXISTING;
+  if (open_flags & base::File::FLAG_CREATE) {
+    disposition = CREATE_NEW;
+  } else if (open_flags & base::File::FLAG_OPEN_ALWAYS ||
+             open_flags & base::File::FLAG_CREATE_ALWAYS) {
+    disposition = OPEN_ALWAYS;
+  } else if (open_flags & base::File::FLAG_OPEN_TRUNCATED) {
+    disposition = OPEN_EXISTING;  // Will manually truncate later
+  }
+
+  // Open handle securely without following symlinks and without
+  // truncating.
+  base::win::ScopedHandle handle(::CreateFileW(
+      file_path.value().c_str(), access, share, nullptr, disposition,
+      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT |
+          FILE_FLAG_BACKUP_SEMANTICS,
+      nullptr));
+
+  if (!handle.is_valid()) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "Error opening file securely " << file_path
+                 << " hr=" << putHR(hr);
+    return base::win::ScopedHandle();
+  }
+
+  // Verify the handle does not point to a reparse point or hardlink.
+  BY_HANDLE_FILE_INFORMATION file_info = {};
+  if (!::GetFileInformationByHandle(handle.get(), &file_info)) {
+    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+    LOGFN(ERROR) << "GetFileInformationByHandle failed. hr=" << putHR(hr);
+    return base::win::ScopedHandle();
+  }
+
+  if ((file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+      file_info.nNumberOfLinks > 1) {
+    LOGFN(ERROR) << "File is a reparse point or hardlink! Aborting. "
+                 << file_path;
+    return base::win::ScopedHandle();
+  }
+
+  // Truncate manually only AFTER verifying it is safe
+  if (open_flags & base::File::FLAG_CREATE_ALWAYS ||
+      open_flags & base::File::FLAG_OPEN_TRUNCATED) {
+    if (::SetFilePointer(handle.get(), 0, nullptr, FILE_BEGIN) ==
+            INVALID_SET_FILE_POINTER ||
+        !::SetEndOfFile(handle.get())) {
+      HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
+      LOGFN(ERROR) << "Failed to securely truncate file. hr=" << putHR(hr);
+      return base::win::ScopedHandle();
+    }
+  }
+
+  return handle;
+}
+
 std::unique_ptr<base::File> GetOpenedFileForUser(
     const std::wstring& sid,
     uint32_t open_flags,
     const std::wstring& file_dir,
     const std::wstring& file_name) {
-  base::FilePath experiments_dir = GetDirectoryFilePath(sid, file_dir);
-  if (!base::DirectoryExists(experiments_dir)) {
-    base::File::Error error;
-    if (!CreateDirectoryAndGetError(experiments_dir, &error)) {
-      LOGFN(ERROR) << "Experiments data directory could not be created for "
-                   << sid << " Error: " << error;
-      return nullptr;
-    }
-  }
+  base::FilePath data_dir = GetDirectoryFilePath(sid, file_dir);
 
-  base::FilePath experiments_file_path = experiments_dir.Append(file_name);
-  std::unique_ptr<base::File> experiments_file(
-      new base::File(experiments_file_path, open_flags));
-
-  if (!experiments_file->IsValid()) {
-    LOGFN(ERROR) << "Error opening experiments file for user " << sid
-                 << " with flags " << open_flags
-                 << " Error: " << experiments_file->error_details();
+  if (!SecureCreateDirectory(data_dir)) {
+    LOGFN(ERROR) << "Data directory could not be securely created for " << sid;
     return nullptr;
   }
 
-  base::File::Error lock_error =
-      experiments_file->Lock(base::File::LockMode::kExclusive);
+  base::FilePath file_path = data_dir.Append(file_name);
+  base::win::ScopedHandle handle = SecureOpenFile(file_path, open_flags);
+  if (!handle.is_valid()) {
+    return nullptr;
+  }
+
+  auto file = std::make_unique<base::File>(std::move(handle));
+  base::File::Error lock_error = file->Lock(base::File::LockMode::kExclusive);
   if (lock_error != base::File::FILE_OK) {
-    LOGFN(ERROR)
-        << "Failed to obtain exclusive lock on experiments file! Error: "
-        << lock_error;
+    LOGFN(ERROR) << "Failed to obtain exclusive lock on file! Error: "
+                 << lock_error;
     return nullptr;
   }
 
-  return experiments_file;
+  return file;
 }
 
 base::TimeDelta GetTimeDeltaSinceLastFetch(const std::wstring& sid,
@@ -1410,6 +1680,95 @@ base::TimeDelta GetTimeDeltaSinceLastFetch(const std::wstring& sid,
       last_fetch_millis_int64;
 
   return base::Milliseconds(time_delta_from_last_fetch_ms);
+}
+
+device::gcpw::HidOpenDeviceGcpwResponse ProcessHidOpenDeviceRequest(
+    const device::gcpw::HidOpenDeviceGcpwRequest& request,
+    HANDLE logon_ui_process) {
+  LOGFN(VERBOSE) << L"Received hid open request for: \""
+                 << base::UTF8ToWide(request.device_path()) << L"\"";
+
+  device::gcpw::HidOpenDeviceGcpwResponse response;
+
+  OSDeviceManager* os_device_manager = OSDeviceManager::Get();
+  base::win::ScopedHandle device_handle =
+      os_device_manager->OpenDevice(base::UTF8ToWide(request.device_path()));
+
+  if (!device_handle.is_valid()) {
+    LOGFN(ERROR) << "Failed to open device: " << request.device_path();
+    return response;
+  }
+
+  // LINT.IfChange
+  uint16_t usage_page = os_device_manager->GetUsagePage(device_handle.get());
+  if (usage_page != device::mojom::kPageFido) {
+    LOGFN(VERBOSE) << "Device is not a FIDO device. " << usage_page;
+    return response;
+  }
+  // LINT.ThenChange(//services/device/hid/hid_service_win.cc)
+
+  HANDLE duplicated_handle;
+  if (!::DuplicateHandle(GetCurrentProcess(), device_handle.get(),
+                         logon_ui_process, &duplicated_handle, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS)) {
+    LOGFN(ERROR) << "Failed to duplicate handle: " << GetLastError();
+  } else {
+    LOGFN(VERBOSE) << "Going to send successfully duplicated device handle ";
+    if (duplicated_handle != INVALID_HANDLE_VALUE) {
+      response.set_device_handle(base::win::HandleToUint32(duplicated_handle));
+    }
+  }
+
+  return response;
+}
+
+HRESULT ReadMessageFromPipe(base::win::ScopedHandle& pipe,
+                            std::vector<uint8_t>* buffer) {
+  DWORD message_size;
+  DWORD bytes_read;
+  if (!::ReadFile(pipe.get(), &message_size, sizeof(message_size), &bytes_read,
+                  nullptr) ||
+      bytes_read != sizeof(message_size)) {
+    return HRESULT_FROM_WIN32(::GetLastError());
+  }
+
+  // Enforce a maximum message size to prevent excessive memory allocation.
+  constexpr DWORD kMaxMessageSize = 64 * 1024;  // 64KB
+  if (message_size > kMaxMessageSize) {
+    LOGFN(ERROR) << "Message size " << message_size
+                 << " exceeds maximum allowed size " << kMaxMessageSize;
+    return E_FAIL;
+  }
+
+  buffer->resize(message_size);
+  if (message_size > 0) {
+    if (!::ReadFile(pipe.get(), buffer->data(), buffer->size(), &bytes_read,
+                    nullptr) ||
+        bytes_read != message_size) {
+      return HRESULT_FROM_WIN32(::GetLastError());
+    }
+  }
+  return S_OK;
+}
+
+HRESULT WriteMessageToPipe(base::win::ScopedHandle& pipe,
+                           const std::vector<uint8_t>& buffer) {
+  DWORD message_size = buffer.size();
+  DWORD bytes_written;
+  if (!::WriteFile(pipe.get(), &message_size, sizeof(message_size),
+                   &bytes_written, nullptr) ||
+      bytes_written != sizeof(message_size)) {
+    return HRESULT_FROM_WIN32(::GetLastError());
+  }
+
+  if (message_size > 0) {
+    if (!::WriteFile(pipe.get(), buffer.data(), message_size, &bytes_written,
+                     nullptr) ||
+        bytes_written != message_size) {
+      return HRESULT_FROM_WIN32(::GetLastError());
+    }
+  }
+  return S_OK;
 }
 
 }  // namespace credential_provider

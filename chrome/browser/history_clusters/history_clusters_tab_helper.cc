@@ -25,13 +25,14 @@
 #include "components/keyed_service/core/service_access_type.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/base/page_transition_types.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_jni_bridge.h"
 #else  // BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/ntp_tiles/custom_links_store.h"
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -39,13 +40,16 @@
 namespace {
 
 bool IsPageInTabGroup(content::WebContents* contents) {
-  DCHECK(contents);
+  CHECK(contents, base::NotFatalUntil::M161);
 
 #if !BUILDFLAG(IS_ANDROID)
-  if (Browser* browser = chrome::FindBrowserWithTab(contents)) {
-    int tab_index = browser->tab_strip_model()->GetIndexOfWebContents(contents);
+  if (BrowserWindowInterface* browser =
+          GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+              contents)) {
+    int tab_index =
+        browser->GetTabStripModel()->GetIndexOfWebContents(contents);
     if (tab_index != TabStripModel::kNoTab &&
-        browser->tab_strip_model()->GetTabGroupForTab(tab_index).has_value()) {
+        browser->GetTabStripModel()->GetTabGroupForTab(tab_index).has_value()) {
       return true;
     }
   }
@@ -62,8 +66,8 @@ bool IsPageInTabGroup(content::WebContents* contents) {
 // Pass in a separate `url` parameter to ensure that we check the same URL that
 // is being logged in History.
 bool IsPageBookmarked(content::WebContents* contents, const GURL& url) {
-  DCHECK(contents);
-  DCHECK(contents->GetBrowserContext());
+  CHECK(contents, base::NotFatalUntil::M161);
+  CHECK(contents->GetBrowserContext(), base::NotFatalUntil::M161);
 
   bookmarks::BookmarkModel* model =
       BookmarkModelFactory::GetForBrowserContext(contents->GetBrowserContext());
@@ -165,8 +169,8 @@ void HistoryClustersTabHelper::OnUpdatedHistoryForNavigation(
                history_clusters::IncompleteVisitContextAnnotations&
                    incomplete_visit_context_annotations,
                history::QueryURLAndVisitsResult result) {
-              DCHECK(history_clusters_tab_helper);
-              DCHECK(history_clusters_service);
+              CHECK(history_clusters_tab_helper, base::NotFatalUntil::M161);
+              CHECK(history_clusters_service, base::NotFatalUntil::M161);
               // visit being added to the DB, e.g. navigations to
               // "chrome://" URLs.
               if (!result.success || result.visits.empty()) {
@@ -174,9 +178,10 @@ void HistoryClustersTabHelper::OnUpdatedHistoryForNavigation(
               }
               const history::URLRow& url_row = result.row;
               const history::VisitVector& visits = result.visits;
-              DCHECK(url_row.id());
-              DCHECK(visits[0].visit_id);
-              DCHECK_EQ(url_row.id(), visits[0].url_id);
+              CHECK(url_row.id(), base::NotFatalUntil::M161);
+              CHECK(visits[0].visit_id, base::NotFatalUntil::M161);
+              CHECK_EQ(url_row.id(), visits[0].url_id,
+                       base::NotFatalUntil::M161);
               // Make sure the visit we got actually corresponds to the
               // navigation by comparing the timestamps.
               if (visits[0].visit_time != timestamp) {
@@ -204,8 +209,9 @@ void HistoryClustersTabHelper::OnUpdatedHistoryForNavigation(
               incomplete_visit_context_annotations.status.history_rows = true;
               if (incomplete_visit_context_annotations.status
                       .navigation_ended) {
-                DCHECK(!incomplete_visit_context_annotations.status
-                            .navigation_end_signals);
+                CHECK(!incomplete_visit_context_annotations.status
+                           .navigation_end_signals,
+                      base::NotFatalUntil::M161);
                 history_clusters_tab_helper->RecordPageEndMetricsIfNeeded(
                     navigation_id);
               }
@@ -234,29 +240,46 @@ HistoryClustersTabHelper::OnUkmNavigationComplete(
     base::TimeDelta total_foreground_duration,
     const page_load_metrics::PageEndReason page_end_reason) {
   auto* history_clusters_service = GetHistoryClustersService();
-  if (!history_clusters_service)
+  if (!history_clusters_service ||
+      !history_clusters_service->HasIncompleteVisitContextAnnotations(
+          navigation_id)) {
     return history::VisitContextAnnotations();
+  }
 
-  auto& incomplete_visit_context_annotations =
-      history_clusters_service->GetIncompleteVisitContextAnnotations(
-          navigation_id);
-  incomplete_visit_context_annotations.context_annotations.page_end_reason =
-      page_end_reason;
-  incomplete_visit_context_annotations.context_annotations
-      .total_foreground_duration = total_foreground_duration;
+  {
+    auto& incomplete_visit_context_annotations =
+        history_clusters_service->GetIncompleteVisitContextAnnotations(
+            navigation_id);
+    incomplete_visit_context_annotations.context_annotations.page_end_reason =
+        page_end_reason;
+    incomplete_visit_context_annotations.context_annotations
+        .total_foreground_duration = total_foreground_duration;
+    // Ensure `RecordPageEndMetricsIfNeeded()` does not complete and erase the
+    // entry early if `TagNavigationAsExpectingUkmNavigationComplete()` was not
+    // called when the navigation started.
+    incomplete_visit_context_annotations.status.expect_ukm_page_end_signals =
+        true;
+  }
+
   // `RecordPageEndMetricsIfNeeded()` will fail to complete the
   // `IncompleteVisitContextAnnotations` as `ukm_page_end_signals` hasn't been
   // set yet, but it will record metrics if needed (i.e. not already recorded)
   // and possible (i.e. the history request has resolved and `history_rows` have
   // been recorded).
   RecordPageEndMetricsIfNeeded(navigation_id);
+  if (!history_clusters_service->HasIncompleteVisitContextAnnotations(
+          navigation_id)) {
+    return history::VisitContextAnnotations();
+  }
+
   // Make a copy of the context annotations as the referenced
-  // incomplete_visit_context_annotations may be destroyed in
+  // `incomplete_visit_context_annotations` may be destroyed in
   // `CompleteVisitContextAnnotationsIfReady()`.
+  auto& incomplete_visit_context_annotations =
+      history_clusters_service->GetIncompleteVisitContextAnnotations(
+          navigation_id);
   auto context_annotations_copy =
       incomplete_visit_context_annotations.context_annotations;
-  DCHECK(
-      incomplete_visit_context_annotations.status.expect_ukm_page_end_signals);
   incomplete_visit_context_annotations.status.ukm_page_end_signals = true;
   history_clusters_service->CompleteVisitContextAnnotationsIfReady(
       navigation_id);
@@ -398,7 +421,8 @@ void HistoryClustersTabHelper::RecordPageEndMetricsIfNeeded(
       history_clusters_service->GetIncompleteVisitContextAnnotations(
           navigation_id);
   if (incomplete_visit_context_annotations.status.navigation_end_signals) {
-    DCHECK(incomplete_visit_context_annotations.status.navigation_ended);
+    CHECK(incomplete_visit_context_annotations.status.navigation_ended,
+          base::NotFatalUntil::M161);
     return;
   }
   incomplete_visit_context_annotations.status.navigation_ended = true;

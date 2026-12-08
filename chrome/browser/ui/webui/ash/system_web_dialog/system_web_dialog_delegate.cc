@@ -176,7 +176,7 @@ void SystemWebDialogDelegate::Focus() {
   // Focusing a modal dialog does not make it the topmost dialog and does not
   // enable interaction. It does however remove focus from the current dialog,
   // preventing interaction with any dialog. TODO(stevenjb): Investigate and
-  // fix, https://crbug.com/914133.
+  // fix, https://crbug.com/40606092.
   if (GetDialogModalType() == ui::mojom::ModalType::kNone) {
     if (!dialog_window()->IsVisible()) {
       dialog_window()->Show();
@@ -186,7 +186,7 @@ void SystemWebDialogDelegate::Focus() {
 }
 
 void SystemWebDialogDelegate::Close() {
-  DCHECK(dialog_window());
+  CHECK(dialog_window(), base::NotFatalUntil::M162);
   views::Widget::GetWidgetForNativeWindow(dialog_window())->Close();
 }
 
@@ -206,6 +206,11 @@ void SystemWebDialogDelegate::OnDialogShown(content::WebUI* webui) {
                                   blink::ZoomFactorToZoomLevel(1.0));
 }
 
+captive_portal::CaptivePortalWindowType
+SystemWebDialogDelegate::GetCaptivePortalWindowType() const {
+  return captive_portal::CaptivePortalWindowType::kNone;
+}
+
 void SystemWebDialogDelegate::ShowSystemDialogForBrowserContext(
     content::BrowserContext* browser_context,
     gfx::NativeWindow parent) {
@@ -219,7 +224,8 @@ void SystemWebDialogDelegate::ShowSystemDialogForBrowserContext(
   AdjustWidgetInitParams(&extra_params);
   dialog_window_ = chrome::ShowWebDialogWithParams(
       parent, browser_context, this,
-      std::make_optional<views::Widget::InitParams>(std::move(extra_params)));
+      std::make_optional<views::Widget::InitParams>(std::move(extra_params)),
+      /*show=*/true, GetCaptivePortalWindowType());
 }
 
 void SystemWebDialogDelegate::ShowSystemDialog(gfx::NativeWindow parent) {

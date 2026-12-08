@@ -14,9 +14,9 @@ import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel.PanelState;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel.StateChangeReason;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanel.StateChangeReason;
 import org.chromium.chrome.browser.contextualsearch.ResolvedSearchTerm.CardTag;
+import org.chromium.chrome.browser.overlay_panel.PanelState;
 import org.chromium.chrome.browser.profiles.Profile;
 
 import java.lang.annotation.Retention;
@@ -119,9 +119,8 @@ public class ContextualSearchUma {
 
         @Override
         public boolean equals(Object obj) {
-            if (!(obj instanceof StateChangeKey)) return false;
             if (obj == this) return true;
-            StateChangeKey other = (StateChangeKey) obj;
+            if (!(obj instanceof StateChangeKey other)) return false;
             return mState == other.mState && mReason == other.mReason;
         }
 
@@ -326,24 +325,24 @@ public class ContextualSearchUma {
             @PanelState int toState, @StateChangeReason int reason) {
         switch (toState) {
             case PanelState.CLOSED:
-                if (reason == StateChangeReason.BACK_PRESS) {
-                    RecordUserAction.record("ContextualSearch.BackPressClose");
-                } else if (reason == StateChangeReason.CLOSE_BUTTON) {
-                    RecordUserAction.record("ContextualSearch.CloseButtonClose");
-                } else if (reason == StateChangeReason.SWIPE || reason == StateChangeReason.FLING) {
-                    RecordUserAction.record("ContextualSearch.SwipeOrFlingClose");
-                } else if (reason == StateChangeReason.TAB_PROMOTION) {
-                    RecordUserAction.record("ContextualSearch.TabPromotionClose");
-                } else if (reason == StateChangeReason.BASE_PAGE_TAP) {
-                    RecordUserAction.record("ContextualSearch.BasePageTapClose");
-                } else if (reason == StateChangeReason.BASE_PAGE_SCROLL) {
-                    RecordUserAction.record("ContextualSearch.BasePageScrollClose");
-                } else if (reason == StateChangeReason.SEARCH_BAR_TAP) {
-                    RecordUserAction.record("ContextualSearch.SearchBarTapClose");
-                } else if (reason == StateChangeReason.SERP_NAVIGATION) {
-                    RecordUserAction.record("ContextualSearch.NavigationClose");
-                } else {
-                    RecordUserAction.record("ContextualSearch.UncommonClose");
+                switch (reason) {
+                    case StateChangeReason.BACK_PRESS ->
+                            RecordUserAction.record("ContextualSearch.BackPressClose");
+                    case StateChangeReason.CLOSE_BUTTON ->
+                            RecordUserAction.record("ContextualSearch.CloseButtonClose");
+                    case StateChangeReason.SWIPE, StateChangeReason.FLING ->
+                            RecordUserAction.record("ContextualSearch.SwipeOrFlingClose");
+                    case StateChangeReason.TAB_PROMOTION ->
+                            RecordUserAction.record("ContextualSearch.TabPromotionClose");
+                    case StateChangeReason.BASE_PAGE_TAP ->
+                            RecordUserAction.record("ContextualSearch.BasePageTapClose");
+                    case StateChangeReason.BASE_PAGE_SCROLL ->
+                            RecordUserAction.record("ContextualSearch.BasePageScrollClose");
+                    case StateChangeReason.SEARCH_BAR_TAP ->
+                            RecordUserAction.record("ContextualSearch.SearchBarTapClose");
+                    case StateChangeReason.SERP_NAVIGATION ->
+                            RecordUserAction.record("ContextualSearch.NavigationClose");
+                    default -> RecordUserAction.record("ContextualSearch.UncommonClose");
                 }
                 break;
             case PanelState.PEEKED:
@@ -502,8 +501,9 @@ public class ContextualSearchUma {
 
     /**
      * Logs the primary CoCa {@link CardTag} for searches where the panel contents was seen,
-     * including {@codeCardTag.CT_NONE} when no card or tag, and {@codeCardTag.CT_OTHER} when it's
-     * one we do not recognize.
+     * including {@code codeCardTag.CT_NONE} when no card or tag, and {@code codeCardTag.CT_OTHER}
+     * when it's one we do not recognize.
+     *
      * @param wasSearchContentViewSeen Whether the panel was seen.
      * @param cardTagEnum The primary CoCa card Tag for the result seen.
      */

@@ -19,11 +19,14 @@ import androidx.annotation.VisibleForTesting;
 import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
+import org.chromium.base.TriState;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
+import org.chromium.chrome.browser.printing.PrintingDelegate;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.share.ChromeCustomShareAction;
 import org.chromium.chrome.browser.share.ChromeShareExtras;
@@ -37,10 +40,14 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
 import org.chromium.chrome.browser.ui.favicon.FaviconUtils;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.share.ShareImageFileUtils;
 import org.chromium.components.browser_ui.share.ShareParams;
+import org.chromium.ui.base.ActivityResultTracker;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.GURL;
 
 import java.util.Set;
@@ -56,8 +63,12 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
     private final Supplier<@Nullable Tab> mTabProvider;
     private final Supplier<@Nullable TabModelSelector> mTabModelSelectorSupplier;
     private final Profile mProfile;
-    private final Callback<Tab> mPrintCallback;
+    private final @Nullable PrintingDelegate mPrintingDelegate;
     private final TabGroupSharingController mTabGroupSharingController;
+    private final SigninAndHistorySyncActivityLauncher mSigninAndHistorySyncActivityLauncher;
+    private final ActivityResultTracker mActivityResultTracker;
+    private final MonotonicObservableSupplier<ModalDialogManager> mModalDialogManagerSupplier;
+    private final SnackbarManager mSnackbarManager;
     private long mShareStartTime;
 
     private @Nullable LinkToTextCoordinator mLinkToTextCoordinator;
@@ -73,9 +84,13 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
      * @param tabModelSelectorSupplier Supplier for the {@link TabModelSelector}. Used to determine
      *     whether incognito mode is selected or not.
      * @param profile The current profile of the User.
-     * @param printCallback The callback used to trigger print action.
+     * @param printingDelegate Prints tabs, or null if printing is unavailable.
      * @param tabGroupSharingController Controller for handling tab group sharing action.
      * @param deviceLockActivityLauncher The launcher to start up the device lock page.
+     * @param signinAndHistorySyncActivityLauncher The launcher for sign-in and history sync.
+     * @param activityResultTracker The launcher to track activity results.
+     * @param mModalDialogManagerSupplier The manager supplier for modal dialogs.
+     * @param snackbarManager The manager for snackbars.
      */
     public static void showShareSheet(
             ShareParams params,
@@ -84,9 +99,13 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
             Supplier<@Nullable Tab> tabProvider,
             Supplier<@Nullable TabModelSelector> tabModelSelectorSupplier,
             Profile profile,
-            Callback<Tab> printCallback,
+            @Nullable PrintingDelegate printingDelegate,
             TabGroupSharingController tabGroupSharingController,
-            DeviceLockActivityLauncher deviceLockActivityLauncher) {
+            DeviceLockActivityLauncher deviceLockActivityLauncher,
+            SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher,
+            ActivityResultTracker activityResultTracker,
+            MonotonicObservableSupplier<ModalDialogManager> modalDialogManagerSupplier,
+            SnackbarManager snackbarManager) {
         if (sShowShareSheetHookForTesting != null) {
             sShowShareSheetHookForTesting.run();
             return;
@@ -97,9 +116,13 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
                         tabProvider,
                         tabModelSelectorSupplier,
                         profile,
-                        printCallback,
+                        printingDelegate,
                         tabGroupSharingController,
-                        deviceLockActivityLauncher);
+                        deviceLockActivityLauncher,
+                        signinAndHistorySyncActivityLauncher,
+                        activityResultTracker,
+                        modalDialogManagerSupplier,
+                        snackbarManager);
         // If the current share is delegated to, once the link generation is complete, the call will
         // routes back to #showShareSheet eventually.
         if (!newController.processShareWithLinkToText(params, chromeShareExtras)) {
@@ -120,9 +143,13 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
      * @param tabModelSelectorSupplier Supplier for the {@link TabModelSelector}. Used to determine
      *     whether incognito mode is selected or not.
      * @param profile The current profile of the User.
-     * @param printCallback The callback used to trigger print action.
+     * @param printingDelegate Prints tabs, or null if printing is unavailable.
      * @param tabGroupSharingController Controller for handling tab group sharing action.
      * @param deviceLockActivityLauncher The launcher to start up the device lock page.
+     * @param signinAndHistorySyncActivityLauncher The launcher for sign-in and history sync.
+     * @param activityResultTracker The launcher to track activity results.
+     * @param mModalDialogManagerSupplier The manager supplier for modal dialogs.
+     * @param snackbarManager The manager for snackbars.
      */
     @VisibleForTesting
     AndroidShareSheetController(
@@ -130,16 +157,24 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
             Supplier<@Nullable Tab> tabProvider,
             Supplier<@Nullable TabModelSelector> tabModelSelectorSupplier,
             Profile profile,
-            Callback<Tab> printCallback,
+            @Nullable PrintingDelegate printingDelegate,
             TabGroupSharingController tabGroupSharingController,
-            DeviceLockActivityLauncher deviceLockActivityLauncher) {
+            DeviceLockActivityLauncher deviceLockActivityLauncher,
+            SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher,
+            ActivityResultTracker activityResultTracker,
+            MonotonicObservableSupplier<ModalDialogManager> modalDialogManagerSupplier,
+            SnackbarManager snackbarManager) {
         mController = controller;
         mTabProvider = tabProvider;
         mTabModelSelectorSupplier = tabModelSelectorSupplier;
         mProfile = profile;
-        mPrintCallback = printCallback;
+        mPrintingDelegate = printingDelegate;
         mTabGroupSharingController = tabGroupSharingController;
         mDeviceLockActivityLauncher = deviceLockActivityLauncher;
+        mSigninAndHistorySyncActivityLauncher = signinAndHistorySyncActivityLauncher;
+        mActivityResultTracker = activityResultTracker;
+        mModalDialogManagerSupplier = modalDialogManagerSupplier;
+        mSnackbarManager = snackbarManager;
     }
 
     @Override
@@ -184,7 +219,7 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
                             mTabProvider,
                             mController,
                             params,
-                            mPrintCallback,
+                            mPrintingDelegate,
                             mTabGroupSharingController,
                             isIncognito,
                             this,
@@ -195,7 +230,11 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
                             isInMultiWindow,
                             mLinkToTextCoordinator,
                             mDeviceLockActivityLauncher,
-                            mShareStartTime);
+                            mShareStartTime,
+                            mSigninAndHistorySyncActivityLauncher,
+                            mActivityResultTracker,
+                            mModalDialogManagerSupplier,
+                            mSnackbarManager);
             if (actionProvider.getCustomActions().size() > 0) {
                 provider = actionProvider;
             }
@@ -257,7 +296,7 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
 
         // If link to text generate is already populated, this means the share has already handled
         // by mLinkToTextCoordinator. We don't have to go through such routing again.
-        if (params.getLinkToTextSuccessful() != null) {
+        if (params.getLinkToTextSuccessful() != TriState.NOT_SET) {
             return false;
         }
 
@@ -283,6 +322,7 @@ public class AndroidShareSheetController implements ChromeOptionShareCallback {
                 profile,
                 new GURL(pageUrl),
                 size,
+                /* fallbackToHost= */ true,
                 (Bitmap icon, GURL iconUrl) -> {
                     onFaviconRetrieved(context, icon, size, onUriReady);
                     faviconHelper.destroy();

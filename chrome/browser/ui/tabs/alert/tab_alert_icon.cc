@@ -5,13 +5,14 @@
 #include "chrome/browser/ui/tabs/alert/tab_alert_icon.h"
 
 #include "chrome/app/vector_icons/vector_icons.h"
-#include "chrome/browser/actor/resources/grit/actor_browser_resources.h"
 #include "chrome/browser/glic/browser_ui/glic_vector_icon_manager.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
-#include "chrome/browser/ui/tabs/alert/tab_alert.h"
+#include "chrome/common/chrome_features.h"
+#include "components/tabs/public/tab_alert.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
 
 namespace tabs {
 
@@ -30,6 +31,7 @@ ui::ColorId GetAlertIndicatorColor(TabAlert state,
     case tabs::TabAlert::kPipPlaying:
     case tabs::TabAlert::kGlicAccessing:
     case tabs::TabAlert::kGlicSharing:
+    case tabs::TabAlert::kAiModeSharing:
     case tabs::TabAlert::kActorWaitingOnUser:
     case tabs::TabAlert::kActorAccessing:
       group = 1;
@@ -67,38 +69,61 @@ ui::ColorId GetAlertIndicatorColor(TabAlert state,
 const gfx::VectorIcon& GetAlertIcon(TabAlert alert_state) {
   switch (alert_state) {
     case TabAlert::kAudioPlaying:
-      return vector_icons::kVolumeUpChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kVolumeUpIcon
+                 : vector_icons::kVolumeUpChromeRefreshOldIcon;
     case TabAlert::kAudioMuting:
-      return vector_icons::kVolumeOffChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kVolumeOffIcon
+                 : vector_icons::kVolumeOffChromeRefreshOldIcon;
     case TabAlert::kMediaRecording:
     case TabAlert::kAudioRecording:
     case TabAlert::kVideoRecording:
     case TabAlert::kDesktopCapturing:
-      return vector_icons::kRadioButtonCheckedIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kRadioButtonCheckedIcon
+                 : vector_icons::kRadioButtonCheckedOldIcon;
     case TabAlert::kTabCapturing:
-      return vector_icons::kCaptureIcon;
+      return features::IsRoundedIconsEnabled() ? vector_icons::kCaptureIcon
+                                               : vector_icons::kCaptureOldIcon;
     case TabAlert::kBluetoothConnected:
-      return vector_icons::kBluetoothConnectedIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kBluetoothConnectedIcon
+                 : vector_icons::kBluetoothConnectedOldIcon;
     case TabAlert::kBluetoothScanActive:
-      return vector_icons::kBluetoothScanningChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kBluetoothSearchingIcon
+                 : vector_icons::kBluetoothScanningChromeRefreshOldIcon;
     case TabAlert::kUsbConnected:
-      return vector_icons::kUsbChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kUsbIcon
+                 : vector_icons::kUsbChromeRefreshOldIcon;
     case TabAlert::kHidConnected:
-      return vector_icons::kVideogameAssetChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kVideogameAssetIcon
+                 : vector_icons::kVideogameAssetChromeRefreshOldIcon;
     case TabAlert::kSerialConnected:
-      return vector_icons::kSerialPortChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kDeveloperBoardIcon
+                 : vector_icons::kSerialPortChromeRefreshOldIcon;
     case TabAlert::kPipPlaying:
-      return vector_icons::kPictureInPictureAltIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kPictureInPictureAltIcon
+                 : vector_icons::kPictureInPictureAltOldIcon;
     case TabAlert::kVrPresentingInHeadset:
-      return vector_icons::kCardboardIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kCardboardIcon
+                 : vector_icons::kCardboardOldIcon;
     case TabAlert::kActorWaitingOnUser:
     case TabAlert::kActorAccessing:
-      return glic::GlicVectorIconManager::GetVectorIcon(
-          IDR_ACTOR_AUTO_BROWSE_ICON);
+      return kCursorSparkIcon;
     case TabAlert::kGlicAccessing:
     case TabAlert::kGlicSharing:
+    case TabAlert::kAiModeSharing:
       return glic::GlicVectorIconManager::GetVectorIcon(
           IDR_GLIC_ACCESSING_ICON);
+    case TabAlert::kNone:
+      NOTREACHED();
   }
 }
 

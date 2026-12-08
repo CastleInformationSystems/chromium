@@ -48,8 +48,7 @@ import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeatures;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilterObserver;
+import org.chromium.chrome.browser.tabmodel.TabGroupObserver;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
@@ -132,7 +131,10 @@ public class TabGroupUiMediator implements BackPressHandler {
             this::onGroupSharedStateChanged;
     private final Callback<@Nullable List<GroupMember>> mOnGroupMembersChanged =
             this::onGroupMembersChanged;
-    private final Callback mOnTokenComponentChange = this::onTokenComponentChange;
+
+    private final Callback<Object> mOnChildTokenChange = this::onTokenComponentChange;
+    private final Callback<Integer> mOnWidthChange = this::onTokenComponentChange;
+
     private final SettableNonNullObservableSupplier<Integer> mWidthPxSupplier =
             ObservableSuppliers.createNonNull(0);
     private final ThemeColorObserver mThemeColorObserver = this::onThemeColorChanged;
@@ -159,14 +161,17 @@ public class TabGroupUiMediator implements BackPressHandler {
     private final @Nullable TransitiveSharedGroupObserver mTransitiveSharedGroupObserver;
 
     private final LayoutStateObserver mLayoutStateObserver;
-    private final TabGroupModelFilterObserver mTabGroupModelFilterObserver;
+    private final TabGroupObserver mTabGroupObserver;
     private final Callback<Boolean> mOmniboxFocusObserver;
+    private final Callback<Boolean> mDialogBackPressObserver;
 
     private CallbackController mCallbackController = new CallbackController();
+    private @Nullable NonNullObservableSupplier<Boolean> mDialogBackPressSupplier;
     private @Nullable LayoutStateProvider mLayoutStateProvider;
     private @Nullable TabModelSelectorTabObserver mTabModelSelectorTabObserver;
     private @Nullable Token mCurrentTabGroupId;
     private boolean mIsShowingHub;
+    private boolean mIsToolbarSwipeActive;
 
     TabGroupUiMediator(
             BottomControlsVisibilityController visibilityController,
@@ -200,8 +205,8 @@ public class TabGroupUiMediator implements BackPressHandler {
         mThemeColorProvider.addTintObserver(mTintObserver);
         mOnSnapshotTokenChange = onSnapshotTokenChange;
         mChildTokenSupplier = childTokenSupplier;
-        mChildTokenSupplier.addSyncObserverAndPostIfNonNull(mOnTokenComponentChange);
-        mWidthPxSupplier.addSyncObserverAndPostIfNonNull(mOnTokenComponentChange);
+        mChildTokenSupplier.addSyncObserverAndPostIfNonNull(mOnChildTokenChange);
+        mWidthPxSupplier.addSyncObserverAndPostIfNonNull(mOnWidthChange);
 
         onThemeColorChanged(mThemeColorProvider.getThemeColor(), false);
         ColorStateList tintList = mThemeColorProvider.getTint();
@@ -232,9 +237,13 @@ public class TabGroupUiMediator implements BackPressHandler {
         }
 
         var layoutStateProvider = layoutStateProviderSupplier.get();
-        if (layoutStateProvider != null
-                && layoutStateProvider.isLayoutVisible(LayoutType.TAB_SWITCHER)) {
-            mIsShowingHub = true;
+        if (layoutStateProvider != null) {
+            if (layoutStateProvider.isLayoutVisible(LayoutType.HUB)) {
+                mIsShowingHub = true;
+            }
+            if (layoutStateProvider.isLayoutVisible(LayoutType.TOOLBAR_SWIPE)) {
+                mIsToolbarSwipeActive = true;
+            }
         }
 
         // Register for tab model.
@@ -256,7 +265,13 @@ public class TabGroupUiMediator implements BackPressHandler {
                                 && Objects.equals(tab.getTabGroupId(), mCurrentTabGroupId)
                                 && type == TabLaunchType.FROM_TAB_GROUP_UI) {
                             postUpdateInitialScrollIndex(
-                                    () -> Math.max(0, getTabsToShowForId(tab.getId()).size() - 1));
+                                    () ->
+                                            Math.max(
+                                                    0,
+                                                    getCurrentModel()
+                                                                    .getTabCountForGroup(
+                                                                            mCurrentTabGroupId)
+                                                            - 1));
                         }
                     }
 
@@ -274,8 +289,12 @@ public class TabGroupUiMediator implements BackPressHandler {
                 new LayoutStateProvider.LayoutStateObserver() {
                     @Override
                     public void onStartedShowing(@LayoutType int layoutType) {
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
                             mIsShowingHub = true;
+                            hideTabGridDialog();
+                            resetTabStrip();
+                        } else if (layoutType == LayoutType.TOOLBAR_SWIPE) {
+                            mIsToolbarSwipeActive = true;
                             hideTabGridDialog();
                             resetTabStrip();
                         }
@@ -283,8 +302,11 @@ public class TabGroupUiMediator implements BackPressHandler {
 
                     @Override
                     public void onFinishedHiding(@LayoutType int layoutType) {
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
                             mIsShowingHub = false;
+                            resetTabStrip();
+                        } else if (layoutType == LayoutType.TOOLBAR_SWIPE) {
+                            mIsToolbarSwipeActive = false;
                             resetTabStrip();
                         }
                     }
@@ -300,9 +322,9 @@ public class TabGroupUiMediator implements BackPressHandler {
                         if (mTabModelSelector.getTabById(tab.getId()) == null) return;
 
                         int numTabs = 0;
-                        TabGroupModelFilter filter = getCurrentTabGroupModelFilter();
-                        if (mCurrentTabGroupId != null && filter.isTabInTabGroup(tab)) {
-                            numTabs = filter.getTabCountForGroup(tab.getTabGroupId());
+                        TabModel tabModel = getCurrentModel();
+                        if (mCurrentTabGroupId != null && tabModel.isTabInTabGroup(tab)) {
+                            numTabs = tabModel.getTabCountForGroup(tab.getTabGroupId());
                         }
 
                         RecordHistogram.recordCount1MHistogram(
@@ -321,12 +343,12 @@ public class TabGroupUiMediator implements BackPressHandler {
                     }
                 };
 
-        mCurrentTabModelObserver = (tabModel) -> resetTabStrip();
+        mCurrentTabModelObserver = _ -> resetTabStrip();
 
-        mTabGroupModelFilterObserver =
-                new TabGroupModelFilterObserver() {
+        mTabGroupObserver =
+                new TabGroupObserver() {
                     @Override
-                    public void didMoveTabOutOfGroup(Tab movedTab, int prevFilterIndex) {
+                    public void didMoveTabOutOfGroup(Tab movedTab, Token oldTabGroupId) {
                         resetTabStrip();
                     }
 
@@ -336,15 +358,13 @@ public class TabGroupUiMediator implements BackPressHandler {
                     }
                 };
 
-        assumeNonNull(tabModelSelector.getTabGroupModelFilter(false))
-                .addTabGroupObserver(mTabGroupModelFilterObserver);
-        assumeNonNull(tabModelSelector.getTabGroupModelFilter(true))
-                .addTabGroupObserver(mTabGroupModelFilterObserver);
+        tabModelSelector.getModel(false).addTabGroupObserver(mTabGroupObserver);
+        tabModelSelector.getModel(true).addTabGroupObserver(mTabGroupObserver);
 
-        mOmniboxFocusObserver = isFocus -> resetTabStrip();
+        mOmniboxFocusObserver = _ -> resetTabStrip();
         mOmniboxFocusStateSupplier.addSyncObserverAndPostIfNonNull(mOmniboxFocusObserver);
 
-        tabModelSelector.addTabGroupModelFilterObserver(mTabModelObserver);
+        tabModelSelector.addObserverToAllModels(mTabModelObserver);
         mTabModelSelector
                 .getCurrentTabModelSupplier()
                 .addSyncObserverAndPostIfNonNull(mCurrentTabModelObserver);
@@ -363,14 +383,16 @@ public class TabGroupUiMediator implements BackPressHandler {
         resetTabStrip();
 
         mHandleBackPressChangedSupplier = handleBackPressChangedSupplier;
+        mDialogBackPressObserver = mHandleBackPressChangedSupplier::set;
         if (mTabGridDialogControllerSupplier != null) {
             mTabGridDialogControllerSupplier.onAvailable(
-                    controller -> {
-                        controller
-                                .getHandleBackPressChangedSupplier()
-                                .addSyncObserverAndPostIfNonNull(
-                                        mHandleBackPressChangedSupplier::set);
-                    });
+                    mCallbackController.makeCancelable(
+                            controller -> {
+                                NonNullObservableSupplier<Boolean> supplier =
+                                        controller.getHandleBackPressChangedSupplier();
+                                supplier.addSyncObserverAndPostIfNonNull(mDialogBackPressObserver);
+                                mDialogBackPressSupplier = supplier;
+                            }));
         }
     }
 
@@ -397,7 +419,7 @@ public class TabGroupUiMediator implements BackPressHandler {
 
     private void setupToolbarButtons() {
         View.OnClickListener showGroupDialogOnClickListener =
-                view -> {
+                _ -> {
                     // Don't handle taps until fully visible and done animating.
                     @Nullable DialogController controller = getTabGridDialogControllerIfExists();
                     if (controller != null && controller.getShowingOrAnimationSupplier().get()) {
@@ -410,24 +432,24 @@ public class TabGroupUiMediator implements BackPressHandler {
                     // Ensure the current tab has a thumbnail.
                     mTabContentManager.cacheTabThumbnail(currentTab);
 
-                    mResetHandler.resetGridWithListOfTabs(getTabsToShowForId(currentTab.getId()));
+                    mResetHandler.resetGridWithListOfTabs(getTabsInGroup(currentTab));
                     RecordUserAction.record("TabGroup.ExpandedFromStrip.TabGridDialog");
                 };
         mModel.set(SHOW_GROUP_DIALOG_ON_CLICK_LISTENER, showGroupDialogOnClickListener);
 
         View.OnClickListener newTabButtonOnClickListener =
-                view -> {
+                _ -> {
                     Tab currentTab = mTabModelSelector.getCurrentTab();
                     assumeNonNull(currentTab);
-                    List<Tab> relatedTabs = getTabsToShowForId(currentTab.getId());
+                    List<Tab> tabsInGroup = getTabsInGroup(currentTab);
 
-                    assert relatedTabs.size() > 0;
+                    assert !tabsInGroup.isEmpty();
 
                     Profile currentTabProfile = currentTab.getProfile();
                     UrlConstantResolver urlConstantResolver =
                             UrlConstantResolverFactory.getForProfile(currentTabProfile);
 
-                    Tab parentTabToAttach = relatedTabs.get(relatedTabs.size() - 1);
+                    Tab parentTabToAttach = tabsInGroup.get(tabsInGroup.size() - 1);
                     mTabCreatorManager
                             .getTabCreator(currentTab.isIncognito())
                             .createNewTab(
@@ -435,7 +457,9 @@ public class TabGroupUiMediator implements BackPressHandler {
                                     TabLaunchType.FROM_TAB_GROUP_UI,
                                     parentTabToAttach);
                     RecordUserAction.record(
-                            "MobileNewTabOpened." + TabGroupUiCoordinator.COMPONENT_NAME);
+                            "MobileNewTabOpened."
+                                    + TabUiMetricsHelper.getComponentNameForMetrics(
+                                            TabComponentId.TAB_STRIP));
                 };
         mModel.set(NEW_TAB_BUTTON_ON_CLICK_LISTENER, newTabButtonOnClickListener);
     }
@@ -456,7 +480,7 @@ public class TabGroupUiMediator implements BackPressHandler {
         hideTabGridDialog();
         updateTabGroupIdForShareByTab(tab);
         assert tab.getTabGroupId() != null;
-        List<Tab> listOfTabs = getTabsToShowForId(tab.getId());
+        List<Tab> listOfTabs = getTabsInGroup(tab);
         mResetHandler.resetStripWithListOfTabs(listOfTabs);
         mCurrentTabGroupId = tab.getTabGroupId();
 
@@ -465,7 +489,7 @@ public class TabGroupUiMediator implements BackPressHandler {
                     @Nullable Tab currentTab = mTabModelSelector.getCurrentTab();
                     if (currentTab == null) return 0;
 
-                    return getTabsToShowForId(currentTab.getId()).indexOf(currentTab);
+                    return Math.max(0, getCurrentModel().getIndexOfTabInGroup(currentTab));
                 });
         mVisibilityController.setBottomControlsVisible(true);
     }
@@ -481,13 +505,13 @@ public class TabGroupUiMediator implements BackPressHandler {
     private void resetTabStrip() {
         if (!mTabModelSelector.isTabStateInitialized()) return;
 
-        if (mIsShowingHub || mOmniboxFocusStateSupplier.get()) {
+        if (mIsShowingHub || mIsToolbarSwipeActive || mOmniboxFocusStateSupplier.get()) {
             hideTabStrip();
             return;
         }
 
         Tab tab = mTabModelSelector.getCurrentTab();
-        if (tab == null || !getCurrentTabGroupModelFilter().isTabInTabGroup(tab)) {
+        if (tab == null || !getCurrentModel().isTabInTabGroup(tab)) {
             hideTabStrip();
         } else {
             showTabStrip(tab);
@@ -528,18 +552,12 @@ public class TabGroupUiMediator implements BackPressHandler {
         }
     }
 
-    /**
-     * Get a list of tabs to show based on a tab ID. When tab group is enabled, it will return all
-     * tabs that are in the same group with target tab.
-     *
-     * @param id The ID of the tab that will be used to decide the list of tabs to show.
-     */
-    private List<Tab> getTabsToShowForId(int id) {
-        return getCurrentTabGroupModelFilter().getRelatedTabList(id);
+    private List<Tab> getTabsInGroup(Tab tab) {
+        return getCurrentModel().getTabsInGroup(tab.getTabGroupId());
     }
 
-    private TabGroupModelFilter getCurrentTabGroupModelFilter() {
-        return assumeNonNull(mTabModelSelector.getCurrentTabGroupModelFilter());
+    private TabModel getCurrentModel() {
+        return mTabModelSelector.getCurrentModel();
     }
 
     private void onTokenComponentChange(Object ignored) {
@@ -555,18 +573,10 @@ public class TabGroupUiMediator implements BackPressHandler {
         mOnSnapshotTokenChange.onResult(token);
     }
 
-    public boolean onBackPressed() {
-        @Nullable DialogController controller = getTabGridDialogControllerIfExists();
-        return controller != null ? controller.handleBackPressed() : false;
-    }
-
     @Override
     public @BackPressResult int handleBackPress() {
         @Nullable DialogController controller = getTabGridDialogControllerIfExists();
-        if (controller != null) {
-            return controller.handleBackPress();
-        }
-        return BackPressResult.FAILURE;
+        return controller != null ? controller.handleBackPress() : BackPressResult.FAILURE;
     }
 
     @Override
@@ -577,13 +587,11 @@ public class TabGroupUiMediator implements BackPressHandler {
     @SuppressWarnings("NullAway")
     public void destroy() {
         if (mTabModelSelector != null) {
-            mTabModelSelector.removeTabGroupModelFilterObserver(mTabModelObserver);
+            mTabModelSelector.removeObserverFromAllModels(mTabModelObserver);
             mTabModelSelector.getCurrentTabModelSupplier().removeObserver(mCurrentTabModelObserver);
-            if (mTabGroupModelFilterObserver != null) {
-                assumeNonNull(mTabModelSelector.getTabGroupModelFilter(false))
-                        .removeTabGroupObserver(mTabGroupModelFilterObserver);
-                assumeNonNull(mTabModelSelector.getTabGroupModelFilter(true))
-                        .removeTabGroupObserver(mTabGroupModelFilterObserver);
+            if (mTabGroupObserver != null) {
+                mTabModelSelector.getModel(false).removeTabGroupObserver(mTabGroupObserver);
+                mTabModelSelector.getModel(true).removeTabGroupObserver(mTabGroupObserver);
             }
         }
 
@@ -609,8 +617,12 @@ public class TabGroupUiMediator implements BackPressHandler {
                     .removeObserver(mOnGroupMembersChanged);
             mTransitiveSharedGroupObserver.destroy();
         }
-        mChildTokenSupplier.removeObserver(mOnTokenComponentChange);
-        mWidthPxSupplier.removeObserver(mOnTokenComponentChange);
+        if (mDialogBackPressSupplier != null) {
+            mDialogBackPressSupplier.removeObserver(mDialogBackPressObserver);
+            mDialogBackPressSupplier = null;
+        }
+        mChildTokenSupplier.removeObserver(mOnChildTokenChange);
+        mWidthPxSupplier.removeObserver(mOnWidthChange);
         mThemeColorProvider.removeThemeColorObserver(mThemeColorObserver);
         mThemeColorProvider.removeTintObserver(mTintObserver);
     }

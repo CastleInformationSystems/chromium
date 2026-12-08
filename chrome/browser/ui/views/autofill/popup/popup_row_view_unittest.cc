@@ -8,11 +8,8 @@
 #include <optional>
 #include <utility>
 
-#include "base/functional/callback.h"
-#include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ui/autofill/mock_autofill_popup_controller.h"
 #include "chrome/browser/ui/views/autofill/popup/mock_accessibility_selection_delegate.h"
@@ -34,14 +31,21 @@
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "ui/accessibility/ax_enums.mojom-shared.h"
+#include "ui/accessibility/ax_node_data.h"
 #include "ui/compositor/canvas_painter.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/range/range.h"
+#include "ui/views/accessibility/ax_update_notifier.h"
 #include "ui/views/accessibility/view_accessibility.h"
-#include "ui/views/controls/label.h"
+#include "ui/views/controls/focus_ring.h"
+#include "ui/views/controls/link.h"
+#include "ui/views/controls/styled_label.h"
+#include "ui/views/test/ax_event_counter.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_utils.h"
 
@@ -82,12 +86,12 @@ class PopupRowViewTest : public ChromeViewsTestBase {
   void ShowView(int line_number,
                 bool has_control,
                 bool is_acceptable = true,
-                SuggestionType type = SuggestionType::kAddressEntry) {
+                SuggestionType type = SuggestionType::kPasswordEntry) {
     std::vector<Suggestion> suggestions(line_number + 1, Suggestion(type));
     suggestions[line_number].type = type;
     suggestions[line_number].acceptability =
-        is_acceptable ? Suggestion::Acceptability::kAcceptable
-                      : Suggestion::Acceptability::kUnacceptable;
+        is_acceptable ? Suggestion::Acceptability::kSelectableAndAcceptable
+                      : Suggestion::Acceptability::kSelectableButUnacceptable;
     suggestions[line_number].main_text = Suggestion::Text(u"Suggestion");
     if (has_control) {
       suggestions[line_number].children = {Suggestion(type)};
@@ -281,6 +285,19 @@ TEST_F(PopupRowViewTest, SetSelectedCellVerifiesArgumentsNoControl) {
   EXPECT_FALSE(row_view().GetSelectedCell().has_value());
 }
 
+TEST_F(PopupRowViewTest, SetSelectedCellIgnoresUnselectableSuggestions) {
+  Suggestion suggestion(u"Source attribution",
+                        SuggestionType::kAtMemorySourceAttribution);
+  suggestion.acceptability =
+      Suggestion::Acceptability::kUnselectableAndUnacceptable;
+  ShowView(/*line_number=*/0, {suggestion});
+  EXPECT_FALSE(row_view().GetSelectedCell().has_value());
+
+  EXPECT_CALL(a11y_selection_delegate(), NotifyAXSelection).Times(0);
+  row_view().SetSelectedCell(CellType::kContent);
+  EXPECT_FALSE(row_view().GetSelectedCell().has_value());
+}
+
 TEST_F(PopupRowViewTest, SetSelectedCellVerifiesArgumentsWithControl) {
   ShowView(/*line_number=*/0, /*has_control=*/true);
   ASSERT_TRUE(row_view().GetExpandChildSuggestionsView());
@@ -455,6 +472,17 @@ TEST_F(PopupRowViewTest,
   generator().ClickLeftButton();
 }
 
+TEST_F(PopupRowViewTest, DatalistEntriesDoNotIgnoreInitialHoverClick) {
+  ShowView(/*line_number=*/0, /*has_control=*/false,
+           /*is_acceptable=*/true, SuggestionType::kDatalistEntry);
+
+  generator().MoveMouseTo(
+      row_view().GetContentView().GetBoundsInScreen().CenterPoint());
+  Paint();
+  EXPECT_CALL(controller(), AcceptSuggestion);
+  generator().ClickLeftButton();
+}
+
 TEST_F(PopupRowViewTest, NoCrashOnMouseAcceptingWithInvalidatedController) {
   EXPECT_CALL(controller(), ShouldIgnoreMouseObservedOutsideItemBoundsCheck())
       .WillOnce(Return(true));
@@ -520,44 +548,49 @@ struct PosInSetTestdata {
   int set_index;
 };
 
-const PosInSetTestdata kPosInSetTestcases[] = {
-    PosInSetTestdata{
-        .types = {SuggestionType::kAddressEntry, SuggestionType::kAddressEntry,
-                  SuggestionType::kSeparator, SuggestionType::kManageAddress},
-        .line_number = 1,
-        .set_size = 3,
-        .set_index = 2,
-    },
-    PosInSetTestdata{
-        .types = {SuggestionType::kPasswordEntry,
-                  SuggestionType::kAccountStoragePasswordEntry,
-                  SuggestionType::kSeparator,
-                  SuggestionType::kAllSavedPasswordsEntry},
-        .line_number = 0,
-        .set_size = 3,
-        .set_index = 1,
-    },
-    PosInSetTestdata{
-        .types = {SuggestionType::kAddressEntry, SuggestionType::kAddressEntry,
-                  SuggestionType::kSeparator, SuggestionType::kManageAddress},
-        .line_number = 3,
-        .set_size = 3,
-        .set_index = 3,
-    },
-    PosInSetTestdata{
-        .types = {SuggestionType::kAutocompleteEntry,
-                  SuggestionType::kAutocompleteEntry,
-                  SuggestionType::kAutocompleteEntry},
-        .line_number = 1,
-        .set_size = 3,
-        .set_index = 2,
-    },
-    PosInSetTestdata{
-        .types = {SuggestionType::kComposeResumeNudge},
-        .line_number = 0,
-        .set_size = 1,
-        .set_index = 1,
-    }};
+std::vector<PosInSetTestdata> GetPosInSetTestcases() {
+  return {
+      PosInSetTestdata{
+          .types = {SuggestionType::kAddressEntry,
+                    SuggestionType::kAddressEntry, SuggestionType::kSeparator,
+                    SuggestionType::kManageAddress},
+          .line_number = 1,
+          .set_size = 3,
+          .set_index = 2,
+      },
+      PosInSetTestdata{
+          .types = {SuggestionType::kPasswordEntry,
+                    SuggestionType::kAccountStoragePasswordEntry,
+                    SuggestionType::kSeparator,
+                    SuggestionType::kAllSavedPasswordsEntry},
+          .line_number = 0,
+          .set_size = 3,
+          .set_index = 1,
+      },
+      PosInSetTestdata{
+          .types = {SuggestionType::kAddressEntry,
+                    SuggestionType::kAddressEntry, SuggestionType::kSeparator,
+                    SuggestionType::kManageAddress},
+          .line_number = 3,
+          .set_size = 3,
+          .set_index = 3,
+      },
+      PosInSetTestdata{
+          .types = {SuggestionType::kAutocompleteEntry,
+                    SuggestionType::kAutocompleteEntry,
+                    SuggestionType::kAutocompleteEntry},
+          .line_number = 1,
+          .set_size = 3,
+          .set_index = 2,
+      },
+      PosInSetTestdata{
+          .types = {SuggestionType::kComposeResumeNudge},
+          .line_number = 0,
+          .set_size = 1,
+          .set_index = 1,
+      },
+  };
+}
 
 class PopupRowPosInSetViewTest
     : public PopupRowViewTest,
@@ -587,7 +620,7 @@ TEST_P(PopupRowPosInSetViewTest, All) {
 
 INSTANTIATE_TEST_SUITE_P(All,
                          PopupRowPosInSetViewTest,
-                         ::testing::ValuesIn(kPosInSetTestcases));
+                         ::testing::ValuesIn(GetPosInSetTestcases()));
 
 class PopupRowViewAcceptGuardEnabledTest : public PopupRowViewTest {
  public:
@@ -647,6 +680,11 @@ TEST_F(PopupRowViewAcceptGuardEnabledTest,
 }
 #endif  // !BUILDFLAG(IS_MAC)
 
+// TODO(crbug.com/500960278): Test case is flaky on macOS runners (frequently
+// running into timeout).
+#if !BUILDFLAG(IS_MAC)
+// Tests that a suggestion can be selected as soon as the row has been visible
+// for 500ms.
 TEST_F(PopupRowViewAcceptGuardEnabledTest,
        SuggestionIsAcceptedIfVisibleLongEnough) {
   base::HistogramTester histogram_tester;
@@ -665,6 +703,93 @@ TEST_F(PopupRowViewAcceptGuardEnabledTest,
 
   histogram_tester.ExpectUniqueSample(
       "Autofill.AcceptedSuggestionDesktopRowViewVisibleEnough", 1, 1);
+}
+#endif  // !BUILDFLAG(IS_MAC)
+
+TEST_F(PopupRowViewTest, AutofillAiSourceAttributionLinkFocusNavigation) {
+  Suggestion suggestion(
+      u"From Gemini and connected apps · Gmail\u00A0[1]\u00A0[2]",
+      SuggestionType::kAutofillAiSourceAttribution);
+  suggestion.icon = Suggestion::Icon::kSpark;
+  suggestion.acceptability =
+      Suggestion::Acceptability::kSelectableButUnacceptable;
+  suggestion.payload = Suggestion::AutofillAiPayload(
+      EntityInstance::EntityId("test-guid"),
+      {Suggestion::PersonalContextSourceCitation(
+           GURL("https://mail.google.com/1"), gfx::Range(39, 42),
+           u"Gmail source 1"),
+       Suggestion::PersonalContextSourceCitation(
+           GURL("https://mail.google.com/2"), gfx::Range(43, 46),
+           u"Gmail source 2")});
+
+  ShowView(/*line_number=*/0, {suggestion});
+
+  std::vector<views::Link*> links;
+  for (views::View* child : row_view().GetContentView().children()) {
+    if (views::StyledLabel* styled_label =
+            views::AsViewClass<views::StyledLabel>(child)) {
+      for (views::View* label_child : styled_label->children()) {
+        if (views::Link* link = views::AsViewClass<views::Link>(label_child)) {
+          links.push_back(link);
+        }
+      }
+    }
+  }
+  ASSERT_EQ(links.size(), 2u);
+  views::Link* link1 = links[0];
+  views::Link* link2 = links[1];
+  EXPECT_EQ(link1->GetViewAccessibility().GetCachedName(), u"Gmail source 1");
+  EXPECT_EQ(link2->GetViewAccessibility().GetCachedName(), u"Gmail source 2");
+
+  views::test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
+
+  // Selecting `CellType::kContent` marks the row selected for a11y and no link
+  // is focused.
+  EXPECT_CALL(a11y_selection_delegate(), NotifyAXSelection(Ref(row_view())));
+  row_view().SetSelectedCell(CellType::kContent);
+  EXPECT_FALSE(views::FocusRing::Get(link1)->ShouldPaintForTesting());
+  EXPECT_FALSE(views::FocusRing::Get(link2)->ShouldPaintForTesting());
+
+  // Pressing `VKEY_RIGHT` focuses [1] and fires a focus event on `link1`.
+  EXPECT_CALL(a11y_selection_delegate(), NotifyAXSelection(Ref(*link1)));
+  EXPECT_TRUE(SimulateKeyPress(ui::VKEY_RIGHT));
+  EXPECT_TRUE(views::FocusRing::Get(link1)->ShouldPaintForTesting());
+  EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kFocus, link1), 1);
+
+  // Pressing `VKEY_RIGHT` again focuses [2] and fires a focus event on `link2`.
+  EXPECT_CALL(a11y_selection_delegate(), NotifyAXSelection(Ref(*link2)));
+  EXPECT_TRUE(SimulateKeyPress(ui::VKEY_RIGHT));
+  EXPECT_FALSE(views::FocusRing::Get(link1)->ShouldPaintForTesting());
+  EXPECT_TRUE(views::FocusRing::Get(link2)->ShouldPaintForTesting());
+  EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kFocus, link2), 1);
+
+  // Pressing `VKEY_RIGHT` at the last link returns false and keeps [2] focused.
+  EXPECT_FALSE(SimulateKeyPress(ui::VKEY_RIGHT));
+
+  // Pressing `VKEY_LEFT` moves back to [1].
+  EXPECT_CALL(a11y_selection_delegate(), NotifyAXSelection(Ref(*link1)));
+  EXPECT_TRUE(SimulateKeyPress(ui::VKEY_LEFT));
+  EXPECT_TRUE(views::FocusRing::Get(link1)->ShouldPaintForTesting());
+  EXPECT_FALSE(views::FocusRing::Get(link2)->ShouldPaintForTesting());
+  EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kFocus, link1), 2);
+
+  // Pressing `VKEY_LEFT` again returns focus to the row.
+  EXPECT_CALL(a11y_selection_delegate(), NotifyAXSelection(Ref(row_view())));
+  EXPECT_TRUE(SimulateKeyPress(ui::VKEY_LEFT));
+  EXPECT_FALSE(views::FocusRing::Get(link1)->ShouldPaintForTesting());
+  ui::AXNodeData row_node_data;
+  row_view().GetViewAccessibility().GetAccessibleNodeData(&row_node_data);
+  EXPECT_TRUE(
+      row_node_data.GetBoolAttribute(ax::mojom::BoolAttribute::kSelected));
+
+  // Pressing `VKEY_LEFT` when no link is focused returns false.
+  EXPECT_FALSE(SimulateKeyPress(ui::VKEY_LEFT));
+
+  // Pressing `VKEY_RETURN` when a citation link is focused activates the link.
+  EXPECT_CALL(a11y_selection_delegate(), NotifyAXSelection(Ref(*link1)));
+  EXPECT_TRUE(SimulateKeyPress(ui::VKEY_RIGHT));
+  EXPECT_CALL(controller(), GetWebContents()).WillOnce(Return(nullptr));
+  EXPECT_TRUE(SimulateKeyPress(ui::VKEY_RETURN));
 }
 
 }  // namespace

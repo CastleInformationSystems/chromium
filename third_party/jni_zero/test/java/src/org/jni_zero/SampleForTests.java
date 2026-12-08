@@ -175,6 +175,10 @@ class SampleForTests {
     // ---------------------------------------------------------------------------------------------
     // Java fields which are accessed from C++ code only must be annotated with @AccessedByNative to
     // prevent them being eliminated when unreferenced code is stripped.
+    @AccessedByNative
+    private static @JniType("std::string") String sJavaStringField = "initial";
+
+    @AccessedByNative private final boolean mFinalField = true;
     @AccessedByNative private int mJavaField;
 
     // This "struct" will be created by the native side using |createInnerStructA|,
@@ -191,7 +195,7 @@ class SampleForTests {
             mString = s;
         }
 
-        @CalledByNative("InnerStructA")
+        @CalledByNative
         private static InnerStructA create(long l, int i, String s) {
             return new InnerStructA(l, i, s);
         }
@@ -230,12 +234,12 @@ class SampleForTests {
             mValue = v;
         }
 
-        @CalledByNative("InnerStructB")
+        @CalledByNative
         private long getKey() {
             return mKey;
         }
 
-        @CalledByNative("InnerStructB")
+        @CalledByNative
         private String getValue() {
             return mValue;
         }
@@ -308,7 +312,7 @@ class SampleForTests {
         long init(
                 SampleForTests caller,
                 String param,
-                @JniType("jni_zero::ByteArrayView") byte[] bytes,
+                byte[] bytes,
                 @JniType("jni_zero::tests::CPPClass*") SampleForTests convertedType,
                 @JniType("std::vector") SampleForTests[] nonConvertedArray);
 

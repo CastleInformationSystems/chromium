@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "ash/constants/ash_policy_pref_names.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "base/functional/bind.h"
 #include "base/i18n/time_formatting.h"
@@ -28,7 +30,7 @@
 #include "chrome/browser/ash/policy/server_backed_state/server_backed_state_keys_broker.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/common/pref_names.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
@@ -65,7 +67,6 @@ constexpr int kMaxAttemptsForTesting = 10;
 
 using base::test::RunOnceCallback;
 using testing::DoAll;
-using testing::InvokeWithoutArgs;
 using testing::Return;
 
 class MockStateKeyBroker : public ServerBackedStateKeysBroker {
@@ -202,6 +203,10 @@ AutoEnrollmentState ToState(Error error) {
   return base::unexpected(error);
 }
 
+PrefService* local_state() {
+  return TestingBrowserProcess::GetGlobal()->local_state();
+}
+
 }  // namespace
 
 class EnrollmentStateFetcherTest : public testing::Test {
@@ -219,7 +224,6 @@ class EnrollmentStateFetcherTest : public testing::Test {
     command_line_.GetProcessCommandLine()->AppendSwitchASCII(
         ash::switches::kEnterpriseEnableUnifiedStateDetermination,
         AutoEnrollmentTypeChecker::kUnifiedStateDeterminationAlways);
-    RegisterLocalState(local_state_.registry());
 
     statistics_provider_.SetMachineStatistic(ash::system::kSerialNumberKey,
                                              kTestSerialNumber);
@@ -230,7 +234,7 @@ class EnrollmentStateFetcherTest : public testing::Test {
   AutoEnrollmentState FetchEnrollmentState() {
     base::test::TestFuture<AutoEnrollmentState> future;
     auto fetcher = EnrollmentStateFetcher::Create(
-        future.GetCallback(), &local_state_,
+        future.GetCallback(), local_state(),
         base::BindRepeating(&CreateRlweClientForTesting, psm_test_case_),
         fake_dm_service_.get(), shared_url_loader_factory_, &state_key_broker_,
         &device_settings_service_,
@@ -243,8 +247,8 @@ class EnrollmentStateFetcherTest : public testing::Test {
   void ExpectOwnershipCheck(base::TimeDelta time = base::TimeDelta()) {
     EXPECT_CALL(device_settings_service_, GetOwnershipStatusAsync)
         .WillOnce(DoAll(
-            InvokeWithoutArgs(
-                [=, this]() { task_environment_.AdvanceClock(time); }),
+
+            [=, this]() { task_environment_.AdvanceClock(time); },
             RunOnceCallback<0>(
                 ash::DeviceSettingsService::OwnershipStatus::kOwnershipNone)));
   }
@@ -260,8 +264,8 @@ class EnrollmentStateFetcherTest : public testing::Test {
     if (AutoEnrollmentTypeChecker::AreFREStateKeysSupported()) {
       EXPECT_CALL(state_key_broker_, RequestStateKeys)
           .WillOnce(DoAll(
-              InvokeWithoutArgs(
-                  [=, this]() { task_environment_.AdvanceClock(time); }),
+
+              [=, this]() { task_environment_.AdvanceClock(time); },
               RunOnceCallback<0>(std::vector<std::string>{kTestStateKey})));
       EXPECT_CALL(state_key_broker_, error_type)
           .WillOnce(Return(ServerBackedStateKeysBroker::ErrorType::kNoError));
@@ -274,9 +278,7 @@ class EnrollmentStateFetcherTest : public testing::Test {
     EXPECT_CALL(job_creation_handler_,
                 OnJobCreation(
                     JobWithPsmRlweRequest(WithOprfRequestFor(&psm_test_case_))))
-        .WillOnce(DoAll(InvokeWithoutArgs([=, this]() {
-                          task_environment_.AdvanceClock(time);
-                        }),
+        .WillOnce(DoAll([=, this]() { task_environment_.AdvanceClock(time); },
                         fake_dm_service_->SendJobOKAsync(
                             CreatePsmOprfResponse(psm_test_case_))));
   }
@@ -289,9 +291,7 @@ class EnrollmentStateFetcherTest : public testing::Test {
     EXPECT_CALL(job_creation_handler_,
                 OnJobCreation(JobWithPsmRlweRequest(
                     WithQueryRequestFor(&psm_test_case_))))
-        .WillOnce(DoAll(InvokeWithoutArgs([=, this]() {
-                          task_environment_.AdvanceClock(time);
-                        }),
+        .WillOnce(DoAll([=, this]() { task_environment_.AdvanceClock(time); },
                         fake_dm_service_->SendJobOKAsync(response)));
   }
 
@@ -301,9 +301,7 @@ class EnrollmentStateFetcherTest : public testing::Test {
     EXPECT_CALL(job_creation_handler_,
                 OnJobCreation(JobWithStateRequest(
                     GetTestStateKey(), kTestSerialNumber, kTestBrandCode)))
-        .WillOnce(DoAll(InvokeWithoutArgs([=, this]() {
-                          task_environment_.AdvanceClock(time);
-                        }),
+        .WillOnce(DoAll([=, this]() { task_environment_.AdvanceClock(time); },
                         fake_dm_service_->SendJobOKAsync(response)));
   }
 
@@ -328,7 +326,6 @@ class EnrollmentStateFetcherTest : public testing::Test {
 
   content::BrowserTaskEnvironment task_environment_;
   base::test::ScopedCommandLine command_line_;
-  TestingPrefServiceSimple local_state_;
   ash::system::ScopedFakeStatisticsProvider statistics_provider_;
   ash::ScopedStubInstallAttributes install_attributes_;
   MockStateKeyBroker state_key_broker_;
@@ -354,15 +351,16 @@ TEST_F(EnrollmentStateFetcherTest, RegisterPrefs) {
 
   const base::Value* value;
   auto defaults = registry->defaults();
-  ASSERT_TRUE(defaults->GetValue(prefs::kServerBackedDeviceState, &value));
+  ASSERT_TRUE(defaults->GetValue(ash::prefs::kServerBackedDeviceState, &value));
   ASSERT_TRUE(value->is_dict());
   EXPECT_TRUE(value->GetDict().empty());
-  ASSERT_TRUE(defaults->GetValue(prefs::kEnrollmentPsmResult, &value));
+  ASSERT_TRUE(defaults->GetValue(ash::prefs::kEnrollmentPsmResult, &value));
   EXPECT_EQ(value->GetInt(), -1);
   ASSERT_TRUE(
-      defaults->GetValue(prefs::kEnrollmentPsmDeterminationTime, &value));
+      defaults->GetValue(ash::prefs::kEnrollmentPsmDeterminationTime, &value));
   EXPECT_EQ(value->GetString(), "0");
-  ASSERT_TRUE(defaults->GetValue(prefs::kEnrollmentRecoveryRequired, &value));
+  ASSERT_TRUE(
+      defaults->GetValue(ash::prefs::kEnrollmentRecoveryRequired, &value));
   EXPECT_EQ(value->GetBool(), false);
 }
 
@@ -425,14 +423,9 @@ TEST_F(EnrollmentStateFetcherTest, OwnershipUnknown) {
       .WillOnce(RunOnceCallback<0>(
           ash::DeviceSettingsService::OwnershipStatus::kOwnershipUnknown));
 
-  // In case of unknown ownership, we continue with state determination:
-  psm_test_case_ = psm::testing::LoadTestCase(/*is_member=*/false);
-  ExpectOprfRequest();
-  ExpectQueryRequest();
-
   const AutoEnrollmentState state = FetchEnrollmentState();
 
-  EXPECT_EQ(state, AutoEnrollmentResult::kNoEnrollment);
+  EXPECT_EQ(state, AutoEnrollmentResult::kDeviceAlreadyOwned);
 }
 
 TEST_F(EnrollmentStateFetcherTest, StateKeysMissingDueToCommunicationError) {
@@ -553,7 +546,7 @@ TEST_F(EnrollmentStateFetcherTest, FailToCreateQueryRequest) {
           CreatePsmOprfResponse(psm_test_case_)));
   base::test::TestFuture<AutoEnrollmentState> future;
   auto fetcher = EnrollmentStateFetcher::Create(
-      future.GetCallback(), &local_state_,
+      future.GetCallback(), local_state(),
       base::BindRepeating(
           [](private_membership::rlwe::RlweUseCase use_case,
              const private_membership::rlwe::RlwePlaintextId& plaintext_id) {
@@ -696,7 +689,7 @@ TEST_F(EnrollmentStateFetcherTest, NoEnrollment) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kNoEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   EXPECT_TRUE(device_state.empty());
 }
 
@@ -748,7 +741,7 @@ TEST_F(EnrollmentStateFetcherTest, PackagedLicenseWithoutEnrollment) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kNoEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   EXPECT_FALSE(device_state.FindString(kDeviceStateMode));
   ASSERT_TRUE(device_state.FindBool(kDeviceStatePackagedLicense));
   EXPECT_EQ(*device_state.FindBool(kDeviceStatePackagedLicense), true);
@@ -778,7 +771,7 @@ TEST_F(EnrollmentStateFetcherTest, InitialEnrollmentEnforced) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateInitialModeEnrollmentEnforced);
@@ -815,7 +808,7 @@ TEST_F(EnrollmentStateFetcherTest, InitialEnrollmentDisabled) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kDisabled);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateModeDisabled);
@@ -851,7 +844,7 @@ TEST_F(EnrollmentStateFetcherTest, ZTEWithPackagedEnterpriseLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateInitialModeEnrollmentZeroTouch);
@@ -886,7 +879,7 @@ TEST_F(EnrollmentStateFetcherTest, ZTEWithEducationLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindBool(kDeviceStatePackagedLicense));
   EXPECT_EQ(*device_state.FindBool(kDeviceStatePackagedLicense), false);
   ASSERT_TRUE(device_state.FindString(kDeviceStateLicenseType));
@@ -917,7 +910,7 @@ TEST_F(EnrollmentStateFetcherTest, ZTEWithTerminalLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateLicenseType));
   EXPECT_EQ(*device_state.FindString(kDeviceStateLicenseType),
             kDeviceStateLicenseTypeTerminal);
@@ -946,7 +939,7 @@ TEST_F(EnrollmentStateFetcherTest, ZTEWithUnspecifiedUpgrade) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateAssignedUpgradeType));
   EXPECT_TRUE(
       device_state.FindString(kDeviceStateAssignedUpgradeType)->empty());
@@ -975,7 +968,7 @@ TEST_F(EnrollmentStateFetcherTest, ZTEWithChromeEnterpriseUpgrade) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateAssignedUpgradeType));
   EXPECT_EQ(*device_state.FindString(kDeviceStateAssignedUpgradeType),
             kDeviceStateAssignedUpgradeTypeChromeEnterprise);
@@ -1004,7 +997,7 @@ TEST_F(EnrollmentStateFetcherTest, ZTEWithKioskAndSignageUpgrade) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateAssignedUpgradeType));
   EXPECT_EQ(*device_state.FindString(kDeviceStateAssignedUpgradeType),
             kDeviceStateAssignedUpgradeTypeKiosk);
@@ -1029,7 +1022,7 @@ TEST_F(EnrollmentStateFetcherTest, ReEnrollmentRequested) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateRestoreModeReEnrollmentRequested);
@@ -1061,7 +1054,7 @@ TEST_F(EnrollmentStateFetcherTest, ReEnrollmentEnforced) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateRestoreModeReEnrollmentEnforced);
@@ -1088,7 +1081,7 @@ TEST_F(EnrollmentStateFetcherTest, ReEnrollmentDisabled) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kDisabled);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateModeDisabled);
@@ -1120,7 +1113,7 @@ TEST_F(EnrollmentStateFetcherTest, AutoREWithPerpetualLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateRestoreModeReEnrollmentZeroTouch);
@@ -1149,7 +1142,7 @@ TEST_F(EnrollmentStateFetcherTest, AutoREWithUndefinedLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateLicenseType));
   EXPECT_TRUE(device_state.FindString(kDeviceStateLicenseType)->empty());
 }
@@ -1174,7 +1167,7 @@ TEST_F(EnrollmentStateFetcherTest, AutoREWithAnnualLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateLicenseType));
   EXPECT_EQ(*device_state.FindString(kDeviceStateLicenseType),
             kDeviceStateLicenseTypeEnterprise);
@@ -1200,7 +1193,7 @@ TEST_F(EnrollmentStateFetcherTest, AutoREWithKioskLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateLicenseType));
   EXPECT_EQ(*device_state.FindString(kDeviceStateLicenseType),
             kDeviceStateLicenseTypeTerminal);
@@ -1226,7 +1219,7 @@ TEST_F(EnrollmentStateFetcherTest, AutoREWithPackagedLicense) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateLicenseType));
   EXPECT_EQ(*device_state.FindString(kDeviceStateLicenseType),
             kDeviceStateLicenseTypeEnterprise);
@@ -1270,7 +1263,7 @@ TEST_F(EnrollmentStateFetcherTest,
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   ASSERT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateInitialModeTokenEnrollment);
@@ -1296,7 +1289,7 @@ TEST_F(EnrollmentStateFetcherTest,
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   ASSERT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateInitialModeTokenEnrollment);
@@ -1318,7 +1311,7 @@ TEST_F(EnrollmentStateFetcherTest,
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   ASSERT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateInitialModeTokenEnrollment);
@@ -1371,7 +1364,7 @@ TEST_F(EnrollmentStateFetcherTest,
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   ASSERT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateInitialModeTokenEnrollment);
@@ -1420,7 +1413,7 @@ TEST_P(EnrollmentStateFetcherTestP, ReEnrollmentRequested) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateRestoreModeReEnrollmentRequested);
@@ -1452,7 +1445,7 @@ TEST_P(EnrollmentStateFetcherTestP, ReEnrollmentEnforced) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kEnrollment);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateRestoreModeReEnrollmentEnforced);
@@ -1479,7 +1472,7 @@ TEST_P(EnrollmentStateFetcherTestP, ReEnrollmentDisabled) {
 
   EXPECT_EQ(state, AutoEnrollmentResult::kDisabled);
   const base::DictValue& device_state =
-      local_state_.GetDict(prefs::kServerBackedDeviceState);
+      local_state()->GetDict(ash::prefs::kServerBackedDeviceState);
   ASSERT_TRUE(device_state.FindString(kDeviceStateMode));
   EXPECT_EQ(*device_state.FindString(kDeviceStateMode),
             kDeviceStateModeDisabled);

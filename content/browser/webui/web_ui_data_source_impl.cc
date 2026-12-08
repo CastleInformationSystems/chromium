@@ -7,7 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <iterator>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,6 +19,7 @@
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/strings/string_util.h"
@@ -82,7 +85,7 @@ void GetDataResourceBytesOnWorkerThread(
           base::BindOnce(
               [](int resource_id, URLDataSource::GotDataCallback callback) {
                 ContentClient* content_client = GetContentClient();
-                DCHECK(content_client);
+                CHECK(content_client, base::NotFatalUntil::M158);
                 std::move(callback).Run(
                     content_client->GetDataResourceBytes(resource_id));
               },
@@ -180,13 +183,22 @@ class WebUIDataSourceImpl::InternalDataSource : public URLDataSource {
   std::string GetCrossOriginResourcePolicy() override {
     return parent_->corp_value_;
   }
+  std::string GetAccessControlAllowOriginForOrigin(
+      const std::string& origin) override {
+    if (parent_->access_control_allow_all_origins_) {
+      return "*";
+    }
+    url::Origin parsed_origin = url::Origin::Create(GURL(origin));
+    if (!parsed_origin.opaque() &&
+        parent_->access_control_allow_origins_.contains(parsed_origin)) {
+      return origin;
+    }
+    return URLDataSource::GetAccessControlAllowOriginForOrigin(origin);
+  }
   bool ShouldDenyXFrameOptions() override {
     return parent_->deny_xframe_options_;
   }
   bool ShouldServeMimeTypeAsContentTypeHeader() override { return true; }
-  const ui::TemplateReplacements* GetReplacements() override {
-    return &parent_->replacements_;
-  }
   bool ShouldReplaceI18nInJS() override {
     return parent_->ShouldReplaceI18nInJS();
   }
@@ -228,6 +240,7 @@ WebUIDataSourceImpl::~WebUIDataSourceImpl() = default;
 
 void WebUIDataSourceImpl::AddString(std::string_view name,
                                     std::u16string_view value) {
+  CHECK(!resources_frozen_);
   // TODO(dschuyler): Share only one copy of these strings.
   localized_strings_.Set(name, value);
   replacements_[std::string(name)] = base::UTF16ToUTF8(value);
@@ -235,11 +248,13 @@ void WebUIDataSourceImpl::AddString(std::string_view name,
 
 void WebUIDataSourceImpl::AddString(std::string_view name,
                                     std::string_view value) {
+  CHECK(!resources_frozen_);
   localized_strings_.Set(name, value);
   replacements_[std::string(name)] = value;
 }
 
 void WebUIDataSourceImpl::AddLocalizedString(std::string_view name, int ids) {
+  CHECK(!resources_frozen_);
   std::string utf8_str =
       base::UTF16ToUTF8(GetContentClient()->GetLocalizedString(ids));
   localized_strings_.Set(name, utf8_str);
@@ -248,18 +263,21 @@ void WebUIDataSourceImpl::AddLocalizedString(std::string_view name, int ids) {
 
 void WebUIDataSourceImpl::AddLocalizedStrings(
     base::span<const webui::LocalizedString> strings) {
+  CHECK(!resources_frozen_);
   for (const auto& str : strings)
     AddLocalizedString(str.name, str.id);
 }
 
 void WebUIDataSourceImpl::AddLocalizedStrings(
     const base::DictValue& localized_strings) {
+  CHECK(!resources_frozen_);
   localized_strings_.Merge(localized_strings.Clone());
   ui::TemplateReplacementsFromDictionaryValue(localized_strings,
                                               &replacements_);
 }
 
 void WebUIDataSourceImpl::AddBoolean(std::string_view name, bool value) {
+  CHECK(!resources_frozen_);
   localized_strings_.Set(name, value);
   // TODO(dschuyler): Change name of |localized_strings_| to |load_time_data_|
   // or similar. These values haven't been found as strings for
@@ -269,33 +287,57 @@ void WebUIDataSourceImpl::AddBoolean(std::string_view name, bool value) {
 }
 
 void WebUIDataSourceImpl::AddInteger(std::string_view name, int32_t value) {
+  CHECK(!resources_frozen_);
   localized_strings_.Set(name, value);
 }
 
 void WebUIDataSourceImpl::AddDouble(std::string_view name, double value) {
+  CHECK(!resources_frozen_);
   localized_strings_.Set(name, value);
 }
 
 void WebUIDataSourceImpl::UseStringsJs() {
+  CHECK(!resources_frozen_);
   use_strings_js_ = true;
 }
 
 void WebUIDataSourceImpl::AddResourcePath(std::string_view path,
                                           int resource_id) {
-  path_to_idr_map_[std::string(path)] = resource_id;
+  CHECK(!resources_frozen_);
+  path_to_idr_map_.insert_or_assign(path, resource_id);
 }
 
 void WebUIDataSourceImpl::AddResourcePaths(
     base::span<const webui::ResourcePath> paths) {
-  for (const auto& resource : paths) {
-    AddResourcePath(resource.path, resource.id);
+  CHECK(!resources_frozen_);
+  if (paths.empty()) {
+    return;
+  }
+
+  using ResourceMap = base::flat_map<std::string, int>;
+  ResourceMap::container_type entries;
+  auto existing = std::move(path_to_idr_map_).extract();
+  // Leave room for the common SetDefaultResource() call after a bulk add.
+  entries.reserve(existing.size() + paths.size() + 1);
+
+  // A flat_map keeps the first of a set of duplicate keys. Adding the new
+  // batch in reverse, ahead of the existing entries, therefore preserves
+  // AddResourcePath()'s last-write-wins behavior.
+  for (const auto& resource : std::views::reverse(paths)) {
+    entries.emplace_back(resource.path, resource.id);
+  }
+  entries.insert(entries.end(), std::make_move_iterator(existing.begin()),
+                 std::make_move_iterator(existing.end()));
+  path_to_idr_map_ = ResourceMap(std::move(entries));
+
 #if BUILDFLAG(LOAD_WEBUI_FROM_DISK)
+  for (const auto& resource : paths) {
     if (load_from_disk_ && resource.filepath.has_value()) {
       CHECK(strlen(resource.filepath.value()) > 0u);
       idr_to_file_map_[resource.id] = resource.filepath.value();
     }
-#endif  // BUILDFLAG(LOAD_WEBUI_FROM_DISK)
   }
+#endif  // BUILDFLAG(LOAD_WEBUI_FROM_DISK)
 }
 
 void WebUIDataSourceImpl::SetDefaultResource(int resource_id) {
@@ -305,6 +347,7 @@ void WebUIDataSourceImpl::SetDefaultResource(int resource_id) {
 void WebUIDataSourceImpl::SetRequestFilter(
     const ShouldHandleRequestCallback& should_handle_request_callback,
     const HandleRequestCallback& handle_request_callback) {
+  CHECK(!resources_frozen_);
   CHECK(!should_handle_request_callback_);
   CHECK(!filter_callback_);
   should_handle_request_callback_ = should_handle_request_callback;
@@ -318,22 +361,41 @@ bool WebUIDataSourceImpl::IsWebUIDataSourceImpl() const {
 void WebUIDataSourceImpl::OverrideContentSecurityPolicy(
     network::mojom::CSPDirectiveName directive,
     const std::string& value) {
+  CHECK(!resources_frozen_);
   csp_overrides_.insert_or_assign(directive, value);
 }
 
 void WebUIDataSourceImpl::OverrideCrossOriginOpenerPolicy(
     const std::string& value) {
+  CHECK(!resources_frozen_);
   coop_value_ = value;
 }
 
 void WebUIDataSourceImpl::OverrideCrossOriginEmbedderPolicy(
     const std::string& value) {
+  CHECK(!resources_frozen_);
   coep_value_ = value;
 }
 
 void WebUIDataSourceImpl::OverrideCrossOriginResourcePolicy(
     const std::string& value) {
+  CHECK(!resources_frozen_);
   corp_value_ = value;
+}
+
+void WebUIDataSourceImpl::SetAllowAllOrigins(bool allow_all_origins) {
+  CHECK(!resources_frozen_);
+  access_control_allow_all_origins_ = allow_all_origins;
+}
+
+void WebUIDataSourceImpl::AddAccessControlAllowOrigin(
+    const url::Origin& origin) {
+  CHECK(!resources_frozen_);
+  CHECK(!origin.opaque())
+      << "Opaque origins cannot be uniquely allowlisted. For sandboxed WebUI "
+         "frames, allow the precursor origin instead; for arbitrary opaque "
+         "origins, use SetAllowAllOrigins(true).";
+  access_control_allow_origins_.insert(origin);
 }
 
 void WebUIDataSourceImpl::DisableTrustedTypesCSP() {
@@ -347,6 +409,7 @@ void WebUIDataSourceImpl::DisableTrustedTypesCSP() {
 }
 
 void WebUIDataSourceImpl::AddFrameAncestor(const GURL& frame_ancestor) {
+  CHECK(!resources_frozen_);
   // Do not allow a wildcard to be a frame ancestor or it will allow any website
   // to embed the WebUI.
   CHECK(frame_ancestor.SchemeIs(kChromeUIScheme) ||
@@ -355,11 +418,17 @@ void WebUIDataSourceImpl::AddFrameAncestor(const GURL& frame_ancestor) {
 }
 
 void WebUIDataSourceImpl::DisableDenyXFrameOptions() {
+  CHECK(!resources_frozen_);
   deny_xframe_options_ = false;
 }
 
 void WebUIDataSourceImpl::EnableReplaceI18nInJS() {
+  CHECK(!resources_frozen_);
   should_replace_i18n_in_js_ = true;
+}
+
+const ui::TemplateReplacements* WebUIDataSourceImpl::GetReplacements() const {
+  return &replacements_;
 }
 
 void WebUIDataSourceImpl::EnsureLoadTimeDataDefaultsAdded() {
@@ -367,9 +436,10 @@ void WebUIDataSourceImpl::EnsureLoadTimeDataDefaultsAdded() {
     return;
 
   add_load_time_data_defaults_ = false;
-  std::string locale = GetContentClient()->browser()->GetApplicationLocale();
+  const base::i18n::LanguageTag locale =
+      GetContentClient()->browser()->GetApplicationLocale();
   base::DictValue defaults;
-  webui::SetLoadTimeDataDefaults(locale, &defaults);
+  webui::SetLoadTimeDataDefaults(std::string(locale.tag_string()), &defaults);
   AddLocalizedStrings(defaults);
 }
 
@@ -403,12 +473,14 @@ url::Origin WebUIDataSourceImpl::GetOrigin() {
 
 void WebUIDataSourceImpl::SetResourcePathToResponse(std::string_view path,
                                                     std::string_view content) {
+  CHECK(!resources_frozen_);
   CHECK(path != kStringsJsPath);
   path_to_response_map_[std::string(path)] = std::string(content);
 }
 
 void WebUIDataSourceImpl::PopulateWebUIResources(
     base::flat_map<std::string, std::string>& resource_map) const {
+  resources_frozen_ = true;
   CHECK(!resource_map.contains(kStringsJsPath));
   for (const auto& [path, content] : path_to_response_map_) {
     resource_map[path] = content;
@@ -424,6 +496,7 @@ void WebUIDataSourceImpl::PopulateWebUIResources(
 }
 
 void WebUIDataSourceImpl::SetSupportedScheme(std::string_view scheme) {
+  CHECK(!resources_frozen_);
   CHECK(!supported_scheme_.has_value());
 
   supported_scheme_ = scheme;
@@ -535,8 +608,9 @@ void WebUIDataSourceImpl::SendLocalizedStringsAsJSON(
       base::MakeRefCounted<base::RefCountedString>(std::move(template_data)));
 }
 
-const base::DictValue* WebUIDataSourceImpl::GetLocalizedStrings() const {
-  return &localized_strings_;
+const base::DictValue& WebUIDataSourceImpl::GetLocalizedStringsForTesting()
+    const {
+  return localized_strings_;
 }
 
 bool WebUIDataSourceImpl::ShouldReplaceI18nInJS() const {
@@ -544,7 +618,7 @@ bool WebUIDataSourceImpl::ShouldReplaceI18nInJS() const {
 }
 
 int WebUIDataSourceImpl::URLToIdrOrDefault(const GURL& url) const {
-  const std::string path(url.path().substr(1));
+  const std::string_view path = url.path().substr(1);
   auto it = path_to_idr_map_.find(path);
   if (it != path_to_idr_map_.end())
     return it->second;

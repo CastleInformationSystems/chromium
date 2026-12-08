@@ -8,11 +8,13 @@
 #include <utility>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest-death-test.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/numeric/int128.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
+#include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl_bigint.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_internals.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_test_sequence_callback.h"
@@ -397,8 +399,10 @@ TEST(NativeValueTraitsImplTest, IDLBigint) {
 template <typename Arr>
 v8::Local<Arr> MakeArray(v8::Isolate* isolate, size_t size) {
   auto arr = Arr::New(isolate, size);
-  v8::MemorySpan<uint8_t> span(static_cast<uint8_t*>(arr->Data()),
-                               arr->ByteLength());
+  // SAFETY: `v8::[Shared]ArrayBuffer::New` ensures that using `arr->Data()`
+  // and `arr->ByteLength()` below is safe.
+  auto span = UNSAFE_BUFFERS(base::span<uint8_t>(
+      static_cast<uint8_t*>(arr->Data()), arr->ByteLength()));
   std::iota(span.begin(), span.end(), 0);
   return arr;
 }
@@ -482,22 +486,51 @@ TEST(NativeValueTraitsImplTest, PassAsSpanDataView) {
                   scope.GetIsolate(), 0, subarray, exception_state)
                   .as_span(),
               testing::IsEmpty());
+}
 
-  v8::Local<v8::Object> v8_object = EvaluateScriptForObject(scope, R"(
-        (function() {
-          const arr = new ArrayBuffer(8, {maxByteLength: 8});
-          const view = new Uint8Array(arr);
+TEST(NativeValueTraitsImplTest, PassAsSpanResizable) {
+  test::TaskEnvironment task_environment;
+  V8TestingScope scope;
 
-          for (let i = 0; i < 8; ++i) view[i] = i;
-          arr.resize(4);
-          return view;
-        })()
-      )");
+  {
+    v8::Local<v8::Object> v8_object = EvaluateScriptForObject(scope, R"(
+        new ArrayBuffer(8, {maxByteLength: 8});
+    )");
 
-  EXPECT_THAT(NativeValueTraits<PassAsSpanShared>::ArgumentValue(
-                  scope.GetIsolate(), 0, v8_object, exception_state)
-                  .as_span(),
-              testing::ElementsAre(0, 1, 2, 3));
+    ASSERT_TRUE(v8_object->IsArrayBuffer());
+    EXPECT_TRUE(v8_object.As<v8::ArrayBuffer>()->IsResizableByUserJavaScript());
+    DummyExceptionStateForTesting exception_state;
+    std::ignore = NativeValueTraits<PassAsSpanShared>::ArgumentValue(
+        scope.GetIsolate(), 0, v8_object, exception_state);
+    EXPECT_TRUE(exception_state.HadException());
+  }
+  {
+    v8::Local<v8::Object> v8_object = EvaluateScriptForObject(scope, R"(
+        new Uint8Array(new ArrayBuffer(8, {maxByteLength: 8}));
+    )");
+
+    ASSERT_TRUE(v8_object->IsArrayBufferView());
+    EXPECT_TRUE(v8_object.As<v8::ArrayBufferView>()
+                    ->GetBuffer()
+                    ->IsResizableByUserJavaScript());
+    DummyExceptionStateForTesting exception_state;
+    std::ignore = NativeValueTraits<PassAsSpanShared>::ArgumentValue(
+        scope.GetIsolate(), 0, v8_object, exception_state);
+    EXPECT_TRUE(exception_state.HadException());
+  }
+  {
+    v8::Local<v8::Object> v8_object = EvaluateScriptForObject(scope, R"(
+        new SharedArrayBuffer(8, {maxByteLength: 8});
+    )");
+
+    ASSERT_TRUE(v8_object->IsSharedArrayBuffer());
+    EXPECT_TRUE(v8_object.As<v8::SharedArrayBuffer>()
+                    ->IsResizableByUserJavaScript());
+    DummyExceptionStateForTesting exception_state;
+    std::ignore = NativeValueTraits<PassAsSpanShared>::ArgumentValue(
+        scope.GetIsolate(), 0, v8_object, exception_state);
+    EXPECT_TRUE(exception_state.HadException());
+  }
 }
 
 TEST(NativeValueTraitsImplTest, PassAsSpanInlineStorage) {
@@ -550,6 +583,42 @@ TEST(NativeValueTraitsImplTest, PassAsSpanMissingOpt) {
                     scope.GetIsolate(), 0, v8::Undefined(scope.GetIsolate()),
                     exception_state),
                 testing::Eq(std::nullopt));
+  }
+}
+
+TEST(NativeValueTraitsImplTest, IDLOptionalObject) {
+  test::TaskEnvironment task_environment;
+  V8TestingScope scope;
+  v8::Isolate* isolate = scope.GetIsolate();
+  {
+    NonThrowableExceptionState exception_state;
+    ScriptObject result =
+        NativeValueTraits<IDLOptional<IDLObject>>::ArgumentValue(
+            isolate, 0, v8::Undefined(isolate), exception_state);
+    EXPECT_TRUE(result.IsEmpty());
+  }
+  {
+    NonThrowableExceptionState exception_state;
+    v8::Local<v8::Object> object = v8::Object::New(isolate);
+    ScriptObject result =
+        NativeValueTraits<IDLOptional<IDLObject>>::ArgumentValue(
+            isolate, 0, object, exception_state);
+    ASSERT_FALSE(result.IsEmpty());
+    EXPECT_EQ(result.V8Object(), object);
+  }
+  {
+    DummyExceptionStateForTesting exception_state;
+    ScriptObject result =
+        NativeValueTraits<IDLOptional<IDLObject>>::ArgumentValue(
+            isolate, 0, v8::Null(isolate), exception_state);
+    EXPECT_TRUE(exception_state.HadException());
+    EXPECT_TRUE(result.IsEmpty());
+  }
+  {
+    DummyExceptionStateForTesting exception_state;
+    NativeValueTraits<IDLOptional<IDLObject>>::ArgumentValue(
+        isolate, 0, v8::Number::New(isolate, 42), exception_state);
+    EXPECT_TRUE(exception_state.HadException());
   }
 }
 
@@ -754,12 +823,12 @@ TEST(NativeValueTraitsImplTest, PassAsSpanSequenceOfUnrestricted) {
                            std::numeric_limits<double>::infinity(), 42));
 }
 
-using PassAsSpanWithReentry =
-    PassAsSpan<PassAsSpanMarkerBase::Flags::kSupportReentry, void>;
+using PassAsSpanWithDetachCheck =
+    PassAsSpan<PassAsSpanMarkerBase::Flags::kPerformDetachCheck, void>;
 
 template <typename T>
-using TypedPassAsSpanWithReentry =
-    PassAsSpan<PassAsSpanMarkerBase::Flags::kSupportReentry, T>;
+using TypedPassAsSpanWithDetachCheck =
+    PassAsSpan<PassAsSpanMarkerBase::Flags::kPerformDetachCheck, T>;
 
 TEST(NativeValueTraitsImplTest, TypedPassAsSpanDetach) {
   test::TaskEnvironment task_environment;
@@ -770,32 +839,34 @@ TEST(NativeValueTraitsImplTest, TypedPassAsSpanDetach) {
     v8::Local<v8::Object> v8_object = EvaluateScriptForObject(scope, R"(
         self.arrbuf = new Uint8Array(10000).fill(42).buffer;
     )");
-    auto converted = NativeValueTraits<PassAsSpanWithReentry>::ArgumentValue(
-        scope.GetIsolate(), 0, v8_object, exception_state);
+    auto converted =
+        NativeValueTraits<PassAsSpanWithDetachCheck>::ArgumentValue(
+            scope.GetIsolate(), 0, v8_object, exception_state);
 
     EvaluateScriptForObject(scope, "self.arrbuf.transfer(0)");
-    EXPECT_THAT(converted.as_span(), testing::Contains(42).Times(10000));
+    EXPECT_THAT(converted.as_span(), testing::IsEmpty());
   }
   {
     v8::Local<v8::Object> v8_object = EvaluateScriptForObject(scope, R"(
         self.arr1 = new Uint8Array(10000).fill(42);
     )");
-    auto converted = NativeValueTraits<PassAsSpanWithReentry>::ArgumentValue(
-        scope.GetIsolate(), 0, v8_object, exception_state);
+    auto converted =
+        NativeValueTraits<PassAsSpanWithDetachCheck>::ArgumentValue(
+            scope.GetIsolate(), 0, v8_object, exception_state);
 
     EvaluateScriptForObject(scope, "self.arr1.buffer.transfer(0)");
-    EXPECT_THAT(converted.as_span(), testing::Contains(42).Times(10000));
+    EXPECT_THAT(converted.as_span(), testing::IsEmpty());
   }
   {
     v8::Local<v8::Object> v8_object = EvaluateScriptForObject(scope, R"(
         self.arr2 = new Uint16Array(10000).fill(42);
     )");
     auto converted =
-        NativeValueTraits<TypedPassAsSpanWithReentry<uint16_t>>::ArgumentValue(
-            scope.GetIsolate(), 0, v8_object, exception_state);
+        NativeValueTraits<TypedPassAsSpanWithDetachCheck<uint16_t>>::
+            ArgumentValue(scope.GetIsolate(), 0, v8_object, exception_state);
 
     EvaluateScriptForObject(scope, "self.arr2.buffer.transfer(0)");
-    EXPECT_THAT(converted.as_span(), testing::Contains(42).Times(10000));
+    EXPECT_THAT(converted.as_span(), testing::IsEmpty());
   }
 }
 

@@ -31,16 +31,18 @@ base::OnceClosure PuffOperation(
     base::RepeatingCallback<void(ComponentState)> state_tracker,
     const std::string& old_hash,
     const std::string& output_hash,
+    bool is_foreground,
     const base::FilePath& patch_file,
     base::OnceCallback<void(base::expected<base::FilePath, CategorizedError>)>
         callback) {
   base::MakeRefCounted<DeltaPatchOperation>(
       crx_cache, event_adder, state_tracker, old_hash,
       base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE |
-          base::File::FLAG_WIN_EXCLUSIVE_WRITE,
+          base::File::FLAG_WIN_EXCLUSIVE_WRITE | base::File::FLAG_NO_FOLLOW,
       output_hash, puffin::P_OK, patch_file, protocol_request::kEventPuff,
-      std::move(callback))
-      ->Operation(base::BindOnce(&Patcher::PatchPuffPatch, patcher));
+      is_foreground, std::move(callback))
+      ->Operation(
+          base::BindOnce(&Patcher::PatchPuffPatch, patcher, is_foreground));
   return base::DoNothing();
 }
 

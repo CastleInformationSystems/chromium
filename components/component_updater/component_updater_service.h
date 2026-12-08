@@ -15,7 +15,9 @@
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/time/time.h"
 #include "base/version.h"
+#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "components/update_client/update_client.h"
 
@@ -68,8 +70,8 @@ struct ComponentInfo {
                 const std::string& cohort_id);
   ComponentInfo(const ComponentInfo& other);
   ComponentInfo& operator=(const ComponentInfo& other);
-  ComponentInfo(ComponentInfo&& other);
-  ComponentInfo& operator=(ComponentInfo&& other);
+  ComponentInfo(ComponentInfo&& other) noexcept;
+  ComponentInfo& operator=(ComponentInfo&& other) noexcept;
   ~ComponentInfo();
 
   std::string id;
@@ -96,8 +98,8 @@ struct ComponentRegistration {
       bool allow_updates);
   ComponentRegistration(const ComponentRegistration& other);
   ComponentRegistration& operator=(const ComponentRegistration& other);
-  ComponentRegistration(ComponentRegistration&& other);
-  ComponentRegistration& operator=(ComponentRegistration&& other);
+  ComponentRegistration(ComponentRegistration&& other) noexcept;
+  ComponentRegistration& operator=(ComponentRegistration&& other) noexcept;
   ~ComponentRegistration();
 
   std::string app_id;
@@ -199,6 +201,20 @@ class ComponentUpdateService {
   virtual bool GetComponentDetails(const std::string& id,
                                    CrxUpdateItem* item) const = 0;
 
+  // Cancels the update of the component with the given `id`, whether the
+  // update is queued or in progress. Other components in the same update task
+  // are not affected. A download in progress is aborted; an update that is
+  // past the point where it can be cancelled runs to completion. The component
+  // ends in `ComponentState::kUpdateError` with `ServiceError::CANCELLED`.
+  // Returns true if an active or queued update for `id` was found.
+  virtual bool Cancel(const std::string& id) = 0;
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  // Runs local loop delaying the caller's execution until all the registered
+  // required components are up to date.
+  virtual void EnsureRequiredComponentsReady(base::TimeDelta timeout) = 0;
+#endif
+  virtual void Stop() = 0;
+
  private:
   friend class screen_ai::ScreenAIDownloaderNonChromeOS;
   friend class speech::SodaInstallerImpl;
@@ -222,7 +238,7 @@ class OnDemandUpdater {
   friend class OnDemandTester;
   friend class policy::ComponentUpdaterPolicyTest;
   friend class ::ComponentsHandler;
-  friend class OptimizationGuideOnDeviceModelInstallerPolicy;
+  friend class OnDeviceModelUpdater;
   friend class ::PluginObserver;
   friend class SwReporterOnDemandFetcher;
   friend class SodaComponentInstallerPolicy;
@@ -236,6 +252,9 @@ class OnDemandUpdater {
   friend class CrOSComponentInstaller;
 #endif  // BUILDFLAG(IS_CHROMEOS)
   friend class IwaKeyDistributionComponentInstallerPolicy;
+  friend class PlatformRuntimeComponentInstallerPolicy;
+  friend void UpdateAIEmbeddingsComponentOnDemand(Priority priority,
+                                                  Callback callback);
 
   // Triggers an update check for a component. |id| is a value
   // returned by GetCrxComponentID(). If an update for this component is already
@@ -248,11 +267,14 @@ class OnDemandUpdater {
                               Callback callback) = 0;
 };
 
-// Creates the component updater.
+// Creates the component updater. If `update_checks_disabled` is true,
+// components can be registered but are never checked for updates, neither
+// periodically nor on demand.
 std::unique_ptr<ComponentUpdateService> ComponentUpdateServiceFactory(
     scoped_refptr<Configurator> config,
     std::unique_ptr<UpdateScheduler> scheduler,
-    const std::string& brand);
+    const std::string& brand,
+    bool update_checks_disabled = false);
 
 // Register prefs required by the component update service.
 void RegisterComponentUpdateServicePrefs(PrefRegistrySimple* registry);

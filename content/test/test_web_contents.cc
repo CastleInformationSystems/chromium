@@ -23,6 +23,7 @@
 #include "content/browser/renderer_host/render_view_host_impl.h"
 #include "content/browser/site_instance_impl.h"
 #include "content/common/render_message_filter.mojom.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/preload_pipeline_info.h"
 #include "content/public/common/referrer_type_converters.h"
 #include "content/public/common/url_utils.h"
@@ -37,6 +38,7 @@
 #include "third_party/blink/public/common/page_state/page_state.h"
 #include "third_party/blink/public/mojom/security_context/insecure_request_policy.mojom.h"
 #include "third_party/blink/public/mojom/speculation_rules/speculation_rules.mojom-shared.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/page_transition_types.h"
 
 namespace content {
@@ -155,9 +157,13 @@ int TestWebContents::GetCurrentlyPlayingVideoCount() const {
 }
 
 void TestWebContents::SetTabSwitchStartTime(base::TimeTicks start_time,
-                                            bool destination_is_loaded) {
+                                            bool destination_is_loaded,
+                                            bool had_saved_frame_at_start,
+                                            bool destination_is_frozen) {
   tab_switch_start_time_ = start_time;
-  WebContentsImpl::SetTabSwitchStartTime(start_time, destination_is_loaded);
+  WebContentsImpl::SetTabSwitchStartTime(start_time, destination_is_loaded,
+                                         had_saved_frame_at_start,
+                                         destination_is_frozen);
 }
 
 const std::string& TestWebContents::GetSaveFrameHeaders() {
@@ -221,7 +227,8 @@ void TestWebContents::TestSetFaviconURL(
 
 void TestWebContents::TestUpdateFaviconURL(
     const std::vector<blink::mojom::FaviconURLPtr>& favicon_urls) {
-  GetPrimaryMainFrame()->UpdateFaviconURL(mojo::Clone(favicon_urls));
+  GetPrimaryMainFrame()->UpdateFaviconURL(
+      mojo::Clone(favicon_urls), blink::mojom::FaviconUpdateReason::kPageLoad);
 }
 
 void TestWebContents::SetLastCommittedURL(const GURL& url) {
@@ -273,7 +280,12 @@ void TestWebContents::TestDidFailLoadWithError(const GURL& url,
 }
 
 void TestWebContents::TestDidFirstVisuallyNonEmptyPaint() {
-  OnFirstVisuallyNonEmptyPaint(GetPrimaryPage());
+  // Call through PageImpl::OnFirstVisuallyNonEmptyPaint() (matching
+  // RenderFrameHostImpl::DidFirstVisuallyNonEmptyPaint() in production) so
+  // `PageImpl::did_first_visually_non_empty_paint_` is set to true (updating
+  // `WebContents::CompletedFirstVisuallyNonEmptyPaint()`) before delegating
+  // to `WebContentsImpl::OnFirstVisuallyNonEmptyPaint()` to notify observers.
+  GetPrimaryPage().OnFirstVisuallyNonEmptyPaint();
 }
 
 bool TestWebContents::CrossProcessNavigationPending() {
@@ -377,6 +389,11 @@ void TestWebContents::SetOriginalOpener(WebContents* opener) {
       static_cast<WebContentsImpl*>(opener)->GetPrimaryFrameTree().root());
 }
 
+void TestWebContents::SetOriginalWindowOpenDisposition(
+    ui::mojom::WindowOpenDisposition disposition) {
+  original_window_open_disposition_ = disposition;
+}
+
 void TestWebContents::SetIsCrashed(base::TerminationStatus status,
                                    int error_code) {
   SetPrimaryMainFrameProcessStatus(status, error_code);
@@ -387,7 +404,7 @@ void TestWebContents::AddPendingContents(
     const GURL& target_url) {
   // This is normally only done in WebContentsImpl::CreateNewWindow.
   GlobalRoutingID key(
-      contents->GetRenderViewHost()->GetProcess()->GetDeprecatedID(),
+      contents->GetRenderViewHost()->GetProcess()->GetID(),
       contents->GetRenderViewHost()->GetWidget()->GetRoutingID());
   AddWebContentsDestructionObserver(contents.get());
   pending_contents_[key] = CreatedWindow(std::move(contents), target_url);
@@ -398,7 +415,7 @@ FrameTree* TestWebContents::CreateNewWindow(
     const mojom::CreateNewWindowParams& params,
     bool is_new_browsing_instance,
     bool has_user_gesture,
-    SessionStorageNamespace* session_storage_namespace) {
+    SessionStorageNamespaceHandle* session_storage_namespace) {
   return nullptr;
 }
 
@@ -408,20 +425,21 @@ RenderWidgetHostImpl* TestWebContents::CreateNewPopupWidget(
     mojo::PendingAssociatedReceiver<blink::mojom::PopupWidgetHost>
         blink_popup_widget_host,
     mojo::PendingAssociatedReceiver<blink::mojom::WidgetHost> blink_widget_host,
-    mojo::PendingAssociatedRemote<blink::mojom::Widget> blink_widget) {
+    mojo::PendingAssociatedRemote<blink::mojom::Widget> blink_widget,
+    GlobalRenderFrameHostId creator_frame_id) {
   return nullptr;
 }
 
 WebContents* TestWebContents::ShowCreatedWindow(
     RenderFrameHostImpl* opener,
     int route_id,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture) {
   return nullptr;
 }
 
-void TestWebContents::ShowCreatedWidget(int process_id,
+void TestWebContents::ShowCreatedWidget(ChildProcessId process_id,
                                         int route_id,
                                         const gfx::Rect& initial_rect,
                                         const gfx::Rect& initial_anchor_rect) {}
@@ -645,6 +663,12 @@ void TestWebContents::SetCurrentlyPlayingVideoCount(int count) {
   playing_video_count_ = count;
 }
 
+void TestWebContents::SetHasPictureInPictureDocument(
+    bool has_picture_in_picture_document) {
+  WebContentsImpl::SetHasPictureInPictureDocument(
+      has_picture_in_picture_document);
+}
+
 void TestWebContents::OnIgnoredUIEvent() {
   ignored_ui_event_called_ = true;
 }
@@ -658,6 +682,11 @@ void TestWebContents::GetRenderWidgetHostAtPointAsynchronously(
     const gfx::PointF& point,
     base::OnceCallback<void(base::WeakPtr<RenderWidgetHostViewBase>,
                             std::optional<gfx::PointF>)> callback) {
+  if (!root_view) {
+    std::move(callback).Run(nullptr, std::nullopt);
+    return;
+  }
+
   // If defer flag is disabled, call base implementation synchronously.
   if (!defer_get_render_widget_host_at_point_) {
     WebContentsImpl::GetRenderWidgetHostAtPointAsynchronously(

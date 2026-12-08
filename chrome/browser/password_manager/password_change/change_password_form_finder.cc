@@ -6,21 +6,22 @@
 
 #include "base/barrier_closure.h"
 #include "base/check.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+#include "chrome/browser/password_manager/password_change/annotated_page_content_capturer.h"
 #include "chrome/browser/password_manager/password_change/button_click_helper.h"
-#include "chrome/browser/password_manager/password_change/change_password_form_waiter.h"
 #include "chrome/browser/password_manager/password_change/model_quality_logs_uploader.h"
+#include "chrome/browser/password_manager/password_change/password_change_logging_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/optimization_guide/core/model_quality/model_execution_logging_wrappers.h"
 #include "components/optimization_guide/proto/features/password_change_submission.pb.h"
 #include "components/password_manager/core/browser/browser_save_password_progress_logger.h"
-#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form_manager.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "content/public/browser/web_contents.h"
@@ -29,6 +30,10 @@ namespace {
 
 using Logger = password_manager::BrowserSavePasswordProgressLogger;
 using PageType = optimization_guide::proto::OpenFormResponseData::PageType;
+using password_change::LogBoolean;
+using password_change::LogMessage;
+using password_change::LogNumber;
+using password_change::LogResponse;
 
 constexpr optimization_guide::proto::PasswordChangeRequest::FlowStep
     kOpenFormFlowStep = optimization_guide::proto::PasswordChangeRequest::
@@ -42,28 +47,11 @@ blink::mojom::AIPageContentOptionsPtr GetAIPageContentOptions() {
   // WebContents where password change is happening is hidden, and renderer
   // won't capture a snapshot unless it becomes visible again or
   // on_critical_path is set to true.
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::
-              kUseActionablesForImprovedPasswordChange)) {
-    return optimization_guide::ActionableAIPageContentOptions(
-        /*on_critical_path =*/true);
-  }
-  return optimization_guide::DefaultAIPageContentOptions(
-      /*on_critical_path =*/true);
-}
-
-std::unique_ptr<Logger> GetLoggerIfAvailable(
-    password_manager::PasswordManagerClient* client) {
-  if (!client) {
-    return nullptr;
-  }
-
-  autofill::LogManager* log_manager = client->GetCurrentLogManager();
-  if (log_manager && log_manager->IsLoggingActive()) {
-    return std::make_unique<Logger>(log_manager);
-  }
-
-  return nullptr;
+  blink::mojom::AIPageContentOptionsPtr options =
+      optimization_guide::ActionableAIPageContentOptions(
+          /*on_critical_path =*/true);
+  options->include_same_site_only = true;
+  return options;
 }
 
 password_manager::PasswordFormManager* LogPasswordFormDetectedMetric(
@@ -92,29 +80,26 @@ ChangePasswordFormFinder::ChangePasswordFormFinder(
     content::WebContents* web_contents,
     password_manager::PasswordManagerClient* client,
     ModelQualityLogsUploader* logs_uploader,
-    ChangePasswordFormWaiter::PasswordFormFoundCallback success_callback,
+    SuccessCallback success_callback,
     FailureCallback failure_callback)
     : creation_time_(base::Time::Now()),
       web_contents_(web_contents),
       client_(client),
       logs_uploader_(logs_uploader) {
   // Record metrics if form has been detected and the time it took.
-  success_callback_ = base::BindOnce(&LogPasswordFormDetectedMetric, creation_time_)
-                  .Then(std::move(success_callback));
+  success_callback_ =
+      base::BindOnce(&LogPasswordFormDetectedMetric, creation_time_)
+          .Then(std::move(success_callback));
   failure_callback_ =
       base::BindOnce(&LogFormNotFoundMetric).Then(std::move(failure_callback));
   CHECK(logs_uploader_);
-  capture_annotated_page_content_ =
-      base::BindOnce(&optimization_guide::GetAIPageContent, web_contents,
-                     GetAIPageContentOptions());
+
   form_waiter_ =
       ChangePasswordFormWaiter::Builder(
           web_contents_, client_,
-          base::BindOnce(&ChangePasswordFormFinder::OnFormFoundInitially,
+          base::BindOnce(&ChangePasswordFormFinder::OnInitialFormWaitingResult,
                          weak_ptr_factory_.GetWeakPtr()))
-          .SetTimeoutCallback(
-              base::BindOnce(&ChangePasswordFormFinder::OnFormNotFoundInitially,
-                             weak_ptr_factory_.GetWeakPtr()))
+          .EnableTimeout()
           .IgnoreHiddenForms()
           .Build();
 
@@ -123,49 +108,41 @@ ChangePasswordFormFinder::ChangePasswordFormFinder(
                                       weak_ptr_factory_.GetWeakPtr()));
 }
 
-ChangePasswordFormFinder::ChangePasswordFormFinder(
-    base::PassKey<class ChangePasswordFormFinderTest>,
-    content::WebContents* web_contents,
-    password_manager::PasswordManagerClient* client,
-    ModelQualityLogsUploader* logs_uploader,
-    ChangePasswordFormWaiter::PasswordFormFoundCallback success_callback,
-    FailureCallback failure_callback,
-    base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>
-        capture_annotated_page_content)
-    : ChangePasswordFormFinder(web_contents,
-                               client,
-                               logs_uploader,
-                               std::move(success_callback),
-                               std::move(failure_callback)) {
-  capture_annotated_page_content_ = std::move(capture_annotated_page_content);
-}
-
 ChangePasswordFormFinder::~ChangePasswordFormFinder() {
+  if (form_waiter_) {
+    logs_uploader_->RecordDiscardedForms(form_waiter_->GetDiscardedForms());
+  }
   logs_uploader_->SetStepDuration(kOpenFormFlowStep,
                                   base::Time::Now() - creation_time_);
 }
 
-void ChangePasswordFormFinder::OnFormNotFoundInitially() {
-  if (auto logger = GetLoggerIfAvailable(client_)) {
-    logger->LogBoolean(
-        Logger::STRING_PASSWORD_CHANGE_INITIAL_FORM_WAITING_RESULT, false);
-  }
+void ChangePasswordFormFinder::OnInitialFormWaitingResult(
+    ChangePasswordFormWaiter::Result result) {
+  form_waiter_.reset();
+  logs_uploader_->RecordDiscardedForms(result.discarded_forms);
 
-  CHECK(capture_annotated_page_content_);
-  std::move(capture_annotated_page_content_)
-      .Run(base::BindOnce(&ChangePasswordFormFinder::OnPageContentReceived,
-                          weak_ptr_factory_.GetWeakPtr()));
+  if (!result.form_manager) {
+    OnFormNotFoundInitially();
+    return;
+  }
+  OnFormFoundInitially(result.form_manager);
+}
+
+void ChangePasswordFormFinder::OnFormNotFoundInitially() {
+  LogBoolean(client_,
+             Logger::STRING_PASSWORD_CHANGE_INITIAL_FORM_WAITING_RESULT, false);
+  capturer_ = AnnotatedPageContentCapturer::Create(
+      web_contents_, GetAIPageContentOptions(),
+      base::BindOnce(&ChangePasswordFormFinder::OnPageContentReceived,
+                     weak_ptr_factory_.GetWeakPtr()));
 }
 
 void ChangePasswordFormFinder::OnFormFoundInitially(
     password_manager::PasswordFormManager* form_manager) {
-  form_waiter_.reset();
   CHECK(success_callback_);
   CHECK(form_manager);
 
-  if (auto logger = GetLoggerIfAvailable(client_)) {
-    logger->LogMessage(Logger::STRING_AUTOMATED_PASSWORD_CHANGE_FORM_FOUND);
-  }
+  LogMessage(client_, Logger::STRING_AUTOMATED_PASSWORD_CHANGE_FORM_FOUND);
 
   logs_uploader_->MarkStepSkipped(kOpenFormFlowStep);
   std::move(success_callback_).Run(form_manager);
@@ -176,11 +153,9 @@ void ChangePasswordFormFinder::OnPageContentReceived(
   CHECK(web_contents_);
   CHECK(failure_callback_);
 
-  if (auto logger = GetLoggerIfAvailable(client_)) {
-    logger->LogBoolean(
-        Logger::STRING_AUTOMATED_PASSWORD_CHANGE_PAGE_CONTENT_RECEIVED,
-        content.has_value());
-  }
+  LogBoolean(client_,
+             Logger::STRING_AUTOMATED_PASSWORD_CHANGE_PAGE_CONTENT_RECEIVED,
+             content.has_value());
 
   if (!content.has_value()) {
     LogPageContentCaptureFailure(
@@ -225,6 +200,9 @@ void ChangePasswordFormFinder::OnExecutionResponseCallback(
     response = optimization_guide::ParsedAnyMetadata<
         optimization_guide::proto::PasswordChangeResponse>(
         execution_result.response.value());
+    if (response) {
+      LogResponse(client_, Logger::STRING_MESSAGE, *response);
+    }
   }
 
   logs_uploader_->SetOpenFormQuality(response, std::move(logging_data));
@@ -234,15 +212,11 @@ void ChangePasswordFormFinder::OnExecutionResponseCallback(
     return;
   }
 
-  if (auto logger = GetLoggerIfAvailable(client_)) {
-    logger->LogNumber(Logger::STRING_PASSWORD_CHANGE_MODEL_PAGE_PREDICTION_TYPE,
-                      response.value().open_form_data().page_type());
-  }
+  LogNumber(client_, Logger::STRING_PASSWORD_CHANGE_MODEL_PAGE_PREDICTION_TYPE,
+            response.value().open_form_data().page_type());
 
   PageType page_type = response.value().open_form_data().page_type();
-  if (page_type == kInterventionNeededPage &&
-      base::FeatureList::IsEnabled(
-          password_manager::features::kUserInterventionForPasswordChange)) {
+  if (page_type == kInterventionNeededPage) {
     std::move(failure_callback_).Run(ErrorCase::kInterruptionDetected);
     return;
   }
@@ -254,7 +228,8 @@ void ChangePasswordFormFinder::OnExecutionResponseCallback(
     return;
   }
 
-  form_waiter_.reset();
+  CHECK(!form_waiter_);
+  button_click_attempted_ = true;
   click_helper_ = std::make_unique<ButtonClickHelper>(
       web_contents_, client_, dom_node_id,
       base::BindOnce(&ChangePasswordFormFinder::OnButtonClicked,
@@ -284,24 +259,32 @@ void ChangePasswordFormFinder::OnButtonClicked(
 }
 
 void ChangePasswordFormFinder::OnChangePasswordFormFoundAfterClick(
-    password_manager::PasswordFormManager* form_manager) {
-  CHECK(form_manager);
+    ChangePasswordFormWaiter::Result result) {
+  CHECK(result.form_manager);
   CHECK(success_callback_);
 
   form_waiter_.reset();
-  if (auto logger = GetLoggerIfAvailable(client_)) {
-    logger->LogBoolean(
-        Logger::STRING_PASSWORD_CHANGE_SUBSEQUENT_FORM_WAITING_RESULT,
-        form_manager);
-  }
-  std::move(success_callback_).Run(form_manager);
+  logs_uploader_->RecordDiscardedForms(result.discarded_forms);
+  LogBoolean(client_,
+             Logger::STRING_PASSWORD_CHANGE_SUBSEQUENT_FORM_WAITING_RESULT,
+             true);
+  std::move(success_callback_).Run(result.form_manager);
 }
 
 void ChangePasswordFormFinder::OnFormNotFound() {
-  if (auto logger = GetLoggerIfAvailable(client_)) {
-    logger->LogMessage(Logger::STRING_AUTOMATED_PASSWORD_CHANGE_FORM_NOT_FOUND);
+  if (form_waiter_) {
+    logs_uploader_->RecordDiscardedForms(form_waiter_->GetDiscardedForms());
+    form_waiter_.reset();
   }
-  logs_uploader_->FormNotDetectedAfterOpening();
+  LogMessage(client_, Logger::STRING_AUTOMATED_PASSWORD_CHANGE_FORM_NOT_FOUND);
+  if (button_click_attempted_) {
+    logs_uploader_->FormNotDetectedAfterOpening();
+  } else {
+    logs_uploader_->SetFlowInterrupted(
+        kOpenFormFlowStep,
+        ModelQualityLogsUploader::QualityStatus::
+            PasswordChangeQuality_StepQuality_SubmissionStatus_TIME_OUT);
+  }
 
   CHECK(failure_callback_);
   std::move(failure_callback_).Run(ErrorCase::kFormNotFound);

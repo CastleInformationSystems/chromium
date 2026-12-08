@@ -14,6 +14,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/policy/policy_export.h"
+#include "components/policy/resources/webui/mojom/policy.mojom-forward.h"
 
 class PrefService;
 
@@ -45,6 +46,7 @@ inline constexpr char kUsernameKey[] = "username";
 inline constexpr char kEnterpriseDomainManagerKey[] = "enterpriseDomainManager";
 inline constexpr char kDomainKey[] = "domain";
 inline constexpr char kEnrollmentTokenKey[] = "enrollmentToken";
+inline constexpr char kAzureAdJoinTypeKey[] = "azureAdJoinType";
 
 // An interface for querying the status of a policy provider.  It surfaces
 // things like last fetch time or status of the backing store, but not the
@@ -63,10 +65,24 @@ class POLICY_EXPORT PolicyStatusProvider {
 
   // Returns a dictionary with metadata about policies.
   virtual base::DictValue GetStatus();
+  // TODO: crbug.com/40897784 - once all providers implement `GetStatusMojo`
+  // remove `GetStatus` and `SupportsMojoStatus`.
+  virtual policy::mojom::StatusPtr GetStatusMojo();
 
-  static base::DictValue GetStatusFromCore(const CloudPolicyCore* core);
+  // Returns a dictionary with metadata about policies from a
+  // CloudPolicyCore instance. If |is_extension_install_policy| is true, the
+  // dictionary will be for extension install policies.
+  static base::DictValue GetStatusFromCore(
+      const CloudPolicyCore* core,
+      bool is_extension_install_policy = false);
+  static void PopulateStatusFromCore(const CloudPolicyCore* core,
+                                     bool is_extension_install_policy,
+                                     policy::mojom::StatusPtr& status);
   static base::DictValue GetStatusFromPolicyData(
       const enterprise_management::PolicyData* policy);
+  static void PopulateStatusFromPolicyData(
+      const enterprise_management::PolicyData* policy,
+      policy::mojom::StatusPtr& status);
 
   // Overrides clock in tests. Returned closure removes the override when
   // destroyed.
@@ -87,11 +103,18 @@ class POLICY_EXPORT PolicyStatusProvider {
   static void SetPolicyPushAndRefreshStatus(
       base::DictValue& status,
       const CloudPolicyRefreshScheduler* refresh_scheduler);
+  static void SetPolicyPushAndRefreshStatus(
+      policy::mojom::StatusPtr& status,
+      const CloudPolicyRefreshScheduler* refresh_scheduler);
 
   // Add last report uploaded timestamp into policy `status` dictionary from
   // `prefs`.
   static void UpdateLastReportTimestamp(
       base::DictValue& status,
+      PrefService* prefs,
+      const std::string& report_timestamp_pref_path);
+  static void UpdateLastReportTimestamp(
+      policy::mojom::StatusPtr& status,
       PrefService* prefs,
       const std::string& report_timestamp_pref_path);
 

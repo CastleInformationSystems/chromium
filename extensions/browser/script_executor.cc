@@ -19,18 +19,26 @@
 #include "base/pickle.h"
 #include "base/strings/stringprintf.h"
 #include "base/types/pass_key.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "extensions/browser/browser_frame_context_data.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_web_contents_observer.h"
 #include "extensions/browser/script_injection_tracker.h"
+#include "extensions/browser/scripting_utils.h"
+#include "extensions/common/content_script_injection_url_getter.h"
 #include "extensions/common/mojom/host_id.mojom.h"
 #include "extensions/common/mojom/match_origin_as_fallback.mojom-shared.h"
+#include "extensions/common/permissions/permissions_data.h"
 #include "pdf/buildflags.h"
+#include "url/url_constants.h"
 
 #if BUILDFLAG(ENABLE_PDF)
 #include "extensions/common/constants.h"
@@ -56,10 +64,12 @@ class Handler : public content::WebContentsObserver {
           mojom::ExecuteCodeParamsPtr params,
           ScriptExecutor::FrameScope scope,
           const std::set<int>& frame_ids,
+          const Extension* extension,
           ScriptExecutor::ScriptFinishedCallback callback)
       : content::WebContentsObserver(web_contents),
         observer_(std::move(observer)),
         host_id_(params->host_id->type, params->host_id->id),
+        is_web_view_(params->is_web_view),
         callback_(std::move(callback)) {
     for (int frame_id : frame_ids) {
       content::RenderFrameHost* frame =
@@ -105,6 +115,11 @@ class Handler : public content::WebContentsObserver {
       root_frame_token_ = pending_render_frames_[0]->GetFrameToken();
     }
 
+    int tab_id = -1;
+    if (host_id_.type == mojom::HostID::HostType::kExtensions) {
+      tab_id = sessions::SessionTabHelper::IdForTab(web_contents).id();
+    }
+
     // If we are to include subframes, iterate over all descendants of frames in
     // `pending_render_frames_` and add them if they are alive (and not already
     // contained in `pending_frames`).
@@ -113,15 +128,15 @@ class Handler : public content::WebContentsObserver {
       // as the for loop will mutate `pending_render_frames_`.
       const size_t requested_frame_count = pending_render_frames_.size();
       for (size_t i = 0; i < requested_frame_count; ++i) {
-        pending_render_frames_.at(i)->ForEachRenderFrameHost(
-            [this](content::RenderFrameHost* frame) {
-              MaybeAddSubFrame(frame);
+        pending_render_frames_.at(i)->ForEachRenderFrameHostWithAction(
+            [this, extension, tab_id](content::RenderFrameHost* frame) {
+              return MaybeAddSubFrame(frame, extension, tab_id);
             });
       }
     }
 
     for (content::RenderFrameHost* frame : pending_render_frames_)
-      SendExecuteCode(pass_key, params.Clone(), frame);
+      SendExecuteCode(pass_key, params.Clone(), frame, extension, tab_id);
 
     if (pending_render_frames_.empty()) {
       Finish();
@@ -168,7 +183,9 @@ class Handler : public content::WebContentsObserver {
   }
 
   content::RenderFrameHost::FrameIterationAction MaybeAddSubFrame(
-      content::RenderFrameHost* frame) {
+      content::RenderFrameHost* frame,
+      const Extension* extension,
+      int tab_id) {
     // Avoid inner web contents. If we need to execute scripts on inner
     // WebContents this class needs to be updated.
     // See https://crbug.com/1301320.
@@ -178,15 +195,12 @@ class Handler : public content::WebContentsObserver {
 
 #if BUILDFLAG(ENABLE_PDF)
     if (chrome_pdf::features::IsOopifPdfEnabled()) {
-      // Don't expose any child frames of the PDF extension frame, such as the
-      // PDF content frame.
-      content::RenderFrameHost* parent = frame->GetParent();
-      if (parent) {
-        const url::Origin& origin = parent->GetLastCommittedOrigin();
-        if (origin.scheme() == extensions::kExtensionScheme &&
-            origin.host() == extension_misc::kPdfExtensionId) {
-          return content::RenderFrameHost::FrameIterationAction::kSkipChildren;
-        }
+      // Don't expose the PDF extension frame or any of its children, such as
+      // the PDF content frame.
+      const url::Origin& origin = frame->GetLastCommittedOrigin();
+      if (origin.scheme() == extensions::kExtensionScheme &&
+          origin.host() == extension_misc::kPdfExtensionId) {
+        return content::RenderFrameHost::FrameIterationAction::kSkipChildren;
       }
     }
 #endif  // BUILDFLAG(ENABLE_PDF)
@@ -194,6 +208,28 @@ class Handler : public content::WebContentsObserver {
     if (!frame->IsRenderFrameLive() ||
         std::ranges::contains(pending_render_frames_, frame)) {
       return content::RenderFrameHost::FrameIterationAction::kContinue;
+    }
+
+    // Avoid injecting into error documents (e.g. frames blocked by CSP) and
+    // their subtrees, matching the explicit-frameId execution path validation.
+    // This prevents compromised renderers from tricking ScriptInjectionTracker
+    // into believing an extension is executing scripts inside an
+    // attacker-controlled process.
+    // See https://crbug.com/517153117.
+    if (frame->IsErrorDocument()) {
+      return content::RenderFrameHost::FrameIterationAction::kSkipChildren;
+    }
+
+    if (!is_web_view_ &&
+        host_id_.type == mojom::HostID::HostType::kExtensions) {
+      // TODO(crbug.com/502262220): We do permission checks in at least three
+      // different places (here, in `scripting_api.cc`, and in the renderer).
+      // That is not ideal and we should find a way to clean it up.
+      std::string error;
+      if (!scripting::HasPermissionToInjectIntoFrame(
+              *extension->permissions_data(), tab_id, frame, &error)) {
+        return content::RenderFrameHost::FrameIterationAction::kContinue;
+      }
     }
 
     PushPendingRenderFrame(frame, ExtensionApiFrameIdMap::GetFrameId(frame));
@@ -251,7 +287,9 @@ class Handler : public content::WebContentsObserver {
   // the number of pending messages.
   void SendExecuteCode(base::PassKey<ScriptExecutor> pass_key,
                        mojom::ExecuteCodeParamsPtr params,
-                       content::RenderFrameHost* frame) {
+                       content::RenderFrameHost* frame,
+                       const Extension* extension,
+                       int tab_id) {
     DCHECK(frame->IsRenderFrameLive());
     DCHECK(std::ranges::contains(pending_render_frames_, frame));
 
@@ -266,8 +304,52 @@ class Handler : public content::WebContentsObserver {
         case mojom::ExecutionWorld::kUserScript:
           script_type = ScriptInjectionTracker::ScriptType::kUserScript;
       }
+
+      // When the extension's host permission for `frame`'s document is
+      // withheld, the renderer defers execution and asks the browser for
+      // permission instead of running the script. In that case
+      // ScriptInjectionTracker records a pending injection that is only
+      // finalized by ExtensionActionRunner (or permission updates) if and
+      // when access is granted. Otherwise (including when page_access is
+      // kDenied, since a navigation commit to an allowed document may already
+      // be in flight from the renderer), record the injection immediately so
+      // the renderer is not terminated as a bad message sender if the script
+      // runs.
+      bool is_withheld = false;
+      if (!is_web_view_ && extension) {
+        GURL url = frame->GetLastCommittedURL();
+        content::NavigationEntry* pending_entry =
+            frame->IsInPrimaryMainFrame()
+                ? web_contents()->GetController().GetPendingEntry()
+                : nullptr;
+        if (url.is_empty() || url.SchemeIs(url::kAboutScheme)) {
+          if (pending_entry && !pending_entry->GetURL().is_empty()) {
+            url = pending_entry->GetURL();
+          } else if (url.is_empty() &&
+                     (!frame->IsInPrimaryMainFrame() ||
+                      !frame->GetLastCommittedOrigin().opaque())) {
+            url = GURL(url::kAboutBlankURL);
+          }
+        }
+        if (!url.is_empty()) {
+          GURL effective_url = ContentScriptInjectionUrlGetter::Get(
+              BrowserFrameContextData(frame), url,
+              params->match_origin_as_fallback_behavior,
+              /*allow_inaccessible_parents=*/true);
+          PermissionsData::PageAccess page_access =
+              extension->permissions_data()->GetPageAccess(effective_url,
+                                                           tab_id,
+                                                           /*error=*/nullptr);
+          if (page_access == PermissionsData::PageAccess::kDenied &&
+              pending_entry && !pending_entry->GetURL().is_empty()) {
+            page_access = extension->permissions_data()->GetPageAccess(
+                pending_entry->GetURL(), tab_id, /*error=*/nullptr);
+          }
+          is_withheld = (page_access == PermissionsData::PageAccess::kWithheld);
+        }
+      }
       ScriptInjectionTracker::WillExecuteCode(pass_key, script_type, frame,
-                                              host_id_);
+                                              host_id_, is_withheld);
     }
     ExtensionWebContentsObserver::GetForWebContents(web_contents())
         ->GetLocalFrameChecked(frame)
@@ -337,6 +419,9 @@ class Handler : public content::WebContentsObserver {
   // The id of the host (the extension or the webui) doing the injection.
   mojom::HostID host_id_;
 
+  // True if the injection is for a <webview> guest.
+  bool is_web_view_;
+
   // The the root frame key to search FrameResult, if only a single frame is
   // explicitly specified.
   std::optional<blink::LocalFrameToken> root_frame_token_;
@@ -402,12 +487,12 @@ void ScriptExecutor::ExecuteScript(
     ScriptExecutor::ProcessType process_type,
     const GURL& webview_src,
     ScriptFinishedCallback callback) {
+  const Extension* extension = nullptr;
   if (host_id.type == mojom::HostID::HostType::kExtensions) {
     // Don't execute if the extension has been unloaded.
-    const Extension* extension =
-        ExtensionRegistry::Get(web_contents_->GetBrowserContext())
-            ->enabled_extensions()
-            .GetByID(host_id.id);
+    extension = ExtensionRegistry::Get(web_contents_->GetBrowserContext())
+                    ->enabled_extensions()
+                    .GetByID(host_id.id);
     if (!extension) {
       return;
     }
@@ -442,7 +527,8 @@ void ScriptExecutor::ExecuteScript(
 
   // Handler handles IPCs and deletes itself on completion.
   new Handler(base::PassKey<ScriptExecutor>(), observer_, web_contents_,
-              std::move(params), frame_scope, frame_ids, std::move(callback));
+              std::move(params), frame_scope, frame_ids, extension,
+              std::move(callback));
 }
 
 }  // namespace extensions

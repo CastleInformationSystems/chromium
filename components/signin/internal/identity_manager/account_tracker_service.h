@@ -6,7 +6,9 @@
 #define COMPONENTS_SIGNIN_INTERNAL_IDENTITY_MANAGER_ACCOUNT_TRACKER_SERVICE_H_
 
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -40,13 +42,13 @@ namespace signin {
 class IdentityManager;
 void SimulateSuccessfulFetchOfAccountInfo(IdentityManager*,
                                           const CoreAccountId&,
-                                          const std::string&,
+                                          std::string_view,
                                           const GaiaId&,
-                                          const std::string&,
-                                          const std::string&,
-                                          const std::string&,
-                                          const std::string&,
-                                          const std::string&);
+                                          std::string_view,
+                                          std::string_view,
+                                          std::string_view,
+                                          std::string_view,
+                                          std::string_view);
 void SimulateAccountImageFetch(signin::IdentityManager*,
                                const CoreAccountId&,
                                const std::string& image_url_with_size,
@@ -56,8 +58,12 @@ void SimulateAccountImageFetch(signin::IdentityManager*,
 // Retrieves and caches GAIA information about Google Accounts.
 class AccountTrackerService {
  public:
-  typedef base::RepeatingCallback<void(const AccountInfo& info)>
-      AccountInfoCallback;
+  using AccountInfoCallback =
+      base::RepeatingCallback<void(const AccountInfo& info)>;
+  // std::string is used instead of GaiaId for migration purposes (in the past
+  // accounts were saved using email as the identifier).
+  // TODO(crbug.com/503729501): Remove this after migration is finished.
+  using GaiaIdMightBeEmail = std::string;
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Possible values for the kAccountIdMigrationState preference.
@@ -75,7 +81,11 @@ class AccountTrackerService {
   };
 #endif
 
-  AccountTrackerService();
+  // Initializes the list of accounts from `pref_service` and loads images from
+  // `user_data_dir`. If `user_data_dir` is empty, images will not be saved to
+  // nor loaded from disk.
+  AccountTrackerService(PrefService* pref_service,
+                        base::FilePath user_data_dir);
 
   AccountTrackerService(const AccountTrackerService&) = delete;
   AccountTrackerService& operator=(const AccountTrackerService&) = delete;
@@ -85,22 +95,17 @@ class AccountTrackerService {
   // Registers the preferences used by AccountTrackerService.
   static void RegisterPrefs(PrefRegistrySimple* registry);
 
-  // Initializes the list of accounts from |pref_service| and load images from
-  // |user_data_dir|. If |user_data_dir| is empty, images will not be saved to
-  // nor loaded from disk.
-  void Initialize(PrefService* pref_service, base::FilePath user_data_dir);
-
   // Returns the list of known accounts and for which gaia IDs
   // have been fetched.
   std::vector<AccountInfo> GetAccounts() const;
   AccountInfo GetAccountInfo(const CoreAccountId& account_id) const;
   AccountInfo FindAccountInfoByGaiaId(const GaiaId& gaia_id) const;
-  AccountInfo FindAccountInfoByEmail(const std::string& email) const;
+  AccountInfo FindAccountInfoByEmail(std::string_view email) const;
 
   // Picks the correct account_id for the specified account depending on the
   // migration state.
   CoreAccountId PickAccountIdForAccount(const GaiaId& gaia,
-                                        const std::string& email) const;
+                                        std::string_view email) const;
 
   // Seeds the account whose account_id is given by PickAccountIdForAccount()
   // with its corresponding gaia id and email address.  Returns the same
@@ -132,6 +137,12 @@ class AccountTrackerService {
 
   void RemoveAccount(const CoreAccountId& account_id);
 
+  // Sets or clears the override for a specific capability for the account.
+  // Set `override_value` to `std::nullopt` to clear the override.
+  void SetCapabilityOverride(const CoreAccountId& account_id,
+                             std::string_view capability_name,
+                             std::optional<signin::Tribool> override_value);
+
 #if BUILDFLAG(IS_CHROMEOS)
   AccountIdMigrationState GetMigrationState() const;
   void SetMigrationDone();
@@ -148,10 +159,6 @@ class AccountTrackerService {
   // Flushes the account changes to disk. The flush happens asynchronously and
   // this function does not block on disk IO.
   void CommitPendingAccountChanges();
-
-  // Only used in tests to simulate a restart of the service. Accounts are
-  // reloaded.
-  void ResetForTesting();
 
  protected:
   // Available to be called in tests.
@@ -175,20 +182,23 @@ class AccountTrackerService {
   friend void signin::SimulateSuccessfulFetchOfAccountInfo(
       signin::IdentityManager*,
       const CoreAccountId&,
-      const std::string&,
+      std::string_view,
       const GaiaId&,
-      const std::string&,
-      const std::string&,
-      const std::string&,
-      const std::string&,
-      const std::string&);
+      std::string_view,
+      std::string_view,
+      std::string_view,
+      std::string_view,
+      std::string_view);
   friend void signin::SimulateAccountImageFetch(signin::IdentityManager*,
                                                 const CoreAccountId&,
                                                 const std::string&,
                                                 const gfx::Image&);
 
-  void NotifyAccountUpdated(const AccountInfo& account_info);
-  void NotifyAccountRemoved(const AccountInfo& account_info);
+  // `account_info` is passed by value because `on_account_updated_callback_`
+  // may synchronously call `StopTrackingAccount()` and erase the entry from
+  // `accounts_`.
+  void MaybeNotifyAccountUpdated(AccountInfo account_info);
+  void MaybeNotifyAccountRemoved(const AccountInfo& account_info);
 
   // Start tracking `account_id` (`account_id` must not be empty).
   void StartTrackingAccount(const CoreAccountId& account_id);
@@ -198,14 +208,16 @@ class AccountTrackerService {
   // Load the current state of the account info from the preferences file.
   void LoadFromPrefs();
   void SaveToPrefs(const AccountInfo& account);
+  void SaveToPrefsAndMaybeNotifyAccountUpdated(const AccountInfo& account);
 
   base::DictValue* FindOrCreateDictForAccount(ScopedListPrefUpdate& update,
                                               const CoreAccountId& account_id);
 
-  void RemoveFromPrefs(const AccountInfo& account);
+  void RemoveFromPrefs(const GaiaIdMightBeEmail& account_id);
 
   // Used to load/save account images from/to disc.
-  base::FilePath GetImagePathFor(const CoreAccountId& account_id);
+  base::FilePath GetImagePathFor(const GaiaIdMightBeEmail& account_id);
+
   void OnAccountImageLoaded(const CoreAccountId& account_id, gfx::Image image);
   void LoadAccountImagesFromDisk();
   void SaveAccountImageToDisk(const CoreAccountId& account_id,
@@ -214,7 +226,7 @@ class AccountTrackerService {
   void OnAccountImageUpdated(const CoreAccountId& account_id,
                              const std::string& image_url_with_size,
                              bool success);
-  void RemoveAccountImageFromDisk(const CoreAccountId& account_id);
+  void RemoveAccountImageFromDisk(const GaiaIdMightBeEmail& account_id);
 
   // Returns whether the accounts are all keyed by gaia id. This should
   // be the case when the migration state is set to MIGRATION_DONE.
@@ -245,9 +257,10 @@ class AccountTrackerService {
   bool UpdateAccountInfoChildStatus(AccountInfo& account_info,
                                     bool is_child_account);
 
-  raw_ptr<PrefService> pref_service_ = nullptr;  // Not owned.
+  const raw_ptr<PrefService> pref_service_ = nullptr;  // Not owned.
+  const base::FilePath user_data_dir_;
+
   std::map<CoreAccountId, AccountInfo> accounts_;
-  base::FilePath user_data_dir_;
 
   AccountInfoCallback on_account_updated_callback_;
   AccountInfoCallback on_account_removed_callback_;

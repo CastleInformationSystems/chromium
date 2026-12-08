@@ -19,6 +19,7 @@ class MockWalletPassAccessManager : public WalletPassAccessManager {
   MOCK_METHOD(void,
               SaveWalletEntityInstance,
               (const EntityInstance& entity,
+               const consent_auditor::ConsentAuditor::SessionId& session_id,
                UpsertEntityInstanceCallback callback),
               (override));
   MOCK_METHOD(void,
@@ -30,6 +31,19 @@ class MockWalletPassAccessManager : public WalletPassAccessManager {
               GetUnmaskedWalletEntityInstance,
               (const EntityInstance::EntityId& entity_id,
                GetUnmaskedEntityInstanceCallback callback),
+              (override));
+  MOCK_METHOD(void,
+              PreloadDetailsForUpsertPass,
+              (EntityType entity_type),
+              (override));
+  MOCK_METHOD(std::optional<GetDetailsForUpsertPassResponse>,
+              ExtractPreloadedDetailsForUpsertPass,
+              (EntityType entity_type),
+              (override));
+  MOCK_METHOD(void,
+              GetDetailsForUpsertPass,
+              (EntityType entity_type,
+               GetDetailsForUpsertPassCallback callback),
               (override));
 };
 

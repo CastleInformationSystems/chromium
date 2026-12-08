@@ -25,9 +25,6 @@
 // Returns the NTP collection view.
 + (UICollectionView*)collectionView;
 
-// Returns the content suggestions collection view.
-+ (UICollectionView*)contentSuggestionsCollectionView;
-
 // Returns the fake omnibox.
 + (UIView*)fakeOmnibox;
 
@@ -44,15 +41,25 @@
 // is complete.
 + (BOOL)setUpListItemDefaultBrowserInMagicStackIsComplete;
 
-// Returns YES if the Autofill SetUpListItemView item in the Magic Stack is
+// Returns YES if the Safari Import SetUpListItemView item in the Magic Stack is
 // complete.
-+ (BOOL)setUpListItemAutofillInMagicStackIsComplete;
++ (BOOL)setUpListItemSafariImportInMagicStackIsComplete;
 
 // Returns the current color palette of the NTP's background.
 + (NewTabPageColorPalette*)currentBackgroundColor;
 
 // Returns whether the NTP has a custom background image.
 + (BOOL)hasBackgroundImage;
+
+// Returns the width of the first cell in the Magic Stack.
++ (CGFloat)magicStackFirstCellWidth;
+
+// Initializes custom links if needed and adds a pinned site with `title` and
+// `URL` in preferences, notifying any active Most Visited Tiles observer.
++ (void)addPinnedSiteWithTitle:(NSString*)title URL:(NSString*)URL;
+
+// Uninitializes and clears all pinned sites in preferences.
++ (void)resetPinnedSites;
 
 @end
 

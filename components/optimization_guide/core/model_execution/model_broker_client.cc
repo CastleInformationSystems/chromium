@@ -5,7 +5,12 @@
 #include "components/optimization_guide/core/model_execution/model_broker_client.h"
 
 #include <memory>
+#include <utility>
+#include <vector>
 
+#include "base/containers/extend.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/to_string.h"
@@ -14,17 +19,24 @@
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/core/model_execution/on_device_context.h"
 #include "components/optimization_guide/core/model_execution/on_device_features.h"
-#include "components/optimization_guide/core/model_execution/safety_checker.h"
 #include "components/optimization_guide/core/model_execution/session_impl.h"
+#include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/on_device_model_execution_config.pb.h"
-#include "components/optimization_guide/proto/text_safety_model_metadata.pb.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom.h"
 #include "mojo/public/cpp/base/proto_wrapper.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 
 namespace optimization_guide {
 
 namespace {
+
+OnDeviceBaseModel GetBaseModelFromVersions(
+    const proto::OnDeviceModelVersions& versions) {
+  return ConvertComponentKeyToEnum(versions.on_device_model_service_version()
+                                       .on_device_base_model_metadata()
+                                       .base_model_name());
+}
 
 std::unique_ptr<OnDeviceSession> CreateSessionWithParams(
     const SessionConfigParams& config_params,
@@ -34,6 +46,12 @@ std::unique_ptr<OnDeviceSession> CreateSessionWithParams(
     return nullptr;
   }
   return client->CreateSession(config_params, logger);
+}
+
+void RunAll(std::vector<base::OnceClosure> closures) {
+  for (auto& closure : closures) {
+    std::move(closure).Run();
+  }
 }
 
 }  // namespace
@@ -58,8 +76,11 @@ class ModelClient::OnDeviceOptionsClient final
   }
 
   void OnResponseCompleted() override {
-    client_->remote_->ReportHealthyCompletion();
-    return;
+    // An execution can finish after its solution has been replaced. Its
+    // ModelClient is then gone, so there is no current solution to notify.
+    if (client_) {
+      client_->remote_->ReportHealthyCompletion();
+    }
   }
 
  private:
@@ -69,27 +90,28 @@ class ModelClient::OnDeviceOptionsClient final
 ModelClient::OnDeviceOptionsClient::~OnDeviceOptionsClient() = default;
 
 ModelClient::ModelClient(mojo::PendingRemote<mojom::ModelSolution> remote,
-                         mojom::ModelSolutionConfigPtr config)
+                         mojom::ModelSolutionConfigPtr config,
+                         on_device_model::Capabilities device_capabilities)
     : remote_(std::move(remote)),
       feature_adapter_(base::MakeRefCounted<OnDeviceModelFeatureAdapter>(
           *config->feature_config
                .As<proto::OnDeviceModelExecutionFeatureConfig>())),
-      safety_config_(*config->text_safety_config
-                          .As<proto::FeatureTextSafetyConfiguration>()),
       model_versions_(
           *config->model_versions.As<proto::OnDeviceModelVersions>()),
-      max_tokens_(config->max_tokens),
-      feature_(*ToOnDeviceFeature(feature_adapter_->config().feature())) {
+      base_model_(GetBaseModelFromVersions(model_versions_)),
+      capabilities_(config->model_capabilities),
+      feature_(ToOnDeviceFeature(feature_adapter_->config().feature())
+                   .value_or(mojom::OnDeviceFeature::kTest)) {
+  // Tool use is assumed supported since it is gated by RuntimeEnabledFeatures
+  // in Blink. TODO(crbug.com/422803232): Expose actual model tool use
+  // capability from model metadata instead of assuming support.
+  capabilities_.RetainAll(device_capabilities);
+  capabilities_.Put(on_device_model::CapabilityFlags::kToolUse);
+
   remote_.set_disconnect_handler(
       base::BindOnce(&ModelClient::OnDisconnect, base::Unretained(this)));
 }
 ModelClient::~ModelClient() = default;
-
-void ModelClient::StartSession(
-    mojo::PendingReceiver<on_device_model::mojom::TextSafetySession> session) {
-  TRACE_EVENT("optimization_guide", "ModelClient::StartSession");
-  remote_->CreateTextSafetySession(std::move(session));
-}
 
 std::unique_ptr<OnDeviceSession> ModelClient::CreateSession(
     const SessionConfigParams& config_params,
@@ -99,9 +121,8 @@ std::unique_ptr<OnDeviceSession> ModelClient::CreateSession(
   opts.model_client = std::make_unique<ModelClient::OnDeviceOptionsClient>(
       weak_ptr_factory_.GetWeakPtr());
   opts.model_versions = model_versions_;
+  opts.base_model = base_model_;
   opts.adapter = feature_adapter_;
-  opts.safety_checker = std::make_unique<SafetyChecker>(
-      weak_ptr_factory_.GetWeakPtr(), SafetyConfig(safety_config_));
   opts.token_limits = feature_adapter_->GetTokenLimits();
   opts.logger = logger;
   opts.session_params = config_params;
@@ -118,7 +139,10 @@ void ModelClient::OnDisconnect() {
 }
 
 ModelSubscriberImpl::ModelSubscriberImpl() = default;
-ModelSubscriberImpl::~ModelSubscriberImpl() = default;
+ModelSubscriberImpl::~ModelSubscriberImpl() {
+  TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::~ModelSubscriberImpl",
+              perfetto::TerminatingFlow::FromPointer(this));
+}
 
 void ModelSubscriberImpl::CreateSession(
     const SessionConfigParams& config_params,
@@ -129,45 +153,113 @@ void ModelSubscriberImpl::CreateSession(
 }
 
 void ModelSubscriberImpl::WaitForClient(ClientCallback callback) {
-  TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::WaitForClient");
+  TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::WaitForClient",
+              perfetto::Flow::FromPointer(this));
   callbacks_.emplace_back(std::move(callback));
-  FlushCallbacks();
+  RunAll(FlushModelClientCallbacks());
 }
 
-void ModelSubscriberImpl::Unavailable(mojom::ModelUnavailableReason reason) {
+void ModelSubscriberImpl::CanCreateSession(
+    const on_device_model::Capabilities& capabilities,
+    CanCreateSessionCallback callback) {
+  TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::CanCreateSession",
+              perfetto::Flow::FromPointer(this));
+  if (!features::IsOnDeviceExecutionEnabled()) {
+    std::move(callback).Run(
+        mojom::ModelUnavailableReason::kNotSupported,
+        mojom::ModelNotSupportedDetailedReason::kFeatureNotEnabled);
+    return;
+  }
+
+  can_create_session_callbacks_.emplace_back(capabilities, std::move(callback));
+  RunAll(FlushCanCreateSessionCallbacks());
+}
+
+void ModelSubscriberImpl::Unavailable(
+    mojom::ModelUnavailableReason reason,
+    std::optional<mojom::ModelNotSupportedDetailedReason> detailed_reason) {
   TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::Unavailable",
-              "reason", reason);
+              perfetto::Flow::FromPointer(this), "reason", reason);
   unavailable_reason_ = reason;
+  detailed_reason_ = detailed_reason;
   client_.reset();
-  FlushCallbacks();
+  RunAll(FlushAllCallbacks());
 }
 
 void ModelSubscriberImpl::Available(
     mojom::ModelSolutionConfigPtr config,
     mojo::PendingRemote<mojom::ModelSolution> remote) {
-  TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::Available");
+  TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::Available",
+              perfetto::Flow::FromPointer(this));
   unavailable_reason_ = std::nullopt;
-  client_.emplace(std::move(remote), std::move(config));
-  FlushCallbacks();
+  detailed_reason_ = std::nullopt;
+  client_.emplace(std::move(remote), std::move(config),
+                  capabilities_.value_or(on_device_model::Capabilities()));
+  RunAll(FlushAllCallbacks());
 }
 
-void ModelSubscriberImpl::FlushCallbacks() {
+void ModelSubscriberImpl::CapabilitiesUpdated(
+    const on_device_model::Capabilities& capabilities) {
+  TRACE_EVENT("optimization_guide", "ModelSubscriberImpl::CapabilitiesUpdated",
+              perfetto::Flow::FromPointer(this));
+  capabilities_ = capabilities;
+  RunAll(FlushCanCreateSessionCallbacks());
+}
+
+std::vector<base::OnceClosure>
+ModelSubscriberImpl::FlushModelClientCallbacks() {
+  std::vector<base::OnceClosure> closures;
   if (client_) {
-    std::vector to_call(std::move(callbacks_));
-    callbacks_.clear();
-    for (auto& callback : to_call) {
-      std::move(callback).Run(client_->GetWeakPtr());
+    base::WeakPtr<ModelClient> client = client_->GetWeakPtr();
+    for (auto& callback : std::exchange(callbacks_, {})) {
+      closures.push_back(base::BindOnce(std::move(callback), client));
     }
-    return;
-  }
-  if (unavailable_reason_ == mojom::ModelUnavailableReason::kNotSupported) {
-    std::vector to_call(std::move(callbacks_));
-    callbacks_.clear();
-    for (auto& callback : to_call) {
-      std::move(callback).Run(nullptr);
+  } else if (unavailable_reason_ ==
+             mojom::ModelUnavailableReason::kNotSupported) {
+    for (auto& callback : std::exchange(callbacks_, {})) {
+      closures.push_back(base::BindOnce(std::move(callback), nullptr));
     }
-    return;
   }
+  return closures;
+}
+
+std::vector<base::OnceClosure>
+ModelSubscriberImpl::FlushCanCreateSessionCallbacks() {
+  std::vector<base::OnceClosure> closures;
+  // Wait until `CapabilitiesUpdated()` has reported device capabilities and
+  // either `Available()` or `Unavailable()` has reported the solution state.
+  const bool is_solution_state_known =
+      client_.has_value() || unavailable_reason_.has_value();
+  if (!capabilities_.has_value() || !is_solution_state_known) {
+    return closures;
+  }
+
+  for (auto& [capability, callback] :
+       std::exchange(can_create_session_callbacks_, {})) {
+    std::optional<mojom::ModelUnavailableReason> unavailable_reason =
+        unavailable_reason_;
+    std::optional<mojom::ModelNotSupportedDetailedReason> detailed_reason =
+        unavailable_reason_ == mojom::ModelUnavailableReason::kNotSupported
+            ? detailed_reason_
+            : std::nullopt;
+
+    if ((client_ && !client_->capabilities().HasAll(capability)) ||
+        !capabilities_.value().HasAll(capability)) {
+      unavailable_reason = mojom::ModelUnavailableReason::kNotSupported;
+      detailed_reason =
+          mojom::ModelNotSupportedDetailedReason::kModelAdaptationNotAvailable;
+    }
+
+    closures.push_back(base::BindOnce(std::move(callback), unavailable_reason,
+                                      detailed_reason));
+  }
+  return closures;
+}
+
+std::vector<base::OnceClosure> ModelSubscriberImpl::FlushAllCallbacks() {
+  std::vector<base::OnceClosure> closures = FlushModelClientCallbacks();
+  base::Extend(closures, FlushCanCreateSessionCallbacks());
+  return closures;
 }
 
 ModelSubscriber::ModelSubscriber(
@@ -180,7 +272,11 @@ ModelSubscriber::~ModelSubscriber() = default;
 
 void ModelSubscriber::OnDisconnect() {
   TRACE_EVENT("optimization_guide", "ModelSubscriber::OnDisconnect");
-  Unavailable(mojom::ModelUnavailableReason::kNotSupported);
+  // Disconnects only occur if `BindModelBroker()` rejected the initial
+  // connection (e.g. on-device execution is disabled or stubbed out) or if
+  // `ModelBrokerImpl` is destroyed during browser shutdown.
+  capabilities_.emplace();
+  Unavailable(mojom::ModelUnavailableReason::kNotSupported, std::nullopt);
 }
 
 ModelBrokerClient::ModelBrokerClient(
@@ -189,43 +285,68 @@ ModelBrokerClient::ModelBrokerClient(
     : remote_(std::move(remote)), logger_(logger) {}
 ModelBrokerClient::~ModelBrokerClient() = default;
 
-ModelSubscriber& ModelBrokerClient::GetSubscriber(
-    mojom::OnDeviceFeature feature) {
-  std::unique_ptr<ModelSubscriber>& ptr = subscribers_[feature];
+ModelSubscriber& ModelBrokerClient::GetSubscriber(const std::string& use_case) {
+  std::unique_ptr<ModelSubscriber>& ptr = subscribers_[use_case];
   if (!ptr) {
     TRACE_EVENT("optimization_guide", "ModelBrokerClient::CreateSubscriber",
-                "feature", base::ToString(feature));
+                "use_case", use_case);
     mojo::PendingRemote<mojom::ModelSubscriber> pending;
     ptr = std::make_unique<ModelSubscriber>(
         pending.InitWithNewPipeAndPassReceiver());
-    remote_->Subscribe(mojom::ModelSubscriptionOptions::New(feature),
+    remote_->Subscribe(mojom::ModelSubscriptionOptions::New(use_case),
                        std::move(pending));
   }
   return *ptr;
 }
 
+ModelSubscriber& ModelBrokerClient::GetSubscriber(
+    mojom::OnDeviceFeature feature) {
+  return GetSubscriber(ToUseCaseName(feature));
+}
+
+void ModelBrokerClient::RequestAssetsFor(const std::string& use_case) {
+  remote_->RequestAssetsFor(use_case);
+}
+
 void ModelBrokerClient::RequestAssetsFor(mojom::OnDeviceFeature feature) {
-  remote_->RequestAssetsFor(feature);
+  TRACE_EVENT("optimization_guide", "ModelBrokerClient::RequestAssetsFor");
+  RequestAssetsFor(ToUseCaseName(feature));
+}
+
+bool ModelBrokerClient::HasSubscriber(const std::string& use_case) {
+  return subscribers_.contains(use_case);
 }
 
 bool ModelBrokerClient::HasSubscriber(mojom::OnDeviceFeature feature) {
-  return subscribers_.contains(feature);
+  return HasSubscriber(ToUseCaseName(feature));
+}
+
+void ModelBrokerClient::CreateSession(const std::string& use_case,
+                                      const SessionConfigParams& config_params,
+                                      CreateSessionCallback callback) {
+  RequestAssetsFor(use_case);
+  GetSubscriber(use_case).CreateSession(std::move(config_params),
+                                        std::move(callback), logger_);
 }
 
 void ModelBrokerClient::CreateSession(mojom::OnDeviceFeature feature,
                                       const SessionConfigParams& config_params,
                                       CreateSessionCallback callback) {
-  RequestAssetsFor(feature);
-  GetSubscriber(feature).CreateSession(std::move(config_params),
-                                       std::move(callback), logger_);
+  CreateSession(ToUseCaseName(feature), std::move(config_params),
+                std::move(callback));
+}
+
+void ModelBrokerClient::GetConfig(mojom::OnDeviceFeature feature,
+                                  GetConfigCallback callback) {
+  remote_->GetConfig(
+      feature,
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback),
+                                                  std::nullopt));
 }
 
 void ModelBrokerClient::AddModelDownloadProgressObserver(
+    const std::string& use_case,
     mojo::PendingRemote<on_device_model::mojom::DownloadObserver> observer) {
-  // TODO: crbug.com/474999857 Enable this interface on Android.
-#if !BUILDFLAG(IS_ANDROID)
-  remote_->AddModelDownloadProgressObserver(std::move(observer));
-#endif  // !BUILDFLAG(IS_ANDROID)
+  remote_->AddModelDownloadProgressObserver(use_case, std::move(observer));
 }
-
 }  // namespace optimization_guide

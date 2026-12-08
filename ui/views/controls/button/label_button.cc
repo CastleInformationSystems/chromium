@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "base/lazy_instance.h"
 #include "base/logging.h"
@@ -18,6 +19,7 @@
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/actions/actions.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/pointer/touch_ui_controller.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -28,10 +30,12 @@
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/vector2d.h"
+#include "ui/gfx/image/canvas_image_source.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/animation/ink_drop_host.h"
+#include "ui/views/animation/ink_drop_util.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/button/label_button_border.h"
 #include "ui/views/controls/highlight_path_generator.h"
@@ -119,9 +123,9 @@ gfx::ImageSkia LabelButton::GetImage(ButtonState state) const {
         image_model.IsVectorIcon()) {
       const auto& vector_icon = image_model.GetVectorIcon();
       if (const gfx::VectorIcon* icon = vector_icon.vector_icon()) {
-        return ui::ImageModel::FromVectorIcon(*icon, ui::kColorIconHovered,
-                                              vector_icon.icon_size(),
-                                              vector_icon.badge_icon())
+        return ui::ImageModel::FromVectorIcon(
+                   *icon, GetHighContrastHoverColor(), vector_icon.icon_size(),
+                   vector_icon.badge_icon())
             .Rasterize(GetColorProvider());
       }
     }
@@ -185,7 +189,7 @@ void LabelButton::SetTextColor(ButtonState for_state, ui::ColorVariant color) {
   if (for_state == STATE_DISABLED) {
     label_->SetDisabledColor(color);
   } else if (for_state == GetState()) {
-    label_->SetEnabledColor(color);
+    ResetLabelEnabledColor();
   }
   explicitly_set_colors_[for_state] = true;
 }
@@ -250,7 +254,7 @@ void LabelButton::SetElideBehavior(gfx::ElideBehavior elide_behavior) {
 }
 
 void LabelButton::SetHorizontalAlignment(gfx::HorizontalAlignment alignment) {
-  DCHECK_NE(gfx::ALIGN_TO_HEAD, alignment);
+  CHECK_NE(gfx::ALIGN_TO_HEAD, alignment, base::NotFatalUntil::M163);
   if (GetHorizontalAlignment() == alignment) {
     return;
   }
@@ -454,7 +458,8 @@ ProposedLayout LabelButton::CalculateProposedLayout(
   gfx::Point image_origin = image_area.origin();
   if (label_->GetMultiLine() && !image_centered_) {
     // This code assumes the text is vertically centered.
-    DCHECK_EQ(gfx::ALIGN_MIDDLE, label_->GetVerticalAlignment());
+    CHECK_EQ(gfx::ALIGN_MIDDLE, label_->GetVerticalAlignment(),
+             base::NotFatalUntil::M163);
     int label_height = label_->GetHeightForWidth(label_size.width());
     int first_line_y =
         label_area.y() + (label_area.height() - label_height) / 2;
@@ -588,8 +593,8 @@ void LabelButton::GetExtraParams(ui::NativeTheme::ExtraParams* params) const {
 PropertyEffects LabelButton::UpdateStyleToIndicateDefaultStatus() {
   // Check that a subclass hasn't replaced the Label font. These buttons may
   // never be given default status.
-  DCHECK_EQ(cached_normal_font_list_.GetFontSize(),
-            label()->font_list().GetFontSize());
+  CHECK_EQ(cached_normal_font_list_.GetFontSize(),
+           label()->font_list().GetFontSize(), base::NotFatalUntil::M163);
   // TODO(tapted): This should use TypographyProvider::Get().GetFont(), but this
   // part can just be deleted when default buttons no longer go bold. Colors
   // will need updating still.
@@ -632,6 +637,28 @@ void LabelButton::OnBlur() {
 void LabelButton::OnThemeChanged() {
   Button::OnThemeChanged();
   ResetColorsFromNativeTheme();
+
+  if (UsingPlatformHighContrastInkDrop(this)) {
+    if (!subpixel_before_hc_.has_value()) {
+      subpixel_before_hc_ = label_->GetSubpixelRenderingEnabled();
+    }
+    label_->SetSubpixelRenderingEnabled(false);
+    if (!label_->layer()) {
+      label_->SetPaintToLayer();
+      label_->layer()->SetFillsBoundsOpaquely(false);
+      painting_label_to_layer_for_hc_ = true;
+    }
+  } else {
+    if (painting_label_to_layer_for_hc_) {
+      label_->DestroyLayer();
+      painting_label_to_layer_for_hc_ = false;
+    }
+    if (subpixel_before_hc_.has_value()) {
+      label_->SetSubpixelRenderingEnabled(*subpixel_before_hc_);
+      subpixel_before_hc_.reset();
+    }
+  }
+
   UpdateImage();
   if (!explicitly_set_border_) {
     View::SetBorder(CreateDefaultBorder());
@@ -641,12 +668,12 @@ void LabelButton::OnThemeChanged() {
   // define the tint for the entire background/border/focus ring.
   SchedulePaint();
 
-  // Update the icon when ink drop highlight visibility changes so that
-  // forced-colors mode keeps the icon contrasting with the opaque ink drop.
+  // Update the icon and label color when ink drop highlight visibility changes
+  // so that forced-colors mode keeps them contrasting with the opaque ink drop.
   if (auto* ink_drop_host = InkDrop::Get(this)) {
     ink_drop_highlighted_subscription_ =
         ink_drop_host->AddHighlightedChangedCallback(base::BindRepeating(
-            &LabelButton::UpdateImage, base::Unretained(this)));
+            &LabelButton::OnInkDropHighlightedChanged, base::Unretained(this)));
   }
 }
 
@@ -747,8 +774,17 @@ void LabelButton::ResetLabelEnabledColor() {
     return;
   }
 
+  if (UsingPlatformHighContrastInkDrop(this)) {
+    const auto* ink_drop_host = InkDrop::Get(this);
+    if (ink_drop_host && ink_drop_host->GetHighlighted() &&
+        SkColorGetA(ink_drop_host->GetBaseColor()) == SK_AlphaOPAQUE) {
+      label_->SetEnabledColor(GetHighContrastHoverColor());
+      return;
+    }
+  }
+
   const auto& color = button_state_colors_[GetState()];
-  if (color && color != label_->GetEnabledColor()) {
+  if (color && color != label_->GetRequestedEnabledColor()) {
     label_->SetEnabledColor(*color);
   }
 }
@@ -764,6 +800,30 @@ void LabelButton::FlipCanvasOnPaintForRTLUIChanged() {
       GetFlipCanvasOnPaintForRTLUI());
 }
 
+void LabelButton::OnInkDropHighlightedChanged() {
+  UpdateImage();
+  ResetLabelEnabledColor();
+}
+
+SkColor LabelButton::GetHighContrastHoverColor() const {
+  // Use `kColorIconHovered` (`kColorNativeHighlightText` in Windows High
+  // Contrast) for both the icon and label so they share the same contrasting
+  // foreground color against the opaque ink-drop highlight pill.
+  SkColor hover_color = GetColorProvider()->GetColor(ui::kColorIconHovered);
+  const auto* ink_drop_host = InkDrop::Get(this);
+  if (ink_drop_host &&
+      ink_drop_host->GetMode() != InkDropHost::InkDropMode::OFF) {
+    const SkColor base_color = ink_drop_host->GetBaseColor();
+    if (base_color != gfx::kPlaceholderColor &&
+        SkColorGetA(base_color) == SK_AlphaOPAQUE &&
+        color_utils::GetContrastRatio(hover_color, base_color) <
+            color_utils::kMinimumVisibleContrastRatio) {
+      hover_color = color_utils::GetColorWithMaxContrast(base_color);
+    }
+  }
+  return hover_color;
+}
+
 LabelButtonActionViewInterface::LabelButtonActionViewInterface(
     LabelButton* action_view)
     : ButtonActionViewInterface(action_view), action_view_(action_view) {}
@@ -777,7 +837,7 @@ void LabelButtonActionViewInterface::ActionItemChangedImpl(
 }
 
 BEGIN_METADATA(LabelButton)
-ADD_PROPERTY_METADATA(std::u16string_view, Text)
+ADD_PROPERTY_METADATA(std::u16string, Text)
 ADD_PROPERTY_METADATA(gfx::HorizontalAlignment, HorizontalAlignment)
 ADD_PROPERTY_METADATA(gfx::Size, MinSize)
 ADD_PROPERTY_METADATA(gfx::Size, MaxSize)

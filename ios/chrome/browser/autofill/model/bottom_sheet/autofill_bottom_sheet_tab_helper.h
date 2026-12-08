@@ -7,6 +7,7 @@
 
 #import <memory>
 
+#import "base/gtest_prod_util.h"
 #import "base/memory/raw_ptr.h"
 #import "base/memory/weak_ptr.h"
 #import "base/scoped_multi_source_observation.h"
@@ -14,7 +15,6 @@
 #import "components/autofill/core/browser/foundations/autofill_manager.h"
 #import "components/autofill/core/common/unique_ids.h"
 #import "components/password_manager/ios/password_generation_provider.h"
-#import "components/plus_addresses/core/browser/plus_address_types.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/save_card_bottom_sheet_model.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/virtual_card_enrollment_callbacks.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
@@ -37,6 +37,25 @@ class ScriptMessage;
 @class CommandDispatcher;
 @protocol FormInputSuggestionsProvider;
 @class FormSuggestion;
+
+// Status of the user gesture check when attempting to show the payments bottom
+// sheet.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(PaymentsBottomSheetUserGestureStatus)
+enum class PaymentsBottomSheetUserGestureStatus {
+  kValidGesture = 0,
+  kNoUserGesture = 1,
+  kUserNotInteracting = 2,
+  kMaxValue = kUserNotInteracting,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/ios/enums.xml:PaymentsBottomSheetUserGestureStatus)
+
+// Histogram name for recording the user gesture status when attempting to show
+// the payments bottom sheet.
+inline constexpr std::string_view
+    kPaymentsBottomSheetUserGestureStatusHistogram =
+        "IOS.PaymentsBottomSheet.UserGestureStatus";
 
 // This class manages state and events relating to the showing of various bottom
 // sheets for Autofill/Password Manager.
@@ -79,12 +98,6 @@ class AutofillBottomSheetTabHelper
           autofill::CardUnmaskAuthenticationSelectionDialogControllerImpl>
           model_controller);
 
-  // Shows the plus address bottom sheet, taken in response to choosing a
-  // `kCreateNewPlusAddress` autofill suggestion. Also stores `callback` for
-  // if/when the UI completes successfully.
-  void ShowPlusAddressesBottomSheet(
-      plus_addresses::PlusAddressCallback callback);
-
   // Send a command to show save card bottomsheet.
   void ShowSaveCardBottomSheet(
       std::unique_ptr<autofill::SaveCardBottomSheetModel> model);
@@ -102,7 +115,7 @@ class AutofillBottomSheetTabHelper
   // Handler for JavaScript messages. Dispatch to more specific handler.
   void OnFormMessageReceived(const web::ScriptMessage& message);
 
-  // Sets the bottom sheet CommandDispatcher.
+  // Sets the bottom sheet AutofillCommands handler.
   void SetAutofillBottomSheetHandler(id<AutofillCommands> commands_handler);
 
   // Sets the password generation provider used for proactive password
@@ -145,13 +158,21 @@ class AutofillBottomSheetTabHelper
   // sheet on all frames.
   void DetachPaymentsListenersForAllFrames(bool refocus);
 
-  // Refocuses on the last field that triggered a bottom sheet, which can be a
-  // login field or any other field associated with a bottom sheet.
+  // Detach the Ambient Autofill notice listeners, which will deactivate the
+  // Ambient Autofill notice bottom sheet on all frames.
+  void DetachAmbientAutofillNoticeListenersForAllFrames(bool refocus);
+
+  // Refocuses on the last field that triggered a bottom sheet (which can be a
+  // login field or any other field associated with a bottom sheet) and restores
+  // first responder focus to the web view once JavaScript refocusing completes.
   void RefocusElementIfNeeded(const std::string& frame_id);
 
   // WebStateObserver:
+  void DidStartNavigation(web::WebState* web_state,
+                          web::NavigationContext* navigation_context) override;
   void DidFinishNavigation(web::WebState* web_state,
                            web::NavigationContext* navigation_context) override;
+  void RenderProcessGone(web::WebState* web_state) override;
   void WebStateDestroyed(web::WebState* web_state) override;
 
   // web::WebFramesManager::Observer:
@@ -176,9 +197,6 @@ class AutofillBottomSheetTabHelper
       autofill::CardUnmaskAuthenticationSelectionDialogControllerImpl>
   GetCardUnmaskAuthenticationSelectionDialogController();
 
-  // Used to get the callback to be run on completion of the plus_address UI.
-  plus_addresses::PlusAddressCallback GetPendingPlusAddressFillCallback();
-
   // Returns the model for save card bottomsheet. The caller takes ownership and
   // subsequent calls will return nullptr until another instance of the
   // bottomsheet is shown again by calling ShowSaveCardBottomSheet().
@@ -198,8 +216,21 @@ class AutofillBottomSheetTabHelper
                                       autofill::FormGlobalId form_id,
                                       bool only_new);
 
+  // Updates the page listeners for the Ambient Autofill notice. If the user is
+  // eligible to see the notice, this method scans the fields of the form
+  // specified by `form_id` and attaches focus event listeners to the fields
+  // that have Autofill AI types. Tapping or focusing on these fields will
+  // trigger the notice bottom sheet.
+  void UpdateListenersForAmbientAutofillForm(autofill::AutofillManager& manager,
+                                             autofill::FormGlobalId form_id,
+                                             bool only_new);
+
  private:
   friend class web::WebStateUserData<AutofillBottomSheetTabHelper>;
+  FRIEND_TEST_ALL_PREFIXES(AutofillBottomSheetTabHelperTest,
+                           DidStartNavigationCancelsPendingCallbacks);
+  FRIEND_TEST_ALL_PREFIXES(AutofillBottomSheetTabHelperTest,
+                           RenderProcessGoneClearsState);
 
   explicit AutofillBottomSheetTabHelper(web::WebState* web_state);
 
@@ -228,6 +259,9 @@ class AutofillBottomSheetTabHelper
   // Send command to show the Credential Bottom Sheet.
   void ShowCredentialBottomSheet(const autofill::FormActivityParams& params);
 
+  // Send command to show the Ambient Autofill notice bottom sheet.
+  void ShowAmbientAutofillNotice(const autofill::FormActivityParams& params);
+
   // Conditionally show the payments bottom sheet based on the Autofill
   // suggestions that can be retrieved for the form that corresponds to
   // `params`.
@@ -252,6 +286,10 @@ class AutofillBottomSheetTabHelper
   // Shows the password generation suggestion view controller.
   void ShowProactivePasswordGenerationBottomSheet(
       const autofill::FormActivityParams& params);
+
+  // Cancels any pending asynchronous suggestion queries (e.g. for payments
+  // bottom sheet) associated with a previous page or document.
+  void CancelPendingSuggestionRequests();
 
   // Password generation provider used to trigger proactive password generation
   id<PasswordGenerationProvider> generation_provider_;
@@ -281,6 +319,11 @@ class AutofillBottomSheetTabHelper
   std::map<std::string, std::set<autofill::FieldRendererId>>
       registered_payments_renderer_ids_;
 
+  // List of Ambient Autofill notice bottom sheet related renderer ids, mapped
+  // to a frame id.
+  std::map<std::string, std::set<autofill::FieldRendererId>>
+      registered_ambient_renderer_ids_;
+
   // Set of proactive password generation bottom sheet related renderer ids,
   // mapped to their frame id.
   // TODO(crbug.com/40266699): Migrate to FieldGlobalIds.
@@ -296,10 +339,6 @@ class AutofillBottomSheetTabHelper
       autofill::CardUnmaskAuthenticationSelectionDialogControllerImpl>
       card_unmask_authentication_selection_controller_;
 
-  // A callback to be run on completion of the plus address bottom sheet UI
-  // flow.
-  plus_addresses::PlusAddressCallback pending_plus_address_callback_;
-
   // Model providing resources and callbacks for save card bottomsheet. This
   // will be reset once GetSaveCardBottomSheetModel() is called.
   std::unique_ptr<autofill::SaveCardBottomSheetModel>
@@ -308,6 +347,13 @@ class AutofillBottomSheetTabHelper
   // Callbacks to be run when the virtual card enrollment bottom sheet UI has
   // completed.
   autofill::VirtualCardEnrollmentCallbacks virtual_card_enrollment_callbacks_;
+
+  // Weak pointers handed out to pending suggestion retrieval callbacks. Kept
+  // separate from `weak_factory_` because `CancelPendingSuggestionRequests()`
+  // invalidates the whole factory, and only suggestion requests may be
+  // cancelled that way.
+  base::WeakPtrFactory<AutofillBottomSheetTabHelper>
+      suggestion_request_weak_factory_{this};
 
   base::WeakPtrFactory<AutofillBottomSheetTabHelper> weak_factory_{this};
 };

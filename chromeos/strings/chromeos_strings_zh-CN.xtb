@@ -10,7 +10,6 @@
 <translation id="1022628058306505708">地球的风景变化</translation>
 <translation id="102432830749687801">请务必在失去访问权限之前，使用 Google 的 Content Transfer 应用将学校账号数据转移到个人账号。</translation>
 <translation id="1026212596705997935">此快捷键已用于“<ph name="CONFLICT_ACCEL_NAME" />”。请按新的快捷键。如要替换现有的快捷键，请再次按这个快捷键。</translation>
-<translation id="1030856839388844477">重置流量使用情况</translation>
 <translation id="1047095725494118091">无法下载。请重试或重启 <ph name="DEVICE_TYPE" />。</translation>
 <translation id="1047458377670401304"><ph name="CPU_NAME" />（<ph name="THREAD_COUNT" /> 个线程，<ph name="CPU_MAX_CLOCK_SPEED" />GHz）</translation>
 <translation id="1047773237499189053">有可用的新功能，使用向上键即可了解详情。</translation>
@@ -44,7 +43,6 @@
 <translation id="1155154308031262006">输入提示</translation>
 <translation id="115705039208660697">菠萝</translation>
 <translation id="1164939766849482256">“黎明到黄昏”屏保</translation>
-<translation id="1167755866710282443">打开菜单即可自定义键。拖动菜单即可移动它。</translation>
 <translation id="1171349345463658120">沙湖</translation>
 <translation id="1174073918202301297">快捷方式已添加</translation>
 <translation id="11743817593307477">使用箭头键可将此控件移至您要执行的游戏操作。使用 Enter 键可放置控件。使用 Esc 键可取消。</translation>
@@ -82,7 +80,6 @@
 <translation id="1308754910631152188">正在更新（已完成 <ph name="PERCENTAGE_VALUE" />%）</translation>
 <translation id="1309341072016605398"><ph name="MINUTES" /> 分钟</translation>
 <translation id="1310380015393971138">无可用的“<ph name="NETWORK_NAME" />”网络</translation>
-<translation id="131421566576084655">无法获取上次重置流量使用情况的日期</translation>
 <translation id="1314565355471455267">Android VPN</translation>
 <translation id="131461803491198646">家庭网络，非漫游</translation>
 <translation id="1327977588028644528">网关</translation>
@@ -114,10 +111,8 @@
 <translation id="1422912431241997307">已修改标题</translation>
 <translation id="1423591390236870726">未按下<ph name="KEY_NAME" />键</translation>
 <translation id="1432110487435300883">用<ph name="CATEGORY_TEXT" />值除以 <ph name="CONVERSION_RATE" /> 求近似值</translation>
-<translation id="1435763214710588005">在每月的指定日期自动重置流量使用情况</translation>
 <translation id="1442433966118452622">图片来源</translation>
 <translation id="1446954767133808402">蓝宝石</translation>
-<translation id="1449035143498573192">在 Google 搜索中打开</translation>
 <translation id="1451536289672181509">设备类型是键盘。</translation>
 <translation id="1452939186874918380">雨伞</translation>
 <translation id="145402479967797468">播放控件</translation>
@@ -162,7 +157,6 @@
 <translation id="1604959087182679653">隐藏转写内容</translation>
 <translation id="160633243685262989">预览图片</translation>
 <translation id="1611649489706141841">前进</translation>
-<translation id="1615335640928990664">自 <ph name="FRIENDLY_DATE" />开始的流量使用情况</translation>
 <translation id="1618566998877964907">使用主题</translation>
 <translation id="1621067168122174824">运行充电测试</translation>
 <translation id="1622402072367425417">发光气泡</translation>
@@ -181,7 +175,6 @@
 <translation id="1664796644829245314">预览“<ph name="PREVIEW_OBJECT" />”</translation>
 <translation id="1668469839109562275">内置 VPN</translation>
 <translation id="1669047024429367828">显示设置</translation>
-<translation id="1670478569471758522">与您所选内容相关的更多信息</translation>
 <translation id="1672499492233627739">摄像头视频画面</translation>
 <translation id="1676557873873341166">正在录制视频</translation>
 <translation id="1684279041537802716">强调色</translation>
@@ -207,14 +200,12 @@
 <translation id="175763766237925754">良好 (<ph name="SIGNAL_STRENGTH" />)</translation>
 <translation id="1758018619400202187">EAP-TLS</translation>
 <translation id="1758459542619182298"><ph name="CONTROL_TYPE" /><ph name="KEY_LIST" /></translation>
-<translation id="1759842336958782510">Chrome</translation>
 <translation id="1762353673362288306">你现在只能使用课堂工具</translation>
 <translation id="1762483337755424125">转写内容</translation>
 <translation id="1765169783255151332">快速切换按键</translation>
 <translation id="1768959921651994223">身份验证类型</translation>
 <translation id="1776228893584526149">壁纸色调</translation>
 <translation id="1777913922912475695">桥</translation>
-<translation id="1782199038061388045">翻译</translation>
 <translation id="1788485524395674731">此应用由您的管理员管理</translation>
 <translation id="1792647875738159689">正在取消扫描</translation>
 <translation id="1801418420130173017">停用深色主题</translation>
@@ -273,7 +264,6 @@
 <translation id="200669432486043882">替换文件</translation>
 <translation id="2006864819935886708">连接</translation>
 <translation id="2008685064673031089">高峰搜索</translation>
-<translation id="2011174342667534258">SDK 版本：</translation>
 <translation id="2016697457005847575">尝试问题排查步骤</translation>
 <translation id="202500043506723828">EID</translation>
 <translation id="2045814230297767491">餐具</translation>
@@ -315,7 +305,6 @@
 <translation id="2203272733515928691">温泉</translation>
 <translation id="2203642483788377106">悬崖</translation>
 <translation id="2208388655216963643">印象派</translation>
-<translation id="2209788852729124853">重置流量计数器</translation>
 <translation id="2212733584906323460">域名解析</translation>
 <translation id="2215920961700443347">未连接到互联网。请连接到互联网，然后重试。</translation>
 <translation id="2217935453350629363">当前速度</translation>
@@ -368,7 +357,6 @@
 <translation id="2448312741937722512">类型</translation>
 <translation id="2448857983905133469">课堂工具</translation>
 <translation id="2468124392950503650">选择提示来生成图片，或查看<ph name="BEGIN_LINK_PROMPTING_GUIDE" />提示指南<ph name="END_LINK_PROMPTING_GUIDE" /></translation>
-<translation id="2472215337771558851">使用 Google AI 赋能的“帮我写”功能撰写草稿或润色现有内容</translation>
 <translation id="2475982808118771221">出现错误</translation>
 <translation id="2480572840229215612">螃蟹</translation>
 <translation id="248546197012830854">设备处于离线状态。您需要连接到 Wi-Fi 网络才能查看相关的帮助内容。</translation>
@@ -405,6 +393,7 @@
 <translation id="2618015542787108131">沙丘</translation>
 <translation id="2619761439309613843">每日刷新</translation>
 <translation id="2620436844016719705">系统</translation>
+<translation id="2626848494898563581">无法连接到 Google 服务</translation>
 <translation id="2637303424821734920">已关闭 - 如要显示本地天气，请<ph name="BEGIN_LINK" />开启系统位置信息使用权<ph name="END_LINK" /></translation>
 <translation id="2638662041295312666">登录账号图片</translation>
 <translation id="2640549051766135490">已选择相册“<ph name="TITLE" />”，<ph name="DESC" /></translation>
@@ -508,7 +497,6 @@
 <translation id="3211671540163313381">按键映射方向键</translation>
 <translation id="3217462202230355157">请确保麦克风已连接，或尝试重启 <ph name="DEVICE_TYPE" /></translation>
 <translation id="3226405216343213872">正在搜寻扫描器</translation>
-<translation id="3226657629376379887">布局操作菜单</translation>
 <translation id="3227186760713762082"><ph name="CATEGORY_TEXT" />值除以 <ph name="CONVERSION_RATE" /></translation>
 <translation id="3242622575335502454">数字艺术</translation>
 <translation id="3246869037381808805">系统会自动移除存在时长已超过 1 天的打印任务</translation>
@@ -523,7 +511,6 @@
 <translation id="3291996639387199448">密钥方向</translation>
 <translation id="3294437725009624529">访客</translation>
 <translation id="3303855915957856445">未找到任何搜索结果</translation>
-<translation id="3305294846493618482">更多</translation>
 <translation id="3310640316857623290">DNS 延迟时间明显超出了允许的阈值</translation>
 <translation id="3316495615885967552">摘要和标题创建模型下载完毕</translation>
 <translation id="3321030238473337787">播放速度</translation>
@@ -561,11 +548,9 @@
 <translation id="346539236881580388">重拍</translation>
 <translation id="3479552764303398839">以后再说</translation>
 <translation id="3484914941826596830">固件更新期间，请不要拔掉此外部设备的电源插头或关闭您的计算机。您可以最小化此窗口。此更新可能需要几分钟时间，在此期间，您的外部设备可能无法正常使用。</translation>
-<translation id="3486220673238053218">定义</translation>
 <translation id="3487866404496702283">针对 Mahi 功能的反馈</translation>
 <translation id="3488065109653206955">部分激活</translation>
 <translation id="3492882532495507361"><ph name="OFFICE_COLOR" />色调的<ph name="OFFICE_STYLE" />办公室</translation>
-<translation id="3493187369049186498">流量消耗是由 Chromebook 测得的，可能与提供商的数据不同。</translation>
 <translation id="3502426834823382181">查看所有应用</translation>
 <translation id="3510890413042482857">发送<ph name="BEGIN_LINK1" />性能跟踪数据<ph name="END_LINK1" /></translation>
 <translation id="3517001332549868749">Chrome 操作系统更新</translation>
@@ -573,7 +558,6 @@
 <translation id="353214771040290298">完成修改</translation>
 <translation id="3532980081107202182">还剩大约 <ph name="MIN_REMAINING" /> 分钟</translation>
 <translation id="3533790840489634638">水池</translation>
-<translation id="3547264467365135390">公式</translation>
 <translation id="3552832331940389362">一幅日式动漫插图，描绘了一只猫坐在午后的窗台上观雨</translation>
 <translation id="3557205324756024651">本地身份（可选）</translation>
 <translation id="3565064564551103223">允许使用的 IP</translation>
@@ -582,6 +566,7 @@
 <translation id="3577473026931028326">出了点问题。请重试。</translation>
 <translation id="357889014807611375">按流量计费的 Wi-Fi</translation>
 <translation id="3583278742022654445">信号强度较弱。请尝试移到离 Wi-Fi 信号源更近的地方。</translation>
+<translation id="3586931643579894722">隐藏详细信息</translation>
 <translation id="3588034708467091142">确保您已联网，然后重试。</translation>
 <translation id="3594280220611906414">“<ph name="USER_FRIENDLY_APN_NAME" />”是“<ph name="APN_NAME" />”的别名，方便用户理解和记忆。</translation>
 <translation id="3595596368722241419">电池已充满</translation>
@@ -600,7 +585,6 @@
 <translation id="3634941468757842845">选择主题</translation>
 <translation id="3644695927181369554">建议不合适</translation>
 <translation id="3651050199673793219">选择温度单位</translation>
-<translation id="3661106764436337772">写作更快更自信</translation>
 <translation id="3662461537616691585">酒红色和栗色</translation>
 <translation id="3664755900672940272">已随机显示示例提示</translation>
 <translation id="3668449597372804501">“云朵的动态变化”壁纸</translation>
@@ -636,7 +620,6 @@
 <translation id="3848280697030027394">降低键盘亮度</translation>
 <translation id="385051799172605136">返回</translation>
 <translation id="3852931845120288955">标题（按字母顺序排列）</translation>
-<translation id="3858860766373142691">名称</translation>
 <translation id="3862598938296403232">必须提供说明</translation>
 <translation id="386280020966669610">给我灵感</translation>
 <translation id="3864554910039562428">珊瑚礁</translation>
@@ -645,18 +628,15 @@
 <translation id="3866249974567520381">说明</translation>
 <translation id="3869314628814282185">薄纱</translation>
 <translation id="387301095347517405">您的电池已经历的完整充电循环次数</translation>
-<translation id="3877066159641251281">聆听译文</translation>
 <translation id="3880601782712134623">自动检测不同的语音，并为每位讲者添加一个宽泛的标签，例如讲者 1、讲者 2</translation>
 <translation id="38811596981744338">法律问题</translation>
 <translation id="3885327323343477505">更换屏保</translation>
-<translation id="3889914174935857450">重置日期</translation>
 <translation id="3889954687526985291">一辆黑色纸制的未来派摩托车，搭配有霓虹灯的深色背景</translation>
 <translation id="3897092660631435901">菜单</translation>
 <translation id="3902271751020176019">转写语言</translation>
 <translation id="390890062090528082">星空</translation>
 <translation id="391412459402535266">无法测试设备。切换到笔记本电脑模式即可进行测试。</translation>
-<translation id="3916998944874125962">截取屏幕截图</translation>
-<translation id="3923184630988645767">流量使用</translation>
+<translation id="3916998944874125962">截屏</translation>
 <translation id="392943705803418306">你的课堂工具会话已结束</translation>
 <translation id="3932043219784172185">未连接任何设备</translation>
 <translation id="3934185438132762746">未分配的<ph name="CONTROL_TYPE" /></translation>
@@ -702,7 +682,6 @@
 <translation id="4126551873361000548">后退 10 秒</translation>
 <translation id="4128271910628504223">输入一条提示，例如“画一片雾气蒙蒙的森林”</translation>
 <translation id="4130035430755296270">将鼠标指针悬停于此处可查看更多布局选项</translation>
-<translation id="4130750466177569591">我同意</translation>
 <translation id="4131410914670010031">黑白色</translation>
 <translation id="4137700675046373159">在周六</translation>
 <translation id="4139326893730851150">固件更新</translation>
@@ -861,7 +840,6 @@
 <translation id="4773299976671772492">已停止</translation>
 <translation id="4777310452073659583">如需获取转写内容，请重启 <ph name="DEVICE_TYPE" /></translation>
 <translation id="4778082030331381943">紫水晶</translation>
-<translation id="4782311465517282004">在您右键点击或轻触并按住文字时获取定义、翻译或单位换算结果</translation>
 <translation id="4791000909649665275"><ph name="NUMBER" /> 张照片</translation>
 <translation id="4793710386569335688">如需更多帮助，请访问<ph name="BEGIN_LINK" />帮助中心<ph name="END_LINK" />。</translation>
 <translation id="4793756956024303490">压缩算法</translation>
@@ -942,14 +920,12 @@
 <translation id="5095761549884461003">请拔下<ph name="DEVICE_NAME" />的 USB 线，然后重新插入以继续更新流程</translation>
 <translation id="5099354524039520280">向上</translation>
 <translation id="5107243100836678918">不含<ph name="META_KEY" />键的快捷键可能会与某个应用的快捷方式冲突。再次按此快捷键可继续使用它，也可按含有<ph name="KEY" />键的新快捷键。<ph name="LINK_BEGIN" />了解详情<ph name="LINK_END" /></translation>
-<translation id="5108781503443873320">近义词：</translation>
 <translation id="5130848777448318809">小马</translation>
 <translation id="5137451382116112100">全屏</translation>
 <translation id="5139813694804168398">勿扰模式</translation>
 <translation id="5140788690559353412">失去对学校账号的访问权限后，您将无法再访问相关的电子邮件和 Google 云端硬盘文件，例如 Gmail、文档、幻灯片等。</translation>
 <translation id="5142961317498132443">身份验证</translation>
 <translation id="5144311987923128508">“确认”按钮现已停用</translation>
-<translation id="5144887194300568405">复制译文</translation>
 <translation id="5145081769226915336">要自动开启深色模式吗？</translation>
 <translation id="5145331109270917438">修改日期</translation>
 <translation id="5154917547274118687">内存</translation>
@@ -963,7 +939,7 @@
 <translation id="5190187232518914472">重现您的美好回忆。如需添加或编辑相册，请转至 <ph name="LINK_BEGIN" />Google 相册<ph name="LINK_END" />。</translation>
 <translation id="5212593641110061691">Tabloid</translation>
 <translation id="5220549459260334974">已下载 <ph name="PROGRESS_PERCENTAGE" />%</translation>
-<translation id="5222676887888702881">退出</translation>
+<translation id="5222676887888702881">退出账号</translation>
 <translation id="522307662484862935">不附加电子邮件地址</translation>
 <translation id="5223226274641517059">录制时会显示实时转写文本。您随时可在“设置”中关闭此功能。</translation>
 <translation id="5226879510707344687">导出转写文稿</translation>
@@ -1051,7 +1027,6 @@
 <translation id="5606865426897221650">Tab 键</translation>
 <translation id="5612205513582918357">课堂工具正在与“<ph name="RECEIVER_NAME" />”共享您的屏幕</translation>
 <translation id="5613201299517339763">您已退出账号</translation>
-<translation id="5620281292257375798">仅供内部使用</translation>
 <translation id="5628106863521633649">支持的语言</translation>
 <translation id="5630438231335788050">包豪斯</translation>
 <translation id="5631759159893697722">摘要</translation>
@@ -1072,7 +1047,6 @@
 <translation id="5703716265115423771">调低音量</translation>
 <translation id="5707900041990977207"><ph name="CURRENT_PAGE" /> / <ph name="TOTAL_PAGES" /></translation>
 <translation id="572854785834323605">“<ph name="SHORTCUT_DESCRIPTION" />”的修改按钮。</translation>
-<translation id="5736820754189340309">流量消耗已重置</translation>
 <translation id="574392208103952083">中等</translation>
 <translation id="5744175046705638478">翻译“<ph name="QUERY" />”</translation>
 <translation id="5757187557809630523">下一首</translation>
@@ -1121,11 +1095,9 @@
 <translation id="5942727615796467094"><ph name="MANAGER" /> 管理员已设置此 <ph name="DEVICE_TYPE" /> 的使用时间</translation>
 <translation id="594552776027197022">生成随机密钥对</translation>
 <translation id="5946538341867151940">您尚未连接网络。如果您的移动运营商推荐使用自定义 APN，请选择“+ 新建 APN”，然后输入 APN 信息</translation>
-<translation id="5947266287934282605">如果当月的最后一天早于该日期，系统会在该月的最后一天重置数据</translation>
 <translation id="5948460390109837040">狗</translation>
 <translation id="594989847980441553">选择“创建”即可使用 AI 创建图片。
         所有创建的图片都会自动显示在此处。</translation>
-<translation id="5972388717451707488">更新引擎</translation>
 <translation id="5972801171078377748">不再显示</translation>
 <translation id="5975130252842127517">珊瑚红</translation>
 <translation id="5982621672636444458">排序选项</translation>
@@ -1134,7 +1106,6 @@
 <translation id="6016750809509395299">生成的标题：</translation>
 <translation id="6017514345406065928">绿色</translation>
 <translation id="6019566113895157499">键盘快捷键</translation>
-<translation id="6034694447310538551">启用每月自动重置</translation>
 <translation id="6037291330010597344">扫描仪的文件馈送器是空的。请添加文件，然后重试。</translation>
 <translation id="6040143037577758943">关闭</translation>
 <translation id="6040852767465482106">匿名身份</translation>
@@ -1167,6 +1138,7 @@
 <translation id="6136285399872347291">删除</translation>
 <translation id="6137614725462089991">赛博朋克</translation>
 <translation id="6137767437444130246">用户证书</translation>
+<translation id="6140948187512243695">显示详细信息</translation>
 <translation id="6146993107019042706">要完成更改，请输入您的新密码</translation>
 <translation id="6147514244879357420">PNG</translation>
 <translation id="6149015141270619212">无法连接到互联网</translation>
@@ -1187,10 +1159,10 @@
 <translation id="6234024205316847054">显示概要</translation>
 <translation id="6243280677745499710">当前设置的壁纸</translation>
 <translation id="6250316632541035980">培根和鸡蛋</translation>
+<translation id="6262413940100821797">未知接收者</translation>
 <translation id="6265268291107409527">所选按键为 <ph name="KEYS" />。<ph name="ASSIGN_INSTRUCTION" /></translation>
 <translation id="6275224645089671689">向右</translation>
 <translation id="6278428485366576908">主题</translation>
-<translation id="6280912520669706465">ARC</translation>
 <translation id="6281936070694347328">定义“<ph name="QUERY" />”</translation>
 <translation id="6283581480003247988">蓝色和紫色</translation>
 <translation id="6284632978374966585">开启深色主题</translation>
@@ -1392,7 +1364,6 @@
 <translation id="7117228822971127758">请稍后重试</translation>
 <translation id="7118522231018231199">请务必选择您的移动服务商或管理员提供的 APN。选择 APN 会停用所有自定义 APN。无效的 APN 可能会中断移动网络连接。</translation>
 <translation id="7119389851461848805">电源</translation>
-<translation id="7129287270910503851">您的流量消耗会在每月的这一天重置</translation>
 <translation id="7130438335435247835">接入点名称 (APN)</translation>
 <translation id="7134436342991564651">{0,plural, =1{域名服务器}other{域名服务器}}</translation>
 <translation id="7135814714616751706">搜索快捷键</translation>
@@ -1412,10 +1383,8 @@
 <translation id="7177485034254901881">此 <ph name="DEVICE_TYPE" /> 由 <ph name="MANAGER" /> 管理。管理员可能会远程配置此设备。</translation>
 <translation id="7180611975245234373">刷新</translation>
 <translation id="7180865173735832675">自定义</translation>
-<translation id="7184043045742675738">点击任意键自定义您的按钮。使用鼠标或箭头键调整键的位置。</translation>
 <translation id="7187669805838282391">在周三</translation>
 <translation id="7205318498545665455">选择麦克风</translation>
-<translation id="7206979415662233817">服务条款</translation>
 <translation id="7210635925306941239">青色</translation>
 <translation id="7212547870105584639">管理网络 APN 设置。APN 会在移动网络和互联网之间建立连接。<ph name="BEGIN_LINK_LEARN_MORE" />了解详情<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="7212734716605298123">外部设备的固件更新</translation>
@@ -1446,11 +1415,6 @@
 <translation id="7319430975418800333">A3</translation>
 <translation id="7321055305895875150">绿色和蓝绿色</translation>
 <translation id="7328475450575141167">鹤望兰</translation>
-<translation id="7331297744262591636">您必须年满 18 周岁，并且同意在使用 AI 壁纸时遵守 <ph name="GOOGLE_TERMS_OF_SERVICE_LINK" />Google 服务条款<ph name="END_LINK_GOOGLE_TERMS_OF_SERVICE" />和<ph name="BEGIN_LINK_GEN_AI_TERMS_OF_SERVICE" />生成式 AI 附加服务条款<ph name="END_LINK_GEN_AI_TERMS_OF_SERVICE" />。
-          <ph name="LINE_BREAK" />
-          <ph name="LINE_BREAK" />
-          您只能利用 AI 制作用于个人和非商业用途的壁纸。当您获取壁纸方面的帮助时，系统会将相关文字发送到 Google AI 服务器，以根据 <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />Google 的隐私权政策<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />生成壁纸建议。<ph name="BEGIN_LINK_LEARN_MORE" />了解详情<ph name="END_LINK_LEARN_MORE" /></translation>
-<translation id="7343581795491695942"><ph name="QUERY_TEXT" />；<ph name="RESULT_TEXT" />；按搜索键 + 空格键即可查看“Google 搜索”中的结果。</translation>
 <translation id="7343649194310845056">网络设备</translation>
 <translation id="7344788170842919262">自然色</translation>
 <translation id="7346768383111016081">使用键盘控制游戏操作</translation>
@@ -1468,7 +1432,6 @@
 <translation id="7397270852490618635">关闭浅色主题</translation>
 <translation id="7401543881546089382">删除快捷方式</translation>
 <translation id="7405493795721832710"><ph name="DEVICE_NAME" />已准备好更新</translation>
-<translation id="741244894080940828">换算</translation>
 <translation id="7415801143053185905">HTTPS 延迟时间非常长</translation>
 <translation id="7418738250896500352">字词过多，无法简化</translation>
 <translation id="7425037327577270384">帮我写</translation>
@@ -1507,12 +1470,10 @@
 <translation id="7590883480672980941">输入设置</translation>
 <translation id="7595982850646262331">电池续航时间还剩 <ph name="TIME_VALUE" /></translation>
 <translation id="7600430297804876776"><ph name="MANAGER" /> 管理员已设置此 <ph name="DEVICE_TYPE" /> 可供使用的时间。</translation>
-<translation id="7613724632293948900">使用鼠标或箭头键调整位置。</translation>
 <translation id="7618216277886673749">选择<ph name="LANGUAGE_NAME" /></translation>
 <translation id="7618774594543487847">中性</translation>
 <translation id="7620771111601174153">在帮助中心内了解详情</translation>
 <translation id="7623327321610992184">OnTask Pod</translation>
-<translation id="763165478673169849">上次重置时间</translation>
 <translation id="7633068090678117093">背景图片</translation>
 <translation id="763873111564339966">靛蓝色</translation>
 <translation id="7648838807254605802">HTTPS 延迟较高</translation>
@@ -1548,7 +1509,6 @@
 <translation id="7802764839223122985">缺少按键。<ph name="REASSIGN_INSTRUCTION" /></translation>
 <translation id="780301667611848630">不用了</translation>
 <translation id="7805768142964895445">状态</translation>
-<translation id="7811024689617730980">选择自动重置日期，范围为 1（含）到 31 日（含）</translation>
 <translation id="7813073042185856802">山</translation>
 <translation id="7819857487979277519">PSK（WPA 或 RSN）</translation>
 <translation id="7824219488248240180">后印象主义</translation>
@@ -1624,7 +1584,6 @@
 <translation id="811820734797650957">(Android) 可对网关执行 ping 操作</translation>
 <translation id="8129620843620772246"><ph name="TEMPERATURE_C" />° C</translation>
 <translation id="8131740175452115882">确认</translation>
-<translation id="8132480444149501833">请求流量计数器</translation>
 <translation id="8135609423982943441">Chromebook 已重置为安全的默认设置。您可以随时在“设置”中调整这些设置。</translation>
 <translation id="8138405288920084977">LTEAdvanced</translation>
 <translation id="8140591278915222789">创建您自己的壁纸</translation>
@@ -1641,6 +1600,7 @@
 <translation id="819278132617411009">使用 Google AI 提高工作效率</translation>
 <translation id="8200772114523450471">继续</translation>
 <translation id="8206859287963243715">蜂窝网络设备</translation>
+<translation id="8208043093301544621">首页</translation>
 <translation id="8208861521865154048">福利</translation>
 <translation id="8226628635270268143">选择您喜爱的照片和相册</translation>
 <translation id="8227119283605456246">附上文件</translation>
@@ -1706,7 +1666,6 @@
 <translation id="8483248364096924578">IP 地址</translation>
 <translation id="8491311378305535241">无法通过防火墙从 Android 应用连接到 HTTP 网站</translation>
 <translation id="8495070016475833911">毛毡</translation>
-<translation id="8498220429738806196">流量计数器</translation>
 <translation id="8503813439785031346">用户名</translation>
 <translation id="8503836310948963452">只需再等几分钟…</translation>
 <translation id="8505011850330200833">Gemini 模型需要 2GB 的存储空间，才能处理转写文稿和创建摘要</translation>
@@ -1714,7 +1673,6 @@
 <translation id="8506394543220680287">被雪覆盖</translation>
 <translation id="8508640263392900755">APN 详细信息</translation>
 <translation id="8522687886059337719">现在，您可以享用新的<ph name="BEGIN_LINK_WALLPAPER_SUBPAGE" />壁纸<ph name="END_LINK_WALLPAPER_SUBPAGE" />和<ph name="BEGIN_LINK_SCREENSAVER_SUBPAGE" />屏保<ph name="END_LINK_SCREENSAVER_SUBPAGE" />了</translation>
-<translation id="8528615187455571738">Crosvm</translation>
 <translation id="852896705346853285">茶馆</translation>
 <translation id="8531692079895415839">雾蒙蒙</translation>
 <translation id="8538236298648811558">Google AI 赋能</translation>
@@ -1778,9 +1736,7 @@
 <translation id="885701979325669005">存储数据</translation>
 <translation id="885704831271383379">调暗键盘</translation>
 <translation id="8863170912498892583">启用深色主题</translation>
-<translation id="8863888432376731307">获取“<ph name="QUERY" />”的<ph name="INTENT" />，等等</translation>
 <translation id="8864415976656252616">没有推荐的内容。请查看热门帮助内容。</translation>
-<translation id="8868741746785112895">GUID</translation>
 <translation id="8876270629542503161">设备类型是平板电脑。</translation>
 <translation id="8881098542468797602">测试成功</translation>
 <translation id="8882789155418924367">猫头鹰</translation>
@@ -1838,11 +1794,8 @@
 <translation id="9073281213608662541">PAP</translation>
 <translation id="9074739597929991885">蓝牙</translation>
 <translation id="9082718469794970195">使用此视频</translation>
-<translation id="9087578468327036362">报告此次查询</translation>
 <translation id="9088306295921699330">目前用量</translation>
 <translation id="9088994563996376283">简化</translation>
-<translation id="9095775724867566971">Pluginvm</translation>
-<translation id="909856219855259344">关于重置日期的更多信息</translation>
 <translation id="9100765901046053179">高级设置</translation>
 <translation id="910415269708673980">刷新 <ph name="PRINCIPAL_NAME" /> 的票据</translation>
 <translation id="9106415115617144481">正在扫描第 <ph name="PAGE_NUMBER" /> 页</translation>
@@ -1871,7 +1824,6 @@
 <translation id="921080052717160800">已将图片设为相机背景</translation>
 <translation id="9211490828691860325">所有桌面</translation>
 <translation id="9218016617214286986">显示已知的 APN</translation>
-<translation id="932327136139879170">家</translation>
 <translation id="939519157834106403">SSID</translation>
 <translation id="945522503751344254">发送反馈</translation>
 <translation id="950520315903467048">缺少表示<ph name="DIRECTION" />的按键。<ph name="ASSIGN_INSTRUCTION" /></translation>

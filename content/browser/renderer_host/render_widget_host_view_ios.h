@@ -5,16 +5,21 @@
 #ifndef CONTENT_BROWSER_RENDERER_HOST_RENDER_WIDGET_HOST_VIEW_IOS_H_
 #define CONTENT_BROWSER_RENDERER_HOST_RENDER_WIDGET_HOST_VIEW_IOS_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "build/ios_buildflags.h"
 #include "components/viz/common/surfaces/surface_id.h"
 #include "content/browser/renderer_host/browser_compositor_ios.h"
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
 #include "content/browser/renderer_host/text_input_manager.h"
 #include "content/common/content_export.h"
+#include "third_party/blink/public/common/page/content_to_visible_time_request.h"
+#include "third_party/blink/public/mojom/input/focus_type.mojom-forward.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom.h"
 #include "ui/accelerated_widget_mac/ca_layer_frame_sink.h"
 #include "ui/events/gesture_detection/filtered_gesture_provider.h"
@@ -76,8 +81,6 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   blink::mojom::PointerLockResult LockPointer(bool) override;
   blink::mojom::PointerLockResult ChangePointerLock(bool) override;
   void UnlockPointer() override;
-  void EnsureSurfaceSynchronizedForWebTest() override;
-  uint32_t GetCaptureSequenceNumber() const override;
   void TakeFallbackContentFrom(RenderWidgetHostView* view) override;
   std::unique_ptr<SyntheticGestureTarget> CreateSyntheticGestureTarget()
       override;
@@ -89,6 +92,7 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   const viz::FrameSinkId& GetFrameSinkId() const override;
   const viz::LocalSurfaceId& GetLocalSurfaceId() const override;
   viz::SurfaceId GetCurrentSurfaceId() const override;
+  bool HasSavedCompositorFrame() const override;
   void InitAsPopup(RenderWidgetHostView* parent_host_view,
                    const gfx::Rect& pos,
                    const gfx::Rect& anchor_rect) override;
@@ -96,20 +100,24 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   void SetIsLoading(bool is_loading) override;
   void RenderProcessGone() override;
   void ShowWithVisibility(PageVisibilityState page_visibility) override;
-  gfx::Rect GetBoundsInRootWindow() override;
+  gfx::Rect GetBoundsInScreen() override;
   gfx::Size GetRequestedRendererSize() override;
+#if !BUILDFLAG(IS_IOS_TVOS)
+  gfx::Size GetVisibleViewportSize() override;
+  gfx::Size GetVisibleViewportSizeDevicePx() override;
+#endif  // !BUILDFLAG(IS_IOS_TVOS)
   std::optional<DisplayFeature> GetDisplayFeature() override;
   void DisableDisplayFeatureOverrideForEmulation() override;
   void OverrideDisplayFeatureForEmulation(
       const DisplayFeature* display_feature) override;
   void UpdateBackgroundColor() override;
   bool HasFallbackSurface() const override;
+  void OptOutFrameEviction() override;
   void NotifyHostAndDelegateOnWasShown(
-      blink::mojom::RecordContentToVisibleTimeRequestPtr visible_time_request)
-      override;
+      std::optional<blink::RecordContentToVisibleTimeRequest>
+          visible_time_request) override;
   void RequestSuccessfulPresentationTimeFromHostOrDelegate(
-      blink::mojom::RecordContentToVisibleTimeRequestPtr visible_time_request)
-      override;
+      blink::RecordContentToVisibleTimeRequest visible_time_request) override;
   void CancelSuccessfulPresentationTimeRequestForHostAndDelegate() override;
   viz::ScopedSurfaceIdAllocator DidUpdateVisualProperties(
       const cc::RenderFrameMetadata& metadata) override;
@@ -119,11 +127,12 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   void ActivatedOrEvictedFromBackForwardCache() override;
   void DidNavigate() override;
   bool RequestRepaintOnNewSurface() override;
-  void Destroy() override;
+  void DestroyImpl() override;
   bool IsSurfaceAvailableForCopy() override;
-  void CopyFromSurface(
+  void CopyFromSurfaceImpl(
       const gfx::Rect& src_rect,
       const gfx::Size& dst_size,
+      bool is_copy_request_secure,
       base::TimeDelta timeout,
       base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback)
       override;
@@ -163,7 +172,7 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
       blink::mojom::InputEventResultState ack_result) override;
 
   // ui::CALayerFrameSink overrides:
-  void UpdateCALayerTree(const gfx::CALayerParams& ca_layer_params) override;
+  void UpdateCALayerTree(gfx::CALayerParams ca_layer_params) override;
 
   // ui::GestureProviderClient implementation.
   void OnGestureEvent(const ui::GestureEventData& gesture) override;
@@ -182,13 +191,13 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   // RenderFrameMetadataProvider::Observer implementation.
   void OnRenderFrameMetadataChangedBeforeActivation(
       const cc::RenderFrameMetadata& metadata) override;
-  void OnRootScrollOffsetChanged(
-      const gfx::PointF& root_scroll_offset) override;
   void OnRenderFrameMetadataChangedAfterActivation(
       base::TimeTicks activation_time) override {}
   void OnRenderFrameSubmission() override {}
   void OnLocalSurfaceIdChanged(
       const cc::RenderFrameMetadata& metadata) override {}
+  void OnRootScrollOffsetChanged(
+      const gfx::PointF& root_scroll_offset) override;
 
   void SetActive(bool active);
   void OnTouchEvent(blink::WebTouchEvent event);
@@ -216,12 +225,22 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
 
   bool CanBecomeFirstResponderForTesting() const;
   bool CanResignFirstResponderForTesting() const;
+  // Allows layout tests to use UIKit sizing without changing test-app behavior.
+  // Set before attaching the view to its parent.
+  void SetUseFixedSizeForTesting(bool use_fixed_size) {
+    use_fixed_size_for_testing_ = use_fixed_size;
+  }
   void ContentInsetChanged();
+#if !BUILDFLAG(IS_IOS_TVOS)
+  void OnKeyboardVisibilityChanged();
+#endif  // !BUILDFLAG(IS_IOS_TVOS)
   void ExtendSelectionAndDelete(int32_t before, int32_t after);
   void ExtendSelectionAndReplace(uint32_t before,
                                  uint32_t after,
                                  const std::u16string& replacement_text);
   void ExecuteEditCommand(const std::string& command);
+  void AdvanceFocusForIME(blink::mojom::FocusType focus_type);
+  void ClearFocusedElement();
   void SendKeyEvent(const input::NativeWebKeyboardEvent& event);
   void ForwardKeyboardEventWithCommands(
       const input::NativeWebKeyboardEvent& key_event,
@@ -239,6 +258,8 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   friend class MockPointerLockRenderWidgetHostView;
 
   RenderWidgetHostImpl* GetActiveWidget();
+  void CleanUpHostObservers() override;
+  void OnDestroyOrDefer() override;
 
   void OnDidUpdateVisualPropertiesComplete(
       const cc::RenderFrameMetadata& metadata);
@@ -251,6 +272,9 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   void ApplyRootScrollOffsetChanged(const gfx::PointF& root_scroll_offset,
                                     bool force);
   void UpdateFrameBounds();
+  // Updates cached bounds unless resizing is deferred or test sizing is fixed.
+  // Returns whether the cached bounds changed.
+  bool UpdateViewBounds(const gfx::Rect& bounds);
   void ComputeDisplayFeature();
 
   blink::mojom::FrameWidgetInputHandler*
@@ -258,7 +282,7 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
 
   // Provides gesture synthesis given a stream of touch events and touch event
   // acks. This is for generating gesture events from injected touch events.
-  ui::FilteredGestureProvider gesture_provider_;
+  scoped_refptr<ui::FilteredGestureProvider> gesture_provider_;
   bool is_first_responder_ = false;
   bool is_getting_focus_ = false;
   bool is_visible_ = false;
@@ -274,13 +298,9 @@ class CONTENT_EXPORT RenderWidgetHostViewIOS
   // is locked.
   bool pointer_lock_unadjusted_movement_ = false;
 
-  // Latest capture sequence number which is incremented when the caller
-  // requests surfaces be synchronized via
-  // EnsureSurfaceSynchronizedForWebTest().
-  uint32_t latest_capture_sequence_number_ = 0u;
-
   std::optional<gfx::PointF> last_root_scroll_offset_;
   bool is_scrolling_ = false;
+  bool use_fixed_size_for_testing_;
 
   // This stores the underlying view bounds. The UIView might change size but
   // we do not change its size during scroll.

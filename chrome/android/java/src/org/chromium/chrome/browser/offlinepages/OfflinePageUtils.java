@@ -39,9 +39,9 @@ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.Snackbar
 import org.chromium.chrome.browser.util.ChromeFileProvider;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.browser_ui.share.ShareParams;
-import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.offline_items_collection.LaunchLocation;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.net.NetworkChangeNotifier;
@@ -165,7 +165,7 @@ public class OfflinePageUtils {
                 int tabId) {
             if (tabId == Tab.INVALID_TAB_ID) return;
 
-            Log.d(TAG, "showReloadSnackbar called with controller " + snackbarController);
+            Log.d(TAG, "showReloadSnackbar called with controller %s", snackbarController);
             Snackbar snackbar =
                     Snackbar.make(
                                     context.getString(R.string.offline_pages_viewing_offline_page),
@@ -519,7 +519,7 @@ public class OfflinePageUtils {
                         try {
                             generatedUri = ChromeFileProvider.generateUri(offlinePageFile);
                         } catch (IllegalArgumentException e) {
-                            Log.e(TAG, "Couldn't generate URI for sharing page: " + e);
+                            Log.e(TAG, "Couldn't generate URI for sharing page", e);
                             generatedUri = Uri.parse(pageUrl);
                         }
                         return generatedUri;
@@ -715,9 +715,9 @@ public class OfflinePageUtils {
         OfflinePageItem offlinePage = getOfflinePage(webContents);
         if (OfflinePageUtils.isShowingTrustedOfflinePage(webContents) || offlinePage == null) {
             // TODO(crbug.com/40663204): dedupe the
-            // DomDistillerUrlUtils#getOriginalUrlFromDistillerUrl() calls.
+            // WebDistillerUrlUtils#getOriginalUrlFromDistillerUrl() calls.
             String distilledUrl =
-                    DomDistillerUrlUtils.getOriginalUrlFromDistillerUrl(webContents.getVisibleUrl())
+                    WebDistillerUrlUtils.getOriginalUrlFromDistillerUrl(webContents.getVisibleUrl())
                             .getSpec();
             // If current page is an offline page, reload it with custom behavior defined in extra
             // header respected.
@@ -757,6 +757,18 @@ public class OfflinePageUtils {
         }
 
         @Override
+        public void willCloseTabs(List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
+            Profile profile = mTabModelSelector.getModel(tabs.get(0).isIncognito()).getProfile();
+            OfflinePageBridge bridge = OfflinePageBridge.getForProfile(profile);
+            if (bridge == null) return;
+
+            for (Tab tab : tabs) {
+                WebContents webContents = tab.getWebContents();
+                if (webContents != null) bridge.willCloseTab(webContents);
+            }
+        }
+
+        @Override
         public void onFinishingTabClosure(Tab tab, @TabClosingSource int closingSource) {
             Profile profile = mTabModelSelector.getModel(tab.isIncognito()).getProfile();
             OfflinePageBridge bridge = OfflinePageBridge.getForProfile(profile);
@@ -772,11 +784,8 @@ public class OfflinePageUtils {
 
             bridge.deletePagesByClientId(
                     clientIds,
-                    new Callback<>() {
-                        @Override
-                        public void onResult(Integer result) {
-                            // Result is ignored.
-                        }
+                    result -> {
+                        // Result is ignored.
                     });
         }
     }

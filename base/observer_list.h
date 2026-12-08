@@ -114,11 +114,10 @@ enum class ObserverListReentrancyPolicy {
 // When `check_empty` is true, assert that the list is empty on destruction.
 // When `reentrancy` is kDisallowReentrancy, iterating through the list while
 // already in the iteration loop will result in DCHECK failure.
-// TODO(oshima): Change the default to non reentrant. https://crbug.com/812109
 template <class ObserverType,
           bool check_empty = false,
           ObserverListReentrancyPolicy reentrancy =
-              ObserverListReentrancyPolicy::kAllowReentrancy,
+              ObserverListReentrancyPolicy::kDisallowReentrancy,
           class ObserverStorageType = internal::CheckedObserverAdapter>
 class ObserverList {
  public:
@@ -181,8 +180,8 @@ class ObserverList {
           reentrancy != ObserverListReentrancyPolicy::kDisallowReentrancy ||
           list_.IsOnlyRemainingNode());
       // Bind to this sequence when creating the first iterator.
-      DCHECK_CALLED_ON_VALID_SEQUENCE(list_->iteration_sequence_checker_);
-      EnsureValidIndex();
+      DCHECK_CALLED_ON_VALID_SEQUENCE(list->iteration_sequence_checker_);
+      EnsureValidIndex(list);
     }
 
     ~Iter() {
@@ -193,8 +192,8 @@ class ObserverList {
 
     Iter(const Iter& other)
         : index_(other.index_), max_index_(other.max_index_) {
-      if (other.list_) {
-        list_.SetList(other.list_.get());
+      if (ObserverList* const list = other.list_.get()) {
+        list_.SetList(list);
       }
     }
 
@@ -208,8 +207,8 @@ class ObserverList {
       }
 
       list_.Invalidate();
-      if (other.list_) {
-        list_.SetList(other.list_.get());
+      if (ObserverList* const list = other.list_.get()) {
+        list_.SetList(list);
       }
 
       index_ = other.index_;
@@ -218,14 +217,16 @@ class ObserverList {
     }
 
     bool operator==(const Iter& other) const {
-      return (is_end() && other.is_end()) ||
-             (list_.get() == other.list_.get() && index_ == other.index_);
+      const ObserverList* const list = list_.get();
+      const ObserverList* const other_list = other.list_.get();
+      return (is_end(list) && other.is_end(other_list)) ||
+             (list == other_list && index_ == other.index_);
     }
 
     Iter& operator++() {
-      if (list_) {
+      if (const ObserverList* const list = list_.get()) {
         ++index_;
-        EnsureValidIndex();
+        EnsureValidIndex(list);
       }
       return *this;
     }
@@ -252,26 +253,33 @@ class ObserverList {
     friend class ObserverListTestBase;
 
     ObserverType* GetCurrent() const {
-      DCHECK(list_);
-      DCHECK_LT(index_, clamped_max_index());
+      ObserverList* const list = list_.get();
+      DCHECK(list);
+      DCHECK_LT(index_, clamped_max_index(list));
       return ObserverStorageType::template Get<ObserverType>(
-          list_->observers_[index_]);
+          list->observers_[index_]);
     }
 
-    void EnsureValidIndex() {
-      DCHECK(list_);
-      const size_t max_index = clamped_max_index();
+    // Helpers below accept an already-resolved `list` pointer rather than
+    // dereferencing `list_` directly because `WeakLinkNode::get()` checks
+    // `iteration_sequence_checker_` on every call when
+    // `EXPENSIVE_DCHECKS_ARE_ON()` is enabled.
+    void EnsureValidIndex(const ObserverList* list) {
+      DCHECK(list);
+      const size_t max_index = clamped_max_index(list);
       while (index_ < max_index &&
-             list_->observers_[index_].IsMarkedForRemoval()) {
+             list->observers_[index_].IsMarkedForRemoval()) {
         ++index_;
       }
     }
 
-    size_t clamped_max_index() const {
-      return std::min(max_index_, list_->observers_.size());
+    size_t clamped_max_index(const ObserverList* list) const {
+      return std::min(max_index_, list->observers_.size());
     }
 
-    bool is_end() const { return !list_ || index_ == clamped_max_index(); }
+    bool is_end(const ObserverList* list) const {
+      return !list || index_ == clamped_max_index(list);
+    }
 
     // Lightweight weak pointer to the ObserverList.
     internal::WeakLinkNode<ObserverList> list_;
@@ -290,7 +298,7 @@ class ObserverList {
   const_iterator begin() const {
     DCHECK_CALLED_ON_VALID_SEQUENCE(iteration_sequence_checker_);
     // An optimization: do not involve weak pointers for empty list.
-    return observers_.empty() ? const_iterator() : const_iterator(this);
+    return empty() ? const_iterator() : const_iterator(this);
   }
 
   const_iterator end() const { return const_iterator(); }
@@ -325,6 +333,29 @@ class ObserverList {
     }
   }
 
+  // A nested struct to act as the range
+  struct ReentrantRange {
+    ObserverList::Iter<false> begin_;
+    ObserverList::Iter<false> end_;
+
+    auto begin() { return begin_; }
+    auto end() { return end_; }
+  };
+
+  // Method to return the reentrant range adapter. Use this if it's safe to
+  // iterate observers even if the observer list itself should be non-reentrant
+  // The observer should be non reentrant.
+  // TODO(40562847): Add static_assert to ensure the reentrancy is
+  // kDisallowReentrancy.
+  ReentrantRange GetReentrantRange() {
+    // An optimization: do not involve weak pointers for empty list.
+    if (empty()) {
+      return {};
+    }
+    return ReentrantRange{Iter</*check_reentrancy=*/false>(this),
+                          Iter</*check_reentrancy=*/false>()};
+  }
+
   // Add an observer to this list. An observer should not be added to the same
   // list more than once.
   //
@@ -338,8 +369,16 @@ class ObserverList {
       DUMP_WILL_BE_NOTREACHED() << "Observers can only be added once!";
       return;
     }
+    if (!live_iterators_.empty()) {
+      DCHECK_CALLED_ON_VALID_SEQUENCE(iteration_sequence_checker_);
+    }
     ++observers_count_;
+#if DCHECK_IS_ON()
+    observers_.emplace_back(
+        ObserverStorageType(observer, /*collect_stack=*/check_empty));
+#else
     observers_.emplace_back(ObserverStorageType(observer));
+#endif
   }
 
   // Removes the given observer from this list. Does nothing if this observer is
@@ -427,9 +466,8 @@ class ObserverList {
   template <typename Method, typename... Args>
     requires std::invocable<Method, ObserverType*, const Args&...>
   void NotifyAllowReentrancy(Method method, const Args&... args) {
-    for (auto iter = Iter</*check_reentrancy=*/false>(this);
-         iter != Iter</*check_reentrancy=*/false>(); iter++) {
-      std::invoke(method, *iter, args...);
+    for (auto& observer : GetReentrantRange()) {
+      std::invoke(method, observer, args...);
     }
   }
 
@@ -474,7 +512,7 @@ class ObserverList {
 
   std::vector<ObserverStorageType> observers_;
 
-  base::LinkedList<internal::WeakLinkNode<ObserverList>> live_iterators_;
+  base::UnsafeLinkedList<internal::WeakLinkNode<ObserverList>> live_iterators_;
 
   size_t observers_count_{0};
 

@@ -11,16 +11,18 @@ import androidx.test.filters.MediumTest;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Feature;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.chrome.browser.permissions.PermissionTestRule.PermissionUpdateWaiter;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.browser.LocationSettingsTestUtil;
 import org.chromium.device.geolocation.LocationProviderOverrider;
 import org.chromium.device.geolocation.MockLocationProvider;
@@ -33,9 +35,13 @@ import org.chromium.ui.base.DeviceFormFactor;
  * Global location is enabled. - Google location is enabled.
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class GeolocationTest {
-    @Rule public PermissionTestRule mPermissionRule = new PermissionTestRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+    public PermissionTestRule mPermissionRule = new PermissionTestRule(mActivityTestRule);
+
+    @Rule
+    public RuleChain mRuleChain = RuleChain.outerRule(mActivityTestRule).around(mPermissionRule);
 
     private static final String TEST_FILE = "/content/test/data/android/geolocation.html";
 
@@ -43,19 +49,17 @@ public class GeolocationTest {
 
     @Before
     public void setUp() throws Exception {
-        mPermissionRule.setUpActivity();
+        mActivityTestRule.startOnBlankPage();
         LocationSettingsTestUtil.setSystemLocationSettingEnabled(true);
         LocationProviderOverrider.setLocationProviderImpl(new MockLocationProvider());
     }
 
-    private void runTest(String javascript, int nUpdates, boolean withGesture, boolean isDialog)
-            throws Exception {
-        Tab tab = mPermissionRule.getActivityTab();
+    private void runTest(String javascript, int nUpdates, boolean withGesture) throws Exception {
+        Tab tab = mActivityTestRule.getActivityTab();
         PermissionUpdateWaiter updateWaiter =
-                new PermissionUpdateWaiter("Count:", mPermissionRule.getActivity());
+                new PermissionUpdateWaiter("Count:", mActivityTestRule.getActivity());
         ThreadUtils.runOnUiThreadBlocking(() -> tab.addObserver(updateWaiter));
-        mPermissionRule.runAllowTest(
-                updateWaiter, TEST_FILE, javascript, nUpdates, withGesture, isDialog);
+        mPermissionRule.runAllowTest(updateWaiter, TEST_FILE, javascript, nUpdates, withGesture);
         ThreadUtils.runOnUiThreadBlocking(() -> tab.removeObserver(updateWaiter));
     }
 
@@ -65,7 +69,7 @@ public class GeolocationTest {
     @Feature({"Location", "Main"})
     @DisableIf.Device(DeviceFormFactor.ONLY_TABLET) // crbug.com/41486136
     public void testGeolocationPlumbingAllowedDialog() throws Exception {
-        runTest("initiate_getCurrentPosition()", 1, true, true);
+        runTest("initiate_getCurrentPosition()", 1, true);
     }
 
     /**
@@ -75,8 +79,9 @@ public class GeolocationTest {
     @Test
     @MediumTest
     @Feature({"Location", "Main"})
+    @DisableFeatures({"PermissionsGestureGatedPrompts"})
     public void testGeolocationPlumbingAllowedDialogNoGesture() throws Exception {
-        runTest("initiate_getCurrentPosition()", 1, false, true);
+        runTest("initiate_getCurrentPosition()", 1, false);
     }
 
     /** Verify Geolocation creates a dialog and receives multiple locations. */
@@ -85,6 +90,6 @@ public class GeolocationTest {
     @Feature({"Location"})
     @DisableIf.Build(sdk_is_greater_than = Build.VERSION_CODES.R, message = "crbug.com/362792693")
     public void testGeolocationWatchDialog() throws Exception {
-        runTest("initiate_watchPosition()", 2, true, true);
+        runTest("initiate_watchPosition()", 2, true);
     }
 }

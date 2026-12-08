@@ -84,6 +84,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "chromeos/ash/services/recording/recording_service_test_api.h"
 #include "chromeos/dbus/power/fake_power_manager_client.h"
@@ -138,6 +139,8 @@
 #include "ui/wm/core/window_util.h"
 
 namespace ash {
+
+using chromeos::AppType;
 
 namespace {
 
@@ -313,6 +316,8 @@ class CaptureModeTestBase : public AshTestBase {
   }
 
   void RemoveSecondaryDisplay() {
+    ASSERT_GT(Shell::GetAllRootWindows().size(), 1u);
+    const size_t expected_root_count = Shell::GetAllRootWindows().size() - 1;
     const int64_t primary_id = WindowTreeHostManager::GetPrimaryDisplayId();
     display::ManagedDisplayInfo primary_info =
         display_manager()->GetDisplayInfo(primary_id);
@@ -320,14 +325,16 @@ class CaptureModeTestBase : public AshTestBase {
     display_info_list.push_back(primary_info);
     display_manager()->OnNativeDisplaysChanged(display_info_list);
 
-    // Spin the run loop so that we get a signal that the associated root window
-    // of the removed display is destroyed.
-    base::RunLoop().RunUntilIdle();
+    // Wait until the associated root window of the removed display is
+    // destroyed.
+    ASSERT_TRUE(base::test::RunUntil([expected_root_count] {
+      return Shell::GetAllRootWindows().size() == expected_root_count;
+    }));
   }
 
   void SwitchToUser2() {
     constexpr char kUserEmail[] = "user2@capture_mode";
-    SimulateUserLogin({kUserEmail});
+    SimulateUserLogin(AccountId::FromUserEmail(kUserEmail));
   }
 
   void OpenSettingsView() {
@@ -344,7 +351,8 @@ class CaptureModeTestBase : public AshTestBase {
   std::unique_ptr<aura::Window> CreateTransientModalChildWindow(
       gfx::Rect child_window_bounds,
       aura::Window* transient_parent) {
-    auto child = CreateTestWindow(child_window_bounds);
+    auto child = CreateWindowWithAppType(chromeos::AppType::NON_APP,
+                                         child_window_bounds);
     wm::AddTransientChild(transient_parent, child.get());
     child->Show();
 
@@ -517,7 +525,8 @@ TEST_P(CaptureModeTest, CheckCursorVisibilityOnTabletMode) {
 
 // Regression test for https://crbug.com/1172425.
 TEST_P(CaptureModeTest, NoCrashOnClearingCapture) {
-  TestCaptureClientObserver observer(CreateTestWindow(gfx::Rect(200, 200)));
+  TestCaptureClientObserver observer(
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200}));
   auto* controller = StartImageRegionCapture();
   EXPECT_TRUE(controller->IsActive());
 }
@@ -1147,9 +1156,11 @@ TEST_P(CaptureModeTest, SetCaptureRegionAfterPressOnCaptureBar) {
 TEST_P(CaptureModeTest, WindowCapture) {
   // Create 2 windows that overlap with each other.
   const gfx::Rect bounds1(0, 0, 200, 200);
-  std::unique_ptr<aura::Window> window1(CreateTestWindow(bounds1));
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds1);
   const gfx::Rect bounds2(150, 150, 200, 200);
-  std::unique_ptr<aura::Window> window2(CreateTestWindow(bounds2));
+  std::unique_ptr<aura::Window> window2 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds2);
 
   auto* controller = CaptureModeController::Get();
   controller->SetSource(CaptureModeSource::kWindow);
@@ -1171,7 +1182,8 @@ TEST_P(CaptureModeTest, WindowCapture) {
   window2.reset();
   EXPECT_EQ(capture_mode_session->GetSelectedWindow(), window1.get());
   // Open another one on top also change the selected window.
-  std::unique_ptr<aura::Window> window3(CreateTestWindow(bounds2));
+  std::unique_ptr<aura::Window> window3 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds2);
   EXPECT_EQ(capture_mode_session->GetSelectedWindow(), window3.get());
   // Minimize the window should also automatically change the selected window.
   WindowState::Get(window3.get())->Minimize();
@@ -1183,7 +1195,8 @@ TEST_P(CaptureModeTest, WindowCapture) {
 }
 
 TEST_P(CaptureModeTest, WindowCaptureConfineBoundsDoNotOverlapWindowCaption) {
-  std::unique_ptr<aura::Window> window(CreateTestWindow(gfx::Rect(200, 200)));
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
   GetEventGenerator()->MoveMouseToCenterOf(window.get());
@@ -1256,7 +1269,8 @@ TEST_P(CaptureModeTest, DisplayRemovalWithCountdownVisible) {
   UpdateDisplay("800x700,801+0-800x700");
 
   // Start capture mode on the secondary display.
-  auto recorded_window = CreateTestWindow(gfx::Rect(1000, 200, 400, 400));
+  auto recorded_window = CreateWindowWithAppType(chromeos::AppType::NON_APP,
+                                                 {1000, 200, 400, 400});
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
   GetEventGenerator()->MoveMouseToCenterOf(recorded_window.get());
@@ -1277,7 +1291,8 @@ TEST_P(CaptureModeTest,
   UpdateDisplay("800x700,801+0-800x700");
 
   // Start capture mode on the secondary display.
-  auto recorded_window = CreateTestWindow(gfx::Rect(1000, 200, 400, 400));
+  auto recorded_window = CreateWindowWithAppType(chromeos::AppType::NON_APP,
+                                                 {1000, 200, 400, 400});
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
   GetEventGenerator()->MoveMouseToCenterOf(recorded_window.get());
@@ -1612,7 +1627,8 @@ TEST_P(CaptureModeTest, FullscreenCursorStates) {
 }
 
 TEST_P(CaptureModeTest, WindowCursorStates) {
-  std::unique_ptr<aura::Window> window(CreateTestWindow(gfx::Rect(200, 200)));
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
 
   auto* cursor_manager = Shell::Get()->cursor_manager();
   CursorType original_cursor_type = cursor_manager->GetCursor().type();
@@ -1694,8 +1710,10 @@ TEST_P(CaptureModeTest, WindowDestruction) {
   const gfx::Rect bounds1(0, 0, 200, 200);
   const gfx::Rect bounds2(150, 150, 200, 200);
   const gfx::Rect bounds3(50, 50, 200, 200);
-  std::unique_ptr<aura::Window> window1(CreateTestWindow(bounds1));
-  std::unique_ptr<aura::Window> window2(CreateTestWindow(bounds2));
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds1);
+  std::unique_ptr<aura::Window> window2 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds2);
 
   auto* cursor_manager = Shell::Get()->cursor_manager();
   CursorType original_cursor_type = cursor_manager->GetCursor().type();
@@ -1726,7 +1744,8 @@ TEST_P(CaptureModeTest, WindowDestruction) {
 
   // Destroy the window while mouse is in a pressed state. Cursor should revert
   // back to the original cursor.
-  std::unique_ptr<aura::Window> window3(CreateTestWindow(bounds2));
+  std::unique_ptr<aura::Window> window3 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds2);
   EXPECT_EQ(CursorType::kCustom, cursor_manager->GetCursor().type());
   EXPECT_TRUE(test_api.IsUsingCustomCursor(CaptureModeType::kImage));
   event_generator->PressLeftButton();
@@ -1739,7 +1758,8 @@ TEST_P(CaptureModeTest, WindowDestruction) {
   // When hovering over a window, if it is destroyed and there is another window
   // under the cursor location in screen, then the selected window is
   // automatically updated.
-  std::unique_ptr<aura::Window> window4(CreateTestWindow(bounds3));
+  std::unique_ptr<aura::Window> window4 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds3);
   event_generator->MoveMouseToCenterOf(window4.get());
   EXPECT_EQ(CursorType::kCustom, cursor_manager->GetCursor().type());
   EXPECT_TRUE(test_api.IsUsingCustomCursor(CaptureModeType::kImage));
@@ -1753,7 +1773,8 @@ TEST_P(CaptureModeTest, WindowDestruction) {
   // Cursor is over a window in the mouse pressed state. If the window is
   // destroyed and there is another window under the cursor, the selected window
   // is updated and the new selected window is captured.
-  std::unique_ptr<aura::Window> window5(CreateTestWindow(bounds3));
+  std::unique_ptr<aura::Window> window5 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds3);
   EXPECT_EQ(capture_mode_session->GetSelectedWindow(), window5.get());
   event_generator->PressLeftButton();
   window5.reset();
@@ -1847,9 +1868,10 @@ TEST_P(CaptureModeTest, DoNotHandleEventDuringCountDown) {
       gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
 
   // Create 2 windows that overlap with each other.
-  std::unique_ptr<aura::Window> window1(CreateTestWindow(gfx::Rect(200, 200)));
-  std::unique_ptr<aura::Window> window2(
-      CreateTestWindow(gfx::Rect(150, 150, 200, 200)));
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
+  std::unique_ptr<aura::Window> window2 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {150, 150, 200, 200});
 
   auto* controller = CaptureModeController::Get();
   controller->SetSource(CaptureModeSource::kWindow);
@@ -1887,7 +1909,7 @@ TEST_P(CaptureModeTest, WindowChangesDuringCountdown) {
   controller->SetType(CaptureModeType::kVideo);
 
   auto start_countdown = [this, &window, controller]() {
-    window = CreateTestWindow(gfx::Rect(200, 200));
+    window = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
     controller->Start(CaptureModeEntryType::kQuickSettings);
 
     auto* event_generator = GetEventGenerator();
@@ -1980,7 +2002,7 @@ TEST_P(CaptureModeTest, LowDriveFsSpace) {
 }
 
 TEST_P(CaptureModeTest, WindowRecordingCaptureId) {
-  auto window = CreateTestWindow(gfx::Rect(200, 200));
+  auto window = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
 
   auto* event_generator = GetEventGenerator();
@@ -2004,7 +2026,8 @@ TEST_P(CaptureModeTest, StopOnPinnedStateChanged) {
   EXPECT_TRUE(controller->IsActive());
 
   // Pin a window.
-  std::unique_ptr<aura::Window> window = CreateTestWindow(gfx::Rect(200, 200));
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   wm::ActivateWindow(window.get());
   window_util::PinWindow(window.get(), /*trusted=*/false);
   EXPECT_FALSE(controller->IsActive());
@@ -2014,7 +2037,8 @@ TEST_P(CaptureModeTest, ClosingDimmedWidgetAboveRecordedWindow) {
   views::Widget* widget =
       views::test::TestWidgetBuilder().BuildOwnedByNativeWidget();
   auto* window = widget->GetNativeWindow();
-  auto recorded_window = CreateTestWindow(gfx::Rect(200, 200));
+  auto recorded_window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
 
   auto* controller = StartSessionAndRecordWindow(recorded_window.get());
   EXPECT_TRUE(controller->is_recording_in_progress());
@@ -2031,9 +2055,10 @@ TEST_P(CaptureModeTest, ClosingDimmedWidgetAboveRecordedWindow) {
 }
 
 TEST_P(CaptureModeTest, DimmingOfUnRecordedWindows) {
-  auto win1 = CreateTestWindow(gfx::Rect(200, 200));
-  auto win2 = CreateTestWindow(gfx::Rect(200, 200));
-  auto recorded_window = CreateTestWindow(gfx::Rect(200, 200));
+  auto win1 = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
+  auto win2 = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
+  auto recorded_window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
 
   auto* controller = StartSessionAndRecordWindow(recorded_window.get());
   auto* recording_watcher = controller->video_recording_watcher_for_testing();
@@ -2088,7 +2113,8 @@ TEST_P(CaptureModeTest, DimmingOfUnRecordedWindows) {
 }
 
 TEST_P(CaptureModeTest, DimmingWithDesks) {
-  auto recorded_window = CreateAppWindow(gfx::Rect(250, 100));
+  auto recorded_window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   auto* controller = StartSessionAndRecordWindow(recorded_window.get());
   auto* recording_watcher = controller->video_recording_watcher_for_testing();
   EXPECT_TRUE(recording_watcher->should_paint_layer());
@@ -2100,7 +2126,7 @@ TEST_P(CaptureModeTest, DimmingWithDesks) {
 
   // A window on a different desk than that of the recorded window should not be
   // dimmed.
-  auto win1 = CreateAppWindow(gfx::Rect(200, 200));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {200, 200});
   EXPECT_FALSE(recording_watcher->IsWindowDimmedForTesting(win1.get()));
 
   // However, moving it to the desk of the recorded window should give it a
@@ -2123,13 +2149,15 @@ TEST_P(CaptureModeTest, DimmingWithDesks) {
 
 TEST_P(CaptureModeTest, DimmingWithDisplays) {
   UpdateDisplay("500x400,401+0-800x700");
-  auto recorded_window = CreateAppWindow(gfx::Rect(250, 100));
+  auto recorded_window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   auto* controller = StartSessionAndRecordWindow(recorded_window.get());
   auto* recording_watcher = controller->video_recording_watcher_for_testing();
   EXPECT_TRUE(recording_watcher->should_paint_layer());
 
   // Create a new window on the second display. It should not be dimmed.
-  auto window = CreateTestWindow(gfx::Rect(420, 10, 200, 200));
+  auto window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {420, 10, 200, 200});
   auto roots = Shell::GetAllRootWindows();
   EXPECT_EQ(roots[1], window->GetRootWindow());
   EXPECT_FALSE(recording_watcher->IsWindowDimmedForTesting(window.get()));
@@ -2151,7 +2179,7 @@ TEST_P(CaptureModeTest, MultiDisplayWindowRecording) {
   auto roots = Shell::GetAllRootWindows();
   ASSERT_EQ(2u, roots.size());
 
-  auto window = CreateTestWindow(gfx::Rect(200, 200));
+  auto window = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
 
@@ -2195,59 +2223,6 @@ TEST_P(CaptureModeTest, MultiDisplayWindowRecording) {
   EXPECT_EQ(shield_layer->parent(), window->layer()->parent());
   EXPECT_TRUE(IsLayerStackedRightBelow(shield_layer, window->layer()));
   EXPECT_EQ(shield_layer->bounds(), roots[1]->bounds());
-}
-
-// Flaky especially on MSan: https://crbug.com/1293188
-TEST_P(CaptureModeTest, DISABLED_WindowResizing) {
-  UpdateDisplay("700x600");
-  auto window = CreateTestWindow(gfx::Rect(200, 200));
-  auto* controller =
-      StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
-
-  auto* event_generator = GetEventGenerator();
-  event_generator->MoveMouseToCenterOf(window.get());
-  StartVideoRecordingImmediately();
-  EXPECT_TRUE(controller->is_recording_in_progress());
-  auto* test_delegate =
-      static_cast<TestCaptureModeDelegate*>(controller->delegate_for_testing());
-
-  CaptureModeTestApi test_api;
-  test_api.FlushRecordingServiceForTesting();
-  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
-  EXPECT_EQ(gfx::Size(700, 600),
-            test_delegate->GetCurrentFrameSinkSizeInPixels());
-
-  // Multiple resize events should be throttled.
-  window->SetBounds(gfx::Rect(250, 250));
-  test_api.FlushRecordingServiceForTesting();
-  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
-
-  window->SetBounds(gfx::Rect(250, 300));
-  test_api.FlushRecordingServiceForTesting();
-  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
-
-  window->SetBounds(gfx::Rect(300, 300));
-  test_api.FlushRecordingServiceForTesting();
-  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
-
-  // Once throttling ends, the current size is pushed.
-  auto* recording_watcher = controller->video_recording_watcher_for_testing();
-  recording_watcher->SendThrottledWindowSizeChangedNowForTesting();
-  test_api.FlushRecordingServiceForTesting();
-  EXPECT_EQ(gfx::Size(300, 300), test_delegate->GetCurrentVideoSize());
-  EXPECT_EQ(gfx::Size(700, 600),
-            test_delegate->GetCurrentFrameSinkSizeInPixels());
-
-  // Maximizing a window changes its size, and is pushed to the service with
-  // throttling.
-  WindowState::Get(window.get())->Maximize();
-  test_api.FlushRecordingServiceForTesting();
-  EXPECT_EQ(gfx::Size(300, 300), test_delegate->GetCurrentVideoSize());
-
-  recording_watcher->SendThrottledWindowSizeChangedNowForTesting();
-  test_api.FlushRecordingServiceForTesting();
-  EXPECT_NE(gfx::Size(300, 300), test_delegate->GetCurrentVideoSize());
-  EXPECT_EQ(window->bounds().size(), test_delegate->GetCurrentVideoSize());
 }
 
 TEST_P(CaptureModeTest, RotateDisplayWhileRecording) {
@@ -2340,7 +2315,8 @@ TEST_P(CaptureModeTest, DISABLED_CornerRegionWithScreenRotation) {
 //
 // TODO(crbug.com/1439950): This test is flaky.
 TEST_P(CaptureModeTest, DISABLED_VerifyWindowRecordingVideoFrames) {
-  auto window = CreateTestWindow(gfx::Rect(100, 50, 200, 200));
+  auto window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {100, 50, 200, 200});
   StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
 
   auto* event_generator = GetEventGenerator();
@@ -2504,13 +2480,13 @@ TEST_P(CaptureModeTest, IgnoreMinimizeWindowsInKWindow) {
   //   |      |       +-----------+
   //   +------+
   std::unique_ptr<aura::Window> window3 =
-      CreateTestWindow(gfx::Rect(100, 45, 150, 200));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {100, 45, 150, 200});
   std::unique_ptr<aura::Window> window2 =
-      CreateTestWindow(gfx::Rect(150, 50, 150, 250));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {150, 50, 150, 250});
   std::unique_ptr<aura::Window> window1 =
-      CreateTestWindow(gfx::Rect(20, 30, 100, 300));
-  std::unique_ptr<aura::Window> window4(
-      CreateTestWindow(gfx::Rect(0, 0, 50, 90)));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {20, 30, 100, 300});
+  std::unique_ptr<aura::Window> window4 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {50, 90});
   WindowState::Get(window4.get())->Minimize();
 
   auto* controller =
@@ -2564,15 +2540,15 @@ TEST_P(CaptureModeTest, PartiallyOccludedWindowIsFocusableInKWindow) {
   //        |            |
   //        +------------+
   std::unique_ptr<aura::Window> window3 =
-      CreateTestWindow(gfx::Rect(100, 45, 150, 200));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {100, 45, 150, 200});
   std::unique_ptr<aura::Window> window2 =
-      CreateTestWindow(gfx::Rect(150, 50, 150, 250));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {150, 50, 150, 250});
   std::unique_ptr<aura::Window> window1 =
-      CreateTestWindow(gfx::Rect(20, 30, 100, 300));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {20, 30, 100, 300});
   std::unique_ptr<aura::Window> window4 =
-      CreateTestWindow(gfx::Rect(50, 5, 150, 55));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {50, 5, 150, 55});
   std::unique_ptr<aura::Window> window5 =
-      CreateTestWindow(gfx::Rect(60, 225, 210, 45));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {60, 225, 210, 45});
 
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kImage);
@@ -2625,17 +2601,17 @@ TEST_P(CaptureModeTest, IgnoreFullyOccludedWindowWhileTabbingInKWindow) {
   //        |            |
   //        +------------+
   std::unique_ptr<aura::Window> window3 =
-      CreateTestWindow(gfx::Rect(100, 45, 150, 200));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {100, 45, 150, 200});
   std::unique_ptr<aura::Window> window2 =
-      CreateTestWindow(gfx::Rect(150, 50, 150, 250));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {150, 50, 150, 250});
   std::unique_ptr<aura::Window> window1 =
-      CreateTestWindow(gfx::Rect(20, 30, 100, 300));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {20, 30, 100, 300});
   std::unique_ptr<aura::Window> window4 =
-      CreateTestWindow(gfx::Rect(50, 5, 150, 55));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {50, 5, 150, 55});
   std::unique_ptr<aura::Window> window5 =
-      CreateTestWindow(gfx::Rect(60, 225, 210, 45));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {60, 225, 210, 45});
   std::unique_ptr<aura::Window> window6 =
-      CreateTestWindow(gfx::Rect(30, 55, 175, 185));
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {30, 55, 175, 185});
 
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kImage);
@@ -2673,8 +2649,8 @@ TEST_P(CaptureModeTest, IgnoreFullyOccludedWindowWhileTabbingInKWindow) {
 // event propagation. Other events like Alt + Tab should still behave as
 // intended.
 TEST_P(CaptureModeTest, OnlyAdvanceFocusWhenTabShiftPressed) {
-  auto window1 = CreateTestWindow();
-  auto window2 = CreateTestWindow();
+  auto window1 = CreateWindowWithAppType();
+  auto window2 = CreateWindowWithAppType();
 
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
@@ -2737,7 +2713,8 @@ TEST_P(CaptureModeTest, OnlyAdvanceFocusWhenTabShiftPressed) {
 // Tests that the capture region will be refreshed if in overview to reflect the
 // bounds of the overview item for this window in `kWindow` mode.
 TEST_P(CaptureModeTest, RefreshCaptureRegionInOverviewForKWindow) {
-  auto window = CreateAppWindow(gfx::Rect(100, 50, 200, 200));
+  auto window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 50, 200, 200});
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kImage);
   auto* session = controller->capture_mode_session();
@@ -2937,7 +2914,8 @@ class CaptureModeRecordingSizeTest : public CaptureModeTest {
   // CaptureModeTest:
   void SetUp() override {
     CaptureModeTest::SetUp();
-    window_ = CreateTestWindow(gfx::Rect(100, 50, 200, 200));
+    window_ = CreateWindowWithAppType(chromeos::AppType::NON_APP,
+                                      {100, 50, 200, 200});
     CaptureModeController::Get()->SetUserCaptureRegion(user_region_,
                                                        /*by_user=*/true);
     UpdateDisplay("800x600");
@@ -2992,13 +2970,7 @@ INSTANTIATE_TEST_SUITE_P(
       return SunfishScannerTestName(sunfish_enabled, scanner_enabled);
     });
 
-// TODO(crbug.com/1291073): Flaky on ChromeOS.
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_CaptureAtPixelsFullscreen DISABLED_CaptureAtPixelsFullscreen
-#else
-#define MAYBE_CaptureAtPixelsFullscreen CaptureAtPixelsFullscreen
-#endif
-TEST_P(CaptureModeRecordingSizeTest, MAYBE_CaptureAtPixelsFullscreen) {
+TEST_P(CaptureModeRecordingSizeTest, CaptureAtPixelsFullscreen) {
   float dsf = 1.6f;
   SetDeviceScaleFactor(dsf);
   EXPECT_EQ(dsf, window_->GetHost()->device_scale_factor());
@@ -3056,8 +3028,7 @@ TEST_P(CaptureModeRecordingSizeTest, MAYBE_CaptureAtPixelsFullscreen) {
                    ->GetNumberOfVideoEncoderReconfigures());
 }
 
-// The test is flaky. https://crbug.com/1287724.
-TEST_P(CaptureModeRecordingSizeTest, DISABLED_CaptureAtPixelsRegion) {
+TEST_P(CaptureModeRecordingSizeTest, CaptureAtPixelsRegion) {
   float dsf = 1.6f;
   SetDeviceScaleFactor(dsf);
   EXPECT_EQ(dsf, window_->GetHost()->device_scale_factor());
@@ -3104,8 +3075,7 @@ TEST_P(CaptureModeRecordingSizeTest, DISABLED_CaptureAtPixelsRegion) {
                    ->GetNumberOfVideoEncoderReconfigures());
 }
 
-// The test is flaky. https://crbug.com/1287724.
-TEST_P(CaptureModeRecordingSizeTest, DISABLED_CaptureAtPixelsWindow) {
+TEST_P(CaptureModeRecordingSizeTest, CaptureAtPixelsWindow) {
   float dsf = 1.6f;
   SetDeviceScaleFactor(dsf);
   EXPECT_EQ(dsf, window_->GetHost()->device_scale_factor());
@@ -3169,12 +3139,13 @@ class CaptureModeHdcpTest : public CaptureModeTestBase,
     auto [unused_source, sunfish_enabled, scanner_enabled] = GetParam();
     InitFeatures(sunfish_enabled, scanner_enabled);
     CaptureModeTestBase::SetUp();
-    window_ = CreateTestWindow(gfx::Rect(200, 200));
+    window_ = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
     // Create a child window with protected content. This simulates the real
     // behavior of a browser window hosting a page with protected content, where
     // the window that has a protection mask is the RenderWidgetHostViewAura,
     // which is a descendant of the BrowserWidget window which can get recorded.
-    protected_content_window_ = CreateTestWindow(gfx::Rect(150, 150));
+    protected_content_window_ =
+        CreateWindowWithAppType(chromeos::AppType::NON_APP, {150, 150});
     window_->AddChild(protected_content_window_.get());
     protection_delegate_ = std::make_unique<OutputProtectionDelegate>(
         protected_content_window_.get());
@@ -3267,7 +3238,8 @@ TEST_P(CaptureModeHdcpTest, ProtectedTabBecomesActiveAfterRecordingStarts) {
 }
 
 TEST_P(CaptureModeHdcpTest, ProtectedWindowDestruction) {
-  auto window_2 = CreateTestWindow(gfx::Rect(100, 50));
+  auto window_2 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {100, 50});
   OutputProtectionDelegate protection_delegate_2(window_2.get());
   protection_delegate_2.SetProtection(display::CONTENT_PROTECTION_METHOD_HDCP,
                                       base::DoNothing());
@@ -3370,7 +3342,7 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 TEST_P(CaptureModeTest, ClosingWindowBeingRecorded) {
-  auto window = CreateTestWindow(gfx::Rect(200, 200));
+  auto window = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
 
   auto* event_generator = GetEventGenerator();
@@ -3407,7 +3379,8 @@ TEST_P(CaptureModeTest, ClosingWindowBeingRecorded) {
 TEST_P(CaptureModeTest, DetachDisplayWhileWindowRecording) {
   UpdateDisplay("500x400,401+0-500x400");
   // Create a window on the second display.
-  auto window = CreateTestWindow(gfx::Rect(450, 20, 200, 200));
+  auto window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {450, 20, 200, 200});
   auto roots = Shell::GetAllRootWindows();
   ASSERT_EQ(2u, roots.size());
   EXPECT_EQ(window->GetRootWindow(), roots[1]);
@@ -3975,12 +3948,12 @@ TEST_P(CaptureModeTest, KeyboardNavigationTabThroughWindowsOnMultipleDisplays) {
   ASSERT_EQ(2u, root_windows.size());
 
   // Create three windows, one of them is a modal transient child.
-  std::unique_ptr<aura::Window> window1(
-      CreateTestWindow(gfx::Rect(0, 0, 200, 200)));
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   auto window1_transient = CreateTransientModalChildWindow(
       gfx::Rect(20, 30, 200, 150), window1.get());
-  std::unique_ptr<aura::Window> window2(
-      CreateTestWindow(gfx::Rect(900, 0, 200, 200)));
+  std::unique_ptr<aura::Window> window2 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {900, 0, 200, 200});
 
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kImage);
@@ -4343,7 +4316,7 @@ TEST_P(CaptureModeTest, A11yEnterWithFocusOnRegionKnob) {
 }
 
 TEST_P(CaptureModeTest, A11yEnterWithFocusOnWindow) {
-  auto window = CreateTestWindow(gfx::Rect(200, 200));
+  auto window = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   auto* controller =
       StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kImage);
 
@@ -4557,6 +4530,58 @@ INSTANTIATE_TEST_SUITE_P(
       bool scanner_enabled = std::get<1>(info.param);
       return SunfishScannerTestName(sunfish_enabled, scanner_enabled);
     });
+
+TEST_P(CaptureModeMockTimeTest, WindowResizing) {
+  UpdateDisplay("700x600");
+  auto window = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
+  auto* controller =
+      StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kVideo);
+
+  auto* event_generator = GetEventGenerator();
+  event_generator->MoveMouseToCenterOf(window.get());
+  StartVideoRecordingImmediately();
+  EXPECT_TRUE(controller->is_recording_in_progress());
+  auto* test_delegate =
+      static_cast<TestCaptureModeDelegate*>(controller->delegate_for_testing());
+
+  CaptureModeTestApi test_api;
+  test_api.FlushRecordingServiceForTesting();
+  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
+  EXPECT_EQ(gfx::Size(700, 600),
+            test_delegate->GetCurrentFrameSinkSizeInPixels());
+
+  // Multiple resize events should be throttled.
+  window->SetBounds(gfx::Rect(250, 250));
+  test_api.FlushRecordingServiceForTesting();
+  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
+
+  window->SetBounds(gfx::Rect(250, 300));
+  test_api.FlushRecordingServiceForTesting();
+  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
+
+  window->SetBounds(gfx::Rect(300, 300));
+  test_api.FlushRecordingServiceForTesting();
+  EXPECT_EQ(gfx::Size(200, 200), test_delegate->GetCurrentVideoSize());
+
+  // Once throttling ends, the current size is pushed.
+  auto* recording_watcher = controller->video_recording_watcher_for_testing();
+  recording_watcher->SendThrottledWindowSizeChangedNowForTesting();
+  test_api.FlushRecordingServiceForTesting();
+  EXPECT_EQ(gfx::Size(300, 300), test_delegate->GetCurrentVideoSize());
+  EXPECT_EQ(gfx::Size(700, 600),
+            test_delegate->GetCurrentFrameSinkSizeInPixels());
+
+  // Maximizing a window changes its size, and is pushed to the service with
+  // throttling.
+  WindowState::Get(window.get())->Maximize();
+  test_api.FlushRecordingServiceForTesting();
+  EXPECT_EQ(gfx::Size(300, 300), test_delegate->GetCurrentVideoSize());
+
+  recording_watcher->SendThrottledWindowSizeChangedNowForTesting();
+  test_api.FlushRecordingServiceForTesting();
+  EXPECT_NE(gfx::Size(300, 300), test_delegate->GetCurrentVideoSize());
+  EXPECT_EQ(window->bounds().size(), test_delegate->GetCurrentVideoSize());
+}
 
 // Tests that the consecutive screenshots histogram is recorded properly.
 TEST_P(CaptureModeMockTimeTest, ConsecutiveScreenshotsHistograms) {
@@ -5128,7 +5153,8 @@ TEST_P(CaptureModeTest, SimulateUserCancelingDlpWarningDialog) {
 // successfully and that the image size matches the window size.
 TEST_P(CaptureModeTest, InstantScreenshotForkWindow) {
   const gfx::Rect window_bounds(10, 20, 700, 500);
-  std::unique_ptr<aura::Window> window(CreateTestWindow(window_bounds));
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, window_bounds);
   CaptureModeController::Get()->CaptureScreenshotOfGivenWindow(window.get());
   const auto file_path = WaitForCaptureFileToBeSaved();
   gfx::Image image = ReadAndDecodeImageFile(file_path);
@@ -5282,7 +5308,7 @@ class CaptureModeCursorOverlayTest : public CaptureModeTest {
   // CaptureModeTest:
   void SetUp() override {
     CaptureModeTest::SetUp();
-    window_ = CreateTestWindow(gfx::Rect(200, 200));
+    window_ = CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 200});
   }
 
   void TearDown() override {
@@ -5695,7 +5721,8 @@ class ProjectorCaptureModeIntegrationTestsBase : public CaptureModeTestBase {
   void SetUp() override {
     CaptureModeTestBase::SetUp();
     projector_helper_.SetUp();
-    window_ = CreateTestWindow(gfx::Rect(20, 30, 200, 200));
+    window_ =
+        CreateWindowWithAppType(chromeos::AppType::NON_APP, {20, 30, 200, 200});
     CaptureModeController::Get()->SetUserCaptureRegion(kUserRegion,
                                                        /*by_user=*/true);
   }
@@ -6065,8 +6092,8 @@ enum AbortReason {
   kUserPressedEsc,
 };
 
-struct {
-  const std::string scope_trace;
+constexpr struct {
+  const char* scope_trace;
   const AbortReason reason;
 } kTestCases[] = {
     {"Blocked by DLP", kBlockedByDlp},
@@ -6719,8 +6746,8 @@ TEST_P(CaptureModeSettingsTest, SelectFolderFromDialog) {
 // Tests that folder selection dialog can be opened without crash while in
 // window capture mode.
 TEST_P(CaptureModeSettingsTest, SelectFolderInWindowCaptureMode) {
-  std::unique_ptr<aura::Window> window1(
-      CreateTestWindow(gfx::Rect(0, 0, 200, 300)));
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {200, 300});
   StartCaptureSession(CaptureModeSource::kWindow, CaptureModeType::kImage);
   auto* event_generator = GetEventGenerator();
   ClickOnView(GetSettingsButton(), event_generator);
@@ -7422,6 +7449,51 @@ TEST_P(CaptureModeSettingsTest, FolderRecommendedByPolicy) {
   EXPECT_TRUE(test_api->GetSelectFolderMenuItem()->GetEnabled());
 }
 
+// Tests that a folder recommended by policy can be overridden by selecting the
+// default Downloads folder in the settings menu, and switched back.
+TEST_P(CaptureModeSettingsTest,
+       OverrideFolderRecommendedByPolicyWithDownloads) {
+  auto* controller = StartImageRegionCapture();
+
+  const base::FilePath custom_folder(
+      CreateCustomFolderInUserDownloadsPath("test"));
+  auto* test_delegate =
+      static_cast<TestCaptureModeDelegate*>(controller->delegate_for_testing());
+  test_delegate->set_policy_capture_path(
+      {custom_folder,
+       CaptureModeDelegate::CapturePathEnforcement::kRecommended});
+
+  auto* event_generator = GetEventGenerator();
+  ClickOnView(GetSettingsButton(), event_generator);
+  CaptureModeSettingsTestApi test_api;
+  WaitForSettingsMenuToBeRefreshed();
+
+  CaptureModeMenuGroup* save_to_menu_group = test_api.GetSaveToMenuGroup();
+  ASSERT_TRUE(save_to_menu_group);
+  EXPECT_TRUE(save_to_menu_group->IsOptionChecked(kCustomFolder));
+  EXPECT_FALSE(save_to_menu_group->IsOptionChecked(kDownloadsFolder));
+
+  // Clicking the "Downloads" option should override the recommended policy
+  // folder without clearing the custom folder option from the menu.
+  ClickOnView(test_api.GetDefaultDownloadsOption(), event_generator);
+  EXPECT_TRUE(save_to_menu_group->IsOptionChecked(kDownloadsFolder));
+  EXPECT_FALSE(save_to_menu_group->IsOptionChecked(kCustomFolder));
+  const auto default_downloads_folder =
+      test_delegate->GetUserDefaultDownloadsFolder();
+  auto capture_folder = controller->GetCurrentCaptureFolder();
+  EXPECT_EQ(capture_folder.path, default_downloads_folder);
+  EXPECT_TRUE(capture_folder.is_default_downloads_folder);
+  EXPECT_EQ(custom_folder, controller->GetCustomCaptureFolder());
+
+  // Clicking on the recommended folder option should switch back to using it.
+  ClickOnView(test_api.GetCustomFolderOptionIfAny(), event_generator);
+  EXPECT_TRUE(save_to_menu_group->IsOptionChecked(kCustomFolder));
+  EXPECT_FALSE(save_to_menu_group->IsOptionChecked(kDownloadsFolder));
+  capture_folder = controller->GetCurrentCaptureFolder();
+  EXPECT_EQ(capture_folder.path, custom_folder);
+  EXPECT_FALSE(capture_folder.is_default_downloads_folder);
+}
+
 // Tests the folder selection settings when it's enforced by policy.
 TEST_P(CaptureModeSettingsTest, FolderSetByPolicy) {
   auto* controller = StartImageRegionCapture();
@@ -7447,13 +7519,35 @@ TEST_P(CaptureModeSettingsTest, FolderSetByPolicy) {
   CaptureModeMenuGroup* save_to_menu_group = test_api->GetSaveToMenuGroup();
   EXPECT_TRUE(save_to_menu_group->IsManagedByPolicy());
 
-  EXPECT_TRUE(test_api->GetCustomFolderOptionIfAny()->GetEnabled());
+  views::View* custom_option = test_api->GetCustomFolderOptionIfAny();
+  ASSERT_TRUE(custom_option);
+  EXPECT_TRUE(custom_option->GetEnabled());
+  EXPECT_TRUE(save_to_menu_group->IsOptionChecked(kCustomFolder));
+
+  // Clicking on the custom folder option when managed by policy should be a
+  // no-op and not crash.
+  ClickOnView(custom_option, event_generator);
   EXPECT_TRUE(save_to_menu_group->IsOptionChecked(kCustomFolder));
 
   EXPECT_FALSE(test_api->GetDefaultDownloadsOption()->GetEnabled());
   EXPECT_FALSE(save_to_menu_group->IsOptionChecked(kDownloadsFolder));
 
   EXPECT_FALSE(test_api->GetSelectFolderMenuItem()->GetEnabled());
+
+  // Disabled options and menu items should not be highlightable.
+  CaptureModeSettingsView* settings_menu = GetCaptureModeSettingsView();
+  ASSERT_TRUE(settings_menu);
+  std::vector<CaptureModeSessionFocusCycler::HighlightableView*>
+      highlightable_items = settings_menu->GetHighlightableItems();
+  EXPECT_TRUE(std::ranges::contains(
+      highlightable_items, test_api->GetCustomFolderOptionIfAny(),
+      &CaptureModeSessionFocusCycler::HighlightableView::GetView));
+  EXPECT_FALSE(std::ranges::contains(
+      highlightable_items, test_api->GetDefaultDownloadsOption(),
+      &CaptureModeSessionFocusCycler::HighlightableView::GetView));
+  EXPECT_FALSE(std::ranges::contains(
+      highlightable_items, test_api->GetSelectFolderMenuItem(),
+      &CaptureModeSessionFocusCycler::HighlightableView::GetView));
 }
 
 // -----------------------------------------------------------------------------
@@ -7527,8 +7621,8 @@ TEST_P(CaptureModeHistogramTest, CaptureModeEntryPointHistograms) {
                                      CaptureModeEntryType::kStylusPalette, 1);
   controller->Stop();
 
-  std::unique_ptr<aura::Window> window(
-      CreateTestWindow(gfx::Rect(10, 20, 700, 500)));
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {10, 20, 700, 500});
   controller->CaptureScreenshotOfGivenWindow(window.get());
   WaitForCaptureFileToBeSaved();
   histogram_tester.ExpectBucketCount(
@@ -7551,8 +7645,8 @@ TEST_P(CaptureModeHistogramTest, ScreenshotConfigurationHistogram) {
   UpdateDisplay("800x700");
 
   // Create a window for window captures later.
-  std::unique_ptr<aura::Window> window(
-      CreateTestWindow(gfx::Rect(600, 600, 100, 100)));
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, {600, 600, 100, 100});
 
   // Perform a fullscreen screenshot.
   auto* controller = StartCaptureSession(CaptureModeSource::kFullscreen,
@@ -7699,6 +7793,37 @@ TEST_P(CaptureModeHistogramTest, CaptureModeSwitchToDefaultReasonMetric) {
   histogram_tester.ExpectBucketCount(
       histogram_name,
       CaptureModeSwitchToDefaultReason::kUserSelectedFromSettingsMenu, 1);
+}
+
+TEST_P(CaptureModeTest, FilenameFormatWithTwoSpaces) {
+  auto* controller = CaptureModeController::Get();
+  auto* test_delegate =
+      static_cast<TestCaptureModeDelegate*>(controller->delegate_for_testing());
+  CaptureModeTestApi test_api;
+
+  // Let's construct a fixed timestamp: 2026-07-17 14:30:05
+  base::Time::Exploded exploded;
+  exploded.year = 2026;
+  exploded.month = 7;
+  exploded.day_of_month = 17;
+  exploded.hour = 14;
+  exploded.minute = 30;
+  exploded.second = 5;
+  exploded.millisecond = 0;
+  base::Time timestamp;
+  ASSERT_TRUE(base::Time::FromLocalExploded(exploded, &timestamp));
+
+  // Test 1: 24-hour format
+  test_delegate->set_uses_24_hour_format(true);
+  base::FilePath path_24 =
+      test_api.BuildPathNoExtension("Screenshot", timestamp);
+  EXPECT_EQ(path_24.BaseName().value(), "Screenshot 2026-07-17 14.30.05");
+
+  // Test 2: 12-hour format
+  test_delegate->set_uses_24_hour_format(false);
+  base::FilePath path_12 =
+      test_api.BuildPathNoExtension("Screenshot", timestamp);
+  EXPECT_EQ(path_12.BaseName().value(), "Screenshot 2026-07-17 2.30.05 PM");
 }
 
 INSTANTIATE_TEST_SUITE_P(

@@ -394,7 +394,7 @@ class MEDIA_EXPORT SourceBufferStream {
 
   // Used to report log messages that can help the web developer figure out what
   // is wrong with the content.
-  raw_ptr<MediaLog> media_log_;
+  const std::unique_ptr<MediaLog> media_log_;
 
   // List of disjoint buffered ranges, ordered by start time.
   RangeList ranges_;
@@ -455,6 +455,7 @@ class MEDIA_EXPORT SourceBufferStream {
   base::TimeDelta last_appended_buffer_timestamp_ = kNoTimestamp;
   base::TimeDelta last_appended_buffer_duration_ = kNoTimestamp;
   bool last_appended_buffer_is_keyframe_ = false;
+  base::TimeDelta last_appended_gop_keyframe_timestamp_ = kNoTimestamp;
 
   // When buffering GOPs by keyframe PTS and intra-gop by nonkeyframe DTS, to
   // verify monotonically increasing intra-GOP DTS sequence and to update max

@@ -4,50 +4,41 @@
 
 #include "chrome/browser/ui/views/autofill/popup/popup_base_view.h"
 
-#include <algorithm>
 #include <memory>
 #include <string_view>
 #include <utility>
 
 #include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
-#include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
-#include "base/location.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/themes/theme_service.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/views/autofill/popup/custom_cursor_suppressor.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_view_utils.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkRRect.h"
 #include "ui/accessibility/ax_enums.mojom.h"
-#include "ui/accessibility/platform/ax_platform_node.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/color/color_id.h"
-#include "ui/color/color_provider.h"
-#include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/events/base_event_utils.h"
-#include "ui/gfx/color_palette.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/scrollbar_size.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/border.h"
 #include "ui/views/bubble/bubble_border.h"
-#include "ui/views/controls/menu/menu_config.h"
 #include "ui/views/focus/focus_manager.h"
-#include "ui/views/layout/fill_layout.h"
 #include "ui/views/layout/layout_provider.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 
 #if DCHECK_IS_ON()
@@ -80,14 +71,12 @@ constexpr int kMaxPopupWebContentsTopYOverflow = 8;
 std::unique_ptr<views::Border> CreateBorder() {
   auto border = std::make_unique<views::BubbleBorder>(
       views::BubbleBorder::NONE, views::BubbleBorder::STANDARD_SHADOW);
-  border->SetColor(ui::kColorDropdownBackground);
+  border->set_background_color(ui::kColorDropdownBackground);
   border->set_rounded_corners(
       gfx::RoundedCornersF(PopupBaseView::GetCornerRadius()));
   border->set_md_shadow_elevation(
       ChromeLayoutProvider::Get()->GetShadowElevationMetric(
-          base::FeatureList::IsEnabled(features::kAutofillMoreProminentPopup)
-              ? views::Emphasis::kMaximum
-              : views::Emphasis::kMedium));
+          views::Emphasis::kMedium));
   return border;
 }
 
@@ -124,14 +113,38 @@ class PopupBaseView::Widget : public views::Widget {
     params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
     params.shadow_type = views::Widget::InitParams::ShadowType::kNone;
     params.activatable = activatable;
+#if BUILDFLAG(IS_OZONE)
+    // On Ozone platforms (particularly Wayland on Linux and ChromeOS), popups
+    // with desktop-level native widgets (accelerated widgets) are backed by
+    // Wayland subsurfaces or popup xdg surfaces. Wayland compositors (such as
+    // GNOME Mutter) do not deliver frame callbacks or dispatch continuous
+    // paint/animation events to subsurfaces when the parent window does not
+    // continuously commit new frames, causing interactive controls and
+    // animations (e.g. `views::Throbber`) in activatable popups to freeze.
+    // Setting `use_accelerated_widget_override = false` forces the widget to be
+    // hosted as an in-tree `NativeWidgetAura` composited directly within the
+    // browser window's main compositor tree, ensuring reliable event dispatch
+    // and smooth animations.
+    if (activatable == views::Widget::InitParams::Activatable::kYes) {
+      params.use_accelerated_widget_override = false;
+    }
+#endif
 
-    // `kSecuritySurface` makes the popup to display on top of all other windows
-    // (including system ones, but the support among different OS, versions and
-    // setups is not consistent). This is not required for regular autofill
-    // popup use, but it makes certain attacks (those based on the popup being
-    // obscured) less practical.
-    if (base::FeatureList::IsEnabled(
-            features::kAutofillPopupZOrderSecuritySurface)) {
+    // `kSecuritySurface` makes the popup display on top of all other windows
+    // (including system ones, but the support among different OS, versions
+    // and setups is not consistent). This is not required for regular
+    // Autofill popup use, but it makes certain attacks (those based on the
+    // popup being obscured) less practical.
+    if constexpr (BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)) {
+      // On ChromeOS and Linux, `Activatable::kYes` and `kSecuritySurface` are
+      // incompatible because `kSecuritySurface` windows force accelerated
+      // desktop-level widgets (subsurfaces) which do not support reliable
+      // activation and repainting on Wayland compositors like Mutter.
+      params.z_order =
+          activatable == views::Widget::InitParams::Activatable::kYes
+              ? ui::ZOrderLevel::kFloatingUIElement
+              : ui::ZOrderLevel::kSecuritySurface;
+    } else {
       params.z_order = ui::ZOrderLevel::kSecuritySurface;
     }
 
@@ -154,7 +167,7 @@ class PopupBaseView::Widget : public views::Widget {
     }
 
     return &ThemeService::GetThemeProviderForProfile(
-        popup_base_view()->GetBrowser()->profile());
+        popup_base_view()->GetBrowser()->GetProfile());
   }
 
   views::Widget* GetPrimaryWindowWidget() override {
@@ -255,14 +268,35 @@ PopupBaseView::~PopupBaseView() {
   CHECK(!IsInObserverList());
 }
 
-Browser* PopupBaseView::GetBrowser() {
-  if (content::WebContents* web_contents = GetWebContents()) {
-    return chrome::FindBrowserWithTab(web_contents);
+BrowserWindowInterface* PopupBaseView::GetBrowser() {
+  // When the browser is destroyed during test teardown (e.g.,
+  // PopupViewViewsBrowsertest.SearchBarViewProvided), the browser's owned
+  // popup widget is closed via Widget::ForEachOwnedWidget → CloseNow.
+  // Destroying the popup's HWND triggers a WM_WINDOWPOSCHANGED message,
+  // which calls GetPrimaryWindowWidget() → GetBrowser(). At that point,
+  // FindBrowserWithTab() would access a partially torn-down Browser and
+  // hang. Returning nullptr here is safe because callers (GetThemeProvider,
+  // GetPrimaryWindowWidget) already handle a null return gracefully.
+  if (GetWidget() && GetWidget()->IsClosed()) {
+    return nullptr;
   }
-  return nullptr;
+  content::WebContents* web_contents = GetWebContents();
+  if (!web_contents) {
+    return nullptr;
+  }
+  return GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+      web_contents);
 }
 
 bool PopupBaseView::DoShow() {
+  if (base::FeatureList::IsEnabled(features::kAutofillPopupUseDeleteSoon) &&
+      is_hiding_) {
+    return false;
+  }
+  if (!delegate_) {
+    return false;
+  }
+
   const bool initialize_widget = !GetWidget();
   if (initialize_widget) {
     // On Mac Cocoa browser, |parent_widget_| is null (the parent is not a
@@ -309,25 +343,42 @@ bool PopupBaseView::DoShow() {
 }
 
 void PopupBaseView::DoHide() {
+  if (base::FeatureList::IsEnabled(features::kAutofillPopupUseDeleteSoon)) {
+    if (is_hiding_) {
+      return;
+    }
+    is_hiding_ = true;
+  }
+
   if (is_ax_menu_start_event_fired_) {
     // Fire menu end event.
     // The menu start event is delayed until the user
     // navigates into the menu, otherwise some screen readers will ignore
     // any focus events outside of the menu, including a focus event on
     // the form control itself.
-    NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuPopupEnd, true);
-    NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuEnd, true);
-    GetViewAccessibility().EndPopupFocusOverride();
-
-    // Also fire an accessible focus event on what currently has focus,
-    // typically the widget associated with this popup.
-    if (parent_widget_) {
-      if (views::FocusManager* focus_manager =
-              parent_widget_->GetFocusManager()) {
-        if (View* focused_view = focus_manager->GetFocusedView()) {
-          focused_view->GetViewAccessibility().FireFocusAfterMenuClose();
-        }
-      }
+    if (!TrackAndRun(
+            this,
+            [this]() {
+              NotifyAccessibilityEventDeprecated(
+                  ax::mojom::Event::kMenuPopupEnd, true);
+            },
+            [this]() {
+              NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuEnd,
+                                                 true);
+            },
+            [this]() { GetViewAccessibility().EndPopupFocusOverride(); },
+            [this]() {
+              if (parent_widget_) {
+                if (views::FocusManager* focus_manager =
+                        parent_widget_->GetFocusManager()) {
+                  if (View* focused_view = focus_manager->GetFocusedView()) {
+                    focused_view->GetViewAccessibility()
+                        .FireFocusAfterMenuClose();
+                  }
+                }
+              }
+            })) {
+      return;
     }
   }
 
@@ -339,33 +390,58 @@ void PopupBaseView::DoHide() {
   if (GetWidget()) {
     // Don't call CloseNow() because some of the functions higher up the stack
     // assume the the widget is still valid after this point.
-    // http://crbug.com/229224
+    // http://crbug.com/40312043
     // NOTE: This deletes |this|.
     GetWidget()->Close();
+  } else if (base::FeatureList::IsEnabled(
+                 features::kAutofillPopupUseDeleteSoon)) {
+    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
   } else {
     delete this;
   }
 }
 
 void PopupBaseView::NotifyAXSelection(views::View& selected_view) {
+  views::ViewTracker selected_view_tracker(&selected_view);
   if (!is_ax_menu_start_event_fired_) {
     // Fire the menu start event once, right before the first item is selected.
     // By firing these and the matching kMenuEnd events, we are telling screen
     // readers that the focus is only changing temporarily, and the screen
     // reader will restore the focus back to the appropriate textfield when the
     // menu closes.
-    NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuStart, true);
-    NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuPopupStart, true);
+    if (!TrackAndRun(
+            this,
+            [this]() {
+              NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuStart,
+                                                 true);
+            },
+            [this]() {
+              NotifyAccessibilityEventDeprecated(
+                  ax::mojom::Event::kMenuPopupStart, true);
+            })) {
+      return;
+    }
 
     is_ax_menu_start_event_fired_ = true;
   }
+
+  // Ensure the selected view was not destroyed, as e.g. firing native
+  // accessibility events on Windows can synchronously re-enter the browser
+  // thread and destroy the view.
+  // TODO(crbug.com/514228954): Consider removing accessibility event calls.
+  if (!selected_view_tracker.view()) {
+    return;
+  }
+
   selected_view.GetViewAccessibility().SetPopupFocusOverride();
 #if DCHECK_IS_ON()
   constexpr auto kDerivedClasses = base::MakeFixedFlatSet<std::string_view>(
       {"PopupSuggestionView", "PopupPasswordSuggestionView", "PopupFooterView",
        "PopupSeparatorView", "PopupWarningView", "PopupBaseView",
        "PasswordGenerationPopupViewViews::GeneratedPasswordBox", "PopupRowView",
-       "PopupRowWithButtonView", "PopupRowContentView", "MdTextButton"});
+       "PopupRowWithButtonView", "PopupRowContentView", "MdTextButton",
+       "PopupBnplFootnoteView", "PopupFooterWithLinkView", "PopupNoticeView",
+       "LinkFragment"});
   DCHECK(kDerivedClasses.contains(selected_view.GetClassName()))
       << "If you add a new derived class from AutofillPopupRowView, add it "
          "here and to onSelection(evt) in "
@@ -459,14 +535,9 @@ gfx::Rect PopupBaseView::GetOptimalPositionAndPlaceArrowOnPopup(
     base::span<const views::BubbleArrowSide> preferred_popup_sides) {
   views::BubbleBorder* border = static_cast<views::BubbleBorder*>(
       GetWidget()->GetRootView()->GetBorder());
-  DCHECK(border);
+  CHECK(border, base::NotFatalUntil::M162);
 
   gfx::Rect popup_bounds;
-
-  int maximum_pixel_offset_to_center =
-      base::FeatureList::IsEnabled(features::kAutofillMoreProminentPopup)
-          ? features::kAutofillMoreProminentPopupMaxOffsetToCenterParam.Get()
-          : kMaximumPixelsToMoveSuggestionToCenter;
 
   // Deduce the arrow and the position.
   views::BubbleBorder::Arrow arrow = GetOptimalPopupPlacement(
@@ -477,7 +548,7 @@ gfx::Rect PopupBaseView::GetOptimalPositionAndPlaceArrowOnPopup(
           base::i18n::TextDirection::RIGHT_TO_LEFT,
       /*scrollbar_width=*/gfx::scrollbar_size(),
       /*maximum_pixel_offset_to_center=*/
-      maximum_pixel_offset_to_center,
+      kMaximumPixelsToMoveSuggestionToCenter,
       /*maximum_width_percentage_to_center=*/
       kMaximumWidthPercentageToMoveTheSuggestionToCenter,
       /*popup_bounds=*/popup_bounds, preferred_popup_sides,
@@ -485,8 +556,8 @@ gfx::Rect PopupBaseView::GetOptimalPositionAndPlaceArrowOnPopup(
 
   // Those values are not supported for adding an arrow.
   // Currently, they can not be returned by GetOptimalPopupPlacement().
-  DCHECK(arrow != views::BubbleBorder::Arrow::NONE);
-  DCHECK(arrow != views::BubbleBorder::Arrow::FLOAT);
+  CHECK(arrow != views::BubbleBorder::Arrow::NONE, base::NotFatalUntil::M162);
+  CHECK(arrow != views::BubbleBorder::Arrow::FLOAT, base::NotFatalUntil::M162);
 
   if (show_arrow_pointer_) {
     // Set the arrow position to the border.
@@ -512,7 +583,7 @@ bool PopupBaseView::DoUpdateBoundsAndRedrawPopup() {
   // Intersect with the current monitor's work area to avoid showing popups
   // outside the screen.
   gfx::Rect visible_content_area_bounds =
-      IntersectWithDisplayBounds(max_bounds_for_popup);
+      IntersectWithDisplayBounds(GetWebContents(), max_bounds_for_popup);
 
   gfx::Rect element_bounds = gfx::ToEnclosingRect(delegate_->element_bounds());
 
@@ -552,6 +623,11 @@ bool PopupBaseView::DoUpdateBoundsAndRedrawPopup() {
       element_bounds, visible_content_area_bounds, preferred_size,
       kDefaultPreferredPopupSides);
 
+  if (OverlapsWithAnotherPrompt(popup_bounds)) {
+    HideController(SuggestionHidingReason::kOverlappingWithAnotherPrompt);
+    return false;
+  }
+
   if (BoundsOverlapWithPictureInPictureWindow(popup_bounds)) {
     HideController(
         SuggestionHidingReason::kOverlappingWithPictureInPictureWindow);
@@ -566,6 +642,30 @@ bool PopupBaseView::DoUpdateBoundsAndRedrawPopup() {
   UpdateClipPath();
   SchedulePaint();
   return true;
+}
+
+bool PopupBaseView::OverlapsWithAnotherPrompt(
+    const gfx::Rect& popup_bounds) const {
+  content::WebContents* web_contents = GetWebContents();
+  if (!web_contents) {
+    return false;
+  }
+
+  if (BoundsOverlapWithAnyOpenPrompt(popup_bounds, web_contents)) {
+    return true;
+  }
+  // On Windows, due to platform-specific implementation details, the previous
+  // check isn't reliable, and fails to detect open prompts. Since the most
+  // critical bubble is the permission bubble, we check for that specifically.
+  if (BoundsOverlapWithOpenPermissionsPrompt(popup_bounds, web_contents)) {
+    return true;
+  }
+
+  if (BoundsOverlapWithHtmlFormPopup(popup_bounds, web_contents)) {
+    return true;
+  }
+
+  return false;
 }
 
 void PopupBaseView::OnNativeFocusChanged(gfx::NativeView focused_now) {

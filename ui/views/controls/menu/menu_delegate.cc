@@ -78,6 +78,10 @@ bool MenuDelegate::ShouldExecuteCommandWithoutClosingMenu(int id,
   return false;
 }
 
+bool MenuDelegate::ShouldDragActivateChildButtons() const {
+  return false;
+}
+
 bool MenuDelegate::IsTriggerableEvent(MenuItemView* source,
                                       const ui::Event& e) {
   // By default, a sub-menu is not triggerable.
@@ -134,7 +138,7 @@ int MenuDelegate::GetDragOperations(MenuItemView* sender) {
   NOTREACHED() << "If you override CanDrag, you must override this too.";
 }
 
-bool MenuDelegate::ShouldCloseOnDragComplete() {
+bool MenuDelegate::ShouldCloseOnDragDropCompleted() {
   return true;
 }
 

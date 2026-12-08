@@ -21,6 +21,7 @@ component("app_shim") {
     "NSToolbar+Private.mm",
     "alert.h",
     "alert.mm",
+    "appkit_titlebar_private.h",
     "application_bridge.h",
     "application_bridge.mm",
     "bridged_content_view.h",
@@ -30,12 +31,16 @@ component("app_shim") {
     "browser_native_widget_window_mac.mm",
     "context_menu_runner.h",
     "context_menu_runner.mm",
+    "cr_application.h",
+    "cr_application.mm",
     "drag_drop_client.h",
     "immersive_mode_controller_cocoa.h",
     "immersive_mode_controller_cocoa.mm",
     "immersive_mode_delegate_mac.h",
     "immersive_mode_tabbed_controller_cocoa.h",
     "immersive_mode_tabbed_controller_cocoa.mm",
+    "immersive_mode_transparent_titlebar_controller_cocoa.h",
+    "immersive_mode_transparent_titlebar_controller_cocoa.mm",
     "menu_controller_cocoa_delegate_impl.h",
     "menu_controller_cocoa_delegate_impl.mm",
     "mojo_menu_model.h",
@@ -69,6 +74,8 @@ component("app_shim") {
     "views_scrollbar_bridge.mm",
     "window_move_loop.h",
     "window_move_loop.mm",
+    "window_occlusion_checker_mac.h",
+    "window_occlusion_checker_mac.mm",
     "window_touch_bar_delegate.h",
   ]
   defines = [ "REMOTE_COCOA_APP_SHIM_IMPLEMENTATION" ]
@@ -118,15 +125,23 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "browser_native_widget_window_mac_unittests.mm",
+    "immersive_mode_transparent_titlebar_controller_cocoa_unittest.mm",
     "native_widget_mac_nswindow_headless_unittests.mm",
+    "native_widget_mac_nswindow_unittests.mm",
     "native_widget_mac_overlay_nswindow_unittests.mm",
+    "window_occlusion_checker_mac_unittests.mm",
   ]
   deps = [
     ":app_shim",
+    ":features",
     "//base",
+    "//base/test:test_support",
+    "//components/remote_cocoa/common:mojo",
     "//mojo/public/cpp/test_support:test_utils",
     "//testing/gtest",
+    "//ui/accelerated_widget_mac",
     "//ui/base",
     "//ui/display:test_support",
+    "//ui/gfx/geometry",
   ]
 }

@@ -111,9 +111,11 @@ InvalidationListenerImpl::~InvalidationListenerImpl() {
 
 // InvalidationListener overrides.
 void InvalidationListenerImpl::AddObserver(Observer* observer) {
-  const std::string type = observer->GetType();
-  CHECK(!type_to_handler_.contains(type));
-  CHECK(!observers_.HasObserver(observer));
+  const std::string& type = observer->GetType();
+  CHECK(!type_to_handler_.contains(type))
+      << "Observer already exists for type: " << type;
+  CHECK(!observers_.HasObserver(observer))
+      << "Observer already subscribed for type: " << observer;
 
   observers_.AddObserver(observer);
   type_to_handler_[type] = observer;
@@ -132,7 +134,8 @@ bool InvalidationListenerImpl::HasObserver(const Observer* observer) const {
 void InvalidationListenerImpl::RemoveObserver(const Observer* observer) {
   const std::string& type = observer->GetType();
   auto it = type_to_handler_.find(type);
-  CHECK(it != type_to_handler_.end());
+  CHECK(it != type_to_handler_.end())
+      << "Observer not found for type: " << type;
   type_to_handler_.erase(it);
   observers_.RemoveObserver(observer);
 }
@@ -155,9 +158,12 @@ void InvalidationListenerImpl::Shutdown() {
   CHECK(observers_.empty());
   CHECK(type_to_handler_.empty());
 
+  // Invalidate weak pointers first because RemoveAppHandler() may stop
+  // GCMDriverDesktop and synchronously invoke pending token callbacks on a
+  // shutting down listener.
+  weak_ptr_factory_.InvalidateWeakPtrs();
   registration_token_handler_ = nullptr;
   gcm_driver_->RemoveAppHandler(gcm_app_id_);
-  weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
 void InvalidationListenerImpl::SetRegistrationUploadStatus(
@@ -222,13 +228,6 @@ void InvalidationListenerImpl::OnSendError(
                   "service doesn't send GCM messages to the server.";
 }
 
-void InvalidationListenerImpl::OnSendAcknowledged(
-    const std::string& app_id,
-    const std::string& message_id) {
-  NOTREACHED() << "Should never be called because the invalidation "
-                  "service doesn't send GCM messages to the server.";
-}
-
 void InvalidationListenerImpl::FetchRegistrationToken() {
   instance_id_driver_->GetInstanceID(gcm_app_id_)
       ->GetToken(
@@ -243,7 +242,9 @@ void InvalidationListenerImpl::OnRegistrationTokenReceived(
     const std::string& new_registration_token,
     instance_id::InstanceID::Result result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(registration_token_handler_);
+  if (!registration_token_handler_) {
+    return;
+  }
 
   base::UmaHistogramEnumeration(RegistrationMetricName, result);
 

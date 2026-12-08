@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include "base/containers/span.h"
 #include "base/notreached.h"
 #include "base/types/expected.h"
 #include "components/persistent_cache/backend.h"
@@ -18,9 +19,8 @@ namespace persistent_cache {
 // implementation to avoid littering the code with ifdefs.
 
 // static
-std::unique_ptr<PersistentCache> PersistentCache::Bind(
-    Client client,
-    PendingBackend pending_backend) {
+base::expected<std::unique_ptr<PersistentCache>, TransactionError>
+PersistentCache::Bind(Client client, PendingBackend pending_backend) {
   NOTREACHED();
 }
 

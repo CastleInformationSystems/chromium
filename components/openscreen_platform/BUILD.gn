@@ -10,11 +10,11 @@ visibility = [ ":*" ]
 # Incompatible with ":openscreen_platform_using_net_sockets".
 source_set("openscreen_platform") {
   visibility += [ "*" ]
-  public = [ "network_context.h" ]
+  public = [ "socket_factory.h" ]
 
   sources = [
-    "network_context.cc",
-    "network_context.h",
+    "socket_factory.cc",
+    "socket_factory.h",
     "tls_client_connection.cc",
     "tls_client_connection.h",
     "tls_connection_factory.cc",
@@ -146,6 +146,7 @@ source_set("unittests") {
   public = []
 
   sources = [
+    "event_trace_logging_platform_unittest.cc",
     "tls_client_connection_unittest.cc",
     "tls_connection_factory_unittest.cc",
   ]
@@ -159,6 +160,7 @@ source_set("unittests") {
     "//services/network/public/mojom",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/openscreen/src/platform:api",
   ]
 
   if (!is_win && !is_ios) {
@@ -166,7 +168,6 @@ source_set("unittests") {
     deps += [
       ":message_port_tls_connection",
       "//components/cast/message_port",
-      "//third_party/openscreen/src/platform:api",
     ]
   }
 }

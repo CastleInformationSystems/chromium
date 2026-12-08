@@ -13,6 +13,7 @@
 #include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
@@ -22,12 +23,16 @@
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/button/label_button.h"
 
+namespace content {
+class WebContents;
+}  // namespace content
+
 namespace views {
 class Button;
 class View;
 }  // namespace views
 
-class Browser;
+class BrowserWindowInterface;
 class ExtensionsContainerViews;
 class ExtensionMenuItemView;
 
@@ -39,20 +44,20 @@ class ExtensionsMenuView : public views::BubbleDialogDelegateView,
   METADATA_HEADER(ExtensionsMenuView, views::BubbleDialogDelegateView)
 
  public:
-  ExtensionsMenuView(views::View* anchor_view,
-                     Browser* browser,
+  ExtensionsMenuView(views::BubbleAnchor anchor,
+                     BrowserWindowInterface* browser,
                      ExtensionsContainer* extensions_container,
                      ExtensionsContainerViews* extensions_container_views);
   ExtensionsMenuView(const ExtensionsMenuView&) = delete;
   ExtensionsMenuView& operator=(const ExtensionsMenuView&) = delete;
   ~ExtensionsMenuView() override;
 
-  // Displays the ExtensionsMenu under |anchor_view|, attached to |browser|, and
+  // Displays the ExtensionsMenu with |anchor|, attached to |browser|, and
   // with the associated |extensions_container|.
   // Only one menu is allowed to be shown at a time (outside of tests).
   static views::Widget* ShowBubble(
-      views::View* anchor_view,
-      Browser* browser,
+      views::BubbleAnchor anchor,
+      BrowserWindowInterface* browser,
       ExtensionsContainer* extensions_container,
       ExtensionsContainerViews* extensions_container_views);
 
@@ -75,7 +80,6 @@ class ExtensionsMenuView : public views::BubbleDialogDelegateView,
 
   // TabStripModelObserver:
   void OnTabChangedAt(tabs::TabInterface* tab,
-                      int index,
                       TabChangeType change_type) override;
   void OnTabStripModelChanged(
       TabStripModel* tab_strip_model,
@@ -158,7 +162,9 @@ class ExtensionsMenuView : public views::BubbleDialogDelegateView,
   // if DCHECKs are disabled.
   void SanityCheck();
 
-  const raw_ptr<Browser> browser_;
+  content::WebContents* GetActiveWebContents() const;
+
+  const raw_ptr<BrowserWindowInterface> browser_;
   const raw_ref<ExtensionsContainer> extensions_container_;
   const raw_ptr<ExtensionsContainerViews> extensions_container_views_;
   const raw_ptr<ToolbarActionsModel> toolbar_model_;

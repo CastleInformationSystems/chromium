@@ -79,7 +79,7 @@ class MODULES_EXPORT AudioNode : public EventTarget,
   AudioHandler& Handler() const;
 
   void HandleChannelOptions(const AudioNodeOptions*, ExceptionState&);
-  String GetNodeName() const;
+  const char* GetNodeName() const;
 
   AudioNode* connect(AudioNode*,
                      unsigned output_index,
@@ -124,8 +124,10 @@ class MODULES_EXPORT AudioNode : public EventTarget,
   // able to see whether a handle has been set.
   bool ContainsHandler() const;
 
+  // Returns true if any output of this node is connected to a node or param.
+  bool HasOutputsConnected() const;
+
  private:
-  void WarnIfContextClosed() const;
   void Dispose();
   void DisconnectAllFromOutput(unsigned output_index);
   // Returns true if the specified AudioNodeInput was connected.
@@ -134,10 +136,6 @@ class MODULES_EXPORT AudioNode : public EventTarget,
                                        unsigned input_index_of_destination);
   // Returns true if the specified AudioParam was connected.
   bool DisconnectFromOutputIfConnected(unsigned output_index, AudioParam&);
-
-  // Any derived node may implement this method to handle the destination
-  // connection.
-  virtual void ConnectToDestinationReady() {}
 
   // https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/media/capture/README.md#logs
   void SendLogMessage(const String& function_name, const String& message);

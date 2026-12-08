@@ -291,6 +291,7 @@ std::optional<promos_manager::Promo> PromosManagerImpl::NextPromoForDisplay(
                                 valid_promo_count,
                                 static_cast<int>(Promo::kMaxValue) + 1);
 
+
   return first_promo_opt;
 }
 

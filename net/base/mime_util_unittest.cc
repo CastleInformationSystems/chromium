@@ -49,6 +49,7 @@ TEST(MimeUtilTest, GetWellKnownMimeTypeFromExtension) {
       {FILE_PATH_LITERAL("csv"), "text/csv"},
       {FILE_PATH_LITERAL("mkv"), "video/matroska"},
       {FILE_PATH_LITERAL("mka"), "audio/matroska"},
+      {FILE_PATH_LITERAL("md"), "text/markdown"},
       {FILE_PATH_LITERAL("not an extension / for sure"), nullptr},
       {containsNullByte, nullptr}};
 
@@ -97,6 +98,16 @@ TEST(MimeUtilTest, ExtensionTest) {
            "application/x-x509-ca-cert",
            "application/pkix-cert",  // System override for ChromeOS.
        }},
+      {FILE_PATH_LITERAL("p12"),
+       {
+           "application/x-pkcs12",
+           "application/pkcs12",  // System override for ChromeOS.
+       }},
+      {FILE_PATH_LITERAL("pfx"),
+       {
+           "application/x-pkcs12",
+           "application/pkcs12",  // System override for ChromeOS.
+       }},
       {FILE_PATH_LITERAL("zip"), {"application/zip"}},
       {FILE_PATH_LITERAL("ics"), {"text/calendar"}},
 #endif
@@ -110,6 +121,13 @@ TEST(MimeUtilTest, ExtensionTest) {
       {FILE_PATH_LITERAL("csv"), {"text/csv"}},
       {FILE_PATH_LITERAL("mkv"), {"video/matroska"}},
       {FILE_PATH_LITERAL("mka"), {"audio/matroska"}},
+      {FILE_PATH_LITERAL("md"),
+       {
+           "text/markdown",
+#if BUILDFLAG(IS_IOS)
+           "text/x-markdown",  // System override for iOS.
+#endif
+       }},
       {FILE_PATH_LITERAL("not an extension / for sure"), {}},
       {containsNullByte, {}}};
 
@@ -549,8 +567,18 @@ TEST(MimeUtilTest, TestIsValidTopLevelMimeType) {
 
   EXPECT_TRUE(IsValidTopLevelMimeType("x-video"));
   EXPECT_TRUE(IsValidTopLevelMimeType("X-video"));
+  EXPECT_TRUE(IsValidTopLevelMimeType("x-custom"));
+  EXPECT_TRUE(IsValidTopLevelMimeType("X-Custom"));
 
   EXPECT_FALSE(IsValidTopLevelMimeType("x-"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("x-scheme-handler"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("X-Scheme-Handler"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("x-content"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("X-Content"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("x-directory"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("X-Directory"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("x-special"));
+  EXPECT_FALSE(IsValidTopLevelMimeType("X-Special"));
 }
 
 TEST(MimeUtilTest, TestGetExtensionsForMimeType) {

@@ -4,7 +4,6 @@
 
 package org.chromium.chrome.browser.ui.browser_window;
 
-import org.chromium.base.JniOnceCallback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.ActivityScopedObjects;
@@ -35,15 +34,14 @@ public interface ChromeAndroidTaskTracker {
      *
      * <p>As a {@link ChromeAndroidTask} is meant to track an Android Task, but {@link
      * ActivityScopedObjects} is associated with a {@code ChromeActivity}, it's possible that when
-     * this method is called, a {@link ChromeAndroidTask} already exists, in which case the {@code
-     * browserWindowType} must be the same as that of the existing {@link ChromeAndroidTask}, and
-     * the existing {@link ChromeAndroidTask} will be returned.
+     * this method is called, a {@link ChromeAndroidTask} already exists, in which case the existing
+     * {@link ChromeAndroidTask} will be returned.
      *
      * <p>Otherwise, this method will create a new {@link ChromeAndroidTask}, add it to the internal
      * collection, and return it.
      *
-     * @param browserWindowType The browser window type of the returned {@link ChromeAndroidTask}.
-     *     The types are defined in the native {@code BrowserWindowInterface::Type} enum.
+     * @param browserWindowType The browser window type of the activity. The types are defined in
+     *     the native {@code BrowserWindowInterface::Type} enum.
      * @param activityScopedObjects The {@link ActivityScopedObjects} to be associated with the
      *     returned {@link ChromeAndroidTask}.
      * @param pendingId The unique ID of a pending {@link ChromeAndroidTask} that was created before
@@ -57,26 +55,6 @@ public interface ChromeAndroidTaskTracker {
             @BrowserWindowType int browserWindowType,
             ActivityScopedObjects activityScopedObjects,
             @Nullable Integer pendingId);
-
-    /**
-     * Creates a pending {@link ChromeAndroidTask} that is not yet associated with an {@code
-     * Activity}.
-     *
-     * @param createParams The {@link AndroidBrowserWindowCreateParams} that will determine the
-     *     newly created {@code Activity}'s startup state.
-     * @param callback The callback to be invoked when the pending {@link ChromeAndroidTask} is
-     *     fully initialized (i.e., when it's associated with an {@code Activity}). The callback's
-     *     parameter is a pointer to the native {@code AndroidBrowserWindow}. If a pending Task
-     *     can't be created, the callback will be invoked with 0 (value of a null pointer). If we
-     *     don't need to wait for the full initialization of the pending Task, pass {@code null} as
-     *     the callback.
-     * @return The pending {@link ChromeAndroidTask}, or {@code null} if a pending Task can't be
-     *     created.
-     * @see BrowserWindowCreatorBridge
-     */
-    @Nullable ChromeAndroidTask createPendingTask(
-            AndroidBrowserWindowCreateParams createParams,
-            @Nullable JniOnceCallback<Long> callback);
 
     /**
      * Returns the {@link ChromeAndroidTask} with the given {@code taskId}.
@@ -94,7 +72,25 @@ public interface ChromeAndroidTaskTracker {
     void remove(int taskId);
 
     /**
-     * Called when an {@link ActivityWindowAndroid} is destroyed.
+     * Called first thing when a {@code ChromeActivity} starts being destroyed.
+     *
+     * <p>Removes the {@code Activity}'s {@link ChromeAndroidTaskFeature}s and then its browser
+     * windows, before the {@code Activity} destroys objects they may point to, such as its
+     * TabModels. The {@link ChromeAndroidTask} stays registered until {@link
+     * #onActivityWindowAndroidDestroy} is called.
+     *
+     * @param activityWindowAndroid The {@link ActivityWindowAndroid} of the {@code Activity} that
+     *     is being destroyed.
+     */
+    void onActivityDestroyStarted(ActivityWindowAndroid activityWindowAndroid);
+
+    /**
+     * Called when an {@link ActivityWindowAndroid} is destroyed, after {@link
+     * #onActivityDestroyStarted}.
+     *
+     * <p>Removes and destroys the {@link ChromeAndroidTask} if no {@code Activity} remains in it.
+     * This happens after the {@code Activity}'s other objects are destroyed, as they may still use
+     * the {@link ChromeAndroidTask}.
      *
      * @param activityWindowAndroid The {@link ActivityWindowAndroid} that is being destroyed.
      */

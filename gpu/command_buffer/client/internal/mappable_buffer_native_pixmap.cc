@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
+#include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "ui/gfx/buffer_types.h"
 #include "ui/gfx/buffer_usage_util.h"
@@ -27,7 +28,6 @@ void FreeNativePixmapForTesting(
 }
 
 }  // namespace
-
 MappableBufferNativePixmap::MappableBufferNativePixmap(
     const gfx::Size& size,
     viz::SharedImageFormat format,
@@ -50,7 +50,6 @@ void MappableBufferNativePixmap::AssertMapped() {
 #endif
 }
 
-// static
 std::unique_ptr<MappableBufferNativePixmap>
 MappableBufferNativePixmap::CreateFromHandle(
     gfx::ClientNativePixmapFactory* client_native_pixmap_factory,
@@ -118,9 +117,9 @@ bool MappableBufferNativePixmap::Map() {
   return true;
 }
 
-void* MappableBufferNativePixmap::memory(size_t plane) {
+base::span<uint8_t> MappableBufferNativePixmap::memory(size_t plane) {
   AssertMapped();
-  return pixmap_->GetMemoryAddress(plane);
+  return pixmap_->GetMemoryAsSpan(plane);
 }
 
 void MappableBufferNativePixmap::Unmap() {

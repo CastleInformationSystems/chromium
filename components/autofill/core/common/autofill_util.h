@@ -37,12 +37,6 @@ bool IsShowAutofillSignaturesEnabled();
 bool IsPrefixOfEmailEndingWithAtSign(std::u16string_view full_string,
                                      std::u16string_view prefix);
 
-bool IsCheckable(const FormFieldData::CheckStatus& check_status);
-bool IsChecked(const FormFieldData::CheckStatus& check_status);
-void SetCheckStatus(FormFieldData* form_field_data,
-                    bool is_checkable,
-                    bool is_checked);
-
 // Returns the index of the shortest entry in the given select field of which
 // |value| is a substring. Returns -1 if no such entry exists.
 std::optional<size_t> FindShortestSubstringMatchInSelect(
@@ -85,10 +79,8 @@ GURL StripAuthAndParams(const GURL& gurl);
 IsPasswordRequestManuallyTriggered IsPasswordsAutofillManuallyTriggered(
     AutofillSuggestionTriggerSource trigger_source);
 
-// Checks if the user triggered plus addresses on a field manually through the
-// Chrome context menu.
-bool IsPlusAddressesManuallyTriggered(
-    AutofillSuggestionTriggerSource trigger_source);
+// Checks if the user triggered AtMemory on a field.
+bool IsAtMemoryTriggerSource(AutofillSuggestionTriggerSource trigger_source);
 
 // Returns whether the feature `kAutofillPaymentsFieldSwapping` is enabled
 // or not.
@@ -108,9 +100,7 @@ bool IsFormDataPerfectlyFilled(const FormData& form);
 // `PHONE_HOME_COUNTRY_CODE` field by looking at its option contents.
 // "Augmented" refers to the fact that we also allow select options containing
 // not only a country code but also further text like "Germany (+49)".
-bool LikelyAugmentedPhoneCountryCode(
-    const FormFieldData& field,
-    bool new_augmented_cc_regex_experiment_enabled);
+bool LikelyAugmentedPhoneCountryCode(const FormFieldData& field);
 
 }  // namespace autofill
 

@@ -13,6 +13,7 @@ import static org.chromium.chrome.browser.tabwindow.TabWindowManager.INVALID_WIN
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityManager.AppTask;
+import android.app.ActivityManager.RecentTaskInfo;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -34,7 +35,6 @@ import android.util.SparseIntArray;
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 
-import org.chromium.base.AconfigFlaggedApiDelegate;
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.ApplicationStatus;
@@ -43,37 +43,34 @@ import org.chromium.base.ContextUtils;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.ResettersForTesting;
-import org.chromium.base.SysUtils;
 import org.chromium.base.TimeUtils;
+import org.chromium.base.TriState;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.ChromeTabbedActivity2;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.homepage.HomepageManager;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.InstanceAllocationType;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.CloseWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
-import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabmodel.TabPersistenceUtils;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.browser.tabwindow.WindowId;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
+import org.chromium.chrome.browser.util.MultiInstanceUtils;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
-import org.chromium.components.browser_ui.util.ConversionUtils;
 import org.chromium.components.messages.MessageBannerProperties;
 import org.chromium.components.messages.MessageDispatcher;
 import org.chromium.components.messages.MessageIdentifier;
@@ -82,13 +79,16 @@ import org.chromium.components.ukm.UkmRecorder;
 import org.chromium.ui.display.DisplayAndroid;
 import org.chromium.ui.display.DisplayUtil;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.widget.Toast;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.ref.WeakReference;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -101,7 +101,6 @@ import java.util.function.Supplier;
 public class MultiWindowUtils implements ActivityStateListener {
     public static final int INVALID_TASK_ID = MultiInstanceManager.INVALID_TASK_ID;
 
-    private static final int HIGH_INSTANCE_LIMIT_MEMORY_THRESHOLD_MB = 6500;
     public static final String PERSISTENT_STATE_ID = "persistent_state_id";
 
     static final String HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW =
@@ -114,22 +113,29 @@ public class MultiWindowUtils implements ActivityStateListener {
             "Android.MultiInstance.NumInstances.DesktopWindow.Incognito";
     static final String HISTOGRAM_PERSISTENT_STATE_ID_VERIFICATION =
             "Android.MultiInstance.PersistAcrossReboots.IdVerification";
-    static final String OPEN_ADJACENTLY_PARAM = "open_adjacently";
+    static final String HISTOGRAM_LAUNCH_IN_INSTANCE_EARLY_FAILURE =
+            "Android.Intent.LaunchInInstance.EarlyFailureReason";
+    static final String HISTOGRAM_LAUNCH_IN_INSTANCE_APP_TASK_RESULT =
+            "Android.Intent.LaunchInInstance.AppTaskStartActivity.Result";
+    static final String HISTOGRAM_LAUNCH_IN_INSTANCE_SAFE_START_RESULT =
+            "Android.Intent.LaunchInInstance.SafeStartActivity.Result";
 
     static @Nullable Integer sMaxInstancesForTesting;
 
     private static MultiWindowUtils sInstance = new MultiWindowUtils();
-    protected static @Nullable Supplier<Activity> sActivitySupplierForTesting;
+    private static @Nullable Supplier<Activity> sActivitySupplierForTesting;
+    private static @Nullable Map<Integer, Activity> sActivityByWindowIdForTesting;
+    private static @Nullable Integer sLastAccessedWindowIdForTesting;
 
-    private static @Nullable Integer sIncognitoInstanceCountForTesting;
     private static @Nullable Integer sInstanceCountForTesting;
+    private static @Nullable Integer sVisibleTabbedTaskCountForTesting;
     private static @Nullable Boolean sMultiInstanceApi31EnabledForTesting;
     private static @Nullable Boolean sIsMultiInstanceApi31Enabled;
     private static @Nullable Set<Integer> sAppTaskIdsForTesting;
 
-    // Used to keep track of whether ChromeTabbedActivity2 is running. A tri-state Boolean is
+    // Used to keep track of whether ChromeTabbedActivity2 is running. A tri-state int is
     // used in case both activities die in the background and MultiWindowUtils is recreated.
-    private @Nullable Boolean mTabbedActivity2TaskRunning;
+    private @TriState int mTabbedActivity2TaskRunning;
     private @Nullable WeakReference<ChromeTabbedActivity> mLastResumedTabbedActivity;
     private boolean mIsInMultiWindowModeForTesting;
 
@@ -172,16 +178,6 @@ public class MultiWindowUtils implements ActivityStateListener {
     // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:persistent_state_id_verification)
 
     protected MultiWindowUtils() {}
-
-    /**
-     * @return Whether the feature flag is on to enable instance switcher UI/menu.
-     */
-    public static boolean instanceSwitcherEnabled() {
-        // Instance switcher is supported on S, and on some R platforms where the new
-        // launch mode is backported.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
-        return true;
-    }
 
     /**
      * @return Whether the new launch mode 'singleInstancePerTask' is configured to allow multiple
@@ -229,11 +225,7 @@ public class MultiWindowUtils implements ActivityStateListener {
             return TabWindowManager.MAX_SELECTORS_1000;
         }
 
-        boolean isAboveMemoryThreshold =
-                SysUtils.amountOfPhysicalMemoryKB()
-                        >= HIGH_INSTANCE_LIMIT_MEMORY_THRESHOLD_MB
-                                * ConversionUtils.KILOBYTES_PER_MEGABYTE;
-        if (isAboveMemoryThreshold) {
+        if (!MultiInstanceUtils.isLowMemoryDevice()) {
             return TabWindowManager.MAX_SELECTORS_20;
         }
         return TabWindowManager.MAX_SELECTORS_S;
@@ -269,110 +261,117 @@ public class MultiWindowUtils implements ActivityStateListener {
         ResettersForTesting.register(() -> mIsInMultiWindowModeForTesting = false);
     }
 
-    /** Returns whether the given activity currently supports opening tabs to the other window. */
-    public boolean isOpenInOtherWindowSupported(@Nullable Activity activity) {
-        if (activity == null) return false;
-        if (!isInMultiWindowMode(activity) && !isInMultiDisplayMode(activity)) return false;
+    /** Determines whether opening a URL in a new window should be allowed. */
+    public static boolean isLinkNavigationToNewWindowSupported() {
         // Automotive is currently restricted to a single window.
         if (DeviceInfo.isAutomotive()) return false;
 
-        if (IncognitoUtils.shouldOpenIncognitoAsWindow()
-                && activity instanceof ChromeTabbedActivity) {
-            @SupportedProfileType
-            int supportedProfileType = ((ChromeTabbedActivity) activity).getSupportedProfileType();
-            int instanceCount =
-                    supportedProfileType == SupportedProfileType.OFF_THE_RECORD
-                            ? getIncognitoInstanceCount(/* activeOnly= */ true)
-                            : getInstanceCountWithFallback(PersistedInstanceType.ACTIVE);
-            return instanceCount > 1;
-        }
+        return isLinkNavigationToNewWindowSupported(
+                getAllAppTaskIds(ContextUtils.getApplicationContext()));
+    }
 
-        return getOpenInOtherWindowActivity(activity) != null;
+    private static boolean isLinkNavigationToNewWindowSupported(Set<Integer> appTaskIds) {
+        // Automotive is currently restricted to a single window.
+        if (DeviceInfo.isAutomotive()) return false;
+
+        // On Android S+ where multi-instance management is supported, allow this option if instance
+        // limit is not reached.
+        return isWithinInstanceLimit(appTaskIds);
+    }
+
+    /** Determines whether opening a URL in an incognito window should be allowed. */
+    public static boolean isLinkNavigationToIncognitoWindowSupported() {
+        // Automotive is currently restricted to a single window.
+        if (DeviceInfo.isAutomotive()) return false;
+        if (!IncognitoUtils.shouldOpenIncognitoAsWindow()) return false;
+
+        Set<Integer> appTaskIds = getAllAppTaskIds(ContextUtils.getApplicationContext());
+        int incognitoInstanceCount =
+                getInstanceCount(
+                        PersistedInstanceType.OFF_THE_RECORD | PersistedInstanceType.ACTIVE,
+                        appTaskIds);
+        return incognitoInstanceCount > 0 || isLinkNavigationToNewWindowSupported(appTaskIds);
     }
 
     /**
+     * Determines whether opening a URL in another window should be allowed.
+     *
+     * @param activity The current activity that is the source of the URL.
+     */
+    public boolean isLinkNavigationToOtherWindowSupported(Activity activity) {
+        // Automotive is currently restricted to a single window.
+        if (DeviceInfo.isAutomotive()) return false;
+
+        if (isMultiInstanceApi31Enabled()) {
+            // On Android S+ where multi-instance management is supported, support this option when
+            // instance limit is reached and new window creation is forbidden, as long as at least
+            // one other active window of the same profile type exists.
+            Set<Integer> appTaskIds = getAllAppTaskIds(ContextUtils.getApplicationContext());
+            if (isWithinInstanceLimit(appTaskIds)) return false;
+
+            @PersistedInstanceType int instanceType = PersistedInstanceType.ACTIVE;
+            if (IncognitoUtils.shouldOpenIncognitoAsWindow()
+                    && activity instanceof ChromeTabbedActivity tabbedActivity) {
+                if (tabbedActivity.isIncognitoWindow()) {
+                    // Do not support navigation from one incognito window to another because there
+                    // is no favorable means to pick another incognito window.
+                    return false;
+                }
+                instanceType |= PersistedInstanceType.REGULAR;
+            }
+            int activeInstanceCount = getInstanceCount(instanceType, appTaskIds);
+            return activeInstanceCount > 1;
+        }
+        return isOpenInOtherWindowSupportedPreApi31(activity);
+    }
+
+    /**
+     * Determines whether moving a tab to another window should be allowed.
+     *
      * @param activity that is initiating tab move.
-     * @param tabModelSelector {@link TabModelSelector} to get total tab count. Returns whether the
-     *     given activity currently supports moving tabs to the other window.
+     * @param tabModelSelector {@link TabModelSelector} to check the selected tab model.
+     * @return whether the given activity currently supports moving tabs to the other window.
      */
     public boolean isMoveToOtherWindowSupported(
             Activity activity, TabModelSelector tabModelSelector) {
         // Not supported on automotive devices.
         if (DeviceInfo.isAutomotive()) return false;
 
-        // Do not allow move for last tab when homepage enabled and is set to a custom url.
-        if (hasAtMostOneTabWithHomepageEnabled(tabModelSelector)) {
-            return false;
-        }
-        if (instanceSwitcherEnabled() && isMultiInstanceApi31Enabled()) {
+        if (isMultiInstanceApi31Enabled()) {
             @PersistedInstanceType int instanceType = PersistedInstanceType.ACTIVE;
             if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
-                if (tabModelSelector.isIncognitoBrandedModelSelected()) {
-                    return getIncognitoInstanceCount(/* activeOnly= */ true) > 1;
-                } else {
-                    instanceType |= PersistedInstanceType.REGULAR;
-                }
+                instanceType |=
+                        tabModelSelector.isIncognitoBrandedModelSelected()
+                                ? PersistedInstanceType.OFF_THE_RECORD
+                                : PersistedInstanceType.REGULAR;
             }
-            return getInstanceCountWithFallback(instanceType) > 1;
-        } else {
-            return isOpenInOtherWindowSupported(activity);
+            return getInstanceCount(instanceType) > 1;
         }
+        return isOpenInOtherWindowSupportedPreApi31(activity);
+    }
+
+    private boolean isOpenInOtherWindowSupportedPreApi31(Activity sourceActivity) {
+        assert !isMultiInstanceApi31Enabled()
+                : "Method should be invoked when multi-instance support is disabled.";
+        // On Android S- where multi-instance management is not supported, support launching a URL
+        // or tab in another window when:
+        // 1. The current window is in multi-window or multi-display mode, AND
+        // 2. The current window is a supported source activity type.
+        if (!isInMultiWindowMode(sourceActivity) && !isInMultiDisplayMode(sourceActivity)) {
+            return false;
+        }
+        return getOpenInOtherWindowActivity(sourceActivity) != null;
     }
 
     /**
-     * @param tabModelSelector Used to pull total tab count.
-     * @return whether it is last tab with homepage enabled and set to an custom url.
+     * Determines whether the instance limit is reached on Android S+ devices.
+     *
+     * @param appTaskIds Pre-fetched task IDs from {@link #getAllAppTaskIds(Context)}.
+     * @return {@code true} if instance limit is not reached, {@code false} otherwise.
      */
-    public boolean hasAtMostOneTabWithHomepageEnabled(TabModelSelector tabModelSelector) {
-        boolean hasAtMostOneTab = tabModelSelector.getTotalTabCount() <= 1;
-
-        // Chrome app is set to close with zero tabs when homepage is enabled and set to a custom
-        // url other than the NTP. We should not allow dragging the last tab or display 'Move to
-        // other window' in this scenario as the source window might be closed before drag n drop
-        // completes properly and thus cause other complications.
-        boolean shouldAppCloseWithZeroTabs =
-                HomepageManager.getInstance().shouldCloseAppWithZeroTabs();
-        return hasAtMostOneTab && shouldAppCloseWithZeroTabs;
-    }
-
-    /**
-     * @param tabModelSelector Used to pull total tab count and selected tab count.
-     * @return whether it is last tab with homepage enabled and set to an custom url.
-     */
-    public boolean hasAllTabsSelectedWithHomepageEnabled(TabModelSelector tabModelSelector) {
-        boolean hasAllTabsSelected =
-                tabModelSelector.getTotalTabCount()
-                        <= tabModelSelector.getCurrentModel().getMultiSelectedTabsCount();
-
-        // Chrome app is set to close with zero tabs when homepage is enabled and set to a custom
-        // url other than the NTP. We should not allow dragging the last tab or display 'Move to
-        // other window' in this scenario as the source window might be closed before drag n drop
-        // completes properly and thus cause other complications.
-        boolean shouldAppCloseWithZeroTabs =
-                HomepageManager.getInstance().shouldCloseAppWithZeroTabs();
-        return hasAllTabsSelected && shouldAppCloseWithZeroTabs;
-    }
-
-    /**
-     * @param tabModelSelector Used to pull total tab count.
-     * @param tabGroupModelFilter Used to pull tab group info.
-     * @return whether it is last tab group with homepage enabled and set to an custom url.
-     */
-    public boolean hasAtMostOneTabGroupWithHomepageEnabled(
-            TabModelSelector tabModelSelector, TabGroupModelFilter tabGroupModelFilter) {
-        int numOfTabs = tabModelSelector.getTotalTabCount();
-        Tab firstTab =
-                assumeNonNull(tabModelSelector.getCurrentTabModelSupplier().get()).getTabAt(0);
-        if (firstTab == null) return true;
-        int numOfTabsInGroup = tabGroupModelFilter.getTabCountForGroup(firstTab.getTabGroupId());
-
-        // Chrome app is set to close with zero tabs when homepage is enabled and set to a custom
-        // url other than the NTP. We should not allow dragging the last tab group in this scenario
-        // as the source window might be closed before drag n drop completes properly and thus cause
-        // other complications.
-        boolean shouldAppCloseWithZeroTabs =
-                HomepageManager.getInstance().shouldCloseAppWithZeroTabs();
-        return numOfTabs == numOfTabsInGroup && shouldAppCloseWithZeroTabs;
+    /* package */ static boolean isWithinInstanceLimit(Set<Integer> appTaskIds) {
+        if (!isMultiInstanceApi31Enabled()) return false;
+        return getInstanceCount(PersistedInstanceType.ACTIVE, appTaskIds) < getMaxInstances();
     }
 
     /**
@@ -380,24 +379,16 @@ public class MultiWindowUtils implements ActivityStateListener {
      *
      * @return {@code True} if Chrome can get itself into multi-window mode.
      */
-    public boolean canEnterMultiWindowMode() {
+    /* package */ static boolean canEnterMultiWindowMode() {
         // Automotive is currently restricted to a single window.
         if (DeviceInfo.isAutomotive()) return false;
 
-        return aospMultiWindowModeSupported() || customMultiWindowModeSupported();
-    }
-
-    @VisibleForTesting
-    boolean aospMultiWindowModeSupported() {
         // Auto screen splitting works from sc-v2.
-        return Build.VERSION.SDK_INT > Build.VERSION_CODES.S
-                || Build.VERSION.CODENAME.equals("Sv2");
-    }
-
-    @VisibleForTesting
-    boolean customMultiWindowModeSupported() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                && Build.MANUFACTURER.toUpperCase(Locale.ENGLISH).equals("SAMSUNG");
+        boolean aospMultiWindowModeSupported = Build.VERSION.SDK_INT >= VERSION_CODES.S_V2;
+        boolean customMultiWindowModeSupported =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        && Build.MANUFACTURER.toUpperCase(Locale.ENGLISH).equals("SAMSUNG");
+        return aospMultiWindowModeSupported || customMultiWindowModeSupported;
     }
 
     /**
@@ -416,7 +407,7 @@ public class MultiWindowUtils implements ActivityStateListener {
             ApplicationStatus.registerStateListenerForAllActivities(sInstance);
             return ChromeTabbedActivity.class;
         } else if (current instanceof ChromeTabbedActivity) {
-            mTabbedActivity2TaskRunning = true;
+            mTabbedActivity2TaskRunning = TriState.TRUE;
             ApplicationStatus.registerStateListenerForAllActivities(sInstance);
             return ChromeTabbedActivity2.class;
         } else {
@@ -425,23 +416,24 @@ public class MultiWindowUtils implements ActivityStateListener {
     }
 
     /**
-     * Sets extras on the intent used when handling "open in other window" or
-     * "move to other window". Specifically, sets the class, adds the launch adjacent flag, and
-     * adds extras so that Chrome behaves correctly when the back button is pressed.
+     * Sets extras on the intent used when handling "open in other window" or "move to other
+     * window". Specifically, sets the class, adds the launch adjacent flag, and adds extras so that
+     * Chrome behaves correctly when the back button is pressed.
+     *
      * @param intent The intent to set details on.
-     * @param activity The activity firing the intent.
+     * @param context The context of the activity firing the intent.
      * @param targetActivity The class of the activity receiving the intent.
      */
     public static void setOpenInOtherWindowIntentExtras(
-            Intent intent, Activity activity, Class<? extends Activity> targetActivity) {
-        intent.setClass(activity, targetActivity);
+            Intent intent, Context context, Class<? extends Activity> targetActivity) {
+        intent.setClass(context, targetActivity);
         intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
 
         // Remove LAUNCH_ADJACENT flag if we want to start CTA, but it's already running.
-        // If arleady running CTA was started via .Main activity alias, starting it again with
+        // If already running CTA was started via .Main activity alias, starting it again with
         // LAUNCH_ADJACENT will create another CTA instance with just a single tab. There doesn't
         // seem to be a reliable way to check if an activity was started via an alias, so we're
-        // removing the flag if any CTA instance is running. See crbug.com/771516 for details.
+        // removing the flag if any CTA instance is running. See crbug.com/40543122 for details.
         if (!isMultiInstanceApi31Enabled()
                 && targetActivity.equals(ChromeTabbedActivity.class)
                 && isPrimaryTabbedActivityRunning()) {
@@ -450,7 +442,7 @@ public class MultiWindowUtils implements ActivityStateListener {
 
         // Let Chrome know that this intent is from Chrome, so that it does not close the app when
         // the user presses 'back' button.
-        intent.putExtra(Browser.EXTRA_APPLICATION_ID, activity.getPackageName());
+        intent.putExtra(Browser.EXTRA_APPLICATION_ID, context.getPackageName());
         intent.putExtra(Browser.EXTRA_CREATE_NEW_TAB, true);
     }
 
@@ -464,7 +456,7 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @param startActivityOptions The {@link Bundle} that will be used to start the activity.
      */
     public static void relaunchChromeTabbedActivity2(
-            Context context, int windowId, Bundle startActivityOptions) {
+            Context context, int windowId, @Nullable Bundle startActivityOptions) {
         Intent intent =
                 createNewWindowIntent(
                         context,
@@ -494,6 +486,49 @@ public class MultiWindowUtils implements ActivityStateListener {
         intent.putExtra(Browser.EXTRA_CREATE_NEW_TAB, true);
         IntentUtils.addTrustedIntentExtras(intent);
         intent.putExtra(IntentHandler.EXTRA_NEW_WINDOW_APP_SOURCE, source);
+        return intent;
+    }
+
+    @VisibleForTesting
+    /* package */ static @Nullable Intent createNewWindowIntent(
+            Activity sourceActivity, boolean isIncognito, @NewWindowAppSource int source) {
+        boolean isInMultiWindowMode = getInstance().isInMultiWindowMode(sourceActivity);
+        boolean isInMultiDisplayMode = getInstance().isInMultiDisplayMode(sourceActivity);
+
+        if (isMultiInstanceApi31Enabled()) {
+            boolean openAdjacently =
+                    (canEnterMultiWindowMode() || isInMultiWindowMode || isInMultiDisplayMode)
+                            && shouldOpenInAdjacentWindow(sourceActivity, isIncognito);
+
+            Intent intent =
+                    createNewWindowIntent(
+                            sourceActivity,
+                            INVALID_WINDOW_ID,
+                            /* preferNew= */ true,
+                            openAdjacently,
+                            source);
+            intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, isIncognito);
+            return intent;
+        }
+
+        assert !isIncognito : "Opening an incognito window isn't supported";
+        assert isInMultiWindowMode || isInMultiDisplayMode
+                : "Current windowing mode doesn't support opening a new window";
+
+        Class<? extends Activity> targetActivity =
+                getInstance().getOpenInOtherWindowActivity(sourceActivity);
+        if (targetActivity == null) return null;
+
+        Intent intent = new Intent(sourceActivity, targetActivity);
+        setOpenInOtherWindowIntentExtras(intent, sourceActivity, targetActivity);
+
+        intent.putExtra(IntentHandler.EXTRA_NEW_WINDOW_APP_SOURCE, source);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        if (shouldOpenInAdjacentWindow(sourceActivity, isIncognito)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+        }
+
         return intent;
     }
 
@@ -527,77 +562,87 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @param type The {@link PersistedInstanceType} of instances to count.
      * @return The number of restorable Chrome instances not marked for deletion; an instance is
      *     considered restorable if it has tabs or is associated with a live task. An instance
-     *     marked for deletion is restorable, but not usable unless restored. If Robust Window
-     *     Management is not enabled, the type is ignored and all instances, both active and
-     *     inactive, are counted.
+     *     marked for deletion is restorable, but not usable unless restored.
      */
-    // TODO (crbug.com/456833895): Remove restorable instance check post-launch.
-    public static int getInstanceCountWithFallback(@PersistedInstanceType int type) {
+    public static int getInstanceCount(@PersistedInstanceType int type) {
+        if (sInstanceCountForTesting != null) {
+            return sInstanceCountForTesting;
+        }
+        return getInstance().getInstanceCountInternal(type);
+    }
+
+    private int getInstanceCountInternal(@PersistedInstanceType int type) {
+        if (!isMultiInstanceApi31Enabled()) return 0;
+        Context context = ContextUtils.getApplicationContext();
+        Set<Integer> appTaskIds = MultiWindowUtils.getAllAppTaskIds(context);
+        return getInstanceCount(type, appTaskIds);
+    }
+
+    /**
+     * Overload that accepts pre-fetched appTaskIds to avoid redundant Binder IPC calls to
+     * ActivityManager.getAppTasks(). Use this when calling getInstanceCount() multiple times
+     * to share a single IPC result.
+     */
+    /* package */ static int getInstanceCount(
+            @PersistedInstanceType int type, Set<Integer> appTaskIds) {
         if (sInstanceCountForTesting != null) {
             return sInstanceCountForTesting;
         }
 
         if (!isMultiInstanceApi31Enabled()) return 0;
-
-        if (!UiUtils.isRobustWindowManagementEnabled()) {
-            type = PersistedInstanceType.ANY;
-        }
-        Set<Integer> ids = getPersistedInstanceIds(type);
+        Set<Integer> ids = getPersistedInstanceIds(type, appTaskIds);
         int count = 0;
         for (Integer id : ids) {
-            if (isRestorableInstance(id)
-                    && !MultiInstancePersistentStore.readMarkedForDeletion(id)) {
-                count++;
-            }
+            if (ChromeMultiInstancePersistentStore.readMarkedForDeletion(id)) continue;
+            if (isRestorableInstance(appTaskIds, id)) count++;
         }
         return count;
     }
 
-    /**
-     * Returns the number of restorable incognito instances.
-     *
-     * <p>This is a temporary method created to allow incognito window (IW) features to count
-     * incognito instances without being blocked by the {@code RobustWindowManagement} flag check in
-     * {@link #getInstanceCountWithFallback()}. This method should be removed after the Robust
-     * Window Management feature is fully launched, and callers should be migrated to a generic
-     * instance counting method.
-     *
-     * @param activeOnly If true, only counts active incognito instances. Otherwise, counts all
-     *     incognito instances (both active and inactive).
-     * @return The number of restorable incognito instances matching the criteria.
-     */
-    // TODO (crbug.com/461553972): Remove this method after Robust Window Management is launched.
-    public static int getIncognitoInstanceCount(boolean activeOnly) {
-        if (sIncognitoInstanceCountForTesting != null) {
-            return sIncognitoInstanceCountForTesting;
-        }
-
-        if (!isMultiInstanceApi31Enabled()) return 0;
-
-        int instanceType = PersistedInstanceType.OFF_THE_RECORD;
-        if (activeOnly) {
-            instanceType |= PersistedInstanceType.ACTIVE;
-        }
-        Set<Integer> ids = getPersistedInstanceIds(instanceType);
-        int count = 0;
-        for (Integer id : ids) {
-            if (isRestorableInstance(id)) {
-                count++;
-            }
-        }
-        return count;
+    /* package */ static boolean isWindowManagerDeprecated() {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+                || DeviceInfo.isDesktop();
     }
 
     /**
      * @return Whether the app menu 'Manage windows' should be shown.
      */
     public static boolean shouldShowManageWindowsMenu() {
-        return getInstanceCountWithFallback(PersistedInstanceType.ANY) > 1;
+        if (isWindowManagerDeprecated()) {
+            return false;
+        }
+        return getInstanceCount(PersistedInstanceType.ANY) > 1;
     }
 
-    static boolean isRestorableInstance(int index) {
-        return MultiInstancePersistentStore.readNormalTabCount(index) != 0
-                || MultiInstancePersistentStore.readTaskId(index) != INVALID_TASK_ID;
+    /**
+     * @return Whether the IPH for Chrome's window manager should be shown.
+     */
+    public static boolean shouldShowInstanceSwitcherIph() {
+        if (isWindowManagerDeprecated()) {
+            return false;
+        }
+        int instanceCount = getInstanceCount(PersistedInstanceType.ANY);
+        int threshold = DeviceInfo.isDesktop() ? 10 : 1;
+        return instanceCount > threshold;
+    }
+
+    /**
+     * Determines whether the IPH for the Recent Tabs UI that lists closed windows, should be shown.
+     *
+     * @return Whether the IPH for Recent Tabs should be shown.
+     */
+    public static boolean shouldShowRecentTabsIph() {
+        if (!isWindowManagerDeprecated()) {
+            return false;
+        }
+        int inactiveInstanceCount = getInstanceCount(PersistedInstanceType.INACTIVE);
+        return inactiveInstanceCount > 0;
+    }
+
+    static boolean isRestorableInstance(Set<Integer> appTaskIds, int index) {
+        int taskId = ChromeMultiInstancePersistentStore.readTaskId(index);
+        boolean isActiveTask = appTaskIds.contains(taskId);
+        return ChromeMultiInstancePersistentStore.readNormalTabCount(index) != 0 || isActiveTask;
     }
 
     @Override
@@ -608,11 +653,11 @@ public class MultiWindowUtils implements ActivityStateListener {
     }
 
     /**
-     * Determines the name of an activity from its {@link AppTask}.
-     * @param task The AppTask to get the name of.
+     * Determines the name of an activity from its {@link RecentTaskInfo}.
+     *
+     * @param taskInfo The RecentTaskInfo to get the name of.
      */
-    public static String getActivityNameFromTask(AppTask task) {
-        ActivityManager.RecentTaskInfo taskInfo = AndroidTaskUtils.getTaskInfoFromTask(task);
+    /* package */ static String getActivityNameFromTask(@Nullable RecentTaskInfo taskInfo) {
         if (taskInfo == null || taskInfo.baseActivity == null) return "";
 
         String baseActivity = taskInfo.baseActivity.getClassName();
@@ -626,9 +671,10 @@ public class MultiWindowUtils implements ActivityStateListener {
     }
 
     /**
-     * @param current Current activity trying to find another foreground activity.
-     * @return ChromeTabbedActivity instance of the task that is running in foreground and also
-     *     satisfies the profile requirement. {@code null} if there is no such task.
+     * @param current Current activity trying to find another foreground activity that was accessed
+     *     last.
+     * @return ChromeTabbedActivity instance of the task that is running in foreground. {@code null}
+     *     if there is no such task.
      */
     public static @Nullable Activity getForegroundWindowActivity(Activity current) {
         if (sActivitySupplierForTesting != null) {
@@ -636,6 +682,8 @@ public class MultiWindowUtils implements ActivityStateListener {
         }
         List<Activity> runningActivities = ApplicationStatus.getRunningActivities();
         int currentTaskId = current.getTaskId();
+        long mostRecentAccessTime = 0;
+        Activity selectedActivity = null;
         // The outer loop finds a visible task.
         for (Activity activity : runningActivities) {
             int taskId = activity.getTaskId();
@@ -645,55 +693,18 @@ public class MultiWindowUtils implements ActivityStateListener {
             // The inner loop finds the ChromeTabbedActivity within the visible task.
             // This ChromeTabbedActivity may not be visible.
             for (Activity a : runningActivities) {
-                if (a.getTaskId() == taskId && a instanceof ChromeTabbedActivity) {
-                    return a;
+                if (a.getTaskId() == taskId && a instanceof ChromeTabbedActivity cta) {
+                    int windowId = cta.getWindowId();
+                    long lastAccessedTime =
+                            ChromeMultiInstancePersistentStore.readLastAccessedTime(windowId);
+                    if (lastAccessedTime > mostRecentAccessTime) {
+                        mostRecentAccessTime = lastAccessedTime;
+                        selectedActivity = a;
+                    }
                 }
             }
         }
-        return null;
-    }
-
-    /**
-     * @param current Current activity trying to find another foreground activity.
-     * @param incognito Whether the foreground activity should be incognito profile.
-     * @return ChromeTabbedActivity instance of the task that is running in foreground and also
-     *     satisfies the profile requirement. {@code null} if there is no such task.
-     */
-    public static @Nullable Activity getForegroundWindowActivityWithProfileType(
-            Activity current, boolean incognito) {
-        if (sActivitySupplierForTesting != null) {
-            return sActivitySupplierForTesting.get();
-        }
-        List<Activity> runningActivities = ApplicationStatus.getRunningActivities();
-        int currentTaskId = current.getTaskId();
-        // The outer loop finds a visible task.
-        for (Activity activity : runningActivities) {
-            int taskId = activity.getTaskId();
-            if (taskId == currentTaskId || !isActivityVisible(activity)) {
-                continue;
-            }
-            // The inner loop finds the ChromeTabbedActivity within the visible task.
-            // This ChromeTabbedActivity may not be visible.
-            for (Activity a : runningActivities) {
-                if (a.getTaskId() == taskId
-                        && a instanceof ChromeTabbedActivity cta
-                        && isProfileTypeSupported(cta, incognito)) {
-                    return a;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static boolean isProfileTypeSupported(ChromeTabbedActivity cta, boolean incognito) {
-        @SupportedProfileType int supportedProfileType = cta.getSupportedProfileType();
-        if (incognito) {
-            return supportedProfileType == SupportedProfileType.MIXED
-                    || supportedProfileType == SupportedProfileType.OFF_THE_RECORD;
-        } else {
-            return supportedProfileType == SupportedProfileType.MIXED
-                    || supportedProfileType == SupportedProfileType.REGULAR;
-        }
+        return selectedActivity;
     }
 
     /**
@@ -702,10 +713,48 @@ public class MultiWindowUtils implements ActivityStateListener {
      */
     public static @SupportedProfileType int readProfileType(int instanceId) {
         if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
-            return MultiInstancePersistentStore.readProfileType(instanceId);
+            return ChromeMultiInstancePersistentStore.readProfileType(instanceId);
         } else {
             return SupportedProfileType.MIXED;
         }
+    }
+
+    /**
+     * Returns the {@link SupportedProfileType} of the last active ChromeTabbedActivity task. If no
+     * Chrome tasks are active, returns {@link SupportedProfileType.REGULAR}.
+     */
+    public static @SupportedProfileType int getLastActiveTabbedActivityProfileType(
+            Context context) {
+        if (!IncognitoUtils.shouldOpenIncognitoAsWindow()) {
+            return SupportedProfileType.MIXED;
+        }
+
+        ActivityManager activityManager =
+                (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        List<AppTask> appTasks = activityManager.getAppTasks();
+
+        Set<Integer> instanceIds = ChromeMultiInstancePersistentStore.readAllInstanceIds();
+        Map<Integer, Integer> taskIdToInstanceId = new HashMap<>();
+        for (int instanceId : instanceIds) {
+            int persistedTaskId = ChromeMultiInstancePersistentStore.readTaskId(instanceId);
+            if (persistedTaskId != INVALID_TASK_ID) {
+                taskIdToInstanceId.put(persistedTaskId, instanceId);
+            }
+        }
+
+        for (AppTask task : appTasks) {
+            RecentTaskInfo info = AndroidTaskUtils.getTaskInfoFromTask(task);
+            if (info == null) continue;
+
+            String baseActivity = getActivityNameFromTask(info);
+            if (TextUtils.equals(baseActivity, ChromeTabbedActivity.class.getName())) {
+                Integer instanceId = taskIdToInstanceId.get(info.taskId);
+                if (instanceId != null) {
+                    return ChromeMultiInstancePersistentStore.readProfileType(instanceId);
+                }
+            }
+        }
+        return SupportedProfileType.REGULAR;
     }
 
     /**
@@ -719,9 +768,9 @@ public class MultiWindowUtils implements ActivityStateListener {
     public static void verifyLatestPersistentStateId(
             int instanceId, @Nullable PersistableBundle persistentState) {
         boolean containsPersistentStateId =
-                MultiInstancePersistentStore.containsLatestPersistentStateId(instanceId);
+                ChromeMultiInstancePersistentStore.containsLatestPersistentStateId(instanceId);
         int latestPersistentStateId =
-                MultiInstancePersistentStore.readLatestPersistentStateId(instanceId);
+                ChromeMultiInstancePersistentStore.readLatestPersistentStateId(instanceId);
         if (persistentState == null || instanceId == INVALID_WINDOW_ID) {
             RecordHistogram.recordEnumeratedHistogram(
                     HISTOGRAM_PERSISTENT_STATE_ID_VERIFICATION,
@@ -754,8 +803,69 @@ public class MultiWindowUtils implements ActivityStateListener {
      *     this instance.
      */
     public static void writeLatestPersistentStateId(int instanceId, int latestPersistentStateId) {
-        MultiInstancePersistentStore.writeLatestPersistentStateId(
+        ChromeMultiInstancePersistentStore.writeLatestPersistentStateId(
                 instanceId, latestPersistentStateId);
+    }
+
+    /**
+     * Removes the instance info for the given index.
+     *
+     * @param index The instance index.
+     * @param source The source of the window closure.
+     */
+    /* package */ static void removeInstanceInfo(int index, @CloseWindowAppSource int source) {
+        assert isMultiInstanceApi31Enabled();
+        ChromeMultiInstancePersistentStore.deleteInstanceState(index);
+        RecordHistogram.recordEnumeratedHistogram(
+                MultiInstanceManager.CLOSE_WINDOW_APP_SOURCE_HISTOGRAM,
+                source,
+                CloseWindowAppSource.NUM_ENTRIES);
+    }
+
+    /**
+     * Writes the tab count for the given index.
+     *
+     * @param index The instance index.
+     * @param selector The TabModelSelector to get the tab counts from.
+     */
+    /* package */ static void writeTabCount(int index, TabModelSelector selector) {
+        if (!selector.isTabStateInitialized()) return;
+        int tabCount = selector.getModel(false).getCount();
+        int incognitoTabCount = selector.getModel(true).getCount();
+        ChromeMultiInstancePersistentStore.writeTabCount(index, tabCount, incognitoTabCount);
+        if (tabCount == 0) {
+            ChromeMultiInstancePersistentStore.writeActiveTabUrl(index, "");
+            ChromeMultiInstancePersistentStore.writeActiveTabTitle(index, "");
+        }
+    }
+
+    /**
+     * Writes the active tab info for the given index.
+     *
+     * @param index The instance index.
+     * @param selector The TabModelSelector to get the tab models.
+     * @param activeTab The active tab, if any.
+     */
+    /* package */ static void writeActiveTabInfo(
+            int index, TabModelSelector selector, @Nullable Tab activeTab) {
+        Tab urlTab = null;
+        if (activeTab != null) {
+            ChromeMultiInstancePersistentStore.writeIncognitoSelected(
+                    index, activeTab.isIncognito());
+            urlTab =
+                    activeTab.isIncognito()
+                            ? TabModelUtils.getCurrentTab(selector.getModel(false))
+                            : activeTab;
+        }
+
+        if (urlTab != null) {
+            ChromeMultiInstancePersistentStore.writeActiveTabUrl(
+                    index, urlTab.getOriginalUrl().getSpec());
+            ChromeMultiInstancePersistentStore.writeActiveTabTitle(index, urlTab.getTitle());
+        } else {
+            ChromeMultiInstancePersistentStore.writeActiveTabUrl(index, "");
+            ChromeMultiInstancePersistentStore.writeActiveTabTitle(index, "");
+        }
     }
 
     /**
@@ -783,7 +893,8 @@ public class MultiWindowUtils implements ActivityStateListener {
                 (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         List<AppTask> appTasks = activityManager.getAppTasks();
         for (AppTask task : appTasks) {
-            String baseActivity = getActivityNameFromTask(task);
+            String baseActivity =
+                    getActivityNameFromTask(AndroidTaskUtils.getTaskInfoFromTask(task));
 
             if (TextUtils.equals(baseActivity, ChromeTabbedActivity.class.getName())) {
                 tabbedTaskRunning = true;
@@ -807,7 +918,7 @@ public class MultiWindowUtils implements ActivityStateListener {
         if (isMultiInstanceApi31Enabled()) return ChromeTabbedActivity.class;
 
         // 1. Exit early if ChromeTabbedActivity2 isn't running.
-        if (mTabbedActivity2TaskRunning != null && !mTabbedActivity2TaskRunning) {
+        if (mTabbedActivity2TaskRunning == TriState.FALSE) {
             return ChromeTabbedActivity.class;
         }
 
@@ -824,7 +935,7 @@ public class MultiWindowUtils implements ActivityStateListener {
 
         // Exit early if ChromeTabbedActivity2 isn't running.
         if (!tabbed2TaskRunning) {
-            mTabbedActivity2TaskRunning = false;
+            mTabbedActivity2TaskRunning = TriState.FALSE;
             return ChromeTabbedActivity.class;
         }
 
@@ -886,7 +997,8 @@ public class MultiWindowUtils implements ActivityStateListener {
                 (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         List<AppTask> appTasks = activityManager.getAppTasks();
         for (AppTask task : appTasks) {
-            String baseActivity = getActivityNameFromTask(task);
+            String baseActivity =
+                    getActivityNameFromTask(AndroidTaskUtils.getTaskInfoFromTask(task));
 
             if (TextUtils.equals(baseActivity, className)) return true;
         }
@@ -931,7 +1043,20 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @return The number of visible tasks running ChromeTabbedActivity.
      */
     public static int getVisibleTabbedTaskCount() {
-        SparseBooleanArray ctaTasks = getAllChromeTabbedTasks();
+        return getVisibleTabbedTaskCount(SupportedProfileType.UNSET);
+    }
+
+    /**
+     * @param profileType The {@link SupportedProfileType} to filter ChromeTabbedActivity tasks by,
+     *     or {@link SupportedProfileType#UNSET} to count all ChromeTabbedActivity tasks.
+     * @return The number of visible tasks running ChromeTabbedActivity matching {@code
+     *     profileType}.
+     */
+    public static int getVisibleTabbedTaskCount(@SupportedProfileType int profileType) {
+        if (sVisibleTabbedTaskCountForTesting != null) {
+            return sVisibleTabbedTaskCountForTesting;
+        }
+        SparseBooleanArray ctaTasks = getAllChromeTabbedTasks(profileType);
         SparseBooleanArray visibleTasks = getVisibleTasks();
         int visibleCtaCount = 0;
         for (int i = 0; i < visibleTasks.size(); ++i) {
@@ -941,17 +1066,22 @@ public class MultiWindowUtils implements ActivityStateListener {
         return visibleCtaCount;
     }
 
-    private static SparseBooleanArray getAllChromeTabbedTasks() {
+    private static SparseBooleanArray getAllChromeTabbedTasks(
+            @SupportedProfileType int profileType) {
         SparseBooleanArray ctaTasks = new SparseBooleanArray();
         List<Activity> activities = ApplicationStatus.getRunningActivities();
         for (Activity activity : activities) {
-            if (activity instanceof ChromeTabbedActivity) ctaTasks.put(activity.getTaskId(), true);
+            if (activity instanceof ChromeTabbedActivity tabbedActivity
+                    && (profileType == SupportedProfileType.UNSET
+                            || tabbedActivity.getSupportedProfileType() == profileType)) {
+                ctaTasks.put(activity.getTaskId(), true);
+            }
         }
         return ctaTasks;
     }
 
     @VisibleForTesting
-    public @Nullable Boolean getTabbedActivity2TaskRunning() {
+    public @TriState int getTabbedActivity2TaskRunning() {
         return mTabbedActivity2TaskRunning;
     }
 
@@ -986,23 +1116,21 @@ public class MultiWindowUtils implements ActivityStateListener {
         if (isFirstActivity) {
             if (isInMultiWindowMode) {
                 if (isMultiInstanceApi31Enabled) {
-                    SharedPreferencesManager prefs = ChromeSharedPreferences.getInstance();
-                    long startTime = prefs.readLong(ChromePreferenceKeys.MULTI_WINDOW_START_TIME);
+                    long startTime = ChromeMultiInstancePersistentStore.readMultiWindowStartTime();
                     if (startTime == 0) {
                         RecordUserAction.record("Android.MultiWindowMode.Enter2");
                         long current = TimeUtils.currentTimeMillis();
-                        prefs.writeLong(ChromePreferenceKeys.MULTI_WINDOW_START_TIME, current);
+                        ChromeMultiInstancePersistentStore.writeMultiWindowStartTime(current);
                     }
                 } else {
                     RecordUserAction.record("Android.MultiWindowMode.Enter2");
                 }
             } else {
                 if (isMultiInstanceApi31Enabled) {
-                    SharedPreferencesManager prefs = ChromeSharedPreferences.getInstance();
-                    long startTime = prefs.readLong(ChromePreferenceKeys.MULTI_WINDOW_START_TIME);
+                    long startTime = ChromeMultiInstancePersistentStore.readMultiWindowStartTime();
                     if (startTime > 0) {
                         RecordUserAction.record("Android.MultiWindowMode.Exit2");
-                        prefs.writeLong(ChromePreferenceKeys.MULTI_WINDOW_START_TIME, 0);
+                        ChromeMultiInstancePersistentStore.writeMultiWindowStartTime(0);
                     }
                 } else {
                     RecordUserAction.record("Android.MultiWindowMode.Exit2");
@@ -1035,7 +1163,7 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @param activity The current Context, used to retrieve the ActivityManager system service.
      * @param tab The current activity {@link Tab}.
      */
-    public void recordMultiWindowStateUkm(Activity activity, Tab tab) {
+    public void recordMultiWindowStateUkm(Activity activity, @Nullable Tab tab) {
         if (tab == null || tab.isIncognito() || tab.getWebContents() == null) return;
 
         new UkmRecorder(tab.getWebContents(), "Android.MultiWindowState")
@@ -1048,10 +1176,28 @@ public class MultiWindowUtils implements ActivityStateListener {
     }
 
     /**
+     * @param type A bit-int representing one or more {@link PersistedInstanceType}s.
+     * @return A set of instance ids of the specified {@code type} that are not marked for deletion.
+     */
+    public static Set<Integer> getUsableInstanceIds(@PersistedInstanceType int type) {
+        Set<Integer> ids = getPersistedInstanceIds(type);
+        Set<Integer> usableIds = new HashSet<>();
+        for (int id : ids) {
+            if (!ChromeMultiInstancePersistentStore.readMarkedForDeletion(id)) {
+                usableIds.add(id);
+            }
+        }
+        return usableIds;
+    }
+
+    /**
      * @return The instance ID of the Chrome window with a running activity that was accessed last.
      */
     public static int getInstanceIdForViewIntent() {
-        return getLastAccessedWindowIdInternal(/* includeRunningActivitiesOnly= */ true);
+        return getLastAccessedWindowIdInternal(
+                /* includeRunningActivitiesOnly= */ true,
+                /* idToExclude= */ INVALID_WINDOW_ID,
+                PersistedInstanceType.ANY);
     }
 
     /**
@@ -1059,10 +1205,31 @@ public class MultiWindowUtils implements ActivityStateListener {
      *     INVALID_WINDOW_ID} if no persisted instance state is found.
      */
     public static int getLastAccessedWindowId() {
-        return getLastAccessedWindowIdInternal(/* includeRunningActivitiesOnly= */ false);
+        return getLastAccessedWindowIdInternal(
+                /* includeRunningActivitiesOnly= */ false,
+                /* idToExclude= */ INVALID_WINDOW_ID,
+                PersistedInstanceType.ANY);
     }
 
-    private static int getLastAccessedWindowIdInternal(boolean includeRunningActivitiesOnly) {
+    /**
+     * @param currentInstanceId The id of the current instance.
+     * @param targetInstanceType The {@link PersistedInstanceType} to determine the search pool for
+     *     the last accessed id.
+     * @return The instance ID of the Chrome window that was last accessed. This will return {@code
+     *     INVALID_WINDOW_ID} if no other eligible window is found.
+     */
+    /* package */ static int getLastAccessedWindowIdExcludingSelf(
+            int currentInstanceId, @PersistedInstanceType int targetInstanceType) {
+        return getLastAccessedWindowIdInternal(
+                /* includeRunningActivitiesOnly= */ false, currentInstanceId, targetInstanceType);
+    }
+
+    private static int getLastAccessedWindowIdInternal(
+            boolean includeRunningActivitiesOnly,
+            int idToExclude,
+            @PersistedInstanceType int targetInstanceType) {
+        if (sLastAccessedWindowIdForTesting != null) return sLastAccessedWindowIdForTesting;
+
         int lastAccessedWindowId = INVALID_WINDOW_ID;
         if (!isMultiInstanceApi31Enabled()) return lastAccessedWindowId;
 
@@ -1073,15 +1240,16 @@ public class MultiWindowUtils implements ActivityStateListener {
             windowIdsOfRunningTabbedActivities = getWindowIdsOfRunningTabbedActivities();
         }
 
-        Set<Integer> persistedIds = getPersistedInstanceIds(PersistedInstanceType.ANY);
+        Set<Integer> persistedIds = getPersistedInstanceIds(targetInstanceType);
 
         for (int id : persistedIds) {
+            if (id == idToExclude) continue;
             if (includeRunningActivitiesOnly) {
                 int windowId = assumeNonNull(windowIdsOfRunningTabbedActivities).indexOfValue(id);
                 if (windowId < 0) continue;
             }
 
-            long accessedTime = MultiInstancePersistentStore.readLastAccessedTime(id);
+            long accessedTime = ChromeMultiInstancePersistentStore.readLastAccessedTime(id);
             if (accessedTime > maxAccessedTime) {
                 maxAccessedTime = accessedTime;
                 lastAccessedWindowId = id;
@@ -1098,10 +1266,24 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @return A set of instance ids of the specified {@code type}.
      */
     /* package */ static Set<Integer> getPersistedInstanceIds(int type) {
+        // For ANY type, no need to call getAllAppTaskIds() — just return all IDs directly.
+        if (type == PersistedInstanceType.ANY) {
+            return ChromeMultiInstancePersistentStore.readAllInstanceIds();
+        }
+
         Context context = ContextUtils.getApplicationContext();
         Set<Integer> activeTaskIds = getAllAppTaskIds(context);
 
-        Set<Integer> allIds = MultiInstancePersistentStore.readAllInstanceIds();
+        return getPersistedInstanceIds(type, activeTaskIds);
+    }
+
+    /**
+     * Overload that accepts pre-fetched appTaskIds to avoid redundant Binder IPC calls to
+     * ActivityManager.getAppTasks().
+     */
+    /* package */ static Set<Integer> getPersistedInstanceIds(
+            int type, Set<Integer> activeTaskIds) {
+        Set<Integer> allIds = ChromeMultiInstancePersistentStore.readAllInstanceIds();
         if (type == PersistedInstanceType.ANY) return allIds;
 
         Set<Integer> filteredIds = new HashSet<>();
@@ -1113,10 +1295,11 @@ public class MultiWindowUtils implements ActivityStateListener {
                 : "To filter both ACTIVE and INACTIVE instance types, use"
                         + " PersistedInstanceType.ANY.";
         for (Integer id : allIds) {
-            int persistedTaskId = MultiInstancePersistentStore.readTaskId(id);
+            int persistedTaskId = ChromeMultiInstancePersistentStore.readTaskId(id);
 
             // Exclude ids not satisfying requirements.
-            int profileType = MultiInstancePersistentStore.readProfileType(id);
+            @SupportedProfileType
+            int profileType = ChromeMultiInstancePersistentStore.readProfileType(id);
             if (includeOtr && profileType != SupportedProfileType.OFF_THE_RECORD) continue;
             if (includeRegular && profileType != SupportedProfileType.REGULAR) continue;
             if (includeActive && !activeTaskIds.contains(persistedTaskId)) continue;
@@ -1127,33 +1310,59 @@ public class MultiWindowUtils implements ActivityStateListener {
         return filteredIds;
     }
 
-    private static SparseIntArray getWindowIdsOfRunningTabbedActivities() {
+    /* package */ static SparseIntArray getWindowIdsOfRunningTabbedActivities() {
         List<Activity> activities = ApplicationStatus.getRunningActivities();
         var windowIdsOfRunningTabbedActivities = new SparseIntArray();
         for (Activity activity : activities) {
-            if (!(activity instanceof ChromeTabbedActivity)) continue;
-            int windowId = TabWindowManagerSingleton.getInstance().getIdForWindow(activity);
+            if (!(activity instanceof ChromeTabbedActivity tabbedActivity)) continue;
+            int windowId = tabbedActivity.getWindowId();
             windowIdsOfRunningTabbedActivities.put(windowId, windowId);
         }
         return windowIdsOfRunningTabbedActivities;
     }
 
     /**
-     * Determines whether a new window should be opened adjacently or in full screen. This relies on
-     * an experimental param set on the server-side, with behavior defaulting to adjacent launch.
+     * Determines whether a new window should be opened adjacently (split-screen) or in full screen.
      *
-     * @param activity The current activity.
-     * @return {@code false} when a new window should be opened in full screen, {@code true}
-     *     otherwise.
+     * <p>Different-mode window launches (regular-to-incognito or incognito-to-regular) are forced
+     * to open in full screen if the {@link ChromeFeatureList#INCOGNITO_AS_WINDOW_FULL_SCREEN}
+     * feature is enabled. Default behavior is to always open adjacently.
+     *
+     * @param activity The current activity initiating the launch.
+     * @param isTargetIncognito Whether the target window to be opened is incognito.
+     * @return {@code false} when the new window should be opened in full screen, {@code true} when
+     *     it should be opened adjacently (split-screen).
      */
-    public static boolean shouldOpenInAdjacentWindow(Activity activity) {
+    /* package */ static boolean shouldOpenInAdjacentWindow(
+            Activity activity, boolean isTargetIncognito) {
         // Always open adjacently if the current activity is in multi-windowing mode.
         if (activity.isInMultiWindowMode()) return true;
-        return ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                OPEN_ADJACENTLY_PARAM,
-                true);
+        boolean isSourceIncognito = false;
+        if (activity instanceof ChromeTabbedActivity cta) {
+            isSourceIncognito = cta.isIncognitoWindow();
+        }
+        if (isSourceIncognito != isTargetIncognito
+                && IncognitoUtils.isIncognitoAsWindowFullScreenEnabled()) {
+            return false;
+        }
+        return true;
     }
+
+    // These values are persisted to logs. Entries should not be renumbered and
+    // numeric values should never be reused.
+    // LINT.IfChange(LaunchInInstanceEarlyFailureReason)
+    @IntDef({
+        LaunchInInstanceEarlyFailureReason.ACTIVITY_NOT_FOUND_OR_WRONG_TYPE,
+        LaunchInInstanceEarlyFailureReason.INVALID_TASK_ID,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface LaunchInInstanceEarlyFailureReason {
+        int ACTIVITY_NOT_FOUND_OR_WRONG_TYPE = 0;
+        int INVALID_TASK_ID = 1;
+        int NUM_ENTRIES = 2;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:LaunchInInstanceEarlyFailureReason)
 
     /**
      * Launch the given intent in an existing ChromeTabbedActivity instance.
@@ -1164,9 +1373,21 @@ public class MultiWindowUtils implements ActivityStateListener {
      */
     public static boolean launchIntentInInstance(Intent intent, int instanceId) {
         Activity activity = getActivityById(instanceId);
-        if (!(activity instanceof ChromeTabbedActivity)) return false;
+        if (!(activity instanceof ChromeTabbedActivity)) {
+            RecordHistogram.recordEnumeratedHistogram(
+                    HISTOGRAM_LAUNCH_IN_INSTANCE_EARLY_FAILURE,
+                    LaunchInInstanceEarlyFailureReason.ACTIVITY_NOT_FOUND_OR_WRONG_TYPE,
+                    LaunchInInstanceEarlyFailureReason.NUM_ENTRIES);
+            return false;
+        }
         int taskId = activity.getTaskId();
-        if (taskId == INVALID_TASK_ID) return false;
+        if (taskId == INVALID_TASK_ID) {
+            RecordHistogram.recordEnumeratedHistogram(
+                    HISTOGRAM_LAUNCH_IN_INSTANCE_EARLY_FAILURE,
+                    LaunchInInstanceEarlyFailureReason.INVALID_TASK_ID,
+                    LaunchInInstanceEarlyFailureReason.NUM_ENTRIES);
+            return false;
+        }
 
         // Launch the intent in the existing activity and bring the task to foreground if it is
         // alive. AppTask.startActivity() is used to robustly bring specific tasks to the front,
@@ -1174,30 +1395,51 @@ public class MultiWindowUtils implements ActivityStateListener {
         // notification is tapped while the target activity is backgrounded (minimized).
         AppTask appTask = AndroidTaskUtils.getAppTaskFromId(activity, taskId);
         if (appTask != null) {
-            intent.setClass(ContextUtils.getApplicationContext(), activity.getClass());
-            if (isMultiInstanceApi31Enabled()) {
-                // Remove NEW_TASK to prevent the OS from spawning a duplicate instance,
-                // and strictly target the existing activity class.
-                intent.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                appTask.startActivity(ContextUtils.getApplicationContext(), intent, null);
-            } else {
-                // On older Android versions or devices where multi-instance is not enabled, the OS
-                // enforces strict singleTask checks on AppTask.startActivity() and throws an
-                // exception if the task is not empty. However, since these versions do not support
-                // multiple tasks for the same ChromeTabbedActivity class, we can safely fallback
-                // to Context.startActivity() with NEW_TASK, which will inherently route to the
-                // correct task and still bypass BAL restrictions.
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                IntentUtils.safeStartActivity(ContextUtils.getApplicationContext(), intent);
-            }
-            return true;
+            Intent launchIntent = new Intent(intent);
+            launchIntent.setClass(ContextUtils.getApplicationContext(), activity.getClass());
+            boolean success =
+                    isMultiInstanceApi31Enabled()
+                            ? launchIntentViaAppTask(launchIntent, appTask)
+                            : launchIntentViaSafeStartActivity(launchIntent);
+            if (success) return true;
         }
 
-        // Fallback: If the OS lost the AppTask record but our Activity is still alive,
+        // Fallback: If the OS lost the AppTask record or startActivity failed,
         // manually inject the intent and attempt a best effort move to front.
         ((ChromeTabbedActivity) activity).onNewIntent(intent);
         ApiCompatibilityUtils.moveTaskToFront(activity, taskId, 0);
         return true;
+    }
+
+    private static boolean launchIntentViaAppTask(Intent launchIntent, AppTask appTask) {
+        // Remove NEW_TASK to prevent the OS from spawning a duplicate instance,
+        // and strictly target the existing activity class.
+        launchIntent.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            appTask.startActivity(ContextUtils.getApplicationContext(), launchIntent, null);
+            RecordHistogram.recordBooleanHistogram(
+                    HISTOGRAM_LAUNCH_IN_INSTANCE_APP_TASK_RESULT, true);
+            return true;
+        } catch (Exception e) {
+            RecordHistogram.recordBooleanHistogram(
+                    HISTOGRAM_LAUNCH_IN_INSTANCE_APP_TASK_RESULT, false);
+            return false;
+        }
+    }
+
+    private static boolean launchIntentViaSafeStartActivity(Intent launchIntent) {
+        // On older Android versions or devices where multi-instance is not enabled, the OS
+        // enforces strict singleTask checks on AppTask.startActivity() and throws an
+        // exception if the task is not empty. However, since these versions do not support
+        // multiple tasks for the same ChromeTabbedActivity class, we can safely fallback
+        // to Context.startActivity() with NEW_TASK, which will inherently route to the
+        // correct task and still bypass BAL restrictions.
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        boolean success =
+                IntentUtils.safeStartActivity(ContextUtils.getApplicationContext(), launchIntent);
+        RecordHistogram.recordBooleanHistogram(
+                HISTOGRAM_LAUNCH_IN_INSTANCE_SAFE_START_RESULT, success);
+        return success;
     }
 
     /**
@@ -1234,7 +1476,7 @@ public class MultiWindowUtils implements ActivityStateListener {
      */
     public static int getInstanceIdForLinkIntent(Activity activity) {
         // INVALID_WINDOW_ID indicates that a new instance will be used to launch the link intent.
-        int instanceCount = getInstanceCountWithFallback(PersistedInstanceType.ACTIVE);
+        int instanceCount = getInstanceCount(PersistedInstanceType.ACTIVE);
         if (instanceCount < getMaxInstances()) return INVALID_WINDOW_ID;
         int windowId = TabWindowManagerSingleton.getInstance().getIdForWindow(activity);
         assert windowId != INVALID_WINDOW_ID
@@ -1246,12 +1488,10 @@ public class MultiWindowUtils implements ActivityStateListener {
      * Record the number of running ChromeTabbedActivity's as well as the total number of Chrome
      * instances when a new ChromeTabbedActivity is created in a desktop window.
      *
-     * @param instanceAllocationType The {@link InstanceAllocationType} for the new activity.
      * @param isColdStart Whether app startup is a cold start.
      */
     public static void maybeRecordDesktopWindowCountHistograms(
             @Nullable DesktopWindowStateManager desktopWindowStateManager,
-            @InstanceAllocationType int instanceAllocationType,
             boolean isColdStart) {
         if (!isMultiInstanceApi31Enabled()) return;
 
@@ -1260,6 +1500,8 @@ public class MultiWindowUtils implements ActivityStateListener {
 
         // Emit the histogram only for a newly created activity that is cold-started.
         if (!isColdStart) return;
+
+        Set<Integer> appTaskIds = getAllAppTaskIds(ContextUtils.getApplicationContext());
 
         // Emit histograms for running activity count.
         RecordHistogram.recordExactLinearHistogram(
@@ -1270,14 +1512,16 @@ public class MultiWindowUtils implements ActivityStateListener {
         // Emit histograms for total instance count.
         RecordHistogram.recordExactLinearHistogram(
                 HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW,
-                getInstanceCountWithFallback(PersistedInstanceType.ANY),
+                getInstanceCount(PersistedInstanceType.ANY, appTaskIds),
                 TabWindowManager.MAX_SELECTORS_1000 + 1);
 
         // Emit histograms for running Incognito activity count.
         if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
             RecordHistogram.recordExactLinearHistogram(
                     HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW_INCOGNITO,
-                    getIncognitoInstanceCount(/* activeOnly= */ true),
+                    getInstanceCount(
+                            PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD,
+                            appTaskIds),
                     TabWindowManager.MAX_SELECTORS_1000 + 1);
         }
 
@@ -1285,7 +1529,7 @@ public class MultiWindowUtils implements ActivityStateListener {
         if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
             RecordHistogram.recordExactLinearHistogram(
                     HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW_INCOGNITO,
-                    getIncognitoInstanceCount(/* activeOnly= */ false),
+                    getInstanceCount(PersistedInstanceType.OFF_THE_RECORD, appTaskIds),
                     TabWindowManager.MAX_SELECTORS_1000 + 1);
         }
     }
@@ -1297,19 +1541,20 @@ public class MultiWindowUtils implements ActivityStateListener {
      *
      * @param tabModelSelector The current {@link TabModelSelector}.
      * @param windowId The id of the window.
+     * @param isRecreating Whether the current activity is recreating.
      */
     public static void recordTabCountForRelaunchWhenActivityPaused(
-            TabModelSelector tabModelSelector, int windowId) {
+            TabModelSelector tabModelSelector, int windowId, boolean isRecreating) {
         List<TabModel> models = tabModelSelector.getModels();
         int totalCount = 0;
         for (TabModel model : models) {
             for (Tab tab : model) {
-                if (!TabPersistenceUtils.shouldSkipTab(tab)) {
+                if (!TabPersistenceUtils.shouldSkipTab(tab, isRecreating)) {
                     totalCount++;
                 }
             }
         }
-        MultiInstancePersistentStore.writeTabCountForRelaunchSync(windowId, totalCount);
+        ChromeMultiInstancePersistentStore.writeTabCountForRelaunch(windowId, totalCount);
     }
 
     /**
@@ -1319,71 +1564,19 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @param windowId The id of the window.
      */
     public static int getTabCountForRelaunchFromPersistentStore(int windowId) {
-        return MultiInstancePersistentStore.readTabCountForRelaunch(windowId);
+        return ChromeMultiInstancePersistentStore.readTabCountForRelaunch(windowId);
     }
 
     /**
-     * Creates and shows a message to notify a user about instance restoration when the number of
-     * persisted instances exceeds the max instance count after an instance limit downgrade. This is
-     * relevant only when both active and inactive instances contribute to the instance limit.
+     * Shows a toast notifying the user that the maximum number of windows has been reached.
      *
-     * @param messageDispatcher The {@link MessageDispatcher} to enqueue the message.
-     * @param context The current context.
-     * @param primaryActionRunnable The {@link Runnable} that will be executed when the message
-     *     primary action button is clicked.
-     * @return Whether the message was shown.
+     * @param context The context to show the toast with.
      */
-    public static boolean maybeShowInstanceRestorationMessage(
-            @Nullable MessageDispatcher messageDispatcher,
-            Context context,
-            Runnable primaryActionRunnable) {
-        if (messageDispatcher == null || !isMultiInstanceApi31Enabled()) return false;
-
-        // Show the message only when robust window management is disabled and the number of
-        // persisted instances exceeds the instance limit.
-        if (UiUtils.isRobustWindowManagementEnabled()
-                || getInstanceCountWithFallback(PersistedInstanceType.ANY) <= getMaxInstances()) {
-            return false;
-        }
-
-        // Show the message only if the message is not already shown.
-        if (ChromeSharedPreferences.getInstance()
-                .readBoolean(
-                        ChromePreferenceKeys.MULTI_INSTANCE_RESTORATION_MESSAGE_SHOWN, false)) {
-            return false;
-        }
-
-        Resources resources = context.getResources();
-        PropertyModel message =
-                new PropertyModel.Builder(MessageBannerProperties.ALL_KEYS)
-                        .with(
-                                MessageBannerProperties.MESSAGE_IDENTIFIER,
-                                MessageIdentifier.MULTI_INSTANCE_RESTORATION_ON_DOWNGRADED_LIMIT)
-                        .with(
-                                MessageBannerProperties.TITLE,
-                                resources.getString(
-                                        R.string.multi_instance_restoration_message_title,
-                                        getMaxInstances()))
-                        .with(
-                                MessageBannerProperties.DESCRIPTION,
-                                resources.getString(
-                                        R.string.multi_instance_restoration_message_description))
-                        .with(MessageBannerProperties.ICON_RESOURCE_ID, R.drawable.ic_chrome)
-                        .with(
-                                MessageBannerProperties.PRIMARY_BUTTON_TEXT,
-                                resources.getString(R.string.multi_instance_message_button))
-                        .with(
-                                MessageBannerProperties.ON_PRIMARY_ACTION,
-                                () -> {
-                                    primaryActionRunnable.run();
-                                    return PrimaryActionClickBehavior.DISMISS_IMMEDIATELY;
-                                })
-                        .build();
-
-        messageDispatcher.enqueueWindowScopedMessage(message, false);
-        ChromeSharedPreferences.getInstance()
-                .writeBoolean(ChromePreferenceKeys.MULTI_INSTANCE_RESTORATION_MESSAGE_SHOWN, true);
-        return true;
+    public static void showInstanceCreationLimitToast(Context context) {
+        String text =
+                context.getString(
+                        R.string.multi_instance_creation_limit_message_toast, getMaxInstances());
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show();
     }
 
     /**
@@ -1394,12 +1587,14 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @param context The current context.
      * @param primaryActionRunnable The {@link Runnable} that will be executed when the message
      *     primary action button is clicked.
+     * @param dismissCallback The {@link Runnable} that will be executed when the message is
+     *     dismissed.
      */
     public static void showInstanceCreationLimitMessage(
-            @Nullable MessageDispatcher messageDispatcher,
+            MessageDispatcher messageDispatcher,
             Context context,
-            Runnable primaryActionRunnable) {
-        if (messageDispatcher == null) return;
+            Runnable primaryActionRunnable,
+            Runnable dismissCallback) {
 
         Resources resources = context.getResources();
         PropertyModel message =
@@ -1426,6 +1621,7 @@ public class MultiWindowUtils implements ActivityStateListener {
                                     primaryActionRunnable.run();
                                     return PrimaryActionClickBehavior.DISMISS_IMMEDIATELY;
                                 })
+                        .with(MessageBannerProperties.ON_DISMISSED, _ -> dismissCallback.run())
                         .build();
 
         messageDispatcher.enqueueWindowScopedMessage(message, false);
@@ -1436,44 +1632,91 @@ public class MultiWindowUtils implements ActivityStateListener {
      *
      * @param activity The activity to move.
      * @param bounds The bounds to move the activity to.
-     * @return Whether the activity was moved.
      */
-    public static boolean moveActivityToBounds(Activity activity, Rect bounds) {
-        final AconfigFlaggedApiDelegate delegate = AconfigFlaggedApiDelegate.getInstance();
-        if (delegate == null) {
-            return false;
-        }
-
+    public static void moveActivityToBounds(Activity activity, Rect bounds) {
         final AppTask appTask = AndroidTaskUtils.getAppTaskFromId(activity, activity.getTaskId());
         if (appTask == null) {
-            return false;
+            return;
         }
 
         final Pair<DisplayAndroid, Rect> localCoordinates =
                 DisplayUtil.convertGlobalDipToLocalPxCoordinates(bounds);
         if (localCoordinates == null) {
-            return false;
+            return;
         }
 
         final DisplayAndroid display = localCoordinates.first;
         final Rect localBounds = localCoordinates.second;
 
-        delegate.moveTaskTo(
+        AndroidTaskUtils.moveTaskTo(
                 appTask,
                 display.getDisplayId(),
                 DisplayUtil.clampWindowToDisplay(localBounds, display));
-        return true;
     }
 
-    /* package */ static @Nullable Activity getActivityById(int windowId) {
-        if (sActivitySupplierForTesting != null) {
-            return sActivitySupplierForTesting.get();
+    /**
+     * Gets an {@link Activity} associated with the given window id.
+     *
+     * @param windowId The window id of the required activity.
+     * @return The {@link Activity} associated with the given window id.
+     */
+    public static @Nullable Activity getActivityById(int windowId) {
+        if (sActivityByWindowIdForTesting != null
+                && sActivityByWindowIdForTesting.containsKey(windowId)) {
+            return sActivityByWindowIdForTesting.get(windowId);
         }
+
         TabWindowManager windowManager = TabWindowManagerSingleton.getInstance();
         for (Activity activity : ApplicationStatus.getRunningActivities()) {
             if (windowId == windowManager.getIdForWindow(activity)) return activity;
         }
         return null;
+    }
+
+    /**
+     * Returns whether the new startup window policy feature is enabled.
+     *
+     * @return {@code true} if the feature is enabled; {@code false} otherwise.
+     */
+    public static boolean isNewStartupWindowPolicyEnabled() {
+        return ChromeFeatureList.sOnStartupWindowPolicy.isEnabled() && DeviceInfo.isDesktop();
+    }
+
+    /**
+     * Returns whether syncing the session restore-on-startup user preference is enabled.
+     *
+     * @return {@code true} if the feature is enabled; {@code false} otherwise.
+     */
+    public static boolean isRestoreOnStartupPrefSyncEnabled() {
+        return ChromeFeatureList.sSyncRestoreOnStartupPref.isEnabled() && DeviceInfo.isDesktop();
+    }
+
+    /**
+     * Returns whether the On startup settings UI feature is enabled.
+     *
+     * @return {@code true} if the feature is enabled; {@code false} otherwise.
+     */
+    public static boolean isOnStartupSettingsUiEnabled() {
+        return ChromeFeatureList.sOnStartupSettingsUi.isEnabled() && DeviceInfo.isDesktop();
+    }
+
+    /**
+     * Returns whether syncing or locally enforcing the session restore-on-startup user preference
+     * is supported.
+     *
+     * @return {@code true} if supported; {@code false} otherwise.
+     */
+    public static boolean isRestoreOnStartupPrefSupported() {
+        return isRestoreOnStartupPrefSyncEnabled() || isOnStartupSettingsUiEnabled();
+    }
+
+    /**
+     * Returns whether session restore after crash is enabled.
+     *
+     * @return {@code true} if the feature is enabled; {@code false} otherwise.
+     */
+    public static boolean isSessionRestoreAfterCrashEnabled() {
+        return ChromeFeatureList.sSessionRestoreAfterCrash.isEnabled() || DeviceInfo.isDesktop();
     }
 
     /* package */ static int getRunningTabbedActivityCount() {
@@ -1489,14 +1732,42 @@ public class MultiWindowUtils implements ActivityStateListener {
         if (sAppTaskIdsForTesting != null) {
             return sAppTaskIdsForTesting;
         }
+        return getAllAppTaskInfos(context).keySet();
+    }
+
+    /* package */ static Map<Integer, @Nullable RecentTaskInfo> getAllAppTaskInfos(
+            Context context) {
+        if (sAppTaskIdsForTesting != null) {
+            Map<Integer, @Nullable RecentTaskInfo> results = new HashMap<>();
+            for (Integer taskId : sAppTaskIdsForTesting) {
+                results.put(taskId, null);
+            }
+            return results;
+        }
 
         ActivityManager activityManager =
                 (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         List<AppTask> appTasks = activityManager.getAppTasks();
-        Set<Integer> results = new HashSet<>();
+        Map<Integer, @Nullable RecentTaskInfo> results = new HashMap<>();
         for (AppTask task : appTasks) {
             ActivityManager.RecentTaskInfo info = AndroidTaskUtils.getTaskInfoFromTask(task);
-            if (info != null) results.add(info.taskId);
+            if (info != null) results.put(info.taskId, info);
+        }
+        return results;
+    }
+
+    /* package */ static boolean hasNoNormalTabs(int windowId) {
+        return ChromeMultiInstancePersistentStore.readNormalTabCount(windowId) == 0;
+    }
+
+    /* package */ static Map<Integer, AppTask> getAppTasksById(Context context) {
+        ActivityManager activityManager =
+                (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        List<AppTask> appTasks = activityManager.getAppTasks();
+        Map<Integer, AppTask> results = new HashMap<>();
+        for (AppTask task : appTasks) {
+            ActivityManager.RecentTaskInfo info = AndroidTaskUtils.getTaskInfoFromTask(task);
+            if (info != null) results.put(info.taskId, task);
         }
         return results;
     }
@@ -1520,14 +1791,15 @@ public class MultiWindowUtils implements ActivityStateListener {
         ResettersForTesting.register(() -> sInstance = oldValue);
     }
 
-    public static void setIncognitoInstanceCountForTesting(int instanceCount) {
-        sIncognitoInstanceCountForTesting = instanceCount;
-        ResettersForTesting.register(() -> sIncognitoInstanceCountForTesting = null);
-    }
-
     public static void setInstanceCountForTesting(int instanceCount) {
         sInstanceCountForTesting = instanceCount;
         ResettersForTesting.register(() -> sInstanceCountForTesting = null);
+    }
+
+    public static void setVisibleTabbedTaskCountForTesting(
+            @Nullable Integer visibleTabbedTaskCount) {
+        sVisibleTabbedTaskCountForTesting = visibleTabbedTaskCount;
+        ResettersForTesting.register(() -> sVisibleTabbedTaskCountForTesting = null);
     }
 
     public static void setMaxInstancesForTesting(int maxInstances) {
@@ -1543,5 +1815,18 @@ public class MultiWindowUtils implements ActivityStateListener {
     public static void setActivitySupplierForTesting(Supplier<Activity> supplier) {
         sActivitySupplierForTesting = supplier;
         ResettersForTesting.register(() -> sActivitySupplierForTesting = null);
+    }
+
+    public static void setActivityByWindowIdForTesting(int windowId, Activity activity) {
+        if (sActivityByWindowIdForTesting == null) {
+            sActivityByWindowIdForTesting = new HashMap<>();
+        }
+        sActivityByWindowIdForTesting.put(windowId, activity);
+        ResettersForTesting.register(() -> sActivityByWindowIdForTesting = null);
+    }
+
+    public static void setLastAccessedWindowIdForTesting(int lastAccessedWindowId) {
+        sLastAccessedWindowIdForTesting = lastAccessedWindowId;
+        ResettersForTesting.register(() -> sLastAccessedWindowIdForTesting = null);
     }
 }

@@ -80,6 +80,13 @@ WebInputEventResult MouseWheelEventManager::HandleWheelEvent(
 
   LocalFrame* subframe =
       event_handling_util::SubframeForTargetNode(wheel_target_.Get());
+  if (!subframe) {
+    if (auto unbounded_result =
+            event_handling_util::SubframeForActiveUnboundedElement(
+                frame_, event.PositionInRootFrame())) {
+      subframe = unbounded_result->frame;
+    }
+  }
   if (subframe) {
     return subframe->GetEventHandler().HandleWheelEvent(event);
   }
@@ -235,7 +242,8 @@ void MouseWheelEventManager::FadeInChainedScrollbarsAndDeferFadeOut() {
       continue;
     }
 
-    if (scrollable.FadeInScrollbarIfExists(horizontal, vertical)) {
+    if (scrollable.FadeInScrollbarIfExists(horizontal, vertical) &&
+        blink::features::kDeferFadeOutScrollbarUntilMouseWheelEnded.Get()) {
       fade_out_deferred_scrollables_.insert(&scrollable);
     }
   }

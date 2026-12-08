@@ -7,6 +7,8 @@
 #import <optional>
 #import <utility>
 
+#import "base/check.h"
+#import "base/containers/flat_set.h"
 #import "base/feature_list.h"
 #import "base/features.h"
 #import "base/functional/bind.h"
@@ -15,6 +17,9 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/time/default_clock.h"
 #import "components/desktop_to_mobile_promos/features.h"
+#import "components/personal_context/core/personal_context_features.h"
+#import "components/personal_context/core/personal_context_key_manager.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/device_id_helper.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/sync/invalidations/sync_invalidations_service.h"
@@ -25,6 +30,8 @@
 #import "components/sync_device_info/device_info_sync_service_impl.h"
 #import "components/sync_device_info/local_device_info_provider_impl.h"
 #import "google_apis/gaia/gaia_id.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_prefs.h"
+#import "ios/chrome/browser/personal_context/model/ios_personal_context_eligibility_service_factory.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_client_id.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_service.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_settings_util.h"
@@ -45,10 +52,16 @@ class DeviceInfoSyncClient : public syncer::DeviceInfoSyncClient {
   DeviceInfoSyncClient(
       PrefService* prefs,
       syncer::SyncInvalidationsService* sync_invalidations_service,
-      signin::IdentityManager* identity_manager)
+      signin::IdentityManager* identity_manager,
+      personal_context::PersonalContextEligibilityService*
+          personal_context_eligibility_service)
       : prefs_(prefs),
         sync_invalidations_service_(sync_invalidations_service),
-        identity_manager_(identity_manager) {}
+        identity_manager_(identity_manager),
+        personal_context_eligibility_service_(
+            personal_context_eligibility_service) {
+    CHECK(prefs_);
+  }
   ~DeviceInfoSyncClient() override = default;
 
   // syncer::DeviceInfoSyncClient:
@@ -57,14 +70,7 @@ class DeviceInfoSyncClient : public syncer::DeviceInfoSyncClient {
   }
 
   // syncer::DeviceInfoSyncClient:
-  bool GetSendTabToSelfReceivingEnabled() const override {
-    // Always true starting with M101, see crbug.com/1299833. Older clients and
-    // clients from other embedders might still return false.
-    return true;
-  }
-
-  // syncer::DeviceInfoSyncClient:
-  sync_pb::SyncEnums_SendTabReceivingType GetSendTabToSelfReceivingType()
+  syncer::DeviceInfo::SendTabReceivingType GetSendTabToSelfReceivingType()
       const override {
     GaiaId gaia_id =
         identity_manager_->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
@@ -73,11 +79,10 @@ class DeviceInfoSyncClient : public syncer::DeviceInfoSyncClient {
         GetMobileNotificationPermissionStatusForClient(
             PushNotificationClientId::kSendTab, gaia_id);
     if (send_tab_notifications_enabled) {
-      return sync_pb::
-          SyncEnums_SendTabReceivingType_SEND_TAB_RECEIVING_TYPE_CHROME_AND_PUSH_NOTIFICATION;
+      return syncer::DeviceInfo::SendTabReceivingType::
+          kChromeAndPushNotification;
     }
-    return sync_pb::
-        SyncEnums_SendTabReceivingType_SEND_TAB_RECEIVING_TYPE_CHROME_OR_UNSPECIFIED;
+    return syncer::DeviceInfo::SendTabReceivingType::kChromeOrUnspecified;
   }
 
   // syncer::DeviceInfoSyncClient:
@@ -97,7 +102,7 @@ class DeviceInfoSyncClient : public syncer::DeviceInfoSyncClient {
     // TODO(crbug.com/352370268): Use SharingSyncPreference to hold SharingInfo.
     return syncer::DeviceInfo::SharingInfo(
         syncer::DeviceInfo::SharingTargetInfo(), representative_target_id,
-        std::set<sync_pb::SharingSpecificFields_EnabledFeatures>());
+        std::set<syncer::DeviceInfo::SharingFeature>());
   }
 
   // syncer::DeviceInfoSyncClient:
@@ -137,33 +142,65 @@ class DeviceInfoSyncClient : public syncer::DeviceInfoSyncClient {
     return MobilePromoOnDesktopEnabled();
   }
 
+  // syncer::DeviceInfoSyncClient:
+  MobilePromoOnDesktopPromoTypeSet GetDesktopToIOSPromoReceivingTypes()
+      const override {
+    if (!MobilePromoOnDesktopEnabled()) {
+      return {};
+    }
+
+    MobilePromoOnDesktopPromoTypeSet enabled_types;
+    for (MobilePromoOnDesktopPromoType type :
+         MobilePromoOnDesktopPromoTypeSet::All()) {
+      if (MobilePromoOnDesktopTypeEnabled(type)) {
+        enabled_types.Put(type);
+      }
+    }
+    return enabled_types;
+  }
+
+  // syncer::DeviceInfoSyncClient:
+  syncer::DeviceInfo::GlicExperimentalTriggeringState
+  GetGlicExperimentalTriggeringState() const override {
+    return syncer::DeviceInfo::GlicExperimentalTriggeringState::kUnavailable;
+  }
+
+  // syncer::DeviceInfoSyncClient:
+  std::optional<int> GetGlicExperimentalTriggeringVersion() const override {
+    return std::nullopt;
+  }
+
+  // syncer::DeviceInfoSyncClient:
+  base::flat_set<std::string> GetGlicExperimentalTriggeringCapabilities()
+      const override {
+    return {};
+  }
+
+  // syncer::DeviceInfoSyncClient:
+  syncer::DeviceInfo::PersonalContextInfo::StatusOrInfo
+  GetLocalPersonalContextInfo() const override {
+    // `PersonalContextEligibilityServiceImpl` in `//components/` only checks
+    // `kGlicCompletedFre` on non-iOS platforms (`!BUILDFLAG(IS_IOS)`). On iOS,
+    // Gemini consent is tracked via `prefs::kIOSBwgConsent` in `//ios/`, so it
+    // must be checked explicitly here before sharing local personal context
+    // encryption keys.
+    if (!gemini::DidUserConsentToGemini(prefs_)) {
+      return syncer::DeviceInfo::PersonalContextInfo::NotEligible();
+    }
+    return personal_context::PersonalContextKeyManager::
+        GetLocalPersonalContextInfo(prefs_,
+                                    personal_context_eligibility_service_);
+  }
+
  private:
   const raw_ptr<PrefService> prefs_;
   const raw_ptr<syncer::SyncInvalidationsService> sync_invalidations_service_;
   const raw_ptr<signin::IdentityManager> identity_manager_;
+  const raw_ptr<personal_context::PersonalContextEligibilityService>
+      personal_context_eligibility_service_;
 };
 
 }  // namespace
-
-// static
-syncer::DeviceInfoSyncService* DeviceInfoSyncServiceFactory::GetForProfile(
-    ProfileIOS* profile) {
-  return GetInstance()->GetServiceForProfileAs<syncer::DeviceInfoSyncService>(
-      profile, /*create=*/true);
-}
-
-// static
-syncer::DeviceInfoSyncService*
-DeviceInfoSyncServiceFactory::GetForProfileIfExists(ProfileIOS* profile) {
-  return GetInstance()->GetServiceForProfileAs<syncer::DeviceInfoSyncService>(
-      profile, /*create=*/false);
-}
-
-// static
-DeviceInfoSyncServiceFactory* DeviceInfoSyncServiceFactory::GetInstance() {
-  static base::NoDestructor<DeviceInfoSyncServiceFactory> instance;
-  return instance.get();
-}
 
 // static
 void DeviceInfoSyncServiceFactory::GetAllDeviceInfoTrackers(
@@ -181,36 +218,38 @@ void DeviceInfoSyncServiceFactory::GetAllDeviceInfoTrackers(
   }
 }
 
-DeviceInfoSyncServiceFactory::DeviceInfoSyncServiceFactory()
-    : ProfileKeyedServiceFactoryIOS("DeviceInfoSyncService") {
+DeviceInfoSyncServiceFactory::DeviceInfoSyncServiceFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(std::move(key),
+                                         "DeviceInfoSyncService") {
   DependsOn(DataTypeStoreServiceFactory::GetInstance());
   DependsOn(SyncInvalidationsServiceFactory::GetInstance());
   DependsOn(IdentityManagerFactory::GetInstance());
+  DependsOn(IOSPersonalContextEligibilityServiceFactory::GetInstance());
 }
-
-DeviceInfoSyncServiceFactory::~DeviceInfoSyncServiceFactory() {}
 
 std::unique_ptr<KeyedService>
 DeviceInfoSyncServiceFactory::BuildServiceInstanceFor(
-    ProfileIOS* profile) const {
+    ProfileIOS& profile) const {
   syncer::SyncInvalidationsService* const sync_invalidations_service =
       SyncInvalidationsServiceFactory::GetForProfile(profile);
   signin::IdentityManager* const identity_manager =
       IdentityManagerFactory::GetForProfile(profile);
+  personal_context::PersonalContextEligibilityService* const
+      personal_context_eligibility_service =
+          IOSPersonalContextEligibilityServiceFactory::GetForProfile(profile);
   auto device_info_sync_client = std::make_unique<DeviceInfoSyncClient>(
-      profile->GetPrefs(), sync_invalidations_service, identity_manager);
+      profile.GetPrefs(), sync_invalidations_service, identity_manager,
+      personal_context_eligibility_service);
   auto local_device_info_provider =
       std::make_unique<syncer::LocalDeviceInfoProviderImpl>(
           ::GetChannel(), ::GetVersionString(), device_info_sync_client.get());
   auto device_prefs = std::make_unique<syncer::DeviceInfoPrefs>(
-      profile->GetPrefs(), base::DefaultClock::GetInstance());
+      profile.GetPrefs(), base::DefaultClock::GetInstance());
 
   return std::make_unique<syncer::DeviceInfoSyncServiceImpl>(
       DataTypeStoreServiceFactory::GetForProfile(profile)->GetStoreFactory(),
       std::move(local_device_info_provider), std::move(device_prefs),
       std::move(device_info_sync_client), sync_invalidations_service,
       /*pulse_task_runner=*/
-      base::FeatureList::IsEnabled(base::features::kReducePPMs)
-          ? web::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
-          : web::GetUIThreadTaskRunner({}));
+      web::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT}));
 }

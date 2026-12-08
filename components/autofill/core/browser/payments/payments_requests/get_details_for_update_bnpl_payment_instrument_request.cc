@@ -4,10 +4,16 @@
 
 #include "components/autofill/core/browser/payments/payments_requests/get_details_for_update_bnpl_payment_instrument_request.h"
 
+#include <string>
+#include <utility>
+
+#include "base/functional/callback.h"
 #include "base/json/json_writer.h"
-#include "base/strings/string_number_conversions.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
+#include "components/autofill/core/browser/payments/legal_message_line.h"
+#include "components/autofill/core/browser/payments/payments_autofill_client.h"
+#include "components/autofill/core/browser/payments/payments_request_details.h"
+#include "components/autofill/core/browser/payments/payments_requests/payments_request.h"
 
 namespace autofill::payments {
 
@@ -45,8 +51,7 @@ GetDetailsForUpdateBnplPaymentInstrumentRequest::GetRequestContent() {
   base::DictValue request_dict;
   base::DictValue context;
   context.Set("language_code", request_details_.app_locale);
-  context.Set("billable_service",
-              payments::kUploadPaymentMethodBillableServiceNumber);
+  context.Set("billable_service", kUploadPaymentMethodBillableServiceNumber);
   if (request_details_.billing_customer_number != 0) {
     context.Set("customer_context",
                 BuildCustomerContextDictionary(
@@ -60,10 +65,10 @@ GetDetailsForUpdateBnplPaymentInstrumentRequest::GetRequestContent() {
 
   request_dict.Set("instrument_id", request_details_.instrument_id);
 
-  base::DictValue buy_now_pay_later_info;
-  buy_now_pay_later_info.Set("type", static_cast<int>(request_details_.type));
-  buy_now_pay_later_info.Set("issuer_id",
-                             std::move(request_details_.issuer_id));
+  auto buy_now_pay_later_info =
+      base::DictValue()
+          .Set("type", std::to_underlying(request_details_.type))
+          .Set("issuer_id", std::move(request_details_.issuer_id));
   request_dict.Set("buy_now_pay_later_info", std::move(buy_now_pay_later_info));
 
   return base::WriteJson(request_dict).value();

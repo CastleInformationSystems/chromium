@@ -30,7 +30,21 @@ source_set("color_headers") {
   ]
 }
 
-# Keep the deps on this target to a minimum so that chromeos/crosapi can depend on it.
+source_set("color_provider_utils_internal") {
+  visibility = [
+    ":color",
+    "//chrome/browser/ui/color:mixers",
+  ]
+
+  sources = [ "color_provider_utils_internal.h" ]
+
+  public_deps = [
+    ":color_headers",
+    "//base",
+  ]
+}
+
+# Keep the deps on this target to a minimum so that chromeos can depend on it.
 component("color_provider_key") {
   sources = [
     "color_provider_key.cc",
@@ -77,7 +91,10 @@ component("color") {
     "//ui/gfx:color_utils",
   ]
 
-  deps = [ "//third_party/abseil-cpp:absl" ]
+  deps = [
+    ":color_provider_utils_internal",
+    "//third_party/abseil-cpp:absl",
+  ]
 
   if (is_mac) {
     sources += [
@@ -86,6 +103,15 @@ component("color") {
       "mac/system_color_utils.mm",
     ]
     frameworks = [ "AppKit.framework" ]
+  }
+
+  if (is_android) {
+    sources += [
+      "android/android_color_roles.h",
+      "android/color_provider_bridge.cc",
+      "android/color_provider_bridge.h",
+    ]
+    deps += [ ":ui_color_jni_headers" ]
   }
 }
 
@@ -102,13 +128,13 @@ source_set("unit_tests") {
 
   sources = [
     "color_mixer_unittest.cc",
+    "color_provider_key_unittest.cc",
     "color_provider_manager_unittest.cc",
     "color_provider_source_observer_unittest.cc",
     "color_provider_unittest.cc",
     "color_provider_utils_unittest.cc",
     "color_recipe_unittest.cc",
     "color_transform_unittest.cc",
-    "dynamic_color/palette_factory_unittest.cc",
     "sys_color_mixer_unittest.cc",
   ]
 
@@ -118,8 +144,13 @@ source_set("unit_tests") {
     ":test_support",
     "//base/test:test_support",
     "//testing/gtest",
+    "//ui/base:features",
     "//ui/color/dynamic_color",
   ]
+
+  if (is_android) {
+    sources += [ "android/sys_color_mixer_android_unittest.cc" ]
+  }
 }
 
 if (is_win) {
@@ -179,6 +210,7 @@ component("mixers") {
     "//ui/color/dynamic_color",
     "//ui/gfx:color_utils",
     "//ui/native_theme/features",
+    "//ui/webui:buildflags",
   ]
 
   public_deps = [ "//base" ]
@@ -198,10 +230,48 @@ component("mixers") {
       "win/native_color_mixers_win.h",
     ]
     deps += [ ":accent_color_observer" ]
+  } else if (is_android) {
+    sources += [
+      "android/sys_color_mixer_android.cc",
+      "android/sys_color_mixer_android.h",
+    ]
+  }
+}
+
+if (is_android) {
+  import("//build/config/android/rules.gni")
+  import("//third_party/jni_zero/jni_zero.gni")
+
+  generate_jni("ui_color_jni_headers") {
+    sources = [
+      "android/java/src/org/chromium/ui/color/ColorProviderBridgeFactory.java",
+    ]
+  }
+
+  android_library("ui_color_android_java") {
+    sources = [
+      "android/java/src/org/chromium/ui/color/ColorProviderBridge.java",
+      "android/java/src/org/chromium/ui/color/ColorProviderBridgeFactory.java",
+    ]
+    deps = [
+      "//base:base_java",
+      "//build/android:build_java",
+      "//third_party/androidx:androidx_annotation_annotation_java",
+      "//third_party/jni_zero:jni_zero_java",
+    ]
+    srcjar_deps = [
+      ":ui_color_android_java_enums",
+      ":ui_color_jni_headers",
+    ]
+  }
+
+  java_cpp_enum("ui_color_android_java_enums") {
+    sources = [ "android/android_color_roles.h" ]
   }
 }
 
 mojom("mojom") {
+  generate_blink = true
   generate_java = true
   sources = [
     "color_id.mojom",

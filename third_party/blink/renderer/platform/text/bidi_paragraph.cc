@@ -13,6 +13,12 @@ namespace blink {
 
 bool BidiParagraph::SetParagraph(const String& text,
                                  std::optional<TextDirection> base_direction) {
+  // A workaround for integer overflow in ICU. See crbug.com/504629701.
+  // We can remove this after fixing the ICU issue, and rolling out the ICU
+  // update.
+  constexpr size_t kIcuRunSize = sizeof(int32_t) * 3;
+  CHECK_LE(text.length(), std::numeric_limits<int32_t>::max() / kIcuRunSize);
+
   DCHECK(!text.IsNull());
   if (!ubidi_) {
     ubidi_ = UBidiPtr(ubidi_open());
@@ -26,7 +32,7 @@ bool BidiParagraph::SetParagraph(const String& text,
     para_level = UBIDI_DEFAULT_LTR;
   }
 
-  ICUError error;
+  IcuError error;
   ubidi_setPara(ubidi_.get(), text.Span16().data(), text.length(), para_level,
                 nullptr, &error);
   if (U_FAILURE(error)) {
@@ -101,10 +107,11 @@ String BidiParagraph::StringWithDirectionalOverride(const StringView& text,
                                   : uchar::kRightToLeftOverride);
   builder.Append(text);
   builder.Append(uchar::kPopDirectionalFormatting);
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
-unsigned BidiParagraph::GetLogicalRun(unsigned start, UBiDiLevel* level) const {
+wtf_size_t BidiParagraph::GetLogicalRun(wtf_size_t start,
+                                        UBiDiLevel* level) const {
   int32_t end;
   ubidi_getLogicalRun(ubidi_.get(), start, &end, level);
   return end;
@@ -112,9 +119,9 @@ unsigned BidiParagraph::GetLogicalRun(unsigned start, UBiDiLevel* level) const {
 
 void BidiParagraph::GetLogicalRuns(const String& text, Runs* runs) const {
   DCHECK(runs->empty());
-  for (unsigned start = 0; start < text.length();) {
+  for (wtf_size_t start = 0; start < text.length();) {
     UBiDiLevel level;
-    unsigned end = GetLogicalRun(start, &level);
+    wtf_size_t end = GetLogicalRun(start, &level);
     DCHECK_GT(end, start);
     runs->emplace_back(start, end, level);
     start = end;

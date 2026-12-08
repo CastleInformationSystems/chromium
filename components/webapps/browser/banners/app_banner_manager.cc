@@ -5,6 +5,7 @@
 #include "components/webapps/browser/banners/app_banner_manager.h"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -15,7 +16,7 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "base/state_transitions.h"
 #include "base/strings/string_util.h"
@@ -24,9 +25,9 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/back_forward_cache/back_forward_cache_disable.h"
-#include "components/password_manager/content/common/web_ui_constants.h"
 #include "components/webapps/browser/banners/app_banner_metrics.h"
 #include "components/webapps/browser/banners/app_banner_settings_helper.h"
+#include "components/webapps/browser/banners/before_install_prompt_event.h"
 #include "components/webapps/browser/banners/install_banner_config.h"
 #include "components/webapps/browser/banners/installable_web_app_check_result.h"
 #include "components/webapps/browser/banners/web_app_banner_data.h"
@@ -35,22 +36,23 @@
 #include "components/webapps/browser/installable/installable_logging.h"
 #include "components/webapps/browser/installable/installable_manager.h"
 #include "components/webapps/browser/installable/installable_metrics.h"
+#include "components/webapps/browser/web_app_url_config.h"
 #include "components/webapps/browser/webapps_client.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/common/url_utils.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/net_errors.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/blink/public/common/manifest/manifest_util.h"
 #include "third_party/blink/public/mojom/installation/installation.mojom.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 
 namespace webapps {
+
 namespace {
 
 bool IsManifestUrlChange(const InstallableData& result) {
@@ -133,22 +135,6 @@ class NullStatusReporter : public AppBannerManager::StatusReporter {
   }
 };
 
-void TrackBeforeInstallEventPrompt(AppBannerManager::State state) {
-  switch (state) {
-    case AppBannerManager::State::SENDING_EVENT_GOT_EARLY_PROMPT:
-      TrackBeforeInstallEvent(BEFORE_INSTALL_EVENT_EARLY_PROMPT);
-      break;
-    case AppBannerManager::State::PENDING_PROMPT_CANCELED:
-      TrackBeforeInstallEvent(
-          BEFORE_INSTALL_EVENT_PROMPT_CALLED_AFTER_PREVENT_DEFAULT);
-      break;
-    case AppBannerManager::State::PENDING_PROMPT_NOT_CANCELED:
-      TrackBeforeInstallEvent(BEFORE_INSTALL_EVENT_PROMPT_CALLED_NOT_CANCELED);
-      break;
-    default:
-      break;
-  }
-}
 }  // anonymous namespace
 
 namespace test {
@@ -202,7 +188,7 @@ std::optional<WebAppBannerData> AppBannerManager::GetCurrentWebAppBannerData()
       mode_ == AppBannerMode::kNativeApp) {
     return std::nullopt;
   }
-  return web_app_data_;
+  return *web_app_data_;
 }
 
 void AppBannerManager::RequestAppBanner() {
@@ -240,22 +226,23 @@ void AppBannerManager::OnInstall(blink::mojom::DisplayMode display,
 
   // App has been installed (possibly by the user), page may no longer request
   // install prompt.
-  receiver_.reset();
+  if (before_install_prompt_event_) {
+    before_install_prompt_event_.reset();
+  }
   if (set_current_web_app_not_installable) {
     SetInstallableWebAppCheckResult(InstallableWebAppCheckResult::kNo);
   }
 }
 
 void AppBannerManager::SendBannerAccepted() {
-  if (event_.is_bound()) {
-    event_->BannerAccepted(GetBannerType());
-    event_.reset();
+  if (before_install_prompt_event_) {
+    before_install_prompt_event_->SendBannerAccepted(GetBannerType());
   }
 }
 
 void AppBannerManager::SendBannerDismissed() {
-  if (event_.is_bound()) {
-    event_->BannerDismissed();
+  if (before_install_prompt_event_) {
+    before_install_prompt_event_->SendBannerDismissed();
     SendBannerPromptRequest();
   }
 }
@@ -281,7 +268,8 @@ void AppBannerManager::SetTriggeringDisabledForTesting(bool disable) {
 }
 
 bool AppBannerManager::IsPromptAvailableForTesting() const {
-  return receiver_.is_bound();
+  return before_install_prompt_event_ &&
+         before_install_prompt_event_->IsPromptAvailable();
 }
 
 // static
@@ -305,21 +293,16 @@ AppBannerManager::AppBannerManager(Delegate* delegate,
 AppBannerManager::~AppBannerManager() = default;
 
 AppBannerManager::UrlType AppBannerManager::GetUrlType(
-    content::RenderFrameHost* render_frame_host,
-    const GURL& url) {
-  // Don't start the banner flow unless the primary main frame has finished
-  // loading. |render_frame_host| can be null during retry attempts.
-  if (render_frame_host && !render_frame_host->IsInPrimaryMainFrame())
+    content::RenderFrameHost& render_frame_host) {
+  if (!render_frame_host.IsInPrimaryMainFrame()) {
     return UrlType::kNotPrimaryFrame;
+  }
 
-  if (url.IsAboutBlank()) {
+  if (render_frame_host.IsErrorDocument()) {
     return UrlType::kInvalidPrimaryFrameUrl;
   }
 
-  // There is never a need to trigger a banner for a WebUI page, except
-  // for PasswordManager WebUI.
-  if (content::HasWebUIScheme(url) &&
-      (url.GetHost() != password_manager::kChromeUIPasswordManagerHost)) {
+  if (!IsUrlEligibleForWebApp(render_frame_host.GetLastCommittedURL())) {
     return UrlType::kInvalidPrimaryFrameUrl;
   }
 
@@ -327,9 +310,9 @@ AppBannerManager::UrlType AppBannerManager::GetUrlType(
 }
 
 bool AppBannerManager::ShouldDeferToRelatedNonWebApp(
-    const blink::mojom::Manifest& manifest) const {
-  for (const auto& related_app : manifest.related_applications) {
-    if (manifest.prefer_related_applications &&
+    const blink::Manifest& manifest) const {
+  for (const auto& related_app : manifest.related_applications()) {
+    if (manifest.prefer_related_applications() &&
         delegate_->IsSupportedNonWebAppPlatform(
             related_app.platform.value_or(std::u16string()))) {
       return true;
@@ -371,22 +354,26 @@ void AppBannerManager::OnDidGetManifest(const InstallableData& data) {
   if (IsManifestUrlChange(data)) {
     return;
   }
-  if (state() != State::FETCHING_MANIFEST) {
+  if (state_ != State::FETCHING_MANIFEST) {
     return;
   }
 
   // An empty manifest indicates some kind of unrecoverable error occurred.
-  if (blink::IsEmptyManifest(*data.manifest)) {
+  if (!data.manifest) {
     CHECK(!data.errors.empty());
     Stop(data.GetFirstError());
     return;
   }
 
-  CHECK(data.manifest->id.is_valid());
-  web_app_data_.emplace(data.manifest->id, data.manifest->Clone(),
-                        data.web_page_metadata->Clone(), *(data.manifest_url));
+  std::optional<webapps::ManifestId> manifest_id =
+      webapps::ManifestId::Create(data.manifest->id());
+  CHECK(manifest_id.has_value());
+
+  web_app_data_ = std::make_unique<WebAppBannerData>(
+      *manifest_id, *data.manifest, data.web_page_metadata->Clone(),
+      *(data.manifest_url));
   WebappsClient::Get()->OnManifestSeen(web_contents()->GetBrowserContext(),
-                                       *data.manifest);
+                                       web_app_data_->manifest());
 
   PerformInstallableChecks();
 }
@@ -439,8 +426,11 @@ void AppBannerManager::PerformInstallableWebAppCheck() {
 
   // Fetch and verify the other required information.
   UpdateState(State::PENDING_INSTALLABLE_CHECK);
+
+  InstallableParams params = installable_params_for_testing_.value_or(
+      delegate_->ParamsToPerformInstallableWebAppCheck());
   manager_->GetData(
-      delegate_->ParamsToPerformInstallableWebAppCheck(),
+      params,
       base::BindOnce(&AppBannerManager::OnDidPerformInstallableWebAppCheck,
                      weak_factory_for_this_navigation_.GetWeakPtr()));
 }
@@ -468,7 +458,8 @@ void AppBannerManager::OnDidPerformInstallableWebAppCheck(
     Stop(data.GetFirstError());
     return;
   }
-  delegate_->OnWebAppInstallableCheckedNoErrors(data.manifest->id);
+
+  delegate_->OnWebAppInstallableCheckedNoErrors(web_app_data_->manifest_id);
 
   UpdateState(State::PENDING_CONFLICTING_INSTALLATION_CHECK);
 
@@ -488,8 +479,9 @@ void AppBannerManager::OnDidPerformInstallableWebAppCheck(
                      weak_factory_for_this_navigation_.GetWeakPtr());
 
   client->DoesNewWebAppConflictWithExistingInstallation(
-      web_contents()->GetBrowserContext(), web_app_data_->manifest().start_url,
-      web_app_data_->manifest_id, std::move(callback));
+      web_contents()->GetBrowserContext(),
+      web_app_data_->manifest().start_url(), web_app_data_->manifest_id,
+      std::move(callback));
 }
 
 void AppBannerManager::PostInstallableWebAppCheckValidation(
@@ -526,14 +518,12 @@ void AppBannerManager::ReportStatus(InstallableStatusCode code) {
 }
 
 void AppBannerManager::ResetBindings() {
-  receiver_.reset();
-  event_.reset();
+  before_install_prompt_event_.reset();
 }
 
 void AppBannerManager::ResetCurrentPageData() {
   delegate_->InvalidateWeakPtrsForThisNavigation();
   weak_factory_for_this_navigation_.InvalidateWeakPtrs();
-  load_finished_ = false;
   active_media_players_.clear();
   web_app_data_.reset();
   native_app_data_.reset();
@@ -544,28 +534,26 @@ void AppBannerManager::ResetCurrentPageData() {
   delegate_->ResetCurrentPageData();
 }
 
-void AppBannerManager::Terminate(InstallableStatusCode code) {
-  switch (state_) {
-    case State::PENDING_PROMPT_CANCELED:
-      TrackBeforeInstallEvent(
-          BEFORE_INSTALL_EVENT_PROMPT_NOT_CALLED_AFTER_PREVENT_DEFAULT);
-      break;
-    case State::PENDING_PROMPT_NOT_CANCELED:
-      TrackBeforeInstallEvent(
-          BEFORE_INSTALL_EVENT_PROMPT_NOT_CALLED_NOT_CANCELLED);
-      break;
-    default:
-      break;
-  }
+void AppBannerManager::ResetCurrentPageDataForTesting() {
+  Stop(InstallableStatusCode::PIPELINE_RESTARTED);
+  ResetCurrentPageData();
+}
 
+void AppBannerManager::OverrideInstallableParamsForTesting(
+    const InstallableParams& params) {
+  installable_params_for_testing_ = params;
+}
+
+void AppBannerManager::Terminate(InstallableStatusCode code) {
   Stop(code);
 }
 
 InstallableStatusCode AppBannerManager::TerminationCodeFromState() const {
+  if (before_install_prompt_event_ &&
+      before_install_prompt_event_->IsPendingPrompt()) {
+    return InstallableStatusCode::RENDERER_CANCELLED;
+  }
   switch (state_) {
-    case State::PENDING_PROMPT_CANCELED:
-    case State::PENDING_PROMPT_NOT_CANCELED:
-      return InstallableStatusCode::RENDERER_CANCELLED;
     case State::FETCHING_MANIFEST:
       return InstallableStatusCode::WAITING_FOR_MANIFEST;
     case State::FETCHING_NATIVE_DATA:
@@ -573,8 +561,7 @@ InstallableStatusCode AppBannerManager::TerminationCodeFromState() const {
     case State::PENDING_INSTALLABLE_CHECK:
       return InstallableStatusCode::WAITING_FOR_INSTALLABLE_CHECK;
     case State::PENDING_CONFLICTING_INSTALLATION_CHECK:
-    case State::SENDING_EVENT:
-    case State::SENDING_EVENT_GOT_EARLY_PROMPT:
+    case State::PENDING_PROMPT:
     case State::INACTIVE:
     case State::COMPLETE:
       break;
@@ -602,7 +589,7 @@ void AppBannerManager::SetInstallableWebAppCheckResult(
       CHECK(web_app_data_);
       install_animation_pending_ =
           AppBannerSettingsHelper::CanShowInstallTextAnimation(
-              web_contents(), web_app_data_->manifest().scope);
+              web_contents(), web_app_data_->manifest().scope());
       break;
     case InstallableWebAppCheckResult::kNo_AlreadyInstalled:
     case InstallableWebAppCheckResult::kYes_ByUserRequest:
@@ -615,13 +602,14 @@ void AppBannerManager::SetInstallableWebAppCheckResult(
 
   delegate_->InstallableWebAppStatusUpdate();
   for (Observer& observer : observer_list_) {
-    observer.OnInstallableWebAppStatusUpdated(result, web_app_data_);
+    observer.OnInstallableWebAppStatusUpdated(result, web_app_data_.get());
   }
 }
 
 void AppBannerManager::RecheckInstallabilityForLoadedPage() {
-  if (state_ == State::INACTIVE)
+  if (state_ == State::INACTIVE) {
     return;
+  }
 
   if (state_ != State::COMPLETE) {
     Stop(InstallableStatusCode::PIPELINE_RESTARTED);
@@ -643,7 +631,7 @@ void AppBannerManager::Stop(InstallableStatusCode code) {
   ResetBindings();
   UpdateState(State::COMPLETE);
   for (Observer& observer : observer_list_) {
-    observer.OnComplete();
+    observer.OnComplete(code);
   }
   status_reporter_ = std::make_unique<NullStatusReporter>();
 }
@@ -657,25 +645,19 @@ void AppBannerManager::SendBannerPromptRequest() {
       web_contents(), install_config.value(),
       AppBannerSettingsHelper::APP_BANNER_EVENT_COULD_SHOW, GetCurrentTime());
 
-  UpdateState(State::SENDING_EVENT);
-  TrackBeforeInstallEvent(BEFORE_INSTALL_EVENT_CREATED);
+  UpdateState(State::PENDING_PROMPT);
 
   // Any existing binding is invalid when we send a new beforeinstallprompt.
   ResetBindings();
 
-  mojo::Remote<blink::mojom::AppBannerController> controller;
-  web_contents()->GetPrimaryMainFrame()->GetRemoteInterfaces()->GetInterface(
-      controller.BindNewPipeAndPassReceiver());
-
-  // Get a raw controller pointer before we move out of the smart pointer to
-  // avoid crashing with MSVC's order of evaluation.
-  blink::mojom::AppBannerController* controller_ptr = controller.get();
-  controller_ptr->BannerPromptRequest(
-      receiver_.BindNewPipeAndPassRemote(), event_.BindNewPipeAndPassReceiver(),
-      {GetBannerType()},
-      base::BindOnce(&AppBannerManager::OnBannerPromptReply,
+  before_install_prompt_event_ = std::make_unique<BeforeInstallPromptEvent>(
+      web_contents(),
+      base::BindOnce(&AppBannerManager::OnBeforeInstallPromptPrompt,
+                     weak_factory_for_this_navigation_.GetWeakPtr()),
+      base::BindOnce(&AppBannerManager::OnBeforeInstallPromptReply,
                      weak_factory_for_this_navigation_.GetWeakPtr(),
-                     install_config.value(), std::move(controller)));
+                     install_config.value()));
+  before_install_prompt_event_->Send({GetBannerType()});
 }
 
 void AppBannerManager::UpdateState(State state) {
@@ -686,23 +668,14 @@ void AppBannerManager::UpdateState(State state) {
            {State::FETCHING_NATIVE_DATA, State::PENDING_INSTALLABLE_CHECK,
             State::COMPLETE}},
           {State::FETCHING_NATIVE_DATA,
-           {State::SENDING_EVENT, State::COMPLETE}},
+           {State::PENDING_PROMPT, State::COMPLETE}},
           {State::PENDING_INSTALLABLE_CHECK,
            {State::PENDING_CONFLICTING_INSTALLATION_CHECK, State::COMPLETE}},
           {State::PENDING_CONFLICTING_INSTALLATION_CHECK,
-           {State::SENDING_EVENT, State::COMPLETE}},
-          {State::SENDING_EVENT,
-           {State::SENDING_EVENT_GOT_EARLY_PROMPT,
-            State::PENDING_PROMPT_CANCELED, State::PENDING_PROMPT_NOT_CANCELED,
-            State::COMPLETE}},
-          {State::SENDING_EVENT_GOT_EARLY_PROMPT,
-           {State::SENDING_EVENT, State::COMPLETE}},
-          {State::PENDING_PROMPT_NOT_CANCELED,
-           {State::SENDING_EVENT, State::COMPLETE}},
-          {State::PENDING_PROMPT_CANCELED,
-           {State::SENDING_EVENT, State::COMPLETE}},
+           {State::PENDING_PROMPT, State::COMPLETE}},
+          {State::PENDING_PROMPT, {State::PENDING_PROMPT, State::COMPLETE}},
           {State::COMPLETE,
-           {State::INACTIVE, State::SENDING_EVENT, State::COMPLETE}},
+           {State::INACTIVE, State::PENDING_PROMPT, State::COMPLETE}},
       }));
   CHECK_STATE_TRANSITION(allowed_transitions, state_, state);
   state_ = state;
@@ -720,13 +693,13 @@ void AppBannerManager::DidFinishNavigation(content::NavigationHandle* handle) {
   ResetCurrentPageData();
 
   if (handle->IsServedFromBackForwardCache()) {
-    UrlType url_type =
-        GetUrlType(/*render_frame_host=*/nullptr, handle->GetURL());
+    content::RenderFrameHost* render_frame_host = handle->GetRenderFrameHost();
+    CHECK(render_frame_host);
+    UrlType url_type = GetUrlType(*render_frame_host);
     if (url_type != UrlType::kValidForBanner) {
       return;
     }
 
-    load_finished_ = true;
     validated_url_ = handle->GetURL();
     RequestAppBanner();
   }
@@ -734,29 +707,33 @@ void AppBannerManager::DidFinishNavigation(content::NavigationHandle* handle) {
 
 void AppBannerManager::DidFinishLoad(
     content::RenderFrameHost* render_frame_host,
-    const GURL& validated_url) {
+    const GURL& /*validated_url*/) {
   if (TriggeringDisabledForTesting()) {
     return;
   }
 
-  UrlType url_type = GetUrlType(render_frame_host, validated_url);
+  if (!render_frame_host) {
+    return;
+  }
+
+  UrlType url_type = GetUrlType(*render_frame_host);
   if (url_type != UrlType::kValidForBanner) {
     return;
   }
 
-  load_finished_ = true;
-  validated_url_ = validated_url;
+  validated_url_ = render_frame_host->GetLastCommittedURL();
 
   // Start the pipeline immediately if we haven't already started it.
-  if (state_ == State::INACTIVE)
+  if (state_ == State::INACTIVE) {
     RequestAppBanner();
+  }
 }
 
 void AppBannerManager::DidFailLoad(content::RenderFrameHost* render_frame_host,
                                    const GURL& validated_url,
                                    int error_code) {
-  // This is called with `net::ERR_ABORTED` if the developer manually stops the
-  // loading of the page. The pipeline still need to run if this occurs.
+  // This is called with `net::ERR_ABORTED` if the developer manually stops
+  // the loading of the page. The pipeline still need to run if this occurs.
   if (error_code == net::ERR_ABORTED) {
     DidFinishLoad(render_frame_host, validated_url);
   }
@@ -806,18 +783,19 @@ void AppBannerManager::WebContentsDestroyed() {
 }
 
 bool AppBannerManager::IsRunningForTesting() const {
+  if (before_install_prompt_event_ &&
+      before_install_prompt_event_->IsRunning()) {
+    return true;
+  }
   switch (state_) {
     case State::INACTIVE:
-    case State::PENDING_PROMPT_CANCELED:
-    case State::PENDING_PROMPT_NOT_CANCELED:
+    case State::PENDING_PROMPT:
     case State::COMPLETE:
       return false;
     case State::PENDING_CONFLICTING_INSTALLATION_CHECK:
     case State::FETCHING_MANIFEST:
     case State::FETCHING_NATIVE_DATA:
     case State::PENDING_INSTALLABLE_CHECK:
-    case State::SENDING_EVENT:
-    case State::SENDING_EVENT_GOT_EARLY_PROMPT:
       return true;
   }
   return false;
@@ -827,8 +805,9 @@ bool AppBannerManager::IsRunningForTesting() const {
 std::u16string AppBannerManager::GetInstallableWebAppName(
     content::WebContents* web_contents) {
   AppBannerManager* manager = FromWebContents(web_contents);
-  if (!manager)
+  if (!manager) {
     return std::u16string();
+  }
   switch (manager->installable_web_app_check_result_) {
     case InstallableWebAppCheckResult::kUnknown:
     case InstallableWebAppCheckResult::kNo:
@@ -845,17 +824,18 @@ std::u16string AppBannerManager::GetInstallableWebAppName(
 std::string AppBannerManager::GetInstallableWebAppManifestId(
     content::WebContents* web_contents) {
   AppBannerManager* manager = FromWebContents(web_contents);
-  if (!manager)
+  if (!manager) {
     return std::string();
+  }
   switch (manager->installable_web_app_check_result_) {
     case InstallableWebAppCheckResult::kUnknown:
     case InstallableWebAppCheckResult::kNo:
-    case InstallableWebAppCheckResult::kNo_AlreadyInstalled:
       return std::string();
+    case InstallableWebAppCheckResult::kNo_AlreadyInstalled:
     case InstallableWebAppCheckResult::kYes_ByUserRequest:
     case InstallableWebAppCheckResult::kYes_Promotable:
       CHECK(manager->web_app_data_);
-      return manager->web_app_data_->manifest().id.spec();
+      return manager->web_app_data_->manifest().id().spec();
   }
 }
 
@@ -873,14 +853,14 @@ bool AppBannerManager::IsProbablyPromotableWebApp(
     case InstallableWebAppCheckResult::kUnknown:
       break;
   }
-  // If the current status is unknown, try to deduce from the last result if the
-  // last  result has an overlapping scope with the current url.
+  // If the current status is unknown, try to deduce from the last result if
+  // the last  result has an overlapping scope with the current url.
   if (last_known_result_ == std::nullopt) {
     return false;
   }
   bool last_result_overlaps_current_url =
       base::StartsWith(web_contents()->GetLastCommittedURL().spec(),
-                       last_known_result_->first->manifest().scope.spec(),
+                       last_known_result_->first->manifest().scope().spec(),
                        base::CompareCase::SENSITIVE);
   if (!last_result_overlaps_current_url) {
     return false;
@@ -911,77 +891,46 @@ bool AppBannerManager::IsPromotableWebApp() const {
 
 bool AppBannerManager::MaybeConsumeInstallAnimation() {
   DCHECK(IsProbablyPromotableWebApp());
-  if (!install_animation_pending_)
+  if (!install_animation_pending_) {
     return false;
+  }
   if (!last_known_result_) {
     return false;
   }
   AppBannerSettingsHelper::RecordInstallTextAnimationShown(
-      web_contents(), last_known_result_->first->manifest().scope);
+      web_contents(), last_known_result_->first->manifest().scope());
   install_animation_pending_ = false;
   return true;
 }
 
-void AppBannerManager::OnBannerPromptReply(
-    const InstallBannerConfig& install_config,
-    mojo::Remote<blink::mojom::AppBannerController> controller,
-    blink::mojom::AppBannerPromptReply reply) {
-  // The renderer might have requested the prompt to be canceled. They may
-  // request that it is redisplayed later, so don't Terminate() here. However,
-  // log that the cancelation was requested, so Terminate() can be called if a
-  // redisplay isn't asked for.
-  //
-  // If the redisplay request has not been received already, we stop here and
-  // wait for the prompt function to be called. If the redisplay request has
-  // already been received before cancel was sent (e.g. if redisplay was
-  // requested in the beforeinstallprompt event handler), we keep going and show
-  // the banner immediately.
-  bool event_canceled = reply == blink::mojom::AppBannerPromptReply::CANCEL;
-  if (event_canceled) {
-    TrackBeforeInstallEvent(BEFORE_INSTALL_EVENT_PREVENT_DEFAULT_CALLED);
-    web_contents()->GetPrimaryMainFrame()->AddMessageToConsole(
-        blink::mojom::ConsoleMessageLevel::kInfo,
-        "Banner not shown: beforeinstallpromptevent.preventDefault() called. "
-        "The page must call beforeinstallpromptevent.prompt() to show the "
-        "banner.");
-  }
+void AppBannerManager::OnBeforeInstallPromptPrompt() {
+  ShowBannerForCurrentPageState();
+}
 
+void AppBannerManager::OnBeforeInstallPromptReply(
+    const InstallBannerConfig& install_config,
+    bool event_canceled) {
   for (Observer& observer : observer_list_) {
     observer.OnBannerPromptReply();
   }
 
-  if (state_ == State::SENDING_EVENT) {
-    if (!event_canceled) {
-      delegate_->MaybeShowAmbientBadge(install_config);
-      UpdateState(State::PENDING_PROMPT_NOT_CANCELED);
-    } else {
-      UpdateState(State::PENDING_PROMPT_CANCELED);
-    }
-    return;
+  if (!event_canceled) {
+    delegate_->MaybeShowAmbientBadge(install_config);
   }
-
-  DCHECK_EQ(State::SENDING_EVENT_GOT_EARLY_PROMPT, state_);
-
-  ShowBannerForCurrentPageState();
 }
 
 void AppBannerManager::ShowBannerForCurrentPageState() {
   // The banner is only shown if the site explicitly requests it to be shown.
-  DCHECK(state_ == State::SENDING_EVENT_GOT_EARLY_PROMPT ||
-         state_ == State::PENDING_PROMPT_CANCELED ||
-         state_ == State::PENDING_PROMPT_NOT_CANCELED);
+  DCHECK_EQ(state_, State::PENDING_PROMPT);
 
   content::WebContents* contents = web_contents();
   WebappInstallSource install_source;
-
-  TrackBeforeInstallEventPrompt(state_);
 
   install_source =
       status_reporter_->GetInstallSource(contents, InstallTrigger::API);
 
   DCHECK(web_app_data_);
   DCHECK(!web_app_data_->manifest_url.is_empty());
-  DCHECK(!blink::IsEmptyManifest(web_app_data_->manifest()));
   switch (mode_) {
     case AppBannerMode::kNativeApp:
       DCHECK(native_app_data_);
@@ -996,25 +945,26 @@ void AppBannerManager::ShowBannerForCurrentPageState() {
   std::optional<InstallBannerConfig> config = GetCurrentBannerConfig();
   CHECK(config);
   TrackBeforeInstallEvent(BEFORE_INSTALL_EVENT_COMPLETE);
-  delegate_->ShowBannerUi(install_source, config.value());
-  ReportStatus(InstallableStatusCode::SHOWING_APP_INSTALLATION_DIALOG);
+  ShowBannerUiResult result =
+      delegate_->ShowBannerUi(install_source, config.value());
+  switch (result) {
+    case ShowBannerUiResult::kShownAppInstallationDialog:
+      ReportStatus(InstallableStatusCode::SHOWING_APP_INSTALLATION_DIALOG);
+      break;
+    case ShowBannerUiResult::kShownWebApp:
+      ReportStatus(InstallableStatusCode::SHOWING_WEB_APP_BANNER);
+      break;
+    case ShowBannerUiResult::kShownNativeApp:
+      ReportStatus(InstallableStatusCode::SHOWING_NATIVE_APP_BANNER);
+      break;
+    case ShowBannerUiResult::kFailed:
+      ReportStatus(InstallableStatusCode::FAILED_TO_CREATE_BANNER);
+      break;
+  }
   UpdateState(State::COMPLETE);
 
   for (Observer& observer : observer_list_) {
-    observer.OnComplete();
-  }
-}
-
-void AppBannerManager::DisplayAppBanner() {
-  // Prevent this from being called multiple times on the same connection.
-  receiver_.reset();
-
-  if (state_ == State::PENDING_PROMPT_CANCELED ||
-      state_ == State::PENDING_PROMPT_NOT_CANCELED) {
-    ShowBannerForCurrentPageState();
-  } else if (state_ == State::SENDING_EVENT) {
-    // Log that the prompt request was made for when we get the prompt reply.
-    UpdateState(State::SENDING_EVENT_GOT_EARLY_PROMPT);
+    observer.OnBannerShown();
   }
 }
 

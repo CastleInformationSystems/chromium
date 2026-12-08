@@ -63,6 +63,7 @@ void CardUnmaskPromptViewBridge::Dismiss() {
 
 void CardUnmaskPromptViewBridge::ControllerGone() {
   controller_ = nullptr;
+  personal_data_manager_ = nullptr;
   PerformClose();
 }
 
@@ -95,7 +96,7 @@ void CardUnmaskPromptViewBridge::PerformClose() {
   // Disconnect the vc from the bridge, and dismiss it.
   [prompt_view_controller_ disconnectFromBridge];
 
-  [browser_coordinator_commands_handler_ dismissCardUnmaskAuthentication];
+  [browser_coordinator_commands_handler_ legacyDismissCardUnmaskAuthentication];
 }
 
 UIImage* CardUnmaskPromptViewBridge::GetCardIcon() {

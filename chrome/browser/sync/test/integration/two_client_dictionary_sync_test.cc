@@ -32,10 +32,8 @@ class TwoClientDictionarySyncTest
  public:
   TwoClientDictionarySyncTest() : SyncTest(TWO_CLIENT) {
     if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitWithFeatures(
-          {syncer::kReplaceSyncPromosWithSignInPromos,
-           syncer::kSpellcheckSeparateLocalAndAccountDictionaries},
-          {});
+      scoped_feature_list_.InitAndEnableFeature(
+          syncer::kSpellcheckSeparateLocalAndAccountDictionaries);
     }
   }
 
@@ -143,7 +141,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientDictionarySyncTest, Limit) {
 
   // Pick a size between 1/2 and 1/3 of kMaxSyncableDictionaryWords. This will
   // allow the test to verify that while we crossed the limit the client not
-  // actively making changes is still recieving sync updates but stops exactly
+  // actively making changes is still receiving sync updates but stops exactly
   // on the limit.
   const size_t chunk_size = kMaxSyncableDictionaryWords * 2 / 5;
 

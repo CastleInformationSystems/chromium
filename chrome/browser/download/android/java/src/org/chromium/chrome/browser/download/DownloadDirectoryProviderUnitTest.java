@@ -5,7 +5,6 @@
 package org.chromium.chrome.browser.download;
 
 import android.annotation.SuppressLint;
-import android.os.Build;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -23,7 +22,6 @@ import java.nio.file.Path;
 
 /** Unit tests for DownloadDirectoryProvider. It mocks Android API behaviors. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 @SuppressLint("NewApi")
 public class DownloadDirectoryProviderUnitTest {
     private static final String PRIVATE_DIR_PRIMARY = "private_dir_primary";
@@ -54,7 +52,7 @@ public class DownloadDirectoryProviderUnitTest {
     }
 
     @Test
-    @Config(sdk = Build.VERSION_CODES.Q)
+    @Config(sdk = BaseRobolectricTestRunner.MIN_SDK)
     public void testGetSecondaryDownloadDirectoryOnQ() {
         PathUtils.setAllPrivateDownloadsDirectoriesForTesting(
                 new String[] {
@@ -76,7 +74,7 @@ public class DownloadDirectoryProviderUnitTest {
     }
 
     @Test
-    @Config(sdk = Build.VERSION_CODES.Q)
+    @Config(sdk = BaseRobolectricTestRunner.MIN_SDK)
     public void testIsDownloadOnSdCardOnQ() {
         PathUtils.setAllPrivateDownloadsDirectoriesForTesting(
                 new String[] {

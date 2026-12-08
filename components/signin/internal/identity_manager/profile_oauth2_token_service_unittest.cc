@@ -37,6 +37,12 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+#include "components/signin/public/base/binding_key_registration_token_result.h"
+#include "components/unexportable_keys/unexportable_key_id.h"
+#include "crypto/sign.h"
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
 namespace {
 
 // A testing consumer that retries on error.
@@ -112,10 +118,9 @@ class FakeProfileOAuth2TokenServiceDelegateDesktop
         account_id, url_loader_factory, consumer, token_binding_challenge);
   }
   void InvalidateTokenForMultilogin(
-      const CoreAccountId& failed_account) override {
-    UpdateAuthError(failed_account,
-                    GoogleServiceAuthError(
-                        GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      const CoreAccountId& failed_account,
+      const GoogleServiceAuthError& error) override {
+    UpdateAuthError(failed_account, error);
   }
 };
 
@@ -468,10 +473,9 @@ TEST_F(ProfileOAuth2TokenServiceTest, NotificationOrderOnRefreshTokenRevoked) {
     EXPECT_CALL(*observer, OnRefreshTokenRevoked(account_id_));
   }
   // Then, all ongoing requests get cancelled.
-  EXPECT_CALL(consumer,
-              OnGetTokenFailure(::testing::_,
-                                GoogleServiceAuthError(
-                                    GoogleServiceAuthError::ACCOUNT_NOT_FOUND)))
+  EXPECT_CALL(consumer, OnGetTokenFailure(
+                            ::testing::_,
+                            GoogleServiceAuthError::CreateAccountNotFound()))
       .Times(1);
   // Finally, `OnEndBatchChanges()` is called.
   for (auto& observer : observers) {
@@ -538,7 +542,8 @@ TEST_F(ProfileOAuth2TokenServiceTest, StartRequestForMultiloginDesktop) {
   token_service.GetDelegate()->UpdateCredentials(account_id_2, "refreshToken");
   token_service.GetDelegate()->UpdateAuthError(
       account_id_2,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
 
   {
     base::test::TestFuture<const signin::OAuthMultiloginTokenRequest*,
@@ -566,9 +571,10 @@ TEST_F(ProfileOAuth2TokenServiceTest, StartRequestForMultiloginDesktop) {
     EXPECT_FALSE(future.IsReady());
     EXPECT_EQ(future.Get<0>(), &request);
     ASSERT_FALSE(future.Get<1>().has_value());
-    EXPECT_EQ(future.Get<1>().error(),
-              GoogleServiceAuthError(
-                  GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+    EXPECT_EQ(
+        future.Get<1>().error(),
+        GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+            GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
   }
 
   {
@@ -582,9 +588,8 @@ TEST_F(ProfileOAuth2TokenServiceTest, StartRequestForMultiloginDesktop) {
     EXPECT_FALSE(future.IsReady());
     EXPECT_EQ(future.Get<0>(), &request);
     ASSERT_FALSE(future.Get<1>().has_value());
-    EXPECT_EQ(
-        future.Get<1>().error(),
-        GoogleServiceAuthError(GoogleServiceAuthError::ACCOUNT_NOT_FOUND));
+    EXPECT_EQ(future.Get<1>().error(),
+              GoogleServiceAuthError::CreateAccountNotFound());
   }
 }
 
@@ -599,7 +604,8 @@ TEST_F(ProfileOAuth2TokenServiceTest,
       account_id_, "refreshToken",
       signin_metrics::SourceForRefreshTokenOperation::
           kDiceResponseHandler_Signin,
-      /*wrapped_binding_key=*/{1, 2, 3});
+      signin::TokenBindingInfo(std::vector<uint8_t>{1, 2, 3},
+                               /*mtls_token_binding=*/false));
 
   {
     base::test::TestFuture<const signin::OAuthMultiloginTokenRequest*,
@@ -645,10 +651,12 @@ TEST_F(ProfileOAuth2TokenServiceTest,
       account_id_, "refreshToken",
       signin_metrics::SourceForRefreshTokenOperation::
           kDiceResponseHandler_Signin,
-      /*wrapped_binding_key=*/{2, 3, 4});
+      signin::TokenBindingInfo(std::vector<uint8_t>{2, 3, 4},
+                               /*mtls_token_binding=*/false));
   token_service.GetDelegate()->UpdateAuthError(
       account_id_,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
 
   base::test::TestFuture<const signin::OAuthMultiloginTokenRequest*,
                          signin::OAuthMultiloginTokenRequest::Result>
@@ -660,9 +668,9 @@ TEST_F(ProfileOAuth2TokenServiceTest,
   EXPECT_FALSE(future.IsReady());
   EXPECT_EQ(future.Get<0>(), &request);
   ASSERT_FALSE(future.Get<1>().has_value());
-  EXPECT_EQ(
-      future.Get<1>().error(),
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+  EXPECT_EQ(future.Get<1>().error(),
+            GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+                GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
 }
 
 class FakeProfileOAuth2TokenServiceDelegateDesktopFailsBindingAssertion
@@ -687,7 +695,8 @@ TEST_F(ProfileOAuth2TokenServiceTest,
       account_id_, "refreshToken",
       signin_metrics::SourceForRefreshTokenOperation::
           kDiceResponseHandler_Signin,
-      /*wrapped_binding_key=*/{1, 2, 3});
+      signin::TokenBindingInfo(std::vector<uint8_t>{1, 2, 3},
+                               /*mtls_token_binding=*/false));
 
   base::test::TestFuture<const signin::OAuthMultiloginTokenRequest*,
                          signin::OAuthMultiloginTokenRequest::Result>
@@ -780,14 +789,16 @@ TEST_F(ProfileOAuth2TokenServiceTest, InvalidateTokensForMultiloginDesktop) {
       signin_metrics::SourceForRefreshTokenOperation::
           kDiceResponseHandler_Signin);
 
+  const GoogleServiceAuthError error =
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN);
   EXPECT_CALL(observer,
               OnAuthErrorChanged(
-                  account_id_,
-                  GoogleServiceAuthError(
-                      GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS),
+                  account_id_, error,
                   signin_metrics::SourceForRefreshTokenOperation::kUnknown))
       .Times(1);
-  token_service.InvalidateTokenForMultilogin(account_id_, "refreshToken");
+  token_service.InvalidateTokenForMultilogin(account_id_, "refreshToken",
+                                             error);
   // Check that refresh tokens for failed accounts are set in error.
   EXPECT_EQ(token_service.GetDelegate()->GetAuthError(account_id_).state(),
             GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS);
@@ -805,14 +816,13 @@ TEST_F(ProfileOAuth2TokenServiceTest, InvalidateTokensForMultiloginMobile) {
   oauth2_service_->GetDelegate()->UpdateCredentials(account_id_2,
                                                     "refreshToken2");
 
-  EXPECT_CALL(
-      observer,
-      OnAuthErrorChanged(account_id_,
-                         GoogleServiceAuthError(
-                             GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS),
-                         testing::_))
+  const GoogleServiceAuthError error =
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN);
+  EXPECT_CALL(observer, OnAuthErrorChanged(account_id_, error, testing::_))
       .Times(0);
-  oauth2_service_->InvalidateTokenForMultilogin(account_id_, "refreshToken");
+  oauth2_service_->InvalidateTokenForMultilogin(account_id_, "refreshToken",
+                                                error);
   // Check that refresh tokens are not affected.
   EXPECT_EQ(oauth2_service_->GetDelegate()->GetAuthError(account_id_).state(),
             GoogleServiceAuthError::NONE);
@@ -974,3 +984,28 @@ TEST_F(ProfileOAuth2TokenServiceTest, FixAccountErrorIfPossible) {
   EXPECT_EQ(0, consumer_.number_of_successful_tokens_);
   EXPECT_EQ(1, consumer_.number_of_errors_);
 }
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+TEST_F(ProfileOAuth2TokenServiceTest, GenerateBindingKeyRegistrationToken) {
+  base::test::TestFuture<
+      std::optional<signin::BindingKeyRegistrationTokenResult>>
+      future;
+  EXPECT_FALSE(oauth2_service_->GenerateBindingKeyRegistrationToken(
+      {crypto::sign::ECDSA_SHA256}, "test_code", future.GetCallback()));
+
+  delegate_ptr_->EnableTokenBindingRegistration();
+  EXPECT_TRUE(oauth2_service_->GenerateBindingKeyRegistrationToken(
+      {crypto::sign::ECDSA_SHA256}, "test_code", future.GetCallback()));
+  EXPECT_FALSE(future.IsReady());
+
+  delegate_ptr_->IssueTokenBindingRegistrationTokenForAuthCode(
+      "test_code", signin::BindingKeyRegistrationTokenResult(
+                       unexportable_keys::UnexportableSigningKeyId(), {1, 2, 3},
+                       "test_registration_token"));
+
+  ASSERT_TRUE(future.IsReady());
+  ASSERT_TRUE(future.Get().has_value());
+  EXPECT_EQ(future.Get()->wrapped_binding_key, std::vector<uint8_t>({1, 2, 3}));
+  EXPECT_EQ(future.Get()->registration_token, "test_registration_token");
+}
+#endif

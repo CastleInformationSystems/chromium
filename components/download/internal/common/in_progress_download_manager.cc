@@ -7,8 +7,6 @@
 #include <optional>
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_functions.h"
-#include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "components/download/database/download_db_entry.h"
@@ -40,10 +38,6 @@
 namespace download {
 
 namespace {
-#if BUILDFLAG(IS_ANDROID)
-// PDF MIME type.
-constexpr char kPdfMimeType[] = "application/pdf";
-#endif  // BUILDFLAG(IS_ANDROID)
 
 std::unique_ptr<DownloadItemImpl> CreateDownloadItemImpl(
     DownloadItemImplDelegate* delegate,
@@ -155,15 +149,6 @@ void CreateDownloadHandlerForNavigation(
 }
 
 #if BUILDFLAG(IS_ANDROID)
-void OnDownloadDisplayNamesReturned(
-    DownloadCollectionBridge::GetDisplayNamesCallback callback,
-    const scoped_refptr<base::SingleThreadTaskRunner>& main_task_runner,
-    InProgressDownloadManager::DisplayNames download_names) {
-  main_task_runner->PostTask(
-      FROM_HERE,
-      base::BindOnce(std::move(callback), std::move(download_names)));
-}
-
 void OnPathReserved(
     DownloadTargetCallback callback,
     DownloadDangerType danger_type,
@@ -277,8 +262,11 @@ void InProgressDownloadManager::DownloadUrl(
       params->download_source());
 
   // Start the new download, the download should be saved to the file path
-  // specifcied in the |params|.
-  BeginDownload(std::move(params), url_loader_factory_->Clone(),
+  // specified in the |params|.
+  std::unique_ptr<network::PendingSharedURLLoaderFactory> factory =
+      params->url_loader_factory() ? params->take_url_loader_factory()
+                                   : url_loader_factory_->Clone();
+  BeginDownload(std::move(params), std::move(factory),
                 true /* is_new_download */,
                 std::string() /* serialized_embedder_download_data */,
                 GURL() /* tab_url */, GURL() /* tab_referral_url */);
@@ -288,7 +276,7 @@ bool InProgressDownloadManager::CanDownload(DownloadUrlParameters* params) {
   if (!params->is_transient())
     return false;
 
-  if (!url_loader_factory_)
+  if (!url_loader_factory_ && !params->url_loader_factory())
     return false;
 
   if (params->require_safety_checks())
@@ -463,10 +451,27 @@ void InProgressDownloadManager::DetermineDownloadTarget(
 void InProgressDownloadManager::ResumeInterruptedDownload(
     std::unique_ptr<DownloadUrlParameters> params,
     const std::string& serialized_embedder_download_data) {
-  if (!url_loader_factory_)
+  if (!url_loader_factory_ && !params->url_loader_factory())
     return;
 
-  BeginDownload(std::move(params), url_loader_factory_->Clone(), false,
+  // If the original response came from a Service Worker, the bytes on disk
+  // came from event.respondWith(); resuming against `url_loader_factory_`
+  // would fetch unrelated network bytes and corrupt the file. The IPDM has
+  // no SW context, so defer: DownloadManagerImpl::ImportInProgressDownloads
+  // will reattach as the delegate, and the next resume runs through
+  // DownloadManagerImpl which restarts the download against the SW.
+  // `skip_service_worker_interception` is set by
+  // DownloadItemImpl::ResumeInterruptedDownload to true exactly when the
+  // original was network-fetched, so the negation identifies SW-fetched.
+  if (!params->skip_service_worker_interception()) {
+    return;
+  }
+
+  std::unique_ptr<network::PendingSharedURLLoaderFactory> factory =
+      params->url_loader_factory() ? params->take_url_loader_factory()
+                                   : url_loader_factory_->Clone();
+
+  BeginDownload(std::move(params), std::move(factory), false,
                 serialized_embedder_download_data, GURL(), GURL());
 }
 
@@ -579,6 +584,11 @@ void InProgressDownloadManager::StartDownloadWithItem(
   std::unique_ptr<DownloadFile> download_file;
   if (info->result == DOWNLOAD_INTERRUPT_REASON_NONE) {
     DCHECK(stream);
+    if (info->save_info && info->save_info->last_modified.empty()) {
+      info->save_info->last_modified = !info->last_modified.empty()
+                                           ? info->last_modified
+                                           : download->GetLastModifiedTime();
+    }
     download_file.reset(file_factory_->CreateFile(
         std::move(info->save_info), default_download_directory,
         std::move(stream), download->GetId(), duplicate_download_file_path,
@@ -593,35 +603,31 @@ void InProgressDownloadManager::StartDownloadWithItem(
 
   if (download_start_observer_)
     download_start_observer_->OnDownloadStarted(download);
-#if BUILDFLAG(IS_ANDROID)
-  if (info->transient && info->allow_auto_open_after_completion &&
-      base::EqualsCaseInsensitiveASCII(info->mime_type, kPdfMimeType)) {
-    base::UmaHistogramBoolean("Download.Android.OpenPdfFromDuplicates",
-                              !duplicate_download_file_path.empty());
-  }
-#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 void InProgressDownloadManager::OnDBInitialized(
     bool success,
     std::unique_ptr<std::vector<DownloadDBEntry>> entries) {
 #if BUILDFLAG(IS_ANDROID)
-  // Retrieve display names for all downloads from media store if needed.
-  if (base::android::android_info::sdk_int() >=
-      base::android::android_info::SDK_VERSION_Q) {
-    DownloadCollectionBridge::GetDisplayNamesCallback callback =
-        base::BindOnce(&InProgressDownloadManager::OnDownloadNamesRetrieved,
-                       weak_factory_.GetWeakPtr(), std::move(entries));
-    GetDownloadTaskRunner()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            &DownloadCollectionBridge::GetDisplayNamesForDownloads,
-            base::BindOnce(&OnDownloadDisplayNamesReturned, std::move(callback),
-                           base::SingleThreadTaskRunner::GetCurrentDefault())));
-    return;
+  std::vector<base::FilePath> content_uris;
+  if (entries) {
+    for (const auto& entry : *entries) {
+      if (entry.download_info && entry.download_info->in_progress_info) {
+        const base::FilePath& path =
+            entry.download_info->in_progress_info->target_path;
+        if (path.IsContentUri()) {
+          content_uris.push_back(path);
+        }
+      }
+    }
   }
-#endif
+  GetDisplayNamesForDownloads(
+      std::move(content_uris),
+      base::BindOnce(&InProgressDownloadManager::OnDownloadNamesRetrieved,
+                     weak_factory_.GetWeakPtr(), std::move(entries)));
+#else
   OnDownloadNamesRetrieved(std::move(entries), nullptr);
+#endif
 }
 
 void InProgressDownloadManager::OnDownloadNamesRetrieved(

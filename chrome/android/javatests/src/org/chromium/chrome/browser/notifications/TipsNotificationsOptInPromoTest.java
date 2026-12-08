@@ -33,12 +33,13 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.DisableIf;
+import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.notifications.channels.ChromeChannelDefinitions;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
@@ -56,10 +57,10 @@ import java.io.IOException;
 // TODO(crbug.com/478907175): Remove casting when value returns the view type.
 /** Integration and render tests for the tips notifications opt in promo. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@EnableFeatures({ChromeFeatureList.ANDROID_TIPS_NOTIFICATIONS + ":always_show_opt_in_promo/true"})
+@EnableFeatures({ChromeFeatureList.TIPS_SELF_SERVICE + ":always_show_opt_in_promo/true"})
 @Batch(Batch.PER_CLASS)
-@Restriction(DeviceRestriction.RESTRICTION_TYPE_NON_AUTO)
-@DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/488115473
+@CommandLineFlags.Add({ChromeSwitches.DISABLE_STARTUP_PROMOS})
+@Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO, DeviceFormFactor.PHONE_OR_TABLET})
 public class TipsNotificationsOptInPromoTest {
     @Rule
     public FreshCtaTransitTestRule mCtaTestRule =
@@ -68,7 +69,8 @@ public class TipsNotificationsOptInPromoTest {
     @Rule
     public ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(1)
+                    .setRevision(2)
+                    .setDescription("Ligatures and contextual alternates disabled in UI text")
                     .setBugComponent(Component.UI_NOTIFICATIONS)
                     .build();
 
@@ -132,7 +134,7 @@ public class TipsNotificationsOptInPromoTest {
                                 hasAction(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS),
                                 hasExtra(
                                         Settings.EXTRA_CHANNEL_ID,
-                                        ChromeChannelDefinitions.ChannelId.TIPS)))
+                                        ChromeChannelDefinitions.ChannelId.TIPS_V2)))
                 .respondWith(intentResult);
 
         // Check that accept dismisses the opt in bottom sheet.

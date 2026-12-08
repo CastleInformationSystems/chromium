@@ -58,7 +58,7 @@ bool ReadData(ArcContentFileSystemFileStreamReader* reader,
   while (drainable_buffer->BytesRemaining()) {
     net::TestCompletionCallback callback;
     int result = callback.GetResult(
-        reader->Read(drainable_buffer.get(), drainable_buffer->BytesRemaining(),
+        reader->Read(drainable_buffer, drainable_buffer->BytesRemaining(),
                      callback.callback()));
     if (result < 0) {
       LOG(ERROR) << "Read failed: " << result;
@@ -98,6 +98,10 @@ class ArcContentFileSystemFileStreamReaderTest : public testing::Test {
     ArcFileSystemOperationRunner::GetFactory()->SetTestingFactoryAndUse(
         profile_.get(),
         base::BindRepeating(&CreateFileSystemOperationRunnerForTesting));
+    auto* runner =
+        ArcFileSystemOperationRunner::GetForBrowserContext(profile_.get());
+    runner->GrantAccessToContentUrl(GURL(kArcUrlFile));
+    runner->GrantAccessToContentUrl(GURL(kArcUrlPipe));
     arc_service_manager_->arc_bridge_service()->file_system()->SetInstance(
         &fake_file_system_);
     WaitForInstanceReady(

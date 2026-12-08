@@ -4,22 +4,31 @@
 
 #include "components/autofill/core/browser/form_structure_rationalization_engine.h"
 
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/autofill/core/browser/autofill_field.h"
+#include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_parsing/form_field_parser.h"
 #include "components/autofill/core/browser/heuristic_source.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_test_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace autofill::rationalization {
 namespace {
 
+using ::testing::AllOf;
 using ::testing::Contains;
 using ::testing::ElementsAre;
+using ::testing::Field;
 
 BASE_FEATURE(kTestFeatureForFormStructureRationalizationEngine,
              "TestFeature",
@@ -74,65 +83,43 @@ PatternFile GetPatternFile() {
 #endif
 }
 
-RationalizationRule CreateTestRule() {
-  return RationalizationRuleBuilder()
-      .SetRuleName("Fix colonia as address-line2 in MX")
-      .SetEnvironmentCondition(
-          EnvironmentConditionBuilder()
-              .SetCountryList({GeoIpCountryCode("MX")})
-              .SetFeature(&kTestFeatureForFormStructureRationalizationEngine)
-              .Build())
-      .SetTriggerField(FieldCondition{
-          .possible_overall_types = FieldTypeSet{ADDRESS_HOME_LINE2},
-          .regex_reference_match = "ADDRESS_HOME_DEPENDENT_LOCALITY",
-      })
-      .SetOtherFieldConditions({
+constexpr RationalizationRule CreateTestRule() {
+  static constexpr std::string_view kCountries[] = {"MX"};
+  static constexpr FieldCondition kOtherConditions[] = {
+      {
+          .location = FieldLocation::kLastClassifiedPredecessor,
+          .possible_overall_types = FieldTypeSet{ADDRESS_HOME_LINE1},
+      },
+  };
+  static constexpr SetTypeAction kActions[] = {
+      {
+          .target = FieldLocation::kLastClassifiedPredecessor,
+          .set_overall_type = ADDRESS_HOME_STREET_ADDRESS,
+      },
+      {
+          .target = FieldLocation::kTriggerField,
+          .set_overall_type = ADDRESS_HOME_DEPENDENT_LOCALITY,
+      },
+  };
+  return RationalizationRule{
+      .rule_name = "Fix colonia as address-line2 in MX",
+      .environment_condition =
+          {
+              .country_list = kCountries,
+              .is_feature_enabled =
+                  [] {
+                    return base::FeatureList::IsEnabled(
+                        kTestFeatureForFormStructureRationalizationEngine);
+                  },
+          },
+      .trigger_field =
           FieldCondition{
-              .location = FieldLocation::kLastClassifiedPredecessor,
-              .possible_overall_types = FieldTypeSet{ADDRESS_HOME_LINE1},
+              .possible_overall_types = FieldTypeSet{ADDRESS_HOME_LINE2},
+              .regex_reference_match = "ADDRESS_HOME_DEPENDENT_LOCALITY",
           },
-      })
-      .SetActions({
-          SetTypeAction{
-              .target = FieldLocation::kLastClassifiedPredecessor,
-              .set_overall_type = ADDRESS_HOME_STREET_ADDRESS,
-          },
-          SetTypeAction{
-              .target = FieldLocation::kTriggerField,
-              .set_overall_type = ADDRESS_HOME_DEPENDENT_LOCALITY,
-          },
-      })
-      .Build();
-}
-
-TEST(FormStructureRationalizationEngine, TestBuilder) {
-  RationalizationRule rule = CreateTestRule();
-
-  EXPECT_EQ(rule.rule_name, "Fix colonia as address-line2 in MX");
-
-  ASSERT_TRUE(rule.environment_condition.has_value());
-  EXPECT_EQ(rule.environment_condition->feature,
-            &kTestFeatureForFormStructureRationalizationEngine);
-  EXPECT_THAT(rule.environment_condition->country_list,
-              ElementsAre(GeoIpCountryCode("MX")));
-
-  EXPECT_EQ(rule.trigger_field.location, FieldLocation::kTriggerField);
-  EXPECT_EQ(rule.trigger_field.possible_overall_types,
-            FieldTypeSet{ADDRESS_HOME_LINE2});
-  EXPECT_EQ(rule.trigger_field.regex_reference_match,
-            "ADDRESS_HOME_DEPENDENT_LOCALITY");
-
-  ASSERT_EQ(rule.other_field_conditions.size(), 1u);
-  EXPECT_EQ(rule.other_field_conditions[0].location,
-            FieldLocation::kLastClassifiedPredecessor);
-  EXPECT_EQ(rule.other_field_conditions[0].possible_overall_types,
-            FieldTypeSet{ADDRESS_HOME_LINE1});
-
-  ASSERT_EQ(rule.actions.size(), 2u);
-  EXPECT_EQ(rule.actions[0].target, FieldLocation::kLastClassifiedPredecessor);
-  EXPECT_EQ(rule.actions[0].set_overall_type, ADDRESS_HOME_STREET_ADDRESS);
-  EXPECT_EQ(rule.actions[1].target, FieldLocation::kTriggerField);
-  EXPECT_EQ(rule.actions[1].set_overall_type, ADDRESS_HOME_DEPENDENT_LOCALITY);
+      .other_field_conditions = kOtherConditions,
+      .actions = kActions,
+  };
 }
 
 // Verifies that the client country is correctly handled by
@@ -153,19 +140,19 @@ TEST(FormStructureRationalizationEngine,
                             LanguageCode("en"), GetPatternFile(),
                             /*active_features=*/{}, /*log_manager=*/nullptr);
 
-  EnvironmentCondition no_country_required =
-      EnvironmentConditionBuilder().Build();
+  constexpr EnvironmentCondition no_country_required{};
   EXPECT_TRUE(IsEnvironmentConditionFulfilled(kMXContext, no_country_required));
 
-  EnvironmentCondition specific_country_required =
-      EnvironmentConditionBuilder().SetCountryList({kMX}).Build();
+  static constexpr std::string_view kSpecificCountry[] = {"MX"};
+  constexpr EnvironmentCondition specific_country_required{
+      .country_list = kSpecificCountry};
   EXPECT_TRUE(
       IsEnvironmentConditionFulfilled(kMXContext, specific_country_required));
   EXPECT_FALSE(
       IsEnvironmentConditionFulfilled(kBRContext, specific_country_required));
 
-  EnvironmentCondition one_of_many =
-      EnvironmentConditionBuilder().SetCountryList({kBR, kMX}).Build();
+  static constexpr std::string_view kManyCountries[] = {"BR", "MX"};
+  constexpr EnvironmentCondition one_of_many{.country_list = kManyCountries};
   EXPECT_TRUE(IsEnvironmentConditionFulfilled(kBRContext, one_of_many));
   EXPECT_TRUE(IsEnvironmentConditionFulfilled(kMXContext, one_of_many));
   EXPECT_FALSE(IsEnvironmentConditionFulfilled(kUSContext, one_of_many));
@@ -180,12 +167,14 @@ TEST(FormStructureRationalizationEngine,
                             LanguageCode("es"), GetPatternFile(),
                             /*active_features=*/{}, /*log_manager=*/nullptr);
 
-  EnvironmentCondition no_experiment_required =
-      EnvironmentConditionBuilder().Build();
-  EnvironmentCondition experiment_required =
-      EnvironmentConditionBuilder()
-          .SetFeature(&kTestFeatureForFormStructureRationalizationEngine)
-          .Build();
+  constexpr EnvironmentCondition no_experiment_required{};
+  constexpr EnvironmentCondition experiment_required{
+      .is_feature_enabled =
+          [] {
+            return base::FeatureList::IsEnabled(
+                kTestFeatureForFormStructureRationalizationEngine);
+          },
+  };
 
   {
     base::test::ScopedFeatureList enable_feature(
@@ -826,11 +815,8 @@ TEST(FormStructureRationalizationEngine,
 // Tests that in Japan, if there are name fields duplicated, the second pair is
 // classified as alternative.
 TEST(FormStructureRationalizationEngine, TestJPAlternativeNames) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {kTestFeatureForFormStructureRationalizationEngine,
-       features::kAutofillSupportPhoneticNameForJP},
-      {});
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillImproveClassificationForTwoWordLastNames};
 
   // Most common order of name fields in JP.
   std::vector<std::unique_ptr<AutofillField>> fields = CreateFields(
@@ -866,6 +852,60 @@ TEST(FormStructureRationalizationEngine, TestJPAlternativeNames) {
                             /*changed*/ ALTERNATIVE_GIVEN_NAME,
                             /*changed*/ ALTERNATIVE_FAMILY_NAME,
                             ADDRESS_HOME_STREET_ADDRESS));
+}
+
+// Tests that if a field classified as `NAME_LAST_SECOND` and no fields
+// have been classified as `NAME_LAST_FIRST` or `NAME_LAST_CONJUNCTION` then the
+// original classification will be changed to `NAME_LAST`.
+TEST(FormStructureRationalizationEngine,
+     TestTwoWordLastNameClassificationImprovement) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillImproveClassificationForTwoWordLastNames};
+
+  // Form with a `NAME_LAST` field misscalssified as `NAME_LAST_SECOND`.
+  std::vector<std::unique_ptr<AutofillField>> fields = CreateFields(
+      {{u"First name", u"firstname", NAME_FIRST},
+       {u"Last name", u"lastname", NAME_LAST_SECOND},
+       {u"Street Address", u"street-address", ADDRESS_HOME_STREET_ADDRESS}});
+
+  ParsingContext parsing_context(
+      fields, GeoIpCountryCode("US"), LanguageCode("en"), GetPatternFile(),
+      /*active_features=*/{}, /*log_manager=*/nullptr);
+
+  ApplyRationalizationEngineRules(parsing_context, fields, nullptr);
+  EXPECT_THAT(GetTypes(fields), FieldTypesAre(NAME_FIRST,
+                                              /*changed*/ NAME_LAST,
+                                              ADDRESS_HOME_STREET_ADDRESS));
+}
+
+// Check that in the case of two word last names in credit card related
+// forms `NAME_LAST_SECOND` isn't switched to `NAME_LAST` even if
+// `NAME_LAST_FIRST` has not been observed.
+TEST(FormStructureRationalizationEngine,
+     TestTwoWordLastNameClassificationImprovement_CreditCardCase) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {features::kAutofillImproveClassificationForTwoWordLastNames}, {});
+
+  std::vector<std::unique_ptr<AutofillField>> credit_card_fields = CreateFields(
+      {{u"Card number", u"1234 1234 1234 1234", CREDIT_CARD_NUMBER},
+       {u"Name", u"name", CREDIT_CARD_NAME_FIRST},
+       {u"Paternal last name", u"paternallastname", CREDIT_CARD_NAME_LAST},
+       {u"Maternal last name", u"maternallastname", NAME_LAST_SECOND},
+       {u"Card expiry4", u"1111", CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR},
+       {u"Card verification", u"111", CREDIT_CARD_VERIFICATION_CODE}});
+
+  ParsingContext parsing_context(credit_card_fields, GeoIpCountryCode("US"),
+                                 LanguageCode("en"), GetPatternFile(),
+                                 /*active_features=*/{},
+                                 /*log_manager=*/nullptr);
+
+  ApplyRationalizationEngineRules(parsing_context, credit_card_fields, nullptr);
+  EXPECT_THAT(GetTypes(credit_card_fields),
+              FieldTypesAre(CREDIT_CARD_NUMBER, CREDIT_CARD_NAME_FIRST,
+                            CREDIT_CARD_NAME_LAST, NAME_LAST_SECOND,
+                            CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR,
+                            CREDIT_CARD_VERIFICATION_CODE));
 }
 
 }  // namespace

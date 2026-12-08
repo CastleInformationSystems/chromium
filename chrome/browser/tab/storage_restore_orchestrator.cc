@@ -10,6 +10,7 @@
 #include "base/check.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/tab/collection_storage_observer.h"
+#include "chrome/browser/tab/node_hash_cache.h"
 #include "chrome/browser/tab/restore_entity_tracker.h"
 #include "chrome/browser/tab/storage_collection_synchronizer.h"
 #include "chrome/browser/tab/storage_id.h"
@@ -62,6 +63,8 @@ class PreRestoreChangesCrawler : public DirectChildWalker::Processor {
   }
 
   void ProcessCollection(const TabCollection* collection) override {
+    DirectChildWalker walker(collection, this);
+    walker.Walk();
     if (!tracker_->AssociateCollection(collection) &&
         ShouldSaveOnRestoreStart(collection)) {
       service_->Save(collection);
@@ -69,8 +72,6 @@ class PreRestoreChangesCrawler : public DirectChildWalker::Processor {
       service_->SaveDivergentChildren(collection->GetParentCollection(),
                                       passkey_);
     }
-    DirectChildWalker walker(collection, this);
-    walker.Walk();
   }
 
   bool ShouldSaveOnRestoreStart(const TabCollection* collection) {
@@ -95,6 +96,40 @@ void StorageRestoreOrchestrator::ObserverImpl::OnNodeRejected(StorageId node) {
   orchestrator_->OnNodeRejected(node);
 }
 
+// Post-order crawler for structural snapshots during restoration.
+class RestoreStructureSnapshotCrawler : public DirectChildWalker::Processor {
+ public:
+  RestoreStructureSnapshotCrawler(
+      TabStateStorageService* service,
+      RestoreEntityTracker* tracker,
+      base::PassKey<StorageRestoreOrchestrator> passkey)
+      : service_(service), tracker_(tracker), passkey_(passkey) {}
+
+  void ProcessTab(const TabInterface* tab) override {
+    if (!tracker_->AssociateTab(tab) && !tracker_->HasTabBeenAssociated(tab)) {
+      service_->Save(tab);
+    }
+  }
+
+  void ProcessCollection(const TabCollection* collection) override {
+    DirectChildWalker walker(collection, this);
+    walker.Walk();
+
+    if (!tracker_->AssociateCollection(collection) &&
+        !tracker_->HasCollectionBeenAssociated(collection->GetHandle())) {
+      service_->Save(collection);
+    } else {
+      service_->SavePayload(collection);
+      service_->SaveDivergentChildren(collection, passkey_);
+    }
+  }
+
+ private:
+  raw_ptr<TabStateStorageService> service_;
+  raw_ptr<RestoreEntityTracker> tracker_;
+  base::PassKey<StorageRestoreOrchestrator> passkey_;
+};
+
 // StorageRestoreOrchestrator implementation.
 StorageRestoreOrchestrator::StorageRestoreOrchestrator(
     TabStripCollection* collection,
@@ -111,8 +146,7 @@ StorageRestoreOrchestrator::StorageRestoreOrchestrator(
   // This is required to save the unique collections that do not emit observable
   // events on creation.
   if (tracker->HasNothingToAssociate()) {
-    StorageCollectionSynchronizer synchronizer(collection_, service_);
-    synchronizer.FullSave();
+    SaveStructureSnapshot(/*clear_unused_nodes=*/false);
   } else {
     tracker->AssociateCollection(collection_);
     PreRestoreChangesCrawler crawler(
@@ -138,61 +172,17 @@ StorageRestoreOrchestrator::~StorageRestoreOrchestrator() {
   }
 }
 
-void StorageRestoreOrchestrator::OnSaveChildTab(
-    const TabCollection::NodeHandle& handle,
-    bool was_inserted) {
-  if (!std::holds_alternative<TabHandle>(handle)) {
-    return;
-  }
-  const TabInterface* tab = std::get<TabHandle>(handle).Get();
-  const TabCollection* parent = tab->GetParentCollection();
-  if (!parent) {
-    return;
-  }
-
-  RestoreEntityTracker* tracker = loaded_data_->GetTracker();
-  if (was_inserted && tracker->AssociateTab(tab)) {
-    TabCollectionHandle parent_handle = parent->GetHandle();
-    DCHECK(tracker->HasCollectionBeenAssociated(parent_handle));
-  } else {
-    // Nodes not previously persisted will be marked as divergent.
-    service_->Save(tab);
-  }
-
-  service_->SaveDivergentChildren(parent,
-                                  base::PassKey<StorageRestoreOrchestrator>());
-}
-
-void StorageRestoreOrchestrator::OnSaveChildCollection(
-    const TabCollection::NodeHandle& handle,
-    bool was_inserted) {
-  if (!std::holds_alternative<TabCollection::Handle>(handle)) {
-    return;
-  }
-
-  TabCollection::Handle collection_handle =
-      std::get<TabCollection::Handle>(handle);
-  const TabCollection* collection = collection_handle.Get();
-  const TabCollection* parent = collection->GetParentCollection();
-  if (!parent) {
-    return;
-  }
-
-  RestoreEntityTracker* tracker = loaded_data_->GetTracker();
-  if (was_inserted && tracker->AssociateCollection(collection)) {
-    TabCollectionHandle parent_handle = parent->GetHandle();
-    DCHECK(tracker->HasCollectionBeenAssociated(parent_handle));
-  } else {
-    // Nodes not previously persisted will be marked as divergent.
-    service_->Save(collection);
-  }
-
-  service_->SaveDivergentChildren(parent,
-                                  base::PassKey<StorageRestoreOrchestrator>());
+void StorageRestoreOrchestrator::SetSynchronizer(
+    StorageCollectionSynchronizer* synchronizer) {
+  synchronizer_ = synchronizer;
 }
 
 void StorageRestoreOrchestrator::OnNodeRejected(StorageId node) {
   service_->Remove(node);
+  if (synchronizer_) {
+    synchronizer_->SaveStructureSnapshot(/*clear_unused_nodes=*/false,
+                                         base::NullCallback());
+  }
 }
 
 void StorageRestoreOrchestrator::OnRestoreCancelled() {
@@ -203,49 +193,57 @@ void StorageRestoreOrchestrator::OnChildrenAdded(
     const TabCollection::Position& position,
     const TabCollectionNodes& handles,
     bool insert_from_detached) {
-  // Associating a tab also associates its ancestors.
-  for (const auto& handle : handles) {
-    OnSaveChildTab(handle, /*was_inserted=*/true);
-  }
-
-  // Any collection not already associated by the tab-filtered pass is new and
-  // must be saved.
-  for (const auto& handle : handles) {
-    OnSaveChildCollection(handle, /*was_inserted=*/true);
+  if (synchronizer_) {
+    synchronizer_->SaveStructureSnapshot(/*clear_unused_nodes=*/false,
+                                         base::NullCallback());
   }
 }
 
 void StorageRestoreOrchestrator::OnChildrenRemoved(
     const TabCollection::Position& position,
     const TabCollectionNodes& handles) {
-  // Cannot remove without adding first, so we can assume that these nodes are
-  // already associated.
+  auto batch = service_->CreateScopedBatch();
+  RestoreEntityTracker* tracker = loaded_data_->GetTracker();
+  NodeHashCache* hash_cache =
+      synchronizer_ ? &synchronizer_->hash_cache() : nullptr;
   for (const auto& handle : handles) {
     if (std::holds_alternative<TabCollection::Handle>(handle)) {
-      service_->Remove(std::get<TabCollection::Handle>(handle).Get());
+      const TabCollection* collection =
+          std::get<TabCollection::Handle>(handle).Get();
+      tracker->AssociateCollection(collection);
+      CollectionStorageObserver::ClearSubTree(collection, service_, hash_cache);
     } else if (std::holds_alternative<TabHandle>(handle)) {
-      service_->Remove(std::get<TabHandle>(handle).Get());
+      const TabInterface* tab = std::get<TabHandle>(handle).Get();
+      tracker->AssociateTab(tab);
+      service_->Remove(tab);
     }
   }
-  service_->SaveDivergentChildren(position.parent_handle.Get(),
-                                  base::PassKey<StorageRestoreOrchestrator>());
+  if (synchronizer_) {
+    synchronizer_->SaveStructureSnapshot(/*clear_unused_nodes=*/false,
+                                         base::NullCallback());
+  }
 }
 
 void StorageRestoreOrchestrator::OnChildMoved(
     const TabCollection::Position& to_position,
     const NodeData& node_data) {
-  service_->SaveDivergentChildren(to_position.parent_handle.Get(),
-                                  base::PassKey<StorageRestoreOrchestrator>());
-  service_->SaveDivergentChildren(node_data.position.parent_handle.Get(),
-                                  base::PassKey<StorageRestoreOrchestrator>());
+  if (synchronizer_) {
+    synchronizer_->SaveStructureSnapshot(/*clear_unused_nodes=*/false,
+                                         base::NullCallback());
+  }
 }
 
-void StorageRestoreOrchestrator::SaveChildNodeOnly(TabCollectionNodeHandle handle) {
-  if (std::holds_alternative<TabHandle>(handle)) {
-    OnSaveChildTab(handle, /*was_inserted=*/false);
-  } else {
-    OnSaveChildCollection(handle, /*was_inserted=*/false);
+void StorageRestoreOrchestrator::SaveStructureSnapshot(
+    bool clear_unused_nodes) {
+  CHECK(!clear_unused_nodes, base::NotFatalUntil::M163);
+  if (is_restore_cancelled_) {
+    return;
   }
+  auto batch = service_->CreateScopedBatch();
+  RestoreStructureSnapshotCrawler crawler(
+      service_, loaded_data_->GetTracker(),
+      base::PassKey<StorageRestoreOrchestrator>());
+  crawler.ProcessCollection(collection_);
 }
 
 }  // namespace tabs

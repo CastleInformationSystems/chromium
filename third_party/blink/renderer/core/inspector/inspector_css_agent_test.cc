@@ -8,6 +8,7 @@
 
 #include "third_party/blink/renderer/core/css/css_function_rule.h"
 #include "third_party/blink/renderer/core/css/css_property_names.h"
+#include "third_party/blink/renderer/core/css/css_style_declaration.h"
 #include "third_party/blink/renderer/core/css/css_style_rule.h"
 #include "third_party/blink/renderer/core/css/css_test_helpers.h"
 #include "third_party/blink/renderer/core/css/properties/css_property.h"
@@ -15,14 +16,17 @@
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/inspector/inspected_frames.h"
 #include "third_party/blink/renderer/core/inspector/inspector_dom_agent.h"
 #include "third_party/blink/renderer/core/inspector/inspector_network_agent.h"
 #include "third_party/blink/renderer/core/inspector/inspector_resource_container.h"
 #include "third_party/blink/renderer/core/inspector/inspector_resource_content_loader.h"
 #include "third_party/blink/renderer/core/inspector/inspector_style_resolver.h"
+#include "third_party/blink/renderer/core/inspector/inspector_style_sheet.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 
 namespace blink {
@@ -62,13 +66,13 @@ class InspectorCSSAgentTest : public PageTestBase {
     LocalFrame* frame = GetDocument().GetFrame();
     InspectedFrames* inspected_frames =
         MakeGarbageCollected<InspectedFrames>(frame);
+    auto* dom_agent = MakeGarbageCollected<InspectorDOMAgent>(
+        GetDocument().GetExecutionContext()->GetIsolate(), inspected_frames);
+    dom_agent->FrameDocumentUpdated(frame);
     InspectorCSSAgent* agent = MakeGarbageCollected<InspectorCSSAgent>(
-        MakeGarbageCollected<InspectorDOMAgent>(
-            GetDocument().GetExecutionContext()->GetIsolate(), inspected_frames,
-            nullptr),
-        inspected_frames,
+        dom_agent, inspected_frames,
         MakeGarbageCollected<InspectorNetworkAgent>(inspected_frames, nullptr,
-                                                    nullptr),
+                                                    /*client_is_trusted=*/true),
         MakeGarbageCollected<InspectorResourceContentLoader>(
             GetDocument().GetFrame()),
         MakeGarbageCollected<InspectorResourceContainer>(inspected_frames));
@@ -76,10 +80,9 @@ class InspectorCSSAgentTest : public PageTestBase {
     return agent;
   }
 
-  using FontAtRules =
-      std::unique_ptr<protocol::Array<protocol::CSS::CSSAtRule>>;
-  FontAtRules CollectFontAtRules(const char* selector,
-                                 std::vector<PseudoId> pseudo_ids) {
+  using AtRules = std::unique_ptr<protocol::Array<protocol::CSS::CSSAtRule>>;
+  AtRules CollectFontAtRules(const char* selector,
+                             std::vector<PseudoId> pseudo_ids) {
     Element* e = GetDocument().querySelector(AtomicString(selector),
                                              ASSERT_NO_EXCEPTION);
     CHECK(e);
@@ -92,8 +95,15 @@ class InspectorCSSAgentTest : public PageTestBase {
     return CreateInspectorCSSAgent()->FontAtRulesForNodes(elements);
   }
 
-  FontAtRules CollectFontAtRules(const char* selector) {
+  AtRules CollectFontAtRules(const char* selector) {
     return CollectFontAtRules(selector, {});
+  }
+
+  AtRules CollectCounterAtRules(const char* selector) {
+    Element* e = GetDocument().querySelector(AtomicString(selector),
+                                             ASSERT_NO_EXCEPTION);
+    CHECK(e);
+    return CreateInspectorCSSAgent()->CounterAtRulesForElement(e);
   }
 
   CSSStyleRule* GetSingleNestedStyleRule(TreeScope* tree_scope) {
@@ -101,7 +111,7 @@ class InspectorCSSAgentTest : public PageTestBase {
     StyleSheet* sheet = tree_scope->StyleSheets().item(0);
     CHECK(sheet->IsCSSStyleSheet());
     CSSRuleList* css_rules =
-        DynamicTo<CSSStyleSheet>(sheet)->cssRules(ASSERT_NO_EXCEPTION);
+        To<CSSStyleSheet>(*sheet).cssRules(ASSERT_NO_EXCEPTION);
     CHECK_EQ(css_rules->length(), 1);
     CSSRule* rule = css_rules->item(0);
     return DynamicTo<CSSStyleRule>(rule);
@@ -175,6 +185,14 @@ class InspectorCSSAgentTest : public PageTestBase {
         *document, "<length-percentage>", value_str);
     return InspectorCSSAgent::ResolvePercentagesValues(element, property_name,
                                                        value, value_str);
+  }
+
+  std::unique_ptr<protocol::Array<protocol::CSS::RuleUsage>>
+  StopRuleUsageTracking(InspectorCSSAgent* agent) {
+    agent->UpdateActiveStyleSheets(&GetDocument());
+    std::unique_ptr<protocol::Array<protocol::CSS::RuleUsage>> result;
+    agent->stopRuleUsageTracking(&result);
+    return result;
   }
 };
 
@@ -462,7 +480,7 @@ TEST_F(InspectorCSSAgentTest, SameFunctionNamesAcrossShadows) {
       function_rules = CollectReferencedFunctionRules("#host");
   EXPECT_EQ(3u, function_rules.size());
 
-  Element* host = GetDocument().getElementById(AtomicString("host"));
+  Element* host = GetElementById("host");
   ASSERT_TRUE(host);
   const TreeScope* document_scope = &GetDocument();
   const TreeScope* inner_scope = host->GetShadowRoot();
@@ -494,17 +512,17 @@ TEST_F(InspectorCSSAgentTest, GetFontFaceRule) {
   GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
     <style>
       @font-face {
-        font-family: Bixa;
-        src: local(Bixa);
+        font-family: ExampleFontForTest;
+        src: url(//nonexistent.ttf);
       }
       #e {
-        font-family: Bixa;
+        font-family: ExampleFontForTest;
       }
     </style>
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -515,19 +533,19 @@ TEST_F(InspectorCSSAgentTest, GetFontFaceRule) {
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(0)->getName(),
             "font-family");
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(0)->getValue(),
-            "Bixa");
+            "ExampleFontForTest");
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(1)->getName(),
             "src");
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(1)->getValue(),
-            "local(Bixa)");
+            "url(//nonexistent.ttf)");
 }
 
 TEST_F(InspectorCSSAgentTest, GetFontFaceRuleNoMatch) {
   GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
     <style>
       @font-face {
-        font-family: Bixa;
-        src: local(Bixa);
+        font-family: ExampleFontForTest;
+        src: url(//nonexistent.ttf);
       }
       #e {
         font-family: Papyrus;
@@ -536,7 +554,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFaceRuleNoMatch) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(0u, rules->size());
 }
@@ -545,25 +563,25 @@ TEST_F(InspectorCSSAgentTest, GetFontFaceRuleFromPseudoElement) {
   GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
     <style>
       @font-face {
-        font-family: Bixa;
-        src: local(Bixa);
+        font-family: ExampleFontForTest;
+        src: url(//nonexistent.ttf);
       }
       #e {
         font-family: Papyrus;
       }
       #e::before {
         content: "before";
-        font-family: Bixa;
+        font-family: ExampleFontForTest;
       }
       #e::after {
         content: "after";
-        font-family: Bixa;
+        font-family: ExampleFontForTest;
       }
     </style>
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules(
+  AtRules rules = CollectFontAtRules(
       "#e", {PseudoId::kPseudoIdBefore, PseudoId::kPseudoIdAfter});
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
@@ -575,11 +593,11 @@ TEST_F(InspectorCSSAgentTest, GetFontFaceRuleFromPseudoElement) {
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(0)->getName(),
             "font-family");
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(0)->getValue(),
-            "Bixa");
+            "ExampleFontForTest");
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(1)->getName(),
             "src");
   EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(1)->getValue(),
-            "local(Bixa)");
+            "url(//nonexistent.ttf)");
 }
 
 TEST_F(InspectorCSSAgentTest, GetFontPaletteValuesRule) {
@@ -597,7 +615,7 @@ TEST_F(InspectorCSSAgentTest, GetFontPaletteValuesRule) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -618,6 +636,150 @@ TEST_F(InspectorCSSAgentTest, GetFontPaletteValuesRule) {
             "0 red");
 }
 
+TEST_F(InspectorCSSAgentTest, GetCounterStyleRuleSimple) {
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      @counter-style --my-style {
+        system: cyclic;
+        symbols: 'a' 'b' 'c';
+      }
+      #e {
+        display: list-item;
+        list-style-type: --my-style;
+      }
+    </style>
+    <div id=e></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  AtRules rules = CollectCounterAtRules("#e");
+  EXPECT_TRUE(rules);
+  EXPECT_EQ(1u, rules->size());
+  EXPECT_EQ(rules->at(0)->getType(),
+            protocol::CSS::CSSAtRule::TypeEnum::CounterStyle);
+  EXPECT_TRUE(rules->at(0)->getName());
+  EXPECT_EQ(rules->at(0)->getName()->getText(), "--my-style");
+  EXPECT_GE(rules->at(0)->getStyle()->getCssProperties()->size(), 2u);
+  EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(0)->getName(),
+            "system");
+  EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(0)->getValue(),
+            "cyclic");
+  EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(1)->getName(),
+            "symbols");
+  EXPECT_EQ(rules->at(0)->getStyle()->getCssProperties()->at(1)->getValue(),
+            "'a' 'b' 'c'");
+}
+
+TEST_F(InspectorCSSAgentTest, GetCounterStyleRuleTwoFallbacks) {
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      @counter-style style-b {
+        system: cyclic;
+        symbols: 'x' 'y';
+      }
+      @counter-style style-a {
+        system: cyclic;
+        symbols: 'a' 'b';
+        fallback: style-b;
+      }
+      #e {
+        display: list-item;
+        list-style-type: style-a;
+      }
+    </style>
+    <div id=e></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  AtRules rules = CollectCounterAtRules("#e");
+  EXPECT_TRUE(rules);
+  EXPECT_EQ(2u, rules->size());
+  EXPECT_EQ(rules->at(0)->getName()->getText(), "style-a");
+  EXPECT_EQ(rules->at(1)->getName()->getText(), "style-b");
+}
+
+TEST_F(InspectorCSSAgentTest, GetCounterStyleRuleCycle) {
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      @counter-style --my-style {
+        system: cyclic;
+        symbols: 'a' 'b';
+        fallback: --my-style;
+      }
+      #e {
+        display: list-item;
+        list-style-type: --my-style;
+      }
+    </style>
+    <div id=e></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  AtRules rules = CollectCounterAtRules("#e");
+  EXPECT_TRUE(rules);
+  EXPECT_EQ(1u, rules->size());
+  EXPECT_EQ(rules->at(0)->getName()->getText(), "--my-style");
+}
+
+TEST_F(InspectorCSSAgentTest, GetCounterStyleRuleNonExistentFallback) {
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      @counter-style --my-style {
+        system: cyclic;
+        symbols: 'a' 'b';
+        fallback: --non-existent-style;
+      }
+      #e {
+        display: list-item;
+        list-style-type: --my-style;
+      }
+    </style>
+    <div id=e></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  AtRules rules = CollectCounterAtRules("#e");
+  EXPECT_TRUE(rules);
+  EXPECT_EQ(1u, rules->size());
+  EXPECT_EQ(rules->at(0)->getName()->getText(), "--my-style");
+}
+
+TEST_F(InspectorCSSAgentTest, GetCounterStyleRuleBuiltInFallback) {
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      @counter-style --my-style {
+        system: cyclic;
+        symbols: 'a' 'b';
+        fallback: decimal;
+      }
+      #e {
+        display: list-item;
+        list-style-type: --my-style;
+      }
+    </style>
+    <div id=e></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  AtRules rules = CollectCounterAtRules("#e");
+  EXPECT_TRUE(rules);
+  EXPECT_EQ(1u, rules->size());
+  EXPECT_EQ(rules->at(0)->getName()->getText(), "--my-style");
+}
+
+TEST_F(InspectorCSSAgentTest, GetCounterStyleRuleSymbolsFunctionHasNoAtRule) {
+  ScopedCSSCounterStyleSymbolsFunctionForTest scoped_feature(true);
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #e {
+        display: list-item;
+        list-style-type: symbols('a' 'b' 'c');
+      }
+    </style>
+    <div id=e></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  // An anonymous symbols() counter style has no name, so there is no
+  // corresponding @counter-style at-rule to report to DevTools.
+  AtRules rules = CollectCounterAtRules("#e");
+  EXPECT_FALSE(rules);
+}
+
 TEST_F(InspectorCSSAgentTest, GetFontPaletteValuesRuleNoMatchPalette) {
   GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
     <style>
@@ -633,7 +795,7 @@ TEST_F(InspectorCSSAgentTest, GetFontPaletteValuesRuleNoMatchPalette) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(0u, rules->size());
 }
@@ -653,7 +815,7 @@ TEST_F(InspectorCSSAgentTest, GetFontPaletteValuesRuleNoMatchFont) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(0u, rules->size());
 }
@@ -680,7 +842,7 @@ TEST_F(InspectorCSSAgentTest, GetFontPaletteValuesRuleFromPseudoElement) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules(
+  AtRules rules = CollectFontAtRules(
       "#e", {PseudoId::kPseudoIdBefore, PseudoId::kPseudoIdAfter});
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
@@ -718,7 +880,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleSwash) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -750,7 +912,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleNoMatchFont) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(0u, rules->size());
 }
@@ -771,7 +933,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleNoMatchFeature) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(0u, rules->size());
 }
@@ -792,7 +954,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleAnnotation) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -818,7 +980,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleOrnaments) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -844,7 +1006,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleStylistic) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -870,7 +1032,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleStyleset) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -896,7 +1058,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleCharacterVariant) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -922,7 +1084,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleMultipleFamilies) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(1u, rules->size());
   EXPECT_EQ(rules->at(0)->getType(),
@@ -961,7 +1123,7 @@ TEST_F(InspectorCSSAgentTest, GetFontFeatureValuesRuleMultipleFeatures) {
     <div id=e></div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  FontAtRules rules = CollectFontAtRules("#e");
+  AtRules rules = CollectFontAtRules("#e");
   EXPECT_TRUE(rules);
   EXPECT_EQ(3u, rules->size());
   for (int i = 0; i < 3; ++i) {
@@ -1434,6 +1596,60 @@ TEST_F(InspectorCSSAgentTest, ResolvePercentagesDisplayTable) {
   EXPECT_EQ(
       InspectorResolvePercentageValues(element, CSSPropertyID::kHeight, value),
       value);
+}
+
+TEST_F(InspectorCSSAgentTest, TakeCoverageDeltaNestedStyleRules) {
+  InspectorCSSAgent* agent = CreateInspectorCSSAgent();
+  agent->SetCoverageEnabled(true);
+
+  String css = R"CSS(#parent1 {
+  color: red;
+  .unused { color: yellow; }
+  .used1 { color: blue; }
+  .used2 { color: green; }
+  font-size: 12px;
+}
+#parent2 {
+  .unused { color: pink; }
+  .used { color: cyan; }
+})CSS";
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes("<style>" + css +
+                                                        R"HTML(</style>
+    <div id="parent1">
+      <span class="used1"></span>
+      <span class="used2"></span>
+    </div>
+    <div id="parent2">
+      <span class="used"></span>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  std::unique_ptr<protocol::Array<protocol::CSS::RuleUsage>> coverage =
+      StopRuleUsageTracking(agent);
+  ASSERT_TRUE(coverage);
+
+  std::vector<std::pair<int, int>> ranges;
+  for (const std::unique_ptr<protocol::CSS::RuleUsage>& rule : *coverage) {
+    EXPECT_TRUE(rule->getUsed());
+    ranges.emplace_back(rule->getStartOffset(), rule->getEndOffset());
+  }
+  std::sort(ranges.begin(), ranges.end());
+
+  Vector<String> used_rule_texts;
+  for (const auto& [start, end] : ranges) {
+    used_rule_texts.push_back(css.substr(start, end - start));
+  }
+
+  Vector<String> expected = {
+      "#parent1 {\n  color: red;",
+      ".used1 { color: blue; }",
+      ".used2 { color: green; }",
+      "font-size: 12px;",
+      "#parent2 ",
+      ".used { color: cyan; }",
+  };
+  EXPECT_EQ(used_rule_texts, expected);
 }
 
 }  // namespace blink

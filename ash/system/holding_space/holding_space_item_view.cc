@@ -27,6 +27,7 @@
 #include "ui/base/dragdrop/os_exchange_data.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_palette.h"
@@ -52,7 +53,7 @@ namespace {
 DEFINE_UI_CLASS_PROPERTY_KEY(bool, kIsHoldingSpaceItemViewProperty, false)
 
 // Appearance.
-constexpr size_t kCheckmarkBackgroundSize = 18;
+constexpr int kCheckmarkBackgroundSize = 18;
 
 // Helpers ---------------------------------------------------------------------
 
@@ -289,8 +290,8 @@ void HoldingSpaceItemView::StartDrag(const ui::LocatedEvent& event,
 
   gfx::Point widget_location(event.location());
   views::View::ConvertPointToWidget(this, &widget_location);
-  widget->RunShellDrag(this, std::move(data), widget_location, drag_operations,
-                       source);
+  widget->RunDragDropLoop(this, std::move(data), widget_location,
+                          drag_operations, source);
 }
 
 void HoldingSpaceItemView::SetSelected(bool selected) {
@@ -306,15 +307,16 @@ void HoldingSpaceItemView::SetSelected(bool selected) {
   OnSelectionUiChanged();
 }
 
-views::Builder<views::ImageView>
-HoldingSpaceItemView::CreateCheckmarkBuilder() {
+views::Builder<views::ImageView> HoldingSpaceItemView::CreateCheckmarkBuilder(
+    int container_size) {
   DCHECK(!checkmark_);
   auto checkmark = views::Builder<views::ImageView>();
   checkmark.CopyAddressTo(&checkmark_)
       .SetID(kHoldingSpaceItemCheckmarkId)
       .SetVisible(selected())
-      .SetBackground(holding_space_util::CreateCircleBackground(
-          ui::kColorAshFocusRing, kCheckmarkBackgroundSize))
+      .SetBackground(views::CreatePillBackground(
+          ui::kColorAshFocusRing,
+          gfx::Insets((container_size - kCheckmarkBackgroundSize) / 2)))
       .SetImage(ui::ImageModel::FromVectorIcon(
           kCheckIcon, kColorAshCheckmarkIconColor, kHoldingSpaceIconSize));
   return checkmark;
@@ -360,7 +362,7 @@ views::Builder<views::View> HoldingSpaceItemView::CreatePrimaryActionBuilder(
               .SetID(kHoldingSpaceItemPinButtonId)
               .SetBackground(
                   apply_accent_colors
-                      ? holding_space_util::CreateCircleBackground(
+                      ? views::CreatePillBackground(
                             cros_tokens::kCrosSysSystemPrimaryContainer)
                       : nullptr)
               .SetCallback(base::BindRepeating(
@@ -370,7 +372,9 @@ views::Builder<views::View> HoldingSpaceItemView::CreatePrimaryActionBuilder(
               .SetImageModel(
                   views::Button::STATE_NORMAL,
                   ui::ImageModel::FromVectorIcon(
-                      views::kUnpinIcon,
+                      ::features::IsRoundedIconsEnabled()
+                          ? views::kKeepFilledIcon
+                          : views::kUnpinOldIcon,
                       apply_accent_colors
                           ? static_cast<ui::ColorId>(
                                 cros_tokens::kCrosSysSystemOnPrimaryContainer)
@@ -382,9 +386,10 @@ views::Builder<views::View> HoldingSpaceItemView::CreatePrimaryActionBuilder(
                       : nullptr)
               .SetToggledImageModel(
                   views::Button::STATE_NORMAL,
-                  ui::ImageModel::FromVectorIcon(views::kPinIcon,
-                                                 kColorAshButtonIconColor,
-                                                 kHoldingSpaceIconSize))
+                  ui::ImageModel::FromVectorIcon(
+                      ::features::IsRoundedIconsEnabled() ? views::kKeepIcon
+                                                          : views::kPinOldIcon,
+                      kColorAshButtonIconColor, kHoldingSpaceIconSize))
               .SetImageHorizontalAlignment(HorizontalAlignment::ALIGN_CENTER)
               .SetImageVerticalAlignment(VerticalAlignment::ALIGN_MIDDLE)
               .SetPreferredSize(preferred_size)

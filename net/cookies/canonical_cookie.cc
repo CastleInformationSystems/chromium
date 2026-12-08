@@ -50,6 +50,7 @@
 #include <tuple>
 #include <utility>
 
+#include "base/byte_size.h"
 #include "base/check_is_test.h"
 #include "base/compiler_specific.h"
 #include "base/dcheck_is_on.h"
@@ -82,9 +83,6 @@ using base::Time;
 namespace net {
 
 namespace {
-
-static constexpr int kMinutesInTwelveHours = 12 * 60;
-static constexpr int kMinutesInTwentyFourHours = 24 * 60;
 
 std::string_view CanonicalCookieFromStorageCallSiteToString(
     CanonicalCookieFromStorageCallSite call_site) {
@@ -142,6 +140,19 @@ void AppendCookieLineEntry(const CanonicalCookie& cookie,
 CookieSameSiteForMetrics CookieSameSiteToCookieSameSiteForMetrics(
     CookieSameSite enum_in) {
   return static_cast<CookieSameSiteForMetrics>((static_cast<int>(enum_in) + 1));
+}
+
+bool ShouldEncryptCookieValue(bool secure, bool httponly) {
+  if (secure) {
+    // No need to check the feature: cookie is always encrypted.
+    return true;
+  }
+  if (!base::FeatureList::IsEnabled(
+          features::kCookieProcessBoundEncryptOnlyImportant)) {
+    // Without the feature, all cookies are encrypted.
+    return true;
+  }
+  return httponly && features::kCookieProcessBoundEncryptHttpOnly.Get();
 }
 
 }  // namespace
@@ -208,7 +219,9 @@ CanonicalCookie::CanonicalCookie(
                  std::move(partition_key),
                  source_scheme,
                  source_port),
-      value_(std::move(value)),
+      value_(crypto::ProcessBoundString(
+          std::move(value),
+          ShouldEncryptCookieValue(secure, httponly))),
       expiry_date_(expiration),
       last_access_date_(last_access),
       last_update_date_(last_update),
@@ -261,47 +274,6 @@ Time CanonicalCookie::ParseExpiration(const ParsedCookie& pc,
     return Time();
   }
   Time adjusted_expiry = parsed_expiry + (current - server_time);
-
-  static base::MetricsSubSampler metrics_subsampler;
-  if (metrics_subsampler.ShouldSample(kHistogramSampleProbability)) {
-    // Record metrics related to prevalence of clock skew.
-    base::TimeDelta clock_skew = (current - server_time);
-    // Record the magnitude (absolute value) of the skew in minutes.
-    int clock_skew_magnitude = clock_skew.magnitude().InMinutes();
-    // Determine the new expiry with clock skew factored in.
-    if (clock_skew.is_positive() || clock_skew.is_zero()) {
-      base::UmaHistogramCustomCounts("Cookie.ClockSkew.AddMinutes.Subsampled",
-                                     clock_skew_magnitude, 1,
-                                     kMinutesInTwelveHours, 100);
-      base::UmaHistogramCustomCounts(
-          "Cookie.ClockSkew.AddMinutes12To24Hours.Subsampled",
-          clock_skew_magnitude, kMinutesInTwelveHours,
-          kMinutesInTwentyFourHours, 100);
-      // Also record the range of minutes added that allowed the cookie to
-      // avoid expiring immediately.
-      if (parsed_expiry <= Time::Now() && adjusted_expiry > Time::Now()) {
-        base::UmaHistogramCustomCounts(
-            "Cookie.ClockSkew.WithoutAddMinutesExpires.Subsampled",
-            clock_skew_magnitude, 1, kMinutesInTwentyFourHours, 100);
-      }
-    } else if (clock_skew.is_negative()) {
-      // These histograms only support positive numbers, so negative skews
-      // will be converted to positive (via magnitude) before recording.
-      base::UmaHistogramCustomCounts(
-          "Cookie.ClockSkew.SubtractMinutes.Subsampled", clock_skew_magnitude,
-          1, kMinutesInTwelveHours, 100);
-      base::UmaHistogramCustomCounts(
-          "Cookie.ClockSkew.SubtractMinutes12To24Hours.Subsampled",
-          clock_skew_magnitude, kMinutesInTwelveHours,
-          kMinutesInTwentyFourHours, 100);
-    }
-    // Record if we were going to expire the cookie before we added the clock
-    // skew.
-    base::UmaHistogramBoolean(
-        "Cookie.ClockSkew.ExpiredWithoutSkew.Subsampled",
-        parsed_expiry <= Time::Now() && adjusted_expiry > Time::Now());
-  }
-
   return adjusted_expiry;
 }
 
@@ -364,9 +336,8 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
 
   ParsedCookie parsed_cookie(cookie_line, status);
 
-  static base::MetricsSubSampler metrics_subsampler;
   bool collect_metrics =
-      metrics_subsampler.ShouldSample(kHistogramSampleProbability);
+      base::ShouldRecordSubsampledMetric(kHistogramSampleProbability);
 
   if (collect_metrics) {
     // We record this metric before checking validity because the presence of an
@@ -400,6 +371,13 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
   if (parsed_cookie.Name().empty()) {
     UMA_HISTOGRAM_BOOLEAN("Cookie.Parse.EmptyNameAmbiguousValue",
                           parsed_cookie.Value().contains('='));
+
+    if (base::FeatureList::IsEnabled(
+            net::features::kCookieParseRejectEmptyNameAmbiguous) &&
+        parsed_cookie.Value().contains('=')) {
+      status->AddExclusionReason(CookieInclusionStatus::ExclusionReason::
+                                     EXCLUDE_AMBIGUOUS_SERIALIZATION);
+    }
   }
 
   std::optional<std::string> cookie_domain =
@@ -512,24 +490,22 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
   cookie_expires =
       ValidateAndAdjustExpiryDate(cookie_expires, creation_time, source_scheme);
 
-  auto cc = std::make_unique<CanonicalCookie>(
-      base::PassKey<CanonicalCookie>(), parsed_cookie.Name(),
-      parsed_cookie.Value(), std::move(cookie_domain).value_or(std::string()),
-      std::move(cookie_path), creation_time, cookie_expires, creation_time,
-      /*last_update=*/base::Time::Now(), parsed_cookie.IsSecure(),
-      parsed_cookie.IsHttpOnly(), samesite, parsed_cookie.Priority(),
-      cookie_partition_key, source_scheme, source_port, source_type);
-
   // Check if name or value contains any non-ascii values, exclude if they do.
   if (base::FeatureList::IsEnabled(features::kDisallowNonAsciiCookies)) {
-    if (!base::IsStringASCII(cc->Name()) || !base::IsStringASCII(cc->Value())) {
+    if (!base::IsStringASCII(parsed_cookie.Name()) ||
+        !base::IsStringASCII(parsed_cookie.Value())) {
       status->AddExclusionReason(
           CookieInclusionStatus::ExclusionReason::EXCLUDE_DISALLOWED_CHARACTER);
     }
   }
 
   // TODO(chlily): Log metrics.
-  if (!cc->IsCanonical()) {
+  if (!IsCanonical(parsed_cookie.Name(), parsed_cookie.Value(),
+                   cookie_domain.value_or(std::string()), cookie_path,
+                   creation_time, cookie_expires,
+                   /*last_access_date=*/creation_time, parsed_cookie.IsSecure(),
+                   parsed_cookie.IsHttpOnly(), cookie_partition_key,
+                   source_scheme)) {
     status->AddExclusionReason(
         net::CookieInclusionStatus::ExclusionReason::EXCLUDE_FAILURE_TO_STORE);
     return nullptr;
@@ -557,9 +533,9 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
     // These metrics capture whether or not a cookie has a Non-ASCII character
     // in it, except if kDisallowNonAsciiCookies is enabled.
     base::UmaHistogramBoolean("Cookie.HasNonASCII.Name.Subsampled",
-                              !base::IsStringASCII(cc->Name()));
+                              !base::IsStringASCII(parsed_cookie.Name()));
     base::UmaHistogramBoolean("Cookie.HasNonASCII.Value.Subsampled",
-                              !base::IsStringASCII(cc->Value()));
+                              !base::IsStringASCII(parsed_cookie.Value()));
 
     // Check for "__" prefixed names, excluding the cookie prefixes.
     bool name_prefixed_with_underscores =
@@ -570,7 +546,13 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
                               name_prefixed_with_underscores);
   }
 
-  return cc;
+  return std::make_unique<CanonicalCookie>(
+      base::PassKey<CanonicalCookie>(), parsed_cookie.Name(),
+      parsed_cookie.Value(), std::move(cookie_domain).value_or(std::string()),
+      std::move(cookie_path), creation_time, cookie_expires, creation_time,
+      /*last_update=*/base::Time::Now(), parsed_cookie.IsSecure(),
+      parsed_cookie.IsHttpOnly(), samesite, parsed_cookie.Priority(),
+      cookie_partition_key, source_scheme, source_port, source_type);
 }
 
 // static
@@ -741,6 +723,14 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::CreateSanitizedCookie(
         net::CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX);
   }
 
+  if (name.empty() &&
+      base::FeatureList::IsEnabled(
+          features::kCookieParseRejectEmptyNameAmbiguous) &&
+      value.contains('=')) {
+    status->AddExclusionReason(CookieInclusionStatus::ExclusionReason::
+                                   EXCLUDE_AMBIGUOUS_SERIALIZATION);
+  }
+
   if (!cookie_util::IsCookiePartitionedValid(url, secure, partition_key)) {
     status->AddExclusionReason(net::CookieInclusionStatus::ExclusionReason::
                                    EXCLUDE_INVALID_PARTITIONED);
@@ -790,6 +780,30 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::FromStorage(
     int source_port,
     CookieSourceType source_type,
     CanonicalCookieFromStorageCallSite call_site) {
+  if (!IsCanonicalForFromStorage(name, value, domain, path, creation,
+                                 last_access, secure, httponly,
+                                 partition_key)) {
+    return nullptr;
+  }
+
+  // This will help capture the number of times a cookie is canonical but does
+  // not have a valid name+value size length
+  bool valid_cookie_name_value_pair =
+      ParsedCookie::IsValidCookieNameValuePair(name, value);
+  // For this iOS code path, previous metrics have shown that
+  // `ParsedCookie::IsValidCookieNameValuePair` always returns true, so no
+  // need to record metrics for this code path (and we can begin enforcing the
+  // behavior we want which is to incorporate the new check into the
+  // "is canonical" check).
+  if (call_site == CanonicalCookieFromStorageCallSite::kIosSystemCookieUtil) {
+    if (!valid_cookie_name_value_pair) {
+      return nullptr;
+    }
+  } else {
+    MaybeRecordFromStorageWithValidLengthHistogram(
+        call_site, valid_cookie_name_value_pair);
+  }
+
   // We check source_port here because it could have concievably been
   // corrupted and changed to out of range. Eventually this would be caught by
   // IsCanonical*() but since the source_port is only used by metrics so far
@@ -798,34 +812,11 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::FromStorage(
   // TODO(crbug.com/40165805)
   int validated_port = CookieBase::ValidateAndAdjustSourcePort(source_port);
 
-  auto cc = std::make_unique<CanonicalCookie>(
+  return std::make_unique<CanonicalCookie>(
       base::PassKey<CanonicalCookie>(), std::move(name), std::move(value),
       std::move(domain), std::move(path), creation, expiration, last_access,
-      last_update, secure, httponly, same_site, priority, partition_key,
-      source_scheme, validated_port, source_type);
-
-  if (cc->IsCanonicalForFromStorage()) {
-    // This will help capture the number of times a cookie is canonical but does
-    // not have a valid name+value size length
-    bool valid_cookie_name_value_pair =
-        ParsedCookie::IsValidCookieNameValuePair(cc->Name(), cc->Value());
-    // For this iOS code path, previous metrics have shown that
-    // `ParsedCookie::IsValidCookieNameValuePair` always returns true, so no
-    // need to record metrics for this code path (and we can begin enforcing the
-    // behavior we want which is to incorporate the new check into the
-    // "is canonical" check).
-    if (call_site == CanonicalCookieFromStorageCallSite::kIosSystemCookieUtil) {
-      if (valid_cookie_name_value_pair) {
-        return cc;
-      }
-      return nullptr;
-    }
-    MaybeRecordFromStorageWithValidLengthHistogram(
-        call_site, valid_cookie_name_value_pair);
-  } else {
-    return nullptr;
-  }
-  return cc;
+      last_update, secure, httponly, same_site, priority,
+      std::move(partition_key), source_scheme, validated_port, source_type);
 }
 
 // static
@@ -842,10 +833,10 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::CreateUnsafeCookieForTesting(
     bool httponly,
     CookieSameSite same_site,
     CookiePriority priority,
+    CookieSourceType source_type,
     std::optional<CookiePartitionKey> partition_key,
     CookieSourceScheme source_scheme,
-    int source_port,
-    CookieSourceType source_type) {
+    int source_port) {
   return std::make_unique<CanonicalCookie>(
       base::PassKey<CanonicalCookie>(), name, value, domain, path, creation,
       expiration, last_access, last_update, secure, httponly, same_site,
@@ -855,11 +846,11 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::CreateUnsafeCookieForTesting(
 // static
 std::unique_ptr<CanonicalCookie> CanonicalCookie::CreateForTesting(
     const GURL& url,
-    const std::string& cookie_line,
+    std::string_view cookie_line,
     base::Time creation_time,
+    CookieSourceType source_type,
     std::optional<base::Time> server_time,
     std::optional<CookiePartitionKey> cookie_partition_key,
-    CookieSourceType source_type,
     CookieInclusionStatus* status) {
   return CanonicalCookie::Create(url, cookie_line, creation_time, server_time,
                                  cookie_partition_key, source_type, status);
@@ -870,6 +861,13 @@ std::string CanonicalCookie::Value() const {
     return std::string();
   }
   return value_->value();
+}
+
+base::ByteSize CanonicalCookie::ValueSize() const {
+  if (!value_.has_value()) {
+    return base::ByteSize(0);
+  }
+  return base::ByteSize(value_->size());
 }
 
 bool CanonicalCookie::IsEquivalentForSecureCookieMatching(
@@ -918,14 +916,15 @@ bool CanonicalCookie::IsProbablyEquivalentTo(
 
 bool CanonicalCookie::HasEquivalentDataMembers(
     const CanonicalCookie& other) const {
-  return IsProbablyEquivalentTo(other) && Value() == other.Value();
+  return IsProbablyEquivalentTo(other) && IsValueEqual(other);
 }
 
 bool CanonicalCookie::IsWebEquivalentTo(const CanonicalCookie& other) const {
-  return IsEquivalent(other) && Value() == other.Value() &&
-         IsSecure() == other.IsSecure() && SameSite() == other.SameSite() &&
-         IsHttpOnly() == other.IsHttpOnly() &&
-         ExpiryDate() == other.ExpiryDate();
+  // Check Value() last because it may require decrypting, which can be avoided
+  // if other members don't match.
+  return IsEquivalent(other) && IsSecure() == other.IsSecure() &&
+         SameSite() == other.SameSite() && IsHttpOnly() == other.IsHttpOnly() &&
+         ExpiryDate() == other.ExpiryDate() && IsValueEqual(other);
 }
 
 void CanonicalCookie::PostIncludeForRequestURL(
@@ -1022,6 +1021,31 @@ std::string CanonicalCookie::DebugString() const {
 }
 
 CanonicalCookie::CanonicalizationResult CanonicalCookie::IsCanonical() const {
+  return IsCanonical(Name(), Value(), Domain(), Path(), CreationDate(),
+                     expiry_date_, last_access_date_, SecureAttribute(),
+                     IsHttpOnly(), PartitionKey(), SourceScheme());
+}
+
+CanonicalCookie::CanonicalizationResult
+CanonicalCookie::IsCanonicalForFromStorage() const {
+  return IsCanonicalForFromStorage(
+      Name(), Value(), Domain(), Path(), CreationDate(), last_access_date_,
+      SecureAttribute(), IsHttpOnly(), PartitionKey());
+}
+
+// static
+CanonicalCookie::CanonicalizationResult CanonicalCookie::IsCanonical(
+    std::string_view name,
+    std::string_view value,
+    std::string_view domain,
+    std::string_view path,
+    base::Time creation_date,
+    base::Time expiry_date,
+    base::Time last_access_date,
+    bool is_secure,
+    bool is_http_only,
+    const std::optional<CookiePartitionKey>& partition_key,
+    net::CookieSourceScheme source_scheme) {
   // TODO(crbug.com/40787717) Eventually we should check the size of name+value,
   // assuming we collect metrics and determine that a low percentage of cookies
   // would fail this check. Note that we still don't want to enforce length
@@ -1030,47 +1054,59 @@ CanonicalCookie::CanonicalizationResult CanonicalCookie::IsCanonical() const {
   // TODO(crbug.com/40800807): Eventually we should push this logic into
   // IsCanonicalForFromStorage, but for now we allow cookies already stored with
   // high expiration dates to be retrieved.
-  if (ValidateAndAdjustExpiryDate(expiry_date_, CreationDate(),
-                                  SourceScheme()) != expiry_date_) {
+  if (ValidateAndAdjustExpiryDate(expiry_date, creation_date, source_scheme) !=
+      expiry_date) {
     return Fail(CanonicalizationFailure::kInvalidExpiryDate);
   }
 
-  return IsCanonicalForFromStorage();
+  return IsCanonicalForFromStorage(name, value, domain, path, creation_date,
+                                   last_access_date, is_secure, is_http_only,
+                                   partition_key);
 }
 
+// static
 CanonicalCookie::CanonicalizationResult
-CanonicalCookie::IsCanonicalForFromStorage() const {
+CanonicalCookie::IsCanonicalForFromStorage(
+    std::string_view name,
+    std::string_view value,
+    std::string_view domain,
+    std::string_view path,
+    base::Time creation_date,
+    base::Time last_access_date,
+    bool is_secure,
+    bool is_http_only,
+    const std::optional<CookiePartitionKey>& partition_key) {
   // Not checking domain or path against ParsedCookie as it may have
   // come purely from the URL. Also, don't call IsValidCookieNameValuePair()
   // here because we don't want to enforce the size checks on names or values
   // that may have been reconstituted from the cookie store.
-  if (ParsedCookie::ParseTokenString(Name()) != Name()) {
+  if (ParsedCookie::ParseTokenString(name) != name) {
     return Fail(CanonicalizationFailure::kUnparseableName);
   }
-  if (!ParsedCookie::ValueMatchesParsedValue(Value())) {
+  if (!ParsedCookie::ValueMatchesParsedValue(value)) {
     return Fail(CanonicalizationFailure::kUnparseableValue);
   }
 
-  if (!ParsedCookie::IsValidCookieName(Name())) {
+  if (!ParsedCookie::IsValidCookieName(name)) {
     return Fail(CanonicalizationFailure::kInvalidName);
   }
-  if (!ParsedCookie::IsValidCookieValue(Value())) {
+  if (!ParsedCookie::IsValidCookieValue(value)) {
     return Fail(CanonicalizationFailure::kInvalidValue);
   }
 
-  if (!last_access_date_.is_null() && CreationDate().is_null()) {
+  if (!last_access_date.is_null() && creation_date.is_null()) {
     return Fail(
         CanonicalizationFailure::kInconsistentCreationAndLastAccessDate);
   }
 
   // Check if name or value contains any non-ascii values, fail if they do.
   if (base::FeatureList::IsEnabled(features::kDisallowNonAsciiCookies) &&
-      (!base::IsStringASCII(Name()) || !base::IsStringASCII(Value()))) {
+      (!base::IsStringASCII(name) || !base::IsStringASCII(value))) {
     return Fail(CanonicalizationFailure::kNonAsciiCharactersDisallowed);
   }
 
   url::CanonHostInfo canon_host_info;
-  std::string canonical_domain(CanonicalizeHost(Domain(), &canon_host_info));
+  std::string canonical_domain(CanonicalizeHost(domain, &canon_host_info));
 
   // TODO(rdsmith): This specifically allows for empty domains.  The spec
   // suggests this is invalid (if a domain attribute is empty, the cookie's
@@ -1080,22 +1116,21 @@ CanonicalCookie::IsCanonicalForFromStorage() const {
   // Note: The above comment may be outdated. We should determine whether empty
   // Domain() is ever valid and update this code accordingly.
   // See http://crbug.com/730633 for more information.
-  if (canonical_domain != Domain()) {
+  if (canonical_domain != domain) {
     return Fail(CanonicalizationFailure::kInvalidDomain);
   }
 
-  if (Path().empty() || Path()[0] != '/') {
+  if (path.empty() || path[0] != '/') {
     return Fail(CanonicalizationFailure::kInvalidPath);
   }
 
-  CookiePrefix prefix = cookie_util::GetCookiePrefix(Name());
+  CookiePrefix prefix = cookie_util::GetCookiePrefix(name);
   // Validate prefix attributes. Pass nullopt for URL since we're loading from
   // storage and don't have the original URL. When URL is nullopt,
   // IsCookiePrefixValid uses normalized domain semantics (non-empty, no leading
   // dot for __Host-).
-  if (!cookie_util::IsCookiePrefixValid(prefix, /*url=*/std::nullopt,
-                                        SecureAttribute(), IsHttpOnly(),
-                                        Domain(), Path())) {
+  if (!cookie_util::IsCookiePrefixValid(prefix, /*url=*/std::nullopt, is_secure,
+                                        is_http_only, domain, path)) {
     switch (prefix) {
       case CookiePrefix::kHost:
         return Fail(CanonicalizationFailure::kInvalidHostPrefix);
@@ -1110,12 +1145,19 @@ CanonicalCookie::IsCanonicalForFromStorage() const {
     }
   }
 
-  if (Name() == "" && cookie_util::HasHiddenPrefixName(Value())) {
+  if (name == "" && cookie_util::HasHiddenPrefixName(value)) {
     return Fail(CanonicalizationFailure::kEmptyNameWithHiddenPrefix);
   }
 
-  if (IsPartitioned() && !CookiePartitionKey::HasNonce(PartitionKey()) &&
-      !SecureAttribute()) {
+  if (name.empty() &&
+      base::FeatureList::IsEnabled(
+          features::kCookieParseRejectEmptyNameAmbiguous) &&
+      value.contains('=')) {
+    return Fail(CanonicalizationFailure::kEmptyNameWithAmbiguousValue);
+  }
+
+  if (partition_key.has_value() &&
+      !CookiePartitionKey::HasNonce(partition_key) && !is_secure) {
     return Fail(CanonicalizationFailure::kPartitionedInsecure);
   }
 
@@ -1291,6 +1333,9 @@ std::ostream& operator<<(std::ostream& os,
         return "kEmptyNameWithHiddenPrefix";
       case CanonicalCookie::CanonicalizationFailure::kPartitionedInsecure:
         return "kPartitionedInsecure";
+      case CanonicalCookie::CanonicalizationFailure::
+          kEmptyNameWithAmbiguousValue:
+        return "kEmptyNameWithAmbiguousValue";
     }
     NOTREACHED();
   }();

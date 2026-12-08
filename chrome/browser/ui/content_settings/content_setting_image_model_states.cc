@@ -68,13 +68,24 @@ bool ContentSettingImageModelStates::PromoWasShown(ImageType type) const {
   return promo_was_shown_[static_cast<int>(type)];
 }
 
+void ContentSettingImageModelStates::SetIconShownRecorded(ImageType type,
+                                                          bool recorded) {
+  VerifyType(type);
+  icon_shown_recorded_[static_cast<int>(type)] = recorded;
+}
+
+bool ContentSettingImageModelStates::IconShownRecorded(ImageType type) const {
+  VerifyType(type);
+  return icon_shown_recorded_[static_cast<int>(type)];
+}
+
 ContentSettingImageModelStates::ContentSettingImageModelStates(
     content::WebContents* contents)
     : content::WebContentsUserData<ContentSettingImageModelStates>(*contents) {}
 
 void ContentSettingImageModelStates::VerifyType(ImageType type) const {
   CHECK_GE(type, static_cast<ImageType>(0));
-  CHECK_LT(type, ImageType::NUM_IMAGE_TYPES);
+  CHECK_LE(type, ImageType::kMaxValue);
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(ContentSettingImageModelStates);

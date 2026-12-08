@@ -5,7 +5,6 @@
 package org.chromium.chrome.browser.payments;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.common.truth.Truth.assertWithMessage;
 
 import androidx.annotation.Nullable;
 import androidx.test.filters.MediumTest;
@@ -18,17 +17,17 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.components.payments.AndroidPaymentAppFinder;
 import org.chromium.components.payments.AppCreationFailureReason;
@@ -67,29 +66,26 @@ import java.util.Set;
 
 /** An integration test for the Android payment app finder. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-// TODO(crbug.com/344662668): Failing when batched, batch this again.
+@Batch(Batch.PER_CLASS)
+// Port 0 matches any port. The switch is parsed once per process, so it must
+// cover the per-test EmbeddedTestServer ports for the whole batch.
+@CommandLineFlags.Add({"ip-address-space-overrides=127.0.0.1:0=public"})
 @MediumTest
+@EnableFeatures(PaymentFeatureList.PAYMENT_REQUEST_ENFORCE_LNA_WITH_CLIENT_SECURITY_STATE)
 public class AndroidPaymentAppFinderTest
         implements PaymentAppFactoryDelegate, PaymentAppFactoryParams {
     @Rule
-    public FreshCtaTransitTestRule mActivityTestRule =
-            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
     /** Simulates a package manager in memory. */
     private final MockPackageManagerDelegate mPackageManager = new MockPackageManagerDelegate();
 
     /** Downloads from the test server. */
     private static class TestServerDownloader extends PaymentManifestDownloader {
-        private GURL mTestServerUrl;
+        private final GURL mTestServerUrl;
 
-        /**
-         * @param url The URL of the test server.
-         */
-        /* package */ void setTestServerUrl(GURL url) {
-            assertWithMessage("Test server URL should be set only once")
-                    .that(mTestServerUrl)
-                    .isNull();
+        TestServerDownloader(GURL url) {
             mTestServerUrl = url;
         }
 
@@ -121,7 +117,7 @@ public class AndroidPaymentAppFinderTest
         }
     }
 
-    private final TestServerDownloader mDownloader = new TestServerDownloader();
+    private GURL mTestServerUrl;
     private WebPageStation mStartingPage;
     private List<PaymentApp> mPaymentApps;
     private boolean mAllPaymentAppsCreated;
@@ -267,13 +263,11 @@ public class AndroidPaymentAppFinderTest
 
     @Before
     public void setUp() throws Throwable {
+        String testServerUrl =
+                mActivityTestRule.getTestServer().getURL("/components/test/data/payments/");
         mStartingPage = mActivityTestRule.startOnBlankPage();
         mPackageManager.reset();
-        mDownloader.setTestServerUrl(
-                new GURL(
-                        mActivityTestRule
-                                .getTestServer()
-                                .getURL("/components/test/data/payments/")));
+        mTestServerUrl = new GURL(testServerUrl);
         mPaymentApps = new ArrayList<>();
         mAllPaymentAppsCreated = false;
         mPaymentOptions = new PaymentOptions();
@@ -1840,34 +1834,11 @@ public class AndroidPaymentAppFinderTest
     }
 
     /**
-     * Test that with the deduplication feature disabled, a mock Google Pay app is still found even
-     * if an internal factory is present.
+     * Test that with deduplication, a mock Google Pay app is not found if an internal factory is
+     * present.
      */
     @Test
-    @Feature({"Payments"})
-    @DisableFeatures({PaymentFeatureList.DEDUPLICATE_NATIVE_PAYMENT_APPS})
-    public void testFindsGooglePayWithInternalFactory() throws Throwable {
-        Set<String> methods = new HashSet<>();
-        methods.add(MethodStrings.GOOGLE_PAY);
-        mPackageManager.installPaymentApp(
-                "GooglePay",
-                "com.google.pay",
-                MethodStrings.GOOGLE_PAY,
-                /* signature= */ "01020304050607080900");
-        // An internal factory is present, but should not matter since the feature is disabled.
-        mInternalPaymentAppFactoryPresent = true;
-
-        findApps(methods);
-
-        assertPaymentAppsCreated("com.google.pay");
-    }
-
-    /**
-     * Test that with the deduplication feature enabled, a mock Google Pay app is not found if an
-     * internal factory is present.
-     */
-    @Test
-    @EnableFeatures({PaymentFeatureList.DEDUPLICATE_NATIVE_PAYMENT_APPS})
+    @DisableFeatures({PaymentFeatureList.GOOGLE_PAY_VIA_ANDROID_INTENTS})
     @Feature({"Payments"})
     public void testSkipsGooglePayWithInternalFactory() throws Throwable {
         Set<String> methods = new HashSet<>();
@@ -1940,7 +1911,9 @@ public class AndroidPaymentAppFinderTest
                     AndroidPaymentAppFinder finder =
                             new AndroidPaymentAppFinder(
                                     new WebPaymentsWebDataService(getWebContents()),
-                                    mDownloader,
+                                    // A finder destroys its downloader when done, so each finder
+                                    // needs its own.
+                                    new TestServerDownloader(mTestServerUrl),
                                     new PaymentManifestParser(),
                                     mPackageManager,
                                     /* factoryDelegate= */ this,

@@ -4,22 +4,24 @@
 
 #include "components/password_manager/core/browser/password_store/password_store_built_in_backend.h"
 
-#include <variant>
-
 #include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/notreached.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/types/expected.h"
 #include "base/types/pass_key.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/os_crypt/async/common/encryptor.h"
 #include "components/password_manager/core/browser/affiliation/affiliated_match_helper.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/get_logins_with_affiliations_request_handler.h"
 #include "components/password_manager/core/browser/password_store/login_database.h"
 #include "components/password_manager/core/browser/password_store/login_database_async_helper.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_metrics_recorder.h"
@@ -28,6 +30,7 @@
 #include "components/password_manager/core/browser/sync/password_store_sync.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
+#include "components/sync/service/sync_service.h"
 
 namespace password_manager {
 
@@ -35,8 +38,7 @@ namespace {
 
 using SuccessStatus = PasswordStoreBackendMetricsRecorder::SuccessStatus;
 
-// Template function to create a callback which accepts LoginsResultOrError or
-// PasswordChangesOrError as a result.
+// Creates a metrics callback for expected read or write results.
 template <typename Result>
 base::OnceCallback<Result(Result)> ReportMetricsForResultCallback(
     MethodName method_name) {
@@ -47,9 +49,8 @@ base::OnceCallback<Result(Result)> ReportMetricsForResultCallback(
   return base::BindOnce(
       [](PasswordStoreBackendMetricsRecorder reporter,
          Result result) -> Result {
-        if (std::holds_alternative<PasswordStoreBackendError>(result)) {
-          reporter.RecordMetrics(SuccessStatus::kError,
-                                 std::get<PasswordStoreBackendError>(result));
+        if (!result.has_value()) {
+          reporter.RecordMetrics(SuccessStatus::kError, result.error());
         } else {
           reporter.RecordMetrics(SuccessStatus::kSuccess, std::nullopt);
         }
@@ -60,13 +61,15 @@ base::OnceCallback<Result(Result)> ReportMetricsForResultCallback(
 
 // Records in a pref that passwords were deleted via sync. The pref is used to
 // report metrics.
-PasswordChangesOrError MaybeRecordPasswordDeletionViaSync(
+base::expected<std::optional<PasswordStoreChangeList>,
+               PasswordStoreBackendError>
+MaybeRecordPasswordDeletionViaSync(
     base::RepeatingCallback<void(password_manager::IsAccountStore)>
         write_prefs_callback,
     std::optional<PasswordStoreChangeList> password_store_change_list,
     bool is_account_store) {
   bool hasCredentialRemoval = std::ranges::any_of(
-      password_store_change_list.value(), [](PasswordStoreChange change) {
+      *password_store_change_list, [](const PasswordStoreChange& change) {
         return change.type() == PasswordStoreChange::REMOVE;
       });
   if (hasCredentialRemoval) {
@@ -74,6 +77,117 @@ PasswordChangesOrError MaybeRecordPasswordDeletionViaSync(
         password_manager::IsAccountStore(is_account_store));
   }
   return password_store_change_list;
+}
+
+bool ShouldForwardSyncErrorToStore(
+    syncer::SyncService::UserActionableError error) {
+  using SyncError = syncer::SyncService::UserActionableError;
+  switch (error) {
+    case SyncError::kTrustedVaultRecoverabilityDegradedForPasswords:
+    case SyncError::kTrustedVaultRecoverabilityDegradedForEverything:
+    case SyncError::kBookmarksLimitExceeded:
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+    case SyncError::kPasskeysLocked:
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_IOS)
+    case SyncError::kDeviceManagementError:
+      // TODO(crbug.com/539816393): Update this case if it needs to block saving
+#endif  // BUILDFLAG(IS_IOS)
+
+      return false;  // These errors aren't directly actionable (yet).
+    case SyncError::kNone:
+    case SyncError::kNeedsPassphrase:
+    case SyncError::kSignInNeedsUpdate:
+    case SyncError::kNeedsTrustedVaultKeyForPasswords:
+    case SyncError::kNeedsTrustedVaultKeyForEverything:
+#if !BUILDFLAG(IS_IOS)
+    case SyncError::kNeedsSettingsConfirmation:
+    case SyncError::kUnrecoverableError:
+#endif  // !BUILDFLAG(IS_IOS)
+#if BUILDFLAG(IS_ANDROID)
+    case SyncError::kNeedsUPMBackendUpgrade:
+#endif  // BUILDFLAG(IS_ANDROID)
+    case SyncError::kNeedsClientUpgrade:
+      // Errors that aren't categorized will block saving.
+      return true;
+  }
+}
+
+base::expected<std::optional<PasswordStoreChangeList>,
+               PasswordStoreBackendError>
+SyncErrorToBackendError(syncer::SyncService::UserActionableError error) {
+  using SyncError = syncer::SyncService::UserActionableError;
+  using BackendError = PasswordStoreBackendErrorType;
+  switch (error) {
+    case SyncError::kNone:
+    case SyncError::kBookmarksLimitExceeded:
+    case SyncError::kTrustedVaultRecoverabilityDegradedForPasswords:
+    case SyncError::kTrustedVaultRecoverabilityDegradedForEverything:
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+    case SyncError::kPasskeysLocked:
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_IOS)
+    case SyncError::kDeviceManagementError:
+#endif  // BUILDFLAG(IS_IOS)
+
+      return std::nullopt;  // These errors aren't directly actionable (yet).
+    case SyncError::kNeedsPassphrase:
+      return base::unexpected(
+          PasswordStoreBackendError(BackendError::kNeedsPassphrase));
+    case SyncError::kSignInNeedsUpdate:
+      return base::unexpected(
+          PasswordStoreBackendError(BackendError::kAuthErrorResolvable));
+    case SyncError::kNeedsTrustedVaultKeyForPasswords:
+    case SyncError::kNeedsTrustedVaultKeyForEverything:
+      return base::unexpected(
+          PasswordStoreBackendError(BackendError::kKeyRetrievalRequired));
+#if !BUILDFLAG(IS_IOS)
+    case SyncError::kNeedsSettingsConfirmation:
+    case SyncError::kUnrecoverableError:
+#endif  // !BUILDFLAG(IS_IOS)
+#if BUILDFLAG(IS_ANDROID)
+    case SyncError::kNeedsUPMBackendUpgrade:
+#endif
+    case SyncError::kNeedsClientUpgrade:
+      // Errors that aren't categorized will block saving.
+      return base::unexpected(
+          PasswordStoreBackendError(BackendError::kUncategorized));
+  }
+}
+
+ActionableError SyncErrorToActionableError(
+    syncer::SyncService::UserActionableError error) {
+  using SyncError = syncer::SyncService::UserActionableError;
+  switch (error) {
+    case SyncError::kNone:
+      return ActionableError::kNoError;
+    case SyncError::kSignInNeedsUpdate:
+      return ActionableError::kSignInNeeded;
+    case SyncError::kNeedsPassphrase:
+      return ActionableError::kNeedsPassphrase;
+    case SyncError::kNeedsTrustedVaultKeyForPasswords:
+    case SyncError::kNeedsTrustedVaultKeyForEverything:
+      return ActionableError::kTrustedVaultKeyNeeded;
+    case SyncError::kTrustedVaultRecoverabilityDegradedForPasswords:
+    case SyncError::kTrustedVaultRecoverabilityDegradedForEverything:
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+    case SyncError::kPasskeysLocked:
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+      return ActionableError::kNoError;
+#if !BUILDFLAG(IS_IOS)
+    case SyncError::kNeedsSettingsConfirmation:
+    case SyncError::kUnrecoverableError:
+#endif  // !BUILDFLAG(IS_IOS)
+#if BUILDFLAG(IS_ANDROID)
+    case SyncError::kNeedsUPMBackendUpgrade:
+#endif
+    case SyncError::kNeedsClientUpgrade:
+    case SyncError::kBookmarksLimitExceeded:
+#if BUILDFLAG(IS_IOS)
+    case SyncError::kDeviceManagementError:
+#endif  // BUILDFLAG(IS_IOS)
+      return ActionableError::kInactionable;
+  }
 }
 
 }  // namespace
@@ -84,8 +198,12 @@ PasswordStoreBuiltInBackend::PasswordStoreBuiltInBackend(
     syncer::WipeModelUponSyncDisabledBehavior
         wipe_model_upon_sync_disabled_behavior,
     PrefService* prefs,
-    os_crypt_async::OSCryptAsync* os_crypt_async)
-    : pref_service_(prefs), os_crypt_async_(os_crypt_async) {
+    os_crypt_async::OSCryptAsync* os_crypt_async,
+    std::unique_ptr<AffiliatedMatchHelper> affiliated_match_helper)
+    : affiliated_match_helper_(std::move(affiliated_match_helper)),
+      is_account_store_(IsAccountStore(login_db->is_account_store())),
+      pref_service_(prefs),
+      os_crypt_async_(os_crypt_async) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(os_crypt_async_);
 
@@ -117,22 +235,14 @@ void PasswordStoreBuiltInBackend::NotifyCredentialsChangedForTesting(
           changes));
 }
 
-void PasswordStoreBuiltInBackend::NotifyDeletionsHaveSyncedForTesting(
-    bool success) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  background_task_runner_->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          &PasswordStoreSync::NotifyDeletionsHaveSynced,
-          base::Unretained(static_cast<PasswordStoreSync*>(helper_.get())),
-          success));
-}
-
 void PasswordStoreBuiltInBackend::Shutdown(
     base::OnceClosure shutdown_completed) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   weak_ptr_factory_.InvalidateWeakPtrs();
-  affiliated_match_helper_ = nullptr;
+  affiliated_match_helper_.reset();
+  sync_observation_.Reset();
+  last_user_actionable_error_ = syncer::SyncService::UserActionableError::kNone;
+  last_password_sync_active_ = false;
   if (helper_) {
     background_task_runner_->DeleteSoon(FROM_HERE, std::move(helper_));
     std::move(shutdown_completed).Run();
@@ -140,18 +250,23 @@ void PasswordStoreBuiltInBackend::Shutdown(
 }
 
 ActionableError PasswordStoreBuiltInBackend::GetError() {
-  return is_database_initialized_successfully_ ? ActionableError::kNoError
-                                               : ActionableError::kInactionable;
+  if (!is_database_initialized_successfully_) {
+    return ActionableError::kInactionable;
+  }
+  return sync_observation_.IsObserving()
+             ? SyncErrorToActionableError(
+                   sync_observation_.GetSource()->GetUserActionableError())
+             : ActionableError::kNoError;
 }
 
 void PasswordStoreBuiltInBackend::InitBackend(
-    AffiliatedMatchHelper* affiliated_match_helper,
     RemoteChangesReceived remote_form_changes_received,
     base::RepeatingClosure sync_enabled_or_disabled_cb,
     base::OnceCallback<void(bool)> completion) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
-  affiliated_match_helper_ = affiliated_match_helper;
+  remote_form_changes_received_callback_ = remote_form_changes_received;
+  sync_enabled_or_disabled_cb_ = sync_enabled_or_disabled_cb;
 
   // To ensure that groups of the kClearUndecryptablePasswords will stay
   // balanced, after the cleanup is done an additional flag check is needed.
@@ -171,15 +286,11 @@ void PasswordStoreBuiltInBackend::InitBackend(
       weak_ptr_factory_.GetWeakPtr(), std::move(remote_form_changes_received),
       std::move(sync_enabled_or_disabled_cb), std::move(completion));
 
-  os_crypt_async_->GetInstance(
-      metrics_util::TimeCallback(
-          std::move(init_database_callback),
-          "PasswordManager.OsCryptAsync.GetInstanceTime"),
-      os_crypt_async::Encryptor::Option::kNone);
+  os_crypt_async_->GetInstance(std::move(init_database_callback));
 }
 
 void PasswordStoreBuiltInBackend::GetAllLoginsAsync(
-    LoginsOrErrorReply callback) {
+    BackendLoginsOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
   background_task_runner_->PostTaskAndReplyWithResult(
@@ -187,13 +298,14 @@ void PasswordStoreBuiltInBackend::GetAllLoginsAsync(
       base::BindOnce(
           &LoginDatabaseAsyncHelper::GetAllLogins,
           base::Unretained(helper_.get())),  // Safe until `Shutdown()`.
-      ReportMetricsForResultCallback<LoginsResultOrError>(
+      ReportMetricsForResultCallback<base::expected<
+          std::vector<StoredCredential>, PasswordStoreBackendError>>(
           MethodName("GetAllLoginsAsync"))
           .Then(std::move(callback)));
 }
 
 void PasswordStoreBuiltInBackend::GetAllLoginsWithAffiliationAndBrandingAsync(
-    LoginsOrErrorReply callback) {
+    BackendLoginsOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(helper_);
   auto affiliation_injection = base::BindOnce(
@@ -203,7 +315,7 @@ void PasswordStoreBuiltInBackend::GetAllLoginsWithAffiliationAndBrandingAsync(
 }
 
 void PasswordStoreBuiltInBackend::GetAutofillableLoginsAsync(
-    LoginsOrErrorReply callback) {
+    BackendLoginsOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
   background_task_runner_->PostTaskAndReplyWithResult(
@@ -211,19 +323,20 @@ void PasswordStoreBuiltInBackend::GetAutofillableLoginsAsync(
       base::BindOnce(
           &LoginDatabaseAsyncHelper::GetAutofillableLogins,
           base::Unretained(helper_.get())),  // Safe until `Shutdown()`.
-      ReportMetricsForResultCallback<LoginsResultOrError>(
+      ReportMetricsForResultCallback<base::expected<
+          std::vector<StoredCredential>, PasswordStoreBackendError>>(
           MethodName("GetAutofillableLoginsAsync"))
           .Then(std::move(callback)));
 }
 
 void PasswordStoreBuiltInBackend::FillMatchingLoginsAsync(
-    LoginsOrErrorReply callback,
+    BackendLoginsOrErrorReply callback,
     bool include_psl,
     const std::vector<PasswordFormDigest>& forms) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
   if (forms.empty()) {
-    std::move(callback).Run(LoginsResult());
+    std::move(callback).Run(std::vector<StoredCredential>());
     return;
   }
 
@@ -233,14 +346,15 @@ void PasswordStoreBuiltInBackend::FillMatchingLoginsAsync(
           &LoginDatabaseAsyncHelper::FillMatchingLogins,
           base::Unretained(helper_.get()),  // Safe until `Shutdown()`.
           forms, include_psl),
-      ReportMetricsForResultCallback<LoginsResultOrError>(
+      ReportMetricsForResultCallback<base::expected<
+          std::vector<StoredCredential>, PasswordStoreBackendError>>(
           MethodName("FillMatchingLoginsAsync"))
           .Then(std::move(callback)));
 }
 
 void PasswordStoreBuiltInBackend::GetGroupedMatchingLoginsAsync(
     const PasswordFormDigest& form_digest,
-    LoginsOrErrorReply callback) {
+    BackendLoginsOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
 
@@ -249,36 +363,38 @@ void PasswordStoreBuiltInBackend::GetGroupedMatchingLoginsAsync(
 }
 
 void PasswordStoreBuiltInBackend::AddLoginAsync(
-    const PasswordForm& form,
+    StoredCredential cred,
     PasswordChangesOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
   background_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(&LoginDatabaseAsyncHelper::AddLogin,
-                     base::Unretained(helper_.get()), form),
-      ReportMetricsForResultCallback<PasswordChangesOrError>(
+                     base::Unretained(helper_.get()), std::move(cred)),
+      ReportMetricsForResultCallback<base::expected<
+          std::optional<PasswordStoreChangeList>, PasswordStoreBackendError>>(
           MethodName("AddLoginAsync"))
           .Then(std::move(callback)));
 }
 
 void PasswordStoreBuiltInBackend::UpdateLoginAsync(
-    const PasswordForm& form,
+    StoredCredential cred,
     PasswordChangesOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
   background_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(&LoginDatabaseAsyncHelper::UpdateLogin,
-                     base::Unretained(helper_.get()), form),
-      ReportMetricsForResultCallback<PasswordChangesOrError>(
+                     base::Unretained(helper_.get()), std::move(cred)),
+      ReportMetricsForResultCallback<base::expected<
+          std::optional<PasswordStoreChangeList>, PasswordStoreBackendError>>(
           MethodName("UpdateLoginAsync"))
           .Then(std::move(callback)));
 }
 
 void PasswordStoreBuiltInBackend::RemoveLoginAsync(
     const base::Location& location,
-    const PasswordForm& form,
+    StoredCredential cred,
     PasswordChangesOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
@@ -287,8 +403,9 @@ void PasswordStoreBuiltInBackend::RemoveLoginAsync(
       base::BindOnce(
           &LoginDatabaseAsyncHelper::RemoveLogin,
           base::Unretained(helper_.get()),  // Safe until `Shutdown()`.
-          location, form),
-      ReportMetricsForResultCallback<PasswordChangesOrError>(
+          location, std::move(cred)),
+      ReportMetricsForResultCallback<base::expected<
+          std::optional<PasswordStoreChangeList>, PasswordStoreBackendError>>(
           MethodName("RemoveLoginAsync"))
           .Then(std::move(callback)));
 }
@@ -297,7 +414,6 @@ void PasswordStoreBuiltInBackend::RemoveLoginsCreatedBetweenAsync(
     const base::Location& location,
     base::Time delete_begin,
     base::Time delete_end,
-    base::OnceCallback<void(bool)> sync_completion,
     PasswordChangesOrErrorReply callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(helper_);
@@ -306,8 +422,9 @@ void PasswordStoreBuiltInBackend::RemoveLoginsCreatedBetweenAsync(
       base::BindOnce(
           &LoginDatabaseAsyncHelper::RemoveLoginsCreatedBetween,
           base::Unretained(helper_.get()),  // Safe until `Shutdown()`.
-          location, delete_begin, delete_end, std::move(sync_completion)),
-      ReportMetricsForResultCallback<PasswordChangesOrError>(
+          location, delete_begin, delete_end),
+      ReportMetricsForResultCallback<base::expected<
+          std::optional<PasswordStoreChangeList>, PasswordStoreBackendError>>(
           MethodName("RemoveLoginsCreatedBetweenAsync"))
           .Then(std::move(callback)));
 }
@@ -348,7 +465,73 @@ PasswordStoreBuiltInBackend::CreateSyncControllerDelegate() {
 }
 
 void PasswordStoreBuiltInBackend::OnSyncServiceInitialized(
-    syncer::SyncService* sync_service) {}
+    syncer::SyncService* sync_service) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+#if BUILDFLAG(IS_IOS)
+  // On iOS, the profile store is local-only, so no need to observe sync.
+  // TODO(crbug.com/464228247): Expand this to other platforms.
+  if (!is_account_store_.value()) {
+    return;
+  }
+#endif
+
+  sync_observation_.Reset();
+  last_user_actionable_error_ = syncer::SyncService::UserActionableError::kNone;
+  last_password_sync_active_ = false;
+  if (sync_service) {
+    sync_observation_.Observe(sync_service);
+  }
+}
+
+void PasswordStoreBuiltInBackend::OnStateChanged(syncer::SyncService* sync) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+#if BUILDFLAG(IS_IOS)
+  // On iOS, sync is not observed for the profile store.
+  if (!is_account_store_.value()) {
+    return;
+  }
+#endif
+
+  CHECK(sync_observation_.IsObservingSource(sync));
+
+  const syncer::SyncService::UserActionableError raw_error =
+      sync->GetUserActionableError();
+  const syncer::SyncService::UserActionableError current_error =
+      ShouldForwardSyncErrorToStore(raw_error)
+          ? raw_error
+          : syncer::SyncService::UserActionableError::kNone;
+  const bool error_changed = (last_user_actionable_error_ != current_error);
+  last_user_actionable_error_ = current_error;
+
+  const bool passwords_active =
+      sync->GetActiveDataTypes().Has(syncer::PASSWORDS);
+  const bool sync_active_changed =
+      (last_password_sync_active_ != passwords_active);
+  last_password_sync_active_ = passwords_active;
+
+  if (error_changed && remote_form_changes_received_callback_) {
+    remote_form_changes_received_callback_.Run(
+        SyncErrorToBackendError(current_error));
+  }
+  if ((error_changed || sync_active_changed) && sync_enabled_or_disabled_cb_) {
+    sync_enabled_or_disabled_cb_.Run();
+  }
+}
+
+void PasswordStoreBuiltInBackend::OnSyncShutdown(syncer::SyncService* sync) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+#if BUILDFLAG(IS_IOS)
+  // On iOS, sync is not observed for the profile store.
+  if (!is_account_store_.value()) {
+    return;
+  }
+#endif
+
+  CHECK(sync_observation_.IsObservingSource(sync));
+  sync_observation_.Reset();
+  last_user_actionable_error_ = syncer::SyncService::UserActionableError::kNone;
+  last_password_sync_active_ = false;
+}
 
 base::WeakPtr<PasswordStoreBackend> PasswordStoreBuiltInBackend::AsWeakPtr() {
   return weak_ptr_factory_.GetWeakPtr();
@@ -401,16 +584,16 @@ void PasswordStoreBuiltInBackend::RemoveStatisticsByOriginAndTime(
 }
 
 void PasswordStoreBuiltInBackend::InjectAffiliationAndBrandingInformation(
-    LoginsOrErrorReply callback,
-    LoginsResultOrError forms_or_error) {
-  if (!affiliated_match_helper_ ||
-      std::holds_alternative<PasswordStoreBackendError>(forms_or_error) ||
-      std::get<LoginsResult>(forms_or_error).empty()) {
-    std::move(callback).Run(std::move(forms_or_error));
+    BackendLoginsOrErrorReply callback,
+    base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+        result) {
+  if (!affiliated_match_helper_ || !result || result->empty()) {
+    std::move(callback).Run(std::move(result));
     return;
   }
+
   affiliated_match_helper_->InjectAffiliationAndBrandingInformation(
-      std::move(std::get<LoginsResult>(forms_or_error)), std::move(callback));
+      std::move(*result), std::move(callback));
 }
 
 void PasswordStoreBuiltInBackend::OnInitComplete(
@@ -424,7 +607,7 @@ void PasswordStoreBuiltInBackend::OnEncryptorReceived(
     RemoteChangesReceived remote_form_changes_received,
     base::RepeatingClosure sync_enabled_or_disabled_cb,
     base::OnceCallback<void(bool)> completion,
-    os_crypt_async::Encryptor encryptor) {
+    scoped_refptr<os_crypt_async::Encryptor> encryptor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // Piggyback on |remote_form_changes_received| to record password deletion

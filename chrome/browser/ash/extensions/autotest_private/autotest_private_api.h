@@ -12,6 +12,7 @@
 
 #include "ash/display/screen_orientation_controller.h"
 #include "ash/rotator/screen_rotation_animator_observer.h"
+#include "base/auto_reset.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
@@ -21,9 +22,10 @@
 #include "chrome/browser/ash/bruschetta/bruschetta_installer.h"
 #include "chrome/browser/ash/printing/cups_printers_manager.h"
 #include "chrome/browser/platform_util.h"
-#include "chrome/common/extensions/api/autotest_private.h"
+#include "chrome/browser/ui/web_applications/web_app_dialogs.h"
 #include "chromeos/ash/experiences/arc/mojom/power.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/process.mojom.h"
+#include "chromeos/ash/experiences/extensions/common/api/autotest_private.h"
 #include "chromeos/services/machine_learning/public/mojom/machine_learning_service.mojom-forward.h"
 #include "chromeos/services/machine_learning/public/mojom/model.mojom.h"
 #include "chromeos/ui/base/window_state_type.h"
@@ -529,26 +531,6 @@ class AutotestPrivateCouldAllowCrostiniFunction : public ExtensionFunction {
 
  private:
   ~AutotestPrivateCouldAllowCrostiniFunction() override;
-  ResponseAction Run() override;
-};
-
-class AutotestPrivateSetPluginVMPolicyFunction : public ExtensionFunction {
- public:
-  DECLARE_EXTENSION_FUNCTION("autotestPrivate.setPluginVMPolicy",
-                             AUTOTESTPRIVATE_SETPLUGINVMPOLICY)
-
- private:
-  ~AutotestPrivateSetPluginVMPolicyFunction() override;
-  ResponseAction Run() override;
-};
-
-class AutotestPrivateShowPluginVMInstallerFunction : public ExtensionFunction {
- public:
-  DECLARE_EXTENSION_FUNCTION("autotestPrivate.showPluginVMInstaller",
-                             AUTOTESTPRIVATE_SHOWPLUGINVMINSTALLER)
-
- private:
-  ~AutotestPrivateShowPluginVMInstallerFunction() override;
   ResponseAction Run() override;
 };
 
@@ -1130,7 +1112,8 @@ class AutotestPrivateInstallPWAForCurrentURLFunction
   std::unique_ptr<PWABannerObserver> banner_observer_;
   std::unique_ptr<PWAInstallManagerObserver> install_mananger_observer_;
   base::OneShotTimer timeout_timer_;
-  base::AutoReset<bool> auto_accept_pwa_install_confirmation_;
+  base::AutoReset<web_app::InstallDialogTestResponse>
+      auto_accept_pwa_install_confirmation_;
 };
 
 class AutotestPrivateActivateAcceleratorFunction : public ExtensionFunction {
@@ -1295,6 +1278,7 @@ class AutotestPrivateSetMetricsEnabledFunction : public ExtensionFunction {
   ~AutotestPrivateSetMetricsEnabledFunction() override;
   ResponseAction Run() override;
 
+  void OnOwnershipStatusKnown();
   void OnDeviceSettingsStored();
 
   bool target_value_ = false;

@@ -4,6 +4,7 @@
 
 #include "gpu/config/gpu_control_list.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/json/values_util.h"
@@ -373,7 +374,7 @@ bool GpuControlList::More::Contains(const GPUInfo& gpu_info) const {
     return false;
   }
 #if BUILDFLAG(IS_WIN)
-  if (d3d11_feature_level.IsSpecified()) {
+  if (d3d11_feature_level.IsSpecified() && gpu_info.d3d11_feature_level > 0) {
     std::string feature_level_string =
         D3DFeatureLevelToNumberString(gpu_info.d3d11_feature_level);
     if (!d3d11_feature_level.Contains(feature_level_string)) {
@@ -381,22 +382,7 @@ bool GpuControlList::More::Contains(const GPUInfo& gpu_info) const {
     }
   }
 #endif
-  switch (hardware_overlay) {
-    case kDontCare:
-      break;
-    case kSupported:
-#if BUILDFLAG(IS_WIN)
-      if (!gpu_info.overlay_info.supports_overlays)
-        return false;
-#endif  // BUILDFLAG(IS_WIN)
-      break;
-    case kUnsupported:
-#if BUILDFLAG(IS_WIN)
-      if (gpu_info.overlay_info.supports_overlays)
-        return false;
-#endif  // BUILDFLAG(IS_WIN)
-      break;
-  }
+
   if ((subpixel_font_rendering == kUnsupported &&
        gpu_info.subpixel_font_rendering) ||
       (subpixel_font_rendering == kSupported &&
@@ -441,32 +427,6 @@ bool GpuControlList::IntelConditions::Contains(
   return false;
 }
 
-GpuControlList::Conditions::Conditions(
-    OsType os_type,
-    Version os_version,
-    uint32_t vendor_id,
-    base::span<const Device> devices,
-    MultiGpuCategory multi_gpu_category,
-    MultiGpuStyle multi_gpu_style,
-    const DriverInfo* driver_info,
-    const GLStrings* gl_strings,
-    const MachineModelInfo* machine_model_info,
-    const IntelConditions* intel_conditions,
-    const More* more)
-    : os_type(os_type),
-      os_version(os_version),
-      vendor_id(vendor_id),
-      devices(devices),
-      multi_gpu_category(multi_gpu_category),
-      multi_gpu_style(multi_gpu_style),
-      driver_info(driver_info),
-      gl_strings(gl_strings),
-      machine_model_info(machine_model_info),
-      intel_conditions(intel_conditions),
-      more(more) {}
-
-GpuControlList::Conditions::Conditions(const Conditions& other) = default;
-
 bool GpuControlList::Conditions::Contains(OsType target_os_type,
                                           std::string_view target_os_version,
                                           const GPUInfo& gpu_info) const {
@@ -494,6 +454,12 @@ bool GpuControlList::Conditions::Contains(OsType target_os_type,
       candidates.push_back(gpu_info.gpu);
       break;
     case kMultiGpuCategoryActive:
+      if (!gpu_info.IsActiveGpuSpecified()) {
+        candidates = gpu_info.secondary_gpus;
+        candidates.push_back(gpu_info.gpu);
+        break;
+      }
+      [[fallthrough]];
     case kMultiGpuCategoryNone:
       // If gpu category is not specified, default to the active gpu.
       if (gpu_info.gpu.active || gpu_info.secondary_gpus.empty())
@@ -503,7 +469,7 @@ bool GpuControlList::Conditions::Contains(OsType target_os_type,
           candidates.push_back(gpu);
       }
       if (candidates.empty())
-        candidates.push_back(gpu_info.gpu);
+        candidates.push_back(gpu_info.active_gpu());
   }
 
   if (vendor_id != 0 || intel_conditions) {
@@ -627,6 +593,10 @@ bool GpuControlList::Entry::AppliesToTestGroup(
 }
 
 bool GpuControlList::Conditions::NeedsMoreInfo(const GPUInfo& gpu_info) const {
+  if (multi_gpu_category == kMultiGpuCategoryActive &&
+      !gpu_info.IsActiveGpuSpecified()) {
+    return true;
+  }
   // We only check for missing info that might be collected with a gl context.
   // If certain info is missing due to some error, say, we fail to collect
   // vendor_id/device_id, then even if we launch GPU process and create a gl
@@ -656,6 +626,12 @@ bool GpuControlList::Conditions::NeedsMoreInfo(const GPUInfo& gpu_info) const {
       gpu_info.pixel_shader_version.empty()) {
     return true;
   }
+#if BUILDFLAG(IS_WIN)
+  if (more && more->d3d11_feature_level.IsSpecified() &&
+      gpu_info.d3d11_feature_level == 0) {
+    return true;
+  }
+#endif
   return false;
 }
 
@@ -696,16 +672,20 @@ GpuControlList::GpuControlList(base::span<const Entry> data) : entries_(data) {
 
 GpuControlList::~GpuControlList() = default;
 
-std::set<int32_t> GpuControlList::MakeDecision(GpuControlList::OsType os,
-                                               std::string_view os_version,
-                                               const GPUInfo& gpu_info) {
-  return MakeDecision(os, os_version, gpu_info, 0);
+std::set<int32_t> GpuControlList::MakeDecision(
+    GpuControlList::OsType os,
+    std::string_view os_version,
+    const GPUInfo& gpu_info,
+    const std::vector<uint32_t>& ignored_entries) {
+  return MakeDecision(os, os_version, gpu_info, 0, ignored_entries);
 }
 
-std::set<int32_t> GpuControlList::MakeDecision(GpuControlList::OsType os,
-                                               std::string_view os_version,
-                                               const GPUInfo& gpu_info,
-                                               uint32_t target_test_group) {
+std::set<int32_t> GpuControlList::MakeDecision(
+    GpuControlList::OsType os,
+    std::string_view os_version,
+    const GPUInfo& gpu_info,
+    uint32_t target_test_group,
+    const std::vector<uint32_t>& ignored_entries) {
   active_entries_.clear();
   std::set<int> features;
 
@@ -740,6 +720,10 @@ std::set<int32_t> GpuControlList::MakeDecision(GpuControlList::OsType os,
   for (size_t ii = 0; ii < entries_.size(); ++ii) {
     const Entry& entry = entries_[ii];
     DCHECK_NE(0u, entry.id);
+    if (std::find(ignored_entries.begin(), ignored_entries.end(), entry.id) !=
+        ignored_entries.end()) {
+      continue;
+    }
     if (!entry.AppliesToTestGroup(target_test_group))
       continue;
     if (entry.Contains(os, processed_os_version, gpu_info)) {

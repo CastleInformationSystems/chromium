@@ -22,10 +22,12 @@
 
 #include "third_party/blink/renderer/core/loader/image_loader.h"
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
-#include "services/network/public/mojom/attribution.mojom-blink.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/time/time.h"
 #include "services/network/public/mojom/web_client_hints_types.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
@@ -41,7 +43,6 @@
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/increment_load_event_delay_count.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
-#include "third_party/blink/renderer/core/frame/attribution_src_loader.h"
 #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
 #include "third_party/blink/renderer/core/frame/frame_owner.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -69,6 +70,7 @@
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
+#include "third_party/blink/renderer/platform/graphics/bitmap_image.h"
 #include "third_party/blink/renderer/platform/heap/cross_thread_handle.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
@@ -117,7 +119,7 @@ class ImageLoader::Task {
       : loader_(loader), update_behavior_(update_behavior) {
     ExecutionContext* context = loader_->GetElement()->GetExecutionContext();
     async_task_context_.Schedule(context, "Image",
-                                 probe::AsyncTaskContext::ScanForAds::kTrue);
+                                 probe::AsyncTaskContext::StackOptions::kScan);
     world_ = context->GetCurrentWorld();
   }
 
@@ -210,8 +212,7 @@ void ImageLoader::DispatchDecodeRequestsIfComplete() {
                 image->PaintImageForCurrentFrame(),
                 /*use_dark_mode=*/false,
                 SkIRect::MakeWH(image->width(), image->height()),
-                cc::PaintFlags::FilterQuality::kNone, SkM44(),
-                PaintImage::kDefaultFrameIndex);
+                cc::PaintFlags::FilterQuality::kNone, SkM44());
             // ImageLoader should be kept alive when decode is still
             // pending. JS may invoke 'decode' without capturing the Image
             // object. If GC kicks in, ImageLoader will be destroyed,
@@ -331,8 +332,7 @@ void ImageLoader::SetImageWithoutConsideringPendingLoadEvent(
     }
   }
 
-  if (LayoutImageResource* image_resource = GetLayoutImageResource())
-    image_resource->ResetAnimation();
+  ResetAnimation();
 }
 
 static void ConfigureRequest(
@@ -394,8 +394,14 @@ inline void ImageLoader::EnqueueImageLoadingMicroTask(
     UpdateFromElementBehavior update_behavior) {
   auto task = std::make_unique<Task>(this, update_behavior);
   pending_task_ = task->GetWeakPtr();
-  element_->GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
-      BindOnce(&Task::Run, std::move(task)));
+  if (update_behavior == kUpdateFromTask) {
+    element_->GetDocument()
+        .GetTaskRunner(TaskType::kDOMManipulation)
+        ->PostTask(FROM_HERE, BindOnce(&Task::Run, std::move(task)));
+  } else {
+    element_->GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
+        BindOnce(&Task::Run, std::move(task)));
+  }
   delay_until_do_update_from_element_ =
       std::make_unique<IncrementLoadEventDelayCount>(element_->GetDocument());
 }
@@ -506,34 +512,6 @@ void ImageLoader::DoUpdateFromElement(const DOMWrapperWorld* world,
     DCHECK(document.GetFrame());
     auto* frame = document.GetFrame();
 
-    if (IsA<HTMLImageElement>(GetElement())) {
-      if (GetElement()->FastHasAttribute(html_names::kAttributionsrcAttr) &&
-          frame->GetAttributionSrcLoader()->CanRegister(
-              url, To<HTMLImageElement>(GetElement()))) {
-        resource_request.SetAttributionReportingEligibility(
-            network::mojom::AttributionReportingEligibility::
-                kEventSourceOrTrigger);
-      }
-      bool shared_storage_writable_opted_in =
-          GetElement()->FastHasAttribute(
-              html_names::kSharedstoragewritableAttr) &&
-          RuntimeEnabledFeatures::SharedStorageAPIEnabled(
-              GetElement()->GetExecutionContext()) &&
-          GetElement()->GetExecutionContext()->IsSecureContext() &&
-          !SecurityOrigin::Create(url)->IsOpaque();
-      resource_request.SetSharedStorageWritableOptedIn(
-          shared_storage_writable_opted_in);
-      if (GetElement()->FastHasAttribute(html_names::kBrowsingtopicsAttr) &&
-          RuntimeEnabledFeatures::TopicsAPIEnabled(
-              GetElement()->GetExecutionContext()) &&
-          GetElement()->GetExecutionContext()->IsSecureContext()) {
-        resource_request.SetBrowsingTopics(true);
-        UseCounter::Count(document, mojom::blink::WebFeature::kTopicsAPIImg);
-        Deprecation::CountDeprecation(GetElement()->GetExecutionContext(),
-                                      WebFeature::kTopicsAPIAll);
-      }
-    }
-
     bool page_is_being_dismissed =
         document.PageDismissalEventBeingDispatched() != Document::kNoDismissal;
     if (page_is_being_dismissed) {
@@ -639,8 +617,9 @@ void ImageLoader::DoUpdateFromElement(const DOMWrapperWorld* world,
     }
   }
 
-  if (LayoutImageResource* image_resource = GetLayoutImageResource())
-    image_resource->ResetAnimation();
+  ResetAnimation(update_behavior == kUpdateForcedReload
+                     ? ResetTimeline::kAll
+                     : ResetTimeline::kSharedOnly);
 }
 
 void ImageLoader::UpdateFromElement(UpdateFromElementBehavior update_behavior,
@@ -690,7 +669,8 @@ void ImageLoader::UpdateFromElement(UpdateFromElementBehavior update_behavior,
 
   const KURL image_source_kurl = ImageSourceToKURL(image_source_url);
   if (ShouldLoadImmediately(image_source_kurl) &&
-      update_behavior != kUpdateFromMicrotask) {
+      update_behavior != kUpdateFromMicrotask &&
+      update_behavior != kUpdateFromTask) {
     DoUpdateFromElement(element_->GetExecutionContext()->GetCurrentWorld(),
                         update_behavior, &image_source_kurl, UpdateType::kSync,
                         force_blocking);
@@ -736,8 +716,15 @@ KURL ImageLoader::ImageSourceToKURL(AtomicString image_source_url) const {
   if (!image_source_url.IsNull()) {
     StringView stripped_image_source_url =
         StripLeadingAndTrailingHtmlSpaces(image_source_url);
-    if (!stripped_image_source_url.empty())
-      url = document.CompleteURL(stripped_image_source_url);
+    if (!stripped_image_source_url.empty()) {
+      // Resolve the URL using the originating document, which can be different
+      // if this element was sourced from a (SVG <use>) resource document.
+      const Document& resolver_document =
+          RuntimeEnabledFeatures::SvgUseNestedResourceDocumentsEnabled()
+              ? element_->OriginatingTreeScope().GetDocument()
+              : document;
+      url = resolver_document.CompleteURL(stripped_image_source_url);
+    }
   }
   return url;
 }
@@ -828,7 +815,6 @@ void ImageLoader::ImageNotifyFinished(ImageResourceContent* content) {
       // has been dispatched in the SVG document).
       svg_image->CheckLoaded();
       svg_image->UpdateUseCountersAfterLoad(GetElement()->GetDocument());
-      svg_image->MaybeRecordSvgImageProcessingTime(GetElement()->GetDocument());
     }
   }
 
@@ -849,12 +835,16 @@ void ImageLoader::ImageNotifyFinished(ImageResourceContent* content) {
   content->RecordDecodedImageC2PA(&element_->GetDocument());
 
   CHECK(!pending_load_event_.IsActive());
+  // `blink::BindOnce` is qualified to avoid ADL ambiguity with `base::BindOnce`
+  // caused by the `base::TimeTicks` argument.
   pending_load_event_ = PostCancellableTask(
       *GetElement()->GetDocument().GetTaskRunner(TaskType::kDOMManipulation),
       FROM_HERE,
-      BindOnce(&ImageLoader::DispatchPendingLoadEvent, WrapPersistent(this),
-               std::make_unique<IncrementLoadEventDelayCount>(
-                   GetElement()->GetDocument())));
+      blink::BindOnce(&ImageLoader::DispatchPendingLoadEvent,
+                      WrapPersistent(this),
+                      std::make_unique<IncrementLoadEventDelayCount>(
+                          GetElement()->GetDocument()),
+                      base::TimeTicks::Now()));
 }
 
 LayoutImageResource* ImageLoader::GetLayoutImageResource() const {
@@ -893,6 +883,30 @@ void ImageLoader::OnAttachLayoutTree() {
   image_resource->SetImageResource(image_content_);
 }
 
+void ImageLoader::ResetAnimation(ResetTimeline timeline) {
+  bool is_svg = image_content_ && image_content_->HasImage() &&
+                image_content_->GetImage()->IsSVGImage();
+
+  if (!RuntimeEnabledFeatures::SvgImageAnimationResetEnabled() || !is_svg) {
+    if (LayoutImageResource* image_resource = GetLayoutImageResource()) {
+      image_resource->ResetAnimation(timeline);
+    }
+    return;
+  }
+
+  if (auto* image = DynamicTo<BitmapImage>(image_content_->GetImage());
+      image && timeline == ImageLoader::ResetTimeline::kSharedOnly) {
+    image->ResetAnimationSharedTimelineOnly();
+  } else {
+    image_content_->GetImage()->ResetAnimation();
+  }
+
+  if (LayoutImageResource* image_resource = GetLayoutImageResource();
+      image_resource && image_resource->CachedImage() == image_content_) {
+    image_resource->InvalidatePaint();
+  }
+}
+
 void ImageLoader::UpdateLayoutObject() {
   LayoutImageResource* image_resource = GetLayoutImageResource();
 
@@ -908,34 +922,28 @@ void ImageLoader::UpdateLayoutObject() {
     image_resource->SetImageResource(image_content_.Get());
 }
 
-gfx::Size ImageLoader::AccessNaturalSize() const {
+gfx::Size ImageLoader::DensityCorrectedNaturalSize(
+    float inverse_density) const {
   if (!image_content_ || !image_content_->HasImage() ||
       image_content_->ErrorOccurred()) {
     return gfx::Size();
   }
   Image& image = *image_content_->GetImage();
-  gfx::Size size = image.Size(kRespectImageOrientation);
-
   if (auto* svg_image = DynamicTo<SVGImage>(image)) {
-    gfx::Size concrete_object_size;
-    if (std::optional<NaturalSizingInfo> sizing_info =
-            SVGImageForContainer::GetNaturalDimensions(*svg_image, nullptr)) {
-      concrete_object_size =
-          ToRoundedSize(PhysicalSize::FromSizeFFloor(blink::ConcreteObjectSize(
-              *sizing_info, gfx::SizeF(LayoutReplaced::kDefaultWidth,
-                                       LayoutReplaced::kDefaultHeight))));
-      size = ToRoundedSize(PhysicalSize::FromSizeFFloor(
-          blink::ConcreteObjectSize(*sizing_info, gfx::SizeF())));
+    std::optional<NaturalSizingInfo> sizing_info =
+        SVGImageForContainer::GetNaturalDimensions(*svg_image, nullptr);
+    if (!sizing_info) {
+      return gfx::Size();
     }
-    if (size != concrete_object_size) {
-      element_->GetDocument().CountUse(
-          WebFeature::kHTMLImageElementNaturalSizeDiffersForSvgImage);
-    }
-    if (!RuntimeEnabledFeatures::HTMLImageElementActualNaturalSizeEnabled()) {
-      size = concrete_object_size;
-    }
+    sizing_info->size.Scale(inverse_density);
+
+    static constexpr gfx::SizeF kDefaultObjectSize{300, 150};
+    return ToRoundedSize(PhysicalSize::FromSizeFFloor(
+        blink::ConcreteObjectSize(*sizing_info, kDefaultObjectSize)));
   }
-  return size;
+  PhysicalSize natural_size(image.Size(kRespectImageOrientation));
+  natural_size.Scale(inverse_density);
+  return {natural_size.width.ToInt(), natural_size.height.ToInt()};
 }
 
 ResourcePriority ImageLoader::ComputeResourcePriority() const {
@@ -976,10 +984,23 @@ bool ImageLoader::HasPendingEvent() const {
 }
 
 void ImageLoader::DispatchPendingLoadEvent(
-    std::unique_ptr<IncrementLoadEventDelayCount> count) {
+    std::unique_ptr<IncrementLoadEventDelayCount> count,
+    base::TimeTicks queue_time) {
   if (!image_content_)
     return;
   CHECK(image_complete_);
+  const base::TimeTicks dispatch_time = base::TimeTicks::Now();
+  const base::TimeDelta queue_wait_time =
+      std::max(base::TimeDelta(), dispatch_time - queue_time);
+  const bool is_data_url = image_content_->IsDataUrl();
+
+  base::UmaHistogramTimes("Blink.ImageLoader.LoadEventQueueWaitTime",
+                          queue_wait_time);
+  base::UmaHistogramTimes(
+      is_data_url ? "Blink.ImageLoader.LoadEventQueueWaitTime.DataUrl"
+                  : "Blink.ImageLoader.LoadEventQueueWaitTime.Network",
+      queue_wait_time);
+
   DispatchLoadEvent();
 
   // Checks Document's load event synchronously here for performance.

@@ -18,7 +18,6 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/process/process.h"
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
@@ -41,11 +40,8 @@
 #include "chrome/browser/resource_coordinator/tab_manager_resource_coordinator_signal_observer.h"
 #include "chrome/browser/resource_coordinator/time.h"
 #include "chrome/browser/sessions/session_restore.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/url_constants.h"
 #include "components/performance_manager/public/features.h"
@@ -102,7 +98,7 @@ WebContents* TabManager::DiscardTabByExtension(content::WebContents* contents) {
   if (contents) {
     TabLifecycleUnitExternal* tab_lifecycle_unit_external =
         TabLifecycleUnitExternal::FromWebContents(contents);
-    DCHECK(tab_lifecycle_unit_external);
+    CHECK(tab_lifecycle_unit_external, base::NotFatalUntil::M163);
     if (tab_lifecycle_unit_external->DiscardTab(
             LifecycleUnitDiscardReason::EXTERNAL)) {
       return tab_lifecycle_unit_external->GetWebContents();
@@ -110,9 +106,7 @@ WebContents* TabManager::DiscardTabByExtension(content::WebContents* contents) {
     return nullptr;
   }
 
-  return DiscardTabImpl(
-      LifecycleUnitDiscardReason::EXTERNAL,
-      performance_manager::policies::kNonVisiblePagesUrgentProtectionTime);
+  return DiscardTabImpl(LifecycleUnitDiscardReason::EXTERNAL);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -139,15 +133,15 @@ bool TabManager::IsInternalPage(const GURL& url) {
 
 content::WebContents* TabManager::DiscardTabImpl(
     LifecycleUnitDiscardReason reason,
-    base::TimeDelta minimum_time_in_background_to_discard) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    bool ignore_recent_visibility) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
 
   performance_manager::Graph* graph =
       performance_manager::PerformanceManager::GetGraph();
   CHECK(graph);
   return performance_manager::policies::PageDiscardingHelper::GetFromGraph(
              graph)
-      ->DiscardAPage(reason, minimum_time_in_background_to_discard)
+      ->DiscardAPage(reason, ignore_recent_visibility)
       .first_content_after_discard;
 }
 

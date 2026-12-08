@@ -21,10 +21,10 @@ class Pattern {
  public:
   explicit Pattern(std::vector<std::string> chunks);
   ~Pattern();
-  // Copyable
+  // Copyable.
   Pattern(const Pattern&);
   Pattern& operator=(const Pattern&);
-  // Moveable
+  // Movable.
   Pattern(Pattern&& from);
   Pattern& operator=(Pattern&& from);
 
@@ -35,21 +35,23 @@ class Pattern {
   std::vector<std::string> chunks_;
 };
 
-// Contains a list of patterns.
+// Contains a list of patterns implementing the `kRestrictAccountsToPatterns`
+// policy filter.
 class PatternAccountRestriction {
  public:
   PatternAccountRestriction();
   explicit PatternAccountRestriction(std::vector<Pattern> patterns);
   ~PatternAccountRestriction();
-  // Non-copyable
+  // Non-copyable.
   PatternAccountRestriction(const PatternAccountRestriction& other) = delete;
   PatternAccountRestriction& operator=(const PatternAccountRestriction& other) =
       delete;
-  // Moveable
+  // Movable.
   PatternAccountRestriction(PatternAccountRestriction&& from);
   PatternAccountRestriction& operator=(PatternAccountRestriction&& from);
 
-  // Checks if the account is restricted according to the given email.
+  // Checks if the account is restricted according to the given email. `email`
+  // does not need to correspond to an account on the device.
   bool IsAccountRestricted(std::string_view email) const;
 
  private:

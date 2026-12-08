@@ -11,7 +11,7 @@
 #include <string>
 
 #include "base/memory/raw_ptr.h"
-#include "base/threading/thread_checker.h"
+#include "base/sequence_checker.h"
 #include "media/audio/agc_audio_stream.h"
 #include "media/audio/audio_device_name.h"
 #include "media/audio/audio_io.h"
@@ -50,8 +50,10 @@ class PulseAudioInputStream : public AgcAudioStream<AudioInputStream> {
   void SetOutputDeviceForAec(const std::string& output_device_id) override;
 
  private:
+  bool ShouldLog() const { return !log_callback_.is_null(); }
+
   // Helper method used for sending native logs to the registered client.
-  PRINTF_FORMAT(2, 3) void SendLogMessage(const char* format, ...);
+  void SendLogMessage(const std::string& message);
 
   // PulseAudio Callbacks.
   static void ReadCallback(pa_stream* handle, size_t length, void* user_data);
@@ -97,7 +99,7 @@ class PulseAudioInputStream : public AgcAudioStream<AudioInputStream> {
 
   AmplitudePeakDetector peak_detector_;
 
-  base::ThreadChecker thread_checker_;
+  SEQUENCE_CHECKER(sequence_checker_);
 };
 
 }  // namespace media

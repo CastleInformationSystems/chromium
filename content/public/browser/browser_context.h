@@ -14,17 +14,21 @@
 #include <unordered_set>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/function_ref.h"
-#include "base/memory/advanced_memory_safety_checks.h"
+#include "base/memory/sanitized_object.h"
 #include "base/memory/weak_ptr.h"
 #include "base/supports_user_data.h"
+#include "base/unguessable_token.h"
 #include "content/common/content_export.h"
-#include "content/public/browser/k_anonymity_service_delegate.h"
+#include "content/public/browser/pre_prefetch_handle.h"
 #include "content/public/browser/prefetch_handle.h"
 #include "content/public/browser/prefetch_priority.h"
 #include "content/public/browser/prefetch_request_status_listener.h"
+#include "content/public/browser/preload_pipeline_info.h"
 #include "content/public/browser/zoom_level_delegate.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
+#include "net/base/schemeful_site.h"
 #include "net/http/http_request_headers.h"
 #include "third_party/blink/public/mojom/blob/blob.mojom-forward.h"
 #include "third_party/blink/public/mojom/push_messaging/push_messaging.mojom-forward.h"
@@ -57,6 +61,10 @@ class WebrtcVideoPerfHistory;
 namespace net {
 class HttpNoVarySearchData;
 }  // namespace net
+
+namespace network {
+class SharedURLLoaderFactory;
+}  // namespace network
 
 namespace storage {
 class BlobStorageContext;
@@ -114,7 +122,7 @@ class StoragePartitionConfig;
 class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
   // Do not remove this macro!
   // The macro is maintained by the memory safety team.
-  ADVANCED_MEMORY_SAFETY_CHECKS();
+  SANITIZED_OBJECT();
 
  public:
   //////////////////////////////////////////////////////////////////////////////
@@ -202,6 +210,9 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
 
   StoragePartition* GetDefaultStoragePartition();
 
+  // Returns the main URLLoaderFactory.
+  virtual scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory();
+
   // Starts a prefetch network request for the given `url`.
   // `embedder_histogram_suffix` is used for generating internal histogram names
   // recorded per trigger. `priority` is an optimization hint of how quickly
@@ -219,12 +230,18 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
       bool javascript_enabled,
       std::optional<net::HttpNoVarySearchData> no_vary_search_hint,
       std::optional<PrefetchPriority> priority,
+      scoped_refptr<PreloadPipelineInfo> preload_pipeline_info,
       const net::HttpRequestHeaders& additional_headers,
       std::unique_ptr<PrefetchRequestStatusListener> request_status_listener,
       base::TimeDelta ttl,
       bool should_append_variations_header,
       bool should_disable_block_until_head_timeout,
       bool should_bypass_http_cache);
+
+  // Adds a `PrefetchContainer` from a `PrePrefetchHandle` and starts prefetch.
+  [[nodiscard]] std::unique_ptr<content::PrefetchHandle>
+  StartPrefetchFromPrePrefetch(
+      std::unique_ptr<content::PrePrefetchHandle> pre_prefetch_handle);
 
   // Updates the "Accept Language" header that the prefetch service delegate
   // will use.
@@ -327,7 +344,11 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
   bool ShutdownStarted();
 
   // Returns a unique string associated with this browser context.
+  // DEPRECATED: Use UniqueToken() instead. See crbug.com/466132514.
   virtual const std::string& UniqueId() const;
+
+  // Returns a unique unguessable token associated with this browser context.
+  const base::UnguessableToken& UniqueToken() const;
 
   // Gets media service for storing/retrieving video decoding performance stats.
   // Exposed here rather than StoragePartition because all SiteInstances should
@@ -353,6 +374,56 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
   void WriteIntoTrace(perfetto::TracedProto<TraceProto> context) const;
 
   base::WeakPtr<BrowserContext> GetWeakPtr();
+
+  // Splits sites in this BrowserContext that do not require a dedicated
+  // process into two separate "shards". Sites in different shards never
+  // share a renderer process, while sites within the same shard may share a
+  // process as usual (i.e., via the default SiteInstance). This puts `sites` in
+  // the embedder shard; all other sites are in the default shard. Currently
+  // there is only a single embedder shard, but this could be extended to
+  // support multiple shards if needed.
+  //
+  // This is intended for embedders that do not use full Site Isolation (e.g.
+  // Android WebView), so that a set of sites can be kept out of the process
+  // used by all other web content without giving each site its own process.
+  // Sites that require a dedicated process (e.g. with --site-per-process, or
+  // for isolated origins) are already kept apart from other sites, and are not
+  // part of either shard.
+  // TODO(crbug.com/576925194): These sites are currently given the default
+  // shard; give them a separate shard instead.
+  //
+  // - Each entry in `sites` covers exactly that site, i.e. all origins whose
+  //   scheme and eTLD+1 match it (e.g. "https://example.com" covers
+  //   "https://foo.example.com:8443"). There are no wildcards: e.g.
+  //   "https://github.io" covers only github.io itself, not foo.github.io,
+  //   since github.io is a public suffix.
+  // - When a navigation is assigned a site, it uses the shard of the site of
+  //   the origin it will commit. Content with an opaque origin uses the shard
+  //   of its precursor origin's site, or the default shard if there is no
+  //   precursor. Documents that aren't assigned a site (e.g. about:blank, see
+  //   SiteInstance::ShouldAssignSiteForURL()) don't determine a shard: they
+  //   either stay in their current SiteInstance and process, and so in its
+  //   shard, or load in a SiteInstance without a site (e.g. if a
+  //   browser-initiated navigation swaps BrowsingInstances), whose process
+  //   isn't assigned to a shard until it's used for content with a site.
+  // - `sites` must not be empty, and only HTTP(S) sites are supported.
+  // - Shards must not change while content is loaded, so this may only be
+  //   called once, before any RenderProcessHost in this BrowserContext is used
+  //   (spare or unused renderer processes are fine).
+  // - Shards are not yet supported when default SiteInstanceGroups are enabled
+  //   (see ContentClient::ShouldAllowDefaultSiteInstanceGroup())
+  // - Shards are not supported in single-process mode (see
+  //   RenderProcessHost::run_renderer_in_process()).
+  void SetSitesForEmbedderShard(
+      const base::flat_set<net::SchemefulSite>& sites);
+
+  // Returns true if SetSitesForEmbedderShard() can currently be called on this
+  // BrowserContext. This both checks that the current state is valid (i.e.,
+  // that shards have not already been configured and no RenderProcessHost in
+  // this BrowserContext has been used yet) and that shards are actually
+  // supported (i.e., that we're not in single-process mode and that conflicting
+  // features aren't enabled).
+  bool CanSetSitesForEmbedderShard() const;
 
   //////////////////////////////////////////////////////////////////////////////
   // The //content embedder can override the methods below to change or extend
@@ -458,6 +529,11 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
   // implementation.
   virtual bool CanUseDiskWhenOffTheRecord();
 
+  // Returns true if the session storage database should be cleared on startup
+  // instead of preserving data from the previous session.
+  // The default implementation returns false.
+  virtual bool ShouldClearSessionStorageOnStartup();
+
   // Returns the VariationsClient associated with the context if any, or
   // nullptr if there isn't one.
   virtual variations::VariationsClient* GetVariationsClient();
@@ -482,10 +558,6 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
   // nullptr otherwise.
   virtual FederatedIdentityPermissionContextDelegate*
   GetFederatedIdentityPermissionContext();
-
-  // Gets the KAnonymityServiceDelegate if supported. Returns nullptr if
-  // unavailable.
-  virtual KAnonymityServiceDelegate* GetKAnonymityServiceDelegate();
 
   // Returns the OriginTrialsControllerDelegate associated with the context if
   // any, nullptr otherwise.

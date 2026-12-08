@@ -10,7 +10,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "components/page_content_annotations/content/page_content_extraction_service.h"
 #include "components/page_content_annotations/core/page_content_annotations_features.h"
-#include "components/page_content_annotations/core/page_content_cache.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/web_contents.h"
 
@@ -21,31 +20,38 @@ PageContentExtractionTabModelObserverAndroid::
         Profile* profile,
         PageContentExtractionService* service)
     : profile_(profile), service_(service) {
-  TabModelList::AddObserver(this);
-  for (TabModel* tab_model : TabModelList::models()) {
+  TabModelList::AddObserver(this, profile_);
+  TabModelList::ForEach(profile_, [&](TabModel* tab_model) {
     OnTabModelAdded(tab_model);
-  }
+    return true;
+  });
 }
 
 PageContentExtractionTabModelObserverAndroid::
     ~PageContentExtractionTabModelObserverAndroid() {
-  TabModelList::RemoveObserver(this);
+  TabModelList::RemoveObserver(this, profile_);
 }
 
 void PageContentExtractionTabModelObserverAndroid::OnTabModelAdded(
     TabModel* tab_model) {
-  if (tab_model->GetProfile() != profile_) {
-    return;
-  }
   tab_model_observations_.AddObservation(tab_model);
 }
 
 void PageContentExtractionTabModelObserverAndroid::OnTabModelRemoved(
     TabModel* tab_model) {
-  if (tab_model->GetProfile() != profile_) {
-    return;
-  }
   tab_model_observations_.RemoveObservation(tab_model);
+}
+
+void PageContentExtractionTabModelObserverAndroid::WillCloseTabs(
+    const std::vector<TabAndroid*>& tabs,
+    bool is_all_tabs,
+    bool allow_undo) {
+  // Observe WillCloseTab instead of OnFinishingTabClosure since we might never
+  // receive this observation if the app quit before the undo timeout. It is
+  // more reliable to observe this and undo closure.
+  for (TabAndroid* tab : tabs) {
+    service_->OnTabClosed(tab->GetAndroidId());
+  }
 }
 
 void PageContentExtractionTabModelObserverAndroid::WillCloseTab(
@@ -63,10 +69,7 @@ void PageContentExtractionTabModelObserverAndroid::TabClosureUndone(
 
 void PageContentExtractionTabModelObserverAndroid::OnTabStateInitialized() {
   std::set<int64_t> active_tab_ids;
-  for (TabModel* tab_model : TabModelList::models()) {
-    if (tab_model->GetProfile() != profile_) {
-      continue;
-    }
+  TabModelList::ForEach(profile_, [&](TabModel* tab_model) {
     for (int i = 0; i < tab_model->GetTabCount(); ++i) {
       TabAndroid* tab = tab_model->GetTabAt(i);
       const GURL& url = tab->GetURL();
@@ -82,8 +85,9 @@ void PageContentExtractionTabModelObserverAndroid::OnTabStateInitialized() {
 
       active_tab_ids.insert(tab->GetAndroidId());
     }
-  }
-  if (service_->GetPageContentCache()) {
+    return true;
+  });
+  if (service_->IsOnDiskCacheEnabled()) {
     service_->RunCleanUpTasksWithActiveTabs(std::move(active_tab_ids));
   }
 }

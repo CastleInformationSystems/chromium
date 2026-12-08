@@ -17,6 +17,7 @@
 #include "base/memory/safe_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "net/base/address_family.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/base/network_handle.h"
@@ -39,7 +40,9 @@ class HostResolverNat64Task;
 
 // Key used to identify a HostResolverManager::Job.
 struct HostResolverManager::JobKey {
-  JobKey(HostResolver::Host host, ResolveContext* resolve_context);
+  JobKey(HostResolver::Host host,
+         handles::NetworkHandle target_network,
+         ResolveContext* resolve_context);
   ~JobKey();
 
   JobKey(const JobKey& other);
@@ -57,8 +60,18 @@ struct HostResolverManager::JobKey {
   base::WeakPtr<ResolveContext> resolve_context;
 
   HostCache::Key ToCacheKey(bool secure) const;
-
+  // TODO(crbug.com/495684670): Remove this once the old way of doing
+  // multi-networking has been removed. Currently, this is used as a compat
+  // layer between the two.
   handles::NetworkHandle GetTargetNetwork() const;
+  EchMode GetEchMode() const;
+
+ private:
+  // TODO(crbug.com/495684670): Make this public once the old way of doing
+  // multi-networking has been removed. Currently, this should always be
+  // accessed via GetTargetNetwork(), which provides a compat layer between the
+  // two.
+  handles::NetworkHandle target_network = handles::kInvalidNetworkHandle;
 };
 
 // Aggregates all Requests for the same Key. Dispatched via
@@ -67,6 +80,83 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
                                  public HostResolverDnsTask::Delegate,
                                  public DnsTaskResultsManager::Delegate {
  public:
+  // Describes the complete fallback path taken to successfully resolve a host.
+  // Used to analyze the frequency and success rate of fallbacks between Secure
+  // DNS, built-in Classic DNS (Do53), Platform DNS, and the System Resolver.
+  //
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  //
+  // LINT.IfChange(ResolveFallbackPath)
+  enum class ResolveFallbackPath {
+    // Successfully resolved via Secure DNS (DoH) without fallback.
+    kSecureSuccess = 0,
+    // Secure DNS failed, fallback to Classic DNS (built-in Do53) succeeded.
+    kSecureFallbackToClassicSuccess = 1,
+    // Secure DNS failed, fallback to Platform DNS succeeded.
+    kSecureFallbackToPlatformSuccess = 2,
+    // Secure DNS failed, fallback directly to System Resolver succeeded.
+    kSecureFallbackToSystemSuccess = 3,
+    // Secure DNS and Classic DNS both failed, fallback to System Resolver
+    // succeeded.
+    kSecureFallbackToClassicFallbackToSystemSuccess = 4,
+    // Secure DNS and Platform DNS both failed, fallback to System Resolver
+    // succeeded.
+    kSecureFallbackToPlatformFallbackToSystemSuccess = 5,
+    // Successfully resolved via Classic DNS (built-in Do53) without fallback.
+    kClassicSuccess = 6,
+    // Successfully resolved via Platform DNS without fallback.
+    kPlatformSuccess = 7,
+    // Classic DNS failed, fallback to System Resolver succeeded.
+    kClassicFallbackToSystemSuccess = 8,
+    // Platform DNS failed, fallback to System Resolver succeeded.
+    kPlatformFallbackToSystemSuccess = 9,
+    // Successfully resolved via System Resolver from the start (no built-in DNS
+    // attempted).
+    kSystemSuccess = 10,
+    kMaxValue = kSystemSuccess,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/net/enums.xml:ResolveFallbackPath)
+
+  // Describes how a Job that was kept alive after its last request was
+  // cancelled (see ShouldKeepAliveForCache()) ended.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  //
+  // LINT.IfChange(DnsJobKeptAliveResult)
+  enum class KeptAliveResult {
+    // The DnsTask succeeded and the results were stored in the HostCache.
+    kCached = 0,
+    // The DnsTask failed. Nothing was cached.
+    kFailed = 1,
+    // The hard cap expired before the DnsTask completed. Nothing was cached.
+    kCapExpired = 2,
+    // The Job was aborted (e.g. network change, DNS config change or resolver
+    // shutdown). The DnsTask results were not cached.
+    kAborted = 3,
+    // A new request joined the Job, which then continued as a regular Job.
+    kRequestRejoined = 4,
+    kMaxValue = kRequestRejoined,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/net/enums.xml:DnsJobKeptAliveResult)
+
+  // Returns the name of `result` used in histogram and NetLog names.
+  static std::string_view KeptAliveResultToString(KeptAliveResult result);
+
+  // Helper method to calculate the ResolveFallbackPath based on the final
+  // successful TaskType and the history of failed attempts. Returns
+  // std::nullopt if the combination is not applicable for the metrics.
+  //
+  // WARNING: This method assumes the current task ordering configured by
+  // HostResolverManager::ResolveLocally() and
+  // HostResolverManager::CreateTaskSequence(). If you modify the task ordering
+  // in those methods, update this method accordingly.
+  static std::optional<ResolveFallbackPath> CalculateResolvePath(
+      TaskType successful_task_type,
+      bool secure_dns_failed,
+      bool classic_dns_failed,
+      bool platform_dns_failed);
+
   // Creates new job for |key| where |request_net_log| is bound to the
   // request that spawned it.
   Job(const base::WeakPtr<HostResolverManager>& resolver,
@@ -216,6 +306,12 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
     std::array<size_t, NUM_PRIORITIES> counts_ = {};
   };
 
+  // This is private static, instead of being in an anonymous namespace, to have
+  // access to HostResolverManager::TaskType. Otherwise,
+  // HostResolverManager::TaskType would need to be made public.
+  static TaskType AttemptModeToTaskType(
+      DnsTransactionFactory::AttemptMode attempt_mode);
+
   base::DictValue NetLogJobCreationParams(const NetLogSource& source);
 
   void Finish();
@@ -237,6 +333,21 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
 
   void UpdatePriority();
 
+  // Returns true if this Job should keep running after its last request was
+  // cancelled so that the results of its DnsTask can be cached. This is the
+  // case when the DnsTask has already received a response for at least one
+  // transaction and is only waiting for already-started transactions.
+  bool ShouldKeepAliveForCache() const;
+  // Starts keeping this Job alive without requests. Completes the Job without
+  // caching when the hard cap expires.
+  void StartKeepAliveForCache();
+  void OnKeepAliveForCacheTimeout();
+  // Stops keeping this Job alive and records histograms with `result`.
+  void FinishKeepAliveForCache(KeptAliveResult result);
+  bool is_kept_alive_for_cache() const {
+    return kept_alive_start_time_.has_value();
+  }
+
   // PrioritizedDispatcher::Job:
   void Start() override;
 
@@ -253,7 +364,7 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
 
   void InsecureCacheLookup();
 
-  void StartDnsTask(bool secure);
+  void StartDnsTask(DnsTransactionFactory::AttemptMode attempt_mode);
   void StartNextDnsTransaction();
   // Called if DnsTask fails. It is posted from StartDnsTask, so Job may be
   // deleted before this callback. In this case dns_task is deleted as well,
@@ -262,30 +373,32 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
                         base::TimeDelta duration,
                         bool allow_fallback,
                         const HostCache::Entry& failure_results,
-                        bool secure);
+                        DnsTransactionFactory::AttemptMode attempt_mode);
   // HostResolverDnsTask::Delegate implementation:
-  void OnDnsTaskComplete(base::TimeTicks start_time,
-                         bool allow_fallback,
-                         HostResolverDnsTask::Results results,
-                         bool secure) override;
+  void OnDnsTaskComplete(
+      base::TimeTicks start_time,
+      bool allow_fallback,
+      HostResolverDnsTask::Results results,
+      DnsTransactionFactory::AttemptMode attempt_mode) override;
   void OnIntermediateTransactionsComplete(
       std::optional<HostResolverDnsTask::SingleTransactionResults>
           single_transaction_results) override;
-  bool IsHappyEyeballsV3Enabled() const override;
+  bool ShouldSortTransactionsIndividually() const override;
   void AddTransactionTimeQueued(base::TimeDelta time_queued) override;
 
   // DnsTaskResultsManager::Delegate implementation:
   void OnServiceEndpointsUpdated() override;
 
   void StartMdnsTask();
-  void OnMdnsTaskComplete();
+  void OnMdnsTaskComplete(base::TimeTicks start_time);
   void OnMdnsImmediateFailure(int rv);
 
   void StartNat64Task();
-  void OnNat64TaskComplete(std::unique_ptr<HostResolverInternalResult> result);
+  void OnNat64TaskComplete(base::TimeTicks start_time,
+                           std::unique_ptr<HostResolverInternalResult> result);
 
   void RecordJobHistograms(const HostCache::Entry& results,
-                           std::optional<TaskType> task_type);
+                           std::optional<TaskType> successful_task_type);
 
   void RecordJobHttpsHistograms();
 
@@ -298,20 +411,24 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
   // If not |allow_cache|, result will not be stored in the host cache, even if
   // result would otherwise allow doing so. Update the key to reflect |secure|,
   // which indicates whether or not the result was obtained securely.
-  void CompleteRequests(const HostCache::Entry& results,
-                        base::TimeDelta ttl,
-                        bool allow_cache,
-                        bool secure,
-                        std::optional<TaskType> task_type);
+  void CompleteRequests(
+      const HostCache::Entry& results,
+      base::TimeDelta ttl,
+      bool allow_cache,
+      bool secure,
+      std::optional<TaskType> successful_task_type,
+      std::optional<base::TimeDelta> task_completion_delay = std::nullopt,
+      std::optional<DohResolutionDetails> doh_details = std::nullopt);
 
   void CompleteRequestsWithoutCache(
       const HostCache::Entry& results,
       std::optional<HostCache::EntryStaleness> stale_info,
-      TaskType task_type);
+      TaskType successful_task_type,
+      std::optional<base::TimeDelta> task_completion_delay = std::nullopt);
 
   // Convenience wrapper for CompleteRequests in case of failure.
   void CompleteRequestsWithError(int net_error,
-                                 std::optional<TaskType> task_type);
+                                 std::optional<TaskType> successful_task_type);
 
   // Notifies requests that the job was cancelled.
   void CancelRequests();
@@ -332,10 +449,11 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
   struct CompletionResult {
     const HostCache::Entry entry;
     base::TimeDelta ttl;
-    bool secure;
+    DnsTransactionFactory::AttemptMode attempt_mode;
   };
 
-  // Results to use in last-ditch attempt to complete request.
+  // Results of failed tasks, used in last-ditch attempt to complete request or
+  // to record fallback path metrics.
   std::vector<CompletionResult> completion_results_;
 
   // The sequence of tasks to run in this Job. Tasks may be aborted and removed
@@ -364,12 +482,25 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
   // Set to true when this Job executed DnsTask.
   bool dns_task_executed_ = false;
 
+  // Set to true when the current DnsTask has received a response for at least
+  // one transaction. Reset when a DnsTask is started or killed.
+  bool dns_task_received_results_ = false;
+
+  // Set while this Job is kept alive without requests after its last request
+  // was cancelled. See ShouldKeepAliveForCache().
+  std::optional<base::TimeTicks> kept_alive_start_time_;
+
+  // Hard cap on how long this Job is kept alive without requests.
+  base::OneShotTimer keep_alive_for_cache_timer_;
+
   // Set to whether DnsTask disabled HTTPS query. Set only when DnsTask
   // succeeds.
   bool dns_task_https_disabled_ = false;
 
   raw_ptr<const base::TickClock> tick_clock_;
   base::TimeTicks start_time_;
+
+  bool secure_dns_attempted_ = false;
 
   HostResolver::HttpsSvcbOptions https_svcb_options_;
 
@@ -392,11 +523,11 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
   std::unique_ptr<HostResolverNat64Task> nat64_task_;
 
   // All Requests waiting for the result of this Job. Some can be canceled.
-  base::LinkedList<RequestImpl> requests_;
+  base::UnsafeLinkedList<RequestImpl> requests_;
 
   // All ServiceEndpointRequests waiting for the result of this Job. Some can
   // be canceled.
-  base::LinkedList<ServiceEndpointRequestImpl> service_endpoint_requests_;
+  base::UnsafeLinkedList<ServiceEndpointRequestImpl> service_endpoint_requests_;
 
   // Builds and updates intermediate service endpoints while executing
   // a DnsTransaction.

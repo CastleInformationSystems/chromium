@@ -13,22 +13,18 @@
 #include "base/metrics/user_metrics_action.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
-#include "chrome/browser/feature_engagement/tracker_factory.h"
+#include "chrome/browser/feature_engagement/non_iph_promo.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
-#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/commerce/commerce_page_action_controller.h"
 #include "chrome/browser/ui/commerce/discounts_page_action_controller.h"
-#include "chrome/browser/ui/commerce/price_tracking_page_action_controller.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/commerce/discounts_bubble_dialog_view.h"
@@ -50,10 +46,9 @@
 #include "components/commerce/core/price_tracking_utils.h"
 #include "components/commerce/core/shopping_service.h"
 #include "components/feature_engagement/public/feature_constants.h"
-#include "components/feature_engagement/public/tracker.h"
 #include "components/image_fetcher/core/image_fetcher.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/vector_icons/vector_icons.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_details.h"
@@ -80,8 +75,8 @@ namespace commerce {
 DEFINE_USER_DATA(CommerceUiTabHelper);
 
 // static
-CommerceUiTabHelper* CommerceUiTabHelper::From(tabs::TabModel* tab) {
-  return Get(tab->GetUnownedUserDataHost());
+CommerceUiTabHelper* CommerceUiTabHelper::From(tabs::TabInterface* tab) {
+  return tab ? Get(tab->GetUnownedUserDataHost()) : nullptr;
 }
 
 CommerceUiTabHelper::CommerceUiTabHelper(
@@ -108,16 +103,6 @@ CommerceUiTabHelper::CommerceUiTabHelper(
   } else {
     CHECK_IS_TEST();
   }
-
-  auto* tracker = feature_engagement::TrackerFactory::GetForBrowserContext(
-      web_contents()->GetBrowserContext());
-
-  // TODO(https://crbug.com/485198191): Remove price tracking page action
-  // controller legacy code.
-  price_tracking_controller_ =
-      std::make_unique<PriceTrackingPageActionController>(
-          GetPageActionControllerNotificationCallback(base::DoNothing()),
-          shopping_service_, image_fetcher_, tracker);
 
   discounts_page_action_controller_ =
       std::make_unique<DiscountsPageActionController>(
@@ -194,9 +179,6 @@ void CommerceUiTabHelper::DidFinishNavigation(
     UpdatePriceInsightsIconView();
   }
 
-  price_tracking_controller_->ResetForNewNavigation(
-      web_contents()->GetLastCommittedURL());
-
   if (is_price_insights_eligible) {
     // Price insights needs product info to get the product cluster title.
     shopping_service_->GetProductInfoForUrl(
@@ -250,10 +232,6 @@ void CommerceUiTabHelper::SetImageFetcherForTesting(
 bool CommerceUiTabHelper::ShouldShowDiscountsIconView() {
   return discounts_page_action_controller_->ShouldShowForNavigation().value_or(
       false);
-}
-
-bool CommerceUiTabHelper::ShouldShowPriceTrackingIconView() {
-  return price_tracking_controller_->ShouldShowForNavigation().value_or(false);
 }
 
 bool CommerceUiTabHelper::ShouldShowPriceInsightsIconView() {
@@ -318,13 +296,9 @@ void CommerceUiTabHelper::MaybeComputePageActionToExpand() {
     return;
   }
 
-    if (commerce::IsPriceInsightsEligible(
-            shopping_service_->GetAccountChecker()) &&
-        !got_insights_response_for_page_) {
-      return;
-    }
-
-  if (!price_tracking_controller_->ShouldShowForNavigation().has_value()) {
+  if (commerce::IsPriceInsightsEligible(
+          shopping_service_->GetAccountChecker()) &&
+      !got_insights_response_for_page_) {
     return;
   }
 
@@ -379,7 +353,7 @@ void CommerceUiTabHelper::SetPriceTrackingState(
         shopping_service_.get(), bookmark_model_.get(), node, enable,
         std::move(wrapped_callback), enable && is_new_bookmark);
   } else {
-    DCHECK(!enable);
+    CHECK(!enable, base::NotFatalUntil::M162);
     std::optional<commerce::ProductInfo> info =
         shopping_service_->GetAvailableProductInfoForUrl(
             web_contents()->GetLastCommittedURL());
@@ -394,14 +368,14 @@ void CommerceUiTabHelper::SetPriceTrackingState(
 
 void CommerceUiTabHelper::OnPriceInsightsIconClicked() {
   auto* side_panel_ui = GetSidePanelUI();
-  DCHECK(side_panel_ui);
+  CHECK(side_panel_ui, base::NotFatalUntil::M162);
   SidePanelEntry* const entry = side_panel_registry_->GetEntryForKey(
       SidePanelEntryKey(SidePanelEntry::Id::kShoppingInsights));
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M162);
 
   if (side_panel_ui->IsSidePanelEntryShowing(
           SidePanelEntryKey(SidePanelEntryId::kShoppingInsights))) {
-    side_panel_ui->Close(entry->type());
+    side_panel_ui->Close();
   } else {
     side_panel_ui->Show(SidePanelEntryId::kShoppingInsights);
     if (price_insights_info_.has_value()) {
@@ -416,19 +390,6 @@ void CommerceUiTabHelper::OnPriceInsightsIconClicked() {
     }
   }
   RecordPriceInsightsIconMetrics(true);
-}
-
-const gfx::Image& CommerceUiTabHelper::GetProductImage() {
-  return price_tracking_controller_->GetLastFetchedImage();
-}
-
-const GURL& CommerceUiTabHelper::GetProductImageURL() {
-  return price_tracking_controller_->GetLastFetchedImageUrl();
-}
-
-bool CommerceUiTabHelper::IsPriceTracking() {
-  return pending_tracking_state_.value_or(
-      price_tracking_controller_->IsPriceTrackingCurrentProduct());
 }
 
 const std::vector<DiscountInfo>& CommerceUiTabHelper::GetDiscounts() {
@@ -454,7 +415,7 @@ void CommerceUiTabHelper::MakeShoppingInsightsSidePanelUnavailable() {
 
   auto* side_panel_ui = GetSidePanelUI();
   if (side_panel_ui && side_panel_ui->IsSidePanelEntryShowing(entry->key())) {
-    side_panel_ui->Close(entry->type());
+    side_panel_ui->Close();
     base::RecordAction(base::UserMetricsAction(
         "Commerce.PriceInsights.NavigationClosedSidePanel"));
   }
@@ -481,7 +442,7 @@ std::unique_ptr<views::View> CommerceUiTabHelper::CreateShoppingInsightsWebView(
 
 SidePanelUI* CommerceUiTabHelper::GetSidePanelUI() {
   if (BrowserWindowInterface* bwi = tab().GetBrowserWindowInterface()) {
-    return bwi->GetFeatures().side_panel_ui();
+    return SidePanelUI::From(bwi);
   }
 
   return nullptr;
@@ -500,7 +461,7 @@ CommerceUiTabHelper::GetPriceInsightsInfo() {
 void CommerceUiTabHelper::ShowDiscountBubble(
     const DiscountInfo& discount,
     base::OnceClosure one_bubble_closing_callback) {
-  discounts_bubble_coordinator_->Show(GetDiscountsIconView(),
+  discounts_bubble_coordinator_->Show(GetDiscountsBubbleAnchor(),
                                       tab().GetContents(), discount,
                                       std::move(one_bubble_closing_callback));
 }
@@ -516,25 +477,22 @@ CommerceUiTabHelper::GetDiscountsBubbleCoordinator() const {
   return *discounts_bubble_coordinator_;
 }
 
-views::View* CommerceUiTabHelper::GetDiscountsIconView() {
+views::BubbleAnchor CommerceUiTabHelper::GetDiscountsBubbleAnchor() {
   BrowserWindowInterface* bwi = tab().GetBrowserWindowInterface();
   CHECK(bwi);
 
-  // TODO(https://crbug.com/425953501): Remove GetBrowserForMigrationOnly since
-  // Browser* will not be needed once ToolBarButtonProvider is migrated to
-  // BrowserWindowInterface.
-  auto* browser_view =
-      BrowserView::GetBrowserViewForBrowser(bwi->GetBrowserForMigrationOnly());
+  auto* browser_view = BrowserView::GetBrowserViewForBrowser(bwi);
   if (!browser_view) {
-    return nullptr;
+    return views::BubbleAnchor();
   }
 
   auto* toolbar_button_provider = browser_view->toolbar_button_provider();
   if (!toolbar_button_provider) {
-    return nullptr;
+    return views::BubbleAnchor();
   }
 
-  return toolbar_button_provider->GetPageActionView(kActionCommerceDiscounts);
+  return toolbar_button_provider->GetPageActionBubbleAnchor(
+      kActionCommerceDiscounts);
 }
 
 void CommerceUiTabHelper::ComputePageActionToExpand() {
@@ -552,9 +510,6 @@ void CommerceUiTabHelper::ComputePageActionToExpand() {
     return;
   }
 
-  auto* tracker = feature_engagement::TrackerFactory::GetForBrowserContext(
-      web_contents()->GetBrowserContext());
-
   // TODO(b:301440117): Splitting the triggering logic for each icon into
   //                    delegates would make this much easier to test.
   if (discounts_page_action_controller_->WantsExpandedUi()) {
@@ -569,14 +524,10 @@ void CommerceUiTabHelper::ComputePageActionToExpand() {
         GetPriceInsightsIconLabelTypeForPage();
     bool icon_has_label = label_type != PriceInsightsIconLabelType::kNone;
 
-    if (icon_has_label && tracker &&
-        tracker->ShouldTriggerHelpUI(
+    if (icon_has_label &&
+        feature_engagement::NonIphPromo::RequestPermissionToShow(
+            web_contents()->GetBrowserContext(),
             feature_engagement::kIPHPriceInsightsPageActionIconLabelFeature)) {
-      // Note that `Dismiss()` in these cases does not dismiss the UI. It's
-      // telling the FE backend that the promo is done so that other promos can
-      // run. Showing the label should not block other promos from displaying.
-      tracker->Dismissed(
-          feature_engagement::kIPHPriceInsightsPageActionIconLabelFeature);
       page_action_to_expand_ = PageActionIconType::kPriceInsights;
       MaybeRecordShoppingInformationUKM(PageActionIconType::kPriceInsights);
       price_insights_label_type_ = label_type;
@@ -623,10 +574,6 @@ bool CommerceUiTabHelper::ShouldExpandPageActionIcon(PageActionIconType type) {
 bool CommerceUiTabHelper::IsPageActionIconExpanded(PageActionIconType type) {
   return page_action_expanded_.has_value() &&
          type == page_action_expanded_.value();
-}
-
-void CommerceUiTabHelper::OnPriceTrackingIconClicked() {
-  price_tracking_controller_->OnIconClicked();
 }
 
 void CommerceUiTabHelper::OnDiscountsCouponCodeCopied() {
@@ -724,11 +671,6 @@ void CommerceUiTabHelper::MaybeRecordShoppingInformationUKM(
       .Record(ukm::UkmRecorder::Get());
 }
 
-PriceTrackingPageActionController*
-CommerceUiTabHelper::GetPriceTrackingControllerForTesting() {
-  return price_tracking_controller_.get();
-}
-
 void CommerceUiTabHelper::OnPageActionControllerNotification(
     base::RepeatingClosure page_action_icon_update_callback) {
   MaybeComputePageActionToExpand();
@@ -744,21 +686,6 @@ CommerceUiTabHelper::GetPageActionControllerNotificationCallback(
       std::move(page_action_icon_update_callback));
 }
 
-void CommerceUiTabHelper::SetPriceTrackingControllerForTesting(
-    std::unique_ptr<PriceTrackingPageActionController> controller) {
-  price_tracking_controller_.reset(controller.release());
-}
 
-void CommerceUiTabHelper::UpdatePageActionIconView(PageActionIconType type) {
-  BrowserWindowInterface* bwi = tab().GetBrowserWindowInterface();
-  if (!bwi) {
-    return;
-  }
-
-  // TODO(https://crbug.com/376283687): Remove GetBrowserForMigrationOnly during
-  // the Discounts Page Actions Post Migration Cleanups since it will no longer
-  // be needed.
-  bwi->GetBrowserForMigrationOnly()->window()->UpdatePageActionIcon(type);
-}
 
 }  // namespace commerce

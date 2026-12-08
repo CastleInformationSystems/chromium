@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("scanner") {
@@ -16,13 +14,13 @@ static_library("scanner") {
     "scanner_keyed_service_factory.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//ash",
     "//ash/public/cpp",
     "//base",
     "//chrome/browser:browser_process",
+    "//chrome/browser/manta",
+    "//chrome/browser/manta:impl",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/signin",
     "//chrome/browser/ui/webui/ash/scanner_feedback_dialog",
@@ -30,6 +28,7 @@ static_library("scanner") {
     "//chromeos/ash/components/specialized_features",
     "//components/drive",
     "//components/keyed_service/core",
+    "//components/session_manager/core",
     "//content/public/browser",
     "//google_apis/drive",
   ]

@@ -16,6 +16,7 @@
 #include "android_webview/browser/find_helper.h"
 #include "android_webview/browser/gfx/browser_view_renderer.h"
 #include "android_webview/browser/gfx/browser_view_renderer_client.h"
+#include "android_webview/browser/http_headers/aw_header_interceptor_store.h"
 #include "android_webview/browser/icon_helper.h"
 #include "android_webview/browser/metrics/visibility_metrics_logger.h"
 #include "android_webview/browser/permission/permission_callback.h"
@@ -23,6 +24,7 @@
 #include "android_webview/browser/renderer_host/aw_render_view_host_ext.h"
 #include "android_webview/browser/safe_browsing/aw_safe_browsing_allowlist_manager.h"
 #include "android_webview/browser/safe_browsing/aw_safe_browsing_ui_manager.h"
+#include "android_webview/browser/signin/aw_google_accounts_delegate.h"
 #include "base/android/jni_weak_ref.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/containers/circular_deque.h"
@@ -32,15 +34,20 @@
 #include "components/content_relationship_verification/digital_asset_links_handler.h"
 #include "components/js_injection/browser/js_communication_host.h"
 #include "components/js_injection/common/enum.mojom-forward.h"
+#include "content/public/browser/prerender_handle.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/child_process_id.h"
+#include "third_party/jni_zero/jni_zero.h"
 
 class SkBitmap;
 
 namespace content {
-class PrerenderHandle;
 class WebContents;
 }  // namespace content
+
+namespace signin {
+struct ManageAccountsParams;
+}
 
 namespace android_webview {
 
@@ -71,7 +78,8 @@ class AwContents : public FindHelper::Listener,
                    public content::WebContentsObserver,
                    public AwSafeBrowsingUIManager::UIManagerClient,
                    public VisibilityMetricsLogger::Client,
-                   public AwSafeBrowsingAllowlistSetObserver {
+                   public AwSafeBrowsingAllowlistSetObserver,
+                   public AwGoogleAccountsDelegate {
  public:
   // Returns the AwContents instance associated with |web_contents|, or NULL.
   static AwContents* FromWebContents(content::WebContents* web_contents);
@@ -80,7 +88,7 @@ class AwContents : public FindHelper::Listener,
 
   static std::string GetLocaleList();
 
-  AwContents(std::unique_ptr<content::WebContents> web_contents);
+  explicit AwContents(std::unique_ptr<content::WebContents> web_contents);
 
   AwContents(const AwContents&) = delete;
   AwContents& operator=(const AwContents&) = delete;
@@ -90,6 +98,18 @@ class AwContents : public FindHelper::Listener,
   AwRenderViewHostExt* render_view_host_ext() {
     return render_view_host_ext_.get();
   }
+
+  AwGoogleAccountsDelegate* maybe_google_accounts_delegate() {
+    return google_account_mirroring_enabled_ ? this : nullptr;
+  }
+  void SetGoogleAccountMirroringEnabled(bool enabled,
+                                        const std::string& gaia_id);
+
+  // AwGoogleAccountsDelegate:
+  void OnGoogleAccountsRequest(const signin::ManageAccountsParams& params,
+                               bool is_outermost_main_frame,
+                               bool is_navigation_request) override;
+  std::string GetGaiaId() override;
 
   // |handler| is an instance of
   // org.chromium.android_webview.AwHttpAuthHandler.
@@ -116,17 +136,26 @@ class AwContents : public FindHelper::Listener,
                                   int64_t compositor_frame_consumer);
   base::android::ScopedJavaLocalRef<jobject> GetRenderProcess(JNIEnv* env);
   base::android::ScopedJavaLocalRef<jobject> GetJavaObject();
-  void Destroy(JNIEnv* env);
+  bool GetShouldDownloadFaviconsOnNavigation(JNIEnv* env);
   void DocumentHasImages(JNIEnv* env,
                          const base::android::JavaRef<jobject>& message);
+  // Delivers a SharedArrayBuffer message from the embedding application to the
+  // main frame's document. This exists separately from
+  // WebContents::PostMessageToMainFrame() because the shared memory region
+  // backing the buffer cannot travel in a blink::TransferableMessage, so it
+  // needs WebView's own frame interface. An empty `target_origin` is a
+  // wildcard.
+  void PostSharedArrayBufferMessageToMainFrame(
+      JNIEnv* env,
+      const base::android::JavaRef<jobject>& payload_obj,
+      const std::u16string& target_origin,
+      const base::android::JavaRef<jobjectArray>& ports);
   void GenerateMHTML(JNIEnv* env,
-                     const base::android::JavaRef<jstring>& jpath,
+                     const std::string& path,
                      const base::android::JavaRef<jobject>& callback);
   void CreatePdfExporter(JNIEnv* env,
                          const base::android::JavaRef<jobject>& pdfExporter);
-  void AddVisitedLinks(
-      JNIEnv* env,
-      const base::android::JavaRef<jobjectArray>& jvisited_links);
+  void AddVisitedLinks(const std::vector<std::string>& visited_links);
   base::android::ScopedJavaLocalRef<jbyteArray> GetCertificate(JNIEnv* env);
   void UpdateLastHitTestData(JNIEnv* env);
   void OnSizeChanged(JNIEnv* env, int w, int h, int ow, int oh);
@@ -164,14 +193,10 @@ class AwContents : public FindHelper::Listener,
       int64_t request_id,
       const base::android::JavaRef<jobject>& callback);
   void ClearView(JNIEnv* env);
-  void SetExtraHeadersForUrl(
-      JNIEnv* env,
-      const base::android::JavaRef<jstring>& url,
-      const base::android::JavaRef<jstring>& extra_headers);
+  void SetExtraHeadersForUrl(const std::string& url,
+                             const std::string& extra_headers);
 
-  void InvokeGeolocationCallback(JNIEnv* env,
-                                 bool value,
-                                 const base::android::JavaRef<jstring>& origin);
+  void InvokeGeolocationCallback(bool value, const std::string& origin);
 
   int32_t GetEffectivePriority(JNIEnv* env);
 
@@ -186,8 +211,7 @@ class AwContents : public FindHelper::Listener,
 
   void RemovePersistentJavaScript(JNIEnv* env, int32_t script_id);
 
-  base::android::ScopedJavaLocalRef<jstring> AddWebMessageListener(
-      JNIEnv* env,
+  std::u16string AddWebMessageListener(
       const base::android::JavaRef<jobject>& listener,
       const std::u16string& js_object_name,
       const std::vector<std::string>& allowed_origin_rules,
@@ -208,7 +232,7 @@ class AwContents : public FindHelper::Listener,
   // Returns a non-negative non-zero integer when prerendering successfully
   // started. The returned integer can be passed to CancelPrerendering().
   // Returns -1 when prerendering failed to start.
-  int32_t StartPrerendering(
+  int64_t StartPrerendering(
       JNIEnv* env,
       const std::string& prerendering_url,
       const base::android::JavaRef<jobject>& j_prefetch_params,
@@ -218,7 +242,7 @@ class AwContents : public FindHelper::Listener,
   // `prerender_id` should be a returned value of StartPrerendering(). If a
   // corresponding prerendering has already been canceled or activated, this
   // does nothing.
-  void CancelPrerendering(JNIEnv* env, int prerender_id);
+  void CancelPrerendering(JNIEnv* env, int64_t prerender_id);
 
   // Cancel all prerendering running on this contents regardless of how they are
   // triggered (StartPrerendering() or speculation rules).
@@ -227,17 +251,15 @@ class AwContents : public FindHelper::Listener,
   bool GetViewTreeForceDarkState() { return view_tree_force_dark_state_; }
 
   // PermissionRequestHandlerClient implementation.
-  void OnPermissionRequest(base::android::ScopedJavaLocalRef<jobject> j_request,
-                           AwPermissionRequest* request) override;
+  base::WeakPtr<AwPermissionRequest> OnPermissionRequest(
+      std::unique_ptr<AwPermissionRequestDelegate> permission_request) override;
   void OnPermissionRequestCanceled(AwPermissionRequest* request) override;
 
   PermissionRequestHandler* GetPermissionRequestHandler() {
     return permission_request_handler_.get();
   }
 
-  void PreauthorizePermission(JNIEnv* env,
-                              const base::android::JavaRef<jstring>& origin,
-                              int64_t resources);
+  void PreauthorizePermission(const std::string& origin, int64_t resources);
 
   // AwBrowserPermissionRequestDelegate implementation.
   void RequestProtectedMediaIdentifierPermission(
@@ -252,9 +274,14 @@ class AwContents : public FindHelper::Listener,
                                   PermissionCallback callback) override;
   void CancelMIDISysexPermissionRequests(const GURL& origin) override;
 
+  AwHeaderInterceptorStore& GetHeaderInterceptorStore() {
+    return header_interceptor_store_;
+  }
+  jni_zero::JniRawPtr<AwHeaderInterceptorStore>
+  GetHeaderInterceptorStoreFromJava(JNIEnv* env);
+
   // Find-in-page API and related methods.
-  void FindAllAsync(JNIEnv* env,
-                    const base::android::JavaRef<jstring>& search_string);
+  void FindAllAsync(const std::u16string& search_string);
   void FindNext(JNIEnv* env, bool forward);
   void ClearMatches(JNIEnv* env);
   FindHelper* GetFindHelper();
@@ -270,7 +297,7 @@ class AwContents : public FindHelper::Listener,
                             int match_count,
                             bool finished) override;
   // IconHelper::Listener implementation.
-  bool ShouldDownloadFavicon(const GURL& icon_url) override;
+  bool ShouldDownloadFavicon() override;
   void OnReceivedIcon(const GURL& icon_url, const SkBitmap& bitmap) override;
   void OnReceivedTouchIconUrl(const std::string& url,
                               const bool precomposed) override;
@@ -306,7 +333,7 @@ class AwContents : public FindHelper::Listener,
   // details.
   void SetPendingWebContentsForPopup(
       std::unique_ptr<content::WebContents> pending);
-  int64_t ReleasePopupAwContents(JNIEnv* env);
+  jni_zero::JniUniquePtr<AwContents> ReleasePopupAwContents(JNIEnv* env);
 
   void ScrollTo(JNIEnv* env, int32_t x, int32_t y);
   void RestoreScrollAfterTransition(JNIEnv* env, int32_t x, int32_t y);
@@ -315,7 +342,7 @@ class AwContents : public FindHelper::Listener,
                     int32_t target_y,
                     int64_t duration_ms);
   void SetDipScale(JNIEnv* env, float dip_scale);
-  base::android::ScopedJavaLocalRef<jstring> GetScheme(JNIEnv* env);
+  std::string GetScheme();
   void OnInputEvent(JNIEnv* env);
 
   void SetJsOnlineProperty(JNIEnv* env, bool network_up);
@@ -375,9 +402,24 @@ class AwContents : public FindHelper::Listener,
   std::unique_ptr<AwPdfExporter> pdf_exporter_;
   std::unique_ptr<PermissionRequestHandler> permission_request_handler_;
   std::unique_ptr<js_injection::JsCommunicationHost> js_communication_host_;
+  AwHeaderInterceptorStore header_interceptor_store_;
+  bool google_account_mirroring_enabled_ = false;
+  std::string gaia_id_;
 
-  base::circular_deque<std::unique_ptr<content::PrerenderHandle>>
-      prerender_handles_;
+  struct PrerenderInfo : public content::PrerenderHandle::Observer {
+    PrerenderInfo(std::unique_ptr<content::PrerenderHandle> prerender_handle,
+                  base::OnceClosure activation_callback,
+                  base::OnceClosure error_callback);
+    ~PrerenderInfo() override;
+
+    void OnLifecycleStateChanged(
+        content::PrerenderLifecycleStatus status) override;
+
+    std::unique_ptr<content::PrerenderHandle> handle;
+    std::vector<base::OnceClosure> activation_callbacks;
+    std::vector<base::OnceClosure> error_callbacks;
+  };
+  base::circular_deque<std::unique_ptr<PrerenderInfo>> prerender_infos_;
 
   bool view_tree_force_dark_state_ = false;
   std::string scheme_;

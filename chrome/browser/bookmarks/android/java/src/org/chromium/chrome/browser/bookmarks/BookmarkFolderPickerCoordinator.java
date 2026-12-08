@@ -4,21 +4,22 @@
 
 package org.chromium.chrome.browser.bookmarks;
 
+import android.app.Activity;
 import android.content.Context;
 import android.view.LayoutInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewGroup.MarginLayoutParams;
 
 import androidx.appcompat.widget.Toolbar;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.chromium.base.supplier.NonNullObservableSupplier;
-import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.bookmarks.BookmarkListEntry.ViewType;
-import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.browser_ui.widget.FadingShadow;
 import org.chromium.components.browser_ui.widget.FadingShadowView;
@@ -34,19 +35,22 @@ import java.util.List;
 /** Coordinates the views/mediators that make up the bookmark folder picker. */
 @NullMarked
 public class BookmarkFolderPickerCoordinator implements BackPressHandler {
-    // Back presses are always handled.
-    private final NonNullObservableSupplier<Boolean> mBackPressStateSupplier =
-            ObservableSuppliers.alwaysTrue();
     private final ModelList mModelList = new ModelList();
     private final Context mContext;
     private final BookmarkModel mBookmarkModel;
     private final View mView;
     private final RecyclerView mRecyclerView;
     private final BookmarkFolderPickerMediator mMediator;
-    private final BookmarkUiPrefs mBookmarkUiPrefs;
+    private final boolean mIsDesktopDialog;
 
     private final SimpleRecyclerViewAdapter mAdapter = new SimpleRecyclerViewAdapter(mModelList);
 
+    /**
+     * @param isDesktopDialog Whether the hosting activity uses the desktop dialog rather than the
+     *     full-screen presentation.
+     * @param restoredFolderId The folder to show instead of the default one, e.g. after the
+     *     activity was recreated. Ignored if it no longer exists.
+     */
     public BookmarkFolderPickerCoordinator(
             Context context,
             BookmarkModel bookmarkModel,
@@ -55,10 +59,18 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
             BookmarkAddNewFolderCoordinator addNewFolderCoordinator,
             BookmarkUiPrefs bookmarkUiPrefs,
             ImprovedBookmarkRowCoordinator improvedBookmarkRowCoordinator,
-            ShoppingService shoppingService) {
+            ShoppingService shoppingService,
+            boolean isFromBookmarkDialog,
+            boolean isDesktopDialog,
+            @Nullable BookmarkId restoredFolderId) {
         mContext = context;
         mBookmarkModel = bookmarkModel;
-        mView = LayoutInflater.from(mContext).inflate(R.layout.bookmark_folder_picker, null);
+        mIsDesktopDialog = isDesktopDialog;
+        int layoutId =
+                mIsDesktopDialog
+                        ? R.layout.bookmark_folder_picker_desktop
+                        : R.layout.bookmark_folder_picker;
+        mView = LayoutInflater.from(mContext).inflate(layoutId, null);
 
         mRecyclerView = mView.findViewById(R.id.folder_recycler_view);
         mRecyclerView.setLayoutManager(
@@ -66,11 +78,11 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
         mRecyclerView.setAdapter(mAdapter);
         mAdapter.registerType(
                 ViewType.IMPROVED_BOOKMARK_VISUAL,
-                BookmarkManagerCoordinator::buildVisualImprovedBookmarkRow,
+                ImprovedBookmarkRow::buildVisualRow,
                 ImprovedBookmarkRowViewBinder::bind);
         mAdapter.registerType(
                 ViewType.IMPROVED_BOOKMARK_COMPACT,
-                BookmarkManagerCoordinator::buildCompactImprovedBookmarkRow,
+                this::buildCompactRow,
                 ImprovedBookmarkRowViewBinder::bind);
         mAdapter.registerType(
                 ViewType.SECTION_HEADER,
@@ -78,7 +90,10 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
                 BookmarkManagerViewBinder::bindSectionHeaderView);
 
         PropertyModel model = new PropertyModel(BookmarkFolderPickerProperties.ALL_KEYS);
-        PropertyModelChangeProcessor.create(model, mView, BookmarkFolderPickerViewBinder::bind);
+        PropertyModelChangeProcessor.create(
+                model,
+                mView,
+                (m, v, k) -> BookmarkFolderPickerViewBinder.bind(m, v, k, mIsDesktopDialog));
 
         mMediator =
                 new BookmarkFolderPickerMediator(
@@ -91,21 +106,44 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
                         mModelList,
                         addNewFolderCoordinator,
                         improvedBookmarkRowCoordinator,
-                        shoppingService);
+                        shoppingService,
+                        isFromBookmarkDialog,
+                        mIsDesktopDialog,
+                        restoredFolderId);
 
-        FadingShadowView shadow = mView.findViewById(R.id.shadow);
-        shadow.init(mContext.getColor(R.color.toolbar_shadow_color), FadingShadow.POSITION_TOP);
-        mRecyclerView.setOnScrollListener(
-                new RecyclerView.OnScrollListener() {
-                    @Override
-                    public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
-                        super.onScrolled(recyclerView, dx, dy);
-                        shadow.setVisibility(
-                                mRecyclerView.canScrollVertically(-1) ? View.VISIBLE : View.GONE);
-                    }
-                });
-
-        mBookmarkUiPrefs = bookmarkUiPrefs;
+        if (mIsDesktopDialog) {
+            View backButton = mView.findViewById(R.id.back_button);
+            if (backButton != null) {
+                backButton.setOnClickListener(
+                        (v) -> {
+                            if (!mMediator.onBackPressed()) {
+                                if (mContext instanceof Activity activity) {
+                                    activity.finish();
+                                    activity.overridePendingTransition(0, 0);
+                                } else {
+                                    finishRunnable.run();
+                                }
+                            }
+                        });
+            }
+        } else {
+            FadingShadowView shadow = mView.findViewById(R.id.shadow);
+            if (shadow != null) {
+                shadow.init(
+                        mContext.getColor(R.color.toolbar_shadow_color), FadingShadow.POSITION_TOP);
+                mRecyclerView.setOnScrollListener(
+                        new RecyclerView.OnScrollListener() {
+                            @Override
+                            public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
+                                super.onScrolled(recyclerView, dx, dy);
+                                shadow.setVisibility(
+                                        mRecyclerView.canScrollVertically(-1)
+                                                ? View.VISIBLE
+                                                : View.GONE);
+                            }
+                        });
+            }
+        }
     }
 
     /** Destroys the coordinator. */
@@ -119,12 +157,21 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
     }
 
     /** Returns the {@link Toolbar} for the folder picker. */
-    public Toolbar getToolbar() {
+    public @Nullable Toolbar getToolbar() {
         return mView.findViewById(R.id.toolbar);
     }
 
     public void updateToolbarButtons() {
         mMediator.updateToolbarButtons();
+    }
+
+    public void updateNavigationIcon() {
+        mMediator.updateNavigationIconForCurrentParent();
+    }
+
+    /** Returns the folder being shown, or null if the model hasn't loaded yet. */
+    public @Nullable BookmarkId getCurrentFolderId() {
+        return mMediator.getCurrentFolderId();
     }
 
     // Delegate setup methods.
@@ -140,12 +187,17 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
 
     // Building rows for the recycler view.
 
-    View buildFolderRow(ViewGroup parent) {
-        ImprovedBookmarkRow row =
-                ImprovedBookmarkRow.buildView(
-                        parent.getContext(),
-                        mBookmarkUiPrefs.getBookmarkRowDisplayPref()
-                                == BookmarkRowDisplayPref.VISUAL);
+    View buildCompactRow(ViewGroup parent) {
+        View row = ImprovedBookmarkRow.buildCompactRow(parent);
+        if (mIsDesktopDialog) {
+            View container = row.findViewById(R.id.container);
+            if (container != null
+                    && container.getLayoutParams() instanceof MarginLayoutParams marginParams) {
+                marginParams.setMarginStart(0);
+                marginParams.setMarginEnd(0);
+                container.setLayoutParams(marginParams);
+            }
+        }
         return row;
     }
 
@@ -154,7 +206,15 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
                 mBookmarkModel.areAccountBookmarkFoldersActive()
                         ? R.layout.bookmark_section_header_v2
                         : R.layout.bookmark_section_header;
-        return LayoutInflater.from(parent.getContext()).inflate(layoutId, parent, false);
+        View view = LayoutInflater.from(parent.getContext()).inflate(layoutId, parent, false);
+        if (mIsDesktopDialog) {
+            view.setPaddingRelative(0, view.getPaddingTop(), 0, view.getPaddingBottom());
+            if (view.getLayoutParams() instanceof MarginLayoutParams marginParams) {
+                marginParams.topMargin = 0;
+                view.setLayoutParams(marginParams);
+            }
+        }
+        return view;
     }
 
     // BackPressHandler implementation.
@@ -166,12 +226,6 @@ public class BookmarkFolderPickerCoordinator implements BackPressHandler {
 
     @Override
     public NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
-        return mBackPressStateSupplier;
-    }
-
-    // Testing methods.
-
-    void openFolderForTesting(BookmarkId folder) {
-        mMediator.populateFoldersForParentId(folder);
+        return mMediator.getHandleBackPressChangedSupplier();
     }
 }

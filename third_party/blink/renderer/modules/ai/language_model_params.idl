@@ -4,9 +4,10 @@
 
 // https://github.com/webmachinelearning/prompt-api
 
+// **DEPRECATED**: this will be removed; use samplingMode instead.
 [
   Exposed(Window AIPromptAPI, Worker AIPromptAPIForWorkers),
-  RuntimeEnabled=LanguageModelLegacyParamsAndAttributes,
+  RuntimeEnabled=AIPromptAPILegacyParams,
   SecureContext
 ]
 interface LanguageModelParams {

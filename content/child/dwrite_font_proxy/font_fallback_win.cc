@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <string>
 
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/utf_string_conversion_utils.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/trace_event.h"
@@ -100,7 +99,7 @@ HRESULT FontFallback::MapCharacters(IDWriteTextAnalysisSource* source,
                                              base_stretch),
           base::WideToUTF16(locale), source->GetParagraphReadingDirection(),
           base::WideToUTF16(base_family_name), &result)) {
-    DCHECK(false);
+    collection_->SetFontServiceDisconnected();
     return E_FAIL;
   }
 

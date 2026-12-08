@@ -21,19 +21,6 @@
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
 #include "url/gurl.h"
 
-namespace {
-
-const std::array<network::mojom::PermissionsPolicyFeature, 5>
-    kDefinedOptInFeatures = {
-        network::mojom::PermissionsPolicyFeature::kBrowsingTopics,
-        network::mojom::PermissionsPolicyFeature::
-            kBrowsingTopicsBackwardCompatible,
-        network::mojom::PermissionsPolicyFeature::kSharedStorage,
-        network::mojom::PermissionsPolicyFeature::kRunAdAuction,
-        network::mojom::PermissionsPolicyFeature::kJoinAdInterestGroup};
-
-}  // namespace
-
 namespace network {
 
 PermissionsPolicy::Allowlist::Allowlist() = default;
@@ -83,18 +70,49 @@ void PermissionsPolicy::Allowlist::AddOpaqueSrc() {
 }
 
 bool PermissionsPolicy::Allowlist::Contains(const url::Origin& origin) const {
+  // Implements W3C Permissions Policy §Allowlist matches:
+  // https://w3c.github.io/webappsec-permissions-policy/#matches
+
+  // 1. If the allowlist is the special value *, then return true.
+  if (matches_all_origins_) {
+    return true;
+  }
+
+  // 2. If the allowlist's self-origin is not null and it is same origin-domain
+  // with origin, then return true.
   if (origin == self_if_matches_) {
     return true;
   }
+
+  // 3. If the allowlist's src-origin is not null and it is same origin-domain
+  // with origin, then return true.
+  // In Chromium, `matches_opaque_src_` represents this for sandboxed/opaque
+  // container contexts.
+  if (matches_opaque_src_ && origin.opaque()) {
+    return true;
+  }
+
+  // 4. If origin is an opaque origin, return false.
+  if (origin.opaque()) {
+    return false;
+  }
+
+  // 5. Let url be the result of calling the url parser on the serialization of
+  // origin.
+  // (Performed inside `OriginWithPossibleWildcards::DoesMatchOrigin()`.)
+
+  // 6. For each permissions-source-expression item in the allowlist's
+  // expressions:
+  //   1. If the result of running "Does url match expression in origin with
+  //   redirect count?" on url, item, origin, and 0 is true then return true.
   for (const auto& allowed_origin : allowed_origins_) {
     if (allowed_origin.DoesMatchOrigin(origin)) {
       return true;
     }
   }
-  if (origin.opaque()) {
-    return matches_opaque_src_;
-  }
-  return matches_all_origins_;
+
+  // 7. Return false.
+  return false;
 }
 
 const std::optional<url::Origin>& PermissionsPolicy::Allowlist::SelfIfMatches()
@@ -194,6 +212,16 @@ std::unique_ptr<PermissionsPolicy> PermissionsPolicy::CreateFromParsedPolicy(
 }
 
 // static
+std::unique_ptr<PermissionsPolicy> PermissionsPolicy::CreateFromInheritedPolicy(
+    const network::PermissionsPolicyFeaturesBitset& inherited_policies,
+    const network::ParsedPermissionsPolicy& header_policy,
+    const url::Origin& origin) {
+  return base::WrapUnique(new PermissionsPolicy(
+      origin, CreateAllowlistsAndReportingEndpoints(header_policy),
+      inherited_policies, network::GetPermissionsPolicyFeatureList(origin)));
+}
+
+// static
 bool PermissionsPolicy::IsHeaderlessUrl(const GURL& url) {
   return url.IsAboutSrcdoc() || url.IsAboutBlank() ||
          url.SchemeIs(url::kDataScheme) || url.SchemeIsBlob();
@@ -213,11 +241,8 @@ bool PermissionsPolicy::IsFeatureEnabled(
 // Version https://www.w3.org/TR/2023/WD-permissions-policy-1-20230717/
 bool PermissionsPolicy::IsFeatureEnabledForOrigin(
     network::mojom::PermissionsPolicyFeature feature,
-    const url::Origin& origin,
-    bool override_default_policy_to_all) const {
+    const url::Origin& origin) const {
   DCHECK(feature_list_->contains(feature));
-  DCHECK(!override_default_policy_to_all ||
-         std::ranges::contains(kDefinedOptInFeatures, feature));
 
   // 9.9.2: If policy’s inherited policy for feature is Disabled, return
   // "Disabled".
@@ -232,12 +257,6 @@ bool PermissionsPolicy::IsFeatureEnabledForOrigin(
   auto allowlist = allowlists_.find(feature);
   if (allowlist != allowlists_.end()) {
     return allowlist->second.Contains(origin);
-  }
-
-  // Proposed algorithm change in
-  // https://github.com/w3c/webappsec-permissions-policy/pull/499.
-  if (override_default_policy_to_all) {
-    return true;
   }
 
   const network::PermissionsPolicyFeatureDefault default_policy =
@@ -265,6 +284,16 @@ bool PermissionsPolicy::IsFeatureEnabledForOrigin(
   }
   // 9.9.6: Return "Disabled".
   return false;
+}
+
+bool PermissionsPolicy::CanDelegateFeatureToOrigin(
+    network::mojom::PermissionsPolicyFeature feature,
+    const url::Origin& origin) const {
+  auto it = feature_list_->find(feature);
+  if (it == feature_list_->end()) {
+    return false;
+  }
+  return GetFeatureValueForOrigin(feature, it->second, origin);
 }
 
 // Implements Permissions Policy 9.8: Get feature value for origin.
@@ -377,12 +406,22 @@ const PermissionsPolicy::Allowlist PermissionsPolicy::GetAllowlistForFeature(
 std::optional<const PermissionsPolicy::Allowlist>
 PermissionsPolicy::GetAllowlistForFeatureIfExists(
     network::mojom::PermissionsPolicyFeature feature) const {
-  // Return an empty allowlist when disabled through inheritance.
+  // Return nullopt when disabled through inheritance.
   if (!IsFeatureEnabledByInheritedPolicy(feature)) {
     return std::nullopt;
   }
 
   // Only return allowlist if actually in `allowlists_`.
+  auto allowlist = allowlists_.find(feature);
+  if (allowlist != allowlists_.end()) {
+    return allowlist->second;
+  }
+  return std::nullopt;
+}
+
+std::optional<PermissionsPolicy::Allowlist>
+PermissionsPolicy::GetHeaderAllowlistForFeatureIfExists(
+    network::mojom::PermissionsPolicyFeature feature) const {
   auto allowlist = allowlists_.find(feature);
   if (allowlist != allowlists_.end()) {
     return allowlist->second;
@@ -459,17 +498,14 @@ PermissionsPolicy::CreateAllowlistsAndReportingEndpoints(
     // "local-network", as "loopback-network" had already been set. This would
     // result in the document having only the "local-network-access" and
     // "local-network" features enabled.
-    if (base::FeatureList::IsEnabled(
-            features::kLocalNetworkAccessChecksSplitPermissions)) {
-      if (feature ==
-          network::mojom::PermissionsPolicyFeature::kLocalNetworkAccess) {
-        allow_lists_and_reporting_endpoints.allowlists_.emplace(
-            network::mojom::PermissionsPolicyFeature::kLocalNetwork,
-            Allowlist::FromDeclaration(parsed_declaration));
-        allow_lists_and_reporting_endpoints.allowlists_.emplace(
-            network::mojom::PermissionsPolicyFeature::kLoopbackNetwork,
-            Allowlist::FromDeclaration(parsed_declaration));
-      }
+    if (feature ==
+        network::mojom::PermissionsPolicyFeature::kLocalNetworkAccess) {
+      allow_lists_and_reporting_endpoints.allowlists_.emplace(
+          network::mojom::PermissionsPolicyFeature::kLocalNetwork,
+          Allowlist::FromDeclaration(parsed_declaration));
+      allow_lists_and_reporting_endpoints.allowlists_.emplace(
+          network::mojom::PermissionsPolicyFeature::kLoopbackNetwork,
+          Allowlist::FromDeclaration(parsed_declaration));
     }
   }
   return allow_lists_and_reporting_endpoints;
@@ -620,15 +656,12 @@ std::unique_ptr<PermissionsPolicy> PermissionsPolicy::CreateFromParentPolicy(
       //
       // then, since inherited policy computation is purely additive here, the
       // subframe will have the "local-network" feature enabled.
-      if (base::FeatureList::IsEnabled(
-              features::kLocalNetworkAccessChecksSplitPermissions)) {
-        if (feature ==
-            network::mojom::PermissionsPolicyFeature::kLocalNetworkAccess) {
-          inherited_policies.Add(
-              network::mojom::PermissionsPolicyFeature::kLocalNetwork);
-          inherited_policies.Add(
-              network::mojom::PermissionsPolicyFeature::kLoopbackNetwork);
-        }
+      if (feature ==
+          network::mojom::PermissionsPolicyFeature::kLocalNetworkAccess) {
+        inherited_policies.Add(
+            network::mojom::PermissionsPolicyFeature::kLocalNetwork);
+        inherited_policies.Add(
+            network::mojom::PermissionsPolicyFeature::kLoopbackNetwork);
       }
     }
   }

@@ -39,7 +39,6 @@
 
 namespace blink {
 
-class HTMLMediaElement;
 class TextTrack;
 
 class CORE_EXPORT TextTrackCue : public EventTarget {
@@ -47,14 +46,15 @@ class CORE_EXPORT TextTrackCue : public EventTarget {
 
  public:
   static const AtomicString& CueShadowPseudoId() {
-    DEFINE_STATIC_LOCAL(const AtomicString, cue, ("cue"));
+    DEFINE_STATIC_LOCAL(const AtomicString, cue,
+                        (AtomicString::FromLiteral<"cue">()));
     return cue;
   }
 
   ~TextTrackCue() override = default;
 
   TextTrack* track() const;
-  void SetTrack(TextTrack*);
+  virtual void SetTrack(TextTrack*);
 
   Node* Owner() const;
 
@@ -65,7 +65,7 @@ class CORE_EXPORT TextTrackCue : public EventTarget {
   void setStartTime(double);
 
   double endTime() const { return end_time_; }
-  void setEndTime(double);
+  void setEndTime(double, ExceptionState&);
 
   bool pauseOnExit() const { return pause_on_exit_; }
   void setPauseOnExit(bool);
@@ -81,11 +81,6 @@ class CORE_EXPORT TextTrackCue : public EventTarget {
   // already been added.
   virtual void UpdateDisplay(HTMLDivElement& container) = 0;
 
-  // Called when entering or exiting the cue on the timeline in cue_timeline.cc
-  // (cf. the 'enter' and 'exit' events). Handles enter and exit event behavior
-  // for spoken cues.
-  virtual void OnEnter(HTMLMediaElement& video) = 0;
-  virtual void OnExit(HTMLMediaElement& video) = 0;
 
   // Marks the nodes of the display tree as past or future relative to
   // movieTime. If |updateDisplay| has not been called there is no display

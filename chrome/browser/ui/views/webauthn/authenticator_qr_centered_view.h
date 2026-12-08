@@ -9,7 +9,6 @@
 
 #include "base/memory/raw_ptr.h"
 #include "ui/base/metadata/metadata_header_macros.h"
-#include "ui/gfx/geometry/size.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/view.h"
 
@@ -24,12 +23,7 @@ class AuthenticatorQrCenteredView : public views::View {
   AuthenticatorQrCenteredView& operator=(const AuthenticatorQrCenteredView&) =
       delete;
 
-  void OnThemeChanged() override;
-
  private:
-  gfx::Size qrCodeImageSize() const;
-
-  const std::string qr_string_;
   raw_ptr<views::ImageView> qr_code_image_;
 };
 

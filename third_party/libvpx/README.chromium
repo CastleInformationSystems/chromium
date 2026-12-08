@@ -1,10 +1,10 @@
 Name: libvpx
 URL: https://chromium.googlesource.com/webm/libvpx
 Version: N/A
-Revision: 9a2d3d1f46afbdfa9b9820a9fd3aacb084e65e2f
+Revision: 6f89cfbcc99f02451106a82c97c05e5682364502
 Update Mechanism: Manual
-CPEPrefix: cpe:/a:webmproject:libvpx:1.16.0
-License: BSD-3-Clause, Patent
+CPEPrefix: cpe:/a:webmproject:libvpx:1.17.0
+License: BSD-3-Clause, WebM-Project-Patent
 License Android Compatible: yes
 License File: source/libvpx/LICENSE, source/libvpx/PATENTS
 Security Critical: yes

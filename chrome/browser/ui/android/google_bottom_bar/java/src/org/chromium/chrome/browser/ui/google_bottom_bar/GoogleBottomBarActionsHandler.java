@@ -7,10 +7,6 @@ package org.chromium.chrome.browser.ui.google_bottom_bar;
 import static org.chromium.chrome.browser.gsa.GSAUtils.GSA_CLASS_NAME;
 import static org.chromium.chrome.browser.gsa.GSAUtils.GSA_PACKAGE_NAME;
 import static org.chromium.chrome.browser.gsa.GSAUtils.VOICE_SEARCH_INTENT_ACTION;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_HOME;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_LENS;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_SEARCH;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_VOICE_SEARCH;
 
 import android.app.Activity;
 import android.app.ActivityOptions;
@@ -36,8 +32,6 @@ import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.ButtonConfig;
 import org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.ButtonId;
-import org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent;
-import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.components.browser_ui.widget.textbubble.TextBubble;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
@@ -55,13 +49,13 @@ class GoogleBottomBarActionsHandler {
             "launched_from_chrome_search_entrypoint";
 
     private final Activity mActivity;
-    private final Supplier<Tab> mTabProvider;
-    private final Supplier<ShareDelegate> mShareDelegateSupplier;
+    private final Supplier<@Nullable Tab> mTabProvider;
+    private final Supplier<@Nullable ShareDelegate> mShareDelegateSupplier;
 
     GoogleBottomBarActionsHandler(
             Activity activity,
-            Supplier<Tab> tabProvider,
-            Supplier<ShareDelegate> shareDelegateSupplier) {
+            Supplier<@Nullable Tab> tabProvider,
+            Supplier<@Nullable ShareDelegate> shareDelegateSupplier) {
         mActivity = activity;
         mTabProvider = tabProvider;
         mShareDelegateSupplier = shareDelegateSupplier;
@@ -96,17 +90,14 @@ class GoogleBottomBarActionsHandler {
     }
 
     void onSearchboxHomeTap() {
-        GoogleBottomBarLogger.logButtonClicked(SEARCHBOX_HOME);
         openGoogleAppHome();
     }
 
     void onSearchboxHintTextTap() {
-        GoogleBottomBarLogger.logButtonClicked(SEARCHBOX_SEARCH);
         openGoogleAppSearch();
     }
 
     void onSearchboxMicTap() {
-        GoogleBottomBarLogger.logButtonClicked(SEARCHBOX_VOICE_SEARCH);
         Intent intent = new Intent(VOICE_SEARCH_INTENT_ACTION);
         intent.setPackage(GSA_PACKAGE_NAME);
 
@@ -114,7 +105,6 @@ class GoogleBottomBarActionsHandler {
     }
 
     void onSearchboxLensTap(View buttonView) {
-        GoogleBottomBarLogger.logButtonClicked(SEARCHBOX_LENS);
         Tab tab = mTabProvider.get();
         if (tab == null) {
             Log.e(TAG, "Can't open Lens as tab is not available.");
@@ -182,10 +172,8 @@ class GoogleBottomBarActionsHandler {
     private void onSearchButtonClick(ButtonConfig buttonConfig) {
         PendingIntent pendingIntent = buttonConfig.getPendingIntent();
         if (pendingIntent != null) {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.SEARCH_EMBEDDER);
             sendPendingIntentWithUrl(pendingIntent);
         } else {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.SEARCH_CHROME);
             openGoogleAppSearch();
         }
     }
@@ -193,10 +181,8 @@ class GoogleBottomBarActionsHandler {
     private void onHomeButtonClick(ButtonConfig buttonConfig) {
         PendingIntent pendingIntent = buttonConfig.getPendingIntent();
         if (pendingIntent != null) {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.HOME_EMBEDDER);
             sendPendingIntentWithUrl(pendingIntent);
         } else {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.HOME_CHROME);
             openGoogleAppHome();
         }
     }
@@ -205,8 +191,6 @@ class GoogleBottomBarActionsHandler {
         PendingIntent pendingIntent = buttonConfig.getPendingIntent();
         if (pendingIntent != null) {
             sendPendingIntentWithUrl(pendingIntent);
-            GoogleBottomBarLogger.logButtonClicked(
-                    GoogleBottomBarLogger.getGoogleBottomBarButtonEvent(buttonConfig));
         } else {
             Log.e(
                     TAG,
@@ -220,10 +204,8 @@ class GoogleBottomBarActionsHandler {
         RecordUserAction.record("CustomTabsCustomActionButtonClick");
         PendingIntent pendingIntent = buttonConfig.getPendingIntent();
         if (pendingIntent != null) {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.SHARE_EMBEDDER);
             sendPendingIntentWithUrl(pendingIntent);
         } else {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.SHARE_CHROME);
             initiateShareForCurrentTab();
         }
     }
@@ -249,11 +231,9 @@ class GoogleBottomBarActionsHandler {
         RecordUserAction.record("CustomTabsCustomActionButtonClick");
         PendingIntent pendingIntent = buttonConfig.getPendingIntent();
         if (pendingIntent != null) {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.SAVE_EMBEDDER);
             sendPendingIntentWithUrl(pendingIntent);
 
         } else {
-            GoogleBottomBarLogger.logButtonClicked(GoogleBottomBarButtonEvent.SAVE_DISABLED);
             showTooltip(view, R.string.google_bottom_bar_save_disabled_tooltip_message);
         }
     }
@@ -261,14 +241,8 @@ class GoogleBottomBarActionsHandler {
     private void showTooltip(View view, int messageId) {
         ViewRectProvider rectProvider = new ViewRectProvider(view);
         TextBubble textBubble =
-                new TextBubble(
-                        view.getContext(),
-                        view,
-                        /* stringId= */ messageId,
-                        /* accessibilityStringId= */ messageId,
-                        /* showArrow= */ true,
-                        rectProvider,
-                        ChromeAccessibilityUtil.get().isAccessibilityEnabled());
+                new TextBubble.Builder(view.getContext(), view, rectProvider, messageId, messageId)
+                        .build();
         textBubble.setFocusable(true);
         textBubble.setDismissOnTouchInteraction(true);
         textBubble.show();

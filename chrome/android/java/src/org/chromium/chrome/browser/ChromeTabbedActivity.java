@@ -10,8 +10,8 @@ import static org.chromium.chrome.browser.incognito.reauth.IncognitoReauthContro
 import static org.chromium.chrome.browser.incognito.reauth.IncognitoReauthControllerImpl.PREVIOUS_VERSION_CODE;
 import static org.chromium.chrome.browser.incognito.reauth.IncognitoReauthControllerImpl.isFromUpdate;
 import static org.chromium.chrome.browser.multiwindow.MultiWindowUtils.PERSISTENT_STATE_ID;
-import static org.chromium.chrome.browser.notifications.tips.TipsPromoCoordinator.INVALID_TIPS_NOTIFICATION_FEATURE_TYPE;
 import static org.chromium.chrome.browser.tabwindow.TabWindowManager.INVALID_WINDOW_ID;
+import static org.chromium.chrome.browser.tips.TipsPromoCoordinator.INVALID_TIPS_NOTIFICATION_FEATURE_TYPE;
 import static org.chromium.chrome.browser.ui.IncognitoRestoreAppLaunchDrawBlocker.IS_INCOGNITO_SELECTED;
 import static org.chromium.chrome.browser.ui.IncognitoRestoreAppLaunchDrawBlocker.SUPPORTED_PROFILE_TYPE;
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
@@ -22,7 +22,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ShortcutManager;
 import android.content.res.Configuration;
-import android.graphics.Color;
 import android.net.Uri;
 import android.os.BaseBundle;
 import android.os.Build;
@@ -43,9 +42,11 @@ import android.view.ViewGroup;
 import android.view.ViewStub;
 import android.view.Window;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import android.window.SystemOnBackInvokedCallbacks;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.lifecycle.Lifecycle;
@@ -64,7 +65,10 @@ import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
 import org.chromium.base.MemoryPressureListener;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.TimeUtils;
+import org.chromium.base.Token;
 import org.chromium.base.TraceEvent;
+import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
@@ -76,11 +80,13 @@ import org.chromium.base.supplier.OneShotCallback;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
-import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
-import org.chromium.build.BuildConfig;
+import org.chromium.build.annotations.Contract;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.build.annotations.UsedByReflection;
 import org.chromium.cc.input.BrowserControlsState;
@@ -88,15 +94,21 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler.ExternalAppId;
 import org.chromium.chrome.browser.IntentHandler.TabOpenType;
 import org.chromium.chrome.browser.accessibility.settings.CaretBrowsingDialog;
+import org.chromium.chrome.browser.actor.background_tabs.ActorTabStateHelper;
+import org.chromium.chrome.browser.actor.foreground_service.ActorForegroundServiceController;
+import org.chromium.chrome.browser.actor.notifications.ActorNotificationService;
 import org.chromium.chrome.browser.app.ChromeActivity;
+import org.chromium.chrome.browser.app.appmenu.AppMenuPropertiesDelegateImpl;
 import org.chromium.chrome.browser.app.metrics.LaunchCauseMetrics;
 import org.chromium.chrome.browser.app.metrics.TabbedActivityLaunchCauseMetrics;
 import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator;
+import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator.LeaseReason;
 import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
 import org.chromium.chrome.browser.app.tabmodel.ChromeNextTabPolicySupplier;
 import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabmodel.TabbedModeTabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+import org.chromium.chrome.browser.autofill.settings.SettingsNavigationHelper;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchController;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchController.AuxiliarySearchHostType;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchControllerFactory;
@@ -105,16 +117,21 @@ import org.chromium.chrome.browser.auxiliary_search.module.AuxiliarySearchModule
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.back_press.MinimizeAppAndCloseTabBackPressHandler;
 import org.chromium.chrome.browser.back_press.MinimizeAppAndCloseTabBackPressHandler.MinimizeAppAndCloseTabType;
+import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpenerImpl;
+import org.chromium.chrome.browser.bookmarks.BookmarkModel;
+import org.chromium.chrome.browser.bookmarks.BookmarkOpenerImpl;
 import org.chromium.chrome.browser.bookmarks.BookmarkPane;
 import org.chromium.chrome.browser.bookmarks.BookmarkUtils;
+import org.chromium.chrome.browser.bottombar.BottomBarEnabledChangeObserver;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
-import org.chromium.chrome.browser.compositor.layouts.Layout;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerChrome;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerChromePhone;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerChromeTablet;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperManager;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperManager.TabModelStartupInfo;
+import org.chromium.chrome.browser.compositor.overlays.strip.WebUiPreloadManager;
 import org.chromium.chrome.browser.contextmenu.ChromeContextMenuPopulator;
 import org.chromium.chrome.browser.contextmenu.ChromeContextMenuPopulatorFactory;
 import org.chromium.chrome.browser.cookies.CookiesFetcher;
@@ -125,7 +142,6 @@ import org.chromium.chrome.browser.data_sharing.DataSharingTabManager;
 import org.chromium.chrome.browser.data_sharing.ui.versioning.VersioningMessageBanner;
 import org.chromium.chrome.browser.device.DeviceClassManager;
 import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
 import org.chromium.chrome.browser.download.DownloadNotificationService;
 import org.chromium.chrome.browser.download.DownloadOpenSource;
 import org.chromium.chrome.browser.download.DownloadUtils;
@@ -136,14 +152,17 @@ import org.chromium.chrome.browser.educational_tip.HomeTipsModulesProvider;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.feed.FeedSurfaceTracker;
 import org.chromium.chrome.browser.feed.FeedUma;
-import org.chromium.chrome.browser.feedback.OmniboxFeedbackSource;
+import org.chromium.chrome.browser.finds.FindsFeatures;
+import org.chromium.chrome.browser.finds.FindsManager;
+import org.chromium.chrome.browser.finds.FindsService;
 import org.chromium.chrome.browser.firstrun.JatterFreJni;
 import org.chromium.chrome.browser.firstrun.JatterFreJniJni;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
 import org.chromium.chrome.browser.gesturenav.NavigationSheet;
+import org.chromium.chrome.browser.glic.GlicKeyedService;
+import org.chromium.chrome.browser.glic.toolbar_button.GlicButtonDelegate;
 import org.chromium.chrome.browser.history.HistoryManager;
 import org.chromium.chrome.browser.history.HistoryManagerUtils;
 import org.chromium.chrome.browser.history.HistoryPane;
@@ -175,7 +194,6 @@ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.NativeInitObserver;
 import org.chromium.chrome.browser.locale.LocaleManager;
 import org.chromium.chrome.browser.magic_stack.HomeModulesConfigManager;
-import org.chromium.chrome.browser.magic_stack.HomeModulesMetricsUtils;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType;
 import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
 import org.chromium.chrome.browser.metrics.AndroidSessionDurationsServiceState;
@@ -188,71 +206,88 @@ import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.AllocatedIdInfo;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.InstanceAllocationType;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManagerFactory;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.multiwindow.TabbedStartupCoordinator;
+import org.chromium.chrome.browser.multiwindow.TabbedWindowStateTracker;
+import org.chromium.chrome.browser.multiwindow.UiUtils.NameWindowDialogSource;
 import org.chromium.chrome.browser.native_page.NativePageAssassin;
 import org.chromium.chrome.browser.navigation_predictor.NavigationPredictorBridge;
 import org.chromium.chrome.browser.new_tab_url.DseNewTabUrlManager;
 import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
-import org.chromium.chrome.browser.notifications.scheduler.TipsNotificationsFeatureType;
-import org.chromium.chrome.browser.notifications.tips.TipsPromoCoordinator;
-import org.chromium.chrome.browser.notifications.tips.TipsUtils;
 import org.chromium.chrome.browser.ntp.NewTabPage;
-import org.chromium.chrome.browser.ntp.NewTabPageLaunchOrigin;
 import org.chromium.chrome.browser.ntp.NewTabPageUma;
-import org.chromium.chrome.browser.ntp.NewTabPageUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinatorFactory;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationMetricsUtils;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationSidePanel;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.policy.NtpCustomizationPolicyManager;
+import org.chromium.chrome.browser.ntp_customization.theme.NtpCustomizationPromoManager;
 import org.chromium.chrome.browser.ntp_customization.theme.daily_refresh.NtpThemeDailyRefreshManager;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.CrossDeviceThemeTracker;
 import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
 import org.chromium.chrome.browser.paint_preview.StartupPaintPreviewHelper;
 import org.chromium.chrome.browser.paint_preview.StartupPaintPreviewHelperSupplier;
 import org.chromium.chrome.browser.partnercustomizations.PartnerBrowserCustomizations;
-import org.chromium.chrome.browser.password_manager.PasswordCheckReferrer;
-import org.chromium.chrome.browser.password_manager.PasswordManagerHelper;
+import org.chromium.chrome.browser.password_manager.ManagePasswordsReferrer;
+import org.chromium.chrome.browser.password_manager.PasswordManagerLauncher;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.price_change.PriceChangeModuleBuilder;
+import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManagerFactory;
 import org.chromium.chrome.browser.profiles.OtrProfileId;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.quick_delete.QuickDeleteController;
+import org.chromium.chrome.browser.quick_delete.QuickDeleteControllerProvider;
 import org.chromium.chrome.browser.quick_delete.QuickDeleteDelegateImpl;
 import org.chromium.chrome.browser.quick_delete.QuickDeleteMetricsDelegate;
 import org.chromium.chrome.browser.read_later.ReadingListBackPressHandler;
 import org.chromium.chrome.browser.recent_tabs.CrossDevicePaneFactory;
+import org.chromium.chrome.browser.recent_tabs.ForeignSessionHelper;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedEntriesManager;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedEntriesManagerTrackerFactory;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedGroup;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedTab;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedWindow;
 import org.chromium.chrome.browser.reengagement.ReengagementNotificationController;
 import org.chromium.chrome.browser.safety_hub.SafetyHubMagicStackBuilder;
 import org.chromium.chrome.browser.search_engines.SearchEngineChoiceNotification;
 import org.chromium.chrome.browser.searchwidget.SearchActivityClientImpl;
 import org.chromium.chrome.browser.selection.ChromeSelectionDropdownMenuDelegate;
-import org.chromium.chrome.browser.settings.SettingsCustomTabLauncherImpl;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.setup_list.SetupListModuleUtils;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.share.ShareHelper;
+import org.chromium.chrome.browser.share.qrcode.QrCodeCoordinator;
 import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfAndroidBridge;
+import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfBackPressHandler;
+import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfGestureDetector;
+import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfMetricsRecorder;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.single_tab.SingleTabModuleBuilder;
 import org.chromium.chrome.browser.survey.ChromeSurveyController;
-import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.sync.ui.SyncErrorMessage;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.RedirectHandlerTabHelper;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabArchiveSettings;
+import org.chromium.chrome.browser.tab.TabArchiver;
 import org.chromium.chrome.browser.tab.TabAssociatedApp;
 import org.chromium.chrome.browser.tab.TabAttributeKeys;
 import org.chromium.chrome.browser.tab.TabAttributes;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
+import org.chromium.chrome.browser.tab.TabDestroyStatus;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabLaunchTypeUtils;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab.tab_restore.HistoricalTabModelObserver;
 import org.chromium.chrome.browser.tab_group_suggestion.GroupSuggestionsPromotionCoordinator;
@@ -265,6 +300,10 @@ import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager;
 import org.chromium.chrome.browser.tab_ui.TabGridIphDialogCoordinator;
 import org.chromium.chrome.browser.tab_ui.TabSwitcher;
 import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils;
+import org.chromium.chrome.browser.tab_ui.close_all_tabs.CloseAllTabsDialog;
+import org.chromium.chrome.browser.tab_ui.close_all_tabs.CloseAllTabsHelper;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.TabUndoBarController;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarController;
 import org.chromium.chrome.browser.tabbed_mode.TabbedAppMenuPropertiesDelegate;
 import org.chromium.chrome.browser.tabbed_mode.TabbedRootUiCoordinator;
 import org.chromium.chrome.browser.tabmodel.AsyncTabParamsManager;
@@ -276,71 +315,83 @@ import org.chromium.chrome.browser.tabmodel.MismatchedIndicesHandler;
 import org.chromium.chrome.browser.tabmodel.MultiTabMetadata;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
 import org.chromium.chrome.browser.tabmodel.RedirectTabCreator;
+import org.chromium.chrome.browser.tabmodel.StubTabModel;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabClosureParamsUtils;
 import org.chromium.chrome.browser.tabmodel.TabCreatorUtil;
-import org.chromium.chrome.browser.tabmodel.TabGroupColorUtils;
 import org.chromium.chrome.browser.tabmodel.TabGroupMetadata;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabGroupUtils;
 import org.chromium.chrome.browser.tabmodel.TabList;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
+import org.chromium.chrome.browser.tabmodel.TabModelSelectorImpl;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabObserver;
+import org.chromium.chrome.browser.tabmodel.TabModelType;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabstrip.StripVisibilityState;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.browser.tabwindow.WindowId;
 import org.chromium.chrome.browser.tasks.HomeSurfaceTracker;
 import org.chromium.chrome.browser.tasks.ReturnToChromeUtil;
-import org.chromium.chrome.browser.tasks.tab_management.CloseAllTabsDialog;
-import org.chromium.chrome.browser.tasks.tab_management.CloseAllTabsHelper;
-import org.chromium.chrome.browser.tasks.tab_management.TabGroupCreationUiDelegate;
+import org.chromium.chrome.browser.tasks.tab_management.TabGroupCreationDialogManager;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupMenuActionHandler;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupUi;
-import org.chromium.chrome.browser.tasks.tab_management.TabManagementDelegate;
-import org.chromium.chrome.browser.tasks.tab_management.TabManagementDelegateProvider;
-import org.chromium.chrome.browser.tasks.tab_management.TabModelNotificationDotManager;
+import org.chromium.chrome.browser.tasks.tab_management.TabGroupsPaneFactory;
+import org.chromium.chrome.browser.tasks.tab_management.TabSearchOverlayCoordinator.TabSearchEntryPoint;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherBackPressHandlerManager;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherPaneBase;
+import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherPaneFactory;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiUtils;
 import org.chromium.chrome.browser.tasks.tab_management.TabsSettings;
 import org.chromium.chrome.browser.tasks.tab_management.archived_tabs_auto_delete_promo.ArchivedTabsAutoDeletePromoManager;
+import org.chromium.chrome.browser.tasks.tab_management.labels.TabModelNotificationDotManager;
+import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabsActionDelegate;
+import org.chromium.chrome.browser.tips.TipsNotificationsFeatureType;
+import org.chromium.chrome.browser.tips.TipsPromoCoordinator;
+import org.chromium.chrome.browser.tips.TipsUtils;
 import org.chromium.chrome.browser.toolbar.ToolbarIntentMetadata;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
-import org.chromium.chrome.browser.toolbar.extensions.ExtensionToolbarCoordinator;
+import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
 import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
 import org.chromium.chrome.browser.ui.AppLaunchDrawBlocker;
 import org.chromium.chrome.browser.ui.IncognitoRestoreAppLaunchDrawBlockerFactory;
 import org.chromium.chrome.browser.ui.RootUiCoordinator;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuPropertiesDelegate;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarHostManager;
+import org.chromium.chrome.browser.ui.browser_instant_controller.BrowserInstantControllerBridge;
+import org.chromium.chrome.browser.ui.browser_instant_controller.BrowserInstantControllerBridgeFactory;
 import org.chromium.chrome.browser.ui.browser_window.BrowserWindowType;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskFeatureKey;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoUtils;
-import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
 import org.chromium.chrome.browser.ui.edge_to_edge.TransitiveTopInsetProvider;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityClient;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityExtras.IntentOrigin;
+import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityExtras.ResolutionType;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
 import org.chromium.chrome.browser.ui.signin.SigninSurveyController;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
-import org.chromium.chrome.browser.undo_tab_close_snackbar.TabUndoBarController;
-import org.chromium.chrome.browser.undo_tab_close_snackbar.UndoBarController;
+import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils;
+import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils.LayoutSwitchEntryPoint;
 import org.chromium.chrome.browser.url_constants.ExtensionsUrlOverrideRegistry;
 import org.chromium.chrome.browser.url_constants.UrlConstantResolver;
 import org.chromium.chrome.browser.url_constants.UrlConstantResolverFactory;
+import org.chromium.chrome.browser.url_constants.UrlOverrideUtils;
 import org.chromium.chrome.browser.usage_stats.UsageStatsService;
+import org.chromium.chrome.browser.util.BrowserUiUtils;
 import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.chrome.browser.util.DefaultBrowserInfo;
 import org.chromium.chrome.browser.xr.scenecore.XrModule;
-import org.chromium.components.browser_ui.accessibility.AccessibilityFeatureMap;
+import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.share.ShareParams;
 import org.chromium.components.browser_ui.util.BrowserControlsVisibilityDelegate;
@@ -356,24 +407,26 @@ import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.messages.MessageDispatcher;
 import org.chromium.components.messages.MessageDispatcherProvider;
-import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.OmniboxFocusReason;
+import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.profile_metrics.BrowserProfileType;
-import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.supervised_user.SupervisedUserConstants;
-import org.chromium.components.sync.SyncService;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.webapps.ShortcutSource;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.common.ContentSwitches;
-import org.chromium.ui.base.AcceleratorManager;
+import org.chromium.ui.base.ActivityWindowAndroid;
+import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.PageTransition;
+import org.chromium.ui.base.SelectFileDialog;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.dragdrop.DragAndDropDelegate;
 import org.chromium.ui.dragdrop.DragAndDropDelegateImpl;
@@ -381,6 +434,7 @@ import org.chromium.ui.dragdrop.DragDropMetricUtils;
 import org.chromium.ui.dragdrop.DragDropMetricUtils.UrlIntentSource;
 import org.chromium.ui.edge_to_edge.SystemBarColorHelper;
 import org.chromium.ui.edge_to_edge.TabbedSystemBarColorHelper;
+import org.chromium.ui.mojom.WindowOpenDisposition;
 import org.chromium.ui.widget.Toast;
 import org.chromium.ui.xr.scenecore.XrSceneCoreSessionInitializer;
 import org.chromium.ui.xr.scenecore.XrSceneCoreSessionManager;
@@ -389,7 +443,6 @@ import org.chromium.url.GURL;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -401,6 +454,7 @@ import java.util.function.Supplier;
  * This is the main activity for ChromeMobile when not running in document mode. All the tabs are
  * accessible via a chrome specific tab switching UI.
  */
+@NullMarked
 public class ChromeTabbedActivity extends ChromeActivity implements PreAttachIntentObserver {
     // Name of the ChromeTabbedActivity alias that handles MAIN intents.
     public static final String MAIN_LAUNCHER_ACTIVITY_NAME = "com.google.android.apps.chrome.Main";
@@ -452,7 +506,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
      */
     @UsedByReflection("SplitChromeApplication.java")
     public static class Preload extends ChromeTabbedActivity {
-        private LifecycleRegistry mLifecycleRegistry;
+        private @MonotonicNonNull LifecycleRegistry mLifecycleRegistry;
 
         @Override
         public Lifecycle getLifecycle() {
@@ -516,6 +570,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             new OneshotSupplierImpl<>();
     private final OneshotSupplierImpl<TabSwitcher> mTabSwitcherSupplier =
             new OneshotSupplierImpl<>();
+    // Held as a field so the same instance can be detached from the window on destroy.
+    private final Supplier<QuickDeleteController> mQuickDeleteControllerFactory =
+            this::createQuickDeleteController;
     private final OneshotSupplierImpl<TabSwitcher> mIncognitoTabSwitcherSupplier =
             new OneshotSupplierImpl<>();
     private final OneshotSupplierImpl<HubManager> mHubManagerSupplier = new OneshotSupplierImpl<>();
@@ -528,47 +585,59 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             new IncognitoTabHost() {
                 @Override
                 public boolean hasIncognitoTabs() {
-                    return getTabModelSelector().getModel(true).getCount() > 0;
+                    if (!areTabModelsInitialized() || mTabModelSelector == null) {
+                        return false;
+                    }
+                    // Do not check isActivityFinishingOrDestroyed() here: the host must continue
+                    // reporting tabs until destroyTabModels() destroys them, preventing premature
+                    // profile cleanup by IncognitoProfileDestroyer.
+                    return mTabModelSelector.getModel(/* incognito= */ true).getCount() > 0;
                 }
 
                 @Override
                 public void closeAllIncognitoTabs() {
-                    if (isActivityFinishingOrDestroyed()) return;
-
-                    // If the tabbed activity has not yet initialized, then finish the activity to
-                    // avoid timing issues with clearing the incognito tab state in the
-                    // background.
-                    if (!areTabModelsInitialized() || !didFinishNativeInitialization()) {
-                        finish();
+                    if (!didFinishNativeInitialization()) {
+                        closeAllIncognitoTabsOnInit();
                         return;
                     }
 
-                    terminateIncognitoSession();
+                    if (areTabModelsInitialized() && mTabModelSelector != null) {
+                        terminateIncognitoSession();
+                        return;
+                    }
+
+                    if (isActivityFinishingOrDestroyed()) {
+                        return;
+                    }
+
+                    // If the tabbed activity has not yet initialized, then finish the activity to
+                    // avoid lingering in the background.
+                    finish();
                 }
 
                 @Override
                 public void closeAllIncognitoTabsOnInit() {
-                    // TODO(https://crbug.com/429478269): This approach creates a gap where
-                    // incognito tabs are loaded into the tab model, and some observers will be
-                    // notified through onTabStateInitialized with the incog tabs visible. This
-                    // should be fixed by adding support to the orchestrator to drop incog tabs
-                    // before finishing init.
                     if (isActivityFinishingOrDestroyed()) {
-                        // No action needed.
-                    } else if (!didFinishNativeInitialization() || mTabModelSelector == null) {
-                        // TODO(https://crbug.com/429478269): Native init is likely not needed.
+                        return;
+                    }
+                    if (!didFinishNativeInitialization() || mTabModelSelector == null) {
+                        // TODO(https://crbug.com/429478269): This approach creates a gap where
+                        // incognito tabs might briefly appear until native init is finished. A
+                        // better approach might be to not create the incognito tab model
+                        // orchestrator at all or drop it as soon as the signal to close all
+                        // incognito tabs is received.
                         ActivityLifecycleDispatcher dispatcher = getLifecycleDispatcher();
                         dispatcher.register(
                                 new NativeInitObserver() {
                                     @Override
                                     public void onFinishNativeInitialization() {
                                         dispatcher.unregister(this);
-                                        closeAllIncognitoTabs();
+                                        closeAllIncognitoTabsOnInit();
                                     }
                                 });
                     } else if (!mTabModelSelector.isTabStateInitialized()) {
                         TabModelUtils.runOnTabStateInitialized(
-                                mTabModelSelector, (ignored) -> closeAllIncognitoTabs());
+                                mTabModelSelector, _ -> closeAllIncognitoTabs());
                     } else {
                         terminateIncognitoSession();
                     }
@@ -576,7 +645,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
                 @Override
                 public boolean isActiveModel() {
-                    return getTabModelSelector().getModel(true).isActiveModel();
+                    if (!areTabModelsInitialized() || mTabModelSelector == null) {
+                        return false;
+                    }
+                    return mTabModelSelector.getModel(/* incognito= */ true).isActiveModel();
                 }
             };
 
@@ -584,8 +656,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     private final MismatchedIndicesHandler mMismatchedIndicesHandler =
             new TabbedMismatchedIndicesHandler(
                     this::getOnCreateTimestampMs, !MultiWindowUtils.isMultiInstanceApi31Enabled());
-    private final SearchActivityClient mJumpStartSearchClient =
-            new SearchActivityClientImpl(this, IntentOrigin.LAUNCHER);
     private final SearchActivityClient mHubSearchClient =
             new SearchActivityClientImpl(this, IntentOrigin.HUB);
     private final OneshotSupplierImpl<SystemBarColorHelper> mBottomChinSupplier =
@@ -595,24 +665,24 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     private final AppLaunchDrawBlocker mAppLaunchDrawBlocker;
 
     private MultiInstanceManager mMultiInstanceManager;
-    private TabUndoBarController mUndoBarPopupController;
-    private LayoutManagerChrome mLayoutManager;
-    private ViewGroup mContentContainer;
-    private ToolbarControlContainer mControlContainer;
+    private @Nullable TabUndoBarController mUndoBarPopupController;
+    private @MonotonicNonNull LayoutManagerChrome mLayoutManager;
+    private @MonotonicNonNull ViewGroup mContentContainer;
+    private @Nullable ToolbarControlContainer mControlContainer;
     private TabbedModeTabModelOrchestrator mTabModelOrchestrator;
+    private @Nullable PrefChangeRegistrar mPrefChangeRegistrar;
     private TabModelSelectorBase mTabModelSelector;
-    private TabModelSelectorObserver mTabModelSelectorObserver;
-    private TabModelSelectorTabObserver mTabModelSelectorTabObserver;
+    private @Nullable TabModelSelectorObserver mTabModelSelectorObserver;
+    private @Nullable TabModelSelectorTabObserver mNavigationFinishedObserver;
     private TabModelSelectorTabModelObserver mTabModelObserver;
     private HistoricalTabModelObserver mHistoricalTabModelObserver;
     private UndoRefocusHelper mUndoRefocusHelper;
-    private BrowserControlsVisibilityDelegate mVrBrowserControlsVisibilityDelegate;
+    private @Nullable BrowserControlsVisibilityDelegate mVrBrowserControlsVisibilityDelegate;
     private boolean mUiWithNativeInitialized;
     private LocaleManager mLocaleManager;
-    private Runnable mShowHistoryRunnable;
-    private CompositorViewHolder mCompositorViewHolder;
-    private IncognitoWindowNightModeStateProvider mIncognitoWindowNightModeStateProvider;
-    private AcceleratorManager mAcceleratorManager;
+    private @Nullable Runnable mShowHistoryRunnable;
+    private @MonotonicNonNull CompositorViewHolder mCompositorViewHolder;
+    private @Nullable IncognitoWindowNightModeStateProvider mIncognitoWindowNightModeStateProvider;
 
     /** Keeps track of whether or not a specific tab was created based on the startup intent. */
     private boolean mCreatedTabOnStartup;
@@ -632,7 +702,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     // This is the cached value of IntentHandler#shouldIgnoreIntent and shouldn't be read directly.
     // Use #shouldIgnoreIntent instead.
-    private Boolean mShouldIgnoreIntent;
+    private @MonotonicNonNull Boolean mShouldIgnoreIntent;
 
     // Whether the activity is staring from a resumption. False if the activity is starting from
     // onCreate(), a cold startup.
@@ -640,14 +710,17 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     private NextTabPolicySupplier mNextTabPolicySupplier;
     private HubProvider mHubProvider;
-    private Runnable mCleanUpHubOverviewColorObserver;
+    private @Nullable BottomBarHostManager mBottomBarHostManager;
     private @Nullable SettableMonotonicObservableSupplier<TabModelStartupInfo>
             mTabModelStartupInfoSupplier;
     private CallbackController mCallbackController = new CallbackController();
-    private TabbedModeTabDelegateFactory mTabDelegateFactory;
-    private ReadingListBackPressHandler mReadingListBackPressHandler;
-    private MinimizeAppAndCloseTabBackPressHandler mMinimizeAppAndCloseTabBackPressHandler;
-    private HomeSurfaceTracker mHomeSurfaceTracker;
+    private @MonotonicNonNull TabbedModeTabDelegateFactory mTabDelegateFactory;
+    private @Nullable ReadingListBackPressHandler mReadingListBackPressHandler;
+    private @Nullable SendTabToSelfBackPressHandler mSendTabToSelfBackPressHandler;
+    private @Nullable MinimizeAppAndCloseTabBackPressHandler
+            mMinimizeAppAndCloseTabBackPressHandler;
+    private @Nullable OnBackInvokedCallback mMoveTaskToBackCallback;
+    private @Nullable HomeSurfaceTracker mHomeSurfaceTracker;
     private final TabSwitcherBackPressHandlerManager mDragHandlerManager =
             new TabSwitcherBackPressHandlerManager();
 
@@ -655,10 +728,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     // is supported. This can be explicitly set in the incoming Intent or internally assigned.
     private int mWindowId;
 
-    private @InstanceAllocationType int mInstanceAllocationType;
-
     // The URL of the last active Tab read from the Tab metadata file during cold startup.
-    private String mLastActiveTabUrl;
+    private @Nullable String mLastActiveTabUrl;
 
     private DseNewTabUrlManager mDseNewTabUrlManager;
 
@@ -669,23 +740,38 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     private long mTimeToFirstDrawAfterStartMs;
 
     // Delegate to handle drag and drop features for tablets.
-    private DragAndDropDelegate mDragDropDelegate;
+    private @Nullable DragAndDropDelegate mDragDropDelegate;
 
-    private CookiesFetcher mIncognitoCookiesFetcher;
+    private @Nullable CookiesFetcher mIncognitoCookiesFetcher;
 
-    private SuggestionEventObserver mSuggestionEventObserver;
-    private GroupSuggestionsPromotionCoordinator mGroupSuggestionsPromotionCoordinator;
+    private @Nullable SendTabToSelfGestureDetector mSendTabToSelfGestureDetector;
+
+    private @Nullable SuggestionEventObserver mSuggestionEventObserver;
+    private @Nullable GroupSuggestionsPromotionCoordinator mGroupSuggestionsPromotionCoordinator;
     private @Nullable ArchivedTabsAutoDeletePromoManager mArchivedTabsAutoDeletePromoManager;
 
     private final LazyOneshotSupplier<@Nullable XrSceneCoreSessionManager>
             mXrSceneCoreSessionManagerSupplier =
                     LazyOneshotSupplier.fromSupplier(this::createXrSceneCoreSessionManager);
     private final Callback<Boolean> mOnXrSpaceModeChanged = this::onXrSpaceModeChanged;
-    private XrSceneCoreSessionInitializer mXrSceneCoreSessionInitializer;
+    private @Nullable XrSceneCoreSessionInitializer mXrSceneCoreSessionInitializer;
     private @SupportedProfileType int mSupportedProfileType = SupportedProfileType.UNSET;
 
-    private TipsPromoCoordinator mTipsPromoCoordinator;
-    private RecentlyClosedEntriesManager mRecentlyClosedEntriesManager;
+    private @Nullable TipsPromoCoordinator mTipsPromoCoordinator;
+    private @MonotonicNonNull RecentlyClosedEntriesManager mRecentlyClosedEntriesManager;
+    private @Nullable FindsManager mFindsManager;
+
+    private final Supplier<Boolean> mUrlBarVisibleSupplier =
+            () -> {
+                if (isInOverviewMode()) {
+                    return false;
+                }
+                if (isTablet()) {
+                    TabModel model = getCurrentTabModel();
+                    return model != null && model.getCount() != 0;
+                }
+                return true;
+            };
 
     /** Constructs a ChromeTabbedActivity. */
     public ChromeTabbedActivity() {
@@ -701,16 +787,23 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         this::getIntent,
                         this::shouldIgnoreIntent,
                         this::isTablet,
+                        this::isFromRecreating,
                         mTabModelProfileSupplier,
                         new IncognitoRestoreAppLaunchDrawBlockerFactory(
                                 this::getSavedInstanceState,
                                 this::getPersistentInstanceState,
                                 getTabModelSelectorSupplier(),
-                                CipherLazyHolder.sCipherInstance));
+                                CipherLazyHolder.sCipherInstance),
+                        this::shouldBlockDrawForTabLayout);
     }
 
+    @Initializer
     @Override
     protected void onPreCreate() {
+        // Window features must be requested before adding content. super.onCreate() may restore
+        // fragments that install the window decor (e.g. via setHasOptionsMenu()), so request the
+        // feature early here.
+        supportRequestWindowFeature(Window.FEATURE_ACTION_MODE_OVERLAY);
         super.onPreCreate();
         mMultiInstanceManager =
                 MultiInstanceManagerFactory.create(
@@ -724,10 +817,12 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                                 mRootUiCoordinator != null
                                         ? mRootUiCoordinator.getDesktopWindowStateManager()
                                         : null);
-        mBackPressManager.setFallbackOnBackPressed(
-                () -> {
-                    minimizeAppAndCloseTabOnBackPress(getActivityTab());
-                });
+        // On desktop Android, OS back presses should not close tabs or minimize the Chrome app.
+        if (!shouldUseDesktopBackConventions()) {
+            mBackPressManager.setFallbackOnBackPressed(
+                    () -> minimizeAppAndCloseTabOnBackPress(getActivityTab()));
+            maybeRegisterPredictiveBackToHomeCallback();
+        }
 
         if (IncognitoUtils.shouldOpenIncognitoAsWindow() && !mHasIncognitoExtra) {
             // Ensure that Incognito extras have been checked.
@@ -747,7 +842,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     @Override
     protected @LaunchIntentDispatcher.Action int maybeDispatchLaunchIntent(
-            Intent intent, Bundle savedInstanceState) {
+            Intent intent, @Nullable Bundle savedInstanceState) {
         // Detect if incoming intent is a result of Chrome recreating itself. For now, restrict this
         // path to reparenting to ensure the launching logic isn't disrupted.
         if (savedInstanceState != null
@@ -757,15 +852,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         if (getClass().equals(ChromeTabbedActivity.class)
                 && Intent.ACTION_MAIN.equals(intent.getAction())) {
-            if (OmniboxFeatures.shouldJumpStartOmniboxEngage()) {
-                OmniboxFeedbackSource.addFeedbackData(
-                        OmniboxFeedbackSource.Psd.JSO_STATE, "engaged");
-                return LaunchIntentDispatcher.dispatchToSearchActivity(
-                        mJumpStartSearchClient, this, intent);
-            } else if (OmniboxFeatures.isJumpStartOmniboxEnabled()) {
-                OmniboxFeedbackSource.addFeedbackData(
-                        OmniboxFeedbackSource.Psd.JSO_STATE, "active");
-            }
             // Call dispatchToTabbedActivity() for MAIN intents to activate proper multi-window
             // TabbedActivity (i.e. if CTA2 is currently running and Chrome is started, CTA2
             // should be brought to front). Don't call dispatchToTabbedActivity() for non-MAIN
@@ -827,7 +913,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                             String.format(
                                     """
                                     VIEW intent sent to .Main activity alias was not dispatched. \
-                                    PLEASE report the following info to crbug.com/789732: \
+                                    PLEASE report the following info to crbug.com/40552210: \
                                     "%s". Use --%s flag to disable this check.\
                                     """,
                                     intentInfo, ChromeSwitches.DONT_CRASH_ON_VIEW_MAIN_INTENTS);
@@ -839,6 +925,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return LaunchIntentDispatcher.Action.CONTINUE;
     }
 
+    @Initializer
     @Override
     public void initializeCompositor() {
         try {
@@ -852,6 +939,13 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             // Initialize TabModel.
             mTabModelOrchestrator.onNativeLibraryReady(getTabContentManager());
 
+            // CoBrowseViewFactory must be initialized synchronously after the TabModel to
+            // ensure the native CoBrowseViewsBridge won't miss the first "did insert tab"
+            // event.
+            // This is important for processing reparenting intents, which inserts tabs
+            // and requires re-creating Java CoBrowseViews.
+            ((TabbedRootUiCoordinator) mRootUiCoordinator).initializeCoBrowseViewFactory();
+
             mTabModelNotificationDotManager.initWithNative(mTabModelSelector);
             initializeChromeAndroidTask(
                     BrowserWindowType.NORMAL,
@@ -860,14 +954,21 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                     mMultiInstanceManager);
 
             // For saving non-incognito tab closures for Recent Tabs.
-            mHistoricalTabModelObserver =
-                    new HistoricalTabModelObserver(mTabModelSelector.getTabGroupModelFilter(false));
+            TabModel regularTabModel = mTabModelSelector.getModel(/* incognito= */ false);
+            mHistoricalTabModelObserver = new HistoricalTabModelObserver(regularTabModel);
+            if (mUndoBarPopupController != null) {
+                mHistoricalTabModelObserver.setUndoClosureCallback(
+                        mUndoBarPopupController::onUndoableClosure);
+            }
+            Profile profile = regularTabModel.getProfile();
             mHistoricalTabModelObserver.addSecondaryTabModelSupplier(
-                    ArchivedTabModelOrchestrator.getForProfile(
-                                    mTabModelSelector.getCurrentModel().getProfile())
-                            ::getTabModel);
+                    () -> {
+                        ArchivedTabModelOrchestrator orchestrator =
+                                ArchivedTabModelOrchestrator.getIfInstantiatedForProfile(profile);
+                        return orchestrator != null ? orchestrator.getTabModel() : null;
+                    });
 
-            // Defer creation of this helper so it triggers after TabGroupModelFilter observers.
+            // Defer creation of this helper so it triggers after TabModel observers.
             mUndoRefocusHelper =
                     new UndoRefocusHelper(
                             mTabModelSelector, getLayoutManagerSupplier(), isTablet());
@@ -893,7 +994,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         @Override
                         public void tabRemoved(Tab tab) {
                             closeIfNoTabsAndHomepageEnabled(
-                                    false, /* shouldRemoveWindowWithZeroTabs= */ false);
+                                    false,
+                                    mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD);
                         }
 
                         private void closeIfNoTabsAndHomepageEnabled(
@@ -919,34 +1021,21 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                                 @TabLaunchType int type,
                                 @TabCreationState int creationState,
                                 boolean markedForSelection) {
-                            if (type == TabLaunchType.FROM_LONGPRESS_BACKGROUND
-                                    || type == TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP
-                                    || (type == TabLaunchType.FROM_RECENT_TABS
-                                            && !DeviceClassManager.enableAnimations())) {
-                                Toast.makeText(
-                                                ChromeTabbedActivity.this,
-                                                R.string.open_in_new_tab_toast,
-                                                Toast.LENGTH_SHORT)
-                                        .show();
+                            if (TabLaunchTypeUtils.shouldShowOpenInNewTabToast(
+                                    type, DeviceClassManager.enableAnimations())) {
+                                // Post the toast to allow the browser controls to start to update.
+                                PostTask.postTask(
+                                        TaskTraits.UI_DEFAULT,
+                                        ChromeTabbedActivity.this::showOpenInNewTabToast);
                             }
                             // If tab was marked as in the fullscreen mode, restore it. Used for
                             // Fullscreen to screen feature during activity recreation.
                             if (ChromeFeatureList.isEnabled(
                                     ChromeFeatureList.DISPLAY_EDGE_TO_EDGE_FULLSCREEN)) {
-                                if (type == TabLaunchType.FROM_RESTORE
-                                        && (creationState == TabCreationState.LIVE_IN_FOREGROUND
-                                                || creationState
-                                                        == TabCreationState.LIVE_IN_BACKGROUND)) {
-                                    FullscreenOptions fo =
-                                            TabAttributes.from(tab)
-                                                    .get(TabAttributeKeys.FULLSCREEN_OPTIONS);
-                                    if (fo != null) {
-                                        if (!ChromeFeatureList.sEnableExclusiveAccessManager
-                                                .isEnabled()) {
-                                            getFullscreenManager().onEnterFullscreen(tab, fo);
-                                        }
-                                    }
-                                } else {
+                                if (type != TabLaunchType.FROM_RESTORE
+                                        || (creationState != TabCreationState.LIVE_IN_FOREGROUND
+                                                && creationState
+                                                        != TabCreationState.LIVE_IN_BACKGROUND)) {
                                     TabAttributes attrs = TabAttributes.from(tab);
                                     if (attrs.get(TabAttributeKeys.FULLSCREEN_OPTIONS) != null) {
                                         attrs.clear(TabAttributeKeys.FULLSCREEN_OPTIONS);
@@ -964,14 +1053,53 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
     }
 
-    private boolean shouldRemoveWindowWithZeroTabs(@TabClosingSource int closingSource) {
+    @Override
+    protected void addWindowingFeatures(
+            ChromeAndroidTask chromeAndroidTask,
+            Profile profile,
+            ActivityWindowAndroid activityWindowAndroid) {
+        super.addWindowingFeatures(chromeAndroidTask, profile, activityWindowAndroid);
+
+        chromeAndroidTask.addFeature(
+                new ChromeAndroidTaskFeatureKey(
+                        TabbedWindowStateTracker.class,
+                        /* profile= */ null,
+                        /* activityWindowAndroid= */ null),
+                () -> TabbedWindowStateTracker.create(mWindowId));
+
+        // Reloads this window's New Tab Pages when the default search engine changes. Keyed on
+        // the original profile: incognito NTPs don't depend on the default search engine, and the
+        // regular-profile browser window always exists for a tabbed activity. The native bridge
+        // decides whether the window actually needs a controller (WebUI NTP and third-party NTPs
+        // enabled); otherwise the feature stays inert. Added for Desktop Android devices only.
+        if (DeviceInfo.isDesktop()) {
+            chromeAndroidTask.addFeature(
+                    new ChromeAndroidTaskFeatureKey(
+                            BrowserInstantControllerBridge.class,
+                            profile.getOriginalProfile(),
+                            activityWindowAndroid),
+                    BrowserInstantControllerBridgeFactory::create);
+        }
+    }
+
+    boolean shouldRemoveWindowWithZeroTabs(@TabClosingSource int closingSource) {
         // Close incognito window when the last tab is closed.
         if (mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD) {
             return true;
         }
 
-        return closingSource == TabClosingSource.TABLET_TAB_STRIP
-                || closingSource == TabClosingSource.KEYBOARD_SHORTCUT;
+        // Allowlist closing sources GRID_TAB_SWITCHER, BOTTOM_TAB_GROUP_STRIP. For
+        // CLEAR_BROWSING_DATA, and QUICK_DELETE only when the Grid Tab Switcher is enabled.
+        if (closingSource == TabClosingSource.QUICK_DELETE
+                || closingSource == TabClosingSource.CLEAR_BROWSING_DATA) {
+            return TabSwitcherUtils.isGridTabSwitcherDisabled();
+        }
+        return closingSource != TabClosingSource.GRID_TAB_SWITCHER
+                && closingSource != TabClosingSource.BOTTOM_TAB_GROUP_STRIP;
+    }
+
+    void setSupportedProfileTypeForTesting(@SupportedProfileType int type) {
+        mSupportedProfileType = type;
     }
 
     private void onNewTabButtonClick(View view) {
@@ -979,7 +1107,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         // This assumes that the keyboard can not be seen at the same time as the
         // new tab button on the toolbar.
         int tabLaunchType =
-                (getLayoutManager().getActiveLayoutType() == LayoutType.TAB_SWITCHER)
+                (getLayoutManager().getActiveLayoutType() == LayoutType.HUB)
                         ? TabLaunchType.FROM_TAB_SWITCHER_UI
                         : TabLaunchType.FROM_CHROME_UI;
         getCurrentTabCreator().launchNtp(tabLaunchType);
@@ -992,6 +1120,46 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         RecordUserAction.record("MobileTopToolbarNewTabButton");
 
         RecordUserAction.record("MobileNewTabOpened");
+    }
+
+    private void showOpenInNewTabToast() {
+        Toast toast = Toast.makeText(this, R.string.open_in_new_tab_toast, Toast.LENGTH_SHORT);
+        Runnable showToast =
+                () -> {
+                    int yMargin =
+                            getResources()
+                                    .getDimensionPixelSize(R.dimen.background_tab_toast_y_margin);
+                    var browserControlsManager = getBrowserControlsManager();
+                    int offsetFromControls =
+                            browserControlsManager.getBottomControlsHeight()
+                                    - browserControlsManager.getBottomControlOffset();
+                    int bottomInset =
+                            mEdgeToEdgeControllerSupplier != null
+                                            && mEdgeToEdgeControllerSupplier.get() != null
+                                    ? mEdgeToEdgeControllerSupplier.get().getBottomInsetPx()
+                                    : 0;
+                    toast.setGravity(
+                            toast.getGravity(),
+                            toast.getXOffset(),
+                            Math.max(
+                                    toast.getYOffset(),
+                                    offsetFromControls - bottomInset + yMargin));
+                    toast.show();
+                };
+
+        var browserControlsManager = getBrowserControlsManager();
+        if (browserControlsManager.hasBottomControlsHeightAnimation()) {
+            browserControlsManager.addObserver(
+                    new BrowserControlsStateProvider.Observer() {
+                        @Override
+                        public void onBottomControlsHeightAnimationEnded() {
+                            browserControlsManager.removeObserver(this);
+                            showToast.run();
+                        }
+                    });
+        } else {
+            showToast.run();
+        }
     }
 
     private HubLayoutDependencyHolder createHubLayoutDependencyHolder() {
@@ -1023,83 +1191,100 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return hubLayoutDependencyHolder;
     }
 
-    private void setupCompositorContentForPhone() {
-        if (isTablet()) return;
-
-        try (TraceEvent e =
-                TraceEvent.scoped("ChromeTabbedActivity.setupCompositorContentForPhone")) {
+    private LayoutManagerChrome createLayoutManagerForPhone() {
+        try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.createLayoutManagerForPhone")) {
             CompositorViewHolder compositorViewHolder =
                     assertNonNull(getCompositorViewHolderSupplier().get());
 
-            mLayoutManager =
-                    new LayoutManagerChromePhone(
-                            compositorViewHolder,
-                            mContentContainer,
-                            mTabSwitcherSupplier,
-                            getTabModelSelectorSupplier(),
-                            getTabContentManagerSupplier(),
-                            mRootUiCoordinator::getTopUiThemeColorProvider,
-                            createHubLayoutDependencyHolder(),
-                            getCompositorViewHolderSupplier(),
-                            getContentView().findViewById(R.id.coordinator),
-                            getToolbarManager(),
-                            mRootUiCoordinator.getScrimManager().getScrimVisibilitySupplier(),
-                            mTransitiveTopInsetProvider);
-            mLayoutStateProviderSupplier.set(mLayoutManager);
+            assert mContentContainer != null;
+            var toolbarManager = assertNonNull(getToolbarManager());
+            return new LayoutManagerChromePhone(
+                    compositorViewHolder,
+                    mContentContainer,
+                    mTabSwitcherSupplier,
+                    getTabModelSelectorSupplier().asNonNull(),
+                    getTabContentManagerSupplier(),
+                    mRootUiCoordinator::getToolbarThemeColorProvider,
+                    createHubLayoutDependencyHolder(),
+                    getCompositorViewHolderSupplier(),
+                    getContentView().findViewById(R.id.coordinator),
+                    toolbarManager,
+                    mRootUiCoordinator.getScrimManager().getScrimVisibilitySupplier(),
+                    mTransitiveTopInsetProvider,
+                    mEdgeToEdgeControllerSupplier);
         }
     }
 
-    private void setupCompositorContentForTablet() {
-        if (!isTablet()) return;
-
+    private LayoutManagerChrome createLayoutManagerForTablet() {
         try (TraceEvent e =
-                TraceEvent.scoped("ChromeTabbedActivity.setupCompositorContentForTablet")) {
+                TraceEvent.scoped("ChromeTabbedActivity.createLayoutManagerForTablet")) {
             CompositorViewHolder compositorViewHolder =
                     assertNonNull(getCompositorViewHolderSupplier().get());
 
             ViewStub tabHoverCardViewStub = findViewById(R.id.tab_hover_card_holder_stub);
-            View toolbarContainerView = findViewById(R.id.toolbar_container);
+            View controlContainerView = findViewById(R.id.control_container);
             mDragDropDelegate = new DragAndDropDelegateImpl();
             mDragDropDelegate.setDragAndDropBrowserDelegate(
                     new ChromeDragAndDropBrowserDelegate(() -> this));
 
-            assert getToolbarManager() != null;
+            var toolbarManager = assertNonNull(getToolbarManager());
+            TabbedRootUiCoordinator tabbedRootUiCoordinator =
+                    (TabbedRootUiCoordinator) mRootUiCoordinator;
 
+            var profile = assertNonNull(mTabModelProfileSupplier.get());
+            var modalDialogManager = assertNonNull(getModalDialogManagerSupplier().get());
             ActionConfirmationManager actionConfirmationManager =
-                    new ActionConfirmationManager(
-                            mTabModelProfileSupplier.get(),
-                            this,
-                            getModalDialogManagerSupplier().get());
+                    new ActionConfirmationManager(profile, this, modalDialogManager);
 
-            mLayoutManager =
-                    new LayoutManagerChromeTablet(
-                            compositorViewHolder,
-                            mContentContainer,
-                            mTabSwitcherSupplier,
-                            getTabModelSelectorSupplier(),
-                            getBrowserControlsManager(),
-                            getTabContentManagerSupplier(),
-                            mRootUiCoordinator::getTopUiThemeColorProvider,
-                            mTabModelStartupInfoSupplier,
-                            getLifecycleDispatcher(),
-                            createHubLayoutDependencyHolder(),
-                            mMultiInstanceManager,
-                            mDragDropDelegate,
-                            toolbarContainerView,
-                            tabHoverCardViewStub,
-                            getWindowAndroid(),
-                            getToolbarManager(),
-                            mRootUiCoordinator.getDesktopWindowStateManager(),
-                            actionConfirmationManager,
-                            mRootUiCoordinator.getDataSharingTabManager(),
-                            mRootUiCoordinator.getBottomSheetController(),
-                            mRootUiCoordinator.getShareDelegateSupplier(),
-                            mXrSceneCoreSessionManagerSupplier.get(),
-                            mBackPressManager,
-                            getSnackbarManager(),
-                            /* glicClickHandler= */ () ->
-                                    ((TabbedRootUiCoordinator) mRootUiCoordinator).toggleGlic());
-            mLayoutStateProviderSupplier.set(mLayoutManager);
+            GlicButtonDelegate glicClickHandler = tabbedRootUiCoordinator::toggleGlic;
+
+            assert mContentContainer != null;
+            assert mTabModelStartupInfoSupplier != null;
+            var windowAndroid = assertNonNull(getWindowAndroid());
+            var dataSharingTabManager =
+                    assertNonNull(mRootUiCoordinator.getDataSharingTabManager());
+            var bottomSheetController =
+                    assertNonNull(mRootUiCoordinator.getBottomSheetController());
+            var startupMetricsTracker = getStartupMetricsTracker();
+            long activityCreationUptimeMs =
+                    startupMetricsTracker != null
+                            ? startupMetricsTracker.getActivityStartTimeMs()
+                            : 0;
+            return new LayoutManagerChromeTablet(
+                    compositorViewHolder,
+                    mContentContainer,
+                    mTabSwitcherSupplier,
+                    getTabModelSelectorSupplier().asNonNull(),
+                    getBrowserControlsManager(),
+                    getTabContentManagerSupplier(),
+                    mRootUiCoordinator::getToolbarThemeColorProvider,
+                    mTabModelStartupInfoSupplier,
+                    getLifecycleDispatcher(),
+                    createHubLayoutDependencyHolder(),
+                    mMultiInstanceManager,
+                    mDragDropDelegate,
+                    controlContainerView,
+                    tabHoverCardViewStub,
+                    windowAndroid,
+                    toolbarManager,
+                    mRootUiCoordinator.getDesktopWindowStateManager(),
+                    getMultiWindowModeStateDispatcher(),
+                    actionConfirmationManager,
+                    dataSharingTabManager,
+                    bottomSheetController,
+                    mRootUiCoordinator.getShareDelegateSupplier(),
+                    mTabBookmarkerSupplier.asNonNull(),
+                    mXrSceneCoreSessionManagerSupplier.get(),
+                    mBackPressManager,
+                    getSnackbarManager(),
+                    getActivityResultTracker(),
+                    glicClickHandler,
+                    tabbedRootUiCoordinator.getLeadingButtonDelegate(),
+                    tabbedRootUiCoordinator.getSideUiStateProviderSupplier(),
+                    mRootUiCoordinator.getTabObscuringHandler(),
+                    tabbedRootUiCoordinator.canActivateTabLayoutToggleMenu(),
+                    getMenuOrKeyboardActionController(),
+                    activityCreationUptimeMs);
         }
     }
 
@@ -1108,14 +1293,14 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return mHubManagerSupplier;
     }
 
-    private void initHub() {
+    private HubProvider createHubProvider() {
         boolean defaultToIncognitoPane =
                 IncognitoUtils.shouldOpenIncognitoAsWindow()
                         && mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD;
         @PaneId
         int defaultPaneId =
                 defaultToIncognitoPane ? PaneId.INCOGNITO_TAB_SWITCHER : PaneId.TAB_SWITCHER;
-        mHubProvider =
+        HubProvider hubProvider =
                 new HubProvider(
                         this,
                         getProfileProviderSupplier(),
@@ -1123,14 +1308,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         mBackPressManager,
                         getMenuOrKeyboardActionController(),
                         this::getSnackbarManager,
-                        getTabModelSelectorSupplier(),
-                        () -> getToolbarManager().getOverviewModeMenuButtonCoordinator(),
+                        mRootUiCoordinator::getBottomSheetController,
+                        getBottomBarHostManager(),
+                        () -> mTabModelSelector,
+                        () ->
+                                assumeNonNull(getToolbarManager())
+                                        .getOverviewModeMenuButtonCoordinator(),
                         mEdgeToEdgeControllerSupplier,
                         mHubSearchClient,
                         getXrSpaceModeObservableSupplier(),
                         defaultPaneId);
         // TODO(crbug.com/444024982): Preserve default pane via PaneListBuilder.
-        var builder = mHubProvider.getPaneListBuilder();
+        var builder = hubProvider.getPaneListBuilder();
         if (!IncognitoUtils.shouldOpenIncognitoAsWindow()
                 || mSupportedProfileType == SupportedProfileType.REGULAR) {
             builder.registerPane(
@@ -1163,51 +1352,31 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             }
         }
 
-        mHubProvider
-                .getHubManagerSupplier()
-                .onAvailable(manager -> mHubManagerSupplier.set(manager));
-    }
-
-    private NonNullObservableSupplier<Integer> initHubOverviewColorSupplier() {
-        SettableNonNullObservableSupplier<Integer> overviewColorSupplier =
-                ObservableSuppliers.createNonNull(Color.TRANSPARENT);
-        mHubManagerSupplier.onAvailable(
-                (hubManager) -> {
-                    NonNullObservableSupplier<Integer> hubOverviewColorSupplier =
-                            hubManager.getHubOverviewColorSupplier();
-                    Callback<Integer> hubOverviewColorObserver = overviewColorSupplier::set;
-                    hubOverviewColorSupplier.addSyncObserverAndPostIfNonNull(
-                            hubOverviewColorObserver);
-
-                    mCleanUpHubOverviewColorObserver =
-                            () -> hubOverviewColorSupplier.removeObserver(hubOverviewColorObserver);
-                });
-        return overviewColorSupplier;
+        hubProvider.getHubManagerSupplier().onAvailable(mHubManagerSupplier::set);
+        return hubProvider;
     }
 
     private Pane createTabSwitcherPane(boolean isIncognito) {
-        TabManagementDelegate delegate = TabManagementDelegateProvider.getDelegate();
-        TabGroupCreationUiDelegate tabGroupCreationUiDelegate =
-                delegate.createTabGroupCreationUiFlow(
-                        this,
-                        getModalDialogManager(),
-                        mHubManagerSupplier,
-                        mTabModelSelector.getCurrentTabGroupModelFilterSupplier());
+        var modalDialogManager = assertNonNull(getModalDialogManager());
+        var tabCreatorManager = assertNonNull(getTabCreatorManagerSupplier().get());
+        var dataSharingTabManager = assertNonNull(mRootUiCoordinator.getDataSharingTabManager());
+        var bottomSheetController = assertNonNull(mRootUiCoordinator.getBottomSheetController());
+        assert mUndoBarPopupController != null;
         Pair<TabSwitcher, Pane> result =
-                delegate.createTabSwitcherPane(
+                TabSwitcherPaneFactory.createTabSwitcherPane(
                         this,
                         getLifecycleDispatcher(),
                         getProfileProviderSupplier(),
                         getTabModelSelector(),
                         getTabContentManager(),
-                        getTabCreatorManagerSupplier().get(),
+                        tabCreatorManager,
                         getBrowserControlsManager(),
                         getMultiWindowModeStateDispatcher(),
                         mRootUiCoordinator.getScrimManager(),
                         getSnackbarManager(),
-                        getModalDialogManager(),
-                        mRootUiCoordinator.getBottomSheetController(),
-                        mRootUiCoordinator.getDataSharingTabManager(),
+                        modalDialogManager,
+                        bottomSheetController,
+                        dataSharingTabManager,
                         mRootUiCoordinator.getIncognitoReauthControllerSupplier(),
                         mNewTabButtonClickListener,
                         isIncognito,
@@ -1219,10 +1388,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         getCompositorViewHolderSupplier(),
                         getShareDelegateSupplier(),
                         mTabBookmarkerSupplier,
-                        tabGroupCreationUiDelegate,
                         mUndoBarPopupController,
                         mHubProvider.getHubManagerSupplier(),
-                        mArchivedTabsAutoDeletePromoManager,
+                        getArchivedTabsAutoDeletePromoManager(),
                         () ->
                                 ((TabbedRootUiCoordinator) mRootUiCoordinator)
                                         .getTabGroupSyncController(),
@@ -1243,43 +1411,54 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     }
 
     private Pane createTabGroupsPane() {
-        return TabManagementDelegateProvider.getDelegate()
-                .createTabGroupsPane(
-                        this,
-                        getTabModelSelector(),
-                        adaptOnOverviewColorAlphaChange(),
-                        getProfileProviderSupplier(),
-                        mHubProvider.getHubManagerSupplier(),
-                        () ->
-                                ((TabbedRootUiCoordinator) mRootUiCoordinator)
-                                        .getTabGroupSyncController(),
-                        getModalDialogManagerSupplier(),
-                        mEdgeToEdgeControllerSupplier,
-                        mRootUiCoordinator.getDataSharingTabManager());
+        var dataSharingTabManager = assertNonNull(mRootUiCoordinator.getDataSharingTabManager());
+        return TabGroupsPaneFactory.createTabGroupsPane(
+                this,
+                getTabModelSelector(),
+                adaptOnOverviewColorAlphaChange(),
+                getProfileProviderSupplier(),
+                mHubProvider.getHubManagerSupplier(),
+                () -> ((TabbedRootUiCoordinator) mRootUiCoordinator).getTabGroupSyncController(),
+                getModalDialogManagerSupplier(),
+                mEdgeToEdgeControllerSupplier,
+                dataSharingTabManager);
     }
 
     private Pane createHistoryPane() {
+        var windowAndroid = assertNonNull(getWindowAndroid());
         return new HistoryPane(
                 getProfileProviderSupplier(),
                 adaptOnOverviewColorAlphaChange(),
-                getWindowAndroid(),
+                windowAndroid,
                 this,
                 getSnackbarManager(),
-                mRootUiCoordinator::getBottomSheetController,
+                mRootUiCoordinator.getBottomSheetControllerSupplier().asNonNull(),
                 getModalDialogManagerSupplier().asNonNull(),
                 getActivityResultTracker(),
                 getCurrentTabModel().getCurrentTabSupplier());
     }
 
     private Pane createBookmarkPane() {
+        var windowAndroid = assertNonNull(getWindowAndroid());
         return new BookmarkPane(
                 adaptOnOverviewColorAlphaChange(),
-                getWindowAndroid(),
+                windowAndroid,
                 this,
                 getSnackbarManager(),
-                mRootUiCoordinator::getBottomSheetController,
+                mRootUiCoordinator.getBottomSheetControllerSupplier().asNonNull(),
                 getActivityResultTracker(),
-                getProfileProviderSupplier());
+                getProfileProviderSupplier(),
+                (profile) ->
+                        new BookmarkOpenerImpl(
+                                () -> BookmarkModel.getForProfile(profile),
+                                this,
+                                getComponentName(),
+                                /* multiInstanceManager= */ null,
+                                getActivityTabProvider()),
+                new BookmarkManagerOpenerImpl(),
+                PriceDropNotificationManagerFactory::create,
+                SigninAndHistorySyncActivityLauncherImpl.get(),
+                DeviceLockActivityLauncherImpl.get());
     }
 
     private Pane createCrossDevicePane() {
@@ -1289,12 +1468,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     private void setupCompositorContent() {
         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.setupCompositorContent")) {
-            if (!isLayoutManagerCreated()) {
-                if (isTablet()) {
-                    setupCompositorContentForTablet();
-                } else {
-                    setupCompositorContentForPhone();
-                }
+            if (mLayoutManager == null) {
+                mLayoutManager =
+                        isTablet() ? createLayoutManagerForTablet() : createLayoutManagerForPhone();
+                mLayoutStateProviderSupplier.set(mLayoutManager);
             }
 
             mLayoutManager.setEnableAnimations(DeviceClassManager.enableAnimations());
@@ -1304,16 +1481,16 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     private void initializeCompositorContent() {
         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.initializeCompositorContent")) {
             // TODO(yusufo): get rid of findViewById(R.id.url_bar).
+            assert mControlContainer != null;
             initializeCompositorContent(
-                    mLayoutManager, findViewById(R.id.url_bar), mControlContainer);
+                    assumeNonNull(mLayoutManager), findViewById(R.id.url_bar), mControlContainer);
         }
     }
 
-    private boolean isLayoutManagerCreated() {
-        return mLayoutManager != null;
-    }
-
     private void onTabSwitcherClicked() {
+        assert !TabSwitcherUtils.isGridTabSwitcherDisabled()
+                : "Tab switcher button clicked when GTS is disabled.";
+
         Profile profile = mTabModelProfileSupplier.get();
         if (profile != null) {
             TrackerFactory.getTrackerForProfile(profile)
@@ -1324,39 +1501,61 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             return;
         }
 
-        ReturnToChromeUtil.recordClickTabSwitcher(getTabModelSelector().getCurrentTab());
+        boolean isBottomBarEnabledOnGts =
+                BottomBarConfigUtils.shouldShowOnGts()
+                        && BottomBarConfigUtils.isBottomBarEnabled(this);
+        if (isBottomBarEnabledOnGts) {
+            if (mLayoutManager != null
+                    && (mLayoutManager.isLayoutStartingToHide(LayoutType.HUB)
+                            || mLayoutManager.isLayoutStartingToShow(LayoutType.HUB))) {
+                return;
+            }
+        }
 
-        showOverview();
+        boolean isExit = isBottomBarEnabledOnGts && isInOverviewMode();
+        BrowserUiUtils.recordTabSwitcherButtonClicked(
+                isExit, isTabRegularNtp(getTabModelSelector().getCurrentTab()));
+
+        if (isExit) {
+            hideOverview(/* animate= */ true);
+        } else {
+            showOverview();
+        }
     }
 
     private void initializeToolbarManager() {
         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.initializeToolbarManager")) {
+            assert mUndoBarPopupController != null;
             mUndoBarPopupController.initialize();
 
             OnClickListener bookmarkClickHandler =
-                    v -> mTabBookmarkerSupplier.get().addOrEditBookmark(getActivityTab());
+                    v -> {
+                        var bookmarker = assumeNonNull(mTabBookmarkerSupplier.get());
+                        var tab = assertNonNull(getActivityTab());
+                        bookmarker.addOrEditBookmark(tab);
+                    };
 
-            Profile profile = mTabModelProfileSupplier.get();
             NonNullObservableSupplier<Integer> archivedTabCountSupplier =
-                    ArchivedTabModelOrchestrator.getForProfile(profile).getTabCountSupplier();
+                    TabArchiveSettings.getInstance().getArchivedTabCountSupplier();
             ContextMenuPopulatorFactory contextMenuPopulatorFactory =
                     new ChromeContextMenuPopulatorFactory(
                             /* itemDelegate= */ null,
                             getShareDelegateSupplier(),
                             ChromeContextMenuPopulator.ContextMenuMode.THIN_WEB_VIEW,
                             /* customContentActions= */ Collections.emptyList());
-            getToolbarManager()
-                    .initializeWithNative(
-                            mLayoutManager,
-                            mLayoutManager.getStripLayoutHelperManager(),
-                            this::onTabSwitcherClicked,
-                            bookmarkClickHandler,
-                            /* customTabsBackClickHandler= */ null,
-                            archivedTabCountSupplier,
-                            mTabModelNotificationDotManager.getNotificationDotObservableSupplier(),
-                            mUndoBarPopupController,
-                            contextMenuPopulatorFactory,
-                            new ChromeSelectionDropdownMenuDelegate());
+            var toolbarManager = assumeNonNull(getToolbarManager());
+            assumeNonNull(mLayoutManager);
+            toolbarManager.initializeWithNative(
+                    mLayoutManager,
+                    mLayoutManager.getStripLayoutHelperManager(),
+                    this::onTabSwitcherClicked,
+                    bookmarkClickHandler,
+                    /* customTabsBackClickHandler= */ null,
+                    archivedTabCountSupplier,
+                    mTabModelNotificationDotManager.getNotificationDotObservableSupplier(),
+                    mUndoBarPopupController,
+                    contextMenuPopulatorFactory,
+                    new ChromeSelectionDropdownMenuDelegate(this));
 
             // TODO(crbug.com/40828084): Fix this assert which is tripping on unrelated
             // tests.
@@ -1369,16 +1568,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         try (TraceEvent e =
                 TraceEvent.scoped(
                         "ChromeTabbedActivity.maybeCreateIncognitoTabSnapshotController")) {
-            if (!CommandLine.getInstance()
-                    .hasSwitch(ChromeSwitches.ENABLE_INCOGNITO_SNAPSHOTS_IN_ANDROID_RECENTS)) {
+            if (!ChromeFeatureList.sEnableAndroidEnterpriseScreenshotProtection.isEnabled()) {
                 IncognitoTabbedSnapshotController.createIncognitoTabSnapshotController(
-                        this, mLayoutManager, mTabModelSelector, getLifecycleDispatcher());
+                        this,
+                        assumeNonNull(mLayoutManager),
+                        mTabModelSelector,
+                        getLifecycleDispatcher());
+
+                mUiWithNativeInitialized = true;
+            } else {
+                mScreenshotProtectionControllerSupplier.addSyncObserverAndCallIfNonNull(
+                        _ -> mUiWithNativeInitialized = true);
             }
-
-            mUiWithNativeInitialized = true;
-
-            // The dataset has already been created, we need to initialize our state.
-            mTabModelSelector.notifyChanged();
 
             // Check for incognito tabs to handle the case where Chrome was swiped away in the
             // background.
@@ -1398,13 +1599,13 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
             getProfileProviderSupplier()
                     .runSyncOrOnAvailable(
-                            (profileProvider) -> {
-                                UsageStatsService.createPageViewObserverIfEnabled(
-                                        this,
-                                        profileProvider.getOriginalProfile(),
-                                        getActivityTabProvider(),
-                                        getTabContentManagerSupplier());
-                            });
+                            (ProfileProvider profileProvider) ->
+                                    UsageStatsService.createPageViewObserverIfEnabled(
+                                            this,
+                                            getLifecycleDispatcher(),
+                                            profileProvider.getOriginalProfile(),
+                                            getActivityTabProvider(),
+                                            getTabContentManagerSupplier().asNonNull()));
         }
     }
 
@@ -1461,7 +1662,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             startUmaSession();
             // This is on the critical path so don't delay.
             setupCompositorContent();
-            if (!DeviceFormFactor.isTablet()) {
+            if (!isTablet()) {
                 PostTask.postTask(
                         TaskTraits.UI_DEFAULT,
                         mCallbackController.makeCancelable(this::initializeCompositorContent));
@@ -1495,17 +1696,23 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     @Override
     public void finishNativeInitialization() {
         try (TraceEvent te = TraceEvent.scoped("ChromeTabbedActivity.finishNativeInitialization")) {
-            assert getProfileProviderSupplier().get() != null;
+            var profileProvider = assertNonNull(getProfileProviderSupplier().get());
+            var originalProfile = profileProvider.getOriginalProfile();
             new NavigationPredictorBridge(
-                    getProfileProviderSupplier().get().getOriginalProfile(),
-                    getLifecycleDispatcher(),
-                    this::isWarmOnResume);
+                    originalProfile, getLifecycleDispatcher(), this::isWarmOnResume);
+
+            if (NtpCustomizationUtils.isNtpThemeCustomizationEnabled() && !isIncognitoWindow()) {
+                CrossDeviceThemeTracker themeTracker =
+                        CrossDeviceThemeTracker.getForProfile(originalProfile);
+                if (themeTracker != null) {
+                    themeTracker.setActivity(this);
+                }
+            }
 
             super.finishNativeInitialization();
 
             // --- JATTER: Post-FRE Plus Upgrade Navigation ---
-            Profile profile = getProfileProviderSupplier().get().getOriginalProfile();
-            if (JatterFreJni.getAndClearShowPlusUpgradeOnStartup(profile)) {
+            if (JatterFreJni.getAndClearShowPlusUpgradeOnStartup(originalProfile)) {
                 // Open directly to the upgrade portal instead of the NTP
                 String upgradeUrl = JatterFreJniJni.get().getAppUrl() + "/upgrade";
                 LoadUrlParams params = new LoadUrlParams(upgradeUrl);
@@ -1513,12 +1720,30 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             }
             // ------------------------------------------------
 
+            TabbedStartupCoordinator.onNativeInitialized(originalProfile);
+
+            // Observe BOTTOM_BAR_ENABLED when the Settings toggle or the education flow (where
+            // tapping "Try it now" in the opt-in dialog enables the bottom bar) can change it, so
+            // the activity recreates to inflate or remove the bottom bar. The observer registers
+            // itself with ActivityLifecycleDispatcher and unregisters on destroy.
+            if (BottomBarConfigUtils.shouldObserveBottomBarEnabledChanges(this)) {
+                new BottomBarEnabledChangeObserver(
+                        this,
+                        getLifecycleDispatcher(),
+                        mBottomBarHostManager != null,
+                        this::doRecreateActivity);
+            }
+
+            // Deliberately not deferred to onDeferredStartup(): this timestamp is not just a
+            // metric, it gates feature eligibility (e.g. the Setup List time window, which treats
+            // a missing timestamp as "inactive"), and deferred startup is not guaranteed to run.
             recordFirstAppLaunchTimestampIfNeeded();
+
             // TODO(jinsukkim): Let these classes handle the registration by themselves.
             mCompositorViewHolder = assertNonNull(getCompositorViewHolderSupplier().get());
-            getTabObscuringHandler().addObserver(mCompositorViewHolder);
+            mRootUiCoordinator.getTabObscuringHandler().addObserver(mCompositorViewHolder);
 
-            ChromeAccessibilityUtil.get().addObserver(mLayoutManager);
+            ChromeAccessibilityUtil.get().addObserver(assumeNonNull(mLayoutManager));
             if (isTablet()) {
                 ChromeAccessibilityUtil.get().addObserver(mCompositorViewHolder);
             }
@@ -1532,22 +1757,22 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 incognitoSwitcher.initWithNative();
             }
 
-            mInactivityTrackerSupplier
-                    .get()
+            assumeNonNull(mInactivityTrackerSupplier.get())
                     .setLastVisibleTimeMsAndRecord(System.currentTimeMillis());
             initializeSuggestionMetricsTracker();
-            if (ChromeFeatureList.isEnabled(ChromeFeatureList.GROUP_SUGGESTION_SERVICE)) {
+            if (!(mTabModelSelector.getModel(false) instanceof StubTabModel)
+                    && ChromeFeatureList.isEnabled(ChromeFeatureList.GROUP_SUGGESTION_SERVICE)) {
                 mSuggestionEventObserver =
                         new SuggestionEventObserver(mTabModelSelector, mHubManagerSupplier);
-                if (ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
-                        ChromeFeatureList.GROUP_SUGGESTION_SERVICE,
-                        GroupSuggestionsPromotionCoordinator.CREATE_SUGGESTIONS_PROMOTION_UI_PARAM,
-                        false)) {
-                    mGroupSuggestionsPromotionCoordinator =
-                            new GroupSuggestionsPromotionCoordinator(
-                                    this,
-                                    mRootUiCoordinator.getBottomSheetController(),
-                                    mTabModelSelector.getTabGroupModelFilter(false));
+                // Deferring only the promotion coordinator splits the suggestion producer (the
+                // observer above, still eager) from its consumer. This is safe today only because
+                // Android never constructs a native SuggestionDelegateBridge, so nothing pushes
+                // suggestions into Java; the live path is the pull-based getCachedSuggestions(),
+                // which is not deferred. If the delegate bridge is ever restored, suggestions
+                // arriving before this runs would be synthesized as UserResponse.REJECTED against
+                // an empty observer list, poisoning throttling and UKM: undo this deferral then.
+                if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
+                    initGroupSuggestionsPromotionCoordinator();
                 }
             }
 
@@ -1555,10 +1780,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 ExtensionsUrlOverrideRegistry.resetRegistry();
             }
 
-            initiateArchivedTabsAutoDeletePromoManager();
-
-            if (ChromeFeatureList.sAndroidTipsNotifications.isEnabled()) {
-                TipsUtils.registerTipsNotificationsModuleEnabledSettingsPref();
+            if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()
+                    && FindsFeatures.sChromeFinds.isEnabled()) {
+                initFindsManager(originalProfile);
             }
         }
     }
@@ -1573,7 +1797,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         // On warm startup, call setInitialOverviewState in onResume() instead of onStart(). This is
         // because onResume() is guaranteed to called after onNewIntent() and thus have the updated
-        // Intent which is used by shouldShowOverviewPageOnStart(). See https://crbug.com/1321607.
+        // Intent which is used by shouldShowOverviewPageOnStart(). See https://crbug.com/40223961.
         if (mFromResumption) {
             setInitialOverviewState();
         } else {
@@ -1583,6 +1807,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
 
         super.onResumeWithNative();
+
+        DefaultBrowserPromoUtils.getInstance().maybeRecordDeepLinkOutcome();
 
         if (!isColdStart() && isMainIntentLaunchPostOnResume()) {
             StartupLatencyInjector startupLatencyInjector = new StartupLatencyInjector();
@@ -1621,8 +1847,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                                 FeedUma.recordArticlesListVisible(isArticlesListVisible);
                             });
         } else {
-            mInactivityTrackerSupplier
-                    .get()
+            assumeNonNull(mInactivityTrackerSupplier.get())
                     .setLastVisibleTimeMsAndRecord(System.currentTimeMillis());
         }
     }
@@ -1640,9 +1865,11 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         mLocaleManager.stopObservingPhoneChanges();
 
         // Always track the last backgrounded time in case others are using the pref.
-        mInactivityTrackerSupplier.get().setLastBackgroundedTimeInPrefs(System.currentTimeMillis());
+        assumeNonNull(mInactivityTrackerSupplier.get())
+                .setLastBackgroundedTimeInPrefs(System.currentTimeMillis());
 
-        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(mTabModelSelector, mWindowId);
+        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(
+                mTabModelSelector, mWindowId, mIsRecreating);
 
         super.onPauseWithNative();
     }
@@ -1659,6 +1886,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     @Override
     public void flushPersistentState() {
         super.flushPersistentState();
+        assumeNonNull(mIncognitoCookiesFetcher);
         mIncognitoCookiesFetcher.persistCookies();
         saveState();
     }
@@ -1675,6 +1903,27 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         super.onStartWithNative();
 
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.GLIC_BACKGROUND_ACTUATION)) {
+            TabModelSelector tabModelSelector = getTabModelSelector();
+            assert tabModelSelector != null;
+            boolean isColdStart = !tabModelSelector.isTabStateInitialized();
+            long waitStartTimeMs = TimeUtils.uptimeMillis();
+            TabModelUtils.runOnTabStateInitialized(
+                    tabModelSelector,
+                    (selector) -> {
+                        long waitDurationMs = TimeUtils.uptimeMillis() - waitStartTimeMs;
+                        var windowAndroid = assertNonNull(getWindowAndroid());
+                        ActorForegroundServiceController.get()
+                                .restoreActiveWindowBackgroundTabs(
+                                        selector,
+                                        windowAndroid,
+                                        getTabDelegateFactory(),
+                                        waitDurationMs,
+                                        isColdStart);
+                    });
+        }
+
+        assert mContentContainer != null;
         FirstDrawDetector.waitForFirstDrawStrict(
                 mContentContainer,
                 () -> {
@@ -1705,31 +1954,41 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 && persistentState.getBoolean(IS_INCOGNITO_SELECTED, false)) {
             // This will be executed only once since SavedInstanceState will be reset a few lines
             // later.
+            var profile = assumeNonNull(getCurrentTabModel().getProfile());
+            Profile otrProfile =
+                    assertNonNull(profile.getPrimaryOtrProfile(/* createIfNeeded= */ true));
             AndroidSessionDurationsServiceState.restoreNativeFromSerialized(
-                    persistentState,
-                    getCurrentTabModel()
-                            .getProfile()
-                            .getPrimaryOtrProfile(/* createIfNeeded= */ true));
+                    persistentState, otrProfile);
         } else if (savedInstanceState != null
                 && savedInstanceState.getBoolean(IS_INCOGNITO_SELECTED, false)) {
             // This will be executed only once since SavedInstanceState will be reset a few lines
             // later.
+            var profile = assumeNonNull(getCurrentTabModel().getProfile());
+            Profile otrProfile =
+                    assertNonNull(profile.getPrimaryOtrProfile(/* createIfNeeded= */ true));
             AndroidSessionDurationsServiceState.restoreNativeFromSerialized(
-                    savedInstanceState,
-                    getCurrentTabModel()
-                            .getProfile()
-                            .getPrimaryOtrProfile(/* createIfNeeded= */ true));
+                    savedInstanceState, otrProfile);
         }
 
         resetSavedInstanceState();
         resetPersistentInstanceState();
         BookmarkUtils.maybeExpireLastBookmarkLocationForReadLater(
-                mInactivityTrackerSupplier.get().getTimeSinceLastBackgroundedMs());
+                assumeNonNull(mInactivityTrackerSupplier.get()).getTimeSinceLastBackgroundedMs());
 
         MultiWindowUtils.maybeRecordDesktopWindowCountHistograms(
-                mRootUiCoordinator.getDesktopWindowStateManager(),
-                mInstanceAllocationType,
-                !mFromResumption);
+                mRootUiCoordinator.getDesktopWindowStateManager(), !mFromResumption);
+
+        if (mSendTabToSelfGestureDetector == null
+                && ChromeFeatureList.isEnabled(ChromeFeatureList.SEND_TAB_TO_SELF_GESTURE)) {
+            mSendTabToSelfGestureDetector =
+                    new SendTabToSelfGestureDetector(
+                            this, getActivityTabProvider(), mTabModelProfileSupplier);
+        }
+        // This is not inside the above if-statement to handle the case where the gesture detector
+        // might have been stopped if the activity went to the background.
+        if (mSendTabToSelfGestureDetector != null) {
+            mSendTabToSelfGestureDetector.start();
+        }
     }
 
     @Override
@@ -1765,7 +2024,11 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                             intent, IntentHandler.EXTRA_OPEN_REGULAR_OVERVIEW_MODE, false);
             if (shouldShowRegularOverviewMode && IntentHandler.wasIntentSenderChrome(intent)) {
                 mTabModelSelector.selectModel(/* incognito= */ false);
-                mLayoutManager.showLayout(LayoutType.TAB_SWITCHER, /* animate= */ false);
+                // On Desktop Android, selecting the regular model displays the desktop tab strip
+                // and active tab in LayoutType.BROWSING; opening LayoutType.HUB is suppressed.
+                if (!TabSwitcherUtils.isGridTabSwitcherDisabled()) {
+                    assumeNonNull(mLayoutManager).showLayout(LayoutType.HUB, /* animate= */ false);
+                }
             }
             // Launch history on an already running instance of Chrome.
             maybeLaunchHistory();
@@ -1776,11 +2039,20 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     public void onNewIntentWithNative(Intent intent) {
         try {
             TraceEvent.begin("ChromeTabbedActivity.onNewIntentWithNative");
-
+            if (IntentHandler.isActorNotificationIntent(intent)) {
+                ActorNotificationService.maybeDismissNotificationFromIntent(
+                        intent, mTabModelProfileSupplier.get());
+            }
             super.onNewIntentWithNative(intent);
+
             if (!IntentHandler.shouldIgnoreIntent(intent, this, /* isCustomTab= */ false)) {
                 maybeHandleOpenTabGroupIntent(intent);
                 maybeHandleUrlIntent(intent);
+            }
+            if (IntentHandler.hasPendingActorTaskExtra(intent)) {
+                if (mRootUiCoordinator != null) {
+                    ((TabbedRootUiCoordinator) mRootUiCoordinator).onPendingActorTaskTrigger();
+                }
             }
 
             if (IntentUtils.isMainIntentFromLauncher(intent)) {
@@ -1805,28 +2077,29 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         @TabOpenType int tabOpenType = IntentHandler.getTabOpenType(intent);
         if (tabOpenType != TabOpenType.BRING_TAB_GROUP_TO_FRONT) return;
         @Nullable String tabGroupId = IntentHandler.getBringTabGroupToFrontId(intent);
+        var profile = assertNonNull(mTabModelProfileSupplier.get());
         @Nullable TabGroupSyncService tabGroupSyncService =
-                TabGroupSyncServiceFactory.getForProfile(mTabModelProfileSupplier.get());
+                TabGroupSyncServiceFactory.getForProfile(profile);
         // The following logic does not support operations for tab groups in incognito.
         // TODO(crbug.com/435227138): Update the PaneId and conversion of dependence on
-        // TabGroupSyncService to the TabGroupModelFilter when opening the tab group dialog.
+        // TabGroupSyncService to the TabModel when opening the tab group dialog.
         if (tabGroupSyncService == null || tabGroupId == null) return;
 
         @Nullable SavedTabGroup syncGroup = tabGroupSyncService.getGroup(tabGroupId);
-        @Nullable TabGroupModelFilter filter =
-                mTabModelSelector.getTabGroupModelFilter(/* isIncognito= */ false);
-        if (syncGroup == null || filter == null) return;
+        TabModel tabModel = mTabModelSelector.getModel(/* incognito= */ false);
+        if (syncGroup == null || tabModel.getTabModelType() == TabModelType.EMPTY) return;
 
         // If the tab group does not exist locally or is in the current window, open it locally.
         if (syncGroup.localId == null) {
-            openTabGroupFromHubSearchSuggestion(tabGroupId, tabGroupSyncService, filter);
+            openTabGroupFromHubSearchSuggestion(tabGroupId, tabGroupSyncService, tabModel);
         } else {
             TabModelUtils.runOnTabStateInitialized(
                     mTabModelSelector,
                     (ignored) -> {
-                        if (TabGroupSyncUtils.isInCurrentWindow(filter, syncGroup.localId)) {
+                        assert syncGroup.localId != null;
+                        if (TabGroupSyncUtils.isInCurrentWindow(tabModel, syncGroup.localId)) {
                             openTabGroupFromHubSearchSuggestion(
-                                    tabGroupId, tabGroupSyncService, filter);
+                                    tabGroupId, tabGroupSyncService, tabModel);
                         } else {
                             final @WindowId int windowId =
                                     TabWindowManagerSingleton.getInstance()
@@ -1841,9 +2114,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     }
 
     private void openTabGroupFromHubSearchSuggestion(
-            String tabGroupId,
-            TabGroupSyncService tabGroupSyncService,
-            TabGroupModelFilter filter) {
+            String tabGroupId, TabGroupSyncService tabGroupSyncService, TabModel tabModel) {
         Runnable openTabGroupRunnable =
                 () -> {
                     HubManager hubManager = mHubProvider.getHubManagerSupplier().get();
@@ -1851,19 +2122,20 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                     PaneManager paneManager = hubManager.getPaneManager();
                     TabSwitcherPaneBase tabSwitcherPaneBase =
                             (TabSwitcherPaneBase) paneManager.getDefaultPane();
-                    TabSwitcherUtils.openTabGroupDialog(
+                    TabSwitcherUtils.focusTabGroup(
                             tabGroupId,
                             tabGroupSyncService,
                             ((TabbedRootUiCoordinator) mRootUiCoordinator)
                                     .getTabGroupSyncController(),
-                            filter,
-                            (rootId) -> {
+                            tabModel,
+                            (localTabGroupId) -> {
                                 Pane curPane =
                                         assumeNonNull(paneManager.getFocusedPaneSupplier().get());
                                 if (curPane.getPaneId() != PaneId.TAB_SWITCHER) {
                                     paneManager.focusPane(PaneId.TAB_SWITCHER);
                                 }
-                                tabSwitcherPaneBase.requestOpenTabGroupDialog(rootId);
+                                assumeNonNull(tabSwitcherPaneBase);
+                                tabSwitcherPaneBase.requestOpenTabGroupDialog(localTabGroupId);
                             });
                 };
         // Navigate to the tab switcher while waiting for the layout and tab model to be available.
@@ -1876,12 +2148,12 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
      * @return Whether the Intent was successfully handled.
      */
     private boolean maybeHandleUrlIntent(Intent intent) {
+        if (intent.hasExtra(IntentHandler.EXTRA_MULTI_TAB_REPARENTING_METADATA)) {
+            return maybeHandleMultipleUrlIntent(intent);
+        }
         @Nullable TabGroupMetadata tabGroupMetadata = IntentHandler.getTabGroupMetadata(intent);
         if (tabGroupMetadata != null) {
             return maybeHandleGroupUrlsIntent(intent, tabGroupMetadata);
-        }
-        if (intent.hasExtra(IntentHandler.EXTRA_MULTI_TAB_REPARENTING_METADATA)) {
-            return maybeHandleMultipleUrlIntent(intent);
         }
         return maybeHandleSingleUrlIntent(intent);
     }
@@ -1897,6 +2169,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         int tabId = IntentHandler.getTabId(intent);
         boolean hasTabWaitingForReparenting =
                 AsyncTabParamsManagerSingleton.getInstance().hasParamsForTabId(tabId);
+        String glicConversationId =
+                ChromeFeatureList.sActorNotificationIntentRouting.isEnabled()
+                        ? IntentHandler.getGlicConversationId(intent)
+                        : null;
+        if (IntentHandler.isActorNotificationIntent(intent)) {
+            ActorNotificationService.maybeDismissNotificationFromIntent(
+                    intent, mTabModelProfileSupplier.get());
+            if (tabIdToBringToFront == Tab.INVALID_TAB_ID) {
+                ActorTabStateHelper.listenAndSelectTabOnAdded(
+                        getTabModelSelector(), getLayoutManager(), tabIdToBringToFront);
+            }
+        }
         if (url == null
                 && tabIdToBringToFront == Tab.INVALID_TAB_ID
                 && !hasTabWaitingForReparenting) {
@@ -1904,7 +2188,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
 
         LoadUrlParams loadUrlParams =
-                IntentHandler.createLoadUrlParamsForIntent(url, intent, mIntentHandlingTimeMs);
+                IntentHandler.createLoadUrlParamsForIntent(
+                        assumeNonNull(url), intent, mIntentHandlingTimeMs);
 
         if (IntentHandler.isIntentForMhtmlFileOrContent(intent)
                 && tabOpenType == TabOpenType.OPEN_NEW_TAB
@@ -1912,10 +2197,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 && loadUrlParams.getVerbatimHeaders() == null) {
             getProfileProviderSupplier()
                     .runSyncOrOnAvailable(
-                            (profileProvider) -> {
-                                handleMhtmlFileOrContentIntent(
-                                        profileProvider.getOriginalProfile(), url, intent);
-                            });
+                            (ProfileProvider profileProvider) ->
+                                    handleMhtmlFileOrContentIntent(
+                                            profileProvider.getOriginalProfile(), url, intent));
             return true;
         }
         Tab tab =
@@ -1924,23 +2208,83 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         tabOpenType,
                         IntentUtils.safeGetStringExtra(intent, Browser.EXTRA_APPLICATION_ID),
                         tabIdToBringToFront,
-                        intent);
-        boolean shouldPin = IntentHandler.getPinnedState(intent);
-        if (shouldPin && !tab.getIsPinned()) {
+                        intent,
+                        glicConversationId);
+        if (tab != null) {
+            postProcessOpenedTab(tab, intent, glicConversationId);
+            return true;
+        }
+        boolean isActorBringToFront =
+                tabOpenType == TabOpenType.BRING_TAB_TO_FRONT
+                        && IntentHandler.isActorNotificationIntent(intent);
+        if (isActorBringToFront) {
+            return true;
+        }
+        Log.e(TAG, "processUrlViewIntent returned null, failing to handle intent.");
+        return false;
+    }
+
+    private void postProcessOpenedTab(Tab tab, Intent intent, @Nullable String glicConversationId) {
+        if (IntentHandler.getPinnedState(intent) && !tab.getIsPinned()) {
             getTabModelSelector()
                     .getModel(tab.isIncognito())
                     .pinTab(tab.getId(), /* showUngroupDialog= */ false);
         }
-        int destTabId = IntentHandler.getDestTabId(intent);
-        if (destTabId != Tab.INVALID_TAB_ID) {
-            TabGroupUtils.mergeTabsToDest(
-                    Collections.singletonList(tab),
-                    destTabId,
-                    getTabModelSelector().getTabGroupModelFilter(tab.isIncognito()),
-                    null);
-            IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_DEST_TAB_ID);
+        maybeScheduleTabGroupMerge(intent, Collections.singletonList(tab));
+        GlicKeyedService.maybeInvokeGlic(
+                this, getTabModelSelector(), getProfileProviderSupplier(), tab, glicConversationId);
+    }
+
+    /**
+     * Merges incoming reparented tabs into their destination tab group. When {@link
+     * ChromeFeatureList#CROSS_WINDOW_TAB_GROUP_OPERATIONS} is enabled, schedules a deferred merge
+     * once tab state restoration has completed on cold start. Otherwise, performs an immediate
+     * merge.
+     */
+    private void maybeScheduleTabGroupMerge(Intent intent, List<Tab> tabs) {
+        @TabId int destTabId = IntentHandler.getDestTabId(intent);
+        IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_DEST_TAB_ID);
+        if (destTabId == Tab.INVALID_TAB_ID || tabs.isEmpty()) {
+            return;
         }
-        return true;
+
+        boolean isIncognito = tabs.get(0).isIncognito();
+        if (!ChromeFeatureList.sCrossWindowTabGroupOperations.isEnabled()) {
+            TabGroupUtils.mergeTabsToDest(
+                    tabs,
+                    destTabId,
+                    getTabModelSelector().getModel(isIncognito),
+                    /* tabMovedCallback= */ null);
+            return;
+        }
+
+        TabModelUtils.runOnTabStateInitialized(
+                getTabModelSelector(),
+                mCallbackController.makeCancelable(
+                        selector -> mergeValidTabsToDest(selector, tabs, destTabId, isIncognito)));
+    }
+
+    private static void mergeValidTabsToDest(
+            TabModelSelector selector, List<Tab> tabs, @TabId int destTabId, boolean isIncognito) {
+        TabModel model = selector.getModel(isIncognito);
+        Tab destTab = model.getTabById(destTabId);
+        if (destTab == null || destTab.isDestroyed() || destTab.isClosing()) {
+            return;
+        }
+
+        List<Tab> validTabs = new ArrayList<>();
+        for (Tab tab : tabs) {
+            if (!tab.isDestroyed()
+                    && !tab.isClosing()
+                    && model.indexOf(tab) != TabModel.INVALID_TAB_INDEX) {
+                validTabs.add(tab);
+            }
+        }
+        if (validTabs.isEmpty()) {
+            return;
+        }
+
+        TabGroupUtils.mergeTabsToDest(validTabs, destTabId, model, /* tabMovedCallback= */ null);
     }
 
     /**
@@ -1972,20 +2316,23 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             assert !url.isEmpty() : "URL is empty";
 
             Tab tab = processTabIntentAndLoadTab(intent, tabId, url, tabOpenType);
+            if (tab == null) {
+                continue;
+            }
+
             if (isPinned[i] && !tab.getIsPinned()) {
                 tabModel.pinTab(tab.getId(), /* showUngroupDialog= */ false);
             }
             tabs.add(tab);
         }
-        int destTabId = IntentHandler.getDestTabId(intent);
-        if (destTabId != Tab.INVALID_TAB_ID) {
-            TabGroupUtils.mergeTabsToDest(
-                    tabs,
-                    destTabId,
-                    getTabModelSelector().getTabGroupModelFilter(multiTabMetadata.isIncognito),
-                    null);
+
+        if (tabs.isEmpty()) {
             IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_DEST_TAB_ID);
+            IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_MULTI_TAB_REPARENTING_METADATA);
+            return false;
         }
+
+        maybeScheduleTabGroupMerge(intent, tabs);
         IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_MULTI_TAB_REPARENTING_METADATA);
         return true;
     }
@@ -1998,11 +2345,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     private boolean maybeHandleGroupUrlsIntent(Intent intent, TabGroupMetadata tabGroupMetadata) {
         @TabOpenType int tabOpenType = IntentHandler.getTabOpenType(intent);
 
-        // Records tab group reparenting group size histogram.
-        int tabGroupSizeBeforeReparent = tabGroupMetadata.tabIdsToUrls.size();
-        RecordHistogram.recordCount1000Histogram(
-                "Android.Reparent.TabGroup.GroupSize", tabGroupSizeBeforeReparent);
-
         ArrayList<Tab> tabs = new ArrayList<>();
         for (Map.Entry<Integer, String> entry : tabGroupMetadata.tabIdsToUrls) {
             int tabId = entry.getKey();
@@ -2012,6 +2354,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             assert !url.isEmpty() : "URL is empty";
 
             Tab tab = processTabIntentAndLoadTab(intent, tabId, url, tabOpenType);
+            if (tab == null) {
+                continue;
+            }
 
             // Restores the correct tab order by adding the tab to the front. `tabIdsToUrls` were
             // stored in reverse to preserve open positions (see {@link
@@ -2019,10 +2364,15 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             tabs.add(0, tab);
         }
 
+        if (tabs.isEmpty()) {
+            IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_REPARENT_START_TIME);
+            IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_TAB_GROUP_METADATA);
+            return false;
+        }
+
         // 4. Regroup tabs and restore the original group properties(e.g. color, title, collapsed
         // state).
-        TabGroupModelFilter tabGroupModelFilter =
-                mTabModelSelector.getTabGroupModelFilter(tabGroupMetadata.isIncognito);
+        TabModel tabModel = mTabModelSelector.getModel(tabGroupMetadata.isIncognito);
 
         boolean isTabStripVisible = true;
         if (mLayoutManager != null) {
@@ -2036,7 +2386,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         int dropIndex =
                 intent.getIntExtra(IntentHandler.EXTRA_TAB_INDEX, TabModel.INVALID_TAB_INDEX);
         TabGroupUtils.regroupTabs(
-                tabGroupModelFilter,
+                tabModel,
                 tabs,
                 tabGroupMetadata,
                 TabGroupUtils.shouldApplyCollapsedState(
@@ -2045,21 +2395,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         isTabStripVisible,
                         dropIndex));
 
-        // Records tab group reparenting group size diff histogram.
-        int tabGroupSizeAfterReparent =
-                tabGroupModelFilter.getTabCountForGroup(tabGroupMetadata.tabGroupId);
-        RecordHistogram.recordCount1000Histogram(
-                "Android.Reparent.TabGroup.GroupSize.Diff",
-                tabGroupSizeBeforeReparent - tabGroupSizeAfterReparent);
-
-        // Records tab group reparenting duration histogram.
-        long startTime =
-                IntentUtils.safeGetLongExtra(intent, IntentHandler.EXTRA_REPARENT_START_TIME, -1);
-        if (startTime > 0) {
-            long endTime = SystemClock.elapsedRealtime();
-            RecordHistogram.recordLongTimesHistogram(
-                    "Android.Reparent.TabGroup.Duration", endTime - startTime);
-        }
         IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_REPARENT_START_TIME);
         IntentUtils.safeRemoveExtra(intent, IntentHandler.EXTRA_TAB_GROUP_METADATA);
         return true;
@@ -2076,7 +2411,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
      * @param tabOpenType The {@link TabOpenType} to use for the new tab.
      * @return The newly created and loaded {@link Tab}, or {@code null} if creation failed.
      */
-    private Tab processTabIntentAndLoadTab(
+    private @Nullable Tab processTabIntentAndLoadTab(
             Intent intent, int tabId, String url, @TabOpenType int tabOpenType) {
         // 1. Set intent tabId and url for each iteration.
         IntentHandler.setTabId(intent, tabId);
@@ -2094,7 +2429,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 tabOpenType,
                 IntentUtils.safeGetStringExtra(intent, Browser.EXTRA_APPLICATION_ID),
                 Tab.INVALID_TAB_ID,
-                intent);
+                intent,
+                /* glicConversationId= */ null);
     }
 
     private void handleMhtmlFileOrContentIntent(
@@ -2110,7 +2446,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                             TabOpenType.OPEN_NEW_TAB,
                             null,
                             Tab.INVALID_TAB_ID,
-                            intent);
+                            intent,
+                            /* glicConversationId= */ null);
                 },
                 profile);
     }
@@ -2132,13 +2469,20 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     @Override
     public boolean shouldPersistAcrossReboots() {
-        return ChromeFeatureList.sPersistAcrossReboots.isEnabled();
+        return DeviceInfo.isDesktop() && ChromeFeatureList.sPersistAcrossReboots.isEnabled();
     }
 
     private void handleDebugIntent(Intent intent) {
         if (ACTION_CLOSE_TABS.equals(intent.getAction())) {
+            TabModelSelector tabModelSelector = assertNonNull(getTabModelSelectorSupplier().get());
             CloseAllTabsHelper.closeAllTabsHidingTabGroups(
-                    getTabModelSelectorSupplier().get(), /* allowUndo= */ true);
+                    tabModelSelector,
+                    () ->
+                            ArchivedTabModelOrchestrator.unarchiveTabsAndGetUndoRunnable(
+                                    tabModelSelector),
+                    /* allowUndo= */ true,
+                    TabClosingSource.UNKNOWN,
+                    /* closePinnedTabs= */ true);
         } else if (MemoryPressureListener.handleDebugIntent(
                 ChromeTabbedActivity.this, intent.getAction())) {
             // Handled.
@@ -2146,14 +2490,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     }
 
     private void setTrackColdStartupMetrics(boolean shouldTrackColdStartupMetrics) {
-        assert getLegacyTabStartupMetricsTracker() != null;
         assert getStartupMetricsTracker() != null;
 
         if (shouldTrackColdStartupMetrics) {
-            getLegacyTabStartupMetricsTracker().setHistogramSuffix(ActivityType.TABBED);
             getStartupMetricsTracker().setHistogramSuffix(ActivityType.TABBED);
-        } else {
-            getLegacyTabStartupMetricsTracker().cancelTrackingStartupMetrics();
         }
     }
 
@@ -2168,6 +2508,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
      * has left Chrome for a while.
      */
     private void setInitialOverviewStateWithNtp() {
+        assert mHomeSurfaceTracker != null;
         boolean showedNtp =
                 ReturnToChromeUtil.setInitialOverviewStateOnResumeWithNtp(
                         mTabModelSelector.isIncognitoSelected(),
@@ -2175,7 +2516,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         getCurrentTabModel(),
                         getTabCreator(false),
                         mHomeSurfaceTracker);
-        if (showedNtp && mLayoutManager.isLayoutVisible(LayoutType.TAB_SWITCHER)) {
+        if (showedNtp && assumeNonNull(mLayoutManager).isLayoutVisible(LayoutType.HUB)) {
             mLayoutManager.showLayout(LayoutType.BROWSING, /* animate= */ false);
         }
     }
@@ -2205,7 +2546,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
 
         mMainIntentMetrics.onMainIntentWithNative(
-                mInactivityTrackerSupplier.get().getTimeSinceLastBackgroundedMs());
+                assumeNonNull(mInactivityTrackerSupplier.get()).getTimeSinceLastBackgroundedMs());
     }
 
     /** Access the main intent metrics for test validation. */
@@ -2213,7 +2554,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return mMainIntentMetrics;
     }
 
-    public ChromeInactivityTracker getInactivityTrackerForTesting() {
+    public @Nullable ChromeInactivityTracker getInactivityTrackerForTesting() {
         return mInactivityTrackerSupplier.get();
     }
 
@@ -2304,8 +2645,17 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 // a previous state. This may change the current Model, watch out for initialization
                 // based on the model.
                 // Never attempt to restore incognito tabs when this activity was previously swiped
-                // away in Recents. http://crbug.com/626629
-                boolean ignoreIncognitoFiles = !hadCipherData;
+                // away in Recents. http://crbug.com/40475851
+                boolean enforceIsolation = ChromeFeatureList.sEnforceIncognitoIsolation.isEnabled();
+                boolean ignoreIncognitoFiles =
+                        !hadCipherData
+                                || (enforceIsolation
+                                        && mSupportedProfileType == SupportedProfileType.REGULAR);
+                boolean ignoreRegularFiles =
+                        isIncognitoModeForced()
+                                || (enforceIsolation
+                                        && mSupportedProfileType
+                                                == SupportedProfileType.OFF_THE_RECORD);
 
                 // If the home surface should be shown on startup, check if the active tab restored
                 // from disk is an NTP that can be reused for Start.
@@ -2322,20 +2672,34 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                                 }
                             };
                 }
-                mTabModelOrchestrator.loadState(ignoreIncognitoFiles, onStandardActiveIndexRead);
+                mTabModelOrchestrator.loadState(
+                        ignoreIncognitoFiles, ignoreRegularFiles, onStandardActiveIndexRead);
             }
 
             getProfileProviderSupplier()
                     .onAvailable(
                             (profileProvider) -> {
                                 if (isActivityFinishingOrDestroyed()) return;
+
+                                if (enforceIncognitoForcedPolicy(/* isStartup= */ true)) {
+                                    return;
+                                }
+
+                                mPrefChangeRegistrar =
+                                        new PrefChangeRegistrar(
+                                                UserPrefs.get(
+                                                        profileProvider.getOriginalProfile()));
+                                mPrefChangeRegistrar.addObserver(
+                                        Pref.INCOGNITO_MODE_AVAILABILITY,
+                                        this::onIncognitoModeAvailabilityChanged);
+
                                 // The AuxiliarySearchControllerFactory#setIsTablet() must be called
                                 // before creating the controller which checks
                                 // AuxiliarySearchControllerFactory#isEnabled().
+                                var windowAndroid = assertNonNull(getWindowAndroid());
                                 AuxiliarySearchControllerFactory.getInstance()
                                         .setIsTablet(
-                                                DeviceFormFactor.isWindowOnTablet(
-                                                        getWindowAndroid()));
+                                                DeviceFormFactor.isWindowOnTablet(windowAndroid));
                                 mAuxiliarySearchController =
                                         AuxiliarySearchControllerFactory.getInstance()
                                                 .createAuxiliarySearchController(
@@ -2349,14 +2713,32 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                                 }
                             });
 
-            mInactivityTrackerSupplier.get().register(this.getLifecycleDispatcher());
+            assumeNonNull(mInactivityTrackerSupplier.get()).register(this.getLifecycleDispatcher());
             boolean isIntentWithEffect = false;
             boolean isMainIntentFromLauncher = false;
             boolean isLaunchingDraggedTabOrGroup = false;
+
+            if (getSavedInstanceState() == null
+                    && mTabModelOrchestrator.getRestoredTabCount() == 0) {
+                boolean incognito = mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD;
+                List<String> startupUrls = TabbedStartupCoordinator.resolveStartupUrls(incognito);
+                if (!startupUrls.isEmpty()) {
+                    LoadUrlParams loadUrlParams = new LoadUrlParams(startupUrls.get(0));
+                    getTabCreator(incognito)
+                            .createNewTabs(
+                                    loadUrlParams,
+                                    startupUrls.subList(1, startupUrls.size()),
+                                    TabLaunchType.FROM_SESSION_STARTUP_WITH_URLS_PREF,
+                                    /* parent= */ null,
+                                    /* openInTabGroup= */ false,
+                                    /* intent= */ null);
+                }
+            }
+
             if (getSavedInstanceState() == null && intent != null) {
                 if (!shouldIgnoreIntent()) {
                     isLaunchingDraggedTabOrGroup = maybeLaunchDraggedTabOrGroupInWindow(intent);
-                    // If launching tab or group drag was successful, ignore handling url intent
+                    // If launching tab or group drag was successful, ignore handling url intent.
                     isIntentWithEffect =
                             isLaunchingDraggedTabOrGroup || maybeHandleUrlIntent(intent);
                     maybeHandleOpenTabGroupIntent(intent);
@@ -2377,10 +2759,16 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             // reparenting like there are for other tab reparenting operations.
             // Reparenting is also triggered when the intent launches the current window from a
             // dragged tab.
+            // We use a specific tabId check rather than a global check to be robust
+            // against stale parameters left by abandoned flows.
+            int tabId = IntentHandler.getTabId(intent);
+            boolean hasMatchingParams =
+                    AsyncTabParamsManagerSingleton.getInstance().hasParamsWithTabToReparent(tabId);
+
             boolean hasTabWaitingForReparenting =
-                    (AsyncTabParamsManagerSingleton.getInstance().hasParamsWithTabToReparent()
-                                    && getSavedInstanceState() == null)
+                    (hasMatchingParams && getSavedInstanceState() == null)
                             || isLaunchingDraggedTabOrGroup;
+
             mCreatedTabOnStartup =
                     getCurrentTabModel().getCount() > 0
                             || mTabModelOrchestrator.getRestoredTabCount() > 0
@@ -2400,6 +2788,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 // one, and set it as the active Tab. |mLastActiveTabUrl| is null when there isn't
                 // any Tab.
                 if (!isActiveUrlNtp.get() && mLastActiveTabUrl != null) {
+                    assert mHomeSurfaceTracker != null;
                     ReturnToChromeUtil.createNewTabAndShowHomeSurfaceUi(
                             getTabCreator(false),
                             mHomeSurfaceTracker,
@@ -2416,10 +2805,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
             mTabModelOrchestrator.restoreTabs(activeTabBeingRestored);
 
-            // Only create an initial tab if no tabs were restored and no intent was handled.
-            // Also, check whether the active tab was supposed to be restored and that the total
-            // tab count is now non zero.  If this is not the case, tab restore failed and we need
-            // to create a new tab as well.
+            // Only create an initial tab if no tabs were restored, no startup URLs were loaded, and
+            // no intent was handled. Also, check whether the active tab was supposed to be restored
+            // and that the total tab count is now non zero.  If this is not the case, tab restore
+            // failed and we need to create a new tab as well.
             if (!mCreatedTabOnStartup
                     || (!hasTabWaitingForReparenting
                             && activeTabBeingRestored
@@ -2443,11 +2832,15 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             if (!mPendingInitialTabCreation) {
                 Tab currentTab = getActivityTab();
                 boolean isTabNtp = isTabRegularNtp(currentTab);
-                if (isTabNtp && !currentTab.isNativePage()) {
+                boolean isTabWebUiNtp = UrlOverrideUtils.isWebUiNtpOverrideEnabled();
+                assumeNonNull(currentTab);
+                if (isTabNtp && !currentTab.isNativePage() && !isTabWebUiNtp) {
                     // This will be a NTP, but the native page hasn't been created yet. Need to wait
-                    // for this to be created before allowing the toolbar to draw.
+                    // for this to be created before allowing the toolbar to draw. The WebUI NTP is
+                    // not a native Tab, so we don't wait for it to be created, otherwise it hangs
+                    // the rendering thread.
                     currentTab.addObserver(
-                            new EmptyTabObserver() {
+                            new TabObserver() {
                                 @Override
                                 public void onContentChanged(Tab tab) {
                                     tab.removeObserver(this);
@@ -2457,6 +2850,20 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 } else {
                     mAppLaunchDrawBlocker.onActiveTabAvailable();
                 }
+
+                // During Activity recreation, delay unblocking pre-draw until the native
+                // compositor swaps the first frame to avoid a blank page flash.
+                if (isFromRecreating()) {
+                    getCompositorViewHolderSupplier()
+                            .addSyncObserverAndCallIfNonNull(
+                                    cvh ->
+                                            cvh.addDidSwapBuffersCallback(
+                                                    mAppLaunchDrawBlocker
+                                                            ::onActiveTabAvailableForRecreation));
+                } else {
+                    mAppLaunchDrawBlocker.onActiveTabAvailableForRecreation();
+                }
+
                 // Launch history as a resumption of a previous Chrome journey.
                 maybeLaunchHistory();
             }
@@ -2466,7 +2873,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         getSavedInstanceState()
                                 .getLong(ChromeActivity.UNFOLD_LATENCY_BEGIN_TIMESTAMP);
                 if (unfoldLatencyBeginTime != 0) {
-                    getWindowAndroid().setUnfoldLatencyBeginTime(unfoldLatencyBeginTime);
+                    assumeNonNull(getWindowAndroid())
+                            .setUnfoldLatencyBeginTime(unfoldLatencyBeginTime);
                 }
             }
 
@@ -2532,26 +2940,22 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         boolean incognito = mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD;
 
         String url = null;
-        GURL homepageGurl = HomepageManager.getInstance().getHomepageGurl(incognito);
+        GURL homepageGurl = HomepageManager.getInstance().getHomepageGurlForZeroTabs(incognito);
 
         ProfileProvider profileProvider = getProfileProviderSupplier().get();
+        assumeNonNull(profileProvider);
         Profile profile =
                 incognito
                         ? profileProvider.getOffTheRecordProfile()
                         : profileProvider.getOriginalProfile();
         UrlConstantResolver urlConstantResolver = UrlConstantResolverFactory.getForProfile(profile);
-        if (homepageGurl.isEmpty()) {
+        // Migrate legacy NTP URLs (chrome://newtab) to the newer format
+        // (chrome-native://newtab).
+        if (homepageGurl.isEmpty() || UrlUtilities.isNtpUrl(homepageGurl)) {
             url = urlConstantResolver.getNtpUrl();
         } else {
-            // Migrate legacy NTP URLs (chrome://newtab) to the newer format
-            // (chrome-native://newtab)
-            if (UrlUtilities.isNtpUrl(homepageGurl)) {
-                url = urlConstantResolver.getNtpUrl();
-            } else {
-                url = homepageGurl.getSpec();
-            }
+            url = homepageGurl.getSpec();
         }
-
         getTabCreator(incognito).launchUrl(url, TabLaunchType.FROM_STARTUP);
         PartnerBrowserCustomizations.getInstance()
                 .onCreateInitialTab(
@@ -2566,6 +2970,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
 
         mAppLaunchDrawBlocker.onActiveTabAvailable();
+        mAppLaunchDrawBlocker.onActiveTabAvailableForRecreation();
         // Launch history as a fresh instance of Chrome.
         maybeLaunchHistory();
     }
@@ -2599,9 +3004,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     }
 
     /**
-     * Records an action when a user chose to handle a URL in Chrome that could have been handled
-     * by an application installed on the phone. Also records the name of that application.
-     * This doesn't include generic URL handlers, such as browsers.
+     * Records an action when a user chose to handle a URL in Chrome that could have been handled by
+     * an application installed on the phone. Also records the name of that application. This
+     * doesn't include generic URL handlers, such as browsers.
      */
     private static void recordAppHandlersForIntent(Intent intent) {
         List<String> packages =
@@ -2624,9 +3029,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     private @Nullable Tab processUrlViewIntent(
             LoadUrlParams loadUrlParams,
             @TabOpenType int tabOpenType,
-            String externalAppId,
+            @Nullable String externalAppId,
             int tabIdToBringToFront,
-            Intent intent) {
+            Intent intent,
+            @Nullable String glicConversationId) {
         if (isActivityFinishingOrDestroyed()) {
             return null;
         }
@@ -2679,21 +3085,25 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 }
 
                 // Launch the tips promo, tied with the intent extra set in TipsAgent.java.
-                if (fromTipsNotifications != INVALID_TIPS_NOTIFICATION_FEATURE_TYPE) {
+                if (fromTipsNotifications != INVALID_TIPS_NOTIFICATION_FEATURE_TYPE
+                        && TipsUtils.isSupportedDeviceType()) {
+                    var windowAndroid = assertNonNull(getWindowAndroid());
+                    var bottomSheetController =
+                            assertNonNull(mRootUiCoordinator.getBottomSheetController());
                     mTipsPromoCoordinator =
                             new TipsPromoCoordinator(
                                     this,
-                                    mRootUiCoordinator.getBottomSheetController(),
-                                    getQuickDeleteController(),
+                                    bottomSheetController,
+                                    this::createQuickDeleteController,
                                     createBottomSheetSigninCoordinator(
                                             new BottomSheetSigninAndHistorySyncCoordinator
                                                     .Delegate() {},
                                             SigninAccessPoint.SET_UP_LIST),
                                     getTabCreator(/* incognito= */ false),
-                                    getWindowAndroid(),
+                                    windowAndroid,
                                     getCurrentTabModel().isIncognito(),
-                                    getProfileProviderSupplier().get().getOriginalProfile(),
-                                    mLayoutManager,
+                                    getOriginalProfile(),
+                                    () -> assumeNonNull(mLayoutManager),
                                     fromTipsNotifications);
                     mTipsPromoCoordinator.showBottomSheet();
                 }
@@ -2702,52 +3112,35 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 // Hub search will allow archived tabs to be passed through here. In this case, CTA
                 // should be warm and be in a PAUSED state in the background. This is best-effort
                 // and may fail if that's not the case.
-                ArchivedTabModelOrchestrator archivedOrchestrator =
-                        ArchivedTabModelOrchestrator.getForProfile(mTabModelProfileSupplier.get());
-                @Nullable TabModel archivedTabModel = archivedOrchestrator.getTabModel();
-                @Nullable
-                Tab archivedTab =
-                        archivedTabModel == null
-                                ? null
-                                : archivedOrchestrator
-                                        .getTabModel()
-                                        .getTabById(tabIdToBringToFront);
-                if (archivedTab != null) {
-                    archivedOrchestrator
-                            .getTabArchiver()
-                            .unarchiveAndRestoreTabs(
-                                    tabModel.getTabCreator(),
-                                    Arrays.asList(archivedTab),
-                                    /* updateTimestamp= */ true,
-                                    /* areTabsBeingOpened= */ true);
-                } else {
+                var profile = assertNonNull(mTabModelProfileSupplier.get());
+                boolean isActorIntent = IntentHandler.isActorNotificationIntent(intent);
+                if (!isActorIntent) {
+                    // For Actor notification intents on cold start, the background tab is restored
+                    // and attached into TabModel asynchronously during tab state initialization.
+                    // Standard tryToRestoreTabStateForId is only needed for non-Actor intents.
                     mTabModelOrchestrator.tryToRestoreTabStateForId(tabIdToBringToFront);
-                }
-
-                int tabIndex = TabModelUtils.getTabIndexById(tabModel, tabIdToBringToFront);
-                if (tabIndex == TabModel.INVALID_TAB_INDEX) {
-                    TabModel otherModel = getTabModelSelector().getModel(!tabModel.isIncognito());
-                    tabIndex = TabModelUtils.getTabIndexById(otherModel, tabIdToBringToFront);
-                    if (tabIndex != TabModel.INVALID_TAB_INDEX) {
-                        getTabModelSelector().selectModel(otherModel.isIncognito());
-                        TabModelUtils.setIndex(otherModel, tabIndex);
-                        resultTab = otherModel.getTabAt(tabIndex);
-                    } else {
-                        Log.e(TAG, "Failed to bring tab to front because it doesn't exist.");
-                        return null;
-                    }
+                    maybeRescueArchivedTab(profile, tabIdToBringToFront);
+                    resultTab =
+                            ActorTabStateHelper.selectTabAndShow(
+                                    getTabModelSelector(), getLayoutManager(), tabIdToBringToFront);
                 } else {
-                    TabModelUtils.setIndex(tabModel, tabIndex);
-                    resultTab = tabModel.getTabAt(tabIndex);
+                    resultTab = null;
+                    if (tabIdToBringToFront != Tab.INVALID_TAB_ID) {
+                        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                                getTabModelSelector(),
+                                getLayoutManager(),
+                                tabIdToBringToFront,
+                                selectedTab -> {
+                                    if (isActivityFinishingOrDestroyed()) return;
+                                    GlicKeyedService.maybeInvokeGlic(
+                                            ChromeTabbedActivity.this,
+                                            getTabModelSelector(),
+                                            getProfileProviderSupplier(),
+                                            selectedTab,
+                                            glicConversationId);
+                                });
+                    }
                 }
-
-                LayoutManagerChrome layoutManager = getLayoutManager();
-                // If the tab-switcher is displayed, hide it to show the tab.
-                if (layoutManager != null
-                        && layoutManager.isLayoutVisible(LayoutType.TAB_SWITCHER)) {
-                    layoutManager.showLayout(LayoutType.BROWSING, /* animate= */ false);
-                }
-
                 break;
             case TabOpenType.CLOBBER_CURRENT_TAB:
                 // The browser triggered the intent. This happens when clicking links which
@@ -2773,16 +3166,15 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                                 Tab.INVALID_TAB_ID);
                 if (tabId != Tab.INVALID_TAB_ID) {
                     mTabModelOrchestrator.tryToRestoreTabStateForId(tabId);
-                    int matchingTabIndex = TabModelUtils.getTabIndexById(tabModel, tabId);
-                    if (matchingTabIndex != TabModel.INVALID_TAB_INDEX) {
-                        Tab tab = tabModel.getTabAt(matchingTabIndex);
+                    Tab tab = tabModel.getTabById(tabId);
+                    if (tab != null) {
                         String spec = tab.getUrl().getSpec();
                         if (spec.equals(url)
                                 || spec.equals(
                                         IntentUtils.safeGetStringExtra(
                                                 intent,
                                                 TabOpenType.REUSE_TAB_ORIGINAL_URL_STRING))) {
-                            tabModel.setIndex(matchingTabIndex, TabSelectionType.FROM_USER);
+                            tabModel.setIndex(tabModel.indexOf(tab), TabSelectionType.FROM_USER);
                             tab.loadUrl(loadUrlParams);
                             resultTab = tab;
                         } else {
@@ -2810,8 +3202,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                     return null;
                 }
 
-                if (!IncognitoUtils.isIncognitoModeEnabled(
-                        getProfileProviderSupplier().get().getOriginalProfile())) {
+                if (!IncognitoUtils.isIncognitoModeEnabled(getOriginalProfile())) {
                     // The incognito launcher shortcut is manipulated in #onDeferredStartup(),
                     // so it's possible for a user to invoke the shortcut before it's disabled.
                     // Quick actions search widget is installed on the home screen and may
@@ -2865,7 +3256,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                             // View hierarchy, setting the URL bar's focus here won't clear the
                             // Tab's focus. When the Tab is added to the hierarchy, we want the
                             // URL bar to retain focus, so we clear the Tab's focus here.
-                            resultTab.getView().clearFocus();
+                            assumeNonNull(resultTab);
+                            assumeNonNull(resultTab.getView()).clearFocus();
                             focus = true;
                         }
 
@@ -2891,21 +3283,92 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 break;
         }
 
-        getToolbarManager()
-                .setUrlBarFocusOnceNativeInitialized(
-                        focus,
-                        focus
-                                ? OmniboxFocusReason.LAUNCH_NEW_INCOGNITO_TAB
-                                : OmniboxFocusReason.UNFOCUS);
+        var toolbarManager = assumeNonNull(getToolbarManager());
+        if (focus) {
+            toolbarManager.beginFuseboxInput(
+                    new AutocompleteInput(OmniboxFocusReason.LAUNCH_NEW_INCOGNITO_TAB));
+        } else {
+            toolbarManager.endFuseboxInput();
+        }
 
         if (tabModel.getCount() > 0 && isInOverviewMode() && !isTablet()) {
             // Hides the overview page to ensure proper layout change signals are sent.
             hideOverview(/* animate= */ false);
         }
+        maybeAttachSendTabToSelfObservers(resultTab, intent, loadUrlParams);
+
         return resultTab;
     }
 
-    private boolean isProbablyFromChrome(Intent intent, String externalAppId) {
+    private void maybeAttachSendTabToSelfObservers(
+            @Nullable Tab resultTab, Intent intent, LoadUrlParams loadUrlParams) {
+        if (resultTab != null
+                && IntentUtils.safeGetBooleanExtra(
+                        intent, IntentHandler.EXTRA_FROM_SEND_TAB_TO_SELF, false)
+                && IntentUtils.isTrustedIntentFromSelf(intent)) {
+            SendTabToSelfMetricsRecorder.attachScrollObserverToTab(
+                    resultTab, loadUrlParams.getInternalScrollToTextFragment());
+            byte[] pageContext =
+                    IntentUtils.safeGetByteArrayExtra(
+                            intent, IntentHandler.EXTRA_SEND_TAB_TO_SELF_PAGE_CONTEXT);
+            if (pageContext != null) {
+                SendTabToSelfAndroidBridge.fillWebContents(
+                        resultTab, pageContext, loadUrlParams.getUrl());
+            }
+        }
+    }
+
+    private void maybeRescueArchivedTab(Profile profile, int tabIdToBringToFront) {
+        if (profile.isOffTheRecord()) return;
+
+        Tab regularTab =
+                getTabModelSelector()
+                        .getModel(/* incognito= */ false)
+                        .getTabById(tabIdToBringToFront);
+        if (regularTab != null) return;
+
+        if (TabArchiveSettings.getInstance().getArchivedTabCountSupplier().get() <= 0) return;
+
+        Destroyable lease =
+                ArchivedTabModelOrchestrator.acquireLease(
+                        profile, LeaseReason.RESCUE_ARCHIVED_TABS);
+        if (lease == null) return;
+
+        ArchivedTabModelOrchestrator archivedOrchestrator =
+                ArchivedTabModelOrchestrator.getForProfile(profile);
+        archivedOrchestrator.runOnTabStateInitialized(
+                () -> {
+                    try {
+                        if (isActivityFinishingOrDestroyed()) return;
+
+                        TabModel archivedTabModel = archivedOrchestrator.getTabModel();
+                        if (archivedTabModel == null) return;
+
+                        Tab archivedTab = archivedTabModel.getTabById(tabIdToBringToFront);
+                        if (archivedTab == null
+                                || archivedTab.isClosing()
+                                || archivedTab.isDestroyed()) {
+                            return;
+                        }
+
+                        assert !archivedTab.isIncognito();
+                        TabArchiver tabArchiver = archivedOrchestrator.getTabArchiver();
+                        if (tabArchiver == null) return;
+
+                        tabArchiver.unarchiveAndRestoreTabs(
+                                getTabCreator(/* incognito= */ false),
+                                Collections.singletonList(archivedTab),
+                                /* updateTimestamp= */ true,
+                                /* areTabsBeingOpened= */ true);
+                        ActorTabStateHelper.selectTabAndShow(
+                                getTabModelSelector(), getLayoutManager(), tabIdToBringToFront);
+                    } finally {
+                        PostTask.postTask(TaskTraits.UI_DEFAULT, lease::destroy);
+                    }
+                });
+    }
+
+    private boolean isProbablyFromChrome(Intent intent, @Nullable String externalAppId) {
         // To determine if the processed intent is from Chrome, check for any of the following:
         // 1.) The authentication token that will be added to trusted intents.
         // 2.) The app ID matches Chrome.  This value can be spoofed by other applications, but
@@ -2927,12 +3390,12 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         getProfileProviderSupplier()
                 .runSyncOrOnAvailable(
-                        (provider) -> {
-                            // History page is always empty if the current tab is incognito. Ensure
-                            // the profile flips to the regular one when showing the history page.
-                            HistoryManagerUtils.showHistoryManager(
-                                    this, getActivityTab(), provider.getOriginalProfile());
-                        });
+                        (ProfileProvider provider) ->
+                                // History page is always empty if the current tab is incognito.
+                                // Ensure the profile flips to the regular one when showing the
+                                // history page.
+                                HistoryManagerUtils.showHistoryManager(
+                                        this, getActivityTab(), provider.getOriginalProfile()));
     }
 
     private boolean maybeLaunchDraggedTabOrGroupInWindow(Intent intent) {
@@ -2965,18 +3428,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
         boolean isTabInGroup = tab.getTabGroupId() != null;
 
-        mMultiInstanceManager.moveTabsToWindowByIdChecked(
-                mWindowId,
-                Collections.singletonList(tab),
-                /* destTabIndex= */ 0,
-                /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
+        MultiInstanceOrchestratorFactory.getInstance()
+                .moveTabsToWindowByIdChecked(
+                        mWindowId,
+                        Collections.singletonList(tab),
+                        /* destTabIndex= */ 0,
+                        /* destGroupTabId= */ Tab.INVALID_TAB_ID,
+                        /* bringToFront= */ true);
 
         if (isTabInGroup) RecordUserAction.record("MobileToolbarReorderTab.TabRemovedFromGroup");
         RecordHistogram.recordBooleanHistogram(HISTOGRAM_DRAGGED_TAB_OPENED_NEW_WINDOW, true);
         DragDropMetricUtils.recordDragDropType(
                 ChromeDragDropUtils.getDragDropTypeFromIntent(intent),
-                AppHeaderUtils.isAppInDesktopWindow(
-                        mRootUiCoordinator.getDesktopWindowStateManager()),
                 /* isTabGroup= */ false,
                 /* isMultiTab= */ false);
         return true;
@@ -2984,6 +3447,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     private boolean maybeLaunchDraggedMultiTabInWindow(Intent intent) {
         MultiTabMetadata multiTabMetadata = IntentHandler.getMultiTabMetadata(intent);
+        assumeNonNull(multiTabMetadata);
         ArrayList<Integer> draggedTabIds = multiTabMetadata.tabIds;
         if (draggedTabIds.isEmpty()) return false;
 
@@ -2998,26 +3462,32 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         TabWindowManager tabWindowManager = TabWindowManagerSingleton.getInstance();
         for (int draggedTabId : draggedTabIds) {
             Tab tab = tabWindowManager.getTabById(draggedTabId, windowId);
-            tabs.add(tab);
+            if (tab != null) {
+                tabs.add(tab);
+            }
         }
 
-        mMultiInstanceManager.moveTabsToWindowByIdChecked(
-                mWindowId,
-                tabs,
-                /* destTabIndex= */ 0,
-                /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
+        if (tabs.isEmpty()) {
+            return false;
+        }
+
+        MultiInstanceOrchestratorFactory.getInstance()
+                .moveTabsToWindowByIdChecked(
+                        mWindowId,
+                        tabs,
+                        /* destTabIndex= */ 0,
+                        /* destGroupTabId= */ Tab.INVALID_TAB_ID,
+                        /* bringToFront= */ true);
 
         DragDropMetricUtils.recordDragDropType(
                 ChromeDragDropUtils.getDragDropTypeFromIntent(intent),
-                AppHeaderUtils.isAppInDesktopWindow(
-                        mRootUiCoordinator.getDesktopWindowStateManager()),
                 /* isTabGroup= */ false,
                 /* isMultiTab= */ true);
         return true;
     }
 
     private boolean maybeLaunchDraggedTabGroupInWindow(
-            Intent intent, @NonNull TabGroupMetadata tabGroupMetadata) {
+            Intent intent, TabGroupMetadata tabGroupMetadata) {
         @UrlIntentSource
         int intentSource =
                 IntentUtils.safeGetIntExtra(
@@ -3027,21 +3497,38 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         // The metadata was attached as part of a drag and drop operation, so detach the target
         // group and reparent them to this instance now.
-        mMultiInstanceManager.moveTabGroupToWindowByIdChecked(
-                mWindowId, tabGroupMetadata, /* destTabIndex= */ 0);
+        MultiInstanceOrchestratorFactory.getInstance()
+                .moveTabGroupToWindowByIdChecked(
+                        mWindowId,
+                        tabGroupMetadata,
+                        /* destTabIndex= */ 0,
+                        /* bringToFront= */ true);
         DragDropMetricUtils.recordDragDropType(
                 ChromeDragDropUtils.getDragDropTypeFromIntent(intent),
-                AppHeaderUtils.isAppInDesktopWindow(
-                        mRootUiCoordinator.getDesktopWindowStateManager()),
                 /* isTabGroup= */ true,
                 /* isMultiTab= */ false);
         return true;
     }
 
     @Override
+    protected @Nullable Bundle transformSavedInstanceStateForOnCreate(
+            @Nullable Bundle savedInstanceState) {
+        if (!ProfileManager.isInitialized()) {
+            // Pass null to Activity.onCreate() so that it doesn't automatically restore the
+            // FragmentManager state before native is initialized, as restored fragments (such as
+            // SettingsPage) may depend on native/profile and crash during onCreate(). This is the
+            // same approach used by FirstRunActivity. Fragments will be recreated when tabs are
+            // restored after asynchronous native initialization completes. The original saved
+            // instance state is still available via getSavedInstanceState().
+            return null;
+        }
+        return savedInstanceState;
+    }
+
+    @Initializer
+    @Override
     public void performPreInflationStartup() {
         super.performPreInflationStartup();
-        mAcceleratorManager = AcceleratorManager.getOrCreate(getWindowAndroid());
 
         if (isMainIntentLaunchPreOnResume()) {
             StartupLatencyInjector startupLatencyInjector = new StartupLatencyInjector();
@@ -3059,17 +3546,27 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             StartupPaintPreviewHelper.enableShowOnRestore();
         }
 
-        supportRequestWindowFeature(Window.FEATURE_ACTION_MODE_OVERLAY);
-        IncognitoTabHostRegistry.getInstance().register(mIncognitoTabHost);
+        maybeRegisterIncognitoTabHost();
         StartupPaintPreviewHelperSupplier.attach(
-                getWindowAndroid().getUnownedUserDataHost(), mStartupPaintPreviewHelperSupplier);
+                assumeNonNull(getWindowAndroid()).getUnownedUserDataHost(),
+                mStartupPaintPreviewHelperSupplier);
+        QuickDeleteControllerProvider.attach(
+                assumeNonNull(getWindowAndroid()), mQuickDeleteControllerFactory);
         mDseNewTabUrlManager = new DseNewTabUrlManager(mTabModelProfileSupplier);
 
-        initHub();
+        mHubProvider = createHubProvider();
+
+        Intent intent = getIntent();
+        int newWindowAppSource =
+                intent.getIntExtra(
+                        IntentHandler.EXTRA_NEW_WINDOW_APP_SOURCE, NewWindowAppSource.UNKNOWN);
+        TabbedStartupCoordinator.onWindowCreated(mWindowId, newWindowAppSource);
     }
 
     @Override
     protected RootUiCoordinator createRootUiCoordinator() {
+        var windowAndroid = assertNonNull(getWindowAndroid());
+        var edgeToEdgeManager = assertNonNull(getEdgeToEdgeManager());
         return new TabbedRootUiCoordinator(
                 this,
                 this::onOmniboxFocusChanged,
@@ -3085,17 +3582,17 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 mIntentMetadataOneshotSupplier,
                 mLayoutStateProviderSupplier,
                 getBrowserControlsManager(),
-                getWindowAndroid(),
+                windowAndroid,
                 getActivityResultTracker(),
                 getChromeAndroidTaskSupplier(),
                 getLifecycleDispatcher(),
+                getMultiWindowModeStateDispatcher(),
                 getLayoutManagerSupplier(),
                 /* menuOrKeyboardActionController= */ this,
                 this::getActivityThemeColor,
                 getModalDialogManagerSupplier().asNonNull(),
                 /* appMenuBlocker= */ this,
                 this::supportsAppMenu,
-                this::supportsFindInPage,
                 getTabCreatorManagerSupplier(),
                 getFullscreenManager(),
                 getCompositorViewHolderSupplier(),
@@ -3120,12 +3617,16 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 getSavedInstanceState(),
                 getPersistentInstanceState(),
                 mMultiInstanceManager,
-                initHubOverviewColorSupplier(),
                 mManualFillingComponentSupplier,
-                getEdgeToEdgeManager(),
+                edgeToEdgeManager,
                 mBookmarkManagerOpenerSupplier,
                 getXrSpaceModeObservableSupplier(),
-                mInactivityTrackerSupplier);
+                mInactivityTrackerSupplier,
+                getBottomBarHostManager(),
+                createVerticalTabsActionDelegate(),
+                mUrlBarVisibleSupplier,
+                mAppLaunchDrawBlocker::onTabLayoutAvailable,
+                this::isWarmOnResume);
     }
 
     @Override
@@ -3181,6 +3682,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 () -> {
                     // Return true if dialog from either tab switcher or tab strip is visible.
                     ToolbarManager toolbarManager = getToolbarManager();
+                    assumeNonNull(toolbarManager);
                     TabGroupUi tabGroupUi = toolbarManager.getTabGroupUi();
                     boolean isDialogVisible =
                             tabGroupUi != null && tabGroupUi.isTabGridDialogVisible();
@@ -3212,16 +3714,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         mUndoBarPopupController =
                 new TabUndoBarController(this, mTabModelSelector, this, dialogVisibilitySupplier);
 
-        // TODO(crbug.com/376668040): Remove this once enough time has passed
-        // most clients have upgraded to have colors.
-        TabModelUtils.runOnTabStateInitialized(
-                getTabModelSelectorSupplier().get(),
-                mCallbackController.makeCancelable(
-                        (tabModelSelectorReturn) -> {
-                            TabGroupColorUtils.assignTabGroupColorsIfApplicable(
-                                    tabModelSelectorReturn.getCurrentTabGroupModelFilter());
-                        }));
-
         mInactivityTrackerSupplier.set(
                 new ChromeInactivityTracker(
                         ChromePreferenceKeys.TABBED_ACTIVITY_LAST_BACKGROUNDED_TIME_MS_PREF));
@@ -3229,28 +3721,30 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         TabGroupUsageTracker.initialize(
                 this.getLifecycleDispatcher(), tabModelSelector, this::isWarmOnResume);
 
-        assert getLegacyTabStartupMetricsTracker() != null;
-        assert getStartupMetricsTracker() != null;
+        var windowAndroid = assertNonNull(getWindowAndroid());
         StartupPaintPreviewHelper paintPreviewHelper =
                 new StartupPaintPreviewHelper(
-                        getWindowAndroid(),
+                        windowAndroid,
                         getOnCreateTimestampMs(),
                         getBrowserControlsManager(),
                         getTabModelSelector(),
-                        () -> {
-                            return getToolbarManager() == null
-                                    ? null
-                                    : getToolbarManager().getProgressBarCoordinator();
-                        });
+                        () ->
+                                getToolbarManager() == null
+                                        ? null
+                                        : getToolbarManager().getProgressBarCoordinator());
         mStartupPaintPreviewHelperSupplier.set(paintPreviewHelper);
-        getLegacyTabStartupMetricsTracker().registerPaintPreviewObserver(paintPreviewHelper);
-        getStartupMetricsTracker().registerPaintPreviewObserver(paintPreviewHelper);
+        assumeNonNull(getStartupMetricsTracker()).registerPaintPreviewObserver(paintPreviewHelper);
         maybeRegisterHomeModules();
+        WebUiPreloadManager.maybePreload(
+                getLifecycleDispatcher(),
+                getWindowAndroid(),
+                getProfileProviderSupplier(),
+                getSupportedProfileType(),
+                isTablet(),
+                assumeNonNull(getStartupMetricsTracker()).getActivityStartTimeMs());
     }
 
     private void maybeRegisterHomeModules() {
-        if (!HomeModulesMetricsUtils.useMagicStack()) return;
-
         ModuleRegistry moduleRegistry =
                 new ModuleRegistry(
                         HomeModulesConfigManager.getInstance(), getLifecycleDispatcher());
@@ -3274,7 +3768,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         this,
                         mTabModelProfileSupplier,
                         mTabModelSelector,
-                        getModalDialogManagerSupplier());
+                        getModalDialogManagerSupplier().asNonNull());
         moduleRegistry.registerModule(ModuleType.SAFETY_HUB, safetyHubMagicStackBuilder);
 
         // Fetch and register the appropriate collection of educational tip or setup list modules.
@@ -3283,73 +3777,92 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         // The AuxiliarySearchControllerFactory#setIsTablet() must be called before using the
         // builder which checks AuxiliarySearchControllerFactory#isEnabled().
+        var windowAndroid = assertNonNull(getWindowAndroid());
         AuxiliarySearchControllerFactory.getInstance()
-                .setIsTablet(DeviceFormFactor.isWindowOnTablet(getWindowAndroid()));
+                .setIsTablet(DeviceFormFactor.isWindowOnTablet(windowAndroid));
         AuxiliarySearchModuleBuilder auxiliarySearchModuleBuilder =
                 new AuxiliarySearchModuleBuilder(
                         this,
-                        () -> {
-                            SettingsNavigationFactory.createSettingsNavigation()
-                                    .startSettings(this, TabsSettings.class);
-                        });
+                        () ->
+                                SettingsNavigationFactory.createSettingsNavigation()
+                                        .startSettings(this, TabsSettings.class));
         moduleRegistry.registerModule(ModuleType.AUXILIARY_SEARCH, auxiliarySearchModuleBuilder);
 
         mModuleRegistrySupplier.set(moduleRegistry);
     }
 
-    private EducationTipModuleActionDelegate createEducationTipModuleActionDelegate() {
+    @VisibleForTesting
+    EducationTipModuleActionDelegate createEducationTipModuleActionDelegate() {
         return new EducationTipModuleActionDelegate() {
-            @NonNull
             @Override
             public Context getContext() {
                 return ChromeTabbedActivity.this;
             }
 
-            @NonNull
             @Override
             public MonotonicObservableSupplier<Profile> getProfileSupplier() {
                 return mTabModelProfileSupplier;
             }
 
-            @NonNull
             @Override
             public TabModelSelector getTabModelSelector() {
                 return mTabModelSelector;
             }
 
-            @NonNull
             @Override
             public BottomSheetController getBottomSheetController() {
-                return mRootUiCoordinator.getBottomSheetController();
+                return assertNonNull(mRootUiCoordinator.getBottomSheetController());
             }
 
             @Override
             public void openHubPane(int paneId) {
-                if (mLayoutManager == null) return;
+                if (mLayoutManager == null || TabSwitcherUtils.isGridTabSwitcherDisabled()) return;
 
                 // Opens the tab switcher and displays a specific pane.
                 HubShowPaneHelper hubShowPaneHelper = mHubProvider.getHubShowPaneHelper();
                 hubShowPaneHelper.setPaneToShow(paneId);
-                mLayoutManager.showLayout(LayoutType.TAB_SWITCHER, false);
+                mLayoutManager.showLayout(LayoutType.HUB, false);
             }
 
             @Override
             public void openTabGroupIphDialog() {
+                if (TabSwitcherUtils.isGridTabSwitcherDisabled()) return;
+
+                var modalDialogManager = assertNonNull(getModalDialogManager());
                 TabGridIphDialogCoordinator tabGridIphDialogCoordinator =
                         new TabGridIphDialogCoordinator(
-                                ChromeTabbedActivity.this, getModalDialogManager());
+                                ChromeTabbedActivity.this, modalDialogManager);
                 tabGridIphDialogCoordinator.setParentView(mCompositorViewHolder);
 
-                mLayoutManager.showLayout(LayoutType.TAB_SWITCHER, false);
+                assumeNonNull(mLayoutManager).showLayout(LayoutType.HUB, false);
                 tabGridIphDialogCoordinator.showIph();
             }
 
             @Override
             public void openAndHighlightQuickDeleteMenuItem() {
                 // Opens the app menu and highlights the quick delete menu item.
-                mRootUiCoordinator.getAppMenuHandler().setMenuHighlight(R.id.quick_delete_menu_id);
+                assumeNonNull(mRootUiCoordinator.getAppMenuHandler())
+                        .setMenuHighlight(R.id.quick_delete_menu_id);
                 getMenuOrKeyboardActionController()
                         .onMenuOrKeyboardAction(R.id.show_menu, /* fromMenu= */ false);
+            }
+
+            @Override
+            public void openNtpThemeCustomizationBottomSheet() {
+                var bottomSheetController =
+                        assertNonNull(mRootUiCoordinator.getBottomSheetController());
+                var windowAndroid = assertNonNull(getWindowAndroid());
+                NtpCustomizationCoordinator coordinator =
+                        NtpCustomizationCoordinatorFactory.getInstance()
+                                .create(
+                                        ChromeTabbedActivity.this,
+                                        bottomSheetController,
+                                        mTabModelProfileSupplier,
+                                        NtpCustomizationCoordinator.BottomSheetType.THEME,
+                                        windowAndroid,
+                                        mModuleRegistrySupplier.get(),
+                                        getSnackbarManager());
+                coordinator.showBottomSheet();
             }
 
             @Override
@@ -3357,46 +3870,26 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 BottomSheetSigninAndHistorySyncConfig bottomSheetConfig =
                         createHistorySyncBottomSheetConfig();
 
+                var profile = assertNonNull(mTabModelSelector.getCurrentModel().getProfile());
                 @Nullable Intent intent =
                         SigninAndHistorySyncActivityLauncherImpl.get()
                                 .createBottomSheetSigninIntentOrShowError(
                                         ChromeTabbedActivity.this,
-                                        mTabModelSelector.getCurrentModel().getProfile(),
+                                        profile,
                                         bottomSheetConfig,
                                         SigninAccessPoint.HISTORY_SYNC_EDUCATIONAL_TIP);
 
                 if (intent != null) {
                     WindowAndroid windowAndroid = ChromeTabbedActivity.this.getWindowAndroid();
+                    assumeNonNull(windowAndroid);
                     windowAndroid.showIntent(
                             intent,
-                            new WindowAndroid.IntentCallback() {
-                                @Override
-                                public void onIntentCompleted(int resultCode, Intent data) {
-                                    if (getContext() != null) {
-                                        dismissHistorySyncModuleCallback.run();
-                                    }
+                            (_, _) -> {
+                                if (getContext() != null) {
+                                    dismissHistorySyncModuleCallback.run();
                                 }
                             },
                             null);
-                }
-            }
-
-            @Override
-            public void showSignInLegacy() {
-                BottomSheetSigninAndHistorySyncConfig bottomSheetConfig =
-                        createSigninBottomSheetConfig();
-
-                @Nullable Intent intent =
-                        SigninAndHistorySyncActivityLauncherImpl.get()
-                                .createBottomSheetSigninIntentOrShowError(
-                                        ChromeTabbedActivity.this,
-                                        mTabModelSelector.getCurrentModel().getProfile(),
-                                        bottomSheetConfig,
-                                        SigninAccessPoint.SET_UP_LIST);
-
-                if (intent != null) {
-                    WindowAndroid windowAndroid = ChromeTabbedActivity.this.getWindowAndroid();
-                    windowAndroid.showIntent(intent, /* callback= */ null, null);
                 }
             }
 
@@ -3413,20 +3906,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         .build();
             }
 
-            @Override
-            public BottomSheetSigninAndHistorySyncConfig createSigninBottomSheetConfig() {
-                return new BottomSheetSigninAndHistorySyncConfig.Builder(
-                                createAccountPickerStrings(),
-                                BottomSheetSigninAndHistorySyncConfig.NoAccountSigninMode
-                                        .BOTTOM_SHEET,
-                                BottomSheetSigninAndHistorySyncConfig.WithAccountSigninMode
-                                        .DEFAULT_ACCOUNT_BOTTOM_SHEET,
-                                HistorySyncConfig.OptInMode.OPTIONAL,
-                                getString(R.string.history_sync_title),
-                                getString(R.string.history_sync_subtitle))
-                        .build();
-            }
-
             private AccountPickerBottomSheetStrings createAccountPickerStrings() {
                 String title = getString(R.string.signin_account_picker_bottom_sheet_title);
                 String subtitle =
@@ -3434,33 +3913,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 return new AccountPickerBottomSheetStrings.Builder(title)
                         .setSubtitleString(subtitle)
                         .build();
-            }
-
-            @Override
-            public void showTipsNotificationsChannelSettings() {
-                TipsUtils.launchTipsNotificationsSettings(getContext());
-            }
-
-            @Override
-            public void showPasswordCheckup() {
-                Profile profile = getProfileSupplier().get();
-                if (profile == null) return;
-
-                SyncService syncService = SyncServiceFactory.getForProfile(profile);
-                String accountName = null;
-                if (PasswordManagerHelper.hasChosenToSyncPasswords(syncService)) {
-                    accountName =
-                            CoreAccountInfo.getEmailFrom(
-                                    assumeNonNull(syncService).getAccountInfo());
-                }
-
-                PasswordManagerHelper.getForProfile(profile)
-                        .showPasswordCheckup(
-                                ChromeTabbedActivity.this,
-                                PasswordCheckReferrer.SAFETY_CHECK,
-                                getModalDialogManagerSupplier(),
-                                accountName,
-                                new SettingsCustomTabLauncherImpl());
             }
 
             @Override
@@ -3482,12 +3934,29 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 if (profile == null) return false;
 
                 Tracker tracker = TrackerFactory.getTrackerForProfile(profile);
+                var windowAndroid = assertNonNull(getWindowAndroid());
                 return DefaultBrowserPromoUtils.getInstance()
                         .prepareLaunchPromoIfNeeded(
                                 ChromeTabbedActivity.this,
-                                getWindowAndroid(),
+                                windowAndroid,
                                 tracker,
                                 DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.SET_UP_LIST);
+            }
+
+            @Override
+            public boolean supportCustomizedNtpTheme() {
+                var windowAndroid = assertNonNull(getWindowAndroid());
+                return NtpCustomizationPromoManager.canTriggerCustomizationPromo(
+                        windowAndroid, getTabletMode().isTablet);
+            }
+        };
+    }
+
+    private VerticalTabsActionDelegate createVerticalTabsActionDelegate() {
+        return () -> {
+            if (mRootUiCoordinator != null) {
+                ((TabbedRootUiCoordinator) mRootUiCoordinator)
+                        .showTabSearchOverlay(TabSearchEntryPoint.VERTICAL_TABS);
             }
         };
     }
@@ -3498,17 +3967,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         OneshotSupplierImpl<Profile> profileSupplier = new OneshotSupplierImpl<>();
         getProfileProviderSupplier()
                 .onAvailable(pp -> profileSupplier.set(pp.getOriginalProfile()));
+        var windowAndroid = assertNonNull(getWindowAndroid());
         return SigninAndHistorySyncActivityLauncherImpl.get()
                 .createBottomSheetSigninCoordinatorAndObserveAddAccountResult(
-                        getWindowAndroid(),
+                        windowAndroid,
                         ChromeTabbedActivity.this,
                         getActivityResultTracker(),
                         delegate,
                         DeviceLockActivityLauncherImpl.get(),
                         profileSupplier,
-                        mRootUiCoordinator::getBottomSheetController,
-                        getModalDialogManagerSupplier().get(),
-                        getSnackbarManager(),
+                        mRootUiCoordinator.getBottomSheetControllerSupplier().asNonNull(),
+                        getModalDialogManagerSupplier().asNonNull(),
+                        SupplierUtils.of(getSnackbarManager()),
                         accessPoint);
     }
 
@@ -3522,6 +3992,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return mShouldIgnoreIntent;
     }
 
+    @Initializer
     @Override
     protected TabModelOrchestrator createTabModelOrchestrator() {
         boolean tabMergingEnabled =
@@ -3530,12 +4001,16 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 new TabbedModeTabModelOrchestrator(
                         tabMergingEnabled,
                         getLifecycleDispatcher(),
-                        CipherLazyHolder.sCipherInstance);
+                        CipherLazyHolder.sCipherInstance,
+                        () -> mIsRecreating,
+                        isFromRecreating(),
+                        getDeferredStartupPostedSupplier());
         mTabModelStartupInfoSupplier = ObservableSuppliers.createMonotonic();
         mTabModelOrchestrator.setStartupInfoObservableSupplier(mTabModelStartupInfoSupplier);
         return mTabModelOrchestrator;
     }
 
+    @Initializer
     @Override
     protected void createTabModels() {
         assert mTabModelSelector == null;
@@ -3562,16 +4037,17 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         mNextTabPolicySupplier = new ChromeNextTabPolicySupplier(mLayoutStateProviderSupplier);
 
+        var modalDialogManager = assertNonNull(getModalDialogManager());
         boolean tabModelWasCreated =
                 mTabModelOrchestrator.createTabModels(
                         this,
-                        getModalDialogManager(),
+                        modalDialogManager,
                         getProfileProviderSupplier(),
                         this,
                         mNextTabPolicySupplier,
-                        mMultiInstanceManager,
                         mMismatchedIndicesHandler,
-                        mWindowId);
+                        mWindowId,
+                        mSupportedProfileType);
         if (!tabModelWasCreated) {
             finishAndRemoveTask();
             return;
@@ -3580,11 +4056,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         if (mMultiInstanceManager != null) {
             int assignedIndex = TabWindowManagerSingleton.getInstance().getIdForWindow(this);
             int taskId = ApplicationStatus.getTaskId(this);
-            mMultiInstanceManager.initialize(
-                    assignedIndex,
-                    taskId,
-                    mSupportedProfileType,
-                    getWindowAndroid().getUnownedUserDataHost());
+            mMultiInstanceManager.initialize(assignedIndex, taskId, mSupportedProfileType);
         }
 
         mTabModelSelector = assertNonNull(mTabModelOrchestrator.getTabModelSelector());
@@ -3599,7 +4071,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 };
         mTabModelSelector.addObserver(mTabModelSelectorObserver);
 
-        mTabModelSelectorTabObserver =
+        mNavigationFinishedObserver =
                 new TabModelSelectorTabObserver(mTabModelSelector) {
                     @Override
                     public void onDidFinishNavigationInPrimaryMainFrame(
@@ -3607,22 +4079,19 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         if (!navigation.hasCommitted()) return;
 
                         // Show the sync error message even if the navigation happened on incognito.
-                        Profile profile = mTabModelProfileSupplier.get().getOriginalProfile();
+                        Profile profile = getOriginalProfile();
 
                         try (TraceEvent e =
                                 TraceEvent.scoped("CheckSyncErrorOnDidFinishNavigation")) {
-                            SyncErrorMessage.maybeShowMessageUi(getWindowAndroid(), profile);
-                        }
-                        try (TraceEvent te = TraceEvent.scoped("updateActiveWebContents")) {
-                            SendTabToSelfAndroidBridge.updateActiveWebContents(
-                                    tab.getWebContents());
+                            var windowAndroid = assertNonNull(getWindowAndroid());
+                            SyncErrorMessage.maybeShowMessageUi(windowAndroid, profile);
                         }
                     }
                 };
         if (startIncognito) mTabModelSelector.selectModel(true);
     }
 
-    public TabModelSelectorObserver getTabModelSelectorObserverForTesting() {
+    public @Nullable TabModelSelectorObserver getTabModelSelectorObserverForTesting() {
         return mTabModelSelectorObserver;
     }
 
@@ -3640,44 +4109,39 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     }
 
     @Override
-    public boolean shouldDisableVerticalScrollbar() {
-        // The vertical scrollbar causes buttons at the edge of the app menu to not receive any
-        // hover effects.
-        return AccessibilityFeatureMap.sAndroidZoomIndicator.isEnabled();
-    }
-
-    @Override
     public AppMenuPropertiesDelegate createAppMenuPropertiesDelegate() {
+        var toolbarManager = assertNonNull(getToolbarManager());
+        var modalDialogManager = assertNonNull(getModalDialogManager());
         return new TabbedAppMenuPropertiesDelegate(
                 this,
                 getActivityTabProvider(),
                 getMultiWindowModeStateDispatcher(),
                 getTabModelSelector(),
-                getToolbarManager(),
+                toolbarManager,
                 getWindow().getDecorView(),
                 this,
                 mLayoutStateProviderSupplier,
                 mBookmarkModelSupplier,
-                () -> {
-                    Profile originalProfile =
-                            getProfileProviderSupplier().get().getOriginalProfile();
-                    getTabCreator(/* incognito= */ false)
-                            .launchUrl(
-                                    NewTabPageUtils.encodeNtpUrl(
-                                            originalProfile, NewTabPageLaunchOrigin.WEB_FEED),
-                                    TabLaunchType.FROM_CHROME_UI);
-                },
-                getModalDialogManager(),
+                modalDialogManager,
                 getSnackbarManager(),
                 mRootUiCoordinator.getIncognitoReauthControllerSupplier(),
                 mRootUiCoordinator.getReadAloudControllerSupplier(),
                 mRootUiCoordinator.getPageZoomManager(),
-                mRootUiCoordinator.getOpenInAppMenuItemProvider());
+                mHubManagerSupplier,
+                mRootUiCoordinator.getOpenInAppMenuItemProvider(),
+                () -> mRecentlyClosedEntriesManager,
+                ((TabbedRootUiCoordinator) mRootUiCoordinator).getSideUiStateProviderSupplier(),
+                getXrSpaceModeObservableSupplier(),
+                ((TabbedRootUiCoordinator) mRootUiCoordinator).canActivateTabLayoutToggleMenu());
     }
 
     private TabDelegateFactory getTabDelegateFactory() {
         if (mTabDelegateFactory == null) {
-            assert getStartupMetricsTracker() != null;
+            var startupMetricsTracker = assertNonNull(getStartupMetricsTracker());
+            var windowAndroid = assertNonNull(getWindowAndroid());
+            var bottomSheetController =
+                    assertNonNull(mRootUiCoordinator.getBottomSheetController());
+            var toolbarManager = assertNonNull(getToolbarManager());
             mRecentlyClosedEntriesManager =
                     RecentlyClosedEntriesManagerTrackerFactory.getInstance()
                             .obtainManager(mMultiInstanceManager, mTabModelSelector);
@@ -3688,12 +4152,12 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                             getShareDelegateSupplier(),
                             mRootUiCoordinator.getEphemeralTabCoordinatorSupplier(),
                             ((TabbedRootUiCoordinator) mRootUiCoordinator)::onContextMenuCopyLink,
-                            mRootUiCoordinator.getBottomSheetController(),
+                            bottomSheetController,
                             /* chromeActivityNativeDelegate= */ this,
                             getBrowserControlsManager(),
                             getFullscreenManager(),
                             /* tabCreatorManager= */ this,
-                            getTabModelSelectorSupplier(),
+                            getTabModelSelectorSupplier().asNonNull(),
                             getCompositorViewHolderSupplier(),
                             getModalDialogManagerSupplier().asNonNull(),
                             this::getSnackbarManager,
@@ -3701,18 +4165,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                             getBrowserControlsManager(),
                             getActivityTabProvider(),
                             getLifecycleDispatcher(),
-                            getWindowAndroid(),
-                            getToolbarManager()::getToolbar,
+                            windowAndroid,
+                            toolbarManager::getToolbar,
                             mHomeSurfaceTracker,
-                            getTabContentManagerSupplier(),
-                            getToolbarManager().getTabStripHeightSupplier(),
+                            toolbarManager.getTabStripHeightSupplier(),
                             mModuleRegistrySupplier,
                             mEdgeToEdgeControllerSupplier,
                             mTransitiveTopInsetProvider,
-                            getStartupMetricsTracker(),
+                            ((TabbedRootUiCoordinator) mRootUiCoordinator)
+                                    .getSideUiStateProviderSupplier(),
+                            startupMetricsTracker,
                             mRootUiCoordinator.getExclusiveAccessManager(),
                             mBackPressManager,
-                            mMultiInstanceManager,
                             mRecentlyClosedEntriesManager);
         }
         return mTabDelegateFactory;
@@ -3737,11 +4201,12 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
      */
     private ChromeTabCreator createTabCreator(boolean isIncognito, boolean useRedirectTabCreator) {
         Activity activity = this;
-        WindowAndroid windowAndroid = getWindowAndroid();
+        WindowAndroid windowAndroid = assertNonNull(getWindowAndroid());
         Supplier<TabDelegateFactory> tabDelegateFactorySupplier = this::getTabDelegateFactory;
         OneshotSupplier<ProfileProvider> profileProviderSupplier = getProfileProviderSupplier();
         AsyncTabParamsManager asyncTabParamsManager = AsyncTabParamsManagerSingleton.getInstance();
-        Supplier<TabModelSelector> tabModelSelectorSupplier = getTabModelSelectorSupplier();
+        Supplier<@Nullable TabModelSelector> tabModelSelectorSupplier =
+                getTabModelSelectorSupplier();
         Supplier<@Nullable CompositorViewHolder> compositorViewHolderSupplier =
                 getCompositorViewHolderSupplier();
 
@@ -3780,10 +4245,12 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
 
         Activity activity = ChromeTabbedActivity.this;
-        Profile profile = mTabModelProfileSupplier.get();
-        MessageDispatcher messageDispatcher = MessageDispatcherProvider.from(getWindowAndroid());
+        Profile profile = assertNonNull(mTabModelProfileSupplier.get());
+        var windowAndroid = assertNonNull(getWindowAndroid());
+        MessageDispatcher messageDispatcher =
+                assertNonNull(MessageDispatcherProvider.from(windowAndroid));
 
-        LauncherShortcutActivity.updateIncognitoShortcut(activity, profile);
+        LauncherShortcutActivity.updateDynamicLauncherShortcuts(profile);
 
         ChromeSurveyController.initialize(
                 mTabModelSelector, getLifecycleDispatcher(), activity, messageDispatcher, profile);
@@ -3791,13 +4258,15 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         SigninSurveyController.initialize(
                 profile, mTabModelSelector, getLifecycleDispatcher(), activity, messageDispatcher);
 
-        Profile originalProfile = getProfileProviderSupplier().get().getOriginalProfile();
+        Profile originalProfile = getOriginalProfile();
         TabWindowManagerSingleton.getInstance()
                 .keepAllTabModelsLoaded(
-                        mMultiInstanceManager, originalProfile, getTabModelSelector());
+                        MultiWindowUtils.getUsableInstanceIds(PersistedInstanceType.ANY),
+                        originalProfile,
+                        getTabModelSelector());
 
-        VersioningMessageBanner.maybeShow(
-                activity, messageDispatcher, getModalDialogManager(), profile);
+        var modalDialogManager = assertNonNull(getModalDialogManager());
+        VersioningMessageBanner.maybeShow(activity, messageDispatcher, modalDialogManager, profile);
 
         if (mAuxiliarySearchController != null) {
             mAuxiliarySearchController.onDeferredStartup();
@@ -3814,12 +4283,60 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         if (NtpCustomizationUtils.isNtpThemeCustomizationEnabled()) {
             NtpThemeDailyRefreshManager.getInstance()
                     .maybeSaveDailyRefreshAndReset(
+                            this,
                             ((TabbedRootUiCoordinator) mRootUiCoordinator)
                                     ::onDailyRefreshThemeCollectionApplied);
         }
 
-        TipsUtils.performNotificationSchedulerSteps(
-                getProfileProviderSupplier(), getWindowAndroid());
+        TipsUtils.scheduleOrCancelTipsNotification(getProfileProviderSupplier(), windowAndroid);
+
+        if (ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
+            if (FindsFeatures.sChromeFinds.isEnabled()) {
+                initFindsManager(originalProfile);
+            }
+            if (ChromeFeatureList.isEnabled(ChromeFeatureList.GROUP_SUGGESTION_SERVICE)) {
+                initGroupSuggestionsPromotionCoordinator();
+            }
+        }
+    }
+
+    private void initGroupSuggestionsPromotionCoordinator() {
+        if (mGroupSuggestionsPromotionCoordinator != null) return;
+        TabModel regularModel = mTabModelSelector.getModel(/* incognito= */ false);
+        if (regularModel instanceof StubTabModel) return;
+        if (ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
+                ChromeFeatureList.GROUP_SUGGESTION_SERVICE,
+                GroupSuggestionsPromotionCoordinator.CREATE_SUGGESTIONS_PROMOTION_UI_PARAM,
+                /* defaultValue= */ false)) {
+            mGroupSuggestionsPromotionCoordinator =
+                    new GroupSuggestionsPromotionCoordinator(
+                            this,
+                            assertNonNull(mRootUiCoordinator.getBottomSheetController()),
+                            regularModel);
+        }
+    }
+
+    /**
+     * Creates the {@link FindsManager}, which observes the {@link FindsService} and shows the opt
+     * in UI when its criteria are fulfilled.
+     *
+     * @param originalProfile The original (never off-the-record) profile. {@link FindsManager}
+     *     keeps it for pref writes, which must not land on the incognito overlay, and an
+     *     off-the-record profile is destroyed with the last incognito tab.
+     */
+    private void initFindsManager(Profile originalProfile) {
+        assert !originalProfile.isOffTheRecord();
+        if (mFindsManager != null) return;
+        FindsService findsService = FindsService.getForProfile(originalProfile);
+        if (findsService != null) {
+            mFindsManager =
+                    new FindsManager(
+                            this,
+                            originalProfile,
+                            assertNonNull(mRootUiCoordinator.getBottomSheetController()),
+                            getSnackbarManager(),
+                            findsService);
+        }
     }
 
     @Override
@@ -3845,7 +4362,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     @Override
     protected boolean isStartedUpCorrectly(Intent intent) {
         mWindowId = 0;
-        mInstanceAllocationType = InstanceAllocationType.DEFAULT;
         PersistableBundle persistentState = getPersistentInstanceState();
         Bundle savedInstanceState = getSavedInstanceState();
         int windowId = getExtraWindowIdFromIntent(intent);
@@ -3860,7 +4376,17 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                     NewWindowAppSource.NUM_ENTRIES);
         }
 
-        if (persistentState != null && persistentState.containsKey(WINDOW_INDEX)) {
+        // For persistentState, also verify that a valid profile type exists for this window
+        // in protobuf. This handles cases where instance data was deleted in protobuf, but
+        // leaving stale data in the persistent state (in which case we should not load data
+        // from  persistentState, but go into `else` clause to open a new window instead).
+        // `savedInstanceState` doesn't need this, since it would be cleared when activity is
+        // destroyed.
+        if (persistentState != null
+                && persistentState.containsKey(WINDOW_INDEX)
+                && MultiWindowUtils.readProfileType(
+                                persistentState.getInt(WINDOW_INDEX, INVALID_WINDOW_ID))
+                        != SupportedProfileType.UNSET) {
             mWindowId = persistentState.getInt(WINDOW_INDEX, INVALID_WINDOW_ID);
             Log.i(TAG_MULTI_INSTANCE, "Retrieved windowId from persistent state.");
             assert mWindowId != INVALID_WINDOW_ID;
@@ -3883,7 +4409,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                             preferNew,
                             mHasIncognitoExtra);
             mWindowId = instanceIdInfo.instanceId;
-            mInstanceAllocationType = instanceIdInfo.allocationType;
             mSupportedProfileType = instanceIdInfo.profileType;
             logIntentInfo(intent);
             // If a new instance ID was allocated for the newly created activity, potentially
@@ -3896,12 +4421,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
         if (mWindowId == INVALID_WINDOW_ID) {
             Log.i(TAG, "Window ID not allocated. Finishing the activity");
-            String text =
-                    getResources()
-                            .getString(
-                                    R.string.max_number_of_windows,
-                                    MultiWindowUtils.getMaxInstances());
-            Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+            MultiWindowUtils.showInstanceCreationLimitToast(this);
             recordMaxWindowLimitExceededHistogram(/* limitExceeded= */ true);
             return false;
         }
@@ -3917,10 +4437,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return super.isStartedUpCorrectly(intent);
     }
 
-    /**
-     * @return The allocated windowId of the activity for testing purposes.
-     */
-    public int getWindowIdForTesting() {
+    /** Returns the allocated windowId of the activity. */
+    public int getWindowId() {
         return mWindowId;
     }
 
@@ -4009,13 +4527,15 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     @Override
     public boolean onMenuOrKeyboardAction(
-            final int id, boolean fromMenu, @Nullable MotionEventInfo triggeringMotion) {
+            final int id,
+            boolean fromMenu,
+            @Nullable Bundle menuItemData,
+            @Nullable MotionEventInfo triggeringMotion) {
         final Tab currentTab = getActivityTab();
         boolean currentTabIsNtp = isTabNtp(currentTab);
         if (id == R.id.new_tab_menu_id) {
             if (!mTabModelSelector.isTabStateInitialized()) {
                 RecordUserAction.record("MobileMenuNewTab.BeforeTabRestore");
-                if (!ChromeFeatureList.sTabModelInitFixes.isEnabled()) return false;
             }
 
             getTabModelSelector().getModel(false).commitAllTabClosures();
@@ -4023,17 +4543,15 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             RecordUserAction.record("MobileNewTabOpened");
             reportNewTabShortcutUsed(false);
             if (fromMenu) RecordUserAction.record("MobileMenuNewTab.AppMenu");
-
             TabCreatorUtil.launchNtp(getTabCreator(/* incognito= */ false));
 
             mLocaleManager.showSearchEnginePromoIfNeeded(this, null);
         } else if (id == R.id.new_incognito_tab_menu_id) {
             if (!mTabModelSelector.isTabStateInitialized()) {
                 RecordUserAction.record("MobileMenuNewIncognitoTab.BeforeTabRestore");
-                if (!ChromeFeatureList.sTabModelInitFixes.isEnabled()) return false;
             }
 
-            Profile profile = mTabModelSelector.getCurrentModel().getProfile();
+            Profile profile = assertNonNull(mTabModelSelector.getCurrentModel().getProfile());
             if (IncognitoUtils.isIncognitoModeEnabled(profile)) {
                 getTabModelSelector().getModel(false).commitAllTabClosures();
                 // This action must be recorded before opening the incognito tab since UMA actions
@@ -4046,6 +4564,55 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 Tracker tracker = TrackerFactory.getTrackerForProfile(profile);
                 tracker.notifyEvent(EventConstants.APP_MENU_NEW_INCOGNITO_TAB_CLICKED);
             }
+        } else if (id == R.id.google_password_manager_menu_id) {
+            var modalDialogManager = assertNonNull(getModalDialogManager());
+            PasswordManagerLauncher.showPasswordSettings(
+                    this,
+                    getOriginalProfile(),
+                    ManagePasswordsReferrer.CHROME_SETTINGS,
+                    modalDialogManager,
+                    /* managePasskeys= */ false);
+            RecordUserAction.record("MobileMenuGooglePasswordManager");
+            return true;
+        } else if (id == R.id.payment_methods_menu_id) {
+            SettingsNavigationHelper.showAutofillCreditCardSettings(this);
+            RecordUserAction.record("MobileMenuPaymentMethods");
+            return true;
+        } else if (id == R.id.addresses_and_more_menu_id) {
+            SettingsNavigationHelper.showAutofillProfileSettings(this);
+            RecordUserAction.record("MobileMenuAddressesAndMore");
+            return true;
+        } else if (id == R.id.copy_link_menu_id) {
+            assert currentTab != null;
+            Clipboard.getInstance()
+                    .setText(
+                            currentTab.getTitle(),
+                            currentTab.getUrl().getSpec(),
+                            /* notifyOnSuccess= */ true);
+            RecordUserAction.record("MobileMenuCopyLink");
+            return true;
+        } else if (id == R.id.send_to_devices_menu_id) {
+            assert currentTab != null;
+            ShareDelegate shareDelegate = getShareDelegateSupplier().get();
+            if (shareDelegate != null) {
+                shareDelegate.sendTabToSelf(currentTab);
+                RecordUserAction.record("MobileMenuSendToDevices");
+                return true;
+            }
+            return false;
+        } else if (id == R.id.qr_code_menu_id) {
+            assert currentTab != null;
+            var windowAndroid = assertNonNull(getWindowAndroid());
+            QrCodeCoordinator qrCodeCoordinator =
+                    new QrCodeCoordinator(this, currentTab.getUrl().getSpec(), windowAndroid);
+            qrCodeCoordinator.show();
+            RecordUserAction.record("MobileMenuQRCode");
+            return true;
+        } else if (id == R.id.name_window_menu_id) {
+            assert mMultiInstanceManager != null;
+            mMultiInstanceManager.showNameWindowDialog(NameWindowDialogSource.APP_MENU);
+            RecordUserAction.record("MobileMenuNameWindow");
+            return true;
         } else if (id == R.id.add_to_group_menu_id
                 || id == R.id.add_tab_to_group_menu_id
                 || id == R.id.add_tab_to_new_group_menu_id) {
@@ -4053,36 +4620,82 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 RecordUserAction.record("MobileMenuAddAnyGroup.BeforeTabRestore");
                 return false;
             }
+            if (currentTab == null) return true;
 
-            Profile profile = mTabModelProfileSupplier.get();
-            TabGroupModelFilter filter = mTabModelSelector.getCurrentTabGroupModelFilter();
+            Profile profile = assertNonNull(mTabModelProfileSupplier.get());
             if (id == R.id.add_to_group_menu_id) {
                 TrackerFactory.getTrackerForProfile(profile)
                         .notifyEvent("menu_add_to_group_clicked");
-                if (filter.getTabGroupCount() == 0) {
-                    RecordUserAction.record("MobileMenuAddToNewGroup");
-                } else {
-                    RecordUserAction.record("MobileMenuAddToGroup");
-                }
             }
 
-            new TabGroupMenuActionHandler(
-                            this,
-                            filter,
-                            mRootUiCoordinator.getBottomSheetController(),
-                            getModalDialogManager(),
-                            profile)
-                    .handleAddToGroupAction(currentTab);
+            boolean existingGroupsPresent =
+                    createTabGroupMenuActionHandler().handleAddToGroupAction(currentTab);
+            if (id == R.id.add_to_group_menu_id) {
+                RecordUserAction.record(
+                        existingGroupsPresent ? "MobileMenuAddToGroup" : "MobileMenuAddToNewGroup");
+            }
+        } else if (id == R.id.add_to_existing_group_menu_item_id) {
+            if (!mTabModelSelector.isTabStateInitialized() || currentTab == null) {
+                return false;
+            }
+
+            assert menuItemData != null;
+            boolean hasLocalGroupId =
+                    menuItemData.containsKey(AppMenuPropertiesDelegateImpl.TAB_GROUP_ID_BUNDLE_KEY);
+            boolean hasSyncGroupId =
+                    menuItemData.containsKey(
+                            AppMenuPropertiesDelegateImpl.SYNC_GROUP_ID_BUNDLE_KEY);
+            assert hasLocalGroupId || hasSyncGroupId;
+
+            Bundle groupBundle =
+                    menuItemData.getBundle(AppMenuPropertiesDelegateImpl.TAB_GROUP_ID_BUNDLE_KEY);
+            Token groupId = Token.maybeCreateFromBundle(groupBundle);
+            String syncGroupId =
+                    menuItemData.getString(AppMenuPropertiesDelegateImpl.SYNC_GROUP_ID_BUNDLE_KEY);
+            if (groupId == null && syncGroupId == null) {
+                return false;
+            }
+
+            return createTabGroupMenuActionHandler()
+                    .handleAddToExistingGroupAction(currentTab, groupId, syncGroupId);
+        } else if (id == R.id.tab_group_open_group_menu_id
+                || id == R.id.tab_group_open_in_new_window_menu_id
+                || id == R.id.tab_group_delete_group_menu_id) {
+            if (menuItemData == null) {
+                return false;
+            }
+            if (!ChromeFeatureList.sTabGroupActionsSubmenus.isEnabled()
+                    || !mTabModelSelector.isTabStateInitialized()) {
+                return false;
+            }
+
+            Bundle groupBundle =
+                    menuItemData.getBundle(AppMenuPropertiesDelegateImpl.TAB_GROUP_ID_BUNDLE_KEY);
+            Token groupId = Token.maybeCreateFromBundle(groupBundle);
+            String syncGroupId =
+                    menuItemData.getString(AppMenuPropertiesDelegateImpl.SYNC_GROUP_ID_BUNDLE_KEY);
+
+            TabGroupMenuActionHandler handler = createTabGroupMenuActionHandler();
+            if (id == R.id.tab_group_open_group_menu_id) {
+                return handler.handleOpenGroupAction(syncGroupId);
+            } else if (id == R.id.tab_group_open_in_new_window_menu_id) {
+                return handler.handleOpenGroupInNewWindowAction(
+                        groupId, syncGroupId, mMultiInstanceManager);
+            } else {
+                return handler.handleDeleteGroupAction(groupId, syncGroupId);
+            }
+        } else if (id == R.id.create_new_tab_group_menu_id) {
+            RecordUserAction.record("MobileMenuCreateTabGroup");
+            return handleCreateNewTabGroupAction(currentTab);
         } else if (id == R.id.all_bookmarks_menu_id) {
             assumeNonNull(getCompositorViewHolderSupplier().get())
                     .hideKeyboard(
                             () -> {
-                                mBookmarkManagerOpenerSupplier
-                                        .get()
-                                        .showBookmarkManager(
-                                                ChromeTabbedActivity.this,
-                                                currentTab,
-                                                getCurrentTabModel().getProfile());
+                                var bookmarkManagerOpener =
+                                        assumeNonNull(mBookmarkManagerOpenerSupplier.get());
+                                var profile = assertNonNull(getCurrentTabModel().getProfile());
+                                bookmarkManagerOpener.showBookmarkManager(
+                                        ChromeTabbedActivity.this, currentTab, profile);
                             });
             if (currentTabIsNtp) {
                 NewTabPageUma.recordAction(NewTabPageUma.ACTION_OPENED_BOOKMARKS_MANAGER);
@@ -4096,9 +4709,25 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             RecordHistogram.recordEnumeratedHistogram(
                     "Bookmarks.OpenBookmarkManager.PerProfileType",
                     type,
-                    BrowserProfileType.MAX_VALUE);
+                    BrowserProfileType.MAX_VALUE + 1);
 
             RecordUserAction.record("MobileMenuAllBookmarks");
+        } else if (id == R.id.show_reading_list_menu_id) {
+            assumeNonNull(getCompositorViewHolderSupplier().get())
+                    .hideKeyboard(
+                            () -> {
+                                BookmarkModel bookmarkModel = mBookmarkModelSupplier.get();
+                                BookmarkId folderId =
+                                        bookmarkModel != null
+                                                ? bookmarkModel.getDefaultReadingListFolder()
+                                                : null;
+                                var bookmarkManagerOpener =
+                                        assumeNonNull(mBookmarkManagerOpenerSupplier.get());
+                                var profile = assertNonNull(getCurrentTabModel().getProfile());
+                                bookmarkManagerOpener.showBookmarkManager(
+                                        ChromeTabbedActivity.this, currentTab, profile, folderId);
+                            });
+            RecordUserAction.record("MobileMenuShowReadingList");
         } else if (id == R.id.recent_tabs_menu_id) {
             LoadUrlParams params =
                     new LoadUrlParams(UrlConstants.RECENT_TABS_URL, PageTransition.AUTO_BOOKMARK);
@@ -4107,79 +4736,184 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                     .createNewTab(params, TabLaunchType.FROM_CHROME_UI, currentTab);
 
             if (isInOverviewMode) {
-                mLayoutManager.showLayout(LayoutType.BROWSING, true);
+                assumeNonNull(mLayoutManager).showLayout(LayoutType.BROWSING, true);
             }
 
             if (currentTabIsNtp) {
                 NewTabPageUma.recordAction(NewTabPageUma.ACTION_OPENED_RECENT_TABS_MANAGER);
             }
             RecordUserAction.record("MobileMenuRecentTabs");
-        } else if (id == R.id.extensions_menu_id) {
+            if (MultiWindowUtils.getInstanceCount(PersistedInstanceType.INACTIVE) > 0) {
+                var profile = assertNonNull(getCurrentTabModel().getProfile());
+                TrackerFactory.getTrackerForProfile(profile)
+                        .notifyEvent(EventConstants.RECENT_TABS_USED_WITH_CLOSED_WINDOWS);
+            }
+        } else if (id == R.id.recent_entry_tab_menu_item) {
+            assert menuItemData != null;
+            assert menuItemData.get(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_SESSION_ID_BUNDLE_KEY)
+                    != null;
+
+            int sessionId =
+                    menuItemData.getInt(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_SESSION_ID_BUNDLE_KEY);
+            assumeNonNull(mRecentlyClosedEntriesManager);
+            var entry =
+                    mRecentlyClosedEntriesManager.findRecentlyClosedEntry(
+                            sessionId, /* isInstanceId= */ false);
+            if (entry != null && entry instanceof RecentlyClosedTab) {
+                mRecentlyClosedEntriesManager.openRecentlyClosedTab(
+                        (RecentlyClosedTab) entry, WindowOpenDisposition.NEW_FOREGROUND_TAB);
+                RecordUserAction.record("MobileMenuRecentEntry");
+            }
+        } else if (id == R.id.recent_entry_foreign_tab_menu_item) {
+            assert menuItemData != null;
+            assert menuItemData.get(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_SESSION_TAG_BUNDLE_KEY)
+                    != null;
+            assert menuItemData.get(AppMenuPropertiesDelegateImpl.RECENT_ENTRY_TAB_ID_BUNDLE_KEY)
+                    != null;
+
+            String sessionTag =
+                    assertNonNull(
+                            menuItemData.getString(
+                                    AppMenuPropertiesDelegateImpl
+                                            .RECENT_ENTRY_SESSION_TAG_BUNDLE_KEY));
+            int tabId =
+                    menuItemData.getInt(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_TAB_ID_BUNDLE_KEY);
+
+            openForeignSessionTab(sessionTag, tabId);
+            RecordUserAction.record("MobileMenuRecentEntry");
+        } else if (id == R.id.recent_entry_window_tab_menu_item) {
+            assert menuItemData != null;
+            assert menuItemData.get(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_SESSION_ID_BUNDLE_KEY)
+                    != null;
+            assert menuItemData.containsKey(
+                    AppMenuPropertiesDelegateImpl.RECENT_ENTRY_INSTANCE_ID_BUNDLE_KEY);
+
+            int sessionId =
+                    menuItemData.getInt(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_SESSION_ID_BUNDLE_KEY);
+            int windowId =
+                    menuItemData.getInt(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_INSTANCE_ID_BUNDLE_KEY);
+            if (restoreTabFromClosedWindow(windowId, sessionId)) {
+                RecordUserAction.record("MobileMenuRecentEntry");
+            }
+        } else if (id == R.id.recent_entry_group_menu_item) {
+            assert menuItemData != null;
+            assert menuItemData.get(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_SESSION_ID_BUNDLE_KEY)
+                    != null;
+
+            int sessionId =
+                    menuItemData.getInt(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_SESSION_ID_BUNDLE_KEY);
+            assumeNonNull(mRecentlyClosedEntriesManager);
+            var entry =
+                    mRecentlyClosedEntriesManager.findRecentlyClosedEntry(
+                            sessionId, /* isInstanceId= */ false);
+            if (entry != null && entry instanceof RecentlyClosedGroup) {
+                mRecentlyClosedEntriesManager.openRecentlyClosedEntry(entry);
+                RecordUserAction.record("MobileMenuRecentEntry");
+            }
+        } else if (id == R.id.recent_entry_window_menu_item) {
+            assert menuItemData != null
+                    && menuItemData.get(
+                                    AppMenuPropertiesDelegateImpl
+                                            .RECENT_ENTRY_INSTANCE_ID_BUNDLE_KEY)
+                            != null;
+            int instanceId =
+                    menuItemData.getInt(
+                            AppMenuPropertiesDelegateImpl.RECENT_ENTRY_INSTANCE_ID_BUNDLE_KEY);
+            assumeNonNull(mRecentlyClosedEntriesManager);
+            var entry =
+                    mRecentlyClosedEntriesManager.findRecentlyClosedEntry(
+                            instanceId, /* isInstanceId= */ true);
+            if (entry != null) {
+                assert entry instanceof RecentlyClosedWindow;
+                mRecentlyClosedEntriesManager.openRecentlyClosedEntry(entry);
+                RecordUserAction.record("MobileMenuRecentEntry");
+            }
+        } else if (id == R.id.extensions_menu_menu_id) {
+            ExtensionsToolbarCoordinator coordinator =
+                    assumeNonNull(getToolbarManager()).getExtensionsToolbarCoordinator();
+            assumeNonNull(coordinator);
+            coordinator.showExtensionsMenu();
+            RecordUserAction.record("MobileMenuExtensionsMenu");
+        } else if (id == R.id.manage_extensions_menu_id) {
             LoadUrlParams params =
                     new LoadUrlParams(
                             UrlConstants.CHROME_EXTENSIONS_URL, PageTransition.AUTO_TOPLEVEL);
-            if (currentTab == null) {
-                getTabCreator(getCurrentTabModel().isIncognito())
-                        .createNewTab(params, TabLaunchType.FROM_CHROME_UI, /* parent= */ null);
-            } else {
-                currentTab.loadUrl(params);
+            getTabCreator(/* incognito= */ false)
+                    .createNewTab(
+                            params,
+                            TabLaunchType.FROM_CHROME_UI,
+                            getCurrentTabModel().isIncognito() ? null : currentTab);
+            RecordUserAction.record("MobileMenuManageExtensions");
+            Profile profile = mTabModelProfileSupplier.get();
+            if (profile != null) {
+                TrackerFactory.getTrackerForProfile(profile)
+                        .notifyEvent(EventConstants.EXTENSIONS_ROW_IN_APP_MENU_CLICKED);
             }
-            RecordUserAction.record("MobileMenuExtensions");
         } else if (id == R.id.extensions_webstore_menu_id) {
             LoadUrlParams params =
                     new LoadUrlParams(
                             UrlConstants.CHROME_WEBSTORE_URL, PageTransition.AUTO_TOPLEVEL);
-            if (currentTab == null) {
-                getTabCreator(getCurrentTabModel().isIncognito())
-                        .createNewTab(params, TabLaunchType.FROM_CHROME_UI, /* parent= */ null);
-            } else {
-                currentTab.loadUrl(params);
-            }
+            getTabCreator(getCurrentTabModel().isIncognito())
+                    .createNewTab(params, TabLaunchType.FROM_CHROME_UI, currentTab);
             RecordUserAction.record("MobileMenuChromeWebstore");
-        } else if (id == R.id.close_tab) {
-            // TODO(crbug.com/375468032): use triggeringMotion to decide
-            // TabClosureParams.allowUndo.
-            getCurrentTabModel()
-                    .getTabRemover()
-                    .closeTabs(
-                            TabClosureParams.closeTab(currentTab).build(), /* allowDialog= */ true);
-            RecordUserAction.record("MobileTabClosed");
         } else if (id == R.id.close_all_tabs_menu_id) {
             boolean allowUndo = TabClosureParamsUtils.shouldAllowUndo(triggeringMotion);
 
             // Close both incognito and normal tabs.
-            TabModelSelector tabModelSelector = getTabModelSelectorSupplier().get();
-            Runnable closeAllTabsRunnable =
-                    CloseAllTabsHelper.buildCloseAllTabsRunnable(
-                            tabModelSelector, /* isIncognitoOnly= */ false, allowUndo);
+            TabModelSelector tabModelSelector = assertNonNull(getTabModelSelectorSupplier().get());
+            Callback<Boolean> closeAllTabsCallback =
+                    CloseAllTabsHelper.buildCloseAllTabsCallback(
+                            tabModelSelector,
+                            () ->
+                                    ArchivedTabModelOrchestrator.unarchiveTabsAndGetUndoRunnable(
+                                            tabModelSelector),
+                            allowUndo);
             CloseAllTabsDialog.show(
-                    this, getModalDialogManagerSupplier(), tabModelSelector, closeAllTabsRunnable);
+                    this,
+                    getModalDialogManagerSupplier().asNonNull(),
+                    tabModelSelector,
+                    closeAllTabsCallback,
+                    /* isIncognitoOnly= */ false);
             RecordUserAction.record("MobileMenuCloseAllTabs");
         } else if (id == R.id.close_all_incognito_tabs_menu_id) {
             boolean allowUndo = TabClosureParamsUtils.shouldAllowUndo(triggeringMotion);
 
             // Close only incognito tabs
-            TabModelSelector tabModelSelector = getTabModelSelectorSupplier().get();
-            Runnable closeAllTabsRunnable =
-                    CloseAllTabsHelper.buildCloseAllTabsRunnable(
-                            tabModelSelector, /* isIncognitoOnly= */ true, allowUndo);
+            TabModelSelector tabModelSelector = assertNonNull(getTabModelSelectorSupplier().get());
+            Callback<Boolean> closeAllTabsCallback =
+                    CloseAllTabsHelper.buildCloseAllIncognitoTabsCallback(
+                            tabModelSelector, allowUndo);
             CloseAllTabsDialog.show(
-                    this, getModalDialogManagerSupplier(), tabModelSelector, closeAllTabsRunnable);
+                    this,
+                    getModalDialogManagerSupplier().asNonNull(),
+                    tabModelSelector,
+                    closeAllTabsCallback,
+                    /* isIncognitoOnly= */ true);
             RecordUserAction.record("MobileMenuCloseAllIncognitoTabs");
         } else if (id == R.id.focus_url_bar) {
             boolean isUrlBarVisible =
                     !isInOverviewMode() && (!isTablet() || getCurrentTabModel().getCount() != 0);
             if (isUrlBarVisible) {
-                getToolbarManager()
-                        .setUrlBarFocus(true, OmniboxFocusReason.MENU_OR_KEYBOARD_ACTION);
+                assumeNonNull(getToolbarManager())
+                        .focusAndSelectAllUrlBarText(OmniboxFocusReason.MENU_OR_KEYBOARD_ACTION);
             }
         } else if (id == R.id.focus_and_clear_url_bar) {
             boolean isUrlBarVisible =
                     !isInOverviewMode() && (!isTablet() || getCurrentTabModel().getCount() != 0);
             if (isUrlBarVisible) {
-                getToolbarManager()
-                        .setUrlBarFocusAndText(
-                                true, OmniboxFocusReason.MENU_OR_KEYBOARD_ACTION, "");
+                assumeNonNull(getToolbarManager())
+                        .beginFuseboxInput(
+                                new AutocompleteInput(OmniboxFocusReason.MENU_OR_KEYBOARD_ACTION)
+                                        .setUserText(""));
             }
         } else if (id == R.id.downloads_menu_id) {
             OtrProfileId otrProfileId = null;
@@ -4195,13 +4929,14 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         } else if (id == R.id.open_recently_closed_tab) {
             TabModel currentModel = mTabModelSelector.getCurrentModel();
             if (!currentModel.isIncognito()) {
+                assumeNonNull(mRecentlyClosedEntriesManager);
                 mRecentlyClosedEntriesManager.openMostRecentlyClosedEntry(
                         fromMenu ? NewWindowAppSource.MENU : NewWindowAppSource.KEYBOARD_SHORTCUT);
             }
             RecordUserAction.record("MobileTabClosedUndoShortCut");
         } else if (id == R.id.quick_delete_menu_id) {
             if (mTabModelSelector.getCurrentModel().isIncognito()) return false;
-            if (getLayoutManager().getActiveLayoutType() == LayoutType.TAB_SWITCHER) {
+            if (getLayoutManager().getActiveLayoutType() == LayoutType.HUB) {
                 QuickDeleteMetricsDelegate.recordHistogram(
                         QuickDeleteMetricsDelegate.QuickDeleteAction
                                 .TAB_SWITCHER_MENU_ITEM_CLICKED);
@@ -4210,82 +4945,264 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         QuickDeleteMetricsDelegate.QuickDeleteAction.MENU_ITEM_CLICKED);
             }
 
-            getQuickDeleteController().showDialog();
+            createQuickDeleteController().showDialog();
         } else if (id == R.id.ntp_customization_id) {
-            Supplier<@Nullable Profile> profileSupplier =
-                    () -> {
-                        var profileProvider = getProfileProviderSupplier().get();
-                        return profileProvider != null
-                                ? profileProvider.getOriginalProfile()
-                                : null;
-                    };
-            NtpCustomizationCoordinatorFactory.getInstance()
-                    .create(
-                            this,
-                            mRootUiCoordinator.getBottomSheetController(),
-                            profileSupplier,
-                            NtpCustomizationCoordinator.BottomSheetType.MAIN,
-                            getWindowAndroid(),
-                            mModuleRegistrySupplier.get())
-                    .showBottomSheet();
-            NtpCustomizationMetricsUtils.recordOpenBottomSheetEntry(
-                    NtpCustomizationCoordinator.EntryPointType.MAIN_MENU);
-            RecordUserAction.record("MobileMenuNtpCustomization");
+            openCustomizeChrome();
         } else if (id == R.id.menu_item_content_filter_help_center_id) {
+            assumeNonNull(currentTab);
             currentTab.loadUrl(
                     new LoadUrlParams(
                             SupervisedUserConstants.DEVICE_FILTERS_HELP_CENTER_URL,
                             PageTransition.AUTO_TOPLEVEL));
         } else if (id == R.id.listen_to_feed_id) {
+            assumeNonNull(currentTab);
             if (currentTab.getNativePage() instanceof NewTabPage newTabPage) {
                 newTabPage.listenToFeed(mRootUiCoordinator.getReadAloudControllerSupplier());
                 RecordUserAction.record("MobileMenuListenToFeed");
             }
+        } else if (id == R.id.select_next_tab) {
+            TabModel currentTabModel = getCurrentTabModel();
+            int tabCount = currentTabModel.getCount();
+            if (tabCount > 1) {
+                TabModelUtils.setIndex(currentTabModel, (currentTabModel.index() + 1) % tabCount);
+            }
+        } else if (id == R.id.select_previous_tab) {
+            TabModel currentTabModel = getCurrentTabModel();
+            int tabCount = currentTabModel.getCount();
+            if (tabCount > 1) {
+                TabModelUtils.setIndex(
+                        currentTabModel, (currentTabModel.index() + tabCount - 1) % tabCount);
+            }
+        } else if (id == R.id.select_tab_0
+                || id == R.id.select_tab_1
+                || id == R.id.select_tab_2
+                || id == R.id.select_tab_3
+                || id == R.id.select_tab_4
+                || id == R.id.select_tab_5
+                || id == R.id.select_tab_6
+                || id == R.id.select_tab_7) {
+            // Note: we always expect (CTRL or ALT) + [1-9] to be a "go to tab" shortcut and return
+            // true from onMenuOrKeyboardAction, even if the tab index is out of range.
+            TabModel currentTabModel = getCurrentTabModel();
+            int targetIndex = getTabIndexForSelectTabAction(id);
+            if (targetIndex >= 0 && targetIndex < currentTabModel.getCount()) {
+                TabModelUtils.setIndex(currentTabModel, targetIndex);
+            }
+        } else if (id == R.id.select_last_tab) {
+            TabModel currentTabModel = getCurrentTabModel();
+            int tabCount = currentTabModel.getCount();
+            if (tabCount > 0) {
+                TabModelUtils.setIndex(currentTabModel, tabCount - 1);
+            }
         } else if (id == R.id.toggle_caret_browsing) {
-            if (CaretBrowsingDialog.shouldShowDialogForKeyboardShortcut(
-                    getCurrentTabModel().getProfile())) {
+            var profile = assertNonNull(getCurrentTabModel().getProfile());
+            if (CaretBrowsingDialog.shouldShowDialogForKeyboardShortcut(profile)) {
+                var modalDialogManager = assertNonNull(getModalDialogManager());
                 CaretBrowsingDialog caretDialog =
-                        new CaretBrowsingDialog(
-                                this, getModalDialogManager(), getCurrentTabModel().getProfile());
+                        new CaretBrowsingDialog(this, modalDialogManager, profile);
                 caretDialog.show();
             }
 
         } else if (id == R.id.default_browser_promo_menu_id) {
             // This menu item is not visible if Chrome is already set as default.
+            var windowAndroid = assertNonNull(getWindowAndroid());
             DefaultBrowserPromoUtils.getInstance()
                     .onMenuItemClick(
                             this,
-                            getWindowAndroid(),
+                            windowAndroid,
                             DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.APP_MENU);
             RecordUserAction.record("MobileMenuDefaultBrowserPromo");
+        } else if (id == R.id.homepage_menu_id) {
+            var tabCreatorManager = assertNonNull(getTabCreatorManagerSupplier().get());
+            HomepageManager.getInstance()
+                    .openHomepage(
+                            getActivityTab(),
+                            tabCreatorManager,
+                            getCurrentTabModel().isIncognito());
+            RecordUserAction.record("MobileMenuHomepage");
+        } else if (id == R.id.tab_search) {
+            // Trigger tab search (known as hub search on mobile).
+            mHubSearchClient.requestOmniboxForResult(
+                    mHubSearchClient
+                            .newIntentBuilder()
+                            .setPageUrl(new GURL(UrlConstantResolver.getOriginalNtpUrl()))
+                            .setIncognito(mTabModelSelector.isIncognitoSelected())
+                            .setResolutionType(ResolutionType.OPEN_IN_CHROME)
+                            .build());
+            RecordUserAction.record("MobileMenuTabSearch");
+        } else if (id == R.id.tab_search_side_ui) {
+            // Trigger the start anchored tab search side UI for Desktop.
+            if (mRootUiCoordinator != null) {
+                ((TabbedRootUiCoordinator) mRootUiCoordinator)
+                        .showTabSearchOverlay(TabSearchEntryPoint.KEYBOARD_SHORTCUT);
+            }
+        } else if (id == R.id.toggle_tab_layout_menu_id) {
+            if (fromMenu) {
+                RecordUserAction.record("MobileMenuToggleTabLayout");
+                boolean isEnabling = !VerticalTabUtils.isVerticalTabsEnabled(this);
+                VerticalTabUtils.recordLayoutToggle(
+                        this, LayoutSwitchEntryPoint.APP_MENU, isEnabling);
+            }
+            ((TabbedRootUiCoordinator) mRootUiCoordinator).toggleTabStrip();
+        } else if (id == R.id.open_file_id) {
+            Tab tab = getActivityTab();
+            if (tab != null) {
+                WindowAndroid window = tab.getWindowAndroid();
+                if (window != null && !SelectFileDialog.isSelectingFile(window)) {
+                    tab.openFile();
+                }
+            }
         } else {
-            return super.onMenuOrKeyboardAction(id, fromMenu, triggeringMotion);
+            return super.onMenuOrKeyboardAction(id, fromMenu, menuItemData, triggeringMotion);
         }
         return true;
     }
 
-    private QuickDeleteController getQuickDeleteController() {
+    private static int getTabIndexForSelectTabAction(int id) {
+        if (id == R.id.select_tab_0) return 0;
+        if (id == R.id.select_tab_1) return 1;
+        if (id == R.id.select_tab_2) return 2;
+        if (id == R.id.select_tab_3) return 3;
+        if (id == R.id.select_tab_4) return 4;
+        if (id == R.id.select_tab_5) return 5;
+        if (id == R.id.select_tab_6) return 6;
+        if (id == R.id.select_tab_7) return 7;
+        return TabList.INVALID_TAB_INDEX;
+    }
+
+    private void openForeignSessionTab(String sessionTag, int tabId) {
+        Profile profile = assertNonNull(getTabModelSelector().getCurrentModel().getProfile());
+        var activityTab = assertNonNull(getActivityTab());
+        ForeignSessionHelper helper = new ForeignSessionHelper(profile);
+        helper.openForeignSessionTab(
+                activityTab, sessionTag, tabId, WindowOpenDisposition.NEW_FOREGROUND_TAB);
+        helper.destroy();
+    }
+
+    /**
+     * Restores a single tab from a closed window by moving it to the current activity.
+     *
+     * @param windowId The instance ID of the closed window.
+     * @param sessionId The session ID of the tab to restore.
+     * @return True if the tab was successfully restored, false otherwise.
+     */
+    boolean restoreTabFromClosedWindow(int windowId, int sessionId) {
+        // TODO(crbug.com/509065811): Consider moving this to {@link TabWindowManager}.
+        TabModelSelectorImpl headlessSelector =
+                (TabModelSelectorImpl)
+                        TabWindowManagerSingleton.getInstance().getTabModelSelectorById(windowId);
+        if (headlessSelector == null) {
+            return false;
+        }
+
+        TabModel normalModel = headlessSelector.getModel(/* incognito= */ false);
+
+        Tab tab = normalModel.getTabById(sessionId);
+        if (tab == null) {
+            return false;
+        }
+        tab.addObserver(
+                new TabObserver() {
+                    @Override
+                    public void onActivityAttachmentChanged(
+                            Tab tab, @Nullable WindowAndroid window) {
+                        if (window == null) {
+                            return;
+                        }
+
+                        if (tab.getWebContents() == null) {
+                            tab.loadIfNeeded(/* forceBackingSize= */ false);
+                        }
+                        tab.removeObserver(this);
+                    }
+                });
+        headlessSelector.moveTabToWindow(tab, this, TabModel.INVALID_TAB_INDEX);
+        return true;
+    }
+
+    @VisibleForTesting
+    boolean handleCreateNewTabGroupAction(@Nullable Tab currentTab) {
+        if (!mTabModelSelector.isTabStateInitialized() || currentTab == null) {
+            return false;
+        }
+
+        TabModel tabModel = mTabModelSelector.getCurrentModel();
+        Tab tabForGroup = currentTab;
+        if (currentTab.getTabGroupId() != null) {
+            // Open a new tab if the current tab is already in a tab group.
+            Profile profile = assertNonNull(mTabModelProfileSupplier.get());
+            tabForGroup =
+                    getTabCreator(tabModel.isIncognito())
+                            .createNewTab(
+                                    new LoadUrlParams(
+                                            UrlConstantResolverFactory.getForProfile(profile)
+                                                    .getNtpUrl()),
+                                    TabLaunchType.FROM_CHROME_UI,
+                                    currentTab);
+            if (tabForGroup == null) {
+                return false;
+            }
+        }
+
+        tabModel.createSingleTabGroup(tabForGroup);
+        var groupId = tabForGroup.getTabGroupId();
+        if (groupId != null) {
+            var modalDialogManager = assertNonNull(getModalDialogManager());
+            TabGroupCreationDialogManager manager =
+                    new TabGroupCreationDialogManager(this, modalDialogManager, null);
+            manager.showDialog(groupId, tabModel);
+        }
+        return true;
+    }
+
+    private TabGroupMenuActionHandler createTabGroupMenuActionHandler() {
+        Profile profile = assertNonNull(mTabModelProfileSupplier.get());
+        var modalDialogManager = assertNonNull(getModalDialogManager());
+        var bottomSheetController = assertNonNull(mRootUiCoordinator.getBottomSheetController());
+        TabModel tabModel = mTabModelSelector.getCurrentModel();
+        return new TabGroupMenuActionHandler(
+                this,
+                tabModel,
+                bottomSheetController,
+                modalDialogManager,
+                getTabGroupUiActionHandler(),
+                profile);
+    }
+
+    private @Nullable TabGroupUiActionHandler getTabGroupUiActionHandler() {
+        if (mRootUiCoordinator == null) return null;
+        DataSharingTabManager dataSharingTabManager = mRootUiCoordinator.getDataSharingTabManager();
+        return dataSharingTabManager != null
+                ? dataSharingTabManager.getTabGroupUiActionHandler()
+                : null;
+    }
+
+    private QuickDeleteController createQuickDeleteController() {
+        Profile profile = assertNonNull(mTabModelProfileSupplier.get());
+        var modalDialogManager = assertNonNull(getModalDialogManager());
         return new QuickDeleteController(
                 this,
-                new QuickDeleteDelegateImpl(mTabModelProfileSupplier, mTabSwitcherSupplier),
-                getModalDialogManager(),
+                new QuickDeleteDelegateImpl(profile.getOriginalProfile(), mTabSwitcherSupplier),
+                modalDialogManager,
                 getSnackbarManager(),
                 getLayoutManager(),
                 mTabModelSelector,
-                ArchivedTabModelOrchestrator.getForProfile(mTabModelProfileSupplier.get())
+                ArchivedTabModelOrchestrator.getForProfile(profile.getOriginalProfile())
                         .getTabModelSelector());
     }
 
-    private boolean isTabNtp(Tab tab) {
+    @Contract("null -> false")
+    private boolean isTabNtp(@Nullable Tab tab) {
         return tab != null && UrlUtilities.isNtpUrl(tab.getUrl());
     }
 
-    private boolean isTabRegularNtp(Tab tab) {
+    @Contract("null -> false")
+    private boolean isTabRegularNtp(@Nullable Tab tab) {
         return isTabNtp(tab) && !tab.isIncognito();
     }
 
     private void onOmniboxFocusChanged(boolean hasFocus) {
-        getTabModalLifetimeHandler().onOmniboxFocusChanged(hasFocus);
+        assumeNonNull(getTabModalLifetimeHandler()).onOmniboxFocusChanged(hasFocus);
     }
 
     private void recordLauncherShortcutAction(boolean isIncognito) {
@@ -4312,10 +5229,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         // Minimize the app if either:
         // - we decided not to close the tab
-        // - we decided to close the tab, but it was opened by an external app, so we will go
-        //   exit Chrome on top of closing the tab
-        final boolean minimizeApp =
-                !shouldCloseTab || TabAssociatedApp.isOpenedFromExternalApp(currentTab);
+        // - we decided to close the tab, but it was opened by an external app or launcher
+        //   shortcut, so we will exit Chrome on top of closing the tab
+        final boolean minimizeApp = !shouldCloseTab || minimizationShouldCloseTab(currentTab);
 
         BackPressManager.record(BackPressHandler.Type.MINIMIZE_APP_AND_CLOSE_TAB);
 
@@ -4338,6 +5254,11 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return false;
     }
 
+    private boolean shouldUseDesktopBackConventions() {
+        return ChromeFeatureList.sBackGestureReflectsDesktopBehavior.isEnabled()
+                && DeviceInfo.isDesktop();
+    }
+
     private void initializeBackPressHandlers() {
         // Initialize some back press handlers early to reduce code duplication.
         mReadingListBackPressHandler =
@@ -4352,12 +5273,24 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             mBackPressManager.addHandler(
                     mReadingListBackPressHandler, BackPressHandler.Type.SHOW_READING_LIST);
         }
-        if (mMinimizeAppAndCloseTabBackPressHandler == null) {
+        // On desktop Android, OS back presses should not change which tab is focused, so this
+        // handler is neither created nor registered there.
+        if (!shouldUseDesktopBackConventions()
+                && ChromeFeatureList.sSendTabToSelfSwitchToParentOnBack.isEnabled()) {
+            mSendTabToSelfBackPressHandler =
+                    new SendTabToSelfBackPressHandler(
+                            getActivityTabProvider().asObservable(), this::getTabModelSelector);
+            mBackPressManager.addHandler(
+                    mSendTabToSelfBackPressHandler, BackPressHandler.Type.SEND_TAB_TO_SELF);
+        }
+        // On desktop Android, OS back presses should not close tabs or minimize the Chrome app,
+        // so we skip creating and registering this handler.
+        if (!shouldUseDesktopBackConventions() && mMinimizeAppAndCloseTabBackPressHandler == null) {
             mMinimizeAppAndCloseTabBackPressHandler =
                     new MinimizeAppAndCloseTabBackPressHandler(
                             getActivityTabProvider().asObservable(),
                             this::backShouldCloseTab,
-                            TabAssociatedApp::isOpenedFromExternalApp,
+                            this::minimizationShouldCloseTab,
                             this::closeTabUponMinimization,
                             this::sendToBackground);
             mBackPressManager.addHandler(
@@ -4368,6 +5301,48 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         mMinimizeAppAndCloseTabBackPressHandler);
             }
         }
+    }
+
+    /**
+     * On Android 16+ (Baklava), registers {@link
+     * SystemOnBackInvokedCallbacks#moveTaskToBackCallback} at {@link
+     * OnBackInvokedDispatcher#PRIORITY_DEFAULT} during {@link #onPreCreate()} before any {@link
+     * androidx.activity.OnBackPressedCallback} is enabled. This ensures that when {@link
+     * BackPressManager} has enabled handlers, AndroidX's {@link
+     * androidx.activity.OnBackPressedDispatcher} callback is registered on top of {@code
+     * mMoveTaskToBackCallback}, and when no handler is enabled (e.g. on a root NTP without back
+     * stack history), {@code mMoveTaskToBackCallback} is the top callback so the activity is
+     * minimized (moveTaskToBack) with the system back-to-home animation rather than finished,
+     * preserving Incognito sessions when opened via launcher shortcuts (crbug.com/579576444).
+     */
+    @VisibleForTesting
+    void maybeRegisterPredictiveBackToHomeCallback() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+                && !shouldUseDesktopBackConventions()
+                && mMoveTaskToBackCallback == null) {
+            mMoveTaskToBackCallback = SystemOnBackInvokedCallbacks.moveTaskToBackCallback(this);
+            getOnBackInvokedDispatcher()
+                    .registerOnBackInvokedCallback(
+                            OnBackInvokedDispatcher.PRIORITY_DEFAULT, mMoveTaskToBackCallback);
+        }
+    }
+
+    @VisibleForTesting
+    void maybeUnregisterPredictiveBackToHomeCallback() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+                && mMoveTaskToBackCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(mMoveTaskToBackCallback);
+            mMoveTaskToBackCallback = null;
+        }
+    }
+
+    /**
+     * @return The handler that switches back to the parent tab when the back gesture is used on a
+     *     tab opened from the Send Tab To Self message banner, or null if the feature is disabled
+     *     or this device uses desktop back conventions.
+     */
+    public @Nullable SendTabToSelfBackPressHandler getSendTabToSelfBackPressHandler() {
+        return mSendTabToSelfBackPressHandler;
     }
 
     /**
@@ -4386,27 +5361,25 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
         TabModel tabModel = mTabModelSelector.getModel(tab.isIncognitoBranded());
         if (!DataSharingTabGroupUtils.getSyncedGroupsDestroyedByTabRemoval(
-                        tabModel, Arrays.asList(tab))
+                        tabModel, Collections.singletonList(tab))
                 .collaborationGroupsDestroyed
                 .isEmpty()) {
             return false;
         }
 
-        @TabLaunchType int type = tab.getLaunchType();
+        return TabLaunchTypeUtils.shouldCloseTabOnBackPress(tab);
+    }
 
-        return type == TabLaunchType.FROM_LINK
-                || type == TabLaunchType.FROM_LINK_CREATING_NEW_WINDOW
-                || type == TabLaunchType.FROM_EXTERNAL_APP
-                || type == TabLaunchType.FROM_READING_LIST
-                || type == TabLaunchType.FROM_LONGPRESS_FOREGROUND
-                || type == TabLaunchType.FROM_LONGPRESS_FOREGROUND_IN_GROUP
-                || type == TabLaunchType.FROM_LONGPRESS_INCOGNITO
-                || type == TabLaunchType.FROM_LONGPRESS_BACKGROUND
-                || type == TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP
-                || type == TabLaunchType.FROM_RECENT_TABS
-                || type == TabLaunchType.FROM_RECENT_TABS_FOREGROUND
-                || (type == TabLaunchType.FROM_CHROME_UI && tab.getParentId() != Tab.INVALID_TAB_ID)
-                || (type == TabLaunchType.FROM_RESTORE && tab.getParentId() != Tab.INVALID_TAB_ID);
+    /**
+     * Returns whether the provided {@link Tab} should be closed when Chrome is minimized to the
+     * background via system back press (e.g. tabs opened from an external app or launcher
+     * shortcut).
+     */
+    @VisibleForTesting
+    boolean minimizationShouldCloseTab(Tab tab) {
+        if (!backShouldCloseTab(tab)) return false;
+        return tab.getLaunchType() == TabLaunchType.FROM_LAUNCHER_SHORTCUT
+                || TabAssociatedApp.isOpenedFromExternalApp(tab);
     }
 
     /**
@@ -4415,18 +5388,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
      * @param tabToClose Tab that will be closed once the app is not visible.
      */
     private void sendToBackground(@Nullable final Tab tabToClose) {
-        Log.i(TAG, "sendToBackground(): " + tabToClose);
+        Log.i(TAG, "sendToBackground(): %s", tabToClose);
         moveTaskToBack(true);
         if (tabToClose != null) closeTabUponMinimization(tabToClose);
     }
 
-    private void closeTabUponMinimization(@NonNull Tab tabToClose) {
+    private void closeTabUponMinimization(Tab tabToClose) {
         // In the case of closing a tab upon minimization, don't allow the close action to
         // happen until after our app is minimized to make sure we don't get a brief glimpse of
         // the newly active tab before we exit Chrome.
         //
         // If the runnable doesn't run before the Activity dies, Chrome won't crash but the tab
-        // won't be closed (crbug.com/587565).
+        // won't be closed (crbug.com/40457356).
         if (MinimizeAppAndCloseTabBackPressHandler.supportCloseTabUponMinimization()) {
             // TODO(crbug.com/450560278): closing the tab synchronously may introduce visual jank.
             // Might require improvements.
@@ -4438,7 +5411,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 CLOSE_TAB_ON_MINIMIZE_DELAY_MS);
     }
 
-    private void closeTabUponMinimizationInternalSync(@NonNull Tab tabToClose) {
+    private void closeTabUponMinimizationInternalSync(Tab tabToClose) {
         if (mTabModelSelector == null || tabToClose.isClosing() || tabToClose.isDestroyed()) {
             return;
         }
@@ -4446,7 +5419,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         final TabModel currentModel = mTabModelSelector.getCurrentModel();
         final TabModel tabToCloseModel = mTabModelSelector.getModel(tabToClose.isIncognito());
         if (currentModel != tabToCloseModel) {
-            // This seems improbable; however, crbug/1463397 suggests otherwise. If
+            // This seems improbable; however, crbug.com/40067139 suggests otherwise. If
             // this happens, remain on the current tab and close the tab in the
             // other model.
             tabToCloseModel
@@ -4477,7 +5450,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         try {
             return super.moveTaskToBack(nonRoot);
         } catch (NullPointerException e) {
-            // Work around framework bug described in https://crbug.com/817567.
+            // Work around framework bug described in https://crbug.com/41373943.
             finish();
             return true;
         }
@@ -4493,18 +5466,24 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
      * @param intent The original intent.
      */
     private @Nullable Tab launchIntent(
-            LoadUrlParams loadUrlParams, String externalAppId, boolean forceNewTab, Intent intent) {
+            LoadUrlParams loadUrlParams,
+            @Nullable String externalAppId,
+            boolean forceNewTab,
+            Intent intent) {
         if (mUiWithNativeInitialized
                 && (IntentUtils.safeHasExtra(intent, IntentHandler.EXTRA_URL_DRAG_SOURCE)
                         || !UrlUtilities.isNtpUrl(loadUrlParams.getUrl()))) {
             getLayoutManager().showLayout(LayoutType.BROWSING, false);
-            getToolbarManager().finishAnimations();
+            assumeNonNull(getToolbarManager()).finishAnimations();
         }
+        boolean isIncognitoForced = isIncognitoModeForced();
+
         if (IntentHandler.wasIntentSenderChrome(intent)) {
             // If the intent was launched by chrome, open the new tab in the appropriate model.
             boolean isIncognito =
-                    IntentUtils.safeGetBooleanExtra(
-                            intent, IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, false);
+                    isIncognitoForced
+                            || IntentUtils.safeGetBooleanExtra(
+                                    intent, IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, false);
             @TabLaunchType Integer launchType = IntentHandler.getTabLaunchType(intent);
             if (launchType == null) {
                 if (IntentUtils.safeGetBooleanExtra(
@@ -4526,14 +5505,13 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             ChromeTabCreator tabCreator = getTabCreator(isIncognito);
             Tab parentTab = null;
             if (launchType == TabLaunchType.FROM_CHROME_UI) {
-                int parentIdFromIntent = IntentUtils.safeGetIntExtra(
-                        intent, IntentHandler.EXTRA_PARENT_TAB_ID, Tab.INVALID_TAB_ID);
+                int parentIdFromIntent =
+                        IntentUtils.safeGetIntExtra(
+                                intent, IntentHandler.EXTRA_PARENT_TAB_ID, Tab.INVALID_TAB_ID);
                 if (parentIdFromIntent != Tab.INVALID_TAB_ID && mTabModelSelector != null) {
                     parentTab = mTabModelSelector.getTabById(parentIdFromIntent);
                 }
             }
-
-            Tab firstTab = tabCreator.createNewTab(loadUrlParams, launchType, parentTab, intent);
 
             List<String> additionalUrls =
                     IntentUtils.safeGetSerializableExtra(
@@ -4541,42 +5519,38 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             boolean openAdditionalUrlsInTabGroup =
                     IntentUtils.safeGetBooleanExtra(
                             intent, IntentHandler.EXTRA_OPEN_ADDITIONAL_URLS_IN_TAB_GROUP, false);
-            if (additionalUrls != null) {
-                final Tab parent = openAdditionalUrlsInTabGroup ? firstTab : null;
-                @TabLaunchType
-                int additionalUrlLaunchType =
-                        openAdditionalUrlsInTabGroup
-                                ? TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP
-                                : TabLaunchType.FROM_RESTORE;
-                for (int i = 0; i < additionalUrls.size(); i++) {
-                    String url = additionalUrls.get(i);
-                    LoadUrlParams copy = LoadUrlParams.copy(loadUrlParams);
-                    copy.setUrl(url);
-                    tabCreator.createNewTab(copy, additionalUrlLaunchType, parent);
+
+            Tab firstTab =
+                    tabCreator.createNewTabs(
+                            loadUrlParams,
+                            additionalUrls,
+                            launchType,
+                            parentTab,
+                            openAdditionalUrlsInTabGroup,
+                            intent);
+
+            TabModel tabModel =
+                    mTabModelSelector != null && firstTab != null
+                            ? mTabModelSelector.getModel(firstTab.isIncognito())
+                            : null;
+            if (tabModel != null) {
+                // If a tab group was created for the new tabs, apply any requested group title.
+                assumeNonNull(firstTab);
+                Token groupId = firstTab.getTabGroupId();
+                if (groupId != null) {
+                    String groupTitle =
+                            IntentUtils.safeGetStringExtra(
+                                    intent, IntentHandler.EXTRA_TAB_GROUP_TITLE);
+                    if (groupTitle != null) {
+                        tabModel.setTabGroupTitle(groupId, groupTitle);
+                    }
                 }
             }
             return firstTab;
         }
 
-        // Check if the tab is being created from a Reader Mode navigation.
-        if (ReaderModeManager.isEnabled() && ReaderModeManager.isReaderModeCreatedIntent(intent)) {
-            Bundle extras = intent.getExtras();
-            int readerParentId =
-                    IntentUtils.safeGetInt(
-                            extras, ReaderModeManager.EXTRA_READER_MODE_PARENT, Tab.INVALID_TAB_ID);
-            extras.remove(ReaderModeManager.EXTRA_READER_MODE_PARENT);
-            // Set the parent tab to the tab that Reader Mode started from.
-            if (readerParentId != Tab.INVALID_TAB_ID && mTabModelSelector != null) {
-                return getCurrentTabCreator()
-                        .createNewTab(
-                                new LoadUrlParams(loadUrlParams.getUrl(), PageTransition.LINK),
-                                TabLaunchType.FROM_LINK,
-                                mTabModelSelector.getTabById(readerParentId));
-            }
-        }
-
         Tab tab =
-                getTabCreator(false)
+                getTabCreator(isIncognitoForced)
                         .launchUrlFromExternalApp(
                                 loadUrlParams, externalAppId, forceNewTab, intent);
         maybeSetAppIdForViewIntent(tab, intent);
@@ -4591,12 +5565,13 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         String appId =
                 IntentUtils.safeGetStringExtra(intent, IntentHandler.EXTRA_LAUNCHED_FROM_PACKAGE);
         if (!TextUtils.isEmpty(appId)) {
-            HistoryTabHelper.from(tab).setAppIdForViewIntent(appId, tab.getWebContents());
+            var webContents = assertNonNull(tab.getWebContents());
+            HistoryTabHelper.from(tab).setAppIdForViewIntent(appId, webContents);
         }
     }
 
     private void showOverview() {
-        if (mLayoutManager == null) return;
+        if (mLayoutManager == null || TabSwitcherUtils.isGridTabSwitcherDisabled()) return;
 
         if (isInOverviewMode()) {
             if (didFinishNativeInitialization()) {
@@ -4606,7 +5581,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
 
         Tab currentTab = getActivityTab();
-        @LayoutType int layoutTypeToShow = LayoutType.TAB_SWITCHER;
+        @LayoutType int layoutTypeToShow = LayoutType.HUB;
 
         // If we don't have a current tab, show the overview mode.
         if (currentTab == null) {
@@ -4621,7 +5596,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         assert isInOverviewMode();
         if (getCurrentTabModel().getCount() != 0) {
             // Don't hide overview if current tab stack is empty()
-            mLayoutManager.showLayout(LayoutType.BROWSING, animate);
+            assumeNonNull(mLayoutManager).showLayout(LayoutType.BROWSING, animate);
         }
     }
 
@@ -4643,7 +5618,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         if (shouldPersistAcrossReboots()) {
             saveToBaseBundle(outPersistentState);
             CipherLazyHolder.sCipherInstance.saveToPersistableBundle(outPersistentState);
-            outPersistentState.putLong(PREVIOUS_VERSION_CODE, BuildConfig.VERSION_CODE);
+            outPersistentState.putLong(
+                    PREVIOUS_VERSION_CODE, ApkInfo.getPackageVersionCodeAsLong());
 
             // Store a unique id to verify the state that is restored later. The bundle's hashCode
             // works fine here, though note that it only reflects the object id, not the bundle's
@@ -4663,30 +5639,42 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         // If it's Incognito and native is initialized and profile exists, serialize duration
         // service state.
         if (isIncognito && ProfileManager.isInitialized()) {
-            AndroidSessionDurationsServiceState.serializeFromNative(
-                    bundle, getCurrentTabModel().getProfile());
+            var profile = assertNonNull(getCurrentTabModel().getProfile());
+            AndroidSessionDurationsServiceState.serializeFromNative(bundle, profile);
         }
     }
 
     @Override
+    @SuppressWarnings("NullAway")
     public void onDestroyInternal() {
+
+        if (mPrefChangeRegistrar != null) {
+            mPrefChangeRegistrar.destroy();
+            mPrefChangeRegistrar = null;
+        }
+
         if (mReadingListBackPressHandler != null) {
             mReadingListBackPressHandler.destroy();
             mReadingListBackPressHandler = null;
+        }
+        if (mSendTabToSelfBackPressHandler != null) {
+            mSendTabToSelfBackPressHandler.destroy();
+            mSendTabToSelfBackPressHandler = null;
         }
         if (mMinimizeAppAndCloseTabBackPressHandler != null) {
             mMinimizeAppAndCloseTabBackPressHandler.destroy();
             mMinimizeAppAndCloseTabBackPressHandler = null;
         }
+        maybeUnregisterPredictiveBackToHomeCallback();
 
         if (mCallbackController != null) {
             mCallbackController.destroy();
             mCallbackController = null;
         }
 
-        if (mTabModelSelectorTabObserver != null) {
-            mTabModelSelectorTabObserver.destroy();
-            mTabModelSelectorTabObserver = null;
+        if (mNavigationFinishedObserver != null) {
+            mNavigationFinishedObserver.destroy();
+            mNavigationFinishedObserver = null;
         }
 
         mTabModelNotificationDotManager.destroy();
@@ -4713,6 +5701,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             startupPaintPreviewHelper.destroy();
         }
         StartupPaintPreviewHelperSupplier.destroy(mStartupPaintPreviewHelperSupplier);
+        QuickDeleteControllerProvider.detach(mQuickDeleteControllerFactory);
 
         var moduleRegistry = mModuleRegistrySupplier.get();
         if (moduleRegistry != null) {
@@ -4723,11 +5712,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             mIncognitoCookiesFetcher.destroy();
             mIncognitoCookiesFetcher = null;
         }
-        IncognitoTabHostRegistry.getInstance().unregister(mIncognitoTabHost);
 
         TabObscuringHandler tabObscuringHandler = getTabObscuringHandler();
         if (tabObscuringHandler != null) {
-            getTabObscuringHandler().removeObserver(mCompositorViewHolder);
+            tabObscuringHandler.removeObserver(mCompositorViewHolder);
         }
 
         if (isTablet()) ChromeAccessibilityUtil.get().removeObserver(mCompositorViewHolder);
@@ -4746,11 +5734,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
 
         if (mHubProvider != null) mHubProvider.destroy();
-
-        if (mCleanUpHubOverviewColorObserver != null) {
-            mCleanUpHubOverviewColorObserver.run();
-            mCleanUpHubOverviewColorObserver = null;
-        }
 
         if (mDseNewTabUrlManager != null) {
             mDseNewTabUrlManager.destroy();
@@ -4790,17 +5773,55 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                     .destroy(mRecentlyClosedEntriesManager);
         }
 
-        if (mAcceleratorManager != null) {
-            mAcceleratorManager.destroy();
+        if (mFindsManager != null) {
+            mFindsManager.destroy();
+            mFindsManager = null;
         }
 
         super.onDestroyInternal();
     }
 
     @Override
-    protected void destroyTabModels() {
-        if (mTabModelOrchestrator != null) {
-            mTabModelOrchestrator.destroy();
+    protected @TabDestroyStatus int destroyTabModels() {
+        @TabDestroyStatus int status = TabDestroyStatus.NO_SHUTDOWN;
+        try {
+            TabModelOrchestrator orchestrator =
+                    mTabModelOrchestrator != null
+                            ? mTabModelOrchestrator
+                            : getTabModelOrchestratorSupplier().get();
+            if (orchestrator != null) {
+                status = orchestrator.destroy();
+            }
+        } finally {
+            IncognitoTabHostRegistry.getInstance().unregister(mIncognitoTabHost);
+        }
+        return status;
+    }
+
+    @Override
+    protected void onPostDestroy() {
+        super.onPostDestroy();
+        // In an OFF_THE_RECORD window with a StubTabModel for the regular model, closing the last
+        // incognito tab no longer switches to the regular model, so the incognito model remains
+        // active until mIncognitoTabHost is unregistered in destroyTabModels(). Destroy the OTR
+        // profile here after DestroyObservers have cleaned up.
+        if (mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD
+                && isFinishing()
+                && didFinishNativeInitialization()
+                && ChromeFeatureList.sEnforceIncognitoIsolation.isEnabled()) {
+            maybeDestroyOtrProfile();
+        }
+    }
+
+    private void maybeDestroyOtrProfile() {
+        ProfileProvider profileProvider = getProfileProviderSupplier().get();
+        Profile otrProfile =
+                profileProvider != null ? profileProvider.getOffTheRecordProfile() : null;
+        if (otrProfile != null
+                && !otrProfile.shutdownStarted()
+                && !IncognitoTabHostUtils.doIncognitoTabsExist()
+                && !IncognitoTabHostUtils.isIncognitoTabModelActive()) {
+            ProfileManager.destroyWhenAppropriate(otrProfile);
         }
     }
 
@@ -4824,17 +5845,15 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
         if (Boolean.TRUE.equals(result)) return result;
 
-        ExtensionToolbarCoordinator extensionToolbarCoordinator =
-                mRootUiCoordinator.getToolbarManager().getExtensionToolbarCoordinator();
-        if (extensionToolbarCoordinator != null) {
+        @Nullable ToolbarManager toolbarManager =
+                mRootUiCoordinator.getToolbarManagerSupplier().get();
+        ExtensionsToolbarCoordinator extensionsToolbarCoordinator =
+                toolbarManager == null ? null : toolbarManager.getExtensionsToolbarCoordinator();
+        if (extensionsToolbarCoordinator != null) {
             // Handle extension shortcuts.
-            if (extensionToolbarCoordinator.dispatchKeyEvent(event)) {
+            if (extensionsToolbarCoordinator.dispatchKeyEvent(event)) {
                 result = true;
             }
-        }
-
-        if (mAcceleratorManager.processKeyEvent(event)) {
-            result = true;
         }
 
         return result != null ? result : super.dispatchKeyEvent(event);
@@ -4862,8 +5881,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                         isCurrentTabVisible,
                         true,
                         getTabModelSelector(),
-                        /* menuOrKeyboardActionController= */ this,
-                        getToolbarManager());
+                        /* menuOrKeyboardActionController= */ this);
         if (keyboardShortcutHandled) {
             RecordUserAction.record("MobileKeyboardShortcutUsed");
         }
@@ -4877,12 +5895,13 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK && !isTablet()) {
+            assumeNonNull(mShowHistoryRunnable);
             mHandler.removeCallbacks(mShowHistoryRunnable);
             mShowHistoryRunnable = null;
             if (event.getEventTime() - event.getDownTime()
                             >= ViewConfiguration.getLongPressTimeout()
                     && NavigationSheet.isInstanceShowing(
-                            mRootUiCoordinator.getBottomSheetController())) {
+                            assertNonNull(mRootUiCoordinator.getBottomSheetController()))) {
                 // If tab history popup is showing, do not process the keyUp event
                 // which will dismiss it immediately.
                 return true;
@@ -4896,7 +5915,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return mShowHistoryRunnable != null;
     }
 
-    public RecentlyClosedEntriesManager getRecentlyClosedEntriesManagerForTesting() {
+    public @Nullable RecentlyClosedEntriesManager getRecentlyClosedEntriesManagerForTesting() {
         return mRecentlyClosedEntriesManager;
     }
 
@@ -4925,6 +5944,39 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         return mTabSwitcherSupplier;
     }
 
+    @VisibleForTesting
+    void maybeRegisterIncognitoTabHost() {
+        if (mSupportedProfileType != SupportedProfileType.REGULAR
+                || !ChromeFeatureList.sEnforceIncognitoIsolation.isEnabled()) {
+            IncognitoTabHostRegistry.getInstance().register(mIncognitoTabHost);
+        }
+    }
+
+    public IncognitoTabHost getIncognitoTabHostForTesting() {
+        return mIncognitoTabHost;
+    }
+
+    public void setTabModelSelectorForTesting(TabModelSelectorBase tabModelSelector) {
+        mTabModelSelector = tabModelSelector;
+    }
+
+    public @Nullable OnBackInvokedCallback getMoveTaskToBackCallbackForTesting() {
+        return mMoveTaskToBackCallback;
+    }
+
+    @Override
+    // mTabModelOrchestrator is non-null in production, but this test-only setter nulls it out
+    // when given a non-tabbed orchestrator.
+    @SuppressWarnings("NullAway")
+    public void setTabModelOrchestratorForTesting(TabModelOrchestrator tabModelOrchestrator) {
+        super.setTabModelOrchestratorForTesting(tabModelOrchestrator);
+        if (tabModelOrchestrator instanceof TabbedModeTabModelOrchestrator tabbedOrchestrator) {
+            mTabModelOrchestrator = tabbedOrchestrator;
+        } else {
+            mTabModelOrchestrator = null;
+        }
+    }
+
     private ComposedBrowserControlsVisibilityDelegate getAppBrowserControlsVisibilityDelegate() {
         return mRootUiCoordinator.getAppBrowserControlsVisibilityDelegate();
     }
@@ -4947,7 +5999,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     @Override
     public boolean isInOverviewMode() {
-        return mLayoutManager != null && mLayoutManager.isLayoutVisible(LayoutType.TAB_SWITCHER);
+        return mLayoutManager != null && mLayoutManager.isLayoutVisible(LayoutType.HUB);
     }
 
     @Override
@@ -4961,6 +6013,9 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     public void onStop() {
         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onStop")) {
             super.onStop();
+            if (mSendTabToSelfGestureDetector != null) {
+                mSendTabToSelfGestureDetector.stop();
+            }
         }
     }
 
@@ -4990,7 +6045,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     }
 
     @Override
-    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onActivityResult")) {
             super.onActivityResult(requestCode, resultCode, data);
         }
@@ -5002,12 +6057,6 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 TraceEvent.scoped("ChromeTabbedActivity.performOnConfigurationChanged")) {
             super.performOnConfigurationChanged(newConfig);
         }
-    }
-
-    @Override
-    public void onSceneChange(Layout layout) {
-        super.onSceneChange(layout);
-        if (!layout.shouldDisplayContentOverlay()) mTabModelSelector.onTabsViewShown();
     }
 
     /** Writes the tab state to disk. */
@@ -5028,6 +6077,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     @Override
     public void onEnterVr() {
         super.onEnterVr();
+        assumeNonNull(mControlContainer);
         mControlContainer.setVisibility(View.INVISIBLE);
         if (mVrBrowserControlsVisibilityDelegate == null) {
             mVrBrowserControlsVisibilityDelegate = new BrowserControlsVisibilityDelegate();
@@ -5040,6 +6090,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     @Override
     public void onExitVr() {
         super.onExitVr();
+        assumeNonNull(mControlContainer);
         mControlContainer.setVisibility(View.VISIBLE);
         if (mVrBrowserControlsVisibilityDelegate != null) {
             mVrBrowserControlsVisibilityDelegate.set(BrowserControlsState.BOTH);
@@ -5115,11 +6166,8 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             GURL url = new GURL(urlString);
 
             DataSharingTabManager dataSharingTabManager =
-                    mRootUiCoordinator.getDataSharingTabManager();
-            dataSharingTabManager.initiateJoinFlow(
-                    url,
-                    (onTabSwitcherShownRunnable) ->
-                            doRunnableOnTabSwitcher(onTabSwitcherShownRunnable));
+                    assumeNonNull(mRootUiCoordinator.getDataSharingTabManager());
+            dataSharingTabManager.initiateJoinFlow(url, this::doRunnableOnTabSwitcher);
         } else if (IntentUtils.safeHasExtra(
                 intent, DataSharingIntentUtils.TAB_GROUP_SYNC_ID_EXTRA)) {
             String syncId =
@@ -5128,11 +6176,14 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
             Runnable openTabGroupDialogRunnable =
                     () -> {
                         DataSharingTabManager dataSharingTabManager =
-                                mRootUiCoordinator.getDataSharingTabManager();
+                                assumeNonNull(mRootUiCoordinator.getDataSharingTabManager());
+                        var profile = assertNonNull(mTabModelProfileSupplier.get());
                         TabGroupSyncService tabGroupSyncService =
-                                TabGroupSyncServiceFactory.getForProfile(
-                                        mTabModelProfileSupplier.get());
-                        SavedTabGroup syncGroup = tabGroupSyncService.getGroup(syncId);
+                                assumeNonNull(TabGroupSyncServiceFactory.getForProfile(profile));
+                        assert syncId != null;
+                        SavedTabGroup syncGroup =
+                                assumeNonNull(tabGroupSyncService.getGroup(syncId));
+                        assert syncGroup.collaborationId != null;
                         dataSharingTabManager.displayTabGroupAnywhere(
                                 syncGroup.collaborationId, /* isFromInviteFlow= */ false);
                     };
@@ -5146,27 +6197,33 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         SupplierUtils.waitForAll(
                 () ->
                         TabSwitcherUtils.navigateToTabSwitcher(
-                                mLayoutManager, /* animate= */ false, runnable),
+                                assumeNonNull(mLayoutManager), /* animate= */ false, runnable),
                 wrappedSelector,
                 mLayoutStateProviderSupplier);
     }
 
-    public UndoBarController getUndoBarControllerForTesting() {
+    public @Nullable UndoBarController getUndoBarControllerForTesting() {
         return mUndoBarPopupController;
     }
 
+    private @Nullable ArchivedTabsAutoDeletePromoManager getArchivedTabsAutoDeletePromoManager() {
+        initiateArchivedTabsAutoDeletePromoManager();
+        return mArchivedTabsAutoDeletePromoManager;
+    }
+
     private void initiateArchivedTabsAutoDeletePromoManager() {
+        if (mArchivedTabsAutoDeletePromoManager != null) return;
         if (!ChromeSharedPreferences.getInstance()
-                .readBoolean(ChromePreferenceKeys.TAB_DECLUTTER_AUTO_DELETE_DECISION_MADE, false)) {
+                .readBoolean(
+                        ChromePreferenceKeys.TAB_DECLUTTER_AUTO_DELETE_DECISION_MADE,
+                        /* defaultValue= */ false)) {
+            TabArchiveSettings settings = TabArchiveSettings.getInstance();
             mArchivedTabsAutoDeletePromoManager =
                     new ArchivedTabsAutoDeletePromoManager(
                             ChromeTabbedActivity.this,
-                            mRootUiCoordinator.getBottomSheetController(),
-                            new TabArchiveSettings(ChromeSharedPreferences.getInstance()),
-                            ArchivedTabModelOrchestrator.getForProfile(
-                                            mTabModelSelector.getCurrentModel().getProfile())
-                                    .getTabCountSupplier(),
-                            mTabModelSelector.getModel(false));
+                            assertNonNull(mRootUiCoordinator.getBottomSheetController()),
+                            settings,
+                            settings.getArchivedTabCountSupplier());
         }
     }
 
@@ -5179,9 +6236,11 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
     private void maybeInitializeXrSceneCoreSession() {
         if (DeviceInfo.isXr()) {
             assert XrModule.isInstalled() : "XR module must be installed on XR devices. ";
+            var xrSceneCoreSessionManager = assertNonNull(mXrSceneCoreSessionManagerSupplier.get());
             mXrSceneCoreSessionInitializer =
-                    XrModule.getImpl().getXrSceneCoreSessionInitializer(
-                            getLifecycleDispatcher(), mXrSceneCoreSessionManagerSupplier.get());
+                    XrModule.getImpl()
+                            .getXrSceneCoreSessionInitializer(
+                                    getLifecycleDispatcher(), xrSceneCoreSessionManager);
             mXrSceneCoreSessionInitializer.initialize(INITIAL_XR_FULL_SPACE_MODE);
         }
     }
@@ -5233,8 +6292,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
 
     /** Returns whether current activity is an incognito window. */
     public boolean isIncognitoWindow() {
-        return mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD
-                || ChromeFeatureList.sIncognitoThemeOverlayTesting.isEnabled();
+        return mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD;
     }
 
     private void initializeSuggestionMetricsTracker() {
@@ -5256,6 +6314,13 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
                 intent.getBooleanExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, false)
                         || intent.getBooleanExtra(
                                 IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, false);
+    }
+
+    private @Nullable BottomBarHostManager getBottomBarHostManager() {
+        if (mBottomBarHostManager == null && BottomBarConfigUtils.isBottomBarEnabled(this)) {
+            mBottomBarHostManager = new BottomBarHostManager();
+        }
+        return mBottomBarHostManager;
     }
 
     @Override
@@ -5283,6 +6348,75 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         }
     }
 
+    private boolean isIncognitoModeForced() {
+        var profileProvider = getProfileProviderSupplier().get();
+        if (profileProvider == null) {
+            // If the profile is not yet loaded, we assume policy is not forced.
+            // Once the profile becomes available, getProfileProviderSupplier().onAvailable()
+            // will trigger and enforce the policy if necessary.
+            return false;
+        }
+        return IncognitoUtils.isIncognitoModeForced(profileProvider.getOriginalProfile());
+    }
+
+    /**
+     * Enforces the forced incognito policy by closing all normal tabs and redirecting the user to a
+     * new incognito window if necessary.
+     *
+     * @param isStartup Whether this is called during activity startup.
+     * @return True if the activity was finished (redirected), false otherwise.
+     */
+    private boolean enforceIncognitoForcedPolicy(boolean isStartup) {
+        if (!isIncognitoModeForced()) return false;
+
+        mTabModelSelector
+                .getModel(false)
+                .getTabRemover()
+                .closeTabs(
+                        TabClosureParams.closeAllTabs().allowUndo(false).build(),
+                        /* allowDialog= */ false);
+
+        if (IncognitoUtils.shouldOpenIncognitoAsWindow() && !mHasIncognitoExtra) {
+            boolean shouldRedirect = true;
+            // If policy updates while a non-incognito activity is backgrounded (PAUSED/STOPPED),
+            // avoid popping a new window over the user's active app. finishAndRemoveTask()
+            // cleans up this activity so Chrome opens fresh in Incognito when re-launched.
+            if (!isStartup) {
+                int state = getLifecycleDispatcher().getCurrentActivityState();
+                shouldRedirect =
+                        (state == ActivityState.RESUMED
+                                || state == ActivityState.STARTED
+                                || state == ActivityState.CREATED);
+            }
+            if (shouldRedirect) {
+                Intent newIntent;
+                if (isStartup) {
+                    newIntent =
+                            IntentHandler.createTrustedRedirectToIncognitoWindowIntent(
+                                    ChromeTabbedActivity.this, getIntent());
+                } else {
+                    newIntent =
+                            IntentHandler.createTrustedOpenNewWindowIntent(
+                                    ChromeTabbedActivity.this, /* incognito= */ true);
+                }
+                startActivity(newIntent);
+            }
+            finishAndRemoveTask();
+            return true;
+        }
+
+        mTabModelSelector.selectModel(true);
+        if (mTabModelSelector.getCurrentModel().getCount() == 0) {
+            getTabCreator(true).launchNtp(TabLaunchType.FROM_CHROME_UI);
+        }
+        return false;
+    }
+
+    @VisibleForTesting
+    void onIncognitoModeAvailabilityChanged() {
+        enforceIncognitoForcedPolicy(/* isStartup= */ false);
+    }
+
     @Override
     public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
         super.onTopResumedActivityChanged(isTopResumedActivity);
@@ -5292,5 +6426,41 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
         if (isInMultiWindowMode() && !isTopResumedActivity) {
             DefaultBrowserInfo.resetDefaultInfoTask();
         }
+    }
+
+    private void openCustomizeChrome() {
+        if (NtpCustomizationSidePanel.isEnabled()) {
+            Tab tab = getActivityTab();
+            if (tab != null) {
+                NtpCustomizationSidePanel.show(tab);
+            }
+        } else {
+            var windowAndroid = assertNonNull(getWindowAndroid());
+            var bottomSheetController =
+                    assertNonNull(mRootUiCoordinator.getBottomSheetController());
+            NtpCustomizationCoordinator coordinator =
+                    NtpCustomizationCoordinatorFactory.getInstance()
+                            .create(
+                                    this,
+                                    bottomSheetController,
+                                    mTabModelProfileSupplier,
+                                    NtpCustomizationCoordinator.BottomSheetType.MAIN,
+                                    windowAndroid,
+                                    mModuleRegistrySupplier.get(),
+                                    getSnackbarManager());
+            coordinator.showBottomSheet();
+            NtpCustomizationMetricsUtils.recordOpenBottomSheetEntry(
+                    NtpCustomizationCoordinator.EntryPointType.MAIN_MENU);
+        }
+        RecordUserAction.record("MobileMenuNtpCustomization");
+    }
+
+    private boolean shouldBlockDrawForTabLayout() {
+        if (!ChromeFeatureList.sAndroidVerticalTabsBlockDrawOnColdStart.getValue()) {
+            return false;
+        }
+        // Block draw when vertical tabs is active. Can be extended to horizontal tabs in the
+        // future.
+        return VerticalTabUtils.isVerticalTabsEnabled(this);
     }
 }

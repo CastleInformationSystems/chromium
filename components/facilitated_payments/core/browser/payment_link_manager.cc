@@ -13,18 +13,20 @@
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
+#include "base/task/bind_post_task.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_model/payments/ewallet.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_util.h"
+#include "components/facilitated_payments/core/browser/ewallet_account_linking_manager.h"
 #include "components/facilitated_payments/core/browser/facilitated_payments_api_client.h"
 #include "components/facilitated_payments/core/browser/facilitated_payments_app_info_list.h"
 #include "components/facilitated_payments/core/browser/facilitated_payments_client.h"
 #include "components/facilitated_payments/core/browser/network_api/facilitated_payments_initiate_payment_request_details.h"
 #include "components/facilitated_payments/core/browser/network_api/facilitated_payments_initiate_payment_response_details.h"
 #include "components/facilitated_payments/core/browser/network_api/facilitated_payments_network_interface.h"
-#include "components/facilitated_payments/core/browser/payment_link_manager.h"
 #include "components/facilitated_payments/core/browser/strike_databases/payment_link_suggestion_strike_database.h"
 #include "components/facilitated_payments/core/features/features.h"
 #include "components/facilitated_payments/core/metrics/facilitated_payments_metrics.h"
@@ -60,11 +62,15 @@ void PaymentLinkManager::TriggerPaymentLinkPushPayment(
     const GURL& payment_link_url,
     const GURL& page_url,
     ukm::SourceId ukm_source_id) {
+  if (ui_state_ != UiState::kHidden) {
+    return;
+  }
+  Reset();
   payment_flow_triggered_timestamp_ = base::TimeTicks::Now();
   ukm_source_id_ = ukm_source_id;
-  LogPaymentLinkDetected(ukm_source_id_);
-
   scheme_ = PaymentLinkValidator().GetScheme(payment_link_url);
+
+  LogPaymentLinkDetected(ukm_source_id_, scheme_);
   if (scheme_ == PaymentLinkValidator::Scheme::kInvalid) {
     LogEwalletFlowExitedReason(EwalletFlowExitedReason::kLinkIsInvalid);
     return;
@@ -92,7 +98,8 @@ void PaymentLinkManager::TriggerPaymentLinkPushPayment(
   client_->SetUiEventListener(base::BindRepeating(
       &PaymentLinkManager::OnUiScreenEvent, weak_ptr_factory_.GetWeakPtr()));
 
-  if (CanTriggerEwalletPaymentFlow(page_url)) {
+  bool is_ewallet_flow_eligible = CanTriggerEwalletPaymentFlow(page_url);
+  if (is_ewallet_flow_eligible) {
     RetrieveSupportedEwallets(payment_link_url);
   }
 
@@ -114,9 +121,38 @@ void PaymentLinkManager::TriggerPaymentLinkPushPayment(
     supported_apps.reset();
   }
 
-  ShowPaymentLinkPrompt(supported_ewallets_, std::move(supported_apps),
-                        base::BindOnce(&PaymentLinkManager::OnFopSelected,
-                                       weak_ptr_factory_.GetWeakPtr()));
+  // Cache availability before moving the unique_ptr resources
+  bool is_ewallet_available = !supported_ewallets_.empty();
+  bool is_payment_app_available =
+      (supported_apps != nullptr) && supported_apps->Size() > 0;
+
+  // Standard Payment Flow takes precedence
+  if (is_ewallet_available || is_payment_app_available) {
+    ShowPaymentLinkPrompt(supported_ewallets_, std::move(supported_apps),
+                          base::BindOnce(&PaymentLinkManager::OnFopSelected,
+                                         weak_ptr_factory_.GetWeakPtr()));
+    return;
+  }
+
+  // Standard payment flow exits due to no available instruments
+  if (is_ewallet_flow_eligible) {
+    LogEwalletFlowExitedReason(EwalletFlowExitedReason::kNoSupportedEwallet,
+                               scheme_);
+  }
+
+  // New Account Linking Flow (only if payment option is empty but creation
+  // options exist)
+  if (base::FeatureList::IsEnabled(
+          payments::facilitated::kEnableEwalletNewAccountLinking)) {
+    LogPaymentLinkDetectedAndEligibleForAccountLinking();
+    if (supported_ewallet_creation_options_.empty()) {
+      LogEwalletNewAccountLinkingFlowExitedReason(
+          EwalletNewAccountLinkingFlowExitedReason::kNoSupportedCreationOption,
+          scheme_);
+    } else {
+      TriggerEwalletAccountLinkingFlow(payment_link_url);
+    }
+  }
 }
 
 bool PaymentLinkManager::CanTriggerEwalletPaymentFlow(const GURL& page_url) {
@@ -180,11 +216,47 @@ void PaymentLinkManager::RetrieveSupportedEwallets(
         return ewallet.SupportsPaymentLink(payment_link_url.spec());
       });
 
-  if (supported_ewallets_.size() == 0) {
-    LogEwalletFlowExitedReason(EwalletFlowExitedReason::kNoSupportedEwallet,
-                               scheme_);
+  if (base::FeatureList::IsEnabled(
+          payments::facilitated::kEnableEwalletNewAccountLinking)) {
+    base::span<const autofill::Ewallet> ewallet_creation_options =
+        client_->GetPaymentsDataManager()->GetEwalletCreationOptions();
+    supported_ewallet_creation_options_.reserve(
+        ewallet_creation_options.size());
+    std::ranges::copy_if(
+        ewallet_creation_options,
+        std::back_inserter(supported_ewallet_creation_options_),
+        [&payment_link_url](const autofill::Ewallet& ewallet) {
+          return ewallet.SupportsPaymentLink(payment_link_url.spec());
+        });
+  }
+}
+
+void PaymentLinkManager::TriggerEwalletAccountLinkingFlow(
+    const GURL& payment_link_url) {
+  if (supported_ewallet_creation_options_.size() > 1) {
+    LogEwalletNewAccountLinkingFlowExitedReason(
+        EwalletNewAccountLinkingFlowExitedReason::
+            kMultipleSupportedCreationOptions,
+        scheme_);
     return;
   }
+
+  // At this point, there should only be 1 creation option.
+  ewallet_account_linking_manager_ =
+      std::make_unique<EwalletAccountLinkingManager>(
+          &client_.get(), api_client_creator_,
+          supported_ewallet_creation_options_.front());
+
+  // Kicks off an async flow that fetches a client token and makes a
+  // GetDetailsForCreatePaymentInstrument network call. The base class handles
+  // the network response and triggers a callback, which subsequently displays
+  // the account linking bottom sheet if eligible.
+  // BindPostTask ensures the callback executes asynchronously, preventing UAF
+  // if PaymentLinkManager synchronously destroys EwalletAccountLinkingManager.
+  ewallet_account_linking_manager_->TriggerAccountLinking(
+      base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&PaymentLinkManager::OnAccountLinkingResult,
+                         weak_ptr_factory_.GetWeakPtr(), payment_link_url)));
 }
 
 bool PaymentLinkManager::CanTriggerAppPaymentFlow(const GURL& page_url) {
@@ -212,11 +284,18 @@ bool PaymentLinkManager::CanTriggerAppPaymentFlow(const GURL& page_url) {
 
 void PaymentLinkManager::Reset() {
   supported_ewallets_.clear();
+  supported_ewallet_creation_options_.clear();
   ukm_source_id_ = ukm::kInvalidSourceId;
   initiate_payment_request_details_.reset();
-  ui_state_ = UiState::kHidden;
+  if (ui_state_ != UiState::kHidden) {
+    DismissPrompt();
+  }
   is_ewallet_available_ = false;
   is_payment_app_available_ = false;
+  if (ewallet_account_linking_manager_) {
+    ewallet_account_linking_manager_->DismissAndCancel();
+    ewallet_account_linking_manager_.reset();
+  }
   weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
@@ -498,9 +577,6 @@ void PaymentLinkManager::ShowPaymentLinkPrompt(
   is_payment_app_available_ =
       (app_suggestions != nullptr) && app_suggestions->Size() > 0;
 
-  if (!is_ewallet_available_ && !is_payment_app_available_) {
-    return;
-  }
   if (is_payment_app_available_) {
     client_->GetPaymentsDataManager()->SetFacilitatedPaymentsA2ATriggeredOnce(
         true);
@@ -514,7 +590,7 @@ void PaymentLinkManager::ShowPaymentLinkPrompt(
 
 void PaymentLinkManager::ShowProgressScreen() {
   ui_state_ = UiState::kProgressScreen;
-  client_->ShowProgressScreen();
+  client_->ShowProgressScreen(ProgressScreenType::kPayment);
 }
 
 void PaymentLinkManager::ShowErrorScreen() {
@@ -561,6 +637,68 @@ PaymentLinkManager::GetOrCreateStrikeDatabase() {
     }
   }
   return strike_database_.get();
+}
+
+void PaymentLinkManager::OnAccountLinkingResult(const GURL& payment_link_url,
+                                                AccountLinkingResult result) {
+  ewallet_account_linking_manager_.reset();
+  client_->SetUiEventListener(base::BindRepeating(
+      &PaymentLinkManager::OnUiScreenEvent, weak_ptr_factory_.GetWeakPtr()));
+
+  // Reset the latency timer as the user just spent time in the account linking
+  // flow.
+  payment_flow_triggered_timestamp_ = base::TimeTicks::Now();
+
+  // Extract account linking result.
+  if (!result.is_successful) {
+    if (result.error_code == AccountLinkingResultCode::kResultError) {
+      // Delegate to error screen for hard failures.
+      ShowErrorScreen();
+    } else {
+      // Clean up the manager and UI state for soft cancellations, early exits,
+      // and user dismissals.
+      Reset();
+    }
+    return;
+  }
+
+  // `EwalletAccountLinkingManager` leaves the progress screen open on
+  // `kResultOk` so the checkout phase can reuse the sheet.
+  ui_state_ = UiState::kProgressScreen;
+
+  // Ewallet payment flow can't be completed in the landscape mode as the
+  // Payments server doesn't support it yet.
+  if (client_->IsInLandscapeMode()) {
+    LogEwalletFlowExitedReason(
+        EwalletFlowExitedReason::kLandscapeScreenOrientation, scheme_);
+    Reset();
+    return;
+  }
+
+  // Utilize the returned instrument_id for the payment request.
+  initiate_payment_request_details_->instrument_id_ = result.instrument_id;
+
+  if (autofill::PaymentsDataManager* payments_data_manager =
+          client_->GetPaymentsDataManager()) {
+    // Prefer the billing customer number carried in the instrument manager
+    // result: for a user who had no instruments before linking, Chrome Sync has
+    // not delivered `PaymentsCustomerData` yet and the synced value is 0.
+    initiate_payment_request_details_->billing_customer_number_ =
+        result.billing_customer_number > 0
+            ? result.billing_customer_number
+            : autofill::payments::GetBillingCustomerId(*payments_data_manager);
+  } else {
+    Reset();
+    return;
+  }
+
+  // Note: FopSelectorShown telemetry is omitted since we bypassed the UI.
+
+  // Kick off the asynchronous checkout sequence (Risk Data -> Client Token ->
+  // Send InitiatePaymentRequest) to complete the purchase.
+  client_->LoadRiskData(base::BindOnce(&PaymentLinkManager::OnRiskDataLoaded,
+                                       weak_ptr_factory_.GetWeakPtr(),
+                                       base::TimeTicks::Now()));
 }
 
 }  // namespace payments::facilitated

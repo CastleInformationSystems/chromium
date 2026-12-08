@@ -9,12 +9,14 @@
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/common/input/web_pointer_properties.h"
 #include "third_party/blink/public/mojom/preloading/anchor_element_interaction_host.mojom-blink.h"
 #include "third_party/blink/public/mojom/speculation_rules/speculation_rules.mojom-blink.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+#include "third_party/blink/public/platform/web_network_state_notifier.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/events/pointer_event.h"
@@ -22,11 +24,18 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/screen.h"
+#include "third_party/blink/renderer/core/frame/settings.h"
+#include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/anchor_element_metrics.h"
 #include "third_party/blink/renderer/core/html/anchor_element_metrics_sender.h"
 #include "third_party/blink/renderer/core/html/anchor_element_viewport_position_tracker.h"
+#include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/pointer_type_names.h"
+#include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
+#include "third_party/blink/renderer/core/speculation_rules/speculation_rule_set.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -69,6 +78,44 @@ GetModerateViewportHeuristicConfigFromFeatureParams() {
       .delay = kDelay.Get()};
 }
 
+// Minimum author-specifiable dwell time before the heuristic triggers. A
+// nonzero floor is enforced (per privacy review) so that authors cannot
+// configure the heuristic to fire essentially immediately.
+constexpr base::TimeDelta kMinModerateViewportHeuristicDelay =
+    base::Milliseconds(10);
+
+// Maximum author-specifiable dwell time before the heuristic triggers.
+constexpr base::TimeDelta kMaxModerateViewportHeuristicDelay = base::Seconds(5);
+
+// Applies author-specified "moderate_viewport_heuristics" overrides on top of
+// `config`, clamping each value to a safe range. Unspecified fields are left
+// unchanged.
+void ApplyAuthorModerateViewportHeuristicsOverrides(
+    ModerateViewportHeuristicConfig& config,
+    const ModerateViewportHeuristicsParams& params) {
+  double low = config.distance_from_ptr_down_ratio_bounds.first;
+  double high = config.distance_from_ptr_down_ratio_bounds.second;
+  if (params.distance_from_pointer_down_low.has_value()) {
+    low = std::clamp(*params.distance_from_pointer_down_low, -1.0, 1.0);
+  }
+  if (params.distance_from_pointer_down_high.has_value()) {
+    high = std::clamp(*params.distance_from_pointer_down_high, -1.0, 1.0);
+  }
+  high = std::max(low, high);
+  config.distance_from_ptr_down_ratio_bounds =
+      std::make_pair(static_cast<float>(low), static_cast<float>(high));
+
+  if (params.largest_anchor_threshold.has_value()) {
+    config.largest_anchor_threshold =
+        std::max(*params.largest_anchor_threshold, 0.0);
+  }
+
+  if (params.delay.has_value()) {
+    config.delay = std::clamp(*params.delay, kMinModerateViewportHeuristicDelay,
+                              kMaxModerateViewportHeuristicDelay);
+  }
+}
+
 ModerateViewportHeuristicConfig* g_config_for_testing = nullptr;
 
 const ModerateViewportHeuristicConfig& GetViewportHeuristicConfig() {
@@ -78,7 +125,43 @@ const ModerateViewportHeuristicConfig& GetViewportHeuristicConfig() {
                                            : *g_config_for_testing;
 }
 
+bool ShouldRunMobileViewportHeuristicImpl(const Document& document,
+                                          bool for_devtools_emulation) {
+#if BUILDFLAG(IS_ANDROID)
+  return IsMobileViewportContext(document);
+#elif BUILDFLAG(IS_IOS)
+  // Mobile viewport style is the platform default on iOS, so it does not
+  // imply DevTools mobile emulation.
+  return false;
+#else
+  // On desktop, a mobile viewport context implies DevTools mobile emulation;
+  // `for_devtools_emulation` acts as a kill-switch for that path.
+  return for_devtools_emulation && IsMobileViewportContext(document);
+#endif
+}
+
 }  // namespace
+
+bool ShouldRunModerateMobileViewportHeuristic(const Document& document) {
+  if (!base::FeatureList::IsEnabled(
+          features::kPreloadingModerateViewportHeuristics)) {
+    return false;
+  }
+  return ShouldRunMobileViewportHeuristicImpl(
+      document,
+      features::kPreloadingModerateViewportHeuristicsForDevToolsEmulation
+          .Get());
+}
+
+bool ShouldRunEagerMobileViewportHeuristic(const Document& document) {
+  if (!base::FeatureList::IsEnabled(
+          features::kPreloadingEagerViewportHeuristics)) {
+    return false;
+  }
+  return ShouldRunMobileViewportHeuristicImpl(
+      document,
+      features::kPreloadingEagerViewportHeuristicsForDevToolsEmulation.Get());
+}
 
 ModerateViewportHeuristicConfigTestingScope::
     ModerateViewportHeuristicConfigTestingScope()
@@ -276,21 +359,16 @@ AnchorElementInteractionTracker::AnchorElementInteractionTracker(
       interaction_host_.BindNewPipeAndPassReceiver(
           document.GetExecutionContext()->GetTaskRunner(
               TaskType::kInternalDefault)));
-  if (base::FeatureList::IsEnabled(
-          blink::features::kPreloadingModerateViewportHeuristics) ||
-      base::FeatureList::IsEnabled(
-          blink::features::kPreloadingEagerViewportHeuristics)) {
-    auto* anchor_metrics_sender =
-        AnchorElementMetricsSender::GetForFrame(GetDocument()->GetFrame());
-    auto* anchor_viewport_observer =
-        AnchorElementViewportPositionTracker::MaybeGetOrCreateFor(document);
-    // The viewport-based heuristic implemented by this class isn't as accurate
-    // when all anchors are not sampled in (i.e. not reported to
-    // `anchor_viewport_observer`), so we don't register for notifications (and
-    // don't run the heuristic) in that case.
-    if (anchor_viewport_observer && anchor_metrics_sender &&
-        anchor_metrics_sender->AllAnchorsSampledIn()) {
-      anchor_viewport_observer->AddObserver(this);
+  if (ShouldRunModerateMobileViewportHeuristic(document) ||
+      ShouldRunEagerMobileViewportHeuristic(document)) {
+    if (auto* anchor_metrics_sender =
+            AnchorElementMetricsSender::GetForFrame(GetDocument()->GetFrame());
+        anchor_metrics_sender && anchor_metrics_sender->AllAnchorsSampledIn()) {
+      if (auto* anchor_viewport_observer =
+              AnchorElementViewportPositionTracker::MaybeGetOrCreateFor(
+                  document)) {
+        anchor_viewport_observer->AddObserver(this);
+      }
     }
   }
 }
@@ -367,9 +445,10 @@ void AnchorElementInteractionTracker::OnPointerEvent(
     sender->MaybeReportAnchorElementPointerEvent(*anchor, pointer_event);
   }
 
-  // interaction_host_ might become unbound: Android's low memory detector
-  // sometimes call NotifyContextDestroyed to save memory. This unbinds mojo
-  // pipes using that ExecutionContext even if those pages can still navigate.
+  // Android's low-memory detector can destroy the execution context while
+  // keeping the frame alive, which unbinds this remote.
+  // TODO(crbug.com/538633734): Consider rebinding `interaction_host_` after an
+  // OOM purge so speculative loads and browser-side warmups can resume.
   if (!interaction_host_.is_bound()) {
     return;
   }
@@ -378,11 +457,20 @@ void AnchorElementInteractionTracker::OnPointerEvent(
     if (!pointer_event.IsLinkClickButton()) {
       return;
     }
-    interaction_host_->OnPointerDown(url);
+    // The renderer owns speculation candidate selection and enactment.
+    bool renderer_enacted = false;
+    if (auto* rules = DocumentSpeculationRules::FromIfExists(*GetDocument())) {
+      renderer_enacted = rules->OnPointerDownHeuristic(url);
+    }
+    // Notify the browser regardless: it still owns the generic pointerdown side
+    // effects (HTTP disk cache and service worker prewarm) that don't depend on
+    // speculation-rule candidate selection, and the preloading prediction when
+    // the renderer didn't enact anything.
+    interaction_host_->OnPointerDown(url, renderer_enacted);
     return;
   }
 
-  if (event_type == event_type_names::kPointerover) {
+  if (event_type == event_type_names::kPointerover && IsPreloadingEligible()) {
     if (base::FeatureList::IsEnabled(
             blink::features::kPreloadingEagerHoverHeuristics)) {
       // TODO(https://crbug.com/40287486): guard this to only be on desktop, and
@@ -468,8 +556,16 @@ void AnchorElementInteractionTracker::OnClickEvent(
 }
 
 void AnchorElementInteractionTracker::HoverTimerFired(TimerBase*) {
+  // With renderer-side heuristics enabled, the renderer selects and enacts the
+  // matching candidate via DocumentSpeculationRules. The browser is still
+  // notified so it can perform generic hover side effects such as HTTP disk
+  // cache and service worker warmups.
   if (!interaction_host_.is_bound()) {
     return;
+  }
+  DocumentSpeculationRules* speculation_rules = nullptr;
+  if (Document* document = GetDocument()) {
+    speculation_rules = DocumentSpeculationRules::FromIfExists(*document);
   }
   const base::TimeTicks now = clock_->NowTicks();
   auto next_fire_time = base::TimeTicks::Max();
@@ -493,16 +589,24 @@ void AnchorElementInteractionTracker::HoverTimerFired(TimerBase*) {
         }
       }
 
+      bool renderer_enacted = false;
+      if (speculation_rules) {
+        renderer_enacted = speculation_rules->OnHoverHeuristic(
+            hover_event_candidate.key.first, hover_event_candidate.key.second);
+      }
+
       if (hover_event_candidate.key.second ==
-          blink::mojom::SpeculationEagerness::kEager) {
+          mojom::blink::SpeculationEagerness::kEager) {
         CHECK(base::FeatureList::IsEnabled(
             blink::features::kPreloadingEagerHoverHeuristics));
         interaction_host_->OnPointerHoverEager(hover_event_candidate.key.first,
-                                               std::move(pointer_data));
+                                               std::move(pointer_data),
+                                               renderer_enacted);
       } else if (hover_event_candidate.key.second ==
-                 blink::mojom::SpeculationEagerness::kModerate) {
+                 mojom::blink::SpeculationEagerness::kModerate) {
         interaction_host_->OnPointerHoverModerate(
-            hover_event_candidate.key.first, std::move(pointer_data));
+            hover_event_candidate.key.first, std::move(pointer_data),
+            renderer_enacted);
       } else {
         // `hover_event_candidates_` must be registered only for `eager` or
         // `moderate` eagerness.
@@ -560,8 +664,13 @@ KURL AnchorElementInteractionTracker::GetHrefEligibleForPreloading(
 void AnchorElementInteractionTracker::ViewportIntersectionUpdate(
     const HeapVector<Member<const HTMLAnchorElementBase>>& entered_viewport,
     const HeapVector<Member<const HTMLAnchorElementBase>>& left_viewport) {
-  if (!base::FeatureList::IsEnabled(
-          blink::features::kPreloadingEagerViewportHeuristics)) {
+  // TODO(https://crbug.com/505056924): The state of IsPreloadingEligible may be
+  // dynamically changed in the future changes, make sure the state is reflected
+  // correctly at the point.
+  if (!ShouldRunEagerMobileViewportHeuristic(*GetDocument()) ||
+      !IsPreloadingEligible()) {
+    eager_viewport_heuristics_candidates_.clear();
+    eager_viewport_heuristic_timer_.Stop();
     return;
   }
   Vector<KURL> to_be_removed;
@@ -598,11 +707,38 @@ void AnchorElementInteractionTracker::ViewportIntersectionUpdate(
 
 void AnchorElementInteractionTracker::AnchorPositionsUpdated(
     HeapVector<Member<AnchorPositionUpdate>>& position_updates) {
-  if (!base::FeatureList::IsEnabled(
-          blink::features::kPreloadingModerateViewportHeuristics)) {
+  // TODO(https://crbug.com/505056924): The state of IsPreloadingEligible may be
+  // dynamically changed in the future changes, make sure the state is reflected
+  // correctly at the point.
+  if (!ShouldRunModerateMobileViewportHeuristic(*GetDocument()) ||
+      !IsPreloadingEligible()) {
+    largest_anchor_element_in_viewport_ = nullptr;
+    moderate_viewport_heuristic_timer_.Stop();
     return;
   }
-  const ModerateViewportHeuristicConfig& config = GetViewportHeuristicConfig();
+  ModerateViewportHeuristicConfig config = GetViewportHeuristicConfig();
+
+  // Layer author-specified overrides (from a ruleset-level
+  // "moderate_viewport_heuristics" object) on top of the default config when
+  // the SpeculationRulesModerateViewportHeuristicsControl origin trial is
+  // enabled for this document.
+  if (RuntimeEnabledFeatures::
+          SpeculationRulesModerateViewportHeuristicsControlEnabled(
+              GetDocument()->GetExecutionContext())) {
+    if (auto* document_rules =
+            DocumentSpeculationRules::FromIfExists(*GetDocument())) {
+      if (auto params = document_rules->GetModerateViewportHeuristicsParams()) {
+        ApplyAuthorModerateViewportHeuristicsOverrides(config, *params);
+        // Counted here (rather than at parse time) so the metric reflects rules
+        // whose params actually take effect under the origin trial, and isn't
+        // missed when a third-party trial token is registered only after the
+        // rules were parsed.
+        UseCounter::Count(
+            GetDocument()->GetExecutionContext(),
+            WebFeature::kSpeculationRulesModerateViewportHeuristicsControl);
+      }
+    }
+  }
 
   // Reset the delay timer (if active); this could happen if a programmatic
   // scroll happened after the timer started.
@@ -653,30 +789,64 @@ void AnchorElementInteractionTracker::AnchorPositionsUpdated(
   moderate_viewport_heuristic_timer_.StartOneShot(config.delay, FROM_HERE);
 }
 
+bool AnchorElementInteractionTracker::IsPreloadingEligible() {
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kPreloadingEligibilityCheckOnRenderer)) {
+    return true;
+  }
+
+  bool data_saver = blink::WebNetworkStateNotifier::SaveDataEnabled();
+  bool battery_saver =
+      GetDocument() && GetDocument()->GetPage() &&
+      GetDocument()->GetPage()->GetSettings().GetBatterySaverEnabled();
+  bool preloading_disabled =
+      GetDocument() && GetDocument()->GetPage() &&
+      GetDocument()->GetPage()->GetSettings().GetPreloadingDisabled();
+  return !(data_saver || battery_saver || preloading_disabled);
+}
+
 void AnchorElementInteractionTracker::ModerateViewportHeuristicTimerFired(
     TimerBase* timer) {
-  CHECK(base::FeatureList::IsEnabled(
-      blink::features::kPreloadingModerateViewportHeuristics));
   if (!largest_anchor_element_in_viewport_ || !GetDocument()->GetFrame()) {
     return;
   }
 
-  // interaction_host_ might become unbound: Android's low memory detector
-  // sometimes call NotifyContextDestroyed to save memory. This unbinds mojo
-  // pipes using that ExecutionContext even if those pages can still navigate.
-  if (!interaction_host_.is_bound()) {
+  if (!ShouldRunModerateMobileViewportHeuristic(*GetDocument()) ||
+      !IsPreloadingEligible()) {
     return;
   }
 
-  interaction_host_->OnModerateViewportHeuristicTriggered(
-      largest_anchor_element_in_viewport_->Url());
+  const KURL& url = largest_anchor_element_in_viewport_->Url();
+  // The matching moderate candidate is enacted via DocumentSpeculationRules,
+  // and only when configured to enact (mirrors
+  // PreloadingDecider::OnModerateViewportHeuristicTriggered).
+  bool renderer_enacted = false;
+  if (features::kPreloadingModerateViewportHeuristicsEnactCandidates.Get()) {
+    if (auto* rules = DocumentSpeculationRules::FromIfExists(*GetDocument())) {
+      renderer_enacted = rules->OnViewportHeuristic(
+          url, mojom::blink::SpeculationEagerness::kModerate);
+    }
+  }
+
+  // Notify the browser regardless: it records the preloading prediction for
+  // this heuristic (and enacts the candidate on the legacy path).
+  // interaction_host_ might become unbound: Android's low memory detector
+  // sometimes call NotifyContextDestroyed to save memory. This unbinds mojo
+  // pipes using that ExecutionContext even if those pages can still navigate.
+  if (interaction_host_.is_bound()) {
+    interaction_host_->OnModerateViewportHeuristicTriggered(url,
+                                                            renderer_enacted);
+  }
 }
 
 void AnchorElementInteractionTracker::EagerViewportHeuristicTimerFired(
     TimerBase*) {
-  CHECK(base::FeatureList::IsEnabled(
-      blink::features::kPreloadingEagerViewportHeuristics));
   if (!GetDocument()->GetFrame()) {
+    return;
+  }
+  if (!ShouldRunEagerMobileViewportHeuristic(*GetDocument()) ||
+      !IsPreloadingEligible()) {
+    eager_viewport_heuristics_candidates_.clear();
     return;
   }
 
@@ -692,12 +862,28 @@ void AnchorElementInteractionTracker::EagerViewportHeuristicTimerFired(
     next_fire_time = std::min(next_fire_time, candidate.timestamp);
   }
 
-  if (!interaction_host_.is_bound()) {
-    return;
-  }
-
   if (!fired_candidates.empty()) {
-    interaction_host_->OnEagerViewportHeuristicTriggered(fired_candidates);
+    // The candidates are enacted via DocumentSpeculationRules.
+    DocumentSpeculationRules* rules = nullptr;
+    if (Document* document = GetDocument()) {
+      rules = DocumentSpeculationRules::FromIfExists(*document);
+    }
+
+    Vector<mojom::blink::AnchorElementInteractionTargetPtr> targets;
+    targets.reserve(fired_candidates.size());
+    for (const KURL& url : fired_candidates) {
+      const bool renderer_enacted =
+          rules && rules->OnViewportHeuristic(
+                       url, mojom::blink::SpeculationEagerness::kEager);
+      targets.push_back(mojom::blink::AnchorElementInteractionTarget::New(
+          url, renderer_enacted));
+    }
+
+    // Notify the browser regardless: it records the preloading predictions for
+    // this heuristic (and enacts the candidates on the legacy path).
+    if (interaction_host_.is_bound()) {
+      interaction_host_->OnEagerViewportHeuristicTriggered(std::move(targets));
+    }
   }
   RemoveAll(eager_viewport_heuristics_candidates_, fired_candidates);
   if (!next_fire_time.is_max()) {

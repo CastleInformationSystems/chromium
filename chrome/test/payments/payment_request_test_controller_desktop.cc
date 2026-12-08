@@ -75,6 +75,12 @@ class PaymentRequestTestController::ObserverConverter
   void OnAbortCalled() override { controller_->OnAbortCalled(); }
   void OnCompleteCalled() override { controller_->OnCompleteCalled(); }
   void OnInternalError() override { controller_->OnInternalError(); }
+  void OnPaymentRequestStateInitDone(PaymentRequestState* state) override {
+    if (state && controller_) {
+      state->set_bypass_user_interaction_for_testing(
+          controller_->bypass_user_interaction_for_testing());
+    }
+  }
 
   // PaymentUIObserver:
   void OnUIDisplayed() const override { controller_->OnUIDisplayed(); }
@@ -106,12 +112,6 @@ bool PaymentRequestTestController::ConfirmPayment() {
     return false;
   }
 
-  SecurePaymentConfirmationNoCreds* no_creds_dialog =
-      delegate_->GetNoMatchingCredentialsDialogForTesting();
-  if (no_creds_dialog) {
-    return no_creds_dialog->AcceptDialogForTesting();
-  }
-
   PaymentRequestDialog* dialog = delegate_->GetDialogForTesting();
   if (!dialog) {
     return false;
@@ -127,19 +127,10 @@ bool PaymentRequestTestController::ClickOptOut() {
   }
 
   PaymentRequestDialog* dialog = delegate_->GetDialogForTesting();
-  SecurePaymentConfirmationNoCreds* no_creds_dialog =
-      delegate_->GetNoMatchingCredentialsDialogForTesting();
-  if (!dialog && !no_creds_dialog) {
+  if (!dialog) {
     return false;
   }
 
-  // The SPC dialog will exist, but will not be showing a view, when the
-  // no-matching-creds dialog is present. Therefore, we have to check the
-  // no-matching-creds case first, as it will only be present when it is showing
-  // a view.
-  if (no_creds_dialog) {
-    return no_creds_dialog->ClickOptOutForTesting();
-  }
   return dialog->ClickOptOutForTesting();
 }
 
@@ -153,20 +144,11 @@ bool PaymentRequestTestController::CloseDialog() {
   }
 
   PaymentRequestDialog* dialog = delegate_->GetDialogForTesting();
-  SecurePaymentConfirmationNoCreds* no_creds_dialog =
-      delegate_->GetNoMatchingCredentialsDialogForTesting();
-  if (!dialog && !no_creds_dialog) {
+  if (!dialog) {
     return false;
   }
 
-  if (dialog) {
-    dialog->CloseDialog();
-  }
-
-  if (no_creds_dialog) {
-    no_creds_dialog->CloseDialog();
-  }
-
+  dialog->CloseDialog();
   return true;
 }
 
@@ -252,8 +234,8 @@ void PaymentRequestTestController::UpdateDelegateFactory() {
 
         // PaymentRequest is a DocumentService, whose lifetime is managed by the
         // RenderFrameHost passed into the delegate.
-        auto* request =
-            new PaymentRequest(std::move(delegate), std::move(receiver));
+        auto* request = base::MakeSelfDeleting<PaymentRequest>(
+            std::move(delegate), std::move(receiver));
         request->set_observer_for_test(observer_for_test);
         request->set_window_size_check_enabled_for_test(false);
       },

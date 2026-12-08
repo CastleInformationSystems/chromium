@@ -20,9 +20,9 @@
 #include "chrome/browser/ash/app_mode/kiosk_app_types.h"
 #include "chrome/browser/ash/app_mode/kiosk_cryptohome_remover.h"
 #include "chrome/browser/ash/app_mode/kiosk_system_session.h"
+#include "chrome/browser/ash/app_mode/kiosk_web_app_update_observer.h"
 #include "chrome/browser/ash/app_mode/web_app/kiosk_web_app_data.h"
 #include "chrome/browser/ash/policy/core/device_local_account.h"
-#include "chrome/browser/chromeos/app_mode/kiosk_web_app_update_observer.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
@@ -133,7 +133,10 @@ void KioskWebAppManager::UpdateApp(const AccountId& account_id,
       // This is populated by the KioskWebAppUpdateObserver which uses the raw
       // icon without any effects and populates the `any` map of icon_bitmaps.
       // As a result, it's fine to use `icon_bitmaps.any` here.
-      web_app->UpdateAppInfo(title, start_url, icon_bitmaps.any);
+      web_app->UpdateAppInfo(
+          title, start_url,
+          web_app::UnorderedSizeToBitmap(icon_bitmaps.any.begin(),
+                                         icon_bitmaps.any.end()));
       return;
     }
   }

@@ -4,28 +4,53 @@
 
 #include "components/autofill/core/browser/metrics/form_interactions_ukm_logger.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
+#include <memory>
+#include <optional>
 #include <utility>
 #include <variant>
+#include <vector>
 
+#include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/rand_util.h"
-#include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/autofill_field.h"
+#include "components/autofill/core/browser/data_model/payments/credit_card.h"
+#include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/filling/field_filling_skip_reason.h"
 #include "components/autofill/core/browser/form_structure.h"
+#include "components/autofill/core/browser/form_types.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "components/autofill/core/browser/heuristic_source.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
-#include "components/autofill/core/browser/metrics/autofill_metrics_utils.h"
+#include "components/autofill/core/browser/metrics/autofill_metrics_util.h"
 #include "components/autofill/core/browser/metrics/form_events/form_event_logger_base.h"
+#include "components/autofill/core/browser/metrics/form_events/form_events.h"
+#include "components/autofill/core/browser/metrics/log_event.h"
 #include "components/autofill/core/browser/metrics/prediction_quality_metrics.h"
+#include "components/autofill/core/browser/studies/autofill_ablation_study.h"
+#include "components/autofill/core/browser/suggestions/suggestion_type.h"
+#include "components/autofill/core/browser/suggestions/suggestion_util.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_regexes.h"
+#include "components/autofill/core/common/dense_set.h"
+#include "components/autofill/core/common/html_field_types.h"
+#include "components/autofill/core/common/signatures.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 
 namespace autofill::autofill_metrics {
 
 namespace {
+
+// This is non-const because in tests, it can be overridden by
+// `SetUkmSamplingRateForTesting()`.
+int g_ukm_sampling_rate = 10;
 
 // Exponential bucket spacing for UKM event data.
 constexpr double kAutofillEventDataBucketSpacing = 2.0;
@@ -46,13 +71,11 @@ bool ShouldRecordUkm() {
   // is running.
   static const int random_value_per_session = base::RandIntInclusive(0, 99);
 
-  const int kSamplingRate =
-      base::FeatureList::IsEnabled(
-          features::kAutofillLogUKMEventsWithSamplingOnSession)
-          ? features::kAutofillLogUKMEventsWithSamplingOnSessionRate.Get()
-          : 0;
+  return random_value_per_session < g_ukm_sampling_rate;
+}
 
-  return random_value_per_session < kSamplingRate;
+base::AutoReset<int> SetUkmSamplingRateForTesting(int rate) {
+  return base::AutoReset<int>(&g_ukm_sampling_rate, rate);
 }
 
 FormInteractionsUkmLogger::FormInteractionsUkmLogger(
@@ -88,9 +111,9 @@ void FormInteractionsUkmLogger::LogSuggestionsShown(
   }
 
   ukm::builders::Autofill_SuggestionsShown(ukm_source_id)
-      .SetHeuristicType(static_cast<int>(field.heuristic_type()))
-      .SetHtmlFieldType(static_cast<int>(field.html_type()))
-      .SetServerType(static_cast<int>(field.server_type()))
+      .SetHeuristicType(field.heuristic_type())
+      .SetHtmlFieldType(std::to_underlying(field.html_type()))
+      .SetServerType(field.server_type())
       .SetFormSignature(HashFormSignature(form.form_signature()))
       .SetFieldSignature(HashFieldSignature(field.GetFieldSignature()))
       .SetMillisecondsSinceFormParsed(MillisecondsSinceFormParsed(
@@ -99,6 +122,28 @@ void FormInteractionsUkmLogger::LogSuggestionsShown(
 
   base::UmaHistogramBoolean("Autofill.SuggestionShown.OffTheRecord",
                             off_the_record);
+}
+
+void FormInteractionsUkmLogger::LogSuggestionAccepted(
+    ukm::SourceId ukm_source_id,
+    const FormStructure& form,
+    const AutofillField& field,
+    SuggestionType accepted_suggestion_type,
+    int accepted_suggestion_position) {
+  if (!CanLog(ukm_source_id)) {
+    return;
+  }
+
+  ukm::builders::Autofill2_SuggestionAccepted(ukm_source_id)
+      .SetFieldSignature(HashFieldSignature(field.GetFieldSignature()))
+      .SetFieldSessionIdentifier(FieldGlobalIdToHash64Bit(field.global_id()))
+      .SetFormSignature(HashFormSignature(form.form_signature()))
+      .SetFormSessionIdentifier(FormGlobalIdToHash64Bit(form.global_id()))
+      .SetAcceptedIndex(accepted_suggestion_position)
+      .SetOverallType(*field.Type().GetTypes().begin())
+      .SetPriorValueLength(field.value().size())
+      .SetSuggestionType(std::to_underlying(accepted_suggestion_type))
+      .Record(autofill_client_->GetUkmRecorder());
 }
 
 void FormInteractionsUkmLogger::LogDidFillSuggestion(
@@ -158,7 +203,7 @@ void FormInteractionsUkmLogger::LogTextFieldValueChanged(
   auto next_field_type_group = [&field_type_groups,
                                 it = field_type_groups.begin()]() mutable {
     return it != field_type_groups.end()
-               ? std::optional(static_cast<int64_t>(*it++))
+               ? std::optional<int64_t>(std::to_underlying(*it++))
                : std::nullopt;
   };
   using UkmEvent = ukm::builders::Autofill_TextFieldDidChange;
@@ -169,10 +214,10 @@ void FormInteractionsUkmLogger::LogTextFieldValueChanged(
   MaybeSet(e, &UkmEvent::SetFieldTypeGroup2, next_field_type_group());
   MaybeSet(e, &UkmEvent::SetFieldTypeGroup3, next_field_type_group());
   MaybeSet(e, &UkmEvent::SetFieldTypeGroup4, next_field_type_group());
-  e.SetHeuristicType(static_cast<int>(field.heuristic_type()));
-  e.SetServerType(static_cast<int>(field.server_type()));
-  e.SetHtmlFieldType(static_cast<int>(field.html_type()));
-  e.SetHtmlFieldMode(static_cast<int>(field.html_mode()));
+  e.SetHeuristicType(field.heuristic_type());
+  e.SetServerType(field.server_type());
+  e.SetHtmlFieldType(std::to_underlying(field.html_type()));
+  e.SetHtmlFieldMode(std::to_underlying(field.html_mode()));
   e.SetIsAutofilled(field.last_modifier() == FieldModifier::kAutofill);
   e.SetIsEmpty(field.value().empty());
   e.SetMillisecondsSinceFormParsed(MillisecondsSinceFormParsed(
@@ -193,7 +238,7 @@ void FormInteractionsUkmLogger::LogFieldFillStatus(
   ukm::builders::Autofill_FieldFillStatus(ukm_source_id)
       .SetFormSignature(HashFormSignature(form.form_signature()))
       .SetFieldSignature(HashFieldSignature(field.GetFieldSignature()))
-      .SetValidationEvent(static_cast<int64_t>(metric_type))
+      .SetValidationEvent(std::to_underlying(metric_type))
       .SetIsAutofilled(static_cast<int64_t>(field.last_modifier() ==
                                             FieldModifier::kAutofill))
       .SetWasPreviouslyAutofilled(static_cast<int64_t>(
@@ -225,10 +270,10 @@ void FormInteractionsUkmLogger::LogFieldType(
           MillisecondsSinceFormParsed(form_parsed_timestamp, now))
       .SetFormSignature(HashFormSignature(form_signature))
       .SetFieldSignature(HashFieldSignature(field_signature))
-      .SetValidationEvent(static_cast<int64_t>(metric_type))
-      .SetPredictionSource(static_cast<int64_t>(prediction_source))
-      .SetPredictedType(static_cast<int64_t>(predicted_type))
-      .SetActualType(static_cast<int64_t>(actual_type))
+      .SetValidationEvent(std::to_underlying(metric_type))
+      .SetPredictionSource(std::to_underlying(prediction_source))
+      .SetPredictedType(predicted_type)
+      .SetActualType(actual_type)
       .Record(autofill_client_->GetUkmRecorder());
 }
 
@@ -312,9 +357,9 @@ void FormInteractionsUkmLogger::LogAutofillFieldInfoAtFormRemove(
   // that a manual override defines the server type.
   bool server_type_is_override = false;
 
-  // The final field type from the list of |autofill::FieldType| that we
-  // choose after rationalization, which is used to determine
-  // the autofill suggestion when the user triggers autofilling.
+  // The final field type from the list of `FieldType` that we choose after
+  // rationalization, which is used to determine the autofill suggestion when
+  // the user triggers autofilling.
   FieldType overall_type = NO_SERVER_DATA;
   // The sections are mapped to consecutive natural numbers starting at 1,
   // numbered according to the ordering of their first fields.
@@ -442,6 +487,7 @@ void FormInteractionsUkmLogger::LogAutofillFieldInfoAtFormRemove(
 
   ukm::builders::Autofill2_FieldInfo builder(ukm_source_id);
   builder.SetFormSessionIdentifier(FormGlobalIdToHash64Bit(form.global_id()))
+      .SetFormSignature(HashFormSignature(form.form_signature()))
       .SetFieldSessionIdentifier(FieldGlobalIdToHash64Bit(field.global_id()))
       .SetFieldSignature(HashFieldSignature(field.GetFieldSignature()))
       .SetFormControlType2(std::to_underlying(field.form_control_type()))
@@ -757,50 +803,6 @@ void FormInteractionsUkmLogger::LogFocusedComplexFormAtFormRemove(
   builder.Record(autofill_client_->GetUkmRecorder());
 }
 
-void FormInteractionsUkmLogger::LogHiddenRepresentationalFieldSkipDecision(
-    ukm::SourceId ukm_source_id,
-    const FormStructure& form,
-    const AutofillField& field,
-    bool is_skipped) {
-  if (!CanLog(ukm_source_id)) {
-    return;
-  }
-
-  FieldTypeSet field_types = field.Type().GetTypes();
-  auto next_field_type = [&field_types, it = field_types.begin()]() mutable {
-    return it != field_types.end() ? std::optional(static_cast<uint64_t>(*it++))
-                                   : std::nullopt;
-  };
-
-  FieldTypeGroupSet field_type_groups = field.Type().GetGroups();
-  auto next_field_type_group = [&field_type_groups,
-                                it = field_type_groups.begin()]() mutable {
-    return it != field_type_groups.end()
-               ? std::optional(static_cast<uint64_t>(*it++))
-               : std::nullopt;
-  };
-
-  using UkmEvent =
-      ukm::builders::Autofill_HiddenRepresentationalFieldSkipDecision;
-  UkmEvent e(ukm_source_id);
-  e.SetFormSignature(HashFormSignature(form.form_signature()));
-  e.SetFieldSignature(HashFieldSignature(field.GetFieldSignature()));
-  MaybeSet(e, &UkmEvent::SetFieldTypeGroup, next_field_type_group());
-  MaybeSet(e, &UkmEvent::SetFieldTypeGroup2, next_field_type_group());
-  MaybeSet(e, &UkmEvent::SetFieldTypeGroup3, next_field_type_group());
-  MaybeSet(e, &UkmEvent::SetFieldTypeGroup4, next_field_type_group());
-  MaybeSet(e, &UkmEvent::SetFieldOverallType, next_field_type());
-  MaybeSet(e, &UkmEvent::SetFieldOverallType2, next_field_type());
-  MaybeSet(e, &UkmEvent::SetFieldOverallType3, next_field_type());
-  MaybeSet(e, &UkmEvent::SetFieldOverallType4, next_field_type());
-  e.SetHeuristicType(static_cast<int>(field.heuristic_type()));
-  e.SetServerType(static_cast<int>(field.server_type()));
-  e.SetHtmlFieldType(static_cast<int>(field.html_type()));
-  e.SetHtmlFieldMode(static_cast<int>(field.html_mode()));
-  e.SetIsSkipped(is_skipped);
-  e.Record(autofill_client_->GetUkmRecorder());
-}
-
 void FormInteractionsUkmLogger::LogKeyMetrics(
     ukm::SourceId ukm_source_id,
     const DenseSet<FormTypeNameForLogging>& form_types,
@@ -845,7 +847,7 @@ void FormInteractionsUkmLogger::LogFormEvent(
   }
 
   ukm::builders::Autofill_FormEvent builder(ukm_source_id);
-  builder.SetAutofillFormEvent(static_cast<int>(form_event))
+  builder.SetAutofillFormEvent(std::to_underlying(form_event))
       .SetFormTypes(AutofillMetrics::FormTypesToBitVector(form_types))
       .SetMillisecondsSinceFormParsed(MillisecondsSinceFormParsed(
           form_parsed_timestamp, base::TimeTicks::Now()))

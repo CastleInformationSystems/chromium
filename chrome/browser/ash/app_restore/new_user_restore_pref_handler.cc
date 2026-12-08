@@ -38,7 +38,8 @@ NewUserRestorePrefHandler::~NewUserRestorePrefHandler() {
   }
 }
 
-void NewUserRestorePrefHandler::OnStartedSyncing(std::string_view path) {
+void NewUserRestorePrefHandler::OnStartedSyncing(std::string_view path,
+                                                 const base::Value& new_value) {
   is_restore_pref_synced_ = true;
   PrefServiceSyncableFromProfile(profile_)->RemoveSyncedPrefObserver(
       prefs::kRestoreAppsAndPagesPrefName, this);
@@ -52,7 +53,7 @@ void NewUserRestorePrefHandler::OnIsSyncingChanged() {
 
   // OnIsSyncingChanged could be called multiple times. We only check and modify
   // the restore pref for the first sync.
-  DCHECK(syncable_pref_observer_.IsObserving());
+  CHECK(syncable_pref_observer_.IsObserving(), base::NotFatalUntil::M160);
   syncable_pref_observer_.Reset();
 
   // If `prefs::kRestoreAppsAndPagesPrefName` is modified before the first

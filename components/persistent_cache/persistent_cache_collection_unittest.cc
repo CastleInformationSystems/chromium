@@ -20,6 +20,7 @@
 #include "base/test/task_environment.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "components/persistent_cache/backend.h"
 #include "components/persistent_cache/client.h"
 #include "components/persistent_cache/mock/mock_backend.h"
@@ -229,10 +230,26 @@ TEST_F(PersistentCacheCollectionTest, ContinuousFootPrintReduction) {
 
 TEST_F(PersistentCacheCollectionTest, BaseNameFromCacheId) {
   // Invalid tokens results in empty string and not a crash.
+  EXPECT_EQ(PersistentCacheCollection::BaseNameFromCacheId("\x01"),
+            base::FilePath());
+  EXPECT_EQ(PersistentCacheCollection::BaseNameFromCacheId("\x80"),
+            base::FilePath());
+
+  // Verify '%' is mapped to '`p'.
+  EXPECT_EQ(PersistentCacheCollection::BaseNameFromCacheId("%"),
+            base::FilePath::FromASCII("`p"));
+
+  // Verify '{' is mapped to '`l'.
+  EXPECT_EQ(PersistentCacheCollection::BaseNameFromCacheId("{"),
+            base::FilePath::FromASCII("`l"));
+
+  // Verify '}' is mapped to '`r'.
+  EXPECT_EQ(PersistentCacheCollection::BaseNameFromCacheId("}"),
+            base::FilePath::FromASCII("`r"));
+
+  // Verify '`' is mapped to '`g'.
   EXPECT_EQ(PersistentCacheCollection::BaseNameFromCacheId("`"),
-            base::FilePath());
-  EXPECT_EQ(PersistentCacheCollection::BaseNameFromCacheId("``"),
-            base::FilePath());
+            base::FilePath::FromASCII("`g"));
 
   // Verify file name is obfuscated.
   std::string cache_id("devs_first_db");
@@ -277,8 +294,10 @@ TEST_F(PersistentCacheCollectionTest, InstancesAbandonnedOnLRUEviction) {
     ASSERT_OK_AND_ASSIGN(
         auto pending_backend,
         collection.ShareReadWriteConnection(get_increasing_cache_id()));
-    caches.push_back(
+    ASSERT_OK_AND_ASSIGN(
+        auto cache,
         PersistentCache::Bind(Client::kTest, std::move(pending_backend)));
+    caches.push_back(std::move(cache));
   }
   ASSERT_NE(caches.front(), nullptr);
 
@@ -289,8 +308,10 @@ TEST_F(PersistentCacheCollectionTest, InstancesAbandonnedOnLRUEviction) {
   ASSERT_OK_AND_ASSIGN(
       auto pending_backend,
       collection.ShareReadWriteConnection(get_increasing_cache_id()));
-  caches.emplace_back(
+  ASSERT_OK_AND_ASSIGN(
+      auto cache,
       PersistentCache::Bind(Client::kTest, std::move(pending_backend)));
+  caches.emplace_back(std::move(cache));
 
   // The first cache has now been evicted and is abandoned.
   EXPECT_THAT(FindEntry(*caches.front(), key),
@@ -304,7 +325,9 @@ TEST_F(PersistentCacheCollectionTest, InstancesAbandonnedOnClear) {
   std::string key("key");
   ASSERT_OK_AND_ASSIGN(auto pending_backend,
                        collection.ShareReadWriteConnection(key));
-  auto cache = PersistentCache::Bind(Client::kTest, std::move(pending_backend));
+  ASSERT_OK_AND_ASSIGN(
+      auto cache,
+      PersistentCache::Bind(Client::kTest, std::move(pending_backend)));
 
   collection.Clear();
   EXPECT_THAT(FindEntry(*cache, base::as_byte_span(key)),
@@ -330,7 +353,9 @@ TEST_F(PersistentCacheCollectionTest, AbandonnedErrorsDoNotCauseDeletions) {
 
   ASSERT_OK_AND_ASSIGN(auto pending_backend,
                        collection.ShareReadWriteConnection(first_cache_id));
-  auto cache = PersistentCache::Bind(Client::kTest, std::move(pending_backend));
+  ASSERT_OK_AND_ASSIGN(
+      auto cache,
+      PersistentCache::Bind(Client::kTest, std::move(pending_backend)));
   EXPECT_EQ(cache->Abandon(), LockState::kNotHeld);
 
   EXPECT_THAT(FindEntry(*cache, first_key),
@@ -367,7 +392,7 @@ TEST_F(PersistentCacheCollectionTest, EvictWhileLockedDeletesFiles) {
                     const base::FilePath& base_name, bool single_connection,
                     bool journal_mode_wal) {
         saved_base_name = base_name;
-        return (std::move(backend));
+        return base::ok(std::move(backend));
       });
 
   // This call only takes place as a reaction to the reader being left over
@@ -468,20 +493,15 @@ TEST_F(PersistentCacheCollectionTest, PermanentErrorCausesDeletion) {
   EXPECT_THAT(GetPathsInDir(temp_dir_.GetPath()), IsEmpty());
 }
 
-using PersistentCacheCollectionDeathTest = PersistentCacheCollectionTest;
-
-// Tests that trying to operate on a cache in a collection crashes if an
+// Tests that trying to operate on a cache in a collection does not crash if an
 // invalid cache_id is used.
-TEST_F(PersistentCacheCollectionDeathTest, BadKeysCrash) {
-  EXPECT_CHECK_DEATH({
-    // There is no expectation for the return value we can test since death is
-    // expected
-    std::ignore =
-        PersistentCacheCollection(temp_dir_.GetPath(), kOneHundredMiB,
-                                  Client::kTest)
-            .Insert(std::string("BADKEY"), base::byte_span_from_cstring("key"),
-                    base::byte_span_from_cstring("value"));
-  });
+TEST_F(PersistentCacheCollectionTest, BadKeysAreIgnored) {
+  EXPECT_THAT(
+      PersistentCacheCollection(temp_dir_.GetPath(), kOneHundredMiB,
+                                Client::kTest)
+          .Insert(std::string("BADKEY"), base::byte_span_from_cstring("key"),
+                  base::byte_span_from_cstring("value")),
+      ErrorIs(TransactionError::kPermanent));
 }
 
 }  // namespace persistent_cache

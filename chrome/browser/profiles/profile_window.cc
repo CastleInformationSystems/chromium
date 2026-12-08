@@ -23,6 +23,8 @@
 #include "chrome/browser/about_flags.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -32,14 +34,14 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_ui_util.h"
 #include "chrome/browser/signin/signin_util.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/startup/startup_tab_provider.h"
 #include "chrome/browser/ui/startup/startup_types.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/identity_manager/account_info.h"
@@ -49,10 +51,9 @@
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_list_observer.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/startup/startup_browser_creator.h"
 #endif  // !defined (OS_ANDROID)
 
@@ -68,7 +69,7 @@ namespace {
 // Helper function to run a callback on a profile once it's initialized.
 void ProfileLoadedCallback(base::OnceCallback<void(Profile*)> callback,
                            Profile* profile) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   if (!profile) {
     return;
   }
@@ -87,14 +88,19 @@ void FindOrCreateNewWindowForProfile(
     chrome::startup::IsFirstRun is_first_run,
     bool always_create,
     bool open_command_line_urls) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M162);
   TRACE_EVENT1("browser", "FindOrCreateNewWindowForProfile", "profile_path",
                profile->GetPath());
 
   if (!always_create) {
-    Browser* browser = chrome::FindTabbedBrowser(profile, false);
+    const bool match_original_profiles =
+        IncognitoModePrefs::GetAvailability(profile) ==
+        policy::IncognitoModeAvailability::kForced;
+    BrowserWindowInterface* browser =
+        ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser(
+            match_original_profiles);
     if (browser) {
-      browser->window()->Activate();
+      browser->GetWindow()->Activate();
       return;
     }
   }
@@ -123,12 +129,13 @@ void FindOrCreateNewWindowForProfile(
                                 /*restore_tabbed_browser=*/true);
 }
 
-void OpenBrowserWindowForProfile(base::OnceCallback<void(Browser*)> callback,
-                                 bool always_create,
-                                 bool is_new_profile,
-                                 bool open_command_line_urls,
-                                 Profile* profile) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+void OpenBrowserWindowForProfile(
+    base::OnceCallback<void(BrowserWindowInterface*)> callback,
+    bool always_create,
+    bool is_new_profile,
+    bool open_command_line_urls,
+    Profile* profile) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   TRACE_EVENT1("browser", "OpenBrowserWindowForProfile", "profile_path",
                profile->GetPath().AsUTF8Unsafe());
   // `error_closure_runner` runs the callback  with nullptr to signal an error
@@ -170,9 +177,14 @@ void OpenBrowserWindowForProfile(base::OnceCallback<void(Browser*)> callback,
   // case, as you could manually activate an incorrect browser and trigger
   // a false positive.
   if (!always_create) {
-    Browser* browser = chrome::FindTabbedBrowser(profile, false);
+    const bool match_original_profiles =
+        IncognitoModePrefs::GetAvailability(profile) ==
+        policy::IncognitoModeAvailability::kForced;
+    BrowserWindowInterface* browser =
+        ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser(
+            match_original_profiles);
     if (browser) {
-      browser->window()->Activate();
+      browser->GetWindow()->Activate();
       if (callback) {
         std::move(callback).Run(browser);
       }
@@ -209,7 +221,7 @@ void LoadProfileAsync(const base::FilePath& path,
 
 void SwitchToProfile(const base::FilePath& path,
                      bool always_create,
-                     base::OnceCallback<void(Browser*)> callback,
+                     base::OnceCallback<void(BrowserWindowInterface*)> callback,
                      bool open_command_line_urls) {
   base::OnceCallback<void(Profile*)> open_browser_callback =
       base::BindOnce(&profiles::OpenBrowserWindowForProfile,
@@ -220,7 +232,8 @@ void SwitchToProfile(const base::FilePath& path,
       base::BindOnce(&ProfileLoadedCallback, std::move(open_browser_callback)));
 }
 
-void SwitchToGuestProfile(base::OnceCallback<void(Browser*)> callback) {
+void SwitchToGuestProfile(
+    base::OnceCallback<void(BrowserWindowInterface*)> callback) {
   SwitchToProfile(ProfileManager::GetGuestProfilePath(),
                   /*always_create=*/false, std::move(callback));
 }
@@ -234,28 +247,46 @@ bool HasProfileSwitchTargets(Profile* profile) {
 }
 
 void CloseProfileWindows(Profile* profile) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M162);
   chrome::CloseAllBrowsersWithProfile(profile, /*skip_beforeunload=*/false);
 }
 
 BrowserAddedForProfileObserver::BrowserAddedForProfileObserver(
     Profile* profile,
-    base::OnceCallback<void(Browser*)> callback)
+    base::OnceCallback<void(BrowserWindowInterface*)> callback)
     : profile_(profile->GetWeakPtr()), callback_(std::move(callback)) {
-  DCHECK(callback_);
-  browser_list_observation_.Observe(BrowserList::GetInstance());
+  CHECK(callback_, base::NotFatalUntil::M162);
+  browser_collection_observation_.Observe(
+      GlobalBrowserCollection::GetInstance());
+  profile_observation_.Observe(profile);
 }
 
 BrowserAddedForProfileObserver::~BrowserAddedForProfileObserver() = default;
 
-void BrowserAddedForProfileObserver::OnBrowserAdded(Browser* browser) {
+void BrowserAddedForProfileObserver::OnBrowserCreated(
+    BrowserWindowInterface* browser) {
   if (browser_) {
     // Do not run the callback twice.
     return;
   }
 
-  if (browser->profile() != profile_.get()) {
-    // The profile has been deleted, or this is a different profile.
+  if (!profile_) {
+    // The profile has been deleted.
+    return;
+  }
+
+  // A browser matches if it is associated with the exact profile being
+  // observed, or if incognito mode is forced by policy for the profile and the
+  // browser is an off-the-record window for that original profile.
+  const bool is_matching_browser =
+      (browser->GetProfile() == profile_.get()) ||
+      (IncognitoModePrefs::GetAvailability(profile_.get()) ==
+           policy::IncognitoModeAvailability::kForced &&
+       browser->GetProfile()->GetOriginalProfile() ==
+           profile_->GetOriginalProfile());
+
+  if (!is_matching_browser) {
+    // This is a different profile.
     return;
   }
 
@@ -269,12 +300,23 @@ void BrowserAddedForProfileObserver::OnBrowserAdded(Browser* browser) {
                      base::Unretained(this)));
 }
 
-void BrowserAddedForProfileObserver::OnBrowserRemoved(Browser* browser) {
+void BrowserAddedForProfileObserver::OnBrowserClosed(
+    BrowserWindowInterface* browser) {
   // The browser was closed before the callback could run.
   if (browser == browser_) {
-    browser_list_observation_.Reset();
+    browser_collection_observation_.Reset();
     browser_ = nullptr;
   }
+}
+
+void BrowserAddedForProfileObserver::OnProfileWillBeDestroyed(
+    Profile* profile) {
+  // The profile is being destroyed before a browser was created for it.
+  // Self-delete since the observer can no longer serve its purpose.
+  browser_collection_observation_.Reset();
+  profile_observation_.Reset();
+  std::move(callback_).Run(nullptr);
+  delete this;
 }
 
 void BrowserAddedForProfileObserver::NotifyBrowserCreatedAnDie() {

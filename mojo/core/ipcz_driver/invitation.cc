@@ -28,6 +28,10 @@
 #include "base/process/process_info.h"
 #endif
 
+#if BUILDFLAG(IS_MAC)
+#include "base/mac/process_requirement.h"
+#endif
+
 namespace mojo::core::ipcz_driver {
 
 namespace {
@@ -76,6 +80,8 @@ size_t GetAttachmentIndex(base::span<const uint8_t> name) {
 struct TransportOptions {
   bool is_peer_trusted = false;
   bool is_trusted_by_peer = false;
+  bool is_peer_elevated = false;
+  bool is_elevated = false;
   bool leak_channel_on_shutdown = false;
 };
 
@@ -94,13 +100,24 @@ IpczDriverHandle CreateTransportForMojoEndpoint(
     return IPCZ_INVALID_DRIVER_HANDLE;
   }
 
-  auto transport = Transport::Create(
-      endpoint_types, PlatformChannelEndpoint(std::move(handle)),
-      std::move(remote_process), remote_process_trust);
+  PlatformChannelEndpoint channel_endpoint(std::move(handle));
+#if BUILDFLAG(IS_MAC)
+  if (endpoint.peer_process_requirement) {
+    channel_endpoint.set_peer_process_requirement(
+        *static_cast<const base::mac::ProcessRequirement*>(
+            endpoint.peer_process_requirement));
+  }
+#endif
+
+  auto transport =
+      Transport::Create(endpoint_types, std::move(channel_endpoint),
+                        std::move(remote_process), remote_process_trust);
   transport->SetErrorHandler(error_handler, error_handler_context);
   transport->set_leak_channel_on_shutdown(options.leak_channel_on_shutdown);
   transport->set_is_peer_trusted(options.is_peer_trusted);
   transport->set_is_trusted_by_peer(options.is_trusted_by_peer);
+  transport->set_is_peer_elevated(options.is_peer_elevated);
+  transport->set_is_elevated(options.is_elevated);
   return ObjectBase::ReleaseAsHandle(std::move(transport));
 }
 
@@ -109,31 +126,38 @@ IpczDriverHandle CreateTransportForMojoEndpoint(
 // given a handle to a connected named pipe. It may return an invalid process
 // object if either the handle does not refer to a named pipe or the handle
 // refers to a named pipe that is not connected.
-base::Process OpenRemoteProcess(const MojoInvitationTransportEndpoint& endpoint,
-                                bool remote_is_server) {
-  base::ProcessId remote_process_id = 0;
+base::Process OpenRemoteProcess(
+    const MojoInvitationTransportEndpoint& endpoint) {
   // Extract the handle to the connected named pipe from mojo invitation
   // transport endpoint.
   HANDLE handle =
       LongToHandle(static_cast<long>(endpoint.platform_handles[0].value));
-  auto get_remote_pid = remote_is_server ? &GetNamedPipeServerProcessId
-                                         : &GetNamedPipeClientProcessId;
-  // Try to get the remote client process id given the extracted handle via
-  // GetNamedPipe(Server|Client)ProcessId API.
-  if ((!get_remote_pid(handle, &remote_process_id) ||
-       remote_process_id == base::Process::Current().Pid())) {
-    DVLOG(2) << "Failed to get remote process id via the connected named pipe";
+
+  base::ProcessId client_pid = 0;
+  base::ProcessId server_pid = 0;
+  base::ProcessId current_pid = base::GetCurrentProcId();
+
+  if (!GetNamedPipeClientProcessId(handle, &client_pid)) {
+    PLOG(ERROR) << "GetNamedPipeClientProcessId failed";
+    return base::Process();
+  }
+  if (!GetNamedPipeServerProcessId(handle, &server_pid)) {
+    PLOG(ERROR) << "GetNamedPipeServerProcessId failed";
     return base::Process();
   }
 
-  if (remote_process_id == 0) {
-    DVLOG(2) << "Remote process id is invalid";
+  // The remote PID is whichever one isn't us.
+  base::ProcessId remote_pid =
+      (client_pid == current_pid) ? server_pid : client_pid;
+
+  if (remote_pid == 0 || remote_pid == current_pid) {
+    DLOG(ERROR) << "Could not identify remote process ID.";
     return base::Process();
   }
 
   // Try to open the remote process.
   base::Process remote_process =
-      base::Process::OpenWithAccess(remote_process_id, PROCESS_DUP_HANDLE);
+      base::Process::OpenWithAccess(remote_pid, PROCESS_DUP_HANDLE);
   if (!remote_process.IsValid()) {
     DVLOG(2) << "Remote process is invalid";
     return base::Process();
@@ -287,8 +311,7 @@ MojoResult Invitation::Send(
   // in such case, rely on the connected named pipe to get the remote process
   // id, then open and set the remote process.
   if (!remote_process.IsValid()) {
-    remote_process =
-        OpenRemoteProcess(*transport_endpoint, /* remote_is_server= */ false);
+    remote_process = OpenRemoteProcess(*transport_endpoint);
   }
 #endif
 
@@ -296,7 +319,11 @@ MojoResult Invitation::Send(
       {.source = config.is_broker ? Transport::kBroker : Transport::kNonBroker,
        .destination = is_isolated ? Transport::kBroker : Transport::kNonBroker},
       *transport_endpoint,
-      {.is_peer_trusted = is_peer_elevated, .is_trusted_by_peer = true},
+      {
+          .is_peer_trusted = is_peer_elevated,
+          .is_trusted_by_peer = true,
+          .is_peer_elevated = is_peer_elevated,
+      },
       std::move(remote_process), error_handler, error_handler_context,
       remote_process_trust);
   if (transport == IPCZ_INVALID_DRIVER_HANDLE) {
@@ -408,8 +435,12 @@ MojoHandle Invitation::Accept(
        .destination = Transport::kBroker},
       *transport_endpoint,
       {
-          .is_peer_trusted = true,
+          // An elevated process is more privileged than the inviting broker, so
+          // it does not implicitly trust that broker. The broker on the other
+          // hand trusts the elevated process.
+          .is_peer_trusted = !is_elevated,
           .is_trusted_by_peer = is_elevated,
+          .is_elevated = is_elevated,
           .leak_channel_on_shutdown = leak_transport,
       });
   if (transport == IPCZ_INVALID_DRIVER_HANDLE) {
@@ -422,8 +453,7 @@ MojoHandle Invitation::Accept(
   base::Process remote_process;
 #if BUILDFLAG(IS_WIN)
   if (is_elevated) {
-    remote_process =
-        OpenRemoteProcess(*transport_endpoint, /* remote_is_server= */ true);
+    remote_process = OpenRemoteProcess(*transport_endpoint);
   }
 #endif
   if (remote_process.IsValid()) {

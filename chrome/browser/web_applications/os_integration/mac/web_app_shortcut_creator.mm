@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #import "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_creator.h"
 
 #import <Cocoa/Cocoa.h>
@@ -20,10 +15,13 @@
 #include "base/apple/bridging.h"
 #include "base/apple/bundle_locations.h"
 #include "base/apple/foundation_util.h"
+#include "base/base_switches.h"
 #include "base/check.h"
 #include "base/check_is_test.h"
-#include "base/base_switches.h"
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/safe_base_name.h"
@@ -33,6 +31,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/mac/mac_util.h"
+#include "base/memory/shared_memory_switch.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/process/launch.h"
 #include "base/strings/string_util.h"
@@ -48,7 +47,6 @@
 #include "chrome/browser/web_applications/os_integration/mac/icon_utils.h"
 #include "chrome/browser/web_applications/os_integration/mac/web_app_auto_login_util.h"
 #include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.h"
-#include "base/memory/shared_memory_switch.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_test_override.h"
 #import "chrome/common/mac/app_mode_common.h"
 #include "components/variations/active_field_trials.h"
@@ -93,6 +91,10 @@ OSStatus SecCodeSignerAddSignatureWithErrors(SecCodeSignerRef signer,
 }  // extern "C"
 
 namespace web_app {
+
+bool ShouldUseSystemAppIconMasking() {
+  return base::mac::MacOSMajorVersion() >= 26;
+}
 
 BASE_FEATURE(kWebAppMaskableIconsOnMac, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -216,7 +218,7 @@ bool AddPathToRPath(const base::FilePath& executable_path,
       LOG(ERROR) << "Reached end of commands before getting all commands";
       return false;
     }
-    memcpy(&cmd, &*commands_it, sizeof cmd);
+    UNSAFE_TODO(memcpy(&cmd, &*commands_it, sizeof cmd));
     if (commands.end() - commands_it < cmd.cmdsize) {
       LOG(ERROR) << "Command ends past the end of the load commands";
       return false;
@@ -226,9 +228,11 @@ bool AddPathToRPath(const base::FilePath& executable_path,
     if (cmd.cmd == LC_RPATH) {
       // Insert the new command, padding the extra space with `0` bytes.
       auto it = commands.insert(commands_it, new_rpath_command.cmdsize, 0);
-      memcpy(&*it, &new_rpath_command, sizeof new_rpath_command);
-      memcpy(&*it + sizeof new_rpath_command, new_rpath.value().data(),
-             new_rpath.value().size());
+      UNSAFE_TODO({
+        memcpy(&*it, &new_rpath_command, sizeof new_rpath_command);
+        memcpy(&*it + sizeof new_rpath_command, new_rpath.value().data(),
+               new_rpath.value().size());
+      });
 
       header.ncmds++;
       header.sizeofcmds += new_rpath_command.cmdsize;
@@ -263,7 +267,7 @@ bool AddPathToRPath(const base::FilePath& executable_path,
 #endif
 
 // Returns a reference to the static UpdateShortcuts lock.
-// See https://crbug.com/1090548 for more info.
+// See https://crbug.com/40133807 for more info.
 base::Lock& GetUpdateShortcutsLock() {
   static base::NoDestructor<base::Lock> lock;
   return *lock;
@@ -277,19 +281,14 @@ bool AppShimRevealDisabledForTest() {
          OsIntegrationTestOverride::Get();
 }
 
-bool CopyStagingBundleToDestination(bool use_ad_hoc_signing_for_web_app_shims,
-                                    base::FilePath staging_path,
+bool CopyStagingBundleToDestination(base::FilePath staging_path,
                                     base::FilePath dst_app_path) {
-  if (!use_ad_hoc_signing_for_web_app_shims) {
-    return base::CopyDirectory(staging_path, dst_app_path, true);
-  }
-
-  // When using ad-hoc signing for web app shims, the final app shim must be
-  // written to disk by a separate helper tool. This helper tool is used
-  // so that binary authorization tools, such as Santa, can transitively trust
-  // app shims that it creates without trusting all files written by Chrome.
-  // This allows app shims to be trusted by the binary authorization tool
-  // despite having only ad-hoc code signatures.
+  // The final app shim must be written to disk by a separate helper tool.
+  // This helper tool is used so that binary authorization tools, such as
+  // Santa, can transitively trust app shims that it creates without
+  // trusting all files written by Chrome. This allows app shims to be trusted
+  // by the binary authorization tool despite having only ad-hoc code
+  // signatures.
 
   base::FilePath web_app_shortcut_copier_path =
       base::apple::FrameworkBundlePath().Append("Helpers").Append(
@@ -428,7 +427,8 @@ NSData* AppShimEntitlements() {
   // The magic constant and length are expected to be big endian.
   uint32_t* entitlement_header = reinterpret_cast<uint32_t*>(entitlement_bytes);
   entitlement_header[0] = CFSwapInt32HostToBig(kSecCodeMagicEntitlement);
-  entitlement_header[1] = CFSwapInt32HostToBig(sizeof(entitlement_bytes) - 1);
+  UNSAFE_TODO(entitlement_header[1] =
+                  CFSwapInt32HostToBig(sizeof(entitlement_bytes) - 1));
 
   return [NSData dataWithBytes:static_cast<void*>(entitlement_bytes)
                         length:sizeof(entitlement_bytes) - 1];
@@ -439,14 +439,11 @@ NSData* AppShimEntitlements() {
 WebAppShortcutCreator::WebAppShortcutCreator(
     const base::FilePath& app_data_dir,
     const base::FilePath& chrome_apps_dir,
-    const ShortcutInfo* shortcut_info,
-    bool use_ad_hoc_signing_for_web_app_shims)
+    const ShortcutInfo* shortcut_info)
     : app_data_dir_(app_data_dir),
       chrome_apps_dir_(chrome_apps_dir),
-      info_(shortcut_info),
-      use_ad_hoc_signing_for_web_app_shims_(
-          use_ad_hoc_signing_for_web_app_shims) {
-  DCHECK(shortcut_info);
+      info_(shortcut_info) {
+  CHECK(shortcut_info, base::NotFatalUntil::M162);
 }
 
 WebAppShortcutCreator::~WebAppShortcutCreator() = default;
@@ -457,7 +454,6 @@ base::FilePath WebAppShortcutCreator::GetShortcutBasename() const {
     return GetFallbackBasename();
   }
 
-  std::u16string title = info_->title;
   std::optional<base::SafeBaseName> base_name =
       shortcuts::SanitizeTitleForFileName(base::UTF16ToUTF8(info_->title));
   if (!base_name.has_value()) {
@@ -543,8 +539,8 @@ std::string WebAppShortcutCreator::GetAppBundleId() const {
 bool WebAppShortcutCreator::CreateShortcuts(
     ShortcutCreationReason creation_reason,
     ShortcutLocations creation_locations) {
-  DCHECK_NE(creation_locations.applications_menu_location,
-            APP_MENU_LOCATION_HIDDEN);
+  CHECK_NE(creation_locations.applications_menu_location,
+           APP_MENU_LOCATION_HIDDEN, base::NotFatalUntil::M162);
   std::vector<base::FilePath> updated_app_paths;
   if (!UpdateShortcuts(/*create_if_needed=*/true, &updated_app_paths)) {
     return false;
@@ -564,7 +560,7 @@ bool WebAppShortcutCreator::CreateShortcuts(
 bool WebAppShortcutCreator::UpdateShortcuts(
     bool create_if_needed,
     std::vector<base::FilePath>* updated_paths) {
-  DCHECK(updated_paths && updated_paths->empty());
+  CHECK(updated_paths && updated_paths->empty(), base::NotFatalUntil::M162);
 
   if (create_if_needed) {
     const base::FilePath applications_dir = chrome_apps_dir_;
@@ -580,7 +576,7 @@ bool WebAppShortcutCreator::UpdateShortcuts(
   // UpdateShortcuts call at a time will run at once past here.  Not
   // protecting against that can result in multiple CreateShortcutsAt()
   // calls deleting and creating the app shim folder at once.
-  // See https://crbug.com/1090548 for more info.
+  // See https://crbug.com/40133807 for more info.
   base::AutoLock auto_lock(GetUpdateShortcutsLock());
 
   // Get the list of paths to (re)create by bundle id (wherever it was moved
@@ -619,7 +615,7 @@ void WebAppShortcutCreator::RevealAppShimInFinder(
       app_path);
   // Perform the call to NSWorkspace on the UI thread. Calling it on the IO
   // thread appears to cause crashes.
-  // https://crbug.com/1067367
+  // https://crbug.com/40124995
   content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(closure));
 }
 
@@ -759,8 +755,8 @@ bool WebAppShortcutCreator::BuildShortcut(
 void WebAppShortcutCreator::CreateShortcutsAt(
     const std::vector<base::FilePath>& dst_app_paths,
     std::vector<base::FilePath>* updated_paths) const {
-  DCHECK(updated_paths && updated_paths->empty());
-  DCHECK(!dst_app_paths.empty());
+  CHECK(updated_paths && updated_paths->empty(), base::NotFatalUntil::M162);
+  CHECK(!dst_app_paths.empty(), base::NotFatalUntil::M162);
 
   // CreateShortcutsAt() modifies the app shim on disk, first by deleting
   // the destination app shim (if it exists), then by copying a new app shim
@@ -768,7 +764,7 @@ void WebAppShortcutCreator::CreateShortcutsAt(
   // we must guarantee that no more than one CreateShortcutsAt() call will
   // ever run at a time.  We have an UpdateShortcuts lock for this purpose,
   // so check that lock has been acquired on this thread before proceeding.
-  // See https://crbug.com/1090548 for more info.
+  // See https://crbug.com/40133807 for more info.
   GetUpdateShortcutsLock().AssertAcquired();
 
   base::ScopedTempDir scoped_temp_dir;
@@ -803,8 +799,7 @@ void WebAppShortcutCreator::CreateShortcutsAt(
     base::DeletePathRecursively(dst_app_path);
 
     // Copy the bundle to |dst_app_path|.
-    if (!CopyStagingBundleToDestination(UseAdHocSigningForWebAppShims(),
-                                        staging_path, dst_app_path)) {
+    if (!CopyStagingBundleToDestination(staging_path, dst_app_path)) {
       RecordCreateShortcut(CreateShortcutResult::kFailToCopyApp);
       LOG(ERROR) << "Copying app to dst dir: " << dst_parent_dir.value()
                  << " failed";
@@ -925,8 +920,9 @@ bool WebAppShortcutCreator::UpdatePlist(const base::FilePath& app_path) const {
   }
   plist[app_mode::kLSHasLocalizedDisplayNameKey] = @YES;
   plist[app_mode::kNSHighResolutionCapableKey] = @YES;
-  plist[app_mode::kCrAppModeIsAdHocSignedKey] =
-      @(UseAdHocSigningForWebAppShims());
+  // TODO(crbug.com/579546179): Remove kCrAppModeIsAdHocSignedKey and its
+  // readers in AppShimController now that all app shims are ad-hoc signed.
+  plist[app_mode::kCrAppModeIsAdHocSignedKey] = @YES;
 
   // 3. Fill in file handlers.
   // The plist needs to contain file handlers for all profiles the app is
@@ -1010,7 +1006,7 @@ bool WebAppShortcutCreator::UpdatePlist(const base::FilePath& app_path) const {
   // changes, instead of relying on localization, then this will need to change
   // to use GetShortcutBaseName, most likely only for non-legacy-apps
   // (in other words, revert to what the code looked like before on these
-  // lines). See also crbug.com/1021804.
+  // lines). See also crbug.com/40657267.
   base::FilePath app_name = app_path.BaseName().RemoveFinalExtension();
   plist[base::apple::CFToNSPtrCast(kCFBundleNameKey)] =
       base::apple::FilePathToNSString(app_name);
@@ -1025,11 +1021,14 @@ bool WebAppShortcutCreator::UpdateIcon(const base::FilePath& app_path) const {
 
   IcnsEncoder icns_encoder;
   bool has_valid_icons = false;
+  const bool system_masks_icons = ShouldUseSystemAppIconMasking();
   if (!info_->favicon_maskable.empty() &&
       base::FeatureList::IsEnabled(kWebAppMaskableIconsOnMac)) {
     for (gfx::ImageFamily::const_iterator it = info_->favicon_maskable.begin();
          it != info_->favicon_maskable.end(); ++it) {
-      if (icns_encoder.AddImage(CreateAppleMaskedAppIcon(*it))) {
+      const gfx::Image& icon =
+          system_masks_icons ? *it : CreateAppleMaskedAppIcon(*it);
+      if (icns_encoder.AddImage(icon)) {
         has_valid_icons = true;
       }
     }
@@ -1038,7 +1037,7 @@ bool WebAppShortcutCreator::UpdateIcon(const base::FilePath& app_path) const {
   if (!has_valid_icons) {
     for (gfx::ImageFamily::const_iterator it = info_->favicon.begin();
          it != info_->favicon.end(); ++it) {
-      if (info_->is_diy_app) {
+      if (info_->is_diy_app && !system_masks_icons) {
         if (icns_encoder.AddImage(MaskDiyAppIcon(*it))) {
           has_valid_icons = true;
         }
@@ -1062,10 +1061,6 @@ bool WebAppShortcutCreator::UpdateIcon(const base::FilePath& app_path) const {
 
 bool WebAppShortcutCreator::UpdateSignature(
     const base::FilePath& app_path) const {
-  if (!UseAdHocSigningForWebAppShims()) {
-    return true;
-  }
-
   base::apple::ScopedCFTypeRef<CFURLRef> app_url =
       base::apple::FilePathToCFURL(app_path);
   base::apple::ScopedCFTypeRef<SecStaticCodeRef> app_code;
@@ -1128,11 +1123,6 @@ bool WebAppShortcutCreator::UpdateSignature(
 
   RecordUpdateSignatureResult(UpdateSignatureResult::kSuccess);
   return true;
-}
-
-// Return true if ad-hoc signing should be used for web app shims.
-bool WebAppShortcutCreator::UseAdHocSigningForWebAppShims() const {
-  return use_ad_hoc_signing_for_web_app_shims_;
 }
 
 }  // namespace web_app

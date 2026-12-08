@@ -9,6 +9,7 @@
 #include <stdio.h>
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <initializer_list>
 #include <memory>
@@ -20,7 +21,10 @@
 #include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/environment.h"
+#include "base/feature_list.h"
+#include "base/features.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
@@ -28,6 +32,7 @@
 #include "base/files/scoped_file.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/path_service.h"
 #include "base/rand_util.h"
@@ -36,7 +41,9 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/multiprocess_test.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_logging_settings.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_file_util.h"
@@ -1498,92 +1505,6 @@ TEST_F(FileUtilTest, CopyDirectoryPermissionsOverExistingFile) {
   EXPECT_EQ(0777, mode);
 }
 
-TEST_F(FileUtilTest, CopyDirectoryExclDoesNotOverwrite) {
-  // Create source directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  CreateDirectory(dir_name_from);
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a file under the directory.
-  FilePath file_name_from =
-      dir_name_from.Append(FILE_PATH_LITERAL("Reggy-1.txt"));
-  CreateTextFile(file_name_from, L"Mordecai");
-  ASSERT_TRUE(PathExists(file_name_from));
-
-  // Create destination directory.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  CreateDirectory(dir_name_to);
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  // Create a file under the directory with the same name.
-  FilePath file_name_to = dir_name_to.Append(FILE_PATH_LITERAL("Reggy-1.txt"));
-  CreateTextFile(file_name_to, L"Rigby");
-  ASSERT_TRUE(PathExists(file_name_to));
-
-  // Ensure that copying failed and the file was not overwritten.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
-  ASSERT_TRUE(PathExists(file_name_to));
-  ASSERT_EQ(L"Rigby", ReadTextFile(file_name_to));
-}
-
-TEST_F(FileUtilTest, CopyDirectoryExclDirectoryOverExistingFile) {
-  // Create source directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  CreateDirectory(dir_name_from);
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a subdirectory.
-  FilePath subdir_name_from = dir_name_from.Append(FILE_PATH_LITERAL("Subsub"));
-  CreateDirectory(subdir_name_from);
-  ASSERT_TRUE(PathExists(subdir_name_from));
-
-  // Create destination directory.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  CreateDirectory(dir_name_to);
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  // Create a regular file under the directory with the same name.
-  FilePath file_name_to = dir_name_to.Append(FILE_PATH_LITERAL("Subsub"));
-  CreateTextFile(file_name_to, L"Rigby");
-  ASSERT_TRUE(PathExists(file_name_to));
-
-  // Ensure that copying failed and the file was not overwritten.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
-  ASSERT_TRUE(PathExists(file_name_to));
-  ASSERT_EQ(L"Rigby", ReadTextFile(file_name_to));
-}
-
-TEST_F(FileUtilTest, CopyDirectoryExclDirectoryOverExistingDirectory) {
-  // Create source directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  CreateDirectory(dir_name_from);
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a subdirectory.
-  FilePath subdir_name_from = dir_name_from.Append(FILE_PATH_LITERAL("Subsub"));
-  CreateDirectory(subdir_name_from);
-  ASSERT_TRUE(PathExists(subdir_name_from));
-
-  // Create destination directory.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  CreateDirectory(dir_name_to);
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  // Create a subdirectory under the directory with the same name.
-  FilePath subdir_name_to = dir_name_to.Append(FILE_PATH_LITERAL("Subsub"));
-  CreateDirectory(subdir_name_to);
-  ASSERT_TRUE(PathExists(subdir_name_to));
-
-  // Ensure that copying failed and the file was not overwritten.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
-}
-
 TEST_F(FileUtilTest, CopyFileExecutablePermission) {
   FilePath src = temp_dir_.GetPath().Append(FPL("src.txt"));
   const std::wstring file_contents(L"Gooooooooooooooooooooogle");
@@ -1803,6 +1724,128 @@ TEST_F(FileUtilTest, DeleteDeep) {
 }
 #endif  // BUILDFLAG(IS_POSIX)
 
+#if BUILDFLAG(IS_WIN)
+
+TEST_F(FileUtilTest, ReplaceFileNotFoundMoveFailed) {
+  HistogramTester tester;
+  const FilePath to_file_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("to_file"));
+  const FilePath from_file_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("from_file"));
+
+  // only to_file_path exists
+  ASSERT_TRUE(WriteFile(to_file_path, "hello"));
+
+  // from_file_path doesn't exist, so ReplaceFile should fail and the fallback
+  // MoveFile will also fail.
+  File::Error error = File::FILE_OK;
+  EXPECT_FALSE(ReplaceFile(from_file_path, to_file_path, &error));
+  EXPECT_EQ(error, File::FILE_ERROR_NOT_FOUND);
+
+  tester.ExpectUniqueSample(
+      "Windows.ReplaceFileResult",
+      /*sample=*/6,  // ReplaceFileResult::kFileNotFoundMoveFailed
+      /*count=*/1);
+}
+
+TEST_F(FileUtilTest, ReplaceFileSuccess) {
+  HistogramTester tester;
+  const FilePath to_file_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("to_file"));
+  const FilePath from_file_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("from_file"));
+
+  const std::string old_content = "old";
+  const std::string new_content = "new";
+  ASSERT_TRUE(WriteFile(to_file_path, old_content));
+  ASSERT_TRUE(WriteFile(from_file_path, new_content));
+
+  // Perform the replace.  It should succeed and remove the temporary
+  // backup file that may have been created during the operation.  A success
+  // sample should still be logged.
+  EXPECT_TRUE(ReplaceFile(from_file_path, to_file_path, /*error=*/nullptr));
+
+  // The backup is cleaned up on success.
+  EXPECT_FALSE(PathExists(
+      FilePath(to_file_path.value() + FILE_PATH_LITERAL(".replace_backup"))));
+
+  std::string file_content;
+  ASSERT_TRUE(ReadFileToString(to_file_path, &file_content));
+  EXPECT_EQ(file_content, new_content);
+
+  // Verify histogram entry for success is recorded exactly once.
+  tester.ExpectUniqueSample("Windows.ReplaceFileResult",
+                            /*sample=*/0,  // ReplaceFileResult::kSuccess
+                            /*count=*/1);
+}
+
+TEST_F(FileUtilTest, TmpFilePathExceedsMaxLength) {
+  // Determine current temp dir path length and pad with nested subdirectory
+  // to reach at least 240 characters which is enough to make the auto created
+  // temp file path by ReplaceFile exceeds the max file path length.
+  FilePath long_dir = temp_dir_.GetPath();
+  const size_t kTargetLen = 240;
+  const size_t current_len = long_dir.value().length();
+  if (current_len < kTargetLen) {
+    // Build a subdirectory name long enough to bring total path to kTargetLen.
+    // Reserve 1 character for the path separator.
+    const size_t padding = kTargetLen - current_len - 1;
+    const FilePath::StringType padding_name(padding, FILE_PATH_LITERAL('a'));
+    long_dir = long_dir.Append(FilePath(padding_name));
+    ASSERT_TRUE(CreateDirectory(long_dir));
+  }
+
+  const FilePath to_file_path = long_dir.Append(FILE_PATH_LITERAL("to_file"));
+  const FilePath from_file_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("from_file"));
+
+  const std::string from_content = "hello";
+  ASSERT_TRUE(WriteFile(from_file_path, from_content));
+  ASSERT_TRUE(WriteFile(to_file_path, "old"));
+
+  // ReplaceFile should succeed even when the temp file creation failed due to
+  // file path exceeds the max path length.
+  EXPECT_TRUE(ReplaceFile(from_file_path, to_file_path, /*error=*/nullptr));
+
+  std::string result;
+  ASSERT_TRUE(ReadFileToString(to_file_path, &result));
+  EXPECT_EQ(result, from_content);
+}
+
+TEST_F(FileUtilTest, ReplaceFileOtherErrorsMoveFailed) {
+  HistogramTester tester;
+  const FilePath to_file_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("to_file"));
+  const FilePath from_file_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("from_file"));
+
+  const std::string old_content = "old";
+  const std::string new_content = "new";
+  ASSERT_TRUE(WriteFile(to_file_path, old_content));
+  ASSERT_TRUE(WriteFile(from_file_path, new_content));
+
+  // Open the to_file for reading to lock it.
+  File to_file(to_file_path, File::FLAG_OPEN | File::FLAG_READ);
+  ASSERT_TRUE(to_file.IsValid());
+
+  // Try to replace the file while it's open. This should fail because
+  // the file is locked and cannot be replaced.
+  EXPECT_FALSE(ReplaceFile(from_file_path, to_file_path, /*error=*/nullptr));
+
+  // The histogram should record an "other errors, move failed" sample.
+  tester.ExpectUniqueSample(
+      "Windows.ReplaceFileResult",
+      /*sample=*/8,  // ReplaceFileResult::kOtherErrorsMoveFailed
+      /*count=*/1);
+
+  // The to_file content should remain unchanged.
+  std::string file_content;
+  ASSERT_TRUE(ReadFileToString(to_file_path, &file_content));
+  EXPECT_EQ(file_content, old_content);
+}
+
+#endif  // BUILDFLAG(IS_WIN)
+
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(FileUtilTest, ContentUriPathExists) {
   FilePath dir = temp_dir_.GetPath().Append("dir");
@@ -1868,7 +1911,7 @@ TEST_F(FileUtilTest, ContentUriGetInfo) {
   EXPECT_EQ(12u, content_uri_document_info.size);
   EXPECT_EQ(info.last_modified, content_uri_info.last_modified);
   // Java InMemory provider sets last-modified to unix epoch.
-  EXPECT_EQ(content_uri_in_memory_info.last_modified, Time::FromTimeT(0));
+  EXPECT_EQ(content_uri_in_memory_info.last_modified, Time::UnixEpoch());
   // Java DocumentProvider only does resolution to seconds.
   EXPECT_EQ(info.last_modified.ToTimeT(),
             content_uri_document_info.last_modified.ToTimeT());
@@ -2186,6 +2229,180 @@ TEST_F(FileUtilTest, DeleteDirRecursiveWithOpenFile) {
   }
 #endif
 }
+
+#if BUILDFLAG(IS_WIN)
+TEST_F(FileUtilTest, DeletePathRecursively_DoesNotFollowJunctions) {
+  // Force the feature ON for this test so it always verifies the secure
+  // behavior.
+  test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPreventReparsePointTraversal);
+
+  // Create a target directory with a file.
+  FilePath target_dir = temp_dir_.GetPath().Append(FPL("target_dir"));
+  ASSERT_TRUE(CreateDirectory(target_dir));
+  FilePath target_file = target_dir.Append(FPL("target_file.txt"));
+  CreateTextFile(target_file, bogus_content);
+  ASSERT_TRUE(PathExists(target_file));
+
+  // Create a directory to be deleted.
+  FilePath deletion_dir = temp_dir_.GetPath().Append(FPL("deletion_dir"));
+  ASSERT_TRUE(CreateDirectory(deletion_dir));
+
+  // Create a junction in the deletion directory pointing to the target
+  // directory.
+  FilePath junction_path = deletion_dir.Append(FPL("junction"));
+  ASSERT_TRUE(CreateDirectory(junction_path));
+  std::optional<test::FilePathReparsePoint> reparse_point =
+      test::FilePathReparsePoint::Create(junction_path, target_dir);
+  ASSERT_TRUE(reparse_point.has_value());
+  ASSERT_TRUE(PathExists(junction_path.Append(FPL("target_file.txt"))));
+
+  // Delete the directory containing the junction.
+  EXPECT_TRUE(DeletePathRecursively(deletion_dir));
+
+  // Verify that the deletion directory is gone.
+  EXPECT_FALSE(PathExists(deletion_dir));
+
+  // Verify that the target directory and its contents were NOT deleted.
+  EXPECT_TRUE(PathExists(target_dir));
+  EXPECT_TRUE(PathExists(target_file));
+}
+
+TEST_F(FileUtilTest, DeleteFile_DoesNotFollowJunctions) {
+  // Force the feature ON for this test so it always verifies the secure
+  // behavior.
+  test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPreventReparsePointTraversal);
+
+  // Create a target directory with a file.
+  FilePath target_dir = temp_dir_.GetPath().Append(FPL("target_dir"));
+  ASSERT_TRUE(CreateDirectory(target_dir));
+  FilePath target_file = target_dir.Append(FPL("target_file.txt"));
+  CreateTextFile(target_file, bogus_content);
+  ASSERT_TRUE(PathExists(target_file));
+
+  // Create a junction pointing to the target directory.
+  FilePath junction_path = temp_dir_.GetPath().Append(FPL("junction"));
+  ASSERT_TRUE(CreateDirectory(junction_path));
+  std::optional<test::FilePathReparsePoint> reparse_point =
+      test::FilePathReparsePoint::Create(junction_path, target_dir);
+  ASSERT_TRUE(reparse_point.has_value());
+  ASSERT_TRUE(PathExists(junction_path.Append(FPL("target_file.txt"))));
+
+  // Delete the junction using DeleteFile.
+  EXPECT_TRUE(DeleteFile(junction_path));
+
+  // Verify that the junction is gone, but the target remains intact.
+  EXPECT_FALSE(PathExists(junction_path));
+  EXPECT_TRUE(PathExists(target_file));
+}
+
+TEST_F(FileUtilTest,
+       DeletePathRecursively_FollowsJunctionsWhenFeatureDisabled) {
+  // Force the feature OFF for this test to verify the legacy fallback behavior.
+  test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kPreventReparsePointTraversal);
+
+  // Create a target directory with a file.
+  FilePath target_dir = temp_dir_.GetPath().Append(FPL("target_dir"));
+  ASSERT_TRUE(CreateDirectory(target_dir));
+  FilePath target_file = target_dir.Append(FPL("target_file.txt"));
+  CreateTextFile(target_file, bogus_content);
+  ASSERT_TRUE(PathExists(target_file));
+
+  // Create a directory to be deleted.
+  FilePath deletion_dir = temp_dir_.GetPath().Append(FPL("deletion_dir"));
+  ASSERT_TRUE(CreateDirectory(deletion_dir));
+
+  // Create a junction pointing to the target directory.
+  FilePath junction_path = deletion_dir.Append(FPL("junction"));
+  ASSERT_TRUE(CreateDirectory(junction_path));
+  std::optional<test::FilePathReparsePoint> reparse_point =
+      test::FilePathReparsePoint::Create(junction_path, target_dir);
+  ASSERT_TRUE(reparse_point.has_value());
+  ASSERT_TRUE(PathExists(junction_path.Append(FPL("target_file.txt"))));
+
+  // Delete the directory containing the junction.
+  EXPECT_TRUE(DeletePathRecursively(deletion_dir));
+
+  // Verify the legacy behavior: the junction is followed, deleting the target
+  // file.
+  EXPECT_FALSE(PathExists(deletion_dir));
+  EXPECT_TRUE(PathExists(target_dir));
+  EXPECT_FALSE(PathExists(target_file));
+}
+
+TEST_F(FileUtilTest, DeletePathRecursively_WithoutFeatureList) {
+  std::unique_ptr<FeatureList> original_feature_list =
+      FeatureList::ClearInstanceForTesting();
+  FeatureList::FailOnFeatureAccessWithoutFeatureList();
+
+  base::ScopedClosureRunner restore_feature_list(base::BindOnce(
+      [](std::unique_ptr<FeatureList> feature_list) {
+        FeatureList::ClearInstanceForTesting();
+        if (feature_list) {
+          FeatureList::RestoreInstanceForTesting(std::move(feature_list));
+        }
+      },
+      std::move(original_feature_list)));
+
+  // Create a target directory with a file.
+  FilePath target_dir = temp_dir_.GetPath().Append(FPL("target_dir"));
+  ASSERT_TRUE(CreateDirectory(target_dir));
+  FilePath target_file = target_dir.Append(FPL("target_file.txt"));
+  CreateTextFile(target_file, bogus_content);
+  ASSERT_TRUE(PathExists(target_file));
+
+  // Also create a junction inside the directory to verify reparse point
+  // traversal behavior without FeatureList.
+  FilePath junction_target = temp_dir_.GetPath().Append(FPL("junction_target"));
+  ASSERT_TRUE(CreateDirectory(junction_target));
+  FilePath junction_file = junction_target.Append(FPL("junction_file.txt"));
+  CreateTextFile(junction_file, bogus_content);
+  ASSERT_TRUE(PathExists(junction_file));
+
+  FilePath junction_path = target_dir.Append(FPL("junction"));
+  ASSERT_TRUE(CreateDirectory(junction_path));
+  std::optional<test::FilePathReparsePoint> reparse_point =
+      test::FilePathReparsePoint::Create(junction_path, junction_target);
+  ASSERT_TRUE(reparse_point.has_value());
+  ASSERT_TRUE(PathExists(junction_path.Append(FPL("junction_file.txt"))));
+
+  // Should succeed without crashing even when FeatureList is uninitialized.
+  EXPECT_TRUE(DeletePathRecursively(target_dir));
+  EXPECT_FALSE(PathExists(target_dir));
+  // Reparse point traversal prevention must remain enabled by default,
+  // ensuring the junction target contents were not deleted.
+  EXPECT_TRUE(PathExists(junction_target));
+  EXPECT_TRUE(PathExists(junction_file));
+}
+
+TEST_F(FileUtilTest, IsLink) {
+  // Create a target directory with a file.
+  FilePath target_dir = temp_dir_.GetPath().Append(FPL("target_dir"));
+  ASSERT_TRUE(CreateDirectory(target_dir));
+  FilePath target_file = target_dir.Append(FPL("target_file.txt"));
+  CreateTextFile(target_file, bogus_content);
+  ASSERT_TRUE(PathExists(target_file));
+
+  // File and directory are not links.
+  EXPECT_FALSE(IsLink(target_dir));
+  EXPECT_FALSE(IsLink(target_file));
+
+  // Create a junction pointing to the target directory.
+  FilePath junction_path = temp_dir_.GetPath().Append(FPL("junction"));
+  ASSERT_TRUE(CreateDirectory(junction_path));
+  std::optional<test::FilePathReparsePoint> reparse_point =
+      test::FilePathReparsePoint::Create(junction_path, target_dir);
+  ASSERT_TRUE(reparse_point.has_value());
+
+  // The junction is a link.
+  EXPECT_TRUE(IsLink(junction_path));
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 // This test will validate that files which would block when read result in a
@@ -2606,24 +2823,6 @@ TEST_F(FileUtilTest, CopyFileWithCopyDirectoryRecursiveToExistingDirectory) {
   EXPECT_TRUE(PathExists(file_name_to));
 }
 
-TEST_F(FileUtilTest, CopyFileFailureWithCopyDirectoryExcl) {
-  // Create a file
-  FilePath file_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  CreateTextFile(file_name_from, L"Gooooooooooooooooooooogle");
-  ASSERT_TRUE(PathExists(file_name_from));
-
-  // Make a destination file.
-  FilePath file_name_to = temp_dir_.GetPath().Append(
-      FILE_PATH_LITERAL("Copy_Test_File_Destination.txt"));
-  CreateTextFile(file_name_to, L"Old file content");
-  ASSERT_TRUE(PathExists(file_name_to));
-
-  // Overwriting the destination should fail.
-  EXPECT_FALSE(CopyDirectoryExcl(file_name_from, file_name_to, true));
-  EXPECT_EQ(L"Old file content", ReadTextFile(file_name_to));
-}
-
 TEST_F(FileUtilTest, CopyDirectoryWithTrailingSeparators) {
   // Create a directory.
   FilePath dir_name_from =
@@ -2707,169 +2906,6 @@ TEST_F(FileUtilTest, CopyDirectoryWithNonRegularFiles) {
   EXPECT_TRUE(PathExists(file_name_to));
   EXPECT_FALSE(PathExists(symlink_name_to));
   EXPECT_FALSE(PathExists(fifo_name_to));
-}
-
-TEST_F(FileUtilTest, CopyDirectoryExclFileOverSymlink) {
-  // Create a directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_from));
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a file under the directory.
-  FilePath file_name_from =
-      dir_name_from.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  CreateTextFile(file_name_from, L"Gooooooooooooooooooooogle");
-  ASSERT_TRUE(PathExists(file_name_from));
-
-  // Create a destination directory with a symlink of the same name.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_to));
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  FilePath symlink_target =
-      dir_name_to.Append(FILE_PATH_LITERAL("Symlink_Target.txt"));
-  CreateTextFile(symlink_target, L"asdf");
-  ASSERT_TRUE(PathExists(symlink_target));
-
-  FilePath symlink_name_to =
-      dir_name_to.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  ASSERT_TRUE(CreateSymbolicLink(symlink_target, symlink_name_to));
-  ASSERT_TRUE(PathExists(symlink_name_to));
-
-  // Check that copying fails.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
-}
-
-TEST_F(FileUtilTest, CopyDirectoryExclDirectoryOverSymlink) {
-  // Create a directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_from));
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a subdirectory.
-  FilePath subdir_name_from = dir_name_from.Append(FILE_PATH_LITERAL("Subsub"));
-  CreateDirectory(subdir_name_from);
-  ASSERT_TRUE(PathExists(subdir_name_from));
-
-  // Create a destination directory with a symlink of the same name.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_to));
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  FilePath symlink_target = dir_name_to.Append(FILE_PATH_LITERAL("Subsub"));
-  CreateTextFile(symlink_target, L"asdf");
-  ASSERT_TRUE(PathExists(symlink_target));
-
-  FilePath symlink_name_to =
-      dir_name_to.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  ASSERT_TRUE(CreateSymbolicLink(symlink_target, symlink_name_to));
-  ASSERT_TRUE(PathExists(symlink_name_to));
-
-  // Check that copying fails.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
-}
-
-TEST_F(FileUtilTest, CopyDirectoryExclFileOverDanglingSymlink) {
-  // Create a directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_from));
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a file under the directory.
-  FilePath file_name_from =
-      dir_name_from.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  CreateTextFile(file_name_from, L"Gooooooooooooooooooooogle");
-  ASSERT_TRUE(PathExists(file_name_from));
-
-  // Create a destination directory with a dangling symlink of the same name.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_to));
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  FilePath symlink_target =
-      dir_name_to.Append(FILE_PATH_LITERAL("Symlink_Target.txt"));
-  CreateTextFile(symlink_target, L"asdf");
-  ASSERT_TRUE(PathExists(symlink_target));
-
-  FilePath symlink_name_to =
-      dir_name_to.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  ASSERT_TRUE(CreateSymbolicLink(symlink_target, symlink_name_to));
-  ASSERT_TRUE(PathExists(symlink_name_to));
-  ASSERT_TRUE(DeleteFile(symlink_target));
-
-  // Check that copying fails and that no file was created for the symlink's
-  // referent.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
-  EXPECT_FALSE(PathExists(symlink_target));
-}
-
-TEST_F(FileUtilTest, CopyDirectoryExclDirectoryOverDanglingSymlink) {
-  // Create a directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_from));
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a subdirectory.
-  FilePath subdir_name_from = dir_name_from.Append(FILE_PATH_LITERAL("Subsub"));
-  CreateDirectory(subdir_name_from);
-  ASSERT_TRUE(PathExists(subdir_name_from));
-
-  // Create a destination directory with a dangling symlink of the same name.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_to));
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  FilePath symlink_target =
-      dir_name_to.Append(FILE_PATH_LITERAL("Symlink_Target.txt"));
-  CreateTextFile(symlink_target, L"asdf");
-  ASSERT_TRUE(PathExists(symlink_target));
-
-  FilePath symlink_name_to =
-      dir_name_to.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  ASSERT_TRUE(CreateSymbolicLink(symlink_target, symlink_name_to));
-  ASSERT_TRUE(PathExists(symlink_name_to));
-  ASSERT_TRUE(DeleteFile(symlink_target));
-
-  // Check that copying fails and that no directory was created for the
-  // symlink's referent.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
-  EXPECT_FALSE(PathExists(symlink_target));
-}
-
-TEST_F(FileUtilTest, CopyDirectoryExclFileOverFifo) {
-  // Create a directory.
-  FilePath dir_name_from =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_from));
-  ASSERT_TRUE(PathExists(dir_name_from));
-
-  // Create a file under the directory.
-  FilePath file_name_from =
-      dir_name_from.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  CreateTextFile(file_name_from, L"Gooooooooooooooooooooogle");
-  ASSERT_TRUE(PathExists(file_name_from));
-
-  // Create a destination directory with a fifo of the same name.
-  FilePath dir_name_to =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
-  ASSERT_TRUE(CreateDirectory(dir_name_to));
-  ASSERT_TRUE(PathExists(dir_name_to));
-
-  FilePath fifo_name_to =
-      dir_name_to.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
-  ASSERT_EQ(0, mkfifo(fifo_name_to.value().c_str(), 0644));
-  ASSERT_TRUE(PathExists(fifo_name_to));
-
-  // Check that copying fails.
-  EXPECT_FALSE(CopyDirectoryExcl(dir_name_from, dir_name_to, false));
 }
 #endif  // BUILDFLAG(IS_POSIX)
 
@@ -3116,6 +3152,214 @@ TEST_F(FileUtilTest, CreateAndOpenTemporaryFileInDir) {
 #endif
 }
 
+TEST_F(FileUtilTest, CreateAndOpenTemporaryFileInDirWithNamePrefix) {
+  const FilePath::StringType kPrefix = FILE_PATH_LITERAL("TestPrefix");
+
+  FilePath empty_prefix_path;
+  File empty_prefix_file = CreateAndOpenTemporaryFileInDir(
+      temp_dir_.GetPath(), &empty_prefix_path, /*additional_flags=*/0, {});
+  ASSERT_TRUE(empty_prefix_file.IsValid());
+  EXPECT_FALSE(empty_prefix_path.empty());
+  EXPECT_TRUE(PathExists(empty_prefix_path));
+
+  FilePath prefixed_path;
+  File prefixed_file = CreateAndOpenTemporaryFileInDir(
+      temp_dir_.GetPath(), &prefixed_path, /*additional_flags=*/0, kPrefix);
+  ASSERT_TRUE(prefixed_file.IsValid());
+  EXPECT_FALSE(prefixed_path.empty());
+  EXPECT_TRUE(PathExists(prefixed_path));
+
+#if BUILDFLAG(IS_WIN)
+  auto guid_from_path = [](const FilePath& path,
+                           size_t prefix_length) -> FilePath::StringType {
+    constexpr FilePath::StringViewType kTmpSuffix = FILE_PATH_LITERAL(".tmp");
+    const FilePath::StringType basename = path.BaseName().value();
+    EXPECT_TRUE(EndsWith(basename, kTmpSuffix, CompareCase::SENSITIVE));
+    const FilePath::StringType stem =
+        basename.substr(0, basename.size() - kTmpSuffix.size());
+    return stem.substr(prefix_length);
+  };
+
+  EXPECT_TRUE(Uuid::ParseCaseInsensitive(
+                  WideToUTF8(guid_from_path(empty_prefix_path, 0)))
+                  .is_valid());
+
+  const FilePath::StringType prefixed_basename =
+      prefixed_path.BaseName().value();
+  EXPECT_TRUE(StartsWith(prefixed_basename, kPrefix, CompareCase::SENSITIVE));
+  EXPECT_TRUE(Uuid::ParseCaseInsensitive(
+                  WideToUTF8(guid_from_path(prefixed_path, kPrefix.size())))
+                  .is_valid());
+#else
+  const FilePath::StringType platform_prefix =
+      FormatTemporaryFileName({}, true).value();
+
+  const FilePath::StringType empty_basename =
+      empty_prefix_path.BaseName().value();
+  EXPECT_TRUE(
+      StartsWith(empty_basename, platform_prefix, CompareCase::SENSITIVE));
+  EXPECT_EQ(empty_basename.size(), platform_prefix.size() + 6u);
+
+  FilePath::StringType prefixed_name_start =
+      FormatTemporaryFileName(kPrefix, true).value();
+  prefixed_name_start.push_back('.');
+
+  const FilePath::StringType prefixed_basename =
+      prefixed_path.BaseName().value();
+  EXPECT_TRUE(StartsWith(prefixed_basename, prefixed_name_start,
+                         CompareCase::SENSITIVE));
+  EXPECT_EQ(prefixed_basename.size(), prefixed_name_start.size() + 6u);
+#endif
+}
+
+#if BUILDFLAG(IS_WIN)
+TEST_F(FileUtilTest, CreateAndOpenTemporaryFileInDirWithFlags) {
+  // Create a temporary file with flags that allow sharing for read and delete.
+  FilePath path;
+  uint32_t flags = File::FLAG_READ | File::FLAG_WRITE |
+                   File::FLAG_WIN_EXCLUSIVE_WRITE | File::FLAG_WIN_SHARE_DELETE;
+  File file = CreateAndOpenTemporaryFileInDirWithFlags(temp_dir_.GetPath(),
+                                                       &path, flags);
+  ASSERT_TRUE(file.IsValid());
+  EXPECT_FALSE(path.empty());
+
+  // Try to open another handle to it for reading.
+  File file2(path,
+             File::FLAG_OPEN | File::FLAG_READ | File::FLAG_WIN_SHARE_DELETE);
+  // On all platforms (including Windows), this should succeed because we
+  // did not set FLAG_WIN_EXCLUSIVE_READ.
+  EXPECT_TRUE(file2.IsValid());
+}
+#endif
+
+TEST_F(FileUtilTest, GetNamePrefixForTemporaryFile) {
+  const FilePath::StringType kPrefix1 = FILE_PATH_LITERAL("LocalState");
+  const FilePath::StringType kPrefix2 = FILE_PATH_LITERAL("User.Preferences");
+
+  FilePath no_prefix_path;
+  File no_prefix_file =
+      CreateAndOpenTemporaryFileInDir(temp_dir_.GetPath(), &no_prefix_path);
+  ASSERT_TRUE(no_prefix_file.IsValid());
+  EXPECT_FALSE(no_prefix_path.empty());
+  EXPECT_EQ(GetNamePrefixForTemporaryFile(no_prefix_path), std::nullopt);
+
+  FilePath empty_prefix_path;
+  File empty_prefix_file = CreateAndOpenTemporaryFileInDir(
+      temp_dir_.GetPath(), &empty_prefix_path, /*additional_flags=*/0, {});
+  ASSERT_TRUE(empty_prefix_file.IsValid());
+  EXPECT_FALSE(empty_prefix_path.empty());
+  EXPECT_EQ(GetNamePrefixForTemporaryFile(empty_prefix_path), std::nullopt);
+
+  FilePath prefix_path1;
+  File prefix_file1 = CreateAndOpenTemporaryFileInDir(
+      temp_dir_.GetPath(), &prefix_path1, /*additional_flags=*/0, kPrefix1);
+  ASSERT_TRUE(prefix_file1.IsValid());
+  EXPECT_FALSE(prefix_path1.empty());
+  EXPECT_EQ(GetNamePrefixForTemporaryFile(prefix_path1), kPrefix1);
+
+  FilePath prefix_path2;
+  File prefix_file2 = CreateAndOpenTemporaryFileInDir(
+      temp_dir_.GetPath(), &prefix_path2, /*additional_flags=*/0, kPrefix2);
+  ASSERT_TRUE(prefix_file2.IsValid());
+  EXPECT_FALSE(prefix_path2.empty());
+  EXPECT_EQ(GetNamePrefixForTemporaryFile(prefix_path2), kPrefix2);
+
+  const FilePath invalid_non_temp_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("not-a-temp-file"));
+  EXPECT_EQ(GetNamePrefixForTemporaryFile(invalid_non_temp_path), std::nullopt);
+#if BUILDFLAG(IS_WIN)
+  const FilePath invalid_temp_path =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("prefix-not-a-guid.tmp"));
+  const FilePath invalid_suffix_path = temp_dir_.GetPath().Append(
+      FILE_PATH_LITERAL("prefix550e8400-e29b-41d4-a716-446655440000.not_tmp"));
+#else
+  const FilePath invalid_temp_path =
+      temp_dir_.GetPath().Append(FormatTemporaryFileName(
+          FILE_PATH_LITERAL("missing-random-suffix"), true));
+  const FilePath invalid_suffix_path = temp_dir_.GetPath().Append(
+      FormatTemporaryFileName(FILE_PATH_LITERAL("prefix.1234567"), true));
+#endif
+  EXPECT_EQ(GetNamePrefixForTemporaryFile(invalid_temp_path), std::nullopt);
+  EXPECT_EQ(GetNamePrefixForTemporaryFile(invalid_suffix_path), std::nullopt);
+}
+
+TEST_F(FileUtilTest, GetLatestTemporaryFileWithNamePrefix) {
+  const FilePath::StringType kPrefix = FILE_PATH_LITERAL("LocalState");
+  const FilePath::StringType kOtherPrefix = FILE_PATH_LITERAL("Preferences");
+
+  // Empty directory yields no candidate.
+  EXPECT_EQ(GetLatestTemporaryFileWithNamePrefix(temp_dir_.GetPath(), kPrefix),
+            std::nullopt);
+
+  // A temp file with an empty prefix does not match a non-empty query prefix.
+  FilePath empty_prefix_path;
+  ASSERT_TRUE(CreateAndOpenTemporaryFileInDir(temp_dir_.GetPath(),
+                                              &empty_prefix_path,
+                                              /*additional_flags=*/0, {})
+                  .IsValid());
+  EXPECT_EQ(GetLatestTemporaryFileWithNamePrefix(temp_dir_.GetPath(), kPrefix),
+            std::nullopt);
+
+  // A temp file with a different non-empty prefix does not match either.
+  FilePath other_prefix_path;
+  ASSERT_TRUE(
+      CreateAndOpenTemporaryFileInDir(temp_dir_.GetPath(), &other_prefix_path,
+                                      /*additional_flags=*/0, kOtherPrefix)
+          .IsValid());
+  EXPECT_EQ(GetLatestTemporaryFileWithNamePrefix(temp_dir_.GetPath(), kPrefix),
+            std::nullopt);
+
+  // A non-temp file whose name equals the query prefix is not enumerated.
+  const FilePath target_file = temp_dir_.GetPath().Append(kPrefix);
+  ASSERT_TRUE(WriteFile(target_file, "data"));
+  EXPECT_EQ(GetLatestTemporaryFileWithNamePrefix(temp_dir_.GetPath(), kPrefix),
+            std::nullopt);
+
+  // Create three temp files with the matching prefix and set their
+  // modification times explicitly.
+  Time t_old;
+  Time t_mid;
+  Time t_new;
+  ASSERT_TRUE(Time::FromString("Tue, 15 Nov 1994, 12:45:26 GMT", &t_old));
+  ASSERT_TRUE(Time::FromString("Wed, 16 Nov 1994, 12:45:26 GMT", &t_mid));
+  ASSERT_TRUE(Time::FromString("Thu, 17 Nov 1994, 12:45:26 GMT", &t_new));
+
+  FilePath old_match_path;
+  FilePath mid_match_path;
+  FilePath new_match_path;
+  ASSERT_TRUE(CreateAndOpenTemporaryFileInDir(temp_dir_.GetPath(),
+                                              &old_match_path,
+                                              /*additional_flags=*/0, kPrefix)
+                  .IsValid());
+  ASSERT_TRUE(CreateAndOpenTemporaryFileInDir(temp_dir_.GetPath(),
+                                              &mid_match_path,
+                                              /*additional_flags=*/0, kPrefix)
+                  .IsValid());
+  ASSERT_TRUE(CreateAndOpenTemporaryFileInDir(temp_dir_.GetPath(),
+                                              &new_match_path,
+                                              /*additional_flags=*/0, kPrefix)
+                  .IsValid());
+  ASSERT_TRUE(TouchFile(old_match_path, t_old, t_old));
+  ASSERT_TRUE(TouchFile(mid_match_path, t_mid, t_mid));
+  ASSERT_TRUE(TouchFile(new_match_path, t_new, t_new));
+
+  // The newest matching temp file is returned even though older matching temp
+  // files and temp files with other/empty prefixes coexist in the directory.
+  EXPECT_EQ(GetLatestTemporaryFileWithNamePrefix(temp_dir_.GetPath(), kPrefix),
+            new_match_path);
+
+  // Querying with the other prefix returns only that file.
+  EXPECT_EQ(
+      GetLatestTemporaryFileWithNamePrefix(temp_dir_.GetPath(), kOtherPrefix),
+      other_prefix_path);
+
+  // Querying a non-existent directory yields no candidate.
+  const FilePath missing_dir =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("no-such-dir"));
+  EXPECT_EQ(GetLatestTemporaryFileWithNamePrefix(missing_dir, kPrefix),
+            std::nullopt);
+}
+
 TEST_F(FileUtilTest, CreateTemporaryFileTest) {
   std::array<FilePath, 3> temp_files;
   for (auto& i : temp_files) {
@@ -3295,13 +3539,6 @@ TEST_F(FileUtilTest, CreateNewTempDirectoryPrefixTest) {
   ASSERT_TRUE(
       CreateNewTempDirectory(FILE_PATH_LITERAL("test_dir_prefix"), &temp_dir));
   EXPECT_TRUE(PathExists(temp_dir));
-
-  const FilePath::StringType matcher =
-#if BUILDFLAG(IS_WIN)
-      FILE_PATH_LITERAL("test_dir_prefix*");
-#else   // BUILDFLAG(IS_WIN)
-      FILE_PATH_LITERAL("*.test_dir_prefix.*");
-#endif  // BUILDFLAG(IS_WIN)
 
   EXPECT_THAT(temp_dir.value(),
               ::testing::HasSubstr(FILE_PATH_LITERAL("test_dir_prefix")));
@@ -3724,27 +3961,49 @@ TEST_F(FileUtilTest, ReadFileToBytes) {
   const std::vector<uint8_t> kTestData = {'0', '1', '2', '3'};
 
   FilePath file_path =
-      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("ReadFileToStringTest"));
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("ReadFileToBytesTest"));
   FilePath file_path_dangerous =
       temp_dir_.GetPath()
           .Append(FILE_PATH_LITERAL(".."))
           .Append(temp_dir_.GetPath().BaseName())
-          .Append(FILE_PATH_LITERAL("ReadFileToStringTest"));
+          .Append(FILE_PATH_LITERAL("ReadFileToBytesTest"));
 
   // Create test file.
   ASSERT_TRUE(WriteFile(file_path, kTestData));
 
   std::optional<std::vector<uint8_t>> bytes = ReadFileToBytes(file_path);
   ASSERT_TRUE(bytes.has_value());
-  EXPECT_EQ(kTestData, bytes);
+  EXPECT_EQ(kTestData, bytes.value());
+
+  EXPECT_FALSE(ReadFileToBytesWithMaxSize(file_path, 0).has_value());
+  EXPECT_FALSE(ReadFileToBytesWithMaxSize(file_path, 2).has_value());
+  EXPECT_FALSE(ReadFileToBytesWithMaxSize(file_path, 3).has_value());
+
+  bytes = ReadFileToBytesWithMaxSize(file_path, 4);
+  ASSERT_TRUE(bytes.has_value());
+  EXPECT_EQ(kTestData, bytes.value());
+
+  bytes = ReadFileToBytesWithMaxSize(file_path, 6);
+  ASSERT_TRUE(bytes.has_value());
+  EXPECT_EQ(kTestData, bytes.value());
 
   // Write empty file.
   ASSERT_TRUE(WriteFile(file_path, ""));
   bytes = ReadFileToBytes(file_path);
   ASSERT_TRUE(bytes.has_value());
-  EXPECT_TRUE(bytes->empty());
+  EXPECT_TRUE(bytes.value().empty());
 
-  ASSERT_FALSE(ReadFileToBytes(file_path_dangerous));
+  bytes = ReadFileToBytesWithMaxSize(file_path, 0);
+  ASSERT_TRUE(bytes.has_value());
+  EXPECT_TRUE(bytes.value().empty());
+
+  EXPECT_FALSE(ReadFileToBytes(file_path_dangerous).has_value());
+  EXPECT_FALSE(ReadFileToBytesWithMaxSize(file_path_dangerous, 6).has_value());
+
+  // Delete test file.
+  EXPECT_TRUE(DeleteFile(file_path));
+  EXPECT_FALSE(ReadFileToBytes(file_path).has_value());
+  EXPECT_FALSE(ReadFileToBytesWithMaxSize(file_path, 6).has_value());
 }
 
 TEST_F(FileUtilTest, ReadFileToString) {
@@ -4943,7 +5202,9 @@ TEST(ScopedFD, ScopedFDDoesClose) {
   ASSERT_EQ(0, pipe(fds));
   const int write_end = fds[1];
   ScopedFD read_end_closer(fds[0]);
-  { ScopedFD write_end_closer(fds[1]); }
+  {
+    ScopedFD write_end_closer(fds[1]);
+  }
   // This is the only thread. This file descriptor should no longer be valid.
   int ret = close(write_end);
   EXPECT_EQ(-1, ret);
@@ -5166,6 +5427,147 @@ TEST_F(FileUtilTest, CreatingFileWithSameNameAfterDelete) {
   // `first_file`.
   ASSERT_EQ(second_file.GetLength(), 0);
 }
+
+TEST_F(FileUtilTest, IsReservedNameOnWindows) {
+  static constexpr auto kAllowedBasenames =
+      std::to_array<const base::FilePath::CharType*>({
+          FILE_PATH_LITERAL("a"),
+          FILE_PATH_LITERAL("a.txt"),
+          FILE_PATH_LITERAL("a b.txt"),
+          FILE_PATH_LITERAL("a-b.txt"),
+          FILE_PATH_LITERAL("My Computer"),
+          FILE_PATH_LITERAL("conin$.txt"),
+          FILE_PATH_LITERAL("conout$.log"),
+      });
+
+  static constexpr auto kDisallowedBasenames =
+      std::to_array<const base::FilePath::CharType*>({
+          FILE_PATH_LITERAL("con"),
+          FILE_PATH_LITERAL("con "),
+          FILE_PATH_LITERAL("con. "),
+          FILE_PATH_LITERAL("con.zip"),
+          FILE_PATH_LITERAL("conin$"),
+          FILE_PATH_LITERAL("conin$ "),
+          FILE_PATH_LITERAL("conout$"),
+          FILE_PATH_LITERAL("aux . "),
+          FILE_PATH_LITERAL("NUL"),
+          FILE_PATH_LITERAL("NUL.zip"),
+          FILE_PATH_LITERAL("desktop.ini"),
+          FILE_PATH_LITERAL("desktop.ini "),
+      });
+
+  for (const base::FilePath::CharType* basename : kAllowedBasenames) {
+    EXPECT_FALSE(IsReservedNameOnWindows(basename)) << basename;
+  }
+
+  for (const base::FilePath::CharType* basename : kDisallowedBasenames) {
+    EXPECT_TRUE(IsReservedNameOnWindows(basename)) << basename;
+  }
+}
+
+#if BUILDFLAG(IS_POSIX)
+
+TEST_F(FileUtilTest, CopyDirectoryNoFollowSuccess) {
+  FilePath dir_name_from =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
+  ASSERT_TRUE(CreateDirectory(dir_name_from));
+
+  FilePath file_name_from =
+      dir_name_from.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
+  CreateTextFile(file_name_from, L"Gooooooooooooooooooooogle");
+
+  FilePath subdir_name_from = dir_name_from.Append(FILE_PATH_LITERAL("Subdir"));
+  ASSERT_TRUE(CreateDirectory(subdir_name_from));
+  FilePath subfile_name_from =
+      subdir_name_from.Append(FILE_PATH_LITERAL("Sub_File.txt"));
+  CreateTextFile(subfile_name_from, L"Subdir content");
+
+  FilePath dir_name_to =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Subdir"));
+
+  EXPECT_TRUE(
+      CopyDirectoryNoFollow(dir_name_from, dir_name_to, /*recursive=*/true));
+
+  EXPECT_TRUE(
+      PathExists(dir_name_to.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"))));
+  EXPECT_TRUE(PathExists(dir_name_to.Append(FILE_PATH_LITERAL("Subdir"))
+                             .Append(FILE_PATH_LITERAL("Sub_File.txt"))));
+
+  // Copy a directory into an already-existing destination directory,
+  // which copies `dir_name_from` as a subdirectory.
+  FilePath dir_name_to_existing =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_Existing_Dir"));
+  ASSERT_TRUE(CreateDirectory(dir_name_to_existing));
+  EXPECT_TRUE(CopyDirectoryNoFollow(dir_name_from, dir_name_to_existing,
+                                    /*recursive=*/true));
+  EXPECT_TRUE(PathExists(
+      dir_name_to_existing.Append(FILE_PATH_LITERAL("Copy_From_Subdir"))
+          .Append(FILE_PATH_LITERAL("Copy_Test_File.txt"))));
+
+  // Copy a single regular file into an existing directory.
+  FilePath existing_dir_to =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_File_To_Dir"));
+  ASSERT_TRUE(CreateDirectory(existing_dir_to));
+  EXPECT_TRUE(CopyDirectoryNoFollow(file_name_from, existing_dir_to,
+                                    /*recursive=*/true));
+  EXPECT_TRUE(PathExists(
+      existing_dir_to.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"))));
+
+  // Copy a single regular file to a new destination file path.
+  FilePath file_name_to =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copied_Single_File.txt"));
+  EXPECT_TRUE(
+      CopyDirectoryNoFollow(file_name_from, file_name_to, /*recursive=*/true));
+  EXPECT_TRUE(PathExists(file_name_to));
+}
+
+TEST_F(FileUtilTest, CopyDirectoryNoFollowRejectsSymlinksAndFifos) {
+  FilePath dir_name_from =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
+  ASSERT_TRUE(CreateDirectory(dir_name_from));
+
+  FilePath file_name_from =
+      dir_name_from.Append(FILE_PATH_LITERAL("Copy_Test_File.txt"));
+  CreateTextFile(file_name_from, L"Gooooooooooooooooooooogle");
+
+  // 1. Reject symlink as source root.
+  FilePath symlink_root =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Symlink_Root"));
+  ASSERT_TRUE(CreateSymbolicLink(dir_name_from, symlink_root));
+  FilePath dir_name_to1 =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_1"));
+  EXPECT_FALSE(
+      CopyDirectoryNoFollow(symlink_root, dir_name_to1, /*recursive=*/true));
+
+  // 2. Reject symlink as destination root.
+  FilePath real_dst = temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Real_Dst"));
+  ASSERT_TRUE(CreateDirectory(real_dst));
+  FilePath symlink_dst =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Symlink_Dst"));
+  ASSERT_TRUE(CreateSymbolicLink(real_dst, symlink_dst));
+  EXPECT_FALSE(
+      CopyDirectoryNoFollow(dir_name_from, symlink_dst, /*recursive=*/true));
+
+  // 3. Reject symlink inside source directory.
+  FilePath symlink_inside =
+      dir_name_from.Append(FILE_PATH_LITERAL("Symlink_Inside"));
+  ASSERT_TRUE(CreateSymbolicLink(file_name_from, symlink_inside));
+  FilePath dir_name_to3 =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_3"));
+  EXPECT_FALSE(
+      CopyDirectoryNoFollow(dir_name_from, dir_name_to3, /*recursive=*/true));
+  ASSERT_TRUE(DeleteFile(symlink_inside));
+
+  // 4. Reject non-regular file (FIFO) inside source directory.
+  FilePath fifo_inside = dir_name_from.Append(FILE_PATH_LITERAL("Fifo"));
+  ASSERT_EQ(0, mkfifo(fifo_inside.value().c_str(), 0644));
+  FilePath dir_name_to4 =
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_4"));
+  EXPECT_FALSE(
+      CopyDirectoryNoFollow(dir_name_from, dir_name_to4, /*recursive=*/true));
+}
+
+#endif  // BUILDFLAG(IS_POSIX)
 
 }  // namespace
 

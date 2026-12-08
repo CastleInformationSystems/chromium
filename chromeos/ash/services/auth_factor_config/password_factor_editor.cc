@@ -32,59 +32,10 @@ namespace ash::auth {
 
 namespace {
 
+using policy::local_auth_factors::CheckPasswordComplexity;
+using policy::local_auth_factors::PasswordComplexityResult;
+
 const std::size_t kLocalPasswordMinimumLength = 8;
-
-using ConfigureResultCallback =
-    base::OnceCallback<void(mojom::ConfigureResult)>;
-using CheckLocalPasswordComplexityCallback =
-    PasswordFactorEditor::CheckLocalPasswordComplexityCallback;
-
-void FailWithInvalidTokenError(base::Location from_here,
-                               ConfigureResultCallback result_callback) {
-  LOG(ERROR) << "Invalid auth token: " << from_here.ToString();
-
-  std::move(result_callback).Run(mojom::ConfigureResult::kInvalidTokenError);
-}
-
-void FailWithInvalidTokenError(
-    base::Location from_here,
-    CheckLocalPasswordComplexityCallback result_callback) {
-  LOG(ERROR) << "Invalid auth token: " << from_here.ToString();
-
-  std::move(result_callback)
-      .Run(base::unexpected(mojom::ConfigureResult::kInvalidTokenError));
-}
-
-template <typename ResultCallback, typename Continuation>
-void OnContextBorrowed(base::Location from_here,
-                       ResultCallback result_callback,
-                       Continuation continuation_callback,
-                       std::unique_ptr<UserContext> context) {
-  if (!context) {
-    FailWithInvalidTokenError(from_here, std::move(result_callback));
-    return;
-  }
-  std::move(continuation_callback)
-      .Run(std::move(result_callback), std::move(context));
-}
-
-template <typename ResultCallback, typename Continuation>
-void ObtainContextOrFailImpl(base::Location from_here,
-                             const std::string& auth_token,
-                             ResultCallback result_callback,
-                             Continuation continuation_callback) {
-  if (!ash::AuthSessionStorage::Get()->IsValid(auth_token)) {
-    FailWithInvalidTokenError(from_here, std::move(result_callback));
-    return;
-  }
-  ash::AuthSessionStorage::Get()->BorrowAsync(
-      from_here, auth_token,
-      base::BindOnce(&OnContextBorrowed<ResultCallback, Continuation>,
-                     from_here, std::move(result_callback),
-                     std::move(continuation_callback)));
-}
-
-#define ObtainContextOrFail(...) ObtainContextOrFailImpl(FROM_HERE, __VA_ARGS__)
 
 // The synchronous implementation of `CheckLocalPasswordComplexity`. The
 // provided `password` string must be valid UTF-8.
@@ -101,10 +52,9 @@ mojom::PasswordComplexity CheckLocalPasswordComplexityImpl(
 
   if (policy.has_value()) {
     // LocalAuthFactorsComplexity policy is set, perform the new check.
-    bool ok = policy::local_auth_factors::CheckPasswordComplexity(
-        password, policy.value());
-    return ok ? mojom::PasswordComplexity::kOk
-              : mojom::PasswordComplexity::kTooShort;
+    PasswordComplexityResult result =
+        CheckPasswordComplexity(password, policy.value());
+    return static_cast<mojom::PasswordComplexity>(result);
   }
 
   // We're counting unicode points here because we already have a function for
@@ -249,12 +199,13 @@ void PasswordFactorEditor::UpdatePasswordWithContext(
       is_new_password_local != is_old_password_local;
 
   if (is_label_update_required) {
+    auto allowed_local_auth_factors =
+        AuthParts::Get()->GetAuthPolicyConnector()->AllowedLocalAuthFactors(
+            context->GetAccountId());
     bool policy_does_not_force_online_password =
         !features::IsManagedLocalPinAndPasswordEnabled() ||
-        AuthParts::Get()
-                ->GetAuthPolicyConnector()
-                ->AllowedLocalAuthFactors(context->GetAccountId())
-                ->size() > 0;
+        !allowed_local_auth_factors.has_value() ||
+        allowed_local_auth_factors->size() > 0;
     // Only allow switching from local password to online password if the policy
     // doesn't allow local auth factors anymore. Note: For unmanaged user there
     // will always be allowed local auth factors.

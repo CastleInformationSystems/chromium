@@ -7,6 +7,7 @@
 #include "base/time/default_tick_clock.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/gestures/blink/web_gesture_curve_impl.h"
@@ -103,13 +104,12 @@ bool FlingController::ObserveAndMaybeConsumeGestureEvent(
   if (gesture_event.event.GetType() ==
           WebInputEvent::Type::kGestureFlingCancel &&
       !fling_curve_) {
-    TRACE_EVENT_INSTANT0("input", "NoActiveFling", TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("input", "NoActiveFling");
     return true;
   }
 
   if (ObserveAndFilterForTapSuppression(gesture_event)) {
-    TRACE_EVENT_INSTANT0("input", "FilterTapSuppression",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("input", "FilterTapSuppression");
     return true;
   }
   if (gesture_event.event.GetType() ==
@@ -162,8 +162,9 @@ void FlingController::ProcessGestureFlingStart(
     return;
 
   TRACE_EVENT_BEGIN("input", perfetto::StaticString(kFlingTraceName),
-                    perfetto::Track::FromPointer(this), "vx",
-                    current_fling_parameters_.velocity.x(), "vy",
+                    perfetto::NamedTrack::FromPointer(
+                        perfetto::StaticString(kFlingTraceName), this),
+                    "vx", current_fling_parameters_.velocity.x(), "vy",
                     current_fling_parameters_.velocity.y());
 
   last_progress_time_ = base::TimeTicks();
@@ -200,7 +201,8 @@ void FlingController::ProgressFling(
     return;
 
   TRACE_EVENT_INSTANT("input", "ProgressFling",
-                      perfetto::Track::FromPointer(this));
+                      perfetto::NamedTrack::FromPointer(
+                          perfetto::StaticString(kFlingTraceName), this));
 
   if (!first_fling_update_sent()) {
     // Guard against invalid as there are no guarantees fling event and progress
@@ -250,7 +252,19 @@ void FlingController::ProgressFling(
       std::abs(delta_to_scroll.y()) > kMinInertialScrollDelta) {
     base::TimeTicks event_generation_time =
         first_coalesced_frame_begin_time.value_or(current_time);
+
+    if (!first_fling_update_sent() &&
+        base::FeatureList::IsEnabled(
+            blink::features::kResampleScrollEventsForFling)) {
+      // Align the first update's timestamp with the original fling event time.
+      event_generation_time = current_fling_parameters_.fling_start_event_time;
+    }
+
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     GenerateAndSendFlingProgressEvents(event_generation_time, delta_to_scroll);
+    if (!weak_this) {
+      return;
+    }
     last_progress_time_ = current_time;
   }
 
@@ -307,6 +321,12 @@ void FlingController::GenerateAndSendGestureScrollEvents(
   if (type == WebInputEvent::Type::kGestureScrollUpdate) {
     synthetic_gesture.event.data.scroll_update.delta_x = delta.x();
     synthetic_gesture.event.data.scroll_update.delta_y = delta.y();
+    synthetic_gesture.event.data.scroll_update.delta_x_unconstrained =
+        delta.x();
+    synthetic_gesture.event.data.scroll_update.delta_y_unconstrained =
+        delta.y();
+    synthetic_gesture.event.data.scroll_update.rails_mode =
+        current_fling_parameters_.rails_mode;
     synthetic_gesture.event.data.scroll_update.inertial_phase =
         WebGestureEvent::InertialPhaseState::kMomentum;
   } else {
@@ -322,6 +342,7 @@ void FlingController::GenerateAndSendGestureScrollEvents(
 void FlingController::GenerateAndSendFlingProgressEvents(
     base::TimeTicks event_generation_time,
     const gfx::Vector2dF& delta) {
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   switch (current_fling_parameters_.source_device) {
     case blink::WebGestureDevice::kTouchpad: {
       blink::WebMouseWheelEvent::Phase phase =
@@ -341,6 +362,9 @@ void FlingController::GenerateAndSendFlingProgressEvents(
       NOTREACHED()
           << "Fling controller doesn't handle flings with source device:"
           << static_cast<int>(current_fling_parameters_.source_device);
+  }
+  if (!weak_this) {
+    return;
   }
   fling_booster_.ObserveProgressFling(current_fling_parameters_.velocity);
 }
@@ -366,15 +390,23 @@ void FlingController::GenerateAndSendFlingEndEvents(
 }
 
 void FlingController::EndCurrentFling(base::TimeTicks current_time) {
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   last_progress_time_ = base::TimeTicks();
 
   GenerateAndSendFlingEndEvents(current_time);
+  if (!weak_this) {
+    return;
+  }
   current_fling_parameters_ = ActiveFlingParameters();
 
   if (fling_curve_) {
     scheduler_client_->DidStopFlingingOnBrowser(weak_ptr_factory_.GetWeakPtr());
+    if (!weak_this) {
+      return;
+    }
     TRACE_EVENT_END("input",
-                    /* kFlingTraceName */ perfetto::Track::FromPointer(this));
+                    perfetto::NamedTrack::FromPointer(
+                        perfetto::StaticString(kFlingTraceName), this));
   }
 
   fling_curve_.reset();
@@ -393,6 +425,8 @@ bool FlingController::UpdateCurrentFlingState(
   current_fling_parameters_.global_point = fling_start_event.PositionInScreen();
   current_fling_parameters_.modifiers = fling_start_event.GetModifiers();
   current_fling_parameters_.source_device = fling_start_event.SourceDevice();
+  current_fling_parameters_.rails_mode =
+      fling_start_event.data.fling_start.rails_mode;
 
   if (fling_start_event.SourceDevice() ==
           blink::WebGestureDevice::kSyntheticAutoscroll ||
@@ -403,6 +437,8 @@ bool FlingController::UpdateCurrentFlingState(
     // scroll, the animation should begin at the time of the last update.
     current_fling_parameters_.start_time = last_seen_scroll_update_;
   }
+  current_fling_parameters_.fling_start_event_time =
+      fling_start_event.TimeStamp();
 
   if (velocity.IsZero() && fling_start_event.SourceDevice() !=
                                blink::WebGestureDevice::kSyntheticAutoscroll) {

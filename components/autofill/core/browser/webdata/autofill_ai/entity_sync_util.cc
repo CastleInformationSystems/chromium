@@ -4,16 +4,26 @@
 
 #include "components/autofill/core/browser/webdata/autofill_ai/entity_sync_util.h"
 
+#include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 
+#include "base/check_op.h"
+#include "base/containers/flat_set.h"
+#include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/i18n/time_formatting.h"
-#include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
-#include "components/autofill/core/browser/autofill_field.h"
+#include "base/time/time.h"
+#include "base/types/optional_ref.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
@@ -23,8 +33,11 @@
 #include "components/autofill/core/browser/proto/autofill_ai_chrome_metadata.pb.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/browser/webdata/valuables/valuables_sync_util.h"
+#include "components/autofill/core/common/autofill_features.h"
+#include "components/sync/protocol/autofill_valuable_specifics.pb.h"
 #include "components/sync/protocol/entity_data.h"
 #include "third_party/icu/source/i18n/unicode/timezone.h"
+#include "url/gurl.h"
 
 namespace autofill {
 
@@ -115,11 +128,11 @@ void ReadChromeValuablesMetadata(
        metadata.metadata_entries()) {
     std::optional<AttributeType> attribute_type =
         StringToAttributeType(entity_type, entry.attribute_type());
-    FieldType field_type = ToSafeFieldType(entry.field_type(), UNKNOWN_TYPE);
+    std::optional<FieldType> field_type = ToSafeFieldType(entry.field_type());
     std::u16string value = base::UTF8ToUTF16(entry.value());
     std::optional<VerificationStatus> status =
         ToSafeVerificationStatus(entry.verification_status());
-    if (!attribute_type || field_type == UNKNOWN_TYPE || !status) {
+    if (!attribute_type || !field_type || !status) {
       continue;
     }
     auto it = parsed_metadata_attributes.find(*attribute_type);
@@ -153,6 +166,9 @@ void AddAttribute(
     std::optional<AttributeInstance::MarkAsMaskedPasskey> passkey,
     base::flat_set<AttributeInstance, AttributeInstance::CompareByType>&
         attributes) {
+  if (value.empty()) {
+    return;
+  }
   AttributeInstance attribute{AttributeType(type)};
   // The VerificationStatus is set to `kNoStatus` because it is irrelevant for
   // string types or will be overwritten by metadata deserialization.
@@ -179,6 +195,9 @@ void AddDateAttribute(
     const sync_pb::NaiveDate& date,
     base::flat_set<AttributeInstance, AttributeInstance::CompareByType>&
         attributes) {
+  if (!date.has_year() || !date.has_month() || !date.has_day()) {
+    return;
+  }
   AddAttribute(type,
                base::StringPrintf("%04d-%02d-%02d", date.year(), date.month(),
                                   date.day()),
@@ -234,11 +253,12 @@ GetFlightReservationAttributesFromSpecifics(
 
     // Departure date is stored in this format to be consistent with how
     // other dates are stored.
-    AddAttribute(
-        kFlightReservationDepartureDate,
-        base::UnlocalizedTimeFormatWithPattern(
-            offsetted_departure_time, "yyyy-MM-dd", icu::TimeZone::getGMT()),
-        attributes);
+    base::Time::Exploded exploded;
+    offsetted_departure_time.UTCExplode(&exploded);
+    AddAttribute(kFlightReservationDepartureDate,
+                 base::StringPrintf("%04d-%02d-%02d", exploded.year,
+                                    exploded.month, exploded.day_of_month),
+                 attributes);
   }
 
   FinalizeEntityAttributes(EntityType(EntityTypeName::kFlightReservation),
@@ -564,6 +584,112 @@ sync_pb::AutofillValuableSpecifics GetKnownTravelerNumberSpecifics(
   return specifics;
 }
 
+base::flat_set<AttributeInstance, AttributeInstance::CompareByType>
+GetOrderAttributesFromSpecifics(const sync_pb::Order& order,
+                                const sync_pb::Any& serialized_metadata) {
+  base::flat_set<AttributeInstance, AttributeInstance::CompareByType>
+      attributes;
+  AddAttribute(kOrderId, order.id(), attributes);
+  AddAttribute(kOrderAccount, order.account(), attributes);
+  AddDateAttribute(kOrderDate, order.order_date(), attributes);
+  AddAttribute(kOrderMerchantName, order.merchant_name(), attributes);
+  AddAttribute(kOrderMerchantDomain, order.merchant_domain(), attributes);
+  AddAttribute(kOrderProductNames,
+               base::JoinString(base::ToVector(order.product_names()), ", "),
+               attributes);
+  FinalizeEntityAttributes(EntityType(EntityTypeName::kOrder),
+                           serialized_metadata, attributes);
+  return attributes;
+}
+
+sync_pb::AutofillValuableSpecifics GetOrderSpecifics(
+    const EntityInstance& entity,
+    const sync_pb::AutofillValuableSpecifics& base_specifics) {
+  CHECK_EQ(entity.type().name(), EntityTypeName::kOrder);
+
+  sync_pb::AutofillValuableSpecifics specifics = base_specifics;
+  specifics.set_id(*entity.guid());
+  specifics.set_is_editable(!entity.are_attributes_read_only());
+
+  sync_pb::Order& order = *specifics.mutable_order();
+  SET_OR_CLEAR_STRING_FIELD(entity, kOrderId, id, order);
+  SET_OR_CLEAR_STRING_FIELD(entity, kOrderAccount, account, order);
+  SetDateInSpecifics(entity, kOrderDate, order.mutable_order_date());
+  SET_OR_CLEAR_STRING_FIELD(entity, kOrderMerchantName, merchant_name, order);
+  SET_OR_CLEAR_STRING_FIELD(entity, kOrderMerchantDomain, merchant_domain,
+                            order);
+  // Best-effort reversal of `GetOrderAttributesFromSpecifics()`'s JoinString().
+  if (base::optional_ref<const AttributeInstance> attr =
+          entity.attribute(AttributeType(kOrderProductNames))) {
+    for (std::string_view name : base::SplitStringPiece(
+             base::UTF16ToUTF8(attr->GetCompleteRawInfo()), ", ",
+             base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+      order.add_product_names(std::string(name));
+    }
+  }
+
+  *specifics.mutable_serialized_chrome_valuables_metadata() =
+      AnyWrapProto(SerializeChromeValuablesMetadata(entity));
+  return specifics;
+}
+
+base::flat_set<AttributeInstance, AttributeInstance::CompareByType>
+GetShipmentAttributesFromSpecifics(const sync_pb::Shipment& shipment,
+                                   const sync_pb::Any& serialized_metadata) {
+  base::flat_set<AttributeInstance, AttributeInstance::CompareByType>
+      attributes;
+  AddAttribute(kShipmentTrackingNumber, shipment.tracking_number(), attributes);
+  AddAttribute(kShipmentDeliveryZipCode, shipment.delivery_zip_code(),
+               attributes);
+  AddDateAttribute(kShipmentShippedDate, shipment.shipping_date(), attributes);
+  AddAttribute(kShipmentCarrierName, shipment.carrier_name(), attributes);
+  AddAttribute(kShipmentCarrierDomain, shipment.carrier_domain(), attributes);
+  AddAttribute(kShipmentMerchantName, shipment.merchant_name(), attributes);
+  AddAttribute(kShipmentProductNames,
+               base::JoinString(base::ToVector(shipment.product_names()), ", "),
+               attributes);
+  FinalizeEntityAttributes(EntityType(EntityTypeName::kShipment),
+                           serialized_metadata, attributes);
+  return attributes;
+}
+
+sync_pb::AutofillValuableSpecifics GetShipmentSpecifics(
+    const EntityInstance& entity,
+    const sync_pb::AutofillValuableSpecifics& base_specifics) {
+  CHECK_EQ(entity.type().name(), EntityTypeName::kShipment);
+
+  sync_pb::AutofillValuableSpecifics specifics = base_specifics;
+  specifics.set_id(*entity.guid());
+  specifics.set_is_editable(!entity.are_attributes_read_only());
+
+  sync_pb::Shipment& shipment = *specifics.mutable_shipment();
+  SET_OR_CLEAR_STRING_FIELD(entity, kShipmentTrackingNumber, tracking_number,
+                            shipment);
+  SET_OR_CLEAR_STRING_FIELD(entity, kShipmentDeliveryZipCode, delivery_zip_code,
+                            shipment);
+  SetDateInSpecifics(entity, kShipmentShippedDate,
+                     shipment.mutable_shipping_date());
+  SET_OR_CLEAR_STRING_FIELD(entity, kShipmentCarrierName, carrier_name,
+                            shipment);
+  SET_OR_CLEAR_STRING_FIELD(entity, kShipmentCarrierDomain, carrier_domain,
+                            shipment);
+  SET_OR_CLEAR_STRING_FIELD(entity, kShipmentMerchantName, merchant_name,
+                            shipment);
+  // Best-effort reversal of `GetShipmentAttributesFromSpecifics()`'s
+  // JoinString().
+  if (base::optional_ref<const AttributeInstance> attr =
+          entity.attribute(AttributeType(kShipmentProductNames))) {
+    for (std::string_view name : base::SplitStringPiece(
+             base::UTF16ToUTF8(attr->GetCompleteRawInfo()), ", ",
+             base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+      shipment.add_product_names(std::string(name));
+    }
+  }
+  *specifics.mutable_serialized_chrome_valuables_metadata() =
+      AnyWrapProto(SerializeChromeValuablesMetadata(entity));
+  return specifics;
+}
+
 #undef SET_OR_CLEAR_STRING_FIELD
 
 }  // namespace
@@ -581,7 +707,7 @@ ChromeValuablesMetadata SerializeChromeValuablesMetadata(
           entry.set_field_type(field_type);
           entry.set_value(base::UTF16ToUTF8(attribute.GetRawInfo(field_type)));
           entry.set_verification_status(
-              static_cast<int>(attribute.GetVerificationStatus(field_type)));
+              std::to_underlying(attribute.GetVerificationStatus(field_type)));
         }
         break;
       }
@@ -598,17 +724,20 @@ ChromeValuablesMetadata SerializeChromeValuablesMetadata(
 
 std::unique_ptr<syncer::EntityData> CreateEntityDataFromEntityInstance(
     const EntityInstance& entity,
-    const sync_pb::AutofillValuableSpecifics& base_specifics) {
+    const sync_pb::AutofillValuableSpecifics& base_specifics,
+    std::string_view legal_message_token) {
   // WARNING: if you are adding support for new `AutofillValuableSpecifics`
   // fields, you need to update the
   // `TrimAutofillValuableSpecificsDataForCaching` function accordingly
   DCHECK_EQ(0u, TrimAutofillValuableSpecificsDataForCaching(
                     CreateSpecificsFromEntityInstance(entity,
-                                                      /*base_specifics=*/{}))
+                                                      /*base_specifics=*/{},
+                                                      legal_message_token))
                     .ByteSizeLong());
 
   sync_pb::AutofillValuableSpecifics valuable_specifics =
-      CreateSpecificsFromEntityInstance(entity, base_specifics);
+      CreateSpecificsFromEntityInstance(entity, base_specifics,
+                                        legal_message_token);
   std::unique_ptr<syncer::EntityData> entity_data =
       std::make_unique<syncer::EntityData>();
   entity_data->name = valuable_specifics.id();
@@ -620,42 +749,81 @@ std::unique_ptr<syncer::EntityData> CreateEntityDataFromEntityInstance(
 
 sync_pb::AutofillValuableSpecifics CreateSpecificsFromEntityInstance(
     const EntityInstance& entity,
-    const sync_pb::AutofillValuableSpecifics& base_specifics) {
+    const sync_pb::AutofillValuableSpecifics& base_specifics,
+    std::string_view legal_message_token) {
+  sync_pb::AutofillValuableSpecifics specifics;
   switch (entity.type().name()) {
     case EntityTypeName::kFlightReservation:
-      return GetFlightReservationSpecifics(entity, base_specifics);
+      specifics = GetFlightReservationSpecifics(entity, base_specifics);
+      break;
     case EntityTypeName::kVehicle:
-      return GetVehicleInformationSpecifics(entity, base_specifics);
+      specifics = GetVehicleInformationSpecifics(entity, base_specifics);
+      break;
     case EntityTypeName::kPassport:
-      return GetPassportSpecifics(entity, base_specifics);
+      specifics = GetPassportSpecifics(entity, base_specifics);
+      break;
     case EntityTypeName::kDriversLicense:
-      return GetDriversLicenseSpecifics(entity, base_specifics);
+      specifics = GetDriversLicenseSpecifics(entity, base_specifics);
+      break;
     case EntityTypeName::kNationalIdCard:
-      return GetNationalIdCardSpecifics(entity, base_specifics);
+      specifics = GetNationalIdCardSpecifics(entity, base_specifics);
+      break;
     case EntityTypeName::kRedressNumber:
-      return GetRedressNumberSpecifics(entity, base_specifics);
-    case EntityTypeName::kOrder:
+      specifics = GetRedressNumberSpecifics(entity, base_specifics);
+      break;
     case EntityTypeName::kKnownTravelerNumber:
-      return GetKnownTravelerNumberSpecifics(entity, base_specifics);
+      specifics = GetKnownTravelerNumberSpecifics(entity, base_specifics);
+      break;
+    case EntityTypeName::kOrder:
+      specifics = GetOrderSpecifics(entity, base_specifics);
+      break;
+    case EntityTypeName::kShipment:
+      specifics = GetShipmentSpecifics(entity, base_specifics);
+      break;
   }
-  NOTREACHED();
+
+  if (!legal_message_token.empty()) {
+    specifics.set_legal_message_token(std::string(legal_message_token));
+  }
+
+  if (const auto* wallet_payload =
+          std::get_if<EntityInstance::WalletRecordTypePayload>(
+              &entity.record_type_data());
+      wallet_payload && !wallet_payload->management_url.is_empty()) {
+    specifics.set_pass_view_url(wallet_payload->management_url.spec());
+  }
+
+  return specifics;
 }
 
 std::optional<EntityInstance> CreateEntityInstanceFromSpecifics(
     const sync_pb::AutofillValuableSpecifics& specifics) {
-  const EntityInstance::EntityId guid(specifics.id());
+  auto maybe_create_entity =
+      [&](EntityTypeName entity_type_name,
+          base::flat_set<AttributeInstance, AttributeInstance::CompareByType>
+              attributes,
+          std::string frecency_overwrite =
+              "") -> std::optional<EntityInstance> {
+    if (attributes.empty()) {
+      return std::nullopt;
+    }
+    return EntityInstance(
+        EntityType(entity_type_name), std::move(attributes),
+        EntityInstance::EntityId(specifics.id()),
+        /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
+        /*use_date=*/{},
+        EntityInstance::WalletRecordTypePayload{
+            .management_url = GURL(specifics.pass_view_url())},
+        EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
+        std::move(frecency_overwrite));
+  };
   switch (specifics.valuable_data_case()) {
     case sync_pb::AutofillValuableSpecifics::kVehicleRegistration: {
-      return EntityInstance(
-          EntityType(EntityTypeName::kVehicle),
+      return maybe_create_entity(
+          EntityTypeName::kVehicle,
           GetVehicleAttributesFromSpecifics(
               specifics.vehicle_registration(),
-              specifics.serialized_chrome_valuables_metadata()),
-          guid,
-          /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
-          /*use_date=*/{}, EntityInstance::RecordType::kServerWallet,
-          EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
-          /*frecency_override=*/"");
+              specifics.serialized_chrome_valuables_metadata()));
     }
     case sync_pb::AutofillValuableSpecifics::kFlightReservation: {
       std::string frecency_override;
@@ -666,86 +834,73 @@ std::optional<EntityInstance> CreateEntityInstanceFromSpecifics(
             1000);
         frecency_override = base::TimeFormatAsIso8601(departure_time);
       }
-      return EntityInstance(
-          EntityType(EntityTypeName::kFlightReservation),
+      return maybe_create_entity(
+          EntityTypeName::kFlightReservation,
           GetFlightReservationAttributesFromSpecifics(
               specifics.flight_reservation(),
               specifics.serialized_chrome_valuables_metadata()),
-          guid,
-          /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
-          /*use_date=*/{}, EntityInstance::RecordType::kServerWallet,
-          EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
-          frecency_override);
+          std::move(frecency_override));
     }
     case sync_pb::AutofillValuableSpecifics::kPassport: {
-      return EntityInstance(
-          EntityType(EntityTypeName::kPassport),
+      return maybe_create_entity(
+          EntityTypeName::kPassport,
           GetPassportAttributesFromSpecifics(
               specifics.passport(),
               specifics.serialized_chrome_valuables_metadata(),
-              AttributeInstance::MarkAsMaskedPasskey()),
-          guid,
-          /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
-          /*use_date=*/{}, EntityInstance::RecordType::kServerWallet,
-          EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
-          /*frecency_override=*/"");
+              AttributeInstance::MarkAsMaskedPasskey()));
     }
     case sync_pb::AutofillValuableSpecifics::kDriverLicense: {
-      return EntityInstance(
-          EntityType(EntityTypeName::kDriversLicense),
+      return maybe_create_entity(
+          EntityTypeName::kDriversLicense,
           GetDriversLicenseAttributesFromSpecifics(
               specifics.driver_license(),
               specifics.serialized_chrome_valuables_metadata(),
-              AttributeInstance::MarkAsMaskedPasskey()),
-          guid,
-          /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
-          /*use_date=*/{}, EntityInstance::RecordType::kServerWallet,
-          EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
-          /*frecency_override=*/"");
+              AttributeInstance::MarkAsMaskedPasskey()));
     }
     case sync_pb::AutofillValuableSpecifics::kNationalIdCard: {
-      return EntityInstance(
-          EntityType(EntityTypeName::kNationalIdCard),
+      return maybe_create_entity(
+          EntityTypeName::kNationalIdCard,
           GetNationalIdCardAttributesFromSpecifics(
               specifics.national_id_card(),
               specifics.serialized_chrome_valuables_metadata(),
-              AttributeInstance::MarkAsMaskedPasskey()),
-          guid,
-          /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
-          /*use_date=*/{}, EntityInstance::RecordType::kServerWallet,
-          EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
-          /*frecency_override=*/"");
+              AttributeInstance::MarkAsMaskedPasskey()));
     }
     case sync_pb::AutofillValuableSpecifics::kRedressNumber: {
-      return EntityInstance(
-          EntityType(EntityTypeName::kRedressNumber),
+      return maybe_create_entity(
+          EntityTypeName::kRedressNumber,
           GetRedressNumberAttributesFromSpecifics(
               specifics.redress_number(),
               specifics.serialized_chrome_valuables_metadata(),
-              AttributeInstance::MarkAsMaskedPasskey()),
-          guid,
-          /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
-          /*use_date=*/{}, EntityInstance::RecordType::kServerWallet,
-          EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
-          /*frecency_override=*/"");
+              AttributeInstance::MarkAsMaskedPasskey()));
     }
     case sync_pb::AutofillValuableSpecifics::kKnownTravelerNumber: {
-      return EntityInstance(
-          EntityType(EntityTypeName::kKnownTravelerNumber),
+      return maybe_create_entity(
+          EntityTypeName::kKnownTravelerNumber,
           GetKnownTravelerNumberAttributesFromSpecifics(
               specifics.known_traveler_number(),
               specifics.serialized_chrome_valuables_metadata(),
-              AttributeInstance::MarkAsMaskedPasskey()),
-          guid,
-          /*nickname=*/"", /*date_modified=*/{}, /*use_count=*/{},
-          /*use_date=*/{}, EntityInstance::RecordType::kServerWallet,
-          EntityInstance::AreAttributesReadOnly(!specifics.is_editable()),
-          /*frecency_override=*/"");
+              AttributeInstance::MarkAsMaskedPasskey()));
+    }
+    case sync_pb::AutofillValuableSpecifics::kOrder: {
+      return maybe_create_entity(
+          EntityTypeName::kOrder,
+          GetOrderAttributesFromSpecifics(
+              specifics.order(),
+              specifics.serialized_chrome_valuables_metadata()));
+    }
+    case sync_pb::AutofillValuableSpecifics::kShipment: {
+      return maybe_create_entity(
+          EntityTypeName::kShipment,
+          GetShipmentAttributesFromSpecifics(
+              specifics.shipment(),
+              specifics.serialized_chrome_valuables_metadata()));
     }
     case sync_pb::AutofillValuableSpecifics::kLoyaltyCard:
+    case sync_pb::AutofillValuableSpecifics::kEventTicket:
+    case sync_pb::AutofillValuableSpecifics::kTransitPass:
+    case sync_pb::AutofillValuableSpecifics::kOffer:
     case sync_pb::AutofillValuableSpecifics::VALUABLE_DATA_NOT_SET:
-      // Such specifics shouldn't reach this function as they aren't supported
-      // by AutofillAi.
+      // These entity types aren't supported by AutofillAi.
       return std::nullopt;
   }
   return std::nullopt;
@@ -809,8 +964,9 @@ EntityTypeToPassType(EntityType entity_type) {
     case EntityTypeName::kRedressNumber:
       return sync_pb::AutofillValuableMetadataSpecifics::REDRESS_NUMBER;
     case EntityTypeName::kOrder:
-      // Those entity types are not synced.
-      return std::nullopt;
+      return sync_pb::AutofillValuableMetadataSpecifics::ORDER;
+    case EntityTypeName::kShipment:
+      return sync_pb::AutofillValuableMetadataSpecifics::SHIPMENT;
   }
   NOTREACHED();
 }

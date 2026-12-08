@@ -29,10 +29,16 @@ public final class SigninAndHistorySyncBundleHelper {
     private static final String SIGNIN_CONFIG_DISMISS_TEXT = "Signin.SigninConfig.DismissText";
     private static final String SIGNIN_CONFIG_LOGO_ID = "Signin.SigninConfig.LogoId";
     private static final String SIGNIN_CONFIG_DISABLE_SIGNIN = "Signin.SigninConfig.DisableSignin";
+    private static final String SIGNIN_CONFIG_SELECTED_ACCOUNT_EMAIL =
+            "Signin.SigninConfig.SelectedAccountEmail";
+    private static final String SIGNIN_CONFIG_FLOW = "Signin.SigninConfig.Flow";
 
     // Fields of {@link HistorySyncConfig}.
     private static final String HISTORY_SYNC_CONFIG_TITLE = "Signin.HistorySyncConfig.Title";
     private static final String HISTORY_SYNC_CONFIG_SUBTITLE = "Signin.HistorySyncConfig.Subtitle";
+
+    // Fields of {@link FullscreenSigninAndHistorySyncConfig}.
+    private static final String SHOULD_CALL_TRACKER_DISMISSED = "Signin.ShouldCallTrackerDismissed";
 
     // Fields common to {@link FullscreenSigninAndHistorySyncConfig} and
     // {@link BottomSheetSigninAndHistorySyncConfig}.
@@ -67,13 +73,16 @@ public final class SigninAndHistorySyncBundleHelper {
         bundle.putString(HISTORY_SYNC_CONFIG_TITLE, config.historySyncConfig.title);
         bundle.putString(HISTORY_SYNC_CONFIG_SUBTITLE, config.historySyncConfig.subtitle);
         bundle.putInt(HISTORY_OPT_IN_MODE, config.historyOptInMode);
+        bundle.putString(
+                SIGNIN_CONFIG_SELECTED_ACCOUNT_EMAIL, config.signinConfig.selectedAccountEmail);
+        bundle.putInt(SIGNIN_CONFIG_FLOW, config.signinConfig.signinFlow);
+        bundle.putBoolean(SHOULD_CALL_TRACKER_DISMISSED, config.shouldCallTrackerDismissed);
         return bundle;
     }
 
     public static FullscreenSigninAndHistorySyncConfig getFullscreenConfig(Bundle bundle) {
-
         FullscreenSigninAndHistorySyncConfig.Builder builder =
-                new FullscreenSigninAndHistorySyncConfig.Builder(
+                FullscreenSigninAndHistorySyncConfig.builder(
                         bundle.getString(SIGNIN_CONFIG_TITLE, ""),
                         bundle.getString(SIGNIN_CONFIG_SUBTITLE, ""),
                         bundle.getString(SIGNIN_CONFIG_DISMISS_TEXT, ""),
@@ -82,6 +91,12 @@ public final class SigninAndHistorySyncBundleHelper {
         builder.signinLogoId(bundle.getInt(SIGNIN_CONFIG_LOGO_ID, 0));
         builder.shouldDisableSignin(bundle.getBoolean(SIGNIN_CONFIG_DISABLE_SIGNIN, false));
         builder.historyOptInMode(bundle.getInt(HISTORY_OPT_IN_MODE, 0));
+        builder.selectedAccountEmail(bundle.getString(SIGNIN_CONFIG_SELECTED_ACCOUNT_EMAIL));
+        builder.signinFlow(
+                bundle.getInt(
+                        SIGNIN_CONFIG_FLOW,
+                        SigninAndHistorySyncCoordinator.SigninFlow.DEFAULT_SIGNIN));
+        builder.shouldCallTrackerDismissed(bundle.getBoolean(SHOULD_CALL_TRACKER_DISMISSED, false));
         return builder.build();
     }
 

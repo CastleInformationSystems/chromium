@@ -5,6 +5,7 @@
 #include "components/guest_view/browser/slim_web_view/request_utils.h"
 
 #include "base/containers/fixed_flat_map.h"
+#include "components/url_pattern/simple_url_pattern_matcher.h"
 #include "services/network/public/cpp/resource_request.h"
 
 namespace guest_view {
@@ -15,6 +16,12 @@ BeforeSendHeadersParams::BeforeSendHeadersParams(
 BeforeSendHeadersParams& BeforeSendHeadersParams::operator=(
     BeforeSendHeadersParams&& other) = default;
 BeforeSendHeadersParams::~BeforeSendHeadersParams() = default;
+
+OriginCheckParams::OriginCheckParams() = default;
+OriginCheckParams::OriginCheckParams(OriginCheckParams&& other) = default;
+OriginCheckParams& OriginCheckParams::operator=(OriginCheckParams&& other) =
+    default;
+OriginCheckParams::~OriginCheckParams() = default;
 
 std::optional<RequestResourceType> ParseRequestResourceType(
     std::string_view text) {
@@ -67,8 +74,9 @@ RequestResourceType RequestResourceTypeFromResourceRequest(
     case network::mojom::RequestDestination::kStyle:
     case network::mojom::RequestDestination::kXslt:
       return RequestResourceType::kStylesheet;
-    case network::mojom::RequestDestination::kScript:
     case network::mojom::RequestDestination::kJson:
+    case network::mojom::RequestDestination::kScript:
+    case network::mojom::RequestDestination::kText:
       return RequestResourceType::kScript;
     case network::mojom::RequestDestination::kImage:
       return RequestResourceType::kImage;
@@ -84,7 +92,6 @@ RequestResourceType RequestResourceTypeFromResourceRequest(
     case network::mojom::RequestDestination::kWorker:
     case network::mojom::RequestDestination::kSharedWorker:
     case network::mojom::RequestDestination::kServiceWorker:
-    case network::mojom::RequestDestination::kSharedStorageWorklet:
       return RequestResourceType::kScript;
     case network::mojom::RequestDestination::kReport:
       return RequestResourceType::kCspReport;
@@ -100,7 +107,7 @@ RequestResourceType RequestResourceTypeFromResourceRequest(
     case network::mojom::RequestDestination::kPaintWorklet:
     case network::mojom::RequestDestination::kWebIdentity:
     case network::mojom::RequestDestination::kEmailVerification:
-    case network::mojom::RequestDestination::kDictionary:
+    case network::mojom::RequestDestination::kCompressionDictionary:
     case network::mojom::RequestDestination::kSpeculationRules:
       return RequestResourceType::kOther;
   }

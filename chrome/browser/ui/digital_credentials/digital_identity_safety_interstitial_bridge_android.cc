@@ -7,6 +7,7 @@
 #include "base/android/jni_android.h"
 #include "content/public/browser/digital_identity_interstitial_type.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/android/window_android.h"
 #include "url/origin.h"
 
@@ -20,8 +21,8 @@ DigitalIdentitySafetyInterstitialBridgeAndroid::
     DigitalIdentitySafetyInterstitialBridgeAndroid()
     : weak_ptr_factory_(this) {
   JNIEnv* env = AttachCurrentThread();
-  j_bridge_ = JDigitalIdentitySafetyInterstitialBridgeClass::create(
-      env, reinterpret_cast<intptr_t>(this));
+  j_bridge_ = DigitalIdentitySafetyInterstitialBridgeJni::create(
+      env, jni_zero::MakeRaw(this));
 }
 
 DigitalIdentitySafetyInterstitialBridgeAndroid::
@@ -39,9 +40,9 @@ DigitalIdentitySafetyInterstitialBridgeAndroid::ShowInterstitial(
         callback) {
   callback_ = std::move(callback);
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<url::JOrigin> j_origin = origin.ToJavaObject(env);
+  ScopedJavaLocalRef<JOrigin> j_origin = origin.ToJavaObject(env);
 
-  base::android::ScopedJavaLocalRef<ui::JWindowAndroid> j_window = nullptr;
+  base::android::ScopedJavaLocalRef<JWindowAndroid> j_window = nullptr;
   if (web_contents.GetTopLevelNativeWindow()) {
     j_window = web_contents.GetTopLevelNativeWindow()->GetJavaObject();
   }

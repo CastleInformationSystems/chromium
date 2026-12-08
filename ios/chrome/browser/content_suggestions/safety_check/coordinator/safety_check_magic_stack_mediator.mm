@@ -33,15 +33,14 @@
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 
-@interface SafetyCheckMagicStackMediator () <
-    ProfileStateObserver,
-    PrefObserverDelegate,
-    SafetyCheckAudience,
-    SafetyCheckManagerObserver>
+@interface SafetyCheckMagicStackMediator () <PrefObserverDelegate,
+                                             ProfileStateObserver,
+                                             SafetyCheckAudience,
+                                             SafetyCheckManagerObserver>
 @end
 
 @implementation SafetyCheckMagicStackMediator {
-  raw_ptr<IOSChromeSafetyCheckManager, DanglingUntriaged> _safetyCheckManager;
+  raw_ptr<IOSChromeSafetyCheckManager> _safetyCheckManager;
   // Observer for Safety Check changes.
   std::unique_ptr<SafetyCheckObserverBridge> _safetyCheckManagerObserver;
   // Bridge to listen to pref changes.
@@ -51,9 +50,9 @@
   // Registrar for user pref changes notifications.
   PrefChangeRegistrar _userPrefChangeRegistrar;
   // Local State prefs.
-  raw_ptr<PrefService, DanglingUntriaged> _localState;
+  raw_ptr<PrefService> _localState;
   // User prefs.
-  raw_ptr<PrefService, DanglingUntriaged> _userState;
+  raw_ptr<PrefService> _userState;
   ProfileState* _profileState;
   // Used by the Safety Check (Magic Stack) module for the current Safety Check
   // state.
@@ -127,12 +126,15 @@
   _safetyCheckConfig.audience = nil;
 
   _safetyCheckManagerObserver.reset();
+  _safetyCheckManager = nullptr;
 
   if (_prefObserverBridge) {
     _prefChangeRegistrar.RemoveAll();
     _userPrefChangeRegistrar.RemoveAll();
     _prefObserverBridge.reset();
   }
+  _localState = nullptr;
+  _userState = nullptr;
 
   [_profileState removeObserver:self];
   _profileState = nil;
@@ -207,6 +209,7 @@
 
 - (void)safetyCheckManagerWillShutdown {
   _safetyCheckManagerObserver.reset();
+  _safetyCheckManager = nullptr;
 }
 
 #pragma mark - ProfileStateObserver
@@ -306,8 +309,8 @@
                                 overrideReusedPasswordsCount.has_value() ||
                                 overrideCompromisedPasswordsCount.has_value();
 
-  // NOTE: If any password counts are overriden via Experimental
-  // settings, all password counts will be considered overriden.
+  // NOTE: If any password counts are overridden via Experimental
+  // settings, all password counts will be considered overridden.
   if (passwordCountsOverride) {
     config.weakPasswordsCount = overrideWeakPasswordsCount.value_or(0);
     config.reusedPasswordsCount = overrideReusedPasswordsCount.value_or(0);

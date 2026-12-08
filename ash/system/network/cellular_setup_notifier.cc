@@ -18,7 +18,6 @@
 #include "base/timer/timer.h"
 #include "components/onc/onc_constants.h"
 #include "components/prefs/pref_registry_simple.h"
-#include "components/vector_icons/vector_icons.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/message_center_constants.h"
@@ -214,7 +213,7 @@ void CellularSetupNotifier::ShowCellularSetupNotification() {
               IDS_ASH_NETWORK_CELLULAR_SETUP_NOTIFICATION_TITLE),
           l10n_util::GetStringUTF16(
               IDS_ASH_NETWORK_CELLULAR_SETUP_NOTIFICATION_MESSAGE),
-          /*display_source=*/std::u16string(), GURL(),
+          /*display_source=*/std::u16string(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierCellularSetup, NotificationCatalogName::kCellularSetup),

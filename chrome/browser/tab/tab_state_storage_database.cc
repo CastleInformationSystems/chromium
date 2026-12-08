@@ -92,7 +92,7 @@ bool ExecuteSql(sql::Database* db, base::cstring_view sql_command) {
 }
 
 bool CreateSchema(sql::Database* db, sql::MetaTable* meta_table) {
-  DCHECK(db->HasActiveTransactions());
+  CHECK(db->HasActiveTransactions(), base::NotFatalUntil::M163);
 
   if (!ExecuteSql(db, kCreateTabSchemaSql)) {
     DLOG(ERROR) << "Failed to create tab schema.";
@@ -145,15 +145,6 @@ bool InitSchema(sql::Database* db, sql::MetaTable* meta_table) {
     return false;
   }
 
-  // This implies that the database was rolled back, without a downgrade path.
-  // This should never happen.
-  if (meta_table->GetCompatibleVersionNumber() > kCurrentVersionNumber) {
-    LOG(ERROR)
-        << "TabStateStorageDatabase has a compatible version greater than the "
-           "current version. Did a rollback occur without a downgrade path?";
-    return false;
-  }
-
   // Do not cache if the schema exists, it may have been razed earlier and needs
   // to be recreated.
   if (!db->DoesTableExist(kTabsTableName) && !CreateSchema(db, meta_table)) {
@@ -201,6 +192,14 @@ sql::Transaction* OpenTransaction::GetTransaction(
   return &transaction_;
 }
 
+void OpenTransaction::AddCallback(base::OnceClosure callback) {
+  callbacks_.push_back(std::move(callback));
+}
+
+std::vector<base::OnceClosure> OpenTransaction::TakeCallbacks() {
+  return std::move(callbacks_);
+}
+
 // static
 bool TabStateStorageDatabase::OpenTransaction::IsValid(
     OpenTransaction* transaction) {
@@ -212,8 +211,7 @@ TabStateStorageDatabase::TabStateStorageDatabase(
     bool support_off_the_record_data)
     : profile_path_(profile_path),
       support_off_the_record_data_(support_off_the_record_data),
-      db_(sql::DatabaseOptions().set_preload(true),
-          sql::Database::Tag("TabStateStorage")) {}
+      db_(sql::DatabaseOptions(), sql::Database::Tag("TabStateStorage")) {}
 
 TabStateStorageDatabase::~TabStateStorageDatabase() = default;
 
@@ -254,7 +252,7 @@ bool TabStateStorageDatabase::SaveNode(OpenTransaction* transaction,
     // Pretend we succeeded to avoid rollback.
     return true;
   }
-  DCHECK(OpenTransaction::IsValid(transaction));
+  CHECK(OpenTransaction::IsValid(transaction), base::NotFatalUntil::M163);
 
   if (is_off_the_record) {
     auto maybe_payload = Seal(id, window_tag, payload);
@@ -269,6 +267,8 @@ bool TabStateStorageDatabase::SaveNode(OpenTransaction* transaction,
       "(id, window_tag, is_off_the_record, type, payload, children)"
       "VALUES (?,?,?,?,?,?)";
 
+  // TODO(crbug.com/582866356): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(db_.IsSQLValid(kInsertNodeSql));
 
   sql::Statement write_statement(
@@ -289,7 +289,7 @@ bool TabStateStorageDatabase::SaveNodePayload(OpenTransaction* transaction,
                                               std::string_view window_tag,
                                               bool is_off_the_record,
                                               std::vector<uint8_t> payload) {
-  DCHECK(OpenTransaction::IsValid(transaction));
+  CHECK(OpenTransaction::IsValid(transaction), base::NotFatalUntil::M163);
 
   if (is_off_the_record) {
     auto maybe_payload = Seal(id, window_tag, payload);
@@ -304,6 +304,8 @@ bool TabStateStorageDatabase::SaveNodePayload(OpenTransaction* transaction,
       "SET payload = ? "
       "WHERE id = ?";
 
+  // TODO(crbug.com/583184058): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(db_.IsSQLValid(kUpdatePayloadSql));
 
   sql::Statement write_statement(
@@ -318,13 +320,15 @@ bool TabStateStorageDatabase::SaveNodePayload(OpenTransaction* transaction,
 bool TabStateStorageDatabase::SaveNodeChildren(OpenTransaction* transaction,
                                                StorageId id,
                                                std::vector<uint8_t> children) {
-  DCHECK(OpenTransaction::IsValid(transaction));
+  CHECK(OpenTransaction::IsValid(transaction), base::NotFatalUntil::M163);
 
   static constexpr char kUpdateChildrenSql[] =
       "UPDATE nodes "
       "SET children = ? "
       "WHERE id = ?";
 
+  // TODO(crbug.com/583088730): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(db_.IsSQLValid(kUpdateChildrenSql));
 
   sql::Statement write_statement(
@@ -341,14 +345,14 @@ bool TabStateStorageDatabase::SaveDivergentNode(OpenTransaction* transaction,
                                                 std::string_view window_tag,
                                                 bool is_off_the_record,
                                                 std::vector<uint8_t> children) {
-  DCHECK(OpenTransaction::IsValid(transaction));
+  CHECK(OpenTransaction::IsValid(transaction), base::NotFatalUntil::M163);
 
   static constexpr char kInsertDivergentNodeSql[] =
       "INSERT OR REPLACE INTO divergent_nodes"
       "(id, window_tag, is_off_the_record, children)"
       "VALUES (?,?,?,?)";
 
-  DCHECK(db_.IsSQLValid(kInsertDivergentNodeSql));
+  CHECK(db_.IsSQLValid(kInsertDivergentNodeSql), base::NotFatalUntil::M163);
 
   sql::Statement write_statement(
       db_.GetCachedStatement(SQL_FROM_HERE, kInsertDivergentNodeSql));
@@ -363,12 +367,14 @@ bool TabStateStorageDatabase::SaveDivergentNode(OpenTransaction* transaction,
 
 bool TabStateStorageDatabase::RemoveNode(OpenTransaction* transaction,
                                          StorageId id) {
-  DCHECK(OpenTransaction::IsValid(transaction));
+  CHECK(OpenTransaction::IsValid(transaction), base::NotFatalUntil::M163);
 
   static constexpr char kDeleteNodeSql[] =
       "DELETE FROM nodes "
       "WHERE id = ?";
 
+  // TODO(crbug.com/583092265): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(db_.IsSQLValid(kDeleteNodeSql));
 
   sql::Statement write_statement(
@@ -380,7 +386,7 @@ bool TabStateStorageDatabase::RemoveNode(OpenTransaction* transaction,
 
 OpenTransaction* TabStateStorageDatabase::CreateTransaction() {
   if (!open_transaction_) {
-    DCHECK_EQ(0, open_transaction_count_);
+    CHECK_EQ(0, open_transaction_count_, base::NotFatalUntil::M163);
     open_transaction_.emplace(&db_, base::PassKey<TabStateStorageDatabase>());
     sql::Transaction* transaction_ptr =
         open_transaction_->GetTransaction(base::PassKey<TabStateStorageDatabase>());
@@ -398,7 +404,7 @@ bool TabStateStorageDatabase::CloseTransaction(
     OpenTransaction* open_transaction) {
   DCHECK(open_transaction_) << "There is no open transaction.";
   DCHECK_EQ(open_transaction, &*open_transaction_) << "Transaction mismatch.";
-  DCHECK_GT(open_transaction_count_, 0);
+  CHECK_GT(open_transaction_count_, 0, base::NotFatalUntil::M163);
 
   open_transaction_count_--;
   if (open_transaction_count_ > 0) {
@@ -421,7 +427,19 @@ bool TabStateStorageDatabase::CloseTransaction(
     }
   }
 
+  std::vector<base::OnceClosure> callbacks_to_run;
+  if (success) {
+    callbacks_to_run = open_transaction->TakeCallbacks();
+  }
+
   open_transaction_.reset();
+
+  for (auto& callback : callbacks_to_run) {
+    if (!callback.is_null()) {
+      std::move(callback).Run();
+    }
+  }
+
   return success;
 }
 
@@ -489,7 +507,9 @@ int TabStateStorageDatabase::CountTabsForWindow(std::string_view window_tag,
   count.BindString(0, window_tag);
   count.BindInt(1, static_cast<int>(is_off_the_record));
   count.BindInt(2, static_cast<int>(TabStorageType::kTab));
-  DCHECK(count.Step());
+  if (!count.Step()) {
+    return 0;
+  }
   return count.ColumnInt(0);
 }
 
@@ -538,6 +558,33 @@ void TabStateStorageDatabase::ClearDivergenceWindow(
       db_.GetCachedStatement(SQL_FROM_HERE, kDeleteDivergenceWindowSql));
   delete_statement.BindString(0, window_tag);
   delete_statement.Run();
+}
+
+bool TabStateStorageDatabase::ClearAllWindowsExcept(
+    const std::vector<std::string>& window_tags) {
+  CHECK(!window_tags.empty(), base::NotFatalUntil::M163);
+  OpenTransaction* transaction = CreateTransaction();
+  const std::string tag_placeholders = base::JoinString(
+      std::vector<std::string_view>(window_tags.size(), "?"), ",");
+  const std::string kDeleteSql = base::StrCat(
+      {"DELETE FROM nodes WHERE window_tag NOT IN (", tag_placeholders, ")"});
+  sql::Statement delete_statement(db_.GetUniqueStatement(kDeleteSql));
+  for (size_t i = 0; i < window_tags.size(); i++) {
+    delete_statement.BindString(i, window_tags[i]);
+  }
+  bool result1 = delete_statement.Run();
+
+  const std::string kDeleteDivergentSql =
+      base::StrCat({"DELETE FROM divergent_nodes WHERE window_tag NOT IN (",
+                    tag_placeholders, ")"});
+  sql::Statement delete_divergent_statement(
+      db_.GetUniqueStatement(kDeleteDivergentSql));
+  for (size_t i = 0; i < window_tags.size(); i++) {
+    delete_divergent_statement.BindString(i, window_tags[i]);
+  }
+  bool result2 = delete_divergent_statement.Run();
+  CloseTransaction(transaction);
+  return result1 && result2;
 }
 
 bool TabStateStorageDatabase::ClearNodesForWindowExcept(

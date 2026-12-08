@@ -53,9 +53,6 @@ namespace base {
 class SingleThreadTaskRunner;
 }
 
-namespace content {
-class RenderThread;
-}  // namespace content
 
 namespace extensions {
 
@@ -117,8 +114,6 @@ class Dispatcher : public content::RenderThreadObserver,
   }
 
   bool activity_logging_enabled() const { return activity_logging_enabled_; }
-
-  void OnRenderThreadStarted(content::RenderThread* render_thread);
 
   void OnRenderFrameCreated(content::RenderFrame* render_frame);
 
@@ -233,6 +228,7 @@ class Dispatcher : public content::RenderThreadObserver,
   // mojom::Renderer implementation:
   void ActivateExtension(const ExtensionId& extension_id) override;
   void SetActivityLoggingEnabled(bool enabled) override;
+  void SetPolicyActivityLoggingEnabled(bool enabled) override;
   void LoadExtensions(
       std::vector<mojom::ExtensionLoadedParamsPtr> loaded_extensions) override;
   void UnloadExtension(const ExtensionId& extension_id) override;
@@ -287,7 +283,7 @@ class Dispatcher : public content::RenderThreadObserver,
 
   // mojom::EventDispatcher implementation.
   void DispatchEvent(mojom::DispatchEventParamsPtr params,
-                     base::ListValue event_args,
+                     const scoped_refptr<const EventArgs>& event_args,
                      DispatchEventCallback callback) override;
 
   // UserScriptSetManager::Observer implementation.
@@ -295,6 +291,9 @@ class Dispatcher : public content::RenderThreadObserver,
 
   // NativeExtensionBindingsSystem::Delegate implementation.
   ScriptContextSetIterable* GetScriptContextSet() override;
+
+  // Updates the DOM activity logging state for all active extensions.
+  void UpdateDOMActivityLogging();
 
   void UpdateActiveExtensions();
 

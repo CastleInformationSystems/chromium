@@ -6,14 +6,19 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 
-#include "base/functional/callback.h"
+#include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
+#include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/oauth_consumer_id.h"
 #include "components/signin/public/identity_manager/access_token_fetcher.h"
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 
 namespace autofill::payments {
@@ -30,7 +35,9 @@ void PaymentsAccessTokenFetcher::GetAccessToken(bool invalidate_old,
       // We're still waiting for the last request to come back.
       return;
     }
-    if (!access_token_.empty()) {
+    if (!access_token_.empty() &&
+        !base::FeatureList::IsEnabled(
+            features::kAutofillEnableOAuth2TokenFix)) {
       // If there is an access_token ready for use, return it directly.
       std::move(callback).Run(access_token_);
       return;
@@ -65,7 +72,8 @@ void PaymentsAccessTokenFetcher::AccessTokenFetchFinished(
   if (error.state() != GoogleServiceAuthError::NONE) {
     std::move(callback_).Run(error);
   } else {
-    std::move(callback_).Run(access_token_info.token);
+    access_token_ = access_token_info.token;
+    std::move(callback_).Run(access_token_);
   }
 }
 

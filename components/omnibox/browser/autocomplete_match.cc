@@ -5,6 +5,7 @@
 #include "components/omnibox/browser/autocomplete_match.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -26,17 +28,19 @@
 #include "base/time/time.h"
 #include "base/trace_event/memory_usage_estimator.h"
 #include "base/trace_event/trace_event.h"
+#include "build/android_buildflags.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
-#include "components/history_embeddings/core/history_embeddings_features.h"
 #include "components/omnibox/browser/actions/omnibox_action.h"
 #include "components/omnibox/browser/actions/omnibox_action_concepts.h"
 #include "components/omnibox/browser/actions/omnibox_action_in_suggest.h"
+#include "components/omnibox/browser/autocomplete_enums.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/autocomplete_provider.h"
 #include "components/omnibox/browser/document_provider.h"
 #include "components/omnibox/browser/inline_autocompletion_util.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
+#include "components/omnibox/browser/searchbox_utils.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/search_engines/default_search_manager.h"
@@ -46,24 +50,25 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
-#include "third_party/omnibox_proto/answer_type.pb.h"
 #include "third_party/omnibox_proto/groups.pb.h"
 #include "third_party/omnibox_proto/suggest_template_info.pb.h"
 #include "third_party/omnibox_proto/types.pb.h"
 #include "ui/base/device_form_factor.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "url/third_party/mozilla/url_parse.h"
 #include "url/url_util.h"
 
-#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_VR)) && !BUILDFLAG(IS_IOS)
-#include "components/omnibox/browser/suggestion_answer.h"
+#if !BUILDFLAG(IS_IOS)
 #include "components/omnibox/browser/vector_icons.h"  // nogncheck
 #include "components/vector_icons/vector_icons.h"     // nogncheck
 #endif
 
-constexpr bool kIsDesktop = !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS);
 constexpr bool kIsAndroid = BUILDFLAG(IS_ANDROID);
+constexpr bool kIsDesktopAndroid = BUILDFLAG(IS_DESKTOP_ANDROID);
+constexpr bool kIsDesktop =
+    (!BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)) || kIsDesktopAndroid;
 
 namespace {
 
@@ -85,13 +90,13 @@ bool WordMatchesURLContent(
   size_t prefix_length =
       url.GetScheme().length() + strlen(url::kStandardSchemeSeparator);
   DCHECK_GE(url.spec().length(), prefix_length);
-  const std::u16string& formatted_url = url_formatter::FormatUrl(
+  const std::u16string formatted_url = url_formatter::FormatUrl(
       url, url_formatter::kFormatUrlOmitNothing, base::UnescapeRule::NORMAL,
       nullptr, nullptr, &prefix_length);
   if (prefix_length == std::u16string::npos)
     return false;
-  const std::u16string& formatted_url_without_scheme =
-      formatted_url.substr(prefix_length);
+  const std::u16string_view formatted_url_without_scheme =
+      std::u16string_view(formatted_url).substr(prefix_length);
   for (const auto& term : terms_prefixed_by_http_or_https) {
     if (base::StartsWith(formatted_url_without_scheme, term,
                          base::CompareCase::SENSITIVE))
@@ -116,25 +121,84 @@ int GetDeduplicationProviderPreferenceScore(
           // from their stale counterparts from the shortcut, history, and
           // bookmark providers. The latter often have stale metadata such as
           // last access date.
-          {AutocompleteProvider::TYPE_DOCUMENT, 2},
-          {AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR, 2},
+          {AutocompleteProvider::Type::kDocument, 2},
+          {AutocompleteProvider::Type::kEnterpriseSearchAggregator, 2},
           // Prefer bookmark suggestions, as:
           // 1) Their titles may be explicitly set.
           // 2) They may display enhanced information such as the bookmark
           //    folders path.
-          {AutocompleteProvider::TYPE_BOOKMARK, 1},
+          {AutocompleteProvider::Type::kBookmark, 1},
           // Don't let bookmarks override builtins, as that interferes with
           // starter pack matches when user has bookmarked their destination.
-          {AutocompleteProvider::TYPE_BUILTIN, kIsDesktop ? 1 : 0},
+          {AutocompleteProvider::Type::kBuiltin, kIsDesktop ? 1 : 0},
           // Prefer non-shorcut matches over shortcuts, the latter of which may
           // have stale or missing URL titles (the latter from what-you-typed
           // matches).
-          {AutocompleteProvider::TYPE_SHORTCUTS, -1},
+          {AutocompleteProvider::Type::kShortcuts, -1},
           // Prefer non-fuzzy matches over fuzzy matches.
-          {AutocompleteProvider::TYPE_HISTORY_FUZZY, -2},
+          {AutocompleteProvider::Type::kHistoryFuzzy, -2},
       });
   const auto it = kProviderPrefMap.find(type);
   return it != kProviderPrefMap.end() ? it->second : 0;
+}
+
+// Returns the template for a match that takes its text from a preferred
+// duplicate: the duplicate's `presentation_source`, with the fields that
+// describe what the match does restored from its own `suggest_template`.
+// Keep in sync with suggest_template_info.proto:
+// - Restored from `suggest_template`: default_search_parameters,
+//   action_suggestions, fusebox_action, entity_id and website_uri.
+// - From `presentation_source`, since they describe how the text is displayed:
+//   style, type_icon, primary_text, secondary_text, image,
+//   secondary_text_placement, wrap_secondary_text and wrap_primary_text. So do
+//   fields added later and unknown fields, since the proto mostly grows in
+//   presentation.
+std::optional<omnibox::SuggestTemplateInfo> ReplaceSuggestTemplatePresentation(
+    std::optional<omnibox::SuggestTemplateInfo> suggest_template,
+    const std::optional<omnibox::SuggestTemplateInfo>& presentation_source) {
+  omnibox::SuggestTemplateInfo result =
+      presentation_source.value_or(omnibox::SuggestTemplateInfo());
+  result.clear_default_search_parameters();
+  result.clear_action_suggestions();
+  result.clear_fusebox_action();
+  result.clear_entity_id();
+  result.clear_website_uri();
+  if (suggest_template) {
+    result.mutable_default_search_parameters()->swap(
+        *suggest_template->mutable_default_search_parameters());
+    result.mutable_action_suggestions()->Swap(
+        suggest_template->mutable_action_suggestions());
+    if (suggest_template->has_fusebox_action()) {
+      result.mutable_fusebox_action()->Swap(
+          suggest_template->mutable_fusebox_action());
+    }
+    if (suggest_template->has_entity_id()) {
+      result.set_entity_id(suggest_template->entity_id());
+    }
+    if (suggest_template->has_website_uri()) {
+      result.set_website_uri(suggest_template->website_uri());
+    }
+  }
+  // Don't keep a template with nothing left in it. ByteSizeLong() also counts
+  // unknown fields, so a template with only unknown fields is kept. Like the
+  // fields not listed above, they come from `presentation_source`.
+  if (result.ByteSizeLong() == 0) {
+    return std::nullopt;
+  }
+  return result;
+}
+
+// Returns the `udm` search parameter of `suggest_template`, i.e. its search
+// mode, e.g. "50" for AI Mode. Empty if it has none.
+std::string_view GetSuggestTemplateUdm(
+    const std::optional<omnibox::SuggestTemplateInfo>& suggest_template) {
+  if (!suggest_template) {
+    return std::string_view();
+  }
+  const auto& search_parameters = suggest_template->default_search_parameters();
+  const auto it = search_parameters.find("udm");
+  return it != search_parameters.end() ? std::string_view(it->second)
+                                       : std::string_view();
 }
 
 int GetOrderForActionType(scoped_refptr<OmniboxAction> action) {
@@ -176,7 +240,8 @@ size_t ACMatchKeyHash<Args...>::operator()(
 // declaration here.
 // Deduplication key hash for `AutocompleteResult`.
 template struct ACMatchKeyHash<std::string,  // URL
-                               AutocompleteMatchDedupeType>;
+                               AutocompleteMatchDedupeType,
+                               std::string>;  // Suggest template behavior.
 
 // RichAutocompletionParams ---------------------------------------------------
 
@@ -232,13 +297,6 @@ bool AutocompleteMatch::DocumentTypeFromInteger(int value,
 }
 
 // static
-const char16_t AutocompleteMatch::kInvalidChars[] = {
-    '\n',   '\r', '\t',
-    0x2028,  // Line separator
-    0x2029,  // Paragraph separator
-    0};
-
-// static
 const char16_t AutocompleteMatch::kEllipsis[] = u"... ";
 
 AutocompleteMatch::AutocompleteMatch()
@@ -269,8 +327,6 @@ AutocompleteMatch::AutocompleteMatch(const AutocompleteMatch& match)
       image_dominant_color(match.image_dominant_color),
       image_url(match.image_url),
       icon_url(match.icon_url),
-      entity_id(match.entity_id),
-      website_uri(match.website_uri),
       document_type(match.document_type),
       enterprise_search_aggregator_type(
           match.enterprise_search_aggregator_type),
@@ -283,14 +339,15 @@ AutocompleteMatch::AutocompleteMatch(const AutocompleteMatch& match)
       description_class_for_shortcuts(match.description_class_for_shortcuts),
       suggestion_group_id(match.suggestion_group_id),
       swap_contents_and_description(match.swap_contents_and_description),
-      answer_template(match.answer_template),
       suggest_template(match.suggest_template),
-      answer_type(match.answer_type),
       transition(match.transition),
       type(match.type),
       suggest_type(match.suggest_type),
       subtypes(match.subtypes),
       has_tab_match(match.has_tab_match),
+#if BUILDFLAG(IS_ANDROID)
+      android_tab_id(match.android_tab_id),
+#endif
       associated_keyword(match.associated_keyword),
       keyword(match.keyword),
       from_keyword(match.from_keyword),
@@ -319,7 +376,8 @@ AutocompleteMatch::AutocompleteMatch(const AutocompleteMatch& match)
       history_embeddings_answer_header_loading(
           match.history_embeddings_answer_header_loading),
       feedback_type(match.feedback_type),
-      matching_tab_group_uuid(match.matching_tab_group_uuid) {}
+      matching_tab_group_uuid(match.matching_tab_group_uuid) {
+}
 
 AutocompleteMatch::AutocompleteMatch(AutocompleteMatch&& match) noexcept {
   *this = std::move(match);
@@ -343,8 +401,6 @@ AutocompleteMatch& AutocompleteMatch::operator=(
   image_dominant_color = std::move(match.image_dominant_color);
   image_url = std::move(match.image_url);
   icon_url = std::move(match.icon_url);
-  entity_id = std::move(match.entity_id);
-  website_uri = std::move(match.website_uri);
   document_type = std::move(match.document_type);
   enterprise_search_aggregator_type =
       std::move(match.enterprise_search_aggregator_type);
@@ -359,9 +415,7 @@ AutocompleteMatch& AutocompleteMatch::operator=(
   suggestion_group_id = std::move(match.suggestion_group_id);
   swap_contents_and_description =
       std::move(match.swap_contents_and_description);
-  answer_template = std::move(match.answer_template);
   suggest_template = std::move(match.suggest_template);
-  answer_type = std::move(match.answer_type);
   transition = std::move(match.transition);
   type = std::move(match.type);
   suggest_type = std::move(match.suggest_type);
@@ -392,8 +446,11 @@ AutocompleteMatch& AutocompleteMatch::operator=(
   feedback_type = std::move(match.feedback_type);
   matching_tab_group_uuid = std::move(match.matching_tab_group_uuid);
 #if BUILDFLAG(IS_ANDROID)
+  android_tab_id = std::move(match.android_tab_id);
   DestroyJavaObject();
   std::swap(java_match_, match.java_match_);
+  std::swap(java_vector_icon_, match.java_vector_icon_);
+  std::swap(java_bookmark_vector_icon_, match.java_bookmark_vector_icon_);
   UpdateJavaObjectNativeRef();
 #endif
   return *this;
@@ -425,8 +482,6 @@ AutocompleteMatch& AutocompleteMatch::operator=(
   image_dominant_color = match.image_dominant_color;
   image_url = match.image_url;
   icon_url = match.icon_url;
-  entity_id = match.entity_id;
-  website_uri = match.website_uri;
   document_type = match.document_type;
   enterprise_search_aggregator_type = match.enterprise_search_aggregator_type;
   tail_suggest_common_prefix = match.tail_suggest_common_prefix;
@@ -438,9 +493,7 @@ AutocompleteMatch& AutocompleteMatch::operator=(
   description_class_for_shortcuts = match.description_class_for_shortcuts;
   suggestion_group_id = match.suggestion_group_id;
   swap_contents_and_description = match.swap_contents_and_description;
-  answer_template = match.answer_template;
   suggest_template = match.suggest_template;
-  answer_type = match.answer_type;
   transition = match.transition;
   type = match.type;
   suggest_type = match.suggest_type;
@@ -477,6 +530,7 @@ AutocompleteMatch& AutocompleteMatch::operator=(
   matching_tab_group_uuid = match.matching_tab_group_uuid;
 
 #if BUILDFLAG(IS_ANDROID)
+  android_tab_id = match.android_tab_id;
   // In case the target element previously held a java object, release it.
   // This happens, when in an expression "match1 = match2;" match1 already
   // is initialized and linked to a Java object: we rewrite the contents of the
@@ -490,25 +544,8 @@ AutocompleteMatch& AutocompleteMatch::operator=(
   return *this;
 }
 
-#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_VR)) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS)
 // static
-const gfx::VectorIcon& AutocompleteMatch::AnswerTypeToAnswerIcon(
-    omnibox::AnswerType type) {
-  switch (type) {
-    case omnibox::ANSWER_TYPE_CURRENCY:
-      return omnibox::kAnswerCurrencyChromeRefreshIcon;
-    case omnibox::ANSWER_TYPE_DICTIONARY:
-      return omnibox::kAnswerDictionaryChromeRefreshIcon;
-    case omnibox::ANSWER_TYPE_FINANCE:
-      return omnibox::kAnswerFinanceChromeRefreshIcon;
-    case omnibox::ANSWER_TYPE_SUNRISE_SUNSET:
-      return omnibox::kAnswerSunriseChromeRefreshIcon;
-    case omnibox::ANSWER_TYPE_TRANSLATION:
-      return omnibox::kAnswerTranslationChromeRefreshIcon;
-    default:
-      return omnibox::kAnswerDefaultIcon;
-  }
-}
 
 const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
     bool is_bookmark,
@@ -516,106 +553,151 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
   if (suggest_template.has_value() && suggest_template->has_type_icon()) {
     // Update this assertion and the switch below whenever values are added.
     static_assert(omnibox::SuggestTemplateInfo::IconType_MAX ==
-                  omnibox::SuggestTemplateInfo::DRAFT_SPARK);
+                  omnibox::SuggestTemplateInfo::PROMPT_SUGGESTION);
     switch (suggest_template->type_icon()) {
       case omnibox::SuggestTemplateInfo::ICON_TYPE_UNSPECIFIED:
         // When not specified, fall back on regular match icon logic below.
         break;
       case omnibox::SuggestTemplateInfo::HISTORY:
-        return vector_icons::kHistoryChromeRefreshIcon;
+        return features::IsRoundedIconsEnabled()
+                   ? vector_icons::kHistoryIcon
+                   : vector_icons::kHistoryChromeRefreshOldIcon;
       case omnibox::SuggestTemplateInfo::NOTES_SPARK:
-        return omnibox::kNotesSparkIcon;
+        return features::IsRoundedIconsEnabled() ? omnibox::kNotesSparkIcon
+                                                 : omnibox::kNotesSparkOldIcon;
       case omnibox::SuggestTemplateInfo::SEARCH_LOOP:
-        return vector_icons::kSearchChromeRefreshIcon;
+        return features::IsRoundedIconsEnabled()
+                   ? vector_icons::kSearchIcon
+                   : vector_icons::kSearchChromeRefreshOldIcon;
       case omnibox::SuggestTemplateInfo::SEARCH_LOOP_WITH_SPARKLE:
-        return omnibox::kSearchSparkIcon;
+        return features::IsRoundedIconsEnabled() ? omnibox::kSearchSparkIcon
+                                                 : omnibox::kSearchSparkOldIcon;
       case omnibox::SuggestTemplateInfo::TRENDING:
-        return omnibox::kTrendingUpChromeRefreshIcon;
+        return features::IsRoundedIconsEnabled()
+                   ? omnibox::kTrendingUpIcon
+                   : omnibox::kTrendingUpChromeRefreshOldIcon;
       case omnibox::SuggestTemplateInfo::SUB_ARROW_RIGHT:
-        return omnibox::kSubdirectoryArrowRightIcon;
+        return features::IsRoundedIconsEnabled()
+                   ? omnibox::kSubdirectoryArrowRightIcon
+                   : omnibox::kSubdirectoryArrowRightOldIcon;
+      case omnibox::SuggestTemplateInfo::PROMPT_SUGGESTION:
+        return omnibox::kPromptSuggestionIcon;
+      case omnibox::SuggestTemplateInfo::GLOBE_WITH_SEARCH_LOOP:
+      case omnibox::SuggestTemplateInfo::BANANA:
+      case omnibox::SuggestTemplateInfo::DRAFT_SPARK:
+      case omnibox::SuggestTemplateInfo::LIGHTBULB:
+      case omnibox::SuggestTemplateInfo::ATTACH_FILE:
+      case omnibox::SuggestTemplateInfo::SCHOOL:
+      case omnibox::SuggestTemplateInfo::INK_PEN:
+      case omnibox::SuggestTemplateInfo::TAB:
+      case omnibox::SuggestTemplateInfo::PHOTO_SPARK:
+      case omnibox::SuggestTemplateInfo::BOLT:
+      case omnibox::SuggestTemplateInfo::IMAGE_CREATE:
       default:
         // Out of range value defaults to search loupe.
-        return vector_icons::kSearchChromeRefreshIcon;
+        return features::IsRoundedIconsEnabled()
+                   ? vector_icons::kSearchIcon
+                   : vector_icons::kSearchChromeRefreshOldIcon;
     }
   }
 
   // Some match types should retain their traditional icon even when bookmarked.
-  if (is_bookmark && type != Type::HISTORY_EMBEDDINGS_ANSWER &&
-      type != Type::STARTER_PACK) {
-    return omnibox::kBookmarkChromeRefreshIcon;
-  }
-
-  if (answer_type != omnibox::ANSWER_TYPE_UNSPECIFIED) {
-    return AnswerTypeToAnswerIcon(answer_type);
+  if (is_bookmark && type != Type::kHistoryEmbeddingsAnswer &&
+      type != Type::kStarterPack) {
+    return features::IsRoundedIconsEnabled()
+               ? omnibox::kStarIcon
+               : omnibox::kBookmarkChromeRefreshOldIcon;
   }
 
   switch (type) {
-    case Type::URL_WHAT_YOU_TYPED:
-    case Type::HISTORY_URL:
-    case Type::HISTORY_TITLE:
-    case Type::HISTORY_BODY:
-    case Type::HISTORY_KEYWORD:
-    case Type::NAVSUGGEST:
-    case Type::BOOKMARK_TITLE:
-    case Type::NAVSUGGEST_PERSONALIZED:
-    case Type::CLIPBOARD_URL:
-    case Type::PHYSICAL_WEB_DEPRECATED:
-    case Type::PHYSICAL_WEB_OVERFLOW_DEPRECATED:
-    case Type::TAB_SEARCH_DEPRECATED:
-    case Type::TILE_NAVSUGGEST:
-    case Type::TILE_MOST_VISITED_SITE:
-    case Type::OPEN_TAB:
-    case Type::HISTORY_EMBEDDINGS:
-      return omnibox::kPageChromeRefreshIcon;
+    case Type::kUrlWhatYouTyped:
+    case Type::kHistoryUrl:
+    case Type::kHistoryTitle:
+    case Type::kHistoryBody:
+    case Type::kHistoryKeyword:
+    case Type::kNavsuggest:
+    case Type::kBookmarkTitle:
+    case Type::kNavsuggestPersonalized:
+    case Type::kClipboardUrl:
+    case Type::kPhysicalWebDeprecated:
+    case Type::kPhysicalWebOverflowDeprecated:
+    case Type::kTabSearchDeprecated:
+    case Type::kTileNavsuggest:
+    case Type::kTileMostVisitedSite:
+    case Type::kOpenTab:
+    case Type::kHistoryEmbeddings:
+      return features::IsRoundedIconsEnabled()
+                 ? omnibox::kPublicIcon
+                 : omnibox::kPageChromeRefreshOldIcon;
 
-    case Type::SEARCH_SUGGEST:
-      return IsTrendSuggestion() ? omnibox::kTrendingUpChromeRefreshIcon
+    case Type::kSearchSuggest:
+      return IsTrendSuggestion()
+                 ? features::IsRoundedIconsEnabled()
+                       ? omnibox::kTrendingUpIcon
+                       : omnibox::kTrendingUpChromeRefreshOldIcon
              : (IsContextualSearchSuggestion() &&
                 omnibox_feature_configs::ContextualSearch::Get()
                     .contextual_zero_suggest_lens_fulfillment)
-                 ? omnibox::kSubdirectoryArrowRightIcon
-                 : vector_icons::kSearchChromeRefreshIcon;
+                 ? features::IsRoundedIconsEnabled()
+                       ? omnibox::kSubdirectoryArrowRightIcon
+                       : omnibox::kSubdirectoryArrowRightOldIcon
+             : features::IsRoundedIconsEnabled()
+                 ? vector_icons::kSearchIcon
+                 : vector_icons::kSearchChromeRefreshOldIcon;
 
-    case Type::PEDAL:
+    case Type::kPedal:
       return takeover_action ? takeover_action->GetVectorIcon()
-                             : vector_icons::kSearchChromeRefreshIcon;
+             : features::IsRoundedIconsEnabled()
+                 ? vector_icons::kSearchIcon
+                 : vector_icons::kSearchChromeRefreshOldIcon;
 
-    case Type::SEARCH_OTHER_ENGINE:
+    case Type::kSearchOtherEngine:
       if (provider != nullptr &&
-          provider->type() == AutocompleteProvider::TYPE_UNSCOPED_EXTENSION) {
-        return omnibox::kExtensionAppIcon;
+          provider->type() == AutocompleteProvider::Type::kUnscopedExtension) {
+        return features::IsRoundedIconsEnabled()
+                   ? omnibox::kExtensionFilledIcon
+                   : omnibox::kExtensionAppOldIcon;
       }
       // --- JATTER(omnibox-ask): the Ask Jatter row. ---
       if (provider != nullptr &&
-          provider->type() == AutocompleteProvider::TYPE_JATTER) {
+          provider->type() == AutocompleteProvider::Type::kJatter) {
         return omnibox::kJatterIcon;
       }
       // --- JATTER END ---
-      return vector_icons::kSearchChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kSearchIcon
+                 : vector_icons::kSearchChromeRefreshOldIcon;
 
-    case Type::SEARCH_WHAT_YOU_TYPED:
-    case Type::SEARCH_SUGGEST_ENTITY:
-    case Type::SEARCH_SUGGEST_PROFILE:
-    case Type::CONTACT_DEPRECATED:
-    case Type::VOICE_SUGGEST:
-    case Type::CLIPBOARD_TEXT:
-    case Type::CLIPBOARD_IMAGE:
-    case Type::TILE_SUGGESTION:
-    case Type::TILE_REPEATABLE_QUERY:
-      return vector_icons::kSearchChromeRefreshIcon;
+    case Type::kSearchWhatYouTyped:
+    case Type::kSearchSuggestEntity:
+    case Type::kSearchSuggestProfile:
+    case Type::kContactDeprecated:
+    case Type::kVoiceSuggest:
+    case Type::kClipboardText:
+    case Type::kClipboardImage:
+    case Type::kTileSuggestion:
+    case Type::kTileRepeatableQuery:
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kSearchIcon
+                 : vector_icons::kSearchChromeRefreshOldIcon;
 
-    case Type::SEARCH_HISTORY:
-    case Type::SEARCH_SUGGEST_PERSONALIZED:
+    case Type::kSearchHistory:
+    case Type::kSearchSuggestPersonalized:
       DCHECK(IsSearchHistoryType(type));
-      return vector_icons::kHistoryChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? vector_icons::kHistoryIcon
+                 : vector_icons::kHistoryChromeRefreshOldIcon;
 
-    case Type::EXTENSION_APP_DEPRECATED:
-      return omnibox::kExtensionAppIcon;
+    case Type::kExtensionAppDeprecated:
+      return features::IsRoundedIconsEnabled() ? omnibox::kExtensionFilledIcon
+                                               : omnibox::kExtensionAppOldIcon;
 
-    case Type::CALCULATOR:
-      return omnibox::kCalculatorChromeRefreshIcon;
+    case Type::kCalculator:
+      return features::IsRoundedIconsEnabled()
+                 ? omnibox::kEqualIcon
+                 : omnibox::kCalculatorChromeRefreshOldIcon;
 
-    case Type::NULL_RESULT_MESSAGE:
+    case Type::kNullResultMessage:
       // Select the icon according to the type of IPH. Otherwise (for No Results
       // Found), fallthrough to use the empty icon.
       switch (iph_type) {
@@ -625,49 +707,51 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
           return omnibox::kSparkIcon;
         case IphType::kFeaturedEnterpriseSiteSearch:
         case IphType::kEnterpriseSearchAggregator:
-          return omnibox::kEnterpriseIcon;
-        case IphType::kHistoryEmbeddingsSettingsPromo:
-          return omnibox::kSparkIcon;
-        case IphType::kHistoryEmbeddingsDisclaimer:
-          return gfx::VectorIcon::EmptyIcon();
+          return features::IsRoundedIconsEnabled()
+                     ? omnibox::kDomainIcon
+                     : omnibox::kEnterpriseOldIcon;
         case IphType::kHistoryScopePromo:
-          return vector_icons::kHistoryChromeRefreshIcon;
-        case IphType::kHistoryEmbeddingsScopePromo:
-          return omnibox::kSparkIcon;
+          return features::IsRoundedIconsEnabled()
+                     ? vector_icons::kHistoryIcon
+                     : vector_icons::kHistoryChromeRefreshOldIcon;
       }
 
-    case Type::SEARCH_SUGGEST_TAIL:
-    case Type::HISTORY_EMBEDDINGS_ANSWER:
+    case Type::kSearchSuggestTail:
+    case Type::kHistoryEmbeddingsAnswer:
       return gfx::VectorIcon::EmptyIcon();
 
-    case Type::DOCUMENT_SUGGESTION:
+    case Type::kDocumentSuggestion:
       switch (document_type) {
         case DocumentType::DRIVE_DOCS:
-          return omnibox::kDriveDocsIcon;
+          return omnibox::kDriveDocsCustomIcon;
         case DocumentType::DRIVE_FORMS:
-          return omnibox::kDriveFormsIcon;
+          return omnibox::kDriveFormsCustomIcon;
         case DocumentType::DRIVE_SHEETS:
-          return omnibox::kDriveSheetsIcon;
+          return omnibox::kDriveSheetsCustomIcon;
         case DocumentType::DRIVE_SLIDES:
-          return omnibox::kDriveSlidesIcon;
+          return omnibox::kDriveSlidesCustomIcon;
         case DocumentType::DRIVE_IMAGE:
-          return omnibox::kDriveImageIcon;
+          return omnibox::kDriveImageCustomIcon;
         case DocumentType::DRIVE_PDF:
-          return omnibox::kDrivePdfIcon;
+          return omnibox::kDrivePdfCustomIcon;
         case DocumentType::DRIVE_VIDEO:
-          return omnibox::kDriveVideoIcon;
+          return omnibox::kDriveVideoCustomIcon;
         case DocumentType::DRIVE_FOLDER:
-          return omnibox::kDriveFolderIcon;
+          return omnibox::kDriveFolderCustomIcon;
         case DocumentType::DRIVE_OTHER:
-          return omnibox::kDriveLogoIcon;
+          return omnibox::kDriveLogoCustomIcon;
         default:
-          return omnibox::kPageChromeRefreshIcon;
+          return features::IsRoundedIconsEnabled()
+                     ? omnibox::kPublicIcon
+                     : omnibox::kPageChromeRefreshOldIcon;
       }
 
-    case Type::HISTORY_CLUSTER:
-      return omnibox::kJourneysChromeRefreshIcon;
+    case Type::kHistoryCluster:
+      return features::IsRoundedIconsEnabled()
+                 ? omnibox::kConversionPathIcon
+                 : omnibox::kJourneysChromeRefreshOldIcon;
 
-    case Type::STARTER_PACK:
+    case Type::kStarterPack:
       // --- JATTER(omnibox-ask): the @jatter row in the "@" list. ---
       if (turl && turl->starter_pack_id() ==
                       template_url_starter_pack_data::StarterPackId::kJatter) {
@@ -675,38 +759,24 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
       }
       // --- JATTER END ---
       if (turl) {
-        switch (turl->GetBuiltinEngineType()) {
-          case KEYWORD_MODE_STARTER_PACK_BOOKMARKS:
-            return omnibox::kStarActiveChromeRefreshIcon;
-          case KEYWORD_MODE_STARTER_PACK_HISTORY:
-            return vector_icons::kHistoryChromeRefreshIcon;
-          case KEYWORD_MODE_STARTER_PACK_TABS:
-            return omnibox::kProductChromeRefreshIcon;
-          case KEYWORD_MODE_STARTER_PACK_GEMINI:
-            return omnibox::kSparkIcon;
-          case KEYWORD_MODE_STARTER_PACK_AI_MODE:
-            return omnibox::kSearchSparkIcon;
-          default:
-            break;
-        }
+        return searchbox::GetKeywordVectorIcon(*turl);
       }
-      return omnibox::kProductChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? omnibox::kChromeProductIcon
+                 : omnibox::kProductChromeRefreshOldIcon;
 
-    case Type::FEATURED_ENTERPRISE_SEARCH:
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-      if (turl && turl->CreatedByEnterpriseSearchAggregatorPolicy()) {
-        return base::FeatureList::IsEnabled(omnibox::kUseAgentspace25Logo)
-                   ? vector_icons::kGoogleAgentspaceMonochromeLogo25Icon
-                   : vector_icons::kGoogleAgentspaceMonochromeLogoIcon;
+    case Type::kFeaturedEnterpriseSearch:
+      if (turl && turl->featured_by_policy()) {
+        return searchbox::GetKeywordVectorIcon(*turl);
       }
-#endif
-      return omnibox::kPageChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? omnibox::kPublicIcon
+                 : omnibox::kPageChromeRefreshOldIcon;
 
-    case Type::NUM_TYPES:
-      NOTREACHED() << "Unexpected AutocompleteMatchType value: "
-                   << static_cast<int>(type);
     default:
-      return omnibox::kPageChromeRefreshIcon;
+      return features::IsRoundedIconsEnabled()
+                 ? omnibox::kPublicIcon
+                 : omnibox::kPageChromeRefreshOldIcon;
   }
 }
 #endif
@@ -727,46 +797,52 @@ bool AutocompleteMatch::BetterDuplicate(const AutocompleteMatch& match1,
                                         const AutocompleteMatch& match2) {
   if (kIsDesktop) {
     // Prefer featured Enterprise site search matches.
-    if (match1.type == AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH &&
-        match2.type != AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH) {
+    if (match1.type ==
+            omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch &&
+        match2.type !=
+            omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch) {
       return true;
     }
-    if (match1.type != AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH &&
-        match2.type == AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH) {
+    if (match1.type !=
+            omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch &&
+        match2.type ==
+            omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch) {
       return false;
     }
 
     // Prefer starter pack matches.
-    if (match1.type == AutocompleteMatchType::STARTER_PACK &&
-        match2.type != AutocompleteMatchType::STARTER_PACK) {
+    if (match1.type == omnibox::AutocompleteMatchType::kStarterPack &&
+        match2.type != omnibox::AutocompleteMatchType::kStarterPack) {
       return true;
     }
-    if (match1.type != AutocompleteMatchType::STARTER_PACK &&
-        match2.type == AutocompleteMatchType::STARTER_PACK) {
+    if (match1.type != omnibox::AutocompleteMatchType::kStarterPack &&
+        match2.type == omnibox::AutocompleteMatchType::kStarterPack) {
       return false;
     }
   }
 
-  // Prefer the Entity Match over the non-entity match, if they have the same
-  // |fill_into_edit| value.
-  if (match1.type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY &&
-      match2.type != AutocompleteMatchType::SEARCH_SUGGEST_ENTITY &&
-      match1.fill_into_edit == match2.fill_into_edit) {
-    return true;
-  }
-  if (match1.type != AutocompleteMatchType::SEARCH_SUGGEST_ENTITY &&
-      match2.type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY &&
-      match1.fill_into_edit == match2.fill_into_edit) {
-    return false;
+  // Prefer entity matches over non-entity matches, if they have the same
+  // `fill_into_edit` value.
+  if (match1.fill_into_edit == match2.fill_into_edit) {
+    bool rich1 =
+        match1.type == omnibox::AutocompleteMatchType::kSearchSuggestEntity;
+    bool rich2 =
+        match2.type == omnibox::AutocompleteMatchType::kSearchSuggestEntity;
+    if (rich1 && !rich2) {
+      return true;
+    }
+    if (rich2 && !rich1) {
+      return false;
+    }
   }
 
   // Prefer open tab matches over other types of matches.
-  if (match1.type == AutocompleteMatchType::OPEN_TAB &&
-      match2.type != AutocompleteMatchType::OPEN_TAB) {
+  if (match1.type == omnibox::AutocompleteMatchType::kOpenTab &&
+      match2.type != omnibox::AutocompleteMatchType::kOpenTab) {
     return true;
   }
-  if (match1.type != AutocompleteMatchType::OPEN_TAB &&
-      match2.type == AutocompleteMatchType::OPEN_TAB) {
+  if (match1.type != omnibox::AutocompleteMatchType::kOpenTab &&
+      match2.type == omnibox::AutocompleteMatchType::kOpenTab) {
     return false;
   }
 
@@ -834,18 +910,17 @@ std::string AutocompleteMatch::ClassificationsToString(
     const ACMatchClassifications& classifications) {
   std::string serialized_classifications;
   for (size_t i = 0; i < classifications.size(); ++i) {
-    if (i)
-      serialized_classifications += ',';
-    serialized_classifications +=
-        base::NumberToString(classifications[i].offset) + ',' +
-        base::NumberToString(classifications[i].style);
+    base::StrAppend(
+        &serialized_classifications,
+        {i ? "," : "", base::NumberToString(classifications[i].offset), ",",
+         base::NumberToString(classifications[i].style)});
   }
   return serialized_classifications;
 }
 
 // static
 ACMatchClassifications AutocompleteMatch::ClassificationsFromString(
-    const std::string& serialized_classifications) {
+    std::string_view serialized_classifications) {
   ACMatchClassifications classifications;
   std::vector<std::string_view> tokens =
       base::SplitStringPiece(serialized_classifications, ",",
@@ -879,17 +954,12 @@ void AutocompleteMatch::AddLastClassificationIfNecessary(
 
 // static
 std::u16string AutocompleteMatch::SanitizeString(const std::u16string& text) {
-  // NOTE: This logic is mirrored by |sanitizeString()| in
-  // omnibox_custom_bindings.js.
-  std::u16string result;
-  base::TrimWhitespace(text, base::TRIM_LEADING, &result);
-  base::RemoveChars(result, kInvalidChars, &result);
-  return result;
+  return AutocompleteInput::SanitizeString(text);
 }
 
 // static
 bool AutocompleteMatch::IsFeaturedEnterpriseSearchType(Type type) {
-  return type == AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH;
+  return type == omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch;
 }
 
 // static
@@ -902,84 +972,84 @@ bool AutocompleteMatch::IsPreconnectableType(Type type) {
   CHECK(base::FeatureList::IsEnabled(
       omnibox::kPreconnectNonSearchOmniboxSuggestions));
   return IsSearchType(type) ||
-         type == AutocompleteMatchType::URL_WHAT_YOU_TYPED ||
-         type == AutocompleteMatchType::HISTORY_URL ||
-         type == AutocompleteMatchType::HISTORY_TITLE ||
-         type == AutocompleteMatchType::HISTORY_BODY ||
-         type == AutocompleteMatchType::HISTORY_KEYWORD ||
-         type == AutocompleteMatchType::NAVSUGGEST ||
-         type == AutocompleteMatchType::BOOKMARK_TITLE ||
-         type == AutocompleteMatchType::NAVSUGGEST_PERSONALIZED ||
-         type == AutocompleteMatchType::CLIPBOARD_URL ||
-         type == AutocompleteMatchType::DOCUMENT_SUGGESTION ||
-         type == AutocompleteMatchType::TILE_NAVSUGGEST ||
-         type == AutocompleteMatchType::OPEN_TAB ||
-         type == AutocompleteMatchType::TILE_MOST_VISITED_SITE ||
-         type == AutocompleteMatchType::HISTORY_EMBEDDINGS;
+         type == omnibox::AutocompleteMatchType::kUrlWhatYouTyped ||
+         type == omnibox::AutocompleteMatchType::kHistoryUrl ||
+         type == omnibox::AutocompleteMatchType::kHistoryTitle ||
+         type == omnibox::AutocompleteMatchType::kHistoryBody ||
+         type == omnibox::AutocompleteMatchType::kHistoryKeyword ||
+         type == omnibox::AutocompleteMatchType::kNavsuggest ||
+         type == omnibox::AutocompleteMatchType::kBookmarkTitle ||
+         type == omnibox::AutocompleteMatchType::kNavsuggestPersonalized ||
+         type == omnibox::AutocompleteMatchType::kClipboardUrl ||
+         type == omnibox::AutocompleteMatchType::kDocumentSuggestion ||
+         type == omnibox::AutocompleteMatchType::kTileNavsuggest ||
+         type == omnibox::AutocompleteMatchType::kOpenTab ||
+         type == omnibox::AutocompleteMatchType::kTileMostVisitedSite ||
+         type == omnibox::AutocompleteMatchType::kHistoryEmbeddings;
 }
 
 // static
 bool AutocompleteMatch::IsSearchType(Type type) {
-  return type == AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED ||
-         type == AutocompleteMatchType::SEARCH_HISTORY ||
-         type == AutocompleteMatchType::SEARCH_SUGGEST ||
-         type == AutocompleteMatchType::SEARCH_OTHER_ENGINE ||
-         type == AutocompleteMatchType::CALCULATOR ||
-         type == AutocompleteMatchType::VOICE_SUGGEST ||
-         type == AutocompleteMatchType::CLIPBOARD_TEXT ||
-         type == AutocompleteMatchType::CLIPBOARD_IMAGE ||
+  return type == omnibox::AutocompleteMatchType::kSearchWhatYouTyped ||
+         type == omnibox::AutocompleteMatchType::kSearchHistory ||
+         type == omnibox::AutocompleteMatchType::kSearchSuggest ||
+         type == omnibox::AutocompleteMatchType::kSearchOtherEngine ||
+         type == omnibox::AutocompleteMatchType::kCalculator ||
+         type == omnibox::AutocompleteMatchType::kVoiceSuggest ||
+         type == omnibox::AutocompleteMatchType::kClipboardText ||
+         type == omnibox::AutocompleteMatchType::kClipboardImage ||
          IsSpecializedSearchType(type);
 }
 
 // static
 bool AutocompleteMatch::IsSpecializedSearchType(Type type) {
-  return type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY ||
-         type == AutocompleteMatchType::SEARCH_SUGGEST_TAIL ||
-         type == AutocompleteMatchType::SEARCH_SUGGEST_PERSONALIZED ||
-         type == AutocompleteMatchType::TILE_SUGGESTION ||
-         type == AutocompleteMatchType::TILE_REPEATABLE_QUERY ||
-         type == AutocompleteMatchType::SEARCH_SUGGEST_PROFILE;
+  return type == omnibox::AutocompleteMatchType::kSearchSuggestEntity ||
+         type == omnibox::AutocompleteMatchType::kSearchSuggestTail ||
+         type == omnibox::AutocompleteMatchType::kSearchSuggestPersonalized ||
+         type == omnibox::AutocompleteMatchType::kTileSuggestion ||
+         type == omnibox::AutocompleteMatchType::kTileRepeatableQuery ||
+         type == omnibox::AutocompleteMatchType::kSearchSuggestProfile;
 }
 
 // static
 bool AutocompleteMatch::IsSearchHistoryType(Type type) {
-  return type == AutocompleteMatchType::SEARCH_HISTORY ||
-         type == AutocompleteMatchType::SEARCH_SUGGEST_PERSONALIZED;
+  return type == omnibox::AutocompleteMatchType::kSearchHistory ||
+         type == omnibox::AutocompleteMatchType::kSearchSuggestPersonalized;
 }
 
 // static
 bool AutocompleteMatch::IsStarterPackType(Type type) {
-  return type == AutocompleteMatchType::STARTER_PACK;
+  return type == omnibox::AutocompleteMatchType::kStarterPack;
 }
 
 // static
 bool AutocompleteMatch::IsClipboardType(Type type) {
-  return type == AutocompleteMatchType::CLIPBOARD_URL ||
-         type == AutocompleteMatchType::CLIPBOARD_TEXT ||
-         type == AutocompleteMatchType::CLIPBOARD_IMAGE;
+  return type == omnibox::AutocompleteMatchType::kClipboardUrl ||
+         type == omnibox::AutocompleteMatchType::kClipboardText ||
+         type == omnibox::AutocompleteMatchType::kClipboardImage;
 }
 
 // static
 bool AutocompleteMatch::ShouldBeSkippedForGroupBySearchVsUrl(Type type) {
   return IsClipboardType(type) ||
-         type == AutocompleteMatchType::TILE_NAVSUGGEST ||
-         type == AutocompleteMatchType::TILE_MOST_VISITED_SITE ||
-         type == AutocompleteMatchType::TILE_REPEATABLE_QUERY ||
-         type == AutocompleteMatchType::TILE_SUGGESTION;
+         type == omnibox::AutocompleteMatchType::kTileNavsuggest ||
+         type == omnibox::AutocompleteMatchType::kTileMostVisitedSite ||
+         type == omnibox::AutocompleteMatchType::kTileRepeatableQuery ||
+         type == omnibox::AutocompleteMatchType::kTileSuggestion;
 }
 
 // static
 omnibox::GroupId AutocompleteMatch::GetDefaultGroupId(Type type) {
-  if (type == AutocompleteMatchType::TILE_NAVSUGGEST ||
-      type == AutocompleteMatchType::TILE_SUGGESTION ||
-      type == AutocompleteMatchType::TILE_MOST_VISITED_SITE ||
-      type == AutocompleteMatchType::TILE_REPEATABLE_QUERY) {
+  if (type == omnibox::AutocompleteMatchType::kTileNavsuggest ||
+      type == omnibox::AutocompleteMatchType::kTileSuggestion ||
+      type == omnibox::AutocompleteMatchType::kTileMostVisitedSite ||
+      type == omnibox::AutocompleteMatchType::kTileRepeatableQuery) {
     return omnibox::GROUP_MOBILE_MOST_VISITED;
   }
 
-  if (type == AutocompleteMatchType::CLIPBOARD_URL ||
-      type == AutocompleteMatchType::CLIPBOARD_TEXT ||
-      type == AutocompleteMatchType::CLIPBOARD_IMAGE) {
+  if (type == omnibox::AutocompleteMatchType::kClipboardUrl ||
+      type == omnibox::AutocompleteMatchType::kClipboardText ||
+      type == omnibox::AutocompleteMatchType::kClipboardImage) {
     return omnibox::GROUP_MOBILE_CLIPBOARD;
   }
 
@@ -993,8 +1063,17 @@ omnibox::GroupId AutocompleteMatch::GetDefaultGroupId(Type type) {
   if (IsSearchType(type))
     return omnibox::GROUP_SEARCH;
 
-  if (type == AutocompleteMatchType::HISTORY_CLUSTER)
+  if (type == omnibox::AutocompleteMatchType::kHistoryCluster) {
     return omnibox::GROUP_HISTORY_CLUSTER;
+  }
+
+  if (type == omnibox::AutocompleteMatchType::kCrossDeviceTab) {
+    return omnibox::GROUP_CROSS_DEVICE_TABS;
+  }
+
+  if (type == omnibox::AutocompleteMatchType::kRecentlyClosedTab) {
+    return omnibox::GROUP_RECENTLY_CLOSED_TABS;
+  }
 
   return omnibox::GROUP_OTHER_NAVS;
 }
@@ -1041,6 +1120,7 @@ GURL AutocompleteMatch::GURLToStrippedGURL(
     return docs_url;
 
   GURL stripped_destination_url = url;
+  std::optional<url::Parsed::ComponentType> search_terms_location;
 
   // If the destination URL looks like it was generated from a TemplateURL,
   // remove all substitutions other than the search terms and optionally the
@@ -1058,12 +1138,16 @@ GURL AutocompleteMatch::GURLToStrippedGURL(
     const auto& cached = template_cache->Get(cache_key);
     if (cached != template_cache->end()) {
       stripped_destination_url = cached->second;
+      search_terms_location = template_url->url_ref().GetSearchTermKeyLocation(
+          template_url_service->search_terms_data());
     } else if (template_url->KeepSearchTermsInURL(
                    url, template_url_service->search_terms_data(),
                    keep_search_intent_params,
                    /*normalize_search_terms=*/false,
                    &stripped_destination_url)) {
       template_cache->Put(cache_key, stripped_destination_url);
+      search_terms_location = template_url->url_ref().GetSearchTermKeyLocation(
+          template_url_service->search_terms_data());
     }
   }
 
@@ -1092,7 +1176,10 @@ GURL AutocompleteMatch::GURLToStrippedGURL(
     needs_replacement = true;
   }
 
-  if (input.parts().ref.is_empty() && url.has_ref()) {
+  // Preserve a ref that contains the search terms. Otherwise, suggestions from
+  // search engines with fragment-based URLs all look identical.
+  if (input.parts().ref.is_empty() && url.has_ref() &&
+      search_terms_location != url::Parsed::REF) {
     replacements.ClearRef();
     needs_replacement = true;
   }
@@ -1162,10 +1249,10 @@ url_formatter::FormatUrlTypes AutocompleteMatch::GetFormatTypes(
 // static
 void AutocompleteMatch::LogSearchEngineUsed(
     const AutocompleteMatch& match,
-    TemplateURLService* template_url_service) {
+    const TemplateURLService* template_url_service) {
   DCHECK(template_url_service);
 
-  TemplateURL* template_url = match.GetTemplateURL(template_url_service);
+  const TemplateURL* template_url = match.GetTemplateURL(template_url_service);
   if (!template_url) {
     return;
   }
@@ -1258,7 +1345,7 @@ void AutocompleteMatch::LogSearchEngineUsed(
 
 void AutocompleteMatch::ComputeStrippedDestinationURL(
     const AutocompleteInput& input,
-    TemplateURLService* template_url_service) {
+    const TemplateURLService* template_url_service) {
   // Other than document suggestions, computing `stripped_destination_url` will
   // have the same result during a match's lifecycle, so it's safe to skip
   // re-computing it if it's already computed. Document provider and history
@@ -1283,14 +1370,14 @@ bool AutocompleteMatch::IsDocumentSuggestion() {
 }
 
 bool AutocompleteMatch::IsActionCompatible() const {
-  return type != AutocompleteMatchType::SEARCH_SUGGEST_ENTITY &&
+  return type != omnibox::AutocompleteMatchType::kSearchSuggestEntity &&
          // Attaching to Tail Suggest types looks weird, and is actually
          // technically wrong because the Pedals annotator (and history clusters
          // annotator) both use match.contents. If we do want to turn on Actions
          // for tail suggest in the future, we should switch to using
          // match.fill_into_edit or maybe page title for URL matches, and come
          // up with a UI design for the button in the tail suggest layout.
-         type != AutocompleteMatchType::SEARCH_SUGGEST_TAIL;
+         type != omnibox::AutocompleteMatchType::kSearchSuggestTail;
 }
 
 bool AutocompleteMatch::HasInstantKeyword(
@@ -1307,56 +1394,55 @@ bool AutocompleteMatch::HasInstantKeyword(
 
 bool AutocompleteMatch::ShouldHideBasedOnStarterPack(
     const TemplateURLService* template_url_service) const {
-  const TemplateURL* turl =
-      template_url_service->GetTemplateURLForKeyword(keyword);
-  return from_keyword && turl &&
-         turl->starter_pack_id() ==
-             template_url_starter_pack_data::StarterPackId::kGemini;
+  return StarterPackId(template_url_service) ==
+         template_url_starter_pack_data::StarterPackId::kGemini;
 }
 
-void AutocompleteMatch::GetKeywordUIState(
-    TemplateURLService* template_url_service,
-    bool is_history_embeddings_enabled,
+void AutocompleteMatch::GetKeywordUiState(
+    const TemplateURLService* template_url_service,
+    KeywordState* keyword_state,
     std::u16string* keyword_out,
-    std::u16string* keyword_placeholder_out,
-    bool* is_keyword_hint) const {
-  *is_keyword_hint = !associated_keyword.empty();
-  keyword_out->assign(
-      *is_keyword_hint
-          ? associated_keyword
-          : GetSubstitutingExplicitlyInvokedKeyword(template_url_service));
-  *keyword_placeholder_out = GetKeywordPlaceholder(
-      GetTemplateURL(template_url_service), is_history_embeddings_enabled);
+    std::u16string* keyword_placeholder_out) const {
+  if (associated_keyword.empty()) {
+    keyword_out->assign(
+        IsExplicitlyInvokedKeyword(template_url_service) ? keyword : u"");
+    *keyword_state =
+        keyword_out->empty() ? KeywordState::kNone : KeywordState::kKeyword;
+  } else {
+    keyword_out->assign(associated_keyword);
+    *keyword_state = KeywordState::kHint;
+  }
+  const TemplateURL* turl =
+      keyword_out->empty()
+          ? nullptr
+          : GetTemplateURLWithKeyword(template_url_service, *keyword_out, "");
+  *keyword_placeholder_out = GetKeywordPlaceholder(turl);
 }
 
-std::u16string AutocompleteMatch::GetSubstitutingExplicitlyInvokedKeyword(
-    TemplateURLService* template_url_service) const {
-  if (!ui::PageTransitionCoreTypeIs(transition, ui::PAGE_TRANSITION_KEYWORD) ||
+bool AutocompleteMatch::IsExplicitlyInvokedKeyword(
+    const TemplateURLService* template_url_service) const {
+  if (keyword.empty() ||
+      !ui::PageTransitionCoreTypeIs(transition, ui::PAGE_TRANSITION_KEYWORD) ||
       template_url_service == nullptr) {
-    return std::u16string();
+    return false;
   }
 
   const TemplateURL* t_url = GetTemplateURL(template_url_service);
-  return (t_url &&
-          t_url->SupportsReplacement(template_url_service->search_terms_data()))
-             ? keyword
-             : std::u16string();
+  return t_url &&
+         t_url->SupportsReplacement(template_url_service->search_terms_data());
 }
 
 // static
 std::u16string AutocompleteMatch::GetKeywordPlaceholder(
-    const TemplateURL* template_url,
-    bool is_history_embeddings_enabled) {
+    const TemplateURL* template_url) {
 #if BUILDFLAG(IS_IOS)
-  // `kOmniboxScoped` isn't defined on iOS and all history embedding subfeatures
-  // are disabled on iOS.
-  return u"";
+  return std::u16string();
 #else
   if (!template_url) {
-    return u"";
+    return std::u16string();
   }
-  if (!history_embeddings::GetFeatureParameters().omnibox_scoped) {
-    return u"";
+  if (template_url->CreatedByEnterpriseSearchAggregatorPolicy()) {
+    return l10n_util::GetStringUTF16(IDS_OMNIBOX_GEMINI_SCOPE_PLACEHOLDER_TEXT);
   }
   int message_id;
   switch (template_url->starter_pack_id()) {
@@ -1364,9 +1450,7 @@ std::u16string AutocompleteMatch::GetKeywordPlaceholder(
       message_id = IDS_OMNIBOX_BOOKMARKS_SCOPE_PLACEHOLDER_TEXT;
       break;
     case template_url_starter_pack_data::StarterPackId::kHistory:
-      message_id = is_history_embeddings_enabled
-                       ? IDS_OMNIBOX_HISTORY_EMBEDDINGS_SCOPE_PLACEHOLDER_TEXT
-                       : IDS_OMNIBOX_HISTORY_SCOPE_PLACEHOLDER_TEXT;
+      message_id = IDS_OMNIBOX_HISTORY_SCOPE_PLACEHOLDER_TEXT;
       break;
     case template_url_starter_pack_data::StarterPackId::kTabs:
       message_id = IDS_OMNIBOX_TABS_SCOPE_PLACEHOLDER_TEXT;
@@ -1383,7 +1467,7 @@ std::u16string AutocompleteMatch::GetKeywordPlaceholder(
       message_id = IDS_OMNIBOX_AI_MODE_SCOPE_PLACEHOLDER_TEXT;
       break;
     default:
-      return u"";
+      return std::u16string();
   }
   return l10n_util::GetStringUTF16(message_id);
 #endif
@@ -1394,10 +1478,23 @@ TemplateURL* AutocompleteMatch::GetTemplateURL(
   return GetTemplateURLWithKeyword(template_url_service, keyword, "");
 }
 
+const TemplateURL* AutocompleteMatch::GetTemplateURL(
+    const TemplateURLService* template_url_service) const {
+  return GetTemplateURLWithKeyword(template_url_service, keyword, "");
+}
+
+template_url_starter_pack_data::StarterPackId AutocompleteMatch::StarterPackId(
+    const TemplateURLService* template_url_service) const {
+  if (!from_keyword) {
+    return template_url_starter_pack_data::StarterPackId::kNone;
+  }
+  const TemplateURL* turl = GetTemplateURL(template_url_service);
+  return turl ? turl->starter_pack_id()
+              : template_url_starter_pack_data::StarterPackId::kNone;
+}
+
 GURL AutocompleteMatch::ImageUrl() const {
-  return answer_template.has_value()
-             ? GURL(answer_template->answers(0).image().url())
-             : image_url;
+  return image_url;
 }
 
 void AutocompleteMatch::RecordAdditionalInfo(const std::string& property,
@@ -1483,6 +1580,8 @@ AutocompleteMatch::GetOmniboxEventResultType(int action_index) const {
       case OmniboxActionId::STARTER_PACK_TABS:
       case OmniboxActionId::STARTER_PACK_AI_MODE:
         return OmniboxEventProto::Suggestion::STARTER_PACK;
+      case OmniboxActionId::CROSS_DEVICE_TAB:
+        return OmniboxEventProto::Suggestion::CROSS_DEVICE_TAB;
       case OmniboxActionId::UNKNOWN:
       case OmniboxActionId::LAST:
         NOTREACHED();
@@ -1490,116 +1589,121 @@ AutocompleteMatch::GetOmniboxEventResultType(int action_index) const {
   }
 
   switch (type) {
-    case AutocompleteMatchType::URL_WHAT_YOU_TYPED:
+    case omnibox::AutocompleteMatchType::kUrlWhatYouTyped:
       return OmniboxEventProto::Suggestion::URL_WHAT_YOU_TYPED;
-    case AutocompleteMatchType::HISTORY_URL:
+    case omnibox::AutocompleteMatchType::kHistoryUrl:
       return OmniboxEventProto::Suggestion::HISTORY_URL;
-    case AutocompleteMatchType::HISTORY_TITLE:
+    case omnibox::AutocompleteMatchType::kHistoryTitle:
       return OmniboxEventProto::Suggestion::HISTORY_TITLE;
-    case AutocompleteMatchType::HISTORY_BODY:
+    case omnibox::AutocompleteMatchType::kHistoryBody:
       return OmniboxEventProto::Suggestion::HISTORY_BODY;
-    case AutocompleteMatchType::HISTORY_KEYWORD:
+    case omnibox::AutocompleteMatchType::kHistoryKeyword:
       return OmniboxEventProto::Suggestion::HISTORY_KEYWORD;
-    case AutocompleteMatchType::NAVSUGGEST:
+    case omnibox::AutocompleteMatchType::kNavsuggest:
       return OmniboxEventProto::Suggestion::NAVSUGGEST;
-    case AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED:
+    case omnibox::AutocompleteMatchType::kSearchWhatYouTyped:
       return OmniboxEventProto::Suggestion::SEARCH_WHAT_YOU_TYPED;
-    case AutocompleteMatchType::SEARCH_HISTORY:
-    case AutocompleteMatchType::TILE_REPEATABLE_QUERY:
+    case omnibox::AutocompleteMatchType::kSearchHistory:
+    case omnibox::AutocompleteMatchType::kTileRepeatableQuery:
       return OmniboxEventProto::Suggestion::SEARCH_HISTORY;
-    case AutocompleteMatchType::SEARCH_SUGGEST:
+    case omnibox::AutocompleteMatchType::kSearchSuggest:
       return OmniboxEventProto::Suggestion::SEARCH_SUGGEST;
-    case AutocompleteMatchType::SEARCH_SUGGEST_ENTITY:
+    case omnibox::AutocompleteMatchType::kSearchSuggestEntity:
       return OmniboxEventProto::Suggestion::SEARCH_SUGGEST_ENTITY;
-    case AutocompleteMatchType::SEARCH_SUGGEST_TAIL:
+    case omnibox::AutocompleteMatchType::kSearchSuggestTail:
       return OmniboxEventProto::Suggestion::SEARCH_SUGGEST_TAIL;
-    case AutocompleteMatchType::SEARCH_SUGGEST_PERSONALIZED:
+    case omnibox::AutocompleteMatchType::kSearchSuggestPersonalized:
       return OmniboxEventProto::Suggestion::SEARCH_SUGGEST_PERSONALIZED;
-    case AutocompleteMatchType::SEARCH_SUGGEST_PROFILE:
+    case omnibox::AutocompleteMatchType::kSearchSuggestProfile:
       return OmniboxEventProto::Suggestion::SEARCH_SUGGEST_PROFILE;
-    case AutocompleteMatchType::CALCULATOR:
+    case omnibox::AutocompleteMatchType::kCalculator:
       return OmniboxEventProto::Suggestion::CALCULATOR;
-    case AutocompleteMatchType::SEARCH_OTHER_ENGINE:
+    case omnibox::AutocompleteMatchType::kSearchOtherEngine:
       return OmniboxEventProto::Suggestion::SEARCH_OTHER_ENGINE;
-    case AutocompleteMatchType::EXTENSION_APP_DEPRECATED:
+    case omnibox::AutocompleteMatchType::kExtensionAppDeprecated:
       return OmniboxEventProto::Suggestion::EXTENSION_APP;
-    case AutocompleteMatchType::BOOKMARK_TITLE:
+    case omnibox::AutocompleteMatchType::kBookmarkTitle:
       return OmniboxEventProto::Suggestion::BOOKMARK_TITLE;
-    case AutocompleteMatchType::NAVSUGGEST_PERSONALIZED:
+    case omnibox::AutocompleteMatchType::kNavsuggestPersonalized:
       return OmniboxEventProto::Suggestion::NAVSUGGEST_PERSONALIZED;
-    case AutocompleteMatchType::CLIPBOARD_URL:
+    case omnibox::AutocompleteMatchType::kClipboardUrl:
       return OmniboxEventProto::Suggestion::CLIPBOARD_URL;
-    case AutocompleteMatchType::DOCUMENT_SUGGESTION:
+    case omnibox::AutocompleteMatchType::kDocumentSuggestion:
       return OmniboxEventProto::Suggestion::DOCUMENT;
-    case AutocompleteMatchType::CLIPBOARD_TEXT:
+    case omnibox::AutocompleteMatchType::kClipboardText:
       return OmniboxEventProto::Suggestion::CLIPBOARD_TEXT;
-    case AutocompleteMatchType::CLIPBOARD_IMAGE:
+    case omnibox::AutocompleteMatchType::kClipboardImage:
       return OmniboxEventProto::Suggestion::CLIPBOARD_IMAGE;
-    case AutocompleteMatchType::TILE_SUGGESTION:
+    case omnibox::AutocompleteMatchType::kTileSuggestion:
       return OmniboxEventProto::Suggestion::TILE_SUGGESTION;
-    case AutocompleteMatchType::TILE_NAVSUGGEST:
-    case AutocompleteMatchType::TILE_MOST_VISITED_SITE:
+    case omnibox::AutocompleteMatchType::kTileNavsuggest:
+    case omnibox::AutocompleteMatchType::kTileMostVisitedSite:
       return OmniboxEventProto::Suggestion::NAVSUGGEST;
-    case AutocompleteMatchType::OPEN_TAB:
+    case omnibox::AutocompleteMatchType::kOpenTab:
       return OmniboxEventProto::Suggestion::OPEN_TAB;
-    case AutocompleteMatchType::HISTORY_CLUSTER:
+    case omnibox::AutocompleteMatchType::kHistoryCluster:
       return OmniboxEventProto::Suggestion::HISTORY_CLUSTER;
-    case AutocompleteMatchType::STARTER_PACK:
+    case omnibox::AutocompleteMatchType::kStarterPack:
       return OmniboxEventProto::Suggestion::STARTER_PACK;
-    case AutocompleteMatchType::VOICE_SUGGEST:
+    case omnibox::AutocompleteMatchType::kVoiceSuggest:
       return OmniboxEventProto::Suggestion::SEARCH_SUGGEST;
-    case AutocompleteMatchType::PEDAL:
+    case omnibox::AutocompleteMatchType::kPedal:
       return OmniboxEventProto::Suggestion::PEDAL;
-    case AutocompleteMatchType::HISTORY_EMBEDDINGS:
+    case omnibox::AutocompleteMatchType::kHistoryEmbeddings:
       return OmniboxEventProto::Suggestion::HISTORY_EMBEDDINGS;
-    case AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH:
+    case omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch:
       return OmniboxEventProto::Suggestion::FEATURED_ENTERPRISE_SEARCH;
-    case AutocompleteMatchType::NULL_RESULT_MESSAGE:
+    case omnibox::AutocompleteMatchType::kNullResultMessage:
       return OmniboxEventProto::Suggestion::NULL_RESULT_MESSAGE;
-    case AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER:
+    case omnibox::AutocompleteMatchType::kHistoryEmbeddingsAnswer:
       return OmniboxEventProto::Suggestion::HISTORY_EMBEDDINGS_ANSWER;
-    case AutocompleteMatchType::TAB_GROUP:
+    case omnibox::AutocompleteMatchType::kTabGroup:
       return OmniboxEventProto::Suggestion::TAB_GROUP;
-    case AutocompleteMatchType::CONTACT_DEPRECATED:
-    case AutocompleteMatchType::PHYSICAL_WEB_DEPRECATED:
-    case AutocompleteMatchType::PHYSICAL_WEB_OVERFLOW_DEPRECATED:
-    case AutocompleteMatchType::TAB_SEARCH_DEPRECATED:
-    case AutocompleteMatchType::NUM_TYPES:
+    case omnibox::AutocompleteMatchType::kCrossDeviceTab:
+      return OmniboxEventProto::Suggestion::CROSS_DEVICE_TAB;
+    case omnibox::AutocompleteMatchType::kRecentlyClosedTab:
+      return OmniboxEventProto::Suggestion::RECENTLY_CLOSED_TAB;
+    case omnibox::AutocompleteMatchType::kContactDeprecated:
+    case omnibox::AutocompleteMatchType::kPhysicalWebDeprecated:
+    case omnibox::AutocompleteMatchType::kPhysicalWebOverflowDeprecated:
+    case omnibox::AutocompleteMatchType::kTabSearchDeprecated:
     default:
       break;
   }
-  DUMP_WILL_BE_NOTREACHED() << "Unknown AutocompleteMatchType: " << type;
+  DUMP_WILL_BE_NOTREACHED()
+      << "Unknown AutocompleteMatchType: " << static_cast<int>(type);
   return OmniboxEventProto::Suggestion::UNKNOWN_RESULT_TYPE;
 }
 
 bool AutocompleteMatch::IsVerbatimType() const {
   const bool is_keyword_verbatim_match =
-      (type == AutocompleteMatchType::SEARCH_OTHER_ENGINE &&
+      (type == omnibox::AutocompleteMatchType::kSearchOtherEngine &&
        provider != nullptr &&
-       provider->type() == AutocompleteProvider::TYPE_SEARCH);
-  return type == AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED ||
-         type == AutocompleteMatchType::URL_WHAT_YOU_TYPED ||
+       provider->type() == AutocompleteProvider::Type::kSearch);
+  return type == omnibox::AutocompleteMatchType::kSearchWhatYouTyped ||
+         type == omnibox::AutocompleteMatchType::kUrlWhatYouTyped ||
          is_keyword_verbatim_match;
 }
 
 bool AutocompleteMatch::IsVerbatimUrlSuggestion() const {
-  return type == AutocompleteMatchType::URL_WHAT_YOU_TYPED ||
+  return type == omnibox::AutocompleteMatchType::kUrlWhatYouTyped ||
          std::ranges::any_of(duplicate_matches, [](const auto& match) {
-           return match.type == AutocompleteMatchType::URL_WHAT_YOU_TYPED;
+           return match.type ==
+                  omnibox::AutocompleteMatchType::kUrlWhatYouTyped;
          });
 }
 
 bool AutocompleteMatch::IsSearchProviderSearchSuggestion() const {
   const bool from_search_provider =
-      (provider && provider->type() == AutocompleteProvider::TYPE_SEARCH);
+      (provider && provider->type() == AutocompleteProvider::Type::kSearch);
   return from_search_provider &&
-         type != AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED;
+         type != omnibox::AutocompleteMatchType::kSearchWhatYouTyped;
 }
 
 bool AutocompleteMatch::IsOnDeviceSearchSuggestion() const {
   const bool from_on_device_provider =
       (provider &&
-       provider->type() == AutocompleteProvider::TYPE_ON_DEVICE_HEAD);
+       provider->type() == AutocompleteProvider::Type::kOnDeviceHead);
   return from_on_device_provider && subtypes.contains(271);
 }
 
@@ -1612,7 +1716,7 @@ int AutocompleteMatch::GetSortingOrder() const {
     return 1;
   }
 
-  if constexpr (kIsAndroid) {
+  if constexpr (kIsAndroid && !kIsDesktopAndroid) {
     if (IsClipboardType(type)) {
       return 1;
     }
@@ -1620,7 +1724,7 @@ int AutocompleteMatch::GetSortingOrder() const {
 
 #if !BUILDFLAG(IS_IOS)
   // Group history cluster suggestions with searches.
-  if (type == AutocompleteMatchType::HISTORY_CLUSTER) {
+  if (type == omnibox::AutocompleteMatchType::kHistoryCluster) {
     return 3;
   }
 #endif  // !BUILDFLAG(IS_IOS)
@@ -1645,7 +1749,7 @@ int AutocompleteMatch::GetSortingOrder() const {
     return 2;
   }
 
-  if (type == AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER) {
+  if (type == omnibox::AutocompleteMatchType::kHistoryEmbeddingsAnswer) {
     return 8;
   }
 
@@ -1662,33 +1766,35 @@ int AutocompleteMatch::GetSortingOrder() const {
 
 bool AutocompleteMatch::HasCustomDescription() const {
   if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_DESKTOP &&
-      type == AutocompleteMatchType::CALCULATOR) {
+      type == omnibox::AutocompleteMatchType::kCalculator) {
     return true;
   }
   if (suggest_template.has_value() &&
       !suggest_template->secondary_text().text().empty()) {
     return true;
   }
-  return type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY ||
-         type == AutocompleteMatchType::SEARCH_SUGGEST_PROFILE ||
-         type == AutocompleteMatchType::CLIPBOARD_TEXT ||
-         type == AutocompleteMatchType::CLIPBOARD_IMAGE;
+  if (base::FeatureList::IsEnabled(omnibox::kInlineLocationSignaling) &&
+      extra_headers.contains(kXGeoHeader)) {
+    return true;
+  }
+
+  return type == omnibox::AutocompleteMatchType::kSearchSuggestEntity ||
+         type == omnibox::AutocompleteMatchType::kSearchSuggestProfile ||
+         type == omnibox::AutocompleteMatchType::kClipboardText ||
+         type == omnibox::AutocompleteMatchType::kClipboardImage;
 }
 
 bool AutocompleteMatch::IsMlSignalLoggingEligible() const {
   const auto& ml_config = OmniboxFieldTrial::GetMLConfig();
-  if (answer_type != omnibox::ANSWER_TYPE_UNSPECIFIED) {
-    return false;
-  }
-  return type == AutocompleteMatchType::URL_WHAT_YOU_TYPED ||
-         type == AutocompleteMatchType::HISTORY_URL ||
-         type == AutocompleteMatchType::HISTORY_TITLE ||
-         type == AutocompleteMatchType::BOOKMARK_TITLE ||
-         type == AutocompleteMatchType::NAVSUGGEST ||
-         type == AutocompleteMatchType::NAVSUGGEST_PERSONALIZED ||
-         type == AutocompleteMatchType::TILE_NAVSUGGEST ||
+  return type == omnibox::AutocompleteMatchType::kUrlWhatYouTyped ||
+         type == omnibox::AutocompleteMatchType::kHistoryUrl ||
+         type == omnibox::AutocompleteMatchType::kHistoryTitle ||
+         type == omnibox::AutocompleteMatchType::kBookmarkTitle ||
+         type == omnibox::AutocompleteMatchType::kNavsuggest ||
+         type == omnibox::AutocompleteMatchType::kNavsuggestPersonalized ||
+         type == omnibox::AutocompleteMatchType::kTileNavsuggest ||
          (ml_config.shortcut_document_signals &&
-          type == AutocompleteMatchType::DOCUMENT_SUGGESTION &&
+          type == omnibox::AutocompleteMatchType::kDocumentSuggestion &&
           relevance != 0) ||
          AutocompleteMatch::IsSearchType(type) ||
          AutocompleteMatch::IsVerbatimType();
@@ -1699,17 +1805,17 @@ bool AutocompleteMatch::IsMlScoringEligible() const {
     return false;
   }
 
-  // Do not apply ML scoring to calculator or answer suggestions as the ML model
-  // currently doesn't provide accurate scores for suggestions that have a low
+  // Do not apply ML scoring to calculator suggestions as the ML model currently
+  // doesn't provide accurate scores for suggestions that have a low
   // click-through rate.
-  if (type == AutocompleteMatchType::CALCULATOR ||
-      answer_type != omnibox::ANSWER_TYPE_UNSPECIFIED) {
+  if (type == omnibox::AutocompleteMatchType::kCalculator) {
     return false;
   }
 
   // Do not apply ML scoring to stale suggestions sourced from the
   // DocumentProvider cache.
-  if (type == AutocompleteMatchType::DOCUMENT_SUGGESTION && relevance == 0) {
+  if (type == omnibox::AutocompleteMatchType::kDocumentSuggestion &&
+      relevance == 0) {
     return false;
   }
 
@@ -1730,9 +1836,9 @@ bool AutocompleteMatch::IsMlScoringEligible() const {
   // Certain suggestion types are manually excluded from ML scoring (since
   // applying ML scoring to these suggestions currently results in suboptimal
   // behavior).
-  if (type == AutocompleteMatchType::NAVSUGGEST ||
-      type == AutocompleteMatchType::NAVSUGGEST_PERSONALIZED ||
-      type == AutocompleteMatchType::TILE_NAVSUGGEST) {
+  if (type == omnibox::AutocompleteMatchType::kNavsuggest ||
+      type == omnibox::AutocompleteMatchType::kNavsuggestPersonalized ||
+      type == omnibox::AutocompleteMatchType::kTileNavsuggest) {
     return false;
   }
 
@@ -1766,12 +1872,23 @@ bool AutocompleteMatch::IsContextualSearchSuggestion() const {
   return subtypes.contains(omnibox::SuggestSubtype::SUBTYPE_CONTEXTUAL_SEARCH);
 }
 
+bool AutocompleteMatch::IsStaticContextualSearchSuggestion() const {
+  return subtypes.contains(
+      omnibox::SuggestSubtype::SUBTYPE_CONTEXTUAL_SEARCH_STATIC);
+}
+
 bool AutocompleteMatch::IsThreadsHistorySuggestion() const {
-  return subtypes.contains(886 /*SUBTYPE_AI_MODE_MORE_THREADS_ENTRYPOINT*/);
+  return subtypes.contains(
+      omnibox::SuggestSubtype::SUBTYPE_AI_MODE_MORE_THREADS_ENTRYPOINT);
+}
+
+bool AutocompleteMatch::IsAgenticUpdateSuggestion() const {
+  return subtypes.contains(
+      omnibox::SuggestSubtype::SUBTYPE_PERSONAL_UPDATE_AIM_THREAD_EXPLICIT);
 }
 
 bool AutocompleteMatch::IsToolbelt() const {
-  return type == AutocompleteMatchType::NULL_RESULT_MESSAGE &&
+  return type == omnibox::AutocompleteMatchType::kNullResultMessage &&
          !actions.empty() && omnibox_feature_configs::Toolbelt::Get().enabled;
 }
 
@@ -1787,9 +1904,55 @@ bool AutocompleteMatch::HasLensSearchAction() const {
 }
 
 bool AutocompleteMatch::IsSearchAimSuggestion() const {
-  return suggest_template.has_value() &&
-         suggest_template->default_search_parameters().contains("udm") &&
-         suggest_template->default_search_parameters().at("udm") == "50";
+  return GetSuggestTemplateUdm(suggest_template) == "50";
+}
+
+std::string AutocompleteMatch::GetSuggestTemplateBehaviorKey() const {
+  if (!suggest_template) {
+    return std::string();
+  }
+  std::string key;
+  // The search mode, e.g. AI Mode for udm=50. Other search parameters, e.g.
+  // an entity's, don't change what the click does, so they're left out and an
+  // entity still dedupes with a plain search for the same query.
+  if (std::string_view udm = GetSuggestTemplateUdm(suggest_template);
+      !udm.empty()) {
+    base::StrAppend(&key, {"udm=", udm, ";"});
+  }
+  if (!suggest_template->has_fusebox_action()) {
+    return key;
+  }
+  // A fusebox action changes what clicking the suggestion does in the
+  // searchbox, e.g. preselecting a tool or pasting the query instead of
+  // submitting it. Each field below changes the click behavior unless it's 0. The two
+  // fields left out, `searchbox_tutorial` and `preferred_inventory`, only
+  // change what the searchbox shows after the click when clicking does
+  // not lead to navigation).
+  const omnibox::SuggestTemplateInfo::FuseboxAction& fusebox_action =
+      suggest_template->fusebox_action();
+  auto append_if_set = [&key](std::string_view name, int value) {
+    if (value != 0) {
+      base::StrAppend(&key, {name, "=", base::NumberToString(value), ";"});
+    }
+  };
+  append_if_set("preselected_tool", fusebox_action.preselected_tool());
+  append_if_set("preselected_model", fusebox_action.preselected_model());
+  append_if_set("preselected_input_source",
+                fusebox_action.preselected_input_source());
+  append_if_set("query_action_override",
+                fusebox_action.query_action_override());
+  append_if_set("searchbox_override", fusebox_action.searchbox_override());
+  return key;
+}
+
+OmniboxSuggestionKind AutocompleteMatch::GetOmniboxSuggestionKind() const {
+  if (IsSearchAimSuggestion()) {
+    return OmniboxSuggestionKind::kConversation;
+  }
+  if (IsSearchType(type)) {
+    return OmniboxSuggestionKind::kSearch;
+  }
+  return OmniboxSuggestionKind::kNavigation;
 }
 
 void AutocompleteMatch::FilterOmniboxActions(
@@ -1829,9 +1992,9 @@ void AutocompleteMatch::FilterAndSortActionsInSuggest() {
 }
 
 bool AutocompleteMatch::IsTrivialAutocompletion() const {
-  return type == AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED ||
-         type == AutocompleteMatchType::URL_WHAT_YOU_TYPED ||
-         type == AutocompleteMatchType::SEARCH_OTHER_ENGINE;
+  return type == omnibox::AutocompleteMatchType::kSearchWhatYouTyped ||
+         type == omnibox::AutocompleteMatchType::kUrlWhatYouTyped ||
+         type == omnibox::AutocompleteMatchType::kSearchOtherEngine;
 }
 
 bool AutocompleteMatch::SupportsDeletion() const {
@@ -1855,7 +2018,7 @@ AutocompleteMatch::GetMatchWithContentsAndDescriptionPossiblySwapped() const {
 }
 
 void AutocompleteMatch::SetAllowedToBeDefault(const AutocompleteInput& input) {
-  if (input.text().starts_with('@') && type != Type::SEARCH_WHAT_YOU_TYPED) {
+  if (input.text().starts_with('@') && type != Type::kSearchWhatYouTyped) {
     // @ inputs are very special. The only kind of match that can be default is
     // a search-what-you-typed sentinel suggestion, so as to not distract from
     // the starter pack suggestions. Note: There may be some edge cases to
@@ -1877,11 +2040,11 @@ void AutocompleteMatch::SetAllowedToBeDefault(const AutocompleteInput& input) {
     size_t last_non_whitespace_pos =
         input.text().find_last_not_of(base::kWhitespaceUTF16);
     DCHECK_NE(last_non_whitespace_pos, std::string::npos);
-    auto whitespace_suffix = input.text().substr(last_non_whitespace_pos + 1);
+    std::u16string_view whitespace_suffix =
+        std::u16string_view(input.text()).substr(last_non_whitespace_pos + 1);
     if (base::StartsWith(inline_autocompletion, whitespace_suffix,
                          base::CompareCase::SENSITIVE)) {
-      inline_autocompletion =
-          inline_autocompletion.substr(whitespace_suffix.size());
+      inline_autocompletion.erase(0, whitespace_suffix.size());
       allowed_to_be_default_match = true;
     } else {
       allowed_to_be_default_match = false;
@@ -1901,8 +2064,6 @@ size_t AutocompleteMatch::EstimateMemoryUsage() const {
   res += base::trace_event::EstimateMemoryUsage(image_dominant_color);
   res += base::trace_event::EstimateMemoryUsage(image_url);
   res += base::trace_event::EstimateMemoryUsage(icon_url);
-  res += base::trace_event::EstimateMemoryUsage(entity_id);
-  res += base::trace_event::EstimateMemoryUsage(website_uri);
   res += base::trace_event::EstimateMemoryUsage(tail_suggest_common_prefix);
   res += base::trace_event::EstimateMemoryUsage(contents);
   res += base::trace_event::EstimateMemoryUsage(contents_class);
@@ -1931,7 +2092,7 @@ void AutocompleteMatch::UpgradeMatchWithPropertiesFrom(
 
   // For Entity Matches, absorb the duplicate match's |allowed_to_be_default|
   // and |inline_autocompletion| properties.
-  if (type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY &&
+  if (type == omnibox::AutocompleteMatchType::kSearchSuggestEntity &&
       fill_into_edit == duplicate_match.fill_into_edit &&
       duplicate_match.allowed_to_be_default_match) {
     allowed_to_be_default_match = true;
@@ -1942,8 +2103,8 @@ void AutocompleteMatch::UpgradeMatchWithPropertiesFrom(
 
   // For Search Suggest and Search What-You-Typed matches, absorb any
   // Search History type.
-  if ((type == AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED ||
-       type == AutocompleteMatchType::SEARCH_SUGGEST) &&
+  if ((type == omnibox::AutocompleteMatchType::kSearchWhatYouTyped ||
+       type == omnibox::AutocompleteMatchType::kSearchSuggest) &&
       fill_into_edit == duplicate_match.fill_into_edit &&
       IsSearchHistoryType(duplicate_match.type)) {
     type = duplicate_match.type;
@@ -1988,6 +2149,15 @@ void AutocompleteMatch::UpgradeMatchWithPropertiesFrom(
     image_url = duplicate_match.image_url;
     icon_url = duplicate_match.icon_url;
 
+    // So should the template describing how to display it, since the text
+    // above may come from the duplicate's template. What the template does,
+    // e.g. its search parameters, stays with this match. Some presentation
+    // implies behavior, e.g. the AIM sparkle icon goes with udm=50. That's fine
+    // since by default, matches only dedupe if their templates say they do the
+    // same thing (see `GetSuggestTemplateBehaviorKey()`).
+    suggest_template = ReplaceSuggestTemplatePresentation(
+        std::move(suggest_template), duplicate_match.suggest_template);
+
     // Prefer to keep the original `type` for more helpful metric logging.
     // However, searches and non-searches have different ranking & text display
     // (see `swap_contents_and_description` and `UpdateKeywordDescriptions()`).
@@ -2020,9 +2190,9 @@ void AutocompleteMatch::MergeScoringSignals(const AutocompleteMatch& other) {
   // - autocomplete_controller.cc `RecordScoringSignalCoverageForProvider()`
   // - omnibox_metrics_provider.cc `GetScoringSignalsForLogging()`
   // - omnibox.mojom `struct Signals`
-  // - omnibox_page_handler.cc
+  // - omnibox_internals_page_handler.cc
   //   `TypeConverter<AutocompleteMatch::ScoringSignals, mojom::SignalsPtr>`
-  // - omnibox_page_handler.cc `TypeConverter<mojom::SignalsPtr,
+  // - omnibox_internals_page_handler.cc `TypeConverter<mojom::SignalsPtr,
   //   AutocompleteMatch::ScoringSignals>`
   // - omnibox_util.ts `signalNames`
   // - omnibox/histograms.xml
@@ -2037,10 +2207,11 @@ void AutocompleteMatch::MergeScoringSignals(const AutocompleteMatch& other) {
   const char kACMatchPropertyScoringSignalsMerged[] = "Scoring signals merged";
   RecordAdditionalInfo(
       kACMatchPropertyScoringSignalsMerged,
-      GetAdditionalInfoForDebugging(kACMatchPropertyScoringSignalsMerged) +
-          AutocompleteMatchType::ToString(other.type) + ", " +
-          other.GetAdditionalInfoForDebugging(
-              kACMatchPropertyScoringSignalsMerged));
+      base::StrCat(
+          {GetAdditionalInfoForDebugging(kACMatchPropertyScoringSignalsMerged),
+           omnibox::AutocompleteMatchTypeToString(other.type), ", ",
+           other.GetAdditionalInfoForDebugging(
+               kACMatchPropertyScoringSignalsMerged)}));
 
   if (!scoring_signals.has_value()) {
     scoring_signals = std::make_optional<ScoringSignals>();
@@ -2374,7 +2545,7 @@ AutocompleteMatch AutocompleteMatch::CreateActionMatch(
   CHECK_EQ(actions[action_index]->ActionId(), OmniboxActionId::PEDAL);
 
   AutocompleteMatch action_match(provider, relevance, false,
-                                 AutocompleteMatchType::PEDAL);
+                                 omnibox::AutocompleteMatchType::kPedal);
   action_match.takeover_action = actions[action_index];
   action_match.transition = ui::PAGE_TRANSITION_GENERATED;
   action_match.suggest_type = omnibox::SuggestType::TYPE_NATIVE_CHROME;
@@ -2408,12 +2579,13 @@ void AutocompleteMatch::ValidateClassifications(
     const ACMatchClassifications& classifications,
     const std::string& provider_name) {
 #if DCHECK_IS_ON()
-  std::string debug_string = " text: " + base::UTF16ToUTF8(text) +
-                             ", provider: " + provider_name +
-                             ", classifications (offset, style): ";
+  std::string debug_string = base::StrCat(
+      {" text: ", base::UTF16ToUTF8(text), ", provider: ", provider_name,
+       ", classifications (offset, style): "});
   for (const auto& classification : classifications) {
-    debug_string += " (" + base::NumberToString(classification.offset) + ", " +
-                    base::NumberToString(classification.style) + ")";
+    base::StrAppend(&debug_string,
+                    {" (", base::NumberToString(classification.offset), ", ",
+                     base::NumberToString(classification.style), ")"});
   }
 
   if (text.empty()) {

@@ -6,6 +6,9 @@
 
 namespace switches {
 
+// Passes the number of recent GPU crashes to the GPU process.
+const char kGpuRecentCrashCount[] = "gpu-recent-crash-count";
+
 // Disable GPU rasterization, i.e. rasterize on the CPU only.
 // Overrides the kEnableGpuRasterization flag.
 const char kDisableGpuRasterization[] = "disable-gpu-rasterization";
@@ -43,6 +46,11 @@ const char kGpuDiskCacheSizeKB[] = "gpu-disk-cache-size-kb";
 // Disables the non-sandboxed GPU process for DX12 info collection
 const char kDisableGpuProcessForDX12InfoCollection[] =
     "disable-gpu-process-for-dx12-info-collection";
+
+// Enables WebGL draft extensions (not yet approved by the
+// community). This has side-effects in the GPU process, so the flag
+// is here so that code in both gpu/ and content/ can access it.
+const char kEnableWebGLDraftExtensions[] = "enable-webgl-draft-extensions";
 
 const char kEnableUnsafeWebGPU[] = "enable-unsafe-webgpu";
 
@@ -104,10 +112,6 @@ const char kGpuRevision[] = "gpu-revision";
 // collection GPU process.
 const char kGpuDriverVersion[] = "gpu-driver-version";
 
-// Indicate that the this is being used by Android WebView and its draw functor
-// is using vulkan.
-const char kWebViewDrawFunctorUsesVulkan[] = "webview-draw-functor-uses-vulkan";
-
 // Enables using protected memory for vulkan resources.
 const char kEnableVulkanProtectedMemory[] = "enable-vulkan-protected-memory";
 
@@ -145,6 +149,9 @@ const char kSkiaGraphiteDawnBackendOpenGLES[] = "opengles";
 const char kSkiaGraphiteDawnBackendSwiftshader[] = "swiftshader";
 const char kSkiaGraphiteDawnBackendVulkan[] = "vulkan";
 
+// Specify using Skia Graphite with native Vulkan backend.
+const char kSkiaGraphiteVulkanBackend[] = "skia-graphite-vulkan-backend";
+
 // Force disabling/enabling Skia Graphite. Disabling will take precedence over
 // enabling if both are specified.
 const char kDisableSkiaGraphite[] = "disable-skia-graphite";
@@ -156,12 +163,6 @@ const char kDisableSkiaGraphitePrecompilation[] =
     "disable-skia-graphite-precompilation";
 const char kEnableSkiaGraphitePrecompilation[] =
     "enable-skia-graphite-precompilation";
-
-// Try to use a redistributable DirectML.dll. Used for testing WebNN
-// against newer DirectML release before it is integrated into Windows OS.
-// Please see more info about DirectML releases at:
-// https://learn.microsoft.com/en-us/windows/ai/directml/dml-version-history
-const char kUseRedistributableDirectML[] = "use-redist-dml";
 
 // Enables ThreadControllerWithMessagePumpImpl's TimeKeeper UMA metrics using
 // CrGpuMain as suffix.

@@ -19,12 +19,10 @@
 #include "base/task/task_traits.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
@@ -36,6 +34,7 @@
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_user_settings.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -67,7 +66,7 @@ using ScheduledRemovalSettings =
     ChromeBrowsingDataLifetimeManager::ScheduledRemovalSettings;
 
 // An observer of all the browsing data removal tasks that are started by the
-// ChromeBrowsingDataLifetimeManager that records the the tasks starts and
+// ChromeBrowsingDataLifetimeManager that records the tasks starts and
 // completed states as well as their durations.
 class BrowsingDataRemoverObserver
     : public content::BrowsingDataRemover::Observer {
@@ -100,7 +99,8 @@ class BrowsingDataRemoverObserver
           browsing_data::prefs::kClearBrowsingDataOnExitDeletionPending);
     }
     // The profile and browser should not be shutting down yet.
-    DCHECK(!keep_browser_alive_ || !profile_->ShutdownStarted());
+    CHECK(!keep_browser_alive_ || !profile_->ShutdownStarted(),
+          base::NotFatalUntil::M161);
     delete this;
   }
 
@@ -219,7 +219,7 @@ std::vector<ScheduledRemovalSettings> ConvertToScheduledRemovalSettings(
         setting.GetDict().FindList(browsing_data::policy_fields::kDataTypes);
     const auto time_to_live_in_hours = setting.GetDict().FindInt(
         browsing_data::policy_fields::kTimeToLiveInHours);
-    DCHECK(data_types);
+    CHECK(data_types, base::NotFatalUntil::M161);
     scheduled_removals_settings.push_back({GetRemoveMask(*data_types),
                                            GetOriginTypeMask(*data_types),
                                            *time_to_live_in_hours});
@@ -229,7 +229,7 @@ std::vector<ScheduledRemovalSettings> ConvertToScheduledRemovalSettings(
 
 std::set<GURL> GetOpenedUrlsAndOngoingDownloads(Profile* profile) {
   std::set<GURL> result;
-  // TODO (crbug/1288416): Enable this for android.
+  // TODO (crbug.com/40211511): Enable this for android.
 #if !BUILDFLAG(IS_ANDROID)
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [profile, &result](BrowserWindowInterface* browser) {
@@ -237,19 +237,21 @@ std::set<GURL> GetOpenedUrlsAndOngoingDownloads(Profile* profile) {
           return true;
         }
         TabStripModel* const tab_strip_model = browser->GetTabStripModel();
-        for (int i = 0; i < tab_strip_model->count(); ++i) {
-          result.insert(tab_strip_model->GetWebContentsAt(i)->GetURL());
+        for (tabs::TabInterface* tab: *tab_strip_model) {
+          result.insert(tab->GetContents()->GetURL());
         }
         return true;
       });
 #else
-  for (const TabModel* model : TabModelList::models()) {
+  TabModelList::ForEach(profile, [&result](TabModel* model) {
     for (int index = 0; index < model->GetTabCount(); ++index) {
       TabAndroid* tab = model->GetTabAt(index);
-      if (tab)
+      if (tab) {
         result.insert(tab->GetURL());
+      }
     }
-  }
+    return true;
+  });
 #endif
 
   download::SimpleDownloadManager::DownloadVector downloads;
@@ -271,8 +273,9 @@ std::set<GURL> GetOpenedUrlsAndOngoingDownloads(Profile* profile) {
 syncer::UserSelectableTypeSet GetSyncTypesForPolicyPref(
     Profile* profile,
     const std::string& pref_name) {
-  DCHECK(pref_name == browsing_data::prefs::kBrowsingDataLifetime ||
-         pref_name == browsing_data::prefs::kClearBrowsingDataOnExitList);
+  CHECK(pref_name == browsing_data::prefs::kBrowsingDataLifetime ||
+            pref_name == browsing_data::prefs::kClearBrowsingDataOnExitList,
+        base::NotFatalUntil::M161);
 
   const base::Value& data_lifetime_value =
       profile->GetPrefs()->GetValue(pref_name);
@@ -299,7 +302,8 @@ const char kDataTypes[] = "data_types";
 ChromeBrowsingDataLifetimeManager::ChromeBrowsingDataLifetimeManager(
     content::BrowserContext* browser_context)
     : profile_(Profile::FromBrowserContext(browser_context)) {
-  DCHECK(!profile_->IsGuestSession() || profile_->IsOffTheRecord());
+  CHECK(!profile_->IsGuestSession() || profile_->IsOffTheRecord(),
+        base::NotFatalUntil::M161);
   pref_change_registrar_.Init(profile_->GetPrefs());
   pref_change_registrar_.Add(
       browsing_data::prefs::kBrowsingDataLifetime,
@@ -340,7 +344,7 @@ void ChromeBrowsingDataLifetimeManager::ClearBrowsingDataForOnExitPolicy(
     // data is deleted and the profile is destroyed.
 #if DCHECK_IS_ON()
     if (browser_shutdown::HasShutdownStarted())
-      DCHECK(keep_browser_alive);
+      CHECK(keep_browser_alive, base::NotFatalUntil::M161);
 #endif
     remover->RemoveAndReply(base::Time(), base::Time::Max(),
                             GetRemoveMask(data_types),

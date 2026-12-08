@@ -11,6 +11,7 @@
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/notimplemented.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
@@ -19,8 +20,7 @@
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
 #include "chrome/browser/actor/actor_task_metadata.h"
-#include "chrome/browser/actor/aggregated_journal_file_serializer.h"
-#include "chrome/browser/actor/enterprise_policy_url_checker.h"
+#include "chrome/browser/actor/enterprise_policy_checker.h"
 #include "chrome/browser/actor/tools/tab_management_tool_request.h"
 #include "chrome/browser/ai/ai_data_keyed_service.h"
 #include "chrome/browser/extensions/chrome_extension_function_details.h"
@@ -28,32 +28,25 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/actor.mojom-shared.h"
 #include "chrome/common/actor/action_result.h"
-#include "chrome/common/actor/journal_details_builder.h"
-#include "chrome/common/actor/task_id.h"
 #include "chrome/common/extensions/api/experimental_actor.h"
 #include "chrome/common/extensions/api/tabs.h"
+#include "components/actor/core/aggregated_journal_file_serializer.h"
+#include "components/actor/core/journal_details_builder.h"
+#include "components/actor/core/task_id.h"
+#include "components/actor/core/task_source_info.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
 #include "components/optimization_guide/proto/features/model_prototyping.pb.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_handle_factory.h"
 #include "components/tabs/public/tab_interface.h"
+#include "extensions/browser/api/constants.h"
 #include "extensions/common/features/feature_channel.h"
 
 namespace extensions {
 
 namespace {
 
-class NullPolicyChecker : public actor::EnterprisePolicyUrlChecker {
- public:
-  actor::EnterprisePolicyBlockReason Evaluate(const GURL& url) const override {
-    return actor::EnterprisePolicyBlockReason::kNotBlocked;
-  }
-};
-
-NullPolicyChecker& GetNullPolicyChecker() {
-  static NullPolicyChecker checker;
-  return checker;
-}
 
 // Converts a session tab id to a tab handle.
 int32_t ConvertSessionTabIdToTabHandle(
@@ -171,7 +164,10 @@ ExperimentalActorCreateTaskFunction::~ExperimentalActorCreateTaskFunction() =
 
 ExtensionFunction::ResponseAction ExperimentalActorCreateTaskFunction::Run() {
   auto* actor_service = actor::ActorKeyedService::Get(browser_context());
-  actor::TaskId task_id = actor_service->CreateTask(&GetNullPolicyChecker());
+  actor::TaskId task_id = actor_service->CreateTask(
+      actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kExperimentalActor,
+                            /*id=*/std::nullopt),
+      actor::GetNullEnterprisePolicyChecker());
 
   return RespondNow(ArgumentList(
       api::experimental_actor::CreateTask::Results::Create(task_id.value())));
@@ -238,12 +234,25 @@ ExperimentalActorPerformActionsFunction::Run() {
       case optimization_guide::proto::Action::kScriptTool:
         ConvertActionTabId(action.mutable_script_tool(), browser_context());
         break;
+      case optimization_guide::proto::Action::kExecuteJs:
+        ConvertActionTabId(action.mutable_execute_js(), browser_context());
+        break;
       case optimization_guide::proto::Action::kScrollTo:
         ConvertActionTabId(action.mutable_scroll_to(), browser_context());
         break;
       case optimization_guide::proto::Action::kAttemptFormFilling:
         ConvertActionTabId(action.mutable_attempt_form_filling(),
                            browser_context());
+        break;
+      case optimization_guide::proto::Action::kAttemptOtpFilling:
+        ConvertActionTabId(action.mutable_attempt_otp_filling(),
+                           browser_context());
+        break;
+      case optimization_guide::proto::Action::kChangePassword:
+        ConvertActionTabId(action.mutable_change_password(), browser_context());
+        break;
+      case optimization_guide::proto::Action::kTranslatePage:
+        ConvertActionTabId(action.mutable_translate_page(), browser_context());
         break;
       case optimization_guide::proto::Action::kWait:
       case optimization_guide::proto::Action::kCreateTab:
@@ -256,15 +265,17 @@ ExperimentalActorPerformActionsFunction::Run() {
       case optimization_guide::proto::Action::ACTION_NOT_SET:
         // No tab id to convert.
         break;
+      default:
+        NOTIMPLEMENTED();
+        break;
     }
   }
 
   auto* actor_service = actor::ActorKeyedService::Get(browser_context());
-  actor_service->GetJournal().Log(GURL(), actor::TaskId(actions.task_id()),
-                                  "ExperimentalActorExecuteAction",
-                                  actor::JournalDetailsBuilder()
-                                      .Add("proto", actor::ToBase64(actions))
-                                      .Build());
+  actor_service->GetJournal().LogProto(
+      GURL(), actor::TaskId(actions.task_id()),
+      "ExperimentalActorExecuteAction", /*details=*/{}, actions,
+      "chrome_intelligence_proto_features.Actions");
 
   actor::TaskId task_id(actions.task_id());
 
@@ -282,14 +293,19 @@ ExperimentalActorPerformActionsFunction::Run() {
       actions.has_skip_async_observation_collection() &&
       actions.skip_async_observation_collection();
   if (!requests.has_value()) {
-    std::vector<actor::ActionResultWithLatencyInfo> empty_results;
+    std::vector<actor::ActionResultWithLatencyInfo> action_results;
+    action_results.emplace_back(
+        base::TimeTicks::Now(), base::TimeTicks::Now(),
+        actor::MakeResult(actor::mojom::ActionResultCode::kArgumentsInvalid,
+                          /*requires_page_stabilization=*/false,
+                          base::ToString(requests.error())));
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(
             &ExperimentalActorPerformActionsFunction::OnActionsFinished, this,
             task_id, start_time, skip_async_observation_information,
-            std::nullopt, actor::mojom::ActionResultCode::kArgumentsInvalid,
-            requests.error(), std::move(empty_results)));
+            std::nullopt, std::move(action_results),
+            actor::TabObservationStrategy()));
     return RespondLater();
   }
 
@@ -310,9 +326,8 @@ void ExperimentalActorPerformActionsFunction::OnActionsFinished(
     std::optional<page_content_annotations::ScreenshotOptions::
                       ScreenshotCollectionOptions>
         screenshot_collection_options,
-    actor::mojom::ActionResultCode result_code,
-    std::optional<size_t> index_of_failed_action,
-    std::vector<actor::ActionResultWithLatencyInfo> action_results) {
+    std::vector<actor::ActionResultWithLatencyInfo> action_results,
+    actor::TabObservationStrategy observation_strategy) {
   auto* actor_service = actor::ActorKeyedService::Get(browser_context());
   actor::ActorTask* task = actor_service->GetTask(task_id);
 
@@ -325,17 +340,24 @@ void ExperimentalActorPerformActionsFunction::OnActionsFinished(
 
     // Note: the arguments in this function are mostly unused other than the
     // response proto.
-    OnObservationResult(
-        start_time, actor::mojom::ActionResultCode::kTaskWentAway,
-        index_of_failed_action, action_results, task_id,
-        skip_async_observation_information,
-        std::move(screenshot_collection_options), std::move(response),
-        /*journal_entry=*/nullptr);
+    OnObservationResult(start_time, std::move(action_results), task_id,
+                        skip_async_observation_information,
+                        std::move(screenshot_collection_options),
+                        std::move(response),
+                        /*journal_entry=*/nullptr);
     return;
   }
 
-  // If the task went away it must have been handled in the !task branch above.
-  DCHECK_NE(result_code, actor::mojom::ActionResultCode::kTaskWentAway);
+  actor::mojom::ActionResultCode result_code =
+      actor::mojom::ActionResultCode::kOk;
+  std::optional<size_t> index_of_failed_action;
+  for (size_t i = 0; i < action_results.size(); ++i) {
+    if (!actor::IsOk(action_results[i].result->code)) {
+      result_code = action_results[i].result->code;
+      index_of_failed_action = i;
+      break;
+    }
+  }
 
   if (result_code == actor::mojom::ActionResultCode::kTaskPaused) {
     auto response = std::make_unique<optimization_guide::proto::ActionsResult>(
@@ -344,18 +366,17 @@ void ExperimentalActorPerformActionsFunction::OnActionsFinished(
 
     // Note: the arguments in this function are mostly unused other than the
     // response proto.
-    OnObservationResult(
-        start_time, actor::mojom::ActionResultCode::kTaskWentAway,
-        index_of_failed_action, action_results, task_id,
-        skip_async_observation_information,
-        std::move(screenshot_collection_options), std::move(response),
-        /*journal_entry=*/nullptr);
+    OnObservationResult(start_time, std::move(action_results), task_id,
+                        skip_async_observation_information,
+                        std::move(screenshot_collection_options),
+                        std::move(response),
+                        /*journal_entry=*/nullptr);
     return;
   }
 
   actor::BuildActionsResultWithObservations(
-      *browser_context(), start_time, result_code, index_of_failed_action,
-      std::move(action_results), *task, skip_async_observation_information,
+      *browser_context(), start_time, std::move(action_results), *task,
+      skip_async_observation_information,
       std::move(screenshot_collection_options),
       base::BindOnce(
           &ExperimentalActorPerformActionsFunction::OnObservationResult, this));
@@ -363,8 +384,6 @@ void ExperimentalActorPerformActionsFunction::OnActionsFinished(
 
 void ExperimentalActorPerformActionsFunction::OnObservationResult(
     base::TimeTicks start_time,
-    actor::mojom::ActionResultCode result_code,
-    std::optional<size_t> index_of_failed_action,
     std::vector<actor::ActionResultWithLatencyInfo> action_results,
     actor::TaskId task_id,
     bool skip_async_observation_information,
@@ -425,18 +444,16 @@ ExperimentalActorRequestTabObservationFunction::Run() {
   if (!ExtensionTabUtil::GetTabById(params->tab_id, browser_context(),
                                     include_incognito_information(),
                                     &web_contents)) {
-    return RespondNow(Error(
-        ErrorUtils::FormatErrorMessage(ExtensionTabUtil::kTabNotFoundError,
-                                       base::NumberToString(params->tab_id))));
+    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+        kTabNotFoundError, base::NumberToString(params->tab_id))));
   }
   tabs::TabInterface* tab =
       tabs::TabInterface::MaybeGetFromContents(web_contents);
   // Can be null for pre-render web-contents.
   // TODO(crbug.com/369319589): Remove this logic.
   if (!tab) {
-    return RespondNow(Error(
-        ErrorUtils::FormatErrorMessage(ExtensionTabUtil::kTabNotFoundError,
-                                       base::NumberToString(params->tab_id))));
+    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+        kTabNotFoundError, base::NumberToString(params->tab_id))));
   }
 
   auto* actor_service = actor::ActorKeyedService::Get(browser_context());

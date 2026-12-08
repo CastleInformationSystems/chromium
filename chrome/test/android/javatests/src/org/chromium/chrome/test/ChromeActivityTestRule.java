@@ -6,10 +6,6 @@ package org.chromium.chrome.test;
 
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.when;
 
 import android.app.Activity;
 import android.content.ComponentName;
@@ -22,17 +18,18 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import org.hamcrest.Matchers;
 import org.junit.runner.Description;
 import org.junit.runners.model.Statement;
-import org.mockito.Mockito;
 
+import org.chromium.base.ActivityState;
+import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.ApplicationStatus;
-import org.chromium.base.Callback;
 import org.chromium.base.CommandLine;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.Holder;
 import org.chromium.base.Log;
-import org.chromium.base.ResettersForTesting;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.CallbackHelper;
+import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.ScalableTimeout;
@@ -42,7 +39,7 @@ import org.chromium.chrome.browser.WarmupManager;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
-import org.chromium.chrome.browser.infobar.InfoBarContainer;
+import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.prefetch.settings.PreloadPagesSettingsBridge;
 import org.chromium.chrome.browser.prefetch.settings.PreloadPagesState;
@@ -55,11 +52,13 @@ import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinator;
 import org.chromium.chrome.test.util.ChromeApplicationTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
-import org.chromium.chrome.test.util.NewTabPageTestUtils;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetControllerProvider;
+import org.chromium.components.browser_ui.bottomsheet.ManagedBottomSheetController;
 import org.chromium.components.browser_ui.widget.highlight.PulseDrawable;
 import org.chromium.components.embedder_support.util.UrlUtilities;
+import org.chromium.components.feature_engagement.TestTracker;
 import org.chromium.components.feature_engagement.Tracker;
-import org.chromium.components.infobars.InfoBar;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.util.Coordinates;
@@ -69,9 +68,10 @@ import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.net.test.EmbeddedTestServerRule;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.base.PageTransition;
+import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
 
-import java.util.List;
+import java.util.Arrays;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -85,6 +85,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li>Sets up an {@link EmbeddedTestServer}.
  *   <li>Disables the offline indicator.
  *   <li>Disables IPH (In-Product Help).
+ *   <li>Disables startup promos, unless the test method is annotated with
+ *       {@code @CommandLineFlags.Remove(ChromeSwitches.DISABLE_STARTUP_PROMOS)}.
  *   <li>Slows down PulseDrawable animations.
  * </ul>
  *
@@ -93,9 +95,16 @@ import java.util.concurrent.atomic.AtomicReference;
 public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivityTestRule<T> {
     // The number of ms to wait for the rendering activity to be started.
     private static final int ACTIVITY_START_TIMEOUT_MS = 1000;
+    private static final long DEFERRED_STARTUP_TIMEOUT_MS = 20000L;
     private static final String TAG = "TestRule";
+    private static final Tracker sDisabledTracker = new TestTracker();
 
     private final EmbeddedTestServerRule mTestServerRule = new EmbeddedTestServerRule();
+
+    // Whether the test method opted out of disabling startup promos.
+    private boolean mKeepStartupPromosEnabled;
+    // Whether this rule appended DISABLE_STARTUP_PROMOS and needs to remove it in after().
+    private boolean mAddedDisableStartupPromosSwitch;
 
     protected ChromeActivityTestRule(Class<T> activityClass) {
         super(activityClass);
@@ -103,6 +112,16 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
 
     @Override
     public Statement apply(final Statement base, Description description) {
+        // Besides cancelling annotation-added flags, @CommandLineFlags.Remove of
+        // DISABLE_STARTUP_PROMOS on the test method opts out of the default added by this rule.
+        // @CommandLineFlags.Remove only applies to methods, so this has no effect when the rule is
+        // used as a @ClassRule.
+        CommandLineFlags.Remove removeFlags =
+                description.getAnnotation(CommandLineFlags.Remove.class);
+        mKeepStartupPromosEnabled =
+                removeFlags != null
+                        && Arrays.asList(removeFlags.value())
+                                .contains(ChromeSwitches.DISABLE_STARTUP_PROMOS);
         Statement testServerStatement = mTestServerRule.apply(base, description);
         return super.apply(testServerStatement, description);
     }
@@ -113,6 +132,7 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
 
         disableOfflineIndicator();
         disableIph();
+        disableStartupPromos();
         slowDownPulseDrawableAnimations();
     }
 
@@ -130,19 +150,23 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
         // Disable IPH to prevent it from interfering with the tests.
         Log.w(
                 TAG,
-                "A mock Tracker is set in ChromeActivityTestRule. This will"
+                "A fake Tracker is set in ChromeActivityTestRule. This will"
                         + " prevent any IPH from showing. See crbug.com/342240475.");
-        Tracker tracker = Mockito.mock(Tracker.class);
-        when(tracker.shouldTriggerHelpUi(anyString())).thenReturn(false);
-        doAnswer(
-                        invocation -> {
-                            invocation.<Callback<Boolean>>getArgument(0).onResult(true);
-                            return null;
-                        })
-                .when(tracker)
-                .addOnInitializedCallback(any());
-        TrackerFactory.setTrackerForTests(tracker);
-        ResettersForTesting.register(() -> Mockito.reset(tracker));
+        TrackerFactory.setTrackerForTests(sDisabledTracker);
+    }
+
+    private void disableStartupPromos() {
+        // Startup promos (e.g. sign-in, default browser, Glic, enterprise disclaimer) can show on
+        // top of the UI under test and cause flakiness. Tests that need them can opt out with
+        // @CommandLineFlags.Remove(ChromeSwitches.DISABLE_STARTUP_PROMOS).
+        //
+        // When the Activity is reused across batched tests, the switch is absent between after()
+        // and the next before(), so promos evaluated in that window are not suppressed.
+        if (mKeepStartupPromosEnabled) return;
+        CommandLine commandLine = CommandLine.getInstance();
+        if (commandLine.hasSwitch(ChromeSwitches.DISABLE_STARTUP_PROMOS)) return;
+        commandLine.appendSwitch(ChromeSwitches.DISABLE_STARTUP_PROMOS);
+        mAddedDisableStartupPromosSwitch = true;
     }
 
     private void slowDownPulseDrawableAnimations() {
@@ -164,13 +188,44 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
 
     @Override
     protected void after() {
-        super.after();
-        // Activity is finish()'ed in super.after(), and CCT activities sometimes trigger creation
-        // of spare tabs in their onDestroy() (https://crrev.com/c/5597549).
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    WarmupManager.getInstance().destroySpareTab();
-                });
+        try {
+            hideBottomSheets();
+            super.after();
+            // Activity is finish()'ed in super.after(), and CCT activities sometimes trigger
+            // creation of spare tabs in their onDestroy() (https://crrev.com/c/5597549).
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        WarmupManager.getInstance().destroySpareTab();
+                    });
+        } finally {
+            // Switches appended directly (not via annotations) are not reset by CommandLineFlags
+            // between tests, so remove it here to not leak into later tests in the same process.
+            if (mAddedDisableStartupPromosSwitch) {
+                CommandLine.getInstance().removeSwitch(ChromeSwitches.DISABLE_STARTUP_PROMOS);
+                mAddedDisableStartupPromosSwitch = false;
+            }
+        }
+    }
+
+    private void hideBottomSheets() {
+        // Hide any open bottom sheet (and clear queued ones) so their observers fire and tear
+        // down attached mediators (e.g. AccountPickerBottomSheetCoordinator). Otherwise those
+        // observers stay registered with process-wide singletons (e.g. AccountManagerFacade) and
+        // leak the destroyed Activity. This must run before super.after() finishes the Activity.
+        T activity = getActivity();
+        if (activity != null) {
+            WindowAndroid windowAndroid = activity.getWindowAndroid();
+            if (windowAndroid != null) {
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            BottomSheetController controller =
+                                    BottomSheetControllerProvider.from(windowAndroid);
+                            if (controller instanceof ManagedBottomSheetController managed) {
+                                managed.clearRequestsAndHide();
+                            }
+                        });
+            }
+        }
     }
 
     /** Return the timeout limit for Chrome activty start in tests */
@@ -251,10 +306,10 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
         if (tab != null
                 && UrlUtilities.isNtpUrl(ChromeTabUtils.getUrlStringOnUiThread(tab))
                 && !activity.isInOverviewMode()) {
-            NewTabPageTestUtils.waitForNtpLoaded(tab);
+            ChromeTabUtils.waitForNtpLoaded(tab);
         }
 
-        assertTrue(waitForDeferredStartup(activity));
+        assertTrue("Deferred startup never completed", waitForDeferredStartup(activity));
 
         assertNotNull(tab);
         assertNotNull(tab.getView());
@@ -267,10 +322,12 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
     public static boolean waitForDeferredStartup(ChromeActivity activity) {
         CriteriaHelper.pollUiThread(
                 activity::deferredStartupPostedForTesting,
-                20000L,
+                DEFERRED_STARTUP_TIMEOUT_MS,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+        // CriteriaHelper scales timeouts internally; waitForDeferredStartupCompleteForTesting does
+        // not.
         return DeferredStartupHandler.waitForDeferredStartupCompleteForTesting(
-                ScalableTimeout.scaleTimeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL));
+                ScalableTimeout.scaleTimeout(DEFERRED_STARTUP_TIMEOUT_MS));
     }
 
     @Override
@@ -355,7 +412,7 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
      */
     public LoadUrlResult loadUrlInTab(String url, int pageTransition, Tab tab, long secondsToWait) {
         assertNotNull("Cannot load the URL in a null tab", tab);
-        AtomicReference<LoadUrlResult> result = new AtomicReference();
+        AtomicReference<LoadUrlResult> result = new AtomicReference<>();
 
         ChromeTabUtils.waitForTabPageLoaded(
                 tab,
@@ -461,20 +518,6 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
                 });
     }
 
-    /** Returns the infobars being displayed by the current tab, or null if they don't exist. */
-    public List<InfoBar> getInfoBars() {
-        return ThreadUtils.runOnUiThreadBlocking(
-                new Callable<>() {
-                    @Override
-                    public List<InfoBar> call() {
-                        Tab currentTab = getActivityTab();
-                        assertNotNull(currentTab);
-                        assertNotNull(InfoBarContainer.get(currentTab));
-                        return InfoBarContainer.get(currentTab).getInfoBarsForTesting();
-                    }
-                });
-    }
-
     /**
      * Executes the given snippet of JavaScript code within the current tab. Returns the result of
      * its execution in JSON format.
@@ -500,15 +543,6 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
      */
     public void assertWaitForPageScaleFactorMatch(float expectedScale) {
         ChromeApplicationTestUtils.assertWaitForPageScaleFactorMatch(getActivity(), expectedScale);
-    }
-
-    /**
-     * @return {@link InfoBarContainer} of the active tab of the activity. {@code null} if there is
-     *     no tab for the activity or infobar is available.
-     */
-    public InfoBarContainer getInfoBarContainer() {
-        return ThreadUtils.runOnUiThreadBlocking(
-                () -> getActivityTab() != null ? InfoBarContainer.get(getActivityTab()) : null);
     }
 
     /** Gets the ChromeActivityTestRule's EmbeddedTestServer instance if it has one. */
@@ -585,6 +619,25 @@ public class ChromeActivityTestRule<T extends ChromeActivity> extends BaseActivi
     protected void waitForFirstFrame() {
         final Coordinates coord = Coordinates.createFor(getWebContents());
         CriteriaHelper.pollUiThread(
-                coord::frameInfoUpdated, "FrameInfo has not been updated in time.");
+                () -> {
+                    // TODO(crbug.com/573354424): On Android Desktop emulators, the
+                    // ChromeLauncherActivity trampoline task's DesktopTasksTransitionHandler
+                    // transition can abort after ChromeLauncherActivity finishes, returning focus
+                    // to QuickstepLauncher and stopping ChromeTabbedActivity.
+                    if (DeviceInfo.isDesktop()) {
+                        T activity = getActivity();
+                        if (activity == null) return false;
+                        @ActivityState int state = ApplicationStatus.getStateForActivity(activity);
+                        if (state != ActivityState.RESUMED) {
+                            ApiCompatibilityUtils.moveTaskToFront(
+                                    activity, activity.getTaskId(), 0);
+                            return false;
+                        }
+                    }
+                    return coord.frameInfoUpdated();
+                },
+                "FrameInfo has not been updated in time.",
+                10000L,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
     }
 }

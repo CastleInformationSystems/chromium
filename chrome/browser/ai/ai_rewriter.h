@@ -12,6 +12,7 @@
 #include "base/containers/flat_set.h"
 #include "chrome/browser/ai/ai_context_bound_object.h"
 #include "chrome/browser/ai/ai_on_device_session.h"
+#include "components/optimization_guide/core/model_execution/multimodal_message.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/proto/features/writing_assistance_api.pb.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -39,6 +40,9 @@ class AIRewriter : public AIContextBoundObject,
   static std::unique_ptr<optimization_guide::proto::WritingAssistanceApiOptions>
   ToProtoOptions(const blink::mojom::AIRewriterCreateOptionsPtr& options);
 
+  static optimization_guide::MultimodalMessage ToInitialRequest(
+      const blink::mojom::AIRewriterCreateOptionsPtr& options);
+
   // Returns a set of BCP 47 base language codes that are supported and enabled,
   // or nullopt if all languages are enabled (e.g. via local flags).
   static std::optional<base::flat_set<std::string>>
@@ -58,13 +62,11 @@ class AIRewriter : public AIContextBoundObject,
   void SetPriority(on_device_model::mojom::Priority priority) override;
 
  private:
-  void DidGetExecutionInputSizeForRewrite(
+  // Checks the total input size (prefilled input context plus execution input)
+  // against the input quota before executing `request`.
+  void DidGetInputSizeForRewrite(
       mojo::RemoteSetElementId responder_id,
       const optimization_guide::proto::WritingAssistanceApiRequest& request,
-      std::optional<uint32_t> result);
-
-  void DidGetExecutionInputSizeInTokensForMeasure(
-      MeasureUsageCallback callback,
       std::optional<uint32_t> result);
 
   void ModelExecutionCallback(

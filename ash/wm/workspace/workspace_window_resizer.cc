@@ -467,15 +467,16 @@ WorkspaceWindowResizer::SnapType GetSnapType(
   }
 }
 
-// If |maximize| is true, this is an animation to maximized bounds and an
-// animation from maximized bounds otherwise. This is used to determine which
-// metric to record.
-void CrossFadeAnimation(aura::Window* window,
-                        const gfx::Rect& target_bounds,
-                        bool maximize) {
-  CrossFadeAnimationAnimateNewLayerOnly(
-      window, target_bounds, kCrossFadeDuration, gfx::Tween::LINEAR,
-      maximize ? kDragMaximizeSmoothness : kDragUnmaximizeSmoothness);
+// Returns cross-fade animation parameters (animating only the new layer) for
+// dragging to maximized bounds when `maximize` is true, or from maximized
+// bounds otherwise. `maximize` determines which smoothness metric to record.
+BoundsChangeAnimationParams GetCrossFadeAnimationParams(bool maximize) {
+  return {
+      .type = BoundsChangeAnimationParams::Type::kCrossFadeAnimateNewLayerOnly,
+      .duration = kCrossFadeDuration,
+      .tween_type = gfx::Tween::LINEAR,
+      .histogram_name =
+          maximize ? kDragMaximizeSmoothness : kDragUnmaximizeSmoothness};
 }
 
 bool IsTransitionFromTopToMaximize(WorkspaceWindowResizer::SnapType from_type,
@@ -532,7 +533,12 @@ std::unique_ptr<WindowResizer> CreateWindowResizer(
       window_state->CreateDragDetails(point_in_parent, window_component,
                                       source);
       MaybeRecordResizeHandleUsage(window, point_in_parent);
-      return std::make_unique<PipWindowResizer>(window_state, for_pinch);
+      auto pip_resizer =
+          std::make_unique<PipWindowResizer>(window_state, for_pinch);
+      // Wrap PipWindowResizer with DragWindowResizer to allow it to cross
+      // display boundaries.
+      return std::make_unique<DragWindowResizer>(std::move(pip_resizer),
+                                                 window_state);
     } else {
       return nullptr;
     }
@@ -708,6 +714,7 @@ void WorkspaceWindowResizer::Drag(const gfx::PointF& location_in_parent,
   AdjustBoundsForMainWindow(sticky_size, &bounds);
 
   if (bounds != GetTarget()->bounds()) {
+    WindowResizer::ScopedDeleteBlocker blocker(this);
     if (!did_move_or_resize_) {
       if (!details().restore_bounds_in_parent.IsEmpty()) {
         window_state()->ClearRestoreBounds();
@@ -716,22 +723,9 @@ void WorkspaceWindowResizer::Drag(const gfx::PointF& location_in_parent,
             // Update the maximized window so that it looks like it has been
             // restored (i.e. update the caption buttons and height of the
             // browser frame).
-
-            // TODO(http://crbug.com/1200599): Speculative, remove if not fixed.
-            // Change window property kFrameRestoreLookKey or window bounds may
-            // cause the window being destroyed during the drag and return early
-            // if that's the case.
-            base::WeakPtr<WorkspaceWindowResizer> resizer(
-                weak_ptr_factory_.GetWeakPtr());
             window_state()->window()->SetProperty(kFrameRestoreLookKey, true);
-            if (!resizer) {
-              return;
-            }
-            CrossFadeAnimation(window_state()->window(), bounds,
-                               /*maximize=*/false);
-            if (!resizer) {
-              return;
-            }
+            window_state()->SetBoundsDirectAnimated(
+                bounds, GetCrossFadeAnimationParams(/*maximize=*/false));
 
             base::RecordAction(
                 base::UserMetricsAction("WindowDrag_Unmaximize"));
@@ -746,14 +740,10 @@ void WorkspaceWindowResizer::Drag(const gfx::PointF& location_in_parent,
   }
 
   if (!attached_windows_.empty()) {
+    WindowResizer::ScopedDeleteBlocker blocker(this);
     LayoutAttachedWindows(&bounds);
   }
   if (aura::Window* window = GetTarget(); bounds != window->bounds()) {
-    // SetBounds needs to be called to update the layout which affects where the
-    // phantom window is drawn. Keep track if the window was destroyed during
-    // the drag and quit early if so.
-    base::WeakPtr<WorkspaceWindowResizer> resizer(
-        weak_ptr_factory_.GetWeakPtr());
     // If a window is snapped, then starts drag to unsnap, at this point its
     // state type hasn't been updated yet. Suppress from force updating the snap
     // ratio which would be using the restore or normal bounds.
@@ -761,7 +751,10 @@ void WorkspaceWindowResizer::Drag(const gfx::PointF& location_in_parent,
     window_state->set_can_update_snap_ratio(false);
     SetBoundsDuringResize(bounds);
     window_state->set_can_update_snap_ratio(true);
-    if (!resizer) {
+    // The bounds change may have ended the drag, e.g. when the client
+    // transfers capture or the dragged tab(s) get attached to another browser
+    // window. Skip the snap and phantom window logic in that case.
+    if (IsDragCompleted()) {
       return;
     }
   }
@@ -826,7 +819,7 @@ void WorkspaceWindowResizer::Drag(const gfx::PointF& location_in_parent,
             FROM_HERE,
             snap_type != SnapType::kMaximize ? kDwellLongTime : kDwellTime,
             base::BindOnce(&WorkspaceWindowResizer::UpdateSnapPhantomWindow,
-                           weak_ptr_factory_.GetWeakPtr(), SnapType::kMaximize,
+                           base::Unretained(this), SnapType::kMaximize,
                            display));
         // Cancel maximization if drag passed threshold.
         // Window can still be maximized in next dwell cycle if stays at top of
@@ -922,9 +915,9 @@ void WorkspaceWindowResizer::CompleteDrag() {
         // window is still maximized, telling window state to maximize will be a
         // no-op, so reset the bounds manually here.
         if (window_state()->IsMaximized()) {
-          CrossFadeAnimation(
-              window, screen_util::GetMaximizedWindowBoundsInParent(window),
-              /*maximize=*/true);
+          window_state()->SetBoundsDirectAnimated(
+              screen_util::GetMaximizedWindowBoundsInParent(window),
+              GetCrossFadeAnimationParams(/*maximize=*/true));
         }
 
         window_state()->TrackDragToMaximizeBehavior();
@@ -1017,16 +1010,22 @@ void WorkspaceWindowResizer::RevertDrag() {
     return;
   }
 
-  ResetFrameRestoreLookKey(window_state());
-  GetTarget()->SetBounds(details().initial_bounds_in_parent);
-  if (!details().restore_bounds_in_parent.IsEmpty()) {
-    window_state()->SetRestoreBoundsInParent(
-        details().restore_bounds_in_parent);
+  if (!GetTarget()->is_destroying()) {
+    ResetFrameRestoreLookKey(window_state());
+    GetTarget()->SetBounds(details().initial_bounds_in_parent);
+    if (!details().restore_bounds_in_parent.IsEmpty()) {
+      window_state()->SetRestoreBoundsInParent(
+          details().restore_bounds_in_parent);
+    }
   }
 
   if (details().window_component == HTRIGHT) {
     int last_x = details().initial_bounds_in_parent.right();
     for (size_t i = 0; i < attached_windows_.size(); ++i) {
+      if (attached_windows_[i]->is_destroying()) {
+        continue;
+      }
+
       gfx::Rect bounds(attached_windows_[i]->bounds());
       bounds.set_x(last_x);
       bounds.set_width(initial_size_[i]);
@@ -1036,6 +1035,9 @@ void WorkspaceWindowResizer::RevertDrag() {
   } else {
     int last_y = details().initial_bounds_in_parent.bottom();
     for (size_t i = 0; i < attached_windows_.size(); ++i) {
+      if (attached_windows_[i]->is_destroying()) {
+        continue;
+      }
       gfx::Rect bounds(attached_windows_[i]->bounds());
       bounds.set_y(last_y);
       bounds.set_height(initial_size_[i]);
@@ -1213,6 +1215,11 @@ void WorkspaceWindowResizer::LayoutAttachedWindows(gfx::Rect* bounds) {
     bounds->set_height(bounds->height() + leftovers);
   }
 
+  // An Window Observer should not delete |this| when SetBounds() is called
+  // (via OnWindowPropertyChanged, OnWindowVisibilityChanged, etc.), so make
+  // sure |this| is valid throughout the loop to prevent a UAF when accessing
+  // `attached_windows_`.
+  WindowResizer::ScopedDeleteBlocker blocker(this);
   DCHECK_EQ(attached_windows_.size(), sizes.size());
   int last = PrimaryAxisCoordinate(bounds->right(), bounds->bottom());
   for (size_t i = 0; i < attached_windows_.size(); ++i) {
@@ -1676,12 +1683,23 @@ void WorkspaceWindowResizer::RestackWindows() {
     map[index] = attached_window;
   }
 
+  aura::WindowTracker tracker;
+  for (const auto& pair : map) {
+    tracker.Add(pair.second);
+  }
+
+  // StackChildAtTop and StackChildBelow have the potential to synchronously
+  // free |this| which could cause a UAF in the following iteration.
+  WindowResizer::ScopedDeleteBlocker blocker(this);
+
   // Reorder the windows starting at the topmost.
   parent->StackChildAtTop(map.rbegin()->second);
+
   for (auto i = map.rbegin(); i != map.rend();) {
     aura::Window* window = i->second;
     ++i;
-    if (i != map.rend()) {
+    if (i != map.rend() && tracker.Contains(window) &&
+        tracker.Contains(i->second)) {
       parent->StackChildBelow(i->second, window);
     }
   }

@@ -11,8 +11,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -37,7 +35,6 @@ import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
 import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
@@ -48,10 +45,7 @@ import java.util.Set;
 
 /** Test relating to {@link HistorySyncPromoCoordinator} */
 @RunWith(BaseRobolectricTestRunner.class)
-@EnableFeatures({
-    SigninFeatures.ENABLE_SEAMLESS_SIGNIN,
-    SigninFeatures.ENABLE_ACTIVITYLESS_SIGNIN_ALL_ENTRY_POINT
-})
+@EnableFeatures(SigninFeatures.ENABLE_ACTIVITYLESS_SIGNIN_ALL_ENTRY_POINT)
 public class HistorySyncPromoCoordinatorUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private Runnable mOnModuleClickedCallback;
@@ -90,7 +84,6 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetCardImage_SetupList() {
         when(mSetupListManager.isSetupListModule(ModuleType.HISTORY_SYNC_PROMO)).thenReturn(true);
         assertEquals(
@@ -99,7 +92,6 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetCardImage_Default() {
         when(mSetupListManager.isSetupListModule(ModuleType.HISTORY_SYNC_PROMO)).thenReturn(false);
         assertEquals(
@@ -107,7 +99,6 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testSyncStateChanged_SetupList_MarksCompleteOnly() {
         when(mSetupListManager.isSetupListModule(ModuleType.HISTORY_SYNC_PROMO)).thenReturn(true);
         when(mSyncService.getSelectedTypes())
@@ -123,7 +114,6 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testSyncStateChanged_Default_RemovesModule() {
         when(mSetupListManager.isSetupListModule(ModuleType.HISTORY_SYNC_PROMO)).thenReturn(false);
         when(mSyncService.getSelectedTypes())
@@ -139,17 +129,14 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testCardRemovedOnSignout() {
         mHistorySyncPromoCoordinator.onPrimaryAccountChanged(
-                new PrimaryAccountChangeEvent(
-                        PrimaryAccountChangeEvent.Type.CLEARED, ConsentLevel.SIGNIN));
+                new PrimaryAccountChangeEvent(PrimaryAccountChangeEvent.Type.CLEARED));
 
         verify(mRemoveModuleCallback).run();
     }
 
     @Test
-    @SmallTest
     public void testCardRemovedOnWhenHistorySyncUpdated() {
         when(mSyncService.getSelectedTypes())
                 .thenReturn(Set.of(UserSelectableType.HISTORY, UserSelectableType.TABS));
@@ -160,7 +147,6 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testCardNotRemovedOnWhenOtherSyncTypeUpdated() {
         when(mSyncService.getSelectedTypes()).thenReturn(Set.of(UserSelectableType.BOOKMARKS));
 
@@ -170,11 +156,7 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
-    @DisableFeatures({
-        SigninFeatures.ENABLE_SEAMLESS_SIGNIN,
-        SigninFeatures.ENABLE_ACTIVITYLESS_SIGNIN_ALL_ENTRY_POINT
-    })
+    @DisableFeatures(SigninFeatures.ENABLE_ACTIVITYLESS_SIGNIN_ALL_ENTRY_POINT)
     public void testOnCardClicked_legacy() {
         mHistorySyncPromoCoordinator.onCardClicked();
 
@@ -184,7 +166,6 @@ public class HistorySyncPromoCoordinatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testOnCardClicked() {
         mHistorySyncPromoCoordinator.onCardClicked();
 

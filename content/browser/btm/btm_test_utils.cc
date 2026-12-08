@@ -29,6 +29,7 @@
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom-shared.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace content {
 
@@ -41,8 +42,8 @@ void CloseTab(WebContents* web_contents) {
 base::expected<WebContents*, std::string> OpenInNewTab(
     WebContents* original_tab,
     const GURL& url) {
-  OpenedWindowObserver tab_observer(original_tab,
-                                    WindowOpenDisposition::NEW_FOREGROUND_TAB);
+  OpenedWindowObserver tab_observer(
+      original_tab, ui::mojom::WindowOpenDisposition::kNewForegroundTab);
   if (!ExecJs(original_tab, JsReplace("window.open($1, '_blank');", url))) {
     return base::unexpected("window.open failed");
   }
@@ -362,7 +363,7 @@ ScopedInitBtmFeature::ScopedInitBtmFeature(bool enable,
 
 OpenedWindowObserver::OpenedWindowObserver(
     WebContents* web_contents,
-    WindowOpenDisposition open_disposition)
+    ui::mojom::WindowOpenDisposition open_disposition)
     : WebContentsObserver(web_contents), open_disposition_(open_disposition) {}
 
 void OpenedWindowObserver::DidOpenRequestedURL(
@@ -370,7 +371,7 @@ void OpenedWindowObserver::DidOpenRequestedURL(
     RenderFrameHost* source_render_frame_host,
     const GURL& url,
     const Referrer& referrer,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     ui::PageTransition transition,
     bool started_from_context_menu,
     bool renderer_initiated) {
@@ -413,29 +414,6 @@ bool TpcBlockingBrowserClient::IsFullCookieAccessAllowed(
                                    storage_key.ToCookiePartitionKey());
 }
 
-void TpcBlockingBrowserClient::GrantCookieAccessDueToHeuristic(
-    BrowserContext* browser_context,
-    const net::SchemefulSite& top_frame_site,
-    const net::SchemefulSite& accessing_site,
-    base::TimeDelta ttl,
-    bool ignore_schemes) {
-  ContentSettingsPattern primary_pattern =
-      ContentSettingsPattern::FromURLToSchemefulSitePattern(
-          accessing_site.GetURL());
-  ContentSettingsPattern secondary_pattern =
-      ContentSettingsPattern::FromURLToSchemefulSitePattern(
-          top_frame_site.GetURL());
-  if (ignore_schemes) {
-    primary_pattern =
-        ContentSettingsPattern::ToHostOnlyPattern(primary_pattern);
-    secondary_pattern =
-        ContentSettingsPattern::ToHostOnlyPattern(secondary_pattern);
-  }
-  tpc_content_settings_.SetValue(primary_pattern, secondary_pattern,
-                                 base::Value(CONTENT_SETTING_ALLOW),
-                                 /*metadata=*/{});
-}
-
 bool TpcBlockingBrowserClient::AreThirdPartyCookiesGenerallyAllowed(
     BrowserContext* browser_context,
     WebContents* web_contents) {
@@ -468,20 +446,22 @@ void TpcBlockingBrowserClient::BlockThirdPartyCookiesOnSite(const GURL& url) {
       base::Value(CONTENT_SETTING_BLOCK), /*metadata=*/{});
 }
 
-void TpcBlockingBrowserClient::BlockThirdPartyCookies(
+void TpcBlockingBrowserClient::SetThirdPartyCookieAccess(
     const GURL& url,
-    const GURL& first_party_url) {
+    const GURL& first_party_url,
+    ContentSetting setting) {
   tpc_content_settings_.SetValue(
       ContentSettingsPattern::FromURLToSchemefulSitePattern(url),
       ContentSettingsPattern::FromURLToSchemefulSitePattern(first_party_url),
-      base::Value(CONTENT_SETTING_BLOCK), /*metadata=*/{});
+      base::Value(setting), /*metadata=*/{});
 }
 
 // Overrides for content_settings::CookieSettingsBase
 
 bool TpcBlockingBrowserClient::ShouldIgnoreSameSiteRestrictions(
     const GURL& url,
-    const net::SiteForCookies& site_for_cookies) const {
+    const net::SiteForCookies& site_for_cookies,
+    const url::Origin& top_level_origin) const {
   return false;
 }
 
@@ -522,10 +502,6 @@ bool TpcBlockingBrowserClient::ShouldBlockThirdPartyCookies(
     base::optional_ref<const url::Origin> top_frame_origin,
     net::CookieSettingOverrides overrides) const {
   return block_3pcs_;
-}
-
-bool TpcBlockingBrowserClient::MitigationsEnabledFor3pcd() const {
-  return false;
 }
 
 bool TpcBlockingBrowserClient::IsThirdPartyCookiesAllowedScheme(

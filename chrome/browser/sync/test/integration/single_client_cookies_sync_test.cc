@@ -62,6 +62,8 @@ class CookiePresenceChecker : public SingleClientStatusChangeChecker {
   }
 
   bool IsExitConditionSatisfied(std::ostream* os) override {
+    *os << "Waiting for cookie key " << *storage_key_
+        << " to be present in bridge storage.";
     return IsKeyPresentInBridgeStorage();
   }
 
@@ -71,11 +73,11 @@ class CookiePresenceChecker : public SingleClientStatusChangeChecker {
   base::WeakPtrFactory<CookiePresenceChecker> weak_factory_{this};
 };
 
-class SingleClientCookiesSyncTest : public SyncTest {
+class SingleClientCookiesSyncTest
+    : public SyncTest,
+      public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientCookiesSyncTest() : SyncTest(SINGLE_CLIENT) {
-    features_.InitAndEnableFeature(ash::features::kFloatingSso);
-  }
+  SingleClientCookiesSyncTest() : SyncTest(SINGLE_CLIENT) {}
 
   SingleClientCookiesSyncTest(const SingleClientCookiesSyncTest&) = delete;
   SingleClientCookiesSyncTest& operator=(const SingleClientCookiesSyncTest&) =
@@ -96,9 +98,8 @@ class SingleClientCookiesSyncTest : public SyncTest {
     SyncTest::SetUpInProcessBrowserTestFixture();
   }
 
-  // This test suite is ChromeOS specific, where there's only Sync-the-feature.
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
-    return SetupSyncMode::kSyncTheFeature;
+    return GetParam();
   }
 
   void SetFloatingSsoEnabledPolicy(bool policy_value) {
@@ -152,11 +153,20 @@ class SingleClientCookiesSyncTest : public SyncTest {
   }
 
  private:
-  base::test::ScopedFeatureList features_;
+  base::test::ScopedFeatureList features_{ash::features::kFloatingSso};
   testing::NiceMock<policy::MockConfigurationPolicyProvider> policy_provider_;
 };
 
-IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest, DownloadAndDelete) {
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SingleClientCookiesSyncTest,
+    // TODO(crbug.com/509847617): Use GetSyncTestModes() when the sync
+    // integration tests get parameterized on ChromeOS.
+    testing::Values(SyncTest::SetupSyncMode::kSyncTransportOnly,
+                    SyncTest::SetupSyncMode::kSyncTheFeature),
+    testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(SingleClientCookiesSyncTest, DownloadAndDelete) {
   sync_pb::CookieSpecifics remote_cookie =
       CreatePredefinedCookieSpecificsForTest(
           0, /*creation_time=*/base::Time::Now(), /*persistent=*/true);
@@ -177,7 +187,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest, DownloadAndDelete) {
   EXPECT_TRUE(ServerCountMatchStatusChecker(syncer::COOKIES, 0).Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientCookiesSyncTest,
                        PRE_DownloadOnExistingClient) {
   // Enable Sync in the browser under test - this allows the next test to check
   // the behavior of a client which already used Sync in the past.
@@ -186,7 +196,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest,
 }
 
 // Test that the client which used Sync in the past receives an update.
-IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest, DownloadOnExistingClient) {
+IN_PROC_BROWSER_TEST_P(SingleClientCookiesSyncTest, DownloadOnExistingClient) {
   sync_pb::CookieSpecifics remote_cookie =
       CreatePredefinedCookieSpecificsForTest(
           0, /*creation_time=*/base::Time::Now(), /*persistent=*/true);
@@ -200,7 +210,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest, DownloadOnExistingClient) {
                   .Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest, Upload) {
+IN_PROC_BROWSER_TEST_P(SingleClientCookiesSyncTest, Upload) {
   ASSERT_TRUE(SetupSync());
   ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::COOKIES));
 
@@ -217,7 +227,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest, Upload) {
   EXPECT_TRUE(ServerCountMatchStatusChecker(syncer::COOKIES, 1).Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientCookiesSyncTest, FloatingSsoPolicyDisabled) {
+IN_PROC_BROWSER_TEST_P(SingleClientCookiesSyncTest, FloatingSsoPolicyDisabled) {
   ASSERT_TRUE(SetupSync());
   ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::COOKIES));
 

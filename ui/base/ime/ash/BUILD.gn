@@ -61,6 +61,7 @@ component("ash") {
   defines = [ "IS_UI_BASE_IME_ASH_IMPL" ]
 
   public_deps = [
+    "//base/i18n:language_tag",
     "//third_party/abseil-cpp:absl",
     "//ui/base/ime",
     "//url",
@@ -75,7 +76,6 @@ component("ash") {
     "//chromeos/ash/services/ime/public/mojom",
     "//services/metrics/public/cpp:ukm_builders",
     "//third_party/icu",
-    "//ui/base",
     "//ui/base",
     "//ui/chromeos/strings",
     "//ui/events:dom_keycode_converter",

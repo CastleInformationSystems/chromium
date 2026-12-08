@@ -25,6 +25,7 @@ using testing::Ne;
 using testing::NotNull;
 using testing::Pointee;
 using testing::Return;
+using testing::UnorderedElementsAre;
 
 namespace sync_sessions {
 
@@ -35,8 +36,8 @@ const char kSessionName[] = "sessionname";
 // Monday, September 2, 2024 13:31:31 GMT+2.
 const base::Time kSessionStartTime =
     base::Time::FromSecondsSinceUnixEpoch(1725283891);
-const sync_pb::SyncEnums::DeviceType kDeviceType =
-    sync_pb::SyncEnums_DeviceType_TYPE_PHONE;
+const syncer::DeviceInfo::DeviceType kDeviceType =
+    syncer::DeviceInfo::DeviceType::kPhone;
 const syncer::DeviceInfo::FormFactor kFormFactor =
     syncer::DeviceInfo::FormFactor::kPhone;
 const char kTag[] = "tag";
@@ -149,6 +150,7 @@ class SyncedSessionTrackerTest : public testing::Test {
       is_tab_node_unsynced_cb_;
   SyncedSessionTracker tracker_;
 };
+
 
 TEST_F(SyncedSessionTrackerTest, GetSession) {
   SyncedSession* session1 = tracker_.GetSession(kTag);
@@ -319,7 +321,7 @@ TEST_F(SyncedSessionTrackerTest, Complex) {
   ASSERT_EQ(2U, tracker_.num_synced_sessions());
   SyncedSession* session3 = tracker_.GetSession(kTag3);
   session3->SetDeviceTypeAndFormFactor(
-      sync_pb::SyncEnums_DeviceType_TYPE_LINUX,
+      syncer::DeviceInfo::DeviceType::kLinux,
       syncer::DeviceInfo::FormFactor::kDesktop);
   ASSERT_EQ(3U, tracker_.num_synced_sessions());
 
@@ -346,7 +348,6 @@ TEST_F(SyncedSessionTrackerTest, Complex) {
   ASSERT_EQ(0U, windows.size());
 
   // The sessions don't have valid tabs, lookup should not succeed.
-  std::vector<const SyncedSession*> sessions;
   EXPECT_THAT(
       tracker_.LookupAllForeignSessions(SyncedSessionTracker::PRESENTABLE),
       IsEmpty());
@@ -478,7 +479,6 @@ TEST_F(SyncedSessionTrackerTest, SessionTracking) {
 TEST_F(SyncedSessionTrackerTest, DeleteForeignTab) {
   int tab_node_id_1 = 1;
   int tab_node_id_2 = 2;
-  std::set<int> result;
 
   tracker_.OnTabNodeSeen(kTag, tab_node_id_1, kTab1);
   tracker_.OnTabNodeSeen(kTag, tab_node_id_2, kTab2);
@@ -836,6 +836,32 @@ TEST_F(SyncedSessionTrackerTest, UpdateTrackerWithHeader) {
   EXPECT_THAT(tracker_.LookupSessionTab(kTag, kTab2), NotNull());
 }
 
+// Verifies that `UpdateTrackerWithSpecifics()` overrides the raw session client
+// name with the preferred display name from `DeviceInfo` when available.
+TEST_F(SyncedSessionTrackerTest, UpdateTrackerWithHeader_PreferredDeviceName) {
+  constexpr char kOriginalClientName[] = "XPS 13";
+  constexpr char kDeviceInfoClientName[] = "Dell Computer";
+
+  // By default (no `DeviceInfo` name available), `UpdateTrackerWithSpecifics()`
+  // should use the raw `client_name`.
+  sync_pb::SessionSpecifics header;
+  header.set_session_tag(kTag);
+  header.mutable_header()->set_client_name(kOriginalClientName);
+  UpdateTrackerWithSpecifics(header, base::Time::Now(), &tracker_);
+
+  EXPECT_THAT(tracker_.LookupSession(kTag),
+              MatchesSyncedSession(kTag, kOriginalClientName, _));
+
+  // Configure the client to return a preferred display name from `DeviceInfo`.
+  ON_CALL(sessions_client_, GetSessionDisplayNameFromDeviceInfo(kTag))
+      .WillByDefault(Return(kDeviceInfoClientName));
+
+  // Trigger the update again. The session should now use the preferred name.
+  UpdateTrackerWithSpecifics(header, base::Time::Now(), &tracker_);
+  EXPECT_THAT(tracker_.LookupSession(kTag),
+              MatchesSyncedSession(kTag, kDeviceInfoClientName, _));
+}
+
 TEST_F(SyncedSessionTrackerTest, UpdateTrackerWithIdenticalHeader) {
   sync_pb::SessionSpecifics header;
   header.set_session_tag(kTag);
@@ -991,7 +1017,7 @@ TEST_F(SyncedSessionTrackerTest, UpdateTrackerWithTwoTabsSameId) {
   EXPECT_THAT(tracker_.LookupSession(kTag),
               MatchesSyncedSession(kTag, /*window_id_to_tabs*/ {}));
   EXPECT_THAT(tracker_.LookupTabNodeIds(kTag),
-              ElementsAre(kTabNode1, kTabNode2));
+              UnorderedElementsAre(kTabNode1, kTabNode2));
 
   const sessions::SessionTab* tracked_tab =
       tracker_.LookupSessionTab(kTag, kTab1);

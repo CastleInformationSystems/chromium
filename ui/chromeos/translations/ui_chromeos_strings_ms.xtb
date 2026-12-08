@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Dokumen Word</translation>
 <translation id="1056775291175587022">0 rangkaian</translation>
 <translation id="1056898198331236512">Amaran</translation>
-<translation id="1060368002126861100">Untuk membuka fail dengan <ph name="APP_NAME" />, alihkan fail itu ke folder fail Windows dahulu.</translation>
 <translation id="1062407476771304334">Gantikan</translation>
 <translation id="1119383441774809183">Tunjukkan mesej teks</translation>
 <translation id="1119447706177454957">Ralat dalaman</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Nama pelayan automatik</translation>
 <translation id="1210831758834677569">Lao</translation>
 <translation id="1221555006497674479">Storan rendah <ph name="REMAINING_PERCENTAGE" />% berbaki daripada <ph name="TOTAL_SPACE" /> storan drive kongsi anda.</translation>
+<translation id="1239594683407221485">Teroka kandungan peranti dalam apl Fail.</translation>
 <translation id="1243314992276662751">Muat naik</translation>
 <translation id="1249250836236328755">Genre</translation>
 <translation id="1254593899333212300">Sambungan Internet Langsung</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Tidak dapat dipadamkan. Item sedang digunakan.</translation>
 <translation id="1307931752636661898">Tidak dapat melihat fail Linux</translation>
 <translation id="1313405956111467313">Konfigurasi proksi automatik</translation>
+<translation id="1340527397989195812">Sandarkan media dari peranti menggunakan apl Fail.</translation>
 <translation id="134645005685694099">Peranti anda tidak memiliki ruang storan yang mencukupi untuk terus menghidupkan penyegerakan fail. Fail baharu tidak akan disegerakkan secara automatik lagi.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Fail atau direktori tidak boleh digunakan.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Tiada sijil pengguna</translation>
 <translation id="1403008701842173542">Di mana-mana</translation>
 <translation id="1404323374378969387">Norway</translation>
-<translation id="1433628812591023318">Untuk melepaskan fail dalam Parallels Desktop, fail itu mesti dialihkan ke fail Windows.</translation>
-<translation id="1435838927755162558">Kongsi folder dengan Parallels Desktop</translation>
+<translation id="1408504635543854729">Teroka kandungan peranti dalam apl Fail. Kandungan dihadkan oleh pentadbir dan tidak boleh diubah suai.</translation>
+<translation id="1412476183660741812">Himpunan Web yang Ditandatangani</translation>
 <translation id="1439919885608649279">Orang dengan bunga</translation>
 <translation id="1458457385801829801">Usir <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">Untuk pilihan peranti, pergi ke Tetapan.</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> fail tidak dapat disalin kerana fail tersebut disulitkan.</translation>
 <translation id="1471718551822868769">Slovak</translation>
 <translation id="1482884275703521657">Finland</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Semak dasar pentadbir</translation>
 <translation id="158849752021629804">Perlukan rangkaian rumah</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Memformatkan...</translation>
 <translation id="1601786938618212857">Poskod</translation>
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">Portugis dengan papan kekunci Antarabangsa AS</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Urus dalam Drive</translation>
 <translation id="2004942826429452291">Fail akan disimpan pada awan dalam Chromebook ini.</translation>
 <translation id="2009067268969781306">Memformatkan pemacu akan memadamkan semua data yang disimpan di dalamnya. Tindakan ini tidak boleh dibuat asal.</translation>
+<translation id="2018352199541442911">Maaf, peranti storan luaran anda tidak disokong pada masa ini.</translation>
 <translation id="2025955442973426285">Tigrinya</translation>
 <translation id="2029385776150020336">AS lanjutan</translation>
 <translation id="2037845485764049925">Rusia</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Rusia dengan papan kekunci YaZHert Fonetik</translation>
 <translation id="2143778271340628265">Konfigurasi proksi manual</translation>
 <translation id="2148716181193084225">Hari ini</translation>
+<translation id="2148756636027685713">Selesai memformat</translation>
 <translation id="2161573825856688200">Projek Google</translation>
 <translation id="2163152940313951844">Aksara tidak sah: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagotchi</translation>
 <translation id="2468470447085858632">Akses fail Google Drive anda luar talian dengan penyegerakan fail</translation>
 <translation id="2470939964922472929">PIN yang salah telah dimasukkan terlalu banyak kali. Untuk menyediakan PIN baharu, masukkan Kunci Penyahsekat Peribadi (PUK) 8 digit yang diberikan oleh pembawa anda.</translation>
+<translation id="249113932447298600">Maaf, peranti <ph name="DEVICE_LABEL" /> tidak disokong pada masa ini.</translation>
 <translation id="2500392669976258912">Fonetik Gujerat</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Imbas</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Anda mempunyai <ph name="RETRIES" /> percubaan lagi.</translation>
 <translation id="2663066752008346276">Burma/Myanmar dengan papan kekunci Myansan</translation>
 <translation id="2664412712123763093">Lokasi fail</translation>
+<translation id="2665919335226618153">Oh, Tidak! Terdapat ralat semasa memformat.</translation>
 <translation id="2672394942808662069">Berbilang bahasa Kanada</translation>
 <translation id="2707357721402813583">Ireland</translation>
 <translation id="2708477391501452176">BEPO Perancis</translation>
 <translation id="2719020180254996569">Rangkaian <ph name="NETWORK_INDEX" /> daripada <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, Butiran</translation>
 <translation id="2724954091494693138">Turki dengan papan kekunci F</translation>
+<translation id="2727633948226935816">Jangan ingatkan saya lagi</translation>
 <translation id="2728450421877450246">Perancis</translation>
 <translation id="2732288874651063549">Urus perkongsian <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">VNI Vietnam</translation>
-<translation id="2735623501230989521">Beri Parallels Desktop kebenaran untuk mengakses fail dalam folder <ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Anda telah menggunakan semua storan Google Workspace individu anda.</translation>
 <translation id="2771816809568414714">Keju</translation>
+<translation id="2783909841122647548">Pemasangan pakej Debian tidak disokong lagi. <ph name="BEGIN_LINK" />Ketahui lebih lanjut<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Ketahui lebih lanjut tentang sekatan ini</translation>
 <translation id="2803375539583399270">Masukkan PIN</translation>
 <translation id="2817444452774702982">Georgia</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Geografi</translation>
 <translation id="3044404008258011032">Untuk memulihkan item ini, seret item ke folder baharu di luar sampah. Folder asal "<ph name="PARENT_FOLDER_NAME" />" untuk item ini telah dipadamkan.</translation>
 <translation id="3047197340186497470">Dayi Cina</translation>
-<translation id="3067790092342515856">Fail Windows</translation>
 <translation id="3083975830683400843">Chromebit</translation>
 <translation id="3085752524577180175">Hos SOCKS</translation>
 <translation id="3091469289665833668">Romania</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">Rangkaian WEP tidak disokong</translation>
 <translation id="3295006446256079333">Kelantangan ini</translation>
 <translation id="3295357220137379386">Peranti sibuk</translation>
+<translation id="3305389145870741612">Proses memformat boleh mengambil masa beberapa saat. Sila tunggu.</translation>
 <translation id="3307875152560779385">Ukraine</translation>
 <translation id="3326821416087822643">Mengezip <ph name="FILE_NAME" />...</translation>
 <translation id="3335337277364016868">Tahun dirakam</translation>
+<translation id="3348038390189153836">Peranti boleh tanggal dikesan</translation>
 <translation id="3353984535370177728">Pilih folder untuk dimuat naik</translation>
 <translation id="3356580349448036450">Selesai</translation>
 <translation id="3358452157379365236">Gitar</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Hubungi pentadbir anda untuk mendapatkan butiran.</translation>
 <translation id="3548125359243647069">PIN yang salah telah dimasukkan terlalu banyak kali.</translation>
 <translation id="3549797760399244642">Pergi ke drive.google.com...</translation>
-<translation id="3553048479571901246">Untuk membuka fail dengan <ph name="APP_NAME" />, salin fail itu ke folder fail Windows dahulu.</translation>
 <translation id="3556731189587832921">Inggeris (AS) dengan papan kekunci PC Antarabangsa</translation>
 <translation id="3557414470514932909">Mengalihkan <ph name="FILE_NAME" /> ke folder sampah</translation>
 <translation id="3560848236447534728">Fonetik Armenia</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Muat turun profil mudah alih, Rangkaian <ph name="NETWORK_INDEX" /> daripada <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">Inggeris (UK)</translation>
 <translation id="3975895378829046965">Fonetik Bangla</translation>
+<translation id="3983764759749072418">Aplikasi Gedung Play mempunyai akses kepada peranti ini.</translation>
 <translation id="3999574733850440202">Fail Microsoft yang dibuka baru-baru ini telah dialihkan kepada OneDrive</translation>
 <translation id="4002066346123236978">Tajuk</translation>
 <translation id="4017788180641807848">Inggeris (AS) dengan papan kekunci Workman</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Anda mesti berada dalam talian untuk mengakses fail ini.</translation>
 <translation id="4212740939091998969">Fail bernama "<ph name="FOLDER_NAME" />" sudah wujud. Sila pilih nama lain.</translation>
 <translation id="4218274196133425560">Alik keluar pengecualian untuk <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Buka tetapan</translation>
 <translation id="4261901459838235729">Persembahan Google</translation>
 <translation id="4277536868133419688">Penapis <ph name="FILTER_NAME" /> dihidupkan.</translation>
 <translation id="4290535918735525311">1 folder dikongsi dengan Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Romania</translation>
 <translation id="4508265954913339219">Pengaktifan gagal</translation>
 <translation id="4509667233588080747">Inggeris (AS) dengan papan kekunci Antarabangsa Workman</translation>
-<translation id="4527800702232535228">Folder ini dikongsi dengan Parallels Desktop</translation>
 <translation id="4552678318981539154">Beli lagi storan</translation>
 <translation id="4552759165874948005">Rangkaian <ph name="NETWORK_TYPE" />, kekuatan isyarat <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">Persembahan PowerPoint</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Beri Parallels Desktop kebenaran untuk mengakses fail dalam Google Drive anda. Perubahan akan disegerakkan ke peranti anda yang lain.</translation>
 <translation id="4790766916287588578">Bahasa Hindi dengan papan kekunci InScript</translation>
+<translation id="4798645114741131062">Peranti ChromeOS Flex anda akan berhenti menerima kemaskinian tidak lama lagi. Pertimbangkan untuk membuat peningkatan kepada peranti ChromeOS.</translation>
 <translation id="4801956050125744859">Simpan kedua-duanya</translation>
 <translation id="4802185962157240723">Hungary</translation>
 <translation id="4804827417948292437">Avokado</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Peluncur kelantangan</translation>
 <translation id="4881695831933465202">Buka</translation>
 <translation id="4891091358278567964">Untuk memulihkan item ini, seret item ke folder baharu di luar sampah. Folder asal untuk item ini telah dipadamkan.</translation>
-<translation id="4900532980794411603">Kongsi dengan Parallels Desktop</translation>
 <translation id="4902546322522096650">Rangkaian <ph name="NETWORK_INDEX" /> daripada <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, Kekuatan Isyarat <ph name="SIGNAL_STRENGTH" />%, Sambung</translation>
 <translation id="4906580650526544301">Rangkaian <ph name="NETWORK_INDEX" /> daripada <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, Kekuatan Isyarat <ph name="SIGNAL_STRENGTH" />%, Bateri Telefon <ph name="BATTERY_STATUS" />%, Butiran</translation>
 <translation id="4935975195727477204">Bunga Gazania</translation>
 <translation id="4943368462779413526">Bola Sepak</translation>
-<translation id="4961158930123534723">1 folder dikongsi dengan Parallels Desktop</translation>
 <translation id="4965874878399872778">Menyemak fail berdasarkan dasar keselamatan organisasi anda...</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> dipulihkan</translation>
 <translation id="4969785127455456148">Album</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Operasi mengambil masa lebih lama daripada yang dijangkakan. Adakah anda ingin menghenti paksanya?</translation>
 <translation id="5036141350290856713">Fonetik Rusia</translation>
-<translation id="5036159836254554629">Urus perkongsian Parallels Desktop</translation>
 <translation id="5038625366300922036">Lihat lagi...</translation>
 <translation id="5044852990838351217">Armenia</translation>
 <translation id="5045550434625856497">Kata laluan tidak sah</translation>
 <translation id="5059127710849015030">Alih Huruf Nepal</translation>
 <translation id="5068919226082848014">Piza</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> menetapkan peraturan penggantian proksi</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> fail akan dipadamkan</translation>
 <translation id="508423945471810158">Mengalihkan <ph name="NUMBER_OF_ITEMS" /> item ke <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">Ralat telah berlaku.</translation>
-<translation id="5102922915594634436">Urus folder yang disegerakkan</translation>
 <translation id="5109254780565519649">Ralat telah berlaku. Sesetengah item mungkin belum dipulihkan.</translation>
 <translation id="5110329002213341433">Inggeris (Kanada)</translation>
 <translation id="5119780910075847424">Penyegerakan dijeda</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Fail yang diperoleh semula dari Google Drive</translation>
 <translation id="5278111733643988471">Untuk memulihkan item ini, seret item ke folder baharu di luar sampah. Folder asal "<ph name="PARENT_FOLDER_NAME" />" untuk item ini telah dipadamkan.</translation>
 <translation id="5288441970121584418">Burger</translation>
+<translation id="529175790091471945">Formatkan peranti ini</translation>
 <translation id="5293615890992542006">Pengalihan fail ini disekat oleh dasar pentadbir</translation>
 <translation id="5305688511332277257">Tiada yang dipasang</translation>
 <translation id="5317780077021120954">Simpan</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Jangan gunakan tetapan proksi untuk hos dan domain ini:</translation>
 <translation id="541890217011173530">Kurdistan Sorani dengan papan kekunci berasaskan bahasa Inggeris</translation>
 <translation id="5422221874247253874">Titik Akses</translation>
+<translation id="5422781158178868512">Maaf, peranti storan luaran anda tidak dapat dikenali.</translation>
 <translation id="5438282218546237410">Tiada hasil carian untuk <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Storan tidak mencukupi.</translation>
 <translation id="5449551289610225147">Kata laluan tidak sah</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">mesin maya</translation>
 <translation id="5583640892426849032">Undur ruang</translation>
 <translation id="5583664733673201137">Lebar tanda baca ialah Penuh</translation>
+<translation id="5585912436068747822">Pemformatan gagal</translation>
 <translation id="5596627076506792578">Lagi pilihan</translation>
 <translation id="5602622065581044566">Bulgaria dengan papan kekunci Fonetik</translation>
 <translation id="5604409170937514933">Sweden</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> item dipilih</translation>
 <translation id="5763377084591234761">Jerman (Switzerland)</translation>
 <translation id="5769519078756170258">Hos atau domain yang hendak dikecualikan</translation>
+<translation id="5774295353725270860">Buka apl Fail</translation>
 <translation id="5775750595919327203">Urdu</translation>
 <translation id="5776325638577448643">Padamkan dan Formatkan</translation>
 <translation id="57838592816432529">Redam</translation>
 <translation id="5788127256798019331">Fail Play</translation>
+<translation id="5788367137662787332">Maaf, sekurang-kurangnya satu pemetakan pada peranti <ph name="DEVICE_LABEL" /> tidak dapat dilekapkan.</translation>
 <translation id="5804245609861364054">Alih Huruf Kannada</translation>
 <translation id="5814126672212206791">Jenis sambungan</translation>
 <translation id="5817397429773072584">Bahasa China Tradisional</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Hangul 3 Set (Akhir)</translation>
 <translation id="5832976493438355584">Dikunci</translation>
 <translation id="5833610766403489739">Fail ini ada di tempat lain. Sila semak tetapan lokasi muat turun anda, kemudian cuba lagi.</translation>
+<translation id="5833859326857395309">Kemaskinian terakhir</translation>
 <translation id="5838451609423551646">Semua masukan dialih keluar daripada pilihan.</translation>
 <translation id="5845721951356578987">Jururawat</translation>
 <translation id="5858478190805449225">Mod penjimat bateri dihidupkan. Cuba lagi apabila mod penjimat bateri dimatikan.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Punjabi</translation>
 <translation id="6224240818060029162">Denmark</translation>
 <translation id="6224253798271602650">Formatkan <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Pemformatan berjaya diselesaikan!</translation>
 <translation id="6241349547798190358">Belanda (Belgium)</translation>
 <translation id="6267547857941397424">Rangkaian <ph name="NETWORK_INDEX" /> daripada <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, Kekuatan Isyarat <ph name="SIGNAL_STRENGTH" />%, Bateri Telefon <ph name="BATTERY_STATUS" />%, Sambung</translation>
 <translation id="6269630227984243955">Bahasa Melayu</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Memadamkan "<ph name="FILENAME" />"...</translation>
 <translation id="6581162200855843583">Pautan Google Drive</translation>
 <translation id="6588648400954570689">Tetapan penyegerakan fail</translation>
-<translation id="6594855146910089723">Folder ini dikongsi dengan Linux dan Parallels Desktop</translation>
 <translation id="6607272825297743757">Maklumat fail</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> folder dikongsi dengan Parallels Desktop</translation>
 <translation id="6629518321609546825">Masukkan sekurang-kurangnya 4 nombor</translation>
 <translation id="6643016212128521049">Kosongkan</translation>
 <translation id="6650726141019353908">Rama-rama merah jambu</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Iceland</translation>
 <translation id="7229570126336867161">Perlukan EVDO</translation>
 <translation id="7230898482850090046">Pentadbir anda telah meminta anda untuk mematikan tetapan "Kunci SIM"</translation>
+<translation id="7232750842195536390">Penamaan semula gagal</translation>
 <translation id="7238097264433196391">Nama pemacu</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, Butiran</translation>
 <translation id="7246947237293279874">Proksi FTP</translation>
+<translation id="725109152065019550">Maaf, pentadbir anda telah melumpuhkan storan luar pada akaun anda.</translation>
 <translation id="7256405249507348194">Ralat yang tidak dikenal pasti: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Perkhidmatan yang tersedia</translation>
 <translation id="7291818353625820805">Mahu kekunci untuk mengulang? Matikan anda aksen dalam Tetapan Papan Kekunci</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google Maps</translation>
 <translation id="7419668828140929293">Memulihkan "<ph name="FILENAME" />"</translation>
 <translation id="7435577899926900307">Dvorak AS</translation>
+<translation id="7436921188514130341">Oh, Tidak! Ralat berlaku semasa penamaan semula.</translation>
 <translation id="7458955835361612701">Tiada imej baru-baru ini</translation>
 <translation id="7469894403370665791">Menyambung ke rangkaian ini secara automatik</translation>
-<translation id="7486315294984620427">Untuk melepaskan fail dalam Parallels Desktop, fail itu mesti disalin ke fail Windows.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">Fonetik Malayalam</translation>
 <translation id="7505167922889582512">Tunjukkan fail tersembunyi</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Sematkan pada rak</translation>
 <translation id="7553492409867692754">Beri Linux kebenaran apl untuk mengakses fail dalam folder <ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">Kini anda berstatus luar talian. Penyegerakan fail akan disambung semula apabila anda disambungkan kepada Internet</translation>
+<translation id="7589461650300748890">Wah, di sana. Berhati-hati.</translation>
 <translation id="7589661784326793847">Sila tunggu sebentar</translation>
 <translation id="7600126690270271294">Serbia</translation>
 <translation id="7603724359189955920">Grid</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hindi</translation>
 <translation id="7665680517722058469">Cuba carian lain</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> item dialihkan ke folder sampah</translation>
-<translation id="7693909743393669729">Tindakan memformatkan pemacu akan memadamkan semua data yang disimpan pada pemacu itu dan mengalih keluar semua petakan yang sedia ada, termasuk petakan yang mungkin tidak kelihatan. Tindakan ini tidak boleh dibuat asal.</translation>
 <translation id="7695430100978772476">Tidak boleh memformat <ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">Gagal mengosongkan sampah.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> disalin.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft® OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Ralat mengkonfigurasi rangkaian</translation>
+<translation id="7839051173341654115">Lihat/Sandarkan media</translation>
 <translation id="7839804798877833423">Pengambilan fail ini akan menggunakan kira-kira <ph name="FILE_SIZE" /> data mudah alih.</translation>
 <translation id="7846076177841592234">Batalkan pilihan</translation>
 <translation id="7857117644404132472">Tambah pengecualian</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Poland</translation>
 <translation id="7874321682039004450">Filipina</translation>
 <translation id="78946041517601018">Drive dikongsi</translation>
+<translation id="7897900149154324287">Pada masa hadapan, pastikan anda melentingkan peranti boleh dialih keluar anda dalam apl Fail sebelum mencabutnya. Jika tidak, anda mungkin kehilangan data.</translation>
 <translation id="7901567919203965902">US Workman international</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">Tindakan memformatkan petakan akan memadamkan semua data yang disimpan dalam petakan itu. Tindakan ini tidak boleh dibuat asal.</translation>
+<translation id="7908378463497120834">Maaf, sekurang-kurangnya satu pemetakan pada peranti storan luaran anda tidak boleh dilekapkan.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Fail anda dalam My Drive akan disegerakkan dengan Chromebook anda secara automatik supaya anda boleh mengakses fail tersebut tanpa sambungan Internet.</translation>
 <translation id="7925247922861151263">Gagal periksa AAA</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Untuk memulihkan item ini, seret item ke folder baharu. Folder asal untuk beberapa item ini telah dipadamkan.</translation>
 <translation id="8874184842967597500">Tidak bersambung</translation>
 <translation id="8876368061475701452">Dibaris Gilir</translation>
+<translation id="8893928184421379330">Maaf, peranti <ph name="DEVICE_LABEL" /> tidak dapat dikenali.</translation>
 <translation id="8902208737522818687">Antarabangsa AS (PC)</translation>
 <translation id="8903931173357132290">Graduan</translation>
 <translation id="8912078710089354287">Anjing menggoyang-goyangkan ekor</translation>

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "base/strings/stringprintf.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -158,7 +159,7 @@ AppWindow* AppWindowRegistry::GetAppWindowForAppAndKey(
 bool AppWindowRegistry::HadDevToolsAttached(
     content::WebContents* web_contents) const {
   std::string key = GetWindowKeyForWebContents(web_contents);
-  return key.empty() ? false : inspected_windows_.count(key) != 0;
+  return key.empty() ? false : inspected_windows_.contains(key);
 }
 
 void AppWindowRegistry::DevToolsAgentHostAttached(
@@ -222,7 +223,8 @@ AppWindowRegistry* AppWindowRegistry::Factory::GetForBrowserContext(
 }
 
 AppWindowRegistry::Factory* AppWindowRegistry::Factory::GetInstance() {
-  return base::Singleton<AppWindowRegistry::Factory>::get();
+  static base::NoDestructor<AppWindowRegistry::Factory> instance;
+  return instance.get();
 }
 
 AppWindowRegistry::Factory::Factory()

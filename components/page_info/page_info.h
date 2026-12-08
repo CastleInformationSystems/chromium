@@ -114,6 +114,7 @@ class PageInfo : private content_settings::CookieControlsObserver,
     SAFE_BROWSING_STATUS_BILLING,
     SAFE_BROWSING_STATUS_MANAGED_POLICY_WARN,
     SAFE_BROWSING_STATUS_MANAGED_POLICY_BLOCK,
+    SAFE_BROWSING_STATUS_WARNABLE_SUSPICIOUS_SITE,
   };
 
   // Events for UMA. Do not reorder or change! Exposed in header so enum is
@@ -157,6 +158,19 @@ class PageInfo : private content_settings::CookieControlsObserver,
     base::Time last_used;
     // Whether the permission is in use.
     bool is_in_use = false;
+
+#if BUILDFLAG(IS_ANDROID)
+    // Whether the permission was requested in this session.
+    bool is_requested = false;
+#endif  // BUILDFLAG(IS_ANDROID)
+  };
+
+  enum class Surface {
+    // Standard PageInfo bubble (e.g. omnibox page info or unspecified surface).
+    kDefault = 0,
+    // Contextual Tasks side panel toolbar Super G button.
+    kContextualTasks = 1,
+    kMaxValue = kContextualTasks,
   };
 
   // Creates a PageInfo for the passed |url| using the given |ssl| status
@@ -166,7 +180,8 @@ class PageInfo : private content_settings::CookieControlsObserver,
   // closed.
   PageInfo(std::unique_ptr<PageInfoDelegate> delegate,
            content::WebContents* web_contents,
-           const GURL& url);
+           const GURL& url,
+           Surface surface = Surface::kDefault);
 
   PageInfo(const PageInfo&) = delete;
   PageInfo& operator=(const PageInfo&) = delete;
@@ -236,8 +251,13 @@ class PageInfo : private content_settings::CookieControlsObserver,
   // Handles opening the connection help center page and records the event.
   void OpenConnectionHelpCenterPage(const ui::Event& event);
 
-  // Handles opening the Safe Browsing help center page.
-  void OpenSafeBrowsingHelpCenterPage(const ui::Event& event);
+  // Handles opening the Safe Browsing help center page and records the event.
+  void OpenSafeBrowsingHelpCenterPage(const ui::Event* event = nullptr,
+                                      bool is_suspicious_site = false);
+
+  // Notifies delegate of Suspicious Site Warning user actions.
+  void OnSuspiciousSiteBackToSafety();
+  void OnSuspiciousSiteMarkAsSafe();
 
   // Handles opening the settings page for a permission.
   void OpenContentSettingsExceptions(ContentSettingsType content_settings_type);
@@ -273,6 +293,8 @@ class PageInfo : private content_settings::CookieControlsObserver,
   const SafeBrowsingStatus& safe_browsing_status() const {
     return safe_browsing_status_;
   }
+
+  const GURL& site_url() const { return site_url_; }
 
   // For most sites, this returns a human-friendly string based on site origin,
   // without scheme, the username and password, the path or trivial subdomains.
@@ -345,8 +367,6 @@ class PageInfo : private content_settings::CookieControlsObserver,
   // presented in a headset.
   void PresentPageFeatureInfo();
 
-  // Sets (presents) the information about ad personalization in the |ui_|.
-  void PresentAdPersonalizationData();
 
 #if BUILDFLAG(FULL_SAFE_BROWSING)
   // Records a password reuse event. If FULL_SAFE_BROWSING is defined, this
@@ -365,11 +385,6 @@ class PageInfo : private content_settings::CookieControlsObserver,
       security_state::MaliciousContentStatus malicious_content_status,
       PageInfo::SafeBrowsingStatus* status,
       std::u16string* details);
-
-  // Returns PageSpecificContentSettings for the observed WebContents if
-  // present, nullptr otherwise.
-  content_settings::PageSpecificContentSettings*
-  GetPageSpecificContentSettings() const;
 
   // Whether the content setting of type |type| has changed via Page Info UI.
   bool HasContentSettingChangedViaPageInfo(ContentSettingsType type) const;
@@ -394,6 +409,9 @@ class PageInfo : private content_settings::CookieControlsObserver,
 
   // A web contents getter used to retrieve the associated WebContents object.
   base::WeakPtr<content::WebContents> web_contents_;
+
+  base::WeakPtr<content_settings::PageSpecificContentSettings>
+      page_specific_content_settings_;
 
   // The delegate allows the embedder to customize |PageInfo|'s behavior.
   std::unique_ptr<PageInfoDelegate> delegate_;
@@ -492,6 +510,8 @@ class PageInfo : private content_settings::CookieControlsObserver,
   bool is_subscribed_to_permission_change_for_testing = false;
 
   bool has_recorded_permission_metrics_ = false;
+
+  Surface surface_ = Surface::kDefault;
 
   base::WeakPtrFactory<PageInfo> weak_factory_{this};
 };

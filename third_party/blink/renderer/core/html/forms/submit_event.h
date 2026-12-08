@@ -12,11 +12,10 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 
 namespace blink {
-
-class HTMLElement;
 class SubmitEventInit;
 
 class SubmitEvent : public Event {
@@ -28,8 +27,14 @@ class SubmitEvent : public Event {
   SubmitEvent(const AtomicString& type, const SubmitEventInit* event_init);
 
   void Trace(Visitor* visitor) const override;
-  HTMLElement* submitter() const { return submitter_.Get(); }
+  HTMLElement* submitter() const;
+  EventTarget* relatedTarget() const override { return related_target_.Get(); }
+  void SetRelatedTarget(EventTarget* related_target) override {
+    related_target_ = related_target;
+  }
   const AtomicString& InterfaceName() const override;
+
+  DispatchEventResult DispatchEvent(EventDispatcher&) override;
 
   bool agentInvoked() const { return agent_invoked_; }
   void respondWith(ScriptState*, ScriptPromise<IDLAny>, ExceptionState&);
@@ -78,6 +83,9 @@ class SubmitEvent : public Event {
 
  private:
   Member<HTMLElement> submitter_;
+  // This event only uses related_target_ to shape the event path for cross-tree
+  // dispatches. It's not returned by any script-accessible getters.
+  Member<EventTarget> related_target_;
   MemberScriptPromise<IDLAny> respond_with_promise_;
   Member<ScriptState> respond_with_script_state_;
   bool agent_invoked_ = false;

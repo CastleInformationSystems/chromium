@@ -6,10 +6,14 @@
 
 #include <stddef.h>
 
+#include <array>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/test/bind.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "components/input/touch_emulator_client.h"
@@ -18,7 +22,11 @@
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/events/blink/blink_features.h"
 #include "ui/events/blink/web_input_event_traits.h"
+#include "ui/events/gesture_detection/gesture_provider_config_helper.h"
+#include "ui/events/gesture_detection/touch_disposition_gesture_filter.h"
 
 using blink::WebGestureEvent;
 using blink::WebInputEvent;
@@ -33,9 +41,12 @@ namespace content {
 class TouchEmulatorTest : public testing::Test,
                           public input::TouchEmulatorClient {
  public:
-  TouchEmulatorTest()
+  explicit TouchEmulatorTest(
+      base::test::TaskEnvironment::TimeSource time_source =
+          base::test::TaskEnvironment::TimeSource::SYSTEM_TIME)
       : task_environment_(
-            base::test::SingleThreadTaskEnvironment::MainThreadType::UI),
+            base::test::SingleThreadTaskEnvironment::MainThreadType::UI,
+            time_source),
         last_event_time_(base::TimeTicks::Now()),
         event_time_delta_(base::Milliseconds(100)),
         shift_pressed_(false),
@@ -62,12 +73,14 @@ class TouchEmulatorTest : public testing::Test,
   void ForwardEmulatedGestureEvent(
       const blink::WebGestureEvent& event) override {
     forwarded_events_.push_back(event.GetType());
+    forwarded_gesture_events_.push_back(event);
   }
 
   void ForwardEmulatedTouchEvent(
       const blink::WebTouchEvent& event,
       input::RenderWidgetHostViewInput* target) override {
     forwarded_events_.push_back(event.GetType());
+    forwarded_touch_events_.push_back(event);
     EXPECT_EQ(1U, event.touches_length);
     EXPECT_EQ(last_mouse_x_, event.touches[0].PositionInWidget().x());
     EXPECT_EQ(last_mouse_y_, event.touches[0].PositionInWidget().y());
@@ -101,8 +114,11 @@ class TouchEmulatorTest : public testing::Test,
 
   int modifiers() const {
     return (shift_pressed_ ? WebInputEvent::kShiftKey : 0) |
-           (mouse_pressed_ ? WebInputEvent::kLeftButtonDown : 0);
+           (mouse_pressed_ ? WebInputEvent::kLeftButtonDown : 0) |
+           (from_debugger_ ? WebInputEvent::kFromDebugger : 0);
   }
+
+  void set_from_debugger(bool from_debugger) { from_debugger_ = from_debugger; }
 
   std::string ExpectedEvents() {
     std::string result;
@@ -112,13 +128,29 @@ class TouchEmulatorTest : public testing::Test,
       result += WebInputEvent::GetName(forwarded_events_[i]);
     }
     forwarded_events_.clear();
+    forwarded_touch_events_.clear();
+    forwarded_gesture_events_.clear();
     return result;
+  }
+
+  const std::vector<blink::WebGestureEvent>& forwarded_gesture_events() const {
+    return forwarded_gesture_events_;
+  }
+
+  const std::vector<WebTouchEvent>& forwarded_touch_events() const {
+    return forwarded_touch_events_;
+  }
+
+  void FastForwardBy(base::TimeDelta delta) {
+    task_environment_.FastForwardBy(delta);
   }
 
   base::TimeTicks GetNextEventTime() {
     last_event_time_ += event_time_delta_;
     return last_event_time_;
   }
+
+  void set_last_event_time(base::TimeTicks time) { last_event_time_ = time; }
 
   void set_event_time_delta(base::TimeDelta delta) {
     event_time_delta_ = delta;
@@ -235,11 +267,15 @@ class TouchEmulatorTest : public testing::Test,
   void InjectTouchEvent(WebInputEvent::Type type,
                         WebTouchPoint::State state,
                         int x,
-                        int y) {
+                        int y,
+                        base::OnceClosure callback = base::OnceClosure()) {
     last_mouse_x_ = x;
     last_mouse_y_ = y;
     WebTouchEvent event = MakeTouchEvent(type, state, x, y);
-    emulator()->InjectTouchEvent(event, nullptr, base::OnceClosure());
+    if (type == WebInputEvent::Type::kTouchCancel) {
+      event.dispatch_type = WebInputEvent::DispatchType::kEventNonBlocking;
+    }
+    emulator()->InjectTouchEvent(event, nullptr, std::move(callback));
   }
 
   void AckOldestTouchEvent() {
@@ -261,11 +297,14 @@ class TouchEmulatorTest : public testing::Test,
   base::test::SingleThreadTaskEnvironment task_environment_;
   std::unique_ptr<TouchEmulatorImpl> emulator_;
   std::vector<WebInputEvent::Type> forwarded_events_;
+  std::vector<WebTouchEvent> forwarded_touch_events_;
+  std::vector<blink::WebGestureEvent> forwarded_gesture_events_;
   base::TimeTicks last_event_time_;
   base::TimeDelta event_time_delta_;
   bool shift_pressed_;
   bool mouse_pressed_;
   bool ack_touches_synchronously_;
+  bool from_debugger_ = false;
   int last_mouse_x_;
   int last_mouse_y_;
   std::vector<WebTouchEvent> touch_events_to_ack_;
@@ -626,6 +665,282 @@ TEST_F(TouchEmulatorTest, InjectingTouchEventsMode) {
             ExpectedEvents());
   InjectTouchEvent(WebInputEvent::Type::kTouchEnd,
                    WebTouchPoint::State::kStateReleased, 200, 200);
+  EXPECT_EQ("TouchEnd GestureScrollEnd", ExpectedEvents());
+}
+
+TEST_F(TouchEmulatorTest, DisabledDebuggerOriginPreservation) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kPreserveDebuggerInputOrigin);
+  set_from_debugger(true);
+  MouseDown(100, 200);
+  ASSERT_EQ(1U, forwarded_touch_events().size());
+  EXPECT_TRUE(forwarded_touch_events().front().GetModifiers() &
+              WebInputEvent::kFromDebugger);
+  ASSERT_EQ(1U, forwarded_gesture_events().size());
+  EXPECT_FALSE(forwarded_gesture_events().front().GetModifiers() &
+               WebInputEvent::kFromDebugger);
+  EXPECT_EQ("TouchStart GestureTapDown", ExpectedEvents());
+  MouseUp(100, 200);
+  EXPECT_EQ("TouchEnd GestureShowPress GestureTap", ExpectedEvents());
+}
+
+class TouchEmulatorOriginTest : public TouchEmulatorTest,
+                                public testing::WithParamInterface<bool> {
+ public:
+  TouchEmulatorOriginTest()
+      : TouchEmulatorTest(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+
+  void SetUp() override {
+    TouchEmulatorTest::SetUp();
+    set_from_debugger(GetParam());
+  }
+
+ protected:
+  void ExpectForwardedOrigin(bool from_debugger) {
+    for (const auto& event : forwarded_touch_events()) {
+      EXPECT_EQ(from_debugger,
+                (event.GetModifiers() & WebInputEvent::kFromDebugger) != 0)
+          << WebInputEvent::GetName(event.GetType());
+    }
+    for (const auto& event : forwarded_gesture_events()) {
+      EXPECT_EQ(from_debugger,
+                (event.GetModifiers() & WebInputEvent::kFromDebugger) != 0)
+          << WebInputEvent::GetName(event.GetType());
+    }
+  }
+};
+
+TEST_P(TouchEmulatorOriginTest, InjectedScrollPreservesOrigin) {
+  emulator()->Enable(input::TouchEmulator::Mode::kInjectingTouchEvents,
+                     ui::GestureProviderConfigType::GENERIC_MOBILE);
+  for (auto ending_type :
+       {WebInputEvent::Type::kTouchEnd, WebInputEvent::Type::kTouchCancel}) {
+    SCOPED_TRACE(WebInputEvent::GetName(ending_type));
+    InjectTouchEvent(WebInputEvent::Type::kTouchStart,
+                     WebTouchPoint::State::kStatePressed, 100, 200);
+    ExpectForwardedOrigin(GetParam());
+    EXPECT_EQ("TouchStart GestureTapDown", ExpectedEvents());
+    InjectTouchEvent(WebInputEvent::Type::kTouchMove,
+                     WebTouchPoint::State::kStateMoved, 200, 200);
+    ExpectForwardedOrigin(GetParam());
+    EXPECT_EQ(
+        "TouchMove GestureTapCancel GestureScrollBegin GestureScrollUpdate",
+        ExpectedEvents());
+    InjectTouchEvent(ending_type,
+                     ending_type == WebInputEvent::Type::kTouchEnd
+                         ? WebTouchPoint::State::kStateReleased
+                         : WebTouchPoint::State::kStateCancelled,
+                     200, 200);
+    ExpectForwardedOrigin(GetParam());
+    EXPECT_EQ(ending_type == WebInputEvent::Type::kTouchEnd
+                  ? "TouchEnd GestureScrollEnd"
+                  : "TouchCancel GestureScrollEnd",
+              ExpectedEvents());
+  }
+}
+
+TEST_P(TouchEmulatorOriginTest,
+       DelayedAckPreservesOriginAndCompletesInjection) {
+  emulator()->Enable(input::TouchEmulator::Mode::kInjectingTouchEvents,
+                     ui::GestureProviderConfigType::GENERIC_MOBILE);
+  DisableSynchronousTouchAck();
+  size_t completed = 0;
+  // Queue a second sequence before any ACK, so the most recently injected
+  // event has a different origin from the first sequence's queued gestures.
+  for (bool from_debugger : {GetParam(), !GetParam()}) {
+    set_from_debugger(from_debugger);
+    InjectTouchEvent(WebInputEvent::Type::kTouchStart,
+                     WebTouchPoint::State::kStatePressed, 100, 200,
+                     base::BindLambdaForTesting([&] { ++completed; }));
+    InjectTouchEvent(WebInputEvent::Type::kTouchMove,
+                     WebTouchPoint::State::kStateMoved, 200, 200,
+                     base::BindLambdaForTesting([&] { ++completed; }));
+    InjectTouchEvent(WebInputEvent::Type::kTouchEnd,
+                     WebTouchPoint::State::kStateReleased, 200, 200,
+                     base::BindLambdaForTesting([&] { ++completed; }));
+  }
+  EXPECT_EQ(0U, completed);
+  const auto touch_events = forwarded_touch_events();
+  ASSERT_EQ(6U, touch_events.size());
+  EXPECT_EQ("TouchStart TouchMove TouchEnd TouchStart TouchMove TouchEnd",
+            ExpectedEvents());
+
+  constexpr std::array<const char*, 3> kExpectedGestures = {
+      "GestureTapDown",
+      "GestureTapCancel GestureScrollBegin GestureScrollUpdate",
+      "GestureScrollEnd"};
+  for (size_t i = 0; i < touch_events.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_TRUE(emulator()->HandleTouchEventAck(
+        touch_events[i],
+        blink::mojom::InputEventResultState::kNoConsumerExists));
+    EXPECT_EQ(i + 1, completed);
+    ExpectForwardedOrigin(i < 3 ? GetParam() : !GetParam());
+    EXPECT_EQ(kExpectedGestures[i % kExpectedGestures.size()],
+              ExpectedEvents());
+  }
+}
+
+TEST_P(TouchEmulatorOriginTest, TimerGesturePreservesTouchStartOrigin) {
+  set_event_time_delta(base::TimeDelta());
+  MouseDown(100, 200);
+  ExpectForwardedOrigin(GetParam());
+  EXPECT_EQ("TouchStart GestureTapDown", ExpectedEvents());
+
+  // A newer move within the touch slop must not change the timer gesture's
+  // origin, which belongs to the original touch start.
+  set_from_debugger(!GetParam());
+  MouseDrag(100, 200);
+  ExpectForwardedOrigin(!GetParam());
+  EXPECT_EQ("TouchMove", ExpectedEvents());
+  FastForwardBy(ui::GetGestureProviderConfig(
+                    ui::GestureProviderConfigType::GENERIC_MOBILE)
+                    .gesture_detector_config.showpress_timeout);
+  ExpectForwardedOrigin(GetParam());
+  EXPECT_EQ("GestureShowPress", ExpectedEvents());
+
+  set_last_event_time(base::TimeTicks::Now());
+  MouseUp(100, 200);
+  ExpectForwardedOrigin(!GetParam());
+  EXPECT_EQ("TouchEnd GestureTap", ExpectedEvents());
+}
+
+TEST_P(TouchEmulatorOriginTest, CancelMouseScrollPreservesOrigin) {
+  MouseDown(100, 200);
+  ExpectForwardedOrigin(GetParam());
+  EXPECT_EQ("TouchStart GestureTapDown", ExpectedEvents());
+  MouseDrag(200, 200);
+  ExpectForwardedOrigin(GetParam());
+  EXPECT_EQ("TouchMove GestureTapCancel GestureScrollBegin GestureScrollUpdate",
+            ExpectedEvents());
+
+  emulator()->Disable();
+  ExpectForwardedOrigin(GetParam());
+  EXPECT_EQ("TouchCancel GestureScrollEnd", ExpectedEvents());
+}
+
+INSTANTIATE_TEST_SUITE_P(All, TouchEmulatorOriginTest, testing::Bool());
+
+class TouchEmulatorCompensationTest : public TouchEmulatorTest {
+ public:
+  void SetUp() override {
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kCompensateGestureScrollUpdateLatency);
+    TouchEmulatorTest::SetUp();
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(TouchEmulatorCompensationTest, EmulatedMouseDragNotCompensated) {
+  base::TimeTicks ack = base::TimeTicks::Now();
+  auto timestamp_override =
+      ui::TouchDispositionGestureFilter::OverrideReferenceTimestampForTesting(
+          ack);
+
+  // Set the event time so that the delay between event timestamp and ack
+  // exceeds acceptable latency for all move events.
+  set_last_event_time(ack - base::Seconds(10));
+
+  MouseDown(100, 200);
+  EXPECT_EQ("TouchStart GestureTapDown", ExpectedEvents());
+
+  MouseDrag(200, 200);
+  // If latency compensation were active, the GestureScrollUpdate would be
+  // zeroed out and dropped because the event delay exceeds acceptable latency.
+  // The first drag breaks out of the touch slop region, so delta is less than
+  // 100.
+  ASSERT_EQ(3U, forwarded_gesture_events().size());
+  EXPECT_EQ(WebInputEvent::Type::kGestureTapCancel,
+            forwarded_gesture_events()[0].GetType());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollBegin,
+            forwarded_gesture_events()[1].GetType());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollUpdate,
+            forwarded_gesture_events()[2].GetType());
+  EXPECT_GT(forwarded_gesture_events()[2].data.scroll_update.delta_x, 0.f);
+  EXPECT_LT(forwarded_gesture_events()[2].data.scroll_update.delta_x, 100.f);
+  EXPECT_EQ(0.f, forwarded_gesture_events()[2].data.scroll_update.delta_y);
+  EXPECT_EQ("TouchMove GestureTapCancel GestureScrollBegin GestureScrollUpdate",
+            ExpectedEvents());
+
+  // Subsequent drag once scrolling is established produces full 100px delta.
+  MouseDrag(300, 200);
+  ASSERT_EQ(1U, forwarded_gesture_events().size());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollUpdate,
+            forwarded_gesture_events()[0].GetType());
+  EXPECT_EQ(100.f, forwarded_gesture_events()[0].data.scroll_update.delta_x);
+  EXPECT_EQ(0.f, forwarded_gesture_events()[0].data.scroll_update.delta_y);
+  EXPECT_EQ("TouchMove GestureScrollUpdate", ExpectedEvents());
+
+  MouseUp(300, 200);
+  // Verify that GestureScrollEnd does not contain compensated scroll deltas.
+  ASSERT_EQ(1U, forwarded_gesture_events().size());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollEnd,
+            forwarded_gesture_events()[0].GetType());
+  EXPECT_EQ(0.f,
+            forwarded_gesture_events()[0].data.scroll_end.delta_x_compensated);
+  EXPECT_EQ(0.f,
+            forwarded_gesture_events()[0].data.scroll_end.delta_y_compensated);
+  EXPECT_EQ("TouchEnd GestureScrollEnd", ExpectedEvents());
+}
+
+TEST_F(TouchEmulatorCompensationTest, InjectedTouchEventsNotCompensated) {
+  emulator()->Enable(input::TouchEmulator::Mode::kInjectingTouchEvents,
+                     ui::GestureProviderConfigType::GENERIC_MOBILE);
+
+  base::TimeTicks ack = base::TimeTicks::Now();
+  auto timestamp_override =
+      ui::TouchDispositionGestureFilter::OverrideReferenceTimestampForTesting(
+          ack);
+
+  // Set the event time so that the delay between event timestamp and ack
+  // exceeds acceptable latency for all move events.
+  set_last_event_time(ack - base::Seconds(10));
+
+  InjectTouchEvent(WebInputEvent::Type::kTouchStart,
+                   WebTouchPoint::State::kStatePressed, 100, 200);
+  EXPECT_EQ("TouchStart GestureTapDown", ExpectedEvents());
+
+  InjectTouchEvent(WebInputEvent::Type::kTouchMove,
+                   WebTouchPoint::State::kStateMoved, 200, 200);
+  // If latency compensation were active, the GestureScrollUpdate would be
+  // zeroed out and dropped because the event delay exceeds acceptable latency.
+  // The first move breaks out of the touch slop region, so delta is less than
+  // 100.
+  ASSERT_EQ(3U, forwarded_gesture_events().size());
+  EXPECT_EQ(WebInputEvent::Type::kGestureTapCancel,
+            forwarded_gesture_events()[0].GetType());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollBegin,
+            forwarded_gesture_events()[1].GetType());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollUpdate,
+            forwarded_gesture_events()[2].GetType());
+  EXPECT_GT(forwarded_gesture_events()[2].data.scroll_update.delta_x, 0.f);
+  EXPECT_LT(forwarded_gesture_events()[2].data.scroll_update.delta_x, 100.f);
+  EXPECT_EQ(0.f, forwarded_gesture_events()[2].data.scroll_update.delta_y);
+  EXPECT_EQ("TouchMove GestureTapCancel GestureScrollBegin GestureScrollUpdate",
+            ExpectedEvents());
+
+  // Subsequent injected move once scrolling is established produces full 100px
+  // delta.
+  InjectTouchEvent(WebInputEvent::Type::kTouchMove,
+                   WebTouchPoint::State::kStateMoved, 300, 200);
+  ASSERT_EQ(1U, forwarded_gesture_events().size());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollUpdate,
+            forwarded_gesture_events()[0].GetType());
+  EXPECT_EQ(100.f, forwarded_gesture_events()[0].data.scroll_update.delta_x);
+  EXPECT_EQ(0.f, forwarded_gesture_events()[0].data.scroll_update.delta_y);
+  EXPECT_EQ("TouchMove GestureScrollUpdate", ExpectedEvents());
+
+  InjectTouchEvent(WebInputEvent::Type::kTouchEnd,
+                   WebTouchPoint::State::kStateReleased, 300, 200);
+  ASSERT_EQ(1U, forwarded_gesture_events().size());
+  EXPECT_EQ(WebInputEvent::Type::kGestureScrollEnd,
+            forwarded_gesture_events()[0].GetType());
+  EXPECT_EQ(0.f,
+            forwarded_gesture_events()[0].data.scroll_end.delta_x_compensated);
+  EXPECT_EQ(0.f,
+            forwarded_gesture_events()[0].data.scroll_end.delta_y_compensated);
   EXPECT_EQ("TouchEnd GestureScrollEnd", ExpectedEvents());
 }
 

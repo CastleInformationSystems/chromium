@@ -9,10 +9,8 @@ import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.autofill.AutofillSheetUiController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
-import org.chromium.components.browser_ui.bottomsheet.BottomSheetControllerProvider;
-import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.lang.annotation.Retention;
@@ -28,10 +26,12 @@ import java.lang.annotation.RetentionPolicy;
     static final String LOADING_RESULT_HISTOGRAM = "Autofill.VirtualCardEnrollBubble.LoadingResult";
 
     private final AutofillVcnEnrollBottomSheetContent mContent;
+    private final AutofillVcnEnrollBottomSheetCoordinator.Delegate mDelegate;
     private final AutofillVcnEnrollBottomSheetLifecycle mLifecycle;
-    private @Nullable BottomSheetController mBottomSheetController;
+    private final AutofillSheetUiController mUiController;
     private final PropertyModel mModel;
     private @VirtualCardEnrollmentBubbleResult int mLoadingResult;
+    private boolean mDidShow;
 
     // These values are persisted to logs. Entries should not be renumbered and
     // numeric values should never be reused.
@@ -61,38 +61,42 @@ import java.lang.annotation.RetentionPolicy;
      * Constructs the mediator controller for the virtual card enrollment bottom sheet.
      *
      * @param content The bottom sheet content.
+     * @param delegate The delegate to signal UI flow events to.
      * @param lifecycle A custom lifecycle that ignores page navigations.
+     * @param uiController The controller to use for showing or hiding the content.
+     * @param model The property model for the bottom sheet.
      */
     AutofillVcnEnrollBottomSheetMediator(
             AutofillVcnEnrollBottomSheetContent content,
+            AutofillVcnEnrollBottomSheetCoordinator.Delegate delegate,
             AutofillVcnEnrollBottomSheetLifecycle lifecycle,
+            AutofillSheetUiController uiController,
             PropertyModel model) {
         mContent = content;
+        mDelegate = delegate;
         mLifecycle = lifecycle;
+        mUiController = uiController;
         mModel = model;
     }
 
     /**
      * Requests to show the bottom sheet.
      *
-     * @param window The window where the bottom sheet should be shown.
      * @return True if shown.
      */
-    boolean requestShowContent(WindowAndroid window) {
+    boolean requestShowContent() {
         if (!mLifecycle.canBegin()) return false;
 
-        mBottomSheetController = BottomSheetControllerProvider.from(window);
-        if (mBottomSheetController == null) return false;
+        mDidShow = mUiController.requestShowContent(mContent, /* animate= */ true);
 
-        boolean didShow = mBottomSheetController.requestShowContent(mContent, /* animate= */ true);
+        if (mDidShow) mLifecycle.begin(/* onEndOfLifecycle= */ this::hide);
 
-        if (didShow) mLifecycle.begin(/* onEndOfLifecycle= */ this::hide);
-
-        return didShow;
+        return mDidShow;
     }
 
     /** Callback for when the user hits the [accept] button. */
     void onAccept() {
+        mDelegate.onAccept();
         mModel.set(AutofillVcnEnrollBottomSheetProperties.SHOW_LOADING_STATE, true);
         mLoadingResult = VirtualCardEnrollmentBubbleResult.ACCEPTED;
         RecordHistogram.recordBooleanHistogram(LOADING_SHOWN_HISTOGRAM, true);
@@ -100,6 +104,7 @@ import java.lang.annotation.RetentionPolicy;
 
     /** Callback for when the user hits the [cancel] button. */
     void onCancel() {
+        mDelegate.onCancel();
         if (mModel.get(AutofillVcnEnrollBottomSheetProperties.SHOW_LOADING_STATE)) {
             mLoadingResult = VirtualCardEnrollmentBubbleResult.CLOSED;
         }
@@ -109,8 +114,8 @@ import java.lang.annotation.RetentionPolicy;
     /** Hides the bottom sheet, if present. */
     void hide() {
         if (mLifecycle.hasBegun()) mLifecycle.end();
-        if (mBottomSheetController != null) {
-            mBottomSheetController.hideContent(
+        if (mDidShow) {
+            mUiController.hideContent(
                     mContent,
                     /* animate= */ true,
                     BottomSheetController.StateChangeReason.INTERACTION_COMPLETE);

@@ -19,7 +19,6 @@ import androidx.fragment.app.FragmentFactory;
 import androidx.fragment.app.testing.FragmentScenario;
 import androidx.preference.Preference;
 
-import org.jspecify.annotations.NonNull;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -34,7 +33,6 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.autofill.PersonalDataManager;
-import org.chromium.chrome.browser.autofill.PersonalDataManager.Iban;
 import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
 import org.chromium.chrome.browser.device_reauth.BiometricStatus;
 import org.chromium.chrome.browser.device_reauth.ReauthenticatorBridge;
@@ -42,6 +40,7 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.components.autofill.payments.BankAccount;
+import org.chromium.components.autofill.payments.Iban;
 import org.chromium.components.payments.AndroidPaymentAppFactory;
 import org.chromium.components.payments.PackageManagerDelegate;
 import org.chromium.components.prefs.PrefService;
@@ -55,13 +54,8 @@ import java.util.List;
 @RunWith(BaseRobolectricTestRunner.class)
 @DisableFeatures({
     ChromeFeatureList.AUTOFILL_ENABLE_SEPARATE_PIX_PREFERENCE_ITEM,
-    ChromeFeatureList.AUTOFILL_SYNC_EWALLET_ACCOUNTS,
-    ChromeFeatureList.AUTOFILL_ENABLE_CVC_STORAGE,
-    ChromeFeatureList.AUTOFILL_ENABLE_CARD_BENEFITS_FOR_AMERICAN_EXPRESS,
-    ChromeFeatureList.AUTOFILL_ENABLE_CARD_BENEFITS_FOR_BMO,
-    ChromeFeatureList.AUTOFILL_ENABLE_FLAT_RATE_CARD_BENEFITS_FROM_CURINOS,
-    ChromeFeatureList.AUTOFILL_ENABLE_LOYALTY_CARDS_FILLING,
-    ChromeFeatureList.YOUR_SAVED_INFO_SETTINGS_PAGE_ANDROID
+    ChromeFeatureList.AUTOFILL_ENABLE_WALLET_REMINDER_NOTICE,
+    ChromeFeatureList.AUTOFILL_SYNC_EWALLET_ACCOUNTS
 })
 public class AutofillPaymentMethodsFragmentBuyNowPayLaterTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -115,10 +109,8 @@ public class AutofillPaymentMethodsFragmentBuyNowPayLaterTest {
                         Bundle.EMPTY,
                         R.style.Theme_Chromium_Settings,
                         new FragmentFactory() {
-                            @NonNull
                             @Override
-                            public Fragment instantiate(
-                                    @NonNull ClassLoader classLoader, @NonNull String className) {
+                            public Fragment instantiate(ClassLoader classLoader, String className) {
                                 Fragment fragment = super.instantiate(classLoader, className);
                                 if (fragment instanceof AutofillPaymentMethodsFragment) {
                                     ((AutofillPaymentMethodsFragment) fragment)

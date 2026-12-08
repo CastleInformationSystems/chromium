@@ -15,8 +15,8 @@
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
 #include "components/signin/public/base/signin_buildflags.h"
 
-class Browser;
-enum class SyncConfirmationStyle;
+class BrowserWindowInterface;
+class SigninUIError;
 
 namespace content {
 class WebContents;
@@ -42,30 +42,25 @@ class SigninViewControllerDelegate {
   SigninViewControllerDelegate& operator=(const SigninViewControllerDelegate&) =
       delete;
 
-  // Returns a platform-specific SigninViewControllerDelegate instance that
-  // displays the sync confirmation dialog. The returned object should delete
-  // itself when the window it's managing is closed.
-  static SigninViewControllerDelegate* CreateSyncConfirmationDelegate(
-      Browser* browser,
-      SyncConfirmationStyle style,
-      bool is_sync_promo);
-
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
   // Returns a platform-specific SigninViewControllerDelegate instance that
   // displays the modal history sync opt in dialog. The returned object should
   // delete itself when the window it's managing is closed.
   static SigninViewControllerDelegate* CreateSyncHistoryOptInDelegate(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       bool should_close_modal_dialog,
       HistorySyncOptinLaunchContext launch_context,
       HistorySyncOptinHelper::FlowCompletedCallback callback);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
+#if !BUILDFLAG(IS_CHROMEOS)
   // Returns a platform-specific SigninViewControllerDelegate instance that
   // displays the modal sign in error dialog. The returned object should delete
   // itself when the window it's managing is closed.
   static SigninViewControllerDelegate* CreateSigninErrorDelegate(
-      Browser* browser);
+      BrowserWindowInterface* browser,
+      const SigninUIError& error);
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   // Returns a platform-specific SigninViewControllerDelegate instance that
@@ -78,7 +73,7 @@ class SigninViewControllerDelegate {
   // If |show_supervised_user_iph| is true, shows to supervised users the
   // Supervised User Profile IPH at the end of the profile customization.
   static SigninViewControllerDelegate* CreateProfileCustomizationDelegate(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       bool is_local_profile_creation,
       bool show_profile_switch_iph = false,
       bool show_supervised_user_iph = false);
@@ -87,7 +82,7 @@ class SigninViewControllerDelegate {
   // displays the signout confirmation dialog. The returned object should delete
   // itself when the window it's managing is closed.
   static SigninViewControllerDelegate* CreateSignoutConfirmationDelegate(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       ChromeSignoutConfirmationPromptVariant variant,
       size_t unsynced_data_count,
       SignoutConfirmationCallback callback);
@@ -98,7 +93,7 @@ class SigninViewControllerDelegate {
   // displays the managed user notice modal dialog. The returned object
   // should delete itself when the window it's managing is closed.
   static SigninViewControllerDelegate* CreateManagedUserNoticeDelegate(
-      Browser* browser,
+      BrowserWindowInterface& browser,
       std::unique_ptr<signin::EnterpriseProfileCreationDialogParams>
           create_param);
 #endif

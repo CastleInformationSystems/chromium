@@ -8,7 +8,7 @@
 #include <memory>
 #include <string>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -25,6 +25,7 @@
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/use_counter/use_counter_feature.h"
 #include "url/gurl.h"
+#include "url/scheme_host_port.h"
 
 namespace blink {
 struct JavaScriptFrameworkDetectionResult;
@@ -40,6 +41,8 @@ struct LoadTimingInfo;
 }
 
 namespace page_load_metrics {
+
+struct SoftNavigationData;
 
 // Storage types reported to page load metrics observers on storage accesses.
 enum class StorageType {
@@ -58,8 +61,8 @@ struct ExtraRequestCompleteInfo {
       const net::IPEndPoint& remote_endpoint,
       content::FrameTreeNodeId frame_tree_node_id,
       bool was_cached,
-      base::ByteCount raw_body_bytes,
-      base::ByteCount original_network_content_length,
+      base::ByteSize raw_body_bytes,
+      base::ByteSize original_network_content_length,
       network::mojom::RequestDestination request_destination,
       int net_error,
       std::unique_ptr<net::LoadTimingInfo> load_timing_info);
@@ -85,11 +88,11 @@ struct ExtraRequestCompleteInfo {
   const bool was_cached;
 
   // The number of body (not header) prefilter bytes.
-  const base::ByteCount raw_body_bytes;
+  const base::ByteSize raw_body_bytes;
 
   // The number of body (not header) bytes that the data reduction proxy saw
   // before it compressed the requests.
-  const base::ByteCount original_network_content_length;
+  const base::ByteSize original_network_content_length;
 
   // The type of the request as gleaned from the mime type.  This may
   // be more accurate than the type in the ExtraRequestStartInfo since we can
@@ -104,6 +107,18 @@ struct ExtraRequestCompleteInfo {
 
   // Additional timing information.
   const std::unique_ptr<net::LoadTimingInfo> load_timing_info;
+};
+
+// Information related to resource loads from the in-renderer memory cache.
+struct MemoryResourceLoadInfo {
+  // The scheme, host, and port of the loaded memory cache resource.
+  const url::SchemeHostPort url;
+
+  // The request destination of the resource (e.g. script, image, style).
+  const network::mojom::RequestDestination request_destination;
+
+  // The ID of the frame tree node that initiated the request.
+  const content::FrameTreeNodeId frame_tree_node_id;
 };
 
 // Information related to failed provisional loads.
@@ -227,13 +242,6 @@ class PageLoadMetricsObserverInterface {
       content::NavigationHandle* navigation_handle,
       const GURL& currently_committed_url) = 0;
 
-  // For primary pages in the preview mode, OnPreviewStart is called instead of
-  // OnStart. The default implementation in PageLoadMetricsObserver returns
-  // STOP_OBSERVING. See b:291867362 to track the project progress.
-  virtual ObservePolicy OnPreviewStart(
-      content::NavigationHandle* navigation_handle,
-      const GURL& currently_committed_url) = 0;
-
   // Called when the NavigationHandleTiming associated with `navigation_handle`
   // has been updated. This is called only for main frame navigations. See the
   // comment at `WebContentsObserver::DidUpdateNavigationHandleTiming()` for
@@ -353,9 +361,16 @@ class PageLoadMetricsObserverInterface {
   virtual void OnTimingUpdate(content::RenderFrameHost* subframe_rfh,
                               const mojom::PageLoadTiming& timing) = 0;
 
-  // The callback is invoked when a soft navigation is detected.
-  // See https://bit.ly/soft-navigation for more details.
-  virtual void OnSoftNavigation() = 0;
+  // The callback is invoked when a soft navigation first contentful paint is
+  // observed.
+  // See https://github.com/WICG/soft-navigations for more details.
+  virtual void OnSoftNavigationFirstContentfulPaint(
+      const mojom::SoftNavigationMetrics& soft_navigation_metrics) = 0;
+
+  // The callback is invoked when a soft navigation has completed.
+  // See https://github.com/WICG/soft-navigations for more details.
+  virtual void OnSoftNavigationCompleted(
+      const SoftNavigationData& soft_navigation_data) = 0;
 
   // The callback is invoked when one or more soft largest contentful
   // paint candidates arrive in the browser process.
@@ -476,12 +491,6 @@ class PageLoadMetricsObserverInterface {
       content::RenderFrameHost* rfh,
       const std::vector<blink::UseCounterFeature>& features) = 0;
 
-  // The dropped frame count metrics are shared over shared-memory. The observer
-  // should create a mapping (by calling |shared_memory.Map()|) so that they are
-  // able to read from the shared memory.
-  virtual void SetUpSharedMemoryForDroppedFrames(
-      const base::ReadOnlySharedMemoryRegion& dropped_frames_memory) = 0;
-
   // Invoked when there is data use for loading a resource on the page
   // for a given RenderFrameHost. This only contains resources that have had
   // new data use since the last callback. Resources loaded from the cache only
@@ -491,35 +500,33 @@ class PageLoadMetricsObserverInterface {
       content::RenderFrameHost* rfh,
       const std::vector<mojom::ResourceDataUpdatePtr>& resources) = 0;
 
+  // Invoked when subresource load metrics are updated for a given
+  // RenderFrameHost.
+  virtual void OnSubresourceLoadMetricsObserved(
+      content::RenderFrameHost* rfh,
+      const blink::SubresourceLoadMetrics& subresource_load_metrics) = 0;
+
   // Invoked when a media element starts playing.
   virtual void MediaStartedPlaying(
       const content::WebContentsObserver::MediaPlayerInfo& video_type,
       content::RenderFrameHost* render_frame_host) = 0;
 
-  // For the main frame, called when the main frame's dimensions have changed,
-  // e.g. resizing a tab causes the document width to change; loading additional
-  // content causes the document height to increase; explicitly changing the
-  // height of the body element.
-  //
-  // For a subframe, called when the intersection rect between the main frame
-  // and the subframe has changed, e.g. the subframe is initially added; the
-  // subframe's position is updated explicitly or inherently (e.g. sticky
-  // position while the page is being scrolled).
-  // Exposing intersections via a shared delegate was considered but not pursued
-  // due to lack of a use case. See crbug.com/40117157 for context.
-  virtual void OnMainFrameIntersectionRectChanged(
-      content::RenderFrameHost* rfh,
-      const gfx::Rect& main_frame_intersection_rect) = 0;
+  // Called when the main frame's document rectangle changed, e.g. resizing a
+  // tab causes the document width to change, or loading additional content
+  // causes the document height to increase. Only invoked on the outermost main
+  // frame.
+  virtual void OnMainFrameRectChanged(const gfx::Rect& main_frame_rect) = 0;
 
   // Called when the main frame's viewport rectangle (the viewport dimensions
   // and the scroll position) changed, e.g. the user scrolled the main frame or
-  // the viewport dimensions themselves changed. Only invoked on the main frame.
+  // the viewport dimensions themselves changed. Only invoked on the outermost
+  // main frame.
   virtual void OnMainFrameViewportRectChanged(
       const gfx::Rect& main_frame_viewport_rect) = 0;
 
   // Called when the geometry of ad elements changed. The key of
-  // `main_frame_ad_rects` is the element's node ID. Only invoked on the main
-  // frame.
+  // `main_frame_ad_rects` is the element's node ID. Only invoked on the
+  // outermost main frame.
   virtual void OnMainFrameAdRectsChanged(
       const base::flat_map<int, gfx::Rect>& main_frame_ad_rects) = 0;
 
@@ -563,6 +570,14 @@ class PageLoadMetricsObserverInterface {
   // to requests with HTTP or HTTPS only schemes.
   virtual void OnLoadedResource(
       const ExtraRequestCompleteInfo& extra_request_complete_info) = 0;
+
+  // Called whenever a resource is loaded from the in-renderer memory cache.
+  // Note: in-renderer memory cache loads do not trigger OnLoadedResource().
+  // Observers that need to track all resource loads (both network/HTTP cache
+  // and in-renderer memory cache) should implement both OnLoadedResource() and
+  // DidLoadResourceFromMemoryCache().
+  virtual void DidLoadResourceFromMemoryCache(
+      const MemoryResourceLoadInfo& memory_resource_load_info) = 0;
 
   virtual void FrameReceivedUserActivation(
       content::RenderFrameHost* render_frame_host) = 0;
@@ -623,23 +638,10 @@ class PageLoadMetricsObserverInterface {
                                  bool blocked_by_policy,
                                  StorageType access_type) = 0;
 
-  // Called when prefetch is likely to occur in this page load.
-  virtual void OnPrefetchLikely() = 0;
-
   // Called when the page tracked was just activated after being prerendered.
   // |navigation_handle| is for the activation navigation.
   virtual void DidActivatePrerenderedPage(
       content::NavigationHandle* navigation_handle) = 0;
-
-  // Called when the previewed page is activated for the tab promotion.
-  virtual void DidActivatePreviewedPage(base::TimeTicks activation_time) = 0;
-
-  // Called when a `SharedStorageWorkletHost` is created.
-  virtual void OnSharedStorageWorkletHostCreated() = 0;
-
-  // Called when `sharedStorage.selectURL()` is called for some frame on the
-  // page tracked.
-  virtual void OnSharedStorageSelectURLCalled() = 0;
 
   // Called when `performance.mark()` is emitted in the main frame except for
   // the standard UserTiming marks `mark_fully_loaded`, `mark_fully_visible`,
@@ -647,11 +649,6 @@ class PageLoadMetricsObserverInterface {
   // separately and tracked in in a different timing.
   virtual void OnCustomUserTimingMarkObserved(
       const std::vector<mojom::CustomUserTimingMarkPtr>& timings) = 0;
-
-  // Called when a Fledge auction completes.
-  virtual void OnAdAuctionComplete(bool is_server_auction,
-                                   bool is_on_device_auction,
-                                   content::AuctionResult result) = 0;
 
   // Called when the renderer process for the primary main frame is gone.
   virtual void OnPrimaryPageRenderProcessGone() = 0;

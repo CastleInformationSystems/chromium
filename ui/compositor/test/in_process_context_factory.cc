@@ -28,7 +28,7 @@
 #include "components/viz/service/display/display_scheduler.h"
 #include "components/viz/service/display/output_surface_client.h"
 #include "components/viz/service/display/output_surface_frame.h"
-#include "components/viz/service/display/overlay_processor_stub.h"
+#include "components/viz/service/display/overlay_processor_interface.h"
 #include "components/viz/service/display_embedder/skia_output_surface_dependency_impl.h"
 #include "components/viz/service/display_embedder/skia_output_surface_impl.h"
 #include "components/viz/service/frame_sinks/frame_sink_manager_impl.h"
@@ -52,7 +52,6 @@
 #include "ui/gl/test/gl_surface_test_support.h"
 
 #if BUILDFLAG(IS_MAC)
-#include "components/viz/service/display/overlay_processor_mac.h"
 #include "ui/accelerated_widget_mac/ca_transaction_observer.h"
 #endif
 
@@ -124,20 +123,10 @@ class InProcessContextFactory::PerCompositorData
     : public viz::mojom::DisplayPrivate {
  public:
   // viz::mojom::DisplayPrivate implementation.
-  void SetDisplayVisible(bool visible) override {
-    display_->SetVisible(visible);
+  void SetDisplayVisible(viz::mojom::DisplayVisibility visibility) override {
+    display_->SetVisible(visibility);
   }
   void Resize(const gfx::Size& size) override { display_->Resize(size); }
-#if BUILDFLAG(IS_WIN)
-  bool DisableSwapUntilResize() override {
-    display_->DisableSwapUntilResize(base::OnceClosure());
-    return true;
-  }
-  void DisableSwapUntilResize(
-      DisableSwapUntilResizeCallback callback) override {
-    display_->DisableSwapUntilResize(std::move(callback));
-  }
-#endif
   void SetDisplayColorMatrix(const gfx::Transform& matrix) override {
     output_color_matrix_ = gfx::TransformToSkM44(matrix);
   }
@@ -158,8 +147,12 @@ class InProcessContextFactory::PerCompositorData
   void AddVSyncParameterObserver(
       mojo::PendingRemote<viz::mojom::VSyncParameterObserver> observer)
       override {}
-#if BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_MAC)
   void UpdateRefreshRate(float refresh_rate) override {}
+#endif
+
+#if BUILDFLAG(IS_ANDROID)
   void SetAdaptiveRefreshRateInfo(
       viz::mojom::AdaptiveRefreshRateInfoPtr info) override {}
   void PreserveChildSurfaceControls() override {}
@@ -254,7 +247,7 @@ InProcessContextFactory::InProcessContextFactory(
           switches::kDisableVsyncForTests)),
       host_frame_sink_manager_(host_frame_sink_manager),
       frame_sink_manager_(frame_sink_manager) {
-  DCHECK(host_frame_sink_manager);
+  CHECK(host_frame_sink_manager, base::NotFatalUntil::M163);
   DCHECK_NE(gl::GetGLImplementation(), gl::kGLImplementationNone)
       << "If running tests, ensure that main() is calling "
       << "gl::GLSurfaceTestSupport::InitializeOneOff()";
@@ -266,7 +259,7 @@ InProcessContextFactory::InProcessContextFactory(
 }
 
 InProcessContextFactory::~InProcessContextFactory() {
-  DCHECK(per_compositor_data_.empty());
+  CHECK(per_compositor_data_.empty(), base::NotFatalUntil::M163);
 }
 
 void InProcessContextFactory::SetRefreshRateForTests(double refresh_rate) {
@@ -301,8 +294,15 @@ void InProcessContextFactory::CreateLayerTreeFrameSink(
     data = CreatePerCompositorData(compositor.get());
   data->Bind(display_private.BindNewEndpointAndPassDedicatedReceiver());
 
+  auto* test_gpu_service_holder = viz::TestGpuServiceHolder::GetInstance();
+#if BUILDFLAG(IS_WIN)
+  if (initialize_direct_composition_) {
+    // Calling this multiple times is safe on the same instance.
+    test_gpu_service_holder->InitializeDirectComposition();
+  }
+#endif
   auto skia_deps = std::make_unique<viz::SkiaOutputSurfaceDependencyImpl>(
-      viz::TestGpuServiceHolder::GetInstance()->gpu_service(),
+      test_gpu_service_holder->gpu_service(),
       output_to_window_ ? data->surface_handle() : gpu::kNullSurfaceHandle);
   auto display_dependency =
       std::make_unique<viz::DisplayCompositorMemoryAndTaskController>(
@@ -311,19 +311,12 @@ void InProcessContextFactory::CreateLayerTreeFrameSink(
       viz::SkiaOutputSurfaceImpl::Create(display_dependency.get(),
                                          renderer_settings_, &debug_settings_);
 
-  std::unique_ptr<viz::OverlayProcessorInterface> overlay_processor;
-#if BUILDFLAG(IS_MAC)
-  if (output_to_window_) {
-    // On macOS, OverlayProcessorMac is essential for interactive rendering
-    // (e.g., in views_examples) to avoid a blank/white screen, as it handles
-    // the translation of quads to CALayer parameters.
-    overlay_processor = std::make_unique<viz::OverlayProcessorMac>();
-  } else {
-    overlay_processor = std::make_unique<viz::OverlayProcessorStub>();
-  }
-#else
-  overlay_processor = std::make_unique<viz::OverlayProcessorStub>();
-#endif
+  auto overlay_processor =
+      viz::OverlayProcessorInterface::CreateOverlayProcessor(
+          output_surface.get(),
+          output_to_window_ ? data->surface_handle() : gpu::kNullSurfaceHandle,
+          output_surface->capabilities(), display_dependency.get(),
+          &shared_image_manager_, renderer_settings_, &debug_settings_);
 
   std::unique_ptr<viz::BeginFrameSource> begin_frame_source;
   if (disable_vsync_) {
@@ -392,7 +385,7 @@ void InProcessContextFactory::RemoveCompositor(Compositor* compositor) {
     return;
   PerCompositorData* data = it->second.get();
   frame_sink_manager_->UnregisterBeginFrameSource(data->begin_frame_source());
-  DCHECK(data);
+  CHECK(data, base::NotFatalUntil::M163);
   per_compositor_data_.erase(it);
 }
 
@@ -410,6 +403,14 @@ viz::SubtreeCaptureId InProcessContextFactory::AllocateSubtreeCaptureId() {
 
 viz::HostFrameSinkManager* InProcessContextFactory::GetHostFrameSinkManager() {
   return host_frame_sink_manager_;
+}
+
+scoped_refptr<base::SingleThreadTaskRunner>
+InProcessContextFactory::GetCompositorTaskRunner() {
+  if (compositor_task_runner_) {
+    return compositor_task_runner_;
+  }
+  return ContextFactory::GetCompositorTaskRunner();
 }
 
 SkM44 InProcessContextFactory::GetOutputColorMatrix(
@@ -473,7 +474,7 @@ void InProcessContextFactory::ResetDisplayOutputParameters(
 
 InProcessContextFactory::PerCompositorData*
 InProcessContextFactory::CreatePerCompositorData(Compositor* compositor) {
-  DCHECK(!per_compositor_data_[compositor]);
+  CHECK(!per_compositor_data_[compositor], base::NotFatalUntil::M163);
 
   gfx::AcceleratedWidget widget = compositor->widget();
 

@@ -4,16 +4,17 @@
 
 #include "chrome/browser/ssl/daily_navigation_counter.h"
 
-#include "base/i18n/time_formatting.h"
+#include "base/strings/stringprintf.h"
 #include "base/time/clock.h"
-#include "third_party/icu/source/i18n/unicode/timezone.h"
 
 namespace {
 
 // Returns the given time in yyyy-MM-dd format.
 std::string GetDateString(base::Time now) {
-  return base::UnlocalizedTimeFormatWithPattern(now.UTCMidnight(), "yyyy-MM-dd",
-                                                icu::TimeZone::getGMT());
+  base::Time::Exploded exploded;
+  now.UTCMidnight().UTCExplode(&exploded);
+  return base::StringPrintf("%04d-%02d-%02d", exploded.year, exploded.month,
+                            exploded.day_of_month);
 }
 
 }  // namespace
@@ -27,7 +28,7 @@ DailyNavigationCounter::DailyNavigationCounter(
       clock_(clock),
       rolling_window_duration_in_days_(rolling_window_duration_in_days),
       save_interval_(save_interval) {
-  DCHECK(save_interval_ > 0);
+  CHECK(save_interval_ > 0, base::NotFatalUntil::M163);
 
   // Load from the saved dict into the current map, discarding old entries.
   base::Time now = clock_->Now();

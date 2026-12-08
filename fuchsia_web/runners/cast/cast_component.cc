@@ -20,12 +20,15 @@
 #include "base/functional/bind.h"
 #include "base/path_service.h"
 #include "base/task/current_thread.h"
+#include "base/unguessable_token.h"
 #include "components/cast/message_port/fuchsia/create_web_message.h"
 #include "components/cast/message_port/fuchsia/message_port_fuchsia.h"
 #include "components/cast/message_port/platform_message_port.h"
 #include "fuchsia_web/runners/cast/cast_runner.h"
 #include "fuchsia_web/runners/cast/cast_streaming.h"
 #include "fuchsia_web/runners/common/web_component.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace {
 
@@ -240,46 +243,42 @@ void CastComponent::OnRewriteRulesReceived(
 void CastComponent::OnNavigationStateChanged(
     fuchsia::web::NavigationState change,
     OnNavigationStateChangedCallback callback) {
-  if (change.has_is_main_document_loaded() &&
-      change.is_main_document_loaded()) {
-    std::string connect_message;
-    std::unique_ptr<cast_api_bindings::MessagePort> connect_port;
-    connector_->GetConnectMessage(&connect_message, &connect_port);
-
-    // Send the NamedMessagePortConnector handshake to the page.
-    frame()->PostMessage(
-        "*", CreateWebMessage(connect_message, std::move(connect_port)),
-        [](fuchsia::web::Frame_PostMessage_Result result) {
-          DCHECK(result.is_response());
-        });
+  if (change.has_url()) {
+    current_url_ = change.url();
   }
+  MaybeConnectPortConnector(change);
 
   WebComponent::OnNavigationStateChanged(std::move(change),
                                          std::move(callback));
 }
 
-void CastComponent::CreateViewWithViewRef(
-    zx::eventpair view_token,
-    fuchsia::ui::views::ViewRefControl control_ref,
-    fuchsia::ui::views::ViewRef view_ref) {
-  TRACE_DURATION("cast_runner", "CastComponent::CreateViewWithViewRef");
-  TRACE_FLOW_STEP("cast_runner", "CastComponent", trace_flow_id_);
-
-  if (is_headless_) {
-    // For headless CastComponents, |view_token| does not actually connect to a
-    // Scenic View. It is merely used as a conduit for propagating termination
-    // signals.
-    headless_view_token_ = std::move(view_token);
-    base::CurrentIOThread::Get()->WatchZxHandle(
-        headless_view_token_.get(), false /* persistent */,
-        ZX_SOCKET_PEER_CLOSED, &headless_disconnect_watch_, this);
-
-    frame()->EnableHeadlessRendering();
+void CastComponent::MaybeConnectPortConnector(
+    const fuchsia::web::NavigationState& change) {
+  if (!change.has_is_main_document_loaded() ||
+      !change.is_main_document_loaded()) {
     return;
   }
 
-  WebComponent::CreateViewWithViewRef(
-      std::move(view_token), std::move(control_ref), std::move(view_ref));
+  url::Origin committed_origin = url::Origin::Create(GURL(current_url_));
+  if (api_bindings_client_) {
+    api_bindings_client_->SetOrigin(committed_origin);
+  }
+
+  if (committed_origin.opaque()) {
+    return;
+  }
+
+  std::string connect_message;
+  std::unique_ptr<cast_api_bindings::MessagePort> connect_port;
+  connector_->GetConnectMessage(&connect_message, &connect_port);
+
+  // Send the NamedMessagePortConnector handshake to the page.
+  frame()->PostMessage(
+      committed_origin.Serialize(),
+      CreateWebMessage(connect_message, std::move(connect_port)),
+      [](fuchsia::web::Frame_PostMessage_Result result) {
+        DCHECK(result.is_response());
+      });
 }
 
 void CastComponent::CreateView2(fuchsia::ui::app::CreateView2Args view_args) {
@@ -287,6 +286,21 @@ void CastComponent::CreateView2(fuchsia::ui::app::CreateView2Args view_args) {
   TRACE_FLOW_STEP("cast_runner", "CastComponent", trace_flow_id_);
 
   if (is_headless_) {
+    // For headless CastComponents, `view_creation_token` does not actually
+    // connect to a Flatland View. It is merely used as a conduit for
+    // propagating termination signals.
+    if (!view_args.has_view_creation_token() ||
+        !view_args.view_creation_token().value.is_valid()) {
+      LOG(ERROR) << "CreateView2() called with invalid view_creation_token.";
+      DestroyComponent(ZX_ERR_INVALID_ARGS);
+      return;
+    }
+    headless_view_token_ =
+        std::move(view_args.mutable_view_creation_token()->value);
+    base::CurrentIOThread::Get()->WatchZxHandle(
+        headless_view_token_.get(), /* persistent = */ false,
+        ZX_CHANNEL_PEER_CLOSED, &headless_disconnect_watch_, this);
+
     frame()->EnableHeadlessRendering();
     return;
   }
@@ -321,7 +335,7 @@ void CastComponent::handle_unknown_method(uint64_t ordinal,
 
 void CastComponent::OnZxHandleSignalled(zx_handle_t handle,
                                         zx_signals_t signals) {
-  DCHECK_EQ(signals, ZX_SOCKET_PEER_CLOSED);
+  DCHECK_EQ(signals, ZX_CHANNEL_PEER_CLOSED);
   DCHECK(is_headless_);
 
   frame()->DisableHeadlessRendering();

@@ -18,11 +18,6 @@
  *
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_VECTOR_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_VECTOR_H_
 
@@ -44,6 +39,8 @@
 #include "base/dcheck_is_on.h"
 #include "base/numerics/safe_conversions.h"
 #include "build/build_config.h"
+#include "build/buildflag.h"
+#include "partition_alloc/buildflags.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/partition_allocator.h"
 #include "third_party/blink/renderer/platform/wtf/assertions.h"
 #include "third_party/blink/renderer/platform/wtf/atomic_operations.h"
@@ -52,10 +49,12 @@
 #include "third_party/blink/renderer/platform/wtf/forward.h"  // For default Vector template parameters.
 #include "third_party/blink/renderer/platform/wtf/gc_plugin.h"
 #include "third_party/blink/renderer/platform/wtf/hash_table_deleted_value_type.h"
+#include "third_party/blink/renderer/platform/wtf/sanitizers.h"
 #include "third_party/blink/renderer/platform/wtf/stack_util.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/type_traits.h"
 #include "third_party/blink/renderer/platform/wtf/vector_traits.h"
+#include "third_party/blink/renderer/platform/wtf/wtf_buildflags.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 
 // For ASAN builds, disable inline buffers completely as they cause various
@@ -63,12 +62,35 @@
 #ifdef ANNOTATE_CONTIGUOUS_CONTAINER
 #define INLINE_CAPACITY 0
 #else
-#define INLINE_CAPACITY InlineCapacity
+#define INLINE_CAPACITY kInlineCapacity
 #endif
 
 namespace blink {
 
-#if defined(MEMORY_TOOL_REPLACES_ALLOCATOR)
+#if DCHECK_IS_ON() || BUILDFLAG(ENABLE_HEAP_VECTOR_MODIFICATION_CHECKS)
+inline constexpr bool kEnableHeapVectorModificationChecks = true;
+#else
+inline constexpr bool kEnableHeapVectorModificationChecks = false;
+#endif
+
+#if DCHECK_IS_ON() || BUILDFLAG(ENABLE_VECTOR_MODIFICATION_CHECKS)
+inline constexpr bool kEnableVectorModificationChecks = true;
+#else
+inline constexpr bool kEnableVectorModificationChecks = false;
+#endif
+
+// Whether modification checks are enabled for the Allocator.
+// Allows HeapVector and Vector checks to be toggled independently.
+// In release builds, vectors with inline capacity opt out of modification
+// checks because they are typically short-lived stack buffers in hot loops and
+// rarely reallocate out-of-line.
+template <typename Allocator, bool kHasInlineCapacity>
+inline constexpr bool kEnableModificationChecks =
+    (DCHECK_IS_ON() || !kHasInlineCapacity) &&
+    ((Allocator::kIsGarbageCollected && kEnableHeapVectorModificationChecks) ||
+     (!Allocator::kIsGarbageCollected && kEnableVectorModificationChecks));
+
+#if PA_BUILDFLAG(MEMORY_TOOL_REPLACES_ALLOCATOR)
 // The allocation pool for nodes is one big chunk that ASAN has no insight
 // into, so it can cloak errors. Make it as small as possible to force nodes
 // to be allocated individually where ASAN can see them.
@@ -98,22 +120,22 @@ static const wtf_size_t kInitialVectorSize = 4;
 #define MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, buffer, capacity,      \
                                            old_size, new_size)               \
   if (Allocator::kIsGarbageCollected && Allocator::IsIncrementalMarking()) { \
-    ANNOTATE_CHANGE_SIZE(buffer, capacity, 0, capacity);                     \
+    UNSAFE_TODO(ANNOTATE_CHANGE_SIZE(buffer, capacity, 0, capacity));        \
   } else {                                                                   \
-    ANNOTATE_CHANGE_SIZE(buffer, capacity, old_size, new_size)               \
+    UNSAFE_TODO(ANNOTATE_CHANGE_SIZE(buffer, capacity, old_size, new_size)); \
   }
 #define MARKING_AWARE_ANNOTATE_NEW_BUFFER(Allocator, buffer, capacity, size) \
   if (Allocator::kIsGarbageCollected && Allocator::IsIncrementalMarking()) { \
-    ANNOTATE_NEW_BUFFER(buffer, capacity, capacity);                         \
+    UNSAFE_TODO(ANNOTATE_NEW_BUFFER(buffer, capacity, capacity));            \
   } else {                                                                   \
-    ANNOTATE_NEW_BUFFER(buffer, capacity, size)                              \
+    UNSAFE_TODO(ANNOTATE_NEW_BUFFER(buffer, capacity, size));                \
   }
 #else
 #define MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, buffer, capacity, \
                                            old_size, new_size)          \
-  ANNOTATE_CHANGE_SIZE(buffer, capacity, old_size, new_size)
+  UNSAFE_TODO(ANNOTATE_CHANGE_SIZE(buffer, capacity, old_size, new_size))
 #define MARKING_AWARE_ANNOTATE_NEW_BUFFER(Allocator, buffer, capacity, size) \
-  ANNOTATE_NEW_BUFFER(buffer, capacity, size)
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(buffer, capacity, size))
 #endif  // defined(ADDRESS_SANITIZER)
 
 template <typename T>
@@ -169,9 +191,7 @@ struct VectorTypeOperations {
     if constexpr (!VectorTraits<T>::kNeedsDestruction) {
       return;
     }
-    for (T* cur = begin; cur != end; ++cur) {
-      cur->~T();
-    }
+    UNSAFE_TODO(for (T* cur = begin; cur != end; ++cur) { cur->~T(); });
   }
 
   ALWAYS_INLINE static void Initialize(T* begin,
@@ -192,19 +212,18 @@ struct VectorTypeOperations {
       if constexpr (IsTraceable<T>::value) {
         // Traceable values must only exist on GCed vectors.
         static_assert(Allocator::kIsGarbageCollected);
-        AtomicMemzero(begin, bytes);
+        UNSAFE_TODO(AtomicMemzero(begin, bytes));
       } else {
         // Anything else (non-GCed, or GCed with non-traceables) can use regular
         // memset.
         if (bytes != 0) {
           // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-          memset(begin, 0, bytes);
+          UNSAFE_TODO(memset(begin, 0, bytes));
         }
       }
     } else {
-      for (T* cur = begin; cur != end; ++cur) {
-        ConstructTraits::Construct(cur);
-      }
+      UNSAFE_TODO(for (T* cur = begin; cur != end;
+                       ++cur) { ConstructTraits::Construct(cur); });
       // We assume that default construction using T() doesn't set interesting
       // pointers. Otherwise, we'd need `NotifyNewElements` if `origin` is
       // `kRegularModification`.
@@ -223,26 +242,34 @@ struct VectorTypeOperations {
                            reinterpret_cast<const char*>(src);
       if constexpr (IsTraceable<T>::value) {
         static_assert(Allocator::kIsGarbageCollected);
-        AtomicWriteMemcpy(dst, src, bytes);
+        UNSAFE_TODO(AtomicWriteMemcpy(dst, src, bytes));
+        if (origin != VectorOperationOrigin::kConstruction) {
+          // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+          // spans.
+          base::span<T> UNSAFE_BUFFERS(
+              elements(base::unchecked, dst,
+                       static_cast<wtf_size_t>(std::distance(src, src_end))));
+          ConstructTraits::NotifyNewElements(elements);
+        }
       } else {
         // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-        memcpy(dst, src, bytes);
+        UNSAFE_TODO(memcpy(dst, src, bytes));
       }
     } else {
-      for (T *s = src, *d = dst; s != src_end; ++s, ++d) {
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        if (origin != VectorOperationOrigin::kConstruction) {
+          UNSAFE_TODO(for (T* s = src, *d = dst; s != src_end; ++s, ++d) {
+            ConstructTraits::ConstructAndNotifyElement(d, std::move(*s));
+            s->~T();
+          });
+          return;
+        }
+      }
+      UNSAFE_TODO(for (T* s = src, *d = dst; s != src_end; ++s, ++d) {
         ConstructTraits::Construct(d, std::move(*s));
         s->~T();
-      }
-    }
-    if constexpr (IsTraceable<T>::value) {
-      static_assert(Allocator::kIsGarbageCollected);
-      if (origin != VectorOperationOrigin::kConstruction) {
-        // SAFETY: TODO(359904345): VectorTypeOperations should operate on
-        // spans.
-        base::span<T> UNSAFE_BUFFERS(elements(
-            dst, static_cast<wtf_size_t>(std::distance(src, src_end))));
-        ConstructTraits::NotifyNewElements(elements);
-      }
+      });
     }
   }
 
@@ -262,16 +289,26 @@ struct VectorTypeOperations {
           return;
         }
         DCHECK_GT(dst, src);
-        T* s = src_end - 1;
-        T* d = dst + (s - src);
-        for (; s >= src; --s, --d) {
-          AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
+        UNSAFE_TODO({
+          T* s = src_end - 1;
+          T* d = dst + (s - src);
+          for (; s >= src; --s, --d) {
+            AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
+          }
+        });
+        if (origin != VectorOperationOrigin::kConstruction) {
+          // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+          // spans.
+          base::span<T> UNSAFE_BUFFERS(
+              elements(base::unchecked, dst,
+                       static_cast<wtf_size_t>(std::distance(src, src_end))));
+          ConstructTraits::NotifyNewElements(elements);
         }
       } else {
         // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-        memmove(dst, src,
-                reinterpret_cast<const char*>(src_end) -
-                    reinterpret_cast<const char*>(src));
+        UNSAFE_TODO(memmove(dst, src,
+                            reinterpret_cast<const char*>(src_end) -
+                                reinterpret_cast<const char*>(src)));
       }
     } else {
       if (dst < src) {
@@ -280,22 +317,28 @@ struct VectorTypeOperations {
         return;
       }
       DCHECK_GT(dst, src);
-      T* s = src_end - 1;
-      T* d = dst + (s - src);
-      for (; s >= src; --s, --d) {
-        ConstructTraits::Construct(d, std::move(*s));
-        s->~T();
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        if (origin != VectorOperationOrigin::kConstruction) {
+          UNSAFE_TODO({
+            T* s = src_end - 1;
+            T* d = dst + (s - src);
+            for (; s >= src; --s, --d) {
+              ConstructTraits::ConstructAndNotifyElement(d, std::move(*s));
+              s->~T();
+            }
+          });
+          return;
+        }
       }
-    }
-    if constexpr (IsTraceable<T>::value) {
-      static_assert(Allocator::kIsGarbageCollected);
-      if (origin != VectorOperationOrigin::kConstruction) {
-        // SAFETY: TODO(359904345): VectorTypeOperations should operate on
-        // spans.
-        base::span<T> UNSAFE_BUFFERS(elements(
-            dst, static_cast<wtf_size_t>(std::distance(src, src_end))));
-        ConstructTraits::NotifyNewElements(elements);
-      }
+      UNSAFE_TODO({
+        T* s = src_end - 1;
+        T* d = dst + (s - src);
+        for (; s >= src; --s, --d) {
+          ConstructTraits::Construct(d, std::move(*s));
+          s->~T();
+        }
+      });
     }
   }
 
@@ -308,22 +351,12 @@ struct VectorTypeOperations {
         static_assert(Allocator::kIsGarbageCollected);
         constexpr size_t boundary = std::max(alignof(T), sizeof(size_t));
         alignas(boundary) char buf[sizeof(T)];
-        for (T *s = src, *d = dst; s < src_end; ++s, ++d) {
+        UNSAFE_TODO(for (T* s = src, *d = dst; s < src_end; ++s, ++d) {
           // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
           memcpy(buf, d, sizeof(T));
           AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
           AtomicWriteMemcpy<sizeof(T), alignof(T)>(s, buf);
-        }
-        const wtf_size_t len = std::distance(src, src_end);
-        if (src_origin != VectorOperationOrigin::kConstruction) {
-          // SAFETY: TODO(359904345): VectorTypeOperations should operate on
-          // spans.
-          base::span<T> UNSAFE_BUFFERS(elements(src, len));
-          ConstructTraits::NotifyNewElements(elements);
-        }
-        // SAFETY: TODO(359904345): VectorTypeOperations should operate on spans.
-        base::span<T> UNSAFE_BUFFERS(elements(dst, len));
-        ConstructTraits::NotifyNewElements(elements);
+        });
       } else {
         std::swap_ranges(reinterpret_cast<char*>(src),
                          reinterpret_cast<char*>(src_end),
@@ -331,6 +364,19 @@ struct VectorTypeOperations {
       }
     } else {
       std::swap_ranges(src, src_end, dst);
+    }
+    if constexpr (IsTraceable<T>::value) {
+      static_assert(Allocator::kIsGarbageCollected);
+      const wtf_size_t len = CheckedDistance(src, src_end);
+      if (src_origin != VectorOperationOrigin::kConstruction) {
+        // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+        // spans.
+        base::span<T> UNSAFE_BUFFERS(elements(base::unchecked, src, len));
+        ConstructTraits::NotifyNewElements(elements);
+      }
+      // SAFETY: TODO(359904345): VectorTypeOperations should operate on spans.
+      base::span<T> UNSAFE_BUFFERS(elements(base::unchecked, dst, len));
+      ConstructTraits::NotifyNewElements(elements);
     }
   }
 
@@ -343,7 +389,7 @@ struct VectorTypeOperations {
                            reinterpret_cast<const char*>(src);
       if constexpr (IsTraceable<T>::value) {
         static_assert(Allocator::kIsGarbageCollected);
-        AtomicWriteMemcpy(dst, src, bytes);
+        UNSAFE_TODO(AtomicWriteMemcpy(dst, src, bytes));
         if (origin != VectorOperationOrigin::kConstruction) {
           // SAFETY: TODO(359904345): VectorTypeOperations should operate on
           // spans.
@@ -354,10 +400,20 @@ struct VectorTypeOperations {
       } else {
         // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
         if (src != src_end) {
-          memcpy(dst, src, bytes);
+          UNSAFE_TODO(memcpy(dst, src, bytes));
         }
       }
     } else {
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        if (origin != VectorOperationOrigin::kConstruction) {
+          UNSAFE_TODO(for (const T* s = src; s != src_end; ++s, ++dst) {
+            *dst = *s;
+            ConstructTraits::NotifyNewElement(dst);
+          });
+          return;
+        }
+      }
       std::copy(src, src_end, dst);
     }
   }
@@ -385,24 +441,24 @@ struct VectorTypeOperations {
                                                    T* dst,
                                                    VectorOperationOrigin origin,
                                                    Proj proj) {
-    size_t size = 0;
-    T* dst_begin = dst;
-    while (src != src_end) {
+    if constexpr (IsTraceable<T>::value) {
+      static_assert(Allocator::kIsGarbageCollected);
+      if (origin != VectorOperationOrigin::kConstruction) {
+        UNSAFE_TODO(while (src != src_end) {
+          ConstructTraits::ConstructAndNotifyElement(
+              dst, std::invoke(proj, std::forward<decltype(*src)>(*src)));
+          ++dst;
+          ++src;
+        });
+        return;
+      }
+    }
+    UNSAFE_TODO(while (src != src_end) {
       ConstructTraits::Construct(
           dst, std::invoke(proj, std::forward<decltype(*src)>(*src)));
       ++dst;
       ++src;
-      ++size;
-    }
-    if constexpr (IsTraceable<T>::value) {
-      static_assert(Allocator::kIsGarbageCollected);
-      if (origin != VectorOperationOrigin::kConstruction) {
-        // SAFETY: TODO(359904345): VectorTypeOperations should operate on
-        // spans.
-        base::span<T> UNSAFE_BUFFERS(elements(dst_begin, size));
-        ConstructTraits::NotifyNewElements(elements);
-      }
-    }
+    });
   }
 
   ALWAYS_INLINE static void UninitializedFill(T* const dst,
@@ -416,21 +472,20 @@ struct VectorTypeOperations {
       static_assert(sizeof(T) == sizeof(char), "size of type should be one");
       static_assert(!Allocator::kIsGarbageCollected,
                     "memset is unsupported for garbage-collected vectors.");
-      memset(dst, static_cast<unsigned char>(val), dst_end - dst);
+      UNSAFE_TODO(memset(dst, static_cast<uint8_t>(val), dst_end - dst));
     } else {
-      for (T* current = dst; current != dst_end; ++current) {
-        ConstructTraits::Construct(current, T(val));
-      }
       if constexpr (IsTraceable<T>::value) {
         static_assert(Allocator::kIsGarbageCollected);
         if (origin != VectorOperationOrigin::kConstruction) {
-          // SAFETY: TODO(359904345): VectorTypeOperations should operate on
-          // spans.
-          base::span<T> UNSAFE_BUFFERS(elements(
-              dst, static_cast<wtf_size_t>(std::distance(dst, dst_end))));
-          ConstructTraits::NotifyNewElements(elements);
+          UNSAFE_TODO(for (T* current = dst; current != dst_end; ++current) {
+            ConstructTraits::ConstructAndNotifyElement(current, T(val));
+          });
+          return;
         }
       }
+      UNSAFE_TODO(for (T* current = dst; current != dst_end; ++current) {
+        ConstructTraits::Construct(current, T(val));
+      });
     }
   }
 
@@ -438,9 +493,9 @@ struct VectorTypeOperations {
     DCHECK(a);
     DCHECK(b);
     if constexpr (VectorTraits<T>::kCanCompareWithMemcmp)
-      return memcmp(a, b, sizeof(T) * size) == 0;
+      return UNSAFE_TODO(memcmp(a, b, sizeof(T) * size)) == 0;
     else
-      return std::equal(a, a + size, b);
+      return UNSAFE_TODO(std::equal(a, a + size, b));
   }
 
   template <typename U>
@@ -460,7 +515,7 @@ struct VectorTypeOperations {
 //
 // Not meant for general consumption.
 
-template <typename T, typename Allocator>
+template <typename T, typename Allocator, bool kHasInlineCapacity = false>
 class GC_PLUGIN_IGNORE("crbug.com/428987863") VectorBufferBase {
   DISALLOW_NEW();
 
@@ -475,31 +530,50 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") VectorBufferBase {
     }
   }
 
-  size_t AllocationSize(size_t capacity) const {
-    return Allocator::template QuantizedSize<T>(capacity);
+  wtf_size_t AllocationSize(wtf_size_t capacity) const {
+    return base::checked_cast<wtf_size_t>(
+        Allocator::template QuantizedSize<T>(capacity));
   }
 
   T* Buffer() { return buffer_; }
   const T* Buffer() const { return buffer_; }
   wtf_size_t capacity() const { return capacity_; }
-  base::span<T> BufferSpan() { return base::span<T>(buffer_, capacity_); }
-  base::span<const T> BufferSpan() const {
-    return base::span<T>(buffer_, capacity_);
+
+  uint32_t Modifications() const {
+    if constexpr (kEnableModificationChecks<Allocator, kHasInlineCapacity>) {
+      return modification_state_.count;
+    } else {
+      return 0;
+    }
+  }
+  ALWAYS_INLINE void RegisterModification() {
+    if constexpr (kEnableModificationChecks<Allocator, kHasInlineCapacity>) {
+      modification_state_.count++;
+    }
   }
 
-  void ClearUnusedSlots(T* from, T* to) {
+  base::span<T> BufferSpan() {
+    return UNSAFE_TODO(base::span<T>(base::unchecked, buffer_, capacity_));
+  }
+  base::span<const T> BufferSpan() const {
+    return UNSAFE_TODO(
+        base::span<const T>(base::unchecked, buffer_, capacity_));
+  }
+
+  // PRECONDTIONS: `from` and `to` must point within the same object with
+  // `from` coming before `to`.
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE void ClearUnusedSlots(T* from, T* to) {
     if constexpr (NeedsToClearUnusedSlots()) {
-      AtomicMemzero(reinterpret_cast<void*>(from), sizeof(T) * (to - from));
+      // SAFETY: required from caller, enforced by UNSAFE_BUFFER_USAGE.
+      UNSAFE_BUFFERS(AtomicMemzero(from, to));
     }
   }
 
   void CheckUnusedSlots(const T* from, const T* to) {
 #if DCHECK_IS_ON() && !defined(ANNOTATE_CONTIGUOUS_CONTAINER)
     if constexpr (NeedsToClearUnusedSlots()) {
-      const unsigned char* unused_area =
-          reinterpret_cast<const unsigned char*>(from);
-      const unsigned char* end_address =
-          reinterpret_cast<const unsigned char*>(to);
+      const uint8_t* unused_area = reinterpret_cast<const uint8_t*>(from);
+      const uint8_t* end_address = reinterpret_cast<const uint8_t*>(to);
       DCHECK_GE(end_address, unused_area);
       for (; unused_area != end_address; ++unused_area)
         DCHECK(!*unused_area);
@@ -552,6 +626,9 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") VectorBufferBase {
     AtomicWriteSwap(buffer_, other.buffer_);
     std::swap(capacity_, other.capacity_);
     std::swap(size_, other.size_);
+    if constexpr (kEnableModificationChecks<Allocator, kHasInlineCapacity>) {
+      std::swap(modification_state_.count, other.modification_state_.count);
+    }
     if (this_origin != VectorOperationOrigin::kConstruction) {
       Allocator::BackingWriteBarrier(&buffer_);
     }
@@ -561,6 +638,16 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") VectorBufferBase {
   T* buffer_;
   wtf_size_t capacity_;
   wtf_size_t size_;
+
+  struct ModificationCounter {
+    uint32_t count = 0;
+  };
+  struct NoModificationCounter {};
+  NO_UNIQUE_ADDRESS
+  std::conditional_t<kEnableModificationChecks<Allocator, kHasInlineCapacity>,
+                     ModificationCounter,
+                     NoModificationCounter>
+      modification_state_;
 
  private:
   static constexpr bool NeedsToClearUnusedSlots() {
@@ -583,14 +670,15 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") VectorBufferBase {
 };
 
 template <typename T,
-          wtf_size_t InlineCapacity,
+          wtf_size_t kInlineCapacity,
           typename Allocator = PartitionAllocator>
 class VectorBuffer;
 
 template <typename T, typename Allocator>
-class VectorBuffer<T, 0, Allocator> : protected VectorBufferBase<T, Allocator> {
+class VectorBuffer<T, 0, Allocator>
+    : protected VectorBufferBase<T, Allocator, false> {
  private:
-  using Base = VectorBufferBase<T, Allocator>;
+  using Base = VectorBufferBase<T, Allocator, false>;
 
  public:
   using OffsetRange = typename Base::OffsetRange;
@@ -617,7 +705,7 @@ class VectorBuffer<T, 0, Allocator> : protected VectorBufferBase<T, Allocator> {
   }
 
   bool ExpandBuffer(wtf_size_t new_capacity) {
-    size_t size_to_allocate = AllocationSize(new_capacity);
+    wtf_size_t size_to_allocate = AllocationSize(new_capacity);
     if (buffer_ && Allocator::ExpandVectorBacking(buffer_, size_to_allocate)) {
       capacity_ = static_cast<wtf_size_t>(size_to_allocate / sizeof(T));
       return true;
@@ -628,9 +716,9 @@ class VectorBuffer<T, 0, Allocator> : protected VectorBufferBase<T, Allocator> {
   inline bool ShrinkBuffer(wtf_size_t new_capacity) {
     DCHECK(buffer_);
     DCHECK_LT(new_capacity, capacity());
-    size_t size_to_allocate = AllocationSize(new_capacity);
+    wtf_size_t size_to_allocate = AllocationSize(new_capacity);
 #ifdef ANNOTATE_CONTIGUOUS_CONTAINER
-    ANNOTATE_DELETE_BUFFER(buffer_, capacity_, size_);
+    UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(buffer_, capacity_, size_));
 #endif
     bool succeeded = false;
     if (Allocator::ShrinkVectorBacking(buffer_, AllocationSize(capacity()),
@@ -668,7 +756,7 @@ class VectorBuffer<T, 0, Allocator> : protected VectorBufferBase<T, Allocator> {
   using Base::CheckUnusedSlots;
 
   bool HasOutOfLineBuffer() const {
-    // When InlineCapacity is 0 we have an out of line buffer if we have a
+    // When kInlineCapacity is 0 we have an out of line buffer if we have a
     // buffer.
     return IsOutOfLineBuffer(Buffer());
   }
@@ -688,15 +776,15 @@ class VectorBuffer<T, 0, Allocator> : protected VectorBufferBase<T, Allocator> {
   using Base::capacity_;
 };
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-class VectorBuffer : protected VectorBufferBase<T, Allocator> {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+class VectorBuffer : protected VectorBufferBase<T, Allocator, true> {
  private:
-  using Base = VectorBufferBase<T, Allocator>;
+  using Base = VectorBufferBase<T, Allocator, true>;
 
  public:
   using OffsetRange = typename Base::OffsetRange;
 
-  VectorBuffer() : Base(InlineBuffer(), InlineCapacity) {
+  VectorBuffer() : Base(InlineBuffer(), kInlineCapacity) {
 #if DCHECK_IS_ON()
     VerifyInlinedBuffer();
 #endif
@@ -712,11 +800,11 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
   }
 
   explicit VectorBuffer(wtf_size_t capacity)
-      : Base(InlineBuffer(), InlineCapacity) {
+      : Base(InlineBuffer(), kInlineCapacity) {
 #if DCHECK_IS_ON()
     VerifyInlinedBuffer();
 #endif
-    if (capacity > InlineCapacity) {
+    if (capacity > kInlineCapacity) {
       Base::AllocateBuffer(capacity, VectorOperationOrigin::kConstruction);
     }
   }
@@ -729,22 +817,18 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
     buffer_ = nullptr;
   }
 
-  NOINLINE void ReallyDeallocateBuffer(T* buffer_to_deallocate) {
-    Allocator::FreeVectorBacking(buffer_to_deallocate);
-  }
-
   void DeallocateBuffer(T* buffer_to_deallocate) {
     if (buffer_to_deallocate != InlineBuffer()) [[unlikely]] {
-      ReallyDeallocateBuffer(buffer_to_deallocate);
+      Allocator::FreeVectorBacking(buffer_to_deallocate);
     }
   }
 
   bool ExpandBuffer(wtf_size_t new_capacity) {
-    DCHECK_GT(new_capacity, InlineCapacity);
+    DCHECK_GT(new_capacity, kInlineCapacity);
     if (buffer_ == InlineBuffer())
       return false;
 
-    size_t size_to_allocate = AllocationSize(new_capacity);
+    wtf_size_t size_to_allocate = AllocationSize(new_capacity);
     if (buffer_ && Allocator::ExpandVectorBacking(buffer_, size_to_allocate)) {
       capacity_ = static_cast<wtf_size_t>(size_to_allocate / sizeof(T));
       return true;
@@ -755,16 +839,16 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
   inline bool ShrinkBuffer(wtf_size_t new_capacity) {
     DCHECK(buffer_);
     DCHECK_LT(new_capacity, capacity());
-    if (new_capacity <= InlineCapacity) {
+    if (new_capacity <= kInlineCapacity) {
       // We need to switch to inlineBuffer.  Vector::ShrinkCapacity will
       // handle it.
       return false;
     }
     DCHECK_NE(buffer_, InlineBuffer());
-    size_t new_size = AllocationSize(new_capacity);
+    wtf_size_t new_size = AllocationSize(new_capacity);
     bool succeeded = false;
 #ifdef ANNOTATE_CONTIGUOUS_CONTAINER
-    ANNOTATE_DELETE_BUFFER(buffer_, capacity_, size_);
+    UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(buffer_, capacity_, size_));
 #endif
     if (Allocator::ShrinkVectorBacking(buffer_, AllocationSize(capacity()),
                                        new_size)) {
@@ -779,20 +863,20 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
 
   void ResetBufferPointer() {
     AsAtomicPtr(&buffer_)->store(InlineBuffer(), std::memory_order_relaxed);
-    capacity_ = InlineCapacity;
+    capacity_ = kInlineCapacity;
   }
 
   void AllocateBuffer(wtf_size_t new_capacity, VectorOperationOrigin origin) {
     // FIXME: This should DCHECK(!buffer_) to catch misuse/leaks.
-    if (new_capacity > InlineCapacity) {
+    if (new_capacity > kInlineCapacity) {
       Base::AllocateBuffer(new_capacity, origin);
     } else {
       ResetBufferPointer();
     }
   }
 
-  size_t AllocationSize(size_t capacity) const {
-    if (capacity <= InlineCapacity) {
+  wtf_size_t AllocationSize(wtf_size_t capacity) const {
+    if (capacity <= kInlineCapacity) {
       return kInlineBufferSize;
     }
     return Base::AllocationSize(capacity);
@@ -812,7 +896,7 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
   // buffer. This function assumes elements in a range [buffer_, buffer_ +
   // size_) are all allocated except for elements within |thisHole|. The same
   // applies for |other.buffer_| and |otherHole|.
-  void SwapVectorBuffer(VectorBuffer<T, InlineCapacity, Allocator>& other,
+  void SwapVectorBuffer(VectorBuffer<T, kInlineCapacity, Allocator>& other,
                         OffsetRange this_hole,
                         OffsetRange other_hole,
                         VectorOperationOrigin this_origin) {
@@ -821,6 +905,11 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
     if (Buffer() != InlineBuffer() && other.Buffer() != other.InlineBuffer()) {
       Base::SwapBuffers(other, this_origin);
       return;
+    }
+
+    if constexpr (kEnableModificationChecks<Allocator, true>) {
+      std::swap(this->modification_state_.count,
+                other.modification_state_.count);
     }
 
     Allocator::EnterGCForbiddenScope();
@@ -875,13 +964,13 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
         !other_source_begin) {  // Our buffer is inline, theirs is not.
       DCHECK_EQ(Buffer(), InlineBuffer());
       DCHECK_NE(other.Buffer(), other.InlineBuffer());
-      ANNOTATE_DELETE_BUFFER(buffer_, InlineCapacity, size_);
+      UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(buffer_, kInlineCapacity, size_));
       AsAtomicPtr(&buffer_)->store(other.Buffer(), std::memory_order_relaxed);
       AsAtomicPtr(&other.buffer_)
           ->store(other.InlineBuffer(), std::memory_order_relaxed);
       std::swap(size_, other.size_);
       MARKING_AWARE_ANNOTATE_NEW_BUFFER(Allocator, other.buffer_,
-                                        InlineCapacity, other.size_);
+                                        kInlineCapacity, other.size_);
       if (this_origin != VectorOperationOrigin::kConstruction) {
         Allocator::BackingWriteBarrier(&buffer_);
       }
@@ -889,11 +978,12 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
                other_source_begin) {  // Their buffer is inline, ours is not.
       DCHECK_NE(Buffer(), InlineBuffer());
       DCHECK_EQ(other.Buffer(), other.InlineBuffer());
-      ANNOTATE_DELETE_BUFFER(other.buffer_, InlineCapacity, other.size_);
+      UNSAFE_TODO(
+          ANNOTATE_DELETE_BUFFER(other.buffer_, kInlineCapacity, other.size_));
       AsAtomicPtr(&other.buffer_)->store(Buffer(), std::memory_order_relaxed);
       AsAtomicPtr(&buffer_)->store(InlineBuffer(), std::memory_order_relaxed);
       std::swap(size_, other.size_);
-      MARKING_AWARE_ANNOTATE_NEW_BUFFER(Allocator, buffer_, InlineCapacity,
+      MARKING_AWARE_ANNOTATE_NEW_BUFFER(Allocator, buffer_, kInlineCapacity,
                                         size_);
       Allocator::BackingWriteBarrier(&other.buffer_);
     } else {  // Both buffers are inline.
@@ -901,10 +991,10 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
       DCHECK(other_source_begin);
       DCHECK_EQ(Buffer(), InlineBuffer());
       DCHECK_EQ(other.Buffer(), other.InlineBuffer());
-      MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, buffer_, InlineCapacity,
+      MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, buffer_, kInlineCapacity,
                                          size_, other.size_);
       MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, other.buffer_,
-                                         InlineCapacity, other.size_, size_);
+                                         kInlineCapacity, other.size_, size_);
       std::swap(size_, other.size_);
     }
 
@@ -912,10 +1002,10 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
     // which is a contiguous range such that all elements in the range are
     // treated similarly.
     wtf_size_t section_begin = 0;
-    while (section_begin < InlineCapacity) {
+    while (section_begin < kInlineCapacity) {
       // To determine the end of this section, we list up all the boundaries
       // where the "occupiedness" may change.
-      wtf_size_t section_end = InlineCapacity;
+      wtf_size_t section_end = kInlineCapacity;
       if (this_source_begin && section_begin < this_source_size)
         section_end = std::min(section_end, this_source_size);
       if (!this_hole.empty() && section_begin < this_hole.begin)
@@ -946,33 +1036,35 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
           other_occupied = true;
       }
 
-      if (this_occupied && other_occupied) {
-        // Both occupied; swap them. In this case, one's destination must be the
-        // other's source (i.e. both ranges are in inline buffers).
-        DCHECK_EQ(this_destination_begin, other_source_begin);
-        DCHECK_EQ(other_destination_begin, this_source_begin);
-        TypeOperations::Swap(this_source_begin + section_begin,
-                             this_source_begin + section_end,
-                             other_source_begin + section_begin, this_origin);
-      } else if (this_occupied) {
-        // Move from ours to theirs.
-        TypeOperations::Move(this_source_begin + section_begin,
-                             this_source_begin + section_end,
-                             this_destination_begin + section_begin,
-                             VectorOperationOrigin::kRegularModification);
-        Base::ClearUnusedSlots(this_source_begin + section_begin,
-                               this_source_begin + section_end);
-      } else if (other_occupied) {
-        // Move from theirs to ours.
-        TypeOperations::Move(other_source_begin + section_begin,
-                             other_source_begin + section_end,
-                             other_destination_begin + section_begin,
-                             this_origin);
-        Base::ClearUnusedSlots(other_source_begin + section_begin,
-                               other_source_begin + section_end);
-      } else {
-        // Both empty; nothing to do.
-      }
+      UNSAFE_TODO(
+          if (this_occupied && other_occupied) {
+            // Both occupied; swap them. In this case, one's destination must be
+            // the other's source (i.e. both ranges are in inline buffers).
+            DCHECK_EQ(this_destination_begin, other_source_begin);
+            DCHECK_EQ(other_destination_begin, this_source_begin);
+            TypeOperations::Swap(this_source_begin + section_begin,
+                                 this_source_begin + section_end,
+                                 other_source_begin + section_begin,
+                                 this_origin);
+          } else if (this_occupied) {
+            // Move from ours to theirs.
+            TypeOperations::Move(this_source_begin + section_begin,
+                                 this_source_begin + section_end,
+                                 this_destination_begin + section_begin,
+                                 VectorOperationOrigin::kRegularModification);
+            Base::ClearUnusedSlots(this_source_begin + section_begin,
+                                   this_source_begin + section_end);
+          } else if (other_occupied) {
+            // Move from theirs to ours.
+            TypeOperations::Move(other_source_begin + section_begin,
+                                 other_source_begin + section_end,
+                                 other_destination_begin + section_begin,
+                                 this_origin);
+            Base::ClearUnusedSlots(other_source_begin + section_begin,
+                                   other_source_begin + section_end);
+          } else {
+              // Both empty; nothing to do.
+          });
 
       section_begin = section_end;
     }
@@ -1001,10 +1093,12 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
   using Base::buffer_;
   using Base::capacity_;
 
-  static const wtf_size_t kInlineBufferSize = InlineCapacity * sizeof(T);
-  T* InlineBuffer() { return unsafe_reinterpret_cast_ptr<T*>(inline_buffer_); }
-  const T* InlineBuffer() const {
-    return unsafe_reinterpret_cast_ptr<const T*>(inline_buffer_);
+  static const wtf_size_t kInlineBufferSize = kInlineCapacity * sizeof(T);
+  NO_SANITIZE_UNRELATED_CAST T* InlineBuffer() {
+    return reinterpret_cast<T*>(inline_buffer_);
+  }
+  NO_SANITIZE_UNRELATED_CAST const T* InlineBuffer() const {
+    return reinterpret_cast<const T*>(inline_buffer_);
   }
 
   void VerifyInlinedBuffer() {
@@ -1013,11 +1107,11 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
     // clear out the inlined buffer. The check reads uninitialized memory, so
     // don't do it if msan is on.
     if constexpr (Allocator::kIsGarbageCollected) {
-      const auto IsZeroed = [this] {
+      const auto is_zeroed = [this] {
         return std::ranges::all_of(inline_buffer_,
                                    [](char c) { return c == 0; });
       };
-      DCHECK(IsOnStack(inline_buffer_) || IsZeroed());
+      DCHECK(IsOnStack(inline_buffer_) || is_zeroed());
     }
   }
 
@@ -1026,9 +1120,10 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
   friend class Deque;
 };
 
-// UncheckedIteraotr<T> is just a wrapper of a T pointer with no bounds
-// checking, and the default iterator implementation of blink::Vector.
-template <typename T>
+// UncheckedIterator<T, kCheckModifications> is just a wrapper of a T pointer
+// with no bounds checking, and the default iterator implementation of
+// blink::Vector.
+template <typename T, bool kCheckModifications>
 class GC_PLUGIN_IGNORE("crbug.com/428987863") UncheckedIterator {
  public:
   using difference_type = std::ptrdiff_t;
@@ -1039,74 +1134,99 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") UncheckedIterator {
   using iterator_concept = std::contiguous_iterator_tag;
 
   constexpr UncheckedIterator() = default;
-  explicit UncheckedIterator(T* cur) : current_(cur) {}
+  ALWAYS_INLINE explicit UncheckedIterator(T* cur) : current_(cur) {}
+  ALWAYS_INLINE UncheckedIterator(T* cur, const uint32_t* modifications_ptr)
+    requires(kCheckModifications)
+      : current_(cur),
+        modification_state_{modifications_ptr,
+                            modifications_ptr ? *modifications_ptr : 0} {}
   UncheckedIterator(const UncheckedIterator& other) = default;
+  UncheckedIterator(UncheckedIterator&& other) = default;
   // Allow implicit conversion from a base::CheckedContiguousIterator<T>.
   // NOLINTNEXTLINE(google-explicit-constructor)
-  UncheckedIterator(const base::CheckedContiguousIterator<T>& other)
+  ALWAYS_INLINE UncheckedIterator(
+      const base::CheckedContiguousIterator<T>& other)
       : current_(base::to_address(other)) {}
   ~UncheckedIterator() = default;
 
   UncheckedIterator& operator=(const UncheckedIterator& other) = default;
+  UncheckedIterator& operator=(UncheckedIterator&& other) = default;
 
-  friend constexpr bool operator==(const UncheckedIterator& lhs,
-                                   const UncheckedIterator& rhs) {
+  ALWAYS_INLINE friend constexpr bool operator==(const UncheckedIterator& lhs,
+                                                 const UncheckedIterator& rhs) {
     return lhs.current_ == rhs.current_;
   }
-  friend auto operator<=>(const UncheckedIterator& lhs,
-                          const UncheckedIterator& rhs) {
+  ALWAYS_INLINE friend auto operator<=>(const UncheckedIterator& lhs,
+                                        const UncheckedIterator& rhs) {
     return lhs.current_ <=> rhs.current_;
   }
 
-  UNSAFE_BUFFER_USAGE UncheckedIterator& operator++() {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator& operator++() {
+    DCheckModifications();
     ++current_;
     return *this;
   }
-  UNSAFE_BUFFER_USAGE UncheckedIterator operator++(int) {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator operator++(int) {
+    DCheckModifications();
     auto old = *this;
     ++current_;
     return old;
   }
-  UNSAFE_BUFFER_USAGE UncheckedIterator& operator--() {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator& operator--() {
+    DCheckModifications();
     --current_;
     return *this;
   }
-  UNSAFE_BUFFER_USAGE UncheckedIterator operator--(int) {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator operator--(int) {
+    DCheckModifications();
     auto old = *this;
     --current_;
     return old;
   }
-  UNSAFE_BUFFER_USAGE UncheckedIterator& operator+=(difference_type rhs) {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator& operator+=(
+      difference_type rhs) {
+    DCheckModifications();
     current_ += rhs;
     return *this;
   }
-  UNSAFE_BUFFER_USAGE UncheckedIterator operator+(difference_type rhs) const {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator
+  operator+(difference_type rhs) const {
     auto it = *this;
     it += rhs;
     return it;
   }
-  UNSAFE_BUFFER_USAGE friend UncheckedIterator operator+(
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE friend UncheckedIterator operator+(
       difference_type lhs,
       const UncheckedIterator& rhs) {
     return rhs + lhs;
   }
-  UNSAFE_BUFFER_USAGE UncheckedIterator& operator-=(difference_type rhs) {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator& operator-=(
+      difference_type rhs) {
+    DCheckModifications();
     current_ -= rhs;
     return *this;
   }
-  UNSAFE_BUFFER_USAGE UncheckedIterator operator-(difference_type rhs) const {
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE UncheckedIterator
+  operator-(difference_type rhs) const {
     auto it = *this;
     it -= rhs;
     return it;
   }
-  friend difference_type operator-(const UncheckedIterator& lhs,
-                                   const UncheckedIterator& rhs) {
+  ALWAYS_INLINE friend difference_type operator-(const UncheckedIterator& lhs,
+                                                 const UncheckedIterator& rhs) {
     return lhs.current_ - rhs.current_;
   }
 
-  T& operator*() const { return *current_; }
-  T* operator->() const { return current_; }
-  UNSAFE_BUFFER_USAGE T& operator[](difference_type rhs) const {
+  ALWAYS_INLINE T& operator*() const {
+    CheckModifications();
+    return *current_;
+  }
+  ALWAYS_INLINE T* operator->() const {
+    CheckModifications();
+    return current_;
+  }
+  UNSAFE_BUFFER_USAGE ALWAYS_INLINE T& operator[](difference_type rhs) const {
+    CheckModifications();
     return current_[rhs];
   }
 
@@ -1116,11 +1236,43 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") UncheckedIterator {
   }
 
  private:
-  // Allow current_ access from UncheckedIterator<U>.
-  template <typename>
+  ALWAYS_INLINE void DCheckModifications() const {
+#if DCHECK_IS_ON()
+    CheckModifications();
+#endif
+  }
+
+  ALWAYS_INLINE void CheckModifications() const {
+    if constexpr (kCheckModifications) {
+      if (modification_state_.modifications_ptr) {
+#if DCHECK_IS_ON()
+        DCHECK_EQ(modification_state_.captured_modifications,
+                  *modification_state_.modifications_ptr)
+            << "Vector modified while being iterated.";
+#else
+        CHECK_EQ(modification_state_.captured_modifications,
+                 *modification_state_.modifications_ptr)
+            << "Vector modified while being iterated.";
+#endif
+      }
+    }
+  }
+
+  // Allow current_ access from UncheckedIterator<U, ...>.
+  template <typename, bool>
   friend class UncheckedIterator;
 
   T* current_ = nullptr;
+  struct ModificationTrackingState {
+    const uint32_t* modifications_ptr = nullptr;
+    uint32_t captured_modifications = 0;
+  };
+  struct NoModificationTrackingState {};
+  NO_UNIQUE_ADDRESS
+  std::conditional_t<kCheckModifications,
+                     ModificationTrackingState,
+                     NoModificationTrackingState>
+      modification_state_;
 };
 
 //
@@ -1174,14 +1326,14 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") UncheckedIterator {
 // necessary, an out-of-line buffer is allocated in the heap, and it will
 // take over the role of the inline buffer.
 //
-// The existence of an inline buffer is indicated by non-zero |InlineCapacity|
+// The existence of an inline buffer is indicated by non-zero |kInlineCapacity|
 // template argument. The value represents the number of elements that can be
-// stored in the inline buffer. Zero |InlineCapacity| means the vector has no
+// stored in the inline buffer. Zero |kInlineCapacity| means the vector has no
 // inline buffer.
 //
 // An inline buffer increases the size of the Vector instances, and, in trade
 // for that, it gives you several performance benefits, as long as the number
-// of elements do not exceed |InlineCapacity|:
+// of elements do not exceed |kInlineCapacity|:
 //
 //     * No heap allocation will be made.
 //     * Memory locality will improve.
@@ -1230,7 +1382,7 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") UncheckedIterator {
 // store iterators in another heap object.
 
 // In general, Vector requires destruction.
-template <typename T, wtf_size_t InlineCapacity, bool isGced>
+template <typename T, wtf_size_t kInlineCapacity, bool isGced>
 inline constexpr bool kVectorNeedsDestructor = true;
 
 // For garbage collection, Vector does not require destruction when there's no
@@ -1247,11 +1399,11 @@ inline constexpr bool kVectorNeedsDestructor<T, 0, true> = false;
 // Ideally, there should be a different representation for on-stack usages
 // which would allow eager clearing for all uses of Vector from stack and avoid
 // destructors on heap.
-template <typename T, wtf_size_t InlineCapacity>
-inline constexpr bool kVectorNeedsDestructor<T, InlineCapacity, true> = true;
+template <typename T, wtf_size_t kInlineCapacity>
+inline constexpr bool kVectorNeedsDestructor<T, kInlineCapacity, true> = true;
 
 template <typename T,
-          wtf_size_t InlineCapacity,
+          wtf_size_t kInlineCapacity,
           typename Allocator,
           typename Range,
           typename Proj>
@@ -1260,11 +1412,11 @@ concept VectorCanAssignFromRange =
     std::indirectly_unary_invocable<Proj, std::ranges::iterator_t<Range>> &&
     // This prevents accidental fallback from the more efficient code paths
     // e.g., assignment from a vector with identity.
-    !(std::is_base_of_v<Vector<T, InlineCapacity, Allocator>,
+    !(std::is_base_of_v<Vector<T, kInlineCapacity, Allocator>,
                         std::decay_t<Range>> &&
       std::is_same_v<Proj, std::identity>);
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   USE_ALLOCATOR(Vector, Allocator);
   using Base = VectorBuffer<T, INLINE_CAPACITY, Allocator>;
@@ -1280,10 +1432,13 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   using pointer = value_type*;
   using const_pointer = const value_type*;
 
+  static constexpr bool kCheckModifications =
+      kEnableModificationChecks<Allocator, INLINE_CAPACITY != 0>;
+
   // TODO(crbug.com/355003172): We should try using
   // base::CheckedContiguousIterator instead of UncheckedIterator.
-  using iterator = UncheckedIterator<T>;
-  using const_iterator = UncheckedIterator<const T>;
+  using iterator = UncheckedIterator<T, kCheckModifications>;
+  using const_iterator = UncheckedIterator<const T, kCheckModifications>;
   using reverse_iterator = std::reverse_iterator<iterator>;
   using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
@@ -1306,28 +1461,36 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
 
   // Copying.
   Vector(const Vector&);
-  template <wtf_size_t otherCapacity>
-  explicit Vector(const Vector<T, otherCapacity, Allocator>&);
+  template <wtf_size_t kOtherCapacity>
+  explicit Vector(const Vector<T, kOtherCapacity, Allocator>&);
 
   Vector& operator=(const Vector&);
-  template <wtf_size_t otherCapacity>
-  Vector& operator=(const Vector<T, otherCapacity, Allocator>&);
+  template <wtf_size_t kOtherCapacity>
+  Vector& operator=(const Vector<T, kOtherCapacity, Allocator>&);
 
   template <typename U>
   explicit Vector(base::span<const U>);
 
   // Creates a vector with elements copied or moved from an input and sized
   // range, with optional projection. To move elements, use
-  // base::RangeAsRvalues(std::move(range)) as the first parameter.
+  // std::views::as_rvalue(range) as the first parameter.
   template <typename Range, typename Proj = std::identity>
-    requires VectorCanAssignFromRange<T, InlineCapacity, Allocator, Range, Proj>
+    requires VectorCanAssignFromRange<T,
+                                      kInlineCapacity,
+                                      Allocator,
+                                      Range,
+                                      Proj>
   explicit Vector(Range&&, Proj = {});
 
   // Replaces the vector with elements copied or moved from an input and sized
-  // range. To move elements, use base::RangeAsRvalues(std::move(range)) as the
-  // first parameter.
+  // range. To move elements, use std::views::as_rvalue(range) as the first
+  // parameter.
   template <typename Range, typename Proj = std::identity>
-    requires VectorCanAssignFromRange<T, InlineCapacity, Allocator, Range, Proj>
+    requires VectorCanAssignFromRange<T,
+                                      kInlineCapacity,
+                                      Allocator,
+                                      Range,
+                                      Proj>
   void assign(Range&&, Proj = {});
 
   // Moving.
@@ -1359,11 +1522,11 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   //     (*pointerToVector)[1];
   T& at(wtf_size_t i) {
     CHECK_LT(i, size());
-    return Base::Buffer()[i];
+    return UNSAFE_TODO(Base::Buffer()[i]);
   }
   const T& at(wtf_size_t i) const {
     CHECK_LT(i, size());
-    return Base::Buffer()[i];
+    return UNSAFE_TODO(Base::Buffer()[i]);
   }
 
   T& operator[](wtf_size_t i) { return at(i); }
@@ -1395,10 +1558,14 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   // the requirements of UNSAFE_BUFFERS. See the macro definition in
   // https://source.chromium.org/chromium/chromium/src/+/main:base/compiler_specific.h
   // for more.
-  iterator begin() { return iterator(data()); }
-  iterator end() { return iterator(DataEnd()); }
-  const_iterator begin() const { return const_iterator(data()); }
-  const_iterator end() const { return const_iterator(DataEnd()); }
+  ALWAYS_INLINE iterator begin() { return MakeIterator(data()); }
+  ALWAYS_INLINE iterator end() { return MakeIterator(DataEnd()); }
+  ALWAYS_INLINE const_iterator begin() const {
+    return MakeConstIterator(data());
+  }
+  ALWAYS_INLINE const_iterator end() const {
+    return MakeConstIterator(DataEnd());
+  }
 
   reverse_iterator rbegin() { return reverse_iterator(end()); }
   reverse_iterator rend() { return reverse_iterator(begin()); }
@@ -1414,18 +1581,19 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   // they are safer and slower than begin() and end().
 
   base::CheckedContiguousIterator<T> CheckedBegin() {
-    return base::CheckedContiguousIterator<T>(data(), DataEnd());
+    return UNSAFE_TODO(base::CheckedContiguousIterator<T>(data(), DataEnd()));
   }
   base::CheckedContiguousIterator<T> CheckedEnd() {
     auto* e = DataEnd();
-    return base::CheckedContiguousIterator<T>(data(), e, e);
+    return UNSAFE_TODO(base::CheckedContiguousIterator<T>(data(), e, e));
   }
   base::CheckedContiguousIterator<const T> CheckedBegin() const {
-    return base::CheckedContiguousIterator<const T>(data(), DataEnd());
+    return UNSAFE_TODO(
+        base::CheckedContiguousIterator<const T>(data(), DataEnd()));
   }
   base::CheckedContiguousIterator<const T> CheckedEnd() const {
     auto* e = DataEnd();
-    return base::CheckedContiguousIterator<const T>(data(), e, e);
+    return UNSAFE_TODO(base::CheckedContiguousIterator<const T>(data(), e, e));
   }
 
   // Quick access to the first and the last element. It is invalid to call
@@ -1494,7 +1662,10 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
 
   // Remove all the elements. This function actually releases the backing
   // buffer, thus any iterators will get invalidated (including begin()).
-  REINITIALIZES_AFTER_MOVE void clear() { ShrinkCapacity(0); }
+  REINITIALIZES_AFTER_MOVE void clear() {
+    this->RegisterModification();
+    ShrinkCapacity(0);
+  }
 
   // Insertion to the back. All of these functions except uncheckedAppend() may
   // cause a reallocation.
@@ -1514,7 +1685,7 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   //     iterator with `std::make_move_iterator()` will move.
   // append_range(range)
   //     Appends elements in `range` to `this`. May copy or move depending on
-  //     the input type, e.g. wrapping a range with `base::RangeAsRvalues()`
+  //     the input type, e.g. wrapping a range with `std::views::as_rvalue()`
   //     will move.
   // UncheckedAppend(value)
   //     Insert a single element like push_back(), but this function assumes
@@ -1526,6 +1697,7 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   template <typename... Args>
   T& emplace_back(Args&&...);
   ALWAYS_INLINE T& emplace_back() {
+    this->RegisterModification();
     Grow(size_ + 1);
     return back();
   }
@@ -1564,9 +1736,9 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   void InsertAt(iterator position, U&&);
   template <typename U>
   void InsertAt(iterator position, const U*, wtf_size_t);
-  template <typename U, wtf_size_t otherCapacity, typename OtherAllocator>
+  template <typename U, wtf_size_t kOtherCapacity, typename OtherAllocator>
   void InsertVector(wtf_size_t position,
-                    const Vector<U, otherCapacity, OtherAllocator>&);
+                    const Vector<U, kOtherCapacity, OtherAllocator>&);
 
   // Insertion to the front. All of these functions will take O(size())-time.
   // All of the elements in the vector will be moved to the new locations.
@@ -1583,8 +1755,8 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   void push_front(U&&);
   template <typename U>
   void push_front(const U*, wtf_size_t);
-  template <typename U, wtf_size_t otherCapacity, typename OtherAllocator>
-  void PrependVector(const Vector<U, otherCapacity, OtherAllocator>&);
+  template <typename U, wtf_size_t kOtherCapacity, typename OtherAllocator>
+  void PrependVector(const Vector<U, kOtherCapacity, OtherAllocator>&);
 
   // Remove an element or elements at the specified position. These functions
   // take O(size())-time. All of the elements after the removed ones will be
@@ -1601,6 +1773,7 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   // (2) only iterators pointing to the last element will be invalidated. Other
   // references will remain valid.
   void pop_back() {
+    this->RegisterModification();
     DCHECK(!empty());
     Shrink(size() - 1);
   }
@@ -1626,6 +1799,8 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
 
   // Swap two vectors quickly.
   void swap(Vector& other) {
+    this->RegisterModification();
+    other.RegisterModification();
     Base::SwapVectorBuffer(other, OffsetRange(), OffsetRange(),
                            VectorOperationOrigin::kRegularModification);
   }
@@ -1657,7 +1832,7 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
         return;
       }
     }
-    ANNOTATE_DELETE_BUFFER(data(), capacity(), size_);
+    UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(data(), capacity(), size_));
     if (size_) [[likely]] {
       if (!Allocator::kIsGarbageCollected || !this->HasOutOfLineBuffer()) {
         TypeOperations::Destruct(data(), DataEnd());
@@ -1681,11 +1856,26 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   const T* const* GetBufferSlot() const { return Base::BufferSlot(); }
 
  private:
+  ALWAYS_INLINE iterator MakeIterator(T* ptr) {
+    if constexpr (kCheckModifications) {
+      return iterator(ptr, &this->modification_state_.count);
+    } else {
+      return iterator(ptr);
+    }
+  }
+  ALWAYS_INLINE const_iterator MakeConstIterator(const T* ptr) const {
+    if constexpr (kCheckModifications) {
+      return const_iterator(ptr, &this->modification_state_.count);
+    } else {
+      return const_iterator(ptr);
+    }
+  }
+
   template <typename, wtf_size_t, typename>
   friend class Vector;
   // Point the next of the last item. We must not dereference the return value.
-  T* DataEnd() { return data() + size(); }
-  const T* DataEnd() const { return data() + size(); }
+  T* DataEnd() { return UNSAFE_TODO(data() + size()); }
+  const T* DataEnd() const { return UNSAFE_TODO(data() + size()); }
 
   void ExpandCapacity(wtf_size_t new_min_capacity);
   T* ExpandCapacity(wtf_size_t new_min_capacity, T*);
@@ -1700,6 +1890,16 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
 
   // Returns a span including the unused part of the buffer.
   base::span<T> CapacitySpan() { return Base::BufferSpan(); }
+
+  // Returns a span of the elements of `vector`. `base::span(vector)` does the
+  // same, but it has to check at compile time that `vector` is a contiguous,
+  // sized range, which takes several milliseconds for every Vector type.
+  template <typename VectorType>
+  static auto ElementSpan(VectorType& vector) {
+    // SAFETY: `data()` points to `size()` elements.
+    return UNSAFE_BUFFERS(
+        base::span(base::unchecked, vector.data(), vector.size()));
+  }
 
   bool HasInlineBuffer() const {
     return INLINE_CAPACITY && !this->HasOutOfLineBuffer();
@@ -1749,83 +1949,91 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
 // Vector out-of-line implementation
 //
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline Vector<T, InlineCapacity, Allocator>::Vector() {
-  ANNOTATE_NEW_BUFFER(data(), capacity(), 0);
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline Vector<T, kInlineCapacity, Allocator>::Vector() {
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(data(), capacity(), 0));
   size_ = 0;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline Vector<T, InlineCapacity, Allocator>::Vector(wtf_size_t size)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline Vector<T, kInlineCapacity, Allocator>::Vector(wtf_size_t size)
     : Base(size) {
-  ANNOTATE_NEW_BUFFER(data(), capacity(), size);
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(data(), capacity(), size));
   size_ = size;
   TypeOperations::Initialize(data(), DataEnd(),
                              VectorOperationOrigin::kConstruction,
                              SupportsInlineCapacity());
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline Vector<T, InlineCapacity, Allocator>::Vector(wtf_size_t size,
-                                                    const T& val)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline Vector<T, kInlineCapacity, Allocator>::Vector(wtf_size_t size,
+                                                     const T& val)
     : Base(size) {
-  ANNOTATE_NEW_BUFFER(data(), capacity(), size);
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(data(), capacity(), size));
   size_ = size;
   TypeOperations::UninitializedFill(data(), DataEnd(), val,
                                     VectorOperationOrigin::kConstruction);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-Vector<T, InlineCapacity, Allocator>::Vector(const Vector& other)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+Vector<T, kInlineCapacity, Allocator>::Vector(const Vector& other)
     : Base(other.capacity()) {
-  ANNOTATE_NEW_BUFFER(data(), capacity(), other.size());
+  if constexpr (kCheckModifications) {
+    this->modification_state_.count = other.Modifications();
+  }
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(data(), capacity(), other.size()));
   size_ = other.size();
-  TypeOperations::UninitializedCopy(base::span(other), base::span(*this),
+  TypeOperations::UninitializedCopy(ElementSpan(other), ElementSpan(*this),
                                     VectorOperationOrigin::kConstruction);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-template <wtf_size_t otherCapacity>
-Vector<T, InlineCapacity, Allocator>::Vector(
-    const Vector<T, otherCapacity, Allocator>& other)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+template <wtf_size_t kOtherCapacity>
+Vector<T, kInlineCapacity, Allocator>::Vector(
+    const Vector<T, kOtherCapacity, Allocator>& other)
     : Base(other.capacity()) {
-  ANNOTATE_NEW_BUFFER(data(), capacity(), other.size());
+  if constexpr (kCheckModifications) {
+    this->modification_state_.count = other.Modifications();
+  }
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(data(), capacity(), other.size()));
   size_ = other.size();
-  TypeOperations::UninitializedCopy(base::span(other), base::span(*this),
+  TypeOperations::UninitializedCopy(ElementSpan(other), ElementSpan(*this),
                                     VectorOperationOrigin::kConstruction);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-Vector<T, InlineCapacity, Allocator>::Vector(base::span<const U> other)
-    : Base(other.size()) {
-  ANNOTATE_NEW_BUFFER(data(), capacity(), other.size());
-  size_ = other.size();
-  TypeOperations::UninitializedCopy(other, base::span(*this),
+Vector<T, kInlineCapacity, Allocator>::Vector(base::span<const U> other)
+    : Base(base::checked_cast<wtf_size_t>(other.size())) {
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(data(), capacity(), other.size()));
+  size_ = base::checked_cast<wtf_size_t>(other.size());
+  TypeOperations::UninitializedCopy(other, ElementSpan(*this),
                                     VectorOperationOrigin::kConstruction);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename Range, typename Proj>
-  requires VectorCanAssignFromRange<T, InlineCapacity, Allocator, Range, Proj>
-Vector<T, InlineCapacity, Allocator>::Vector(Range&& other, Proj proj)
-    : Base(std::ranges::size(other)) {
+  requires VectorCanAssignFromRange<T, kInlineCapacity, Allocator, Range, Proj>
+Vector<T, kInlineCapacity, Allocator>::Vector(Range&& other, Proj proj)
+    : Base(base::checked_cast<wtf_size_t>(std::ranges::size(other))) {
   // Note that `size(other)` may become smaller if `other` is a hash table
   // with WeakMember keys and `Base(size(other))` above caused GC which
   // removed some entries from `other`, see crbug.com/40448463. This won't
   // cause problems as long as we won't use the old `size(other)` in the
   // following code.
-  ANNOTATE_NEW_BUFFER(data(), capacity(), std::ranges::size(other));
+  UNSAFE_TODO(
+      ANNOTATE_NEW_BUFFER(data(), capacity(), std::ranges::size(other)));
   TypeOperations::UninitializedTransform(
       std::ranges::begin(other), std::ranges::end(other), data(),
       VectorOperationOrigin::kConstruction, std::move(proj));
-  size_ = std::ranges::size(other);
+  size_ = base::checked_cast<wtf_size_t>(std::ranges::size(other));
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-Vector<T, InlineCapacity, Allocator>&
-Vector<T, InlineCapacity, Allocator>::operator=(
-    const Vector<T, InlineCapacity, Allocator>& other) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+Vector<T, kInlineCapacity, Allocator>&
+Vector<T, kInlineCapacity, Allocator>::operator=(
+    const Vector<T, kInlineCapacity, Allocator>& other) {
+  this->RegisterModification();
   if (&other == this) [[unlikely]] {
     return *this;
   }
@@ -1840,10 +2048,10 @@ Vector<T, InlineCapacity, Allocator>::operator=(
 
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      other.size());
-  TypeOperations::Copy(other.data(), other.data() + size(), data(),
+  TypeOperations::Copy(other.data(), UNSAFE_TODO(other.data() + size()), data(),
                        VectorOperationOrigin::kRegularModification);
   TypeOperations::UninitializedCopy(
-      base::span(other).subspan(size()), CapacitySpan().subspan(size()),
+      ElementSpan(other).subspan(size()), CapacitySpan().subspan(size()),
       VectorOperationOrigin::kRegularModification);
   size_ = other.size();
 
@@ -1854,11 +2062,12 @@ inline bool TypelessPointersAreEqual(const void* a, const void* b) {
   return a == b;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-template <wtf_size_t otherCapacity>
-Vector<T, InlineCapacity, Allocator>&
-Vector<T, InlineCapacity, Allocator>::operator=(
-    const Vector<T, otherCapacity, Allocator>& other) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+template <wtf_size_t kOtherCapacity>
+Vector<T, kInlineCapacity, Allocator>&
+Vector<T, kInlineCapacity, Allocator>::operator=(
+    const Vector<T, kOtherCapacity, Allocator>& other) {
+  this->RegisterModification();
   // If the inline capacities match, we should call the more specific
   // template.  If the inline capacities don't match, the two objects
   // shouldn't be allocated the same address.
@@ -1874,55 +2083,59 @@ Vector<T, InlineCapacity, Allocator>::operator=(
 
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      other.size());
-  TypeOperations::Copy(other.data(), other.data() + size(), data(),
+  TypeOperations::Copy(other.data(), UNSAFE_TODO(other.data() + size()), data(),
                        VectorOperationOrigin::kRegularModification);
   TypeOperations::UninitializedCopy(
-      base::span(other).subspan(size()), CapacitySpan().subspan(size()),
+      ElementSpan(other).subspan(size()), CapacitySpan().subspan(size()),
       VectorOperationOrigin::kRegularModification);
   size_ = other.size();
 
   return *this;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename Range, typename Proj>
-  requires VectorCanAssignFromRange<T, InlineCapacity, Allocator, Range, Proj>
-void Vector<T, InlineCapacity, Allocator>::assign(Range&& other, Proj proj) {
-  if (std::ranges::size(other) > capacity()) {
+  requires VectorCanAssignFromRange<T, kInlineCapacity, Allocator, Range, Proj>
+void Vector<T, kInlineCapacity, Allocator>::assign(Range&& other, Proj proj) {
+  this->RegisterModification();
+  const wtf_size_t other_size =
+      base::checked_cast<wtf_size_t>(std::ranges::size(other));
+  if (other_size > capacity()) {
     clear();
-    reserve(std::ranges::size(other));
+    reserve(other_size);
     // Note that `size(other)` may become smaller if `other` is a hash table
     // with `WeakMember` keys and `reserve` caused GC which removed some
     // entries from `other`, see crbug.com/40448463. This won't cause problems
     // as long as we won't use the old `size(other)` in the following code.
   } else {
-    if (std::ranges::size(other) < size()) {
-      Shrink(std::ranges::size(other));
+    if (other_size < size()) {
+      Shrink(other_size);
     }
     TypeOperations::Destruct(data(), DataEnd());
   }
 
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
-                                     std::ranges::size(other));
+                                     other_size);
   TypeOperations::UninitializedTransform(
       std::ranges::begin(other), std::ranges::end(other), data(),
       VectorOperationOrigin::kRegularModification, std::move(proj));
-  size_ = std::ranges::size(other);
+  size_ = other_size;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-Vector<T, InlineCapacity, Allocator>::Vector(
-    Vector<T, InlineCapacity, Allocator>&& other) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+Vector<T, kInlineCapacity, Allocator>::Vector(
+    Vector<T, kInlineCapacity, Allocator>&& other) {
   size_ = 0;
   // It's a little weird to implement a move constructor using swap but this
   // way we don't have to add a move constructor to VectorBuffer.
   SwapForMove(std::move(other), VectorOperationOrigin::kConstruction);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-Vector<T, InlineCapacity, Allocator>&
-Vector<T, InlineCapacity, Allocator>::operator=(
-    Vector<T, InlineCapacity, Allocator>&& other) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+Vector<T, kInlineCapacity, Allocator>&
+Vector<T, kInlineCapacity, Allocator>::operator=(
+    Vector<T, kInlineCapacity, Allocator>&& other) {
+  this->RegisterModification();
   // Explicitly clearing allows the backing to be freed
   // immediately. In the non-garbage-collected case this is
   // often just slightly moving it earlier as the old backing
@@ -1934,19 +2147,20 @@ Vector<T, InlineCapacity, Allocator>::operator=(
   return *this;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-Vector<T, InlineCapacity, Allocator>::Vector(std::initializer_list<T> elements)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+Vector<T, kInlineCapacity, Allocator>::Vector(std::initializer_list<T> elements)
     : Base(base::checked_cast<wtf_size_t>(elements.size())) {
-  ANNOTATE_NEW_BUFFER(data(), capacity(), elements.size());
+  UNSAFE_TODO(ANNOTATE_NEW_BUFFER(data(), capacity(), elements.size()));
   size_ = static_cast<wtf_size_t>(elements.size());
-  TypeOperations::UninitializedCopy(base::span(elements), base::span(*this),
+  TypeOperations::UninitializedCopy(base::span(elements), ElementSpan(*this),
                                     VectorOperationOrigin::kConstruction);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-Vector<T, InlineCapacity, Allocator>&
-Vector<T, InlineCapacity, Allocator>::operator=(
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+Vector<T, kInlineCapacity, Allocator>&
+Vector<T, kInlineCapacity, Allocator>::operator=(
     std::initializer_list<T> elements) {
+  this->RegisterModification();
   wtf_size_t input_size = base::checked_cast<wtf_size_t>(elements.size());
   if (size() > input_size) {
     Shrink(input_size);
@@ -1958,8 +2172,8 @@ Vector<T, InlineCapacity, Allocator>::operator=(
 
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      input_size);
-  TypeOperations::Copy(elements.begin(), elements.begin() + size_, data(),
-                       VectorOperationOrigin::kRegularModification);
+  TypeOperations::Copy(elements.begin(), UNSAFE_TODO(elements.begin() + size_),
+                       data(), VectorOperationOrigin::kRegularModification);
   TypeOperations::UninitializedCopy(
       base::span(elements).subspan(size_),
       CapacitySpan().subspan(size_, input_size - size_),
@@ -1969,54 +2183,55 @@ Vector<T, InlineCapacity, Allocator>::operator=(
   return *this;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-bool Vector<T, InlineCapacity, Allocator>::Contains(const U& value) const {
+bool Vector<T, kInlineCapacity, Allocator>::Contains(const U& value) const {
   // Do not reuse Find because the compiler will generate extra code to
   // handle finding the kNotFound-th element in the array.  kNotFound is part
   // of wtf_size_t, but not used as an index due to runtime restrictions.  See
   // kNotFound.
   const T* b = data();
   const T* e = DataEnd();
-  for (const T* iter = b; iter < e; ++iter) {
+  UNSAFE_TODO(for (const T* iter = b; iter < e; ++iter) {
     if (TypeOperations::CompareElement(*iter, value)) {
       return true;
     }
-  }
+  });
   return false;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-wtf_size_t Vector<T, InlineCapacity, Allocator>::Find(const U& value) const {
+wtf_size_t Vector<T, kInlineCapacity, Allocator>::Find(const U& value) const {
   const T* b = data();
   const T* e = DataEnd();
-  for (const T* iter = b; iter < e; ++iter) {
+  UNSAFE_TODO(for (const T* iter = b; iter < e; ++iter) {
     if (TypeOperations::CompareElement(*iter, value))
       return static_cast<wtf_size_t>(iter - b);
-  }
+  });
   return kNotFound;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-wtf_size_t Vector<T, InlineCapacity, Allocator>::ReverseFind(
+wtf_size_t Vector<T, kInlineCapacity, Allocator>::ReverseFind(
     const U& value) const {
   const T* b = data();
   const T* iter = DataEnd();
-  while (iter > b) {
+  UNSAFE_TODO(while (iter > b) {
     --iter;
     if (TypeOperations::CompareElement(*iter, value))
       return static_cast<wtf_size_t>(iter - b);
-  }
+  });
   return kNotFound;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::Fill(const T& val,
-                                                wtf_size_t new_size)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::Fill(const T& val,
+                                                 wtf_size_t new_size)
   requires(!Allocator::kIsGarbageCollected)
 {
+  this->RegisterModification();
   if (size() > new_size) {
     Shrink(new_size);
   } else if (new_size > capacity()) {
@@ -2029,13 +2244,13 @@ void Vector<T, InlineCapacity, Allocator>::Fill(const T& val,
                                      new_size);
   std::fill(begin(), end(), val);
   TypeOperations::UninitializedFill(
-      DataEnd(), data() + new_size, val,
+      DataEnd(), UNSAFE_TODO(data() + new_size), val,
       VectorOperationOrigin::kRegularModification);
   size_ = new_size;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::ExpandCapacity(
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::ExpandCapacity(
     wtf_size_t new_min_capacity) {
   wtf_size_t old_capacity = capacity();
   wtf_size_t expanded_capacity = old_capacity;
@@ -2061,8 +2276,8 @@ void Vector<T, InlineCapacity, Allocator>::ExpandCapacity(
                    std::max(kInitialVectorSize, expanded_capacity)));
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-T* Vector<T, InlineCapacity, Allocator>::ExpandCapacity(
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+T* Vector<T, kInlineCapacity, Allocator>::ExpandCapacity(
     wtf_size_t new_min_capacity,
     T* ptr) {
   if (ptr < data() || ptr >= DataEnd()) {
@@ -2071,23 +2286,29 @@ T* Vector<T, InlineCapacity, Allocator>::ExpandCapacity(
   }
   size_t index = ptr - data();
   ExpandCapacity(new_min_capacity);
-  return data() + index;
+  return UNSAFE_TODO(data() + index);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-inline U* Vector<T, InlineCapacity, Allocator>::ExpandCapacity(
+inline U* Vector<T, kInlineCapacity, Allocator>::ExpandCapacity(
     wtf_size_t new_min_capacity,
     U* ptr) {
   ExpandCapacity(new_min_capacity);
   return ptr;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline void Vector<T, InlineCapacity, Allocator>::resize(wtf_size_t size) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline void Vector<T, kInlineCapacity, Allocator>::resize(wtf_size_t size) {
+  if (size == size_) {
+    return;
+  }
+  this->RegisterModification();
   if (size <= size_) {
-    TypeOperations::Destruct(data() + size, DataEnd());
-    ClearUnusedSlots(data() + size, DataEnd());
+    T* new_end = UNSAFE_TODO(data() + size);
+    TypeOperations::Destruct(new_end, DataEnd());
+    // SAFETY: `new_end` is valid since `size <= size_` tested above.
+    UNSAFE_BUFFERS(ClearUnusedSlots(new_end, DataEnd()));
     MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                        size);
   } else {
@@ -2095,7 +2316,7 @@ inline void Vector<T, InlineCapacity, Allocator>::resize(wtf_size_t size) {
       ExpandCapacity(size);
     MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                        size);
-    TypeOperations::Initialize(DataEnd(), data() + size,
+    TypeOperations::Initialize(DataEnd(), UNSAFE_TODO(data() + size),
                                VectorOperationOrigin::kRegularModification,
                                SupportsInlineCapacity());
   }
@@ -2103,31 +2324,39 @@ inline void Vector<T, InlineCapacity, Allocator>::resize(wtf_size_t size) {
   size_ = size;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::Shrink(wtf_size_t size) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::Shrink(wtf_size_t size) {
+  if (size == size_) {
+    return;
+  }
   CHECK_LE(size, size_);
-  TypeOperations::Destruct(data() + size, DataEnd());
-  ClearUnusedSlots(data() + size, DataEnd());
+  this->RegisterModification();
+  T* new_end = UNSAFE_TODO(data() + size);
+  TypeOperations::Destruct(new_end, DataEnd());
+  // SAFETY: CHECK above ensures `new_end` is valid.
+  UNSAFE_BUFFERS(ClearUnusedSlots(new_end, DataEnd()));
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      size);
   size_ = size;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::Grow(wtf_size_t size) {
-  DCHECK_GE(size, size_);
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::Grow(wtf_size_t size) {
+  this->RegisterModification();
+  CHECK_GE(size, size_);
   if (size > capacity())
     ExpandCapacity(size);
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      size);
-  TypeOperations::Initialize(DataEnd(), data() + size,
+  TypeOperations::Initialize(DataEnd(), UNSAFE_TODO(data() + size),
                              VectorOperationOrigin::kRegularModification,
                              SupportsInlineCapacity());
   size_ = size;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::reserve(wtf_size_t new_capacity) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::reserve(wtf_size_t new_capacity) {
+  this->RegisterModification();
   if (new_capacity <= capacity()) [[unlikely]] {
     return;
   }
@@ -2153,9 +2382,11 @@ void Vector<T, InlineCapacity, Allocator>::reserve(wtf_size_t new_capacity) {
       // case mentioned above.
       new_capacity = capacity();
       DCHECK_LE(old_capacity, new_capacity);
-      ANNOTATE_CHANGE_SIZE(data(), new_capacity, old_capacity, new_capacity);
+      UNSAFE_TODO(ANNOTATE_CHANGE_SIZE(data(), new_capacity, old_capacity,
+                                       new_capacity));
       // Finally, assuming new capacity, re-poison with the used size.
-      ANNOTATE_CHANGE_SIZE(data(), new_capacity, new_capacity, size_);
+      UNSAFE_TODO(
+          ANNOTATE_CHANGE_SIZE(data(), new_capacity, new_capacity, size_));
       return;
     }
     // In case expansion failed, there's no need to adjust container
@@ -2168,13 +2399,14 @@ void Vector<T, InlineCapacity, Allocator>::reserve(wtf_size_t new_capacity) {
   ReallocateBuffer(new_capacity);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline void Vector<T, InlineCapacity, Allocator>::ReserveInitialCapacity(
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline void Vector<T, kInlineCapacity, Allocator>::ReserveInitialCapacity(
     wtf_size_t initial_capacity) {
+  this->RegisterModification();
   DCHECK(!size_);
   DCHECK(capacity() == INLINE_CAPACITY);
   if (initial_capacity > INLINE_CAPACITY) {
-    ANNOTATE_DELETE_BUFFER(data(), capacity(), size_);
+    UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(data(), capacity(), size_));
     // The following uses `kRegularModification` as it's not guaranteed that the
     // Vector has not been published to the object graph after finishing the
     // constructor.
@@ -2184,14 +2416,17 @@ inline void Vector<T, InlineCapacity, Allocator>::ReserveInitialCapacity(
   }
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::ShrinkCapacity(
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::ShrinkCapacity(
     wtf_size_t new_capacity) {
-  if (new_capacity >= capacity())
+  this->RegisterModification();
+  if (new_capacity >= capacity()) {
     return;
+  }
 
-  if (new_capacity < size())
+  if (new_capacity < size()) {
     Shrink(new_capacity);
+  }
 
   T* old_buffer = data();
 #ifdef ANNOTATE_CONTIGUOUS_CONTAINER
@@ -2212,7 +2447,7 @@ void Vector<T, InlineCapacity, Allocator>::ShrinkCapacity(
 #ifdef ANNOTATE_CONTIGUOUS_CONTAINER
   if (old_buffer != data()) {
     MARKING_AWARE_ANNOTATE_NEW_BUFFER(Allocator, data(), capacity(), size_);
-    ANNOTATE_DELETE_BUFFER(old_buffer, old_capacity, size_);
+    UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(old_buffer, old_capacity, size_));
   }
 #endif
   Base::DeallocateBuffer(old_buffer);
@@ -2220,9 +2455,10 @@ void Vector<T, InlineCapacity, Allocator>::ShrinkCapacity(
 
 // Templatizing these is better than just letting the conversion happen
 // implicitly.
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-ALWAYS_INLINE void Vector<T, InlineCapacity, Allocator>::push_back(U&& val) {
+ALWAYS_INLINE void Vector<T, kInlineCapacity, Allocator>::push_back(U&& val) {
+  this->RegisterModification();
   DCHECK(Allocator::IsAllocationAllowed());
   if (size() != capacity()) [[likely]] {
     MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
@@ -2236,10 +2472,11 @@ ALWAYS_INLINE void Vector<T, InlineCapacity, Allocator>::push_back(U&& val) {
   AppendSlowCase(std::forward<U>(val));
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename... Args>
-ALWAYS_INLINE T& Vector<T, InlineCapacity, Allocator>::emplace_back(
+ALWAYS_INLINE T& Vector<T, kInlineCapacity, Allocator>::emplace_back(
     Args&&... args) {
+  this->RegisterModification();
   DCHECK(Allocator::IsAllocationAllowed());
   if (size() == capacity()) [[unlikely]] {
     ExpandCapacity(size() + 1);
@@ -2254,10 +2491,11 @@ ALWAYS_INLINE T& Vector<T, InlineCapacity, Allocator>::emplace_back(
   return *t;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-void Vector<T, InlineCapacity, Allocator>::Append(const U* data,
-                                                  wtf_size_t data_size) {
+void Vector<T, kInlineCapacity, Allocator>::Append(const U* data,
+                                                   wtf_size_t data_size) {
+  this->RegisterModification();
   DCHECK(Allocator::IsAllocationAllowed());
   wtf_size_t new_size = size_ + data_size;
   if (new_size > capacity()) {
@@ -2268,16 +2506,16 @@ void Vector<T, InlineCapacity, Allocator>::Append(const U* data,
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, this->data(), capacity(), size_,
                                      new_size);
   TypeOperations::UninitializedCopy(
-      base::span<const U>(data, data_size),
+      UNSAFE_TODO(base::span<const U>(base::unchecked, data, data_size)),
       CapacitySpan().subspan(size_, data_size),
       VectorOperationOrigin::kRegularModification);
   size_ = new_size;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
 NOINLINE PRESERVE_MOST void
-Vector<T, InlineCapacity, Allocator>::AppendSlowCase(U&& val) {
+Vector<T, kInlineCapacity, Allocator>::AppendSlowCase(U&& val) {
   DCHECK_EQ(size(), capacity());
 
   typename std::remove_reference<U>::type* ptr = &val;
@@ -2291,21 +2529,22 @@ Vector<T, InlineCapacity, Allocator>::AppendSlowCase(U&& val) {
   ++size_;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename Iterator>
-void Vector<T, InlineCapacity, Allocator>::Append(Iterator begin,
-                                                  Iterator end) {
-  for (Iterator it = begin; it != end; ++it)
-    push_back(*it);
+void Vector<T, kInlineCapacity, Allocator>::Append(Iterator begin,
+                                                   Iterator end) {
+  this->RegisterModification();
+  UNSAFE_TODO(for (Iterator it = begin; it != end; ++it) push_back(*it));
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename R>
   requires(std::ranges::input_range<R>)
-inline void Vector<T, InlineCapacity, Allocator>::append_range(R&& r) {
+inline void Vector<T, kInlineCapacity, Allocator>::append_range(R&& r) {
   if constexpr (std::ranges::contiguous_range<R> &&
                 std::ranges::sized_range<R>) {
-    Append(std::ranges::data(r), std::ranges::size(r));
+    Append(std::ranges::data(r),
+           base::checked_cast<wtf_size_t>(std::ranges::size(r)));
   } else {
     Append(std::ranges::begin(r), std::ranges::end(r));
   }
@@ -2313,12 +2552,13 @@ inline void Vector<T, InlineCapacity, Allocator>::append_range(R&& r) {
 
 // This version of append saves a branch in the case where you know that the
 // vector's capacity is large enough for the append to succeed.
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-ALWAYS_INLINE void Vector<T, InlineCapacity, Allocator>::UncheckedAppend(
+ALWAYS_INLINE void Vector<T, kInlineCapacity, Allocator>::UncheckedAppend(
     U&& val) {
+  this->RegisterModification();
 #ifdef ANNOTATE_CONTIGUOUS_CONTAINER
-  // Vectors in ASAN builds don't have InlineCapacity.
+  // Vectors in ASAN builds don't have inline capacity.
   push_back(std::forward<U>(val));
 #else
   DCHECK_LT(size(), capacity());
@@ -2328,10 +2568,11 @@ ALWAYS_INLINE void Vector<T, InlineCapacity, Allocator>::UncheckedAppend(
 #endif
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-inline void Vector<T, InlineCapacity, Allocator>::insert(wtf_size_t position,
-                                                         U&& val) {
+inline void Vector<T, kInlineCapacity, Allocator>::insert(wtf_size_t position,
+                                                          U&& val) {
+  this->RegisterModification();
   DCHECK(Allocator::IsAllocationAllowed());
   CHECK_LE(position, size());
   typename std::remove_reference<U>::type* data = &val;
@@ -2341,19 +2582,20 @@ inline void Vector<T, InlineCapacity, Allocator>::insert(wtf_size_t position,
   }
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, this->data(), capacity(), size_,
                                      size_ + 1);
-  T* spot = this->data() + position;
-  TypeOperations::MoveOverlapping(spot, DataEnd(), spot + 1,
-                                  VectorOperationOrigin::kRegularModification);
+  T* spot = UNSAFE_TODO(this->data() + position);
+  UNSAFE_TODO(TypeOperations::MoveOverlapping(
+      spot, DataEnd(), spot + 1, VectorOperationOrigin::kRegularModification));
   ConstructTraits<T, VectorTraits<T>, Allocator>::ConstructAndNotifyElement(
       spot, std::forward<U>(*data));
   ++size_;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-void Vector<T, InlineCapacity, Allocator>::insert(wtf_size_t position,
-                                                  const U* data,
-                                                  wtf_size_t data_size) {
+void Vector<T, kInlineCapacity, Allocator>::insert(wtf_size_t position,
+                                                   const U* data,
+                                                   wtf_size_t data_size) {
+  this->RegisterModification();
   DCHECK(Allocator::IsAllocationAllowed());
   CHECK_LE(position, size());
   wtf_size_t new_size = size_ + data_size;
@@ -2364,127 +2606,146 @@ void Vector<T, InlineCapacity, Allocator>::insert(wtf_size_t position,
   CHECK_GE(new_size, size_);
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, this->data(), capacity(), size_,
                                      new_size);
-  T* spot = this->data() + position;
-  TypeOperations::MoveOverlapping(spot, DataEnd(), spot + data_size,
-                                  VectorOperationOrigin::kRegularModification);
-  TypeOperations::UninitializedCopy(
-      base::span<const U>(data, data_size),
-      CapacitySpan().subspan(position, data_size),
-      VectorOperationOrigin::kRegularModification);
+  UNSAFE_TODO({
+    T* spot = this->data() + position;
+    TypeOperations::MoveOverlapping(
+        spot, DataEnd(), spot + data_size,
+        VectorOperationOrigin::kRegularModification);
+    TypeOperations::UninitializedCopy(
+        base::span<const U>(data, data_size),
+        CapacitySpan().subspan(position, data_size),
+        VectorOperationOrigin::kRegularModification);
+  });
   size_ = new_size;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-void Vector<T, InlineCapacity, Allocator>::InsertAt(Vector::iterator position,
-                                                    U&& val) {
+void Vector<T, kInlineCapacity, Allocator>::InsertAt(Vector::iterator position,
+                                                     U&& val) {
+  this->RegisterModification();
   insert(base::checked_cast<wtf_size_t>(position - begin()), val);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-void Vector<T, InlineCapacity, Allocator>::InsertAt(Vector::iterator position,
-                                                    const U* data,
-                                                    wtf_size_t data_size) {
+void Vector<T, kInlineCapacity, Allocator>::InsertAt(Vector::iterator position,
+                                                     const U* data,
+                                                     wtf_size_t data_size) {
+  this->RegisterModification();
   insert(base::checked_cast<wtf_size_t>(position - begin()), data, data_size);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-template <typename U, wtf_size_t otherCapacity, typename OtherAllocator>
-inline void Vector<T, InlineCapacity, Allocator>::InsertVector(
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+template <typename U, wtf_size_t kOtherCapacity, typename OtherAllocator>
+inline void Vector<T, kInlineCapacity, Allocator>::InsertVector(
     wtf_size_t position,
-    const Vector<U, otherCapacity, OtherAllocator>& val) {
+    const Vector<U, kOtherCapacity, OtherAllocator>& val) {
+  this->RegisterModification();
   insert(position, val.data(), val.size());
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-inline void Vector<T, InlineCapacity, Allocator>::push_front(U&& val) {
+inline void Vector<T, kInlineCapacity, Allocator>::push_front(U&& val) {
+  this->RegisterModification();
   insert(0, std::forward<U>(val));
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
 template <typename U>
-void Vector<T, InlineCapacity, Allocator>::push_front(const U* data,
-                                                      wtf_size_t data_size) {
+void Vector<T, kInlineCapacity, Allocator>::push_front(const U* data,
+                                                       wtf_size_t data_size) {
+  this->RegisterModification();
   insert(0, data, data_size);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-template <typename U, wtf_size_t otherCapacity, typename OtherAllocator>
-inline void Vector<T, InlineCapacity, Allocator>::PrependVector(
-    const Vector<U, otherCapacity, OtherAllocator>& val) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+template <typename U, wtf_size_t kOtherCapacity, typename OtherAllocator>
+inline void Vector<T, kInlineCapacity, Allocator>::PrependVector(
+    const Vector<U, kOtherCapacity, OtherAllocator>& val) {
   insert(0, val.data(), val.size());
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline void Vector<T, InlineCapacity, Allocator>::EraseAt(wtf_size_t position) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline void Vector<T, kInlineCapacity, Allocator>::EraseAt(
+    wtf_size_t position) {
+  this->RegisterModification();
   CHECK_LT(position, size());
-  T* spot = data() + position;
-  spot->~T();
-  TypeOperations::MoveOverlapping(spot + 1, DataEnd(), spot,
-                                  VectorOperationOrigin::kRegularModification);
-  ClearUnusedSlots(DataEnd() - 1, DataEnd());
+  UNSAFE_TODO({
+    T* spot = data() + position;
+    spot->~T();
+    TypeOperations::MoveOverlapping(
+        spot + 1, DataEnd(), spot, VectorOperationOrigin::kRegularModification);
+    ClearUnusedSlots(DataEnd() - 1, DataEnd());
+  });
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      size_ - 1);
   --size_;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline auto Vector<T, InlineCapacity, Allocator>::erase(iterator position)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline auto Vector<T, kInlineCapacity, Allocator>::erase(iterator position)
     -> iterator {
+  this->RegisterModification();
   wtf_size_t index = static_cast<wtf_size_t>(position - begin());
   EraseAt(index);
-  return begin() + index;
+  return UNSAFE_TODO(begin() + index);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline auto Vector<T, InlineCapacity, Allocator>::erase(iterator first,
-                                                        iterator last)
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline auto Vector<T, kInlineCapacity, Allocator>::erase(iterator first,
+                                                         iterator last)
     -> iterator {
+  this->RegisterModification();
   DCHECK_LE(first, last);
   const wtf_size_t index = static_cast<wtf_size_t>(first - begin());
   const wtf_size_t diff = static_cast<wtf_size_t>(std::distance(first, last));
   EraseAt(index, diff);
-  return begin() + index;
+  return UNSAFE_TODO(begin() + index);
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline void Vector<T, InlineCapacity, Allocator>::EraseAt(wtf_size_t position,
-                                                          wtf_size_t length) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline void Vector<T, kInlineCapacity, Allocator>::EraseAt(wtf_size_t position,
+                                                           wtf_size_t length) {
+  this->RegisterModification();
   SECURITY_DCHECK(position <= size());
   if (!length)
     return;
   CHECK_LE(position + length, size());
-  T* begin_spot = data() + position;
-  T* end_spot = begin_spot + length;
-  TypeOperations::Destruct(begin_spot, end_spot);
-  TypeOperations::MoveOverlapping(end_spot, DataEnd(), begin_spot,
-                                  VectorOperationOrigin::kRegularModification);
-  ClearUnusedSlots(DataEnd() - length, DataEnd());
+  UNSAFE_TODO({
+    T* begin_spot = data() + position;
+    T* end_spot = begin_spot + length;
+    TypeOperations::Destruct(begin_spot, end_spot);
+    TypeOperations::MoveOverlapping(
+        end_spot, DataEnd(), begin_spot,
+        VectorOperationOrigin::kRegularModification);
+    ClearUnusedSlots(DataEnd() - length, DataEnd());
+  });
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      size_ - length);
   size_ -= length;
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline void Vector<T, InlineCapacity, Allocator>::Reverse() {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline void Vector<T, kInlineCapacity, Allocator>::Reverse() {
+  this->RegisterModification();
   for (wtf_size_t i = 0; i < size_ / 2; ++i)
     std::swap(at(i), at(size_ - 1 - i));
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-inline void swap(Vector<T, InlineCapacity, Allocator>& a,
-                 Vector<T, InlineCapacity, Allocator>& b) {
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+inline void swap(Vector<T, kInlineCapacity, Allocator>& a,
+                 Vector<T, kInlineCapacity, Allocator>& b) {
   a.swap(b);
 }
 
 template <typename T,
-          wtf_size_t InlineCapacityA,
-          wtf_size_t InlineCapacityB,
+          wtf_size_t kInlineCapacityA,
+          wtf_size_t kInlineCapacityB,
           typename Allocator>
-bool operator==(const Vector<T, InlineCapacityA, Allocator>& a,
-                const Vector<T, InlineCapacityB, Allocator>& b) {
+bool operator==(const Vector<T, kInlineCapacityA, Allocator>& a,
+                const Vector<T, kInlineCapacityB, Allocator>& b) {
   if (a.size() != b.size())
     return false;
   if (a.empty())
@@ -2498,31 +2759,33 @@ template <typename Allocator, typename VisitorDispatcher, typename T>
 void TraceInlinedBuffer(VisitorDispatcher visitor,
                         const T* buffer_begin,
                         size_t capacity) {
-  const T* buffer_end = buffer_begin + capacity;
+  UNSAFE_TODO({
+    const T* buffer_end = buffer_begin + capacity;
 #ifdef ANNOTATE_CONTIGUOUS_CONTAINER
-  // Vector can trace unused slots (which are already zeroed out).
-  ANNOTATE_CHANGE_SIZE(buffer_begin, capacity, 0, capacity);
+    // Vector can trace unused slots (which are already zeroed out).
+    ANNOTATE_CHANGE_SIZE(buffer_begin, capacity, 0, capacity);
 #endif  // ANNOTATE_CONTIGUOUS_CONTAINER
-  for (const T* buffer_entry = buffer_begin; buffer_entry != buffer_end;
-       buffer_entry++) {
-    Allocator::template Trace<T, VectorTraits<T>>(visitor, *buffer_entry);
-  }
+    for (const T* buffer_entry = buffer_begin; buffer_entry != buffer_end;
+         buffer_entry++) {
+      Allocator::template Trace<T, VectorTraits<T>>(visitor, *buffer_entry);
+    }
+  });
 }
 
 template <typename Allocator,
           typename VisitorDispatcher,
           typename T,
-          wtf_size_t InlineCapacity>
+          wtf_size_t kInlineCapacity>
 void DeferredTraceImpl(VisitorDispatcher visitor, const void* object) {
   internal::TraceInlinedBuffer<Allocator>(
-      visitor, reinterpret_cast<const T*>(object), InlineCapacity);
+      visitor, reinterpret_cast<const T*>(object), kInlineCapacity);
 }
 
 }  // namespace internal
 
 // Only defined for HeapAllocator. Used when visiting vector object.
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::Trace(auto visitor) const
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::Trace(auto visitor) const
   requires Allocator::kIsGarbageCollected
 {
   static_assert(Allocator::kIsGarbageCollected,
@@ -2550,8 +2813,8 @@ void Vector<T, InlineCapacity, Allocator>::Trace(auto visitor) const
       if (Allocator::DeferTraceToMutatorThreadIfConcurrent(
               visitor, buffer,
               internal::DeferredTraceImpl<Allocator, decltype(visitor), T,
-                                          InlineCapacity>,
-              InlineCapacity * sizeof(T))) {
+                                          kInlineCapacity>,
+              kInlineCapacity * sizeof(T))) {
         return;
       }
     }
@@ -2561,7 +2824,7 @@ void Vector<T, InlineCapacity, Allocator>::Trace(auto visitor) const
       // For the concurrent marker we're guaranteed to have an on-heap object
       // (which means that the unused slots are zeroed), since we don't follow
       // heap->stack references.
-      internal::TraceInlinedBuffer<Allocator>(visitor, buffer, InlineCapacity);
+      internal::TraceInlinedBuffer<Allocator>(visitor, buffer, kInlineCapacity);
     } else {
       // Trace until size, because inlined storages for on-stack collections are
       // not zeroed out. This path covers both main-thread marking and the write
@@ -2571,8 +2834,8 @@ void Vector<T, InlineCapacity, Allocator>::Trace(auto visitor) const
   }
 }
 
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-void Vector<T, InlineCapacity, Allocator>::ReallocateBuffer(
+template <typename T, wtf_size_t kInlineCapacity, typename Allocator>
+void Vector<T, kInlineCapacity, Allocator>::ReallocateBuffer(
     wtf_size_t new_capacity) {
   if (new_capacity <= INLINE_CAPACITY) {
     if (HasInlineBuffer()) {
@@ -2587,22 +2850,22 @@ void Vector<T, InlineCapacity, Allocator>::ReallocateBuffer(
     Base::ResetBufferPointer();
     TypeOperations::Move(old_begin, old_end, data(),
                          VectorOperationOrigin::kRegularModification);
-    ClearUnusedSlots(old_begin, old_end);
-    ANNOTATE_DELETE_BUFFER(old_begin, old_capacity, size_);
+    UNSAFE_TODO(ClearUnusedSlots(old_begin, old_end));
+    UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(old_begin, old_capacity, size_));
     Base::DeallocateBuffer(old_begin);
     return;
   }
   // Shrinking/resizing to out-of-line buffer.
-  VectorBufferBase<T, Allocator> temp_buffer =
-      Base::AllocateTemporaryBuffer(new_capacity);
-  ANNOTATE_NEW_BUFFER(temp_buffer.Buffer(), temp_buffer.capacity(), size_);
+  auto temp_buffer = Base::AllocateTemporaryBuffer(new_capacity);
+  UNSAFE_TODO(
+      ANNOTATE_NEW_BUFFER(temp_buffer.Buffer(), temp_buffer.capacity(), size_));
   // If there was a new out-of-line buffer allocated, there is no need in
   // calling write barriers for entries in that backing store as it is still
   // white.
   TypeOperations::Move(data(), DataEnd(), temp_buffer.Buffer(),
                        VectorOperationOrigin::kConstruction);
-  ClearUnusedSlots(data(), DataEnd());
-  ANNOTATE_DELETE_BUFFER(data(), capacity(), size_);
+  UNSAFE_TODO(ClearUnusedSlots(data(), DataEnd()));
+  UNSAFE_TODO(ANNOTATE_DELETE_BUFFER(data(), capacity(), size_));
   Base::DeallocateBuffer(data());
   Base::AcquireBuffer(std::move(temp_buffer));
 }
@@ -2611,20 +2874,20 @@ void Vector<T, InlineCapacity, Allocator>::ReallocateBuffer(
 // - https://eel.is/c++draft/libraryindex#:erase
 // - https://eel.is/c++draft/libraryindex#:erase_if
 template <typename T,
-          wtf_size_t inline_capacity,
+          wtf_size_t kInlineCapacity,
           typename Allocator,
           typename U>
-wtf_size_t Erase(Vector<T, inline_capacity, Allocator>& v, const U& value) {
+wtf_size_t Erase(Vector<T, kInlineCapacity, Allocator>& v, const U& value) {
   auto it = std::remove(v.begin(), v.end(), value);
   wtf_size_t removed = base::checked_cast<wtf_size_t>(v.end() - it);
   v.erase(it, v.end());
   return removed;
 }
 template <typename T,
-          wtf_size_t inline_capacity,
+          wtf_size_t kInlineCapacity,
           typename Allocator,
           typename Pred>
-wtf_size_t EraseIf(Vector<T, inline_capacity, Allocator>& v, Pred pred) {
+wtf_size_t EraseIf(Vector<T, kInlineCapacity, Allocator>& v, Pred pred) {
   auto it = std::remove_if(v.begin(), v.end(), pred);
   wtf_size_t removed = base::checked_cast<wtf_size_t>(v.end() - it);
   v.erase(it, v.end());

@@ -9,6 +9,7 @@
 #include "base/strings/string_split.h"
 #include "chrome/common/chrome_features.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
 
 namespace wallet {
@@ -16,7 +17,8 @@ namespace {
 // Gets the Mojo remote for the BoardingPassExtractor service.
 mojo::Remote<mojom::BoardingPassExtractor> GetBoardingPassExtractorRemote(
     content::WebContents* web_contents) {
-  DCHECK(web_contents->GetPrimaryMainFrame()->IsRenderFrameLive());
+  CHECK(web_contents->GetPrimaryMainFrame()->IsRenderFrameLive(),
+        base::NotFatalUntil::M163);
   mojo::Remote<mojom::BoardingPassExtractor> remote;
   web_contents->GetPrimaryMainFrame()->GetRemoteInterfaces()->GetInterface(
       remote.BindNewPipeAndPassReceiver());

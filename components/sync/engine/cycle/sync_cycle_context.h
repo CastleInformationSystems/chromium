@@ -5,12 +5,15 @@
 #ifndef COMPONENTS_SYNC_ENGINE_CYCLE_SYNC_CYCLE_CONTEXT_H_
 #define COMPONENTS_SYNC_ENGINE_CYCLE_SYNC_CYCLE_CONTEXT_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/check_op.h"
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
 #include "base/time/time.h"
@@ -25,6 +28,7 @@ namespace syncer {
 class ExtensionsActivity;
 class DataTypeRegistry;
 class ServerConnectionManager;
+class SyncAccessTokenFetcher;
 
 // Default number of items a client can commit in a single message.
 constexpr int kDefaultMaxCommitBatchSize = 25;
@@ -48,7 +52,9 @@ class SyncCycleContext {
                    const std::string& cache_guid,
                    const std::string& birthday,
                    const std::string& bag_of_chips,
-                   base::TimeDelta poll_interval);
+                   base::TimeDelta poll_interval,
+                   const std::string& account_email,
+                   SyncAccessTokenFetcher* sync_access_token_fetcher);
 
   SyncCycleContext(const SyncCycleContext&) = delete;
   SyncCycleContext& operator=(const SyncCycleContext&) = delete;
@@ -79,13 +85,20 @@ class SyncCycleContext {
   void set_bag_of_chips(const std::string& bag_of_chips);
   const std::string& bag_of_chips() const { return bag_of_chips_; }
 
-  void set_account_name(const std::string& name) { account_name_ = name; }
-  const std::string& account_name() const { return account_name_; }
+  const std::string& account_email() const { return account_email_; }
 
   void set_max_commit_batch_size(int batch_size) {
     max_commit_batch_size_ = batch_size;
   }
   int32_t max_commit_batch_size() const { return max_commit_batch_size_; }
+
+  void set_max_target_commit_batch_specifics_bytes(size_t batch_bytes) {
+    CHECK_GT(batch_bytes, 0u);
+    max_target_commit_batch_specifics_bytes_ = batch_bytes;
+  }
+  size_t max_target_commit_batch_specifics_bytes() const {
+    return max_target_commit_batch_specifics_bytes_;
+  }
 
   base::ObserverList<SyncEngineEventListener>* listeners() {
     return &listeners_;
@@ -121,6 +134,10 @@ class SyncCycleContext {
         std::move(active_devices_invalidation_info);
   }
 
+  SyncAccessTokenFetcher* sync_access_token_fetcher() {
+    return sync_access_token_fetcher_;
+  }
+
  private:
   base::ObserverList<SyncEngineEventListener> listeners_;
 
@@ -140,11 +157,11 @@ class SyncCycleContext {
 
   std::string bag_of_chips_;
 
-  // The name of the account being synced.
-  std::string account_name_;
-
-  // The server limits the number of items a client can commit in one batch.
+  // The server limits the number of items and total `EntitySpecifics` bytes a
+  // client can commit in one batch.
   int max_commit_batch_size_ = kDefaultMaxCommitBatchSize;
+  size_t max_target_commit_batch_specifics_bytes_ =
+      std::numeric_limits<size_t>::max();
 
   // We use this to get debug info to send to the server for debugging
   // client behavior on server side.
@@ -164,6 +181,11 @@ class SyncCycleContext {
       ActiveDevicesInvalidationInfo::CreateUninitialized();
 
   base::TimeDelta poll_interval_;
+
+  // The email of the account being synced.
+  const std::string account_email_;
+
+  const raw_ptr<SyncAccessTokenFetcher> sync_access_token_fetcher_;
 };
 
 }  // namespace syncer

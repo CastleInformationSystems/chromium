@@ -4,21 +4,17 @@
 
 #include "ui/webui/examples/browser/ui/web/browser.h"
 
-#include "components/guest_contents/browser/guest_contents_handle.h"
 #include "components/guest_contents/browser/guest_contents_host_impl.h"
-#include "components/surface_embed/buildflags/buildflags.h"
+#include "components/surface_embed/browser/surface_embed_handle.h"
+#include "components/surface_embed/common/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
+#include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "ui/webui/examples/browser/ui/web/browser_page_handler.h"
 #include "ui/webui/examples/resources/browser/grit/webui_examples_browser_resources.h"
-
-#if BUILDFLAG(ENABLE_SURFACE_EMBED)
-#include "components/surface_embed/common/features.h"
-#include "services/network/public/mojom/content_security_policy.mojom.h"
-#endif  // BUILDFLAG(ENABLE_SURFACE_EMBED)
 
 namespace webui_examples {
 
@@ -35,13 +31,11 @@ Browser::Browser(content::WebUI* web_ui)
   content::WebUIDataSource* html_source =
       content::WebUIDataSource::CreateAndAdd(browser_context, kMainUI);
   html_source->UseStringsJs();
-#if BUILDFLAG(ENABLE_SURFACE_EMBED)
   // Allow the embed element (default CSP blocks object-src with 'none')
   if (base::FeatureList::IsEnabled(surface_embed::features::kSurfaceEmbed)) {
     html_source->OverrideContentSecurityPolicy(
         network::mojom::CSPDirectiveName::ObjectSrc, "object-src 'self';");
   }
-#endif  // BUILDFLAG(ENABLE_SURFACE_EMBED)
   html_source->AddResourcePath("index.js", IDR_WEBUI_EXAMPLES_BROWSER_INDEX_JS);
   html_source->AddResourcePath("index.css",
                                IDR_WEBUI_EXAMPLES_BROWSER_INDEX_CSS);
@@ -53,11 +47,12 @@ Browser::Browser(content::WebUI* web_ui)
   content::WebContents::CreateParams params(browser_context);
   guest_contents_ = content::WebContents::Create(params);
 
-  guest_contents::GuestContentsHandle::CreateForWebContents(
+  surface_embed::SurfaceEmbedHandle::CreateForWebContents(
       guest_contents_.get());
-  auto* guest_handle = guest_contents::GuestContentsHandle::FromWebContents(
-      guest_contents_.get());
-  html_source->AddString("guest-contents-id", guest_handle->id().ToString());
+  auto* embedded_handle =
+      surface_embed::SurfaceEmbedHandle::FromWebContents(guest_contents_.get());
+  html_source->AddString("guest-contents-id",
+                         embedded_handle->id().ToString());
 }
 
 Browser::~Browser() {

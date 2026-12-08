@@ -11,10 +11,8 @@ import '//resources/cr_elements/cr_chip/cr_chip.js';
 import '//resources/cr_elements/cr_feedback_buttons/cr_feedback_buttons.js';
 import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import '//resources/cr_elements/cr_loading_gradient/cr_loading_gradient.js';
-import '//resources/cr_elements/cr_scrollable.css.js';
 import '//resources/cr_elements/cr_shared_vars.css.js';
 import '//resources/cr_elements/icons.html.js';
-import '//resources/cr_elements/md_select.css.js';
 import '//resources/cr_elements/cr_icon/cr_icon.js';
 
 import {ColorChangeUpdater} from '//resources/cr_components/color_change_listener/colors_css_updater.js';
@@ -133,7 +131,7 @@ export class ComposeAppElement extends ComposeAppElementBase {
         reflect: true,
       },
       enableUpfrontInputModes: {type: Boolean},
-      feedbackState_: {type: String},
+      feedbackState_: {type: Number},
       hasPartialOutput_: {type: Boolean},
       input_: {type: String},
       inputParams_: {type: Object},
@@ -178,8 +176,8 @@ export class ComposeAppElement extends ComposeAppElementBase {
       showMSBBDialog_: {type: Boolean},
       outputComplete_: {type: Boolean},
       hasOutput_: {type: Boolean},
-      displayedText_: {type: String},
       modifierOptions_: {type: Array},
+      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
@@ -192,20 +190,24 @@ export class ComposeAppElement extends ComposeAppElementBase {
       CrFeedbackOption.UNSPECIFIED;
   protected accessor hasPartialOutput_: boolean = false;
   protected accessor input_: string = '';
-  protected accessor inputParams_: ConfigurableParams|undefined;
+  protected accessor inputParams_: ConfigurableParams = {
+    minWordLimit: 0,
+    maxWordLimit: 0,
+    maxCharacterLimit: 0,
+  };
   protected accessor isEditingSubmittedInput_: boolean = false;
   protected accessor isEditingResultText_: boolean = false;
   protected accessor isEditSubmitEnabled_: boolean = true;
   protected accessor isSubmitEnabled_: boolean = true;
   protected accessor loading_: boolean = false;
   protected accessor loadingIndicatorShown_: boolean = false;
-  protected accessor response_: ComposeResponse|null = null;
-  protected accessor partialResponse_: PartialComposeResponse|undefined =
+  private accessor response_: ComposeResponse|null = null;
+  private accessor partialResponse_: PartialComposeResponse|undefined =
       undefined;
   protected accessor showInputModes_: boolean = false;
-  protected accessor selectedInputMode_: InputMode = InputMode.kUnset;
+  private accessor selectedInputMode_: InputMode = InputMode.kUnset;
   protected accessor selectedModifier_: string = '';
-  protected accessor textSelected_: boolean = false;
+  private accessor textSelected_: boolean = false;
   protected accessor enterprise_: boolean =
       loadTimeData.getBoolean('useEnterpriseWithoutLoggingPolicy');
   protected accessor showMainAppDialog_: boolean = false;
@@ -217,7 +219,6 @@ export class ComposeAppElement extends ComposeAppElementBase {
   protected accessor showMSBBDialog_: boolean = false;
   protected accessor outputComplete_: boolean = true;
   protected accessor hasOutput_: boolean = false;
-  protected accessor displayedText_: string = '';
   protected accessor modifierOptions_: ModifierOption[] = [
     {
       value: StyleModifier.kUnset,
@@ -247,6 +248,8 @@ export class ComposeAppElement extends ComposeAppElementBase {
   ];
   protected accessor responseText_:
       TextInput = {text: '', isPartial: false, streamingEnabled: false};
+  protected accessor webuiRoundedIconsEnabled_: boolean =
+      loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   private animator_: ComposeAppAnimator;
   private apiProxy_: ComposeApiProxy = ComposeApiProxyImpl.getInstance();
@@ -269,13 +272,12 @@ export class ComposeAppElement extends ComposeAppElementBase {
     if (this.enableUpfrontInputModes) {
       this.selectedInputMode_ = InputMode.kPolish;
     }
-    this.router_.responseReceived.addListener((response: ComposeResponse) => {
+    this.router_.responseReceived.addListener(response => {
       this.composeResponseReceived_(response);
     });
-    this.router_.partialResponseReceived.addListener(
-        (partialResponse: PartialComposeResponse) => {
-          this.partialComposeResponseReceived_(partialResponse);
-        });
+    this.router_.partialResponseReceived.addListener(partialResponse => {
+      this.partialComposeResponseReceived_(partialResponse);
+    });
   }
 
   override connectedCallback() {
@@ -296,7 +298,8 @@ export class ComposeAppElement extends ComposeAppElementBase {
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
 
-    const changedPrivateProperties = changedProperties as Map<PropertyKey, any>;
+    const changedPrivateProperties =
+        changedProperties as Map<PropertyKey, unknown>;
 
     if (changedPrivateProperties.has('editedInput_') &&
         (this.editedInput_ !== '' ||
@@ -335,7 +338,8 @@ export class ComposeAppElement extends ComposeAppElementBase {
   override updated(changedProperties: PropertyValues<this>) {
     super.updated(changedProperties);
 
-    const changedPrivateProperties = changedProperties as Map<PropertyKey, any>;
+    const changedPrivateProperties =
+        changedProperties as Map<PropertyKey, unknown>;
 
     if (changedPrivateProperties.has('editedInput_')) {
       this.onEditedInputChanged_();
@@ -418,7 +422,7 @@ export class ComposeAppElement extends ComposeAppElementBase {
         this.response_ = composeState.response;
         this.undoEnabled_ = Boolean(this.response_?.undoAvailable);
         this.redoEnabled_ = Boolean(this.response_?.redoAvailable);
-        this.feedbackEnabled_ = Boolean(!this.response_?.providedByUser);
+        this.feedbackEnabled_ = !this.response_?.providedByUser;
       }
 
       if (composeState.webuiState) {
@@ -847,7 +851,7 @@ export class ComposeAppElement extends ComposeAppElementBase {
   protected isBackFromErrorAvailable_(): boolean {
     // True when the current response is a filtering error and resulted from
     // applying a modifier.
-    return Boolean(
+    return (
         this.response_?.status === ComposeStatus.kFiltered &&
         this.response_?.triggeredFromModifier);
   }
@@ -1034,11 +1038,20 @@ export class ComposeAppElement extends ComposeAppElementBase {
     }
     switch (mode) {
       case InputMode.kPolish:
-        return 'compose:polish';
+        return (
+            loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+                'compose:edit-fix-auto' :
+                'compose:polish-old');
       case InputMode.kElaborate:
-        return 'compose:elaborate';
+        return (
+            loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+                'compose:expand' :
+                'compose:elaborate-old');
       case InputMode.kFormalize:
-        return 'compose:formalize';
+        return (
+            loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+                'compose:work' :
+                'compose:formalize-old');
       default:
         return '';
     }

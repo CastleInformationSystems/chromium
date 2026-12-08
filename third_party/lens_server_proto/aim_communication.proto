@@ -8,6 +8,9 @@ option optimize_for = LITE_RUNTIME;
 
 package lens;
 
+import "tool_mode.proto";
+import "model_mode.proto";
+import "actions_data.proto";
 import "aim_query.proto";
 import "modality_chip_props.proto";
 
@@ -41,6 +44,12 @@ enum FeatureCapability {
 
   // lockInput() method
   LOCK_INPUT = 26;
+
+  // AiModeExitTool event
+  EXIT_TOOL = 29;
+
+  // openLinkInSidePanelMode() method
+  OPEN_LINK_IN_SIDE_PANEL_MODE = 31;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -102,6 +111,30 @@ message InjectedInputUpdate {
   InjectedInputUpdatePayload payload = 1;
 }
 
+// Payload for the ExitTool Event.
+message ExitToolPayload {
+  // The tool to exit.
+  int32 tool_mode = 1;
+  // The new tool mode we are switching to.
+  int32 new_tool_mode = 2;
+}
+
+// Message from client to AIM to exit a tool.
+message ExitTool {
+  ExitToolPayload payload = 1;
+}
+
+// Message from client to AIM when an existing thread's side panel is reopened
+// via a toolbar button.
+message OnReopenedViaToolbarButton {
+  enum ToolbarButtonType {
+    TOOLBAR_BUTTON_TYPE_UNSPECIFIED = 0;
+    PINNED = 1;
+    EPHEMERAL = 2;
+  }
+  ToolbarButtonType toolbar_button_type = 1;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // AIM -> Client messages
 ////////////////////////////////////////////////////////////////////////////////
@@ -121,6 +154,9 @@ message ClientToAimMessage {
     OpenThreadsView open_threads_view = 3;
     SetCobrowsingDisplayMode set_cobrowsing_display_mode = 4;
     InjectedInputUpdate injected_input_update = 5;
+    ExitTool exit_tool = 6;
+    ActionsResult actions_result = 7;
+    OnReopenedViaToolbarButton on_reopened_via_toolbar_button = 8;
   }
 }
 
@@ -140,7 +176,24 @@ message AimToClientMessage {
     RemoveInjectedInput remove_injected_input = 11;
     UnlockInput unlock_input = 12;
     LockInput lock_input = 13;
+    OpenLinkInSidePanelMode open_link_in_side_panel_mode = 14;
+    ExecuteActions execute_actions = 15;
+    UpdateInputPlateStateRequest update_input_plate_state = 16;
   }
+}
+
+// Message AIM sends to clients to execute actions.
+// NOTE: This message is strictly for prototyping WebMCP and script tool
+// integration in AIM at this time.
+message ExecuteActions {
+  optimization_guide.proto.Actions actions = 1;
+}
+
+// Message clients send to AIM with the results of executed actions.
+// NOTE: This message is strictly for prototyping WebMCP and script tool
+// integration in AIM at this time.
+message ActionsResult {
+  optimization_guide.proto.ActionsResult actions_result = 1;
 }
 
 // Message AIM sends to clients to unlock the input plate.
@@ -192,6 +245,9 @@ message Context {
     Pdf pdf = 3;
     Webpage webpage = 4;
   }
+
+  // True if the context/media is derived from a Chrome tab.
+  bool has_chrome_tab_data = 23;
 }
 
 message Image {
@@ -233,4 +289,14 @@ message InjectInput {
 message RemoveInjectedInput {
   // The ID of the input to remove.
   string id = 1;
+}
+
+// Message AIM sends to clients to notify to open a link in the side panel.
+message OpenLinkInSidePanelMode {
+  string url = 1;
+}
+
+message UpdateInputPlateStateRequest {
+  omnibox.ToolMode active_tool = 1;
+  omnibox.ModelMode active_model = 3;
 }

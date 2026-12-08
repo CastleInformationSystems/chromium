@@ -20,7 +20,10 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "ui/aura/window.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
+
+class Profile;
 
 namespace webshare {
 class PrepareDirectoryTask;
@@ -42,8 +45,6 @@ struct ScopedObservationTraits<exo::WMHelper,
 }  // namespace base
 
 namespace arc {
-
-class ProgressBarDialogView;
 
 // Implementation of NearbyShareSession interface.
 class NearbyShareSessionImpl : public mojom::NearbyShareSessionHost,
@@ -156,11 +157,11 @@ class NearbyShareSessionImpl : public mojom::NearbyShareSessionHost,
   // Unowned pointer
   raw_ptr<aura::Window, DanglingUntriaged> arc_window_ = nullptr;
 
-  // Created and lives on the UI thread but is destructed on the IO thread.
-  scoped_refptr<ShareInfoFileHandler> file_handler_;
+  // Created and lives on the UI thread.
+  std::unique_ptr<ShareInfoFileHandler> file_handler_;
 
   std::unique_ptr<webshare::PrepareDirectoryTask> prepare_directory_task_;
-  std::unique_ptr<ProgressBarDialogView> progress_bar_view_;
+  views::ViewTracker progress_bar_view_tracker_;
 
   // Timer used to wait for the ARC window to be asynchronously initialized and
   // visible.

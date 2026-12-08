@@ -7,51 +7,89 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_span.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
+#include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/thread_annotations.h"
 #include "base/threading/thread.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "gpu/command_buffer/client/test_shared_image_interface.h"
+#include "media/base/bitrate.h"
 #include "media/base/encoder_status.h"
 #include "media/base/media_log.h"
 #include "media/base/media_switches.h"
 #include "media/base/mock_filters.h"
-#include "media/base/video_encoder_metrics_provider.h"
+#include "media/base/svc_scalability_mode.h"
+#include "media/base/video_codecs.h"
+#include "media/base/video_frame.h"
+#include "media/base/video_types.h"
 #include "media/capture/capture_switches.h"
 #include "media/mojo/clients/mock_mojo_video_encoder_metrics_provider_factory.h"
 #include "media/mojo/clients/mojo_video_encoder_metrics_provider.h"
 #include "media/video/mock_gpu_video_accelerator_factories.h"
 #include "media/video/mock_video_encode_accelerator.h"
+#include "media/video/video_encode_accelerator.h"
 #include "media/webrtc/webrtc_features.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/platform/testing/video_frame_utils.h"
 #include "third_party/blink/renderer/platform/webrtc/testing/mock_webrtc_video_frame_adapter_shared_resources.h"
 #include "third_party/blink/renderer/platform/webrtc/webrtc_video_frame_adapter.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
+#include "third_party/webrtc/api/video/encoded_image.h"
 #include "third_party/webrtc/api/video/i420_buffer.h"
+#include "third_party/webrtc/api/video/video_bitrate_allocation.h"
+#include "third_party/webrtc/api/video/video_codec_type.h"
+#include "third_party/webrtc/api/video/video_frame.h"
 #include "third_party/webrtc/api/video/video_frame_buffer.h"
+#include "third_party/webrtc/api/video/video_frame_type.h"
+#include "third_party/webrtc/api/video/video_rotation.h"
+#include "third_party/webrtc/api/video_codecs/scalability_mode.h"
+#include "third_party/webrtc/api/video_codecs/simulcast_stream.h"
+#include "third_party/webrtc/api/video_codecs/spatial_layer.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
 #include "third_party/webrtc/api/video_codecs/video_encoder.h"
-#include "third_party/webrtc/common_video/include/video_frame_buffer.h"
+#include "third_party/webrtc/common_video/generic_frame_descriptor/generic_frame_info.h"
 #include "third_party/webrtc/modules/video_coding/include/video_codec_interface.h"
 #include "third_party/webrtc/modules/video_coding/include/video_error_codes.h"
 #include "third_party/webrtc/rtc_base/ref_counted_object.h"
 #include "third_party/webrtc/rtc_base/time_utils.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #if BUILDFLAG(RTC_USE_H265)
 #include "third_party/blink/renderer/platform/peerconnection/h265_parameter_sets_tracker.h"
 #endif
@@ -84,18 +122,14 @@ namespace {
 const int kInputFrameFillY = 12;
 const int kInputFrameFillU = 23;
 const int kInputFrameFillV = 34;
-// 360p is a valid HW resolution (unless `kForcingSoftwareIncludes360` is
-// enabled).
 const uint16_t kInputFrameWidth = 480;
 const uint16_t kInputFrameHeight = 360;
 const uint16_t kStartBitrate = 100;
 
-#if !BUILDFLAG(IS_ANDROID)
 // Less than 360p should result in SW fallback.
-const uint16_t kSoftwareFallbackInputFrameWidth = 479;
-const uint16_t kSoftwareFallbackInputFrameHeight = 359;
-const uint16_t kSoftwareFallbackInputFrameHeightForAV1 = 269;
-#endif
+const uint16_t kSoftwareFallbackInputFrameWidth = 478;
+const uint16_t kSoftwareFallbackInputFrameHeight = 358;
+const uint16_t kSoftwareFallbackInputFrameHeightForAV1 = 268;
 
 constexpr size_t kDefaultEncodedPayloadSize = 100;
 
@@ -182,7 +216,8 @@ class RTCVideoEncoderWrapper : public webrtc::VideoEncoder {
       bool is_constrained_h264,
       media::GpuVideoAcceleratorFactories* gpu_factories,
       scoped_refptr<media::MojoVideoEncoderMetricsProviderFactory>
-          encoder_metrics_provider_factory) {
+          encoder_metrics_provider_factory,
+      bool is_software_fallback_available) {
     auto wrapper = base::WrapUnique(new RTCVideoEncoderWrapper);
     base::WaitableEvent waiter(base::WaitableEvent::ResetPolicy::MANUAL,
                                base::WaitableEvent::InitialState::NOT_SIGNALED);
@@ -194,15 +229,17 @@ class RTCVideoEncoderWrapper : public webrtc::VideoEncoder {
                media::GpuVideoAcceleratorFactories* gpu_factories,
                scoped_refptr<media::MojoVideoEncoderMetricsProviderFactory>
                    encoder_metrics_provider_factory,
+               bool is_software_fallback_available,
                base::WaitableEvent* waiter) {
               *rtc_video_encoder = std::make_unique<RTCVideoEncoder>(
                   profile, is_constrained_h264, gpu_factories,
-                  std::move(encoder_metrics_provider_factory));
+                  std::move(encoder_metrics_provider_factory),
+                  is_software_fallback_available);
               waiter->Signal();
             },
             &wrapper->rtc_video_encoder_, profile, is_constrained_h264,
             gpu_factories, std::move(encoder_metrics_provider_factory),
-            &waiter));
+            is_software_fallback_available, &waiter));
     waiter.Wait();
     return wrapper;
   }
@@ -514,35 +551,36 @@ class RTCVideoEncoderTest {
     encoder_thread_.FlushForTesting();
   }
 
-  void CreateEncoder(webrtc::VideoCodecType codec_type) {
-    DVLOG(3) << __func__;
-    media::VideoCodecProfile media_profile;
+  media::VideoCodecProfile WebRtcVideoCodecTypeToMediaProfile(
+      webrtc::VideoCodecType codec_type) {
     switch (codec_type) {
       case webrtc::kVideoCodecVP8:
-        media_profile = media::VP8PROFILE_ANY;
-        break;
+        return media::VP8PROFILE_ANY;
       case webrtc::kVideoCodecH264:
-        media_profile = media::H264PROFILE_BASELINE;
-        break;
+        return media::H264PROFILE_BASELINE;
       case webrtc::kVideoCodecVP9:
-        media_profile = media::VP9PROFILE_PROFILE0;
-        break;
+        return media::VP9PROFILE_PROFILE0;
 #if BUILDFLAG(RTC_USE_H265)
       case webrtc::kVideoCodecH265:
-        media_profile = media::HEVCPROFILE_MAIN;
-        break;
+        return media::HEVCPROFILE_MAIN;
 #endif
       case webrtc::kVideoCodecAV1:
-        media_profile = media::AV1PROFILE_PROFILE_MAIN;
-        break;
+        return media::AV1PROFILE_PROFILE_MAIN;
       default:
         ADD_FAILURE() << "Unexpected codec type: " << codec_type;
-        media_profile = media::VIDEO_CODEC_PROFILE_UNKNOWN;
+        return media::VIDEO_CODEC_PROFILE_UNKNOWN;
     }
+  }
+
+  void CreateEncoder(webrtc::VideoCodecType codec_type) {
+    DVLOG(3) << __func__;
+    media::VideoCodecProfile media_profile =
+        WebRtcVideoCodecTypeToMediaProfile(codec_type);
 
     rtc_encoder_ = RTCVideoEncoderWrapper::Create(
         media_profile, false, mock_gpu_factories_.get(),
-        mock_encoder_metrics_provider_factory_);
+        mock_encoder_metrics_provider_factory_,
+        /*is_software_fallback_available=*/false);
   }
 
   // media::VideoEncodeAccelerator implementation.
@@ -725,8 +763,9 @@ class RTCVideoEncoderTest {
     for (size_t sid = 0; sid < num_spatial_layers_; ++sid) {
       const bool end_of_picture = sid + 1 == num_spatial_layers_;
       client_->BitstreamBufferReady(
-          sid, media::BitstreamBufferMetadata::CreateForDropFrame(
-                   frame->timestamp(), sid, end_of_picture));
+          base::checked_cast<int32_t>(sid),
+          media::BitstreamBufferMetadata::CreateForDropFrame(
+              frame->timestamp(), sid, end_of_picture));
     }
   }
   void ReturnFrameWithTimeStamp(scoped_refptr<media::VideoFrame> frame,
@@ -802,7 +841,7 @@ class RTCVideoEncoderTest {
         vp9.end_active_spatial_layer_index = num_spatial_layers_;
       }
       metadata.vp9 = vp9;
-      client_->BitstreamBufferReady(sid, metadata);
+      client_->BitstreamBufferReady(base::checked_cast<int32_t>(sid), metadata);
     }
 
     return_svc_layer_frame_times_ += 1;
@@ -889,7 +928,6 @@ class RTCVideoEncoderInitTest
       public ::testing::TestWithParam<webrtc::VideoCodecType> {
  public:
   RTCVideoEncoderInitTest() {
-    std::vector<base::test::FeatureRef> enabled_features;
   }
   ~RTCVideoEncoderInitTest() override = default;
   void SetUp() override { RTCVideoEncoderTest::SetUp(); }
@@ -923,19 +961,48 @@ TEST_P(RTCVideoEncoderInitTest, RepeatedInitSucceeds) {
             rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
 }
 
-// Software fallback for low resolution is not applicable on Android.
-#if !BUILDFLAG(IS_ANDROID)
-
 TEST_P(RTCVideoEncoderInitTest, SoftwareFallbackForLowResolution) {
   webrtc::VideoCodec codec = GetDefaultCodec(GetParam());
-  CreateEncoder(codec.codecType);
+  media::VideoCodecProfile media_profile =
+      WebRtcVideoCodecTypeToMediaProfile(codec.codecType);
+  if (!base::FeatureList::IsEnabled(
+          media::kForceSoftwareForRtcLowResolutions)) {
+    ExpectCreateInitAndDestroyVEA();
+  }
+  rtc_encoder_ = RTCVideoEncoderWrapper::Create(
+      media_profile, false, mock_gpu_factories_.get(),
+      mock_encoder_metrics_provider_factory_,
+      /*is_software_fallback_available=*/true);
   codec.width = kSoftwareFallbackInputFrameWidth;
   if (codec.codecType == webrtc::kVideoCodecAV1) {
     codec.height = kSoftwareFallbackInputFrameHeightForAV1;
   } else {
     codec.height = kSoftwareFallbackInputFrameHeight;
   }
-  EXPECT_EQ(WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE,
+  EXPECT_EQ(
+      base::FeatureList::IsEnabled(media::kForceSoftwareForRtcLowResolutions)
+          ? WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE
+          : WEBRTC_VIDEO_CODEC_OK,
+      rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+}
+
+TEST_P(RTCVideoEncoderInitTest,
+       NoSoftwareFallbackForLowResolutionWhenSoftwareEncoderUnavailable) {
+  webrtc::VideoCodec codec = GetDefaultCodec(GetParam());
+  media::VideoCodecProfile media_profile =
+      WebRtcVideoCodecTypeToMediaProfile(codec.codecType);
+  ExpectCreateInitAndDestroyVEA();
+  rtc_encoder_ = RTCVideoEncoderWrapper::Create(
+      media_profile, false, mock_gpu_factories_.get(),
+      mock_encoder_metrics_provider_factory_,
+      /*is_software_fallback_available=*/false);
+  codec.width = kSoftwareFallbackInputFrameWidth;
+  if (codec.codecType == webrtc::kVideoCodecAV1) {
+    codec.height = kSoftwareFallbackInputFrameHeightForAV1;
+  } else {
+    codec.height = kSoftwareFallbackInputFrameHeight;
+  }
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
             rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
 }
 
@@ -951,8 +1018,6 @@ TEST_P(RTCVideoEncoderInitTest, AV1Supports270p) {
   EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
             rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
 }
-
-#endif
 
 TEST_P(RTCVideoEncoderInitTest, CreateAndInitSucceedsForTemporalLayer) {
   const webrtc::VideoCodecType codec_type = GetParam();
@@ -1293,6 +1358,280 @@ TEST_F(RTCVideoEncoderEncodeTest, NoSoftwareFallbackOnMappableNativeInput) {
                                  &frame_types));
 }
 #endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_MAC)
+// Verifies that opaque SharedImage frames produced by
+// MediaStreamTrackProcessor / MediaStreamTrackGenerator (e.g., WebGL, WebGPU,
+// or Canvas video effects pipelines) take the accelerated zero-copy path
+// directly to VideoEncodeAccelerator::Encode without CPU readback or
+// RGBA-to-NV12 copy.
+TEST_F(RTCVideoEncoderEncodeTest,
+       SharedImageEncodePassesOpaqueSharedImageDirectly) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kWebRtcMacSharedImageEncode);
+
+  const webrtc::VideoCodec codec = GetDefaultCodec(webrtc::kVideoCodecH264);
+  CreateEncoder(codec.codecType);
+  ExpectCreateInitAndDestroyVEA(
+      media::PIXEL_FORMAT_NV12,
+      media::VideoEncodeAccelerator::Config::StorageType::kGpuMemoryBuffer);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+
+  media::VideoEncoderInfo info;
+  info.supports_gpu_shared_images = true;
+  info.gpu_supported_pixel_formats = {media::PIXEL_FORMAT_NV12,
+                                      media::PIXEL_FORMAT_ARGB,
+                                      media::PIXEL_FORMAT_XRGB};
+  base::RunLoop info_run_loop;
+  encoder_thread_.task_runner()->PostTaskAndReply(
+      FROM_HERE,
+      base::BindOnce(
+          &media::VideoEncodeAccelerator::Client::NotifyEncoderInfoChange,
+          base::Unretained(client_), info),
+      info_run_loop.QuitClosure());
+  info_run_loop.Run();
+
+  // Matches DrawingBuffer (WebGL), WebGPUSwapBufferProvider (WebGPU), and
+  // CanvasResourceProvider SharedImage usage flags wrapped by
+  // blink::VideoFrame and pushed into MediaStreamTrackGenerator on macOS.
+  // Notably omits SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX, verifying that
+  // kWebRtcMacSharedImageEncode allows encoding opaque SharedImages produced
+  // by general rendering pipelines that were not specifically tagged for
+  // VideoToolbox at allocation time.
+  const gfx::Size frame_size(kInputFrameWidth, kInputFrameHeight);
+  gpu::SharedImageMetadata metadata;
+  metadata.format = viz::SinglePlaneFormat::kBGRA_8888;
+  metadata.size = frame_size;
+  metadata.color_space = gfx::ColorSpace::CreateSRGB();
+  metadata.surface_origin = kTopLeft_GrSurfaceOrigin;
+  metadata.alpha_type = kOpaque_SkAlphaType;
+  metadata.usage =
+      gpu::SHARED_IMAGE_USAGE_DISPLAY_READ | gpu::SHARED_IMAGE_USAGE_SCANOUT |
+      gpu::SHARED_IMAGE_USAGE_RASTER_READ | gpu::SHARED_IMAGE_USAGE_GLES2_READ |
+      gpu::SHARED_IMAGE_USAGE_WEBGPU_READ;
+  auto shared_image = gpu::ClientSharedImage::CreateForTesting(metadata);
+  scoped_refptr<media::VideoFrame> media_frame =
+      media::VideoFrame::WrapSharedImage(
+          media::PIXEL_FORMAT_ARGB, shared_image, gpu::SyncToken(),
+          media::VideoFrame::ReleaseMailboxCB(), gfx::Rect(frame_size),
+          frame_size, base::TimeDelta());
+
+  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer(
+      new webrtc::RefCountedObject<WebRtcVideoFrameAdapter>(
+          media_frame,
+          WebRtcVideoFrameAdapter::SharedResources::Create(nullptr)));
+
+  base::RunLoop encode_run_loop;
+  EXPECT_CALL(*mock_vea_, Encode)
+      .WillOnce(
+          [&](scoped_refptr<media::VideoFrame> frame, bool force_keyframe) {
+            // Any non-accelerated or conversion path in RTCVideoEncoder
+            // (such as EncodeOneFrame shmem allocation, RGBA-to-NV12 GPU
+            // texture copy via CopyRGBATextureToVideoFrame, or CPU readback
+            // via CreateNV12SharedImageFrame) allocates a new
+            // media::VideoFrame instance. Pointer identity here guarantees
+            // that zero-copy pass-through occurred.
+            EXPECT_EQ(frame.get(), media_frame.get());
+            EXPECT_EQ(frame->format(), media::PIXEL_FORMAT_ARGB);
+            EXPECT_TRUE(frame->HasSharedImage());
+            EXPECT_FALSE(frame->HasMappableSharedImage());
+            encode_run_loop.Quit();
+          });
+
+  std::vector<webrtc::VideoFrameType> frame_types;
+  frame_types.emplace_back(webrtc::VideoFrameType::kVideoFrameKey);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                     .set_video_frame_buffer(frame_buffer)
+                                     .set_rtp_timestamp(0)
+                                     .set_timestamp_us(0)
+                                     .set_rotation(webrtc::kVideoRotation_0)
+                                     .build(),
+                                 &frame_types));
+  encode_run_loop.Run();
+}
+
+// Verifies that mappable NV12 IOSurface-backed SharedImage frames produced by
+// VideoCaptureImpl on macOS take the accelerated zero-copy path directly to
+// VideoEncodeAccelerator::Encode.
+TEST_F(RTCVideoEncoderEncodeTest,
+       SharedImageEncodePassesCameraCaptureNv12Directly) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kWebRtcMacSharedImageEncode);
+
+  const webrtc::VideoCodec codec = GetDefaultCodec(webrtc::kVideoCodecH264);
+  CreateEncoder(codec.codecType);
+  ExpectCreateInitAndDestroyVEA(
+      media::PIXEL_FORMAT_NV12,
+      media::VideoEncodeAccelerator::Config::StorageType::kGpuMemoryBuffer);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+
+  // Matches VideoCaptureImpl::OnBufferReady on macOS: Mappable NV12
+  // SharedImage created with SCANOUT_VEA_CPU_READ buffer usage and
+  // RASTER_READ | DISPLAY_READ | SCANOUT | MACOS_VIDEO_TOOLBOX usage flags.
+  const gfx::Size frame_size(kInputFrameWidth, kInputFrameHeight);
+  auto test_sii = base::MakeRefCounted<gpu::TestSharedImageInterface>();
+  const gpu::SharedImageUsageSet si_usage =
+      gpu::SHARED_IMAGE_USAGE_RASTER_READ |
+      gpu::SHARED_IMAGE_USAGE_DISPLAY_READ | gpu::SHARED_IMAGE_USAGE_SCANOUT |
+      gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX;
+  auto shared_image = test_sii->CreateSharedImage(
+      {viz::MultiPlaneFormat::kNV12, frame_size,
+       gfx::ColorSpace::CreateREC709(), si_usage, "VideoCaptureFrameBuffer"},
+      gpu::kNullSurfaceHandle, gfx::BufferUsage::SCANOUT_VEA_CPU_READ);
+  scoped_refptr<media::VideoFrame> media_frame =
+      media::VideoFrame::WrapMappableSharedImage(
+          std::move(shared_image), test_sii->GenVerifiedSyncToken(),
+          media::VideoFrame::ReleaseMailboxCB(), gfx::Rect(frame_size),
+          frame_size, base::TimeDelta());
+  media_frame->metadata().read_lock_fences_enabled = true;
+
+  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer(
+      new webrtc::RefCountedObject<WebRtcVideoFrameAdapter>(
+          media_frame,
+          WebRtcVideoFrameAdapter::SharedResources::Create(nullptr)));
+
+  base::RunLoop encode_run_loop;
+  EXPECT_CALL(*mock_vea_, Encode)
+      .WillOnce(
+          [&](scoped_refptr<media::VideoFrame> frame, bool force_keyframe) {
+            // Pointer identity guarantees that the original mappable NV12
+            // SharedImage VideoFrame was passed directly without shmem copy
+            // or CPU readback.
+            EXPECT_EQ(frame.get(), media_frame.get());
+            EXPECT_EQ(frame->format(), media::PIXEL_FORMAT_NV12);
+            EXPECT_TRUE(frame->HasMappableSharedImage());
+            EXPECT_TRUE(frame->metadata().read_lock_fences_enabled);
+            encode_run_loop.Quit();
+          });
+
+  std::vector<webrtc::VideoFrameType> frame_types;
+  frame_types.emplace_back(webrtc::VideoFrameType::kVideoFrameKey);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                     .set_video_frame_buffer(frame_buffer)
+                                     .set_rtp_timestamp(0)
+                                     .set_timestamp_us(0)
+                                     .set_rotation(webrtc::kVideoRotation_0)
+                                     .build(),
+                                 &frame_types));
+  encode_run_loop.Run();
+}
+
+// Verifies that when kWebRtcMacSharedImageEncode is enabled, incoming
+// software I420 frames (e.g. CPU-backed media::VideoFrame) dynamically
+// switch RTCVideoEncoder to the software frame path and encode properly.
+TEST_F(RTCVideoEncoderEncodeTest,
+       SharedImageEncodeFallsBackToSoftwareI420Frame) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kWebRtcMacSharedImageEncode);
+
+  const webrtc::VideoCodec codec = GetDefaultCodec(webrtc::kVideoCodecH264);
+  CreateEncoder(codec.codecType);
+  ExpectCreateInitAndDestroyVEA(
+      media::PIXEL_FORMAT_NV12,
+      media::VideoEncodeAccelerator::Config::StorageType::kGpuMemoryBuffer);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+
+  const gfx::Size frame_size(kInputFrameWidth, kInputFrameHeight);
+  scoped_refptr<media::VideoFrame> media_frame =
+      media::VideoFrame::CreateZeroInitializedFrame(
+          media::PIXEL_FORMAT_I420, frame_size, gfx::Rect(frame_size),
+          frame_size, base::TimeDelta());
+
+  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer(
+      new webrtc::RefCountedObject<WebRtcVideoFrameAdapter>(
+          media_frame,
+          WebRtcVideoFrameAdapter::SharedResources::Create(nullptr)));
+
+  base::RunLoop encode_run_loop;
+  EXPECT_CALL(*mock_vea_, Encode)
+      .WillOnce(
+          [&](scoped_refptr<media::VideoFrame> frame, bool force_keyframe) {
+            // Because media_frame is already a CPU-backed I420 frame with
+            // STORAGE_OWNED_MEMORY and matching dimensions,
+            // NeedConvertToMemoryFrame() returns false and EncodeOneFrame()
+            // passes media_frame directly without copying.
+            EXPECT_EQ(frame.get(), media_frame.get());
+            EXPECT_EQ(frame->format(), media::PIXEL_FORMAT_I420);
+            EXPECT_FALSE(frame->HasSharedImage());
+            encode_run_loop.Quit();
+          });
+
+  std::vector<webrtc::VideoFrameType> frame_types;
+  frame_types.emplace_back(webrtc::VideoFrameType::kVideoFrameKey);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                     .set_video_frame_buffer(frame_buffer)
+                                     .set_rtp_timestamp(0)
+                                     .set_timestamp_us(0)
+                                     .set_rotation(webrtc::kVideoRotation_0)
+                                     .build(),
+                                 &frame_types));
+  encode_run_loop.Run();
+}
+
+// Verifies that switches::kDisableVideoCaptureUseGpuMemoryBuffer takes
+// precedence on macOS even when kWebRtcMacSharedImageEncode is enabled.
+TEST_F(RTCVideoEncoderEncodeTest,
+       RespectsDisableVideoCaptureUseGpuMemoryBufferOnMac) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kWebRtcMacSharedImageEncode);
+  base::test::ScopedCommandLine scoped_command_line;
+  scoped_command_line.GetProcessCommandLine()->AppendSwitch(
+      switches::kDisableVideoCaptureUseGpuMemoryBuffer);
+
+  const webrtc::VideoCodec codec = GetDefaultCodec(webrtc::kVideoCodecH264);
+  CreateEncoder(codec.codecType);
+  ExpectCreateInitAndDestroyVEA(
+      media::PIXEL_FORMAT_I420,
+      media::VideoEncodeAccelerator::Config::StorageType::kShmem);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+}
+
+// Verifies that when kWebRtcMacSharedImageEncode is disabled, RTCVideoEncoder
+// defaults to software shmem I420 configuration on macOS.
+TEST_F(RTCVideoEncoderEncodeTest,
+       DefaultsToSoftwareShmemWhenFeatureDisabledOnMac) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kWebRtcMacSharedImageEncode);
+
+  const webrtc::VideoCodec codec = GetDefaultCodec(webrtc::kVideoCodecH264);
+  CreateEncoder(codec.codecType);
+  ExpectCreateInitAndDestroyVEA(
+      media::PIXEL_FORMAT_I420,
+      media::VideoEncodeAccelerator::Config::StorageType::kShmem);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+}
+
+// Verifies that screenshare content mode on macOS bypasses zero-copy GPU
+// memory buffer encoding even when kWebRtcMacSharedImageEncode is enabled.
+TEST_F(RTCVideoEncoderEncodeTest,
+       ScreenshareDisablesZeroCopyEvenWithFeatureEnabledOnMac) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kWebRtcMacSharedImageEncode);
+
+  webrtc::VideoCodec codec = GetDefaultCodec(webrtc::kVideoCodecH264);
+  codec.mode = webrtc::VideoCodecMode::kScreensharing;
+  CreateEncoder(codec.codecType);
+  ExpectCreateInitAndDestroyVEA(
+      media::PIXEL_FORMAT_I420,
+      media::VideoEncodeAccelerator::Config::StorageType::kShmem);
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+}
+#endif  // BUILDFLAG(IS_MAC)
 
 TEST_F(RTCVideoEncoderEncodeTest, SoftwareFallbackOnBadEncodeInput) {
   // Make RTCVideoEncoder expect native input.
@@ -1671,14 +2010,15 @@ TEST_F(RTCVideoEncoderEncodeTest, EncodeSpatialLayer) {
             Invoke(this,
                    &RTCVideoEncoderTest::ReturnSVCLayerFrameWithVp9Metadata),
             [&event]() { event.Signal(); }));
-    EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
-              rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
-                                       .set_video_frame_buffer(buffer)
-                                       .set_rtp_timestamp(i)
-                                       .set_timestamp_us(i)
-                                       .set_rotation(webrtc::kVideoRotation_0)
-                                       .build(),
-                                   &frame_types));
+    EXPECT_EQ(
+        WEBRTC_VIDEO_CODEC_OK,
+        rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                 .set_video_frame_buffer(buffer)
+                                 .set_rtp_timestamp(static_cast<uint32_t>(i))
+                                 .set_timestamp_us(i)
+                                 .set_rotation(webrtc::kVideoRotation_0)
+                                 .build(),
+                             &frame_types));
     event.Wait();
   }
   sl_verifier.Wait();
@@ -1739,14 +2079,15 @@ TEST_F(RTCVideoEncoderEncodeTest, EndOfPictureSetsEndOfTemporalUnit) {
             Invoke(this,
                    &RTCVideoEncoderTest::ReturnSVCLayerFrameWithVp9Metadata),
             [&event]() { event.Signal(); }));
-    EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
-              rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
-                                       .set_video_frame_buffer(buffer)
-                                       .set_rtp_timestamp(i)
-                                       .set_timestamp_us(i)
-                                       .set_rotation(webrtc::kVideoRotation_0)
-                                       .build(),
-                                   &frame_types));
+    EXPECT_EQ(
+        WEBRTC_VIDEO_CODEC_OK,
+        rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                 .set_video_frame_buffer(buffer)
+                                 .set_rtp_timestamp(static_cast<uint32_t>(i))
+                                 .set_timestamp_us(i)
+                                 .set_rotation(webrtc::kVideoRotation_0)
+                                 .build(),
+                             &frame_types));
     event.Wait();
   }
   sl_verifier.Wait();
@@ -1842,14 +2183,15 @@ TEST_F(RTCVideoEncoderEncodeTest, EncodeSpatialLayerWithDropFrame) {
                      &RTCVideoEncoderTest::ReturnSVCLayerFrameWithVp9Metadata),
               [&event]() { event.Signal(); }));
     }
-    EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
-              rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
-                                       .set_video_frame_buffer(buffer)
-                                       .set_rtp_timestamp(i)
-                                       .set_timestamp_us(i)
-                                       .set_rotation(webrtc::kVideoRotation_0)
-                                       .build(),
-                                   &frame_types));
+    EXPECT_EQ(
+        WEBRTC_VIDEO_CODEC_OK,
+        rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                 .set_video_frame_buffer(buffer)
+                                 .set_rtp_timestamp(static_cast<uint32_t>(i))
+                                 .set_timestamp_us(i)
+                                 .set_rotation(webrtc::kVideoRotation_0)
+                                 .build(),
+                             &frame_types));
     event.Wait();
   }
   RunUntilIdle();
@@ -2759,14 +3101,15 @@ TEST_F(RTCVideoEncoderEncodeTest, EncodedBufferLifetimeExceedsEncoderLifetime) {
             Invoke(this,
                    &RTCVideoEncoderTest::ReturnSVCLayerFrameWithVp9Metadata),
             [&event]() { event.Signal(); }));
-    EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
-              rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
-                                       .set_video_frame_buffer(buffer)
-                                       .set_rtp_timestamp(i)
-                                       .set_timestamp_us(i)
-                                       .set_rotation(webrtc::kVideoRotation_0)
-                                       .build(),
-                                   &frame_types));
+    EXPECT_EQ(
+        WEBRTC_VIDEO_CODEC_OK,
+        rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                 .set_video_frame_buffer(buffer)
+                                 .set_rtp_timestamp(static_cast<uint32_t>(i))
+                                 .set_timestamp_us(i)
+                                 .set_rotation(webrtc::kVideoRotation_0)
+                                 .build(),
+                             &frame_types));
     event.Wait();
   }
   lifetime_verifier.Wait();
@@ -2914,14 +3257,14 @@ class FakeH265ParameterSetsTracker : public H265ParameterSetsTracker {
   explicit FakeH265ParameterSetsTracker(
       H265ParameterSetsTracker::PacketAction action)
       : action_(action) {}
-  explicit FakeH265ParameterSetsTracker(webrtc::ArrayView<const uint8_t> prefix)
+  explicit FakeH265ParameterSetsTracker(base::span<const uint8_t> prefix)
       : action_(H265ParameterSetsTracker::PacketAction::kInsert),
         prefix_(prefix) {
     EXPECT_GT(prefix.size(), 0u);
   }
 
   FixedBitstream MaybeFixBitstream(
-      webrtc::ArrayView<const uint8_t> bitstream) override {
+      base::span<const uint8_t> bitstream) override {
     FixedBitstream fixed;
     fixed.action = action_;
     if (prefix_.size() > 0) {
@@ -2937,13 +3280,13 @@ class FakeH265ParameterSetsTracker : public H265ParameterSetsTracker {
 
  private:
   H265ParameterSetsTracker::PacketAction action_;
-  webrtc::ArrayView<const uint8_t> prefix_;
+  base::raw_span<const uint8_t> prefix_;
 };
 
 TEST_F(RTCVideoEncoderEncodeTest, EncodeH265WithBitstreamFix) {
   class FixedBitstreamVerifier : public webrtc::EncodedImageCallback {
    public:
-    explicit FixedBitstreamVerifier(webrtc::ArrayView<const uint8_t> prefix,
+    explicit FixedBitstreamVerifier(base::span<const uint8_t> prefix,
                                     size_t encoded_image_size)
         : prefix_(prefix), encoded_image_size_(encoded_image_size) {}
 
@@ -2951,8 +3294,7 @@ TEST_F(RTCVideoEncoderEncodeTest, EncodeH265WithBitstreamFix) {
         const webrtc::EncodedImage& encoded_image,
         const webrtc::CodecSpecificInfo* codec_specific_info) override {
       EXPECT_EQ(encoded_image.size(), encoded_image_size_ + prefix_.size());
-      EXPECT_THAT(webrtc::ArrayView<const uint8_t>(encoded_image.data(),
-                                                   prefix_.size()),
+      EXPECT_THAT(base::span(encoded_image).first(prefix_.size()),
                   ::testing::ElementsAreArray(prefix_));
       waiter_.Signal();
       return Result(Result::OK);
@@ -2966,7 +3308,7 @@ TEST_F(RTCVideoEncoderEncodeTest, EncodeH265WithBitstreamFix) {
 
    private:
     base::WaitableEvent waiter_;
-    webrtc::ArrayView<const uint8_t> prefix_;
+    base::raw_span<const uint8_t> prefix_;
     size_t encoded_image_size_;
   };
 
@@ -2985,8 +3327,7 @@ TEST_F(RTCVideoEncoderEncodeTest, EncodeH265WithBitstreamFix) {
             rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
 
   uint8_t prefix[] = {0x90, 0x91, 0x92, 0x93};
-  webrtc::ArrayView<uint8_t> prefix_view =
-      webrtc::ArrayView<uint8_t>(prefix, sizeof(prefix));
+  base::span<uint8_t> prefix_view(prefix);
   rtc_encoder_->SetH265ParameterSetsTracker(
       std::make_unique<FakeH265ParameterSetsTracker>(prefix_view));
   FixedBitstreamVerifier bitstream_verifier(prefix_view,
@@ -3274,7 +3615,6 @@ TEST_F(RTCVideoEncoderFrameSizeChangeTest, FrameSizeChangeFlushFailure) {
 
   EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK, rtc_encoder_->Release());
 
-    std::vector<webrtc::VideoFrameType> frame_types;
     base::WaitableEvent error_waiter(
         base::WaitableEvent::ResetPolicy::MANUAL,
         base::WaitableEvent::InitialState::NOT_SIGNALED);
@@ -3308,7 +3648,6 @@ TEST_F(RTCVideoEncoderFrameSizeChangeTest, FrameSizeChangeFailure) {
   codec.width *= 2;
   codec.height *= 2;
 
-    std::vector<webrtc::VideoFrameType> frame_types;
     base::WaitableEvent error_waiter(
         base::WaitableEvent::ResetPolicy::MANUAL,
         base::WaitableEvent::InitialState::NOT_SIGNALED);
@@ -3388,6 +3727,8 @@ TEST_F(RTCVideoEncoderEncodeTest, AV1TemporalLayerGenericFrameInfo) {
           codec_specific_info->generic_frame_info.value();
       EXPECT_EQ(generic.spatial_id, 0);
       EXPECT_EQ(generic.temporal_id,
+                GetGenericMetadata(picture_id_).temporal_idx);
+      EXPECT_EQ(encoded_image.TemporalIndex(),
                 GetGenericMetadata(picture_id_).temporal_idx);
       waiter_.Signal();
       return Result(Result::OK);
@@ -3834,6 +4175,8 @@ TEST_F(RTCVideoEncoderEncodeTest, H265TemporalLayerGenericFrameInfo) {
       EXPECT_EQ(generic.spatial_id, 0);
       EXPECT_EQ(generic.temporal_id,
                 GetGenericMetadata(picture_id_).temporal_idx);
+      EXPECT_EQ(encoded_image.TemporalIndex(),
+                GetGenericMetadata(picture_id_).temporal_idx);
 
       waiter_.Signal();
       return Result(Result::OK);
@@ -3908,4 +4251,63 @@ TEST_F(RTCVideoEncoderEncodeTest, H265TemporalLayerGenericFrameInfo) {
 }
 #endif  // BUILDFLAG(RTC_USE_H265)
 
+TEST_F(RTCVideoEncoderEncodeTest, PassesYuvPsnr) {
+  const webrtc::VideoCodecType codec_type = webrtc::kVideoCodecVP8;
+  CreateEncoder(codec_type);
+  webrtc::VideoCodec codec = GetDefaultCodec(codec_type);
+  ExpectCreateInitAndDestroyVEA();
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->InitEncode(&codec, kVideoEncoderSettings));
+
+  class PsnrVerifier : public webrtc::EncodedImageCallback {
+   public:
+    webrtc::EncodedImageCallback::Result OnEncodedImage(
+        const webrtc::EncodedImage& encoded_image,
+        const webrtc::CodecSpecificInfo* codec_specific_info) override {
+      EXPECT_TRUE(encoded_image.psnr().has_value());
+      if (encoded_image.psnr().has_value()) {
+        EXPECT_DOUBLE_EQ(encoded_image.psnr()->y, 40.1);
+        EXPECT_DOUBLE_EQ(encoded_image.psnr()->u, 41.2);
+        EXPECT_DOUBLE_EQ(encoded_image.psnr()->v, 42.3);
+      }
+      waiter_.Signal();
+      return Result(Result::OK);
+    }
+    void OnFrameDropped(uint32_t rtp_timestamp,
+                        int spatial_id,
+                        bool is_end_of_temporal_unit) override {}
+    void Wait() { waiter_.Wait(); }
+
+   private:
+    base::WaitableEvent waiter_;
+  };
+
+  PsnrVerifier verifier;
+  rtc_encoder_->RegisterEncodeCompleteCallback(&verifier);
+
+  const webrtc::scoped_refptr<webrtc::I420Buffer> buffer =
+      webrtc::I420Buffer::Create(kInputFrameWidth, kInputFrameHeight);
+  FillFrameBuffer(buffer);
+  std::vector<webrtc::VideoFrameType> frame_types{
+      webrtc::VideoFrameType::kVideoFrameKey};
+
+  EXPECT_CALL(*mock_vea_, Encode).WillOnce([&] {
+    media::BitstreamBufferMetadata metadata(
+        100u /* payload_size_bytes */,
+        /*key_frame=*/true,
+        /*timestamp=*/base::Milliseconds(0));
+    metadata.yuv_psnr = media::YuvPsnr{.y = 40.1, .u = 41.2, .v = 42.3};
+    client_->BitstreamBufferReady(/*bitstream_buffer_id=*/0, metadata);
+  });
+
+  EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK,
+            rtc_encoder_->Encode(webrtc::VideoFrame::Builder()
+                                     .set_video_frame_buffer(buffer)
+                                     .set_rtp_timestamp(0)
+                                     .set_timestamp_us(0)
+                                     .set_rotation(webrtc::kVideoRotation_0)
+                                     .build(),
+                                 &frame_types));
+  verifier.Wait();
+}
 }  // namespace blink

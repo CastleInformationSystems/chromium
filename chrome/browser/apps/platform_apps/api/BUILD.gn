@@ -6,7 +6,7 @@ import("//chrome/common/apps/platform_apps/api/api_sources.gni")
 import("//extensions/buildflags/buildflags.gni")
 import("//tools/json_schema_compiler/json_schema_api.gni")
 
-assert(enable_extensions)
+assert(enable_platform_apps)
 
 function_registration("api_registration") {
   sources = chrome_apps_api_schema_files
@@ -29,10 +29,6 @@ source_set("api") {
     "sync_file_system/sync_file_system_api_helpers.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//chrome/app:generated_resources_grit",
     "//chrome/browser:primitives",
@@ -43,6 +39,8 @@ source_set("api") {
     "//chrome/browser:browser_process",
     "//chrome/browser/extensions",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/sync_file_system",
+    "//chrome/browser/ui/select_file_policy",
     "//chrome/common",
     "//chrome/common/apps/platform_apps",
     "//chrome/common/apps/platform_apps/api",
@@ -54,9 +52,6 @@ source_set("api") {
   visibility = []
 
   if (is_chromeos) {
-    # For transition period of crosapi removal.
-    visibility += [ "//chrome/browser/ash/crosapi" ]
-
     sources += [
       "arc_apps_private/arc_apps_private_api.cc",
       "arc_apps_private/arc_apps_private_api.h",
@@ -78,13 +73,15 @@ source_set("api") {
       "//chrome/browser/ash/app_list/arc",
       "//chrome/browser/ash/login/demo_mode",
       "//chrome/browser/ash/remote_apps",
-      "//chrome/services/media_gallery_util/public/cpp",
+      "//chrome/browser/media_galleries",
       "//chromeos/components/remote_apps/mojom",
+      "//components/media_gallery_util",
       "//components/storage_monitor",
       "//ui/events:event_constants",
     ]
 
-    # TODO(crbug.com/40251081): Remove these deps. Needed only to allow circular includes.
+    # TODO(crbug.com/40251081): Remove these deps. Needed only to allow circular
+    # includes.
     deps += [ "//chrome/browser/ash/extensions/file_manager" ]
 
     # TODO(crbug.com/40251079): Remove circular dependencies.
@@ -96,7 +93,6 @@ source_set("api") {
     visibility += [
       "//chrome/browser",
       "//chrome/browser/profiles:profiles_extra_parts_impl",
-      "//chrome/browser/ui",
     ]
   } else {
     # //chrome/browser:browser and //chrome/browser/ui:* will be split into
@@ -104,7 +100,6 @@ source_set("api") {
     visibility += [
       "//chrome/browser:*",
       "//chrome/browser/profiles:profiles_extra_parts_impl",
-      "//chrome/browser/ui:*",
     ]
   }
   visibility += [ ":api_registration" ]

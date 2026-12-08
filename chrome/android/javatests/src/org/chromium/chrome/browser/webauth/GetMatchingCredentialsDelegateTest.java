@@ -4,12 +4,10 @@
 
 package org.chromium.chrome.browser.webauth;
 
+import android.content.Context;
 import android.os.ConditionVariable;
 
 import androidx.test.filters.SmallTest;
-
-import com.google.android.gms.tasks.OnFailureListener;
-import com.google.android.gms.tasks.OnSuccessListener;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -86,28 +84,6 @@ public class GetMatchingCredentialsDelegateTest {
         return Arrays.asList(credential1, credential2, credential3, credential4);
     }
 
-    private static class MockFido2ApiCallHelper extends Fido2ApiCallHelper {
-        private List<WebauthnCredentialDetails> mReturnedCredentialDetails;
-
-        @Override
-        public void invokeFido2GetCredentials(
-                AuthenticationContextProvider authenticationContextProvider,
-                String relyingPartyId,
-                OnSuccessListener<List<WebauthnCredentialDetails>> successCallback,
-                OnFailureListener failureCallback) {
-            successCallback.onSuccess(mReturnedCredentialDetails);
-        }
-
-        @Override
-        public boolean arePlayServicesAvailable() {
-            return true;
-        }
-
-        public void setReturnedCredentialDetails(List<WebauthnCredentialDetails> details) {
-            mReturnedCredentialDetails = details;
-        }
-    }
-
     private static class GetMatchingCredentialIdsCallback implements ResponseCallback {
         private final ConditionVariable mCv = new ConditionVariable();
         private List<byte[]> mResponse;
@@ -132,7 +108,7 @@ public class GetMatchingCredentialsDelegateTest {
         mAuthenticationContextProvider =
                 new AuthenticationContextProvider() {
                     @Override
-                    public android.content.Context getContext() {
+                    public Context getContext() {
                         return ContextUtils.getApplicationContext();
                     }
 

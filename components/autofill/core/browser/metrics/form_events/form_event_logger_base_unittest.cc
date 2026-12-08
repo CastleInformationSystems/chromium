@@ -13,10 +13,10 @@
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_types.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics_test_base.h"
-#include "components/autofill/core/browser/metrics/ukm_metrics_test_utils.h"
+#include "components/autofill/core/browser/metrics/ukm_metrics_test_util.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
-#include "components/autofill/core/browser/test_utils/autofill_form_test_utils.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_form_test_util.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
@@ -143,11 +143,19 @@ TEST_P(FormEventLoggerBaseFunnelTest, LogFunnelMetrics) {
     histogram_tester.ExpectBucketCount(
         "Autofill.KeyMetrics.FillingReadiness.Address", 1, 1);
     histogram_tester.ExpectBucketCount(
+        "Autofill.KeyMetrics.FillingReadiness.Address.Profile1", 1, 1);
+    histogram_tester.ExpectBucketCount(
         "Autofill.KeyMetrics.FillingAcceptance.Address", 1, 1);
+    histogram_tester.ExpectBucketCount(
+        "Autofill.KeyMetrics.FillingAcceptance.Address.Profile1", 1, 1);
     histogram_tester.ExpectBucketCount(
         "Autofill.KeyMetrics.FillingCorrectness.Address", 1, 1);
     histogram_tester.ExpectBucketCount(
+        "Autofill.KeyMetrics.FillingCorrectness.Address.Profile1", 1, 1);
+    histogram_tester.ExpectBucketCount(
         "Autofill.KeyMetrics.FillingAssistance.Address", 1, 1);
+    histogram_tester.ExpectBucketCount(
+        "Autofill.KeyMetrics.FillingAssistance.Address.Profile1", 1, 1);
     histogram_tester.ExpectBucketCount(
         "Autofill.Autocomplete.NotOff.FillingAcceptance.Address", 1, 1);
     histogram_tester.ExpectTotalCount(
@@ -179,11 +187,19 @@ TEST_P(FormEventLoggerBaseFunnelTest, LogFunnelMetrics) {
     histogram_tester.ExpectTotalCount(
         "Autofill.KeyMetrics.FillingReadiness.Address", 0);
     histogram_tester.ExpectTotalCount(
+        "Autofill.KeyMetrics.FillingReadiness.Address.Profile1", 0);
+    histogram_tester.ExpectTotalCount(
         "Autofill.KeyMetrics.FillingAcceptance.Address", 0);
+    histogram_tester.ExpectTotalCount(
+        "Autofill.KeyMetrics.FillingAcceptance.Address.Profile1", 0);
     histogram_tester.ExpectTotalCount(
         "Autofill.KeyMetrics.FillingCorrectness.Address", 0);
     histogram_tester.ExpectTotalCount(
+        "Autofill.KeyMetrics.FillingCorrectness.Address.Profile1", 0);
+    histogram_tester.ExpectTotalCount(
         "Autofill.KeyMetrics.FillingAssistance.Address", 0);
+    histogram_tester.ExpectTotalCount(
+        "Autofill.KeyMetrics.FillingAssistance.Address.Profile1", 0);
     histogram_tester.ExpectTotalCount(
         "Autofill.Autocomplete.NotOff.FillingAcceptance.Address", 0);
     histogram_tester.ExpectTotalCount(
@@ -216,8 +232,6 @@ TEST_F(FormEventLoggerBaseFunnelTest, AblationState) {
        CreateTestFormField("City", "city", "", FormControlType::kInputText),
        CreateTestFormField("Street", "street", "",
                            FormControlType::kInputText)});
-  const std::vector<FieldType> field_types = {
-      ADDRESS_HOME_STATE, ADDRESS_HOME_CITY, ADDRESS_HOME_STREET_ADDRESS};
 
   base::HistogramTester histogram_tester;
 
@@ -274,18 +288,11 @@ class FormEventLoggerBaseKeyMetricsTest : public AutofillMetricsBaseTest,
 
 void FormEventLoggerBaseKeyMetricsTest::SetUp() {
   SetUpHelper();
-
   RecreateProfile();
-
-  // Load a fillable form.
-  form_ = CreateEmptyForm();
-  form_.set_fields(
-      {CreateTestFormField("State", "state", "", FormControlType::kInputText),
-       CreateTestFormField("City", "city", "", FormControlType::kInputText),
-       CreateTestFormField("Street", "street", "",
-                           FormControlType::kInputText)});
+  form_ = test::GetFormData({.fields = {{.role = ADDRESS_HOME_STATE},
+                                        {.role = ADDRESS_HOME_CITY},
+                                        {.role = ADDRESS_HOME_LINE1}}});
   field_types_ = {ADDRESS_HOME_STATE, ADDRESS_HOME_CITY, ADDRESS_HOME_LINE1};
-
   autofill_manager().AddSeenForm(form_, field_types_, field_types_);
 }
 
@@ -306,12 +313,20 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogEmptyForm) {
 
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 1, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingReadiness.Address.Profile1", 1, 1);
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingAcceptance.Address", 0);
   histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingAcceptance.Address.Profile1", 0);
+  histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingCorrectness.Address", 0);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingCorrectness.Address.Profile1", 0);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingAssistance.Address", 0, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingAssistance.Address.Profile1", 0, 1);
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FormSubmission.NotAutofilled.Address", 0);
   histogram_tester.ExpectTotalCount(
@@ -352,12 +367,20 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogNoProfile) {
 
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 0, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingReadiness.Address.Profile1", 0, 1);
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingAcceptance.Address", 0);
   histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingAcceptance.Address.Profile1", 0);
+  histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingCorrectness.Address", 0);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingCorrectness.Address.Profile1", 0);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingAssistance.Address", 0, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingAssistance.Address.Profile1", 0, 1);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FormSubmission.NotAutofilled.Address", 1, 1);
   histogram_tester.ExpectTotalCount(
@@ -398,11 +421,19 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogUserDoesNotAcceptSuggestion) {
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 1, 1);
   histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingReadiness.Address.Profile1", 1, 1);
+  histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingAcceptance.Address", 0, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingAcceptance.Address.Profile1", 0, 1);
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingCorrectness.Address", 0);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingCorrectness.Address.Profile1", 0);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingAssistance.Address", 0, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingAssistance.Address.Profile1", 0, 1);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FormSubmission.NotAutofilled.Address", 1, 1);
   histogram_tester.ExpectUniqueSample(
@@ -448,11 +479,19 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogUserFixesFilledData) {
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 1, 1);
   histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingReadiness.Address.Profile1", 1, 1);
+  histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingAcceptance.Address", 1, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingAcceptance.Address.Profile1", 1, 1);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingCorrectness.Address", 0, 1);
   histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingCorrectness.Address.Profile1", 0, 1);
+  histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingAssistance.Address", 1, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.KeyMetrics.FillingAssistance.Address.Profile1", 1, 1);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FormSubmission.Autofilled.Address", 1, 1);
   histogram_tester.ExpectUniqueSample(
@@ -502,11 +541,19 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest,
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 0);
   histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingReadiness.Address.Profile1", 0);
+  histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingAcceptance.Address", 0);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingAcceptance.Address.Profile1", 0);
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingCorrectness.Address", 0);
   histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingCorrectness.Address.Profile1", 0);
+  histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingAssistance.Address", 0);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.KeyMetrics.FillingAssistance.Address.Profile1", 0);
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FormSubmission.Autofilled.Address", 0, 1);
   histogram_tester.ExpectTotalCount(

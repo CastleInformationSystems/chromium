@@ -102,9 +102,9 @@ suite('AdvancedDialogTest', function() {
     await whenDialogClose;
     // Check that the setting has been set.
     const setting = dialog.getSettingValue('vendorItems');
-    assertEquals('6', setting.printArea);
-    assertEquals('1', setting.paperType);
-    assertEquals('XYZ', setting.watermark);
+    assertEquals('6', setting['printArea']);
+    assertEquals('1', setting['paperType']);
+    assertEquals('XYZ', setting['watermark']);
     assertTrue(dialog.getSetting('vendorItems').setFromUi);
   });
 
@@ -121,8 +121,7 @@ suite('AdvancedDialogTest', function() {
 
     // Simulate typing a value and then pressing enter.
     typedItemInput.value = 'Hello World';
-    typedItemInput.dispatchEvent(
-        new CustomEvent('input', {composed: true, bubbles: true}));
+    typedItemInput.fire('input');
 
     const whenDialogClose = eventToPromise('close', dialog);
     keyEventOn(typedItemInput, 'keydown', 13, [], 'Enter');
@@ -130,9 +129,9 @@ suite('AdvancedDialogTest', function() {
     await whenDialogClose;
     // Check that the setting has been set.
     const setting = dialog.getSettingValue('vendorItems');
-    assertEquals('6', setting.printArea);
-    assertEquals('1', setting.paperType);
-    assertEquals('Hello World', setting.watermark);
+    assertEquals('6', setting['printArea']);
+    assertEquals('1', setting['paperType']);
+    assertEquals('Hello World', setting['watermark']);
   });
 
   // Tests that the advanced settings dialog does not update the settings
@@ -151,9 +150,9 @@ suite('AdvancedDialogTest', function() {
     await whenDialogClose;
     // Check that the setting has not been set.
     const setting = dialog.getSettingValue('vendorItems');
-    assertEquals(undefined, setting.printArea);
-    assertEquals(undefined, setting.paperType);
-    assertEquals(undefined, setting.watermark);
+    assertEquals(undefined, setting['printArea']);
+    assertEquals(undefined, setting['paperType']);
+    assertEquals(undefined, setting['watermark']);
   });
 
   // Tests that the dialog correctly shows and hides settings based on the

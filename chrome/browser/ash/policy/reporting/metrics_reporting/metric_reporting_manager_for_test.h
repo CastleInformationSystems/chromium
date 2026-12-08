@@ -117,7 +117,10 @@ class MockDelegate : public MetricReportingManager::Delegate {
 // Manager class extension for testing purposes.
 class MetricReportingManagerForTest : public MetricReportingManager {
  public:
+  // `network_quality_tracker` must be non-null and must outlive the returned
+  // object.
   static std::unique_ptr<MetricReportingManagerForTest> Create(
+      ::network::NetworkQualityTracker* network_quality_tracker,
       std::unique_ptr<Delegate> delegate,
       policy::ManagedSessionService* managed_session_service);
 
@@ -136,7 +139,10 @@ class MetricReportingManagerForTest : public MetricReportingManager {
   FakeMetricReportQueue* kiosk_heartbeat_telemetry_queue() const;
 
  private:
-  explicit MetricReportingManagerForTest(std::unique_ptr<Delegate> delegate);
+  // `network_quality_tracker` must be non-null and must outlive `this`.
+  MetricReportingManagerForTest(
+      ::network::NetworkQualityTracker* network_quality_tracker,
+      std::unique_ptr<Delegate> delegate);
 };
 }  // namespace reporting::test
 

@@ -4,6 +4,7 @@
 
 package org.chromium.chrome.browser.ui.signin.signin_promo;
 
+import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
@@ -14,11 +15,14 @@ import android.view.ViewGroup;
 
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.signin.services.AccountPreviewDataService;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.ProfileDataCache;
+import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
@@ -30,9 +34,6 @@ import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncCoordinator;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.widget.impression.ImpressionTracker;
-import org.chromium.components.signin.AccountManagerFacadeProvider;
-import org.chromium.components.signin.SigninFeatureMap;
-import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.sync.SyncService;
@@ -52,46 +53,15 @@ public class SigninPromoCoordinator
     private final Context mContext;
     private final SigninPromoDelegate mDelegate;
     private final SigninPromoMediator mMediator;
+
+    protected BottomSheetSigninAndHistorySyncCoordinator mSigninCoordinator;
     private @Nullable ImpressionTracker mImpressionTracker;
     private @Nullable PropertyModelChangeProcessor mPropertyModelChangeProcessor;
-
-    // TODO(https://crbug.com/469778109): Remove nullability after launching Seamless sign-in.
-    protected @Nullable BottomSheetSigninAndHistorySyncCoordinator mSigninCoordinator;
 
     /** Disables promo in tests. */
     public static void disablePromoForTesting() {
         sPromoDisabledForTesting = true;
         ResettersForTesting.register(() -> sPromoDisabledForTesting = false);
-    }
-
-    /**
-     * Creates an instance of the {@link SigninPromoCoordinator}.
-     *
-     * @param context The Android {@link Context}.
-     * @param profile A {@link Profile} object to access identity services. This must be the
-     *     original profile, not the incognito one.
-     * @param delegate A {@link SigninPromoDelegate} to customize the view.
-     */
-    // TODO(https://crbug.com/448227402): Remove the constructor below.
-    @Deprecated
-    public SigninPromoCoordinator(Context context, Profile profile, SigninPromoDelegate delegate) {
-        mContext = context;
-        mDelegate = delegate;
-        IdentityManager identityManager =
-                IdentityServicesProvider.get().getIdentityManager(profile);
-        assumeNonNull(identityManager);
-        ProfileDataCache profileDataCache =
-                ProfileDataCache.createWithDefaultImageSizeAndNoBadge(mContext, identityManager);
-        SyncService syncService = SyncServiceFactory.getForProfile(profile);
-        assumeNonNull(syncService);
-        mMediator =
-                new SigninPromoMediator(
-                        identityManager,
-                        syncService,
-                        AccountManagerFacadeProvider.getInstance(),
-                        profileDataCache,
-                        delegate,
-                        this);
     }
 
     /**
@@ -120,11 +90,26 @@ public class SigninPromoCoordinator
             SnackbarManager snackbarManager,
             DeviceLockActivityLauncher deviceLockActivityLauncher,
             SigninPromoDelegate delegate) {
-        this(activity, profile, delegate);
-
-        if (!SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)) {
-            return;
-        }
+        mContext = activity;
+        mDelegate = delegate;
+        IdentityManager identityManager =
+                IdentityServicesProvider.get().getIdentityManager(profile);
+        ProfileDataCache profileDataCache =
+                ProfileDataCache.createWithDefaultImageSize(
+                        mContext, assertNonNull(identityManager));
+        SyncService syncService = SyncServiceFactory.getForProfile(profile);
+        SigninManager signinManager = IdentityServicesProvider.get().getSigninManager(profile);
+        AccountPreviewDataService accountPreviewDataService =
+                IdentityServicesProvider.get().getAccountPreviewDataService(profile);
+        mMediator =
+                new SigninPromoMediator(
+                        identityManager,
+                        assertNonNull(signinManager),
+                        accountPreviewDataService,
+                        syncService,
+                        profileDataCache,
+                        delegate,
+                        this);
 
         OneshotSupplierImpl<Profile> profileSupplier = new OneshotSupplierImpl<>();
         profileSupplier.set(profile);
@@ -137,15 +122,13 @@ public class SigninPromoCoordinator
                         deviceLockActivityLauncher,
                         profileSupplier,
                         bottomSheetController,
-                        modalDialogManager,
-                        snackbarManager,
+                        SupplierUtils.of(modalDialogManager),
+                        SupplierUtils.of(snackbarManager),
                         mDelegate.getAccessPoint());
     }
 
     public void destroy() {
-        if (mSigninCoordinator != null) {
-            mSigninCoordinator.destroy();
-        }
+        mSigninCoordinator.destroy();
         mMediator.destroy();
         destroyPropertyModelChangeProcessor();
     }
@@ -192,15 +175,12 @@ public class SigninPromoCoordinator
     /** Implements {@link BottomSheetSigninAndHistorySyncCoordinator.Delegate} */
     @Override
     public void onSigninUndone() {
-        assert SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN);
         mMediator.onSigninUndone();
     }
 
     /** Implements {@link SigninPromoMediator.Delegate} */
     @Override
     public void startSigninFlow(BottomSheetSigninAndHistorySyncConfig config) {
-        assert (SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)
-                && mSigninCoordinator != null);
         mMediator.onFlowStarted();
         mSigninCoordinator.startSigninFlow(config);
     }

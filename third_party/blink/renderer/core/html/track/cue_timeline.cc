@@ -80,45 +80,95 @@ void CueTimeline::AddCue(TextTrack* track, TextTrackCue* cue) {
 void CueTimeline::AddCueInternal(TextTrackCue* cue) {
   newly_introduced_cues_.insert(cue);
   CueInterval interval = CreateCueInterval(cue);
-  if (!cue_tree_.Contains(interval))
-    cue_tree_.Add(interval);
+  CueTimes times(interval.Low(), interval.High());
+
+  auto it = tree_intervals_.find(cue);
+  if (it != tree_intervals_.end()) {
+    if (it->value == times) {
+      return;
+    }
+    // The cue is already in the tree under a different interval (its timing
+    // changed without going through CueWillChange()/CueDidChange()). Replace
+    // the stale interval rather than leaving two entries for the same cue.
+    cue_tree_.Remove(CueIntervalTree::CreateInterval(it->value.first,
+                                                     it->value.second, cue));
+    it->value = times;
+  } else {
+    tree_intervals_.insert(cue, times);
+  }
+  cue_tree_.Add(interval);
 }
 
-void CueTimeline::RemoveCues(TextTrack*, const TextTrackCueList* cues) {
-  for (wtf_size_t i = 0; i < cues->length(); ++i)
-    RemoveCueInternal(cues->AnonymousIndexedGetter(i));
+void CueTimeline::RemoveCues(TextTrack* track, const TextTrackCueList* cues) {
+  CueList cue_list(cues->GetCueList());
+  RemoveCues(track, cue_list);
+}
+
+void CueTimeline::RemoveCues(TextTrack*, const CueList& cues) {
+  CueList deactivated_cues;
+  for (TextTrackCue* cue : cues) {
+    if (RemoveCueInternal(cue)) {
+      deactivated_cues.push_back(cue);
+    }
+  }
+  // Remove display trees after all cues have been detached from the timeline,
+  // as RemoveDisplayTree() may synchronously dispatch blur/focusout events that
+  // re-enter CueTimeline.
+  for (TextTrackCue* cue : deactivated_cues) {
+    if (!cue->IsActive()) {
+      cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
+    }
+  }
   if (!MediaElement().IsShowPosterFlagSet()) {
     InvokeTimeMarchesOn();
   }
 }
 
 void CueTimeline::RemoveCue(TextTrack*, TextTrackCue* cue) {
-  RemoveCueInternal(cue);
-  if (!MediaElement().IsShowPosterFlagSet()) {
-    InvokeTimeMarchesOn();
-  }
-}
-
-void CueTimeline::RemoveCueInternal(TextTrackCue* cue) {
-  newly_introduced_cues_.erase(cue);
-  CueInterval interval = CreateCueInterval(cue);
-  cue_tree_.Remove(interval);
-
-  wtf_size_t index = currently_active_cues_.Find(interval);
-  if (index != kNotFound) {
-    DCHECK(cue->IsActive());
-    currently_active_cues_.EraseAt(index);
-    cue->SetIsActive(false);
+  if (RemoveCueInternal(cue)) {
     // Since the cue will be removed from the media element and likely the
     // TextTrack might also be destructed, notifying the region of the cue
     // removal shouldn't be done.
     cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
   }
+  if (!MediaElement().IsShowPosterFlagSet()) {
+    InvokeTimeMarchesOn();
+  }
 }
 
-void CueTimeline::HideCues(TextTrack*, const TextTrackCueList* cues) {
-  for (wtf_size_t i = 0; i < cues->length(); ++i)
-    cues->AnonymousIndexedGetter(i)->RemoveDisplayTree();
+void CueTimeline::WillChangeCue(TextTrack*, TextTrackCue* cue) {
+  RemoveCueInternal(cue);
+}
+
+bool CueTimeline::RemoveCueInternal(TextTrackCue* cue) {
+  newly_introduced_cues_.erase(cue);
+  // Remove the interval the cue was inserted under, not one recomputed from
+  // its current timing, so the tree can never retain an entry for `cue`.
+  auto it = tree_intervals_.find(cue);
+  if (it != tree_intervals_.end()) {
+    cue_tree_.Remove(CueIntervalTree::CreateInterval(it->value.first,
+                                                     it->value.second, cue));
+    tree_intervals_.erase(it);
+  }
+  DCHECK(!cue_tree_.Contains(CreateCueInterval(cue)));
+
+  wtf_size_t index = currently_active_cues_.Find(cue);
+  if (index != kNotFound) {
+    DCHECK(cue->IsActive());
+    currently_active_cues_.EraseAt(index);
+    cue->SetIsActive(false);
+    return true;
+  }
+  return false;
+}
+
+void CueTimeline::HideCues(TextTrack* track, const TextTrackCueList* cues) {
+  CueList cues_to_hide(cues->GetCueList());
+  for (TextTrackCue* cue : cues_to_hide) {
+    if (cue->track() == track && !track->IsRendered()) {
+      cue->RemoveDisplayTree();
+    }
+  }
 }
 
 static bool TrackIndexCompare(TextTrack* a, TextTrack* b) {
@@ -193,15 +243,21 @@ void CueTimeline::TimeMarchesOn() {
   // kHaveNothing.
   if (media_element.getReadyState() != HTMLMediaElement::kHaveNothing &&
       media_element.GetWebMediaPlayer()) {
-    current_cues = cue_tree_.AllOverlaps(movie_time, movie_time);
+    Vector<CueInterval> current_intervals =
+        cue_tree_.AllOverlaps(movie_time, movie_time);
+    current_cues.reserve(current_intervals.size());
+    for (const auto& interval : current_intervals) {
+      // Every tree entry must be mirrored (and kept alive) by
+      // `tree_intervals_`; see the comment on that member.
+      DCHECK(tree_intervals_.Contains(interval.Data()));
+      current_cues.push_back(interval.Data());
+    }
   }
-
-  CueList previous_cues;
 
   // 2 - Let other cues be a list of cues, initialized to contain all the cues
   // of hidden, showing, and showing by default text tracks of the media
   // element that are not present in current cues.
-  previous_cues = currently_active_cues_;
+  CueList previous_cues = currently_active_cues_;
 
   // 3 - Let last time be the current playback position at the time this
   // algorithm was last run for this media element, if this is not the first
@@ -217,9 +273,9 @@ void CueTimeline::TimeMarchesOn() {
   // Otherwise, let missed cues be an empty list.
   CueList missed_cues;
   if (last_time >= 0 && last_seek_time < movie_time) {
-    CueList potentially_skipped_cues =
+    Vector<CueInterval> potentially_skipped_cues =
         cue_tree_.AllOverlaps(last_time, movie_time);
-    missed_cues.ReserveInitialCapacity(potentially_skipped_cues.size());
+    missed_cues.reserve(potentially_skipped_cues.size());
 
     for (CueInterval cue : potentially_skipped_cues) {
       // Consider cues that may have been missed since the last seek time. Do
@@ -229,7 +285,7 @@ void CueTimeline::TimeMarchesOn() {
       if (cue.Low() > std::max(last_seek_time, last_time) &&
           cue.High() < movie_time &&
           !newly_introduced_cues_.Contains(cue.Data())) {
-        missed_cues.push_back(cue);
+        missed_cues.push_back(cue.Data());
       }
     }
   }
@@ -254,19 +310,21 @@ void CueTimeline::TimeMarchesOn() {
 
   for (wtf_size_t i = 0; !active_set_changed && i < previous_cues_size; ++i) {
     if (!current_cues.Contains(previous_cues[i]) &&
-        previous_cues[i].Data()->IsActive())
+        previous_cues[i]->IsActive()) {
       active_set_changed = true;
+    }
   }
 
-  for (CueInterval current_cue : current_cues) {
+  for (const auto& current_cue : current_cues) {
     // Notify any cues that are already active of the current time to mark
     // past and future nodes. Any inactive cues have an empty display state;
     // they will be notified of the current time when the display state is
     // updated.
-    if (current_cue.Data()->IsActive())
-      current_cue.Data()->UpdatePastAndFutureNodes(movie_time);
-    else
+    if (current_cue->IsActive()) {
+      current_cue->UpdatePastAndFutureNodes(movie_time);
+    } else {
       active_set_changed = true;
+    }
   }
 
   if (!active_set_changed)
@@ -279,15 +337,16 @@ void CueTimeline::TimeMarchesOn() {
   // cues, then immediately pause the media element.
   for (wtf_size_t i = 0; !media_element.paused() && i < previous_cues_size;
        ++i) {
-    if (previous_cues[i].Data()->pauseOnExit() &&
-        previous_cues[i].Data()->IsActive() &&
-        !current_cues.Contains(previous_cues[i]))
+    if (previous_cues[i]->pauseOnExit() && previous_cues[i]->IsActive() &&
+        !current_cues.Contains(previous_cues[i])) {
       media_element.pause();
+    }
   }
 
   for (wtf_size_t i = 0; !media_element.paused() && i < missed_cues_size; ++i) {
-    if (missed_cues[i].Data()->pauseOnExit())
+    if (missed_cues[i]->pauseOnExit()) {
       media_element.pause();
+    }
   }
 
   // 8 - Let events be a list of tasks, initially empty. Each task in this
@@ -301,8 +360,7 @@ void CueTimeline::TimeMarchesOn() {
   for (const auto& missed_cue : missed_cues) {
     // 9 - For each text track cue in missed cues, prepare an event named enter
     // for the TextTrackCue object with the text track cue start time.
-    event_tasks.push_back(
-        std::make_pair(missed_cue.Data()->startTime(), missed_cue.Data()));
+    event_tasks.push_back(std::make_pair(missed_cue->startTime(), missed_cue));
 
     // 10 - For each text track [...] in missed cues, prepare an event
     // named exit for the TextTrackCue object with the  with the later of
@@ -313,9 +371,8 @@ void CueTimeline::TimeMarchesOn() {
     // checked when these tasks are actually queued below. This doesn't
     // affect sorting events before dispatch either, because the exit
     // event has the same time as the enter event.
-    if (missed_cue.Data()->startTime() < missed_cue.Data()->endTime()) {
-      event_tasks.push_back(
-          std::make_pair(missed_cue.Data()->endTime(), missed_cue.Data()));
+    if (missed_cue->startTime() < missed_cue->endTime()) {
+      event_tasks.push_back(std::make_pair(missed_cue->endTime(), missed_cue));
     }
   }
 
@@ -325,7 +382,7 @@ void CueTimeline::TimeMarchesOn() {
     // TextTrackCue object with the text track cue end time.
     if (!current_cues.Contains(previous_cue)) {
       event_tasks.push_back(
-          std::make_pair(previous_cue.Data()->endTime(), previous_cue.Data()));
+          std::make_pair(previous_cue->endTime(), previous_cue));
     }
   }
 
@@ -335,7 +392,7 @@ void CueTimeline::TimeMarchesOn() {
     // TextTrackCue object with the text track cue start time.
     if (!previous_cues.Contains(current_cue)) {
       event_tasks.push_back(
-          std::make_pair(current_cue.Data()->startTime(), current_cue.Data()));
+          std::make_pair(current_cue->startTime(), current_cue));
     }
   }
 
@@ -359,19 +416,11 @@ void CueTimeline::TimeMarchesOn() {
       media_element.ScheduleEvent(
           CreateEventWithTarget(event_type_names::kExit, task.second.Get()));
     } else {
-      TextTrackCue* cue = task.second.Get();
       bool is_enter_event = task.first == task.second->startTime();
       AtomicString event_name =
           is_enter_event ? event_type_names::kEnter : event_type_names::kExit;
       media_element.ScheduleEvent(
           CreateEventWithTarget(event_name, task.second.Get()));
-      if (features::IsTextBasedAudioDescriptionEnabled()) {
-        if (is_enter_event) {
-          cue->OnEnter(MediaElement());
-        } else {
-          cue->OnExit(MediaElement());
-        }
-      }
     }
   }
 
@@ -400,30 +449,38 @@ void CueTimeline::TimeMarchesOn() {
   // cues, and unset the text track cue active flag of all the cues in the
   // other cues.
   for (const auto& cue : current_cues)
-    cue.Data()->SetIsActive(true);
+    cue->SetIsActive(true);
 
   for (const auto& previous_cue : previous_cues) {
     if (!current_cues.Contains(previous_cue)) {
-      TextTrackCue* cue = previous_cue.Data();
-      cue->SetIsActive(false);
-      cue->RemoveDisplayTree();
+      previous_cue->SetIsActive(false);
     }
   }
 
-  // Update the current active cues.
+  // Update the current active cues before removing display trees, as
+  // RemoveDisplayTree() may synchronously dispatch blur/focusout events that
+  // re-enter CueTimeline.
   currently_active_cues_ = current_cues;
+
+  for (const auto& previous_cue : previous_cues) {
+    if (!current_cues.Contains(previous_cue) && !previous_cue->IsActive()) {
+      previous_cue->RemoveDisplayTree();
+    }
+  }
+
   media_element.UpdateTextTrackDisplay();
 }
 
 void CueTimeline::UpdateActiveCuePastAndFutureNodes() {
   double const movie_time = MediaElement().currentTime();
 
-  for (auto cue : currently_active_cues_) {
-    DCHECK(cue.Data()->IsActive());
-    if (!cue.Data()->track() || !cue.Data()->track()->IsRendered())
+  for (const auto& cue : currently_active_cues_) {
+    DCHECK(cue->IsActive());
+    if (!cue->track() || !cue->track()->IsRendered()) {
       continue;
+    }
 
-    cue.Data()->UpdatePastAndFutureNodes(movie_time);
+    cue->UpdatePastAndFutureNodes(movie_time);
   }
 
   SetCueTimestampEventTimer();
@@ -474,8 +531,8 @@ void CueTimeline::OnReadyStateReset() {
   // Deactivate all active cues
   // "The user agent must synchronously unset this flag ... whenever the media
   // element's readyState is changed back to HAVE_NOTHING."
-  for (auto cue : currently_active_cues_) {
-    cue.Data()->SetIsActive(false);
+  for (const auto& cue : currently_active_cues_) {
+    cue->SetIsActive(false);
   }
   currently_active_cues_.clear();
 
@@ -508,7 +565,9 @@ void CueTimeline::CancelCueEventTimer() {
 }
 
 void CueTimeline::CueEventTimerFired(TimerBase*) {
-  InvokeTimeMarchesOn();
+  if (!MediaElement().IsShowPosterFlagSet()) {
+    InvokeTimeMarchesOn();
+  }
 }
 
 void CueTimeline::CueTimestampEventTimerFired(TimerBase*) {
@@ -527,8 +586,8 @@ void CueTimeline::SetCueTimestampEventTimer() {
 
   double const movie_time = media_element.currentTime();
   double next_cue_timestamp_event = kInfinity;
-  for (auto cue : currently_active_cues_) {
-    auto const timestamp = cue.Data()->GetNextIntraCueTime(movie_time);
+  for (const auto& cue : currently_active_cues_) {
+    auto const timestamp = cue->GetNextIntraCueTime(movie_time);
     next_cue_timestamp_event =
         std::min(next_cue_timestamp_event, timestamp.value_or(kInfinity));
   }
@@ -558,6 +617,8 @@ void CueTimeline::DidMoveToNewDocument(Document& /*old_document*/) {
 
 void CueTimeline::Trace(Visitor* visitor) const {
   visitor->Trace(media_element_);
+  visitor->Trace(tree_intervals_);
+  visitor->Trace(currently_active_cues_);
   visitor->Trace(newly_introduced_cues_);
   visitor->Trace(cue_event_timer_);
   visitor->Trace(cue_timestamp_event_timer_);

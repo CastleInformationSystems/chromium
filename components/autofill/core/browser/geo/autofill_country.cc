@@ -11,20 +11,28 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/containers/fixed_flat_map.h"
-#include "base/containers/fixed_flat_set.h"
+#include "base/containers/map_util.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "components/autofill/core/browser/country_type.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/address_i18n.h"
 #include "components/autofill/core/browser/geo/country_data.h"
-#include "components/autofill/core/browser/geo/country_names.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_internals/log_message.h"
 #include "components/autofill/core/common/logging/log_buffer.h"
 #include "components/strings/grit/components_strings.h"
 #include "third_party/icu/source/common/unicode/locid.h"
+#include "third_party/icu/source/common/unicode/uloc.h"
+#include "third_party/icu/source/common/unicode/urename.h"
+#include "third_party/icu/source/common/unicode/utypes.h"
 #include "third_party/libaddressinput/messages.h"
+#include "third_party/libaddressinput/src/cpp/include/libaddressinput/address_field.h"
 #include "third_party/libaddressinput/src/cpp/include/libaddressinput/address_metadata.h"
 #include "ui/base/l10n/l10n_util.h"
 
@@ -49,6 +57,10 @@ constexpr auto kRequiredFieldMapping =
           RequiredFieldsForAddressImport::ADDRESS_REQUIRES_ZIP}});
 
 }  // namespace
+
+AutofillCountry::AutofillCountry(std::u16string_view country_code,
+                                 std::optional<std::string_view> locale)
+    : AutofillCountry(base::UTF16ToUTF8(country_code), std::move(locale)) {}
 
 AutofillCountry::AutofillCountry(std::string_view country_code,
                                  std::optional<std::string_view> locale) {
@@ -84,8 +96,7 @@ std::string AutofillCountry::CountryCodeForLocale(std::string_view locale) {
   std::string country_code = icu::Locale(likely_locale.data()).getCountry();
 
   // Default to the United States if we have no better guess.
-  if (!std::ranges::contains(CountryDataMap::GetInstance()->country_codes(),
-                             country_code)) {
+  if (!CountryDataMap::GetInstance()->HasCountryCode(country_code)) {
     return "US";
   }
 
@@ -124,7 +135,7 @@ base::span<const AutofillCountry::AddressFormatExtension>
 AutofillCountry::address_format_extensions() const {
   // TODO(crbug.com/40216312): Extend more countries. FR and GB already have
   // overwrites, because libaddressinput already provides string literals.
-  static constexpr std::array<AddressFormatExtension, 2> fr_extensions{
+  static constexpr std::array<AddressFormatExtension, 2> kFrExtensions{
       {{.type = FieldType::ADDRESS_HOME_STATE,
         .label_id = IDS_LIBADDRESSINPUT_PROVINCE,
         .placed_after = FieldType::ADDRESS_HOME_CITY,
@@ -135,54 +146,50 @@ AutofillCountry::address_format_extensions() const {
         .placed_after = FieldType::ADDRESS_HOME_STREET_ADDRESS,
         .separator_before_label = "\n",
         .large_sized = true}}};
-  static constexpr std::array<AddressFormatExtension, 1> gb_extensions{
+  static constexpr std::array<AddressFormatExtension, 1> kGbExtensions{
       {{.type = FieldType::ADDRESS_HOME_STATE,
         .label_id = IDS_LIBADDRESSINPUT_COUNTY,
         .placed_after = FieldType::ADDRESS_HOME_ZIP,
         .separator_before_label = "\n",
         .large_sized = true}}};
-  static constexpr std::array<AddressFormatExtension, 1> mx_extensions{
+  static constexpr std::array<AddressFormatExtension, 1> kMxExtensions{
       {{.type = FieldType::ADDRESS_HOME_ADMIN_LEVEL2,
         .label_id = IDS_AUTOFILL_ADDRESS_EDIT_DIALOG_HISPANIC_MUNICIPIO,
         .placed_after = FieldType::ADDRESS_HOME_DEPENDENT_LOCALITY,
         .separator_before_label = "\n",
         .large_sized = true}}};
-  static constexpr std::array<AddressFormatExtension, 1> de_extensions{
+  static constexpr std::array<AddressFormatExtension, 1> kDeExtensions{
       {{.type = FieldType::ADDRESS_HOME_STATE,
         .label_id = IDS_LIBADDRESSINPUT_STATE,
         .placed_after = FieldType::ADDRESS_HOME_CITY,
         .separator_before_label = " "}}};
-  static constexpr std::array<AddressFormatExtension, 1> pl_extensions{
+  static constexpr std::array<AddressFormatExtension, 1> kPlExtensions{
       {{.type = FieldType::ADDRESS_HOME_STATE,
         .label_id = IDS_LIBADDRESSINPUT_STATE,
         .placed_after = FieldType::ADDRESS_HOME_CITY,
-        .separator_before_label = " "}}};
-  static constexpr std::array<AddressFormatExtension, 1> jp_extensions{
+        .separator_before_label = "\n",
+        .large_sized = true}}};
+  static constexpr std::array<AddressFormatExtension, 1> kJpExtensions{
       {{.type = FieldType::ALTERNATIVE_FULL_NAME,
         .label_id = IDS_AUTOFILL_ADDRESS_EDIT_DIALOG_JAPANESE_ALTERNATIVE_NAME,
         .placed_after = FieldType::NAME_FULL,
         .separator_before_label = "\n",
         .large_sized = true}}};
 
-  std::vector<std::pair<std::string, base::span<const AddressFormatExtension>>>
-      overrides = {{"DE", de_extensions},
-                   {"FR", fr_extensions},
-                   {"GB", gb_extensions},
-                   {"MX", mx_extensions},
-                   {"PL", pl_extensions}};
+  static constexpr auto kExtensions =
+      base::MakeFixedFlatMap<std::string_view,
+                             base::span<const AddressFormatExtension>>(
+          {{"DE", kDeExtensions},
+           {"FR", kFrExtensions},
+           {"GB", kGbExtensions},
+           {"JP", kJpExtensions},
+           {"MX", kMxExtensions},
+           {"PL", kPlExtensions}});
 
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillSupportPhoneticNameForJP)) {
-    overrides.emplace_back("JP", jp_extensions);
+  if (const base::span<const AddressFormatExtension>* country_extensions =
+          base::FindOrNull(kExtensions, country_code_)) {
+    return *country_extensions;
   }
-
-  auto extensions =
-      base::flat_map<std::string, base::span<const AddressFormatExtension>>(
-          std::move(overrides));
-
-  auto it = extensions.find(country_code_);
-  if (it != extensions.end())
-    return it->second;
   return {};
 }
 
@@ -200,8 +207,7 @@ bool AutofillCountry::IsAddressFieldSettingAccessible(
 }
 
 bool AutofillCountry::IsAddressFieldRequired(FieldType field_type) const {
-  auto mapping_it = kRequiredFieldMapping.find(field_type);
-  return mapping_it != kRequiredFieldMapping.end() &&
-         (required_fields_for_address_import_ & mapping_it->second);
+  const auto* mapping = base::FindOrNull(kRequiredFieldMapping, field_type);
+  return mapping && (required_fields_for_address_import_ & *mapping);
 }
 }  // namespace autofill

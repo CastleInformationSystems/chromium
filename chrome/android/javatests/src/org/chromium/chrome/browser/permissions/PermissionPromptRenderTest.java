@@ -18,6 +18,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ContextUtils;
@@ -31,10 +32,12 @@ import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.browser.LocationSettingsTestUtil;
 import org.chromium.content_public.common.ContentSwitches;
 import org.chromium.device.geolocation.LocationProviderOverrider;
@@ -63,12 +66,18 @@ public class PermissionPromptRenderTest {
     private static final int TEST_PORT = 12345;
 
     private final boolean mNightModeEnabled;
-    @Rule public PermissionTestRule mPermissionRule = new PermissionTestRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+    public PermissionTestRule mPermissionRule =
+            new PermissionTestRule(mActivityTestRule, /* useHttpsServer= */ true);
+
+    @Rule
+    public RuleChain mRuleChain = RuleChain.outerRule(mActivityTestRule).around(mPermissionRule);
 
     @Rule
     public RenderTestRule mRenderTestRule =
             RenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(2)
+                    .setRevision(4)
                     .setBugComponent(RenderTestRule.Component.UI_BROWSER_MOBILE_MESSAGES)
                     .build();
 
@@ -97,7 +106,7 @@ public class PermissionPromptRenderTest {
 
     @Before
     public void setUp() throws Exception {
-        mPermissionRule.setUpActivity();
+        mActivityTestRule.startOnBlankPage();
         NightModeTestUtils.setUpNightModeForBlankUiTestActivity(mNightModeEnabled);
     }
 
@@ -107,11 +116,11 @@ public class PermissionPromptRenderTest {
     }
 
     private void testPrompt(String goldenViewId) throws TimeoutException, IOException {
-        mPermissionRule.runJavaScriptCodeWithUserGestureInCurrentTab(
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                 "initiate_getCurrentPosition()");
 
         mPermissionRule.waitForDialogShownState(true);
-        View modalDialogView = mPermissionRule.getActivity().findViewById(R.id.modal_dialog_view);
+        View modalDialogView = mActivityTestRule.getActivity().findViewById(R.id.modal_dialog_view);
         RenderTestRule.sanitize(modalDialogView);
 
         mRenderTestRule.render(modalDialogView, goldenViewId);
@@ -262,11 +271,13 @@ public class PermissionPromptRenderTest {
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         intent.setClass(ContextUtils.getApplicationContext(), PermissionTestActivity.class);
         intent.setData(Uri.parse("about:blank"));
-        mPermissionRule.setActivity(
-                ApplicationTestUtils.waitForActivityWithClass(
-                        PermissionTestActivity.class,
-                        Stage.RESUMED,
-                        () -> ContextUtils.getApplicationContext().startActivity(intent)));
+        mActivityTestRule
+                .getActivityTestRule()
+                .setActivity(
+                        ApplicationTestUtils.waitForActivityWithClass(
+                                PermissionTestActivity.class,
+                                Stage.RESUMED,
+                                () -> ContextUtils.getApplicationContext().startActivity(intent)));
         mPermissionRule.setUpUrl(TEST_FILE);
         var histogramExpectation =
                 HistogramWatcher.newBuilder()

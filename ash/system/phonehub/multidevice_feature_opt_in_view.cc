@@ -12,11 +12,11 @@
 #include "ash/root_window_controller.h"
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/system/phonehub/phone_hub_metrics.h"
 #include "ash/system/phonehub/phone_hub_tray.h"
 #include "ash/system/phonehub/phone_hub_view_ids.h"
 #include "ash/system/status_area_widget.h"
+#include "base/strings/stringprintf.h"
 #include "chromeos/ash/components/multidevice/logging/logging.h"
 #include "chromeos/ash/components/phonehub/multidevice_feature_access_manager.h"
 #include "chromeos/ash/components/phonehub/util/histogram_util.h"
@@ -47,14 +47,12 @@ PermissionsOnboardingSetUpMode GetPermissionSetupMode(
       phonehub::MultideviceFeatureAccessManager::AccessStatus::
           kAvailableButNotGranted;
   bool can_request_apps_acess =
-      features::IsEcheSWAEnabled() &&
       multidevice_feature_access_manager->IsAccessRequestAllowed(
           Feature::kEche) &&
       multidevice_feature_access_manager->GetAppsAccessStatus() ==
           phonehub::MultideviceFeatureAccessManager::AccessStatus::
               kAvailableButNotGranted;
   bool can_request_camera_roll_access =
-      features::IsPhoneHubCameraRollEnabled() &&
       multidevice_feature_access_manager->IsAccessRequestAllowed(
           Feature::kPhoneHubCameraRoll) &&
       multidevice_feature_access_manager->GetCameraRollAccessStatus() ==

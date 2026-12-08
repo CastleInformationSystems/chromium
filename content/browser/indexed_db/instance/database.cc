@@ -27,9 +27,9 @@
 #include "base/trace_event/trace_event.h"
 #include "base/types/expected_macros.h"
 #include "base/unguessable_token.h"
+#include "build/build_config.h"
 #include "components/services/storage/indexed_db/locks/partitioned_lock_id.h"
 #include "components/services/storage/indexed_db/locks/partitioned_lock_manager.h"
-#include "components/services/storage/privileged/mojom/indexed_db_client_state_checker.mojom.h"
 #include "components/services/storage/privileged/mojom/indexed_db_internals_types.mojom.h"
 #include "content/browser/indexed_db/file_path_util.h"
 #include "content/browser/indexed_db/indexed_db_external_object.h"
@@ -37,7 +37,6 @@
 #include "content/browser/indexed_db/indexed_db_value.h"
 #include "content/browser/indexed_db/instance/backing_store.h"
 #include "content/browser/indexed_db/instance/bucket_context.h"
-#include "content/browser/indexed_db/instance/bucket_context_handle.h"
 #include "content/browser/indexed_db/instance/callback_helpers.h"
 #include "content/browser/indexed_db/instance/connection.h"
 #include "content/browser/indexed_db/instance/cursor.h"
@@ -47,6 +46,8 @@
 #include "content/browser/indexed_db/instance/transaction.h"
 #include "content/browser/indexed_db/status.h"
 #include "ipc/constants.mojom.h"
+#include "mojo/buildflags.h"
+#include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
@@ -256,6 +257,16 @@ bool Database::OnlyHasOneClient() const {
                      });
 }
 
+bool Database::HasShareableConnection(
+    const storage::BucketClientInfo& client_info,
+    int64_t open_request_transaction_id) const {
+  return std::ranges::any_of(connections_, [&](const Connection* connection) {
+    return connection->open_request_transaction_id() ==
+               open_request_transaction_id &&
+           connection->client_info() == client_info;
+  });
+}
+
 void Database::RequireBlockingTransactionClientsToBeActive(
     Transaction* current_transaction,
     std::vector<PartitionedLockManager::PartitionedLockRequest>&
@@ -273,7 +284,7 @@ void Database::RequireBlockingTransactionClientsToBeActive(
 
   for (Connection* connection : connections_) {
     if (connection->client_token() ==
-        current_transaction->connection()->client_token()) {
+        current_transaction->connection().client_token()) {
       continue;
     }
 
@@ -281,8 +292,7 @@ void Database::RequireBlockingTransactionClientsToBeActive(
     // lock IDs, require that client to be active.
     if (connection->IsHoldingLocks(blocked_lock_ids)) {
       connection->DisallowInactiveClient(
-          storage::mojom::DisallowInactiveClientReason::
-              kTransactionIsAcquiringLocks,
+          DisallowInactiveClientReason::kTransactionIsAcquiringLocks,
           base::DoNothing());
     }
   }
@@ -324,9 +334,9 @@ Status Database::RunTasks() {
   // complete.
   while (transactions_removed) {
     transactions_removed = false;
-    base::RepeatingClosure on_upgrade_transaction_finished;
     for (Connection* connection : connections_) {
       std::vector<int64_t> txns_to_remove;
+      Transaction* finished_upgrade_transaction = nullptr;
       for (auto const& [_, txn] : connection->transactions()) {
         // Process the queue for transactions that are STARTED or COMMITTING.
         switch (txn->state()) {
@@ -342,22 +352,20 @@ Status Database::RunTasks() {
 
         if (txn->state() == Transaction::FINISHED) {
           if (txn->mode() == blink::mojom::IDBTransactionMode::VersionChange) {
-            CHECK(!on_upgrade_transaction_finished);
-            on_upgrade_transaction_finished = base::BindRepeating(
-                &ConnectionCoordinator::OnUpgradeTransactionFinished,
-                base::Unretained(&connection_coordinator_),
-                /*committed=*/!txn->aborted());
+            CHECK(!finished_upgrade_transaction);
+            finished_upgrade_transaction = txn.get();
           }
           txns_to_remove.push_back(txn->id());
         }
+      }
+      if (finished_upgrade_transaction) {
+        connection_coordinator_.OnUpgradeTransactionFinished(
+            *finished_upgrade_transaction);
       }
       // Do the removals.
       for (int64_t id : txns_to_remove) {
         connection->RemoveTransaction(id);
         transactions_removed = true;
-      }
-      if (on_upgrade_transaction_finished) {
-        on_upgrade_transaction_finished.Run();
       }
     }
   }
@@ -408,8 +416,8 @@ Status Database::VersionChangeOperation(int64_t version,
   IDB_RETURN_IF_ERROR(
       transaction->BackingStoreTransaction()->SetDatabaseVersion(version));
 
-  connection_coordinator_.BindVersionChangeTransactionReceiver();
-  connection_coordinator_.OnUpgradeTransactionStarted(old_version);
+  connection_coordinator_.OnUpgradeTransactionStarted(*transaction,
+                                                      old_version);
   return Status::OK();
 }
 
@@ -422,58 +430,41 @@ Status Database::GetOperation(int64_t object_store_id,
   TRACE_EVENT1("IndexedDB", "Database::GetOperation", "txn.id",
                transaction->id());
 
+  if (!key_range.IsOnlyKey()) {
+    return GetRecords(
+        object_store_id, index_id, std::move(key_range),
+        key_only ? blink::mojom::IDBGetAllResultType::Keys
+                 : blink::mojom::IDBGetAllResultType::Values,
+        /*max_count=*/1, blink::mojom::IDBCursorDirection::Next,
+        /*intermediate_callback=*/
+        [](std::vector<blink::mojom::IDBRecordPtr>) { NOTREACHED(); },
+        /*final_callback=*/
+        [&callback, key_only](GetRecordsResult result) {
+          blink::mojom::IDBDatabaseGetResultPtr response;
+          if (!result.has_value()) {
+            response = blink::mojom::IDBDatabaseGetResult::NewErrorResult(
+                std::move(result.error()));
+          } else if (result->empty()) {
+            response = blink::mojom::IDBDatabaseGetResult::NewEmpty(true);
+          } else {
+            CHECK_EQ(result->size(), 1U);
+            blink::mojom::IDBRecordPtr& record = result->front();
+            if (key_only) {
+              response = blink::mojom::IDBDatabaseGetResult::NewKey(
+                  std::move(*record->primary_key));
+            } else {
+              response = blink::mojom::IDBDatabaseGetResult::NewValue(
+                  std::move(record->return_value));
+            }
+          }
+          std::move(callback).Run(std::move(response));
+        },
+        transaction);
+  }
+
   const IndexedDBObjectStoreMetadata& object_store_metadata =
       GetObjectStoreMetadata(object_store_id);
-
-  IndexedDBKey key;
-  if (key_range.IsOnlyKey()) {
-    key = std::move(key_range).TakeOnlyKey();
-  } else {
-    StatusOr<std::unique_ptr<BackingStore::Cursor>> backing_store_cursor;
-    if (index_id == IndexedDBIndexMetadata::kInvalidId) {
-      // ObjectStore Retrieval Operation
-      if (key_only) {
-        backing_store_cursor =
-            transaction->BackingStoreTransaction()->OpenObjectStoreKeyCursor(
-                object_store_id, key_range,
-                blink::mojom::IDBCursorDirection::Next);
-      } else {
-        backing_store_cursor =
-            transaction->BackingStoreTransaction()->OpenObjectStoreCursor(
-                object_store_id, key_range,
-                blink::mojom::IDBCursorDirection::Next);
-      }
-    } else if (key_only) {
-      // Index Value Retrieval Operation
-      backing_store_cursor =
-          transaction->BackingStoreTransaction()->OpenIndexKeyCursor(
-              object_store_id, index_id, key_range,
-              blink::mojom::IDBCursorDirection::Next);
-    } else {
-      // Index Referenced Value Retrieval Operation
-      backing_store_cursor =
-          transaction->BackingStoreTransaction()->OpenIndexCursor(
-              object_store_id, index_id, key_range,
-              blink::mojom::IDBCursorDirection::Next);
-    }
-
-    if (!backing_store_cursor.has_value()) {
-      std::move(callback).Run(
-          blink::mojom::IDBDatabaseGetResult::NewErrorResult(CreateIDBErrorPtr(
-              blink::mojom::IDBException::kUnknownError,
-              "Corruption detected, unable to continue", transaction)));
-      return backing_store_cursor.error();
-    }
-
-    if (!*backing_store_cursor) {
-      // This means we've run out of data.
-      std::move(callback).Run(
-          blink::mojom::IDBDatabaseGetResult::NewEmpty(true));
-      return Status::OK();
-    }
-
-    key = std::move(**backing_store_cursor).TakeKey();
-  }
+  IndexedDBKey key = std::move(key_range).TakeOnlyKey();
 
   if (index_id == IndexedDBIndexMetadata::kInvalidId) {
     // Object Store Retrieval Operation
@@ -615,7 +606,7 @@ Database::GetAllResultSinkWrapper::~GetAllResultSinkWrapper() {
     // See crbug.com/346955148.
     // TODO(crbug.com/347047640): remove this workaround when 347047640 is
     // fixed.
-    if (!transaction_->connection()->is_shutting_down()) {
+    if (!transaction_->connection().is_shutting_down()) {
       SendError(blink::mojom::IDBError::New(
           blink::mojom::IDBException::kIgnorableAbortError,
           u"Backend aborted error"));
@@ -675,6 +666,33 @@ Status Database::GetAllOperation(
   TRACE_EVENT1("IndexedDB", "Database::GetAllOperation", "txn.id",
                transaction->id());
 
+  return GetRecords(
+      object_store_id, index_id, std::move(key_range), result_type, max_count,
+      direction,
+      [&result_sink](std::vector<blink::mojom::IDBRecordPtr> records) {
+        result_sink->SendResults(std::move(records), /*done=*/false);
+      },
+      [&result_sink](GetRecordsResult result) {
+        if (!result.has_value()) {
+          result_sink->SendError(std::move(result.error()));
+        } else {
+          result_sink->SendResults(std::move(*result), /*done=*/true);
+        }
+      },
+      transaction);
+}
+
+Status Database::GetRecords(
+    int64_t object_store_id,
+    int64_t index_id,
+    IndexedDBKeyRange key_range,
+    blink::mojom::IDBGetAllResultType result_type,
+    uint32_t max_count,
+    blink::mojom::IDBCursorDirection direction,
+    base::FunctionRef<void(std::vector<blink::mojom::IDBRecordPtr>)>
+        intermediate_callback,
+    base::FunctionRef<void(GetRecordsResult)> final_callback,
+    Transaction* transaction) {
   CHECK_GT(max_count, 0U);
 
   const IndexedDBObjectStoreMetadata& object_store_metadata =
@@ -707,11 +725,9 @@ Status Database::GetAllOperation(
   }
 
   if (!cursor.has_value()) {
-    DLOG(ERROR) << "Unable to open cursor operation: "
-                << cursor.error().ToString();
-    result_sink->SendError(CreateIDBErrorPtr(
+    final_callback(base::unexpected(CreateIDBErrorPtr(
         blink::mojom::IDBException::kUnknownError,
-        "Corruption detected, unable to continue", transaction));
+        "Corruption detected, unable to continue", transaction)));
     return cursor.error();
   }
 
@@ -719,7 +735,7 @@ Status Database::GetAllOperation(
 
   // No records found.
   if (!*cursor) {
-    result_sink->SendResults(std::move(found_records), /*done=*/true);
+    final_callback(std::move(found_records));
     return Status::OK();
   }
 
@@ -741,13 +757,38 @@ Status Database::GetAllOperation(
       "Value wrapping threshold is higher than BigBuffer inline size; "
       "BigBuffer may use shared memory with LevelDB backing store");
 
-  const size_t max_values_before_sending = blink::mojom::kIDBGetAllChunkSize;
+  const size_t kMaxValuesBeforeSending = blink::mojom::kIDBGetAllChunkSize;
+
+  // Apply a limit to the number of shared memory handles sent over a single
+  // Mojo message on both Apple and non-Apple POSIX, for different reasons.
+  //
+  // Since SQLite does not wrap large values in blobs, the
+  // `mojo_base::BigBuffer` holding the value may be backed by shared memory. On
+  // POSIX save Apple, this uses FDs, which are capped by per-process system
+  // limits. To avoid holding too many at once and exhausting this resource,
+  // this code limits the number of shared memory handles sent in a single
+  // message and hopes the receiving side drains the queue promptly. On Apple,
+  // shared memory doesn't use FDs, but on the other hand the Mach Mojo channel
+  // has trouble holding too many handles in a single message (see
+  // crbug.com/553026855).
+  std::optional<uint32_t> max_shared_memory_values_in_chunk;
+  uint32_t shared_memory_values_in_chunk = 0;
+
+#if BUILDFLAG(IS_POSIX)
+  if (bucket_context_->IsUsingSqlite()) {
+    max_shared_memory_values_in_chunk = 125;
+  }
+#endif
 
   for (uint32_t i = 0; i < max_count; ++i) {
     // Periodically stream records if we have too many.
-    if (found_records.size() >= max_values_before_sending) {
-      result_sink->SendResults(std::move(found_records), /*done=*/false);
+    if (found_records.size() >= kMaxValuesBeforeSending ||
+        (max_shared_memory_values_in_chunk.has_value() &&
+         shared_memory_values_in_chunk >=
+             max_shared_memory_values_in_chunk.value())) {
+      intermediate_callback(std::move(found_records));
       found_records.clear();
+      shared_memory_values_in_chunk = 0;
     }
 
     // Cursor creation performs the first seek, returning a nullptr cursor when
@@ -755,9 +796,9 @@ Status Database::GetAllOperation(
     if (i != 0) {
       StatusOr<bool> cursor_valid = (*cursor)->Continue();
       if (!cursor_valid.has_value()) {
-        result_sink->SendError(
-            CreateIDBErrorPtr(blink::mojom::IDBException::kUnknownError,
-                              "Seek failure, unable to continue", transaction));
+        final_callback(base::unexpected(CreateIDBErrorPtr(
+            blink::mojom::IDBException::kUnknownError,
+            "Seek failure, unable to continue", transaction)));
         return cursor_valid.error();
       }
 
@@ -798,10 +839,16 @@ Status Database::GetAllOperation(
       NOTREACHED();
     }
 
+    if (return_record->return_value &&
+        return_record->return_value->value->bits.storage_type() ==
+            mojo_base::BigBuffer::StorageType::kSharedMemory) {
+      ++shared_memory_values_in_chunk;
+    }
+
     found_records.emplace_back(std::move(return_record));
   }
 
-  result_sink->SendResults(std::move(found_records), /*done=*/true);
+  final_callback(std::move(found_records));
   return Status::OK();
 }
 
@@ -846,8 +893,6 @@ Status Database::OpenCursorOperation(
   }
 
   if (!backing_store_cursor.has_value()) {
-    DLOG(ERROR) << "Unable to open cursor operation: "
-                << backing_store_cursor.error().ToString();
     return backing_store_cursor.error();
   }
 
@@ -968,18 +1013,6 @@ bool Database::IsObjectStoreIdInMetadata(int64_t object_store_id) const {
   return metadata().object_stores.contains(object_store_id);
 }
 
-bool Database::IsObjectStoreIdAndMaybeIndexIdInMetadata(
-    int64_t object_store_id,
-    int64_t index_id) const {
-  if (!IsObjectStoreIdInMetadata(object_store_id)) {
-    return false;
-  }
-  const IndexedDBObjectStoreMetadata& object_store_metadata =
-      GetObjectStoreMetadata(object_store_id);
-  return index_id == IndexedDBIndexMetadata::kInvalidId ||
-         object_store_metadata.indexes.contains(index_id);
-}
-
 storage::mojom::IdbDatabaseMetadataPtr Database::GetIdbInternalsMetadata()
     const {
   storage::mojom::IdbDatabaseMetadataPtr info =
@@ -1011,10 +1044,6 @@ static_assert(
     blink::mojom::kIDBMaxMessageSize <= IPC::mojom::kChannelMaximumMessageSize,
     "kIDBMaxMessageSize is bigger than IPC::mojom::kChannelMaximumMessageSize");
 
-void Database::CallUpgradeTransactionStartedForTesting(int64_t old_version) {
-  connection_coordinator_.OnUpgradeTransactionStarted(old_version);
-}
-
 Status Database::OpenInternal() {
   auto result = LOG_RESULT(backing_store()->CreateOrOpenDatabase(name_),
                            "IndexedDB.BackingStore.CreateOrOpenDatabase",
@@ -1032,9 +1061,7 @@ const IndexedDBDataLossInfo& Database::GetDataLossInfo() const {
 
 std::unique_ptr<Connection> Database::CreateConnection(
     std::unique_ptr<DatabaseCallbacks> database_callbacks,
-    mojo::Remote<storage::mojom::IndexedDBClientStateChecker>
-        client_state_checker,
-    base::UnguessableToken client_token,
+    const storage::BucketClientInfo& client_info,
     int scheduling_priority,
     base::OnceClosure on_connection_closed) {
   auto connection = std::make_unique<Connection>(
@@ -1043,8 +1070,7 @@ std::unique_ptr<Connection> Database::CreateConnection(
                           weak_factory_.GetWeakPtr()),
       base::BindOnce(&Database::ConnectionClosed, weak_factory_.GetWeakPtr(),
                      std::move(on_connection_closed)),
-      std::move(database_callbacks), std::move(client_state_checker),
-      client_token, scheduling_priority);
+      std::move(database_callbacks), client_info, scheduling_priority);
   connections_.push_back(connection.get());
   return connection;
 }
@@ -1059,7 +1085,7 @@ bool Database::HasNoConnections() const {
 
 void Database::SendVersionChangeToAllConnections(int64_t old_version,
                                                  int64_t new_version) {
-  for (auto* connection : connections()) {
+  for (content::indexed_db::Connection* connection : connections()) {
     // Before invoking this method, the `ConnectionCoordinator` had
     // set the request state to `kPendingNoConnections`. Now the request will
     // be blocked until all the existing connections to this database is
@@ -1081,7 +1107,7 @@ void Database::SendVersionChangeToAllConnections(int64_t old_version,
     // matter which path it follows, the `SendVersionChangeToAllConnections`
     // method is executed asynchronously.
     connection->DisallowInactiveClient(
-        storage::mojom::DisallowInactiveClientReason::kVersionChangeEvent,
+        DisallowInactiveClientReason::kVersionChangeEvent,
         base::BindOnce(
             [](base::WeakPtr<Connection> connection, int64_t old_version,
                int64_t new_version, bool was_client_active) {
@@ -1115,15 +1141,6 @@ void Database::ConnectionClosed(base::OnceClosure forward_on_close,
 
 bool Database::CanBeDestroyed() {
   return !connection_coordinator_.HasTasks() && connections_.empty();
-}
-
-const IndexedDBObjectStoreMetadata* Database::GetObjectStoreMetadataIfExists(
-    int64_t object_store_id) const {
-  auto object_store_it = metadata().object_stores.find(object_store_id);
-  if (object_store_it != metadata().object_stores.end()) {
-    return &object_store_it->second;
-  }
-  return nullptr;
 }
 
 const IndexedDBObjectStoreMetadata& Database::GetObjectStoreMetadata(

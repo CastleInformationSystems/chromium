@@ -21,17 +21,15 @@ struct Suggestion;
 
 - (void)showAutofillPopup:(const std::vector<autofill::Suggestion>&)suggestions
        suggestionDelegate:
-           (const base::WeakPtr<autofill::AutofillSuggestionDelegate>&)delegate;
+           (const base::WeakPtr<autofill::AutofillSuggestionDelegate>&)delegate
+                   formId:(autofill::FormGlobalId)formId
+                  fieldId:(autofill::FieldGlobalId)fieldId;
 
 - (void)hideAutofillPopup;
 
 // Checks whether the qurrent query is the most recent one.
 - (bool)isLastQueriedField:(autofill::FieldGlobalId)fieldId;
 
-// Shows a snackbar that offers a user to undo filling a plus address as part of
-// address form filling.
-- (void)showPlusAddressEmailOverrideNotification:
-    (base::OnceClosure)emailOverrideUndoCallback;
 
 @end
 

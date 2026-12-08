@@ -40,6 +40,7 @@
 #include "base/test/test_switches.h"
 #include "base/test/test_timeouts.h"
 #include "base/trace_event/typed_macros.h"
+#include "base/types/expected_macros.h"
 #include "base/types/optional_ref.h"
 #include "base/types/optional_util.h"
 #include "base/uuid.h"
@@ -47,10 +48,12 @@
 #include "build/build_config.h"
 #include "cc/test/pixel_test_utils.h"
 #include "components/input/render_widget_host_input_event_router.h"
+#include "components/viz/client/frame_eviction_manager.h"
 #include "components/viz/client/frame_evictor.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/browser/file_system/file_system_manager_impl.h"
 #include "content/browser/file_system_access/file_system_access_manager_impl.h"
+#include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/cross_process_frame_connector.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/media/media_stream_manager.h"
@@ -60,7 +63,6 @@
 #include "content/browser/renderer_host/render_frame_metadata_provider_impl.h"
 #include "content/browser/renderer_host/render_frame_proxy_host.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
-#include "content/browser/renderer_host/render_widget_host_factory.h"
 #include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_child_frame.h"
 #include "content/browser/screen_orientation/screen_orientation_provider.h"
@@ -111,6 +113,7 @@
 #include "net/cookies/cookie_access_result.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_util.h"
+#include "net/cookies/parsed_cookie.h"
 #include "net/filter/gzip_header.h"
 #include "net/filter/gzip_source_stream.h"
 #include "net/filter/mock_source_stream.h"
@@ -118,15 +121,14 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
-#include "net/test/python_utils.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+#include "partition_alloc/page_allocator.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/network_service.mojom.h"
 #include "services/network/public/mojom/network_service_test.mojom.h"
-#include "storage/browser/blob/blob_url_registry.h"
 #include "storage/browser/file_system/file_system_context.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -134,8 +136,8 @@
 #include "third_party/blink/public/common/chrome_debug_urls.h"
 #include "third_party/blink/public/common/frame/frame_visual_properties.h"
 #include "third_party/blink/public/common/input/synthetic_web_input_event_builders.h"
+#include "third_party/blink/public/common/input/web_touch_event.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
-#include "third_party/blink/public/mojom/blob/blob_url_store.mojom-test-utils.h"
 #include "third_party/blink/public/mojom/filesystem/file_system.mojom.h"
 #include "third_party/blink/public/mojom/keyboard_lock/keyboard_lock.mojom-shared.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -179,6 +181,8 @@
 #if defined(USE_AURA)
 #include "content/browser/renderer_host/delegated_frame_host.h"
 #include "content/browser/renderer_host/render_widget_host_view_aura.h"
+#include "ui/aura/env.h"
+#include "ui/aura/test/env_test_helper.h"
 #include "ui/aura/test/window_event_dispatcher_test_api.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_event_dispatcher.h"
@@ -603,6 +607,12 @@ bool IsRequestCompatibleWithSpeculativeRFH(NavigationRequest* request) {
              NavigationRequest::AssociatedRenderFrameHostType::NONE;
 }
 
+// Converts 0 to std::nullopt (for use with std::optional::and_then), otherwise
+// just returns the input as an optional.
+std::optional<int> FilterZeroes(int value) {
+  return value == 0 ? std::nullopt : std::make_optional(value);
+}
+
 }  // namespace
 
 bool WaiterHelper::WaitInternal() {
@@ -742,7 +752,7 @@ void NavigateToURLBlockUntilNavigationsComplete(
   }
 
   web_contents->GetController().LoadURLWithParams(params);
-  web_contents->GetOutermostWebContents()->Focus();
+  web_contents->Focus();
 
   // Wait until the expected number of navigations finish.
   same_tab_observer.Wait();
@@ -825,9 +835,16 @@ void SimulateActiveStateForWidget(RenderFrameHost* frame, bool active) {
 
 std::optional<uint64_t> GetVisitedLinkSaltForNavigation(
     NavigationHandle* navigation_handle) {
-  return static_cast<NavigationRequest*>(navigation_handle)
+  return NavigationRequest::From(navigation_handle)
       ->commit_params()
       .visited_link_salt;
+}
+
+std::optional<std::string> GetInternalScrollToTextFragmentForNavigation(
+    NavigationHandle* navigation_handle) {
+  return NavigationRequest::From(navigation_handle)
+      ->commit_params()
+      .internal_scroll_to_text_fragment;
 }
 
 void WaitForLoadStopWithoutSuccessCheck(WebContents* web_contents) {
@@ -932,6 +949,18 @@ void SimulateUnresponsivePrimaryMainFrameAndWaitForExit(
   EXPECT_TRUE(web_contents->IsCrashed());
 }
 
+void SimulateOOMPrimaryMainFrameAndWaitForExit(WebContents* web_contents) {
+  RenderProcessHost* rph = web_contents->GetPrimaryMainFrame()->GetProcess();
+  RenderProcessHostWatcher watcher(
+      rph, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+
+  EXPECT_TRUE(
+      rph->Shutdown(partition_alloc::kTerminateOnCommitFailureExitCode));
+  watcher.Wait();
+  EXPECT_FALSE(watcher.did_exit_normally());
+  EXPECT_TRUE(web_contents->IsCrashed());
+}
+
 void PwnCommitIPC(WebContents* web_contents,
                   const GURL& target_url,
                   const GURL& new_url,
@@ -947,9 +976,10 @@ bool CanCommitURLForTesting(int child_id, const GURL& url) {
 
 void SimulateUnresponsiveRenderer(WebContents* web_contents,
                                   RenderWidgetHost* widget) {
-  static_cast<WebContentsImpl*>(web_contents)
-      ->RendererUnresponsive(RenderWidgetHostImpl::From(widget),
-                             base::DoNothing());
+  RenderWidgetHostImpl::From(widget)->RendererIsUnresponsive(
+      RenderWidgetHostImpl::RendererIsUnresponsiveReason::
+          kOnInputEventAckTimeout,
+      base::DoNothing());
 }
 
 #if defined(USE_AURA)
@@ -1154,6 +1184,64 @@ void SimulateMouseEvent(WebContents* web_contents,
   mouse_event.SetPositionInScreen(point.x() + offset.x(),
                                   point.y() + offset.y());
 
+#if defined(USE_AURA)
+  // Because web contents drag drop requires the mouse button to be down,
+  // the Blink WebInputEvent button needs to be translated to its aura mouse
+  // button equivalent so aura::Env mouse_button_flags can be set correctly.
+  auto get_event_flags_for_button = [](blink::WebMouseEvent::Button button) {
+    switch (button) {
+      case blink::WebMouseEvent::Button::kLeft:
+        return ui::EF_LEFT_MOUSE_BUTTON;
+      case blink::WebMouseEvent::Button::kRight:
+        return ui::EF_RIGHT_MOUSE_BUTTON;
+      case blink::WebMouseEvent::Button::kMiddle:
+        return ui::EF_MIDDLE_MOUSE_BUTTON;
+      default:
+        return 0;
+    }
+  };
+  if (type == blink::WebInputEvent::Type::kMouseDown ||
+      type == blink::WebInputEvent::Type::kMouseMove) {
+    aura::Env::GetInstance()->SetLastMouseLocation(
+        gfx::Point(point.x() + offset.x(), point.y() + offset.y()));
+  }
+  // This function should not be used by unit tests, but if it somehow is, the
+  // global state below could be an issue when tests use the same process, if
+  // a test simulates a mouse down but not a mouse up, and the next test
+  // simulates a mouse up without a mouse down.
+  static base::NoDestructor<std::unique_ptr<aura::InputStateLookup>>
+      g_saved_input_state_lookup;
+
+  if (type == blink::WebInputEvent::Type::kMouseDown) {
+    if (aura::Env::GetInstance()->mouse_button_flags() == 0) {
+      *g_saved_input_state_lookup =
+          aura::test::EnvTestHelper(aura::Env::GetInstance())
+              .TakeInputStateLookup();
+    }
+    aura::Env::GetInstance()->set_mouse_button_flags(
+        aura::Env::GetInstance()->mouse_button_flags() |
+        get_event_flags_for_button(button));
+    // Renderer-initiated mouse drags also require the left button press to
+    // have been dispatched to the web contents.
+    if (button == blink::WebMouseEvent::Button::kLeft) {
+      aura::test::EnvTestHelper(aura::Env::GetInstance())
+          .SetLeftMousePressTarget(rwhvb->GetNativeView());
+    }
+  } else if (type == blink::WebInputEvent::Type::kMouseUp) {
+    int flags = aura::Env::GetInstance()->mouse_button_flags() &
+                ~get_event_flags_for_button(button);
+    aura::Env::GetInstance()->set_mouse_button_flags(flags);
+    if (button == blink::WebMouseEvent::Button::kLeft) {
+      aura::test::EnvTestHelper(aura::Env::GetInstance())
+          .SetLeftMousePressTarget(nullptr);
+    }
+    if (flags == 0) {
+      aura::test::EnvTestHelper(aura::Env::GetInstance())
+          .SetInputStateLookup(std::move(*g_saved_input_state_lookup));
+    }
+  }
+#endif
+
   web_contents_impl->GetInputEventRouter()->RouteMouseEvent(rwhvb, &mouse_event,
                                                             ui::LatencyInfo());
 }
@@ -1310,6 +1398,27 @@ void SimulateGestureEvent(WebContents* web_contents,
   RenderWidgetHostViewBase* view = static_cast<RenderWidgetHostViewBase*>(
       web_contents->GetRenderWidgetHostView());
   view->ProcessGestureEvent(gesture_event, latency);
+}
+
+void SimulateRoutedGestureEvent(WebContents* web_contents,
+                                const blink::WebGestureEvent& gesture_event) {
+  auto* web_contents_impl = static_cast<WebContentsImpl*>(web_contents);
+  auto* root_view = static_cast<RenderWidgetHostViewBase*>(
+      web_contents->GetRenderWidgetHostView());
+  CHECK(root_view);
+  web_contents_impl->GetInputEventRouter()->RouteGestureEvent(
+      root_view, &gesture_event, ui::LatencyInfo());
+}
+
+void SimulateRoutedTouchEvent(WebContents* web_contents,
+                              const blink::WebTouchEvent& touch_event) {
+  auto* web_contents_impl = static_cast<WebContentsImpl*>(web_contents);
+  auto* root_view = static_cast<RenderWidgetHostViewBase*>(
+      web_contents->GetRenderWidgetHostView());
+  CHECK(root_view);
+  blink::WebTouchEvent routed_event(touch_event);
+  web_contents_impl->GetInputEventRouter()->RouteTouchEvent(
+      root_view, &routed_event, ui::LatencyInfo());
 }
 
 void SimulateTouchGestureAt(WebContents* web_contents,
@@ -1784,7 +1893,9 @@ std::string AnnotateAndAdjustJsStackTraces(std::string_view js_error,
         std::string source_line(source_lines[line_number - 1]);
 
         int max_column_number = 60 - indent.length();
-        if (column_number > max_column_number) {
+        if (column_number > max_column_number &&
+            static_cast<size_t>(column_number - max_column_number) <
+                source_line.size()) {
           source_line = source_line.substr(column_number - max_column_number);
           column_number = max_column_number;
           source_line.replace(0, elision_mark.length(), elision_mark.data(),
@@ -1875,7 +1986,7 @@ class ExecuteJavaScriptForTestsWaiter : public WebContentsObserver {
     DCHECK(!has_value_);
     has_value_ = true;
     type_ = type;
-    value_ = value.Clone();
+    value_ = std::move(value);
     run_loop_.Quit();
   }
 
@@ -2095,6 +2206,31 @@ bool HasOriginKeyedProcess(RenderFrameHost* frame) {
       .IsOriginKeyed();
 }
 
+bool HaveEmbedderIsolationWithSameUniqueInstance(RenderFrameHost* a,
+                                                 RenderFrameHost* b) {
+  auto* a_impl = static_cast<RenderFrameHostImpl*>(a);
+  auto* b_impl = static_cast<RenderFrameHostImpl*>(b);
+  const EmbedderIsolationInfo& a_eii =
+      a_impl->GetSiteInstance()->GetSiteInfo().embedder_isolation_info();
+  const EmbedderIsolationInfo& b_eii =
+      b_impl->GetSiteInstance()->GetSiteInfo().embedder_isolation_info();
+  return a_eii.is_unique_instance() && a_eii == b_eii;
+}
+
+bool HasUniqueInstanceIsolation(RenderFrameHost* frame) {
+  auto* frame_impl = static_cast<RenderFrameHostImpl*>(frame);
+  const EmbedderIsolationInfo& site_eii =
+      frame_impl->GetSiteInstance()->GetSiteInfo().embedder_isolation_info();
+  // The first clause checks the SiteInstance was assigned unique-instance
+  // isolation; the second checks the process it actually landed in is locked to
+  // that same instance id. The second clause is what catches cross-instance
+  // contamination -- a unique-instance frame reusing a process locked to a
+  // different instance's id -- which the first clause cannot see.
+  return site_eii.is_unique_instance() &&
+         frame_impl->GetProcess()->GetProcessLock().embedder_isolation_info() ==
+             site_eii;
+}
+
 std::vector<RenderFrameHost*> CollectAllRenderFrameHosts(
     RenderFrameHost* starting_rfh) {
   std::vector<RenderFrameHost*> visited_frames;
@@ -2116,7 +2252,8 @@ std::vector<RenderFrameHost*> CollectAllRenderFrameHosts(
 }
 
 std::vector<WebContents*> GetAllWebContents() {
-  std::vector<WebContentsImpl*> all_wci = WebContentsImpl::GetAllWebContents();
+  std::vector<raw_ptr<WebContentsImpl>> all_wci =
+      WebContentsImpl::GetAllWebContents();
   std::vector<WebContents*> all_wc;
   std::ranges::transform(all_wci, std::back_inserter(all_wc),
                          [](WebContentsImpl* wc) { return wc; });
@@ -2210,11 +2347,21 @@ std::vector<net::CanonicalCookie> GetCanonicalCookies(
 bool SetCookie(
     BrowserContext* browser_context,
     const GURL& url,
-    const std::string& value,
+    std::string_view value,
     net::CookieOptions::SameSiteCookieContext context,
     base::optional_ref<const net::CookiePartitionKey> cookie_partition_key) {
-  if (cookie_partition_key) {
-    DCHECK(base::ToLowerASCII(value).contains(";partitioned"));
+  const bool has_partition_key = cookie_partition_key.has_value();
+  const bool is_nonced =
+      net::CookiePartitionKey::HasNonce(cookie_partition_key);
+  const bool has_attribute = net::ParsedCookie(value).IsPartitioned();
+  if (!has_partition_key) {
+    DCHECK(!has_attribute);
+  }
+  if (has_partition_key && !is_nonced) {
+    DCHECK(has_attribute);
+  }
+  if (has_attribute) {
+    DCHECK(has_partition_key);
   }
   mojo::Remote<network::mojom::CookieManager> cookie_manager;
   browser_context->GetDefaultStoragePartition()
@@ -2222,7 +2369,8 @@ bool SetCookie(
       ->GetCookieManager(cookie_manager.BindNewPipeAndPassReceiver());
   std::unique_ptr<net::CanonicalCookie> cc(
       net::CanonicalCookie::CreateForTesting(
-          url, value, base::Time::Now(), std::nullopt /* server_time */,
+          url, value, base::Time::Now(), net::CookieSourceType::kOther,
+          std::nullopt /* server_time */,
           cookie_partition_key.CopyAsOptional()));
   DCHECK(cc.get());
 
@@ -2251,10 +2399,17 @@ uint32_t DeleteCookies(BrowserContext* browser_context,
 void FetchHistogramsFromChildProcesses() {
   // Wait for all initialized processes to be ready before fetching histograms
   // for the first time.
+  // Use a vector of IDs to avoid race condition caused by process shutdown
+  // when waiting for the `RenderProcessHostWatcher`.
+  std::vector<ChildProcessId> process_ids;
   for (RenderProcessHost::iterator it(RenderProcessHost::AllHostsIterator());
        !it.IsAtEnd(); it.Advance()) {
-    RenderProcessHost* process = it.GetCurrentValue();
-    if (process->IsInitializedAndNotDead() && !process->IsReady()) {
+    process_ids.push_back(it.GetCurrentValue()->GetID());
+  }
+
+  for (ChildProcessId id : process_ids) {
+    RenderProcessHost* process = RenderProcessHost::FromID(id);
+    if (process && process->IsInitializedAndNotDead() && !process->IsReady()) {
       RenderProcessHostWatcher ready_watcher(
           process, RenderProcessHostWatcher::WATCH_FOR_PROCESS_READY);
       ready_watcher.Wait();
@@ -2330,11 +2485,14 @@ ui::AXNodeData GetFocusedAccessibilityNodeInfo(WebContents* web_contents) {
 
 bool AccessibilityTreeContainsNodeWithName(ui::BrowserAccessibility* node,
                                            std::string_view name) {
-  // If an image annotation is set, it plays the same role as a name, so it
-  // makes sense to check both in the same test helper.
+  // If an image or canvas annotation is set, it plays the same role as a name,
+  // so it makes sense to check them in the same test helper.
   if (node->GetStringAttribute(ax::mojom::StringAttribute::kName) == name ||
       node->GetStringAttribute(ax::mojom::StringAttribute::kImageAnnotation) ==
-          name) {
+          name ||
+      (node->GetRole() == ax::mojom::Role::kCanvas &&
+       node->GetStringAttribute(
+           ax::mojom::StringAttribute::kCanvasAnnotation) == name)) {
     return true;
   }
   for (unsigned i = 0; i < node->PlatformChildCount(); i++) {
@@ -2635,16 +2793,17 @@ bool RenderProcessHostWatcher::Wait() {
   allow_renderer_crashes_.reset();
   // Call this here just in case something else quits the RunLoop.
   observation_.Reset();
-  return result;
+  return result && success_;
 }
-void RenderProcessHostWatcher::OnEvent() {
+void RenderProcessHostWatcher::OnEvent(bool success) {
+  success_ = success;
   waiter_helper_.OnEvent();
   observation_.Reset();
 }
 
 void RenderProcessHostWatcher::RenderProcessReady(RenderProcessHost* host) {
   if (type_ == WATCH_FOR_PROCESS_READY) {
-    OnEvent();
+    OnEvent(true);
   }
 }
 
@@ -2654,15 +2813,16 @@ void RenderProcessHostWatcher::RenderProcessExited(
   did_exit_normally_ =
       info.status == base::TERMINATION_STATUS_NORMAL_TERMINATION;
   if (type_ == WATCH_FOR_PROCESS_EXIT) {
-    OnEvent();
+    OnEvent(true);
+  } else if (type_ == WATCH_FOR_PROCESS_READY) {
+    OnEvent(false);
   }
 }
 
 void RenderProcessHostWatcher::RenderProcessHostDestroyed(
     RenderProcessHost* host) {
-  if (type_ == WATCH_FOR_HOST_DESTRUCTION) {
-    OnEvent();
-  }
+  OnEvent(type_ == WATCH_FOR_HOST_DESTRUCTION ||
+          type_ == WATCH_FOR_PROCESS_EXIT);
 }
 
 RenderProcessHostKillWaiter::RenderProcessHostKillWaiter(
@@ -2797,7 +2957,7 @@ class DOMMessageQueue::MessageObserver : public WebContentsObserver {
 DOMMessageQueue::DOMMessageQueue() {
   // TODO(crbug.com/40746969): Remove the need to listen for this
   // notification.
-  for (auto* contents : WebContentsImpl::GetAllWebContents()) {
+  for (auto contents : WebContentsImpl::GetAllWebContents()) {
     observers_.emplace(std::make_unique<MessageObserver>(this, contents));
   }
   web_contents_creation_subscription_ =
@@ -3100,6 +3260,36 @@ void MainThreadFrameObserver::Quit(bool) {
   if (quit_closure_) {
     std::move(quit_closure_).Run();
   }
+}
+
+ReadyForInputObserver::ReadyForInputObserver(WebContents* web_contents) {
+  rwhi_ = RenderWidgetHostImpl::From(
+      web_contents->GetPrimaryMainFrame()->GetRenderWidgetHost());
+  rwhi_->AddObserver(this);
+  rwhi_->SetReadyForInputCallbackForTesting(base::BindOnce(
+      &ReadyForInputObserver::OnReadyForInput, base::Unretained(this)));
+}
+
+ReadyForInputObserver::~ReadyForInputObserver() {
+  if (rwhi_) {
+    rwhi_->RemoveObserver(this);
+    rwhi_->SetReadyForInputCallbackForTesting(base::DoNothing());
+  }
+}
+
+void ReadyForInputObserver::Wait() {
+  run_loop_.Run();
+}
+
+void ReadyForInputObserver::RenderWidgetHostDestroyed(
+    RenderWidgetHost* widget_host) {
+  if (widget_host == rwhi_) {
+    rwhi_ = nullptr;
+  }
+}
+
+void ReadyForInputObserver::OnReadyForInput() {
+  run_loop_.Quit();
 }
 
 InputMsgWatcher::InputMsgWatcher(RenderWidgetHost* render_widget_host,
@@ -3551,7 +3741,7 @@ void TestNavigationManager::RenderFrameCreated(
   NavigationRequest* request =
       host_impl->frame_tree_node()->navigation_request();
   if (host_impl->lifecycle_state() ==
-          RenderFrameHostImpl::LifecycleStateImpl::kSpeculative &&
+          RenderFrameHostLifecycleStateImpl::kSpeculative &&
       IsRequestCompatibleWithSpeculativeRFH(request) &&
       request->GetURL() == url_ &&
       (request == request_ || request_ == nullptr)) {
@@ -4177,13 +4367,43 @@ void PwnMessageHelper::FileSystemWrite(RenderProcessHost* process,
   waiter.WaitForOperationToFinish();
 }
 
+bool PwnMessageHelper::OpenPopup(RenderFrameHost* render_frame_host,
+                                 const GURL& url) {
+  mojom::CreateNewWindowParamsPtr params = mojom::CreateNewWindowParams::New();
+  params->target_url = url;
+  params->allow_popup =
+      true;  // The compromised renderer lies and sets this to true
+  params->window_container_type = mojom::WindowContainerType::NORMAL;
+  params->disposition = WindowOpenDisposition::kNewPopup;
+  params->features = blink::mojom::WindowFeatures::New();
+  params->referrer = blink::mojom::Referrer::New();
+
+  bool is_blocked = false;
+  base::RunLoop run_loop;
+  static_cast<mojom::FrameHost*>(
+      static_cast<RenderFrameHostImpl*>(render_frame_host))
+      ->CreateNewWindow(
+          std::move(params),
+          base::BindLambdaForTesting([&](mojom::CreateNewWindowStatus status,
+                                         mojom::CreateNewWindowReplyPtr reply) {
+            is_blocked = (status == mojom::CreateNewWindowStatus::kBlocked);
+            run_loop.Quit();
+          }));
+  run_loop.Run();
+  return is_blocked;
+}
 void PwnMessageHelper::OpenURL(RenderFrameHost* render_frame_host,
                                const GURL& url) {
   auto params = blink::mojom::OpenURLParams::New();
   params->url = url;
-  params->disposition = WindowOpenDisposition::CURRENT_TAB;
+  params->disposition = WindowOpenDisposition::kCurrentTab;
   params->should_replace_current_entry = false;
   params->user_gesture = true;
+  params->initiator_state_token =
+      static_cast<RenderFrameHostImpl*>(render_frame_host)
+          ->current_initiator_state_token();
+  params->initiator_document_token =
+      static_cast<RenderFrameHostImpl*>(render_frame_host)->GetDocumentToken();
   static_cast<mojom::FrameHost*>(
       static_cast<RenderFrameHostImpl*>(render_frame_host))
       ->OpenURL(std::move(params));
@@ -4244,7 +4464,7 @@ void VerifyStaleContentOnFrameEviction(
 
   // Initially there should be no stale content set.
   EXPECT_FALSE(
-      delegated_frame_host->stale_content_layer()->has_external_content());
+      delegated_frame_host->stale_content_layer()->HasTransferableResource());
   EXPECT_EQ(delegated_frame_host->frame_eviction_state(),
             DelegatedFrameHost::FrameEvictionState::kNotStarted);
 
@@ -4263,37 +4483,28 @@ void VerifyStaleContentOnFrameEviction(
   waiter.WaitForEvictionState(
       DelegatedFrameHost::FrameEvictionState::kNotStarted);
   EXPECT_TRUE(
-      delegated_frame_host->stale_content_layer()->has_external_content());
+      delegated_frame_host->stale_content_layer()->HasTransferableResource());
 }
 
 #endif  // defined(USE_AURA)
 
-// static
-void BlobURLStoreInterceptor::Intercept(GURL target_url,
-                                        storage::BlobUrlRegistry* registry,
-                                        mojo::ReceiverId receiver_id) {
-  auto interceptor = base::WrapUnique(new BlobURLStoreInterceptor(target_url));
-  auto* raw_interceptor = interceptor.get();
-  auto impl = registry->receivers_for_testing().SwapImplForTesting(
-      receiver_id, std::move(interceptor));
-  raw_interceptor->url_store_ = std::move(impl);
+void SetMaxUnlockedCompositorFramesForTesting(size_t max) {
+  viz::FrameEvictionManager::GetInstance()->set_max_number_of_saved_frames(max);
 }
 
-blink::mojom::BlobURLStore* BlobURLStoreInterceptor::GetForwardingInterface() {
-  return url_store_.get();
+size_t GetUnlockedCompositorFrameCount() {
+  return viz::FrameEvictionManager::GetInstance()
+      ->GetUnlockedFramesCountForTesting();
 }
 
-void BlobURLStoreInterceptor::Register(
-    mojo::PendingRemote<blink::mojom::Blob> blob,
-    const GURL& url,
-    RegisterCallback callback) {
-  GetForwardingInterface()->Register(std::move(blob), target_url_,
-                                     std::move(callback));
+size_t GetLockedCompositorFrameCount() {
+  return viz::FrameEvictionManager::GetInstance()
+      ->GetLockedFramesCountForTesting();
 }
 
-BlobURLStoreInterceptor::BlobURLStoreInterceptor(GURL target_url)
-    : target_url_(target_url) {}
-BlobURLStoreInterceptor::~BlobURLStoreInterceptor() = default;
+void PurgeUnlockedCompositorFrames() {
+  viz::FrameEvictionManager::GetInstance()->PurgeAllUnlockedFrames();
+}
 
 namespace {
 
@@ -4655,6 +4866,7 @@ WebContents* CreateAndLoadWebContentsObserver::Wait() {
         << "Unexpected WebContents creation";
     // If the expected number of `WebContents` were created; finish waiting.
     if (filtered_web_contents.size() >= num_expected_contents_) {
+      creation_subscription_ = base::CallbackListSubscription();
       return filtered_web_contents[0];
     }
     // If insufficient `WebContents` were created, wait for another to be
@@ -4747,7 +4959,7 @@ void SpeculativeRenderFrameHostObserver::RenderFrameCreated(
   NavigationRequest* request =
       host_impl->frame_tree_node()->navigation_request();
   if (host_impl->lifecycle_state() ==
-          RenderFrameHostImpl::LifecycleStateImpl::kSpeculative &&
+          RenderFrameHostLifecycleStateImpl::kSpeculative &&
       IsRequestCompatibleWithSpeculativeRFH(request) &&
       request->GetURL() == url_) {
     run_loop_.Quit();
@@ -4825,6 +5037,7 @@ void SetCapturedSurfaceControllerFactoryForTesting(
 
 std::optional<int> GetDOMNodeId(RenderFrameHost& rfh,
                                 std::string_view query_selector) {
+  CHECK(static_cast<RenderFrameHostImpl&>(rfh).is_local_root());
   ScopedTestDevToolsProtocolClient devtools_client(rfh);
 
   // Get the document node.
@@ -4836,24 +5049,20 @@ std::optional<int> GetDOMNodeId(RenderFrameHost& rfh,
   CHECK(document_id.has_value());
 
   // Find a node matching the selector in the document.
-  auto params = base::DictValue()
-                    .Set("nodeId", document_id.value())
-                    .Set("selector", query_selector);
-  result =
-      devtools_client.SendCommandSync("DOM.querySelector", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.querySelector", base::DictValue()
+                               .Set("nodeId", document_id.value())
+                               .Set("selector", query_selector));
   CHECK(result);
 
   // QuerySelector returns a node_id: 0 when the selector isn't matched.
-  std::optional<int> node_id = result->FindInt("nodeId");
-  if (!node_id || node_id.value() == 0) {
-    return std::nullopt;
-  }
+  ASSIGN_OR_RETURN(int node_id,
+                   result->FindInt("nodeId").and_then(FilterZeroes));
 
   // Extract the backendNodeId from the matched node. backendNodeId corresponds
   // to the Blink DOMNodeId
-  params = base::DictValue().Set("nodeId", node_id.value());
-  result =
-      devtools_client.SendCommandSync("DOM.describeNode", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.describeNode", base::DictValue().Set("nodeId", node_id));
   CHECK(result);
 
   std::optional<int> dom_node_id =
@@ -4863,11 +5072,12 @@ std::optional<int> GetDOMNodeId(RenderFrameHost& rfh,
   return dom_node_id;
 }
 
-std::optional<int> GetDOMNodeIdFromSubframe(
-    content::RenderFrameHost& rfh,
+std::optional<int> GetDOMNodeIdFromLocalSubframe(
+    content::RenderFrameHost& parent_rfh,
     std::string_view subframe_query_selector,
     std::string_view query_selector) {
-  content::ScopedTestDevToolsProtocolClient devtools_client(rfh);
+  CHECK(static_cast<RenderFrameHostImpl&>(parent_rfh).is_local_root());
+  content::ScopedTestDevToolsProtocolClient devtools_client(parent_rfh);
 
   // Get the main document node.
   const base::DictValue* result =
@@ -4877,33 +5087,26 @@ std::optional<int> GetDOMNodeIdFromSubframe(
   CHECK(document_id.has_value());
 
   // Find the <iframe> element node in the main document.
-  auto params = base::DictValue()
-                    .Set("nodeId", document_id.value())
-                    .Set("selector", subframe_query_selector);
-  result =
-      devtools_client.SendCommandSync("DOM.querySelector", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.querySelector", base::DictValue()
+                               .Set("nodeId", document_id.value())
+                               .Set("selector", subframe_query_selector));
   CHECK(result);
-  std::optional<int> iframe_node_id = result->FindInt("nodeId");
-  if (!iframe_node_id || iframe_node_id.value() == 0) {
-    return std::nullopt;
-  }
+  ASSIGN_OR_RETURN(int iframe_node_id,
+                   result->FindInt("nodeId").and_then(FilterZeroes));
 
   // Get contentDocument of iframe.
-  params = base::DictValue().Set("nodeId", iframe_node_id.value());
-  result =
-      devtools_client.SendCommandSync("DOM.describeNode", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.describeNode", base::DictValue().Set("nodeId", iframe_node_id));
   CHECK(result);
-  std::optional<int> content_doc_backend_node_id =
-      result->FindIntByDottedPath("node.contentDocument.backendNodeId");
-  if (!content_doc_backend_node_id) {
-    return std::nullopt;
-  }
+  ASSIGN_OR_RETURN(
+      int content_doc_backend_node_id,
+      result->FindIntByDottedPath("node.contentDocument.backendNodeId"));
 
   // Resolve that backendNodeId to get a Runtime objectId for the document.
-  params = base::DictValue().Set("backendNodeId",
-                                 content_doc_backend_node_id.value());
-  result =
-      devtools_client.SendCommandSync("DOM.resolveNode", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.resolveNode",
+      base::DictValue().Set("backendNodeId", content_doc_backend_node_id));
   CHECK(result);
   const std::string* content_doc_object_id =
       result->FindStringByDottedPath("object.objectId");
@@ -4912,30 +5115,24 @@ std::optional<int> GetDOMNodeIdFromSubframe(
   }
 
   // Request the DOM nodeId for the iframe's document from its objectId.
-  params = base::DictValue().Set("objectId", *content_doc_object_id);
-  result =
-      devtools_client.SendCommandSync("DOM.requestNode", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.requestNode",
+      base::DictValue().Set("objectId", *content_doc_object_id));
   CHECK(result);
-  std::optional<int> content_doc_node_id = result->FindInt("nodeId");
-  if (!content_doc_node_id || content_doc_node_id.value() == 0) {
-    return std::nullopt;
-  }
+  ASSIGN_OR_RETURN(int content_doc_node_id,
+                   result->FindInt("nodeId").and_then(FilterZeroes));
 
   // Query for the target element within the iframe's document.
-  params = base::DictValue()
-               .Set("nodeId", content_doc_node_id.value())
-               .Set("selector", query_selector);
-  result =
-      devtools_client.SendCommandSync("DOM.querySelector", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.querySelector", base::DictValue()
+                               .Set("nodeId", content_doc_node_id)
+                               .Set("selector", query_selector));
   CHECK(result);
-  std::optional<int> final_node_id = result->FindInt("nodeId");
-  if (!final_node_id || final_node_id.value() == 0) {
-    return std::nullopt;
-  }
+  ASSIGN_OR_RETURN(int final_node_id,
+                   result->FindInt("nodeId").and_then(FilterZeroes));
 
-  params = base::DictValue().Set("nodeId", final_node_id.value());
-  result =
-      devtools_client.SendCommandSync("DOM.describeNode", std::move(params));
+  result = devtools_client.SendCommandSync(
+      "DOM.describeNode", base::DictValue().Set("nodeId", final_node_id));
   CHECK(result);
   std::optional<int> dom_node_id =
       result->FindIntByDottedPath("node.backendNodeId");
@@ -4999,181 +5196,6 @@ std::vector<RenderWidgetHost*> GetPopupWidgets(WebContents* web_contents) {
   return popup_widgets;
 }
 
-CreateNewPopupWidgetInterceptor::CreateNewPopupWidgetInterceptor(
-    RenderFrameHost* rfh,
-    base::OnceCallback<void(RenderWidgetHost*)> did_create_callback)
-    : swapped_impl_(static_cast<RenderFrameHostImpl*>(rfh)
-                        ->local_frame_host_receiver_for_testing(),
-                    this),
-      did_create_callback_(std::move(did_create_callback)) {}
-
-CreateNewPopupWidgetInterceptor::~CreateNewPopupWidgetInterceptor() = default;
-
-void CreateNewPopupWidgetInterceptor::CreateNewPopupWidget(
-    mojo::PendingAssociatedReceiver<blink::mojom::PopupWidgetHost>
-        blink_popup_widget_host,
-    mojo::PendingAssociatedReceiver<blink::mojom::WidgetHost> blink_widget_host,
-    mojo::PendingAssociatedRemote<blink::mojom::Widget> blink_widget) {
-  class PopupWidgetCreationObserver : public RenderWidgetHostFactory {
-   public:
-    PopupWidgetCreationObserver() { RegisterFactory(this); }
-
-    ~PopupWidgetCreationObserver() override { UnregisterFactory(); }
-
-    // RenderWidgetHostFactory overrides:
-    RenderWidgetHostImpl* CreateSelfOwnedRenderWidgetHost(
-        FrameTree* frame_tree,
-        RenderWidgetHostDelegate* delegate,
-        base::SafeRef<SiteInstanceGroup> site_instance_group,
-        int32_t routing_id,
-        bool hidden) override {
-      CHECK(!last_created_widget_);
-      last_created_widget_ =
-          RenderWidgetHostFactory::CreateSelfOwnedRenderWidgetHost(
-              frame_tree, delegate, std::move(site_instance_group), routing_id,
-              hidden);
-      return last_created_widget_;
-    }
-
-    RenderWidgetHostImpl* TakeLastCreatedWidget() {
-      return std::exchange(last_created_widget_, nullptr);
-    }
-
-   private:
-    raw_ptr<RenderWidgetHostImpl> last_created_widget_;
-  };
-
-  PopupWidgetCreationObserver creation_observer;
-
-  GetForwardingInterface()->CreateNewPopupWidget(
-      std::move(blink_popup_widget_host), std::move(blink_widget_host),
-      std::move(blink_widget));
-
-  if (!did_create_callback_) {
-    return;
-  }
-
-  if (auto* widget = creation_observer.TakeLastCreatedWidget(); widget) {
-    std::move(did_create_callback_).Run(widget);
-  }
-}
-
-blink::mojom::LocalFrameHost*
-CreateNewPopupWidgetInterceptor::GetForwardingInterface() {
-  return swapped_impl_.old_impl();
-}
-
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
-ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::ShowPopupMenuInterceptor(
-    RenderFrameHost* rfh,
-    base::OnceCallback<void(const gfx::Rect&)> did_show_popup_menu_callback)
-    : swapped_impl_(static_cast<RenderFrameHostImpl*>(rfh)
-                        ->local_frame_host_receiver_for_testing(),
-                    this),
-      did_show_popup_menu_callback_(std::move(did_show_popup_menu_callback)) {}
-
-ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::~ShowPopupMenuInterceptor() =
-    default;
-
-void ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::ShowPopupMenu(
-    mojo::PendingRemote<blink::mojom::PopupMenuClient> popup_client,
-    const gfx::Rect& bounds,
-    double font_size,
-    int32_t selected_item,
-    std::vector<blink::mojom::MenuItemPtr> menu_items,
-    bool right_aligned,
-    bool allow_multiple_selection) {
-  if (did_show_popup_menu_callback_) {
-    std::move(did_show_popup_menu_callback_).Run(bounds);
-    mojo::Remote<blink::mojom::PopupMenuClient>(std::move(popup_client))
-        ->DidCancel();
-    return;
-  }
-
-  GetForwardingInterface()->ShowPopupMenu(
-      std::move(popup_client), bounds, font_size, selected_item,
-      std::move(menu_items), right_aligned, allow_multiple_selection);
-}
-
-blink::mojom::LocalFrameHost*
-ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::GetForwardingInterface() {
-  return swapped_impl_.old_impl();
-}
-#endif
-
-ShowPopupWidgetWaiter::ShowPopupWidgetWaiter(WebContents* web_contents,
-                                             RenderFrameHost* frame_host)
-    : create_new_popup_widget_interceptor_(
-          static_cast<RenderFrameHostImpl*>(frame_host),
-          base::BindOnce(&ShowPopupWidgetWaiter::DidCreatePopupWidget,
-                         base::Unretained(this))),
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
-      show_popup_menu_interceptor_(
-          frame_host,
-          base::BindOnce(&ShowPopupWidgetWaiter::DidShowPopupMenu,
-                         base::Unretained(this))),
-#endif
-
-      frame_host_(frame_host) {
-}
-
-ShowPopupWidgetWaiter::~ShowPopupWidgetWaiter() {
-  if (auto* rwhi = RenderWidgetHostImpl::FromID(process_id_, routing_id_)) {
-    std::ignore =
-        rwhi->popup_widget_host_receiver_for_testing().SwapImplForTesting(rwhi);
-  }
-}
-
-void ShowPopupWidgetWaiter::Wait() {
-  run_loop_.Run();
-}
-
-blink::mojom::PopupWidgetHost* ShowPopupWidgetWaiter::GetForwardingInterface() {
-  DCHECK_NE(IPC::mojom::kRoutingIdNone, routing_id_);
-  return RenderWidgetHostImpl::FromID(process_id_, routing_id_);
-}
-
-void ShowPopupWidgetWaiter::ShowPopup(const gfx::Rect& initial_rect,
-                                      const gfx::Rect& initial_anchor_rect,
-                                      ShowPopupCallback callback) {
-  GetForwardingInterface()->ShowPopup(initial_rect, initial_anchor_rect,
-                                      std::move(callback));
-  initial_rect_ = initial_rect;
-  run_loop_.Quit();
-}
-
-void ShowPopupWidgetWaiter::DidCreatePopupWidget(
-    RenderWidgetHost* render_widget_host) {
-  process_id_ = render_widget_host->GetProcess()->GetDeprecatedID();
-  routing_id_ = render_widget_host->GetRoutingID();
-  // Swapped back in destructor from process_id_ and routing_id_ lookup.
-  std::ignore = static_cast<RenderWidgetHostImpl*>(render_widget_host)
-                    ->popup_widget_host_receiver_for_testing()
-                    .SwapImplForTesting(this);
-}
-
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
-void ShowPopupWidgetWaiter::DidShowPopupMenu(const gfx::Rect& bounds) {
-  initial_rect_ = bounds;
-  run_loop_.Quit();
-}
-#endif
-
-RequestCloseWidgetInterceptor::RequestCloseWidgetInterceptor(
-    RenderWidgetHost* render_widget_host)
-    : swapped_impl_(static_cast<RenderWidgetHostImpl*>(render_widget_host)
-                        ->popup_widget_host_receiver_for_testing(),
-                    this) {}
-
-RequestCloseWidgetInterceptor::~RequestCloseWidgetInterceptor() = default;
-
-blink::mojom::PopupWidgetHost*
-RequestCloseWidgetInterceptor::GetForwardingInterface() {
-  return swapped_impl_.old_impl();
-}
-
-void RequestCloseWidgetInterceptor::RequestClosePopup() {}
-
 void SimulateCharTyped(WebContents* web_contents, char16_t character) {
   ui::DomKey dom_key;
   ui::DomCode dom_code;
@@ -5217,6 +5239,13 @@ void SimulateCharTyped(WebContents* web_contents, char16_t character) {
       process, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
   process->Shutdown(content::RESULT_CODE_KILLED);
   return watcher.Wait();
+}
+
+void SimulateDragStartForTesting(RenderFrameHost* source_rfh,
+                                 DropData* drop_data) {
+  auto* web_contents = static_cast<WebContentsImpl*>(
+      WebContents::FromRenderFrameHost(source_rfh));
+  web_contents->OnStartDragging(drop_data, source_rfh->GetGlobalFrameToken());
 }
 
 }  // namespace content

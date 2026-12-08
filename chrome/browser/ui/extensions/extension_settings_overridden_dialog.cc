@@ -9,14 +9,22 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/time/time.h"
+#include "base/types/to_address.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/extensions/extensions_overrides/simple_overrides.h"
+#include "chrome/browser/ui/extensions/search_override_stack.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/hats/survey_config.h"
+#include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
 #include "components/pref_registry/pref_registry_syncable.h"
+#include "components/version_info/channel.h"
+#include "components/version_info/version_info.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar.h"
@@ -26,6 +34,8 @@
 #include "extensions/browser/management_policy.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_features.h"
+#include "services/metrics/public/cpp/metrics_utils.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
 
 namespace {
 
@@ -53,19 +63,21 @@ ShownExtensionSet* GetShownExtensionSet(Profile& profile,
 
 void MarkShownFor(Profile& profile, const ExtensionId& id) {
   ShownExtensionSet* shown_set = GetShownExtensionSet(profile, true);
-  DCHECK(shown_set);
+  CHECK(shown_set, base::NotFatalUntil::M162);
   bool inserted = shown_set->shown_ids.insert(id).second;
-  DCHECK(inserted);
+  CHECK(inserted, base::NotFatalUntil::M162);
 }
 
 }  // namespace
 
 ExtensionSettingsOverriddenDialog::Params::Params(
     extensions::ExtensionId controlling_extension_id,
+    std::string extension_name,
     const char* extension_acknowledged_preference_name,
     const char* dialog_result_histogram_name,
     ShowParams show_params)
     : controlling_extension_id(std::move(controlling_extension_id)),
+      extension_name(std::move(extension_name)),
       extension_acknowledged_preference_name(
           extension_acknowledged_preference_name),
       dialog_result_histogram_name(dialog_result_histogram_name),
@@ -78,7 +90,7 @@ ExtensionSettingsOverriddenDialog::ExtensionSettingsOverriddenDialog(
     Params params,
     Profile& profile)
     : params_(std::move(params)), profile_(profile) {
-  DCHECK(!params_.controlling_extension_id.empty());
+  CHECK(!params_.controlling_extension_id.empty(), base::NotFatalUntil::M162);
 }
 
 ExtensionSettingsOverriddenDialog::~ExtensionSettingsOverriddenDialog() =
@@ -162,7 +174,7 @@ bool ExtensionSettingsOverriddenDialog::ShouldShow() {
       extensions::ExtensionRegistry::Get(base::to_address(profile_))
           ->enabled_extensions()
           .GetByID(params_.controlling_extension_id);
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M162);
 
   // Don't display the dialog for force-installed extensions that can't be
   // disabled.
@@ -185,31 +197,43 @@ bool ExtensionSettingsOverriddenDialog::ShouldShow() {
 
 SettingsOverriddenDialogController::ShowParams
 ExtensionSettingsOverriddenDialog::GetShowParams() {
-  DCHECK(ShouldShow());
+  CHECK(ShouldShow(), base::NotFatalUntil::M162);
 
   const extensions::Extension* extension =
       extensions::ExtensionRegistry::Get(base::to_address(profile_))
           ->enabled_extensions()
           .GetByID(params_.controlling_extension_id);
 
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M162);
 
   return params_.content;
 }
 
-void ExtensionSettingsOverriddenDialog::OnDialogShown() {
-  DCHECK(ShouldShow());
+void ExtensionSettingsOverriddenDialog::OnDialogWillBeShown() {
+  CHECK(ShouldShow(), base::NotFatalUntil::M162);
+  show_time_ = base::TimeTicks::Now();
 
-  MarkShownFor(*profile_, params_.controlling_extension_id);
+  if (!params_.unlimited_shows) {
+    MarkShownFor(*profile_, params_.controlling_extension_id);
+  }
+  // Extension state lives on the original profile; so does the dedupe.
+  if (params_.search_override_stack) {
+    extensions::RecordSearchOverrideStackMetricsOnce(
+        *profile_->GetOriginalProfile(), params_.controlling_extension_id,
+        *params_.search_override_stack);
+  }
 }
 
 void ExtensionSettingsOverriddenDialog::HandleDialogResult(
     DialogResult result) {
-  DCHECK(!params_.controlling_extension_id.empty());
-  DCHECK(!HasAcknowledgedExtension(
-      *profile_, params_.controlling_extension_id,
-      params_.extension_acknowledged_preference_name));
-  DCHECK(HasShownFor(*profile_, params_.controlling_extension_id));
+  CHECK(!params_.controlling_extension_id.empty(), base::NotFatalUntil::M162);
+  CHECK(
+      !HasAcknowledgedExtension(*profile_, params_.controlling_extension_id,
+                                params_.extension_acknowledged_preference_name),
+      base::NotFatalUntil::M162);
+  CHECK(params_.unlimited_shows ||
+            HasShownFor(*profile_, params_.controlling_extension_id),
+        base::NotFatalUntil::M162);
 
   // It's possible the extension was removed or disabled while the dialog was
   // being displayed. If this is the case, bail early.
@@ -233,6 +257,10 @@ void ExtensionSettingsOverriddenDialog::HandleDialogResult(
   }
 
   base::UmaHistogramEnumeration(params_.dialog_result_histogram_name, result);
+  if (params_.search_override_stack) {
+    extensions::RecordSearchOverrideStackDialogResult(
+        *params_.search_override_stack, result);
+  }
 
   if (dialog_result_callback_) {
     CHECK(base::FeatureList::IsEnabled(
@@ -240,16 +268,60 @@ void ExtensionSettingsOverriddenDialog::HandleDialogResult(
     std::move(dialog_result_callback_).Run(result);
   }
 
-  if (base::FeatureList::IsEnabled(
-          features::kHappinessTrackingSurveysForDesktopSEHijacking) &&
-      !base::FeatureList::IsEnabled(
-          extensions_features::kSearchEngineExplicitChoiceDialog)) {
-    HatsService* hats_service = HatsServiceFactory::GetForProfile(
-        base::to_address(profile_), /*create_if_necessary=*/true);
-    if (hats_service) {
-      hats_service->LaunchDelayedSurvey(kHatsSurveyTriggerSEHijacking, 5000);
-    }
+  if (params_.hats_survey_trigger) {
+    base::TimeDelta duration = show_time_.is_null()
+                                   ? base::TimeDelta()
+                                   : base::TimeTicks::Now() - show_time_;
+    MaybeShowHatsSurvey(
+        base::to_address(profile_), *params_.hats_survey_trigger, result,
+        duration, params_.extension_name, params_.controlling_extension_id);
   }
+}
+
+// static
+void ExtensionSettingsOverriddenDialog::MaybeShowHatsSurvey(
+    Profile* profile,
+    const std::string& survey_trigger,
+    DialogResult result,
+    base::TimeDelta duration,
+    const std::string& extension_name,
+    const std::string& extension_id) {
+  HatsService* hats_service =
+      HatsServiceFactory::GetForProfile(profile, /*create_if_necessary=*/true);
+  if (!hats_service) {
+    return;
+  }
+
+  SurveyStringData data_map;
+  data_map[kHatsPsdChannel] =
+      std::string(version_info::GetChannelString(chrome::GetChannel()));
+
+  std::string user_choice;
+  switch (result) {
+    case DialogResult::kChangeSettingsBack:
+      user_choice = kHatsUserChoicePreviousProvider;
+      break;
+    case DialogResult::kKeepNewSettings:
+      user_choice = kHatsUserChoiceNewProvider;
+      break;
+    case DialogResult::kDialogDismissed:
+      user_choice = kHatsUserChoiceDismissed;
+      break;
+    case DialogResult::kDialogClosedWithoutUserAction:
+      user_choice = kHatsUserChoiceClosedWithoutUserAction;
+      break;
+    default:
+      NOTREACHED();
+  }
+  data_map[kHatsPsdUserChoice] = user_choice;
+
+  data_map[kHatsPsdTimeDialogVisible] = base::NumberToString(
+      ukm::GetExponentialBucketMinForUserTiming(duration.InSeconds()));
+  data_map[kHatsPsdNewExtensionName] = extension_name;
+  data_map[kHatsPsdNewExtensionId] = extension_id;
+
+  hats_service->LaunchDelayedSurvey(survey_trigger, /*timeout_ms=*/5000, {},
+                                    data_map);
 }
 
 void ExtensionSettingsOverriddenDialog::SetDialogResultCallback(

@@ -24,6 +24,7 @@
 #include "chrome/browser/webauthn/password_credential_fetcher.h"
 #include "chrome/browser/webauthn/password_credential_ui_controller.h"
 #include "chrome/browser/webauthn/ui_readiness_barrier.h"
+#include "components/signin/public/base/signin_buildflags.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
 #include "content/public/browser/authenticator_request_client_delegate.h"
 #include "content/public/browser/global_routing_id.h"
@@ -31,7 +32,6 @@
 #include "device/fido/cable/v2_constants.h"
 #include "device/fido/discoverable_credential_metadata.h"
 #include "device/fido/fido_request_handler_base.h"
-#include "device/fido/public/cable_discovery_data.h"
 #include "device/fido/public/fido_transport_protocol.h"
 #include "device/fido/public/fido_types.h"
 #include "third_party/blink/public/mojom/credentialmanagement/credential_type_flags.mojom.h"
@@ -88,11 +88,6 @@ class ChromeAuthenticatorRequestDelegate
     // Called when the UI dialog is shown.
     virtual void UIShown(ChromeAuthenticatorRequestDelegate* delegate) {}
 
-    virtual void CableV2ExtensionSeen(
-        base::span<const uint8_t> server_link_data) {}
-
-    virtual void ConfiguringCable(device::FidoRequestType request_type) {}
-
     virtual void AccountSelectorShown(
         const std::vector<device::AuthenticatorGetAssertionResponse>&
             responses) {}
@@ -103,6 +98,47 @@ class ChromeAuthenticatorRequestDelegate
     // Called right before `start_over_callback_` is invoked.
     virtual void PreStartOver() {}
   };
+
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(HybridPasskeyOutcome)
+  enum class HybridPasskeyOutcome {
+    kSuccess = 0,
+    kCancelledAfterBleAdvertReceived = 1,
+    kCancelledAfterPhoneConnected = 2,
+    kCancelledWhileWaitingForPhone = 3,
+    kFailedAfterBleAdvertReceived = 4,
+    kFailedAfterPhoneConnected = 5,
+    kFailedWhileWaitingForPhone = 6,
+    kCancelledOrNoPasskeysOnPhone = 7,
+    kHybridTransportError = 8,
+    kFailedTimeout = 9,
+    kOtherAuthenticatorUsed = 10,
+    kMaxValue = kOtherAuthenticatorUsed,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/enums.xml:WebAuthenticationHybridPasskeyOutcome)
+
+  enum class HybridPasskeySessionStage {
+    kBLEAdvertReceived,
+    kPhoneConnected,
+    kPhoneReady,
+  };
+
+  // Whether a hybrid passkey QR code scan was detected during an attempt in
+  // which a QR code was shown, either inline in the Autofill dropdown or in the
+  // WebAuthn modal. Chrome cannot attribute a scan to a particular surface,
+  // because the dropdown and the WebAuthn modal render the same QR code, and a
+  // scan is only observed indirectly, through the phone's BLE advert.
+  //
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(HybridPasskeyEngagement)
+  enum class HybridPasskeyEngagement {
+    kScanDetected = 0,
+    kNoScanDetected = 1,
+    kMaxValue = kNoScanDetected,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/enums.xml:WebAuthenticationHybridPasskeyEngagement)
 
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
   // The |render_frame_host| must outlive this instance.
@@ -137,6 +173,7 @@ class ChromeAuthenticatorRequestDelegate
   // content::AuthenticatorRequestClientDelegate:
   void SetRelyingPartyId(const std::string& rp_id) override;
   void SetUIPresentation(UIPresentation ui_presentation) override;
+  void SetAmbientChipOnly(bool ambient_chip_only) override;
   bool DoesBlockRequestOnFailure(InterestingFailureReason reason) override;
   void RegisterActionCallbacks(
       base::OnceClosure cancel_callback,
@@ -153,6 +190,9 @@ class ChromeAuthenticatorRequestDelegate
   void OnTransactionSuccessful(RequestSource request_source,
                                device::FidoRequestType,
                                device::AuthenticatorType) override;
+  void OnTransactionFailed(
+      std::optional<device::AuthenticatorType> authenticator_type,
+      InterestingFailureReason reason) override;
   void ConfigureDiscoveries(
       const url::Origin& origin,
       const std::string& rp_id,
@@ -160,8 +200,8 @@ class ChromeAuthenticatorRequestDelegate
       device::FidoRequestType request_type,
       std::optional<device::ResidentKeyRequirement> resident_key_requirement,
       device::UserVerificationRequirement user_verification_requirement,
+      bool cmtg_key_requested,
       std::optional<std::string_view> user_name,
-      base::span<const device::CableDiscoveryData> pairings_from_extension,
       bool is_enclave_authenticator_available,
       device::FidoDiscoveryFactory* discovery_factory) override;
   void SetHints(const Hints& hints) override;
@@ -174,10 +214,6 @@ class ChromeAuthenticatorRequestDelegate
                                  credential_list) override;
   void SetUserEntityForMakeCredentialRequest(
       const device::PublicKeyCredentialUserEntity& user_entity) override;
-  void ProvideChallengeUrl(
-      const GURL& url,
-      base::OnceCallback<void(std::optional<base::span<const uint8_t>>)>
-          callback) override;
 
   // device::FidoRequestHandlerBase::Observer:
   void StartObserving(device::FidoRequestHandlerBase* request_handler) override;
@@ -203,6 +239,7 @@ class ChromeAuthenticatorRequestDelegate
   // AuthenticatorRequestDialogModel::Observer:
   void OnStartOver() override;
   void OnModelDestroyed(AuthenticatorRequestDialogModel* model) override;
+  void OnStepTransition() override;
   void OnCancelRequest() override;
 
   // UiReadinessBarrier::Delegate:
@@ -222,6 +259,14 @@ class ChromeAuthenticatorRequestDelegate
       std::unique_ptr<PasswordCredentialUIController> controller);
   void SetPasswordFetcherForTesting(
       std::unique_ptr<PasswordCredentialFetcher> fetcher);
+
+  // Called when the inline hybrid passkey QR code suggestion is shown in the
+  // Autofill dropdown. May be called repeatedly within one attempt.
+  void OnHybridPasskeyQrCodeShownInAutofill();
+
+  void OnCableEventForTesting(device::cablev2::Event event) {
+    OnCableEvent(event);
+  }
 
   // GetRenderFrameHost returns a pointer to the RenderFrameHost that was given
   // to the constructor.
@@ -291,7 +336,7 @@ class ChromeAuthenticatorRequestDelegate
   static bool ShouldCreateInICloudKeychain(
       RequestSource request_source,
       bool is_active_profile_authenticator_user,
-      bool has_icloud_drive_enabled,
+      bool is_icloud_keychain_configured,
       bool request_is_for_google_com,
       std::optional<bool> preference);
 
@@ -316,8 +361,7 @@ class ChromeAuthenticatorRequestDelegate
 
   const content::GlobalRenderFrameHostId render_frame_host_id_;
   const scoped_refptr<AuthenticatorRequestDialogModel> dialog_model_;
-  const std::unique_ptr<AuthenticatorRequestDialogController>
-      dialog_controller_;
+  std::unique_ptr<AuthenticatorRequestDialogController> dialog_controller_;
   base::OnceClosure cancel_callback_;
   base::OnceClosure immediate_not_found_callback_;
   base::RepeatingClosure start_over_callback_;
@@ -350,6 +394,53 @@ class ChromeAuthenticatorRequestDelegate
   std::unique_ptr<PasswordCredentialFetcher> password_fetcher_;
 
   std::unique_ptr<UiReadinessBarrier> barrier_;
+
+  enum class HybridPasskeyTerminationReason {
+    kUserCancelled,
+    kOtherFailure,
+  };
+
+  // Updates `hybrid_passkey_stage_` as caBLEv2 connection events arrive.
+  void SetHybridPasskeyStageFromCableEvent(device::cablev2::Event event);
+
+  // If a hybrid session stage was reached (`hybrid_passkey_stage_` is set),
+  // records `WebAuthentication.Hybrid.Outcome` for WebAuthn requests and, on
+  // DICE builds, `Signin.HybridPasskey.Outcome` for Chrome sign-in requests.
+  // Then resets `hybrid_passkey_stage_` so only one outcome is emitted per
+  // attempt.
+  //
+  // This overload is used when the request ends without a response from the
+  // phone (desktop UI cancellation or teardown).
+  void MaybeRecordHybridPasskeyOutcome(
+      HybridPasskeyTerminationReason termination_reason);
+  void MaybeRecordHybridPasskeyOutcome(HybridPasskeyOutcome outcome);
+  // Maps a failure `reason` to an outcome. Only called for failures from the
+  // phone or not attributable to any authenticator (e.g. a timeout). Results
+  // from other authenticators (e.g. a security key tapped after scanning the QR
+  // code) are recorded as `kOtherAuthenticatorUsed` instead.
+  void MaybeRecordHybridPasskeyOutcome(InterestingFailureReason reason);
+
+  // The source of the current request, set in `ConfigureDiscoveries`.
+  std::optional<RequestSource> request_source_;
+  std::optional<HybridPasskeySessionStage> hybrid_passkey_stage_;
+
+  // Records `Signin.HybridPasskey.InlineQrEngagement` if this is a Chrome
+  // sign-in request and the inline QR code was shown, and
+  // `WebAuthentication.Hybrid.QrEngagement` if this is a WebAuthn request and
+  // the modal QR code was shown. Then clears the per-attempt state so that at
+  // most one sample of each is emitted per attempt.
+  void MaybeRecordHybridPasskeyEngagement();
+
+  bool is_chrome_signin_request_ = false;
+  // Whether the inline QR code was shown in the Autofill dropdown.
+  bool hybrid_passkey_qr_shown_ = false;
+  // Whether the QR code was shown in the WebAuthn modal.
+  bool hybrid_passkey_modal_qr_shown_ = false;
+
+  // Tracked separately from `hybrid_passkey_stage_` because that field is reset
+  // when an outcome is recorded, which may happen before the engagement sample
+  // is emitted.
+  bool hybrid_passkey_scanned_ = false;
 
   base::WeakPtrFactory<ChromeAuthenticatorRequestDelegate> weak_ptr_factory_{
       this};

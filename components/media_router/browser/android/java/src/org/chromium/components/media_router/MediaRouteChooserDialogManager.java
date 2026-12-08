@@ -43,13 +43,7 @@ public class MediaRouteChooserDialogManager extends BaseMediaRouteDialogManager 
         private boolean mIsSinkSelected;
 
         public Fragment() {
-            mHandler.post(
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            Fragment.this.dismiss();
-                        }
-                    });
+            mHandler.post(Fragment.this::dismiss);
         }
 
         public Fragment(BaseMediaRouteDialogManager manager) {
@@ -93,7 +87,7 @@ public class MediaRouteChooserDialogManager extends BaseMediaRouteDialogManager 
             public void onCreate(@Nullable Bundle savedInstanceState) {
                 super.onCreate(savedInstanceState);
 
-                ListView listView = (ListView) findViewById(R.id.mr_chooser_list);
+                ListView listView = findViewById(R.id.mr_chooser_list);
                 if (listView != null) {
                     listView.setOnItemClickListener(Fragment.this::onItemClick);
                     recordSinkCountWithDelay();
@@ -106,14 +100,11 @@ public class MediaRouteChooserDialogManager extends BaseMediaRouteDialogManager 
             private void recordSinkCountWithDelay() {
                 Handler handler = new Handler();
                 handler.postDelayed(
-                        new Runnable() {
-                            @Override
-                            public void run() {
-                                ListView listView = (ListView) findViewById(R.id.mr_chooser_list);
-                                if (listView != null) {
-                                    MediaRouteUmaRecorder.recordDeviceCountWithDelay(
-                                            listView.getCount());
-                                }
+                        () -> {
+                            ListView listView = findViewById(R.id.mr_chooser_list);
+                            if (listView != null) {
+                                MediaRouteUmaRecorder.recordDeviceCountWithDelay(
+                                        listView.getCount());
                             }
                         },
                         3000);

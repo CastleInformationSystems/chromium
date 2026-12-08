@@ -5,24 +5,19 @@
 #include "chrome/browser/ui/views/select_audio_output/select_audio_output_views.h"
 
 #include "base/functional/callback.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/extensions/extensions_container.h"
 #include "chrome/browser/ui/views/media_picker_utils.h"
 #include "chrome/browser/ui/views/select_audio_output/select_audio_output_dialog.h"
 #include "components/constrained_window/constrained_window_views.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
-#include "ui/views/widget/widget.h"
-#include "ui/views/widget/widget_delegate.h"
 #include "ui/views/window/dialog_delegate.h"
 
 void SelectAudioOutputPickerViews::Show(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     const content::SelectAudioOutputRequest& request,
     content::SelectAudioOutputCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   content::RenderFrameHost* const rfh =
       content::RenderFrameHost::FromID(request.render_frame_host_id());

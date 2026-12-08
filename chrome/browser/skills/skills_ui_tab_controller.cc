@@ -5,61 +5,41 @@
 #include "chrome/browser/skills/skills_ui_tab_controller.h"
 
 #include "chrome/browser/glic/host/glic.mojom.h"
+#include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/public/glic_passkeys.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/skills/skills_glic_mojom_util.h"
+#include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/skills/skills_ui_window_controller.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/webui/skills/skills_dialog_delegate.h"
 #include "chrome/browser/ui/webui/skills/skills_dialog_view.h"
 #include "chrome/browser/ui/webui/skills/skills_ui.h"
 #include "components/constrained_window/constrained_window_views.h"
+#include "components/skills/features.h"
 #include "components/skills/public/skill.h"
 #include "components/skills/public/skill.mojom.h"
 #include "components/skills/public/skills_metrics.h"
 #include "components/skills/public/skills_service.h"
 #include "components/sync/protocol/skill_specifics.pb.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/views/window/dialog_delegate.h"
-
-DEFINE_USER_DATA(skills::SkillsUiTabController);
+#include "url/gurl.h"
 
 namespace {
 
-constexpr base::TimeDelta kNotifyTimeoutSeconds = base::Seconds(60);
-constexpr base::TimeDelta kGlicPanelPollIntervalMilliseconds =
-    base::Milliseconds(60);
-
 using glic::mojom::SkillSource;
-
-glic::mojom::SkillPreviewPtr GetPreviewFromSkill(const skills::Skill& skill) {
-  auto skill_preview = glic::mojom::SkillPreview::New();
-  skill_preview->id = skill.id;
-  skill_preview->name = skill.name;
-  skill_preview->icon = skill.icon;
-
-  switch (skill.source) {
-    case sync_pb::SkillSource::SKILL_SOURCE_FIRST_PARTY:
-      skill_preview->source = SkillSource::kFirstParty;
-      break;
-    case sync_pb::SkillSource::SKILL_SOURCE_USER_CREATED:
-      skill_preview->source = SkillSource::kUserCreated;
-      break;
-    default:
-      skill_preview->source = SkillSource::kUnknown;
-  }
-  return skill_preview;
-}
 
 }  // namespace
 
 namespace skills {
 
 SkillsUiTabController::SkillsUiTabController(tabs::TabInterface& tab)
-    : SkillsUiTabControllerInterface(tab),
-      tab_(tab),
-      scoped_unowned_user_data_(tab.GetUnownedUserDataHost(), *this) {
+    : SkillsUiTabControllerInterface(tab), tab_(tab) {
   will_detach_subscription_ = tab.RegisterWillDetach(base::BindRepeating(
       &SkillsUiTabController::OnTabWillDetach, base::Unretained(this)));
 }
@@ -84,7 +64,8 @@ void SkillsUiTabController::OnTabWillDetach(
 
 void SkillsUiTabController::ShowDialog(Skill skill,
                                        SkillsDialogEntryPoint entrypoint,
-                                       mojom::SkillsDialogType dialog_type) {
+                                       mojom::SkillsDialogType dialog_type,
+                                       std::unique_ptr<glic::Target> target) {
   if (dialog_widget_) {
     // Dialog is already open.
     return;
@@ -93,11 +74,16 @@ void SkillsUiTabController::ShowDialog(Skill skill,
   RecordSkillsDialogAction(SkillsDialogAction::kOpened, entrypoint,
                            /*is_edit_mode=*/IsEditMode(&skill));
   current_skill_ = skill;
+  target_ = std::move(target);
 
   content::WebContents* contents = tab_->GetContents();
   CHECK(contents);
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-  auto dialog_view = std::make_unique<skills::SkillsDialogView>(profile);
+  GURL dialog_url =
+      skills::AppendOpenStartTime(GURL(std::string(chrome::kChromeUISkillsURL) +
+                                       chrome::kChromeUISkillsDialogPath));
+  auto dialog_view =
+      std::make_unique<skills::SkillsDialogView>(profile, dialog_url);
 
   dialog_delegate_ = std::make_unique<views::DialogDelegate>();
   dialog_delegate_->SetShowCloseButton(false);
@@ -146,6 +132,10 @@ void SkillsUiTabController::CloseDialog() {
   dialog_widget_->Close();
 }
 
+BrowserWindowInterface* SkillsUiTabController::GetBrowserWindowInterface() {
+  return tab_->GetBrowserWindowInterface();
+}
+
 void SkillsUiTabController::OnWidgetDestroyed(views::Widget* widget) {
   if (dialog_widget_.get() != widget) {
     return;
@@ -159,7 +149,10 @@ void SkillsUiTabController::OnSkillSaved(const std::string& skill_id) {
     // Delegate the global toast action to the Window Controller.
     auto* window_controller = SkillsUiWindowController::From(window_interface);
     if (window_controller) {
-      window_controller->OnSkillSaved(skill_id);
+      bool hide_toast_button =
+          tab_->GetContents()->GetVisibleURL().spec().starts_with(
+              chrome::kChromeUISkillsURL);
+      window_controller->OnSkillSaved(skill_id, hide_toast_button);
     }
   }
 }
@@ -178,16 +171,115 @@ bool SkillsUiTabController::IsShowing() const {
   return dialog_widget_ != nullptr;
 }
 
-void SkillsUiTabController::InvokeSkill(std::string_view skill_id) {
-  if (pending_skill_id_.empty()) {
-    ShowGlicPanel();
+Profile* SkillsUiTabController::GetProfile() {
+  content::WebContents* contents = tab_->GetContents();
+  if (!contents) {
+    return nullptr;
+  }
+  return Profile::FromBrowserContext(contents->GetBrowserContext());
+}
+
+void SkillsUiTabController::InvokeSkill(std::string_view skill_id,
+                                        std::string_view skill_name,
+                                        std::string_view skill_icon,
+                                        bool auto_submit) {
+  if (!SkillsServiceFactory::IsSkillsEnabledForProfile(GetProfile())) {
+    return;
   }
 
-  pending_skill_id_ = skill_id;
+  last_invoked_skill_id_for_testing_ = skill_id;
 
-  glic_panel_open_time_ = base::TimeTicks::Now();
+  const skills::Skill* skill = nullptr;
+  if (!base::FeatureList::IsEnabled(features::kSkillsWebViewV2Enabled)) {
+    skill = GetSkill(skill_id);
 
-  NotifySkillToInvokeChangedWhenReady();
+    if (!skill) {
+      // TODO(https://crbug.com/475549806): provide user feedback.
+      RecordSkillsInvokeResult(SkillsInvokeResult::kSkillNotFound);
+      return;
+    }
+
+    RecordSkillsInvokeResult(SkillsInvokeResult::kSuccess);
+    switch (skill->source) {
+      case sync_pb::SkillSource::SKILL_SOURCE_FIRST_PARTY:
+        RecordSkillsInvokeAction(SkillsInvokeAction::kFirstParty);
+        break;
+      case sync_pb::SkillSource::SKILL_SOURCE_USER_CREATED:
+        RecordSkillsInvokeAction(SkillsInvokeAction::kUserCreated);
+        break;
+      case sync_pb::SkillSource::SKILL_SOURCE_DERIVED_FROM_FIRST_PARTY:
+        RecordSkillsInvokeAction(SkillsInvokeAction::kDerivedFromFirstParty);
+        break;
+      case sync_pb::SkillSource::SKILL_SOURCE_ENTERPRISE:
+        RecordSkillsInvokeAction(SkillsInvokeAction::kEnterprise);
+        break;
+      case sync_pb::SkillSource::SKILL_SOURCE_DERIVED_FROM_ENTERPRISE:
+        RecordSkillsInvokeAction(SkillsInvokeAction::kDerivedFromEnterprise);
+        break;
+      // This is an edge case. It occurs when there is an update that introduces
+      // a new SkillSource, but the user is using an older version of Chrome
+      // that isn't updated to support the new SkillSource.
+      case sync_pb::SkillSource::SKILL_SOURCE_UNKNOWN:
+        RecordSkillsInvokeAction(SkillsInvokeAction::kUnknown);
+        break;
+    }
+  }
+
+  if (auto* service = GetGlicService()) {
+    glic::GlicInvokeOptions options(
+        glic::Target(tab_.get(), glic::DefaultConversation()),
+        glic::mojom::InvocationSource::kSkills);
+    // For v2, the skill would not exist.
+    if (skill) {
+      options.prompts.push_back(skill->prompt);
+    }
+    // TODO(b/537830140): Remove this field entirely once we settled on the new
+    // struct and old web clients are updated.
+    options.skill_id = std::string(skill_id);
+
+    auto mojo_skills_payload = glic::mojom::SkillsPayload::New();
+    mojo_skills_payload->skill_id = std::string(skill_id);
+    // Pass in extra items for skills v2.
+    if (base::FeatureList::IsEnabled(features::kSkillsWebViewV2Enabled)) {
+      // We know these exist in V2, because they are mandatory in the page
+      // handler.
+      mojo_skills_payload->skill_name = std::string(skill_name);
+      mojo_skills_payload->skill_icon = std::string(skill_icon);
+    }
+    options.source_or_payload =
+        glic::mojom::InvocationPayload::NewSkillsPayload(
+            std::move(mojo_skills_payload));
+
+    if (!base::FeatureList::IsEnabled(features::kSkillsWebViewV2Enabled) &&
+        target_) {
+      // For v1, copy target. For v2, default to DefaultConversation.
+      options.target = std::move(*target_);
+    }
+    target_.reset();
+    if (auto_submit) {
+      service->InvokeWithAutoSubmit(
+          glic::InvokeWithAutoSubmitPasskeyProvider::GetPassKey(),
+          std::move(options));
+    } else {
+      service->Invoke(std::move(options));
+    }
+  }
+}
+
+void SkillsUiTabController::SendPrompt(std::string_view prompt) {
+  if (auto* service = GetGlicService()) {
+    glic::GlicInvokeOptions options(
+        glic::Target(tab_.get(), glic::DefaultConversation()),
+        glic::mojom::InvocationSource::kSkills);
+    options.prompts.emplace_back(prompt);
+    if (target_) {
+      options.target = std::move(*target_);
+      target_.reset();
+    }
+    service->InvokeWithAutoSubmit(
+        glic::InvokeWithAutoSubmitPasskeyProvider::GetPassKey(),
+        std::move(options));
+  }
 }
 
 glic::GlicKeyedService* SkillsUiTabController::GetGlicService() {
@@ -197,30 +289,6 @@ glic::GlicKeyedService* SkillsUiTabController::GetGlicService() {
   }
   return glic::GlicKeyedServiceFactory::GetGlicKeyedService(
       contents->GetBrowserContext());
-}
-
-void SkillsUiTabController::ShowGlicPanel() {
-  if (auto* service = GetGlicService()) {
-    service->ToggleUI(tab_->GetBrowserWindowInterface(),
-                      /*prevent_close=*/true,
-                      glic::mojom::InvocationSource::kSkills);
-  }
-}
-
-void SkillsUiTabController::NotifySkillToInvokeChangedWhenReady() {
-  if (IsClientReady()) {
-    NotifySkillToInvokeChanged();
-  } else if (base::TimeTicks::Now() - glic_panel_open_time_ >
-             kNotifyTimeoutSeconds) {
-    RecordSkillsInvokeResult(SkillsInvokeResult::kTimeout);
-    Reset();
-  } else if (!glic_panel_ready_timer_.IsRunning()) {
-    glic_panel_ready_timer_.Start(
-        FROM_HERE, kGlicPanelPollIntervalMilliseconds,
-        base::BindRepeating(
-            &SkillsUiTabController::NotifySkillToInvokeChangedWhenReady,
-            base::Unretained(this)));
-  }
 }
 
 const skills::Skill* SkillsUiTabController::GetSkill(
@@ -233,65 +301,6 @@ const skills::Skill* SkillsUiTabController::GetSkill(
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   auto* service = skills::SkillsServiceFactory::GetForProfile(profile);
   return service ? service->GetSkillById(skill_id) : nullptr;
-}
-
-void SkillsUiTabController::NotifySkillToInvokeChanged() {
-  std::string skill_id_to_invoke = pending_skill_id_;
-
-  Reset();
-  CHECK(!glic_panel_ready_timer_.IsRunning());
-
-  const skills::Skill* skill = GetSkill(skill_id_to_invoke);
-
-  if (!skill) {
-    // TODO(https://crbug.com/475549806): provide user feedback.
-    RecordSkillsInvokeResult(SkillsInvokeResult::kSkillNotFound);
-    return;
-  }
-
-  RecordSkillsInvokeResult(SkillsInvokeResult::kSuccess);
-  switch (skill->source) {
-    case sync_pb::SkillSource::SKILL_SOURCE_FIRST_PARTY:
-      RecordSkillsInvokeAction(SkillsInvokeAction::kFirstParty);
-      break;
-    case sync_pb::SkillSource::SKILL_SOURCE_USER_CREATED:
-      RecordSkillsInvokeAction(SkillsInvokeAction::kUserCreated);
-      break;
-    case sync_pb::SkillSource::SKILL_SOURCE_DERIVED_FROM_FIRST_PARTY:
-      RecordSkillsInvokeAction(SkillsInvokeAction::kDerivedFromFirstParty);
-      break;
-    // This is an edge case. It occurs when there is an update that introduces
-    // a new SkillSource, but the user is using an older version of Chrome that
-    // isn't updated to support the new SkillSource.
-    case sync_pb::SkillSource::SKILL_SOURCE_UNKNOWN:
-      RecordSkillsInvokeAction(SkillsInvokeAction::kUnknown);
-      break;
-  }
-
-  auto mojo_skill = glic::mojom::Skill::New();
-  mojo_skill->prompt = skill->prompt;
-  mojo_skill->preview = GetPreviewFromSkill(*skill);
-
-  if (auto* service = GetGlicService()) {
-    if (auto* instance = service->GetInstanceForTab(&tab_.get())) {
-      instance->host().NotifySkillToInvokeChanged(std::move(mojo_skill));
-    }
-  }
-}
-
-void SkillsUiTabController::Reset() {
-  glic_panel_open_time_ = base::TimeTicks();
-  glic_panel_ready_timer_.Stop();
-  pending_skill_id_ = "";
-}
-
-bool SkillsUiTabController::IsClientReady() {
-  if (auto* service = GetGlicService()) {
-    if (auto* instance = service->GetInstanceForTab(&tab_.get())) {
-      return instance->host().IsReady();
-    }
-  }
-  return false;
 }
 
 }  // namespace skills

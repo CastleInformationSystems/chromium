@@ -13,14 +13,15 @@
 #include "base/command_line.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/icu4c_tag_converter.h"
 #include "base/memory/raw_ref.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/media/router/discovery/access_code/access_code_cast_feature.h"
 #include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/media_router/browser/media_router.h"
 #include "components/media_router/browser/media_router_factory.h"
@@ -46,7 +47,8 @@ Profile* GetProfile() {
     return nullptr;
   }
 
-  return ash::ProfileHelper::Get()->GetProfileByUser(user);
+  return Profile::FromBrowserContext(
+      ash::BrowserContextHelper::Get()->GetBrowserContextByUser(user));
 }
 
 // Returns the MediaRouter instance for the current primary profile, if there is
@@ -63,7 +65,7 @@ media_router::MediaRouter* GetMediaRouter() {
 
   auto* router =
       media_router::MediaRouterFactory::GetApiForBrowserContext(profile);
-  DCHECK(router);
+  CHECK(router, base::NotFatalUntil::M162);
   return router;
 }
 
@@ -156,9 +158,10 @@ void CastDeviceCache::SortSinks() {
   }
   if (!collator_) {
     UErrorCode error = U_ZERO_ERROR;
-    const std::string& locale = application_locale_storage_->Get();
-    collator_.reset(
-        icu::Collator::createInstance(icu::Locale(locale.c_str()), error));
+    collator_.reset(icu::Collator::createInstance(
+        base::i18n::IcuLocaleConverter::GetInstance().FromLanguageTag(
+            application_locale_storage_->GetTag()),
+        error));
     if (U_FAILURE(error)) {
       collator_.reset();
       return;
@@ -179,7 +182,7 @@ CastConfigControllerMediaRouter::CastConfigControllerMediaRouter(
     const ApplicationLocaleStorage* application_locale_storage)
     : application_locale_storage_(CHECK_DEREF(application_locale_storage)) {
   // TODO(jdufault): This should use a callback interface once there is an
-  // equivalent. See crbug.com/666005.
+  // equivalent. See crbug.com/41286649.
   session_observation_.Observe(session_manager::SessionManager::Get());
 }
 

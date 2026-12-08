@@ -5,17 +5,25 @@
 #include "components/omnibox/browser/test_location_bar_model.h"
 
 #include "base/strings/utf_string_conversions.h"
+#include "ui/base/ui_base_features.h"
 
 #if defined(TOOLKIT_VIEWS)
 #include "components/omnibox/browser/vector_icons.h"  // nogncheck
 #endif
 
-TestLocationBarModel::TestLocationBarModel()
-    : security_level_(security_state::NONE),
+TestLocationBarModel::TestLocationBarModel() {
 #if defined(TOOLKIT_VIEWS)
-      icon_(&omnibox::kHttpIcon),
+  icon_ = &(features::IsRoundedIconsEnabled() ? omnibox::kInfoIcon
+                                              : omnibox::kHttpOldIcon);
 #endif
-      should_display_url_(true) {
+}
+
+TestLocationBarModel::TestLocationBarModel(ui::UnownedUserDataHost& host)
+    : LocationBarModel(host) {
+#if defined(TOOLKIT_VIEWS)
+  icon_ = &(features::IsRoundedIconsEnabled() ? omnibox::kInfoIcon
+                                              : omnibox::kHttpOldIcon);
+#endif
 }
 
 TestLocationBarModel::~TestLocationBarModel() = default;
@@ -39,7 +47,7 @@ GURL TestLocationBarModel::GetURL() const {
 }
 
 bool TestLocationBarModel::IsContextualTasksPage() const {
-  return false;
+  return is_contextual_tasks_page_;
 }
 
 GURL TestLocationBarModel::GetContextualTasksInnerFrameURL() const {
@@ -73,7 +81,7 @@ std::u16string TestLocationBarModel::GetSecureDisplayText() const {
 }
 
 std::u16string TestLocationBarModel::GetSecureAccessibilityText() const {
-  return std::u16string();
+  return secure_accessibility_text_;
 }
 
 bool TestLocationBarModel::ShouldDisplayURL() const {

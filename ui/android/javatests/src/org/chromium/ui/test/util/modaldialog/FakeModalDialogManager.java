@@ -60,6 +60,12 @@ public class FakeModalDialogManager extends ModalDialogManager {
     }
 
     @Override
+    @CalledByNativeForTesting
+    public void destroy() {
+        super.destroy();
+    }
+
+    @Override
     public void showDialog(PropertyModel model, int dialogType) {
         mShownDialogModel = model;
     }
@@ -68,6 +74,15 @@ public class FakeModalDialogManager extends ModalDialogManager {
     public void dismissDialog(PropertyModel model, int dismissalCause) {
         model.get(ModalDialogProperties.CONTROLLER).onDismiss(model, dismissalCause);
         mShownDialogModel = null;
+    }
+
+    @Override
+    @CalledByNativeForTesting
+    public void dismissAllDialogs(int dismissalCause) {
+        super.dismissAllDialogs(dismissalCause);
+        if (mShownDialogModel != null) {
+            dismissDialog(mShownDialogModel, dismissalCause);
+        }
     }
 
     @Override

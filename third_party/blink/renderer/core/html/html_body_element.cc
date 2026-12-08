@@ -40,6 +40,7 @@
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -51,17 +52,24 @@ HTMLBodyElement::~HTMLBodyElement() = default;
 bool HTMLBodyElement::IsPresentationAttribute(const QualifiedName& name) const {
   if (name == html_names::kBackgroundAttr ||
       name == html_names::kMarginwidthAttr ||
-      name == html_names::kMarginheightAttr ||
       name == html_names::kLeftmarginAttr ||
-      (RuntimeEnabledFeatures::BodyMarginAttributePrecedenceEnabled() &&
-       name == html_names::kRightmarginAttr) ||
-      name == html_names::kTopmarginAttr ||
-      (RuntimeEnabledFeatures::BodyMarginAttributePrecedenceEnabled() &&
-       name == html_names::kBottommarginAttr) ||
-      name == html_names::kBgcolorAttr || name == html_names::kTextAttr) {
+      name == html_names::kMarginheightAttr ||
+      name == html_names::kTopmarginAttr || name == html_names::kBgcolorAttr ||
+      name == html_names::kTextAttr) {
     return true;
   }
   return HTMLElement::IsPresentationAttribute(name);
+}
+
+void HTMLBodyElement::AddHTMLMarginToStyle(
+    HeapVector<CSSPropertyValue, 8>& style,
+    CSSPropertyID property_id,
+    const AtomicString& value) {
+  if (RuntimeEnabledFeatures::HTMLBodyMarginPixelLengthEnabled()) {
+    AddHTMLPixelLengthToStyle(style, property_id, value);
+  } else {
+    AddHTMLLengthToStyle(style, property_id, value);
+  }
 }
 
 void HTMLBodyElement::CollectStyleForPresentationAttribute(
@@ -70,30 +78,14 @@ void HTMLBodyElement::CollectStyleForPresentationAttribute(
     HeapVector<CSSPropertyValue, 8>& style) {
   if (name == html_names::kBackgroundAttr) {
     AddHTMLBackgroundImageToStyle(style, value, localName());
-  } else if (name == html_names::kMarginwidthAttr) {
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginLeft, value);
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginRight, value);
-  } else if (name == html_names::kMarginheightAttr) {
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginTop, value);
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginBottom, value);
-  } else if (name == html_names::kLeftmarginAttr ||
-             (RuntimeEnabledFeatures::BodyMarginAttributePrecedenceEnabled() &&
-              name == html_names::kRightmarginAttr)) {
-    if (RuntimeEnabledFeatures::BodyMarginAttributePrecedenceEnabled() &&
-        FastHasAttribute(html_names::kMarginwidthAttr)) {
-      return;
-    }
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginLeft, value);
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginRight, value);
-  } else if (name == html_names::kTopmarginAttr ||
-             (RuntimeEnabledFeatures::BodyMarginAttributePrecedenceEnabled() &&
-              name == html_names::kBottommarginAttr)) {
-    if (RuntimeEnabledFeatures::BodyMarginAttributePrecedenceEnabled() &&
-        FastHasAttribute(html_names::kMarginheightAttr)) {
-      return;
-    }
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginTop, value);
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginBottom, value);
+  } else if (name == html_names::kMarginwidthAttr ||
+             name == html_names::kLeftmarginAttr) {
+    AddHTMLMarginToStyle(style, CSSPropertyID::kMarginRight, value);
+    AddHTMLMarginToStyle(style, CSSPropertyID::kMarginLeft, value);
+  } else if (name == html_names::kMarginheightAttr ||
+             name == html_names::kTopmarginAttr) {
+    AddHTMLMarginToStyle(style, CSSPropertyID::kMarginBottom, value);
+    AddHTMLMarginToStyle(style, CSSPropertyID::kMarginTop, value);
   } else if (name == html_names::kBgcolorAttr) {
     AddHTMLColorToStyle(style, CSSPropertyID::kBackgroundColor, value);
   } else if (name == html_names::kTextAttr) {
@@ -134,113 +126,80 @@ void HTMLBodyElement::ParseAttribute(
                         StyleChangeReasonForTracing::Create(
                             style_change_reason::kLinkColorChange));
   } else if (name == html_names::kOnafterprintAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kAfterprint,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kAfterprint,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnbeforeprintAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kBeforeprint,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetWindowAttributeEventListenerFromScriptBody(
+        event_type_names::kBeforeprint, name, value, params.reason);
   } else if (name == html_names::kOnloadAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kLoad, JSEventHandlerForContentAttribute::Create(
-                                     GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kLoad, name,
+                                                  value, params.reason);
   } else if (name == html_names::kOnbeforeunloadAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kBeforeunload,
-        JSEventHandlerForContentAttribute::Create(
-            GetExecutionContext(), name, value,
-            JSEventHandler::HandlerType::kOnBeforeUnloadEventHandler));
+    SetWindowAttributeEventListenerFromScriptBody(
+        event_type_names::kBeforeunload, name, value, params.reason,
+        JSEventHandler::HandlerType::kOnBeforeUnloadEventHandler);
   } else if (name == html_names::kOnunloadAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kUnload, JSEventHandlerForContentAttribute::Create(
-                                       GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kUnload,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnpagehideAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kPagehide, JSEventHandlerForContentAttribute::Create(
-                                         GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kPagehide,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnpageshowAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kPageshow, JSEventHandlerForContentAttribute::Create(
-                                         GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kPageshow,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnpopstateAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kPopstate, JSEventHandlerForContentAttribute::Create(
-                                         GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kPopstate,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnblurAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kBlur, JSEventHandlerForContentAttribute::Create(
-                                     GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kBlur, name,
+                                                  value, params.reason);
   } else if (name == html_names::kOnerrorAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kError,
-        JSEventHandlerForContentAttribute::Create(
-            GetExecutionContext(), name, value,
-            JSEventHandler::HandlerType::kOnErrorEventHandler));
+    SetWindowAttributeEventListenerFromScriptBody(
+        event_type_names::kError, name, value, params.reason,
+        JSEventHandler::HandlerType::kOnErrorEventHandler);
   } else if (name == html_names::kOnfocusAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kFocus, JSEventHandlerForContentAttribute::Create(
-                                      GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kFocus,
+                                                  name, value, params.reason);
   } else if (RuntimeEnabledFeatures::OrientationEventEnabled() &&
              name == html_names::kOnorientationchangeAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kOrientationchange,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetWindowAttributeEventListenerFromScriptBody(
+        event_type_names::kOrientationchange, name, value, params.reason);
   } else if (name == html_names::kOnhashchangeAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kHashchange,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kHashchange,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnmessageAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kMessage, JSEventHandlerForContentAttribute::Create(
-                                        GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kMessage,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnmessageerrorAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kMessageerror,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetWindowAttributeEventListenerFromScriptBody(
+        event_type_names::kMessageerror, name, value, params.reason);
   } else if (name == html_names::kOnresizeAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kResize, JSEventHandlerForContentAttribute::Create(
-                                       GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kResize,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnscrollAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kScroll, JSEventHandlerForContentAttribute::Create(
-                                       GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kScroll,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnselectionchangeAttr) {
     UseCounter::Count(GetDocument(),
                       WebFeature::kHTMLBodyElementOnSelectionChangeAttribute);
-    GetDocument().SetAttributeEventListener(
-        event_type_names::kSelectionchange,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetDocumentAttributeEventListenerFromScriptBody(
+        event_type_names::kSelectionchange, name, value, params.reason);
   } else if (name == html_names::kOnstorageAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kStorage, JSEventHandlerForContentAttribute::Create(
-                                        GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kStorage,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnonlineAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kOnline, JSEventHandlerForContentAttribute::Create(
-                                       GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kOnline,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnofflineAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kOffline, JSEventHandlerForContentAttribute::Create(
-                                        GetExecutionContext(), name, value));
+    SetWindowAttributeEventListenerFromScriptBody(event_type_names::kOffline,
+                                                  name, value, params.reason);
   } else if (name == html_names::kOnlanguagechangeAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kLanguagechange,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetWindowAttributeEventListenerFromScriptBody(
+        event_type_names::kLanguagechange, name, value, params.reason);
   } else if (RuntimeEnabledFeatures::TimeZoneChangeEventEnabled() &&
              name == html_names::kOntimezonechangeAttr) {
-    GetDocument().SetWindowAttributeEventListener(
-        event_type_names::kTimezonechange,
-        JSEventHandlerForContentAttribute::Create(GetExecutionContext(), name,
-                                                  value));
+    SetWindowAttributeEventListenerFromScriptBody(
+        event_type_names::kTimezonechange, name, value, params.reason);
   } else {
     HTMLElement::ParseAttribute(params);
   }
@@ -281,26 +240,11 @@ void HTMLBodyElement::DidNotifySubtreeInsertionsToDocument() {
   if (GetDocument().GetFrame() && GetDocument().GetFrame()->Owner()) {
     int margin_width = GetDocument().GetFrame()->Owner()->MarginWidth();
     int margin_height = GetDocument().GetFrame()->Owner()->MarginHeight();
-    if (RuntimeEnabledFeatures::BodyMarginAttributePrecedenceEnabled()) {
-      if (margin_width != -1 &&
-          !FastHasAttribute(html_names::kMarginwidthAttr) &&
-          !FastHasAttribute(html_names::kLeftmarginAttr) &&
-          !FastHasAttribute(html_names::kRightmarginAttr)) {
-        SetIntegralAttribute(html_names::kMarginwidthAttr, margin_width);
-      }
-      if (margin_height != -1 &&
-          !FastHasAttribute(html_names::kMarginheightAttr) &&
-          !FastHasAttribute(html_names::kTopmarginAttr) &&
-          !FastHasAttribute(html_names::kBottommarginAttr)) {
-        SetIntegralAttribute(html_names::kMarginheightAttr, margin_height);
-      }
-    } else {
-      if (margin_width != -1) {
-        SetIntegralAttribute(html_names::kMarginwidthAttr, margin_width);
-      }
-      if (margin_height != -1) {
-        SetIntegralAttribute(html_names::kMarginheightAttr, margin_height);
-      }
+    if (margin_width != -1) {
+      SetIntegralAttribute(html_names::kMarginwidthAttr, margin_width);
+    }
+    if (margin_height != -1) {
+      SetIntegralAttribute(html_names::kMarginheightAttr, margin_height);
     }
   }
 }

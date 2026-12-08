@@ -121,7 +121,10 @@ using ::testing::Return;
 @interface DownloadListTableViewController (Testing)
 - (void)updateUI;
 - (void)performPeriodicUpdate;
+- (void)updateSearchResultsForSearchController:
+    (UISearchController*)searchController;
 @property(nonatomic, readonly) DownloadListTableViewHeader* filterHeaderView;
+@property(nonatomic, readonly) UISearchController* searchController;
 @end
 
 namespace {
@@ -302,6 +305,9 @@ TEST_F(DownloadListTableViewControllerTest, TestSetEmptyState) {
   // Verify background view is set.
   EXPECT_TRUE(controller_.tableView.backgroundView);
 
+  // Verify search bar is hidden when empty.
+  EXPECT_FALSE(controller_.navigationItem.searchController);
+
   // Test disabling empty state with header shown (records exist).
   [controller_ setDownloadListHeaderShown:YES];
   [controller_ setEmptyState:NO];
@@ -312,6 +318,11 @@ TEST_F(DownloadListTableViewControllerTest, TestSetEmptyState) {
 
   // Verify background view is cleared.
   EXPECT_FALSE(controller_.tableView.backgroundView);
+
+  // Verify search bar is shown when not empty.
+  EXPECT_TRUE(controller_.navigationItem.searchController);
+  EXPECT_EQ(controller_.navigationItem.searchController,
+            controller_.searchController);
 }
 
 /// Tests setLoadingState method exists and doesn't crash.
@@ -414,6 +425,43 @@ TEST_F(DownloadListTableViewControllerTest,
 TEST_F(DownloadListTableViewControllerTest, TestNavigationItemConfiguration) {
   // Verify that the navigation item has a right bar button item (done button).
   EXPECT_TRUE(controller_.navigationItem.rightBarButtonItem);
+}
+
+/// Tests that search controller is configured correctly after viewDidLoad.
+TEST_F(DownloadListTableViewControllerTest, TestSearchControllerConfiguration) {
+  // Verify search controller is created and set on navigationItem.
+  EXPECT_TRUE(controller_.searchController);
+  EXPECT_EQ(controller_.navigationItem.searchController,
+            controller_.searchController);
+
+  // Verify search controller properties.
+  EXPECT_FALSE(
+      controller_.searchController.obscuresBackgroundDuringPresentation);
+  EXPECT_EQ(controller_.searchController.searchResultsUpdater, (id)controller_);
+}
+
+/// Tests that filterRecordsWithKeyword is called when search text changes.
+TEST_F(DownloadListTableViewControllerTest,
+       TestSearchControllerCallsMutatorOnUpdate) {
+  // Track the last keyword passed to filterRecordsWithKeyword.
+  __block NSString* lastKeyword = nil;
+  id mockMutator = OCMProtocolMock(@protocol(DownloadListMutator));
+  OCMExpect([mockMutator filterRecordsWithKeyword:[OCMArg any]])
+      .andDo(^(NSInvocation* invocation) {
+        __weak NSString* keyword;
+        [invocation getArgument:&keyword atIndex:2];
+        lastKeyword = keyword;
+      });
+  OCMStub([mockMutator loadDownloadRecords]);
+  controller_.mutator = mockMutator;
+
+  // Simulate search text change via UISearchResultsUpdating.
+  [controller_
+      updateSearchResultsForSearchController:controller_.searchController];
+
+  // filterRecordsWithKeyword should have been called with the current
+  // (empty) search bar text.
+  [(OCMockObject*)mockMutator verify];
 }
 
 /// Tests presentationControllerDidDismiss calls download list handler.
@@ -546,6 +594,25 @@ TEST_F(DownloadListTableViewControllerTest, TestViewLifecycleMethods) {
   // Now periodic update should work.
   [controller_ performPeriodicUpdate];
   EXPECT_GT(controller_.tableView.numberOfSections, 0);
+}
+
+/// Tests that disconnecting the controller stops periodic updates, clears
+/// delegates/handlers, and prevents `viewWillAppear:` from resuming updates.
+TEST_F(DownloadListTableViewControllerTest, TestDisconnect) {
+  NSArray<DownloadListItem*>* items = CreateTestDownloadItems();
+  [controller_ setDownloadListItems:items];
+
+  [controller_ disconnect];
+
+  EXPECT_FALSE(controller_.mutator);
+  EXPECT_FALSE(controller_.actionDelegate);
+  EXPECT_FALSE(controller_.downloadListHandler);
+  EXPECT_FALSE(controller_.downloadRecordHandler);
+
+  // Simulate view will appear after disconnect - should not resume updates.
+  [controller_ viewWillAppear:NO];
+  [controller_ performPeriodicUpdate];
+  EXPECT_EQ(0, controller_.tableView.numberOfSections);
 }
 
 #pragma mark - Swipe-to-Delete Tests

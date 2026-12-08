@@ -33,6 +33,7 @@
 #include "chrome/browser/ash/login/screens/user_selection_screen.h"
 #include "chrome/browser/ash/login/session/user_session_manager.h"
 #include "chrome/browser/ash/login/session/user_session_manager_test_api.h"
+#include "chrome/browser/ash/login/test/auth_ui_utils.h"
 #include "chrome/browser/ash/login/test/cryptohome_mixin.h"
 #include "chrome/browser/ash/login/test/js_checker.h"
 #include "chrome/browser/ash/login/test/login_manager_mixin.h"
@@ -45,22 +46,19 @@
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/ash/policy/core/device_local_account_policy_service.h"
 #include "chrome/browser/ash/policy/core/device_policy_cros_browser_test.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/mock_login_display_host.h"
 #include "chrome/browser/ui/ash/login/mock_signin_ui.h"
 #include "chrome/browser/ui/ash/login/signin_ui.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/locale_switch_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/terms_of_service_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/tpm_error_screen_handler.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
 #include "chrome/test/base/testing_browser_process.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
 #include "chromeos/ash/components/dbus/userdataauth/fake_userdataauth_client.h"
@@ -203,6 +201,7 @@ class ExistingUserControllerTest : public policy::DevicePolicyCrosBrowserTest {
 
     mock_login_display_host_ = std::make_unique<MockLoginDisplayHost>();
     mock_signin_ui_ = std::make_unique<MockSigninUI>();
+    dummy_wizard_context_ = std::make_unique<WizardContext>();
     SetUpLoginDisplay();
   }
 
@@ -211,14 +210,16 @@ class ExistingUserControllerTest : public policy::DevicePolicyCrosBrowserTest {
         .WillByDefault(Return(mock_signin_ui_.get()));
 
     ON_CALL(*mock_login_display_host_, GetWizardContext())
-        .WillByDefault(Return(&dummy_wizard_context_));
+        .WillByDefault(Return(dummy_wizard_context_.get()));
   }
 
   void SetUpOnMainThread() override {
     policy::DevicePolicyCrosBrowserTest::SetUpOnMainThread();
     existing_user_controller_ = std::make_unique<ExistingUserController>(
         g_browser_process->local_state(),
-        g_browser_process->GetFeatures()->application_locale_storage());
+        g_browser_process->GetFeatures()->application_locale_storage(),
+        g_browser_process->shared_url_loader_factory(),
+        g_browser_process->platform_part()->browser_policy_connector_ash());
     EXPECT_CALL(*mock_login_display_host_, GetExistingUserController())
         .Times(AnyNumber())
         .WillRepeatedly(Return(existing_user_controller_.get()));
@@ -243,6 +244,7 @@ class ExistingUserControllerTest : public policy::DevicePolicyCrosBrowserTest {
     Mock::VerifyAndClear(mock_login_display_host_.get());
     existing_user_controller_.reset();
     mock_login_display_host_.reset();
+    dummy_wizard_context_.reset();
 
     // Test case may be configured with the real user manager but empty user
     // list initially. So network OOBE screen is initialized.
@@ -303,7 +305,7 @@ class ExistingUserControllerTest : public policy::DevicePolicyCrosBrowserTest {
                                    nullptr,
                                    &cryptohome_mixin_};
 
-  WizardContext dummy_wizard_context_;
+  std::unique_ptr<WizardContext> dummy_wizard_context_;
 };
 
 IN_PROC_BROWSER_TEST_F(ExistingUserControllerTest, ExistingUserLogin) {
@@ -777,7 +779,8 @@ IN_PROC_BROWSER_TEST_F(ExistingUserControllerSavePasswordHashTest,
   AccountId account_id = profile_loaded_observer.Wait();
 
   // Verify password hash and salt are saved to prefs.
-  Profile* profile = ProfileHelper::Get()->GetProfileByAccountId(account_id);
+  Profile* profile = Profile::FromBrowserContext(
+      BrowserContextHelper::Get()->GetBrowserContextByAccountId(account_id));
   EXPECT_TRUE(profile->GetPrefs()->HasPrefPath(
       password_manager::prefs::kPasswordHashDataList));
 }
@@ -794,7 +797,8 @@ IN_PROC_BROWSER_TEST_F(ExistingUserControllerSavePasswordHashTest,
   AccountId account_id = profile_loaded_observer.Wait();
 
   // Verify password hash and salt are saved to prefs.
-  Profile* profile = ProfileHelper::Get()->GetProfileByAccountId(account_id);
+  Profile* profile = Profile::FromBrowserContext(
+      BrowserContextHelper::Get()->GetBrowserContextByAccountId(account_id));
   EXPECT_TRUE(profile->GetPrefs()->HasPrefPath(
       password_manager::prefs::kPasswordHashDataList));
 }
@@ -840,11 +844,8 @@ class ExistingUserControllerAuthFailureTest : public OobeBaseTest {
                                        true /*check_if_submittable*/);
   }
 
-  // Waits for auth error message to be shown in login UI.
-  void WaitForAuthErrorMessage() {
-    base::RunLoop().RunUntilIdle();
-    EXPECT_TRUE(LoginScreenTestApi::IsAuthErrorBubbleShown());
-  }
+  // Waits for the auth error bubble to be shown in the login UI.
+  void WaitForAuthErrorMessage() { test::AuthErrorBubbleWaiter()->Wait(); }
 
  protected:
   FakeGaiaMixin fake_gaia_{&mixin_host_};

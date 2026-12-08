@@ -64,21 +64,39 @@ class ProfileAttributesIOS {
   GaiaId GetGaiaId() const;
   const std::string& GetUserName() const;
   bool HasAuthenticationError() const;
+  // Returns the Gaia IDs attached to the profile by `AccountProfileMapper`.
+  // Each Gaia ID corresponds to an account on the device and can be an account
+  // filtered by `kRestrictAccountsToPatterns`.
   GaiaIdSet GetAttachedGaiaIds() const;
   base::Time GetLastActiveTime() const;
   bool IsAuthenticated() const;
   SessionIds GetDiscardedSessions() const;
   const base::DictValue* GetNotificationPermissions() const;
+  std::set<std::string> GetKnownSessions() const;
+  bool HasSessionScopedPrefs(std::string_view session_id) const;
+  bool GetSessionScopedBoolPref(std::string_view session_id,
+                                std::string_view pref_name) const;
+  base::Time GetSessionScopedTimePref(std::string_view session_id,
+                                      std::string_view pref_name) const;
 
   // Sets information related to the profile.
   void ClearIsNewProfile();
   void SetFullyInitialized();
   void SetAuthenticationInfo(const GaiaId& gaia_id, std::string_view user_name);
   void SetHasAuthenticationError(bool value);
+  // Each Gaia ID in `gaia_ids` must correspond to an account on the device and
+  // can be an account filtered by `kRestrictAccountsToPatterns`.
   void SetAttachedGaiaIds(const GaiaIdSet& gaia_ids);
   void SetLastActiveTime(base::Time time);
   void SetDiscardedSessions(const SessionIds& session_ids);
   void SetNotificationPermissions(base::DictValue permissions);
+  void ClearSessionScopedPrefs(std::string_view session_id);
+  void SetSessionScopedBoolPref(std::string_view session_id,
+                                std::string_view pref_name,
+                                bool value);
+  void SetSessionScopedTimePref(std::string_view session_id,
+                                std::string_view pref_name,
+                                base::Time value);
 
   // Returns the storage.
   base::DictValue GetStorage() &&;

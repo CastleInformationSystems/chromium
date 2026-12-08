@@ -157,20 +157,37 @@ export class CheckingDownloadingUpdate extends CheckingDownloadingUpdateBase {
     };
   }
 
-  private checkingForUpdate: boolean;
-  private progressValue: number;
-  private estimatedTimeLeft: number;
-  private hasEstimate: boolean;
-  private defaultProgressMessage: string;
-  private updateCompleted: boolean;
-  private cancelAllowed: boolean;
-  private checkingForUpdatesKey: string;
-  private downloadingUpdatesKey: string;
-  private estimatedTimeLeftMsg: string;
-  private progressMessage: string;
+  declare private checkingForUpdate: boolean;
+  declare private progressValue: number;
+  declare private estimatedTimeLeft: number;
+  declare private hasEstimate: boolean;
+  declare private defaultProgressMessage: string;
+  declare private updateCompleted: boolean;
+  declare private cancelAllowed: boolean;
+  declare private checkingForUpdatesKey: string;
+  declare private downloadingUpdatesKey: string;
+  declare private estimatedTimeLeftMsg: string;
+  declare private progressMessage: string;
+
+  // Whether this element is shown. The element is instantiated together with
+  // the login WebUI even if it is never displayed, so the animation must only
+  // run while it is shown.
+  private isShown = false;
 
   static get observers(): string[] {
     return ['playAnimation(checkingForUpdate)'];
+  }
+
+  override onBeforeShow(): void {
+    super.onBeforeShow();
+    this.isShown = true;
+    this.playAnimation(this.checkingForUpdate);
+  }
+
+  override onBeforeHide(): void {
+    super.onBeforeHide();
+    this.isShown = false;
+    this.playAnimation(this.checkingForUpdate);
   }
 
   private computeProgressMessage(hasEstimate: boolean,
@@ -223,7 +240,7 @@ export class CheckingDownloadingUpdate extends CheckingDownloadingUpdateBase {
   private playAnimation(checkingForUpdate: boolean) {
     const animation = this.shadowRoot?.querySelector('#checkingAnimation');
     if (animation instanceof OobeCrLottie) {
-      animation.playing = checkingForUpdate;
+      animation.playing = this.isShown && checkingForUpdate;
     }
   }
 }

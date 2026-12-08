@@ -5,15 +5,22 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_INSPECTOR_DEV_TOOLS_EMULATOR_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_INSPECTOR_DEV_TOOLS_EMULATOR_H_
 
+#include <unicode/uscript.h>
+
+#include <array>
 #include <optional>
 
+#include "base/memory/raw_ptr.h"
 #include "third_party/blink/public/common/widget/device_emulation_params.h"
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
 #include "third_party/blink/public/mojom/webpreferences/web_preferences.mojom-blink.h"
 #include "third_party/blink/renderer/core/core_export.h"
+#include "third_party/blink/renderer/platform/fonts/generic_font_family_settings.h"
 #include "third_party/blink/renderer/platform/graphics/lcd_text_preference.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "ui/gfx/geometry/transform.h"
 
 namespace gfx {
@@ -34,8 +41,6 @@ class CORE_EXPORT DevToolsEmulator final
   void Trace(Visitor*) const;
 
   // Settings overrides.
-  void SetTextAutosizingEnabled(bool);
-  void SetDeviceScaleAdjustment(float);
   void SetLCDTextPreference(LCDTextPreference);
   void SetViewportStyle(mojom::blink::ViewportStyle);
   void SetScriptEnabled(bool);
@@ -43,6 +48,7 @@ class CORE_EXPORT DevToolsEmulator final
   void SetCookieEnabled(bool);
   void SetDoubleTapToZoomEnabled(bool);
   bool DoubleTapToZoomEnabled() const;
+  void SetMaxTouchPoints(int);
   void SetAvailablePointerTypes(int);
   void SetPrimaryPointerType(mojom::blink::PointerType);
   void SetAvailableHoverTypes(int);
@@ -54,6 +60,13 @@ class CORE_EXPORT DevToolsEmulator final
   void SetShrinksViewportContentToFit(bool shrink_viewport_content);
   void SetViewportEnabled(bool);
   void SetViewportMetaEnabled(bool);
+  void SetTextSizeAdjustEnabled(bool);
+  void SetForceDarkModeEnabled(bool);
+  void SetGenericFontFamily(GenericFontFamily,
+                            const AtomicString&,
+                            UScriptCode);
+  void SetDefaultFontSize(int);
+  void SetDefaultFixedFontSize(int);
 
   // Enables and/or sets the parameters for emulation. Returns the emulation
   // transform to be used as a result.
@@ -70,6 +83,16 @@ class CORE_EXPORT DevToolsEmulator final
   void SetDocumentCookieDisabled(bool);
   void SetAutoDarkModeOverride(bool);
   void ResetAutoDarkModeOverride();
+
+  struct GenericFontFamilyOverride {
+    GenericFontFamily family;
+    AtomicString name;
+    UScriptCode script;
+  };
+  void SetGenericFontFamilyOverrides(const Vector<GenericFontFamilyOverride>&);
+  void SetDefaultFontSizeOverride(int);
+  void SetDefaultFixedFontSizeOverride(int);
+  void ResetFontOverrides();
 
   void SetAccessibilityFontScaleFactor(double scale);
   void SetEmulatedAccessibilityFontScaleFactor(double scale);
@@ -96,9 +119,24 @@ class CORE_EXPORT DevToolsEmulator final
  private:
   class ScopedGlobalOverrides;
 
+  enum class ViewportEmulationMode {
+    kEmbedder,
+    kDesktopViewport,
+    kMobile,
+  };
+
+  ViewportEmulationMode GetViewportEmulationMode() const;
+  bool ApplyViewportStyleForMode(ViewportEmulationMode mode);
+  bool ApplyPageScaleLimitsForMode(ViewportEmulationMode mode);
+  // Returns whether the device-emulation caller should synchronously update
+  // lifecycle after applying the profile.
+  bool ApplyViewportEmulationMode(ViewportEmulationMode previous_mode);
   void EnableMobileEmulation();
   void DisableMobileEmulation();
-  void SetForceAndroidOverlayScrollbar(bool);
+  void UpdateLifecycleAfterEmulationProfileChange();
+  bool SetForceAndroidOverlayScrollbar(bool);
+  bool SetForceViewportMeta(bool);
+  bool SetForceTextSizeAdjust(bool);
 
   // Enables viewport override and returns the emulation transform to be used.
   // The |position| is in CSS pixels, and |scale| is relative to a page scale of
@@ -118,7 +156,7 @@ class CORE_EXPORT DevToolsEmulator final
     return !!global_overrides_;
   }
 
-  WebViewImpl* web_view_;
+  raw_ptr<WebViewImpl, UnprotectedInRelease | DanglingUntriaged> web_view_;
 
   bool is_shutdown_ = false;
   bool device_metrics_enabled_;
@@ -134,8 +172,6 @@ class CORE_EXPORT DevToolsEmulator final
   bool is_overlay_scrollbars_enabled_;
   bool is_orientation_event_enabled_;
   bool is_mobile_layout_theme_enabled_;
-  bool embedder_text_autosizing_enabled_;
-  float embedder_device_scale_adjustment_;
   LCDTextPreference embedder_lcd_text_preference_;
   mojom::blink::ViewportStyle embedder_viewport_style_;
   int embedder_available_pointer_types_;
@@ -150,10 +186,11 @@ class CORE_EXPORT DevToolsEmulator final
   bool embedder_shrink_viewport_content_;
   bool embedder_viewport_enabled_;
   bool embedder_viewport_meta_enabled_;
+  bool embedder_text_size_adjust_enabled_;
 
   bool touch_event_emulation_enabled_;
   bool double_tap_to_zoom_enabled_;
-  int original_max_touch_points_;
+  int embedder_max_touch_points_;
 
   bool embedder_script_enabled_;
   bool script_execution_disabled_;
@@ -161,6 +198,8 @@ class CORE_EXPORT DevToolsEmulator final
   bool embedder_hide_scrollbars_;
   bool scrollbars_hidden_;
   bool force_android_overlay_scrollbar_;
+  bool force_viewport_meta_=false;
+  bool force_text_size_adjust_ = false;
 
   bool embedder_cookie_enabled_;
   bool document_cookie_disabled_;
@@ -170,6 +209,15 @@ class CORE_EXPORT DevToolsEmulator final
 
   double embedder_accessibility_font_scale_;
   bool accessibility_font_scale_emulation_enabled_;
+
+  std::optional<GenericFontFamilySettings> embedder_font_families_;
+  std::array<Vector<UScriptCode>,
+             static_cast<size_t>(GenericFontFamily::kMaxValue) + 1>
+      font_family_override_scripts_;
+  int embedder_default_font_size_ = 0;
+  int embedder_default_fixed_font_size_ = 0;
+  std::optional<int> default_font_size_override_;
+  std::optional<int> default_fixed_font_size_override_;
 };
 
 }  // namespace blink

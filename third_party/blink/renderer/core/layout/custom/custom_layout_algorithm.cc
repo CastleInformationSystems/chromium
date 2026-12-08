@@ -27,7 +27,7 @@ CustomLayoutAlgorithm::CustomLayoutAlgorithm(
 }
 
 MinMaxSizesResult CustomLayoutAlgorithm::ComputeMinMaxSizes(
-    const MinMaxSizesFloatInput& input) {
+    const MinMaxSizesInput& input) {
   if (!Node().IsCustomLayoutLoaded())
     return FallbackMinMaxSizes(input);
 
@@ -181,7 +181,9 @@ const LayoutResult* CustomLayoutAlgorithm::Layout() {
   container_builder_.SetIntrinsicBlockSize(auto_block_size);
   container_builder_.SetFragmentsTotalBlockSize(block_size);
 
-  container_builder_.HandleOofsAndSpecialDescendants();
+  LayoutResult::EStatus oof_status =
+      container_builder_.HandleOofsAndSpecialDescendants();
+  DCHECK_EQ(oof_status, LayoutResult::kSuccess);
 
   return container_builder_.ToBoxFragment();
 }
@@ -202,7 +204,7 @@ void CustomLayoutAlgorithm::AddAnyOutOfFlowPositionedChildren(
 }
 
 MinMaxSizesResult CustomLayoutAlgorithm::FallbackMinMaxSizes(
-    const MinMaxSizesFloatInput& input) const {
+    const MinMaxSizesInput& input) const {
   return BlockLayoutAlgorithm(params_).ComputeMinMaxSizes(input);
 }
 

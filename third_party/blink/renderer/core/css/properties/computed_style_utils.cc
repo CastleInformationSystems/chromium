@@ -3,8 +3,10 @@
 // found in the LICENSE file.
 #include "third_party/blink/renderer/core/css/properties/computed_style_utils.h"
 
+#include "base/containers/span.h"
 #include "base/memory/values_equivalent.h"
 #include "third_party/blink/renderer/core/css/basic_shape_functions.h"
+#include "third_party/blink/renderer/core/css/counter_style.h"
 #include "third_party/blink/renderer/core/css/css_alternate_value.h"
 #include "third_party/blink/renderer/core/css/css_border_image.h"
 #include "third_party/blink/renderer/core/css/css_border_image_slice_value.h"
@@ -37,6 +39,7 @@
 #include "third_party/blink/renderer/core/css/css_shadow_value.h"
 #include "third_party/blink/renderer/core/css/css_string_value.h"
 #include "third_party/blink/renderer/core/css/css_superellipse_value.h"
+#include "third_party/blink/renderer/core/css/css_symbols_value.h"
 #include "third_party/blink/renderer/core/css/css_timing_function_value.h"
 #include "third_party/blink/renderer/core/css/css_uri_value.h"
 #include "third_party/blink/renderer/core/css/css_value.h"
@@ -53,19 +56,25 @@
 #include "third_party/blink/renderer/core/css/cssom/css_unparsed_value.h"
 #include "third_party/blink/renderer/core/css/cssom/css_unsupported_color.h"
 #include "third_party/blink/renderer/core/css/cssom_utils.h"
+#include "third_party/blink/renderer/core/css/parser/css_property_parser.h"
 #include "third_party/blink/renderer/core/css/properties/css_parsing_utils.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/css/properties/shorthands.h"
 #include "third_party/blink/renderer/core/css/style_color.h"
+#include "third_party/blink/renderer/core/css/style_rule_counter_style.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/layout/grid/layout_grid.h"
 #include "third_party/blink/renderer/core/layout/grid_lanes/layout_grid_lanes.h"
+#include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/layout_block.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
-#include "third_party/blink/renderer/core/layout/svg/layout_svg_viewport_container.h"
+#include "third_party/blink/renderer/core/layout/layout_inline.h"
+#include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/svg/transform_helper.h"
+#include "third_party/blink/renderer/core/page/scrolling/sticky_position_scrolling_constraints.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+#include "third_party/blink/renderer/core/style/counter_directives.h"
 #include "third_party/blink/renderer/core/style/position_area.h"
 #include "third_party/blink/renderer/core/style/style_intrinsic_length.h"
 #include "third_party/blink/renderer/core/style/style_svg_resource.h"
@@ -79,6 +88,7 @@
 #include "third_party/blink/renderer/platform/fonts/font_variant_emoji.h"
 #include "third_party/blink/renderer/platform/fonts/opentype/font_settings.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/transforms/matrix_3d_transform_operation.h"
 #include "third_party/blink/renderer/platform/transforms/matrix_transform_operation.h"
 #include "third_party/blink/renderer/platform/transforms/perspective_transform_operation.h"
@@ -102,7 +112,9 @@ const CSSValue* ConvertFontPaletteToCSSValue(const FontPalette& palette) {
     case FontPalette::kInterpolablePalette: {
       const CSSValue* start = ConvertFontPaletteToCSSValue(*palette.GetStart());
       const CSSValue* end = ConvertFontPaletteToCSSValue(*palette.GetEnd());
-      if (*start == *end) {
+      // Equal endpoints simplify to a single palette, unless the alpha
+      // multiplier must be preserved (e.g. a zero combined percentage).
+      if (*start == *end && palette.GetAlphaMultiplier() == 1.0) {
         return start;
       }
       return MakeGarbageCollected<cssvalue::CSSPaletteMixValue>(
@@ -218,9 +230,13 @@ const blink::Color ComputedStyleUtils::BorderSideColor(
              border_style == EBorderStyle::kOutset ||
              border_style == EBorderStyle::kRidge ||
              border_style == EBorderStyle::kGroove) {
-    // FIXME: Treating styled borders with initial color differently causes
-    // problems, see crbug.com/316559, crbug.com/276231
-    current_color = blink::Color(238, 238, 238);
+    if (style.IsDisplayTableType()) {
+      current_color = style.GetCurrentColor();
+    } else {
+      // FIXME: Treating styled borders with initial color differently causes
+      // problems, see crbug.com/316559, crbug.com/276231
+      current_color = blink::Color(238, 238, 238);
+    }
   } else {
     current_color = style.GetCurrentColor();
   }
@@ -235,7 +251,8 @@ const CSSValue* ComputedStyleUtils::BackgroundImageOrMaskImage(
     CSSValuePhase value_phase) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
   const FillLayer* curr_layer = &fill_layer;
-  for (; curr_layer; curr_layer = curr_layer->Next()) {
+  for (; curr_layer; curr_layer = curr_layer->NextForComputedValue(
+                         FillLayer::Property::kImage)) {
     if (curr_layer->GetImage()) {
       list->Append(*curr_layer->GetImage()->ComputedCSSValue(
           style, allow_visited_style, value_phase));
@@ -257,7 +274,11 @@ const CSSValue* ComputedStyleUtils::ValueForFillSize(
     return CSSIdentifierValue::Create(CSSValueID::kCover);
   }
 
-  if (fill_size.size.Height().IsAuto()) {
+  // Collapse to a single value only when both axes are `auto` (`auto auto` ->
+  // `auto`). Otherwise the pair must be preserved, so e.g. a width of `1px`
+  // with an implied `auto` height serializes as `1px auto`.
+  // https://github.com/w3c/csswg-drafts/issues/7802
+  if (fill_size.size.Width().IsAuto() && fill_size.size.Height().IsAuto()) {
     return ZoomAdjustedPixelValueForLength(fill_size.size.Width(), style);
   }
 
@@ -272,7 +293,8 @@ const CSSValue* ComputedStyleUtils::BackgroundSizeOrMaskSize(
     const FillLayer& fill_layer) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
   const FillLayer* curr_layer = &fill_layer;
-  for (; curr_layer; curr_layer = curr_layer->Next()) {
+  for (; curr_layer; curr_layer = curr_layer->NextForComputedValue(
+                         FillLayer::Property::kSize)) {
     list->Append(*ValueForFillSize(curr_layer->Size(), style));
   }
   return list;
@@ -318,7 +340,8 @@ const CSSValue* ComputedStyleUtils::ValueForFillRepeat(
 const CSSValue* ComputedStyleUtils::RepeatStyle(const FillLayer* curr_layer) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
 
-  for (; curr_layer; curr_layer = curr_layer->Next()) {
+  for (; curr_layer; curr_layer = curr_layer->NextForComputedValue(
+                         FillLayer::Property::kRepeat)) {
     list->Append(*ValueForFillRepeat(curr_layer));
   }
 
@@ -513,7 +536,8 @@ const CSSValue* ComputedStyleUtils::BackgroundPositionOrMaskPosition(
     const ComputedStyle& style,
     const FillLayer* curr_layer) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
-  for (; curr_layer; curr_layer = curr_layer->Next()) {
+  for (; curr_layer; curr_layer = curr_layer->NextForComputedValue(
+                         FillLayer::Property::kPosition)) {
     list->Append(
         *CreatePositionListForLayer(resolved_property, *curr_layer, style));
   }
@@ -524,7 +548,8 @@ const CSSValue* ComputedStyleUtils::BackgroundPositionXOrWebkitMaskPositionX(
     const ComputedStyle& style,
     const FillLayer* curr_layer) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
-  for (; curr_layer; curr_layer = curr_layer->Next()) {
+  for (; curr_layer; curr_layer = curr_layer->NextForComputedValue(
+                         FillLayer::Property::kPositionX)) {
     const Length& from_edge = curr_layer->PositionX();
     if (curr_layer->BackgroundXOrigin() == BackgroundEdgeOrigin::kRight) {
       list->Append(*ZoomAdjustedPixelValueForLength(
@@ -540,7 +565,8 @@ const CSSValue* ComputedStyleUtils::BackgroundPositionYOrWebkitMaskPositionY(
     const ComputedStyle& style,
     const FillLayer* curr_layer) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
-  for (; curr_layer; curr_layer = curr_layer->Next()) {
+  for (; curr_layer; curr_layer = curr_layer->NextForComputedValue(
+                         FillLayer::Property::kPositionY)) {
     const Length& from_edge = curr_layer->PositionY();
     if (curr_layer->BackgroundYOrigin() == BackgroundEdgeOrigin::kBottom) {
       list->Append(*ZoomAdjustedPixelValueForLength(
@@ -745,32 +771,20 @@ CSSValue* ComputedStyleUtils::ValueForPositionOffset(
     const CSSProperty& property,
     const LayoutObject* layout_object,
     CSSValuePhase value_phase) {
-  std::pair<const Length*, const Length*> positions;
-  bool is_horizontal_property;
-  switch (property.PropertyID()) {
-    case CSSPropertyID::kLeft:
-      positions = std::make_pair(&style.Left(), &style.Right());
-      is_horizontal_property = true;
-      break;
-    case CSSPropertyID::kRight:
-      positions = std::make_pair(&style.Right(), &style.Left());
-      is_horizontal_property = true;
-      break;
-    case CSSPropertyID::kTop:
-      positions = std::make_pair(&style.Top(), &style.Bottom());
-      is_horizontal_property = false;
-      break;
-    case CSSPropertyID::kBottom:
-      positions = std::make_pair(&style.Bottom(), &style.Top());
-      is_horizontal_property = false;
-      break;
-    default:
-      NOTREACHED();
-  }
-  DCHECK(positions.first && positions.second);
-
-  const Length& offset = *positions.first;
-  const Length& opposite = *positions.second;
+  const Length& offset = ([&]() {
+    switch (property.PropertyID()) {
+      case CSSPropertyID::kLeft:
+        return style.Left();
+      case CSSPropertyID::kRight:
+        return style.Right();
+      case CSSPropertyID::kTop:
+        return style.Top();
+      case CSSPropertyID::kBottom:
+        return style.Bottom();
+      default:
+        NOTREACHED();
+    }
+  })();
 
   // Just return the computed-value if:
   //  - We don't have a layout-object.
@@ -786,54 +800,69 @@ CSSValue* ComputedStyleUtils::ValueForPositionOffset(
     return ZoomAdjustedPixelValueForLength(offset, style);
   }
 
-  auto& document = layout_object->GetDocument();
-  const auto* box = DynamicTo<LayoutBox>(layout_object);
-  if (layout_object->IsOutOfFlowPositioned()) {
-    // LayoutBox::OutOfFlowInsetsForGetComputedStyle() requires there to be
-    // layout results to get the right insets. If there are none, return early
-    // as this is considered an error case.
-    CHECK(box);
-    if (!box->PhysicalFragmentCount()) {
-      return ZoomAdjustedPixelValueForLength(offset, style);
+  // Used sticky insets are stored on the sticky-constraints object.
+  if (layout_object->IsStickyPositioned()) {
+    const auto sticky_constraints =
+        To<LayoutBoxModelObject>(layout_object)->StickyConstraints();
+    const std::optional<LayoutUnit> inset = ([&]() {
+      switch (property.PropertyID()) {
+        case CSSPropertyID::kLeft:
+          return sticky_constraints.LeftInsetForGetComputedStyle();
+        case CSSPropertyID::kTop:
+          return sticky_constraints.TopInsetForGetComputedStyle();
+        case CSSPropertyID::kRight:
+          return sticky_constraints.RightInsetForGetComputedStyle();
+        case CSSPropertyID::kBottom:
+          return sticky_constraints.BottomInsetForGetComputedStyle();
+        default:
+          NOTREACHED();
+      }
+    })();
+
+    if (inset) {
+      return ZoomAdjustedPixelValue(*inset, style);
     }
 
-    // LayoutBox::OutOfFlowInsetsForGetComputedStyle() are relative to the
-    // container's writing direction. Convert it to physical.
-    const PhysicalBoxStrut& insets =
-        box->OutOfFlowInsetsForGetComputedStyle().ConvertToPhysical(
-            box->ContainingBlock()->StyleRef().GetWritingDirection());
-    LayoutUnit inset;
-    switch (property.PropertyID()) {
-      case CSSPropertyID::kLeft:
-        inset = insets.left;
-        break;
-      case CSSPropertyID::kTop:
-        inset = insets.top;
-        break;
-      case CSSPropertyID::kRight:
-        inset = insets.right;
-        break;
-      case CSSPropertyID::kBottom:
-        inset = insets.bottom;
-        break;
-      default:
-        NOTREACHED();
-    }
-    return ZoomAdjustedPixelValue(inset, style);
+    return ZoomAdjustedPixelValueForLength(offset, style);
   }
 
-  if (layout_object->IsStickyPositioned()) {
-    if (offset.IsPercent() || offset.IsCalculated()) {
-      UseCounter::Count(document, WebFeature::kPercentOrCalcStickyUsedOffset);
-      const LayoutBox* scroll_container =
-          layout_object->ContainingScrollContainer();
-      DCHECK(scroll_container);
-      const LayoutUnit containing_block_size =
-          is_horizontal_property == scroll_container->IsHorizontalWritingMode()
-              ? scroll_container->ContentLogicalWidth()
-              : scroll_container->ContentLogicalHeight();
-      return ZoomAdjustedPixelValue(
-          ValueForLength(offset, containing_block_size), style);
+  DCHECK(layout_object->IsOutOfFlowPositioned() ||
+         layout_object->IsRelPositioned());
+  if (layout_object->IsOutOfFlowPositioned() ||
+      RuntimeEnabledFeatures::UsedPositionRelativeInsetsEnabled()) {
+    const auto* box_fragment = ([&]() -> const PhysicalBoxFragment* {
+      if (const auto* box = DynamicTo<LayoutBox>(layout_object)) {
+        if (box->PhysicalFragmentCount()) {
+          return box->GetPhysicalFragment(0);
+        }
+      } else if (const auto* layout_inline =
+                     DynamicTo<LayoutInline>(layout_object)) {
+        InlineCursor cursor;
+        cursor.MoveTo(*layout_inline);
+        if (cursor) {
+          return cursor.Current().BoxFragment();
+        }
+      }
+      return nullptr;
+    })();
+
+    if (box_fragment) {
+      const LayoutUnit inset = ([&]() {
+        const PhysicalBoxStrut insets = box_fragment->UsedPositionInsets();
+        switch (property.PropertyID()) {
+          case CSSPropertyID::kLeft:
+            return insets.left;
+          case CSSPropertyID::kTop:
+            return insets.top;
+          case CSSPropertyID::kRight:
+            return insets.right;
+          case CSSPropertyID::kBottom:
+            return insets.bottom;
+          default:
+            NOTREACHED();
+        }
+      })();
+      return ZoomAdjustedPixelValue(inset, style);
     }
 
     return ZoomAdjustedPixelValueForLength(offset, style);
@@ -841,10 +870,30 @@ CSSValue* ComputedStyleUtils::ValueForPositionOffset(
 
   DCHECK(layout_object->IsRelPositioned());
 
+  auto& document = layout_object->GetDocument();
+  const auto* box = DynamicTo<LayoutBox>(layout_object);
+  const bool is_horizontal_property =
+      property.PropertyID() == CSSPropertyID::kLeft ||
+      property.PropertyID() == CSSPropertyID::kRight;
+  const Length& opposite = ([&]() {
+    switch (property.PropertyID()) {
+      case CSSPropertyID::kLeft:
+        return style.Right();
+      case CSSPropertyID::kRight:
+        return style.Left();
+      case CSSPropertyID::kTop:
+        return style.Bottom();
+      case CSSPropertyID::kBottom:
+        return style.Top();
+      default:
+        NOTREACHED();
+    }
+  })();
+
   if ((offset.IsPercent() || offset.IsCalculated()) && box) {
     const LayoutUnit containing_block_size =
         is_horizontal_property ==
-                box->ContainingBlock()->IsHorizontalWritingMode()
+                box->ContainingBox()->IsHorizontalWritingMode()
             ? box->ContainingBlockLogicalWidthForContent()
             : box->ContainingBlockLogicalHeightForRelPositioned();
     UseCounter::Count(box->GetDocument(),
@@ -867,7 +916,7 @@ CSSValue* ComputedStyleUtils::ValueForPositionOffset(
       if (box) {
         LayoutUnit containing_block_size =
             is_horizontal_property ==
-                    layout_object->ContainingBlock()->IsHorizontalWritingMode()
+                    layout_object->ContainingBox()->IsHorizontalWritingMode()
                 ? box->ContainingBlockLogicalWidthForContent()
                 : box->ContainingBlockLogicalHeightForRelPositioned();
         return ZoomAdjustedPixelValue(
@@ -889,33 +938,37 @@ CSSValue* ComputedStyleUtils::ValueForPositionOffset(
 
 CSSValue* ComputedStyleUtils::ValueForItemPositionWithOverflowAlignment(
     const StyleSelfAlignmentData& data) {
+  const ItemPosition item_position =
+      RuntimeEnabledFeatures::CSSFlowStartAndEndSerializationEnabled()
+          ? data.GetUsedPosition()
+          : data.GetComputedPosition();
   if (data.PositionType() == ItemPositionType::kLegacy) {
     // Legacy is only for justify-items and may only be created with the
     // positions "left", "right", or "center". See
     // JustifyItems::ParseSingleValue.
-    DCHECK(data.GetPosition() == ItemPosition::kLeft ||
-           data.GetPosition() == ItemPosition::kRight ||
-           data.GetPosition() == ItemPosition::kCenter)
-        << "Unexpected position: " << (unsigned)data.GetPosition();
+    DCHECK(item_position == ItemPosition::kLeft ||
+           item_position == ItemPosition::kRight ||
+           item_position == ItemPosition::kCenter)
+        << "Unexpected position: " << static_cast<unsigned>(item_position);
     DCHECK_EQ(data.Overflow(), OverflowAlignment::kDefault);
     return MakeGarbageCollected<CSSValuePair>(
         CSSIdentifierValue::Create(CSSValueID::kLegacy),
-        CSSIdentifierValue::Create(data.GetPosition()),
+        CSSIdentifierValue::Create(item_position),
         CSSValuePair::kDropIdenticalValues);
   }
 
-  if (data.GetPosition() == ItemPosition::kBaseline) {
+  if (item_position == ItemPosition::kBaseline) {
     return CSSIdentifierValue::Create(CSSValueID::kBaseline);
-  } else if (data.GetPosition() == ItemPosition::kLastBaseline) {
+  } else if (item_position == ItemPosition::kLastBaseline) {
     return MakeGarbageCollected<CSSValuePair>(
         CSSIdentifierValue::Create(CSSValueID::kLast),
         CSSIdentifierValue::Create(CSSValueID::kBaseline),
         CSSValuePair::kDropIdenticalValues);
   } else {
-    auto* position = data.GetPosition() == ItemPosition::kLegacy
+    auto* position = item_position == ItemPosition::kLegacy
                          ? CSSIdentifierValue::Create(CSSValueID::kNormal)
-                         : CSSIdentifierValue::Create(data.GetPosition());
-    if (data.GetPosition() >= ItemPosition::kCenter &&
+                         : CSSIdentifierValue::Create(item_position);
+    if (item_position >= ItemPosition::kCenter &&
         data.Overflow() != OverflowAlignment::kDefault) {
       return MakeGarbageCollected<CSSValuePair>(
           CSSIdentifierValue::Create(data.Overflow()), position,
@@ -931,6 +984,10 @@ ComputedStyleUtils::ValueForContentPositionAndDistributionWithOverflowAlignment(
   CSSValueID distribution = CSSValueID::kInvalid;
   CSSValueID position = CSSValueID::kInvalid;
   CSSValueID overflow = CSSValueID::kInvalid;
+  const ContentPosition content_position =
+      RuntimeEnabledFeatures::CSSFlowStartAndEndSerializationEnabled()
+          ? data.GetUsedPosition()
+          : data.GetComputedPosition();
 
   // Handle content-distribution values
   if (data.Distribution() != ContentDistributionType::kDefault) {
@@ -938,7 +995,7 @@ ComputedStyleUtils::ValueForContentPositionAndDistributionWithOverflowAlignment(
   }
 
   // Handle content-position values (either as fallback or actual value)
-  switch (data.GetPosition()) {
+  switch (content_position) {
     case ContentPosition::kNormal:
       // Handle 'normal' value, not valid as content-distribution fallback.
       if (data.Distribution() == ContentDistributionType::kDefault) {
@@ -950,12 +1007,12 @@ ComputedStyleUtils::ValueForContentPositionAndDistributionWithOverflowAlignment(
       break;
     default:
       // Handle overflow-alignment (only allowed for content-position values)
-      if ((data.GetPosition() >= ContentPosition::kCenter ||
+      if ((content_position >= ContentPosition::kCenter ||
            data.Distribution() != ContentDistributionType::kDefault) &&
           data.Overflow() != OverflowAlignment::kDefault) {
         overflow = CSSIdentifierValue::Create(data.Overflow())->GetValueID();
       }
-      position = CSSIdentifierValue::Create(data.GetPosition())->GetValueID();
+      position = CSSIdentifierValue::Create(content_position)->GetValueID();
   }
 
   return MakeGarbageCollected<cssvalue::CSSContentDistributionValue>(
@@ -1079,22 +1136,39 @@ CSSPrimitiveValue* ComputedStyleUtils::ValueForFontStretch(
 }
 
 CSSValue* ComputedStyleUtils::ValueForFontStyle(const ComputedStyle& style) {
-  FontSelectionValue angle =
-      style.GetFontDescription().Style().ClampToObliqueRange();
-  if (angle == kNormalSlopeValue) {
-    return CSSIdentifierValue::Create(CSSValueID::kNormal);
+  const FontDescription& font = style.GetFontDescription();
+  FontSelectionValue slope = font.Style().ClampToObliqueRange();
+
+  switch (font.GetStyleSyntax()) {
+    case FontDescription::StyleSyntax::kItalicKeyword:
+      return CSSIdentifierValue::Create(CSSValueID::kItalic);
+    case FontDescription::StyleSyntax::kImplicitAngle:
+      if (slope == kNormalSlopeValue) {
+        return CSSIdentifierValue::Create(CSSValueID::kNormal);
+      }
+      if (slope == kItalicSlopeValue) {
+        return CSSIdentifierValue::Create(CSSValueID::kOblique);
+      }
+      break;
+    case FontDescription::StyleSyntax::kExplicitAngle:
+      // `oblique 0deg` always collapses to `normal`, both for static input
+      // (because FontSelectionValue(0) == kNormalSlopeValue, independent of
+      // the FontStyleObliqueZeroDegreeAsNormal runtime flag) and for
+      // animations that interpolate the slope down to 0deg.
+      if (slope == kNormalSlopeValue) {
+        return CSSIdentifierValue::Create(CSSValueID::kNormal);
+      }
+      break;
   }
 
-  if (angle == kItalicSlopeValue) {
-    return CSSIdentifierValue::Create(CSSValueID::kItalic);
-  }
-
-  // The spec says: 'The lack of a number represents an angle of
-  // "20deg"', but since we compute that to 'italic' (handled above),
-  // we don't perform any special treatment of that value here.
+  // Either an oblique slope with an explicit author angle, or an animated
+  // intermediate slope that no longer aliases to `oblique`. Serialize as
+  // `oblique <angle>`, preserving the angle even when it equals the 14deg
+  // default per the CSSWG resolution on
+  // https://github.com/w3c/csswg-drafts/issues/8291.
   CSSValueList* oblique_values = CSSValueList::CreateSpaceSeparated();
   oblique_values->Append(*CSSNumericLiteralValue::Create(
-      angle, CSSPrimitiveValue::UnitType::kDegrees));
+      slope, CSSPrimitiveValue::UnitType::kDegrees));
   return MakeGarbageCollected<cssvalue::CSSFontStyleRangeValue>(
       *CSSIdentifierValue::Create(CSSValueID::kOblique), *oblique_values);
 }
@@ -1324,9 +1398,9 @@ CSSIdentifierValue* ComputedStyleUtils::ValueForFontOpticalSizing(
     const ComputedStyle& style) {
   OpticalSizing optical_sizing = style.GetFontDescription().FontOpticalSizing();
   switch (optical_sizing) {
-    case kAutoOpticalSizing:
+    case OpticalSizing::kAuto:
       return CSSIdentifierValue::Create(CSSValueID::kAuto);
-    case kNoneOpticalSizing:
+    case OpticalSizing::kNone:
       return CSSIdentifierValue::Create(CSSValueID::kNone);
     default:
       return CSSIdentifierValue::Create(CSSValueID::kAuto);
@@ -1433,8 +1507,7 @@ CSSValue* ComputedStyleUtils::ValueForFontFeatureSettings(
     return CSSIdentifierValue::Create(CSSValueID::kNormal);
   }
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
-  for (wtf_size_t i = 0; i < feature_settings->size(); ++i) {
-    const FontFeature& feature = feature_settings->at(i);
+  for (const FontFeature& feature : *feature_settings) {
     auto* feature_value = MakeGarbageCollected<cssvalue::CSSFontFeatureValue>(
         feature.TagString(),
         CSSNumericLiteralValue::Create(feature.Value(),
@@ -1452,8 +1525,7 @@ CSSValue* ComputedStyleUtils::ValueForFontVariationSettings(
     return CSSIdentifierValue::Create(CSSValueID::kNormal);
   }
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
-  for (wtf_size_t i = 0; i < variation_settings->size(); ++i) {
-    const FontVariationAxis& variation_axis = variation_settings->at(i);
+  for (const FontVariationAxis& variation_axis : *variation_settings) {
     cssvalue::CSSFontVariationValue* variation_value =
         MakeGarbageCollected<cssvalue::CSSFontVariationValue>(
             variation_axis.TagString(),
@@ -1545,11 +1617,11 @@ CSSValue* ComputedStyleUtils::ValueForFont(const ComputedStyle& style) {
   OpticalSizing optical_sizing = style.GetFontDescription().FontOpticalSizing();
 
   if (kerning != FontDescription::kAutoKerning ||
-      optical_sizing != kAutoOpticalSizing ||
+      optical_sizing != OpticalSizing::kAuto ||
       (RuntimeEnabledFeatures::CSSFontSizeAdjustEnabled() &&
        style.GetFontDescription().HasSizeAdjust()) ||
       variant_position != FontDescription::kNormalVariantPosition ||
-      (variant_emoji != kNormalVariantEmoji)) {
+      (variant_emoji != FontVariantEmoji::kNormal)) {
     return nullptr;
   }
 
@@ -2087,7 +2159,7 @@ ValueForGridTrackList(GridTrackSizingDirection direction,
   const bool is_for_columns = direction == kForColumns;
   const ComputedGridTrackList& computed_grid_track_list =
       is_for_columns ? style.GridTemplateColumns() : style.GridTemplateRows();
-  const bool is_grid_lanes = style.IsDisplayGridLanesBox();
+  const bool is_grid_lanes = style.IsDisplayGridLanes();
   auto* container = DynamicTo<T>(layout_object);
 
   // Handle the 'none' case.
@@ -2114,12 +2186,19 @@ ValueForGridTrackList(GridTrackSizingDirection direction,
   // https://www.w3.org/TR/css-grid-2/#subgrid-listing
   //
   // Interestingly, specifying `subgrid` on a non-grid *will* compute to
-  // `subgrid` syntax.
+  // `subgrid` syntax. A `subgrid` specified on a grid container that cannot
+  // validly subgrid in this direction (e.g., the parent is not a grid, or
+  // the parent is a grid-lanes container and this is the standalone axis)
+  // has a used value of `none` per the spec.
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
-  if (is_subgrid || (is_subgrid_specified && !container)) {
-    list->Append(
-        *MakeGarbageCollected<CSSIdentifierValue>(CSSValueID::kSubgrid));
-  } else if (!is_subgrid_specified && is_track_list_empty) {
+  if (is_subgrid_specified) {
+    if (is_subgrid_valid || !container) {
+      list->Append(
+          *MakeGarbageCollected<CSSIdentifierValue>(CSSValueID::kSubgrid));
+    } else {
+      return CSSIdentifierValue::Create(CSSValueID::kNone);
+    }
+  } else if (is_track_list_empty) {
     return CSSIdentifierValue::Create(CSSValueID::kNone);
   }
 
@@ -2205,7 +2284,7 @@ CSSValue* ComputedStyleUtils::ValueForGridTrackList(
     const LayoutObject* layout_object,
     const ComputedStyle& style,
     bool force_computed_value) {
-  if (style.IsDisplayGridLanesBox()) {
+  if (style.IsDisplayGridLanes()) {
     return blink::ValueForGridTrackList<LayoutGridLanes>(
         direction, layout_object, style, force_computed_value);
   }
@@ -2231,11 +2310,11 @@ CSSValue* ComputedStyleUtils::ValueForGridPosition(
     // Do not include the numeric value of 1 if followed by a line name.
     if (position.SpanPosition() != 1 || !has_named_line) {
       list->Append(*CSSNumericLiteralValue::Create(
-          position.SpanPosition(), CSSPrimitiveValue::UnitType::kNumber));
+          position.SpanPosition(), CSSPrimitiveValue::UnitType::kInteger));
     }
   } else {
     list->Append(*CSSNumericLiteralValue::Create(
-        position.IntegerPosition(), CSSPrimitiveValue::UnitType::kNumber));
+        position.IntegerPosition(), CSSPrimitiveValue::UnitType::kInteger));
   }
 
   if (has_named_line) {
@@ -2245,15 +2324,34 @@ CSSValue* ComputedStyleUtils::ValueForGridPosition(
   return list;
 }
 
-CSSValue* ComputedStyleUtils::ValueForFlowTolerance(
-    const FlowTolerance& flow_tolerance,
+CSSValue* ComputedStyleUtils::ValueForHangingPunctuation(
+    HangingPunctuation hanging_punctuation) {
+  if (hanging_punctuation == HangingPunctuation::kNone) {
+    return CSSIdentifierValue::Create(CSSValueID::kNone);
+  }
+
+  CSSValueList* list = CSSValueList::CreateSpaceSeparated();
+  if (EnumHasFlags(hanging_punctuation, HangingPunctuation::kFirst)) {
+    list->Append(*CSSIdentifierValue::Create(CSSValueID::kFirst));
+  }
+  if (EnumHasFlags(hanging_punctuation, HangingPunctuation::kAllowEnd)) {
+    list->Append(*CSSIdentifierValue::Create(CSSValueID::kAllowEnd));
+  }
+  if (EnumHasFlags(hanging_punctuation, HangingPunctuation::kLast)) {
+    list->Append(*CSSIdentifierValue::Create(CSSValueID::kLast));
+  }
+  return list;
+}
+
+CSSValue* ComputedStyleUtils::ValueForFitTolerance(
+    const FitTolerance& fit_tolerance,
     const ComputedStyle& style) {
-  if (flow_tolerance.IsNormal()) {
+  if (fit_tolerance.IsNormal()) {
     return CSSIdentifierValue::Create(CSSValueID::kNormal);
-  } else if (flow_tolerance.IsInfinite()) {
+  } else if (fit_tolerance.IsInfinite()) {
     return CSSIdentifierValue::Create(CSSValueID::kInfinite);
   }
-  return ZoomAdjustedPixelValueForLength(flow_tolerance.GetLength(), style);
+  return ZoomAdjustedPixelValueForLength(fit_tolerance.GetLength(), style);
 }
 
 CSSValue* ComputedStyleUtils::ValueForGridLanesDirection(
@@ -2279,9 +2377,6 @@ CSSValue* ComputedStyleUtils::ValueForGridLanesDirection(
 static bool IsSVGObjectWithWidthAndHeight(const LayoutObject& layout_object) {
   DCHECK(layout_object.IsSVGChild());
   return layout_object.IsSVGImage() || layout_object.IsSVGForeignObject() ||
-         (layout_object.IsSVGViewportContainer() &&
-          RuntimeEnabledFeatures::
-              WidthAndHeightAsPresentationAttributesOnNestedSvgEnabled()) ||
          (layout_object.IsSVGShape() &&
           IsA<SVGRectElement>(layout_object.GetNode()));
 }
@@ -2302,23 +2397,30 @@ std::optional<gfx::SizeF> ComputedStyleUtils::UsedBoxSize(
     if (!IsSVGObjectWithWidthAndHeight(layout_object)) {
       return std::nullopt;
     }
-    auto* viewport_container =
-        DynamicTo<LayoutSVGViewportContainer>(layout_object);
-    gfx::SizeF size =
-        viewport_container &&
-                RuntimeEnabledFeatures::
-                    WidthAndHeightAsPresentationAttributesOnNestedSvgEnabled()
-            ? viewport_container->Viewport().size()
-            : layout_object.ObjectBoundingBox().size();
-    // The object bounding box does not have zoom applied. Multiply with zoom
-    // here since we'll divide by it when we produce the CSS value.
-    size.Scale(layout_object.StyleRef().EffectiveZoom());
+    gfx::SizeF size = layout_object.ObjectBoundingBox().size();
+    if (!RuntimeEnabledFeatures::SvgNewZoomEnabled()) {
+      // The CSS value producer will divide by EffectiveZoom, so the value
+      // returned here must be in zoomed-pixel units.
+      // Under SvgNewZoom, ObjectBoundingBox() is already in zoomed CSS pixels
+      // (since SVG element layout absorbs EffectiveZoom). Under the old model,
+      // the bbox is in CSS pixels, so we must multiply by zoom.
+      size.Scale(layout_object.Style().EffectiveZoom());
+    }
     return size;
   }
   if (const auto* box = DynamicTo<LayoutBox>(layout_object)) {
-    return gfx::SizeF(box->StyleRef().BoxSizing() == EBoxSizing::kBorderBox
-                          ? box->PhysicalBorderBoxRect().size
-                          : box->ComputedCSSContentBoxRect().size);
+    if (box->Style().BoxSizing() == EBoxSizing::kBorderBox) {
+      return gfx::SizeF(box->PhysicalBorderBoxRect().size);
+    }
+    // For "content-box", use the "computed" padding, instead of the "used".
+    // This is important for a <table> with collapsed borders to round-trip.
+    //
+    // FIXME: When layout scrollbars are present this doesn't round-trip, and
+    // differs from Firefox.
+    const PhysicalSize padding_box_size = box->PhysicalPaddingBoxRect().size;
+    const PhysicalBoxStrut computed_padding = box->ComputedPaddingOutsets();
+    return gfx::SizeF(padding_box_size.width - computed_padding.HorizontalSum(),
+                      padding_box_size.height - computed_padding.VerticalSum());
   }
   return std::nullopt;
 }
@@ -2390,6 +2492,24 @@ CSSValue* ComputedStyleUtils::ValueForTextDecorationSkipInk(
   }
 }
 
+CSSValue* ComputedStyleUtils::ValueForTextDecorationSkipSpaces(
+    TextDecorationSkipSpaces flags) {
+  if (flags == TextDecorationSkipSpaces::kNone) {
+    return CSSIdentifierValue::Create(CSSValueID::kNone);
+  }
+  if (flags == TextDecorationSkipSpaces::kAll) {
+    return CSSIdentifierValue::Create(CSSValueID::kAll);
+  }
+  CSSValueList* list = CSSValueList::CreateSpaceSeparated();
+  if (EnumHasFlags(flags, TextDecorationSkipSpaces::kStart)) {
+    list->Append(*CSSIdentifierValue::Create(CSSValueID::kStart));
+  }
+  if (EnumHasFlags(flags, TextDecorationSkipSpaces::kEnd)) {
+    list->Append(*CSSIdentifierValue::Create(CSSValueID::kEnd));
+  }
+  return list;
+}
+
 CSSValue* ComputedStyleUtils::ValueForTextOverflow(
     const TextOverflowData& text_overflow,
     const ComputedStyle& style) {
@@ -2438,20 +2558,21 @@ CSSValue* ComputedStyleUtils::TouchActionFlagsToCSSValue(
 }
 
 CSSValue* ComputedStyleUtils::ValueForWillChange(
-    const Vector<CSSPropertyID>& will_change_properties,
-    bool will_change_contents,
-    bool will_change_scroll_position) {
+    const StyleWillChangeData* will_change) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
-  if (will_change_contents) {
-    list->Append(*CSSIdentifierValue::Create(CSSValueID::kContents));
+  if (will_change) {
+    for (const AtomicString& value : will_change->values) {
+      const CSSValueID id = CssValueKeywordID(value);
+      if (id == CSSValueID::kContents) {
+        list->Append(*CSSIdentifierValue::Create(CSSValueID::kContents));
+      } else if (id == CSSValueID::kScrollPosition) {
+        list->Append(*CSSIdentifierValue::Create(CSSValueID::kScrollPosition));
+      } else {
+        list->Append(*MakeGarbageCollected<CSSCustomIdentValue>(value));
+      }
+    }
   }
-  if (will_change_scroll_position) {
-    list->Append(*CSSIdentifierValue::Create(CSSValueID::kScrollPosition));
-  }
-  for (wtf_size_t i = 0; i < will_change_properties.size(); ++i) {
-    list->Append(
-        *MakeGarbageCollected<CSSCustomIdentValue>(will_change_properties[i]));
-  }
+
   if (!list->length()) {
     list->Append(*CSSIdentifierValue::Create(CSSValueID::kAuto));
   }
@@ -2460,13 +2581,13 @@ CSSValue* ComputedStyleUtils::ValueForWillChange(
 
 namespace {
 
-template <typename T, wtf_size_t C, typename Func, typename... Args>
-CSSValue* CreateAnimationValueList(const Vector<T, C>& values,
+template <typename Container, typename Func, typename... Args>
+CSSValue* CreateAnimationValueList(const Container& values,
                                    Func item_func,
                                    Args&&... args) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
-  for (const T& value : values) {
-    list->Append(*item_func(value, std::forward<Args>(args)...));
+  for (const auto& value : values) {
+    list->Append(*item_func(value, args...));
   }
   return list;
 }
@@ -2791,11 +2912,13 @@ CSSValue* ComputedStyleUtils::ValueForAnimationTimeline(
 CSSValue* ComputedStyleUtils::ValueForAnimationTimelineList(
     const CSSAnimationData* animation_data,
     const ComputedStyle& style) {
-  return CreateAnimationValueList(
-      animation_data
-          ? animation_data->TimelineList()
-          : Vector<StyleTimeline>{CSSAnimationData::InitialTimeline()},
-      &ValueForAnimationTimeline, style);
+  if (animation_data) {
+    return CreateAnimationValueList(animation_data->TimelineList(),
+                                    &ValueForAnimationTimeline, style);
+  }
+  StyleTimeline initial_timeline = CSSAnimationData::InitialTimeline();
+  return CreateAnimationValueList(base::span_from_ref(initial_timeline),
+                                  &ValueForAnimationTimeline, style);
 }
 
 CSSValue* ComputedStyleUtils::ValueForTimelineInset(
@@ -2823,17 +2946,6 @@ CSSValue* ComputedStyleUtils::SingleValueForTimelineShorthand(
     list->Append(*ValueForTimelineInset(inset.value(), style));
   }
   return list;
-}
-
-CSSValue* ComputedStyleUtils::ValueForAnimationTriggerBehavior(
-    const EAnimationTriggerBehavior trigger_behavior) {
-  return CSSIdentifierValue::Create(PlatformEnumToCSSValueID(trigger_behavior));
-}
-
-CSSValue* ComputedStyleUtils::ValueForAnimationTriggerBehaviorList(
-    const Vector<EAnimationTriggerBehavior>& behavior_list) {
-  return CreateAnimationValueList(behavior_list,
-                                  &ValueForAnimationTriggerBehavior);
 }
 
 CSSValue* ComputedStyleUtils::ValueForTimelineTriggerActivationRangeStartList(
@@ -2887,12 +2999,14 @@ CSSValue* ComputedStyleUtils::ValueForTimelineTriggerActiveRangeEndList(
 CSSValue* ComputedStyleUtils::ValueForTimelineTriggerTimelineList(
     const CSSAnimationData* animation_data,
     const ComputedStyle& style) {
-  return CreateAnimationValueList(
-      animation_data
-          ? animation_data->TimelineTriggerSourceList()
-          : Vector<StyleTimeline>{CSSAnimationData::
-                                      InitialTimelineTriggerSource()},
-      &ValueForAnimationTimeline, style);
+  if (animation_data) {
+    return CreateAnimationValueList(animation_data->TimelineTriggerSourceList(),
+                                    &ValueForAnimationTimeline, style);
+  }
+  StyleTimeline initial_timeline =
+      CSSAnimationData::InitialTimelineTriggerSource();
+  return CreateAnimationValueList(base::span_from_ref(initial_timeline),
+                                  &ValueForAnimationTimeline, style);
 }
 
 CSSValue* ComputedStyleUtils::ValueForAnimationName(const AtomicString& name) {
@@ -2911,7 +3025,9 @@ CSSValue* ComputedStyleUtils::ValueForAnimationNameList(
     const ComputedStyle& style) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
   if (animation_data) {
-    for (AtomicString name : animation_data->NameList()) {
+    for (const auto& scoped_name : animation_data->NameList()) {
+      AtomicString name = scoped_name ? scoped_name->GetName()
+                                      : CSSAnimationData::InitialNameString();
       list->Append(*ValueForAnimationName(name));
     }
   } else {
@@ -2980,24 +3096,6 @@ CSSValue* ComputedStyleUtils::ValueForBorderRadiusCorner(
 
 CSSValue* ComputedStyleUtils::ValueForCornerShape(
     const Superellipse& superellipse) {
-  if (superellipse == Superellipse::Bevel()) {
-    return CSSIdentifierValue::Create(CSSValueID::kBevel);
-  }
-  if (superellipse == Superellipse::Notch()) {
-    return CSSIdentifierValue::Create(CSSValueID::kNotch);
-  }
-  if (superellipse == Superellipse::Round()) {
-    return CSSIdentifierValue::Create(CSSValueID::kRound);
-  }
-  if (superellipse == Superellipse::Scoop()) {
-    return CSSIdentifierValue::Create(CSSValueID::kScoop);
-  }
-  if (superellipse == Superellipse::Square()) {
-    return CSSIdentifierValue::Create(CSSValueID::kSquare);
-  }
-  if (superellipse == Superellipse::Squircle()) {
-    return CSSIdentifierValue::Create(CSSValueID::kSquircle);
-  }
   return MakeGarbageCollected<cssvalue::CSSSuperellipseValue>(
       *CSSNumericLiteralValue::Create(superellipse.Parameter(),
                                       CSSPrimitiveValue::UnitType::kNumber));
@@ -3378,9 +3476,9 @@ CSSValue* ComputedStyleUtils::ValueForTransitionProperty(
     const CSSTransitionData* transition_data) {
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
   if (transition_data) {
-    for (wtf_size_t i = 0; i < transition_data->PropertyList().size(); ++i) {
-      list->Append(
-          *CreateTransitionPropertyValue(transition_data->PropertyList()[i]));
+    for (const CSSTransitionData::TransitionProperty& property :
+         transition_data->PropertyList()) {
+      list->Append(*CreateTransitionPropertyValue(property));
     }
   } else {
     list->Append(*CSSIdentifierValue::Create(CSSValueID::kAll));
@@ -3422,8 +3520,13 @@ CSSValue* CounterValueFromCounterData(const ContentData& content_data) {
   auto* identifier =
       MakeGarbageCollected<CSSCustomIdentValue>(counter.Identifier());
   auto* separator = MakeGarbageCollected<CSSStringValue>(counter.Separator());
-  auto* list_style =
-      MakeGarbageCollected<CSSCustomIdentValue>(counter.ListStyle());
+  // A symbols() function supplies its counter style inline; otherwise the
+  // value names a <counter-style>.
+  const CounterStyle* symbols_style = counter.GetSymbolsCounterStyle();
+  const CSSValue* list_style =
+      symbols_style
+          ? ComputedStyleUtils::ValueForSymbolsFunction(*symbols_style)
+          : MakeGarbageCollected<CSSCustomIdentValue>(counter.ListStyle());
   return MakeGarbageCollected<cssvalue::CSSCounterContentValue>(
       identifier, list_style, separator);
 }
@@ -3481,66 +3584,44 @@ CSSValue* ComputedStyleUtils::ValueForContentData(const ComputedStyle& style,
 CSSValue* ComputedStyleUtils::ValueForCounterDirectives(
     const ComputedStyle& style,
     CountersAttachmentContext::Type type) {
-  const CounterDirectiveMap* map = style.GetCounterDirectives();
-  if (!map) {
+  const CounterPropertyList* list = nullptr;
+  switch (type) {
+    case CountersAttachmentContext::Type::kIncrementType:
+      list = style.CounterIncrementList();
+      break;
+    case CountersAttachmentContext::Type::kResetType:
+      list = style.CounterResetList();
+      break;
+    case CountersAttachmentContext::Type::kSetType:
+      list = style.CounterSetList();
+      break;
+  }
+  if (!list || list->empty()) {
     return CSSIdentifierValue::Create(CSSValueID::kNone);
   }
-
-  CSSValueList* list = CSSValueList::CreateSpaceSeparated();
-  for (const auto& item : *map) {
-    bool is_valid_counter_value = false;
-    switch (type) {
-      case CountersAttachmentContext::Type::kIncrementType:
-        is_valid_counter_value = item.value.HasIncrement();
-        break;
-      case CountersAttachmentContext::Type::kResetType:
-        is_valid_counter_value = item.value.IsReset();
-        break;
-      case CountersAttachmentContext::Type::kSetType:
-        is_valid_counter_value = item.value.HasSet();
-        break;
-    }
-
-    if (!is_valid_counter_value) {
-      continue;
-    }
-
-    bool is_reversed = false;
-    std::optional<int32_t> number;
-    switch (type) {
-      case CountersAttachmentContext::Type::kIncrementType:
-        number = item.value.IncrementValue();
-        break;
-      case CountersAttachmentContext::Type::kResetType: {
-        if (item.value.IsResetReversed()) {
-          is_reversed = true;
-        }
-        const std::optional<int> reset_value = item.value.ResetValue();
-        if (reset_value.has_value()) {
-          number = reset_value.value();
-        }
-        break;
-      }
-      case CountersAttachmentContext::Type::kSetType:
-        number = item.value.SetValue();
-        break;
-    }
+  CSSValueList* result = CSSValueList::CreateSpaceSeparated();
+  for (const CounterPropertyEntry& entry : *list) {
     const CSSNumericLiteralValue* counter_value = nullptr;
-    if (number.has_value()) {
+    if (entry.value.has_value()) {
       counter_value =
-          CSSNumericLiteralValue::Create(static_cast<double>(number.value()),
+          CSSNumericLiteralValue::Create(static_cast<double>(*entry.value),
                                          CSSPrimitiveValue::UnitType::kInteger);
     }
-    list->Append(*MakeGarbageCollected<cssvalue::CSSCounterValue>(
-        *MakeGarbageCollected<CSSCustomIdentValue>(item.key), counter_value,
-        is_reversed));
+    result->Append(*MakeGarbageCollected<cssvalue::CSSCounterValue>(
+        *MakeGarbageCollected<CSSCustomIdentValue>(entry.name), counter_value,
+        entry.is_reversed));
   }
+  return result;
+}
 
-  if (!list->length()) {
-    return CSSIdentifierValue::Create(CSSValueID::kNone);
-  }
-
-  return list;
+const CSSValue* ComputedStyleUtils::ValueForSymbolsFunction(
+    const CounterStyle& counter_style) {
+  const StyleRuleCounterStyle& rule = counter_style.GetStyleRule();
+  const CSSValue* system = rule.GetSystem();
+  CSSValueID system_id = system ? To<CSSIdentifierValue>(system)->GetValueID()
+                                : CSSValueID::kSymbolic;
+  return MakeGarbageCollected<cssvalue::CSSSymbolsValue>(
+      system_id, To<CSSValueList>(rule.GetSymbols()));
 }
 
 CSSValue* ComputedStyleUtils::ValueForShape(const ComputedStyle& style,
@@ -3565,9 +3646,59 @@ CSSValue* ComputedStyleUtils::ValueForShape(const ComputedStyle& style,
 
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
   list->Append(*ValueForBasicShape(style, shape_value->Shape()));
-  if (shape_value->CssBox() != CSSBoxType::kMissing) {
+  if (shape_value->CssBox() != ShapeBox::kMarginBox) {
     list->Append(*CSSIdentifierValue::Create(shape_value->CssBox()));
   }
+  return list;
+}
+
+const CSSValue* ComputedStyleUtils::ValueForBorderRadiusCornerShorthand(
+    const CSSProperty& first_corner,
+    const CSSProperty& second_corner,
+    const ComputedStyle& style,
+    const LayoutObject* layout_object,
+    bool allow_visited_style,
+    CSSValuePhase value_phase) {
+  const CSSValue* first_corner_value = first_corner.CSSValueFromComputedStyle(
+      style, layout_object, allow_visited_style, value_phase);
+  const CSSValue* second_corner_value = second_corner.CSSValueFromComputedStyle(
+      style, layout_object, allow_visited_style, value_phase);
+
+  const auto& first_corner_pair = To<CSSValuePair>(*first_corner_value);
+  const auto& second_corner_pair = To<CSSValuePair>(*second_corner_value);
+
+  CSSValueList* list = CSSValueList::CreateSlashSeparated();
+
+  CSSValueList* horizontal_radii = CSSValueList::CreateSpaceSeparated();
+  horizontal_radii->Append(first_corner_pair.First());
+  if (!base::ValuesEquivalent(&first_corner_pair.First(),
+                              &second_corner_pair.First())) {
+    horizontal_radii->Append(second_corner_pair.First());
+  }
+
+  list->Append(*horizontal_radii);
+
+  CSSValueList* vertical_radii = CSSValueList::CreateSpaceSeparated();
+  vertical_radii->Append(first_corner_pair.Second());
+  if (!base::ValuesEquivalent(&first_corner_pair.Second(),
+                              &second_corner_pair.Second())) {
+    vertical_radii->Append(second_corner_pair.Second());
+  }
+
+  if (!vertical_radii->Equals(To<CSSValueList>(list->Item(0)))) {
+    list->Append(*vertical_radii);
+  }
+
+  // If it's a single value without `/`, we can just return that value, e.g.,
+  // "10px"
+  if (list->length() == 1) {
+    const auto& first_list = To<CSSValueList>(list->Item(0));
+    if (first_list.length() == 1) {
+      return &first_list.Item(0);
+    }
+    return &first_list;
+  }
+
   return list;
 }
 
@@ -3762,16 +3893,6 @@ const CSSValue* ValueForGapDecorationPropertyDataList(
     const GapDataList<T>& gap_color_list,
     const ComputedStyle& style,
     CSSValuePhase value_phase) {
-  // The CSS Gap Decorations API [1] can take more than one value. When
-  // that feature is enabled, create a space separated list to hold the
-  // values. Otherwise, return a single value, as is supported in
-  // the legacy `column-rule-*` property.
-  // [1]: https://chromestatus.com/feature/5157805733183488
-  if (!RuntimeEnabledFeatures::CSSGapDecorationEnabled()) {
-    return GetGapDecorationPropertyValue(gap_color_list.GetLegacyValue(), style,
-                                         value_phase);
-  }
-
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
 
   for (const auto& gap_data : gap_color_list.GetGapDataList()) {
@@ -4061,22 +4182,22 @@ CSSValueList* ComputedStyleUtils::ValuesForShorthandProperty(
 }
 
 CSSValueList*
-ComputedStyleUtils::ValuesForGapDecorationRuleEdgeInteriorInsetShorthand(
+ComputedStyleUtils::ValuesForGapDecorationRuleInsetCapJunctionShorthand(
     const StylePropertyShorthand& shorthand,
     const ComputedStyle& style,
     const LayoutObject* layout_object,
     bool allow_visited_style,
-    bool is_edge,
+    bool is_cap,
     CSSValuePhase value_phase,
     CSSGapDecorationPropertyDirection direction) {
   CHECK_EQ(shorthand.length(), 2u);
 
   CSSGapDecorationPropertyType start_type =
-      is_edge ? CSSGapDecorationPropertyType::kEdgeInsetStart
-              : CSSGapDecorationPropertyType::kInteriorInsetStart;
+      is_cap ? CSSGapDecorationPropertyType::kInsetCapStart
+             : CSSGapDecorationPropertyType::kInsetJunctionStart;
   CSSGapDecorationPropertyType end_type =
-      is_edge ? CSSGapDecorationPropertyType::kEdgeInsetEnd
-              : CSSGapDecorationPropertyType::kInteriorInsetEnd;
+      is_cap ? CSSGapDecorationPropertyType::kInsetCapEnd
+             : CSSGapDecorationPropertyType::kInsetJunctionEnd;
 
   CHECK(shorthand.properties()[0]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(direction, start_type)));
@@ -4114,24 +4235,24 @@ ComputedStyleUtils::ValuesForGapDecorationRuleInsetStartEndShorthand(
     CSSValuePhase value_phase) {
   CHECK_EQ(shorthand.length(), 2u);
 
-  const CSSValue* edge_inset_value =
+  const CSSValue* cap_inset_value =
       shorthand.properties()[0]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* interior_inset_value =
+  const CSSValue* junction_inset_value =
       shorthand.properties()[1]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
 
   // Both properties must be specified.
-  if (!edge_inset_value || !interior_inset_value) {
+  if (!cap_inset_value || !junction_inset_value) {
     return nullptr;
   }
 
   // The shorthand can only be serialized if both values are equal.
-  if (*edge_inset_value != *interior_inset_value) {
+  if (*cap_inset_value != *junction_inset_value) {
     return nullptr;
   }
 
-  return edge_inset_value;
+  return cap_inset_value;
 }
 
 CSSValueList* ComputedStyleUtils::ValuesForGapDecorationRuleInsetShorthand(
@@ -4144,48 +4265,56 @@ CSSValueList* ComputedStyleUtils::ValuesForGapDecorationRuleInsetShorthand(
   CHECK_EQ(shorthand.length(), 4u);
   CHECK(shorthand.properties()[0]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kEdgeInsetStart)));
+          direction, CSSGapDecorationPropertyType::kInsetCapStart)));
   CHECK(shorthand.properties()[1]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kEdgeInsetEnd)));
+          direction, CSSGapDecorationPropertyType::kInsetCapEnd)));
   CHECK(shorthand.properties()[2]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kInteriorInsetStart)));
+          direction, CSSGapDecorationPropertyType::kInsetJunctionStart)));
   CHECK(shorthand.properties()[3]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kInteriorInsetEnd)));
+          direction, CSSGapDecorationPropertyType::kInsetJunctionEnd)));
 
-  const CSSValue* rule_edge_start_inset_value =
+  const CSSValue* rule_inset_cap_start_value =
       shorthand.properties()[0]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* rule_edge_end_inset_value =
+  const CSSValue* rule_inset_cap_end_value =
       shorthand.properties()[1]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* rule_interior_start_inset_value =
+  const CSSValue* rule_inset_junction_start_value =
       shorthand.properties()[2]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* rule_interior_end_inset_value =
+  const CSSValue* rule_inset_junction_end_value =
       shorthand.properties()[3]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
 
   // All 4 properties must be specified.
-  if (!rule_edge_start_inset_value || !rule_edge_end_inset_value ||
-      !rule_interior_start_inset_value || !rule_interior_end_inset_value) {
+  if (!rule_inset_cap_start_value || !rule_inset_cap_end_value ||
+      !rule_inset_junction_start_value || !rule_inset_junction_end_value) {
     return nullptr;
   }
 
-  CSSValueList* edge_values_list = CSSValueList::CreateSpaceSeparated();
-  CSSValueList* interior_values_list = CSSValueList::CreateSpaceSeparated();
+  if (AllCSSValuesEqual({rule_inset_cap_start_value, rule_inset_cap_end_value,
+                         rule_inset_junction_start_value,
+                         rule_inset_junction_end_value})) {
+    CSSValueList* list = CSSValueList::CreateSpaceSeparated();
+    list->Append(*rule_inset_cap_start_value);
+    return list;
+  }
+
+  CSSValueList* cap_values_list = CSSValueList::CreateSpaceSeparated();
+  CSSValueList* junction_values_list = CSSValueList::CreateSpaceSeparated();
   CSSValueList* full_list = CSSValueList::CreateSlashSeparated();
 
-  edge_values_list->Append(*rule_edge_start_inset_value);
-  edge_values_list->Append(*rule_edge_end_inset_value);
+  cap_values_list->Append(*rule_inset_cap_start_value);
+  cap_values_list->Append(*rule_inset_cap_end_value);
 
-  interior_values_list->Append(*rule_interior_start_inset_value);
-  interior_values_list->Append(*rule_interior_end_inset_value);
+  junction_values_list->Append(*rule_inset_junction_start_value);
+  junction_values_list->Append(*rule_inset_junction_end_value);
 
-  full_list->Append(*edge_values_list);
-  full_list->Append(*interior_values_list);
+  full_list->Append(*cap_values_list);
+  full_list->Append(*junction_values_list);
 
   return full_list;
 }
@@ -4197,23 +4326,6 @@ CSSValueList* ComputedStyleUtils::ValueForGapDecorationRuleShorthand(
     bool allow_visited_style,
     CSSValuePhase value_phase,
     CSSGapDecorationPropertyDirection direction) {
-  // If the CSSGapDecorations feature is not enabled, fallback to legacy
-  // behavior of handling the shorthand since values are stored as single
-  // values and not lists.
-  if (!RuntimeEnabledFeatures::CSSGapDecorationEnabled()) {
-    const CSSValue* width_value =
-        shorthand.properties()[0]->CSSValueFromComputedStyle(
-            style, layout_object, allow_visited_style, value_phase);
-    const CSSValue* style_value =
-        shorthand.properties()[1]->CSSValueFromComputedStyle(
-            style, layout_object, allow_visited_style, value_phase);
-    const CSSValue* color_value =
-        shorthand.properties()[2]->CSSValueFromComputedStyle(
-            style, layout_object, allow_visited_style, value_phase);
-
-    return GetValueListForGapRule(*width_value, *style_value, *color_value);
-  }
-
   CHECK_EQ(shorthand.length(), 3u);
   CHECK(shorthand.properties()[0]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
@@ -4235,7 +4347,7 @@ CSSValueList* ComputedStyleUtils::ValueForGapDecorationRuleShorthand(
       shorthand.properties()[2]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase));
 
-  const size_t count = width_values->length();
+  const wtf_size_t count = width_values->length();
 
   // If the longhands differ in length, return nullptr.
   if (count != style_values->length() || count != color_values->length()) {
@@ -4244,7 +4356,7 @@ CSSValueList* ComputedStyleUtils::ValueForGapDecorationRuleShorthand(
 
   CSSValueList* result = CSSValueList::CreateCommaSeparated();
 
-  for (size_t i = 0; i < count; ++i) {
+  for (wtf_size_t i = 0; i < count; ++i) {
     const auto* style_repeat_value =
         DynamicTo<cssvalue::CSSRepeatValue>(style_values->Item(i));
     const auto* color_repeat_value =
@@ -4289,7 +4401,7 @@ CSSValueList* ComputedStyleUtils::ValueForGapDecorationRuleShorthand(
         return nullptr;
       }
 
-      for (size_t j = 0; j < rules_count; ++j) {
+      for (wtf_size_t j = 0; j < rules_count; ++j) {
         CSSValueList* gap_rule =
             GetValueListForGapRule(width_repeat_value->Values().Item(j),
                                    style_repeat_value->Values().Item(j),
@@ -4502,28 +4614,28 @@ const CSSValue* ComputedStyleUtils::ValuesForBidirectionalGapRuleInsetShorthand(
     bool allow_visited_style,
     CSSValuePhase value_phase) {
   DCHECK_EQ(shorthand.length(), 8u);
-  const CSSValue* column_rule_edge_start =
+  const CSSValue* column_rule_cap_start =
       shorthand.properties()[0]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* column_rule_edge_end =
+  const CSSValue* column_rule_cap_end =
       shorthand.properties()[1]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* column_rule_interior_start =
+  const CSSValue* column_rule_junction_start =
       shorthand.properties()[2]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* column_rule_interior_end =
+  const CSSValue* column_rule_junction_end =
       shorthand.properties()[3]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_rule_edge_start =
+  const CSSValue* row_rule_cap_start =
       shorthand.properties()[4]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_rule_edge_end =
+  const CSSValue* row_rule_cap_end =
       shorthand.properties()[5]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_rule_interior_start =
+  const CSSValue* row_rule_junction_start =
       shorthand.properties()[6]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_rule_interior_end =
+  const CSSValue* row_rule_junction_end =
       shorthand.properties()[7]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
 
@@ -4531,47 +4643,53 @@ const CSSValue* ComputedStyleUtils::ValuesForBidirectionalGapRuleInsetShorthand(
   // equivalent.
   //
   // https://drafts.csswg.org/css-gaps-1/#outset
-  if (!base::ValuesEquivalent(column_rule_edge_start, row_rule_edge_start) ||
-      !base::ValuesEquivalent(column_rule_edge_end, row_rule_edge_end) ||
-      !base::ValuesEquivalent(column_rule_interior_start,
-                              row_rule_interior_start) ||
-      !base::ValuesEquivalent(column_rule_interior_end,
-                              row_rule_interior_end)) {
+  if (!base::ValuesEquivalent(column_rule_cap_start, row_rule_cap_start) ||
+      !base::ValuesEquivalent(column_rule_cap_end, row_rule_cap_end) ||
+      !base::ValuesEquivalent(column_rule_junction_start,
+                              row_rule_junction_start) ||
+      !base::ValuesEquivalent(column_rule_junction_end,
+                              row_rule_junction_end)) {
     return nullptr;
   }
 
-  CSSValueList* edge_values = CSSValueList::CreateSpaceSeparated();
-  CSSValueList* interior_values = CSSValueList::CreateSpaceSeparated();
+  if (AllCSSValuesEqual({column_rule_cap_start, column_rule_cap_end,
+                         column_rule_junction_start,
+                         column_rule_junction_end})) {
+    return column_rule_cap_start;
+  }
+
+  CSSValueList* cap_values = CSSValueList::CreateSpaceSeparated();
+  CSSValueList* junction_values = CSSValueList::CreateSpaceSeparated();
   CSSValueList* result = CSSValueList::CreateSlashSeparated();
 
-  edge_values->Append(*column_rule_edge_start);
-  edge_values->Append(*column_rule_edge_end);
-  interior_values->Append(*column_rule_interior_start);
-  interior_values->Append(*column_rule_interior_end);
-  result->Append(*edge_values);
-  result->Append(*interior_values);
+  cap_values->Append(*column_rule_cap_start);
+  cap_values->Append(*column_rule_cap_end);
+  junction_values->Append(*column_rule_junction_start);
+  junction_values->Append(*column_rule_junction_end);
+  result->Append(*cap_values);
+  result->Append(*junction_values);
 
   return result;
 }
 
 const CSSValue*
-ComputedStyleUtils::ValuesForBidirectionalGapRuleEdgeInteriorInsetShorthand(
+ComputedStyleUtils::ValuesForBidirectionalGapRuleInsetCapJunctionShorthand(
     const StylePropertyShorthand& shorthand,
     const ComputedStyle& style,
     const LayoutObject* layout_object,
     bool allow_visited_style,
     CSSValuePhase value_phase) {
   DCHECK_EQ(shorthand.length(), 4u);
-  const CSSValue* column_rule_edge_start =
+  const CSSValue* column_rule_cap_start =
       shorthand.properties()[0]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* column_rule_edge_end =
+  const CSSValue* column_rule_cap_end =
       shorthand.properties()[1]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_rule_edge_start =
+  const CSSValue* row_rule_cap_start =
       shorthand.properties()[2]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_rule_edge_end =
+  const CSSValue* row_rule_cap_end =
       shorthand.properties()[3]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
 
@@ -4579,16 +4697,16 @@ ComputedStyleUtils::ValuesForBidirectionalGapRuleEdgeInteriorInsetShorthand(
   // equivalent.
   //
   // https://drafts.csswg.org/css-gaps-1/#inset
-  if (!base::ValuesEquivalent(column_rule_edge_start, row_rule_edge_start) ||
-      !base::ValuesEquivalent(column_rule_edge_end, row_rule_edge_end)) {
+  if (!base::ValuesEquivalent(column_rule_cap_start, row_rule_cap_start) ||
+      !base::ValuesEquivalent(column_rule_cap_end, row_rule_cap_end)) {
     return nullptr;
   }
 
   CSSValueList* result = CSSValueList::CreateSpaceSeparated();
 
-  result->Append(*column_rule_edge_start);
-  if (*column_rule_edge_start != *column_rule_edge_end) {
-    result->Append(*column_rule_edge_end);
+  result->Append(*column_rule_cap_start);
+  if (*column_rule_cap_start != *column_rule_cap_end) {
+    result->Append(*column_rule_cap_end);
   }
 
   return result;
@@ -4602,29 +4720,29 @@ ComputedStyleUtils::ValuesForBidirectionalGapRuleInsetStartEndShorthand(
     bool allow_visited_style,
     CSSValuePhase value_phase) {
   DCHECK_EQ(shorthand.length(), 4u);
-  const CSSValue* column_edge_inset =
+  const CSSValue* column_cap_inset =
       shorthand.properties()[0]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* column_interior_inset =
+  const CSSValue* column_junction_inset =
       shorthand.properties()[1]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_edge_inset =
+  const CSSValue* row_cap_inset =
       shorthand.properties()[2]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
-  const CSSValue* row_interior_inset =
+  const CSSValue* row_junction_inset =
       shorthand.properties()[3]->CSSValueFromComputedStyle(
           style, layout_object, allow_visited_style, value_phase);
 
   // The shorthand is bi-directional and all four longhands must be equal.
   //
   // https://drafts.csswg.org/css-gaps-1/#inset
-  if (!base::ValuesEquivalent(column_edge_inset, column_interior_inset) ||
-      !base::ValuesEquivalent(column_edge_inset, row_edge_inset) ||
-      !base::ValuesEquivalent(column_edge_inset, row_interior_inset)) {
+  if (!base::ValuesEquivalent(column_cap_inset, column_junction_inset) ||
+      !base::ValuesEquivalent(column_cap_inset, row_cap_inset) ||
+      !base::ValuesEquivalent(column_cap_inset, row_junction_inset)) {
     return nullptr;
   }
 
-  return column_edge_inset;
+  return column_cap_inset;
 }
 
 const CSSValue* ComputedStyleUtils::ValuesForBidirectionalGapRuleShorthand(
@@ -5233,18 +5351,18 @@ CSSValue* ComputedStyleUtils::ValueForPositionTryFallbacks(
   return fallback_list;
 }
 
-CSSValue* ComputedStyleUtils::ValueForFitText(const ComputedStyle& style,
-                                              const FitText& fit_text) {
+CSSValue* ComputedStyleUtils::ValueForTextFit(const ComputedStyle& style,
+                                              const TextFit& fit_text) {
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
   CSSValueID type_id;
   switch (fit_text.Type()) {
-    case FitTextType::kNone:
+    case TextFitType::kNone:
       type_id = CSSValueID::kNone;
       break;
-    case FitTextType::kGrow:
+    case TextFitType::kGrow:
       type_id = CSSValueID::kGrow;
       break;
-    case FitTextType::kShrink:
+    case TextFitType::kShrink:
       type_id = CSSValueID::kShrink;
       break;
   }
@@ -5254,13 +5372,13 @@ CSSValue* ComputedStyleUtils::ValueForFitText(const ComputedStyle& style,
   }
 
   switch (fit_text.Target()) {
-    case FitTextTarget::kConsistent:
+    case TextFitTarget::kConsistent:
       // It's a default value.
       break;
-    case FitTextTarget::kPerLine:
+    case TextFitTarget::kPerLine:
       list->Append(*CSSIdentifierValue::Create(CSSValueID::kPerLine));
       break;
-    case FitTextTarget::kPerLineAll:
+    case TextFitTarget::kPerLineAll:
       list->Append(*CSSIdentifierValue::Create(CSSValueID::kPerLineAll));
       break;
   }

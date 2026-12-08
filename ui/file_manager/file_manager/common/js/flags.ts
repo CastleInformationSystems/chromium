@@ -16,12 +16,6 @@ export function isDlpEnabled() {
   return isFlagEnabled('DLP_ENABLED');
 }
 
-/**
- * Returns true if FuseBoxDebug flag is enabled.
- */
-export function isFuseBoxDebugEnabled() {
-  return isFlagEnabled('FUSEBOX_DEBUG');
-}
 
 /**
  * Returns true if GuestOsFiles flag is enabled.
@@ -37,22 +31,8 @@ export function isCrosComponentsEnabled() {
   return isFlagEnabled('CROS_COMPONENTS');
 }
 
-/**
- * Returns true if DriveFsMirroring flag is enabled.
- */
-export function isMirrorSyncEnabled() {
-  return isFlagEnabled('DRIVEFS_MIRRORING');
-}
-
 export function isGoogleOneOfferFilesBannerEligibleAndEnabled() {
   return isFlagEnabled('ELIGIBLE_AND_ENABLED_GOOGLE_ONE_OFFER_FILES_BANNER');
-}
-
-/**
- * Returns true if FilesSinglePartitionFormat flag is enabled.
- */
-export function isSinglePartitionFormatEnabled() {
-  return isFlagEnabled('FILES_SINGLE_PARTITION_FORMAT_ENABLED');
 }
 
 /**
@@ -67,13 +47,6 @@ export function isDriveFsBulkPinningEnabled() {
  */
 export function isArcVmEnabled() {
   return isFlagEnabled('ARC_VM_ENABLED');
-}
-
-/**
- * Returns true if PluginVM is enabled.
- */
-export function isPluginVmEnabled() {
-  return isFlagEnabled('PLUGIN_VM_ENABLED');
 }
 
 /**

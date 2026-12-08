@@ -70,11 +70,6 @@ class DownloadManagerService
 
   void OnProfileAdded(Profile* profile);
 
-  // Called to handle subsequent steps, after a download was determined as a OMA
-  // download type.
-  void HandleOMADownload(download::DownloadItem* download,
-                         int64_t system_download_id);
-
   // Called to open a given download item.
   void OpenDownload(download::DownloadItem* download, int source);
 
@@ -122,12 +117,6 @@ class DownloadManagerService
   // Called to request that the DownloadManagerService return data about all
   // downloads in the user's history.
   void GetAllDownloads(JNIEnv* env, const JavaRef<jobject>& j_profile_key);
-
-  // Called to check if the files associated with any downloads have been
-  // removed by an external action.
-  void CheckForExternallyRemovedDownloads(
-      JNIEnv* env,
-      const JavaRef<jobject>& j_profile_key);
 
   // Called to update the last access time associated with a download.
   void UpdateLastAccessTime(JNIEnv* env,

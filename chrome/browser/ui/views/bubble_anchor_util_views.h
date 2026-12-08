@@ -8,37 +8,60 @@
 #include <optional>
 
 #include "chrome/browser/ui/bubble_anchor_util.h"
+#include "ui/base/interaction/element_identifier.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
-class Browser;
+namespace content {
+class WebContents;
+}
+
+class BrowserWindowInterface;
 
 namespace bubble_anchor_util {
 
 struct AnchorConfiguration {
   // The bubble anchor.
-  views::BubbleAnchor anchor = nullptr;
+  views::BubbleAnchor anchor;
 
   // The element to be highlighted, or nullopt if it should not be used.
   std::optional<ui::ElementIdentifier> highlighted_element;
 
   // The arrow position for the bubble.
   views::BubbleBorder::Arrow bubble_arrow = views::BubbleBorder::TOP_LEFT;
+
+  // The context to look up `highlighted_element` in. If null, it is looked up
+  // in the context based on the bubble's anchor widget. Set this when the
+  // element lives in a different context, e.g. a WebUI with its own element
+  // context.
+  ui::ElementContext highlighted_element_context;
 };
 
 // Returns the anchor configuration for bubbles that are aligned to the page
 // info bubble.
 AnchorConfiguration GetPageInfoAnchorConfiguration(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     Anchor = Anchor::kLocationBar);
 
-// Returns the anchor configuration for the permission bubble.
+// Returns the anchor configuration for the permission bubble. `web_contents`
+// must not be null.
 AnchorConfiguration GetPermissionPromptBubbleAnchorConfiguration(
-    Browser* browser);
+    content::WebContents* web_contents);
+
+// Returns the rect, in screen coordinates, to anchor a permission bubble for
+// `web_contents` to when `GetPermissionPromptBubbleAnchorConfiguration()`
+// returns a null anchor. `web_contents` must not be null. If `web_contents`
+// has an overridden location bar (e.g. the Contextual Tasks side panel) or
+// isn't hosted in a browser window, the rect is at the top of `web_contents`
+// itself. Otherwise this returns `GetPageInfoAnchorRect()` for the window
+// hosting `web_contents`.
+gfx::Rect GetPermissionPromptBubbleAnchorRect(
+    content::WebContents* web_contents);
 
 // Returns the anchor configuration for bubbles that are aligned to the app menu
 // button.
-AnchorConfiguration GetAppMenuAnchorConfiguration(Browser* browser);
+AnchorConfiguration GetAppMenuAnchorConfiguration(
+    BrowserWindowInterface* browser);
 
 // Returns true if the given anchor can be used as a highlight.
 bool IsHighlightable(views::BubbleAnchor anchor);

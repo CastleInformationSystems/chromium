@@ -3,187 +3,45 @@
 // found in the LICENSE file.
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
-import type {AppElement, LanguageToastElement, SpEmptyStateElement} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {AppStyleUpdater, BrowserProxy, ContentController, ContentType, LineFocusController, LineFocusMovement, LineFocusStyle, NodeStore, ReadAloudNode, setInstance, SpeechBrowserProxyImpl, SpeechController, ToolbarEvent, VoiceClientSideStatusCode, VoiceLanguageController, VoiceNotificationManager} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {assertEquals, assertFalse, assertLT, assertStringContains, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
-import {keyDownOn} from 'chrome-untrusted://webui-test/keyboard_mock_interactions.js';
+import type {AppElement, ContentController, NodeStore, SpeechController, SpEmptyStateElement} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {AppStyleUpdater, ContentType, ReadabilityImageClassifier, ReadAloudNode, ToolbarEvent, TranslationState} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {assertEquals, assertFalse, assertGT, assertStringContains, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 import {microtasksFinished, whenCheck} from 'chrome-untrusted://webui-test/test_util.js';
 
-import {createApp, emitEvent, setContent, setupBasicSpeech} from './common.js';
-import {FakeReadingMode} from './fake_reading_mode.js';
-import {TestColorUpdaterBrowserProxy} from './test_color_updater_browser_proxy.js';
-import {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
-import {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
+import {emitEvent, setContent, setupAppTestEnvironment, setupBasicSpeech} from './common.js';
+import type {TestContentBrowserProxy} from './test_content_browser_proxy.js';
+import type {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
+import type {TestVisualBrowserProxy} from './test_visual_browser_proxy.js';
 
 suite('AppContent', () => {
   let app: AppElement;
-  let readingMode: FakeReadingMode;
+  let contentBrowserProxy: TestContentBrowserProxy;
   let contentController: ContentController;
   let emptyState: SpEmptyStateElement;
   let speechController: SpeechController;
-  let voiceLanguageController: VoiceLanguageController;
   let nodeStore: NodeStore;
-  let notificationManager: VoiceNotificationManager;
   let readAloudModel: TestReadAloudModelBrowserProxy;
-  let speech: TestSpeechBrowserProxy;
-  let lineFocusController: LineFocusController;
+  let visualBrowserProxy: TestVisualBrowserProxy;
 
   setup(async () => {
-    // Clearing the DOM should always be done first.
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    BrowserProxy.setInstance(new TestColorUpdaterBrowserProxy());
-    readingMode = new FakeReadingMode();
-    chrome.readingMode = readingMode as unknown as typeof chrome.readingMode;
-
-    speech = new TestSpeechBrowserProxy();
-    SpeechBrowserProxyImpl.setInstance(speech);
-    readAloudModel = new TestReadAloudModelBrowserProxy();
-    setInstance(readAloudModel);
-    nodeStore = new NodeStore();
-    NodeStore.setInstance(nodeStore);
-    notificationManager = new VoiceNotificationManager();
-    VoiceNotificationManager.setInstance(notificationManager);
-    voiceLanguageController = new VoiceLanguageController();
-    VoiceLanguageController.setInstance(voiceLanguageController);
-    speechController = new SpeechController();
-    SpeechController.setInstance(speechController);
-    contentController = new ContentController();
-    ContentController.setInstance(contentController);
-    lineFocusController = new LineFocusController();
-    LineFocusController.setInstance(lineFocusController);
-
-    app = await createApp();
+    const result = await setupAppTestEnvironment();
+    app = result.app;
+    contentBrowserProxy = result.contentBrowserProxy;
+    contentController = result.contentController;
+    speechController = result.speechController;
+    nodeStore = result.nodeStore;
+    readAloudModel = result.readAloudModel;
+    visualBrowserProxy = result.visualBrowserProxy;
     emptyState =
         app.shadowRoot.querySelector<SpEmptyStateElement>('sp-empty-state')!;
-    setupBasicSpeech(speech);
+    setupBasicSpeech(result.speech);
   });
 
-  test('connected callback shows spinner', async () => {
+  test('connected callback shows spinner', () => {
     const spinner = 'throbber';
-
-    app.connectedCallback();
-    await microtasksFinished();
 
     assertStringContains(emptyState.darkImagePath, spinner);
     assertStringContains(emptyState.imagePath, spinner);
-  });
-
-  test(
-      'menus close after toolbar mouse movement updates line focus',
-      async () => {
-        chrome.readingMode.isLineFocusEnabled = true;
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
-            {detail: {data: LineFocusMovement.CURSOR}});
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_STYLE,
-            {detail: {data: LineFocusStyle.UNDERLINE}});
-        await microtasksFinished();
-        const newPos = 202;
-        app.connectedCallback();
-        await microtasksFinished();
-
-        // Line focus should not move during toolbar movement.
-        app.$.toolbar.dispatchEvent(
-            new MouseEvent('mousemove', {clientY: newPos}));
-        await microtasksFinished();
-        const lineFocusY = app.style.getPropertyValue('--line-focus-y');
-        assertTrue(lineFocusY === '' || lineFocusY === '0px');
-
-        // After the menus close, then the line focus position should update.
-        emitEvent(app, ToolbarEvent.CLOSE_ALL_MENUS);
-        await microtasksFinished();
-        assertEquals(
-            `${newPos}px`, app.style.getPropertyValue('--line-focus-y'));
-      });
-
-  test('connected callback adds line focus mouse listener', async () => {
-    chrome.readingMode.isLineFocusEnabled = true;
-    emitEvent(
-        app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
-        {detail: {data: LineFocusMovement.CURSOR}});
-    emitEvent(
-        app, ToolbarEvent.LINE_FOCUS_STYLE,
-        {detail: {data: LineFocusStyle.UNDERLINE}});
-    await microtasksFinished();
-
-    app.connectedCallback();
-    await microtasksFinished();
-    app.$.containerParent.dispatchEvent(
-        new MouseEvent('mousemove', {clientY: 10}));
-
-    assertEquals('10px', app.style.getPropertyValue('--line-focus-y'));
-  });
-
-  test('new content updates padding for line focus', async () => {
-    chrome.readingMode.isLineFocusEnabled = true;
-    emitEvent(
-        app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
-        {detail: {data: LineFocusMovement.STATIC}});
-    emitEvent(
-        app, ToolbarEvent.LINE_FOCUS_STYLE,
-        {detail: {data: LineFocusStyle.UNDERLINE}});
-    await microtasksFinished();
-    assertEquals('', app.style.getPropertyValue('--line-focus-padding'));
-
-    app.updateContent();
-    await whenCheck(
-        app, () => app.style.getPropertyValue('--line-focus-padding') !== '');
-
-    const actualPadding =
-        +app.style.getPropertyValue('--line-focus-padding').replace('px', '');
-    assertLT(0, actualPadding);
-  });
-
-  test(
-      'new content does not update padding for line focus with flag disabled',
-      async () => {
-        chrome.readingMode.isLineFocusEnabled = false;
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
-            {detail: {data: LineFocusMovement.CURSOR}});
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_STYLE,
-            {detail: {data: LineFocusStyle.UNDERLINE}});
-        await microtasksFinished();
-        assertEquals('', app.style.getPropertyValue('--line-focus-padding'));
-
-        app.updateContent();
-        await microtasksFinished();
-
-        assertEquals('', app.style.getPropertyValue('--line-focus-padding'));
-      });
-
-  test(
-      'new content does not update padding for line focus with line focus off',
-      async () => {
-        chrome.readingMode.isLineFocusEnabled = true;
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
-            {detail: {data: LineFocusMovement.STATIC}});
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_STYLE,
-            {detail: {data: LineFocusStyle.OFF}});
-        await microtasksFinished();
-        assertEquals('', app.style.getPropertyValue('--line-focus-padding'));
-
-        app.updateContent();
-        await microtasksFinished();
-
-        assertEquals('', app.style.getPropertyValue('--line-focus-padding'));
-      });
-
-  test('line focus shortcut toggles line focus', async () => {
-    chrome.readingMode.isLineFocusEnabled = true;
-    assertFalse(lineFocusController.isEnabled());
-
-    keyDownOn(app, 0, undefined, 'l');
-    await microtasksFinished();
-    assertTrue(lineFocusController.isEnabled());
-
-    keyDownOn(app, 0, undefined, 'l');
-    await microtasksFinished();
-    assertFalse(lineFocusController.isEnabled());
   });
 
   test('showLoading shows spinner', async () => {
@@ -196,30 +54,19 @@ suite('AppContent', () => {
     assertStringContains(emptyState.imagePath, spinner);
   });
 
-  test(
-      'read aloud state resets on new content (Readability enabled)',
-      async () => {
-        chrome.readingMode.activeDistillationMethod =
-            chrome.readingMode.distillationTypeReadability;
-        chrome.readingMode.isTsTextSegmentationEnabled = true;
+  test('showLoading event triggers showLoading', async () => {
+    const spinner = 'throbber';
 
-        let resetCallCount = 0;
-        speechController.resetForNewContent = () => {
-          resetCallCount++;
-        };
+    contentBrowserProxy.showLoading.callListeners();
+    await microtasksFinished();
 
-        readingMode.htmlContent = '<div> My name is Regina George.</div>';
-
-        app.updateContent();
-        await microtasksFinished();
-
-        assertEquals(
-            1, resetCallCount,
-            'resetForNewContent() should have been called once');
-      });
+    assertStringContains(emptyState.darkImagePath, spinner);
+    assertStringContains(emptyState.imagePath, spinner);
+  });
 
   test('showLoading clears read aloud state', () => {
-    setContent('My name is Regina George', readAloudModel);
+    const node = setContent('My name is Regina George', readAloudModel);
+    app.$.container.appendChild(node);
     emitEvent(app, ToolbarEvent.PLAY_PAUSE);
     assertTrue(speechController.isSpeechActive());
 
@@ -256,9 +103,107 @@ suite('AppContent', () => {
     assertStringContains(emptyState.imagePath, emptyPath);
   });
 
+  suite('awaiting translation', () => {
+    const spinner = 'throbber';
+
+    function getEmptyStateContainer(): HTMLElement {
+      return app.shadowRoot.querySelector<HTMLElement>(
+          '#empty-state-container')!;
+    }
+
+    function assertContentHiddenForTranslation() {
+      const containerParent = app.$.containerParent;
+      assertTrue(containerParent.classList.contains('awaiting-translation'));
+      assertTrue(containerParent.hasAttribute('inert'));
+      // The content keeps its layout so it can be translated.
+      assertFalse(containerParent.hidden);
+      assertFalse(getEmptyStateContainer().hidden);
+      assertStringContains(emptyState.imagePath, spinner);
+      assertStringContains(emptyState.darkImagePath, spinner);
+      assertEquals(ContentType.LOADING, contentController.getState().type);
+    }
+
+    function assertContentShown() {
+      const containerParent = app.$.containerParent;
+      assertFalse(containerParent.classList.contains('awaiting-translation'));
+      assertFalse(containerParent.hasAttribute('inert'));
+      assertFalse(containerParent.hidden);
+      assertTrue(getEmptyStateContainer().hidden);
+      assertEquals(ContentType.HAS_CONTENT, contentController.getState().type);
+    }
+
+    test('hides content behind loading screen while awaiting', async () => {
+      contentController.setState(ContentType.HAS_CONTENT);
+      await microtasksFinished();
+      assertContentShown();
+
+      contentBrowserProxy.translationState = TranslationState.AWAITING;
+      contentBrowserProxy.onTranslationStateChanged.callListeners();
+      await microtasksFinished();
+
+      assertContentHiddenForTranslation();
+    });
+
+    test('shows content once translation is done', async () => {
+      contentController.setState(ContentType.HAS_CONTENT);
+      contentBrowserProxy.translationState = TranslationState.AWAITING;
+      contentBrowserProxy.onTranslationStateChanged.callListeners();
+      await microtasksFinished();
+      assertContentHiddenForTranslation();
+
+      contentBrowserProxy.translationState = TranslationState.NONE;
+      contentBrowserProxy.onTranslationStateChanged.callListeners();
+      await microtasksFinished();
+
+      assertContentShown();
+    });
+
+    test('content drawn while awaiting stays hidden', async () => {
+      contentBrowserProxy.translationState = TranslationState.AWAITING;
+      contentBrowserProxy.onTranslationStateChanged.callListeners();
+      app.showLoading();
+      await microtasksFinished();
+      // With no content yet, the regular loading state is shown.
+      assertTrue(app.$.containerParent.hidden);
+      assertFalse(getEmptyStateContainer().hidden);
+      assertStringContains(emptyState.imagePath, spinner);
+
+      contentController.setState(ContentType.HAS_CONTENT);
+      await microtasksFinished();
+
+      assertContentHiddenForTranslation();
+    });
+
+    test('does not hide empty state when not awaiting', async () => {
+      contentController.setState(ContentType.NO_CONTENT);
+      await microtasksFinished();
+
+      assertFalse(
+          app.$.containerParent.classList.contains('awaiting-translation'));
+      assertStringContains(emptyState.imagePath, 'empty_state.svg');
+    });
+
+    test('read aloud is not playable while awaiting', async () => {
+      contentBrowserProxy.requiresDistillationVal = false;
+      app.updateContent();
+      await microtasksFinished();
+      assertTrue(app.$.toolbar.isReadAloudPlayable);
+
+      contentBrowserProxy.translationState = TranslationState.AWAITING;
+      contentBrowserProxy.onTranslationStateChanged.callListeners();
+      await microtasksFinished();
+      assertFalse(app.$.toolbar.isReadAloudPlayable);
+
+      contentBrowserProxy.translationState = TranslationState.NONE;
+      contentBrowserProxy.onTranslationStateChanged.callListeners();
+      await microtasksFinished();
+      assertTrue(app.$.toolbar.isReadAloudPlayable);
+    });
+  });
+
   suite('updateContent', () => {
     test('playable if done with distillation', async () => {
-      readingMode.requiresDistillation = false;
+      contentBrowserProxy.requiresDistillationVal = false;
       app.updateContent();
       await microtasksFinished();
 
@@ -266,7 +211,7 @@ suite('AppContent', () => {
     });
 
     test('not playable if still requires distillation', async () => {
-      readingMode.requiresDistillation = true;
+      contentBrowserProxy.requiresDistillationVal = true;
       app.updateContent();
       await microtasksFinished();
 
@@ -275,8 +220,8 @@ suite('AppContent', () => {
 
     test('clears content on receiving new content', async () => {
       const text = 'If there\'s a prize for rotten judgment';
-      readingMode.getTextContent = () => text;
-      readingMode.rootId = 0;
+      contentBrowserProxy.textContentMap = {2: text};
+      contentBrowserProxy.rootId = 0;
 
       app.updateContent();
       await microtasksFinished();
@@ -286,7 +231,7 @@ suite('AppContent', () => {
 
     test('shows new content', async () => {
       const text = 'I guess I\'ve already won that';
-      readingMode.getTextContent = () => text;
+      contentBrowserProxy.textContentMap = {2: text};
 
       app.updateContent();
       await microtasksFinished();
@@ -295,9 +240,48 @@ suite('AppContent', () => {
       assertEquals(text, app.$.container.textContent);
     });
 
+    test('updateContent event calls updateContent', async () => {
+      const text = 'I guess I\'ve already won that';
+      contentBrowserProxy.textContentMap = {2: text};
+
+      contentBrowserProxy.updateContent.callListeners();
+      await microtasksFinished();
+
+      assertTrue(contentController.hasContent());
+      assertEquals(text, app.$.container.textContent);
+    });
+
+    test('adds has-selection class when valid selection', async () => {
+      // Create and append a nav element to test visibility
+      const nav = document.createElement('nav');
+      app.$.appFlexParent.appendChild(nav);
+
+      contentBrowserProxy.hasValidSelectionVal = true;
+      app.updateContent();
+      await microtasksFinished();
+
+      assertTrue(app.$.appFlexParent.classList.contains('has-selection'));
+      // Verify that the nav element is visible (display is not 'none')
+      assertTrue(window.getComputedStyle(nav).display !== 'none');
+    });
+
+    test('removes has-selection class when no valid selection', async () => {
+      // Create and append a nav element to test visibility
+      const nav = document.createElement('nav');
+      app.$.appFlexParent.appendChild(nav);
+
+      contentBrowserProxy.hasValidSelectionVal = false;
+      app.updateContent();
+      await microtasksFinished();
+
+      assertFalse(app.$.appFlexParent.classList.contains('has-selection'));
+      // Verify that the nav element is hidden by the CSS rule
+      assertEquals('none', window.getComputedStyle(nav).display);
+    });
+
     test('sets empty if no new content', async () => {
       const empty = 'empty';
-      readingMode.getTextContent = () => '';
+      contentBrowserProxy.textContentMap = {2: ''};
 
       app.updateContent();
       await microtasksFinished();
@@ -309,73 +293,96 @@ suite('AppContent', () => {
 
     test('sends distilled word count', async () => {
       const text = 'Honey we can see right through ya';
-      readingMode.getTextContent = () => text;
+      contentBrowserProxy.textContentMap = {2: text};
       const expectedWordCount = 7;
-      let sentWordCount = 0;
-      readingMode.onDistilled = (wordCount) => {
-        sentWordCount = wordCount;
-      };
 
       app.updateContent();
-      await microtasksFinished();
 
+      const sentWordCount = await contentBrowserProxy.whenCalled('onDistilled');
       assertEquals(expectedWordCount, sentWordCount);
     });
 
     test('sends 0 if no new content', async () => {
-      readingMode.getTextContent = () => '';
-      let sentWordCount = -1;
-      readingMode.onDistilled = (wordCount) => {
-        sentWordCount = wordCount;
-      };
+      contentBrowserProxy.textContentMap = {2: ''};
 
       app.updateContent();
-      await microtasksFinished();
 
+      const sentWordCount = await contentBrowserProxy.whenCalled('onDistilled');
       assertEquals(0, sentWordCount);
     });
 
     test(
-        'calls updateContentForScreen2x if readability enabled and has failed',
+        'sends rendered blocks after layout for readability selection',
         async () => {
-          chrome.readingMode.activeDistillationMethod =
-              chrome.readingMode.distillationTypeScreen2x;
-
-          let callCount = 0;
-          contentController.updateContentForScreen2x =
-              (_shadowRoot?: ShadowRoot) => {
-                callCount++;
-                return null;
-              };
+          let blocksCalled = false;
+          contentController.onRenderedTextBlocksAvailable = (container) => {
+            assertEquals(app.$.container, container);
+            blocksCalled = true;
+          };
 
           app.updateContent();
-          await microtasksFinished();
 
-          assertEquals(
-              1, callCount,
-              'updateContentForScreen2x() should have been called');
+          // Should NOT be called immediately because it's wrapped in
+          // requestAnimationFrame
+          assertFalse(blocksCalled, 'Should wait for requestAnimationFrame');
+
+          // Wait for the animation frame to ensure layout is done.
+          await new Promise(resolve => requestAnimationFrame(resolve));
+
+          assertTrue(blocksCalled, 'Should be called after layout');
         });
 
     test(
-        'calls updateContentForReadability if readability enabled and success',
+        'rapid updateContent calls only send rendered blocks once',
         async () => {
-          chrome.readingMode.activeDistillationMethod =
-              chrome.readingMode.distillationTypeReadability;
-
           let callCount = 0;
-          contentController.updateContentForReadability =
-              (_shadowRoot?: ShadowRoot) => {
-                callCount++;
-                return null;
-              };
+          contentController.onRenderedTextBlocksAvailable = () => {
+            callCount++;
+          };
 
           app.updateContent();
-          await microtasksFinished();
+          app.updateContent();
+          app.updateContent();
 
-          assertEquals(
-              1, callCount,
-              'updateContentForReadability() should have been called');
+          assertFalse(callCount > 0, 'Should wait for requestAnimationFrame');
+
+          // Wait for the animation frame.
+          await new Promise(resolve => requestAnimationFrame(resolve));
+
+          assertEquals(1, callCount, 'Should only be called once');
         });
+
+    test('cancels scheduled requestAnimationFrame on disconnect', async () => {
+      let callCount = 0;
+      contentController.onRenderedTextBlocksAvailable = () => {
+        callCount++;
+      };
+
+      app.updateContent();
+      assertFalse(callCount > 0, 'Should wait for requestAnimationFrame');
+
+      app.disconnectedCallback();
+
+      await new Promise(resolve => requestAnimationFrame(resolve));
+
+      assertEquals(0, callCount, 'Should not be called after disconnect');
+    });
+
+    test('cancels scheduled requestAnimationFrame on showLoading', async () => {
+      let callCount = 0;
+      contentController.onRenderedTextBlocksAvailable = () => {
+        callCount++;
+      };
+
+      app.updateContent();
+      assertFalse(callCount > 0, 'Should wait for requestAnimationFrame');
+
+      app.showLoading();
+
+      await new Promise(resolve => requestAnimationFrame(resolve));
+
+      assertEquals(0, callCount, 'Should not be called after showLoading');
+    });
   });
 
   suite('on links toggle', () => {
@@ -385,21 +392,21 @@ suite('AppContent', () => {
     const url = 'www.mountainview.gov';
 
     setup(() => {
-      readingMode.rootId = linkId;
-      readingMode.getHtmlTag = (id) => (id === linkId) ? 'a' : '';
-      readingMode.getTextContent = (id) => (id === linkId) ? '' : linkText;
-      readingMode.getChildren = (id) => (id === linkId) ? [textId] : [];
-      readingMode.getUrl = () => url;
+      contentBrowserProxy.rootId = linkId;
+      contentBrowserProxy.htmlTagMap = {[linkId]: 'a'};
+      contentBrowserProxy.textContentMap = {[textId]: linkText};
+      contentBrowserProxy.childrenMap = {[linkId]: [textId]};
+      contentBrowserProxy.urlMap = {[linkId]: url};
     });
 
     test('shows links when enabled', async () => {
-      const expectedHtml =
-          '<a dir="ltr" href="' + url + '" lang="en-us">' + linkText + '</a>';
+      const expectedHtml = '<a href="' + url + '">' + linkText + '</a>';
       app.updateContent();
       await microtasksFinished();
       assertTrue(contentController.hasContent());
 
-      readingMode.linksEnabled = true;
+      // The toggle flips the pref, so start disabled.
+      visualBrowserProxy.linksEnabled = false;
       emitEvent(app, ToolbarEvent.LINKS);
       await microtasksFinished();
 
@@ -408,354 +415,205 @@ suite('AppContent', () => {
     });
 
     test('hides links when disabled', async () => {
-      const expectedHtml = '<span dir="ltr" lang="en-us" data-link="' + url +
-          '">' + linkText + '</span>';
+      const expectedHtml =
+          '<span data-link="' + url + '">' + linkText + '</span>';
       app.updateContent();
       await microtasksFinished();
       assertTrue(contentController.hasContent());
 
-      readingMode.linksEnabled = false;
+      visualBrowserProxy.linksEnabled = true;
       emitEvent(app, ToolbarEvent.LINKS);
       await microtasksFinished();
 
       assertEquals(
           expectedHtml, app.$.container.innerHTML, app.$.container.innerHTML);
     });
-
-    suite('with speech', () => {
-      const noLinksHtml = '<span dir="ltr" lang="en-us" data-link="' + url +
-          '"><span class="parent-of-highlight"><span class="' +
-          'current-read-highlight">Try</span> to keep it hidden</span></span>';
-      const linksHtml = '<a dir="ltr" lang="en-us" href="' + url +
-          '"><span class="parent-of-highlight"><span class="' +
-          'current-read-highlight">Try</span> to keep it hidden</span></a>';
-
-      setup(() => {
-        const parent = document.createElement('a');
-        const text = document.createTextNode(linkText);
-        parent.href = url;
-        parent.appendChild(text);
-        nodeStore.setDomNode(parent, linkId);
-        nodeStore.setDomNode(text, textId);
-        const segments =
-            [{node: ReadAloudNode.create(text)!, start: 0, length: 3}];
-        let calls = 0;
-        readAloudModel.setInitialized(true);
-        readAloudModel.setCurrentTextContent(linkText);
-        readAloudModel.getCurrentTextSegments = () => {
-          calls++;
-          if (calls === 1) {
-            return segments;
-          } else {
-            return [];
-          }
-        };
-
-
-        return app.updateContent();
-      });
-
-      test('hides links when speech active', async () => {
-        emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-        await microtasksFinished();
-        assertEquals(noLinksHtml, app.$.container.innerHTML);
-      });
-
-      test('shows links when speech paused', async () => {
-        emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-        await microtasksFinished();
-
-        emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-        await microtasksFinished();
-
-        assertEquals(linksHtml, app.$.container.innerHTML);
-      });
-
-      test('shows links when speech finished', async () => {
-        const expectedHTML = '<a dir="ltr" lang="en-us" href="' + url +
-            '"><span class="parent-of-highlight"><span class="">' +
-            'Try</span> to keep it hidden</span></a>';
-        emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-        await microtasksFinished();
-
-        const spoken = await speech.whenCalled('speak');
-        spoken.onend();
-
-        assertEquals(expectedHTML, app.$.container.innerHTML);
-      });
-
-      test('hides links when speech active and links disabled', async () => {
-        readingMode.linksEnabled = false;
-        emitEvent(app, ToolbarEvent.LINKS);
-        await microtasksFinished();
-
-        emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-        await microtasksFinished();
-        assertEquals(noLinksHtml, app.$.container.innerHTML);
-      });
-
-      test('hides links when speech paused and links disabled', async () => {
-        readingMode.linksEnabled = false;
-        emitEvent(app, ToolbarEvent.LINKS);
-        await microtasksFinished();
-        emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-        await microtasksFinished();
-
-        emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-        await microtasksFinished();
-
-        assertEquals(noLinksHtml, app.$.container.innerHTML);
-      });
-    });
   });
 
   suite('on image toggle', () => {
     const altText = 'No man is worth the aggravation';
+    const textNodeContent = 'Some text';
 
     setup(() => {
-      readingMode.getHtmlTag = () => 'img';
-      readingMode.getAltText = () => altText;
-      readingMode.getChildren = () => [];
+      contentBrowserProxy.rootId = 1;
+      contentBrowserProxy.htmlTagMap = {1: 'div', 2: 'img'};
+      contentBrowserProxy.altText = altText;
+      contentBrowserProxy.childrenMap = {1: [2, 3]};
+      contentBrowserProxy.textContentMap = {3: textNodeContent};
     });
 
     test('shows images when enabled', async () => {
-      readingMode.imagesFeatureEnabled = true;
-      const expectedHtml = '<canvas dir="ltr" alt="' + altText +
-          '" class="downloaded-image" lang="en-us" style=""></canvas>';
       app.updateContent();
       await microtasksFinished();
       assertTrue(contentController.hasContent());
 
-      readingMode.imagesEnabled = true;
+      // The toggle flips the pref, so start disabled.
+      visualBrowserProxy.imagesEnabled = false;
+      const expectedHtmlWithImage = '<div><canvas alt="' + altText +
+          '" class="downloaded-image"></canvas>' + textNodeContent + '</div>';
       emitEvent(app, ToolbarEvent.IMAGES);
       await microtasksFinished();
 
-      assertEquals(expectedHtml, app.$.container.innerHTML);
+      assertEquals(expectedHtmlWithImage, app.$.container.innerHTML);
     });
 
     test('hides images when disabled', async () => {
-      readingMode.imagesFeatureEnabled = true;
-      const expectedHtml = '<canvas dir="ltr" alt="' + altText +
-          '" class="downloaded-image" lang="en-us" style="display: none;">' +
-          '</canvas>';
+      const expectedHtml = '<div><canvas alt="' + altText +
+          '" class="downloaded-image" style="display: none;"></canvas>' +
+          textNodeContent + '</div>';
       app.updateContent();
       await microtasksFinished();
       assertTrue(contentController.hasContent());
 
-      readingMode.imagesEnabled = false;
+      visualBrowserProxy.imagesEnabled = true;
       emitEvent(app, ToolbarEvent.IMAGES);
       await microtasksFinished();
 
       assertEquals(expectedHtml, app.$.container.innerHTML);
-    });
-
-    test('does not show images when feature flag disabled', async () => {
-      readingMode.imagesFeatureEnabled = false;
-      const expectedHtml = '<canvas dir="ltr" alt="' + altText +
-          '" class="downloaded-image" lang="en-us" style="display: none;">' +
-          '</canvas>';
-      app.updateContent();
-      await microtasksFinished();
-
-      readingMode.imagesEnabled = true;
-      emitEvent(app, ToolbarEvent.IMAGES);
-      await microtasksFinished();
-
-      assertEquals(expectedHtml, app.$.container.innerHTML);
-    });
-
-    suite('figure with caption', () => {
-      const figureId = 2;
-      const imageId = 3;
-      const captionId = 4;
-      const textId = 5;
-      const caption = 'That\'s ancient history';
-
-      setup(() => {
-        readingMode.rootId = figureId;
-        readingMode.getAltText = () => '';
-        readingMode.getHtmlTag = (id) => {
-          if (id === figureId) {
-            return 'figure';
-          } else if (id === imageId) {
-            return 'img';
-          } else if (id === captionId) {
-            return 'figcaption';
-          } else {
-            return '';
-          }
-        };
-        readingMode.getChildren = (id) => {
-          if (id === figureId) {
-            return [imageId, captionId];
-          } else if (id === captionId) {
-            return [textId];
-          } else {
-            return [];
-          }
-        };
-        readingMode.getTextContent = () => caption;
-      });
-
-      test('shows figures and captions when enabled', async () => {
-        readingMode.imagesFeatureEnabled = true;
-
-        const expectedHtml =
-            '<figure dir="ltr" lang="en-us" style=""><canvas dir=' +
-            '"ltr" alt="" class="downloaded-image" lang="en-us" style="">' +
-            '</canvas><figcaption dir="ltr" lang="en-us">' + caption +
-            '</figcaption></figure>';
-        app.updateContent();
-        await microtasksFinished();
-        assertTrue(contentController.hasContent());
-
-        readingMode.imagesEnabled = true;
-        emitEvent(app, ToolbarEvent.IMAGES);
-        await microtasksFinished();
-
-        assertEquals(expectedHtml, app.$.container.innerHTML);
-      });
-
-      test('hides figures and captions when disabled', async () => {
-        readingMode.imagesFeatureEnabled = true;
-
-        const expectedHtml = '<figure dir="ltr" lang="en-us" style="display:' +
-            ' none;"><canvas dir="ltr" alt="" class="downloaded-image" lang=' +
-            '"en-us" style="display: none;"></canvas><figcaption dir="ltr"' +
-            ' lang="en-us">' + caption + '</figcaption></figure>';
-        app.updateContent();
-        await microtasksFinished();
-        assertTrue(contentController.hasContent());
-
-        readingMode.imagesEnabled = false;
-        emitEvent(app, ToolbarEvent.IMAGES);
-        await microtasksFinished();
-
-        assertEquals(expectedHtml, app.$.container.innerHTML);
-      });
-
-      test('does not show figures or captions when flag disabled', async () => {
-        readingMode.imagesFeatureEnabled = false;
-
-        const expectedHtml = '<figure dir="ltr" lang="en-us" style="display:' +
-            ' none;"><canvas dir="ltr" alt="" class="downloaded-image" lang=' +
-            '"en-us" style="display: none;"></canvas><figcaption dir="ltr"' +
-            ' lang="en-us">' + caption + '</figcaption></figure>';
-        app.updateContent();
-        await microtasksFinished();
-        assertTrue(contentController.hasContent());
-
-        readingMode.imagesEnabled = false;
-        emitEvent(app, ToolbarEvent.IMAGES);
-        await microtasksFinished();
-
-        assertEquals(expectedHtml, app.$.container.innerHTML);
-      });
-    });
-  });
-
-  suite('on image toggle with readability', () => {
-    setup(() => {
-      contentController.configureTrustedTypes();
-      chrome.readingMode.activeDistillationMethod =
-          chrome.readingMode.distillationTypeReadability;
-    });
-
-    test('shows and hides images when toggled', async () => {
-      readingMode.imagesFeatureEnabled = true;
-
-      readingMode.htmlContent = '<img src="foo.png">;';
-
-      app.updateContent();
-      await microtasksFinished();
-      assertTrue(contentController.hasContent());
-
-      const img = app.$.container.querySelector('img')!;
-
-      readingMode.imagesEnabled = true;
-      emitEvent(app, ToolbarEvent.IMAGES);
-      await microtasksFinished();
-
-      assertTrue(!!img);
-      assertEquals('', img.style.display);  // Visible
-
-      // Verify toggle off.
-      readingMode.imagesEnabled = false;
-      emitEvent(app, ToolbarEvent.IMAGES);
-      await microtasksFinished();
-      assertEquals('none', img.style.display);
     });
 
     test(
-        'does not show images when images feature flag is disabled',
+        'toggles between empty state and figure caption with screen2x',
         async () => {
-          readingMode.imagesFeatureEnabled = false;
-          readingMode.htmlContent = '<img src="foo.png">;';
+          const captionText = 'The Cave of Zeus located on Mount Ida in Crete';
+          contentBrowserProxy.activeDistillationMethod =
+              contentBrowserProxy.distillationTypeScreen2x;
+          contentBrowserProxy.hasValidSelectionVal = false;
+          contentBrowserProxy.rootId = 1;
+          contentBrowserProxy.htmlTagMap = {
+            1: 'article',
+            2: 'figure',
+            3: 'img',
+            4: 'figcaption',
+          };
+          contentBrowserProxy.childrenMap = {1: [2], 2: [3, 4], 4: [5]};
+          contentBrowserProxy.textContentMap = {5: captionText};
+          visualBrowserProxy.imagesEnabled = false;
+
           app.updateContent();
+          await new Promise(resolve => requestAnimationFrame(resolve));
           await microtasksFinished();
 
-          const img = app.$.container.querySelector('img')!;
+          assertTrue(contentController.isEmpty());
+          assertTrue(app.$.containerParent.hidden);
+          assertStringContains(emptyState.imagePath, 'empty_state.svg');
 
-          readingMode.imagesEnabled = true;
+          // Each toggle flips the pref: off -> on.
+          emitEvent(app, ToolbarEvent.IMAGES);
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          await microtasksFinished();
+
+          assertTrue(contentController.hasContent());
+          assertFalse(app.$.containerParent.hidden);
+          assertEquals(captionText, app.$.container.textContent);
+
+          // on -> off.
           emitEvent(app, ToolbarEvent.IMAGES);
           await microtasksFinished();
 
-          assertTrue(!!img);
-          assertEquals('none', img.style.display);
+          assertTrue(contentController.isEmpty());
+          assertTrue(app.$.containerParent.hidden);
         });
 
-    suite('figure with caption', () => {
-      const caption = 'That\'s ancient history';
+    test(
+        'toggles between empty state and figure caption with readability',
+        async () => {
+          const captionText = 'The Cave of Zeus located on Mount Ida in Crete';
+          contentBrowserProxy.activeDistillationMethod =
+              contentBrowserProxy.distillationTypeReadability;
+          contentBrowserProxy.hasValidSelectionVal = false;
+          contentBrowserProxy.htmlContent =
+              '<article class="article-content"><figure>' +
+              '<img src="zeus.jpg" alt="Zeus Sanctuary">' +
+              `<figcaption>${captionText}</figcaption></figure></article>`;
+          visualBrowserProxy.imagesEnabled = false;
 
-      test('shows figures and captions when enabled', async () => {
-        readingMode.imagesFeatureEnabled = true;
+          app.updateContent();
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          await microtasksFinished();
 
-        readingMode.htmlContent = '<figure><img src="foo.png"><figcaption>' +
-            caption + '</figcaption></figure>';
+          assertTrue(contentController.isEmpty());
+          assertTrue(app.$.containerParent.hidden);
+          assertStringContains(emptyState.imagePath, 'empty_state.svg');
 
-        app.updateContent();
-        await microtasksFinished();
-        assertTrue(contentController.hasContent());
+          // Each toggle flips the pref: off -> on.
+          emitEvent(app, ToolbarEvent.IMAGES);
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          await microtasksFinished();
 
-        const figure = app.$.container.querySelector('figure')!;
-        const figcaption = app.$.container.querySelector('figcaption')!;
+          assertTrue(contentController.hasContent());
+          assertFalse(app.$.containerParent.hidden);
+          assertEquals(captionText, app.$.container.textContent);
 
-        readingMode.imagesEnabled = true;
-        emitEvent(app, ToolbarEvent.IMAGES);
-        await microtasksFinished();
+          // on -> off.
+          emitEvent(app, ToolbarEvent.IMAGES);
+          await microtasksFinished();
 
-        assertEquals('', figure.style.display);  // Figure should be visible
-        assertEquals(
-            caption, figcaption.textContent);  // Caption text should be there
+          assertTrue(contentController.isEmpty());
+          assertTrue(app.$.containerParent.hidden);
+        });
+  });
 
-        // Verify toggle off.
-        readingMode.imagesEnabled = false;
-        emitEvent(app, ToolbarEvent.IMAGES);
-        await microtasksFinished();
-        assertEquals(
-            'none', figure.style.display);  // figcaption will also be hidden if
-                                            // it's parent is hidden.
-      });
+  suite('full width image sizing with readability', () => {
+    setup(() => {
+      contentBrowserProxy.activeDistillationMethod =
+          contentBrowserProxy.distillationTypeReadability;
+      visualBrowserProxy.imagesEnabled = true;
+      // The test page's body has no width of its own, so the panel is given an
+      // explicit one. These tests are about how an image is sized relative to
+      // the panel, so that width has to be both non-zero and known.
+      app.style.width = '600px';
+      app.style.height = '800px';
+    });
 
-      test('does not show figures or captions when flag disabled', async () => {
-        readingMode.imagesFeatureEnabled = false;
+    // Returns a data URL for an image with the given intrinsic size, so these
+    // tests don't depend on a network resource loading.
+    function imageDataUrl(width: number, height: number): string {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      return canvas.toDataURL();
+    }
 
-        readingMode.htmlContent = '<figure><img src="foo.png"><figcaption>' +
-            caption + '</figcaption></figure>';
+    // Distills a figure with a caption, which the classifier always treats as
+    // full width, and resolves once the image has been classified.
+    async function distillFullWidthImage(
+        width: number, height: number): Promise<HTMLImageElement> {
+      contentBrowserProxy.htmlContent = '<figure><img src="' +
+          imageDataUrl(width, height) +
+          '"><figcaption>caption</figcaption></figure>';
 
-        app.updateContent();
-        await microtasksFinished();
-        assertTrue(contentController.hasContent());
+      app.updateContent();
+      await microtasksFinished();
 
-        const figure = app.$.container.querySelector('figure')!;
+      const img = app.$.container.querySelector('img')!;
+      await whenCheck(
+          app.$.container,
+          () => img.classList.contains(
+              ReadabilityImageClassifier.FULL_WIDTH_CLASS));
+      return img;
+    }
 
-        readingMode.imagesEnabled = true;
-        emitEvent(app, ToolbarEvent.IMAGES);
-        await microtasksFinished();
-        assertEquals(
-            'none', figure.style.display);  // figcaption will also be hidden if
-                                            // it's parent is hidden.
-      });
+    test('does not upscale an image narrower than the panel', async () => {
+      const intrinsicWidth = 320;
+      const img = await distillFullWidthImage(intrinsicWidth, 200);
+      const figure = app.$.container.querySelector('figure')!;
+
+      // There has to be room to upscale into, or this asserts nothing.
+      assertGT(figure.clientWidth, intrinsicWidth);
+      assertEquals(intrinsicWidth, img.naturalWidth);
+      assertEquals(
+          intrinsicWidth, Math.round(img.getBoundingClientRect().width));
+    });
+
+    test('fills the panel with an image wider than the panel', async () => {
+      const img = await distillFullWidthImage(2000, 1000);
+      const figure = app.$.container.querySelector('figure')!;
+
+      // The image has to be wider than the panel, or this asserts nothing.
+      assertGT(img.naturalWidth, figure.clientWidth);
+      assertEquals(
+          figure.clientWidth, Math.round(img.getBoundingClientRect().width));
     });
   });
 
@@ -796,18 +654,25 @@ suite('AppContent', () => {
     test('toggles links with Readability', async () => {
       const url = 'https://www.google.com/';
       const text = 'the best link ever';
-      chrome.readingMode.activeDistillationMethod =
-          chrome.readingMode.distillationTypeReadability;
-      contentController.configureTrustedTypes();
-      readingMode.htmlContent = `<a href="${url}">${text}</a>`;
+      contentBrowserProxy.activeDistillationMethod =
+          contentBrowserProxy.distillationTypeReadability;
+      contentBrowserProxy.htmlContent = `<a href="${url}">${text}</a>`;
       app.updateContent();
       await microtasksFinished();
 
       // By default, links are enabled.
-      chrome.readingMode.linksEnabled = true;
+      visualBrowserProxy.linksEnabled = true;
 
       let link = app.$.container.querySelector('a');
       assertTrue(!!link, '<a> should be present before speech');
+
+      readAloudModel.setInitialized(true);
+      readAloudModel.setCurrentTextContent(text);
+      readAloudModel.setCurrentTextSegments([{
+        node: ReadAloudNode.create(link.firstChild!),
+        start: 0,
+        length: text.length,
+      }]);
 
       // When speech becomes active, the link should be converted to a `<span>`.
       emitEvent(app, ToolbarEvent.PLAY_PAUSE);
@@ -867,10 +732,10 @@ suite('AppContent', () => {
     nodeStore.setDomNode(node2, id2);
 
     const segments =
-        [{node: ReadAloudNode.create(node1)!, start: 0, length: text1.length}];
+        [{node: ReadAloudNode.create(node1), start: 0, length: text1.length}];
     readAloudModel.setCurrentTextSegments(segments);
     readAloudModel.setCurrentTextContent(text1);
-    readAloudModel.init(ReadAloudNode.create(document.body)!);
+    readAloudModel.init(ReadAloudNode.create(document.body));
 
     // Start speech to initialize read aloud state.
     emitEvent(app, ToolbarEvent.PLAY_PAUSE);
@@ -893,87 +758,10 @@ suite('AppContent', () => {
     assertTrue(speechController.isSpeechTreeInitialized());
   });
 
-  suite('language toast', () => {
-    const lang = 'ko-km';
-    let toast: LanguageToastElement;
-
-    setup(() => {
-      toast = app.$.languageToast;
-    });
-
-    test('shows error toasts', async () => {
-      notificationManager.onNoEngineConnection();
-      await microtasksFinished();
-      assertTrue(toast.$.toast.open);
-    });
-
-    test('does not shows error toast with language menu open', async () => {
-      emitEvent(app, ToolbarEvent.LANGUAGE_MENU_OPEN);
-
-      notificationManager.onNoEngineConnection();
-      await microtasksFinished();
-
-      assertFalse(toast.$.toast.open);
-    });
-
-    test('shows error toast after language menu is closed', async () => {
-      emitEvent(app, ToolbarEvent.LANGUAGE_MENU_OPEN);
-      emitEvent(app, ToolbarEvent.LANGUAGE_MENU_CLOSE);
-
-      notificationManager.onNoEngineConnection();
-      await microtasksFinished();
-
-      assertTrue(toast.$.toast.open);
-    });
-
-    // <if expr="is_chromeos">
-    test('shows downloaded toast on ChromeOS', async () => {
-      notificationManager.onVoiceStatusChange(
-          lang, VoiceClientSideStatusCode.SENT_INSTALL_REQUEST, []);
-      await microtasksFinished();
-      notificationManager.onVoiceStatusChange(
-          lang, VoiceClientSideStatusCode.AVAILABLE, []);
-      await microtasksFinished();
-
-      assertTrue(toast.$.toast.open);
-    });
-    // </if>
-
-    // <if expr="not is_chromeos">
-    test('no downloaded toast outside ChromeOS', async () => {
-      notificationManager.onVoiceStatusChange(
-          lang, VoiceClientSideStatusCode.SENT_INSTALL_REQUEST, []);
-      await microtasksFinished();
-      notificationManager.onVoiceStatusChange(
-          lang, VoiceClientSideStatusCode.AVAILABLE, []);
-      await microtasksFinished();
-
-      assertFalse(toast.$.toast.open);
-    });
-    // </if>
-  });
-
-  test('onNeedScrollForLineFocus scrolls', () => {
-    chrome.readingMode.isLineFocusEnabled = true;
-    const startingScrollTop = app.$.containerScroller.scrollTop;
-    let scrollTo = 0;
-    app.$.containerScroller.scrollTo = (options) => {
-      scrollTo = (options as ScrollToOptions).top ?? 0;
-    };
-
-    const scrollDiff = 30;
-    app.onNeedScrollForLineFocus(scrollDiff);
-
-    assertEquals(startingScrollTop + scrollDiff, scrollTo);
-  });
-
   suite('Immersive Mode app content styling', () => {
     let appStyleUpdater: AppStyleUpdater;
 
-    setup(async () => {
-      app.remove();
-      chrome.readingMode.isImmersiveEnabled = true;
-      app = await createApp();
+    setup(() => {
       appStyleUpdater = new AppStyleUpdater(app);
     });
 
@@ -981,11 +769,12 @@ suite('AppContent', () => {
         'onContainerScroll adds fade class to scroller when IM is enabled',
         async () => {
           const fontSize = 16;
-          const text = 'This is a sample text.\n'.repeat(10000);
+          const text = 'This is a sample text.';
 
           app.$.container.style.fontSize = `${fontSize}px`;
+          app.$.container.style.height = '2000px';
           appStyleUpdater.setFontSize();
-          readingMode.getTextContent = () => text;
+          contentBrowserProxy.textContentMap = {2: text};
           app.updateContent();
           await microtasksFinished();
 
@@ -1005,5 +794,127 @@ suite('AppContent', () => {
               () => !app.$.containerScroller.classList.contains('fade'));
           assertFalse(app.$.containerScroller.classList.contains('fade'));
         });
+
+    test('applies immersive classes correctly to appFlexParent', async () => {
+      const flexParent = app.$.appFlexParent;
+
+      assertTrue(flexParent.classList.contains('immersive'));
+      assertFalse(flexParent.classList.contains('full-page'));
+
+      app.isImmersiveMode = () => true;
+      app.requestUpdate();
+      await microtasksFinished();
+
+      assertTrue(flexParent.classList.contains('immersive'));
+      assertTrue(flexParent.classList.contains('full-page'));
+    });
+
+    suite('Immersive Scrollbar Hover', () => {
+      let scroller: HTMLElement;
+      setup(() => {
+        scroller = app.$.containerScroller;
+        visualBrowserProxy.onPresentationStateReceived.callListeners(
+            visualBrowserProxy.inImmersiveOverlayPresentationState);
+      });
+
+      test('mousemove toggles hover class', () => {
+        assertTrue(!!scroller);
+        scroller.getBoundingClientRect = () => {
+          return {
+            left: 0,
+            right: 100,
+            top: 0,
+            bottom: 100,
+            width: 100,
+            height: 100,
+            x: 0,
+            y: 0,
+            toJSON: () => {},
+          };
+        };
+        scroller.style.setProperty('--immersive-scrollbar-width', '14px');
+
+        // Mouse over center (x=50), shouldn't trigger hover (needs to be >= 86)
+        scroller.dispatchEvent(new MouseEvent('mousemove', {clientX: 50}));
+        assertFalse(scroller.classList.contains('scrollbar-hovered'));
+
+        // Mouse over right edge (x=90), should trigger hover
+        scroller.dispatchEvent(new MouseEvent('mousemove', {clientX: 90}));
+        assertTrue(scroller.classList.contains('scrollbar-hovered'));
+
+        // Mouse moves back to center, should remove hover
+        scroller.dispatchEvent(new MouseEvent('mousemove', {clientX: 80}));
+        assertFalse(scroller.classList.contains('scrollbar-hovered'));
+      });
+
+      test('mouseleave removes hover class', () => {
+        scroller.classList.add('scrollbar-hovered');
+        scroller.dispatchEvent(new MouseEvent('mouseleave'));
+
+        assertFalse(scroller.classList.contains('scrollbar-hovered'));
+      });
+
+      test('mousemove does nothing if not in full page immersive mode', () => {
+        visualBrowserProxy.onPresentationStateReceived.callListeners(
+            visualBrowserProxy.inSidePanelPresentationState);
+        scroller.getBoundingClientRect = () => {
+          return {
+            left: 0,
+            right: 100,
+            top: 0,
+            bottom: 100,
+            width: 100,
+            height: 100,
+            x: 0,
+            y: 0,
+            toJSON: () => {},
+          };
+        };
+        scroller.style.setProperty('--immersive-scrollbar-width', '14px');
+
+        // Even if we hover the right edge, the class shouldn't be added
+        scroller.dispatchEvent(new MouseEvent('mousemove', {clientX: 90}));
+        assertFalse(scroller.classList.contains('scrollbar-hovered'));
+      });
+    });
+  });
+
+  suite('footnote navigation', () => {
+    test('onMainFrameSameDocumentNavigation scrolls to target', async () => {
+      const targetId = 12;
+      const textId = 13;
+      const documentUrl = 'https://www.example.com/page.html';
+      const targetUrl = 'https://www.example.com/page.html#footnote-1';
+
+      contentBrowserProxy.rootId = 1;
+      contentBrowserProxy.childrenMap = {1: [targetId], [targetId]: [textId]};
+      contentBrowserProxy.htmlTagMap = {1: 'div', [targetId]: 'p'};
+      contentBrowserProxy
+          .textContentMap = {[textId]: 'Footnote Target Content'};
+      contentBrowserProxy.htmlIdMap = {[targetId]: 'footnote-1'};
+      contentBrowserProxy.documentUrl = documentUrl;
+
+      app.updateContent();
+      await microtasksFinished();
+
+      // Find the target element and mock its scrollIntoView
+      const targetElement =
+          app.$.container.querySelector<HTMLElement>('#footnote-1');
+      assertTrue(!!targetElement);
+      let scrollIntoViewCalled = false;
+      let scrollOptions: ScrollIntoViewOptions|undefined;
+      targetElement.scrollIntoView = (options) => {
+        scrollIntoViewCalled = true;
+        scrollOptions = options as ScrollIntoViewOptions;
+      };
+
+      // Trigger same document navigation
+      contentBrowserProxy.onMainFrameSameDocumentNavigation.callListeners(
+          targetUrl);
+
+      assertTrue(scrollIntoViewCalled);
+      assertTrue(!!scrollOptions);
+      assertEquals('smooth', scrollOptions.behavior);
+    });
   });
 });

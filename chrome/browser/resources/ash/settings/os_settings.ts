@@ -10,8 +10,6 @@
 import '/strings.m.js';
 import './os_settings_ui/os_settings_ui.js';
 
-import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
-
 /**
  * With the optimize_webui() build step, the generated JS files are bundled
  * into a single JS file. The exports below are necessary so they can be
@@ -23,7 +21,6 @@ export * as nearbyShareMojom from '/shared/nearby_share.mojom-webui.js';
 export {getNearbyShareSettings, observeNearbyShareSettings, setNearbyShareSettingsForTesting} from '/shared/nearby_share_settings.js';
 export type {NearbySettings} from '/shared/nearby_share_settings_mixin.js';
 export {NearbyShareSettingsMixin} from '/shared/nearby_share_settings_mixin.js';
-export {DEFAULT_CHECKED_VALUE, DEFAULT_UNCHECKED_VALUE} from '/shared/settings/controls/settings_boolean_control_mixin.js';
 export type {ExtensionControlBrowserProxy} from '/shared/settings/extension_control_browser_proxy.js';
 export {ExtensionControlBrowserProxyImpl} from '/shared/settings/extension_control_browser_proxy.js';
 export type {LifetimeBrowserProxy} from '/shared/settings/lifetime_browser_proxy.js';
@@ -31,11 +28,11 @@ export {LifetimeBrowserProxyImpl} from '/shared/settings/lifetime_browser_proxy.
 export type {ProfileInfo, ProfileInfoBrowserProxy} from '/shared/settings/people_page/profile_info_browser_proxy.js';
 export {ProfileInfoBrowserProxyImpl} from '/shared/settings/people_page/profile_info_browser_proxy.js';
 export type {ChromeSigninUserChoiceInfo, StoredAccount, SyncBrowserProxy, SyncPrefs, SyncStatus} from '/shared/settings/people_page/sync_browser_proxy.js';
-export {ChromeSigninAccessPoint, ChromeSigninUserChoice, PageStatus, SignedInState, StatusAction, SyncBrowserProxyImpl} from '/shared/settings/people_page/sync_browser_proxy.js';
-export {SettingsPrefsElement} from '/shared/settings/prefs/prefs.js';
-export {CrSettingsPrefs} from '/shared/settings/prefs/prefs_types.js';
-export type {MetricsReporting, PrivacyPageBrowserProxy, ResolverOption, SecureDnsSetting} from '/shared/settings/privacy_page/privacy_page_browser_proxy.js';
-export {PrivacyPageBrowserProxyImpl, SecureDnsMode, SecureDnsUiManagementMode} from '/shared/settings/privacy_page/privacy_page_browser_proxy.js';
+export {ChromeSigninAccessPoint, ChromeSigninUserChoice, PageStatus, SignedInState, StatusAction, SyncBrowserProxyImpl, UserSelectableType} from '/shared/settings/people_page/sync_browser_proxy.js';
+export type {MetricsReporting, PrivacyPageBrowserProxy} from '/shared/settings/privacy_page/privacy_page_browser_proxy.js';
+export {PrivacyPageBrowserProxyImpl} from '/shared/settings/privacy_page/privacy_page_browser_proxy.js';
+export type {ResolverOption, SecureDnsSetting, SecurityPageBrowserProxy} from '/shared/settings/security_page/security_page_browser_proxy.js';
+export {SecureDnsMode, SecureDnsUiManagementMode, SecurityPageBrowserProxyImpl} from '/shared/settings/security_page/security_page_browser_proxy.js';
 export {CrA11yAnnouncerElement} from 'chrome://resources/ash/common/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
 export {CrActionMenuElement} from 'chrome://resources/ash/common/cr_elements/cr_action_menu/cr_action_menu.js';
 export {CrAutoImgElement} from 'chrome://resources/ash/common/cr_elements/cr_auto_img/cr_auto_img.js';
@@ -64,8 +61,11 @@ export {ApnDetailDialog} from 'chrome://resources/ash/common/network/apn_detail_
 export {ApnSelectionDialog} from 'chrome://resources/ash/common/network/apn_selection_dialog.js';
 export {ApnSelectionDialogListItem} from 'chrome://resources/ash/common/network/apn_selection_dialog_list_item.js';
 export {CrPolicyNetworkBehaviorMojo} from 'chrome://resources/ash/common/network/cr_policy_network_behavior_mojo.js';
+export {browserProxyFactory as appManagementBrowserProxyFactory} from 'chrome://resources/cr_components/app_management/app_management.mojom-webui.js';
+export {MetricsBrowserProxy} from 'chrome://resources/cr_components/app_management/metrics_browser_proxy.js';
 export type {OpenWindowProxy} from 'chrome://resources/js/open_window_proxy.js';
 export {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
+export {PluralStringProxyImpl} from 'chrome://resources/js/plural_string_proxy.js';
 export {getTrustedHTML} from 'chrome://resources/js/static_types.js';
 export type {IronCollapseElement} from 'chrome://resources/polymer/v3_0/iron-collapse/iron-collapse.js';
 export type {IronDropdownElement} from 'chrome://resources/polymer/v3_0/iron-dropdown/iron-dropdown.js';
@@ -77,16 +77,16 @@ export type {PaperTooltipElement} from 'chrome://resources/polymer/v3_0/paper-to
 export {AppLanguageSelectionDialogEntryPoint} from './common/app_language_selection_dialog/app_language_selection_dialog.js';
 export type {AppManagementActions} from './common/app_management/actions.js';
 export {addApp, changeApp, removeApp, updateSelectedAppId, updateSubAppToParentAppId} from './common/app_management/actions.js';
-export {AppManagementBrowserProxy, AppManagementComponentBrowserProxy} from './common/app_management/browser_proxy.js';
 export {reduceAction, updateApps} from './common/app_management/reducers.js';
 export type {AppManagementPageState} from './common/app_management/store.js';
 export {AppManagementStore} from './common/app_management/store.js';
 export {AppManagementStoreMixin} from './common/app_management/store_mixin.js';
 export {resetGlobalScrollTargetForTesting, setGlobalScrollTarget as setGlobalScrollTargetForTesting} from './common/global_scroll_target_mixin.js';
-export type {PrefsState} from './common/types.js';
+export type {PrefsState, UserActionSettingPrefChangeEvent} from './common/types.js';
 export {ControlledButtonElement} from './controls/controlled_button.js';
 export {ControlledRadioButtonElement} from './controls/controlled_radio_button.js';
 export {ExtensionControlledIndicatorElement} from './controls/extension_controlled_indicator.js';
+export {DEFAULT_CHECKED_VALUE, DEFAULT_UNCHECKED_VALUE} from './controls/settings_boolean_control_mixin.js';
 export {SettingsDropdownMenuElement} from './controls/settings_dropdown_menu.js';
 export {SettingsRadioGroupElement} from './controls/settings_radio_group.js';
 export {SettingsSliderElement} from './controls/settings_slider.js';
@@ -99,7 +99,6 @@ export {SettingsRowElement} from './controls/v2/settings_row.js';
 export {SettingsSliderRowElement} from './controls/v2/settings_slider_row.js';
 export {SettingsSliderV2Element} from './controls/v2/settings_slider_v2.js';
 export {SettingsToggleV2Element} from './controls/v2/settings_toggle_v2.js';
-export {DateTimeBrowserProxy, DateTimePageCallbackRouter, DateTimePageHandlerRemote, DateTimePageRemote} from './date_time_page/date_time_browser_proxy.js';
 export {setCrosAudioConfigForTesting} from './device_page/cros_audio_config.js';
 export {SettingsDevicePageElement} from './device_page/device_page.js';
 export type {BatteryStatus, DevicePageBrowserProxy, NoteAppInfo, PowerSource} from './device_page/device_page_browser_proxy.js';
@@ -127,6 +126,7 @@ export {InternetPageBrowserProxyImpl} from './internet_page/internet_page_browse
 export {NetworkSummaryElement} from './internet_page/network_summary.js';
 export {NetworkSummaryItemElement} from './internet_page/network_summary_item.js';
 export {SettingsKerberosPageElement} from './kerberos_page/kerberos_page.js';
+export {LockScreenUnlockType, LockStateMixin} from './lock_state_mixin.js';
 export {MainPageContainerElement} from './main_page_container/main_page_container.js';
 export {PageDisplayerElement} from './main_page_container/page_displayer.js';
 export {recordClick, recordNavigation, recordPageBlur, recordPageFocus, recordSearch, recordSettingChange, setUserActionRecorderForTesting} from './metrics_recorder.js';
@@ -135,9 +135,13 @@ export * as appNotificationHandlerMojom from './mojom-webui/app_notification_han
 export * as appParentalControlsHandlerMojom from './mojom-webui/app_parental_controls_handler.mojom-webui.js';
 export * as appPermissionHandlerMojom from './mojom-webui/app_permission_handler.mojom-webui.js';
 export * as crosAudioConfigMojom from './mojom-webui/cros_audio_config.mojom-webui.js';
+export {browserProxyFactory as dateTimeProxyFactory, PageCallbackRouter as DateTimePageCallbackRouter, PageHandlerRemote as DateTimePageHandlerRemote, PageRemote as DateTimePageRemote} from './mojom-webui/date_time_handler.mojom-webui.js';
 export * as displaySettingsProviderMojom from './mojom-webui/display_settings_provider.mojom-webui.js';
+export {browserProxyFactory as googleDriveProxyFactory, PageCallbackRouter as GoogleDrivePageCallbackRouter, PageHandlerRemote as GoogleDrivePageHandlerRemote, PageRemote as GoogleDrivePageRemote} from './mojom-webui/google_drive_handler.mojom-webui.js';
 export * as graduationHandlerMojom from './mojom-webui/graduation_handler.mojom-webui.js';
+export {browserProxyFactory as oneDriveProxyFactory, PageCallbackRouter as OneDrivePageCallbackRouter, PageHandlerRemote as OneDrivePageHandlerRemote, PageRemote as OneDrivePageRemote} from './mojom-webui/one_drive_handler.mojom-webui.js';
 export * as personalizationSearchMojom from './mojom-webui/personalization_search.mojom-webui.js';
+export {Stage} from './mojom-webui/pinning_manager_types.mojom-webui.js';
 export * as routesMojom from './mojom-webui/routes.mojom-webui.js';
 export * as searchMojom from './mojom-webui/search.mojom-webui.js';
 export * as searchResultIconMojom from './mojom-webui/search_result_icon.mojom-webui.js';
@@ -177,8 +181,6 @@ export {OsAboutPageElement} from './os_about_page/os_about_page.js';
 export type {AndroidAppsBrowserProxy} from './os_apps_page/android_apps_browser_proxy.js';
 export {AndroidAppsBrowserProxyImpl} from './os_apps_page/android_apps_browser_proxy.js';
 export {AppManagementFileHandlingItemElement} from './os_apps_page/app_management_page/file_handling_item.js';
-export type {PluginVmBrowserProxy} from './os_apps_page/app_management_page/plugin_vm_page/plugin_vm_browser_proxy.js';
-export {PluginVmBrowserProxyImpl} from './os_apps_page/app_management_page/plugin_vm_page/plugin_vm_browser_proxy.js';
 export {AppManagementReadOnlyPermissionItemElement} from './os_apps_page/app_management_page/read_only_permission_item.js';
 export {AppManagementSupportedLinksItemElement} from './os_apps_page/app_management_page/supported_links_item.js';
 export {AppManagementToggleRowElement} from './os_apps_page/app_management_page/toggle_row.js';
@@ -192,14 +194,14 @@ export {SettingsBluetoothPairingDialogElement} from './os_bluetooth_page/os_blue
 export {SettingsBluetoothSummaryElement} from './os_bluetooth_page/os_bluetooth_summary.js';
 export type {FastPairSavedDevice} from './os_bluetooth_page/settings_fast_pair_constants.js';
 export {FastPairSavedDevicesOptInStatus} from './os_bluetooth_page/settings_fast_pair_constants.js';
-export {GoogleDriveBrowserProxy, GoogleDrivePageCallbackRouter, GoogleDrivePageHandlerRemote, GoogleDrivePageRemote, Stage} from './os_files_page/google_drive_browser_proxy.js';
-export {OneDriveBrowserProxy, OneDrivePageCallbackRouter, OneDrivePageHandlerRemote, OneDrivePageRemote} from './os_files_page/one_drive_browser_proxy.js';
 export type {OsPageAvailability} from './os_page_availability.js';
 export {createPageAvailability as createPageAvailabilityForTesting} from './os_page_availability.js';
 export {AccountManagerSettingsCardElement} from './os_people_page/account_manager_settings_card.js';
 export {AdditionalAccountsSettingsCardElement} from './os_people_page/additional_accounts_settings_card.js';
 export {setGraduationHandlerProviderForTesting} from './os_people_page/graduation/mojo_interface_provider.js';
 export {OsSettingsPeoplePageElement} from './os_people_page/os_people_page.js';
+export {QuickUnlockBrowserProxyImpl} from './os_people_page/quick_unlock_browser_proxy.js';
+export type {QuickUnlockBrowserProxy} from './os_people_page/quick_unlock_browser_proxy.js';
 export type {MetricsConsentBrowserProxy, MetricsConsentState} from './os_privacy_page/metrics_consent_browser_proxy.js';
 export {MetricsConsentBrowserProxyImpl} from './os_privacy_page/metrics_consent_browser_proxy.js';
 export {setAppPermissionProviderForTesting} from './os_privacy_page/mojo_interface_provider.js';
@@ -213,7 +215,7 @@ export type {OsResetBrowserProxy} from './os_reset_page/os_reset_browser_proxy.j
 export {OsResetBrowserProxyImpl} from './os_reset_page/os_reset_browser_proxy.js';
 export {SearchAndAssistantSettingsCardElement} from './os_search_page/search_and_assistant_settings_card.js';
 export {SettingsSearchEngineElement} from './os_search_page/search_engine.js';
-export type {SearchEngine, SearchEnginesBrowserProxy, SearchEnginesInfo} from './os_search_page/search_engines_browser_proxy.js';
+export type {CategorizedTemplateUrls, SearchEngine, SearchEnginesBrowserProxy, SearchEnginesInfo} from './os_search_page/search_engines_browser_proxy.js';
 export {SearchEnginesBrowserProxyImpl} from './os_search_page/search_engines_browser_proxy.js';
 export {ManagedFootnoteElement} from './os_settings_main/managed_footnote.js';
 export {OsSettingsMainElement} from './os_settings_main/os_settings_main.js';
@@ -223,12 +225,11 @@ export {OsSettingsSubpageElement} from './os_settings_page/os_settings_subpage.j
 export {SettingsCardElement} from './os_settings_page/settings_card.js';
 export {SettingsIdleLoadElement} from './os_settings_page/settings_idle_load.js';
 export type {OsSettingsRoutes} from './os_settings_routes.js';
-export {createRoutes as createRoutesForTesting} from './os_settings_routes.js';
+export {createRoutes as createRoutesForTesting, Route} from './os_settings_routes.js';
+export {OsSearchResultRowElement} from './os_settings_search_box/os_search_result_row.js';
 export {OsSettingsSearchBoxElement} from './os_settings_search_box/os_settings_search_box.js';
 export type {OsSettingsSearchBoxBrowserProxy} from './os_settings_search_box/os_settings_search_box_browser_proxy.js';
 export {OsSettingsSearchBoxBrowserProxyImpl} from './os_settings_search_box/os_settings_search_box_browser_proxy.js';
-export type {OsSettingsHatsBrowserProxy} from './os_settings_ui/os_settings_hats_browser_proxy.js';
-export {OsSettingsHatsBrowserProxyImpl} from './os_settings_ui/os_settings_hats_browser_proxy.js';
 export {OsSettingsUiElement} from './os_settings_ui/os_settings_ui.js';
 export {SettingsToolbarElement as ToolbarElement} from './os_settings_ui/toolbar.js';
 export type {ParentalControlsBrowserProxy} from './parental_controls_page/parental_controls_browser_proxy.js';
@@ -237,7 +238,9 @@ export {ParentalControlsSettingsCardElement} from './parental_controls_page/pare
 export type {PersonalizationHubBrowserProxy} from './personalization_page/personalization_hub_browser_proxy.js';
 export {PersonalizationHubBrowserProxyImpl} from './personalization_page/personalization_hub_browser_proxy.js';
 export {SettingsPersonalizationPageElement} from './personalization_page/personalization_page.js';
-export {createRouter as createRouterForTesting, Route, Router, routes} from './router.js';
+export {SettingsPrefsElement} from './prefs/prefs.js';
+export {CrSettingsPrefs} from './prefs/prefs_types.js';
+export {createRouter as createRouterForTesting, Router, routes} from './router.js';
 export {getPersonalizationSearchHandler, setPersonalizationSearchHandlerForTesting} from './search/personalization_search_handler.js';
 export {getSettingsSearchHandler, setSettingsSearchHandlerForTesting} from './search/settings_search_handler.js';
 export {SettingsSchedulerSliderElement} from './settings_scheduler_slider/settings_scheduler_slider.js';
@@ -245,8 +248,3 @@ export {MultitaskingSettingsCardElement} from './system_preferences_page/multita
 export {StartupSettingsCardElement} from './system_preferences_page/startup_settings_card.js';
 export {StorageAndPowerSettingsCardElement} from './system_preferences_page/storage_and_power_settings_card.js';
 export {SettingsSystemPreferencesPageElement} from './system_preferences_page/system_preferences_page.js';
-
-window.addEventListener('load', () => {
-  // Listen for changes to Jelly dynamic colors.
-  ColorChangeUpdater.forDocument().start();
-});

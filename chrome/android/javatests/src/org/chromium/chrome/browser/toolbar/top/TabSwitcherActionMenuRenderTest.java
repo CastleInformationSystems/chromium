@@ -6,6 +6,8 @@ package org.chromium.chrome.browser.toolbar.top;
 
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.base.test.util.Batch.UNIT_TESTS;
@@ -31,25 +33,28 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseActivityTestRule;
-import org.chromium.base.test.params.ParameterAnnotations;
+import org.chromium.base.test.params.ParameterAnnotations.ClassParameter;
+import org.chromium.base.test.params.ParameterAnnotations.UseRunnerDelegate;
 import org.chromium.base.test.params.ParameterSet;
 import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.toolbar.top.TabSwitcherActionMenuCoordinator.TabGroupExistenceChecker;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
+import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 import org.chromium.ui.listmenu.ListMenuButton;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 import org.chromium.ui.test.util.NightModeTestUtils;
+import org.chromium.ui.test.util.NightModeTestUtils.NightModeParams;
 
 import java.io.IOException;
 import java.util.List;
@@ -57,12 +62,11 @@ import java.util.concurrent.TimeoutException;
 
 /** Render tests for tab switcher long-press menu popup. */
 @RunWith(ParameterizedRunner.class)
-@ParameterAnnotations.UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
+@UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
 @Batch(UNIT_TESTS)
 public class TabSwitcherActionMenuRenderTest {
-    @ParameterAnnotations.ClassParameter
-    private static final List<ParameterSet> sClassParams =
-            new NightModeTestUtils.NightModeParams().getParameters();
+    @ClassParameter
+    private static final List<ParameterSet> sClassParams = new NightModeParams().getParameters();
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -73,16 +77,17 @@ public class TabSwitcherActionMenuRenderTest {
     @Rule
     public ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(5)
+                    .setRevision(6)
                     .setBugComponent(ChromeRenderTestRule.Component.UI_BROWSER_MOBILE_TAB_SWITCHER)
                     .build();
 
     @Mock private Profile mProfile;
     @Mock private TabModelSelector mTabModelSelector;
-    @Mock private TabModel mModel;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
+    @Mock private TabModel mIncognitoModel;
     @Mock private Tab mTab;
+    @Mock private TabGroupExistenceChecker mTabGroupExistenceChecker;
 
+    private TabModel mCurrentModel;
     private SettableMonotonicObservableSupplier<TabModelSelector> mTabModelSelectorSupplier;
     private SettableMonotonicObservableSupplier<Tab> mCurrentTabSupplier;
     private View mView;
@@ -100,15 +105,16 @@ public class TabSwitcherActionMenuRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
+                    mCurrentModel = spy(new MockTabModel(mProfile, null));
                     mTabModelSelectorSupplier =
                             ObservableSuppliers.createMonotonic(mTabModelSelector);
                     mCurrentTabSupplier = ObservableSuppliers.createMonotonic(mTab);
                 });
-        when(mTabModelSelector.getModel(true)).thenReturn(mModel);
-        when(mModel.getCount()).thenReturn(0);
-        when(mTabModelSelector.getCurrentTabGroupModelFilter()).thenReturn(mTabGroupModelFilter);
+        when(mTabModelSelector.getModel(true)).thenReturn(mIncognitoModel);
+        when(mIncognitoModel.getCount()).thenReturn(0);
+        when(mTabModelSelector.getCurrentModel()).thenReturn(mCurrentModel);
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        doReturn(true).when(mCurrentModel).isTabStateInitialized();
         when(mTabModelSelector.getCurrentTabSupplier()).thenReturn(mCurrentTabSupplier);
     }
 
@@ -142,7 +148,7 @@ public class TabSwitcherActionMenuRenderTest {
     @Feature({"RenderTest"})
     public void testRender_TabSwitcherActionMenu_TabGroupExists()
             throws TimeoutException, IOException {
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(1);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mCurrentModel, null)).thenReturn(true);
         IncognitoUtils.setEnabledForTesting(true);
         showMenu();
         mRenderTestRule.render(mView, "tab_switcher_action_menu_with_add_tab_to_group");
@@ -153,7 +159,7 @@ public class TabSwitcherActionMenuRenderTest {
     @Feature({"RenderTest"})
     public void testRender_TabSwitcherActionMenu_TabGroupExists_IncognitoDisabled()
             throws TimeoutException, IOException {
-        when(mTabGroupModelFilter.getTabGroupCount()).thenReturn(1);
+        when(mTabGroupExistenceChecker.hasOtherTabGroups(mCurrentModel, null)).thenReturn(true);
         IncognitoUtils.setEnabledForTesting(false);
         showMenu();
         mRenderTestRule.render(
@@ -166,7 +172,7 @@ public class TabSwitcherActionMenuRenderTest {
                     Activity activity = mActivityTestRule.getActivity();
                     TabSwitcherActionMenuCoordinator coordinator =
                             new TabSwitcherActionMenuCoordinator(
-                                    mProfile, mTabModelSelectorSupplier);
+                                    mProfile, mTabModelSelectorSupplier, mTabGroupExistenceChecker);
 
                     coordinator.displayMenu(
                             activity,

@@ -1,7 +1,6 @@
-# You can add new small tools to this directory at your desire, feel free
-# to owners-TBR new folders (assuming you have a regular review already,
-# of course). Include README.md, DIR_METADATA and an OWNERS file with
-# at least two people for your new folder.
+# You can add new small tools to this directory at your desire. Include
+# README.md, DIR_METADATA and an OWNERS file with at least two people for
+# your new folder.
 # If you're changing existing tools, have your change reviewed by the
 # OWNERS of the existing tool.
 
@@ -24,13 +23,9 @@ per-file bisect*.py=svenzheng@chromium.org
 
 per-file check_git_config.py=iannucci@chromium.org
 
-per-file check_grd_for_unused_strings.py=estade@chromium.org
-
 per-file gyp-explain.py=thakis@chromium.org
 
 per-file include_tracer.py=thakis@chromium.org
-
-per-file ipc_messages_log.py=yfriedman@chromium.org
 
 per-file mojo_messages_log.py=awillia@chromium.org
 

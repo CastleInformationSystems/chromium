@@ -5,20 +5,24 @@
 #ifndef CHROME_BROWSER_UI_BOOKMARKS_BOOKMARK_UTILS_DESKTOP_H_
 #define CHROME_BROWSER_UI_BOOKMARKS_BOOKMARK_UTILS_DESKTOP_H_
 
+#include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "base/functional/callback_forward.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/bookmarks/bookmark_editor.h"
 #include "chrome/browser/ui/bookmarks/bookmark_stats.h"
-#include "components/page_load_metrics/browser/navigation_handle_user_data.h"
+#include "components/page_load_metrics/browser/navigation_initiator.h"
 #include "components/tab_groups/tab_group_id.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/gfx/native_ui_types.h"
 
-class Browser;
+class BrowserWindowInterface;
 struct NavigateParams;
 class TabGroup;
+class TabStripModel;
 
 namespace content {
 class BrowserContext;
@@ -26,15 +30,11 @@ class NavigationHandle;
 }  // namespace content
 
 namespace tab_groups {
-class SavedTabGroup;
 class TabGroupSyncService;
 }  // namespace tab_groups
 
 namespace bookmarks {
 class BookmarkNode;
-
-inline constexpr char kReplaceOrCreateGroupDialogName[] =
-    "ReplaceOrCreateGroupDialog";
 
 enum OpenAllBookmarksContext {
   kNone = 0,     // Open all bookmarks as separate tabs.
@@ -43,7 +43,7 @@ enum OpenAllBookmarksContext {
   kMaxValue = kInSplit,
 };
 
-// Wraps bookmark navigations to support view testing.
+// Wraps bookmark navigations and prompts to support view/unit testing.
 class BookmarkNavigationWrapper {
  public:
   virtual ~BookmarkNavigationWrapper() = default;
@@ -51,6 +51,12 @@ class BookmarkNavigationWrapper {
   // Wraps browser_navigator::Navigate.
   virtual base::WeakPtr<content::NavigationHandle> NavigateTo(
       NavigateParams* params);
+
+  // Prompts the user to confirm opening `child_count` bookmarks, invoking
+  // `callback` with true if the user confirms or false otherwise.
+  virtual void PromptForOpenAll(BrowserWindowInterface* browser,
+                                size_t child_count,
+                                base::OnceCallback<void(bool)> callback);
 
   // Provide an instance for use in testing.
   static void SetInstanceForTesting(BookmarkNavigationWrapper* instance);
@@ -72,21 +78,24 @@ extern size_t kNumBookmarkUrlsBeforePrompting;
 // which the bookmarks were opened. Its window is used as the anchor for
 // the dialog (if shown). `context` can optionally open the bookmarks into a
 // tab group or split view.
+// `navigation_initiator` is attached to the navigations, if given.
 // `launch_action` represents the location and time of the bookmark launch
 // action for callsites that support it.
+// `on_bookmarks_opened`, if non-null, is invoked once if at least one bookmark
+// navigation is initiated (either immediately or after confirming the prompt).
 // TODO(crbug.com/40914589): This should be made non-optional once all callsites
 // have all the information needed to correctly construct the `launch_action`.
 void OpenAllIfAllowed(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     const std::vector<
         raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>& nodes,
-    WindowOpenDisposition initial_disposition,
+    ui::mojom::WindowOpenDisposition initial_disposition,
     bookmarks::OpenAllBookmarksContext context =
         bookmarks::OpenAllBookmarksContext::kNone,
-    page_load_metrics::NavigationHandleUserData::InitiatorLocation
-        navigation_type = page_load_metrics::NavigationHandleUserData::
-            InitiatorLocation::kOther,
-    std::optional<BookmarkLaunchAction> launch_action = std::nullopt);
+    std::optional<page_load_metrics::NavigationInitiator> navigation_initiator =
+        std::nullopt,
+    std::optional<BookmarkLaunchAction> launch_action = std::nullopt,
+    base::OnceClosure on_bookmarks_opened = base::NullCallback());
 
 // Returns the count of bookmarks that would be opened by OpenAll. If
 // |incognito_context| is set, the function will use it to check if the URLs
@@ -104,18 +113,8 @@ bool ConfirmDeleteBookmarkNode(gfx::NativeWindow window,
                                const bookmarks::BookmarkNode* node);
 
 // Shows the bookmark all tabs dialog.
-void ShowBookmarkAllTabsDialog(Browser* browser);
+void ShowBookmarkAllTabsDialog(BrowserWindowInterface* browser);
 
-// Shows the bookmark tab group dialog.
-void ShowBookmarkTabGroupDialog(
-    Browser* browser,
-    const TabGroup& tab_group,
-    base::OnceCallback<void(Browser*, const tab_groups::TabGroupId&)>
-        on_save_callback = base::DoNothing());
-
-// Shows the bookmark tab group dialog for a saved tab group.
-void ShowBookmarkSavedTabGroupDialog(Browser* browser,
-                                     const tab_groups::SavedTabGroup& group);
 
 // Returns true if OpenAll() can open at least one bookmark of type url
 // in |selection|.
@@ -144,7 +143,7 @@ void GetURLsAndFoldersForTabEntries(
 
 // Populates |folder_data| with all tabs from the tab group.
 void GetURLsAndFoldersForTabGroup(
-    const Browser* browser,
+    const TabStripModel* tab_strip_model,
     const TabGroup& tab_group,
     std::vector<BookmarkEditor::EditDetails::BookmarkData>* folder_data);
 

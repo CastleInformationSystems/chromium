@@ -7,14 +7,18 @@
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/time/clock.h"
 #include "base/time/default_tick_clock.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/media/media_engagement_service.h"  // nogncheck crbug.com/422038808
+#include "chrome/browser/media/media_engagement_service.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
+#include "chrome/browser/picture_in_picture/auto_picture_in_picture_safe_browsing_checker_client.h"
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_observer_helper_base.h"
+#include "chrome/browser/picture_in_picture/auto_picture_in_picture_window_occlusion_helper_base.h"
 #include "chrome/browser/picture_in_picture/auto_pip_setting_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
@@ -22,8 +26,10 @@
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/permissions/permission_decision_auto_blocker.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/media_session_service.h"
+#include "content/public/browser/render_frame_host.h"
 #include "media/base/media_switches.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/features.h"
@@ -31,29 +37,78 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/picture_in_picture/auto_pip_setting_overlay_view.h"
+#include "chrome/browser/picture_in_picture/hats/auto_picture_in_picture_hats_service.h"
+#include "chrome/browser/picture_in_picture/hats/auto_picture_in_picture_hats_service_factory.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+#include "chrome/browser/safe_browsing/db/v5_get_hash_protocol_manager_factory.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
+#include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
 #endif
 
+using OcclusionState =
+    AutoPictureInPictureWindowOcclusionHelperBase::OcclusionState;
+
+DEFINE_USER_DATA(AutoPictureInPictureTabHelper);
+
+// static
+AutoPictureInPictureTabHelper* AutoPictureInPictureTabHelper::From(
+    tabs::TabInterface* tab) {
+  return tab ? Get(tab->GetUnownedUserDataHost()) : nullptr;
+}
+
+// static
+const AutoPictureInPictureTabHelper* AutoPictureInPictureTabHelper::From(
+    const tabs::TabInterface* tab) {
+  return tab ? Get(tab->GetUnownedUserDataHost()) : nullptr;
+}
+
+// static
+AutoPictureInPictureTabHelper* AutoPictureInPictureTabHelper::FromWebContents(
+    content::WebContents* web_contents) {
+  return web_contents
+             ? From(tabs::TabInterface::MaybeGetFromContents(web_contents))
+             : nullptr;
+}
+
+// static
+const AutoPictureInPictureTabHelper*
+AutoPictureInPictureTabHelper::FromWebContents(
+    const content::WebContents* web_contents) {
+  return web_contents
+             ? From(tabs::TabInterface::MaybeGetFromContents(web_contents))
+             : nullptr;
+}
+
 AutoPictureInPictureTabHelper::AutoPictureInPictureTabHelper(
+    tabs::TabInterface& tab,
     content::WebContents* web_contents)
     : content::WebContentsObserver(web_contents),
-      content::WebContentsUserData<AutoPictureInPictureTabHelper>(
-          *web_contents),
       host_content_settings_map_(HostContentSettingsMapFactory::GetForProfile(
           Profile::FromBrowserContext(web_contents->GetBrowserContext()))),
       auto_blocker_(PermissionDecisionAutoBlockerFactory::GetForProfile(
           Profile::FromBrowserContext(web_contents->GetBrowserContext()))),
       media_engagement_service_(MediaEngagementService::Get(
           Profile::FromBrowserContext(web_contents->GetBrowserContext()))),
-      clock_(base::DefaultTickClock::GetInstance()) {
+      clock_(base::DefaultTickClock::GetInstance()),
+      scoped_unowned_user_data_(tab.GetUnownedUserDataHost(), *this) {
   // `base::Unretained` is safe here since we own `tab_observer_helper_`.
   tab_observer_helper_ = AutoPictureInPictureTabObserverHelperBase::Create(
       web_contents,
       base::BindRepeating(&AutoPictureInPictureTabHelper::OnTabActivatedChanged,
                           base::Unretained(this)));
+
+  if (base::FeatureList::IsEnabled(
+          media::kAutoPictureInPictureOnWindowOccluded)) {
+    // `base::Unretained` is safe here since we own `window_occlusion_helper_`.
+    window_occlusion_helper_ =
+        AutoPictureInPictureWindowOcclusionHelperBase::Create(
+            web_contents,
+            base::BindRepeating(
+                &AutoPictureInPictureTabHelper::OnOcclusionStateChanged,
+                base::Unretained(this)));
+  }
 
   // On non-Android platforms, we observe the internal AudioFocusManager to
   // track audio focus state. Android has a native system-wide AudioManager,
@@ -100,6 +155,14 @@ bool AutoPictureInPictureTabHelper::HasAutoPictureInPictureBeenRegistered()
   }
 
   return has_ever_registered_for_auto_picture_in_picture_;
+}
+
+bool AutoPictureInPictureTabHelper::PrimaryMainFrameHasOpaqueOrigin() const {
+  if (!web_contents()) {
+    return false;
+  }
+  const content::RenderFrameHost* rfh = web_contents()->GetPrimaryMainFrame();
+  return rfh && rfh->GetLastCommittedOrigin().opaque();
 }
 
 void AutoPictureInPictureTabHelper::PrimaryPageChanged(content::Page& page) {
@@ -163,7 +226,7 @@ void AutoPictureInPictureTabHelper::MaybeRecordPictureInPictureChanged(
   current_enter_pip_time_ = std::nullopt;
 
   // Calculate total playback time for the duration of the pip window.
-  std::optional<base::TimeDelta> total_playback_time = std::nullopt;
+  std::optional<base::TimeDelta> total_playback_time;
   if (current_pip_playback_time_) {
     // Start with the existing recorded PiP playback time.
     total_playback_time = current_pip_playback_time_.value();
@@ -315,6 +378,14 @@ void AutoPictureInPictureTabHelper::MaybeRecordTotalPipTimeForSession() {
   total_browser_initiated_pip_time_for_session_ = std::nullopt;
 }
 
+#if !BUILDFLAG(IS_ANDROID)
+AutoPictureInPictureHatsService* AutoPictureInPictureTabHelper::GetHatsService()
+    const {
+  return AutoPictureInPictureHatsServiceFactory::GetForProfile(
+      Profile::FromBrowserContext(web_contents()->GetBrowserContext()));
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 void AutoPictureInPictureTabHelper::MediaPictureInPictureChanged(
     bool is_in_picture_in_picture) {
   if (is_in_picture_in_picture_ == is_in_picture_in_picture) {
@@ -324,9 +395,22 @@ void AutoPictureInPictureTabHelper::MediaPictureInPictureChanged(
   blocked_due_to_content_setting_ = false;
 
   if (!is_in_picture_in_picture_) {
+#if !BUILDFLAG(IS_ANDROID)
+    if (auto* hats_service = GetHatsService()) {
+      // This call will be a no-op for non-autopip windows, since the autopip
+      // HaTS service active window context (`active_window_context_`) is only
+      // set for autopip windows. Without an active window context, calling
+      // `AutoPictureInPictureWindowClosed` or `MaybeLaunchSurvey` is a no-op.
+      hats_service->AutoPictureInPictureWindowClosed();
+      if (tab_observer_helper_->IsTabActivated()) {
+        hats_service->MaybeLaunchSurvey(web_contents());
+      }
+    }
+#endif  // !BUILDFLAG(IS_ANDROID)
+
     is_in_auto_picture_in_picture_ = false;
     MaybeRecordPictureInPictureChanged(false);
-    MaybeStartOrStopObservingTabStrip();
+    MaybeStartOrStopObservers();
     auto_pip_trigger_reason_ =
         media::PictureInPictureEventsInfo::AutoPipReason::kUnknown;
     return;
@@ -336,15 +420,32 @@ void AutoPictureInPictureTabHelper::MediaPictureInPictureChanged(
     current_pip_playback_time_ = base::TimeDelta();
     is_in_auto_picture_in_picture_ = true;
     auto_picture_in_picture_activation_time_ = base::TimeTicks();
+
+#if !BUILDFLAG(IS_ANDROID)
+    if (auto* hats_service = GetHatsService()) {
+      hats_service->AutoPictureInPictureWindowOpened(
+          auto_pip_trigger_reason_, web_contents()->GetLastCommittedURL());
+    }
+#endif  // !BUILDFLAG(IS_ANDROID)
+
     MaybeRecordPictureInPictureChanged(true);
 
-    // If the tab is activated by the time auto picture-in-picture fires, we
-    // should immediately close the auto picture-in-picture.
-    if (is_tab_activated_) {
-      MaybeExitAutoPictureInPicture();
-    } else if (is_playing_) {
+    if (is_playing_) {
       // Media is playing, start the watch time timer.
       playing_start_time_ = clock_->NowTicks();
+    }
+
+    // If the tab is activated and unoccluded by the time auto
+    // picture-in-picture fires, we should immediately close the auto
+    // picture-in-picture. Exit asynchronously so we don't close the window
+    // while it is still in the middle of opening.
+    if (IsTabActiveAndVisible()) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              &AutoPictureInPictureTabHelper::
+                  MaybeExitAutoPictureInPictureIfTabIsActiveAndVisible,
+              weak_factory_.GetWeakPtr()));
     }
   }
 }
@@ -358,8 +459,17 @@ void AutoPictureInPictureTabHelper::MediaSessionCreated(
 
 void AutoPictureInPictureTabHelper::OnTabActivatedChanged(
     bool is_tab_activated) {
-  is_tab_activated_ = is_tab_activated;
-  if (is_tab_activated_) {
+  // Don't enter or exit autopip if we're somehow still occluded. Note that this
+  // is an unlikely case since tab switching generally occurs on the
+  // active/topmost window but could happen if e.g. a script has closed the
+  // active tab of our window and that has caused our tab to become active.
+  if (window_occlusion_helper_ &&
+      window_occlusion_helper_->GetOcclusionState() ==
+          OcclusionState::kOccluded) {
+    return;
+  }
+
+  if (is_tab_activated) {
     OnTabBecameActive();
   } else {
     auto* active_contents = tab_observer_helper_->GetActiveWebContents();
@@ -377,6 +487,44 @@ void AutoPictureInPictureTabHelper::OnTabActivatedChanged(
 
     MaybeEnterAutoPictureInPicture();
     MaybeScheduleAsyncTasks();
+  }
+}
+
+void AutoPictureInPictureTabHelper::OnOcclusionStateChanged(
+    OcclusionState occlusion_state) {
+  // If the tab is not the active tab in its window, then the window becoming
+  // occluded or unoccluded shouldn't trigger anything.
+  if (!tab_observer_helper_->IsTabActivated()) {
+    return;
+  }
+
+  switch (occlusion_state) {
+    case OcclusionState::kOccluded:
+      if (!is_in_picture_in_picture_) {
+        MaybeEnterAutoPictureInPicture();
+        MaybeScheduleAsyncTasks();
+      }
+      break;
+    case OcclusionState::kVisible:
+      if (is_in_auto_picture_in_picture_) {
+        // Exit asynchronously so we don't close the picture-in-picture window
+        // while inside a visibility/occlusion observer notification (e.g. while
+        // a child dialog widget is in the middle of showing).
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(
+                &AutoPictureInPictureTabHelper::
+                    MaybeExitAutoPictureInPictureIfTabIsActiveAndVisible,
+                weak_factory_.GetWeakPtr()));
+      } else {
+        MaybeExitAutoPictureInPicture();
+      }
+      break;
+    case OcclusionState::kHidden:
+      // Don't make any changes for a hidden state. If we're already in autopip
+      // then leave it open, and if we're not already in autopip then leave it
+      // closed.
+      break;
   }
 }
 
@@ -468,15 +616,13 @@ void AutoPictureInPictureTabHelper::MediaSessionActionsChanged(
       pscs->OnRegisteredForAutoPictureInPictureChanged();
     }
   }
-  MaybeStartOrStopObservingTabStrip();
+  MaybeStartOrStopObservers();
 }
 
 void AutoPictureInPictureTabHelper::MaybeEnterAutoPictureInPicture() {
   if (!IsEligibleForAutoPictureInPicture(
           /*should_record_blocking_metrics=*/true)) {
-    if (base::FeatureList::IsEnabled(
-            media::kAutoPictureInPictureForVideoPlayback) &&
-        !IsUsingCameraOrMicrophone() && !has_safe_url_) {
+    if (!IsUsingCameraOrMicrophone() && !has_safe_url_) {
       // This is a media playback case, but we have not checked for URL safety
       // yet. Do not report info changed, as an async check will be triggered
       // which will call this function again.
@@ -486,24 +632,20 @@ void AutoPictureInPictureTabHelper::MaybeEnterAutoPictureInPicture() {
     return;
   }
   auto_picture_in_picture_activation_time_ =
-      base::TimeTicks::Now() + blink::kActivationLifespan;
+      clock_->NowTicks() + blink::kActivationLifespan;
   auto_pip_trigger_reason_ = GetAutoPipReason();
   content::MediaSession::Get(web_contents())->EnterAutoPictureInPicture();
 }
 
 void AutoPictureInPictureTabHelper::MaybeScheduleAsyncTasks() {
-  if (!base::FeatureList::IsEnabled(
-          media::kAutoPictureInPictureForVideoPlayback)) {
-    return;
-  }
-
   StopAndResetAsyncTasks();
 
   // Prevent scheduling asynchronous checks if we are already in picture in
-  // picture, picture in picture was blocked due to content setting/incognito,
-  // we are using camera or microphone, or a media session does not exist. Also
-  // prevent these checks if we are already eligible for auto picture in
-  // picture, since auto picture in picture requests will succeed anyways.
+  // picture, picture in picture was blocked due to content setting/incognito/
+  // isolated mode, we are using camera or microphone, or a media session does
+  // not exist. Also prevent these checks if we are already eligible for auto
+  // picture in picture, since auto picture in picture requests will succeed
+  // anyways.
   //
   // The `blocked_due_to_content_setting_` check is performed to prevent
   // recording duplicate entries for blocking metrics.
@@ -530,11 +672,6 @@ void AutoPictureInPictureTabHelper::MaybeReportAutoPictureInPictureInfoChanged()
 }
 
 void AutoPictureInPictureTabHelper::StopAndResetAsyncTasks() {
-  if (!base::FeatureList::IsEnabled(
-          media::kAutoPictureInPictureForVideoPlayback)) {
-    return;
-  }
-
   async_tasks_weak_factory_.InvalidateWeakPtrs();
   safe_browsing_checker_client_.reset();
 
@@ -556,12 +693,35 @@ void AutoPictureInPictureTabHelper::MaybeExitAutoPictureInPicture() {
   PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
 }
 
-void AutoPictureInPictureTabHelper::MaybeStartOrStopObservingTabStrip() {
+void AutoPictureInPictureTabHelper::
+    MaybeExitAutoPictureInPictureIfTabIsActiveAndVisible() {
+  if (!is_in_auto_picture_in_picture_ || !IsTabActiveAndVisible()) {
+    return;
+  }
+  MaybeExitAutoPictureInPicture();
+}
+
+bool AutoPictureInPictureTabHelper::IsTabActiveAndVisible() const {
+  return tab_observer_helper_->IsTabActivated() &&
+         (!window_occlusion_helper_ ||
+          window_occlusion_helper_->GetOcclusionState() ==
+              OcclusionState::kVisible);
+}
+
+void AutoPictureInPictureTabHelper::MaybeStartOrStopObservers() {
   if (is_enter_auto_picture_in_picture_available_ ||
       is_in_auto_picture_in_picture_) {
     tab_observer_helper_->StartObserving();
+
+    if (window_occlusion_helper_) {
+      window_occlusion_helper_->StartObserving();
+    }
   } else {
     tab_observer_helper_->StopObserving();
+
+    if (window_occlusion_helper_) {
+      window_occlusion_helper_->StopObserving();
+    }
   }
 }
 
@@ -570,6 +730,14 @@ bool AutoPictureInPictureTabHelper::IsEligibleForAutoPictureInPicture(
   // Don't try to autopip if picture-in-picture is currently disabled.
   if (PictureInPictureWindowManager::GetInstance()
           ->IsPictureInPictureDisabled()) {
+    return false;
+  }
+
+  if (!GetPrimaryMainRoutedFrame()) {
+    return false;
+  }
+
+  if (PrimaryMainFrameHasOpaqueOrigin()) {
     return false;
   }
 
@@ -603,9 +771,9 @@ bool AutoPictureInPictureTabHelper::IsEligibleForAutoPictureInPicture(
   CHECK(!is_in_picture_in_picture_);
 
   // The user may block autopip via a content setting. Also, if we're in an
-  // incognito window, then we should treat "ask" as "block". This should be the
-  // final check before triggering autopip since it will record metrics about
-  // why autopip has been blocked.
+  // incognito or isolated mode window, then we should treat "ask" as "block".
+  // This should be the final check before triggering autopip since it will
+  // record metrics about why autopip has been blocked.
   ContentSetting setting = GetCurrentContentSetting();
   if (setting == CONTENT_SETTING_BLOCK) {
     blocked_due_to_content_setting_ = true;
@@ -618,7 +786,7 @@ bool AutoPictureInPictureTabHelper::IsEligibleForAutoPictureInPicture(
     return false;
   } else if (setting == CONTENT_SETTING_ASK &&
              Profile::FromBrowserContext(web_contents()->GetBrowserContext())
-                 ->IsIncognitoProfile()) {
+                 ->IsPrimaryOTRProfileWithRegularParent()) {
     blocked_due_to_content_setting_ = true;
 
     if (should_record_blocking_metrics) {
@@ -632,13 +800,9 @@ bool AutoPictureInPictureTabHelper::IsEligibleForAutoPictureInPicture(
 }
 
 bool AutoPictureInPictureTabHelper::MeetsVideoPlaybackConditions() const {
-  if (!base::FeatureList::IsEnabled(
-          media::kAutoPictureInPictureForVideoPlayback)) {
-    return false;
-  }
-
   return has_audio_focus_ && is_playing_ && WasRecentlyAudible() &&
-         has_safe_url_ && MeetsMediaEngagementConditions();
+         has_safe_url_ && MeetsMediaEngagementConditions() &&
+         !web_contents()->IsBeingVisiblyCaptured();
 }
 
 bool AutoPictureInPictureTabHelper::IsUsingCameraOrMicrophone() const {
@@ -664,14 +828,14 @@ bool AutoPictureInPictureTabHelper::WasRecentlyAudible() const {
 }
 
 bool AutoPictureInPictureTabHelper::MeetsMediaEngagementConditions() const {
-  // Skip checking media engagement when content setting is set to allow.
-  if (GetCurrentContentSetting() == CONTENT_SETTING_ALLOW) {
-    return true;
-  }
-
   std::optional<content::RenderFrameHost*> rfh = GetPrimaryMainRoutedFrame();
   if (!rfh) {
     return false;
+  }
+
+  // Skip checking media engagement when content setting is set to allow.
+  if (GetCurrentContentSetting() == CONTENT_SETTING_ALLOW) {
+    return true;
   }
 
   const url::Origin origin = rfh.value()->GetLastCommittedOrigin();
@@ -720,22 +884,29 @@ void AutoPictureInPictureTabHelper::OnUrlSafetyResult(bool has_safe_url) {
 }
 
 void AutoPictureInPictureTabHelper::ScheduleUrlSafetyCheck() {
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-  CHECK(!is_in_picture_in_picture_);
-  CHECK(g_browser_process);
-  CHECK(g_browser_process->safe_browsing_service());
-
   std::optional<content::RenderFrameHost*> rfh = GetPrimaryMainRoutedFrame();
   if (!rfh) {
     return;
   }
 
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  CHECK(!is_in_picture_in_picture_);
+  CHECK(g_browser_process);
+  CHECK(g_browser_process->safe_browsing_service());
+
   if (!safe_browsing_checker_client_) {
     // Create the AutoPiP safe browsing checker client, which will be used for
     // determining URL safety.
+    auto* v5_manager =
+        (web_contents() && web_contents()->GetBrowserContext())
+            ? safe_browsing::V5GetHashProtocolManagerFactory::
+                  GetForBrowserContext(web_contents()->GetBrowserContext())
+            : nullptr;
     safe_browsing_checker_client_ = std::make_unique<
         AutoPictureInPictureSafeBrowsingCheckerClient>(
         g_browser_process->safe_browsing_service()->database_manager().get(),
+        v5_manager ? v5_manager->GetWeakPtr()
+                   : /*v5_get_hash_protocol_manager=*/nullptr,
         kSafeBrowsingCheckDelay,
         base::BindRepeating(&AutoPictureInPictureTabHelper::OnUrlSafetyResult,
                             async_tasks_weak_factory_.GetWeakPtr()));
@@ -828,7 +999,16 @@ AutoPictureInPictureTabHelper::GetAutoPipReason() const {
   }
 
   if (MeetsVideoPlaybackConditions()) {
-    return media::PictureInPictureEventsInfo::AutoPipReason::kMediaPlayback;
+    content::MediaSession* media_session =
+        content::MediaSession::GetIfExists(web_contents());
+    if (media_session) {
+      auto actions = media_session->GetMediaSessionActionsSync();
+      if (std::ranges::find(actions,
+                            media_session::mojom::MediaSessionAction::
+                                kEnterAutoPictureInPicture) != actions.end()) {
+        return media::PictureInPictureEventsInfo::AutoPipReason::kMediaPlayback;
+      }
+    }
   }
 
   return media::PictureInPictureEventsInfo::AutoPipReason::kUnknown;
@@ -860,7 +1040,20 @@ bool AutoPictureInPictureTabHelper::AreAutoPictureInPicturePreconditionsMet()
     const {
   // Note that `auto_picture_in_picture_activation_time_` is not set if all of
   // the other preconditions are not set.
-  return base::TimeTicks::Now() < auto_picture_in_picture_activation_time_;
+  return clock_->NowTicks() < auto_picture_in_picture_activation_time_;
+}
+
+void AutoPictureInPictureTabHelper::set_auto_blocker_for_testing(
+    permissions::PermissionDecisionAutoBlockerBase* auto_blocker) {
+  auto_blocker_ = auto_blocker;
+  // If we're clearing the auto blocker, then also drop any setting helper we
+  // have, since it might also know about it.  This is intended during test
+  // cleanup to prevent dangling raw ptrs.
+#if !BUILDFLAG(IS_ANDROID)
+  if (auto_pip_setting_helper_ && !auto_blocker) {
+    auto_pip_setting_helper_.reset();
+  }
+#endif  //! BUILDFLAG(IS_ANDROID)
 }
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -899,7 +1092,7 @@ void AutoPictureInPictureTabHelper::OnPictureInPictureDismissed() {
   // We only count dismissals if the tab is not active, to avoid counting cases
   // where the PiP window is automatically closed when switching back to the
   // tab.
-  if (!is_tab_activated_ && auto_blocker_) {
+  if (!tab_observer_helper_->IsTabActivated() && auto_blocker_) {
     // Set `dismissed_prompt_was_quiet` to false for now as the dismissal count
     // threshold is only 1(vs 3) for quiet UI permission prompts, which might be
     // too stringent for auto-pip.
@@ -963,6 +1156,14 @@ void AutoPictureInPictureTabHelper::OnTabBecameActive() {
   // As a result, the outgoing tab notifies the incoming tab unconditionally, so
   // that the incoming tab has the opportunity to close pip.
   MaybeExitAutoPictureInPicture();
-}
 
-WEB_CONTENTS_USER_DATA_KEY_IMPL(AutoPictureInPictureTabHelper);
+#if !BUILDFLAG(IS_ANDROID)
+  // This call will be a no-op for non-autopip windows, since the autopip HaTS
+  // service active window context (`active_window_context_`) is only set for
+  // autopip windows. Without an active window context, calling
+  // `MaybeLaunchSurvey` is a no-op.
+  if (auto* hats_service = GetHatsService()) {
+    hats_service->MaybeLaunchSurvey(web_contents());
+  }
+#endif  // !BUILDFLAG(IS_ANDROID)
+}

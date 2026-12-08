@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "build/build_config.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/resource/resource_bundle.h"
 
@@ -87,6 +88,10 @@ ImageModel MenuModel::GetMinorIconAt(size_t index) const {
   return ImageModel();
 }
 
+bool MenuModel::GetMinorIconOnRight(MinorIconOnRightPasskey) const {
+  return false;
+}
+
 bool MenuModel::MayHaveMnemonicsAt(size_t index) const {
   return true;
 }
@@ -109,7 +114,7 @@ void MenuModel::ActivatedAt(size_t index, int event_flags) {
 
 void MenuModel::SetMenuModelDelegate(MenuModelDelegate* delegate) {
   // A non-null delegate overwriting our non-null delegate is not allowed.
-  DCHECK(!(menu_model_delegate_ && delegate));
+  CHECK(!(menu_model_delegate_ && delegate), base::NotFatalUntil::M163);
   if (menu_model_delegate_)
     menu_model_delegate_->OnMenuClearingDelegate();
   menu_model_delegate_ = delegate;
@@ -128,5 +133,11 @@ std::optional<ui::ColorId> MenuModel::GetSelectedBackgroundColorId(
     size_t index) {
   return std::nullopt;
 }
+
+#if BUILDFLAG(IS_ANDROID)
+int MenuModel::GetDisplayOrderAt(size_t index) const {
+  return -1;
+}
+#endif
 
 }  // namespace ui

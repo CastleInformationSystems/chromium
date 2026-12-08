@@ -48,6 +48,7 @@
 #include "third_party/blink/renderer/core/paint/border_shape_painter.h"
 #include "third_party/blink/renderer/core/paint/border_shape_utils.h"
 #include "third_party/blink/renderer/core/paint/contoured_border_geometry.h"
+#include "third_party/blink/renderer/core/paint/outline_painter.h"
 #include "third_party/blink/renderer/core/paint/paint_info.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/paint/replaced_painter.h"
@@ -58,7 +59,6 @@
 #include "third_party/blink/renderer/platform/geometry/length_functions.h"
 #include "third_party/blink/renderer/platform/geometry/physical_offset.h"
 #include "third_party/blink/renderer/platform/geometry/physical_size.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size_f.h"
 
@@ -74,35 +74,21 @@ LayoutReplaced::~LayoutReplaced() = default;
 void LayoutReplaced::StyleDidChange(
     StyleDifference diff,
     const ComputedStyle* old_style,
+    const ComputedStyle& new_style,
     const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
-  LayoutBox::StyleDidChange(diff, old_style, style_change_context);
+  LayoutBox::StyleDidChange(diff, old_style, new_style, style_change_context);
 
   // Replaced elements can have border-radius clips without clipping overflow;
   // the overflow clipping case is already covered in LayoutBox::StyleDidChange
-  if (old_style && diff.border_radius_changed) {
+  if (diff.border_radius_changed) {
     SetNeedsPaintPropertyUpdate();
   }
 
-  bool had_style = !!old_style;
-  float old_zoom = had_style ? old_style->EffectiveZoom()
-                             : ComputedStyleInitialValues::InitialZoom();
-  if (Style() && StyleRef().EffectiveZoom() != old_zoom)
+  const float old_zoom = old_style ? old_style->EffectiveZoom()
+                                   : ComputedStyleInitialValues::InitialZoom();
+  if (new_style.EffectiveZoom() != old_zoom) {
     NaturalSizeChanged();
-
-  if ((IsLayoutImage() || IsVideo() || IsCanvas()) && !ClipsToContentBox() &&
-      !StyleRef().ObjectPropertiesPreventReplacedOverflow()) {
-    static constexpr const char kErrorMessage[] =
-        "Specifying 'overflow: visible' on img, video and canvas tags may "
-        "cause them to produce visual content outside of the element bounds. "
-        "See "
-        "https://github.com/WICG/view-transitions/blob/main/"
-        "debugging_overflow_on_images.md for details.";
-    auto* console_message = MakeGarbageCollected<ConsoleMessage>(
-        mojom::blink::ConsoleMessageSource::kRendering,
-        mojom::blink::ConsoleMessageLevel::kWarning, kErrorMessage);
-    constexpr bool kDiscardDuplicates = true;
-    GetDocument().AddConsoleMessage(console_message, kDiscardDuplicates);
   }
 }
 
@@ -122,12 +108,22 @@ bool HitTestClippedOutByBorderShape(const LayoutBox& box,
   if (box.ShouldApplyOverflowClipMargin()) {
     border_rect.Expand(box.BorderOutsetsForClipping());
   }
-  Path hit_shape =
-      ComputeBorderShapeOuterPath(box.StyleRef(), border_rect, &box);
+  Path hit_shape = ComputeBorderShapeOuterPath(box.Style(), border_rect, &box);
   return !hit_test_location.Intersects(hit_shape);
 }
 
 }  // namespace
+
+bool LayoutReplaced::HitTestClippedOutByBorder(
+    const HitTestLocation& hit_test_location,
+    const PhysicalOffset& border_box_location) const {
+  NOT_DESTROYED();
+  PhysicalRect border_rect = PhysicalBorderBoxRect();
+  border_rect.Move(border_box_location);
+  return !hit_test_location.Intersects(
+      ContouredBorderGeometry::PixelSnappedContouredBorder(Style(),
+                                                           border_rect));
+}
 
 bool LayoutReplaced::NodeAtPoint(HitTestResult& result,
                                  const HitTestLocation& hit_test_location,
@@ -149,19 +145,22 @@ bool LayoutReplaced::NodeAtPoint(HitTestResult& result,
     // PaintLayer::HitTestFragmentsWithPhase() checked the fragments'
     // foreground rect for intersection if a layer is self painting,
     // so only do the overflow clip check here for non-self-painting layers.
-    if (!HasSelfPaintingLayer() &&
-        !hit_test_location.Intersects(OverflowClipRect(
-            accumulated_offset, kExcludeOverlayScrollbarSizeForHitTesting))) {
-      skip_children = true;
+    if (!HasSelfPaintingLayer()) {
+      PhysicalRect clip_rect =
+          OverflowClipRect(kExcludeOverlayScrollbarSizeForHitTesting);
+      clip_rect.Move(accumulated_offset);
+      if (!hit_test_location.Intersects(clip_rect)) {
+        skip_children = true;
+      }
     }
-    if (!skip_children && StyleRef().HasBorderShape()) {
+    if (!skip_children && Style().HasBorderShape()) {
       skip_children = HitTestClippedOutByBorderShape(*this, hit_test_location,
                                                      accumulated_offset);
-    } else if (!skip_children && StyleRef().HasBorderRadius()) {
+    } else if (!skip_children && Style().HasBorderRadius()) {
       PhysicalRect bounds_rect(accumulated_offset, StitchedSize());
       skip_children = !hit_test_location.Intersects(
           ContouredBorderGeometry::PixelSnappedContouredInnerBorder(
-              StyleRef(), bounds_rect));
+              Style(), bounds_rect));
     }
   }
 
@@ -170,9 +169,18 @@ bool LayoutReplaced::NodeAtPoint(HitTestResult& result,
     return true;
   }
 
-  if (StyleRef().HasBorderRadius() &&
-      HitTestClippedOutByBorder(hit_test_location, accumulated_offset)) {
-    return false;
+  if (!result.GetHitTestRequest().IsHitTestVisualOverflow()) {
+    // Check if the location is outside any border-shape or border-radius.
+    if (Style().HasBorderShape()) {
+      if (HitTestClippedOutByBorderShape(*this, hit_test_location,
+                                         accumulated_offset)) {
+        return false;
+      }
+    } else if (Style().HasBorderRadius()) {
+      if (HitTestClippedOutByBorder(hit_test_location, accumulated_offset)) {
+        return false;
+      }
+    }
   }
 
   // Now hit test ourselves.
@@ -231,44 +239,35 @@ void LayoutReplaced::Paint(const PaintInfo& paint_info) const {
   ReplacedPainter(*this).Paint(paint_info);
 }
 
-void LayoutReplaced::AddVisualEffectOverflow() {
+PhysicalRect LayoutReplaced::ComputeContentsVisualOverflow() const {
   NOT_DESTROYED();
-  if (!StyleRef().HasVisualOverflowingEffect()) {
-    return;
-  }
-
-  // Add in the final overflow with shadows, outsets and outline combined.
-  PhysicalRect visual_effect_overflow = PhysicalBorderBoxRect();
-  PhysicalBoxStrut outsets = ComputeVisualEffectOverflowOutsets();
-  visual_effect_overflow.Expand(outsets);
-  AddSelfVisualOverflow(visual_effect_overflow);
-  UpdateHasSubpixelVisualEffectOutsets(outsets);
-}
-
-void LayoutReplaced::RecalcVisualOverflow() {
-  NOT_DESTROYED();
-  ClearVisualOverflow();
-  LayoutObject::RecalcVisualOverflow();
-  AddVisualEffectOverflow();
-
   // Replaced elements clip the content to the element's content-box by default.
   // But if the CSS overflow property is respected, the content may paint
   // outside the element's bounds as ink overflow (with overflow:visible for
-  // example). So we add |ReplacedContentRect()|, which provides the element's
-  // painting rectangle relative to it's bounding box in its visual overflow if
-  // the overflow property is respected.
+  // example). So we include |ReplacedContentRect()|, which provides the
+  // element's painting rectangle relative to its bounding box in its visual
+  // overflow if the overflow property is respected.
   // Note that |overflow_| is meant to track the maximum potential ink overflow.
   // The actual painted overflow (based on the values for overflow,
   // overflow-clip-margin and paint containment) is computed in
   // LayoutBox::VisualOverflowRect.
-  if (RespectsCSSOverflow())
-    AddContentsVisualOverflow(ReplacedContentRect());
+  return RespectsCSSOverflow() ? ReplacedContentRect() : PhysicalRect();
+}
+
+void LayoutReplaced::RecalcVisualOverflow() {
+  NOT_DESTROYED();
+  // Recalculate overflow from descendants. This is needed by replaced content,
+  // since children are then not part of the fragment tree. SVG needs this.
+  RecalcVisualOverflowForChildren();
+
+  // Calculate overflow from the physical fragments.
+  LayoutBox::RecalcVisualOverflow();
 }
 
 std::optional<PhysicalRect> LayoutReplaced::ComputeObjectViewBoxRect(
     const PhysicalNaturalSizingInfo& sizing_info) const {
   NOT_DESTROYED();
-  const BasicShape* object_view_box = StyleRef().ObjectViewBox();
+  const BasicShape* object_view_box = Style().ObjectViewBox();
   if (!object_view_box) [[likely]] {
     return std::nullopt;
   }
@@ -374,10 +373,10 @@ PhysicalRect LayoutReplaced::ComputeObjectFitAndPositionRect(
     const PhysicalRect& base_content_rect,
     const PhysicalNaturalSizingInfo& sizing_info) const {
   NOT_DESTROYED();
-  EObjectFit object_fit = StyleRef().GetObjectFit();
+  EObjectFit object_fit = Style().GetObjectFit();
 
   if (object_fit == EObjectFit::kFill &&
-      StyleRef().ObjectPosition() ==
+      Style().ObjectPosition() ==
           ComputedStyleInitialValues::InitialObjectPosition()) {
     return base_content_rect;
   }
@@ -426,9 +425,9 @@ PhysicalRect LayoutReplaced::ComputeObjectFitAndPositionRect(
   }
 
   const PhysicalOffset object_position(
-      MinimumValueForLength(StyleRef().ObjectPosition().X(),
+      MinimumValueForLength(Style().ObjectPosition().X(),
                             base_content_rect.Width() - object_size.width),
-      MinimumValueForLength(StyleRef().ObjectPosition().Y(),
+      MinimumValueForLength(Style().ObjectPosition().Y(),
                             base_content_rect.Height() - object_size.height));
 
   return {base_content_rect.offset + object_position, object_size};
@@ -582,7 +581,7 @@ bool LayoutReplaced::ClipsToContentBox() const {
   // TODO(khushalsagar): There can be more cases where the content clips to
   // content box. For instance, when padding is 0 and the reference box is the
   // padding box.
-  const auto& overflow_clip_margin = StyleRef().OverflowClipMargin();
+  const auto& overflow_clip_margin = Style().OverflowClipMargin();
   return GetOverflowClipAxes() == kOverflowClipBothAxis &&
          overflow_clip_margin &&
          overflow_clip_margin->GetReferenceBox() ==

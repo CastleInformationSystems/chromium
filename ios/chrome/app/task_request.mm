@@ -26,9 +26,9 @@
   ProceduralBlock _executeBlock;
 }
 
-- (instancetype)initWithSceneID:(std::string_view)sceneID
-                   executeBlock:(ProceduralBlock)executeBlock {
-  if ((self = [super initWithSceneID:sceneID])) {
+- (instancetype)initWithScene:(UIScene*)scene
+                 executeBlock:(ProceduralBlock)executeBlock {
+  if ((self = [super initWithScene:scene])) {
     CHECK(executeBlock);
     _executeBlock = [executeBlock copy];
   }
@@ -41,36 +41,42 @@
 
 @end
 
-@interface TaskRequest () {
-  std::string _sceneSessionID;
+@interface TaskRequest ()
+@property(nonatomic, strong, readwrite) NSURL* URL;
+@end
+
+@implementation TaskRequest {
+  __weak UIScene* _scene;
   BOOL _isColdStart;
   __weak SceneState* _sceneState;
 }
-@end
-
-@implementation TaskRequest
 
 @synthesize minimumStage = _minimumStage;
 @synthesize gaiaID = _gaiaID;
+@synthesize URL = _URL;
 
-- (std::string_view)sceneSessionID {
-  return _sceneSessionID;
+- (UIScene*)scene {
+  return _scene;
+}
+
+- (BOOL)isFromShareExtension {
+  return NO;
 }
 
 + (instancetype)taskForURLContext:(UIOpenURLContext*)URLContext
                        sceneState:(SceneState*)sceneState
                       isColdStart:(BOOL)isColdStart {
-  return [[TaskRequestForURLContext alloc] initWithURLContext:URLContext
-                                                   sceneState:sceneState
-                                                  isColdStart:isColdStart];
+  return [TaskRequestForURLContext taskRequestWithURLContext:URLContext
+                                                  sceneState:sceneState
+                                                 isColdStart:isColdStart];
 }
 
 + (instancetype)taskForUserActivity:(NSUserActivity*)userActivity
                          sceneState:(SceneState*)sceneState
                         isColdStart:(BOOL)isColdStart {
-  return [[TaskRequestForUserActivity alloc] initWithUserActivity:userActivity
-                                                       sceneState:sceneState
-                                                      isColdStart:isColdStart];
+  return [TaskRequestForUserActivity taskRequestWithUserActivity:userActivity
+                                                      sceneState:sceneState
+                                                     isColdStart:isColdStart];
 }
 
 + (instancetype)taskForShortcutItem:(UIApplicationShortcutItem*)shortcutItem
@@ -84,10 +90,21 @@
 }
 
 // Factory used for tests.
-+ (instancetype)taskForTestingWithSceneID:(std::string_view)sceneID
-                             executeBlock:(ProceduralBlock)block {
-  return [[TaskRequestForTesting alloc] initWithSceneID:sceneID
-                                           executeBlock:block];
++ (instancetype)taskForTestingWithScene:(UIScene*)scene
+                           executeBlock:(ProceduralBlock)block {
+  return [[TaskRequestForTesting alloc] initWithScene:scene executeBlock:block];
+}
+
+// Factory used for tests.
++ (instancetype)taskForTestingWithScene:(UIScene*)scene
+                                 gaiaID:(NSString*)gaiaID
+                                    URL:(NSURL*)URL {
+  TaskRequest* task = [self taskForTestingWithScene:scene
+                                       executeBlock:^{
+                                       }];
+  task.gaiaID = gaiaID;
+  task.URL = URL;
+  return task;
 }
 
 - (instancetype)initWithSceneState:(SceneState*)sceneState
@@ -96,7 +113,7 @@
   if (self) {
     CHECK(IsEnableNewStartupFlowEnabled());
     _sceneState = sceneState;
-    _sceneSessionID = sceneState.sceneSessionID;
+    _scene = sceneState.scene;
     _isColdStart = isColdStart;
     // TODO(crbug.com/462018636): Minimum stage can be different in some cases,
     // handle all scenarios based on the received options (check bookmarks
@@ -107,9 +124,9 @@
 }
 
 // Initializer used for tests.
-- (instancetype)initWithSceneID:(std::string_view)sceneID {
+- (instancetype)initWithScene:(UIScene*)scene {
   if ((self = [super init])) {
-    _sceneSessionID = sceneID;
+    _scene = scene;
   }
   return self;
 }
@@ -120,21 +137,14 @@
 
 #pragma mark - Protected
 
-- (SceneState*)sceneStateFromSessionID {
-  if (_sceneState && _sceneState.sceneSessionID == _sceneSessionID) {
-    return _sceneState;
+- (SceneState*)sceneState {
+  SceneDelegate* sceneDelegate =
+      base::apple::ObjCCast<SceneDelegate>(_scene.delegate);
+  if (sceneDelegate.sceneState) {
+    _sceneState = sceneDelegate.sceneState;
   }
-
-  for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
-    SceneDelegate* sceneDelegate =
-        base::apple::ObjCCast<SceneDelegate>(scene.delegate);
-    if (sceneDelegate &&
-        sceneDelegate.sceneState.sceneSessionID == _sceneSessionID) {
-      _sceneState = sceneDelegate.sceneState;
-      return _sceneState;
-    }
-  }
-  NOTREACHED();
+  CHECK(_sceneState);
+  return _sceneState;
 }
 
 @end

@@ -35,19 +35,9 @@ json_to_struct("regional_settings") {
   ]
 }
 
-if (is_mac) {
-  bundle_data("prepopulated_engines_bundle_data") {
-    sources = [ "resources/definitions/prepopulated_engines.json" ]
-    outputs = [ "{{bundle_resources_dir}}/third_party/search_engines_data/resources/definitions/{{source_file_part}}" ]
-  }
-}
-
-copy("prepopulated_engines_file") {
-  sources = [ "resources/definitions/prepopulated_engines.json" ]
-  outputs = [ "$root_out_dir/third_party/search_engines_data/resources/definitions/{{source_file_part}}" ]
-}
-
 if (enable_builtin_search_provider_assets) {
+  import("resources_internal/search_engine_assets.gni")
+
   group("resources") {
     public_deps = [ ":search_engines_scaled_resources" ]
 
@@ -58,6 +48,10 @@ if (enable_builtin_search_provider_assets) {
 
   grit("search_engines_scaled_resources") {
     source = "resources_internal/search_engines_scaled_resources.grd"
+    inputs = [ "resources_internal/definitions/search_engine_scaled_resources.grdp" ] + rebase_path(
+                 search_engine_scaled_resource_files,
+                 ".",
+                 "resources_internal")
     outputs = [
       "search_engines_scaled_resources.h",
       "search_engines_scaled_resources_map.cc",
@@ -72,6 +66,9 @@ if (enable_builtin_search_provider_assets) {
   if (!is_android) {
     grit_strings("search_engine_descriptions_strings") {
       source = "resources_internal/search_engine_descriptions_strings.grd"
+      inputs = rebase_path(search_engine_description_xtb_files,
+                           ".",
+                           "resources_internal")
       outputs = [
         "search_engine_descriptions_strings.h",
         "search_engine_descriptions_strings_map.cc",

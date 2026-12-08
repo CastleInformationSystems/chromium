@@ -63,24 +63,21 @@ TEST_F(NtpComposeboxFieldTrialConfigTest,
   EXPECT_EQ(config.entry_point().num_page_load_animations(), 3);
 
   auto composebox = config.composebox();
-  EXPECT_FALSE(composebox.close_by_escape());
-  EXPECT_FALSE(composebox.close_by_click_outside());
 
   auto image_upload = config.composebox().image_upload();
-  EXPECT_EQ(image_upload.enable_webp_encoding(), false);
   EXPECT_EQ(image_upload.downscale_max_image_size(), 1500000);
   EXPECT_EQ(image_upload.downscale_max_image_width(), 1600);
   EXPECT_EQ(image_upload.downscale_max_image_height(), 1600);
   EXPECT_EQ(image_upload.image_compression_quality(), 40);
   EXPECT_THAT(image_upload.mime_types_allowed(),
               "image/avif,image/bmp,image/jpeg,image/png,image/webp,image/"
-              "heif,image/heic");
+              "heif,image/heic,.heic,.heif");
 
   auto attachment_upload = config.composebox().attachment_upload();
-  EXPECT_EQ(attachment_upload.max_size_bytes(), 200000000);
+  // File upload size limit: 100 MiB.
+  EXPECT_EQ(attachment_upload.max_size_bytes(), 100 * 1024 * 1024);
   EXPECT_THAT(attachment_upload.mime_types_allowed(), ".pdf,application/pdf");
 
-  EXPECT_EQ(composebox.max_num_files(), 10);
   EXPECT_EQ(composebox.input_placeholder_text(),
             l10n_util::GetStringUTF8(IDS_NTP_COMPOSE_PLACEHOLDER_TEXT));
   EXPECT_EQ(composebox.is_pdf_upload_enabled(), true);
@@ -233,7 +230,7 @@ TEST_F(NtpComposeboxFieldTrialConfigTest,
   // Check that both default mime type lists were cleared.
   EXPECT_THAT(config.composebox().image_upload().mime_types_allowed(),
               "image/avif,image/bmp,image/jpeg,image/png,image/webp,"
-              "image/heif,image/heic");
+              "image/heif,image/heic,.heic,.heif");
   EXPECT_THAT(config.composebox().attachment_upload().mime_types_allowed(),
               ".pdf,application/pdf");
 

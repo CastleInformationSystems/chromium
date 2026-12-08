@@ -4,12 +4,16 @@
 
 package org.chromium.chrome.browser.tabmodel;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -17,11 +21,14 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Context;
+
+import androidx.annotation.IntDef;
 
 import org.junit.After;
 import org.junit.Before;
@@ -32,7 +39,6 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.Token;
@@ -40,36 +46,46 @@ import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.flags.ActivityType;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedBridge;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabObserver;
+import org.chromium.chrome.browser.tab.TabRestoreEntryId;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
+import org.chromium.chrome.browser.tabmodel.TabModelSelectorImplTest.TestTabModelObserver.ActiveStateChangeEvent;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabCreatorManager;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
+import org.chromium.url.GURL;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /** Unit tests for {@link TabModelSelectorImpl}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class TabModelSelectorImplTest {
     // Test activity type that does not restore tab on cold restart.
     // Any type other than ActivityType.TABBED works.
     private static final @ActivityType int NO_RESTORE_TYPE = ActivityType.CUSTOM_TAB;
+    private static final @TabRestoreEntryId int ENTRY_ID = 42;
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -80,7 +96,6 @@ public class TabModelSelectorImplTest {
     @Mock private TabDelegateFactory mTabDelegateFactory;
     @Mock private NextTabPolicySupplier mNextTabPolicySupplier;
     @Mock private ModalDialogManager mModalDialogManager;
-    @Mock private MultiInstanceManager mMultiInstanceManager;
 
     @Mock
     private IncognitoTabModelObserver.IncognitoReauthDialogDelegate
@@ -89,12 +104,12 @@ public class TabModelSelectorImplTest {
     @Mock private Callback<TabModel> mTabModelSupplierObserverMock;
     @Mock private Callback<Tab> mTabSupplierObserverMock;
     @Mock private Callback<Integer> mTabCountSupplierObserverMock;
-    @Mock private TabModelSelectorObserver mTabModelSelectorObserverMock;
     @Mock private ProfileProvider mProfileProvider;
     @Mock private Profile mProfile;
     @Mock private Profile mIncognitoProfile;
     @Mock private Context mContext;
     @Mock private TabGroupSyncService mTabGroupSyncService;
+    @Mock private RecentlyClosedBridge mRecentlyClosedBridge;
 
     private TabModelSelectorImpl mTabModelSelector;
     private MockTabCreatorManager mTabCreatorManager;
@@ -118,33 +133,31 @@ public class TabModelSelectorImplTest {
                         mProfileProviderSupplier,
                         mTabCreatorManager,
                         mNextTabPolicySupplier,
-                        mMultiInstanceManager,
                         mAsyncTabParamsManager,
                         /* supportUndo= */ false,
                         NO_RESTORE_TYPE,
                         /* customTabProfileType= */ null,
                         TabModelType.STANDARD,
-                        /* startIncognito= */ false);
+                        /* startIncognito= */ false,
+                        SupportedProfileType.MIXED);
 
         TabRemover regularTabRemover =
-                new PassthroughTabRemover(() -> mTabModelSelector.getTabGroupModelFilter(false));
+                new PassthroughTabRemover(() -> mTabModelSelector.getModel(false));
         mRegularTabModel = new MockTabModel(mProfile, null);
         mRegularTabModel.setActive(true);
         mRegularTabModel.setTabRemoverForTesting(regularTabRemover);
         TabRemover incognitoTabRemover =
-                new PassthroughTabRemover(() -> mTabModelSelector.getTabGroupModelFilter(true));
+                new PassthroughTabRemover(() -> mTabModelSelector.getModel(true));
         mIncognitoTabModel = new MockTabModel(mIncognitoProfile, null);
         mIncognitoTabModel.setTabRemoverForTesting(incognitoTabRemover);
 
         assertTrue(currentTabModelSupplierHasObservers());
         assertNull(mTabModelSelector.getCurrentTabModelSupplier().get());
-        assertNull(mTabModelSelector.getCurrentTabGroupModelFilter());
 
         mTabCreatorManager.initialize(mTabModelSelector);
         mTabModelSelector.onNativeLibraryReadyInternal(
-                mMockTabContentManager,
-                TabModelHolderFactory.createTabModelHolderForTesting(mRegularTabModel),
-                TabModelHolderFactory.createIncognitoTabModelHolderForTesting(mIncognitoTabModel));
+                mMockTabContentManager, mRegularTabModel, mIncognitoTabModel);
+        RobolectricUtil.runAllBackgroundAndUi();
 
         assertEquals(
                 mTabModelSelector.getModel(/* incognito= */ false),
@@ -152,14 +165,12 @@ public class TabModelSelectorImplTest {
         assertEquals(
                 mTabModelSelector.getCurrentModel(),
                 mTabModelSelector.getCurrentTabModelSupplier().get());
-        assertEquals(
-                mTabModelSelector.getCurrentModel(),
-                mTabModelSelector.getCurrentTabGroupModelFilter().getTabModel());
     }
 
     @After
     public void tearDown() {
         mTabModelSelector.destroy();
+        RobolectricUtil.runAllBackgroundAndUi();
         assertFalse(currentTabModelSupplierHasObservers());
     }
 
@@ -181,9 +192,7 @@ public class TabModelSelectorImplTest {
         mTabModelSelector.getModel(false).setIndex(0, TabSelectionType.FROM_USER);
         assertEquals(normalTab, mTabModelSelector.getModel(false).getCurrentTabSupplier().get());
         assertEquals(normalTab, mTabModelSelector.getCurrentTabSupplier().get());
-        assertEquals(
-                mTabModelSelector.getModel(false),
-                mTabModelSelector.getCurrentTabGroupModelFilter().getTabModel());
+        assertEquals(mTabModelSelector.getModel(false), mTabModelSelector.getCurrentModel());
         RobolectricUtil.runAllBackgroundAndUi();
         verify(mTabSupplierObserverMock).onResult(eq(normalTab));
 
@@ -197,23 +206,17 @@ public class TabModelSelectorImplTest {
                         TabCreationState.LIVE_IN_FOREGROUND);
         mTabModelSelector.getModel(true).setIndex(0, TabSelectionType.FROM_USER);
         assertEquals(normalTab, mTabModelSelector.getCurrentTabSupplier().get());
-        assertEquals(
-                mTabModelSelector.getModel(false),
-                mTabModelSelector.getCurrentTabGroupModelFilter().getTabModel());
+        assertEquals(mTabModelSelector.getModel(false), mTabModelSelector.getCurrentModel());
 
         mTabModelSelector.selectModel(true);
         assertEquals(incognitoTab, mTabModelSelector.getCurrentTabSupplier().get());
-        assertEquals(
-                mTabModelSelector.getModel(true),
-                mTabModelSelector.getCurrentTabGroupModelFilter().getTabModel());
+        assertEquals(mTabModelSelector.getModel(true), mTabModelSelector.getCurrentModel());
         RobolectricUtil.runAllBackgroundAndUi();
         verify(mTabSupplierObserverMock).onResult(eq(incognitoTab));
 
         mTabModelSelector.selectModel(false);
         assertEquals(normalTab, mTabModelSelector.getCurrentTabSupplier().get());
-        assertEquals(
-                mTabModelSelector.getModel(false),
-                mTabModelSelector.getCurrentTabGroupModelFilter().getTabModel());
+        assertEquals(mTabModelSelector.getModel(false), mTabModelSelector.getCurrentModel());
         RobolectricUtil.runAllBackgroundAndUi();
         verify(mTabSupplierObserverMock, times(2)).onResult(eq(normalTab));
 
@@ -345,17 +348,13 @@ public class TabModelSelectorImplTest {
         doNothing().when(mIncognitoReauthDialogDelegateMock).onBeforeIncognitoTabModelSelected();
         doNothing().when(mTabModelSupplierObserverMock).onResult(any());
         mTabModelSelector.setIncognitoReauthDialogDelegate(mIncognitoReauthDialogDelegateMock);
-        mTabModelSelector.addObserver(mTabModelSelectorObserverMock);
         mTabModelSelector
                 .getCurrentTabModelSupplier()
-                .addSyncObserverAndPostIfNonNull(mTabModelSupplierObserverMock);
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mTabModelSupplierObserverMock).onResult(any());
+                .addSyncObserverAndCallIfNonNull(mTabModelSupplierObserverMock);
 
         InOrder order =
                 inOrder(
                         mIncognitoReauthDialogDelegateMock,
-                        mTabModelSelectorObserverMock,
                         mTabModelSupplierObserverMock);
         mTabModelSelector.selectModel(/* incognito= */ true);
 
@@ -369,40 +368,27 @@ public class TabModelSelectorImplTest {
 
     /**
      * A test method to verify that {@link
-     * IncognitoReauthDialogDelegate#onAfterRegularTabModelChanged} gets called after any other
-     * {@link TabModelSelectorObserver} listening to {@link TabModelSelectorObserver#onChange()}.
+     * IncognitoReauthDialogDelegate#onAfterRegularTabModelChanged} gets called.
      */
     @Test
     public void testIncognitoReauthDialogDelegate_onAfterRegularTabModelChanged() {
         // Start-off with an Incognito tab model. This is needed to set up the environment.
         mTabModelSelector.selectModel(/* incognito= */ true);
-        // The above calls posts a tasks which can get executed after we add
-        // mTabModelSelectorObserverMock below and interfering with the verify onChange test below.
-        // Therefore execute that task immediately now.
-        RobolectricUtil.runAllBackgroundAndUi();
-        // Add the observers now to prevent any firing from the previous selectModel which is
-        // separate from the actual test.
+
         mTabModelSelector.setIncognitoReauthDialogDelegate(mIncognitoReauthDialogDelegateMock);
-        mTabModelSelector.addObserver(mTabModelSelectorObserverMock);
         doNothing().when(mTabModelSupplierObserverMock).onResult(any());
+        doNothing().when(mIncognitoReauthDialogDelegateMock).onAfterRegularTabModelChanged();
+
+        InOrder order = inOrder(mTabModelSupplierObserverMock, mIncognitoReauthDialogDelegateMock);
         mTabModelSelector
                 .getCurrentTabModelSupplier()
-                .addSyncObserverAndPostIfNonNull(mTabModelSupplierObserverMock);
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mTabModelSupplierObserverMock).onResult(any());
+                .addSyncObserverAndCallIfNonNull(mTabModelSupplierObserverMock);
+        order.verify(mTabModelSupplierObserverMock).onResult(any());
 
-        doNothing().when(mIncognitoReauthDialogDelegateMock).onAfterRegularTabModelChanged();
-        doNothing().when(mTabModelSelectorObserverMock).onChange();
-
-        InOrder order = inOrder(mTabModelSelectorObserverMock, mIncognitoReauthDialogDelegateMock);
-        verify(mTabModelSupplierObserverMock).onResult(any());
         mTabModelSelector.selectModel(/* incognito= */ false);
-        verify(mTabModelSupplierObserverMock, times(2)).onResult(any());
-
-        // The onChange method below is posted as a task to the main looper, and therefore we need
-        // to wait until it gets executed.
         RobolectricUtil.runAllBackgroundAndUi();
-        order.verify(mTabModelSelectorObserverMock).onChange();
+
+        order.verify(mTabModelSupplierObserverMock).onResult(any());
         order.verify(mIncognitoReauthDialogDelegateMock).onAfterRegularTabModelChanged();
 
         mTabModelSelector
@@ -420,27 +406,25 @@ public class TabModelSelectorImplTest {
                         mProfileProviderSupplier,
                         tabCreatorManager,
                         mNextTabPolicySupplier,
-                        mMultiInstanceManager,
                         mAsyncTabParamsManager,
                         /* supportUndo= */ false,
                         NO_RESTORE_TYPE,
                         /* customTabProfileType= */ null,
                         TabModelType.STANDARD,
-                        /* startIncognito= */ false);
-        MockTabModel regularTabModel = new MockTabModel(mProfile, null);
-        TabGroupModelFilterInternal filter = mock(TabGroupModelFilterInternal.class);
-        when(filter.getTabModel()).thenReturn(regularTabModel);
-        TabRemover regularTabRemover = new PassthroughTabRemover(() -> filter);
+                        /* startIncognito= */ false,
+                        SupportedProfileType.MIXED);
+        MockTabModel regularTabModel = spy(new MockTabModel(mProfile, null));
+        TabRemover regularTabRemover = new PassthroughTabRemover(() -> regularTabModel);
         regularTabModel.setActive(true);
         regularTabModel.setTabRemoverForTesting(regularTabRemover);
         TabUngrouper tabUngrouper = mock(TabUngrouper.class);
-        when(filter.getTabUngrouper()).thenReturn(tabUngrouper);
+        when(regularTabModel.getTabUngrouper()).thenReturn(tabUngrouper);
         doAnswer(
                         invocation -> {
-                            List<Tab> tabs = (List<Tab>) invocation.getArguments()[0];
+                            List<Tab> tabs = invocation.getArgument(0);
                             for (Tab tab : tabs) {
                                 tab.setTabGroupId(null);
-                                when(filter.isTabInTabGroup(tab)).thenReturn(false);
+                                when(regularTabModel.isTabInTabGroup(tab)).thenReturn(false);
                             }
                             return null;
                         })
@@ -448,35 +432,30 @@ public class TabModelSelectorImplTest {
                 .ungroupTabs(any(), anyBoolean(), anyBoolean());
         tabCreatorManager.initialize(tabModelSelector);
         tabModelSelector.onNativeLibraryReadyInternal(
-                mMockTabContentManager,
-                new TabModelHolder(regularTabModel, filter),
-                TabModelHolderFactory.createIncognitoTabModelHolderForTesting(mIncognitoTabModel));
+                mMockTabContentManager, regularTabModel, mIncognitoTabModel);
         MockTab tab0 = regularTabModel.addTab(0);
         MockTab tab1 = regularTabModel.addTab(1);
-        assertEquals(0, TabModelUtils.getTabIndexById(regularTabModel, tab0.getId()));
-        assertEquals(1, TabModelUtils.getTabIndexById(regularTabModel, tab1.getId()));
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertEquals(0, regularTabModel.indexOf(tab0));
+        assertEquals(1, regularTabModel.indexOf(tab1));
 
         for (TabObserver observer : tab1.getObservers()) {
             observer.onActivityAttachmentChanged(tab1, /* window= */ null);
         }
         verify(tabUngrouper, never()).ungroupTabs(any(), anyBoolean(), anyBoolean());
-        assertEquals(0, TabModelUtils.getTabIndexById(regularTabModel, tab0.getId()));
-        assertEquals(
-                TabModel.INVALID_TAB_INDEX,
-                TabModelUtils.getTabIndexById(regularTabModel, tab1.getId()));
+        assertEquals(0, regularTabModel.indexOf(tab0));
+        assertEquals(TabModel.INVALID_TAB_INDEX, regularTabModel.indexOf(tab1));
 
         // Simulate the tab being ungrouped.
         tab0.setTabGroupId(new Token(1, 1));
-        when(filter.isTabInTabGroup(tab0)).thenReturn(true);
+        when(regularTabModel.isTabInTabGroup(tab0)).thenReturn(true);
 
         for (TabObserver observer : tab0.getObservers()) {
             observer.onActivityAttachmentChanged(tab0, /* window= */ null);
         }
         verify(tabUngrouper).ungroupTabs(any(), anyBoolean(), anyBoolean());
         assertNull(tab0.getTabGroupId());
-        assertEquals(
-                TabModel.INVALID_TAB_INDEX,
-                TabModelUtils.getTabIndexById(regularTabModel, tab0.getId()));
+        assertEquals(TabModel.INVALID_TAB_INDEX, regularTabModel.indexOf(tab0));
     }
 
     @Test
@@ -491,17 +470,15 @@ public class TabModelSelectorImplTest {
                         mProfileProviderSupplier,
                         mTabCreatorManager,
                         mNextTabPolicySupplier,
-                        mMultiInstanceManager,
                         mAsyncTabParamsManager,
                         /* supportUndo= */ false,
                         NO_RESTORE_TYPE,
                         /* customTabProfileType= */ null,
                         TabModelType.STANDARD,
-                        /* startIncognito= */ false);
+                        /* startIncognito= */ false,
+                        SupportedProfileType.MIXED);
         when(regularModel.isActiveModel()).thenReturn(true);
-        mTabModelSelector.initializeForTesting(
-                TabModelHolderFactory.createTabModelHolderForTesting(regularModel),
-                TabModelHolderFactory.createIncognitoTabModelHolderForTesting(mIncognitoTabModel));
+        mTabModelSelector.initializeForTesting(regularModel, mIncognitoTabModel);
         mTabModelSelector.markTabStateInitialized();
         verify(regularModel, never()).broadcastSessionRestoreComplete();
     }
@@ -521,7 +498,270 @@ public class TabModelSelectorImplTest {
         assertEquals(observerCount - 1, normalTab.getObservers().size());
     }
 
+    @Test
+    public void testOnActiveStateChangeCallbacks() {
+        // Arrange:
+        TabModel standardModel = mTabModelSelector.getModel(/* incognito= */ false);
+        TabModel incognitoModel = mTabModelSelector.getModel(/* incognito= */ true);
+        var standardModelObserver = new TestTabModelObserver(mTabModelSelector);
+        var incognitoModelObserver = new TestTabModelObserver(mTabModelSelector);
+        standardModel.addObserver(standardModelObserver);
+        incognitoModel.addObserver(incognitoModelObserver);
+        assertEquals(standardModel, mTabModelSelector.getCurrentModel());
+
+        // Act:
+        mTabModelSelector.selectModel(/* incognito= */ true);
+
+        // Assert:
+        List<ActiveStateChangeEvent> standardModelEvents =
+                standardModelObserver.mActiveStateChangeEvents;
+        List<ActiveStateChangeEvent> incognitoModelEvents =
+                incognitoModelObserver.mActiveStateChangeEvents;
+        assertEquals(2, standardModelEvents.size());
+        assertEquals(
+                new ActiveStateChangeEvent(
+                        ActiveStateChangeEvent.Type.WILL_ACTIVE_STATE_CHANGE,
+                        /* observedTabModel= */ standardModel,
+                        /* currentTabModel= */ standardModel,
+                        /* observedModelActive= */ false),
+                standardModelEvents.get(0));
+        assertEquals(
+                new ActiveStateChangeEvent(
+                        ActiveStateChangeEvent.Type.DID_ACTIVE_STATE_CHANGE,
+                        /* observedTabModel= */ standardModel,
+                        /* currentTabModel= */ incognitoModel,
+                        /* observedModelActive= */ false),
+                standardModelEvents.get(1));
+
+        assertEquals(2, incognitoModelEvents.size());
+        assertEquals(
+                new ActiveStateChangeEvent(
+                        ActiveStateChangeEvent.Type.WILL_ACTIVE_STATE_CHANGE,
+                        /* observedTabModel= */ incognitoModel,
+                        /* currentTabModel= */ standardModel,
+                        /* observedModelActive= */ true),
+                incognitoModelEvents.get(0));
+        assertEquals(
+                new ActiveStateChangeEvent(
+                        ActiveStateChangeEvent.Type.DID_ACTIVE_STATE_CHANGE,
+                        /* observedTabModel= */ incognitoModel,
+                        /* currentTabModel= */ incognitoModel,
+                        /* observedModelActive= */ true),
+                incognitoModelEvents.get(1));
+
+        // Cleanup:
+        standardModel.removeObserver(standardModelObserver);
+        incognitoModel.removeObserver(incognitoModelObserver);
+    }
+
     private boolean currentTabModelSupplierHasObservers() {
         return mTabModelSelector.getCurrentTabModelSupplier().hasObservers();
+    }
+
+    /** {@link TabModelObserver} that tracks tab model events for testing. */
+    static final class TestTabModelObserver implements TabModelObserver {
+
+        /**
+         * Represents one event received by either {@link #onWillActiveStateChange} or {@link
+         * #onDidActiveStateChange}.
+         */
+        static final class ActiveStateChangeEvent {
+            @IntDef({Type.WILL_ACTIVE_STATE_CHANGE, Type.DID_ACTIVE_STATE_CHANGE})
+            @interface Type {
+                int WILL_ACTIVE_STATE_CHANGE = 0;
+                int DID_ACTIVE_STATE_CHANGE = 1;
+            }
+
+            final @Type int mType;
+            final TabModel mObservedTabModel;
+            final TabModel mCurrentTabModel;
+            final boolean mObservedModelActive;
+
+            ActiveStateChangeEvent(
+                    @Type int type,
+                    TabModel observedTabModel,
+                    TabModel currentTabModel,
+                    boolean observedModelActive) {
+                mType = type;
+                mObservedTabModel = observedTabModel;
+                mCurrentTabModel = currentTabModel;
+                mObservedModelActive = observedModelActive;
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                if (this == o) return true;
+                if (!(o instanceof ActiveStateChangeEvent that)) return false;
+                return mType == that.mType
+                        && Objects.equals(mObservedTabModel, that.mObservedTabModel)
+                        && Objects.equals(mCurrentTabModel, that.mCurrentTabModel)
+                        && mObservedModelActive == that.mObservedModelActive;
+            }
+
+            @Override
+            public int hashCode() {
+                return Objects.hash(
+                        mType, mObservedTabModel, mCurrentTabModel, mObservedModelActive);
+            }
+        }
+
+        final TabModelSelector mTabModelSelector;
+        final List<ActiveStateChangeEvent> mActiveStateChangeEvents = new ArrayList<>();
+
+        TestTabModelObserver(TabModelSelector tabModelSelector) {
+            mTabModelSelector = tabModelSelector;
+        }
+
+        @Override
+        public void onWillActiveStateChange(TabModel tabModel, boolean active) {
+            mActiveStateChangeEvents.add(
+                    new ActiveStateChangeEvent(
+                            ActiveStateChangeEvent.Type.WILL_ACTIVE_STATE_CHANGE,
+                            /* observedTabModel= */ tabModel,
+                            mTabModelSelector.getCurrentModel(),
+                            active));
+        }
+
+        @Override
+        public void onDidActiveStateChange(TabModel tabModel, boolean active) {
+            mActiveStateChangeEvents.add(
+                    new ActiveStateChangeEvent(
+                            ActiveStateChangeEvent.Type.DID_ACTIVE_STATE_CHANGE,
+                            /* observedTabModel= */ tabModel,
+                            mTabModelSelector.getCurrentModel(),
+                            active));
+        }
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CLANK_STARTUP_TAB_OPTIMIZATIONS)
+    public void testOnNewTabCreated_skipsInvalidateIfChangedForFrozenTabWhenEnabled() {
+        MockTab tab = new MockTab(1, mProfile);
+        tab.setIsInitialized(true);
+        tab.setUrl(new GURL("https://example.com"));
+        tab.setTabLaunchType(TabLaunchType.FROM_RESTORE);
+
+        mRegularTabModel.addTab(
+                tab, 0, TabLaunchType.FROM_RESTORE, TabCreationState.FROZEN_ON_RESTORE);
+        verify(mMockTabContentManager, never()).invalidateIfChanged(anyInt(), any());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CLANK_STARTUP_TAB_OPTIMIZATIONS)
+    public void testOnNewTabCreated_callsInvalidateIfChangedForActiveTabWhenEnabled() {
+        MockTab tab = new MockTab(1, mProfile);
+        tab.setIsInitialized(true);
+        tab.setUrl(new GURL("https://example.com"));
+        tab.setWebContentsOverrideForTesting(mock(WebContents.class));
+
+        mRegularTabModel.addTab(
+                tab, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
+        verify(mMockTabContentManager)
+                .invalidateIfChanged(eq(1), eq(new GURL("https://example.com")));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.CLANK_STARTUP_TAB_OPTIMIZATIONS)
+    public void testRestoreFrozenTab_withOptimizationsDisabled() {
+        MockTab tab = new MockTab(1, mProfile);
+        tab.setIsInitialized(true);
+        tab.setUrl(new GURL("https://example.com"));
+        tab.setTabLaunchType(TabLaunchType.FROM_RESTORE);
+
+        mRegularTabModel.addTab(
+                tab, 0, TabLaunchType.FROM_RESTORE, TabCreationState.FROZEN_ON_RESTORE);
+        verify(mMockTabContentManager)
+                .invalidateIfChanged(eq(1), eq(new GURL("https://example.com")));
+    }
+
+    @Test
+    public void testMarkTabStateInitialized_WithStubRegularModel() {
+        mTabModelSelector.destroy();
+        mTabModelSelector =
+                new TabModelSelectorImpl(
+                        mContext,
+                        mModalDialogManager,
+                        mProfileProviderSupplier,
+                        mTabCreatorManager,
+                        mNextTabPolicySupplier,
+                        mAsyncTabParamsManager,
+                        /* supportUndo= */ false,
+                        ActivityType.TABBED,
+                        /* customTabProfileType= */ null,
+                        TabModelType.STANDARD,
+                        /* startIncognito= */ true,
+                        SupportedProfileType.OFF_THE_RECORD);
+        StubTabModel stubRegularModel = new StubTabModel(/* isIncognito= */ false, mProfile);
+        mTabModelSelector.initializeForTesting(stubRegularModel, mIncognitoTabModel);
+        mTabModelSelector.markTabStateInitialized();
+        assertTrue(mTabModelSelector.isTabStateInitialized());
+    }
+
+    @Test
+    public void testRestoreForUndo_passesPlacementArraysToBridge() {
+        mTabModelSelector.setRecentlyClosedBridgeForTesting(mRecentlyClosedBridge);
+        List<ClosedTab> tabs = createClosedTabs();
+        when(mRecentlyClosedBridge.restoreForUndo(
+                        eq(mRegularTabModel),
+                        eq(ENTRY_ID),
+                        aryEq(new int[] {5, 6}),
+                        aryEq(new int[] {0, 3}),
+                        aryEq(new boolean[] {true, false})))
+                .thenReturn(new int[] {11, Tab.INVALID_TAB_ID});
+
+        int[] restoredIds = mTabModelSelector.restoreForUndo(mRegularTabModel, ENTRY_ID, tabs);
+
+        assertArrayEquals(new int[] {11, Tab.INVALID_TAB_ID}, restoredIds);
+        verify(mRecentlyClosedBridge)
+                .restoreForUndo(
+                        eq(mRegularTabModel),
+                        eq(ENTRY_ID),
+                        aryEq(new int[] {5, 6}),
+                        aryEq(new int[] {0, 3}),
+                        aryEq(new boolean[] {true, false}));
+    }
+
+    @Test
+    public void testRestoreForUndo_emptyBridgeResultReturnsInvalidIds() {
+        mTabModelSelector.setRecentlyClosedBridgeForTesting(mRecentlyClosedBridge);
+        when(mRecentlyClosedBridge.restoreForUndo(
+                        eq(mRegularTabModel), eq(ENTRY_ID), any(), any(), any()))
+                .thenReturn(new int[0]);
+
+        int[] restoredIds =
+                mTabModelSelector.restoreForUndo(mRegularTabModel, ENTRY_ID, createClosedTabs());
+
+        assertArrayEquals(new int[] {Tab.INVALID_TAB_ID, Tab.INVALID_TAB_ID}, restoredIds);
+    }
+
+    @Test
+    public void testRestoreForUndo_incognitoModelAsserts() {
+        mTabModelSelector.setRecentlyClosedBridgeForTesting(mRecentlyClosedBridge);
+        List<ClosedTab> tabs = createClosedTabs();
+
+        assertThrows(
+                AssertionError.class,
+                () -> mTabModelSelector.restoreForUndo(mIncognitoTabModel, ENTRY_ID, tabs));
+        verify(mRecentlyClosedBridge, never()).restoreForUndo(any(), anyInt(), any(), any(), any());
+    }
+
+    private static List<ClosedTab> createClosedTabs() {
+        return List.of(
+                new ClosedTab(
+                        /* id= */ 5,
+                        /* title= */ "Tab 5",
+                        /* groupId= */ null,
+                        /* indexInGroup= */ TabList.INVALID_TAB_INDEX,
+                        /* modelIndex= */ 0,
+                        /* pinned= */ true,
+                        /* wasSelected= */ false),
+                new ClosedTab(
+                        /* id= */ 6,
+                        /* title= */ "Tab 6",
+                        /* groupId= */ null,
+                        /* indexInGroup= */ TabList.INVALID_TAB_INDEX,
+                        /* modelIndex= */ 3,
+                        /* pinned= */ false,
+                        /* wasSelected= */ true));
     }
 }

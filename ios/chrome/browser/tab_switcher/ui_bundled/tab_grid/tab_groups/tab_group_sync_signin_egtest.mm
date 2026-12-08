@@ -76,7 +76,7 @@ void WaitForEntitiesOnFakeServer(int entity_count) {
   GREYAssert(base::test::ios::WaitUntilConditionOrTimeout(kSyncOperationTimeout,
                                                           condition),
              @"Expected %d %s entities but found %d", entity_count,
-             syncer::DataTypeToDebugString(entity_type),
+             std::string(syncer::DataTypeToDebugString(entity_type)).c_str(),
              [ChromeEarlGrey numberOfSyncEntitiesWithType:entity_type]);
 }
 
@@ -130,11 +130,13 @@ void WaitForEntitiesOnFakeServer(int entity_count) {
       assertWithMatcher:grey_notNil()];
 
   // Check that the group with `kGroup1Name` exists in the Tab Groups panel.
+  // Wait as the cell may not be sufficiently visible until the panel
+  // transition completes.
   [[EarlGrey selectElementWithMatcher:TabGridTabGroupsPanelButton()]
       performAction:grey_tap()];
-  [[EarlGrey
-      selectElementWithMatcher:TabGroupsPanelCellWithName(kGroup1Name, 1)]
-      assertWithMatcher:grey_notNil()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:TabGroupsPanelCellWithName(
+                                              kGroup1Name, 1)];
 
   // Wait for the Saved Tab Group entities to reach the sync server.
   WaitForEntitiesOnFakeServer(2);
@@ -181,11 +183,13 @@ void WaitForEntitiesOnFakeServer(int entity_count) {
       waitForUIElementToAppearWithMatcher:TabGridGroupCellAtIndex(0)];
 
   // Check that the group with `kGroup1Name` exists in the Tab Groups panel.
+  // Wait as the cell may not be sufficiently visible until the panel
+  // transition completes.
   [[EarlGrey selectElementWithMatcher:TabGridTabGroupsPanelButton()]
       performAction:grey_tap()];
-  [[EarlGrey
-      selectElementWithMatcher:TabGroupsPanelCellWithName(kGroup1Name, 1)]
-      assertWithMatcher:grey_notNil()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:TabGroupsPanelCellWithName(
+                                              kGroup1Name, 1)];
 
   // Clean up all saved groups.
   DeleteAllSavedGroups();
@@ -254,15 +258,7 @@ void WaitForEntitiesOnFakeServer(int entity_count) {
 
 // Tests that stopping syncing tabs keeps groups created before syncing and
 // deletes groups created since.
-// TODO(crbug.com/419246344): Test is flaky.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testStopSyncingTabsKeepsPreviousGroupDeletesNewGroup \
-  DISABLED_testStopSyncingTabsKeepsPreviousGroupDeletesNewGroup
-#else
-#define MAYBE_testStopSyncingTabsKeepsPreviousGroupDeletesNewGroup \
-  testStopSyncingTabsKeepsPreviousGroupDeletesNewGroup
-#endif
-- (void)MAYBE_testStopSyncingTabsKeepsPreviousGroupDeletesNewGroup {
+- (void)testStopSyncingTabsKeepsPreviousGroupDeletesNewGroup {
   [ChromeEarlGreyUI openTabGrid];
 
   // Switch over to the tab groups page and delete existing saved groups.
@@ -323,13 +319,6 @@ void WaitForEntitiesOnFakeServer(int entity_count) {
 
 // Tests that tab groups don't get reopened after signing out and back in
 - (void)testSignOutAndBackInDoesNotReopenGroups {
-  // TODO(crbug.com/415554855): Test is flaky on iPad device from 18.2.
-  if (@available(iOS 18, *)) {
-    if ([ChromeEarlGrey isIPadIdiom]) {
-      EARL_GREY_TEST_DISABLED(@"Disabled on iOS 18+ on iPad.");
-    }
-  }
-
   // Ensure that there are no tab groups initially.
   [ChromeEarlGreyUI openTabGrid];
   [[EarlGrey selectElementWithMatcher:TabGridTabGroupsPanelButton()]

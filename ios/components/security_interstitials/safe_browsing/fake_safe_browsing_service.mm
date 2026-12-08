@@ -4,13 +4,15 @@
 
 #import "ios/components/security_interstitials/safe_browsing/fake_safe_browsing_service.h"
 
+#import "base/check.h"
 #import "base/functional/callback_helpers.h"
 #import "base/memory/raw_ptr.h"
 #import "base/task/sequenced_task_runner.h"
 #import "components/safe_browsing/core/browser/db/test_database_manager.h"
-#import "components/safe_browsing/core/browser/safe_browsing_url_checker_impl.h"
+#import "components/safe_browsing/core/browser/url_checker/safe_browsing_url_checker_impl.h"
 #import "components/safe_browsing/core/common/features.h"
 #import "ios/components/security_interstitials/safe_browsing/fake_safe_browsing_client.h"
+#import "ios/components/security_interstitials/safe_browsing/safe_browsing_client.h"
 #import "ios/components/security_interstitials/safe_browsing/url_checker_delegate_impl.h"
 #import "ios/web/public/thread/web_task_traits.h"
 #import "ios/web/public/thread/web_thread.h"
@@ -75,7 +77,10 @@ void RunCheckUrlCallback(
     security_interstitials::UnsafeResource resource;
     resource.url = url;
     resource.threat_type = GetThreatTypeForUrl(url);
-    resource.threat_source = safe_browsing::ThreatSource::LOCAL_PVER4;
+    resource.threat_source =
+        base::FeatureList::IsEnabled(safe_browsing::kLocalListsUseSBv5)
+            ? safe_browsing::ThreatSource::LOCAL_PVER5_LOCAL_BLOCKLIST
+            : safe_browsing::ThreatSource::LOCAL_PVER4;
     resource.callback = base::BindRepeating(
         &CheckUrlCallbackRunner::MaybeRunCallback,
         std::make_unique<CheckUrlCallbackRunner>(std::move(callback)));
@@ -127,11 +132,13 @@ class FakeSafeBrowsingUrlCheckerImpl
             web::GetUIThreadTaskRunner({}),
             /*url_lookup_service_on_ui=*/nullptr,
             /*hash_realtime_service_on_ui=*/nullptr,
+            /*hash_realtime_selection=*/
             safe_browsing::hash_realtime_utils::HashRealTimeSelection::kNone,
             /*is_async_check=*/false,
-            /*check_allowlist_before_hash_database=*/false,
-            SessionID::InvalidValue(),
-            /*referring_app_info=*/std::nullopt) {}
+            /*tab_id=*/SessionID::InvalidValue(),
+            /*referring_app_info=*/std::nullopt,
+            /*v5_get_hash_protocol_manager=*/nullptr,
+            /*profile_mode_suffix=*/"Regular") {}
 
   FakeSafeBrowsingUrlCheckerImpl(
       network::mojom::RequestDestination request_destination,
@@ -278,7 +285,13 @@ FakeSafeBrowsingService::CreateAsyncChecker(
 bool FakeSafeBrowsingService::ShouldCreateAsyncChecker(
     web::WebState* web_state,
     SafeBrowsingClient* client) {
-  return true;
+  // Matches `SafeBrowsingServiceImpl::ShouldCreateAsyncChecker`, which disables
+  // async checks when no `WebState` is associated with the check.
+  if (!web_state) {
+    return false;
+  }
+  CHECK(client);
+  return !client->ShouldForceSyncRealTimeUrlChecks();
 }
 
 bool FakeSafeBrowsingService::CanCheckUrl(const GURL& url) const {
@@ -294,7 +307,7 @@ FakeSafeBrowsingService::GetURLLoaderFactory() {
 
 scoped_refptr<safe_browsing::SafeBrowsingDatabaseManager>
 FakeSafeBrowsingService::GetDatabaseManager() {
-  return nullptr;
+  return database_manager_;
 }
 
 network::mojom::NetworkContext* FakeSafeBrowsingService::GetNetworkContext() {
@@ -306,4 +319,10 @@ void FakeSafeBrowsingService::ClearCookies(
     base::OnceClosure callback) {
   DCHECK_CURRENTLY_ON(web::WebThread::UI);
   std::move(callback).Run();
+}
+
+void FakeSafeBrowsingService::SetDatabaseManager(
+    scoped_refptr<safe_browsing::SafeBrowsingDatabaseManager>
+        database_manager) {
+  database_manager_ = database_manager;
 }

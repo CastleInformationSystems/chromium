@@ -8,19 +8,19 @@ import android.content.Context;
 
 import androidx.annotation.IntDef;
 
+import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.blink.mojom.PreferredDisplaySurface;
 import org.chromium.blink.mojom.WindowAudioPreference;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 
 /**
- * Manager for the media capture picker. This class is the entry point for showing the picker UI. It
- * will decide whether to show the old dialog or a new UI based on a feature flag.
+ * Manager for the media capture picker. This class is the entry point for showing the picker UI.
  */
 @NullMarked
 public class MediaCapturePickerManager {
@@ -80,6 +80,14 @@ public class MediaCapturePickerManager {
 
         /** Called when the user has elected to not share anything. */
         void onCancel();
+
+        /**
+         * Returns whether the capture request was torn down (e.g. on frame navigation or iframe
+         * detach) while the picker is open, even if the WebContents is still alive.
+         */
+        default boolean isRequestDestroyed() {
+            return false;
+        }
     }
 
     /** The parameters for showing the media capture picker. */
@@ -184,14 +192,7 @@ public class MediaCapturePickerManager {
             delegate.onCancel();
             return;
         }
-
-        if (ChromeFeatureList.sAndroidNewMediaPicker.isEnabled()) {
-            Log.d(TAG, "New media picker is enabled, showing MediaCapturePickerInvoker");
-            MediaCapturePickerInvoker.show(context, params, delegate);
-        } else {
-            Log.d(TAG, "New media picker is disabled, showing MediaCapturePickerDialog");
-            new MediaCapturePickerDialog(context, params, delegate).show();
-        }
+        MediaCapturePickerInvoker.show(context, params, delegate);
     }
 
     static void recordResult(@Result int result) {
@@ -201,5 +202,19 @@ public class MediaCapturePickerManager {
     public static void recordPreShowFailure(@PreShowFailure int reason) {
         RecordHistogram.recordEnumeratedHistogram(
                 PRE_SHOW_FAILURE_HISTOGRAM, reason, PreShowFailure.NUM_ENTRIES);
+    }
+
+    /**
+     * Move the window of the given tab to the front, with the tab selected if it is from a Chrome
+     * tabbed activity. To ensure the tab is visible and could be shared.
+     *
+     * @param tab The tab to be brought forward.
+     */
+    public static void bringTabToFront(Context context, Tab tab) {
+        MediaCaptureUtils.bringTabToFront(context, tab);
+    }
+
+    public static void setBringTabToFrontCallbackForTesting(@Nullable Callback<Tab> callback) {
+        MediaCaptureUtils.setBringTabToFrontCallbackForTesting(callback); // IN-TEST
     }
 }

@@ -22,6 +22,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/components/kiosk/kiosk_utils.h"
+#include "extensions/common/manifest.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/views/metadata/view_factory.h"
 
@@ -32,18 +33,20 @@ BASE_FEATURE(kAllowUserInstalledChromeApps, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kAllowChromeAppsInKioskSessions,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kAllowAdminInstalledChromeApps, base::FEATURE_ENABLED_BY_DEFAULT);
+
 BASE_FEATURE(kChromeAppsDeprecationComponentUpdater,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
+    // clang-format off
     // go/keep-sorted start
     "aakfkoilmhehmmadlkedfbcelkbamdkj",
     "acdafoiapclbpdkhnighhilgampkglpc",
     "aepgaekjheajlcifmpjcnpbjcencoefn",
     "afoipjmffplafpbfjopglheidddioiai",
     "afpnehpifljbjjplppeplamalioanmio",
-    "ahpbemfdnadmigmdjhebofmeaonbpfmc",
     "anjihnbmjbbpofafpmklejenkgnjfcdi",
     "aoijoapjiidlaapoinclpjkmpaeckiff",
     "aphendncpdekdkepekckjkiloclamieb",
@@ -56,7 +59,6 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "bpmgmelggoioalpijejanjhbjkfeehbg",
     "cahbpjmendhigemdnlifkfmdhnipbdil",
     "cajomgbhgfomgakdejohnkomlblhhlmo",
-    "cdebpoondplobcgjepkgplleeeeojmpa",
     "cdgdgmknjolkacdiheibdjmidfkooodf",
     "cedlmaejgblmkmnddjikaagkhbfonihp",
     "cgpnjolncgemfdgbfokgdbmhpondgjmm",
@@ -66,7 +68,6 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "demlnppodlnndiacjgbijdjnnnoninak",
     "denipklgekfpcdmbahmbpnmokgajnhma",
     "deokbmklnlnlikckmachjjhgnidefhhg",
-    "dgmhhjhnkhlmooconggnbjhlmpkpliij",
     "djkbhkgnbiknnlinckcclejmjkddokhl",
     "djobiocnmcaeodjcdhbhjgjndhiadgod",
     "eaghkdkaebflfmmhidgnldnncfpknpne",
@@ -77,7 +78,6 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "ejbidlmioeopgmjieecjihnlgacicoie",
     "ejoilaclhpbfooagcjdkkmklhjipgmll",
     "ekiflcmfallbndjhecchfcipbaajdfhl",
-    "ekigfkofdacepchbgkogfedfapdekjgp",
     "emejfeljcemojhhcmobdeflgjabpafip",
     "emlbfhdjchamibhjgcokeipljabljheo",
     "enfpdhommpcbfiojillmflopkkjbcjmf",
@@ -86,7 +86,6 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "fecgcoakonfhepcppcbddeefeoekhbah",
     "fenegagmedfckampfgjbeoflcpcpdppc",
     "ffhbnjlppmbnhahkbkcjgapgfinabjgb",
-    "fhohelmkloeoheiminpldlhkdfcmjbfm",
     "fjdejbdegplidjpkgcblpdibepibfifg",
     "fmfiolcdkhopmhgjbmlgpfcpfbeneope",
     "fnbgnnegegboidihpleofgakpegcidim",
@@ -99,7 +98,6 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "gjenjmcioeobmpllaeopaoibabhgcohi",
     "glcdffonolecglhbodpaeijkhgdfkbon",
     "gnddkmpjjjcimefninepfmmddpgaaado",
-    "gngadipbljmmcgcjjflidckpbgebnhod",
     "gnogkjfeajjnafijfmffnkgenhnkdnfp",
     "gpgnoonhefbmngkiafpedbligiiekfcp",
     "haeblkpifdemlfnkogkipmghfcbonief",
@@ -136,12 +134,10 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "jjoncgfekjbknjfejfonaochdpdedbka",
     "jlgegmdnodfhciolbdjciihnlaljdbjo",
     "jnnkgopblccifpnkfpfkmdafjebjlhcc",
-    "jnojnnofimbdpeihiddafgagckdlnlpe",
     "jpmngkkdajjfkdknhbifjbglkckbklee",
     "kahkblckpdgogkogmfhfnldpjhdpfiia",
     "kdbdkbbfhghbggpjmpapmobihghkdmkh",
     "kdndmepchimlohdcdkokdddpbnniijoa",
-    "kenkpdjcfppbccchillfdjkjnejjgand",
     "kflikliicodcopdhibchdfaninnhbalf",
     "kfllildicglifipmhpnlmpfbkdponghk",
     "khpfeaanjngmcnplbdlpegiifgpfgdco",
@@ -160,10 +156,8 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "lnnghenlbgaeloipgjlafjhlccipbpnm",
     "maegcedffmoidlccpjahiglkaacbncnn",
     "mclaaifjbcglkbdhdkaamamplpjoabih",
-    "mdmkkicfmmkgmpkmkdikhlbggogpicma",
     "medpmkohocjidlghgmnnkpfigfpddaok",
     "mhbelemjphdecdagmmengimkkiefmcej",
-    "mhfhafklkbgalhbdihiccegaldefdigp",
     "mhjpnpdhahbahbjedoihlganncneknfo",
     "millmignkmpaolllendlllaibmeehohd",
     "mkjgggeeejocddadcegdhcchhmemokcn",
@@ -185,7 +179,6 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "ofmlpkdeaopippomdfamngkpnbagkdem",
     "ogmfbebknnapidhhefcdgmoafjeblnjo",
     "okaiidkcbkpimeiebofglgpobdafmmeb",
-    "ondpjadajoodngapikdebdcnjcjkeecc",
     "opalidednimmhdfbcpdmoihhpkahgkak",
     "pdgbdkbnajhamggjjlhlapedeolflpgm",
     "pdpgalakpabfiiadeiimoolhemoleaeg",
@@ -193,8 +186,9 @@ constexpr auto kCommonAllowlist = base::MakeFixedFlatSet<std::string_view>({
     "pifpopligmljinioeacaccciabhbbpjo",
     "plhmjahmpikllpphfaoopdhnkbpffccm",
     "pnclfbefcgmenbbbpljbhbdacgkgkjlh",
-    "ppkfnjlimknmjoaemnpidmdlfchhehel"
+    "ppkfnjlimknmjoaemnpidmdlfchhehel",
     // go/keep-sorted end
+    // clang-format on
 });
 
 constexpr auto kUserInstalledAllowlist = base::flat_set<std::string_view>();
@@ -202,104 +196,7 @@ constexpr auto kUserInstalledAllowlist = base::flat_set<std::string_view>();
 constexpr auto kKioskSessionAllowlist =
     base::MakeFixedFlatSet<std::string_view>({
         // go/keep-sorted start
-        "adbijfidmjidmkkpiglnfkflcoblkfmn",
-        "adpfhflbokfdhnfakijgjkpkjegncbpl",
-        "agkggapglfgffelalcfgbjmhkaljnbmn",
-        "alaoimaeafbgfglpffgcidfgbjnekifp",
-        "alhlkpgheiefedomljbenmkpconkffhk",
-        "amdpebpoiccejfcnocgebkidfmkcdfei",
-        "aoebmljacknghkklaholjkflllbghhnj",
-        "bgldcjbajnkfkephalfogfgklkgjnjeo",
-        "bhcnmihmgdljpnnoobnbdmdjhmfgcpio",
-        "bloholppicibpgbagaebcaagiikicjbn",
-        "cafpcfibibiomlehdnmabchhekeifbgb",
-        "cdomppfkcljjopjijjdchhjfioljaeph",
-        "cgihdamofndnjjlglmcaabdafhmoconf",
-        "ckmkndfplnldgohnnkhmeokbmedpdbjl",
-        "clbgknjcblogheibmcbbdlpkollmgofh",
-        "cmhiajbopgbagidplpiaclnpglmhbhka",
-        "cpbpbhkfonocjjamhjeabdihibkoajlc",
-        "dakemaookmhkdfgcgebakflmhgdhille",
-        "dakmgckkclepfbfeldlgenikiobflcne",
-        "ddhhodggehedggajomidnmgchfnbeold",
-        "dfjigmapgofdlgieniibjdcddlaafick",
-        "dinalfjmfmjkdnkgbbjncgchmghijpgl",
-        "ealpglkmnpenllgjjgdojoemohidefdm",
-        "edhlcbaemfhpoblalbdgeegmaddjdcae",
-        "edpaojhfdnnebhmmhdlpnpomoaopfjod",
-        "efdahhfldoeikfglgolhibmdidbnpneo",
-        "emlbcjpcbepfnhpkiidenlnfdjbghmpg",
-        "fammfnbkkollpklfkachppebochgakjg",
-        "fcichhfeoaikaoldkncmggipmpcbgffg",
-        "fdlpibjfnlhnmeckjjhfiejfdghkmkdm",
-        "gbecpjnejcnafnkgfciepngjcndodann",
-        "gbgncgdjjnelalecmmkimnlgfpmbihog",
-        "gcefeoeohcoeoofmehgjfipjiepodlhg",
-        "gdehbmmmjkddbonbmknngoigkleicpec",
-        "genfdmkliekafjhadcpnhefgicceohhd",
-        "gmdgbdlpbnhiogedlhmdiceocbgcbpgi",
-        "gobhocmdcdpfebockbogdfhnebgmemnf",
-        "hadonmdpeimgfpmmmeldbmjiknnbfdhk",
-        "hbcogfhdhehbfnedbbboiiddpkkjjnio",
-        "hbfbekdejbpmnpilhdnfokjehnianfeb",
-        "hblfbmjdaalalhifaajnnodlkiloengc",
-        "hchdcamjekgapahefjapegmaapggeafe",
-        "hebfpdlglfmneladiogocbflmbjneeoh",
-        "hgkaljnpgngpcgnaonmbdgaolefknaaj",
-        "hhbmmipodfklmbmiaegcbmbfmmfbngnf",
-        "hjbkdjhfdcinjcljfbealemkioalnfao",
-        "ibboejlnnenbhpjfpgoglholgpdjjeff",
-        "icfpencnfmadodjpbbdipkkkljmamine",
-        "iflkfmkmpafjfdkkokpkjpjmiogkdjjl",
-        "igknghlgndjihblholjbbhjbcfilkilb",
-        "ilehifjdadbblbcnciiggmcbmobkikcb",
-        "jamdkebjilnlfjndffcnekbipcfkhmem",
-        "jcgamccimilnfjpbkbadommjcaplmfod",
-        "jefdfinffojbalcgpkigjjijghmllgil",
-        "jiecdjmgkgmgmbonhifblhfaaecnomcj",
-        "jifdnnnegbhoagepoobbmajnpkmcbjig",
-        "jjlmjgfhdijljijikefhmgmhbchnkmnm",
-        "jmiabaaccndlngedakcjbpbgokhgcpfd",
-        "jnlegeoomaehdodfmpmlflpjapebjjjl",
-        "jnlhnplbndpohngdfjhmdinlpofclhdp",
-        "kacodfanpfkedlelnagnbgfbaabjfddn",
-        "kbkcdgjhbdlplagmlcpafgamnapneoba",
-        "kcdfcljkllboedjeoaicmmabopnnaoaa",
-        "kdffphekpginklcnoefcelkjclbjnbmi",
-        "kedeaijhpgoggdafoabafeldkoolemig",
-        "kgoklcfigmpofpbkdglgbhfgpjdjgppl",
-        "kjbdapadhmcgplddmcggjkhacdnpjmod",
-        "kpjcmnnhdgonbhjnfhebgapnkicknmpp",
-        "lfemdemifjedlccfbhpocnicmjlcgmce",
-        "lgpjgoglfmjggeggfelogaboagbcaklg",
-        "lmdoekjmofbfghllkonahbfdcckmgjlf",
-        "lnokaenamkoojjbhehhpggplknlbejmi",
-        "mbkamiddebohpehiafofidepfffpffln",
-        "mfejnceblfpkdodajfohmjimcbipnhhh",
-        "mfgkakkfpnhfmnipnbehiglkjijancnk",
-        "mhboapffkffmmcggindghkakhdhmjcje",
-        "mhdohnfjdghnpjmhnlodibcnjlaeinap",
-        "mkgbgfehlfaioaejpaedngdohcpdpbpd",
-        "nanoidlkencgghkphophigbmnohnbbcb",
-        "nclhjadnjgfjocbnfmlcfnagnieialof",
-        "nddaogoljagaikdogplnajkdggkfmgei",
         "ngpbnegpinocjhpnppjeppllflpgafkk",
-        "nhlaojpmboioihghmmdbhgcbjgmcicdk",
-        "nickmpjdfebcopckkfjmflblnmijbiom",
-        "nloplhgjobaomjdppnbcdjfgbefifbdo",
-        "obgbgecgadcagmhnanalmklenjajimld",
-        "oblnbnkmblikfegpcngkcbppphcenhjj",
-        "ocljbfllcpgnlnnaommbmaphaagjmkmj",
-        "odjaaghiehpobimgdjjfofmablbaleem",
-        "ofaokfiblaffkgcapcilcehdhlidehcd",
-        "olaaocfpicpjiocmoklnbfpdlbglbadp",
-        "omkghcboodpimaoimdkmigofhjcpmpeb",
-        "omlplbdgdcpaaknjnkodikcklbkhefoh",
-        "oopdabjckchhklpldcdjllmedcdnbdio",
-        "pjdhfcpflabeafmgdpgdfdejbhkdcgja",
-        "pjicdfmcmiihceiefbmioikgkcicochj",
-        "plebdlehcdhfkmidnmfpolcifjngmdck",
-        "pmcgpdpmlgkeociebbpdbppimbeheoli"
         // go/keep-sorted end
     });
 
@@ -309,7 +206,7 @@ constexpr auto kTestAllowlist = {
     "aajgmlihcokkalfjbangebcffdoanjfo",
     "epeagdmdgnhlibpbnhalblaohdhhkpne",
     "fimgekdokgldflggeacgijngdienfdml",
-    "kjecmldfmbflidigcdfdnegjgkgggoih"
+    "kjecmldfmbflidigcdfdnegjgkgggoih",
     // go/keep-sorted end
 };
 
@@ -343,7 +240,7 @@ struct DeprecationState {
 // `enum ChromeAppDeprecationLaunchOutcome` in
 // `tools/metrics/histograms/metadata/apps/enums.xml`.
 // Entries should not be renumbered and numeric values should never be reused.
-// LINT.IfChange(ChromeAppDeprecationLaunchOutcome)
+// LINT.IfChange(DeprecationCheckOutcome)
 enum class DeprecationCheckOutcome {
   kUserInstalledAllowedByFlag = 0,
   kUserInstalledAllowedByAllowlist = 1,
@@ -359,7 +256,8 @@ enum class DeprecationCheckOutcome {
   kAllowedNotChromeApp = 11,
   kAllowedDefault = 12,
   kBlockedDefault = 13,
-  kMaxValue = kBlockedDefault
+  kKioskModeBlockedButAllowedByAdminPolicy = 14,
+  kMaxValue = kKioskModeBlockedButAllowedByAdminPolicy
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/apps/enums.xml:ChromeAppDeprecationLaunchOutcome)
 
@@ -371,7 +269,7 @@ void ReportMetric(DeprecationCheckOutcome outcome) {
 bool g_fake_kiosk_session_for_testing = false;
 bool g_skip_system_dialog_for_testing = false;
 
-enum class AllowlistContext { UserInstalled, KioskSession };
+enum class AllowlistContext { UserInstalled, KioskSession, AdminInstalled };
 
 bool IsAllowlisted(std::string_view app_id, AllowlistContext context) {
   auto* state = DeprecationState::GetInstance();
@@ -379,19 +277,24 @@ bool IsAllowlisted(std::string_view app_id, AllowlistContext context) {
     case AllowlistContext::UserInstalled:
       return kCommonAllowlist.contains(app_id) ||
              state->common_allowlist_from_component_updater.contains(
-                 app_id.data()) ||
+                 std::string(app_id)) ||
              kUserInstalledAllowlist.contains(app_id) ||
              state->user_installed_allowlist_from_component_updater.contains(
-                 app_id.data()) ||
-             state->test_allowlisted_apps.contains(app_id.data());
+                 std::string(app_id)) ||
+             state->test_allowlisted_apps.contains(std::string(app_id));
     case AllowlistContext::KioskSession:
       return kCommonAllowlist.contains(app_id) ||
              state->common_allowlist_from_component_updater.contains(
-                 app_id.data()) ||
+                 std::string(app_id)) ||
              kKioskSessionAllowlist.contains(app_id) ||
              state->kiosk_session_allowlist_from_component_updater.contains(
-                 app_id.data()) ||
-             state->test_allowlisted_apps.contains(app_id.data());
+                 std::string(app_id)) ||
+             state->test_allowlisted_apps.contains(std::string(app_id));
+    case AllowlistContext::AdminInstalled:
+      return kCommonAllowlist.contains(app_id) ||
+             state->common_allowlist_from_component_updater.contains(
+                 std::string(app_id)) ||
+             state->test_allowlisted_apps.contains(std::string(app_id));
   }
 }
 
@@ -458,8 +361,8 @@ bool IsUserInstalled(std::string_view app_id, Profile* profile) {
     return false;
   }
 
-  std::optional<const extensions::ExtensionInfo> extension_info =
-      prefs->GetInstalledExtensionInfo(app_id.data());
+  std::optional<const extensions::ExtensionPrefs::InstallRecord>
+      extension_info = prefs->GetInstalledExtensionInfo(std::string(app_id));
   if (!extension_info) {
     return false;
   }
@@ -468,6 +371,22 @@ bool IsUserInstalled(std::string_view app_id, Profile* profile) {
 
   return location == extensions::mojom::ManifestLocation::kInternal ||
          location == extensions::mojom::ManifestLocation::kUnpacked;
+}
+
+bool IsAdminInstalled(std::string_view app_id, Profile* profile) {
+  auto* prefs = extensions::ExtensionPrefs::Get(profile);
+  if (!prefs) {
+    return false;
+  }
+
+  std::optional<const extensions::ExtensionPrefs::InstallRecord>
+      extension_info = prefs->GetInstalledExtensionInfo(std::string(app_id));
+  if (!extension_info) {
+    return false;
+  }
+
+  return extensions::Manifest::IsPolicyLocation(
+      extension_info->extension_location);
 }
 
 DeprecationStatus HandleUserInstalledApp(const extensions::Extension& app,
@@ -490,6 +409,31 @@ DeprecationStatus HandleUserInstalledApp(const extensions::Extension& app,
   return DeprecationStatus::kLaunchBlocked;
 }
 
+DeprecationStatus HandleAdminInstalledApp(const extensions::Extension& app,
+                                          Profile* profile) {
+  if (IsAllowlisted(app.id(), AllowlistContext::AdminInstalled)) {
+    ReportMetric(DeprecationCheckOutcome::kManagedAllowedByAllowlist);
+    return DeprecationStatus::kLaunchAllowed;
+  }
+
+  if (profile->GetPrefs()->GetBoolean(
+          ash::prefs::kAdminInstalledChromeAppsForceAllowed)) {
+    ReportMetric(DeprecationCheckOutcome::kManagedAllowedByAdminPolicy);
+    return DeprecationStatus::kLaunchAllowed;
+  }
+
+  if (base::FeatureList::IsEnabled(kAllowAdminInstalledChromeApps)) {
+    ReportMetric(DeprecationCheckOutcome::kManagedAllowedByFlag);
+    return DeprecationStatus::kLaunchAllowed;
+  }
+
+  if (!g_skip_system_dialog_for_testing) {
+    ShowLaunchBlockedDialog(app.name());
+  }
+  ReportMetric(DeprecationCheckOutcome::kManagedBlocked);
+  return DeprecationStatus::kLaunchBlocked;
+}
+
 DeprecationStatus HandleKioskSessionApp(const extensions::Extension& app,
                                         Profile* profile) {
   // TODO(crbug.com/379262711): Block the execution in M151.
@@ -498,18 +442,20 @@ DeprecationStatus HandleKioskSessionApp(const extensions::Extension& app,
     return DeprecationStatus::kLaunchAllowed;
   }
 
-  if (profile->GetPrefs()->GetBoolean(
-          ash::prefs::kKioskChromeAppsForceAllowed)) {
-    ReportMetric(DeprecationCheckOutcome::kKioskModeAllowedByAdminPolicy);
-    return DeprecationStatus::kLaunchAllowed;
-  }
+  bool allowed_by_admin_policy =
+      profile->GetPrefs()->GetBoolean(ash::prefs::kKioskChromeAppsForceAllowed);
 
   if (base::FeatureList::IsEnabled(kAllowChromeAppsInKioskSessions)) {
-    ReportMetric(DeprecationCheckOutcome::kKioskModeAllowedByFlag);
+    ReportMetric(allowed_by_admin_policy
+                     ? DeprecationCheckOutcome::kKioskModeAllowedByAdminPolicy
+                     : DeprecationCheckOutcome::kKioskModeAllowedByFlag);
     return DeprecationStatus::kLaunchAllowed;
   }
 
-  ReportMetric(DeprecationCheckOutcome::kKioskModeBlocked);
+  ReportMetric(
+      allowed_by_admin_policy
+          ? DeprecationCheckOutcome::kKioskModeBlockedButAllowedByAdminPolicy
+          : DeprecationCheckOutcome::kKioskModeBlocked);
   return DeprecationStatus::kLaunchBlocked;
 }
 
@@ -601,7 +547,7 @@ ScopedAddAppToAllowlistForTesting::~ScopedAddAppToAllowlistForTesting() {
 DeprecationStatus HandleDeprecation(std::string_view app_id, Profile* profile) {
   const extensions::Extension* app =
       extensions::ExtensionRegistry::Get(profile)->GetInstalledExtension(
-          app_id.data());
+          std::string(app_id));
 
   if (!app || !app->is_app()) {
     ReportMetric(DeprecationCheckOutcome::kAllowedNotChromeApp);
@@ -614,6 +560,10 @@ DeprecationStatus HandleDeprecation(std::string_view app_id, Profile* profile) {
 
   if (IsUserInstalled(app_id, profile)) {
     return HandleUserInstalledApp(*app, profile);
+  }
+
+  if (IsAdminInstalled(app_id, profile)) {
+    return HandleAdminInstalledApp(*app, profile);
   }
 
   ReportMetric(DeprecationCheckOutcome::kAllowedDefault);
@@ -631,7 +581,7 @@ void RegisterAllowlistComponentUpdater(
           component_updater::
               ChromeAppsDeprecationAllowlistComponentInstallerPolicy>(
           base::BindRepeating(&LoadComponentUpdaterAllowlists)),
-      /*action_handler=*/nullptr, base::TaskPriority::BEST_EFFORT)
+      /*action_handler=*/nullptr, base::TaskPriority::USER_BLOCKING)
       ->Register(cus, base::DoNothing());
 }
 

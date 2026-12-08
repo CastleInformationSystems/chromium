@@ -11,14 +11,16 @@
 #include <optional>
 #include <utility>
 
+#include "base/check.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/lazy_instance.h"
+#include "base/logging.h"
+#include "base/notreached.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/pref_mapping.h"
-#include "chrome/browser/extensions/pref_transformer_interface.h"
 #include "chrome/browser/extensions/preference/preference_helpers.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/content_settings/core/common/pref_names.h"
@@ -35,6 +37,7 @@
 #include "extensions/browser/extension_system_provider.h"
 #include "extensions/browser/extensions_browser_client.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/browser/pref_transformer_interface.h"
 #include "extensions/common/api/types.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/error_utils.h"
@@ -58,6 +61,9 @@ constexpr char kConversionErrorMessage[] =
 constexpr char kPermissionErrorMessage[] =
     "You do not have permission to access the preference '*'. "
     "Be sure to declare in your manifest what permissions you need.";
+constexpr char kNotControllableErrorMessage[] =
+    "Cannot set the '*' preference because it is not controllable by "
+    "extensions.";
 constexpr char kIncognitoKey[] = "incognito";
 constexpr char kScopeKey[] = "scope";
 constexpr char kIncognitoSpecific[] = "incognitoSpecific";
@@ -80,12 +86,12 @@ PreferenceEventRouter::PreferenceEventRouter(Profile* profile)
         base::BindRepeating(&PreferenceEventRouter::OnPrefChanged,
                             base::Unretained(this), registrar_.prefs()));
   }
-  DCHECK(!profile_->IsOffTheRecord());
+  CHECK(!profile_->IsOffTheRecord(), base::NotFatalUntil::M161);
   observed_profiles_.AddObservation(profile_.get());
-  if (profile->HasPrimaryOTRProfile())
+  if (profile->HasPrimaryOTRProfile()) {
     OnOffTheRecordProfileCreated(
         profile->GetPrimaryOTRProfile(/*create_if_needed=*/true));
-  else {
+  } else {
     ObserveOffTheRecordPrefs(profile->GetReadOnlyOffTheRecordPrefs());
   }
 }
@@ -100,7 +106,7 @@ void PreferenceEventRouter::OnPrefChanged(PrefService* pref_service,
   APIPermissionID permission = APIPermissionID::kInvalid;
   bool rv = PrefMapping::GetInstance()->FindEventForBrowserPref(
       browser_pref, &event_name, &permission);
-  DCHECK(rv);
+  CHECK(rv, base::NotFatalUntil::M161);
 
   base::ListValue args;
   const PrefService::Preference* pref =
@@ -183,7 +189,7 @@ PreferenceAPI::PreferenceAPI(content::BrowserContext* context)
     APIPermissionID permission = APIPermissionID::kInvalid;
     bool rv = pref_mapping->FindEventForBrowserPref(pref.browser_pref,
                                                     &event_name, &permission);
-    DCHECK(rv);
+    CHECK(rv, base::NotFatalUntil::M161);
     EventRouter::Get(profile_)->RegisterObserver(this, event_name);
   }
   content_settings_store()->AddObserver(this);
@@ -419,6 +425,10 @@ ExtensionFunction::ResponseAction SetPreferenceFunction::Run() {
   // Validate new value.
   PrefTransformerInterface* transformer =
       PrefMapping::GetInstance()->FindTransformerForBrowserPref(browser_pref);
+  CHECK(transformer);
+  if (!transformer->IsExtensionModifiable(profile)) {
+    return RespondNow(Error(kNotControllableErrorMessage, pref_key));
+  }
   std::string error;
   bool bad_message = false;
   std::optional<base::Value> browser_pref_value =
@@ -452,7 +462,7 @@ ExtensionFunction::ResponseAction SetPreferenceFunction::Run() {
 
   // Whenever an extension takes control of the |kSafeBrowsingEnabled|
   // preference, it must also set |kSafeBrowsingEnhanced| to false.
-  // See crbug.com/1064722 for more background.
+  // See crbug.com/40681445 for more background.
   //
   // TODO(crbug.com/40681445): Consider extending
   // chrome.privacy.services.safeBrowsingEnabled to a three-state enum.
@@ -512,7 +522,7 @@ ExtensionFunction::ResponseAction ClearPreferenceFunction::Run() {
                                               scope);
 
   // Whenever an extension clears the |kSafeBrowsingEnabled| preference,
-  // it must also clear |kSafeBrowsingEnhanced|. See crbug.com/1064722 for
+  // it must also clear |kSafeBrowsingEnhanced|. See crbug.com/40681445 for
   // more background.
   //
   // TODO(crbug.com/40681445): Consider extending

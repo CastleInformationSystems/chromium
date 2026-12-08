@@ -98,15 +98,15 @@ EffectPaintPropertyNode::State FrameCaret::CaretEffectNodeState(
           NewUniqueObjectId(), CompositorElementIdNamespace::kPrimaryEffect)));
   state.compositor_element_id = element_id;
   if (!display_item_client_->IsInCanvasSubtree()) {
-    state.direct_compositing_reasons =
-        CompositingReason::kActiveOpacityAnimation;
+    state.direct_compositing_reasons = {
+        CompositingReason::kActiveOpacityAnimation};
   }
   return state;
 }
 
 const PositionWithAffinity FrameCaret::CaretPosition() const {
   const VisibleSelection& selection =
-      selection_editor_->ComputeVisibleSelectionInDOMTree();
+      selection_editor_->ComputeVisibleSelectionInDomTree();
   if (!selection.IsCaret())
     return PositionWithAffinity();
   DCHECK(selection.Start().IsValidFor(*frame_->GetDocument()));
@@ -143,6 +143,15 @@ PositionWithAffinity FrameCaret::UpdateAppearance() {
       SetBlinkingDisabled(true);
     }
   }
+  if (RuntimeEnabledFeatures::ReadOnlyTextControlSelectionEnabled() &&
+      caret_position.AnchorNode()) {
+    if (const auto* text_control =
+            EnclosingTextControl(caret_position.GetPosition())) {
+      if (text_control->IsReadOnly()) {
+        SetBlinkingDisabled(true);
+      }
+    }
+  }
 
   // Start blinking with a black caret. Be sure not to restart if we're
   // already blinking in the right location.
@@ -162,9 +171,11 @@ void FrameCaret::StopCaretBlinkTimer() {
 void FrameCaret::StartBlinkCaret() {
   // Start blinking with a black caret. Be sure not to restart if we're
   // already blinking in the right location at the right rate.
+  const bool blinking_disabled =
+      IsBlinkingDisabled() || !RuntimeEnabledFeatures::CaretBlinkingEnabled();
   base::TimeDelta blink_interval =
-      IsBlinkingDisabled() ? base::TimeDelta()
-                           : LayoutTheme::GetTheme().CaretBlinkInterval();
+      blinking_disabled ? base::TimeDelta()
+                        : LayoutTheme::GetTheme().CaretBlinkInterval();
   if (caret_blink_timer_.IsActive()) {
     if (blink_interval == caret_blink_timer_.RepeatInterval()) {
       // Already blinking at the right rate.
@@ -249,6 +260,10 @@ bool FrameCaret::ShouldPaintCaret(
   return display_item_client_->ShouldPaintCaret(box_fragment);
 }
 
+const LayoutBlock* FrameCaret::GetCaretLayoutBlock() const {
+  return display_item_client_->GetLayoutBlock();
+}
+
 void FrameCaret::SetVisibleIfActive(bool visible) {
   if (visible == IsVisibleIfActive())
     return;
@@ -293,7 +308,8 @@ void FrameCaret::PaintCaret(GraphicsContext& context,
 
   display_item_client_->PaintCaret(context, paint_offset, DisplayItem::kCaret);
 
-  if (!frame_->Selection().IsHidden()) {
+  if (RuntimeEnabledFeatures::FrameCaretSkipHiddenCheckEnabled() ||
+      !frame_->Selection().IsHidden()) {
     auto type = frame_->Selection().IsHandleVisible()
                     ? gfx::SelectionBound::Type::CENTER
                     : gfx::SelectionBound::Type::HIDDEN;
@@ -308,23 +324,29 @@ bool FrameCaret::ShouldShowCaret() const {
   }
 
   Element* root = RootEditableElementOf(CaretPosition().GetPosition());
+  if (!root) {
+    root = EnclosingCaretNavigableTextControl(CaretPosition().GetPosition());
+  }
   if (root) {
-    // Caret is contained in editable content. If there is no focused element,
-    // don't show the caret.
+    // Caret is contained in editable content or a text control. If there is no
+    // focused element, don't show the caret.
     Element* focused_element = root->GetDocument().FocusedElement();
     if (!focused_element)
       return false;
   } else {
-    // Caret is not contained in editable content--see if caret browsing is
-    // enabled. If it isn't, don't show the caret.
+    // Caret is not contained in editable content or a text control--see if
+    // caret browsing is enabled. If it isn't, don't show the caret.
     if (!frame_->IsCaretBrowsingEnabled())
       return false;
   }
 
-  if (!IsEditablePosition(
-          selection_editor_->ComputeVisibleSelectionInDOMTree().Start()) &&
-      !frame_->IsCaretBrowsingEnabled())
+  const Position& start_pos =
+      selection_editor_->ComputeVisibleSelectionInDomTree().Start();
+  if (!IsEditablePosition(start_pos) &&
+      !EnclosingCaretNavigableTextControl(start_pos) &&
+      !frame_->IsCaretBrowsingEnabled()) {
     return false;
+  }
 
   // Only show the caret if the selection has focus.
   return frame_->Selection().SelectionHasFocus();

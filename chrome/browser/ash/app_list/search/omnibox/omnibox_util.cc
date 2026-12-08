@@ -7,176 +7,146 @@
 #include <algorithm>
 #include <string>
 
+#include "ash/public/cpp/app_list/app_list_metrics.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ash/app_list/search/omnibox/omnibox_result.h"
+#include "chrome/browser/ash/app_list/search/omnibox/omnibox_types.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
+#include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/favicon_cache.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
 namespace app_list {
 
 namespace {
 
-using crosapi::mojom::SearchResult;
-using crosapi::mojom::SearchResultPtr;
 using RequestSource = SearchTermsData::RequestSource;
 
-SearchResult::AnswerType MatchTypeToAnswerType(const int type) {
-  switch (static_cast<omnibox::AnswerType>(type)) {
-    case omnibox::ANSWER_TYPE_WEATHER:
-      return SearchResult::AnswerType::kWeather;
-    case omnibox::ANSWER_TYPE_CURRENCY:
-      return SearchResult::AnswerType::kCurrency;
-    case omnibox::ANSWER_TYPE_DICTIONARY:
-      return SearchResult::AnswerType::kDictionary;
-    case omnibox::ANSWER_TYPE_FINANCE:
-      return SearchResult::AnswerType::kFinance;
-    case omnibox::ANSWER_TYPE_SUNRISE_SUNSET:
-      return SearchResult::AnswerType::kSunrise;
-    case omnibox::ANSWER_TYPE_TRANSLATION:
-      return SearchResult::AnswerType::kTranslation;
-    default:
-      return SearchResult::AnswerType::kDefaultAnswer;
-  }
-}
-
-SearchResult::OmniboxType MatchTypeToOmniboxType(
-    const AutocompleteMatchType::Type type) {
+OmniboxResultType MatchTypeToOmniboxType(
+    const omnibox::AutocompleteMatchType type) {
   switch (type) {
-    case AutocompleteMatchType::URL_WHAT_YOU_TYPED:
-    case AutocompleteMatchType::HISTORY_URL:
-    case AutocompleteMatchType::HISTORY_TITLE:
-    case AutocompleteMatchType::HISTORY_BODY:
-    case AutocompleteMatchType::HISTORY_KEYWORD:
-    case AutocompleteMatchType::HISTORY_EMBEDDINGS:
-    case AutocompleteMatchType::NAVSUGGEST:
-    case AutocompleteMatchType::BOOKMARK_TITLE:
-    case AutocompleteMatchType::NAVSUGGEST_PERSONALIZED:
-    case AutocompleteMatchType::CLIPBOARD_URL:
-    case AutocompleteMatchType::PHYSICAL_WEB_DEPRECATED:
-    case AutocompleteMatchType::PHYSICAL_WEB_OVERFLOW_DEPRECATED:
-    case AutocompleteMatchType::TAB_SEARCH_DEPRECATED:
-    case AutocompleteMatchType::DOCUMENT_SUGGESTION:
-    case AutocompleteMatchType::PEDAL:
-    case AutocompleteMatchType::HISTORY_CLUSTER:
-    case AutocompleteMatchType::STARTER_PACK:
-    case AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER:
-      return SearchResult::OmniboxType::kDomain;
+    case omnibox::AutocompleteMatchType::kUrlWhatYouTyped:
+    case omnibox::AutocompleteMatchType::kHistoryUrl:
+    case omnibox::AutocompleteMatchType::kHistoryTitle:
+    case omnibox::AutocompleteMatchType::kHistoryBody:
+    case omnibox::AutocompleteMatchType::kHistoryKeyword:
+    case omnibox::AutocompleteMatchType::kHistoryEmbeddings:
+    case omnibox::AutocompleteMatchType::kNavsuggest:
+    case omnibox::AutocompleteMatchType::kBookmarkTitle:
+    case omnibox::AutocompleteMatchType::kNavsuggestPersonalized:
+    case omnibox::AutocompleteMatchType::kClipboardUrl:
+    case omnibox::AutocompleteMatchType::kPhysicalWebDeprecated:
+    case omnibox::AutocompleteMatchType::kPhysicalWebOverflowDeprecated:
+    case omnibox::AutocompleteMatchType::kTabSearchDeprecated:
+    case omnibox::AutocompleteMatchType::kDocumentSuggestion:
+    case omnibox::AutocompleteMatchType::kPedal:
+    case omnibox::AutocompleteMatchType::kHistoryCluster:
+    case omnibox::AutocompleteMatchType::kStarterPack:
+    case omnibox::AutocompleteMatchType::kHistoryEmbeddingsAnswer:
+      return OmniboxResultType::kDomain;
 
-    case AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED:
-    case AutocompleteMatchType::SEARCH_SUGGEST:
-    case AutocompleteMatchType::SEARCH_SUGGEST_ENTITY:
-    case AutocompleteMatchType::SEARCH_SUGGEST_TAIL:
-    case AutocompleteMatchType::SEARCH_SUGGEST_PROFILE:
-    case AutocompleteMatchType::SEARCH_OTHER_ENGINE:
-    case AutocompleteMatchType::CONTACT_DEPRECATED:
-    case AutocompleteMatchType::VOICE_SUGGEST:
-    case AutocompleteMatchType::CLIPBOARD_TEXT:
-    case AutocompleteMatchType::CLIPBOARD_IMAGE:
-      return SearchResult::OmniboxType::kSearch;
+    case omnibox::AutocompleteMatchType::kSearchWhatYouTyped:
+    case omnibox::AutocompleteMatchType::kSearchSuggest:
+    case omnibox::AutocompleteMatchType::kSearchSuggestEntity:
+    case omnibox::AutocompleteMatchType::kSearchSuggestTail:
+    case omnibox::AutocompleteMatchType::kSearchSuggestProfile:
+    case omnibox::AutocompleteMatchType::kSearchOtherEngine:
+    case omnibox::AutocompleteMatchType::kContactDeprecated:
+    case omnibox::AutocompleteMatchType::kVoiceSuggest:
+    case omnibox::AutocompleteMatchType::kClipboardText:
+    case omnibox::AutocompleteMatchType::kClipboardImage:
+      return OmniboxResultType::kSearch;
 
-    case AutocompleteMatchType::SEARCH_HISTORY:
-    case AutocompleteMatchType::SEARCH_SUGGEST_PERSONALIZED:
-      return SearchResult::OmniboxType::kHistory;
+    case omnibox::AutocompleteMatchType::kSearchHistory:
+    case omnibox::AutocompleteMatchType::kSearchSuggestPersonalized:
+      return OmniboxResultType::kHistory;
 
-    case AutocompleteMatchType::OPEN_TAB:
-      return SearchResult::OmniboxType::kOpenTab;
+    case omnibox::AutocompleteMatchType::kOpenTab:
+      return OmniboxResultType::kOpenTab;
 
     // Currently unhandled enum values.
     // If you came here from a compile error, please contact
     // chromeos-launcher-search@google.com to determine what the correct
     // `OmniboxType` should be.
-    case AutocompleteMatchType::EXTENSION_APP_DEPRECATED:
-    case AutocompleteMatchType::CALCULATOR:
-    case AutocompleteMatchType::NULL_RESULT_MESSAGE:
-    case AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH:
+    case omnibox::AutocompleteMatchType::kExtensionAppDeprecated:
+    case omnibox::AutocompleteMatchType::kCalculator:
+    case omnibox::AutocompleteMatchType::kNullResultMessage:
+    case omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch:
     // TILE types seem to be mobile-only.
-    case AutocompleteMatchType::TILE_SUGGESTION:
-    case AutocompleteMatchType::TILE_NAVSUGGEST:
-    case AutocompleteMatchType::TILE_MOST_VISITED_SITE:
-    case AutocompleteMatchType::TILE_REPEATABLE_QUERY:
+    case omnibox::AutocompleteMatchType::kTileSuggestion:
+    case omnibox::AutocompleteMatchType::kTileNavsuggest:
+    case omnibox::AutocompleteMatchType::kTileMostVisitedSite:
+    case omnibox::AutocompleteMatchType::kTileRepeatableQuery:
+    case omnibox::AutocompleteMatchType::kTabGroup:
+    case omnibox::AutocompleteMatchType::kCrossDeviceTab:
+    case omnibox::AutocompleteMatchType::kRecentlyClosedTab:
       LOG(ERROR) << "Unhandled AutocompleteMatchType value: "
-                 << AutocompleteMatchType::ToString(type);
-      return SearchResult::OmniboxType::kDomain;
-
-    // NUM_TYPES is not a valid enumerator value, so fall through below.
-    case AutocompleteMatchType::NUM_TYPES:
-    default:
-      break;
+                 << omnibox::AutocompleteMatchTypeToString(type);
+      return OmniboxResultType::kDomain;
   }
   // https://abseil.io/tips/147: Handle non-enumerator values.
   NOTREACHED() << "Unexpected AutocompleteMatchType value: "
                << static_cast<int>(type);
 }
 
-SearchResult::MetricsType MatchTypeToMetricsType(
-    AutocompleteMatchType::Type type) {
+ash::SearchResultType MatchTypeToSearchResultType(
+    omnibox::AutocompleteMatchType type) {
   switch (type) {
-    case AutocompleteMatchType::URL_WHAT_YOU_TYPED:
-      return SearchResult::MetricsType::kWhatYouTyped;
-    case AutocompleteMatchType::HISTORY_URL:
+    case omnibox::AutocompleteMatchType::kUrlWhatYouTyped:
+      return ash::OMNIBOX_URL_WHAT_YOU_TYPED;
+    case omnibox::AutocompleteMatchType::kHistoryUrl:
       // A recently-visited URL that is also a bookmark is handled manually when
       // constructing the result.
-      return SearchResult::MetricsType::kRecentlyVisitedWebsite;
-    case AutocompleteMatchType::HISTORY_TITLE:
-      return SearchResult::MetricsType::kHistoryTitle;
-    case AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED:
-      return SearchResult::MetricsType::kSearchWhatYouTyped;
-    case AutocompleteMatchType::SEARCH_HISTORY:
-      return SearchResult::MetricsType::kSearchHistory;
-    case AutocompleteMatchType::SEARCH_SUGGEST:
-      return SearchResult::MetricsType::kSearchSuggest;
-    case AutocompleteMatchType::SEARCH_SUGGEST_PERSONALIZED:
-      return SearchResult::MetricsType::kSearchSuggestPersonalized;
-    case AutocompleteMatchType::BOOKMARK_TITLE:
-      return SearchResult::MetricsType::kBookmark;
-    case AutocompleteMatchType::SEARCH_SUGGEST_ENTITY:
-      return SearchResult::MetricsType::kSearchSuggestEntity;
-    case AutocompleteMatchType::NAVSUGGEST:
-      return SearchResult::MetricsType::kNavSuggest;
-    case AutocompleteMatchType::CALCULATOR:
-      return SearchResult::MetricsType::kCalculator;
+      return ash::OMNIBOX_RECENTLY_VISITED_WEBSITE;
+    case omnibox::AutocompleteMatchType::kHistoryTitle:
+      return ash::OMNIBOX_RECENT_DOC_IN_DRIVE;
+    case omnibox::AutocompleteMatchType::kSearchWhatYouTyped:
+      return ash::OMNIBOX_WEB_QUERY;
+    case omnibox::AutocompleteMatchType::kSearchHistory:
+      return ash::OMNIBOX_SEARCH_HISTORY;
+    case omnibox::AutocompleteMatchType::kSearchSuggest:
+      return ash::OMNIBOX_SEARCH_SUGGEST;
+    case omnibox::AutocompleteMatchType::kSearchSuggestPersonalized:
+      return ash::OMNIBOX_SUGGEST_PERSONALIZED;
+    case omnibox::AutocompleteMatchType::kBookmarkTitle:
+      return ash::OMNIBOX_BOOKMARK;
+    case omnibox::AutocompleteMatchType::kSearchSuggestEntity:
+      return ash::OMNIBOX_SEARCH_SUGGEST_ENTITY;
+    case omnibox::AutocompleteMatchType::kNavsuggest:
+      return ash::OMNIBOX_NAVSUGGEST;
+    case omnibox::AutocompleteMatchType::kCalculator:
+      return ash::OMNIBOX_CALCULATOR;
     default:
-      return SearchResult::MetricsType::kUnset;
+      return ash::SEARCH_RESULT_TYPE_BOUNDARY;
   }
 }
 
-SearchResult::TextType ColorTypeToType(
-    omnibox::FormattedString::ColorType type) {
-  switch (type) {
-    case omnibox::FormattedString::COLOR_ON_SURFACE_POSITIVE:
-      return SearchResult::TextType::kPositive;
-    case omnibox::FormattedString::COLOR_ON_SURFACE_NEGATIVE:
-      return SearchResult::TextType::kNegative;
-    default:
-      return SearchResult::TextType::kUnset;
-  }
-}
-
-SearchResult::TextType ClassesToType(
-    const ACMatchClassifications& text_classes) {
+OmniboxTextType ClassesToType(const ACMatchClassifications& text_classes) {
   // Only retain the URL class, other classes are either ignored. Tag indices
   // are also ignored since they will apply to the entire text.
   for (const auto& text_class : text_classes) {
     if (text_class.style & ACMatchClassification::URL) {
-      return SearchResult::TextType::kUrl;
+      return OmniboxTextType::kUrl;
     }
   }
 
-  return SearchResult::TextType::kUnset;
+  return OmniboxTextType::kUnset;
 }
 
-SearchResultPtr CreateBaseResult(const AutocompleteMatch& match,
-                                 AutocompleteController* controller,
-                                 const AutocompleteInput& input) {
+std::unique_ptr<OmniboxResultData> CreateBaseResult(
+    const AutocompleteMatch& match,
+    AutocompleteController* controller,
+    const AutocompleteInput& input) {
   AutocompleteMatch match_copy = match;
-  SearchResultPtr result = SearchResult::New();
+  auto result = std::make_unique<OmniboxResultData>();
 
   if (controller && match_copy.search_terms_args) {
     match_copy.search_terms_args->request_source = RequestSource::CROS_APP_LIST;
@@ -196,9 +166,9 @@ SearchResultPtr CreateBaseResult(const AutocompleteMatch& match,
   if (ui::PageTransitionCoreTypeIs(
           match_copy.transition,
           ui::PageTransition::PAGE_TRANSITION_GENERATED)) {
-    result->page_transition = SearchResult::PageTransition::kGenerated;
+    result->page_transition = ui::PageTransition::PAGE_TRANSITION_GENERATED;
   } else {
-    result->page_transition = SearchResult::PageTransition::kTyped;
+    result->page_transition = ui::PageTransition::PAGE_TRANSITION_TYPED;
   }
 
   result->is_omnibox_search = AutocompleteMatch::IsSearchType(match_copy.type);
@@ -207,20 +177,53 @@ SearchResultPtr CreateBaseResult(const AutocompleteMatch& match,
 
 }  // namespace
 
-using CrosApiSearchResult = crosapi::mojom::SearchResult;
+constexpr net::NetworkTrafficAnnotationTag kOmniboxTrafficAnnotation =
+    net::DefineNetworkTrafficAnnotation("cros_launcher_omnibox", R"(
+        semantics {
+          sender: "Chrome OS Launcher"
+          description:
+            "Chrome OS provides search suggestions when a user types a query "
+            "into the launcher. This request downloads an image icon for a "
+            "suggested result in order to provide more information."
+          trigger:
+            "Change of results for the query typed by the user into the "
+            "launcher."
+          internal {
+            contacts {
+              owners: "//chrome/browser/ash/app_list/OWNERS"
+            }
+          }
+          user_data {
+            type: NONE
+          }
+          data:
+            "URL of the image to be downloaded. This URL corresponds to "
+            "search suggestions for the user's query."
+          destination: GOOGLE_OWNED_SERVICE
+          last_reviewed: "2026-09-23"
+        }
+        policy {
+          cookies_allowed: NO
+          setting:
+            "Search autocomplete and suggestions can be disabled in Chrome OS "
+            "settings. Image icons cannot be disabled separately to this."
+          policy_exception_justification:
+            "No content is uploaded or saved, this request downloads a "
+            "publicly available image."
+        })");
 
 ash::SearchResultTags TagsForText(const std::u16string& text,
-                                  CrosApiSearchResult::TextType type) {
+                                  OmniboxTextType type) {
   ash::SearchResultTags tags;
   const auto length = text.length();
   switch (type) {
-    case CrosApiSearchResult::TextType::kPositive:
+    case OmniboxTextType::kPositive:
       tags.emplace_back(ash::SearchResultTag::GREEN, 0, length);
       break;
-    case CrosApiSearchResult::TextType::kNegative:
+    case OmniboxTextType::kNegative:
       tags.emplace_back(ash::SearchResultTag::RED, 0, length);
       break;
-    case CrosApiSearchResult::TextType::kUrl:
+    case OmniboxTextType::kUrl:
       tags.emplace_back(ash::SearchResultTag::URL, 0, length);
       break;
     default:
@@ -258,41 +261,24 @@ void RemoveDuplicateResults(
   }
 }
 
-// TODO(crbug.com/371119767): Remove the crosapi usage here, as part of the
-// Lacros and crosapi sunsetting plan.
-//
-// Convert from our Mojo page transition type into the UI equivalent.
-ui::PageTransition PageTransitionToUiPageTransition(
-    SearchResult::PageTransition transition) {
-  switch (transition) {
-    case SearchResult::PageTransition::kTyped:
-      return ui::PAGE_TRANSITION_TYPED;
-    case SearchResult::PageTransition::kGenerated:
-      return ui::PAGE_TRANSITION_GENERATED;
-    default:
-      NOTREACHED();
-  }
+bool IsEligibleForFavicon(OmniboxResultType type) {
+  return type == OmniboxResultType::kBookmark ||
+         type == OmniboxResultType::kDomain ||
+         type == OmniboxResultType::kOpenTab;
 }
 
-bool IsEligibleForFavicon(SearchResult::OmniboxType type) {
-  return type == SearchResult::OmniboxType::kBookmark ||
-         type == SearchResult::OmniboxType::kDomain ||
-         type == SearchResult::OmniboxType::kOpenTab;
-}
-
-SearchResultPtr CreateAnswerResult(const AutocompleteMatch& match,
-                                   AutocompleteController* controller,
-                                   std::u16string_view query,
-                                   const AutocompleteInput& input) {
-  SearchResultPtr result = CreateBaseResult(match, controller, input);
-
+std::unique_ptr<OmniboxResultData> CreateAnswerResult(
+    const AutocompleteMatch& match,
+    AutocompleteController* controller,
+    std::u16string_view query,
+    const AutocompleteInput& input) {
+  auto result = CreateBaseResult(match, controller, input);
   result->is_answer = true;
 
   // Special case: calculator results (are the only answer results to) have no
   // explicit answer data.
-  if (match.answer_type == omnibox::ANSWER_TYPE_UNSPECIFIED) {
-    DCHECK_EQ(match.type, AutocompleteMatchType::CALCULATOR);
-    result->answer_type = SearchResult::AnswerType::kCalculator;
+  if (match.type == omnibox::AutocompleteMatchType::kCalculator) {
+    result->answer_type = OmniboxResultAnswerType::kCalculator;
 
     // Calculator results come in two forms:
     // 1) Answer in |contents|, empty |description|,
@@ -300,7 +286,7 @@ SearchResultPtr CreateAnswerResult(const AutocompleteMatch& match,
     // For case 1, we should manually populate the query.
     if (match.description.empty()) {
       result->contents = std::u16string(query);
-      result->contents_type = SearchResult::TextType::kUnset;
+      result->contents_type = OmniboxTextType::kUnset;
       result->description = match.contents;
       result->description_type = ClassesToType(match.contents_class);
     } else {
@@ -313,42 +299,15 @@ SearchResultPtr CreateAnswerResult(const AutocompleteMatch& match,
     return result;
   }
 
-  result->answer_type = MatchTypeToAnswerType(match.answer_type);
-  result->contents = match.contents;
-
-  const auto& headline = match.answer_template->answers(0).headline();
-  if (headline.fragments_size() > 1) {
-    // Only use the second fragment as the first is equivalent to
-    // |match.contents|.
-    result->additional_contents =
-        base::UTF8ToUTF16(headline.fragments(1).text());
-    result->additional_contents_type =
-        ColorTypeToType(headline.fragments(1).color());
-  }
-  const auto& subhead = match.answer_template->answers(0).subhead();
-  if (subhead.fragments_size() > 0) {
-    result->description = base::UTF8ToUTF16(subhead.fragments(0).text());
-    result->description_type = ColorTypeToType(subhead.fragments(0).color());
-  }
-  if (subhead.fragments_size() > 1) {
-    result->additional_description =
-        base::UTF8ToUTF16(subhead.fragments(1).text());
-    result->additional_description_type =
-        ColorTypeToType(subhead.fragments(1).color());
-  }
-  if (result->answer_type == SearchResult::AnswerType::kWeather) {
-    result->image_url = GURL(match.answer_template->answers(0).image().url());
-    result->description_a11y_label = base::UTF8ToUTF16(subhead.a11y_text());
-  }
-
   return result;
 }
 
-SearchResultPtr CreateResult(const AutocompleteMatch& match,
-                             AutocompleteController* controller,
-                             bookmarks::BookmarkModel* bookmark_model,
-                             const AutocompleteInput& input) {
-  SearchResultPtr result = CreateBaseResult(match, controller, input);
+std::unique_ptr<OmniboxResultData> CreateResult(
+    const AutocompleteMatch& match,
+    AutocompleteController* controller,
+    bookmarks::BookmarkModel* bookmark_model,
+    const AutocompleteInput& input) {
+  auto result = CreateBaseResult(match, controller, input);
   result->is_answer = false;
   result->contents = match.contents;
   result->contents_type = ClassesToType(match.contents_class);
@@ -356,14 +315,14 @@ SearchResultPtr CreateResult(const AutocompleteMatch& match,
   result->description_type = ClassesToType(match.description_class);
 
   if (bookmark_model && bookmark_model->IsBookmarked(match.destination_url)) {
-    result->omnibox_type = SearchResult::OmniboxType::kBookmark;
-    result->metrics_type = SearchResult::MetricsType::kBookmark;
+    result->omnibox_type = OmniboxResultType::kBookmark;
+    result->metrics_type = ash::OMNIBOX_BOOKMARK;
   } else {
     result->omnibox_type = MatchTypeToOmniboxType(match.type);
-    result->metrics_type = MatchTypeToMetricsType(match.type);
+    result->metrics_type = MatchTypeToSearchResultType(match.type);
   }
 
-  if (match.type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY &&
+  if (match.type == omnibox::AutocompleteMatchType::kSearchSuggestEntity &&
       !match.image_url.is_empty()) {
     result->image_url = match.image_url;
   }

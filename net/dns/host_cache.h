@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/containers/flat_set.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/numerics/clamped_math.h"
@@ -35,6 +36,7 @@
 #include "net/base/net_errors.h"
 #include "net/base/net_export.h"
 #include "net/base/network_anonymization_key.h"
+#include "net/base/network_handle.h"
 #include "net/dns/public/dns_query_type.h"
 #include "net/dns/public/host_resolver_results.h"
 #include "net/dns/public/host_resolver_source.h"
@@ -52,6 +54,20 @@ class HostResolverInternalResult;
 // Cache used by HostResolver to map hostnames to their resolved result.
 class NET_EXPORT HostCache {
  public:
+  // The result of cache lookup.
+  //
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  //
+  // LINT.IfChange(LookupOutcome)
+  enum class LookupOutcome {
+    kLookupMissAbsent = 0,
+    kLookupMissStale = 1,
+    kLookupHitValid = 2,
+    kLookupHitStale = 3,
+    kMaxValue = kLookupHitStale
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/net/enums.xml:LookupOutcome)
   struct NET_EXPORT Key {
     // Hostnames in `host` must not be IP literals. IP literals should be
     // resolved directly to the IP address and not be stored/queried in
@@ -60,7 +76,8 @@ class NET_EXPORT HostCache {
         DnsQueryType dns_query_type,
         HostResolverFlags host_resolver_flags,
         HostResolverSource host_resolver_source,
-        const NetworkAnonymizationKey& network_anonymization_key);
+        const NetworkAnonymizationKey& network_anonymization_key,
+        handles::NetworkHandle target_network);
     Key();
     Key(const Key& key);
     Key(Key&& key);
@@ -73,7 +90,7 @@ class NET_EXPORT HostCache {
     static auto GetTuple(const Key* key) {
       return std::tie(key->dns_query_type, key->host_resolver_flags, key->host,
                       key->host_resolver_source, key->network_anonymization_key,
-                      key->secure);
+                      key->secure, key->target_network);
     }
 
     bool operator==(const Key& other) const {
@@ -90,6 +107,7 @@ class NET_EXPORT HostCache {
     HostResolverSource host_resolver_source = HostResolverSource::ANY;
     NetworkAnonymizationKey network_anonymization_key;
     bool secure = false;
+    handles::NetworkHandle target_network = handles::kInvalidNetworkHandle;
   };
 
   struct NET_EXPORT EntryStaleness {
@@ -142,7 +160,7 @@ class NET_EXPORT HostCache {
     // Use for address entries.
     Entry(int error,
           std::vector<IPEndPoint> ip_endpoints,
-          std::set<std::string> aliases,
+          base::flat_set<std::string> aliases,
           Source source,
           std::optional<base::TimeDelta> ttl = std::nullopt);
 
@@ -199,8 +217,8 @@ class NET_EXPORT HostCache {
     }
     std::vector<ConnectionEndpointMetadata> GetMetadatas() const;
     void ClearMetadatas() { endpoint_metadatas_.clear(); }
-    const std::set<std::string>& aliases() const { return aliases_; }
-    void set_aliases(std::set<std::string> aliases) {
+    const base::flat_set<std::string>& aliases() const { return aliases_; }
+    void set_aliases(base::flat_set<std::string> aliases) {
       aliases_ = std::move(aliases);
     }
     const std::vector<std::string>& text_records() const {
@@ -277,7 +295,7 @@ class NET_EXPORT HostCache {
           std::vector<IPEndPoint> ip_endpoints,
           std::multimap<HttpsRecordPriority, ConnectionEndpointMetadata>
               endpoint_metadatas,
-          std::set<std::string> aliases,
+          base::flat_set<std::string> aliases,
           std::vector<std::string>&& text_results,
           std::vector<HostPortPair>&& hostnames,
           Source source,
@@ -312,7 +330,7 @@ class NET_EXPORT HostCache {
     std::vector<IPEndPoint> ip_endpoints_;
     std::multimap<HttpsRecordPriority, ConnectionEndpointMetadata>
         endpoint_metadatas_;
-    std::set<std::string> aliases_;
+    base::flat_set<std::string> aliases_;
     std::vector<std::string> text_records_;
     std::vector<HostPortPair> hostnames_;
 
@@ -383,7 +401,8 @@ class NET_EXPORT HostCache {
   // looking for a match. If there is no matching entry, returns NULL.
   const std::pair<const Key, Entry>* Lookup(const Key& key,
                                             base::TimeTicks now,
-                                            bool ignore_secure = false);
+                                            bool ignore_secure = false,
+                                            bool record_metrics = true);
 
   // Returns a pointer to the matching (key, entry) pair, whether it is valid or
   // stale at time |now|. Fills in |stale_out| with information about how stale
@@ -392,7 +411,8 @@ class NET_EXPORT HostCache {
   const std::pair<const Key, Entry>* LookupStale(const Key& key,
                                                  base::TimeTicks now,
                                                  EntryStaleness* stale_out,
-                                                 bool ignore_secure = false);
+                                                 bool ignore_secure = false,
+                                                 bool record_metrics = true);
 
   // Overwrites or creates an entry for |key|.
   // |entry| is the value to set, |now| is the current time
@@ -437,8 +457,10 @@ class NET_EXPORT HostCache {
                bool include_staleness,
                SerializationType serialization_type) const;
   // Takes a base::Value list representing cache entries and stores them in the
-  // cache, skipping any that already have entries. Returns true on success,
-  // false on failure.
+  // cache, skipping any that already have entries. Entries that can no longer
+  // be used (e.g., because their NetworkAnonymizationKey is no longer
+  // supported, or their network interface is unavailable) are also skipped.
+  // Returns true on success, false on failure.
   bool RestoreFromListValue(const base::ListValue& old_cache);
   // Returns the number of entries that were restored in the last call to
   // RestoreFromListValue().
@@ -456,21 +478,6 @@ class NET_EXPORT HostCache {
   FRIEND_TEST_ALL_PREFIXES(HostCacheTest, NoCache);
 
   enum SetOutcome : int;
-
-  // The result of cache lookup.
-  //
-  // These values are persisted to logs. Entries should not be renumbered and
-  // numeric values should never be reused.
-  //
-  // LINT.IfChange(LookupOutcome)
-  enum class LookupOutcome {
-    kLookupMissAbsent = 0,
-    kLookupMissStale = 1,
-    kLookupHitValid = 2,
-    kLookupHitStale = 3,
-    kMaxValue = kLookupHitStale
-  };
-  // LINT.ThenChange(//tools/metrics/histograms/metadata/net/enums.xml:LookupOutcome)
 
   // The reason why an entry was erased.
   //

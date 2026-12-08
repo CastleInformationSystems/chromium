@@ -19,6 +19,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
@@ -30,7 +31,9 @@
 #include "content/browser/file_system_access/fixed_file_system_access_permission_grant.h"
 #include "content/browser/file_system_access/mock_file_system_access_permission_context.h"
 #include "content/browser/file_system_access/mock_file_system_access_permission_grant.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_browser_context.h"
 #include "mojo/public/cpp/system/data_pipe_producer.h"
 #include "mojo/public/cpp/system/string_data_source.h"
 #include "net/base/io_buffer.h"
@@ -119,7 +122,8 @@ class TestFileSystemBackend : public storage::TestFileSystemBackend {
 class FileSystemAccessFileWriterImplTestBase : public testing::Test {
  public:
   FileSystemAccessFileWriterImplTestBase()
-      : task_environment_(base::test::TaskEnvironment::MainThreadType::IO) {}
+      : task_environment_(base::test::TaskEnvironment::TimeSource::MOCK_TIME,
+                          base::test::TaskEnvironment::MainThreadType::IO) {}
 
   virtual FileSystemAccessPermissionContext* permission_context() {
     return nullptr;
@@ -131,6 +135,9 @@ class FileSystemAccessFileWriterImplTestBase : public testing::Test {
 
   void TearDown() override {
     manager_.reset();
+
+    ChildProcessSecurityPolicyImpl::GetInstance()->Remove(
+        ChildProcessId::FromUnsafeValue(kProcessId));
 
     task_environment_.RunUntilIdle();
     // TODO(crbug.com/40266589): Figure out what code is leaking open
@@ -194,7 +201,7 @@ class FileSystemAccessFileWriterImplTestBase : public testing::Test {
     while (true) {
       auto buf = base::MakeRefCounted<net::IOBufferWithSize>(4096);
       net::TestCompletionCallback callback;
-      int rv = reader->Read(buf.get(), buf->size(), callback.callback());
+      int rv = reader->Read(buf, buf->size(), callback.callback());
       if (rv == net::ERR_IO_PENDING) {
         rv = callback.WaitForResult();
       }
@@ -209,7 +216,7 @@ class FileSystemAccessFileWriterImplTestBase : public testing::Test {
     }
   }
 
-  FileSystemAccessStatus WriteStreamSync(
+  blink::mojom::FileSystemAccessErrorPtr WriteStreamSync(
       uint64_t position,
       mojo::ScopedDataPipeConsumerHandle data_pipe,
       uint64_t* bytes_written_out) {
@@ -218,7 +225,7 @@ class FileSystemAccessFileWriterImplTestBase : public testing::Test {
     handle_->Write(position, std::move(data_pipe), future.GetCallback());
     blink::mojom::FileSystemAccessErrorPtr result;
     std::tie(result, *bytes_written_out) = future.Take();
-    return result->status;
+    return result;
   }
 
   FileSystemAccessStatus TruncateSync(uint64_t length) {
@@ -239,9 +246,10 @@ class FileSystemAccessFileWriterImplTestBase : public testing::Test {
     return future.Get()->status;
   }
 
-  FileSystemAccessStatus WriteSync(uint64_t position,
-                                   const std::string& contents,
-                                   uint64_t* bytes_written_out) {
+  blink::mojom::FileSystemAccessErrorPtr WriteSync(
+      uint64_t position,
+      const std::string& contents,
+      uint64_t* bytes_written_out) {
     return WriteStreamSync(position, CreateStream(contents), bytes_written_out);
   }
 
@@ -293,6 +301,10 @@ class FileSystemAccessFileWriterImplTestBase : public testing::Test {
         file_system_context_, chrome_blob_context_,
         /*permission_context=*/permission_context(),
         /*off_the_record=*/false);
+    ChildProcessSecurityPolicyImpl::GetInstance()->AddForTesting(
+        ChildProcessId::FromUnsafeValue(kProcessId), &browser_context_);
+    ChildProcessSecurityPolicyImpl::GetInstance()->AddCommittedOrigin(
+        kProcessId, url::Origin::Create(kTestURL));
     manager_->BindReceiver(kBindingContext,
                            manager_remote_.BindNewPipeAndPassReceiver());
 
@@ -388,6 +400,7 @@ class FileSystemAccessFileWriterImplTestBase : public testing::Test {
   raw_ptr<storage::BlobStorageContext> blob_context_ = nullptr;
   scoped_refptr<FileSystemAccessManagerImpl> manager_;
   mojo::Remote<blink::mojom::FileSystemAccessManager> manager_remote_;
+  TestBrowserContext browser_context_;
 
   FileSystemURL test_file_url_;
   FileSystemURL test_swap_url_;
@@ -425,7 +438,7 @@ class FileSystemAccessFileWriterImplTest
 
 TEST_F(FileSystemAccessFileWriterImplTest, WriteValidEmptyString) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 0u);
 
@@ -439,7 +452,8 @@ TEST_F(FileSystemAccessFileWriterImplTest, WriteValidEmptyString) {
 TEST_F(FileSystemAccessFileWriterImplTest, WriteValidNonEmpty) {
   std::string test_data("abcdefghijklmnopqrstuvwxyz");
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, test_data, &bytes_written);
+  FileSystemAccessStatus result =
+      WriteSync(0, test_data, &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, test_data.size());
 
@@ -454,11 +468,11 @@ TEST_F(FileSystemAccessFileWriterImplTest, WriteWithOffsetInFile) {
   uint64_t bytes_written;
   FileSystemAccessStatus result;
 
-  result = WriteSync(0, "1234567890", &bytes_written);
+  result = WriteSync(0, "1234567890", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 10u);
 
-  result = WriteSync(4, "abc", &bytes_written);
+  result = WriteSync(4, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -471,7 +485,7 @@ TEST_F(FileSystemAccessFileWriterImplTest, WriteWithOffsetInFile) {
 
 TEST_F(FileSystemAccessFileWriterImplTest, WriteWithOffsetPastFile) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(4, "abc", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(4, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -487,7 +501,7 @@ TEST_F(FileSystemAccessFileWriterImplTest, TruncateShrink) {
   uint64_t bytes_written;
   FileSystemAccessStatus result;
 
-  result = WriteSync(0, "1234567890", &bytes_written);
+  result = WriteSync(0, "1234567890", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 10u);
 
@@ -504,7 +518,7 @@ TEST_F(FileSystemAccessFileWriterImplTest, TruncateGrow) {
   uint64_t bytes_written;
   FileSystemAccessStatus result;
 
-  result = WriteSync(0, "abc", &bytes_written);
+  result = WriteSync(0, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -519,7 +533,7 @@ TEST_F(FileSystemAccessFileWriterImplTest, TruncateGrow) {
 
 TEST_F(FileSystemAccessFileWriterImplTest, WriterDestroyedAfterClose) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -533,7 +547,7 @@ TEST_F(FileSystemAccessFileWriterImplTest, WriterDestroyedAfterClose) {
 
 TEST_F(FileSystemAccessFileWriterImplTest, WriterDestroyedAfterAbort) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -560,7 +574,8 @@ class FileSystemAccessSandboxedFileWriterImplTest
 TEST_F(FileSystemAccessSandboxedFileWriterImplTest, SkipQuarantine) {
   std::string test_data("abcdefghijklmnopqrstuvwxyz");
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, test_data, &bytes_written);
+  FileSystemAccessStatus result =
+      WriteSync(0, test_data, &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, test_data.size());
 
@@ -573,28 +588,55 @@ TEST_F(FileSystemAccessSandboxedFileWriterImplTest, SkipQuarantine) {
 }
 
 TEST_F(FileSystemAccessSandboxedFileWriterImplTest, QuotaError) {
+  ASSERT_EQ(base::File::FILE_OK,
+            storage::AsyncFileTestHelper::CreateFileWithData(
+                file_system_context_.get(), test_file_url_, "original"));
   ASSERT_TRUE(quota_manager_);
   quota_manager_->SetQuota(kTestStorageKey, /*quota=*/1);
 
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written);
-  LOG(ERROR) << "after WriteSync";
-  // TODO(crbug.com/40266589): Refactor WriteSync to return a
-  // base::expected<uint64_t, FileSystemAccessErrorPtr>. For now, it seems safe
-  // to assume that this file error is a quota error.
-  EXPECT_EQ(result, FileSystemAccessStatus::kFileError);
+  auto result = WriteSync(0, "abc", &bytes_written);
+  ASSERT_EQ(result->status, FileSystemAccessStatus::kFileError);
+  EXPECT_EQ(result->file_error, base::File::FILE_ERROR_NO_SPACE);
   EXPECT_EQ(bytes_written, 0u);
-
-  // In practice, the renderer should disconnect the mojo pipe to the writer on
-  // receiving the quota error from the write call above. For the purpose of
-  // this test, we'll confirm that the above write never made it to the swap
-  // file, then abort.
   EXPECT_EQ("", ReadFile(test_swap_url_));
 
-  result = CloseSync();
-  EXPECT_EQ(result, FileSystemAccessStatus::kOk);
-  EXPECT_EQ("", ReadFile(test_file_url_));
-  EXPECT_TRUE(handle_.WasInvalidated());
+  // The renderer disconnects the writer on a write error. Closing instead
+  // would commit the swap file, overwriting the original file's contents.
+  remote_.reset();
+  ASSERT_TRUE(base::test::RunUntil([&] { return handle_.WasInvalidated(); }));
+
+  EXPECT_EQ("original", ReadFile(test_file_url_));
+  EXPECT_FALSE(storage::AsyncFileTestHelper::FileExists(
+      file_system_context_.get(), test_swap_url_,
+      storage::AsyncFileTestHelper::kDontCheckSize));
+}
+
+TEST_F(FileSystemAccessSandboxedFileWriterImplTest,
+       QuotaErrorAfterPartialWrite) {
+  ASSERT_EQ(base::File::FILE_OK,
+            storage::AsyncFileTestHelper::CreateFileWithData(
+                file_system_context_.get(), test_file_url_, "original"));
+
+  // Include the existing files' usage so that exactly two bytes remain.
+  base::test::TestFuture<blink::mojom::QuotaStatusCode, int64_t, int64_t>
+      quota_future;
+  quota_manager_->GetUsageAndQuota(kTestStorageKey, quota_future.GetCallback());
+  ASSERT_EQ(quota_future.Get<0>(), blink::mojom::QuotaStatusCode::kOk);
+  quota_manager_->SetQuota(kTestStorageKey, quota_future.Get<1>() + 2);
+
+  uint64_t bytes_written;
+  auto result = WriteSync(0, "abc", &bytes_written);
+  ASSERT_EQ(result->status, FileSystemAccessStatus::kFileError);
+  EXPECT_EQ(result->file_error, base::File::FILE_ERROR_NO_SPACE);
+  EXPECT_EQ(bytes_written, 2u);
+  EXPECT_EQ("ab", ReadFile(test_swap_url_));
+  EXPECT_EQ("original", ReadFile(test_file_url_));
+
+  remote_.reset();
+  ASSERT_TRUE(base::test::RunUntil([&] { return handle_.WasInvalidated(); }));
+
+  EXPECT_EQ("original", ReadFile(test_file_url_));
   EXPECT_FALSE(storage::AsyncFileTestHelper::FileExists(
       file_system_context_.get(), test_swap_url_,
       storage::AsyncFileTestHelper::kDontCheckSize));
@@ -626,7 +668,7 @@ class FileSystemAccessFileWriterAfterWriteChecksTest
 
 TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest, Allow) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -646,6 +688,8 @@ TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest, Allow) {
               Field(&FileSystemAccessWriteItem::sha256_hash, Eq(expected_hash)),
               Field(&FileSystemAccessWriteItem::size, Eq(3)),
               Field(&FileSystemAccessWriteItem::frame_url, Eq(kTestURL)),
+              Field(&FileSystemAccessWriteItem::initiating_frame_id,
+                    Eq(kFrameId)),
               Field(&FileSystemAccessWriteItem::has_user_gesture, Eq(false))),
           kFrameId, _))
       .WillOnce(base::test::RunOnceCallback<2>(
@@ -665,7 +709,7 @@ TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest, Allow) {
 
 TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest, Block) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -687,7 +731,7 @@ TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest, Block) {
 TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest,
        HandleCloseDuringCheckOK) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -729,7 +773,7 @@ TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest,
 TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest,
        HandleCloseDuringCheckNotOK) {
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "abc", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -792,7 +836,7 @@ TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest,
   ASSERT_TRUE(handle_);
 
   uint64_t bytes_written;
-  FileSystemAccessStatus result = WriteSync(0, "foo", &bytes_written);
+  FileSystemAccessStatus result = WriteSync(0, "foo", &bytes_written)->status;
   EXPECT_EQ(result, FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, 3u);
 
@@ -834,6 +878,66 @@ TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest,
 
   // Destination file should also have been quarantined.
   EXPECT_TRUE(std::ranges::contains(quarantine_.paths, test_file_url_.path()));
+}
+
+TEST_F(FileSystemAccessFileWriterAfterWriteChecksTest,
+       CloseWaitsForPendingWrite) {
+  mojo::ScopedDataPipeProducerHandle producer_handle;
+  mojo::ScopedDataPipeConsumerHandle consumer_handle;
+  EXPECT_EQ(mojo::CreateDataPipe(nullptr, producer_handle, consumer_handle),
+            MOJO_RESULT_OK);
+
+  std::string expected_hash;
+  EXPECT_TRUE(base::HexStringToString(
+      "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+      &expected_hash));
+
+  EXPECT_CALL(
+      permission_context_,
+      PerformAfterWriteChecks_(
+          AllOf(
+              Field(&FileSystemAccessWriteItem::target_file_path,
+                    Eq(test_file_url_.path())),
+              Field(&FileSystemAccessWriteItem::full_path,
+                    Eq(test_swap_url_.path())),
+              Field(&FileSystemAccessWriteItem::sha256_hash, Eq(expected_hash)),
+              Field(&FileSystemAccessWriteItem::size, Eq(3)),
+              Field(&FileSystemAccessWriteItem::frame_url, Eq(kTestURL)),
+              Field(&FileSystemAccessWriteItem::initiating_frame_id,
+                    Eq(kFrameId)),
+              Field(&FileSystemAccessWriteItem::has_user_gesture, Eq(false))),
+          kFrameId, _))
+      .WillOnce(base::test::RunOnceCallback<2>(
+          FileSystemAccessPermissionContext::AfterWriteCheckResult::kAllow));
+  EXPECT_CALL(permission_context_, NotifyEntryModified(_, _)).Times(1);
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr, uint64_t>
+      write_future;
+  handle_->Write(0, std::move(consumer_handle), write_future.GetCallback());
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr> close_future;
+  handle_->Close(close_future.GetCallback());
+
+  // Ensure that Close defers after-write checks and swap file replacement
+  // until all pending write operations have completed.
+  task_environment_.FastForwardBy(base::Seconds(1));
+  EXPECT_FALSE(write_future.IsReady());
+  EXPECT_FALSE(close_future.IsReady());
+
+  EXPECT_EQ(producer_handle->WriteAllData(base::byte_span_from_cstring("abc")),
+            MOJO_RESULT_OK);
+  producer_handle.reset();
+
+  EXPECT_EQ(write_future.Get<0>()->status, FileSystemAccessStatus::kOk);
+  EXPECT_EQ(write_future.Get<1>(), 3u);
+  EXPECT_EQ(close_future.Get()->status, FileSystemAccessStatus::kOk);
+
+  EXPECT_FALSE(storage::AsyncFileTestHelper::FileExists(
+      file_system_context_.get(), test_swap_url_,
+      storage::AsyncFileTestHelper::kDontCheckSize));
+  EXPECT_TRUE(storage::AsyncFileTestHelper::FileExists(
+      file_system_context_.get(), test_file_url_, 3));
+  EXPECT_EQ(ReadFile(test_file_url_), "abc");
 }
 
 struct WriteModeTestParams {
@@ -893,12 +997,12 @@ class FileSystemAccessFileWriterImplPermissionTest
         RequestPermission_(
             kFrameId,
             FileSystemAccessPermissionGrant::UserActivationState::kRequired, _))
-        .WillOnce(
-            testing::DoAll(testing::InvokeWithoutArgs([&grant, new_status]() {
-                             EXPECT_CALL(grant, GetStatus())
-                                 .WillRepeatedly(testing::Return(new_status));
-                           }),
-                           base::test::RunOnceCallback<2>(outcome)));
+        .WillOnce(testing::DoAll(
+            [&grant, new_status]() {
+              EXPECT_CALL(grant, GetStatus())
+                  .WillRepeatedly(testing::Return(new_status));
+            },
+            base::test::RunOnceCallback<2>(outcome)));
   }
 
   scoped_refptr<testing::StrictMock<MockFileSystemAccessPermissionGrant>>
@@ -927,7 +1031,7 @@ TEST_P(FileSystemAccessFileWriterImplPermissionTest,
 
   uint64_t bytes_written;
   std::string test_data("foo");
-  EXPECT_EQ(WriteStreamSync(0, CreateStream(test_data), &bytes_written),
+  EXPECT_EQ(WriteStreamSync(0, CreateStream(test_data), &bytes_written)->status,
             FileSystemAccessStatus::kOk);
   EXPECT_EQ(bytes_written, test_data.size());
 }

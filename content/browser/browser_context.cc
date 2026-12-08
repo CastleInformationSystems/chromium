@@ -18,6 +18,7 @@
 #include "base/base64.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/lazy_instance.h"
@@ -35,20 +36,20 @@
 #include "content/browser/browser_context_impl.h"
 #include "content/browser/browsing_data/browsing_data_remover_impl.h"
 #include "content/browser/child_process_host_impl.h"
-#include "content/browser/child_process_security_policy_impl.h"
-#include "content/browser/in_memory_federated_permission_context.h"
 #include "content/browser/preloading/prefetch/prefetch_request.h"
 #include "content/browser/preloading/prefetch/prefetch_service.h"
 #include "content/browser/preloading/prefetch/prefetch_type.h"
 #include "content/browser/push_messaging/push_messaging_router.h"
 #include "content/browser/site_info.h"
 #include "content/browser/storage_partition_impl_map.h"
+#include "content/browser/webid/in_memory_federated_permission_context.h"
 #include "content/public/browser/blob_handle.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/pre_prefetch_handle.h"
 #include "content/public/browser/prefetch_service_delegate.h"
 #include "content/public/browser/preloading_trigger_type.h"
 #include "content/public/browser/render_process_host.h"
@@ -82,7 +83,7 @@ using perfetto::protos::pbzero::ChromeTrackEvent;
 
 base::WeakPtr<storage::BlobStorageContext> BlobStorageContextGetterForBrowser(
     scoped_refptr<ChromeBlobStorageContext> blob_context) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M159);
   return blob_context->context()->AsWeakPtr();
 }
 
@@ -109,6 +110,8 @@ BrowserContext::~BrowserContext() {
 }
 
 DownloadManager* BrowserContext::GetDownloadManager() {
+  // TODO(crbug.com/584097080): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   return impl()->GetDownloadManager();
 }
@@ -122,7 +125,7 @@ BrowsingDataRemover* BrowserContext::GetBrowsingDataRemover() {
 }
 
 PermissionController* BrowserContext::GetPermissionController() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   return impl()->GetPermissionController();
 }
 
@@ -130,7 +133,8 @@ StoragePartition* BrowserContext::GetStoragePartition(
     SiteInstance* site_instance,
     bool can_create) {
   if (site_instance)
-    DCHECK_EQ(this, site_instance->GetBrowserContext());
+    CHECK_EQ(this, site_instance->GetBrowserContext(),
+             base::NotFatalUntil::M159);
 
   auto partition_config =
       site_instance
@@ -193,6 +197,11 @@ StoragePartition* BrowserContext::GetDefaultStoragePartition() {
   return GetStoragePartition(StoragePartitionConfig::CreateDefault(this));
 }
 
+scoped_refptr<network::SharedURLLoaderFactory>
+BrowserContext::GetURLLoaderFactory() {
+  return GetDefaultStoragePartition()->GetURLLoaderFactoryForBrowserProcess();
+}
+
 std::unique_ptr<content::PrefetchHandle>
 BrowserContext::StartBrowserPrefetchRequest(
     const GURL& url,
@@ -200,20 +209,30 @@ BrowserContext::StartBrowserPrefetchRequest(
     bool javascript_enabled,
     std::optional<net::HttpNoVarySearchData> no_vary_search_hint,
     std::optional<PrefetchPriority> priority,
+    scoped_refptr<PreloadPipelineInfo> preload_pipeline_info,
     const net::HttpRequestHeaders& additional_headers,
     std::unique_ptr<PrefetchRequestStatusListener> request_status_listener,
     base::TimeDelta ttl,
     bool should_append_variations_header,
     bool should_disable_block_until_head_timeout,
     bool should_bypass_http_cache) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   TRACE_EVENT0("loading", "BrowserContext::StartBrowserPrefetchRequest");
 
   PrefetchService* prefetch_service =
       BrowserContextImpl::From(this)->GetPrefetchService();
   if (!prefetch_service) {
     if (request_status_listener) {
-      request_status_listener->OnPrefetchStartFailedGeneric();
+      if (base::FeatureList::IsEnabled(
+              features::kPrefetchRequestStatusListenerAsync)) {
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(
+                &PrefetchRequestStatusListener::OnPrefetchStartFailedGeneric,
+                std::move(request_status_listener)));
+      } else {
+        request_status_listener->OnPrefetchStartFailedGeneric();
+      }
     }
     return nullptr;
   }
@@ -224,11 +243,30 @@ BrowserContext::StartBrowserPrefetchRequest(
       this, url, prefetch_type, embedder_histogram_suffix,
       blink::mojom::Referrer(), javascript_enabled,
       /*referring_origin=*/std::nullopt, std::move(no_vary_search_hint),
-      std::move(priority),
+      std::move(priority), std::move(preload_pipeline_info),
       /*attempt=*/nullptr, additional_headers,
       std::move(request_status_listener), ttl, should_append_variations_header,
       should_disable_block_until_head_timeout, should_bypass_http_cache);
   return prefetch_service->AddPrefetchRequestWithHandle(std::move(request));
+}
+
+std::unique_ptr<content::PrefetchHandle>
+BrowserContext::StartPrefetchFromPrePrefetch(
+    std::unique_ptr<content::PrePrefetchHandle> pre_prefetch_handle) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  TRACE_EVENT0("loading", "BrowserContext::StartPrefetchFromPrePrefetch");
+
+  PrefetchService* prefetch_service =
+      BrowserContextImpl::From(this)->GetPrefetchService();
+  if (!prefetch_service) {
+    // TODO(crbug.com/452406598): Call `PrefetchRequestStatusListener`'s
+    // `OnPrefetchStartFailedGeneric()`, like `StartBrowserPrefetchRequest()`
+    // does.
+    return nullptr;
+  }
+
+  return prefetch_service->AddPrefetchRequestFromPrePrefetch(
+      std::move(pre_prefetch_handle));
 }
 
 void BrowserContext::UpdatePrefetchServiceDelegateAcceptLanguageHeader(
@@ -256,7 +294,7 @@ bool BrowserContext::IsPrefetchDuplicate(
 void BrowserContext::CreateMemoryBackedBlob(base::span<const uint8_t> data,
                                             const std::string& content_type,
                                             BlobCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   ChromeBlobStorageContext* blob_context =
       ChromeBlobStorageContext::GetFor(this);
@@ -268,7 +306,7 @@ void BrowserContext::CreateMemoryBackedBlob(base::span<const uint8_t> data,
 }
 
 BrowserContext::BlobContextGetter BrowserContext::GetBlobStorageContext() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   scoped_refptr<ChromeBlobStorageContext> chrome_blob_context =
       ChromeBlobStorageContext::GetFor(this);
   return base::BindRepeating(&BlobStorageContextGetterForBrowser,
@@ -277,7 +315,7 @@ BrowserContext::BlobContextGetter BrowserContext::GetBlobStorageContext() {
 
 mojo::PendingRemote<blink::mojom::Blob> BrowserContext::GetBlobRemote(
     const std::string& uuid) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   return ChromeBlobStorageContext::GetBlobRemote(this, uuid);
 }
 
@@ -288,7 +326,7 @@ void BrowserContext::DeliverPushMessage(
     std::optional<std::string> payload,
     bool record_network_requests,
     base::OnceCallback<void(blink::mojom::PushEventStatus)> callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   PushMessagingRouter::DeliverMessage(
       this, origin, service_worker_registration_id, message_id,
       std::move(payload), record_network_requests, std::move(callback));
@@ -300,7 +338,7 @@ void BrowserContext::FirePushSubscriptionChangeEvent(
     blink::mojom::PushSubscriptionPtr new_subscription,
     blink::mojom::PushSubscriptionPtr old_subscription,
     base::OnceCallback<void(blink::mojom::PushEventStatus)> callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   PushMessagingRouter::FireSubscriptionChangeEvent(
       this, origin, service_worker_registration_id, std::move(new_subscription),
       std::move(old_subscription), std::move(callback));
@@ -343,8 +381,8 @@ void BrowserContext::SetDownloadManagerForTesting(
 
 void BrowserContext::SetPermissionControllerForTesting(
     std::unique_ptr<PermissionController> permission_controller) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(permission_controller);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  CHECK(permission_controller, base::NotFatalUntil::M159);
   impl()->SetPermissionControllerForTesting(  // IN-TEST
       std::move(permission_controller));
 }
@@ -363,6 +401,10 @@ bool BrowserContext::ShutdownStarted() {
 
 const std::string& BrowserContext::UniqueId() const {
   return impl()->UniqueId();
+}
+
+const base::UnguessableToken& BrowserContext::UniqueToken() const {
+  return impl()->UniqueToken();
 }
 
 media::VideoDecodePerfHistory* BrowserContext::GetVideoDecodePerfHistory() {
@@ -387,6 +429,15 @@ base::WeakPtr<BrowserContext> BrowserContext::GetWeakPtr() {
   return weak_factory_.GetWeakPtr();
 }
 
+void BrowserContext::SetSitesForEmbedderShard(
+    const base::flat_set<net::SchemefulSite>& sites) {
+  impl()->SetSitesForEmbedderShard(sites);
+}
+
+bool BrowserContext::CanSetSitesForEmbedderShard() const {
+  return impl()->CanSetSitesForEmbedderShard();
+}
+
 //////////////////////////////////////////////////////////////////////////////
 // The //content embedder can override the methods below to change or extend
 // how the //content layer interacts with a BrowserContext.  The code below
@@ -409,13 +460,17 @@ bool BrowserContext::CanUseDiskWhenOffTheRecord() {
   return false;
 }
 
+bool BrowserContext::ShouldClearSessionStorageOnStartup() {
+  return false;
+}
+
 variations::VariationsClient* BrowserContext::GetVariationsClient() {
   return nullptr;
 }
 
 std::unique_ptr<media::VideoDecodePerfHistory>
 BrowserContext::CreateVideoDecodePerfHistory() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   const char kUseInMemoryDBParamName[] = "db_in_memory";
   const bool kUseInMemoryDBDefault = false;
@@ -450,10 +505,6 @@ BrowserContext::GetFederatedIdentityAutoReauthnPermissionContext() {
 FederatedIdentityPermissionContextDelegate*
 BrowserContext::GetFederatedIdentityPermissionContext() {
   return impl()->GetFederatedPermissionContext();
-}
-
-KAnonymityServiceDelegate* BrowserContext::GetKAnonymityServiceDelegate() {
-  return nullptr;
 }
 
 OriginTrialsControllerDelegate*

@@ -40,14 +40,23 @@
 
 namespace blink {
 
+PendingAnimations::PendingAnimations(Document& document)
+    : timer_(document.GetTaskRunner(TaskType::kInternalDefault),
+             this,
+             &PendingAnimations::TimerFired),
+      compositor_group_(1),
+      inside_timer_fired_(false) {}
+
 void PendingAnimations::Add(Animation* animation) {
   DCHECK(animation);
   DCHECK_EQ(pending_.Find(animation), kNotFound);
   pending_.push_back(animation);
 
   Document* document = animation->GetDocument();
-  if (document->View())
-    document->View()->ScheduleAnimation();
+  if (document->View()) {
+    document->View()->ScheduleAnimation(
+        cc::BeginMainFrameReason::kCSSAnimation);
+  }
 
   bool visible = document->GetPage() && document->GetPage()->IsPageVisible();
   if (!visible && !timer_.IsActive()) {
@@ -238,8 +247,7 @@ int PendingAnimations::NextCompositorGroup() {
     // Wrap around, skipping reserved groups.
     ++compositor_group_;
   } while (compositor_group_ == kCompositorGroupAutoAssign ||
-           compositor_group_ == kCompositorGroupHasStartTime ||
-           compositor_group_ == kCompositorGroupTriggered);
+           compositor_group_ == kCompositorGroupHasStartTime);
 
   return compositor_group_;
 }

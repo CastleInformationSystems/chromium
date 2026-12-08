@@ -5,11 +5,16 @@
 group("public") {
   public_deps = [
     ":animation",
+    ":attachment_options",
+    ":attachment_selection",
+    ":composebox_mode",
     ":constants",
+    ":entrypoint",
     ":features",
+    ":focus_params",
+    ":input_item_source",
     ":input_plate_controls",
     ":input_plate_position",
-    ":model_options",
     ":theme",
   ]
 }
@@ -19,7 +24,11 @@ source_set("features") {
     "features.h",
     "features.mm",
   ]
-  deps = [ "//base" ]
+  deps = [
+    "//base",
+    "//components/omnibox/common",
+    "//ui/base",
+  ]
 }
 
 source_set("theme") {
@@ -56,7 +65,51 @@ source_set("input_plate_controls") {
   deps = [ "//base" ]
 }
 
-source_set("model_options") {
-  sources = [ "composebox_model_option.h" ]
+source_set("attachment_options") {
+  sources = [ "composebox_attachment_option.h" ]
   deps = [ "//base" ]
+}
+
+source_set("input_item_source") {
+  sources = [ "composebox_input_item_source.h" ]
+  deps = [ "//base" ]
+}
+
+source_set("entrypoint") {
+  sources = [ "composebox_entrypoint.h" ]
+  deps = [ "//base" ]
+}
+
+source_set("attachment_selection") {
+  sources = [
+    "composebox_attachment_selection.h",
+    "composebox_attachment_selection.mm",
+  ]
+  public_deps = [ "//ios/web/public" ]
+  deps = [ "//base" ]
+}
+
+source_set("composebox_mode") {
+  sources = [ "composebox_mode.h" ]
+  deps = [ "//base" ]
+}
+
+source_set("focus_params") {
+  sources = [
+    "composebox_focus_params.h",
+    "composebox_focus_params.mm",
+  ]
+  public_deps = [
+    ":attachment_selection",
+    ":composebox_mode",
+    ":entrypoint",
+    "//ios/chrome/browser/composebox/shared/coordinator",
+    "//ios/chrome/browser/composebox/shared/metrics",
+    "//ios/web/public",
+    "//third_party/omnibox_proto",
+  ]
+  deps = [
+    "//base",
+    "//components/contextual_search:public",
+  ]
 }

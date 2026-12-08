@@ -9,6 +9,7 @@
 #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
 #include "third_party/blink/renderer/core/dom/dom_token_list.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/page/scrolling/sticky_position_scrolling_constraints.h"
@@ -16,6 +17,7 @@
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 
 namespace blink {
 
@@ -137,72 +139,6 @@ TEST_P(LayoutBoxModelObjectTest, LocalCaretRectForEmptyElementVertical) {
   }
 }
 
-TEST_P(LayoutBoxModelObjectTest, BorderAndPaddingLogicalLeftRight) {
-  SetBodyInnerHTML(R"HTML(
-    <style>
-    .target {
-      border-color: red;
-      border-style: solid;
-      border-width: 2px 4px 11px 13px;
-      padding: 1px 3px 5px 7px;
-      block-size: 40px;
-      inline-size: 33px;
-    }
-    #target-htb {
-      writing-mode: horizontal-tb;
-    }
-    #target-vrl {
-      writing-mode: vertical-rl;
-    }
-    #target-vlr {
-      writing-mode: vertical-lr;
-    }
-    #target-srl {
-      writing-mode: sideways-rl;
-    }
-    #target-slr {
-      writing-mode: sideways-lr;
-    }
-    </style>
-    <div id='target-htb' class="target"></div>
-    <div id='target-vrl' class="target"></div>
-    <div id='target-vlr' class="target"></div>
-    <div id='target-srl' class="target"></div>
-    <div id='target-slr' class="target"></div>
-  })HTML");
-
-  constexpr LayoutUnit kTop = LayoutUnit(2 + 1);
-  constexpr LayoutUnit kRight = LayoutUnit(4 + 3);
-  constexpr LayoutUnit kBottom = LayoutUnit(11 + 5);
-  constexpr LayoutUnit kLeft = LayoutUnit(13 + 7);
-
-  {
-    auto* target = GetLayoutBoxByElementId("target-htb");
-    EXPECT_EQ(kLeft, target->BorderAndPaddingInlineStart());
-    EXPECT_EQ(kRight, target->BorderAndPaddingInlineEnd());
-  }
-  {
-    auto* target = GetLayoutBoxByElementId("target-vrl");
-    EXPECT_EQ(kTop, target->BorderAndPaddingInlineStart());
-    EXPECT_EQ(kBottom, target->BorderAndPaddingInlineEnd());
-  }
-  {
-    auto* target = GetLayoutBoxByElementId("target-vlr");
-    EXPECT_EQ(kTop, target->BorderAndPaddingInlineStart());
-    EXPECT_EQ(kBottom, target->BorderAndPaddingInlineEnd());
-  }
-  {
-    auto* target = GetLayoutBoxByElementId("target-srl");
-    EXPECT_EQ(kTop, target->BorderAndPaddingInlineStart());
-    EXPECT_EQ(kBottom, target->BorderAndPaddingInlineEnd());
-  }
-  {
-    auto* target = GetLayoutBoxByElementId("target-slr");
-    EXPECT_EQ(kBottom, target->BorderAndPaddingInlineStart());
-    EXPECT_EQ(kTop, target->BorderAndPaddingInlineEnd());
-  }
-}
-
 // Verifies that the sticky constraints are correctly computed.
 TEST_P(LayoutBoxModelObjectTest, StickyPositionConstraints) {
   SetBodyInnerHTML(R"HTML(
@@ -219,28 +155,28 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionConstraints) {
   auto* scroller = GetLayoutBoxModelObjectByElementId("scroller");
   PaintLayerScrollableArea* scrollable_area = scroller->GetScrollableArea();
   scrollable_area->ScrollToAbsolutePositionForTest(
-      gfx::PointF(scrollable_area->ScrollOffsetInt().x(), 50));
+      gfx::PointF(scrollable_area->PixelSnappedScrollOffset().x(), 50));
   ASSERT_EQ(50.0, scrollable_area->ScrollPosition().y());
   auto* sticky = GetLayoutBoxModelObjectByElementId("sticky");
   ASSERT_EQ(scroller->Layer(),
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
   ASSERT_EQ(0.f, constraints.TopInset()->ToFloat());
 
   // The coordinates of the constraint rects should all be with respect to the
   // unscrolled scroller.
-  ASSERT_EQ(gfx::Rect(15, 115, 170, 370),
+  EXPECT_EQ(gfx::Rect(0, 115, 0, 370),
             ToEnclosingRect(
                 constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(15, 115, 100, 100),
+  EXPECT_EQ(
+      gfx::Rect(0, 115, 0, 100),
       ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
 
   // The sticky constraining rect also doesn't include the border offset.
-  ASSERT_EQ(gfx::Rect(0, 0, 400, 100),
+  EXPECT_EQ(gfx::Rect(0, 0, 0, 100),
             ToEnclosingRect(constraints.ConstrainingRect()));
 }
 
@@ -261,27 +197,27 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionVerticalRLConstraints) {
   auto* scroller = GetLayoutBoxModelObjectByElementId("scroller");
   PaintLayerScrollableArea* scrollable_area = scroller->GetScrollableArea();
   scrollable_area->ScrollToAbsolutePositionForTest(
-      gfx::PointF(scrollable_area->ScrollOffsetInt().x(), 50));
+      gfx::PointF(scrollable_area->PixelSnappedScrollOffset().x(), 50));
   ASSERT_EQ(50.0, scrollable_area->ScrollPosition().y());
   auto* sticky = GetLayoutBoxModelObjectByElementId("sticky");
   ASSERT_EQ(scroller->Layer(),
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
 
   // The coordinates of the constraint rects should all be with respect to the
   // unscrolled scroller.
-  ASSERT_EQ(gfx::Rect(215, 115, 170, 370),
+  EXPECT_EQ(gfx::Rect(0, 115, 0, 370),
             ToEnclosingRect(
                 constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(285, 115, 100, 100),
+  EXPECT_EQ(
+      gfx::Rect(0, 115, 0, 100),
       ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
 
   // The sticky constraining rect also doesn't include the border offset.
-  ASSERT_EQ(gfx::Rect(0, 0, 400, 100),
+  EXPECT_EQ(gfx::Rect(0, 0, 0, 100),
             ToEnclosingRect(constraints.ConstrainingRect()));
 }
 
@@ -309,7 +245,7 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionInlineConstraints) {
   auto* scroller = GetLayoutBoxModelObjectByElementId("scroller");
   PaintLayerScrollableArea* scrollable_area = scroller->GetScrollableArea();
   scrollable_area->ScrollToAbsolutePositionForTest(
-      gfx::PointF(scrollable_area->ScrollOffsetInt().x(), 50));
+      gfx::PointF(scrollable_area->PixelSnappedScrollOffset().x(), 50));
   EXPECT_EQ(50.f, scrollable_area->ScrollPosition().y());
   auto* sticky = GetLayoutBoxModelObjectByElementId("sticky");
 
@@ -318,19 +254,19 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionInlineConstraints) {
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
   EXPECT_EQ(10.f, constraints.TopInset()->ToFloat());
 
   // The coordinates of the constraint rects should all be with respect to the
   // unscrolled scroller.
-  ASSERT_EQ(gfx::Rect(0, 100, 200, 400),
+  EXPECT_EQ(gfx::Rect(0, 100, 0, 400),
             ToEnclosingRect(
                 constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(0, 100, 10, 10),
+  EXPECT_EQ(
+      gfx::Rect(0, 100, 0, 10),
       ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
-  ASSERT_EQ(gfx::Rect(0, 0, 100, 100),
+  EXPECT_EQ(gfx::Rect(0, 0, 0, 100),
             ToEnclosingRect(constraints.ConstrainingRect()));
 }
 
@@ -374,19 +310,19 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionVerticalRLInlineConstraints) {
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
   EXPECT_EQ(10.f, constraints.TopInset()->ToFloat());
 
   // The coordinates of the constraint rects should all be with respect to the
   // unscrolled scroller, and not corrected for scroll origin.
-  ASSERT_EQ(gfx::Rect(-100, 100, 200, 400),
+  EXPECT_EQ(gfx::Rect(0, 100, 0, 400),
             ToEnclosingRect(
                 constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(90, 100, 10, 10),
+  EXPECT_EQ(
+      gfx::Rect(0, 100, 0, 10),
       ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
-  ASSERT_EQ(gfx::Rect(-2100, 0, 100, 100),
+  EXPECT_EQ(gfx::Rect(0, 0, 0, 100),
             ToEnclosingRect(constraints.ConstrainingRect()));
 }
 
@@ -407,24 +343,24 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionTransforms) {
   auto* scroller = GetLayoutBoxModelObjectByElementId("scroller");
   PaintLayerScrollableArea* scrollable_area = scroller->GetScrollableArea();
   scrollable_area->ScrollToAbsolutePositionForTest(
-      gfx::PointF(scrollable_area->ScrollOffsetInt().x(), 50));
+      gfx::PointF(scrollable_area->PixelSnappedScrollOffset().x(), 50));
   ASSERT_EQ(50.0, scrollable_area->ScrollPosition().y());
   auto* sticky = GetLayoutBoxModelObjectByElementId("sticky");
   ASSERT_EQ(scroller->Layer(),
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
   ASSERT_EQ(0.f, constraints.TopInset()->ToFloat());
 
   // The coordinates of the constraint rects should all be with respect to the
   // unscrolled scroller.
-  ASSERT_EQ(gfx::Rect(15, 115, 170, 370),
+  EXPECT_EQ(gfx::Rect(0, 115, 0, 370),
             ToEnclosingRect(
                 constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(15, 115, 100, 100),
+  EXPECT_EQ(
+      gfx::Rect(0, 115, 0, 100),
       ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
 }
 
@@ -451,22 +387,22 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionPercentageStyles) {
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
   ASSERT_EQ(0.f, constraints.TopInset()->ToFloat());
 
-  if (RuntimeEnabledFeatures::LayoutIgnoreMarginsForStickyEnabled()) {
-    ASSERT_EQ(gfx::Rect(25, 125, 200, 350),
-              ToEnclosingRect(
-                  constraints.ScrollContainerRelativeContainingBlockRect()));
-  } else {
-    ASSERT_EQ(gfx::Rect(25, 145, 200, 330),
-              ToEnclosingRect(
-                  constraints.ScrollContainerRelativeContainingBlockRect()));
-  }
-  ASSERT_EQ(
-      gfx::Rect(25, 145, 100, 100),
-      ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
+    if (RuntimeEnabledFeatures::LayoutIgnoreMarginsForStickyEnabled()) {
+      ASSERT_EQ(gfx::Rect(0, 125, 0, 350),
+                ToEnclosingRect(
+                    constraints.ScrollContainerRelativeContainingBlockRect()));
+    } else {
+      ASSERT_EQ(gfx::Rect(0, 145, 0, 330),
+                ToEnclosingRect(
+                    constraints.ScrollContainerRelativeContainingBlockRect()));
+    }
+    EXPECT_EQ(
+        gfx::Rect(0, 145, 0, 100),
+        ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
 }
 
 // Verifies that the sticky constraints are correct when the sticky position
@@ -491,14 +427,78 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionContainerIsScroller) {
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
-  ASSERT_EQ(gfx::Rect(0, 0, 400, 1100),
+  EXPECT_EQ(gfx::Rect(0, 0, 0, 1100),
             ToEnclosingRect(
                 constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(0, 0, 100, 100),
+  EXPECT_EQ(
+      gfx::Rect(0, 0, 0, 100),
       ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
+}
+
+TEST_P(LayoutBoxModelObjectTest, SingleAxisScrollerPositionStickyUseCount) {
+  ScopedSingleAxisScrollContainersForTest scoped_feature(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='overflow: clip'>
+      <div style='position: sticky; top: 0'></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(GetDocument().IsUseCounted(
+      WebFeature::kSingleAxisScrollerPositionSticky));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerPositionSticky);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='overflow-x: clip; overflow-y: auto'>
+      <div style='position: sticky; top: 0'></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(GetDocument().IsUseCounted(
+      WebFeature::kSingleAxisScrollerPositionSticky));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerPositionSticky);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='overflow-x: clip; overflow-y: auto'>
+      <div style='position: sticky; left: 0'></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(GetDocument().IsUseCounted(
+      WebFeature::kSingleAxisScrollerPositionSticky));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerPositionSticky);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='overflow-x: auto; overflow-y: clip'>
+      <div>
+        <div style='position: sticky; top: 0; left: 0'></div>
+      </div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(GetDocument().IsUseCounted(
+      WebFeature::kSingleAxisScrollerPositionSticky));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerPositionSticky);
+}
+
+TEST_P(LayoutBoxModelObjectTest,
+       NoSingleAxisScrollerPositionStickyUseCountWhenDisabled) {
+  ScopedSingleAxisScrollContainersForTest scoped_feature(false);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='overflow-x: clip; overflow-y: auto'>
+      <div style='position: sticky; left: 0'></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(GetDocument().IsUseCounted(
+      WebFeature::kSingleAxisScrollerPositionSticky));
 }
 
 // Verifies that the sticky constraints are correct when the sticky position
@@ -526,15 +526,15 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionAnonymousContainer) {
             sticky->Layer()->ContainingScrollContainerLayer());
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
 
-  ASSERT_EQ(gfx::Rect(15, 115, 170, 370),
-            ToEnclosingRect(
-                constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(15, 165, 100, 100),
-      ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
+    EXPECT_EQ(gfx::Rect(0, 115, 0, 370),
+              ToEnclosingRect(
+                  constraints.ScrollContainerRelativeContainingBlockRect()));
+    EXPECT_EQ(
+        gfx::Rect(0, 165, 0, 100),
+        ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
 }
 
 TEST_P(LayoutBoxModelObjectTest, StickyPositionTableContainers) {
@@ -555,15 +555,15 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionTableContainers) {
   auto* sticky = GetLayoutBoxModelObjectByElementId("sticky");
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
 
-  ASSERT_EQ(gfx::Rect(0, 0, 50, 100),
-            ToEnclosingRect(
-                constraints.ScrollContainerRelativeContainingBlockRect()));
-  ASSERT_EQ(
-      gfx::Rect(0, 50, 50, 50),
-      ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
+    EXPECT_EQ(gfx::Rect(0, 0, 50, 0),
+              ToEnclosingRect(
+                  constraints.ScrollContainerRelativeContainingBlockRect()));
+    EXPECT_EQ(
+        gfx::Rect(0, 0, 50, 0),
+        ToEnclosingRect(constraints.ScrollContainerRelativeStickyBoxRect()));
 }
 
 // Tests that when a non-layer changes size it invalidates the constraints for
@@ -591,7 +591,7 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionConstraintInvalidation) {
   auto* target = GetLayoutBoxModelObjectByElementId("target");
 
   const auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky));
 
   EXPECT_EQ(25.f,
@@ -625,26 +625,26 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionStatusChange) {
   auto* sticky_layer = sticky_box->Layer();
   ASSERT_TRUE(sticky_layer);
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky_box));
-  EXPECT_TRUE(sticky_box->StickyConstraints());
+  EXPECT_TRUE(sticky_box->StickyConstraints().HasAnyConstraint());
 
   // Change top to auto which effectively makes the object no longer sticky
   // constrained and removed from the scrollable area's sticky constraints map.
   sticky->setAttribute(html_names::kStyleAttr, AtomicString("top: auto"));
   GetDocument().View()->UpdateLifecycleToLayoutClean(
       DocumentUpdateReason::kTest);
-  EXPECT_FALSE(sticky_box->StyleRef().HasStickyConstrainedPosition());
+  EXPECT_FALSE(sticky_box->Style().HasStickyConstrainedPosition());
   ASSERT_EQ(sticky_layer, sticky_box->Layer());
   EXPECT_FALSE(HasStickyLayer(scrollable_area, sticky_box));
-  EXPECT_FALSE(sticky_box->StickyConstraints());
+  EXPECT_FALSE(sticky_box->StickyConstraints().HasAnyConstraint());
 
   // Change top back to 0. |sticky| should be back to sticky constrained.
   sticky->setAttribute(html_names::kStyleAttr, g_empty_atom);
   GetDocument().View()->UpdateLifecycleToLayoutClean(
       DocumentUpdateReason::kTest);
-  EXPECT_TRUE(sticky_box->StyleRef().HasStickyConstrainedPosition());
+  EXPECT_TRUE(sticky_box->Style().HasStickyConstrainedPosition());
   ASSERT_EQ(sticky_layer, sticky_box->Layer());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky_box));
-  EXPECT_TRUE(sticky_box->StickyConstraints());
+  EXPECT_TRUE(sticky_box->StickyConstraints().HasAnyConstraint());
 
   // Change position to relative. The sticky layer should be removed from the
   // scrollable area's sticky constraints map.
@@ -654,7 +654,7 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionStatusChange) {
       DocumentUpdateReason::kTest);
   ASSERT_EQ(sticky_layer, sticky_box->Layer());
   EXPECT_FALSE(HasStickyLayer(scrollable_area, sticky_box));
-  EXPECT_FALSE(sticky_box->StickyConstraints());
+  EXPECT_FALSE(sticky_box->StickyConstraints().HasAnyConstraint());
 
   // Change position back to sticky.
   sticky->setAttribute(html_names::kStyleAttr, g_empty_atom);
@@ -662,7 +662,7 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionStatusChange) {
       DocumentUpdateReason::kTest);
   ASSERT_EQ(sticky_layer, sticky_box->Layer());
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky_box));
-  EXPECT_TRUE(sticky_box->StickyConstraints());
+  EXPECT_TRUE(sticky_box->StickyConstraints().HasAnyConstraint());
 
   // Change position to static, which removes the layer. There should be no
   // dangling pointer in the sticky constraints map.
@@ -672,14 +672,14 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionStatusChange) {
       DocumentUpdateReason::kTest);
   ASSERT_FALSE(sticky_box->Layer());
   EXPECT_FALSE(HasStickyLayer(scrollable_area, sticky_box));
-  EXPECT_FALSE(sticky_box->StickyConstraints());
+  EXPECT_FALSE(sticky_box->StickyConstraints().HasAnyConstraint());
 
   // Change position back to sticky.
   sticky->setAttribute(html_names::kStyleAttr, g_empty_atom);
   GetDocument().View()->UpdateLifecycleToLayoutClean(
       DocumentUpdateReason::kTest);
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky_box));
-  EXPECT_TRUE(sticky_box->StickyConstraints());
+  EXPECT_TRUE(sticky_box->StickyConstraints().HasAnyConstraint());
 
   // Remove the layout object. There should be no dangling pointer in the
   // sticky constraints map.
@@ -734,18 +734,18 @@ TEST_P(LayoutBoxModelObjectTest,
       HasStickyLayer(scrollable_area, sticky_outer_div->GetLayoutBox()));
   auto outer_div_constraints =
       sticky_outer_div->GetLayoutObject().StickyConstraints();
-  ASSERT_TRUE(outer_div_constraints);
+  ASSERT_TRUE(outer_div_constraints.HasAnyConstraint());
 
   ASSERT_TRUE(HasStickyLayer(scrollable_area, sticky_outer_inline));
   auto outer_inline_constraints = sticky_outer_inline->StickyConstraints();
-  ASSERT_TRUE(outer_inline_constraints);
+  ASSERT_TRUE(outer_inline_constraints.HasAnyConstraint());
 
   ASSERT_FALSE(HasStickyLayer(scrollable_area, unanchored_sticky));
-  EXPECT_FALSE(unanchored_sticky->StickyConstraints());
+  EXPECT_FALSE(unanchored_sticky->StickyConstraints().HasAnyConstraint());
 
   ASSERT_TRUE(HasStickyLayer(scrollable_area, sticky_inner_inline));
   auto inner_inline_constraints = sticky_inner_inline->StickyConstraints();
-  ASSERT_TRUE(inner_inline_constraints);
+  ASSERT_TRUE(inner_inline_constraints.HasAnyConstraint());
 
   // The outer block element trivially has no sticky-box shifting ancestor.
   EXPECT_FALSE(outer_div_constraints.NearestStickyLayerShiftingStickyBox());
@@ -759,6 +759,81 @@ TEST_P(LayoutBoxModelObjectTest,
   // sticky element.
   EXPECT_EQ(sticky_outer_inline,
             inner_inline_constraints.NearestStickyLayerShiftingStickyBox());
+}
+
+TEST_P(LayoutBoxModelObjectTest, StickyPositionInlineBlockUnderStickyInline) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller { width: 200px; height: 200px; overflow: hidden; }
+      #contents { height: 500px; }
+      #before { height: 100px; }
+      #container { height: 300px; }
+      #outer { display: inline; position: sticky; top: 50px; }
+      #inner {
+        display: inline-block;
+        position: sticky;
+        top: 60px;
+        width: 100px;
+        height: 50px;
+      }
+    </style>
+    <div id="scroller">
+      <div id="contents">
+        <div id="before"></div>
+        <div id="container">
+          <span id="outer"><span id="inner"></span></span>
+        </div>
+      </div>
+    </div>
+  )HTML");
+
+  auto* container = GetLayoutBoxByElementId("container");
+  auto* outer = GetLayoutBoxModelObjectByElementId("outer");
+  auto* inner = GetLayoutBoxByElementId("inner");
+
+  // An inline-block's geometry location container skips its inline ancestors,
+  // but its layout container chain retains them for sticky ancestry.
+  ASSERT_TRUE(outer->IsLayoutInline());
+  ASSERT_TRUE(inner->IsInline());
+  ASSERT_EQ(outer, inner->Container());
+  ASSERT_EQ(container, inner->LocationContainer());
+
+  const auto inner_constraints = inner->StickyConstraints();
+  EXPECT_EQ(outer, inner_constraints.NearestStickyLayerShiftingStickyBox());
+}
+
+TEST_P(LayoutBoxModelObjectTest,
+       StickyPositionFindsNearestStickyInlineForBlockChild) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller { width: 200px; height: 200px; overflow: hidden; }
+      #contents { height: 500px; }
+      #before { height: 100px; }
+      #container { height: 300px; }
+      #farther, #nearer { display: inline; position: sticky; top: 0; }
+      #inner { display: block; position: sticky; top: 0; height: 50px; }
+    </style>
+    <div id="scroller">
+      <div id="contents">
+        <div id="before"></div>
+        <div id="container">
+          <span id="farther">
+            <span id="nearer"><span id="inner"></span></span>
+          </span>
+        </div>
+      </div>
+    </div>
+  )HTML");
+
+  auto* farther = GetLayoutBoxModelObjectByElementId("farther");
+  auto* nearer = GetLayoutBoxModelObjectByElementId("nearer");
+  auto* inner = GetLayoutBoxModelObjectByElementId("inner");
+
+  ASSERT_TRUE(farther->IsLayoutInline());
+  ASSERT_TRUE(nearer->IsLayoutInline());
+  ASSERT_TRUE(inner->Parent()->IsBlockInInline());
+  EXPECT_EQ(nearer,
+            inner->StickyConstraints().NearestStickyLayerShiftingStickyBox());
 }
 
 // Verifies that the correct containing-block shifting ancestor is found when
@@ -794,19 +869,19 @@ TEST_P(LayoutBoxModelObjectTest,
   ASSERT_TRUE(scrollable_area);
   ASSERT_FALSE(HasStickyLayer(scrollable_area, scroller));
   EXPECT_TRUE(HasStickyLayer(GetLayoutView().GetScrollableArea(), scroller));
-  EXPECT_TRUE(scroller->StickyConstraints());
+  EXPECT_TRUE(scroller->StickyConstraints().HasAnyConstraint());
 
   ASSERT_TRUE(HasStickyLayer(scrollable_area, sticky_parent));
   auto parent_constraints = sticky_parent->StickyConstraints();
-  ASSERT_TRUE(parent_constraints);
+  ASSERT_TRUE(parent_constraints.HasAnyConstraint());
 
   ASSERT_TRUE(HasStickyLayer(scrollable_area, sticky_child));
   auto child_constraints = sticky_child->StickyConstraints();
-  ASSERT_TRUE(child_constraints);
+  ASSERT_TRUE(child_constraints.HasAnyConstraint());
 
   ASSERT_TRUE(HasStickyLayer(scrollable_area, sticky_nested_child));
   auto nested_child_constraints = sticky_nested_child->StickyConstraints();
-  ASSERT_TRUE(nested_child_constraints);
+  ASSERT_TRUE(nested_child_constraints.HasAnyConstraint());
 
   // The outer <div> should not detect the scroller as its containing-block
   // shifting ancestor.
@@ -846,11 +921,11 @@ TEST_P(LayoutBoxModelObjectTest,
   ASSERT_TRUE(scrollable_area);
 
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky_parent));
-  EXPECT_TRUE(sticky_parent->StickyConstraints());
+  EXPECT_TRUE(sticky_parent->StickyConstraints().HasAnyConstraint());
 
   ASSERT_TRUE(HasStickyLayer(scrollable_area, sticky_grandchild));
   auto grandchild_constraints = sticky_grandchild->StickyConstraints();
-  ASSERT_TRUE(grandchild_constraints);
+  ASSERT_TRUE(grandchild_constraints.HasAnyConstraint());
 
   // The grandchild sticky should detect the parent as its containing-block
   // shifting ancestor.
@@ -879,14 +954,14 @@ TEST_P(LayoutBoxModelObjectTest,
   PaintLayerScrollableArea* scrollable_area = scroller->GetScrollableArea();
   ASSERT_TRUE(scrollable_area);
   ASSERT_FALSE(HasStickyLayer(scrollable_area, scroller));
-  EXPECT_FALSE(scroller->StickyConstraints());
+  EXPECT_FALSE(scroller->StickyConstraints().HasAnyConstraint());
 
   EXPECT_TRUE(HasStickyLayer(scrollable_area, sticky_outer));
-  EXPECT_TRUE(sticky_outer->StickyConstraints());
+  EXPECT_TRUE(sticky_outer->StickyConstraints().HasAnyConstraint());
 
   ASSERT_TRUE(HasStickyLayer(scrollable_area, sticky_th));
   auto th_constraints = sticky_th->StickyConstraints();
-  ASSERT_TRUE(th_constraints);
+  ASSERT_TRUE(th_constraints.HasAnyConstraint());
 
   // The table cell should detect the outer <div> as its containing-block
   // shifting ancestor.
@@ -1254,12 +1329,12 @@ TEST_P(LayoutBoxModelObjectTest, StickyPositionNestedFixedPos) {
 
   // innerSticky* should not detect the outer one as any sort of ancestor.
   auto inner_constraints_top = inner_sticky_top->StickyConstraints();
-  ASSERT_TRUE(inner_constraints_top);
+  ASSERT_TRUE(inner_constraints_top.HasAnyConstraint());
   EXPECT_FALSE(inner_constraints_top.NearestStickyLayerShiftingStickyBox());
   EXPECT_FALSE(
       inner_constraints_top.NearestStickyLayerShiftingContainingBlock());
   auto inner_constraints_bottom = inner_sticky_bottom->StickyConstraints();
-  ASSERT_TRUE(inner_constraints_bottom);
+  ASSERT_TRUE(inner_constraints_bottom.HasAnyConstraint());
   EXPECT_FALSE(inner_constraints_bottom.NearestStickyLayerShiftingStickyBox());
   EXPECT_FALSE(
       inner_constraints_bottom.NearestStickyLayerShiftingContainingBlock());
@@ -1508,7 +1583,7 @@ TEST_P(LayoutBoxModelObjectTest, UpdateStackingContextForOption) {
   auto* option_layout = option_element->GetLayoutObject();
   ASSERT_TRUE(option_layout);
   EXPECT_TRUE(option_layout->IsStackingContext());
-  EXPECT_TRUE(option_layout->StyleRef().HasCurrentOpacityAnimation());
+  EXPECT_TRUE(option_layout->Style().HasCurrentOpacityAnimation());
 }
 
 TEST_P(LayoutBoxModelObjectTest,
@@ -1520,7 +1595,7 @@ TEST_P(LayoutBoxModelObjectTest,
 
   auto* sticky = GetLayoutBoxByElementId("sticky");
   auto constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_EQ(&GetLayoutView(),
             &constraints.ContainingScrollContainerLayer()->GetLayoutObject());
 
@@ -1528,14 +1603,14 @@ TEST_P(LayoutBoxModelObjectTest,
                                      AtomicString("overflow: hidden"));
   UpdateAllLifecyclePhasesForTest();
   constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_EQ(GetDocument().body()->GetLayoutObject(),
             &constraints.ContainingScrollContainerLayer()->GetLayoutObject());
 
   GetDocument().body()->setAttribute(html_names::kStyleAttr, g_empty_atom);
   UpdateAllLifecyclePhasesForTest();
   constraints = sticky->StickyConstraints();
-  ASSERT_TRUE(constraints);
+  ASSERT_TRUE(constraints.HasAnyConstraint());
   EXPECT_EQ(&GetLayoutView(),
             &constraints.ContainingScrollContainerLayer()->GetLayoutObject());
 }
@@ -1574,18 +1649,18 @@ TEST_P(LayoutBoxModelObjectTest, ChangeStickyStatusUnderContain) {
   )HTML");
 
   auto* target = GetElementById("target");
-  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints());
+  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints().HasAnyConstraint());
 
   target->setAttribute(html_names::kStyleAttr,
                        AtomicString("top: 1px; position: sticky"));
   UpdateAllLifecyclePhasesForTest();
-  EXPECT_TRUE(target->GetLayoutBox()->StickyConstraints());
+  EXPECT_TRUE(target->GetLayoutBox()->StickyConstraints().HasAnyConstraint());
   GetLayoutView().GetScrollableArea()->ScrollToAbsolutePositionForTest(
       gfx::PointF(0, 50));
 
   target->setAttribute(html_names::kStyleAttr, g_empty_atom);
   UpdateAllLifecyclePhasesForTest();
-  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints());
+  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints().HasAnyConstraint());
 
   // This should not crash.
   GetLayoutView().GetScrollableArea()->ScrollToAbsolutePositionForTest(
@@ -1603,18 +1678,18 @@ TEST_P(LayoutBoxModelObjectTest, ChangeStickyStatusKeepLayerUnderContain) {
   )HTML");
 
   auto* target = GetElementById("target");
-  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints());
+  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints().HasAnyConstraint());
 
   target->setAttribute(html_names::kStyleAttr,
                        AtomicString("top: 1px; position: sticky"));
   UpdateAllLifecyclePhasesForTest();
-  EXPECT_TRUE(target->GetLayoutBox()->StickyConstraints());
+  EXPECT_TRUE(target->GetLayoutBox()->StickyConstraints().HasAnyConstraint());
   GetLayoutView().GetScrollableArea()->ScrollToAbsolutePositionForTest(
       gfx::PointF(0, 50));
 
   target->setAttribute(html_names::kStyleAttr, g_empty_atom);
   UpdateAllLifecyclePhasesForTest();
-  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints());
+  EXPECT_FALSE(target->GetLayoutBox()->StickyConstraints().HasAnyConstraint());
 
   // This should not crash.
   GetLayoutView().GetScrollableArea()->ScrollToAbsolutePositionForTest(
@@ -1643,10 +1718,10 @@ TEST_P(LayoutBoxModelObjectTest,
   auto* container = container_element->GetLayoutBoxModelObject();
   auto* child = GetLayoutBoxModelObjectByElementId("child");
 
-  ASSERT_TRUE(body->StickyConstraints());
-  ASSERT_TRUE(container->StickyConstraints());
+  ASSERT_TRUE(body->StickyConstraints().HasAnyConstraint());
+  ASSERT_TRUE(container->StickyConstraints().HasAnyConstraint());
   auto child_constraints = child->StickyConstraints();
-  ASSERT_TRUE(child_constraints);
+  ASSERT_TRUE(child_constraints.HasAnyConstraint());
   EXPECT_EQ(container,
             child_constraints.NearestStickyLayerShiftingContainingBlock());
 
@@ -1658,10 +1733,10 @@ TEST_P(LayoutBoxModelObjectTest,
   GetDocument().View()->UpdateLifecycleToLayoutClean(
       DocumentUpdateReason::kTest);
 
-  ASSERT_TRUE(body->StickyConstraints());
-  ASSERT_FALSE(container->StickyConstraints());
+  ASSERT_TRUE(body->StickyConstraints().HasAnyConstraint());
+  ASSERT_FALSE(container->StickyConstraints().HasAnyConstraint());
   child_constraints = child->StickyConstraints();
-  ASSERT_TRUE(child_constraints);
+  ASSERT_TRUE(child_constraints.HasAnyConstraint());
   EXPECT_EQ(body,
             child_constraints.NearestStickyLayerShiftingContainingBlock());
 

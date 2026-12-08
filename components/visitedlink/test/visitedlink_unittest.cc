@@ -15,11 +15,13 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory/raw_ptr.h"
 #include "base/process/process_handle.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "base/timer/mock_timer.h"
@@ -67,7 +69,7 @@ GURL TestURL(int i) {
   return GURL(base::StringPrintf("%s%d", kTestPrefix, i));
 }
 
-std::vector<VisitedLinkReader*> g_readers;
+std::vector<raw_ptr<VisitedLinkReader>> g_readers;
 
 class TestVisitedLinkDelegate : public VisitedLinkDelegate {
  public:
@@ -324,11 +326,11 @@ TEST_F(VisitedLinkTest, Delete) {
 
   // Deleting 14 should move the next value up one slot (we do not specify an
   // order).
-  EXPECT_EQ(kFingerprint3, UNSAFE_TODO(writer_->hash_table_[0]));
+  EXPECT_EQ(kFingerprint3, writer_->hash_table_[0]);
   writer_->DeleteFingerprint(kFingerprint3, false);
   const VisitedLinkCommon::Fingerprint kZeroFingerprint = 0;
-  EXPECT_EQ(kZeroFingerprint, UNSAFE_TODO(writer_->hash_table_[1]));
-  EXPECT_NE(kZeroFingerprint, UNSAFE_TODO(writer_->hash_table_[0]));
+  EXPECT_EQ(kZeroFingerprint, writer_->hash_table_[1]);
+  EXPECT_NE(kZeroFingerprint, writer_->hash_table_[0]);
 
   // Deleting the other four should leave the table empty.
   writer_->DeleteFingerprint(kFingerprint0, false);
@@ -338,7 +340,7 @@ TEST_F(VisitedLinkTest, Delete) {
 
   EXPECT_EQ(0, writer_->used_items_);
   for (int i = 0; i < kInitialSize; i++) {
-    EXPECT_EQ(kZeroFingerprint, UNSAFE_TODO(writer_->hash_table_[i]))
+    EXPECT_EQ(kZeroFingerprint, writer_->hash_table_[i])
         << "Hash table has values in it.";
   }
 }
@@ -432,7 +434,7 @@ TEST_F(VisitedLinkTest, Resizing) {
 
   // Verify that the table got resized sufficiently.
   int32_t table_size;
-  VisitedLinkCommon::Fingerprint* table;
+  base::span<const VisitedLinkCommon::Fingerprint> table;
   writer_->GetUsageStatistics(&table_size, &table);
   used_count = writer_->GetUsedCount();
   ASSERT_GT(table_size, used_count);
@@ -442,11 +444,11 @@ TEST_F(VisitedLinkTest, Resizing) {
   // Verify that the reader got the resize message and has the same
   // table information.
   int32_t child_table_size;
-  VisitedLinkCommon::Fingerprint* child_table;
+  base::span<const VisitedLinkCommon::Fingerprint> child_table;
   reader.GetUsageStatistics(&child_table_size, &child_table);
   ASSERT_EQ(table_size, child_table_size);
   for (int32_t i = 0; i < table_size; i++) {
-    UNSAFE_TODO(ASSERT_EQ(table[i], child_table[i]));
+    ASSERT_EQ(table[i], child_table[i]);
   }
 
   writer_->DebugValidate();
@@ -641,6 +643,45 @@ TEST_F(VisitedLinkTest, ResizeErrorHandling) {
   // Verify contents.
   ASSERT_EQ(writer_->GetUsedCount(), 1);
   ASSERT_TRUE(writer_->IsVisited(url));
+}
+
+TEST_F(VisitedLinkTest, WebViewUnpartitionedHistogramLogging) {
+  ASSERT_TRUE(InitVisited(0, true, true));
+
+  VisitedLinkReader reader;
+  reader.UpdateVisitedLinks(writer_->mapped_table_memory().region.Duplicate());
+  g_readers.push_back(&reader);
+
+  base::HistogramTester histogram_tester;
+
+  GURL url("https://example.com");
+
+  // Before lookup, histogram should be empty.
+  histogram_tester.ExpectTotalCount(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 0);
+
+  // Lookup in reader (which is NOT pseudo-partitioned).
+  // Since DB is empty, this should be a fail lookup.
+  // It should log 0 collisions because the slot it checks will be empty.
+  EXPECT_FALSE(reader.IsVisited(url));
+
+  histogram_tester.ExpectUniqueSample(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 0, 1);
+
+  // Add the link.
+  writer_->AddURL(url);
+
+  // Lookup again. This should be a success lookup.
+  // It should log 0 collisions because it should find it on the first try.
+  EXPECT_TRUE(reader.IsVisited(url));
+
+  // We expect two samples now, both should be 0.
+  histogram_tester.ExpectBucketCount(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 0, 2);
+  histogram_tester.ExpectTotalCount(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 2);
+
+  g_readers.clear();
 }
 
 class PartitionedVisitedLinkTest : public testing::Test {
@@ -976,10 +1017,10 @@ TEST_F(PartitionedVisitedLinkTest, DeleteWithCollisions) {
   // Deleting 14 should move the next value up one slot (we do not specify an
   // order).
   const VisitedLinkCommon::Fingerprint kZeroFingerprint = 0;
-  EXPECT_EQ(kFingerprint3, UNSAFE_TODO(partitioned_writer_->hash_table_[0]));
+  EXPECT_EQ(kFingerprint3, partitioned_writer_->hash_table_[0]);
   partitioned_writer_->DeleteFingerprint(kFingerprint3);
-  EXPECT_EQ(kZeroFingerprint, UNSAFE_TODO(partitioned_writer_->hash_table_[1]));
-  EXPECT_NE(kZeroFingerprint, UNSAFE_TODO(partitioned_writer_->hash_table_[0]));
+  EXPECT_EQ(kZeroFingerprint, partitioned_writer_->hash_table_[1]);
+  EXPECT_NE(kZeroFingerprint, partitioned_writer_->hash_table_[0]);
 
   // Deleting the other four should leave the table empty.
   partitioned_writer_->DeleteFingerprint(kFingerprint0);
@@ -989,8 +1030,7 @@ TEST_F(PartitionedVisitedLinkTest, DeleteWithCollisions) {
 
   EXPECT_EQ(0, partitioned_writer_->used_items_);
   for (int i = 0; i < kInitialSize; i++) {
-    EXPECT_EQ(kZeroFingerprint,
-              UNSAFE_TODO(partitioned_writer_->hash_table_[i]))
+    EXPECT_EQ(kZeroFingerprint, partitioned_writer_->hash_table_[i])
         << "Hash table has values in it.";
   }
 }
@@ -1065,7 +1105,7 @@ TEST_F(PartitionedVisitedLinkTest, Resizing) {
 
   // Verify that the table got resized sufficiently.
   int32_t table_size;
-  VisitedLinkCommon::Fingerprint* table;
+  base::span<const VisitedLinkCommon::Fingerprint> table;
   partitioned_writer_->GetUsageStatistics(&table_size, &table);
   const int32_t used_count = partitioned_writer_->GetUsedCount();
   ASSERT_GT(table_size, used_count);
@@ -1075,11 +1115,11 @@ TEST_F(PartitionedVisitedLinkTest, Resizing) {
   // Verify that the reader got the resize message and has the same
   // table information.
   int32_t reader_table_size;
-  VisitedLinkCommon::Fingerprint* reader_table;
+  base::span<const VisitedLinkCommon::Fingerprint> reader_table;
   reader.GetUsageStatistics(&reader_table_size, &reader_table);
   ASSERT_EQ(table_size, reader_table_size);
   for (int32_t i = 0; i < table_size; i++) {
-    UNSAFE_TODO(ASSERT_EQ(table[i], reader_table[i]));
+    ASSERT_EQ(table[i], reader_table[i]);
   }
 }
 
@@ -1163,6 +1203,224 @@ TEST_F(PartitionedVisitedLinkTest, Listener) {
   // Verify that PartitionedVisitedLinkWriter::Listener::Reset(false) was called
   // when all the links were deleted.
   EXPECT_EQ(3, listener->reset_count());
+}
+
+class PseudoPartitionedVisitedLinkTest : public testing::Test {
+ public:
+  PseudoPartitionedVisitedLinkTest() {
+    // Ensure the Blink flag is disabled, as it is in Android WebView.
+    scoped_feature_list_.InitAndDisableFeature(
+        blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks);
+  }
+
+ protected:
+  bool InitVisited(bool suppress_build, int initial_size) {
+    partitioned_writer_ = std::make_unique<PartitionedVisitedLinkWriter>(
+        std::make_unique<TrackingVisitedLinkEventListener>(), &delegate_,
+        suppress_build, initial_size, /*use_constant_salt=*/true);
+    bool result = partitioned_writer_->Init();
+    if (!suppress_build && result) {
+      base::RunLoop run_loop;
+      partitioned_writer_->set_build_complete_task(run_loop.QuitClosure());
+      run_loop.Run();
+    }
+    return result;
+  }
+
+  void TearDown() override { g_readers.clear(); }
+
+  base::test::ScopedFeatureList scoped_feature_list_;
+  std::unique_ptr<PartitionedVisitedLinkWriter> partitioned_writer_;
+  TestVisitedLinkDelegate delegate_;
+  content::BrowserTaskEnvironment task_environment_;
+};
+
+TEST_F(PseudoPartitionedVisitedLinkTest, NotVisitedEmptyDB) {
+  ASSERT_TRUE(InitVisited(true, 0));
+  ASSERT_EQ(partitioned_writer_->GetUsedCount(), 0);
+
+  VisitedLinkReader reader;
+  reader.SetIsPseudoPartitioned(true);
+  reader.UpdateVisitedLinks(
+      partitioned_writer_->GetMappedTableMemoryForTesting().region.Duplicate());
+  g_readers.push_back(&reader);
+
+  GURL url("https://example.com");
+  EXPECT_FALSE(partitioned_writer_->IsVisited(
+      VisitedLinkCommon::ComputePseudoPartitionedFingerprint(url.spec())));
+  // Query visitedness using canonical_url
+  EXPECT_FALSE(reader.IsVisited(url.spec()));
+  // Query visitedness using GURL
+  EXPECT_FALSE(reader.IsVisited(url));
+}
+
+TEST_F(PseudoPartitionedVisitedLinkTest, AddAndDelete) {
+  ASSERT_TRUE(InitVisited(true, 0));
+
+  VisitedLinkReader reader;
+  reader.SetIsPseudoPartitioned(true);
+  reader.UpdateVisitedLinks(
+      partitioned_writer_->GetMappedTableMemoryForTesting().region.Duplicate());
+  g_readers.push_back(&reader);
+
+  GURL url1("https://example.com");
+  GURL url2("https://example2.com");
+  GURL url3("https://example3.com");
+
+  // Add url1 to partitioned visited link hashtable
+  partitioned_writer_->AddPseudoPartitionedVisitedLink(url1);
+  EXPECT_EQ(partitioned_writer_->GetUsedCount(), 1);
+
+  EXPECT_TRUE(partitioned_writer_->IsVisited(url1.spec()));
+
+  auto fp1 =
+      VisitedLinkCommon::ComputePseudoPartitionedFingerprint(url1.spec());
+  // Query visitedness in writer using fingerprint
+  EXPECT_TRUE(partitioned_writer_->IsVisited(fp1));
+  // Query visitedness in reader using fingerprint
+  EXPECT_TRUE(reader.IsVisited(fp1));
+  // Query visitedness using canonical_url
+  EXPECT_TRUE(reader.IsVisited(url1.spec()));
+  // Query visitedness using GURL
+  EXPECT_TRUE(reader.IsVisited(url1));
+
+  EXPECT_FALSE(reader.IsVisited(url2));
+
+  // Add url2 and url3 to partitioned visited link hashtable
+  partitioned_writer_->AddPseudoPartitionedVisitedLinks({url2, url3});
+  EXPECT_EQ(partitioned_writer_->GetUsedCount(), 3);
+
+  // Query visitedness using (link, salt)
+  VisitedLink link = CreatePseudoPartitionedLink(url2);
+  EXPECT_TRUE(partitioned_writer_->IsVisited(
+      link, VisitedLinkCommon::kPseudoPartitionedConstantSalt));
+  // Query visitedness using GURL
+  EXPECT_TRUE(reader.IsVisited(url2));
+  EXPECT_TRUE(reader.IsVisited(url3));
+
+  // Delete url1 from partitioned hashtable
+  partitioned_writer_->DeletePseudoPartitionedVisitedLinks({url1});
+  EXPECT_EQ(partitioned_writer_->GetUsedCount(), 2);
+  EXPECT_FALSE(partitioned_writer_->IsVisited(fp1));
+  EXPECT_FALSE(reader.IsVisited(url1));
+  EXPECT_TRUE(reader.IsVisited(url2));
+  EXPECT_TRUE(reader.IsVisited(url3));
+}
+
+TEST_F(PseudoPartitionedVisitedLinkTest, DeleteAll) {
+  ASSERT_TRUE(InitVisited(true, 0));
+
+  VisitedLinkReader reader;
+  reader.SetIsPseudoPartitioned(true);
+  reader.UpdateVisitedLinks(
+      partitioned_writer_->GetMappedTableMemoryForTesting().region.Duplicate());
+  g_readers.push_back(&reader);
+
+  std::vector<GURL> urls;
+  for (int i = 0; i < 10; ++i) {
+    urls.emplace_back(base::StringPrintf("https://example%d.com", i));
+  }
+  partitioned_writer_->AddPseudoPartitionedVisitedLinks(urls);
+  EXPECT_EQ(partitioned_writer_->GetUsedCount(), 10);
+
+  for (const auto& url : urls) {
+    EXPECT_TRUE(reader.IsVisited(url));
+  }
+
+  partitioned_writer_->DeleteAllVisitedLinks();
+  EXPECT_EQ(partitioned_writer_->GetUsedCount(), 0);
+
+  for (const auto& url : urls) {
+    EXPECT_FALSE(reader.IsVisited(url));
+  }
+}
+
+TEST_F(PseudoPartitionedVisitedLinkTest, Resizing) {
+  ASSERT_TRUE(InitVisited(true, 17));
+
+  VisitedLinkReader reader;
+  reader.SetIsPseudoPartitioned(true);
+  reader.UpdateVisitedLinks(
+      partitioned_writer_->GetMappedTableMemoryForTesting().region.Duplicate());
+  g_readers.push_back(&reader);
+
+  std::vector<GURL> urls;
+  for (int i = 0; i < 15; ++i) {
+    urls.emplace_back(base::StringPrintf("https://example%d.com", i));
+  }
+
+  partitioned_writer_->AddPseudoPartitionedVisitedLinks(urls);
+
+  for (const auto& url : urls) {
+    EXPECT_TRUE(partitioned_writer_->IsVisited(
+        VisitedLinkCommon::ComputePseudoPartitionedFingerprint(url.spec())));
+    EXPECT_TRUE(reader.IsVisited(url));
+  }
+}
+
+TEST_F(PseudoPartitionedVisitedLinkTest, Listener) {
+  ASSERT_TRUE(InitVisited(false, 0));
+
+  TrackingVisitedLinkEventListener* listener =
+      static_cast<TrackingVisitedLinkEventListener*>(
+          partitioned_writer_->GetListener());
+
+  EXPECT_EQ(1, listener->reset_count());
+  // TODO(crbug.com/524174788): Gate listener on is_pseudo_partitioned and
+  // expect update count to be 0.
+  EXPECT_EQ(1, listener->salts_update_count());
+
+  for (int i = 0; i < 10; i++) {
+    partitioned_writer_->AddPseudoPartitionedVisitedLink(TestURL(i));
+    ASSERT_EQ(i + 1, partitioned_writer_->GetUsedCount());
+  }
+  EXPECT_EQ(10, listener->add_count());
+
+  partitioned_writer_->DeletePseudoPartitionedVisitedLinks({TestURL(0)});
+  EXPECT_EQ(2, listener->reset_count());
+
+  partitioned_writer_->DeleteAllVisitedLinks();
+  EXPECT_EQ(3, listener->reset_count());
+}
+
+TEST_F(PseudoPartitionedVisitedLinkTest, HistogramLogging) {
+  ASSERT_TRUE(InitVisited(true, 0));
+
+  VisitedLinkReader reader;
+  reader.SetIsPseudoPartitioned(true);
+  reader.UpdateVisitedLinks(
+      partitioned_writer_->GetMappedTableMemoryForTesting().region.Duplicate());
+  g_readers.push_back(&reader);
+
+  base::HistogramTester histogram_tester;
+
+  GURL url("https://example.com");
+
+  // Before lookup, histogram should be empty.
+  histogram_tester.ExpectTotalCount(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 0);
+
+  // Lookup in reader (which is pseudo-partitioned).
+  // Since DB is empty, this should be a fail lookup.
+  // It should log 0 collisions because the slot it checks will be empty.
+  EXPECT_FALSE(reader.IsVisited(url));
+
+  histogram_tester.ExpectUniqueSample(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 0, 1);
+
+  // Add the link.
+  partitioned_writer_->AddPseudoPartitionedVisitedLink(url);
+  EXPECT_EQ(partitioned_writer_->GetUsedCount(), 1);
+
+  // Lookup again. This should be a success lookup.
+  // It should log 0 collisions because it should find it on the first try.
+  EXPECT_TRUE(reader.IsVisited(url));
+
+  // We expect two samples now, both should be 0.
+  histogram_tester.ExpectBucketCount(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 0, 2);
+  histogram_tester.ExpectTotalCount(
+      "History.VisitedLinks.WebView.LookupCollisionCount2", 2);
 }
 
 class VisitCountingContext : public mojom::VisitedLinkNotificationSink {
@@ -1595,6 +1853,26 @@ class PartitionedVisitedLinkEventsTest
   std::unique_ptr<base::MockOneShotTimer> timer_;
   std::unique_ptr<PartitionedVisitedLinkWriter> partitioned_writer_;
 };
+
+TEST_F(PartitionedVisitedLinkEventsTest, IsPseudoPartitionedState) {
+  content::TestBrowserContext context;
+
+  // Test when use_constant_salt is false (truly partitioned).
+  auto writer_partitioned = std::make_unique<PartitionedVisitedLinkWriter>(
+      &context, &delegate_, /*use_constant_salt=*/false);
+  auto* listener_partitioned =
+      static_cast<VisitedLinkEventListener*>(writer_partitioned->GetListener());
+  ASSERT_TRUE(listener_partitioned);
+  EXPECT_FALSE(listener_partitioned->is_pseudo_partitioned());
+
+  // Test when use_constant_salt is true (pseudo-partitioned).
+  auto writer_pseudo = std::make_unique<PartitionedVisitedLinkWriter>(
+      &context, &delegate_, /*use_constant_salt=*/true);
+  auto* listener_pseudo =
+      static_cast<VisitedLinkEventListener*>(writer_pseudo->GetListener());
+  ASSERT_TRUE(listener_pseudo);
+  EXPECT_TRUE(listener_pseudo->is_pseudo_partitioned());
+}
 
 TEST_F(PartitionedVisitedLinkEventsTest, Coalescence) {
   // Waiting for notifications that the table build is complete.

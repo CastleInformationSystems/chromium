@@ -13,6 +13,7 @@
 #include "base/containers/queue.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/gesture_detection/gesture_detection_export.h"
 #include "ui/events/gesture_detection/gesture_event_data_packet.h"
 #include "ui/events/types/event_type.h"
@@ -32,6 +33,8 @@ class GESTURE_DETECTION_EXPORT TouchDispositionGestureFilterClient {
 // sequence based on the ack dispositions of the generating touch events.
 class GESTURE_DETECTION_EXPORT TouchDispositionGestureFilter {
  public:
+  using AckTimestampOverride = base::AutoReset<base::TimeTicks>;
+
   explicit TouchDispositionGestureFilter(
       TouchDispositionGestureFilterClient* client);
 
@@ -71,17 +74,17 @@ class GESTURE_DETECTION_EXPORT TouchDispositionGestureFilter {
                        const std::optional<EventLatencyMetadata>&
                            event_latency_metadata = std::nullopt);
 
+  void Shutdown();
+
   // Whether there are any active gesture sequences still queued in the filter.
   bool IsEmpty() const;
 
   void ResetGestureHandlingState();
 
- protected:
-  friend class GestureScrollUpdatesCompensatedTest;
-
-  using AckTimestampOverride = base::AutoReset<base::TimeTicks>;
   static AckTimestampOverride OverrideReferenceTimestampForTesting(
       base::TimeTicks reference_timestamp);
+
+  void DisableScrollUpdateCompensation();
 
  private:
   // A single GestureSequence corresponds to all gestures created
@@ -139,6 +142,9 @@ class GESTURE_DETECTION_EXPORT TouchDispositionGestureFilter {
   // GestureFlingCancel when a user taps following a GestureFlingStart.
   int ending_event_motion_event_id_;
   MotionEvent::ToolType ending_event_primary_tool_type_;
+  // Like the shared ID/tool bookkeeping above, this holds the latest tap,
+  // scroll or fling start's origin for synthetic endings.
+  int ending_event_flags_ = EF_NONE;
   bool needs_tap_ending_event_;
   bool needs_show_press_event_;
   bool needs_fling_ending_event_;
@@ -161,12 +167,17 @@ class GESTURE_DETECTION_EXPORT TouchDispositionGestureFilter {
         const GestureEventDataPacket& packet,
         const GestureEventData& gesture);
 
-    void SetReferenceTimestamp(base::TimeTicks reference_timestamp);
+    GestureEventData GetCompensatedGestureScrollEnd(
+        const GestureEventDataPacket& packet,
+        const GestureEventData& gesture);
+
+    void Reset(base::TimeTicks reference_timestamp);
 
    private:
     const base::TimeDelta expected_latency_;
     const base::TimeDelta acceptable_latency_;
     base::TimeTicks reference_timestamp_;
+    gfx::Vector2dF total_compensated_scroll_update_;
   };
 
   std::optional<ScrollUpdateCompensator> scroll_update_compensator_;

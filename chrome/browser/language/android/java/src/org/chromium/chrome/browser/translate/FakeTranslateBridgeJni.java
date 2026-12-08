@@ -49,20 +49,20 @@ public class FakeTranslateBridgeJni implements TranslateBridge.Natives {
         for (LanguageItem item : chromeLanguages) {
             mChromeLanguages.put(item.getDisplayName(), item);
         }
-        mUserAcceptLanguages = new ArrayList(userAcceptLanguages);
-        mDefaultUserAcceptLanguages = new LinkedHashSet(userAcceptLanguages);
-        mNeverLanguages = new HashSet(neverLanguages);
-        mAlwaysLanguages = new HashSet(alwaysLanguages);
+        mUserAcceptLanguages = new ArrayList<>(userAcceptLanguages);
+        mDefaultUserAcceptLanguages = new LinkedHashSet<>(userAcceptLanguages);
+        mNeverLanguages = new HashSet<>(neverLanguages);
+        mAlwaysLanguages = new HashSet<>(alwaysLanguages);
         mTargetLanguage = targetLanguage;
     }
 
     /** Create a basic fake translate bridge with English as the default language. */
     public FakeTranslateBridgeJni() {
         mChromeLanguages = new TreeMap<>();
-        mUserAcceptLanguages = new ArrayList(Arrays.asList("en"));
-        mDefaultUserAcceptLanguages = new LinkedHashSet(Arrays.asList("en"));
-        mNeverLanguages = new HashSet(Arrays.asList("en"));
-        mAlwaysLanguages = new HashSet();
+        mUserAcceptLanguages = new ArrayList<>(Arrays.asList("en"));
+        mDefaultUserAcceptLanguages = new LinkedHashSet<>(Arrays.asList("en"));
+        mNeverLanguages = new HashSet<>(Arrays.asList("en"));
+        mAlwaysLanguages = new HashSet<>();
         mTargetLanguage = "en";
     }
 
@@ -72,8 +72,8 @@ public class FakeTranslateBridgeJni implements TranslateBridge.Natives {
     }
 
     @Override
-    public String[] getUserAcceptLanguages(Profile profile) {
-        return mUserAcceptLanguages.toArray(new String[mUserAcceptLanguages.size()]);
+    public List<String> getUserAcceptLanguages(Profile profile) {
+        return mUserAcceptLanguages;
     }
 
     /**
@@ -114,8 +114,8 @@ public class FakeTranslateBridgeJni implements TranslateBridge.Natives {
     }
 
     @Override
-    public String[] getAlwaysTranslateLanguages(Profile profile) {
-        return mAlwaysLanguages.toArray(new String[mAlwaysLanguages.size()]);
+    public List<String> getAlwaysTranslateLanguages(Profile profile) {
+        return new ArrayList<>(mAlwaysLanguages);
     }
 
     @Override
@@ -129,8 +129,8 @@ public class FakeTranslateBridgeJni implements TranslateBridge.Natives {
     }
 
     @Override
-    public String[] getNeverTranslateLanguages(Profile profile) {
-        return mNeverLanguages.toArray(new String[mNeverLanguages.size()]);
+    public List<String> getNeverTranslateLanguages(Profile profile) {
+        return new ArrayList<>(mNeverLanguages);
     }
 
     @Override

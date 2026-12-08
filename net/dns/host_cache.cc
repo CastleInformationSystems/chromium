@@ -20,20 +20,23 @@
 #include <vector>
 
 #include "base/check_op.h"
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/default_tick_clock.h"
+#include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/types/optional_util.h"
 #include "base/value_iterators.h"
 #include "net/base/address_family.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/network_anonymization_key.h"
+#include "net/base/network_handle.h"
 #include "net/base/trace_constants.h"
 #include "net/base/url_util.h"
 #include "net/dns/host_resolver.h"
@@ -65,6 +68,7 @@ const char kNetErrorKey[] = "net_error";
 const char kIpEndpointsKey[] = "ip_endpoints";
 const char kEndpointAddressKey[] = "endpoint_address";
 const char kEndpointPortKey[] = "endpoint_port";
+const char kInterfaceNameKey[] = "interface_name";
 const char kEndpointMetadatasKey[] = "endpoint_metadatas";
 const char kEndpointMetadataWeightKey[] = "endpoint_metadata_weight";
 const char kEndpointMetadataValueKey[] = "endpoint_metadata_value";
@@ -74,11 +78,19 @@ const char kTextRecordsKey[] = "text_records";
 const char kHostnameResultsKey[] = "hostname_results";
 const char kHostPortsKey[] = "host_ports";
 const char kCanonicalNamesKey[] = "canonical_names";
+const char kTargetNetworkKey[] = "target_network";
 
 base::Value IpEndpointToValue(const IPEndPoint& endpoint) {
   base::DictValue dictionary;
   dictionary.Set(kEndpointAddressKey, endpoint.ToStringWithoutPort());
   dictionary.Set(kEndpointPortKey, endpoint.port());
+  if (endpoint.scope_id().has_value()) {
+    base::Value interface_name =
+        IPEndPoint::ScopeIdToInterfaceNameValue(endpoint.scope_id());
+    if (!interface_name.is_none()) {
+      dictionary.Set(kInterfaceNameKey, std::move(interface_name));
+    }
+  }
   return base::Value(std::move(dictionary));
 }
 
@@ -99,7 +111,16 @@ std::optional<IPEndPoint> IpEndpointFromValue(const base::Value& value) {
   if (!ip.AssignFromIPLiteral(*ip_str))
     return std::nullopt;
 
-  return IPEndPoint(ip, base::checked_cast<uint16_t>(port.value()));
+  std::optional<uint32_t> scope_id =
+      IPEndPoint::ScopeIdFromInterfaceName(dict.Find(kInterfaceNameKey));
+  if (scope_id.has_value()) {
+    if (scope_id.value() == 0 || !(ip.IsIPv6() && ip.IsLinkLocal()) ||
+        !base::IsValueInRangeForNumericType<uint32_t>(scope_id.value())) {
+      return std::nullopt;
+    }
+  }
+
+  return IPEndPoint(ip, base::checked_cast<uint16_t>(port.value()), scope_id);
 }
 
 base::Value EndpointMetadataPairToValue(
@@ -220,12 +241,14 @@ HostCache::Key::Key(std::variant<url::SchemeHostPort, std::string> host,
                     DnsQueryType dns_query_type,
                     HostResolverFlags host_resolver_flags,
                     HostResolverSource host_resolver_source,
-                    const NetworkAnonymizationKey& network_anonymization_key)
+                    const NetworkAnonymizationKey& network_anonymization_key,
+                    handles::NetworkHandle target_network)
     : host(std::move(host)),
       dns_query_type(dns_query_type),
       host_resolver_flags(host_resolver_flags),
       host_resolver_source(host_resolver_source),
-      network_anonymization_key(network_anonymization_key) {
+      network_anonymization_key(network_anonymization_key),
+      target_network(target_network) {
   DCHECK(IsValidHostname(GetHostname(this->host)));
   if (std::holds_alternative<url::SchemeHostPort>(this->host)) {
     DCHECK(std::get<url::SchemeHostPort>(this->host).IsValid());
@@ -357,6 +380,10 @@ HostCache::Entry::Entry(
   }
 
   if (!data_results.empty()) {
+    std::vector<std::string> aliases;
+    aliases.reserve(base::CheckAdd(data_results.size(),
+                                   base::CheckMul(alias_results.size(), 2u))
+                        .ValueOrDie());
     for (const HostResolverInternalResult* data_result : data_results) {
       DCHECK(!data_result->AsData().endpoints().empty() ||
              !data_result->AsData().strings().empty() ||
@@ -369,13 +396,14 @@ HostCache::Entry::Entry(
       MergeLists(text_records_, data_result->AsData().strings());
       MergeLists(hostnames_, data_result->AsData().hosts());
       canonical_names_.insert(data_result->domain_name());
-      aliases_.insert(data_result->domain_name());
+      aliases.push_back(data_result->domain_name());
     }
 
     for (const auto* alias_result : alias_results) {
-      aliases_.insert(alias_result->domain_name());
-      aliases_.insert(alias_result->AsAlias().alias_target());
+      aliases.push_back(alias_result->domain_name());
+      aliases.push_back(alias_result->AsAlias().alias_target());
     }
+    aliases_ = base::flat_set<std::string>(std::move(aliases));
   }
 
   if (metadata_result) {
@@ -491,7 +519,7 @@ HostCache::Entry HostCache::Entry::CopyWithDefaultPort(uint16_t port) const {
 
   for (IPEndPoint& endpoint : copy.ip_endpoints_) {
     if (endpoint.port() == 0) {
-      endpoint = IPEndPoint(endpoint.address(), port);
+      endpoint = endpoint.CopyWithPort(port);
     }
   }
 
@@ -516,9 +544,9 @@ std::vector<ServiceEndpoint> HostCache::Entry::ConvertToServiceEndpoints(
     std::vector<IPEndPoint>& ip_endpoints =
         ip_endpoint.address().IsIPv6() ? ipv6_endpoints : ipv4_endpoints;
     if (ip_endpoint.port() == 0) {
-      ip_endpoints.emplace_back(ip_endpoint.address(), port);
+      ip_endpoints.push_back(ip_endpoint.CopyWithPort(port));
     } else {
-      ip_endpoints.emplace_back(ip_endpoint);
+      ip_endpoints.push_back(ip_endpoint);
     }
   }
 
@@ -537,10 +565,8 @@ std::vector<ServiceEndpoint> HostCache::Entry::ConvertToServiceEndpoints(
     }
 
     // Append Non-SVCB endpoints at the end for fallback.
-    // TODO(crbug.com/41493696): Revisit how to handle non-SVCB endpoints once
-    // the connection layer starts using this API. Adding non-SVCB endpoints
-    // here might be inconsistent with intermediate results generated by
-    // DnsTaskResultsManager, which doesn't append non-SVCB endpoints.
+    // TODO(crbug.com/41493696): Revisit how to handle non-SVCB endpoints if
+    // Chrome supports HTTPS follow-up queries and aliases.
     ServiceEndpoint non_alternative_endpoint;
     non_alternative_endpoint.ipv4_endpoints = ipv4_endpoints;
     non_alternative_endpoint.ipv6_endpoints = ipv6_endpoints;
@@ -556,7 +582,7 @@ HostCache::Entry& HostCache::Entry::operator=(Entry&& entry) = default;
 
 HostCache::Entry::Entry(int error,
                         std::vector<IPEndPoint> ip_endpoints,
-                        std::set<std::string> aliases,
+                        base::flat_set<std::string> aliases,
                         Source source,
                         std::optional<base::TimeDelta> ttl)
     : error_(error),
@@ -589,7 +615,7 @@ HostCache::Entry::Entry(
     std::vector<IPEndPoint> ip_endpoints,
     std::multimap<HttpsRecordPriority, ConnectionEndpointMetadata>
         endpoint_metadatas,
-    std::set<std::string> aliases,
+    base::flat_set<std::string> aliases,
     std::vector<std::string>&& text_records,
     std::vector<HostPortPair>&& hostnames,
     Source source,
@@ -736,26 +762,35 @@ HostCache::~HostCache() {
   RecordEraseAll(EraseReason::kEraseDestruct, tick_clock_->NowTicks());
 }
 
-const std::pair<const HostCache::Key, HostCache::Entry>*
-HostCache::Lookup(const Key& key, base::TimeTicks now, bool ignore_secure) {
+const std::pair<const HostCache::Key, HostCache::Entry>* HostCache::Lookup(
+    const Key& key,
+    base::TimeTicks now,
+    bool ignore_secure,
+    bool record_metrics) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   if (caching_is_disabled())
     return nullptr;
 
   auto* result = LookupInternalIgnoringFields(key, now, ignore_secure);
   if (!result) {
-    RecordLookup(LookupOutcome::kLookupMissAbsent, now, key, nullptr);
+    if (record_metrics) {
+      RecordLookup(LookupOutcome::kLookupMissAbsent, now, key, nullptr);
+    }
     return nullptr;
   }
 
   auto* entry = &result->second;
   if (entry->IsStale(now, network_changes_)) {
-    RecordLookup(LookupOutcome::kLookupMissStale, now, result->first, entry);
+    if (record_metrics) {
+      RecordLookup(LookupOutcome::kLookupMissStale, now, result->first, entry);
+    }
     return nullptr;
   }
 
   entry->CountHit(/* hit_is_stale= */ false);
-  RecordLookup(LookupOutcome::kLookupHitValid, now, result->first, entry);
+  if (record_metrics) {
+    RecordLookup(LookupOutcome::kLookupHitValid, now, result->first, entry);
+  }
   return result;
 }
 
@@ -763,23 +798,28 @@ const std::pair<const HostCache::Key, HostCache::Entry>* HostCache::LookupStale(
     const Key& key,
     base::TimeTicks now,
     HostCache::EntryStaleness* stale_out,
-    bool ignore_secure) {
+    bool ignore_secure,
+    bool record_metrics) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   if (caching_is_disabled())
     return nullptr;
 
   auto* result = LookupInternalIgnoringFields(key, now, ignore_secure);
   if (!result) {
-    RecordLookup(LookupOutcome::kLookupMissAbsent, now, key, nullptr);
+    if (record_metrics) {
+      RecordLookup(LookupOutcome::kLookupMissAbsent, now, key, nullptr);
+    }
     return nullptr;
   }
 
   auto* entry = &result->second;
   bool is_stale = entry->IsStale(now, network_changes_);
   entry->CountHit(/* hit_is_stale= */ is_stale);
-  RecordLookup(is_stale ? LookupOutcome::kLookupHitStale
-                        : LookupOutcome::kLookupHitValid,
-               now, result->first, entry);
+  if (record_metrics) {
+    RecordLookup(is_stale ? LookupOutcome::kLookupHitStale
+                          : LookupOutcome::kLookupHitValid,
+                 now, result->first, entry);
+  }
 
   if (stale_out)
     entry->GetStaleness(now, network_changes_, stale_out);
@@ -977,6 +1017,10 @@ void HostCache::GetList(base::ListValue& entry_list,
               &network_anonymization_key_value)) {
         continue;
       }
+      // Don't save entries associated with a specific network.
+      if (key.target_network != handles::kInvalidNetworkHandle) {
+        continue;
+      }
     } else {
       // ToValue() fails for transient NAKs, since they should never be
       // serialized to disk in a restorable format, so use ToDebugString() when
@@ -1004,6 +1048,11 @@ void HostCache::GetList(base::ListValue& entry_list,
     entry_dict.Set(kNetworkAnonymizationKey,
                    std::move(network_anonymization_key_value));
     entry_dict.Set(kSecureKey, key.secure);
+
+    if (serialization_type == SerializationType::kDebug) {
+      entry_dict.Set(kTargetNetworkKey,
+                     base::NumberToString(key.target_network));
+    }
 
     entry_list.Append(std::move(entry_dict));
   }
@@ -1067,12 +1116,18 @@ bool HostCache::RestoreFromListValue(const base::ListValue& old_cache) {
 
     const base::Value* network_anonymization_key_value =
         entry_dict.Find(kNetworkAnonymizationKey);
-    NetworkAnonymizationKey network_anonymization_key;
     if (!network_anonymization_key_value ||
-        network_anonymization_key_value->type() == base::Value::Type::STRING ||
-        !NetworkAnonymizationKey::FromValue(*network_anonymization_key_value,
-                                            &network_anonymization_key)) {
+        network_anonymization_key_value->type() == base::Value::Type::STRING) {
       return false;
+    }
+    NetworkAnonymizationKey network_anonymization_key;
+    if (!NetworkAnonymizationKey::FromValue(*network_anonymization_key_value,
+                                            &network_anonymization_key)) {
+      // The key may be from an older version of Chrome, and use a format or
+      // values that are no longer supported (e.g., a NetworkIsolationPartition
+      // that has since been removed). Skip just this entry, rather than
+      // failing to restore the whole cache.
+      continue;
     }
 
     bool secure = entry_dict.FindBool(kSecureKey).value_or(false);
@@ -1116,12 +1171,22 @@ bool HostCache::RestoreFromListValue(const base::ListValue& old_cache) {
 
     std::vector<IPEndPoint> ip_endpoints;
     if (ip_endpoints_list) {
+      bool interface_unavailable = false;
       for (const base::Value& ip_endpoint_value : *ip_endpoints_list) {
         std::optional<IPEndPoint> ip_endpoint =
             IpEndpointFromValue(ip_endpoint_value);
-        if (!ip_endpoint)
+        if (!ip_endpoint) {
+          const base::DictValue* ep_dict = ip_endpoint_value.GetIfDict();
+          if (ep_dict && ep_dict->FindString(kInterfaceNameKey)) {
+            interface_unavailable = true;
+            break;
+          }
           return false;
+        }
         ip_endpoints.push_back(std::move(ip_endpoint).value());
+      }
+      if (interface_unavailable) {
+        continue;
       }
     }
 
@@ -1139,12 +1204,14 @@ bool HostCache::RestoreFromListValue(const base::ListValue& old_cache) {
       }
     }
 
-    std::set<std::string> aliases;
+    std::vector<std::string> aliases;
     if (aliases_list) {
+      aliases.reserve(aliases_list->size());
       for (const base::Value& alias_value : *aliases_list) {
-        if (!alias_value.is_string())
+        if (!alias_value.is_string()) {
           return false;
-        aliases.insert(alias_value.GetString());
+        }
+        aliases.push_back(alias_value.GetString());
       }
     }
 
@@ -1201,18 +1268,18 @@ bool HostCache::RestoreFromListValue(const base::ListValue& old_cache) {
 
     Key key(std::move(host), dns_query_type.value(), flags,
             static_cast<HostResolverSource>(host_resolver_source),
-            network_anonymization_key);
+            network_anonymization_key, handles::kInvalidNetworkHandle);
     key.secure = secure;
 
     // If the key is already in the cache, assume it's more recent and don't
     // replace the entry.
     auto found = entries_.find(key);
     if (found == entries_.end()) {
-      Entry new_entry(error, std::move(ip_endpoints),
-                      std::move(endpoint_metadatas), std::move(aliases),
-                      std::move(text_records), std::move(hostname_records),
-                      Entry::SOURCE_UNKNOWN, expiration_time,
-                      network_changes_ - 1);
+      Entry new_entry(
+          error, std::move(ip_endpoints), std::move(endpoint_metadatas),
+          base::flat_set<std::string>(std::move(aliases)),
+          std::move(text_records), std::move(hostname_records),
+          Entry::SOURCE_UNKNOWN, expiration_time, network_changes_ - 1);
       new_entry.set_pinning(maybe_pinned.value_or(false));
       new_entry.set_canonical_names(std::move(canonical_names));
       AddEntry(key, std::move(new_entry));

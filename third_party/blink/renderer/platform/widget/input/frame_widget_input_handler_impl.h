@@ -58,6 +58,7 @@ class PLATFORM_EXPORT FrameWidgetInputHandlerImpl
   void ClearImeTextSpansByType(uint32_t start,
                                uint32_t end,
                                ui::ImeTextSpan::Type type) override;
+  void CancelStylusGesturePreview() override;
   void SetCompositionFromExistingText(
       int32_t start,
       int32_t end,
@@ -83,8 +84,7 @@ class PLATFORM_EXPORT FrameWidgetInputHandlerImpl
   void Paste() override;
   void PasteAndMatchStyle() override;
   void PasteFromImageBytes(mojo_base::BigBuffer image_bytes,
-                           const String& media_format,
-                           PasteFromImageBytesCallback callback) override;
+                           const String& media_format) override;
   void Replace(const String& word) override;
   void ReplaceMisspelling(const String& word) override;
   void Delete() override;
@@ -115,16 +115,6 @@ class PLATFORM_EXPORT FrameWidgetInputHandlerImpl
 
  private:
   enum class UpdateState { kNone, kIsPasting, kIsSelectingRange };
-
-  static void SetCompositionFromExistingTextMainThread(
-      base::WeakPtr<WidgetBase> widget,
-      int32_t start,
-      int32_t end,
-      const Vector<ui::ImeTextSpan>& ui_ime_text_spans);
-  static void ExtendSelectionAndDeleteMainThread(
-      base::WeakPtr<WidgetBase> widget,
-      int32_t before,
-      int32_t after);
 
   class HandlingState {
    public:

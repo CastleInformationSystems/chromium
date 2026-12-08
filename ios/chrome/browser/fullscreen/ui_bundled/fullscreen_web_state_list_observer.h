@@ -13,7 +13,7 @@
 #include "ios/web/public/web_state_observer.h"
 
 class FullscreenController;
-class FullscreenMediator;
+class LegacyFullscreenMediator;
 class FullscreenModel;
 
 // A WebStateListObserver that creates WebStateObservers that update a
@@ -25,7 +25,7 @@ class FullscreenWebStateListObserver : public WebStateListObserver {
   // navigation events that require the toolbar to be visible.
   FullscreenWebStateListObserver(FullscreenController* controller,
                                  FullscreenModel* model,
-                                 FullscreenMediator* mediator);
+                                 LegacyFullscreenMediator* mediator);
   ~FullscreenWebStateListObserver() override;
 
   // The WebStateList being observed.
@@ -63,7 +63,7 @@ class FullscreenWebStateListObserver : public WebStateListObserver {
   // The observer for the active WebState.
   FullscreenWebStateObserver web_state_observer_;
   // The WebStates that have been activated in `web_state_list_`.
-  std::set<web::WebState*> activated_web_states_;
+  std::set<raw_ptr<web::WebState, DanglingUntriaged>> activated_web_states_;
 };
 
 #endif  // IOS_CHROME_BROWSER_FULLSCREEN_UI_BUNDLED_FULLSCREEN_WEB_STATE_LIST_OBSERVER_H_

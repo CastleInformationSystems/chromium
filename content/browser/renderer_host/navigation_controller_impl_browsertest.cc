@@ -7,10 +7,13 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/containers/linear_find.h"
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -30,7 +33,10 @@
 #include "base/threading/thread_restrictions.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "content/browser/child_process_security_policy_impl.h"
+#include "components/viz/common/quads/compositor_frame.h"
+#include "components/viz/test/compositor_frame_helpers.h"
+#include "components/viz/test/fake_compositor_frame_sink_client.h"
+#include "content/browser/browser_url_handler_impl.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/frame_navigation_entry.h"
 #include "content/browser/renderer_host/frame_tree.h"
@@ -42,6 +48,7 @@
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/renderer_cancellation_throttle.h"
 #include "content/browser/renderer_host/spare_render_process_host_manager_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/site_info.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/browser/web_contents/web_contents_view.h"
@@ -52,10 +59,12 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/invalidate_type.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_details.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_view_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
@@ -88,8 +97,10 @@
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/expectation_handler.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/url_request/url_request_failed_job.h"
+#include "services/viz/public/mojom/compositing/compositor_frame_sink.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/loader/referrer_utils.h"
 #include "third_party/blink/public/common/page_state/page_state_serialization.h"
@@ -145,14 +156,6 @@ class DataURLOriginToCommitObserver : public WebContentsObserver {
 }  // namespace
 
 class NavigationControllerBrowserTestBase : public ContentBrowserTest {
- public:
-  NavigationControllerBrowserTestBase() {
-    feature_list_.InitWithFeaturesAndParameters(
-        {{features::kQueueNavigationsWhileWaitingForCommit,
-          {{"queueing_level", "full"}}}},
-        {});
-  }
-
  protected:
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");
@@ -2166,7 +2169,9 @@ class LoadCommittedCapturer : public WebContentsObserver {
     // quickly.
     if (rfh->IsPendingDeletion()) {
       DLOG(INFO) << "Skipping pending delete RFH: "
-                 << rfh->GetSiteInstance()->GetSiteURL();
+                 << rfh->GetSiteInstance()
+                        ->GetSecurityPrincipal()
+                        .GetDeprecatedSiteURL();
       return;
     }
 
@@ -2905,6 +2910,94 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   }
 }
 
+// Same-URL navigation of a subframe whose current document is an error page
+// should not do replacement when the initiator is cross-origin to the URL that
+// failed to load. The replacement decision must not depend on whether the new
+// URL matches the failed URL, otherwise the initiator could observe a
+// difference in history.length between matching and non-matching navigations.
+// However, an initiator that is same-origin to the failed URL should still get
+// replacement, so that retrying a failed load doesn't leave the error page in
+// the back/forward list.
+IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
+                       ErrorPageReplacementSubframeCrossOriginInitiator) {
+  NavigationController& controller = shell()->web_contents()->GetController();
+  // Navigate to a page on a.com with a same-origin iframe.
+  GURL main_url = embedded_test_server()->GetURL(
+      "a.com", "/navigation_controller/page_with_iframe_simple.html");
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  EXPECT_EQ(1, controller.GetEntryCount());
+
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+  ASSERT_EQ(1U, root->child_count());
+  FrameTreeNode* subframe = root->child_at(0);
+
+  // 1) The parent navigates the subframe to a cross-origin (b.com) URL that is
+  // blocked by X-Frame-Options. This commits an error page and adds a new
+  // entry.
+  GURL blocked_url_b =
+      embedded_test_server()->GetURL("b.com", "/x-frame-options-deny.html");
+  {
+    FrameNavigateParamsCapturer capturer(subframe);
+    EXPECT_TRUE(
+        NavigateIframeToURL(shell()->web_contents(), "frame", blocked_url_b));
+    capturer.Wait();
+    EXPECT_EQ(NAVIGATION_TYPE_NEW_SUBFRAME, capturer.navigation_type());
+    EXPECT_FALSE(capturer.did_replace_entry());
+    EXPECT_EQ(2, controller.GetEntryCount());
+    EXPECT_TRUE(subframe->current_frame_host()->IsErrorDocument());
+    EXPECT_EQ(blocked_url_b,
+              subframe->current_frame_host()->GetLastCommittedURL());
+  }
+
+  // 2) The parent navigates the subframe to the same b.com URL again. The
+  // initiator (a.com) is cross-origin to the failed URL (b.com), so this must
+  // not replace the current entry even though the URLs match. The result must
+  // be the same as if the parent had navigated to a different b.com URL.
+  {
+    FrameNavigateParamsCapturer capturer(subframe);
+    EXPECT_TRUE(
+        NavigateIframeToURL(shell()->web_contents(), "frame", blocked_url_b));
+    capturer.Wait();
+    EXPECT_EQ(NAVIGATION_TYPE_NEW_SUBFRAME, capturer.navigation_type());
+    EXPECT_FALSE(capturer.did_replace_entry());
+    EXPECT_EQ(3, controller.GetEntryCount());
+    EXPECT_TRUE(subframe->current_frame_host()->IsErrorDocument());
+  }
+
+  // 3) The parent navigates the subframe to a same-origin (a.com) URL that is
+  // also blocked by X-Frame-Options. This adds a new entry.
+  GURL blocked_url_a =
+      embedded_test_server()->GetURL("a.com", "/x-frame-options-deny.html");
+  {
+    FrameNavigateParamsCapturer capturer(subframe);
+    EXPECT_TRUE(
+        NavigateIframeToURL(shell()->web_contents(), "frame", blocked_url_a));
+    capturer.Wait();
+    EXPECT_EQ(NAVIGATION_TYPE_NEW_SUBFRAME, capturer.navigation_type());
+    EXPECT_FALSE(capturer.did_replace_entry());
+    EXPECT_EQ(4, controller.GetEntryCount());
+    EXPECT_TRUE(subframe->current_frame_host()->IsErrorDocument());
+    EXPECT_EQ(blocked_url_a,
+              subframe->current_frame_host()->GetLastCommittedURL());
+  }
+
+  // 4) The parent navigates the subframe to the same a.com URL again. The
+  // initiator (a.com) is same-origin to the failed URL, so this still does
+  // replacement.
+  {
+    FrameNavigateParamsCapturer capturer(subframe);
+    EXPECT_TRUE(
+        NavigateIframeToURL(shell()->web_contents(), "frame", blocked_url_a));
+    capturer.Wait();
+    EXPECT_EQ(NAVIGATION_TYPE_AUTO_SUBFRAME, capturer.navigation_type());
+    EXPECT_TRUE(capturer.did_replace_entry());
+    EXPECT_EQ(4, controller.GetEntryCount());
+    EXPECT_TRUE(subframe->current_frame_host()->IsErrorDocument());
+  }
+}
+
 // Various tests for navigation type classifications. TODO(avi): It's rather
 // bogus that the same info is in two different enums; http://crbug.com/453555.
 
@@ -3249,8 +3342,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
         capturer.transition(), ui::PAGE_TRANSITION_RELOAD));
 
     // We reused the last committed entry for this navigation.
-    // TODO(crbug.com/40755155): This should replace the last committed
-    // entry instead.
+    // TODO(crbug.com/396645696): This should replace the last committed entry
+    // instead.
     EXPECT_FALSE(capturer.did_replace_entry());
     NavigationEntryImpl* entry = controller.GetLastCommittedEntry();
     EXPECT_EQ(previous_entry, entry);
@@ -3272,10 +3365,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
     EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
         capturer.transition(), ui::PAGE_TRANSITION_RELOAD));
 
-    // We reused the last committed entry for this navigation.
-    // TODO(crbug.com/40755155): This should replace the last committed
-    // entry instead.
-    EXPECT_FALSE(capturer.did_replace_entry());
+    // We replaced the last committed entry for this navigation.
+    EXPECT_TRUE(capturer.did_replace_entry());
     NavigationEntryImpl* entry = controller.GetLastCommittedEntry();
     EXPECT_EQ(previous_entry, entry);
     EXPECT_EQ(PAGE_TYPE_ERROR, entry->GetPageType());
@@ -3613,8 +3704,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
     EXPECT_EQ(NAVIGATION_TYPE_MAIN_FRAME_EXISTING_ENTRY,
               capturer.navigation_type());
 
-    // The navigation reused the previously committed error page entry.
-    EXPECT_FALSE(capturer.did_replace_entry());
+    // The navigation replaced the previously committed error page entry.
+    EXPECT_TRUE(capturer.did_replace_entry());
     EXPECT_EQ(previous_entry, controller.GetLastCommittedEntry());
     EXPECT_EQ(1, controller.GetEntryCount());
 
@@ -12821,6 +12912,102 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   EXPECT_NE(new_entry1->GetFrameEntry(root2), new_entry2->GetFrameEntry(root2));
 }
 
+// When restoring a NavigationEntry with a POST submission in the PageState,
+// all files to upload must be listed in the PageState's referenced files. This
+// test ensures that the POST submission is not sent and file access is not
+// granted if a file is missing from the referenced files list. See
+// https://crbug.com/499027750.
+IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
+                       RestoreSessionWithInvalidPageStateFileHandles) {
+  NavigationControllerImpl& controller = static_cast<NavigationControllerImpl&>(
+      shell()->web_contents()->GetController());
+
+  // Navigate to a page that submits a form, and submit it.
+  GURL url1(embedded_test_server()->GetURL("/form_that_posts_to_echoall.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url1));
+  TestNavigationObserver form_post_observer(shell()->web_contents(), 1);
+  EXPECT_TRUE(ExecJs(shell()->web_contents(),
+                     "document.getElementById('form').submit();"));
+  form_post_observer.Wait();
+  NavigationEntryImpl* entry1 = controller.GetLastCommittedEntry();
+
+  // Verify that we arrived at the expected location.
+  GURL url2(embedded_test_server()->GetURL("/echoall"));
+  EXPECT_EQ(url2, shell()->web_contents()->GetLastCommittedURL());
+
+  // Prepare a file to upload, which won't be in the list of referenced files.
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::ScopedTempDir temp_dir;
+  base::FilePath bad_file;
+  std::string bad_file_content("bad-file-content");
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  ASSERT_TRUE(base::CreateTemporaryFileInDir(temp_dir.GetPath(), &bad_file));
+  ASSERT_TRUE(base::WriteFile(bad_file, bad_file_content));
+
+  // Create a slightly corrupted PageState that has the actual file referenced
+  // in the HttpBody without being listed in the PageState's GetReferencedFiles.
+  // This should cause the PageState not to be restored.
+  blink::ExplodedPageState exploded_page_state;
+  ASSERT_TRUE(blink::DecodePageState(entry1->GetPageState().ToEncodedData(),
+                                     &exploded_page_state));
+  exploded_page_state.top.http_body.request_body->AppendFileRange(
+      bad_file, 0, bad_file_content.size(), base::Time());
+  std::string encoded_page_state;
+  blink::EncodePageState(exploded_page_state, &encoded_page_state);
+  blink::PageState page_state_with_file =
+      blink::PageState::CreateFromEncodedData(encoded_page_state);
+
+  // Simulate a session restore using the corrupted PageState.  The other values
+  // from the entry are preserved (simulated by cloning the entry), and the
+  // modified POST data is used. Note that SetHasPostData must be called to make
+  // the restored entry's method be `POST`, regardless of the modification.
+  NavigationEntryRestoreContextImpl context1;
+  std::unique_ptr<NavigationEntryImpl> restored_entry1 = entry1->Clone();
+  restored_entry1->SetPageState(page_state_with_file, &context1);
+  restored_entry1->SetHasPostData(true);
+
+  // Actually restore the entries in a new tab.
+  std::vector<std::unique_ptr<NavigationEntry>> restored_entries;
+  restored_entries.push_back(std::move(restored_entry1));
+  Shell* shell2 = Shell::CreateNewWindow(controller.GetBrowserContext(), GURL(),
+                                         nullptr, gfx::Size());
+  WebContentsImpl* web_contents2 =
+      static_cast<WebContentsImpl*>(shell2->web_contents());
+  NavigationControllerImpl& controller2 =
+      static_cast<NavigationControllerImpl&>(web_contents2->GetController());
+  controller2.Restore(restored_entries.size() - 1, RestoreType::kRestored,
+                      &restored_entries);
+  // Instead of using LoadIfNecessary, do a Reload without `check_for_repost` so
+  // that the POST submission is sent.
+  {
+    // Reload to send the POST submission.
+    TestNavigationObserver reload_observer(shell2->web_contents());
+    controller2.Reload(content::ReloadType::NORMAL,
+                       /*check_for_repost=*/false);
+    reload_observer.Wait();
+    EXPECT_TRUE(reload_observer.last_navigation_succeeded());
+  }
+  NavigationEntryImpl* new_entry1 = controller2.GetEntryAtIndex(0);
+  EXPECT_EQ(new_entry1, controller2.GetLastCommittedEntry());
+
+  // Verify that the page correctly loaded.
+  FrameTreeNode* root2 = static_cast<WebContentsImpl*>(shell2->web_contents())
+                             ->GetPrimaryFrameTree()
+                             .root();
+  ASSERT_EQ(url2, root2->current_frame_host()->GetLastCommittedURL());
+
+  // Ensure no POST body was preserved.
+  std::string post_content_type;
+  EXPECT_EQ(new_entry1->GetFrameEntry(root2)->GetPostData(&post_content_type),
+            nullptr);
+
+  // Ensure that the file was not granted when navigating.
+  ChildProcessId root2_child_id =
+      root2->current_frame_host()->GetProcess()->GetID();
+  EXPECT_FALSE(ChildProcessSecurityPolicyImpl::GetInstance()->CanReadFile(
+      root2_child_id, bad_file));
+}
+
 // Tests the value of history.state after same-document replacement, in all
 // affected entries.
 IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
@@ -14369,7 +14556,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
     EXPECT_EQ(GURL("http://bar.com"), root->child_at(0)
                                           ->current_frame_host()
                                           ->GetSiteInstance()
-                                          ->GetSiteURL());
+                                          ->GetSecurityPrincipal()
+                                          .GetDeprecatedSiteURL());
   }
 }
 
@@ -15113,27 +15301,7 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
     // committed.
     EXPECT_TRUE(trigger.did_trigger_history_navigation());
 
-    if (ShouldCreateNewHostForAllFrames()) {
-      // When RenderDocument is enabled, the cross-document navigation used a
-      // new RenderFrameHost to commit the navigation, causing the previous
-      // RenderFrameHost to be deleted and the same-document navigation to be
-      // cancelled. Since there are no navigations left, just return early.
-      // TODO(crbug.com/40615943): When
-      // ShouldAvoidRedundantNavigationCancellations() returns true, we won't
-      // actually cancel the same-document navigation as it still lives in the
-      // FrameTreeNode (instead of owned by the swapped out RenderFrameHost),
-      // but apparently there is a bug with same-document history navigations
-      // that happen while there are pending cross-document commits, where we
-      // will still try to trigger beforeunload, causing the same-document
-      // history navigation to get stalled forever. After fixing that bug, we
-      // should be able to continue running the test when RenderDocument is
-      // enabled and ShouldAvoidRedundantNavigationCancellations() is true.
-      EXPECT_EQ(ShouldAvoidRedundantNavigationCancellations(),
-                !!root->navigation_request());
-      return;
-    }
-
-    // Otherwise, the same-document back navigation had to be converted to a
+    // The same-document back navigation had to be converted to a
     // cross-document navigation because it was racing with, and will complete
     // after, the cross-document navigation. It is still waiting to complete.
     EXPECT_TRUE(root->navigation_request());
@@ -15194,6 +15362,22 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   // Verify the Origin and Referer headers.
   EXPECT_THAT(headers, ::testing::HasSubstr("Origin: null"));
   EXPECT_THAT(headers, ::testing::ContainsRegex("Referer: http://a.com:.*/"));
+
+  // Ensure the POST submission was present.
+  std::string request_body =
+      EvalJs(shell(), "document.getElementsByTagName('pre')[0].innerText")
+          .ExtractString();
+  EXPECT_THAT(request_body, ::testing::HasSubstr("text=value"));
+
+  NavigationControllerImpl& controller = static_cast<NavigationControllerImpl&>(
+      shell()->web_contents()->GetController());
+
+  // Check the FrameNavigationEntry's post data still exists as well.
+  NavigationEntryImpl* entry = controller.GetLastCommittedEntry();
+  scoped_refptr<FrameNavigationEntry> frame_entry =
+      entry->root_node()->frame_entry.get();
+  std::string content_type;
+  EXPECT_NE(frame_entry->GetPostData(&content_type), nullptr);
 }
 
 // Test that verifies that Content-Type http header is correctly sent
@@ -15379,12 +15563,8 @@ class RequestMonitoringNavigationBrowserTest
       const GURL& url_to_find) {
     DCHECK(url_to_find.SchemeIsHTTPOrHTTPS());
 
-    auto it = std::ranges::find(accumulated_requests_, url_to_find,
-                                &net::test_server::HttpRequest::GetURL);
-    if (it == accumulated_requests_.end()) {
-      return nullptr;
-    }
-    return &*it;
+    return base::LinearFind(accumulated_requests_, url_to_find,
+                            &net::test_server::HttpRequest::GetURL);
   }
 
  protected:
@@ -17032,8 +17212,9 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 // result in an error page.
 IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
                        EmptyBody500CommitsErrorPage) {
-  net::test_server::ControllableHttpResponse response(embedded_test_server(),
-                                                      "/title1.html");
+  net::test_server::ExpectationHandler handler(embedded_test_server());
+  handler.OnRequest("/title1.html")
+      .RespondWith(net::HTTP_INTERNAL_SERVER_ERROR);
   ASSERT_TRUE(embedded_test_server()->Start());
   NavigationControllerImpl& controller =
       static_cast<NavigationControllerImpl&>(contents()->GetController());
@@ -17042,9 +17223,6 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
   GURL url(embedded_test_server()->GetURL("/title1.html"));
   TestNavigationObserver observer(contents());
   shell()->LoadURL(url);
-  response.WaitForRequest();
-  response.Send(net::HTTP_INTERNAL_SERVER_ERROR);
-  response.Done();
   observer.Wait();
 
   // The navigation fails and commits a 500 error page.
@@ -17166,6 +17344,11 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   // Create and submit a form that will create a new about:blank tab.
   WebContentsAddedObserver web_contents_added_observer;
   TestNavigationObserver navigation_observer(nullptr, 1);
+  // Set the wait event up front so that if the navigation to about:blank
+  // finishes before `ExecJs()` returns, `TestNavigationObserver` does not
+  // miss the navigation completion event.
+  navigation_observer.set_wait_event(
+      TestNavigationObserver::WaitEvent::kNavigationFinished);
   navigation_observer.StartWatchingNewWebContents();
   ASSERT_TRUE(ExecJs(contents(),
                      R"(let form = document.createElement('form');
@@ -18218,7 +18401,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   EXPECT_NE(
       success_site_instance->GetOrCreateProcessForTesting()->GetDeprecatedID(),
       error_site_instance->GetProcess()->GetDeprecatedID());
-  EXPECT_EQ(GURL(kUnreachableWebDataURL), error_site_instance->GetSiteURL());
+  EXPECT_EQ(GURL(kUnreachableWebDataURL),
+            error_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   EXPECT_TRUE(
       error_site_instance->GetProcess()->GetProcessLock().is_error_page());
@@ -18396,7 +18580,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   scoped_refptr<SiteInstance> error_site_instance =
       popup_main_frame->GetSiteInstance();
   EXPECT_NE(original_site_instance, error_site_instance);
-  EXPECT_EQ(GURL(kUnreachableWebDataURL), error_site_instance->GetSiteURL());
+  EXPECT_EQ(GURL(kUnreachableWebDataURL),
+            error_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   // The URL displayed in the URL bar is about:blank.
   EXPECT_EQ(GURL("about:blank"), popup_contents->GetVisibleURL());
@@ -18442,7 +18627,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   TestNavigationObserver error_observer(shell()->web_contents());
   controller.LoadPostCommitErrorPage(child, child->GetLastCommittedURL(),
                                      error_html);
-  error_observer.Wait();
+  error_observer.WaitForNavigationFinished();
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
 
   // The post-commit error page committed an error page and sets the last
   // committed URL to about:blank.
@@ -18511,12 +18697,15 @@ IN_PROC_BROWSER_TEST_P(
   TestNavigationObserver error_observer(shell()->web_contents());
   controller.LoadPostCommitErrorPage(child, child->GetLastCommittedURL(),
                                      error_html);
-  error_observer.Wait();
+  error_observer.WaitForNavigationFinished();
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
 
   // The post-commit error page committed an error page and sets the last
   // committed URL to about:blank, which is allowed by CSP because it's the same
   // origin as the main frame (because of origin inheritance). So, the net error
   // code is still ERR_BLOCKED_BY_CLIENT instead of ERR_BLOCKED_BY_CSP.
+  child = static_cast<RenderFrameHostImpl*>(
+      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0));
   EXPECT_EQ(child->GetLastCommittedURL(), GURL("about:blank"));
   EXPECT_FALSE(error_observer.last_navigation_succeeded());
   EXPECT_EQ(net::ERR_BLOCKED_BY_CLIENT, error_observer.last_net_error_code());
@@ -18656,6 +18845,9 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   error_observer.Wait();
   EXPECT_EQ(PAGE_TYPE_ERROR, controller.GetLastCommittedEntry()->GetPageType());
   EXPECT_EQ(1, controller.GetEntryCount());
+  int error_entry_id = controller.GetLastCommittedEntry()->GetUniqueID();
+
+  EXPECT_NE(initial_entry_id, error_entry_id);
 
   // Make sure reload triggers a reload of the original page, not the error,
   // and that we get back to the original entry.
@@ -18663,9 +18855,12 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
   EXPECT_EQ(initial_entry_index, controller.GetLastCommittedEntryIndex());
 
-  // We should be in the initial entry and no longer be in an error page.
-  EXPECT_EQ(initial_entry_id,
+  // We should be in a new, non-error page.
+  // TODO(crbug.com/396645696): Once pre-error subtree restoration lands,
+  // evaluate whether the initial entry ID should be restored.
+  EXPECT_NE(initial_entry_id,
             controller.GetLastCommittedEntry()->GetUniqueID());
+  EXPECT_NE(error_entry_id, controller.GetLastCommittedEntry()->GetUniqueID());
   EXPECT_EQ(PAGE_TYPE_NORMAL,
             controller.GetLastCommittedEntry()->GetPageType());
 
@@ -18731,8 +18926,12 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 // It replaces invalidly behaving unit test added for http://crbug.com/40395.
 IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
                        ClientRedirectAfterSameDocumentNavigation) {
-  net::test_server::ControllableHttpResponse response(embedded_test_server(),
-                                                      "/foo.html");
+  net::test_server::ExpectationHandler handler(embedded_test_server());
+  handler.OnRequest("/foo.html").RespondWith("text/html",
+                                             "<html><script>"
+                                             "window.location.replace('#a');"
+                                             "window.location='/title3.html';"
+                                             "</script></html>");
   ASSERT_TRUE(embedded_test_server()->Start());
   NavigationControllerImpl& controller = static_cast<NavigationControllerImpl&>(
       shell()->web_contents()->GetController());
@@ -18749,15 +18948,6 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
   // redirect.
   TestNavigationManager observer(shell()->web_contents(), last_url);
   shell()->LoadURL(main_url);
-  response.WaitForRequest();
-  response.Send(
-      "HTTP/1.1 200 OK\r\n"
-      "Content-Type: text/html; charset=utf-8\r\n"
-      "\r\n"
-      "<html><script>"
-      "window.location.replace('#a');"
-      "window.location='/title3.html';"
-      "</script></html>");
   ASSERT_TRUE(observer.WaitForNavigationFinished());
 
   EXPECT_EQ(last_url, controller.GetLastCommittedEntry()->GetURL());
@@ -18839,7 +19029,6 @@ IN_PROC_BROWSER_TEST_P(SandboxedNavigationControllerBrowserTest,
                             .root();
 
   std::string back_script = "history.back();";
-  std::string forward_script = "history.forward();";
 
   NavigationControllerImpl& controller = static_cast<NavigationControllerImpl&>(
       shell()->web_contents()->GetController());
@@ -19161,50 +19350,88 @@ class DidCommitNavigationCanceller : public DidCommitNavigationInterceptor {
 // When running OpenURL to an invalid URL on a frame proxy it should not spoof
 // the url by canceling a main frame navigation.
 // See https://crbug.com/966914.
-IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
+IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
                        CrossProcessIframeToInvalidURLCancelsRedirectSpoof) {
   // This tests something that can only happened with out of process iframes.
   if (!AreAllSitesIsolatedForTesting()) {
     return;
   }
 
-  if (ShouldQueueNavigationsWhenPendingCommitRFHExists()) {
-    // If navigation queueing is enabled, the first navigation will be stuck at
-    // the "pending commit" stage forever, causing the second navigation to be
-    // queued indefinitely, and the test will timeout.
-    // TODO(crbug.com/40186427): Rewrite the test to defer the first
-    // navigation instead, so that it won't cause the second navigation to be
-    // stuck.
-    return;
-  }
+  net::test_server::ControllableHttpResponse fetch_response(
+      embedded_test_server(), "/fetch");
+
+  ASSERT_TRUE(embedded_test_server()->Start());
 
   const GURL main_frame_url(embedded_test_server()->GetURL(
       "a.com", "/cross_site_iframe_factory.html?a(b)"));
-  const GURL main_frame_url_2(embedded_test_server()->GetURL("/title2.html"));
+  const GURL main_frame_url_2(
+      embedded_test_server()->GetURL("a.com", "/title1.html"));
 
   // Load the initial page, containing a fully scriptable cross-site iframe.
   EXPECT_TRUE(NavigateToURL(shell(), main_frame_url));
 
-  FrameTreeNode* iframe = static_cast<WebContentsImpl*>(shell()->web_contents())
-                              ->GetPrimaryFrameTree()
-                              .root()
-                              ->child_at(0);
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+  FrameTreeNode* iframe = root->child_at(0);
 
-  DidCommitNavigationCanceller canceller(
-      shell()->web_contents(), main_frame_url_2,
-      base::BindLambdaForTesting([iframe]() {
-        EXPECT_TRUE(ExecJs(
-            iframe, "parent.location.href = 'chrome-untrusted://1234';"));
-      }));
+  // Now navigate the main frame to another same-site document, but defer its
+  // JS task completion using a synchronous XHR request that we can control.
+  TestNavigationManager nav_manager(shell()->web_contents(), main_frame_url_2);
+  ExecuteScriptAsync(root, R"(
+      location.href = '/title1.html';
+      var request = new XMLHttpRequest();
+      request.open("GET", "/fetch", /*async=*/false);
+      request.send("");
+    )");
 
-  // This navigation will be raced by a navigation started in the iframe.
-  // The NavigationRequest for the first navigation will already be in the
-  // RenderFrameHost at this point, and the iframe proxy navigation will
-  // proceed because we don't have a FrameTreeNode ongoing navigation.
-  // So the main navigation will be cancelled first, by the iframe navigation
-  // taking precedence, and the iframe navigation will not get passed network
-  // because of the invalid url, getting cancelled as well.
-  EXPECT_FALSE(NavigateToURL(shell(), main_frame_url_2));
+  EXPECT_TRUE(nav_manager.WaitForRequestStart());
+  nav_manager.ResumeNavigation();
+
+  NavigationRequest* request = root->navigation_request();
+
+  // The navigation should be able to reach the WillProcessResponse stage,
+  // and gets deferred by RendererCancellationThrottle after that. Wait for the
+  // first NavigationThrottle deferral.
+  base::RunLoop run_loop;
+  request->GetNavigationThrottleRegistryForTesting()
+      ->SetFirstDeferralCallbackForTesting(run_loop.QuitClosure());
+  run_loop.Run();
+
+  // Check that the deferral is caused by RendererCancellationThrottle.
+  EXPECT_TRUE(request->IsDeferredForTesting());
+  ASSERT_EQ(request->GetNavigationThrottleRegistryForTesting()
+                ->GetDeferringThrottles()
+                .size(),
+            1u);
+  if (!base::FeatureList::IsEnabled(
+          features::kSkipRendererCancellationThrottle)) {
+    EXPECT_STREQ("RendererCancellationThrottle",
+                 (*request->GetNavigationThrottleRegistryForTesting()
+                       ->GetDeferringThrottles()
+                       .begin())
+                     ->GetNameForLogging());
+  }
+  EXPECT_EQ(request->state(), NavigationRequest::WILL_PROCESS_RESPONSE);
+
+  // Now trigger a navigation in the main frame from the iframe to an invalid
+  // URL. The NavigationRequest for the ongoing navigation is deferred by the
+  // sync XHR, so the iframe proxy navigation will proceed because we don't
+  // have a FrameTreeNode ongoing navigation. The iframe navigation takes
+  // precedence over the original, still-deferred navigation, cancelling it;
+  // then the iframe navigation will also be cancelled since the url is
+  // invalid.
+  EXPECT_TRUE(
+      ExecJs(iframe, "parent.location.href = 'chrome-untrusted://1234';"));
+
+  // Unblock the JS task in the renderer by sending the response for the sync
+  // XHR request.
+  fetch_response.WaitForRequest();
+  fetch_response.Send(net::HTTP_OK, "foo");
+  fetch_response.Done();
+
+  ASSERT_TRUE(nav_manager.WaitForNavigationFinished());
+  EXPECT_FALSE(nav_manager.was_successful());
 
   // Check that no spoof happened.
   NavigationControllerImpl& controller = static_cast<NavigationControllerImpl&>(
@@ -19590,9 +19817,8 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
               controller.GetLastCommittedEntry()->GetFrameEntry(child));
     EXPECT_TRUE(capturer.did_replace_entry());
 
-    // We keep the same history.state value, even in the error page, so that it
-    // can be used when the load later succeeds in step 4.
-    EXPECT_EQ("foo", EvalJs(child, "history.state"));
+    // We clear the history state/PageState on error page navigation.
+    EXPECT_EQ(base::Value(), EvalJs(child, "history.state"));
   }
 
   // 4) Test successfully navigating the subframe to the same URL after a failed
@@ -19609,19 +19835,15 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
     capturer.Wait();
     EXPECT_TRUE(observer.last_navigation_succeeded());
 
-    // The navigation got converted into a reload - we reused the previous
-    // NavigationEntry, FNE, and didn't do replacement in the renderer.
-    // TODO(crbug.com/40755155): Once error-page isolation for subframes
-    // is turned on, this should do replacement.
     EXPECT_EQ(NAVIGATION_TYPE_AUTO_SUBFRAME, capturer.navigation_type());
     EXPECT_EQ(2, controller.GetEntryCount());
     EXPECT_EQ(previous_entry, controller.GetLastCommittedEntry());
     EXPECT_EQ(previous_frame_entry,
               controller.GetLastCommittedEntry()->GetFrameEntry(child));
-    EXPECT_FALSE(capturer.did_replace_entry());
+    EXPECT_TRUE(capturer.did_replace_entry());
 
-    // We keep the same history.state value.
-    EXPECT_EQ("foo", EvalJs(child, "history.state"));
+    // We clear the history state/PageState on recovery as well.
+    EXPECT_EQ(base::Value(), EvalJs(child, "history.state"));
   }
 }
 
@@ -19814,7 +20036,7 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 
     // We reused the previous NavigationEntry, FNE, and didn't do replacement in
     // the renderer.
-    // TODO(crbug.com/40755155): Once error-page isolation for subframes
+    // TODO(crbug.com/396645697): Once error-page isolation for subframes
     // is turned on, this should do replacement.
     EXPECT_FALSE(capturer.did_replace_entry());
     EXPECT_EQ(previous_entry, controller.GetLastCommittedEntry());
@@ -19839,24 +20061,11 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
     // We're classifying this as AUTO_SUBFRAME.
     EXPECT_EQ(NAVIGATION_TYPE_AUTO_SUBFRAME, capturer.navigation_type());
 
-    // We reused the previous NavigationEntry, FNE, and didn't do replacement in
-    // the renderer.
-    // TODO(crbug.com/40755155): Once error-page isolation for subframes
-    // is turned on, this should do replacement.
-    EXPECT_FALSE(capturer.did_replace_entry());
-    EXPECT_EQ(previous_entry, controller.GetLastCommittedEntry());
-    EXPECT_EQ(previous_frame_entry,
-              controller.GetLastCommittedEntry()->GetFrameEntry(child));
+    // We replaced the previous NavigationEntry/FNE.
+    EXPECT_TRUE(capturer.did_replace_entry());
     EXPECT_EQ(1, controller.GetEntryCount());
 
-    // We keep the history.state value from before the failed navigation.
-    // TODO(http://crbug.com/1188956): Ensure error page isolation correctly
-    // maintains history.state as well.
-    if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(false)) {
-      EXPECT_EQ(base::Value(), EvalJs(child, "history.state"));
-    } else {
-      EXPECT_EQ("foo", EvalJs(child, "history.state"));
-    }
+    EXPECT_EQ(base::Value(), EvalJs(child, "history.state"));
   }
 }
 
@@ -20953,16 +21162,25 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
-                       URLLoadReturnsNavigationHandle) {
+                       LoadURLWithParamsForResultReturnsNavigationHandle) {
   GURL url(embedded_test_server()->GetURL("/title1.html"));
 
   TestNavigationManager navigation_manager(shell()->web_contents(), url);
-  base::WeakPtr<NavigationHandle> navigation =
-      shell()->web_contents()->GetController().LoadURLWithParams(
-          NavigationController::LoadURLParams(url));
+  NavigationController::LoadURLParams params(url);
+  base::expected<base::WeakPtr<NavigationHandle>, NavigationNotStartedReason>
+      result =
+          shell()->web_contents()->GetController().LoadURLWithParamsForResult(
+              params);
 
   // The returned NavigationHandle should be valid.
-  EXPECT_TRUE(navigation);
+  ASSERT_TRUE(result.has_value());
+  base::WeakPtr<NavigationHandle> navigation = result.value();
+  ASSERT_TRUE(navigation);
+
+  // The navigation is already owned by the FrameTreeNode when the handle is
+  // returned, i.e. the handle refers to a navigation that is really in flight.
+  EXPECT_EQ(navigation.get(),
+            contents()->GetPrimaryFrameTree().root()->navigation_request());
 
   // Start the navigation and ensure that the NavigationHandle we saw matches
   // the one TestNavigationManager saw.
@@ -21811,6 +22029,119 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 
   EXPECT_EQ(url1, controller.GetLastCommittedEntry()->GetURL());
   EXPECT_EQ(initial_site_instance, contents()->GetSiteInstance());
+}
+
+// Verify that the navigate event for a cross-document history traversal is not
+// dispatched when the destination entry was committed at an opaque origin due
+// to CSP sandbox, even though its URL shares the current document's tuple
+// origin.
+IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
+                       NavigateEventNotFiredForTraversalToCSPSandboxedEntry) {
+  net::test_server::ControllableHttpResponse response1(embedded_test_server(),
+                                                       "/sandboxed_page");
+  net::test_server::ControllableHttpResponse response2(embedded_test_server(),
+                                                       "/sandboxed_page");
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  // Ensure a.com requires a dedicated process across all platforms (including
+  // Android), so that CSP-sandboxed pages are isolated into a separate
+  // sandboxed SiteInstance from non-sandboxed pages of the same tuple origin.
+  IsolateOriginsForTesting(embedded_test_server(), shell()->web_contents(),
+                           {"a.com"});
+
+  NavigationControllerImpl& controller =
+      static_cast<NavigationControllerImpl&>(contents()->GetController());
+  FrameTreeNode* root = contents()->GetPrimaryFrameTree().root();
+
+  // Load a CSP-sandboxed page, which commits at an opaque origin.
+  GURL sandboxed_url(
+      embedded_test_server()->GetURL("a.com", "/sandboxed_page"));
+  {
+    TestNavigationObserver nav_observer(contents());
+    shell()->LoadURL(sandboxed_url);
+    response1.WaitForRequest();
+    response1.Send(
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "Content-Security-Policy: sandbox\r\n"
+        "Cache-Control: no-store\r\n"
+        "\r\n"
+        "sandboxed document");
+    response1.Done();
+    nav_observer.Wait();
+  }
+
+  ASSERT_TRUE(root->current_frame_host()->GetLastCommittedOrigin().opaque());
+  scoped_refptr<SiteInstance> sandboxed_site_instance =
+      root->current_frame_host()->GetSiteInstance();
+  FrameNavigationEntry* sandboxed_frame_entry =
+      controller.GetLastCommittedEntry()->GetFrameEntry(root);
+  ASSERT_TRUE(sandboxed_frame_entry->committed_origin().has_value());
+  EXPECT_TRUE(sandboxed_frame_entry->committed_origin()->opaque());
+  int64_t sandboxed_isn = sandboxed_frame_entry->item_sequence_number();
+  int64_t sandboxed_dsn = sandboxed_frame_entry->document_sequence_number();
+  // The history navigation below must reach the network, so prevent this page
+  // from being restored from BFCache.
+  DisableBFCacheForRFHForTesting(root->current_frame_host()->GetGlobalId());
+
+  // Load a non-sandboxed page from the same tuple origin.
+  GURL non_sandboxed_url(
+      embedded_test_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), non_sandboxed_url));
+  EXPECT_FALSE(root->current_frame_host()->GetLastCommittedOrigin().opaque());
+  EXPECT_NE(sandboxed_site_instance, contents()->GetSiteInstance());
+
+  // Register a navigate event listener and traverse back to the sandboxed
+  // entry.
+  EXPECT_TRUE(ExecJs(root, R"(
+      window.navigate_event_fired = false;
+      navigation.onnavigate = e => { window.navigate_event_fired = true; };
+  )"));
+  TestNavigationManager nav_manager(contents(), sandboxed_url);
+  controller.GoBack();
+
+  // Delay the server response using ControllableHttpResponse until after the
+  // speculative RenderFrameHost is created, to verify that it speculatively
+  // uses the destination sandboxed SiteInstance before response headers arrive.
+  nav_manager.WaitForSpeculativeRenderFrameHostCreation();
+  EXPECT_EQ(
+      sandboxed_site_instance,
+      root->render_manager()->speculative_frame_host()->GetSiteInstance());
+
+  // Ensure the URLLoader has started sending the request before waiting for
+  // the server request.
+  ASSERT_TRUE(nav_manager.WaitForLoaderStart());
+
+  // Send the server response now that the speculative RFH has been verified.
+  response2.WaitForRequest();
+  response2.Send(
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: text/html; charset=utf-8\r\n"
+      "Content-Security-Policy: sandbox\r\n"
+      "Cache-Control: no-store\r\n"
+      "\r\n"
+      "sandboxed document");
+  response2.Done();
+
+  // Pause at WillProcessResponse so the listener result can be read from the
+  // still-current document before it is replaced.
+  ASSERT_TRUE(nav_manager.WaitForResponse());
+
+  // The sandboxed entry's committed origin is opaque and therefore
+  // cross-origin to the current document, so no navigate event should fire and
+  // no PageState should be sent to the current renderer.
+  EXPECT_EQ(false, EvalJs(root, "window.navigate_event_fired"));
+
+  ASSERT_TRUE(nav_manager.WaitForNavigationFinished());
+  EXPECT_EQ(sandboxed_url, controller.GetLastCommittedEntry()->GetURL());
+  EXPECT_EQ(sandboxed_site_instance,
+            root->current_frame_host()->GetSiteInstance());
+  FrameNavigationEntry* final_frame_entry =
+      controller.GetLastCommittedEntry()->GetFrameEntry(root);
+  EXPECT_EQ(sandboxed_isn, final_frame_entry->item_sequence_number());
+  EXPECT_EQ(sandboxed_dsn, final_frame_entry->document_sequence_number());
+  ASSERT_TRUE(final_frame_entry->committed_origin().has_value());
+  EXPECT_TRUE(final_frame_entry->committed_origin()->opaque());
 }
 
 IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
@@ -22953,50 +23284,16 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
   EXPECT_TRUE(b1_navigation.WaitForResponse());
   StartNavigationOnReadyToCommit(shell(), b1_navigation, url_a3);
 
-  if (ShouldAvoidRedundantNavigationCancellations()) {
-    // Assert that the navigation to B1 didn't get cancelled, and finish
-    // committing B1. This shouldn't cancel the navigation to A3.
-    ASSERT_TRUE(b1_navigation.WaitForNavigationFinished());
-    EXPECT_TRUE(b1_navigation.was_successful());
+  // Assert that the navigation to B1 didn't get cancelled, and finish
+  // committing B1. This shouldn't cancel the navigation to A3.
+  ASSERT_TRUE(b1_navigation.WaitForNavigationFinished());
+  EXPECT_TRUE(b1_navigation.was_successful());
 
-    // B1's navigation commit didn't cancel A3's navigation.
-    EXPECT_TRUE(a3_navigation.WaitForResponse());
-    EXPECT_TRUE(a3_navigation.GetNavigationHandle());
-    ASSERT_TRUE(a3_navigation.WaitForNavigationFinished());
-    EXPECT_TRUE(a3_navigation.was_successful());
-  } else {
-    EXPECT_TRUE(a3_navigation.WaitForResponse());
-    EXPECT_EQ(url_a3, a3_navigation.GetNavigationHandle()->GetURL());
-    EXPECT_EQ(root->navigation_request(), a3_navigation.GetNavigationHandle());
-
-    // Assert that the navigation to B1 gets cancelled.
-    EXPECT_TRUE(b1_navigation.WaitForNavigationFinished());
-    EXPECT_FALSE(b1_navigation.was_committed());
-
-    // 5) Start a cross-RFH navigation to B2 after A3 gets to "pending commit"
-    // stage, which will cancel the previous same-RFH navigation to A3 when B2
-    // commits first, because when the previous RFH gets unloaded it will
-    // cancel all ongoing navigations in the pending deletion RFH.
-    TestNavigationManager b2_navigation(shell()->web_contents(), url_b2);
-    // Ignore A3's commit so that B2's navigation can start and finish
-    // committing before A3 finishes committing.
-    DidCommitNavigationCanceller ignore_a3_commit(
-        shell()->web_contents(), url_a3,
-        base::BindLambdaForTesting([&]() { shell()->LoadURL(url_b2); }));
-    // Continue the A3 navigation, but its commit will be dropped.
-    a3_navigation.ResumeNavigation();
-    // The navigation to B2 will start, but won't cancel A3's navigation just
-    // yet.
-    EXPECT_TRUE(b2_navigation.WaitForResponse());
-    EXPECT_TRUE(a3_navigation.GetNavigationHandle());
-
-    // The navigation to B2 finished committing, and cancels A3's navigation.
-    EXPECT_TRUE(b2_navigation.WaitForNavigationFinished());
-    EXPECT_TRUE(b2_navigation.was_successful());
-    // Assert A3's navigation finished but didn't get committed.
-    EXPECT_TRUE(a3_navigation.WaitForNavigationFinished());
-    EXPECT_FALSE(a3_navigation.was_committed());
-  }
+  // B1's navigation commit didn't cancel A3's navigation.
+  EXPECT_TRUE(a3_navigation.WaitForResponse());
+  EXPECT_TRUE(a3_navigation.GetNavigationHandle());
+  ASSERT_TRUE(a3_navigation.WaitForNavigationFinished());
+  EXPECT_TRUE(a3_navigation.was_successful());
 }
 
 // Tests that calling FrameTreeNode::ResetNavigationRequest() cancels the
@@ -23062,9 +23359,6 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 // cancel other navigations happening in the same FrameTreeNode.
 IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
                        UnloadingPreviousRFHOnCommitWontCancelNavigation) {
-  if (!ShouldAvoidRedundantNavigationCancellations()) {
-    return;
-  }
   GURL main_url(embedded_test_server()->GetURL("a.com", "/title1.html"));
   GURL url_b1(embedded_test_server()->GetURL("b.com", "/title1.html"));
   GURL url_b2(embedded_test_server()->GetURL("b.com", "/title2.html"));
@@ -23136,8 +23430,7 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 // restore navigations as long as there is a pending commit RenderFrameHost.
 IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
                        BFCacheRestoreDeferredWhenPendingCommitRFHExists) {
-  if (!ShouldAvoidRedundantNavigationCancellations() ||
-      !IsBackForwardCacheEnabled()) {
+  if (!IsBackForwardCacheEnabled()) {
     return;
   }
 
@@ -23227,8 +23520,7 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
 IN_PROC_BROWSER_TEST_P(
     NavigationControllerBrowserTest,
     BFCacheRestoreDeferredAndEvictedWhenPendingCommitRFHExists) {
-  if (!ShouldAvoidRedundantNavigationCancellations() ||
-      !IsBackForwardCacheEnabled()) {
+  if (!IsBackForwardCacheEnabled()) {
     return;
   }
 
@@ -23434,7 +23726,10 @@ IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTest,
       shell()->web_contents()->GetPrimaryMainFrame()->GetLastCommittedOrigin();
   EXPECT_EQ(origin_to_commit.value(), committed_origin);
 
-  GURL site_url = contents()->GetSiteInstance()->GetSiteURL();
+  GURL site_url = contents()
+                      ->GetSiteInstance()
+                      ->GetSecurityPrincipal()
+                      .GetDeprecatedSiteURL();
   if (AreStrictSiteInstancesEnabled()) {
     EXPECT_EQ(site_url.spec(),
               "data:" + origin_to_commit->GetNonceForTesting()->ToString());
@@ -24021,7 +24316,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
   int first_link_click_nav_id =
       nav_manager.GetNavigationHandle()->GetNavigationId();
   EXPECT_NE(first_link_click_nav_id,
-            root->current_frame_host()->navigation_id());
+            root->current_frame_host()->GetNavigationId());
 
   // 2. Click the link again, and assert that the first link click navigation is
   // kept and eventually commits, and the second link click gets ignored.
@@ -24038,7 +24333,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
     EXPECT_TRUE(nav_manager.was_committed());
     EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
     EXPECT_EQ(first_link_click_nav_id,
-              root->current_frame_host()->navigation_id());
+              root->current_frame_host()->GetNavigationId());
 
     // Ensure that there's no ongoing navigation, which means the second link
     // click got ignored.
@@ -24051,7 +24346,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
     EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
     EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
     EXPECT_NE(first_link_click_nav_id,
-              root->current_frame_host()->navigation_id());
+              root->current_frame_host()->GetNavigationId());
   }
 }
 
@@ -24072,7 +24367,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
   // Pause the navigation at request start.
   EXPECT_TRUE(nav_manager.WaitForRequestStart());
   int first_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
-  EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
 
   // 2. Start the second navigation to `url2`.
   shell()->LoadURL(url2);
@@ -24085,7 +24380,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
     // committed.
     EXPECT_TRUE(nav_manager.was_committed());
     EXPECT_EQ(url2, root->current_frame_host()->GetLastCommittedURL());
-    EXPECT_EQ(first_nav_id, root->current_frame_host()->navigation_id());
+    EXPECT_EQ(first_nav_id, root->current_frame_host()->GetNavigationId());
 
     // Ensure that there's no ongoing navigation, which means the second
     // navigation got ignored.
@@ -24097,8 +24392,51 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
     // The second navigation will replace the first one, and eventually commit.
     EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
     EXPECT_EQ(url2, root->current_frame_host()->GetLastCommittedURL());
-    EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+    EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
   }
+}
+
+// Tests that a browser-initiated navigation that's a duplicate of an ongoing
+// browser-initiated navigation is NOT ignored if the scheme is not HTTP/HTTPS
+// (e.g., a data: URL).
+IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
+                       DuplicateDataURLIsNotIgnored) {
+  GURL url1(embedded_test_server()->GetURL("/title1.html"));
+  GURL data_url("data:text/html,<html><body>test</body></html>");
+
+  EXPECT_TRUE(NavigateToURL(shell(), url1));
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  // 1. Start the first navigation to the data: URL.
+  TestNavigationManager nav_manager(shell()->web_contents(), data_url);
+  shell()->LoadURL(data_url);
+
+  // Pause the navigation at request start.
+  EXPECT_TRUE(nav_manager.WaitForRequestStart());
+  int first_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
+
+  // 2. Start the second navigation to the exact same data: URL.
+  shell()->LoadURL(data_url);
+
+  // Wait for the first navigation to finish.
+  EXPECT_TRUE(nav_manager.WaitForNavigationFinished());
+
+  // Since data: URLs are not HTTP/HTTPS, they should NOT be deduplicated.
+  // Therefore, the second navigation should cancel the first one, meaning
+  // the first navigation will NOT commit, regardless of whether the
+  // ignore_duplicate_nav flag is enabled or not.
+  EXPECT_FALSE(nav_manager.was_committed());
+
+  // The second navigation will replace the first one and eventually commit.
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  EXPECT_EQ(data_url, root->current_frame_host()->GetLastCommittedURL());
+
+  // The committed navigation ID should be different from the first one,
+  // confirming the second navigation is the one that actually committed.
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
 }
 
 // Tests that a browser-initiated navigation that's a duplicate of an ongoing
@@ -24119,7 +24457,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
   // Pause the navigation at request start.
   EXPECT_TRUE(nav_manager.WaitForRequestStart());
   int first_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
-  EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
 
   // 2. Modify cookies via document.cookie.
   EXPECT_TRUE(ExecJs(contents(), "document.cookie='foo=bar';"));
@@ -24139,7 +24477,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
   // and eventually commit.
   EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
   EXPECT_EQ(url2, root->current_frame_host()->GetLastCommittedURL());
-  EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
 }
 
 // Tests that a browser-initiated navigation that's a duplicate of an ongoing
@@ -24162,7 +24500,7 @@ IN_PROC_BROWSER_TEST_P(
   // Pause the navigation at request start.
   EXPECT_TRUE(nav_manager.WaitForRequestStart());
   int first_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
-  EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
 
   // 2. Modify HTTP-only cookie via fetch.
   EXPECT_TRUE(ExecJs(contents(), "fetch('/set-cookie?foo=bar;HttpOnly');"));
@@ -24186,7 +24524,7 @@ IN_PROC_BROWSER_TEST_P(
   // and eventually commit.
   EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
   EXPECT_EQ(url2, root->current_frame_host()->GetLastCommittedURL());
-  EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
 }
 
 // Tests that a browser-initiated navigation that's a duplicate of an ongoing
@@ -24207,7 +24545,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
   // Pause the navigation at request start.
   EXPECT_TRUE(nav_manager.WaitForRequestStart());
   int first_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
-  EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+  EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
 
   // 2. Do a cookie update for `url1`. This should not affect the cross-site
   // navigation to `url2`.
@@ -24227,7 +24565,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
     // committed.
     EXPECT_TRUE(nav_manager.was_committed());
     EXPECT_EQ(url2, root->current_frame_host()->GetLastCommittedURL());
-    EXPECT_EQ(first_nav_id, root->current_frame_host()->navigation_id());
+    EXPECT_EQ(first_nav_id, root->current_frame_host()->GetNavigationId());
 
     // Ensure that there's no ongoing navigation, which means the second
     // navigation got ignored.
@@ -24239,7 +24577,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
     // The second navigation will replace the first one, and eventually commit.
     EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
     EXPECT_EQ(url2, root->current_frame_host()->GetLastCommittedURL());
-    EXPECT_NE(first_nav_id, root->current_frame_host()->navigation_id());
+    EXPECT_NE(first_nav_id, root->current_frame_host()->GetNavigationId());
   }
 }
 
@@ -24262,7 +24600,7 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
   // Pause the navigation at request start.
   EXPECT_TRUE(nav_manager.WaitForRequestStart());
   int link_click_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
-  EXPECT_NE(link_click_nav_id, root->current_frame_host()->navigation_id());
+  EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
 
   // 2. Navigate again but via script instead of link click, and assert that the
   // link click navigation is overridden by the second navigation.
@@ -24283,6 +24621,248 @@ IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
   EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
   EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
 }
+
+// Tests that a duplicate link click navigation is not ignored if the document's
+// cookie modification count changed (via document.cookie) after the first
+// navigation started.
+IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
+                       DuplicateLinkClickIsNotIgnored_CookieChange) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "/navigation_controller/page_with_links.html"));
+  GURL link_url(embedded_test_server()->GetURL(
+      "/navigation_controller/simple_page_1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  // 1. Click the link to start the first navigation to `link_url`.
+  TestNavigationManager nav_manager(shell()->web_contents(), link_url);
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Pause the navigation at request start.
+  EXPECT_TRUE(nav_manager.WaitForRequestStart());
+  int link_click_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
+  EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+
+  // Modify cookie to trigger cookie modification count change.
+  EXPECT_TRUE(ExecJs(contents(), "document.cookie = 'foo=bar';"));
+
+  // 2. Click the link again, and assert that the first link click navigation is
+  // overridden by the second navigation because cookie modification count
+  // changed.
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Run script to ensure that the second link click is already processed.
+  EXPECT_TRUE(ExecJs(shell(), "console.log('Success');"));
+
+  // Wait for the first link click navigation to finish.
+  EXPECT_TRUE(nav_manager.WaitForNavigationFinished());
+  // Ensure that the first link click didn't commit.
+  EXPECT_FALSE(nav_manager.was_committed());
+
+  // Ensure that the second link click navigation isn't ignored and eventually
+  // commits.
+  if (root->navigation_request()) {
+    int second_nav_id = root->navigation_request()->GetNavigationId();
+    EXPECT_NE(link_click_nav_id, second_nav_id);
+  }
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
+}
+
+// Tests that a duplicate link click navigation is not ignored if the document's
+// cookie modification count changed (via CookieStore) after the first
+// navigation started.
+IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
+                       DuplicateLinkClickIsNotIgnored_CookieStoreChange) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "/navigation_controller/page_with_links.html"));
+  GURL link_url(embedded_test_server()->GetURL(
+      "/navigation_controller/simple_page_1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  // 1. Click the link to start the first navigation to `link_url`.
+  TestNavigationManager nav_manager(shell()->web_contents(), link_url);
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Pause the navigation at request start.
+  EXPECT_TRUE(nav_manager.WaitForRequestStart());
+  int link_click_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
+  EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+
+  // Modify cookie via CookieStore to trigger cookie modification count change.
+  EXPECT_TRUE(ExecJs(contents(), "cookieStore.set('foo', 'bar');"));
+
+  // 2. Click the link again, and assert that the first link click navigation is
+  // overridden by the second navigation because cookie modification count
+  // changed.
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Run script to ensure that the second link click is already processed.
+  EXPECT_TRUE(ExecJs(shell(), "console.log('Success');"));
+
+  // Wait for the first link click navigation to finish.
+  EXPECT_TRUE(nav_manager.WaitForNavigationFinished());
+  // Ensure that the first link click didn't commit.
+  EXPECT_FALSE(nav_manager.was_committed());
+
+  // Ensure that the second link click navigation isn't ignored and eventually
+  // commits.
+  if (root->navigation_request()) {
+    int second_nav_id = root->navigation_request()->GetNavigationId();
+    EXPECT_NE(link_click_nav_id, second_nav_id);
+  }
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
+}
+
+// Tests that a duplicate link click navigation is ignored even if a fetch
+// request modified cookies via response headers, as it does not affect the
+// document's cookie modification count.
+IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
+                       DuplicateLinkClickIsIgnored_FetchCookieChange) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "/navigation_controller/page_with_links.html"));
+  GURL link_url(embedded_test_server()->GetURL(
+      "/navigation_controller/simple_page_1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  // 1. Click the link to start the first navigation to `link_url`.
+  TestNavigationManager nav_manager(shell()->web_contents(), link_url);
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Pause the navigation at request start.
+  EXPECT_TRUE(nav_manager.WaitForRequestStart());
+  int link_click_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
+  EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+
+  // Perform a fetch to /set-cookie?foo=bar. This modifies the cookie via
+  // response headers, so it should NOT affect the document's cookie
+  // modification count.
+  GURL fetch_url = embedded_test_server()->GetURL("/set-cookie?foo=bar");
+  EXPECT_TRUE(ExecJs(contents(), JsReplace("fetch($1);", fetch_url)));
+
+  // 2. Click the link again. The first link click navigation should be kept
+  // (and eventually commit) and the second click should be ignored because the
+  // document's cookie modification count was not affected by the fetch.
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Run script to ensure that the second link click is already processed.
+  EXPECT_TRUE(ExecJs(shell(), "console.log('Success');"));
+
+  EXPECT_TRUE(nav_manager.WaitForNavigationFinished());
+
+  if (ignore_duplicate_nav()) {
+    EXPECT_TRUE(nav_manager.was_committed());
+    EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
+    EXPECT_EQ(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+  } else {
+    EXPECT_FALSE(nav_manager.was_committed());
+    EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+    EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
+    EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+  }
+}
+
+// Tests that a duplicate link click navigation is ignored even if another
+// document modifies cookies, as it does not affect the main document's cookie
+// modification count.
+IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
+                       DuplicateLinkClickIsIgnored_OtherDocumentCookieChange) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "/navigation_controller/page_with_links.html"));
+  GURL link_url(embedded_test_server()->GetURL(
+      "/navigation_controller/simple_page_1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  // Create a second tab (same-site) to represent another document.
+  Shell* second_shell =
+      Shell::CreateNewWindow(shell()->web_contents()->GetBrowserContext(),
+                             main_url, nullptr, gfx::Size());
+  EXPECT_TRUE(WaitForLoadStop(second_shell->web_contents()));
+
+  // 1. Click the link to start the first navigation to `link_url`.
+  TestNavigationManager nav_manager(shell()->web_contents(), link_url);
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Pause the navigation at request start.
+  EXPECT_TRUE(nav_manager.WaitForRequestStart());
+  int link_click_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
+  EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+
+  // Modify cookies in the second tab's document. This should not affect the
+  // main document's cookie modification count.
+  EXPECT_TRUE(
+      ExecJs(second_shell->web_contents(), "document.cookie = 'foo=bar';"));
+
+  // 2. Click the link again in the main frame. It should be ignored because the
+  // main document's cookie modification count was not affected by the second
+  // tab's change.
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  EXPECT_TRUE(ExecJs(shell(), "console.log('Success');"));
+
+  EXPECT_TRUE(nav_manager.WaitForNavigationFinished());
+
+  if (ignore_duplicate_nav()) {
+    EXPECT_TRUE(nav_manager.was_committed());
+    EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
+    EXPECT_EQ(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+  } else {
+    EXPECT_FALSE(nav_manager.was_committed());
+    EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+    EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
+    EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+  }
+}
+
+// Tests that a duplicate link click navigation is ignored even if an HttpOnly
+// cookie is set, as HttpOnly cookie changes do not affect the document's cookie
+// modification count.
+IN_PROC_BROWSER_TEST_P(IgnoreDuplicateNavsBrowserTest,
+                       DuplicateLinkClickIsIgnored_HttpOnlyCookieChange) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "/navigation_controller/page_with_links.html"));
+  GURL link_url(embedded_test_server()->GetURL(
+      "/navigation_controller/simple_page_1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  // 1. Click the link to start the first navigation to `link_url`.
+  TestNavigationManager nav_manager(shell()->web_contents(), link_url);
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  // Pause the navigation at request start.
+  EXPECT_TRUE(nav_manager.WaitForRequestStart());
+  int link_click_nav_id = nav_manager.GetNavigationHandle()->GetNavigationId();
+  EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+
+  // Perform a fetch to set an HttpOnly cookie.
+  GURL fetch_url =
+      embedded_test_server()->GetURL("/set-cookie?foo=bar;HttpOnly");
+  EXPECT_TRUE(ExecJs(contents(), JsReplace("fetch($1);", fetch_url)));
+
+  // 2. Click the link again. The second click should be ignored because the
+  // document's modification count is not affected by setting an HttpOnly
+  // cookie.
+  EXPECT_TRUE(ExecJs(contents(), "document.getElementById('thelink').click()"));
+  EXPECT_TRUE(ExecJs(shell(), "console.log('Success');"));
+
+  EXPECT_TRUE(nav_manager.WaitForNavigationFinished());
+
+  if (ignore_duplicate_nav()) {
+    EXPECT_TRUE(nav_manager.was_committed());
+    EXPECT_EQ(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+  } else {
+    EXPECT_FALSE(nav_manager.was_committed());
+    EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+    EXPECT_NE(link_click_nav_id, root->current_frame_host()->GetNavigationId());
+  }
+}
+
 
 class RestrictDuplicateNavsToOriginsBrowserTest
     : public NavigationControllerBrowserTestBase,
@@ -24385,17 +24965,17 @@ IN_PROC_BROWSER_TEST_P(RestrictDuplicateNavsToOriginsBrowserTest,
   int first_link_click_nav_id =
       nav_manager.GetNavigationHandle()->GetNavigationId();
   EXPECT_NE(first_link_click_nav_id,
-            root->current_frame_host()->navigation_id());
+            root->current_frame_host()->GetNavigationId());
 
   // Click the link again, and assert that the first link click navigation is
   // kept and eventually commits, and the second link click gets ignored.
   EXPECT_TRUE(ExecJs(contents(), script));
   // Run script to ensure that the second link click is already processed.
   EXPECT_TRUE(ExecJs(shell(), "console.log('Success');"));
+  FetchHistogramsFromChildProcesses();
 
   // Wait for the first link click navigation to finish.
   EXPECT_TRUE(nav_manager.WaitForNavigationFinished());
-  FetchHistogramsFromChildProcesses();
 
   bool should_be_ignored =
       ignore_duplicate_navs() &&
@@ -24406,7 +24986,7 @@ IN_PROC_BROWSER_TEST_P(RestrictDuplicateNavsToOriginsBrowserTest,
     EXPECT_TRUE(nav_manager.was_committed());
     EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
     EXPECT_EQ(first_link_click_nav_id,
-              root->current_frame_host()->navigation_id());
+              root->current_frame_host()->GetNavigationId());
 
     // Ensure that there's no ongoing navigation, which means the second link
     // click got ignored.
@@ -24419,7 +24999,7 @@ IN_PROC_BROWSER_TEST_P(RestrictDuplicateNavsToOriginsBrowserTest,
     EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
     EXPECT_EQ(link_url, root->current_frame_host()->GetLastCommittedURL());
     EXPECT_NE(first_link_click_nav_id,
-              root->current_frame_host()->navigation_id());
+              root->current_frame_host()->GetNavigationId());
   }
   if (ignore_duplicate_navs() && restrict_duplicate_navs_to_origins()) {
     // Record whether the navigation URL matches the target origin if the origin
@@ -24605,5 +25185,546 @@ IN_PROC_BROWSER_TEST_F(ViewSourceNavigation, WithErrorInChain) {
   NavigationEntryImpl* entry = controller.GetLastCommittedEntry();
   EXPECT_TRUE(entry->IsViewSourceMode());
 }
+
+namespace {
+
+// Captures commit_params().internal_scroll_to_text_fragment at
+// ReadyToCommitNavigation time so we can inspect what was sent to the
+// renderer.
+class InternalScrollFragmentCommitObserver : public WebContentsObserver {
+ public:
+  explicit InternalScrollFragmentCommitObserver(WebContents* web_contents)
+      : WebContentsObserver(web_contents) {}
+
+  void ReadyToCommitNavigation(NavigationHandle* navigation_handle) override {
+    if (!navigation_handle->IsInPrimaryMainFrame()) {
+      return;
+    }
+    committed_url_ = navigation_handle->GetURL();
+    fragment_at_commit_ =
+        GetInternalScrollToTextFragmentForNavigation(navigation_handle);
+  }
+
+  const std::optional<std::string>& fragment_at_commit() const {
+    return fragment_at_commit_;
+  }
+  const GURL& committed_url() const { return committed_url_; }
+
+ private:
+  std::optional<std::string> fragment_at_commit_;
+  GURL committed_url_;
+};
+
+}  // namespace
+
+// Regression test demonstrating that internal_scroll_to_text_fragment is
+// cleared by NavigationRequest::OnRequestRedirected() and therefore does NOT
+// survive a cross-origin server redirect.
+IN_PROC_BROWSER_TEST_P(
+    NavigationControllerBrowserTest,
+    InternalScrollToTextFragmentIsClearedOnCrossOriginServerRedirect) {
+  // Victim page on b.com containing "Some text" far below the fold.
+  const GURL victim_url = embedded_test_server()->GetURL(
+      "b.com", "/scrollable_page_with_content.html");
+  // Attacker URL on a.com that 302-redirects to the victim.
+  const GURL attacker_url = embedded_test_server()->GetURL(
+      "a.com", "/server-redirect?" + victim_url.spec());
+  ASSERT_FALSE(url::Origin::Create(attacker_url)
+                   .IsSameOriginWith(url::Origin::Create(victim_url)));
+
+  InternalScrollFragmentCommitObserver commit_observer(contents());
+
+  // Simulate the receiving device opening the shared tab: a browser-initiated
+  // PAGE_TRANSITION_LINK navigation to the attacker URL with an
+  // attacker-chosen internal_scroll_to_text_fragment ("Some%20text" matches
+  // text that exists only on the cross-origin victim page).
+  NavigationController::LoadURLParams params(attacker_url);
+  params.transition_type = ui::PAGE_TRANSITION_LINK;
+  params.internal_scroll_to_text_fragment = "Some%20text";
+
+  TestNavigationObserver nav_observer(contents());
+  contents()->GetController().LoadURLWithParams(params);
+  nav_observer.Wait();
+  ASSERT_TRUE(nav_observer.last_navigation_succeeded());
+
+  // The navigation followed the cross-origin redirect.
+  EXPECT_EQ(victim_url, contents()->GetLastCommittedURL());
+  EXPECT_EQ(victim_url, commit_observer.committed_url());
+
+  // The internal_scroll_to_text_fragment that was set for the *attacker*
+  // origin must NOT be sent to the *victim* renderer.
+  EXPECT_EQ(std::nullopt, commit_observer.fragment_at_commit())
+      << "internal_scroll_to_text_fragment survived a cross-origin server "
+         "redirect and was committed to the victim renderer";
+
+  // Ensure the victim page was NOT scrolled.
+  EXPECT_EQ(0.0, EvalJs(contents(), "window.scrollY").ExtractDouble());
+}
+
+namespace {
+
+// Body of the ReloadReplacesInitialEntryAfterCanceledNavigation* tests.
+// Runs the shared scenario for the given `first_reload_type`: a new tab whose
+// first browser-initiated navigation is canceled before commit, then reloaded.
+// Verifies the reload properly replaces the initial entry and that a
+// subsequent normal reload also works.
+//
+// Skips the test if the kReplaceInitialEntryForReload feature is disabled.
+void RunReloadReplacesInitialEntryAfterCanceledNavigationTest(
+    Shell* opener,
+    net::EmbeddedTestServer* server,
+    ReloadType first_reload_type) {
+  if (!base::FeatureList::IsEnabled(features::kReplaceInitialEntryForReload)) {
+    GTEST_SKIP() << "Test requires kReplaceInitialEntryForReload";
+  }
+
+  // ControllableHttpResponses must be registered before the server starts.
+  net::test_server::ControllableHttpResponse reload_response(server, "/target");
+  net::test_server::ControllableHttpResponse second_reload_response(server,
+                                                                    "/target");
+  ASSERT_TRUE(server->Start());
+
+  // Create a new window directly (not via window.open) to get a tab in the
+  // initial navigation state. Unlike window.open(''), this does NOT
+  // synchronously commit about:blank, so IsInitialNavigation() stays true.
+  Shell* new_shell =
+      Shell::CreateNewWindow(opener->web_contents()->GetBrowserContext(),
+                             GURL(), nullptr, gfx::Size());
+  WebContentsImpl* new_contents =
+      static_cast<WebContentsImpl*>(new_shell->web_contents());
+  NavigationControllerImpl& controller = new_contents->GetController();
+
+  ASSERT_EQ(1, controller.GetEntryCount());
+  ASSERT_TRUE(controller.GetLastCommittedEntry()->IsInitialEntry());
+  ASSERT_TRUE(controller.IsInitialNavigation());
+
+  // Start a browser-initiated navigation to /target using a URL that will
+  // never commit (the server won't respond). This creates a pending_entry_ on
+  // the NavigationController.
+  GURL target_url(server->GetURL("/target"));
+  FrameTreeNode* root = new_contents->GetPrimaryFrameTree().root();
+  TestNavigationManager nav_manager(new_contents, target_url);
+  new_shell->LoadURL(target_url);
+  ASSERT_TRUE(nav_manager.WaitForRequestStart());
+
+  // Cancel the navigation before it commits. The new tab should still be on
+  // the initial NavigationEntry, and the pending entry should be preserved
+  // because the tab is an unmodified blank tab (IsUnmodifiedBlankTab() ==
+  // true).
+  new_contents->Stop();
+  EXPECT_EQ(1, controller.GetEntryCount());
+  EXPECT_TRUE(controller.GetLastCommittedEntry()->IsInitialEntry());
+  EXPECT_TRUE(controller.IsInitialNavigation());
+  ASSERT_TRUE(controller.GetPendingEntry())
+      << "Pending entry should be preserved on an unmodified blank tab";
+  EXPECT_EQ(target_url, controller.GetPendingEntry()->GetURL());
+
+  // Browser-initiated reload. Reload() finds the preserved pending_entry_ and
+  // re-navigates to target_url. CreateNavigationRequestFromEntry sets
+  // should_replace_current_entry=true so the reload properly replaces the
+  // initial entry.
+  FrameNavigateParamsCapturer capturer(root);
+  controller.Reload(first_reload_type, true);
+  ASSERT_TRUE(root->navigation_request())
+      << "Reload should have created a navigation request";
+  ASSERT_TRUE(
+      root->navigation_request()->common_params().should_replace_current_entry)
+      << "Browser-side fix should set should_replace_current_entry";
+
+  // Send a proper response for the reload request.
+  reload_response.WaitForRequest();
+  reload_response.Send(net::HTTP_OK, "text/html",
+                       "<html><body>loaded</body></html>");
+  reload_response.Done();
+  capturer.Wait();
+
+  // The reload should have replaced the initial entry and loaded the page.
+  EXPECT_TRUE(capturer.did_replace_entry());
+  EXPECT_EQ(1, controller.GetEntryCount());
+  EXPECT_EQ(target_url, controller.GetLastCommittedEntry()->GetURL());
+  EXPECT_FALSE(controller.GetLastCommittedEntry()->IsInitialEntry());
+
+  // A subsequent reload should also work without issues.
+  FrameNavigateParamsCapturer second_capturer(root);
+  controller.Reload(ReloadType::NORMAL, true);
+  second_reload_response.WaitForRequest();
+  second_reload_response.Send(net::HTTP_OK, "text/html",
+                              "<html><body>loaded again</body></html>");
+  second_reload_response.Done();
+  second_capturer.Wait();
+  EXPECT_EQ(1, controller.GetEntryCount());
+  EXPECT_EQ(target_url, controller.GetLastCommittedEntry()->GetURL());
+}
+
+}  // namespace
+
+// Tests that reloading a new tab whose first navigation was canceled will
+// replace the initial NavigationEntry (rather than leaving it as about:blank)
+// when the kReplaceInitialEntryForReload feature is enabled.
+//
+// Scenario: a new tab is opened, a browser-initiated navigation starts but is
+// canceled before it commits (e.g. user types a URL then hits stop), then the
+// user hits reload. Without the fix, the reload doesn't set
+// should_replace_current_entry, so the initial entry is not properly replaced.
+IN_PROC_BROWSER_TEST_P(NavigationControllerBrowserTestNoServer,
+                       ReloadReplacesInitialEntryAfterCanceledNavigation) {
+  RunReloadReplacesInitialEntryAfterCanceledNavigationTest(
+      shell(), embedded_test_server(), ReloadType::NORMAL);
+}
+
+// Same as ReloadReplacesInitialEntryAfterCanceledNavigation, but exercises
+// Shift+Reload (ReloadType::BYPASSING_CACHE). Without extending the fix to
+// cover this reload type, shift-reload before the initial entry has been
+// replaced would hit the same stuck-state bug as a normal reload.
+IN_PROC_BROWSER_TEST_P(
+    NavigationControllerBrowserTestNoServer,
+    ReloadReplacesInitialEntryAfterCanceledNavigation_BypassingCache) {
+  RunReloadReplacesInitialEntryAfterCanceledNavigationTest(
+      shell(), embedded_test_server(), ReloadType::BYPASSING_CACHE);
+}
+
+namespace {
+
+// Builds a CompositorFrame that CompositorFrame::HasVisuallyNonEmptyContent()
+// reports as non-empty (two SolidColorDrawQuads, rather than the single
+// background quad a blank document submits).
+viz::CompositorFrame MakeVisuallyNonEmptyCompositorFrame() {
+  constexpr gfx::Rect kOutputRect(0, 0, 100, 100);
+  return viz::CompositorFrameBuilder()
+      .AddRenderPass(
+          viz::RenderPassBuilder(kOutputRect)
+              .AddSolidColorQuad(kOutputRect, SkColors::kWhite)
+              .AddSolidColorQuad(gfx::Rect(0, 0, 10, 10), SkColors::kRed))
+      .Build();
+}
+
+// Leaves `contents` on an unmodified blank tab with a renderer-initiated
+// pending URL visible in place of about:blank.
+void StartPendingRendererInitiatedNavigationInNewTab(WebContentsImpl* contents,
+                                                     const GURL& url) {
+  NavigationController::LoadURLParams params(url);
+  params.is_renderer_initiated = true;
+  params.initiator_origin = url::Origin::Create(url);
+  params.transition_type = ui::PAGE_TRANSITION_LINK;
+  TestNavigationManager nav_manager(contents, url);
+  contents->GetController().LoadURLWithParams(params);
+  ASSERT_TRUE(nav_manager.WaitForRequestStart());
+
+  NavigationControllerImpl& controller = contents->GetController();
+  ASSERT_TRUE(controller.IsUnmodifiedBlankTab());
+  ASSERT_TRUE(controller.GetPendingEntry());
+  ASSERT_TRUE(controller.GetPendingEntry()->is_renderer_initiated());
+  ASSERT_EQ(controller.GetPendingEntry(), controller.GetVisibleEntry());
+  ASSERT_EQ(url, controller.GetVisibleEntry()->GetURL());
+}
+
+}  // namespace
+
+// The tests below submit CompositorFrames directly, which keeps them focused on
+// the browser and Viz plumbing and lets them cover frame sink lifetimes that a
+// non-compromised renderer cannot produce on demand. The attack itself is
+// covered end to end by the
+// NonEmptyCompositorFrameInInitialEmptyDocumentClearsPendingURL test in
+// SecurityExploitBrowserTest.
+
+// Verifies that a renderer cannot disarm the detection by asking for a new
+// CompositorFrameSink before drawing, which destroys the old
+// CompositorFrameSinkSupport in Viz. See https://crbug.com/40055319.
+IN_PROC_BROWSER_TEST_P(
+    NavigationControllerBrowserTest,
+    VisuallyNonEmptyCompositorFrameAfterRecreatingFrameSinkRevertsPendingURL) {
+  Shell* new_shell =
+      Shell::CreateNewWindow(shell()->web_contents()->GetBrowserContext(),
+                             GURL(), nullptr, gfx::Size(100, 100));
+  WebContentsImpl* new_contents =
+      static_cast<WebContentsImpl*>(new_shell->web_contents());
+  NavigationControllerImpl& controller = new_contents->GetController();
+
+  ASSERT_NO_FATAL_FAILURE(StartPendingRendererInitiatedNavigationInNewTab(
+      new_contents, embedded_test_server()->GetURL("/title1.html")));
+
+  // Recreate the CompositorFrameSink, as a renderer recovering from context
+  // loss would.
+  RenderWidgetHostImpl* rwh =
+      new_contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  viz::FakeCompositorFrameSinkClient sink_client;
+  mojo::Remote<viz::mojom::CompositorFrameSink> compositor_frame_sink;
+  mojo::PendingRemote<blink::mojom::RenderInputRouterClient> rir_client;
+  std::ignore = rir_client.InitWithNewPipeAndPassReceiver();
+  rwh->CreateFrameSink(compositor_frame_sink.BindNewPipeAndPassReceiver(),
+                       sink_client.BindInterfaceRemote(),
+                       std::move(rir_client));
+  EXPECT_TRUE(controller.IsUnmodifiedBlankTab());
+
+  viz::LocalSurfaceId local_surface_id =
+      rwh->GetView()->GetLocalSurfaceId().is_valid()
+          ? rwh->GetView()->GetLocalSurfaceId()
+          : viz::LocalSurfaceId(1, 1, base::UnguessableToken::Create());
+  compositor_frame_sink->SubmitCompositorFrame(
+      local_surface_id, MakeVisuallyNonEmptyCompositorFrame(), std::nullopt, 0);
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return new_contents->HasAccessedInitialDocument(); }));
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  EXPECT_EQ(GURL::EmptyGURL(), controller.GetVisibleEntry()->GetURL());
+}
+
+// Verifies that a renderer cannot suppress the notification by closing its
+// CompositorFrameSink pipe immediately after submitting a spoofed frame. The
+// surface has already activated and is still drawn, so the browser must still
+// be told. This test prevents a bypass found in an earlier
+// CompositorFrameSinkSupport-based approach. See https://crbug.com/40055319.
+IN_PROC_BROWSER_TEST_P(
+    NavigationControllerBrowserTest,
+    VisuallyNonEmptyCompositorFrameThenClosedSinkRevertsPendingURL) {
+  Shell* new_shell =
+      Shell::CreateNewWindow(shell()->web_contents()->GetBrowserContext(),
+                             GURL(), nullptr, gfx::Size(100, 100));
+  WebContentsImpl* new_contents =
+      static_cast<WebContentsImpl*>(new_shell->web_contents());
+  NavigationControllerImpl& controller = new_contents->GetController();
+
+  ASSERT_NO_FATAL_FAILURE(StartPendingRendererInitiatedNavigationInNewTab(
+      new_contents, embedded_test_server()->GetURL("/title1.html")));
+
+  RenderWidgetHostImpl* rwh =
+      new_contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  // Held in an optional so the test can close the client pipe along with the
+  // sink, as a renderer tearing down its CompositorFrameSink would.
+  std::optional<viz::FakeCompositorFrameSinkClient> sink_client;
+  sink_client.emplace();
+  mojo::Remote<viz::mojom::CompositorFrameSink> compositor_frame_sink;
+  mojo::PendingRemote<blink::mojom::RenderInputRouterClient> rir_client;
+  std::ignore = rir_client.InitWithNewPipeAndPassReceiver();
+  rwh->CreateFrameSink(compositor_frame_sink.BindNewPipeAndPassReceiver(),
+                       sink_client->BindInterfaceRemote(),
+                       std::move(rir_client));
+
+  viz::LocalSurfaceId local_surface_id =
+      rwh->GetView()->GetLocalSurfaceId().is_valid()
+          ? rwh->GetView()->GetLocalSurfaceId()
+          : viz::LocalSurfaceId(1, 1, base::UnguessableToken::Create());
+  compositor_frame_sink->SubmitCompositorFrame(
+      local_surface_id, MakeVisuallyNonEmptyCompositorFrame(), std::nullopt, 0);
+
+  // Tear down the sink right after submitting, without ever drawing again.
+  compositor_frame_sink.reset();
+  sink_client.reset();
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return new_contents->HasAccessedInitialDocument(); }));
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  EXPECT_EQ(GURL::EmptyGURL(), controller.GetVisibleEntry()->GetURL());
+}
+
+namespace {
+
+// Records the union of the InvalidateTypes passed to NavigationStateChanged().
+class RecordNavigationStateChangedDelegate : public WebContentsDelegate {
+ public:
+  RecordNavigationStateChangedDelegate() = default;
+  RecordNavigationStateChangedDelegate(
+      const RecordNavigationStateChangedDelegate&) = delete;
+  RecordNavigationStateChangedDelegate& operator=(
+      const RecordNavigationStateChangedDelegate&) = delete;
+  ~RecordNavigationStateChangedDelegate() override = default;
+
+  void NavigationStateChanged(WebContents* source,
+                              InvalidateTypes changed_flags) override {
+    ++call_count_;
+    changed_flags_ |= changed_flags;
+  }
+
+  int call_count() const { return call_count_; }
+  bool url_invalidated() const { return changed_flags_ & INVALIDATE_TYPE_URL; }
+
+  void Reset() {
+    call_count_ = 0;
+    changed_flags_ = 0;
+  }
+
+ private:
+  int call_count_ = 0;
+  int changed_flags_ = 0;
+};
+
+}  // namespace
+
+class NavigationControllerSkipUrlInvalidationBrowserTest
+    : public NavigationControllerBrowserTestBase,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  NavigationControllerSkipUrlInvalidationBrowserTest() {
+    feature_list_.InitWithFeatureState(
+        features::kSkipUrlInvalidationForUnchangedSameDocumentReplacement,
+        IsFeatureEnabled());
+  }
+
+  bool IsFeatureEnabled() const { return GetParam(); }
+
+ protected:
+  // Runs `script` in the main frame, waits for the resulting same-document
+  // navigation to commit, and returns whether it invalidated the URL.
+  bool RunSameDocumentNavigationAndCheckUrlInvalidated(
+      RecordNavigationStateChangedDelegate& delegate,
+      const std::string& script) {
+    delegate.Reset();
+    FrameNavigateParamsCapturer capturer(
+        contents()->GetPrimaryFrameTree().root());
+    capturer.set_wait_for_load(false);
+    EXPECT_TRUE(ExecJs(shell(), script));
+    capturer.Wait();
+    EXPECT_TRUE(capturer.is_same_document());
+    EXPECT_GT(delegate.call_count(), 0);
+    return delegate.url_invalidated();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Checks that a main frame same-document navigation that replaces the current
+// entry without changing its URL only invalidates the URL when the feature is
+// disabled, and that other same-document navigations always invalidate it.
+IN_PROC_BROWSER_TEST_P(NavigationControllerSkipUrlInvalidationBrowserTest,
+                       SameDocumentNavigations) {
+  GURL url(embedded_test_server()->GetURL("/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  RecordNavigationStateChangedDelegate delegate;
+  contents()->SetDelegate(&delegate);
+
+  // history.replaceState() with the current URL.
+  EXPECT_EQ(!IsFeatureEnabled(),
+            RunSameDocumentNavigationAndCheckUrlInvalidated(
+                delegate, "history.replaceState({}, '', location.href)"));
+  EXPECT_EQ(url, contents()->GetLastCommittedURL());
+
+  // history.replaceState() with a different URL.
+  GURL replaced_url(embedded_test_server()->GetURL("/replaced"));
+  EXPECT_TRUE(RunSameDocumentNavigationAndCheckUrlInvalidated(
+      delegate, "history.replaceState({}, '', '/replaced')"));
+  EXPECT_EQ(replaced_url, contents()->GetLastCommittedURL());
+
+  // history.pushState() with the current URL creates a new entry.
+  EXPECT_TRUE(RunSameDocumentNavigationAndCheckUrlInvalidated(
+      delegate, "history.pushState({}, '', location.href)"));
+  EXPECT_EQ(replaced_url, contents()->GetLastCommittedURL());
+
+  // location.replace() to a new fragment changes the URL, whereas repeating it
+  // with the same fragment replaces the current entry without changing the URL.
+  GURL fragment_url(embedded_test_server()->GetURL("/replaced#foo"));
+  EXPECT_TRUE(RunSameDocumentNavigationAndCheckUrlInvalidated(
+      delegate, "location.replace('#foo')"));
+  EXPECT_EQ(fragment_url, contents()->GetLastCommittedURL());
+  EXPECT_EQ(!IsFeatureEnabled(),
+            RunSameDocumentNavigationAndCheckUrlInvalidated(
+                delegate, "location.replace('#foo')"));
+  EXPECT_EQ(fragment_url, contents()->GetLastCommittedURL());
+
+  // If the current entry's virtual URL changes during a same-document
+  // replacement (even when the real URL stays the same), the URL must still be
+  // invalidated.
+  NavigationEntryImpl* entry =
+      contents()->GetController().GetLastCommittedEntry();
+  const GURL virtual_url("http://virtual.example.com/");
+  BrowserURLHandlerImpl::URLHandler null_handler = nullptr;
+  BrowserURLHandlerImpl::URLHandler reset_to_real_url =
+      [](GURL* url, BrowserContext* browser_context) { return true; };
+  BrowserURLHandlerImpl::GetInstance()->AddHandlerPair(null_handler,
+                                                       reset_to_real_url);
+  entry->SetVirtualURL(virtual_url);
+  entry->set_update_virtual_url_with_url(true);
+  EXPECT_TRUE(RunSameDocumentNavigationAndCheckUrlInvalidated(
+      delegate, "history.replaceState({}, '', location.href)"));
+  EXPECT_EQ(fragment_url, entry->GetVirtualURL());
+  BrowserURLHandlerImpl::GetInstance()->RemoveHandlerForTesting(null_handler);
+
+  contents()->SetDelegate(shell());
+}
+
+// Verifies that when a browser-initiated navigation is pending, a same-document
+// history.replaceState() preserves the pending entry
+// (https://crbug.com/900036), skips INVALIDATE_TYPE_URL when the committed URL
+// is unchanged, and still invalidates the URL when the committed URL changes or
+// when the pending browser-initiated navigation later finishes or is canceled.
+IN_PROC_BROWSER_TEST_P(NavigationControllerSkipUrlInvalidationBrowserTest,
+                       SameDocumentReplaceStateWithPendingBrowserNavigation) {
+  GURL initial_url(embedded_test_server()->GetURL("/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), initial_url));
+
+  RecordNavigationStateChangedDelegate delegate;
+  contents()->SetDelegate(&delegate);
+  NavigationControllerImpl& controller = contents()->GetController();
+
+  // 1. Start a browser-initiated navigation and pause it before it commits, so
+  // that `pending_entry_` is active and visible.
+  GURL pending_url(embedded_test_server()->GetURL("/title2.html"));
+  TestNavigationManager stalled_navigation(contents(), pending_url);
+  controller.LoadURL(pending_url, Referrer(), ui::PAGE_TRANSITION_TYPED,
+                     std::string());
+  ASSERT_TRUE(stalled_navigation.WaitForRequestStart());
+  ASSERT_NE(nullptr, controller.GetPendingEntry());
+  EXPECT_EQ(pending_url, controller.GetPendingEntry()->GetURL());
+  EXPECT_EQ(pending_url, contents()->GetVisibleURL());
+
+  // 2. While the browser-initiated navigation is pending, an unchanged-URL
+  // history.replaceState() keeps the pending entry and only invalidates the URL
+  // when the feature is disabled.
+  EXPECT_EQ(
+      !IsFeatureEnabled(),
+      RunSameDocumentNavigationAndCheckUrlInvalidated(
+          delegate, "history.replaceState({step: 1}, '', location.href)"));
+  ASSERT_NE(nullptr, controller.GetPendingEntry());
+  EXPECT_EQ(pending_url, contents()->GetVisibleURL());
+  EXPECT_EQ(initial_url, contents()->GetLastCommittedURL());
+
+  // 3. A history.replaceState() that changes the committed entry's URL while
+  // the browser-initiated navigation is pending still invalidates the URL and
+  // preserves the pending entry.
+  GURL replaced_url(embedded_test_server()->GetURL("/replaced"));
+  EXPECT_TRUE(RunSameDocumentNavigationAndCheckUrlInvalidated(
+      delegate, "history.replaceState({step: 2}, '', '/replaced')"));
+  ASSERT_NE(nullptr, controller.GetPendingEntry());
+  EXPECT_EQ(pending_url, contents()->GetVisibleURL());
+  EXPECT_EQ(replaced_url, contents()->GetLastCommittedURL());
+
+  // 4. Canceling the pending browser-initiated navigation discards the pending
+  // entry, invalidates the URL, and reverts the visible URL to the replaced
+  // committed entry.
+  delegate.Reset();
+  contents()->Stop();
+  EXPECT_TRUE(delegate.url_invalidated());
+  EXPECT_EQ(nullptr, controller.GetPendingEntry());
+  EXPECT_EQ(replaced_url, contents()->GetVisibleURL());
+
+  // 5. Start another browser-initiated navigation, commit an unchanged-URL
+  // replaceState() while it is pending, and then let the browser-initiated
+  // navigation commit; the cross-document commit must invalidate the URL and
+  // update the visible URL.
+  TestNavigationManager committing_navigation(contents(), pending_url);
+  controller.LoadURL(pending_url, Referrer(), ui::PAGE_TRANSITION_TYPED,
+                     std::string());
+  ASSERT_TRUE(committing_navigation.WaitForRequestStart());
+  EXPECT_EQ(
+      !IsFeatureEnabled(),
+      RunSameDocumentNavigationAndCheckUrlInvalidated(
+          delegate, "history.replaceState({step: 3}, '', location.href)"));
+  EXPECT_EQ(pending_url, contents()->GetVisibleURL());
+
+  delegate.Reset();
+  ASSERT_TRUE(committing_navigation.WaitForNavigationFinished());
+  EXPECT_TRUE(committing_navigation.was_successful());
+  EXPECT_TRUE(delegate.url_invalidated());
+  EXPECT_EQ(nullptr, controller.GetPendingEntry());
+  EXPECT_EQ(pending_url, contents()->GetLastCommittedURL());
+  EXPECT_EQ(pending_url, contents()->GetVisibleURL());
+
+  contents()->SetDelegate(shell());
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         NavigationControllerSkipUrlInvalidationBrowserTest,
+                         ::testing::Bool());
 
 }  // namespace content

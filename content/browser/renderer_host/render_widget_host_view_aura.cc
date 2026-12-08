@@ -12,11 +12,13 @@
 
 #include "base/auto_reset.h"
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/not_fatal_until.h"
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -28,6 +30,7 @@
 #include "components/input/cursor_manager.h"
 #include "components/input/events_helper.h"
 #include "components/input/render_widget_host_input_event_router.h"
+#include "components/input/render_widget_host_view_input.h"
 #include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -49,16 +52,19 @@
 #include "content/browser/renderer_host/render_widget_host_delegate.h"
 #include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_event_handler.h"
+#include "content/browser/renderer_host/unbounded_surface_window_aura.h"
 #include "content/browser/renderer_host/visible_time_request_trigger.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/device_service.h"
 #include "content/public/browser/render_view_host.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/page_visibility_state.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/mojom/widget/record_content_to_visible_time_request.mojom.h"
 #include "ui/accessibility/aura/aura_window_properties.h"
 #include "ui/accessibility/platform/ax_platform_node.h"
+#include "ui/accessibility/platform/ax_platform_node_delegate.h"
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
 #include "ui/aura/client/aura_constants.h"
 #include "ui/aura/client/cursor_client.h"
@@ -73,6 +79,7 @@
 #include "ui/aura/window_observer.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/aura_extra/window_position_in_root_monitor.h"
+#include "ui/base/class_property.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/cursor/cursor.h"
@@ -84,6 +91,8 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/base/ui_base_types.h"
+#include "ui/compositor/layer_solid_color.h"
+#include "ui/compositor/layer_surface.h"
 #include "ui/display/screen.h"
 #include "ui/events/blink/blink_event_util.h"
 #include "ui/events/blink/did_overscroll_params.h"
@@ -111,7 +120,6 @@
 #include <windows.h>
 
 #include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "components/stylus_handwriting/win/features.h"
 #include "content/browser/renderer_host/input/stylus_handwriting_controller_win.h"
@@ -151,11 +159,22 @@
 using gfx::RectToSkIRect;
 using gfx::SkIRectToRect;
 
-using blink::WebInputEvent;
 using blink::WebGestureEvent;
+using blink::WebInputEvent;
 using blink::WebTouchEvent;
+using input::ScopedInputDispatchPin;
+
+#if BUILDFLAG(IS_WIN)
+DEFINE_UI_CLASS_PROPERTY_TYPE(InputScope)
+DEFINE_UI_CLASS_PROPERTY_KEY(InputScope,
+                             kLastInputScopeKey,
+                             static_cast<InputScope>(-1))
+#endif
 
 namespace content {
+
+BASE_FEATURE(kPreventReentrantInternalSetBounds,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
 // Guards CHECKing that the UI compositor LSI is only ever invalid when
@@ -223,6 +242,7 @@ bool ShouldInputArabicIndicDigits(const ui::KeyEvent& event) {
          event.key_code() >= ui::VKEY_0 && event.key_code() <= ui::VKEY_9;
 }
 #endif  // BUILDFLAG(IS_WIN)
+
 }  // namespace
 
 #if BUILDFLAG(IS_WIN)
@@ -339,7 +359,6 @@ RenderWidgetHostViewAura::RenderWidgetHostViewAura(
     : RenderWidgetHostViewBase(widget_host),
       window_(nullptr),
       in_shutdown_(false),
-      in_bounds_changed_(false),
       popup_parent_host_view_(nullptr),
       popup_child_host_view_(nullptr),
       is_loading_(false),
@@ -394,12 +413,42 @@ void RenderWidgetHostViewAura::InitAsChild(gfx::NativeView parent_view) {
   CHECK_EQ(widget_type_, WidgetType::kFrame);
   CreateAuraWindow(aura::client::WINDOW_TYPE_CONTROL);
 
+  // Adding the window to a root window can run a nested message loop
+  // (UpdateLegacyWin() on Windows) in which this view is destroyed, and so can
+  // SetInputScope() below. Don't delete it until this returns, but stop using
+  // it once it is destroyed.
+  ScopedInputDispatchPin pin(this);
   if (parent_view)
     parent_view->AddChild(GetNativeView());
+  if (destroy_pending()) {
+    return;
+  }
+
+  aura::Window* root = window_->GetRootWindow();
+  if (!root && base::FeatureList::IsEnabled(
+                   features::kPopulateUnattachedAuraScreenInfo)) {
+    // If `parent_view` is not attached to a root window, `AddedToRootWindow()`
+    // was not called by `AddChild()`. Populate `screen_infos_` directly now
+    // (falling back to the display for new windows for better ChromeOS support,
+    // matching `RenderWidgetHostViewMac` constructor behavior) without calling
+    // `UpdateScreenInfo()`, which would trigger `SynchronizeVisualProperties()`
+    // for a detached/hidden view.
+    //
+    // TODO(b/573268718): The client should ideally pass in the target display.
+    // In multi-window setups with different device scale factors, attaching on
+    // an external display with a different DSF will trigger a full visual
+    // properties update.
+    if (auto* screen = display::Screen::Get()) {
+      const display::Display display = screen->GetDisplayForNewWindows();
+      screen_infos_ = screen->GetScreenInfosNearestDisplay(display.id());
+    } else {
+      screen_infos_ = display::ScreenInfos(display::ScreenInfo());
+    }
+    screen_infos_.system_cursor_size = system_cursor_size_;
+  }
 
   device_scale_factor_ = GetDeviceScaleFactor();
 
-  aura::Window* root = window_->GetRootWindow();
   if (root) {
     auto* cursor_client = aura::client::GetCursorClient(root);
     if (cursor_client)
@@ -410,13 +459,17 @@ void RenderWidgetHostViewAura::InitAsChild(gfx::NativeView parent_view) {
   // This will fetch and set the display features.
   ObserveDevicePosturePlatformProvider();
 
-  // We want to set input scope once after the window is created
-  // and before any focus change happens. We want to set it only
-  // once for each hwnd.
-  if (window_->GetHost() && GetInputMethod()) {
+  // Set input scope once after the window is created and before any focus
+  // change happens.
+  if (aura::WindowTreeHost* host = window_->GetHost();
+      host && GetInputMethod()) {
     InputScope input_scope = ShouldDoLearning() ? IS_DEFAULT : IS_PRIVATE;
-    ui::tsf_inputscope::SetInputScope(
-        RenderWidgetHostViewAura::GetHostWindowHWND(), input_scope);
+    InputScope last_input_scope =
+        host->window()->GetProperty(kLastInputScopeKey);
+    if (last_input_scope != input_scope) {
+      ui::tsf_inputscope::SetInputScope(GetHostWindowHWND(), input_scope);
+      host->window()->SetProperty(kLastInputScopeKey, input_scope);
+    }
   }
 #endif
 }
@@ -469,12 +522,26 @@ void RenderWidgetHostViewAura::InitAsPopup(
       ui::OwnedWindowConstraintAdjustment::kAdjustmentFlipY};
   window_->SetProperty(aura::client::kOwnedWindowAnchor, owned_window_anchor);
 
+  // ParentWindowWithContext(), SetBounds() and ShowWithVisibility() can run a
+  // nested message loop (UpdateLegacyWin() on Windows) in which this popup is
+  // closed, e.g. because its parent loses focus or is destroyed. Don't delete
+  // it until this returns, but stop using it once it is closed.
+  ScopedInputDispatchPin pin(this);
   aura::Window* root = popup_parent_host_view_->window_->GetRootWindow();
   aura::client::ParentWindowWithContext(window_, root, bounds_in_screen,
                                         display::kInvalidDisplayId);
+  if (destroy_pending()) {
+    return;
+  }
 
   SetBounds(bounds_in_screen);
-  Show();
+  if (destroy_pending()) {
+    return;
+  }
+  ShowWithVisibility(PageVisibilityState::kVisible);
+  if (destroy_pending()) {
+    return;
+  }
   if (NeedsMouseCapture())
     window_->SetCapture();
 
@@ -577,25 +644,43 @@ RenderFrameHostImpl* RenderWidgetHostViewAura::GetFocusedFrame() const {
 }
 
 void RenderWidgetHostViewAura::HandleBoundsInRootChanged() {
+  const gfx::Rect bounds_in_root = window_->GetBoundsInRootWindow();
+  // `bounds_in_root` can be empty when it has been removed from the window tree
+  // or is in a transient state during reparenting across root windows before
+  // its layer is attached
+  if (bounds_in_root.IsEmpty()) {
+    return;
+  }
 #if BUILDFLAG(IS_WIN)
   if (legacy_render_widget_host_HWND_) {
-    legacy_render_widget_host_HWND_->SetBounds(
-        window_->GetBoundsInRootWindow());
+    // `SetBounds()` calls ::SetWindowPos which can spin a nested message loop
+    // on Windows, potentially destroying `this`.
+    base::WeakPtr<RenderWidgetHostViewAura> weak_this(
+        weak_ptr_factory_.GetWeakPtr());
+    legacy_render_widget_host_HWND_->SetBounds(bounds_in_root);
+    if (!weak_this) {
+      return;
+    }
   }
 #endif
-  if (!in_shutdown_) {
+  if (!in_shutdown_ && host()) {
     // Send screen rects through the delegate if there is one. Not every
     // RenderWidgetHost has a delegate (for example, drop-down widgets).
-    if (host_->delegate())
-      host_->delegate()->SendScreenRects();
-    else
-      host_->SendScreenRects();
+    if (host()->delegate()) {
+      host()->delegate()->SendScreenRects();
+    } else {
+      host()->SendScreenRects();
+    }
   }
 
   UpdateInsetsWithVirtualKeyboardEnabled();
 }
 
 void RenderWidgetHostViewAura::ParentHierarchyChanged() {
+  if (destroy_pending() || window_->is_destroying()) {
+    position_in_root_observer_.reset();
+    return;
+  }
   if (window_->parent()) {
     // Track changes of the window relative to the root. This is done to snap
     // `window_` to a pixel boundary, which could change when the bounds
@@ -629,7 +714,7 @@ void RenderWidgetHostViewAura::Focus() {
 }
 
 bool RenderWidgetHostViewAura::HasFocus() {
-  return window_->HasFocus();
+  return has_focus_for_testing_.value_or(window_->HasFocus());
 }
 
 bool RenderWidgetHostViewAura::IsSurfaceAvailableForCopy() {
@@ -637,25 +722,16 @@ bool RenderWidgetHostViewAura::IsSurfaceAvailableForCopy() {
   return delegated_frame_host_->CanCopyFromCompositingSurface();
 }
 
-void RenderWidgetHostViewAura::EnsureSurfaceSynchronizedForWebTest() {
-  ++latest_capture_sequence_number_;
-  SynchronizeVisualProperties(cc::DeadlinePolicy::UseInfiniteDeadline(),
-                              std::nullopt);
-}
-
 bool RenderWidgetHostViewAura::IsShowing() {
-  return window_->IsVisible();
-}
-
-void RenderWidgetHostViewAura::WasUnOccluded() {
-  ShowImpl(PageVisibilityState::kVisible);
+  // window_ may be null for popup widgets during initialization.
+  return window_ && window_->IsVisible();
 }
 
 void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {
   // OnShowWithPageVisibility will not call NotifyHostAndDelegateOnWasShown,
   // which updates `visibility_`, unless the host is hidden. Make sure no update
   // is needed.
-  CHECK(host_->IsHidden() || visibility_ == Visibility::VISIBLE);
+  CHECK(host()->IsHidden() || visibility_ == Visibility::VISIBLE);
   OnShowWithPageVisibility(page_visibility);
 }
 
@@ -671,28 +747,25 @@ void RenderWidgetHostViewAura::EnsurePlatformVisibility(
 }
 
 void RenderWidgetHostViewAura::NotifyHostAndDelegateOnWasShown(
-    blink::mojom::RecordContentToVisibleTimeRequestPtr tab_switch_start_state) {
+    std::optional<blink::RecordContentToVisibleTimeRequest>
+        tab_switch_start_state) {
   CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
-  CHECK(host_->IsHidden());
+  CHECK(host()->IsHidden());
   CHECK_NE(visibility_, Visibility::VISIBLE);
 
   visibility_ = Visibility::VISIBLE;
 
-  bool has_saved_frame = delegated_frame_host_->HasSavedFrame();
-
-  bool show_reason_bfcache_restore =
-      tab_switch_start_state
-          ? tab_switch_start_state->show_reason_bfcache_restore
-          : false;
-
-  // No need to check for saved frames for the case of bfcache restore.
-  if (show_reason_bfcache_restore) {
-    host()->WasShown(tab_switch_start_state.Clone());
-  } else {
-    host()->WasShown(has_saved_frame
-                         ? blink::mojom::RecordContentToVisibleTimeRequestPtr()
-                         : tab_switch_start_state.Clone());
+  // If the frame for the renderer is already available, then the tab-switching
+  // time is the presentation time for the browser-compositor.
+  std::optional<blink::RecordContentToVisibleTimeRequest>
+      delegated_visible_time_request;
+  if (tab_switch_start_state) {
+    delegated_visible_time_request =
+        tab_switch_start_state->ExtractTabSwitchEventsWithSavedFrame();
   }
+
+  host()->WasShown(std::move(tab_switch_start_state));
+
   aura::Window* root = window_->GetRootWindow();
   if (root) {
     aura::client::CursorClient* cursor_client =
@@ -702,15 +775,13 @@ void RenderWidgetHostViewAura::NotifyHostAndDelegateOnWasShown(
     }
   }
 
-  // If the frame for the renderer is already available, then the
-  // tab-switching time is the presentation time for the browser-compositor.
-  delegated_frame_host_->WasShown(
-      GetLocalSurfaceId(), window_->bounds().size(),
-      has_saved_frame ? std::move(tab_switch_start_state)
-                      : blink::mojom::RecordContentToVisibleTimeRequestPtr());
+  delegated_frame_host_->WasShown(GetLocalSurfaceId(), window_->bounds().size(),
+                                  std::move(delegated_visible_time_request));
 
 #if BUILDFLAG(IS_WIN)
   UpdateLegacyWin();
+  // WARNING: Do not add any code after this line, since the last call can
+  // potentially destroy `this`.
 #endif
 }
 
@@ -742,7 +813,13 @@ void RenderWidgetHostViewAura::HideImpl() {
       if (host && legacy_render_widget_host_HWND_) {
         // We reparent the legacy Chrome_RenderWidgetHostHWND window to the
         // global hidden window on the same lines as Windowed plugin windows.
+        // This can spin a nested event loop that could potentially delete this.
+        base::WeakPtr<RenderWidgetHostViewAura> weak_this(
+            weak_ptr_factory_.GetWeakPtr());
         legacy_render_widget_host_HWND_->UpdateParent(ui::GetHiddenWindow());
+        if (!weak_this) {
+          return;
+        }
       }
 #endif
   }
@@ -760,25 +837,22 @@ void RenderWidgetHostViewAura::WasOccluded() {
 
 void RenderWidgetHostViewAura::
     RequestSuccessfulPresentationTimeFromHostOrDelegate(
-        blink::mojom::RecordContentToVisibleTimeRequestPtr
-            visible_time_request) {
+        blink::RecordContentToVisibleTimeRequest visible_time_request) {
   CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
-  CHECK(!host_->IsHidden());
+  CHECK(!host()->IsHidden());
   CHECK_EQ(visibility_, Visibility::VISIBLE);
-  CHECK(visible_time_request);
 
-  bool has_saved_frame = delegated_frame_host_->HasSavedFrame();
-
-  // No need to check for saved frames for the case of bfcache restore.
-  if (visible_time_request->show_reason_bfcache_restore || !has_saved_frame) {
-    host()->RequestSuccessfulPresentationTimeForNextFrame(
-        visible_time_request.Clone());
+  // If the frame for the renderer is already available, then the tab-switching
+  // time is the presentation time for the browser-compositor.
+  if (std::optional<blink::RecordContentToVisibleTimeRequest>
+          delegated_visible_time_request =
+              visible_time_request.ExtractTabSwitchEventsWithSavedFrame()) {
+    delegated_frame_host_->RequestSuccessfulPresentationTimeForNextFrame(
+        std::move(*delegated_visible_time_request));
   }
 
-  // If the frame for the renderer is already available, then the
-  // tab-switching time is the presentation time for the browser-compositor.
-  if (has_saved_frame) {
-    delegated_frame_host_->RequestSuccessfulPresentationTimeForNextFrame(
+  if (!visible_time_request.events.empty()) {
+    host()->RequestSuccessfulPresentationTimeForNextFrame(
         std::move(visible_time_request));
   }
 }
@@ -786,7 +860,7 @@ void RenderWidgetHostViewAura::
 void RenderWidgetHostViewAura::
     CancelSuccessfulPresentationTimeRequestForHostAndDelegate() {
   CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
-  CHECK(!host_->IsHidden());
+  CHECK(!host()->IsHidden());
   CHECK_EQ(visibility_, Visibility::VISIBLE);
 
   host()->CancelSuccessfulPresentationTimeRequest();
@@ -804,16 +878,31 @@ bool RenderWidgetHostViewAura::ShouldSkipCursorUpdate() const {
   display::Screen* screen = display::Screen::Get();
   CHECK(screen);
 
-  // Ignore cursor update messages if the window under the cursor is not us.
+#if !BUILDFLAG(IS_CHROMEOS)
+  // Ignore cursor update messages if the window under the cursor is neither us
+  // nor the unbounded surface spawned by this view, which shows this view's
+  // cursor too. On desktop Aura the surface is a top-level window with its own
+  // root window.
+  aura::Window* surface_window = GetUnboundedSurfaceNativeWindow();
+  aura::Window* surface_root =
+      surface_window ? surface_window->GetRootWindow() : nullptr;
 #if BUILDFLAG(IS_WIN)
   gfx::Point cursor_screen_point = screen->GetCursorScreenPoint();
   aura::Window* window = screen->GetWindowAtScreenPoint(cursor_screen_point);
-  if (!window || window->GetRootWindow() != root_window) {
+  if (!window) {
     return true;
   }
-#elif !BUILDFLAG(IS_CHROMEOS)
-  if (!screen->IsWindowUnderCursor(root_window))
+  aura::Window* window_root = window->GetRootWindow();
+  if (window_root != root_window &&
+      (!surface_root || window_root != surface_root)) {
     return true;
+  }
+#else
+  if (!screen->IsWindowUnderCursor(root_window) &&
+      (!surface_root || !screen->IsWindowUnderCursor(surface_root))) {
+    return true;
+  }
+#endif
 #endif  // !BUILDFLAG(IS_CHROMEOS)
   return false;
 }
@@ -826,11 +915,17 @@ gfx::Rect RenderWidgetHostViewAura::GetViewBounds() {
   return window_->GetBoundsInScreen();
 }
 
+gfx::Rect RenderWidgetHostViewAura::GetViewBoundsWithoutTransform() {
+  return window_->GetBoundsInScreenWithoutTransform();
+}
+
 void RenderWidgetHostViewAura::UpdateBackgroundColor() {
   CHECK(GetBackgroundColor());
 
-  SkColor color = *GetBackgroundColor();
-  window_->layer()->SetColor(color);
+  SkColor4f background_color =
+      SkColor4f::FromColor(GetBackgroundColor().value());
+  window_->SetTransparent(!background_color.isOpaque());
+  window_->layer()->AsSurface()->SetFallbackBackgroundColor(background_color);
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -852,6 +947,9 @@ void RenderWidgetHostViewAura::ObserveDevicePosturePlatformProvider() {
 
 void RenderWidgetHostViewAura::OnDisplayFeatureBoundsChanged(
     const gfx::Rect& display_feature_bounds) {
+  if (destroy_pending()) {
+    return;
+  }
   if (display_feature_overridden_for_emulation_) {
     return;
   }
@@ -987,12 +1085,30 @@ void RenderWidgetHostViewAura::SetInsets(const gfx::Insets& insets) {
   }
 }
 
+void RenderWidgetHostViewAura::SetForceSpecifiedDeadline(
+    std::optional<uint32_t> deadline_in_frames) {
+  if (delegated_frame_host_) {
+    delegated_frame_host_->SetForceSpecifiedDeadline(deadline_in_frames);
+  }
+}
+
+std::optional<uint32_t>
+RenderWidgetHostViewAura::GetForceSpecifiedDeadlineForTesting() {
+  if (delegated_frame_host_) {
+    return delegated_frame_host_->GetForceSpecifiedDeadlineForTesting();
+  }
+  return std::nullopt;
+}
+
 void RenderWidgetHostViewAura::UpdateCursor(const ui::Cursor& cursor) {
   GetCursorManager()->UpdateCursor(this, cursor);
 }
 
 void RenderWidgetHostViewAura::DisplayCursor(const ui::Cursor& cursor) {
   current_cursor_ = WebCursor(cursor);
+  // TODO(crbug.com/578617577): Scale custom cursors for the unbounded surface
+  // window's display when the surface escapes onto a monitor with a different
+  // device scale factor.
   current_cursor_.UpdateDisplayInfoForWindow(window_);
   UpdateCursorIfOverSelf();
 }
@@ -1008,7 +1124,7 @@ void RenderWidgetHostViewAura::SetIsLoading(bool is_loading) {
 
 void RenderWidgetHostViewAura::RenderProcessGone() {
   UpdateCursorIfOverSelf();
-  Destroy();
+  DestroyOrDefer();
 }
 
 void RenderWidgetHostViewAura::ShowWithVisibility(
@@ -1027,8 +1143,15 @@ void RenderWidgetHostViewAura::ShowWithVisibility(
   }
 
   window_->Show();
+
+  base::WeakPtr<RenderWidgetHostViewAura> weak_this(
+      weak_ptr_factory_.GetWeakPtr());
+
   ShowImpl(page_visibility);
 #if BUILDFLAG(IS_WIN)
+  if (!weak_this) {
+    return;
+  }
   if (page_visibility != PageVisibilityState::kVisible &&
       legacy_render_widget_host_HWND_) {
     legacy_render_widget_host_HWND_->Hide();
@@ -1036,21 +1159,35 @@ void RenderWidgetHostViewAura::ShowWithVisibility(
 #endif  // BUILDFLAG(IS_WIN)
 }
 
-void RenderWidgetHostViewAura::Destroy() {
+void RenderWidgetHostViewAura::DestroyImpl() {
   // Beware, this function is not called on all destruction paths. If |window_|
   // has been created, then it will implicitly end up calling
   // ~RenderWidgetHostViewAura when |window_| is destroyed. Otherwise, The
   // destructor is invoked directly from here. So all destruction/cleanup code
   // should happen there, not here.
   in_shutdown_ = true;
-  // Call this here in case any observers need access to `this` before we
-  // destruct the derived class.
-  NotifyObserversAboutShutdown();
 
-  if (window_)
-    delete window_;
-  else
-    delete this;
+  if (window_) {
+    window_observer_.reset();
+    aura::Window* window = window_;
+    window_ = nullptr;
+    if (event_handler_) {
+      event_handler_->set_window(nullptr);
+    }
+    delete window;
+  }
+  delete this;
+}
+
+void RenderWidgetHostViewAura::OnDestroyOrDefer() {
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  if (text_input_manager_) {
+    text_input_manager_->RemoveObserver(this);
+  }
+  display_observer_.reset();
+#if BUILDFLAG(IS_WIN)
+  device_posture_observation_.Reset();
+#endif
 }
 
 void RenderWidgetHostViewAura::UpdateTooltipUnderCursor(
@@ -1075,6 +1212,28 @@ void RenderWidgetHostViewAura::UpdateTooltip(
 void RenderWidgetHostViewAura::UpdateTooltipFromKeyboard(
     const std::u16string& tooltip_text,
     const gfx::Rect& bounds) {
+  if (!window_) {
+    return;
+  }
+
+  if (tooltip_text.empty()) {
+    ClearKeyboardTriggeredTooltip();
+    return;
+  }
+
+  gfx::Rect visible_bounds = bounds;
+  gfx::Size view_size = GetVisibleViewportSize();
+  if (view_size.IsEmpty()) {
+    view_size = window_->bounds().size();
+  }
+  if (!view_size.IsEmpty()) {
+    visible_bounds.Intersect(gfx::Rect(view_size));
+  }
+  if (visible_bounds.IsEmpty()) {
+    ClearKeyboardTriggeredTooltip();
+    return;
+  }
+
   SetTooltipText(tooltip_text);
 
   wm::TooltipClient* tooltip_client =
@@ -1082,7 +1241,7 @@ void RenderWidgetHostViewAura::UpdateTooltipFromKeyboard(
   if (tooltip_client) {
     // Content tooltips should be visible indefinitely.
     tooltip_client->SetHideTooltipTimeout(window_, {});
-    tooltip_client->UpdateTooltipFromKeyboard(bounds, window_);
+    tooltip_client->UpdateTooltipFromKeyboard(visible_bounds, window_);
   }
 }
 
@@ -1092,20 +1251,20 @@ void RenderWidgetHostViewAura::ClearKeyboardTriggeredTooltip() {
 
   wm::TooltipClient* tooltip_client =
       wm::GetTooltipClient(window_->GetRootWindow());
-  if (!tooltip_client || !tooltip_client->IsTooltipSetFromKeyboard(window_))
+  if (tooltip_client && !tooltip_client->IsTooltipSetFromKeyboard(window_)) {
     return;
+  }
 
   SetTooltipText(std::u16string());
-  tooltip_client->UpdateTooltipFromKeyboard(gfx::Rect(), window_);
+  if (tooltip_client) {
+    tooltip_client->UpdateTooltipFromKeyboard(gfx::Rect(), window_);
+  }
 }
 
-uint32_t RenderWidgetHostViewAura::GetCaptureSequenceNumber() const {
-  return latest_capture_sequence_number_;
-}
-
-void RenderWidgetHostViewAura::CopyFromSurface(
+void RenderWidgetHostViewAura::CopyFromSurfaceImpl(
     const gfx::Rect& src_subrect,
     const gfx::Size& dst_size,
+    bool is_copy_request_secure,
     base::TimeDelta timeout,
     base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
   base::WeakPtr<RenderWidgetHostImpl> popup_host;
@@ -1117,8 +1276,8 @@ void RenderWidgetHostViewAura::CopyFromSurface(
   }
   RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
       host()->GetWeakPtr(), delegated_frame_host_->GetWeakPtr(), popup_host,
-      popup_frame_host, src_subrect, dst_size, device_scale_factor_, timeout,
-      std::move(callback));
+      popup_frame_host, src_subrect, dst_size, device_scale_factor_,
+      is_copy_request_secure, timeout, std::move(callback));
 }
 
 ui::FilteredGestureProvider*
@@ -1172,6 +1331,9 @@ void RenderWidgetHostViewAura::ResetFallbackToFirstNavigationSurface() {
 }
 
 void RenderWidgetHostViewAura::OnUnconfirmedTapConvertedToTap() {
+  if (destroy_pending()) {
+    return;
+  }
   if (!window_ || !window_->provider()) {
     return;
   }
@@ -1193,7 +1355,7 @@ void RenderWidgetHostViewAura::TransformPointToRootSurface(gfx::PointF* point) {
   *point = root->GetRootWindow()->transform().MapPoint(*point);
 }
 
-gfx::Rect RenderWidgetHostViewAura::GetBoundsInRootWindow() {
+gfx::Rect RenderWidgetHostViewAura::GetBoundsInScreen() {
   aura::Window* top_level = window_->GetToplevelWindow();
   gfx::Rect bounds(top_level->GetBoundsInScreen());
 
@@ -1241,6 +1403,18 @@ gfx::Rect RenderWidgetHostViewAura::GetBoundsInRootWindow() {
 #endif
 
   return bounds;
+}
+
+gfx::Rect RenderWidgetHostViewAura::GetBoundsInScreenWithoutTransform() {
+#if BUILDFLAG(IS_WIN)
+  if (legacy_render_widget_host_HWND_) {
+    return GetBoundsInScreen();
+  }
+#endif
+
+  aura::Window* top_level = window_->GetToplevelWindow();
+  CHECK(top_level);
+  return top_level->GetBoundsInScreenWithoutTransform();
 }
 
 void RenderWidgetHostViewAura::WheelEventAck(
@@ -1341,17 +1515,23 @@ void RenderWidgetHostViewAura::ProcessAckedTouchEvent(
   for (size_t i = 0; i < touch.event.touches_length; ++i) {
     if (touch.event.touches[i].state == required_state) {
       CHECK(!sent_ack);
+      // ProcessedTouchEvent() triggers synchronous gesture dispatch, which can
+      // lead to focus or window activation changes. Observers of these changes
+      // may synchronously destroy the WebContents and this view. Guard with
+      // ScopedInputDispatchPin.
+      ScopedInputDispatchPin pin(this);
       window_host->dispatcher()->ProcessedTouchEvent(
           touch.event.unique_touch_event_id, window_, result,
           input::InputEventResultStateIsSetBlocking(ack_result));
+      if (destroy_pending()) {
+        return;
+      }
       if (touch.event.touch_start_or_first_touch_move &&
-          result == ui::ER_HANDLED && host()->delegate() &&
-          host()->delegate()->GetInputEventRouter()) {
-        host()
-            ->delegate()
-            ->GetInputEventRouter()
-            ->OnHandledTouchStartOrFirstTouchMove(
-                touch.event.unique_touch_event_id);
+          result == ui::ER_HANDLED && host()) {
+        if (auto* router = host()->GetInputEventRouter()) {
+          router->OnHandledTouchStartOrFirstTouchMove(
+              touch.event.unique_touch_event_id);
+        }
       }
       sent_ack = true;
     }
@@ -1425,6 +1605,16 @@ RenderWidgetHostViewAura::AccessibilityGetNativeViewAccessible() {
   }
 
   return nullptr;
+}
+
+ui::AXTreeID RenderWidgetHostViewAura::AccessibilityGetParentAXTreeID() {
+  ui::AXPlatformNode* parent = ui::AXPlatformNode::FromNativeViewAccessible(
+      GetParentNativeViewAccessible());
+  if (!parent || parent->IsDestroyed() || !parent->GetDelegate()) {
+    return ui::AXTreeIDUnknown();
+  }
+
+  return parent->GetDelegate()->GetTreeData().tree_id;
 }
 
 void RenderWidgetHostViewAura::SetMainFrameAXTreeID(ui::AXTreeID id) {
@@ -1650,14 +1840,18 @@ gfx::Rect RenderWidgetHostViewAura::GetCaretBounds() const {
   // Check selection bound first (currently populated only for EditContext)
   const std::optional<gfx::Rect> text_selection_bound =
       text_input_manager_->GetTextSelectionBounds();
-  if (text_selection_bound)
-    return ConvertRectToScreen(text_selection_bound.value());
+  if (text_selection_bound) {
+    gfx::Rect caret_rect = ConvertRectToScreen(text_selection_bound.value());
+    caret_rect.AdjustToFit(window_->GetBoundsInScreen());
+    return caret_rect;
+  }
 
   // If no selection bound, we fall back to use selection region.
   const TextInputManager::SelectionRegion* region =
       text_input_manager_->GetSelectionRegion();
   gfx::Rect caret_rect = ConvertRectToScreen(
       gfx::RectBetweenSelectionBounds(region->anchor, region->focus));
+  caret_rect.AdjustToFit(window_->GetBoundsInScreen());
   TRACE_EVENT1("ime", "RenderWidgetHostViewAura::GetCaretBounds", "caret_rect",
                caret_rect.ToString());
   return caret_rect;
@@ -1794,6 +1988,7 @@ bool RenderWidgetHostViewAura::GetCompositionCharacterBounds(
   if (index >= composition_range_info->character_bounds.size())
     return false;
   *rect = ConvertRectToScreen(composition_range_info->character_bounds[index]);
+  rect->AdjustToFit(window_->GetBoundsInScreen());
   TRACE_EVENT1("ime", "RenderWidgetHostViewAura::GetCompositionCharacterBounds",
                "comp_char_rect", rect->ToString());
   return true;
@@ -1904,6 +2099,9 @@ bool RenderWidgetHostViewAura::GetTextFromRange(const gfx::Range& range,
 }
 
 void RenderWidgetHostViewAura::OnInputMethodChanged() {
+  if (destroy_pending()) {
+    return;
+  }
   // TODO(suzhe): implement the newly added "locale" property of HTML DOM
   // TextEvent.
 
@@ -2015,16 +2213,20 @@ gfx::Range RenderWidgetHostViewAura::GetAutocorrectRange() const {
 }
 
 gfx::Rect RenderWidgetHostViewAura::GetAutocorrectCharacterBounds() const {
-  if (!text_input_manager_ || !text_input_manager_->GetActiveWidget())
+  if (!text_input_manager_ || !text_input_manager_->GetActiveWidget()) {
     return gfx::Rect();
+  }
 
   const std::vector<ui::mojom::ImeTextSpanInfoPtr>& ime_text_spans_info =
       text_input_manager_->GetTextInputState()->ime_text_spans_info;
 
   // If there are multiple autocorrect spans, use the first one.
   for (const auto& ime_text_span_info : ime_text_spans_info) {
-    if (ime_text_span_info->span.type == ui::ImeTextSpan::Type::kAutocorrect) {
-      return ConvertRectToScreen(ime_text_span_info->bounds);
+    if (ime_text_span_info->span.type == ui::ImeTextSpan::Type::kAutocorrect &&
+        !ime_text_span_info->bounds.IsEmpty()) {
+      gfx::Rect rect = ConvertRectToScreen(ime_text_span_info->bounds);
+      rect.AdjustToFit(window_->GetBoundsInScreen());
+      return rect;
     }
   }
   return {};
@@ -2164,9 +2366,7 @@ void RenderWidgetHostViewAura::SetActiveCompositionForAccessibility(
     }
   }
 }
-#endif
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
 ui::TextInputClient::EditingContext
 RenderWidgetHostViewAura::GetTextEditingContext() {
   ui::TextInputClient::EditingContext editing_context;
@@ -2184,15 +2384,13 @@ RenderWidgetHostViewAura::GetTextEditingContext() {
     editing_context.page_url = frame->GetLastCommittedURL();
   return editing_context;
 }
-#endif
 
-#if BUILDFLAG(IS_WIN)
 void RenderWidgetHostViewAura::NotifyOnFrameFocusChanged() {
   if (GetInputMethod()) {
     GetInputMethod()->OnUrlChanged();
   }
 }
-#endif
+#endif  // BUILDFLAG(IS_WIN)
 
 ////////////////////////////////////////////////////////////////////////////////
 // RenderWidgetHostViewAura, display::DisplayObserver implementation:
@@ -2245,13 +2443,25 @@ std::optional<gfx::Size> RenderWidgetHostViewAura::GetMaximumSize() const {
 
 void RenderWidgetHostViewAura::OnBoundsChanged(const gfx::Rect& old_bounds,
                                                const gfx::Rect& new_bounds) {
-  base::AutoReset<bool> in_bounds_changed(&in_bounds_changed_, true);
+  if (destroy_pending()) {
+    return;
+  }
+  // `OnBoundsChanged()` is only called from
+  // `aura::Window::NotifyBoundsChanged()`, which holds an active
+  // `ScopedDeleteBlocker` on `window_`. Since `DestroyImpl()` deletes `window_`
+  // before `delete this`, `this` cannot be deleted while `OnBoundsChanged()` is
+  // on the stack.
+  window_->AssertDeleteBlocked();
+  const bool was_setting_bounds = is_setting_bounds_;
+  base::AutoReset<bool> is_setting_bounds(&is_setting_bounds_, true);
   // We care about this whenever RenderWidgetHostViewAura is not owned by a
   // WebContentsViewAura since changes to the Window's bounds need to be
-  // messaged to the renderer.  WebContentsViewAura invokes SetSize() or
-  // SetBounds() itself.  No matter how we got here, any redundant calls are
-  // harmless.
-  SetSize(new_bounds.size());
+  // messaged to the renderer. WebContentsViewAura invokes SetSize() or
+  // SetBounds() itself.
+  if (!was_setting_bounds ||
+      !base::FeatureList::IsEnabled(kPreventReentrantInternalSetBounds)) {
+    SetSize(new_bounds.size());
+  }
 
   if (GetInputMethod()) {
     GetInputMethod()->OnCaretBoundsChanged(this);
@@ -2282,6 +2492,9 @@ bool RenderWidgetHostViewAura::CanFocus() {
 }
 
 void RenderWidgetHostViewAura::OnCaptureLost() {
+  if (destroy_pending() || !host()) {
+    return;
+  }
   host()->LostCapture();
 }
 
@@ -2292,6 +2505,9 @@ void RenderWidgetHostViewAura::OnPaint(const ui::PaintContext& context) {
 void RenderWidgetHostViewAura::OnDeviceScaleFactorChanged(
     float old_device_scale_factor,
     float new_device_scale_factor) {
+  if (destroy_pending()) {
+    return;
+  }
   if (!window_->GetRootWindow())
     return;
 
@@ -2307,6 +2523,8 @@ void RenderWidgetHostViewAura::OnDeviceScaleFactorChanged(
 }
 
 void RenderWidgetHostViewAura::OnWindowDestroying(aura::Window* window) {
+  event_handler_->set_window(nullptr);
+
   // Make sure that the input method no longer references to this object before
   // this object is removed from the root window (i.e. this object loses access
   // to the input method).
@@ -2335,9 +2553,17 @@ void RenderWidgetHostViewAura::OnWindowDestroying(aura::Window* window) {
 
 void RenderWidgetHostViewAura::OnWindowDestroyed(aura::Window* window) {
   // This is not called on all destruction paths (e.g. if this view was never
-  // inialized properly to create the window). So the destruction/cleanup code
+  // initialized properly to create the window). So the destruction/cleanup code
   // that do not depend on |window_| should happen in the destructor, not here.
-  delete this;
+  window_observer_.reset();
+  window_ = nullptr;
+  if (event_handler_) {
+    event_handler_->set_window(nullptr);
+  }
+  if (destroy_pending()) {
+    return;
+  }
+  DestroyOrDefer();
 }
 
 void RenderWidgetHostViewAura::OnWindowTargetVisibilityChanged(bool visible) {
@@ -2350,6 +2576,9 @@ bool RenderWidgetHostViewAura::HasHitTestMask() const {
 void RenderWidgetHostViewAura::GetHitTestMask(SkPath* mask) const {}
 
 bool RenderWidgetHostViewAura::RequiresDoubleTapGestureEvents() const {
+  if (!host()) {
+    return false;
+  }
   RenderWidgetHostOwnerDelegate* owner_delegate = host()->owner_delegate();
   // TODO(crbug.com/41432676): Child local roots do not work here?
   if (!owner_delegate)
@@ -2361,6 +2590,11 @@ bool RenderWidgetHostViewAura::RequiresDoubleTapGestureEvents() const {
 // RenderWidgetHostViewAura, ui::EventHandler implementation:
 
 void RenderWidgetHostViewAura::OnKeyEvent(ui::KeyEvent* event) {
+  if (destroy_pending()) {
+    event->SetHandled();
+    return;
+  }
+  ScopedInputDispatchPin pin(this);
   last_pointer_type_ = ui::EventPointerType::kUnknown;
 
 #if BUILDFLAG(IS_WIN)
@@ -2379,6 +2613,9 @@ void RenderWidgetHostViewAura::OnKeyEvent(ui::KeyEvent* event) {
 #endif  // BUILDFLAG(IS_WIN)
 
   event_handler_->OnKeyEvent(event);
+  if (destroy_pending()) {
+    return;
+  }
 
 #if BUILDFLAG(IS_WIN)
   // Synthesize a blink::WebInputEvent::Char event with the Arabic-Indic digit
@@ -2395,6 +2632,11 @@ void RenderWidgetHostViewAura::OnKeyEvent(ui::KeyEvent* event) {
 }
 
 void RenderWidgetHostViewAura::OnMouseEvent(ui::MouseEvent* event) {
+  if (destroy_pending()) {
+    event->SetHandled();
+    return;
+  }
+  ScopedInputDispatchPin pin(this);
 #if BUILDFLAG(IS_WIN)
   if (event->type() == ui::EventType::kMouseMoved) {
     if (event->location() == last_mouse_move_location_ &&
@@ -2414,13 +2656,27 @@ void RenderWidgetHostViewAura::OnMouseEvent(ui::MouseEvent* event) {
     StylusHandwritingControllerWin::Initialize();
   }
 #endif
-  last_pointer_type_ = ui::EventPointerType::kMouse;
+  if (base::FeatureList::IsEnabled(features::kMouseEventPreservePointerType)) {
+    // |last_pointer_type_| tracks the pointer type of the last user generated
+    // input event. Synthesized events are generated by the ui::Event system
+    // and do not represent actual user input.
+    if (!event->IsSynthesized()) {
+      last_pointer_type_ = event->pointer_details().pointer_type;
+    }
+  } else {
+    last_pointer_type_ = ui::EventPointerType::kMouse;
+  }
   event_handler_->OnMouseEvent(event);
 }
 
 bool RenderWidgetHostViewAura::HasFallbackSurface() const {
   CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
   return delegated_frame_host_->HasFallbackSurface();
+}
+
+void RenderWidgetHostViewAura::OptOutFrameEviction() {
+  CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
+  delegated_frame_host_->OptOutFrameEviction();
 }
 
 bool RenderWidgetHostViewAura::TransformPointToCoordSpaceForView(
@@ -2453,6 +2709,16 @@ viz::SurfaceId RenderWidgetHostViewAura::GetCurrentSurfaceId() const {
   return delegated_frame_host_->GetCurrentSurfaceId();
 }
 
+bool RenderWidgetHostViewAura::HasSavedCompositorFrame() const {
+  return delegated_frame_host_ && delegated_frame_host_->HasSavedFrame();
+}
+
+void RenderWidgetHostViewAura::SetEvictOnHide(bool evict_on_hide) {
+  if (delegated_frame_host_) {
+    delegated_frame_host_->SetEvictOnHide(evict_on_hide);
+  }
+}
+
 void RenderWidgetHostViewAura::FocusedNodeChanged(
     bool editable,
     const gfx::Rect& node_bounds_in_screen) {
@@ -2463,8 +2729,13 @@ void RenderWidgetHostViewAura::FocusedNodeChanged(
   last_pointer_type_before_focus_ = last_pointer_type_;
 
   auto* input_method = GetInputMethod();
-  if (input_method)
+  if (input_method) {
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     input_method->CancelComposition(this);
+    if (!weak_this) {
+      return;
+    }
+  }
   has_composition_text_ = false;
 
 #if BUILDFLAG(IS_WIN)
@@ -2479,7 +2750,27 @@ bool RenderWidgetHostViewAura::ShouldInitiateStylusWriting() {
   return StylusHandwritingControllerWin::IsHandwritingAPIAvailable();
 }
 
+std::optional<gfx::Vector2dF>
+RenderWidgetHostViewAura::GetStylusHandwritingPixelsPerInch() {
+  if (!last_stylus_handwriting_properties_) {
+    return std::nullopt;
+  }
+  return last_stylus_handwriting_properties_->pixels_per_inch;
+}
+
 void RenderWidgetHostViewAura::OnStartStylusWriting() {
+  StartStylusWritingImpl(
+      this,
+      base::BindRepeating(&RenderWidgetHostViewAura::OnFocusHandwritingTarget,
+                          weak_ptr_factory_.GetWeakPtr()));
+}
+
+void RenderWidgetHostViewAura::StartStylusWritingImpl(
+    RenderWidgetHostViewBase* initiating_view,
+    OnFocusHandwritingTargetCallback callback) {
+  if (destroy_pending()) {
+    return;
+  }
   StylusHandwritingControllerWin* handwriting_controller =
       StylusHandwritingControllerWin::GetInstance();
   if (!handwriting_controller) {
@@ -2512,19 +2803,22 @@ void RenderWidgetHostViewAura::OnStartStylusWriting() {
   // on content eligible for handwriting with the RECT provided by
   // GetPointerTargetInfo, then focus will fallback to the eligible element
   // that was initially tapped.
-  // TODO(crbug.com/355578906): Pass and save the identifier of the currently
-  // focused RWHA in case the views focus is changed while we waiting for the
-  // callback response from the renderer process. This will be used to discard
-  // responses in OnFocusHandled()/OnFocusFailed() later for such cases.
+  //
+  // `initiating_view` is the view that will deliver the focus result: this view
+  // for a main-frame handwriting session, or the child frame view for an OOPIF.
+  // The controller tracks it so the session is only canceled if that specific
+  // view is destroyed while a focus result is pending.
   handwriting_controller->OnStartStylusWriting(
-      base::BindRepeating(&RenderWidgetHostViewAura::OnFocusHandwritingTarget,
-                          weak_ptr_factory_.GetWeakPtr()),
+      initiating_view, std::move(callback),
       last_stylus_handwriting_properties_.value());
   last_stylus_handwriting_properties_.reset();
 }
 
 void RenderWidgetHostViewAura::OnEditElementFocusedForStylusWriting(
     blink::mojom::StylusWritingFocusResultPtr focus_result) {
+  if (destroy_pending()) {
+    return;
+  }
   // TODO(crbug.com/355578906): Update Windows Text Services Framework (TSF)
   // focus, stash relevant character bounds from the renderer, and notify the
   // TSF Shell Handwriting API that focus is set.
@@ -2566,22 +2860,40 @@ void RenderWidgetHostViewAura::OnEditElementFocusedForStylusWriting(
                : handwriting_controller->OnFocusFailed();
 }
 
+void RenderWidgetHostViewAura::StartStylusWritingFromChildHostView(
+    RenderWidgetHostViewBase* view,
+    OnFocusHandwritingTargetCallback callback) {
+  StartStylusWritingImpl(view, std::move(callback));
+}
+
 void RenderWidgetHostViewAura::OnFocusHandwritingTarget(
     const gfx::Rect& focus_screen_rect_in_dips,
     const gfx::Size& tolerance_screen_distance_in_dips) {
   // TODO(crbug.com/355578906): Consider `tolerance_screen_distance_in_dips`.
-  if (host()) {
-    host()->UpdateElementFocusForStylusWriting(
-        ConvertRectFromScreen(focus_screen_rect_in_dips));
+  if (!host()) {
+    return;
   }
+
+  host()->UpdateElementFocusForStylusWriting(
+      ConvertRectFromScreen(focus_screen_rect_in_dips));
 }
 #endif  // BUILDFLAG(IS_WIN)
 
 void RenderWidgetHostViewAura::OnScrollEvent(ui::ScrollEvent* event) {
+  if (destroy_pending()) {
+    event->SetHandled();
+    return;
+  }
+  ScopedInputDispatchPin pin(this);
   event_handler_->OnScrollEvent(event);
 }
 
 void RenderWidgetHostViewAura::OnTouchEvent(ui::TouchEvent* event) {
+  if (destroy_pending()) {
+    event->SetHandled();
+    return;
+  }
+  ScopedInputDispatchPin pin(this);
   last_pointer_type_ = event->pointer_details().pointer_type;
 
 #if BUILDFLAG(IS_WIN)
@@ -2622,6 +2934,11 @@ void RenderWidgetHostViewAura::OnTouchEvent(ui::TouchEvent* event) {
 }
 
 void RenderWidgetHostViewAura::OnGestureEvent(ui::GestureEvent* event) {
+  if (destroy_pending()) {
+    event->SetHandled();
+    return;
+  }
+  ScopedInputDispatchPin pin(this);
   last_pointer_type_ = event->details().primary_pointer_type();
   event_handler_->OnGestureEvent(event);
 }
@@ -2673,7 +2990,12 @@ void RenderWidgetHostViewAura::OnWindowFocused(aura::Window* gained_focus,
     if (input_method) {
       // Ask the system-wide IME to send all TextInputClient messages to |this|
       // object.
+      last_text_input_type_ = GetTextInputType();
+      auto weak_this = weak_ptr_factory_.GetWeakPtr();
       input_method->SetFocusedTextInputClient(this);
+      if (!weak_this) {
+        return;
+      }
     }
 
     ui::BrowserAccessibilityManager* manager =
@@ -2697,7 +3019,11 @@ void RenderWidgetHostViewAura::OnWindowFocused(aura::Window* gained_focus,
   UpdateActiveState(false);
   host()->LostFocus();
 
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   DetachFromInputMethod(false);
+  if (!weak_this) {
+    return;
+  }
 
   // TODO(wjmaclean): Do we need to let TouchSelectionControllerClientAura
   // handle this, just in case it stomps on a new highlight in another view
@@ -2724,6 +3050,9 @@ void RenderWidgetHostViewAura::OnWindowFocused(aura::Window* gained_focus,
 // RenderWidgetHostViewAura, aura::WindowTreeHostObserver implementation:
 
 void RenderWidgetHostViewAura::OnHostMovedInPixels(aura::WindowTreeHost* host) {
+  if (destroy_pending()) {
+    return;
+  }
   TRACE_EVENT0("ui", "RenderWidgetHostViewAura::OnHostMovedInPixels");
 
   UpdateScreenInfo();
@@ -2763,12 +3092,32 @@ void RenderWidgetHostViewAura::OnRenderFrameMetadataChangedAfterActivation(
 
 ////////////////////////////////////////////////////////////////////////////////
 // RenderWidgetHostViewAura, private:
+void RenderWidgetHostViewAura::CleanUpHostObservers() {
+  if (host()) {
+    host()->render_frame_metadata_provider()->RemoveObserver(this);
+    // Ask the RWH to drop reference to us.
+    host()->ViewDestroyed();
+  }
+  if (selection_controller_client_) {
+    selection_controller_client_->Detach();
+  }
+  if (window_) {
+    aura::client::SetFocusChangeObserver(window_, nullptr);
+    window_->Hide();
+    if (window_->parent()) {
+      window_->parent()->RemoveChild(window_);
+    }
+  }
+  if (event_handler_) {
+    event_handler_->ResetHost();
+  }
+#if BUILDFLAG(IS_WIN)
+  device_posture_observation_.Reset();
+#endif
+}
 
 RenderWidgetHostViewAura::~RenderWidgetHostViewAura() {
-  host()->render_frame_metadata_provider()->RemoveObserver(this);
-
-  // Ask the RWH to drop reference to us.
-  host()->ViewDestroyed();
+  CleanUpHostObservers();
 
   // Dismiss any visible touch selection handles or touch selection menu.
   selection_controller_->HideAndDisallowShowingAutomatically();
@@ -2779,7 +3128,12 @@ RenderWidgetHostViewAura::~RenderWidgetHostViewAura() {
 
   delegated_frame_host_.reset();
   window_observer_.reset();
+  // TODO(crbug.com/568824848): Remove the `if (window_)` branch once M160
+  // confirms `window_` is always null here (both `DestroyImpl()` and
+  // `OnWindowDestroyed()` clear `window_ = nullptr` before `delete this`).
+  CHECK(!window_, base::NotFatalUntil::M160);
   if (window_) {
+    aura::client::SetFocusChangeObserver(window_, nullptr);
     if (window_->GetHost())
       window_->GetHost()->RemoveObserver(this);
     UnlockPointer();
@@ -2809,8 +3163,7 @@ RenderWidgetHostViewAura::~RenderWidgetHostViewAura() {
   CHECK(!legacy_render_widget_host_HWND_);
 #endif
 
-  if (text_input_manager_)
-    text_input_manager_->RemoveObserver(this);
+  event_handler_.reset();
 }
 
 void RenderWidgetHostViewAura::CreateAuraWindow(aura::client::WindowType type) {
@@ -2826,13 +3179,18 @@ void RenderWidgetHostViewAura::CreateAuraWindow(aura::client::WindowType type) {
   display_observer_.emplace(this);
 
   window_->SetType(type);
-  window_->Init(ui::LAYER_SOLID_COLOR);
-  window_->layer()->SetColor(GetBackgroundColor() ? *GetBackgroundColor()
-                                                  : SK_ColorWHITE);
+  window_->Init(ui::LAYER_SURFACE);
+  SkColor4f background_color = SkColor4f::FromColor(
+      GetBackgroundColor() ? *GetBackgroundColor() : SK_ColorWHITE);
+  window_->SetTransparent(!background_color.isOpaque());
+  window_->layer()->AsSurface()->SetFallbackBackgroundColor(background_color);
   UpdateFrameSinkIdRegistration();
 }
 
 void RenderWidgetHostViewAura::UpdateFrameSinkIdRegistration() {
+  if (destroy_pending()) {
+    return;
+  }
   RenderWidgetHostViewBase::UpdateFrameSinkIdRegistration();
 
   // This needs to happen only after |window_| has been initialized using
@@ -2852,35 +3210,73 @@ void RenderWidgetHostViewAura::CreateDelegatedFrameHostClient() {
       false /* should_register_frame_sink_id */);
 }
 
-void RenderWidgetHostViewAura::UpdateCursorIfOverSelf() {
-  if (host()->GetProcess()->FastShutdownStarted())
-    return;
+aura::Window* RenderWidgetHostViewAura::GetUnboundedSurfaceNativeWindow()
+    const {
+  UnboundedSurfaceWindow* surface = GetUnboundedSurfaceWindow();
+  return surface ? surface->GetNativeWindow() : nullptr;
+}
 
-  aura::Window* root_window = window_->GetRootWindow();
-  if (!root_window)
-    return;
-
-  if (ShouldSkipCursorUpdate())
-    return;
-
+bool RenderWidgetHostViewAura::IsPointerOverSelfOrUnboundedSurface() const {
   display::Screen* screen = display::Screen::Get();
   CHECK(screen);
-  gfx::Point root_window_point = screen->GetCursorScreenPoint();
-  aura::client::ScreenPositionClient* screen_position_client =
-      aura::client::GetScreenPositionClient(root_window);
-  if (screen_position_client) {
-    screen_position_client->ConvertPointFromScreen(
-        root_window, &root_window_point);
+  const gfx::Point cursor_screen_point = screen->GetCursorScreenPoint();
+
+  // Returns the window that would receive a mouse event at the cursor's
+  // position in `root_window`.
+  auto event_handler_at_cursor = [&](aura::Window* root_window) {
+    gfx::Point point = cursor_screen_point;
+    if (aura::client::ScreenPositionClient* screen_position_client =
+            aura::client::GetScreenPositionClient(root_window)) {
+      screen_position_client->ConvertPointFromScreen(root_window, &point);
+    }
+    return root_window->GetEventHandlerForPoint(point);
+  };
+
+  aura::Window* root_window = window_->GetRootWindow();
+  aura::Window* handler_in_root =
+      root_window ? event_handler_at_cursor(root_window) : nullptr;
+  if (handler_in_root == window_) {
+    return true;
   }
 
-  if (root_window->GetEventHandlerForPoint(root_window_point) != window_)
+  aura::Window* surface_window = GetUnboundedSurfaceNativeWindow();
+  aura::Window* surface_root =
+      surface_window ? surface_window->GetRootWindow() : nullptr;
+  if (!surface_root) {
+    return false;
+  }
+  aura::Window* handler = surface_root == root_window
+                              ? handler_in_root
+                              : event_handler_at_cursor(surface_root);
+  return handler && surface_window->Contains(handler);
+}
+
+void RenderWidgetHostViewAura::UpdateCursorIfOverSelf() {
+  if (!host() || host()->GetProcess()->FastShutdownStarted()) {
     return;
+  }
+
+  aura::Window* root_window = window_->GetRootWindow();
+  if (!root_window) {
+    return;
+  }
+
+  if (ShouldSkipCursorUpdate()) {
+    return;
+  }
+
+  if (!IsPointerOverSelfOrUnboundedSurface()) {
+    return;
+  }
 
   gfx::NativeCursor cursor = current_cursor_.GetNativeCursor();
   // Do not show loading cursor when the cursor is currently hidden.
-  if (is_loading_ && cursor != ui::mojom::CursorType::kNone)
+  if (is_loading_ && cursor != ui::mojom::CursorType::kNone) {
     cursor = ui::Cursor(ui::mojom::CursorType::kPointer);
+  }
 
+  // On desktop Aura the cursor client is shared by all root windows, so this
+  // also reaches an unbounded surface living in its own root.
   aura::client::CursorClient* cursor_client =
       aura::client::GetCursorClient(root_window);
   if (cursor_client) {
@@ -2891,6 +3287,9 @@ void RenderWidgetHostViewAura::UpdateCursorIfOverSelf() {
 bool RenderWidgetHostViewAura::SynchronizeVisualProperties(
     const cc::DeadlinePolicy& deadline_policy,
     const std::optional<viz::LocalSurfaceId>& child_local_surface_id) {
+  if (!host()) {
+    return false;
+  }
   CHECK(window_);
   CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
 
@@ -2912,7 +3311,7 @@ void RenderWidgetHostViewAura::OnDidUpdateVisualPropertiesComplete(
 
   if (host()->delegate()) {
     host()->delegate()->SetTopControlsShownRatio(
-        host(), metadata.top_controls_shown_ratio);
+        host(), metadata.browser_controls_metadata.top_controls_shown_ratio);
   }
 
   if (host()->IsHidden()) {
@@ -3004,6 +3403,11 @@ void RenderWidgetHostViewAura::ResetGestureDetection() {
   // which can confuse event validation.
 }
 
+void RenderWidgetHostViewAura::SetShouldUseDefaultDeadlineOnResize(
+    bool enable) {
+  use_default_deadline_on_resize_ = enable;
+}
+
 bool RenderWidgetHostViewAura::FocusedFrameHasStickyActivation() const {
   // Unless user has interacted with the iframe, we shouldn't be displaying VK
   // or fire geometrychange event.
@@ -3068,8 +3472,23 @@ void RenderWidgetHostViewAura::SetSelectionControllerClientForTest(
 void RenderWidgetHostViewAura::InternalSetBounds(const gfx::Rect& rect) {
   // Don't recursively call SetBounds if this bounds update is the result of
   // a Window::SetBoundsInternal call.
-  if (!in_bounds_changed_)
-    window_->SetBounds(rect);
+  if (!is_setting_bounds_) {
+    if (base::FeatureList::IsEnabled(kPreventReentrantInternalSetBounds)) {
+      // `aura::Window::NotifyBoundsChanged()` already instantiates a
+      // `ScopedDeleteBlocker` on `window_`; instantiate one at the outer scope
+      // as well to make it explicit that `this` (which deletes `window_` in
+      // `DestroyImpl()`) cannot be deleted while `is_setting_bounds` is on the
+      // stack, making `base::AutoReset` safe.
+      aura::Window::ScopedDeleteBlocker delete_blocker(window_);
+      base::AutoReset<bool> is_setting_bounds(&is_setting_bounds_, true);
+      window_->SetBounds(rect);
+    } else {
+      window_->SetBounds(rect);
+    }
+  }
+  if (destroy_pending()) {
+    return;
+  }
 
   if (!display_feature_bounds_.IsEmpty()) {
     // The view bounds have changed so if we have viewport segments from the
@@ -3085,7 +3504,14 @@ void RenderWidgetHostViewAura::InternalSetBounds(const gfx::Rect& rect) {
                               window_->GetLocalSurfaceId());
 
 #if BUILDFLAG(IS_WIN)
+  // `UpdateLegacyWin()` can spin a nested message loop on Windows, potentially
+  // destroying `this`.
+  base::WeakPtr<RenderWidgetHostViewAura> weak_this(
+      weak_ptr_factory_.GetWeakPtr());
   UpdateLegacyWin();
+  if (!weak_this) {
+    return;
+  }
 
   if (IsPointerLocked()) {
     UpdateMouseLockRegion();
@@ -3109,15 +3535,30 @@ void RenderWidgetHostViewAura::UpdateLegacyWin() {
   if (legacy_window_destroyed_ || !GetHostWindowHWND())
     return;
 
+  // `Create`, `UpdateParent`, and `SetBounds` can all spin a nested message
+  // loop on Windows, potentially destroying `this`.
+  base::WeakPtr<RenderWidgetHostViewAura> weak_this(
+      weak_ptr_factory_.GetWeakPtr());
+
   if (!legacy_render_widget_host_HWND_) {
-    legacy_render_widget_host_HWND_ =
+    LegacyRenderWidgetHostHWND* legacy_window =
         LegacyRenderWidgetHostHWND::Create(GetHostWindowHWND(), this);
+    if (!weak_this) {
+      return;
+    }
+    legacy_render_widget_host_HWND_ = legacy_window;
   }
 
   if (legacy_render_widget_host_HWND_) {
     legacy_render_widget_host_HWND_->UpdateParent(GetHostWindowHWND());
+    if (!weak_this) {
+      return;
+    }
     legacy_render_widget_host_HWND_->SetBounds(
         window_->GetBoundsInRootWindow());
+    if (!weak_this) {
+      return;
+    }
     // There are cases where the parent window is created, made visible and
     // the associated RenderWidget is also visible before the
     // LegacyRenderWidgetHostHWND instace is created. Ensure that it is shown
@@ -3130,10 +3571,16 @@ void RenderWidgetHostViewAura::UpdateLegacyWin() {
 #endif
 
 void RenderWidgetHostViewAura::AddedToRootWindow() {
+  if (destroy_pending()) {
+    return;
+  }
   CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
 
   window_->GetHost()->AddObserver(this);
   UpdateScreenInfo();
+
+  base::WeakPtr<RenderWidgetHostViewAura> weak_this(
+      weak_ptr_factory_.GetWeakPtr());
 
   aura::client::CursorClient* cursor_client =
       aura::client::GetCursorClient(window_->GetRootWindow());
@@ -3143,12 +3590,22 @@ void RenderWidgetHostViewAura::AddedToRootWindow() {
   }
   if (HasFocus()) {
     ui::InputMethod* input_method = GetInputMethod();
-    if (input_method)
+    if (input_method) {
+      last_text_input_type_ = GetTextInputType();
       input_method->SetFocusedTextInputClient(this);
+      if (!weak_this) {
+        return;
+      }
+    }
   }
 
 #if BUILDFLAG(IS_WIN)
+  // `UpdateLegacyWin()` can spin a nested message loop on Windows, potentially
+  // destroying `this`.
   UpdateLegacyWin();
+  if (!weak_this) {
+    return;
+  }
 #endif
 
   delegated_frame_host_->AttachToCompositor(GetCompositor());
@@ -3168,19 +3625,28 @@ void RenderWidgetHostViewAura::RemovingFromRootWindow() {
   delegated_frame_host_->DetachFromCompositor();
 
 #if BUILDFLAG(IS_WIN)
-    // Update the legacy window's parent temporarily to the hidden window. It
-    // will eventually get reparented to the right root.
-    if (legacy_render_widget_host_HWND_)
-      legacy_render_widget_host_HWND_->UpdateParent(ui::GetHiddenWindow());
+  // Update the legacy window's parent temporarily to the hidden window. It
+  // will eventually get reparented to the right root. This can spin a nested
+  // event loop that can delete `this`, so do it last.
+  if (legacy_render_widget_host_HWND_) {
+    legacy_render_widget_host_HWND_->UpdateParent(ui::GetHiddenWindow());
+  }
 #endif
 }
 
 void RenderWidgetHostViewAura::DetachFromInputMethod(bool is_removed) {
   ui::InputMethod* input_method = GetInputMethod();
   if (input_method) {
+    last_text_input_type_ = ui::TEXT_INPUT_TYPE_NONE;
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     input_method->DetachTextInputClient(this);
+    if (!weak_this) {
+      return;
+    }
 #if BUILDFLAG(IS_CHROMEOS)
-    wm::RestoreWindowBoundsOnClientFocusLost(window_->GetToplevelWindow());
+    if (!window_->is_destroying()) {
+      wm::RestoreWindowBoundsOnClientFocusLost(window_->GetToplevelWindow());
+    }
 #endif  // BUILDFLAG(IS_CHROMEOS)
   }
 
@@ -3296,17 +3762,45 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
     bool did_update_state) {
   CHECK_EQ(text_input_manager_, text_input_manager);
 
-  if (!GetInputMethod())
+  if (!GetInputMethod()) {
     return;
+  }
 
-  if (did_update_state)
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+  base::WeakPtr<RenderWidgetHostViewBase> weak_updated_view =
+      updated_view ? updated_view->GetWeakPtr() : nullptr;
+
+  auto check_alive = [&]() -> bool {
+    if (!weak_this || !weak_updated_view || !text_input_manager_ ||
+        !text_input_manager_->IsRegistered(updated_view)) {
+      // `this` or `updated_view` may have been deleted inside the IME callout.
+      return false;
+    }
+    return true;
+  };
+
+  const bool is_active_view =
+      text_input_manager->GetActiveWidget() &&
+      text_input_manager->GetActiveWidget()->GetView() == updated_view;
+  const bool is_focused_view =
+      text_input_manager->IsViewFocused(updated_view);
+
+  const ui::TextInputType current_type = GetTextInputType();
+  if (did_update_state &&
+      (is_active_view || is_focused_view ||
+       current_type != last_text_input_type_)) {
+    last_text_input_type_ = current_type;
     GetInputMethod()->OnTextInputTypeChanged(this);
+    if (!check_alive()) {
+      return;
+    }
+  }
 
   const ui::mojom::TextInputState* state =
       text_input_manager_->GetTextInputState();
 
 #if BUILDFLAG(IS_CHROMEOS)
-  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE) {
+  if (is_active_view && state && state->type != ui::TEXT_INPUT_TYPE_NONE) {
     if (state->last_vk_visibility_request ==
         ui::mojom::VirtualKeyboardVisibilityRequest::SHOW) {
       GetInputMethod()->SetVirtualKeyboardVisibilityIfEnabled(true);
@@ -3314,16 +3808,28 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
                ui::mojom::VirtualKeyboardVisibilityRequest::HIDE) {
       GetInputMethod()->SetVirtualKeyboardVisibilityIfEnabled(false);
     }
+    if (!check_alive()) {
+      return;
+    }
+    // The IME callout may have re-entrantly updated or unregistered the
+    // active view's state, freeing the object `state` points to.
+    state = text_input_manager_->GetTextInputState();
   }
 #endif
 
   // Show the virtual keyboard if needed.
-  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE &&
+  if (is_active_view && state && state->type != ui::TEXT_INPUT_TYPE_NONE &&
       state->mode != ui::TEXT_INPUT_MODE_NONE) {
 #if !BUILDFLAG(IS_WIN)
     if (state->show_ime_if_needed &&
         GetInputMethod()->GetTextInputClient() == this) {
       GetInputMethod()->SetVirtualKeyboardVisibilityIfEnabled(true);
+      if (!check_alive()) {
+        return;
+      }
+      // The IME callout may have re-entrantly updated or unregistered the
+      // active view's state, freeing the object `state` points to.
+      state = text_input_manager_->GetTextInputState();
     }
 // TODO(crbug.com/40110609): Remove this once TSF fix for input pane policy
 // is serviced
@@ -3335,20 +3841,32 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
                                                            GetInputMethod());
       }
       virtual_keyboard_controller_win_->UpdateTextInputState(state);
+      if (!check_alive()) {
+        return;
+      }
+      // The IME callout may have re-entrantly updated or unregistered the
+      // active view's state, freeing the object `state` points to.
+      state = text_input_manager_->GetTextInputState();
     }
 #endif
   }
 
   // Ensure that selection bounds changes are sent to the IME.
-  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE) {
+  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE && is_active_view) {
     text_input_manager->NotifySelectionBoundsChanged(updated_view);
+    if (!check_alive()) {
+      return;
+    }
+    // The IME callout may have re-entrantly updated or unregistered the
+    // active view's state, freeing the object `state` points to.
+    state = text_input_manager_->GetTextInputState();
   }
 
   if (auto* render_widget_host = updated_view->host()) {
     // Monitor the composition information if there is a focused editable node.
     render_widget_host->RequestCompositionUpdates(
         false /* immediate_request */,
-        state &&
+        is_active_view && state &&
             (state->type != ui::TEXT_INPUT_TYPE_NONE) /* monitor_updates */);
   }
 }
@@ -3360,8 +3878,14 @@ void RenderWidgetHostViewAura::OnImeCancelComposition(
   // TextInputManager::GetActiveWidget() as RenderWidgetHostViewAura can call
   // this method to finish any ongoing composition in response to a mouse down
   // event.
-  if (GetInputMethod())
+  if (GetInputMethod()) {
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     GetInputMethod()->CancelComposition(this);
+    // `this` may have been deleted inside the IME callout.
+    if (!weak_this) {
+      return;
+    }
+  }
   has_composition_text_ = false;
 }
 
@@ -3395,8 +3919,14 @@ void RenderWidgetHostViewAura::OnTextSelectionChanged(
   // changed. e.g. When the rendered text is wider than the input field,
   // deleting the last character won't change the caret bounds but will change
   // the surrounding text.
-  if (GetInputMethod())
+  if (GetInputMethod()) {
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     GetInputMethod()->OnCaretBoundsChanged(this);
+    if (!weak_this) {
+      // `this` may have been deleted inside the IME callout.
+      return;
+    }
+  }
 
   if (ui::Clipboard::IsSupportedClipboardBuffer(
           ui::ClipboardBuffer::kSelection)) {
@@ -3462,6 +3992,13 @@ void RenderWidgetHostViewAura::DidNavigate() {
   }
   delegated_frame_host_->DidNavigate();
   is_first_navigation_ = false;
+}
+
+void RenderWidgetHostViewAura::CreateUnboundedSurface(
+    const gfx::Rect& bounds_in_screen,
+    base::WeakPtr<RenderWidgetHostViewBase> subframe_view) {
+  unbounded_surface_window_ = UnboundedSurfaceWindowAura::Create(
+      this, bounds_in_screen, std::move(subframe_view));
 }
 
 MouseWheelPhaseHandler* RenderWidgetHostViewAura::GetMouseWheelPhaseHandler() {
@@ -3532,6 +4069,10 @@ ui::Compositor* RenderWidgetHostViewAura::GetCompositor() {
     return nullptr;
 
   return window_->GetHost()->compositor();
+}
+
+bool RenderWidgetHostViewAura::ShouldUseDefaultDeadlineOnResize() const {
+  return use_default_deadline_on_resize_;
 }
 
 #if BUILDFLAG(IS_WIN)

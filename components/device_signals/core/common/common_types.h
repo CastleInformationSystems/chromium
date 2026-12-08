@@ -11,6 +11,7 @@
 
 #include "base/files/file_path.h"
 #include "base/values.h"
+#include "components/certificate_matching/certificate_principal_pattern.h"
 
 namespace device_signals {
 
@@ -18,6 +19,8 @@ namespace device_signals {
 // indicate a reason for not being able to find it.
 enum class PresenceValue { kUnspecified, kAccessDenied, kNotFound, kFound };
 
+// A Java counterpart will be generated for this enum.
+// GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.device_signals
 enum class SettingValue {
   UNKNOWN,
   DISABLED,
@@ -115,6 +118,18 @@ struct CrowdStrikeSignals {
   std::optional<base::Value> ToValue() const;
 
   bool operator==(const CrowdStrikeSignals& other) const;
+};
+
+struct GetCertificateOptions {
+  GetCertificateOptions();
+  GetCertificateOptions(const GetCertificateOptions&);
+  GetCertificateOptions& operator=(const GetCertificateOptions&);
+  bool operator==(const GetCertificateOptions&) const;
+  ~GetCertificateOptions();
+  certificate_matching::CertificatePrincipalPattern issuer_pattern;
+  certificate_matching::CertificatePrincipalPattern subject_pattern;
+  // A challenge value from the server to prevent replay attacks.
+  std::string challenge;
 };
 
 }  // namespace device_signals

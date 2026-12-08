@@ -12,6 +12,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/web_applications/externally_managed_app_manager.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
@@ -19,9 +20,8 @@
 #include "chrome/browser/web_applications/web_app_install_manager_observer.h"
 #include "components/webapps/common/web_app_id.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
-class Browser;
 class BrowserWindowInterface;
 class GlobalBrowserCollection;
 class GURL;
@@ -46,48 +46,60 @@ class WebAppInstallManager;
 
 // For InstallWebAppFromInfo see web_app_install_test_utils.h
 
+struct InstallWebAppOptions {
+  bool launch_or_reparent_page_to_app = false;
+};
+
 // Navigates to |app_url| and installs app without any installability checks.
 // Always selects to open app in its own window.
-webapps::AppId InstallWebAppFromPage(Browser* browser, const GURL& app_url);
+webapps::AppId InstallWebAppFromPage(BrowserWindowInterface* browser,
+                                     const GURL& app_url,
+                                     InstallWebAppOptions options = {});
 
 // Navigates to |app_url| and installs app without any installability checks.
 // Always selects to open app in its own window. Returns the browser for the
 // newly installed app. Use AppBrowserController::From(browser)->app_id() to get
 // the app id.
-Browser* InstallWebAppFromPageGetBrowser(Browser* browser, const GURL& app_url);
+BrowserWindowInterface* InstallWebAppFromPageGetBrowser(
+    BrowserWindowInterface* browser,
+    const GURL& app_url);
 
 // Same as InstallWebAppFromPage() but waits for the app browser window to
 // appear and closes it.
-webapps::AppId InstallWebAppFromPageAndCloseAppBrowser(Browser* browser,
-                                                       const GURL& app_url);
+webapps::AppId InstallWebAppInNewTabAndClose(BrowserWindowInterface* browser,
+                                             const GURL& app_url);
 
 // Navigates to |app_url|, verifies WebApp installability, and installs app.
-webapps::AppId InstallWebAppFromManifest(Browser* browser, const GURL& app_url);
+webapps::AppId InstallWebAppFromManifest(BrowserWindowInterface* browser,
+                                         const GURL& app_url);
 
 // Launches a new app window for |app| in |profile| with specified
-// |disposition|.
-Browser* LaunchWebAppBrowser(
+// |disposition|. This call waits until the launch command completes and load to
+// stop, while special-casing the /hung url which will never stop loading.
+BrowserWindowInterface* LaunchWebAppBrowser(
     Profile*,
     const webapps::AppId&,
-    WindowOpenDisposition disposition = WindowOpenDisposition::CURRENT_TAB);
+    ui::mojom::WindowOpenDisposition disposition =
+        ui::mojom::WindowOpenDisposition::kCurrentTab);
 
 // Launches the app, waits for the app url to load.
-Browser* LaunchWebAppBrowserAndWait(
+BrowserWindowInterface* LaunchWebAppBrowserAndWait(
     Profile*,
     const webapps::AppId&,
-    WindowOpenDisposition disposition = WindowOpenDisposition::CURRENT_TAB);
+    ui::mojom::WindowOpenDisposition disposition =
+        ui::mojom::WindowOpenDisposition::kCurrentTab);
 
 // Launches a new tab for |app| in |profile|.
-Browser* LaunchBrowserForWebAppInTab(
+BrowserWindowInterface* LaunchBrowserForWebAppInTab(
     Profile*,
     const webapps::AppId&,
-    WindowOpenDisposition disposition =
-        WindowOpenDisposition::NEW_FOREGROUND_TAB);
+    ui::mojom::WindowOpenDisposition disposition =
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab);
 
 // Launches the web app to the given URL.
-Browser* LaunchWebAppToURL(Profile* profile,
-                           const webapps::AppId& app_id,
-                           const GURL& url);
+BrowserWindowInterface* LaunchWebAppToURL(Profile* profile,
+                                          const webapps::AppId& app_id,
+                                          const GURL& url);
 
 // Return |ExternalInstallOptions| with OS shortcut creation disabled.
 ExternalInstallOptions CreateInstallOptions(
@@ -107,13 +119,13 @@ ExternallyManagedAppManager::InstallResult ExternallyManagedAppManagerInstall(
 // navigation to complete. To ensure the given url is fully loaded, wait for
 // that separately.
 void NavigateViaLinkClickToURLAndWait(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     const GURL& url,
     bool proceed_through_interstitial = false);
 
 // Performs a navigation and then checks that the toolbar visibility is as
 // expected.
-void NavigateAndCheckForToolbar(Browser* browser,
+void NavigateAndCheckForToolbar(BrowserWindowInterface* browser,
                                 const GURL& url,
                                 bool expected_visibility,
                                 bool proceed_through_interstitial = false);
@@ -125,15 +137,17 @@ enum AppMenuCommandState {
 };
 
 // For a non-app browser, determines if the command is enabled/disabled/absent.
-AppMenuCommandState GetAppMenuCommandState(int command_id, Browser* browser);
+AppMenuCommandState GetAppMenuCommandState(int command_id,
+                                           BrowserWindowInterface* browser);
 
-// Searches for a Browser window for a given |app_id|. browser->app_name() must
-// be defined.
-Browser* FindWebAppBrowser(Profile* profile, const webapps::AppId& app_id);
+// Searches for a Browser window for a given |app_id|.
+// BrowserInitState::From(browser)->create_params().app_name must be defined.
+BrowserWindowInterface* FindWebAppBrowser(Profile* profile,
+                                          const webapps::AppId& app_id);
 
 void CloseAndWait(BrowserWindowInterface* browser);
 
-bool IsBrowserOpen(const Browser* test_browser);
+bool IsBrowserOpen(const BrowserWindowInterface* test_browser);
 
 // Install a web policy app with |url|.
 // Returns a valid app ID of the installed app or nullopt.
@@ -147,9 +161,9 @@ class BrowserWaiter : public BrowserCollectionObserver {
   explicit BrowserWaiter(BrowserWindowInterface* filter = nullptr);
   ~BrowserWaiter() override;
 
-  Browser* AwaitAdded(
+  BrowserWindowInterface* AwaitAdded(
       const base::Location& location = base::Location::Current());
-  Browser* AwaitRemoved(
+  BrowserWindowInterface* AwaitRemoved(
       const base::Location& location = base::Location::Current());
 
   // BrowserCollectionObserver:
@@ -161,10 +175,12 @@ class BrowserWaiter : public BrowserCollectionObserver {
       nullptr;
 
   base::RunLoop added_run_loop_;
-  raw_ptr<Browser, AcrossTasksDanglingUntriaged> added_browser_ = nullptr;
+  raw_ptr<BrowserWindowInterface, AcrossTasksDanglingUntriaged> added_browser_ =
+      nullptr;
 
   base::RunLoop removed_run_loop_;
-  raw_ptr<Browser, AcrossTasksDanglingUntriaged> removed_browser_ = nullptr;
+  raw_ptr<BrowserWindowInterface, AcrossTasksDanglingUntriaged>
+      removed_browser_ = nullptr;
 
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       observation_{this};
@@ -191,7 +207,7 @@ base::FilePath CreateTestFileWithExtension(std::string_view extension);
 
 // Wait for an IPH bubble to show up inside the browser, and return true or
 // false based on whether the bubble showed up.
-bool WaitForIPHToShowIfAny(Browser* browser);
+bool WaitForIPHToShowIfAny(BrowserWindowInterface* browser);
 
 namespace test {
 

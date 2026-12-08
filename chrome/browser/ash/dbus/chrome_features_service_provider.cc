@@ -21,10 +21,7 @@
 #include "chrome/browser/ash/crostini/crostini_features.h"
 #include "chrome/browser/ash/crostini/crostini_pref_names.h"
 #include "chrome/browser/ash/dbus/service_util.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_features.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/common/chrome_features.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
@@ -125,13 +122,6 @@ void ChromeFeaturesServiceProvider::Start(
                      weak_ptr_factory_.GetWeakPtr()));
   exported_object->ExportMethod(
       chromeos::kChromeFeaturesServiceInterface,
-      chromeos::kChromeFeaturesServiceIsPluginVmEnabledMethod,
-      base::BindRepeating(&ChromeFeaturesServiceProvider::IsPluginVmEnabled,
-                          weak_ptr_factory_.GetWeakPtr()),
-      base::BindOnce(&ChromeFeaturesServiceProvider::OnExported,
-                     weak_ptr_factory_.GetWeakPtr()));
-  exported_object->ExportMethod(
-      chromeos::kChromeFeaturesServiceInterface,
       chromeos::kChromeFeaturesServiceIsCryptohomeDistributedModelEnabledMethod,
       base::BindRepeating(
           &ChromeFeaturesServiceProvider::IsCryptohomeDistributedModelEnabled,
@@ -201,7 +191,6 @@ void ChromeFeaturesServiceProvider::IsFeatureEnabled(
     dbus::MethodCall* method_call,
     dbus::ExportedObject::ResponseSender response_sender) {
   static const base::Feature constexpr* kFeatureLookup[] = {
-      &arc::kBootCompletedBroadcastFeature,
       &arc::kNativeBridgeToggleFeature,
       &features::kSessionManagerLongKillTimeout,
       &features::kSessionManagerLivenessCheck,
@@ -403,7 +392,7 @@ void ChromeFeaturesServiceProvider::IsCryptohomeDistributedModelEnabled(
     dbus::ExportedObject::ResponseSender response_sender) {
   SendResponse(
       method_call, std::move(response_sender),
-      base::FeatureList::IsEnabled(::features::kCryptohomeDistributedModel));
+      base::FeatureList::IsEnabled(ash::features::kCryptohomeDistributedModel));
 }
 
 void ChromeFeaturesServiceProvider::IsCryptohomeUserDataAuthEnabled(
@@ -411,7 +400,7 @@ void ChromeFeaturesServiceProvider::IsCryptohomeUserDataAuthEnabled(
     dbus::ExportedObject::ResponseSender response_sender) {
   SendResponse(
       method_call, std::move(response_sender),
-      base::FeatureList::IsEnabled(::features::kCryptohomeUserDataAuth));
+      base::FeatureList::IsEnabled(ash::features::kCryptohomeUserDataAuth));
 }
 
 void ChromeFeaturesServiceProvider::IsCryptohomeUserDataAuthKillswitchEnabled(
@@ -419,19 +408,7 @@ void ChromeFeaturesServiceProvider::IsCryptohomeUserDataAuthKillswitchEnabled(
     dbus::ExportedObject::ResponseSender response_sender) {
   SendResponse(method_call, std::move(response_sender),
                base::FeatureList::IsEnabled(
-                   ::features::kCryptohomeUserDataAuthKillswitch));
-}
-
-void ChromeFeaturesServiceProvider::IsPluginVmEnabled(
-    dbus::MethodCall* method_call,
-    dbus::ExportedObject::ResponseSender response_sender) {
-  Profile* profile = GetSenderProfile(method_call, &response_sender);
-  if (!profile)
-    return;
-
-  std::string reason;
-  bool answer = plugin_vm::PluginVmFeatures::Get()->IsAllowed(profile, &reason);
-  SendResponse(method_call, std::move(response_sender), answer, reason);
+                   ash::features::kCryptohomeUserDataAuthKillswitch));
 }
 
 void ChromeFeaturesServiceProvider::IsVmManagementCliAllowed(
@@ -465,11 +442,11 @@ void ChromeFeaturesServiceProvider::IsPeripheralDataAccessEnabled(
                peripheral_data_access_enabled);
 }
 
+// TODO(b/356234634): Remove method as the flag is removed to always returns true.
 void ChromeFeaturesServiceProvider::IsDnsProxyEnabled(
     dbus::MethodCall* method_call,
     dbus::ExportedObject::ResponseSender response_sender) {
-  SendResponse(method_call, std::move(response_sender),
-               !base::FeatureList::IsEnabled(features::kDisableDnsProxy));
+  SendResponse(method_call, std::move(response_sender), true);
 }
 
 void ChromeFeaturesServiceProvider::IsRootNsDnsProxyEnabled(

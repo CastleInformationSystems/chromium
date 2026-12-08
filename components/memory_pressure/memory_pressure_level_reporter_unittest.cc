@@ -27,27 +27,83 @@ TEST(MemoryPressureLevelReporterTest, PressureWindowDuration) {
   task_environment.AdvanceClock(base::Seconds(12));
   reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_NONE);
   histogram_tester.ExpectTimeBucketCount(
-      "Memory.PressureWindowDuration.ModerateToNone", base::Seconds(12), 1);
+      "Memory.PressureWindowDuration2.ModerateToNone", base::Seconds(12), 1);
 
   // Moderate -> Critical.
   reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_MODERATE);
   task_environment.AdvanceClock(base::Seconds(20));
   reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
   histogram_tester.ExpectTimeBucketCount(
-      "Memory.PressureWindowDuration.ModerateToCritical", base::Seconds(20), 1);
+      "Memory.PressureWindowDuration2.ModerateToCritical", base::Seconds(20),
+      1);
 
   // Critical -> None
   task_environment.AdvanceClock(base::Seconds(25));
   reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_NONE);
   histogram_tester.ExpectTimeBucketCount(
-      "Memory.PressureWindowDuration.CriticalToNone", base::Seconds(25), 1);
+      "Memory.PressureWindowDuration2.CriticalToNone", base::Seconds(25), 1);
 
   // Critical -> Moderate
   reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
   task_environment.AdvanceClock(base::Seconds(27));
   reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_MODERATE);
   histogram_tester.ExpectTimeBucketCount(
-      "Memory.PressureWindowDuration.CriticalToModerate", base::Seconds(27), 1);
+      "Memory.PressureWindowDuration2.CriticalToModerate", base::Seconds(27),
+      1);
+}
+
+TEST(MemoryPressureLevelReporterTest,
+     PressureWindowDurationWithPeriodicReporting) {
+  base::test::SingleThreadTaskEnvironment task_environment(
+      base::test::TaskEnvironment::MainThreadType::IO,
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+
+  MemoryPressureLevelReporter reporter(base::MEMORY_PRESSURE_LEVEL_NONE);
+  base::HistogramTester histogram_tester;
+
+  // Transition to MODERATE.
+  reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_MODERATE);
+
+  // Fast forward 12 minutes. The periodic reporting timer fires at 5 min and
+  // 10 min to flush Memory.PressureLevel2, but must not reset the episode
+  // clock.
+  task_environment.FastForwardBy(base::Minutes(12));
+
+  // Moderate -> Critical.
+  reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  // The full 12 minutes must be reported in its own interior bucket (not
+  // collapsed into an overflow bucket with multi-hour durations).
+  histogram_tester.ExpectTimeBucketCount(
+      "Memory.PressureWindowDuration2.ModerateToCritical", base::Minutes(12),
+      1);
+  histogram_tester.ExpectTimeBucketCount(
+      "Memory.PressureWindowDuration2.ModerateToCritical", base::Hours(2), 0);
+  histogram_tester.ExpectTotalCount(
+      "Memory.PressureWindowDuration2.ModerateToCritical", 1);
+
+  // Fast forward 2 hours in CRITICAL (periodic timer fires every 5 min).
+  task_environment.FastForwardBy(base::Hours(2));
+
+  // Critical -> None.
+  reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_NONE);
+  // The full 2 hours must be reported in its own interior bucket (distinct
+  // from the 12-hour overflow bucket).
+  histogram_tester.ExpectTimeBucketCount(
+      "Memory.PressureWindowDuration2.CriticalToNone", base::Hours(2), 1);
+  histogram_tester.ExpectTimeBucketCount(
+      "Memory.PressureWindowDuration2.CriticalToNone", base::Hours(12), 0);
+  histogram_tester.ExpectTotalCount(
+      "Memory.PressureWindowDuration2.CriticalToNone", 1);
+
+  // Verify time-in-state accumulation in Memory.PressureLevel2.
+  histogram_tester.ExpectBucketCount(
+      "Memory.PressureLevel2",
+      static_cast<int>(base::MEMORY_PRESSURE_LEVEL_MODERATE),
+      base::Minutes(12).InSeconds());
+  histogram_tester.ExpectBucketCount(
+      "Memory.PressureLevel2",
+      static_cast<int>(base::MEMORY_PRESSURE_LEVEL_CRITICAL),
+      base::Hours(2).InSeconds());
 }
 
 TEST(MemoryPressureLevelReporterTest, MemoryPressureHistogram) {
@@ -190,6 +246,102 @@ TEST(MemoryPressureLevelReporterTest, IntegerOverflowFixWithSaturatedCast) {
     EXPECT_GT(sample.count, 0)
         << "All counts should be positive after saturated cast fix";
   }
+}
+
+TEST(MemoryPressureLevelReporterTest, MemoryPressureHistogramDiskSpace) {
+  base::test::SingleThreadTaskEnvironment task_environment(
+      base::test::TaskEnvironment::MainThreadType::IO,
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+
+  std::unique_ptr<MemoryPressureLevelReporter> reporter =
+      std::make_unique<MemoryPressureLevelReporter>(
+          base::MEMORY_PRESSURE_LEVEL_NONE);
+  base::HistogramTester histogram_tester;
+
+  constexpr base::TimeDelta kDelay = base::Seconds(12);
+  const char* kHistogram = "Memory.PressureLevel2";
+
+  // NONE -> CRITICAL (simulated via disk pressure).
+  reporter->OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_CRITICAL,
+                                         /*new_disk_only_critical=*/true);
+
+  task_environment.AdvanceClock(kDelay);
+  reporter->OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_NONE);
+
+  // Should have reported 12s of bucket 3 (DISK_CRITICAL)
+  histogram_tester.ExpectBucketCount(kHistogram, 3, kDelay.InSeconds());
+  // Should NOT have reported anything to bucket 2 (OS_CRITICAL)
+  histogram_tester.ExpectBucketCount(
+      kHistogram, static_cast<int>(base::MEMORY_PRESSURE_LEVEL_CRITICAL), 0);
+}
+
+TEST(MemoryPressureLevelReporterTest, DiskSpacePressureBucket) {
+  base::test::SingleThreadTaskEnvironment task_environment(
+      base::test::TaskEnvironment::MainThreadType::IO,
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  MemoryPressureLevelReporter reporter(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  base::HistogramTester histogram_tester;
+
+  // Critical pressure is caused solely by disk pressure.
+  reporter.SetDiskOnlyCritical(true);
+  task_environment.AdvanceClock(base::Seconds(10));
+  reporter.SetDiskOnlyCritical(false);
+
+  // Time should be attributed to the disk bucket (3), not critical (2).
+  histogram_tester.ExpectBucketCount(
+      "Memory.PressureLevel2",
+      static_cast<int>(MemoryPressureHistogramBuckets::kDisk), 10);
+  histogram_tester.ExpectBucketCount(
+      "Memory.PressureLevel2",
+      static_cast<int>(MemoryPressureHistogramBuckets::kCritical), 0);
+}
+
+TEST(MemoryPressureLevelReporterTest,
+     DiskPressureDoesNotMaskOSCriticalPressure) {
+  base::test::SingleThreadTaskEnvironment task_environment(
+      base::test::TaskEnvironment::MainThreadType::IO,
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+
+  MemoryPressureLevelReporter reporter(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  base::HistogramTester histogram_tester;
+
+  // Disk-only critical pressure for 10s — should go to disk bucket.
+  reporter.SetDiskOnlyCritical(true);
+  task_environment.AdvanceClock(base::Seconds(10));
+
+  // A memory voter also becomes CRITICAL, so critical pressure is no longer
+  // disk-only. The reporter should flush the 10s of disk-only time to bucket 3.
+  reporter.SetDiskOnlyCritical(false);
+  task_environment.AdvanceClock(base::Seconds(25));
+
+  // Flush the remaining 25s by transitioning to NONE.
+  reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_NONE);
+
+  // 10s should be in disk bucket (3), 25s should be in critical bucket (2).
+  histogram_tester.ExpectBucketCount(
+      "Memory.PressureLevel2",
+      static_cast<int>(MemoryPressureHistogramBuckets::kDisk), 10);
+  histogram_tester.ExpectBucketCount(
+      "Memory.PressureLevel2",
+      static_cast<int>(MemoryPressureHistogramBuckets::kCritical), 25);
+}
+
+TEST(MemoryPressureLevelReporterTest, Customization) {
+  base::test::SingleThreadTaskEnvironment task_environment(
+      base::test::TaskEnvironment::MainThreadType::IO,
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  // Instantiate with both histogram and transition prefix disabled.
+  MemoryPressureLevelReporter reporter(base::MEMORY_PRESSURE_LEVEL_MODERATE,
+                                       std::nullopt, std::nullopt);
+  base::HistogramTester histogram_tester;
+  // Transition to CRITICAL.
+  task_environment.AdvanceClock(base::Seconds(10));
+  reporter.OnMemoryPressureLevelChanged(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  // Verify no level histogram was reported.
+  histogram_tester.ExpectTotalCount("Memory.PressureLevel2", 0);
+  // Verify no transition was reported.
+  histogram_tester.ExpectTotalCount(
+      "Memory.PressureWindowDuration2.ModerateToCritical", 0);
 }
 
 }  // namespace memory_pressure

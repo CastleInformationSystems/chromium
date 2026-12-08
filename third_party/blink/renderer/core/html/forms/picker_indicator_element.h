@@ -64,10 +64,14 @@ class PickerIndicatorElement final : public HTMLDivElement,
   bool HasOpenedPopup() const;
   bool IsPickerVisible() const;
   bool WillRespondToMouseClickEvents() override;
+  FocusableState SupportsFocus(UpdateBehavior) const override;
   void RemovePickerIndicatorOwner() { picker_indicator_owner_ = nullptr; }
   AXObject* PopupRootAXObject() const;
 
   // DateTimeChooserClient implementation.
+  bool HasOwnerElement() const override {
+    return picker_indicator_owner_ != nullptr;
+  }
   Element& OwnerElement() const override;
   void DidChooseValue(const String&) override;
   void DidChooseValue(double) override;

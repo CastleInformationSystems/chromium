@@ -14,9 +14,9 @@
 #include "ash/wm/window_properties.h"
 #include "ash/wm/window_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/run_until.h"
 #include "ui/aura/client/capture_client.h"
 #include "ui/aura/client/focus_client.h"
 #include "ui/aura/test/test_windows.h"
@@ -31,6 +31,7 @@
 #include "ui/display/screen.h"
 #include "ui/events/event_handler.h"
 #include "ui/events/test/event_generator.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/test/test_widget_builder.h"
 #include "ui/views/widget/widget.h"
@@ -496,7 +497,7 @@ TEST_F(ExtendedDesktopTest, CaptureEventLocationHighDPI) {
 }
 
 TEST_F(ExtendedDesktopTest, CaptureEventLocationHighDPI_2) {
-  UpdateDisplay("1000x600,600x400*2");
+  UpdateDisplay("1000x600,800x400*2");
   aura::Window::Windows root_windows = Shell::GetAllRootWindows();
 
   aura::test::EventCountDelegate r1_d1;
@@ -623,7 +624,8 @@ TEST_F(ExtendedDesktopTest, MoveWindowWithTransient) {
   aura::Window::Windows root_windows = Shell::GetAllRootWindows();
   // Create and activate a normal window |w1|.
   aura::Window* w1 =
-      CreateTestWindowInShell({.bounds = {10, 10, 100, 100}, .window_id = 0});
+      CreateTestWindowInShell({.bounds = {10, 10, 100, 100}, .window_id = 0})
+          .release();
   wm::ActivateWindow(w1);
   // |w1_t1| is a transient child window of |w1|.
   std::unique_ptr<aura::Window> w1_t1 =
@@ -683,7 +685,8 @@ TEST_F(ExtendedDesktopTest, PostMoveParentTransientChild) {
   aura::Window::Windows root_windows = Shell::GetAllRootWindows();
   // Create and activate a normal window.
   aura::Window* window =
-      CreateTestWindowInShell({.bounds = {10, 10, 100, 100}, .window_id = 0});
+      CreateTestWindowInShell({.bounds = {10, 10, 100, 100}, .window_id = 0})
+          .release();
   wm::ActivateWindow(window);
   // Create a transient child window of |window| without parenting to |window|
   // yet.
@@ -792,9 +795,7 @@ TEST_F(ExtendedDesktopTest, OpenSystemTray) {
   // Closes the tray and again makes sure that adding/removing displays doesn't
   // break anything.
   event_generator->ClickLeftButton();
-  base::RunLoop().RunUntilIdle();
-
-  EXPECT_FALSE(IsBubbleShown());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsBubbleShown(); }));
 
   UpdateDisplay("500x600");
   EXPECT_FALSE(IsBubbleShown());
@@ -803,11 +804,11 @@ TEST_F(ExtendedDesktopTest, OpenSystemTray) {
 }
 
 TEST_F(ExtendedDesktopTest, StayInSameRootWindow) {
-  UpdateDisplay("200x100,300x200");
+  UpdateDisplay("320x200,400x300");
   aura::Window::Windows root_windows = Shell::GetAllRootWindows();
   views::Widget* w1 = CreateTestWidget(gfx::Rect(10, 10, 50, 50));
   EXPECT_EQ(root_windows[0], w1->GetNativeView()->GetRootWindow());
-  w1->SetBounds(gfx::Rect(250, 10, 50, 50));
+  w1->SetBounds({350, 10, 50, 50});
   EXPECT_EQ(root_windows[1], w1->GetNativeView()->GetRootWindow());
 
   // The widget stays in the same root if kLockedToRootKey is set to true.
@@ -831,7 +832,7 @@ TEST_F(ExtendedDesktopTest, StayInSameRootWindow) {
                                     .bounds = {100, 100},
                                     .window_id = 100})
           .release();
-  window->SetBoundsInScreen(gfx::Rect(250, 10, 50, 50), GetSecondaryDisplay());
+  window->SetBoundsInScreen({350, 10, 50, 50}, GetSecondaryDisplay());
   EXPECT_EQ(root_windows[0], window->GetRootWindow());
 
   aura::Window* status_container =
@@ -841,12 +842,12 @@ TEST_F(ExtendedDesktopTest, StayInSameRootWindow) {
       aura::test::CreateTestWindow(
           {.parent = status_container, .bounds = {100, 100}, .window_id = 100})
           .release();
-  window->SetBoundsInScreen(gfx::Rect(250, 10, 50, 50), GetSecondaryDisplay());
+  window->SetBoundsInScreen({350, 10, 50, 50}, GetSecondaryDisplay());
   EXPECT_EQ(root_windows[0], window->GetRootWindow());
 }
 
 TEST_F(ExtendedDesktopTest, KeyEventsOnLockScreen) {
-  UpdateDisplay("200x100,300x200");
+  UpdateDisplay("320x200,400x300");
   aura::Window::Windows root_windows = Shell::GetAllRootWindows();
 
   // Create normal windows on both displays.
@@ -862,6 +863,7 @@ TEST_F(ExtendedDesktopTest, KeyEventsOnLockScreen) {
   views::Widget* lock_widget =
       CreateTestWidget(display::Screen::Get()->GetPrimaryDisplay().bounds());
   views::Textfield* textfield = new views::Textfield;
+  textfield->GetViewAccessibility().SetName(u"Textfield");
   lock_widget->client_view()->AddChildViewRaw(textfield);
 
   Shell::GetContainer(Shell::GetPrimaryRootWindow(),
@@ -888,7 +890,7 @@ TEST_F(ExtendedDesktopTest, KeyEventsOnLockScreen) {
   EXPECT_EQ("ab", base::UTF16ToASCII(textfield->GetText()));
 
   // Deleting 2nd display. The lock window still should get the events.
-  UpdateDisplay("200x100");
+  UpdateDisplay("320x200");
   event_generator->set_current_target(root_windows[0]);
   event_generator->PressAndReleaseKey(ui::VKEY_C);
   EXPECT_EQ(lock_widget->GetNativeView(), focus_client->GetFocusedWindow());
@@ -896,7 +898,7 @@ TEST_F(ExtendedDesktopTest, KeyEventsOnLockScreen) {
 
   // Creating 2nd display again, and lock window still should get events
   // on both root windows.
-  UpdateDisplay("200x100,300x200");
+  UpdateDisplay("320x200,400x300");
   root_windows = Shell::GetAllRootWindows();
   event_generator->set_current_target(root_windows[0]);
   event_generator->PressAndReleaseKey(ui::VKEY_D);

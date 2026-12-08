@@ -14,6 +14,7 @@ import math
 import struct
 import unittest
 
+from absl.testing import parameterized
 from google.protobuf import descriptor_pool
 from google.protobuf import json_format
 from google.protobuf.internal import more_messages_pb2
@@ -29,11 +30,12 @@ from google.protobuf import wrappers_pb2
 from google.protobuf import any_test_pb2
 from google.protobuf import unittest_mset_pb2
 from google.protobuf import unittest_pb2
+from google.protobuf.json import json_enumval_custom_string_pb2
 from google.protobuf.util import json_format_pb2
 from google.protobuf.util import json_format_proto3_pb2
 
 
-class JsonFormatBase(unittest.TestCase):
+class JsonFormatBase(parameterized.TestCase):
 
   def FillAllFields(self, message):
     message.int32_value = 20
@@ -1005,17 +1007,6 @@ class JsonFormatTest(JsonFormatBase):
 
   def testFloatPrecision(self):
     message = json_format_proto3_pb2.TestMessage()
-    message.float_value = 1.123456789
-    # Set to 8 valid digits.
-    text = '{\n  "floatValue": 1.1234568\n}'
-    self.assertEqual(
-        json_format.MessageToJson(message, float_precision=8), text
-    )
-    # Set to 7 valid digits.
-    text = '{\n  "floatValue": 1.123457\n}'
-    self.assertEqual(
-        json_format.MessageToJson(message, float_precision=7), text
-    )
 
     # Default float_precision will automatic print shortest float.
     message.float_value = 1.1000000011
@@ -1253,7 +1244,7 @@ class JsonFormatTest(JsonFormatBase):
     )
     self.CheckError(
         '{"int32Value": "foo"}',
-        'Failed to parse int32Value field: invalid literal for int\(\) with'
+        'Failed to parse int32Value field: invalid literal for int\\(\\) with'
         " base 10: 'foo'.",
     )
     self.CheckError(
@@ -1412,7 +1403,7 @@ class JsonFormatTest(JsonFormatBase):
     text = '{"value": "0000-01-01T00:00:00Z"}'
     self.assertRaisesRegex(
         json_format.ParseError,
-        'Failed to parse value field: year (0 )?is out of range.',
+        'Failed to parse value field: year ',
         json_format.Parse,
         text,
         message,
@@ -1771,6 +1762,128 @@ class JsonFormatTest(JsonFormatBase):
         '{"payload": {}, "child": {"child":{}}}', message, max_recursion_depth=3
     )
 
+  def testStructRecursionDepthEnforcement(self):
+    """Test that nested Struct messages respect max_recursion_depth limit."""
+    message = struct_pb2.Struct()
+    # With max_recursion_depth=5, we can nest up to depth 5.
+    # {"a": {"b": {"c": {}}}} will reach depth 6 when trying to parse "c" value.
+    # This is treated as 6 in our depth enforcement rather than depth 3 because
+    # it is Struct-Value-Struct-Value-Struct-Value.
+    nested_dict = {'a': {'b': {'c': {}}}}
+    self.assertRaisesRegex(
+        json_format.ParseError,
+        'Message too deep. Max recursion depth is 5',
+        json_format.ParseDict,
+        nested_dict,
+        message,
+        max_recursion_depth=5,
+    )
+
+    # This should pass as it reaches depth 5.
+    shallow_dict = {'a': {'b': {}}}
+    json_format.ParseDict(shallow_dict, message, max_recursion_depth=5)
+
+  def testAnyRecursionDepthEnforcement(self):
+    """Test that nested Any messages respect max_recursion_depth limit."""
+    # Test that deeply nested Any messages raise ParseError instead of
+    # bypassing the recursion limit. This prevents DoS via nested Any.
+    message = any_pb2.Any()
+
+    # Create nested Any structure that should exceed depth limit
+    # With max_recursion_depth=5, we can nest 4 Any messages
+    # (depth 1 = outer Any, depth 2-4 = nested Anys, depth 5 = final value)
+    nested_any = {
+        '@type': 'type.googleapis.com/google.protobuf.Any',
+        'value': {
+            '@type': 'type.googleapis.com/google.protobuf.Any',
+            'value': {
+                '@type': 'type.googleapis.com/google.protobuf.Any',
+                'value': {
+                    '@type': 'type.googleapis.com/google.protobuf.Any',
+                    'value': {
+                        '@type': 'type.googleapis.com/google.protobuf.Any',
+                        'value': {},
+                    },
+                },
+            },
+        },
+    }
+
+    # Should raise ParseError due to exceeding max depth, not RecursionError
+    self.assertRaisesRegex(
+        json_format.ParseError,
+        'Message too deep. Max recursion depth is 5',
+        json_format.ParseDict,
+        nested_any,
+        message,
+        max_recursion_depth=5,
+    )
+
+    # Verify that Any messages within the limit can be parsed successfully
+    # With max_recursion_depth=5, we can nest up to 4 Any messages
+    shallow_any = {
+        '@type': 'type.googleapis.com/google.protobuf.Any',
+        'value': {
+            '@type': 'type.googleapis.com/google.protobuf.Any',
+            'value': {
+                '@type': 'type.googleapis.com/google.protobuf.Any',
+                'value': {
+                    '@type': 'type.googleapis.com/google.protobuf.Any',
+                    'value': {},
+                },
+            },
+        },
+    }
+    json_format.ParseDict(shallow_any, message, max_recursion_depth=5)
+
+  def testAnyRecursionDepthBoundary(self):
+    """Test recursion depth boundary behavior (exclusive upper limit)."""
+    message = any_pb2.Any()
+
+    # Create nested Any at depth exactly 4 (should succeed with max_recursion_depth=5)
+    depth_4_any = {
+        '@type': 'type.googleapis.com/google.protobuf.Any',
+        'value': {
+            '@type': 'type.googleapis.com/google.protobuf.Any',
+            'value': {
+                '@type': 'type.googleapis.com/google.protobuf.Any',
+                'value': {
+                    '@type': 'type.googleapis.com/google.protobuf.Any',
+                    'value': {},
+                },
+            },
+        },
+    }
+    # This should succeed: depth 4 < max_recursion_depth 5
+    json_format.ParseDict(depth_4_any, message, max_recursion_depth=5)
+
+    # Create nested Any at depth exactly 5 (should fail with max_recursion_depth=5)
+    depth_5_any = {
+        '@type': 'type.googleapis.com/google.protobuf.Any',
+        'value': {
+            '@type': 'type.googleapis.com/google.protobuf.Any',
+            'value': {
+                '@type': 'type.googleapis.com/google.protobuf.Any',
+                'value': {
+                    '@type': 'type.googleapis.com/google.protobuf.Any',
+                    'value': {
+                        '@type': 'type.googleapis.com/google.protobuf.Any',
+                        'value': {},
+                    },
+                },
+            },
+        },
+    }
+    # This should fail: depth 5 == max_recursion_depth 5 (exclusive limit)
+    self.assertRaisesRegex(
+        json_format.ParseError,
+        'Message too deep. Max recursion depth is 5',
+        json_format.ParseDict,
+        depth_5_any,
+        message,
+        max_recursion_depth=5,
+    )
+
   def testJsonNameConflictSerilize(self):
     message = more_messages_pb2.ConflictJsonName(value=2)
     self.assertEqual(
@@ -1814,6 +1927,193 @@ class JsonFormatTest(JsonFormatBase):
     text = ('{"a":' * num_recursions) + '""' + ('}' * num_recursions)
     with self.assertRaises(json_format.ParseError):
       json_format.Parse(text, json_format_proto3_pb2.TestMessage())
+
+  @parameterized.named_parameters(
+      (
+          'Default',
+          json_enumval_custom_string_pb2.Armor.ARMOR_GORGET,
+          'ARMOR_GORGET',
+      ),
+      (
+          'CustomString',
+          json_enumval_custom_string_pb2.Armor.ARMOR_GREAT_HELM,
+          'gr8 helm',
+      ),
+      (
+          'QuoteInMiddle',
+          json_enumval_custom_string_pb2.Armor.ARMOR_GAUNTLET,
+          'a"b',
+      ),
+      (
+          'DoubleQuote',
+          json_enumval_custom_string_pb2.Armor.ARMOR_PLATE,
+          '"plate"',
+      ),
+      ('EmptyString', json_enumval_custom_string_pb2.Armor.ARMOR_COIF, ''),
+      (
+          'Escaping',
+          json_enumval_custom_string_pb2.Armor.ARMOR_PAULDRON,
+          'p\taul\ndron',
+      ),
+  )
+  def testEnumValue(self, enum_value, expected_string):
+    msg = json_enumval_custom_string_pb2.Knight(armor=enum_value)
+    self.assertEqual(msg.armor, enum_value)
+
+    json_output = json_format.MessageToJson(msg)
+    self.assertEqual(
+        json.loads(json_output),
+        {'armor': expected_string},
+    )
+
+    # Roundtrip to make sure we can parse it back.
+    msg2 = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse(json_output, msg2)
+    self.assertEqual(msg2.armor, enum_value)
+
+  def testEnumValueIntOverride(self):
+    msg = json_enumval_custom_string_pb2.Knight(
+        armor=json_enumval_custom_string_pb2.Armor.ARMOR_GREAT_HELM
+    )
+
+    # Int overrides always win.
+    self.assertEqual(
+        json.loads(json_format.MessageToJson(msg, use_integers_for_enums=True)),
+        {'armor': 1},
+    )
+
+  def testAliasedEnumValuesSerializeToSharedCustomString(self):
+    for enum_val in (
+        json_enumval_custom_string_pb2.Armor.ARMOR_SABATON,
+        json_enumval_custom_string_pb2.Armor.ARMOR_SOLLERET,
+    ):
+      msg = json_enumval_custom_string_pb2.Knight(armor=enum_val)
+      json_output = json_format.MessageToJson(msg)
+      self.assertEqual(json.loads(json_output), {'armor': 'sabaton'})
+
+  def testNumericCustomStringOptionSerializesAsString(self):
+    msg = json_enumval_custom_string_pb2.Knight(
+        armor=json_enumval_custom_string_pb2.Armor.ARMOR_HACHI_MAI_DO
+    )
+    json_output = json_format.MessageToJson(msg)
+    self.assertEqual(json.loads(json_output), {'armor': '8'})
+
+  def testParseRawEnumNameWithCustomOptionOk(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse('{"armor": "ARMOR_GREAT_HELM"}', msg)
+    self.assertEqual(
+        msg.armor, json_enumval_custom_string_pb2.Armor.ARMOR_GREAT_HELM
+    )
+
+  def testParseAliasedCustomStringOk(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse('{"armor": "sabaton"}', msg)
+    self.assertEqual(
+        msg.armor, json_enumval_custom_string_pb2.Armor.ARMOR_SABATON
+    )
+
+  def testParseAliasedRawEnumNameOk(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse('{"armor": "ARMOR_SOLLERET"}', msg)
+    self.assertEqual(
+        msg.armor, json_enumval_custom_string_pb2.Armor.ARMOR_SOLLERET
+    )
+
+  def testParseNumericCustomStringOptionOk(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse('{"armor": "8"}', msg)
+    self.assertEqual(
+        msg.armor, json_enumval_custom_string_pb2.Armor.ARMOR_HACHI_MAI_DO
+    )
+
+  def testParseIntegerInputForEnumWithNumericCustomOptionOk(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse('{"armor": 8}', msg)
+    self.assertEqual(
+        msg.armor, json_enumval_custom_string_pb2.Armor.ARMOR_HACHI_MAI_DO
+    )
+
+  def testParseCustomStringSingleElementArrayFails(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    with self.assertRaises(json_format.ParseError):
+      json_format.Parse('{"armor": ["gr8 helm"]}', msg)
+
+  def testParseBooleanInputForEnum(self):
+    # In Python, bool is a subclass of int (int(True) == 1). We document that
+    # JSON boolean literals like 'true' are accepted for enum fields and coerced
+    # to integer enum values.
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse('{"armor": true}', msg)
+    self.assertEqual(
+        msg.armor, json_enumval_custom_string_pb2.Armor.ARMOR_GREAT_HELM
+    )
+
+  def testParseCustomStringCaseMismatchFails(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    with self.assertRaises(json_format.ParseError):
+      json_format.Parse('{"armor": "GR8 HELM"}', msg)
+
+  def testParseUnknownEnumStringFails(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    with self.assertRaises(json_format.ParseError):
+      json_format.Parse('{"armor": "UNKNOWN_ARMOR"}', msg)
+
+  def testParseUnknownEnumStringWithIgnoreUnknownFieldsOk(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse(
+        '{"armor": "UNKNOWN_ARMOR"}', msg, ignore_unknown_fields=True
+    )
+    self.assertEqual(
+        msg.armor, json_enumval_custom_string_pb2.Armor.ARMOR_UNKNOWN
+    )
+
+  def testParseMapFieldWithCustomEnumNameOk(self):
+    msg = json_enumval_custom_string_pb2.Knight()
+    json_format.Parse(
+        '{"armor_map": {"helmet": "gr8 helm", "boots": "sabaton", "chest": 8}}',
+        msg,
+    )
+    self.assertEqual(
+        msg.armor_map['helmet'],
+        json_enumval_custom_string_pb2.Armor.ARMOR_GREAT_HELM,
+    )
+    self.assertEqual(
+        msg.armor_map['boots'],
+        json_enumval_custom_string_pb2.Armor.ARMOR_SABATON,
+    )
+    self.assertEqual(
+        msg.armor_map['chest'],
+        json_enumval_custom_string_pb2.Armor.ARMOR_HACHI_MAI_DO,
+    )
+
+  def testGetCustomJsonEnumNames(self):
+    enum_type = json_enumval_custom_string_pb2.Armor.DESCRIPTOR
+    cache = {}
+    names = json_format._GetCustomJsonEnumNames(enum_type, cache)
+    self.assertIn('gr8 helm', names)
+    self.assertEqual(names['gr8 helm'].name, 'ARMOR_GREAT_HELM')
+    self.assertEqual(names['gr8 helm'].number, 1)
+    self.assertIn('sabaton', names)
+    self.assertEqual(names['sabaton'].number, 7)
+    self.assertIn(names['sabaton'].name, ('ARMOR_SABATON', 'ARMOR_SOLLERET'))
+    self.assertIn('8', names)
+    self.assertEqual(names['8'].name, 'ARMOR_HACHI_MAI_DO')
+    self.assertEqual(names['8'].number, 8)
+    self.assertNotIn('ARMOR_GORGET', names)
+
+    # Verify cache is populated and subsequent calls return the cached dict.
+    self.assertIn(enum_type, cache)
+    self.assertIs(cache[enum_type], names)
+    cached_names = json_format._GetCustomJsonEnumNames(enum_type, cache)
+    self.assertIs(cached_names, names)
+
+  def testGetCustomJsonEnumNamesNoCustomOptions(self):
+    enum_type = unittest_pb2.ForeignEnum.DESCRIPTOR
+    cache = {}
+    names = json_format._GetCustomJsonEnumNames(enum_type, cache)
+    self.assertEqual(names, {})
+    self.assertIn(enum_type, cache)
+    self.assertEqual(cache[enum_type], {})
 
 
 if __name__ == '__main__':

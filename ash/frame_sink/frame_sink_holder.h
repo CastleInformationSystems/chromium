@@ -11,7 +11,7 @@
 
 #include "ash/ash_export.h"
 #include "ash/frame_sink/frame_sink_host.h"
-#include "ash/frame_sink/ui_resource_manager.h"
+#include "base/containers/flat_set.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
@@ -23,7 +23,12 @@
 
 namespace cc {
 class LayerTreeFrameSink;
+class ResourcePool;
 }  // namespace cc
+
+namespace viz {
+class ClientResourceProvider;
+}  // namespace viz
 
 namespace ash {
 
@@ -47,10 +52,9 @@ class ASH_EXPORT FrameSinkHolder final : public cc::LayerTreeFrameSinkClient,
   using GetCompositorFrameCallback =
       base::RepeatingCallback<std::unique_ptr<viz::CompositorFrame>(
           const viz::BeginFrameAck& begin_frame_ack,
-          UiResourceManager& resource_manager,
-          bool auto_update,
-          const gfx::Size& last_submitted_frame_size,
-          float last_submitted_frame_dsf)>;
+          viz::ClientResourceProvider& resource_provider,
+          cc::ResourcePool& resource_pool,
+          bool auto_update)>;
 
   // Refer to declaration of `FrameSinkHost::OnFirstFrameRequested` for a
   // detailed comment.
@@ -71,6 +75,8 @@ class ASH_EXPORT FrameSinkHolder final : public cc::LayerTreeFrameSinkClient,
 
   ~FrameSinkHolder() override;
 
+  cc::LayerTreeFrameSink* layer_tree_frame_sink_for_test();
+
   // Delete `frame_sink_holder` after having reclaimed all exported resources.
   // Returns true if the holder will be deleted immediately.
   // TODO(reveman): Find a better way to handle deletion of in-flight resources.
@@ -87,12 +93,17 @@ class ASH_EXPORT FrameSinkHolder final : public cc::LayerTreeFrameSinkClient,
     return weak_ptr_factory_.GetWeakPtr();
   }
 
+  const gfx::Size& last_frame_size_in_pixels() const {
+    return last_frame_size_in_pixels_;
+  }
+  float last_frame_device_scale_factor() const {
+    return last_frame_device_scale_factor_;
+  }
+
   // When auto-update mode is on, we keep on submitting frames asynchronously to
   // display compositor without a request to submit a frame via
   // `SubmitCompositorFrame()`.
   void SetAutoUpdateMode(bool mode);
-
-  UiResourceManager& resource_manager() { return resources_manager_; }
 
   // Submits a single compositor frame to display compositor. Auto-submit
   // mode must be off to use this method. If synchronous_draw is true, we try to
@@ -162,7 +173,7 @@ class ASH_EXPORT FrameSinkHolder final : public cc::LayerTreeFrameSinkClient,
     return !on_first_frame_requested_callback_;
   }
 
-  // The layer tree frame sink created from `host_window_.
+  // The layer tree frame sink created from `host_window_`.
   std::unique_ptr<cc::LayerTreeFrameSink> frame_sink_;
 
   // The currently observed `BeginFrameSource` which will notify us with
@@ -183,10 +194,11 @@ class ASH_EXPORT FrameSinkHolder final : public cc::LayerTreeFrameSinkClient,
   gfx::Size last_frame_size_in_pixels_;
   float last_frame_device_scale_factor_ = 1.0f;
 
-  // Keeps track of resources that are currently available to be reused in a
-  // compositor frame and the resources that are in-use by the display
-  // compositor.
-  UiResourceManager resources_manager_;
+  std::unique_ptr<viz::ClientResourceProvider> client_resource_provider_;
+  std::unique_ptr<cc::ResourcePool> resource_pool_;
+
+  // Tracks the resources currently exported to the display compositor.
+  base::flat_set<viz::ResourceId> exported_resources_;
 
   // Generates a frame token for the next compositor frame we create.
   viz::FrameTokenGenerator compositor_frame_token_generator_;

@@ -4,7 +4,9 @@
 
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 
+#import "base/check_deref.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/browser_layout_state.h"
 #import "ios/chrome/browser/shared/model/browser/browser_observer.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/test/fake_web_state_list_delegate.h"
@@ -18,11 +20,11 @@ TestBrowser::TestBrowser(
     std::unique_ptr<WebStateListDelegate> web_state_list_delegate,
     Type type)
     : type_(type),
-      profile_(profile),
+      profile_(CHECK_DEREF(profile)),
       scene_state_(scene_state),
       web_state_list_delegate_(std::move(web_state_list_delegate)),
-      command_dispatcher_([[CommandDispatcher alloc] init]) {
-  DCHECK(profile_);
+      command_dispatcher_([[CommandDispatcher alloc] init]),
+      browser_layout_state_([[BrowserLayoutState alloc] init]) {
   DCHECK(web_state_list_delegate_);
   web_state_list_ =
       std::make_unique<WebStateList>(web_state_list_delegate_.get());
@@ -67,7 +69,7 @@ Browser::Type TestBrowser::type() const {
 }
 
 ProfileIOS* TestBrowser::GetProfile() {
-  return profile_;
+  return &profile_.get();
 }
 
 WebStateList* TestBrowser::GetWebStateList() {
@@ -80,6 +82,10 @@ CommandDispatcher* TestBrowser::GetCommandDispatcher() {
 
 SceneState* TestBrowser::GetSceneState() {
   return scene_state_;
+}
+
+BrowserLayoutState* TestBrowser::GetBrowserLayoutState() {
+  return browser_layout_state_;
 }
 
 void TestBrowser::AddObserver(BrowserObserver* observer) {
@@ -103,13 +109,13 @@ Browser* TestBrowser::GetActiveBrowser() {
 }
 
 Browser* TestBrowser::GetInactiveBrowser() {
-  return nullptr;
+  return inactive_browser_.get();
 }
 
 Browser* TestBrowser::CreateInactiveBrowser() {
   CHECK_EQ(type_, Type::kRegular);
   inactive_browser_ = std::make_unique<TestBrowser>(
-      profile_, scene_state_, std::make_unique<FakeWebStateListDelegate>(),
+      GetProfile(), scene_state_, std::make_unique<FakeWebStateListDelegate>(),
       Type::kInactive);
   SnapshotBrowserAgent::CreateForBrowser(inactive_browser_.get());
   SnapshotBrowserAgent::FromBrowser(inactive_browser_.get())

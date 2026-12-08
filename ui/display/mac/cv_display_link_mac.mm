@@ -7,17 +7,22 @@
 #import <QuartzCore/CVDisplayLink.h>
 #include <stdint.h>
 
-#include <set>
+#include <string>
+#include <string_view>
 
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/strcat.h"
 #include "base/synchronization/lock.h"
 #include "base/task/bind_post_task.h"
 #include "base/trace_event/trace_event.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "ui/display/mac/screen_utils_mac.h"
 
 namespace base::apple {
@@ -49,6 +54,10 @@ struct DisplayLinkGlobals {
   // https://crbug.com/1427235#c2
   base::Lock lock;
 
+  // Indicate whether the display creation has been logged within the
+  // 'Viz.ExternalBeginFrameSourceMac.DisplayLink.Create2 histogram.
+  absl::flat_hash_set<CGDirectDisplayID> recorded_displays;
+
   static DisplayLinkGlobals& Get() {
     static base::NoDestructor<DisplayLinkGlobals> instance;
     return *instance;
@@ -59,7 +68,8 @@ bool ComputeVSyncParameters(const CVTimeStamp& cv_time,
                             base::TimeTicks* timebase,
                             base::TimeDelta* interval) {
   // Verify that videoRefreshPeriod fits in 32 bits.
-  DCHECK((cv_time.videoRefreshPeriod & ~0xFFFF'FFFFull) == 0ull);
+  CHECK((cv_time.videoRefreshPeriod & ~0xFFFF'FFFFull) == 0ull,
+        base::NotFatalUntil::M163);
 
   // Verify that the numerator and denominator make some sense.
   uint32_t numerator = static_cast<uint32_t>(cv_time.videoRefreshPeriod);
@@ -86,6 +96,7 @@ bool ComputeVSyncParameters(const CVTimeStamp& cv_time,
 
 }  // namespace
 
+// static
 // Called by the system on the CVDisplayLink thread, and posts a call to the
 // thread indicated in CVDisplayLinkMac::RegisterCallback().
 CVReturn CVDisplayLinkMac::CVDisplayLinkCallback(CVDisplayLinkRef display_link,
@@ -95,7 +106,7 @@ CVReturn CVDisplayLinkMac::CVDisplayLinkCallback(CVDisplayLinkRef display_link,
                                                  CVOptionFlags* flags_out,
                                                  void* context) {
   // This function is called on the system display link thread.
-  TRACE_EVENT0("ui", "DisplayLinkCallback");
+  TRACE_EVENT0("gpu", "CVDisplayLinkCallback");
 
   // Convert the time parameters to our VSync parameters.
   VSyncParamsMac params;
@@ -142,8 +153,47 @@ void CVDisplayLinkMac::CVDisplayLinkCallbackOnCallbackThread(
 }
 
 // static
+void CVDisplayLinkMac::TryRecordDisplayLinkCreation(
+    CGDirectDisplayID display_id,
+    base::TimeDelta creation_time,
+    bool success) {
+  bool is_new_display = false;
+  {
+    auto& globals = DisplayLinkGlobals::Get();
+    base::AutoLock lock(globals.lock);
+    auto [it, inserted] = globals.recorded_displays.insert(display_id);
+    is_new_display = inserted;
+  }
+
+  if (!is_new_display) {
+    return;
+  }
+
+  UMA_HISTOGRAM_BOOLEAN("Viz.DisplayLink.Create.GPU.CVDisplayLink", success);
+  // No metrics recording if in a fallback path.
+  if (!SupportsCADisplayLinkInGPU()) {
+    RecordDisplayLinkCreation(success);
+  }
+
+  constexpr std::string_view kBaseName =
+      "Viz.DisplayLink.CVDisplayLink.CreationTimeUs";
+  const std::string_view result = success ? ".Success" : ".Failure";
+  constexpr base::TimeDelta kMin = base::Microseconds(1);
+  constexpr base::TimeDelta kMax = base::Seconds(25);
+  constexpr size_t kBucketCount = 50;
+
+  base::UmaHistogramCustomMicrosecondsTimes(kBaseName, creation_time, kMin,
+                                            kMax, kBucketCount);
+  base::UmaHistogramCustomMicrosecondsTimes(base::StrCat({kBaseName, result}),
+                                            creation_time, kMin, kMax,
+                                            kBucketCount);
+}
+
+// static
 scoped_refptr<CVDisplayLinkMac> CVDisplayLinkMac::GetForDisplay(
     CGDirectDisplayID display_id) {
+  TRACE_EVENT("gpu", "CVDisplayLinkMac::GetForDisplay", "display_id",
+              display_id);
   const auto thread_id = base::PlatformThread::CurrentId();
 
   // If there already exists an object for this display on this thread, return
@@ -158,13 +208,16 @@ scoped_refptr<CVDisplayLinkMac> CVDisplayLinkMac::GetForDisplay(
   }
 
   // Create the CVDisplayLink object
+  const base::TimeTicks creation_start = base::TimeTicks::Now();
   CVReturn ret = kCVReturnSuccess;
   base::apple::ScopedTypeRef<CVDisplayLinkRef> display_link;
   ret = CVDisplayLinkCreateWithCGDisplay(display_id,
                                          display_link.InitializeInto());
 
-  RecordDisplayLinkCreation(ret == kCVReturnSuccess);
   if (ret != kCVReturnSuccess) {
+    TryRecordDisplayLinkCreation(display_id,
+                                 base::TimeTicks::Now() - creation_start,
+                                 /*success=*/false);
     LOG(ERROR) << "CVDisplayLinkCreateWithCGDisplay failed. CVReturn: " << ret;
     return nullptr;
   }
@@ -182,6 +235,9 @@ scoped_refptr<CVDisplayLinkMac> CVDisplayLinkMac::GetForDisplay(
   // normal conditions the current display is never zero.
   if ((ret == kCVReturnSuccess) &&
       (CVDisplayLinkGetCurrentCGDisplay(display_link.get()) == 0)) {
+    TryRecordDisplayLinkCreation(display_id,
+                                 base::TimeTicks::Now() - creation_start,
+                                 /*success=*/false);
     LOG(ERROR)
         << "CVDisplayLinkCreateWithCGDisplay failed (no current display)";
     return nullptr;
@@ -194,10 +250,16 @@ scoped_refptr<CVDisplayLinkMac> CVDisplayLinkMac::GetForDisplay(
                                        &CVDisplayLinkMac::CVDisplayLinkCallback,
                                        result.get());
   if (ret != kCVReturnSuccess) {
+    TryRecordDisplayLinkCreation(display_id,
+                                 base::TimeTicks::Now() - creation_start,
+                                 /*success=*/false);
     LOG(ERROR) << "CVDisplayLinkSetOutputCallback failed. CVReturn: " << ret;
     return nullptr;
   }
 
+  TryRecordDisplayLinkCreation(display_id,
+                               base::TimeTicks::Now() - creation_start,
+                               /*success=*/true);
   return result;
 }
 
@@ -207,9 +269,12 @@ bool CVDisplayLinkMac::EnsureDisplayLinkRunning() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (!display_link_is_running_) {
-    DCHECK(!CVDisplayLinkIsRunning(display_link_.get()));
     CVReturn ret = CVDisplayLinkStart(display_link_.get());
-    if (ret != kCVReturnSuccess) {
+    // https://developer.apple.com/documentation/corevideo/cvdisplaylinkstart(_:)
+    // If the specified display link is already running, CVDisplayLinkStart
+    // returns an error.
+    if (ret != kCVReturnSuccess &&
+        !CVDisplayLinkIsRunning(display_link_.get())) {
       LOG(ERROR) << "CVDisplayLinkStart failed. CVReturn: " << ret;
       return false;
     }
@@ -223,29 +288,28 @@ bool CVDisplayLinkMac::EnsureDisplayLinkRunning() {
 // Called on the system CVDisplayLink thread.
 void CVDisplayLinkMac::StopDisplayLinkIfNeeded() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-
+  // Active VSync callbacks are still registered; keep the display link running.
   if (!callbacks_.empty()) {
-    consecutive_vsyncs_with_no_callbacks_ = 0;
-    return;
-  }
-  consecutive_vsyncs_with_no_callbacks_ += 1;
-  if (consecutive_vsyncs_with_no_callbacks_ <
-      VSyncCallbackMac::kMaxExtraVSyncs) {
     return;
   }
 
+  // Stop has already been requested; nothing to do.
   if (!display_link_is_running_) {
-    DCHECK(!CVDisplayLinkIsRunning(display_link_.get()));
     return;
   }
 
   CVReturn ret = CVDisplayLinkStop(display_link_.get());
-  if (ret != kCVReturnSuccess) {
+  // https://developer.apple.com/documentation/corevideo/cvdisplaylinkstop(_:)
+  // If the specified display link is already stopped, CVDisplayLinkStop returns
+  // an error.
+  // If `CVDisplayLinkStop` fails and callbacks are still fired,
+  // `RunCallbacks()` will safely do nothing because `callbacks_` is now empty.
+  // `CVDisplayLinkStop` will be attempted again in `~CVDisplayLinkMac()`
+  if (ret != kCVReturnSuccess && CVDisplayLinkIsRunning(display_link_.get())) {
     LOG(ERROR) << "CVDisplayLinkStop failed. CVReturn: " << ret;
   }
 
   display_link_is_running_ = false;
-  consecutive_vsyncs_with_no_callbacks_ = 0;
 }
 
 base::TimeDelta CVDisplayLinkMac::GetRefreshInterval() const {
@@ -256,10 +320,15 @@ base::TimeDelta CVDisplayLinkMac::GetRefreshInterval() const {
   if (!(cv_time.flags & kCVTimeIsIndefinite)) {
     double refresh_interval = (static_cast<double>(cv_time.timeValue) /
                                static_cast<double>(cv_time.timeScale));
-    return (base::Seconds(1) * refresh_interval);
-  } else {
-    return display::GetNSScreenRefreshInterval(display_id_);
+    base::TimeDelta interval = base::Seconds(1) * refresh_interval;
+
+    // A non-zero safeguard for the refresh interval.
+    if (interval.is_positive()) {
+      return interval;
+    }
   }
+
+  return base::Hertz(60);
 }
 
 void CVDisplayLinkMac::GetRefreshIntervalRange(
@@ -288,11 +357,12 @@ base::TimeTicks CVDisplayLinkMac::GetCurrentTime() const {
 void CVDisplayLinkMac::RunCallbacks(const VSyncParamsMac& params) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  for (auto* callback : callbacks_) {
+  // Make a local copy first because DisplayLink can be destroyed during the
+  // callback.
+  auto local_callbacks = callbacks_;
+  for (VSyncCallbackMac* callback : local_callbacks) {
     callback->callback_for_displaylink_thread_.Run(params);
   }
-
-  StopDisplayLinkIfNeeded();
 }
 
 CVDisplayLinkMac::CVDisplayLinkMac(
@@ -311,7 +381,7 @@ CVDisplayLinkMac::CVDisplayLinkMac(
     base::AutoLock lock(globals.lock);
     auto result = globals.map.insert(std::make_pair(key, this));
     bool inserted = result.second;
-    DCHECK(inserted);
+    CHECK(inserted, base::NotFatalUntil::M163);
   }
 }
 
@@ -319,14 +389,15 @@ CVDisplayLinkMac::~CVDisplayLinkMac() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // All callbacks hold a reference to `this`, so there can be none.
-  DCHECK(callbacks_.empty());
+  CHECK(callbacks_.empty(), base::NotFatalUntil::M163);
 
   // Stop the display link (if needed). After this call, it is safe to assume
   // that CVDisplayLinkMac::CVDisplayLinkCallback will not be called with
   // `this`.
-  if (display_link_is_running_) {
+  if (display_link_is_running_ || CVDisplayLinkIsRunning(display_link_.get())) {
     CVReturn ret = CVDisplayLinkStop(display_link_.get());
-    if (ret != kCVReturnSuccess) {
+    if (ret != kCVReturnSuccess &&
+        CVDisplayLinkIsRunning(display_link_.get())) {
       LOG(ERROR) << "CVDisplayLinkStop failed. CVReturn: " << ret;
     }
   }
@@ -337,8 +408,8 @@ CVDisplayLinkMac::~CVDisplayLinkMac() {
     auto& globals = DisplayLinkGlobals::Get();
     base::AutoLock lock(globals.lock);
     auto found = globals.map.find(key);
-    DCHECK(found != globals.map.end());
-    DCHECK(found->second == this);
+    CHECK(found != globals.map.end(), base::NotFatalUntil::M163);
+    CHECK(found->second == this, base::NotFatalUntil::M163);
     globals.map.erase(found);
   }
 }
@@ -346,14 +417,17 @@ CVDisplayLinkMac::~CVDisplayLinkMac() {
 std::unique_ptr<VSyncCallbackMac> CVDisplayLinkMac::RegisterCallback(
     VSyncCallbackMac::Callback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  TRACE_EVENT("gpu", "CVDisplayLinkMac::RegisterCallback");
+
+  // Check if this is in the fallback path for CADisplayLink
+  bool post_callback_to_ctor_thread = !SkipPostTaskForCallbacks();
 
   // Make add the new callback. Register first before calling
   // EnsureDisplayLinkRunning() to ensure the callback function is available.
-
   std::unique_ptr<VSyncCallbackMac> new_callback =
       base::WrapUnique(new VSyncCallbackMac(
           base::BindOnce(&CVDisplayLinkMac::UnregisterCallback, this),
-          std::move(callback), /*post_callback_to_ctor_thread=*/true));
+          std::move(callback), post_callback_to_ctor_thread));
 
   // Ensure that the DisplayLink is running. If something goes wrong, return
   // nullptr.
@@ -368,7 +442,11 @@ std::unique_ptr<VSyncCallbackMac> CVDisplayLinkMac::RegisterCallback(
 
 void CVDisplayLinkMac::UnregisterCallback(VSyncCallbackMac* callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  TRACE_EVENT("gpu", "CVDisplayLinkMac::UnregisterCallback");
   callbacks_.erase(callback);
+
+  // Stop the display link if there are no more registered callbacks.
+  StopDisplayLinkIfNeeded();
 }
 
 }  // namespace ui

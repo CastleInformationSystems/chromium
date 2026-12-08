@@ -38,7 +38,7 @@
 #include "extensions/common/extension_urls.h"
 #include "extensions/common/extensions_client.h"
 #include "extensions/common/manifest.h"
-#include "extensions/common/manifest_url_handlers.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 #include "extensions/common/switches.h"
 #include "net/base/backoff_entry.h"
 
@@ -238,7 +238,7 @@ void ChromeContentVerifierDelegate::VerifyFailed(
 
     // If a non-webstore extension has no computed hashes for content
     // verification, leave it as is for now.
-    // See https://crbug.com/40625642#c22 for more details.
+    // See https://crbug.com/40625642#comment23 for more details.
     // TODO(crbug.com/40669814): Schedule the extension for reinstall.
     if (!info.is_from_webstore) {
       if (!would_be_reinstalled_ids_.contains(extension_id)) {
@@ -261,7 +261,7 @@ void ChromeContentVerifierDelegate::VerifyFailed(
   const bool should_disable = info.mode >= VerifyInfo::Mode::ENFORCE;
   // Configuration when we should repair extension, but not disable it, is
   // invalid.
-  DCHECK(!info.should_repair || should_disable);
+  CHECK(!info.should_repair || should_disable, base::NotFatalUntil::M161);
 
   if (!should_disable) {
     if (!would_be_disabled_ids_.contains(extension_id)) {
@@ -289,7 +289,7 @@ void ChromeContentVerifierDelegate::VerifyFailed(
     return;
   }
 
-  DCHECK(should_disable);
+  CHECK(should_disable, base::NotFatalUntil::M161);
   registrar->DisableExtension(extension_id,
                               {disable_reason::DISABLE_CORRUPTED});
   ExtensionPrefs::Get(context_)->IncrementPref(kCorruptedDisableCount);
@@ -324,6 +324,15 @@ ChromeContentVerifierDelegate::VerifyInfo
 ChromeContentVerifierDelegate::GetVerifyInfo(const Extension& extension) const {
   if (g_verify_info_test_callback) {
     return g_verify_info_test_callback->Run(extension);
+  }
+
+  // Built-in component extensions don't ship content verification
+  // hashes and aren't managed by ExternalProviderManager, so content
+  // verification and corruption repair don't apply to them. This
+  // intentionally excludes kExternalComponent, which are CWS CRXs
+  // installed into the profile and can be repaired.
+  if (extension.location() == mojom::ManifestLocation::kComponent) {
+    return VerifyInfo(VerifyInfo::Mode::NONE, false, false);
   }
 
   ManagementPolicy* management_policy =

@@ -10,27 +10,36 @@
 #import "ios/chrome/browser/content_suggestions/ui/content_suggestions_consumer.h"
 
 @protocol ContentSuggestionsViewControllerAudience;
-@class ContentSuggestionsMetricsRecorder;
+@protocol NewTabPageShortcutsHandler;
 class UrlLoadingBrowserAgent;
 
 // CollectionViewController to display the suggestions items.
 @interface ContentSuggestionsViewController
     : UIViewController <ContentSuggestionsConsumer>
 
-// Initializes the new tab page view controller.
+@property(nonatomic, weak) id<ContentSuggestionsViewControllerAudience>
+    audience;
+
+// Handler for NTP shortcuts commands.
+@property(nonatomic, weak) id<NewTabPageShortcutsHandler> NTPShortcutsHandler;
+
+// Provider of menu configurations for the contentSuggestions component.
+@property(nonatomic, assign) UrlLoadingBrowserAgent* urlLoadingBrowserAgent;
+
 - (instancetype)init NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)initWithNibName:(NSString*)name
                          bundle:(NSBundle*)bundle NS_UNAVAILABLE;
 - (instancetype)initWithCoder:(NSCoder*)coder NS_UNAVAILABLE;
-@property(nonatomic, weak) id<ContentSuggestionsViewControllerAudience>
-    audience;
-// Provider of menu configurations for the contentSuggestions component.
-@property(nonatomic, assign) UrlLoadingBrowserAgent* urlLoadingBrowserAgent;
 
-// Recorder for content suggestions metrics.
-@property(nonatomic, weak)
-    ContentSuggestionsMetricsRecorder* contentSuggestionsMetricsRecorder;
+// Sets whether AI Mode is allowed.
+- (void)setAIMAllowed:(BOOL)isAIMAllowed;
+
+// Sets the title, icon, and accessibility label for the standalone AI Mode
+// module.
+- (void)setAIMTitle:(NSString*)title
+                  icon:(UIImage*)icon
+    accessibilityLabel:(NSString*)accessibilityLabel;
 
 @end
 

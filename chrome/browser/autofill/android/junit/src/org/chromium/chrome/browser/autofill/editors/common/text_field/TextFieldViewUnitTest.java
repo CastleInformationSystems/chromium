@@ -10,11 +10,14 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import static org.chromium.chrome.browser.autofill.editors.common.field.FieldProperties.IS_REQUIRED;
 import static org.chromium.chrome.browser.autofill.editors.common.field.FieldProperties.LABEL;
 import static org.chromium.chrome.browser.autofill.editors.common.field.FieldProperties.VALIDATOR;
 import static org.chromium.chrome.browser.autofill.editors.common.field.FieldProperties.VALUE;
+import static org.chromium.chrome.browser.autofill.editors.common.field.FieldProperties.VALUE_CHANGED_CALLBACK;
 import static org.chromium.chrome.browser.autofill.editors.common.text_field.TextFieldProperties.TEXT_ALL_KEYS;
 
 import android.app.Activity;
@@ -29,15 +32,22 @@ import android.widget.LinearLayout;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
+import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.Mock;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 
+import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.autofill.R;
 import org.chromium.chrome.browser.autofill.editors.common.field.EditorFieldValidator;
 import org.chromium.chrome.browser.autofill.editors.common.field.FieldView;
+import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.text.EmptyTextWatcher;
@@ -50,19 +60,30 @@ public final class TextFieldViewUnitTest {
     private View mOtherFocusableField;
 
     private static final String FIELD_LABEL = "label";
+    private static final String FIELD_VALUE = "value";
+
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
+
+    @Mock private Callback<String> mValueChangedCallback;
 
     @Before
     public void setUp() {
-        mActivity = Robolectric.setupActivity(Activity.class);
+        mActivity = Robolectric.buildActivity(Activity.class).setup().get();
         mContentView = new LinearLayout(mActivity);
         mOtherFocusableField = new TextInputEditText(mActivity);
         mContentView.addView(mOtherFocusableField);
     }
 
+    @After
+    public void tearDown() {
+        AccessibilityStateTestHelper.setIsTouchExplorationEnabledForTesting(false);
+    }
+
     private PropertyModel buildDefaultPropertyModel() {
         return new PropertyModel.Builder(TEXT_ALL_KEYS)
                 .with(LABEL, FIELD_LABEL)
-                .with(VALUE, "value")
+                .with(VALUE, FIELD_VALUE)
+                .with(VALUE_CHANGED_CALLBACK, mValueChangedCallback)
                 .build();
     }
 
@@ -118,6 +139,7 @@ public final class TextFieldViewUnitTest {
         // Editing field should clear error message.
         fieldEditText.setText("edited");
         assertNull(inputLayout.getError());
+        verify(mValueChangedCallback, times(1)).onResult("edited");
     }
 
     /**
@@ -358,23 +380,46 @@ public final class TextFieldViewUnitTest {
      * required.
      */
     @Test
-    public void testRequiredFieldHasCorrectLabelAndAccessibility() {
+    public void testRequiredFieldHasCorrectLabelAndAccessibilityScreenReaderOff() {
         PropertyModel model = buildDefaultPropertyModel();
         model.set(IS_REQUIRED, true);
-
+        AccessibilityStateTestHelper.setIsTouchExplorationEnabledForTesting(false);
         TextInputLayout inputLayout = attachTextFieldView(model).getInputLayoutForTesting();
+
+        // Hint should contain '*' when screen reader is off.
+        assertTrue(inputLayout.getHint().toString().contains(FieldView.REQUIRED_FIELD_INDICATOR));
+
+        // Accessibility text should lead with the value, not the label. TextInputLayout
+        // reports the hint through setHintText() on API 26+, but appends it to the text on
+        // older ones, so assert the value is announced first instead of being replaced.
         AccessibilityDelegate delegate = inputLayout.getEditText().getAccessibilityDelegate();
         assertNotNull(delegate);
-
         AccessibilityNodeInfo infoNode = AccessibilityNodeInfo.obtain();
-        delegate.onInitializeAccessibilityNodeInfo(inputLayout, infoNode);
+        delegate.onInitializeAccessibilityNodeInfo(inputLayout.getEditText(), infoNode);
+        assertTrue(infoNode.getText().toString().startsWith(FIELD_VALUE));
+    }
 
-        assertEquals(
-                infoNode.getText().toString(),
+    @Test
+    public void testRequiredFieldHasCorrectLabelAndAccessibilityScreenReaderOn() {
+        PropertyModel model = buildDefaultPropertyModel();
+        model.set(IS_REQUIRED, true);
+        AccessibilityStateTestHelper.setIsTouchExplorationEnabledForTesting(true);
+        TextInputLayout inputLayout = attachTextFieldView(model).getInputLayoutForTesting();
+
+        // Hint should contain "required" text.
+        String hint = inputLayout.getHint().toString();
+        String expectedHint =
                 mActivity.getString(
                         R.string.autofill_address_edit_dialog_required_field_content_description,
-                        FIELD_LABEL));
-        assertTrue(inputLayout.getHint().toString().contains(FieldView.REQUIRED_FIELD_INDICATOR));
+                        FIELD_LABEL);
+        assertEquals(expectedHint, hint);
+
+        // Accessibility text should still lead with the value, not the label.
+        AccessibilityDelegate delegate = inputLayout.getEditText().getAccessibilityDelegate();
+        assertNotNull(delegate);
+        AccessibilityNodeInfo infoNode = AccessibilityNodeInfo.obtain();
+        delegate.onInitializeAccessibilityNodeInfo(inputLayout.getEditText(), infoNode);
+        assertTrue(infoNode.getText().toString().startsWith(FIELD_VALUE));
     }
 
     /**

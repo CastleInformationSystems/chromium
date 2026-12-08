@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/core/css/css_test_helpers.h"
 
+#include <utility>
+
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_css_style_sheet_init.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_property_definition.h"
@@ -173,8 +175,10 @@ void DeclareProperty(Document& document,
   if (!registration) {
     return;
   }
-  document.EnsurePropertyRegistry().DeclareProperty(AtomicString(name),
-                                                    *registration);
+  PropertyRegistry::RegistrationMap declarations;
+  declarations.Set(AtomicString(name), registration);
+  document.EnsurePropertyRegistry().UpdateDeclaredProperties(
+      std::move(declarations));
   document.GetStyleEngine().PropertyRegistryChanged();
 }
 
@@ -182,8 +186,9 @@ CSSVariableData* CreateVariableData(String s) {
   bool is_animation_tainted = false;
   bool is_attr_tainted = false;
   bool needs_variable_resolution = false;
-  return CSSVariableData::Create(s, is_animation_tainted, is_attr_tainted,
-                                 needs_variable_resolution);
+  return CSSVariableData::Create(
+      s, is_animation_tainted, is_attr_tainted,
+      CSSVariableData::HasReferences(needs_variable_resolution));
 }
 
 const CSSValue* CreateCustomIdent(const char* s) {
@@ -275,10 +280,12 @@ String ToString(PseudoId pseudo_id) {
       return "kPseudoIdBefore";
     case kPseudoIdAfter:
       return "kPseudoIdAfter";
+    case kPseudoIdExpandIcon:
+      return "kPseudoIdExpandIcon";
     case kPseudoIdPickerIcon:
       return "kPseudoIdPickerIcon";
-    case kPseudoIdInterestHint:
-      return "kPseudoIdInterestHint";
+    case kPseudoIdInterestButton:
+      return "kPseudoIdInterestButton";
     case kPseudoIdMarker:
       return "kPseudoIdMarker";
     case kPseudoIdBackdrop:
@@ -327,6 +334,8 @@ String ToString(PseudoId pseudo_id) {
       return "kPseudoIdViewTransitionNew";
     case kPseudoIdFirstLineInherited:
       return "kPseudoIdFirstLineInherited";
+    case kPseudoIdPrecomputedHover:
+      return "kPseudoIdPrecomputedHover";
     case kPseudoIdScrollbarThumb:
       return "kPseudoIdScrollbarThumb";
     case kPseudoIdScrollbarButton:
@@ -353,12 +362,18 @@ String ToString(PseudoId pseudo_id) {
       return "kPseudoIdDetailsContent";
     case kPseudoIdPickerSelect:
       return "kPseudoIdPickerSelect";
+    case kPseudoIdSelectListbox:
+      return "kPseudoIdSelectListbox";
     case kPseudoIdPermissionIcon:
       return "kPseudoIdPermissionIcon";
     case kAfterLastInternalPseudoId:
       return "kAfterLastInternalPseudoId";
     case kPseudoIdOverscrollAreaParent:
       return "kPseudoIdOverscrollAreaParent";
+    case kPseudoIdOverscrollBackdrop:
+      return "kPseudoIdOverscrollBackdrop";
+    case kPseudoIdSkeleton:
+      return "kPseudoIdSkeleton";
     case kPseudoIdInvalid:
       return "kPseudoIdInvalid";
   }

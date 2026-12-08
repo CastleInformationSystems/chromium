@@ -94,14 +94,14 @@ sk_sp<SkTypeface> FontCache::CreateLocaleSpecificTypeface(
 
   const char* bcp47 = locale.LocaleForSkFontMgr();
   DCHECK(bcp47);
-  sk_sp<SkTypeface> typeface(skia::DefaultFontMgr()->matchFamilyStyleCharacter(
+  sk_sp<SkTypeface> typeface = MatchFamilyStyleCharacter(
       locale_family_name, font_description.SkiaFontStyle(), &bcp47,
       /* bcp47Count */ 1,
       // |matchFamilyStyleCharacter| is the only API that accepts |bcp47|, but
       // it also checks if a character has a glyph. To look up the first
       // match, use the space character, because all fonts are likely to have
       // a glyph for it.
-      uchar::kSpace));
+      uchar::kSpace);
   if (!typeface)
     return nullptr;
 
@@ -112,9 +112,9 @@ sk_sp<SkTypeface> FontCache::CreateLocaleSpecificTypeface(
   // with what we get.
   SkString skia_family_name;
   typeface->getFamilyName(&skia_family_name);
-  sk_sp<SkTypeface> fallback(skia::DefaultFontMgr()->matchFamilyStyleCharacter(
-      nullptr, font_description.SkiaFontStyle(), &bcp47,
-      /* bcp47Count */ 1, uchar::kSpace));
+  sk_sp<SkTypeface> fallback =
+      MatchFamilyStyleCharacter(nullptr, font_description.SkiaFontStyle(),
+                                &bcp47, /* bcp47Count */ 1, uchar::kSpace);
   SkString skia_fallback_name;
   fallback->getFamilyName(&skia_fallback_name);
   if (typeface != fallback)
@@ -139,9 +139,7 @@ const SimpleFontData* FontCache::PlatformFallbackFontForCharacter(
 
   FontFallbackPriority fallback_priority_with_emoji_text = fallback_priority;
 
-  if (RuntimeEnabledFeatures::SystemFallbackEmojiVSSupportEnabled() &&
-      fallback_priority == FontFallbackPriority::kText &&
-      Character::IsEmoji(c)) {
+  if (fallback_priority == FontFallbackPriority::kText && unicode::IsEmoji(c)) {
     fallback_priority_with_emoji_text = FontFallbackPriority::kEmojiText;
   }
 
@@ -170,8 +168,7 @@ const SimpleFontData* FontCache::PlatformFallbackFontForCharacter(
   // try to get monochromatic font by searching for the font without emoji
   // locales "Zsym" or "Zsye", see
   // https://unicode.org/reports/tr51/#Emoji_Script.
-  if (RuntimeEnabledFeatures::SystemFallbackEmojiVSSupportEnabled() &&
-      IsTextPresentationEmoji(fallback_priority_with_emoji_text) &&
+  if (IsTextPresentationEmoji(fallback_priority_with_emoji_text) &&
       is_color(font_platform_data)) {
     font_platform_data = CreateFontPlatformDataForCharacter(
         fm.get(), c, font_description, generic_family_name,
@@ -179,7 +176,7 @@ const SimpleFontData* FontCache::PlatformFallbackFontForCharacter(
   }
 
   // Return the GMS Core emoji font if FontFallbackPriority is kEmojiEmoji or
-  // kEmojiEmojiWithVS and a) no system fallback was found or b) the system
+  // kEmojiEmojiWithVs and a) no system fallback was found or b) the system
   // fallback font's PostScript name is "Noto Color Emoji" - then we override
   // the system one with the newer one from GMS core if we have it and if it has
   // glyph coverage. This should improves coverage for sequences such as WOMAN
@@ -256,7 +253,7 @@ AtomicString FontCache::GetGenericFamilyNameForScript(
   // or locale. We need an API that honors both to find appropriate
   // fonts. crbug.com/642340
   UChar32 exampler_char;
-  switch (content_locale->GetScript()) {
+  switch (content_locale->GetScriptForFont()) {
     case USCRIPT_SIMPLIFIED_HAN:
     case USCRIPT_TRADITIONAL_HAN:
     case USCRIPT_KATAKANA_OR_HIRAGANA:
@@ -265,6 +262,15 @@ AtomicString FontCache::GetGenericFamilyNameForScript(
     case USCRIPT_HANGUL:
       exampler_char = 0xAC00;
       break;
+    case USCRIPT_ARABIC_NASTALIQ:
+      DCHECK(RuntimeEnabledFeatures::NastaliqScriptEnabled());
+      // Use a code point present in both NotoNastaliqUrdu and NotoNaskhArabic.
+      // `MatchFamilyStyleCharacter()` selects NotoNastaliqUrdu via the
+      // "und-Aran" locale when available, and falls back to NotoNaskhArabic
+      // (instead of returning `nullptr`) on older Android versions without
+      // NotoNastaliqUrdu.
+      exampler_char = 0x06CC;  // U+06CC ARABIC LETTER FARSI YEH
+      break;
     default:
       // For other scripts, use the default generic family mapping logic.
       return generic_family_name_fallback;
@@ -272,8 +278,8 @@ AtomicString FontCache::GetGenericFamilyNameForScript(
 
   Bcp47Vector locales =
       GetBcp47LocaleForRequest(font_description, FontFallbackPriority::kText);
-  sk_sp<SkTypeface> typeface(skia::DefaultFontMgr()->matchFamilyStyleCharacter(
-      nullptr, SkFontStyle(), locales.data(), locales.size(), exampler_char));
+  sk_sp<SkTypeface> typeface = MatchFamilyStyleCharacter(
+      nullptr, SkFontStyle(), locales.data(), locales.size(), exampler_char);
   if (!typeface) {
     return g_empty_atom;
   }

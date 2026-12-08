@@ -5,28 +5,49 @@
 #import "ios/chrome/browser/passwords/bottom_sheet/coordinator/credential_suggestion_bottom_sheet_mediator.h"
 
 #import "base/apple/foundation_util.h"
+#import "base/base64.h"
+#import "base/rand_util.h"
 #import "base/run_loop.h"
+#import "base/strings/sys_string_conversions.h"
 #import "base/test/scoped_feature_list.h"
 #import "components/autofill/core/common/password_form_fill_data.h"
 #import "components/autofill/core/common/unique_ids.h"
+#import "components/autofill/ios/browser/autofill_util.h"
 #import "components/autofill/ios/browser/form_suggestion.h"
 #import "components/autofill/ios/browser/form_suggestion_provider.h"
+#import "components/autofill/ios/form_util/child_frame_registrar.h"
 #import "components/autofill/ios/form_util/form_activity_params.h"
 #import "components/keyed_service/core/service_access_type.h"
 #import "components/password_manager/core/browser/features/password_features.h"
+#import "components/password_manager/core/browser/passkey_credential.h"
 #import "components/password_manager/core/browser/password_manager_test_utils.h"
 #import "components/password_manager/core/browser/password_store/test_password_store.h"
+#import "components/password_manager/core/browser/password_string.h"
 #import "components/password_manager/ios/password_manager_java_script_feature.h"
 #import "components/password_manager/ios/shared_password_controller.h"
 #import "components/password_manager/ios/test_helpers.h"
 #import "components/prefs/pref_registry_simple.h"
 #import "components/prefs/testing_pref_service.h"
+#import "components/strings/grit/components_strings.h"
+#import "components/sync/protocol/webauthn_credential_specifics.pb.h"
 #import "components/sync_preferences/testing_pref_service_syncable.h"
+#import "components/webauthn/core/browser/test_passkey_model.h"
+#import "components/webauthn/ios/fake_ios_passkey_client.h"
+#import "components/webauthn/ios/features.h"
+#import "components/webauthn/ios/ios_webauthn_credentials_delegate.h"
+#import "components/webauthn/ios/ios_webauthn_credentials_delegate_factory.h"
+#import "components/webauthn/ios/passkey_java_script_feature.h"
+#import "components/webauthn/ios/passkey_request_params.h"
+#import "components/webauthn/ios/passkey_suggestion_utils.h"
+#import "components/webauthn/ios/passkey_tab_helper.h"
+#import "components/webauthn/ios/passkey_test_util.h"
+#import "device/fido/public/public_key_credential_rp_entity.h"
 #import "ios/chrome/browser/autofill/model/form_suggestion_tab_helper.h"
 #import "ios/chrome/browser/favicon/model/favicon_service_factory.h"
 #import "ios/chrome/browser/favicon/model/ios_chrome_favicon_loader_factory.h"
 #import "ios/chrome/browser/favicon/model/ios_chrome_large_icon_service_factory.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
+#import "ios/chrome/browser/passwords/bottom_sheet/coordinator/credential_suggestion_bottom_sheet_mediator_base+Subclassing.h"
 #import "ios/chrome/browser/passwords/bottom_sheet/ui/credential_suggestion_bottom_sheet_consumer.h"
 #import "ios/chrome/browser/passwords/bottom_sheet/ui/credential_suggestion_bottom_sheet_presenter.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_account_password_store_factory.h"
@@ -40,6 +61,7 @@
 #import "ios/chrome/browser/shared/model/web_state_list/test/fake_web_state_list_delegate.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
+#import "ios/chrome/common/ui/reauthentication/reauthentication_protocol.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/web/public/test/fakes/fake_navigation_manager.h"
 #import "ios/web/public/test/fakes/fake_web_frame.h"
@@ -48,6 +70,7 @@
 #import "ios/web/public/test/js_test_util.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "ios/web/public/web_state.h"
+#import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
@@ -55,13 +78,19 @@
 
 namespace {
 
-constexpr char kTestUrl[] = "http://foo.com";
+constexpr char kTestUrl[] = "https://foo.com";
 constexpr char kFillDataUsername[] = "donut.guy@gmail.com";
 constexpr char kFillDataPassword[] = "super!secret";
-constexpr char kMainFrameId[] = "frameID";
+constexpr char kMainFrameId[] = "11111111111111111111111111111111";
+constexpr char kRemoteFrameId[] = "22222222222222222222222222222222";
 constexpr autofill::FormRendererId kFormRendererId(1);
 constexpr autofill::FieldRendererId kUsernameFieldRendererId(2);
 constexpr autofill::FieldRendererId kPasswordFieldRendererId(3);
+
+constexpr char kTestRpId[] = "foo.com";
+constexpr char kTestUsername1[] = "user1@gmail.com";
+constexpr char kTestDisplayName1[] = "User One";
+constexpr char kTestUsername2[] = "user2@gmail.com";
 
 // Creates suggestion for a single username form.
 FormSuggestion* SuggestionForSingleUsernameForm() {
@@ -102,10 +131,13 @@ autofill::PasswordFormFillData CreatePasswordFillData(
 
 }  // namespace
 
-// Expose the internal disconnect function for testing purposes
+// Expose internal functions for testing purposes.
 @interface CredentialSuggestionBottomSheetMediator ()
 
 - (void)disconnect;
+- (void)selectSuggestion:(FormSuggestion*)suggestion
+                 atIndex:(NSInteger)index
+              completion:(ProceduralBlock)completion;
 
 @end
 
@@ -279,13 +311,17 @@ class CredentialSuggestionBottomSheetMediatorTest : public PlatformTest {
     // can be made on the fake frame.
     web::test::OverrideJavaScriptFeatures(
         profile_.get(),
-        {password_manager::PasswordManagerJavaScriptFeature::GetInstance()});
+        {password_manager::PasswordManagerJavaScriptFeature::GetInstance(),
+         webauthn::PasskeyJavaScriptFeature::GetInstance()});
 
     // Set up the frames manager so frames can be used.
     auto frames_manager = std::make_unique<web::FakeWebFramesManager>();
     frames_manager_ptr_ = frames_manager.get();
     web_state_->SetWebFramesManager(web::ContentWorld::kIsolatedWorld,
                                     std::move(frames_manager));
+    web_state_->SetWebFramesManager(
+        web::ContentWorld::kPageContentWorld,
+        std::make_unique<web::FakeWebFramesManager>());
 
     // Create the PasswordTabHelper so the credential suggestion provider is
     // available.
@@ -301,8 +337,8 @@ class CredentialSuggestionBottomSheetMediatorTest : public PlatformTest {
     params_.form_renderer_id = kFormRendererId;
     params_.field_renderer_id = kUsernameFieldRendererId;
     params_.field_identifier = "field_id";
-    params_.field_type = "select-one";
-    params_.type = "type";
+    params_.field_type = autofill::FormActivityParams::FieldType::kSelectOne;
+    params_.type = autofill::FormActivityParams::ActivityType::kFocus;
     // Set the value to be empty so all the suggestions can be offered without
     // doing any filtering based on prefix matching.
     params_.value = "";
@@ -315,6 +351,19 @@ class CredentialSuggestionBottomSheetMediatorTest : public PlatformTest {
     [mediator_ disconnect];
     EXPECT_OCMOCK_VERIFY(consumer_);
     EXPECT_OCMOCK_VERIFY(presenter_);
+
+    // Reset to avoid dangling pointer issues during teardown.
+    task_environment_.RunUntilIdle();
+    mediator_ = nil;
+    ResetWebStateList();
+    passkey_model_.reset();
+  }
+
+  void ResetWebStateList() {
+    web_state_ptr_ = nullptr;
+    main_frame_ptr_ = nullptr;
+    frames_manager_ptr_ = nullptr;
+    web_state_list_.reset();
   }
 
   void CreateMediator() {
@@ -402,15 +451,88 @@ class CredentialSuggestionBottomSheetMediatorTest : public PlatformTest {
                   forSecurityOrigin:main_frame_ptr_->GetSecurityOrigin()];
   }
 
+  // Configures passkeys in the WebState's mock credentials delegate.
+  void SetUpMockPasskeyDelegate(const std::vector<uint8_t>& credential_id,
+                                const std::vector<uint8_t>& user_id,
+                                const std::string& username,
+                                const std::string& display_name) {
+    web_state_list_->InsertWebState(
+        std::move(web_state_),
+        WebStateList::InsertionParams::Automatic().Activate());
+
+    webauthn::IOSWebAuthnCredentialsDelegateFactory* delegateFactory =
+        webauthn::IOSWebAuthnCredentialsDelegateFactory::GetFactory(
+            web_state_ptr_);
+    webauthn::IOSWebAuthnCredentialsDelegate* delegate =
+        delegateFactory->GetDelegateForFrameId(kMainFrameId);
+    ASSERT_TRUE(delegate);
+
+    std::vector<password_manager::PasskeyCredential> passkeys = {
+        password_manager::PasskeyCredential(
+            password_manager::PasskeyCredential::Source::kICloudKeychain,
+            password_manager::PasskeyCredential::RpId(kTestRpId),
+            password_manager::PasskeyCredential::CredentialId(credential_id),
+            password_manager::PasskeyCredential::UserId(user_id),
+            password_manager::PasskeyCredential::Username(username),
+            password_manager::PasskeyCredential::DisplayName(display_name))};
+    delegate->OnCredentialsReceived(std::move(passkeys), "request_id");
+  }
+
+  // Stubs retrieveSuggestionsForForm: on the SharedPasswordController to return
+  // the specified `suggestions` and initializes the bottom sheet mediator.
+  // Returns the mock controller object.
+  id SetupSuggestionsMockAndInitialize(NSArray<FormSuggestion*>* suggestions) {
+    SharedPasswordController* controller =
+        PasswordTabHelper::FromWebState(web_state_ptr_)
+            ->GetSharedPasswordController();
+    EXPECT_TRUE(controller);
+    if (!controller) {
+      return nil;
+    }
+    id mockController = OCMPartialMock(controller);
+
+    OCMStub([mockController
+                retrieveSuggestionsForForm:[OCMArg any]
+                                  webState:static_cast<web::WebState*>(
+                                               [OCMArg anyPointer])
+                         completionHandler:[OCMArg any]])
+        .andDo(^(NSInvocation* invocation) {
+          SuggestionsReadyCompletion completionHandler;
+          [invocation getArgument:&completionHandler atIndex:4];
+          completionHandler(suggestions, mockController);
+        });
+
+    store_ =
+        base::WrapRefCounted(static_cast<password_manager::TestPasswordStore*>(
+            IOSChromeProfilePasswordStoreFactory::GetForProfile(
+                profile_.get(), ServiceAccessType::EXPLICIT_ACCESS)
+                .get()));
+
+    mediator_ = [[CredentialSuggestionBottomSheetMediator alloc]
+          initWithWebStateList:web_state_list_.get()
+                 faviconLoader:IOSChromeFaviconLoaderFactory::GetForProfile(
+                                   profile_.get())
+                   prefService:prefs_ptr_
+                        params:params_
+                  reauthModule:nil
+          profilePasswordStore:store_
+          accountPasswordStore:nullptr
+        sharedURLLoaderFactory:nullptr
+             engagementTracker:nil];
+
+    return mockController;
+  }
+
   web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
   raw_ptr<sync_preferences::TestingPrefServiceSyncable> prefs_ptr_;
   FakeWebStateListDelegate web_state_list_delegate_;
+  std::unique_ptr<webauthn::TestPasskeyModel> passkey_model_;
   std::unique_ptr<WebStateList> web_state_list_;
   std::unique_ptr<web::FakeWebState> web_state_;
-  raw_ptr<web::WebState, DanglingUntriaged> web_state_ptr_;
-  raw_ptr<web::FakeWebFramesManager, DanglingUntriaged> frames_manager_ptr_;
-  raw_ptr<web::FakeWebFrame, DanglingUntriaged> main_frame_ptr_;
+  raw_ptr<web::WebState> web_state_ptr_ = nullptr;
+  raw_ptr<web::FakeWebFramesManager> frames_manager_ptr_ = nullptr;
+  raw_ptr<web::FakeWebFrame> main_frame_ptr_ = nullptr;
   scoped_refptr<password_manager::TestPasswordStore> store_;
   id consumer_;
   NSArray<id<FormSuggestionProvider>>* suggestion_providers_;
@@ -432,8 +554,11 @@ TEST_F(CredentialSuggestionBottomSheetMediatorTest, WithSuggestions) {
 
   OCMExpect([consumer_ setSuggestions:[OCMArg isNotNil]
                             andDomain:[OCMArg isNotNil]]);
-  OCMExpect(
-      [consumer_ setPrimaryActionString:PrimaryActionLabelForPasswordFill()]);
+  OCMExpect([consumer_
+      setPrimaryActionString:PrimaryActionLabelForPasswordFill()
+       secondaryActionString:l10n_util::GetNSString(
+                                 IDS_IOS_CREDENTIAL_BOTTOM_SHEET_USE_KEYBOARD)
+        secondaryActionImage:[OCMArg any]]);
 
   [mediator_ setConsumer:consumer_];
   EXPECT_OCMOCK_VERIFY(consumer_);
@@ -453,7 +578,33 @@ TEST_F(CredentialSuggestionBottomSheetMediatorTest,
   OCMExpect([consumer_ setSuggestions:[OCMArg isNotNil]
                             andDomain:[OCMArg isNotNil]]);
   [[consumer_ expect]
-      setPrimaryActionString:PrimaryActionLabelForUsernameFill()];
+      setPrimaryActionString:PrimaryActionLabelForUsernameFill()
+       secondaryActionString:l10n_util::GetNSString(
+                                 IDS_IOS_CREDENTIAL_BOTTOM_SHEET_USE_KEYBOARD)
+        secondaryActionImage:[OCMArg any]];
+
+  [mediator_ setConsumer:consumer_];
+  EXPECT_OCMOCK_VERIFY(consumer_);
+}
+
+TEST_F(CredentialSuggestionBottomSheetMediatorTest,
+       WithSuggestionsForConditionalPasskeyLogin) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kIOSPasskeyShim,
+                            kIOSPasskeyConditionalLoginWithShim},
+      /*disabled_features=*/{});
+
+  CreateMediatorWithDefaultSuggestions();
+  ASSERT_TRUE(mediator_);
+
+  OCMExpect([consumer_ setSuggestions:[OCMArg isNotNil]
+                            andDomain:[OCMArg isNotNil]]);
+  OCMExpect([consumer_
+      setPrimaryActionString:PrimaryActionLabelForUsernameFill()
+       secondaryActionString:l10n_util::GetNSString(
+                                 IDS_IOS_CREDENTIAL_BOTTOM_SHEET_USE_KEYBOARD)
+        secondaryActionImage:[OCMArg any]]);
 
   [mediator_ setConsumer:consumer_];
   EXPECT_OCMOCK_VERIFY(consumer_);
@@ -490,7 +641,8 @@ TEST_F(CredentialSuggestionBottomSheetMediatorTest,
 
   password_manager::CredentialUIEntry expectedCredential;
   expectedCredential.username = u"test1";
-  expectedCredential.password = u"test1password";
+  expectedCredential.password =
+      password_manager::PasswordString(u"test1password");
   password_manager::CredentialFacet facet;
   GURL URL(u"http://www.example.com/");
   facet.signon_realm = URL.spec();
@@ -517,7 +669,8 @@ TEST_F(CredentialSuggestionBottomSheetMediatorTest,
 
   password_manager::CredentialUIEntry expectedCredential;
   expectedCredential.username = u"test1";
-  expectedCredential.password = u"test1password";
+  expectedCredential.password =
+      password_manager::PasswordString(u"test1password");
   password_manager::CredentialFacet facet;
   GURL URL(u"http://www.example.com/");
   facet.signon_realm = URL.spec();
@@ -546,6 +699,291 @@ TEST_F(CredentialSuggestionBottomSheetMediatorTest,
   ASSERT_TRUE(mediator_);
   [mediator_ setConsumer:consumer_];
 
-  web_state_list_.reset();
+  task_environment_.RunUntilIdle();
+  ResetWebStateList();
+}
+
+// Tests that when there is both a password suggestion and a passkey suggestion
+// for the same account (username), only the passkey suggestion is displayed.
+TEST_F(CredentialSuggestionBottomSheetMediatorTest,
+       FiltersDuplicatePasswordSuggestions) {
+  NSString* username1 = base::SysUTF8ToNSString(kTestUsername1);
+  NSString* displayName1 = base::SysUTF8ToNSString(kTestDisplayName1);
+  NSString* username2 = base::SysUTF8ToNSString(kTestUsername2);
+  std::vector<uint8_t> credentialId = {1, 2, 3, 4};
+
+  FormSuggestion* passkeySuggestion1 = [FormSuggestion
+      suggestionWithValue:displayName1
+       displayDescription:
+           [NSString stringWithFormat:@"%@ • %@",
+                                      l10n_util::GetNSString(
+                                          IDS_IOS_PASSKEY_SUGGESTION_LABEL),
+                                      username1]
+                     icon:nil
+                     type:autofill::SuggestionType::kWebauthnCredential
+                  payload:autofill::Suggestion::Payload(
+                              autofill::Suggestion::Guid(
+                                  base::Base64Encode(credentialId)))
+           requiresReauth:YES];
+
+  FormSuggestion* passwordSuggestion1 = [FormSuggestion
+      suggestionWithValue:username1
+       displayDescription:nil
+                     icon:nil
+                     type:autofill::SuggestionType::kPasswordEntry
+                  payload:autofill::Suggestion::Payload()
+           requiresReauth:YES];
+
+  FormSuggestion* passwordSuggestion2 = [FormSuggestion
+      suggestionWithValue:username2
+       displayDescription:nil
+                     icon:nil
+                     type:autofill::SuggestionType::kPasswordEntry
+                  payload:autofill::Suggestion::Payload()
+           requiresReauth:YES];
+
+  SetUpMockPasskeyDelegate(credentialId, {5, 6, 7, 8}, kTestUsername1,
+                           kTestDisplayName1);
+  id mockController = SetupSuggestionsMockAndInitialize(
+      @[ passkeySuggestion1, passwordSuggestion1, passwordSuggestion2 ]);
+
+  OCMExpect([consumer_
+      setSuggestions:[OCMArg checkWithBlock:^BOOL(
+                                 NSArray<FormSuggestion*>* suggestions) {
+        EXPECT_EQ(suggestions.count, 2U);
+        // Verify the passkey is preserved.
+        EXPECT_EQ(suggestions[0].type,
+                  autofill::SuggestionType::kWebauthnCredential);
+        EXPECT_NSEQ(suggestions[0].value, displayName1);
+
+        // Verify the password for user1 is removed, but the password for user2
+        // is preserved.
+        EXPECT_EQ(suggestions[1].type,
+                  autofill::SuggestionType::kPasswordEntry);
+        EXPECT_NSEQ(suggestions[1].value, username2);
+        return YES;
+      }]
+           andDomain:[OCMArg isNotNil]]);
+
+  OCMExpect([consumer_
+      setPrimaryActionString:PrimaryActionLabelForPasswordFill()
+       secondaryActionString:l10n_util::GetNSString(
+                                 IDS_IOS_CREDENTIAL_BOTTOM_SHEET_USE_KEYBOARD)
+        secondaryActionImage:[OCMArg any]]);
+
+  [mediator_ setConsumer:consumer_];
   EXPECT_OCMOCK_VERIFY(consumer_);
+
+  [mockController stopMocking];
+}
+
+// Tests that selecting a suggestion and synchronously deallocating the mediator
+// inside the completion block does not cause a use-after-free crash.
+TEST_F(CredentialSuggestionBottomSheetMediatorTest,
+       SelectSuggestionDeallocatesMediatorSynchronously) {
+  suggestion_providers_ =
+      @[ [CredentialSuggestionBottomSheetMediatorTestSuggestionProvider
+          providerWithSuggestions] ];
+  CreateMediator();
+
+  ASSERT_TRUE(mediator_);
+
+  FormSuggestion* suggestion = [FormSuggestion
+      suggestionWithValue:@"foo"
+       displayDescription:nil
+                     icon:nil
+                     type:autofill::SuggestionType::kPasswordEntry
+                  payload:autofill::Suggestion::Payload()
+           requiresReauth:NO];
+
+  __block CredentialSuggestionBottomSheetMediator* localMediator = mediator_;
+  mediator_ = nil;
+
+  __block BOOL completionCalled = NO;
+  ProceduralBlock completion = ^{
+    completionCalled = YES;
+    localMediator = nil;
+  };
+
+  [localMediator selectSuggestion:suggestion atIndex:0 completion:completion];
+
+  EXPECT_TRUE(completionCalled);
+  EXPECT_EQ(localMediator, nil);
+}
+
+TEST_F(CredentialSuggestionBottomSheetMediatorTest,
+       ReauthMarksPasskeyAsUserVerified) {
+  // 1. Create a FakeIOSPasskeyClient and PasskeyTabHelper for the web state.
+  auto client = std::make_unique<webauthn::FakeIOSPasskeyClient>();
+  webauthn::FakeIOSPasskeyClient* fake_client = client.get();
+
+  passkey_model_ = std::make_unique<webauthn::TestPasskeyModel>();
+
+  webauthn::PasskeyTabHelper::CreateForWebState(
+      web_state_ptr_, passkey_model_.get(), /*password_store=*/nullptr,
+      std::move(client));
+
+  // 2. Set up the passkey credential in the delegate and insert the WebState.
+  std::vector<uint8_t> credential_id = {1, 2, 3, 4};
+  std::vector<uint8_t> user_id = {5, 6, 7, 8};
+  std::string username = "user1";
+  std::string display_name = "User 1";
+  SetUpMockPasskeyDelegate(credential_id, user_id, username, display_name);
+
+  // Create a frame so credential suggestions can be provided for that frame.
+  auto main_frame = web::FakeWebFrame::Create(
+      kMainFrameId, /*is_main_frame=*/true, GURL(kTestUrl));
+  main_frame_ptr_ = main_frame.get();
+  main_frame_ptr_->set_browser_state(profile_.get());
+  frames_manager_ptr_->AddWebFrame(std::move(main_frame));
+
+  // Add the frame to the PageContentWorld frames manager as well for passkey
+  // flows.
+  auto page_world_main_frame = web::FakeWebFrame::Create(
+      kMainFrameId, /*is_main_frame=*/true, GURL(kTestUrl));
+  page_world_main_frame->set_browser_state(profile_.get());
+  web::FakeWebFramesManager* page_world_frames_manager =
+      static_cast<web::FakeWebFramesManager*>(
+          web_state_ptr_->GetWebFramesManager(
+              web::ContentWorld::kPageContentWorld));
+  page_world_frames_manager->AddWebFrame(std::move(page_world_main_frame));
+
+  sync_pb::WebauthnCredentialSpecifics passkey;
+  passkey.set_rp_id(kTestRpId);
+  passkey.set_credential_id(
+      std::string(credential_id.begin(), credential_id.end()));
+  passkey.set_sync_id(base::RandBytesAsString(16));
+  passkey.set_user_id(std::string(user_id.begin(), user_id.end()));
+  passkey.set_user_name(username);
+  passkey.set_user_display_name(display_name);
+  passkey_model_->AddNewPasskeyForTesting(std::move(passkey));
+
+  // Retrieve the delegate from the factory.
+  webauthn::IOSWebAuthnCredentialsDelegateFactory* delegateFactory =
+      webauthn::IOSWebAuthnCredentialsDelegateFactory::GetFactory(
+          web_state_ptr_);
+  webauthn::IOSWebAuthnCredentialsDelegate* delegate =
+      delegateFactory->GetDelegateForFrameId(kMainFrameId);
+  ASSERT_TRUE(delegate);
+
+  // 3. Set up the mock reauth module to succeed.
+  id mock_reauth_module = OCMProtocolMock(@protocol(ReauthenticationProtocol));
+  OCMStub([mock_reauth_module canAttemptReauth]).andReturn(YES);
+
+  __block void (^completionHandler)(ReauthenticationResult);
+  OCMExpect([mock_reauth_module
+      attemptReauthWithLocalizedReason:[OCMArg any]
+                  canReusePreviousAuth:NO
+                               handler:[OCMArg checkWithBlock:^BOOL(id obj) {
+                                 completionHandler = [obj copy];
+                                 return YES;
+                               }]]);
+
+  // 4. Create an assertion request in PasskeyTabHelper so SelectPasskey can
+  // find it.
+  autofill::ChildFrameRegistrar* registrar =
+      autofill::ChildFrameRegistrar::GetOrCreateForWebState(web_state_ptr_);
+  autofill::LocalFrameToken local_token(
+      *autofill::DeserializeJavaScriptFrameId(kMainFrameId));
+  autofill::RemoteFrameToken remote_token(
+      *autofill::DeserializeJavaScriptFrameId(kRemoteFrameId));
+  registrar->RegisterMapping(remote_token, local_token);
+
+  webauthn::IOSPasskeyClient::RequestInfo request_info(
+      kMainFrameId, "request_id", remote_token);
+  device::PublicKeyCredentialRpEntity rp_entity(kTestRpId);
+  std::vector<uint8_t> challenge;
+  webauthn::PasskeyRequestParams request_params(
+      std::move(request_info), std::move(rp_entity), std::move(challenge),
+      device::UserVerificationRequirement::kPreferred,
+      webauthn::PasskeyRequestParams::RequestType::kModal,
+      webauthn::PasskeyExtensionData());
+  webauthn::AssertionRequestParams params(std::move(request_params), {});
+  webauthn::PasskeyTabHelper::FromWebState(web_state_ptr_)
+      ->HandleGetRequestedEvent(std::move(params));
+
+  // 5. Initialize the mediator (active WebState is now valid in the list!).
+  mediator_ = [[CredentialSuggestionBottomSheetMediator alloc]
+        initWithWebStateList:web_state_list_.get()
+               faviconLoader:IOSChromeFaviconLoaderFactory::GetForProfile(
+                                 profile_.get())
+                 prefService:prefs_ptr_
+                      params:params_
+                reauthModule:mock_reauth_module
+        profilePasswordStore:store_
+        accountPasswordStore:nullptr
+      sharedURLLoaderFactory:nullptr
+           engagementTracker:nil];
+
+  EXPECT_EQ(mediator_.webAuthnCredentialsDelegate.get(), delegate);
+  auto passkeys_result = delegate->GetPasskeys();
+  ASSERT_TRUE(passkeys_result.has_value() && *passkeys_result);
+  EXPECT_EQ((*passkeys_result)->size(), 1u);
+
+  // 6. Select the suggestion requiring reauth.
+  FormSuggestion* passkeySuggestion = [FormSuggestion
+      suggestionWithValue:base::SysUTF8ToNSString(display_name)
+       displayDescription:nil
+                     icon:nil
+                     type:autofill::SuggestionType::kWebauthnCredential
+                  payload:autofill::Suggestion::Guid(
+                              base::Base64Encode(credential_id))
+           requiresReauth:YES];
+
+  // We need to set the suggestions on the mediator to allow
+  // didSelectSuggestion.
+  mediator_.suggestions = @[ passkeySuggestion ];
+
+  [mediator_ didSelectSuggestion:passkeySuggestion
+                         atIndex:0
+                      completion:^{
+                      }];
+
+  // 7. Verify reauth was attempted.
+  [mock_reauth_module verify];
+
+  // 8. Complete the reauth with success.
+  completionHandler(ReauthenticationResult::kSuccess);
+
+  // Verify that FetchKeys was called with kCompleted!
+  EXPECT_EQ(fake_client->last_user_verification_status(),
+            webauthn::PasskeyUserVerificationStatus::kCompleted);
+}
+
+// Tests that passkey credentials are fetched for the form and can be retrieved
+// for a passkey suggestion.
+TEST_F(CredentialSuggestionBottomSheetMediatorTest, FetchesPasskeyCredentials) {
+  NSString* displayName = base::SysUTF8ToNSString(kTestDisplayName1);
+  std::vector<uint8_t> credentialId = {1, 2, 3, 4};
+  std::vector<uint8_t> userId = {5, 6, 7, 8};
+
+  FormSuggestion* passkeySuggestion = [FormSuggestion
+      suggestionWithValue:displayName
+       displayDescription:nil
+                     icon:nil
+                     type:autofill::SuggestionType::kWebauthnCredential
+                  payload:autofill::Suggestion::Payload(
+                              autofill::Suggestion::Guid(
+                                  base::Base64Encode(credentialId)))
+           requiresReauth:YES];
+
+  SetUpMockPasskeyDelegate(credentialId, userId, kTestUsername1,
+                           kTestDisplayName1);
+  id mockController = SetupSuggestionsMockAndInitialize(@[ passkeySuggestion ]);
+
+  password_manager::CredentialUIEntry expectedCredential(
+      password_manager::PasskeyCredential(
+          password_manager::PasskeyCredential::Source::kICloudKeychain,
+          password_manager::PasskeyCredential::RpId(kTestRpId),
+          password_manager::PasskeyCredential::CredentialId(credentialId),
+          password_manager::PasskeyCredential::UserId(userId),
+          password_manager::PasskeyCredential::Username(kTestUsername1),
+          password_manager::PasskeyCredential::DisplayName(kTestDisplayName1)));
+
+  std::optional<password_manager::CredentialUIEntry> credential =
+      [mediator_ getCredentialForFormSuggestion:passkeySuggestion];
+  ASSERT_TRUE(credential.has_value());
+  EXPECT_EQ(credential.value(), expectedCredential);
+
+  [mockController stopMocking];
 }

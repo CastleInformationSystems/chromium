@@ -5,9 +5,13 @@
 #ifndef UI_ACCESSIBILITY_AX_ACTION_DATA_H_
 #define UI_ACCESSIBILITY_AX_ACTION_DATA_H_
 
+#include <optional>
 #include <string>
 #include <utility>
 
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "ui/accessibility/ax_attributes.h"
 #include "ui/accessibility/ax_base_export.h"
 #include "ui/accessibility/ax_constants.mojom.h"
 #include "ui/accessibility/ax_enums.mojom-shared.h"
@@ -56,9 +60,6 @@ struct AX_BASE_EXPORT AXActionData {
   // The request id of this action tracked by the client.
   int request_id = -1;
 
-  // Use enums from ax::mojom::ActionFlags
-  int flags = 0;
-
   // For an action that creates a selection, the selection anchor and focus
   // (see ax_tree_data.h for definitions).
   int anchor_node_id = -1;
@@ -78,8 +79,10 @@ struct AX_BASE_EXPORT AXActionData {
   // For custom action.
   AXNodeID custom_action_id = kInvalidAXNodeID;
 
-  // The target rect for the action.
-  gfx::Rect target_rect;
+  // The target rect for the action. For `kScrollToMakeVisible`, this is an
+  // optional node-local subfocus rectangle; when `std::nullopt`, the target
+  // node's full bounding box is scrolled into view.
+  std::optional<gfx::Rect> target_rect;
 
   // The target point for the action in screen coordinates.
   gfx::Point target_point;
@@ -108,6 +111,46 @@ struct AX_BASE_EXPORT AXActionData {
   // The child tree that needs to be stitched at `target_node_id`. Only used by
   // `ax::mojom::Action::kStitchChildTree`.
   AXTreeID child_tree_id = AXTreeIDUnknown();
+
+  // Int list attributes.
+  AXIntListAttributes intlist_attributes;
+  bool HasIntListAttribute(ax::mojom::IntListAttribute attribute) const {
+    return intlist_attributes.Has(attribute);
+  }
+
+  base::span<const int32_t> GetIntListAttribute(
+      ax::mojom::IntListAttribute attribute) const LIFETIME_BOUND {
+    return intlist_attributes.Get(attribute);
+  }
+
+  void AddIntListAttribute(ax::mojom::IntListAttribute attribute,
+                           const std::vector<int32_t>& val) {
+    intlist_attributes.Set(attribute, val);
+  }
+
+  void RemoveIntListAttribute(ax::mojom::IntListAttribute attribute) {
+    intlist_attributes.Remove(attribute);
+  }
+
+  // String list attributes.
+  AXStringListAttributes stringlist_attributes;
+  bool HasStringListAttribute(ax::mojom::StringListAttribute attribute) const {
+    return stringlist_attributes.Has(attribute);
+  }
+
+  base::span<const std::string> GetStringListAttribute(
+      ax::mojom::StringListAttribute attribute) const LIFETIME_BOUND {
+    return stringlist_attributes.Get(attribute);
+  }
+
+  void AddStringListAttribute(ax::mojom::StringListAttribute attribute,
+                              const std::vector<std::string>& val) {
+    stringlist_attributes.Set(attribute, val);
+  }
+
+  void RemoveStringListAttribute(ax::mojom::StringListAttribute attribute) {
+    stringlist_attributes.Remove(attribute);
+  }
 };
 
 }  // namespace ui

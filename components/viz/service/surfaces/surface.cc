@@ -180,6 +180,7 @@ void Surface::OnViewTransitionSaved(
   // Since the transition's Save directive is fulfilled, we can remove it as
   // dependency.
   view_transition_dependencies_.erase(transition_token);
+  deadline_->SetViewTransitionDeadline(base::TimeTicks());
 
   // Return early since there are still dependencies to be fulfilled.
   if (!view_transition_dependencies_.empty() ||
@@ -255,8 +256,7 @@ Surface::QueueFrameResult Surface::QueueFrame(
     base::ScopedClosureRunner frame_rejected_callback) {
   if (frame.size_in_pixels() != surface_info_.size_in_pixels() ||
       frame.device_scale_factor() != surface_info_.device_scale_factor()) {
-    TRACE_EVENT_INSTANT0("viz", "Surface invariants violation",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("viz", "Surface invariants violation");
     return QueueFrameResult::REJECTED;
   }
 
@@ -272,9 +272,8 @@ Surface::QueueFrameResult Surface::QueueFrame(
     // Return oldest frame if uncommitted queue is full.
     DCHECK_LE(uncommitted_frames_.size(), max_uncommitted_frames_);
     if (uncommitted_frames_.size() == max_uncommitted_frames_) {
-      TRACE_EVENT_INSTANT1("viz", "DropUncommitedFrame",
-                           TRACE_EVENT_SCOPE_THREAD, "queue_length",
-                           uncommitted_frames_.size());
+      TRACE_EVENT_INSTANT("viz", "DropUncommitedFrame", "queue_length",
+                          uncommitted_frames_.size());
 
       UnrefFrameResourcesAndRunCallbacks(
           std::move(uncommitted_frames_.front()));
@@ -286,9 +285,8 @@ Surface::QueueFrameResult Surface::QueueFrame(
     // If we still have space in queue we should send ack the client because we
     // can receive another frame without dropping it.
     if (uncommitted_frames_.size() < max_uncommitted_frames_) {
-      TRACE_EVENT_INSTANT1("viz", "AckingUncommitedFrame",
-                           TRACE_EVENT_SCOPE_THREAD, "queue_length",
-                           uncommitted_frames_.size());
+      TRACE_EVENT_INSTANT("viz", "AckingUncommitedFrame", "queue_length",
+                          uncommitted_frames_.size());
       uncommitted_frames_.back().SendAckIfNeeded(surface_client_.get());
     }
 
@@ -319,24 +317,22 @@ Surface::QueueFrameResult Surface::CommitFrame(FrameData frame) {
   pending_frame_data_.reset();
   view_transition_dependencies_.clear();
 
-  if (features::ShouldAckCOREarlyForViewTransition()) {
-    for (const auto& directive : frame.frame.metadata.transition_directives) {
-      const auto& token = directive.transition_token();
-      // If there is no SurfaceAnimationManager for the `token` and an Animate
-      // directive has been issued, then previous frame is held up and has not
-      // performed Save directive yet for it's view transition. So add this
-      // token as dependency for new document's surface which needs to be
-      // resolved for activation.
-      if (directive.type() ==
-              CompositorFrameTransitionDirective::Type::kAnimateRenderer &&
-          !surface_manager_->FrameSinkManagerHasViewTransitionToken(token) &&
-          directive.delay_layer_tree_view_deletion()) {
-        // Observe FrameSinkManager if we're not already observing.
-        if (!frame_sink_manager_observation_.IsObserving()) {
-          frame_sink_manager_observation_.Observe(surface_manager_);
-        }
-        view_transition_dependencies_.insert(token);
+  for (const auto& directive : frame.frame.metadata.transition_directives) {
+    const auto& token = directive.transition_token();
+    // If there is no SurfaceAnimationManager for the `token` and an Animate
+    // directive has been issued, then previous frame is held up and has not
+    // performed Save directive yet for it's view transition. So add this
+    // token as dependency for new document's surface which needs to be
+    // resolved for activation.
+    if (directive.type() ==
+            CompositorFrameTransitionDirective::Type::kAnimateRenderer &&
+        !surface_manager_->FrameSinkManagerHasViewTransitionToken(token) &&
+        directive.delay_layer_tree_view_deletion()) {
+      // Observe FrameSinkManager if we're not already observing.
+      if (!frame_sink_manager_observation_.IsObserving()) {
+        frame_sink_manager_observation_.Observe(surface_manager_);
       }
+      view_transition_dependencies_.insert(token);
     }
   }
 
@@ -363,7 +359,14 @@ Surface::QueueFrameResult Surface::CommitFrame(FrameData frame) {
                       surface_info_.id().ToString(), "ActivationDependencies",
                       std::move(traced_value));
 
-    deadline_->Set(ResolveFrameDeadline(pending_frame_data_->frame));
+    deadline_->SetFrameDeadline(
+        ResolveFrameDeadline(pending_frame_data_->frame));
+    if (features::UsePerDependencyDeadlines()) {
+      deadline_->SetDependencyDeadlines(
+          ResolveDependencyDeadlines(pending_frame_data_->frame));
+      deadline_->SetViewTransitionDeadline(
+          ResolveViewTransitionDeadline(pending_frame_data_->frame));
+    }
     if (deadline_->HasDeadlinePassed()) {
       ActivatePendingFrameForDeadline();
     } else {
@@ -444,9 +447,11 @@ bool Surface::RequestCopyOfOutputOnActiveFrameRenderPassId(
 void Surface::OnActivationDependencyResolved(
     const SurfaceId& activation_dependency,
     SurfaceAllocationGroup* group) {
-  DCHECK(activation_dependencies_.count(activation_dependency));
-  activation_dependencies_.erase(activation_dependency);
+  size_t erased = activation_dependencies_.erase(activation_dependency);
+  CHECK_EQ(erased, 1u);
   blocking_allocation_groups_.erase(group);
+  // Notify SurfaceDependencyDeadline to prune the resolved dependency.
+  deadline_->OnActivationDependencyResolved(activation_dependency);
   if (!activation_dependencies_.empty() ||
       !view_transition_dependencies_.empty()) {
     return;
@@ -511,10 +516,9 @@ void Surface::ActivatePendingFrame() {
 
   std::optional<base::TimeDelta> duration = deadline_->Cancel();
   if (duration.has_value()) {
-    TRACE_EVENT_INSTANT2("viz", "SurfaceSynchronizationEvent",
-                         TRACE_EVENT_SCOPE_THREAD, "surface_id",
-                         surface_info_.id().ToString(), "duration_ms",
-                         duration.value().InMilliseconds());
+    TRACE_EVENT_INSTANT("viz", "SurfaceSynchronizationEvent", "surface_id",
+                        surface_info_.id().ToString(), "duration_ms",
+                        duration.value().InMilliseconds());
   }
 
   ActivateFrame(std::move(frame_data));
@@ -540,13 +544,19 @@ void Surface::CommitFramesRecursively(const CommitPredicate& predicate) {
   }
 
   if (HasPendingFrame()) {
-    for (auto& range : pending_frame_data_->frame.metadata.referenced_surfaces)
+    const std::vector<SurfaceRange> referenced_surfaces =
+        pending_frame_data_->frame.metadata.referenced_surfaces;
+    for (auto& range : referenced_surfaces) {
       surface_manager_->CommitFramesInRangeRecursively(range, predicate);
+    }
   }
 
   if (HasActiveFrame()) {
-    for (auto& range : active_frame_data_->frame.metadata.referenced_surfaces)
+    const std::vector<SurfaceRange> referenced_surfaces =
+        active_frame_data_->frame.metadata.referenced_surfaces;
+    for (auto& range : referenced_surfaces) {
       surface_manager_->CommitFramesInRangeRecursively(range, predicate);
+    }
   }
 
   // If we freed up some space in queue send ack for the last frame if it's
@@ -615,19 +625,28 @@ void Surface::UpdateReferencedAllocationGroups(
   referenced_allocation_groups_ = std::move(new_set);
 }
 
+// static
+bool Surface::ReferencesStartAllocationGroup(const SurfaceRange& range,
+                                             const Surface* latest_in_flight) {
+  if (!range.HasDifferentEmbedTokens()) {
+    return false;
+  }
+  return !latest_in_flight ||
+         latest_in_flight->surface_id().HasSameEmbedTokenAs(*range.start());
+}
+
 void Surface::RecomputeActiveReferencedSurfaces() {
   // Extract the latest in flight surface from the ranges in the frame then
   // notify SurfaceManager of the new references.
   active_referenced_surfaces_.clear();
   std::vector<SurfaceAllocationGroup*> new_referenced_allocation_groups;
-  for (const SurfaceRange& surface_range :
-       active_frame_data_->frame.metadata.referenced_surfaces) {
-    // Figure out what surface in the |surface_range| needs to be referenced.
-    Surface* surface =
-        surface_manager_->GetLatestInFlightSurface(surface_range);
-    if (surface) {
-      active_referenced_surfaces_.insert(surface->surface_id());
-    }
+  // Iterate over a copy because UpdateLastActiveReferenceAndMaybeActivate()
+  // can synchronously activate a referenced surface, which can resolve a
+  // dependency of this surface's pending frame and replace
+  // |active_frame_data_| while we're iterating over it.
+  const std::vector<SurfaceRange> referenced_surfaces =
+      active_frame_data_->frame.metadata.referenced_surfaces;
+  for (const SurfaceRange& surface_range : referenced_surfaces) {
     // The allocation group for the end of the SurfaceRange should always be
     // referenced.
     SurfaceAllocationGroup* end_allocation_group =
@@ -638,11 +657,12 @@ void Surface::RecomputeActiveReferencedSurfaces() {
       end_allocation_group->UpdateLastActiveReferenceAndMaybeActivate(
           surface_range.end());
     }
+    // Figure out what surface in the `surface_range` needs to be referenced.
+    Surface* surface =
+        surface_manager_->GetLatestInFlightSurface(surface_range);
     // Only reference the allocation group for the start of SurfaceRange if the
     // current referenced surface is a part of it.
-    if (surface_range.HasDifferentEmbedTokens() &&
-        (!surface ||
-         surface->surface_id().HasSameEmbedTokenAs(*surface_range.start()))) {
+    if (ReferencesStartAllocationGroup(surface_range, surface)) {
       SurfaceAllocationGroup* start_allocation_group =
           surface_manager_->GetOrCreateAllocationGroupForSurfaceId(
               *surface_range.start());
@@ -650,7 +670,14 @@ void Surface::RecomputeActiveReferencedSurfaces() {
         new_referenced_allocation_groups.push_back(start_allocation_group);
         start_allocation_group->UpdateLastActiveReferenceAndMaybeActivate(
             *surface_range.start());
+        // A surface from range start could have activated on previous line so
+        // check for latest surface again.
+        surface = start_allocation_group->FindLatestActiveSurfaceInRange(
+            surface_range);
       }
+    }
+    if (surface) {
+      active_referenced_surfaces_.insert(surface->surface_id());
     }
   }
 
@@ -662,6 +689,15 @@ void Surface::RecomputeActiveReferencedSurfaces() {
 
   UpdateReferencedAllocationGroups(std::move(new_referenced_allocation_groups));
   UpdateSurfaceReferences();
+}
+
+void Surface::RecomputeActiveFrameContentColorUsage() {
+  gfx::ContentColorUsage content_color_usage = gfx::ContentColorUsage::kSRGB;
+  for (const auto& resource : active_frame_data_->frame.resource_list) {
+    content_color_usage =
+        std::max(content_color_usage, resource.GetContentColorUsage());
+  }
+  active_frame_content_color_usage_ = content_color_usage;
 }
 
 // A frame is activated if all its Surface ID dependencies are active or a
@@ -695,6 +731,7 @@ void Surface::ActivateFrame(FrameData frame_data) {
   blocking_allocation_groups_.clear();
 
   RecomputeActiveReferencedSurfaces();
+  RecomputeActiveFrameContentColorUsage();
 
   for (auto& copy_request : old_copy_requests)
     RequestCopyOfOutputOnRootRenderPass(std::move(copy_request));
@@ -727,7 +764,7 @@ void Surface::ActivateFrame(FrameData frame_data) {
   // completely processed.
   const auto& metadata = GetActiveFrameMetadata();
   if (surface_client_ && metadata.send_frame_token_to_embedder) {
-    if (!FrameTokenGT(metadata.frame_token, last_sent_frame_token_)) {
+    if (metadata.frame_token <= last_sent_frame_token_) {
       uint32_t current_token = metadata.frame_token;
       uint32_t last_token = last_sent_frame_token_;
       base::debug::Alias(&current_token);
@@ -774,6 +811,58 @@ FrameDeadline Surface::ResolveFrameDeadline(
                        false /* use_default_lower_bound_deadline */);
 }
 
+base::flat_map<SurfaceId, base::TimeTicks> Surface::ResolveDependencyDeadlines(
+    const CompositorFrame& current_frame) {
+  base::flat_map<SurfaceId, base::TimeTicks> dependency_deadlines;
+  const auto& deps = current_frame.metadata.activation_dependencies;
+  const FrameDeadline& deadline = current_frame.metadata.deadline;
+
+  for (const auto& dep : deps) {
+    const SurfaceId& surface_id = dep.surface_id;
+    // Skip dependencies that are not blocking this surface. This can happen
+    // when the dependency is already active, or is outdated when
+    // `BypassOutdatedSurfaceActivation is enabled.
+    if (!activation_dependencies_.contains(surface_id)) {
+      continue;
+    }
+
+    uint32_t dep_deadline_in_frames;
+    if (dep.deadline_in_frames.has_value()) {
+      dep_deadline_in_frames = *dep.deadline_in_frames;
+    } else {
+      // Fall back to system default deadline, or effectively infinite if no
+      // default deadline is configured (e.g. in full-pipeline mode).
+      const std::optional<uint32_t>& default_deadline =
+          surface_manager_->activation_deadline_in_frames();
+      dep_deadline_in_frames =
+          default_deadline.value_or(std::numeric_limits<uint32_t>::max());
+    }
+
+    base::TimeTicks dep_wall_time =
+        deadline.frame_start_time() +
+        dep_deadline_in_frames * deadline.frame_interval();
+    dependency_deadlines[surface_id] = dep_wall_time;
+  }
+  return dependency_deadlines;
+}
+
+base::TimeTicks Surface::ResolveViewTransitionDeadline(
+    const CompositorFrame& current_frame) {
+  if (view_transition_dependencies_.empty()) {
+    return base::TimeTicks();
+  }
+
+  if (!current_frame.metadata.view_transition_deadline_in_frames.has_value()) {
+    return base::TimeTicks();
+  }
+  uint32_t deadline_in_frames =
+      *current_frame.metadata.view_transition_deadline_in_frames;
+
+  const FrameDeadline& deadline = current_frame.metadata.deadline;
+  return deadline.frame_start_time() +
+         deadline_in_frames * deadline.frame_interval();
+}
+
 void Surface::UpdateActivationDependencies(
     const CompositorFrame& current_frame) {
   for (SurfaceAllocationGroup* group : blocking_allocation_groups_)
@@ -793,19 +882,54 @@ void Surface::UpdateActivationDependencies(
     return;
   }
 
+  // Update the last pending reference in each allocation group. This
+  // may trigger fallback or deadline inheritance activations in those
+  // allocation groups. This surface isn't registered as a blocked embedder
+  // while this happens to avoid re-entrancy.
+  for (const auto& [surface_id, deadline] :
+       current_frame.metadata.activation_dependencies) {
+    SurfaceAllocationGroup* group =
+        surface_manager_->GetOrCreateAllocationGroupForSurfaceId(surface_id);
+    if (group) {
+      group->UpdateLastPendingReferenceAndMaybeActivate(surface_id);
+    }
+  }
+
+  // Now that all surface activations have happened, inspect which
+  // dependencies remain unresolved and register as a blocked embedder only for
+  // those.
   base::flat_set<raw_ptr<SurfaceAllocationGroup, CtnExperimental>>
       new_blocking_allocation_groups;
   std::vector<SurfaceId> new_activation_dependencies;
-  for (const SurfaceId& surface_id :
+  bool bypass_outdated_surface_activation =
+      base::FeatureList::IsEnabled(features::kBypassOutdatedSurfaceActivation);
+  for (const auto& [surface_id, deadline] :
        current_frame.metadata.activation_dependencies) {
     SurfaceAllocationGroup* group =
         surface_manager_->GetOrCreateAllocationGroupForSurfaceId(surface_id);
     if (new_blocking_allocation_groups.contains(group))
       continue;
-    if (group)
-      group->UpdateLastPendingReferenceAndMaybeActivate(surface_id);
+
     Surface* dependency = surface_manager_->GetSurfaceForId(surface_id);
-    if (dependency && dependency->HasActiveFrame()) {
+    bool is_active = dependency && dependency->HasActiveFrame();
+
+    if (!is_active && bypass_outdated_surface_activation && group &&
+        group->last_created_surface()) {
+      // Proactive Monotonic Range Check: Mitigates display server deadlocks
+      // caused by outdated surface activation dependency tokens when parent
+      // frames lag behind child renderer execution. If the demanded
+      // `surface_id` isn't currently active, but the allocation group's latest
+      // active surface already satisfies the monotonic range boundary, we
+      // natively treat the dependency as fulfilled upfront. This avoids blind
+      // storage of deadlocked blockers downstream.
+      SurfaceRange range(surface_id,
+                         group->last_created_surface()->surface_id());
+      if (group->FindLatestActiveSurfaceInRange(range)) {
+        is_active = true;
+      }
+    }
+
+    if (is_active) {
       // Normally every creation of SurfaceAllocationGroup should be followed by
       // a call to Register* to keep it alive. However, since this one already
       // has a registered surface, we don't have to do that.
@@ -826,21 +950,6 @@ void Surface::UpdateActivationDependencies(
   }
   activation_dependencies_ = std::move(new_activation_dependencies);
   blocking_allocation_groups_ = std::move(new_blocking_allocation_groups);
-}
-
-void Surface::TakeCopyOutputRequests(Surface::CopyRequestsMap* copy_requests) {
-  DCHECK(copy_requests->empty());
-  if (!active_frame_data_)
-    return;
-
-  for (const auto& render_pass : GetActiveFrame().render_pass_list) {
-    for (auto& request : render_pass->copy_requests) {
-      copy_requests->insert(
-          std::make_pair(render_pass->id, std::move(request)));
-    }
-    render_pass->copy_requests.clear();
-  }
-  MarkAsDrawn();
 }
 
 void Surface::TakeCopyOutputRequestsFromClient() {
@@ -877,11 +986,10 @@ void Surface::SetActiveFrameForViewTransition(CompositorFrame frame) {
 
   active_frame_data_->frame = std::move(frame);
 
-  if (features::ShouldAckCOREarlyForViewTransition()) {
-    // We need to recompute these as there can be undrawn surfaces as referenced
-    // surfaces for cross-doc view transitions on shared element replacement.
-    RecomputeActiveReferencedSurfaces();
-  }
+  // We need to recompute these as there can be undrawn surfaces as referenced
+  // surfaces for cross-doc view transitions on shared element replacement.
+  RecomputeActiveReferencedSurfaces();
+  RecomputeActiveFrameContentColorUsage();
 }
 
 const CompositorFrame& Surface::GetPendingFrame() {

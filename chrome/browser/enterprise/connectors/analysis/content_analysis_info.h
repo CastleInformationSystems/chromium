@@ -5,6 +5,8 @@
 #ifndef CHROME_BROWSER_ENTERPRISE_CONNECTORS_ANALYSIS_CONTENT_ANALYSIS_INFO_H_
 #define CHROME_BROWSER_ENTERPRISE_CONNECTORS_ANALYSIS_CONTENT_ANALYSIS_INFO_H_
 
+#include <optional>
+
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
@@ -31,12 +33,16 @@ class ContentAnalysisInfo : public ContentAnalysisInfoBase {
   // service. Connector-specific fields need to be added to the request
   // separately.
   void InitializeRequest(BinaryUploadRequest* request,
-                         bool include_enterprise_only_fields = true);
+                         bool include_enterprise_only_fields) override;
 
   // Returns email of the active Gaia user based on the values provided by
   // `tab_url()` and `identity_manager()`. Only returns a value for Workspace
   // sites.
   std::string GetContentAreaAccountEmail() const override;
+
+  // Defaults to `std::nullopt`.
+  std::optional<::safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo>
+  extension_initiator() const override;
 };
 
 // Simple implementation of `ContentAnalysisInfo` meant to obtain the value
@@ -50,7 +56,7 @@ class ContentAreaUserProvider : public ContentAnalysisInfo {
                              const GURL& tab_url);
   static std::string GetUser(const content::ClipboardEndpoint& endpoint);
 
-  ~ContentAreaUserProvider();
+  ~ContentAreaUserProvider() override;
 
  private:
   const AnalysisSettings& settings() const override;
@@ -86,7 +92,7 @@ class DownloadContentAreaUserProvider : public ContentAnalysisInfo {
  public:
   explicit DownloadContentAreaUserProvider(
       download::DownloadItem& download_item);
-  ~DownloadContentAreaUserProvider();
+  ~DownloadContentAreaUserProvider() override;
 
   // ContentAnalysisInfo:
   const GURL& url() const override;
@@ -97,6 +103,8 @@ class DownloadContentAreaUserProvider : public ContentAnalysisInfo {
   referrer_chain() const override;
   google::protobuf::RepeatedPtrField<std::string> frame_url_chain()
       const override;
+  std::optional<::safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo>
+  extension_initiator() const override;
 
  private:
   // ContentAnalysisInfo:
@@ -113,6 +121,8 @@ class DownloadContentAreaUserProvider : public ContentAnalysisInfo {
   google::protobuf::RepeatedPtrField<::safe_browsing::ReferrerChainEntry>
       referrer_chain_;
   google::protobuf::RepeatedPtrField<std::string> frame_url_chain_;
+  std::optional<::safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo>
+      extension_initiator_;
   base::WeakPtr<content::WebContents> web_contents_;
 };
 

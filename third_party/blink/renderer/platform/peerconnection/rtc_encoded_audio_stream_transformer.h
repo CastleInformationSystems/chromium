@@ -8,14 +8,14 @@
 #include <stdint.h>
 
 #include <memory>
-#include <vector>
 
-#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/synchronization/lock.h"
-#include "base/threading/thread_checker.h"
+#include "base/thread_annotations.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
 #include "third_party/webrtc/api/scoped_refptr.h"
 
 namespace base {
@@ -61,6 +61,8 @@ class PLATFORM_EXPORT RTCEncodedAudioStreamTransformer {
         std::unique_ptr<webrtc::TransformableAudioFrameInterface> frame);
 
     void StartShortCircuiting();
+
+    void StopShortCircuiting();
 
    private:
     explicit Broker(RTCEncodedAudioStreamTransformer* transformer_);
@@ -122,6 +124,10 @@ class PLATFORM_EXPORT RTCEncodedAudioStreamTransformer {
   scoped_refptr<Broker> GetBroker();
 
   void StartShortCircuiting();
+
+  // Undoes StartShortCircuiting(). Frames are then passed to the transformer
+  // callback again, or dropped until a callback is set.
+  void StopShortCircuiting();
 
  private:
   const scoped_refptr<Broker> broker_;

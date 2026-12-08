@@ -27,21 +27,19 @@
 #include "ui/message_center/public/cpp/notification.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#if BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/enterprise/reporting/extension_request/extension_request_notification_handler_android.h"
+#endif
 #include "chrome/browser/extensions/api/notifications/extension_notification_handler.h"
 #endif
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || \
     BUILDFLAG(IS_WIN)
-#include "chrome/browser/send_tab_to_self/desktop_notification_handler.h"
 #include "chrome/browser/sharing/sharing_notification_handler.h"
 #endif
 
-#if BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/nearby_sharing/nearby_notification_handler.h"
-#include "chrome/browser/nearby_sharing/nearby_sharing_service_factory.h"
-#endif
-
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/notifications/glic_actor_task_notification_handler.h"
 #include "chrome/browser/notifications/muted_notification_handler.h"
 #include "chrome/browser/notifications/screen_capture_notification_blocker.h"
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -79,14 +77,6 @@ NotificationDisplayServiceImpl::NotificationDisplayServiceImpl(Profile* profile)
     AddNotificationHandler(NotificationHandler::Type::WEB_PERSISTENT,
                            std::make_unique<PersistentNotificationHandler>());
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || \
-    BUILDFLAG(IS_WIN)
-    AddNotificationHandler(
-        NotificationHandler::Type::SEND_TAB_TO_SELF,
-        std::make_unique<send_tab_to_self::DesktopNotificationHandler>(
-            profile_));
-#endif
-
 #if (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || \
      BUILDFLAG(IS_WIN)) &&                                                 \
     BUILDFLAG(SAFE_BROWSING_AVAILABLE)
@@ -99,6 +89,12 @@ NotificationDisplayServiceImpl::NotificationDisplayServiceImpl(Profile* profile)
     AddNotificationHandler(
         NotificationHandler::Type::EXTENSION,
         std::make_unique<extensions::ExtensionNotificationHandler>());
+#if BUILDFLAG(IS_ANDROID)
+    AddNotificationHandler(
+        NotificationHandler::Type::EXTENSION_REQUEST,
+        std::make_unique<
+            enterprise_reporting::ExtensionRequestNotificationHandler>());
+#endif
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -106,6 +102,9 @@ NotificationDisplayServiceImpl::NotificationDisplayServiceImpl(Profile* profile)
                            std::make_unique<SharingNotificationHandler>());
     AddNotificationHandler(NotificationHandler::Type::ANNOUNCEMENT,
                            std::make_unique<AnnouncementNotificationHandler>());
+    AddNotificationHandler(
+        NotificationHandler::Type::GLIC_ACTOR_TASK,
+        std::make_unique<GlicActorTaskNotificationHandler>());
 
     auto screen_capture_blocker =
         std::make_unique<ScreenCaptureNotificationBlocker>(this);
@@ -124,14 +123,6 @@ NotificationDisplayServiceImpl::NotificationDisplayServiceImpl(Profile* profile)
               default_browser::DefaultBrowserChangedNotificationHandler>());
     }
 #endif
-#endif
-
-#if BUILDFLAG(IS_CHROMEOS)
-    if (NearbySharingServiceFactory::IsNearbyShareSupportedForBrowserContext(
-            profile_)) {
-      AddNotificationHandler(NotificationHandler::Type::NEARBY_SHARE,
-                             std::make_unique<NearbyNotificationHandler>());
-    }
 #endif
   }
 
@@ -158,6 +149,8 @@ void NotificationDisplayServiceImpl::ProcessNotificationOperation(
     const std::optional<bool>& is_suspicious,
     base::OnceClosure on_completed_cb) {
   NotificationHandler* handler = GetNotificationHandler(notification_type);
+  // TODO(crbug.com/586355582): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(handler);
   if (!handler) {
     LOG(ERROR) << "Unable to find a handler for "
@@ -172,7 +165,7 @@ void NotificationDisplayServiceImpl::ProcessNotificationOperation(
                        std::move(on_completed_cb));
       break;
     case NotificationOperation::kClose:
-      DCHECK(by_user.has_value());
+      CHECK(by_user.has_value(), base::NotFatalUntil::M161);
       handler->OnClose(profile_, origin, notification_id, by_user.value(),
                        std::move(on_completed_cb));
       for (auto& observer : observers_)
@@ -205,8 +198,9 @@ void NotificationDisplayServiceImpl::ProcessNotificationOperation(
 void NotificationDisplayServiceImpl::AddNotificationHandler(
     NotificationHandler::Type notification_type,
     std::unique_ptr<NotificationHandler> handler) {
-  DCHECK(handler);
-  DCHECK_EQ(notification_handlers_.count(notification_type), 0u);
+  CHECK(handler, base::NotFatalUntil::M161);
+  CHECK_EQ(notification_handlers_.count(notification_type), 0u,
+           base::NotFatalUntil::M161);
   notification_handlers_[notification_type] = std::move(handler);
 }
 
@@ -229,7 +223,7 @@ void NotificationDisplayServiceImpl::Display(
   // TODO(estade): in the future, the reverse should also be true: a
   // non-TRANSIENT type implies no delegate.
   if (notification_type == NotificationHandler::Type::TRANSIENT)
-    DCHECK(notification.delegate());
+    CHECK(notification.delegate(), base::NotFatalUntil::M161);
 
   CHECK(profile_ || notification_type == NotificationHandler::Type::TRANSIENT);
 
@@ -356,13 +350,14 @@ void NotificationDisplayServiceImpl::
 void NotificationDisplayServiceImpl::OverrideNotificationHandlerForTesting(
     NotificationHandler::Type notification_type,
     std::unique_ptr<NotificationHandler> handler) {
-  DCHECK(handler);
-  DCHECK_EQ(1u, notification_handlers_.count(notification_type));
+  CHECK(handler, base::NotFatalUntil::M161);
+  CHECK_EQ(1u, notification_handlers_.count(notification_type),
+           base::NotFatalUntil::M161);
   notification_handlers_[notification_type] = std::move(handler);
 }
 
 void NotificationDisplayServiceImpl::OnNotificationPlatformBridgeReady() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   bridge_delegator_initialized_ = true;
 
   // Flush any pending actions that have yet to execute.
@@ -377,7 +372,7 @@ void NotificationDisplayServiceImpl::OnGetDisplayed(
     DisplayedNotificationsCallback callback,
     std::set<std::string> notification_ids,
     bool supports_synchronization) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   std::set<std::string> queued =
       origin.has_value()

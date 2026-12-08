@@ -77,11 +77,7 @@ void SSLClientSocket::RecordSSLConnectResult(
     bool is_ech_capable,
     bool ech_enabled,
     const std::optional<std::vector<uint8_t>>& ech_retry_configs,
-    bool trust_anchor_ids_from_dns,
-    bool retried_with_trust_anchor_ids,
-    bool trust_anchor_retry_used_mtc_fallback,
     const LoadTimingInfo::ConnectTiming& connect_timing) {
-  const bool is_ok = result == OK;
   if (is_ech_capable && ech_enabled) {
     // These values are persisted to logs. Entries should not be renumbered
     // and numeric values should never be reused.
@@ -101,6 +97,7 @@ void SSLClientSocket::RecordSSLConnectResult(
       kErrorRollback = 5,
       kMaxValue = kErrorRollback,
     };
+    const bool is_ok = result == OK;
     ECHResult ech_result;
     if (!ech_retry_configs.has_value()) {
       ech_result =
@@ -114,32 +111,6 @@ void SSLClientSocket::RecordSSLConnectResult(
     base::UmaHistogramEnumeration("Net.SSL.ECHResult", ech_result);
   }
 
-  TrustAnchorIDsResult tai_result;
-  if (trust_anchor_ids_from_dns) {
-    if (retried_with_trust_anchor_ids && trust_anchor_retry_used_mtc_fallback) {
-      tai_result = is_ok ? TrustAnchorIDsResult::kDnsSuccessRetryMtcFallback
-                         : TrustAnchorIDsResult::kDnsErrorRetryMtcFallback;
-    } else if (retried_with_trust_anchor_ids) {
-      tai_result = is_ok ? TrustAnchorIDsResult::kDnsSuccessRetry
-                         : TrustAnchorIDsResult::kDnsErrorRetry;
-    } else {
-      tai_result = is_ok ? TrustAnchorIDsResult::kDnsSuccessInitial
-                         : TrustAnchorIDsResult::kDnsErrorInitial;
-    }
-  } else {
-    if (retried_with_trust_anchor_ids && trust_anchor_retry_used_mtc_fallback) {
-      tai_result = is_ok ? TrustAnchorIDsResult::kNoDnsSuccessRetryMtcFallback
-                         : TrustAnchorIDsResult::kNoDnsErrorRetryMtcFallback;
-    } else if (retried_with_trust_anchor_ids) {
-      tai_result = is_ok ? TrustAnchorIDsResult::kNoDnsSuccessRetry
-                         : TrustAnchorIDsResult::kNoDnsErrorRetry;
-    } else {
-      tai_result = is_ok ? TrustAnchorIDsResult::kNoDnsSuccessInitial
-                         : TrustAnchorIDsResult::kNoDnsErrorInitial;
-    }
-  }
-  base::UmaHistogramEnumeration("Net.SSL.TrustAnchorIDsResult", tai_result);
-
   if (result == OK) {
     DCHECK(!connect_timing.ssl_start.is_null());
     CHECK(ssl_socket);
@@ -147,11 +118,6 @@ void SSLClientSocket::RecordSSLConnectResult(
         connect_timing.ssl_end - connect_timing.ssl_start;
     UMA_HISTOGRAM_CUSTOM_TIMES("Net.SSL_Connection_Latency_2", connect_duration,
                                base::Milliseconds(1), base::Minutes(1), 100);
-    if (trust_anchor_ids_from_dns) {
-      base::UmaHistogramCustomTimes("Net.SSL_Connection_Latency_TrustAnchorIDs",
-                                    connect_duration, base::Milliseconds(1),
-                                    base::Minutes(1), 100);
-    }
 
     SSLInfo ssl_info;
     bool has_ssl_info = ssl_socket->GetSSLInfo(&ssl_info);
@@ -170,13 +136,15 @@ void SSLClientSocket::RecordSSLConnectResult(
       base::UmaHistogramSparse("Net.SSL_KeyExchange.ECDHE",
                                ssl_info.key_exchange_group);
     }
+
+    if (ssl_info.server_padding_received) {
+      base::UmaHistogramCustomTimes("Net.SSL_Connection_Latency_ServerPadding",
+                                    connect_duration, base::Milliseconds(1),
+                                    base::Minutes(1), 100);
+    }
   }
 
   base::UmaHistogramSparse("Net.SSL_Connection_Error", std::abs(result));
-  if (trust_anchor_ids_from_dns) {
-    base::UmaHistogramSparse("Net.SSL_Connection_Error_TrustAnchorIDs",
-                             std::abs(result));
-  }
 }
 
 SSLClientSocket::SSLClientSocket() = default;
@@ -237,6 +205,17 @@ SSLClientContext::~SSLClientContext() {
   }
   cert_verifier_->RemoveObserver(this);
   CertDatabase::GetInstance()->RemoveObserver(this);
+}
+
+EchMode SSLClientContext::GetEchMode(std::string_view hostname) const {
+  if (ssl_config_service_) {
+    return ssl_config_service_->GetEchMode(hostname);
+  }
+  return EchMode::kOpportunistic;
+}
+
+bool SSLClientContext::IsEchEnabled(std::string_view hostname) const {
+  return GetEchMode(hostname) != EchMode::kDisabled;
 }
 
 std::unique_ptr<SSLClientSocket> SSLClientContext::CreateSSLClientSocket(

@@ -5,9 +5,9 @@
 #include "ui/accessibility/ax_node.h"
 
 #include <algorithm>
+#include <string_view>
 
 #include "base/memory/raw_ptr.h"
-#include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -17,7 +17,6 @@
 #include "ui/accessibility/ax_computed_node_data.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_hypertext.h"
-#include "ui/accessibility/ax_language_detection.h"
 #include "ui/accessibility/ax_role_properties.h"
 #include "ui/accessibility/ax_selection.h"
 #include "ui/accessibility/ax_table_info.h"
@@ -45,7 +44,7 @@ AXNode::AXNode(AXTree* tree,
       parent_(parent) {
   // TODO(accessibility): Change to CHECK(tree_) after https://crbug.com/1511053
   // is fixed.
-  DCHECK(tree_);
+  CHECK(tree_, base::NotFatalUntil::M163);
   data_.id = id;
 }
 
@@ -57,18 +56,18 @@ AXNodeData&& AXNode::TakeData() {
 
 const std::vector<raw_ptr<AXNode, VectorExperimental>>& AXNode::GetAllChildren()
     const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return children_;
 }
 
 size_t AXNode::GetChildCount() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return children_.size();
 }
 
 #if AX_FAIL_FAST_BUILD()
 size_t AXNode::GetSubtreeCount() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   size_t count = 1;  // |this| counts as one.
   for (AXNode* child : children_) {
     count += child->GetSubtreeCount();
@@ -78,7 +77,7 @@ size_t AXNode::GetSubtreeCount() const {
 #endif  // AX_FAIL_FAST_BUILD()
 
 size_t AXNode::GetChildCountCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   const AXTreeManager* child_tree_manager = AXTreeManager::ForChildTree(*this);
   if (child_tree_manager)
@@ -89,34 +88,40 @@ size_t AXNode::GetChildCountCrossingTreeBoundary() const {
 
 size_t AXNode::GetUnignoredChildCount() const {
   DCHECK(!IsIgnored()) << "Called unignored method on ignored node: " << *this;
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return unignored_child_count_;
 }
 
 size_t AXNode::GetUnignoredChildCountCrossingTreeBoundary() const {
-  // TODO(nektar): Should DCHECK that this node is not ignored.
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  // TODO(accessibility): Add DCHECK(!IsIgnored()) once all call sites
+  // (including BrowserAccessibility::PlatformChildCount) are audited.
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   const AXTreeManager* child_tree_manager = AXTreeManager::ForChildTree(*this);
   if (child_tree_manager) {
     DCHECK_EQ(unignored_child_count_, 0u)
         << "A node cannot be hosting both a child tree and other nodes as "
            "children.";
-    return 1u;  // A child tree is never ignored.
+    // The root of a child tree is never ignored, thus the hosted tree always
+    // counts as one unignored child, whether or not its host is ignored.
+    return 1u;
   }
 
-  return unignored_child_count_;
+  // Each hosted tree takes the place of the ignored node that hosts it, which
+  // the cache cannot hold, because a tree connects and disconnects without a
+  // change to the data of its host.
+  return unignored_child_count_ + GetConnectedIgnoredChildTreeHostCount();
 }
 
 AXNode* AXNode::GetChildAtIndex(size_t index) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (index >= GetChildCount())
     return nullptr;
   return children_[index];
 }
 
 AXNode* AXNode::GetChildAtIndexCrossingTreeBoundary(size_t index) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   const AXTreeManager* child_tree_manager = AXTreeManager::ForChildTree(*this);
   if (child_tree_manager) {
@@ -130,8 +135,9 @@ AXNode* AXNode::GetChildAtIndexCrossingTreeBoundary(size_t index) const {
 }
 
 AXNode* AXNode::GetUnignoredChildAtIndex(size_t index) const {
-  // TODO(nektar): Should DCHECK that this node is not ignored.
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  // TODO(accessibility): Add DCHECK(!IsIgnored()) once all call sites
+  // (including BrowserAccessibility::PlatformChildCount) are audited.
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   for (auto it = UnignoredChildrenBegin(), end = UnignoredChildrenEnd();
        it != end; ++it) {
@@ -145,28 +151,45 @@ AXNode* AXNode::GetUnignoredChildAtIndex(size_t index) const {
 
 AXNode* AXNode::GetUnignoredChildAtIndexCrossingTreeBoundary(
     size_t index) const {
-  // TODO(nektar): Should DCHECK that this node is not ignored.
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  // TODO(accessibility): Add DCHECK(!IsIgnored()) once all call sites
+  // (including BrowserAccessibility::PlatformChildCount) are audited.
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   const AXTreeManager* child_tree_manager = AXTreeManager::ForChildTree(*this);
   if (child_tree_manager) {
     DCHECK_EQ(index, 0u)
         << "A node cannot be hosting both a child tree and other nodes as "
            "children.";
-    // A child tree is never ignored.
+    // The root of a child tree is never ignored, thus it is the only unignored
+    // child, whether or not its host is ignored.
     return child_tree_manager->GetRoot();
   }
 
-  return GetUnignoredChildAtIndex(index);
+  if (GetConnectedIgnoredChildTreeHostCount() == 0u) {
+    return GetUnignoredChildAtIndex(index);
+  }
+
+  for (auto it = UnignoredChildrenCrossingTreeBoundaryBegin(),
+            end = UnignoredChildrenCrossingTreeBoundaryEnd();
+       it != end; ++it) {
+    if (index == 0) {
+      return it.get();
+    }
+    --index;
+  }
+
+  return nullptr;
 }
 
 AXNode* AXNode::GetParent() const {
+  // TODO(crbug.com/585935998): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!tree_->GetTreeUpdateInProgressState());
   return parent_;
 }
 
 AXNode* AXNode::GetParentCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (parent_)
     return parent_;
   const AXTreeManager* manager = GetManager();
@@ -176,7 +199,7 @@ AXNode* AXNode::GetParentCrossingTreeBoundary() const {
 }
 
 AXNode* AXNode::GetUnignoredParent() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   AXNode* unignored_parent = GetParent();
   while (unignored_parent && unignored_parent->IsIgnored())
     unignored_parent = unignored_parent->GetParent();
@@ -184,12 +207,13 @@ AXNode* AXNode::GetUnignoredParent() const {
 }
 
 AXNode* AXNode::GetUnignoredParentCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   AXNode* unignored_parent = GetUnignoredParent();
   if (!unignored_parent) {
     const AXTreeManager* manager = GetManager();
-    if (manager)
-      unignored_parent = manager->GetParentNodeFromParentTree();
+    if (manager) {
+      unignored_parent = manager->GetUnignoredParentNodeFromParentTree();
+    }
   }
   return unignored_parent;
 }
@@ -215,42 +239,63 @@ base::stack<AXNode*> AXNode::GetAncestorsCrossingTreeBoundaryAsStack() const {
 }
 
 size_t AXNode::GetIndexInParent() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return index_in_parent_;
 }
 
 size_t AXNode::GetUnignoredIndexInParent() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return unignored_index_in_parent_;
 }
 
+size_t AXNode::GetUnignoredIndexInParentCrossingTreeBoundary() const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  // This node takes the place of its host, which is ignored and thus holds no
+  // index of its own. The host also lives in another tree, thus this test
+  // comes before the one that reads this tree.
+  if (GetIgnoredChildTreeHost()) {
+    return ComputeUnignoredIndexInParentCrossingTreeBoundary();
+  }
+
+  // A hosted tree that stands among the same unignored children moves this
+  // node by one place, which the cache does not hold.
+  if (tree_->HasIgnoredChildTreeHosts()) {
+    AXNode* parent = GetUnignoredParent();
+    if (parent && parent->GetConnectedIgnoredChildTreeHostCount() > 0u) {
+      return ComputeUnignoredIndexInParentCrossingTreeBoundary();
+    }
+  }
+
+  return GetUnignoredIndexInParent();
+}
+
 AXNode* AXNode::GetFirstChild() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return GetChildAtIndex(0);
 }
 
 AXNode* AXNode::GetFirstChildCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return GetChildAtIndexCrossingTreeBoundary(0);
 }
 
 AXNode* AXNode::GetFirstUnignoredChild() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
-  return ComputeFirstUnignoredChildRecursive();
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  return ComputeFirstUnignoredChildRecursive(/*crossing=*/false);
 }
 
 AXNode* AXNode::GetFirstUnignoredChildCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   const AXTreeManager* child_tree_manager = AXTreeManager::ForChildTree(*this);
   if (child_tree_manager)
     return child_tree_manager->GetRoot();
 
-  return ComputeFirstUnignoredChildRecursive();
+  return ComputeFirstUnignoredChildRecursive(/*crossing=*/true);
 }
 
 AXNode* AXNode::GetLastChild() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   size_t n = GetChildCount();
   if (n == 0)
     return nullptr;
@@ -258,7 +303,7 @@ AXNode* AXNode::GetLastChild() const {
 }
 
 AXNode* AXNode::GetLastChildCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   size_t n = GetChildCountCrossingTreeBoundary();
   if (n == 0)
     return nullptr;
@@ -266,150 +311,101 @@ AXNode* AXNode::GetLastChildCrossingTreeBoundary() const {
 }
 
 AXNode* AXNode::GetLastUnignoredChild() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
-  return ComputeLastUnignoredChildRecursive();
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  return ComputeLastUnignoredChildRecursive(/*crossing=*/false);
 }
 
 AXNode* AXNode::GetLastUnignoredChildCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   const AXTreeManager* child_tree_manager = AXTreeManager::ForChildTree(*this);
   if (child_tree_manager)
     return child_tree_manager->GetRoot();
 
-  return ComputeLastUnignoredChildRecursive();
+  return ComputeLastUnignoredChildRecursive(/*crossing=*/true);
 }
 
 AXNode* AXNode::GetDeepestFirstDescendant() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (!GetChildCount())
     return nullptr;
 
   AXNode* deepest_descendant = GetFirstChild();
-  DCHECK(deepest_descendant);
+  CHECK(deepest_descendant, base::NotFatalUntil::M163);
   while (deepest_descendant->GetChildCount()) {
     deepest_descendant = deepest_descendant->GetFirstChild();
-    DCHECK(deepest_descendant);
-  }
-
-  return deepest_descendant;
-}
-
-AXNode* AXNode::GetDeepestFirstDescendantCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
-  if (!GetChildCountCrossingTreeBoundary())
-    return nullptr;
-
-  AXNode* deepest_descendant = GetFirstChildCrossingTreeBoundary();
-  DCHECK(deepest_descendant);
-  while (deepest_descendant->GetChildCountCrossingTreeBoundary()) {
-    deepest_descendant =
-        deepest_descendant->GetFirstChildCrossingTreeBoundary();
-    DCHECK(deepest_descendant);
+    CHECK(deepest_descendant, base::NotFatalUntil::M163);
   }
 
   return deepest_descendant;
 }
 
 AXNode* AXNode::GetDeepestFirstUnignoredDescendant() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   DCHECK(!IsIgnored()) << "Called unignored method on ignored node: " << *this;
   if (!GetUnignoredChildCount())
     return nullptr;
 
   AXNode* deepest_descendant = GetFirstUnignoredChild();
-  DCHECK(deepest_descendant);
+  CHECK(deepest_descendant, base::NotFatalUntil::M163);
   while (deepest_descendant->GetUnignoredChildCount()) {
     deepest_descendant = deepest_descendant->GetFirstUnignoredChild();
-    DCHECK(deepest_descendant);
-  }
-
-  return deepest_descendant;
-}
-
-AXNode* AXNode::GetDeepestFirstUnignoredDescendantCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
-  DCHECK(!IsIgnored()) << "Called unignored method on ignored node: " << *this;
-  if (!GetUnignoredChildCountCrossingTreeBoundary())
-    return nullptr;
-
-  AXNode* deepest_descendant = GetFirstUnignoredChildCrossingTreeBoundary();
-  DCHECK(deepest_descendant);
-  while (deepest_descendant->GetUnignoredChildCountCrossingTreeBoundary()) {
-    deepest_descendant =
-        deepest_descendant->GetFirstUnignoredChildCrossingTreeBoundary();
-    DCHECK(deepest_descendant);
+    CHECK(deepest_descendant, base::NotFatalUntil::M163);
   }
 
   return deepest_descendant;
 }
 
 AXNode* AXNode::GetDeepestLastDescendant() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (!GetChildCount())
     return nullptr;
 
   AXNode* deepest_descendant = GetLastChild();
-  DCHECK(deepest_descendant);
+  CHECK(deepest_descendant, base::NotFatalUntil::M163);
   while (deepest_descendant->GetChildCount()) {
     deepest_descendant = deepest_descendant->GetLastChild();
-    DCHECK(deepest_descendant);
-  }
-
-  return deepest_descendant;
-}
-
-AXNode* AXNode::GetDeepestLastDescendantCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
-  DCHECK(!IsIgnored()) << "Called unignored method on ignored node: " << *this;
-  if (!GetChildCountCrossingTreeBoundary())
-    return nullptr;
-
-  AXNode* deepest_descendant = GetLastChildCrossingTreeBoundary();
-  DCHECK(deepest_descendant);
-  while (deepest_descendant->GetChildCountCrossingTreeBoundary()) {
-    deepest_descendant = deepest_descendant->GetLastChildCrossingTreeBoundary();
-    DCHECK(deepest_descendant);
+    CHECK(deepest_descendant, base::NotFatalUntil::M163);
   }
 
   return deepest_descendant;
 }
 
 AXNode* AXNode::GetDeepestLastUnignoredDescendant() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   DCHECK(!IsIgnored()) << "Called unignored method on ignored node: " << *this;
   if (!GetUnignoredChildCount())
     return nullptr;
 
   AXNode* deepest_descendant = GetLastUnignoredChild();
-  DCHECK(deepest_descendant);
+  CHECK(deepest_descendant, base::NotFatalUntil::M163);
   while (deepest_descendant->GetUnignoredChildCount()) {
     deepest_descendant = deepest_descendant->GetLastUnignoredChild();
-    DCHECK(deepest_descendant);
+    CHECK(deepest_descendant, base::NotFatalUntil::M163);
   }
 
   return deepest_descendant;
 }
 
 AXNode* AXNode::GetDeepestLastUnignoredDescendantCrossingTreeBoundary() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   DCHECK(!IsIgnored()) << "Called unignored method on ignored node: " << *this;
   if (!GetUnignoredChildCountCrossingTreeBoundary())
     return nullptr;
 
   AXNode* deepest_descendant = GetLastUnignoredChildCrossingTreeBoundary();
-  DCHECK(deepest_descendant);
+  CHECK(deepest_descendant, base::NotFatalUntil::M163);
   while (deepest_descendant->GetUnignoredChildCountCrossingTreeBoundary()) {
     deepest_descendant =
         deepest_descendant->GetLastUnignoredChildCrossingTreeBoundary();
-    DCHECK(deepest_descendant);
+    CHECK(deepest_descendant, base::NotFatalUntil::M163);
   }
 
   return deepest_descendant;
 }
 
 AXNode* AXNode::GetNextSibling() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   AXNode* parent = GetParent();
   if (!parent)
     return nullptr;
@@ -467,7 +463,11 @@ AXNode* AXNode::GetNextSibling() const {
 //    2 <-- [5] --> 4
 //    5 <-- [4] --> null
 AXNode* AXNode::GetNextUnignoredSibling() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  return ComputeNextUnignoredSibling(/*crossing=*/false);
+}
+
+AXNode* AXNode::ComputeNextUnignoredSibling(bool crossing) const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXNode* current = this;
 
   // If there are children of the |current| node still to consider.
@@ -480,13 +480,21 @@ AXNode* AXNode::GetNextUnignoredSibling() const {
     AXNode* candidate;
 
     if (considerChildren && (candidate = current->GetFirstChild())) {
-      if (!candidate->IsIgnored())
+      if (!candidate->IsIgnored()) {
         return candidate;
+      }
+      if (crossing && candidate->IsIgnoredChildTreeHost()) {
+        return candidate->GetHostedChildTreeRoot();
+      }
       current = candidate;
 
     } else if ((candidate = current->GetNextSibling())) {
-      if (!candidate->IsIgnored())
+      if (!candidate->IsIgnored()) {
         return candidate;
+      }
+      if (crossing && candidate->IsIgnoredChildTreeHost()) {
+        return candidate->GetHostedChildTreeRoot();
+      }
       current = candidate;
       // Look through the ignored candidate node to consider their children as
       // though they were siblings.
@@ -527,7 +535,7 @@ AXNode* AXNode::GetNextUnignoredSibling() const {
 }
 
 AXNode* AXNode::GetPreviousSibling() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   DCHECK(GetParent() || !GetIndexInParent())
       << "Root nodes lack a parent. Their index_in_parent should be 0.";
   size_t index = GetIndexInParent();
@@ -546,7 +554,11 @@ AXNode* AXNode::GetPreviousSibling() const {
 //
 // See the documentation for |GetNextUnignoredSibling| for more details.
 AXNode* AXNode::GetPreviousUnignoredSibling() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  return ComputePreviousUnignoredSibling(/*crossing=*/false);
+}
+
+AXNode* AXNode::ComputePreviousUnignoredSibling(bool crossing) const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXNode* current = this;
 
   // If there are children of the |current| node still to consider.
@@ -559,13 +571,21 @@ AXNode* AXNode::GetPreviousUnignoredSibling() const {
     AXNode* candidate;
 
     if (considerChildren && (candidate = current->GetLastChild())) {
-      if (!candidate->IsIgnored())
+      if (!candidate->IsIgnored()) {
         return candidate;
+      }
+      if (crossing && candidate->IsIgnoredChildTreeHost()) {
+        return candidate->GetHostedChildTreeRoot();
+      }
       current = candidate;
 
     } else if ((candidate = current->GetPreviousSibling())) {
-      if (!candidate->IsIgnored())
+      if (!candidate->IsIgnored()) {
         return candidate;
+      }
+      if (crossing && candidate->IsIgnoredChildTreeHost()) {
+        return candidate->GetHostedChildTreeRoot();
+      }
       current = candidate;
       // Look through the ignored candidate node to consider their children as
       // though they were siblings.
@@ -605,8 +625,28 @@ AXNode* AXNode::GetPreviousUnignoredSibling() const {
   return nullptr;
 }
 
+AXNode* AXNode::GetNextUnignoredSiblingCrossingTreeBoundary() const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  // This node takes the place of its host, thus it walks from the host.
+  const AXNode* start = this;
+  if (AXNode* host = GetIgnoredChildTreeHost()) {
+    start = host;
+  }
+  return start->ComputeNextUnignoredSibling(/*crossing=*/true);
+}
+
+AXNode* AXNode::GetPreviousUnignoredSiblingCrossingTreeBoundary() const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  // This node takes the place of its host, thus it walks from the host.
+  const AXNode* start = this;
+  if (AXNode* host = GetIgnoredChildTreeHost()) {
+    start = host;
+  }
+  return start->ComputePreviousUnignoredSibling(/*crossing=*/true);
+}
+
 AXNode* AXNode::GetNextUnignoredInTreeOrder() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (GetUnignoredChildCount())
     return GetFirstUnignoredChild();
 
@@ -623,7 +663,7 @@ AXNode* AXNode::GetNextUnignoredInTreeOrder() const {
 }
 
 AXNode* AXNode::GetPreviousUnignoredInTreeOrder() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   AXNode* sibling = GetPreviousUnignoredSibling();
   if (!sibling)
     return GetUnignoredParent();
@@ -636,37 +676,37 @@ AXNode* AXNode::GetPreviousUnignoredInTreeOrder() const {
 
 AXNode::AllChildCrossingTreeBoundaryIterator
 AXNode::AllChildrenCrossingTreeBoundaryBegin() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return AllChildCrossingTreeBoundaryIterator(
       this, GetFirstChildCrossingTreeBoundary());
 }
 
 AXNode::AllChildCrossingTreeBoundaryIterator
 AXNode::AllChildrenCrossingTreeBoundaryEnd() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return AllChildCrossingTreeBoundaryIterator(this, nullptr);
 }
 
 AXNode::UnignoredChildIterator AXNode::UnignoredChildrenBegin() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return UnignoredChildIterator(this, GetFirstUnignoredChild());
 }
 
 AXNode::UnignoredChildIterator AXNode::UnignoredChildrenEnd() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return UnignoredChildIterator(this, nullptr);
 }
 
 AXNode::UnignoredChildCrossingTreeBoundaryIterator
 AXNode::UnignoredChildrenCrossingTreeBoundaryBegin() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return UnignoredChildCrossingTreeBoundaryIterator(
       this, GetFirstUnignoredChildCrossingTreeBoundary());
 }
 
 AXNode::UnignoredChildCrossingTreeBoundaryIterator
 AXNode::UnignoredChildrenCrossingTreeBoundaryEnd() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return UnignoredChildCrossingTreeBoundaryIterator(this, nullptr);
 }
 
@@ -742,6 +782,12 @@ bool AXNode::IsText() const {
   if (GetRole() == ax::mojom::Role::kListMarker)
     return !IsIgnored() && !GetUnignoredChildCount();
   return ui::IsText(GetRole());
+}
+
+const AXNode* AXNode::GetTextAnchor() const {
+  const AXNode* text_anchor =
+      GetRole() == ax::mojom::Role::kInlineTextBox ? GetParent() : this;
+  return text_anchor && text_anchor->IsText() ? text_anchor : nullptr;
 }
 
 bool AXNode::IsLineBreak() const {
@@ -841,11 +887,17 @@ AXTreeManager* AXNode::GetManager() const {
   return AXTreeManager::FromID(tree_->GetAXTreeID());
 }
 
+bool AXNode::HasSelectionFocusInSubtree() const {
+  const AXNode* focus = tree()->GetFromId(GetSelection().focus_object_id);
+  return focus && focus->IsDescendantOf(this);
+}
+
 bool AXNode::HasVisibleCaretOrSelection() const {
-  const AXSelection selection = GetSelection();
-  const AXNode* focus = tree()->GetFromId(selection.focus_object_id);
-  if (!focus || !focus->IsDescendantOf(this))
+  if (!HasSelectionFocusInSubtree()) {
     return false;
+  }
+
+  const AXSelection selection = GetSelection();
 
   // A selection or the caret will be visible in a focused text field (including
   // a content editable).
@@ -878,12 +930,12 @@ AXSelection AXNode::GetUnignoredSelection() const {
   // the result for faster reuse.
   const AXNode* anchor = tree()->GetFromId(selection.anchor_object_id);
   if (anchor && !anchor->IsLeaf()) {
-    DCHECK_GE(selection.anchor_offset, 0);
+    CHECK_GE(selection.anchor_offset, 0, base::NotFatalUntil::M163);
     if (static_cast<size_t>(selection.anchor_offset) <
         anchor->GetChildCount()) {
       const AXNode* anchor_child =
           anchor->GetChildAtIndex(selection.anchor_offset);
-      DCHECK(anchor_child);
+      CHECK(anchor_child, base::NotFatalUntil::M163);
       selection.anchor_offset =
           static_cast<int>(anchor_child->GetUnignoredIndexInParent());
     } else {
@@ -894,11 +946,11 @@ AXSelection AXNode::GetUnignoredSelection() const {
 
   const AXNode* focus = tree()->GetFromId(selection.focus_object_id);
   if (focus && !focus->IsLeaf()) {
-    DCHECK_GE(selection.focus_offset, 0);
+    CHECK_GE(selection.focus_offset, 0, base::NotFatalUntil::M163);
     if (static_cast<size_t>(selection.focus_offset) < focus->GetChildCount()) {
       const AXNode* focus_child =
           focus->GetChildAtIndex(selection.focus_offset);
-      DCHECK(focus_child);
+      CHECK(focus_child, base::NotFatalUntil::M163);
       selection.focus_offset =
           static_cast<int>(focus_child->GetUnignoredIndexInParent());
     } else {
@@ -1070,7 +1122,7 @@ bool AXNode::CanComputeIntListAttribute(
   }
 }
 
-const std::vector<int32_t>& AXNode::GetIntListAttribute(
+base::span<const int32_t> AXNode::GetIntListAttribute(
     ax::mojom::IntListAttribute attribute) const {
   if (data().HasIntListAttribute(attribute)) {
     return data().GetIntListAttribute(attribute);
@@ -1078,19 +1130,7 @@ const std::vector<int32_t>& AXNode::GetIntListAttribute(
   if (CanComputeIntListAttribute(attribute)) {
     return GetComputedNodeData().ComputeAttribute(attribute);
   }
-  return data().GetIntListAttribute(ax::mojom::IntListAttribute::kNone);
-}
-
-AXLanguageInfo* AXNode::GetLanguageInfo() const {
-  return language_info_.get();
-}
-
-void AXNode::SetLanguageInfo(std::unique_ptr<AXLanguageInfo> lang_info) {
-  language_info_ = std::move(lang_info);
-}
-
-void AXNode::ClearLanguageInfo() {
-  language_info_.reset();
+  return {};
 }
 
 const AXComputedNodeData& AXNode::GetComputedNodeData() const {
@@ -1104,7 +1144,7 @@ void AXNode::ClearComputedNodeData() {
 }
 
 const std::string& AXNode::GetNameUTF8() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return this->GetStringAttribute(ax::mojom::StringAttribute::kName);
 }
 
@@ -1115,7 +1155,7 @@ std::u16string AXNode::GetNameUTF16() const {
 }
 
 const std::u16string& AXNode::GetHypertext() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   // TODO(nektar): Introduce proper caching of hypertext via
   // `AXHypertext::needs_update`.
   hypertext_ = AXHypertext();
@@ -1146,7 +1186,7 @@ const std::u16string& AXNode::GetHypertext() const {
     //
     // Note that the word "hypertext" comes from the IAccessible2 Standard and
     // has nothing to do with HTML.
-    static const base::NoDestructor<std::u16string> embedded_character_str(
+    static constexpr std::u16string_view kEmbeddedObjectCharacterStr(
         AXNode::kEmbeddedObjectCharacterUTF16);
     auto first = UnignoredChildrenCrossingTreeBoundaryBegin();
     for (auto iter = first, end = UnignoredChildrenCrossingTreeBoundaryEnd();
@@ -1158,12 +1198,12 @@ const std::u16string& AXNode::GetHypertext() const {
         hypertext_.hypertext += iter->GetTextContentUTF16();
       } else {
         int character_offset = static_cast<int>(hypertext_.hypertext.size());
-        auto inserted =
+        const auto [_, inserted] =
             hypertext_.hypertext_offset_to_hyperlink_child_index.emplace(
                 character_offset, static_cast<int>(std::distance(first, iter)));
-        DCHECK(inserted.second) << "An embedded object at " << character_offset
-                                << " has already been encountered.";
-        hypertext_.hypertext += *embedded_character_str;
+        DCHECK(inserted) << "An embedded object at " << character_offset
+                         << " has already been encountered.";
+        hypertext_.hypertext.append(kEmbeddedObjectCharacterStr);
       }
     }
   }
@@ -1181,28 +1221,28 @@ const std::map<int, int>& AXNode::GetHypertextOffsetToHyperlinkChildIndex()
 }
 
 const std::string& AXNode::GetTextContentUTF8() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return GetComputedNodeData().GetOrComputeTextContentUTF8();
 }
 
 const std::u16string& AXNode::GetTextContentUTF16() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return GetComputedNodeData().GetOrComputeTextContentUTF16();
 }
 
 int AXNode::GetTextContentLengthUTF8() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return GetComputedNodeData().GetOrComputeTextContentLengthUTF8();
 }
 
 int AXNode::GetTextContentLengthUTF16() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   return GetComputedNodeData().GetOrComputeTextContentLengthUTF16();
 }
 
 gfx::RectF AXNode::GetTextContentRangeBoundsUTF16(int start_offset,
                                                   int end_offset) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   DCHECK_LE(start_offset, end_offset)
       << "Invalid `start_offset` and `end_offset`.\n"
       << start_offset << ' ' << end_offset << "\nin\n"
@@ -1215,13 +1255,13 @@ gfx::RectF AXNode::GetTextContentRangeBoundsUTF16(int start_offset,
     return gfx::RectF();
   }
 
-  const std::vector<int32_t>& character_offsets =
+  base::span<const int32_t> character_offsets =
       GetIntListAttribute(ax::mojom::IntListAttribute::kCharacterOffsets);
   int character_offsets_length =
       base::checked_cast<int>(character_offsets.size());
   // Character offsets are always based on the UTF-16 representation of the
   // text.
-  if (character_offsets_length < GetTextContentLengthUTF16()) {
+  if (character_offsets_length < text_content_length) {
     // Blink might not return pixel offsets for all characters. Clamp the
     // character range to be within the number of provided pixels. Note that the
     // first character always starts at pixel 0, so an offset for that character
@@ -1277,15 +1317,10 @@ gfx::RectF AXNode::GetTextContentRangeBoundsUTF16(int start_offset,
 }
 
 std::string AXNode::GetLanguage() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
-  // Walk up tree considering both detected and author declared languages.
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  // Walk up tree considering author declared languages.
   for (const AXNode* cur = this; cur; cur = cur->GetParent()) {
-    // If language detection has assigned a language then we prefer that.
-    const AXLanguageInfo* lang_info = cur->GetLanguageInfo();
-    if (lang_info && !lang_info->language.empty())
-      return lang_info->language;
-
-    // If the page author has declared a language attribute we fallback to that.
+    // If the page author has declared a language attribute we use that.
     if (cur->HasStringAttribute(ax::mojom::StringAttribute::kLanguage))
       return cur->GetStringAttribute(ax::mojom::StringAttribute::kLanguage);
   }
@@ -1294,7 +1329,7 @@ std::string AXNode::GetLanguage() const {
 }
 
 std::string AXNode::GetValueForControl() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (data().IsTextField()) {
     // Returns the value of a text field. If necessary, computes the value from
     // the field's internal representation in the accessibility tree, in order
@@ -1354,24 +1389,24 @@ bool AXNode::IsTable() const {
   return IsTableLike(GetRole());
 }
 
-std::optional<int> AXNode::GetTableColCount() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+std::optional<int> AXNode::GetTableDomColCount() const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::nullopt;
-  return static_cast<int>(table_info->col_count);
+  return static_cast<int>(table_info->dom_col_count);
 }
 
-std::optional<int> AXNode::GetTableRowCount() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+std::optional<int> AXNode::GetTableDomRowCount() const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::nullopt;
-  return static_cast<int>(table_info->row_count);
+  return static_cast<int>(table_info->dom_row_count);
 }
 
 std::optional<int> AXNode::GetTableAriaColCount() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::nullopt;
@@ -1379,7 +1414,7 @@ std::optional<int> AXNode::GetTableAriaColCount() const {
 }
 
 std::optional<int> AXNode::GetTableAriaRowCount() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::nullopt;
@@ -1387,7 +1422,7 @@ std::optional<int> AXNode::GetTableAriaRowCount() const {
 }
 
 std::optional<int> AXNode::GetTableCellCount() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::nullopt;
@@ -1396,7 +1431,7 @@ std::optional<int> AXNode::GetTableCellCount() const {
 }
 
 AXNode* AXNode::GetTableCellFromIndex(int index) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return nullptr;
@@ -1412,7 +1447,7 @@ AXNode* AXNode::GetTableCellFromIndex(int index) const {
 }
 
 AXNode* AXNode::GetTableCaption() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return nullptr;
@@ -1421,16 +1456,16 @@ AXNode* AXNode::GetTableCaption() const {
 }
 
 AXNode* AXNode::GetTableCellFromCoords(int row_index, int col_index) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return nullptr;
 
   // There is a table but the given coordinates are outside the table.
   if (row_index < 0 ||
-      static_cast<size_t>(row_index) >= table_info->row_count ||
+      static_cast<size_t>(row_index) >= table_info->dom_row_count ||
       col_index < 0 ||
-      static_cast<size_t>(col_index) >= table_info->col_count) {
+      static_cast<size_t>(col_index) >= table_info->dom_col_count) {
     return nullptr;
   }
 
@@ -1440,7 +1475,7 @@ AXNode* AXNode::GetTableCellFromCoords(int row_index, int col_index) const {
 
 AXNode* AXNode::GetTableCellFromAriaCoords(int aria_row_index,
                                            int aria_col_index) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info) {
     return nullptr;
@@ -1456,8 +1491,8 @@ AXNode* AXNode::GetTableCellFromAriaCoords(int aria_row_index,
   // So while we do need to check many of the internal rows/columns, we can do
   // some skipping around, and don't need to continue to search if we are past
   // the specified row/column.
-  for (size_t row = 0; row < table_info->row_count; ++row) {
-    for (size_t col = 0; col < table_info->col_count; ++col) {
+  for (size_t row = 0; row < table_info->dom_row_count; ++row) {
+    for (size_t col = 0; col < table_info->dom_col_count; ++col) {
       AXNode* node = tree_->GetFromId(table_info->cell_ids[row][col]);
       CHECK(node);
 
@@ -1473,8 +1508,9 @@ AXNode* AXNode::GetTableCellFromAriaCoords(int aria_row_index,
       } else if (*current_aria_col > aria_col_index) {
         return nullptr;
       }
-      DCHECK(*current_aria_row == aria_row_index &&
-             *current_aria_col == aria_col_index);
+      CHECK(*current_aria_row == aria_row_index &&
+                *current_aria_col == aria_col_index,
+            base::NotFatalUntil::M163);
       return node;
     }
   }
@@ -1482,49 +1518,52 @@ AXNode* AXNode::GetTableCellFromAriaCoords(int aria_row_index,
 }
 
 std::vector<AXNodeID> AXNode::GetTableColHeaderNodeIds() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::vector<AXNodeID>();
 
   std::vector<AXNodeID> col_header_ids;
   // Flatten and add column header ids of each column to |col_header_ids|.
-  for (std::vector<AXNodeID> col_headers_at_index : table_info->col_headers) {
-    col_header_ids.insert(col_header_ids.end(), col_headers_at_index.begin(),
-                          col_headers_at_index.end());
+  for (const auto& col_headers_at_index : table_info->col_headers) {
+    col_header_ids.append_range(col_headers_at_index);
   }
 
   return col_header_ids;
 }
 
 std::vector<AXNodeID> AXNode::GetTableColHeaderNodeIds(int col_index) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::vector<AXNodeID>();
 
-  if (col_index < 0 || static_cast<size_t>(col_index) >= table_info->col_count)
+  if (col_index < 0 ||
+      static_cast<size_t>(col_index) >= table_info->dom_col_count) {
     return std::vector<AXNodeID>();
+  }
 
   return std::vector<AXNodeID>(
       table_info->col_headers[static_cast<size_t>(col_index)]);
 }
 
 std::vector<AXNodeID> AXNode::GetTableRowHeaderNodeIds(int row_index) const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::vector<AXNodeID>();
 
-  if (row_index < 0 || static_cast<size_t>(row_index) >= table_info->row_count)
+  if (row_index < 0 ||
+      static_cast<size_t>(row_index) >= table_info->dom_row_count) {
     return std::vector<AXNodeID>();
+  }
 
   return std::vector<AXNodeID>(
       table_info->row_headers[static_cast<size_t>(row_index)]);
 }
 
 std::vector<AXNodeID> AXNode::GetTableUniqueCellIds() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::vector<AXNodeID>();
@@ -1534,7 +1573,7 @@ std::vector<AXNodeID> AXNode::GetTableUniqueCellIds() const {
 
 const std::vector<raw_ptr<AXNode, VectorExperimental>>*
 AXNode::GetExtraMacNodes() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   // Should only be available on the table node itself, not any of its children.
   if (!IsTable() || IsInvisibleOrIgnored()) {
     return nullptr;
@@ -1573,12 +1612,13 @@ bool AXNode::IsGenerated() const {
   bool is_extra_mac_node_role =
       GetRole() == ax::mojom::Role::kColumn ||
       GetRole() == ax::mojom::Role::kTableHeaderContainer;
-  DCHECK_EQ(is_generated_node, is_extra_mac_node_role);
+  CHECK_EQ(is_generated_node, is_extra_mac_node_role,
+           base::NotFatalUntil::M163);
 #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   // On Linux and Windows, generated nodes are always children of the root, but
   // not necessarily the root tree.
   if (GetParent() && GetParent()->GetManager()) {
-    DCHECK_EQ(GetParent(), GetManager()->GetRoot());
+    CHECK_EQ(GetParent(), GetManager()->GetRoot(), base::NotFatalUntil::M163);
   }
 #endif
 #endif  // DCHECK_IS_ON()
@@ -1670,7 +1710,7 @@ std::optional<int> AXNode::GetTableCellIndex() const {
   return std::nullopt;
 }
 
-std::optional<int> AXNode::GetTableCellColIndex() const {
+std::optional<int> AXNode::GetTableCellDomColIndex() const {
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::nullopt;
@@ -1679,10 +1719,10 @@ std::optional<int> AXNode::GetTableCellColIndex() const {
   if (!index)
     return std::nullopt;
 
-  return static_cast<int>(table_info->cell_data_vector[*index].col_index);
+  return static_cast<int>(table_info->cell_data_vector[*index].dom_col_index);
 }
 
-std::optional<int> AXNode::GetTableCellRowIndex() const {
+std::optional<int> AXNode::GetTableCellDomRowIndex() const {
   const AXTableInfo* table_info = GetAncestorTableInfo();
   if (!table_info)
     return std::nullopt;
@@ -1690,7 +1730,7 @@ std::optional<int> AXNode::GetTableCellRowIndex() const {
   // If it's a table row, use the first cell within.
   if (IsTableRow()) {
     if (const AXNode* first_cell = table_info->GetFirstCellInRow(this)) {
-      return first_cell->GetTableCellRowIndex();
+      return first_cell->GetTableCellDomRowIndex();
     }
     return std::nullopt;
   }
@@ -1699,10 +1739,10 @@ std::optional<int> AXNode::GetTableCellRowIndex() const {
   if (!index)
     return std::nullopt;
 
-  return static_cast<int>(table_info->cell_data_vector[*index].row_index);
+  return static_cast<int>(table_info->cell_data_vector[*index].dom_row_index);
 }
 
-std::optional<int> AXNode::GetTableCellColSpan() const {
+std::optional<int> AXNode::GetTableCellDomColSpan() const {
   // If it's not a table cell, don't return a col span.
   if (!IsTableCellOrHeader())
     return std::nullopt;
@@ -1717,7 +1757,7 @@ std::optional<int> AXNode::GetTableCellColSpan() const {
   return 1;
 }
 
-std::optional<int> AXNode::GetTableCellRowSpan() const {
+std::optional<int> AXNode::GetTableCellDomRowSpan() const {
   // If it's not a table cell, don't return a row span.
   if (!IsTableCellOrHeader())
     return std::nullopt;
@@ -1776,17 +1816,18 @@ std::optional<int> AXNode::GetTableCellAriaRowIndex() const {
 
 std::vector<AXNodeID> AXNode::GetTableCellColHeaderNodeIds() const {
   const AXTableInfo* table_info = GetAncestorTableInfo();
-  if (!table_info || table_info->col_count <= 0)
+  if (!table_info || table_info->dom_col_count == 0u) {
     return std::vector<AXNodeID>();
+  }
 
   // If this node is not a cell, then return the headers for the first column.
-  int col_index = GetTableCellColIndex().value_or(0);
+  int col_index = GetTableCellDomColIndex().value_or(0);
 
   return std::vector<AXNodeID>(table_info->col_headers[col_index]);
 }
 
 void AXNode::GetTableCellColHeaders(std::vector<AXNode*>* col_headers) const {
-  DCHECK(col_headers);
+  CHECK(col_headers, base::NotFatalUntil::M163);
 
   std::vector<AXNodeID> col_header_ids = GetTableCellColHeaderNodeIds();
   IdVectorToNodeVector(col_header_ids, col_headers);
@@ -1794,17 +1835,18 @@ void AXNode::GetTableCellColHeaders(std::vector<AXNode*>* col_headers) const {
 
 std::vector<AXNodeID> AXNode::GetTableCellRowHeaderNodeIds() const {
   const AXTableInfo* table_info = GetAncestorTableInfo();
-  if (!table_info || table_info->row_count <= 0)
+  if (!table_info || table_info->dom_row_count == 0u) {
     return std::vector<AXNodeID>();
+  }
 
   // If this node is not a cell, then return the headers for the first row.
-  int row_index = GetTableCellRowIndex().value_or(0);
+  int row_index = GetTableCellDomRowIndex().value_or(0);
 
   return std::vector<AXNodeID>(table_info->row_headers[row_index]);
 }
 
 void AXNode::GetTableCellRowHeaders(std::vector<AXNode*>* row_headers) const {
-  DCHECK(row_headers);
+  CHECK(row_headers, base::NotFatalUntil::M163);
 
   std::vector<AXNodeID> row_header_ids = GetTableCellRowHeaderNodeIds();
   IdVectorToNodeVector(row_header_ids, row_headers);
@@ -1857,14 +1899,47 @@ std::optional<int> AXNode::GetHierarchicalLevel() const {
   return std::nullopt;
 }
 
+namespace {
+
+// Return true if we want to count |item| in "X of Y" announcements when
+// |ordered_set| is a content-violated menu owner.
+bool IsCountableFallbackMenuItem(const AXNode* item,
+                                 const AXNode* ordered_set) {
+  CHECK(ordered_set, base::NotFatalUntil::M163);
+  if (!ordered_set->IsContentViolatedMenu()) {
+    return false;
+  }
+  // This is a first approximation to what we don't want to include as countable
+  // in a busted menulist/bar. We'll see how it goes in practice.
+  const ax::mojom::Role item_role = item->GetRole();
+  return !item->IsOrderedSet() && !item->IsIgnoredContainerForOrderedSet() &&
+         item_role != ax::mojom::Role::kSplitter;
+}
+
+}  // namespace
+
 bool AXNode::IsOrderedSetItem() const {
+  const AXNode* ordered_set = GetOrderedSet();
+  if (!ordered_set) {
+    return false;
+  }
+
   // Tree grid rows should be treated as ordered set items. Since we don't have
   // a separate row role for tree grid rows, we can't just add the Role::kRow to
   // IsItemLike. We need to validate that the row is indeed part of a tree grid.
-  if (IsRowInTreeGrid(GetOrderedSet()))
+  if (IsRowInTreeGrid(ordered_set)) {
     return true;
+  }
 
-  return ui::IsItemLike(GetRole());
+  if (ui::IsItemLike(GetRole())) {
+    return true;
+  }
+
+  if (IsCountableFallbackMenuItem(this, ordered_set)) {
+    return true;
+  }
+
+  return false;
 }
 
 bool AXNode::IsOrderedSet() const {
@@ -1876,6 +1951,16 @@ bool AXNode::IsOrderedSet() const {
     return true;
 
   return ui::IsSetLike(GetRole());
+}
+
+bool AXNode::IsContentViolatedMenu() const {
+  if (GetRole() != ax::mojom::Role::kList) {
+    // Content-violated menu owners only have the list role.
+    return false;
+  }
+  const std::string& tag =
+      GetStringAttribute(ax::mojom::StringAttribute::kHtmlTag);
+  return tag == "menubar" || tag == "menulist";
 }
 
 // Uses AXTree's cache to calculate node's PosInSet.
@@ -1905,8 +1990,12 @@ bool AXNode::SetRoleMatchesItemRole(const AXNode* ordered_set) const {
   switch (ordered_set->GetRole()) {
     case ax::mojom::Role::kFeed:
       return item_role == ax::mojom::Role::kArticle;
-    case ax::mojom::Role::kList:
-      return item_role == ax::mojom::Role::kListItem;
+    case ax::mojom::Role::kList: {
+      if (item_role == ax::mojom::Role::kListItem) {
+        return true;
+      }
+      return IsCountableFallbackMenuItem(this, ordered_set);
+    }
     case ax::mojom::Role::kGroup:
       return item_role == ax::mojom::Role::kComment ||
              item_role == ax::mojom::Role::kListItem ||
@@ -1965,10 +2054,12 @@ bool AXNode::IsIgnoredContainerForOrderedSet() const {
 }
 
 bool AXNode::IsRowInTreeGrid(const AXNode* ordered_set) const {
+  CHECK(ordered_set, base::NotFatalUntil::M163);
   // Tree grid rows have the requirement of being focusable, so we use it to
   // avoid iterating over rows that clearly aren't part of a tree grid.
-  if (GetRole() != ax::mojom::Role::kRow || !ordered_set || !IsFocusable())
+  if (GetRole() != ax::mojom::Role::kRow || !IsFocusable()) {
     return false;
+  }
 
   if (ordered_set->GetRole() == ax::mojom::Role::kTreeGrid)
     return true;
@@ -2056,8 +2147,8 @@ bool AXNode::IsView() const {
   return manager->IsView();
 }
 
-AXNode* AXNode::ComputeLastUnignoredChildRecursive() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+AXNode* AXNode::ComputeLastUnignoredChildRecursive(bool crossing) const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (children().empty())
     return nullptr;
 
@@ -2066,31 +2157,153 @@ AXNode* AXNode::ComputeLastUnignoredChildRecursive() const {
     if (!child->IsIgnored())
       return child;
 
-    AXNode* descendant = child->ComputeLastUnignoredChildRecursive();
+    if (crossing && child->IsIgnoredChildTreeHost()) {
+      return child->GetHostedChildTreeRoot();
+    }
+
+    AXNode* descendant = child->ComputeLastUnignoredChildRecursive(crossing);
     if (descendant)
       return descendant;
   }
   return nullptr;
 }
 
-AXNode* AXNode::ComputeFirstUnignoredChildRecursive() const {
-  DCHECK(!tree_->GetTreeUpdateInProgressState());
+AXNode* AXNode::ComputeFirstUnignoredChildRecursive(bool crossing) const {
+  CHECK(!tree_->GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   for (size_t i = 0; i < children().size(); i++) {
     AXNode* child = children_[i];
     if (!child->IsIgnored())
       return child;
 
-    AXNode* descendant = child->ComputeFirstUnignoredChildRecursive();
+    if (crossing && child->IsIgnoredChildTreeHost()) {
+      return child->GetHostedChildTreeRoot();
+    }
+
+    AXNode* descendant = child->ComputeFirstUnignoredChildRecursive(crossing);
     if (descendant)
       return descendant;
   }
   return nullptr;
 }
 
+bool AXNode::IsIgnoredChildTreeHost() const {
+  if (!IsIgnored()) {
+    return false;
+  }
+
+  const AXTreeManager* child_tree_manager = GetHostedChildTreeManager();
+  if (!child_tree_manager) {
+    return false;
+  }
+
+  // Only consider this a child tree host if the child tree can also point back
+  // at it. A malformed child tree, or one that is not ready, may not have the
+  // parent tree ID and would therefore not be walkable.
+  if (child_tree_manager->GetParentTreeID() != tree_->GetAXTreeID()) {
+    return false;
+  }
+
+  // `GetIgnoredChildTreeHost` finds a host from the hosted tree, which does not
+  // read this set. A host that the set lacks would thus hide the tree that it
+  // hosts from the accessors that count on the set.
+  DCHECK(tree_->ignored_child_tree_host_ids().contains(id()))
+      << "The tree must know each of its hosts: " << *this;
+  return true;
+}
+
+AXTreeManager* AXNode::GetHostedChildTreeManager() const {
+  // `AXTreeManager::ForChildTree` also asks the hosted tree which node hosts
+  // it. A tree cannot answer that question while an update is in flight, and
+  // the callers here examine nodes other than the one that they were asked
+  // about. This function thus takes the manager without the question.
+  const std::string& child_tree_id =
+      GetStringAttribute(ax::mojom::StringAttribute::kChildTreeId);
+  if (child_tree_id.empty()) {
+    return nullptr;
+  }
+  return AXTreeManager::FromID(AXTreeID::FromString(child_tree_id));
+}
+
+AXNode* AXNode::GetHostedChildTreeRoot() const {
+  const AXTreeManager* child_tree_manager = GetHostedChildTreeManager();
+  if (!child_tree_manager) {
+    return nullptr;
+  }
+
+  AXNode* root = child_tree_manager->GetRoot();
+  // The root of a child tree is never ignored. A walk over the unignored nodes
+  // can therefore stop at this root, instead of looking below it.
+  DCHECK(!root || !root->IsIgnored())
+      << "The root of a child tree must not be ignored: " << *root;
+  return root;
+}
+
+AXNode* AXNode::GetIgnoredChildTreeHost() const {
+  if (GetParent()) {
+    return nullptr;
+  }
+  const AXTreeManager* manager = GetManager();
+  if (!manager) {
+    return nullptr;
+  }
+  AXNode* host = manager->GetParentNodeFromParentTree();
+  return host && host->IsIgnoredChildTreeHost() ? host : nullptr;
+}
+
+size_t AXNode::GetConnectedIgnoredChildTreeHostCount() const {
+  // A hosted tree joins the unignored children of the nearest unignored
+  // ancestor of its host. Each host is thus found from the small set that the
+  // tree keeps, instead of from a walk over the ignored nodes below this one.
+  size_t count = 0;
+  for (AXNodeID host_id : tree_->ignored_child_tree_host_ids()) {
+    AXNode* host = tree_->GetFromId(host_id);
+    if (host && host->IsIgnoredChildTreeHost() &&
+        host->GetUnignoredParent() == this) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+size_t AXNode::ComputeUnignoredIndexInParentCrossingTreeBoundary() const {
+  AXNode* parent = GetUnignoredParentCrossingTreeBoundary();
+  if (!parent) {
+    return 0u;
+  }
+
+  size_t index = 0;
+  for (auto it = parent->UnignoredChildrenCrossingTreeBoundaryBegin(),
+            end = parent->UnignoredChildrenCrossingTreeBoundaryEnd();
+       it != end; ++it, ++index) {
+    if (it.get() == this) {
+      return index;
+    }
+  }
+  return 0u;
+}
+
+std::optional<std::string> AXNode::GetAriaValueTextOrValue() const {
+  if (IsSelectElement(GetRole()) || data().IsAtomicTextField()) {
+    return GetStringAttribute(ax::mojom::StringAttribute::kValue);
+  }
+
+  // Use aria value if the node is a range control.
+  if (data().IsRangeValueSupported() &&
+      HasStringAttribute(ax::mojom::StringAttribute::kAriaValueText)) {
+    return GetStringAttribute(ax::mojom::StringAttribute::kAriaValueText);
+  }
+
+  // Default to using the rendered value (kValue).
+  if (HasStringAttribute(ax::mojom::StringAttribute::kValue)) {
+    return GetStringAttribute(ax::mojom::StringAttribute::kValue);
+  }
+
+  return std::nullopt;
+}
+
 std::string AXNode::GetTextForRangeValue() const {
-  DCHECK(data().IsRangeValueSupported());
-  std::string range_value =
-      GetStringAttribute(ax::mojom::StringAttribute::kValue);
+  CHECK(data().IsRangeValueSupported(), base::NotFatalUntil::M163);
+  std::string range_value = GetAriaValueTextOrValue().value_or(std::string());
   if (range_value.empty()) {
     float numeric_value =
         GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange);
@@ -2106,7 +2319,7 @@ std::string AXNode::GetTextForRangeValue() const {
 }
 
 std::string AXNode::GetValueForColorWell() const {
-  DCHECK_EQ(GetRole(), ax::mojom::Role::kColorWell);
+  CHECK_EQ(GetRole(), ax::mojom::Role::kColorWell, base::NotFatalUntil::M163);
   // static cast because SkColor is a 4-byte unsigned int
   unsigned int color = static_cast<unsigned int>(
       GetIntAttribute(ax::mojom::IntAttribute::kColorValue));
@@ -2471,6 +2684,21 @@ AXNode* AXNode::GetTextFieldAncestor() const {
        ancestor = ancestor->GetUnignoredParent()) {
     if (ancestor->data().IsTextField())
       return ancestor;
+  }
+  return nullptr;
+}
+
+AXNode* AXNode::GetParagraphContainerAncestor() const {
+  for (const AXNode* ancestor = this; ancestor;
+       ancestor = ancestor->GetParentCrossingTreeBoundary()) {
+    if (ancestor->GetBoolAttribute(
+            ax::mojom::BoolAttribute::kIsLineBreakingObject) &&
+        // Exclude `<br>` elements and their `kInlineTextBox` children —
+        // these have `kIsLineBreakingObject` but are not block containers.
+        ancestor->GetRole() != ax::mojom::Role::kLineBreak &&
+        ancestor->GetRole() != ax::mojom::Role::kInlineTextBox) {
+      return const_cast<AXNode*>(ancestor);
+    }
   }
   return nullptr;
 }

@@ -218,6 +218,7 @@
 <translation id="2365384324219615024">또한 Enter 키를 눌러 항목을 활성화할 수 있습니다. 예를 들어 양식에 텍스트를 제출하기 위해 Enter 키를 사용할 수 있습니다. 계속하려면 Enter 키를 누르세요.</translation>
 <translation id="2371402123699727805">음성기록을 사용하고 있습니다. 중지하려면 <ph name="GESTURE" /> 동작을 수행하세요. 다른 동작은 일시적으로 사용할 수 없습니다.</translation>
 <translation id="2381733276052567791">음성을 사용 또는 사용 중지로 전환</translation>
+<translation id="2386248289416625097">후보 단어</translation>
 <translation id="2390264819538553347">계속하려면 Enter를 누릅니다. 뒤로 돌아가려면 Backspace를 누릅니다.</translation>
 <translation id="2397408693730730860">.input {$$COUNT :number} .match $$COUNT 1{{asterisk}} *{{{$$COUNT} asterisks}}</translation>
 <translation id="2398579267367951220">페이지를 검색하려면 입력하세요. Enter를 눌러 결과로 바로 이동하거나 위쪽 또는 아래쪽 화살표를 사용하여 결과를 탐색할 수 있습니다. 검색어를 변경하려면 계속 입력하세요. 취소하려면 Esc를 누릅니다.</translation>
@@ -242,7 +243,8 @@
 <translation id="2497706219848005458">그린 옐로우</translation>
 <translation id="2512979179176933762">창을 표시합니다</translation>
 <translation id="2523609930580546572">ChromeVox 가이드</translation>
-<translation id="2525706221823668172">Chromebook 단축키</translation>
+<translation id="2523760288355306549">점자 입력은 아직 지원되지 않습니다.</translation>
+<translation id="2525706221823668172">Chromebook 키보드 단축키</translation>
 <translation id="2553108862507765288">grammatical mistake</translation>
 <translation id="2556326187583116255">현재 음성을 중지하려면 두 손가락으로 탭하세요.</translation>
 <translation id="2573256689920773241">기본 탐색</translation>
@@ -828,7 +830,7 @@
 <translation id="6295699829709583154">필수 키: 검색 키</translation>
 <translation id="6305702903308659374">ChromeVox 음성이 나올 때도 보통 볼륨으로 재생합니다.</translation>
 <translation id="6307969636681130414">누름</translation>
-<translation id="6315652249189065725">단축키 메뉴 열기</translation>
+<translation id="6315652249189065725">키보드 단축키 메뉴 열기</translation>
 <translation id="6320690422100602757">다음 목록 항목이 없습니다</translation>
 <translation id="6322856989298155004">사운드</translation>
 <translation id="6324551002951139333">문법 오류 발견됨</translation>

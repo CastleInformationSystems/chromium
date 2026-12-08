@@ -20,7 +20,8 @@ namespace blink {
 using ElementLocatorTest = EditingTestBase;
 
 bool HasDataLocateMe(Element& element) {
-  DEFINE_STATIC_LOCAL(const AtomicString, kDataLocateMe, ("data-locate-me"));
+  DEFINE_STATIC_LOCAL(const AtomicString, kDataLocateMe,
+                      (AtomicString::FromLiteral<"data-locate-me">()));
   return element.hasAttribute(kDataLocateMe);
 }
 
@@ -94,7 +95,7 @@ class TokenStreamMatcherTest : public ::testing::Test {
     size_t i = 0;
     for (const Expectation& exp : exps) {
       SCOPED_TRACE(testing::Message() << "expectation index = " << i);
-      AtomicString tag_name = AtomicString::FromUTF8(exp.tag_name);
+      AtomicString tag_name = AtomicString::FromUtf8(exp.tag_name);
       EXPECT_TRUE(tag_name.Impl()->IsStatic());
 
       switch (exp.type) {

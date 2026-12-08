@@ -24,6 +24,7 @@
 #include "chrome/credential_provider/gaiacp/internet_availability_checker.h"
 #include "chrome/credential_provider/gaiacp/scoped_lsa_policy.h"
 #include "chrome/credential_provider/gaiacp/win_http_url_fetcher.h"
+#include "services/device/public/proto/hid_gcpw.pb.h"
 #include "url/gurl.h"
 
 // These define are documented in
@@ -223,6 +224,7 @@ enum class CommDirection {
 };
 HRESULT InitializeStdHandles(CommDirection direction,
                              StdHandlesToCreate to_create,
+                             bool create_named_pipe_for_stdin,
                              ScopedStartupInfo* startupinfo,
                              StdParentHandles* parent_handles);
 
@@ -270,6 +272,34 @@ bool WriteToStartupSentinel();
 void DeleteStartupSentinel();
 void DeleteStartupSentinelForVersion(const std::wstring& version);
 
+// Returns the root GCPW ProgramData directory
+// ("C:\ProgramData\Google\Credential Provider"), ensuring it is created and
+// secured with restrictive DACLs. Returns an empty path on failure.
+base::FilePath GetDataDirectory();
+
+// Checks if the given path (or its parent directory if the path does not yet
+// exist) was redirected by a junction or symlink. This compares the intended
+// path with the final OS-resolved physical path. Returns true if the path was
+// redirected, false if it matches exactly.
+bool IsPathRedirected(const base::FilePath& path);
+
+// Creates a directory owned by BUILTIN\Administrators with restrictive DACLs
+// that limit access exclusively to NT AUTHORITY\SYSTEM and
+// BUILTIN\Administrators, preventing inheritance from parent folders (such as
+// ProgramData). When `grant_read_on_children` is true, also grants
+// Authenticated Users and All Application Packages inherit-only read access to
+// child objects. If the directory already exists, its owner and DACL are
+// updated to be secure. Parent directories of `path` are created as-needed.
+// Returns false if the directory could not be created or the security
+// descriptor could not be applied.
+bool SecureCreateDirectory(const base::FilePath& path,
+                           bool grant_read_on_children = false);
+
+// Securely writes |data| to |path|. Operates by opening
+// the file handle without truncating, verifying it is not a reparse point or
+// hardlink, and then truncating and writing to the validated handle.
+bool SecureCreateFile(const base::FilePath& path, std::string_view data);
+
 // Gets a string resource from the DLL with the given id.
 std::wstring GetStringResource(UINT base_message_id);
 
@@ -278,7 +308,7 @@ std::wstring GetStringResource(UINT base_message_id);
 std::wstring GetStringResource(UINT base_message_id,
                                const std::vector<std::wstring>& subst);
 
-// Gets the language selected by the base::win::i18n::LanguageSelector.
+// Gets the language selected by the base::i18n::LanguageSelector.
 std::wstring GetSelectedLanguage();
 
 // Securely clear a base::DictValue that may have a password field.
@@ -417,6 +447,11 @@ GURL GetGcpwServiceUrl();
 std::wstring GetDevelopmentUrl(const std::wstring& url,
                                const std::wstring& dev);
 
+// Opens a file securely, verifying it is not a reparse point or a hardlink,
+// and ensures it has an exclusive lock.
+base::win::ScopedHandle SecureOpenFile(const base::FilePath& file_path,
+                                       uint32_t open_flags);
+
 // Returns a handle to a file which is stored under DIR_COMMON_APP_DATA > |sid|
 // > |file_dir| > |file_name|. The file is opened with the provided
 // |open_flags|.
@@ -429,6 +464,20 @@ std::unique_ptr<base::File> GetOpenedFileForUser(const std::wstring& sid,
 // stores the last fetch time.
 base::TimeDelta GetTimeDeltaSinceLastFetch(const std::wstring& sid,
                                            const std::wstring& flag);
+
+// Reads a single message from the pipe. The message is expected to be prefixed
+// with a 32-bit size.
+HRESULT ReadMessageFromPipe(base::win::ScopedHandle& pipe,
+                            std::vector<uint8_t>* buffer);
+
+// Writes a single message to the pipe. The message is prefixed with a 32-bit
+// size.
+HRESULT WriteMessageToPipe(base::win::ScopedHandle& pipe,
+                           const std::vector<uint8_t>& buffer);
+
+device::gcpw::HidOpenDeviceGcpwResponse ProcessHidOpenDeviceRequest(
+    const device::gcpw::HidOpenDeviceGcpwRequest& request,
+    HANDLE logon_ui_process);
 
 }  // namespace credential_provider
 

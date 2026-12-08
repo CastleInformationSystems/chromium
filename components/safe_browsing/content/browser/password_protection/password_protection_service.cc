@@ -3,22 +3,24 @@
 // found in the LICENSE file.
 
 #include "components/safe_browsing/content/browser/password_protection/password_protection_service.h"
-#include "content/public/browser/browser_thread.h"
 
 #include <stddef.h>
 
 #include <memory>
 #include <string>
 
-#include "base/metrics/histogram_macros.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/rand_util.h"
 #include "base/strings/escape.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_reuse_detector.h"
 #include "components/safe_browsing/content/browser/password_protection/password_protection_commit_deferring_condition.h"
 #include "components/safe_browsing/content/browser/password_protection/password_protection_request_content.h"
 #include "components/safe_browsing/core/common/features.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/safe_browsing/core/common/utils.h"
 #include "components/zoom/zoom_controller.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "google_apis/google_api_keys.h"
@@ -72,6 +74,10 @@ void PasswordProtectionService::MaybeStartPasswordFieldOnFocusRequest(
           PasswordType::PASSWORD_TYPE_UNKNOWN,
           /*username=*/"");
   if (CanSendPing(trigger_type, main_frame_url, reused_password_account_type)) {
+    if (base::RandDouble() < kCsdProactivePasswordProtectionSampleRate.Get()) {
+      MaybeTriggerClientSideDetectionScan(web_contents);
+      return;
+    }
     StartRequest(web_contents, main_frame_url, password_form_action,
                  password_form_frame_url, /* username */ "",
                  PasswordType::PASSWORD_TYPE_UNKNOWN,
@@ -115,9 +121,12 @@ void PasswordProtectionService::MaybeStartProtectedPasswordEntryRequest(
       LogNoPingingReason(trigger_type, reason, reused_password_account_type);
 
       if (reason == RequestOutcome::PASSWORD_ALERT_MODE) {
+        LoginReputationClientRequest::Frame temp_frame;
+        FillReferrerChain(main_frame_url, SessionID::InvalidValue(),
+                          &temp_frame);
         MaybeReportPasswordReuseDetected(
             main_frame_url, username, password_type, /*is_phishing_url=*/false,
-            can_show_interstitial);
+            can_show_interstitial, temp_frame.referrer_chain());
       }
       if (reused_password_account_type.is_account_syncing())
         MaybeLogPasswordReuseLookupEvent(web_contents, reason, password_type,
@@ -185,12 +194,13 @@ void PasswordProtectionService::OnOtpHighConfidenceAllowlistCheckCompleted(
 
   // OTP detection is not tied to a specific password field.
   scoped_refptr<PasswordProtectionRequest> request(
-      new PasswordProtectionRequestContent(
+      base::MakeRefCounted<PasswordProtectionRequestContent>(
           web_contents, main_frame_url, /*password_form_action=*/GURL(),
           /*password_form_frame_url=*/GURL(),
           web_contents->GetContentsMimeType(), /*username=*/"",
           PasswordType::PASSWORD_TYPE_UNKNOWN,
-          /*matching_reused_credentials=*/{},
+          /*matching_reused_credentials=*/
+          std::vector<password_manager::MatchingReusedCredential>(),
           LoginReputationClientRequest::ONE_TIME_PASSWORD_FIELD_DETECTED,
           /*password_field_exists=*/false, this, GetRequestTimeoutInMS(),
           std::move(callback)));
@@ -211,7 +221,7 @@ void PasswordProtectionService::StartRequest(
     std::optional<PasswordProtectionRequest::OtpPhishingVerdictCallback>
         otp_phishing_verdict_callback) {
   scoped_refptr<PasswordProtectionRequest> request(
-      new PasswordProtectionRequestContent(
+      base::MakeRefCounted<PasswordProtectionRequestContent>(
           web_contents, main_frame_url, password_form_action,
           password_form_frame_url, web_contents->GetContentsMimeType(),
           username, password_type, matching_reused_credentials, trigger_type,
@@ -326,5 +336,8 @@ void PasswordProtectionService::ResumeDeferredNavigationsIfNeeded(
       static_cast<PasswordProtectionRequestContent*>(request);
   request_content->ResumeDeferredNavigations();
 }
+
+void PasswordProtectionService::MaybeTriggerClientSideDetectionScan(
+    content::WebContents* web_contents) {}
 
 }  // namespace safe_browsing

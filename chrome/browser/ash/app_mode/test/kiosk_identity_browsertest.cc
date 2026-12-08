@@ -10,7 +10,10 @@
 #include <vector>
 
 #include "apps/test/app_window_waiter.h"
+#include "ash/constants/ash_paths.h"
 #include "base/check_deref.h"
+#include "base/files/scoped_temp_dir.h"
+#include "base/test/scoped_path_override.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/ash/app_mode/test/fake_cws_chrome_apps.h"
 #include "chrome/browser/ash/app_mode/test/kiosk_mixin.h"
@@ -19,8 +22,6 @@
 #include "chrome/browser/device_identity/device_oauth2_token_service.h"
 #include "chrome/browser/device_identity/device_oauth2_token_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_window.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
 #include "content/public/test/browser_test.h"
@@ -113,6 +114,16 @@ class KioskIdentityTest : public MixinBasedInProcessBrowserTest {
   KioskIdentityTest& operator=(const KioskIdentityTest&) = delete;
   ~KioskIdentityTest() override = default;
 
+  void SetUp() override {
+    CHECK(temp_dir_.CreateUniqueTempDir());
+    token_path_override_ = std::make_unique<base::ScopedPathOverride>(
+        ash::FILE_DEVICE_REFRESH_TOKEN,
+        temp_dir_.GetPath().Append("device_refresh_token"),
+        /*is_absolute=*/true,
+        /*create=*/false);
+    MixinBasedInProcessBrowserTest::SetUp();
+  }
+
   void SetUpInProcessBrowserTestFixture() override {
     MixinBasedInProcessBrowserTest::SetUpInProcessBrowserTestFixture();
     SetServiceAccountInPolicy(
@@ -131,6 +142,9 @@ class KioskIdentityTest : public MixinBasedInProcessBrowserTest {
   FakeGaia& fake_gaia() { return CHECK_DEREF(fake_gaia_.fake_gaia()); }
 
  private:
+  base::ScopedTempDir temp_dir_;
+  std::unique_ptr<base::ScopedPathOverride> token_path_override_;
+
   FakeGaiaMixin fake_gaia_{&mixin_host_};
 
   KioskMixin kiosk_{

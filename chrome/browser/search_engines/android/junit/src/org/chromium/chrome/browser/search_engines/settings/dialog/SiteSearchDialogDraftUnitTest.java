@@ -15,14 +15,12 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.components.search_engines.TemplateUrl;
 
 /** Unit tests for {@link SiteSearchDialogDraft}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class SiteSearchDialogDraftUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -31,7 +29,7 @@ public class SiteSearchDialogDraftUnitTest {
     @Test
     public void testCreateForAdd() {
         // Passing null mimics the "Add" state.
-        SiteSearchDialogDraft draft = SiteSearchDialogDraft.create(null);
+        SiteSearchDialogDraft draft = SiteSearchDialogDraft.create(null, "");
 
         assertEquals("", draft.getNameInput());
         assertEquals("", draft.getKeywordInput());
@@ -48,10 +46,10 @@ public class SiteSearchDialogDraftUnitTest {
     public void testCreateForEdit() {
         when(mTemplateUrl.getShortName()).thenReturn("My Engine");
         when(mTemplateUrl.getKeyword()).thenReturn("engine.com");
-        when(mTemplateUrl.getURL()).thenReturn("https://engine.com/search?q=%s");
 
         // Passing a TemplateUrl mimics the "Edit" state.
-        SiteSearchDialogDraft draft = SiteSearchDialogDraft.create(mTemplateUrl);
+        SiteSearchDialogDraft draft =
+                SiteSearchDialogDraft.create(mTemplateUrl, "https://engine.com/search?q=%s");
 
         assertEquals("My Engine", draft.getNameInput());
         assertEquals("engine.com", draft.getKeywordInput());
@@ -67,7 +65,7 @@ public class SiteSearchDialogDraftUnitTest {
 
     @Test
     public void testAreAllInputsValid() {
-        SiteSearchDialogDraft draft = SiteSearchDialogDraft.create(null);
+        SiteSearchDialogDraft draft = SiteSearchDialogDraft.create(null, "");
         assertFalse(draft.areAllInputsValid());
 
         draft.setNameValid(true);

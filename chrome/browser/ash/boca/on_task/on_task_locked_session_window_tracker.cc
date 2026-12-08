@@ -15,31 +15,36 @@
 #include "ash/public/cpp/shell_window_ids.h"
 #include "ash/shell.h"
 #include "ash/webui/boca_ui/url_constants.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "ash/wm/screen_pinning_controller.h"
+#include "ash/wm/window_state.h"
 #include "base/functional/bind.h"
-#include "base/strings/string_util.h"
-#include "base/values.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
 #include "chrome/browser/ash/boca/on_task/on_task_pod_controller_impl.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
-#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
-#include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
-#include "chrome/browser/ui/views/frame/immersive_mode_controller.h"
+#include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
+#include "chrome/browser/ui/immersive/immersive_mode_controller.h"
+#include "chrome/common/chrome_features.h"
+#include "chromeos/ash/components/boca/boca_metrics_util.h"
 #include "chromeos/ash/components/boca/boca_role_util.h"
 #include "chromeos/ash/components/boca/boca_window_observer.h"
-#include "chromeos/ash/components/boca/on_task/activity/active_tab_tracker.h"
 #include "chromeos/ash/components/boca/on_task/notification_constants.h"
 #include "chromeos/ash/components/boca/on_task/on_task_notifications_manager.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/strings/grit/chromeos_strings.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/session_id.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page.h"
+#include "content/public/browser/webid/identity_credential_source.h"
+#include "ui/aura/window.h"
+#include "ui/aura/window_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
 
 LockedSessionWindowTracker::LockedSessionWindowTracker(
@@ -85,7 +90,8 @@ void LockedSessionWindowTracker::InitializeBrowserInfoForTracking(
     return;
   }
   browser_ = browser;
-  browser_->GetBrowser().tab_strip_model()->AddObserver(this);
+  tab_observation_.Observe(ash::BrowserController::GetInstance());
+  active_tab_observer_.Observe(browser_->GetActiveWebContents());
 
   if (ash::features::IsBocaOnTaskPodEnabled()) {
     on_task_pod_controller_ =
@@ -102,8 +108,22 @@ void LockedSessionWindowTracker::RefreshUrlBlocklist() {
   on_task_blocklist_->RefreshForUrlBlocklist(browser_->GetActiveWebContents());
 }
 
+void LockedSessionWindowTracker::set_oauth_in_progress(
+    bool in_progress,
+    ash::BrowserDelegate* browser) {
+  if (in_progress && !oauth_in_progress_) {
+    ash::boca::RecordOnTaskOAuthTriggered();
+  }
+  oauth_in_progress_ = in_progress;
+  if (in_progress && browser &&
+      browser->GetType() == ash::BrowserType::kAppPopup) {
+    authorized_oauth_browser_ = browser;
+  }
+}
+
 void LockedSessionWindowTracker::MaybeCloseBrowser(
     ash::BrowserDelegate* browser) {
+  CHECK(browser);
   pending_close_tasks_.erase(browser);
 
   // The browser window needs to be closed if:
@@ -121,22 +141,32 @@ void LockedSessionWindowTracker::MaybeCloseBrowser(
     // Same instance as the one being tracked. Skip close.
     return;
   }
-  if (!browser_ &&
-      ash::boca::OnTaskLockedController::From(&browser->GetBrowser())
-          ->is_locked_for_on_task()) {
+  if (!browser_) {
     // New instance that has been prepared for OnTask but is not being tracked
     // yet. Skip close because it is a managed instance.
-    return;
+    if (::features::IsUseUnifiedLockedStateControllerEnabled()) {
+      if (chromeos::LockedStateController::From(&browser->GetBrowser())
+              ->IsLockedForOnTask()) {
+        return;
+      }
+    } else {
+      if (ash::boca::OnTaskLockedController::From(&browser->GetBrowser())
+              ->is_locked_for_on_task()) {
+        return;
+      }
+    }
   }
-  if (browser->GetType() == ash::BrowserType::kAppPopup && oauth_in_progress_) {
-    // Oauth popup and oauth is still in progress. Skip close.
+  if (browser->GetType() == ash::BrowserType::kAppPopup && oauth_in_progress_ &&
+      browser == authorized_oauth_browser_) {
+    // Authorized Oauth popup and oauth is still in progress. Skip close.
     return;
   }
 
-  bool is_boca_app_instance = ash::IsBrowserForSystemWebApp(
-      &browser->GetBrowser(), ash::SystemWebAppType::BOCA);
+  bool is_boca_app_instance =
+      ash::IsBrowserForSystemWebApp(*browser, ash::SystemWebAppType::BOCA);
+
   if (browser_ &&
-      !platform_util::IsBrowserLockedFullscreen(&browser_->GetBrowser()) &&
+      !browser_->IsOnTaskState(ash::BrowserDelegate::OnTaskState::kLocked) &&
       !is_boca_app_instance) {
     // New instance that is not a Boca SWA instance and was spawned when the
     // Boca SWA instance being tracked is not in locked fullscreen mode. Skip
@@ -159,14 +189,13 @@ void LockedSessionWindowTracker::MaybeCloseWebContents(
     return;
   }
   if (browser_->GetWebContentsCount() > 1) {
-    int index =
-        browser_->GetBrowser().tab_strip_model()->GetIndexOfWebContents(tab);
-    if (index == TabStripModel::kNoTab) {
+    std::optional<size_t> index = browser_->GetIndexOfWebContents(tab);
+    if (!index) {
       return;
     }
     on_task_blocklist()->RemoveChildFilter(tab);
-    browser_->GetBrowser().tab_strip_model()->CloseWebContentsAt(
-        index, TabCloseTypes::CLOSE_NONE);
+    browser_->CloseWebContentsAt(*index,
+                                 ash::BrowserDelegate::UserGesture::kNo);
   }
 }
 
@@ -176,32 +205,20 @@ void LockedSessionWindowTracker::ObserveWebContents(
 }
 
 void LockedSessionWindowTracker::OnPauseModeChanged(bool paused) {
-  DCHECK(browser_);
+  CHECK(browser_, base::NotFatalUntil::M160);
   if (on_task_pod_controller_) {
     on_task_pod_controller_->OnPauseModeChanged(paused);
   }
 
-  // Immersive mode needs to be disabled when in pause mode to ensure users
-  // cannot switch tabs. Since there is a possibility that it can be re-enabled
-  // in certain scenarios (like switching to tablet mode), we monitor the
-  // browsing instance for such anomalies.
-  auto* const immersive_mode_controller =
-      ImmersiveModeController::From(&browser_->GetBrowser());
-  if (paused) {
-    immersive_mode_controller->SetEnabled(false);
-    immersive_mode_controller_observation_.Reset();
-    immersive_mode_controller_observation_.Observe(immersive_mode_controller);
-  } else {
-    immersive_mode_controller_observation_.Reset();
-    bool enable_immersive_mode =
-        platform_util::IsBrowserLockedFullscreen(&browser_->GetBrowser());
-    immersive_mode_controller->SetEnabled(enable_immersive_mode);
-  }
+  // Immersive mode is disabled when in pause mode to ensure users cannot switch
+  // tabs. We keep the window property always set to restore the window to its
+  // previously intended state.
+  browser_->SetImmersiveAllowedWhileTrustedPinned(!paused);
 }
 
 void LockedSessionWindowTracker::set_can_start_navigation_throttle(
     bool is_ready) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   can_start_navigation_throttle_ = is_ready;
 }
 
@@ -209,8 +226,8 @@ OnTaskBlocklist* LockedSessionWindowTracker::on_task_blocklist() {
   return on_task_blocklist_.get();
 }
 
-Browser* LockedSessionWindowTracker::browser() {
-  return browser_ ? &browser_->GetBrowser() : nullptr;
+ash::BrowserDelegate* LockedSessionWindowTracker::browser() {
+  return browser_;
 }
 
 bool LockedSessionWindowTracker::CanOpenNewPopup() {
@@ -218,18 +235,18 @@ bool LockedSessionWindowTracker::CanOpenNewPopup() {
 }
 
 void LockedSessionWindowTracker::CleanupWindowTracker() {
-  if (browser_) {
-    browser_->GetBrowser().tab_strip_model()->RemoveObserver(this);
-  }
+  tab_observation_.Reset();
+  active_tab_observer_.Observe(nullptr);
   if (on_task_blocklist_) {
     on_task_blocklist_->CleanupBlocklist();
   }
   on_task_pod_controller_.reset();
-  immersive_mode_controller_observation_.Reset();
 
   browser_ = nullptr;
   can_open_new_popup_ = true;
   oauth_in_progress_ = false;
+  authorized_oauth_browser_ = nullptr;
+  identity_credential_source_for_testing_ = nullptr;
 
   for (auto& observer : observers_) {
     observer.OnWindowTrackerCleanedup();
@@ -240,6 +257,13 @@ void LockedSessionWindowTracker::CleanupWindowTracker() {
     ash::Shell::Get()
         ->screen_pinning_controller()
         ->SetAllowWindowStackingWithPinnedWindow(false);
+  }
+}
+
+void LockedSessionWindowTracker::NotifyActiveTabChanged(
+    const std::u16string& title) {
+  for (auto& observer : observers_) {
+    observer.OnActiveTabChanged(title);
   }
 }
 
@@ -255,33 +279,33 @@ void LockedSessionWindowTracker::ShowURLBlockedToast() {
   notifications_manager_->CreateToast(std::move(toast_create_params));
 }
 
-// TabStripModel Implementation
-void LockedSessionWindowTracker::OnTabChangedAt(tabs::TabInterface* tab,
-                                                int index,
-                                                TabChangeType change_type) {
-  if (change_type == TabChangeType::kAll) {
-    RefreshUrlBlocklist();
-  }
-  // When all tabs are closing, the tab strip model is still active, but the
-  // active tab is no longer valid. This can cause a crash if we try to access
-  // the navigation context of the active tab.
-  if (!browser_->GetBrowser().tab_strip_model()->closing_all() &&
-      browser_->GetWebContentsCount() && on_task_pod_controller_) {
-    on_task_pod_controller_->OnPageNavigationContextChanged();
-  }
+// LockedSessionWindowTracker::ActiveTabWebContentsObserver Implementation
+LockedSessionWindowTracker::ActiveTabWebContentsObserver::
+    ActiveTabWebContentsObserver(LockedSessionWindowTracker* tracker)
+    : tracker_(tracker) {}
 
-  if (tab->IsActivated()) {
-    // Only fire for active tab.
-    for (auto& observer : observers_) {
-      observer.OnActiveTabChanged(tab->GetContents()->GetTitle());
-    }
+LockedSessionWindowTracker::ActiveTabWebContentsObserver::
+    ~ActiveTabWebContentsObserver() = default;
+
+void LockedSessionWindowTracker::ActiveTabWebContentsObserver::
+    DidFinishNavigation(content::NavigationHandle* navigation_handle) {
+  if (!navigation_handle->IsInPrimaryMainFrame() ||
+      !navigation_handle->HasCommitted()) {
+    return;
   }
+  tracker_->RefreshUrlBlocklist();
+  if (tracker_->on_task_pod_controller_) {
+    tracker_->on_task_pod_controller_->OnPageNavigationContextChanged();
+  }
+  tracker_->NotifyActiveTabChanged(web_contents()->GetTitle());
 }
 
-void LockedSessionWindowTracker::SetNotificationManagerForTesting(
-    std::unique_ptr<ash::boca::OnTaskNotificationsManager>
-        notifications_manager) {
-  notifications_manager_ = std::move(notifications_manager);
+void LockedSessionWindowTracker::ActiveTabWebContentsObserver::TitleWasSet(
+    content::NavigationEntry* entry) {
+  if (web_contents() && entry &&
+      entry == web_contents()->GetController().GetLastCommittedEntry()) {
+    tracker_->NotifyActiveTabChanged(web_contents()->GetTitle());
+  }
 }
 
 ash::OnTaskPodController* LockedSessionWindowTracker::on_task_pod_controller() {
@@ -291,70 +315,80 @@ ash::OnTaskPodController* LockedSessionWindowTracker::on_task_pod_controller() {
   return on_task_pod_controller_.get();
 }
 
-void LockedSessionWindowTracker::OnTabStripModelChanged(
-    TabStripModel* tab_strip_model,
-    const TabStripModelChange& change,
-    const TabStripSelectionChange& selection) {
-  if (selection.active_tab_changed()) {
-    RefreshUrlBlocklist();
-    // When all tabs are closing, the tab strip model is still active, but the
-    // active tab is no longer valid. This can cause a crash if we try to access
-    // the navigation context of the active tab.
-    if (!tab_strip_model->closing_all() && !tab_strip_model->empty() &&
-        on_task_pod_controller_) {
-      on_task_pod_controller_->OnPageNavigationContextChanged();
-    }
-    if (selection.new_contents) {
-      for (auto& observer : observers_) {
-        observer.OnActiveTabChanged(selection.new_contents->GetTitle());
-      }
+void LockedSessionWindowTracker::SetNotificationManagerForTesting(
+    std::unique_ptr<ash::boca::OnTaskNotificationsManager>
+        notifications_manager) {
+  notifications_manager_ = std::move(notifications_manager);
+}
+
+void LockedSessionWindowTracker::SetIdentityCredentialSourceForTesting(
+    content::webid::IdentityCredentialSource* source) {
+  identity_credential_source_for_testing_ = source;
+}
+
+void LockedSessionWindowTracker::TriggerFedCmFederatedLoginCompletionForTesting(
+    bool success) {
+  OnFedCmFederatedLogin(success);
+}
+
+void LockedSessionWindowTracker::OnTabInserted(ash::BrowserDelegate* browser,
+                                               content::WebContents* contents) {
+  if (browser != browser_) {
+    return;
+  }
+  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(contents);
+  const GURL url = contents->GetVisibleURL();
+  SessionID parent_tab_id = SessionID::InvalidValue();
+  content::WebContents* const opener =
+      contents->GetFirstWebContentsInLiveOriginalOpenerChain();
+  if (opener) {
+    parent_tab_id = sessions::SessionTabHelper::IdForTab(opener);
+  } else {
+    content::WebContents* const active_contents =
+        active_tab_observer_.web_contents();
+    // When new tabs are added, if there is no active tab or it is the boca app
+    // homepage, then we set `parent_tab_id` to be invalid.
+    if (active_contents && (active_contents->GetVisibleURL() !=
+                            GURL(ash::boca::kChromeBocaAppUntrustedIndexURL))) {
+      parent_tab_id = sessions::SessionTabHelper::IdForTab(active_contents);
     }
   }
-  if (change.type() == TabStripModelChange::kInserted) {
-    content::WebContents* const old_contents = selection.old_contents;
-    SessionID active_tab_id = SessionID::InvalidValue();
-    // When new tabs are added, if the current active tab is closed or is boca
-    // app homepage, then we set `active_tab_id` to be invalid.
-    if (old_contents &&
-        (TabStripModel::kNoTab !=
-         browser_->GetBrowser().tab_strip_model()->GetIndexOfWebContents(
-             old_contents)) &&
-        (old_contents->GetVisibleURL() !=
-         GURL(ash::boca::kChromeBocaAppUntrustedIndexURL))) {
-      active_tab_id = sessions::SessionTabHelper::IdForTab(old_contents);
-    }
-    for (const auto& contents : change.GetInsert()->contents) {
-      SessionID tab_id =
-          sessions::SessionTabHelper::IdForTab(contents.contents);
-      GURL url = contents.contents->GetVisibleURL();
-      for (auto& observer : observers_) {
-        observer.OnTabAdded(active_tab_id, tab_id, url);
-      }
-    }
+  for (auto& observer : observers_) {
+    observer.OnTabAdded(parent_tab_id, tab_id, url);
   }
 }
 
-void LockedSessionWindowTracker::OnTabWillBeRemoved(tabs::TabInterface* tab,
-                                                    int index) {
-  on_task_blocklist()->RemoveParentFilter(tab->GetContents());
-  on_task_blocklist()->RemoveChildFilter(tab->GetContents());
-  const SessionID tab_id =
-      sessions::SessionTabHelper::IdForTab(tab->GetContents());
+void LockedSessionWindowTracker::OnTabRemoved(ash::BrowserDelegate* browser,
+                                              content::WebContents* contents,
+                                              bool will_delete) {
+  if (browser != browser_) {
+    return;
+  }
+  if (contents == active_tab_observer_.web_contents()) {
+    active_tab_observer_.Observe(nullptr);
+  }
+  on_task_blocklist()->RemoveParentFilter(contents);
+  on_task_blocklist()->RemoveChildFilter(contents);
+  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(contents);
   for (auto& observer : observers_) {
     observer.OnTabRemoved(tab_id);
   }
 }
 
-void LockedSessionWindowTracker::WillCloseAllTabs(
-    TabStripModel* tab_strip_model) {
-  CHECK(tab_strip_model);
-
-  // Force browser to skip tab unload so we can proceed with the close
-  // operation.
-  // TODO (crbug.com/372362860): Add browser tests to test tab unload.
-  Browser* const browser = static_cast<Browser*>(
-      tab_strip_model->delegate()->GetBrowserWindowInterface());
-  browser->set_force_skip_warning_user_on_close(true);
+void LockedSessionWindowTracker::OnActiveWebContentsChanged(
+    ash::BrowserDelegate* browser,
+    content::WebContents* old_contents,
+    content::WebContents* new_contents,
+    bool selection_only) {
+  if (browser != browser_) {
+    return;
+  }
+  active_tab_observer_.Observe(new_contents);
+  RefreshUrlBlocklist();
+  if (on_task_pod_controller_) {
+    on_task_pod_controller_->OnPageNavigationContextChanged();
+  }
+  NotifyActiveTabChanged(new_contents->GetTitle());
 }
 
 // ash::BrowserController::Observer Implementation
@@ -363,10 +397,7 @@ void LockedSessionWindowTracker::OnBrowserClosed(
   pending_close_tasks_.erase(browser);
   if (browser == browser_) {
     // Notify not in workbook when boca closed.
-    for (auto& observer : observers_) {
-      observer.OnActiveTabChanged(
-          l10n_util::GetStringUTF16(IDS_NOT_IN_CLASS_TOOLS));
-    }
+    NotifyActiveTabChanged(l10n_util::GetStringUTF16(IDS_NOT_IN_CLASS_TOOLS));
     CleanupWindowTracker();  // Will reset `browser_`.
   }
   if (browser->GetType() == ash::BrowserType::kAppPopup) {
@@ -375,6 +406,7 @@ void LockedSessionWindowTracker::OnBrowserClosed(
         ->SetAllowWindowStackingWithPinnedWindow(false);
     can_open_new_popup_ = true;
     oauth_in_progress_ = false;
+    authorized_oauth_browser_ = nullptr;
   }
 }
 
@@ -403,20 +435,37 @@ void LockedSessionWindowTracker::OnBrowserActivated(
   if (!browser || !browser_) {
     return;
   }
+
   if (browser != browser_) {
-    for (auto& observer : observers_) {
-      observer.OnActiveTabChanged(
-          l10n_util::GetStringUTF16(IDS_NOT_IN_CLASS_TOOLS));
+    if (browser->GetType() == ash::BrowserType::kNormal &&
+        browser != authorized_oauth_browser_ &&
+        browser_->IsOnTaskState(ash::BrowserDelegate::OnTaskState::kLocked)) {
+      aura::Window* const window = browser->GetNativeWindow();
+      if (window) {
+        std::unique_ptr<aura::WindowTracker> tracker =
+            std::make_unique<aura::WindowTracker>();
+        tracker->Add(window);
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(
+                           [](std::unique_ptr<aura::WindowTracker> tracker) {
+                             if (!tracker->windows().empty()) {
+                               aura::Window* w = tracker->windows()[0];
+                               auto* window_state = ash::WindowState::Get(w);
+                               if (window_state) {
+                                 window_state->Minimize();
+                               }
+                             }
+                           },
+                           std::move(tracker)));
+      }
     }
+    NotifyActiveTabChanged(l10n_util::GetStringUTF16(IDS_NOT_IN_CLASS_TOOLS));
     return;
   }
   if (!browser_->GetActiveWebContents()) {
     return;
   }
-  const std::u16string& title = browser_->GetActiveWebContents()->GetTitle();
-  for (auto& observer : observers_) {
-    observer.OnActiveTabChanged(title);
-  }
+  NotifyActiveTabChanged(browser_->GetActiveWebContents()->GetTitle());
 }
 
 // content::WebContentsObserver Impl
@@ -428,9 +477,7 @@ void LockedSessionWindowTracker::DidFinishNavigation(
   if (!browser || !browser_) {
     return;
   }
-  if (browser != browser_) {
-    EnsureMaybeCloseBrowserTaskPosted(browser);
-  } else {
+  if (browser == browser_) {
     content::WebContents* const tab = navigation_handle->GetWebContents();
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
@@ -439,16 +486,42 @@ void LockedSessionWindowTracker::DidFinishNavigation(
   }
 }
 
-void LockedSessionWindowTracker::OnImmersiveRevealStarted() {
-  // Disable immersive mode when in pause mode to ensure the toolbar is not
-  // accessible as it allows for exiting this mode.
-  auto* const immersive_mode_controller =
-      immersive_mode_controller_observation_.GetSource();
-  immersive_mode_controller->SetEnabled(false);
+void LockedSessionWindowTracker::DidFinishLoad(
+    content::RenderFrameHost* render_frame_host,
+    const GURL& validated_url) {
+  if (!render_frame_host->IsInPrimaryMainFrame()) {
+    return;
+  }
+  ash::BrowserDelegate* const browser =
+      ash::BrowserController::GetInstance()->GetBrowserForTab(
+          content::WebContents::FromRenderFrameHost(render_frame_host));
+  if (!browser || !browser_) {
+    return;
+  }
+  if (browser != browser_) {
+    if (browser->GetType() == ash::BrowserType::kAppPopup) {
+      // Verify if there are pending FedCM oauth requests for tracking purposes.
+      content::webid::IdentityCredentialSource* const source =
+          GetIdentityCredentialSource(render_frame_host->GetPage());
+      if (source && source->HasPendingRequest()) {
+        set_oauth_in_progress(true, browser);
+      }
+    }
+    EnsureMaybeCloseBrowserTaskPosted(browser);
+  }
 }
 
-void LockedSessionWindowTracker::OnImmersiveModeControllerDestroyed() {
-  immersive_mode_controller_observation_.Reset();
+void LockedSessionWindowTracker::OnFedCmFederatedLogin(bool success) {
+  set_oauth_in_progress(false, nullptr);
+  if (web_contents()) {
+    ash::BrowserDelegate* const browser =
+        ash::BrowserController::GetInstance()->GetBrowserForTab(web_contents());
+    if (browser && browser != browser_) {
+      // Attempt to close the oauth popup window now that the oauth flow has
+      // completed.
+      EnsureMaybeCloseBrowserTaskPosted(browser);
+    }
+  }
 }
 
 void LockedSessionWindowTracker::EnsureMaybeCloseBrowserTaskPosted(
@@ -462,4 +535,12 @@ void LockedSessionWindowTracker::EnsureMaybeCloseBrowserTaskPosted(
   pending_close_tasks_.emplace(browser, std::move(task));
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, pending_close_tasks_[browser]->callback());
+}
+
+content::webid::IdentityCredentialSource*
+LockedSessionWindowTracker::GetIdentityCredentialSource(content::Page& page) {
+  if (identity_credential_source_for_testing_) {
+    return identity_credential_source_for_testing_.get();
+  }
+  return content::webid::IdentityCredentialSource::FromPage(page);
 }

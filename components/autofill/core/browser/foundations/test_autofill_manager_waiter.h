@@ -16,6 +16,7 @@
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/time/time.h"
 #include "components/autofill/core/browser/foundations/autofill_manager.h"
+#include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
 #include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -26,7 +27,6 @@ namespace autofill {
 // One constant `kFoo` for each event
 // `AutofillManager::Observer::On{Before,After}Foo()`.
 enum class AutofillManagerEvent {
-  kLanguageDetermined,
   kFormsSeen,
   kCaretMovedInFormField,
   kTextFieldValueChanged,
@@ -38,6 +38,7 @@ enum class AutofillManagerEvent {
   kDidAutofillForm,
   kJavaScriptChangedAutofilledValue,
   kFormSubmitted,
+  kFormWithEmailVerificationTokenSubmitted,
   kLoadedServerPredictions,
   kMaxValue = kLoadedServerPredictions
 };
@@ -170,9 +171,6 @@ class TestAutofillManagerWaiter : public AutofillManager::Observer {
       AutofillManager::LifecycleState old_state,
       AutofillManager::LifecycleState new_state) override;
 
-  void OnBeforeLanguageDetermined(AutofillManager& manager) override;
-  void OnAfterLanguageDetermined(AutofillManager& manager) override;
-
   void OnBeforeFormsSeen(AutofillManager& manager,
                          base::span<const FormGlobalId> updated_forms,
                          base::span<const FormGlobalId> removed_forms) override;
@@ -249,8 +247,21 @@ class TestAutofillManagerWaiter : public AutofillManager::Observer {
   void OnAfterFormSubmitted(AutofillManager& manager,
                             const FormData& form) override;
 
-  void OnBeforeLoadedServerPredictions(AutofillManager& manager) override;
-  void OnAfterLoadedServerPredictions(AutofillManager& manager) override;
+  void OnBeforeFormWithEmailVerificationTokenSubmitted(
+      AutofillManager& manager,
+      const FormData& form,
+      const FieldGlobalId& field_id) override;
+  void OnAfterFormWithEmailVerificationTokenSubmitted(
+      AutofillManager& manager,
+      const FormData& form,
+      const FieldGlobalId& field_id) override;
+
+  void OnBeforeLoadedServerPredictions(
+      AutofillManager& manager,
+      base::span<const FormGlobalId> forms) override;
+  void OnAfterLoadedServerPredictions(
+      AutofillManager& manager,
+      base::span<const FormGlobalId> forms) override;
 
   DenseSet<Event> relevant_events_;
   std::unique_ptr<State> state_ = std::make_unique<State>();
@@ -435,12 +446,6 @@ class TestAutofillManagerSingleEventWaiter::Impl
     MaybeQuit(&Observer::OnAutofillManagerStateChanged, manager, old_state,
               new_state);
   }
-  void OnBeforeLanguageDetermined(AutofillManager& manager) override {
-    MaybeQuit(&Observer::OnBeforeLanguageDetermined, manager);
-  }
-  void OnAfterLanguageDetermined(AutofillManager& manager) override {
-    MaybeQuit(&Observer::OnAfterLanguageDetermined, manager);
-  }
   void OnBeforeFormsSeen(
       AutofillManager& manager,
       base::span<const FormGlobalId> updated_forms,
@@ -563,17 +568,31 @@ class TestAutofillManagerSingleEventWaiter::Impl
                           base::span<const Suggestion> suggestions) override {
     MaybeQuit(&Observer::OnSuggestionsShown, manager, suggestions);
   }
-  void OnSuggestionsHidden(AutofillManager& manager) override {
+  void OnSuggestionsHidden(AutofillManager& manager,
+                           SuggestionHidingReason reason) override {
     MaybeQuit(&Observer::OnSuggestionsHidden, manager);
   }
   void OnFillOrPreviewForm(
       AutofillManager& manager,
       FormGlobalId form_id,
+      FieldGlobalId trigger_field_id,
       mojom::ActionPersistence action_persistence,
       const base::flat_set<FieldGlobalId>& filled_field_ids,
+      const base::flat_map<FieldGlobalId, DenseSet<FieldFillingSkipReason>>&
+          skip_reasons,
       const FillingPayload& filling_payload) override {
     MaybeQuit(&Observer::OnFillOrPreviewForm, manager, form_id,
-              action_persistence, filled_field_ids, filling_payload);
+              trigger_field_id, action_persistence, filled_field_ids,
+              skip_reasons, filling_payload);
+  }
+  void OnFillOrPreviewField(AutofillManager& manager,
+                            FormGlobalId form_id,
+                            FieldGlobalId field_id,
+                            mojom::ActionPersistence action_persistence,
+                            const std::u16string& value,
+                            std::optional<FieldType> field_type_used) override {
+    MaybeQuit(&Observer::OnFillOrPreviewField, manager, form_id, field_id,
+              action_persistence, value, field_type_used);
   }
   void OnBeforeFormSubmitted(AutofillManager& manager,
                              const FormData& form) override {
@@ -583,11 +602,15 @@ class TestAutofillManagerSingleEventWaiter::Impl
                             const FormData& form) override {
     MaybeQuit(&Observer::OnAfterFormSubmitted, manager, form);
   }
-  void OnBeforeLoadedServerPredictions(AutofillManager& manager) override {
-    MaybeQuit(&Observer::OnBeforeLoadedServerPredictions, manager);
+  void OnBeforeLoadedServerPredictions(
+      AutofillManager& manager,
+      base::span<const FormGlobalId> forms) override {
+    MaybeQuit(&Observer::OnBeforeLoadedServerPredictions, manager, forms);
   }
-  void OnAfterLoadedServerPredictions(AutofillManager& manager) override {
-    MaybeQuit(&Observer::OnAfterLoadedServerPredictions, manager);
+  void OnAfterLoadedServerPredictions(
+      AutofillManager& manager,
+      base::span<const FormGlobalId> forms) override {
+    MaybeQuit(&Observer::OnAfterLoadedServerPredictions, manager, forms);
   }
 
   // Quits the `run_loop_` if `event` matches `event_`.

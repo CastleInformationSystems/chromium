@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/fragment_directive/fragment_directive.h"
 
+#include "base/metrics/histogram_functions.h"
 #include "components/shared_highlighting/core/common/fragment_directives_constants.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_range_selection.h"
@@ -12,7 +13,6 @@
 #include "third_party/blink/renderer/core/editing/dom_selection.h"
 #include "third_party/blink/renderer/core/editing/ephemeral_range.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
-#include "third_party/blink/renderer/core/fragment_directive/css_selector_directive.h"
 #include "third_party/blink/renderer/core/fragment_directive/text_directive.h"
 #include "third_party/blink/renderer/core/fragment_directive/text_fragment_selector_generator.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -23,6 +23,16 @@
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
+
+namespace {
+
+// The maximum number of directives parsed from a fragment directive string.
+// Each text directive requires a search over the document's text when
+// invoked, so the number of directives a single navigation can request must
+// be bounded.
+constexpr wtf_size_t kMaxDirectivesCount = 16;
+
+}  // namespace
 
 FragmentDirective::FragmentDirective(Document& owner_document)
     : owner_document_(&owner_document) {}
@@ -89,7 +99,7 @@ ScriptPromise<SelectorDirective> FragmentDirective::createSelectorDirective(
   bool is_content_type_selection =
       arg->GetContentType() == V8UnionRangeOrSelection::ContentType::kSelection;
   if (is_content_type_selection) {
-    DOMSelection* selection = arg->GetAsSelection();
+    DomSelection* selection = arg->GetAsSelection();
     if (selection->rangeCount() == 0) {
       resolver->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
                                        "Selection must contain a range");
@@ -172,23 +182,26 @@ void FragmentDirective::ParseDirectives(const StringView& fragment_directive) {
   HeapVector<Member<Directive>> new_directives;
   HashSet<String> text_directives;
   for (const auto& directive_string : directive_strings) {
+    if (RuntimeEnabledFeatures::ScrollToTextFragmentDirectiveLimitEnabled() &&
+        new_directives.size() >= kMaxDirectivesCount) {
+      break;
+    }
+
     if (directive_string.starts_with("text=")) {
       String value = directive_string.substr(5).ToString();
       if (value.empty() ||
-          (RuntimeEnabledFeatures::
-               ScrollToTextFragmentUniqueFragmentsEnabled() &&
-           !text_directives.insert(value.LowerASCII()).is_new_entry)) {
+          !text_directives.insert(value.ToAsciiLower()).is_new_entry) {
         continue;
       }
 
       if (TextDirective* text_directive = TextDirective::Create(value)) {
         new_directives.push_back(text_directive);
       }
-    } else if (auto* selector_directive =
-                   CssSelectorDirective::TryParse(directive_string)) {
-      new_directives.push_back(selector_directive);
     }
   }
+
+  base::UmaHistogramExactLinear("Blink.FragmentDirective.DirectiveCount",
+                                new_directives.size(), kMaxDirectivesCount + 1);
 
   directives_ = std::move(new_directives);
 }

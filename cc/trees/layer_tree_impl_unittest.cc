@@ -5,11 +5,17 @@
 #include "cc/trees/layer_tree_impl.h"
 
 #include <algorithm>
+#include <cinttypes>
+#include <optional>
 
 #include "base/memory/raw_ptr.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
+#include "base/trace_event/traced_value.h"
+#include "base/values.h"
 #include "cc/base/features.h"
+#include "cc/input/scroll_snap_data.h"
 #include "cc/layers/append_quads_context.h"
 #include "cc/layers/append_quads_data.h"
 #include "cc/layers/heads_up_display_layer_impl.h"
@@ -21,6 +27,7 @@
 #include "cc/trees/debug_rect_history.h"
 #include "cc/trees/draw_property_utils.h"
 #include "cc/trees/layer_tree_host_impl.h"
+#include "cc/trees/scroll_node.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gfx/geometry/test/geometry_util.h"
@@ -36,6 +43,20 @@ std::pair<gfx::PointF, gfx::PointF> GetVisibleSelectionEndPoints(
                     std::clamp(top.y(), rect.y(), rect.bottom()));
   gfx::PointF end = start + (bottom - top);
   return {start, end};
+}
+
+// Returns the snap targets of the snap container with `scroll_element_id` in
+// `tree`, or nullopt if `tree` doesn't have it.
+std::optional<TargetSnapAreaElementIds> GetTargetSnapAreaElementIds(
+    const LayerTreeImpl* tree,
+    ElementId scroll_element_id) {
+  const ScrollNode* scroll_node =
+      tree->property_trees()->scroll_tree().FindNodeFromElementId(
+          scroll_element_id);
+  if (!scroll_node || !scroll_node->snap_container_data.has_value()) {
+    return std::nullopt;
+  }
+  return scroll_node->snap_container_data->GetTargetSnapAreaElementIds();
 }
 
 class LayerTreeImplTest : public LayerTreeImplTestBase, public testing::Test {
@@ -2222,6 +2243,190 @@ TEST_F(LayerTreeImplTest, SelectionBoundsForCaretLayer) {
   EXPECT_EQ(output.end, output.start);
 }
 
+class LayerTreeImplSelectionFullEdgeTest : public LayerTreeImplTest {
+ public:
+  LayerTreeImplSelectionFullEdgeTest() {
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kSelectionEdgeVisibilityUsesFullEdge);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// Regression test for crbug.com/451833352. When line-height > height on an
+// input, the selection edge_end overflows the clip but edge_start is still
+// visible. With selection_edge_visibility_uses_full_edge, the handle should
+// be visible because part of the edge is within the visible area.
+TEST_F(LayerTreeImplSelectionFullEdgeTest,
+       SelectionBoundsVisibleWithPartialEdgeOverflow) {
+  LayerImpl* root = root_layer();
+  root->SetDrawsContent(true);
+  root->SetBounds(gfx::Size(100, 100));
+
+  gfx::Vector2dF clipping_offset(10, 10);
+
+  LayerImpl* clipping_layer = AddLayerInActiveTree<LayerImpl>();
+  // Create a 50x40 clipping region.
+  clipping_layer->SetBounds(gfx::Size(50, 40));
+  CopyProperties(root, clipping_layer);
+  clipping_layer->SetOffsetToTransformParent(clipping_offset);
+  CreateClipNode(clipping_layer);
+
+  LayerImpl* clipped_layer = AddLayerInActiveTree<LayerImpl>();
+  clipped_layer->SetBounds(gfx::Size(100, 100));
+  clipped_layer->SetDrawsContent(true);
+  CopyProperties(clipping_layer, clipped_layer);
+  clipped_layer->SetOffsetToTransformParent(
+      clipping_layer->offset_to_transform_parent());
+
+  host_impl().active_tree()->SetDeviceViewportRect(gfx::Rect(root->bounds()));
+  UpdateDrawProperties(host_impl().active_tree());
+
+  LayerSelection input;
+
+  // Case 1: edge_start is inside the clip, edge_end overflows below.
+  // The clipping region is 40px tall, so visible area is y=[0,40).
+  // edge_start at y=5 is inside, edge_end at y=55 is outside.
+  // With full-edge visibility, the handle should be visible.
+  input.start.type = gfx::SelectionBound::LEFT;
+  input.start.edge_start = gfx::Point(10, 5);
+  input.start.edge_end = gfx::Point(10, 55);
+  input.start.layer_id = clipped_layer->id();
+
+  input.end.type = gfx::SelectionBound::RIGHT;
+  input.end.edge_start = gfx::Point(30, 5);
+  input.end.edge_end = gfx::Point(30, 55);
+  input.end.layer_id = clipped_layer->id();
+
+  host_impl().active_tree()->RegisterSelection(input);
+
+  viz::Selection<gfx::SelectionBound> output;
+  host_impl().active_tree()->GetViewportSelection(&output);
+
+  // Both bounds should be visible because edge_start is within the clip.
+  EXPECT_TRUE(output.start.visible());
+  EXPECT_TRUE(output.end.visible());
+
+  // Case 2: The entire edge is outside the clip - should be hidden.
+  input.start.edge_start = gfx::Point(10, 45);
+  input.start.edge_end = gfx::Point(10, 95);
+  input.end.edge_start = gfx::Point(30, 45);
+  input.end.edge_end = gfx::Point(30, 95);
+  host_impl().active_tree()->RegisterSelection(input);
+  host_impl().active_tree()->GetViewportSelection(&output);
+  EXPECT_FALSE(output.start.visible());
+  EXPECT_FALSE(output.end.visible());
+
+  // Case 3: edge_end is inside the clip, edge_start overflows above.
+  // This is the scenario that already worked with the old code.
+  input.start.edge_start = gfx::Point(10, -15);
+  input.start.edge_end = gfx::Point(10, 35);
+  input.end.edge_start = gfx::Point(30, -15);
+  input.end.edge_end = gfx::Point(30, 35);
+  host_impl().active_tree()->RegisterSelection(input);
+  host_impl().active_tree()->GetViewportSelection(&output);
+  EXPECT_TRUE(output.start.visible());
+  EXPECT_TRUE(output.end.visible());
+}
+
+// With the feature disabled, the legacy point-based visibility test should
+// hide handles when edge_end is outside the clip even if edge_start is
+// visible.
+TEST_F(LayerTreeImplTest, SelectionBoundsHiddenWithPartialEdgeOverflowLegacy) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kSelectionEdgeVisibilityUsesFullEdge);
+
+  LayerImpl* root = root_layer();
+  root->SetDrawsContent(true);
+  root->SetBounds(gfx::Size(100, 100));
+
+  gfx::Vector2dF clipping_offset(10, 10);
+
+  LayerImpl* clipping_layer = AddLayerInActiveTree<LayerImpl>();
+  clipping_layer->SetBounds(gfx::Size(50, 40));
+  CopyProperties(root, clipping_layer);
+  clipping_layer->SetOffsetToTransformParent(clipping_offset);
+  CreateClipNode(clipping_layer);
+
+  LayerImpl* clipped_layer = AddLayerInActiveTree<LayerImpl>();
+  clipped_layer->SetBounds(gfx::Size(100, 100));
+  clipped_layer->SetDrawsContent(true);
+  CopyProperties(clipping_layer, clipped_layer);
+  clipped_layer->SetOffsetToTransformParent(
+      clipping_layer->offset_to_transform_parent());
+
+  host_impl().active_tree()->SetDeviceViewportRect(gfx::Rect(root->bounds()));
+  UpdateDrawProperties(host_impl().active_tree());
+
+  LayerSelection input;
+  // edge_start at y=5 is inside the clip, edge_end at y=55 is outside.
+  // With the legacy code, the handle should be hidden because the point
+  // near edge_end doesn't hit the layer.
+  input.start.type = gfx::SelectionBound::LEFT;
+  input.start.edge_start = gfx::Point(10, 5);
+  input.start.edge_end = gfx::Point(10, 55);
+  input.start.layer_id = clipped_layer->id();
+
+  input.end.type = gfx::SelectionBound::RIGHT;
+  input.end.edge_start = gfx::Point(30, 5);
+  input.end.edge_end = gfx::Point(30, 55);
+  input.end.layer_id = clipped_layer->id();
+
+  host_impl().active_tree()->RegisterSelection(input);
+
+  viz::Selection<gfx::SelectionBound> output;
+  host_impl().active_tree()->GetViewportSelection(&output);
+
+  // Legacy behavior: hidden because edge_end is clipped.
+  EXPECT_FALSE(output.start.visible());
+  EXPECT_FALSE(output.end.visible());
+}
+
+// When will-change:transform is on the input itself, the input IS the
+// composited layer. With line-height > height, both edge endpoints can be
+// outside the layer bounds but the middle passes through.
+TEST_F(LayerTreeImplSelectionFullEdgeTest,
+       SelectionBoundsVisibleWhenBothEndpointsOutsideLayer) {
+  LayerImpl* root = root_layer();
+  root->SetDrawsContent(true);
+  root->SetBounds(gfx::Size(400, 400));
+
+  // Simulate a composited input with height=40px where line-height causes the
+  // selection edge to extend from y=-5 to y=45 (both outside 0-40 bounds).
+  LayerImpl* input_layer = AddLayerInActiveTree<LayerImpl>();
+  input_layer->SetBounds(gfx::Size(200, 40));
+  input_layer->SetDrawsContent(true);
+  CopyProperties(root, input_layer);
+  input_layer->SetOffsetToTransformParent(gfx::Vector2dF(10, 50));
+
+  host_impl().active_tree()->SetDeviceViewportRect(gfx::Rect(root->bounds()));
+  UpdateDrawProperties(host_impl().active_tree());
+
+  LayerSelection input;
+  // Edge extends from y=-5 (above layer) to y=45 (below layer).
+  // The layer is 40px tall, so the middle portion (y=0 to y=40) is visible.
+  input.start.type = gfx::SelectionBound::LEFT;
+  input.start.edge_start = gfx::Point(10, -5);
+  input.start.edge_end = gfx::Point(10, 45);
+  input.start.layer_id = input_layer->id();
+
+  input.end.type = gfx::SelectionBound::RIGHT;
+  input.end.edge_start = gfx::Point(100, -5);
+  input.end.edge_end = gfx::Point(100, 45);
+  input.end.layer_id = input_layer->id();
+
+  host_impl().active_tree()->RegisterSelection(input);
+
+  viz::Selection<gfx::SelectionBound> output;
+  host_impl().active_tree()->GetViewportSelection(&output);
+
+  // Both bounds should be visible because the edge passes through the layer.
+  EXPECT_TRUE(output.start.visible());
+  EXPECT_TRUE(output.end.visible());
+}
+
 TEST_F(LayerTreeImplTest, NumLayersTestOne) {
   // Root is created by the test harness.
   EXPECT_EQ(1u, host_impl().active_tree()->NumLayers());
@@ -2490,11 +2695,10 @@ TEST_F(LayerTreeImplTest, TrackPictureLayersWithPaintWorklets) {
   child3->SetRasterSourceForTesting(raster_source3);
 
   // The set should correctly track which layers are in it.
-  const base::flat_set<raw_ptr<PictureLayerImpl, CtnExperimental>>& layers =
-      pending_tree->picture_layers_with_paint_worklets();
+  auto layers = pending_tree->picture_layers_with_paint_worklets();
   EXPECT_EQ(layers.size(), 2u);
-  EXPECT_TRUE(layers.contains(child1));
-  EXPECT_TRUE(layers.contains(child3));
+  EXPECT_TRUE(std::ranges::contains(layers, child1));
+  EXPECT_TRUE(std::ranges::contains(layers, child3));
 
   // Test explicitly removing a layer from the set.
   scoped_refptr<RasterSource> empty_raster_source =
@@ -2502,7 +2706,7 @@ TEST_F(LayerTreeImplTest, TrackPictureLayersWithPaintWorklets) {
   child1->SetRasterSourceForTesting(empty_raster_source);
 
   EXPECT_EQ(layers.size(), 1u);
-  EXPECT_FALSE(layers.contains(child1));
+  EXPECT_FALSE(std::ranges::contains(layers, child1));
 
   pending_tree->DetachLayers();
   EXPECT_EQ(layers.size(), 0u);
@@ -2640,6 +2844,176 @@ TEST_F(LayerTreeImplTest, TotalScrollOffsetForElement) {
   EXPECT_POINTF_EQ(
       gfx::PointF(0, 0),
       host_impl().active_tree()->TotalMaxScrollOffset(ElementId(999)));
+}
+
+TEST_F(LayerTreeImplTest, SetTargetSnapAreaElementIdsSyncsTrees) {
+  host_impl().CreatePendingTree();
+  LayerTreeImpl* pending_tree = host_impl().pending_tree();
+  LayerImpl* root = EnsureRootLayerInPendingTree();
+  root->SetBounds(gfx::Size(100, 100));
+
+  const ElementId kScrollerId(100);
+  LayerImpl* scroller = AddLayerInPendingTree<LayerImpl>();
+  scroller->SetBounds(gfx::Size(50, 50));
+  scroller->SetElementId(kScrollerId);
+  CopyProperties(root, scroller);
+  CreateTransformNode(scroller);
+  ScrollNode& pending_scroll_node =
+      CreateScrollNode(scroller, gfx::Size(50, 50));
+  pending_scroll_node.bounds = gfx::Size(100, 200);
+  pending_scroll_node.snap_container_data.emplace();
+
+  pending_tree->SetDeviceViewportRect(gfx::Rect(root->bounds()));
+  UpdateDrawProperties(pending_tree);
+
+  // Activate the pending tree so that active_tree and recycle_tree both have
+  // the scroll node with snap_container_data.
+  host_impl().ActivateSyncTree();
+  ASSERT_EQ(nullptr, host_impl().pending_tree());
+  ASSERT_NE(nullptr, host_impl().recycle_tree());
+  const TargetSnapAreaElementIds kInitialTargets;
+  EXPECT_EQ(kInitialTargets, GetTargetSnapAreaElementIds(
+                                 host_impl().active_tree(), kScrollerId));
+  EXPECT_EQ(kInitialTargets, GetTargetSnapAreaElementIds(
+                                 host_impl().recycle_tree(), kScrollerId));
+
+  // Setting new targets on active_tree also updates recycle_tree.
+  const TargetSnapAreaElementIds kTargets1(ElementId(10), ElementId(20));
+  EXPECT_TRUE(host_impl().active_tree()->SetTargetSnapAreaElementIds(
+      kScrollerId, kTargets1));
+  EXPECT_EQ(kTargets1, GetTargetSnapAreaElementIds(host_impl().active_tree(),
+                                                   kScrollerId));
+  EXPECT_EQ(kTargets1, GetTargetSnapAreaElementIds(host_impl().recycle_tree(),
+                                                   kScrollerId));
+
+  // Setting the same targets again returns false and changes nothing.
+  EXPECT_FALSE(host_impl().active_tree()->SetTargetSnapAreaElementIds(
+      kScrollerId, kTargets1));
+  EXPECT_EQ(kTargets1, GetTargetSnapAreaElementIds(host_impl().active_tree(),
+                                                   kScrollerId));
+  EXPECT_EQ(kTargets1, GetTargetSnapAreaElementIds(host_impl().recycle_tree(),
+                                                   kScrollerId));
+
+  // Simulate an impl-side invalidation (e.g. for a raster-inducing scroll)
+  // which swaps recycle_tree into pending_tree and activates it. The snap
+  // targets on active_tree must not be overwritten with stale values.
+  host_impl().CreatePendingTree();
+  ASSERT_EQ(nullptr, host_impl().recycle_tree());
+  // pending_tree is the former recycle_tree, so it already has kTargets1.
+  EXPECT_EQ(kTargets1, GetTargetSnapAreaElementIds(host_impl().pending_tree(),
+                                                   kScrollerId));
+
+  const TargetSnapAreaElementIds kTargets2(ElementId(30), ElementId(40));
+  EXPECT_TRUE(host_impl().active_tree()->SetTargetSnapAreaElementIds(
+      kScrollerId, kTargets2));
+  EXPECT_EQ(kTargets2, GetTargetSnapAreaElementIds(host_impl().active_tree(),
+                                                   kScrollerId));
+  EXPECT_EQ(kTargets2, GetTargetSnapAreaElementIds(host_impl().pending_tree(),
+                                                   kScrollerId));
+
+  host_impl().ActivateSyncTree();
+  EXPECT_EQ(kTargets2, GetTargetSnapAreaElementIds(host_impl().active_tree(),
+                                                   kScrollerId));
+  EXPECT_EQ(kTargets2, GetTargetSnapAreaElementIds(host_impl().recycle_tree(),
+                                                   kScrollerId));
+
+  // Setting targets on a tree other than active_tree doesn't sync them back
+  // to active_tree.
+  const TargetSnapAreaElementIds kTargets3(ElementId(50), ElementId(60));
+  EXPECT_TRUE(host_impl().recycle_tree()->SetTargetSnapAreaElementIds(
+      kScrollerId, kTargets3));
+  EXPECT_EQ(kTargets3, GetTargetSnapAreaElementIds(host_impl().recycle_tree(),
+                                                   kScrollerId));
+  EXPECT_EQ(kTargets2, GetTargetSnapAreaElementIds(host_impl().active_tree(),
+                                                   kScrollerId));
+}
+
+// A commit may remove a scroller from the pending tree while the active tree
+// still has it. Setting snap targets on the active tree should still work, and
+// should leave the pending tree alone.
+TEST_F(LayerTreeImplTest,
+       SetTargetSnapAreaElementIdsWithScrollerMissingFromPendingTree) {
+  LayerImpl* root = root_layer();
+  const ElementId kScrollerId(100);
+  LayerImpl* scroller = AddLayerInActiveTree<LayerImpl>();
+  scroller->SetBounds(gfx::Size(50, 50));
+  scroller->SetElementId(kScrollerId);
+  CopyProperties(root, scroller);
+  CreateTransformNode(scroller);
+  ScrollNode& scroll_node = CreateScrollNode(scroller, gfx::Size(50, 50));
+  scroll_node.bounds = gfx::Size(100, 200);
+  scroll_node.snap_container_data.emplace();
+  UpdateDrawProperties(host_impl().active_tree());
+
+  // The pending tree only has a root layer, as if a commit removed the
+  // scroller.
+  host_impl().CreatePendingTree();
+  EnsureRootLayerInPendingTree();
+  LayerTreeImpl* pending_tree = host_impl().pending_tree();
+  ASSERT_FALSE(
+      GetTargetSnapAreaElementIds(pending_tree, kScrollerId).has_value());
+
+  const TargetSnapAreaElementIds kTargets(ElementId(10), ElementId(20));
+  EXPECT_TRUE(host_impl().active_tree()->SetTargetSnapAreaElementIds(
+      kScrollerId, kTargets));
+  EXPECT_EQ(kTargets, GetTargetSnapAreaElementIds(host_impl().active_tree(),
+                                                  kScrollerId));
+  EXPECT_FALSE(
+      GetTargetSnapAreaElementIds(pending_tree, kScrollerId).has_value());
+
+  // Setting the targets on the pending tree directly does nothing.
+  EXPECT_FALSE(
+      pending_tree->SetTargetSnapAreaElementIds(kScrollerId, kTargets));
+  EXPECT_FALSE(
+      GetTargetSnapAreaElementIds(pending_tree, kScrollerId).has_value());
+}
+
+TEST_F(LayerTreeImplTest, AsValueIntoRenderSurfaceLayerList) {
+  LayerImpl* root = root_layer();
+  root->SetBounds(gfx::Size(100, 100));
+  root->SetDrawsContent(true);
+
+  LayerImpl* drawing_child = AddLayerInActiveTree<LayerImpl>();
+  drawing_child->SetBounds(gfx::Size(50, 50));
+  drawing_child->SetDrawsContent(true);
+  CopyProperties(root, drawing_child);
+
+  LayerImpl* non_drawing_child = AddLayerInActiveTree<LayerImpl>();
+  non_drawing_child->SetBounds(gfx::Size(50, 50));
+  non_drawing_child->SetDrawsContent(false);
+  CopyProperties(root, non_drawing_child);
+
+  host_impl().active_tree()->SetDeviceViewportRect(gfx::Rect(root->bounds()));
+  UpdateDrawProperties(host_impl().active_tree());
+
+  ASSERT_TRUE(root->contributes_to_drawn_render_surface());
+  ASSERT_TRUE(drawing_child->contributes_to_drawn_render_surface());
+  ASSERT_FALSE(non_drawing_child->contributes_to_drawn_render_surface());
+
+  base::trace_event::TracedValueJSON state;
+  host_impl().active_tree()->AsValueInto(&state);
+  std::unique_ptr<base::Value> value = state.ToBaseValue();
+  ASSERT_NE(nullptr, value);
+  const base::DictValue* dict = value->GetIfDict();
+  ASSERT_NE(nullptr, dict);
+
+  const base::ListValue* rsl_list = dict->FindList("render_surface_layer_list");
+  ASSERT_NE(nullptr, rsl_list);
+  ASSERT_EQ(2u, rsl_list->size());
+
+  ASSERT_TRUE((*rsl_list)[0].is_dict());
+  const std::string* id_ref_0 = (*rsl_list)[0].GetDict().FindString("id_ref");
+  ASSERT_NE(nullptr, id_ref_0);
+  EXPECT_EQ(base::StringPrintf("0x%" PRIxPTR,
+                               reinterpret_cast<uintptr_t>(drawing_child)),
+            *id_ref_0);
+
+  ASSERT_TRUE((*rsl_list)[1].is_dict());
+  const std::string* id_ref_1 = (*rsl_list)[1].GetDict().FindString("id_ref");
+  ASSERT_NE(nullptr, id_ref_1);
+  EXPECT_EQ(
+      base::StringPrintf("0x%" PRIxPTR, reinterpret_cast<uintptr_t>(root)),
+      *id_ref_1);
 }
 
 }  // namespace

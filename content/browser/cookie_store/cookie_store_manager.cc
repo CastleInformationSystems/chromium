@@ -39,6 +39,29 @@ namespace {
 // ServiceWorkerStorage user data key for cookie change subscriptions.
 const char kSubscriptionsUserKey[] = "cookie_store_subscriptions";
 
+void OnFindRegistrationById(
+    const blink::StorageKey& storage_key,
+    mojo::ReportBadMessageCallback bad_message_callback,
+    blink::mojom::CookieStore::GetSubscriptionsCallback callback,
+    std::vector<blink::mojom::CookieChangeSubscriptionPtr> mojo_subscriptions,
+    blink::ServiceWorkerStatusCode find_status,
+    scoped_refptr<ServiceWorkerRegistration> registration) {
+  if (find_status != blink::ServiceWorkerStatusCode::kOk) {
+    std::move(bad_message_callback).Run("Invalid service worker registration");
+    std::move(callback).Run(
+        std::vector<blink::mojom::CookieChangeSubscriptionPtr>(), false);
+    return;
+  }
+  CHECK(registration, base::NotFatalUntil::M159);
+  if (registration->key() != storage_key) {
+    std::move(bad_message_callback).Run("Invalid service worker");
+    std::move(callback).Run(
+        std::vector<blink::mojom::CookieChangeSubscriptionPtr>(), false);
+    return;
+  }
+  std::move(callback).Run(std::move(mojo_subscriptions), true);
+}
+
 }  // namespace
 
 CookieStoreManager::CookieStoreManager(
@@ -112,7 +135,7 @@ void CookieStoreManager::ProcessOnDiskSubscriptions(
     return;
   }
 
-  DCHECK(subscriptions_by_registration_.empty());
+  CHECK(subscriptions_by_registration_.empty(), base::NotFatalUntil::M159);
   subscriptions_by_registration_.reserve(user_data.size());
   bool load_success = true;
   for (const auto& pair : user_data) {
@@ -128,8 +151,8 @@ void CookieStoreManager::ProcessOnDiskSubscriptions(
     }
 
     ActivateSubscriptions(subscriptions);
-    DCHECK(
-        !subscriptions_by_registration_.count(service_worker_registration_id));
+    CHECK(!subscriptions_by_registration_.count(service_worker_registration_id),
+          base::NotFatalUntil::M159);
     subscriptions_by_registration_.emplace(
         std::move(service_worker_registration_id), std::move(subscriptions));
   }
@@ -141,7 +164,7 @@ void CookieStoreManager::DidLoadAllSubscriptions(
     bool succeeded,
     base::OnceCallback<void(bool)> load_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(done_loading_subscriptions_);
+  CHECK(done_loading_subscriptions_, base::NotFatalUntil::M159);
   succeeded_loading_subscriptions_ = succeeded;
 
   for (auto& callback : subscriptions_loaded_callbacks_)
@@ -232,9 +255,10 @@ void CookieStoreManager::AddSubscriptions(
     auto new_subscription = std::make_unique<CookieChangeSubscription>(
         std::move(mojo_subscription), service_worker_registration->id());
 
-    auto existing_subscription_it = std::ranges::find(
-        subscriptions, *new_subscription,
-        &std::unique_ptr<CookieChangeSubscription>::operator*);
+    auto existing_subscription_it = std::ranges::find_if(
+        subscriptions, [&new_subscription](const auto& sub) {
+          return *sub == *new_subscription;
+        });
     if (existing_subscription_it == subscriptions.end())
       subscriptions.push_back(std::move(new_subscription));
   }
@@ -330,14 +354,16 @@ void CookieStoreManager::RemoveSubscriptions(
   }
 
   for (auto& subscription : all_subscriptions) {
-    auto target_subscription_it = std::ranges::find(
-        target_subscriptions, *subscription,
-        &std::unique_ptr<CookieChangeSubscription>::operator*);
+    auto target_subscription_it = std::ranges::find_if(
+        target_subscriptions,
+        [&subscription](const auto& sub) { return *sub == *subscription; });
+
     if (target_subscription_it == target_subscriptions.end()) {
       // The subscription is not marked for deletion.
       live_subscriptions.push_back(std::move(subscription));
     } else {
-      DCHECK(**target_subscription_it == *subscription);
+      CHECK(**target_subscription_it == *subscription,
+            base::NotFatalUntil::M159);
       removed_subscriptions.push_back(std::move(subscription));
     }
   }
@@ -384,23 +410,19 @@ void CookieStoreManager::GetSubscriptions(
     return;
   }
 
-  const GURL& first_url = it->second[0]->url();
 #if DCHECK_IS_ON()
+  const GURL& first_url = it->second[0]->url();
   for (const auto& subscription : it->second) {
     DCHECK(url::IsSameOriginWith(first_url, subscription->url()))
         << "Service worker's change subscriptions don't have the same origin";
   }
 #endif  // DCHECK_IS_ON()
 
-  if (!storage_key.origin().IsSameOriginWith(first_url)) {
-    std::move(bad_message_callback).Run("Invalid service worker");
-    std::move(callback).Run(
-        std::vector<blink::mojom::CookieChangeSubscriptionPtr>(), false);
-    return;
-  }
-
-  std::move(callback).Run(CookieChangeSubscription::ToMojoVector(it->second),
-                          true);
+  service_worker_context_->FindReadyRegistrationForIdOnly(
+      service_worker_registration_id,
+      base::BindOnce(&OnFindRegistrationById, storage_key,
+                     std::move(bad_message_callback), std::move(callback),
+                     CookieChangeSubscription::ToMojoVector(it->second)));
 }
 
 void CookieStoreManager::StoreSubscriptions(
@@ -483,7 +505,7 @@ void CookieStoreManager::ActivateSubscriptions(
   std::string url_key = net::registry_controlled_domains::GetDomainAndRegistry(
       subscriptions[0]->url(),
       net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
-  base::LinkedList<CookieChangeSubscription>& url_key_subscriptions_list =
+  base::UnsafeLinkedList<CookieChangeSubscription>& url_key_subscriptions_list =
       subscriptions_by_url_key_[url_key];
 
   for (auto& subscription : subscriptions) {
@@ -585,8 +607,9 @@ void CookieStoreManager::OnCookieChange(const net::CookieChangeInfo& change) {
   if (it == subscriptions_by_url_key_.end())
     return;
   std::set<int64_t> interested_registration_ids;
-  const base::LinkedList<CookieChangeSubscription>& subscriptions = it->second;
-  for (const base::LinkNode<CookieChangeSubscription>* node =
+  const base::UnsafeLinkedList<CookieChangeSubscription>& subscriptions =
+      it->second;
+  for (const base::UnsafeLinkNode<CookieChangeSubscription>* node =
            subscriptions.head();
        node != subscriptions.end(); node = node->next()) {
     const CookieChangeSubscription* subscription = node->value();
@@ -611,7 +634,7 @@ void CookieStoreManager::OnCookieChange(const net::CookieChangeInfo& change) {
               if (find_status != blink::ServiceWorkerStatusCode::kOk)
                 return;
 
-              DCHECK(registration);
+              CHECK(registration, base::NotFatalUntil::M159);
               if (!manager)
                 return;
 
@@ -662,10 +685,10 @@ void CookieStoreManager::OnCookieChange(const net::CookieChangeInfo& change) {
 void CookieStoreManager::BindReceiverForFrame(
     RenderFrameHost* render_frame_host,
     mojo::PendingReceiver<blink::mojom::CookieStore> receiver) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(render_frame_host);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  CHECK(render_frame_host, base::NotFatalUntil::M159);
   RenderProcessHost* render_process_host = render_frame_host->GetProcess();
-  DCHECK(render_process_host);
+  CHECK(render_process_host, base::NotFatalUntil::M159);
 
   StoragePartitionImpl* storage_partition = static_cast<StoragePartitionImpl*>(
       render_process_host->GetStoragePartition());
@@ -680,7 +703,7 @@ void CookieStoreManager::BindReceiverForFrame(
 void CookieStoreManager::BindReceiverForWorker(
     const ServiceWorkerVersionBaseInfo& info,
     mojo::PendingReceiver<blink::mojom::CookieStore> receiver) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   RenderProcessHost* render_process_host =
       RenderProcessHost::FromID(info.process_id);
   if (render_process_host == nullptr)

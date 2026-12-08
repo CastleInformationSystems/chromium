@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.omnibox.suggestions;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.content.Context;
 import android.text.TextUtils;
 
@@ -16,17 +14,17 @@ import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.omnibox.UrlBarEditingTextStateProvider;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxImageSupplier;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
+import org.chromium.chrome.browser.omnibox.suggestions.SuggestionCommonProperties.GroupSeparatorType;
+import org.chromium.chrome.browser.omnibox.suggestions.SuggestionCommonProperties.PositionalMode;
 import org.chromium.chrome.browser.omnibox.suggestions.answer.AnswerSuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.basic.BasicSuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.basic.BasicSuggestionProcessor.BookmarkState;
 import org.chromium.chrome.browser.omnibox.suggestions.clipboard.ClipboardSuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.editurl.EditUrlSuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.entity.EntitySuggestionProcessor;
-import org.chromium.chrome.browser.omnibox.suggestions.groupseparator.GroupSeparatorProcessor;
-import org.chromium.chrome.browser.omnibox.suggestions.header.HeaderProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.jatter.JatterSuggestionProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.mostvisited.MostVisitedTilesProcessor;
 import org.chromium.chrome.browser.omnibox.suggestions.tabgroup.TabGroupSuggestionProcessor;
@@ -38,9 +36,11 @@ import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.AutocompleteResult;
 import org.chromium.components.omnibox.GroupsProto.GroupConfig;
+import org.chromium.components.omnibox.GroupsProto.GroupConfig.RenderType;
+import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFeatures;
-import org.chromium.components.omnibox.OmniboxSuggestionType;
-import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.components.omnibox.ToolModeUtils;
+import org.chromium.components.omnibox.action.OmniboxActionDelegate;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,9 +51,8 @@ import java.util.function.Supplier;
 class DropdownItemViewInfoListBuilder {
     private final List<SuggestionProcessor> mPriorityOrderedSuggestionProcessors;
     private final Supplier<@Nullable Tab> mActivityTabSupplier;
+    private final OmniboxResourceProvider mResourceProvider;
 
-    private GroupSeparatorProcessor mGroupSeparatorProcessor;
-    private HeaderProcessor mHeaderProcessor;
     private @Nullable Supplier<ShareDelegate> mShareDelegateSupplier;
     private @Nullable OmniboxImageSupplier mImageSupplier;
     private final BookmarkState mBookmarkState;
@@ -62,9 +61,11 @@ class DropdownItemViewInfoListBuilder {
     DropdownItemViewInfoListBuilder(
             Supplier<@Nullable Tab> tabSupplier,
             BookmarkState bookmarkState,
-            MonotonicObservableSupplier<@ControlsPosition Integer> toolbarPositionSupplier) {
+            MonotonicObservableSupplier<@ControlsPosition Integer> toolbarPositionSupplier,
+            OmniboxResourceProvider resourceProvider) {
         mPriorityOrderedSuggestionProcessors = new ArrayList<>();
         mActivityTabSupplier = tabSupplier;
+        mResourceProvider = resourceProvider;
         mImageSupplier = null;
         mBookmarkState = bookmarkState;
         mToolbarPositionSupplier = toolbarPositionSupplier;
@@ -76,19 +77,25 @@ class DropdownItemViewInfoListBuilder {
      * @param context Current context
      * @param host Component creating suggestion view delegates and responding to suggestion events
      * @param textProvider Provider of querying/editing the Omnibox
+     * @param actionDelegate Delegate handling user interaction events with suggestions.
      * @return AutocompleteUIContext with all necessary dependencies
      */
     private AutocompleteUIContext createUIContext(
-            Context context, SuggestionHost host, UrlBarEditingTextStateProvider textProvider) {
+            Context context,
+            SuggestionHost host,
+            UrlBarEditingTextStateProvider textProvider,
+            OmniboxActionDelegate actionDelegate) {
         return new AutocompleteUIContext(
                 context,
+                mResourceProvider,
                 host,
                 textProvider,
                 mImageSupplier,
                 mBookmarkState,
                 mActivityTabSupplier,
                 mShareDelegateSupplier,
-                mToolbarPositionSupplier);
+                mToolbarPositionSupplier,
+                actionDelegate);
     }
 
     /**
@@ -97,28 +104,29 @@ class DropdownItemViewInfoListBuilder {
      * @param context Current context.
      * @param host Component creating suggestion view delegates and responding to suggestion events.
      * @param textProvider Provider of querying/editing the Omnibox.
+     * @param actionDelegate Delegate capable of executing omnibox action specific tasks.
      */
     @Initializer
     void initDefaultProcessors(
-            Context context, SuggestionHost host, UrlBarEditingTextStateProvider textProvider) {
+            Context context,
+            SuggestionHost host,
+            UrlBarEditingTextStateProvider textProvider,
+            OmniboxActionDelegate actionDelegate) {
         assert mPriorityOrderedSuggestionProcessors.size() == 0 : "Processors already initialized.";
 
         mImageSupplier =
-                OmniboxFeatures.isLowMemoryDevice() ? null : new OmniboxImageSupplier(context);
+                OmniboxCapabilities.isLowMemoryDevice() ? null : new OmniboxImageSupplier(context);
 
-        AutocompleteUIContext uiContext = createUIContext(context, host, textProvider);
+        AutocompleteUIContext uiContext =
+                createUIContext(context, host, textProvider, actionDelegate);
 
-        mGroupSeparatorProcessor = new GroupSeparatorProcessor(uiContext.context);
-        mHeaderProcessor = new HeaderProcessor(uiContext.context);
         registerSuggestionProcessor(new EditUrlSuggestionProcessor(uiContext));
         registerSuggestionProcessor(new AnswerSuggestionProcessor(uiContext));
         registerSuggestionProcessor(new ClipboardSuggestionProcessor(uiContext));
         registerSuggestionProcessor(new EntitySuggestionProcessor(uiContext));
         registerSuggestionProcessor(new TailSuggestionProcessor(uiContext));
         registerSuggestionProcessor(new MostVisitedTilesProcessor(uiContext));
-        if (OmniboxFeatures.sAndroidHubSearchTabGroups.isEnabled()) {
-            registerSuggestionProcessor(new TabGroupSuggestionProcessor(uiContext));
-        }
+        registerSuggestionProcessor(new TabGroupSuggestionProcessor(uiContext));
         // JATTER(omnibox-ask): before the basic processor, which would take the row too.
         registerSuggestionProcessor(new JatterSuggestionProcessor(uiContext));
         registerSuggestionProcessor(new BasicSuggestionProcessor(uiContext));
@@ -140,24 +148,6 @@ class DropdownItemViewInfoListBuilder {
     @VisibleForTesting
     void registerSuggestionProcessor(SuggestionProcessor processor) {
         mPriorityOrderedSuggestionProcessors.add(processor);
-    }
-
-    /**
-     * Specify instance of the HeaderProcessor that will be used to run tests.
-     *
-     * @param processor Header processor used to build suggestion headers.
-     */
-    void setHeaderProcessorForTest(HeaderProcessor processor) {
-        mHeaderProcessor = processor;
-    }
-
-    /**
-     * Specify instance of the GroupSeparatorProcessor that will be used to run tests.
-     *
-     * @param processor divider line processor used to build the suggestion divider line.
-     */
-    void setGroupSeparatorProcessorForTest(GroupSeparatorProcessor processor) {
-        mGroupSeparatorProcessor = processor;
     }
 
     /**
@@ -187,10 +177,9 @@ class DropdownItemViewInfoListBuilder {
      */
     void onOmniboxSessionStateChange(boolean activated) {
         if (!activated && mImageSupplier != null) {
-            mImageSupplier.resetCache();
+            mImageSupplier.clearPendingRequests();
         }
 
-        mHeaderProcessor.onOmniboxSessionStateChange(activated);
         for (int index = 0; index < mPriorityOrderedSuggestionProcessors.size(); index++) {
             mPriorityOrderedSuggestionProcessors.get(index).onOmniboxSessionStateChange(activated);
         }
@@ -198,7 +187,6 @@ class DropdownItemViewInfoListBuilder {
 
     /** Signals that native initialization has completed. */
     void onNativeInitialized() {
-        mHeaderProcessor.onNativeInitialized();
         if (mImageSupplier != null) {
             mImageSupplier.onNativeInitialized();
         }
@@ -218,8 +206,10 @@ class DropdownItemViewInfoListBuilder {
      *
      * @param input The input for which produced the suggestions.
      * @param groupDetails The details describing this (vertical) suggestions group
+     * @param previousDetails Optional group configuration of the immediately preceding section.
      * @param groupMatches The matches that belong to this suggestions group
      * @param firstVerticalPosition The index of the first AutocompleteMatch in the target list
+     * @return The list of dropdown item view infos for the vertical group.
      */
     @VisibleForTesting
     List<DropdownItemViewInfo> buildVerticalSuggestionsGroup(
@@ -235,40 +225,25 @@ class DropdownItemViewInfoListBuilder {
         assert numGroupMatches > 0;
         var result = new ArrayList<DropdownItemViewInfo>(numGroupMatches);
 
-        // Only add the Header Group when both ID and details are specified.
+        // Only set the Header Title when both ID and details are specified.
         // Note that despite GroupsDetails map not holding <null> values,
         // a group definition for specific ID may be unavailable, or the group
         // header text may be empty.
-        // TODO(http://crbug/1518967): move this to the calling function and instantiate the
-        // HeaderView undonditionally when passing from one suggestion group to another.
-        // TODO(http://crbug/1518967): collapse Header and DivierLine to a single component.
-        if (!TextUtils.isEmpty(groupDetails.getHeaderText())) {
-            final PropertyModel model = mHeaderProcessor.createModel();
-            mHeaderProcessor.populateModel(model, groupDetails.getHeaderText());
-            result.add(new DropdownItemViewInfo(mHeaderProcessor, model, groupDetails));
-        } else if (previousDetails != null
-                && previousDetails.getRenderType() == GroupConfig.RenderType.DEFAULT_VERTICAL) {
-            final PropertyModel model = mGroupSeparatorProcessor.createModel();
-            result.add(new DropdownItemViewInfo(mGroupSeparatorProcessor, model, groupDetails));
-        }
+        String headerText = null;
+        @GroupSeparatorType
+        int groupSeparatorType =
+                OmniboxCapabilities.isDesktopPlatform()
+                                && previousDetails == null
+                                && input.hasAttachments()
+                        ? GroupSeparatorType.LINE
+                        : GroupSeparatorType.NONE;
 
-        // --- JATTER(omnibox-ask): with the toolbar at the bottom, list the top suggestions next
-        // to the input. Keep in sync with OmniboxSuggestionsDropdown#setToolbarPosition. ---
-        boolean reverseForBottomToolbar =
-                ChromeFeatureList.sAndroidBottomToolbarV2ReverseOrderSuggestionsList.getValue()
-                        || ChromeFeatureList.sJatterOmniboxAskRow.isEnabled();
-        // --- JATTER END ---
-        boolean toolbarOnBottom =
-                reverseForBottomToolbar // JATTER(omnibox-ask): was the feature param.
-                        && assumeNonNull(mToolbarPositionSupplier.get()) == ControlsPosition.BOTTOM;
-        var roundingStartEdge =
-                toolbarOnBottom
-                        ? DropdownCommonProperties.BG_BOTTOM_CORNER_ROUNDED
-                        : DropdownCommonProperties.BG_TOP_CORNER_ROUNDED;
-        var roundingEndEdge =
-                toolbarOnBottom
-                        ? DropdownCommonProperties.BG_TOP_CORNER_ROUNDED
-                        : DropdownCommonProperties.BG_BOTTOM_CORNER_ROUNDED;
+        if (!TextUtils.isEmpty(groupDetails.getHeaderText())) {
+            headerText = groupDetails.getHeaderText();
+        } else if (previousDetails != null
+                && previousDetails.getRenderType() == RenderType.DEFAULT_VERTICAL) {
+            groupSeparatorType = GroupSeparatorType.GAP;
+        }
 
         for (int indexInList = 0; indexInList < numGroupMatches; indexInList++) {
             var indexOnList = firstVerticalPosition + indexInList;
@@ -276,10 +251,19 @@ class DropdownItemViewInfoListBuilder {
             var processor = getProcessorForSuggestion(match, indexOnList);
             var model = processor.createModel();
 
-            model.set(roundingStartEdge, indexInList == 0);
-            model.set(roundingEndEdge, indexInList == numGroupMatches - 1);
-            model.set(DropdownCommonProperties.SHOW_DIVIDER, indexInList < numGroupMatches - 1);
+            boolean isFirstItem = indexInList == 0;
+            boolean isLastItem = indexInList == numGroupMatches - 1;
+            model.set(
+                    SuggestionCommonProperties.BG_POSITIONAL_MODE,
+                    getPositionalMode(isFirstItem, isLastItem));
+            model.set(SuggestionCommonProperties.SHOW_DIVIDER, indexInList < numGroupMatches - 1);
+            model.set(
+                    SuggestionCommonProperties.GROUP_SEPARATOR_TYPE,
+                    isFirstItem ? groupSeparatorType : GroupSeparatorType.NONE);
+            model.set(SuggestionCommonProperties.HEADER_TITLE, isFirstItem ? headerText : null);
 
+            model.set(SuggestionCommonProperties.INDEX_IN_GROUP, indexInList);
+            model.set(SuggestionCommonProperties.TOTAL_IN_GROUP, numGroupMatches);
             processor.populateModel(input, match, model, indexOnList);
             result.add(new DropdownItemViewInfo(processor, model, groupDetails));
         }
@@ -301,6 +285,7 @@ class DropdownItemViewInfoListBuilder {
      * @param groupDetails The details describing this (vertical) suggestions group
      * @param groupMatches The matches that belong to this suggestions group
      * @param position The index on the target list
+     * @return The list of dropdown item view infos for the horizontal group.
      */
     @VisibleForTesting
     List<DropdownItemViewInfo> buildHorizontalSuggestionsGroup(
@@ -314,19 +299,20 @@ class DropdownItemViewInfoListBuilder {
 
         var result = new ArrayList<DropdownItemViewInfo>();
 
-        // Only add the Header Group when both ID and details are specified.
+        // Only set the Header Title when both ID and details are specified.
         // Note that despite GroupsDetails map not holding <null> values,
         // a group definition for specific ID may be unavailable, or the group
         // header text may be empty.
+        String headerText = null;
         if (!TextUtils.isEmpty(groupDetails.getHeaderText())) {
-            final PropertyModel model = mHeaderProcessor.createModel();
-            mHeaderProcessor.populateModel(model, groupDetails.getHeaderText());
-            result.add(new DropdownItemViewInfo(mHeaderProcessor, model, groupDetails));
+            headerText = groupDetails.getHeaderText();
         }
 
         int numGroupMatches = groupMatches.size();
         var processor = getProcessorForSuggestion(groupMatches.get(0), position);
         var model = processor.createModel();
+
+        model.set(SuggestionCommonProperties.HEADER_TITLE, headerText);
 
         for (int index = 0; index < numGroupMatches; index++) {
             AutocompleteMatch match = groupMatches.get(index);
@@ -351,7 +337,6 @@ class DropdownItemViewInfoListBuilder {
      */
     List<DropdownItemViewInfo> buildDropdownViewInfoList(
             AutocompleteInput input, AutocompleteResult autocompleteResult) {
-        mHeaderProcessor.onSuggestionsReceived();
         for (int index = 0; index < mPriorityOrderedSuggestionProcessors.size(); index++) {
             mPriorityOrderedSuggestionProcessors.get(index).onSuggestionsReceived();
         }
@@ -362,6 +347,7 @@ class DropdownItemViewInfoListBuilder {
         var currentGroupMatches = new ArrayList<AutocompleteMatch>();
         var nextSuggestionLogicalIndex = 0;
         var groupsInfo = autocompleteResult.getGroupsInfo();
+        boolean isAimRequest = ToolModeUtils.isAimRequest(input.getRequestType());
 
         GroupConfig previousGroupConfig = null;
 
@@ -377,12 +363,11 @@ class DropdownItemViewInfoListBuilder {
             // Inner loop to populate AutocompleteMatch objects belonging to this group.
             while (index < newMatchesCount) {
                 var match = newMatches.get(index);
-                if (OmniboxFeatures.sRemoveSroIncludingVerbatimMatch.getValue()) {
-                    if (match.getType() == OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED
-                            || match.getType() == OmniboxSuggestionType.URL_WHAT_YOU_TYPED) {
-                        index++;
-                        continue;
-                    }
+                if (isAimRequest
+                        && OmniboxFeatures.sAIMSuppressVerbatimMatch.isEnabled()
+                        && match.isWhatYouTyped()) {
+                    index++;
+                    continue;
                 }
 
                 var matchGroupConfig =
@@ -400,7 +385,7 @@ class DropdownItemViewInfoListBuilder {
             // Append this suggestions group/section to resulting model, following the render type
             // dictated by GroupConfig.
             // The default instance holds safe values, applicable to non-Google DSE.
-            if (currentGroupConfig.getRenderType() == GroupConfig.RenderType.DEFAULT_VERTICAL) {
+            if (currentGroupConfig.getRenderType() == RenderType.DEFAULT_VERTICAL) {
                 viewInfoList.addAll(
                         buildVerticalSuggestionsGroup(
                                 input,
@@ -409,7 +394,7 @@ class DropdownItemViewInfoListBuilder {
                                 currentGroupMatches,
                                 nextSuggestionLogicalIndex));
                 nextSuggestionLogicalIndex += currentGroupMatches.size();
-            } else if (currentGroupConfig.getRenderType() == GroupConfig.RenderType.HORIZONTAL) {
+            } else if (currentGroupConfig.getRenderType() == RenderType.HORIZONTAL) {
                 viewInfoList.addAll(
                         buildHorizontalSuggestionsGroup(
                                 input,
@@ -430,11 +415,24 @@ class DropdownItemViewInfoListBuilder {
         return viewInfoList;
     }
 
+    private static @PositionalMode int getPositionalMode(boolean isFirstItem, boolean isLastItem) {
+        if (isFirstItem && isLastItem) {
+            return PositionalMode.SINGLE;
+        } else if (isFirstItem) {
+            return PositionalMode.TOP;
+        } else if (isLastItem) {
+            return PositionalMode.BOTTOM;
+        } else {
+            return PositionalMode.MIDDLE;
+        }
+    }
+
     /**
      * Search for Processor that will handle the supplied suggestion at specific position.
      *
      * @param suggestion The suggestion to be processed.
      * @param position Position of the suggestion in the list.
+     * @return The matching SuggestionProcessor capable of handling the suggestion.
      */
     private SuggestionProcessor getProcessorForSuggestion(
             AutocompleteMatch suggestion, int position) {

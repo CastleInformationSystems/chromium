@@ -6,20 +6,30 @@
 
 #include <limits>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "base/command_line.h"
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
-#include "content/browser/child_process_security_policy_impl.h"
+#include "content/browser/process_lock.h"
+#include "content/browser/process_reuse_policy.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/spare_render_process_host_manager_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
+#include "content/browser/site_instance_impl.h"
+#include "content/browser/site_shard.h"
+#include "content/common/content_navigation_policy.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/site_isolation_policy.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_constants.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/test/mock_render_process_host.h"
@@ -32,13 +42,57 @@
 #include "content/test/test_render_frame_host.h"
 #include "content/test/test_render_view_host.h"
 #include "content/test/test_web_contents.h"
+#include "net/base/schemeful_site.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/frame/frame_policy.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/mojom/frame/frame_owner_properties.mojom.h"
 #include "ui/webui/untrusted_web_ui_browsertest_util.h"
 
+#if BUILDFLAG(IS_LINUX)
+#include <sys/resource.h>
+#endif
+
 namespace content {
+
+#if BUILDFLAG(IS_LINUX)
+namespace {
+
+class ScopedNProcLimitForTest {
+ public:
+  explicit ScopedNProcLimitForTest(rlim_t max_process_count) {
+    if (getrlimit(RLIMIT_NPROC, &previous_limit_) != 0) {
+      return;
+    }
+
+    struct rlimit new_limit = previous_limit_;
+    if (new_limit.rlim_cur != RLIM_INFINITY &&
+        new_limit.rlim_cur <= max_process_count) {
+      return;
+    }
+    new_limit.rlim_cur = max_process_count;
+
+    if (setrlimit(RLIMIT_NPROC, &new_limit) == 0) {
+      should_restore_ = true;
+    }
+  }
+
+  ScopedNProcLimitForTest(const ScopedNProcLimitForTest&) = delete;
+  ScopedNProcLimitForTest& operator=(const ScopedNProcLimitForTest&) = delete;
+
+  ~ScopedNProcLimitForTest() {
+    if (should_restore_) {
+      setrlimit(RLIMIT_NPROC, &previous_limit_);
+    }
+  }
+
+ private:
+  bool should_restore_ = false;
+  struct rlimit previous_limit_ = {};
+};
+
+}  // namespace
+#endif  // BUILDFLAG(IS_LINUX)
 
 class RenderProcessHostUnitTest : public RenderViewHostImplTestHarness {
  public:
@@ -94,10 +148,138 @@ TEST_F(RenderProcessHostUnitTest, RendererProcessLimitOverride) {
   RenderProcessHost::SetMaxRendererProcessCount(0);
 }
 
+// Tests for process selection with shards (see
+// BrowserContext::SetSitesForEmbedderShard()). These are currently only
+// supported when site isolation is disabled and default SiteInstances (rather
+// than default SiteInstanceGroups) are used, which is the case for Android
+// WebView. These tests put the isolated.com site in the embedder shard. All
+// other sites are in the default shard.
+class RenderProcessHostShardTest : public RenderProcessHostUnitTest {
+ public:
+  RenderProcessHostShardTest() {
+    SiteIsolationPolicy::DisableFlagCachingForTesting();
+    feature_list_.InitAndDisableFeature(features::kDefaultSiteInstanceGroups);
+    scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
+        switches::kDisableSiteIsolation);
+    scoped_command_line_.GetProcessCommandLine()->RemoveSwitch(
+        switches::kSitePerProcess);
+  }
+
+  void SetUp() override {
+    RenderProcessHostUnitTest::SetUp();
+    browser_context()->SetSitesForEmbedderShard({
+        net::SchemefulSite(GURL("http://isolated.com")),
+        net::SchemefulSite(GURL("https://isolated.com")),
+    });
+    ASSERT_FALSE(ShouldUseDefaultSiteInstanceGroup());
+    ASSERT_FALSE(SiteIsolationPolicy::UseDedicatedProcessesForAllSites());
+  }
+
+  bool IsSuitableHost(RenderProcessHost* host, SiteInstanceImpl* instance) {
+    return RenderProcessHostImpl::IsSuitableHost(
+        host, instance->GetIsolationContext(), instance->GetSiteInfo());
+  }
+
+  // Returns the shard recorded on `host`'s ProcessLock (see
+  // ProcessLock::shard()).
+  SiteShard GetProcessShard(RenderProcessHost* host) {
+    return host->GetProcessLock().shard();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+  base::test::ScopedCommandLine scoped_command_line_;
+};
+
+// Tests that RenderProcessHostImpl::IsSuitableHost() only allows a used
+// process to be reused for content in the same shard.
+TEST_F(RenderProcessHostShardTest, IsSuitableHost) {
+  scoped_refptr<SiteInstanceImpl> unisolated_instance =
+      CreateForUrl(GURL("http://unisolated.com"));
+  scoped_refptr<SiteInstanceImpl> isolated_instance =
+      CreateForUrl(GURL("http://isolated.com"));
+  ASSERT_EQ(SiteShard::kDefault, unisolated_instance->GetSiteInfo().shard());
+  ASSERT_EQ(SiteShard::kEmbedderSites,
+            isolated_instance->GetSiteInfo().shard());
+
+  // A process that has not been used yet is not assigned to a shard (so its
+  // ProcessLock is in the default shard), and can be used for any of them.
+  MockRenderProcessHost unused_host(browser_context());
+  EXPECT_TRUE(unused_host.IsUnused());
+  EXPECT_EQ(SiteShard::kDefault, GetProcessShard(&unused_host));
+  EXPECT_TRUE(IsSuitableHost(&unused_host, unisolated_instance.get()));
+  EXPECT_TRUE(IsSuitableHost(&unused_host, isolated_instance.get()));
+
+  // Since these SiteInstances already have a site, assigning a process to them
+  // marks the process as used and assigns its ProcessLock to their shard.
+  RenderProcessHost* unisolated_host =
+      unisolated_instance->GetOrCreateProcessForTesting();
+  RenderProcessHost* isolated_host =
+      isolated_instance->GetOrCreateProcessForTesting();
+  EXPECT_NE(unisolated_host, isolated_host);
+  EXPECT_FALSE(unisolated_host->IsUnused());
+  EXPECT_FALSE(isolated_host->IsUnused());
+  EXPECT_TRUE(unisolated_host->GetProcessLock().AllowsAnySite());
+  EXPECT_TRUE(isolated_host->GetProcessLock().AllowsAnySite());
+  EXPECT_EQ(SiteShard::kDefault, GetProcessShard(unisolated_host));
+  EXPECT_EQ(SiteShard::kEmbedderSites, GetProcessShard(isolated_host));
+  EXPECT_NE(unisolated_host->GetProcessLock(), isolated_host->GetProcessLock());
+
+  // Used processes can only be reused within their shard.
+  EXPECT_TRUE(IsSuitableHost(unisolated_host, unisolated_instance.get()));
+  EXPECT_FALSE(IsSuitableHost(unisolated_host, isolated_instance.get()));
+  EXPECT_TRUE(IsSuitableHost(isolated_host, isolated_instance.get()));
+  EXPECT_FALSE(IsSuitableHost(isolated_host, unisolated_instance.get()));
+
+  // A process that was marked as used without specifying a shard (e.g., for
+  // a renderer debug URL) is in the default shard.
+  MockRenderProcessHost used_host(browser_context());
+  used_host.SetIsUsed();
+  EXPECT_EQ(SiteShard::kDefault, GetProcessShard(&used_host));
+  EXPECT_TRUE(IsSuitableHost(&used_host, unisolated_instance.get()));
+  EXPECT_FALSE(IsSuitableHost(&used_host, isolated_instance.get()));
+}
+
+// Service workers always use non-default SiteInstances. Tests that their
+// process is assigned to the shard of the worker's site, and so can only be
+// shared with other content from that shard.
+TEST_F(RenderProcessHostShardTest, ServiceWorker) {
+  const GURL kWorkerUrl("https://sub.isolated.com/sw.js");
+  scoped_refptr<SiteInstanceImpl> worker_instance =
+      CreateForServiceWorker(kWorkerUrl);
+  EXPECT_FALSE(worker_instance->IsDefaultSiteInstance());
+  EXPECT_EQ(SiteShard::kEmbedderSites, worker_instance->GetSiteInfo().shard());
+
+  RenderProcessHost* worker_host =
+      worker_instance->GetOrCreateProcessForTesting();
+  EXPECT_EQ(SiteShard::kEmbedderSites, GetProcessShard(worker_host));
+
+  // The worker's process can be used for other content from the same
+  // shard, but not for other content.
+  scoped_refptr<SiteInstanceImpl> isolated_instance =
+      CreateForUrl(GURL("https://isolated.com"));
+  EXPECT_TRUE(IsSuitableHost(worker_host, isolated_instance.get()));
+  scoped_refptr<SiteInstanceImpl> unisolated_instance =
+      CreateForUrl(GURL("https://unisolated.com"));
+  EXPECT_FALSE(IsSuitableHost(worker_host, unisolated_instance.get()));
+
+  // Committing the worker's origin in its process is allowed.
+  ChildProcessSecurityPolicyImpl::GetInstance()->AddCommittedOrigin(
+      worker_host->GetDeprecatedID(), url::Origin::Create(kWorkerUrl));
+}
+
 #if !BUILDFLAG(IS_ANDROID)
 // Test that using more than half of the system's process limit will be
 // considered going over Chrome's process limit, on non-Android platforms.
 TEST_F(RenderProcessHostUnitTest, RendererProcessLimit) {
+#if BUILDFLAG(IS_LINUX)
+  // Keep this test bounded on systems where RLIMIT_NPROC is set very high.
+  // The value is chosen to be big enough for
+  // RenderProcessHost::GetMaxRendererProcessCount() to return smaller values on
+  // systems with up to 1 TB of RAM.
+  ScopedNProcLimitForTest scoped_nproc_limit(/*max_process_count=*/12400);
+#endif
+
   // This is half of the system's process limit, or a fallback value (82) if the
   // system's limit is unknown.
   const size_t max_platform_renderer_process_count =
@@ -208,8 +390,8 @@ TEST_F(RenderProcessHostUnitTest, ReuseCommittedSite) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
@@ -309,7 +491,7 @@ class UnsuitableHostContentBrowserClient : public ContentBrowserClient {
 
  private:
   bool IsSuitableHost(RenderProcessHost* process_host,
-                      const GURL& site_url) override {
+                      const SecurityPrincipal& security_principal) override {
     return false;
   }
 };
@@ -480,276 +662,6 @@ TEST_F(RenderProcessHostUnitTest, DoNotReuseOtherSiteServiceWorkerProcess) {
   EXPECT_NE(sw_host1, sw_site_instance2->GetOrCreateProcessForTesting());
   EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
             sw_site_instance2->GetLastProcessAssignmentOutcome());
-}
-
-class RenderProcessHostWebUIUnitTest : public RenderProcessHostUnitTest {
- public:
-  void SetUp() override {
-    RenderProcessHostUnitTest::SetUp();
-    scoped_feature_list_.InitAndEnableFeature(
-        features::kEnableServiceWorkersForChromeScheme);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-TEST_F(RenderProcessHostWebUIUnitTest,
-       DontReuseServiceWorkerProcessForDifferentWebUI) {
-  ScopedWebUIConfigRegistration config_registration1(
-      std::make_unique<TestWebUIConfig>("test-host"));
-  ScopedWebUIConfigRegistration config_registration2(
-      std::make_unique<TestWebUIConfig>("second-host"));
-
-  const GURL kWebUI1("chrome://test-host/");
-  const GURL kWebUI2("chrome://second-host/");
-
-  // Gets a RenderProcessHost for an unmatched service worker.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance1 =
-      CreateForServiceWorker(kWebUI1);
-  RenderProcessHost* sw_host =
-      sw_site_instance1->GetOrCreateProcessForTesting();
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance1->GetLastProcessAssignmentOutcome());
-
-  // Getting RenderProcessHost for a service worker for a different WebUI
-  // should return a new process because there is no reusable process.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance2 = CreateForUrl(kWebUI2);
-  EXPECT_NE(sw_host, sw_site_instance2->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance2->GetLastProcessAssignmentOutcome());
-}
-
-TEST_F(RenderProcessHostWebUIUnitTest, DontReuseServiceWorkerProcessForWebUrl) {
-  ScopedWebUIConfigRegistration config_registration1(
-      std::make_unique<TestWebUIConfig>("test-host"));
-
-  const GURL kWebUI1("chrome://test-host/");
-
-  // Gets a RenderProcessHost for an unmatched service worker.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance1 =
-      CreateForServiceWorker(kWebUI1);
-  RenderProcessHost* sw_host =
-      sw_site_instance1->GetOrCreateProcessForTesting();
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance1->GetLastProcessAssignmentOutcome());
-
-  const GURL kWebUrl("https://test.example/");
-
-  // Getting RenderProcessHost for a service worker for a regular site should
-  // return a new process because there is no reusable process.
-  scoped_refptr<SiteInstanceImpl> web_sw_site_instance =
-      CreateForServiceWorker(kWebUrl);
-  EXPECT_NE(sw_host, web_sw_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            web_sw_site_instance->GetLastProcessAssignmentOutcome());
-
-  // Getting RenderProcessHost for a navigation to a regular site should
-  // re-use the Web Service Worker process and not the WebUI one.
-  scoped_refptr<SiteInstanceImpl> web_site_instance = CreateForUrl(kWebUrl);
-  EXPECT_NE(sw_host, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::REUSED_EXISTING_PROCESS,
-            web_site_instance->GetLastProcessAssignmentOutcome());
-}
-
-// Tests that Service Worker processes for WebUIs are not re-used even
-// for the same WebUI. Ideally we would re-use the process if it's for
-// the same WebUI but we currently don't because of crbug.com/1158277.
-TEST_F(RenderProcessHostWebUIUnitTest,
-       DontReuseServiceWorkerProcessForSameWebUI) {
-  ScopedWebUIConfigRegistration config_registration(
-      std::make_unique<TestWebUIConfig>("test-host"));
-  const GURL kUrl("chrome://test-host");
-
-  // Gets a RenderProcessHost for a service worker.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance1 =
-      CreateForServiceWorker(kUrl,
-                             /*can_reuse_process=*/true);
-  RenderProcessHost* sw_host1 =
-      sw_site_instance1->GetOrCreateProcessForTesting();
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance1->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a service worker with DEFAULT reuse policy
-  // should not reuse the existing service worker's process. This is because
-  // we use DEFAULT reuse policy for a service worker when we have failed to
-  // start the service worker and want to use a new process. We create this
-  // second service worker to test the "find the newest process" logic later.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance2 =
-      CreateForServiceWorker(kUrl);
-  RenderProcessHost* sw_host2 =
-      sw_site_instance2->GetOrCreateProcessForTesting();
-  EXPECT_NE(sw_host1, sw_host2);
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance2->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a service worker of the same WebUI with
-  // the same WebUI and allow process reuse policy doesn't reuse any service
-  // worker processes.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance3 =
-      CreateForServiceWorker(kUrl,
-                             /*can_reuse_process=*/true);
-  RenderProcessHost* sw_host3 =
-      sw_site_instance3->GetOrCreateProcessForTesting();
-  EXPECT_NE(sw_host1, sw_host3);
-  EXPECT_NE(sw_host2, sw_host3);
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance3->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a navigation to the same WebUI doesn't
-  // reuse any service worker's processes.
-  scoped_refptr<SiteInstanceImpl> site_instance1 = CreateForUrl(kUrl);
-  EXPECT_NE(sw_host1, site_instance1->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host2, site_instance1->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host3, site_instance1->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            site_instance1->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a navigation to a web URL doesn't reuse any
-  // service worker's processes.
-  const GURL kWebUrl("https://test.example");
-  scoped_refptr<SiteInstanceImpl> web_site_instance = CreateForUrl(kWebUrl);
-  EXPECT_NE(sw_host1, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host2, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host3, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            web_site_instance->GetLastProcessAssignmentOutcome());
-}
-
-class RenderProcessHostUntrustedWebUIUnitTest
-    : public RenderProcessHostUnitTest {
- public:
-  void SetUp() override {
-    RenderProcessHostUnitTest::SetUp();
-    scoped_feature_list_.InitAndEnableFeature(
-        features::kEnableServiceWorkersForChromeUntrusted);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-TEST_F(RenderProcessHostUntrustedWebUIUnitTest,
-       DontReuseServiceWorkerProcessForDifferentWebUI) {
-  ScopedWebUIConfigRegistration config_registration1(
-      std::make_unique<ui::TestUntrustedWebUIConfig>("test-host"));
-  ScopedWebUIConfigRegistration config_registration2(
-      std::make_unique<ui::TestUntrustedWebUIConfig>("second-host"));
-
-  const GURL kWebUI1("chrome-untrusted://test-host/");
-  const GURL kWebUI2("chrome-untrusted://second-host/");
-
-  // Gets a RenderProcessHost for an unmatched service worker.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance1 =
-      CreateForServiceWorker(kWebUI1);
-  RenderProcessHost* sw_host =
-      sw_site_instance1->GetOrCreateProcessForTesting();
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance1->GetLastProcessAssignmentOutcome());
-
-  // Getting RenderProcessHost for a service worker for a different WebUI
-  // should return a new process because there is no reusable process.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance2 = CreateForUrl(kWebUI2);
-  EXPECT_NE(sw_host, sw_site_instance2->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance2->GetLastProcessAssignmentOutcome());
-}
-
-TEST_F(RenderProcessHostUntrustedWebUIUnitTest,
-       DontReuseServiceWorkerProcessForWebUrl) {
-  ScopedWebUIConfigRegistration config_registration1(
-      std::make_unique<ui::TestUntrustedWebUIConfig>("test-host"));
-
-  const GURL kWebUI1("chrome-untrusted://test-host/");
-
-  // Gets a RenderProcessHost for an unmatched service worker.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance1 =
-      CreateForServiceWorker(kWebUI1);
-  RenderProcessHost* sw_host =
-      sw_site_instance1->GetOrCreateProcessForTesting();
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance1->GetLastProcessAssignmentOutcome());
-
-  const GURL kWebUrl("https://test.example/");
-
-  // Getting RenderProcessHost for a service worker for a regular site should
-  // return a new process because there is no reusable process.
-  scoped_refptr<SiteInstanceImpl> web_sw_site_instance =
-      CreateForServiceWorker(kWebUrl);
-  EXPECT_NE(sw_host, web_sw_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            web_sw_site_instance->GetLastProcessAssignmentOutcome());
-
-  // Getting RenderProcessHost for a navigation to a regular site should
-  // re-use the Web Service Worker process and not the WebUI one.
-  scoped_refptr<SiteInstanceImpl> web_site_instance = CreateForUrl(kWebUrl);
-  EXPECT_NE(sw_host, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::REUSED_EXISTING_PROCESS,
-            web_site_instance->GetLastProcessAssignmentOutcome());
-}
-
-// Tests that Service Worker processes for WebUIs are not re-used even
-// for the same WebUI. Ideally we would re-use the process if it's for
-// the same WebUI but we currently don't because of crbug.com/1158277.
-TEST_F(RenderProcessHostUntrustedWebUIUnitTest,
-       DontReuseServiceWorkerProcessForSameWebUI) {
-  ScopedWebUIConfigRegistration config_registration(
-      std::make_unique<ui::TestUntrustedWebUIConfig>("test-host"));
-  const GURL kUrl("chrome-untrusted://test-host");
-
-  // Gets a RenderProcessHost for a service worker.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance1 =
-      CreateForServiceWorker(kUrl,
-                             /*can_reuse_process=*/true);
-  RenderProcessHost* sw_host1 =
-      sw_site_instance1->GetOrCreateProcessForTesting();
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance1->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a service worker with DEFAULT reuse policy
-  // should not reuse the existing service worker's process. This is because
-  // we use DEFAULT reuse policy for a service worker when we have failed to
-  // start the service worker and want to use a new process. We create this
-  // second service worker to test the "find the newest process" logic later.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance2 =
-      CreateForServiceWorker(kUrl);
-  RenderProcessHost* sw_host2 =
-      sw_site_instance2->GetOrCreateProcessForTesting();
-  EXPECT_NE(sw_host1, sw_host2);
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance2->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a service worker of the same WebUI with
-  // kReusePendingOrCommittedSite reuse policy doesn't reuse any service
-  // worker processes.
-  scoped_refptr<SiteInstanceImpl> sw_site_instance3 =
-      CreateForServiceWorker(kUrl,
-                             /*can_reuse_process=*/true);
-  RenderProcessHost* sw_host3 =
-      sw_site_instance3->GetOrCreateProcessForTesting();
-  EXPECT_NE(sw_host1, sw_host3);
-  EXPECT_NE(sw_host2, sw_host3);
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            sw_site_instance3->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a navigation to the same WebUI doesn't
-  // reuse any service worker's processes.
-  scoped_refptr<SiteInstanceImpl> site_instance1 = CreateForUrl(kUrl);
-  EXPECT_NE(sw_host1, site_instance1->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host2, site_instance1->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host3, site_instance1->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            site_instance1->GetLastProcessAssignmentOutcome());
-
-  // Getting a RenderProcessHost for a navigation to a web URL doesn't reuse any
-  // service worker's processes.
-  const GURL kWebUrl("https://test.example");
-  scoped_refptr<SiteInstanceImpl> web_site_instance = CreateForUrl(kWebUrl);
-  EXPECT_NE(sw_host1, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host2, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_NE(sw_host3, web_site_instance->GetOrCreateProcessForTesting());
-  EXPECT_EQ(SiteInstanceProcessAssignment::CREATED_NEW_PROCESS,
-            web_site_instance->GetLastProcessAssignmentOutcome());
 }
 
 // Tests that RenderProcessHost will not consider reusing a process that has
@@ -1273,6 +1185,26 @@ TEST_F(RenderProcessHostUnitTest, ProcessAssignmentDefault) {
   EXPECT_FALSE(site_instance->HasProcess());
 }
 
+TEST_F(RenderProcessHostUnitTest,
+       ProcessAssignmentReuseExistingProcessIfPossible) {
+  const GURL kUrl1("https://foo.com");
+  const GURL kUrl2("https://foo.com");
+
+  scoped_refptr<SiteInstanceImpl> site_instance1 = CreateForUrl(kUrl1);
+  RenderProcessHost* host1 = site_instance1->GetOrCreateProcessForTesting();
+
+  scoped_refptr<SiteInstanceImpl> site_instance2 = CreateForUrl(kUrl2);
+  EXPECT_EQ(SiteInstanceProcessAssignment::UNKNOWN,
+            site_instance2->GetLastProcessAssignmentOutcome());
+  EXPECT_FALSE(site_instance2->HasProcess());
+
+  site_instance2->ReuseExistingProcessIfPossible(host1);
+  EXPECT_TRUE(site_instance2->HasProcess());
+  EXPECT_EQ(host1, site_instance2->GetProcess());
+  EXPECT_EQ(SiteInstanceProcessAssignment::REUSED_EXISTING_PROCESS,
+            site_instance2->GetLastProcessAssignmentOutcome());
+}
+
 // Tests the GetPendingReuseRefCount() function.
 TEST_F(RenderProcessHostUnitTest, GetPendingReuseRefCount) {
   MockRenderProcessHost mock_host(browser_context());
@@ -1284,6 +1216,113 @@ TEST_F(RenderProcessHostUnitTest, GetPendingReuseRefCount) {
 
   mock_host.DecrementPendingReuseRefCount();
   EXPECT_EQ(0, mock_host.GetPendingReuseRefCountForTesting());
+}
+
+namespace {
+
+class PrerenderOnlyMockRenderProcessHost : public MockRenderProcessHost {
+ public:
+  explicit PrerenderOnlyMockRenderProcessHost(BrowserContext* browser_context)
+      : MockRenderProcessHost(browser_context) {}
+
+  bool IsOnlyHostingPrerenderedFramesOrEmpty() override { return true; }
+  bool HasLoadingFrames() const override { return has_loading_frames_; }
+  void set_has_loading_frames(bool has_loading) {
+    has_loading_frames_ = has_loading;
+  }
+
+ private:
+  bool has_loading_frames_ = false;
+};
+
+}  // namespace
+
+TEST_F(RenderProcessHostUnitTest, HasWarmLockedProcessAvoidPrewarmContention) {
+  const GURL kUrl("https://foo.com");
+  ChildProcessSecurityPolicyImpl::GetInstance()->AddFutureIsolatedOrigins(
+      {url::Origin::Create(kUrl)},
+      ChildProcessSecurityPolicy::IsolatedOriginSource::TEST,
+      browser_context());
+
+  scoped_refptr<SiteInstanceImpl> site_instance = CreateForUrl(kUrl);
+  const IsolationContext& isolation_context =
+      site_instance->GetIsolationContext();
+  const SiteInfo& site_info = site_instance->GetSiteInfo();
+
+  PrerenderOnlyMockRenderProcessHost prerender_host(browser_context());
+  prerender_host.SetProcessLock(ProcessLock::FromSiteInfo(site_info));
+  prerender_host.SetIsUsed();
+
+  // 1. Pending navigation tracker: when
+  // kPreferWarmRendererProcessAvoidPrewarmContention is enabled, pending
+  // navigations are ignored for kReusePrerenderingProcessForMainFrame.
+  RenderProcessHostImpl::AddExpectedNavigationToSite(
+      browser_context(), &prerender_host, site_info);
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(
+        features::kPreferWarmRendererProcessAvoidPrewarmContention);
+    EXPECT_TRUE(RenderProcessHostImpl::HasWarmLockedProcess(
+        browser_context(), isolation_context, site_info,
+        ProcessReusePolicy::kReusePrerenderingProcessForMainFrame));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeature(
+        features::kPreferWarmRendererProcessAvoidPrewarmContention);
+    EXPECT_FALSE(RenderProcessHostImpl::HasWarmLockedProcess(
+        browser_context(), isolation_context, site_info,
+        ProcessReusePolicy::kReusePrerenderingProcessForMainFrame));
+    // Non-prerendering reuse policies still consider pending navigations.
+    EXPECT_TRUE(RenderProcessHostImpl::HasWarmLockedProcess(
+        browser_context(), isolation_context, site_info,
+        ProcessReusePolicy::kReusePendingOrCommittedSiteSubframe));
+  }
+  RenderProcessHostImpl::RemoveExpectedNavigationToSite(
+      browser_context(), &prerender_host, site_info);
+
+  // 2. Committed site tracker: when
+  // kPreferWarmRendererProcessAvoidPrewarmContention is enabled, the process
+  // must also be ready (IsReady() == true) and have no loading frames.
+  const GlobalRenderFrameHostId kDummyFrameRoutingId(
+      prerender_host.GetDeprecatedID(), 1);
+  prerender_host.RegisterRenderFrameHost(kDummyFrameRoutingId,
+                                         /*is_outermost_main_frame=*/true);
+  RenderProcessHostImpl::AddFrameWithSite(browser_context(), &prerender_host,
+                                          site_info);
+  ASSERT_FALSE(prerender_host.IsReady());
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(
+        features::kPreferWarmRendererProcessAvoidPrewarmContention);
+    EXPECT_TRUE(RenderProcessHostImpl::HasWarmLockedProcess(
+        browser_context(), isolation_context, site_info,
+        ProcessReusePolicy::kReusePrerenderingProcessForMainFrame));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeature(
+        features::kPreferWarmRendererProcessAvoidPrewarmContention);
+    EXPECT_FALSE(RenderProcessHostImpl::HasWarmLockedProcess(
+        browser_context(), isolation_context, site_info,
+        ProcessReusePolicy::kReusePrerenderingProcessForMainFrame));
+
+    prerender_host.SimulateReady();
+    ASSERT_TRUE(prerender_host.IsReady());
+    prerender_host.set_has_loading_frames(true);
+    EXPECT_FALSE(RenderProcessHostImpl::HasWarmLockedProcess(
+        browser_context(), isolation_context, site_info,
+        ProcessReusePolicy::kReusePrerenderingProcessForMainFrame));
+
+    prerender_host.set_has_loading_frames(false);
+    EXPECT_TRUE(RenderProcessHostImpl::HasWarmLockedProcess(
+        browser_context(), isolation_context, site_info,
+        ProcessReusePolicy::kReusePrerenderingProcessForMainFrame));
+  }
+  RenderProcessHostImpl::RemoveFrameWithSite(browser_context(), &prerender_host,
+                                             site_info);
+  prerender_host.UnregisterRenderFrameHost(kDummyFrameRoutingId,
+                                           /*is_outermost_main_frame=*/true);
 }
 
 class SpareRenderProcessHostUnitTest : public RenderViewHostImplTestHarness {

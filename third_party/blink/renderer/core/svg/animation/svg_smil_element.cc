@@ -28,7 +28,6 @@
 #include <algorithm>
 
 #include "base/auto_reset.h"
-#include "base/compiler_specific.h"
 #include "base/time/time.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.h"
@@ -36,17 +35,22 @@
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/dom/id_target_observer.h"
+#include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/svg/animation/smil_time.h"
 #include "third_party/blink/renderer/core/svg/animation/smil_time_container.h"
 #include "third_party/blink/renderer/core/svg/svg_set_element.h"
 #include "third_party/blink/renderer/core/svg/svg_svg_element.h"
 #include "third_party/blink/renderer/core/svg/svg_uri_reference.h"
+#include "third_party/blink/renderer/core/svg/svg_use_element.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
@@ -69,6 +73,32 @@ SMILTime ComputeNextRepeatTime(SMILTime interval_begin,
   return presentation_time + time_until_next_repeat;
 }
 
+bool IsDescendantOfSvgUseElement(const Element& element) {
+  for (ShadowRoot* root = element.ContainingShadowRoot(); root;
+       root = root->host().ContainingShadowRoot()) {
+    if (IsA<SVGUseElement>(root->host())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Instance times from these origins apply to an animation element and all
+// its <use> instances, per
+// https://svgwg.org/svg2-draft/struct.html#UseAnimations.
+bool OriginIsSharedWithInstances(SMILTimeOrigin origin) {
+  switch (origin) {
+    case SMILTimeOrigin::kScript:
+    case SMILTimeOrigin::kEvent:
+    case SMILTimeOrigin::kLinkActivation:
+      return true;
+    case SMILTimeOrigin::kAttribute:
+    case SMILTimeOrigin::kSyncBase:
+    case SMILTimeOrigin::kRepeat:
+      return false;
+  }
+}
+
 }  // namespace
 
 void SMILInstanceTimeList::Append(SMILTime time, SMILTimeOrigin origin) {
@@ -79,10 +109,11 @@ void SMILInstanceTimeList::Append(SMILTime time, SMILTimeOrigin origin) {
 void SMILInstanceTimeList::InsertSortedAndUnique(SMILTime time,
                                                  SMILTimeOrigin origin) {
   SMILTimeWithOrigin time_with_origin(time, origin);
-  auto position = std::lower_bound(instance_times_.begin(),
-                                   instance_times_.end(), time_with_origin);
+  auto times = AsSpan();
+  auto position = std::ranges::lower_bound(times, time, std::ranges::less(),
+                                           &SMILTimeWithOrigin::Time);
   // Don't add it if we already have one of those.
-  for (auto it = position; it != instance_times_.end(); UNSAFE_TODO(++it)) {
+  for (auto it = position; it != times.end(); ++it) {
     if (position->Time() != time)
       break;
     // If they share both time and origin, we don't need to add it,
@@ -90,9 +121,8 @@ void SMILInstanceTimeList::InsertSortedAndUnique(SMILTime time,
     if (position->Origin() == origin)
       return;
   }
-  instance_times_.insert(
-      static_cast<wtf_size_t>(position - instance_times_.begin()),
-      time_with_origin);
+  instance_times_.insert(CheckedDistance(times.begin(), position),
+                         time_with_origin);
   time_origins_.Put(origin);
 }
 
@@ -100,12 +130,12 @@ void SMILInstanceTimeList::RemoveWithOrigin(SMILTimeOrigin origin) {
   if (!time_origins_.Has(origin)) {
     return;
   }
-  auto tail = std::remove_if(instance_times_.begin(), instance_times_.end(),
-                             [origin](const SMILTimeWithOrigin& instance_time) {
-                               return instance_time.Origin() == origin;
-                             });
+  auto removed = std::ranges::remove_if(
+      instance_times_, [origin](const SMILTimeWithOrigin& instance_time) {
+        return instance_time.Origin() == origin;
+      });
   instance_times_.Shrink(
-      static_cast<wtf_size_t>(tail - instance_times_.begin()));
+      static_cast<wtf_size_t>(removed.begin() - instance_times_.begin()));
   time_origins_.Remove(origin);
 }
 
@@ -115,15 +145,15 @@ void SMILInstanceTimeList::RemoveBeforeWithOrigin(SMILTime before_time,
     return;
   }
 
-  auto tail = std::remove_if(
-      instance_times_.begin(), instance_times_.end(),
+  auto removed = std::ranges::remove_if(
+      instance_times_,
       [origin, before_time](const SMILTimeWithOrigin& instance_time) {
         return instance_time.Origin() == origin &&
                instance_time.Time() < before_time;
       });
 
   instance_times_.Shrink(
-      static_cast<wtf_size_t>(tail - instance_times_.begin()));
+      static_cast<wtf_size_t>(removed.begin() - instance_times_.begin()));
 
   // If we removed all instances of this origin, remove it from the set
   RemoveTimeOriginIfNotFound(origin);
@@ -164,16 +194,17 @@ void SMILInstanceTimeList::RemoveTimeOriginIfNotFound(SMILTimeOrigin origin) {
 }
 
 void SMILInstanceTimeList::Sort() {
-  std::sort(instance_times_.begin(), instance_times_.end());
+  std::ranges::sort(instance_times_, {}, &SMILTimeWithOrigin::Time);
 }
 
 SMILTime SMILInstanceTimeList::NextAfter(SMILTime time) const {
   // Find the value in |list| that is strictly greater than |time|.
-  auto next_item = std::lower_bound(
-      instance_times_.begin(), instance_times_.end(), time,
-      [](const SMILTimeWithOrigin& instance_time, const SMILTime& time) {
-        return instance_time.Time() <= time;
-      });
+  auto next_item = std::ranges::lower_bound(
+      instance_times_, time,
+      [](const SMILTime& instance_time, const SMILTime& time) {
+        return instance_time <= time;
+      },
+      &SMILTimeWithOrigin::Time);
   if (next_item == instance_times_.end())
     return SMILTime::Unresolved();
   return next_item->Time();
@@ -193,9 +224,13 @@ class ConditionEventListener final : public NativeEventListener {
   void Invoke(ExecutionContext*, Event*) override {
     if (!animation_)
       return;
+    // An event observed implicitly on the target element triggers only this
+    // animation element, while an event-base referenced by 'id' is shared
+    // with the element's <use> instances.
     animation_->AddInstanceTimeAndUpdate(
         condition_->GetBeginOrEnd(),
-        animation_->Elapsed() + condition_->Offset(), SMILTimeOrigin::kEvent);
+        animation_->Elapsed() + condition_->Offset(), SMILTimeOrigin::kEvent,
+        /*propagate_to_instances=*/condition_->HasExplicitBase());
   }
 
   void Trace(Visitor* visitor) const override {
@@ -291,7 +326,6 @@ void SVGSMILElement::Condition::DisconnectEventBase(
 
 SVGSMILElement::SVGSMILElement(const QualifiedName& tag_name, Document& doc)
     : SVGElement(tag_name, doc),
-      SVGTests(this),
       target_element_(nullptr),
       conditions_connected_(false),
       has_end_event_conditions_(false),
@@ -332,13 +366,33 @@ void SVGSMILElement::BuildPendingResource() {
     SetTargetElement(nullptr);
     return;
   }
+  // A timed element inside a <use> shadow tree must resolve its target within
+  // that same tree, so that the one-to-one relationship between animation
+  // elements and target elements is preserved and the animation cannot reach
+  // out of the shadow tree. See
+  // https://svgwg.org/svg2-draft/struct.html#UseAnimations. Such an element
+  // can also appear via a cloned event handler; when the feature is disabled
+  // it is ignored, as the per-tree targeting below is gated on the feature.
+  if (!RuntimeEnabledFeatures::SvgUseInstanceAnimationsEnabled() &&
+      IsDescendantOfSvgUseElement(*this)) {
+    SetTargetElement(nullptr);
+    return;
+  }
 
   const AtomicString& href = SVGURIReference::LegacyHrefString(*this);
   Element* target;
   if (href.empty()) {
     target = parentElement();
   } else {
-    target = SVGURIReference::ObserveTarget(target_id_observer_, *this, href);
+    // Resolve the target in this element's own tree scope. For an instance in
+    // a <use> shadow tree this is the shadow tree, not the referenced
+    // element's originating scope, keeping the target in the same node tree.
+    const AtomicString id =
+        SVGURIReference::FragmentIdentifierFromIRIString(href, GetTreeScope());
+    target = SVGURIReference::ObserveTarget(
+        target_id_observer_, GetTreeScope(), id,
+        BindRepeating(&SVGElement::BuildPendingResource,
+                      WrapWeakPersistent(this)));
   }
   auto* svg_target = DynamicTo<SVGElement>(target);
 
@@ -390,6 +444,16 @@ Node::InsertionNotificationRequest SVGSMILElement::InsertedInto(
   if (!FastHasAttribute(svg_names::kBeginAttr) && begin_times_.IsEmpty())
     begin_times_.Append(SMILTime(), SMILTimeOrigin::kAttribute);
 
+  // An instance generated while its corresponding element has shared begin or
+  // end times (begun by script, link activation or an 'id'-referenced
+  // event-base) must line up with the corresponding element. See
+  // https://svgwg.org/svg2-draft/struct.html#UseAnimations.
+  if (RuntimeEnabledFeatures::SvgUseInstanceAnimationsEnabled()) {
+    if (SVGElement* corresponding = CorrespondingElement()) {
+      ImportInstanceTimes(To<SVGSMILElement>(*corresponding));
+    }
+  }
+
   BuildPendingResource();
   return kInsertionDone;
 }
@@ -439,35 +503,112 @@ SMILTime SVGSMILElement::ParseClockValue(const StringView& data) {
 
   StringView parse = data.StripWhiteSpace();
 
-  DEFINE_STATIC_LOCAL(const AtomicString, indefinite_value, ("indefinite"));
+  DEFINE_STATIC_LOCAL(const AtomicString, indefinite_value,
+                      (AtomicString::FromLiteral<"indefinite">()));
   if (parse == indefinite_value)
     return SMILTime::Indefinite();
 
-  double result = 0;
-  wtf_size_t double_point_one = parse.find(':');
-  wtf_size_t double_point_two = parse.find(':', double_point_one + 1);
-  if (double_point_one == 2 && double_point_two == 5 && parse.length() >= 8) {
-    auto parsed_hour = StringToUintStrict(parse.substr(0, 2));
-    auto parsed_min = StringToUintStrict(parse.substr(3, 2));
-    auto parsed_sec = StringToDouble(parse.substr(6));
-    if (!parsed_hour || !parsed_min || !parsed_sec) {
-      return SMILTime::Unresolved();
-    }
-    result += *parsed_hour * 60 * 60 + *parsed_min * 60 + *parsed_sec;
-  } else if (double_point_one == 2 && double_point_two == kNotFound &&
-             parse.length() >= 5) {
-    auto parsed_min = StringToUintStrict(parse.substr(0, 2));
-    auto parsed_sec = StringToDouble(parse.substr(3));
-    if (!parsed_min || !parsed_sec) {
-      return SMILTime::Unresolved();
-    }
-    result += *parsed_min * 60 + *parsed_sec;
-  } else {
+  wtf_size_t colon_one = parse.find(':');
+  if (colon_one == StringView::npos) {
     return ParseOffsetValue(parse);
   }
+  // The first field can be any length, but if it's a minutes value it has to
+  // be 2 digits. We're not abiding by that.
+  // Assume the format is mm:ss.ff...
+  StringView hour_part;
+  StringView minute_part = parse.substr(0, colon_one);
+  StringView seconds_part = parse.substr(colon_one + 1);
 
-  return SMILTime::FromSecondsD(result);
+  // If there's one more colon the format is hh:mm:ss.ff...
+  wtf_size_t colon_two = seconds_part.find(':');
+  if (colon_two == 2) {
+    hour_part = minute_part;
+    minute_part = seconds_part.substr(0, 2);
+    seconds_part = seconds_part.substr(3);
+  } else if (colon_two != StringView::npos) {
+    return SMILTime::Unresolved();
+  }
+
+  // The minutes field needs to be two digits.
+  if (minute_part.length() != 2) {
+    return SMILTime::Unresolved();
+  }
+  // Check if the seconds+fractions field contains a '.', and that it is at
+  // index 2 in that case.
+  auto dot_index = seconds_part.find('.');
+  if (dot_index == 2) {
+    // Fraction field need to be at least one digit.
+    if (seconds_part.length() < 4) {
+      return SMILTime::Unresolved();
+    }
+  } else if (dot_index == StringView::npos) {
+    // The seconds field needs to be two digits.
+    if (seconds_part.length() != 2) {
+      return SMILTime::Unresolved();
+    }
+  } else {
+    return SMILTime::Unresolved();
+  }
+
+  auto parsed_seconds = StringToDouble(seconds_part);
+  if (!parsed_seconds || *parsed_seconds >= 60) {
+    return SMILTime::Unresolved();
+  }
+  base::TimeDelta result = base::Seconds(*parsed_seconds);
+  auto parsed_minutes = StringToUintStrict(minute_part);
+  if (!parsed_minutes || *parsed_minutes >= 60) {
+    return SMILTime::Unresolved();
+  }
+  result += base::Minutes(*parsed_minutes);
+  if (!hour_part.IsNull()) {
+    auto parsed_hours = StringToUintStrict(hour_part);
+    if (!parsed_hours) {
+      return SMILTime::Unresolved();
+    }
+    result += base::Hours(*parsed_hours);
+  }
+  return SMILTime::FromTimeDelta(result);
 }
+
+namespace {
+
+wtf_size_t FindUnescapedDot(StringView string) {
+  wtf_size_t index = 0;
+  bool escaped = false;
+  for (UChar c : string) {
+    if (escaped) {
+      escaped = false;
+    } else if (c == '\\') {
+      escaped = true;
+    } else if (c == '.') {
+      return index;
+    }
+    index++;
+  }
+  return kNotFound;
+}
+
+AtomicString UnescapeSMILIdentifier(StringView string) {
+  if (!string.contains('\\')) {
+    return string.ToAtomicString();
+  }
+
+  StringBuilder builder;
+  bool escaped = false;
+  for (UChar c : string) {
+    if (escaped) {
+      builder.Append(c);
+      escaped = false;
+    } else if (c == '\\') {
+      escaped = true;
+    } else {
+      builder.Append(c);
+    }
+  }
+  return builder.ToAtomicString();
+}
+
+}  // namespace
 
 bool SVGSMILElement::ParseCondition(const StringView& value,
                                     BeginOrEnd begin_or_end) {
@@ -494,18 +635,23 @@ bool SVGSMILElement::ParseCondition(const StringView& value,
   }
   if (condition_string.empty())
     return false;
-  pos = condition_string.find('.');
+  wtf_size_t dot_index = FindUnescapedDot(condition_string);
 
   StringView base_id;
   StringView name_string;
-  if (pos == kNotFound) {
+  if (dot_index == kNotFound) {
     name_string = condition_string;
   } else {
-    base_id = condition_string.substr(0, pos);
-    name_string = condition_string.substr(pos + 1);
+    base_id = condition_string.substr(0, dot_index);
+    name_string = condition_string.substr(dot_index + 1);
   }
   if (name_string.empty())
     return false;
+
+  AtomicString resolved_base_id;
+  if (dot_index != kNotFound) {
+    resolved_base_id = UnescapeSMILIdentifier(base_id);
+  }
 
   Condition::Type type;
   int repeat = -1;
@@ -519,8 +665,9 @@ bool SVGSMILElement::ParseCondition(const StringView& value,
     name_string = "repeat";
     type = Condition::kSyncBase;
   } else if (name_string == "begin" || name_string == "end") {
-    if (base_id.empty())
+    if (resolved_base_id.empty()) {
       return false;
+    }
     UseCounter::Count(&GetDocument(),
                       WebFeature::kSVGSMILBeginOrEndSyncbaseValue);
     type = Condition::kSyncBase;
@@ -533,19 +680,13 @@ bool SVGSMILElement::ParseCondition(const StringView& value,
   }
 
   conditions_.push_back(MakeGarbageCollected<Condition>(
-      type, begin_or_end, base_id.ToAtomicString(),
-      name_string.ToAtomicString(), offset, repeat));
+      type, begin_or_end, resolved_base_id, name_string.ToAtomicString(),
+      offset, repeat));
 
-  if (RuntimeEnabledFeatures::SvgSmilPruneInstanceTimesEnabled()) {
-    if (begin_or_end == kEnd) {
-      has_end_attribute_specified_ = true;
-      if (type == Condition::kEventBase || type == Condition::kAccessKey ||
-          repeat != -1) {
-        has_end_event_conditions_ = true;
-      }
-    }
-  } else {
-    if (type == Condition::kEventBase && begin_or_end == kEnd) {
+  if (begin_or_end == kEnd) {
+    has_end_attribute_specified_ = true;
+    if (type == Condition::kEventBase || type == Condition::kAccessKey ||
+        repeat != -1) {
       has_end_event_conditions_ = true;
     }
   }
@@ -613,17 +754,14 @@ void SVGSMILElement::ParseAttribute(const AttributeModificationParams& params) {
       InstanceListChanged();
     }
   } else if (name == svg_names::kOnbeginAttr) {
-    SetAttributeEventListener(event_type_names::kBeginEvent,
-                              JSEventHandlerForContentAttribute::Create(
-                                  GetExecutionContext(), name, value));
+    SetElementAttributeEventListenerFromScriptBody(
+        event_type_names::kBeginEvent, name, value, params.reason);
   } else if (name == svg_names::kOnendAttr) {
-    SetAttributeEventListener(event_type_names::kEndEvent,
-                              JSEventHandlerForContentAttribute::Create(
-                                  GetExecutionContext(), name, value));
+    SetElementAttributeEventListenerFromScriptBody(event_type_names::kEndEvent,
+                                                   name, value, params.reason);
   } else if (name == svg_names::kOnrepeatAttr) {
-    SetAttributeEventListener(event_type_names::kRepeatEvent,
-                              JSEventHandlerForContentAttribute::Create(
-                                  GetExecutionContext(), name, value));
+    SetElementAttributeEventListenerFromScriptBody(
+        event_type_names::kRepeatEvent, name, value, params.reason);
   } else if (name == svg_names::kRestartAttr) {
     if (value == "never")
       restart_ = kRestartNever;
@@ -676,11 +814,25 @@ void SVGSMILElement::CollectStyleForPresentationAttribute(
 
 SVGAnimatedPropertyBase* SVGSMILElement::PropertyFromAttribute(
     const QualifiedName& attribute_name) const {
-  if (SVGAnimatedPropertyBase* property =
-          SVGTests::PropertyFromAttribute(attribute_name)) {
-    return property;
+  if (SVGTests::IsKnownAttribute(attribute_name)) {
+    return EnsureSvgTests().PropertyFromAttribute(this, attribute_name);
   }
   return SVGElement::PropertyFromAttribute(attribute_name);
+}
+
+SVGStringListTearOff* SVGSMILElement::requiredExtensions() {
+  return EnsureSvgTests().requiredExtensions(this);
+}
+
+SVGStringListTearOff* SVGSMILElement::systemLanguage() {
+  return EnsureSvgTests().systemLanguage(this);
+}
+
+SVGTests& SVGSMILElement::EnsureSvgTests() const {
+  if (!tests_) {
+    tests_ = MakeGarbageCollected<SVGTests>();
+  }
+  return *tests_;
 }
 
 void SVGSMILElement::ConnectConditions() {
@@ -816,9 +968,43 @@ void SVGSMILElement::AddInstanceTime(BeginOrEnd begin_or_end,
   instance_lists_have_changed_ = true;
 }
 
+void SVGSMILElement::ImportInstanceTimes(const SVGSMILElement& corresponding) {
+  // Shared-origin times can only exist on a running timeline, which is then
+  // the same timeline as this element's, so the times apply verbatim.
+  for (BeginOrEnd begin_or_end : {kBegin, kEnd}) {
+    const SMILInstanceTimeList& list = begin_or_end == kBegin
+                                           ? corresponding.begin_times_
+                                           : corresponding.end_times_;
+    for (const SMILTimeWithOrigin& instance_time : list.AsSpan()) {
+      if (!OriginIsSharedWithInstances(instance_time.Origin())) {
+        continue;
+      }
+      AddInstanceTime(begin_or_end, instance_time.Time(),
+                      instance_time.Origin());
+    }
+  }
+}
+
+void SVGSMILElement::PropagateInstanceTimeToInstances(BeginOrEnd begin_or_end,
+                                                      SMILTime time,
+                                                      SMILTimeOrigin origin) {
+  if (!RuntimeEnabledFeatures::SvgUseInstanceAnimationsEnabled()) {
+    return;
+  }
+  if (!OriginIsSharedWithInstances(origin) || !MayHaveInstances()) {
+    return;
+  }
+  HeapHashSet<WeakMember<SVGElement>> instances = InstancesForElement();
+  for (SVGElement* element : instances) {
+    To<SVGSMILElement>(element)->AddInstanceTimeAndUpdate(begin_or_end, time,
+                                                          origin);
+  }
+}
+
 void SVGSMILElement::AddInstanceTimeAndUpdate(BeginOrEnd begin_or_end,
                                               SMILTime time,
-                                              SMILTimeOrigin origin) {
+                                              SMILTimeOrigin origin,
+                                              bool propagate_to_instances) {
   // Ignore new instance times for 'end' if the element is not active
   // and the origin is script.
   if (begin_or_end == kEnd && GetActiveState() == kInactive &&
@@ -826,6 +1012,9 @@ void SVGSMILElement::AddInstanceTimeAndUpdate(BeginOrEnd begin_or_end,
     return;
   AddInstanceTime(begin_or_end, time, origin);
   InstanceListChanged();
+  if (propagate_to_instances) {
+    PropagateInstanceTimeToInstances(begin_or_end, time, origin);
+  }
 }
 
 SMILTime SVGSMILElement::RepeatingDuration() const {
@@ -851,10 +1040,8 @@ SMILTime SVGSMILElement::ResolveActiveEnd(SMILTime resolved_begin) const {
     if (next_end.IsUnresolved()) {
       // Allow open ended intervals if there are pending end events conditions
       // or no end attribute is specified.
-      bool allow_open_ended =
-          RuntimeEnabledFeatures::SvgSmilPruneInstanceTimesEnabled()
-              ? (has_end_event_conditions_ || !has_end_attribute_specified_)
-              : has_end_event_conditions_;
+      const bool allow_open_ended =
+          (has_end_event_conditions_ || !has_end_attribute_specified_);
 
       if (!allow_open_ended) {
         return SMILTime::Unresolved();
@@ -894,19 +1081,20 @@ SMILInterval SVGSMILElement::ResolveInterval(SMILTime begin_after,
   // http://www.w3.org/TR/SMIL3/smil-timing.html#q90.
   const size_t kMaxIterations = std::max(begin_times_.size() * 4, 1000000u);
   size_t current_iteration = 0;
-  for (auto search_start = begin_times_.begin();
-       search_start != begin_times_.end(); UNSAFE_TODO(++search_start)) {
+  auto begin_span = begin_times_.AsSpan();
+  for (auto search_start = begin_span.begin();
+       search_start != begin_span.end(); ++search_start) {
     // Find the (next) instance time in the 'begin' list that is greater or
     // equal to |begin_after|.
     auto begin_item = std::lower_bound(
-        search_start, begin_times_.end(), begin_after,
+        search_start, begin_span.end(), begin_after,
         [](const SMILTimeWithOrigin& instance_time, const SMILTime& time) {
           return instance_time.Time() < time;
         });
     // If there are no more 'begin' instance times, or we encountered the
     // special value "indefinite" (which doesn't yield an instance time in the
     // 'begin' list), we're done.
-    if (begin_item == begin_times_.end() || begin_item->Time().IsIndefinite())
+    if (begin_item == begin_span.end() || begin_item->Time().IsIndefinite())
       break;
     SMILTime temp_end = ResolveActiveEnd(begin_item->Time());
     if (temp_end.IsUnresolved())
@@ -986,8 +1174,6 @@ void SVGSMILElement::InstanceListChanged() {
         GetActiveInterval(previous_presentation_time);
     active_state_ =
         DetermineActiveState(active_interval, previous_presentation_time);
-    if (GetActiveState() != kActive)
-      EndedActiveInterval();
   }
   if (time_container_) {
     SMILTime next_interval_time;
@@ -1098,10 +1284,8 @@ void SVGSMILElement::UpdateInterval(SMILTime presentation_time) {
   }
   SetNewInterval(next_interval);
 
-  if (RuntimeEnabledFeatures::SvgSmilPruneInstanceTimesEnabled()) {
-    PruneOldInstanceTimes(begin_times_);
-    PruneOldInstanceTimes(end_times_);
-  }
+  PruneOldInstanceTimes(begin_times_);
+  PruneOldInstanceTimes(end_times_);
 }
 
 void SVGSMILElement::AddedToTimeContainer() {
@@ -1132,9 +1316,7 @@ void SVGSMILElement::AddedToTimeContainer() {
 
 void SVGSMILElement::RemovedFromTimeContainer() {
   DCHECK(time_container_);
-  // If the element is active reset to a clear state.
   if (GetActiveState() != kInactive) {
-    EndedActiveInterval();
     // Dispatch a 'endEvent' if the timeline has started and the interval is
     // (was) active.
     if (GetActiveState() == kActive && time_container_->IsStarted()) {
@@ -1255,7 +1437,6 @@ SVGSMILElement::EventDispatchMask SVGSMILElement::UpdateActiveState(
   unsigned events_to_dispatch = kDispatchNoEvent;
   if ((was_active && !is_active) || interval_restart) {
     events_to_dispatch |= kDispatchEndEvent;
-    EndedActiveInterval();
   }
 
   if (IsContributing(presentation_time)) {
@@ -1481,13 +1662,6 @@ void SVGSMILElement::PruneOldInstanceTimes(
   }
 }
 
-void SVGSMILElement::EndedActiveInterval() {
-  if (!RuntimeEnabledFeatures::SvgSmilPruneInstanceTimesEnabled()) {
-    begin_times_.RemoveWithOrigin(SMILTimeOrigin::kScript);
-    end_times_.RemoveWithOrigin(SMILTimeOrigin::kScript);
-  }
-}
-
 bool SVGSMILElement::HasValidTarget() const {
   return targetElement() && targetElement()->InActiveDocument();
 }
@@ -1517,8 +1691,8 @@ void SVGSMILElement::Trace(Visitor* visitor) const {
   visitor->Trace(time_container_);
   visitor->Trace(conditions_);
   visitor->Trace(sync_base_dependents_);
+  visitor->Trace(tests_);
   SVGElement::Trace(visitor);
-  SVGTests::Trace(visitor);
 }
 
 }  // namespace blink

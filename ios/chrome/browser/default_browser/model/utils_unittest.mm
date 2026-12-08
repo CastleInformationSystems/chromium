@@ -5,62 +5,43 @@
 #import "ios/chrome/browser/default_browser/model/utils.h"
 
 #import "base/ios/ios_util.h"
+#import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/time/time.h"
 #import "components/feature_engagement/public/feature_constants.h"
+#import "components/feature_engagement/test/mock_tracker.h"
 #import "components/prefs/testing_pref_service.h"
+#import "components/segmentation_platform/public/features.h"
 #import "components/sync_preferences/testing_pref_service_syncable.h"
+#import "ios/chrome/browser/default_browser/model/features.h"
 #import "ios/chrome/browser/default_browser/model/utils_test_support.h"
+#import "ios/chrome/browser/default_browser/promo/contextual/public/contextual_default_browser_promo_constants.h"
 #import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/public/commands/contextual_default_browser_promo_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/test/testing_application_context.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
+#import "third_party/ocmock/OCMock/OCMock.h"
+#import "third_party/ocmock/gtest_support.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 
 namespace {
 
-// More than 14 days.
-constexpr base::TimeDelta kMoreThan14Days = base::Days(14) + base::Minutes(1);
-
-// More than 6 hours.
-constexpr base::TimeDelta kMoreThan6Hours = base::Hours(6) + base::Minutes(1);
-
-// About 6 months.
-constexpr base::TimeDelta k6Months = base::Days(6 * 365 / 12);
+// About 5 months.
+constexpr base::TimeDelta k5Months = base::Days(5 * 365 / 12);
 
 // About 1 year.
 constexpr base::TimeDelta kMoreThan1Year = base::Days(365) + base::Days(1);
-
-// About 2 years.
-constexpr base::TimeDelta k2Years = base::Days(2 * 365);
-
-// About 5 years.
-constexpr base::TimeDelta k5Years = base::Days(5 * 365);
 
 // TODO(crbug.com/41496010): We should reuse the ones from utils directly to
 // avoid manual errors. Test key for recording the last time a http link
 // was opened via Chrome, which indicates that it's set as default browser.
 NSString* const kLastHTTPURLOpenTime = @"lastHTTPURLOpenTime";
-
-// Test key in storage for flagging default browser promo interaction.
-NSString* const kUserHasInteractedWithFullscreenPromo =
-    @"userHasInteractedWithFullscreenPromo";
-
-// Test key in storage for the timestamp of last default browser promo
-// interaction.
-NSString* const kLastTimeUserInteractedWithFullscreenPromo =
-    @"lastTimeUserInteractedWithFullscreenPromo";
-
-// Test key in storage for counting past default browser promo interactions.
-NSString* const kGenericPromoInteractionCount = @"genericPromoInteractionCount";
-
-// Test Key in storage for counting all past default browser promo displays.
-NSString* const kDisplayedFullscreenPromoCount = @"displayedPromoCount";
 
 class DefaultBrowserUtilsTest : public PlatformTest {
  protected:
@@ -85,47 +66,6 @@ class DefaultBrowserUtilsTest : public PlatformTest {
   std::unique_ptr<TestingPrefServiceSimple> local_state_;
 };
 
-// Overwrite local storage with the provided interaction information.
-void SimulateUserInteractionWithFullscreenPromo(const base::TimeDelta& timeAgo,
-                                                int count,
-                                                int totalCount) {
-  NSDictionary<NSString*, NSObject*>* values = @{
-    kUserHasInteractedWithFullscreenPromo : @YES,
-    kLastTimeUserInteractedWithFullscreenPromo : (base::Time::Now() - timeAgo)
-        .ToNSDate(),
-    kGenericPromoInteractionCount : [NSNumber numberWithInt:count],
-    kDisplayedFullscreenPromoCount : [NSNumber numberWithInt:totalCount]
-  };
-  SetValuesInStorage(values);
-}
-
-// Tests interesting information for each type.
-TEST_F(DefaultBrowserUtilsTest, LogInterestingActivityEach) {
-  // General promo.
-  EXPECT_FALSE(IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeGeneral));
-  LogLikelyInterestedDefaultBrowserUserActivity(DefaultPromoTypeGeneral);
-  EXPECT_TRUE(IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeGeneral));
-  ClearDefaultBrowserPromoData();
-
-  // Stay safe promo.
-  EXPECT_FALSE(IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeStaySafe));
-  LogLikelyInterestedDefaultBrowserUserActivity(DefaultPromoTypeStaySafe);
-  EXPECT_TRUE(IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeStaySafe));
-  ClearDefaultBrowserPromoData();
-
-  // Made for iOS promo.
-  EXPECT_FALSE(
-      IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeMadeForIOS));
-  LogLikelyInterestedDefaultBrowserUserActivity(DefaultPromoTypeMadeForIOS);
-  EXPECT_TRUE(IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeMadeForIOS));
-  ClearDefaultBrowserPromoData();
-
-  // All tabs promo.
-  EXPECT_FALSE(IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeAllTabs));
-  LogLikelyInterestedDefaultBrowserUserActivity(DefaultPromoTypeAllTabs);
-  EXPECT_TRUE(IsLikelyInterestedDefaultBrowserUser(DefaultPromoTypeAllTabs));
-}
-
 // Tests logging user interactions with a non-modal promo multiple times with
 // the same current interactions count doesn't over-increment the value.
 TEST_F(DefaultBrowserUtilsTest,
@@ -138,119 +78,6 @@ TEST_F(DefaultBrowserUtilsTest,
 
   LogUserInteractionWithNonModalPromo(2);
   EXPECT_EQ(UserInteractionWithNonModalPromoCount(), 3);
-}
-
-// Tests no 2 tailored promos are not shown.
-TEST_F(DefaultBrowserUtilsTest, TailoredPromoDoesNotAppearTwoTimes) {
-  LogUserInteractionWithTailoredFullscreenPromo();
-  EXPECT_TRUE(HasUserInteractedWithTailoredFullscreenPromoBefore());
-}
-
-// Tests that past interactions with the default browser promo are correctly
-// detected when the sliding eligibility window experiment is disabled.
-TEST_F(DefaultBrowserUtilsTest,
-       HasUserInteractedWithFullscreenPromoBeforeSlidingWindowDisabled) {
-  feature_list_.InitWithFeatures({/*enabled=*/},
-                                 {/*disabled=*/feature_engagement::
-                                      kDefaultBrowserEligibilitySlidingWindow});
-
-  // Test when there are no interaction recorded yet.
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test that logging first run doesn't affect it.
-  LogUserInteractionWithFirstRunPromo();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test with multiple interactions.
-  SimulateUserInteractionWithFullscreenPromo(kMoreThan6Hours, 1, 2);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(kMoreThan14Days, 2, 3);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test with a single, more distant interaction.
-  ClearDefaultBrowserPromoData();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(k6Months, 1, 2);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test with a single, even more distant interaction.
-  ClearDefaultBrowserPromoData();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(k2Years, 1, 2);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-}
-
-// Tests that past interactions with the default browser promo are correctly
-// detected when the sliding eligibility window experiment is enabled and set
-// to 365 days.
-TEST_F(DefaultBrowserUtilsTest,
-       HasUserInteractedWithFullscreenPromoBeforeSlidingWindowEnabled) {
-  base::FieldTrialParams feature_params;
-  feature_params["sliding-window-days"] = "365";
-  feature_list_.InitAndEnableFeatureWithParameters(
-      feature_engagement::kDefaultBrowserEligibilitySlidingWindow,
-      feature_params);
-
-  // Test when there are no interaction recorded yet.
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test that logging first run doesn't affect it.
-  LogUserInteractionWithFirstRunPromo();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test with multiple interactions.
-  SimulateUserInteractionWithFullscreenPromo(kMoreThan6Hours, 1, 2);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(kMoreThan14Days, 2, 3);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test with a single, more distant interaction (but still within the sliding
-  // window limit).
-  ClearDefaultBrowserPromoData();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(k6Months, 1, 2);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test with a single interaction that's outside the sliding window limit.
-  ClearDefaultBrowserPromoData();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(k2Years, 1, 2);
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test with multiple interactions, some within and some outside the sliding
-  // window limit.
-  ClearDefaultBrowserPromoData();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(k5Years, 1, 2);
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(k2Years, 2, 3);
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(k6Months, 3, 4);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-  SimulateUserInteractionWithFullscreenPromo(kMoreThan14Days, 4, 5);
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-}
-
-// Tests that sliding window experiment doesn't not affect the cooldown from
-// FRE.
-TEST_F(DefaultBrowserUtilsTest, CooldownFromFRESlidingWindowEnabled) {
-  base::FieldTrialParams feature_params;
-  feature_params["sliding-window-days"] = "365";
-  feature_list_.InitAndEnableFeatureWithParameters(
-      feature_engagement::kDefaultBrowserEligibilitySlidingWindow,
-      feature_params);
-
-  // Test when there are no interaction recorded yet.
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test that logging first run doesn't affect it.
-  LogUserInteractionWithFirstRunPromo();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-
-  // Test that logging a generic promo interaction will affect it.
-  LogUserInteractionWithFullscreenPromo();
-  LogFullscreenDefaultBrowserPromoDisplayed();
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
 }
 
 // Test IsChromeLikelyDefaultBrowser in multiple senarios.
@@ -455,89 +282,6 @@ TEST_F(DefaultBrowserUtilsTest, IsChromePotentiallyNoLongerDefaultBrowser) {
   EXPECT_FALSE(IsChromePotentiallyNoLongerDefaultBrowser(42, 21));
 }
 
-TEST_F(DefaultBrowserUtilsTest, GetDefaultBrowserFREPromoTimestampIfLastTest) {
-  // When total promo count is 0, returns unixepoch.
-  EXPECT_EQ(0, DisplayedFullscreenPromoCount());
-  EXPECT_EQ(base::Time::UnixEpoch(),
-            GetDefaultBrowserFREPromoTimestampIfLast());
-
-  // When total promo count is 1, returns valid timestamp.
-  LogUserInteractionWithFirstRunPromo();
-  EXPECT_EQ(1, DisplayedFullscreenPromoCount());
-  EXPECT_NE(base::Time::UnixEpoch(),
-            GetDefaultBrowserFREPromoTimestampIfLast());
-
-  // When total promo count is 2, returns unixepoch.
-  LogFullscreenDefaultBrowserPromoDisplayed();
-  LogUserInteractionWithFullscreenPromo();
-  EXPECT_EQ(2, DisplayedFullscreenPromoCount());
-  EXPECT_EQ(base::Time::UnixEpoch(),
-            GetDefaultBrowserFREPromoTimestampIfLast());
-}
-
-TEST_F(DefaultBrowserUtilsTest,
-       GetDefaultBrowserFREPromoTimestampIfLastTest_InvalidData) {
-  // When total promo count is 0, returns unixepoch.
-  EXPECT_EQ(0, DisplayedFullscreenPromoCount());
-  EXPECT_EQ(base::Time::UnixEpoch(),
-            GetDefaultBrowserFREPromoTimestampIfLast());
-
-  // When total promo count is 1, but it will return unixepoch because user
-  // hasn't interacted with the FRE.
-  LogFullscreenDefaultBrowserPromoDisplayed();
-  LogUserInteractionWithFullscreenPromo();
-  EXPECT_EQ(1, DisplayedFullscreenPromoCount());
-  EXPECT_EQ(base::Time::UnixEpoch(),
-            GetDefaultBrowserFREPromoTimestampIfLast());
-}
-
-TEST_F(DefaultBrowserUtilsTest, GetGenericDefaultBrowserPromoTimestampTest) {
-  feature_list_.InitWithFeatures({/*enabled=*/},
-                                 {/*disabled=*/feature_engagement::
-                                      kDefaultBrowserEligibilitySlidingWindow});
-  // When user hasn't seen generic promo, returns unixepoch.
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  EXPECT_EQ(base::Time::UnixEpoch(), GetGenericDefaultBrowserPromoTimestamp());
-
-  // When latest is not the generic promo and generic promo hasn't been seen,
-  // returns unixepoch.
-  LogUserInteractionWithTailoredFullscreenPromo();
-  EXPECT_FALSE(HasUserInteractedWithFullscreenPromoBefore());
-  EXPECT_EQ(base::Time::UnixEpoch(), GetGenericDefaultBrowserPromoTimestamp());
-
-  // When user seen a generic promo, returns the latest timestamp.
-  LogUserInteractionWithFullscreenPromo();
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-  EXPECT_NE(base::Time::UnixEpoch(), GetGenericDefaultBrowserPromoTimestamp());
-
-  // When latest is not the generic promo, still returns the latest timestamp.
-  LogUserInteractionWithTailoredFullscreenPromo();
-  EXPECT_TRUE(HasUserInteractedWithFullscreenPromoBefore());
-  EXPECT_NE(base::Time::UnixEpoch(), GetGenericDefaultBrowserPromoTimestamp());
-}
-
-TEST_F(DefaultBrowserUtilsTest, GetTailoredDefaultBrowserPromoTimestampTest) {
-  // When user hasn't seen tailored promo, returns unixepoch.
-  EXPECT_FALSE(HasUserInteractedWithTailoredFullscreenPromoBefore());
-  EXPECT_EQ(base::Time::UnixEpoch(), GetTailoredDefaultBrowserPromoTimestamp());
-
-  // When latest is not the tailored promo and tailored promo hasn't been seen,
-  // returns unixepoch.
-  LogUserInteractionWithFullscreenPromo();
-  EXPECT_FALSE(HasUserInteractedWithTailoredFullscreenPromoBefore());
-  EXPECT_EQ(base::Time::UnixEpoch(), GetTailoredDefaultBrowserPromoTimestamp());
-
-  // When user seen a tailored promo, returns the latest timestamp.
-  LogUserInteractionWithTailoredFullscreenPromo();
-  EXPECT_TRUE(HasUserInteractedWithTailoredFullscreenPromoBefore());
-  EXPECT_NE(base::Time::UnixEpoch(), GetTailoredDefaultBrowserPromoTimestamp());
-
-  // When latest is not the tailored promo, still returns the latest timestamp.
-  LogUserInteractionWithFullscreenPromo();
-  EXPECT_TRUE(HasUserInteractedWithTailoredFullscreenPromoBefore());
-  EXPECT_NE(base::Time::UnixEpoch(), GetTailoredDefaultBrowserPromoTimestamp());
-}
-
 // Test that Blue dot display timestamp is recorded first time and is not
 // updated afterwards.
 TEST_F(DefaultBrowserUtilsTest, TestDefaultBrowserBlueDotFirstDisplay) {
@@ -561,7 +305,7 @@ TEST_F(DefaultBrowserUtilsTest, TestDefaultBrowserBlueDotFirstDisplay) {
 TEST_F(DefaultBrowserUtilsTest,
        TestResetDefaultBrowserBlueDotDisplayTimestampIfNeeded) {
   // It will not recent if the timestamp is less than 1 year old.
-  base::Time timestamp = base::Time::Now() - k6Months;
+  base::Time timestamp = base::Time::Now() - k5Months;
   local_state_->SetTime(prefs::kIosDefaultBrowserBlueDotPromoFirstDisplay,
                         timestamp);
   ResetDefaultBrowserBlueDotDisplayTimestampIfNeeded();
@@ -578,5 +322,344 @@ TEST_F(DefaultBrowserUtilsTest,
 
   // Check that it got reset.
   EXPECT_FALSE(HasDefaultBrowserBlueDotDisplayTimestamp());
+}
+
+// Test LogOpenHTTPURLFromExternalURL conversion metric logging.
+TEST_F(DefaultBrowserUtilsTest,
+       TestLogOpenHTTPURLFromExternalURLConversionMetrics) {
+  // When user opens a link for the first time ever without having clicked the
+  // promo action button, all conversion histograms should record true and
+  // PromoSurface should not be recorded.
+  {
+    base::HistogramTester histogram_tester;
+    LogOpenHTTPURLFromExternalURL();
+    histogram_tester.ExpectTotalCount(
+        "IOS.DefaultBrowser.Conversion.PromoSurface", 0);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion7", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion14", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion28", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion90", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion180", true,
+                                       1);
+  }
+
+  // Opening again immediately should record false for all day-window histograms
+  // and should not record PromoSurface.
+  {
+    base::HistogramTester histogram_tester;
+    LogOpenHTTPURLFromExternalURL();
+    histogram_tester.ExpectTotalCount(
+        "IOS.DefaultBrowser.Conversion.PromoSurface", 0);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion7", false,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion14", false,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion28", false,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion90", false,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion180",
+                                       false, 1);
+  }
+
+  // Simulate clicking the promo action button ("Open Settings") on the First
+  // Run promo, then dismissing a subsequent promo, and opening a link after 30
+  // days. The conversion should still be attributed to kFirstRun.
+  RecordDefaultBrowserPromoLastAction(
+      IOSDefaultBrowserPromoAction::kActionButton,
+      IOSDefaultBrowserPromoSurface::kFirstRun);
+  RecordDefaultBrowserPromoLastAction(IOSDefaultBrowserPromoAction::kDismiss);
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime,
+                             (base::Time::Now() - base::Days(30)).ToNSDate());
+  {
+    base::HistogramTester histogram_tester;
+    LogOpenHTTPURLFromExternalURL();
+    histogram_tester.ExpectUniqueSample(
+        "IOS.DefaultBrowser.Conversion.PromoSurface",
+        IOSDefaultBrowserPromoSurface::kFirstRun, 1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion7", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion14", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion28", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion90", false,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion180",
+                                       false, 1);
+  }
+
+  // Simulate a subsequent conversion after 30 days without clicking any new
+  // promo action button. Because the previous surface was reset after logging,
+  // PromoSurface should not be recorded.
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime,
+                             (base::Time::Now() - base::Days(30)).ToNSDate());
+  {
+    base::HistogramTester histogram_tester;
+    LogOpenHTTPURLFromExternalURL();
+    histogram_tester.ExpectTotalCount(
+        "IOS.DefaultBrowser.Conversion.PromoSurface", 0);
+  }
+
+  // Simulate clicking the promo action button on a Tailored promo and opening a
+  // link after 100 days.
+  RecordDefaultBrowserPromoLastAction(
+      IOSDefaultBrowserPromoAction::kActionButton,
+      IOSDefaultBrowserPromoSurface::kTailored);
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime,
+                             (base::Time::Now() - base::Days(100)).ToNSDate());
+  {
+    base::HistogramTester histogram_tester;
+    LogOpenHTTPURLFromExternalURL();
+    histogram_tester.ExpectUniqueSample(
+        "IOS.DefaultBrowser.Conversion.PromoSurface",
+        IOSDefaultBrowserPromoSurface::kTailored, 1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion7", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion14", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion28", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion90", true,
+                                       1);
+    histogram_tester.ExpectBucketCount("IOS.DefaultBrowser.Conversion180",
+                                       false, 1);
+  }
+}
+
+// Tests ShouldShowDefaultBrowserPromoOverflowMenu under various
+// conditions including multi-window and dismissal behavior.
+TEST_F(DefaultBrowserUtilsTest, TestShouldShowDefaultBrowserPromoOverflowMenu) {
+  testing::NiceMock<feature_engagement::test::MockTracker> mock_tracker;
+
+  EXPECT_FALSE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kShortcuts, nullptr));
+
+  EXPECT_FALSE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kShortcuts, &mock_tracker));
+
+  // Enable feature flag with Shortcuts variation.
+  feature_list_.InitAndEnableFeatureWithParameters(
+      kDefaultBrowserPromoOverflowMenu,
+      {{kDefaultBrowserPromoOverflowMenuTypeParam, "1"}});
+
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime,
+                             (base::Time::Now() - base::Days(2)).ToNSDate());
+  EXPECT_TRUE(IsChromeLikelyDefaultBrowser());
+  EXPECT_FALSE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kShortcuts, &mock_tracker));
+
+  // Clear HTTP URL open time so Chrome is not default.
+  ClearDefaultBrowserPromoData();
+  EXPECT_FALSE(IsChromeLikelyDefaultBrowser());
+
+  EXPECT_CALL(mock_tracker,
+              ShouldTriggerHelpUI(testing::Ref(
+                  feature_engagement::
+                      kIPHiOSPromoOverflowMenuShortcutsDefaultBrowserFeature)))
+      .WillOnce(testing::Return(false));
+  EXPECT_FALSE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kShortcuts, &mock_tracker));
+
+  EXPECT_CALL(mock_tracker,
+              ShouldTriggerHelpUI(testing::Ref(
+                  feature_engagement::
+                      kIPHiOSPromoOverflowMenuShortcutsDefaultBrowserFeature)))
+      .WillOnce(testing::Return(true));
+  EXPECT_TRUE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kShortcuts, &mock_tracker));
+
+  // In multi-window setup, ShouldTriggerHelpUI is NOT queried again and returns
+  // true.
+  EXPECT_TRUE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kShortcuts, &mock_tracker));
+
+  // Dismissing first window should not dismiss FET yet.
+  EXPECT_CALL(mock_tracker,
+              Dismissed(testing::Ref(
+                  feature_engagement::
+                      kIPHiOSPromoOverflowMenuShortcutsDefaultBrowserFeature)))
+      .Times(0);
+  DismissDefaultBrowserPromoOverflowMenu(&mock_tracker);
+
+  // Dismissing second window should dismiss FET.
+  EXPECT_CALL(mock_tracker,
+              Dismissed(testing::Ref(
+                  feature_engagement::
+                      kIPHiOSPromoOverflowMenuShortcutsDefaultBrowserFeature)))
+      .Times(1);
+  DismissDefaultBrowserPromoOverflowMenu(&mock_tracker);
+}
+
+// Tests ShouldShowDefaultBrowserPromoOverflowMenu with Destination type.
+TEST_F(DefaultBrowserUtilsTest,
+       TestShouldShowDefaultBrowserPromoOverflowMenuDestination) {
+  testing::NiceMock<feature_engagement::test::MockTracker> mock_tracker;
+
+  // Enable feature flag with Destination variation.
+  feature_list_.InitAndEnableFeatureWithParameters(
+      kDefaultBrowserPromoOverflowMenu,
+      {{kDefaultBrowserPromoOverflowMenuTypeParam, "0"}});
+
+  EXPECT_FALSE(IsChromeLikelyDefaultBrowser());
+
+  // Mismatch in type param: querying kShortcuts should return false when
+  // kDestination is active.
+  EXPECT_FALSE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kShortcuts, &mock_tracker));
+
+  EXPECT_CALL(
+      mock_tracker,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::
+              kIPHiOSPromoOverflowMenuDestinationDefaultBrowserFeature)))
+      .WillOnce(testing::Return(true));
+  EXPECT_TRUE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kDestination, &mock_tracker));
+
+  // In multi-window setup, ShouldTriggerHelpUI is NOT queried again and returns
+  // true.
+  EXPECT_TRUE(ShouldShowDefaultBrowserPromoOverflowMenu(
+      DefaultBrowserPromoOverflowMenuType::kDestination, &mock_tracker));
+
+  // Dismissing first window should not dismiss FET yet.
+  EXPECT_CALL(
+      mock_tracker,
+      Dismissed(testing::Ref(
+          feature_engagement::
+              kIPHiOSPromoOverflowMenuDestinationDefaultBrowserFeature)))
+      .Times(0);
+  DismissDefaultBrowserPromoOverflowMenu(&mock_tracker);
+
+  // Dismissing second window should dismiss FET.
+  EXPECT_CALL(
+      mock_tracker,
+      Dismissed(testing::Ref(
+          feature_engagement::
+              kIPHiOSPromoOverflowMenuDestinationDefaultBrowserFeature)))
+      .Times(1);
+  DismissDefaultBrowserPromoOverflowMenu(&mock_tracker);
+}
+
+// Tests MaybeShowContextualDefaultBrowserPromo under various conditions.
+TEST_F(DefaultBrowserUtilsTest, TestMaybeShowContextualDefaultBrowserPromo) {
+  testing::NiceMock<feature_engagement::test::MockTracker> mock_tracker;
+  id mock_handler =
+      OCMProtocolMock(@protocol(ContextualDefaultBrowserPromoCommands));
+
+  // Should not trigger when tracker or handler is nil.
+  MaybeShowContextualDefaultBrowserPromo(nullptr, mock_handler);
+  MaybeShowContextualDefaultBrowserPromo(&mock_tracker, nil);
+
+  // Should not trigger when Chrome is likely default browser.
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime,
+                             (base::Time::Now() - base::Days(2)).ToNSDate());
+  EXPECT_TRUE(IsChromeLikelyDefaultBrowser());
+  OCMReject([mock_handler showContextualDefaultBrowserPromoWithType:
+                              ContextualDefaultBrowserPromoType::kGemini]);
+  MaybeShowContextualDefaultBrowserPromo(&mock_tracker, mock_handler);
+
+  // Clear HTTP URL open time so Chrome is not default.
+  ClearDefaultBrowserPromoData();
+  EXPECT_FALSE(IsChromeLikelyDefaultBrowser());
+
+  // Should not trigger when feature flag is disabled.
+  MaybeShowContextualDefaultBrowserPromo(&mock_tracker, mock_handler);
+
+  // Enable feature flag.
+  feature_list_.InitAndEnableFeature(kIOSDefaultBrowserContextualPromo);
+
+  // Should not trigger handler when FET returns false.
+  EXPECT_CALL(mock_tracker,
+              ShouldTriggerHelpUI(testing::Ref(
+                  feature_engagement::
+                      kIPHiOSPromoContextualDefaultBrowserGeminiFeature)))
+      .WillOnce(testing::Return(false));
+  MaybeShowContextualDefaultBrowserPromo(&mock_tracker, mock_handler);
+  EXPECT_OCMOCK_VERIFY(mock_handler);
+
+  // Should trigger handler when FET returns true.
+  mock_handler =
+      OCMProtocolMock(@protocol(ContextualDefaultBrowserPromoCommands));
+  EXPECT_CALL(mock_tracker,
+              ShouldTriggerHelpUI(testing::Ref(
+                  feature_engagement::
+                      kIPHiOSPromoContextualDefaultBrowserGeminiFeature)))
+      .WillOnce(testing::Return(true));
+  OCMExpect([mock_handler showContextualDefaultBrowserPromoWithType:
+                              ContextualDefaultBrowserPromoType::kGemini]);
+  MaybeShowContextualDefaultBrowserPromo(&mock_tracker, mock_handler);
+  EXPECT_OCMOCK_VERIFY(mock_handler);
+}
+
+// Tests LogDefaultBrowserFullscreenPromoOpportunity records FirstTime and
+// Regular histograms correctly across different score buckets and fail-open.
+TEST_F(DefaultBrowserUtilsTest, LogDefaultBrowserFullscreenPromoOpportunity) {
+  base::HistogramTester histogram_tester;
+
+  // 1. First eligible opportunity with score 0.05 (bucket < 0.1).
+  LogDefaultBrowserFullscreenPromoOpportunity(0.05f);
+
+  histogram_tester.ExpectUniqueSample(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.FirstTime",
+      IOSDefaultBrowserVideoPromoOpportunity::kScoreUnder0_1, 1);
+  histogram_tester.ExpectUniqueSample(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.OpportunityScore.FirstTime", 5,
+      1);
+  histogram_tester.ExpectUniqueSample(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.Regular",
+      IOSDefaultBrowserVideoPromoOpportunity::kScoreUnder0_1, 1);
+  histogram_tester.ExpectUniqueSample(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.OpportunityScore.Regular", 5, 1);
+
+  // 2. Second eligible opportunity with score 0.35 (bucket 0.2 - 0.4).
+  // FirstTime histograms should NOT be re-recorded.
+  LogDefaultBrowserFullscreenPromoOpportunity(0.35f);
+
+  histogram_tester.ExpectTotalCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.FirstTime", 1);
+  histogram_tester.ExpectTotalCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.OpportunityScore.FirstTime", 1);
+  histogram_tester.ExpectBucketCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.Regular",
+      IOSDefaultBrowserVideoPromoOpportunity::kScore0_2To0_4, 1);
+  histogram_tester.ExpectBucketCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.OpportunityScore.Regular", 35,
+      1);
+
+  // 3. Third eligible opportunity with model failure (nullopt).
+  // Should fail-open to top bucket (kScore0_6AndAbove) and 100%.
+  LogDefaultBrowserFullscreenPromoOpportunity(std::nullopt);
+
+  histogram_tester.ExpectTotalCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.FirstTime", 1);
+  histogram_tester.ExpectBucketCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.Regular",
+      IOSDefaultBrowserVideoPromoOpportunity::kScore0_6AndAbove, 1);
+  histogram_tester.ExpectBucketCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.OpportunityScore.Regular", 100,
+      1);
+
+  // 4. Fourth opportunity with a new Finch experiment cohort (cohort 2).
+  // FirstTime histograms should record again for the new cohort.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      segmentation_platform::features::kDefaultBrowserPromoPropensityModel,
+      {{"opportunity_experiment_cohort", "2"}});
+
+  LogDefaultBrowserFullscreenPromoOpportunity(0.15f);
+
+  histogram_tester.ExpectTotalCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.FirstTime", 2);
+  histogram_tester.ExpectBucketCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.Opportunity.FirstTime",
+      IOSDefaultBrowserVideoPromoOpportunity::kScore0_1To0_2, 1);
+  histogram_tester.ExpectBucketCount(
+      "IOS.DefaultBrowserVideoPromo.Fullscreen.OpportunityScore.FirstTime", 15,
+      1);
 }
 }  // namespace

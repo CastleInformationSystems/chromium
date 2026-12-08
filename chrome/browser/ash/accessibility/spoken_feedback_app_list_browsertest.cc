@@ -8,6 +8,7 @@
 #include "ash/app_list/views/apps_grid_view.h"
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/constants/chrome_switches.h"
 #include "ash/public/cpp/tablet_mode.h"
 #include "ash/public/cpp/test/app_list_test_api.h"
 #include "ash/public/cpp/test/shell_test_api.h"
@@ -26,11 +27,8 @@
 #include "chrome/browser/ash/app_list/search/search_controller.h"
 #include "chrome/browser/ash/app_list/search/search_provider.h"
 #include "chrome/browser/ash/app_list/test/chrome_app_list_test_support.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/common/chrome_switches.h"
-#include "chrome/test/base/interactive_test_utils.h"
 #include "components/user_manager/user_names.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/test/browser_test.h"
@@ -210,7 +208,7 @@ class SpokenFeedbackAppListBaseTest : public LoggedInSpokenFeedbackTest {
 
     if (variant_ == kTestAsGuestUser) {
       command_line->AppendSwitch(switches::kGuestSession);
-      command_line->AppendSwitch(::switches::kIncognito);
+      command_line->AppendSwitch(ash::chrome_switches::kIncognito);
       command_line->AppendSwitchASCII(switches::kLoginProfile, "user");
       command_line->AppendSwitchASCII(
           switches::kLoginUser, user_manager::GuestAccountId().GetUserEmail());
@@ -375,8 +373,9 @@ class SpokenFeedbackAppListSearchTest : public SpokenFeedbackAppListBaseTest {
     // set of results shown in the search result UI.
     std::unique_ptr<app_list::SearchController> search_controller =
         std::make_unique<app_list::SearchController>(
+            g_browser_process->local_state(),
             app_list_client->GetModelUpdaterForTest(), app_list_client, nullptr,
-            browser()->profile());
+            browser()->GetProfile());
     search_controller->Initialize();
     // Disable ranking, which may override the explicitly set relevance scores
     // and best match status of results.
@@ -402,7 +401,7 @@ class SpokenFeedbackAppListSearchTest : public SpokenFeedbackAppListBaseTest {
   void ShowAppList() {
     if (tablet_mode_) {
       // Minimize the test window to transition to tablet mode home screen.
-      sm()->Call([this]() { browser()->window()->Minimize(); });
+      sm()->Call([this]() { browser()->GetWindow()->Minimize(); });
     } else {
       // Focus the home button and press it to open the bubble launcher.
       sm()->Call([this]() {
@@ -626,7 +625,7 @@ IN_PROC_BROWSER_TEST_P(
 
   sm()->Call([]() { ShellTestApi().SetTabletModeEnabledForTest(true); });
 
-  sm()->Call([this]() { browser()->window()->Minimize(); });
+  sm()->Call([this]() { browser()->GetWindow()->Minimize(); });
   // Set screen rotation to 90 degrees. No ChromeVox event should be created.
   sm()->Call([&, display_manager, display_id]() {
     display_manager->SetDisplayRotation(display_id, display::Display::ROTATE_90,
@@ -698,7 +697,7 @@ IN_PROC_BROWSER_TEST_P(SpokenFeedbackAppListTest, ClamshellLauncher) {
 // reordering uses alerts, this works for spoken feedback but does not work as
 // well for braille users. The preferred way to handle this is to actually
 // change focus as the user navigates, and to have each object's
-// accessible name describe its position. (See crbug.com/1098495)
+// accessible name describe its position. (See crbug.com/40701964)
 IN_PROC_BROWSER_TEST_P(SpokenFeedbackAppListTest, AppListReordering) {
   PopulateApps(22);
   chromevox_test_utils()->EnableChromeVox();

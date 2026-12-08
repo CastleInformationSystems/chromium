@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -30,35 +31,41 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
-#include "chrome/browser/ui/hats/hats_service.h"
-#include "chrome/browser/ui/hats/hats_service_factory.h"
-#include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
+#include "chrome/browser/contextual_search/contextual_search_service_factory.h"
+#include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_context_service_factory.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_service_factory.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
 #include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
-#include "chrome/browser/ui/views/omnibox/omnibox_popup_closer.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/grit/theme_resources.h"
 #include "components/bookmarks/browser/bookmark_model.h"
-#include "components/dom_distiller/core/url_constants.h"
-#include "components/dom_distiller/core/url_utils.h"
+#include "components/contextual_search/contextual_search_metrics_recorder.h"
+#include "components/contextual_search/contextual_search_service.h"
+#include "components/contextual_tasks/public/contextual_tasks_service.h"
+#include "components/contextual_tasks/public/features.h"
+#include "components/contextual_tasks/public/prefs.h"
 #include "components/grit/components_scaled_resources.h"
-#include "components/history_embeddings/core/history_embeddings_features.h"
 #include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "components/navigation_metrics/navigation_metrics.h"
 #include "components/omnibox/browser/actions/omnibox_action.h"
+#include "components/omnibox/browser/actions/omnibox_action_client_delegator.h"
 #include "components/omnibox/browser/actions/omnibox_pedal.h"
 #include "components/omnibox/browser/actions/omnibox_pedal_concepts.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
+#include "components/omnibox/browser/autocomplete_enums.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/autocomplete_provider.h"
 #include "components/omnibox/browser/autocomplete_provider_client.h"
 #include "components/omnibox/browser/contextual_search_provider.h"
-#include "components/omnibox/browser/history_fuzzy_provider.h"
+#include "components/omnibox/browser/geolocation_header_service.h"
 #include "components/omnibox/browser/history_url_provider.h"
 #include "components/omnibox/browser/keyword_provider.h"
 #include "components/omnibox/browser/omnibox.mojom-shared.h"
@@ -67,6 +74,7 @@
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/browser/omnibox_log.h"
 #include "components/omnibox/browser/omnibox_logging_utils.h"
+#include "components/omnibox/browser/omnibox_metrics_constants.h"
 #include "components/omnibox/browser/omnibox_metrics_provider.h"
 #include "components/omnibox/browser/omnibox_navigation_observer.h"
 #include "components/omnibox/browser/omnibox_popup_selection.h"
@@ -75,12 +83,13 @@
 #include "components/omnibox/browser/omnibox_triggered_feature_service.h"
 #include "components/omnibox/browser/page_classification_functions.h"
 #include "components/omnibox/browser/search_provider.h"
-#include "components/omnibox/browser/suggestion_answer.h"
+#include "components/omnibox/browser/searchbox_utils.h"
 #include "components/omnibox/browser/vector_icons.h"  // nogncheck
-#include "components/omnibox/browser/verbatim_match.h"
+#include "components/omnibox/common/composebox_features.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/omnibox/common/omnibox_focus_state.h"
+#include "components/search_engines/ai_mode_button_service.h"
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
@@ -88,6 +97,12 @@
 #include "components/search_engines/template_url_starter_pack_data.h"
 #include "components/search_engines/util.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/vector_icons/vector_icons.h"
+#include "components/web_distiller/core/url_constants.h"
+#include "components/web_distiller/core/url_utils.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_features.h"
 #include "net/cookies/cookie_util.h"
 #include "third_party/icu/source/common/unicode/ubidi.h"
@@ -97,7 +112,10 @@
 #include "third_party/omnibox_proto/model_mode.pb.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/color_palette.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
@@ -106,6 +124,23 @@
 #include "url/third_party/mozilla/url_parse.h"
 #include "url/url_canon.h"
 #include "url/url_util.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h"  // nogncheck
+#include "chrome/browser/ui/contextual_search/searchbox_context_data.h"
+#include "chrome/browser/ui/hats/hats_service.h"
+#include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_popup_closer.h"
+#include "components/omnibox/browser/searchbox.mojom.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/session_id.h"
+#include "components/tabs/public/tab_interface.h"
+#endif
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 #include "components/vector_icons/vector_icons.h"  // nogncheck
@@ -118,12 +153,6 @@ using omnibox::mojom::NavigationPredictor;
 // Helpers --------------------------------------------------------------------
 
 namespace {
-
-const char kOmniboxAimEntrypointShown[] = "Omnibox.AimEntrypoint.Shown";
-const char kOmniboxAimEntrypointActivatedUserTextPresent[] =
-    "Omnibox.AimEntrypoint.Activated.UserTextPresent";
-const char kOmniboxAimEntrypointActivatedViaKeyboard[] =
-    "Omnibox.AimEntrypoint.Activated.ViaKeyboard";
 
 // The possible histogram values emitted when escape is pressed.
 // These values are persisted to logs. Entries should not be renumbered and
@@ -141,70 +170,70 @@ enum class OmniboxEscapeAction {
   kMaxValue = kBlur,
 };
 
-const char kOmniboxFocusResultedInNavigation[] =
-    "Omnibox.FocusResultedInNavigation";
-
-// Histogram name which counts the number of times the user enters
-// keyword hint mode and via what method.  The possible values are listed
-// in the metrics OmniboxEnteredKeywordMode2 enum which is defined in metrics
-// enum XML file.
-const char kEnteredKeywordModeHistogram[] = "Omnibox.EnteredKeywordMode2";
-
-// Like `kEnteredKeywordModeHistogram` but only logged when user has additional
-// text input at the time keyword mode was entered.
-const char kEnteredKeywordModeWithInputHistogram[] =
-    "Omnibox.EnteredKeywordModeWithInput";
-
-// Histogram name which counts the number of times the user completes a search
-// in keyword mode, enumerated by how they enter keyword mode.
-const char kAcceptedKeywordSuggestionHistogram[] =
-    "Omnibox.AcceptedKeywordSuggestion";
-
-// Histogram name which counts the number of times the user enters the keyword
-// mode, enumerated by the type of search engine.
-const char kKeywordModeUsageByEngineTypeEnteredHistogramName[] =
-    "Omnibox.KeywordModeUsageByEngineType.Entered";
-
-// Histogram name which counts the number of times the user completes a search
-// in keyword mode, enumerated by the type of search engine.
-const char kKeywordModeUsageByEngineTypeAcceptedHistogramName[] =
-    "Omnibox.KeywordModeUsageByEngineType.Accepted";
+void RecordAimEntrypointMetric(const std::string& name,
+                               bool value,
+                               const std::string& page_context,
+                               const std::string& third_party) {
+  base::UmaHistogramBoolean(name, value);
+  base::UmaHistogramBoolean(
+      base::StrCat({name, ".ByPageContext.", page_context}), value);
+  if (!third_party.empty()) {
+    base::UmaHistogramBoolean(base::StrCat({name, third_party}), value);
+    base::UmaHistogramBoolean(
+        base::StrCat({name, ".ByPageContext.", page_context, third_party}),
+        value);
+  }
+}
 
 void EmitEnteredKeywordModeHistogram(
     OmniboxEventProto::KeywordModeEntryMethod entry_method,
     const TemplateURL* turl,
     bool entered_with_input) {
   UMA_HISTOGRAM_ENUMERATION(
-      kEnteredKeywordModeHistogram, static_cast<int>(entry_method),
+      omnibox::kEnteredKeywordModeHistogram, static_cast<int>(entry_method),
       static_cast<int>(OmniboxEventProto::KeywordModeEntryMethod_MAX + 1));
   if (entered_with_input) {
     UMA_HISTOGRAM_ENUMERATION(
-        kEnteredKeywordModeWithInputHistogram, static_cast<int>(entry_method),
+        omnibox::kEnteredKeywordModeWithInputHistogram,
+        static_cast<int>(entry_method),
         static_cast<int>(OmniboxEventProto::KeywordModeEntryMethod_MAX + 1));
   }
 
   if (turl != nullptr) {
     base::UmaHistogramEnumeration(
-        kKeywordModeUsageByEngineTypeEnteredHistogramName,
+        omnibox::kKeywordModeUsageByEngineTypeEnteredHistogramName,
         turl->GetBuiltinEngineType(),
         BuiltinEngineType::KEYWORD_MODE_ENGINE_TYPE_MAX);
   }
 }
 
-void EmitAcceptedKeywordSuggestionHistogram(
-    OmniboxEventProto::KeywordModeEntryMethod entry_method,
-    const TemplateURL* turl) {
-  UMA_HISTOGRAM_ENUMERATION(
-      kAcceptedKeywordSuggestionHistogram, static_cast<int>(entry_method),
-      static_cast<int>(OmniboxEventProto::KeywordModeEntryMethod_MAX + 1));
-
-  if (turl != nullptr) {
-    base::UmaHistogramEnumeration(
-        kKeywordModeUsageByEngineTypeAcceptedHistogramName,
-        turl->GetBuiltinEngineType(),
-        BuiltinEngineType::KEYWORD_MODE_ENGINE_TYPE_MAX);
-  }
+const AiModeButtonUiConfig* GetAiModeButtonUiConfig(
+    OmniboxController* controller) {
+  // `GetAiModeButtonUiConfig()` is only called when AI mode button is visible.
+  CHECK(controller);
+  auto* service = controller->client()->GetAiModeButtonService();
+  CHECK(service);
+  auto* config = service->GetCurrentConfig();
+  CHECK(config);
+  return config;
 }
+
+class OmniboxEditModelActionClient : public OmniboxActionClientDelegator {
+ public:
+  OmniboxEditModelActionClient(
+      AutocompleteProviderClient& autocomplete_provider_client,
+      OmniboxEditModel& edit_model)
+      : OmniboxActionClientDelegator(autocomplete_provider_client),
+        edit_model_(&edit_model) {}
+  ~OmniboxEditModelActionClient() override = default;
+
+  void OpenComposeboxForAskG() override {
+    edit_model_->OpenComposeboxForAskG();
+  }
+
+ private:
+  const raw_ptr<OmniboxEditModel> edit_model_;
+};
 
 }  // namespace
 
@@ -215,7 +244,7 @@ OmniboxEditModel::State::State(
     const std::u16string& user_text,
     const std::u16string& keyword,
     const std::u16string& keyword_placeholder,
-    bool is_keyword_hint,
+    KeywordState keyword_state,
     OmniboxEventProto::KeywordModeEntryMethod keyword_mode_entry_method,
     OmniboxFocusState focus_state,
     const AutocompleteInput& autocomplete_input)
@@ -223,7 +252,7 @@ OmniboxEditModel::State::State(
       user_text(user_text),
       keyword(keyword),
       keyword_placeholder(keyword_placeholder),
-      is_keyword_hint(is_keyword_hint),
+      keyword_state(keyword_state),
       keyword_mode_entry_method(keyword_mode_entry_method),
       focus_state(focus_state),
       autocomplete_input(autocomplete_input) {}
@@ -239,6 +268,12 @@ OmniboxEditModel::OmniboxEditModel(OmniboxController* controller)
 
 OmniboxEditModel::~OmniboxEditModel() = default;
 
+void OmniboxEditModel::SetQueryContextualizerForTesting(
+    std::unique_ptr<contextual_tasks::QueryContextualizer> contextualizer) {
+  query_contextualizer_ = std::move(contextualizer);
+  query_contextualizer_initialized_ = true;
+}
+
 void OmniboxEditModel::set_popup_view(OmniboxPopupView* popup_view) {
   popup_view_ = popup_view;
 
@@ -246,8 +281,9 @@ void OmniboxEditModel::set_popup_view(OmniboxPopupView* popup_view) {
   rich_suggestion_bitmaps_.clear();
   icon_bitmaps_.clear();
   old_focused_url_ = GURL();
-  popup_selection_ = OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch,
-                                           OmniboxPopupSelection::NORMAL);
+  popup_selection_ =
+      OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch,
+                            OmniboxPopupSelection::LineState::kNormal);
 }
 
 void OmniboxEditModel::AddObserver(Observer* observer) {
@@ -288,11 +324,15 @@ OmniboxEditModel::State OmniboxEditModel::GetStateForTabSwitch() const {
     user_text = user_text_;
   }
   return State(user_input_in_progress_, user_text, keyword_,
-               keyword_placeholder_, is_keyword_hint_,
-               keyword_mode_entry_method_, focus_state_, input_);
+               keyword_placeholder_, keyword_state_, keyword_mode_entry_method_,
+               focus_state_, input_);
 }
 
 void OmniboxEditModel::RestoreState(const State* state) {
+  TRACE_EVENT2("omnibox", "OmniboxEditModel::RestoreState",
+               "user_input_in_progress",
+               state ? state->user_input_in_progress : false, "is_focused",
+               state ? (state->focus_state != OMNIBOX_FOCUS_NONE) : false);
   // We need to update the permanent display texts correctly and revert the
   // view regardless of whether there is saved state.
   ResetDisplayTexts();
@@ -328,10 +368,9 @@ void OmniboxEditModel::RestoreState(const State* state) {
     if ((!state->user_text.empty() || !state->keyword.empty()) && view_) {
       view_->SetUserText(state->user_text, false);
     }
-    SetKeyword(state->keyword);
-    SetKeywordPlaceholder(state->keyword_placeholder);
-    SetIsKeywordHint(state->is_keyword_hint);
-    keyword_mode_entry_method_ = state->keyword_mode_entry_method;
+    SetKeywordInfo(state->keyword_state, state->keyword,
+                   state->keyword_placeholder,
+                   state->keyword_mode_entry_method);
     if (view_) {
       view_->OnKeywordPlaceholderTextChange();
     }
@@ -363,10 +402,22 @@ AutocompleteMatch OmniboxEditModel::CurrentMatchAndAlternateNavUrl(
   return match;
 }
 
+bool OmniboxEditModel::HasDraft() const {
+  return is_keyword_selected() ||
+         (user_input_in_progress_ && !user_text_.empty());
+}
+
 bool OmniboxEditModel::ResetDisplayTexts() {
   const std::u16string old_display_text = GetPermanentDisplayText();
   url_for_editing_ = controller_->client()->GetFormattedFullURL();
   display_text_ = controller_->client()->GetURLForDisplay();
+
+  // Under V2, if there is an active user draft (user_input_in_progress_), we
+  // treat the user as active/interacting to prevent background page loads or
+  // async tab updates from wiping out the restored draft.
+  const bool user_interacting =
+      has_focus() ||
+      (view_ && view_->IsFullWebUIOmnibox() && user_input_in_progress_);
 
   // When there's new permanent text, and the user isn't interacting with the
   // omnibox, we want to revert the edit to show the new text.  We could simply
@@ -379,8 +430,8 @@ bool OmniboxEditModel::ResetDisplayTexts() {
   // URL" (which sounds as if it might be persistent) from seeing just that URL
   // forever afterwards.
   return (GetPermanentDisplayText() != old_display_text) &&
-         (!has_focus() ||
-          (!user_input_in_progress_ && !controller_->IsPopupOpen()));
+         (!user_interacting || (!user_input_in_progress_ &&
+                                !controller_->IsPopupShowingSuggestions()));
 }
 
 std::u16string OmniboxEditModel::GetPermanentDisplayText() const {
@@ -389,10 +440,7 @@ std::u16string OmniboxEditModel::GetPermanentDisplayText() const {
 
 void OmniboxEditModel::SetUserText(const std::u16string& text) {
   SetInputInProgress(true);
-  SetKeyword(std::u16string());
-  keyword_placeholder_.clear();
-  SetIsKeywordHint(false);
-  keyword_mode_entry_method_ = OmniboxEventProto::INVALID;
+  SetKeywordInfo(KeywordState::kNone, u"", u"", OmniboxEventProto::INVALID);
   if (view_) {
     view_->OnKeywordPlaceholderTextChange();
   }
@@ -403,8 +451,9 @@ void OmniboxEditModel::SetUserText(const std::u16string& text) {
 }
 
 bool OmniboxEditModel::Unelide() {
-  // Unelision should not occur if the user has already inputted text.
-  if (user_input_in_progress()) {
+  // Unelision should not occur if the user has already inputted text or moved
+  // to another match. Doing so would incorrectly reset the omnibox text.
+  if (user_input_in_progress() || has_temporary_text_) {
     return false;
   }
 
@@ -468,7 +517,11 @@ void OmniboxEditModel::AdjustTextForCopy(int sel_min,
       controller_->IsPopupOpen()
           ? std::optional<AutocompleteMatch>(CurrentMatch())
           : std::nullopt,
-      controller_->client(), url_from_text, write_url);
+      controller_->client()->GetNavigationEntryURL(),
+      controller_->client()->GetAutocompleteClassifier(),
+      controller_->client()->GetPageClassification(/*is_prefetch=*/false),
+      controller_->client()->GetContextualTasksInnerFrameURL(), url_from_text,
+      write_url);
 }
 
 bool OmniboxEditModel::ShouldShowCurrentPageIcon() const {
@@ -501,19 +554,48 @@ ui::ImageModel OmniboxEditModel::GetSuperGIcon(int image_size,
     return ui::ImageModel::FromVectorIcon(
         vector_icons::kGoogleGLogoMonochromeIcon, ui::kColorRefPrimary100,
         image_size);
-  } else {
-    // The icon color does not matter in this case since this icon has colors
-    // hardcoded into it.
-    return ui::ImageModel::FromVectorIcon(vector_icons::kGoogleSuperGIcon,
-                                          gfx::kPlaceholderColor, image_size);
   }
+
+  std::optional<int> resource_id;
+  // Note: The gradient "Super G" logo requires gradients and clip paths,
+  // which are not supported by Chromium vector icons (see
+  // `ui/gfx/vector_icon_types.h`). Therefore, we must use multi-size PNGs.
+  // LINT.IfChange(SuperGIconSize)
+  switch (image_size) {
+    case 16:
+      resource_id = IDR_GOOGLE_G_GRADIENT_16_ALT;
+      break;
+    case 20:
+      resource_id = IDR_GOOGLE_G_GRADIENT_20;
+      break;
+  }
+  // LINT.ThenChange(//chrome/browser/ui/layout_constants.cc:LocationBarIconSize)
+
+  if (resource_id) {
+    const gfx::ImageSkia* image =
+        ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(*resource_id);
+    if (image->width() == image_size) {
+      return ui::ImageModel::FromImageSkia(*image);
+    }
+  }
+
+  // Fallback if somehow a new size bypasses the lint or if the loaded resource
+  // size was incorrect.
+  DCHECK(false) << "Unexpected icon size: " << image_size
+                << ". Please add a matching IDR_GOOGLE_G_GRADIENT resource.";
+  return ui::ImageModel::FromImage(controller_->client()->GetSizedIcon(
+      ui::ResourceBundle::GetSharedInstance()
+          .GetImageNamed(IDR_GOOGLE_G_GRADIENT_16_ALT)
+          .ToSkBitmap()));
 #else
   return ui::ImageModel();
 #endif
 }
 
 ui::ImageModel OmniboxEditModel::GetAddContextIcon(int image_size) const {
-  return ui::ImageModel::FromVectorIcon(kAddChromeRefreshIcon,
+  return ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                            ? vector_icons::kAdd2Icon
+                                            : kAddChromeRefreshOldIcon,
                                         ui::kColorSysPrimary, image_size);
 }
 
@@ -545,8 +627,7 @@ gfx::Image OmniboxEditModel::GetAgentspaceIcon(bool dark_mode) const {
 #endif
 }
 
-void OmniboxEditModel::UpdateInput(bool has_selected_text,
-                                   bool prevent_inline_autocomplete) {
+void OmniboxEditModel::UpdateInput(bool prevent_inline_autocomplete) {
   bool changed_to_user_input_in_progress = SetInputInProgressNoNotify(true);
   if (!has_focus()) {
     if (changed_to_user_input_in_progress) {
@@ -571,7 +652,7 @@ void OmniboxEditModel::UpdateInput(bool has_selected_text,
     StartZeroSuggestRequest(/*user_clobbered_permanent_text=*/true);
   } else {
     // Otherwise run the normal prefix (as-you-type) autocomplete.
-    StartAutocomplete(has_selected_text, prevent_inline_autocomplete);
+    StartAutocomplete(prevent_inline_autocomplete);
   }
 
   if (changed_to_user_input_in_progress) {
@@ -591,10 +672,7 @@ void OmniboxEditModel::Revert() {
   input_.Clear();
   paste_state_ = PasteState::kNone;
   InternalSetUserText(std::u16string());
-  SetKeyword(std::u16string());
-  keyword_placeholder_.clear();
-  SetIsKeywordHint(false);
-  keyword_mode_entry_method_ = OmniboxEventProto::INVALID;
+  SetKeywordInfo(KeywordState::kNone, u"", u"", OmniboxEventProto::INVALID);
   if (view_) {
     view_->OnKeywordPlaceholderTextChange();
   }
@@ -616,14 +694,36 @@ void OmniboxEditModel::Revert() {
   controller_->client()->OnRevert();
 }
 
-void OmniboxEditModel::StartAutocomplete(bool has_selected_text,
-                                         bool prevent_inline_autocomplete) {
+void OmniboxEditModel::RevertUneditedText() {
+  // Keyword mode is an uncommitted draft even when the user text is empty,
+  // e.g. on the NTP after entering keyword mode via the keyword chip, so
+  // reverting unedited text should never exit keyword mode (see
+  // `OmniboxViewViews::OnBlur()`).
+  if (is_keyword_selected()) {
+    return;
+  }
+
+  // If the view is showing text that's not user-text, revert the text to the
+  // permanent display text. This usually occurs if Steady State Elisions is on
+  // and the user has unelided, but not edited the URL.
+  // Also revert if the text has been edited but currently exactly matches
+  // the permanent text. An example of this scenario is someone typing on the
+  // new tab page and then deleting everything using backspace/delete.
+  if ((!user_input_in_progress() &&
+       (user_text() != GetPermanentDisplayText() || has_temporary_text())) ||
+      (user_input_in_progress() &&
+       (user_text() == GetPermanentDisplayText() ||
+        user_text() == controller_->client()->GetFormattedFullURL()))) {
+    Revert();
+  }
+}
+
+void OmniboxEditModel::StartAutocomplete(bool prevent_inline_autocomplete) {
   const std::u16string input_text = MaybePrependKeyword(user_text_);
 
-  // This method currently only works when there's a view, but ideally the
-  // model should be primary for determining such state.
-  CHECK(view_);
-  size_t cursor_position = view_->GetSelectionBounds().end();
+  size_t cursor_position =
+      view_ ? std::min(view_->GetSelectionBounds().end(), user_text_.length())
+            : user_text_.length();
 
   // For keyword searches, the text that AutocompleteInput expects is
   // of the form "<keyword> <query>", where our query is |user_text_|.
@@ -651,14 +751,12 @@ void OmniboxEditModel::StartAutocomplete(bool has_selected_text,
       controller_->client()->IsUsingFakeHttpsForHttpsUpgradeTesting());
   input_.set_current_url(controller_->client()->GetURL());
   input_.set_current_title(controller_->client()->GetTitle());
-  input_.set_prevent_inline_autocomplete(
-      prevent_inline_autocomplete || just_deleted_text_ ||
-      (has_selected_text && inline_autocompletion_.empty()) ||
-      paste_state_ != PasteState::kNone);
-  input_.set_prefer_keyword(is_keyword_selected());
+  input_.set_prevent_inline_autocomplete(prevent_inline_autocomplete ||
+                                         just_deleted_text_ ||
+                                         paste_state_ != PasteState::kNone);
+  input_.set_in_keyword_mode(is_keyword_selected());
   input_.set_allow_exact_keyword_match(is_keyword_selected() ||
                                        allow_exact_keyword_match_);
-  input_.set_keyword_mode_entry_method(keyword_mode_entry_method_);
   if (std::optional<lens::proto::LensOverlaySuggestInputs> suggest_inputs =
           controller_->client()->GetLensOverlaySuggestInputs()) {
     input_.set_lens_overlay_suggest_inputs(*suggest_inputs);
@@ -668,44 +766,18 @@ void OmniboxEditModel::StartAutocomplete(bool has_selected_text,
 }
 
 bool OmniboxEditModel::CanPasteAndGo(const std::u16string& text) const {
-  if (!controller_->client()->IsPasteAndGoEnabled()) {
-    return false;
-  }
-
-  AutocompleteMatch match;
-  ClassifyString(text, &match, nullptr);
-  return match.destination_url.is_valid();
+  return searchbox::CanPasteAndGo(controller_->client(), text);
 }
 
 void OmniboxEditModel::PasteAndGo(const std::u16string& text,
                                   base::TimeTicks match_selection_timestamp) {
-  DCHECK(CanPasteAndGo(text));
-
   if (view_) {
     view_->RevertAll();
   }
-  AutocompleteMatch match;
-  GURL alternate_nav_url;
-  ClassifyString(text, &match, &alternate_nav_url);
 
-  GURL upgraded_url;
-  if (match.type == AutocompleteMatchType::URL_WHAT_YOU_TYPED &&
-      controller_->client()->ShouldDefaultTypedNavigationsToHttps() &&
-      AutocompleteInput::ShouldUpgradeToHttps(
-          text, match.destination_url,
-          controller_->client()->GetHttpsPortForTesting(),
-          controller_->client()->IsUsingFakeHttpsForHttpsUpgradeTesting(),
-          &upgraded_url)) {
-    input_.set_added_default_scheme_to_typed_url(true);
-    DCHECK(upgraded_url.is_valid());
-    match.destination_url = upgraded_url;
-  } else {
-    input_.set_added_default_scheme_to_typed_url(false);
-  }
-
-  OpenMatch(OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch), match,
-            WindowOpenDisposition::CURRENT_TAB, alternate_nav_url, text,
-            match_selection_timestamp);
+  metrics_tracker_.set_match_selection_timestamp(match_selection_timestamp);
+  searchbox::PasteAndGo(autocomplete_controller(), controller_->client(), text,
+                        metrics_tracker_);
 }
 
 void OmniboxEditModel::EnterKeywordMode(
@@ -715,16 +787,8 @@ void OmniboxEditModel::EnterKeywordMode(
   DCHECK(template_url);
   controller_->StopAutocomplete(/*clear_result=*/false);
 
-  if (keyword_ != template_url->keyword()) {
-    // Note, this is not the only place that keyword mode can be entered, but
-    // it would be better to make it so than to add extra notification calls
-    // elsewhere. At present, the method is only meaningfully used for exit.
-    controller_->client()->OnKeywordModeChanged(true, template_url->keyword());
-  }
-  SetKeyword(template_url->keyword());
-  SetKeywordPlaceholder(placeholder_text);
-  SetIsKeywordHint(false);
-  keyword_mode_entry_method_ = entry_method;
+  SetKeywordInfo(KeywordState::kKeyword, template_url->keyword(),
+                 placeholder_text, entry_method);
   if (view_) {
     view_->OnKeywordPlaceholderTextChange();
   }
@@ -761,151 +825,256 @@ void OmniboxEditModel::EnterKeywordModeForDefaultSearchProvider(
                    u"");
 }
 
-void OmniboxEditModel::OpenAiMode(bool via_keyboard, bool via_context_menu) {
-  // --- JATTER(omnibox-ask): the AI Mode button asks Jatter. Adding page
-  // context, the other caller, stays AI Mode's. ---
-  if (!via_context_menu && OpenJatterForAiModeButton()) {
+void OmniboxEditModel::OpenComposeboxForAskG() {
+  enter_aim_mode_ = false;
+  PopulateActiveTabContext();
+  controller_->popup_state_manager()->SetPopupState(OmniboxPopupState::kAim);
+}
+
+void OmniboxEditModel::PopulateActiveTabContext() {
+#if !BUILDFLAG(IS_ANDROID)
+  // Ensure we are in a Chrome browser window context.
+  auto* client = controller_->client();
+  if (!client->IsChromeOmniboxClient()) {
+    return;
+  }
+
+  BrowserWindowInterface* browser =
+      static_cast<ChromeOmniboxClient*>(client)->browser();
+  SearchboxContextData* searchbox_context_data =
+      browser ? SearchboxContextData::From(browser) : nullptr;
+  TabStripModel* tab_strip = browser ? browser->GetTabStripModel() : nullptr;
+  tabs::TabInterface* tab = tab_strip ? tab_strip->GetActiveTab() : nullptr;
+  content::WebContents* web_contents = tab ? tab->GetContents() : nullptr;
+
+  // Abort if any required component for the active tab context is missing.
+  if (!searchbox_context_data || !tab || !web_contents) {
+    return;
+  }
+
+  // We must use the TabHandle's raw value here, NOT the SessionID.
+  // The WebUI's Mojo interfaces (e.g., TabInfo) represent tab IDs using the
+  // TabHandle values mapped by SessionMappedTabHandleFactory. Passing a
+  // raw SessionID here will cause handle resolution to fail browser-side
+  // when the WebUI requests tab upload.
+  int32_t tab_handle_val = tab->GetHandle().raw_value();
+
+  auto context = std::make_unique<SearchboxContextData::Context>();
+  context->invocation_source =
+      lens::LensOverlayInvocationSource::kOmniboxPageAction;
+  auto tab_attachment = searchbox::mojom::TabAttachment::New();
+  tab_attachment->tab_id = tab_handle_val;
+  tab_attachment->title = base::UTF16ToUTF8(web_contents->GetTitle());
+  tab_attachment->url = web_contents->GetLastCommittedURL();
+  tab_attachment->source = searchbox::mojom::TabAttachmentSource::kAutoAdded;
+  context->file_infos.push_back(
+      searchbox::mojom::SearchContextAttachment::NewTabAttachment(
+          std::move(tab_attachment)));
+  searchbox_context_data->SetPendingContext(std::move(context));
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
+void OmniboxEditModel::OpenAiMode(AimActivation activation) {
+  // --- JATTER(omnibox-ask): the AI Mode button asks Jatter. The "+" menu and
+  // adding page context (kContextMenu) stay AI Mode's. ---
+  if (activation != AimActivation::kContextMenu &&
+      OpenJatterForAiModeButton()) {
     return;
   }
   // --- JATTER END ---
+  AutocompleteMatch current_match =
+      CurrentMatchAndAlternateNavUrl(/*alternate_nav_url=*/nullptr);
   std::u16string query_text =
-      AutocompleteMatch::IsSearchType(current_match_.type)
-          ? current_match_.contents
+      AutocompleteMatch::IsSearchType(current_match.type)
+          ? current_match.contents
           : u"";
-  RecordAiModeMetrics(query_text, /*activated=*/true, via_keyboard);
 
-  using OEP = metrics::OmniboxEventProto;
-  OEP::PageClassification classification = GetPageClassification();
-  const char* surface = "WebOmnibox";
-  if (omnibox::IsNtpOmnibox(classification)) {
-    surface = "NtpOmnibox";
-  } else if (omnibox::IsSearchResultsPage(classification)) {
-    surface = "SrpOmnibox";
-  }
-  std::string action =
-      base::StrCat({"ContextualSearch.AiModeButtonClick.", surface});
-  base::RecordAction(base::UserMetricsAction(action.c_str()));
-  base::UmaHistogramBoolean(action, true);
+  RecordAiModeMetrics(query_text, activation);
 
-  bool force_navigation_to_aim =
-      !via_context_menu &&
-      base::FeatureList::IsEnabled(omnibox::kAiModeEntryPointAlwaysNavigates);
-  if (!force_navigation_to_aim && controller_->client()->IsAimPopupEnabled()) {
-    // In general, adding a context will always open the AIM popup, while the
-    // AIM button will prefer to navigate to the AI page with a query
-    // prepopulated.
-    bool open_aim_popup = via_context_menu;
-    // When the default suggestion is selected and the text is unmodified or
-    // clobbered, then there is no text to prepopulate, so resort to opening the
-    // AIM popup. `kNoMatch` is used on NTP focus and some other edge cases.
-    open_aim_popup |=
-        (popup_selection_.line == 0 ||
-         popup_selection_.line == OmniboxPopupSelection::kNoMatch) &&
-        (!user_input_in_progress_ || user_text_.empty());
-    // If a URL match has been selected, there are privacy concerns
-    // with prepopulating the URL when navigating to the AI page, so instead
-    // open the AIM popup. This also applies to when the default suggestion is
-    // still selected with a user edit that defaults a URL.
-    open_aim_popup |= !AutocompleteMatch::IsSearchType(current_match_.type);
-    // In summary:
-    // - Default suggestion selected:
-    //   - The text is unmodified -> AIM popup
-    //   - The text is clobbered -> AIM popup
-    //   - The text is modified, not empty, and defaults a URL -> AIM popup
-    //   - The text is modified, not empty, and defaults a search -> AI page
-    // - A non default suggestion is selected, regardless of user input state:
-    //   - if a URL suggestion is selected -> AIM popup
-    //   - if a search suggestion is selected -> AI page
-    if (open_aim_popup) {
-      controller_->popup_state_manager()->SetPopupState(
-          OmniboxPopupState::kAim);
-      return;
-    }
+  if (GetAiModeButtonUiConfig(controller_)->id !=
+      SearchEngineType::SEARCH_ENGINE_GOOGLE) {
+    NavigateToThirdPartyAiMode(query_text);
+    return;
   }
 
-  // Queries from the AI mode button will never have context.
-  base::RecordAction(base::UserMetricsAction(
-      "ContextualSearch.UserAction.SubmitQuery.WithoutContext.Omnibox"));
-  base::UmaHistogramBoolean(
-      "ContextualSearch.UserAction.SubmitQuery.WithoutContext.Omnibox", true);
+  if (ShouldOpenAimPopup(activation, current_match.type)) {
+    // The AI Mode button opens the compose box in AI Mode; the "+" menu
+    // doesn't.
+    enter_aim_mode_ = activation != AimActivation::kContextMenu &&
+                      omnibox::IsDynamicAimFulfillmentEnabledForOmnibox();
+    controller_->popup_state_manager()->SetPopupState(OmniboxPopupState::kAim);
+    return;
+  }
 
-  GURL ai_mode_url =
-      GetUrlForAim(controller_->client()->GetTemplateURLService(),
-                   omnibox::DESKTOP_CHROME_OMNIBOX_KEYWORD_ENTRY_POINT,
-                   /*query_start_time=*/base::Time::Now(), query_text,
-                   lens::LensOverlayInvocationSource::kOmniboxContextualQuery,
-                   /*additional_params=*/{});
-  controller_->client()->OpenUrl(ai_mode_url);
+  // Queries from the AI mode button will never have tab context.
+  if (!query_text.empty()) {
+    base::RecordAction(base::UserMetricsAction(
+        "ContextualSearch.UserAction.SubmitQueryV2.WithoutContext.Omnibox"));
+    base::UmaHistogramEnumeration(
+        "ContextualSearch.UserAction.SubmitQueryV2.Omnibox",
+        contextual_search::ContextualSearchContextState::kWithoutContext);
+  }
+
+  InitializeQueryContextualizerIfNeeded();
+
+  if (query_contextualizer_) {
+    NavigateToAiModeWithContextualizer(query_text);
+  } else {
+    // Fallback if contextualizer is not available (e.g. service is null).
+    NavigateToAiModeWithoutContextualizer(query_text);
+  }
 }
 
 void OmniboxEditModel::OpenLensSearch() {
+  if (omnibox::kAskGLensChipRoute.Get()) {
+    if (auto* client =
+            autocomplete_controller()->autocomplete_provider_client()) {
+      client->OpenLensOverlay(
+          /*show=*/true,
+          lens::LensOverlayInvocationSource::kOmniboxPopupButton);
+    }
+    if (view_) {
+      base::AutoReset<bool> tmp(&in_revert_, true);
+      view_->RevertAll();
+    }
+    return;
+  }
   if (auto* provider =
           autocomplete_controller()->contextual_search_provider()) {
     OpenMatch(
         OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch),
         provider->CreateLensEntrypointMatch(autocomplete_controller()->input()),
-        WindowOpenDisposition::CURRENT_TAB, GURL(), std::u16string(),
+        ui::mojom::WindowOpenDisposition::kCurrentTab, GURL(), std::u16string(),
         base::TimeTicks::Now());
   }
 }
 
 void OmniboxEditModel::OpenSelection(OmniboxPopupSelection selection,
-                                     base::TimeTicks timestamp,
-                                     WindowOpenDisposition disposition,
                                      bool via_keyboard) {
+  OpenSelection(selection, base::TimeTicks(),
+                ui::mojom::WindowOpenDisposition::kCurrentTab, via_keyboard);
+}
+
+void OmniboxEditModel::OpenSelection(
+    OmniboxPopupSelection selection,
+    base::TimeTicks timestamp,
+    ui::mojom::WindowOpenDisposition disposition,
+    bool via_keyboard,
+    const searchbox::AutocompleteSnapshot* snapshot) {
+  controller_->StopAutocomplete(/*clear_result=*/false);
+
   base::UmaHistogramMicrosecondsTimes("Omnibox.InputToOpenSelection",
                                       base::TimeTicks::Now() - timestamp);
 
   // Check for AIM button focus state first, since it can have a line selection
   // of `kNoMatch`, which would otherwise be handled by the `AcceptInput` case
   // below.
-  if (selection.state == OmniboxPopupSelection::FOCUSED_BUTTON_AIM) {
-    OpenAiMode(via_keyboard, /*via_context_menu=*/false);
+  if (selection.state == OmniboxPopupSelection::LineState::kFocusedButtonAim) {
+    OpenAiMode(via_keyboard ? AimActivation::kKeyboard
+                            : AimActivation::kClickOrGesture);
     return;
   }
   // If the AIM page action was NOT activated, then make sure we still record
   // the appropriate AI Mode UMA metrics.
-  RecordAiModeMetrics(/*query_text=*/u"", /*activated=*/false, via_keyboard);
+  RecordAiModeMetrics(/*query=*/u"", AimActivation::kNotActivated);
 
-  // Intentionally accept input when selection has no line.
-  // This will usually reach `OpenMatch` indirectly.
-  if (selection.line >= autocomplete_controller()->result().size()) {
+  // For Ctrl+Enter selections triggered via a WebUI searchbox, the event
+  // bypasses `AcceptInput` and arrives here directly, so generate the ".com"
+  // match here using the same rules `AcceptInput` applies.
+  if (selection.state == OmniboxPopupSelection::LineState::kCtrlEnter &&
+      autocomplete_controller()->history_url_provider()) {
+    std::u16string text_for_desired_tld_navigation = input_.text();
+    if (has_temporary_text_) {
+      text_for_desired_tld_navigation = GetText();
+    } else if (!user_input_in_progress()) {
+      text_for_desired_tld_navigation = url_for_editing_;
+    }
+
+    AutocompleteInput generated_input;
+    AutocompleteMatch url_match = searchbox::GenerateDotComMatch(
+        controller_->client(), autocomplete_controller(), input_,
+        text_for_desired_tld_navigation, &generated_input);
+    if (url_match.destination_url.is_valid()) {
+      input_ = generated_input;
+      // `url_match` isn't in the dropdown, so pass `kNoMatch` as `AcceptInput`
+      // does. That logs `url_match` as the only match, instead of logging the
+      // dropdown line that `selection` is on.
+      OpenMatch(OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch),
+                url_match, disposition, GURL(), std::u16string(), timestamp,
+                snapshot);
+      return;
+    }
+  }
+
+  const AutocompleteResult& result =
+      snapshot ? snapshot->result : autocomplete_controller()->result();
+  if (selection.line >= result.size()) {
     AcceptInput(disposition, timestamp);
     return;
   }
 
-  // The keyword mode button doesn't commit the omnibox, it's a
-  // transient UI element leading to other normal omnibox selections.
-  if (selection.state == OmniboxPopupSelection::KEYWORD_MODE) {
+  // Without a query, the keyword chip doesn't commit the omnibox, it's a
+  // transient UI element leading to other normal omnibox selections. With a
+  // query, the keyword chip does commit. But there's no keyword match to open
+  // yet; generate one synchronously.
+  if (selection.state == OmniboxPopupSelection::LineState::kKeywordMode) {
+    if (is_keyword_selected() && !user_text_.empty()) {
+      AutocompleteMatch keyword_match;
+      GURL alternate_nav_url;
+      controller_->client()->GetAutocompleteClassifier()->Classify(
+          MaybePrependKeyword(user_text_), /*in_keyword_mode=*/true,
+          /*allow_exact_keyword_match=*/true, GetPageClassification(),
+          &keyword_match, &alternate_nav_url);
+      if (keyword_match.destination_url.is_valid()) {
+        OpenMatch(OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch),
+                  keyword_match, disposition, alternate_nav_url,
+                  std::u16string(), timestamp);
+      }
+    }
     return;
   }
 
-  const AutocompleteMatch& match =
-      autocomplete_controller()->result().match_at(selection.line);
+  const AutocompleteMatch& match = result.match_at(selection.line);
 
-  if (selection.state == OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_UP) {
+  const AutocompleteInput& input = snapshot ? snapshot->input : input_;
+
+  // Selecting a featured search match should enter keyword mode instead of
+  // navigating to the suggestion.
+  if (selection.state == OmniboxPopupSelection::LineState::kNormal &&
+      AutocompleteMatch::IsFeaturedSearchType(match.type)) {
+    ClearKeyword();
+    SetPopupSelection(OmniboxPopupSelection(
+        selection.line, OmniboxPopupSelection::LineState::kKeywordMode));
+    AcceptKeyword(metrics::OmniboxEventProto::TAB);
+    return;
+  }
+
+  if (selection.state ==
+      OmniboxPopupSelection::LineState::kFocusedButtonThumbsUp) {
     UpdateFeedbackOnMatch(selection.line, FeedbackType::kThumbsUp);
   } else if (selection.state ==
-             OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_DOWN) {
+             OmniboxPopupSelection::LineState::kFocusedButtonThumbsDown) {
     UpdateFeedbackOnMatch(selection.line, FeedbackType::kThumbsDown);
   } else if (selection.state ==
-             OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION) {
+             OmniboxPopupSelection::LineState::kFocusedButtonRemoveSuggestion) {
     TryDeletingPopupLine(selection.line);
-  } else if (selection.state == OmniboxPopupSelection::FOCUSED_IPH_LINK) {
+  } else if (selection.state ==
+             OmniboxPopupSelection::LineState::kFocusedIphLink) {
     controller_->client()->OpenIphLink(match.iph_link_url);
   } else {
     // Open the match.
     GURL alternate_nav_url = AutocompleteResult::ComputeAlternateNavUrl(
-        input_, match,
+        input, match,
         autocomplete_controller()->autocomplete_provider_client());
     OpenMatch(selection, match, disposition, alternate_nav_url,
-              std::u16string(), timestamp);
+              std::u16string(), timestamp, snapshot);
   }
 }
 
-void OmniboxEditModel::OpenCurrentSelection(base::TimeTicks timestamp,
-                                            WindowOpenDisposition disposition,
-                                            bool via_keyboard) {
+void OmniboxEditModel::OpenCurrentSelection(
+    base::TimeTicks timestamp,
+    ui::mojom::WindowOpenDisposition disposition,
+    bool via_keyboard) {
   if (popup_view_ && popup_view_->IsSelectionPopupControlled()) {
     // The webui popup handles its own selection state. Opening there might
     // result in a call back to the native code to open a specified selection
@@ -922,12 +1091,12 @@ void OmniboxEditModel::AcceptKeyword(
     OmniboxEventProto::KeywordModeEntryMethod entry_method) {
   TRACE_EVENT0("omnibox", "OmniboxEditModel::AcceptKeyword");
 
-  DCHECK(!keyword_.empty()) << keyword_;
+  DCHECK(!keyword_.empty());
 
   controller_->StopAutocomplete(/*clear_result=*/false);
 
-  SetIsKeywordHint(false);
-  keyword_mode_entry_method_ = entry_method;
+  SetKeywordInfo(KeywordState::kKeyword, keyword_, keyword_placeholder_,
+                 entry_method);
   if (original_user_text_with_keyword_.empty()) {
     original_user_text_with_keyword_ = user_text_;
   }
@@ -935,10 +1104,10 @@ void OmniboxEditModel::AcceptKeyword(
 
   if (controller_->IsPopupOpen()) {
     OmniboxPopupSelection selection = GetPopupSelection();
-    selection.state = OmniboxPopupSelection::KEYWORD_MODE;
+    selection.state = OmniboxPopupSelection::LineState::kKeywordMode;
     SetPopupSelection(selection);
   } else {
-    StartAutocomplete(false, true);
+    StartAutocomplete(true);
   }
 
   // When user text is empty (the user hasn't typed anything beyond the
@@ -962,7 +1131,12 @@ void OmniboxEditModel::AcceptKeyword(
   if (view_) {
     view_->OnTemporaryTextMaybeChanged(user_text_, {}, !has_temporary_text_,
                                        true);
-    if (!user_text_.empty()) {
+    // Don't rerun autocomplete on tab. Tab is a navigation key, like arrowing
+    // through the popup; replacing the matches would prevent tabbing back or
+    // through. Space & click entries will rerun autocomplete to avoid showing
+    // stale results and reflect the user's intentional input change or keyword
+    // entry.
+    if (!user_text_.empty() && entry_method != OmniboxEventProto::TAB) {
       view_->UpdatePopup();
     }
   }
@@ -996,8 +1170,8 @@ void OmniboxEditModel::ClearKeyword() {
   // (usually because the user has typed a search string).  Keep track of the
   // difference, as we'll need it below. `popup_view_` may be nullptr in tests.
   bool was_toggled_into_keyword_mode =
-      popup_view_ &&
-      GetPopupSelection().state == OmniboxPopupSelection::KEYWORD_MODE;
+      popup_view_ && GetPopupSelection().state ==
+                         OmniboxPopupSelection::LineState::kKeywordMode;
 
   bool entry_by_tab = keyword_mode_entry_method_ == OmniboxEventProto::TAB;
 
@@ -1016,7 +1190,7 @@ void OmniboxEditModel::ClearKeyword() {
   //     "google.com ".
   // (4) was_toggled_into_keyword_mode == true, entry_by_tab == true
   //     The user had just typed tab to enter keyword mode, e.g.
-  //     "google.com<tab>".
+  //     "google.com<tab>" or "google.com f<tab>".
   //
   // For states 1-3, we can safely handle the exit from keyword mode by using
   // OnBefore/AfterPossibleChange() to do a complete state update of all
@@ -1025,7 +1199,8 @@ void OmniboxEditModel::ClearKeyword() {
   // first line, then the state update will rerun autocompletion and reset the
   // whole dropdown, and end up with the first line selected instead, instead of
   // just "undoing" the keyword mode entry on the non-first line.  So in this
-  // case we simply reset |is_keyword_hint_| to true and update the window text.
+  // case we simply reset `keyword_state_` to `kHint` and update the window
+  // text.
   //
   // You might wonder why we don't simply do this in all cases.  In states 1-2,
   // getting out of keyword mode likely shouldn't put us in keyword hint mode;
@@ -1044,11 +1219,19 @@ void OmniboxEditModel::ClearKeyword() {
   // search, which feels bizarre.
   if (was_toggled_into_keyword_mode && entry_by_tab) {
     // State 4 above.
-    SetIsKeywordHint(true);
-    keyword_mode_entry_method_ = OmniboxEventProto::INVALID;
-    const std::u16string window_text = keyword_ + view_->GetText();
-    view_->SetWindowTextAndCaretPos(window_text, keyword_.length(), false,
-                                    true);
+    SetKeywordInfo(KeywordState::kHint, keyword_, keyword_placeholder_,
+                   OmniboxEventProto::INVALID);
+    // Restore `user_text_` too since, unlike states 1-3, this path doesn't go
+    // through `OnAfterPossibleChange()`.
+    const std::u16string prefix =
+        keyword_ + (view_->GetText().empty() ? u"" : u" ");
+    const std::u16string window_text = prefix + view_->GetText();
+    const size_t caret_pos =
+        std::min(window_text.length(),
+                 prefix.length() + view_->GetSelectionBounds().end());
+    user_text_ = original_user_text_with_keyword_;
+    original_user_text_with_keyword_.clear();
+    view_->SetWindowTextAndCaretPos(window_text, caret_pos, false, true);
     // TODO (manukh): Exiting keyword mode in this case will not restore
     // the omnibox additional text. E.g., if before entering keyword mode, the
     // location bar displays 'google.com | (Google)', after entering (via tab)
@@ -1081,10 +1264,7 @@ void OmniboxEditModel::ClearKeyword() {
       prefix = keyword_ + u" ";
     }
 
-    SetKeyword(std::u16string());
-    keyword_placeholder_.clear();
-    SetIsKeywordHint(false);
-    keyword_mode_entry_method_ = OmniboxEventProto::INVALID;
+    SetKeywordInfo(KeywordState::kNone, u"", u"", OmniboxEventProto::INVALID);
     if (view_) {
       view_->OnKeywordPlaceholderTextChange();
     }
@@ -1096,6 +1276,25 @@ void OmniboxEditModel::ClearKeyword() {
   }
 }
 
+void OmniboxEditModel::SetKeywordInfo(
+    KeywordState keyword_state,
+    const std::u16string& keyword,
+    const std::u16string& keyword_placeholder,
+    metrics::OmniboxEventProto::KeywordModeEntryMethod
+        keyword_mode_entry_method) {
+  // Entry should be valid iff in keyword mode.
+  CHECK_EQ(keyword_state == KeywordState::kKeyword,
+           keyword_mode_entry_method !=
+               metrics::OmniboxEventProto_KeywordModeEntryMethod_INVALID);
+  // `keyword` should be populated iff in keyword or hint mode.
+  CHECK_EQ(keyword_state == KeywordState::kNone, keyword.empty());
+
+  keyword_state_ = keyword_state;
+  keyword_ = keyword;
+  keyword_placeholder_ = keyword_placeholder;
+  keyword_mode_entry_method_ = keyword_mode_entry_method;
+}
+
 void OmniboxEditModel::ClearAdditionalText() {
   TRACE_EVENT0("omnibox", "OmniboxEditModel::ClearAdditionalText");
   if (view_) {
@@ -1105,8 +1304,7 @@ void OmniboxEditModel::ClearAdditionalText() {
 
 void OmniboxEditModel::OnSetFocus(bool control_down) {
   TRACE_EVENT0("omnibox", "OmniboxEditModel::OnSetFocus");
-  last_omnibox_focus_ = base::TimeTicks::Now();
-  focus_resulted_in_navigation_ = false;
+  metrics_tracker_.FocusChanged(true);
 
   // If the omnibox lost focus while the caret was hidden and then regained
   // focus, OnSetFocus() is called and should restore visibility. Note that
@@ -1133,6 +1331,12 @@ void OmniboxEditModel::OnSetFocus(bool control_down) {
 
 void OmniboxEditModel::StartZeroSuggestRequest(
     bool user_clobbered_permanent_text) {
+  // In Full WebUI mode, the WebUI searchbox manages zero-suggest queries
+  // directly via `SearchboxHandler`.
+  if (view_ && view_->IsFullWebUIOmnibox()) {
+    return;
+  }
+
   // Early exit if a query is already in progress or the popup is already open.
   // This is what allows this method to be called multiple times in multiple
   // code locations without harm.
@@ -1193,10 +1397,9 @@ void OmniboxEditModel::OnWillKillFocus() {
 }
 
 void OmniboxEditModel::OnKillFocus() {
-  UMA_HISTOGRAM_BOOLEAN(kOmniboxFocusResultedInNavigation,
-                        focus_resulted_in_navigation_);
+  TRACE_EVENT0("omnibox", "OmniboxEditModel::OnKillFocus");
+  metrics_tracker_.FocusChanged(false);
   SetFocusState(OMNIBOX_FOCUS_NONE, OMNIBOX_FOCUS_CHANGE_EXPLICIT);
-  last_omnibox_focus_ = base::TimeTicks();
   paste_state_ = PasteState::kNone;
   control_key_state_ = ControlKeyState::kUp;
 #if BUILDFLAG(IS_WIN)
@@ -1233,10 +1436,12 @@ bool OmniboxEditModel::OnEscapeKeyPressed() {
   if (controller_->IsPopupOpen()) {
     base::UmaHistogramEnumeration(kOmniboxEscapeHistogramName,
                                   OmniboxEscapeAction::kClosePopup);
+#if !BUILDFLAG(IS_ANDROID)
     if (auto* popup_closer = controller_->client()->GetOmniboxPopupCloser()) {
       popup_closer->CloseWithReason(
           omnibox::PopupCloseReason::kEscapeKeyPressed);
     }
+#endif
     return true;
   }
 
@@ -1310,7 +1515,7 @@ void OmniboxEditModel::OnUpOrDownPressed(bool down, bool page) {
         view_->AimButtonVisible(), direction, step);
     // Pass through to native step if this is a keyword mode transition because
     // the popup does not yet support keyword mode.
-    if (new_selection.state != OmniboxPopupSelection::LineState::KEYWORD_MODE) {
+    if (new_selection.state != OmniboxPopupSelection::LineState::kKeywordMode) {
       popup_view_->StepSelection(direction, step);
       return;
     }
@@ -1334,7 +1539,7 @@ void OmniboxEditModel::OnTabPressed(bool shift) {
         view_->AimButtonVisible(), direction, step);
     // Pass through to native step if this is a keyword mode transition because
     // the popup does not yet support keyword mode.
-    if (new_selection.state != OmniboxPopupSelection::LineState::KEYWORD_MODE) {
+    if (new_selection.state != OmniboxPopupSelection::LineState::kKeywordMode) {
       popup_view_->StepSelection(direction, step);
       return;
     }
@@ -1347,8 +1552,7 @@ bool OmniboxEditModel::OnSpacePressed() {
   if (!AllowKeywordSpaceTriggering()) {
     return false;
   }
-  if (!is_keyword_hint_ && keyword_.empty() &&
-      input_.cursor_position() == input_.text().length()) {
+  if (keyword_.empty() && input_.cursor_position() == input_.text().length()) {
     // Keywords can now be accessed anywhere in the match list. If one is
     // found on an instant keyword match, select and accept it.
     const AutocompleteResult& result = autocomplete_controller()->result();
@@ -1398,48 +1602,69 @@ void OmniboxEditModel::OnPopupDataChanged(
     const std::u16string& inline_autocompletion,
     const std::u16string& keyword,
     const std::u16string& keyword_placeholder,
-    bool is_keyword_hint,
+    KeywordState keyword_state,
     const std::u16string& additional_text,
     const AutocompleteMatch& new_match) {
   current_match_ = new_match;
+  // When keyword mode is entered, the `user_text_` is stripped of its keyword.
+  // It must be restored when leaving keyword mode by reverting to the default
+  // selection. E.g. when the user entered keyword mode (either on the default
+  // or on a non-default match), selects a non-default match, then selects the
+  // default match.
   if (!original_user_text_with_keyword_.empty() && !is_temporary_text &&
-      (keyword.empty() || is_keyword_hint)) {
+      !is_keyword_selected(keyword_state)) {
     user_text_ = original_user_text_with_keyword_;
     original_user_text_with_keyword_.clear();
   }
 
   // Update keyword/hint-related local state.
+  // `keyword_state_changed` is misleading. There are cases where it is false
+  // even though keyword state changes.
+  // TODO(b/509630597) It's unclear if this mismatch between
+  // `keyword_state_changed` and whether keyword state actually changed is
+  // intentional or bugs/oversights.
+  // old state   -> new state         | keyword_state_changed:
+  // --------------------------------------------------------------------------
+  // hint        -> hint              | false
+  // hint        -> keyword           | true
+  // hint        -> no keyword        | false even though keyword state changed
+  // hint        -> different hint    | true
+  // hint        -> different keyword | true
+  // keyword     -> hint              | true
+  // keyword     -> keyword           | false
+  // keyword     -> no keyword        | false even though keyword state changed
+  // keyword     -> different hint    | true
+  // keyword     -> different keyword | true
+  // no keyword  -> hint              | true
+  // no keyword  -> keyword           | false even though keyword state changed
+  // no keyword  -> no keyword        | false
   bool keyword_state_changed =
       (keyword_ != keyword) ||
-      ((is_keyword_hint_ != is_keyword_hint) && !keyword.empty());
+      (is_keyword_hint() != is_keyword_hint(keyword_state) && !keyword.empty());
   if (keyword_state_changed) {
-    bool keyword_was_selected = is_keyword_selected();
-    SetKeyword(keyword);
-    SetKeywordPlaceholder(keyword_placeholder);
-    SetIsKeywordHint(is_keyword_hint);
-    if (!keyword_was_selected && is_keyword_selected()) {
-      // Since we entered keyword mode, record the reason. Note that we
-      // don't do this simply because the keyword changes, since the user
-      // never left keyword mode.
-      keyword_mode_entry_method_ = OmniboxEventProto::SELECT_SUGGESTION;
-    } else if (!is_keyword_selected()) {
+    metrics::OmniboxEventProto::KeywordModeEntryMethod entry_method =
+        keyword_mode_entry_method_;
+    if (!is_keyword_selected(keyword_state)) {
       // We've left keyword mode, so align the entry method field with that.
-      keyword_mode_entry_method_ = OmniboxEventProto::INVALID;
+      entry_method = OmniboxEventProto::INVALID;
+    } else if (!is_keyword_selected()) {
+      // Since we entered keyword mode, record the reason. Note that we don't do
+      // this simply because the keyword changes, since the user never left
+      // keyword mode. This is called when arrowing to a in-keyword mode
+      // suggestion. Since keyword entry was already logged when initially
+      // creating the in-keyword suggestion, don't re-log
+      // `EmitEnteredKeywordModeHistogram()`. This is inconsistent with other
+      // keyword re-entry methods that do
+      // re-log`EmitEnteredKeywordModeHistogram()`. This also means keyword
+      // histograms logged before and after this point for this keyword will
+      // have different `keyword_mode_entry_method_` slices.
+      entry_method = OmniboxEventProto::SELECT_SUGGESTION;
     }
+    SetKeywordInfo(keyword_state, keyword, keyword_placeholder, entry_method);
     if (view_) {
       view_->OnKeywordPlaceholderTextChange();
     }
-
-    // |is_keyword_hint_| should always be false if |keyword_| is empty.
-    DCHECK(!keyword_.empty() || !is_keyword_hint_);
   }
-  // This updates the web UI state and affects presence/absence of the '+'
-  // context menu button. This should reflect whether keyword mode is actually
-  // entered, not simply match selection state (a match with keyword may be
-  // selected but the keyword mode still not entered yet).
-  // Note, this doesn't do edge detection with `keyword_was_selected` because
-  // keyword state can be changed elsewhere, not only from here.
-  observers_.Notify(&Observer::OnKeywordStateChanged, is_keyword_selected());
 
   // Handle changes to temporary text.
   if (is_temporary_text) {
@@ -1576,12 +1801,15 @@ bool OmniboxEditModel::OnAfterPossibleChange(
     view_->UpdatePopup();
   }
   if (allow_exact_keyword_match_) {
-    keyword_mode_entry_method_ = OmniboxEventProto::SPACE_IN_MIDDLE;
-    const TemplateURL* turl = controller_->client()
-                                  ->GetTemplateURLService()
-                                  ->GetTemplateURLForKeyword(keyword_);
-    EmitEnteredKeywordModeHistogram(OmniboxEventProto::SPACE_IN_MIDDLE, turl,
-                                    !user_text_.empty());
+    if (is_keyword_selected()) {
+      SetKeywordInfo(keyword_state_, keyword_, keyword_placeholder_,
+                     OmniboxEventProto::SPACE_IN_MIDDLE);
+      const TemplateURL* turl = controller_->client()
+                                    ->GetTemplateURLService()
+                                    ->GetTemplateURLForKeyword(keyword_);
+      EmitEnteredKeywordModeHistogram(OmniboxEventProto::SPACE_IN_MIDDLE, turl,
+                                      !user_text_.empty());
+    }
     allow_exact_keyword_match_ = false;
   }
 
@@ -1608,7 +1836,7 @@ bool OmniboxEditModel::OnAfterPossibleChange(
   // selected text that was adjoined to this keyword), there will be one now
   // because of the call to `UpdatePopup()` above; so it's safe for
   // `ShouldAcceptKeywordAfterInsertingSpaceAtEnd()` to look at `keyword_` and
-  // `is_keyword_hint_` to determine what keyword, if any, is applicable.
+  // `keyword_state_` to determine what keyword, if any, is applicable.
   //
   // If `ShouldAcceptKeywordAfterInsertingSpaceAtEnd()` accepts the keyword and
   // returns true, that will have updated our state already, so in that case we
@@ -1629,20 +1857,19 @@ void OmniboxEditModel::OnCurrentMatchChanged() {
   const AutocompleteMatch& match =
       *autocomplete_controller()->result().default_match();
 
-  // We store |keyword| and |is_keyword_hint| in temporary variables since
+  // We store `keyword` and `keyword_state` in temporary variables since
   // OnPopupDataChanged use their previous state to detect changes.
+  KeywordState keyword_state;
   std::u16string keyword;
   std::u16string keyword_placeholder;
-  bool is_keyword_hint;
   TemplateURLService* service = controller_->client()->GetTemplateURLService();
-  match.GetKeywordUIState(service,
-                          controller_->client()->IsHistoryEmbeddingsEnabled(),
-                          &keyword, &keyword_placeholder, &is_keyword_hint);
+  match.GetKeywordUiState(service, &keyword_state, &keyword,
+                          &keyword_placeholder);
 
-  if (!is_keyword_selected() && !is_keyword_hint && !keyword.empty()) {
+  if (!is_keyword_selected() && is_keyword_selected(keyword_state)) {
     // We just entered keyword mode, so remove the keyword from the input.
     // We don't call MaybeStripKeyword, as we haven't yet updated our internal
-    // state (keyword_ and is_keyword_hint_), and MaybeStripKeyword checks this.
+    // state (keyword_ and keyword_state_), and MaybeStripKeyword checks this.
     user_text_ =
         AutocompleteInput::SplitReplacementStringFromInput(user_text_, false);
     original_user_text_with_keyword_.clear();
@@ -1659,7 +1886,7 @@ void OmniboxEditModel::OnCurrentMatchChanged() {
   // its value across the entire call.
   OnPopupDataChanged(std::u16string(),
                      /*is_temporary_text=*/false, match.inline_autocompletion,
-                     keyword, keyword_placeholder, is_keyword_hint,
+                     keyword, keyword_placeholder, keyword_state,
                      match.additional_text, match);
 
   // Notify observers after the match has been safely copied to |current_match_|
@@ -1697,7 +1924,7 @@ std::u16string OmniboxEditModel::MaybeStripKeyword(
 
 std::u16string OmniboxEditModel::MaybePrependKeyword(
     const std::u16string& text) const {
-  return is_keyword_selected() ? (keyword_ + u' ' + text) : text;
+  return is_keyword_selected() ? keyword_ + u' ' + text : text;
 }
 
 void OmniboxEditModel::GetInfoForCurrentText(AutocompleteMatch* match,
@@ -1732,12 +1959,27 @@ void OmniboxEditModel::GetInfoForCurrentText(AutocompleteMatch* match,
   if (!found_match_for_text) {
     // For match generation, we use the unelided |url_for_editing_|, unless the
     // user input is in progress.
-    std::u16string text_for_match_generation =
-        user_input_in_progress() ? user_text_ : url_for_editing_;
+    std::u16string text_for_match_generation = MaybePrependKeyword(
+        user_input_in_progress() ? user_text_ : url_for_editing_);
+
+    // Classifying empty text never produces a match. Skip it to avoid creating
+    // the `AutocompleteClassifier`, which builds a full
+    // `AutocompleteController`, while the browser window is being created (e.g.
+    // `LocationBarView::Init()` queries the location icon before any tab is
+    // added).
+    if (text_for_match_generation.empty() &&
+        base::FeatureList::IsEnabled(
+            features::kLazyKeyedServiceInstantiation) &&
+        features::kLazyKeyedServiceInstantiationCommerceAndUI.Get()) {
+      if (alternate_nav_url) {
+        *alternate_nav_url = GURL();
+      }
+      return;
+    }
 
     controller_->client()->GetAutocompleteClassifier()->Classify(
-        MaybePrependKeyword(text_for_match_generation), is_keyword_selected(),
-        true, GetPageClassification(), match, alternate_nav_url);
+        text_for_match_generation, is_keyword_selected(), true,
+        GetPageClassification(), match, alternate_nav_url);
   }
 }
 
@@ -1815,9 +2057,11 @@ gfx::Image OmniboxEditModel::GetMatchIcon(const AutocompleteMatch& match,
       return agentspace_icon;
     }
   } else if (!AutocompleteMatch::IsSearchType(match.type) &&
-             match.type != AutocompleteMatchType::DOCUMENT_SUGGESTION &&
-             match.type != AutocompleteMatchType::HISTORY_CLUSTER &&
-             match.type != AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER &&
+             match.type !=
+                 omnibox::AutocompleteMatchType::kDocumentSuggestion &&
+             match.type != omnibox::AutocompleteMatchType::kHistoryCluster &&
+             match.type !=
+                 omnibox::AutocompleteMatchType::kHistoryEmbeddingsAnswer &&
              !AutocompleteMatch::IsStarterPackType(match.type)) {
     // Because the Views UI code calls GetMatchIcon in both the layout and
     // painting code, we may generate multiple `OnFaviconFetched` callbacks,
@@ -1863,7 +2107,8 @@ gfx::Image OmniboxEditModel::GetMatchIconIfExtension(
   // in the rich suggestions bitmaps. Fall back to the extension icon if empty
   // or not found.
   if (match.provider &&
-      match.provider->type() == AutocompleteProvider::TYPE_UNSCOPED_EXTENSION &&
+      match.provider->type() ==
+          AutocompleteProvider::Type::kUnscopedExtension &&
       !match.ImageUrl().is_empty()) {
     const SkBitmap* bitmap = GetPopupRichSuggestionBitmap(match.image_url);
     if (bitmap) {
@@ -1880,47 +2125,6 @@ gfx::Image OmniboxEditModel::GetMatchIconIfExtension(
              : controller_->client()->GetSizedIcon(extension_icon);
 }
 
-std::u16string OmniboxEditModel::GetSuggestionGroupHeaderText(
-    const std::optional<omnibox::GroupId>& suggestion_group_id) const {
-  if (suggestion_group_id.has_value()) {
-    const auto& input = autocomplete_controller()->input();
-    bool force_hide_row_header =
-        OmniboxFieldTrial::IsHideSuggestionGroupHeadersEnabledInContext(
-            input.current_page_classification());
-    auto header_text =
-        autocomplete_controller()->result().GetHeaderForSuggestionGroup(
-            suggestion_group_id.value());
-
-    bool has_toolbelt_lens_action =
-        autocomplete_controller()->contextual_search_provider() &&
-        autocomplete_controller()
-            ->contextual_search_provider()
-            ->HasToolbeltLensAction();
-    const auto* client =
-        autocomplete_controller()->autocomplete_provider_client();
-    bool has_lens_search_chip =
-        client->IsOmniboxNextLensSearchChipEnabled() &&
-        ContextualSearchProvider::LensEntrypointEligible(input, client);
-    // Show contextual search suggestion group header if the Lens action has
-    // been moved to the Omnibox toolbelt OR the "Omnibox Next" Lens search chip
-    // is currently active.
-    if (suggestion_group_id.value() == omnibox::GROUP_CONTEXTUAL_SEARCH &&
-        (has_toolbelt_lens_action || has_lens_search_chip)) {
-      if (base::FeatureList::IsEnabled(omnibox::kHideContextualGroupHeaders)) {
-        return u"";
-      }
-      // TODO(khalidpeer): Make direct use of `header_text` once we start
-      //     receiving a non-empty contextual search header from the server.
-      return header_text.empty()
-                 ? l10n_util::GetStringUTF16(
-                       IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL)
-                 : header_text;
-    }
-    return force_hide_row_header ? u"" : header_text;
-  }
-  return u"";
-}
-
 void OmniboxEditModel::ResetPopupToInitialState() {
   if (!popup_view_) {
     return;
@@ -1928,14 +2132,13 @@ void OmniboxEditModel::ResetPopupToInitialState() {
   size_t new_line = autocomplete_controller()->result().default_match()
                         ? 0
                         : OmniboxPopupSelection::kNoMatch;
-  SetPopupSelection(
-      OmniboxPopupSelection(new_line, OmniboxPopupSelection::NORMAL),
-      /*reset_to_default=*/true);
+  SetPopupSelection(OmniboxPopupSelection(
+                        new_line, OmniboxPopupSelection::LineState::kNormal),
+                    /*reset_to_default=*/true);
   popup_view_->OnDragCanceled();
 }
 
 OmniboxPopupSelection OmniboxEditModel::GetPopupSelection() const {
-  DCHECK(popup_view_);
   return popup_selection_;
 }
 
@@ -1943,11 +2146,12 @@ void OmniboxEditModel::SetPopupSelection(OmniboxPopupSelection new_selection,
                                          bool reset_to_default,
                                          bool force_update_ui,
                                          bool native_update) {
-  DCHECK(popup_view_);
-
   // Special case for updating the focus ring around the AIM button.
-  view_->ApplyFocusRingToAimButton(new_selection.state ==
-                                   OmniboxPopupSelection::FOCUSED_BUTTON_AIM);
+  if (view_) {
+    view_->ApplyFocusRingToAimButton(
+        new_selection.state ==
+        OmniboxPopupSelection::LineState::kFocusedButtonAim);
+  }
 
   if (autocomplete_controller()->result().empty()) {
     return;
@@ -1981,7 +2185,8 @@ void OmniboxEditModel::SetPopupSelection(OmniboxPopupSelection new_selection,
           : autocomplete_controller()->result().match_at(popup_selection_.line);
 
   // Can't select keyword chip if the match shouldn't show a keyword chip.
-  DCHECK(popup_selection_.state != OmniboxPopupSelection::KEYWORD_MODE ||
+  DCHECK(popup_selection_.state !=
+             OmniboxPopupSelection::LineState::kKeywordMode ||
          !match.associated_keyword.empty());
 
   if (popup_selection_.IsButtonFocused()) {
@@ -1990,18 +2195,18 @@ void OmniboxEditModel::SetPopupSelection(OmniboxPopupSelection new_selection,
     // TODO(tommycli): Fold the focus hint into
     // popup_view_->OnSelectionChanged(). Caveat: We must update the
     // accessibility label before notifying the View.
-    if (popup_selection_.line != OmniboxPopupSelection::kNoMatch) {
+    if (popup_view_ &&
+        popup_selection_.line != OmniboxPopupSelection::kNoMatch) {
       popup_view_->ProvideButtonFocusHint(GetPopupSelection().line);
     }
   }
 
+  KeywordState keyword_state;
   std::u16string keyword;
   std::u16string keyword_placeholder;
-  bool is_keyword_hint;
   TemplateURLService* service = controller_->client()->GetTemplateURLService();
-  match.GetKeywordUIState(service,
-                          controller_->client()->IsHistoryEmbeddingsEnabled(),
-                          &keyword, &keyword_placeholder, &is_keyword_hint);
+  match.GetKeywordUiState(service, &keyword_state, &keyword,
+                          &keyword_placeholder);
 
   // Don't update the edit model if entering or leaving keyword mode; doing so
   // breaks keyword mode. Updating when there is no line change is necessary
@@ -2009,24 +2214,23 @@ void OmniboxEditModel::SetPopupSelection(OmniboxPopupSelection new_selection,
   // a) Moving down from a header row.
   // b) Focusing other states; e.g. the switch-to-tab chip.
   if (old_selection.line != popup_selection_.line ||
-      (old_selection.state != OmniboxPopupSelection::KEYWORD_MODE &&
-       new_selection.state != OmniboxPopupSelection::KEYWORD_MODE)) {
+      (old_selection.state != OmniboxPopupSelection::LineState::kKeywordMode &&
+       new_selection.state != OmniboxPopupSelection::LineState::kKeywordMode)) {
     if (reset_to_default) {
       OnPopupDataChanged(
           std::u16string(),
           /*is_temporary_text=*/false, match.inline_autocompletion, keyword,
-          keyword_placeholder, is_keyword_hint, match.additional_text, match);
+          keyword_placeholder, keyword_state, match.additional_text, match);
     } else {
       OnPopupDataChanged(match.fill_into_edit,
                          /*is_temporary_text=*/true, std::u16string(), keyword,
-                         keyword_placeholder, is_keyword_hint, std::u16string(),
+                         keyword_placeholder, keyword_state, std::u16string(),
                          match);
     }
   }
 }
 
 bool OmniboxEditModel::IsPopupSelectionOnInitialLine() const {
-  DCHECK(popup_view_);
   size_t initial_line = autocomplete_controller()->result().default_match()
                             ? 0
                             : OmniboxPopupSelection::kNoMatch;
@@ -2035,13 +2239,10 @@ bool OmniboxEditModel::IsPopupSelectionOnInitialLine() const {
 
 bool OmniboxEditModel::IsPopupControlPresentOnMatch(
     OmniboxPopupSelection selection) const {
-  DCHECK(popup_view_);
   return selection.IsControlPresentOnMatch(autocomplete_controller()->result());
 }
 
 void OmniboxEditModel::TryDeletingPopupLine(size_t line) {
-  DCHECK(popup_view_);
-
   // When called with line == GetPopupSelection().line, we could use
   // GetInfoForCurrentText() here, but it seems better to try and delete the
   // actual selection, rather than any "in progress, not yet visible" one.
@@ -2077,7 +2278,8 @@ void OmniboxEditModel::TryDeletingPopupLine(size_t line) {
     // before notifying us, reducing flicker.  At that point the check for
     // deletability can move there too.
     SetPopupSelection(
-        OmniboxPopupSelection(old_selected_line, OmniboxPopupSelection::NORMAL),
+        OmniboxPopupSelection(old_selected_line,
+                              OmniboxPopupSelection::LineState::kNormal),
         false, true);
   }
 }
@@ -2086,161 +2288,30 @@ std::u16string OmniboxEditModel::GetPopupAccessibilityLabelForCurrentSelection(
     const std::u16string& match_text,
     bool include_positional_info,
     int* label_prefix_length) {
-  DCHECK(popup_view_);
-
-  size_t line = popup_selection_.line;
-  DCHECK_NE(line, OmniboxPopupSelection::kNoMatch)
+  DCHECK_NE(popup_selection_.line, OmniboxPopupSelection::kNoMatch)
       << "GetPopupAccessibilityLabelForCurrentSelection should never be called "
          "if the current selection is kNoMatch.";
 
-  const AutocompleteMatch& match =
-      autocomplete_controller()->result().match_at(line);
-
-  if (match.type == AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER) {
-    // This match type is a special case that puts its primary meaningful
-    // content (the answer) into the `description` and repurposes other fields.
-    // So using `fill_into_edit` or `inline_autocompletion` or even just match
-    // `contents` doesn't make sense in this case. Instead, we provide the
-    // screen reader with the header ("Summary") and then the answer in
-    // `description`, and finally the URL details in `contents` (includes date).
-    return AutocompleteMatchType::ToAccessibilityLabel(
-        match, GetSuggestionGroupHeaderText(match.suggestion_group_id),
-        base::StrCat({
-            match.history_embeddings_answer_header_text,
-            match.description,
-            match.contents,
-        }),
-        line, autocomplete_controller()->result().size(), u"",
-        label_prefix_length);
-  }
-
-  int additional_message_id = 0;
-  std::u16string additional_message;
-  // This switch statement should be updated when new selection types are added.
-  static_assert(OmniboxPopupSelection::LINE_STATE_MAX_VALUE == 8);
-  switch (popup_selection_.state) {
-    case OmniboxPopupSelection::NORMAL: {
-      int available_actions_count = 0;
-      if (line + 1 < autocomplete_controller()->result().size() &&
-          autocomplete_controller()->result().match_at(line + 1).IsToolbelt()) {
-        additional_message_id = IDS_ACC_OMNIBOX_TOOLBELT_NEXT_SUFFIX;
-      }
-      if (OmniboxPopupSelection(line, OmniboxPopupSelection::KEYWORD_MODE)
-              .IsControlPresentOnMatch(autocomplete_controller()->result())) {
-        additional_message_id = IDS_ACC_KEYWORD_SUFFIX;
-        available_actions_count++;
-      }
-      if (OmniboxPopupSelection(line,
-                                OmniboxPopupSelection::FOCUSED_BUTTON_ACTION)
-              .IsControlPresentOnMatch(autocomplete_controller()->result())) {
-        additional_message =
-            match.GetActionAt(0u)->GetLabelStrings().accessibility_suffix;
-        available_actions_count++;
-      }
-      if (OmniboxPopupSelection(line,
-                                OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_UP)
-              .IsControlPresentOnMatch(autocomplete_controller()->result())) {
-        // No need to set `additional_message_id`. Thumbs up and thumbs down
-        // button are always present together; `additional_message_id` is set to
-        // `IDS_ACC_MULTIPLE_ACTIONS_SUFFIX` further down.
-        available_actions_count++;
-      }
-      if (OmniboxPopupSelection(
-              line, OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_DOWN)
-              .IsControlPresentOnMatch(autocomplete_controller()->result())) {
-        // No need to set `additional_message_id`. Thumbs up and thumbs down
-        // button are always present together; `additional_message_id` is set to
-        // `IDS_ACC_MULTIPLE_ACTIONS_SUFFIX` further down.
-        available_actions_count++;
-      }
-      if (OmniboxPopupSelection(
-              line, OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION)
-              .IsControlPresentOnMatch(autocomplete_controller()->result())) {
-        additional_message_id = IDS_ACC_REMOVE_SUGGESTION_SUFFIX;
-        available_actions_count++;
-      }
-      if (available_actions_count > 1) {
-        additional_message_id = IDS_ACC_MULTIPLE_ACTIONS_SUFFIX;
-      }
-
-      break;
-    }
-    case OmniboxPopupSelection::KEYWORD_MODE: {
-      CHECK(!match.associated_keyword.empty());
-      const TemplateURL* turl = AutocompleteMatch::GetTemplateURLWithKeyword(
-          controller_->client()->GetTemplateURLService(),
-          match.associated_keyword, "");
-      std::u16string replacement_string =
-          turl ? turl->short_name() : match.contents;
-      bool ask_keyword = turl && turl->is_ask_type();
-      // For featured search engines, we also want to add the shortcut name.
-      if (AutocompleteMatch::IsFeaturedSearchType(match.type)) {
-        int message_id = ask_keyword ? IDS_ACC_ASK_KEYWORD_MODE_WITH_SHORTCUT
-                                     : IDS_ACC_KEYWORD_MODE_WITH_SHORTCUT;
-        return l10n_util::GetStringFUTF16(message_id, match.keyword,
-                                          replacement_string);
-      }
-      int message_id =
-          ask_keyword ? IDS_ACC_ASK_KEYWORD_MODE : IDS_ACC_KEYWORD_MODE;
-      return l10n_util::GetStringFUTF16(message_id, replacement_string);
-    }
-    case OmniboxPopupSelection::FOCUSED_BUTTON_ACTION: {
-      // When pedal button is focused, the autocomplete suggestion isn't
-      // read because it's not relevant to the button's action.
-      // When dealing with toolbelt actions, we need to ensure that the proper
-      // action a11y label is announced based on the action index.
-      DCHECK(match.GetActionAt(popup_selection_.action_index));
-      return match.GetActionAt(popup_selection_.action_index)
-          ->GetLabelStrings()
-          .accessibility_hint;
-    }
-    case OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_UP:
-      additional_message_id = IDS_ACC_THUMBS_UP_SUGGESTION_FOCUSED_PREFIX;
-      break;
-    case OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_DOWN:
-      additional_message_id = IDS_ACC_THUMBS_DOWN_SUGGESTION_FOCUSED_PREFIX;
-      break;
-    case OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION:
-      additional_message_id = match.IsIphSuggestion()
-                                  ? IDS_ACC_DISMISS_CHROME_TIP_FOCUSED_PREFIX
-                                  : IDS_ACC_REMOVE_SUGGESTION_FOCUSED_PREFIX;
-      break;
-    case OmniboxPopupSelection::FOCUSED_IPH_LINK:
-      return base::StrCat(
-          {match_text, u" ",
-           AutocompleteMatchType::ToAccessibilityLabel(
-               match, GetSuggestionGroupHeaderText(match.suggestion_group_id),
-               match.iph_link_text, line, 0,
-               l10n_util::GetStringUTF16(IDS_ACC_OMNIBOX_IPH_LINK_SELECTED),
-               label_prefix_length)});
-    default:
-      break;
-  }
-  if (additional_message_id != 0 && additional_message.empty()) {
-    additional_message = l10n_util::GetStringUTF16(additional_message_id);
-  }
-
-  if (popup_selection_.IsButtonFocused()) {
-    include_positional_info = false;
-  }
-
-  size_t total_matches =
-      include_positional_info ? autocomplete_controller()->result().size() : 0;
-
-  // If there's a button focused, we don't want the "n of m" message announced.
-  return AutocompleteMatchType::ToAccessibilityLabel(
-      match, GetSuggestionGroupHeaderText(match.suggestion_group_id),
-      match_text, line, total_matches, additional_message, label_prefix_length);
+  const AutocompleteResult& result = autocomplete_controller()->result();
+  return searchbox::GetAccessibilityLabelForSelection(
+      result, popup_selection_,
+      autocomplete_controller()->GetSuggestionGroupHeaderText(
+          result.match_at(popup_selection_.line).suggestion_group_id),
+      match_text, include_positional_info,
+      controller_->client()->GetTemplateURLService(),
+      autocomplete_controller()->autocomplete_provider_client(),
+      label_prefix_length);
 }
 
 std::u16string OmniboxEditModel::GetPopupAccessibilityLabelForAimButton() {
-  DCHECK(popup_selection_.state == OmniboxPopupSelection::FOCUSED_BUTTON_AIM);
+  DCHECK(popup_selection_.state ==
+         OmniboxPopupSelection::LineState::kFocusedButtonAim);
   // --- JATTER(omnibox-ask): the button asks Jatter. ---
   if (jatter::IsOmniboxAskRowEnabled()) {
     return l10n_util::GetStringUTF16(IDS_JATTER_ACC_OMNIBOX_BUTTON_FOCUSED);
   }
   // --- JATTER END ---
-  return l10n_util::GetStringUTF16(IDS_ACC_AI_MODE_BUTTON_FOCUSED);
+  return GetAiModeButtonUiConfig(controller_)->a11y_label;
 }
 
 std::u16string
@@ -2251,33 +2322,10 @@ OmniboxEditModel::MaybeGetPopupAccessibilityLabelForIPHSuggestion() {
          "called "
          "if the current selection is kNoMatch.";
 
-  std::u16string label = u"";
-  size_t next_line = popup_selection_.line + 1;
-  if (next_line < autocomplete_controller()->result().size()) {
-    const AutocompleteMatch& next_match =
-        autocomplete_controller()->result().match_at(next_line);
-    if (next_match.IsIphSuggestion()) {
-      label =
-          l10n_util::GetStringFUTF16(IDS_ACC_CHROME_TIP, next_match.contents);
-
-      // Iff the next selection (the next time the user presses tab) is the
-      // remove suggestion button for the IPH row, also append its a11y label.
-      auto next_selection = popup_selection_.GetNextSelection(
-          autocomplete_controller()->input(),
-          autocomplete_controller()->result(),
-          controller_->client()->GetTemplateURLService(),
-          view_->AimButtonVisible(), OmniboxPopupSelection::kForward,
-          OmniboxPopupSelection::kStateOrLine);
-      if (next_selection.line == next_line &&
-          next_selection.state ==
-              OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION) {
-        label = l10n_util::GetStringFUTF16(IDS_ACC_DISMISS_CHROME_TIP_SUFFIX,
-                                           label);
-      }
-    }
-  }
-
-  return label;
+  return searchbox::GetAccessibilityLabelForFollowingIphSuggestion(
+      autocomplete_controller()->input(), autocomplete_controller()->result(),
+      popup_selection_, controller_->client()->GetTemplateURLService(),
+      view_->AimButtonVisible());
 }
 
 void OmniboxEditModel::UpdatePopupSelectionOnResultChanged() {
@@ -2293,12 +2341,14 @@ void OmniboxEditModel::UpdatePopupSelectionOnResultChanged() {
   const OmniboxPopupSelection old_selection = popup_selection_;
   popup_selection_ = OmniboxPopupSelection(
       result.default_match() ? 0 : OmniboxPopupSelection::kNoMatch,
-      OmniboxPopupSelection::NORMAL);
+      OmniboxPopupSelection::LineState::kNormal);
 
   // If the AI button was previously focused and the selection state changed,
   // remove the focus ring from the AI mode button.
-  if (old_selection.state == OmniboxPopupSelection::FOCUSED_BUTTON_AIM &&
-      popup_selection_.state != OmniboxPopupSelection::FOCUSED_BUTTON_AIM) {
+  if (old_selection.state ==
+          OmniboxPopupSelection::LineState::kFocusedButtonAim &&
+      popup_selection_.state !=
+          OmniboxPopupSelection::LineState::kFocusedButtonAim) {
     view_->ApplyFocusRingToAimButton(false);
   }
 }
@@ -2309,7 +2359,7 @@ void OmniboxEditModel::OnPopupResultChanged() {
   }
   TRACE_EVENT("omnibox", "OmniboxEditModel::OnPopupResultChanged");
   UpdatePopupSelectionOnResultChanged();
-  observers_.Notify(&Observer::OnContentsChanged);
+  observers_.NotifyAllowReentrancy(&Observer::OnContentsChanged);
 }
 
 const SkBitmap* OmniboxEditModel::GetPopupRichSuggestionBitmap(
@@ -2427,10 +2477,10 @@ void OmniboxEditModel::StepPopupSelection(
     ClearKeyword();
     SetPopupSelection(new_selection);
   } else if (new_selection.state ==
-             OmniboxPopupSelection::LineState::KEYWORD_MODE) {
+             OmniboxPopupSelection::LineState::kKeywordMode) {
     // Prepare for keyword mode before accepting it.
     SetPopupSelection(OmniboxPopupSelection(
-        new_selection.line, OmniboxPopupSelection::LineState::NORMAL));
+        new_selection.line, OmniboxPopupSelection::LineState::kNormal));
     // Note: Popup behavior currently depends on the entry method being tab.
     // This is not ideal for nuanced metrics, but it is how it has worked
     // for a long time. Consider refactoring to fix this if needed.
@@ -2456,25 +2506,16 @@ void OmniboxEditModel::StepPopupSelection(
     }
   }
 
-  // `AcceptKeyword()` above updates the popup for the case where we step into
-  // keyword mode with extra user text, e.g. user input is "youtube.com query"
-  // then press tab to enter keyword mode. This is to ensure that the user text
-  // is populated accordingly and the new default suggestion is immediately
-  // clickable. In this case, the current selection (the clickable keyword
-  // suggestion) will not match the expected "next" suggestion (the keyword
-  // button focused).
-  if (new_selection.state != OmniboxPopupSelection::KEYWORD_MODE ||
-      user_text_.empty()) {
-    DCHECK(popup_selection_ == new_selection);
-  }
+  DCHECK(popup_selection_ == new_selection);
 
   // Inform the client that a new row is now selected.
   OnNavigationLikely(popup_selection_.line,
                      NavigationPredictor::kUpOrDownArrowButton);
 }
 
-void OmniboxEditModel::AcceptInput(WindowOpenDisposition disposition,
+void OmniboxEditModel::AcceptInput(ui::mojom::WindowOpenDisposition disposition,
                                    base::TimeTicks match_selection_timestamp) {
+  TRACE_EVENT("omnibox", "OmniboxEditModel::AcceptInput");
   // Get the URL and transition type for the selected entry.
   GURL alternate_nav_url;
   AutocompleteMatch match = CurrentMatchAndAlternateNavUrl(&alternate_nav_url);
@@ -2505,29 +2546,9 @@ void OmniboxEditModel::AcceptInput(WindowOpenDisposition disposition,
       text_for_desired_tld_navigation = url_for_editing_;
     }
 
-    // Generate a new AutocompleteInput, copying the latest one but using "com"
-    // as the desired TLD. Then use this autocomplete input to generate a
-    // URL_WHAT_YOU_TYPED AutocompleteMatch.
-    AutocompleteInput input(
-        text_for_desired_tld_navigation, input_.cursor_position(), "com",
-        input_.current_page_classification(),
-        controller_->client()->GetSchemeClassifier(),
-        controller_->client()->ShouldDefaultTypedNavigationsToHttps(), 0,
-        false);
-    input.set_prevent_inline_autocomplete(input_.prevent_inline_autocomplete());
-    input.set_prefer_keyword(input_.prefer_keyword());
-    input.set_keyword_mode_entry_method(input_.keyword_mode_entry_method());
-    input.set_allow_exact_keyword_match(input_.allow_exact_keyword_match());
-    input.set_omit_asynchronous_matches(input_.omit_asynchronous_matches());
-    input.set_focus_type(input_.focus_type());
-    input_ = input;
-    AutocompleteMatch url_match(VerbatimMatchForInput(
-        autocomplete_controller()->history_url_provider(),
-        autocomplete_controller()->autocomplete_provider_client(), input_,
-        input_.canonicalized_url(), false));
-
-    base::UmaHistogramBoolean("Omnibox.Search.CtrlEnter.ResolvedAsUrl",
-                              url_match.destination_url.is_valid());
+    AutocompleteMatch url_match = searchbox::GenerateDotComMatch(
+        controller_->client(), autocomplete_controller(), input_,
+        text_for_desired_tld_navigation, &input_);
 
     if (url_match.destination_url.is_valid()) {
       // We have a valid URL, we use this newly generated AutocompleteMatch.
@@ -2541,7 +2562,7 @@ void OmniboxEditModel::AcceptInput(WindowOpenDisposition disposition,
   }
 
   if (paste_state_ != PasteState::kNone &&
-      match.type == AutocompleteMatchType::URL_WHAT_YOU_TYPED) {
+      match.type == omnibox::AutocompleteMatchType::kUrlWhatYouTyped) {
     // When the user pasted in a URL and hit enter, score it like a link click
     // rather than a normal typed URL, so it doesn't get inline autocompleted
     // as aggressively later.
@@ -2558,24 +2579,34 @@ void OmniboxEditModel::AcceptInput(WindowOpenDisposition disposition,
 void OmniboxEditModel::OnDefaultSearchExtensionDialogDone(
     OmniboxPopupSelection selection,
     AutocompleteMatch match,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const GURL& alternate_nav_url,
     const std::u16string& pasted_text,
     base::TimeTicks match_selection_timestamp,
-    bool proceed) {
+    OmniboxClient::ExtensionControlledDialogResult proceed) {
   // Reaching here mean that the default search engine was initially overridden
   // by an extension and that user either accepted or rejected the change.
   //
-  // When `proceed` is true, it means that the user accepted the change the
+  // When `proceed` is kAccept, it means that the user accepted the change the
   // search will continue as normal.
   //
-  // When `proceed` is false, it means that the user rejected the change.
+  // When `proceed` is kReject, it means that the user rejected the change.
   // Therefore, It is necessary to re-classify the input text using the current
   // (restored) settings and build the new navigation url.
-  if (proceed) {
+  //
+  // When `proceed` is kCancel, the dialog was closed without making a choice,
+  // and we don't do a search.
+  //
+  // kNoDialogShown means the confirmation turned out to be unnecessary and the
+  // user was never asked anything. The navigation we withheld must proceed
+  // exactly as originally requested.
+  if (proceed == OmniboxClient::ExtensionControlledDialogResult::kAccept ||
+      proceed ==
+          OmniboxClient::ExtensionControlledDialogResult::kNoDialogShown) {
     OpenMatch(selection, match, disposition, alternate_nav_url, pasted_text,
               match_selection_timestamp);
-  } else {
+  } else if (proceed ==
+             OmniboxClient::ExtensionControlledDialogResult::kReject) {
     std::u16string input_text =
         pasted_text.empty()
             ? (user_input_in_progress_ ? user_text_ : url_for_editing_)
@@ -2593,35 +2624,26 @@ void OmniboxEditModel::OnDefaultSearchExtensionDialogDone(
     // The omnibox is focused during the string classification, so we need to
     // focus the web contents after the string classification.
     controller_->client()->FocusWebContents();
+  } else {
+    CHECK_EQ(proceed, OmniboxClient::ExtensionControlledDialogResult::kCancel);
   }
-
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  if (base::FeatureList::IsEnabled(
-          features::kHappinessTrackingSurveysForDesktopSEHijacking) &&
-      base::FeatureList::IsEnabled(
-          extensions_features::kSearchEngineExplicitChoiceDialog)) {
-    HatsService* hats_service = HatsServiceFactory::GetForProfile(
-        static_cast<ChromeOmniboxClient*>(controller_->client())->profile(),
-        /*create_if_necessary=*/true);
-    if (hats_service) {
-      hats_service->LaunchDelayedSurvey(kHatsSurveyTriggerSEHijacking, 5000);
-    }
-  }
-#endif
 }
 
-void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
-                                 AutocompleteMatch match,
-                                 WindowOpenDisposition disposition,
-                                 const GURL& alternate_nav_url,
-                                 const std::u16string& pasted_text,
-                                 base::TimeTicks match_selection_timestamp) {
+void OmniboxEditModel::OpenMatch(
+    OmniboxPopupSelection selection,
+    AutocompleteMatch match,
+    ui::mojom::WindowOpenDisposition disposition,
+    const GURL& alternate_nav_url,
+    const std::u16string& pasted_text,
+    base::TimeTicks match_selection_timestamp,
+    const searchbox::AutocompleteSnapshot* snapshot) {
   // When `ShowConfirmationDialogIfDefaultSearchExtensionControlled` is called
   // for the first time and that the Dialog is shown, it early returns and
   // asynchronously waits until the Dialog is resolved. Once the Dialog is
   // resolved, the next call to
   // `ShowConfirmationDialogIfDefaultSearchExtensionControlled` return false and
   // the normal flow continues using the correct search engine.
+#if BUILDFLAG(ENABLE_EXTENSIONS)
   if (base::FeatureList::IsEnabled(
           extensions_features::kSearchEngineExplicitChoiceDialog) &&
       AutocompleteMatch::IsSearchType(match.type) && !match.keyword.empty() &&
@@ -2635,13 +2657,14 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
                   alternate_nav_url, pasted_text, match_selection_timestamp))) {
     return;
   }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
   // If the user is executing an action, this will be non-null and some match
   // opening and metrics behavior will be adjusted accordingly.
   OmniboxAction* action = nullptr;
-  if (selection.state == OmniboxPopupSelection::NORMAL &&
+  if (selection.state == OmniboxPopupSelection::LineState::kNormal &&
       match.takeover_action) {
-    DCHECK(match_selection_timestamp != base::TimeTicks());
+    DCHECK_NE(match_selection_timestamp, base::TimeTicks());
     action = match.takeover_action.get();
   } else if (selection.IsAction()) {
     DCHECK_LT(selection.action_index, match.actions.size());
@@ -2658,7 +2681,7 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
   // upon. Immediately return when attempting to open one.
   // When the toolbelt is enabled, a non-selectable match may still have
   // selectable actions on it, and these can still be executed.
-  if (match.type == AutocompleteMatchType::NULL_RESULT_MESSAGE &&
+  if (match.type == omnibox::AutocompleteMatchType::kNullResultMessage &&
       (!omnibox_feature_configs::Toolbelt::Get().enabled || !action)) {
     return;
   }
@@ -2669,22 +2692,24 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
   // suggestions in the existing open tab.
   bool is_open_tab_match =
       match.from_keyword &&
-      match.provider->type() == AutocompleteProvider::TYPE_OPEN_TAB;
+      match.type == omnibox::AutocompleteMatchType::kOpenTab;
   // Also switch the window disposition for tab switch actions. The action
   // itself will already open with SWITCH_TO_TAB disposition, but the change
   // is needed earlier for metrics.
   bool is_tab_switch_action =
       action && action->ActionId() == OmniboxActionId::TAB_SWITCH;
   if (is_open_tab_match || is_tab_switch_action) {
-    disposition = WindowOpenDisposition::SWITCH_TO_TAB;
+    disposition = ui::mojom::WindowOpenDisposition::kSwitchToTab;
   }
 
   TRACE_EVENT("omnibox", "OmniboxEditModel::OpenMatch", "match", match,
-              "disposition", disposition, "altenate_nav_url", alternate_nav_url,
-              "pasted_text", pasted_text);
+              "disposition", disposition, "alternate_nav_url",
+              alternate_nav_url, "pasted_text", pasted_text, "is_search",
+              AutocompleteMatch::IsSearchType(match.type), "match_type",
+              omnibox::AutocompleteMatchTypeToString(match.type));
   const base::TimeTicks& now(base::TimeTicks::Now());
   base::TimeDelta elapsed_time_since_user_first_modified_omnibox(
-      now - time_user_first_modified_omnibox_);
+      now - metrics_tracker_.time_user_first_modified_omnibox());
   autocomplete_controller()
       ->UpdateMatchDestinationURLWithAdditionalSearchboxStats(
           elapsed_time_since_user_first_modified_omnibox, &match);
@@ -2692,19 +2717,22 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
   GURL destination_url = action ? action->getUrl() : match.destination_url;
 
   // Save the result of the interaction, but do not record the histogram yet.
-  focus_resulted_in_navigation_ = true;
+  metrics_tracker_.set_focus_resulted_in_navigation(true);
 
-  omnibox::RecordActionShownForAllActions(autocomplete_controller()->result(),
-                                          selection);
-  HistoryFuzzyProvider::RecordOpenMatchMetrics(
-      autocomplete_controller()->result(), match);
+  const AutocompleteResult& result =
+      snapshot ? snapshot->result : autocomplete_controller()->result();
+  omnibox::RecordActionShownForAllActions(result, selection);
+
+  const AutocompleteInput& input = snapshot ? snapshot->input : input_;
 
   std::u16string input_text(pasted_text);
   if (input_text.empty()) {
-    input_text = user_input_in_progress_ ? user_text_ : url_for_editing_;
+    input_text =
+        snapshot ? input.text()
+                 : (user_input_in_progress_ ? user_text_ : url_for_editing_);
   }
-  // Create a dummy AutocompleteInput for use in calling VerbatimMatchForInput()
-  // to create an alternate navigational match.
+  // Create a dummy AutocompleteInput for use in calling
+  // ComputeAlternativeNavMatch() to create an alternate navigational match.
   AutocompleteInput alternate_input(
       input_text, GetPageClassification(),
       controller_->client()->GetSchemeClassifier(),
@@ -2725,18 +2753,19 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
   // cases when this happens, the user never modified the omnibox.)
   const bool popup_open = controller_->IsPopupOpen();
   const base::TimeDelta default_time_delta = base::Milliseconds(-1);
-  if (input_.IsZeroSuggest() || !pasted_text.empty()) {
+  if (input.IsZeroSuggest() || !pasted_text.empty()) {
     elapsed_time_since_user_first_modified_omnibox = default_time_delta;
     elapsed_time_since_last_change_to_default_match = default_time_delta;
   }
 
   base::TimeDelta elapsed_time_since_user_focused_omnibox = default_time_delta;
-  if (!last_omnibox_focus_.is_null()) {
-    elapsed_time_since_user_focused_omnibox = now - last_omnibox_focus_;
+  if (!metrics_tracker_.last_omnibox_focus().is_null()) {
+    elapsed_time_since_user_focused_omnibox =
+        now - metrics_tracker_.last_omnibox_focus();
     // Only record focus to open time when a focus actually happened (as
     // opposed to, say, dragging a link onto the omnibox).
     omnibox::LogFocusToOpenTime(
-        elapsed_time_since_user_focused_omnibox, input_.IsZeroSuggest(),
+        elapsed_time_since_user_focused_omnibox, input.IsZeroSuggest(),
         GetPageClassification(), match,
         selection.IsAction() ? selection.action_index : -1);
   }
@@ -2753,15 +2782,14 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
   //     are ignored regardless).
   const bool dropdown_ignored =
       (!popup_open && !omnibox::IsWebUISearchbox(GetPageClassification())) ||
-      selection.line >= autocomplete_controller()->result().size() ||
-      !pasted_text.empty();
+      selection.line >= result.size() || !pasted_text.empty();
   ACMatches fake_single_entry_matches;
   fake_single_entry_matches.push_back(match);
   AutocompleteResult fake_single_entry_result;
   fake_single_entry_result.AppendMatches(fake_single_entry_matches);
 
   std::u16string user_text =
-      input_.IsZeroSuggest() ? std::u16string() : input_text;
+      input.IsZeroSuggest() ? std::u16string() : input_text;
   size_t completed_length = match.allowed_to_be_default_match
                                 ? match.inline_autocompletion.length()
                                 : std::u16string::npos;
@@ -2769,16 +2797,15 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
                           ->autocomplete_provider_client()
                           ->IsOffTheRecord();
   OmniboxLog log(
-      user_text, just_deleted_text_, input_.type(), is_keyword_selected(),
+      user_text, just_deleted_text_, input.type(), is_keyword_selected(),
       keyword_mode_entry_method_, popup_open,
       dropdown_ignored ? OmniboxPopupSelection(0) : selection, disposition,
       !pasted_text.empty(),
       SessionID::InvalidValue(),  // don't know tab ID; set later if appropriate
       GetPageClassification(), elapsed_time_since_user_first_modified_omnibox,
       completed_length, elapsed_time_since_last_change_to_default_match,
-      dropdown_ignored ? fake_single_entry_result
-                       : autocomplete_controller()->result(),
-      destination_url, is_incognito, input_.IsZeroSuggest(), match.session);
+      dropdown_ignored ? fake_single_entry_result : result, destination_url,
+      is_incognito, input.IsZeroSuggest(), match.session);
   DCHECK(dropdown_ignored ||
          (log.elapsed_time_since_user_first_modified_omnibox >=
           log.elapsed_time_since_last_change_to_default_match))
@@ -2788,8 +2815,9 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
   log.elapsed_time_since_user_focused_omnibox =
       elapsed_time_since_user_focused_omnibox;
   log.ukm_source_id = controller_->client()->GetUKMSourceId();
+  log.input_state = input.input_state();
 
-  if ((disposition == WindowOpenDisposition::CURRENT_TAB) &&
+  if ((disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) &&
       controller_->client()->CurrentPageExists()) {
     // If we know the destination is being opened in the current tab,
     // we can easily get the tab ID.  (If it's being opened in a new
@@ -2798,35 +2826,50 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
   }
   autocomplete_controller()->AddProviderAndTriggeringLogs(&log);
 
-  base::UmaHistogramEnumeration("Omnibox.SuggestionUsed.RichAutocompletion",
-                                match.rich_autocompletion_triggered);
+  searchbox::RecordSuggestionUsedMetrics(match);
 
   omnibox::LogIPv4PartsCount(user_text, destination_url, completed_length);
 
   controller_->client()->OnURLOpenedFromOmnibox(&log);
   OmniboxEventGlobalTracker::GetInstance()->OnURLOpened(&log);
 
-  LOCAL_HISTOGRAM_BOOLEAN("Omnibox.EventCount", true);
-  omnibox::answer_data_parser::LogAnswerUsed(match.answer_type);
+  autocomplete_controller()->MaybeProcessInlineLocationSuggestionMatch(match);
 
-  TemplateURLService* service = controller_->client()->GetTemplateURLService();
-  TemplateURL* template_url = match.GetTemplateURL(service);
+  // Ends the omnibox edit session now that a match has been accepted: dismisses
+  // the Full WebUI popup and reverts the box to its unedited state. Background
+  // tab navigations leave the session intact, since the omnibox keeps focus.
+  auto end_edit_session = [&] {
+    if (disposition == ui::mojom::WindowOpenDisposition::kNewBackgroundTab) {
+      return;
+    }
+    if (view_ && view_->IsFullWebUIOmnibox()) {
+      if (auto* state_manager = controller_->popup_state_manager()) {
+        state_manager->SetPopupState(OmniboxPopupState::kNone);
+      }
+    }
+    if (view_) {
+      base::AutoReset<bool> tmp(&in_revert_, true);
+      view_->RevertAll();
+    }
+  };
+
+  TemplateURLService* template_url_service =
+      controller_->client()->GetTemplateURLService();
+  TemplateURL* template_url = match.GetTemplateURL(template_url_service);
   if (template_url) {
     // |match| is a Search navigation or a URL navigation in keyword mode; log
     // search engine usage metrics.
-    AutocompleteMatch::LogSearchEngineUsed(match, service);
+    AutocompleteMatch::LogSearchEngineUsed(match, template_url_service);
 
     if (ui::PageTransitionTypeIncludingQualifiersIs(
             match.transition, ui::PAGE_TRANSITION_KEYWORD) ||
         match.provider->type() ==
-            AutocompleteProvider::TYPE_UNSCOPED_EXTENSION) {
+            AutocompleteProvider::Type::kUnscopedExtension) {
       // User is in keyword mode or accepted an unscoped extension suggestion,
       // increment usage count for the keyword.
-      base::RecordAction(base::UserMetricsAction("AcceptedKeyword"));
-      EmitAcceptedKeywordSuggestionHistogram(keyword_mode_entry_method_,
-                                             template_url);
-      controller_->client()->GetTemplateURLService()->IncrementUsageCount(
-          template_url);
+      searchbox::EmitAcceptedKeywordSuggestionHistogram(
+          keyword_mode_entry_method_, template_url);
+      template_url_service->IncrementUsageCount(template_url);
 
       // Notify the extension of the selected input, but ignore if the selection
       // corresponds to an action created by an extension in unscoped mode.
@@ -2834,10 +2877,7 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
           !action) {
         controller_->client()->ProcessExtensionMatch(input_text, template_url,
                                                      match, disposition);
-        if (disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB && view_) {
-          base::AutoReset<bool> tmp(&in_revert_, true);
-          view_->RevertAll();
-        }
+        end_edit_session();
         // Avoid calling `OmniboxClient::OnAutocompleteAccept()`. The extension
         // was notfied of the accepted input and will handle the navigation.
         return;
@@ -2873,50 +2913,18 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
     }
   }
 
-  TemplateURLService* template_url_service =
-      controller_->client()->GetTemplateURLService();
-  if (action) {
-    OmniboxAction::ExecutionContext context(
-        *(autocomplete_controller()->autocomplete_provider_client()),
-        base::BindOnce(&OmniboxClient::OnAutocompleteAccept,
-                       controller_->client()->AsWeakPtr()),
-        match_selection_timestamp, disposition);
-    base::UmaHistogramMicrosecondsTimes(
-        "Omnibox.InputToExecuteAction",
-        base::TimeTicks::Now() - match_selection_timestamp);
-    action->Execute(context);
-    if (context.enter_starter_pack_id_ != 0 && template_url_service) {
-      template_url_starter_pack_data::StarterPackId starter_pack_id =
-          static_cast<template_url_starter_pack_data::StarterPackId>(
-              context.enter_starter_pack_id_);
-      if (const TemplateURL* starter_pack_turl =
-              template_url_service->FindStarterPackTemplateURL(
-                  starter_pack_id)) {
-        EnterKeywordMode(
-            OmniboxEventProto::TOOLBELT, starter_pack_turl,
-            AutocompleteMatch::GetKeywordPlaceholder(
-                starter_pack_turl,
-                controller_->client()->IsHistoryEmbeddingsEnabled()));
-        return;
-      }
-    }
-  }
+  end_edit_session();
 
-  if (disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB && view_) {
-    base::AutoReset<bool> tmp(&in_revert_, true);
-    view_->RevertAll();  // Revert the box to its unedited state.
+  if (action) {
+    OmniboxEditModelActionClient action_client(
+        *(autocomplete_controller()->autocomplete_provider_client()), *this);
+    controller_->client()->ExecuteAction(
+        action, disposition, match_selection_timestamp, action_client);
   }
 
   if (!action) {
-    // Track whether the destination URL sends us to a search results page
-    // using the default search provider.
-    if (template_url_service &&
-        template_url_service->IsSearchResultsPageFromDefaultSearchProvider(
-            match.destination_url)) {
-      base::RecordAction(
-          base::UserMetricsAction("OmniboxDestinationURLIsSearchOnDSP"));
-      base::UmaHistogramBoolean("Omnibox.Search.OffTheRecord", is_incognito);
-    }
+    searchbox::RecordNonActionSearchMetrics(
+        template_url_service, match, is_incognito, match_selection_timestamp);
 
     BookmarkModel* bookmark_model = controller_->client()->GetBookmarkModel();
     if (bookmark_model && bookmark_model->IsBookmarked(destination_url)) {
@@ -2928,23 +2936,17 @@ void OmniboxEditModel::OpenMatch(OmniboxPopupSelection selection,
     if (destination_url.is_valid()) {
       // This calls RevertAll again.
       base::AutoReset<bool> tmp(&in_revert_, true);
-
-      base::UmaHistogramMicrosecondsTimes(
-          "Omnibox.InputToAcceptNonAction",
-          base::TimeTicks::Now() - match_selection_timestamp);
       controller_->client()->OnAutocompleteAccept(
           destination_url, match.post_content.get(), disposition,
           ui::PageTransitionFromInt(match.transition |
                                     ui::PAGE_TRANSITION_FROM_ADDRESS_BAR),
           match.type, match_selection_timestamp,
-          input_.added_default_scheme_to_typed_url(),
-          input_.typed_url_had_http_scheme() &&
-              match.type == AutocompleteMatchType::URL_WHAT_YOU_TYPED,
+          input.added_default_scheme_to_typed_url(),
+          input.typed_url_had_http_scheme() &&
+              match.type == omnibox::AutocompleteMatchType::kUrlWhatYouTyped,
           input_text, match,
-          VerbatimMatchForInput(
-              autocomplete_controller()->history_url_provider(),
-              autocomplete_controller()->autocomplete_provider_client(),
-              alternate_input, alternate_nav_url, false));
+          autocomplete_controller()->ComputeAlternativeNavMatch(
+              alternate_input, alternate_nav_url));
     }
   }
 }
@@ -2986,7 +2988,7 @@ bool OmniboxEditModel::ShouldAcceptKeywordAfterInsertingSpaceAtEnd(
   // would have been shown. Even if this weren't the case, and the input matched
   // a keyword without showing a hint, entering keyword mode in this case would
   // be surprising.
-  if (!is_keyword_hint_) {
+  if (!is_keyword_hint()) {
     return false;
   }
 
@@ -3054,7 +3056,7 @@ bool OmniboxEditModel::ShouldAcceptKeywordAfterInsertingSpaceInMiddle(
     return false;
   }
 
-  // Check if  the text was unchanged. E.g. old text was 'youtube[ ]query' and
+  // Check if the text was unchanged. E.g. old text was 'youtube[ ]query' and
   // the user replaced the selected space with another space.
   if (old_text == new_text) {
     return false;
@@ -3064,6 +3066,17 @@ bool OmniboxEditModel::ShouldAcceptKeywordAfterInsertingSpaceInMiddle(
   // 'youtube google |query' shouldn't accept the 'youtube' keyword.
   if (new_text.substr(0, space_position)
           .find_first_of(base::kWhitespaceUTF16) != std::u16string_view::npos) {
+    return false;
+  }
+
+  // Check the word preceding the space matches a keyword.
+  std::u16string keyword;
+  base::TrimWhitespace(new_text.substr(0, space_position), base::TRIM_LEADING,
+                       &keyword);
+  const TemplateURL* turl =
+      autocomplete_controller()->keyword_provider()->GetTemplateUrlForText(
+          keyword, controller_->client()->GetTemplateURLService());
+  if (!turl || turl->keyword() != keyword) {
     return false;
   }
 
@@ -3096,7 +3109,8 @@ bool OmniboxEditModel::SetInputInProgressNoNotify(bool in_progress) {
 
   user_input_in_progress_ = in_progress;
   if (user_input_in_progress_) {
-    time_user_first_modified_omnibox_ = base::TimeTicks::Now();
+    metrics_tracker_.set_time_user_first_modified_omnibox(
+        base::TimeTicks::Now());
     base::RecordAction(base::UserMetricsAction("OmniboxInputInProgress"));
     autocomplete_controller()->ResetSession();
   }
@@ -3152,22 +3166,8 @@ std::u16string OmniboxEditModel::GetText() const {
   }
 }
 
-void OmniboxEditModel::SetKeyword(const std::u16string& keyword) {
-  keyword_ = keyword;
-}
-
-void OmniboxEditModel::SetKeywordPlaceholder(
-    const std::u16string& keyword_placeholder) {
-  keyword_placeholder_ = keyword_placeholder;
-}
-
-void OmniboxEditModel::SetIsKeywordHint(bool is_keyword_hint) {
-  is_keyword_hint_ = is_keyword_hint;
-}
-
-void OmniboxEditModel::RecordAiModeMetrics(const std::u16string& query_text,
-                                           bool activated,
-                                           bool via_keyboard) {
+void OmniboxEditModel::RecordAiModeMetrics(const std::u16string& query,
+                                           AimActivation activation) {
   const auto* triggered_feature_service =
       autocomplete_controller()
           ->autocomplete_provider_client()
@@ -3175,35 +3175,344 @@ void OmniboxEditModel::RecordAiModeMetrics(const std::u16string& query_text,
   const std::string page_context =
       ::metrics::OmniboxEventProto::PageClassification_Name(
           GetPageClassification());
+  std::string third_party;
+  if (auto* service = controller_->client()->GetAiModeButtonService()) {
+    // `config` may be null if the button wasn't shown.
+    if (auto* config = service->GetCurrentConfig()) {
+      third_party = (config->id == SearchEngineType::SEARCH_ENGINE_GOOGLE)
+                        ? ".google"
+                        : ".3p";
+    }
+  }
 
   // Record whether or not the AIM page action was shown during the session.
   const bool shown_in_session =
       triggered_feature_service->GetFeatureTriggeredInSession(
           metrics::OmniboxEventProto_Feature::
               OmniboxEventProto_Feature_AIM_PAGE_ACTION_OMNIBOX_ENTRYPOINT);
-  base::UmaHistogramBoolean(kOmniboxAimEntrypointShown, shown_in_session);
-  base::UmaHistogramBoolean(base::StrCat({kOmniboxAimEntrypointShown,
-                                          ".ByPageContext.", page_context}),
-                            shown_in_session);
+  RecordAimEntrypointMetric("Omnibox.AimEntrypoint.Shown", shown_in_session,
+                            page_context, third_party);
 
-  if (!activated) {
+  if (activation == AimActivation::kNotActivated) {
     return;
   }
 
   // Record whether or not the AIM page action was activated with non-empty
   // query text.
-  base::UmaHistogramBoolean(kOmniboxAimEntrypointActivatedUserTextPresent,
-                            !query_text.empty());
-  base::UmaHistogramBoolean(
-      base::StrCat({kOmniboxAimEntrypointActivatedUserTextPresent,
-                    ".ByPageContext.", page_context}),
-      !query_text.empty());
+  RecordAimEntrypointMetric("Omnibox.AimEntrypoint.Activated.UserTextPresent",
+                            !query.empty(), page_context, third_party);
 
   // Record the entry method used to activate the AIM page action.
-  base::UmaHistogramBoolean(kOmniboxAimEntrypointActivatedViaKeyboard,
-                            via_keyboard);
-  base::UmaHistogramBoolean(
-      base::StrCat({kOmniboxAimEntrypointActivatedViaKeyboard,
-                    ".ByPageContext.", page_context}),
-      via_keyboard);
+  const bool via_keyboard = activation == AimActivation::kKeyboard;
+  RecordAimEntrypointMetric("Omnibox.AimEntrypoint.Activated.ViaKeyboard",
+                            via_keyboard, page_context, third_party);
+
+  // Record button click metrics if activated via click or keyboard (not context
+  // menu).
+  // Note, the page classification mapping is different than for the histograms
+  // above. And despite its name being '...Click...', its logged for keyboard
+  // activation too.
+  if (activation == AimActivation::kClickOrGesture ||
+      activation == AimActivation::kKeyboard) {
+    OmniboxEventProto::PageClassification classification =
+        GetPageClassification();
+    const char* surface = "WebOmnibox";
+    if (omnibox::IsNtpOmnibox(classification)) {
+      surface = "NtpOmnibox";
+    } else if (omnibox::IsSearchResultsPage(classification)) {
+      surface = "SrpOmnibox";
+    }
+    std::string action =
+        base::StrCat({"ContextualSearch.AiModeButtonClick.", surface});
+    base::RecordAction(base::UserMetricsAction(action.c_str()));
+    base::UmaHistogramBoolean(action, true);
+  }
+}
+
+bool OmniboxEditModel::ShouldOpenAimPopup(
+    AimActivation activation,
+    omnibox::AutocompleteMatchType current_match_type) {
+  if (!controller_->client()->IsAimPopupEnabled()) {
+    return false;
+  }
+
+  // In general, adding a context will always open the AIM popup, while the AIM
+  // button will prefer to navigate to the AI page with a query prepopulated.
+  if (activation == AimActivation::kContextMenu) {
+    return true;
+  }
+
+  if (base::FeatureList::IsEnabled(omnibox::kAiModeEntryPointAlwaysNavigates)) {
+    return false;
+  }
+
+  // When the default suggestion is selected and the text is unmodified or
+  // clobbered, then there is no text to prepopulate, so resort to opening the
+  // AIM popup. `kNoMatch` is used on NTP focus and some other edge cases.
+  if ((popup_selection_.line == 0 ||
+       popup_selection_.line == OmniboxPopupSelection::kNoMatch) &&
+      (!user_input_in_progress_ || user_text_.empty())) {
+    return true;
+  }
+
+  // If a URL match has been selected, there are privacy concerns with
+  // prepopulating the URL when navigating to the AI page, so instead open the
+  // AIM popup. This also applies to when the default suggestion is still
+  // selected with a user edit that defaults a URL.
+  if (!AutocompleteMatch::IsSearchType(current_match_type)) {
+    return true;
+  }
+
+  return false;
+
+  // In summary:
+  // - Default suggestion selected:
+  //   - The text is unmodified -> AIM popup
+  //   - The text is clobbered -> AIM popup
+  //   - The text is modified, not empty, and defaults a URL -> AIM popup
+  //   - The text is modified, not empty, and defaults a search -> AI page
+  // - A non default suggestion is selected, regardless of user input state:
+  //   - If a URL suggestion is selected -> AIM popup
+  //   - If a search suggestion is selected -> AI page
+}
+
+void OmniboxEditModel::InitializeQueryContextualizerIfNeeded() {
+  if (query_contextualizer_initialized_) {
+    return;
+  }
+
+  query_contextualizer_initialized_ = true;
+#if !BUILDFLAG(IS_ANDROID)
+  if (!controller_->client()->IsChromeOmniboxClient()) {
+    return;
+  }
+
+  auto* chrome_omnibox_client =
+      static_cast<ChromeOmniboxClient*>(controller_->client());
+  auto* profile = chrome_omnibox_client->profile();
+  if (!profile || !chrome_omnibox_client->browser()) {
+    return;
+  }
+
+  auto get_session_callback = base::BindRepeating(
+      &OmniboxEditModel::GetOrCreateContextualSearchSessionHandle,
+      base::Unretained(this), profile);
+  auto get_viewport_options_callback =
+      base::BindRepeating([]() -> std::optional<lens::ImageEncodingOptions> {
+        return std::nullopt;
+      });
+
+  query_contextualizer_delegate_ =
+      std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
+          std::move(get_session_callback),
+          std::move(get_viewport_options_callback),
+          contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+              profile),
+          base::BindRepeating(
+              [](ChromeOmniboxClient* client) -> BrowserWindowInterface* {
+                return client->browser();
+              },
+              base::Unretained(chrome_omnibox_client)));
+  auto* service =
+      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(profile);
+  query_contextualizer_ =
+      std::make_unique<contextual_tasks::QueryContextualizer>(
+          service, query_contextualizer_delegate_.get());
+#endif
+}
+
+contextual_search::ContextualSearchSessionHandle*
+OmniboxEditModel::GetOrCreateContextualSearchSessionHandle(Profile* profile) {
+  if (!session_handle_) {
+    auto* service = ContextualSearchServiceFactory::GetForProfile(profile);
+    if (!service) {
+      return nullptr;
+    }
+    auto config_params = std::make_unique<
+        contextual_search::ContextualSearchContextController::ConfigParams>();
+    session_handle_ = service->CreateSession(
+        std::move(config_params),
+        contextual_search::ContextualSearchSource::kOmnibox,
+        lens::LensOverlayInvocationSource::kOmniboxContextualQuery);
+    if (session_handle_) {
+      session_handle_->CheckSearchContentSharingSettings(profile->GetPrefs());
+    }
+  }
+  return session_handle_.get();
+}
+
+void OmniboxEditModel::NavigateToAiModeWithContextualizer(
+    const std::u16string& query_text) {
+  bool sts_active =
+      session_handle_ &&
+      session_handle_->smart_tab_sharing_active().value_or(false);
+  contextual_tasks::QueryContextualizer::ContextualizeParams params;
+  params.task_id = std::nullopt;
+  params.query_text = base::UTF16ToUTF8(query_text);
+  params.on_ineligible_callback = base::DoNothing();
+  params.on_processed_callback = base::DoNothing();
+  auto on_contextualized_callback = base::BindOnce(
+      &OmniboxEditModel::
+          NavigateToAiModeWithContextualizerOnContextualizationComplete,
+      weak_factory_.GetWeakPtr(), query_text,
+      ui::mojom::WindowOpenDisposition::kCurrentTab);
+  if (contextual_tasks::GetIsContextualTasksNonBlockingUrlNavigationEnabled()) {
+    params.on_uploads_started_callback = std::move(on_contextualized_callback);
+    params.complete_callback = base::DoNothing();
+  } else {
+    params.complete_callback = std::move(on_contextualized_callback);
+  }
+  params.enable_smart_tab_selection = sts_active;
+  query_contextualizer_->Contextualize(std::move(params));
+}
+
+void OmniboxEditModel::
+    NavigateToAiModeWithContextualizerOnContextualizationComplete(
+        const std::u16string& query_text,
+        ui::mojom::WindowOpenDisposition disposition,
+        base::WeakPtr<contextual_search::ContextualSearchSessionHandle>
+            session_handle) {
+#if !BUILDFLAG(IS_ANDROID)
+  if (!controller_->client()->IsChromeOmniboxClient()) {
+    return;
+  }
+  auto* chrome_omnibox_client =
+      static_cast<ChromeOmniboxClient*>(controller_->client());
+
+  auto* profile = chrome_omnibox_client->profile();
+  // Create session handle so metrics can get recorded when a user enters AI
+  // mode through the omnibox entrypoint.
+  auto* active_session_handle = session_handle.get();
+  if (!active_session_handle) {
+    active_session_handle = GetOrCreateContextualSearchSessionHandle(profile);
+  }
+
+  if (active_session_handle) {
+    auto request_info =
+        std::make_unique<contextual_search::ContextualSearchContextController::
+                             CreateSearchUrlRequestInfo>();
+    request_info->query_text = base::UTF16ToUTF8(query_text);
+    request_info->query_start_time = base::Time::Now();
+    request_info->search_url_type = contextual_search::
+        ContextualSearchContextController::SearchUrlType::kAim;
+    request_info->aim_entry_point =
+        omnibox::DESKTOP_CHROME_OMNIBOX_KEYWORD_ENTRY_POINT;
+    request_info->invocation_source =
+        lens::LensOverlayInvocationSource::kOmniboxContextualQuery;
+
+    active_session_handle->CreateSearchUrl(
+        std::move(request_info),
+        base::BindOnce(
+            &OmniboxEditModel::
+                NavigateToAiModeWithContextualizerNavigateToUrlWithSession,
+            weak_factory_.GetWeakPtr(), active_session_handle->AsWeakPtr(),
+            query_text, disposition));
+    return;
+  }
+
+  GURL ai_mode_url =
+      GetUrlForAim(chrome_omnibox_client->GetTemplateURLService(),
+                   omnibox::DESKTOP_CHROME_OMNIBOX_KEYWORD_ENTRY_POINT,
+                   /*query_start_time=*/base::Time::Now(), query_text,
+                   lens::LensOverlayInvocationSource::kOmniboxContextualQuery,
+                   /*additional_params=*/{});
+
+  NavigateToAiModeWithContextualizerNavigateToUrlWithSession(
+      nullptr, query_text, disposition, ai_mode_url);
+#endif
+}
+
+void OmniboxEditModel::
+    NavigateToAiModeWithContextualizerNavigateToUrlWithSession(
+        base::WeakPtr<contextual_search::ContextualSearchSessionHandle>
+            session_handle,
+        const std::u16string& query_text,
+        ui::mojom::WindowOpenDisposition disposition,
+        GURL url) {
+#if !BUILDFLAG(IS_ANDROID)
+  auto* chrome_omnibox_client =
+      static_cast<ChromeOmniboxClient*>(controller_->client());
+  auto* location_bar = chrome_omnibox_client->GetLocationBar();
+  content::WebContents* web_contents =
+      location_bar ? location_bar->GetWebContents() : nullptr;
+
+  std::unique_ptr<contextual_search::ContextualSearchSessionHandle> new_handle;
+  auto* service = ContextualSearchServiceFactory::GetForProfile(
+      chrome_omnibox_client->profile());
+  if (session_handle && service) {
+    new_handle = service->GetSession(session_handle->session_id(),
+                                     session_handle->invocation_source());
+    if (new_handle) {
+      new_handle->set_smart_tab_sharing_active(
+          session_handle->smart_tab_sharing_active());
+      new_handle->set_smart_tab_sharing_toggled_since_last_turn(
+          session_handle->smart_tab_sharing_toggled_since_last_turn());
+      new_handle->set_sts_toggled_removed_contexts(
+          session_handle->sts_toggled_removed_contexts());
+      new_handle->SetSubmittedContextTokens(
+          session_handle->GetSubmittedContextTokens());
+      new_handle->SetPersistedTabs(session_handle->GetPersistedTabs());
+      new_handle->set_deselected_tabs_urls(
+          session_handle->deselected_tabs_urls());
+      new_handle->CheckSearchContentSharingSettings(
+          chrome_omnibox_client->profile()->GetPrefs());
+    }
+  }
+
+  if (new_handle && web_contents) {
+    auto navigation_handle_callback = base::BindOnce(
+        [](std::unique_ptr<contextual_search::ContextualSearchSessionHandle>
+               handle,
+           base::WeakPtr<content::WebContents> web_contents,
+           base::WeakPtr<content::NavigationHandle> navigation_handle) {
+          if (!web_contents) {
+            return;
+          }
+          auto* helper =
+              ContextualSearchWebContentsHelper::GetOrCreateForWebContents(
+                  web_contents.get());
+          helper->SetTaskSession(std::nullopt, std::move(handle), nullptr);
+        },
+        std::move(new_handle), web_contents->GetWeakPtr());
+
+    chrome_omnibox_client->OpenUrlWithCallback(
+        url, disposition, std::move(navigation_handle_callback));
+
+    // Manually close the popup and revert text synchronously here because
+    // `OpenUrlWithCallback` uses the asynchronous version of `Navigate()`.
+    // In the `else` block, `OpenUrl` uses the synchronous `Navigate()`, which
+    // causes the browser to immediately shift focus and reset state. For the
+    // async branch, doing it manually ensures immediate UI feedback.
+    if (view_) {
+      base::AutoReset<bool> tmp(&in_revert_, true);
+      view_->RevertAll();
+    }
+  } else {
+    chrome_omnibox_client->OpenUrl(url, disposition);
+  }
+#endif
+}
+
+void OmniboxEditModel::NavigateToAiModeWithoutContextualizer(
+    const std::u16string& query_text) {
+  GURL ai_mode_url =
+      GetUrlForAim(controller_->client()->GetTemplateURLService(),
+                   omnibox::DESKTOP_CHROME_OMNIBOX_KEYWORD_ENTRY_POINT,
+                   /*query_start_time=*/base::Time::Now(), query_text,
+                   lens::LensOverlayInvocationSource::kOmniboxContextualQuery,
+                   /*additional_params=*/{});
+  controller_->client()->OpenUrl(ai_mode_url);
+}
+
+void OmniboxEditModel::NavigateToThirdPartyAiMode(
+    const std::u16string& query_text) {
+  auto* config = GetAiModeButtonUiConfig(controller_);
+  std::string url(query_text.empty() ? config->navigation_url_empty
+                                     : config->navigation_url);
+  TemplateURLService* turl_service =
+      controller_->client()->GetTemplateURLService();
+  GURL ai_mode_url = turl_service->ExpandUrlTemplate(url, query_text);
+  if (ai_mode_url.is_valid()) {
+    controller_->client()->OpenUrl(ai_mode_url);
+  }
 }

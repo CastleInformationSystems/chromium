@@ -5,15 +5,18 @@
 import '//resources/cr_elements/cr_button/cr_button.js';
 import '//resources/cr_elements/cr_checkbox/cr_checkbox.js';
 import '//resources/cr_elements/cr_icon/cr_icon.js';
+import '//resources/cr_elements/cr_input/cr_input.js';
 import './icons.html.js';
+import '/strings.m.js';
 
 import type {CrCheckboxElement} from '//resources/cr_elements/cr_checkbox/cr_checkbox.js';
-
+import {loadTimeData} from '//resources/js/load_time_data.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
+
+import {browserProxyFactory} from '../report_unsafe_site.mojom-webui.js';
 
 import {getCss} from './report_unsafe_site_app.css.js';
 import {getHtml} from './report_unsafe_site_app.html.js';
-import {ReportUnsafeSiteBrowserProxyImpl} from './report_unsafe_site_browser_proxy.js';
 
 export interface ReportUnsafeSiteAppElement {
   $: {
@@ -39,21 +42,35 @@ export class ReportUnsafeSiteAppElement extends CrLitElement {
       pageUrl_: {type: String},
       includeScreenshot_: {type: Boolean},
       screenshotDataUri_: {type: String},
+      isSendingCsdPing_: {type: Boolean},
+      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
   protected accessor pageUrl_: string = '';
   protected accessor includeScreenshot_: boolean = false;
   protected accessor screenshotDataUri_: string = '';
+  protected accessor isSendingCsdPing_: boolean = false;
+  protected accessor webuiRoundedIconsEnabled_: boolean =
+      loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   override async connectedCallback() {
     super.connectedCallback();
-    const pageInfo = await ReportUnsafeSiteBrowserProxyImpl.getInstance()
-                         .getPageHandler()
-                         .getTriggeringPageInfo();
+    const pageHandler = browserProxyFactory.getInstance().handler;
+    const pageInfo = await pageHandler.getTriggeringPageInfo();
     this.pageUrl_ = pageInfo.pageUrl;
     this.screenshotDataUri_ = pageInfo.screenshotDataUri;
     this.includeScreenshot_ = (this.screenshotDataUri_.length > 0);
+  }
+
+  override firstUpdated() {
+    const pageHandler = browserProxyFactory.getInstance().handler;
+    pageHandler.showUi();
+
+    const title = this.shadowRoot.querySelector<HTMLElement>('.dialog-title');
+    if (title) {
+      title.focus();
+    }
   }
 
   protected onIncludeScreenshotCheckedChanged_(
@@ -62,18 +79,15 @@ export class ReportUnsafeSiteAppElement extends CrLitElement {
   }
 
   protected async onActionButtonClick_() {
-    const pageHandler =
-        ReportUnsafeSiteBrowserProxyImpl.getInstance().getPageHandler();
+    this.isSendingCsdPing_ = true;
+    const pageHandler = browserProxyFactory.getInstance().handler;
     await pageHandler.sendReport(this.includeScreenshot_);
-    // TODO(crbug.com/490928372) Show spinner while waiting for safe-browsing
-    // ping to be sent.
     pageHandler.closeDialog();
+    this.isSendingCsdPing_ = false;
   }
 
   protected onCancelButtonClick_() {
-    ReportUnsafeSiteBrowserProxyImpl.getInstance()
-        .getPageHandler()
-        .closeDialog();
+    browserProxyFactory.getInstance().handler.closeDialog();
   }
 }
 

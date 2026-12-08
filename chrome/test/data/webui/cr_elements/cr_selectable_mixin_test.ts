@@ -13,9 +13,9 @@ import {eventToPromise} from 'chrome://webui-test/test_util.js';
 suite('cr-scrollable-mixin', function() {
   const TestElementBase = CrSelectableMixin(CrLitElement);
 
-  class TestElement extends TestElementBase {
+  class TestDummyElement extends TestElementBase {
     static get is() {
-      return 'test-element';
+      return 'test-dummy';
     }
 
     override render() {
@@ -25,20 +25,20 @@ suite('cr-scrollable-mixin', function() {
     }
   }
 
-  customElements.define(TestElement.is, TestElement);
+  customElements.define(TestDummyElement.is, TestDummyElement);
 
-  let element: TestElement;
+  let element: TestDummyElement;
 
   setup(function() {
     document.body.innerHTML = getTrustedHtml(`
-      <test-element attr-for-selected="href" selected-attribute="selected"
+      <test-dummy attr-for-selected="href" selected-attribute="selected"
           selectable="[selectable]">
         <a href="/a" selectable>a</a>
         <a href="/b" selectable>b</a>
         <a href="/c" selectable>c</a>
         <a href="/d">d</a>
-      </test-element>`);
-    element = document.body.querySelector('test-element')!;
+      </test-dummy>`);
+    element = document.body.querySelector('test-dummy')!;
     return element.updateComplete;
   });
 
@@ -72,28 +72,35 @@ suite('cr-scrollable-mixin', function() {
   test('fires events', async () => {
     assertEquals(undefined, element.selected);
 
-    let selectEvent = eventToPromise('iron-select', element);
-    let activateEvent = eventToPromise('iron-activate', element);
+    let selectEvent =
+        eventToPromise<CustomEvent<{item: Element}>>('iron-select', element);
+    let activateEvent =
+        eventToPromise<CustomEvent<{item: Element, selected: string}>>(
+            'iron-activate', element);
     const elements = element.querySelectorAll('a');
     elements[0]!.click();
     const events = await Promise.all([activateEvent, selectEvent]);
 
-    assertEquals('/a', events[0]!.detail.selected);
-    assertEquals(elements[0], events[0]!.detail.item);
-    assertEquals(elements[0], events[1]!.detail.item);
+    assertEquals('/a', events[0].detail.selected);
+    assertEquals(elements[0], events[0].detail.item);
+    assertEquals(elements[0], events[1].detail.item);
     assertEquals('/a', element.selected);
 
-    selectEvent = eventToPromise('iron-select', element);
-    activateEvent = eventToPromise('iron-activate', element);
-    const deselectEvent = eventToPromise('iron-deselect', element);
+    selectEvent =
+        eventToPromise<CustomEvent<{item: Element}>>('iron-select', element);
+    activateEvent =
+        eventToPromise<CustomEvent<{item: Element, selected: string}>>(
+            'iron-activate', element);
+    const deselectEvent =
+        eventToPromise<CustomEvent<{item: Element}>>('iron-deselect', element);
     elements[1]!.click();
     const newEvents =
         await Promise.all([activateEvent, deselectEvent, selectEvent]);
 
-    assertEquals('/b', newEvents[0]!.detail.selected);
-    assertEquals(elements[1], newEvents[0]!.detail.item);
-    assertEquals(elements[0], newEvents[1]!.detail.item);
-    assertEquals(elements[1], newEvents[2]!.detail.item);
+    assertEquals('/b', newEvents[0].detail.selected);
+    assertEquals(elements[1], newEvents[0].detail.item);
+    assertEquals(elements[0], newEvents[1].detail.item);
+    assertEquals(elements[1], newEvents[2].detail.item);
     assertEquals('/b', element.selected);
   });
 
@@ -124,7 +131,7 @@ suite('cr-scrollable-mixin overrides', function() {
 
   class TestOverridesElement extends TestOverridesElementBase {
     static get is() {
-      return 'test-overrides-element';
+      return 'test-overrides';
     }
 
     override render() {
@@ -171,8 +178,7 @@ suite('cr-scrollable-mixin overrides', function() {
 
   setup(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    element = document.createElement('test-overrides-element') as
-        TestOverridesElement;
+    element = document.createElement('test-overrides') as TestOverridesElement;
     document.body.appendChild(element);
   });
 

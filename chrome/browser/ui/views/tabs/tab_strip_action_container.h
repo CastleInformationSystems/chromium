@@ -6,13 +6,11 @@
 #define CHROME_BROWSER_UI_VIEWS_TABS_TAB_STRIP_ACTION_CONTAINER_H_
 
 #include "base/memory/raw_ptr.h"
-#include "chrome/browser/glic/browser_ui/glic_button_controller_delegate.h"
-#include "chrome/browser/ui/tabs/glic_nudge_controller.h"
-#include "chrome/browser/ui/tabs/glic_nudge_delegate.h"
+#include "base/memory/weak_ptr.h"
+#include "chrome/browser/glic/browser_ui/glic_split_button_delegate.h"
 #include "chrome/browser/ui/views/glic/glic_button_interface.h"
 #include "chrome/browser/ui/views/tabs/glic/tab_strip_glic_actor_task_icon.h"
 #include "chrome/browser/ui/views/tabs/glic/tab_strip_glic_button.h"
-#include "chrome/browser/ui/views/tabs/tab_search_container.h"
 #include "chrome/common/buildflags.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/animation/slide_animation.h"
@@ -27,15 +25,23 @@ class Insets;
 }
 namespace glic {
 class TabStripGlicActorTaskIcon;
-}
+class GlicSplitButtonController;
+class GlicActivityListBubble;
+}  // namespace glic
 class BrowserWindowInterface;
 class GlicAndActorButtonsContainer;
+class ScopedTabStripModalUI;
+
+enum class LockedExpansionMode {
+  kNone = 0,
+  kWillShow,
+  kWillHide,
+};
 
 class TabStripActionContainer : public views::View,
                                 public views::AnimationDelegateViews,
                                 public views::MouseWatcherListener,
-                                public GlicNudgeDelegate,
-                                public glic::GlicButtonControllerDelegate {
+                                public glic::GlicSplitButtonDelegate {
   METADATA_HEADER(TabStripActionContainer, views::View)
 
  public:
@@ -89,8 +95,7 @@ class TabStripActionContainer : public views::View,
   };
 
   explicit TabStripActionContainer(
-      BrowserWindowInterface* browser_window_interface,
-      tabs::GlicNudgeController* glic_nudge_controller);
+      BrowserWindowInterface* browser_window_interface);
   TabStripActionContainer(const TabStripActionContainer&) = delete;
   TabStripActionContainer& operator=(const TabStripActionContainer&) = delete;
   ~TabStripActionContainer() override;
@@ -99,7 +104,8 @@ class TabStripActionContainer : public views::View,
     return animation_session_.get();
   }
 
-  views::LabelButton* GetGlicButton() { return glic_button_; }
+  views::LabelButton* GetGlicButtonForTesting() { return glic_button_; }
+  views::Separator* GetSeparatorForTesting() { return separator_; }
 
   glic::TabStripGlicActorTaskIcon* glic_actor_task_icon() {
     return glic_actor_task_icon_;
@@ -111,30 +117,31 @@ class TabStripActionContainer : public views::View,
   // views::MouseWatcherListener:
   void MouseMovedOutOfHost() override;
 
-  // GlicNudgeDelegate:
-  void OnTriggerGlicNudgeUI(std::string label) override;
-  void OnHideGlicNudgeUI() override;
-  bool GetIsShowingGlicNudge() override;
-
-  // GlicButtonControllerDelegate:
+  // GlicSplitButtonDelegate:
   void SetGlicShowState(bool show) override;
   void SetGlicPanelIsOpen(bool open) override;
+  void OnTriggerGlicNudgeUI(glic::NudgeParams params) override;
+  void OnHideGlicNudgeUI() override;
+  bool GetIsShowingGlicNudge() override;
+  void ShowGlicActorTaskIcon() override;
+  void HideGlicActorTaskIcon() override;
+  bool GetIsShowingGlicActorTaskIconNudge() override;
+  void SetGlicActorNudgeLabel(const std::u16string& nudge_label) override;
+  void TriggerGlicActorNudge(const std::u16string& nudge_label) override;
+  void SetGlicActorNudgePressedState(bool pressed) override;
+  void UpdateGlicSplitButtonUi(
+      const glic::GlicSplitButtonUiState& state) override;
+  void ShowActivityListBubble() override;
+  void CloseActivityListBubble() override;
+  bool IsActivityListBubbleShowing() override;
 
-  // UI Controls for the GlicActorTaskIcon:
-  void ShowGlicActorTaskIcon();
-  void HideGlicActorTaskIcon();
-  bool GetIsShowingGlicActorTaskIconNudge();
   views::FlexLayoutView* glic_actor_button_container();
-  void TriggerGlicActorNudge(const std::u16string nudge_text);
-  void ShowGlicActorNudge(const std::u16string nudge_text);
+  void ShowGlicActorNudge(const std::u16string& nudge_label);
 
   void UpdateButtonBorders(gfx::Insets button_insets);
 
  private:
   friend class TabStripActionContainerBrowserTest;
-
-  void DidBecomeActive(BrowserWindowInterface* browser);
-  void DidBecomeInactive(BrowserWindowInterface* browser);
 
   void ShowTabStripNudge(TabStripNudgeButton* button);
   void HideTabStripNudge(TabStripNudgeButton* button);
@@ -147,8 +154,6 @@ class TabStripActionContainer : public views::View,
   std::unique_ptr<glic::TabStripGlicButton> CreateGlicButton();
   void OnGlicButtonClicked();
   void OnGlicButtonDismissed();
-  void OnGlicButtonHovered();
-  void OnGlicButtonMouseDown();
   void OnGlicButtonAnimationEnded();
 
   std::unique_ptr<glic::TabStripGlicActorTaskIcon> CreateGlicActorTaskIcon();
@@ -191,9 +196,17 @@ class TabStripActionContainer : public views::View,
   // Helper to handles teardown logic when the task icon is fully gone.
   void FinalizeHideGlicActorTaskIcon();
 
+  // Update visibility of glic actor button
+  void UpdateGlicActorVisibility(bool should_show);
+
+  // Update visibility of glic button and action container
+  void UpdateGlicButtonVisibility(bool should_show);
+
+  // Update visibility of separator.
+  void UpdateSeparatorVisibility();
+
   // The button currently holding the lock to be shown/hidden.
   raw_ptr<TabStripNudgeButton> locked_expansion_button_ = nullptr;
-  raw_ptr<tabs::GlicNudgeController> glic_nudge_controller_ = nullptr;
 
   raw_ptr<views::Separator> separator_ = nullptr;
 
@@ -202,6 +215,7 @@ class TabStripActionContainer : public views::View,
   raw_ptr<glic::TabStripGlicActorTaskIcon> glic_actor_task_icon_ = nullptr;
 
   const raw_ptr<BrowserWindowInterface> browser_window_interface_ = nullptr;
+  base::WeakPtr<glic::GlicSplitButtonController> glic_split_button_controller_;
 
   // Timer for hiding tab_strip_nudge_button_ after show.
   base::OneShotTimer hide_tab_strip_nudge_timer_;
@@ -213,9 +227,8 @@ class TabStripActionContainer : public views::View,
   // Prevents other features from showing tabstrip-modal UI.
   std::unique_ptr<ScopedTabStripModalUI> scoped_tab_strip_modal_ui_;
 
-  std::list<base::CallbackListSubscription> subscriptions_;
-
   std::unique_ptr<TabStripNudgeAnimationSession> animation_session_;
+  std::unique_ptr<glic::GlicActivityListBubble> activity_list_bubble_;
 
   // Border insets as passed down from the HorizontalTabStripRegionView, used to
   // update button view borders.

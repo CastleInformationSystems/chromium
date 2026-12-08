@@ -6,9 +6,11 @@
 
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+#include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybufferallowshared_arraybufferviewallowshared_readablestream.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_image_decode_options.h"
@@ -16,7 +18,6 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_image_decoder_init.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.h"
-#include "third_party/blink/renderer/core/typed_arrays/dom_array_piece.h"
 #include "third_party/blink/renderer/modules/webcodecs/image_track.h"
 #include "third_party/blink/renderer/modules/webcodecs/image_track_list.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
@@ -29,9 +30,7 @@
 #include "third_party/blink/renderer/platform/heap/cross_thread_persistent.h"
 #include "third_party/blink/renderer/platform/image-decoders/segment_reader.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_skia.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -55,7 +54,7 @@ bool IsTypeSupportedInternal(String type) {
   // Additionally, since the ICO/CUR formats are simple, it seems fine to allow
   // the parsing to happen in JS while decoding for the individual BMP or PNG
   // files can be done using this API.
-  const auto type_lower = type.LowerASCII();
+  const auto type_lower = type.ToAsciiLower();
   if (type_lower == "image/x-icon" || type_lower == "image/vnd.microsoft.icon")
     return false;
 
@@ -67,11 +66,10 @@ ImageDecoder::AnimationOption AnimationOptionFromIsAnimated(bool is_animated) {
                      : ImageDecoder::AnimationOption::kPreferStillImage;
 }
 
-DOMException* CreateUnsupportedImageTypeException(String type) {
+DOMException* CreateUnsupportedImageTypeException(const String& type) {
   return MakeGarbageCollected<DOMException>(
       DOMExceptionCode::kNotSupportedError,
-      String::Format("The provided image type (%s) is not supported",
-                     type.Ascii().c_str()));
+      StrCat({"The provided image type (", type, ") is not supported"}));
 }
 
 // Helper class for ensuring memory safe usage of ArrayBufferContents by the
@@ -160,6 +158,9 @@ ImageDecoderExternal::ImageDecoderExternal(ScriptState* script_state,
     return;
   }
 
+  // Do not report unhandled rejections of the completed promise.
+  completed_property_->MarkAsHandled();
+
   UseCounter::Count(GetExecutionContext(), WebFeature::kWebCodecs);
 
   // |data| is a required field.
@@ -171,11 +172,12 @@ ImageDecoderExternal::ImageDecoderExternal(ScriptState* script_state,
     color_behavior = ColorBehavior::kIgnore;
   }
 
-  auto desired_size = SkISize::MakeEmpty();
-  if (init->hasDesiredWidth() && init->hasDesiredHeight())
-    desired_size = SkISize::Make(init->desiredWidth(), init->desiredHeight());
+  gfx::Size desired_size;
+  if (init->hasDesiredWidth() && init->hasDesiredHeight()) {
+    desired_size = gfx::Size(init->desiredWidth(), init->desiredHeight());
+  }
 
-  mime_type_ = init->type().LowerASCII();
+  mime_type_ = init->type().ToAsciiLower();
   if (!IsTypeSupportedInternal(mime_type_)) {
     tracks_->OnTracksReady(CreateUnsupportedImageTypeException(mime_type_));
     return;
@@ -189,6 +191,8 @@ ImageDecoderExternal::ImageDecoderExternal(ScriptState* script_state,
   decode_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
       {base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
+  main_task_runner_ =
+      GetExecutionContext()->GetTaskRunner(TaskType::kInternalMedia);
 
   if (init->data()->IsReadableStream()) {
     if (init->data()->GetAsReadableStream()->IsLocked() ||
@@ -216,35 +220,15 @@ ImageDecoderExternal::ImageDecoderExternal(ScriptState* script_state,
     return;
   }
 
-  base::span<const uint8_t> array_span;
-  switch (init->data()->GetContentType()) {
-    case V8ImageBufferSource::ContentType::kArrayBufferAllowShared:
-      if (auto* buffer = init->data()->GetAsArrayBufferAllowShared()) {
-        if (!buffer->IsDetached()) {
-          array_span = buffer->ByteSpanMaybeShared();
-        }
-      }
-      break;
-    case V8ImageBufferSource::ContentType::kArrayBufferViewAllowShared:
-      if (auto* view = init->data()->GetAsArrayBufferViewAllowShared().Get()) {
-        if (!view->IsDetached()) {
-          array_span = view->ByteSpanMaybeShared();
-        }
-      }
-      break;
-    case V8ImageBufferSource::ContentType::kReadableStream:
-      NOTREACHED();
-  }
-
-  auto buffer_contents =
-      TransferArrayBufferForSpan(init->transfer(), array_span, exception_state,
-                                 script_state_->GetIsolate());
-  if (exception_state.HadException()) {
+  DOMArrayBufferView* data = CoerceToArrayBufferView(*init->data());
+  if (data->byteLength() == 0) {
+    exception_state.ThrowTypeError("No image data provided");
     return;
   }
 
-  if (array_span.empty()) {
-    exception_state.ThrowTypeError("No image data provided");
+  auto [buffer_contents, array_span] = TransferArrayBuffers(
+      script_state_->GetIsolate(), init->transfer(), data, exception_state);
+  if (exception_state.HadException()) {
     return;
   }
 
@@ -490,8 +474,7 @@ void ImageDecoderExternal::MaybeSatisfyPendingDecodes() {
     if (failed_) {
       request->exception = MakeGarbageCollected<DOMException>(
           DOMExceptionCode::kEncodingError,
-          String::Format("Failed to decode frame at index %d",
-                         request->frame_index));
+          Format("Failed to decode frame at index {}", request->frame_index));
       continue;
     }
 
@@ -516,12 +499,26 @@ void ImageDecoderExternal::MaybeSatisfyPendingDecodes() {
     request->bytes_read_index = bytes_read_;
 
     ++num_submitted_decodes_;
-    decoder_->AsyncCall(&ImageDecoderCore::Decode)
-        .WithArgs(request->frame_index, request->complete_frames_only,
-                  CrossThreadUnretained(request->abort_flag.get()))
-        .Then(CrossThreadBindOnce(&ImageDecoderExternal::OnDecodeReady,
-                                  MakeUnwrappingCrossThreadHandle(
-                                      decode_weak_factory_.GetWeakCell())));
+    // We'd like to use `AsyncCall()` here, but `AsyncCall().Then()` replies via
+    // `SequencedTaskRunner::GetCurrentDefault()`, which is not paused or frozen
+    // with the ExecutionContext (and wrapping `Then()` with `BindPostTask()`
+    // would add an extra task hop).
+    decoder_->PostTaskWithThisObject(CrossThreadBindOnce(
+        [](uint32_t frame_index, bool complete_frames_only,
+           const base::AtomicFlag* abort_flag,
+           base::OnceCallback<void(
+               std::unique_ptr<ImageDecoderCore::ImageDecodeResult>)> done_cb,
+           ImageDecoderCore* core) {
+          std::move(done_cb).Run(
+              core->Decode(frame_index, complete_frames_only, abort_flag));
+        },
+        request->frame_index, request->complete_frames_only,
+        CrossThreadUnretained(request->abort_flag.get()),
+        base::BindPostTask(main_task_runner_,
+                           ConvertToBaseOnceCallback(CrossThreadBindOnce(
+                               &ImageDecoderExternal::OnDecodeReady,
+                               MakeUnwrappingCrossThreadHandle(
+                                   decode_weak_factory_.GetWeakCell()))))));
   }
 
   auto new_end = std::stable_partition(
@@ -593,9 +590,9 @@ void ImageDecoderExternal::OnDecodeReady(
     // Once we're data complete, if no further image can be decoded, we should
     // reject the decode() since it can't be satisfied.
     if (data_complete_) {
-      request->range_error_message = String::Format(
-          "Unexpected end of image. Request for frame index %d "
-          "can't be satisfied.",
+      request->range_error_message = Format(
+          "Unexpected end of image. Request for frame index {} can't be "
+          "satisfied.",
           request->frame_index);
     }
 
@@ -606,7 +603,8 @@ void ImageDecoderExternal::OnDecodeReady(
   request->result = ImageDecodeResult::Create();
   request->result->setImage(
       MakeGarbageCollected<VideoFrame>(base::MakeRefCounted<VideoFrameHandle>(
-          std::move(result->frame), std::move(result->sk_image))));
+          std::move(result->frame), std::move(result->sk_image),
+          /*timestamp=*/std::nullopt, GetExecutionContext())));
   request->result->setComplete(result->complete);
   MaybeSatisfyPendingDecodes();
 }
@@ -618,10 +616,18 @@ void ImageDecoderExternal::DecodeMetadata() {
   ++pending_metadata_requests_;
   DCHECK_GE(pending_metadata_requests_, 1);
 
-  decoder_->AsyncCall(&ImageDecoderCore::DecodeMetadata)
-      .Then(CrossThreadBindOnce(
-          &ImageDecoderExternal::OnMetadata,
-          MakeUnwrappingCrossThreadHandle(weak_factory_.GetWeakCell())));
+  // See comment in `MaybeSatisfyPendingDecodes()` for why we avoid
+  // `AsyncCall().Then()` here.
+  decoder_->PostTaskWithThisObject(CrossThreadBindOnce(
+      [](base::OnceCallback<void(ImageDecoderCore::ImageMetadata)> done_cb,
+         ImageDecoderCore* core) {
+        std::move(done_cb).Run(core->DecodeMetadata());
+      },
+      base::BindPostTask(
+          main_task_runner_,
+          ConvertToBaseOnceCallback(CrossThreadBindOnce(
+              &ImageDecoderExternal::OnMetadata,
+              MakeUnwrappingCrossThreadHandle(weak_factory_.GetWeakCell()))))));
 }
 
 void ImageDecoderExternal::OnMetadata(

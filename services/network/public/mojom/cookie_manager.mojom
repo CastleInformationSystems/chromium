@@ -9,8 +9,8 @@ import "components/content_settings/core/common/content_settings_types.mojom";
 import "mojo/public/mojom/base/time.mojom";
 import "sandbox/policy/mojom/context.mojom";
 import "services/network/public/mojom/cookie_partition_key.mojom";
-import "services/network/public/mojom/first_party_sets.mojom";
 import "services/network/public/mojom/schemeful_site.mojom";
+import "url/mojom/origin.mojom";
 import "url/mojom/url.mojom";
 
 // Parameters for constructing a cookie manager.
@@ -18,24 +18,31 @@ struct CookieManagerParams {
   // Whether or not third party cookies should be blocked.
   bool block_third_party_cookies = false;
 
-  // Whether tracking protection for 3PCD (prefs + UX) is enabled.
-  bool tracking_protection_enabled_for_3pcd = false;
-
-  // Whether Third Party Cookie Deprecation mitigations efforts such as Third
-  // Party Cookie Deprecation Metadata grants are permitted.
-  bool mitigations_enabled_for_3pcd = false;
-
   // Content settings for CookieManager.
   map<content_settings.mojom.ContentSettingsType,
     array<content_settings.mojom.ContentSettingPatternSource>> content_settings;
 
   // Schemes that unconditionally allow cookies from secure origins.
+  // Note: ContentBrowserClient::ShouldTreatURLSchemeAsFirstPartyWhenTopLevel()
+  // needs to be aware of the schemes set here in order to work correctly for
+  // embedded frames.
   array<string> secure_origin_cookies_allowed_schemes;
+
+  // Top-level origins that unconditionally allow cookies from secure origins.
+  // The key is the top-level origin to check for, the values are
+  // permitted sites to access cookies for (and will be checked in order).
+  //
+  // Note: Opaque origins are not allowed and will be ignored.
+  map<url.mojom.Origin, array<SchemefulSite>>
+      secure_origin_cookies_allowed_origins;
 
   // Schemes that unconditionally allow cookies from the same scheme.
   array<string> matching_scheme_cookies_allowed_schemes;
 
   // Schemes that unconditionally allow third party cookies.
+  // Note: ContentBrowserClient::ShouldTreatURLSchemeAsFirstPartyWhenTopLevel()
+  // needs to be aware of the schemes set here in order to work correctly for
+  // embedded frames.
   array<string> third_party_cookies_allowed_schemes;
 
   // Whether or not to allow cookies for file:// URLs. Can be overridden by
@@ -94,16 +101,11 @@ enum CookieEffectiveSameSite {
 // Defined in net::CookieInclusionStatus::ExemptionReason.
 enum CookieExemptionReason {
     kNone = 0,
-    kUserSetting = 1,
-    k3PCDMetadata = 2,
-    k3PCDDeprecationTrial = 3,
-    kTopLevel3PCDDeprecationTrial = 4,
-    k3PCDHeuristics = 5,
-    kEnterprisePolicy = 6,
-    kStorageAccess = 7,
-    kTopLevelStorageAccess = 8,
-    kScheme = 9,
-    kSameSiteNoneCookiesInSandbox = 10,
+    kUserSetting,
+    kEnterprisePolicy,
+    kStorageAccess,
+    kScheme,
+    kSameSiteNoneCookiesInSandbox,
 };
 
 enum ContextType {
@@ -121,7 +123,6 @@ enum CookieSameSiteContextMetadataDowngradeType {
 };
 
 enum CookieSourceType {
-  kUnknown,
   kHTTP,
   kScript,
   kOther,
@@ -209,7 +210,7 @@ struct CanonicalCookie {
   // -1 because of url::PORT_UNSPECIFIED
   // url/third_party/mozilla/url_parse.h
   int32 source_port = -1;
-  CookieSourceType source_type = kUnknown;
+  CookieSourceType source_type = kOther;
 };
 
 struct ExclusionReasons {
@@ -527,12 +528,6 @@ interface CookieManager {
 
   // Enables/Disables blocking of third-party cookies.
   BlockThirdPartyCookies(bool block);
-
-  // Enables/Disables mitigations for third-party cookies deprecation.
-  SetMitigationsEnabledFor3pcd(bool enable);
-
-  // Enables/Disables tracking protection for 3PCD (prefs + UX).
-  SetTrackingProtectionEnabledFor3pcd(bool enable);
 
   // Adds a pre-commit delay to the cookie database sqlite persistent store.
   // This delay occurs before every commit and blocks the background task

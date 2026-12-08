@@ -55,7 +55,7 @@ class SiteDataClearer : public BrowsingDataRemover::Observer {
         remover_(nullptr) {
     remover_ =
         BrowserContextImpl::From(browser_context)->GetBrowsingDataRemover();
-    DCHECK(remover_);
+    CHECK(remover_, base::NotFatalUntil::M159);
     scoped_observation_.Observe(remover_.get());
   }
 
@@ -64,11 +64,18 @@ class SiteDataClearer : public BrowsingDataRemover::Observer {
     // destroyed should be the "delete this" part in
     // OnBrowsingDataRemoverDone() function, and it invokes the |callback_|. So
     // when this destructor is called, the |callback_| should be null.
-    DCHECK(!callback_);
+    CHECK(!callback_, base::NotFatalUntil::M159);
   }
 
   void RunAndDestroySelfWhenDone() {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+    // Keep a baseline count of 1 until all tasks have been scheduled so that
+    // synchronous task completion cannot destroy `this` before the method
+    // finishes, and so that `callback_` and self-deletion still run if no
+    // individual tasks are scheduled.
+    CHECK_EQ(pending_task_count_, 0, base::NotFatalUntil::M159);
+    pending_task_count_ = 1;
+
     // Cookies and channel IDs are scoped to
     // a) eTLD+1 of |origin|'s host if |origin|'s host is a registrable domain
     //    or a subdomain thereof
@@ -131,6 +138,8 @@ class SiteDataClearer : public BrowsingDataRemover::Observer {
       remove_mask |= BrowsingDataRemover::DATA_TYPE_DOM_STORAGE;
       remove_mask |= BrowsingDataRemover::DATA_TYPE_PRIVACY_SANDBOX;
       remove_mask |= BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS;
+      remove_mask |=
+          BrowsingDataRemover::DATA_TYPE_DECLARATIVE_PERFORMANCE_OBSERVER;
       // Internal data should not be removed by site-initiated deletions.
       remove_mask &= ~BrowsingDataRemover::DATA_TYPE_PRIVACY_SANDBOX_INTERNAL;
       // Some deletions should also be more narrow for Clear-Site-Data, to avoid
@@ -141,6 +150,7 @@ class SiteDataClearer : public BrowsingDataRemover::Observer {
 
     if (clear_site_data_types_.Has(ClearSiteDataType::kCache)) {
       remove_mask |= BrowsingDataRemover::DATA_TYPE_CACHE;
+      remove_mask |= BrowsingDataRemover::DATA_TYPE_LOGICAL_CLEAR;
     }
 
     if (clear_site_data_types_.Has(ClearSiteDataType::kPrefetchCache)) {
@@ -170,10 +180,13 @@ class SiteDataClearer : public BrowsingDataRemover::Observer {
           std::move(origin_filter_builder), this);
     }
 
-    // We clear client hints for both cookie and cache clears.
+    // We should clear client hints when we clear cookies and cache as well.
+    // The client hints cache is only read in first-party contexts, so can only
+    // be cleared in them too (see ClearSiteDataHandler::Run for the warning).
     if (clear_site_data_types_.HasAny({ClearSiteDataType::kCookies,
                                        ClearSiteDataType::kCache,
-                                       ClearSiteDataType::kClientHints})) {
+                                       ClearSiteDataType::kClientHints}) &&
+        (!storage_key_ || storage_key_->IsFirstPartyContext())) {
       pending_task_count_++;
 
       // For client hints, no mask is being passed per se. Therefore, when
@@ -184,19 +197,20 @@ class SiteDataClearer : public BrowsingDataRemover::Observer {
                                   weak_factory_.GetWeakPtr(), 0));
     }
 
-    DCHECK_GT(pending_task_count_, 0);
+    OnBrowsingDataRemoverDone(/*failed_data_types=*/0);
   }
 
  private:
   // BrowsingDataRemover::Observer:
   void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
-    DCHECK(pending_task_count_);
+    CHECK(pending_task_count_, base::NotFatalUntil::M159);
     if (--pending_task_count_) {
       return;
     }
 
-    std::move(callback_).Run();
+    base::OnceClosure callback = std::move(callback_);
     delete this;
+    std::move(callback).Run();
   }
 
   const std::optional<StoragePartitionConfig> storage_partition_config_;
@@ -228,12 +242,13 @@ void ClearSiteData(
     std::optional<blink::StorageKey> storage_key,
     bool partitioned_state_allowed_only,
     base::OnceClosure callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   // It's not possible to clear all storage and also only specific buckets.
-  DCHECK(!clear_site_data_types.Has(ClearSiteDataType::kStorage) ||
-         storage_buckets_to_remove.empty());
-  if (!browser_context) {
+  CHECK(!clear_site_data_types.Has(ClearSiteDataType::kStorage) ||
+            storage_buckets_to_remove.empty(),
+        base::NotFatalUntil::M159);
+  if (!browser_context || browser_context->ShutdownStarted()) {
     std::move(callback).Run();
     return;
   }

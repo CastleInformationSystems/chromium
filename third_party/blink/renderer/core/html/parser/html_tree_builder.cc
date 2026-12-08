@@ -28,6 +28,8 @@
 
 #include <memory>
 
+#include "base/feature_list.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_fragment.h"
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
@@ -35,12 +37,14 @@
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
+#include "third_party/blink/renderer/core/html/custom/ce_reactions_scope.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_control_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_opt_group_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_option_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_text_area_element.h"
+#include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
 #include "third_party/blink/renderer/core/html/html_template_element.h"
 #include "third_party/blink/renderer/core/html/parser/atomic_html_token.h"
 #include "third_party/blink/renderer/core/html/parser/html_document_parser.h"
@@ -51,6 +55,9 @@
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/mathml_names.h"
+#include "third_party/blink/renderer/core/sanitizer/sanitizer.h"
+#include "third_party/blink/renderer/core/script/script_element_base.h"
+#include "third_party/blink/renderer/core/script/script_loader.h"
 #include "third_party/blink/renderer/core/svg_names.h"
 #include "third_party/blink/renderer/core/xlink_names.h"
 #include "third_party/blink/renderer/core/xml_names.h"
@@ -60,6 +67,7 @@
 #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/network/http_names.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
@@ -76,7 +84,72 @@ namespace {
 inline bool IsHTMLSpaceOrReplacementCharacter(UChar character) {
   return IsHTMLSpace<UChar>(character) || character == kReplacementCharacter;
 }
+
+bool IsCSPMetaTagForPreload(AtomicHTMLToken* token) {
+  DCHECK_EQ(token->GetType(), HTMLToken::kStartTag);
+  if (token->GetHTMLTag() != HTMLTag::kMeta) {
+    return false;
+  }
+
+  Attribute* equiv_attribute =
+      token->GetAttributeItem(html_names::kHttpEquivAttr);
+  return equiv_attribute &&
+         EqualIgnoringAsciiCase(equiv_attribute->Value(),
+                                http_names::kContentSecurityPolicy);
+}
+
+enum class FeatureResetMode {
+  kUseCached,
+  kResetForTesting,
+};
+
+bool DeferTreeBuilderFlushEnabled(
+    FeatureResetMode reset_mode = FeatureResetMode::kUseCached) {
+  static bool kEnabled =
+      base::FeatureList::IsEnabled(features::kDeferTreeBuilderFlush);
+  if (reset_mode == FeatureResetMode::kResetForTesting) {
+    kEnabled = base::FeatureList::IsEnabled(features::kDeferTreeBuilderFlush);
+  }
+  return kEnabled;
+}
+
+base::TimeDelta DeferTreeBuilderFlushInitialInterval(
+    FeatureResetMode reset_mode = FeatureResetMode::kUseCached) {
+  static base::TimeDelta kInterval =
+      features::kDeferTreeBuilderFlushInitialInterval.Get();
+  if (reset_mode == FeatureResetMode::kResetForTesting) {
+    kInterval = features::kDeferTreeBuilderFlushInitialInterval.Get();
+  }
+  return kInterval;
+}
+
+base::TimeDelta DeferTreeBuilderFlushMaxInterval(
+    FeatureResetMode reset_mode = FeatureResetMode::kUseCached) {
+  static base::TimeDelta kInterval =
+      features::kDeferTreeBuilderFlushMaxInterval.Get();
+  if (reset_mode == FeatureResetMode::kResetForTesting) {
+    kInterval = features::kDeferTreeBuilderFlushMaxInterval.Get();
+  }
+  return kInterval;
+}
+
+double DeferTreeBuilderFlushMultiplier(
+    FeatureResetMode reset_mode = FeatureResetMode::kUseCached) {
+  static double kMultiplier = features::kDeferTreeBuilderFlushMultiplier.Get();
+  if (reset_mode == FeatureResetMode::kResetForTesting) {
+    kMultiplier = features::kDeferTreeBuilderFlushMultiplier.Get();
+  }
+  return kMultiplier;
+}
+
 }  // namespace
+
+void HTMLTreeBuilder::ResetCachedFeaturesForTesting() {
+  DeferTreeBuilderFlushEnabled(FeatureResetMode::kResetForTesting);
+  DeferTreeBuilderFlushInitialInterval(FeatureResetMode::kResetForTesting);
+  DeferTreeBuilderFlushMaxInterval(FeatureResetMode::kResetForTesting);
+  DeferTreeBuilderFlushMultiplier(FeatureResetMode::kResetForTesting);
+}
 
 static TextPosition UninitializedPositionValue1() {
   return TextPosition(OrdinalNumber::FromOneBasedInt(-1),
@@ -251,8 +324,7 @@ class HTMLTreeBuilder::CharacterTokenBuffer {
       return {String(), WhitespaceMode::kNotAllWhitespace};
     }
     if (length == start - end_) {  // It's all whitespace.
-      return {String(characters_.Substring(start, start - end_)),
-              whitespace_mode};
+      return {String(characters_.substr(start, start - end_)), whitespace_mode};
     }
 
     // All HTML spaces are ASCII.
@@ -288,21 +360,24 @@ HTMLTreeBuilder::HTMLTreeBuilder(HTMLDocumentParser* parser,
                                  ParserContentPolicy parser_content_policy,
                                  const HTMLParserOptions& options,
                                  bool include_shadow_roots,
-                                 ContainerNode* fragment_target,
+                                 DocumentFragment* fragment_target,
                                  Element* fragment_context_element,
                                  CustomElementRegistry* registry,
-                                 StreamingSanitizer* sanitizer)
+                                 StreamingSanitizer* sanitizer,
+                                 ParserRootInsertionPoint* root_insertion_point)
     : tree_(parser->ReentryPermit(),
             document,
             parser_content_policy,
             fragment_target,
             fragment_context_element,
             registry,
-            sanitizer),
+            sanitizer,
+            root_insertion_point),
       insertion_mode_(kInitialMode),
       original_insertion_mode_(kInitialMode),
       should_skip_leading_newline_(false),
       include_shadow_roots_(include_shadow_roots),
+      is_text_document_(document.IsTextDocument()),
       frameset_ok_(true),
       parser_(parser),
       script_to_process_start_position_(UninitializedPositionValue1()),
@@ -311,24 +386,28 @@ HTMLTreeBuilder::HTMLTreeBuilder(HTMLDocumentParser* parser,
                                  Document& document,
                                  ParserContentPolicy parser_content_policy,
                                  const HTMLParserOptions& options,
-                                 bool include_shadow_roots)
+                                 bool include_shadow_roots,
+                                 CustomElementRegistry* registry,
+                                 StreamingSanitizer* sanitizer)
     : HTMLTreeBuilder(parser,
                       document,
                       parser_content_policy,
                       options,
                       include_shadow_roots,
-                      nullptr,
-                      nullptr,
-                      nullptr,
-                      nullptr) {}
+                      /*fragment_target=*/nullptr,
+                      /*fragment_context_element=*/nullptr,
+                      registry,
+                      sanitizer,
+                      /*root_insertion_point=*/nullptr) {}
 HTMLTreeBuilder::HTMLTreeBuilder(HTMLDocumentParser* parser,
-                                 ContainerNode* fragment_target,
+                                 DocumentFragment* fragment_target,
                                  Element* context_element,
                                  ParserContentPolicy parser_content_policy,
                                  const HTMLParserOptions& options,
                                  bool include_shadow_roots,
                                  CustomElementRegistry* registry,
-                                 StreamingSanitizer* sanitizer)
+                                 StreamingSanitizer* sanitizer,
+                                 ParserRootInsertionPoint* root_insertion_point)
     : HTMLTreeBuilder(parser,
                       fragment_target->GetDocument(),
                       parser_content_policy,
@@ -337,7 +416,8 @@ HTMLTreeBuilder::HTMLTreeBuilder(HTMLDocumentParser* parser,
                       fragment_target,
                       context_element,
                       registry,
-                      sanitizer) {
+                      sanitizer,
+                      root_insertion_point) {
   DCHECK(IsMainThread());
   fragment_context_.Init(fragment_target, context_element);
 
@@ -345,30 +425,29 @@ HTMLTreeBuilder::HTMLTreeBuilder(HTMLDocumentParser* parser,
   // http://www.whatwg.org/specs/web-apps/current-work/multipage/the-end.html#fragment-case
   // For efficiency, we skip step 4.2 ("Let root be a new html element with no
   // attributes") and instead use the DocumentFragment as a root node.
-  tree_.OpenElements()->PushRootNode(MakeGarbageCollected<HTMLStackItem>(
-      fragment_target, HTMLStackItem::kItemForDocumentFragmentNode));
+  tree_.OpenElements()->PushRootNode(
+      HTMLStackItem::CreateForDocumentFragment(fragment_target));
 
   if (IsA<HTMLTemplateElement>(*context_element))
     template_insertion_modes_.push_back(kTemplateContentsMode);
 
   ResetInsertionModeAppropriately();
+
+  // The first token is tokenized before ConstructTree(), so initialize the
+  // tokenizer flags from the context element now.
+  UpdateTokenizerFlags();
 }
 
 HTMLTreeBuilder::~HTMLTreeBuilder() = default;
 
 void HTMLTreeBuilder::FragmentParsingContext::Init(
-    ContainerNode* fragment_target,
+    DocumentFragment* fragment_target,
     Element* context_element) {
   DCHECK(fragment_target);
-  DCHECK((RuntimeEnabledFeatures::DocumentPatchingEnabled() &&
-          ((fragment_target == context_element) ||
-           fragment_target->IsShadowRoot() &&
-               To<ShadowRoot>(fragment_target)->host() == context_element)) ||
-         (fragment_target->IsDocumentFragment() &&
-          !fragment_target->HasChildren()));
+  DCHECK(!fragment_target->HasChildren());
   fragment_target_ = fragment_target;
-  context_element_stack_item_ = MakeGarbageCollected<HTMLStackItem>(
-      context_element, HTMLStackItem::kItemForContextElement);
+  context_element_stack_item_ =
+      HTMLStackItem::CreateForContextElement(context_element);
 }
 
 void HTMLTreeBuilder::FragmentParsingContext::Trace(Visitor* visitor) const {
@@ -418,33 +497,68 @@ void HTMLTreeBuilder::ConstructTree(AtomicHTMLToken* token) {
   if (parser_->IsDetached())
     return;
 
+  UpdateTokenizerFlags();
+}
+
+void HTMLTreeBuilder::UpdateTokenizerFlags() {
+  bool in_non_html_namespace = false;
   bool in_foreign_content = false;
   if (!tree_.IsEmpty()) {
     HTMLStackItem* adjusted_current_node = AdjustedCurrentStackItem();
+    in_non_html_namespace = !adjusted_current_node->IsInHTMLNamespace();
     in_foreign_content =
-        !adjusted_current_node->IsInHTMLNamespace() &&
+        in_non_html_namespace &&
         !HTMLElementStack::IsHTMLIntegrationPoint(adjusted_current_node) &&
         !HTMLElementStack::IsMathMLTextIntegrationPoint(adjusted_current_node);
   }
 
   parser_->tokenizer().SetForceNullCharacterReplacement(
       GetInsertionMode() == kTextMode || in_foreign_content);
-  parser_->tokenizer().SetShouldAllowCDATA(in_foreign_content);
-
-  tree_.ExecuteQueuedTasks();
-  // We might be detached now.
+  parser_->tokenizer().SetShouldAllowCDATA(in_non_html_namespace);
 }
 
 void HTMLTreeBuilder::ProcessToken(AtomicHTMLToken* token) {
+  if (!options_.scripting_flag && tree_.OpenElements() &&
+      tree_.OpenElements()->Topmost(HTMLTag::kNoscript)) {
+    bool is_markup = token->GetType() == HTMLToken::kStartTag ||
+                     token->GetType() == HTMLToken::kComment ||
+                     (token->GetType() == HTMLToken::kEndTag &&
+                      token->GetHTMLTag() != HTMLTag::kNoscript) ||
+                     token->HasEntity();
+    if (is_markup) {
+      Document* document = parser_->GetDocument();
+      if (IsParsingFragment() && fragment_context_.ContextElement()->HasTagName(
+                                     html_names::kTemplateTag)) {
+        UseCounter::Count(
+            document, WebFeature::kNoscriptMarkupWithScriptingDisabledTemplate);
+      } else if (document->IsDOMParserDocument()) {
+        UseCounter::Count(
+            document,
+            WebFeature::kNoscriptMarkupWithScriptingDisabledDOMParser);
+      } else if (document->IsXHRDocument()) {
+        UseCounter::Count(document,
+                          WebFeature::kNoscriptMarkupWithScriptingDisabledXHR);
+      } else if (document->GetFrame() != nullptr) {
+        UseCounter::Count(
+            document,
+            WebFeature::kNoscriptMarkupWithScriptingDisabledIframeSandbox);
+      } else {
+        UseCounter::Count(
+            document,
+            WebFeature::kNoscriptMarkupWithScriptingDisabledNoBrowsingContext);
+      }
+    }
+  }
+
   if (token->GetType() == HTMLToken::kCharacter) {
     ProcessCharacter(token);
     return;
   }
 
   // Any non-character token needs to cause us to flush any pending text
-  // immediately. NOTE: flush() can cause any queued tasks to execute, possibly
-  // re-entering the parser.
-  tree_.Flush();
+  // immediately. NOTE: FlushPendingText() can cause any queued tasks to
+  // execute, possibly re-entering the parser.
+  tree_.FlushPendingText();
   should_skip_leading_newline_ = false;
 
   switch (token->GetType()) {
@@ -574,7 +688,7 @@ void MapLoweredLocalNameToName(PrefixedNameToQualifiedNameMap* map,
   for (size_t i = 0; i < names.size(); ++i) {
     const QualifiedName& name = *names[i];
     const AtomicString& local_name = name.LocalName();
-    AtomicString lowered_local_name = local_name.LowerASCII();
+    AtomicString lowered_local_name = local_name.ToAsciiLower();
     if (lowered_local_name != local_name)
       map->insert(lowered_local_name, name);
   }
@@ -693,7 +807,6 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
     case HTMLTag::kBase:
     case HTMLTag::kBasefont:
     case HTMLTag::kBgsound:
-    case HTMLTag::kCommand:
     case HTMLTag::kLink:
     case HTMLTag::kMeta:
     case HTMLTag::kNoframes:
@@ -775,7 +888,8 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
       // Per spec https://html.spec.whatwg.org/C/#parsing-main-inbody,
       // section "A start tag whose tag name is "input""
       if (tree_.OpenElements()->InScope(HTMLTag::kSelect)) {
-        bool parent_select = IsA<HTMLSelectElement>(tree_.CurrentNode());
+        HTMLSelectElement* parent_select =
+            DynamicTo<HTMLSelectElement>(tree_.CurrentNode());
         bool parent_option_optgroup =
             IsA<HTMLOptionElement>(tree_.CurrentNode()) ||
             IsA<HTMLOptGroupElement>(tree_.CurrentNode());
@@ -798,6 +912,16 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
         } else {
           UseCounter::Count(tree_.CurrentNode()->GetDocument(),
                             WebFeature::kInputParsedAncestorSelect);
+        }
+
+        if (parent_select && !parent_select->WasOptionInserted()) {
+          if (RuntimeEnabledFeatures::InputInSelectEnabled()) {
+            // <input> tags are allowed inside <select> if they come before any
+            // of the <option>s.
+            add_select_end_tag = false;
+          }
+          UseCounter::Count(tree_.CurrentNode()->GetDocument(),
+                            WebFeature::kInputParsedParentSelectNoOptions);
         }
 
         if (add_select_end_tag) {
@@ -852,16 +976,20 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
       should_skip_leading_newline_ = true;
       frameset_ok_ = false;
       break;
-    case HTMLTag::kForm:
-      if (tree_.IsFormElementPointerNonNull() && !IsParsingTemplateContents()) {
+    case HTMLTag::kForm: {
+      bool is_parsing_template_contents = IsParsingTemplateContents();
+      if (tree_.IsFormElementPointerNonNull() &&
+          !is_parsing_template_contents) {
         ParseError(token);
         UseCounter::Count(tree_.CurrentNode()->GetDocument(),
                           WebFeature::kHTMLParseErrorNestedForm);
         break;
       }
       ProcessFakePEndTagIfPInButtonScope();
-      tree_.InsertHTMLFormElement(token);
+      tree_.InsertHTMLFormElement(token, /*is_demoted=*/false,
+                                  is_parsing_template_contents);
       break;
+    }
     case HTMLTag::kDd:
     case HTMLTag::kDt:
       ProcessCloseWhenNestedTag<IsDdOrDt>(token);
@@ -962,12 +1090,12 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
       frameset_ok_ = false;
       break;
     case HTMLTag::kTextarea:
-      tree_.InsertHTMLElement(token);
       should_skip_leading_newline_ = true;
       parser_->tokenizer().SetState(HTMLTokenizer::kRCDATAState);
       original_insertion_mode_ = insertion_mode_;
       frameset_ok_ = false;
       SetInsertionMode(kTextMode);
+      tree_.InsertHTMLElement(token);
       break;
     case HTMLTag::kXmp:
       ProcessFakePEndTagIfPInButtonScope();
@@ -1081,6 +1209,13 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
     case HTMLTag::kTr:
       ParseError(token);
       break;
+    case HTMLTag::kCommand:
+      if (!RuntimeEnabledFeatures::HTMLCommandElementRemovalEnabled()) {
+        bool did_process = ProcessStartTagForInHead(token);
+        DCHECK(did_process);
+        break;
+      }
+      [[fallthrough]];
     default:
       if (token->GetName() == mathml_names::kMathTag.LocalName()) {
         tree_.ReconstructTheActiveFormattingElements();
@@ -1094,9 +1229,7 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
         tree_.InsertForeignElement(token, svg_names::kNamespaceURI);
       } else {
         tree_.ReconstructTheActiveFormattingElements();
-        // Flush before creating custom elements. NOTE: Flush() can cause any
-        // queued tasks to execute, possibly re-entering the parser.
-        tree_.Flush();
+        tree_.FlushPendingText();
         tree_.InsertHTMLElement(token);
       }
       break;
@@ -1105,14 +1238,21 @@ void HTMLTreeBuilder::ProcessStartTagForInBody(AtomicHTMLToken* token) {
 
 namespace {
 String DeclarativeShadowRootModeFromToken(AtomicHTMLToken* token,
-                                          const Document& document,
-                                          bool include_shadow_roots) {
+                                          Document& document,
+                                          bool include_shadow_roots,
+                                          bool is_fragment_context) {
   Attribute* mode_attribute =
       token->GetAttributeItem(html_names::kShadowrootmodeAttr);
   if (!mode_attribute) {
     return String();
   }
   if (!include_shadow_roots) {
+    UseCounter::Count(
+        document,
+        is_fragment_context
+            ? WebFeature::kDeclarativeShadowDomRejectedByFragmentParser
+            : WebFeature::kDeclarativeShadowDomRejectedByNormalParser);
+
     document.AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         mojom::blink::ConsoleMessageSource::kOther,
         mojom::blink::ConsoleMessageLevel::kWarning,
@@ -1128,9 +1268,9 @@ String DeclarativeShadowRootModeFromToken(AtomicHTMLToken* token,
 void HTMLTreeBuilder::ProcessTemplateStartTag(AtomicHTMLToken* token) {
   tree_.ActiveFormattingElements()->AppendMarker();
   tree_.InsertHTMLTemplateElement(
-      token,
-      DeclarativeShadowRootModeFromToken(
-          token, tree_.OwnerDocumentForCurrentNode(), include_shadow_roots_));
+      token, DeclarativeShadowRootModeFromToken(
+                 token, tree_.OwnerDocumentForCurrentNode(),
+                 include_shadow_roots_, !!fragment_context_.FragmentTarget()));
   frameset_ok_ = false;
   template_insertion_modes_.push_back(kTemplateContentsMode);
   SetInsertionMode(kTemplateContentsMode);
@@ -1261,13 +1401,18 @@ void HTMLTreeBuilder::ProcessStartTagForInTable(AtomicHTMLToken* token) {
       // break to hit "anything else" case.
       break;
     }
-    case HTMLTag::kForm:
+    case HTMLTag::kForm: {
+      bool is_parsing_template_contents = IsParsingTemplateContents();
       ParseError(token);
-      if (tree_.IsFormElementPointerNonNull() && !IsParsingTemplateContents())
+      if (tree_.IsFormElementPointerNonNull() &&
+          !is_parsing_template_contents) {
         return;
-      tree_.InsertHTMLFormElement(token, true);
+      }
+      tree_.InsertHTMLFormElement(token, /*is_demoted=*/true,
+                                  is_parsing_template_contents);
       tree_.OpenElements()->Pop();
       return;
+    }
     case HTMLTag::kTemplate:
       ProcessTemplateStartTag(token);
       return;
@@ -1415,10 +1560,8 @@ void HTMLTreeBuilder::ProcessStartTag(AtomicHTMLToken* token) {
           return;
         case CAPTION_COL_OR_COLGROUP_CASES:
         case TABLE_BODY_CONTEXT_CASES:
-          // FIXME: This is slow.
-          if (!tree_.OpenElements()->InTableScope(HTMLTag::kTbody) &&
-              !tree_.OpenElements()->InTableScope(HTMLTag::kThead) &&
-              !tree_.OpenElements()->InTableScope(HTMLTag::kTfoot)) {
+          if (!tree_.OpenElements()->InTableScope(
+                  {HTMLTag::kTbody, HTMLTag::kThead, HTMLTag::kTfoot})) {
             DCHECK(IsParsingFragmentOrTemplateContents());
             ParseError(token);
             return;
@@ -1501,6 +1644,12 @@ void HTMLTreeBuilder::ProcessStartTag(AtomicHTMLToken* token) {
           DCHECK(did_process);
           return;
         }
+        case HTMLTag::kHead:
+          if (!RuntimeEnabledFeatures::
+                  HTMLParserIgnoreHeadInNoscriptEnabled()) {
+            break;
+          }
+          [[fallthrough]];
         case HTMLTag::kNoscript:
           ParseError(token);
           return;
@@ -1636,6 +1785,10 @@ void HTMLTreeBuilder::ProcessAnyOtherEndTagForInBody(AtomicHTMLToken* token) {
 
 // http://www.whatwg.org/specs/web-apps/current-work/multipage/tokenization.html#parsing-main-inbody
 void HTMLTreeBuilder::CallTheAdoptionAgency(AtomicHTMLToken* token) {
+  CEReactionsScope reactions(parser_->GetDocument()->GetAgent().isolate());
+  SubframeLoadingDisabler disabler(tree_.OpenElements()->RootNode());
+  tree_.FlushPendingText();
+
   // The adoption agency algorithm is N^2. We limit the number of iterations
   // to stop from hanging the whole browser. This limit is specified in the
   // adoption agency algorithm:
@@ -1653,19 +1806,21 @@ void HTMLTreeBuilder::CallTheAdoptionAgency(AtomicHTMLToken* token) {
     return;
   }
 
-  // 1, 2, 3 and 16 are covered by the for() loop.
+  // 3, 4.1 and 4.2 are covered by the loop condition.
   for (int i = 0; i < kOuterIterationLimit; ++i) {
     // 4.
     // ClosestElementInScopeWithName() returns null for non-html tags.
-    if (!token->IsValidHTMLTag())
+    if (!token->IsValidHTMLTag()) {
       return ProcessAnyOtherEndTagForInBody(token);
+    }
     Element* formatting_element =
         tree_.ActiveFormattingElements()->ClosestElementInScopeWithName(
             token->GetName());
-    // 4.a
-    if (!formatting_element)
+    // 4.3
+    if (!formatting_element) {
       return ProcessAnyOtherEndTagForInBody(token);
-    // 4.c
+    }
+    // 4.5
     if ((tree_.OpenElements()->Contains(formatting_element)) &&
         !tree_.OpenElements()->InScope(formatting_element)) {
       ParseError(token);
@@ -1673,7 +1828,7 @@ void HTMLTreeBuilder::CallTheAdoptionAgency(AtomicHTMLToken* token) {
       DVLOG(1) << "Not implemented.";
       return;
     }
-    // 4.b
+    // 4.4
     HTMLStackItem* formatting_element_item =
         tree_.OpenElements()->Find(formatting_element);
     if (!formatting_element_item) {
@@ -1681,80 +1836,208 @@ void HTMLTreeBuilder::CallTheAdoptionAgency(AtomicHTMLToken* token) {
       tree_.ActiveFormattingElements()->Remove(formatting_element);
       return;
     }
-    // 4.d
-    if (formatting_element != tree_.CurrentElement())
+    // 4.6
+    if (formatting_element != tree_.CurrentElement()) {
       ParseError(token);
-    // 5.
+    }
+    // 4.7
     HTMLStackItem* furthest_block =
         tree_.OpenElements()->FurthestBlockForFormattingElement(
             formatting_element);
-    // 6.
+    // 4.8
     if (!furthest_block) {
       tree_.OpenElements()->PopUntilPopped(formatting_element);
       tree_.ActiveFormattingElements()->Remove(formatting_element);
       return;
     }
-    // 7.
+    // 4.9
     DCHECK(furthest_block->IsAboveItemInStack(formatting_element_item));
     HTMLStackItem* common_ancestor = formatting_element_item->NextItemInStack();
-    // 8.
+    // 4.10
     HTMLFormattingElementList::Bookmark bookmark =
         tree_.ActiveFormattingElements()->BookmarkFor(formatting_element);
-    // 9.
+    // 4.11
     HTMLStackItem* node = furthest_block;
     HTMLStackItem* next_node = node->NextItemInStack();
     HTMLStackItem* last_node = furthest_block;
-    // 9.1, 9.2, 9.3 and 9.11 are covered by the for() loop.
-    for (int j = 0; j < kInnerIterationLimit; ++j) {
-      // 9.4
-      node = next_node;
-      DCHECK(node);
-      // Save node->next() for the next iteration in case node is deleted in
-      // 9.5.
-      next_node = node->NextItemInStack();
-      // 9.5
-      if (!tree_.ActiveFormattingElements()->Contains(node->GetElement())) {
-        tree_.OpenElements()->Remove(node->GetElement());
-        node = nullptr;
-        continue;
-      }
-      // 9.6
-      if (node == formatting_element_item) {
-        break;
-      }
-      // 9.7
-      HTMLStackItem* new_item = tree_.CreateElementFromSavedToken(node);
-
-      HTMLFormattingElementList::Entry* node_entry =
-          tree_.ActiveFormattingElements()->Find(node->GetElement());
-      node_entry->ReplaceElement(new_item);
-      tree_.OpenElements()->Replace(node, new_item);
-      node = new_item;
-
-      // 9.8
-      if (last_node == furthest_block)
-        bookmark.MoveToAfter(node_entry);
-      // 9.9
-      tree_.Reparent(node, last_node);
-      // 9.10
-      last_node = node;
+    if (tree_.SanitizeAndReturnAction(last_node->GetElement()) !=
+        Sanitizer::Action::kKeep) {
+      last_node = nullptr;
     }
-    // 10.
-    tree_.InsertAlreadyParsedChild(common_ancestor, last_node);
-    // 11.
+    if (RuntimeEnabledFeatures::HTMLAdoptionAlgorithmNewStepsEnabled()) {
+      bool node_in_active_formatting_elements = false;
+      // 4.12
+      int inner_loop_counter = 0;
+      while (true) {
+        // 4.13
+        // 4.13.1
+        inner_loop_counter++;
+        // 4.13.2
+        node = next_node;
+        DCHECK(node);
+        // Save node->next() for the next iteration in case node is deleted in
+        // 4.13.5.
+        next_node = node->NextItemInStack();
+        // 4.13.3
+        // This loop is guaranteed to terminate because formatting_element_item
+        // is always present higher up in the stack of open elements.
+        if (node == formatting_element_item) {
+          break;
+        }
+        node_in_active_formatting_elements =
+            tree_.ActiveFormattingElements()->Contains(node->GetElement());
+        // 4.13.4
+        if (inner_loop_counter > kInnerIterationLimit &&
+            node_in_active_formatting_elements) {
+          tree_.ActiveFormattingElements()->Remove(node->GetElement());
+          // Set to false so the subsequent step (4.13.5) removes the node from
+          // the stack of open elements and continues the inner loop.
+          node_in_active_formatting_elements = false;
+        }
+        // 4.13.5
+        if (!node_in_active_formatting_elements) {
+          tree_.OpenElements()->Remove(node->GetElement());
+          node = nullptr;
+          continue;
+        }
+        // 4.13.6
+        HTMLStackItem* new_item = tree_.CreateElementFromSavedToken(node);
+        HTMLFormattingElementList::Entry* node_entry =
+            tree_.ActiveFormattingElements()->Find(node->GetElement());
+        node_entry->ReplaceElement(new_item);
+        tree_.OpenElements()->Replace(node, new_item);
+        node = new_item;
+
+        // 4.13.7
+        if (last_node == furthest_block) {
+          bookmark.MoveToAfter(node->GetElement());
+        }
+        // 4.13.8
+        Sanitizer::Action action =
+            tree_.SanitizeAndReturnAction(node->GetElement());
+
+        switch (action) {
+          case Sanitizer::Action::kKeep:
+          case Sanitizer::Action::kKeepElement:
+            if (last_node) {
+              tree_.Reparent(node, last_node);
+            }
+            // 4.13.9
+            last_node = node;
+            break;
+          case Sanitizer::Action::kDrop:
+            if (last_node) {
+              tree_.RemoveNode(last_node);
+            }
+            last_node = nullptr;
+            break;
+          case Sanitizer::Action::kReplaceWithChildren:
+            break;
+        }
+      }
+    } else {
+      // 9.1, 9.2, 9.3 and 9.11 are covered by the for() loop.
+      for (int j = 0; j < kInnerIterationLimit; ++j) {
+        // 9.4
+        node = next_node;
+        DCHECK(node);
+        // Save node->next() for the next iteration in case node is deleted in
+        // 9.5.
+        next_node = node->NextItemInStack();
+        // 9.5
+        if (!tree_.ActiveFormattingElements()->Contains(node->GetElement())) {
+          tree_.OpenElements()->Remove(node->GetElement());
+          node = nullptr;
+          continue;
+        }
+        // 9.6
+        if (node == formatting_element_item) {
+          break;
+        }
+        // 9.7
+        HTMLStackItem* new_item = tree_.CreateElementFromSavedToken(node);
+        HTMLFormattingElementList::Entry* node_entry =
+            tree_.ActiveFormattingElements()->Find(node->GetElement());
+        node_entry->ReplaceElement(new_item);
+        tree_.OpenElements()->Replace(node, new_item);
+        node = new_item;
+
+        // 9.8
+        if (last_node == furthest_block) {
+          bookmark.MoveToAfter(node->GetElement());
+        }
+        // 9.9
+        Sanitizer::Action action =
+            tree_.SanitizeAndReturnAction(node->GetElement());
+
+        switch (action) {
+          case Sanitizer::Action::kKeep:
+          case Sanitizer::Action::kKeepElement:
+            if (last_node) {
+              tree_.Reparent(node, last_node);
+            }
+            // 9.10
+            last_node = node;
+            break;
+          case Sanitizer::Action::kDrop:
+            if (last_node) {
+              tree_.RemoveNode(last_node);
+            }
+            last_node = nullptr;
+            break;
+          case Sanitizer::Action::kReplaceWithChildren:
+            break;
+        }
+      }
+    }
+    // 4.14
+    if (last_node) {
+      tree_.InsertAlreadyParsedChild(common_ancestor, last_node);
+    }
+    if (!tree_.OpenElements()->Contains(formatting_element) ||
+        !tree_.OpenElements()->Contains(furthest_block->GetElement())) {
+      return;
+    }
+    // 4.15
     HTMLStackItem* new_item =
         tree_.CreateElementFromSavedToken(formatting_element_item);
-    // 12.
-    tree_.TakeAllChildren(new_item, furthest_block);
-    // 13.
-    tree_.Reparent(furthest_block, new_item);
-    // 14.
+
+    Sanitizer::Action action =
+        tree_.SanitizeAndReturnAction(new_item->GetElement());
+
+    // Ensure stack is updated before any DOM operations so `continue` skips
+    // safely 4.18
     tree_.ActiveFormattingElements()->SwapTo(formatting_element, new_item,
                                              bookmark);
-    // 15.
+    // 4.19
     tree_.OpenElements()->Remove(formatting_element);
     tree_.OpenElements()->InsertAbove(new_item, furthest_block);
+
+    switch (action) {
+      case Sanitizer::Action::kReplaceWithChildren:
+        // Skip DOM operations. Children safely remain in furthest_block.
+        continue;
+      case Sanitizer::Action::kDrop:
+        // Take the children out of furthest_block, but do NOT reparent
+        // new_item. new_item will be dropped along with the children.
+        tree_.TakeAllChildren(new_item, furthest_block);
+        break;
+      case Sanitizer::Action::kKeep:
+      case Sanitizer::Action::kKeepElement:
+        // 4.16
+        tree_.TakeAllChildren(new_item, furthest_block);
+        // 4.17
+        tree_.Reparent(furthest_block, new_item);
+        break;
+    }
   }
+}
+
+void HTMLTreeBuilder::SetInsertionMode(InsertionMode mode) {
+  if (mode == kTextMode && insertion_mode_ != kTextMode) {
+    last_text_mode_flush_time_ = std::nullopt;
+  }
+  insertion_mode_ = mode;
 }
 
 void HTMLTreeBuilder::ResetInsertionModeAppropriately() {
@@ -1770,11 +2053,12 @@ void HTMLTreeBuilder::ResetInsertionModeAppropriately() {
     const HTMLTag tag = item->GetHTMLTag();
     if (item->IsHTMLNamespace()) {
       switch (tag) {
-        case HTMLTag::kTemplate:
-          return SetInsertionMode(template_insertion_modes_.back());
         case HTMLTag::kTd:
         case HTMLTag::kTh:
-          return SetInsertionMode(kInCellMode);
+          if (!last) {
+            return SetInsertionMode(kInCellMode);
+          }
+          break;
         case HTMLTag::kTr:
           return SetInsertionMode(kInRowMode);
         case HTMLTag::kTbody:
@@ -1787,12 +2071,13 @@ void HTMLTreeBuilder::ResetInsertionModeAppropriately() {
           return SetInsertionMode(kInColumnGroupMode);
         case HTMLTag::kTable:
           return SetInsertionMode(kInTableMode);
+        case HTMLTag::kTemplate:
+          return SetInsertionMode(template_insertion_modes_.back());
         case HTMLTag::kHead:
-          if (!fragment_context_.FragmentTarget() ||
-              fragment_context_.ContextElement() != item->GetNode()) {
+          if (!last) {
             return SetInsertionMode(kInHeadMode);
           }
-          return SetInsertionMode(kInBodyMode);
+          break;
         case HTMLTag::kBody:
           return SetInsertionMode(kInBodyMode);
         case HTMLTag::kFrameset:
@@ -1829,10 +2114,8 @@ void HTMLTreeBuilder::ProcessEndTagForInTableBody(AtomicHTMLToken* token) {
       SetInsertionMode(kInTableMode);
       return;
     case HTMLTag::kTable:
-      // FIXME: This is slow.
-      if (!tree_.OpenElements()->InTableScope(HTMLTag::kTbody) &&
-          !tree_.OpenElements()->InTableScope(HTMLTag::kThead) &&
-          !tree_.OpenElements()->InTableScope(HTMLTag::kTfoot)) {
+      if (!tree_.OpenElements()->InTableScope(
+              {HTMLTag::kTbody, HTMLTag::kThead, HTMLTag::kTfoot})) {
         DCHECK(IsParsingFragmentOrTemplateContents());
         ParseError(token);
         return;
@@ -2655,7 +2938,16 @@ void HTMLTreeBuilder::ProcessEndOfFile(AtomicHTMLToken* token) {
       ParseError(token);
       if (tree_.CurrentStackItem()->MatchesHTMLTag(HTMLTag::kScript)) {
         // Mark the script element as "already started".
-        DVLOG(1) << "Not implemented.";
+        // TODO(crbug.com/491743369): This is spec-mandated for all parsers,
+        // but it is a web-visible behavior change for the main document parser
+        // (an unclosed <script src> at EOF currently executes). Apply it to
+        // the main document parser too, behind its own feature flag.
+        if (IsParsingFragment()) {
+          if (ScriptLoader* loader =
+                  ScriptLoaderFromElement(tree_.CurrentElement())) {
+            loader->SetAlreadyStarted();
+          }
+        }
       }
       Element* el = tree_.OpenElements()->Top();
       if (IsA<HTMLTextAreaElement>(el))
@@ -2733,12 +3025,23 @@ bool HTMLTreeBuilder::ProcessStartTagForInHead(AtomicHTMLToken* token) {
     case HTMLTag::kBase:
     case HTMLTag::kBasefont:
     case HTMLTag::kBgsound:
-    case HTMLTag::kCommand:
     case HTMLTag::kLink:
-    case HTMLTag::kMeta:
+    case HTMLTag::kMeta: {
+      const bool is_csp_meta_for_preload =
+          !IsParsingTemplateContents() && IsCSPMetaTagForPreload(token);
       tree_.InsertSelfClosingHTMLElementDestroyingToken(token);
+      if (is_csp_meta_for_preload) {
+        parser_->DidProcessCSPMetaTagForPreload();
+      }
       // Note: The custom processing for the <meta> tag is done in
       // HTMLMetaElement::process().
+      return true;
+    }
+    case html_names::HTMLTag::kCommand:
+      if (RuntimeEnabledFeatures::HTMLCommandElementRemovalEnabled()) {
+        return false;
+      }
+      tree_.InsertSelfClosingHTMLElementDestroyingToken(token);
       return true;
     case HTMLTag::kTitle:
       ProcessGenericRCDATAStartTag(token);
@@ -2771,23 +3074,22 @@ bool HTMLTreeBuilder::ProcessStartTagForInHead(AtomicHTMLToken* token) {
 
 void HTMLTreeBuilder::ProcessGenericRCDATAStartTag(AtomicHTMLToken* token) {
   DCHECK_EQ(token->GetType(), HTMLToken::kStartTag);
-  tree_.InsertHTMLElement(token);
   parser_->tokenizer().SetState(HTMLTokenizer::kRCDATAState);
   original_insertion_mode_ = insertion_mode_;
   SetInsertionMode(kTextMode);
+  tree_.InsertHTMLElement(token);
 }
 
 void HTMLTreeBuilder::ProcessGenericRawTextStartTag(AtomicHTMLToken* token) {
   DCHECK_EQ(token->GetType(), HTMLToken::kStartTag);
-  tree_.InsertHTMLElement(token);
   parser_->tokenizer().SetState(HTMLTokenizer::kRAWTEXTState);
   original_insertion_mode_ = insertion_mode_;
   SetInsertionMode(kTextMode);
+  tree_.InsertHTMLElement(token);
 }
 
 void HTMLTreeBuilder::ProcessScriptStartTag(AtomicHTMLToken* token) {
   DCHECK_EQ(token->GetType(), HTMLToken::kStartTag);
-  tree_.InsertScriptElement(token);
   parser_->tokenizer().SetState(HTMLTokenizer::kScriptDataState);
   original_insertion_mode_ = insertion_mode_;
 
@@ -2796,6 +3098,7 @@ void HTMLTreeBuilder::ProcessScriptStartTag(AtomicHTMLToken* token) {
   script_to_process_start_position_ = position;
 
   SetInsertionMode(kTextMode);
+  tree_.InsertScriptElement(token);
 }
 
 // http://www.whatwg.org/specs/web-apps/current-work/multipage/tree-construction.html#tree-construction
@@ -2839,7 +3142,7 @@ void HTMLTreeBuilder::ProcessTokenInForeignContent(AtomicHTMLToken* token) {
     return;
   }
 
-  tree_.Flush();
+  tree_.FlushPendingText();
   HTMLStackItem* adjusted_current_node = AdjustedCurrentStackItem();
 
   switch (token->GetType()) {
@@ -2853,62 +3156,14 @@ void HTMLTreeBuilder::ProcessTokenInForeignContent(AtomicHTMLToken* token) {
       break;
     case HTMLToken::kStartTag: {
       const HTMLTag tag = token->GetHTMLTag();
-      switch (tag) {
-        case HTMLTag::kFont:
-          if (!token->GetAttributeItem(html_names::kColorAttr) &&
-              !token->GetAttributeItem(html_names::kFaceAttr) &&
-              !token->GetAttributeItem(html_names::kSizeAttr)) {
-            break;
-          }
-          [[fallthrough]];
-        case HTMLTag::kB:
-        case HTMLTag::kBig:
-        case HTMLTag::kBlockquote:
-        case HTMLTag::kBody:
-        case HTMLTag::kBr:
-        case HTMLTag::kCenter:
-        case HTMLTag::kCode:
-        case HTMLTag::kDd:
-        case HTMLTag::kDiv:
-        case HTMLTag::kDl:
-        case HTMLTag::kDt:
-        case HTMLTag::kEm:
-        case HTMLTag::kEmbed:
-        case NUMBERED_HEADER_CASES:
-        case HTMLTag::kHead:
-        case HTMLTag::kHr:
-        case HTMLTag::kI:
-        case HTMLTag::kImg:
-        case HTMLTag::kLi:
-        case HTMLTag::kListing:
-        case HTMLTag::kMenu:
-        case HTMLTag::kMeta:
-        case HTMLTag::kNobr:
-        case HTMLTag::kOl:
-        case HTMLTag::kP:
-        case HTMLTag::kPre:
-        case HTMLTag::kRuby:
-        case HTMLTag::kS:
-        case HTMLTag::kSmall:
-        case HTMLTag::kSpan:
-        case HTMLTag::kStrong:
-        case HTMLTag::kStrike:
-        case HTMLTag::kSub:
-        case HTMLTag::kSup:
-        case HTMLTag::kTable:
-        case HTMLTag::kTt:
-        case HTMLTag::kU:
-        case HTMLTag::kUl:
-        case HTMLTag::kVar:
-          ParseError(token);
-          tree_.OpenElements()->PopUntilForeignContentScopeMarker();
-          ProcessStartTag(token);
-          return;
-        case HTMLTag::kScript:
-          script_to_process_start_position_ = parser_->GetTextPosition();
-          break;
-        default:
-          break;
+      if (IsForeignContentBreakoutStartTag(tag, *token)) {
+        ParseError(token);
+        tree_.OpenElements()->PopUntilForeignContentScopeMarker();
+        ProcessStartTag(token);
+        return;
+      }
+      if (tag == HTMLTag::kScript) {
+        script_to_process_start_position_ = parser_->GetTextPosition();
       }
       const AtomicString& current_namespace =
           adjusted_current_node->NamespaceURI();
@@ -2993,6 +3248,52 @@ void HTMLTreeBuilder::Finished() {
 #endif
   // Warning, this may detach the parser. Do not do anything else after this.
   tree_.FinishedParsing();
+}
+
+void HTMLTreeBuilder::Flush() {
+  // In kTextMode (raw text elements like script, style, etc.), character
+  // data is still accumulating and will be flushed when the closing end tag
+  // arrives. Skipping the flush here avoids O(n^2) string copies.
+  // However, to avoid starving incremental rendering for large text blocks,
+  // we use an exponential backoff strategy. We always want to avoid the
+  // O(n^2) string copies for text documents, because they generate a single
+  // <pre> with a potentially very large amount of content.
+  //
+  // Fragment parsers (e.g. streamHTML()) always flush: each chunk corresponds
+  // to a write() whose resolution should reflect the DOM, and no text may be
+  // left in pending_text_ if the writer is dropped without close()/abort().
+  // The O(n^2) concern above only applies when a single raw-text run spans
+  // many chunks; synchronous fragment parsing flushes at most once per
+  // Append(), so it is not affected.
+  const bool defer_text_run =
+      ((insertion_mode_ == kTextMode) || is_text_document_) &&
+      !IsParsingFragment();
+  if (defer_text_run && DeferTreeBuilderFlushEnabled()) {
+    base::TimeTicks now = base::TimeTicks::Now();
+
+    // The first Flush() is allowed immediately and starts the throttling.
+    if (!last_text_mode_flush_time_.has_value()) {
+      last_text_mode_flush_time_ = now;
+      current_text_mode_flush_interval_ =
+          DeferTreeBuilderFlushInitialInterval();
+      tree_.FlushPendingText();
+      return;
+    }
+
+    // Each throttled flush extends the timer for the next flush.
+    if (now - *last_text_mode_flush_time_ >=
+        current_text_mode_flush_interval_) {
+      last_text_mode_flush_time_ = now;
+      current_text_mode_flush_interval_ = std::min(
+          current_text_mode_flush_interval_ * DeferTreeBuilderFlushMultiplier(),
+          DeferTreeBuilderFlushMaxInterval());
+      tree_.FlushPendingText();
+      return;
+    }
+    return;
+  }
+
+  tree_.FlushPendingText();
 }
 
 void HTMLTreeBuilder::ParseError(AtomicHTMLToken*) {}

@@ -22,8 +22,9 @@ class MockBrowserUserEducationInterface : public BrowserUserEducationInterface {
               IsFeaturePromoActive,
               (const base::Feature&),
               (const override));
+  MOCK_METHOD(bool, IsAnyFeaturePromoActive, (), (const override));
   MOCK_METHOD(user_education::FeaturePromoResult,
-              CanShowFeaturePromo,
+              WouldShowFeaturePromoImpl,
               (const base::Feature&),
               (const override));
   MOCK_METHOD(bool,

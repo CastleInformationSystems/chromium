@@ -4,19 +4,22 @@
 
 #include "chrome/browser/webauthn/passkey_unlock_manager.h"
 
+#include "base/scoped_observation.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/trusted_vault/trusted_vault_encryption_keys_tab_helper.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/webauthn/enclave_authenticator_browsertest_base.h"
 #include "chrome/browser/webauthn/enclave_manager.h"
 #include "chrome/browser/webauthn/enclave_manager_factory.h"
 #include "chrome/browser/webauthn/passkey_unlock_manager_factory.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/sync/service/sync_service.h"
+#include "components/trusted_vault/trusted_vault_histograms.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "device/fido/public/features.h"
@@ -30,7 +33,7 @@
 
 // These tests are also disabled under MSAN. The enclave subprocess is written
 // in Rust and FFI from Rust to C++ doesn't work in Chromium at this time
-// (crbug.com/1369167).
+// (crbug.com/40240570).
 #if !defined(MEMORY_SANITIZER)
 
 namespace webauthn {
@@ -77,11 +80,11 @@ class PasskeyUnlockManagerBrowserTest : public EnclaveAuthenticatorTestBase {
 
   webauthn::PasskeyUnlockManager* passkey_unlock_manager() {
     return webauthn::PasskeyUnlockManagerFactory::GetForProfile(
-        browser()->profile());
+        browser()->GetProfile());
   }
 
   signin::IdentityManager* identity_manager() {
-    return IdentityManagerFactory::GetForProfile(browser()->profile());
+    return IdentityManagerFactory::GetForProfile(browser()->GetProfile());
   }
 
   SyncServiceImplHarness* sync_harness() {
@@ -90,7 +93,8 @@ class PasskeyUnlockManagerBrowserTest : public EnclaveAuthenticatorTestBase {
     }
 
     sync_harness_ = SyncServiceImplHarness::Create(
-        browser()->profile(), SyncServiceImplHarness::SigninType::FAKE_SIGNIN);
+        browser()->GetProfile(),
+        SyncServiceImplHarness::SigninType::FAKE_SIGNIN);
     return sync_harness_.get();
   }
 
@@ -98,7 +102,7 @@ class PasskeyUnlockManagerBrowserTest : public EnclaveAuthenticatorTestBase {
     ASSERT_TRUE(sync_harness()->SetupSync());
     ASSERT_TRUE(
         identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
- }
+  }
 
  protected:
   void SetUpOnMainThread() override {
@@ -113,15 +117,12 @@ class PasskeyUnlockManagerBrowserTest : public EnclaveAuthenticatorTestBase {
     base::test::TestFuture<void> load_future;
     EnclaveManager* enclave_manager =
         EnclaveManagerFactory::GetAsEnclaveManagerForProfile(
-            browser()->profile());
+            browser()->GetProfile());
     enclave_manager->Load(load_future.GetCallback());
     ASSERT_TRUE(load_future.Wait());
 
     EnableSync();
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_{device::kPasskeyUnlockManager};
 };
 
 IN_PROC_BROWSER_TEST_F(PasskeyUnlockManagerBrowserTest, IsCreated) {
@@ -134,6 +135,7 @@ IN_PROC_BROWSER_TEST_F(PasskeyUnlockManagerBrowserTest,
                        OpensNewTabWithPasskeyUnlockUrl) {
   TabStripModel* tab_strip_model = browser()->tab_strip_model();
   int initial_tab_count = tab_strip_model->count();
+  base::HistogramTester histogram_tester;
 
   PasskeyUnlockManager::OpenTabWithPasskeyUnlockChallenge(
       browser(), trusted_vault::TrustedVaultUserActionTriggerForUMA::
@@ -143,15 +145,12 @@ IN_PROC_BROWSER_TEST_F(PasskeyUnlockManagerBrowserTest,
   EXPECT_EQ(initial_tab_count + 1, tab_strip_model->count());
   content::WebContents* new_contents = tab_strip_model->GetActiveWebContents();
   ASSERT_TRUE(new_contents);
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(GURL("https://accounts.google.com/encryption/unlock/"
-                 "chromeos?kdi=CAESDgoMaHdfcHJvdGVjdGVk"),
-            new_contents->GetVisibleURL());
-#else
-  EXPECT_EQ(GURL("https://accounts.google.com/encryption/unlock/"
-                 "desktop?kdi=CAESDgoMaHdfcHJvdGVjdGVk"),
-            new_contents->GetVisibleURL());
-#endif
+  EXPECT_THAT(
+      new_contents->GetVisibleURL().spec(),
+      testing::StartsWith("https://accounts.google.com/encryption/unlock/"));
+  histogram_tester.ExpectUniqueSample(
+      "TrustedVault.RecoveryFlowTriggeredEndpoint",
+      trusted_vault::TrustedVaultRecoveryFlowEndpoint::kDesktop, 1);
   TrustedVaultEncryptionKeysTabHelper* tab_helper =
       TrustedVaultEncryptionKeysTabHelper::FromWebContents(new_contents);
   ASSERT_TRUE(tab_helper);
@@ -183,6 +182,38 @@ IN_PROC_BROWSER_TEST_F(PasskeyUnlockManagerBrowserTest,
   ASSERT_FALSE(passkey_unlock_manager()->ShouldDisplayErrorUi());
 
   passkey_unlock_manager()->RemoveObserver(&observer);
+}
+
+class PasskeyUnlockManagerIdentityErrorUiBrowserTest
+    : public PasskeyUnlockManagerBrowserTest {
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      device::kPasskeyUnlockIdentityErrorUi};
+};
+
+IN_PROC_BROWSER_TEST_F(PasskeyUnlockManagerIdentityErrorUiBrowserTest,
+                       ReportsPasskeysLockedToSyncServiceUntilUnlocked) {
+  ASSERT_EQ(sync_harness()->service()->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::kNone);
+
+  AddTestPasskeyToModel();
+  testing::NiceMock<MockPasskeyUnlockManagerObserver> observer;
+  base::ScopedObservation<PasskeyUnlockManager, PasskeyUnlockManager::Observer>
+      observation(&observer);
+  observation.Observe(passkey_unlock_manager());
+
+  EXPECT_EQ(sync_harness()->service()->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::kPasskeysLocked);
+
+  base::test::TestFuture<void> event_future;
+  EXPECT_CALL(observer, OnPasskeyErrorUiStateChanged())
+      .WillOnce([&event_future]() { event_future.SetValue(); });
+
+  SimulateSuccessfulGpmPinCreation("123456");
+
+  EXPECT_TRUE(event_future.Wait());
+  EXPECT_EQ(sync_harness()->service()->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::kNone);
 }
 
 }  // namespace

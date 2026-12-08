@@ -29,6 +29,8 @@ class AccessibilityControllerClient
                                   gfx::PointF location) override;
   bool ToggleDictation() override;
   void SilenceSpokenFeedback() override;
+  void OnTwoFingerTouchStart() override;
+  void OnTwoFingerTouchStop() override;
   bool ShouldToggleSpokenFeedbackViaTouch() const override;
   void PlaySpokenFeedbackToggleCountdown(int tick_count) override;
   void RequestSelectToSpeakStateChange() override;
@@ -39,8 +41,11 @@ class AccessibilityControllerClient
   void OnSelectToSpeakPanelAction(ash::SelectToSpeakPanelAction action,
                                   double value) override;
   void SetA11yOverrideWindow(aura::Window* a11y_override_window) override;
-  std::string GetDictationDefaultLocale(bool new_user) override;
+  base::i18n::LanguageTag GetDictationDefaultLocale(bool new_user) override;
   void SendFaceGazeDisableDialogResultToSettings(bool accepted) override;
+  void OnHoverTextPointUpdated(const gfx::Point& point_in_screen,
+                               ash::HoverTextPointerType pointer_type) override;
+  void OnHoverTextKeyEvent(bool is_active, bool stop_speech) override;
 };
 
 #endif  // CHROME_BROWSER_UI_ASH_ACCESSIBILITY_ACCESSIBILITY_CONTROLLER_CLIENT_H_

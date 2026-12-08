@@ -14,6 +14,10 @@ namespace tabs {
 class TabInterface;
 }
 
+namespace content {
+class WebContents;
+}
+
 class TabListInterface;
 
 // An observer for events that may occur on a TabListInterface, irrespective of
@@ -58,11 +62,25 @@ class TabListInterfaceObserver : public base::CheckedObserver {
       TabListInterface& tab_list,
       const std::set<tabs::TabInterface*>& highlighted_tabs) {}
 
+  // Called when the WebContents of a tab is replaced. This is used on Desktop
+  // to maintain backwards compatibility with the old discard path.
+  // `old_contents` is the WebContents being replaced, and `new_contents` is the
+  // WebContents that is replacing it.
+  virtual void OnWebContentsReplaced(TabListInterface& tab_list,
+                                     tabs::TabInterface* tab,
+                                     content::WebContents* old_contents,
+                                     content::WebContents* new_contents) {}
+
   // Called when the TabListInterface is destroyed.
   virtual void OnTabListDestroyed(TabListInterface& tab_list) {}
 
   // Called when all tabs in the TabListInterface are closing.
   virtual void OnAllTabsAreClosing(TabListInterface& tab_list) {}
+
+  // Called when the TabList becomes active or inactive (e.g. on Android when
+  // switching between standard and incognito tab models).
+  virtual void OnTabListActiveChanged(TabListInterface& tab_list,
+                                      bool is_active) {}
 };
 
 #endif  // CHROME_BROWSER_TAB_LIST_TAB_LIST_INTERFACE_OBSERVER_H_

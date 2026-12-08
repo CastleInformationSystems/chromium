@@ -14,15 +14,17 @@ import android.os.RemoteException;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.android_webview.AwBrowserProcess;
+import org.chromium.android_webview.DualTraceEvent;
+import org.chromium.android_webview.common.AwFeatureMap;
+import org.chromium.android_webview.common.AwFeatures;
 import org.chromium.android_webview.common.Lifetime;
+import org.chromium.android_webview.common.PlatformServiceBridge;
 import org.chromium.android_webview.common.services.IMetricsUploadService;
 import org.chromium.android_webview.common.services.ServiceHelper;
 import org.chromium.android_webview.common.services.ServiceNames;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.task.PostTask;
-import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 
@@ -42,19 +44,43 @@ public class AwMetricsLogUploader implements AndroidMetricsLogConsumer {
     private static final String TAG = "AwMetricsLogUploader";
     private static final long SERVICE_CONNECTION_TIMEOUT_MS = 10_000;
 
-    private final AtomicReference<@Nullable MetricsLogUploaderServiceConnection>
-            mInitialConnection = new AtomicReference();
-    private final boolean mIsAsync;
+    /** Initializes the metrics log uploader service consumer. */
+    public static void initializeUploader() {
+        try (DualTraceEvent e = DualTraceEvent.scoped("AwMetricsLogUploader.initializeUploader")) {
+            boolean metricServiceEnabledOnlySdkRuntime =
+                    ContextUtils.isSdkSandboxProcess()
+                            && AwFeatureMap.isEnabled(
+                                    AwFeatures.WEBVIEW_USE_METRICS_UPLOAD_SERVICE_ONLY_SDK_RUNTIME);
 
-    /**
-     * @param isAsync Whether logging is happening on a background thread or if it is being called
-     *     from the main thread.
-     */
-    public AwMetricsLogUploader(boolean isAsync) {
-        // A service connection that is used to establish an initial connection to the
-        // MetricsUploadService to keep it alive until the first metrics log is ready.
-        mIsAsync = isAsync;
+            boolean useCppFiltering =
+                    AwFeatureMap.isEnabled(AwFeatures.WEBVIEW_CPP_METRICS_FILTERING);
+
+            if (metricServiceEnabledOnlySdkRuntime) {
+                AwMetricsLogUploader uploader = new AwMetricsLogUploader();
+                // Open a connection during startup while connecting to other services such as
+                // VariationSeedServer to try to avoid spinning the nonembedded ":webview_service"
+                // twice.
+                uploader.initialize();
+                AndroidMetricsLogConsumer consumer =
+                        useCppFiltering ? uploader : new MetricsFilteringDecorator(uploader);
+                AndroidMetricsLogUploader.setConsumer(consumer);
+            } else {
+                AndroidMetricsLogConsumer directUploader =
+                        data -> {
+                            PlatformServiceBridge.getInstance().logMetrics(data);
+                            return HttpURLConnection.HTTP_OK;
+                        };
+                AndroidMetricsLogConsumer consumer =
+                        useCppFiltering
+                                ? directUploader
+                                : new MetricsFilteringDecorator(directUploader);
+                AndroidMetricsLogUploader.setConsumer(consumer);
+            }
+        }
     }
+
+    private final AtomicReference<@Nullable MetricsLogUploaderServiceConnection>
+            mInitialConnection = new AtomicReference<>();
 
     // A service connection that sends the given serialized metrics log data to
     // MetricsUploadService. It closes the connection after sending the metrics log.
@@ -112,19 +138,7 @@ public class AwMetricsLogUploader implements AndroidMetricsLogConsumer {
          * Note: Once this method has run, it will automatically unbind the connection so this
          * connection should not be used after calling this method "once".
          */
-        public int sendData(boolean isAsync, byte[] data) {
-            // If we are on the main thread, we cannot block waiting to connect to the service so we
-            // need to fire and forget. In this case all we can do is report back OK.
-            if (!isAsync) {
-                PostTask.postTask(
-                        TaskTraits.BEST_EFFORT_MAY_BLOCK,
-                        () -> {
-                            uploadToService(data);
-                        });
-
-                return HttpURLConnection.HTTP_OK;
-            }
-
+        public int sendData(byte[] data) {
             return uploadToService(data);
         }
 
@@ -177,7 +191,7 @@ public class AwMetricsLogUploader implements AndroidMetricsLogConsumer {
             }
         }
 
-        return connection.sendData(mIsAsync, data);
+        return connection.sendData(data);
     }
 
     /**

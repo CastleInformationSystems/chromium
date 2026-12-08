@@ -16,13 +16,14 @@ import sys
 #                            test as recommended by presubmit docs:
 # https://www.chromium.org/developers/how-tos/depottools/presubmit-scripts/
 sys.path.append('.')
-import setup_modules
+import setup_modules  # pylint: disable=unused-import
 
 sys.path.remove('.')
 
 import chromium_src.tools.metrics.common.presubmit_util as presubmit_util
 
 UKM_XML = 'ukm.xml'
+
 
 def CheckChangeOnUpload(input_api, output_api):
   return presubmit_util.CheckChange(UKM_XML, input_api, output_api)

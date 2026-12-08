@@ -12,6 +12,7 @@
 
 namespace blink {
 
+class Document;
 class PointerEventInit;
 
 class CORE_EXPORT PointerEvent : public MouseEvent {
@@ -24,7 +25,8 @@ class CORE_EXPORT PointerEvent : public MouseEvent {
       base::TimeTicks platform_time_stamp = base::TimeTicks::Now(),
       MouseEvent::SyntheticEventType synthetic_event_type =
           kRealOrIndistinguishable,
-      WebMenuSourceType menu_source_type = kMenuSourceNone,
+      ui::mojom::blink::MenuSourceType menu_source_type =
+          ui::mojom::blink::MenuSourceType::kNone,
       bool prevent_counting_as_interaction = false) {
     return MakeGarbageCollected<PointerEvent>(
         type, initializer, platform_time_stamp, synthetic_event_type,
@@ -35,7 +37,8 @@ class CORE_EXPORT PointerEvent : public MouseEvent {
                const PointerEventInit*,
                base::TimeTicks platform_time_stamp,
                MouseEvent::SyntheticEventType synthetic_event_type,
-               WebMenuSourceType menu_source_type = kMenuSourceNone,
+               ui::mojom::blink::MenuSourceType menu_source_type =
+                   ui::mojom::blink::MenuSourceType::kNone,
                bool prevent_counting_as_interaction = false);
 
   PointerId pointerId() const { return pointer_id_; }
@@ -99,6 +102,26 @@ class CORE_EXPORT PointerEvent : public MouseEvent {
 
   HeapVector<Member<PointerEvent>> getCoalescedEvents();
   HeapVector<Member<PointerEvent>> getPredictedEvents();
+  const HeapVector<Member<PointerEvent>>& CoalescedEvents() const {
+    return coalesced_events_;
+  }
+  const HeapVector<Member<PointerEvent>>& PredictedEvents() const {
+    return predicted_events_;
+  }
+  void SetCoalescedEvents(
+      const HeapVector<Member<PointerEvent>>& coalesced_events) {
+    coalesced_events_ = coalesced_events;
+  }
+  void SetPredictedEvents(
+      const HeapVector<Member<PointerEvent>>& predicted_events) {
+    predicted_events_ = predicted_events;
+  }
+
+  // Clones a coalesced or predicted PointerEvent, leaving dispatch-only and
+  // nested-list attributes at their defaults per
+  // https://w3c.github.io/pointerevents/#populating-and-maintaining-the-coalesced-and-predicted-events-lists
+  PointerEvent* CloneCoalescedOrPredictedEvent() const;
+
   base::TimeTicks OldestPlatformTimeStamp() const;
 
   DispatchEventResult DispatchEvent(EventDispatcher&) override;

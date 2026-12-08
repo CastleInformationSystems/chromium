@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <optional>
 
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
 #include "base/memory_coordinator/utils.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -22,21 +25,20 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_main_runner.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 
 namespace content {
 
-using performance_scenarios::LoadingScenario;
-using performance_scenarios::PerformanceScenarioObserverList;
-using performance_scenarios::ScenarioScope;
-using SpareProcessMaybeTakeAction =
-    content::RenderProcessHostImpl::SpareProcessMaybeTakeAction;
-
-namespace {
-
 // Enables killing spare renders when memory pressure signal is received.
 BASE_FEATURE(kKillSpareRenderOnMemoryPressure,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, only the extra RPHs (controlled by the MultipleSpareRPHs
+// experiment) are killed on memory pressure. Does nothing if
+// kKillSpareRenderOnMemoryPressure is disabled.
+BASE_FEATURE(kSpareRPHKeepOneAliveOnMemoryPressure,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // If enabled, MEMORY_PRESSURE_LEVEL_CRITICAL is used as the threshold that
@@ -45,12 +47,13 @@ BASE_FEATURE(kKillSpareRenderOnMemoryPressure,
 BASE_FEATURE(kSpareRPHUseCriticalMemoryPressure,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// If enabled, only the extra RPHs (controlled by the MultipleSpareRPHs
-// experiment) are killed on memory pressure. Does nothing if
-// kKillSpareRenderOnMemoryPressure is disabled.
-BASE_FEATURE(kSpareRPHKeepOneAliveOnMemoryPressure,
-             "kSpareRPHKeepOneAliveOnMemoryPressure",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+using performance_scenarios::LoadingScenario;
+using performance_scenarios::PerformanceScenarioObserverList;
+using performance_scenarios::ScenarioScope;
+using SpareProcessMaybeTakeAction =
+    content::RenderProcessHostImpl::SpareProcessMaybeTakeAction;
+
+namespace {
 
 #if BUILDFLAG(IS_ANDROID)
 // Enables the available memory threshold for creating a spare renderer.
@@ -227,7 +230,7 @@ std::string GetNoSpareRendererAllocationForCOOPUMAName(
 // trial is not activated on excluded machines.
 size_t GetSpareRPHCount() {
   // Exclude machines with less than 4gigs of ram.
-  if (base::SysInfo::AmountOfPhysicalMemory() < base::GiB(4)) {
+  if (base::SysInfo::AmountOfTotalPhysicalMemory() < base::GiB(4)) {
     return 1u;
   }
   return features::kMultipleSpareRPHsCount.Get();
@@ -314,22 +317,37 @@ void LogSpareProcessTakeActionUMAs(
   }
 }
 
-// Returns the memory limit threshold (expressed as a percentage) that
-// determines when a spare RPH can be created or killed.
-int GetMemoryLimitThreshold() {
+// Returns the memory limit threshold that determines when a spare RPH can be
+// created or killed.
+base::MemoryLimit GetMemoryLimitThreshold() {
   if (base::FeatureList::IsEnabled(kSpareRPHUseCriticalMemoryPressure)) {
-    return base::kCriticalMemoryPressureThreshold;
+    return base::MemoryLimit::CriticalPressureThreshold();
   }
-  return base::kModerateMemoryPressureThreshold;
+  return base::MemoryLimit::ModeratePressureThreshold();
 }
+
+constexpr base::MemoryConsumerTraits kSpareRenderProcessHostManagerTraits(
+    // Pools pre-warmed renderer processes (tens of MBs each).
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kMedium,
+    // Process termination lets the OS reclaim memory pages directly.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kNone,
+    // Eviction results in a cold start, but no user state is lost.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Cleans up host objects synchronously on the browser main thread.
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous,
+    // Cached memory resides out-of-process.
+    base::MemoryConsumerTraits::InProcess::kNo,
+    // Launching a replacement renderer process is expensive.
+    base::MemoryConsumerTraits::RecreateMemoryCost::kExpensive);
 
 }  // namespace
 
 SpareRenderProcessHostManagerImpl::SpareRenderProcessHostManagerImpl()
-    : memory_pressure_listener_registration_(
-          FROM_HERE,
-          base::MemoryPressureListenerTag::kSpareRenderProcessHostManagerImpl,
-          this),
+    : memory_consumer_registration_(
+          "SpareRenderProcessHostManagerImpl",
+          kSpareRenderProcessHostManagerTraits,
+          this,
+          base::MemoryConsumerRegistration::CheckUnregister::kDisabled),
       metrics_heartbeat_timer_(
           FROM_HERE,
           base::Minutes(2),
@@ -411,7 +429,7 @@ RenderProcessHost* SpareRenderProcessHostManagerImpl::WarmupSpare(
   return WarmupSpare(browser_context, std::nullopt);
 }
 
-const std::vector<RenderProcessHost*>&
+const std::vector<raw_ptr<RenderProcessHost>>&
 SpareRenderProcessHostManagerImpl::GetSpares() {
   return spare_rphs_;
 }
@@ -437,6 +455,15 @@ SpareRenderProcessHostManagerImpl::GetLastSpareRendererCreationInfo() const {
 RenderProcessHost* SpareRenderProcessHostManagerImpl::WarmupSpare(
     BrowserContext* browser_context,
     std::optional<base::TimeDelta> timeout) {
+  // Keep the current spares if no navigation in `browser_context` can use a
+  // spare. `no_spare_renderer_reason_` is kept too, since this doesn't remove
+  // a spare.
+  if (!GetContentClient()
+           ->browser()
+           ->CanBrowserContextUseSpareRenderProcessHost(browser_context)) {
+    return nullptr;
+  }
+
   if (delay_timer_) {
     // If the timeout does not have a value, the delayed creation is no longer
     // required since we will create the spare renderer here.
@@ -453,8 +480,8 @@ RenderProcessHost* SpareRenderProcessHostManagerImpl::WarmupSpare(
   RenderProcessHost* spare_rph =
       !spare_rphs_.empty() ? spare_rphs_.at(0) : nullptr;
   if (spare_rph && spare_rph->GetBrowserContext() == browser_context) {
-    DCHECK_EQ(browser_context->GetDefaultStoragePartition(),
-              spare_rph->GetStoragePartition());
+    CHECK_EQ(browser_context->GetDefaultStoragePartition(),
+             spare_rph->GetStoragePartition(), base::NotFatalUntil::M152);
 
     // Use the new timeout if the specified timeout will be triggered after the
     // current timeout (or not triggered at all).
@@ -502,9 +529,16 @@ RenderProcessHost* SpareRenderProcessHostManagerImpl::WarmupSpare(
   // Don't create a spare renderer when the system is under load.  This is
   // currently approximated by only looking at the memory pressure.  See also
   // https://crbug.com/852905.
-  if (GetMemoryLimit() <= GetMemoryLimitThreshold()) {
-    no_spare_renderer_reason_ = NoSpareRendererReason::kMemoryPressure;
-    return nullptr;
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    if (GetTargetSpareRPHCount() == 0) {
+      no_spare_renderer_reason_ = NoSpareRendererReason::kMemoryPressure;
+      return nullptr;
+    }
+  } else {
+    if (memory_limit() <= GetMemoryLimitThreshold()) {
+      no_spare_renderer_reason_ = NoSpareRendererReason::kMemoryPressure;
+      return nullptr;
+    }
   }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -540,9 +574,12 @@ RenderProcessHost* SpareRenderProcessHostManagerImpl::WarmupSpare(
   RenderProcessHost* new_spare_rph =
       RenderProcessHostImpl::CreateSpareRenderProcessHost(
           browser_context, nullptr /* site_instance */);
+  // Register the spare right away so that RenderProcessHost::IsSpare() is
+  // already true while the process launches, in particular when the embedder's
+  // AppendExtraCommandLineSwitches() runs.
+  spare_rphs_.push_back(new_spare_rph);
   new_spare_rph->AddObserver(this);
   new_spare_rph->Init();
-  spare_rphs_.push_back(new_spare_rph);
 
   // Use the new timeout if there is no previous renderer or
   // the specified timeout will be triggered after the current timeout
@@ -620,12 +657,18 @@ RenderProcessHost* SpareRenderProcessHostManagerImpl::MaybeTakeSpare(
       //    WebUIs need their processes created with their SiteInstance so that
       //    the kForTopChromeWebUI flag is correctly set on the
       //    RenderProcessHost.
+      // 5. The SiteInstance is for privileged content (a WebContents created
+      //    with PrivilegedParams). Like Top Chrome WebUI, privileged content
+      //    needs its process created with its SiteInstance so that the
+      //    kPrivileged flag is set on the RenderProcessHost (an unlocked spare
+      //    would otherwise be taken and then rejected as an unsuitable host).
       site_instance->HasProcess() ||
       !site_instance->CanAssociateWithSpareProcess() ||
-      site_instance->GetSecurityPrincipal().IsGuest()
+      site_instance->GetSecurityPrincipal().IsGuest() ||
+      site_instance->GetSiteInfo().embedder_isolation_info().is_privileged()
 #if !BUILDFLAG(IS_ANDROID)
       || GetContentClient()->browser()->IsTopChromeWebUIURL(
-             site_instance->GetSiteURL())
+             site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL())
 #endif
   ) {
     action = SpareProcessMaybeTakeAction::kRefusedBySiteInstance;
@@ -806,31 +849,37 @@ void SpareRenderProcessHostManagerImpl::PrepareForFutureRequests(
   }
 }
 
+void SpareRenderProcessHostManagerImpl::DestroySpare(
+    RenderProcessHost* spare_rph,
+    std::optional<SpareRendererDispatchResult> dispatch_result) {
+  if (dispatch_result.has_value()) {
+    base::UmaHistogramEnumeration(kSpareRendererDispatchResultUmaName,
+                                  dispatch_result.value());
+  }
+  // Stop observing the process, to avoid getting notifications as a
+  // consequence of the Cleanup call below - such notification could call
+  // back into CleanupSpare leading to stack overflow.
+  spare_rph->RemoveObserver(this);
+
+  // Make sure the RenderProcessHost object gets destroyed.
+  if (!spare_rph->AreRefCountsDisabled()) {
+    spare_rph->Cleanup();
+  }
+
+  for (auto& observer : observer_list_) {
+    observer.OnSpareRenderProcessHostRemoved(spare_rph);
+  }
+}
+
 void SpareRenderProcessHostManagerImpl::CleanupSpares(
     std::optional<SpareRendererDispatchResult> dispatch_result) {
-  std::vector<RenderProcessHost*> spare_rphs = std::move(spare_rphs_);
+  std::vector<raw_ptr<RenderProcessHost>> spare_rphs = std::move(spare_rphs_);
 
   // Stop the destroy timer since it is no longer required.
   deferred_destroy_timer_.Stop();
 
   for (RenderProcessHost* spare_rph : spare_rphs) {
-    if (dispatch_result.has_value()) {
-      base::UmaHistogramEnumeration(kSpareRendererDispatchResultUmaName,
-                                    dispatch_result.value());
-    }
-    // Stop observing the process, to avoid getting notifications as a
-    // consequence of the Cleanup call below - such notification could call
-    // back into CleanupSpare leading to stack overflow.
-    spare_rph->RemoveObserver(this);
-
-    // Make sure the RenderProcessHost object gets destroyed.
-    if (!spare_rph->AreRefCountsDisabled()) {
-      spare_rph->Cleanup();
-    }
-
-    for (auto& observer : observer_list_) {
-      observer.OnSpareRenderProcessHostRemoved(spare_rph);
-    }
+    DestroySpare(spare_rph, dispatch_result);
   }
   if (dispatch_result.has_value()) {
     no_spare_renderer_reason_ =
@@ -846,23 +895,58 @@ void SpareRenderProcessHostManagerImpl::CleanupSpares(
 
 void SpareRenderProcessHostManagerImpl::CleanupExtraSpares(
     std::optional<SpareRendererDispatchResult> dispatch_result) {
-  if (spare_rphs_.size() <= 1u) {
-    // There is either zero or one spare. Nothing to do.
+  TrimSpares(1u /* target_count */, dispatch_result);
+}
+
+void SpareRenderProcessHostManagerImpl::TrimSpares(
+    size_t target_count,
+    std::optional<SpareRendererDispatchResult> dispatch_result) {
+  if (spare_rphs_.size() <= target_count) {
+    return;
+  }
+  if (target_count == 0) {
+    CleanupSpares(dispatch_result);
     return;
   }
 
-  // Pop the front element, as we want to preserve it.
-  RenderProcessHost* first_spare = spare_rphs_.front();
+  std::vector<raw_ptr<RenderProcessHost>> spares_to_remove;
+  while (spare_rphs_.size() > target_count) {
+    spares_to_remove.push_back(spare_rphs_.back());
+    spare_rphs_.pop_back();
+  }
 
-  // Swap the front and back to efficient removal.
-  std::swap(spare_rphs_.front(), spare_rphs_.back());
-  spare_rphs_.pop_back();
+  for (RenderProcessHost* spare_rph : spares_to_remove) {
+    DestroySpare(spare_rph, dispatch_result);
+  }
+}
 
-  // Cleanup all remaining spares in the vector.
-  CleanupSpares(dispatch_result);
+size_t SpareRenderProcessHostManagerImpl::GetTargetSpareRPHCount() const {
+  const size_t baseline = GetSpareRPHCount();
 
-  // Re-add the spare to the vector.
-  spare_rphs_.push_back(first_spare);
+  if (!base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    return baseline;
+  }
+
+  // If killing on memory pressure is disabled, keep full baseline.
+  if (!base::FeatureList::IsEnabled(kKillSpareRenderOnMemoryPressure)) {
+    return baseline;
+  }
+
+  // Under critical-only mode, do not scale down under moderate/mild pressure.
+  if (base::FeatureList::IsEnabled(kSpareRPHUseCriticalMemoryPressure) &&
+      memory_limit() > base::MemoryLimit::CriticalPressureThreshold()) {
+    return baseline;
+  }
+
+  size_t target = memory_limit().Scale(baseline);
+
+  // Preserve 1 spare if keep-one-alive policy is active.
+  if (base::FeatureList::IsEnabled(kSpareRPHKeepOneAliveOnMemoryPressure) &&
+      memory_limit() > base::MemoryLimit::FromPercent(0)) {
+    target = std::max(size_t{1}, target);
+  }
+
+  return target;
 }
 
 void SpareRenderProcessHostManagerImpl::SetDeferTimerTaskRunnerForTesting(
@@ -873,7 +957,8 @@ void SpareRenderProcessHostManagerImpl::SetDeferTimerTaskRunnerForTesting(
 
 void SpareRenderProcessHostManagerImpl::SetIsBrowserIdleForTesting(
     bool is_browser_idle) {
-  DCHECK(!PerformanceScenarioObserverList::GetForScope(ScenarioScope::kGlobal));
+  CHECK(!PerformanceScenarioObserverList::GetForScope(ScenarioScope::kGlobal),
+        base::NotFatalUntil::M152);
   SetIsBrowserIdle(is_browser_idle);
 }
 
@@ -955,16 +1040,34 @@ void SpareRenderProcessHostManagerImpl::SetIsBrowserIdle(bool is_browser_idle) {
   MaybeCreateExtraSpare();
 }
 
-void SpareRenderProcessHostManagerImpl::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  if (memory_pressure_level == base::MEMORY_PRESSURE_LEVEL_NONE) {
-    // Now that the system is no longer under memory pressure, check if we need
-    // to start another spare.
-    MaybeCreateExtraSpare();
+void SpareRenderProcessHostManagerImpl::OnUpdateMemoryLimit() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    // If memory limit improved and we have headroom, sequentially warm up extra
+    // spares:
+    if (spare_rphs_.size() < GetTargetSpareRPHCount()) {
+      MaybeCreateExtraSpare();
+    }
     return;
   }
 
-  if (GetMemoryLimit() > GetMemoryLimitThreshold()) {
+  // If the system is no longer under memory pressure, check if we need
+  // to start another spare.
+  if (memory_limit() > GetMemoryLimitThreshold()) {
+    MaybeCreateExtraSpare();
+  }
+}
+
+void SpareRenderProcessHostManagerImpl::OnReleaseMemory() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    if (!base::FeatureList::IsEnabled(kKillSpareRenderOnMemoryPressure)) {
+      return;
+    }
+    TrimSpares(GetTargetSpareRPHCount(),
+               SpareRendererDispatchResult::kMemoryPressure);
+    return;
+  }
+
+  if (memory_limit() > GetMemoryLimitThreshold()) {
     return;
   }
 
@@ -983,7 +1086,7 @@ void SpareRenderProcessHostManagerImpl::OnMemoryPressure(
 bool SpareRenderProcessHostManagerImpl::ShouldCreateExtraSpare() const {
   // Check target spare count. This function has the side-effect of
   // activating the field trial.
-  if (spare_rphs_.size() >= GetSpareRPHCount()) {
+  if (spare_rphs_.size() >= GetTargetSpareRPHCount()) {
     return false;
   }
 
@@ -1013,9 +1116,11 @@ bool SpareRenderProcessHostManagerImpl::ShouldCreateExtraSpare() const {
     return false;
   }
 
-  // Don't create spares when under memory pressure.
-  if (GetMemoryLimit() < base::kNoMemoryPressureThreshold) {
-    return false;
+  if (!base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    // Don't create spares when under memory pressure.
+    if (memory_limit() < base::MemoryLimit::NoPressureThreshold()) {
+      return false;
+    }
   }
 
   // A spare is already being initialized right now.
@@ -1038,9 +1143,9 @@ void SpareRenderProcessHostManagerImpl::MaybeCreateExtraSpare() {
   RenderProcessHost* new_spare_rph =
       RenderProcessHostImpl::CreateSpareRenderProcessHost(
           browser_context, nullptr /* site_instance */);
+  spare_rphs_.push_back(new_spare_rph);
   new_spare_rph->AddObserver(this);
   new_spare_rph->Init();
-  spare_rphs_.push_back(new_spare_rph);
 }
 
 void SpareRenderProcessHostManagerImpl::OnMetricsHeartbeatTimerFired() {
@@ -1056,7 +1161,8 @@ bool SpareRenderProcessHostManagerImpl::
     return true;
   }
 
-  const int total_memory_mb = base::SysInfo::AmountOfPhysicalMemory().InMiB();
+  const int total_memory_mb =
+      base::SysInfo::AmountOfTotalPhysicalMemory().InMiB();
   const int available_memory_threshold_mb =
       total_memory_mb >= kLargeMemoryDeviceThresholdMb.Get()
           ? kLargeMemoryDeviceAvailableMemoryThresholdMb.Get()

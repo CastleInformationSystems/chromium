@@ -7,23 +7,21 @@
 #import "base/check.h"
 #import "base/check_op.h"
 #import "base/notreached.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
-#import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 
 namespace {
 
 // List of constants related to the IdentityViewStyle.
-typedef struct {
+struct StyleValues {
   const CGFloat avatarLeadingMargin;
   const CGFloat avatarSize;
   const CGFloat managementIconTrailingMargin;
   const CGFloat titleOffset;
   const CGFloat minimumTopMargin;
   const CGFloat minimumBottomMargin;
-} StyleValues;
+};
 
 const StyleValues kDefaultStyle = {
     16., /* avatarLeadingMargin */
@@ -151,7 +149,7 @@ constexpr CGFloat kEnterpriseIconPointSize = 20;
     // Enterprise icon
     _managementIconView = [[UIImageView alloc] init];
     _managementIconView.image = SymbolWithPalette(
-        CustomSymbolWithPointSize(kEnterpriseSymbol, kEnterpriseIconPointSize),
+        SymbolWithPointSize(SymbolEnterprise, kEnterpriseIconPointSize),
         @[ [UIColor colorNamed:kStaticGrey600Color] ]);
     _managementIconView.translatesAutoresizingMaskIntoConstraints = NO;
     _managementIconView.clipsToBounds = YES;
@@ -187,8 +185,7 @@ constexpr CGFloat kEnterpriseIconPointSize = 20;
     _managementIconTrailingMarginConstraint.active = YES;
     AddSameCenterYConstraint(self, _managementIconView);
 
-    AddSameConstraintsToSides(_title, _subtitle,
-                              LayoutSides::kLeading | LayoutSides::kTrailing);
+    AddSameConstraintsToSides(_title, _subtitle, LayoutSides::kHorizontal);
     _titleConstraintForNameAndEmail =
         [_subtitle.topAnchor constraintEqualToAnchor:_title.bottomAnchor
                                             constant:kDefaultStyle.titleOffset];

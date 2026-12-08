@@ -9,6 +9,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_offset_map.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_uchar.h"
 
 using testing::ElementsAreArray;
 
@@ -296,7 +297,7 @@ TEST(CaseMapTest, ToUpperLocale) {
 
   for (const auto& test_data : test_data_list) {
     const char* expected = test_data.expected;
-    String source = String::FromUTF8(test_data.source);
+    String source = String::FromUtf8(test_data.source);
     for (const auto& locale : test_data.locale_list) {
       CaseMap case_map{AtomicString(locale)};
       EXPECT_EQ(expected, case_map.ToUpper(source).Utf8())
@@ -361,7 +362,7 @@ TEST(CaseMapTest, ToLowerLocale) {
 
   for (const auto& test_data : test_data_list) {
     const char* expected = test_data.expected;
-    String source = String::FromUTF8(test_data.source);
+    String source = String::FromUtf8(test_data.source);
     for (const auto& locale : test_data.locale_list) {
       CaseMap case_map{AtomicString(locale)};
       EXPECT_EQ(expected, case_map.ToLower(source).Utf8())
@@ -424,7 +425,7 @@ TEST(CaseMapTest, ToTitleLocale) {
 
   for (const auto& test_data : test_data_list) {
     const char* expected = test_data.expected;
-    String source = String::FromUTF8(test_data.source);
+    String source = String::FromUtf8(test_data.source);
     for (const auto& locale : test_data.locale_list) {
       CaseMap case_map{AtomicString(locale)};
       EXPECT_EQ(expected, case_map.ToTitle(source).Utf8())
@@ -436,34 +437,53 @@ TEST(CaseMapTest, ToTitleLocale) {
 TEST(CaseMapTest, ToTitleWithPreviousCharacter) {
   CaseMap en_case_map(AtomicString("en"));
 
-  String input1 = String::FromUTF8("bc def");
+  String input1 = "bc def";
   String result1 = en_case_map.ToTitle(input1, nullptr, u'a');
-  EXPECT_EQ(result1, String::FromUTF8("bc Def"));
+  EXPECT_EQ(result1, "bc Def");
 
-  String input2 = String::FromUTF8("bc");
+  String input2 = "bc";
   String result2 = en_case_map.ToTitle(input2, nullptr, u'a');
-  EXPECT_EQ(result2, String::FromUTF8("bc"));
+  EXPECT_EQ(result2, "bc");
 
-  String input3 = String::FromUTF8("abc");
+  String input3 = "abc";
   String result3 = en_case_map.ToTitle(input3, nullptr, u'@');
-  EXPECT_EQ(result3, String::FromUTF8("Abc"));
+  EXPECT_EQ(result3, "Abc");
 
   CaseMap de_case_map(AtomicString("de"));
 
   // \xC3\x9F = U+00DF (Latin Small Letter Sharp S)
-  String input4 = String::FromUTF8("\xC3\x9F");
+  String input4 = String::FromUtf8("\xC3\x9F");
   String result4 = de_case_map.ToTitle(input4, nullptr, u'a');
-  EXPECT_EQ(result4, String::FromUTF8("\xC3\x9F"));
+  EXPECT_EQ(result4, String::FromUtf8("\xC3\x9F"));
 
-  String input5 = String::FromUTF8("abc");
+  String input5 = "abc";
   String result5 = de_case_map.ToTitle(input5, nullptr, u'\u00DF');
-  EXPECT_EQ(result5, String::FromUTF8("abc"));
+  EXPECT_EQ(result5, "abc");
 
   CaseMap nl_case_map(AtomicString("nl"));
 
-  String input6 = String::FromUTF8("ja");
+  String input6 = "ja";
   String result6 = nl_case_map.ToTitle(input6, nullptr, u'i');
-  EXPECT_EQ(result6, String::FromUTF8("ja"));
+  EXPECT_EQ(result6, "ja");
+
+  // U+10300 is a supplementary ALetter.
+  constexpr UChar32 kOldItalicLetterA = 0x10300;
+  String input7 = "bc def";
+  String result7 = en_case_map.ToTitle(input7, nullptr, kOldItalicLetterA);
+  EXPECT_EQ(result7, "bc Def");
+
+  // U+20000 is alphabetic but not an ALetter.
+  constexpr UChar32 kCjkUnifiedIdeograph = 0x20000;
+  String input8 = "bc def";
+  String result8 = en_case_map.ToTitle(input8, nullptr, kCjkUnifiedIdeograph);
+  EXPECT_EQ(result8, "Bc Def");
+
+  // U+4E00 is a BMP alphabetic ideograph.
+  constexpr UChar32 kBmpCjkUnifiedIdeograph = 0x4E00;
+  String input9 = "bc def";
+  String result9 =
+      en_case_map.ToTitle(input9, nullptr, kBmpCjkUnifiedIdeograph);
+  EXPECT_EQ(result9, "bc Def");
 }
 
 }  // namespace blink

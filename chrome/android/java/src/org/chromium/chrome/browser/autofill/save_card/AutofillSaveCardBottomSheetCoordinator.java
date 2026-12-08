@@ -6,14 +6,19 @@ package org.chromium.chrome.browser.autofill.save_card;
 
 import android.content.Context;
 import android.net.Uri;
-import android.view.View;
 
 import androidx.browser.customtabs.CustomTabsIntent;
 
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.chrome.browser.autofill.AutofillSheetUiController;
+import org.chromium.chrome.browser.autofill.AutofillSheetUiControllerFactory;
+import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinator;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.components.autofill.AutofillFeatures;
 import org.chromium.components.autofill.payments.AutofillSaveCardUiInfo;
+import org.chromium.components.autofill.payments.LegalMessage;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -55,6 +60,8 @@ public class AutofillSaveCardBottomSheetCoordinator {
      * @param skipLoadingForFixFlow When true, loading is skipped due to the fix flow.
      * @param bottomSheetController The bottom sheet controller where this bottom sheet will be
      *     shown.
+     * @param anchoredDialogCoordinator The anchored dialog coordinator where this bottom sheet will
+     *     be shown.
      * @param layoutStateProvider The LayoutStateProvider used to detect when the bottom sheet needs
      *     to be hidden after a change of layout (e.g. to the tab switcher).
      * @param tabModel The TabModel used to detect when the bottom sheet needs to be hidden after a
@@ -66,6 +73,7 @@ public class AutofillSaveCardBottomSheetCoordinator {
             AutofillSaveCardUiInfo uiInfo,
             boolean skipLoadingForFixFlow,
             BottomSheetController bottomSheetController,
+            AnchoredDialogCoordinator anchoredDialogCoordinator,
             LayoutStateProvider layoutStateProvider,
             TabModel tabModel,
             NativeDelegate delegate) {
@@ -98,7 +106,7 @@ public class AutofillSaveCardBottomSheetCoordinator {
                                 uiInfo.getCardDetail().subLabel)
                         .with(
                                 AutofillSaveCardBottomSheetProperties.LEGAL_MESSAGE,
-                                new AutofillSaveCardBottomSheetProperties.LegalMessage(
+                                new LegalMessage(
                                         uiInfo.getLegalMessageLines(), this::openLegalMessageLink))
                         .with(
                                 AutofillSaveCardBottomSheetProperties.ACCEPT_BUTTON_LABEL,
@@ -106,34 +114,52 @@ public class AutofillSaveCardBottomSheetCoordinator {
                         .with(
                                 AutofillSaveCardBottomSheetProperties.CANCEL_BUTTON_LABEL,
                                 uiInfo.getCancelText())
+                        .with(
+                                AutofillSaveCardBottomSheetProperties.ON_ACCEPT_BUTTON_CLICK_ACTION,
+                                this::onAcceptButtonClick)
+                        .with(
+                                AutofillSaveCardBottomSheetProperties.ON_CANCEL_BUTTON_CLICK_ACTION,
+                                this::onCancelButtonClick)
                         .with(AutofillSaveCardBottomSheetProperties.SHOW_LOADING_STATE, false)
                         .with(
                                 AutofillSaveCardBottomSheetProperties.LOADING_DESCRIPTION,
                                 uiInfo.getLoadingDescription())
+                        .with(
+                                AutofillSaveCardBottomSheetProperties.GOOGLE_PAY_PILL_LOGO,
+                                uiInfo.isForUpload()
+                                                && uiInfo.isChromeBrandingEnabled()
+                                                && ChromeFeatureList.isEnabled(
+                                                        AutofillFeatures
+                                                                .AUTOFILL_ENABLE_WALLET_BRANDING_V2)
+                                        ? uiInfo.getGooglePayPillLogoId()
+                                        : 0)
                         .build();
         PropertyModelChangeProcessor.create(
                 mModel, mView, AutofillSaveCardBottomSheetViewBinder::bind);
+
+        AutofillSheetUiController uiController =
+                AutofillSheetUiControllerFactory.createUiController(
+                        mContext, bottomSheetController, anchoredDialogCoordinator);
 
         mMediator =
                 new AutofillSaveCardBottomSheetMediator(
                         new AutofillSaveCardBottomSheetContent(
                                 mView.mContentView, mView.mScrollView),
                         new AutofillSaveCardBottomSheetLifecycle(
-                                bottomSheetController, layoutStateProvider, tabModel),
-                        bottomSheetController,
+                                uiController, layoutStateProvider, tabModel),
+                        uiController,
                         mModel,
                         delegate,
                         uiInfo.isForUpload(),
                         skipLoadingForFixFlow);
+    }
 
-        mView.mAcceptButton.setOnClickListener(
-                (View button) -> {
-                    mMediator.onAccepted();
-                });
-        mView.mCancelButton.setOnClickListener(
-                (View button) -> {
-                    mMediator.onCanceled();
-                });
+    private void onAcceptButtonClick() {
+        mMediator.onAccepted();
+    }
+
+    private void onCancelButtonClick() {
+        mMediator.onCanceled();
     }
 
     /**

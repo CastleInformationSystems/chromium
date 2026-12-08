@@ -4,6 +4,7 @@
 
 package org.chromium.chrome.browser.app.tab_activity_glue;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -21,42 +22,68 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityManager.AppTask;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Rect;
+import android.os.Build;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 
-import org.junit.After;
+import androidx.annotation.IdRes;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowContextImpl;
 
-import org.chromium.base.AconfigFlaggedApiDelegate;
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.blink.mojom.DisplayMode;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
+import org.chromium.chrome.browser.ChromeTabbedActivity;
+import org.chromium.chrome.browser.IntentHandler;
+import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+import org.chromium.chrome.browser.customtabs.PopupCreator;
+import org.chromium.chrome.browser.customtabs.PopupCreatorFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+import org.chromium.chrome.browser.fullscreen.FullscreenManager;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
+import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
+import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.tabwindow.TabWindowManager;
+import org.chromium.chrome.browser.ui.ExclusiveAccessManager;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
+import org.chromium.chrome.browser.util.BrowserUiUtils;
 import org.chromium.chrome.browser.util.PictureInPictureWindowOptions;
 import org.chromium.chrome.browser.util.WindowFeatures;
-import org.chromium.content_public.browser.BrowserContextHandle;
+import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.display.DisplayAndroid;
 import org.chromium.ui.display.DisplayAndroidManager;
 import org.chromium.ui.mojom.WindowOpenDisposition;
-import org.chromium.ui.util.ColorUtils;
 import org.chromium.url.GURL;
 
 import java.util.Arrays;
@@ -69,49 +96,54 @@ import java.util.function.Supplier;
 @EnableFeatures(ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING)
 @DisableFeatures({
     ChromeFeatureList.FORCE_WEB_CONTENTS_DARK_MODE,
-    ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN,
     ChromeFeatureList.DOCUMENT_PICTURE_IN_PICTURE_API
 })
 public class ActivityTabWebContentsDelegateAndroidUnitTest {
-    private boolean mGlobalSettingsEnabled;
-    private @Nullable GURL mBlockedUrl;
-
     static class TestActivityTabWebContentsDelegateAndroid
             extends ActivityTabWebContentsDelegateAndroid {
-        private final TabGroupModelFilter mTabGroupModelFilter;
+        private final TabModel mTabModel;
         private Map<WebContents, Tab> mTabMap;
         private boolean mIsPopup;
         private boolean mIsDocumentPictureInPictureEnabled;
 
+        // Mockito.mock() returns raw Supplier; pass through to parameterized super ctor.
+        @SuppressWarnings("unchecked")
         public TestActivityTabWebContentsDelegateAndroid(
                 Tab tab,
                 Activity activity,
                 TabCreatorManager tabCreatorManager,
-                TabGroupModelFilter tabGroupModelFilter) {
+                TabModel tabModel,
+                ExclusiveAccessManager exclusiveAccessManager,
+                FullscreenManager fullscreenManager) {
             super(
                     tab,
                     activity,
                     null,
                     false,
                     null,
-                    null,
+                    fullscreenManager,
                     tabCreatorManager,
                     mock(Supplier.class),
                     mock(Supplier.class),
                     mock(Supplier.class),
-                    null);
-            mTabGroupModelFilter = tabGroupModelFilter;
+                    mock(Supplier.class),
+                    exclusiveAccessManager);
+            mTabModel = tabModel;
             mTabMap = new HashMap<>();
         }
 
+        int getDisplayModeCheckedForTesting() {
+            return getDisplayModeChecked();
+        }
+
         @Override
-        protected Tab fromWebContents(WebContents webContents) {
+        protected @Nullable Tab fromWebContents(WebContents webContents) {
             return mTabMap.get(webContents);
         }
 
         @Override
-        protected TabGroupModelFilter getTabGroupModelFilter(Tab tab) {
-            return mTabGroupModelFilter;
+        protected TabModel getTabModel(Tab tab) {
+            return mTabModel;
         }
 
         public void setTabMap(Map<WebContents, Tab> tabMap) {
@@ -140,233 +172,382 @@ public class ActivityTabWebContentsDelegateAndroidUnitTest {
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Mock Activity mActivity;
     @Mock Profile mProfile;
     @Mock WebContents mWebContents;
+    @Mock WebContents mNewWebContents;
     @Mock Tab mTab;
     @Mock TabCreatorManager mTabCreatorManager;
     @Mock TabCreator mTabCreator;
-    @Mock TabGroupModelFilter mTabGroupModelFilter;
+    @Mock TabModel mTabModel;
     @Mock ActivityManager mActivityManager;
-    @Mock AconfigFlaggedApiDelegate mFlaggedApiDelegate;
     @Mock DisplayAndroid mDisplayAndroid;
     @Mock DisplayAndroidManager mDisplayAndroidManager;
+    @Mock AndroidTaskUtils.MoveTaskDelegate mMoveTaskDelegate;
     @Mock AppTask mAppTask;
+    @Mock PopupCreator mPopupCreator;
+    @Mock MultiWindowUtils mMultiWindowUtils;
+    @Mock ExclusiveAccessManager mExclusiveAccessManager;
+    @Mock FullscreenManager mFullscreenManager;
+    @Mock RenderFrameHost mRenderFrameHost;
+    @Mock TabWindowManager mTabWindowManager;
 
-    GURL mUrl1 = new GURL("https://url1.com");
-    GURL mUrl2 = new GURL("https://url2.com");
+    @Captor private ArgumentCaptor<CompletableFuture<Boolean>> mFutureCaptor;
+
+    private static final GURL URL_1 = new GURL("https://url1.com");
+    private static final GURL TARGET_URL = new GURL("https://foo.com");
 
     private static final int TEST_DISPLAY_ID = 73;
     private static final float TEST_DENSITY = 1.0f;
     private static final Rect TEST_BOUNDS = new Rect(0, 0, 1920, 1080);
     private static final Rect TEST_LOCAL_BOUNDS = new Rect(0, 0, 1920, 1080);
+    private static final int TEST_TASK_ID = 123;
 
+    private Activity mActivity;
+    private FrameLayout mContentView;
     private TestActivityTabWebContentsDelegateAndroid mTabWebContentsDelegateAndroid;
+
+    /** An Activity with a fixed task id. */
+    private static class TaskIdActivity extends Activity {
+        @Override
+        public int getTaskId() {
+            return TEST_TASK_ID;
+        }
+    }
+
+    /** A ChromeTabbedActivity with a fixed task id. */
+    private static class TestChromeTabbedActivity extends ChromeTabbedActivity {
+        @Override
+        public int getTaskId() {
+            return TEST_TASK_ID;
+        }
+    }
 
     @Before
     public void setup() {
-        WebContentsDarkModeController.setInstanceForTesting(
-                new WebContentsDarkModeController.Impl() {
-                    @Override
-                    public boolean isEnabledForUrl(
-                            BrowserContextHandle browserContextHandle, GURL url) {
-                        return mGlobalSettingsEnabled && !url.equals(mBlockedUrl);
-                    }
-                });
+        mActivity = Robolectric.buildActivity(TaskIdActivity.class).setup().get();
+        mContentView = new FrameLayout(mActivity);
+        mActivity.setContentView(mContentView);
+        MultiWindowUtils.setInstanceForTesting(mMultiWindowUtils);
+        PopupCreatorFactory.setInstanceForTesting(mPopupCreator);
+        TabWindowManagerSingleton.setTabWindowManagerForTesting(mTabWindowManager);
+        when(mTabWindowManager.getIdForWindow(any()))
+                .thenReturn(TabWindowManager.INVALID_WINDOW_ID);
         mTabWebContentsDelegateAndroid =
                 new TestActivityTabWebContentsDelegateAndroid(
-                        mTab, mActivity, mTabCreatorManager, mTabGroupModelFilter);
+                        mTab,
+                        mActivity,
+                        mTabCreatorManager,
+                        mTabModel,
+                        mExclusiveAccessManager,
+                        mFullscreenManager);
         DisplayAndroidManager.setInstanceForTesting(mDisplayAndroidManager);
-        AconfigFlaggedApiDelegate.setInstanceForTesting(mFlaggedApiDelegate);
+        AndroidTaskUtils.setMoveTaskDelegateForTesting(mMoveTaskDelegate);
         AndroidTaskUtils.setAppTaskForTesting(mAppTask);
 
-        doReturn(mWebContents).when(mTab).getWebContents();
-        doReturn(mProfile).when(mTab).getProfile();
-        doReturn(mUrl1).when(mWebContents).getVisibleUrl();
-        doReturn(mTabCreator).when(mTabCreatorManager).getTabCreator(anyBoolean());
-        when(mActivity.getSystemService(Context.ACTIVITY_SERVICE)).thenReturn(mActivityManager);
+        when(mTab.getWebContents()).thenReturn(mWebContents);
+        when(mTab.getProfile()).thenReturn(mProfile);
+        when(mWebContents.getVisibleUrl()).thenReturn(URL_1);
+        when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
+        ShadowContextImpl shadowContext = Shadow.extract(mActivity.getBaseContext());
+        shadowContext.setSystemService(Context.ACTIVITY_SERVICE, mActivityManager);
 
-        doReturn(TEST_DISPLAY_ID).when(mDisplayAndroid).getDisplayId();
-        doReturn(TEST_DENSITY).when(mDisplayAndroid).getDipScale();
-        doReturn(TEST_BOUNDS).when(mDisplayAndroid).getBounds();
-        doReturn(TEST_LOCAL_BOUNDS).when(mDisplayAndroid).getLocalBounds();
+        when(mDisplayAndroid.getDisplayId()).thenReturn(TEST_DISPLAY_ID);
+        when(mDisplayAndroid.getDipScale()).thenReturn(TEST_DENSITY);
+        when(mDisplayAndroid.getBounds()).thenReturn(TEST_BOUNDS);
+        when(mDisplayAndroid.getLocalBounds()).thenReturn(TEST_LOCAL_BOUNDS);
 
-        doReturn(mDisplayAndroid).when(mDisplayAndroidManager).getDisplayMatching(any());
+        when(mDisplayAndroidManager.getDisplayMatching(any())).thenReturn(mDisplayAndroid);
     }
 
-    @After
-    public void tearDown() {
-        mBlockedUrl = null;
+    /**
+     * Adds {@code view} with the given id to the Activity's content view. The view is wrapped in a
+     * container whose visibility determines {@code view.isShown()}, while the view itself stays
+     * visible, so an unexpected requestFocus() on a hidden view would still succeed and be caught.
+     */
+    private <T extends View> T addToContentView(T view, @IdRes int id, boolean shown) {
+        view.setId(id);
+        FrameLayout container = new FrameLayout(mActivity);
+        container.setVisibility(shown ? View.VISIBLE : View.GONE);
+        container.addView(view);
+        mContentView.addView(container);
+        return view;
     }
 
-    @Test
-    public void testIsNightMode() {
-        ColorUtils.setInNightModeForTesting(true);
-        Assert.assertTrue(
-                "#isNightModeEnabled is false.",
-                mTabWebContentsDelegateAndroid.isNightModeEnabled());
-
-        ColorUtils.setInNightModeForTesting(false);
-        Assert.assertFalse(
-                "isNightModeEnabled is true.", mTabWebContentsDelegateAndroid.isNightModeEnabled());
+    private View addFocusableView(@IdRes int id, boolean shown, boolean focusable) {
+        View view = new View(mActivity);
+        view.setFocusable(focusable);
+        view.setFocusableInTouchMode(focusable);
+        return addToContentView(view, id, shown);
     }
 
-    @Test
-    @EnableFeatures(ChromeFeatureList.FORCE_WEB_CONTENTS_DARK_MODE)
-    public void testForceDarkWebContent_ForceEnabled() {
-        assertForceDarkEnabledForWebContents(true);
+    /** Adds a tab sharing toolbar containing two items. */
+    private ViewGroup addTabSharingToolbar(boolean shown, boolean hasFocusableItems) {
+        LinearLayout toolbar = new LinearLayout(mActivity);
+        for (int i = 0; i < 2; i++) {
+            View item = new View(mActivity);
+            item.setFocusable(hasFocusableItems);
+            item.setFocusableInTouchMode(hasFocusableItems);
+            toolbar.addView(item);
+        }
+        return addToContentView(toolbar, R.id.tab_sharing_toolbar_container, shown);
     }
 
-    @Test
-    @DisableFeatures({
-        ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING,
-        ChromeFeatureList.FORCE_WEB_CONTENTS_DARK_MODE
-    })
-    public void testForceDarkWebContent_ThemeSettingsFeatureDisabled() {
-        assertForceDarkEnabledForWebContents(false);
-    }
-
-    @Test
-    public void testForceDarkWebContent_WebContentsNotReady() {
-        doReturn(null).when(mTab).getWebContents();
-        assertForceDarkEnabledForWebContents(false);
-    }
-
-    @Test
-    public void testForceDarkWebContent_LightTheme() {
-        ColorUtils.setInNightModeForTesting(false);
-        assertForceDarkEnabledForWebContents(false);
-    }
-
-    @Test
-    public void testForceDarkWebContent_DarkTheme_GlobalSettingDisabled() {
-        ColorUtils.setInNightModeForTesting(true);
-        mGlobalSettingsEnabled = false;
-        assertForceDarkEnabledForWebContents(false);
+    private void setRepositionPermission(boolean granted) {
+        android.app.Application app = RuntimeEnvironment.getApplication();
+        org.robolectric.shadows.ShadowApplication shadowApp = Shadows.shadowOf(app);
+        if (granted) {
+            shadowApp.grantPermissions("android.permission.REPOSITION_SELF_WINDOWS");
+        } else {
+            shadowApp.denyPermissions("android.permission.REPOSITION_SELF_WINDOWS");
+        }
     }
 
     @Test
-    public void testForceDarkWebContent_DarkTheme_GlobalSettingEnabled() {
-        ColorUtils.setInNightModeForTesting(true);
-        mGlobalSettingsEnabled = true;
-        assertForceDarkEnabledForWebContents(true);
+    @Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testIsDocumentPictureInPictureBlockedBySystem() {
+        setRepositionPermission(true);
+        // Test in app fullscreen (not multi-window mode) -> Blocked.
+        when(mMultiWindowUtils.isInMultiWindowMode(mActivity)).thenReturn(false);
+        assertTrue(mTabWebContentsDelegateAndroid.isDocumentPictureInPictureBlockedBySystem());
+
+        // Test in multi-window mode -> Not blocked.
+        when(mMultiWindowUtils.isInMultiWindowMode(mActivity)).thenReturn(true);
+        assertFalse(mTabWebContentsDelegateAndroid.isDocumentPictureInPictureBlockedBySystem());
     }
 
     @Test
-    public void testForceDarkWebContent_DarkTheme_DisabledForUrl() {
-        ColorUtils.setInNightModeForTesting(true);
-        mGlobalSettingsEnabled = true;
-        mBlockedUrl = mUrl1;
-        assertForceDarkEnabledForWebContents(false);
-
-        doReturn(mUrl2).when(mWebContents).getVisibleUrl();
-        assertForceDarkEnabledForWebContents(true);
+    @Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
+    public void
+            testIsDocumentPictureInPictureBlockedBySystem_BlockedWhenCurrentBrowserNotDefault() {
+        // Test when the current browser is NOT the default browser -> Blocked even in multi-window
+        // mode.
+        setRepositionPermission(false);
+        when(mMultiWindowUtils.isInMultiWindowMode(mActivity)).thenReturn(true);
+        assertTrue(mTabWebContentsDelegateAndroid.isDocumentPictureInPictureBlockedBySystem());
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.GROUP_NEW_TAB_WITH_PARENT)
     public void testAddNewContentsNotInTabGroup() {
-        WebContents newWebContents = mock(WebContents.class);
         Map<WebContents, Tab> tabMap =
-                Map.of(mWebContents, mock(Tab.class), newWebContents, mock(Tab.class));
+                Map.of(mWebContents, mock(Tab.class), mNewWebContents, mock(Tab.class));
         mTabWebContentsDelegateAndroid.setTabMap(tabMap);
 
         mTabWebContentsDelegateAndroid.addNewContents(
                 mWebContents,
-                newWebContents,
-                new GURL("https://foo.com"),
+                mNewWebContents,
+                TARGET_URL,
                 WindowOpenDisposition.NEW_FOREGROUND_TAB,
                 new WindowFeatures(),
                 false,
                 null);
-        verify(mTabGroupModelFilter, never()).mergeListOfTabsToGroup(any(), any(), anyInt());
+        verify(mTabModel, never()).mergeListOfTabsToGroup(any(), any(), anyInt());
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.GROUP_NEW_TAB_WITH_PARENT)
     public void testAddNewContentsToTabGroup() {
-        WebContents newWebContents = mock(WebContents.class);
         Tab parentTab = mock(Tab.class);
         Tab newTab = mock(Tab.class);
-        doReturn(Token.createRandom()).when(parentTab).getTabGroupId();
-        doReturn(newTab)
-                .when(mTabCreator)
-                .createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any(), any());
-        doReturn(true).when(mTabGroupModelFilter).isTabInTabGroup(any());
-        doReturn(true).when(mTabGroupModelFilter).isTabModelRestored();
-        Map<WebContents, Tab> tabMap = Map.of(mWebContents, parentTab, newWebContents, newTab);
+        when(parentTab.getTabGroupId()).thenReturn(Token.createRandom());
+        when(mTabCreator.createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any()))
+                .thenReturn(newTab);
+        when(mTabModel.isTabInTabGroup(any())).thenReturn(true);
+        when(mTabModel.isTabStateInitialized()).thenReturn(true);
+        Map<WebContents, Tab> tabMap = Map.of(mWebContents, parentTab, mNewWebContents, newTab);
         mTabWebContentsDelegateAndroid.setTabMap(tabMap);
 
         mTabWebContentsDelegateAndroid.addNewContents(
                 mWebContents,
-                newWebContents,
-                new GURL("https://foo.com"),
+                mNewWebContents,
+                TARGET_URL,
                 WindowOpenDisposition.NEW_FOREGROUND_TAB,
                 new WindowFeatures(),
                 false,
                 null);
-        verify(mTabGroupModelFilter)
+        verify(mTabModel)
                 .mergeListOfTabsToGroup(
-                        Arrays.asList(newTab), parentTab, MergeNotificationType.DONT_NOTIFY);
+                        Arrays.asList(newTab),
+                        parentTab,
+                        TabGroupMergeNotificationType.DONT_NOTIFY);
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
-    public void testAddNewContentsAddToTabModelWhenPopupFlagNotEnabled() {
-        WebContents newWebContents = mock(WebContents.class);
-        Tab newTab = mock(Tab.class);
-        doReturn(newTab)
-                .when(mTabCreator)
-                .createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any(), any());
+    public void testAddNewContents_NewBackgroundTab_NotInTabGroup() {
+        when(mTab.getTabGroupId()).thenReturn(null);
 
         mTabWebContentsDelegateAndroid.addNewContents(
                 mWebContents,
-                newWebContents,
-                new GURL("https://foo.com"),
+                mNewWebContents,
+                TARGET_URL,
+                WindowOpenDisposition.NEW_BACKGROUND_TAB,
+                new WindowFeatures(),
+                false,
+                null);
+
+        verify(mTabCreator)
+                .createTabWithWebContents(
+                        eq(mTab),
+                        eq(false),
+                        eq(mNewWebContents),
+                        eq(TabLaunchType.FROM_LONGPRESS_BACKGROUND),
+                        any());
+    }
+
+    @Test
+    public void testAddNewContents_NewBackgroundTab_InTabGroup() {
+        when(mTab.getTabGroupId()).thenReturn(Token.createRandom());
+
+        mTabWebContentsDelegateAndroid.addNewContents(
+                mWebContents,
+                mNewWebContents,
+                TARGET_URL,
+                WindowOpenDisposition.NEW_BACKGROUND_TAB,
+                new WindowFeatures(),
+                false,
+                null);
+
+        verify(mTabCreator)
+                .createTabWithWebContents(
+                        eq(mTab),
+                        eq(false),
+                        eq(mNewWebContents),
+                        eq(TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP),
+                        any());
+    }
+
+    @Test
+    public void testAddNewContents_NewForegroundTab_NotInTabGroup() {
+        when(mTab.getTabGroupId()).thenReturn(null);
+
+        mTabWebContentsDelegateAndroid.addNewContents(
+                mWebContents,
+                mNewWebContents,
+                TARGET_URL,
+                WindowOpenDisposition.NEW_FOREGROUND_TAB,
+                new WindowFeatures(),
+                false,
+                null);
+
+        verify(mTabCreator)
+                .createTabWithWebContents(
+                        eq(mTab),
+                        eq(false),
+                        eq(mNewWebContents),
+                        eq(TabLaunchType.FROM_LONGPRESS_FOREGROUND),
+                        any());
+    }
+
+    @Test
+    public void testAddNewContents_NewForegroundTab_InTabGroup() {
+        when(mTab.getTabGroupId()).thenReturn(Token.createRandom());
+
+        mTabWebContentsDelegateAndroid.addNewContents(
+                mWebContents,
+                mNewWebContents,
+                TARGET_URL,
+                WindowOpenDisposition.NEW_FOREGROUND_TAB,
+                new WindowFeatures(),
+                false,
+                null);
+
+        verify(mTabCreator)
+                .createTabWithWebContents(
+                        eq(mTab),
+                        eq(false),
+                        eq(mNewWebContents),
+                        eq(TabLaunchType.FROM_LONGPRESS_FOREGROUND_IN_GROUP),
+                        any());
+    }
+
+    @Test
+    public void testAddNewContents_NewPopup_InTabGroup_DoesNotUseInGroupLaunchType() {
+        when(mTab.getTabGroupId()).thenReturn(Token.createRandom());
+
+        mTabWebContentsDelegateAndroid.addNewContents(
+                mWebContents,
+                mNewWebContents,
+                TARGET_URL,
                 WindowOpenDisposition.NEW_POPUP,
                 new WindowFeatures(),
                 true,
                 null);
 
-        ArgumentCaptor<CompletableFuture> futureCaptor =
-                ArgumentCaptor.forClass(CompletableFuture.class);
-        verify(mTabCreator, times(1))
+        verify(mTabCreator)
                 .createTabWithWebContents(
-                        any(), anyBoolean(), any(), anyInt(), any(), futureCaptor.capture());
-        CompletableFuture<Boolean> capturedFuture = futureCaptor.getValue();
-        assertTrue(
-                "The final decision to add the tab to the TabModel should have already been made",
-                capturedFuture.isDone());
-        assertTrue(
-                "The final decision to add the tab to the TabModel should be positive",
-                capturedFuture.getNow(null));
+                        eq(mTab),
+                        eq(false),
+                        eq(mNewWebContents),
+                        eq(TabLaunchType.FROM_LONGPRESS_FOREGROUND),
+                        any());
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
+    public void testAddNewContents_NewWindow_InTabGroup_DoesNotUseInGroupLaunchType() {
+        when(mTab.getTabGroupId()).thenReturn(Token.createRandom());
+
+        mTabWebContentsDelegateAndroid.addNewContents(
+                mWebContents,
+                mNewWebContents,
+                TARGET_URL,
+                WindowOpenDisposition.NEW_WINDOW,
+                new WindowFeatures(),
+                false,
+                null);
+
+        verify(mTabCreator)
+                .createTabWithWebContents(
+                        eq(mTab),
+                        eq(false),
+                        eq(mNewWebContents),
+                        eq(TabLaunchType.FROM_LONGPRESS_FOREGROUND),
+                        any());
+    }
+
+    @Test
+    public void testAddNewContents_InTabGroup_AlreadyGrouped_DoesNotReMerge() {
+        Tab parentTab = mock(Tab.class);
+        Tab newTab = mock(Tab.class);
+        Token tabGroupId = Token.createRandom();
+        when(parentTab.getTabGroupId()).thenReturn(tabGroupId);
+        when(newTab.getTabGroupId()).thenReturn(tabGroupId);
+        when(mTabCreator.createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any()))
+                .thenReturn(newTab);
+        when(mTabModel.isTabInTabGroup(any())).thenReturn(true);
+        when(mTabModel.isTabStateInitialized()).thenReturn(true);
+        Map<WebContents, Tab> tabMap = Map.of(mWebContents, parentTab, mNewWebContents, newTab);
+        mTabWebContentsDelegateAndroid.setTabMap(tabMap);
+
+        mTabWebContentsDelegateAndroid.addNewContents(
+                mWebContents,
+                mNewWebContents,
+                TARGET_URL,
+                WindowOpenDisposition.NEW_FOREGROUND_TAB,
+                new WindowFeatures(),
+                false,
+                null);
+        verify(mTabModel, never()).mergeListOfTabsToGroup(any(), any(), anyInt());
+    }
+
+    @Test
     public void testAddNewContentsDoesNotAddToTabModelWhenMovingTabToPopupIsSuccessful() {
-        PopupCreator.setMoveTabToNewPopupResultForTesting(true);
-        WebContents newWebContents = mock(WebContents.class);
+        when(mPopupCreator.moveTabToNewPopup(any(), any())).thenReturn(true);
         Tab newTab = mock(Tab.class);
         doReturn(newTab)
                 .when(mTabCreator)
-                .createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any(), any());
+                .createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any());
 
         mTabWebContentsDelegateAndroid.addNewContents(
                 mWebContents,
-                newWebContents,
-                new GURL("https://foo.com"),
+                mNewWebContents,
+                TARGET_URL,
                 WindowOpenDisposition.NEW_POPUP,
                 new WindowFeatures(),
                 true,
                 null);
 
-        ArgumentCaptor<CompletableFuture> futureCaptor =
-                ArgumentCaptor.forClass(CompletableFuture.class);
         verify(mTabCreator, times(1))
                 .createTabWithWebContents(
-                        any(), anyBoolean(), any(), anyInt(), any(), futureCaptor.capture());
-        CompletableFuture<Boolean> capturedFuture = futureCaptor.getValue();
+                        any(), anyBoolean(), any(), anyInt(), mFutureCaptor.capture());
+        CompletableFuture<Boolean> capturedFuture = mFutureCaptor.getValue();
         assertTrue(
                 "The final decision to add the tab to the TabModel should have already been made",
                 capturedFuture.isDone());
@@ -376,30 +557,26 @@ public class ActivityTabWebContentsDelegateAndroidUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
     public void testAddNewContentsAddToTabModelWhenMovingTabToPopupIsUnsuccessful() {
-        PopupCreator.setMoveTabToNewPopupResultForTesting(false);
-        WebContents newWebContents = mock(WebContents.class);
+        when(mPopupCreator.moveTabToNewPopup(any(), any())).thenReturn(false);
         Tab newTab = mock(Tab.class);
         doReturn(newTab)
                 .when(mTabCreator)
-                .createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any(), any());
+                .createTabWithWebContents(any(), anyBoolean(), any(), anyInt(), any());
 
         mTabWebContentsDelegateAndroid.addNewContents(
                 mWebContents,
-                newWebContents,
-                new GURL("https://foo.com"),
+                mNewWebContents,
+                TARGET_URL,
                 WindowOpenDisposition.NEW_POPUP,
                 new WindowFeatures(),
                 true,
                 null);
 
-        ArgumentCaptor<CompletableFuture> futureCaptor =
-                ArgumentCaptor.forClass(CompletableFuture.class);
         verify(mTabCreator, times(1))
                 .createTabWithWebContents(
-                        any(), anyBoolean(), any(), anyInt(), any(), futureCaptor.capture());
-        CompletableFuture<Boolean> capturedFuture = futureCaptor.getValue();
+                        any(), anyBoolean(), any(), anyInt(), mFutureCaptor.capture());
+        CompletableFuture<Boolean> capturedFuture = mFutureCaptor.getValue();
         assertTrue(
                 "The final decision to add the tab to the TabModel should have already been made",
                 capturedFuture.isDone());
@@ -418,30 +595,56 @@ public class ActivityTabWebContentsDelegateAndroidUnitTest {
     @Test
     @EnableFeatures(ChromeFeatureList.USE_ACTIVITY_MANAGER_FOR_TAB_ACTIVATION)
     public void testBringActivityToForeground() {
-        final int taskId = 123;
-        when(mActivity.getTaskId()).thenReturn(taskId);
-
         mTabWebContentsDelegateAndroid.bringActivityToForeground();
 
-        verify(mActivity).getSystemService(Context.ACTIVITY_SERVICE);
-        verify(mActivityManager).moveTaskToFront(taskId, 0);
+        verify(mActivityManager).moveTaskToFront(TEST_TASK_ID, 0);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.USE_ACTIVITY_MANAGER_FOR_TAB_ACTIVATION)
+    public void testBringActivityToForeground_LaunchesIntentInInstance() {
+        int windowId = 1;
+        int testTabId = 42;
+        when(mTab.getId()).thenReturn(testTabId);
+
+        ChromeTabbedActivity tabbedActivity = new TestChromeTabbedActivity();
+        when(mTabWindowManager.getIdForWindow(tabbedActivity)).thenReturn(windowId);
+        MultiWindowUtils.setActivityByWindowIdForTesting(windowId, tabbedActivity);
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+
+        TestActivityTabWebContentsDelegateAndroid delegate =
+                new TestActivityTabWebContentsDelegateAndroid(
+                        mTab,
+                        tabbedActivity,
+                        mTabCreatorManager,
+                        mTabModel,
+                        mExclusiveAccessManager,
+                        mFullscreenManager);
+
+        delegate.bringActivityToForeground();
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mAppTask).startActivity(any(), intentCaptor.capture(), eq(null));
+        assertEquals(testTabId, IntentHandler.getBringTabToFrontId(intentCaptor.getValue()));
+        assertEquals(0, intentCaptor.getValue().getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
+        verify(mActivityManager, never()).moveTaskToFront(anyInt(), anyInt());
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.DOCUMENT_PICTURE_IN_PICTURE_API)
     public void testAddNewContents_DocumentPictureInPicture_Enabled() {
         mTabWebContentsDelegateAndroid.setIsDocumentPictureInPictureEnabled(true);
-        PopupCreator.setMoveToNewDocumentPiPWindowResultForTesting(true);
+        when(mPopupCreator.moveWebContentsToNewDocumentPictureInPictureWindow(any(), any(), any()))
+                .thenReturn(true);
 
-        WebContents newWebContents = mock(WebContents.class);
         PictureInPictureWindowOptions options =
                 new PictureInPictureWindowOptions(new Rect(0, 0, 100, 100), false);
 
         boolean result =
                 mTabWebContentsDelegateAndroid.addNewContents(
                         mWebContents,
-                        newWebContents,
-                        new GURL("https://foo.com"),
+                        mNewWebContents,
+                        TARGET_URL,
                         WindowOpenDisposition.NEW_PICTURE_IN_PICTURE,
                         new WindowFeatures(),
                         true,
@@ -455,15 +658,14 @@ public class ActivityTabWebContentsDelegateAndroidUnitTest {
     public void testAddNewContents_DocumentPictureInPicture_Disabled() {
         mTabWebContentsDelegateAndroid.setIsDocumentPictureInPictureEnabled(false);
 
-        WebContents newWebContents = mock(WebContents.class);
         PictureInPictureWindowOptions options =
                 new PictureInPictureWindowOptions(new Rect(0, 0, 100, 100), false);
 
         boolean result =
                 mTabWebContentsDelegateAndroid.addNewContents(
                         mWebContents,
-                        newWebContents,
-                        new GURL("https://foo.com"),
+                        mNewWebContents,
+                        TARGET_URL,
                         WindowOpenDisposition.NEW_PICTURE_IN_PICTURE,
                         new WindowFeatures(),
                         true,
@@ -476,17 +678,17 @@ public class ActivityTabWebContentsDelegateAndroidUnitTest {
     @EnableFeatures(ChromeFeatureList.DOCUMENT_PICTURE_IN_PICTURE_API)
     public void testAddNewContents_DocumentPictureInPicture_Enabled_LaunchFailed() {
         mTabWebContentsDelegateAndroid.setIsDocumentPictureInPictureEnabled(true);
-        PopupCreator.setMoveToNewDocumentPiPWindowResultForTesting(false);
+        when(mPopupCreator.moveWebContentsToNewDocumentPictureInPictureWindow(any(), any(), any()))
+                .thenReturn(false);
 
-        WebContents newWebContents = mock(WebContents.class);
         PictureInPictureWindowOptions options =
                 new PictureInPictureWindowOptions(new Rect(0, 0, 100, 100), false);
 
         boolean result =
                 mTabWebContentsDelegateAndroid.addNewContents(
                         mWebContents,
-                        newWebContents,
-                        new GURL("https://foo.com"),
+                        mNewWebContents,
+                        TARGET_URL,
                         WindowOpenDisposition.NEW_PICTURE_IN_PICTURE,
                         new WindowFeatures(),
                         true,
@@ -496,14 +698,13 @@ public class ActivityTabWebContentsDelegateAndroidUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
     public void testSetContentsBoundsClampsBounds() {
         mTabWebContentsDelegateAndroid.setIsPopup(true);
         mTabWebContentsDelegateAndroid.setContentsBounds(
                 mWebContents, new Rect(-100, -100, 2000, 2000));
 
         ArgumentCaptor<Rect> captor = ArgumentCaptor.forClass(Rect.class);
-        verify(mFlaggedApiDelegate).moveTaskTo(any(), eq(TEST_DISPLAY_ID), captor.capture());
+        verify(mMoveTaskDelegate).moveTaskTo(any(), eq(TEST_DISPLAY_ID), captor.capture());
         final Rect passedBounds = captor.getValue();
         Assert.assertTrue(
                 "The bounds passed to moveTaskTo do not fit inside display",
@@ -511,50 +712,203 @@ public class ActivityTabWebContentsDelegateAndroidUnitTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
-    public void testSetContentsBoundsNoOpIfFlagDisabled() {
-        mTabWebContentsDelegateAndroid.setIsPopup(true);
-
-        mTabWebContentsDelegateAndroid.setContentsBounds(mWebContents, new Rect(0, 0, 400, 400));
-
-        verify(mFlaggedApiDelegate, never()).moveTaskTo(any(), anyInt(), any());
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
-    public void testSetContentsBoundsNoOpIfDelegateNull() {
-        mTabWebContentsDelegateAndroid.setIsPopup(true);
-        AconfigFlaggedApiDelegate.setInstanceForTesting(null);
-
-        mTabWebContentsDelegateAndroid.setContentsBounds(mWebContents, new Rect(0, 0, 400, 400));
-        // No assertions -- just verifying that there is no NPE thrown.
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
     public void testSetContentsBoundsNoOpIfNotPopup() {
         mTabWebContentsDelegateAndroid.setIsPopup(false);
 
         mTabWebContentsDelegateAndroid.setContentsBounds(mWebContents, new Rect(0, 0, 400, 400));
 
-        verify(mFlaggedApiDelegate, never()).moveTaskTo(any(), anyInt(), any());
+        verify(mMoveTaskDelegate, never()).moveTaskTo(any(), anyInt(), any());
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_WINDOW_POPUP_LARGE_SCREEN)
     public void testSetContentsBoundsNoOpIfNoDisplayMatching() {
         doReturn(null).when(mDisplayAndroidManager).getDisplayMatching(any());
 
         mTabWebContentsDelegateAndroid.setIsPopup(true);
         mTabWebContentsDelegateAndroid.setContentsBounds(mWebContents, new Rect(0, 0, 400, 400));
 
-        verify(mFlaggedApiDelegate, never()).moveTaskTo(any(), anyInt(), any());
+        verify(mMoveTaskDelegate, never()).moveTaskTo(any(), anyInt(), any());
     }
 
-    private void assertForceDarkEnabledForWebContents(boolean isEnabled) {
-        Assert.assertEquals(
-                "Value of #isForceDarkWebContentEnabled is different than test settings.",
-                isEnabled,
-                mTabWebContentsDelegateAndroid.isForceDarkWebContentEnabled());
+    @Test
+    public void testCanEnterFullscreenModeForTab() {
+        when(mExclusiveAccessManager.canEnterFullscreenModeForTab(mRenderFrameHost))
+                .thenReturn(true);
+        assertTrue(mTabWebContentsDelegateAndroid.canEnterFullscreenModeForTab(mRenderFrameHost));
+        verify(mExclusiveAccessManager, times(1)).canEnterFullscreenModeForTab(mRenderFrameHost);
+
+        when(mExclusiveAccessManager.canEnterFullscreenModeForTab(mRenderFrameHost))
+                .thenReturn(false);
+        assertFalse(mTabWebContentsDelegateAndroid.canEnterFullscreenModeForTab(mRenderFrameHost));
+    }
+
+    @Test
+    public void testTakeFocus_forward() {
+        View urlBar = addFocusableView(R.id.url_bar, /* shown= */ true, /* focusable= */ true);
+
+        assertTrue(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ false));
+        assertTrue(urlBar.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_reverse_menuButton() {
+        View menuButton =
+                addFocusableView(R.id.menu_button, /* shown= */ true, /* focusable= */ true);
+
+        assertTrue(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ true));
+        assertTrue(menuButton.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_reverse_tabSharingToolbar() {
+        ViewGroup tabSharingToolbar =
+                addTabSharingToolbar(/* shown= */ true, /* hasFocusableItems= */ true);
+        View menuButton =
+                addFocusableView(R.id.menu_button, /* shown= */ true, /* focusable= */ true);
+
+        // The tab sharing toolbar sits below the browser toolbar, so it must take focus first.
+        assertTrue(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ true));
+        // FOCUS_BACKWARD lands on the toolbar's last focusable item.
+        assertTrue(tabSharingToolbar.getChildAt(1).isFocused());
+        assertFalse(menuButton.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_reverse_tabSharingToolbarHidden() {
+        ViewGroup tabSharingToolbar =
+                addTabSharingToolbar(/* shown= */ false, /* hasFocusableItems= */ true);
+        View menuButton =
+                addFocusableView(R.id.menu_button, /* shown= */ true, /* focusable= */ true);
+
+        assertTrue(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ true));
+        assertFalse(tabSharingToolbar.hasFocus());
+        assertTrue(menuButton.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_reverse_tabSharingToolbarNotFocusable() {
+        ViewGroup tabSharingToolbar =
+                addTabSharingToolbar(/* shown= */ true, /* hasFocusableItems= */ false);
+        View menuButton =
+                addFocusableView(R.id.menu_button, /* shown= */ true, /* focusable= */ true);
+
+        // If the toolbar has no focusable descendant, focus continues up to the browser toolbar.
+        assertTrue(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ true));
+        assertFalse(tabSharingToolbar.hasFocus());
+        assertTrue(menuButton.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_reverse_tabSwitcherButton() {
+        View menuButton =
+                addFocusableView(R.id.menu_button, /* shown= */ false, /* focusable= */ true);
+        View tabSwitcherButton =
+                addFocusableView(
+                        R.id.tab_switcher_button, /* shown= */ true, /* focusable= */ true);
+
+        assertTrue(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ true));
+        assertFalse(menuButton.isFocused());
+        assertTrue(tabSwitcherButton.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_reverse_buttonsHidden() {
+        View menuButton =
+                addFocusableView(R.id.menu_button, /* shown= */ false, /* focusable= */ true);
+        View tabSwitcherButton =
+                addFocusableView(
+                        R.id.tab_switcher_button, /* shown= */ false, /* focusable= */ true);
+
+        assertFalse(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ true));
+        assertFalse(menuButton.isFocused());
+        assertFalse(tabSwitcherButton.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_forward_requestFocusFails() {
+        View urlBar = addFocusableView(R.id.url_bar, /* shown= */ true, /* focusable= */ false);
+
+        assertFalse(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ false));
+        assertFalse(urlBar.isFocused());
+    }
+
+    @Test
+    public void testTakeFocus_nullViews() {
+        // No views are added to the content view, so findViewById() returns null for all ids.
+        assertFalse(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ false));
+        assertFalse(mTabWebContentsDelegateAndroid.takeFocus(/* reverse= */ true));
+    }
+
+    @Test
+    public void testGetDisplayModeChecked_fullscreen() {
+        when(mFullscreenManager.getPersistentFullscreenMode()).thenReturn(true);
+        assertEquals(
+                DisplayMode.FULLSCREEN,
+                mTabWebContentsDelegateAndroid.getDisplayModeCheckedForTesting());
+
+        when(mFullscreenManager.getPersistentFullscreenMode()).thenReturn(false);
+        assertEquals(
+                DisplayMode.BROWSER,
+                mTabWebContentsDelegateAndroid.getDisplayModeCheckedForTesting());
+    }
+
+    @Test
+    public void testHandleKeyboardEvent_escapeStopsLoadingWhenRepeatCountZero() {
+        when(mWebContents.isLoading()).thenReturn(true);
+        KeyEvent escapeEvent = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE);
+
+        mTabWebContentsDelegateAndroid.handleKeyboardEvent(escapeEvent);
+
+        verify(mWebContents).stop();
+    }
+
+    @Test
+    public void testHandleKeyboardEvent_escapeIgnoredWhenRepeatCountNonZero() {
+        when(mWebContents.isLoading()).thenReturn(true);
+        KeyEvent escapeRepeatEvent =
+                new KeyEvent(
+                        /* downTime= */ 0,
+                        /* eventTime= */ 0,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_ESCAPE,
+                        /* repeat= */ 1);
+
+        mTabWebContentsDelegateAndroid.handleKeyboardEvent(escapeRepeatEvent);
+
+        verify(mWebContents, never()).stop();
+    }
+
+    @Test
+    public void testHandleKeyboardEvent_escapeIgnoredWhenNotLoading() {
+        when(mWebContents.isLoading()).thenReturn(false);
+        KeyEvent escapeEvent = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE);
+
+        mTabWebContentsDelegateAndroid.handleKeyboardEvent(escapeEvent);
+
+        verify(mWebContents, never()).stop();
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.R)
+    public void testIsPictureInPictureEnabled_suppressedWhenAndroidAutoProjected() {
+        Shadows.shadowOf(mActivity.getPackageManager())
+                .setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
+
+        BrowserUiUtils.setIsAndroidAutoProjectedForTesting(false);
+        assertTrue(mTabWebContentsDelegateAndroid.isPictureInPictureEnabled());
+
+        BrowserUiUtils.setIsAndroidAutoProjectedForTesting(true);
+        assertFalse(mTabWebContentsDelegateAndroid.isPictureInPictureEnabled());
+    }
+
+    /** Web Picture-in-Picture requires Android R (b/143784148), unlike fullscreen video PiP. */
+    @Test
+    @Config(sdk = Build.VERSION_CODES.Q)
+    public void testIsPictureInPictureEnabled_suppressedBeforeAndroidR() {
+        Shadows.shadowOf(mActivity.getPackageManager())
+                .setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
+        BrowserUiUtils.setIsAndroidAutoProjectedForTesting(false);
+
+        assertFalse(mTabWebContentsDelegateAndroid.isPictureInPictureEnabled());
     }
 }

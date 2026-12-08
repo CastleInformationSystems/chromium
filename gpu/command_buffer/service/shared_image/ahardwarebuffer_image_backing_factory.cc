@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -21,16 +22,21 @@
 #include "base/debug/dump_without_crashing.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
-#include "components/viz/common/gpu/vulkan_context_provider.h"
+#include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/common/gles2_cmd_utils.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/ahardwarebuffer_utils.h"
 #include "gpu/command_buffer/service/dawn_context_provider.h"
 #include "gpu/command_buffer/service/gles2_cmd_decoder.h"
+#include "gpu/command_buffer/service/graphite_shared_context.h"
+#include "gpu/command_buffer/service/graphite_utils.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/command_buffer/service/shared_image/android_image_backing.h"
@@ -43,14 +49,26 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "gpu/command_buffer/service/shared_image/skia_gl_image_representation.h"
 #include "gpu/command_buffer/service/shared_image/skia_graphite_dawn_image_representation.h"
+#include "gpu/command_buffer/service/shared_image/skia_graphite_vk_android_image_representation.h"
 #include "gpu/command_buffer/service/shared_image/skia_vk_android_image_representation.h"
 #include "gpu/command_buffer/service/skia_utils.h"
 #include "gpu/command_buffer/service/texture_manager.h"
+#include "gpu/command_buffer/service/vulkan_context_provider.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/vulkan/vulkan_function_pointers.h"
 #include "gpu/vulkan/vulkan_image.h"
+#include "gpu/vulkan/vulkan_ycbcr_info.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
+#include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkPixmap.h"
+#include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
+#include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 #include "third_party/skia/include/gpu/ganesh/vk/GrVkBackendSurface.h"
+#include "third_party/skia/include/gpu/graphite/BackendTexture.h"
+#include "third_party/skia/include/gpu/graphite/Image.h"
+#include "third_party/skia/include/gpu/graphite/Recorder.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
 #include "ui/gfx/android/android_surface_control_compat.h"
 #include "ui/gfx/color_space.h"
@@ -62,11 +80,12 @@
 #include "ui/gl/gl_utils.h"
 #include "ui/gl/gl_version_info.h"
 #include "ui/gl/scoped_binders.h"
+#include "ui/gl/scoped_make_current.h"
 
 namespace gpu {
 namespace {
 
-class OverlayImage final : public base::RefCounted<OverlayImage> {
+class OverlayImage final : public base::RefCountedThreadSafe<OverlayImage> {
  public:
   explicit OverlayImage(AHardwareBuffer* buffer)
       : handle_(base::android::ScopedHardwareBufferHandle::Create(buffer)) {}
@@ -85,7 +104,7 @@ class OverlayImage final : public base::RefCounted<OverlayImage> {
   }
 
  private:
-  friend class base::RefCounted<OverlayImage>;
+  friend class base::RefCountedThreadSafe<OverlayImage>;
 
   class ScopedHardwareBufferFenceSyncImpl
       : public base::android::ScopedHardwareBufferFenceSync {
@@ -130,12 +149,32 @@ GLuint CreateAndBindTexture(EGLImage image, GLenum target) {
   api->glGenTexturesFn(1, &service_id);
   gl::ScopedTextureBinder texture_binder(target, service_id);
 
+  if (target == GL_TEXTURE_2D_ARRAY) {
+    if (gl::g_current_gl_driver &&
+        gl::g_current_gl_driver->ext.b_GL_EXT_EGL_image_storage &&
+        gl::g_current_gl_driver->fn.glEGLImageTargetTexStorageEXTFn) {
+      api->glEGLImageTargetTexStorageEXTFn(target, image, nullptr);
+    } else if (gl::g_current_gl_driver &&
+               gl::g_current_gl_driver->ext.b_GL_EXT_EGL_image_array &&
+               gl::g_current_gl_driver->fn.glEGLImageTargetTexture2DOESFn) {
+      api->glEGLImageTargetTexture2DOESFn(target, image);
+    } else {
+      LOG(ERROR) << "Neither glEGLImageTargetTexStorageEXT nor "
+                    "glEGLImageTargetTexture2DOES is supported for "
+                    "GL_TEXTURE_2D_ARRAY";
+      api->glDeleteTexturesFn(1, &service_id);
+      return 0;
+    }
+    api->glTexParameteriFn(target, GL_TEXTURE_BASE_LEVEL, 0);
+    api->glTexParameteriFn(target, GL_TEXTURE_MAX_LEVEL, 0);
+  } else {
+    api->glEGLImageTargetTexture2DOESFn(target, image);
+  }
+
   api->glTexParameteriFn(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   api->glTexParameteriFn(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   api->glTexParameteriFn(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   api->glTexParameteriFn(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-  glEGLImageTargetTexture2DOES(target, image);
 
   return service_id;
 }
@@ -233,6 +272,56 @@ unsigned int AHardwareBufferFormat(viz::SharedImageFormat format) {
   NOTREACHED();
 }
 
+bool IsFormatSupportedForGL(viz::SharedImageFormat format,
+                            const gles2::Validators* validators,
+                            const GLFormatCaps& gl_format_caps) {
+  CHECK(AHardwareBufferSupportedFormat(format));
+
+  // TODO(vikassoni): In future when we use GL_TEXTURE_EXTERNAL_OES target
+  // with AHB, we need to check if oes_egl_image_external is supported or
+  // not.
+  const bool is_egl_image_supported =
+      gl::g_current_gl_driver->ext.b_GL_OES_EGL_image;
+  if (!is_egl_image_supported) {
+    return false;
+  }
+
+  if (format.is_multi_plane()) {
+    return true;
+  }
+
+  // Check if AHB backed GL texture can be created using this format and
+  // gather GL related format info.
+  // TODO(vikassoni): Add vulkan related information in future.
+  GLFormatDesc format_desc =
+      gl_format_caps.ToGLFormatDescOverrideHalfFloatType(format,
+                                                         /*plane_index=*/0);
+  GLuint internal_format = format_desc.image_internal_format;
+  GLenum gl_format = format_desc.data_format;
+  GLenum gl_type = format_desc.data_type;
+
+  // AHardwareBufferImageBacking supports internal format GL_RGBA and GL_RGB.
+  if (internal_format != GL_RGBA && internal_format != GL_RGB &&
+      internal_format != GL_RGBA16F) {
+    return false;
+  }
+
+  // kRGBA_F16 is a core part of ES3.
+  const bool at_least_es3 = gl::g_current_gl_version->IsAtLeastGLES(3, 0);
+  bool supports_data_type = (gl_type == GL_HALF_FLOAT && at_least_es3) ||
+                            validators->pixel_type.IsValid(gl_type);
+  bool supports_internal_format =
+      (internal_format == GL_RGBA16F && at_least_es3) ||
+      validators->texture_internal_format.IsValid(internal_format);
+
+  // Validate if GL format, type and internal format is supported.
+  if (supports_internal_format &&
+      validators->texture_format.IsValid(gl_format) && supports_data_type) {
+    return true;
+  }
+  return false;
+}
+
 constexpr SharedImageUsageSet kSupportedUsage =
     SHARED_IMAGE_USAGE_GLES2_READ | SHARED_IMAGE_USAGE_GLES2_WRITE |
     SHARED_IMAGE_USAGE_DISPLAY_WRITE | SHARED_IMAGE_USAGE_DISPLAY_READ |
@@ -251,20 +340,15 @@ constexpr SharedImageUsageSet kSupportedUsage =
 // backing.
 class AHardwareBufferImageBacking : public AndroidImageBacking {
  public:
-  AHardwareBufferImageBacking(const Mailbox& mailbox,
-                              viz::SharedImageFormat format,
-                              const gfx::Size& size,
-                              const gfx::ColorSpace& color_space,
-                              GrSurfaceOrigin surface_origin,
-                              SkAlphaType alpha_type,
-                              gpu::SharedImageUsageSet usage,
-                              std::string debug_label,
-                              base::android::ScopedHardwareBufferHandle handle,
-                              size_t estimated_size,
-                              bool is_thread_safe,
-                              base::ScopedFD initial_upload_fd,
-                              bool use_passthrough,
-                              const GLFormatCaps& gl_format_caps);
+  AHardwareBufferImageBacking(
+      const Mailbox& mailbox,
+      const SharedImageInfo& si_info,
+      base::android::ScopedHardwareBufferHandle handle,
+      size_t estimated_size,
+      bool is_thread_safe,
+      base::ScopedFD initial_upload_fd,
+      bool use_passthrough,
+      const std::optional<const GLFormatCaps>& gl_format_caps);
 
   AHardwareBufferImageBacking(const AHardwareBufferImageBacking&) = delete;
   AHardwareBufferImageBacking& operator=(const AHardwareBufferImageBacking&) =
@@ -278,12 +362,51 @@ class AHardwareBufferImageBacking : public AndroidImageBacking {
 
   // SharedImageBacking implementation.
   SharedImageBackingType GetType() const override;
-  void Update(std::unique_ptr<gfx::GpuFence> in_fence) override;
+  void Update(gfx::GpuFenceHandle in_fence) override;
+  bool UploadFromMemory(const std::vector<SkPixmap>& pixmaps) override;
+  bool ReadbackToMemory(const std::vector<SkPixmap>& pixmaps) override;
   gfx::Rect ClearedRect() const override;
   void SetClearedRect(const gfx::Rect& cleared_rect) override;
   base::android::ScopedHardwareBufferHandle GetAhbHandle() const;
   OverlayImage* BeginOverlayAccess(gfx::GpuFenceHandle&);
   void EndOverlayAccess();
+
+  std::optional<VulkanYCbCrInfo> GetVkCbCrInfo(
+      SharedContextState* context_state) override {
+    if (!context_state || !format().PrefersExternalSampler()) {
+      return std::nullopt;
+    }
+
+    std::optional<VulkanYCbCrInfo> ycbcr_info;
+    AHardwareBuffer* ahb = GetAHardwareBuffer();
+    if (!ahb) {
+      return std::nullopt;
+    }
+#if BUILDFLAG(SKIA_USE_DAWN)
+    auto* dawn_context = context_state->dawn_context_provider();
+    if (dawn_context) {
+      wgpu::AHardwareBufferProperties ahb_properties;
+      if (dawn_context->GetDevice().GetAHardwareBufferProperties(
+              ahb, &ahb_properties) == wgpu::Status::Success) {
+        const auto& dawn_ycbcr_info = ahb_properties.yCbCrInfo;
+        if (dawn_ycbcr_info.externalFormat) {
+          uint32_t format_features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+          if (dawn_ycbcr_info.vkChromaFilter == wgpu::FilterMode::Linear) {
+            format_features |=
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT;
+          }
+          ycbcr_info = VulkanYCbCrInfo(
+              VK_FORMAT_UNDEFINED, dawn_ycbcr_info.externalFormat,
+              dawn_ycbcr_info.vkYCbCrModel, dawn_ycbcr_info.vkYCbCrRange,
+              dawn_ycbcr_info.vkXChromaOffset, dawn_ycbcr_info.vkYChromaOffset,
+              format_features);
+        }
+      }
+    }
+#endif
+
+    return ycbcr_info;
+  }
 
  protected:
   std::unique_ptr<GLTextureImageRepresentation> ProduceGLTexture(
@@ -333,13 +456,24 @@ class AHardwareBufferImageBacking : public AndroidImageBacking {
     GLuint service_id = 0;
   };
 
+  bool UploadFromMemoryGraphite(const std::vector<SkPixmap>& pixmaps,
+                                SharedContextState* context_state);
+  bool ReadbackToMemoryGraphite(const std::vector<SkPixmap>& pixmaps,
+                                SharedContextState* context_state);
+  void FlushAndSubmitIfNecessary(
+      std::vector<GrBackendSemaphore> signal_semaphores,
+      SharedContextState* shared_context_state);
+
+  std::unique_ptr<VulkanImage> CreateVulkanImageFromAHB(
+      SharedContextState* context_state);
+
   std::optional<GLTextureParams> GetGLTextureParams();
 
   const base::android::ScopedHardwareBufferHandle hardware_buffer_handle_;
 
   scoped_refptr<OverlayImage> overlay_image_ GUARDED_BY(lock_);
   const bool use_passthrough_;
-  const GLFormatCaps gl_format_caps_;
+  std::optional<const GLFormatCaps> gl_format_caps_;
 };
 
 // Vk backed Skia representation of AHardwareBufferImageBacking.
@@ -365,6 +499,26 @@ class SkiaVkAHBImageRepresentation : public SkiaVkAndroidImageRepresentation {
     DCHECK(promise_texture_);
   }
 };
+
+#if BUILDFLAG(SKIA_USE_GRAPHITE_VULKAN)
+class SkiaGraphiteVkAHBImageRepresentation
+    : public SkiaGraphiteVkAndroidImageRepresentation {
+ public:
+  SkiaGraphiteVkAHBImageRepresentation(
+      SharedImageManager* manager,
+      AndroidImageBacking* backing,
+      scoped_refptr<SharedContextState> context_state,
+      MemoryTypeTracker* tracker,
+      std::unique_ptr<VulkanImage> vulkan_image)
+      : SkiaGraphiteVkAndroidImageRepresentation(manager,
+                                                 backing,
+                                                 std::move(context_state),
+                                                 tracker) {
+    CHECK(vulkan_image);
+    SetVulkanImage(std::move(vulkan_image));
+  }
+};
+#endif
 
 class OverlayAHBImageRepresentation : public OverlayImageRepresentation {
  public:
@@ -429,37 +583,31 @@ class VideoImageAHBRepresentation : public VideoImageRepresentation {
 
 AHardwareBufferImageBacking::AHardwareBufferImageBacking(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    gpu::SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     base::android::ScopedHardwareBufferHandle handle,
     size_t estimated_size,
     bool is_thread_safe,
     base::ScopedFD initial_upload_fd,
     bool use_passthrough,
-    const GLFormatCaps& gl_format_caps)
+    const std::optional<const GLFormatCaps>& gl_format_caps)
     : AndroidImageBacking(mailbox,
-                          format,
-                          size,
-                          color_space,
-                          surface_origin,
-                          alpha_type,
-                          usage,
-                          std::move(debug_label),
+                          si_info,
                           estimated_size,
                           is_thread_safe,
                           std::move(initial_upload_fd)),
       hardware_buffer_handle_(std::move(handle)),
       use_passthrough_(use_passthrough),
       gl_format_caps_(gl_format_caps) {
+  TRACE_EVENT("gpu", __PRETTY_FUNCTION__, "mailbox", mailbox.ToDebugString(),
+              "width", si_info.size.width(), "height", si_info.size.height(),
+              "estimated_size", estimated_size);
   DCHECK(hardware_buffer_handle_.is_valid());
 }
 
 AHardwareBufferImageBacking::~AHardwareBufferImageBacking() {
+  TRACE_EVENT("gpu", __PRETTY_FUNCTION__, "mailbox", mailbox().ToDebugString(),
+              "width", size().width(), "height", size().height(),
+              "estimated_size", GetEstimatedSize());
   // Locking here in destructor since we are accessing member variable
   // |have_context_| via have_context().
   AutoLock auto_lock(this);
@@ -481,9 +629,264 @@ void AHardwareBufferImageBacking::SetClearedRect(
   SetClearedRectInternal(cleared_rect);
 }
 
-void AHardwareBufferImageBacking::Update(
-    std::unique_ptr<gfx::GpuFence> in_fence) {
-  DCHECK(!in_fence);
+void AHardwareBufferImageBacking::Update(gfx::GpuFenceHandle in_fence) {
+  if (!in_fence.is_null()) {
+    write_sync_fd_ = in_fence.Release();
+  }
+}
+
+bool AHardwareBufferImageBacking::UploadFromMemory(
+    const std::vector<SkPixmap>& pixmaps) {
+  if (format().PrefersExternalSampler() || array_layers() > 1) {
+    return false;
+  }
+
+  SharedContextState* context_state = SharedContextState::GetForCurrentThread();
+  if (!context_state || context_state->context_lost()) {
+    return false;
+  }
+  std::optional<ui::ScopedMakeCurrent> scoped_make_current;
+  if (!context_state->IsCurrent(nullptr)) {
+    scoped_make_current.emplace(context_state->context(),
+                                context_state->surface());
+    if (!scoped_make_current->IsContextCurrent()) {
+      return false;
+    }
+  }
+
+  if (context_state->IsGraphiteDawn() || context_state->IsGraphiteVulkan()) {
+    return UploadFromMemoryGraphite(pixmaps, context_state);
+  }
+
+  auto representation = ProduceSkiaGanesh(
+      nullptr, context_state->memory_type_tracker(), context_state);
+  if (!representation) {
+    return false;
+  }
+  DCHECK_EQ(pixmaps.size(), representation->NumPlanesExpected());
+
+  std::vector<GrBackendSemaphore> begin_semaphores;
+  std::vector<GrBackendSemaphore> end_semaphores;
+  // Allow uncleared access, as we manually handle clear tracking.
+  auto dest_scoped_access = representation->BeginScopedWriteAccess(
+      &begin_semaphores, &end_semaphores,
+      SharedImageRepresentation::AllowUnclearedAccess::kYes,
+      /*use_sk_surface=*/false);
+  if (!dest_scoped_access) {
+    return false;
+  }
+  if (!begin_semaphores.empty()) {
+    bool result = context_state->gr_context()->wait(
+        begin_semaphores.size(), begin_semaphores.data(),
+        /*deleteSemaphoresAfterWait=*/false);
+    DCHECK(result);
+  }
+
+  bool written = true;
+  for (int plane = 0; plane < format().NumberOfPlanes(); ++plane) {
+    GrBackendTexture backend_texture =
+        dest_scoped_access->promise_image_texture(plane)->backendTexture();
+    if (!context_state->gr_context()->updateBackendTexture(
+            backend_texture, &pixmaps[plane],
+            /*numLevels=*/1, surface_origin(), nullptr, nullptr)) {
+      written = false;
+    }
+  }
+
+  dest_scoped_access->ApplyBackendSurfaceEndState();
+  FlushAndSubmitIfNecessary(std::move(end_semaphores), context_state);
+  if (written && !IsCleared()) {
+    SetCleared();
+  }
+  return written;
+}
+
+bool AHardwareBufferImageBacking::ReadbackToMemory(
+    const std::vector<SkPixmap>& pixmaps) {
+  if (array_layers() > 1) {
+    return false;
+  }
+
+  SharedContextState* context_state = SharedContextState::GetForCurrentThread();
+  if (!context_state || context_state->context_lost()) {
+    return false;
+  }
+  std::optional<ui::ScopedMakeCurrent> scoped_make_current;
+  if (!context_state->IsCurrent(nullptr)) {
+    scoped_make_current.emplace(context_state->context(),
+                                context_state->surface());
+    if (!scoped_make_current->IsContextCurrent()) {
+      return false;
+    }
+  }
+
+  if (context_state->IsGraphiteDawn() || context_state->IsGraphiteVulkan()) {
+    return ReadbackToMemoryGraphite(pixmaps, context_state);
+  }
+
+  auto representation = ProduceSkiaGanesh(
+      nullptr, context_state->memory_type_tracker(), context_state);
+  if (!representation) {
+    return false;
+  }
+  CHECK_EQ(pixmaps.size(), representation->NumPlanesExpected());
+
+  std::vector<GrBackendSemaphore> begin_semaphores;
+  std::vector<GrBackendSemaphore> end_semaphores;
+  auto src_scoped_access =
+      representation->BeginScopedReadAccess(&begin_semaphores, &end_semaphores);
+  if (!src_scoped_access) {
+    return false;
+  }
+  if (!begin_semaphores.empty()) {
+    bool result = context_state->gr_context()->wait(
+        begin_semaphores.size(), begin_semaphores.data(),
+        /*deleteSemaphoresAfterWait=*/false);
+    CHECK(result);
+  }
+
+  bool read = true;
+  int num_planes = representation->NumPlanesExpected();
+  for (int plane = 0; plane < num_planes; ++plane) {
+    sk_sp<SkImage> image;
+    if (format().is_single_plane() || format().PrefersExternalSampler()) {
+      image = src_scoped_access->CreateSkImage(context_state);
+    } else {
+      image = src_scoped_access->CreateSkImageForPlane(plane, context_state);
+    }
+    if (!image) {
+      read = false;
+      break;
+    }
+    if (!image->readPixels(context_state->gr_context(), pixmaps[plane], 0, 0)) {
+      read = false;
+      break;
+    }
+  }
+
+  src_scoped_access->ApplyBackendSurfaceEndState();
+  FlushAndSubmitIfNecessary(std::move(end_semaphores), context_state);
+  return read;
+}
+
+bool AHardwareBufferImageBacking::UploadFromMemoryGraphite(
+    const std::vector<SkPixmap>& pixmaps,
+    SharedContextState* context_state) {
+  DCHECK(context_state->IsGraphiteDawn() || context_state->IsGraphiteVulkan());
+  auto representation = ProduceSkiaGraphite(
+      nullptr, context_state->memory_type_tracker(), context_state);
+  if (!representation) {
+    return false;
+  }
+  DCHECK_EQ(pixmaps.size(), representation->NumPlanesExpected());
+
+  std::vector<GrBackendSemaphore> begin_semaphores;
+  std::vector<GrBackendSemaphore> end_semaphores;
+  // Allow uncleared access, as we manually handle clear tracking.
+  auto dest_scoped_access = representation->BeginScopedWriteAccess(
+      &begin_semaphores, &end_semaphores,
+      SharedImageRepresentation::AllowUnclearedAccess::kYes,
+      /*use_sk_surface=*/false);
+  if (!dest_scoped_access) {
+    return false;
+  }
+  CHECK(begin_semaphores.empty());
+
+  bool written = true;
+  for (int plane = 0; plane < format().NumberOfPlanes(); ++plane) {
+    skgpu::graphite::BackendTexture backend_texture =
+        dest_scoped_access->graphite_texture(plane);
+    if (!context_state->gpu_main_graphite_recorder()->updateBackendTexture(
+            backend_texture, &pixmaps[plane],
+            /*numLevels=*/1)) {
+      written = false;
+    }
+  }
+
+  if (!GraphiteFlushAndSubmit(context_state->graphite_shared_context(),
+                              context_state->gpu_main_graphite_recorder())) {
+    return false;
+  }
+
+  if (written && !IsCleared()) {
+    SetCleared();
+  }
+  return written;
+}
+
+bool AHardwareBufferImageBacking::ReadbackToMemoryGraphite(
+    const std::vector<SkPixmap>& pixmaps,
+    SharedContextState* context_state) {
+  CHECK(context_state->IsGraphiteDawn() || context_state->IsGraphiteVulkan());
+  auto representation = ProduceSkiaGraphite(
+      nullptr, context_state->memory_type_tracker(), context_state);
+  if (!representation) {
+    return false;
+  }
+  CHECK_EQ(pixmaps.size(), representation->NumPlanesExpected());
+
+  std::vector<GrBackendSemaphore> begin_semaphores;
+  std::vector<GrBackendSemaphore> end_semaphores;
+  auto src_scoped_access =
+      representation->BeginScopedReadAccess(&begin_semaphores, &end_semaphores);
+  if (!src_scoped_access) {
+    return false;
+  }
+  CHECK(begin_semaphores.empty());
+
+  int num_planes = representation->NumPlanesExpected();
+  bool success = true;
+
+  for (int plane = 0; plane < num_planes; ++plane) {
+    skgpu::graphite::BackendTexture backend_texture =
+        src_scoped_access->graphite_texture(plane);
+    auto color_type = format().PrefersExternalSampler()
+                          ? ToClosestSkColorTypeExternalSampler(format())
+                          : viz::ToClosestSkColorType(format(), plane);
+
+    sk_sp<SkColorSpace> src_color_space = color_space().ToSkColorSpace();
+
+    sk_sp<SkImage> sk_image = SkImages::WrapTexture(
+        context_state->gpu_main_graphite_recorder(), backend_texture,
+        color_type, kOpaque_SkAlphaType, std::move(src_color_space));
+    if (!sk_image) {
+      success = false;
+      break;
+    }
+
+    if (!GraphiteReadPixelsSync(context_state->graphite_shared_context(),
+                                context_state->gpu_main_graphite_recorder(),
+                                sk_image.get(), pixmaps[plane].info(),
+                                pixmaps[plane].writable_addr(),
+                                pixmaps[plane].rowBytes(), 0, 0)) {
+      LOG(ERROR) << "GraphiteReadPixelsSync failed for plane: " << plane;
+      success = false;
+      break;
+    }
+  }
+
+  return success;
+}
+
+void AHardwareBufferImageBacking::FlushAndSubmitIfNecessary(
+    std::vector<GrBackendSemaphore> signal_semaphores,
+    SharedContextState* shared_context_state) {
+  bool sync_cpu = gpu::ShouldVulkanSyncCpuForSkiaSubmit(
+      shared_context_state->vk_context_provider());
+  GrFlushInfo flush_info = {};
+  if (!signal_semaphores.empty()) {
+    flush_info = {
+        .fNumSemaphores = signal_semaphores.size(),
+        .fSignalSemaphores = signal_semaphores.data(),
+    };
+    gpu::AddVulkanCleanupTaskForSkiaFlush(
+        shared_context_state->vk_context_provider(), &flush_info);
+  }
+
+  shared_context_state->gr_context()->flush(flush_info);
+  if (sync_cpu || !signal_semaphores.empty()) {
+    shared_context_state->gr_context()->submit();
+  }
 }
 
 base::android::ScopedHardwareBufferHandle
@@ -502,6 +905,7 @@ AHardwareBufferImageBacking::GLTextureParams::operator=(GLTextureParams&&) =
 std::optional<AHardwareBufferImageBacking::GLTextureParams>
 AHardwareBufferImageBacking::GetGLTextureParams() {
   DCHECK(hardware_buffer_handle_.is_valid());
+  CHECK(gl_format_caps_);
 
   auto egl_image =
       CreateEGLImageFromAHardwareBuffer(hardware_buffer_handle_.get());
@@ -514,13 +918,21 @@ AHardwareBufferImageBacking::GetGLTextureParams() {
   // is GL_RGB8, so we don't use angle rgbx.
   GLFormatDesc gl_format_desc;
   if (format().PrefersExternalSampler()) {
-    gl_format_desc = gl_format_caps_.ToGLFormatDescExternalSampler(format());
+    gl_format_desc = gl_format_caps_->ToGLFormatDescExternalSampler(format());
   } else {
-    gl_format_desc = gl_format_caps_.ToGLFormatDescOverrideHalfFloatType(
+    gl_format_desc = gl_format_caps_->ToGLFormatDescOverrideHalfFloatType(
         format(), /*plane_index=*/0);
   }
+
+  if (array_layers() > 1) {
+    gl_format_desc.target = GL_TEXTURE_2D_ARRAY;
+  }
+
   GLuint service_id =
       CreateAndBindTexture(egl_image.get(), gl_format_desc.target);
+  if (!service_id) {
+    return std::nullopt;
+  }
 
   GLTextureParams params;
   params.egl_image = std::move(egl_image);
@@ -541,7 +953,7 @@ AHardwareBufferImageBacking::ProduceGLTexture(SharedImageManager* manager,
       params->service_id, params->gl_format_desc.target);
   texture->SetLevelInfo(params->gl_format_desc.target, 0,
                         params->gl_format_desc.image_internal_format,
-                        size().width(), size().height(), 1, 0,
+                        size().width(), size().height(), array_layers(), 0,
                         params->gl_format_desc.data_format,
                         params->gl_format_desc.data_type, ClearedRect());
   texture->SetImmutable(true, false);
@@ -573,28 +985,41 @@ AHardwareBufferImageBacking::ProduceSkiaGraphite(
     MemoryTypeTracker* tracker,
     scoped_refptr<SharedContextState> context_state) {
   CHECK(context_state);
-  CHECK(context_state->IsGraphiteDawn());
+
+  if (context_state->IsGraphiteDawn()) {
 #if BUILDFLAG(SKIA_USE_DAWN)
-  auto device = context_state->dawn_context_provider()->GetDevice();
-  auto backend_type = context_state->dawn_context_provider()->backend_type();
-  auto dawn_representation = ProduceDawn(manager, tracker, device, backend_type,
-                                         /*view_formats=*/{}, context_state);
-  if (!dawn_representation) {
-    LOG(ERROR) << "Could not create Dawn Representation";
-    return nullptr;
+    auto device = context_state->dawn_context_provider()->GetDevice();
+    auto backend_type = context_state->dawn_context_provider()->backend_type();
+    auto dawn_representation =
+        ProduceDawn(manager, tracker, device, backend_type,
+                    /*view_formats=*/{}, context_state);
+    if (!dawn_representation) {
+      LOG(ERROR) << "Could not create Dawn Representation";
+      return nullptr;
+    }
+
+    // Use GPU main recorder since this should only be called for
+    // fulfilling Graphite promise images on GPU main thread.
+    // NOTE: AHardwareBufferImageBacking doesn't support multiplanar formats,
+    // so there is no need to specify the `is_yuv_plane` or
+    // `legacy_plane_index` optional parameters.
+    return std::make_unique<SkiaGraphiteDawnImageRepresentation>(
+        std::move(dawn_representation), context_state,
+        context_state->gpu_main_graphite_recorder(), manager, this, tracker);
+#endif
+  } else if (context_state->IsGraphiteVulkan()) {
+#if BUILDFLAG(SKIA_USE_GRAPHITE_VULKAN)
+    auto vulkan_image = CreateVulkanImageFromAHB(context_state.get());
+    if (!vulkan_image) {
+      return nullptr;
+    }
+    return std::make_unique<SkiaGraphiteVkAHBImageRepresentation>(
+        manager, this, std::move(context_state), tracker,
+        std::move(vulkan_image));
+#endif
   }
 
-  // Use GPU main recorder since this should only be called for
-  // fulfilling Graphite promise images on GPU main thread.
-  // NOTE: AHardwareBufferImageBacking doesn't support multiplanar formats,
-  // so there is no need to specify the `is_yuv_plane` or
-  // `legacy_plane_index` optional parameters.
-  return std::make_unique<SkiaGraphiteDawnImageRepresentation>(
-      std::move(dawn_representation), context_state,
-      context_state->gpu_main_graphite_recorder(), manager, this, tracker);
-#else
-  NOTREACHED();
-#endif
+  return nullptr;
 }
 
 std::unique_ptr<SkiaGaneshImageRepresentation>
@@ -607,18 +1032,10 @@ AHardwareBufferImageBacking::ProduceSkiaGanesh(
   // Check whether we are in Vulkan mode OR GL mode and accordingly create
   // Skia representation.
   if (context_state->GrContextIsVulkan()) {
-    uint32_t queue_family = VK_QUEUE_FAMILY_EXTERNAL;
-    if (usage().Has(SHARED_IMAGE_USAGE_SCANOUT)) {
-      // Any Android API that consume or produce buffers (e.g SurfaceControl)
-      // requires a foreign queue.
-      queue_family = VK_QUEUE_FAMILY_FOREIGN_EXT;
-    }
-    auto vulkan_image = CreateVkImageFromAhbHandle(
-        GetAhbHandle(), context_state.get(), size(), format(), queue_family);
-
-    if (!vulkan_image)
+    auto vulkan_image = CreateVulkanImageFromAHB(context_state.get());
+    if (!vulkan_image) {
       return nullptr;
-
+    }
     return std::make_unique<SkiaVkAHBImageRepresentation>(
         manager, this, std::move(context_state), std::move(vulkan_image),
         tracker);
@@ -691,6 +1108,9 @@ AHardwareBufferImageBacking::ProduceDawn(
 #endif
 
   wgpu::TextureFormat webgpu_format = ToDawnFormat(format());
+  if (format().PrefersExternalSampler()) {
+    webgpu_format = wgpu::TextureFormat::OpaqueYCbCrAndroid;
+  }
   if (webgpu_format == wgpu::TextureFormat::Undefined) {
     LOG(ERROR) << "Unable to fine a suitable WebGPU format.";
     return nullptr;
@@ -753,100 +1173,61 @@ void AHardwareBufferImageBacking::EndOverlayAccess() {
   }
 }
 
-// static
-AHardwareBufferImageBackingFactory::FormatInfo
-AHardwareBufferImageBackingFactory::FormatInfoForSupportedFormat(
-    viz::SharedImageFormat format,
-    const gles2::Validators* validators,
-    const GLFormatCaps& gl_format_caps) {
-  CHECK(AHardwareBufferSupportedFormat(format));
-
-  FormatInfo info;
-  info.ahb_format = AHardwareBufferFormat(format);
-
-  // TODO(vikassoni): In future when we use GL_TEXTURE_EXTERNAL_OES target
-  // with AHB, we need to check if oes_egl_image_external is supported or
-  // not.
-  const bool is_egl_image_supported =
-      gl::g_current_gl_driver->ext.b_GL_OES_EGL_image;
-  if (!is_egl_image_supported) {
-    return info;
+std::unique_ptr<VulkanImage>
+AHardwareBufferImageBacking::CreateVulkanImageFromAHB(
+    SharedContextState* context_state) {
+  uint32_t queue_family = VK_QUEUE_FAMILY_EXTERNAL;
+  if (usage().Has(SHARED_IMAGE_USAGE_SCANOUT)) {
+    // Any Android API that consume or produce buffers (e.g SurfaceControl)
+    // requires a foreign queue.
+    queue_family = VK_QUEUE_FAMILY_FOREIGN_EXT;
   }
 
-  if (format.is_multi_plane()) {
-    info.gl_supported = true;
-    info.gl_format = 0;
-    info.gl_type = 0;
-    info.internal_format = 0;
-    return info;
+  auto vulkan_image = CreateVkImageFromAhbHandle(
+      GetAhbHandle(), context_state, size(), format(), queue_family);
+
+  if (!vulkan_image) {
+    return nullptr;
   }
 
-  // Check if AHB backed GL texture can be created using this format and
-  // gather GL related format info.
-  // TODO(vikassoni): Add vulkan related information in future.
-  GLFormatDesc format_desc =
-      gl_format_caps.ToGLFormatDescOverrideHalfFloatType(format,
-                                                         /*plane_index=*/0);
-  GLuint internal_format = format_desc.image_internal_format;
-  GLenum gl_format = format_desc.data_format;
-  GLenum gl_type = format_desc.data_type;
-
-  // AHardwareBufferImageBacking supports internal format GL_RGBA and GL_RGB.
-  if (internal_format != GL_RGBA && internal_format != GL_RGB &&
-      internal_format != GL_RGBA16F) {
-    return info;
+  // TODO(496392525, vasilyt): Move the following check to
+  // `AHardwareBufferImageBackingFactory::CreateSharedImage`
+  // (i.e calling AHardwareBuffer_Desc and reject if size of AHB doesn't match
+  // size of SI).
+  if (vulkan_image->size().width() < size().width() ||
+      vulkan_image->size().height() < size().height()) {
+    return nullptr;
   }
 
-  // kRGBA_F16 is a core part of ES3.
-  const bool at_least_es3 = gl::g_current_gl_version->IsAtLeastGLES(3, 0);
-  bool supports_data_type = (gl_type == GL_HALF_FLOAT && at_least_es3) ||
-                            validators->pixel_type.IsValid(gl_type);
-  bool supports_internal_format =
-      (internal_format == GL_RGBA16F && at_least_es3) ||
-      validators->texture_internal_format.IsValid(internal_format);
-
-  // Validate if GL format, type and internal format is supported.
-  if (supports_internal_format &&
-      validators->texture_format.IsValid(gl_format) && supports_data_type) {
-    info.gl_supported = true;
-    info.gl_format = gl_format;
-    info.gl_type = gl_type;
-    info.internal_format = internal_format;
-  }
-  return info;
+  return vulkan_image;
 }
 
 AHardwareBufferImageBackingFactory::AHardwareBufferImageBackingFactory(
     const gles2::FeatureInfo* feature_info,
     const GpuPreferences& gpu_preferences,
-    const scoped_refptr<viz::VulkanContextProvider>& vulkan_context_provider)
+    const scoped_refptr<SharedContextState>& shared_context_state)
     : SharedImageBackingFactory(kSupportedUsage),
-      vulkan_context_provider_(vulkan_context_provider),
+      shared_context_state_(shared_context_state),
       use_passthrough_(gpu_preferences.use_passthrough_cmd_decoder),
-      gl_format_caps_(GLFormatCaps(feature_info)) {
-
+      gl_format_caps_(feature_info ? std::optional<const GLFormatCaps>(
+                                         GLFormatCaps(feature_info))
+                                   : std::nullopt) {
   // Build the feature info for all the supported formats.
-  for (auto format : kSupportedFormats) {
-    format_infos_[format] = FormatInfoForSupportedFormat(
-        format, feature_info->validators(), gl_format_caps_);
+  if (feature_info) {
+    for (auto format : kSupportedFormats) {
+      if (IsFormatSupportedForGL(format, feature_info->validators(),
+                                 *gl_format_caps_)) {
+        supported_gl_formats_.insert(format);
+      }
+    }
   }
 
-  // TODO(vikassoni): We are using below GL api calls for now as Vulkan mode
-  // doesn't exist. Once we have vulkan support, we shouldn't query GL in this
-  // code until we are asked to make a GL representation (or allocate a
-  // backing for import into GL)? We may use an AHardwareBuffer exclusively
-  // with Vulkan, where there is no need to require that a GL context is
-  // current. Maybe we can lazy init this if someone tries to create an
-  // AHardwareBuffer with SHARED_IMAGE_USAGE_GLES2_READ |
-  // SHARED_IMAGE_USAGE_GLES2_WRITE || !gpu_preferences.enable_vulkan. When in
-  // Vulkan mode, we should only need this with GLES2.
-  gl::GLApi* api = gl::g_current_gl_context;
-  api->glGetIntegervFn(GL_MAX_TEXTURE_SIZE, &max_gl_texture_size_);
-
+  max_array_texture_layers_ = shared_context_state_->GetMaxArrayTextureLayers();
+  max_texture_size_ = shared_context_state_->GetMaxTextureSize();
   // Ensure max_texture_size_ is less than INT_MAX so that gfx::Rect and friends
   // can be used to accurately represent all valid sub-rects, with overflow
   // cases, clamped to INT_MAX, always invalid.
-  max_gl_texture_size_ = std::min(max_gl_texture_size_, INT_MAX - 1);
+  max_texture_size_ = std::min(max_texture_size_, INT_MAX - 1);
 }
 
 AHardwareBufferImageBackingFactory::~AHardwareBufferImageBackingFactory() =
@@ -855,11 +1236,30 @@ AHardwareBufferImageBackingFactory::~AHardwareBufferImageBackingFactory() =
 bool AHardwareBufferImageBackingFactory::ValidateUsage(
     SharedImageUsageSet usage,
     const gfx::Size& size,
-    viz::SharedImageFormat format) const {
+    viz::SharedImageFormat format,
+    uint32_t array_layers) const {
   if (!AHardwareBufferSupportedFormat(format)) {
     LOG(ERROR) << "viz::SharedImageFormat " << format.ToString()
                << " not supported by AHardwareBuffer";
     return false;
+  }
+
+  CHECK_GE(array_layers, 1u);
+  if (static_cast<int32_t>(array_layers) > max_array_texture_layers_) {
+    LOG(ERROR) << "CreateSharedImage: invalid array_layers=" << array_layers
+               << " max_array_texture_layers=" << max_array_texture_layers_;
+    return false;
+  }
+
+  if (array_layers > 1) {
+    const SharedImageUsageSet allowed_array_usages =
+        SHARED_IMAGE_USAGE_GLES2_READ | SHARED_IMAGE_USAGE_GLES2_WRITE;
+    if (!allowed_array_usages.HasAll(usage)) {
+      LOG(ERROR)
+          << "CreateSharedImage: array_layers > 1 is only supported for GLES2 "
+             "read/write usage";
+      return false;
+    }
   }
 
   // Check if AHB can be created with the current size restrictions.
@@ -867,10 +1267,9 @@ bool AHardwareBufferImageBackingFactory::ValidateUsage(
   // restrictions for GL import OR both if this backing is needed to be used
   // with both GL and VK.
   if (size.width() < 1 || size.height() < 1 ||
-      size.width() > max_gl_texture_size_ ||
-      size.height() > max_gl_texture_size_) {
+      size.width() > max_texture_size_ || size.height() > max_texture_size_) {
     LOG(ERROR) << "CreateSharedImage: invalid size=" << size.ToString()
-               << " max_gl_texture_size=" << max_gl_texture_size_;
+               << " max_texture_size=" << max_texture_size_;
     return false;
   }
 
@@ -880,18 +1279,21 @@ bool AHardwareBufferImageBackingFactory::ValidateUsage(
 std::unique_ptr<SharedImageBacking>
 AHardwareBufferImageBackingFactory::MakeBacking(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     base::span<const uint8_t> pixel_data) {
+  const auto format = si_info.format;
+  const auto size = si_info.size;
+  const auto usage = si_info.usage;
+
   DCHECK(!format.IsCompressed());
 
-  if (!ValidateUsage(usage, size, format)) {
+  if (!ValidateUsage(usage, size, format, si_info.array_layers)) {
+    return nullptr;
+  }
+
+  if (si_info.array_layers > 1 && !pixel_data.empty()) {
+    LOG(ERROR) << "Initial pixel data is not supported for array_layers > 1";
     return nullptr;
   }
 
@@ -902,14 +1304,21 @@ AHardwareBufferImageBackingFactory::MakeBacking(
     return nullptr;
   }
 
-  const FormatInfo& format_info = GetFormatInfo(format);
+  base::CheckedNumeric<size_t> safe_total_estimated_size =
+      estimated_size.value();
+  safe_total_estimated_size *= si_info.array_layers;
+  if (!safe_total_estimated_size.IsValid()) {
+    LOG(ERROR) << "Invalid estimated size for array layers";
+    return nullptr;
+  }
+  const size_t total_estimated_size = safe_total_estimated_size.ValueOrDie();
 
   // Setup AHardwareBuffer.
   AHardwareBuffer* buffer = nullptr;
   AHardwareBuffer_Desc hwb_desc;
   hwb_desc.width = size.width();
   hwb_desc.height = size.height();
-  hwb_desc.format = format_info.ahb_format;
+  hwb_desc.format = AHardwareBufferFormat(format);
 
   hwb_desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
                    AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
@@ -917,10 +1326,12 @@ AHardwareBufferImageBackingFactory::MakeBacking(
     hwb_desc.usage |= AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
   }
 
-  if (vulkan_context_provider_) {
-    std::optional<uint64_t> ahb_usage = GetRecommendedAHBUsage(
-        vulkan_context_provider_->GetDeviceQueue()->GetVulkanPhysicalDevice(),
-        format);
+  if (shared_context_state_->vk_context_provider()) {
+    std::optional<uint64_t> ahb_usage =
+        GetRecommendedAHBUsage(shared_context_state_->vk_context_provider()
+                                   ->GetDeviceQueue()
+                                   ->GetVulkanPhysicalDevice(),
+                               format);
     if (!ahb_usage.has_value()) {
       return nullptr;
     }
@@ -938,7 +1349,7 @@ AHardwareBufferImageBackingFactory::MakeBacking(
     hwb_desc.usage |= AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;
 
   // Number of images in an image array.
-  hwb_desc.layers = 1;
+  hwb_desc.layers = si_info.array_layers;
 
   // The following three are not used here.
   hwb_desc.stride = 0;
@@ -994,10 +1405,8 @@ AHardwareBufferImageBackingFactory::MakeBacking(
   }
 
   auto backing = std::make_unique<AHardwareBufferImageBacking>(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      std::move(debug_label), std::move(handle), estimated_size.value(),
-      is_thread_safe, std::move(initial_upload_fd), use_passthrough_,
-      gl_format_caps_);
+      mailbox, si_info, std::move(handle), total_estimated_size, is_thread_safe,
+      std::move(initial_upload_fd), use_passthrough_, gl_format_caps_);
 
   // If we uploaded initial data, set the backing as cleared.
   if (!pixel_data.empty())
@@ -1009,35 +1418,19 @@ AHardwareBufferImageBackingFactory::MakeBacking(
 std::unique_ptr<SharedImageBacking>
 AHardwareBufferImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
+    const SharedImageInfo& si_info,
     SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
     bool is_thread_safe) {
-  return MakeBacking(mailbox, format, size, color_space, surface_origin,
-                     alpha_type, usage, std::move(debug_label), is_thread_safe,
-                     base::span<uint8_t>());
+  return MakeBacking(mailbox, si_info, is_thread_safe, base::span<uint8_t>());
 }
 
 std::unique_ptr<SharedImageBacking>
 AHardwareBufferImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     base::span<const uint8_t> pixel_data) {
-  return MakeBacking(mailbox, format, size, color_space, surface_origin,
-                     alpha_type, usage, std::move(debug_label), is_thread_safe,
-                     pixel_data);
+  return MakeBacking(mailbox, si_info, is_thread_safe, pixel_data);
 }
 
 bool AHardwareBufferImageBackingFactory::CanImportGpuMemoryBuffer(
@@ -1065,8 +1458,6 @@ bool AHardwareBufferImageBackingFactory::IsSupported(
     return false;
   }
 
-  const FormatInfo& format_info = GetFormatInfo(format);
-
   bool used_by_skia = usage.HasAny(
       SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE |
       SHARED_IMAGE_USAGE_DISPLAY_READ | SHARED_IMAGE_USAGE_DISPLAY_WRITE);
@@ -1077,7 +1468,7 @@ bool AHardwareBufferImageBackingFactory::IsSupported(
   // do below gl related checks.
   if (used_by_gl) {
     // Check if the GL texture can be created from AHB with this format.
-    if (!format_info.gl_supported) {
+    if (!supported_gl_formats_.contains(format)) {
       LOG(ERROR)
           << "viz::SharedImageFormat " << format.ToString()
           << " can not be used to create a GL texture from AHardwareBuffer.";
@@ -1088,24 +1479,18 @@ bool AHardwareBufferImageBackingFactory::IsSupported(
   return true;
 }
 
-AHardwareBufferImageBackingFactory::FormatInfo::FormatInfo() = default;
-
-AHardwareBufferImageBackingFactory::FormatInfo::~FormatInfo() = default;
-
 std::unique_ptr<SharedImageBacking>
 AHardwareBufferImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     gfx::GpuMemoryBufferHandle handle) {
+  const auto format = si_info.format;
+  const auto size = si_info.size;
+  const auto usage = si_info.usage;
+
   CHECK_EQ(handle.type, gfx::ANDROID_HARDWARE_BUFFER);
-  if (!ValidateUsage(usage, size, format) &&
+  if (!ValidateUsage(usage, size, format, si_info.array_layers) &&
       !IsSupportedForMappableBuffer(usage, format, handle.type)) {
     return nullptr;
   }
@@ -1117,8 +1502,7 @@ AHardwareBufferImageBackingFactory::CreateSharedImage(
   }
 
   auto backing = std::make_unique<AHardwareBufferImageBacking>(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      std::move(debug_label), std::move(handle.android_hardware_buffer),
+      mailbox, si_info, std::move(handle.android_hardware_buffer),
       estimated_size.value(), is_thread_safe, base::ScopedFD(),
       use_passthrough_, gl_format_caps_);
 
@@ -1178,34 +1562,113 @@ bool AHardwareBufferImageBackingFactory::CopyNativeBufferToSharedMemoryAsync(
   CHECK(desc.usage & (AHARDWAREBUFFER_USAGE_CPU_READ_RARELY |
                       AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN));
 
-  base::span<uint8_t> dst_buffer = mapping.GetMemoryAsSpan<uint8_t>();
-  const size_t required_size =
-      static_cast<size_t>(desc.width) * desc.height * 3 / 2;
-  if (dst_buffer.size() < required_size) {
+  // gfx::Size and libyuv take the dimensions as `int`.
+  if (!base::IsValueInRangeForNumericType<int>(desc.width) ||
+      !base::IsValueInRangeForNumericType<int>(desc.height)) {
+    return false;
+  }
+  const gfx::Size size(static_cast<int>(desc.width),
+                       static_cast<int>(desc.height));
+  if (size.IsEmpty()) {
     return false;
   }
 
-  void* src_data = nullptr;
+  // Clients can't create a non-NV12 mappable AHB SharedImage.
+  // NV12 requires even dimensions on this platform, and the code below relies
+  // on that: it writes the destination UV rows with a stride of `width` bytes,
+  // while libyuv::NV12Copy() writes ceil(width / 2) * 2 bytes per UV row over
+  // ceil(height / 2) rows. For odd dimensions the two disagree, which is what
+  // allowed a forged buffer to overflow the destination.
+  constexpr viz::SharedImageFormat kFormat = viz::MultiPlaneFormat::kNV12;
+  if (!IsSizeForBufferHandleValid(size, kFormat)) {
+    return false;
+  }
+
+  // Size the destination with the same helpers the client used to allocate
+  // `shared_memory`. They use ceil-rounded chroma dimensions, matching what
+  // NV12Copy() writes, and checked arithmetic.
+  std::optional<size_t> y_plane_size =
+      viz::SharedMemoryPlaneSizeForSharedImageFormat(kFormat, /*plane_index=*/0,
+                                                     size);
+  std::optional<size_t> required_size =
+      viz::SharedMemorySizeForSharedImageFormat(kFormat, size);
+  if (!y_plane_size.has_value() || !required_size.has_value()) {
+    return false;
+  }
+
+  base::span<uint8_t> dst_buffer = mapping.GetMemoryAsSpan<uint8_t>();
+  if (dst_buffer.size() < required_size.value()) {
+    return false;
+  }
+  // Bounds-checked split of the destination into its Y and UV planes.
+  auto [dst_y_plane, dst_uv_plane] =
+      dst_buffer.first(required_size.value()).split_at(y_plane_size.value());
+
+  AHardwareBuffer_Planes planes;
   int fence = -1;
-  int ret = AHardwareBuffer_lock(hardware_buffer,
-                                 AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, fence,
-                                 nullptr, &src_data);
+  const uint64_t cpu_read_usage =
+      desc.usage & (AHARDWAREBUFFER_USAGE_CPU_READ_RARELY |
+                    AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN);
+  int ret = AHardwareBuffer_lockPlanes(hardware_buffer, cpu_read_usage, fence,
+                                       nullptr, &planes);
   if (ret != 0) {
     return false;
   }
 
-  const uint8_t* src_y = static_cast<uint8_t*>(src_data);
-  const int src_y_stride = desc.stride;
-  const int src_uv_stride = desc.stride;
-  const int dst_stride = desc.width;
+  absl::Cleanup unlocker = [&]() {
+    AHardwareBuffer_unlock(hardware_buffer, nullptr);
+  };
+
+  // We support only NV12, which correspond to AHardwareBuffer_Planes:
+  // * planeCount == 3 (note, that while format is interleaved, AHB format is
+  //   3-planar)
+  // * plane 0 -- pixelStride = 1; Each pixel in plane 1 is 1 byte (Y).
+  // * plane 1 and 2 -- pixelStride = 2; Because it's interleaved U and V.
+  // * plane 1 and 2 strides are the same. Because it's the same memory plane
+  // * plane[2].data starts at plane[1] shifted one byte;
+
+  if (planes.planeCount != 3 || planes.planes[0].pixelStride != 1 ||
+      planes.planes[1].pixelStride != 2 || planes.planes[2].pixelStride != 2 ||
+      planes.planes[1].rowStride != planes.planes[2].rowStride) {
+    return false;
+  }
+
+  if (static_cast<uint8_t*>(planes.planes[2].data) -
+          static_cast<uint8_t*>(planes.planes[1].data) !=
+      1) {
+    return false;
+  }
+
+  // libyuv takes strides as `int`. Ensure the source strides fit in `int` to
+  // prevent overflow into negative values, which libyuv interprets as bottom-up
+  // strides.
+  if (!base::IsValueInRangeForNumericType<int>(planes.planes[0].rowStride) ||
+      !base::IsValueInRangeForNumericType<int>(planes.planes[1].rowStride)) {
+    return false;
+  }
+
+  // Destination row strides must match what the client expects when mapping
+  // the shared memory, and must fit in `int` for libyuv.
+  std::optional<size_t> dst_stride_y =
+      viz::SharedMemoryRowSizeForSharedImageFormat(kFormat, /*plane_index=*/0,
+                                                   size.width());
+  std::optional<size_t> dst_stride_uv =
+      viz::SharedMemoryRowSizeForSharedImageFormat(kFormat, /*plane_index=*/1,
+                                                   size.width());
+  if (!dst_stride_y.has_value() || !dst_stride_uv.has_value() ||
+      !base::IsValueInRangeForNumericType<int>(dst_stride_y.value()) ||
+      !base::IsValueInRangeForNumericType<int>(dst_stride_uv.value())) {
+    return false;
+  }
 
   int result = libyuv::NV12Copy(
-      src_y, src_y_stride, UNSAFE_TODO(src_y + src_y_stride * desc.height),
-      src_uv_stride, dst_buffer.data(), dst_stride,
-      dst_buffer.subspan(desc.height * dst_stride).data(), dst_stride,
-      desc.width, desc.height);
+      static_cast<uint8_t*>(planes.planes[0].data),
+      static_cast<int>(planes.planes[0].rowStride),
+      static_cast<uint8_t*>(planes.planes[1].data),
+      static_cast<int>(planes.planes[1].rowStride), dst_y_plane.data(),
+      static_cast<int>(dst_stride_y.value()), dst_uv_plane.data(),
+      static_cast<int>(dst_stride_uv.value()), size.width(), size.height());
 
-  AHardwareBuffer_unlock(hardware_buffer, &fence);
   return result == 0;
 }
 

@@ -115,7 +115,7 @@ std::u16string PossibleAttestationWarning(
 AuthenticatorSheetModelBase::AuthenticatorSheetModelBase(
     AuthenticatorRequestDialogModel* dialog_model)
     : dialog_model_(dialog_model) {
-  DCHECK(dialog_model);
+  CHECK(dialog_model, base::NotFatalUntil::M162);
   dialog_model_->observers.AddObserver(this);
 }
 
@@ -224,7 +224,7 @@ void AuthenticatorSheetModelBase::OnCancel() {
 
 void AuthenticatorSheetModelBase::OnModelDestroyed(
     AuthenticatorRequestDialogModel* model) {
-  DCHECK(model == dialog_model_);
+  CHECK(model == dialog_model_, base::NotFatalUntil::M162);
   dialog_model_ = nullptr;
 }
 
@@ -262,7 +262,8 @@ AuthenticatorInsertAndActivateUsbSheetModel::
                                   OtherMechanismButtonVisibility::kVisible) {
   webauthn::user_actions::RecordSecurityKeyDialogShown(
       dialog_model->request_type);
-  vector_illustrations_.emplace(kPasskeyUsbIcon, kPasskeyUsbDarkIcon);
+  vector_illustrations_.emplace(kPasskeyUsbCustomIcon,
+                                kPasskeyUsbDarkCustomIcon);
 }
 
 bool AuthenticatorInsertAndActivateUsbSheetModel::IsActivityIndicatorVisible()
@@ -292,7 +293,8 @@ AuthenticatorInsertAndActivateUsbSheetModel::GetAdditionalDescriptions() const {
 AuthenticatorTimeoutErrorModel::AuthenticatorTimeoutErrorModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorTimeoutErrorModel::GetCancelButtonLabel() const {
@@ -313,7 +315,8 @@ AuthenticatorNoAvailableTransportsErrorModel::
     AuthenticatorNoAvailableTransportsErrorModel(
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string
@@ -338,7 +341,8 @@ AuthenticatorNoAvailableTransportsErrorModel::GetStepDescription() const {
 AuthenticatorNoPasskeysErrorModel::AuthenticatorNoPasskeysErrorModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorNoPasskeysErrorModel::GetCancelButtonLabel() const {
@@ -359,7 +363,8 @@ std::u16string AuthenticatorNoPasskeysErrorModel::GetStepDescription() const {
 AuthenticatorGpmDisabledErrorModel::AuthenticatorGpmDisabledErrorModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorGpmDisabledErrorModel::GetCancelButtonLabel()
@@ -390,7 +395,8 @@ void AuthenticatorGpmDisabledErrorModel::OnOpenGpmSettingsButtonPressed() {
 AuthenticatorNotRegisteredErrorModel::AuthenticatorNotRegisteredErrorModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorNotRegisteredErrorModel::GetCancelButtonLabel()
@@ -429,7 +435,8 @@ AuthenticatorAlreadyRegisteredErrorModel::
     AuthenticatorAlreadyRegisteredErrorModel(
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorAlreadyRegisteredErrorModel::GetCancelButtonLabel()
@@ -468,7 +475,8 @@ AuthenticatorInternalUnrecognizedErrorSheetModel::
     AuthenticatorInternalUnrecognizedErrorSheetModel(
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 AuthenticatorRequestSheetModel::AcceptButtonState
@@ -504,7 +512,8 @@ void AuthenticatorInternalUnrecognizedErrorSheetModel::OnAccept() {
 AuthenticatorChallengeFetchErrorModel::AuthenticatorChallengeFetchErrorModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorChallengeFetchErrorModel::GetCancelButtonLabel()
@@ -529,8 +538,8 @@ AuthenticatorBlePowerOnManualSheetModel::
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kVisible) {
-  vector_illustrations_.emplace(kPasskeyErrorBluetoothIcon,
-                                kPasskeyErrorBluetoothDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorBluetoothCustomIcon,
+                                kPasskeyErrorBluetoothDarkCustomIcon);
 }
 
 std::u16string AuthenticatorBlePowerOnManualSheetModel::GetStepTitle() const {
@@ -571,8 +580,8 @@ AuthenticatorBlePowerOnAutomaticSheetModel::
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kVisible) {
-  vector_illustrations_.emplace(kPasskeyErrorBluetoothIcon,
-                                kPasskeyErrorBluetoothDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorBluetoothCustomIcon,
+                                kPasskeyErrorBluetoothDarkCustomIcon);
 }
 
 bool AuthenticatorBlePowerOnAutomaticSheetModel::IsActivityIndicatorVisible()
@@ -618,8 +627,8 @@ AuthenticatorBlePermissionMacSheetModel::
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kVisible) {
-  vector_illustrations_.emplace(kPasskeyErrorBluetoothIcon,
-                                kPasskeyErrorBluetoothDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorBluetoothCustomIcon,
+                                kPasskeyErrorBluetoothDarkCustomIcon);
 }
 
 std::u16string AuthenticatorBlePermissionMacSheetModel::GetStepTitle() const {
@@ -663,7 +672,7 @@ AuthenticatorTouchIdSheetModel::AuthenticatorTouchIdSheetModel(
 
 std::u16string AuthenticatorTouchIdSheetModel::GetStepTitle() const {
   const std::u16string rp_id = GetRelyingPartyIdStringTitle(dialog_model());
-  std::optional<int> id = std::nullopt;
+  std::optional<int> id;
   switch (dialog_model()->request_type) {
     case device::FidoRequestType::kMakeCredential:
       id = IDS_WEBAUTHN_GPM_CREATE_PASSKEY_TITLE;
@@ -755,7 +764,8 @@ AuthenticatorOffTheRecordInterstitialSheetModel::
   // TODO(crbug.com/40237082): Add more specific illustration once available.
   // The "error" graphic is a large question mark, so it looks visually very
   // similar.
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorOffTheRecordInterstitialSheetModel::GetStepTitle()
@@ -791,37 +801,6 @@ AuthenticatorOffTheRecordInterstitialSheetModel::GetCancelButtonLabel() const {
       IDS_WEBAUTHN_PLATFORM_AUTHENTICATOR_OFF_THE_RECORD_INTERSTITIAL_DENY);
 }
 
-// AuthenticatorPaaskSheetModel -----------------------------------------
-
-AuthenticatorPaaskSheetModel::AuthenticatorPaaskSheetModel(
-    AuthenticatorRequestDialogModel* dialog_model)
-    : AuthenticatorSheetModelBase(dialog_model,
-                                  OtherMechanismButtonVisibility::kHidden) {
-  vector_illustrations_.emplace(kPasskeyPhoneIcon, kPasskeyPhoneDarkIcon);
-}
-
-AuthenticatorPaaskSheetModel::~AuthenticatorPaaskSheetModel() = default;
-
-bool AuthenticatorPaaskSheetModel::IsActivityIndicatorVisible() const {
-  return true;
-}
-
-std::u16string AuthenticatorPaaskSheetModel::GetStepTitle() const {
-  switch (*dialog_model()->cable_ui_type) {
-    case AuthenticatorRequestDialogModel::CableUIType::CABLE_V1:
-    case AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_SERVER_LINK:
-      // caBLEv1 and v2 server-link don't include device names.
-      return l10n_util::GetStringUTF16(IDS_WEBAUTHN_CABLE_ACTIVATE_TITLE);
-    case AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_2ND_FACTOR:
-      return l10n_util::GetStringUTF16(
-          IDS_WEBAUTHN_CABLE_ACTIVATE_TITLE_DEVICE);
-  }
-}
-
-std::u16string AuthenticatorPaaskSheetModel::GetStepDescription() const {
-  return l10n_util::GetStringUTF16(IDS_WEBAUTHN_CABLE_ACTIVATE_DESCRIPTION);
-}
-
 // AuthenticatorClientPinEntrySheetModel
 // -----------------------------------------
 
@@ -832,7 +811,8 @@ AuthenticatorClientPinEntrySheetModel::AuthenticatorClientPinEntrySheetModel(
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kVisible),
       mode_(mode) {
-  vector_illustrations_.emplace(kPasskeyUsbIcon, kPasskeyUsbDarkIcon);
+  vector_illustrations_.emplace(kPasskeyUsbCustomIcon,
+                                kPasskeyUsbDarkCustomIcon);
   switch (error) {
     case device::pin::PINEntryError::kNoError:
       break;
@@ -872,7 +852,8 @@ void AuthenticatorClientPinEntrySheetModel::SetPinCode(
 
 void AuthenticatorClientPinEntrySheetModel::SetPinConfirmation(
     std::u16string pin_confirmation) {
-  DCHECK(mode_ == Mode::kPinSetup || mode_ == Mode::kPinChange);
+  CHECK(mode_ == Mode::kPinSetup || mode_ == Mode::kPinChange,
+        base::NotFatalUntil::M162);
   pin_confirmation_ = std::move(pin_confirmation);
 }
 
@@ -932,7 +913,8 @@ AuthenticatorClientPinTapAgainSheetModel::
     AuthenticatorClientPinTapAgainSheetModel(
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyUsbIcon, kPasskeyUsbDarkIcon);
+  vector_illustrations_.emplace(kPasskeyUsbCustomIcon,
+                                kPasskeyUsbDarkCustomIcon);
 }
 
 AuthenticatorClientPinTapAgainSheetModel::
@@ -1027,8 +1009,8 @@ AuthenticatorRetryUvSheetModel::AuthenticatorRetryUvSheetModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kVisible) {
-  vector_illustrations_.emplace(kPasskeyFingerprintIcon,
-                                kPasskeyFingerprintDarkIcon);
+  vector_illustrations_.emplace(kPasskeyFingerprintCustomIcon,
+                                kPasskeyFingerprintDarkCustomIcon);
 }
 
 AuthenticatorRetryUvSheetModel::~AuthenticatorRetryUvSheetModel() = default;
@@ -1124,7 +1106,8 @@ AuthenticatorGenericErrorSheetModel::AuthenticatorGenericErrorSheetModel(
     : AuthenticatorSheetModelBase(dialog_model),
       title_(std::move(title)),
       description_(std::move(description)) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 std::u16string AuthenticatorGenericErrorSheetModel::GetCancelButtonLabel()
@@ -1163,7 +1146,8 @@ AuthenticatorResidentCredentialConfirmationSheetView::
     AuthenticatorResidentCredentialConfirmationSheetView(
         AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 AuthenticatorResidentCredentialConfirmationSheetView::
@@ -1216,8 +1200,9 @@ AuthenticatorSelectAccountSheetModel::~AuthenticatorSelectAccountSheetModel() =
     default;
 
 void AuthenticatorSelectAccountSheetModel::SetCurrentSelection(int selected) {
-  DCHECK_LE(0, selected);
-  DCHECK_LT(static_cast<size_t>(selected), dialog_model()->creds.size());
+  CHECK_LE(0, selected, base::NotFatalUntil::M162);
+  CHECK_LT(static_cast<size_t>(selected), dialog_model()->creds.size(),
+           base::NotFatalUntil::M162);
   selected_ = selected;
 }
 
@@ -1334,7 +1319,8 @@ AuthenticatorConnectedSheetModel::AuthenticatorConnectedSheetModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kHidden) {
-  vector_illustrations_.emplace(kPasskeyPhoneIcon, kPasskeyPhoneDarkIcon);
+  vector_illustrations_.emplace(kPasskeyPhoneCustomIcon,
+                                kPasskeyPhoneDarkCustomIcon);
 }
 
 AuthenticatorConnectedSheetModel::~AuthenticatorConnectedSheetModel() = default;
@@ -1357,7 +1343,8 @@ AuthenticatorCableErrorSheetModel::AuthenticatorCableErrorSheetModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kHidden) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
 }
 
 AuthenticatorCableErrorSheetModel::~AuthenticatorCableErrorSheetModel() =
@@ -1433,7 +1420,8 @@ AuthenticatorGPMErrorSheetModel::AuthenticatorGPMErrorSheetModel(
     AuthenticatorRequestDialogModel* dialog_model)
     : AuthenticatorSheetModelBase(dialog_model,
                                   OtherMechanismButtonVisibility::kVisible) {
-  vector_illustrations_.emplace(kPasskeyErrorIcon, kPasskeyErrorDarkIcon);
+  vector_illustrations_.emplace(kPasskeyErrorCustomIcon,
+                                kPasskeyErrorDarkCustomIcon);
   if (dialog_model->in_onboarding_flow) {
     RecordOnboardingEvent(webauthn::metrics::OnboardingEvents::kFailure);
   }
@@ -1977,52 +1965,6 @@ void AuthenticatorCreateGpmPasskeySheetModel::OnBack() {
   AuthenticatorSheetModelBase::OnBack();
 }
 
-// AuthenticatorGpmIncognitoCreateSheetModel ---------------------------------
-AuthenticatorGpmIncognitoCreateSheetModel::
-    AuthenticatorGpmIncognitoCreateSheetModel(
-        AuthenticatorRequestDialogModel* dialog_model)
-    : AuthenticatorSheetModelBase(dialog_model,
-                                  OtherMechanismButtonVisibility::kHidden) {
-  // Incognito always has a dark color scheme and so the two illustrations are
-  // the same.
-  lottie_illustrations_.emplace(IDR_WEBAUTHN_GPM_INCOGNITO,
-                                IDR_WEBAUTHN_GPM_INCOGNITO);
-}
-
-AuthenticatorGpmIncognitoCreateSheetModel::
-    ~AuthenticatorGpmIncognitoCreateSheetModel() = default;
-
-std::u16string AuthenticatorGpmIncognitoCreateSheetModel::GetStepTitle() const {
-  return l10n_util::GetStringUTF16(IDS_WEBAUTHN_GPM_INCOGNITO_CREATE_TITLE);
-}
-
-std::u16string AuthenticatorGpmIncognitoCreateSheetModel::GetStepDescription()
-    const {
-  return l10n_util::GetStringUTF16(IDS_WEBAUTHN_GPM_INCOGNITO_CREATE_DESC);
-}
-
-bool AuthenticatorGpmIncognitoCreateSheetModel::IsCancelButtonVisible() const {
-  return true;
-}
-
-std::u16string AuthenticatorGpmIncognitoCreateSheetModel::GetCancelButtonLabel()
-    const {
-  return l10n_util::GetStringUTF16(IDS_CANCEL);
-}
-
-AuthenticatorRequestSheetModel::AcceptButtonState
-AuthenticatorGpmIncognitoCreateSheetModel::GetAcceptButtonState() const {
-  return AcceptButtonState::kEnabled;
-}
-
-std::u16string AuthenticatorGpmIncognitoCreateSheetModel::GetAcceptButtonLabel()
-    const {
-  return l10n_util::GetStringUTF16(IDS_WEBAUTHN_CONTINUE);
-}
-void AuthenticatorGpmIncognitoCreateSheetModel::OnAccept() {
-  dialog_model()->OnGPMConfirmOffTheRecordCreate();
-}
-
 // AuthenticatorTrustThisComputerCreationSheetModel ---------------------
 
 AuthenticatorTrustThisComputerCreationSheetModel::
@@ -2138,10 +2080,6 @@ CombinedSelectorSheetModel::GetSelectionStatus(size_t index) const {
   }
   return selection_index_ == index ? SelectionStatus::kSelected
                                    : SelectionStatus::kNotSelected;
-}
-
-size_t CombinedSelectorSheetModel::GetSelectionIndex() const {
-  return selection_index_;
 }
 
 void CombinedSelectorSheetModel::SetSelectionIndex(size_t index) {

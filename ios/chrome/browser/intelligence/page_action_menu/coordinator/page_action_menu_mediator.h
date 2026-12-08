@@ -11,15 +11,15 @@
 #import "ios/chrome/browser/intelligence/page_action_menu/ui/page_action_menu_mutator.h"
 
 class AuthenticationService;
-class BwgService;
-class BwgTabHelper;
+class GeminiService;
+class GeminiTabHelper;
 class PrefService;
+class ReaderModeBrowserAgent;
 class ReaderModeTabHelper;
 class TemplateURLService;
 class HostContentSettingsMap;
 
 @protocol PageActionMenuCommands;
-@protocol ContextualSheetCommands;
 
 namespace web {
 class WebState;
@@ -33,9 +33,10 @@ class WebState;
            authenticationService:(AuthenticationService*)authenticationService
               profilePrefService:(PrefService*)profilePrefs
               templateURLService:(TemplateURLService*)templateURLService
-                   geminiService:(BwgService*)geminiService
-                 geminiTabHelper:(BwgTabHelper*)geminiTabHelper
+                   geminiService:(GeminiService*)geminiService
+                 geminiTabHelper:(GeminiTabHelper*)geminiTabHelper
              readerModeTabHelper:(ReaderModeTabHelper*)readerModeTabHelper
+          readerModeBrowserAgent:(ReaderModeBrowserAgent*)readerModeBrowserAgent
           hostContentSettingsMap:(HostContentSettingsMap*)hostContentSettingsMap
     NS_DESIGNATED_INITIALIZER;
 
@@ -54,8 +55,15 @@ class WebState;
 // The handler for sending page action menu commands.
 @property(nonatomic, weak) id<PageActionMenuCommands> pageActionMenuHandler;
 
-// Command handler for contextual sheet commands.
-@property(nonatomic, weak) id<ContextualSheetCommands> contextualSheetHandler;
+// Returns YES if the workspace policy check has not yet completed.
+- (BOOL)isGeminiEligibilityLoading;
+
+// Returns YES if the signed-in user's Gemini ineligibility can be resolved
+// by switching accounts (workspace restriction on personal account).
+- (BOOL)isIneligibleGeminiAccountSwitchable;
+
+// Returns YES if the signed-in user has a managed (enterprise) account.
+- (BOOL)isManagedAccount;
 
 @end
 

@@ -11,7 +11,6 @@
 #include "base/containers/circular_deque.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
@@ -41,10 +40,6 @@ const char kIdleNotification[] = "IdleNotification";
 // const char kAlwaysShowOnIdle[] = "ShowAwayOnIdle";
 // const char kPowerNotification[] = "PowerNotification";
 // const char kDataActiveNotification[] = "DataActiveNotification";
-
-// Settings for MCS Login packet.
-const char kHeartbeatIntervalSettingName[] = "hbping";
-const int kNoCustomHeartbeat = 0;
 
 // The number of unacked messages to allow before sending a stream ack.
 // Applies to both incoming and outgoing messages.
@@ -186,14 +181,12 @@ MCSClient::MCSClient(const std::string& version_string,
 MCSClient::~MCSClient() = default;
 
 void MCSClient::Initialize(
-    const ErrorCallback& error_callback,
     const OnMessageReceivedCallback& message_received_callback,
     const OnMessageSentCallback& message_sent_callback,
     std::unique_ptr<GCMStore::LoadResult> load_result) {
   DCHECK_EQ(state_, UNINITIALIZED);
 
   state_ = LOADED;
-  mcs_error_callback_ = error_callback;
   message_received_callback_ = message_received_callback;
   message_sent_callback_ = message_sent_callback;
 
@@ -236,8 +229,6 @@ void MCSClient::Initialize(
     uint64_t timestamp = 0;
     if (!base::StringToUint64(iter->first, &timestamp)) {
       LOG(ERROR) << "Invalid restored message.";
-      // TODO(fgorski): Error: data unreadable
-      mcs_error_callback_.Run();
       return;
     }
 
@@ -278,12 +269,6 @@ void MCSClient::Initialize(
         collapse_key_map_[collapse_key] = packet_info_ptr;
     }
   }
-
-  // Establish if there is any custom client interval persisted from the last
-  // run and set it on the heartbeat manager.
-  custom_heartbeat_intervals_.swap(load_result->heartbeat_intervals);
-  int min_interval_ms = GetMinHeartbeatIntervalMs();
-  heartbeat_manager_.SetClientHeartbeatIntervalMs(min_interval_ms);
 }
 
 void MCSClient::Login(uint64_t android_id, uint64_t security_token) {
@@ -331,38 +316,41 @@ void MCSClient::SendMessage(const MCSMessage& message) {
         reinterpret_cast<mcs_proto::DataMessageStanza*>(
             packet_info->protobuf.get());
     CollapseKey collapse_key(*data_message);
-    if (collapse_key.IsValid() && collapse_key_map_.count(collapse_key) > 0) {
-      ReliablePacketInfo* original_packet = collapse_key_map_[collapse_key];
-      DVLOG(1) << "Found matching collapse key, Reusing persistent id of "
-               << original_packet->persistent_id;
-      original_packet->protobuf = std::move(packet_info->protobuf);
-      SetPersistentId(original_packet->persistent_id,
-                      original_packet->protobuf.get());
-      gcm_store_->OverwriteOutgoingMessage(
-          original_packet->persistent_id, message,
-          base::BindOnce(&MCSClient::OnGCMUpdateFinished,
-                         weak_ptr_factory_.GetWeakPtr()));
+    if (collapse_key.IsValid()) {
+      if (auto it = collapse_key_map_.find(collapse_key);
+          it != collapse_key_map_.end()) {
+        ReliablePacketInfo* original_packet = it->second;
+        DVLOG(1) << "Found matching collapse key, Reusing persistent id of "
+                 << original_packet->persistent_id;
+        original_packet->protobuf = std::move(packet_info->protobuf);
+        SetPersistentId(original_packet->persistent_id,
+                        original_packet->protobuf.get());
+        gcm_store_->OverwriteOutgoingMessage(
+            original_packet->persistent_id, message,
+            base::BindOnce(&MCSClient::OnGCMUpdateFinished,
+                           weak_ptr_factory_.GetWeakPtr()));
 
-      // The message is already queued, return.
-      return;
-    } else {
-      PersistentId persistent_id = GetNextPersistentId();
-      DVLOG(1) << "Setting persistent id to " << persistent_id;
-      packet_info->persistent_id = persistent_id;
-      SetPersistentId(persistent_id, packet_info->protobuf.get());
-      if (!gcm_store_->AddOutgoingMessage(
-              persistent_id,
-              MCSMessage(message.tag(), *(packet_info->protobuf)),
-              base::BindOnce(&MCSClient::OnGCMUpdateFinished,
-                             weak_ptr_factory_.GetWeakPtr()))) {
-        NotifyMessageSendStatus(message.GetProtobuf(),
-                                APP_QUEUE_SIZE_LIMIT_REACHED);
+        // The message is already queued, return.
         return;
       }
     }
 
-    if (collapse_key.IsValid())
+    PersistentId persistent_id = GetNextPersistentId();
+    DVLOG(1) << "Setting persistent id to " << persistent_id;
+    packet_info->persistent_id = persistent_id;
+    SetPersistentId(persistent_id, packet_info->protobuf.get());
+    if (!gcm_store_->AddOutgoingMessage(
+            persistent_id, MCSMessage(message.tag(), *(packet_info->protobuf)),
+            base::BindOnce(&MCSClient::OnGCMUpdateFinished,
+                           weak_ptr_factory_.GetWeakPtr()))) {
+      NotifyMessageSendStatus(message.GetProtobuf(),
+                              APP_QUEUE_SIZE_LIMIT_REACHED);
+      return;
+    }
+
+    if (collapse_key.IsValid()) {
       collapse_key_map_[collapse_key] = packet_info.get();
+    }
   } else if (!connection_factory_->IsEndpointReachable()) {
     DVLOG(1) << "No active connection, dropping message.";
     NotifyMessageSendStatus(message.GetProtobuf(), NO_CONNECTION_ON_ZERO_TTL);
@@ -376,50 +364,6 @@ void MCSClient::SendMessage(const MCSMessage& message) {
   NotifyMessageSendStatus(message.GetProtobuf(), QUEUED);
 
   MaybeSendMessage();
-}
-
-void MCSClient::UpdateHeartbeatTimer(
-    std::unique_ptr<base::RetainingOneShotTimer> timer) {
-  heartbeat_manager_.UpdateHeartbeatTimer(std::move(timer));
-}
-
-void MCSClient::AddHeartbeatInterval(const std::string& scope,
-                                     int interval_ms) {
-  if (!heartbeat_manager_.IsValidClientHeartbeatInterval(interval_ms))
-    return;
-
-  custom_heartbeat_intervals_[scope] = interval_ms;
-  gcm_store_->AddHeartbeatInterval(
-      scope, interval_ms,
-      base::BindOnce(&MCSClient::OnGCMUpdateFinished,
-                     weak_ptr_factory_.GetWeakPtr()));
-
-  int min_interval_ms = GetMinHeartbeatIntervalMs();
-  heartbeat_manager_.SetClientHeartbeatIntervalMs(min_interval_ms);
-}
-
-void MCSClient::RemoveHeartbeatInterval(const std::string& scope) {
-  custom_heartbeat_intervals_.erase(scope);
-  gcm_store_->RemoveHeartbeatInterval(
-      scope, base::BindOnce(&MCSClient::OnGCMUpdateFinished,
-                            weak_ptr_factory_.GetWeakPtr()));
-
-  int min_interval = GetMinHeartbeatIntervalMs();
-  heartbeat_manager_.SetClientHeartbeatIntervalMs(min_interval);
-}
-
-int MCSClient::GetMinHeartbeatIntervalMs() {
-  if (custom_heartbeat_intervals_.empty())
-    return kNoCustomHeartbeat;
-
-  int min_interval = custom_heartbeat_intervals_.begin()->second;
-  for (std::map<std::string, int>::const_iterator it =
-           custom_heartbeat_intervals_.begin();
-       it != custom_heartbeat_intervals_.end(); ++it) {
-    if (it->second < min_interval)
-      min_interval = it->second;
-  }
-  return min_interval;
 }
 
 void MCSClient::ResetStateAndBuildLoginRequest(
@@ -455,15 +399,6 @@ void MCSClient::ResetStateAndBuildLoginRequest(
   // Then build the request, consuming all pending acknowledgments.
   request->Swap(
       BuildLoginRequest(android_id_, security_token_, version_string_).get());
-
-  // Set custom heartbeat interval if specified.
-  if (heartbeat_manager_.HasClientHeartbeatInterval()) {
-    // Ensure that the custom heartbeat interval is communicated to the server.
-    mcs_proto::Setting* setting = request->add_setting();
-    setting->set_name(kHeartbeatIntervalSettingName);
-    setting->set_value(base::NumberToString(
-        heartbeat_manager_.GetClientHeartbeatIntervalMs()));
-  }
 
   for (PersistentIdList::const_iterator iter =
            restored_unackeds_server_ids_.begin();
@@ -702,7 +637,6 @@ void MCSClient::HandlePacketFromWire(
         LOG(ERROR) << "Failed to log in to GCM, resetting connection.";
         connection_factory_->SignalConnectionReset(
             ConnectionFactory::LOGIN_FAILURE);
-        mcs_error_callback_.Run();
         return;
       }
 
@@ -935,8 +869,7 @@ void MCSClient::NotifyMessageSendStatus(
       data_message_stanza->category(), data_message_stanza->to(),
       data_message_stanza->id(), status, protobuf.ByteSizeLong(),
       data_message_stanza->ttl());
-  message_sent_callback_.Run(data_message_stanza->device_user_id(),
-                             data_message_stanza->category(),
+  message_sent_callback_.Run(data_message_stanza->category(),
                              data_message_stanza->id(), status);
 }
 

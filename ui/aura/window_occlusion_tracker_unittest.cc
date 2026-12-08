@@ -12,6 +12,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/env.h"
 #include "ui/aura/test/aura_test_base.h"
 #include "ui/aura/test/test_window_builder.h"
@@ -21,10 +22,11 @@
 #include "ui/aura/window_observer.h"
 #include "ui/aura/window_occlusion_change_builder.h"
 #include "ui/base/ui_base_features.h"
-#include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animation_observer.h"
 #include "ui/compositor/layer_animation_sequence.h"
 #include "ui/compositor/layer_animator.h"
+#include "ui/compositor/layer_not_drawn.h"
+#include "ui/compositor/layer_solid_color.h"
 #include "ui/compositor/scoped_layer_animation_settings.h"
 #include "ui/compositor/test/layer_animator_test_controller.h"
 #include "ui/gfx/interpolated_transform.h"
@@ -35,21 +37,6 @@ namespace aura {
 namespace {
 
 constexpr base::TimeDelta kTransitionDuration = base::Seconds(3);
-
-class FakeWindowOcclusionChangeBuilder : public WindowOcclusionChangeBuilder {
- public:
-  FakeWindowOcclusionChangeBuilder() = default;
-  FakeWindowOcclusionChangeBuilder(const FakeWindowOcclusionChangeBuilder&) =
-      delete;
-  FakeWindowOcclusionChangeBuilder& operator=(
-      const FakeWindowOcclusionChangeBuilder&) = delete;
-  ~FakeWindowOcclusionChangeBuilder() override = default;
-
-  // WindowOcclusionChangeBuilder:
-  void Add(Window* window,
-           Window::OcclusionState occlusion_state,
-           SkRegion occluded_region) override {}
-};
 
 class MockWindowDelegate : public test::ColorTestWindowDelegate {
  public:
@@ -134,29 +121,23 @@ class WindowOcclusionTrackerTest : public test::AuraTestBase {
   }
 #endif
 
-  Window* CreateTrackedWindow(
-      MockWindowDelegate* delegate,
-      const gfx::Rect& bounds,
-      Window* parent = nullptr,
-      bool transparent = false,
-      ui::LayerType layer_type = ui::LAYER_TEXTURED,
-      WindowOcclusionTracker* secondary_occlusion_tracker = nullptr) {
+  Window* CreateTrackedWindow(MockWindowDelegate* delegate,
+                              const gfx::Rect& bounds,
+                              Window* parent = nullptr,
+                              bool transparent = false,
+                              ui::LayerType layer_type = ui::LAYER_TEXTURED) {
     Window* window = new Window(delegate);
     delegate->set_window(window);
     window->SetType(client::WINDOW_TYPE_NORMAL);
     window->Init(layer_type);
     if (layer_type == ui::LAYER_SOLID_COLOR)
-      window->layer()->SetColor(SK_ColorBLACK);
+      window->layer()->AsSolidColor()->SetColor(SkColors::kBlack);
     window->SetTransparent(transparent);
     window->SetBounds(bounds);
     window->Show();
     parent = parent ? parent : root_window();
     parent->AddChild(window);
-    if (secondary_occlusion_tracker) {
-      secondary_occlusion_tracker->Track(window);
-    } else {
-      window->TrackOcclusionState();
-    }
+    window->TrackOcclusionState();
     return window;
   }
 
@@ -174,7 +155,7 @@ class WindowOcclusionTrackerTest : public test::AuraTestBase {
     Window* window = new Window(nullptr);
     window->SetType(client::WINDOW_TYPE_NORMAL);
     window->Init(ui::LAYER_SOLID_COLOR);
-    window->layer()->SetColor(SK_ColorBLACK);
+    window->layer()->AsSolidColor()->SetColor(SkColors::kBlack);
     window->SetBounds(bounds);
     root_window()->AddChild(window);
     window->Show();
@@ -183,18 +164,6 @@ class WindowOcclusionTrackerTest : public test::AuraTestBase {
 
   WindowOcclusionTracker& GetOcclusionTracker() {
     return *Env::GetInstance()->GetWindowOcclusionTracker();
-  }
-
-  std::unique_ptr<WindowOcclusionTracker> CreateSecondaryOcclusionTracker() {
-    auto occlusion_tracker = std::make_unique<WindowOcclusionTracker>();
-    // Any secondary trackers should not be mutating the `aura::Window`'s
-    // occlusion state. That is the sole responsibility of the primary tracker
-    // in `aura::Env`.
-    occlusion_tracker->set_occlusion_change_builder_factory(base::BindRepeating(
-        []() -> std::unique_ptr<WindowOcclusionChangeBuilder> {
-          return std::make_unique<FakeWindowOcclusionChangeBuilder>();
-        }));
-    return occlusion_tracker;
   }
 
  private:
@@ -471,6 +440,135 @@ TEST_F(WindowOcclusionTrackerTest, LockStateWithScopedPause) {
   EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::OCCLUDED);
 }
 
+TEST_F(WindowOcclusionTrackerTest, UnlockWhilePausedAfterOcclusionChange) {
+  MockWindowDelegate* delegate_a = new MockWindowDelegate();
+  delegate_a->set_expectation(Window::OcclusionState::VISIBLE);
+  auto* window_a = CreateTrackedWindow(delegate_a, gfx::Rect(0, 0, 10, 10));
+  window_a->SetName("A");
+  EXPECT_FALSE(delegate_a->is_expecting_call());
+  EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::VISIBLE);
+
+  // 1. Occlude window_a.
+  MockWindowDelegate* delegate_b = new MockWindowDelegate();
+  delegate_b->set_expectation(Window::OcclusionState::VISIBLE);
+  delegate_a->set_expectation(Window::OcclusionState::OCCLUDED);
+  auto* window_b = CreateTrackedWindow(delegate_b, gfx::Rect(0, 0, 10, 10));
+  window_b->SetName("B");
+  EXPECT_FALSE(delegate_a->is_expecting_call());
+  EXPECT_FALSE(delegate_b->is_expecting_call());
+  EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::OCCLUDED);
+
+  // 2. Lock window_a (locked to OCCLUDED).
+  std::unique_ptr<WindowOcclusionTracker::ScopedLockState> lock =
+      std::make_unique<WindowOcclusionTracker::ScopedLockState>(window_a);
+
+  // 3. Remove window_b (window_a is naturally VISIBLE again, but locked to
+  // OCCLUDED). This triggers computation and marks root dirty, but since it is
+  // not paused, the computation completes and clears the dirty flag. We don't
+  // expect delegate_a to be notified because it is locked.
+  delete window_b;
+  EXPECT_FALSE(delegate_a->is_expecting_call());
+  EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::OCCLUDED);
+
+  // 4. Pause tracker.
+  std::unique_ptr<WindowOcclusionTracker::ScopedPause> pause =
+      std::make_unique<WindowOcclusionTracker::ScopedPause>();
+
+  // 5. Unlock window_a while paused.
+  // With fix: state -> UnlockPending.
+  // Without fix: state -> Unlocked, lock reset, but root NOT marked dirty.
+  lock.reset();
+  EXPECT_FALSE(delegate_a->is_expecting_call());
+  EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::OCCLUDED);
+
+  // 6. Unpause tracker.
+  // With fix: UnlockPending triggers MarkRootWindowAsDirty, forcing
+  // computation. Without fix: No dirty root, computation skipped, window_a
+  // stays OCCLUDED.
+  delegate_a->set_expectation(Window::OcclusionState::VISIBLE);
+  pause.reset();
+
+  // Without fix, this will fail because delegate_a is still expecting call
+  // (it was never notified of VISIBLE) and window_a state is still OCCLUDED.
+  EXPECT_FALSE(delegate_a->is_expecting_call());
+  EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::VISIBLE);
+}
+
+TEST_F(WindowOcclusionTrackerTest, LockStateWithScopedPauseAndForceCompute) {
+  MockWindowDelegate* delegate_a = new MockWindowDelegate();
+  delegate_a->set_expectation(Window::OcclusionState::VISIBLE);
+  auto* window_a = CreateTrackedWindow(delegate_a, gfx::Rect(0, 0, 10, 10));
+  window_a->SetName("A");
+  EXPECT_FALSE(delegate_a->is_expecting_call());
+  EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::VISIBLE);
+
+  MockWindowDelegate* delegate_b = new MockWindowDelegate();
+  {
+    WindowOcclusionTracker::ScopedPause pause;
+    {
+      // Lock state.
+      WindowOcclusionTracker::ScopedLockState lock(window_a);
+      // Occlude `window_a`.
+      delegate_b->set_expectation(Window::OcclusionState::VISIBLE);
+      delegate_a->set_expectation(Window::OcclusionState::OCCLUDED);
+      auto* window_b = CreateTrackedWindow(delegate_b, gfx::Rect(0, 0, 10, 10));
+      window_b->SetName("B");
+
+      EXPECT_TRUE(delegate_a->is_expecting_call());
+      EXPECT_TRUE(delegate_b->is_expecting_call());
+
+      // Force compute. This is allowed while paused.
+      // It should NOT update window_a's property because it is locked.
+      Env::GetInstance()->GetWindowOcclusionTracker()->ForceComputeOcclusion();
+      EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::VISIBLE);
+    }
+    // Unlock happens here.
+
+    // Call ForceComputeOcclusion again while still paused.
+    // Without our fix, this crashes because tracked state (OCCLUDED) doesn't
+    // match actual property (VISIBLE). With our fix, it doesn't crash because
+    // the tracker still considers it locked to VISIBLE.
+    Env::GetInstance()->GetWindowOcclusionTracker()->ForceComputeOcclusion();
+    EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::VISIBLE);
+  }
+  // Unpause happens here.
+  // Pending unlock is processed, lock is reset, and occlusion is recomputed and
+  // notified.
+  EXPECT_FALSE(delegate_a->is_expecting_call());
+  EXPECT_FALSE(delegate_b->is_expecting_call());
+  EXPECT_EQ(window_a->GetOcclusionState(), Window::OcclusionState::OCCLUDED);
+}
+#if defined(GTEST_HAS_DEATH_TEST)
+using WindowOcclusionTrackerDeathTest = WindowOcclusionTrackerTest;
+
+TEST_F(WindowOcclusionTrackerDeathTest, LockStateTransitions) {
+  MockWindowDelegate* delegate_a = new MockWindowDelegate();
+  delegate_a->set_expectation(Window::OcclusionState::VISIBLE);
+  auto* window_a = CreateTrackedWindow(delegate_a, gfx::Rect(0, 0, 10, 10));
+  window_a->SetName("A");
+
+  test::WindowOcclusionTrackerTestApi test_api(
+      Env::GetInstance()->GetWindowOcclusionTracker());
+
+  // Initial state is Unlocked.
+  // Lock it -> Unlocked to Locked (Valid).
+  test_api.Lock(window_a, /*lock=*/true);
+
+  // Lock it again -> Locked to Locked (Banned).
+  EXPECT_CHECK_DEATH_WITH(
+      { test_api.Lock(window_a, /*lock=*/true); },
+      "Check failed: occlusion_data\\.lock_state != LockState::kLocked");
+
+  // Unlock it -> Locked to Unlocked (Valid).
+  test_api.Lock(window_a, /*lock=*/false);
+
+  // Unlock it again -> Unlocked to Unlocked (Banned).
+  EXPECT_CHECK_DEATH_WITH(
+      { test_api.Lock(window_a, /*lock=*/false); },
+      "Check failed: occlusion_data\\.lock_state == LockState::kLocked");
+}
+#endif  // defined(GTEST_HAS_DEATH_TEST)
+
 class WindowOcclusionTrackerOpacityTest
     : public WindowOcclusionTrackerTest,
       public testing::WithParamInterface<bool> {
@@ -490,7 +588,8 @@ class WindowOcclusionTrackerOpacityTest
 
   void SetOpacity(aura::Window* window, float opacity) {
     if (use_solid_color_layer_)
-      window->layer()->SetColor(SkColorSetARGB(255 * opacity, 255, 255, 255));
+      window->layer()->AsSolidColor()->SetColor(
+          SkColor4f::FromColor(SkColorSetARGB(255 * opacity, 255, 255, 255)));
     else
       window->layer()->SetOpacity(opacity);
   }
@@ -566,6 +665,39 @@ TEST_P(WindowOcclusionTrackerOpacityTest,
   delegate_a->set_expectation(Window::OcclusionState::OCCLUDED, SkRegion());
   SetOpacity(window_b, 1.0f);
   EXPECT_FALSE(delegate_a->is_expecting_call());
+}
+
+TEST_F(WindowOcclusionTrackerTest, LockStateOnUnknownWindow) {
+  MockWindowDelegate* delegate = new MockWindowDelegate();
+
+  aura::Window* window = nullptr;
+
+  std::unique_ptr<WindowOcclusionTracker::ScopedPause> pause =
+      std::make_unique<WindowOcclusionTracker::ScopedPause>();
+  // Create and track a window while paused. Its occlusion state will be UNKNOWN
+  // because the tracker has not computed occlusion yet.
+  window = CreateTrackedWindow(delegate, gfx::Rect(0, 0, 10, 10));
+  EXPECT_EQ(window->GetOcclusionState(), Window::OcclusionState::UNKNOWN);
+
+  {
+    // Lock the UNKNOWN state.
+    WindowOcclusionTracker::ScopedLockState lock(window);
+
+    // Unpause, which forces MaybeComputeOcclusion -> NotifyOcclusionState.
+    // Because the window's locked state is UNKNOWN, the tracker must safely
+    // skip it and refrain from broadcasting UNKNOWN to SetOcclusionInfo()
+    // which would crash.
+    pause.reset();
+
+    // The window's notified state should remain UNKNOWN.
+    EXPECT_EQ(window->GetOcclusionState(), Window::OcclusionState::UNKNOWN);
+
+    // Expect the window to correctly update to VISIBLE when the lock releases.
+    delegate->set_expectation(Window::OcclusionState::VISIBLE, SkRegion());
+  }
+
+  EXPECT_FALSE(delegate->is_expecting_call());
+  EXPECT_EQ(window->GetOcclusionState(), Window::OcclusionState::VISIBLE);
 }
 
 // Verify that one window whose bounds are covered by a set of two opaque
@@ -1530,40 +1662,6 @@ TEST_F(WindowOcclusionTrackerTest, DestroyWindowWithPendingAnimation) {
   delete window;
 }
 
-// Verify that `WindowOcclusionTracker` can be destroyed safely with a pending
-// animation. This mostly applies to secondary `WindowOcclusionTracker`s,
-// not the long-lived one in `aura::Env`.
-TEST_F(WindowOcclusionTrackerTest,
-       DestroyOcclusionTrackerWithPendingAnimation) {
-  auto occlusion_tracker = CreateSecondaryOcclusionTracker();
-  gfx::ScopedAnimationDurationScaleMode scoped_animation_duration_scale_mode(
-      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
-  ui::LayerAnimatorTestController test_controller(
-      ui::LayerAnimator::CreateImplicitAnimator());
-  ui::ScopedLayerAnimationSettings layer_animation_settings(
-      test_controller.animator());
-  layer_animation_settings.SetTransitionDuration(kTransitionDuration);
-
-  Window* window = CreateTrackedWindow(
-      new MockWindowDelegate, gfx::Rect(0, 0, 10, 10), /*parent=*/nullptr,
-      /*transparent=*/false, ui::LAYER_TEXTURED, occlusion_tracker.get());
-  window->layer()->SetAnimator(test_controller.animator());
-
-  // Start animating the bounds of window.
-  window->SetBounds(gfx::Rect(10, 10, 5, 5));
-  test_controller.Step(kTransitionDuration / 3);
-  ASSERT_TRUE(test_controller.animator()->IsAnimatingProperty(
-      ui::LayerAnimationElement::BOUNDS));
-  // There's no explicit test expectation here other not crashing on shutdown.
-  occlusion_tracker.reset();
-
-  // Start animating the bounds of window again. Ensures more animations can
-  // be started without crashes.
-  test_controller.animator()->AbortAllAnimations();
-  window->SetBounds(gfx::Rect(20, 20, 10, 10));
-  test_controller.Step(kTransitionDuration / 2);
-}
-
 // Verify that an animated window stops being considered as animated when its
 // layer is recreated.
 TEST_F(WindowOcclusionTrackerTest, RecreateLayerOfAnimatedWindow) {
@@ -2072,12 +2170,14 @@ TEST_F(WindowOcclusionTrackerTest, OcclusionStatesDontBecomeStable) {
   // Once the maximum number of times that occlusion can be recomputed is
   // reached, the occlusion state of all IsVisible() windows should be set to
   // VISIBLE.
-  EXPECT_DCHECK_DEATH({
-    delegate_a->set_expectation(Window::OcclusionState::VISIBLE,
-                                SkRegion(SkIRect::MakeXYWH(20, 0, 10, 10)));
-    delegate_d->set_expectation(Window::OcclusionState::HIDDEN, SkRegion());
-    window_d->Hide();
-  });
+  EXPECT_CHECK_DEATH(
+      {
+        delegate_a->set_expectation(Window::OcclusionState::VISIBLE,
+                                    SkRegion(SkIRect::MakeXYWH(20, 0, 10, 10)));
+        delegate_d->set_expectation(Window::OcclusionState::HIDDEN, SkRegion());
+        window_d->Hide();
+      },
+      base::NotFatalUntil::M163);
 }
 
 // Verify that the occlusion states are correctly updated when a branch of the
@@ -3095,7 +3195,8 @@ TEST_F(WindowOcclusionTrackerTest,
 
   // Semi-opaque color on the window_b should make window a visible.
   delegate_a->set_expectation(Window::OcclusionState::VISIBLE, SkRegion());
-  window_b->layer()->SetColor(SkColorSetARGB(127, 255, 255, 255));
+  window_b->layer()->AsSolidColor()->SetColor(
+      SkColor4f::FromColor(SkColorSetARGB(127, 255, 255, 255)));
   EXPECT_FALSE(delegate_a->is_expecting_call());
 
   // Creating opaque layer on top of a half-opaque solid_color layer
@@ -3219,17 +3320,129 @@ TEST_F(WindowOcclusionTrackerTest, DoNotCountTwice) {
   }
   EXPECT_FALSE(window_occlusion_tracker->IsObservingWindowTreeHostsForTest());
 
-  // This test requires DCHECK enabled.
-#if defined(GTEST_HAS_DEATH_TEST) && DCHECK_IS_ON()
+#if defined(GTEST_HAS_DEATH_TEST)
   window_occlusion_tracker->set_num_tracked_windows_count_check_for_test(true);
-  EXPECT_DEATH(
+  EXPECT_CHECK_DEATH_WITH(
       {
         auto w = test::TestWindowBuilder().SetShow(true).Build();
         TestObserver obs(w.get());
         root_window()->AddChild(w.get());
       },
-      "DCHECK failed.*num_tracked_windows.*");
+      ".*num_tracked_windows.*", base::NotFatalUntil::M163);
 #endif
+}
+
+TEST_F(WindowOcclusionTrackerTest,
+       ChildWithUnmanagedLayerAndIntermediateLayer) {
+  // Window Hierarchy:
+  // RootWindow
+  //   ├── Parent (0,0 100x100)
+  //   │     └── Child (10,10 50x50, layer unmanaged)
+  //   └── Sibling (0,0 50x50)
+  //
+  // Layer Hierarchy:
+  // RootWindow (layer)
+  //   ├── Parent (layer, 0,0 100x100)
+  //   │     └── IntermediateLayer (10,10 80x80)
+  //   │           └── Child (layer, 0,0 50x50)
+  //   └── Sibling (layer, 0,0 50x50)
+
+  // The child window was considered hidden before fix because child's layer
+  // bounds is (0, 0, 50, 50)
+
+  // Create a parent window.
+  MockWindowDelegate* delegate_parent = new MockWindowDelegate();
+  delegate_parent->set_expectation(Window::OcclusionState::VISIBLE, SkRegion());
+  std::unique_ptr<Window> parent = test::TestWindowBuilder()
+                                       .SetDelegate(delegate_parent)
+                                       .SetBounds({100, 100})
+                                       .Build();
+  parent->SetName("Parent");
+  delegate_parent->set_window(parent.get());
+  root_window()->AddChild(parent.get());
+  parent->TrackOcclusionState();
+  EXPECT_FALSE(delegate_parent->is_expecting_call());
+
+  // Create a child window, but do not track it yet.
+  MockWindowDelegate* delegate_child = new MockWindowDelegate();
+  std::unique_ptr<Window> child_owner = test::TestWindowBuilder()
+                                            .SetDelegate(delegate_child)
+                                            .SetShow(false)
+                                            .Build();
+  Window* child = child_owner.get();
+  child->SetName("Child");
+  delegate_child->set_window(child);
+  child->SetTransparent(false);
+
+  // Set layer not managed by parent.
+  child->SetLayerManagedByParent(false);
+
+  // Add child to parent window.
+  parent->AddChild(child_owner.release());
+
+  // Set bounds on child window. This represents logical bounds in parent.
+  child->SetBounds({10, 10, 50, 50});
+
+  // Create intermediate layer.
+  auto intermediate_layer = std::make_unique<ui::LayerNotDrawn>();
+  parent->layer()->Add(intermediate_layer.get());
+
+  // Add child's layer to intermediate layer.
+  intermediate_layer->Add(child->layer());
+
+  // Set bounds on intermediate layer and child layer.
+  intermediate_layer->SetBounds({10, 10, 80, 80});
+  child->layer()->SetBounds({50, 50});
+
+  // Now show and track the child window.
+  delegate_child->set_expectation(Window::OcclusionState::VISIBLE, SkRegion());
+  child->Show();
+  child->TrackOcclusionState();
+  EXPECT_FALSE(delegate_child->is_expecting_call());
+
+  // Sibling window that would completely overlap child if child were at (0,0),
+  // but should only partially overlap since child is at (10,10).
+  MockWindowDelegate* delegate_sibling = new MockWindowDelegate();
+  delegate_sibling->set_expectation(Window::OcclusionState::VISIBLE,
+                                    SkRegion());
+  std::unique_ptr<Window> sibling = test::TestWindowBuilder()
+                                        .SetDelegate(delegate_sibling)
+                                        .SetBounds({50, 50})
+                                        .Build();
+  sibling->SetName("Sibling");
+  delegate_sibling->set_window(sibling.get());
+
+  // Expect parent to be occluded by sibling.
+  delegate_parent->set_expectation(Window::OcclusionState::VISIBLE,
+                                   SkRegion(SkIRect::MakeWH(50, 50)));
+
+  // Expect child to be partially occluded by sibling.
+  // Overlap of Child(10,10,50,50) and Sibling(0,0,50,50) is (10,10,40,40).
+  delegate_child->set_expectation_with_clipped_region(
+      Window::OcclusionState::VISIBLE,
+      SkRegion(SkIRect::MakeXYWH(10, 10, 40, 40)));
+
+  root_window()->AddChild(sibling.get());
+  sibling->TrackOcclusionState();
+
+  EXPECT_FALSE(delegate_child->is_expecting_call());
+  EXPECT_FALSE(delegate_sibling->is_expecting_call());
+  EXPECT_FALSE(delegate_parent->is_expecting_call());
+
+  // Clean up.
+  delegate_sibling->set_expectation(Window::OcclusionState::UNKNOWN,
+                                    SkRegion());
+  sibling->UntrackOcclusionState();
+  delegate_child->set_expectation(Window::OcclusionState::UNKNOWN, SkRegion());
+  child->UntrackOcclusionState();
+  delegate_parent->set_expectation(Window::OcclusionState::UNKNOWN, SkRegion());
+  parent->UntrackOcclusionState();
+
+  // Sibling and parent must be destroyed while intermediate_layer is still
+  // alive, because child destruction (triggered by parent destruction) accesses
+  // the layer hierarchy.
+  sibling.reset();
+  parent.reset();
 }
 
 // Run tests with LAYER_TEXTURE_LAYER type or LAYER_SOLID_COLOR type.

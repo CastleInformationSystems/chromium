@@ -16,14 +16,11 @@
 #include "chrome/grit/theme_resources.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
-#include "components/vector_icons/vector_icons.h"
-#include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
 #include "ui/gfx/canvas.h"
-#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/paint_vector_icon.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/border.h"
@@ -65,8 +62,8 @@ CredentialsItemView::CredentialsItemView(
   image_view_->SetCanProcessEventsWithinSubtree(false);
   gfx::Image image = ui::ResourceBundle::GetSharedInstance().GetImageNamed(
       IDR_PROFILE_AVATAR_PLACEHOLDER_LARGE);
-  DCHECK(image.Width() >= kAvatarImageSize &&
-         image.Height() >= kAvatarImageSize);
+  CHECK(image.Width() >= kAvatarImageSize && image.Height() >= kAvatarImageSize,
+        base::NotFatalUntil::M162);
   UpdateAvatar(image.AsImageSkia());
   if (form->icon_url.is_valid()) {
     // Fetch the actual avatar.
@@ -77,7 +74,7 @@ CredentialsItemView::CredentialsItemView(
   AddChildView(std::move(image_view));
 
   // TODO(tapted): Check these (and the STYLE_ values below) against the spec on
-  // http://crbug.com/651681.
+  // http://crbug.com/41278269.
   const int kLabelContext = CONTEXT_DIALOG_BODY_TEXT_SMALL;
 
   views::View* text_container = nullptr;

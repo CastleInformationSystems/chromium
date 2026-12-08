@@ -5,9 +5,12 @@
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_dom_matrix_init.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/events/mouse_event.h"
+#include "third_party/blink/renderer/core/geometry/dom_rect.h"
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
+#include "third_party/blink/renderer/core/html/html_plugin_element.h"
 #include "third_party/blink/renderer/core/layout/hit_test_location.h"
 #include "third_party/blink/renderer/core/layout/layout_box_model_object.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
@@ -16,8 +19,10 @@
 #include "third_party/blink/renderer/core/paint/paint_layer_paint_order_iterator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -64,72 +69,9 @@ TEST_P(PaintLayerTest, RootLayerScrollBounds) {
             plsa->MaximumScrollOffset());
 
   EXPECT_EQ(gfx::Rect(0, 0, 800 - scrollbarThickness, 600 - scrollbarThickness),
-            plsa->VisibleContentRect());
+            plsa->VisibleContentRect(kExcludeScrollbars));
   EXPECT_EQ(gfx::Rect(0, 0, 800, 600),
             plsa->VisibleContentRect(kIncludeScrollbars));
-}
-
-TEST_P(PaintLayerTest, CompositedScrollingNoNeedsRepaint) {
-  SetBodyInnerHTML(R"HTML(
-    <div id='scroll' style='width: 400px; height: 400px; overflow: scroll;
-        will-change: transform'>
-      <div id='content' style='position: relative; background: blue;
-          width: 2000px; height: 2000px'></div>
-    </div>
-  )HTML");
-
-  PaintLayer* scroll_layer = GetPaintLayerByElementId("scroll");
-
-  PaintLayer* content_layer = GetPaintLayerByElementId("content");
-
-  scroll_layer->GetScrollableArea()->SetScrollOffset(
-      ScrollOffset(1000, 1000), mojom::blink::ScrollType::kProgrammatic,
-      cc::ScrollSourceType::kNone);
-  UpdateAllLifecyclePhasesExceptPaint();
-  EXPECT_EQ(
-      gfx::Vector2d(1000, 1000),
-      content_layer->ContainingLayer()->PixelSnappedScrolledContentOffset());
-  EXPECT_FALSE(content_layer->SelfNeedsRepaint());
-  EXPECT_FALSE(scroll_layer->SelfNeedsRepaint());
-  UpdateAllLifecyclePhasesForTest();
-}
-
-TEST_P(PaintLayerTest, NonCompositedScrollingNeedsRepaint) {
-  SetBodyInnerHTML(R"HTML(
-    <style>
-     /* to prevent the mock overlay scrollbar from affecting compositing. */
-     ::-webkit-scrollbar { display: none; }
-    </style>
-    <div id='scroll' style='width: 400px; height: 400px; overflow: scroll'>
-      <div id='content' style='position: relative; background: blue;
-          width: 2000px; height: 2000px'></div>
-    </div>
-  )HTML");
-
-  PaintLayer* scroll_layer = GetPaintLayerByElementId("scroll");
-  EXPECT_FALSE(scroll_layer->GetLayoutObject()
-                   .FirstFragment()
-                   .PaintProperties()
-                   ->ScrollTranslation()
-                   ->HasDirectCompositingReasons());
-
-  PaintLayer* content_layer = GetPaintLayerByElementId("content");
-  const auto& fragment = content_layer->GetLayoutObject().FirstFragment();
-  EXPECT_EQ(gfx::Rect(0, 0, 2000, 2000), fragment.GetContentsCullRect().Rect());
-
-  scroll_layer->GetScrollableArea()->SetScrollOffset(
-      ScrollOffset(1000, 1000), mojom::blink::ScrollType::kProgrammatic,
-      cc::ScrollSourceType::kNone);
-  UpdateAllLifecyclePhasesExceptPaint();
-  EXPECT_EQ(
-      gfx::Vector2d(1000, 1000),
-      content_layer->ContainingLayer()->PixelSnappedScrolledContentOffset());
-
-  EXPECT_FALSE(scroll_layer->SelfNeedsRepaint());
-  EXPECT_EQ(gfx::Rect(0, 0, 2000, 2000), fragment.GetContentsCullRect().Rect());
-  EXPECT_FALSE(content_layer->SelfNeedsRepaint());
-
-  UpdateAllLifecyclePhasesForTest();
 }
 
 TEST_P(PaintLayerTest, HasNonIsolatedDescendantWithBlendMode) {
@@ -374,10 +316,8 @@ TEST_P(ReorderOverlayOverflowControlsTest, StackedWithInFlowDescendant) {
               Pointee(ElementsAre(parent)));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("position: relative; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr, AtomicString("position: relative; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   if (GetOverlayType() == kOverlayScrollbars) {
     EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
@@ -390,30 +330,24 @@ TEST_P(ReorderOverlayOverflowControlsTest, StackedWithInFlowDescendant) {
   }
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(
-          html_names::kStyleAttr,
-          AtomicString("position: relative; width: 200px; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("position: relative; width: 200px; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_THAT(LayersPaintingOverlayOverflowControlsAfter(child),
               Pointee(ElementsAre(parent)));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("width: 200px; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr, AtomicString("width: 200px; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(
-          html_names::kStyleAttr,
-          AtomicString("position: relative; width: 200px; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("position: relative; width: 200px; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   child = GetPaintLayerByElementId("child");
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
@@ -451,16 +385,12 @@ TEST_P(ReorderOverlayOverflowControlsTest, StackedWithOutOfFlowDescendant) {
               Pointee(ElementsAre(parent)));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr, g_empty_atom);
+  GetElementById("child")->setAttribute(html_names::kStyleAttr, g_empty_atom);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("position: absolute"));
+  GetElementById("child")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("position: absolute"));
   UpdateAllLifecyclePhasesForTest();
   child = GetPaintLayerByElementId("child");
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
@@ -499,17 +429,15 @@ TEST_P(ReorderOverlayOverflowControlsTest, StackedWithZIndexDescendant) {
               Pointee(ElementsAre(parent)));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString("z-index: -1"));
+  GetElementById("child")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("z-index: -1"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_FALSE(LayersPaintingOverlayOverflowControlsAfter(child));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString("z-index: 2"));
+  GetElementById("child")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("z-index: 2"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_THAT(LayersPaintingOverlayOverflowControlsAfter(child),
@@ -653,9 +581,8 @@ TEST_P(ReorderOverlayOverflowControlsTest, MultipleChildren) {
                                 ? "overflow: auto;"
                                 : "overflow: hidden; resize: both;";
   std::string new_style = extra_style + "position: absolute; z-index: 1";
-  GetDocument()
-      .getElementById(AtomicString("parent"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString(new_style.c_str()));
+  GetElementById("parent")->setAttribute(html_names::kStyleAttr,
+                                         AtomicString(new_style.c_str()));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_FALSE(LayersPaintingOverlayOverflowControlsAfter(low_child));
@@ -664,9 +591,8 @@ TEST_P(ReorderOverlayOverflowControlsTest, MultipleChildren) {
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
   new_style = extra_style + "position: absolute;";
-  GetDocument()
-      .getElementById(AtomicString("parent"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString(new_style.c_str()));
+  GetElementById("parent")->setAttribute(html_names::kStyleAttr,
+                                         AtomicString(new_style.c_str()));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_FALSE(LayersPaintingOverlayOverflowControlsAfter(low_child));
@@ -700,10 +626,8 @@ TEST_P(ReorderOverlayOverflowControlsTest, NonStackedWithInFlowDescendant) {
               Pointee(ElementsAre(parent)));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("position: relative; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr, AtomicString("position: relative; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   if (GetOverlayType() == kOverlayResizer) {
     EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
@@ -715,30 +639,24 @@ TEST_P(ReorderOverlayOverflowControlsTest, NonStackedWithInFlowDescendant) {
   }
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(
-          html_names::kStyleAttr,
-          AtomicString("position: relative; width: 200px; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("position: relative; width: 200px; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_THAT(LayersPaintingOverlayOverflowControlsAfter(child),
               Pointee(ElementsAre(parent)));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("width: 200px; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr, AtomicString("width: 200px; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(
-          html_names::kStyleAttr,
-          AtomicString("position: relative; width: 200px; height: 80px"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("position: relative; width: 200px; height: 80px"));
   UpdateAllLifecyclePhasesForTest();
   child = GetPaintLayerByElementId("child");
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
@@ -776,17 +694,15 @@ TEST_P(ReorderOverlayOverflowControlsTest,
               Pointee(ElementsAre(parent)));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString("z-index: -1"));
+  GetElementById("child")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("z-index: -1"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_FALSE(LayersPaintingOverlayOverflowControlsAfter(child));
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString("z-index: 2"));
+  GetElementById("child")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("z-index: 2"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_THAT(LayersPaintingOverlayOverflowControlsAfter(child),
@@ -1069,7 +985,7 @@ TEST_P(ReorderOverlayOverflowControlsTest, AddRemoveStackedChild) {
   EXPECT_FALSE(parent->NeedsReorderOverlayOverflowControls());
   EXPECT_EQ(parent->GetLayoutObject().GetNode(), HitTest(99, 99));
 
-  auto* child_element = GetDocument().getElementById(AtomicString("child"));
+  auto* child_element = GetElementById("child");
   child_element->setAttribute(html_names::kStyleAttr,
                               AtomicString("display: block"));
   UpdateAllLifecyclePhasesExceptPaint();
@@ -1143,10 +1059,8 @@ TEST_P(PaintLayerTest, ReplacedNormalFlowStackingVideoControlsIsNotStacked) {
   EXPECT_FALSE(video_layer->GetLayoutObject().IsStacked());
   EXPECT_TRUE(video_layer->IsReplacedNormalFlowStackingContext());
 
-  GetDocument()
-      .getElementById(AtomicString("video"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("position: relative"));
+  GetElementById("video")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("position: relative"));
   UpdateAllLifecyclePhasesForTest();
 
   video_layer = GetPaintLayerByElementId("video");
@@ -1182,9 +1096,8 @@ TEST_P(PaintLayerTest, NegativeZIndexChangeToPositive) {
   EXPECT_FALSE(
       PaintLayerPaintOrderIterator(target, kPositiveZOrderChildren).Next());
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString("z-index: 1"));
+  GetElementById("child")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("z-index: 1"));
   UpdateAllLifecyclePhasesForTest();
 
   EXPECT_FALSE(
@@ -1235,10 +1148,8 @@ TEST_P(PaintLayerTest, Has3DTransformedDescendantChangeStyle) {
   EXPECT_FALSE(parent->Has3DTransformedDescendant());
   EXPECT_FALSE(child->Has3DTransformedDescendant());
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("transform: translateZ(1px)"));
+  GetElementById("child")->setAttribute(
+      html_names::kStyleAttr, AtomicString("transform: translateZ(1px)"));
   UpdateAllLifecyclePhasesForTest();
 
   EXPECT_TRUE(parent->Has3DTransformedDescendant());
@@ -1293,8 +1204,7 @@ TEST_P(PaintLayerTest, DescendantDependentFlagsStopsAtThrottledFrames) {
   )HTML");
 
   // Move the child frame offscreen so it becomes available for throttling.
-  auto* iframe = To<HTMLIFrameElement>(
-      GetDocument().getElementById(AtomicString("iframe")));
+  auto* iframe = To<HTMLIFrameElement>(GetElementById("iframe"));
   iframe->setAttribute(html_names::kStyleAttr,
                        AtomicString("transform: translateY(5555px)"));
   UpdateAllLifecyclePhasesForTest();
@@ -1525,7 +1435,7 @@ TEST_P(PaintLayerTest, FloatLayerAndAbsoluteUnderInlineLayer) {
   EXPECT_EQ(container, span->ContainingLayer());
 }
 
-TEST_P(PaintLayerTest, FloatLayerUnderInlineLayerScrolled) {
+TEST_P(PaintLayerTest, FloatLayerUnderInlineLayer) {
   SetBodyInnerHTML(R"HTML(
     <div id='container' style='overflow: scroll; width: 50px; height: 50px'>
       <span id='span' style='position: relative; top: 100px; left: 100px'>
@@ -1540,16 +1450,11 @@ TEST_P(PaintLayerTest, FloatLayerUnderInlineLayerScrolled) {
   PaintLayer* floating = GetPaintLayerByElementId("floating");
   PaintLayer* span = GetPaintLayerByElementId("span");
   PaintLayer* container = GetPaintLayerByElementId("container");
-  container->GetScrollableArea()->SetScrollOffset(
-      ScrollOffset(0, 400), mojom::blink::ScrollType::kProgrammatic,
-      cc::ScrollSourceType::kNone);
 
   EXPECT_EQ(span, floating->Parent());
   EXPECT_EQ(span, floating->ContainingLayer());
   EXPECT_EQ(container, span->Parent());
   EXPECT_EQ(container, span->ContainingLayer());
-  EXPECT_EQ(gfx::Vector2d(0, 400),
-            span->ContainingLayer()->PixelSnappedScrolledContentOffset());
 }
 
 TEST_P(PaintLayerTest, FloatLayerUnderBlockUnderInlineLayer) {
@@ -1655,7 +1560,7 @@ TEST_P(PaintLayerTest, PaintingContainerFloatingIframe) {
   EXPECT_EQ(GetPaintLayerByElementId("span"), target->PaintingContainer());
 }
 
-TEST_P(PaintLayerTest, ColumnSpanLayerUnderExtraLayerScrolled) {
+TEST_P(PaintLayerTest, ColumnSpanLayerUnderExtraLayer) {
   SetBodyInnerHTML(R"HTML(
     <div id='columns' style='overflow: hidden; width: 80px; height: 80px;
         columns: 2; column-gap: 0'>
@@ -1672,31 +1577,25 @@ TEST_P(PaintLayerTest, ColumnSpanLayerUnderExtraLayerScrolled) {
   PaintLayer* spanner = GetPaintLayerByElementId("spanner");
   PaintLayer* extra_layer = GetPaintLayerByElementId("extraLayer");
   PaintLayer* columns = GetPaintLayerByElementId("columns");
-  columns->GetScrollableArea()->SetScrollOffset(
-      ScrollOffset(200, 0), mojom::blink::ScrollType::kProgrammatic,
-      cc::ScrollSourceType::kNone);
 
   EXPECT_EQ(extra_layer, spanner->Parent());
   EXPECT_EQ(columns, spanner->ContainingLayer());
   EXPECT_EQ(columns, extra_layer->Parent());
   EXPECT_EQ(columns, extra_layer->ContainingLayer());
-  EXPECT_EQ(gfx::Vector2d(200, 0),
-            spanner->ContainingLayer()->PixelSnappedScrolledContentOffset());
 }
 
 TEST_P(PaintLayerTest, PaintLayerTransformUpdatedOnStyleTransformAnimation) {
   SetBodyInnerHTML("<div id='target' style='will-change: transform'></div>");
 
-  LayoutObject* target_object =
-      GetDocument().getElementById(AtomicString("target"))->GetLayoutObject();
+  LayoutObject* target_object = GetElementById("target")->GetLayoutObject();
   PaintLayer* target_paint_layer =
       To<LayoutBoxModelObject>(target_object)->Layer();
   EXPECT_EQ(nullptr, target_paint_layer->Transform());
 
-  const ComputedStyle* old_style = target_object->Style();
-  ComputedStyleBuilder new_style_builder(*old_style);
+  const ComputedStyle& old_style = target_object->Style();
+  ComputedStyleBuilder new_style_builder(old_style);
   new_style_builder.SetHasCurrentTransformAnimation(true);
-  target_object->SetStyle(new_style_builder.TakeStyle());
+  target_object->SetStyle(*new_style_builder.TakeStyle());
 
   EXPECT_NE(nullptr, target_paint_layer->Transform());
 }
@@ -1711,7 +1610,7 @@ TEST_P(PaintLayerTest, NeedsRepaintOnSelfPaintingStatusChange) {
   )HTML");
 
   auto* span_layer = GetPaintLayerByElementId("span");
-  auto* target_element = GetDocument().getElementById(AtomicString("target"));
+  auto* target_element = GetElementById("target");
   auto* target_object = target_element->GetLayoutObject();
   auto* target_layer = To<LayoutBoxModelObject>(target_object)->Layer();
 
@@ -1783,7 +1682,7 @@ TEST_P(PaintLayerTest, ReferenceClipPathWithPageZoom) {
     </svg>
   )HTML");
 
-  auto* content = GetDocument().getElementById(AtomicString("content"));
+  auto* content = GetElementById("content");
   auto* body = GetDocument().body();
 
   // A hit test on the content div within the clip should hit it.
@@ -1823,7 +1722,7 @@ TEST_P(PaintLayerTest, FragmentedHitTest) {
     </ul>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   EXPECT_EQ(target, GetDocument().ElementFromPoint(280, 30));
 }
 
@@ -1835,8 +1734,7 @@ TEST_P(PaintLayerTest, HitTestWithIgnoreClipping) {
   HitTestLocation location((gfx::Point(10, 900)));
   HitTestResult result(request, location);
   GetDocument().GetLayoutView()->HitTest(location, result);
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("hit")),
-            result.InnerNode());
+  EXPECT_EQ(GetElementById("hit"), result.InnerNode());
 }
 
 TEST_P(PaintLayerTest, HitTestWithStopNode) {
@@ -1846,9 +1744,9 @@ TEST_P(PaintLayerTest, HitTestWithStopNode) {
     </div>
     <div id='overlap' style='position:relative;top:-50px;width:100px;height:100px'></div>
   )HTML");
-  Element* hit = GetDocument().getElementById(AtomicString("hit"));
-  Element* child = GetDocument().getElementById(AtomicString("child"));
-  Element* overlap = GetDocument().getElementById(AtomicString("overlap"));
+  Element* hit = GetElementById("hit");
+  Element* child = GetElementById("child");
+  Element* overlap = GetElementById("overlap");
 
   // Regular hit test over 'child'
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
@@ -1909,8 +1807,8 @@ TEST_P(PaintLayerTest, HitTestTableWithStopNode) {
       </tr>
     </table>
     )HTML");
-  Element* table = GetDocument().getElementById(AtomicString("table"));
-  Element* cell11 = GetDocument().getElementById(AtomicString("cell11"));
+  Element* table = GetElementById("table");
+  Element* cell11 = GetElementById("cell11");
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
   HitTestLocation location((PhysicalOffset(50, 50)));
   HitTestResult result(request, location);
@@ -1930,8 +1828,8 @@ TEST_P(PaintLayerTest, HitTestSVGWithStopNode) {
       <circle id='circle' cx='50' cy='50' r='50' />
     </svg>
     )HTML");
-  Element* svg = GetDocument().getElementById(AtomicString("svg"));
-  Element* circle = GetDocument().getElementById(AtomicString("circle"));
+  Element* svg = GetElementById("svg");
+  Element* circle = GetElementById("circle");
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
   HitTestLocation location((PhysicalOffset(50, 50)));
   HitTestResult result(request, location);
@@ -1982,7 +1880,7 @@ TEST_P(PaintLayerTest, HitTestPseudoElementWithContinuation) {
     </style>
     <span id='target'></span>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   PseudoElement* before = target->GetPseudoElement(kPseudoIdBefore);
   ScopedPseudoElementsHitTestableForTest scoped_feature(true);
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
@@ -2010,8 +1908,8 @@ TEST_P(PaintLayerTest, HitTestFirstLetterPseudoElement) {
       </div>
     </div>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* target = GetElementById("target");
+  Element* container = GetElementById("container");
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
   HitTestLocation location(PhysicalOffset(10, 10));
   HitTestResult result(request, location);
@@ -2035,8 +1933,8 @@ TEST_P(PaintLayerTest, HitTestFirstLetterInBeforePseudoElement) {
       </div>
     </div>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* target = GetElementById("target");
+  Element* container = GetElementById("container");
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
   HitTestLocation location(PhysicalOffset(10, 10));
   HitTestResult result(request, location);
@@ -2062,8 +1960,7 @@ TEST_P(PaintLayerTest, HitTestFloatInsideInlineBoxContainer) {
       </span>
     </div>
   )HTML");
-  Node* target =
-      GetDocument().getElementById(AtomicString("target"))->firstChild();
+  Node* target = GetElementById("target")->firstChild();
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
   HitTestLocation location(PhysicalOffset(55, 5));  // At the center of "bar"
   HitTestResult result(request, location);
@@ -2085,8 +1982,8 @@ TEST_P(PaintLayerTest, HitTestFirstLetterPseudoElementDisplayContents) {
       </div>
     </div>
   )HTML");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* target = GetElementById("target");
+  Element* container = GetElementById("container");
   HitTestRequest request(HitTestRequest::kReadOnly | HitTestRequest::kActive);
   HitTestLocation location(PhysicalOffset(10, 10));
   HitTestResult result(request, location);
@@ -2163,8 +2060,8 @@ TEST_P(PaintLayerTest, HitTestOverlayResizer) {
   )HTML");
 
   for (int i = 0; i < 6; i++) {
-    Element* target_element = GetDocument().getElementById(
-        AtomicString(String::Format("target_%d", i)));
+    Element* target_element =
+        GetDocument().getElementById(AtomicString(Format("target_{}", i)));
     target_element->setAttribute(html_names::kStyleAttr,
                                  AtomicString("display: block"));
     UpdateAllLifecyclePhasesForTest();
@@ -2198,16 +2095,12 @@ TEST_P(PaintLayerTest, HitTestScrollbarUnderClip) {
   )HTML");
 
   // Hit the visible part of the vertical scrollbar.
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("target")),
-            HitTest(245, 100));
+  EXPECT_EQ(GetElementById("target"), HitTest(245, 100));
   // Should not hit the hidden part of the vertical scrollbar, the hidden
   // horizontal scrollbar, or the hidden scroll corner.
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("below")),
-            HitTest(245, 200));
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("below")),
-            HitTest(150, 245));
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("below")),
-            HitTest(245, 245));
+  EXPECT_EQ(GetElementById("below"), HitTest(245, 200));
+  EXPECT_EQ(GetElementById("below"), HitTest(150, 245));
+  EXPECT_EQ(GetElementById("below"), HitTest(245, 245));
 }
 
 TEST_P(PaintLayerTest, HitTestPerspectiveBackfaceHiddenNotInverted) {
@@ -2221,10 +2114,8 @@ TEST_P(PaintLayerTest, HitTestPerspectiveBackfaceHiddenNotInverted) {
   )HTML");
 
   EXPECT_EQ(GetDocument().body(), HitTest(49, 79));
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("target")),
-            HitTest(50, 80));
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("target")),
-            HitTest(149, 179));
+  EXPECT_EQ(GetElementById("target"), HitTest(50, 80));
+  EXPECT_EQ(GetElementById("target"), HitTest(149, 179));
   EXPECT_EQ(GetDocument().documentElement(), HitTest(150, 180));
 }
 
@@ -2238,12 +2129,11 @@ TEST_P(PaintLayerTest, HitTestObscuredOverlayScrollbar) {
                            width: 200px; height: 200px"></div>
   )HTML");
 
-  auto* scroller = GetDocument().getElementById(AtomicString("scroll"));
+  auto* scroller = GetElementById("scroll");
   scroller->GetLayoutBox()->GetScrollableArea()->SetScrollbarsHiddenForTesting(
       false);
   EXPECT_EQ(scroller, HitTest(199, 1));
-  EXPECT_EQ(GetDocument().getElementById(AtomicString("above")),
-            HitTest(199, 101));
+  EXPECT_EQ(GetElementById("above"), HitTest(199, 101));
 }
 
 TEST_P(PaintLayerTest, InlineWithBackdropFilterHasPaintLayer) {
@@ -2302,7 +2192,7 @@ TEST_P(PaintLayerTest, HitTestTinyLayerUnderLargeScale) {
     </div>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   // Before https://crrev.com/c/4250297,
   // HitTestingTransformState::BoundsOfMappedQuadInternal() might "randomly"
   // return an empty rect with some of the following hit test locations.
@@ -2325,7 +2215,7 @@ TEST_P(PaintLayerTest, HitTestInfiniteHitTestAreaSmallScaleTransform) {
     </svg>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   for (const auto& point : {gfx::PointF(25, 50), gfx::PointF(75, 50)}) {
     const HitTestLocation location(point);
     HitTestResult result;
@@ -2362,10 +2252,8 @@ TEST_P(PaintLayerTest, AddLayerNeedsRepaintAndCullRectUpdate) {
   auto* child = GetLayoutBoxByElementId("child");
   EXPECT_FALSE(child->HasLayer());
 
-  GetDocument()
-      .getElementById(AtomicString("child"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("position: relative"));
+  GetElementById("child")->setAttribute(html_names::kStyleAttr,
+                                        AtomicString("position: relative"));
   GetDocument().View()->UpdateLifecycleToLayoutClean(
       DocumentUpdateReason::kTest);
   EXPECT_TRUE(parent_layer->DescendantNeedsRepaint());
@@ -2674,10 +2562,9 @@ TEST_P(PaintLayerTest, HitTestScrollMarkerPseudoElement) {
       "  <div id='second_div'></div>"
       "</div>");
   UpdateAllLifecyclePhasesForTest();
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   EXPECT_EQ(scroller->scrollTop(), 0);
-  Element* second_div =
-      GetDocument().getElementById(AtomicString("second_div"));
+  Element* second_div = GetElementById("second_div");
   PseudoElement* second_scroll_marker =
       second_div->GetPseudoElement(kPseudoIdScrollMarker);
 
@@ -2696,6 +2583,68 @@ TEST_P(PaintLayerTest, HitTestScrollMarkerPseudoElement) {
   event.SetTarget(second_scroll_marker);
   second_scroll_marker->DefaultEventHandler(event);
   EXPECT_EQ(scroller->scrollTop(), 100);
+}
+
+TEST_P(PaintLayerTest, PaintLayerCanvasTransformUpdated) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <canvas id='canvas' width='200' height='200' content=drawable>
+      <div id='target' drawable style='width: 100px; height: 100px;'></div>
+    </canvas>
+  )HTML");
+
+  auto* target = GetElementById("target");
+  auto* target_layer = GetPaintLayerByElementId("target");
+  EXPECT_EQ(nullptr, target_layer->Transform());
+
+  // Setting canvas transform allocates PaintLayer::Transform() and updates
+  // rect.
+  target->SetCanvasTransform(gfx::Transform::MakeTranslation(20, 30));
+
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(gfx::Transform::MakeTranslation(20, 30),
+            *target_layer->Transform());
+  EXPECT_EQ(gfx::RectF(28, 38, 100, 100),
+            target->GetBoundingClientRectNoLifecycleUpdate());
+
+  // Basic invalidation: updating canvas transform.
+  target->SetCanvasTransform(gfx::Transform::MakeTranslation(50, 60));
+
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(gfx::Transform::MakeTranslation(50, 60),
+            *target_layer->Transform());
+  EXPECT_EQ(gfx::RectF(58, 68, 100, 100),
+            target->GetBoundingClientRectNoLifecycleUpdate());
+}
+
+TEST_P(PaintLayerTest, ContentVisibilityHiddenObjectDoesNotPaintSubframe) {
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <object id="target" type="text/html" data="about:blank"
+            style="width: 100px; height: 100px"></object>
+  )HTML");
+  GetDocument().UpdateStyleAndLayoutTree();
+  To<HTMLPlugInElement>(GetElementById("target"))->UpdatePlugin();
+  SetChildFrameHTML(R"HTML(
+    <div id="child" style="width: 50px; height: 50px; background: green"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  const auto* child =
+      ChildDocument().getElementById(AtomicString("child"))->GetLayoutObject();
+  EXPECT_THAT(ContentDisplayItems(),
+              ElementsAre(VIEW_SCROLLING_BACKGROUND_DISPLAY_ITEM,
+                          IsSameId(child->Id(), kBackgroundType)));
+
+  GetElementById("target")->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("width: 100px; height: 100px; content-visibility: hidden"));
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_THAT(ContentDisplayItems(),
+              ElementsAre(VIEW_SCROLLING_BACKGROUND_DISPLAY_ITEM));
 }
 
 }  // namespace blink

@@ -15,6 +15,7 @@
 
 #include "remoting/base/authentication_method.h"
 #include "remoting/base/errors.h"
+#include "remoting/proto/ftl/v1/xmpp.pb.h"
 #include "remoting/signaling/signaling_address.h"
 #include "third_party/webrtc/api/candidate.h"
 
@@ -46,6 +47,7 @@ struct JabberId {
   std::string resource_part;
 };
 
+// LINT.IfChange(SessionDescription)
 // Represents a WebRTC session description (SDP).
 // See https://www.w3.org/TR/webrtc/#rtcsessiondescription-class
 struct SessionDescription {
@@ -70,6 +72,7 @@ struct SessionDescription {
   // Raw HMAC bytes of the SDP description, for validation.
   std::vector<uint8_t> signature;
 };
+// LINT.ThenChange(//remoting/host/mojom/peer_session.mojom:SessionDescription)
 
 // Represents the authentication payload used in session-initiate,
 // session-accept, and session-info messages.
@@ -121,13 +124,14 @@ struct JingleAuthentication {
   bool is_empty() const;
 };
 
-// Represents the ICE transport information including candidates and credentials
+// Represents the ICE transport information including candidates.
 struct IceTransportInfo {
   IceTransportInfo();
   ~IceTransportInfo();
 
+  // LINT.IfChange(NamedCandidate)
   // Represents an ICE candidate with an optional name and SDP m-line index.
-  // TODO: joedow - Replace this with webrtc::IceCandidate post-chromotocol.
+  // TODO: joedow - Replace this with webrtc::IceCandidate.
   struct NamedCandidate {
     NamedCandidate();
     NamedCandidate(const std::string& name,
@@ -143,24 +147,12 @@ struct IceTransportInfo {
     webrtc::Candidate candidate;
     std::optional<int> sdp_m_line_index;
   };
+  // LINT.ThenChange(//remoting/host/mojom/peer_session.mojom:NamedCandidate)
 
-  // Represents ICE credentials for a specific channel.
-  struct IceCredentials {
-    IceCredentials();
-    IceCredentials(std::string channel,
-                   std::string ufrag,
-                   std::string password);
-    ~IceCredentials();
-
-    std::string channel;
-    std::string ufrag;
-    std::string password;
-  };
-
-  std::list<IceCredentials> ice_credentials;
   std::list<NamedCandidate> candidates;
 };
 
+// LINT.IfChange(JingleTransportInfo)
 // Represents transport information for a Jingle session.
 struct JingleTransportInfo {
   JingleTransportInfo();
@@ -170,16 +162,11 @@ struct JingleTransportInfo {
   JingleTransportInfo& operator=(JingleTransportInfo&&);
   ~JingleTransportInfo();
 
-  // The XML namespace for this transport (e.g., google:remoting:ice or
-  // google:remoting:webrtc).
-  // TODO: joedow - Remove this field when we no longer support chromotocol.
-  std::string xml_namespace;
-
-  std::vector<IceTransportInfo::IceCredentials> ice_credentials;
   std::vector<IceTransportInfo::NamedCandidate> candidates;
 
   std::optional<SessionDescription> session_description;
 };
+// LINT.ThenChange(//remoting/host/mojom/peer_session.mojom:JingleTransportInfo)
 
 // Represents host attributes sent as an attachment.
 struct HostAttributesAttachment {
@@ -340,7 +327,8 @@ class JingleMessage {
 
   void SetPayload(Payload payload);
 
-  std::string ToSerializedXml();
+  std::string ToSerializedXml() const;
+  ftl::IqStanza ToFtlIqStanza() const;
 
   // Unique identifier for the message.
   std::string message_id;
@@ -406,7 +394,8 @@ struct JingleMessageReply {
   JingleMessageReply& operator=(JingleMessageReply&&);
   ~JingleMessageReply();
 
-  std::string ToSerializedXml();
+  std::string ToSerializedXml() const;
+  ftl::IqStanza ToFtlIqStanza() const;
 
   // Defines the role of this reply in the IQ request/response pattern.
   ReplyType reply_type = REPLY_RESULT;

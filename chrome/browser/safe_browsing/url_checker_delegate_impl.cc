@@ -13,15 +13,15 @@
 #include "chrome/browser/preloading/prefetch/no_state_prefetch/chrome_no_state_prefetch_contents_delegate.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_io_data.h"
-#include "chrome/browser/safe_browsing/user_interaction_observer.h"
+#include "chrome/browser/safe_browsing/interstitials/user_interaction_observer.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_contents.h"
 #include "components/no_state_prefetch/common/no_state_prefetch_final_status.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/content/browser/content_unsafe_resource_util.h"
+#include "components/safe_browsing/content/browser/interstitials/content_unsafe_resource_util.h"
+#include "components/safe_browsing/content/browser/interstitials/ui_manager.h"
 #include "components/safe_browsing/content/browser/triggers/suspicious_site_trigger.h"
-#include "components/safe_browsing/content/browser/ui_manager.h"
 #include "components/safe_browsing/core/browser/db/database_manager.h"
-#include "components/safe_browsing/core/browser/db/v4_protocol_manager_util.h"
+#include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -33,6 +33,9 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/android/customtabs/client_data_header_web_contents_observer.h"
 #include "chrome/browser/android/tab_android.h"
+#include "chrome/browser/safe_browsing/android/suspicious_site_controller_android.h"
+#else
+#include "chrome/browser/safe_browsing/suspicious_site_warnings/suspicious_site_ui.h"  // nogncheck
 #endif
 
 namespace safe_browsing {
@@ -164,6 +167,33 @@ void UrlCheckerDelegateImpl::NotifySuspiciousSiteDetected(
                                 web_contents_getter));
 }
 
+void UrlCheckerDelegateImpl::ShowSuspiciousSiteWarning(
+    const security_interstitials::UnsafeResource& resource,
+    const base::RepeatingCallback<content::WebContents*()>&
+        web_contents_getter) {
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](scoped_refptr<UrlCheckerDelegateImpl> delegate,
+             const security_interstitials::UnsafeResource& resource,
+             const base::RepeatingCallback<content::WebContents*()>&
+                 web_contents_getter) {
+            if (!delegate->AreSuspiciousSiteWarningsAllowed(
+                    web_contents_getter)) {
+              return;
+            }
+            if (content::WebContents* contents = web_contents_getter.Run()) {
+#if BUILDFLAG(IS_ANDROID)
+              safe_browsing::SuspiciousSiteControllerAndroid::
+                  ShowForWebContents(contents, resource);
+#else
+              safe_browsing::ShowSuspiciousSiteWarning(contents, resource);
+#endif
+            }
+          },
+          base::WrapRefCounted(this), resource, web_contents_getter));
+}
+
 void UrlCheckerDelegateImpl::SendUrlRealTimeAndHashRealTimeDiscrepancyReport(
     std::unique_ptr<ClientSafeBrowsingReportRequest> report,
     const base::RepeatingCallback<content::WebContents*()>&
@@ -177,6 +207,21 @@ bool UrlCheckerDelegateImpl::AreBackgroundHashRealTimeSampleLookupsAllowed(
         web_contents_getter) {
   Profile* profile = Profile::FromBrowserContext(
       web_contents_getter.Run()->GetBrowserContext());
+  return safe_browsing::IsEnhancedProtectionEnabled(*profile->GetPrefs());
+}
+
+bool UrlCheckerDelegateImpl::AreSuspiciousSiteWarningsAllowed(
+    const base::RepeatingCallback<content::WebContents*()>&
+        web_contents_getter) {
+  content::WebContents* web_contents = web_contents_getter.Run();
+  if (!web_contents) {
+    return false;
+  }
+
+  Profile* profile =
+      Profile::FromBrowserContext(web_contents->GetBrowserContext());
+  CHECK(profile);
+
   return safe_browsing::IsEnhancedProtectionEnabled(*profile->GetPrefs());
 }
 

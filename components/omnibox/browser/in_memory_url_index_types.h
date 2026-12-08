@@ -7,13 +7,14 @@
 
 #include <stddef.h>
 
-#include <map>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "base/containers/flat_set.h"
 #include "components/history/core/browser/history_types.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 // Convenience Types -----------------------------------------------------------
 
@@ -115,22 +116,26 @@ Char16Set Char16SetFromString16(const std::u16string& uni_word);
 
 // Support for InMemoryURLIndex Private Data -----------------------------------
 
-// An index into a list of all of the words we have indexed.
-typedef size_t WordID;
+// An index into a list of all of the words we have indexed. It is 32 bits
+// rather than size_t to halve the storage of every WordIDSet (the bulk of
+// CharWordIDMap and HistoryIDWordMap) on 64-bit platforms.
+// URLIndexPrivateData::AddNewWordToWordList() CHECKs that new IDs fit.
+using WordID = uint32_t;
 
 // A map allowing a WordID to be determined given a word.
-typedef std::map<std::u16string, WordID> WordMap;
+typedef absl::flat_hash_map<std::u16string, WordID> WordMap;
 
 // A map from character to the word_ids of words containing that character.
 typedef base::flat_set<WordID> WordIDSet;  // An index into the WordList.
-typedef std::map<char16_t, WordIDSet> CharWordIDMap;
+typedef absl::flat_hash_map<char16_t, WordIDSet> CharWordIDMap;
 
-// A map from word (by word_id) to history items containing that word.
+// A map from word (by word_id) to history items (by history_id) containing
+// that word.
 typedef history::URLID HistoryID;
 typedef base::flat_set<HistoryID> HistoryIDSet;
 typedef std::vector<HistoryID> HistoryIDVector;
-typedef std::map<WordID, HistoryIDSet> WordIDHistoryMap;
-typedef std::map<HistoryID, WordIDSet> HistoryIDWordMap;
+typedef absl::flat_hash_map<WordID, HistoryIDSet> WordIDHistoryMap;
+typedef absl::flat_hash_map<HistoryID, WordIDSet> HistoryIDWordMap;
 
 // Information used in scoring a particular URL.
 typedef std::vector<history::VisitInfo> VisitInfoVector;
@@ -178,6 +183,8 @@ struct RowWordStarts {
   WordStarts url_word_starts_;
   WordStarts title_word_starts_;
 };
-typedef std::map<HistoryID, RowWordStarts> WordStartsMap;
+// Only ever accessed by key, so a flat hash map gives average O(1) lookups
+// without a separate heap allocation per row.
+using WordStartsMap = absl::flat_hash_map<HistoryID, RowWordStarts>;
 
 #endif  // COMPONENTS_OMNIBOX_BROWSER_IN_MEMORY_URL_INDEX_TYPES_H_

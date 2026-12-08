@@ -6,10 +6,12 @@
 
 #include <stddef.h>
 
+#include <array>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,15 +22,18 @@
 #include "ash/display/screen_orientation_controller_test_api.h"
 #include "ash/public/cpp/login_screen_test_api.h"
 #include "ash/shell.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "ash/system/session/logout_confirmation_controller.h"
 #include "ash/system/session/logout_confirmation_dialog.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/i18n/legacy_language_tag_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
@@ -77,7 +82,6 @@
 #include "chrome/browser/ash/policy/external_data/cloud_external_data_manager_base_test_util.h"
 #include "chrome/browser/ash/policy/test_support/embedded_policy_test_server_mixin.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/ash/system/timezone_util.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/chromeos/extensions/external_loader/device_local_account_external_policy_loader.h"
@@ -99,26 +103,23 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/ash/login/oobe_ui.h"
 #include "chrome/browser/ui/webui/ash/login/terms_of_service_screen_handler.h"
 #include "chrome/browser/unified_consent/unified_consent_service_factory.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/common/chrome_paths.h"
-#include "chrome/common/extensions/extension_constants.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/grit/branded_strings.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
 #include "chromeos/ash/components/login/auth/public/user_context.h"
 #include "chromeos/ash/components/network/policy_certificate_provider.h"
 #include "chromeos/ash/components/policy/device_local_account/device_local_account_type.h"
 #include "chromeos/ash/components/settings/timezone_settings.h"
+#include "chromeos/ash/components/timezone/timezone_util.h"
 #include "chromeos/components/mgs/managed_guest_session_utils.h"
 #include "components/crx_file/crx_verifier.h"
 #include "components/metrics_services_manager/metrics_services_manager.h"
@@ -171,7 +172,7 @@
 #include "ui/base/ime/ash/input_method_manager.h"
 #include "ui/base/ime/ash/input_method_util.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/display/display.h"
 #include "ui/display/manager/display_manager.h"
 #include "ui/display/manager/managed_display_info.h"
@@ -198,10 +199,10 @@ const char kAccountId1[] = "dla1@example.com";
 const char kAccountId2[] = "dla2@example.com";
 const char kDisplayName1[] = "display name 1";
 const char kDisplayName2[] = "display name 2";
-const char* const kStartupURLs[] = {
+constexpr auto kStartupURLs = std::to_array<std::string_view>({
     "chrome://policy",
     "chrome://about",
-};
+});
 const char kExistentTermsOfServicePath[] = "chromeos/enterprise/tos.txt";
 const char kNonexistentTermsOfServicePath[] = "chromeos/enterprise/tos404.txt";
 const char kRelativeUpdateURL[] = "/service/update2/crx";
@@ -219,21 +220,21 @@ const char kShowManagedStorageVersion[] = "1.0";
 const char kExternalData[] = "External data";
 const char kExternalDataPath[] = "/external";
 
-const char* const kSingleRecommendedLocale[] = {
+constexpr auto kSingleRecommendedLocale = std::to_array<std::string_view>({
     "el",
-};
-const char* const kRecommendedLocales1[] = {
+});
+constexpr auto kRecommendedLocales1 = std::to_array<std::string_view>({
     "pl",
     "et",
     "en-US",
-};
-const char* const kRecommendedLocales2[] = {
+});
+constexpr auto kRecommendedLocales2 = std::to_array<std::string_view>({
     "fr",
     "nl",
-};
-const char* const kInvalidRecommendedLocale[] = {
+});
+constexpr auto kInvalidRecommendedLocale = std::to_array<std::string_view>({
     "xx",
-};
+});
 const char kPublicSessionLocale[] = "de";
 const char kPublicSessionInputMethodIDTemplate[] = "_comp_ime_%sxkb:de:neo:ger";
 
@@ -475,7 +476,8 @@ class DeviceLocalAccountTest : public DevicePolicyCrosBrowserTest,
     DevicePolicyCrosBrowserTest::SetUpOnMainThread();
 
     initial_locale_ = g_browser_process->GetApplicationLocale();
-    initial_language_ = l10n_util::GetLanguage(initial_locale_);
+    initial_language_ =
+        base::i18n::GetLanguageSubtagUsingLanguageTag(initial_locale_);
 
     ash::LoginOrLockScreenVisibleWaiter().Wait();
 
@@ -553,16 +555,15 @@ class DeviceLocalAccountTest : public DevicePolicyCrosBrowserTest,
         kAccountId1, device_local_account_policy_.GetBlob());
   }
 
-  void SetRecommendedLocales(const char* const recommended_locales[],
-                             size_t array_size) {
+  void SetRecommendedLocales(
+      base::span<const std::string_view> recommended_locales) {
     em::StringListPolicyProto* session_locales_proto =
         device_local_account_policy_.payload().mutable_sessionlocales();
     session_locales_proto->mutable_policy_options()->set_mode(
         em::PolicyOptions_PolicyMode_RECOMMENDED);
     session_locales_proto->mutable_value()->Clear();
-    for (size_t i = 0; i < array_size; ++i) {
-      session_locales_proto->mutable_value()->add_entries(
-          UNSAFE_TODO(recommended_locales[i]));
+    for (std::string_view locale : recommended_locales) {
+      session_locales_proto->mutable_value()->add_entries(locale);
     }
   }
 
@@ -717,7 +718,7 @@ class DeviceLocalAccountTest : public DevicePolicyCrosBrowserTest,
   }
 
   static std::string GetDefaultKeyboardIdFromLanguageCode(
-      const std::string& language_code) {
+      std::string_view language_code) {
     auto* input_method_manager = ash::input_method::InputMethodManager::Get();
     std::vector<std::string> layouts_from_locale;
     input_method_manager->GetInputMethodUtil()
@@ -739,9 +740,8 @@ class DeviceLocalAccountTest : public DevicePolicyCrosBrowserTest,
                   .id());
   }
 
-  void RunWithRecommendedLocale(const char* const locales[],
-                                size_t locales_size) {
-    SetRecommendedLocales(locales, locales_size);
+  void RunWithRecommendedLocale(base::span<const std::string_view> locales) {
+    SetRecommendedLocales(locales);
     UploadAndInstallDeviceLocalAccountPolicy();
     AddPublicSessionToDevicePolicy(kAccountId1);
     EnableAutoLogin();
@@ -751,7 +751,7 @@ class DeviceLocalAccountTest : public DevicePolicyCrosBrowserTest,
     WaitForSessionStart();
 
     EXPECT_EQ(locales[0], g_browser_process->GetApplicationLocale());
-    EXPECT_EQ(l10n_util::GetLanguage(locales[0]),
+    EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(locales[0]),
               icu::Locale::getDefault().getLanguage());
     VerifyKeyboardLayoutMatchesLocale();
   }
@@ -903,7 +903,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, PRE_DataIsRemoved) {
 }
 
 // Disabled on ASan and LSAn builds due to a consistent failure. See
-// crbug.com/1004228
+// crbug.com/40647624
 #if defined(ADDRESS_SANITIZER) || defined(LEAK_SANITIZER)
 #define MAYBE_DataIsRemoved DISABLED_DataIsRemoved
 #else
@@ -1038,9 +1038,8 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, StartSession) {
       SessionStartupPref::kPrefValueURLs);
   em::StringListPolicyProto* startup_urls_proto =
       device_local_account_policy_.payload().mutable_restoreonstartupurls();
-  for (size_t i = 0; i < std::size(kStartupURLs); ++i) {
-    startup_urls_proto->mutable_value()->add_entries(
-        UNSAFE_TODO(kStartupURLs[i]));
+  for (std::string_view url : kStartupURLs) {
+    startup_urls_proto->mutable_value()->add_entries(url);
   }
   UploadAndInstallDeviceLocalAccountPolicy();
   AddPublicSessionToDevicePolicy(kAccountId1);
@@ -1051,18 +1050,18 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, StartSession) {
   WaitForSessionStart();
 
   // Check that the startup pages specified in policy were opened.
-  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
   BrowserWindowInterface* const browser =
       GetLastActiveBrowserWindowInterfaceWithAnyProfile();
   ASSERT_TRUE(browser);
 
   TabStripModel* const tabs = browser->GetTabStripModel();
   ASSERT_TRUE(tabs);
-  int expected_tab_count = static_cast<int>(std::size(kStartupURLs));
+  int expected_tab_count = static_cast<int>(kStartupURLs.size());
   EXPECT_EQ(expected_tab_count, tabs->count());
   for (int i = 0; i < expected_tab_count && i < tabs->count(); ++i) {
-    UNSAFE_TODO(EXPECT_EQ(GURL(kStartupURLs[i]),
-                          tabs->GetWebContentsAt(i)->GetVisibleURL()));
+    EXPECT_EQ(GURL(kStartupURLs[i]),
+              tabs->GetWebContentsAt(i)->GetVisibleURL());
   }
 
   // Verify that the session is not considered to be logged in with a GAIA
@@ -1083,7 +1082,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, FullscreenAllowed) {
   ASSERT_NO_FATAL_FAILURE(StartLogin(std::string(), std::string()));
   WaitForSessionStart();
 
-  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
   BrowserWindowInterface* const browser =
       GetLastActiveBrowserWindowInterfaceWithAnyProfile();
   ASSERT_TRUE(browser);
@@ -1569,7 +1568,6 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LastWindowClosedLogoutReminder) {
   scoped_refptr<extensions::CrxInstaller> installer =
       extensions::CrxInstaller::CreateSilent(profile);
   installer->set_allow_silent_install(true);
-  installer->set_was_triggered_by_user_download();
   installer->set_creation_flags(extensions::Extension::FROM_WEBSTORE);
 
   {
@@ -1592,17 +1590,18 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LastWindowClosedLogoutReminder) {
   // Start the platform app, causing it to open a window.
   run_loop_ = std::make_unique<base::RunLoop>();
   auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile);
-  proxy->Launch(app->id(),
-                apps::GetEventFlags(WindowOpenDisposition::NEW_WINDOW,
-                                    false /* preferred_containner */),
-                apps::LaunchSource::kFromChromeInternal,
-                std::make_unique<apps::WindowInfo>(
-                    display::Screen::Get()->GetPrimaryDisplay().id()));
+  proxy->Launch(
+      app->id(),
+      apps::GetEventFlags(ui::mojom::WindowOpenDisposition::kNewWindow,
+                          false /* preferred_containner */),
+      apps::LaunchSource::kFromChromeInternal,
+      std::make_unique<apps::WindowInfo>(
+          display::Screen::Get()->GetPrimaryDisplay().id()));
   run_loop_->Run();
   EXPECT_EQ(1U, app_window_registry->app_windows().size());
 
   // Close the only open browser window.
-  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
   BrowserWindowInterface* browser =
       GetLastActiveBrowserWindowInterfaceWithAnyProfile();
   ASSERT_TRUE(browser);
@@ -1616,7 +1615,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LastWindowClosedLogoutReminder) {
 
   // Open a browser window.
   BrowserWindowInterface* first_browser = CreateBrowser(profile);
-  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Close the app window.
   run_loop_ = std::make_unique<base::RunLoop>();
@@ -1631,12 +1630,12 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LastWindowClosedLogoutReminder) {
 
   // Open a second browser window.
   BrowserWindowInterface* second_browser = CreateBrowser(profile);
-  EXPECT_EQ(2U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(2U, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Close the first browser window.
   CloseBrowserAndVerifyDestruction(first_browser);
   first_browser = nullptr;
-  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Verify that the logout confirmation dialog is not showing because a browser
   // window is still open.
@@ -1658,7 +1657,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LastWindowClosedLogoutReminder) {
 
   // Open a browser window.
   browser = CreateBrowser(profile);
-  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Close the browser window.
   CloseBrowserAndVerifyDestruction(browser);
@@ -1721,7 +1720,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, NoRecommendedLocaleSwitch) {
 
   // Verify that the locale and keyboard layout have been applied.
   EXPECT_EQ(kPublicSessionLocale, g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(kPublicSessionLocale),
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(kPublicSessionLocale),
             icu::Locale::getDefault().getLanguage());
   EXPECT_EQ(public_session_input_method_id_,
             ash::input_method::InputMethodManager::Get()
@@ -1734,6 +1733,9 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, NoRecommendedLocaleSwitch) {
 // timezone, which should be possible iff the timezone automatic detection
 // policy is set to either DISABLED or USERS_DECIDE.
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, ManagedSessionTimezoneChange) {
+  const PrefService& local_state =
+      CHECK_DEREF(g_browser_process->local_state());
+
   UploadAndInstallDeviceLocalAccountPolicy();
   AddPublicSessionToDevicePolicy(kAccountId1);
   EnableAutoLogin();
@@ -1758,37 +1760,36 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, ManagedSessionTimezoneChange) {
 
   timezone_settings->SetTimezoneFromID(timezone_id1);
   SetSystemTimezoneAutomaticDetectionPolicy(em::SystemTimezoneProto::DISABLED);
-  ash::system::SetSystemTimezone(user, timezone_id2);
+  ash::system::SetSystemTimezone(local_state, user, timezone_id2);
   EXPECT_EQ(timezone_settings->GetCurrentTimezoneID(), timezone_id2_utf16);
 
   timezone_settings->SetTimezoneFromID(timezone_id1);
   SetSystemTimezoneAutomaticDetectionPolicy(
       em::SystemTimezoneProto::USERS_DECIDE);
-  ash::system::SetSystemTimezone(user, timezone_id2);
+  ash::system::SetSystemTimezone(local_state, user, timezone_id2);
   EXPECT_EQ(timezone_settings->GetCurrentTimezoneID(), timezone_id2_utf16);
 
   timezone_settings->SetTimezoneFromID(timezone_id1);
   SetSystemTimezoneAutomaticDetectionPolicy(em::SystemTimezoneProto::IP_ONLY);
-  ash::system::SetSystemTimezone(user, timezone_id2);
+  ash::system::SetSystemTimezone(local_state, user, timezone_id2);
   EXPECT_NE(timezone_settings->GetCurrentTimezoneID(), timezone_id2_utf16);
 
   timezone_settings->SetTimezoneFromID(timezone_id1);
   SetSystemTimezoneAutomaticDetectionPolicy(
       em::SystemTimezoneProto::SEND_WIFI_ACCESS_POINTS);
-  ash::system::SetSystemTimezone(user, timezone_id2);
+  ash::system::SetSystemTimezone(local_state, user, timezone_id2);
   EXPECT_NE(timezone_settings->GetCurrentTimezoneID(), timezone_id2_utf16);
 
   timezone_settings->SetTimezoneFromID(timezone_id1);
   SetSystemTimezoneAutomaticDetectionPolicy(
       em::SystemTimezoneProto::SEND_ALL_LOCATION_INFO);
-  ash::system::SetSystemTimezone(user, timezone_id2);
+  ash::system::SetSystemTimezone(local_state, user, timezone_id2);
   EXPECT_NE(timezone_settings->GetCurrentTimezoneID(), timezone_id2_utf16);
 }
 
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, OneRecommendedLocale) {
   // Specify a recommended locale.
-  SetRecommendedLocales(kSingleRecommendedLocale,
-                        std::size(kSingleRecommendedLocale));
+  SetRecommendedLocales(kSingleRecommendedLocale);
   UploadAndInstallDeviceLocalAccountPolicy();
   AddPublicSessionToDevicePolicy(kAccountId1);
 
@@ -1807,14 +1808,15 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, OneRecommendedLocale) {
   // layout applicable to the locale was chosen.
   EXPECT_EQ(kSingleRecommendedLocale[0],
             g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(kSingleRecommendedLocale[0]),
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(
+                kSingleRecommendedLocale[0]),
             icu::Locale::getDefault().getLanguage());
   VerifyKeyboardLayoutMatchesLocale();
 }
 
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, MultipleRecommendedLocales) {
   // Specify recommended locales.
-  SetRecommendedLocales(kRecommendedLocales1, std::size(kRecommendedLocales1));
+  SetRecommendedLocales(kRecommendedLocales1);
   UploadAndInstallDeviceLocalAccountPolicy();
   AddPublicSessionToDevicePolicy(kAccountId1);
   AddPublicSessionToDevicePolicy(kAccountId2);
@@ -1827,20 +1829,20 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, MultipleRecommendedLocales) {
   // ones, followed by others.
   std::vector<ash::LocaleItem> locales =
       ash::LoginScreenTestApi::GetExpandedPublicSessionLocales();
-  EXPECT_LT(std::size(kRecommendedLocales1), locales.size());
+  EXPECT_LT(kRecommendedLocales1.size(), locales.size());
 
   // Verify that the list starts with the recommended locales, in correct order.
-  for (size_t i = 0; i < std::size(kRecommendedLocales1); ++i) {
-    UNSAFE_TODO(EXPECT_EQ(kRecommendedLocales1[i], locales[i].language_code));
+  for (size_t i = 0; i < kRecommendedLocales1.size(); ++i) {
+    EXPECT_EQ(kRecommendedLocales1[i], locales[i].language_code);
   }
 
   // Verify that the recommended locales do not appear again in the remainder of
   // the list.
   std::set<std::string> recommended_locales;
-  for (size_t i = 0; i < std::size(kRecommendedLocales1); ++i) {
-    recommended_locales.insert(UNSAFE_TODO(kRecommendedLocales1[i]));
+  for (std::string_view locale : kRecommendedLocales1) {
+    recommended_locales.insert(std::string(locale));
   }
-  for (size_t i = std::size(kRecommendedLocales1); i < locales.size(); ++i) {
+  for (size_t i = kRecommendedLocales1.size(); i < locales.size(); ++i) {
     const std::string& locale = locales[i].language_code;
     EXPECT_EQ(recommended_locales.end(), recommended_locales.find(locale));
   }
@@ -1852,7 +1854,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, MultipleRecommendedLocales) {
   EXPECT_EQ(kRecommendedLocales1[0], selected_locale);
 
   // Change the list of recommended locales.
-  SetRecommendedLocales(kRecommendedLocales2, std::size(kRecommendedLocales2));
+  SetRecommendedLocales(kRecommendedLocales2);
 
   UploadAndInstallDeviceLocalAccountPolicy();
   DeviceLocalAccountPolicyBroker* broker =
@@ -1863,10 +1865,10 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, MultipleRecommendedLocales) {
 
   // Verify that the new list of locales is shown in the UI.
   locales = ash::LoginScreenTestApi::GetExpandedPublicSessionLocales();
-  EXPECT_LT(std::size(kRecommendedLocales2), locales.size());
-  for (size_t i = 0; i < std::size(kRecommendedLocales2); ++i) {
+  EXPECT_LT(kRecommendedLocales2.size(), locales.size());
+  for (size_t i = 0; i < kRecommendedLocales2.size(); ++i) {
     const std::string& locale = locales[i].language_code;
-    UNSAFE_TODO(EXPECT_EQ(kRecommendedLocales2[i], locale));
+    EXPECT_EQ(kRecommendedLocales2[i], locale);
   }
 
   // Verify that the first new recommended locale is selected.
@@ -1878,7 +1880,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, MultipleRecommendedLocales) {
   ash::LoginScreenTestApi::SetPublicSessionLocale(kPublicSessionLocale);
 
   // Change the list of recommended locales.
-  SetRecommendedLocales(kRecommendedLocales1, std::size(kRecommendedLocales1));
+  SetRecommendedLocales(kRecommendedLocales1);
 
   UploadAndInstallDeviceLocalAccountPolicy();
   broker->core()->client()->FetchPolicy(PolicyFetchReason::kTest);
@@ -1930,7 +1932,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, MultipleRecommendedLocales) {
 
   // Verify that the locale and keyboard layout have been applied.
   EXPECT_EQ(kPublicSessionLocale, g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(kPublicSessionLocale),
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(kPublicSessionLocale),
             icu::Locale::getDefault().getLanguage());
   EXPECT_EQ(public_session_input_method_id_,
             ash::input_method::InputMethodManager::Get()
@@ -1941,8 +1943,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, MultipleRecommendedLocales) {
 
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, InvalidRecommendedLocale) {
   // Specify an invalid recommended locale.
-  SetRecommendedLocales(kInvalidRecommendedLocale,
-                        std::size(kInvalidRecommendedLocale));
+  SetRecommendedLocales(kInvalidRecommendedLocale);
   UploadAndInstallDeviceLocalAccountPolicy();
   AddPublicSessionToDevicePolicy(kAccountId1);
 
@@ -1958,16 +1959,15 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, InvalidRecommendedLocale) {
   // Verify that since the recommended locale was invalid, the locale has not
   // changed and the first keyboard layout applicable to the locale was chosen.
   EXPECT_EQ(initial_locale_, g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(initial_locale_),
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(initial_locale_),
             icu::Locale::getDefault().getLanguage());
   VerifyKeyboardLayoutMatchesLocale();
 }
 
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LocaleWithIME) {
   // Specify a locale that has real IMEs in addition to a keyboard layout one.
-  const char* const kSingleLocaleWithIME[] = {"ja"};
-  RunWithRecommendedLocale(kSingleLocaleWithIME,
-                           std::size(kSingleLocaleWithIME));
+  constexpr auto kSingleLocaleWithIME = std::to_array<std::string_view>({"ja"});
+  RunWithRecommendedLocale(kSingleLocaleWithIME);
 
   EXPECT_GT(ash::input_method::InputMethodManager::Get()
                 ->GetActiveIMEState()
@@ -1977,13 +1977,47 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LocaleWithIME) {
 
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LocaleWithNoIME) {
   // Specify a locale that has only keyboard layout.
-  const char* const kSingleLocaleWithNoIME[] = {"de"};
-  RunWithRecommendedLocale(kSingleLocaleWithNoIME,
-                           std::size(kSingleLocaleWithNoIME));
+  constexpr auto kSingleLocaleWithNoIME =
+      std::to_array<std::string_view>({"de"});
+  RunWithRecommendedLocale(kSingleLocaleWithNoIME);
 
   EXPECT_EQ(1u, ash::input_method::InputMethodManager::Get()
                     ->GetActiveIMEState()
                     ->GetNumEnabledInputMethods());
+}
+
+IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, LocaleWithNoKeyboardLayout) {
+  // Specify a locale ("hi") that has only non-keyboard-layout IMEs and no XKB
+  // keyboard layout.
+  constexpr auto kSingleLocaleWithNoKeyboardLayout =
+      std::to_array<std::string_view>({"hi"});
+  auto* input_method_manager = ash::input_method::InputMethodManager::Get();
+  std::vector<std::string> layouts_from_locale;
+  input_method_manager->GetInputMethodUtil()->GetInputMethodIdsFromLanguageCode(
+      kSingleLocaleWithNoKeyboardLayout[0],
+      ash::input_method::kKeyboardLayoutsOnly, &layouts_from_locale);
+  ASSERT_TRUE(layouts_from_locale.empty());
+
+  SetRecommendedLocales(kSingleLocaleWithNoKeyboardLayout);
+  UploadAndInstallDeviceLocalAccountPolicy();
+  AddPublicSessionToDevicePolicy(kAccountId1);
+  EnableAutoLogin();
+
+  WaitForPolicy();
+
+  WaitForSessionStart();
+
+  EXPECT_EQ(kSingleLocaleWithNoKeyboardLayout[0],
+            g_browser_process->GetApplicationLocale());
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(
+                kSingleLocaleWithNoKeyboardLayout[0]),
+            icu::Locale::getDefault().getLanguage());
+  EXPECT_EQ(
+      input_method_manager->GetInputMethodUtil()->GetHardwareInputMethodIds()[0],
+      input_method_manager->GetActiveIMEState()->GetCurrentInputMethod().id());
+  EXPECT_GT(
+      input_method_manager->GetActiveIMEState()->GetNumEnabledInputMethods(),
+      1u);
 }
 
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest,
@@ -2006,7 +2040,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest,
 IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest,
                        AutoLoginWithRecommendedLocales) {
   // Specify recommended locales.
-  SetRecommendedLocales(kRecommendedLocales1, std::size(kRecommendedLocales1));
+  SetRecommendedLocales(kRecommendedLocales1);
   UploadAndInstallDeviceLocalAccountPolicy();
   AddPublicSessionToDevicePolicy(kAccountId1);
   EnableAutoLogin();
@@ -2018,8 +2052,9 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest,
   // Verify that the first recommended locale has been applied and the first
   // keyboard layout applicable to the locale was chosen.
   EXPECT_EQ(kRecommendedLocales1[0], g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(kRecommendedLocales1[0]),
-            icu::Locale::getDefault().getLanguage());
+  EXPECT_EQ(
+      base::i18n::GetLanguageSubtagUsingLanguageTag(kRecommendedLocales1[0]),
+      icu::Locale::getDefault().getLanguage());
   VerifyKeyboardLayoutMatchesLocale();
 }
 
@@ -2068,7 +2103,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest,
 
   // Verify that the locale and keyboard layout have been applied.
   EXPECT_EQ(kPublicSessionLocale, g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(kPublicSessionLocale),
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(kPublicSessionLocale),
             icu::Locale::getDefault().getLanguage());
   EXPECT_EQ(public_session_input_method_id_,
             ash::input_method::InputMethodManager::Get()
@@ -2088,7 +2123,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest,
 
   // Verify that the locale and keyboard layout are still in force.
   EXPECT_EQ(kPublicSessionLocale, g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(kPublicSessionLocale),
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(kPublicSessionLocale),
             icu::Locale::getDefault().getLanguage());
   EXPECT_EQ(public_session_input_method_id_,
             ash::input_method::InputMethodManager::Get()
@@ -2115,7 +2150,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, PublicSessionWithLocaleSwitch) {
 
   // Verify that the locale.
   EXPECT_EQ(kPublicSessionLocale, g_browser_process->GetApplicationLocale());
-  EXPECT_EQ(l10n_util::GetLanguage(kPublicSessionLocale),
+  EXPECT_EQ(base::i18n::GetLanguageSubtagUsingLanguageTag(kPublicSessionLocale),
             icu::Locale::getDefault().getLanguage());
 }
 
@@ -2161,7 +2196,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, SessionLengthLimit) {
                             ->SetClockForTesting(&clock);
 
   // Ensure the SessionLengthLimit is updated.
-  LocalStateValueWaiter(prefs::kSessionLengthLimit,
+  LocalStateValueWaiter(ash::prefs::kSessionLengthLimit,
                         base::Value(kThreeHoursInMs))
       .Wait();
 
@@ -2185,7 +2220,8 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountTest, SessionLengthLimit) {
     broker->core()->client()->FetchPolicy(PolicyFetchReason::kTest);
   }
   // Ensure the SessionLengthLimit is updated.
-  LocalStateValueWaiter(prefs::kSessionLengthLimit, base::Value(kTwoHoursInMs))
+  LocalStateValueWaiter(ash::prefs::kSessionLengthLimit,
+                        base::Value(kTwoHoursInMs))
       .Wait();
 
   // The session is terminated.
@@ -2899,7 +2935,7 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountUkmTest, PRE_ReportUkmOnShutdown) {
   EXPECT_TRUE(ukm_test_helper.IsRecordingEnabled());
 
   // A browser is opened by default in MGS.
-  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
 
   // Delete all UKM to check metrics reported during the shutdown.
   ukm_test_helper.PurgeData();
@@ -2917,6 +2953,44 @@ IN_PROC_BROWSER_TEST_F(DeviceLocalAccountUkmTest, ReportUkmOnShutdown) {
   EXPECT_EQ(ukm::SourceType::APP_ID, report->sources().Get(0).type());
 }
 
+IN_PROC_BROWSER_TEST_F(
+    DeviceLocalAccountTest,
+    ManagedGuestSession_AllowedInputMethods_PreservesActive) {
+  em::StringListPolicyProto* allowed_input_methods =
+      device_local_account_policy_.payload().mutable_allowedinputmethods();
+  allowed_input_methods->mutable_value()->add_entries("xkb:fr::fra");
+  allowed_input_methods->mutable_value()->add_entries("xkb:us::eng");
+
+  UploadAndInstallDeviceLocalAccountPolicy();
+  AddPublicSessionToDevicePolicy(kAccountId1);
+
+  WaitForPolicy();
+
+  ash::input_method::InputMethodManager::Get()
+      ->GetActiveIMEState()
+      ->EnableInputMethod(
+          ash::extension_ime_util::GetInputMethodIDByEngineID("xkb:fr::fra"));
+  ash::input_method::InputMethodManager::Get()
+      ->GetActiveIMEState()
+      ->ChangeInputMethod(
+          ash::extension_ime_util::GetInputMethodIDByEngineID("xkb:fr::fra"),
+          false /* show_message */);
+
+  ASSERT_NO_FATAL_FAILURE(StartLogin(
+      std::string(),
+      ash::extension_ime_util::GetInputMethodIDByEngineID("xkb:us::eng")));
+  WaitForSessionStart();
+
+  Profile* profile = GetProfileForTest();
+  ASSERT_TRUE(profile);
+  PrefService* prefs = profile->GetPrefs();
+
+  EXPECT_EQ(ash::extension_ime_util::GetInputMethodIDByEngineID("xkb:us::eng"),
+            prefs->GetString(ash::prefs::kLanguageCurrentInputMethod));
+  EXPECT_EQ(ash::extension_ime_util::GetInputMethodIDByEngineID("xkb:fr::fra"),
+            prefs->GetString(ash::prefs::kLanguagePreviousInputMethod));
+}
+
 class AmbientAuthenticationManagedGuestSessionTest
     : public DeviceLocalAccountTest,
       public testing::WithParamInterface<net::AmbientAuthAllowedProfileTypes> {
@@ -2932,7 +3006,7 @@ class AmbientAuthenticationManagedGuestSessionTest
     int policy_value = device_local_account_policy_.payload()
                            .ambientauthenticationinprivatemodesenabled()
                            .value();
-    EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
+    EXPECT_EQ(1U, GlobalBrowserCollection::GetInstance()->GetSize());
     Profile* const regular_profile =
         GetLastActiveBrowserWindowInterfaceWithAnyProfile()->GetProfile();
     Profile* const incognito_profile =

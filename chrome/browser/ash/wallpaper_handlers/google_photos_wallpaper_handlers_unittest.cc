@@ -13,15 +13,23 @@
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/values.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
+#include "chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h"
 #include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
 #include "chrome/browser/ash/wallpaper_handlers/wallpaper_fetcher_delegate.h"
+#include "chrome/browser/global_features.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
-#include "chrome/test/base/testing_profile_manager.h"
-#include "components/user_manager/scoped_user_manager.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/signin/fake_identity_manager_provider.h"
+#include "components/account_id/account_id.h"
+#include "components/account_id/account_id_literal.h"
+#include "components/session_manager/test/user_session_test_environment.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/test/browser_task_environment.h"
+#include "google_apis/gaia/gaia_id.h"
+#include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/icu/source/i18n/unicode/timezone.h"
 
@@ -30,6 +38,9 @@ namespace wallpaper_handlers {
 namespace {
 
 constexpr char kFakeTestEmail[] = "fakeemail@personalization";
+constexpr auto kFakeTestAccountId =
+    AccountId::Literal::FromUserEmailGaiaId(kFakeTestEmail,
+                                            GaiaId::Literal("fake-gaia-id"));
 
 constexpr char kGooglePhotosResumeTokenOnlyResponse[] =
     "{\"resumeToken\": \"token\"}";
@@ -137,10 +148,7 @@ using ash::personalization_app::mojom::GooglePhotosPhotoPtr;
 
 class GooglePhotosFetcherTestBase : public testing::Test {
  public:
-  GooglePhotosFetcherTestBase()
-      : scoped_user_manager_(std::make_unique<ash::FakeChromeUserManager>()),
-        profile_manager_(TestingBrowserProcess::GetGlobal()) {}
-
+  GooglePhotosFetcherTestBase() = default;
   GooglePhotosFetcherTestBase(const GooglePhotosFetcherTestBase&) = delete;
   GooglePhotosFetcherTestBase& operator=(const GooglePhotosFetcherTestBase&) =
       delete;
@@ -151,15 +159,47 @@ class GooglePhotosFetcherTestBase : public testing::Test {
  protected:
   // testing::Test:
   void SetUp() override {
-    ASSERT_TRUE(profile_manager_.SetUp());
-    profile_ = profile_manager_.CreateTestingProfile(kFakeTestEmail);
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
+        test_url_loader_factory_.GetSafeWeakWrapper());
+
+    user_session_test_environment_ = std::make_unique<
+        ash::test::UserSessionTestEnvironment>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        std::make_unique<ash::test::ChromeUserSessionTestEnvironmentDelegate>(
+            TestingBrowserProcess::GetGlobal()));
+    ASSERT_TRUE(
+        user_session_test_environment_->AddRegularUser(kFakeTestAccountId));
+    user_session_test_environment_->LogIn(kFakeTestAccountId);
+
+    profile_ = static_cast<TestingProfile*>(Profile::FromBrowserContext(
+        ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+            kFakeTestAccountId)));
+    ASSERT_TRUE(profile_);
+
+    // The fetchers look their IdentityManager up by AccountId through
+    // ash::IdentityManagerProvider, so register `profile_`'s under the
+    // account the fetchers will be created for.
+    identity_manager_provider_.SetIdentityManagerForAccount(
+        kFakeTestAccountId, IdentityManagerFactory::GetForProfile(profile_));
+  }
+
+  void TearDown() override {
+    identity_manager_provider_.SetIdentityManagerForAccount(kFakeTestAccountId,
+                                                            nullptr);
+    profile_ = nullptr;
+    user_session_test_environment_.reset();
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
   }
 
  private:
   content::BrowserTaskEnvironment task_environment_;
-  user_manager::ScopedUserManager scoped_user_manager_;
-  TestingProfileManager profile_manager_;
-  raw_ptr<TestingProfile> profile_;
+  network::TestURLLoaderFactory test_url_loader_factory_;
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
+  raw_ptr<TestingProfile> profile_ = nullptr;
+  // This holds a raw_ptr to an IdentityManager owned by a profile and must not
+  // outlive it.
+  ash::FakeIdentityManagerProvider identity_manager_provider_;
 };
 
 class GooglePhotosEnabledFetcherTest : public GooglePhotosFetcherTestBase {
@@ -168,17 +208,21 @@ class GooglePhotosEnabledFetcherTest : public GooglePhotosFetcherTestBase {
     return google_photos_enabled_fetcher_->ParseResponse(response);
   }
 
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosEnablementState& result) {
-    return google_photos_enabled_fetcher_->GetResultCount(result);
-  }
-
  protected:
   void SetUp() override {
     GooglePhotosFetcherTestBase::SetUp();
     google_photos_enabled_fetcher_ =
-        std::make_unique<WallpaperFetcherDelegateImpl>()
-            ->CreateGooglePhotosEnabledFetcher(profile());
+        std::make_unique<WallpaperFetcherDelegateImpl>(
+            TestingBrowserProcess::GetGlobal()
+                ->GetFeatures()
+                ->application_locale_storage(),
+            TestingBrowserProcess::GetGlobal()->shared_url_loader_factory())
+            ->CreateGooglePhotosEnabledFetcher(profile(), kFakeTestAccountId);
+  }
+
+  void TearDown() override {
+    google_photos_enabled_fetcher_.reset();
+    GooglePhotosFetcherTestBase::TearDown();
   }
 
  private:
@@ -189,29 +233,24 @@ TEST_F(GooglePhotosEnabledFetcherTest, ParseGooglePhotosEnabled) {
   // Parse an absent response (simulating a fetching error).
   auto result = GooglePhotosEnablementState::kError;
   EXPECT_EQ(ParseResponse(nullptr), result);
-  EXPECT_EQ(GetResultCount(result), std::nullopt);
 
   // Parse a response without an enabled state.
   base::DictValue response;
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result), std::nullopt);
 
   // Parse a response with an unknown enabled state.
   response.SetByDottedPath("status.userState", "UNKNOWN_STATUS_STATE");
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result), std::nullopt);
 
   // Parse a response indicating that the user cannot access Google Photos data.
   response.SetByDottedPath("status.userState", "USER_DASHER_DISABLED");
   result = GooglePhotosEnablementState::kDisabled;
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result), std::make_optional<size_t>(1u));
 
   // Parse a response indicating that the user can access Google Photos data.
   response.SetByDottedPath("status.userState", "USER_PERMITTED");
   result = GooglePhotosEnablementState::kEnabled;
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result), std::make_optional<size_t>(1u));
 }
 
 class GooglePhotosPhotosFetcherTest : public GooglePhotosFetcherTestBase {
@@ -220,17 +259,21 @@ class GooglePhotosPhotosFetcherTest : public GooglePhotosFetcherTestBase {
     return google_photos_photos_fetcher_->ParseResponse(response);
   }
 
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosPhotosCbkArgs& result) {
-    return google_photos_photos_fetcher_->GetResultCount(result);
-  }
-
  protected:
   void SetUp() override {
     GooglePhotosFetcherTestBase::SetUp();
     google_photos_photos_fetcher_ =
-        std::make_unique<WallpaperFetcherDelegateImpl>()
-            ->CreateGooglePhotosPhotosFetcher(profile());
+        std::make_unique<WallpaperFetcherDelegateImpl>(
+            TestingBrowserProcess::GetGlobal()
+                ->GetFeatures()
+                ->application_locale_storage(),
+            TestingBrowserProcess::GetGlobal()->shared_url_loader_factory())
+            ->CreateGooglePhotosPhotosFetcher(profile(), kFakeTestAccountId);
+  }
+
+  void TearDown() override {
+    google_photos_photos_fetcher_.reset();
+    GooglePhotosFetcherTestBase::TearDown();
   }
 
  private:
@@ -241,19 +284,16 @@ TEST_F(GooglePhotosPhotosFetcherTest, ParseGooglePhotosPhotosAbsentPhoto) {
   // Parse an absent response (simulating a fetching error).
   auto result = FetchGooglePhotosPhotosResponse::New();
   EXPECT_EQ(ParseResponse(nullptr), result);
-  EXPECT_EQ(GetResultCount(result), std::nullopt);
 
   // Parse a response with no resume token or photos.
   base::DictValue empty_response;
   EXPECT_EQ(ParseResponse(&empty_response), result);
-  EXPECT_EQ(GetResultCount(result), std::nullopt);
 
   // Parse a response with a resume token and no photos.
   auto response = JsonToDict(kGooglePhotosResumeTokenOnlyResponse);
   result = FetchGooglePhotosPhotosResponse::New(std::nullopt,
                                                 kGooglePhotosResumeToken);
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result), std::optional<size_t>());
 }
 
 TEST_F(GooglePhotosPhotosFetcherTest, ParsePhotosInvalidPhoto) {
@@ -267,7 +307,6 @@ TEST_F(GooglePhotosPhotosFetcherTest, ParsePhotosInvalidPhoto) {
     auto* photo = GetPhotoFromGooglePhotosPhotosResponse(&response);
     photo->RemoveByDottedPath(path);
     EXPECT_EQ(ParseResponse(&response), result);
-    EXPECT_EQ(GetResultCount(result), std::make_optional<size_t>(0u));
   }
 
   // Parse one-photo responses where one of the photo's fields has an invalid
@@ -287,7 +326,6 @@ TEST_F(GooglePhotosPhotosFetcherTest, ParsePhotosInvalidPhoto) {
     auto* photo = GetPhotoFromGooglePhotosPhotosResponse(&response);
     photo->SetByDottedPath(kv.first, kv.second);
     EXPECT_EQ(ParseResponse(&response), result);
-    EXPECT_EQ(GetResultCount(result), std::make_optional<size_t>(0u));
   }
 }
 
@@ -305,22 +343,16 @@ TEST_F(GooglePhotosPhotosFetcherTest, ParsePhotosValidPhoto) {
   auto result = FetchGooglePhotosPhotosResponse::New(
       mojo::Clone(valid_photos_vector), kGooglePhotosResumeToken);
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result),
-            std::make_optional<size_t>(valid_photos_vector.size()));
 
   // Parse a response with a valid photo and no resume token.
   response.Remove("resumeToken");
   result = FetchGooglePhotosPhotosResponse::New(
       mojo::Clone(valid_photos_vector), std::nullopt);
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result),
-            std::make_optional<size_t>(valid_photos_vector.size()));
 
   // Parse a response with a single valid photo not in a list.
   response = JsonToDict(kGooglePhotosPhotosSingleItemResponse);
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result),
-            std::make_optional<size_t>(valid_photos_vector.size()));
 
   // Parse a response with a valid photo and no dedup key.
   auto valid_photos_vector_without_dedup_key =
@@ -332,9 +364,6 @@ TEST_F(GooglePhotosPhotosFetcherTest, ParsePhotosValidPhoto) {
   result = FetchGooglePhotosPhotosResponse::New(
       mojo::Clone(valid_photos_vector_without_dedup_key), std::nullopt);
   EXPECT_EQ(result, ParseResponse(&response));
-  EXPECT_EQ(
-      GetResultCount(result),
-      std::make_optional<size_t>(valid_photos_vector_without_dedup_key.size()));
 
   // Parse a response with a valid photo and no location.
   auto valid_photos_vector_without_location =
@@ -348,9 +377,6 @@ TEST_F(GooglePhotosPhotosFetcherTest, ParsePhotosValidPhoto) {
   result = FetchGooglePhotosPhotosResponse::New(
       mojo::Clone(valid_photos_vector_without_location), std::nullopt);
   EXPECT_EQ(result, ParseResponse(&response));
-  EXPECT_EQ(
-      GetResultCount(result),
-      std::make_optional<size_t>(valid_photos_vector_without_location.size()));
 }
 
 class GooglePhotosAlbumsFetcherTest : public GooglePhotosFetcherTestBase {
@@ -359,17 +385,21 @@ class GooglePhotosAlbumsFetcherTest : public GooglePhotosFetcherTestBase {
     return google_photos_albums_fetcher_->ParseResponse(response);
   }
 
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosAlbumsCbkArgs& result) {
-    return google_photos_albums_fetcher_->GetResultCount(result);
-  }
-
  protected:
   void SetUp() override {
     GooglePhotosFetcherTestBase::SetUp();
     google_photos_albums_fetcher_ =
-        std::make_unique<WallpaperFetcherDelegateImpl>()
-            ->CreateGooglePhotosAlbumsFetcher(profile());
+        std::make_unique<WallpaperFetcherDelegateImpl>(
+            TestingBrowserProcess::GetGlobal()
+                ->GetFeatures()
+                ->application_locale_storage(),
+            TestingBrowserProcess::GetGlobal()->shared_url_loader_factory())
+            ->CreateGooglePhotosAlbumsFetcher(profile(), kFakeTestAccountId);
+  }
+
+  void TearDown() override {
+    google_photos_albums_fetcher_.reset();
+    GooglePhotosFetcherTestBase::TearDown();
   }
 
  private:
@@ -380,7 +410,6 @@ TEST_F(GooglePhotosAlbumsFetcherTest, ParseAlbumsAbsentAlbum) {
   // Parse an absent response (simulating a fetching error).
   auto result = FetchGooglePhotosAlbumsResponse::New();
   EXPECT_EQ(ParseResponse(nullptr), result);
-  EXPECT_EQ(GetResultCount(result), std::nullopt);
 
   // Parse a response with no resume token or albums.
   base::DictValue empty_response;
@@ -391,7 +420,6 @@ TEST_F(GooglePhotosAlbumsFetcherTest, ParseAlbumsAbsentAlbum) {
   result = FetchGooglePhotosAlbumsResponse::New(std::nullopt,
                                                 kGooglePhotosResumeToken);
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result), std::nullopt);
 }
 
 TEST_F(GooglePhotosAlbumsFetcherTest, ParseAlbumsInvalidAlbum) {
@@ -405,7 +433,6 @@ TEST_F(GooglePhotosAlbumsFetcherTest, ParseAlbumsInvalidAlbum) {
     auto* album = GetAlbumFromGooglePhotosAlbumsResponse(&response);
     album->RemoveByDottedPath(path);
     EXPECT_EQ(ParseResponse(&response), result);
-    EXPECT_EQ(GetResultCount(result), std::make_optional<size_t>(0u));
   }
 
   // Parse one-album responses where one of the album's fields has an invalid
@@ -420,7 +447,6 @@ TEST_F(GooglePhotosAlbumsFetcherTest, ParseAlbumsInvalidAlbum) {
     auto* album = GetAlbumFromGooglePhotosAlbumsResponse(&response);
     album->SetByDottedPath(kv.first, kv.second);
     EXPECT_EQ(ParseResponse(&response), result);
-    EXPECT_EQ(GetResultCount(result), std::make_optional<size_t>(0u));
   }
 }
 
@@ -437,16 +463,12 @@ TEST_F(GooglePhotosAlbumsFetcherTest, ParseAlbumsValidAlbum) {
   auto result = FetchGooglePhotosAlbumsResponse::New(
       mojo::Clone(valid_albums_vector), kGooglePhotosResumeToken);
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result),
-            std::make_optional<size_t>(valid_albums_vector.size()));
 
   // Parse a response with a valid album and no resume token.
   response.Remove("resumeToken");
   result = FetchGooglePhotosAlbumsResponse::New(
       mojo::Clone(valid_albums_vector), std::nullopt);
   EXPECT_EQ(ParseResponse(&response), result);
-  EXPECT_EQ(GetResultCount(result),
-            std::make_optional<size_t>(valid_albums_vector.size()));
 }
 
 }  // namespace wallpaper_handlers

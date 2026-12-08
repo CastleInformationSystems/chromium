@@ -73,7 +73,6 @@ if (enable_vr) {
       "//base",
       "//mojo/public/cpp/bindings",
     ]
-    configs += [ "//build/config/compiler:wexit_time_destructors" ]
   }
 
   # Contains useful helper classes that are used by either multiple XR Devices,
@@ -105,8 +104,6 @@ if (enable_vr) {
       "//device/vr/public/mojom:isolated_xr_service",
       "//ui/gfx",
     ]
-
-    configs += [ "//build/config/compiler:wexit_time_destructors" ]
   }
 
   if (enable_openxr) {
@@ -116,8 +113,6 @@ if (enable_vr) {
         "//device/gamepad/public/cpp:shared_with_blink",
         "//third_party/openxr:openxr_headers",
       ]
-
-      configs += [ "//build/config/compiler:wexit_time_destructors" ]
     }
   }
 
@@ -147,8 +142,6 @@ if (enable_vr) {
       "//ui/gfx",
       "//ui/gfx/mojom",
     ]
-
-    configs += [ "//build/config/compiler:wexit_time_destructors" ]
 
     if (enable_openxr) {
       sources += [
@@ -214,6 +207,7 @@ if (enable_vr) {
         "openxr/openxr_layers.h",
         "openxr/openxr_light_estimator.cc",
         "openxr/openxr_light_estimator.h",
+        "openxr/openxr_mesh_manager.h",
         "openxr/openxr_path_helper.cc",
         "openxr/openxr_path_helper.h",
         "openxr/openxr_plane_manager.cc",
@@ -255,10 +249,7 @@ if (enable_vr) {
         "openxr/scoped_openxr_object.h",
       ]
 
-      deps += [
-        ":vr_test_hook",
-        "//third_party/blink/public:blink_headers",
-      ]
+      deps += [ "//third_party/blink/public:blink_headers" ]
 
       if (is_win) {
         libs = [
@@ -295,6 +286,8 @@ if (enable_vr) {
           "openxr/android/openxr_hit_test_manager_android.h",
           "openxr/android/openxr_light_estimator_android.cc",
           "openxr/android/openxr_light_estimator_android.h",
+          "openxr/android/openxr_mesh_manager_android.cc",
+          "openxr/android/openxr_mesh_manager_android.h",
           "openxr/android/openxr_plane_manager_android.cc",
           "openxr/android/openxr_plane_manager_android.h",
           "openxr/android/openxr_platform_helper_android_statics.cc",
@@ -310,6 +303,22 @@ if (enable_vr) {
         ]
       }
 
+      if (is_linux) {
+        sources += [
+          "openxr/linux/openxr_graphics_binding_vulkan.cc",
+          "openxr/linux/openxr_graphics_binding_vulkan.h",
+          "openxr/linux/openxr_platform_helper_linux.cc",
+          "openxr/linux/openxr_platform_helper_linux.h",
+          "openxr/linux/openxr_vulkan_context.cc",
+          "openxr/linux/openxr_vulkan_context.h",
+        ]
+        deps += [
+          "//gpu/vulkan",
+          "//gpu/vulkan/init",
+          "//third_party/vulkan-headers/src:vulkan_headers",
+        ]
+      }
+
       deps += [
         ":openxr_data",
         "//components/version_info",
@@ -322,10 +331,18 @@ if (enable_vr) {
     }
   }
 
-  source_set("vr_test_hook") {
-    sources = [ "test/test_hook.h" ]
+  component("vr_test_utils") {
+    testonly = true
+
+    defines = [ "IS_VR_TEST_UTILS_IMPL" ]
+
+    sources = [
+      "test/webxr_test_gamepad_utils.cc",
+      "test/webxr_test_gamepad_utils.h",
+    ]
 
     deps = [
+      "//base",
       "//device/vr/public/mojom:vr_service",
       "//device/vr/public/mojom/test:test_mojom",
       "//ui/gfx",
@@ -381,8 +398,8 @@ if (enable_vr) {
   }
 } else {
   source_set("vr") {
-    # We need to include an empty .cc file so that mac and windows don't fall over when trying to
-    # compile this when webvr is disabled.
+    # We need to include an empty .cc file so that mac and windows don't fall
+    # over when trying to compile this when webvr is disabled.
     sources = [ "empty.cc" ]
   }
 }
@@ -401,12 +418,96 @@ if (enable_openxr) {
       sources += [ "openxr/test/openxr_win.json" ]
     } else if (is_android) {
       sources += [ "openxr/test/openxr_android.json" ]
+    } else if (is_linux) {
+      sources += [ "openxr/test/openxr_linux.json" ]
     }
 
     outputs = [ "$root_out_dir/mock_vr_clients/bin/openxr/openxr.json" ]
   }
 
-  if (is_win || is_android) {
+  if (is_linux) {
+    # Dedicated target for the Linux OpenXR binding/platform-helper unittests.
+    # They link the OpenXR loader (//third_party/openxr, visible only to
+    # //device/vr/*) and run against the mock runtime, so they live here rather
+    # than directly in //device:device_unittests, which depends on this target.
+    source_set("openxr_linux_unittests") {
+      testonly = true
+      visibility = [ "//device:device_unittests" ]
+
+      sources = [
+        "openxr/linux/openxr_graphics_binding_vulkan_unittest.cc",
+        "openxr/linux/openxr_platform_helper_linux_unittest.cc",
+        "openxr/openxr_api_wrapper_unittest.cc",
+        "openxr/openxr_hand_tracker_unittest.cc",
+      ]
+
+      deps = [
+        ":openxr_test_helper",
+        ":vr",
+        "//base",
+        "//base/test:test_support",
+        "//device/vr/public/mojom:isolated_xr_service",
+        "//gpu/command_buffer/common",
+        "//testing/gtest",
+        "//third_party/openxr",
+        "//third_party/vulkan-headers/src:vulkan_headers",
+        "//ui/gfx",
+        "//ui/gfx/geometry",
+      ]
+
+      # The binding creates a real VkDevice, so the tests need a Vulkan driver.
+      # Ship SwiftShader alongside them and point the loader at it (see
+      # UseSwiftShaderVulkan) so they don't depend on the host's driver.
+      data_deps = [
+        ":openxr_mock",
+        "//third_party/swiftshader/src/Vulkan:icd_file",
+        "//third_party/swiftshader/src/Vulkan:swiftshader_libvulkan",
+      ]
+    }
+  }
+
+  if (is_win || is_android || is_linux) {
+    source_set("openxr_test_helper") {
+      testonly = true
+
+      defines = [ "XR_EXTENSION_PROTOTYPES" ]
+
+      include_dirs = [ "//third_party/openxr/src/include" ]
+
+      sources = [
+        "openxr/test/fake_openxr_impl_api.cc",
+        "openxr/test/fake_openxr_impl_api.h",
+        "openxr/test/openxr_mock_helper.cc",
+        "openxr/test/openxr_mock_helper.h",
+        "openxr/test/openxr_test_helper.cc",
+        "openxr/test/openxr_test_helper.h",
+      ]
+
+      deps = [
+        ":openxr_data",
+        ":vr",
+        ":vr_base",
+        ":vr_test_utils",
+        "//base",
+        "//components/version_info",
+        "//device/gamepad/public/cpp:shared_with_blink",
+        "//device/vr/public/mojom:vr_service",
+        "//device/vr/public/mojom/test:test_mojom",
+        "//third_party/openxr:openxr_headers",
+        "//ui/gl",
+      ]
+
+      if (is_win) {
+        libs = [
+          "d3d11.lib",
+          "dxgi.lib",
+        ]
+      } else if (is_linux) {
+        # The mock's Linux session path speaks XrGraphicsBindingVulkan2KHR.
+        deps += [ "//third_party/vulkan-headers/src:vulkan_headers" ]
+      }
+    }
+
     shared_library("openxr_mock") {
       testonly = true
 
@@ -415,58 +516,39 @@ if (enable_openxr) {
       # in the output_name path, then symbolization on the bots is broken.
       if (is_win) {
         output_name = "mock_vr_clients/bin/openxr/openxrruntime"
+      } else if (is_linux) {
+        # Co-locate the mock runtime with its manifest (copied to the same
+        # mock_vr_clients/bin/openxr/ directory by :json_mock) so the manifest
+        # can reference it by name, the same as Windows above. The `lib` prefix
+        # is prepended to output_name, so the directory has to go through
+        # output_dir rather than being embedded in output_name. The Android
+        # symbolization caveat noted above does not apply to Linux.
+        output_name = "libmockopenxrruntime"
+        output_dir = "$root_out_dir/mock_vr_clients/bin/openxr"
       } else if (is_android) {
         output_name = "libmockopenxrruntime"
       }
 
-      defines = [ "XR_EXTENSION_PROTOTYPES" ]
+      defines = [
+        "XR_EXTENSION_PROTOTYPES",
+        "DEVICE_VR_IMPLEMENTATION",
+      ]
 
       include_dirs = [ "//third_party/openxr/src/include" ]
 
-      sources = [
-        "openxr/openxr_interaction_profile_paths.h",
-        "openxr/openxr_platform.h",
-        "openxr/openxr_util.cc",
-        "openxr/openxr_util.h",
-        "openxr/openxr_view_configuration.cc",
-        "openxr/openxr_view_configuration.h",
-        "openxr/test/fake_openxr_impl_api.cc",
-        "openxr/test/openxr_negotiate.h",
-        "openxr/test/openxr_test_helper.cc",
-        "openxr/test/openxr_test_helper.h",
-      ]
+      sources = [ "openxr/test/openxr_trampoline.cc" ]
 
-      deps = [
-        ":vr_test_hook",
-        "//base",
-        "//components/version_info",
-        "//device/gamepad/public/cpp:shared_with_blink",
-        "//device/vr/public/mojom:vr_service",
-        "//device/vr/public/mojom/test:test_mojom",
-        "//third_party/openxr:openxr_headers",
-      ]
+      deps = [ "//third_party/openxr:openxr_headers" ]
 
       if (is_win) {
         sources += [ "openxr/test/openxr.def" ]
-        libs = [
-          "d3d11.lib",
-          "dxgi.lib",
-        ]
-      } else if (is_android) {
+      } else if (is_android || is_linux) {
         configs -= [ "//build/config/gcc:symbol_visibility_hidden" ]
         configs += [ "//build/config/gcc:symbol_visibility_default" ]
         ldflags = [ "-Wl,--version-script=" +
                     rebase_path("//device/vr/openxr/test/openxr.lst",
                                 root_build_dir) ]
         inputs = [ "//device/vr/openxr/test/openxr.lst" ]
-        sources += [
-          "openxr/test/xr_test_gl.cc",
-          "openxr/test/xr_test_gl.h",
-        ]
-        libs = [
-          "EGL",
-          "GLESv2",
-        ]
       }
 
       public_deps = [ ":openxr_data" ]
@@ -480,8 +562,6 @@ if (enable_openxr) {
 
     if (is_android) {
       android_apk("openxr_test_support_apk") {
-        # Used as an additional_apk in test scripts.
-        never_incremental = true
         testonly = true
 
         shared_libraries = [ ":openxr_mock" ]

@@ -7,7 +7,7 @@
 #include "base/feature_list.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/optimization_guide/core/feature_registry/enterprise_policy_registry.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -18,22 +18,16 @@ class MqlsFeatureRegistryTest : public testing::Test {
   MqlsFeatureRegistryTest() = default;
   ~MqlsFeatureRegistryTest() override = default;
 
-  void TearDown() override {
-    MqlsFeatureRegistry::GetInstance().ClearForTesting();
-  }
+  void TearDown() override { registry_.ClearForTesting(); }
+
+ protected:
+  MqlsFeatureRegistry registry_;
 };
 
 BASE_FEATURE(kLoggingEnabledFeature,
-             "LoggingEnabledFeature",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// TODO(crbug.com/442828465): Re-enable this test.
-#if BUILDFLAG(IS_IOS)
-#define MAYBE_RegisterFeature DISABLED_RegisterFeature
-#else
-#define MAYBE_RegisterFeature RegisterFeature
-#endif
-TEST_F(MqlsFeatureRegistryTest, MAYBE_RegisterFeature) {
+TEST_F(MqlsFeatureRegistryTest, RegisterFeature) {
   EnterprisePolicyPref enterprise_policy("policy_name");
   UserFeedbackCallback logging_callback =
       base::BindRepeating([](proto::LogAiDataRequest& request_proto) {
@@ -42,11 +36,10 @@ TEST_F(MqlsFeatureRegistryTest, MAYBE_RegisterFeature) {
   auto metadata = std::make_unique<MqlsFeatureMetadata>(
       "Test", proto::LogAiDataRequest::FeatureCase::kCompose, enterprise_policy,
       &kLoggingEnabledFeature, logging_callback);
-  MqlsFeatureRegistry::GetInstance().Register(std::move(metadata));
+  registry_.Register(std::move(metadata));
 
   const MqlsFeatureMetadata* metadata_from_registry =
-      MqlsFeatureRegistry::GetInstance().GetFeature(
-          proto::LogAiDataRequest::FeatureCase::kCompose);
+      registry_.GetFeature(proto::LogAiDataRequest::FeatureCase::kCompose);
   EXPECT_TRUE(metadata_from_registry);
   EXPECT_EQ("Test", metadata_from_registry->name());
   EXPECT_EQ("policy_name", metadata_from_registry->enterprise_policy()->name());
@@ -54,8 +47,8 @@ TEST_F(MqlsFeatureRegistryTest, MAYBE_RegisterFeature) {
             metadata_from_registry->get_user_feedback_callback());
   EXPECT_EQ(&kLoggingEnabledFeature,
             metadata_from_registry->field_trial_feature());
-  EXPECT_FALSE(MqlsFeatureRegistry::GetInstance().GetFeature(
-      proto::LogAiDataRequest::FeatureCase::kTabOrganization));
+  EXPECT_FALSE(registry_.GetFeature(
+      proto::LogAiDataRequest::FeatureCase::kWallpaperSearch));
 }
 
 TEST(MqlsFeatureMetadataTest, LoggingEnabledViaFieldTrial) {

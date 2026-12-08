@@ -4,6 +4,7 @@
 
 package org.chromium.chrome.browser.actor.ui;
 
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.app.Activity;
@@ -16,26 +17,40 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.Batch;
+import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
+import org.chromium.chrome.browser.actor.ActorKeyedService;
+import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
 import org.chromium.chrome.browser.actor.R;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsVisibilityManager;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
+import org.chromium.chrome.browser.layouts.LayoutManager;
+import org.chromium.chrome.browser.layouts.LayoutType;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.side_ui.SideUiCoordinator.SideUiSpecs;
+import org.chromium.chrome.browser.ui.side_ui.SideUiCoordinator.UiUpdateRequest;
+import org.chromium.chrome.browser.ui.side_ui.SideUiObserver;
+import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
+import org.chromium.components.browser_ui.widget.gesture.BackPressHandlerRegistry;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 
 /** Render tests for {@link ActorOverlayView}. */
@@ -52,17 +67,26 @@ public class ActorOverlayViewRenderTest {
     public ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
                     .setBugComponent(ChromeRenderTestRule.Component.UI_BROWSER_GLIC)
-                    .setRevision(1)
+                    .setRevision(8)
+                    .setDescription("Align take over button to line of death using top margin")
                     .build();
 
     @Mock private TabModelSelector mTabModelSelector;
     @Mock private SnackbarManager mSnackbarManager;
+    @Mock private BackPressHandlerRegistry mBackPressHandlerRegistry;
+    @Mock private LayoutManager mLayoutManager;
+    @Mock private Profile mProfile;
+    @Mock private ActorKeyedService mActorKeyedService;
+    @Mock private SideUiStateProvider mSideUiStateProvider;
     private TestBrowserControlsVisibilityManager mBrowserControlsVisibilityManager;
 
     private TabObscuringHandler mTabObscuringHandler;
     private Activity mActivity;
     private ActorOverlayCoordinator mCoordinator;
     private SettableNullableObservableSupplier<Tab> mCurrentTabSupplier;
+    private SettableMonotonicObservableSupplier<LayoutManager> mLayoutManagerSupplier;
+    private SettableNonNullObservableSupplier<Boolean> mOmniboxFocusStateSupplier;
+    private SettableMonotonicObservableSupplier<Profile> mProfileSupplier;
     private FrameLayout mParentView;
 
     @Before
@@ -80,6 +104,16 @@ public class ActorOverlayViewRenderTest {
                     mCurrentTabSupplier = ObservableSuppliers.createNullable();
                     when(mTabModelSelector.getCurrentTabSupplier()).thenReturn(mCurrentTabSupplier);
 
+                    mLayoutManagerSupplier = ObservableSuppliers.createMonotonic();
+                    mLayoutManagerSupplier.set(mLayoutManager);
+                    when(mLayoutManager.getActiveLayoutType()).thenReturn(LayoutType.BROWSING);
+
+                    mOmniboxFocusStateSupplier = ObservableSuppliers.createNonNull(false);
+
+                    mProfileSupplier = ObservableSuppliers.createMonotonic();
+                    mProfileSupplier.set(mProfile);
+                    ActorKeyedServiceFactory.setForTesting(mActorKeyedService);
+
                     mParentView = new FrameLayout(mActivity);
                     mActivity.setContentView(mParentView);
 
@@ -93,7 +127,12 @@ public class ActorOverlayViewRenderTest {
                                     mTabModelSelector,
                                     mBrowserControlsVisibilityManager,
                                     mTabObscuringHandler,
-                                    mSnackbarManager);
+                                    mSnackbarManager,
+                                    mBackPressHandlerRegistry,
+                                    mLayoutManagerSupplier,
+                                    mProfileSupplier,
+                                    mOmniboxFocusStateSupplier,
+                                    mSideUiStateProvider);
                 });
     }
 
@@ -101,11 +140,77 @@ public class ActorOverlayViewRenderTest {
     @MediumTest
     @Feature({"RenderTest"})
     public void testActorOverlay() throws Exception {
+        ThreadUtils.runOnUiThreadBlocking(() -> mCoordinator.getMediator().setOverlayVisible(true));
+
+        CriteriaHelper.pollUiThread(
+                () -> mParentView.getChildAt(0) != null && mParentView.getChildAt(0).getWidth() > 0,
+                "View did not get layout dimensions");
+
+        mRenderTestRule.render(mParentView, "actor_overlay_default");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    public void testActorOverlay_accountsForSideUi() throws Exception {
+        ArgumentCaptor<SideUiObserver> sideUiObserverCaptor =
+                ArgumentCaptor.forClass(SideUiObserver.class);
+        verify(mSideUiStateProvider).addObserver(sideUiObserverCaptor.capture());
+
+        SideUiSpecs sideUiSpecs =
+                new SideUiSpecs(/* leftContainerWidth= */ 50, /* rightContainerWidth= */ 250);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    sideUiObserverCaptor
+                            .getValue()
+                            .onSideUiSpecsChangeStarted(
+                                    sideUiSpecs,
+                                    UiUpdateRequest.getRequestForTesting(
+                                            /* suppressAnimations= */ true));
+                    mCoordinator.getMediator().setOverlayVisible(true);
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> mParentView.getChildAt(0) != null && mParentView.getChildAt(0).getWidth() > 0,
+                "View did not get layout dimensions");
+
+        mRenderTestRule.render(mParentView, "actor_overlay_side_ui");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    public void testActorOverlayHovered() throws Exception {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mCoordinator.getMediator().setOverlayVisible(true);
+                    mParentView.findViewById(R.id.actor_overlay_scrim).setHovered(true);
                 });
-        mRenderTestRule.render(mParentView, "actor_overlay_default");
+
+        CriteriaHelper.pollUiThread(
+                () -> mParentView.getChildAt(0) != null && mParentView.getChildAt(0).getWidth() > 0,
+                "View did not get layout dimensions");
+
+        mRenderTestRule.render(mParentView, "actor_overlay_hovered");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    public void testActorOverlayWithTakeOverButton() throws Exception {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mCoordinator.getMediator().setOverlayVisible(true);
+                    mCoordinator
+                            .getModelForTesting()
+                            .set(ActorOverlayProperties.TAKE_OVER_TASK_BUTTON_VISIBLE, true);
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> mParentView.getChildAt(0) != null && mParentView.getChildAt(0).getWidth() > 0,
+                "View did not get layout dimensions");
+
+        mRenderTestRule.render(mParentView, "actor_overlay_with_take_over_button");
     }
 
     // Test implementation that used to bypass mockito limitations on mocking extended interfaces.
@@ -166,6 +271,11 @@ public class ActorOverlayViewRenderTest {
         }
 
         @Override
+        public boolean hasBottomControlsHeightAnimation() {
+            return false;
+        }
+
+        @Override
         public int getBottomControlOffset() {
             return 0;
         }
@@ -207,6 +317,9 @@ public class ActorOverlayViewRenderTest {
 
         @Override
         public void showAndroidControls(boolean animate) {}
+
+        @Override
+        public void hideAndroidControls(boolean animate) {}
 
         @Override
         public void restoreControlsPositions() {}

@@ -26,7 +26,7 @@
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
 #include "chrome/browser/metrics/chrome_metrics_service_client.h"
 #include "chrome/browser/metrics/chrome_metrics_services_manager_client.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/url_constants.h"
@@ -49,7 +49,7 @@
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_POSIX)
@@ -127,7 +127,7 @@ class MetricsServiceBrowserTest : public InProcessBrowserTest {
 
     // Kill the process for one of the tabs by navigating to |crashy_url|.
     content::RenderProcessHostWatcher observer(
-        browser()->tab_strip_model()->GetActiveWebContents(),
+        browser()->GetTabStripModel()->GetActiveWebContents(),
         content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
     // Opens one tab.
     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(crashy_url)));
@@ -156,12 +156,12 @@ class MetricsServiceBrowserTest : public InProcessBrowserTest {
     base::FilePath page1_path = test_directory.AppendASCII("title2.html");
     ui_test_utils::NavigateToURLWithDisposition(
         browser(), net::FilePathToFileURL(page1_path),
-        WindowOpenDisposition::NEW_FOREGROUND_TAB, kBrowserTestFlags);
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab, kBrowserTestFlags);
 
     base::FilePath page2_path = test_directory.AppendASCII("iframe.html");
     ui_test_utils::NavigateToURLWithDisposition(
         browser(), net::FilePathToFileURL(page2_path),
-        WindowOpenDisposition::NEW_FOREGROUND_TAB, kBrowserTestFlags);
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab, kBrowserTestFlags);
   }
 
  private:
@@ -217,7 +217,7 @@ IN_PROC_BROWSER_TEST_F(MetricsServiceBrowserTest, MAYBE_CrashRenderers) {
 
 // Test is disabled on Windows AMR64 because
 // TerminateWithHeapCorruption() isn't expected to work there.
-// See: https://crbug.com/1054423
+// See: https://crbug.com/40119520
 #if BUILDFLAG(IS_WIN)
 // TODO(crbug.com/380550755): Unfortuntely, it's flaky on non-arm64.
 // Previously, this was turned off only if defined(ARCH_CPU_ARM64).
@@ -261,11 +261,13 @@ IN_PROC_BROWSER_TEST_F(MetricsServiceBrowserTest, MAYBE_CheckCrashRenderers) {
 #elif BUILDFLAG(IS_MAC)
   VerifyRendererExitCodeIsSignal(histogram_tester, SIGTRAP);
 #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-#if defined(OFFICIAL_BUILD)
+#if defined(ARCH_CPU_ARM64)
+  VerifyRendererExitCodeIsSignal(histogram_tester, SIGTRAP);
+#elif defined(OFFICIAL_BUILD)
   VerifyRendererExitCodeIsSignal(histogram_tester, SIGILL);
 #else
   VerifyRendererExitCodeIsSignal(histogram_tester, SIGSEGV);
-#endif  // defined(OFFICIAL_BUILD)
+#endif  // defined(ARCH_CPU_ARM64)
 #endif
 }
 

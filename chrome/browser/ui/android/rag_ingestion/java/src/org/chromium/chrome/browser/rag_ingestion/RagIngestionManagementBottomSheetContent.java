@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetType;
 
 /**
  * The visual UI definition for the RAG Ingestion Active/Management prompt on Android.
@@ -118,6 +119,14 @@ public class RagIngestionManagementBottomSheetContent implements BottomSheetCont
 
     @Override
     public int getPriority() { return BottomSheetContent.ContentPriority.HIGH; }
+
+    // 159 made getSheetType() mandatory. M147's sheet used the default scrim (modal) with HIGH
+    // priority, and opens from a user action.
+    // TODO(jatter-m159): confirm the sheet still shows over other sheets on an Android host.
+    @Override
+    public BottomSheetType getSheetType() {
+        return new BottomSheetType.Builder().setUserInitiated(true).setModal(true).build();
+    }
 
     @Override
     public boolean swipeToDismissEnabled() { return true; }

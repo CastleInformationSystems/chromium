@@ -4,188 +4,117 @@
 
 #include "third_party/blink/renderer/core/paint/timing/largest_contentful_paint_calculator.h"
 
+#include <optional>
+
 #include "base/test/scoped_feature_list.h"
-#include "base/test/simple_test_tick_clock.h"
-#include "base/test/trace_event_analyzer.h"
-#include "base/test/trace_test_utils.h"
+#include "base/test/tracing/trace_event_analyzer.h"
+#include "base/test/tracing/trace_test_utils.h"
+#include "base/time/time.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
-#include "third_party/blink/renderer/core/paint/timing/image_paint_timing_detector.h"
+#include "third_party/blink/renderer/core/loader/resource/image_resource_info.h"
+#include "third_party/blink/renderer/core/paint/paint_flags.h"
+#include "third_party/blink/renderer/core/paint/timing/largest_contentful_paint_manager.h"
+#include "third_party/blink/renderer/core/paint/timing/mock_paint_timing_callback_manager.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing_detector.h"
-#include "third_party/blink/renderer/core/paint/timing/paint_timing_test_helper.h"
-#include "third_party/blink/renderer/core/paint/timing/text_paint_timing_detector.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing_test_base.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
+#include "third_party/blink/renderer/core/timing/dom_window_performance.h"
+#include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+#include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
+#include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkSurface.h"
 
 namespace blink {
 
 namespace {
+
 constexpr const char kTraceCategories[] = "loading,rail,devtools.timeline";
-
 constexpr const char kLCPCandidate[] = "largestContentfulPaint::Candidate";
-}  // namespace
 
-class LargestContentfulPaintCalculatorTest : public RenderingTest {
+class CrossOriginNullImageResourceInfo final
+    : public GarbageCollected<CrossOriginNullImageResourceInfo>,
+      public ImageResourceInfo {
  public:
-  enum class ImageStatus { kLoaded, kPending };
+  CrossOriginNullImageResourceInfo() = default;
 
-  void SetUp() override {
-    // Advance the clock so we do not assign null TimeTicks.
-    simulated_clock_.Advance(base::Milliseconds(100));
-    EnableCompositing();
-    RenderingTest::SetUp();
-
-    mock_text_callback_manager_ =
-        MakeGarbageCollected<MockPaintTimingCallbackManager>();
-    GetTextPaintTimingDetector()->ResetCallbackManager(
-        mock_text_callback_manager_);
-    mock_image_callback_manager_ =
-        MakeGarbageCollected<MockPaintTimingCallbackManager>();
-    GetImagePaintTimingDetector()->ResetCallbackManager(
-        mock_image_callback_manager_);
-    trace_analyzer::Start(kTraceCategories);
-  }
-
-  void TearDown() override { RenderingTest::TearDown(); }
-
-  ImagePaintTimingDetector* GetImagePaintTimingDetector() {
-    return &GetFrame()
-                .View()
-                ->GetPaintTimingDetector()
-                .GetImagePaintTimingDetector();
-  }
-  TextPaintTimingDetector* GetTextPaintTimingDetector() {
-    return &GetFrame()
-                .View()
-                ->GetPaintTimingDetector()
-                .GetTextPaintTimingDetector();
-  }
-
-  void SetImage(const char* id,
-                int width,
-                int height,
-                int bytes,
-                ImageStatus status = ImageStatus::kLoaded) {
-    To<HTMLImageElement>(GetElementById(id))
-        ->SetImageForTest(CreateImageForTest(width, height, bytes, status));
-  }
-
-  static ImageResourceContent* CreateImageForTest(int width,
-                                                  int height,
-                                                  int bytes,
-                                                  ImageStatus status) {
-    sk_sp<SkColorSpace> src_rgb_color_space = SkColorSpace::MakeSRGB();
-    SkImageInfo raster_image_info =
-        SkImageInfo::MakeN32Premul(width, height, src_rgb_color_space);
-    sk_sp<SkSurface> surface(SkSurfaces::Raster(raster_image_info));
-    sk_sp<SkImage> image = surface->makeImageSnapshot();
-    scoped_refptr<UnacceleratedStaticBitmapImage> original_image_data =
-        UnacceleratedStaticBitmapImage::Create(image);
-    // If a byte size is specified, then also assign a suitably-sized
-    // vector of 0s to the image. This is used for bits-per-pixel
-    // calculations.
-    if (bytes > 0) {
-      scoped_refptr<SharedBuffer> shared_buffer =
-          SharedBuffer::Create(Vector<char>(bytes));
-      const bool all_data_received = status == ImageStatus::kLoaded;
-      original_image_data->SetData(shared_buffer, all_data_received);
-    }
-    return status == ImageStatus::kLoaded
-               ? ImageResourceContent::CreateLoaded(original_image_data.get())
-               : ImageResourceContent::CreatePendingForTest(
-                     original_image_data.get());
-  }
-
-  uint64_t LargestReportedSize() {
-    return GetLargestContentfulPaintCalculator()->largest_reported_size_;
-  }
-
-  uint64_t LargestImagePaintSize() {
-    return GetLargestContentfulPaintCalculator()
-        ->LatestLcpDetails()
-        .largest_image_paint_size;
-  }
-
-  base::TimeTicks LargestImagePaintTime() {
-    return GetLargestContentfulPaintCalculator()
-        ->LatestLcpDetails()
-        .largest_image_paint_time;
-  }
-
-  double LargestContentfulPaintCandidateImageBPP() {
-    return GetLargestContentfulPaintCalculator()->largest_image_bpp_;
-  }
-
-  uint64_t CountCandidates() {
-    return GetLargestContentfulPaintCalculator()->web_exposed_candidate_count_;
-  }
-
-  void InvokePresentationPromise(
-      MockPaintTimingCallbackManager* callback_manager) {
-    base::TimeTicks presentation_time = simulated_clock_.NowTicks();
-    DOMHighResTimeStamp timestamp =
-        (presentation_time -
-         WindowPerformance::GetTimeOrigin(GetDocument().domWindow()))
-            .InMillisecondsF();
-    callback_manager->InvokePresentationTimeCallback(presentation_time,
-                                                     {timestamp, timestamp});
-  }
-
-  void UpdateLargestContentfulPaintCandidate() {
-    GetFrame().View()->GetPaintTimingDetector().UpdateLcpCandidate();
-  }
-
-  void SimulateContentPresentationPromise() {
-    InvokePresentationPromise(mock_text_callback_manager_.Get());
-    InvokePresentationPromise(mock_image_callback_manager_.Get());
-    // Outside the tests, this is invoked by
-    // |PaintTimingCallbackManagerImpl::ReportPaintTime|.
-    UpdateLargestContentfulPaintCandidate();
-  }
-
-  // Outside the tests, the text callback and the image callback are run
-  // together, as in |SimulateContentPresentationPromise|.
-  void SimulateImagePresentationPromise() {
-    InvokePresentationPromise(mock_image_callback_manager_.Get());
-    // Outside the tests, this is invoked by
-    // |PaintTimingCallbackManagerImpl::ReportPaintTime|.
-    UpdateLargestContentfulPaintCandidate();
-  }
-
-  // Outside the tests, the text callback and the image callback are run
-  // together, as in |SimulateContentPresentationPromise|.
-  void SimulateTextPresentationPromise() {
-    InvokePresentationPromise(mock_text_callback_manager_.Get());
-    // Outside the tests, this is invoked by
-    // |PaintTimingCallbackManagerImpl::ReportPaintTime|.
-    UpdateLargestContentfulPaintCandidate();
+  void Trace(Visitor* visitor) const override {
+    ImageResourceInfo::Trace(visitor);
   }
 
  private:
-  LargestContentfulPaintCalculator* GetLargestContentfulPaintCalculator() {
-    return GetFrame()
-        .View()
-        ->GetPaintTimingDetector()
-        .GetLargestContentfulPaintCalculator();
+  const KURL& Url() const override { return url_; }
+  bool IsAutomaticUpgrade() const override { return false; }
+  base::TimeTicks LoadResponseEnd() const override { return base::TimeTicks(); }
+  base::TimeTicks LoadStart() const override { return base::TimeTicks(); }
+  base::TimeTicks LoadEnd() const override { return base::TimeTicks(); }
+  base::TimeTicks DiscoveryTime() const override { return base::TimeTicks(); }
+  const ResourceResponse& GetResponse() const override { return response_; }
+  bool IsCacheValidator() const override { return false; }
+  bool IsCorsSameOrigin(
+      DoesCurrentFrameHaveSingleSecurityOrigin) const override {
+    return false;
+  }
+  std::optional<ResourceError> GetResourceError() const override {
+    return std::nullopt;
+  }
+  void SetDecodedSize(size_t) override {}
+  void WillAddClientOrObserver() override {}
+  void DidRemoveClientOrObserver() override {}
+  void EmulateLoadStartedForInspector(
+      ResourceFetcher*,
+      const AtomicString& initiator_name) override {}
+  void LoadDeferredImage(ResourceFetcher* fetcher) override {}
+  const std::optional<AdProvenance>& GetAdProvenance() const override {
+    return ad_provenance_;
+  }
+  const HashSet<String>* GetUnsupportedImageMimeTypes() const override {
+    return nullptr;
+  }
+  std::optional<WebURLRequest::Priority> RequestPriority() const override {
+    return std::nullopt;
   }
 
+  const KURL url_;
+  const ResourceResponse response_;
+  std::optional<AdProvenance> ad_provenance_;
+};
+
+}  // namespace
+
+class LargestContentfulPaintCalculatorTest : public PaintTimingTestBase,
+                                             public LcpTestSupport {
+ public:
+  void SetUp() override {
+    PaintTimingTestBase::SetUp();
+
+    AttachTo(GetDocument());
+    trace_analyzer::Start(kTraceCategories);
+  }
+
+  LargestContentfulPaintCalculator* GetLargestContentfulPaintCalculator() {
+    return PaintTiming::From(GetDocument())
+        .GetLargestContentfulPaintManager()
+        ->LargestContentfulPaintCalculatorForTest();
+  }
+
+ private:
   base::test::TracingEnvironment tracing_environment_;
-  base::SimpleTestTickClock simulated_clock_;
-  Persistent<MockPaintTimingCallbackManager> mock_text_callback_manager_;
-  Persistent<MockPaintTimingCallbackManager> mock_image_callback_manager_;
 };
 
 TEST_F(LargestContentfulPaintCalculatorTest, SingleImage) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='target'/>
   )HTML");
-  SetImage("target", 100, 150, 1500);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
+  SetImageContent("target", 100, 150, 1500);
+  SimulateRenderingAndPresentationTime();
 
   auto analyzer = trace_analyzer::Stop();
   trace_analyzer::TraceEventVector events;
@@ -203,124 +132,89 @@ TEST_F(LargestContentfulPaintCalculatorTest, SingleImage) {
   EXPECT_TRUE(arg_dict.FindDouble("imageLoadEnd").has_value());
   EXPECT_TRUE(arg_dict.FindDouble("imageDiscoveryTime").has_value());
 
-  EXPECT_EQ(LargestReportedSize(), 15000u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 0.8f);
-  EXPECT_EQ(CountCandidates(), 1u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("target"));
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 15000u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.8f);
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, SingleText) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
-    <p>This is some text</p>
+    <p id='text'>This is some text</p>
   )HTML");
-  UpdateAllLifecyclePhasesForTest();
-  SimulateTextPresentationPromise();
+  SimulateRenderingAndPresentationTime();
 
-  EXPECT_GT(LargestReportedSize(), 0u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 0.0f);
-  EXPECT_EQ(CountCandidates(), 1u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("text"));
+  EXPECT_GT(CurrentLcpCandidate()->size(), 0u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.0f);
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, ImageLargerText) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='target'/>
-    <p>This text should be larger than the image!!!!</p>
+    <p id='text'>This text should be larger than the image!!!!</p>
   )HTML");
-  SetImage("target", 3, 3, 100);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
-  EXPECT_EQ(LargestReportedSize(), 9u);
-  EXPECT_EQ(CountCandidates(), 1u);
-  SimulateTextPresentationPromise();
+  SetImageContent("target", 3, 3, 100);
+  SimulateRenderingAndPresentationTime();
 
-  EXPECT_GT(LargestReportedSize(), 9u);
-  EXPECT_EQ(CountCandidates(), 2u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("text"));
+  EXPECT_GT(CurrentLcpCandidate()->size(), 9u);
+  // The image is still reported to metrics even though it wasn't a web-exposed
+  // candidate.
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 800.0f / 9.0f);
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, ImageSmallerText) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='target'/>
     <p>.</p>
   )HTML");
-  SetImage("target", 100, 200, /*bytes=*/250);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
-  EXPECT_EQ(LargestReportedSize(), 20000u);
-  EXPECT_EQ(CountCandidates(), 1u);
-  SimulateTextPresentationPromise();
+  SetImageContent("target", 100, 200, /*bytes=*/250);
+  SimulateRenderingAndPresentationTime();
 
-  // Text should not be reported, since it is smaller than the image.
-  EXPECT_EQ(LargestReportedSize(), 20000u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 0.1f);
-  EXPECT_EQ(CountCandidates(), 1u);
-  trace_analyzer::Stop();
-}
-
-TEST_F(LargestContentfulPaintCalculatorTest, TextLargerImage) {
-  SetBodyInnerHTML(R"HTML(
-    <!DOCTYPE html>
-    <img id='target'/>
-    <p>.</p>
-  )HTML");
-  SetImage("target", 100, 200, /*bytes=*/250);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateContentPresentationPromise();
-
-  EXPECT_EQ(LargestReportedSize(), 20000u);
-  EXPECT_EQ(CountCandidates(), 1u);
-  trace_analyzer::Stop();
-}
-
-TEST_F(LargestContentfulPaintCalculatorTest, TextSmallerImage) {
-  SetBodyInnerHTML(R"HTML(
-    <!DOCTYPE html>
-    <img id='target'/>
-    <p>This text should be larger than the image!!!!</p>
-  )HTML");
-  SetImage("target", 3, 3, /*bytes=*/9);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateContentPresentationPromise();
-
-  // Image should not be reported, since it is smaller than the text. No image
-  // BPP should be recorded.
-  EXPECT_GT(LargestReportedSize(), 9u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 0.0f);
-  EXPECT_EQ(CountCandidates(), 1u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("target"));
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 20000u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.1f);
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, LargestImageRemoved) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='large'/>
     <img id='small'/>
     <p>Larger than the second image</p>
   )HTML");
-  SetImage("large", 100, 200, 200);
-  SetImage("small", 3, 3, 18);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
-  SimulateTextPresentationPromise();
+  SetImageContent("large", 100, 200, 200);
+  SetImageContent("small", 3, 3, 18);
+  SimulateRenderingAndPresentationTime();
   // Image is larger than the text.
-  EXPECT_EQ(LargestReportedSize(), 20000u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 0.08f);
-  EXPECT_EQ(CountCandidates(), 1u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("large"));
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 20000u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.08f);
 
-  GetDocument().getElementById(AtomicString("large"))->remove();
-  UpdateAllLifecyclePhasesForTest();
+  GetElementById("large")->remove();
+  SimulateRenderingAndPresentationTime();
   // The LCP does not move after the image is removed.
-  EXPECT_EQ(LargestReportedSize(), 20000u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 0.08f);
-  EXPECT_EQ(CountCandidates(), 1u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 20000u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.08f);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), nullptr);
+  EXPECT_EQ(CurrentLcpCandidate()->id(), "large");
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, LargestTextRemoved) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='medium'/>
     <p id='large'>
@@ -330,176 +224,367 @@ TEST_F(LargestContentfulPaintCalculatorTest, LargestTextRemoved) {
     </p>
     <p id='small'>.</p>
   )HTML");
-  SetImage("medium", 10, 5, /*bytes=*/50);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
-  SimulateTextPresentationPromise();
-  // Test is larger than the image.
-  EXPECT_GT(LargestReportedSize(), 50u);
-  // Image presentation occurred first, so we have would have two candidates.
-  EXPECT_EQ(CountCandidates(), 2u);
+  SetImageContent("medium", 10, 5, /*bytes=*/50);
+  SimulateRenderingAndPresentationTime();
+  // Text is larger than the image.
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("large"));
+  EXPECT_GT(CurrentLcpCandidate()->size(), 50u);
 
-  GetDocument().getElementById(AtomicString("large"))->remove();
-  UpdateAllLifecyclePhasesForTest();
+  GetElementById("large")->remove();
+  SimulateRenderingAndPresentationTime();
   // The LCP should not move after removal.
-  EXPECT_GT(LargestReportedSize(), 50u);
-  EXPECT_EQ(CountCandidates(), 2u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_GT(CurrentLcpCandidate()->size(), 50u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), nullptr);
+  EXPECT_EQ(CurrentLcpCandidate()->id(), "large");
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, NoPaint) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
   )HTML");
-  UpdateAllLifecyclePhasesForTest();
-  UpdateLargestContentfulPaintCandidate();
-  EXPECT_EQ(LargestReportedSize(), 0u);
-  EXPECT_EQ(CountCandidates(), 0u);
+  SimulateRenderingAndPresentationTime();
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_FALSE(CurrentLcpCandidate());
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, SingleImageExcludedForEntropy) {
-  base::test::ScopedFeatureList scoped_features;
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='target'/>
   )HTML");
   // 600 bytes will cause a calculated entropy of 0.032bpp, which is below the
   // 2bpp threshold.
-  SetImage("target", 100, 150, 60);
-  UpdateAllLifecyclePhasesForTest();
-  UpdateLargestContentfulPaintCandidate();
+  SetImageContent("target", 100, 150, 60);
+  SimulateRenderingAndPresentationTime();
 
-  EXPECT_EQ(LargestReportedSize(), 0u);
-  EXPECT_EQ(CountCandidates(), 0u);
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_FALSE(CurrentLcpCandidate());
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, LargerImageExcludedForEntropy) {
-  base::test::ScopedFeatureList scoped_features;
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='small'/>
     <img id='large'/>
   )HTML");
   // Smaller image has 1.6 bpp of entropy, enough to be considered for LCP.
   // Larger image has only 0.032 bpp, which is below the 2bpp threshold.
-  SetImage("small", 3, 3, 18);
-  SetImage("large", 100, 200, 80);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
+  SetImageContent("small", 3, 3, 18);
+  SetImageContent("large", 100, 200, 80);
+  SimulateRenderingAndPresentationTime();
 
-  EXPECT_EQ(LargestReportedSize(), 9u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 16.0f);
-  EXPECT_EQ(CountCandidates(), 1u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("small"));
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 16.0f);
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest,
+       SingleImageExcludedForEntropyWhenCorsFails) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitWithFeatures({}, {kLcpEntropyGatedOnCors});
+
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <img id='target'/>
+  )HTML");
+  // 60 bytes at 100x150 has an entropy of 0.032 bpp (below 0.05 bpp). Because
+  // the image is CORS-same-origin, the entropy check filters out the image.
+  ImageResourceContent* content = SetImageContent("target", 100, 150, 60);
+  content->SetImageResourceInfo(
+      MakeGarbageCollected<CrossOriginNullImageResourceInfo>());
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_FALSE(CurrentLcpCandidate());
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest,
+       SingleImageNotExcludedForEntropyWhenCorsFails) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitWithFeatures({kLcpEntropyGatedOnCors}, {});
+
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <img id='target'/>
+  )HTML");
+  // 60 bytes at 100x150 has an entropy of 0.032 bpp (below 0.05 bpp),
+  // but because the image is not CORS-same-origin, the entropy check is
+  // bypassed.
+  ImageResourceContent* content = SetImageContent("target", 100, 150, 60);
+  content->SetImageResourceInfo(
+      MakeGarbageCollected<CrossOriginNullImageResourceInfo>());
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("target"));
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 15000u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.032f);
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest,
+       LargerImageNotExcludedForEntropyWhenCorsFails) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitWithFeatures({kLcpEntropyGatedOnCors}, {});
+
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <img id='small'/>
+    <img id='large'/>
+  )HTML");
+  SetImageContent("small", 3, 3, 18);
+  ImageResourceContent* large_content = SetImageContent("large", 100, 200, 80);
+  large_content->SetImageResourceInfo(
+      MakeGarbageCollected<CrossOriginNullImageResourceInfo>());
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("large"));
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 20000u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.032f);
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest, DataUrlImageExcludedForEntropy) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitWithFeatures({kLcpEntropyGatedOnCors}, {});
+
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <img id='target' width=100 height=150/>
+  )HTML");
+  KURL data_url(
+      "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' "
+      "height='150'></svg>");
+  ResourceRequest request(data_url);
+  FetchParameters fetch_params =
+      FetchParameters::CreateForTest(std::move(request));
+  ImageResourceContent* content =
+      ImageResourceContent::Fetch(fetch_params, GetDocument().Fetcher());
+  ASSERT_TRUE(content);
+  EXPECT_TRUE(content->IsCorsSameOrigin());
+
+  To<HTMLImageElement>(GetElementById("target"))->SetImageForTest(content);
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_FALSE(CurrentLcpCandidate());
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest,
+       ViewportCoveringImageExcludedEvenWhenCorsFails) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitWithFeatures({kLcpEntropyGatedOnCors}, {});
+
+  SetMainFrameBodyContent(R"HTML(
+    <style>body {margin: 0px;}</style>
+    <img id='target'/>
+  )HTML");
+  ImageResourceContent* content = SetImageContent("target", 3000, 3000, 60);
+  content->SetImageResourceInfo(
+      MakeGarbageCollected<CrossOriginNullImageResourceInfo>());
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_FALSE(CurrentLcpCandidate());
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest,
        LowEntropyImageNotExcludedAtLowerThreshold) {
-  base::test::ScopedFeatureList scoped_features;
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='small'/>
     <img id='large'/>
   )HTML");
   // Smaller image has 16 bpp of entropy, enough to be considered for LCP.
-  // Larger image has 0.32 bpp, which is now above the 0.2bpp threshold.
-  SetImage("small", 3, 3, 18);
-  SetImage("large", 100, 200, 800);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
+  // Larger image has 0.32 bpp, which is now above the 0.05 bpp threshold.
+  SetImageContent("small", 3, 3, 18);
+  SetImageContent("large", 100, 200, 800);
+  SimulateRenderingAndPresentationTime();
 
-  EXPECT_EQ(LargestReportedSize(), 20000u);
-  EXPECT_FLOAT_EQ(LargestContentfulPaintCandidateImageBPP(), 0.32f);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->element(), GetElementById("large"));
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 20000u);
+  EXPECT_FLOAT_EQ(LcpDetailsForReporting().image_bpp, 0.32f);
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, LargestPendingImage) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='small' width=3 height=3 />
     <img id='large' width=100 height=300 />
   )HTML");
   // Smaller image has 16 bpp of entropy, enough to be considered for LCP.
-  // Larger image has 0.32 bpp, which is now above the 0.2bpp threshold.
-  SetImage("small", 3, 3, 18);
-  SetImage("large", 100, 300, 800, ImageStatus::kPending);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
+  // Larger image has 0.32 bpp, which is now above the 0.05 bpp threshold.
+  SetImageContent("small", 3, 3, 18);
+  SetImageContent("large", 100, 300, 800, ImageStatus::kPending);
+  SimulateRenderingAndPresentationTime();
 
   // The smaller image, which is the largest presented image, should be reported
   // to performance timeline, but the UKM value should correspond to the pending
   // image.
-  EXPECT_EQ(LargestReportedSize(), 9u);
-  EXPECT_EQ(LargestImagePaintSize(), 30000u);
-  EXPECT_TRUE(LargestImagePaintTime().is_null());
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 30000u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_time, 0u);
+  EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
+            base::TimeTicks());
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, RemoveLargestPendingImage) {
-  SetBodyInnerHTML(R"HTML(
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
     <img id='small' width=3 height=3 />
     <img id='large' width=100 height=300 />
   )HTML");
   // Smaller image has 16 bpp of entropy, enough to be considered for LCP.
-  // Larger image has 0.32 bpp, which is now above the 0.2bpp threshold.
-  SetImage("small", 3, 3, 18);
-  SetImage("large", 100, 300, 800, ImageStatus::kPending);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
+  // Larger image has 0.32 bpp, which is now above the 0.05 bpp threshold.
+  SetImageContent("small", 3, 3, 18);
+  SetImageContent("large", 100, 300, 800, ImageStatus::kPending);
+  SimulateRenderingAndPresentationTime();
+  auto initial_presentation_time = base::TimeTicks::Now();
 
   // The smaller image, which is the largest presented image, should be reported
   // to performance timeline, but the UKM value should correspond to the pending
   // image.
-  EXPECT_EQ(LargestReportedSize(), 9u);
-  EXPECT_EQ(LargestImagePaintSize(), 30000u);
-  EXPECT_TRUE(LargestImagePaintTime().is_null());
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 30000u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_time, 0u);
+  EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
+            base::TimeTicks());
+
+  AdvanceClock(base::Milliseconds(100));
 
   // Now remove the largest pending image. This should fall back to the largest
   // painted image, but it relies on another contentful paint to trigger the
   // LCP candidate update.
-  GetDocument().getElementById(AtomicString("large"))->remove();
-  UpdateAllLifecyclePhasesForTest();
-  UpdateLargestContentfulPaintCandidate();
-  EXPECT_EQ(LargestReportedSize(), 9u);
-  EXPECT_EQ(LargestImagePaintSize(), 9u);
-  EXPECT_FALSE(LargestImagePaintTime().is_null());
+  GetElementById("large")->remove();
+  GetLargestContentfulPaintCalculator()->MaybeFlushCandidates();
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 9u);
+  EXPECT_GT(LcpDetailsForReporting().image_paint_time, 0u);
+  EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
+            initial_presentation_time);
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest,
+       RemoveLargestPendingPseudoElementBackgroundImage) {
+  AddImageToMemoryCache("https://example.com/test.png", 100, 300, 800,
+                        ImageStatus::kPending);
+
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #large::before {
+        content: "";
+        display: block;
+        width: 100px;
+        height: 300px;
+        background-image: url('https://example.com/test.png');
+      }
+    </style>
+    <div><img id='small' width=3 height=3 /></div>
+    <div id='large'></div>
+  )HTML");
+  SetImageContent("small", 3, 3, 18);
+  SimulateRenderingAndPresentationTime();
+  auto initial_presentation_time = base::TimeTicks::Now();
+
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 30000u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_time, 0u);
+  EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
+            base::TimeTicks());
+
+  AdvanceClock(base::Milliseconds(100));
+
+  GetElementById("large")->remove();
+  GetLargestContentfulPaintCalculator()->MaybeFlushCandidates();
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 9u);
+  EXPECT_GT(LcpDetailsForReporting().image_paint_time, 0u);
+  EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
+            initial_presentation_time);
   trace_analyzer::Stop();
 }
 
 TEST_F(LargestContentfulPaintCalculatorTest, MulitiplePendingImages) {
-  SetBodyInnerHTML(R"HTML(
+  // TODO(crbug.com/466437443): The divs are necessary here to make the images
+  // layout vertically since otherwise the (union of the) spaces between images
+  // count as text and will be considered an LCP candidate, which we want to
+  // avoid in this test. Further complicating this is that the whitespace text
+  // lays out differently on Mac and other platforms: on Mac the whitespace text
+  // has width 1 and on other platforms it has width 0, which means the text
+  // inconsistently counts as an LCP candidate. Excluding whitespace-only text
+  // nodes would fix this.
+  SetMainFrameBodyContent(R"HTML(
     <!DOCTYPE html>
-    <img id='small' width=3 height=3 />
-    <img id='large' width=100 height=300 />
-    <img id='largest' width=150 height=300 />
+    <div><img id='small' width=3 height=3 /></div>
+    <div><img id='large' width=100 height=100 /></div>
+    <div><img id='largest' width=150 height=200 /></div>
   )HTML");
   // Smaller image has 16 bpp of entropy, enough to be considered for LCP.
-  // Larger image has 0.32 bpp, which is now above the 0.2bpp threshold.
-  SetImage("small", 3, 3, 18);
-  SetImage("large", 100, 300, 800, ImageStatus::kPending);
-  SetImage("largest", 150, 300, 800, ImageStatus::kPending);
-  UpdateAllLifecyclePhasesForTest();
-  SimulateImagePresentationPromise();
+  // Larger image has 0.32 bpp, which is now above the 0.05 bpp threshold.
+  SetImageContent("small", 3, 3, 18);
+  SetImageContent("large", 100, 100, 800, ImageStatus::kPending);
+  SetImageContent("largest", 150, 200, 800, ImageStatus::kPending);
+  SimulateRenderingAndPresentationTime();
+  auto initial_presentation_time = base::TimeTicks::Now();
 
   // The smaller image, which is the largest presented image, should be reported
   // to performance timeline, but the UKM value should correspond to the pending
   // image.
-  EXPECT_EQ(LargestReportedSize(), 9u);
-  EXPECT_EQ(LargestImagePaintSize(), 45000u);
-  EXPECT_TRUE(LargestImagePaintTime().is_null());
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 30000u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_time, 0u);
+  EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
+            base::TimeTicks());
+
+  AdvanceClock(base::Milliseconds(100));
 
   // Now remove the largest pending image. After triggering a candidate update,
   // this should fall back to the largest painted image, not the next largest
   // pending image, which isn't supported.
-  GetDocument().getElementById(AtomicString("largest"))->remove();
-  UpdateAllLifecyclePhasesForTest();
-  UpdateLargestContentfulPaintCandidate();
-  EXPECT_EQ(LargestReportedSize(), 9u);
-  EXPECT_EQ(LargestImagePaintSize(), 9u);
-  EXPECT_FALSE(LargestImagePaintTime().is_null());
+  GetElementById("largest")->remove();
+  GetLargestContentfulPaintCalculator()->MaybeFlushCandidates();
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 9u);
+  EXPECT_GT(LcpDetailsForReporting().image_paint_time, 0u);
+  EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
+            initial_presentation_time);
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest, OutOfLifecyclePaintsIgnored) {
+  auto* client = MakeGarbageCollected<PaintTimingRecordObserverClient>();
+  GetPaintTiming().AddClient(client);
+
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <img id='large' width=100 height=300 />
+  )HTML");
+
+  SetImageContent("large", 100, 300, 800);
+
+  // Paint outside of the normal lifecycle. This should be ignored by
+  // paint timing.
+  PaintRecordBuilder builder;
+  GetFrameView().PaintOutsideOfLifecycle(builder.Context(), PaintFlag::kNoFlag,
+                                         CullRect::Infinite());
+  EXPECT_EQ(client->ImageFirstPaintCount(), 0u);
+  EXPECT_EQ(client->PaintedImageRecordCount(), 0u);
   trace_analyzer::Stop();
 }
 

@@ -8,20 +8,19 @@
 #include <string>
 
 #include "base/check_op.h"
-#include "base/metrics/histogram_macros.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/external_install_manager_factory.h"
-#include "chrome/browser/extensions/managed_installation_mode.h"
 #include "components/version_info/version_info.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/browser/managed_installation_mode.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/feature_switch.h"
 #include "extensions/common/features/feature_channel.h"
 #include "extensions/common/manifest.h"
-#include "extensions/common/manifest_url_handlers.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "chrome/browser/extensions/external_install_error_desktop.h"
@@ -70,7 +69,7 @@ ExternalInstallManager::ExternalInstallManager(
       is_first_run_(false),
       extension_prefs_(ExtensionPrefs::Get(browser_context_)),
       currently_visible_install_alert_(nullptr) {
-  DCHECK(browser_context_);
+  CHECK(browser_context_, base::NotFatalUntil::M161);
   extension_registry_observation_.Observe(
       ExtensionRegistry::Get(browser_context_));
   // Populate the set of unacknowledged external extensions now. We can't just
@@ -86,7 +85,7 @@ ExternalInstallManager::ExternalInstallManager(
 
 ExternalInstallManager::~ExternalInstallManager() {
   // Shutdown should have been called.
-  DCHECK(errors_.empty());
+  CHECK(errors_.empty(), base::NotFatalUntil::M161);
 }
 
 // static

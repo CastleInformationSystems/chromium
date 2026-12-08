@@ -7,6 +7,8 @@
 
 #import <UIKit/UIKit.h>
 
+#import "ios/chrome/browser/app_bar/ui/app_bar_consumer.h"
+
 // The mutator protocol for the AppBar.
 @protocol AppBarMutator <NSObject>
 
@@ -15,6 +17,21 @@
 
 // Creates a new tab group for the current mode.
 - (void)createNewTabGroupFromView:(UIView*)sender;
+
+// Handles the assistant button tap with the given `state`.
+- (void)assistantButtonTappedWithState:(AppBarAssistantButtonState)state
+                              fromView:(UIView*)sender;
+
+// Persists `preferredState` as the entry point that the user wants the
+// assistant button to show when available.
+- (void)setPreferredAssistantButtonState:
+    (AppBarAssistantButtonPreferredState)preferredState;
+
+// Perform a backward web navigation.
+- (void)navigateBack;
+
+// Perform a forward web navigation.
+- (void)navigateForward;
 
 @end
 

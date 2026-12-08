@@ -2,39 +2,41 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/memory/scoped_refptr.h"
 #include "build/branding_buildflags.h"
+#include "build/build_config.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/content_settings/generated_javascript_optimizer_pref.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/safe_browsing_service.h"
-#include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
-#include "chrome/browser/site_protection/site_familiarity_fetcher.h"
-#include "chrome/browser/site_protection/site_familiarity_utils.h"
 #include "chrome/browser/ui/views/infobars/confirm_infobar.h"
 #include "chrome/browser/ui/views/js_optimization/js_optimizations_infobar_delegate.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/policy_constants.h"
+#include "components/safe_browsing/buildflags.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
+#include "chrome/browser/infobars/infobar_features.h"
 #include "chrome/browser/ui/browser_actions.h"
+#include "chrome/browser/ui/page_action/action_ids.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/js_optimization/js_optimizations_page_action_controller.h"
-#include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
-#include "chrome/browser/ui/views/page_action/action_ids.h"
 #include "chrome/browser/ui/views/page_action/test_support/page_action_interactive_test_mixin.h"
+#include "chrome/browser/ui/views/page_action/test_support/page_action_test_accessor.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "ui/actions/actions.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #include "chrome/common/chrome_features.h"
@@ -45,8 +47,6 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_service.h"
-#include "components/safe_browsing/core/browser/db/fake_database_manager.h"
-#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/process_selection_deferring_condition.h"
@@ -68,7 +68,17 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "url/origin.h"
 
-typedef site_protection::SiteFamiliarityFetcher::Verdict FamiliarityVerdict;
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+#include "chrome/browser/safe_browsing/safe_browsing_service.h"
+#include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
+#include "chrome/browser/site_protection/site_familiarity_fetcher.h"
+#include "chrome/browser/site_protection/site_familiarity_utils.h"
+#include "components/safe_browsing/core/browser/db/fake_database_manager.h"
+#include "components/safe_browsing/core/common/features.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+
+using FamiliarityVerdict = site_protection::SiteFamiliarityFetcher::Verdict;
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 
 template <typename T>
 class JavascriptOptimizerBrowserTestMixin : public T {
@@ -78,8 +88,11 @@ class JavascriptOptimizerBrowserTestMixin : public T {
     this->host_resolver()->AddRule("*", "127.0.0.1");
     content::SetupCrossSiteRedirector(&this->embedded_https_test_server());
 
+    // c.com is needed by iframe_cross_site.html, which embeds both b.com and
+    // c.com. Without a valid certificate, the c.com subframe would commit an
+    // error page rather than a real document.
     this->embedded_https_test_server().SetCertHostnames(
-        {"a.com", "*.a.com", "b.com", "*.b.com", "unrelated.com"});
+        {"a.com", "*.a.com", "b.com", "*.b.com", "c.com", "unrelated.com"});
     ASSERT_TRUE(this->embedded_https_test_server().Start());
   }
 
@@ -410,12 +423,28 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(AreV8OptimizationsDisabledOnActiveWebContents());
 }
 
-// Test that if there's a rule for a.com that differs from the default, then the
-// user can't specify a rule for sub.a.com that contradicts that rule.
-// TODO(crbug.com/413695645): Make it possible for users to specify overrides so
-// that sub.a.com's behavior can differ from a.com's behavior.
+// Tests how non-default rules for a site (e.g., a.com) inherit to sub-sites
+// (e.g., sub.a.com) when the rules contradict each other. Which rule applies
+// depends on the process sub.a.com lands in:
+//
+// - Under full site isolation, or under partial site isolation once a.com has
+//   been dynamically isolated, sub.a.com shares a.com's site-keyed process and
+//   inherits a.com's rule.
+//   TODO(crbug.com/413695645): Make it possible for users to specify overrides
+//   so that sub.a.com's behavior can differ from a.com's even under site
+//   isolation.
+//
+// - Under origin-keyed processes by default, sub.a.com gets its own
+//   origin-keyed process and follows its own rule.
+//
+// - Under partial site isolation before a.com is dynamically isolated,
+//   sub.a.com would share a process with a.com, but that process hosts the
+//   BrowsingInstance's default SiteInstanceGroup rather than being locked to
+//   a.com. Since such a process may host any unisolated site, its policy scope
+//   URL is empty and the global default rule applies instead of either site's
+//   rule.
 IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest,
-                       ExceptionForSiteAppliesToSubSiteButCannotBeOverridden) {
+                       SubSiteRuleInheritanceBehavior) {
   auto* policy = content::ChildProcessSecurityPolicy::GetInstance();
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
@@ -431,7 +460,9 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest,
       ContentSettingsType::JAVASCRIPT_OPTIMIZER,
       ContentSetting::CONTENT_SETTING_BLOCK);
 
-  // Since this exception matches the default, it will not be isolated.
+  // First navigation to sub.a.com. Its custom policy (ALLOW) matches the
+  // default, so it is not proactively isolated. Additionally, a.com has not
+  // been visited yet, so a.com is not dynamically isolated either.
   ASSERT_TRUE(content::NavigateToURL(
       web_contents(),
       embedded_https_test_server().GetURL("sub.a.com", "/simple.html")));
@@ -441,48 +472,50 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest,
       content::ChildProcessSecurityPolicy::IsolatedOriginSource::
           USER_TRIGGERED));
 
-  if (content::AreStrictSiteInstancesEnabled() &&
+  if (content::SiteIsolationPolicy::UseDedicatedProcessesForAllSites() &&
       !content::SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
           profile())) {
-    // if a.com is isolated already (as is the case with full site isolation)
-    // or if DefaultSiteInstanceGroups are enabled, and origin isolation is not
-    // used, the navigation to sub.a.com will be made in a SiteInstance with a
-    // "a.com" site URL, which will match a.com BLOCK rule.
+    // Full site isolation: sub.a.com is given a dedicated process for site
+    // https://a.com/. The policy scope URL is https://a.com/, which matches
+    // a.com's BLOCK rule.
     EXPECT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
   } else {
-    // If nothing is isolated by default (like on Android), we'll navigate in a
-    // default SiteInstance which won't match that rule and will instead
-    // retrieve the default rule. TODO(crbug.com/413695645): make it possible
-    // for users to specify overrides so that sub.a.com's behavior can differ
-    // from a.com's behavior.
+    // Origin-keyed processes by default: sub.a.com gets an origin-keyed
+    // process, matching its own ALLOW rule.
+    //
+    // Partial site isolation: sub.a.com joins the default SiteInstanceGroup,
+    // which an unisolated a.com would share as well. Its scope URL evaluates
+    // to empty, matching the global ALLOW rule.
     EXPECT_FALSE(AreV8OptimizationsDisabledOnActiveWebContents());
   }
 
+  // Unless origin-keyed processes are enabled by default, navigating to a.com
+  // dynamically isolates the origin https://a.com/ for the remainder of the
+  // session due to its non-default BLOCK rule.
   ASSERT_TRUE(content::NavigateToURL(
       web_contents(),
       embedded_https_test_server().GetURL("a.com", "/simple.html")));
 
   EXPECT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
 
-  // Navigate back to sub.a.com, and we would like for js-opt to be enabled, but
-  // they are disabled instead, because url provided to
-  // AreV8OptimizationsDisabledForSite is a.com, which matches the block rule.
-  // Ideally we'd be able to specify rules here, but to do that we need to pass
-  // in the origin instead of the site. Currently, the site is passed because
-  // sub.a.com is not origin isolated. TODO(crbug.com/413695645): Make it
-  // possible for users to specify overrides so that sub.a.com's behavior can
-  // differ from a.com's behavior.
+  // Second navigation to sub.a.com.
   ASSERT_TRUE(content::NavigateToURL(
       web_contents(),
       embedded_https_test_server().GetURL("sub.a.com", "/simple.html")));
+
   if (content::SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
           profile())) {
-    // Under origin isolation, the rule won't match sub.a.com, so optimizers
-    // remain enabled.
+    // Origin-keyed processes by default: sub.a.com remains in its own
+    // origin-keyed process, avoiding a.com's restriction and matching its
+    // ALLOW rule.
     EXPECT_FALSE(AreV8OptimizationsDisabledOnActiveWebContents());
   } else {
-    // Under site isolation, sub.a.com will be evaluated as a.com so the rule
-    // will match.
+    // Full site isolation and partial site isolation: Because https://a.com/
+    // is now dynamically isolated, sub.a.com is forced into a dedicated process
+    // for https://a.com/. The policy scope URL evaluates to https://a.com/,
+    // overriding its own ALLOW rule.
+    // TODO(crbug.com/413695645): Make it possible to specify origin-based
+    // overrides so sub.a.com's behavior can differ from a.com's.
     EXPECT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
   }
 }
@@ -617,6 +650,12 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest, ProcessLimitWorks) {
   content::RenderFrameHost* a_com_frame = web_contents()->GetPrimaryMainFrame();
   content::RenderFrameHost* b_com_frame = content::ChildFrameAt(a_com_frame, 0);
   content::RenderFrameHost* c_com_frame = content::ChildFrameAt(a_com_frame, 1);
+
+  // Both subframes must have committed real documents. An error page would be
+  // placed in the error page process when subframe error page isolation is
+  // enabled, which would defeat the process placement checks below.
+  ASSERT_FALSE(b_com_frame->IsErrorDocument());
+  ASSERT_FALSE(c_com_frame->IsErrorDocument());
 
   if (content::SiteIsolationPolicy::UseDedicatedProcessesForAllSites()) {
     // When all sites are isolated, each frame should be in its own process.
@@ -773,9 +812,7 @@ class JavascriptOptimizerBrowserTest_CustomDeferralCondition
   JavascriptOptimizerBrowserTest_CustomDeferralCondition() {
     feature_list_
         .InitWithFeatures(/*enabled_features=*/
-                          {features::kProcessSelectionDeferringConditions,
-                           content_settings::features::
-                               kBlockV8OptimizerOnUnfamiliarSitesSetting},
+                          {features::kProcessSelectionDeferringConditions},
                           /*disabled_features=*/{});
   }
 
@@ -821,6 +858,7 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest_CustomDeferralCondition,
   EXPECT_TRUE(frame->GetProcess()->AreV8OptimizationsDisabled());
 }
 
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 // Base class for integration tests which enable/disable the "disable JavaScript
 // optimization for unfamiliar sites" feature.
 class JavascriptOptimizerBrowserTest_UseSiteFamiliarityBase
@@ -836,21 +874,7 @@ class JavascriptOptimizerBrowserTest_UseSiteFamiliarityBase
       command_line->AppendSwitch(::switches::kSitePerProcess);
     }
 
-    if (ShouldEnableSiteFamiliarityFeature()) {
-      feature_list_
-          .InitWithFeatures(/*enabled_features=*/
-                            {features::kProcessSelectionDeferringConditions,
-                             content_settings::features::
-                                 kBlockV8OptimizerOnUnfamiliarSitesSetting},
-                            /*disabled_features=*/{});
-    } else {
-      feature_list_.InitWithFeatures(
-          /*enabled_features=*/{},
-          /*disabled_features=*/
-          {features::kProcessSelectionDeferringConditions,
-           content_settings::features::
-               kBlockV8OptimizerOnUnfamiliarSitesSetting});
-    }
+    InitFeatures(feature_list_);
   }
 
   void CreatedBrowserMainParts(
@@ -859,7 +883,7 @@ class JavascriptOptimizerBrowserTest_UseSiteFamiliarityBase
     // Test UI manager and test database manager should be set before
     // the browser is started but after threads are created.
     factory_.SetTestDatabaseManager(
-        new safe_browsing::FakeSafeBrowsingDatabaseManager(
+        base::MakeRefCounted<safe_browsing::FakeSafeBrowsingDatabaseManager>(
             content::GetUIThreadTaskRunner({})));
     safe_browsing::SafeBrowsingService::RegisterFactory(&factory_);
   }
@@ -930,6 +954,21 @@ class JavascriptOptimizerBrowserTest_UseSiteFamiliarityBase
 
   virtual bool ShouldForceSitePerProcess() { return true; }
 
+  virtual void InitFeatures(base::test::ScopedFeatureList& feature_list) {
+    if (ShouldEnableSiteFamiliarityFeature()) {
+      feature_list.InitWithFeatures(
+          /*enabled_features=*/
+          {features::kProcessSelectionDeferringConditions,
+           content_settings::features::kBlockV8OptimizerOnUnfamiliarSites},
+          /*disabled_features=*/{});
+    } else {
+      feature_list.InitWithFeatures(
+          /*enabled_features=*/{},
+          /*disabled_features=*/
+          {features::kProcessSelectionDeferringConditions});
+    }
+  }
+
  private:
   safe_browsing::TestSafeBrowsingServiceFactory factory_;
   base::test::ScopedFeatureList feature_list_;
@@ -980,6 +1019,38 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest_UseSiteFamiliarity,
 IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest_UseSiteFamiliarity,
                        ExpectOptimizationDisabledForUnfamiliarSite) {
   NavigateToUnfamiliarSite(/*expect_v8_optimizations_enabled=*/false);
+}
+
+class JavascriptOptimizerBrowserTest_UseSiteFamiliarityMigrationDryRun
+    : public JavascriptOptimizerBrowserTest_UseSiteFamiliarity {
+ public:
+  JavascriptOptimizerBrowserTest_UseSiteFamiliarityMigrationDryRun() = default;
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    JavascriptOptimizerBrowserTest_UseSiteFamiliarity::SetUpCommandLine(
+        command_line);
+    feature_list_.InitAndEnableFeatureWithParameters(
+        safe_browsing::kMigrateToBlockV8OptimizerOnUnfamiliarSites,
+        {{safe_browsing::kMigrateToBlockV8OptimizerOnUnfamiliarSitesDryRun.name,
+          "true"}});
+  }
+
+  void SetUpOnMainThread() override {
+    JavascriptOptimizerBrowserTest_UseSiteFamiliarity::SetUpOnMainThread();
+    // Clear the pref set by the base class to force the migration logic to be
+    // evaluated.
+    profile()->GetPrefs()->ClearPref(
+        prefs::kJavascriptOptimizerBlockedForUnfamiliarSites);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    JavascriptOptimizerBrowserTest_UseSiteFamiliarityMigrationDryRun,
+    ExpectOptimizationEnabledForUnfamiliarSiteWithDryRun) {
+  NavigateToUnfamiliarSite(/*expect_v8_optimizations_enabled=*/true);
 }
 
 IN_PROC_BROWSER_TEST_P(JavascriptOptimizerParamBrowserTest,
@@ -1152,6 +1223,58 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest_UseSiteFamiliarity,
             web_contents()->GetPrimaryMainFrame()->GetProcess());
 }
 
+// Test that a renderer-initiated navigation to about:blank from a data: URL
+// with V8 optimizations disabled does not swap BrowsingInstances.
+//
+// `about:blank` URLs default to having JS optimizations enabled while `data:`
+// URLs default to having JS optimizations disabled. If the mismatched V8
+// optimization flags triggered a BrowsingInstance swap (via the
+// BI-swap-on-flags functionality), it would break the assumption that
+// renderer-initiated about:blank navigations stay in their initiator's
+// SiteInstance and process.
+IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest_UseSiteFamiliarity,
+                       RendererInitiatedAboutBlankNavigationDoesNotSwap) {
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GURL("data:text/html,foo")));
+  EXPECT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+  scoped_refptr<content::SiteInstance> initial_instance =
+      web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
+
+  // Perform a renderer-initiated navigation to about:blank.
+  const GURL about_blank_url(url::kAboutBlankURL);
+  EXPECT_TRUE(NavigateToURLFromRenderer(web_contents(), about_blank_url));
+  ASSERT_TRUE(content::WaitForLoadStop(web_contents()));
+
+  EXPECT_EQ(GURL("about:blank"), web_contents()->GetLastCommittedURL());
+  // V8 optimizations should match the initiator and be disabled.
+  EXPECT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+  // No BrowsingInstance swap occurs, so the site instances should be the same.
+  EXPECT_EQ(initial_instance,
+            web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
+}
+
+// Test that a browser-initiated navigation to about:blank from a site with
+// V8 optimizations disabled does not swap BrowsingInstances, because it
+// navigates to about:blank.
+IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest_UseSiteFamiliarity,
+                       BrowserInitiatedAboutBlankNavigationSwaps) {
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GURL("data:text/html,foo")));
+  EXPECT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+  scoped_refptr<content::SiteInstance> initial_instance =
+      web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
+
+  // Perform a browser-initiated navigation to about:blank.
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GURL("about:blank")));
+
+  EXPECT_EQ(GURL("about:blank"), web_contents()->GetLastCommittedURL());
+  // V8 optimizations should be disabled.
+  EXPECT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+  // No BrowsingInstance swap occurs, so the site instances should be the same.
+  EXPECT_EQ(initial_instance,
+            web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
+}
+
 class JavascriptOptimizerBrowserTest_UseSiteFamiliarity_DisableSiteIsolation
     : public JavascriptOptimizerBrowserTest_UseSiteFamiliarity {
  public:
@@ -1207,15 +1330,48 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBrowserTest_DoNotUseSiteFamiliarity,
   NavigateToUnfamiliarSite(/*expect_v8_optimizations_enabled=*/false);
 }
 
+// Test harness where process selection deferral is available and the user has
+// chosen to block JavaScript optimization on unfamiliar sites, but
+// kBlockV8OptimizerOnUnfamiliarSites is disabled. The base class's
+// SetUpOnMainThread() opts the user in to blocking on unfamiliar sites.
+// TODO(crbug.com/570186404): Remove once kBlockV8OptimizerOnUnfamiliarSites is
+// removed.
+class JavascriptOptimizerBrowserTest_SiteFamiliarityWithoutFlag
+    : public JavascriptOptimizerBrowserTest_UseSiteFamiliarityBase {
+ protected:
+  bool ShouldEnableSiteFamiliarityFeature() override { return false; }
+
+  void InitFeatures(base::test::ScopedFeatureList& feature_list) override {
+    feature_list.InitWithFeatures(
+        /*enabled_features=*/{features::kProcessSelectionDeferringConditions},
+        /*disabled_features=*/{
+            content_settings::features::kBlockV8OptimizerOnUnfamiliarSites});
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(
+    JavascriptOptimizerBrowserTest_SiteFamiliarityWithoutFlag,
+    ExpectOptimizationEnabledForUnfamiliarSite) {
+  NavigateToUnfamiliarSite(/*expect_v8_optimizations_enabled=*/true);
+}
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+
 #if !BUILDFLAG(IS_ANDROID)
 
 constexpr char kSkipPixelTestsReason[] = "Should only run in pixel_tests.";
 // Baseline Gerrit CL number of the most recent CL that modified the UI.
-constexpr char kScreenshotBaselineCL[] = "7516391";
+constexpr char kScreenshotBaselineCL[] = "7805312";
 
 class JavascriptOptimizerUiBaseBrowserTest
     : public JavascriptOptimizerBrowserTestMixin<InteractiveBrowserTest> {
  public:
+  JavascriptOptimizerUiBaseBrowserTest() {
+    // TODO(crbug.com/570186404): Remove once
+    // kBlockV8OptimizerOnUnfamiliarSites is removed.
+    feature_list_.InitAndEnableFeature(
+        content_settings::features::kBlockV8OptimizerOnUnfamiliarSites);
+  }
+
   void SetUpInProcessBrowserTestFixture() override {
     policy_provider_.SetDefaultReturns(
         /*is_initialization_complete_return=*/true,
@@ -1253,6 +1409,7 @@ class JavascriptOptimizerUiBaseBrowserTest
   }
 
  private:
+  base::test::ScopedFeatureList feature_list_;
   testing::NiceMock<policy::MockConfigurationPolicyProvider> policy_provider_;
 };
 
@@ -1262,23 +1419,23 @@ class JavascriptOptimizerOmnibarIconBrowserTest
  public:
   // Returns true iff the JS Optimizations omnibar icon is visible.
   bool IsOmnibarIconVisible() {
-    const auto* view = BrowserView::GetBrowserViewForBrowser(browser())
-                           ->toolbar_button_provider()
-                           ->GetPageActionView(kActionShowJsOptimizationsIcon);
-    return view && view->GetVisible();
+    return page_actions::PageActionTestAccessor(browser(),
+                                                kActionShowJsOptimizationsIcon)
+        .GetVisible();
   }
 
   // Returns true iff the JS Optimizations bubble is visible.
   bool IsBubbleVisible() {
     if (ui::ElementTracker::GetElementTracker()->GetUniqueElement(
             JsOptimizationsPageActionController::kBubbleBodyElementId,
-            browser()->GetBrowserView().GetElementContext()) == nullptr) {
+            BrowserView::GetBrowserViewForBrowser(browser())
+                ->GetElementContext()) == nullptr) {
       return false;
     }
 
     actions::ActionItem* action_item = actions::ActionManager::Get().FindAction(
         kActionShowJsOptimizationsIcon,
-        browser()->browser_actions()->root_action_item());
+        BrowserActions::From(browser())->root_action_item());
     return action_item && action_item->GetIsShowingBubble();
   }
 
@@ -1289,26 +1446,14 @@ class JavascriptOptimizerOmnibarIconBrowserTest
     }
     return ui::ElementTracker::GetElementTracker()->GetUniqueElement(
                JsOptimizationsPageActionController::kBubbleButtonElementId,
-               browser()->GetBrowserView().GetElementContext()) != nullptr;
+               BrowserView::GetBrowserViewForBrowser(browser())
+                   ->GetElementContext()) != nullptr;
   }
 
   using PageActionInteractiveTestMixin::WaitForPageActionButtonVisible;
 };
 
-class JavascriptOptimizerOmnibarIconBrowserTest_WithFlag
-    : public JavascriptOptimizerOmnibarIconBrowserTest {
- public:
-  JavascriptOptimizerOmnibarIconBrowserTest_WithFlag() {
-    feature_list_.InitWithFeatures(
-        {content_settings::features::kBlockV8OptimizerOnUnfamiliarSitesSetting},
-        {});
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(JavascriptOptimizerOmnibarIconBrowserTest_WithFlag,
+IN_PROC_BROWSER_TEST_F(JavascriptOptimizerOmnibarIconBrowserTest,
                        IconShowsWhenOptimizationsDisabled) {
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
@@ -1322,7 +1467,7 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerOmnibarIconBrowserTest_WithFlag,
   EXPECT_TRUE(IsOmnibarIconVisible());
 }
 
-IN_PROC_BROWSER_TEST_F(JavascriptOptimizerOmnibarIconBrowserTest_WithFlag,
+IN_PROC_BROWSER_TEST_F(JavascriptOptimizerOmnibarIconBrowserTest,
                        IconDoesNotShowWhenOptimizationsNotDisabled) {
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
@@ -1337,7 +1482,7 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerOmnibarIconBrowserTest_WithFlag,
 }
 
 IN_PROC_BROWSER_TEST_F(
-    JavascriptOptimizerOmnibarIconBrowserTest_WithFlag,
+    JavascriptOptimizerOmnibarIconBrowserTest,
     IconShowsWhenNavigatingToPageWhereOptimizationsDisabled) {
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   // Optimizations enabled for all except a.com
@@ -1368,7 +1513,7 @@ IN_PROC_BROWSER_TEST_F(
 }
 
 IN_PROC_BROWSER_TEST_F(
-    JavascriptOptimizerOmnibarIconBrowserTest_WithFlag,
+    JavascriptOptimizerOmnibarIconBrowserTest,
     IconDisappearsWhenNavigatingToPageWhereOptimizationsNotDisabled) {
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   // Optimizations enabled for all except a.com
@@ -1398,12 +1543,14 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(IsOmnibarIconVisible());
 }
 
+// TODO(crbug.com/570186404): Remove once kBlockV8OptimizerOnUnfamiliarSites is
+// removed.
 class JavascriptOptimizerOmnibarIconBrowserTest_WithoutFlag
     : public JavascriptOptimizerOmnibarIconBrowserTest {
  public:
   JavascriptOptimizerOmnibarIconBrowserTest_WithoutFlag() {
     feature_list_.InitAndDisableFeature(
-        content_settings::features::kBlockV8OptimizerOnUnfamiliarSitesSetting);
+        content_settings::features::kBlockV8OptimizerOnUnfamiliarSites);
   }
 
  private:
@@ -1420,27 +1567,40 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerOmnibarIconBrowserTest_WithoutFlag,
       web_contents(), embedded_https_test_server().GetURL("/simple.html")));
   // V8 optimizations are disabled, but omnibar icon is not visible.
   ASSERT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
-  const auto* icon_view =
-      BrowserView::GetBrowserViewForBrowser(browser())
-          ->toolbar_button_provider()
-          ->GetPageActionView(kActionShowJsOptimizationsIcon);
-  // There is no view initialized because the flag is disabled.
-  ASSERT_EQ(icon_view, nullptr);
+  // The page action is never registered when the flag is disabled.
+  EXPECT_EQ(nullptr, actions::ActionManager::Get().FindAction(
+                         kActionShowJsOptimizationsIcon,
+                         BrowserActions::From(browser())->root_action_item()));
+  EXPECT_FALSE(IsOmnibarIconVisible());
 }
+
 class JavascriptOptimizerBubbleBrowserTest
-    : public JavascriptOptimizerOmnibarIconBrowserTest {
+    : public JavascriptOptimizerOmnibarIconBrowserTest,
+      public testing::WithParamInterface<bool> {
  public:
   JavascriptOptimizerBubbleBrowserTest() {
-    feature_list_.InitWithFeatures(
-        {content_settings::features::kBlockV8OptimizerOnUnfamiliarSitesSetting},
-        {});
+    if (GetParam()) {
+      feature_list_.InitAndEnableFeatureWithParameters(
+          infobars::kCentralizedInfoBarFramework,
+          {{"MigratedJsOptimizations", "true"}});
+    } else {
+      feature_list_.InitAndDisableFeature(
+          infobars::kCentralizedInfoBarFramework);
+    }
   }
 
  private:
   base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBubbleBrowserTest,
+INSTANTIATE_TEST_SUITE_P(All,
+                         JavascriptOptimizerBubbleBrowserTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "Migrated" : "Legacy";
+                         });
+
+IN_PROC_BROWSER_TEST_P(JavascriptOptimizerBubbleBrowserTest,
                        BubbleShowsOnClick) {
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
@@ -1463,7 +1623,7 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBubbleBrowserTest,
   EXPECT_TRUE(IsBubbleButtonVisible());
 }
 
-IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBubbleBrowserTest,
+IN_PROC_BROWSER_TEST_P(JavascriptOptimizerBubbleBrowserTest,
                        AfterEnablingOptimizationsIconIsHidden) {
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
@@ -1486,11 +1646,12 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBubbleBrowserTest,
   EXPECT_TRUE(IsBubbleButtonVisible());
   // Click on button.
   RunTestSequence(
-      PressButton(JsOptimizationsPageActionController::kBubbleButtonElementId));
+      PressButton(JsOptimizationsPageActionController::kBubbleButtonElementId),
+      WaitForShow(ConfirmInfoBar::kInfoBarElementId));
   // Open new tab and go to the same site.
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), embedded_https_test_server().GetURL("/simple.html"),
-      WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
   // TODO: crbug.com/457420369 - Use reload functionality to check settings
   // application instead of opening a new tab
@@ -1502,9 +1663,112 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBubbleBrowserTest,
   ASSERT_FALSE(IsOmnibarIconVisible());
 }
 
+IN_PROC_BROWSER_TEST_P(JavascriptOptimizerBubbleBrowserTest,
+                       ReloadInfoBarReloadsOnAccept) {
+  auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
+  map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
+                                ContentSetting::CONTENT_SETTING_BLOCK);
+
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(), embedded_https_test_server().GetURL("/simple.html")));
+  ASSERT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+  ASSERT_TRUE(IsOmnibarIconVisible());
+
+  RunTestSequence(
+      PressButton(kJsOptimizationsIconElementId),
+      WaitForShow(JsOptimizationsPageActionController::kBubbleButtonElementId),
+      PressButton(JsOptimizationsPageActionController::kBubbleButtonElementId),
+      WaitForShow(ConfirmInfoBar::kInfoBarElementId));
+
+  content::TestNavigationObserver reload_observer(web_contents());
+  RunTestSequence(PressButton(ConfirmInfoBar::kOkButtonElementId),
+                  WaitForHide(ConfirmInfoBar::kInfoBarElementId));
+  reload_observer.Wait();
+}
+
+IN_PROC_BROWSER_TEST_P(JavascriptOptimizerBubbleBrowserTest,
+                       IconHighlightClearedOnBubbleClose) {
+  auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
+  map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
+                                ContentSetting::CONTENT_SETTING_BLOCK);
+
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(), embedded_https_test_server().GetURL("/simple.html")));
+  ASSERT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+  ASSERT_TRUE(IsOmnibarIconVisible());
+
+  // Click on icon.
+  RunTestSequence(PressButton(kJsOptimizationsIconElementId));
+  // Check that bubble is visible.
+  RunTestSequence(
+      WaitForShow(JsOptimizationsPageActionController::kBubbleBodyElementId));
+  EXPECT_TRUE(IsBubbleVisible());
+
+  // Check icon is highlighted.
+  page_actions::PageActionTestAccessor page_action_test_accessor(
+      browser(), kActionShowJsOptimizationsIcon);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return page_action_test_accessor.HasIconHighlight(); }));
+
+  // Close bubble.
+  RunTestSequence(
+      WithElement(JsOptimizationsPageActionController::kBubbleBodyElementId,
+                  base::BindOnce([](ui::TrackedElement* element) {
+                    auto* view_element =
+                        element->AsA<views::TrackedElementViews>();
+                    view_element->view()->GetWidget()->Close();
+                  })),
+      WaitForHide(JsOptimizationsPageActionController::kBubbleBodyElementId));
+
+  // Check icon is no longer highlighted.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !page_action_test_accessor.HasIconHighlight(); }));
+}
+
+IN_PROC_BROWSER_TEST_P(JavascriptOptimizerBubbleBrowserTest,
+                       BubbleClosesOnNavigation) {
+  auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
+  map->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
+                                ContentSetting::CONTENT_SETTING_BLOCK);
+
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(),
+      embedded_https_test_server().GetURL("a.com", "/simple.html")));
+  ASSERT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+  ASSERT_TRUE(IsOmnibarIconVisible());
+
+  // Click on icon.
+  RunTestSequence(PressButton(kJsOptimizationsIconElementId));
+  // Assert that bubble is visible.
+  RunTestSequence(
+      WaitForShow(JsOptimizationsPageActionController::kBubbleBodyElementId));
+  EXPECT_TRUE(IsBubbleVisible());
+
+  // Navigate to a different site while the bubble is open.
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(),
+      embedded_https_test_server().GetURL("b.com", "/simple.html")));
+  ASSERT_TRUE(AreV8OptimizationsDisabledOnActiveWebContents());
+
+  // The bubble was opened for the previous site, so it should now be closed.
+  RunTestSequence(
+      WaitForHide(JsOptimizationsPageActionController::kBubbleBodyElementId));
+  EXPECT_FALSE(IsBubbleVisible());
+
+  // No allow exception was written for either site.
+  EXPECT_EQ(ContentSetting::CONTENT_SETTING_BLOCK,
+            map->GetContentSetting(
+                embedded_https_test_server().GetURL("a.com", "/"), GURL(),
+                ContentSettingsType::JAVASCRIPT_OPTIMIZER));
+  EXPECT_EQ(ContentSetting::CONTENT_SETTING_BLOCK,
+            map->GetContentSetting(
+                embedded_https_test_server().GetURL("b.com", "/"), GURL(),
+                ContentSettingsType::JAVASCRIPT_OPTIMIZER));
+}
+
 // JS optimizations disabled by enterprise policy.
 class JavascriptOptimizerBubbleBrowserTest_WithPolicy
-    : public JavascriptOptimizerBubbleBrowserTest {};
+    : public JavascriptOptimizerOmnibarIconBrowserTest {};
 
 IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBubbleBrowserTest_WithPolicy,
                        BubbleShowsOnClick) {
@@ -1529,14 +1793,22 @@ IN_PROC_BROWSER_TEST_F(JavascriptOptimizerBubbleBrowserTest_WithPolicy,
 
 class JavascriptOptimizerUiTest : public JavascriptOptimizerUiBaseBrowserTest {
  public:
-  JavascriptOptimizerUiTest() {
-    feature_list_.InitWithFeatures(
-        {content_settings::features::kBlockV8OptimizerOnUnfamiliarSitesSetting},
-        {});
-  }
+  JavascriptOptimizerUiTest() = default;
 
- private:
-  base::test::ScopedFeatureList feature_list_;
+  void SetUp() override {
+    // These tests interact with / screenshot Views elements (the omnibox icon
+    // and bubble), which is flaky in parallel browser_tests runs because window
+    // occlusion or activation changes from other tests can make
+    // ElementTrackerViews drop the browser's Views elements; outside pixel
+    // verification runs they would skip at the screenshot step anyway, and
+    // pixel_browser_tests runs them serially. See crbug.com/558994551.
+    if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+            switches::kVerifyPixels)) {
+      GTEST_SKIP() << "A pixel test requires kVerifyPixels flag.";
+    }
+
+    JavascriptOptimizerUiBaseBrowserTest::SetUp();
+  }
 };
 
 IN_PROC_BROWSER_TEST_F(JavascriptOptimizerUiTest, OmniboxIconPixelTest) {

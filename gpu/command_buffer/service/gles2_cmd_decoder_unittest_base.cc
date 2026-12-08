@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "gpu/command_buffer/service/gles2_cmd_decoder_unittest_base.h"
 
 #include <stddef.h>
@@ -19,6 +14,7 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
 #include "base/containers/span.h"
 #include "base/strings/string_number_conversions.h"
@@ -145,7 +141,7 @@ GLES2DecoderTestBase::GLES2DecoderTestBase()
       cached_stencil_back_mask_(static_cast<GLuint>(-1)),
       shader_language_version_(100),
       shader_translator_cache_(gpu_preferences_) {
-  memset(immediate_buffer_, 0xEE, sizeof(immediate_buffer_));
+  UNSAFE_TODO(memset(immediate_buffer_, 0xEE, sizeof(immediate_buffer_)));
 }
 
 GLES2DecoderTestBase::~GLES2DecoderTestBase() = default;
@@ -158,9 +154,6 @@ void GLES2DecoderTestBase::CacheBlob(gpu::GpuDiskCacheType type,
 void GLES2DecoderTestBase::OnFenceSyncRelease(uint64_t release) {}
 void GLES2DecoderTestBase::OnDescheduleUntilFinished() {}
 void GLES2DecoderTestBase::OnRescheduleAfterFinished() {}
-bool GLES2DecoderTestBase::ShouldYield() {
-  return false;
-}
 
 void GLES2DecoderTestBase::SetUp() {
   InitState init;
@@ -399,22 +392,20 @@ ContextResult GLES2DecoderTestBase::MaybeInitDecoderWithWorkarounds(
       .Times(1)
       .RetiresOnSaturation();
 
-  // TODO(boliu): Remove OS_ANDROID once crbug.com/259023 is fixed and the
-  // workaround has been reverted.
-#if !BUILDFLAG(IS_ANDROID)
-  if (normalized_init.has_alpha && !normalized_init.request_alpha) {
-    EXPECT_CALL(*gl_, ClearColor(0, 0, 0, 1)).Times(1).RetiresOnSaturation();
-  }
+  if (surface_->GetHandle()) {
+    if (normalized_init.has_alpha && !normalized_init.request_alpha) {
+      EXPECT_CALL(*gl_, ClearColor(0, 0, 0, 1)).Times(1).RetiresOnSaturation();
+    }
 
-  EXPECT_CALL(*gl_, Clear(
-      GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))
-      .Times(1)
-      .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT |
+                            GL_STENCIL_BUFFER_BIT))
+        .Times(1)
+        .RetiresOnSaturation();
 
-  if (normalized_init.has_alpha && !normalized_init.request_alpha) {
-    EXPECT_CALL(*gl_, ClearColor(0, 0, 0, 0)).Times(1).RetiresOnSaturation();
+    if (normalized_init.has_alpha && !normalized_init.request_alpha) {
+      EXPECT_CALL(*gl_, ClearColor(0, 0, 0, 0)).Times(1).RetiresOnSaturation();
+    }
   }
-#endif
 
   if (init.context_type == CONTEXT_TYPE_WEBGL2 &&
       group_->feature_info()->gl_version_info().is_es3) {
@@ -433,8 +424,8 @@ ContextResult GLES2DecoderTestBase::MaybeInitDecoderWithWorkarounds(
       command_buffer_service_->CreateTransferBufferHelper(kSharedBufferSize,
                                                           &shared_memory_id_);
   shared_memory_offset_ = kSharedMemoryOffset;
-  shared_memory_address_ =
-      static_cast<int8_t*>(buffer->memory()) + shared_memory_offset_;
+  shared_memory_address_ = UNSAFE_TODO(static_cast<int8_t*>(buffer->memory()) +
+                                       shared_memory_offset_);
   shared_memory_base_ = buffer->memory();
   ClearSharedMemory();
 
@@ -698,7 +689,7 @@ void GLES2DecoderTestBase::SetBucketData(
   cmd1.Init(bucket_id, data_size);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd1));
   if (data) {
-    memcpy(shared_memory_address_, data, data_size);
+    UNSAFE_TODO(memcpy(shared_memory_address_, data, data_size));
     cmd::SetBucketData cmd2;
     cmd2.Init(bucket_id, 0, data_size, shared_memory_id_, kSharedMemoryOffset);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd2));
@@ -727,16 +718,17 @@ void GLES2DecoderTestBase::SetBucketAsCStrings(uint32_t bucket_id,
   cmd::SetBucketSize cmd1;
   cmd1.Init(bucket_id, total_size);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd1));
-  memcpy(shared_memory_address_, header.data(), header_size);
+  UNSAFE_TODO(memcpy(shared_memory_address_, header.data(), header_size));
   uint32_t offset = header_size;
   for (GLsizei ii = 0; ii < count; ++ii) {
     if (!str.empty() && str[ii]) {
       size_t str_len = strlen(str[ii]);
-      memcpy(static_cast<char*>(shared_memory_address_) + offset, str[ii],
-             str_len);
+      UNSAFE_TODO(memcpy(static_cast<char*>(shared_memory_address_) + offset,
+                         str[ii], str_len));
       offset += str_len;
     }
-    memcpy(static_cast<char*>(shared_memory_address_) + offset, &str_end, 1);
+    UNSAFE_TODO(memcpy(static_cast<char*>(shared_memory_address_) + offset,
+                       &str_end, 1));
     offset += 1;
   }
   cmd::SetBucketData cmd2;
@@ -757,7 +749,14 @@ void GLES2DecoderTestBase::SetupClearTextureExpectations(
     GLint yoffset,
     GLsizei width,
     GLsizei height,
-    GLuint bound_pixel_unpack_buffer) {
+    GLuint bound_pixel_unpack_buffer,
+    GLenum clear_error) {
+  // ClearLevel drains pre-existing errors before the upload, then peeks for an
+  // error generated by the upload.
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(clear_error))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_, BindTexture(bind_target, service_id))
       .Times(1)
       .RetiresOnSaturation();
@@ -782,11 +781,6 @@ void GLES2DecoderTestBase::SetupClearTextureExpectations(
   EXPECT_CALL(*gl_, BindTexture(bind_target, old_service_id))
       .Times(1)
       .RetiresOnSaturation();
-#if DCHECK_IS_ON()
-  EXPECT_CALL(*gl_, GetError())
-      .WillOnce(Return(GL_NO_ERROR))
-      .RetiresOnSaturation();
-#endif
 }
 
 void GLES2DecoderTestBase::SetupClearTexture3DExpectations(
@@ -805,6 +799,9 @@ void GLES2DecoderTestBase::SetupClearTexture3DExpectations(
     base::span<GLsizei> depth,
     GLuint bound_pixel_unpack_buffer) {
   InSequence seq;
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_, PixelStorei(GL_UNPACK_ALIGNMENT, 1))
       .Times(1)
       .RetiresOnSaturation();
@@ -854,6 +851,9 @@ void GLES2DecoderTestBase::SetupClearTexture3DExpectations(
         .RetiresOnSaturation();
   }
   EXPECT_CALL(*gl_, BindTexture(target, _)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
 }
 
 void GLES2DecoderTestBase::SetupExpectationsForFramebufferClearing(
@@ -869,12 +869,13 @@ void GLES2DecoderTestBase::SetupExpectationsForFramebufferClearing(
     GLint restore_scissor_x,
     GLint restore_scissor_y,
     GLsizei restore_scissor_width,
-    GLsizei restore_scissor_height) {
+    GLsizei restore_scissor_height,
+    GLenum clear_error) {
   SetupExpectationsForFramebufferClearingMulti(
       0, 0, target, clear_bits, restore_red, restore_green, restore_blue,
       restore_alpha, restore_stencil, restore_depth, restore_scissor_test,
       restore_scissor_x, restore_scissor_y, restore_scissor_width,
-      restore_scissor_height);
+      restore_scissor_height, clear_error);
 }
 
 void GLES2DecoderTestBase::SetupExpectationsForRestoreClearState(
@@ -926,7 +927,8 @@ void GLES2DecoderTestBase::SetupExpectationsForFramebufferClearingMulti(
     GLint restore_scissor_x,
     GLint restore_scissor_y,
     GLsizei restore_scissor_width,
-    GLsizei restore_scissor_height) {
+    GLsizei restore_scissor_height,
+    GLenum clear_error) {
   // TODO(gman): Figure out why InSequence stopped working.
   // InSequence sequence;
   EXPECT_CALL(*gl_, CheckFramebufferStatusEXT(target))
@@ -963,6 +965,13 @@ void GLES2DecoderTestBase::SetupExpectationsForFramebufferClearingMulti(
         .Times(1)
         .RetiresOnSaturation();
   }
+  // ClearUnclearedAttachments() drains pre-existing driver errors before the
+  // clear and peeks afterwards, so that a clear that failed is not committed
+  // as "cleared".
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(clear_error))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_, Clear(clear_bits))
       .Times(1)
       .RetiresOnSaturation();
@@ -2162,11 +2171,22 @@ void GLES2DecoderTestBase::DoBufferData(GLenum target, GLsizei size) {
 
 void GLES2DecoderTestBase::DoBufferSubData(
     GLenum target, GLint offset, GLsizei size, const void* data) {
-  EXPECT_CALL(*gl_,
-              BufferSubData(target, offset, size, shared_memory_address_.get()))
-      .Times(1)
-      .RetiresOnSaturation();
-  memcpy(shared_memory_address_, data, size);
+  // The GL_ELEMENT_ARRAY_BUFFER's contents might be shadowed. If they
+  // are, then the address from which the data is uploaded to GL will
+  // be internal to the buffer. It's only allocated during the upload
+  // and is therefore impossible to know here. Skip verification of
+  // the upload address for element array buffers.
+  if (target == GL_ELEMENT_ARRAY_BUFFER) {
+    EXPECT_CALL(*gl_, BufferSubData(target, offset, size, _))
+        .Times(1)
+        .RetiresOnSaturation();
+  } else {
+    EXPECT_CALL(
+        *gl_, BufferSubData(target, offset, size, shared_memory_address_.get()))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+  UNSAFE_TODO(memcpy(shared_memory_address_, data, size));
   cmds::BufferSubData cmd;
   cmd.Init(target, offset, size, shared_memory_id_, shared_memory_offset_);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
@@ -2286,9 +2306,6 @@ void GLES2DecoderPassthroughTestBase::CacheBlob(gpu::GpuDiskCacheType type,
 void GLES2DecoderPassthroughTestBase::OnFenceSyncRelease(uint64_t release) {}
 void GLES2DecoderPassthroughTestBase::OnDescheduleUntilFinished() {}
 void GLES2DecoderPassthroughTestBase::OnRescheduleAfterFinished() {}
-bool GLES2DecoderPassthroughTestBase::ShouldYield() {
-  return false;
-}
 
 void GLES2DecoderPassthroughTestBase::SetUp() {
   base::CommandLine::Init(0, nullptr);
@@ -2314,7 +2331,8 @@ void GLES2DecoderPassthroughTestBase::SetUp() {
   // Ensure we're running with Null Backend.
   ASSERT_EQ(gl::GetANGLEImplementation(), gl::ANGLEImplementation::kNull);
 
-  scoped_refptr<gles2::FeatureInfo> feature_info = new gles2::FeatureInfo();
+  scoped_refptr<gles2::FeatureInfo> feature_info =
+      new gles2::FeatureInfo(workarounds_for_test_, GpuFeatureInfo());
   group_ = MakeRefCounted<gles2::ContextGroup>(
       gpu_preferences_, /*memory_tracker=*/nullptr, &shader_translator_cache_,
       &framebuffer_completeness_cache_, feature_info,
@@ -2350,8 +2368,8 @@ void GLES2DecoderPassthroughTestBase::SetUp() {
       command_buffer_service_->CreateTransferBufferHelper(kSharedBufferSize,
                                                           &shared_memory_id_);
   shared_memory_offset_ = kSharedMemoryOffset;
-  shared_memory_address_ =
-      static_cast<int8_t*>(buffer->memory()) + shared_memory_offset_;
+  shared_memory_address_ = UNSAFE_TODO(static_cast<int8_t*>(buffer->memory()) +
+                                       shared_memory_offset_);
   shared_memory_base_ = buffer->memory();
   shared_memory_size_ = kSharedBufferSize - shared_memory_offset_;
 
@@ -2386,12 +2404,12 @@ void GLES2DecoderPassthroughTestBase::SetBucketData(uint32_t bucket_id,
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   }
   if (data) {
-    memcpy(shared_memory_address_, data, data_size);
+    UNSAFE_TODO(memcpy(shared_memory_address_, data, data_size));
     cmd::SetBucketData cmd;
     cmd.Init(bucket_id, 0, static_cast<uint32_t>(data_size), shared_memory_id_,
              kSharedMemoryOffset);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
-    memset(shared_memory_address_, 0, data_size);
+    UNSAFE_TODO(memset(shared_memory_address_, 0, data_size));
   }
 }
 
@@ -2434,7 +2452,7 @@ void GLES2DecoderPassthroughTestBase::DoBufferData(GLenum target,
     EXPECT_TRUE(size >= 0);
     EXPECT_LT(static_cast<size_t>(size),
               kSharedBufferSize - kSharedMemoryOffset);
-    memcpy(shared_memory_address_, data, size);
+    UNSAFE_TODO(memcpy(shared_memory_address_, data, size));
     cmd.Init(target, size, shared_memory_id_, shared_memory_offset_, usage);
   } else {
     cmd.Init(target, size, 0, 0, usage);
@@ -2446,7 +2464,7 @@ void GLES2DecoderPassthroughTestBase::DoBufferSubData(GLenum target,
                                                       GLint offset,
                                                       GLsizeiptr size,
                                                       const void* data) {
-  memcpy(shared_memory_address_, data, size);
+  UNSAFE_TODO(memcpy(shared_memory_address_, data, size));
   cmds::BufferSubData cmd;
   cmd.Init(target, offset, size, shared_memory_id_, shared_memory_offset_);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
@@ -2532,7 +2550,8 @@ void GLES2DecoderPassthroughTestBase::DoGetIntegerv(GLenum pname,
   cmds::GetIntegerv::Result* cmd_result =
       GetSharedMemoryAs<cmds::GetIntegerv::Result*>();
   DCHECK(static_cast<size_t>(cmd_result->GetNumResults()) >= num_results);
-  std::copy(cmd_result->GetData(), cmd_result->GetData() + num_results, result);
+  std::copy(cmd_result->GetData(),
+            UNSAFE_TODO(cmd_result->GetData() + num_results), result);
 }
 
 // GCC requires these declarations, but MSVC requires they not be present

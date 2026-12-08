@@ -4,6 +4,9 @@
 
 package org.chromium.chrome.browser.tab;
 
+import androidx.annotation.ColorInt;
+
+import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -24,6 +27,7 @@ public class TabStateExtractor {
      * @return The state object, or null if the tab is not initialized.
      */
     public static @Nullable TabState from(Tab tab) {
+        ThreadUtils.assertOnUiThread();
         if (sTabStatesForTesting != null && sTabStatesForTesting.containsKey(tab.getId())) {
             return sTabStatesForTesting.get(tab.getId());
         }
@@ -37,10 +41,7 @@ public class TabStateExtractor {
         tabState.tabLaunchTypeAtCreation = tab.getTabLaunchTypeAtCreation();
         // Don't save the actual default theme color because it could change on night mode state
         // changed.
-        tabState.themeColor =
-                tab.isThemingAllowed() && !tab.isNativePage()
-                        ? tab.getThemeColor()
-                        : TabState.UNSPECIFIED_THEME_COLOR;
+        tabState.themeColor = getThemeColorForSerialization(tab);
         tabState.rootId = tab.getRootId();
         tabState.userAgent = tab.getUserAgent();
         tabState.lastNavigationCommittedTimestampMillis =
@@ -49,6 +50,9 @@ public class TabStateExtractor {
         tabState.tabHasSensitiveContent = tab.getTabHasSensitiveContent();
         tabState.isPinned = tab.getIsPinned();
         tabState.url = tab.getUrl();
+        Map<String, String> extraData = tab.getExtraData();
+        tabState.extraData =
+                (extraData != null && !extraData.isEmpty()) ? Map.copyOf(extraData) : null;
         return tabState;
     }
 
@@ -60,12 +64,17 @@ public class TabStateExtractor {
      *     out-of-memory).
      */
     public static @Nullable WebContentsState getWebContentsState(Tab tab) {
+        if (sTabStatesForTesting != null && sTabStatesForTesting.containsKey(tab.getId())) {
+            TabState tabState = sTabStatesForTesting.get(tab.getId());
+            return tabState != null ? tabState.contentsState : null;
+        }
         LoadUrlParams pendingLoadParams = tab.getPendingLoadParams();
 
         // Case 1: The tab is still frozen we can just use the existing state.
-        if (tab.getWebContentsState() != null) {
+        WebContentsState existingState = tab.getWebContentsState();
+        if (existingState != null) {
             assert pendingLoadParams == null;
-            return tab.getWebContentsState();
+            return existingState;
         }
 
         // The tab is not frozen we need to create a new state. This may be null if buffer
@@ -85,18 +94,27 @@ public class TabStateExtractor {
         // Case 3: There was a pending load, and we have a state from the WebContents, we can append
         // the pending load to the state and use it.
         if (webContentsState != null) {
-            webContentsState.appendPendingNavigation(
-                    tab.getProfile(),
-                    tab.getTitle(),
-                    pendingLoadParams,
-                    /* trackLastEntryWasPending= */ false);
-            return webContentsState;
+            WebContentsState appendedState =
+                    webContentsState.appendPendingNavigation(
+                            tab.getProfile(),
+                            tab.getTitle(),
+                            pendingLoadParams,
+                            /* trackLastEntryWasPending= */ false);
+            return appendedState != null ? appendedState : webContentsState;
         }
 
         // Case 4: We have a pending load but no state from the WebContents, we can create a new
         // state with just the pending load.
         return WebContentsState.createSingleNavigationWebContentsState(
                 tab.getProfile(), tab.getTitle(), pendingLoadParams);
+    }
+
+    private static @ColorInt int getThemeColorForSerialization(Tab tab) {
+        if (!tab.isThemingAllowed() || tab.isNativePage()) {
+            return TabState.UNSPECIFIED_THEME_COLOR;
+        }
+        WebContents webContents = tab.getWebContents();
+        return webContents != null ? webContents.getThemeColor() : tab.getThemeColor();
     }
 
     public static void setTabStateForTesting(int tabId, TabState tabState) {

@@ -11,10 +11,13 @@
 #include <string_view>
 #include <tuple>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -26,6 +29,7 @@
 #include "build/build_config.h"
 #include "components/database_utils/url_converter.h"
 #include "components/os_crypt/async/common/encryptor.h"
+#include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/search_terms_data.h"
 #include "components/search_engines/template_url.h"
 #include "components/webdata/common/web_database.h"
@@ -54,7 +58,9 @@ enum class HashValidationStatus {
   kNotVerifiedNoCrypto = 4,
   // The hash was not verified as verification is disabled.
   kNotVerifiedFeatureDisabled = 5,
-  kMaxValue = kNotVerifiedFeatureDisabled,
+  // The hash was encrypted with a weak algorithm.
+  kWeakAlgorithmUsed = 6,
+  kMaxValue = kWeakAlgorithmUsed,
 };
 
 // Keys used in the meta table.
@@ -155,6 +161,74 @@ const std::string ColumnsForVersion(int version, bool concatenated) {
   return base::JoinString(columns, concatenated ? " || " : ", ");
 }
 
+void UpdateAllKeywordHashes(sql::Database* db,
+                            const os_crypt_async::Encryptor* encryptor,
+                            std::optional<std::string_view> histogram_name) {
+  bool all_rows_migrated = true;
+  absl::Cleanup record_histogram = [&all_rows_migrated, histogram_name] {
+    if (histogram_name) {
+      base::UmaHistogramBoolean(*histogram_name, all_rows_migrated);
+    }
+  };
+
+  // See the comment in `GetKeywordDataFromStatement` as to why this code is
+  // only enabled for Windows.
+#if BUILDFLAG(IS_WIN)
+  // If there is no platform encryption, nothing left to do, since the
+  // `url_hash` column will just be NULL.
+  if (!encryptor->IsEncryptionAvailable()) {
+    return;
+  }
+
+  // Read in all the urls, keywords, and ids and create hashes for each one.
+  sql::Statement query_statement(
+      db->GetCachedStatement(SQL_FROM_HERE,
+                             "SELECT id, url, keyword, starter_pack_id, "
+                             "enforced_by_policy FROM keywords"));
+
+  while (query_statement.Step()) {
+    TemplateURLData data;
+    data.id = TemplateURLID(query_statement.ColumnInt64(0));
+    const auto maybe_url = query_statement.ColumnString(1);
+
+    // Due to past bugs, there might be persisted entries with empty URLs. Avoid
+    // reading these out. GetKeywords() will delete these entries when they are
+    // read after migration.
+    if (maybe_url.empty()) {
+      all_rows_migrated = false;
+      continue;
+    }
+
+    // Populate the data to be hashed into the TemplateURLData. If any new
+    // values are being hashed in future, they must be added here.
+    data.SetURL(maybe_url);
+    data.SetKeyword(query_statement.ColumnString16(2));
+    data.starter_pack_id = query_statement.ColumnInt(3);
+    data.enforced_by_policy = query_statement.ColumnBool(4);
+
+    const std::vector<uint8_t> url_hash = data.GenerateHash();
+    const std::optional<std::vector<uint8_t>> encrypted_hash =
+        encryptor->EncryptString(std::string(url_hash.begin(), url_hash.end()));
+    if (!encrypted_hash) {
+      all_rows_migrated = false;
+      continue;
+    }
+
+    // Update each row in turn with the generated hash.
+    sql::Statement update_statement(db->GetCachedStatement(
+        SQL_FROM_HERE, "UPDATE keywords SET url_hash=? WHERE id=?"));
+
+    update_statement.BindBlob(0, *std::move(encrypted_hash));
+    update_statement.BindInt64(1, data.id.value());
+
+    if (!update_statement.Run()) {
+      all_rows_migrated = false;
+      continue;
+    }
+  }
+#endif  // BUILDFLAG(IS_WIN)
+}
+
 WebDatabaseTable::TypeKey GetKey() {
   // We just need a unique constant. Use the address of a static that
   // COMDAT folding won't touch in an optimizing linker.
@@ -244,6 +318,8 @@ bool KeywordTable::MigrateToVersion(int version,
       return MigrateToVersion122AddSiteSearchPolicyColumns();
     case 137:
       return MigrateToVersion137AddHashColumn();
+    case 152:
+      return MigrateToVersion152ExpandHashColumn();
   }
 
   return true;
@@ -276,18 +352,24 @@ bool KeywordTable::PerformOperations(const Operations& operations) {
   return transaction.Commit();
 }
 
-bool KeywordTable::GetKeywords(Keywords* keywords) {
+bool KeywordTable::GetKeywords(Keywords* keywords,
+                               bool& had_prepopulated_decryption_failure,
+                               bool& had_starter_pack_decryption_failure) {
+  had_prepopulated_decryption_failure = false;
+  had_starter_pack_decryption_failure = false;
   const std::string query = base::StrCat(
       {"SELECT ", GetKeywordColumns(), " FROM keywords ORDER BY id ASC"});
   sql::Statement s(db()->GetUniqueStatement(query));
 
   std::set<TemplateURLID> bad_entries;
   while (s.Step()) {
-    const auto data = GetKeywordDataFromStatement(s);
+    const auto data =
+        GetKeywordDataFromStatement(s, had_prepopulated_decryption_failure,
+                                    had_starter_pack_decryption_failure);
     if (data) {
       keywords->emplace_back(*std::move(data));
     } else {
-      bad_entries.insert(s.ColumnInt64(0));
+      bad_entries.insert(TemplateURLID(s.ColumnInt64(0)));
     }
   }
   bool succeeded = s.Succeeded();
@@ -317,18 +399,22 @@ CountryId KeywordTable::GetBuiltinKeywordCountry() {
              : CountryId();
 }
 
-bool KeywordTable::SetPrepopulatedEnginesMigrationEnabled(
-    bool is_migration_enabled) {
-  return meta_table()->SetValue(kIsPrepopulatedEnginesMigrationEnabled,
-                                is_migration_enabled);
+bool KeywordTable::SetPrepopulatedEnginesMigrationState(
+    PrepopulatedEngineMigrationSet migration_state) {
+  return meta_table()->SetValue(
+      kIsPrepopulatedEnginesMigrationEnabled,
+      static_cast<int64_t>(migration_state.ToEnumBitmask()));
 }
 
-bool KeywordTable::IsPrepopulatedEnginesMigrationEnabled() {
-  int is_migration_enabled = false;
-  return meta_table()->GetValue(kIsPrepopulatedEnginesMigrationEnabled,
-                                &is_migration_enabled)
-             ? is_migration_enabled
-             : false;
+KeywordTable::PrepopulatedEngineMigrationSet
+KeywordTable::GetPrepopulatedEnginesMigrationState() {
+  int64_t migration_state = 0;
+  if (meta_table()->GetValue(kIsPrepopulatedEnginesMigrationEnabled,
+                             &migration_state)) {
+    return PrepopulatedEngineMigrationSet::FromEnumBitmask(
+        static_cast<uint64_t>(migration_state));
+  }
+  return PrepopulatedEngineMigrationSet();
 }
 
 bool KeywordTable::SetStarterPackKeywordVersion(int version) {
@@ -454,8 +540,8 @@ bool KeywordTable::MigrateToVersion77IncreaseTimePrecision() {
   sql::Statement s(db()->GetUniqueStatement(kQuery));
   std::vector<std::tuple<TemplateURLID, Time, Time, Time>> updates;
   while (s.Step()) {
-    updates.emplace_back(std::make_tuple(s.ColumnInt64(0), s.ColumnTime(1),
-                                         s.ColumnTime(2), s.ColumnTime(3)));
+    updates.emplace_back(TemplateURLID(s.ColumnInt64(0)), s.ColumnTime(1),
+                         s.ColumnTime(2), s.ColumnTime(3));
   }
   if (!s.Succeeded())
     return false;
@@ -468,7 +554,7 @@ bool KeywordTable::MigrateToVersion77IncreaseTimePrecision() {
     update_statement.BindTime(0, std::get<1>(tuple));
     update_statement.BindTime(1, std::get<2>(tuple));
     update_statement.BindTime(2, std::get<3>(tuple));
-    update_statement.BindInt64(3, std::get<0>(tuple));
+    update_statement.BindInt64(3, std::get<0>(tuple).value());
     if (!update_statement.Run()) {
       return false;
     }
@@ -510,66 +596,29 @@ bool KeywordTable::MigrateToVersion137AddHashColumn() {
     return false;
   }
 
-  bool all_rows_migrated = true;
-  absl::Cleanup record_histogram = [&all_rows_migrated] {
-    base::UmaHistogramBoolean("Search.KeywordTable.MigrationSuccess.V137",
-                              all_rows_migrated);
-  };
+  UpdateAllKeywordHashes(db(), encryptor().get(),
+                         /*histogram_name=*/std::nullopt);
 
-  // See the comment in `GetKeywordDataFromStatement` as to why this code is
-  // only enabled for Windows.
-#if BUILDFLAG(IS_WIN)
-  // If there is no platform encryption, nothing left to do, since the
-  // `url_hash` column will just be NULL.
-  if (!encryptor()->IsEncryptionAvailable()) {
-    return transaction.Commit();
+  return transaction.Commit();
+}
+
+bool KeywordTable::MigrateToVersion152ExpandHashColumn() {
+  sql::Transaction transaction(db());
+
+  if (!transaction.Begin()) {
+    return false;
   }
 
-  // Read in all the urls and ids and create hashes for each one.
-  sql::Statement query_statement(db()->GetCachedStatement(
-      SQL_FROM_HERE, base::StrCat({"SELECT id, url FROM keywords"})));
+  UpdateAllKeywordHashes(db(), encryptor().get(),
+                         "Search.KeywordTable.MigrationSuccess.V152");
 
-  while (query_statement.Step()) {
-    TemplateURLData data;
-    data.id = query_statement.ColumnInt64(0);
-    const auto maybe_url = query_statement.ColumnString(1);
-
-    // Due to past bugs, there might be persisted entries with empty URLs. Avoid
-    // reading these out. GetKeywords() will delete these entries when they are
-    // read after migration.
-    if (maybe_url.empty()) {
-      all_rows_migrated = false;
-      continue;
-    }
-
-    data.SetURL(maybe_url);
-    const std::vector<uint8_t> url_hash = data.GenerateHash();
-    const std::optional<std::vector<uint8_t>> encrypted_hash =
-        encryptor()->EncryptString(
-            std::string(url_hash.begin(), url_hash.end()));
-    if (!encrypted_hash) {
-      all_rows_migrated = false;
-      continue;
-    }
-
-    // Update each row in turn with the generated hash.
-    sql::Statement update_statement(db()->GetCachedStatement(
-        SQL_FROM_HERE, "UPDATE keywords SET url_hash=? WHERE id=?"));
-
-    update_statement.BindBlob(0, *std::move(encrypted_hash));
-    update_statement.BindInt64(1, data.id);
-
-    if (!update_statement.Run()) {
-      all_rows_migrated = false;
-      continue;
-    }
-  }
-#endif  // BUILDFLAG(IS_WIN)
   return transaction.Commit();
 }
 
 std::optional<TemplateURLData> KeywordTable::GetKeywordDataFromStatement(
-    sql::Statement& s) {
+    sql::Statement& s,
+    bool& had_prepopulated_decryption_failure,
+    bool& had_starter_pack_decryption_failure) {
   TemplateURLData data;
 
   data.SetShortName(s.ColumnString16(1));
@@ -593,7 +642,7 @@ std::optional<TemplateURLData> KeywordTable::GetKeywordDataFromStatement(
   data.safe_for_autoreplace = s.ColumnBool(5);
   data.input_encodings = base::SplitString(
       s.ColumnStringView(9), ";", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
-  data.id = s.ColumnInt64(0);
+  data.id = TemplateURLID(s.ColumnInt64(0));
   data.date_created = s.ColumnTime(7);
   data.last_modified = s.ColumnTime(13);
   data.policy_origin =
@@ -629,21 +678,47 @@ std::optional<TemplateURLData> KeywordTable::GetKeywordDataFromStatement(
   };
 
 // Only enable this hash checking feature on Windows. This because the value of
-// `OSCrypt::IsEncryptionAvailable` (exposed via the `Encryptor`
-// `IsDecryptionAvailable` API) can vary and is platform specific. E.g.
-// os_crypt_posix.cc historically returned 'false' for `IsEncryptionAvailable`.
-// On Linux, `IsEncryptionAvailable` can return `false` if v11 encryption is
-// not available, but data could still be encrypted with v10 encryption, and the
-// backend can change for various reasons including command line options or
-// desktop window manager.
+// `os_crypt_async::Encryptor::IsDecryptionAvailable` can vary and is platform
+// specific. E.g. some platforms might historically have returned 'false' for
+// encryption availability. On Linux, decryption availability can return
+// `false` if no encryption backend is available, and the backend can change
+// for various reasons including command line options or desktop window
+// manager.
 #if BUILDFLAG(IS_WIN)
   if (!encryptor()->IsDecryptionAvailable()) {
     status = HashValidationStatus::kNotVerifiedNoCrypto;
   } else {
-    const auto hash = encryptor()->DecryptData(s.ColumnBlob(27));
+    os_crypt_async::Encryptor::DecryptFlags flags;
+    const auto encrypted_hash = s.ColumnBlob(27);
+    const auto hash = encryptor()->DecryptData(encrypted_hash, &flags);
     if (!hash) {
       status = HashValidationStatus::kDecryptFailed;
+      if (data.prepopulate_id > 0) {
+        // GetKeywords() will remove this unverifiable row. Request
+        // reconciliation of the built-in engine set from current regional
+        // prepopulation data.
+        had_prepopulated_decryption_failure = true;
+      }
+      if (data.starter_pack_id > 0) {
+        // The IDs are unverified, so either may independently require
+        // reconciliation, including when both are positive.
+        had_starter_pack_decryption_failure = true;
+      }
       return std::nullopt;
+    }
+    if (base::FeatureList::IsEnabled(switches::kRejectWeakKeywordHashes) &&
+        flags.should_reencrypt) {
+      // This must be true, since if decryption succeeded the data must contain
+      // header + nonce which is at least 15 bytes.
+      CHECK_GE(encrypted_hash.size(), 2u);
+      // Check for v10 encrypted data - if encrypted with v10 but a better
+      // cipher is available, it's considered invalid. This should never happen
+      // as v20 was shipped in crrev.com/c/5825155 (M130 - Aug 2024) and hashes
+      // were added in crrev.com/c/6040381 (M133 - Dec 2024).
+      if (encrypted_hash[1] == '1') {
+        status = HashValidationStatus::kWeakAlgorithmUsed;
+        return std::nullopt;
+      }
     }
 
     const auto expected_hash = data.GenerateHash();
@@ -681,7 +756,7 @@ void KeywordTable::BindURLToStatement(const TemplateURLData& data,
   std::string alternate_urls =
       base::WriteJson(alternate_urls_value).value_or("");
 
-  s->BindInt64(id_column, data.id);
+  s->BindInt64(id_column, data.id.value());
   s->BindString16(starting_column, data.short_name());
   s->BindString16(starting_column + 1, data.keyword());
   s->BindString(starting_column + 2,
@@ -745,7 +820,7 @@ bool KeywordTable::RemoveKeyword(TemplateURLID id) {
   DCHECK(id);
   sql::Statement s(db()->GetCachedStatement(
       SQL_FROM_HERE, "DELETE FROM keywords WHERE id = ?"));
-  s.BindInt64(0, id);
+  s.BindInt64(0, id.value());
 
   return s.Run();
 }
@@ -774,7 +849,7 @@ bool KeywordTable::GetKeywordAsString(TemplateURLID id,
       {"SELECT ", ColumnsForVersion(WebDatabase::kCurrentVersionNumber, true),
        " FROM ", table_name, " WHERE id=?"});
   sql::Statement s(db()->GetUniqueStatement(query));
-  s.BindInt64(0, id);
+  s.BindInt64(0, id.value());
 
   if (!s.Step()) {
     LOG_IF(WARNING, s.Succeeded()) << "No keyword with id: " << id

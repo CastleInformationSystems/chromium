@@ -28,7 +28,7 @@ using AffiliatedRealms =
 using GroupedRealms =
     base::StrongAlias<class GroupedRealmsTag, std::vector<Facet>>;
 
-bool IsValidAndroidCredential(const PasswordForm& form) {
+bool IsValidAndroidCredential(const StoredCredential& form) {
   return form.scheme == PasswordForm::Scheme::kHtml &&
          affiliations::IsValidAndroidFacetURI(form.signon_realm);
 }
@@ -134,9 +134,11 @@ void AffiliatedMatchHelper::GetAffiliatedAndGroupedRealms(
 }
 
 void AffiliatedMatchHelper::InjectAffiliationAndBrandingInformation(
-    std::vector<PasswordForm> forms,
-    base::OnceCallback<void(LoginsResultOrError)> result_callback) {
-  std::vector<PasswordForm*> android_credentials;
+    std::vector<StoredCredential> forms,
+    base::OnceCallback<void(base::expected<std::vector<StoredCredential>,
+                                           PasswordStoreBackendError>)>
+        result_callback) {
+  std::vector<StoredCredential*> android_credentials;
   for (auto& form : forms) {
     if (IsValidAndroidCredential(form)) {
       android_credentials.push_back(&form);
@@ -190,7 +192,7 @@ bool AffiliatedMatchHelper::IsValidWebCredential(
 }
 
 void AffiliatedMatchHelper::CompleteInjectAffiliationAndBrandingInformation(
-    PasswordForm* form,
+    StoredCredential* form,
     base::OnceClosure barrier_closure,
     const affiliations::AffiliatedFacets& results,
     bool success) {

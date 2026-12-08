@@ -6,14 +6,12 @@ static_library("content") {
   sources = [
     "content_utils.cc",
     "content_utils.h",
-    "security_state_tab_helper.cc",
-    "security_state_tab_helper.h",
   ]
 
   public_deps = [ "//components/security_state/core" ]
 
   deps = [
-    "//components/dom_distiller/core",
+    "//components/web_distiller/core",
     "//content/public/browser",
     "//content/public/common",
   ]

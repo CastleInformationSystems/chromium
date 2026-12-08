@@ -5,7 +5,7 @@ Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE file.
 -->
 
-<org.chromium.chrome.browser.dom_distiller.ReaderModeBottomSheetView
+<org.chromium.chrome.browser.reader_mode.ReaderModeBottomSheetView
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -13,16 +13,8 @@ found in the LICENSE file.
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:paddingHorizontal="16dp"
-    android:background="@drawable/reader_mode_bottom_sheet_background">
+    android:background="@drawable/bottom_sheet_background">
 
-    <ImageView
-        android:id="@+id/drag_handle"
-        android:layout_width="32dp"
-        android:layout_height="4dp"
-        android:layout_marginTop="8dp"
-        android:layout_gravity="center_horizontal"
-        android:importantForAccessibility="no"
-        app:srcCompat="@drawable/drag_handlebar" />
 
     <TextView
         android:id="@+id/title"
@@ -46,4 +38,4 @@ found in the LICENSE file.
             android:layout_marginBottom="16dp" />
     </ScrollView>
 
-</org.chromium.chrome.browser.dom_distiller.ReaderModeBottomSheetView>
+</org.chromium.chrome.browser.reader_mode.ReaderModeBottomSheetView>

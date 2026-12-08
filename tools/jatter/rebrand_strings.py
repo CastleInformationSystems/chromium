@@ -78,6 +78,9 @@ FLAG_CHROMIUM = re.compile(r'\bChromium\b')
 FLAG_CHROME = re.compile(r'\b(?:Chromium|Chrome)\b')
 FLAG_GOOGLE = re.compile(r'\b(?:Chromium|Google)\b')
 FLAG_ALL = re.compile(r'\b(?:Chromium|Chrome|Google)\b')
+# M147 kept "Google Pay" and "Google Maps" in autofill but removed these.
+FLAG_AUTOFILL = re.compile(
+    r'\bChromium\b|\bGoogle (?:Wallet|Account|account|products)\b')
 
 # Rule sets for sources.
 SCRUB_CHROME = CHROMIUM + CHROME_WORD
@@ -127,7 +130,7 @@ FAMILIES = [
      FLAG_CHROMIUM),
     ('chrome/app/shared_settings_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
-    ('components/autofill_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
+    ('components/autofill_strings.grdp', SOURCE, CHROMIUM, FLAG_AUTOFILL),
     ('components/components_chromium_strings.grd', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/components_strings.grd', SOURCE, CHROMIUM, FLAG_CHROMIUM),

@@ -12,6 +12,7 @@
 
 #include "base/component_export.h"
 #include "base/containers/span.h"
+#include "base/feature.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/unguessable_token.h"
@@ -34,6 +35,9 @@ namespace network {
 
 class ProxyResolvingClientSocketFactory;
 class P2PMessageThrottler;
+
+COMPONENT_EXPORT(NETWORK_SERVICE)
+BASE_DECLARE_FEATURE(kEnforceP2PSocketPortRestrictions);
 
 // Base class for P2P sockets.
 class COMPONENT_EXPORT(NETWORK_SERVICE) P2PSocket : public mojom::P2PSocket {
@@ -89,6 +93,11 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) P2PSocket : public mojom::P2PSocket {
       uint16_t max_port,
       const P2PHostAndIPEndPoint& remote_address,
       const net::NetworkAnonymizationKey& network_anonymization_key) = 0;
+
+  // Stops all calls to the delegate. The delegate calls this on each of its
+  // sockets before destroying them in its own destructor, because destroying
+  // one socket can synchronously fail other sockets.
+  void ClearDelegate() { delegate_ = nullptr; }
 
   mojo::PendingRemote<mojom::P2PSocketClient> ReleaseClientForTesting();
   mojo::PendingReceiver<mojom::P2PSocket> ReleaseReceiverForTesting();

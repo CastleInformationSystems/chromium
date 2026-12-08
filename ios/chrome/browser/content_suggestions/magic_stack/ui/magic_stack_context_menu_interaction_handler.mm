@@ -39,6 +39,7 @@ BOOL AllowsLongPressForModuleType(ContentSuggestionsModuleType type) {
     case ContentSuggestionsModuleType::kSendTabPromo:
     case ContentSuggestionsModuleType::kTipsWithProductImage:
     case ContentSuggestionsModuleType::kTips:
+    case ContentSuggestionsModuleType::kTipsNTPThemeActionable:
     case ContentSuggestionsModuleType::kMostVisited:
     case ContentSuggestionsModuleType::kShopCard:
     case ContentSuggestionsModuleType::kAppBundlePromo:
@@ -53,26 +54,8 @@ BOOL AllowsLongPressForModuleType(ContentSuggestionsModuleType type) {
 NSString* GetContextMenuTitleForType(ContentSuggestionsModuleType type,
                                      MagicStackModule* config) {
   switch (type) {
-    case ContentSuggestionsModuleType::kTabResumption: {
-      TabResumptionConfig* tabResumptionItemConfig =
-          static_cast<TabResumptionConfig*>(config);
-      if ((commerce::kShopCardVariation.Get().contains(
-               commerce::kShopCardArm3) ||
-           commerce::kShopCardVariation.Get() == commerce::kShopCardArm4) &&
-          tabResumptionItemConfig.shopCardData) {
-        if (tabResumptionItemConfig.shopCardData.shopCardItemType ==
-                ShopCardItemType::kPriceDropOnTab &&
-            tabResumptionItemConfig.shopCardData.priceDrop.has_value()) {
-          return l10n_util::GetNSString(
-              IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_PRICE_DROP_CONTEXT_MENU_TITLE);
-        } else if (tabResumptionItemConfig.shopCardData.shopCardItemType ==
-                   ShopCardItemType::kPriceTrackableProductOnTab) {
-          return l10n_util::GetNSString(
-              IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_CONTEXT_MENU_TITLE);
-        }
-      }
+    case ContentSuggestionsModuleType::kTabResumption:
       return l10n_util::GetNSString(IDS_IOS_TAB_RESUMPTION_CONTEXT_MENU_TITLE);
-    }
     case ContentSuggestionsModuleType::kSafetyCheck:
       return l10n_util::GetNSString(IDS_IOS_SAFETY_CHECK_CONTEXT_MENU_TITLE);
     case ContentSuggestionsModuleType::kPriceTrackingPromo:
@@ -80,6 +63,7 @@ NSString* GetContextMenuTitleForType(ContentSuggestionsModuleType type,
       return @"";
     case ContentSuggestionsModuleType::kTipsWithProductImage:
     case ContentSuggestionsModuleType::kTips:
+    case ContentSuggestionsModuleType::kTipsNTPThemeActionable:
     case ContentSuggestionsModuleType::kSetUpListDefaultBrowser:
     case ContentSuggestionsModuleType::kSetUpListAutofill:
     case ContentSuggestionsModuleType::kCompactedSetUpList:
@@ -104,18 +88,9 @@ NSString* GetContextMenuHideDescriptionForType(
     ContentSuggestionsModuleType type,
     MagicStackModule* config) {
   switch (type) {
-    case ContentSuggestionsModuleType::kTabResumption: {
-      TabResumptionConfig* tabResumptionItemConfig =
-          static_cast<TabResumptionConfig*>(config);
-      if (tabResumptionItemConfig.shopCardData &&
-          tabResumptionItemConfig.shopCardData.shopCardItemType ==
-              ShopCardItemType::kPriceTrackableProductOnTab) {
-        return l10n_util::GetNSString(
-            IDS_IOS_CONTENT_SUGGESTIONS_SHOPCARD_TRACK_PRICE_HIDE_ALT);
-      }
+    case ContentSuggestionsModuleType::kTabResumption:
       return l10n_util::GetNSString(
           IDS_IOS_TAB_RESUMPTION_CONTEXT_MENU_DESCRIPTION);
-    }
     case ContentSuggestionsModuleType::kSafetyCheck:
       return l10n_util::GetNSString(
           IDS_IOS_SAFETY_CHECK_CONTEXT_MENU_DESCRIPTION);
@@ -136,6 +111,7 @@ NSString* GetContextMenuHideDescriptionForType(
               l10n_util::GetNSString(IDS_IOS_SEND_TAB_PROMO_TITLE)));
     case ContentSuggestionsModuleType::kTipsWithProductImage:
     case ContentSuggestionsModuleType::kTips:
+    case ContentSuggestionsModuleType::kTipsNTPThemeActionable:
     case ContentSuggestionsModuleType::kAppBundlePromo:
     case ContentSuggestionsModuleType::kDefaultBrowser:
       return l10n_util::GetNSStringF(
@@ -238,13 +214,13 @@ NSString* GetContextMenuHideDescriptionForType(
 
   NSString* title =
       GetContextMenuHideDescriptionForType(self.type, self.config);
-  UIAction* hideAction = [UIAction
-      actionWithTitle:title
-                image:DefaultSymbolWithPointSize(kHideActionSymbol, 18)
-           identifier:title
-              handler:^(UIAction* action) {
-                weakSelf.shouldHide = YES;
-              }];
+  UIAction* hideAction =
+      [UIAction actionWithTitle:title
+                          image:SymbolWithPointSize(SymbolHideAction, 18)
+                     identifier:title
+                        handler:^(UIAction* action) {
+                          weakSelf.shouldHide = YES;
+                        }];
 
   hideAction.attributes = UIMenuElementAttributesDestructive;
 
@@ -254,15 +230,15 @@ NSString* GetContextMenuHideDescriptionForType(
 /// Returns the menu action to show the card customization settings.
 - (UIAction*)customizeCardAction {
   __weak __typeof(self) weakSelf = self;
-  UIAction* customizeCardAction = [UIAction
-      actionWithTitle:
-          l10n_util::GetNSString(
-              IDS_IOS_MAGIC_STACK_CONTEXT_MENU_CUSTOMIZE_CARDS_TITLE)
-                image:DefaultSymbolWithPointSize(kSliderHorizontalSymbol, 18)
-           identifier:nil
-              handler:^(UIAction* action) {
-                [weakSelf.delegate customizeCardsWasTapped];
-              }];
+  UIAction* customizeCardAction =
+      [UIAction actionWithTitle:
+                    l10n_util::GetNSString(
+                        IDS_IOS_MAGIC_STACK_CONTEXT_MENU_CUSTOMIZE_CARDS_TITLE)
+                          image:SymbolWithPointSize(SymbolSliderHorizontal, 18)
+                     identifier:nil
+                        handler:^(UIAction* action) {
+                          [weakSelf.delegate customizeCardsWasTapped];
+                        }];
   return customizeCardAction;
 }
 
@@ -277,7 +253,7 @@ NSString* GetContextMenuHideDescriptionForType(
   __weak __typeof(self) weakSelf = self;
 
   NSString* title;
-  NSString* symbol;
+  Symbol symbol;
 
   int featureTitle = [self pushNotificationTitleMessageId:moduleType];
 
@@ -285,17 +261,17 @@ NSString* GetContextMenuHideDescriptionForType(
     title = l10n_util::GetNSStringF(
         IDS_IOS_TIPS_NOTIFICATIONS_CONTEXT_MENU_ITEM_OFF,
         l10n_util::GetStringUTF16(featureTitle));
-    symbol = kBellSlashSymbol;
+    symbol = SymbolBellSlash;
   } else {
     title =
         l10n_util::GetNSStringF(IDS_IOS_TIPS_NOTIFICATIONS_CONTEXT_MENU_ITEM,
                                 l10n_util::GetStringUTF16(featureTitle));
-    symbol = kBellSymbol;
+    symbol = SymbolBell;
   }
 
   return [UIAction
       actionWithTitle:title
-                image:DefaultSymbolWithPointSize(symbol, 18)
+                image:SymbolWithPointSize(symbol, 18)
            identifier:nil
               handler:^(UIAction* action) {
                 if (optedIn) {

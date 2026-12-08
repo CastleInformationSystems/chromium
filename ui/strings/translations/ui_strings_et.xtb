@@ -1,7 +1,6 @@
 <?xml version="1.0" ?>
 <!DOCTYPE translationbundle>
 <translationbundle lang="et">
-<translation id="1028699632127661925">Saatmine seadmesse <ph name="DEVICE_NAME" /> …</translation>
 <translation id="111910763555783249">Märguandeseaded</translation>
 <translation id="1127811143501539442">{DAYS,plural, =1{1 päev tagasi}other{# päeva tagasi}}</translation>
 <translation id="1156623771253174079">{SECONDS,plural, =1{1 minut tagasi}other{# minutit tagasi}}</translation>
@@ -12,7 +11,6 @@
 <translation id="1253734725326687145">Puute sihtmärk liikus paremasse ülanurka. Puudutage siin.</translation>
 <translation id="1266864766717917324">Üksust <ph name="CONTENT_TYPE" /> ei õnnestunud jagada</translation>
 <translation id="1269641567813814718">Win</translation>
-<translation id="1291104554099683393">Proovige teksti jagada väiksemate lõikudena.</translation>
 <translation id="1293699935367580298">Esc</translation>
 <translation id="1368832886055348810">Left to Right (Vasakult paremale)</translation>
 <translation id="1383876407941801731">Otsi</translation>
@@ -39,13 +37,11 @@
 <translation id="1901303067676059328">Vali &amp;kõik</translation>
 <translation id="19085484004813472">See on uus funktsioon</translation>
 <translation id="2006524834898217237">Veenduge, et seadmel oleks internetiühendus.</translation>
-<translation id="208586643495776849">Proovige uuesti</translation>
 <translation id="2111134541987263231">Lülitage sisse valik <ph name="BEGIN_BOLD" />Luba inkognito režiimis<ph name="END_BOLD" /></translation>
 <translation id="2141853158323869627">{DAYS,plural, =1{1p}other{#p}}</translation>
 <translation id="2148716181193084225">Täna</translation>
 <translation id="2168039046890040389">Lehekülje üles</translation>
 <translation id="2190355936436201913">(tühi)</translation>
-<translation id="2192232475740621500">Kasuta madalat tihedust</translation>
 <translation id="2267918077332197517">Blokeeri kõik märguanded sellelt saidilt</translation>
 <translation id="2283117145434822734">F6</translation>
 <translation id="2289052229480071835">Puudutage ekraanil puutesihtmärke.</translation>
@@ -57,7 +53,6 @@
 <translation id="2388990488038464401">Kas soovite telefonist sellele numbrile helistada?</translation>
 <translation id="2435457462613246316">Kuva parool</translation>
 <translation id="24452542372838207">Laienda märguannet</translation>
-<translation id="2445449901874883781">Kasuta kõrget tihedust</translation>
 <translation id="2448407890032181691">Puute sihtmärk liikus paremasse alanurka. Puudutage siin.</translation>
 <translation id="2482878487686419369">Märguanded</translation>
 <translation id="2497284189126895209">Kõik failid</translation>
@@ -70,7 +65,6 @@
 <translation id="2586657967955657006">Lõikelaud</translation>
 <translation id="2653844658857826081">UUS</translation>
 <translation id="2666092431469916601">Üles</translation>
-<translation id="2701330563083355633">Jagas <ph name="DEVICE_NAME" /></translation>
 <translation id="2824719307700604149">{YEARS,plural, =1{1 aasta tagasi}other{# aastat tagasi}}</translation>
 <translation id="2878511608894704031">Kustuta kõik</translation>
 <translation id="2907671656515444832">{DAYS,plural, =1{1 p pärast}other{# p pärast}}</translation>
@@ -89,7 +83,6 @@
 <translation id="3306688585798492231">Sisse­ehitatud ekraan</translation>
 <translation id="335581015389089642">Kõne</translation>
 <translation id="3372635229069101468">Klõpsake valikul <ph name="BEGIN_BOLD" />Üksikasjad<ph name="END_BOLD" /></translation>
-<translation id="3389286852084373014">Tekst on liiga pikk</translation>
 <translation id="3406306243914553062">HTML-sisu</translation>
 <translation id="3600566671520689681">{DAYS,plural, =1{1 päev on jäänud}other{# päeva on jäänud}}</translation>
 <translation id="3600969208114796418"><ph name="SAVEAS_EXTENSION_TYPE" />-fail</translation>
@@ -110,6 +103,7 @@
 <translation id="4031910098617850788">F5</translation>
 <translation id="40579289237549812">{UNREAD_NOTIFICATIONS,plural, =1{1 lugemata märguanne}other{# lugemata märguannet}}</translation>
 <translation id="41501027364808384">{COUNT,plural, =1{Lülitage inkognito režiimis sisse järgmine laiendus:}other{Lülitage inkognito režiimis sisse järgmised laiendused:}}</translation>
+<translation id="4230098358142093034">Avaekraan</translation>
 <translation id="4266252015790371705">{MONTHS,plural, =1{1 kuu tagasi}other{# kuud tagasi}}</translation>
 <translation id="4277033906326892359">Veerg <ph name="COLUMN_NAME" /> on sorditud kasvavas järjestuses</translation>
 <translation id="4289300219472526559">Alusta rääkimist</translation>
@@ -131,7 +125,6 @@
 <translation id="5046499563572181734">Puudutage siin</translation>
 <translation id="5076340679995252485">&amp;Kleebi</translation>
 <translation id="520299402983819650"><ph name="QUANTITY" /> PB</translation>
-<translation id="5278860589123563674">Saatmine ebaõnnestus</translation>
 <translation id="5283101102242354279">Lülitage inkognito režiimis sisse laiendus:</translation>
 <translation id="528468243742722775">Lõpeta</translation>
 <translation id="5329858601952122676">&amp;Kustuta</translation>
@@ -150,7 +143,6 @@
 <translation id="5768079895599174203">{DAYS,plural, =1{1 päev ja }other{# päeva ja }}</translation>
 <translation id="5789643057113097023">.</translation>
 <translation id="5843690142429128814">Pilt.</translation>
-<translation id="5860491529813859533">Lülita sisse</translation>
 <translation id="5866104238061687188">{YEARS,plural, =1{1 a pärast}other{# a pärast}}</translation>
 <translation id="588258955323874662">Täisekraan</translation>
 <translation id="5906667377645263094">{SECONDS,plural, =1{1 sekund on jäänud}other{# sekundit on jäänud}}</translation>
@@ -191,7 +183,6 @@
 <translation id="6965382102122355670">OK</translation>
 <translation id="6974053822202609517">Right to Left (Paremalt vasakule)</translation>
 <translation id="7052633198403197513">F1</translation>
-<translation id="7170202025028120564">Teie rakenduse kuvaseaded jõustuvad pärast rakenduse taaskäivitamist.</translation>
 <translation id="7222373446505536781">F11</translation>
 <translation id="7238427729722629793">{MINUTES,plural, =1{1 min on jäänud}other{# min on jäänud}}</translation>
 <translation id="7252604552361840748">Leidke ülalt laiendus</translation>
@@ -201,6 +192,7 @@
 <translation id="7410957453383678442">{MINUTES,plural, =1{1 minut on jäänud}other{# minutit on jäänud}}</translation>
 <translation id="7437971918971306061">Veerg <ph name="COLUMN_NAME" /> on sortimata.</translation>
 <translation id="7460907917090416791"><ph name="QUANTITY" /> TB</translation>
+<translation id="7485236722522518129">F4</translation>
 <translation id="7507604095951736240">Emotikonid</translation>
 <translation id="7620655452534002301">Eemaldatud.</translation>
 <translation id="7658239707568436148">Tühista</translation>
@@ -247,7 +239,6 @@
 <translation id="9170848237812810038">&amp;Võta tagasi</translation>
 <translation id="9195990613383871904">Homme</translation>
 <translation id="928628199082367701">Super</translation>
-<translation id="932327136139879170">Kodu</translation>
 <translation id="944069440740578670">Lugemata märguanded</translation>
 <translation id="966963601246348639">{SECONDS,plural, =1{1 sekund tagasi}other{# sekundit tagasi}}</translation>
 </translationbundle>

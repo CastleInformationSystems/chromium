@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "ui/base/ui_base_types.h"
@@ -39,10 +40,13 @@ WaylandPopup::WaylandPopup(PlatformWindowDelegate* delegate,
          "show up.";
 }
 
-WaylandPopup::~WaylandPopup() = default;
+WaylandPopup::~WaylandPopup() {
+  // Child popups must be unmapped before `xdg_popup_` is destroyed.
+  HideChildPopups();
+}
 
 bool WaylandPopup::CreateShellPopup() {
-  DCHECK(parent_window() && !xdg_popup_);
+  CHECK(parent_window() && !xdg_popup_, base::NotFatalUntil::M163);
 
   // Use `xdg_parent_window` and do appropriate origin transformations when
   // sending requests through Wayland.
@@ -56,11 +60,18 @@ bool WaylandPopup::CreateShellPopup() {
       parent_window()->applied_state().window_scale) {
     // If scale changed while this was hidden (when WaylandPopup hides, parent
     // window's child is reset), update buffer scale accordingly.
+    auto weak_this = AsWeakPtr();
     UpdateWindowScale(true);
+    if (!weak_this) {
+      return false;
+    }
   }
 
+  // The popup's bounds must be relative to the parent window's geometry, rather
+  // than the root surface origin. See https://crbug.com/1292486.
   auto bounds_dip =
-      wl::TranslateWindowBoundsToParentDIP(this, xdg_parent_window);
+      wl::TranslateWindowBoundsToParentDIP(this, xdg_parent_window) -
+      xdg_parent_window->GetWindowGeometryOffsetInDIP();
   bounds_dip.Inset(delegate()->CalculateInsetsInDIP(GetPlatformWindowState()));
 
   // At this point, both `bounds` and `anchor_rect` parameters here are in
@@ -121,12 +132,20 @@ void WaylandPopup::Show(bool inactive) {
 
   // Map parent window as WaylandPopup cannot become a visible child of a
   // window that is not mapped.
-  DCHECK(parent_window());
-  if (!parent_window()->IsVisible())
+  CHECK(parent_window(), base::NotFatalUntil::M163);
+  auto weak_this = AsWeakPtr();
+  if (!parent_window()->IsVisible()) {
     parent_window()->Show(false);
+  }
+  if (!weak_this) {
+    return;
+  }
 
-  if (!CreateShellPopup()) {
+  if (!CreateShellPopup() && weak_this) {
     Close();
+    return;
+  }
+  if (!weak_this) {
     return;
   }
 
@@ -139,8 +158,10 @@ void WaylandPopup::Hide() {
     return;
   }
 
-  if (child_popup()) {
-    child_popup()->Hide();
+  auto weak_this = AsWeakPtr();
+  HideChildPopups();
+  if (!weak_this || !xdg_popup_) {
+    return;
   }
 
   // Note that the xdg_popup object should be destroyed before we touch
@@ -154,7 +175,12 @@ void WaylandPopup::Hide() {
   // buffer to the root surface. However, compositors often get it wrong, and it
   // makes sense only if the xdg_popup object is going to be reused, which is
   // not the case here.
-  parent_window()->set_child_popup(nullptr);
+  //
+  // The parent may have had another popup shown after this one, in which case
+  // its `child_popup_` refers to that popup and must not be reset.
+  if (parent_window() && parent_window()->child_popup() == this) {
+    parent_window()->set_child_popup(nullptr);
+  }
   xdg_popup_.reset();
 
   WaylandWindow::Hide();
@@ -179,13 +205,18 @@ void WaylandPopup::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
   }
 
   auto old_bounds_dip = GetBoundsInDIP();
+  auto weak_this = AsWeakPtr();
   WaylandWindow::SetBoundsInDIP(bounds_dip);
+  if (!weak_this) {
+    return;
+  }
 
   // The shell popup can be null if bounds are being fixed during
   // the initialization. See WaylandPopup::CreateShellPopup.
   if (xdg_popup_ && old_bounds_dip != bounds_dip) {
     auto bounds_dip_in_parent =
-        wl::TranslateWindowBoundsToParentDIP(this, xdg_parent_window);
+        wl::TranslateWindowBoundsToParentDIP(this, xdg_parent_window) -
+        xdg_parent_window->GetWindowGeometryOffsetInDIP();
     bounds_dip_in_parent.Inset(
         delegate()->CalculateInsetsInDIP(GetPlatformWindowState()));
 
@@ -211,19 +242,34 @@ void WaylandPopup::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
   }
 }
 
-void WaylandPopup::HandlePopupConfigure(const gfx::Rect& bounds_dip) {
+void WaylandPopup::HandlePopupConfigure(const gfx::Rect& geometry_dip) {
   auto* xdg_parent_window = GetXdgParentWindow();
   if (!xdg_parent_window) {
     return;
   }
 
-  // Use UI scale to scale the bounds received from the Wayland compositor (ie:
-  // non-empty `bounds_dip`) as it is an internal scaling factor, which the
-  // compositor is not aware of.
+  // Unlike xdg_toplevel, an empty xdg_popup configure does not let the client
+  // decide the size, and positioner sizes are always positive. Keep the
+  // current bounds, which are already in toplevel coordinates and include the
+  // decoration insets.
+  if (geometry_dip.IsEmpty()) {
+    pending_configure_state_.bounds_dip = GetBoundsInDIP();
+    pending_configure_state_.geometry_size_dip =
+        applied_state().geometry_size_dip;
+    pending_configure_state_.size_px = applied_state().size_px;
+    return;
+  }
+
+  // Use UI scale to scale the bounds received from the Wayland compositor as it
+  // is an internal scaling factor, which the compositor is not aware of.
+  pending_configure_state_.geometry_size_dip = geometry_dip.size();
+  const float ui_scale = applied_state().ui_scale;
   gfx::Rect pending_bounds_dip(
-      bounds_dip.IsEmpty() ? GetBoundsInDIP()
-                           : gfx::ScaleToEnclosingRectIgnoringError(
-                                 bounds_dip, 1.0f / applied_state().ui_scale));
+      gfx::ScaleToEnclosingRectIgnoringError(geometry_dip, 1.0f / ui_scale)
+          .origin(),
+      gfx::ScaleToEnclosingRectIgnoringError(gfx::Rect(geometry_dip.size()),
+                                             1.0f / ui_scale)
+          .size());
 
   // The origin is relative to parent's window geometry.
   // See https://crbug.com/1292486.
@@ -245,7 +291,11 @@ void WaylandPopup::HandlePopupConfigure(const gfx::Rect& bounds_dip) {
 
 void WaylandPopup::HandleSurfaceConfigure(uint32_t serial) {
   if (schedule_redraw_) {
+    auto weak_this = AsWeakPtr();
     delegate()->OnDamageRect(gfx::Rect{applied_state().size_px});
+    if (!weak_this) {
+      return;
+    }
     schedule_redraw_ = false;
   }
   ProcessPendingConfigureState(serial);
@@ -275,13 +325,13 @@ base::WeakPtr<WaylandWindow> WaylandPopup::AsWeakPtr() {
 void WaylandPopup::OnCloseRequest() {
   // Before calling OnCloseRequest, the `xdg_popup_` must become hidden and
   // only then call OnCloseRequest().
-  DCHECK(!xdg_popup_);
+  CHECK(!xdg_popup_, base::NotFatalUntil::M163);
   WaylandWindow::OnCloseRequest();
 }
 
 bool WaylandPopup::OnInitialize(PlatformWindowInitProperties properties,
                                 PlatformWindowDelegate::State* state) {
-  DCHECK(parent_window());
+  CHECK(parent_window(), base::NotFatalUntil::M163);
 
   // `window_state` is always `kNormal` on WaylandPopup.
   state->window_state = PlatformWindowState::kNormal;
@@ -305,14 +355,8 @@ void WaylandPopup::SetWindowGeometry(
     return;
   }
 
-  // State's `bounds_dip` is in UI coordinates space (ie: ui_scale'd), thus
-  // before sending it through Wayland, it must be reverse-transformed to
-  // Wayland coordinates space.
-  gfx::Rect geometry_dip(gfx::ScaleToEnclosingRectIgnoringError(
-      gfx::Rect(state.bounds_dip.size()), state.ui_scale));
-
-  geometry_dip.Inset(delegate()->CalculateInsetsInDIP(state.window_state));
-  xdg_popup_->SetWindowGeometry(geometry_dip);
+  xdg_popup_->SetWindowGeometry(gfx::Rect(
+      GetWindowGeometryOriginInWaylandDIP(state), state.geometry_size_dip));
 }
 
 void WaylandPopup::AckConfigure(uint32_t serial) {

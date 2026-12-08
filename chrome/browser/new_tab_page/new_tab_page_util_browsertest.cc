@@ -14,25 +14,22 @@
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/new_tab_page/modules/modules_constants.h"
+#include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/signin_browser_test_base.h"
 #include "chrome/browser/sync/sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/webui/new_tab_page/ntp_pref_names.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/grit/generated_resources.h"
-#include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/platform_browser_test.h"
 #include "chrome/test/base/scoped_browser_locale.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/ntp_tiles/features.h"
-#include "components/ntp_tiles/pref_names.h"
 #include "components/ntp_tiles/tile_type.h"
 #include "components/optimization_guide/core/optimization_guide_logger.h"
-#include "components/optimization_guide/core/optimization_guide_switches.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
+#include "components/policy/core/common/policy_map.h"
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -56,15 +53,25 @@ std::unique_ptr<KeyedService> CreateTestSyncService(
 
 const char kSampleUserEmail[] = "user@gmail.com";
 
-base::ListValue CreatePolicyList(const std::string& name,
-                                 const std::string& url) {
-  base::DictValue shortcut_item;
-  shortcut_item.Set("name", name);
-  shortcut_item.Set("url", url);
-  base::ListValue policy_list;
-  policy_list.Append(std::move(shortcut_item));
-  return policy_list;
+// TODO(b:514161985): Enable on Android once enterprise shortcuts are
+// implemented there. Only used by the enterprise shortcuts tests below.
+#if !BUILDFLAG(IS_ANDROID)
+// Sets the NTPShortcuts policy to a single shortcut.
+void SetNtpShortcutsPolicy(policy::MockConfigurationPolicyProvider& provider,
+                           const std::string& name,
+                           const std::string& url) {
+  base::DictValue shortcut;
+  shortcut.Set("name", name);
+  shortcut.Set("url", url);
+  base::ListValue shortcuts;
+  shortcuts.Append(std::move(shortcut));
+  policy::PolicyMap policies;
+  policies.Set(policy::key::kNTPShortcuts, policy::POLICY_LEVEL_MANDATORY,
+               policy::POLICY_SCOPE_USER, policy::POLICY_SOURCE_PLATFORM,
+               base::Value(std::move(shortcuts)), nullptr);
+  provider.UpdateChromePolicy(policies);
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 
@@ -97,7 +104,7 @@ class NewTabPageUtilBrowserTest : public SigninBrowserTestBase,
     // Disable the field trial testing config as the tests in this file care
     // about whether features are overridden or not.
     cmd->AppendSwitch(variations::switches::kDisableFieldTrialTestingConfig);
-    cmd->AppendSwitch(optimization_guide::switches::kDebugLoggingEnabled);
+    cmd->AppendSwitch(optimization_guide::kDebugLoggingEnabledSwitch);
   }
 
   OptimizationGuideKeyedService* GetOptimizationGuideKeyedService() {
@@ -273,6 +280,9 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
                                 : " disabled: not signed in"));
 }
 
+// TODO(b:502297163): Enable on Android once the NTPSharepointCardVisible
+// policy is supported there. The policy is not generated for Android.
+#if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
                        EnableMicrosoftFilesByFlag) {
   policy::PolicyMap policies;
@@ -296,6 +306,7 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilDisableFlagBrowserTest,
   CheckInternalsLog(std::string(ntp_features::kNtpSharepointModule.name) +
                     " disabled: feature flag forced off");
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
                        MicrosoftFilesPolicyDisabled) {
@@ -304,6 +315,9 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
                     " disabled: disabled by policy");
 }
 
+// TODO(b:502297163): Enable on Android once the NTPOutlookCardVisible policy
+// is supported there. The policy is not generated for Android.
+#if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
                        EnableOutlookCalendarByFlag) {
   policy::PolicyMap policies;
@@ -327,6 +341,7 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilDisableFlagBrowserTest,
   CheckInternalsLog(std::string(ntp_features::kNtpOutlookCalendarModule.name) +
                     " disabled: feature flag forced off");
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
                        OutlookCalendarPolicyDisabled) {
@@ -335,125 +350,51 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
                     " disabled: disabled by policy");
 }
 
-class NewTabPageUtilTileTypesEnterpriseShortcutsDisabledBrowserTest
+// TODO(b:514161985): Enable on Android once enterprise shortcuts are
+// implemented there. The implementation is compiled out on Android and
+// `IsEnterpriseShortcutsEnabled()` always returns false.
+#if !BUILDFLAG(IS_ANDROID)
+class NewTabPageUtilTileTypesEnterpriseShortcutsBrowserTest
     : public NewTabPageUtilBrowserTest {
  public:
-  NewTabPageUtilTileTypesEnterpriseShortcutsDisabledBrowserTest() {
-    features().InitWithFeatures({}, {ntp_tiles::kNtpEnterpriseShortcuts});
-  }
+  NewTabPageUtilTileTypesEnterpriseShortcutsBrowserTest() = default;
 };
 
-IN_PROC_BROWSER_TEST_P(
-    NewTabPageUtilTileTypesEnterpriseShortcutsDisabledBrowserTest,
-    GetEnabledTileTypes) {
-  // By default, Custom Links should be enabled.
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
-            std::set<ntp_tiles::TileType>({ntp_tiles::TileType::kCustomLinks}));
-
-  // Set enterprise shortcuts policy.
-  browser()->profile()->GetPrefs()->SetList(
-      ntp_tiles::prefs::kEnterpriseShortcutsPolicyList,
-      CreatePolicyList("work name", "https://work.com/"));
-
-  // If custom links are explicitly disabled, it falls back to Top Sites.
-  browser()->profile()->GetPrefs()->SetBoolean(
-      ntp_prefs::kNtpCustomLinksVisible, false);
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
-            std::set<ntp_tiles::TileType>({ntp_tiles::TileType::kTopSites}));
-
-  // Edge case: If enterprise shortcuts are visible (pref=true) but the
-  // feature is disabled, code forces Custom Links back on.
-  browser()->profile()->GetPrefs()->SetBoolean(
-      ntp_prefs::kNtpEnterpriseShortcutsVisible, true);
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
-            std::set<ntp_tiles::TileType>({ntp_tiles::TileType::kCustomLinks}));
-}
-
-class NewTabPageUtilTileTypesEnterpriseShortcutsEnabledNoMixingBrowserTest
-    : public NewTabPageUtilBrowserTest {
- public:
-  NewTabPageUtilTileTypesEnterpriseShortcutsEnabledNoMixingBrowserTest() {
-    features().InitWithFeaturesAndParameters(
-        {{ntp_tiles::kNtpEnterpriseShortcuts,
-          {{ntp_tiles::kNtpEnterpriseShortcutsAllowMixingParam.name,
-            "false"}}}},
-        {});
-  }
-};
-
-IN_PROC_BROWSER_TEST_P(
-    NewTabPageUtilTileTypesEnterpriseShortcutsEnabledNoMixingBrowserTest,
-    GetEnabledTileTypes) {
+IN_PROC_BROWSER_TEST_P(NewTabPageUtilTileTypesEnterpriseShortcutsBrowserTest,
+                       GetEnabledTileTypes) {
   // By default, personal shortcuts are visible (Custom Links).
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
+  EXPECT_EQ(GetEnabledTileTypes(GetProfile()),
             std::set<ntp_tiles::TileType>({ntp_tiles::TileType::kCustomLinks}));
 
   // Set enterprise shortcuts policy.
-  browser()->profile()->GetPrefs()->SetList(
-      ntp_tiles::prefs::kEnterpriseShortcutsPolicyList,
-      CreatePolicyList("work name", "https://work.com/"));
+  SetNtpShortcutsPolicy(policy_provider(), "work name", "https://work.com/");
 
-  // If enterprise shortcuts are enabled and mixing is DISABLED,
-  // personal shortcuts (Custom Links) should disappear.
-  browser()->profile()->GetPrefs()->SetBoolean(
+  // If enterprise shortcuts are also visible, both should be enabled.
+  GetProfile()->GetPrefs()->SetBoolean(
       ntp_prefs::kNtpEnterpriseShortcutsVisible, true);
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
-            std::set<ntp_tiles::TileType>(
-                {ntp_tiles::TileType::kEnterpriseShortcuts}));
-
-  // Remove enterprise shortcuts policy, personal shortcuts should be visible.
-  browser()->profile()->GetPrefs()->SetList(
-      ntp_tiles::prefs::kEnterpriseShortcutsPolicyList, base::ListValue());
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
-            std::set<ntp_tiles::TileType>({ntp_tiles::TileType::kCustomLinks}));
-}
-
-class NewTabPageUtilTileTypesEnterpriseShortcutsEnabledAllowMixingBrowserTest
-    : public NewTabPageUtilBrowserTest {
- public:
-  NewTabPageUtilTileTypesEnterpriseShortcutsEnabledAllowMixingBrowserTest() {
-    features().InitWithFeaturesAndParameters(
-        {{ntp_tiles::kNtpEnterpriseShortcuts,
-          {{ntp_tiles::kNtpEnterpriseShortcutsAllowMixingParam.name, "true"}}}},
-        {});
-  }
-};
-
-IN_PROC_BROWSER_TEST_P(
-    NewTabPageUtilTileTypesEnterpriseShortcutsEnabledAllowMixingBrowserTest,
-    GetEnabledTileTypes) {
-  // By default, personal shortcuts are visible (Custom Links).
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
-            std::set<ntp_tiles::TileType>({ntp_tiles::TileType::kCustomLinks}));
-
-  // Set enterprise shortcuts policy.
-  browser()->profile()->GetPrefs()->SetList(
-      ntp_tiles::prefs::kEnterpriseShortcutsPolicyList,
-      CreatePolicyList("work name", "https://work.com/"));
-
-  // If enterprise shortcuts are also visible AND mixing is ALLOWED,
-  // both should be enabled.
-  browser()->profile()->GetPrefs()->SetBoolean(
-      ntp_prefs::kNtpEnterpriseShortcutsVisible, true);
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
+  EXPECT_EQ(GetEnabledTileTypes(GetProfile()),
             std::set<ntp_tiles::TileType>(
                 {ntp_tiles::TileType::kCustomLinks,
                  ntp_tiles::TileType::kEnterpriseShortcuts}));
 
   // If personal shortcuts are explicitly hidden by the user,
   // only enterprise should remain.
-  browser()->profile()->GetPrefs()->SetBoolean(
-      ntp_prefs::kNtpPersonalShortcutsVisible, false);
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
+  GetProfile()->GetPrefs()->SetBoolean(ntp_prefs::kNtpPersonalShortcutsVisible,
+                                       false);
+  EXPECT_EQ(GetEnabledTileTypes(GetProfile()),
             std::set<ntp_tiles::TileType>(
                 {ntp_tiles::TileType::kEnterpriseShortcuts}));
 
   // Remove enterprise shortcuts policy, personal shortcuts should be visible.
-  browser()->profile()->GetPrefs()->SetList(
-      ntp_tiles::prefs::kEnterpriseShortcutsPolicyList, base::ListValue());
-  EXPECT_EQ(GetEnabledTileTypes(browser()->profile()),
+  policy_provider().UpdateChromePolicy(policy::PolicyMap());
+  EXPECT_EQ(GetEnabledTileTypes(GetProfile()),
             std::set<ntp_tiles::TileType>({ntp_tiles::TileType::kCustomLinks}));
 }
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         NewTabPageUtilTileTypesEnterpriseShortcutsBrowserTest,
+                         testing::Bool());
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 class NewTabPageUtilFeatureOptimizationModuleRemovalTest :
   public NewTabPageUtilBrowserTest {
@@ -471,12 +412,11 @@ IN_PROC_BROWSER_TEST_P(
   const std::string module_id = ntp_modules::kGoogleCalendarModuleId;
 
   // Act.
-  DisableModuleAutoRemoval(browser()->profile(), module_id);
+  DisableModuleAutoRemoval(GetProfile(), module_id);
 
   // Assert.
   const bool actual_value =
-      browser()
-          ->profile()
+      GetProfile()
           ->GetPrefs()
           ->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict)
           .FindBool(module_id)
@@ -494,10 +434,10 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilFeatureOptimizationModuleRemovalTest,
   };
 
   // Act.
-  DisableModuleListAutoRemoval(browser()->profile(), module_ids);
+  DisableModuleListAutoRemoval(GetProfile(), module_ids);
 
   // Assert.
-  const auto& dict_pref = browser()->profile()->GetPrefs()->GetDict(
+  const auto& dict_pref = GetProfile()->GetPrefs()->GetDict(
       ntp_prefs::kNtpModulesAutoRemovalDisabledDict);
   for (const auto& module_id : module_ids) {
     EXPECT_TRUE(dict_pref.FindBool(module_id).value_or(false));
@@ -579,7 +519,8 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
 
   const Time expected_time = initial_time + time_delta;
   const int expected_staleness_count = is_null_timestamp ? 0 : 1;
-  const int expected_dict_size = is_null_timestamp ? 0 : GetModules().size();
+  const size_t expected_dict_size =
+      is_null_timestamp ? 0u : GetModules().size();
 
   // Act.
   FastForwardBy(time_delta);
@@ -622,8 +563,8 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
   const Time expected_time =
       is_above_update_threshold ? initial_time + time_delta : initial_time;
   const int expected_staleness_count = is_above_update_threshold ? 1 : 0;
-  const int expected_dict_size =
-      is_above_update_threshold ? GetModules().size() : 0;
+  const size_t expected_dict_size =
+      is_above_update_threshold ? GetModules().size() : 0u;
   const int expected_histogram_count = is_above_update_threshold ? 1 : 0;
 
   // Act.
@@ -669,8 +610,8 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
   const Time expected_time =
       is_force_disabled_all_modules ? initial_time : initial_time + time_delta;
   const int expected_staleness_count = is_force_disabled_all_modules ? 0 : 1;
-  const int expected_dict_size =
-      is_force_disabled_all_modules ? 0 : GetModules().size();
+  const size_t expected_dict_size =
+      is_force_disabled_all_modules ? 0u : GetModules().size();
   const int expected_histogram_count = is_force_disabled_all_modules ? 1 : 0;
 
   // Act.
@@ -716,8 +657,8 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
   const Time expected_time = initial_time + time_delta;
   const int expected_google_calendar_staleness_count =
       is_force_disabled_google_calendar ? 0 : 1;
-  const int expected_dict_size =
-      is_force_disabled_google_calendar ? 1 : GetModules().size();
+  const size_t expected_dict_size =
+      is_force_disabled_google_calendar ? 1u : GetModules().size();
   const int expected_histogram_count =
       is_force_disabled_google_calendar ? 1 : 0;
 
@@ -749,6 +690,9 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
       expected_histogram_count);
 }
 
+// TODO(b:502297163): Enable on Android once the NTPCardsVisible policy is
+// supported there. The policy is not generated for Android.
+#if !BUILDFLAG(IS_ANDROID)
 // Parameterized to test for modules with managed preferences.
 IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
                        ShouldUpdateModuleStalenessWithManagedPreference) {
@@ -788,6 +732,7 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
         base::PersistentHash(module_id), expected_histogram_count);
   }
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 // Parameterized to test for logging the module staleness count metric.
 // In either case, the module staleness count is always logged.
@@ -881,6 +826,11 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
 
   EXPECT_EQ(updated_time, is_above_update_threshold ? Now() : initial_time);
   EXPECT_EQ(updated_count, is_above_update_threshold ? 1 : 0);
+
+  histogram_tester_.ExpectBucketCount(
+      "NewTabPage.MostVisited.AutoRemovalSkipped",
+      NtpShortcutsAutoRemovalReason::kStaleDaysCount,
+      is_above_update_threshold ? 1 : 0);
 }
 
 IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
@@ -906,6 +856,11 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
 
   EXPECT_EQ(updated_time, is_auto_removal_disabled ? initial_time : Now());
   EXPECT_EQ(updated_count, is_auto_removal_disabled ? 0 : 1);
+
+  histogram_tester_.ExpectBucketCount(
+      "NewTabPage.MostVisited.AutoRemovalSkipped",
+      NtpShortcutsAutoRemovalReason::kDisabled,
+      is_auto_removal_disabled ? 1 : 0);
 }
 
 IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
@@ -931,6 +886,72 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
 
   EXPECT_EQ(updated_time, are_shortcuts_hidden ? initial_time : Now());
   EXPECT_EQ(updated_count, are_shortcuts_hidden ? 0 : 1);
+
+  histogram_tester_.ExpectBucketCount(
+      "NewTabPage.MostVisited.AutoRemovalSkipped",
+      NtpShortcutsAutoRemovalReason::kNotVisible, are_shortcuts_hidden ? 1 : 0);
+}
+
+// TODO(b:514161985): Enable on Android once enterprise shortcuts are
+// implemented there. The implementation is compiled out on Android and
+// `IsEnterpriseShortcutsEnabled()` always returns false.
+#if !BUILDFLAG(IS_ANDROID)
+// Parameterized to test for shortcuts with managed preference.
+IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
+                       ShouldUpdateShortcutsStalenessWithManagedPreference) {
+  // Arrange.
+  InitMockShortcutsPrefs();
+  const bool is_managed_preference = GetParam();
+  if (is_managed_preference) {
+    SetNtpShortcutsPolicy(policy_provider(), "work name", "https://work.com/");
+    GetProfile()->GetPrefs()->SetBoolean(
+        ntp_prefs::kNtpEnterpriseShortcutsVisible, true);
+  }
+
+  const TimeDelta staleness_threshold =
+      ntp_features::kShortcutsMinStalenessUpdateTimeInterval.Get();
+  const TimeDelta time_delta = staleness_threshold + base::Seconds(1);
+
+  // Act.
+  FastForwardBy(time_delta);
+  UpdateShortcutsStaleness(GetProfile());
+
+  // Assert.
+  histogram_tester_.ExpectBucketCount(
+      "NewTabPage.MostVisited.AutoRemovalSkipped",
+      NtpShortcutsAutoRemovalReason::kManagedPreference,
+      is_managed_preference ? 1 : 0);
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+// Parameterized to test for logging the shortcuts staleness count metric.
+IN_PROC_BROWSER_TEST_P(NewTabPageUtilStalenessUpdateBrowserTest,
+                       ShouldLogShortcutsStalenessCountMetric) {
+  // Arrange.
+  InitMockShortcutsPrefs();
+  const bool is_above_staleness_count = GetParam();
+  const int shortcuts_staleness_count = is_above_staleness_count ? 15 : 0;
+  if (is_above_staleness_count) {
+    GetProfile()->GetPrefs()->SetInteger(ntp_prefs::kNtpShortcutsStalenessCount,
+                                         shortcuts_staleness_count);
+  }
+
+  const TimeDelta staleness_threshold =
+      ntp_features::kShortcutsMinStalenessUpdateTimeInterval.Get();
+  const TimeDelta time_delta = staleness_threshold + base::Seconds(1);
+
+  // Act.
+  FastForwardBy(time_delta);
+  UpdateShortcutsStaleness(GetProfile());
+
+  // Assert.
+  EXPECT_EQ(GetProfile()->GetPrefs()->GetInteger(
+                ntp_prefs::kNtpShortcutsStalenessCount),
+            shortcuts_staleness_count + 1);
+
+  histogram_tester_.ExpectUniqueSample(
+      "NewTabPage.MostVisited.AutoRemovalStaleDays", shortcuts_staleness_count,
+      1);
 }
 
 INSTANTIATE_TEST_SUITE_P(All, NewTabPageUtilBrowserTest, testing::Bool());
@@ -942,21 +963,6 @@ INSTANTIATE_TEST_SUITE_P(All,
 INSTANTIATE_TEST_SUITE_P(All,
                          NewTabPageUtilDisableFlagBrowserTest,
                          testing::Bool());
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    NewTabPageUtilTileTypesEnterpriseShortcutsDisabledBrowserTest,
-    testing::Bool());
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    NewTabPageUtilTileTypesEnterpriseShortcutsEnabledNoMixingBrowserTest,
-    testing::Bool());
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    NewTabPageUtilTileTypesEnterpriseShortcutsEnabledAllowMixingBrowserTest,
-    testing::Bool());
 
 INSTANTIATE_TEST_SUITE_P(All,
                          NewTabPageUtilFeatureOptimizationModuleRemovalTest,

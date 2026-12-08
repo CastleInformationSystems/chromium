@@ -44,7 +44,7 @@ std::string GetSchemeString(PaymentLinkValidator::Scheme scheme) {
     case PaymentLinkValidator::Scheme::kDana:
       return "Dana";
     case PaymentLinkValidator::Scheme::kInvalid:
-      NOTREACHED();
+      return "Invalid";
   }
 }
 
@@ -58,11 +58,35 @@ struct A2AInvokePaymentAppMetricsTestParam {
 TEST(FacilitatedPaymentsMetricsTest, LogPixCodeCopied) {
   base::HistogramTester histogram_tester;
 
-  LogPixCodeCopied(ukm::UkmRecorder::GetNewSourceID());
+  LogPixCodeCopied(ukm::UkmRecorder::GetNewSourceID(), /*has_iframe=*/false);
 
   histogram_tester.ExpectUniqueSample("FacilitatedPayments.Pix.PixCodeCopied",
                                       /*sample=*/true,
                                       /*expected_bucket_count=*/1);
+}
+
+// Tests that the heuristic signals are logged as a bitmask, under the variant
+// for whether the pass decoded a QR code.
+TEST(FacilitatedPaymentsMetricsTest, LogQrCodeHeuristicSignals) {
+  // The design's bit values: link = 1, square = 2, URL keyword = 4 and text
+  // keyword = 8.
+  static constexpr int kSquareAndUrlKeywordSample = 2 + 4;
+  static constexpr int kAllSignalsSample = 1 + 2 + 4 + 8;
+  base::HistogramTester histogram_tester;
+
+  LogQrCodeHeuristicSignals(
+      QrCodeHeuristicSignals({QrCodeHeuristicSignal::kSquareCandidate,
+                              QrCodeHeuristicSignal::kUrlKeywordMatch}),
+      /*qr_code_found=*/true);
+  LogQrCodeHeuristicSignals(QrCodeHeuristicSignals::All(),
+                            /*qr_code_found=*/false);
+
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.QrCode.HeuristicSignals.QrFound",
+      kSquareAndUrlKeywordSample, /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.QrCode.HeuristicSignals.QrNotFound",
+      kAllSignalsSample, /*expected_bucket_count=*/1);
 }
 
 TEST(FacilitatedPaymentsMetricsTest, LogPixCodeCopiedInIframe) {
@@ -76,14 +100,100 @@ TEST(FacilitatedPaymentsMetricsTest, LogPixCodeCopiedInIframe) {
       /*expected_bucket_count=*/1);
 }
 
-TEST(FacilitatedPaymentsMetricsTest, LogEwalletPaymentLinkDetected) {
+class FacilitatedPaymentsMetricsPixIframeUrlTypeTest
+    : public testing::TestWithParam<PixIframeUrlType> {};
+
+TEST_P(FacilitatedPaymentsMetricsPixIframeUrlTypeTest, LogPixIframeUrlType) {
   base::HistogramTester histogram_tester;
 
-  LogPaymentLinkDetected(ukm::UkmRecorder::GetNewSourceID());
+  LogPixIframeUrlType(GetParam());
+
+  histogram_tester.ExpectUniqueSample("FacilitatedPayments.Pix.Iframe.UrlType",
+                                      /*sample=*/GetParam(),
+                                      /*expected_bucket_count=*/1);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    FacilitatedPaymentsMetricsTest,
+    FacilitatedPaymentsMetricsPixIframeUrlTypeTest,
+    testing::Values(PixIframeUrlType::kOtherNonEmptyUrl,
+                    PixIframeUrlType::kAboutBlank,
+                    PixIframeUrlType::kEmpty,
+                    PixIframeUrlType::kAboutSrcDoc,
+                    PixIframeUrlType::kNonEmptyAndSameOriginAsMainFrame));
+
+TEST(FacilitatedPaymentsMetricsTest, LogPixIframeIsSameOrigin) {
+  base::HistogramTester histogram_tester;
+
+  LogPixIframeIsSameOriginAsMainFrame(/*is_same_origin=*/true);
+
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.Pix.Iframe.IsSameOrigin",
+      /*sample=*/true,
+      /*expected_bucket_count=*/1);
+}
+
+class FacilitatedPaymentsMetricsPaymentLinkDetectedTest
+    : public testing::TestWithParam<PaymentLinkValidator::Scheme> {};
+
+INSTANTIATE_TEST_SUITE_P(
+    FacilitatedPaymentsMetricsTest,
+    FacilitatedPaymentsMetricsPaymentLinkDetectedTest,
+    testing::Values(PaymentLinkValidator::Scheme::kDuitNow,
+                    PaymentLinkValidator::Scheme::kShopeePay,
+                    PaymentLinkValidator::Scheme::kTngd,
+                    PaymentLinkValidator::Scheme::kPromptPay,
+                    PaymentLinkValidator::Scheme::kMomo,
+                    PaymentLinkValidator::Scheme::kDana,
+                    PaymentLinkValidator::Scheme::kInvalid));
+
+TEST_P(FacilitatedPaymentsMetricsPaymentLinkDetectedTest,
+       LogEwalletPaymentLinkDetected) {
+  base::HistogramTester histogram_tester;
+
+  LogPaymentLinkDetected(ukm::UkmRecorder::GetNewSourceID(), GetParam());
 
   histogram_tester.ExpectUniqueSample("FacilitatedPayments.PaymentLinkDetected",
                                       /*sample=*/true,
                                       /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      base::StrCat({"FacilitatedPayments.PaymentLinkDetected.",
+                    GetSchemeString(GetParam())}),
+      /*sample=*/true,
+      /*expected_bucket_count=*/1);
+}
+
+TEST(FacilitatedPaymentsMetricsTest,
+     LogPaymentLinkDetectedAndEligibleForAccountLinking) {
+  base::HistogramTester histogram_tester;
+
+  LogPaymentLinkDetectedAndEligibleForAccountLinking();
+
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.PaymentLinkDetected.EligibleForAccountLinking",
+      /*sample=*/true,
+      /*expected_bucket_count=*/1);
+}
+
+TEST(FacilitatedPaymentsMetricsTest,
+     LogEwalletNewAccountLinkingFlowExitedReason) {
+  base::HistogramTester histogram_tester;
+
+  LogEwalletNewAccountLinkingFlowExitedReason(
+      EwalletNewAccountLinkingFlowExitedReason::kNoSupportedCreationOption,
+      PaymentLinkValidator::Scheme::kShopeePay);
+
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.Ewallet.NewAccountLinkingFlowExitedReason",
+      /*sample=*/
+      EwalletNewAccountLinkingFlowExitedReason::kNoSupportedCreationOption,
+      /*expected_bucket_count=*/1);
+
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.Ewallet.NewAccountLinkingFlowExitedReason.ShopeePay",
+      /*sample=*/
+      EwalletNewAccountLinkingFlowExitedReason::kNoSupportedCreationOption,
+      /*expected_bucket_count=*/1);
 }
 
 TEST(FacilitatedPaymentsMetricsTest, LogPixFopSelectedAndLatency) {
@@ -129,94 +239,6 @@ TEST(FacilitatedPaymentsMetricsTest, LogEwalletFopSelected) {
         /*expected_bucket_count=*/1);
   }
 }
-
-TEST(FacilitatedPaymentsMetricsTest,
-     LogPaymentCodeValidationResultAndLatency_ValidatorFailed) {
-  base::HistogramTester histogram_tester;
-
-  LogPaymentCodeValidationResultAndLatency(
-      PixCodeValidationResult::kValidatorFailed, std::nullopt,
-      base::Milliseconds(10));
-
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.Result",
-      /*sample=*/PixCodeValidationResult::kValidatorFailed,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.ValidatorFailed."
-      "ResultVsRust",
-      /*sample=*/PixCodeValidationResult::kInvalid,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.ValidatorFailed.Latency",
-      /*sample=*/10,
-      /*expected_bucket_count=*/1);
-}
-
-TEST(FacilitatedPaymentsMetricsTest,
-     LogPaymentCodeValidationResultAndLatency_InvalidCode) {
-  base::HistogramTester histogram_tester;
-
-  LogPaymentCodeValidationResultAndLatency(
-      PixCodeValidationResult::kInvalid, std::nullopt, base::Milliseconds(10));
-
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.Result",
-      /*sample=*/PixCodeValidationResult::kInvalid,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.InvalidCode.ResultVsRust",
-      /*sample=*/PixCodeValidationResult::kInvalid,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.InvalidCode.Latency",
-      /*sample=*/10,
-      /*expected_bucket_count=*/1);
-}
-
-TEST(FacilitatedPaymentsMetricsTest,
-     LogPaymentCodeValidationResultAndLatency_DynamicCode) {
-  base::HistogramTester histogram_tester;
-
-  LogPaymentCodeValidationResultAndLatency(
-      PixCodeValidationResult::kDynamic, PixCodeRustValidationResult::kDynamic,
-      base::Milliseconds(10));
-
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.Result",
-      /*sample=*/PixCodeValidationResult::kDynamic,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.DynamicCode.ResultVsRust",
-      /*sample=*/PixCodeValidationResult::kDynamic,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.DynamicCode.Latency",
-      /*sample=*/10,
-      /*expected_bucket_count=*/1);
-}
-
-TEST(FacilitatedPaymentsMetricsTest,
-     LogPaymentCodeValidationResultAndLatency_StaticCode) {
-  base::HistogramTester histogram_tester;
-
-  LogPaymentCodeValidationResultAndLatency(PixCodeValidationResult::kStatic,
-                                           PixCodeRustValidationResult::kStatic,
-                                           base::Milliseconds(10));
-
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.Result",
-      /*sample=*/PixCodeValidationResult::kStatic,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.StaticCode.ResultVsRust",
-      /*sample=*/PixCodeValidationResult::kStatic,
-      /*expected_bucket_count=*/1);
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.StaticCode.Latency",
-      /*sample=*/10,
-      /*expected_bucket_count=*/1);
-  }
 
 TEST(FacilitatedPaymentsMetricsTest,
      LogPixInitiatePurchaseActionResultAndLatency) {
@@ -282,25 +304,14 @@ TEST(FacilitatedPaymentsMetricsTest, LogPixAccountLinkingPromptShown) {
       /*expected_bucket_count=*/1);
 }
 
-TEST(FacilitatedPaymentsMetricsTest, LogPixAccountLinkingPromptAccepted) {
+class FacilitatedPaymentsMetricsAccountLinkingFlowExitedReasonTest
+    : public testing::TestWithParam<AccountLinkingFlowExitedReason> {};
+
+TEST_P(FacilitatedPaymentsMetricsAccountLinkingFlowExitedReasonTest,
+       LogAccountLinkingFlowExitedReason) {
   base::HistogramTester histogram_tester;
 
-  LogPixAccountLinkingPromptAccepted();
-
-  histogram_tester.ExpectUniqueSample(
-      "FacilitatedPayments.Pix.AccountLinking.PromptAccepted",
-      /*sample=*/true,
-      /*expected_bucket_count=*/1);
-}
-
-class FacilitatedPaymentsMetricsPixAccountLinkingFlowExitedReasonTest
-    : public testing::TestWithParam<PixAccountLinkingFlowExitedReason> {};
-
-TEST_P(FacilitatedPaymentsMetricsPixAccountLinkingFlowExitedReasonTest,
-       LogPixAccountLinkingFlowExitedReason) {
-  base::HistogramTester histogram_tester;
-
-  LogPixAccountLinkingFlowExitedReason(GetParam());
+  LogAccountLinkingFlowExitedReason("Pix", GetParam());
 
   histogram_tester.ExpectUniqueSample(
       "FacilitatedPayments.Pix.AccountLinking.FlowExitedReason",
@@ -310,26 +321,34 @@ TEST_P(FacilitatedPaymentsMetricsPixAccountLinkingFlowExitedReasonTest,
 
 INSTANTIATE_TEST_SUITE_P(
     FacilitatedPaymentsMetricsTest,
-    FacilitatedPaymentsMetricsPixAccountLinkingFlowExitedReasonTest,
+    FacilitatedPaymentsMetricsAccountLinkingFlowExitedReasonTest,
     testing::Values(
-        PixAccountLinkingFlowExitedReason::kScreenNotShown,
-        PixAccountLinkingFlowExitedReason::kScreenClosedNotByUser,
-        PixAccountLinkingFlowExitedReason::kScreenClosedByUser,
-        PixAccountLinkingFlowExitedReason::kUserDeclined,
-        PixAccountLinkingFlowExitedReason::kWalletNotInstalled,
-        PixAccountLinkingFlowExitedReason::kWalletVersionNotSupported,
-        PixAccountLinkingFlowExitedReason::kUserOptedOut,
-        PixAccountLinkingFlowExitedReason::kNoScreenlockOrBiometricSetup,
-        PixAccountLinkingFlowExitedReason::kServerSideIneligible,
-        PixAccountLinkingFlowExitedReason::kTabIsNotActive,
-        PixAccountLinkingFlowExitedReason::kUserSwitchedWebsite));
+        AccountLinkingFlowExitedReason::kScreenNotShown,
+        AccountLinkingFlowExitedReason::kScreenClosedNotByUser,
+        AccountLinkingFlowExitedReason::kScreenClosedByUser,
+        AccountLinkingFlowExitedReason::kUserDeclined,
+        AccountLinkingFlowExitedReason::kUserOptedOut,
+        AccountLinkingFlowExitedReason::kNoScreenlockOrBiometricSetup,
+        AccountLinkingFlowExitedReason::kTabIsNotActive,
+        AccountLinkingFlowExitedReason::kUserSwitchedWebsite,
+        AccountLinkingFlowExitedReason::kMaxStrikes,
+        AccountLinkingFlowExitedReason::kRequiredDelayNotPassed,
+        AccountLinkingFlowExitedReason::kClientTokenNotAvailable,
+        AccountLinkingFlowExitedReason::kNetworkInterfaceUnavailable,
+        AccountLinkingFlowExitedReason::kGetDetailsFailed,
+        AccountLinkingFlowExitedReason::kNotEligiblePerPaymentsBackend,
+        AccountLinkingFlowExitedReason::kActionTokenNotAvailable,
+        AccountLinkingFlowExitedReason::kUserLoggedOut,
+        AccountLinkingFlowExitedReason::kApiClientNotAvailable,
+        AccountLinkingFlowExitedReason::kUserCanceledInGmsCore,
+        AccountLinkingFlowExitedReason::kGmsCoreFlowFailed));
 
 TEST(FacilitatedPaymentsMetricsTest,
-     LogGetDetailsForCreatePaymentInstrumentResultAndLatency) {
+     LogAccountLinkingGetDetailsForCreatePaymentInstrumentResultAndLatency) {
   base::HistogramTester histogram_tester;
 
-  LogGetDetailsForCreatePaymentInstrumentResultAndLatency(
-      true, base::Milliseconds(10));
+  LogAccountLinkingGetDetailsForCreatePaymentInstrumentResultAndLatency(
+      "Pix", true, base::Milliseconds(10));
 
   histogram_tester.ExpectUniqueSample(
       "FacilitatedPayments.Pix.AccountLinking."
@@ -339,6 +358,19 @@ TEST(FacilitatedPaymentsMetricsTest,
   histogram_tester.ExpectUniqueSample(
       "FacilitatedPayments.Pix.AccountLinking."
       "GetDetailsForCreatePaymentInstrument.Latency",
+      /*sample=*/10,
+      /*expected_bucket_count=*/1);
+}
+
+TEST(FacilitatedPaymentsMetricsTest,
+     LogAccountLinkingGetClientTokenResultAndLatency) {
+  base::HistogramTester histogram_tester;
+
+  LogAccountLinkingGetClientTokenResultAndLatency("Pix", true,
+                                                  base::Milliseconds(10));
+
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.Pix.AccountLinking.GetClientToken.Success.Latency",
       /*sample=*/10,
       /*expected_bucket_count=*/1);
 }
@@ -517,8 +549,7 @@ TEST_P(FacilitatedPaymentsMetricsPixExitedReasonTest, LogPixFlowExitedReason) {
 INSTANTIATE_TEST_SUITE_P(
     FacilitatedPaymentsMetricsTest,
     FacilitatedPaymentsMetricsPixExitedReasonTest,
-    testing::Values(PixFlowExitedReason::kCodeValidatorFailed,
-                    PixFlowExitedReason::kInvalidCode,
+    testing::Values(PixFlowExitedReason::kInvalidCode,
                     PixFlowExitedReason::kUserOptedOut,
                     PixFlowExitedReason::kNoLinkedAccount,
                     PixFlowExitedReason::kLandscapeScreenOrientation,
@@ -536,7 +567,8 @@ INSTANTIATE_TEST_SUITE_P(
                     PixFlowExitedReason::kFrameNotActive,
                     PixFlowExitedReason::kCctWithGboardAsDefaultIme,
                     PixFlowExitedReason::kStaticCode,
-                    PixFlowExitedReason::kIframeUrlNotAllowlisted));
+                    PixFlowExitedReason::kIframeUrlNotAllowlisted,
+                    PixFlowExitedReason::kFlowAlreadyStarted));
 
 class FacilitatedPaymentsMetricsUkmTest : public testing::Test {
  public:
@@ -548,17 +580,20 @@ class FacilitatedPaymentsMetricsUkmTest : public testing::Test {
 };
 
 TEST_F(FacilitatedPaymentsMetricsUkmTest, LogPixCodeCopied) {
-  LogPixCodeCopied(ukm::UkmRecorder::GetNewSourceID());
+  LogPixCodeCopied(ukm::UkmRecorder::GetNewSourceID(), /*has_iframe=*/true);
 
   auto ukm_entries = ukm_recorder_.GetEntries(
       ukm::builders::FacilitatedPayments_PixCodeCopied::kEntryName,
-      {ukm::builders::FacilitatedPayments_PixCodeCopied::kPixCodeCopiedName});
+      {ukm::builders::FacilitatedPayments_PixCodeCopied::kPixCodeCopiedName,
+       ukm::builders::FacilitatedPayments_PixCodeCopied::kHasIframeName});
   ASSERT_EQ(ukm_entries.size(), 1UL);
   EXPECT_EQ(ukm_entries[0].metrics.at("PixCodeCopied"), true);
+  EXPECT_EQ(ukm_entries[0].metrics.at("HasIframe"), true);
 }
 
 TEST_F(FacilitatedPaymentsMetricsUkmTest, LogEwalletPaymentLinkDetectedUkm) {
-  LogPaymentLinkDetected(ukm::UkmRecorder::GetNewSourceID());
+  LogPaymentLinkDetected(ukm::UkmRecorder::GetNewSourceID(),
+                         PaymentLinkValidator::Scheme::kShopeePay);
 
   auto ukm_entries = ukm_recorder_.GetEntries(
       ukm::builders::FacilitatedPayments_PaymentLinkDetected::kEntryName,
@@ -703,7 +738,8 @@ INSTANTIATE_TEST_SUITE_P(
                         PaymentLinkValidator::Scheme::kShopeePay,
                         PaymentLinkValidator::Scheme::kTngd,
                         PaymentLinkValidator::Scheme::kMomo,
-                        PaymentLinkValidator::Scheme::kPromptPay)));
+                        PaymentLinkValidator::Scheme::kPromptPay,
+                        PaymentLinkValidator::Scheme::kDana)));
 
 TEST_P(FacilitatedPaymentsFopSelectorTypesMetricsParameterizedTest,
        LogNonCardPaymentMethodsFopSelected) {

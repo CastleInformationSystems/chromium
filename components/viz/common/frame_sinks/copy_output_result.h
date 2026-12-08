@@ -7,6 +7,7 @@
 
 #include <array>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/containers/span.h"
@@ -14,6 +15,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/threading/thread_checker.h"
 #include "components/viz/common/resources/release_callback.h"
+#include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "components/viz/common/viz_common_export.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
@@ -208,6 +210,14 @@ class VIZ_COMMON_EXPORT CopyOutputResult {
   // Returns the color space of the image data returned by ReadRGBAPlane().
   virtual gfx::ColorSpace GetRGBAColorSpace() const;
 
+  void SetTrackedElementRects(TrackedElementRects tracked_element_rects) {
+    tracked_element_rects_ = std::move(tracked_element_rects);
+  }
+
+  const TrackedElementRects& GetTrackedElementRects() const {
+    return tracked_element_rects_;
+  }
+
  protected:
   // Lock the content of SkBitmap returned from AsSkBitmap() call.
   // Return true, if lock operation is successful, implementations should
@@ -241,6 +251,8 @@ class VIZ_COMMON_EXPORT CopyOutputResult {
 
   // Cached bitmap returned by the default implementation of AsSkBitmap().
   mutable SkBitmap cached_bitmap_;
+
+  TrackedElementRects tracked_element_rects_;
 };
 
 // Subclass of CopyOutputResult that provides a RGBA result from an
@@ -269,6 +281,13 @@ class VIZ_COMMON_EXPORT CopyOutputSkBitmapResult : public CopyOutputResult {
 // will be released when this class is destroyed.
 class VIZ_COMMON_EXPORT CopyOutputSharedImageResult : public CopyOutputResult {
  public:
+  static scoped_refptr<gpu::ClientSharedImage> CreateUnownedSharedImage(
+      Format format,
+      const gfx::Size& size,
+      const gpu::Mailbox& mailbox,
+      const gfx::ColorSpace& color_space,
+      std::string_view debug_label);
+
   // Construct a non-empty shared-image result;
   // will create unowned `ClientSharedImage` with the provided metadata.
   CopyOutputSharedImageResult(Format format,
@@ -302,7 +321,17 @@ class VIZ_COMMON_EXPORT CopyOutputSharedImageResult : public CopyOutputResult {
 
 // Output bitmap and metadata.
 struct VIZ_COMMON_EXPORT CopyOutputBitmapWithMetadata {
+  CopyOutputBitmapWithMetadata();
+  explicit CopyOutputBitmapWithMetadata(SkBitmap bitmap);
+  CopyOutputBitmapWithMetadata(SkBitmap bitmap,
+                               TrackedElementRects tracked_element_rects);
+  CopyOutputBitmapWithMetadata(const CopyOutputBitmapWithMetadata& other);
+  CopyOutputBitmapWithMetadata& operator=(
+      const CopyOutputBitmapWithMetadata& other);
+  ~CopyOutputBitmapWithMetadata();
+
   SkBitmap bitmap;
+  TrackedElementRects tracked_element_rects;
 };
 
 // Scoped class for accessing SkBitmap in CopyOutputRequest.

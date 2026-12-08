@@ -30,6 +30,7 @@ android_library("java") {
   deps = [
     ":java_resources",
     "//base:base_java",
+    "//base:tristate_java",
     "//build/android:build_java",
     "//components/browser_ui/styles/android:java",
     "//components/browser_ui/widget/android:java",
@@ -43,6 +44,7 @@ android_library("java") {
     "//third_party/androidx:androidx_swiperefreshlayout_swiperefreshlayout_java",
     "//third_party/androidx:androidx_vectordrawable_vectordrawable_animated_java",
     "//third_party/jni_zero:jni_zero_java",
+    "//ui/accessibility:ax_base_java",
     "//ui/android:ui_java",
   ]
 
@@ -89,7 +91,6 @@ android_library("test_support_java") {
     ":java_test_resources",
     "//base:tasks_java",
     "//base/test:public_transit_java",
-    "//content/public/test/android:content_java_test_support",
     "//third_party/android_deps:espresso_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/hamcrest:hamcrest_java",
@@ -98,12 +99,12 @@ android_library("test_support_java") {
     "//ui/android:ui_no_recycler_view_java",
   ]
 
-  resources_package = "org.chromium.components.browser_ui.modaldialog.test"
+  resources_package = "org.chromium.components.browser_ui.modaldialog"
 }
 
 android_library("unit_device_javatests") {
   testonly = true
-  resources_package = "org.chromium.components.browser_ui.modaldialog.test"
+  resources_package = "org.chromium.components.browser_ui.modaldialog"
 
   sources = [
     "java/src/org/chromium/components/browser_ui/modaldialog/AppModalPresenterTest.java",
@@ -118,13 +119,13 @@ android_library("unit_device_javatests") {
     "//base:base_java",
     "//base:base_java_test_support",
     "//base:base_java_test_support_uncommon",
+    "//base/test:public_transit_java",
     "//components/browser_ui/styles/android:java",
     "//components/browser_ui/widget/android:java",
     "//content/public/test/android:content_java_test_support",
     "//third_party/android_deps:espresso_java",
     "//third_party/android_deps:org_mockito_mockito_core_java",
     "//third_party/androidx:androidx_activity_activity_java",
-    "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/androidx:androidx_core_core_java",
     "//third_party/androidx:androidx_swiperefreshlayout_swiperefreshlayout_java",
     "//third_party/androidx:androidx_test_runner_java",
@@ -137,19 +138,24 @@ android_library("unit_device_javatests") {
 
 robolectric_library("junit") {
   testonly = true
-  resources_package = "org.chromium.components.browser_ui.modaldialog.test"
+  resources_package = "org.chromium.components.browser_ui.modaldialog"
   sources = [
     "java/src/org/chromium/components/browser_ui/modaldialog/AppModalPresenterUnitTest.java",
     "java/src/org/chromium/components/browser_ui/modaldialog/ModalDialogViewUnitTest.java",
+    "java/src/org/chromium/components/browser_ui/modaldialog/TabModalPresenterUnitTest.java",
   ]
   deps = [
     ":java",
     ":java_resources",
+    "//base:base_java",
     "//base:base_java_test_support",
     "//base:base_junit_test_support",
+    "//base:build_info_java",
     "//base:callback_java",
     "//base:supplier_java",
+    "//content/public/android:content_java",
     "//third_party/android_deps:org_mockito_mockito_core_java",
+    "//third_party/androidx:androidx_activity_activity_java",
     "//third_party/androidx:androidx_core_core_java",
     "//third_party/junit",
     "//ui/android:ui_java_test_support",

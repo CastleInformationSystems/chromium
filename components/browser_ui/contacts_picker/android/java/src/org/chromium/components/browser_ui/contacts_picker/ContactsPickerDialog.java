@@ -7,6 +7,7 @@ package org.chromium.components.browser_ui.contacts_picker;
 import static org.chromium.build.NullUtil.assertNonNull;
 
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.widget.FullscreenAlertDialog;
 import org.chromium.content_public.browser.ContactsFetcher;
 import org.chromium.content_public.browser.ContactsPickerListener;
@@ -50,7 +51,7 @@ public class ContactsPickerDialog extends FullscreenAlertDialog
             boolean includeIcons,
             String formattedOrigin,
             boolean shouldPadForContent,
-            ContactsFetcher contactsFetcher) {
+            @Nullable ContactsFetcher contactsFetcher) {
         super(assertNonNull(windowAndroid.getActivity().get()), shouldPadForContent);
 
         // Initialize the main content view.
@@ -75,6 +76,23 @@ public class ContactsPickerDialog extends FullscreenAlertDialog
     @Override
     public void onNavigationBackCallback() {
         cancel();
+    }
+
+    /**
+     * When using the system contacts picker, this dialog is created to manage the adapter, but
+     * show() is delayed until the external intent returns. If cancelled or torn down before being
+     * shown, Android's base Dialog class silently drops dismissal and never dispatches
+     * OnDismissListener. Explicitly calling mCategoryView.onDialogDismissed() here ensures the
+     * adapter is destroyed unconditionally, preventing an Activity memory leak to
+     * IdentityManagerImpl.
+     */
+    @Override
+    public void dismiss() {
+        boolean wasShowing = isShowing();
+        super.dismiss();
+        if (!wasShowing) {
+            mCategoryView.onDialogDismissed();
+        }
     }
 
     public PickerCategoryView getCategoryViewForTesting() {

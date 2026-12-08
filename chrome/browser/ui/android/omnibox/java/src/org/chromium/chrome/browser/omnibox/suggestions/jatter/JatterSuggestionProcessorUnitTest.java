@@ -10,6 +10,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.view.ContextThemeWrapper;
+
 import androidx.test.filters.SmallTest;
 
 import org.junit.After;
@@ -26,20 +28,23 @@ import org.chromium.base.ContextUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
+import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxDrawableState;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxDrawableState.IconSize;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxImageSupplier;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteUIContext;
 import org.chromium.chrome.browser.omnibox.suggestions.SuggestionHost;
 import org.chromium.chrome.browser.omnibox.suggestions.base.BaseSuggestionViewProperties;
 import org.chromium.chrome.browser.omnibox.suggestions.basic.SuggestionViewProperties;
-import org.chromium.chrome.browser.omnibox.test.R;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.AutocompleteMatchBuilder;
 import org.chromium.components.omnibox.OmniboxSuggestionType;
+import org.chromium.components.omnibox.action.OmniboxActionDelegate;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.util.function.Supplier;
@@ -56,30 +61,37 @@ public class JatterSuggestionProcessorUnitTest {
     private @Mock OmniboxImageSupplier mImageSupplier;
     private @Mock Supplier<Tab> mTabSupplier;
     private @Mock Supplier<ShareDelegate> mShareDelegateSupplier;
+    private @Mock OmniboxActionDelegate mActionDelegate;
 
     private JatterSuggestionProcessor mProcessor;
     private AutocompleteInput mInput;
 
     @Before
     public void setUp() {
+        // TODO(jatter-m159): 159 changed AutocompleteUIContext (resource provider and action
+        // delegate) and dropped OmniboxResourceProvider's cache toggles; this follows 159's
+        // BasicSuggestionProcessorUnitTest. Confirm on an Android host.
+        var context =
+                new ContextThemeWrapper(
+                        ContextUtils.getApplicationContext(), R.style.Theme_BrowserUI_DayNight);
         AutocompleteUIContext uiContext =
                 new AutocompleteUIContext(
-                        ContextUtils.getApplicationContext(),
+                        context,
+                        new OmniboxResourceProvider(context, BrandedColorScheme.APP_DEFAULT),
                         mSuggestionHost,
                         null,
                         mImageSupplier,
                         url -> false,
                         mTabSupplier,
                         mShareDelegateSupplier,
-                        ObservableSuppliers.createNonNull(ControlsPosition.TOP));
+                        ObservableSuppliers.createNonNull(ControlsPosition.TOP),
+                        mActionDelegate);
         mProcessor = new JatterSuggestionProcessor(uiContext);
         mInput = new AutocompleteInput();
-        OmniboxResourceProvider.disableCachesForTesting();
     }
 
     @After
     public void tearDown() {
-        OmniboxResourceProvider.reenableCachesForTesting();
         mInput.reset();
     }
 
@@ -137,7 +149,7 @@ public class JatterSuggestionProcessorUnitTest {
         assertEquals(
                 R.drawable.ic_jatter_omnibox_24dp, shadowOf(icon.drawable).getCreatedFromResId());
         assertFalse(icon.allowTint);
-        assertFalse(icon.isLarge);
+        assertEquals(IconSize.SMALL, icon.size);
     }
 
     @Test

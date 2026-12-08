@@ -4,7 +4,13 @@
 
 #include "services/webnn/ort/graph_impl_ort.h"
 
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "base/command_line.h"
+#include "base/containers/span.h"
+#include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notimplemented.h"
 #include "base/task/bind_post_task.h"
@@ -15,11 +21,12 @@
 #include "services/webnn/ort/environment.h"
 #include "services/webnn/ort/external_weights_manager.h"
 #include "services/webnn/ort/model_editor.h"
+#include "services/webnn/ort/ort_data_type.h"
 #include "services/webnn/ort/ort_status.h"
 #include "services/webnn/ort/platform_functions_ort.h"
 #include "services/webnn/ort/scoped_ort_types.h"
 #include "services/webnn/ort/tensor_impl_ort.h"
-#include "services/webnn/public/cpp/execution_providers_info.h"
+#include "services/webnn/public/cpp/context_properties.h"
 #include "services/webnn/public/mojom/webnn_context_provider.mojom.h"
 #include "services/webnn/public/mojom/webnn_error.mojom.h"
 #include "services/webnn/public/mojom/webnn_graph.mojom.h"
@@ -31,23 +38,143 @@ namespace webnn::ort {
 
 namespace {
 
-std::optional<uint32_t> GetBatchedMatMulKDimensionLimit(
-    const OrtEpDevice* first_selected_device) {
+// Returns true if `error_code` indicates the Compiler process produced a
+// compiled model that violates the expected contract.
+bool IsContractViolation(OrtErrorCode error_code) {
+  switch (error_code) {
+    case ORT_INVALID_PROTOBUF:
+    case ORT_MODEL_REQUIRES_COMPILATION:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Builds operand descriptors by querying the session's actual I/O metadata.
+// Returns nullopt if the session metadata is invalid or doesn't match the
+// expected binding names.
+std::optional<base::flat_map<std::string, OperandDescriptor>>
+BuildDescriptorsFromSession(
+    const OrtSession* session,
+    const base::flat_map<std::string, std::string>& operand_name_to_onnx_name,
+    const ContextProperties& context_properties,
+    bool is_input) {
   const OrtApi* ort_api = PlatformFunctions::GetInstance()->ort_api();
 
-  const char* ep_name = ort_api->EpDevice_EpName(first_selected_device);
-  const auto iter = kKnownEPs.find(UNSAFE_BUFFERS(base::cstring_view(ep_name)));
-  if (iter == kKnownEPs.end()) {
+  size_t operand_count = 0;
+  if (is_input ? ORT_CALL_FAILED(
+                     ort_api->SessionGetInputCount(session, &operand_count))
+               : ORT_CALL_FAILED(
+                     ort_api->SessionGetOutputCount(session, &operand_count))) {
+    return std::nullopt;
+  }
+  if (operand_count != operand_name_to_onnx_name.size()) {
     return std::nullopt;
   }
 
-  OrtHardwareDeviceType hardware_device_type = ort_api->HardwareDevice_Type(
-      ort_api->EpDevice_Device(first_selected_device));
-  if (hardware_device_type != OrtHardwareDeviceType_NPU) {
+  // Build a reverse map: onnx_name -> operand_name.
+  std::vector<std::pair<std::string, std::string>> reverse_pairs;
+  reverse_pairs.reserve(operand_name_to_onnx_name.size());
+  for (const auto& [operand_name, onnx_name] : operand_name_to_onnx_name) {
+    reverse_pairs.emplace_back(onnx_name, operand_name);
+  }
+  base::flat_map<std::string, std::string> onnx_name_to_operand_name(
+      std::move(reverse_pairs));
+  if (onnx_name_to_operand_name.size() != operand_name_to_onnx_name.size()) {
+    // In case there are duplicate ONNX names.
     return std::nullopt;
   }
 
-  return iter->second.workarounds.npu_batched_matmul_k_dimension_limit;
+  OrtAllocator* allocator = nullptr;
+  CHECK_STATUS(ort_api->GetAllocatorWithDefaultOptions(&allocator));
+  CHECK(allocator);
+
+  std::vector<std::pair<std::string, OperandDescriptor>> descriptor_pairs;
+  descriptor_pairs.reserve(operand_count);
+
+  for (size_t i = 0; i < operand_count; ++i) {
+    char* onnx_name = nullptr;
+    base::ScopedClosureRunner free_onnx_name(base::BindOnce(
+        [](OrtAllocator* a, char** p) {
+          if (*p) {
+            a->Free(a, *p);
+          }
+        },
+        allocator, &onnx_name));
+    if (is_input ? ORT_CALL_FAILED(ort_api->SessionGetInputName(
+                       session, i, allocator, &onnx_name))
+                 : ORT_CALL_FAILED(ort_api->SessionGetOutputName(
+                       session, i, allocator, &onnx_name))) {
+      return std::nullopt;
+    }
+    auto name_it = onnx_name_to_operand_name.find(onnx_name);
+    if (name_it == onnx_name_to_operand_name.end()) {
+      return std::nullopt;
+    }
+    const auto& operand_name = name_it->second;
+
+    // Get tensor info from the session.
+    ScopedOrtTypeInfo type_info;
+    if (is_input
+            ? ORT_CALL_FAILED(ort_api->SessionGetInputTypeInfo(
+                  session, i, ScopedOrtTypeInfo::Receiver(type_info).get()))
+            : ORT_CALL_FAILED(ort_api->SessionGetOutputTypeInfo(
+                  session, i, ScopedOrtTypeInfo::Receiver(type_info).get()))) {
+      return std::nullopt;
+    }
+    const OrtTensorTypeAndShapeInfo* tensor_info = nullptr;
+    if (ORT_CALL_FAILED(
+            ort_api->CastTypeInfoToTensorInfo(type_info.get(), &tensor_info))) {
+      return std::nullopt;
+    }
+    if (!tensor_info) {
+      return std::nullopt;
+    }
+
+    // Get operand data type.
+    ONNXTensorElementDataType onnx_type =
+        ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    if (ORT_CALL_FAILED(
+            ort_api->GetTensorElementType(tensor_info, &onnx_type))) {
+      return std::nullopt;
+    }
+    std::optional<OperandDataType> data_type = OnnxToWebnnDataType(onnx_type);
+    if (!data_type.has_value()) {
+      return std::nullopt;
+    }
+
+    // Get operand shape.
+    size_t dim_count = 0;
+    if (ORT_CALL_FAILED(ort_api->GetDimensionsCount(tensor_info, &dim_count))) {
+      return std::nullopt;
+    }
+    std::vector<int64_t> onnx_dims(dim_count);
+    if (dim_count > 0 && ORT_CALL_FAILED(ort_api->GetDimensions(
+                             tensor_info, onnx_dims.data(), dim_count))) {
+      return std::nullopt;
+    }
+    std::optional<std::vector<uint32_t>> shape = OnnxToWebnnShape(onnx_dims);
+    if (!shape.has_value()) {
+      return std::nullopt;
+    }
+
+    auto descriptor = OperandDescriptor::Create(context_properties, *data_type,
+                                                *shape, operand_name);
+    if (!descriptor.has_value()) {
+      return std::nullopt;
+    }
+    descriptor_pairs.emplace_back(operand_name, std::move(descriptor.value()));
+  }
+
+  base::flat_map<std::string, OperandDescriptor> descriptors(
+      std::move(descriptor_pairs));
+  if (descriptors.size() != operand_count) {
+    // Reject if any session I/O names collided when read as C strings (e.g. "x"
+    // and "x\0alias" both truncate to "x"), which would collapse distinct
+    // operands.
+    return std::nullopt;
+  }
+  return descriptors;
 }
 
 }  // namespace
@@ -57,6 +184,8 @@ std::optional<uint32_t> GetBatchedMatMulKDimensionLimit(
 // executing the graph.
 class GraphImplOrt::ComputeResources {
  public:
+  // Session created from model. ExternalWeightsManager keeps weights alive
+  // since they are referenced by the session.
   ComputeResources(
       scoped_refptr<Environment> env,
       std::unique_ptr<ExternalWeightsManager> external_weights_manager,
@@ -71,6 +200,21 @@ class GraphImplOrt::ComputeResources {
             std::move(operand_output_name_to_onnx_output_name)),
         env_(std::move(env)),
         external_weights_manager_(std::move(external_weights_manager)),
+        session_(std::move(session)) {}
+
+  // Session created from compiled model bytes, weights are embedded so
+  // ExternalWeightsManager is not needed.
+  ComputeResources(scoped_refptr<Environment> env,
+                   ScopedOrtSession session,
+                   base::flat_map<std::string, std::string>
+                       operand_input_name_to_onnx_input_name,
+                   base::flat_map<std::string, std::string>
+                       operand_output_name_to_onnx_output_name)
+      : operand_input_name_to_onnx_input_name_(
+            std::move(operand_input_name_to_onnx_input_name)),
+        operand_output_name_to_onnx_output_name_(
+            std::move(operand_output_name_to_onnx_output_name)),
+        env_(std::move(env)),
         session_(std::move(session)) {}
 
   ~ComputeResources() = default;
@@ -124,35 +268,33 @@ class GraphImplOrt::ComputeResources {
   scoped_refptr<Environment> env_;
   // `external_weights_manager_` should be prior to `session_` since it will be
   // called by ORT to release the external weights during `session_`
-  // destruction.
+  // destruction. Only used when the session is created from a model (not from
+  // compiled bytes).
   std::unique_ptr<ExternalWeightsManager> external_weights_manager_;
   ScopedOrtSession session_;
 };
 
 // static
 void GraphImplOrt::CreateAndBuild(
-    mojo::PendingAssociatedReceiver<mojom::WebNNGraph> receiver,
     mojom::GraphInfoPtr graph_info,
     ComputeResourceInfo compute_resource_info,
     base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
         constant_operands,
-    base::flat_map<OperandId, scoped_refptr<WebNNTensorImpl>>
-        constant_tensor_operands,
-    ContextImplOrt* context,
+    ContextImplOrt& context,
     WebNNContextImpl::CreateGraphImplCallback callback) {
   ScopedTrace scoped_trace("GraphImplOrt::CreateAndBuild");
 
-  // If the context has been destroyed, the posted task and its reply will be
-  // canceled to avoid doing unnecessary work.
-  context->cancelable_task_tracker().PostTaskAndReplyWithResult(
-      context->env()->graph_compilation_task_runner().get(), FROM_HERE,
+  // Safe to use std::ref because the posted task and its reply will be canceled
+  // if the context is destroyed.
+  context.cancelable_task_tracker().PostTaskAndReplyWithResult(
+      context.env()->graph_compilation_task_runner().get(), FROM_HERE,
       base::BindOnce(&GraphImplOrt::CreateAndBuildOnBackgroundThread,
-                     std::move(graph_info), context->session_options(),
-                     context->env(), context->properties(),
-                     std::move(constant_operands), std::move(scoped_trace)),
-      base::BindOnce(&GraphImplOrt::DidCreateAndBuild, std::move(receiver),
-                     context->AsWeakPtr(), std::move(compute_resource_info),
-                     std::move(callback)));
+                     std::move(graph_info), context.session_options(),
+                     context.env(), context.properties(),
+                     context.ep_workarounds(), std::move(constant_operands),
+                     std::move(scoped_trace)),
+      base::BindOnce(&GraphImplOrt::DidCreateAndBuild, std::ref(context),
+                     std::move(compute_resource_info), std::move(callback)));
 }
 
 // static
@@ -162,19 +304,18 @@ GraphImplOrt::CreateAndBuildOnBackgroundThread(
     scoped_refptr<SessionOptions> session_options,
     scoped_refptr<Environment> env,
     ContextProperties context_properties,
+    EpWorkarounds ep_workarounds,
     base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
         constant_operands,
     ScopedTrace scoped_trace) {
   SCOPED_UMA_HISTOGRAM_TIMER("WebNN.ORT.TimingMs.Compilation");
 
   scoped_trace.AddStep("Create model info");
-  std::optional<uint32_t> batched_matmul_k_dimension_limit =
-      GetBatchedMatMulKDimensionLimit(session_options->first_selected_device());
-  ASSIGN_OR_RETURN(std::unique_ptr<ModelEditor::ModelInfo> model_info,
-                   GraphBuilderOrt::CreateAndBuild(
-                       *graph_info, std::move(context_properties),
-                       std::move(constant_operands),
-                       std::move(batched_matmul_k_dimension_limit)));
+  ASSIGN_OR_RETURN(
+      std::unique_ptr<ModelEditor::ModelInfo> model_info,
+      GraphBuilderOrt::CreateAndBuild(
+          *graph_info, std::move(context_properties), std::move(ep_workarounds),
+          std::move(constant_operands)));
 
   scoped_trace.AddStep("Create session from model");
   ScopedOrtSession session;
@@ -197,16 +338,11 @@ GraphImplOrt::CreateAndBuildOnBackgroundThread(
 
 // static
 void GraphImplOrt::DidCreateAndBuild(
-    mojo::PendingAssociatedReceiver<mojom::WebNNGraph> receiver,
-    base::WeakPtr<WebNNContextImpl> context,
+    WebNNContextImpl& context,
     ComputeResourceInfo compute_resource_info,
     WebNNContextImpl::CreateGraphImplCallback callback,
     base::expected<std::unique_ptr<GraphImplOrt::ComputeResources>,
                    mojom::ErrorPtr> result) {
-  if (!context) {
-    return;
-  }
-
   if (!result.has_value()) {
     std::move(callback).Run(base::unexpected(std::move(result.error())));
     return;
@@ -214,21 +350,72 @@ void GraphImplOrt::DidCreateAndBuild(
 
   // TODO(crbug.com/418031018): Get devices that will be used for dispatch.
   std::move(callback).Run(base::MakeRefCounted<GraphImplOrt>(
-      std::move(receiver), std::move(compute_resource_info),
-      std::move(result.value()), std::move(context),
+      std::move(compute_resource_info), std::move(result.value()), context,
       /*devices=*/std::vector<mojom::Device>()));
+}
+
+// static
+base::expected<scoped_refptr<WebNNGraphImpl>,
+               GraphImplOrt::LoadCompiledGraphError>
+GraphImplOrt::CreateSessionFromCompiledGraph(
+    WebNNContextImpl& context,
+    scoped_refptr<SessionOptions> session_options,
+    scoped_refptr<Environment> env,
+    base::span<const uint8_t> model_bytes,
+    base::flat_map<std::string, std::string>
+        operand_input_name_to_onnx_input_name,
+    base::flat_map<std::string, std::string>
+        operand_output_name_to_onnx_output_name) {
+  ScopedOrtSession session;
+  const OrtApi* ort_api = PlatformFunctions::GetInstance()->ort_api();
+  ScopedOrtStatus status = CALL_ORT_FUNC(ort_api->CreateSessionFromArray(
+      env->get(), model_bytes.data(), model_bytes.size(),
+      session_options->get(), ScopedOrtSession::Receiver(session).get()));
+  if (status.is_valid()) {
+    return base::unexpected(LoadCompiledGraphError{
+        mojom::Error::New(mojom::Error::Code::kUnknownError,
+                          "Failed to create session from compiled model."),
+        IsContractViolation(ort_api->GetErrorCode(status.get()))});
+  }
+
+  // Build operand descriptors from the session's I/O metadata.
+  auto input_descriptors = BuildDescriptorsFromSession(
+      session.get(), operand_input_name_to_onnx_input_name,
+      context.properties(), /*is_input=*/true);
+  auto output_descriptors = BuildDescriptorsFromSession(
+      session.get(), operand_output_name_to_onnx_output_name,
+      context.properties(), /*is_input=*/false);
+  if (!input_descriptors.has_value() || !output_descriptors.has_value()) {
+    LOG(ERROR) << "Failed to build operand descriptors from session metadata.";
+    return base::unexpected(LoadCompiledGraphError{
+        mojom::Error::New(mojom::Error::Code::kUnknownError,
+                          "Failed to build graph."),
+        /*is_contract_violation=*/true});
+  }
+
+  ComputeResourceInfo compute_resource_info(std::move(*input_descriptors),
+                                            std::move(*output_descriptors),
+                                            base::PassKey<GraphImplOrt>());
+
+  auto compute_resources = base::WrapUnique(new GraphImplOrt::ComputeResources(
+      std::move(env), std::move(session),
+      std::move(operand_input_name_to_onnx_input_name),
+      std::move(operand_output_name_to_onnx_output_name)));
+
+  return base::MakeRefCounted<GraphImplOrt>(
+      std::move(compute_resource_info), std::move(compute_resources), context,
+      // TODO(crbug.com/418031018): Get devices that will be used for dispatch.
+      /*devices=*/std::vector<mojom::Device>());
 }
 
 GraphImplOrt::~GraphImplOrt() = default;
 
 GraphImplOrt::GraphImplOrt(
-    mojo::PendingAssociatedReceiver<mojom::WebNNGraph> receiver,
     ComputeResourceInfo compute_resource_info,
     std::unique_ptr<GraphImplOrt::ComputeResources> compute_resources,
-    base::WeakPtr<WebNNContextImpl> context,
+    WebNNContextImpl& context,
     std::vector<mojom::Device> devices)
-    : WebNNGraphImpl(std::move(receiver),
-                     std::move(context),
+    : WebNNGraphImpl(context,
                      std::move(compute_resource_info),
                      std::move(devices)),
       compute_resources_(std::move(compute_resources)) {}
@@ -244,9 +431,9 @@ void GraphImplOrt::DispatchImpl(
   ScopedOrtStatus status = compute_resources_->OrtRunSync(
       std::move(named_input_tensors), std::move(named_output_tensors));
   if (status.is_valid()) {
-    static_cast<ContextImplOrt*>(context_.get())
-        ->HandleContextLostOrCrash("Failed to run session.",
-                                   ort_api->GetErrorCode(status.get()));
+    static_cast<ContextImplOrt&>(context_.get())
+        .HandleContextLostOrCrash("Failed to run session.",
+                                  ort_api->GetErrorCode(status.get()));
   }
 }
 

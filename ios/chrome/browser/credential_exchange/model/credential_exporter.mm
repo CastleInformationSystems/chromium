@@ -4,15 +4,19 @@
 
 #import "ios/chrome/browser/credential_exchange/model/credential_exporter.h"
 
+#import <optional>
+
 #import "base/apple/foundation_util.h"
 #import "base/check.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/time/time.h"
 #import "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #import "components/webauthn/core/browser/passkey_model_utils.h"
 #import "components/webauthn/ios/passkey_types.h"
 #import "ios/chrome/browser/credential_exchange/model/credential_exchange_passkey.h"
 #import "ios/chrome/browser/credential_exchange/model/credential_exchange_password.h"
 #import "ios/chrome/browser/credential_exchange/model/credential_export_manager_swift.h"
+#import "ios/chrome/browser/credential_exchange/model/features.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "net/base/apple/url_conversions.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -47,7 +51,6 @@
 
 #pragma mark - Public
 
-// TODO(crbug.com/449859205): Add a unit test for this method.
 - (void)startExportWithPasswords:
             (std::vector<password_manager::CredentialUIEntry>)passwords
                         passkeys:
@@ -81,15 +84,20 @@
 
   for (const password_manager::CredentialUIEntry& credential : passwords) {
     NSString* username = base::SysUTF16ToNSString(credential.username) ?: @"";
-    NSString* password = base::SysUTF16ToNSString(credential.password) ?: @"";
+    NSString* password =
+        base::SysUTF16ToNSString(credential.password.secure_value()) ?: @"";
     NSString* note = base::SysUTF16ToNSString(credential.note) ?: @"";
     NSURL* URL =
         net::NSURLWithGURL(credential.GetURL()) ?: [NSURL URLWithString:@""];
+    NSDate* creationDate = credential.creation_time.has_value()
+                               ? credential.creation_time->ToNSDate()
+                               : nil;
     CredentialExchangePassword* exportedPassword =
         [[CredentialExchangePassword alloc] initWithURL:URL
                                                username:username
                                                password:password
-                                                   note:note];
+                                                   note:note
+                                           creationDate:creationDate];
     [exportedPasswords addObject:exportedPassword];
   }
   return exportedPasswords;
@@ -104,11 +112,31 @@
       [NSMutableArray arrayWithCapacity:passkeys.size()];
 
   for (const sync_pb::WebauthnCredentialSpecifics& passkey : passkeys) {
-    NSData* privateKey = [self decryptPrivateKeyForPasskey:passkey
-                                     usingTrustedVaultKeys:trustedVaultKeys];
+    std::optional<sync_pb::WebauthnCredentialSpecifics_Encrypted> decrypted =
+        [self decryptEncryptedDataForPasskey:passkey
+                       usingTrustedVaultKeys:trustedVaultKeys];
 
-    if (!privateKey) {
+    if (!decrypted.has_value()) {
       continue;
+    }
+
+    NSData* privateKey = [NSData dataWithBytes:decrypted->private_key().data()
+                                        length:decrypted->private_key().size()];
+    NSData* hmacSecret = nil;
+    NSData* largeBlob = nil;
+    NSNumber* largeBlobUncompressedSize = nil;
+    if (base::FeatureList::IsEnabled(kCredentialExchangeFidoExtensions)) {
+      if (decrypted->has_hmac_secret() && !decrypted->hmac_secret().empty()) {
+        hmacSecret = [NSData dataWithBytes:decrypted->hmac_secret().data()
+                                    length:decrypted->hmac_secret().size()];
+      }
+      if (decrypted->has_large_blob() && !decrypted->large_blob().empty() &&
+          decrypted->has_large_blob_uncompressed_size()) {
+        largeBlob = [NSData dataWithBytes:decrypted->large_blob().data()
+                                   length:decrypted->large_blob().size()];
+        largeBlobUncompressedSize =
+            @(decrypted->large_blob_uncompressed_size());
+      }
     }
 
     NSData* credentialId =
@@ -120,34 +148,48 @@
     NSString* userName = base::SysUTF8ToNSString(passkey.user_name());
     NSString* userDisplayName =
         base::SysUTF8ToNSString(passkey.user_display_name());
+    NSDate* creationDate = passkey.has_creation_time()
+                               ? base::Time::FromMillisecondsSinceUnixEpoch(
+                                     passkey.creation_time())
+                                     .ToNSDate()
+                               : nil;
 
     CredentialExchangePasskey* exportedPasskey =
-        [[CredentialExchangePasskey alloc] initWithCredentialId:credentialId
-                                                           rpId:rpId
-                                                       userName:userName
-                                                userDisplayName:userDisplayName
-                                                         userId:userId
-                                                     privateKey:privateKey];
+        [[CredentialExchangePasskey alloc]
+                 initWithCredentialId:credentialId
+                                 rpId:rpId
+                             userName:userName
+                      userDisplayName:userDisplayName
+                               userId:userId
+                           privateKey:privateKey
+                         creationDate:creationDate
+                           hmacSecret:hmacSecret
+                  // Hardcoded to .sha256 in Swift layer.
+                  hmacSecretAlgorithm:nil
+                            largeBlob:largeBlob
+            largeBlobUncompressedSize:largeBlobUncompressedSize];
     [exportedPasskeys addObject:exportedPasskey];
   }
   return exportedPasskeys;
 }
 
-// Attempts to decrypt the private key for a given `passkey` with
+// Attempts to decrypt the encrypted data for a given `passkey` with
 // `trustedVaultKeys`.
-- (NSData*)decryptPrivateKeyForPasskey:
-               (const sync_pb::WebauthnCredentialSpecifics&)passkey
-                 usingTrustedVaultKeys:
-                     (const webauthn::SharedKeyList&)trustedVaultKeys {
+- (std::optional<sync_pb::WebauthnCredentialSpecifics_Encrypted>)
+    decryptEncryptedDataForPasskey:
+        (const sync_pb::WebauthnCredentialSpecifics&)passkey
+             usingTrustedVaultKeys:
+                 (const webauthn::SharedKeyList&)trustedVaultKeys {
   sync_pb::WebauthnCredentialSpecifics_Encrypted decrypted;
   for (const webauthn::SharedKey& trustedVaultKey : trustedVaultKeys) {
+    // TODO(crbug.com/405036154): Pass the device authorization key.
     if (webauthn::passkey_model_utils::DecryptWebauthnCredentialSpecificsData(
-            trustedVaultKey, passkey, &decrypted)) {
-      return [NSData dataWithBytes:decrypted.private_key().data()
-                            length:decrypted.private_key().size()];
+            trustedVaultKey, /*device_authorization_key=*/{}, passkey,
+            &decrypted)) {
+      return decrypted;
     }
   }
-  return nil;
+  return std::nullopt;
 }
 
 #pragma mark - CredentialExportManagerDelegate

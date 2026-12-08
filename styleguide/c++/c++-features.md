@@ -17,6 +17,10 @@ standard. Instead, once Chromium supports the toolchain to a certain extent
 with new language/library features banned pending discussion but not yet
 allowed.
 
+Unless explicitly listed as banned or TBD below, member functions added in a
+new C++ standard for already allowed standard library types are implicitly
+allowed.
+
 You can propose changing the status of a feature by sending an email to
 [cxx@chromium.org](https://groups.google.com/a/chromium.org/forum/#!forum/cxx).
 Include a short blurb on what the feature is and why you think it should or
@@ -33,8 +37,7 @@ The current status of existing standards and Abseil features is:
 *   **C++11:** _Default allowed; see banned features below_
 *   **C++14:** _Default allowed_
 *   **C++17:** _Default allowed; see banned features below_
-*   **C++20:** _Initially supported November 13, 2023; see allowed/banned/TBD
-    features below_
+*   **C++20:** _Default allowed; see banned features below_
 *   **C++23:** _Initially supported January 2026; see allowed/banned/TBD
     features below_
 *   **C++26:** _Not yet supported_
@@ -43,6 +46,8 @@ The current status of existing standards and Abseil features is:
     Abseil:_
       * absl::linked_hash_set & map: Initially added to third_party Dec 30, 2025
       * absl::optional_ref: Initially added to third_party Feb 25, 2026
+      * absl::SourceLocation: Initially added to third_party Mar 11, 2026
+      * absl::AnySpan: Initially added to third_party Apr 7, 2026
 
 ## Banned features and third-party code
 
@@ -681,716 +686,6 @@ by all existing `std::shared_ptr`s that refer to `*this`.
 Banned since `std::shared_ptr` and `std::weak_ptr` are banned.
 ***
 
-## C++20 Allowed Language Features {#core-allowlist-20}
-
-The following C++20 language features are allowed in the Chromium codebase.
-
-### Abbreviated function templates <sup>[allowed]</sup>
-
-```c++
-// template <typename T>
-// void f1(T x);
-void f1(auto x);
-
-// template <C T>  // `C` is a concept
-// void f2(T x);
-void f2(C auto x);
-
-// template <typename T, C U>  // `C` is a concept
-// void f3(T x, U y);
-template <typename T>
-void f3(T x, C auto y);
-
-// template<typename... Ts>
-// void f4(Ts... xs);
-void f4(auto... xs);
-```
-
-**Description:** Function params of type `auto` become syntactic sugar for
-declaring a template type for each such parameter.
-
-**Documentation:**
-[Abbreviated function template](https://en.cppreference.com/w/cpp/language/function_template#Abbreviated_function_template)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414526)
-***
-
-### Aggregate initialization using parentheses <sup>[allowed]</sup>
-
-```c++
-struct B {
-  int a;
-  int&& r;
-} b2(1, 1);  // Warning: dangling reference
-```
-
-**Description:** Allows initialization of aggregates using parentheses, not just
-braces.
-
-**Documentation:**
-[Aggregate initialization](https://en.cppreference.com/w/cpp/language/aggregate_initialization),
-[Direct initialization](https://en.cppreference.com/w/cpp/language/direct_initialization)
-
-**Notes:**
-*** promo
-There are subtle but important differences between brace-init and paren-init of
-aggregates. The parenthesis style has some pitfalls, e.g. allowing narrowing
-conversions and not extending lifetimes of temporaries bound to references, but
-this matches the behavior of paren-init of non-aggregate types which is already
-allowed.
-***
-
-### consteval <sup>[allowed]</sup>
-
-```c++
-consteval int sqr(int n) { return n * n; }
-constexpr int kHundred = sqr(10);                  // OK
-constexpr int quad(int n) { return sqr(sqr(n)); }  // ERROR, might be runtime
-```
-
-**Description:** Specified that a function may only be used in a compile-time
-context.
-
-**Documentation:**
-[`consteval` specifier](https://en.cppreference.com/w/cpp/language/consteval)
-
-**Notes:**
-*** promo
-None
-***
-
-### Constraints and concepts <sup>[allowed]</sup>
-
-```c++
-// `Hashable` is a concept satisfied by any type `T` for which the expression
-// `std::hash<T>{}(a)` compiles and produces a value convertible to `size_t`.
-template<typename T>
-concept Hashable = requires(T a)
-{
-    { std::hash<T>{}(a) } -> std::convertible_to<size_t>;
-};
-template <Hashable T>  // Only instantiable for `T`s that satisfy `Hashable`.
-void f(T) { ... }
-```
-
-**Description:** Allows bundling sets of requirements together as named
-concepts, then enforcing them on template arguments.
-
-**Documentation:**
-[Constraints and concepts](https://en.cppreference.com/w/cpp/language/constraints)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414528)
-***
-
-### Default comparisons <sup>[allowed]</sup>
-
-```c++
-class S : public T {
-  // Non-member equality operator with access to private members.
-  // Compares `T` bases, then `x`, then `y`, short-circuiting when
-  // it finds inequality.
-  friend bool operator==(const S&, const S&) = default;
-
-  // Non-member ordering operator with access to private members.
-  // Compares `T` bases, then `x`, then `y`, short-circuiting when
-  // it finds an ordering difference.
-  friend auto operator<=>(const S&, const S&) = default;
-
-  int x;
-  bool y;
-};
-```
-
-**Description:** Requests that the compiler generate the implementation of
-any comparison operator, including `<=>`. Prefer non-member comparison
-operators. When defaulting `<=>`, also explicitly default `==`. Together these
-are sufficient to allow any comparison as long as callers do not need to take
-the address of any non-declared operator.
-
-**Documentation:**
-[Default comparisons](https://en.cppreference.com/w/cpp/language/default_comparisons)
-
-**Notes:**
-*** promo
-Unlike constructors/destructors, our compiler extensions do not require these
-to be written out-of-line in the .cc file. Feel free to write `= default`
-directly in the header, as this is much simpler to write.
-
-- [Migration bug](https://crbug.com/1414530)
-- [Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/h4lVi2jHU-0/m/X0q_Bh2IAAAJ)
-
-***
-
-### Designated initializers <sup>[allowed]</sup>
-
-```c++
-struct S { int x = 1; int y = 2; }
-S s{ .y = 3 };  // OK, s.x == 1, s.y == 3
-```
-
-**Description:** Allows explicit initialization of subsets of aggregate members
-at construction.
-
-**Documentation:**
-[Designated initializers](https://en.cppreference.com/w/cpp/language/aggregate_initialization#Designated_initializers)
-
-**Notes:**
-*** promo
-None
-***
-
-### __has_cpp_attribute <sup>[allowed]</sup>
-
-```c++
-#if __has_cpp_attribute(assume)  // Toolchain supports C++23 `[[assume]]`.
-...
-#endif
-```
-
-**Description:** Checks whether the toolchain supports a particular standard
-attribute.
-
-**Documentation:**
-[Feature testing](https://en.cppreference.com/w/cpp/feature_test)
-
-**Notes:**
-*** promo
-None
-***
-
-### constinit <sup>[allowed]</sup>
-
-```c++
-constinit int x = 3;
-void foo() {
-  ++x;
-}
-```
-
-**Description:** Ensures that a variable can be compile-time initialized. This
-is like a milder form of `constexpr` that does not force variables to be const
-or have constant destruction.
-
-**Documentation:**
-[`constinit` specifier](https://en.cppreference.com/w/cpp/language/constinit)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414612)
-***
-
-### Initializers for bit-field members <sup>[allowed]</sup>
-
-```c++
-struct S {
-  uint32_t x : 27 = 2;
-};
-```
-
-**Description:** Allows specifying the default initial value of a bit-field
-member, as can already be done for other member types.
-
-**Documentation:**
-[Bit-field](https://en.cppreference.com/w/cpp/language/bit_field)
-
-**Notes:**
-*** promo
-None
-***
-
-### Lambda captures with initializers that are pack expansions <sup>[allowed]</sup>
-
-```c++
-template <typename... Args>
-void foo(Args... args) {
-  const auto l = [...n = args] { (x(n), ...); };
-}
-```
-
-**Description:** Allows initializing a capture with a pack expansion.
-
-**Documentation:**
-[Lambda capture](https://en.cppreference.com/w/cpp/language/lambda#Lambda_capture)
-
-**Notes:**
-*** promo
-None
-***
-
-### Language feature-test macros <sup>[allowed]</sup>
-
-```c++
-#if !defined(__cpp_modules) || (__cpp_modules < 201907L)
-...  // Toolchain does not support modules
-#endif
-```
-
-**Description:** Provides a standardized way to test the toolchain's
-implementation of a particular language feature.
-
-**Documentation:**
-[Feature testing](https://en.cppreference.com/w/cpp/feature_test)
-
-**Notes:**
-*** promo
-None
-***
-
-### [[likely]], [[unlikely]] <sup>[allowed]</sup>
-
-```c++
-if (n > 0) [[likely]] {
-  return 1;
-}
-```
-
-**Description:** Tells the optimizer that a particular codepath is more or less
-likely than an alternative.
-
-**Documentation:**
-[C++ attribute: `likely`, `unlikely`](https://en.cppreference.com/w/cpp/language/attributes/likely)
-
-**Notes:**
-*** promo
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/bk9YC5qSDF8)
-***
-
-### Range-for statements with initializer <sup>[allowed]</sup>
-
-```c++
-T foo();
-...
-for (auto& x : foo().items()) { ... }                   // UAF before C++23!
-for (T thing = foo(); auto& x : thing.items()) { ... }  // OK
-```
-
-**Description:** Like C++17's selection statements with initializer.
-Particularly useful before C++23, since temporaries inside range-expressions are
-not lifetime-extended until the end of the loop before C++23.
-
-**Documentation:**
-[Range-based `for` loop](https://en.cppreference.com/w/cpp/language/range-for)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414531)
-***
-
-### Three-way comparison ("spaceship") operator <sup>[allowed]</sup>
-
-```c++
-// `ordering` is an instance of `std::strong_odering` or `std::partial_ordering`
-// that describes how `a` and `b` are related.
-const auto ordering = a <=> b;
-if (ordering < 0) { ... }       // `a` < `b`
-else if (ordering > 0) { ... }  // `a` > `b`
-else { ... }                    // `a` == `b`
-```
-
-**Description:** Compares two objects in a fashion similar to `strcmp`. Perhaps
-most useful when defined as an overload in a class, in which case it can replace
-definitions of other inequalities. See also "Default comparisons".
-
-**Documentation:**
-[Three-way comparison](https://en.cppreference.com/w/cpp/language/operator_comparison#Three-way_comparison)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414530)
-***
-
-### using enum declarations <sup>[allowed]</sup>
-
-```c++
-enum class E { kA = 1 };
-void f() {
-  using enum E;
-  auto a = kA;
-}
-```
-
-**Description:** Introduces enumerator element names into the current scope.
-
-**Documentation:**
-[`using enum` declaration](https://en.cppreference.com/w/cpp/language/enum#using_enum_declaration)
-
-**Notes:**
-*** promo
-Usage is subject to the Google Style
-[guidelines on aliases](https://google.github.io/styleguide/cppguide.html#Aliases).
-
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/Y0lf-DSOR3A)
-***
-
-## C++20 Allowed Library Features {#library-allowlist-20}
-
-The following C++20 library features are allowed in the Chromium codebase.
-
-### &lt;bit&gt; <sup>[allowed]</sup>
-
-```c++
-#include <bit>
-```
-
-**Description:** Provides various byte- and bit-twiddling functions, e.g.
-counting leading zeros.
-
-**Documentation:**
-[Standard library header `<bit>`](https://en.cppreference.com/w/cpp/header/bit)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414634)
-***
-
-### &lt;compare&gt; <sup>[allowed]</sup>
-
-```c++
-#include <compare>
-```
-
-**Description:** Concepts and classes used to implement three-way comparison
-("spaceship", `<=>`) support.
-
-**Documentation:**
-[Standard library header `<compare>`](https://en.cppreference.com/w/cpp/header/compare)
-
-**Notes:**
-*** promo
-None
-***
-
-### &lt;concepts&gt; <sup>[allowed]</sup>
-
-```c++
-#include <concepts>
-```
-
-**Description:** Various useful concepts, many of which replace pre-concept
-machinery in `<type_traits>`.
-
-**Documentation:**
-[Standard library header `<concepts>`](https://en.cppreference.com/w/cpp/header/concepts)
-
-**Notes:**
-*** promo
-None
-***
-
-### Range algorithms <sup>[allowed]</sup>
-
-```c++
-constexpr int kArr[] = {2, 4, 6, 8, 10, 12};
-constexpr auto is_even = [] (auto x) { return x % 2 == 0; };
-static_assert(std::ranges::all_of(kArr, is_even));
-```
-
-**Description:** Provides versions of most algorithms that accept either an
-iterator-sentinel pair or a single range argument.
-
-**Documentation:**
-[Ranges algorithms](https://en.cppreference.com/w/cpp/algorithm/ranges)
-
-**Notes:**
-*** promo
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZnIbkfJ0Glw)
-***
-
-### Range access, range primitives, dangling iterator handling, and range concepts <sup>[allowed]</sup>
-
-```c++
-// Range access:
-constexpr int kArr[] = {2, 4, 6, 8, 10, 12};
-static_assert(std::ranges::size(kArr) == 6);
-
-// Range primitives:
-static_assert(
-    std::same_as<std::ranges::iterator_t<decltype(kArr)>, const int*>);
-
-// Range concepts:
-static_assert(std::ranges::contiguous_range<decltype(kArr)>);
-```
-
-**Description:** Various helper functions and types for working with ranges.
-
-**Documentation:**
-[Ranges library](https://en.cppreference.com/w/cpp/ranges)
-
-**Notes:**
-*** promo
-Supersedes `//base`'s backports in `//base//ranges/ranges.h`.
-
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZnIbkfJ0Glw)
-***
-
-### Library feature-test macros and &lt;version&gt; <sup>[allowed]</sup>
-
-```c++
-#if !defined(__cpp_lib_atomic_value_initialization) || \
-    (__cpp_lib_atomic_value_initialization < 201911L)
-...  // `std::atomic` is not value-initialized by default.
-#endif
-```
-
-**Description:** Provides a standardized way to test the toolchain's
-implementation of a particular library feature.
-
-**Documentation:**
-[Feature testing](https://en.cppreference.com/w/cpp/feature_test)
-
-**Notes:**
-*** promo
-None
-***
-
-### &lt;numbers&gt; <sup>[allowed]</sup>
-
-```c++
-#include <numbers>
-```
-
-**Description:** Provides compile-time constants for many common mathematical
-values, e.g. pi and e.
-
-**Documentation:**
-[Mathematical constants](https://en.cppreference.com/w/cpp/numeric/constants)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414635)
-***
-
-### std::assume_aligned <sup>[allowed]</sup>
-
-```c++
-void f(int* p) {
-  int* aligned = std::assume_aligned<256>(p);
-  ...
-```
-
-**Description:** Informs the compiler that a pointer points to an address
-aligned to at least some particular power of 2.
-
-**Documentation:**
-[`std::assume_aligned`](https://en.cppreference.com/w/cpp/memory/assume_aligned)
-
-**Notes:**
-*** promo
-None
-***
-
-### std::erase[_if] for containers <sup>[allowed]</sup>
-
-```c++
-std::vector<int> numbers = ...;
-std::erase_if(numbers, [](int x) { return x % 2 == 0; });
-```
-
-**Description:** Erases from a container by value comparison or predicate,
-avoiding the need to use the `erase(remove(...` paradigm.
-
-**Documentation:**
-[`std::erase`, `std::erase_if` (`std::vector`)](https://en.cppreference.com/w/cpp/container/vector/erase2)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414639)
-***
-
-### std::hardware_{con,de}structive_interference_size <sup>[allowed]</sup>
-
-```c++
-struct SharedData {
-  ReadOnlyFrequentlyUsed data;
-  alignas(std::hardware_destructive_interference_size) std::atomic<size_t> counter;
-};
-```
-
-**Description:** The `std::hardware_destructive_interference_size` constant is
-useful to avoid false sharing (destructive interference) between variables that
-would otherwise occupy the same cacheline. In contrast,
-`std::hardware_constructive_interference_size` is helpful to promote true
-sharing (constructive interference), e.g. to support better locality for
-non-contended data.
-
-**Documentation:**
-[`std::hardware_destructive_interference_size`](https://en.cppreference.com/w/cpp/thread/hardware_destructive_interference_size),
-[`std::hardware_constructive_interference_size`](https://en.cppreference.com/w/cpp/thread/hardware_destructive_interference_size)
-
-**Notes:**
-*** promo
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/cwktrFxxUY4)
-***
-
-### std::is_[un]bounded_array <sup>[allowed]</sup>
-
-```c++
-template <typename T>
-static constexpr bool kBoundedArray = std::is_bounded_array_v<T>;
-```
-
-**Description:** Checks if a type is an array type with a known or unknown
-bound.
-
-**Documentation:**
-[`std::is_bounded_array`](https://en.cppreference.com/w/cpp/types/is_bounded_array),
-[`std::is_unbounded_array`](https://en.cppreference.com/w/cpp/types/is_unbounded_array)
-
-**Notes:**
-*** promo
-None
-***
-
-### std::lerp <sup>[allowed]</sup>
-
-```c++
-double val = std::lerp(start, end, t);
-```
-
-**Description:** Linearly interpolates (or extrapolates) between two values.
-
-**Documentation:**
-[`std::lerp`](https://en.cppreference.com/w/cpp/numeric/lerp)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414537)
-***
-
-### std::make_obj_using_allocator etc. <sup>[allowed]</sup>
-
-```c++
-auto obj = std::make_obj_using_allocator<Obj>(alloc, ...);
-```
-
-**Description:** Constructs an object using
-[uses-allocator construction](https://en.cppreference.com/w/cpp/memory/uses_allocator).
-
-**Documentation:**
-[`std::make_obj_using_allocator`](https://en.cppreference.com/w/cpp/memory/make_obj_using_allocator)
-
-**Notes:**
-*** promo
-None
-***
-
-### std::make_unique_for_overwrite <sup>[allowed]</sup>
-
-```c++
-auto ptr = std::make_unique_for_overwrite<int>();  // `*ptr` is uninitialized
-```
-
-**Description:** Like calling `std::unique_ptr<T>(new T)` instead of the more
-typical `std::unique_ptr<T>(new T(...))`.
-
-**Documentation:**
-[`std::make_unique`, `std::make_unique_for_overwrite`](https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique)
-
-**Notes:**
-*** promo
-None
-***
-
-### std::midpoint <sup>[allowed]</sup>
-
-```c++
-int center = std::midpoint(top, bottom);
-```
-
-**Description:** Finds the midpoint between its two arguments, avoiding any
-possible overflow. For integral inputs, rounds towards the first argument.
-
-**Documentation:**
-[`std::midpoint`](https://en.cppreference.com/w/cpp/numeric/midpoint)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414539)
-***
-
-### std::ranges::subrange <sup>[allowed]</sup>
-
-```c++
-void transform(const std::multimap<int, char>& map, int key) {
-  auto [first, last] = map.equal_range(key);
-  for (const auto& [_, value] : std::ranges::subrange(first, last)) {
-    ...
-```
-
-**Description:** Creates a view from an iterator and a sentinel. Useful for
-treating non-contiguous storage (e.g. a `std::map`) as a range.
-
-**Documentation:**
-[`std::ranges::subrange`](https://en.cppreference.com/w/cpp/ranges/subrange)
-
-**Notes:**
-*** promo
-Prefer `base::span` if working with explicitly contiguous data, such as in a
-`std::vector`. Use `std::ranges::subrange` when data is non-contiguous, or when
-it's an implementation detail that the data is contiguous (e.g.
-`base::flat_map`).
-
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/5VeU5GkPUYI)
-***
-
-### std::remove_cvref[_t] <sup>[allowed]</sup>
-
-```c++
-template <typename T>
-  requires (std::is_same_v<std::remove_cvref_t<T>, int>)
-void foo(T t);
-```
-
-**Description:** Provides a way to remove const, volatile, and reference
-qualifiers from a type.
-
-**Documentation:**
-[`std::remove_cvref`](https://en.cppreference.com/w/cpp/types/remove_cvref)
-
-**Notes:**
-*** promo
-None
-***
-
-### std::ssize <sup>[allowed]</sup>
-
-```c++
-str.replace(it, it + std::ssize(substr), 1, 'x');
-```
-
-**Description:** Returns the size of an object as a signed type.
-
-**Documentation:**
-[`std::size`, `std::ssize`](https://en.cppreference.com/w/cpp/iterator/size)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414543)
-***
-
-### std::string::(starts,ends)_with <sup>[allowed]</sup>
-
-```c++
-const std::string str = "Foo bar";
-const bool is_true = str.ends_with("bar");
-```
-
-**Description:** Tests whether a string starts or ends with a particular
-character or string.
-
-**Documentation:**
-[`std::basic_string<CharT,Traits,Allocator>::starts_with`](https://en.cppreference.com/w/cpp/string/basic_string/starts_with),
-[`std::basic_string<CharT,Traits,Allocator>::ends_with`](https://en.cppreference.com/w/cpp/string/basic_string/ends_with)
-
-**Notes:**
-*** promo
-[Migration bug](https://crbug.com/1414647)
-***
-
 ## C++20 Banned Language Features {#core-blocklist-20}
 
 The following C++20 language features are not allowed in the Chromium codebase.
@@ -1618,9 +913,43 @@ pipelines.
 **Notes:**
 *** promo
 Banned in Chrome due to questions about the design, impact on build time, and
-runtime performance.
+runtime performance. Note that `std::views::reverse`, `std::views::zip`, and
+`std::views::as_rvalue` (along with their `std::ranges::*_view` types) are
+explicitly allowed exceptions. Because `std::ranges::views` is an alias for
+`std::views`, the exact same exceptions apply when using the
+`std::ranges::views::` namespace.
 
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZnIbkfJ0Glw)
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZnIbkfJ0Glw),
+[allowed thread](https://groups.google.com/a/chromium.org/g/cxx/c/rfMV-DxJ4Cg)
+***
+
+### std::ranges::operator| <sup>[banned]</sup>
+
+```c++
+constexpr int kArr[] = {6, 2, 8, 4, 4, 2};
+constexpr auto plus_one = std::views::transform([](int n){ return n + 1; });
+static_assert(std::ranges::equal(kArr | plus_one, {7, 3, 9, 5, 5, 3}));
+```
+
+**Description:** The pipe operator for chaining range adaptor closure objects.
+
+**Documentation:**
+[`std::ranges::operator|`](https://en.cppreference.com/w/cpp/named_req/RangeAdaptorClosureObject.html)
+
+**Notes:**
+*** promo
+Banned in Chromium since range factories and adapters are banned. Explicitly
+enforced by the Chromium style clang-plugin. Note that `std::views::reverse`,
+`std::views::zip`, and `std::views::as_rvalue` (along with their
+`std::ranges::*_view` types) are explicitly allowed exceptions. However, pipe
+chaining remains banned even for allowed adaptors; because `std::ranges::views`
+is an alias for `std::views`, the exact same exceptions and pipe-chaining
+prohibitions apply when using the `std::ranges::views::` namespace
+(function call syntax must be used).
+
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZnIbkfJ0Glw),
+[allowed thread](https://groups.google.com/a/chromium.org/g/cxx/c/rfMV-DxJ4Cg),
+[operator| thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZzSLYf6-KwQ)
 ***
 
 ### std::ranges::view_interface <sup>[banned]</sup>
@@ -1804,22 +1133,6 @@ Avoids unnecessary `this` argument for functors, improving performance.
 
 The following C++23 library features are allowed in the Chromium codebase.
 
-### std::basic_string::contains <sup>[allowed]</sup>
-
-```c++
-if (str.contains("foo")) ...
-```
-
-**Description:** More concise substring check.
-
-**Documentation:**
-[std::basic_string::contains](https://en.cppreference.com/w/cpp/string/basic_string/contains)
-
-**Notes:**
-*** promo
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/2RuNgRdeeYg)
-***
-
 ### std::byteswap <sup>[allowed]</sup>
 
 ```c++
@@ -1865,24 +1178,90 @@ std::ranges::fold_left_first_with_iter
 Migration of base::Contains() tracked [here](https://crbug.com/470391351).
 ***
 
-### Constructing containers with std::from_range <sup>[allowed]</sup>
+### std::out_ptr, std::inout_ptr <sup>[allowed]</sup>
 
 ```c++
-std::set<int> a_very_long_container_name = {1, 2, 3};
-std::vector<int> old_way(
-  a_very_long_container_name.begin(), a_very_long_container_name.end());
-std::vector<int> new_way(std::from_range, a_very_long_container_name);
+std::unique_ptr<T> p;
+void GetT(T** out);
+GetT(std::out_ptr(p));
 ```
 
-**Description:** More concise conversion from one container type to another.
+**Description:** Smart pointer adapters for functions that take raw pointers as
+out-parameters.
 
 **Documentation:**
-[std::from_range](https://en.cppreference.com/w/cpp/ranges/from_range.html)
+[std::out_ptr](https://en.cppreference.com/w/cpp/memory/out_ptr_t/out_ptr),
+[std::inout_ptr](https://en.cppreference.com/w/cpp/memory/inout_ptr_t/inout_ptr)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/wQaVa2yNnNo).
+***
+
+### std::ranges::to <sup>[allowed]</sup>
+
+```c++
+std::set<int> s = {1, 2, 3};
+auto u = std::ranges::to<std::vector>(s);
+```
+
+**Description:** Converts a range to a container.
+
+**Documentation:**
+[std::ranges::to](https://en.cppreference.com/w/cpp/ranges/to)
 
 **Notes:**
 *** promo
 [Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/ZzSLYf6-KwQ).
-See also std::ranges::to which offers something similar.
+NOTE: `std::ranges::to` could also be used as a range adaptor, but those are
+banned in Chromium, see [here](#range-factories-and-range-adaptors-banned).
+Furthermore, `operator|` chaining is banned even when combining with allowed
+adaptors like `std::views::as_rvalue` (always use function call syntax:
+`std::ranges::to<std::vector>(std::views::as_rvalue(range))`).
+***
+
+### std::views::as_rvalue <sup>[allowed]</sup>
+
+```c++
+// Before:
+for (auto&& item : base::RangeAsRvalues(source)) { ... }
+
+// After:
+for (auto&& item : std::views::as_rvalue(source)) { ... }
+```
+
+**Description:** A view adapter that presents each element of a range as an
+rvalue reference, moving elements out of the underlying sequence.
+
+**Documentation:**
+[`std::views::as_rvalue`](https://en.cppreference.com/w/cpp/ranges/as_rvalue_view)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/rfMV-DxJ4Cg).
+***
+
+### std::views::zip <sup>[allowed]</sup>
+
+```c++
+// Before:
+for (auto [a, b] : base::zip(vec_a, vec_b)) { ... }
+// or:
+for (auto [a, b] : base::Zip(vec_a, vec_b)) { ... }
+
+// After:
+for (auto [a, b] : std::views::zip(vec_a, vec_b)) { ... }
+```
+
+**Description:** A view adapter that iterates over multiple ranges in parallel,
+producing a tuple of references to the elements of the underlying sequences.
+
+**Documentation:**
+[`std::views::zip`](https://en.cppreference.com/w/cpp/ranges/zip_view)
+
+**Notes:**
+*** promo
+[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/rfMV-DxJ4Cg).
 ***
 
 ### std::to_underlying <sup>[allowed]</sup>
@@ -1899,22 +1278,6 @@ auto x = std::to_underlying(enum_val);
 **Notes:**
 *** promo
 Migration from `base::to_underlying` is tracked in https://crbug.com/470039537.
-***
-
-### Monadic operations for std::optional <sup>[allowed]</sup>
-
-```c++
-opt.and_then(f).transform(g).or_else(h);
-```
-
-**Description:** `and_then`, `transform`, `or_else` member functions.
-
-**Documentation:**
-[std::optional](https://en.cppreference.com/w/cpp/utility/optional)
-
-**Notes:**
-*** promo
-[Discussion thread](https://groups.google.com/a/chromium.org/g/cxx/c/7V8Oe67I6WE).
 ***
 
 ## C++23 TBD Language Features {#core-review-23}
@@ -2084,26 +1447,6 @@ std::flat_map<int, std::string> map;
 Overlaps with `base::flat_map` and `base::flat_set`.
 ***
 
-### std::out_ptr, std::inout_ptr <sup>[tbd]</sup>
-
-```c++
-std::unique_ptr<T> p;
-void GetT(T** out);
-GetT(std::out_ptr(p));
-```
-
-**Description:** Smart pointer adapters for functions that take raw pointers as
-out-parameters.
-
-**Documentation:**
-[std::out_ptr](https://en.cppreference.com/w/cpp/memory/out_ptr_t/out_ptr),
-[std::inout_ptr](https://en.cppreference.com/w/cpp/memory/inout_ptr_t/inout_ptr)
-
-**Notes:**
-*** promo
-None
-***
-
 ### std::mdspan <sup>[tbd]</sup>
 
 ```c++
@@ -2119,26 +1462,6 @@ std::mdspan m(ptr, 10, 10);
 *** promo
 We ban std::span in favor of base::span, which has better safety guarantees.
 If we want to support this, maybe we should implement base::mdspan.
-***
-
-### std::ranges::to <sup>[tbd]</sup>
-
-```c++
-std::set<int> s = {1, 2, 3};
-auto u = std::ranges::to<std::vector>(s);
-auto v = s | std::ranges::to<std::vector>();
-```
-
-**Description:** Converts a range to a container.
-
-**Documentation:**
-[std::ranges::to](https://en.cppreference.com/w/cpp/ranges/to)
-
-**Notes:**
-*** promo
-We should ban the 2nd case in the snippet (use as an adaptor), but might want to
-allow the 1st case (simple container conversion). Note there's also
-std::from_range for use cases like the 1st one.
 ***
 
 ### Range Formatting <sup>[tbd]</sup>
@@ -2381,16 +1704,18 @@ substantial code size increase. Until this problem can be resolved the use of
 these containers is banned. Use the standard library containers instead.
 ***
 
-### bind_front <sup>[banned]</sup>
+### bind_back and bind_front <sup>[banned]</sup>
 
 ```c++
+absl::bind_back
 absl::bind_front
 ```
 
-**Description:** Binds the first N arguments of an invocable object and stores
-them by value.
+**Description:** Binds the first (bind_front) or the last (bind_back) N arguments
+of an invocable object and stores them by value.
 
 **Documentation:**
+*   [bind_back.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/functional/bind_back.h)
 *   [bind_front.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/functional/bind_front.h)
 *   [Avoid std::bind](https://abseil.io/tips/108)
 
@@ -2769,6 +2094,28 @@ The following Abseil library features are not allowed in the Chromium codebase.
 See the top of this page on how to propose moving a feature from this list into
 the allowed or banned sections.
 
+### absl::AnySpan <sup>[tbd]</sup>
+
+```c++
+void MyFunction(AnySpan<const MyMessage> messages);
+
+// Invoke with container of smart pointers.
+std::deque<std::unique_ptr<MyMessage>> message_ptrs = ...;
+MyFunction(AnySpan<const MyMessage>(message_ptrs, any_span_transform::Deref()));
+
+// Invoke with a repeated proto field of type MyMessage.
+OtherMessage proto_message = ...;
+MyFunction(proto_message.repeated_field());
+```
+
+**Description:** Provides a view of a random access container, much like
+absl::Span, except it can handle more container types and perform a variety of
+useful transformations.
+
+**Documentation:**
+*  [any_span.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/types/any_span.h)
+
+
 ### absl::linked_hash_set, absl::linked_hash_map <sup>[tbd]</sup>
 
 ```c++
@@ -2808,3 +2155,30 @@ It is similar to C++26's `std::optional<T&>`, but with slight enhancements.
 
 **Documentation:**
 *   [optional_ref.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/types/optional_ref.h)
+
+
+### absl::SourceLocation <sup>[tbd]</sup>
+
+```c++
+   void TracedAdd(int i, SourceLocation loc = SourceLocation::current()) {
+     std::cout << loc.file_name() << ":" << loc.line() << " added " << i;
+     ...
+   }
+
+   void UserCode() {
+     TracedAdd(1);
+     TracedAdd(2);
+   }
+```
+
+**Description:** provides source-code location info.
+It is similar to C++20's `std::source_location`. Unlike std::source_location,
+it is not permanently valid and must not outlive its source.
+
+**Documentation:**
+*   [source_location.h](https://source.chromium.org/chromium/chromium/src/+/main:third_party/abseil-cpp/absl/types/source_location.h)
+
+**Notes:**
+*** promo
+Overlaps with `base::Location`.
+***

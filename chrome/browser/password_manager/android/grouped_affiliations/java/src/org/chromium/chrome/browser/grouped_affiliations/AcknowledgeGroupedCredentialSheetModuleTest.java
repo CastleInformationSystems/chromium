@@ -6,8 +6,11 @@ package org.chromium.chrome.browser.grouped_affiliations;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -18,15 +21,12 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.quality.Strictness;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetControllerFactory;
@@ -36,8 +36,6 @@ import org.chromium.ui.base.WindowAndroid;
 
 /** Tests for {@link AcknowledgeGroupedCredentialSheetController} */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
-@Batch(Batch.PER_CLASS)
 public class AcknowledgeGroupedCredentialSheetModuleTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
     @Mock private AcknowledgeGroupedCredentialSheetBridge.Natives mBridgeJniMock;
@@ -54,11 +52,11 @@ public class AcknowledgeGroupedCredentialSheetModuleTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.openMocks(this);
         AcknowledgeGroupedCredentialSheetBridgeJni.setInstanceForTesting(mBridgeJniMock);
         mWindowAndroid =
                 new WindowAndroid(
-                        ContextUtils.getApplicationContext(), /* trackOcclusion= */ false);
+                        ContextUtils.getApplicationContext(),
+                        /* occlusionTrackingAllowed= */ false);
         setUpBottomSheetController();
         mBridge = new AcknowledgeGroupedCredentialSheetBridge(TEST_NATIVE_POINTER, mWindowAndroid);
     }
@@ -127,6 +125,47 @@ public class AcknowledgeGroupedCredentialSheetModuleTest {
                 .getContentView()
                 .findViewById(R.id.cancel_button)
                 .callOnClick();
+        verify(mBridgeJniMock).onDismissed(TEST_NATIVE_POINTER, DismissReason.BACK);
+        verify(mBottomSheetController).hideContent(mBottomSheetContentCaptor.getValue(), true);
+    }
+
+    /**
+     * Regression test for crbug.com/584280944: once native dismissed the bridge, the bridge must
+     * stop observing the bottom sheet and must never call back into native, even if its sheet
+     * closes later (e.g. because it was still queued or animating).
+     */
+    @Test
+    public void testDismissStopsObservingAndNeverCallsNative() {
+        mBridge.show(CURRENT_DOMAIN, CREDENTIAL_DOMAIN);
+
+        mBridge.dismiss();
+        verify(mBottomSheetController).hideContent(mBottomSheetContentCaptor.getValue(), true);
+        verify(mBottomSheetController).removeObserver(mBottomSheetObserverCaptor.getValue());
+
+        when(mBottomSheetController.getCurrentSheetContent())
+                .thenReturn(mBottomSheetContentCaptor.getValue());
+        mBottomSheetObserverCaptor
+                .getValue()
+                .onSheetClosed(BottomSheetController.StateChangeReason.NONE);
+        verify(mBridgeJniMock, never()).onDismissed(anyLong(), anyInt());
+    }
+
+    /**
+     * Native dismisses the bridge without knowing whether the sheet was resolved already. Such a
+     * late dismissal must not do anything.
+     */
+    @Test
+    public void testDismissAfterSheetWasResolvedIsNoOp() {
+        mBridge.show(CURRENT_DOMAIN, CREDENTIAL_DOMAIN);
+        mBottomSheetContentCaptor
+                .getValue()
+                .getContentView()
+                .findViewById(R.id.cancel_button)
+                .callOnClick();
+
+        mBridge.dismiss();
+        mBridge.dismiss();
+
         verify(mBridgeJniMock).onDismissed(TEST_NATIVE_POINTER, DismissReason.BACK);
         verify(mBottomSheetController).hideContent(mBottomSheetContentCaptor.getValue(), true);
     }

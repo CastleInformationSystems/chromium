@@ -11,7 +11,7 @@
 #include "cc/metrics/begin_main_frame_metrics.h"
 #include "cc/metrics/frame_sequence_tracker_collection.h"
 #include "cc/paint/element_id.h"
-#include "cc/trees/layer_tree_host_client.h"
+#include "cc/trees/layer_tree_host_delegate.h"
 #include "services/viz/public/mojom/hit_test/input_target_client.mojom-blink.h"
 #include "third_party/blink/public/common/metrics/document_update_reason.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom-blink.h"
@@ -86,6 +86,9 @@ class WidgetBaseClient {
   virtual void BeginUpdateLayers() {}
   virtual void EndUpdateLayers() {}
 
+  // Called before the compositor frame's commit state is snapshotted.
+  virtual void WillSnapshotCommitState() {}
+
   // Methods called to mark the beginning and end of a commit to the impl
   // thread for a frame. Only called when gathering main frame
   // UMA and UKM. That is, when RecordStartOfFrameMetrics has been called, and
@@ -101,6 +104,9 @@ class WidgetBaseClient {
   virtual void UpdateCompositorScrollState(
       const cc::CompositorCommitData& commit_data) {}
 
+  virtual void UpdateAnimatedImageState(
+      const cc::CompositorCommitData& commit_data) {}
+
   // Notifies that the layer tree host has completed a call to
   // RequestMainFrameUpdate in response to a BeginMainFrame.
   virtual void DidBeginMainFrame() {}
@@ -112,7 +118,6 @@ class WidgetBaseClient {
 
   virtual void WillBeginMainFrame() {}
   // Called immediately before the commit task is posted to the impl thread.
-  virtual void WillBeginImplCommit() {}
   virtual void DidCompletePageScaleAnimation() {}
 
   // Allocates a LayerTreeFrameSink to submit CompositorFrames to. Only
@@ -130,6 +135,7 @@ class WidgetBaseClient {
   virtual bool SupportsBufferedTouchEvents() = 0;
 
   virtual void DidHandleKeyEvent() {}
+  virtual void DidHandleGestureEvent(const WebGestureEvent& event) {}
   virtual void WillHandleGestureEvent(const WebGestureEvent& event,
                                       bool* suppress) = 0;
   virtual void WillHandleMouseEvent(const WebMouseEvent& event) = 0;
@@ -153,7 +159,11 @@ class WidgetBaseClient {
   virtual void FocusChanged(mojom::blink::FocusState focus_state) {}
 
   // Call to request an animation frame from the compositor.
-  virtual void ScheduleAnimation(bool urgent) {}
+  virtual void ScheduleAnimation(cc::BeginMainFrameReason reason, bool urgent) {
+  }
+  void ScheduleAnimation(bool urgent) {
+    ScheduleAnimation(cc::BeginMainFrameReason::kOther, urgent);
+  }
 
   // TODO(bokan): Temporary to unblock synthetic gesture events running under
   // VR. https://crbug.com/940063
@@ -183,9 +193,12 @@ class WidgetBaseClient {
   // Return the original (non-emulated) screen infos.
   virtual const display::ScreenInfos& GetOriginalScreenInfos() = 0;
 
-  // Indication that the surface and screen were updated.
+  // Indication that the surface and screen were updated. The first argument
+  // excludes emulation; the second is the effective value previously held by
+  // the widget.
   virtual void DidUpdateSurfaceAndScreen(
-      const display::ScreenInfos& previous_original_screen_infos) {}
+      const display::ScreenInfos& previous_original_screen_infos,
+      const display::ScreenInfos& previous_effective_screen_infos) {}
 
   // Return the viewport visible rect.
   virtual gfx::Rect ViewportVisibleRect() = 0;

@@ -9,7 +9,6 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.Visibility.INVISIBLE;
 import static androidx.test.espresso.matcher.ViewMatchers.Visibility.VISIBLE;
-import static androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
@@ -17,8 +16,9 @@ import static androidx.test.espresso.matcher.ViewMatchers.withParent;
 
 import static org.hamcrest.Matchers.allOf;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
 
+import static org.chromium.base.test.transit.ViewElement.displayingAtLeastOption;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.clickFirstCardFromTabSwitcher;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.clickFirstTabInDialog;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.clickNthTabInDialog;
@@ -54,6 +54,7 @@ import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
@@ -62,13 +63,11 @@ import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
+import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.toolbar.bottom.BottomControlsCoordinator;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
@@ -77,7 +76,6 @@ import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.UiSwitches;
 import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.test.util.ViewUtils;
 
 import java.io.IOException;
 import java.util.List;
@@ -100,7 +98,7 @@ public class TabGroupUiTest {
     public ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
                     .setBugComponent(ChromeRenderTestRule.Component.UI_BROWSER_MOBILE_TAB_GROUPS)
-                    .setRevision(4)
+                    .setRevision(6)
                     .build();
 
     private RegularNewTabPageStation mNtp;
@@ -127,12 +125,8 @@ public class TabGroupUiTest {
         // Select the 1st tab in group.
         clickFirstCardFromTabSwitcher(cta);
         clickFirstTabInDialog(cta);
-        assertFalse(cta.getLayoutManager().isLayoutVisible(LayoutType.TAB_SWITCHER));
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        assertFalse(cta.getLayoutManager().isLayoutVisible(LayoutType.HUB));
+        waitForTabGroupStrip();
         verifyTabStripFaviconCount(cta, 2);
     }
 
@@ -140,6 +134,7 @@ public class TabGroupUiTest {
     @LargeTest
     @Feature({"RenderTest"})
     @DisableIf.Build(supported_abis_includes = "x86")
+    @DisableIf.Build(supported_abis_includes = "x86_64", message = "crbug.com/578379424")
     public void testRenderStrip_Select5thTabIn10Tabs() throws IOException {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         AtomicReference<RecyclerView> recyclerViewReference = new AtomicReference<>();
@@ -153,15 +148,11 @@ public class TabGroupUiTest {
         clickFirstCardFromTabSwitcher(cta);
         clickNthTabInDialog(cta, 4);
 
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ViewGroup bottomToolbar = cta.findViewById(R.id.bottom_controls);
+                    ViewGroup bottomToolbar = cta.findViewById(R.id.tab_group_ui_container);
                     RecyclerView stripRecyclerView =
                             bottomToolbar.findViewById(R.id.tab_list_recycler_view);
                     recyclerViewReference.set(stripRecyclerView);
@@ -186,15 +177,11 @@ public class TabGroupUiTest {
         clickFirstCardFromTabSwitcher(cta);
         clickNthTabInDialog(cta, 9);
 
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ViewGroup bottomToolbar = cta.findViewById(R.id.bottom_controls);
+                    ViewGroup bottomToolbar = cta.findViewById(R.id.tab_group_ui_container);
                     RecyclerView stripRecyclerView =
                             bottomToolbar.findViewById(R.id.tab_list_recycler_view);
                     recyclerViewReference.set(stripRecyclerView);
@@ -218,15 +205,11 @@ public class TabGroupUiTest {
         clickFirstCardFromTabSwitcher(cta);
         clickNthTabInDialog(cta, 1);
 
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ViewGroup bottomToolbar = cta.findViewById(R.id.bottom_controls);
+                    ViewGroup bottomToolbar = cta.findViewById(R.id.tab_group_ui_container);
                     RecyclerView stripRecyclerView =
                             bottomToolbar.findViewById(R.id.tab_list_recycler_view);
 
@@ -240,7 +223,7 @@ public class TabGroupUiTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ViewGroup bottomToolbar = cta.findViewById(R.id.bottom_controls);
+                    ViewGroup bottomToolbar = cta.findViewById(R.id.tab_group_ui_container);
                     RecyclerView stripRecyclerView =
                             bottomToolbar.findViewById(R.id.tab_list_recycler_view);
 
@@ -268,14 +251,10 @@ public class TabGroupUiTest {
         // Select the first tab in group and add one new tab to group.
         clickFirstCardFromTabSwitcher(cta);
         clickNthTabInDialog(cta, 0);
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ViewGroup bottomToolbar = cta.findViewById(R.id.bottom_controls);
+                    ViewGroup bottomToolbar = cta.findViewById(R.id.tab_group_ui_container);
                     RecyclerView stripRecyclerView =
                             bottomToolbar.findViewById(R.id.tab_list_recycler_view);
                     recyclerViewReference.set(stripRecyclerView);
@@ -317,21 +296,16 @@ public class TabGroupUiTest {
                                             TabLaunchType.FROM_SYNC_BACKGROUND,
                                             null,
                                             TabModel.INVALID_TAB_INDEX);
-                    TabGroupModelFilter filter =
-                            cta.getTabModelSelector().getTabGroupModelFilter(false);
-                    filter.mergeListOfTabsToGroup(
+                    TabModel tabModel = cta.getTabModelSelector().getModel(false);
+                    tabModel.mergeListOfTabsToGroup(
                             List.of(tab),
-                            filter.getRepresentativeTabAt(0),
-                            /* notify= */ MergeNotificationType.DONT_NOTIFY);
+                            tabModel.getTabAt(0),
+                            /* notify= */ TabGroupMergeNotificationType.DONT_NOTIFY);
                 });
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ViewGroup bottomToolbar = cta.findViewById(R.id.bottom_controls);
+                    ViewGroup bottomToolbar = cta.findViewById(R.id.tab_group_ui_container);
                     RecyclerView stripRecyclerView =
                             bottomToolbar.findViewById(R.id.tab_list_recycler_view);
                     recyclerViewReference.set(stripRecyclerView);
@@ -366,21 +340,16 @@ public class TabGroupUiTest {
                                             TabLaunchType.FROM_SYNC_BACKGROUND,
                                             null,
                                             TabModel.INVALID_TAB_INDEX);
-                    TabGroupModelFilter filter =
-                            cta.getTabModelSelector().getTabGroupModelFilter(false);
-                    filter.mergeListOfTabsToGroup(
+                    TabModel tabModel = cta.getTabModelSelector().getModel(false);
+                    tabModel.mergeListOfTabsToGroup(
                             List.of(tab),
-                            filter.getRepresentativeTabAt(0),
-                            /* notify= */ MergeNotificationType.DONT_NOTIFY);
+                            tabModel.getTabAt(0),
+                            /* notify= */ TabGroupMergeNotificationType.DONT_NOTIFY);
                 });
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ViewGroup bottomToolbar = cta.findViewById(R.id.bottom_controls);
+                    ViewGroup bottomToolbar = cta.findViewById(R.id.tab_group_ui_container);
                     RecyclerView stripRecyclerView =
                             bottomToolbar.findViewById(R.id.tab_list_recycler_view);
                     recyclerViewReference.set(stripRecyclerView);
@@ -408,8 +377,7 @@ public class TabGroupUiTest {
                             mActivityTestRule.getActivity().getTabModelSelector();
                     TabModel model = selector.getCurrentModel();
                     Tab tab = model.getTabAt(0);
-                    TabGroupModelFilter filter = selector.getTabGroupModelFilter(false);
-                    filter.createSingleTabGroup(tab);
+                    model.createSingleTabGroup(tab);
                 });
 
         finishActivity(mActivityTestRule.getActivity());
@@ -418,24 +386,21 @@ public class TabGroupUiTest {
         mActivityTestRule.restartMainActivityFromLauncher();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         CriteriaHelper.pollUiThread(cta.getTabModelSelector()::isTabStateInitialized);
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
 
         // The strip should be hidden when omnibox is focused.
         onView(withId(R.id.url_bar)).perform(click());
         onView(
                         allOf(
                                 withId(R.id.tab_list_recycler_view),
-                                isDescendantOfA(withId(R.id.bottom_controls))))
+                                isDescendantOfA(withId(R.id.tab_group_ui_container))))
                 .check(matches(withEffectiveVisibility(INVISIBLE)));
     }
 
     @Test
     @MediumTest
     @CommandLineFlags.Add(UiSwitches.ENABLE_EDGE_TO_EDGE_DEBUG_LAYERS)
+    @DisableIf.Build(supported_abis_includes = "x86_64", message = "crbug.com/493878143")
     public void testStripShownOnGroupTabPage_BottomControlsSceneLayer() throws Exception {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -451,8 +416,7 @@ public class TabGroupUiTest {
                             mActivityTestRule.getActivity().getTabModelSelector();
                     TabModel model = selector.getCurrentModel();
                     Tab tab = model.getTabAt(0);
-                    TabGroupModelFilter filter = selector.getTabGroupModelFilter(false);
-                    filter.createSingleTabGroup(tab);
+                    model.createSingleTabGroup(tab);
                 });
 
         finishActivity(mActivityTestRule.getActivity());
@@ -461,22 +425,19 @@ public class TabGroupUiTest {
         mActivityTestRule.restartMainActivityFromLauncher();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         CriteriaHelper.pollUiThread(cta.getTabModelSelector()::isTabStateInitialized);
-        ViewUtils.waitForVisibleView(
-                allOf(
-                        withId(R.id.tab_list_recycler_view),
-                        isDescendantOfA(withId(R.id.bottom_controls)),
-                        isCompletelyDisplayed()));
+        waitForTabGroupStrip();
 
         BottomControlsCoordinator coordinator =
                 mActivityTestRule
                         .getActivity()
                         .getRootUiCoordinatorForTesting()
-                        .getToolbarManager()
-                        .getBottomControlsCoordinatorForTesting();
+                        .getToolbarManagerSupplier()
+                        .get()
+                        .getTabGroupUiBottomControlsCoordinatorForTesting();
 
-        assertTrue(
-                "Scene overlay should be visible",
-                coordinator.getSceneLayerForTesting().isSceneOverlayTreeShowing());
+        // Scene overlay should be visible.
+        CriteriaHelper.pollUiThread(
+                () -> coordinator.getSceneLayerForTesting().isSceneOverlayTreeShowing());
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     coordinator.simulateEdgeToEdgeChangeForTesting(
@@ -485,18 +446,16 @@ public class TabGroupUiTest {
                             /* isPageOptedIntoEdgeToEdge= */ true);
                 });
 
-        assertFalse(
-                "Scene overlay should be hidden.",
-                coordinator.getSceneLayerForTesting().isSceneOverlayTreeShowing());
+        // Scene overlay should remain visible.
+        CriteriaHelper.pollUiThread(
+                () -> coordinator.getSceneLayerForTesting().isSceneOverlayTreeShowing());
+    }
 
-        // Force a bitmap capture.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    coordinator.getResourceAdapterForTesting().triggerBitmapCapture();
-                });
-
-        assertTrue(
-                "Scene overlay should visible after bitmap capture.",
-                coordinator.getSceneLayerForTesting().isSceneOverlayTreeShowing());
+    private void waitForTabGroupStrip() {
+        waitForView(
+                allOf(
+                        withId(R.id.tab_list_recycler_view),
+                        isDescendantOfA(withId(R.id.tab_group_ui_container))),
+                displayingAtLeastOption(100));
     }
 }

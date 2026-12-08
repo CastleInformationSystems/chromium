@@ -10,13 +10,13 @@
 #include "components/autofill/core/browser/data_model/identity_credential/identity_credential.h"
 #include "components/autofill/core/browser/form_structure_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/form_data_test_api.h"
 #include "content/public/browser/webid/autofill_source.h"
 #include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 
 namespace autofill {
 namespace {
@@ -48,12 +48,12 @@ class IdentityCredentialSuggestionGeneratorTest : public testing::Test {
   IdentityCredentialSuggestionGeneratorTest() {
     FormData form_data;
     form_data.set_fields({test::CreateTestFormField(
-        "Email", "email", "", FormControlType::kInputEmail)});
+        "Password", "password", "", FormControlType::kInputPassword)});
     form_data.set_main_frame_origin(
         url::Origin::Create(GURL("https://www.example.com")));
     form_structure_ = std::make_unique<FormStructure>(form_data);
     autofill_field_ = form_structure_->field(0);
-    test_api(*form_structure_).SetFieldTypes({EMAIL_ADDRESS});
+    test_api(*form_structure_).SetFieldTypes({PASSWORD});
   }
 
   TestAutofillClient& client() { return autofill_client_; }
@@ -80,11 +80,8 @@ class IdentityCredentialSuggestionGeneratorTest : public testing::Test {
             /*format=*/std::nullopt,
             std::vector<content::IdentityRequestDialogDisclosureField>(),
             /*is_auto_reauthn=*/false);
-    account->identity_provider->format = blink::mojom::Format::kSdJwt;
     account->idp_claimed_login_state =
         content::IdentityRequestAccount::LoginState::kSignIn;
-    account->identity_provider->disclosure_fields = {
-        content::IdentityRequestDialogDisclosureField::kEmail};
     return account;
   }
 
@@ -97,12 +94,8 @@ class IdentityCredentialSuggestionGeneratorTest : public testing::Test {
   raw_ptr<AutofillField> autofill_field_ = nullptr;
 };
 
-// Checks that identity credential suggestion is generated.
+// Checks that identity credential suggestion is generated for password fields.
 TEST_F(IdentityCredentialSuggestionGeneratorTest, GeneratesSuggestion) {
-  base::MockCallback<base::OnceCallback<void(
-      std::pair<SuggestionGenerator::SuggestionDataSource,
-                std::vector<SuggestionGenerator::SuggestionData>>)>>
-      suggestion_data_callback;
   base::MockCallback<
       base::OnceCallback<void(SuggestionGenerator::ReturnedSuggestions)>>
       suggestions_generated_callback;
@@ -118,38 +111,56 @@ TEST_F(IdentityCredentialSuggestionGeneratorTest, GeneratesSuggestion) {
           Return(std::vector<scoped_refptr<content::IdentityRequestAccount>>{
               account}));
 
-  std::pair<SuggestionGenerator::SuggestionDataSource,
-            std::vector<SuggestionGenerator::SuggestionData>>
-      saved_suggestion_data;
+  SuggestionGenerator::ReturnedSuggestions generated_suggestions;
   EXPECT_CALL(
-      suggestion_data_callback,
+      suggestions_generated_callback,
       Run(testing::Pair(
           SuggestionGenerator::SuggestionDataSource::kIdentityCredential,
           testing::SizeIs(1))))
-      .WillOnce(testing::SaveArg<0>(&saved_suggestion_data));
-  generator.FetchSuggestionData(form().ToFormData(), field(), &form(), &field(),
-                                client(), suggestion_data_callback.Get());
-
-  SuggestionGenerator::ReturnedSuggestions generated_suggestions;
-  EXPECT_CALL(suggestions_generated_callback,
-              Run(testing::Pair(FillingProduct::kIdentityCredential,
-                                testing::SizeIs(1))))
       .WillOnce(testing::SaveArg<0>(&generated_suggestions));
   generator.GenerateSuggestions(form().ToFormData(), field(), &form(), &field(),
-                                client(), {saved_suggestion_data},
-                                suggestions_generated_callback.Get());
+                                client(), suggestions_generated_callback.Get());
 
   const Suggestion& suggestion = generated_suggestions.second[0];
   EXPECT_EQ(suggestion.main_text.value, u"john@email.com");
   ASSERT_EQ(suggestion.labels.size(), 1ul);
-  ASSERT_EQ(suggestion.minor_texts.size(), 1ul);
-  EXPECT_EQ(suggestion.icon, Suggestion::Icon::kEmail);
 
   // Expect the payload to be populated properly.
   const Suggestion::IdentityCredentialPayload& payload =
       suggestion.GetPayload<Suggestion::IdentityCredentialPayload>();
   EXPECT_EQ(payload.account_id, "id");
   EXPECT_EQ(payload.config_url, GURL("https://idp.example"));
+}
+
+// Checks that non-password fields do not generate suggestions.
+TEST_F(IdentityCredentialSuggestionGeneratorTest,
+       NoSuggestionsForNonPasswordField) {
+  MockFederatedAuthAutofillSource mock;
+
+  IdentityCredentialSuggestionGenerator generator(base::BindLambdaForTesting(
+      [&mock]() -> content::webid::AutofillSource* { return &mock; }));
+
+  EXPECT_CALL(mock, GetAutofillSuggestions).Times(0);
+
+  for (FieldType unsupported_type :
+       {UNKNOWN_TYPE, EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER, NAME_FULL,
+        NAME_FIRST, USERNAME_AND_EMAIL_ADDRESS, CREDIT_CARD_NUMBER}) {
+    SCOPED_TRACE(testing::Message() << "Testing FieldType: "
+                                    << FieldTypeToStringView(unsupported_type));
+    base::MockCallback<
+        base::OnceCallback<void(SuggestionGenerator::ReturnedSuggestions)>>
+        suggestions_generated_callback;
+
+    test_api(form()).SetFieldTypes({unsupported_type});
+    EXPECT_CALL(
+        suggestions_generated_callback,
+        Run(testing::Pair(
+            SuggestionGenerator::SuggestionDataSource::kIdentityCredential,
+            testing::IsEmpty())));
+    generator.GenerateSuggestions(form().ToFormData(), field(), &form(),
+                                  &field(), client(),
+                                  suggestions_generated_callback.Get());
+  }
 }
 
 }  // namespace

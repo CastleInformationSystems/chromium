@@ -4,9 +4,13 @@
 
 #include "third_party/blink/renderer/platform/wtf/text/case_map.h"
 
+#include <unicode/brkiter.h>
 #include <unicode/casemap.h>
+#include <unicode/uchar.h>
+#include <unicode/utf.h>
 
 #include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_buffer.h"
@@ -32,7 +36,7 @@ inline bool LocaleIdMatchesLang(const AtomicString& locale_id,
   if (locale_id_impl->length() == lang_length) {
     return true;
   }
-  const UChar maybe_delimiter = (*locale_id_impl)[lang_length];
+  const UChar maybe_delimiter = locale_id[lang_length];
   return maybe_delimiter == '-' || maybe_delimiter == '_' ||
          maybe_delimiter == '@';
 }
@@ -61,6 +65,39 @@ icu::Edits DecreaseFirstEditLength(const icu::Edits& edits) {
   return new_edits;
 }
 
+// Thread-local word `BreakIterator` reused across `icu::CaseMap::toTitle`
+// calls. The iterator picks word boundaries only; title mapping of each
+// starting code point is driven by the locale passed to `toTitle` itself,
+// so a root-locale iterator is sufficient. The iterator is intentionally
+// leaked at thread exit, matching `WordBreakIteratorPool` in
+// `text_break_iterator_icu.cc`.
+icu::BreakIterator* GetThreadLocalWordBreakIteratorForTitleCasing() {
+  thread_local icu::BreakIterator* cached_iter = []() -> icu::BreakIterator* {
+    UErrorCode status = U_ZERO_ERROR;
+    icu::BreakIterator* iter =
+        icu::BreakIterator::createWordInstance(icu::Locale::getRoot(), status);
+    if (U_FAILURE(status)) {
+      delete iter;
+      return nullptr;
+    }
+    return iter;
+  }();
+  return cached_iter;
+}
+
+bool ShouldUseLetterSentinel(UChar32 previous_character) {
+  if (U_IS_BMP(previous_character)) {
+    return u_isalpha(previous_character);
+  }
+
+  // For supplementary characters, choose the sentinel based on the
+  // word-break property, which determines whether a word boundary occurs
+  // between the preceding code point and a following letter. An ALetter
+  // does not create such a boundary.
+  return u_getIntPropertyValue(previous_character, UCHAR_WORD_BREAK) ==
+         U_WB_ALETTER;
+}
+
 scoped_refptr<StringImpl> CaseConvert(CaseMapType type,
                                       StringImpl* source,
                                       const char* locale,
@@ -69,6 +106,7 @@ scoped_refptr<StringImpl> CaseConvert(CaseMapType type,
   DCHECK(source);
   CHECK_LE(source->length(),
            static_cast<wtf_size_t>(std::numeric_limits<int32_t>::max()));
+  int32_t int_source_length = static_cast<int32_t>(source->length());
 
   scoped_refptr<StringImpl> upconverted = source->UpconvertedString();
   const base::span<const UChar> source16 = upconverted->Span16();
@@ -83,20 +121,29 @@ scoped_refptr<StringImpl> CaseConvert(CaseMapType type,
     switch (type) {
       case CaseMapType::kLower:
         target_length = icu::CaseMap::toLower(
-            locale, /* options */ 0,
-            reinterpret_cast<const char16_t*>(source16.data()), source16.size(),
-            reinterpret_cast<char16_t*>(data16.data()), data16.size(), &edits,
+            locale, /* options */ 0, source16.data(), int_source_length,
+            data16.data(), base::checked_cast<int32_t>(data16.size()), &edits,
             status);
         break;
       case CaseMapType::kUpper:
         target_length = icu::CaseMap::toUpper(
-            locale, /* options */ 0,
-            reinterpret_cast<const char16_t*>(source16.data()), source16.size(),
-            reinterpret_cast<char16_t*>(data16.data()), data16.size(), &edits,
+            locale, /* options */ 0, source16.data(), int_source_length,
+            data16.data(), base::checked_cast<int32_t>(data16.size()), &edits,
             status);
         break;
       case CaseMapType::kTitle: {
-        unsigned source_length = source16.size();
+        icu::BreakIterator* word_iter =
+            GetThreadLocalWordBreakIteratorForTitleCasing();
+        // With no preceding letter, ICU starts at a word boundary.
+        if (!u_isalpha(previous_character)) [[likely]] {
+          target_length = icu::CaseMap::toTitle(
+              locale, U_TITLECASE_NO_LOWERCASE, word_iter, source16.data(),
+              int_source_length, data16.data(),
+              base::checked_cast<int32_t>(data16.size()), &edits, status);
+          break;
+        }
+
+        wtf_size_t source_length = static_cast<wtf_size_t>(source16.size());
         StringBuffer<UChar> string_buffer(source_length + 1);
         base::span<UChar> string_with_previous = string_buffer.Span();
         bool is_previous_alpha = u_isalpha(previous_character);
@@ -107,17 +154,18 @@ scoped_refptr<StringImpl> CaseConvert(CaseMapType type,
         string_with_previous.subspan(1u).copy_from(source16);
 
         // Add a space of the previous character at the start.
-        unsigned data_with_previous_length =
+        wtf_size_t data_with_previous_length =
             (target_length ? target_length : source_length) + 1;
         StringBuffer<UChar> data_buffer(data_with_previous_length);
         base::span<UChar> data_with_previous = data_buffer.Span();
 
         target_length = icu::CaseMap::toTitle(
-            locale, U_TITLECASE_NO_LOWERCASE, /* iter */ nullptr,
-            reinterpret_cast<const char16_t*>(string_with_previous.data()),
-            string_with_previous.size(),
-            reinterpret_cast<char16_t*>(data_with_previous.data()),
-            data_with_previous.size(), &edits, status);
+            locale, U_TITLECASE_NO_LOWERCASE, word_iter,
+            string_with_previous.data(),
+            base::checked_cast<int32_t>(string_with_previous.size()),
+            data_with_previous.data(),
+            base::checked_cast<int32_t>(data_with_previous.size()), &edits,
+            status);
 
         if (U_FAILURE(status)) {
           break;
@@ -202,7 +250,7 @@ scoped_refptr<StringImpl> CaseMap::TryFastToLowerInvariant(StringImpl* source) {
     size_t first_index_to_be_lowered = source8.size();
     for (size_t i = 0; i < source8.size(); ++i) {
       const LChar ch = source8[i];
-      if (IsASCIIUpper(ch) || ch & ~0x7F) [[unlikely]] {
+      if (IsAsciiUpper(ch) || ch & ~0x7F) [[unlikely]] {
         first_index_to_be_lowered = i;
         break;
       }
@@ -230,7 +278,7 @@ scoped_refptr<StringImpl> CaseMap::TryFastToLowerInvariant(StringImpl* source) {
       if (ch & ~0x7F) [[unlikely]] {
         lowered_ch = static_cast<LChar>(blink::unicode::ToLower(ch));
       } else {
-        lowered_ch = ToASCIILower(ch);
+        lowered_ch = ToAsciiLower(ch);
       }
       data8_tail[i] = lowered_ch;
     }
@@ -243,7 +291,7 @@ scoped_refptr<StringImpl> CaseMap::TryFastToLowerInvariant(StringImpl* source) {
   const base::span<const UChar> source16 = source->Span16();
   for (size_t i = 0; i < source16.size(); ++i) {
     const UChar ch = source16[i];
-    if (IsASCIIUpper(ch)) [[unlikely]] {
+    if (IsAsciiUpper(ch)) [[unlikely]] {
       no_upper = false;
     }
     ored |= ch;
@@ -261,7 +309,7 @@ scoped_refptr<StringImpl> CaseMap::TryFastToLowerInvariant(StringImpl* source) {
         StringImpl::CreateUninitialized(source16.size(), data16);
 
     for (size_t i = 0; i < source16.size(); ++i) {
-      data16[i] = ToASCIILower(source16[i]);
+      data16[i] = ToAsciiLower(source16[i]);
     }
     return new_impl;
   }
@@ -312,7 +360,7 @@ scoped_refptr<StringImpl> CaseMap::ToUpperInvariant(StringImpl* source,
     for (size_t i = 0; i < source8.size(); ++i) {
       const LChar c = source8[i];
       ored |= c;
-      data8[i] = ToASCIIUpper(c);
+      data8[i] = ToAsciiUpper(c);
     }
     if (!(ored & ~0x7F))
       return new_impl;
@@ -348,8 +396,10 @@ scoped_refptr<StringImpl> CaseMap::ToUpperInvariant(StringImpl* source,
     new_impl = StringImpl::CreateUninitialized(
         source8.size() + count_sharp_s_characters, data8);
 
-    size_t dest_index = 0;
-    for (size_t i = 0; i < source8.size(); ++i) {
+    // The CHECK_LE above ensures this cast is safe.
+    const wtf_size_t source8_size = static_cast<wtf_size_t>(source8.size());
+    wtf_size_t dest_index = 0;
+    for (wtf_size_t i = 0; i < source8_size; ++i) {
       const LChar c = source8[i];
       if (c == blink::uchar::kLatinSmallLetterSharpS) {
         data8[dest_index++] = 'S';
@@ -376,7 +426,7 @@ upconvert:
   for (size_t i = 0; i < source16.size(); ++i) {
     const UChar c = source16[i];
     ored |= c;
-    data16[i] = ToASCIIUpper(c);
+    data16[i] = ToAsciiUpper(c);
   }
   if (!(ored & ~0x7F))
     return new_impl;
@@ -432,6 +482,15 @@ String CaseMap::ToTitle(const String& source,
                        previous_character);
   }
   return String();
+}
+
+String CaseMap::ToTitle(const String& source,
+                        TextOffsetMap* offset_map,
+                        UChar32 previous_character) const {
+  return ToTitle(source, offset_map,
+                 ShouldUseLetterSentinel(previous_character)
+                     ? u'A'
+                     : blink::uchar::kSpace);
 }
 
 }  // namespace blink

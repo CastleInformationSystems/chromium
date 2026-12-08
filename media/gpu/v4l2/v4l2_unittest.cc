@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include <drm.h>
 #include <fcntl.h>
 #include <gbm.h>
@@ -14,13 +9,17 @@
 #include <xf86drm.h>
 
 #include <algorithm>
+#include <array>
+#include <string_view>
 
 #include "base/bits.h"
+#include "base/compiler_specific.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/memory_mapped_file.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/launcher/unit_test_launcher.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_suite.h"
@@ -38,7 +37,7 @@ namespace media {
 
 namespace {
 
-const base::FilePath kDecoderDevicePrefix("/dev/dri/");
+constexpr char kDecoderDevicePrefix[] = "/dev/dri/";
 
 #define TOSTR(enumCase) \
   case enumCase:        \
@@ -130,7 +129,7 @@ void TestStatefulDecoderAllocations(uint32_t codec_fourcc,
 
   // Determines proper device driver to use for setting up GBM.
   base::FilePath drm_path;
-  base::FileEnumerator fe(kDecoderDevicePrefix, true,
+  base::FileEnumerator fe(base::FilePath(kDecoderDevicePrefix), true,
                           base::FileEnumerator::FILES);
 
   for (base::FilePath name = fe.Next(); !name.empty(); name = fe.Next()) {
@@ -139,7 +138,7 @@ void TestStatefulDecoderAllocations(uint32_t codec_fourcc,
 
     // VGEM in the version name describes a virtual driver which
     // is not what is desired for the tests.
-    if (strncmp(version->name, "vgem", 4)) {
+    if (version && !std::string_view(version->name).starts_with("vgem")) {
       drm_path = name;
       break;
     }
@@ -171,6 +170,7 @@ void TestStatefulDecoderAllocations(uint32_t codec_fourcc,
   const int bo_num_planes = gbm_bo_get_plane_count(bo);
   std::vector<size_t> strides =
       VideoFrame::ComputeStrides(PIXEL_FORMAT_NV12, coded_size);
+  ASSERT_GE(strides.size(), static_cast<size_t>(bo_num_planes));
   for (int i = 0; i < bo_num_planes; ++i) {
     size_t s = base::bits::AlignUp(strides[i], static_cast<size_t>(64));
     EXPECT_EQ(s, gbm_bo_get_stride_for_plane(bo, i));
@@ -199,6 +199,9 @@ TEST_P(V4L2MinigbmTest, AllocateAndCompareWithMinigbm) {
       VideoCodecProfileToV4L2PixFmt(video_codec_profile, /*slice_based=*/false);
   const bool is_stateful =
       device->Open(V4L2Device::Type::kDecoder, fourcc_stateful);
+  if (!is_stateful) {
+    GTEST_SKIP() << "Testing only supported for stateful devices";
+  }
 
   constexpr auto kCapsRequired = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
   struct v4l2_capability caps;
@@ -207,8 +210,8 @@ TEST_P(V4L2MinigbmTest, AllocateAndCompareWithMinigbm) {
     GTEST_SKIP() << "Device doesn't support expected capabilities";
   }
 
-  constexpr uint32_t desired_v4l2_pixel_formats[] = {V4L2_PIX_FMT_NV12,
-                                                     V4L2_PIX_FMT_NV12M};
+  constexpr auto desired_v4l2_pixel_formats =
+      std::to_array<uint32_t>({V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_NV12M});
   std::vector<uint32_t> supported_v4l2_pixel_formats =
       EnumerateSupportedPixFmts(base::BindRepeating(&V4L2Device::Ioctl, device),
                                 V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
@@ -222,10 +225,8 @@ TEST_P(V4L2MinigbmTest, AllocateAndCompareWithMinigbm) {
   }
   ASSERT_GT(chosen_v4l2_pixel_format, 0);
 
-  if (is_stateful) {
-    TestStatefulDecoderAllocations(fourcc_stateful, device,
-                                   chosen_v4l2_pixel_format, resolution);
-  }
+  TestStatefulDecoderAllocations(fourcc_stateful, device,
+                                 chosen_v4l2_pixel_format, resolution);
 }
 
 constexpr VideoCodecProfile kVideoCodecProfiles[] = {H264PROFILE_BASELINE};
@@ -244,10 +245,15 @@ class MockVideoDecoderMixinClient : public VideoDecoderMixin::Client {
  public:
   MockVideoDecoderMixinClient() : weak_ptr_factory_(this) {}
 
+  // The MOCK_METHOD macro does not allow for the use of a comma in the return
+  // type definition, which base::expected requires.
+  using PickDecoderOutputFormatReturn =
+      base::expected<ImageProcessor::PixelLayoutCandidate, CroStatus>;
+
   MOCK_METHOD(DmabufVideoFramePool*, GetVideoFramePool, (), (const, override));
   MOCK_METHOD(void, PrepareChangeResolution, (), (override));
   MOCK_METHOD(void, NotifyEstimatedMaxDecodeRequests, (int), (override));
-  MOCK_METHOD(CroStatus::Or<ImageProcessor::PixelLayoutCandidate>,
+  MOCK_METHOD(PickDecoderOutputFormatReturn,
               PickDecoderOutputFormat,
               (const std::vector<ImageProcessor::PixelLayoutCandidate>&,
                const gfx::Rect&,
@@ -302,7 +308,8 @@ TEST_F(V4L2FlatVideoDecoderTest, UnsupportedVideoCodec) {
 }
 
 // Verifies that V4L2StatefulVideoDecoder::Initialize() fails after the limit of
-// created instances exceeds the threshold.
+// created instances exceeds the threshold, and that destroying the decoders
+// releases their slots so that the same limit is reached again.
 TEST_F(V4L2FlatVideoDecoderTest, TooManyDecoderInstances) {
   base::test::TaskEnvironment task_environment;
   ::testing::NiceMock<MockVideoDecoderMixinClient> mock_client;
@@ -311,43 +318,56 @@ TEST_F(V4L2FlatVideoDecoderTest, TooManyDecoderInstances) {
   const int kMaxNumOfInstances =
       V4L2StatefulVideoDecoder::GetMaxNumDecoderInstancesForTesting();
 
-  ::testing::InSequence s;
-  EXPECT_CALL(mock_client,
-              InitCallback(DecoderStatus(DecoderStatus::Codes::kOk)))
-      .Times(::testing::Exactly(kMaxNumOfInstances));
+  constexpr int kNumPasses = 2;
+  for (int pass = 0; pass < kNumPasses; ++pass) {
+    SCOPED_TRACE(::testing::Message() << "pass " << pass);
+    {
+      ::testing::InSequence s;
+      EXPECT_CALL(mock_client,
+                  InitCallback(DecoderStatus(DecoderStatus::Codes::kOk)))
+          .Times(::testing::Exactly(kMaxNumOfInstances));
 
-  std::vector<std::unique_ptr<VideoDecoderMixin>> decoders(kMaxNumOfInstances);
-  for (auto& decoder : decoders) {
-    decoder = V4L2StatefulVideoDecoder::Create(
-        std::make_unique<MockMediaLog>(),
-        base::SequencedTaskRunner::GetCurrentDefault(),
-        mock_client.weak_ptr_factory_.GetWeakPtr());
+      std::vector<std::unique_ptr<VideoDecoderMixin>> decoders(
+          kMaxNumOfInstances);
+      for (auto& decoder : decoders) {
+        decoder = V4L2StatefulVideoDecoder::Create(
+            std::make_unique<MockMediaLog>(),
+            base::SequencedTaskRunner::GetCurrentDefault(),
+            mock_client.weak_ptr_factory_.GetWeakPtr());
 
-    static_cast<V4L2StatefulVideoDecoder*>(decoder.get())
-        ->Initialize(supported_config,
-                     /*low_delay=*/false, /*cdm_context=*/nullptr,
-                     base::BindOnce(&MockVideoDecoderMixinClient::InitCallback,
-                                    mock_client.weak_ptr_factory_.GetWeakPtr()),
-                     /*output_cb=*/base::DoNothing(),
-                     /*waiting_cb*/ base::DoNothing());
+        static_cast<V4L2StatefulVideoDecoder*>(decoder.get())
+            ->Initialize(
+                supported_config,
+                /*low_delay=*/false, /*cdm_context=*/nullptr,
+                base::BindOnce(&MockVideoDecoderMixinClient::InitCallback,
+                               mock_client.weak_ptr_factory_.GetWeakPtr()),
+                /*output_cb=*/base::DoNothing(),
+                /*waiting_cb*/ base::DoNothing());
+      }
+      testing::Mock::VerifyAndClearExpectations(&mock_client);
+
+      // Next one fails:
+      EXPECT_CALL(
+          mock_client,
+          InitCallback(DecoderStatus(DecoderStatus::Codes::kTooManyDecoders)));
+      auto decoder = V4L2StatefulVideoDecoder::Create(
+          std::make_unique<MockMediaLog>(),
+          base::SequencedTaskRunner::GetCurrentDefault(),
+          mock_client.weak_ptr_factory_.GetWeakPtr());
+      static_cast<V4L2StatefulVideoDecoder*>(decoder.get())
+          ->Initialize(
+              supported_config,
+              /*low_delay=*/false, /*cdm_context=*/nullptr,
+              base::BindOnce(&MockVideoDecoderMixinClient::InitCallback,
+                             mock_client.weak_ptr_factory_.GetWeakPtr()),
+              /*output_cb=*/base::DoNothing(),
+              /*waiting_cb*/ base::DoNothing());
+      testing::Mock::VerifyAndClearExpectations(&mock_client);
+
+      // |decoder| and |decoders| are destroyed here; this synchronously frees
+      // all instance slots.
+    }
   }
-  testing::Mock::VerifyAndClearExpectations(&mock_client);
-
-  // Next one fails:
-  EXPECT_CALL(
-      mock_client,
-      InitCallback(DecoderStatus(DecoderStatus::Codes::kTooManyDecoders)));
-  auto decoder = V4L2StatefulVideoDecoder::Create(
-      std::make_unique<MockMediaLog>(),
-      base::SequencedTaskRunner::GetCurrentDefault(),
-      mock_client.weak_ptr_factory_.GetWeakPtr());
-  static_cast<V4L2StatefulVideoDecoder*>(decoder.get())
-      ->Initialize(supported_config,
-                   /*low_delay=*/false, /*cdm_context=*/nullptr,
-                   base::BindOnce(&MockVideoDecoderMixinClient::InitCallback,
-                                  mock_client.weak_ptr_factory_.GetWeakPtr()),
-                   /*output_cb=*/base::DoNothing(),
-                   /*waiting_cb*/ base::DoNothing());
 }
 
 }  // namespace media

@@ -6,18 +6,19 @@
 
 #include <algorithm>
 #include <optional>
+#include <ranges>
 #include <tuple>
 #include <utility>
 #include <variant>
 
 #include "base/i18n/rtl.h"
+#include "base/logging.h"
 #include "base/notreached.h"
 #include "base/pickle.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/types/zip.h"
 #include "build/build_config.h"
 #include "components/autofill/core/common/autocomplete_parsing_util.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -34,7 +35,7 @@ namespace {
 
 // Increment this anytime pickle format is modified as well as provide
 // deserialization routine from previous kFormFieldDataPickleVersion format.
-const int kFormFieldDataPickleVersion = 10;
+const int kFormFieldDataPickleVersion = 11;
 
 void WriteSelectOption(const SelectOption& option, base::Pickle* pickle) {
   pickle->WriteString16(option.value);
@@ -135,23 +136,15 @@ bool DeserializeSection5(base::PickleIterator* iter,
                          FormFieldData* field_data) {
   bool is_checked = false;
   bool is_checkable = false;
-  const bool success =
-      iter->ReadBool(&is_checked) && iter->ReadBool(&is_checkable);
-
-  if (success)
-    SetCheckStatus(field_data, is_checkable, is_checked);
-
-  return success;
+  return iter->ReadBool(&is_checked) && iter->ReadBool(&is_checkable);
 }
 
 bool DeserializeSection6(base::PickleIterator* iter,
                          FormFieldData* field_data) {
-  FormFieldData::CheckStatus check_status =
-      FormFieldData::CheckStatus::kNotCheckable;
+  int check_status;
   if (!ReadAsInt(iter, &check_status)) {
     return false;
   }
-  field_data->set_check_status(check_status);
   return true;
 }
 
@@ -181,7 +174,7 @@ bool DeserializeSection3(base::PickleIterator* iter,
   field_data->set_text_direction(text_direction);
   std::vector<SelectOption> options;
   for (auto [option_value, option_text] :
-       base::zip(option_values, option_texts)) {
+       std::views::zip(option_values, option_texts)) {
     options.push_back(
         {.value = std::move(option_value), .text = std::move(option_text)});
   }
@@ -290,15 +283,6 @@ FormFieldData& FormFieldData::operator=(FormFieldData&&) = default;
 
 FormFieldData::~FormFieldData() = default;
 
-base::optional_ref<const SelectOption> FormFieldData::selected_option() const {
-  for (const SelectOption& option : options()) {
-    if (option.value == value()) {
-      return option;
-    }
-  }
-  return std::nullopt;
-}
-
 bool FormFieldData::IsTextInputElement() const {
   return form_control_type() == FormControlType::kInputText ||
          form_control_type() == FormControlType::kInputPassword ||
@@ -322,22 +306,9 @@ bool FormFieldData::IdenticalAndEquivalentDomElements(
     const FormFieldData& a,
     const FormFieldData& b,
     DenseSet<Exclusion> exclusions) {
-  if (!base::FeatureList::IsEnabled(features::kAutofillFixFormEquality)) {
-    auto equality_tuple = [](const FormFieldData& f) {
-      return std::tie(f.renderer_id_, f.host_frame_, f.label_, f.name_,
-                      f.name_attribute_, f.id_attribute_, f.nonce_,
-                      f.form_control_type_, f.autocomplete_attribute_,
-                      f.placeholder_, f.max_length_, f.css_classes_,
-                      f.is_focusable_, f.should_autocomplete_, f.role_,
-                      f.text_direction_, f.options_);
-    };
-    return equality_tuple(a) == equality_tuple(b);
-  }
-
   auto equality_tuple = [e = exclusions](const FormFieldData& f) {
     using enum Exclusion;
     static const bool kFalse = {};
-    static const CheckStatus kNotCheckable = CheckStatus::kNotCheckable;
     static const RoleAttribute kNoRole = RoleAttribute::kOther;
     static const LabelSource kNoLabelSource = LabelSource::kUnknown;
     static const base::i18n::TextDirection kNoTextDirection =
@@ -364,6 +335,7 @@ bool FormFieldData::IdenticalAndEquivalentDomElements(
         !e.contains(kNotRefillRelated) ? f.parsed_autocomplete_ : kNoParsingResult,
         !e.contains(kNotRefillRelated) ? f.pattern_ : base::EmptyString16(),
         f.placeholder_,
+        f.placeholder_attribute_,
         !e.contains(kNotRefillRelated) ? f.css_classes_ : base::EmptyString16(),
         !e.contains(kNotRefillRelated) ? f.aria_label_ : base::EmptyString16(),
         !e.contains(kNotRefillRelated) ? f.aria_description_ : base::EmptyString16(),
@@ -371,14 +343,13 @@ bool FormFieldData::IdenticalAndEquivalentDomElements(
         f.host_frame_,
         f.renderer_id_,
         !e.contains(kNotRefillRelated) ? f.host_form_id_ : kNoFormId,
-        // host_form_signature_ is not compared because it (also) relies on
-        // other DOM elements.
+        // host_form_signature_ and host_form_structural_signature_ are not
+        // compared because they (also) rely on other DOM elements.
         // origin_ is not compared because by it is initialized to an opaque
         // origin (a random number).
         !e.contains(kNotRefillRelated) ? f.form_control_ax_id_ : kNullId,
         f.max_length_,
         !e.contains_any({kValue, kNotRefillRelated}) ? f.is_autofilled_according_to_renderer_ : kFalse,
-        !e.contains_any({kValue, kNotRefillRelated}) ? f.check_status_ : kNotCheckable,
         f.is_focusable_,
         !e.contains(kNotRefillRelated) ? f.is_visible_ : kFalse,
         !e.contains(kNotRefillRelated) ? f.should_autocomplete_ : kFalse,
@@ -425,8 +396,6 @@ std::string_view FormControlTypeToString(FormControlType type) {
   switch (type) {
     case FormControlType::kContentEditable:
       return "contenteditable";
-    case FormControlType::kInputCheckbox:
-      return "checkbox";
     case FormControlType::kInputDate:
       return "date";
     case FormControlType::kInputEmail:
@@ -437,8 +406,6 @@ std::string_view FormControlTypeToString(FormControlType type) {
       return "number";
     case FormControlType::kInputPassword:
       return "password";
-    case FormControlType::kInputRadio:
-      return "radio";
     case FormControlType::kInputSearch:
       return "search";
     case FormControlType::kInputTelephone:
@@ -449,6 +416,8 @@ std::string_view FormControlTypeToString(FormControlType type) {
       return "url";
     case FormControlType::kSelectOne:
       return "select-one";
+    case FormControlType::kSyntheticSelectOne:
+      return "synthetic-select-one";
     case FormControlType::kTextArea:
       return "textarea";
   }
@@ -461,11 +430,7 @@ std::optional<FormControlType> StringToFormControlTypeDiscouraged(
        i <= std::to_underlying(FormControlType::kMaxValue); ++i) {
     FormControlType type = static_cast<FormControlType>(i);
     if (mojom::IsKnownEnumValue(type) &&
-        type_string == FormControlTypeToString(type) &&
-        ((type != FormControlType::kInputCheckbox &&
-          type != FormControlType::kInputRadio) ||
-         !base::FeatureList::IsEnabled(
-             features::kAutofillIgnoreCheckableElements))) {
+        type_string == FormControlTypeToString(type)) {
       return type;
     }
   }
@@ -483,10 +448,9 @@ void SerializeFormFieldData(const FormFieldData& field_data,
   pickle->WriteString(field_data.autocomplete_attribute());
   pickle->WriteUInt64(field_data.max_length());
   pickle->WriteBool(field_data.is_autofilled_according_to_renderer());
-  pickle->WriteInt(static_cast<int>(field_data.check_status()));
   pickle->WriteBool(field_data.is_focusable());
   pickle->WriteBool(field_data.should_autocomplete());
-  pickle->WriteInt(static_cast<int>(field_data.role()));
+  pickle->WriteInt(std::to_underlying(field_data.role()));
   pickle->WriteInt(field_data.text_direction());
   WriteSelectOptionVector(field_data.options(), pickle);
   pickle->WriteString16(field_data.placeholder());
@@ -643,6 +607,22 @@ bool DeserializeFormFieldData(base::PickleIterator* iter,
       }
       break;
     }
+    case 11: {
+      if (!DeserializeSection1(iter, &temp_form_field_data) ||
+          !DeserializeSection7(iter, &temp_form_field_data) ||
+          !DeserializeSection2(iter, &temp_form_field_data) ||
+          !DeserializeSection12(iter, &temp_form_field_data) ||
+          !DeserializeSection4(iter, &temp_form_field_data) ||
+          !DeserializeSection8(iter, &temp_form_field_data) ||
+          !DeserializeSection9(iter, &temp_form_field_data) ||
+          !DeserializeSection10(iter, &temp_form_field_data) ||
+          !DeserializeSection11(iter, &temp_form_field_data) ||
+          !DeserializeSection13(iter, &temp_form_field_data)) {
+        LOG(ERROR) << "Could not deserialize FormFieldData from pickle";
+        return false;
+      }
+      break;
+    }
     default: {
       LOG(ERROR) << "Unknown FormFieldData pickle version " << version;
       return false;
@@ -692,7 +672,6 @@ std::ostream& PrintWithIndentation(std::ostream& os,
   PRINT_PROPERTY(max_length);
   PRINT_PROPERTY(css_classes);
   PRINT_PROPERTY(is_autofilled_according_to_renderer);
-  PRINT_PROPERTY(check_status);
   PRINT_PROPERTY(should_autocomplete);
   PRINT_PROPERTY(role);
   PRINT_PROPERTY(text_direction);

@@ -876,13 +876,6 @@ IFACEMETHODIMP MockDXGIResource::GetParent(REFIID riid, void** parent) {
   return E_NOTIMPL;
 }
 
-IFACEMETHODIMP MockDXGIResource::AcquireSync(UINT64 key, DWORD milliseconds) {
-  return S_OK;
-}
-IFACEMETHODIMP MockDXGIResource::ReleaseSync(UINT64 key) {
-  return S_OK;
-}
-
 MockDXGIResource::~MockDXGIResource() {}
 
 MockD3D11Texture2D::MockD3D11Texture2D(D3D11_TEXTURE2D_DESC desc,
@@ -891,7 +884,7 @@ MockD3D11Texture2D::MockD3D11Texture2D(D3D11_TEXTURE2D_DESC desc,
 MockD3D11Texture2D::MockD3D11Texture2D() {}
 
 IFACEMETHODIMP MockD3D11Texture2D::QueryInterface(REFIID riid, void** object) {
-  if (riid == __uuidof(IDXGIResource1) || riid == __uuidof(IDXGIKeyedMutex)) {
+  if (riid == __uuidof(IDXGIResource1)) {
     if (!mock_resource_) {
       mock_resource_ = MakeComPtrFromRefCounted<MockDXGIResource>();
     }
@@ -1015,5 +1008,27 @@ IFACEMETHODIMP MockDXGIDevice2::ReclaimResources(
 MockDXGIDevice2::MockDXGIDevice2() = default;
 
 MockDXGIDevice2::~MockDXGIDevice2() = default;
+
+FakeDXGIDeviceManager::FakeDXGIDeviceManager()
+    : DXGIDeviceManager(nullptr, 0, CHROME_LUID{.LowPart = 0, .HighPart = 0}) {}
+
+FakeDXGIDeviceManager::~FakeDXGIDeviceManager() = default;
+
+HRESULT FakeDXGIDeviceManager::ResetDevice(
+    Microsoft::WRL::ComPtr<ID3D11Device>& d3d_device) {
+  mock_d3d_device_ = MakeComPtrFromRefCounted<MockD3D11Device>();
+  d3d_device = mock_d3d_device_;
+  return S_OK;
+}
+
+Microsoft::WRL::ComPtr<ID3D11Device> FakeDXGIDeviceManager::GetDevice() {
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  mock_d3d_device_.As(&device);
+  return device;
+}
+
+Microsoft::WRL::ComPtr<MockD3D11Device> FakeDXGIDeviceManager::GetMockDevice() {
+  return mock_d3d_device_;
+}
 
 }  // namespace media

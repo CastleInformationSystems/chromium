@@ -13,6 +13,7 @@
 #import "base/functional/callback_helpers.h"
 #import "base/ios/block_types.h"
 #import "base/metrics/histogram_functions.h"
+#import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/task/bind_post_task.h"
@@ -29,10 +30,10 @@
 #import "ios/chrome/app/unexpected_mode_toast_util.h"
 #import "ios/chrome/browser/credential_exchange/model/credential_import_manager_swift.h"
 #import "ios/chrome/browser/credential_provider/model/features.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/intents/model/intents_constants.h"
 #import "ios/chrome/browser/lens/ui_bundled/lens_availability.h"
 #import "ios/chrome/browser/lens/ui_bundled/lens_entrypoint.h"
-#import "ios/chrome/browser/metrics/model/first_user_action_recorder.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/search_engines/model/search_engines_util.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
@@ -65,45 +66,15 @@ using base::UserMetricsAction;
 
 namespace {
 
-// Constants for compatible mode for user activities.
-NSString* const kRegularMode = @"RegularMode";
-NSString* const kIncognitoMode = @"IncognitoMode";
-
 std::vector<GURL> CreateGURLVectorFromIntentURLs(NSArray<NSURL*>* intent_urls) {
   std::vector<GURL> urls;
   for (NSURL* url in intent_urls) {
-    urls.push_back(net::GURLWithNSURL(url));
+    GURL gurl = net::GURLWithNSURL(url);
+    if (gurl.is_valid() && gurl.SchemeIsHTTPOrHTTPS()) {
+      urls.push_back(gurl);
+    }
   }
   return urls;
-}
-
-// Returns the compatible mode array for an user activity.
-NSArray* CompatibleModeForActivityType(NSString* activity_type) {
-  if ([activity_type isEqualToString:CSSearchableItemActionType] ||
-      [activity_type isEqualToString:kShortcutNewSearch] ||
-      [activity_type isEqualToString:kShortcutVoiceSearch] ||
-      [activity_type isEqualToString:kShortcutQRScanner] ||
-      [activity_type isEqualToString:kShortcutLensFromAppIconLongPress] ||
-      [activity_type isEqualToString:kSiriShortcutAddBookmarkToChrome] ||
-      [activity_type isEqualToString:kSiriShortcutAddReadingListItemToChrome] ||
-      [activity_type isEqualToString:kSiriShortcutSearchInChrome] ||
-      [activity_type isEqualToString:NSUserActivityTypeBrowsingWeb]) {
-    return @[ kRegularMode, kIncognitoMode ];
-  } else if ([activity_type isEqualToString:kSiriShortcutOpenInChrome]) {
-    return @[ kRegularMode ];
-  } else if ([activity_type isEqualToString:kShortcutNewIncognitoSearch] ||
-             [activity_type isEqualToString:kSiriShortcutOpenInIncognito]) {
-    return @[ kIncognitoMode ];
-  } else {
-    // Use 32 as the maximum length of the reported value for this key (31
-    // characters + '\0'). See NSUserActivityTypes in Info.plist for the list of
-    // expected values.
-    static crash_reporter::CrashKeyString<32> key("activity");
-    crash_reporter::ScopedCrashKeyString crash_key(
-        &key, base::SysNSStringToUTF8(activity_type));
-    base::debug::DumpWithoutCrashing();
-  }
-  return nil;
 }
 
 // Returns the ProfileState associated to `browser` is ready.
@@ -127,21 +98,21 @@ UserActivityBrowserAgent::~UserActivityBrowserAgent() {}
 
 #pragma mark - Public methods.
 
+// LINT.IfChange
+// TODO(crbug.com/462018636): This code will be soon migrated to
+// task_request_user_activity.mm, so any change should be reflected also there.
+// Contact fedegermi for additional information or support.
 BOOL UserActivityBrowserAgent::ContinueUserActivity(
     NSUserActivity* user_activity,
     BOOL application_is_active) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   NSURL* webpage_url = user_activity.webpageURL;
 
-  // Credential exchange activity should only be handled in iOS 26 with the
-  // compile-time flag controlling the feature enabled.
+  // Credential exchange activity should only be handled in iOS 26.
   BOOL isCredentialExchangeActivity = NO;
   if (@available(iOS 26, *)) {
-    isCredentialExchangeActivity =
-        CredentialExchangeEnabled() &&
-        [user_activity.activityType
-            isEqualToString:[CredentialImportManager
-                                credentialExchangeActivity]];
+    isCredentialExchangeActivity = [user_activity.activityType
+        isEqualToString:[CredentialImportManager credentialExchangeActivity]];
   }
 
   if ([user_activity.activityType
@@ -150,6 +121,14 @@ BOOL UserActivityBrowserAgent::ContinueUserActivity(
           isEqualToString:NSUserActivityTypeBrowsingWeb]) {
     // App was launched by iOS as a result of Handoff.
     base::UmaHistogramEnumeration(kAppLaunchSource, AppLaunchSource::HANDOFF);
+    if (![connection_information_ startupParameters]) {
+      AppStartupParameters* startup_params = [[AppStartupParameters alloc]
+           initWithExternalURL:net::GURLWithNSURL(webpage_url)
+                   completeURL:net::GURLWithNSURL(webpage_url)
+               applicationMode:ApplicationModeForTabOpening::NORMAL
+          forceApplicationMode:NO];
+      [connection_information_ setStartupParameters:startup_params];
+    }
   } else if (spotlight::IsSpotlightAvailable() &&
              [user_activity.activityType
                  isEqualToString:CSSearchableItemActionType]) {
@@ -374,6 +353,7 @@ BOOL UserActivityBrowserAgent::ContinueUserActivity(
     RecordMetricsForSiriShortcut(IntentType::kPlayDinoGame);
     webpage_url =
         [NSURL URLWithString:base::SysUTF8ToNSString(kChromeDinoGameURL)];
+    return ContinueUserActivityURL(webpage_url, application_is_active, NO, YES);
   } else if ([user_activity.activityType
                  isEqualToString:kSiriSetChromeDefaultBrowser]) {
     RecordMetricsForSiriShortcut(IntentType::kSetDefaultBrowser);
@@ -449,8 +429,9 @@ BOOL UserActivityBrowserAgent::ContinueUserActivity(
     // Do nothing for unknown activity type.
     return NO;
   }
-  return ContinueUserActivityURL(webpage_url, application_is_active, NO);
+  return ContinueUserActivityURL(webpage_url, application_is_active, NO, NO);
 }
+// LINT.ThenChange(//ios/chrome/app/task_request_user_activity.mm)
 
 // LINT.IfChange
 // TODO(crbug.com/462018636): This code will be soon migrated to
@@ -468,7 +449,7 @@ BOOL UserActivityBrowserAgent::Handle3DTouchApplicationShortcuts(
   }
   return handled_shortcut_item;
 }
-// LINT.ThenChange(ios/chrome/app/task_request_shortcut_item.mm)
+// LINT.ThenChange(//ios/chrome/app/task_request_shortcut_item.mm)
 
 void UserActivityBrowserAgent::RouteToCorrectTab() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -503,23 +484,8 @@ void UserActivityBrowserAgent::RouteToCorrectTab() {
       base::BindOnce(&UserActivityBrowserAgent::HandleRouteToCorrectTab,
                      weak_ptr_factory_.GetWeakPtr());
   [connection_information_.startupParameters
-      requestApplicationModeWithBlock:base::CallbackToBlock(
+      fetchAppSwitcherParamsWithBlock:base::CallbackToBlock(
                                           std::move(completion))];
-}
-
-BOOL UserActivityBrowserAgent::ProceedWithUserActivity(
-    NSUserActivity* user_activity) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  NSArray* array = CompatibleModeForActivityType(user_activity.activityType);
-  PrefService* pref_service = profile_->GetPrefs();
-  if (IsIncognitoModeDisabled(pref_service)) {
-    return [array containsObject:kRegularMode];
-  }
-  if (IsIncognitoModeForced(pref_service)) {
-    return [array containsObject:kIncognitoMode];
-  }
-  // Return YES if the compatible mode array is not nil.
-  return array != nil;
 }
 
 void UserActivityBrowserAgent::
@@ -635,7 +601,7 @@ BOOL UserActivityBrowserAgent::HandleShortcutItem(
   base::debug::DumpWithoutCrashing();
   return NO;
 }
-// LINT.ThenChange(ios/chrome/app/task_request_shortcut_item.mm)
+// LINT.ThenChange(//ios/chrome/app/task_request_shortcut_item.mm)
 
 void UserActivityBrowserAgent::OpenRequestedURLs(
     const std::vector<GURL>& webpage_urls,
@@ -677,10 +643,15 @@ void UserActivityBrowserAgent::OpenRequestedURLs(
   }
 }
 
+// LINT.IfChange
+// TODO(crbug.com/462018636): This code will be soon migrated to
+// task_request_user_activity.mm, so any change should be reflected also there.
+// Contact fedegermi for additional information or support.
 BOOL UserActivityBrowserAgent::ContinueUserActivityURL(
     NSURL* webpage_url,
     BOOL application_is_active,
-    BOOL open_existing_tab) {
+    BOOL open_existing_tab,
+    BOOL opened_via_siri_shortcut) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!webpage_url) {
     return NO;
@@ -698,7 +669,7 @@ BOOL UserActivityBrowserAgent::ContinueUserActivityURL(
         base::BindOnce(&UserActivityBrowserAgent::HandleUrlOpening,
                        weak_ptr_factory_.GetWeakPtr(), webpage_GURL);
     [connection_information_.startupParameters
-        requestApplicationModeWithBlock:base::CallbackToBlock(
+        fetchAppSwitcherParamsWithBlock:base::CallbackToBlock(
                                             std::move(completion))];
     return YES;
   }
@@ -714,10 +685,12 @@ BOOL UserActivityBrowserAgent::ContinueUserActivityURL(
              applicationMode:ApplicationModeForTabOpening::NORMAL
         forceApplicationMode:NO];
     startup_params.openExistingTab = open_existing_tab;
+    startup_params.openedViaSiriShortcut = opened_via_siri_shortcut;
     [connection_information_ setStartupParameters:startup_params];
   }
   return YES;
 }
+// LINT.ThenChange(//ios/chrome/app/task_request_user_activity.mm)
 
 void UserActivityBrowserAgent::OpenMultipleTabs() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -727,9 +700,9 @@ void UserActivityBrowserAgent::OpenMultipleTabs() {
       base::BindOnce(&UserActivityBrowserAgent::HandleMultipleUrlsOpening,
                      weak_ptr_factory_.GetWeakPtr(), URLs);
   [connection_information_.startupParameters
-      requestApplicationModeWithBlock:base::CallbackToBlock(
+      fetchAppSwitcherParamsWithBlock:base::CallbackToBlock(
                                           std::move(completion))];
-  }
+}
 
 GURL UserActivityBrowserAgent::GenerateResultGURLFromSearchQuery(
     NSString* search_query) {
@@ -766,7 +739,7 @@ void UserActivityBrowserAgent::OverloadContinueUserActivityURL(
         forceApplicationMode:NO];
     connection_information_.startupParameters = startup_params;
   }
-  ContinueUserActivityURL(webpage_url, is_active, open_existing_tab);
+  ContinueUserActivityURL(webpage_url, is_active, open_existing_tab, NO);
 }
 
 void UserActivityBrowserAgent::ClearStartupParameters() {
@@ -806,16 +779,9 @@ void UserActivityBrowserAgent::HandleRouteToCorrectTab(
     params = UrlLoadParams::InNewTab(url, virtual_url);
   }
 
-  // App scheme URLs are not generally allowed to be opened in new tabs.
-  // However, allow `chrome://dino` to be opened if the request originated
-  // from a widget in order to support the Dino Game widget. Setting the
-  // `transition_type` to `PAGE_TRANSITION_AUTO_BOOKMARK` instead of
-  // `PAGE_TRANSITION_LINK` allows this load to complete successfully.
-  if (connection_information_.startupParameters.openedViaWidgetScheme &&
-      url.GetScheme() == kChromeUIScheme &&
-      url.GetHost() == kChromeUIDinoHost) {
-    params.web_params.transition_type = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
-  }
+  params.from_widget_or_siri =
+      connection_information_.startupParameters.openedViaWidgetScheme ||
+      connection_information_.startupParameters.openedViaSiriShortcut;
 
   if (connection_information_.startupParameters.imageSearchData) {
     TemplateURLService* template_url_service =
@@ -829,11 +795,13 @@ void UserActivityBrowserAgent::HandleRouteToCorrectTab(
       if (search_engines::SupportsSearchByImage(template_url_service)) {
         NSData* image_data =
             connection_information_.startupParameters.imageSearchData;
-        web::NavigationManager::WebLoadParams web_load_params =
-            ImageSearchParamGenerator::LoadParamsForImageData(
-                image_data, GURL(), template_url_service);
-
-        params.web_params = web_load_params;
+        ImageSearchParamGenerator::PrepareImageDataFromDataAsync(
+            image_data,
+            base::BindOnce(
+                &UserActivityBrowserAgent::ContinueOpeningWithImageData,
+                weak_ptr_factory_.GetWeakPtr(), std::move(params),
+                target_mode));
+        return;
       }
     } else {
       connection_information_.startupParameters.postOpeningAction =
@@ -847,6 +815,12 @@ void UserActivityBrowserAgent::HandleRouteToCorrectTab(
     params.web_params.url = result;
   }
 
+  ContinueOpeningWithParams(std::move(params), target_mode);
+}
+
+void UserActivityBrowserAgent::ContinueOpeningWithParams(
+    UrlLoadParams params,
+    ApplicationModeForTabOpening target_mode) {
   params.from_external = true;
 
   base::OnceClosure closure =
@@ -861,6 +835,17 @@ void UserActivityBrowserAgent::HandleRouteToCorrectTab(
                                                  FOCUS_OMNIBOX
                                       completion:base::CallbackToBlock(
                                                      std::move(closure))];
+}
+
+void UserActivityBrowserAgent::ContinueOpeningWithImageData(
+    UrlLoadParams params,
+    ApplicationModeForTabOpening target_mode,
+    NSData* image_data) {
+  TemplateURLService* template_url_service =
+      ios::TemplateURLServiceFactory::GetForProfile(profile_);
+  params.web_params = ImageSearchParamGenerator::LoadParamsForResizedImageData(
+      image_data, GURL(), template_url_service);
+  ContinueOpeningWithParams(std::move(params), target_mode);
 }
 
 void UserActivityBrowserAgent::HandleUrlOpening(

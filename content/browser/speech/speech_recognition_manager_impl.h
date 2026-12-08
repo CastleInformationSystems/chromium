@@ -20,7 +20,6 @@
 #include "media/mojo/mojom/speech_recognition.mojom.h"
 #include "media/mojo/mojom/speech_recognition_error.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
-#include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom-forward.h"
 
 namespace media {
@@ -33,6 +32,7 @@ class MediaStreamManager;
 class MediaStreamUIProxy;
 class SpeechRecognitionManagerDelegate;
 class SpeechRecognizer;
+struct GlobalRenderFrameHostId;
 
 // This is the manager for speech recognition. It is a single instance in
 // the browser process and can serve several requests. Each recognition request
@@ -61,6 +61,13 @@ class CONTENT_EXPORT SpeechRecognitionManagerImpl
   // issued when it is not created yet or destroyed (by BrowserMainLoop).
   static SpeechRecognitionManagerImpl* GetInstance();
 
+  // Returns the number of sessions tracked by FrameSessionTracker.
+  static int GetSessionTrackerCountForTesting(
+      GlobalRenderFrameHostId global_id);
+
+  static bool IsOptimizationGuideSpeechModel(
+      const SpeechRecognitionSessionConfig& config);
+
   // SpeechRecognitionManager implementation.
   int CreateSession(const SpeechRecognitionSessionConfig& config) override;
   int CreateSession(
@@ -73,8 +80,8 @@ class CONTENT_EXPORT SpeechRecognitionManagerImpl
           audio_forwarder_config) override;
   void StartSession(int session_id) override;
   void AbortSession(int session_id) override;
-  void AbortAllSessionsForRenderFrame(int render_process_id,
-                                      int render_frame_id) override;
+  void AbortAllSessionsForRenderFrame(
+      GlobalRenderFrameHostId global_id) override;
   void StopAudioCaptureForSession(int session_id) override;
   void UpdateRecognitionContextForSession(
       int session_id,
@@ -130,7 +137,6 @@ class CONTENT_EXPORT SpeechRecognitionManagerImpl
   ~SpeechRecognitionManagerImpl() override;
 
  private:
-
   // Data types for the internal Finite State Machine (FSM).
   enum FSMState {
     SESSION_STATE_IDLE = 0,
@@ -153,8 +159,9 @@ class CONTENT_EXPORT SpeechRecognitionManagerImpl
     Session();
     ~Session();
 
-    int id;
-    bool abort_requested;
+    int id = kSessionIDInvalid;
+    bool abort_requested = false;
+    bool has_error = false;
     SpeechRecognitionSessionConfig config;
     SpeechRecognitionSessionContext context;
     scoped_refptr<SpeechRecognizer> recognizer;
@@ -164,12 +171,17 @@ class CONTENT_EXPORT SpeechRecognitionManagerImpl
   };
 
   void AbortSessionImpl(int session_id);
+  void AbortSessionForPermissionRevocation(int session_id);
 
   // Callback issued by the SpeechRecognitionManagerDelegate for reporting
   // asynchronously the result of the CheckRecognitionIsAllowed call.
   void RecognitionAllowedCallback(int session_id,
                                   bool ask_user,
                                   bool is_allowed);
+
+  void LogBackendSpecificErrorOccurred(
+      const SpeechRecognitionSessionConfig& config,
+      media::mojom::SpeechRecognitionErrorCode error_code);
 
   // Callback to get back the result of a media request. |devices| is an array
   // of devices approved to be used for the request, |devices| is empty if the
@@ -216,9 +228,6 @@ class CONTENT_EXPORT SpeechRecognitionManagerImpl
   bool is_dispatching_event_ = false;
   std::unique_ptr<SpeechRecognitionManagerDelegate> delegate_;
   const int requester_id_;
-
-  mojo::Remote<media::mojom::SpeechRecognitionContext>
-      speech_recognition_context_;
 
   // Used for posting asynchronous tasks (on the IO thread) without worrying
   // about this class being destroyed in the meanwhile (due to browser shutdown)

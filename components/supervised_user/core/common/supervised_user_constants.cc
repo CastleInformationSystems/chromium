@@ -109,6 +109,9 @@ const base::FilePath::CharType kSupervisedUserSettingsFilename[] =
 const char kFamilyLinkUserLogSegmentHistogramName[] =
     "FamilyLinkUser.LogSegment";
 
+const char kFamilyLinkAccountTypeHistogramName[] =
+    "SupervisedUsers.FamilyLinkAccountType";
+
 const char kFamilyLinkUserLogSegmentWebFilterHistogramName[] =
     "FamilyUser.WebFilterType.PerRecord";
 
@@ -130,9 +133,6 @@ const char kLocalWebApprovalResultHistogramName[] =
 const char kManagedByParentUiMoreInfoUrl[] =
     "https://familylink.google.com/setting/resource/94";
 
-const char kFamilyManagementUrl[] =
-    "https://myaccount.google.com/family/details";
-
 const char kDefaultEmptyFamilyMemberRole[] = "not_in_family";
 
 // LINT.IfChange
@@ -150,10 +150,5 @@ const char kLocalWebApprovalDurationMillisecondsHistogramName[] =
     "FamilyLinkUser.LocalWebApprovalCompleteRequestTotalDuration";
 const char kLocalWebApprovalErrorTypeHistogramName[] =
     "FamilyLinkUser.LocalWebApprovalErrorType";
-
-const char kBrowserContentFiltersSettingName[] =
-    "browser_content_filters_enabled";
-const char kSearchContentFiltersSettingName[] =
-    "search_content_filters_enabled";
 
 }  // namespace supervised_user

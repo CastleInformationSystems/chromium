@@ -7,6 +7,7 @@ package org.chromium.chrome.browser.toolbar;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
+import android.content.res.Resources;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.util.LruCache;
@@ -18,18 +19,24 @@ import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ObserverList;
 import org.chromium.base.TraceEvent;
-import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.omnibox.ChromeAutocompleteSchemeClassifier;
+import org.chromium.chrome.browser.omnibox.FuseboxSessionState;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider;
+import org.chromium.chrome.browser.omnibox.LocationBarDataProvider.AppInstallState;
 import org.chromium.chrome.browser.omnibox.NewTabPageDelegate;
 import org.chromium.chrome.browser.omnibox.UrlBarData;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
@@ -40,18 +47,20 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TrustedCdn;
 import org.chromium.chrome.browser.theme.ThemeUtils;
+import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.styles.ChromeColors;
-import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
-import org.chromium.components.metrics.OmniboxEventProtos.OmniboxEventProto.PageClassification;
+import org.chromium.components.metrics.OmniboxEventProtosIntDef.PageClassification;
 import org.chromium.components.omnibox.AutocompleteSchemeClassifier;
+import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.components.omnibox.OmniboxUrlEmphasizer;
 import org.chromium.components.omnibox.SecurityStatusIcon;
 import org.chromium.components.security_state.ConnectionMaliciousContentStatus;
 import org.chromium.components.security_state.ConnectionSecurityLevel;
 import org.chromium.components.security_state.SecurityStateModel;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.url.GURL;
@@ -59,9 +68,29 @@ import org.chromium.url.GURL;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-/** Provides a way of accessing toolbar data and state. */
+/**
+ * Primary concrete implementation of {@link LocationBarDataProvider} and {@link
+ * ToolbarDataProvider} used by Chrome browser to manage and expose toolbar and location bar state.
+ *
+ * <p><b>State Mutation:</b> While {@link LocationBarDataProvider} is strictly read-only and
+ * immutable, all mutators and state modifiers (such as {@link #setTab(Tab, Profile)}, {@link
+ * #setPrimaryColor(int)}, navigation lifecycle callbacks, and observer dispatch methods) are hosted
+ * here (or in other concrete embedders/implementations).
+ *
+ * <p><b>Native Integration:</b> Acts as the JNI bridge to native C++ ({@code
+ * LocationBarModelAndroid}) for compute-intensive operations such as URL formatting and display
+ * string computation, URL scheme emphasis ({@link OmniboxUrlEmphasizer}), security status
+ * evaluation, and page classification.
+ *
+ * <p><b>Caching & Optimization:</b> Manages LRU caching for styled spannable display text and
+ * deduplicates redundant notifications (such as short-circuiting spurious duplicate events during
+ * same-document navigations).
+ */
 @NullMarked
 public class LocationBarModel implements ToolbarDataProvider, LocationBarDataProvider {
+    @JniType("::LocationBarModelAndroid")
+    interface NativeLocationBarModelAndroid extends JniTypeToken {}
+
     private static final int LRU_CACHE_SIZE = 10;
 
     static class SpannableDisplayTextCacheKey {
@@ -163,7 +192,7 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
     private boolean mIsOffTheRecord;
     private boolean mIsUsingBrandColor;
 
-    private long mNativeLocationBarModelAndroid;
+    private @Nullable JniUniquePtr<NativeLocationBarModelAndroid> mNativeLocationBarModelAndroid;
     private final ObserverList<LocationBarDataProvider.Observer> mLocationBarDataObservers =
             new ObserverList<>();
     private final ObserverList<ToolbarDataProvider.Observer> mToolbarDataObservers =
@@ -171,6 +200,8 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
     protected GURL mVisibleGurl = GURL.emptyGURL();
     protected String mFormattedFullUrl;
     protected String mUrlForDisplay;
+    private LocationBarDataProvider.@Nullable AppInstalledDelegate mAppInstalledDelegate;
+    private final Runnable mAppInstallationObserver = this::notifyAppInstallationStateChanged;
 
     // notifyUrlChanged and notifySecurityStateChanged are usually called 3 times across a same
     // document navigation. The first call is usually necessary, which updates the UrlBar to reflect
@@ -236,13 +267,11 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
     }
 
     private void performProfileDependentInitializationIfRequired() {
-        if (mInitializedProfileDependentFeatures) return;
-        assert mProfile != null;
+        if (mInitializedProfileDependentFeatures || mProfile == null) return;
         mInitializedProfileDependentFeatures = true;
 
-        assumeNonNull(getProfile());
         mChromeAutocompleteSchemeClassifier =
-                new ChromeAutocompleteSchemeClassifier(getProfile().getOriginalProfile());
+                new ChromeAutocompleteSchemeClassifier(mProfile.getOriginalProfile());
         recalculateFormattedUrls();
     }
 
@@ -254,18 +283,27 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
             mChromeAutocompleteSchemeClassifier = null;
         }
 
-        if (mNativeLocationBarModelAndroid == 0) return;
-        LocationBarModelJni.get().destroy(mNativeLocationBarModelAndroid);
-        mNativeLocationBarModelAndroid = 0;
+        setAppInstalledDelegate(null);
+
+        if (mNativeLocationBarModelAndroid == null) return;
+        mNativeLocationBarModelAndroid.destroy();
+        mNativeLocationBarModelAndroid = null;
     }
 
     /**
      * @return The currently active WebContents being used by the Toolbar.
      */
+    @Override
     @CalledByNative
-    private @Nullable WebContents getActiveWebContents() {
+    public @JniType("content::WebContents*") @Nullable WebContents getWebContents() {
         if (!hasTab()) return null;
         return mTab.getWebContents();
+    }
+
+    /** Returns whether the toolbar UI refactor (AndroidBottomBar) is enabled for this context. */
+    @CalledByNative
+    private boolean isToolbarUiRefactorEnabled() {
+        return ToolbarVariationUtils.isToolbarUiRefactorEnabled(mContext);
     }
 
     /**
@@ -273,20 +311,29 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
      *
      * @param tab The tab associated currently with the toolbar.
      * @param profile The profile associated with the currently selected model, which must match the
-     *     passed in tab if non-null.
+     *     passed in tab if non-null. May be null only when {@code tab} is null (e.g. when an
+     *     off-the-record model has no tabs).
      */
-    public void setTab(@Nullable Tab tab, Profile profile) {
+    public void setTab(@Nullable Tab tab, @Nullable Profile profile) {
+        assert tab == null || profile != null;
         assert tab == null || tab.getProfile() == profile;
-        assert profile != null;
 
         boolean isTabChanging = mTab != tab;
         Tab previousTab = mTab;
+        if (isTabChanging) {
+            resetSameDocNavFlags();
+        }
         mTab = tab;
         mProfile = profile;
         performProfileDependentInitializationIfRequired();
 
-        boolean isOffTheRecord = profile.isOffTheRecord();
-        boolean isIncognitoBranded = profile.isIncognitoBranded();
+        // Only an empty Incognito TabModel has a null Profile; default to Incognito state when
+        // profile is null unless already off-the-record (preserving non-primary OTR branding).
+        boolean isOffTheRecord = profile != null ? profile.isOffTheRecord() : true;
+        boolean isIncognitoBranded =
+                profile != null
+                        ? profile.isIncognitoBranded()
+                        : (!mIsOffTheRecord || mIsIncognitoBranded);
 
         if (mIsOffTheRecord != isOffTheRecord || mIsIncognitoBranded != isIncognitoBranded) {
             mIsOffTheRecord = isOffTheRecord;
@@ -323,9 +370,16 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
     }
 
     @Override
-    public @Nullable UserDataHost getUserDataHost() {
-        if (!hasTab()) return null;
-        return assumeNonNull(getTab()).getUserDataHost();
+    public @Nullable FuseboxSessionState getFuseboxSessionState() {
+        Tab tab = getTab();
+        if (tab == null) return null;
+        var userDataHost = tab.getUserDataHost();
+        FuseboxSessionState state = userDataHost.getUserData(FuseboxSessionState.class);
+        if (state == null) {
+            state = new FuseboxSessionState();
+            userDataHost.setUserData(FuseboxSessionState.class, state);
+        }
+        return state;
     }
 
     @Override
@@ -419,7 +473,7 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
 
     @Override
     public UrlBarData getUrlBarData() {
-        // Part of scroll jank investigation http://crbug.com/905461. Will remove TraceEvent after
+        // Part of scroll jank investigation http://crbug.com/41426407. Will remove TraceEvent after
         // the investigation is complete.
         try (TraceEvent te = TraceEvent.scoped("LocationBarModel.getUrlBarData")) {
             if (!hasTab()) {
@@ -428,14 +482,18 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
 
             GURL gurl = getCurrentGurl();
             if (!UrlBarData.shouldShowUrl(gurl, isOffTheRecord())) {
+                // Handle chrome-native:// URLs.
                 if (isNonMultiDisplayContextOnTablet()
-                        && gurl.getScheme().equals(UrlConstants.CHROME_NATIVE_SCHEME)
+                        && NativePage.isChromePageUrl(gurl, isOffTheRecord())
                         && !UrlUtilities.isNtpUrl(gurl)) {
                     String url = gurl.getSpec();
-                    String displayUrl =
-                            url.replaceFirst(
-                                    UrlConstants.CHROME_NATIVE_URL_PREFIX,
-                                    UrlConstants.CHROME_URL_PREFIX);
+                    String displayUrl = url;
+                    if (url.startsWith(UrlConstants.CHROME_NATIVE_URL_PREFIX)) {
+                        displayUrl =
+                                url.replaceFirst(
+                                        UrlConstants.CHROME_NATIVE_URL_PREFIX,
+                                        UrlConstants.CHROME_URL_PREFIX);
+                    }
                     return UrlBarData.create(
                             gurl, displayUrl, 0, displayUrl.length(), /* editingText= */ null);
                 }
@@ -447,9 +505,9 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
             String formattedUrl = getFormattedFullUrl();
             if (mTab.isFrozen()) return buildUrlBarData(gurl, isOfflinePage, formattedUrl);
 
-            if (DomDistillerUrlUtils.isDistilledPage(url)) {
+            if (WebDistillerUrlUtils.isDistilledPage(url)) {
                 GURL originalUrl =
-                        DomDistillerUrlUtils.getOriginalUrlFromDistillerUrl(new GURL(url));
+                        WebDistillerUrlUtils.getOriginalUrlFromDistillerUrl(new GURL(url));
                 return buildUrlBarData(originalUrl, isOfflinePage);
             }
 
@@ -485,7 +543,7 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
     @VisibleForTesting
     UrlBarData buildUrlBarData(
             GURL url, boolean isOfflinePage, String displayText, String editingText) {
-        if (mNativeLocationBarModelAndroid == 0
+        if (mNativeLocationBarModelAndroid == null
                 || TextUtils.isEmpty(displayText)
                 || !shouldEmphasizeUrl()) {
             return UrlBarData.forUrl(url);
@@ -685,8 +743,8 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
     }
 
     @Override
-    public int getPageClassification(boolean prefetch) {
-        if (mNativeLocationBarModelAndroid == 0) return PageClassification.INVALID_SPEC_VALUE;
+    public @PageClassification int getPageClassification(boolean prefetch) {
+        if (mNativeLocationBarModelAndroid == null) return PageClassification.INVALID_SPEC;
 
         return LocationBarModelJni.get()
                 .getPageClassification(mNativeLocationBarModelAndroid, prefetch);
@@ -770,21 +828,42 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
             return R.drawable.omnibox_info;
         }
 
-        // Return early if native initialization hasn't been done yet.
+        // Return early if native initialization hasn't been done yet. Keep hidden until native is
+        // ready if the toolbar refactor is enabled.
         if ((securityLevel == ConnectionSecurityLevel.NONE
                         || securityLevel == ConnectionSecurityLevel.WARNING)
-                && mNativeLocationBarModelAndroid == 0) {
-            return R.drawable.omnibox_info;
+                && mNativeLocationBarModelAndroid == null) {
+            return ToolbarVariationUtils.isToolbarUiRefactorEnabled(mContext)
+                    ? Resources.ID_NULL
+                    : R.drawable.omnibox_info;
         }
 
-        boolean skipIconForNeutralState = mNtpDelegate.isCurrentlyVisible();
+        // Suppress neutral/info icon during page load to avoid transition jank before
+        // SSL state is resolved for HTTP/HTTPS URLs.
+        // Non-HTTP(S) schemes (e.g. chrome://, file://) never transition to SECURE and
+        // should show their neutral icon immediately.
+        if ((ToolbarVariationUtils.isToolbarUiRefactorEnabled(mContext)
+                        || OmniboxFeatures.sSuppressStatusIconDuringHttpNavigation.isEnabled())
+                && securityLevel == ConnectionSecurityLevel.NONE
+                && isLoading()
+                && UrlUtilities.isHttpOrHttps(getCurrentGurl())) {
+            return Resources.ID_NULL;
+        }
+
+        boolean skipIconForNeutralState =
+                mNtpDelegate.isCurrentlyVisible() && UrlUtilities.isNtpUrl(getCurrentGurl());
+        boolean isShowingHttpsFirstWarning =
+                ChromeFeatureList.isEnabled(ChromeFeatureList.HTTPS_FIRST_DIALOG_UI)
+                        && SecurityStateModel.isHttpsOnlyModeUpgradedForWebContents(
+                                getWebContents());
 
         return SecurityStatusIcon.getSecurityIconResource(
                 securityLevel,
                 maliciousContentStatus,
                 isSmallDevice,
                 skipIconForNeutralState,
-                /* useLockIconForSecureState= */ false);
+                /* useLockIconForSecureState= */ false,
+                isShowingHttpsFirstWarning);
     }
 
     @Override
@@ -818,6 +897,12 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
             boolean isIncognito) {
         // Return regular color scheme if the website does not show warning.
         if (connectionSecurityLevel == ConnectionSecurityLevel.DANGEROUS) {
+            // Suspicious sites display a themed neutral icon (on-surface-variant) in the Omnibox
+            // rather than a danger/error red tint.
+            if (getMaliciousContentStatus()
+                    == ConnectionMaliciousContentStatus.WARNABLE_SUSPICIOUS_SITE) {
+                return ThemeUtils.getThemedToolbarIconTintRes(brandedColorScheme);
+            }
             // Assign red color only on light or dark background including Incognito mode.
             // We will not change the security icon to red when BrandedColorScheme is
             // LIGHT_BRANDED_THEME for the purpose of improving contrast.
@@ -866,7 +951,7 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
      * @return The formatted URL suitable for editing.
      */
     protected String calculateFormattedFullUrl() {
-        if (mNativeLocationBarModelAndroid == 0) return "";
+        if (mNativeLocationBarModelAndroid == null) return "";
         return LocationBarModelJni.get().getFormattedFullURL(mNativeLocationBarModelAndroid);
     }
 
@@ -874,13 +959,13 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
      * @return The formatted URL suitable for display only.
      */
     protected String calculateUrlForDisplay() {
-        if (mNativeLocationBarModelAndroid == 0) return "";
+        if (mNativeLocationBarModelAndroid == null) return "";
         return LocationBarModelJni.get().getURLForDisplay(mNativeLocationBarModelAndroid);
     }
 
     @SuppressWarnings("NullAway")
     protected GURL getUrlOfVisibleNavigationEntry() {
-        if (mNativeLocationBarModelAndroid == 0) return GURL.emptyGURL();
+        if (mNativeLocationBarModelAndroid == null) return GURL.emptyGURL();
         if (mNtpDelegate.isCurrentlyVisible()) {
             return getTab().getUrl();
         }
@@ -935,17 +1020,19 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
 
     @NativeMethods
     interface Natives {
-        long init(LocationBarModel self);
+        JniUniquePtr<NativeLocationBarModelAndroid> init(LocationBarModel self);
 
-        void destroy(long nativeLocationBarModelAndroid);
+        @JniType("std::u16string")
+        String getFormattedFullURL(JniPtr<NativeLocationBarModelAndroid> self);
 
-        String getFormattedFullURL(long nativeLocationBarModelAndroid);
+        @JniType("std::u16string")
+        String getURLForDisplay(JniPtr<NativeLocationBarModelAndroid> self);
 
-        String getURLForDisplay(long nativeLocationBarModelAndroid);
+        @JniType("GURL")
+        GURL getUrlOfVisibleNavigationEntry(JniPtr<NativeLocationBarModelAndroid> self);
 
-        GURL getUrlOfVisibleNavigationEntry(long nativeLocationBarModelAndroid);
-
-        int getPageClassification(long nativeLocationBarModelAndroid, boolean isPrefetch);
+        @PageClassification
+        int getPageClassification(JniPtr<NativeLocationBarModelAndroid> self, boolean isPrefetch);
     }
 
     @VisibleForTesting
@@ -962,5 +1049,28 @@ public class LocationBarModel implements ToolbarDataProvider, LocationBarDataPro
     @Override
     public NonNullObservableSupplier<@ControlsPosition Integer> getToolbarPositionSupplier() {
         return mToolbarPositionSupplier;
+    }
+
+    public void setAppInstalledDelegate(LocationBarDataProvider.AppInstalledDelegate delegate) {
+        if (mAppInstalledDelegate != null) {
+            mAppInstalledDelegate.removeObserver(mAppInstallationObserver);
+        }
+        mAppInstalledDelegate = delegate;
+        if (mAppInstalledDelegate != null) {
+            mAppInstalledDelegate.addObserver(mAppInstallationObserver);
+        }
+    }
+
+    public void notifyAppInstallationStateChanged() {
+        for (LocationBarDataProvider.Observer observer : mLocationBarDataObservers) {
+            observer.onAppInstallationStateChanged();
+        }
+    }
+
+    @Override
+    public @AppInstallState int getAppInstallState() {
+        return mAppInstalledDelegate != null
+                ? mAppInstalledDelegate.getAppInstallState(getTab())
+                : AppInstallState.NOT_INSTALLED;
     }
 }

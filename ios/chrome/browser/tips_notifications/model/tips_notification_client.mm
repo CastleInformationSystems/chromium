@@ -140,9 +140,7 @@ void TipsNotificationClient::HandleNotificationInteraction(
   // current auth status is "authorized", interacting with a notification (which
   // must have been sent provisionally) will be treated as a positive signal to
   // opt in the user to this type of notification.
-  if ((IsProvisionalNotificationAlertEnabled() ||
-       IsIOSReactivationNotificationsEnabled()) &&
-      !permitted_) {
+  if (!permitted_) {
     [PushNotificationUtil
         getPermissionSettings:base::CallbackToBlock(base::BindOnce(
                                   &TipsNotificationClient::OptInIfAuthorized,
@@ -165,8 +163,7 @@ void TipsNotificationClient::OptInIfAuthorized(
 
   AuthenticationService* authService =
       AuthenticationServiceFactory::GetForProfile(profile);
-  id<SystemIdentity> identity =
-      authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+  id<SystemIdentity> identity = authService->GetPrimaryIdentity();
   PushNotificationService* service =
       GetApplicationContext()->GetPushNotificationService();
   // Set `permitted_` here so that the OnPermittedPrefChanged exits early.

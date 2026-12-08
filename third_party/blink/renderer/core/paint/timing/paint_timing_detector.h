@@ -8,7 +8,6 @@
 #include "base/auto_reset.h"
 #include "base/gtest_prod_util.h"
 #include "base/time/time.h"
-#include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/paint/timing/largest_contentful_paint_calculator.h"
 #include "third_party/blink/renderer/core/paint/timing/lcp_objects.h"
@@ -21,84 +20,83 @@
 
 namespace blink {
 
+class Document;
 class Image;
 class ImagePaintTimingDetector;
 class ImageResourceContent;
 class LayoutBoxModelObject;
 class LayoutObject;
-class LocalFrameView;
-class Node;
-class PropertyTreeStateOrAlias;
 class MediaTiming;
+class PaintTiming;
+class PropertyTreeStateOrAlias;
+class StyleFetchedImage;
+class StyleImage;
 class TextPaintTimingDetector;
 class StyleImage;
 
-// PaintTimingDetector receives signals regarding text and image paints and
-// orchestrates the functionality of more specific paint detectors
-// (ImagePaintTimingDetector and TextPaintTimingDetector), to ensure proper
-// registration and emission of LCP entries. The class has a dual role, both
-// ensuring the emission of web-exposed LCP entries, as well as sending that
-// signal towards browser metrics - UKM, UMA and potentially other forms of
-// logging implemented by chrome/.
+// `PaintTimingDetector` receives signals when text and image elements are
+// painted and forwards those signals to more specific paint detectors
+// (`ImagePaintTimingDetector` and `TextPaintTimingDetector`), which are
+// responsible for tracking paint and presentation time for contentful image and
+// text elements. This information is used for various performance metrics,
+// including Largest Contentful Paint (LCP), Interaction Contentful Paint (ICP),
+// and (text) ElementTiming.
 //
-// See also:
-// https://bit.ly/lcp-explainer
+// See also https://www.w3.org/TR/paint-timing/
 class CORE_EXPORT PaintTimingDetector
-    : public GarbageCollected<PaintTimingDetector>,
-      public LargestContentfulPaintCalculator::Delegate {
+    : public GarbageCollected<PaintTimingDetector> {
   friend class ImagePaintTimingDetectorTest;
   friend class TextPaintTimingDetectorTest;
 
  public:
-  PaintTimingDetector(LocalFrameView*);
+  static PaintTimingDetector& From(Document&);
 
-  // Returns true if the image might ultimately be a candidate for largest
-  // paint, otherwise false. When this method is called we do not know the
-  // largest status for certain, because we need to wait for presentation.
-  // Hence the "maybe" return value.
-  static bool NotifyBackgroundImagePaint(
-      const Node&,
+  // Callback from the paint layer when a background image has been painted.
+  // Updates paint timing state for the element if needed.
+  static void NotifyBackgroundImagePaint(
+      const LayoutObject& image_layout_object,
       const Image&,
       const StyleImage&,
       const PropertyTreeStateOrAlias& current_paint_chunk_properties,
       const gfx::Rect& image_border);
-  // Returns true if the image is a candidate for largest paint, otherwise
-  // false. See the comment for NotifyBackgroundImagePaint(...).
-  static bool NotifyImagePaint(
-      const LayoutObject&,
+
+  // Callback from the paint layer when a foreground image (<img>, svg image, or
+  // poster image) has been painted. Updates paint timing state for the element
+  // if needed.
+  static void NotifyImagePaint(
+      const LayoutObject& image_layout_object,
       const gfx::Size& intrinsic_size,
       const MediaTiming& media_timing,
       const PropertyTreeStateOrAlias& current_paint_chunk_properties,
       const gfx::Rect& image_border);
+
+  // Callback from the video layer when a the first video frame has been been
+  // presented. Updates paint timing state for the element if needed.
   static void NotifyFirstVideoFrame(
       const LayoutObject&,
       const gfx::Size& intrinsic_size,
       const MediaTiming& media_timing,
       const PropertyTreeStateOrAlias& current_paint_chunk_properties,
       const gfx::Rect& image_border);
+
+  // Callback from the paint layer when text has been painted. Updates the
+  // aggregated text painted area for the current element being painted (see
+  // `ScopedPaintTimingDetectorBlockPaintHook`).
   inline static void NotifyTextPaint(const gfx::Rect& text_visual_rect);
 
   // Called when the "src" attribute changes on a <video> element and the change
   // is attributable to an interaction.
   static void NotifyInteractionTriggeredVideoSrcChange(const LayoutObject&);
 
-  // LargestContentfulPaintCalculator::Delegate:
-  void EmitLcpPerformanceEntry(const DOMPaintTimingInfo& paint_timing_info,
-                               uint64_t paint_size,
-                               base::TimeTicks load_time,
-                               const AtomicString& id,
-                               const String& url,
-                               Element* element) override;
-  void OnLcpMetricsForReportingChanged() override;
-  bool IsHardNavigation() const override { return true; }
-  void Trace(Visitor* visitor) const override;
+  explicit PaintTimingDetector(PaintTiming*);
+
+  void Trace(Visitor* visitor) const;
 
   void NotifyImageFinished(const LayoutObject&, const MediaTiming*);
-  void LayoutObjectWillBeDestroyed(const LayoutObject&);
+  void NotifyBackgroundImageFinished(const StyleFetchedImage*);
   void NotifyImageRemoved(const LayoutObject&, const ImageResourceContent*);
+  void NotifyWillPaint();
   void NotifyPaintFinished();
-  void NotifyInputEvent(WebInputEvent::Type);
-  void NotifyScroll(mojom::blink::ScrollType);
 
   void DidChangePerformanceTiming();
 
@@ -118,24 +116,7 @@ class CORE_EXPORT PaintTimingDetector
     DCHECK(image_paint_timing_detector_);
     return *image_paint_timing_detector_;
   }
-  LargestContentfulPaintCalculator* GetLargestContentfulPaintCalculator();
-
-  const LargestContentfulPaintDetails& LargestContentfulPaintDetailsForMetrics()
-      const {
-    return lcp_details_for_metrics_;
-  }
-
-  const LargestContentfulPaintDetails& LatestLcpDetailsForTest();
-
-  base::TimeTicks FirstInputOrScrollNotifiedTimestamp() const {
-    return first_input_or_scroll_notified_timestamp_;
-  }
-
-  void UpdateLcpCandidate();
-
-  // Reports the largest image and text candidates painted under non-nested 0
-  // opacity layer.
-  void ReportIgnoredContent();
+  PaintTiming& GetPaintTiming() { return *paint_timing_; }
 
   PaintTimingVisualizer* Visualizer() { return visualizer_.get(); }
 
@@ -143,35 +124,31 @@ class CORE_EXPORT PaintTimingDetector
   FRIEND_TEST_ALL_PREFIXES(ImagePaintTimingDetectorTest,
                            LargestImagePaint_Detached_Frame);
 
-  // Method called to stop recording the Largest Contentful Paint.
-  void OnInputOrScroll();
+  // Reports the largest image and text candidates painted under non-nested 0
+  // opacity layer.
+  void ReportIgnoredContent();
 
+  // Returns the `LocalDOMWindow` associated with the relevant document, or
+  // nullptr if the associated frame is detached.
   LocalDOMWindow* DomWindow() const;
 
-  Member<LocalFrameView> frame_view_;
+  // Returns the `LocalFrame` associated with the relevant document. Must not be
+  // called after frame detach.
+  LocalFrame& GetFrame() const;
+
+  // The `PaintTiming` that this detector belongs to.
+  const Member<PaintTiming> paint_timing_;
+
   // This member lives forever because it is also used for Text Element
   // Timing.
-  Member<TextPaintTimingDetector> text_paint_timing_detector_;
+  const Member<TextPaintTimingDetector> text_paint_timing_detector_;
   // This member lives forever, to detect LCP entries for soft navigations.
-  Member<ImagePaintTimingDetector> image_paint_timing_detector_;
-
-  // This member lives for as long as the largest contentful paint is being
-  // computed. However, it is initialized lazily, so it may be nullptr because
-  // it has not yet been initialized or because we have stopped computing LCP.
-  Member<LargestContentfulPaintCalculator> largest_contentful_paint_calculator_;
-  // Time at which the first input or scroll is notified to
-  // PaintTimingDetector, hence causing LCP to stop being recorded. This is
-  // the same time at which |largest_contentful_paint_calculator_| is set to
-  // nullptr.
-  base::TimeTicks first_input_or_scroll_notified_timestamp_;
+  const Member<ImagePaintTimingDetector> image_paint_timing_detector_;
 
   // Because PaintTimingVisualizer is a TraceSessionObserver, unique_ptr is
   // needed to avoid having a reference back into GCed memory, which is
   // forbidden by oilpan.
   std::unique_ptr<PaintTimingVisualizer> visualizer_;
-
-  // The LCP details reported to metrics (UKM).
-  LargestContentfulPaintDetails lcp_details_for_metrics_;
 };
 
 // Largest Text Paint and Text Element Timing aggregate text nodes by these

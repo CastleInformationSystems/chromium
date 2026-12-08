@@ -19,9 +19,9 @@
 #include "chrome/browser/performance_manager/persistence/site_data/site_data_cache_facade_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/performance_manager/persistence/site_data/site_data_cache.h"
 #include "components/performance_manager/persistence/site_data/site_data_cache_factory.h"
@@ -40,8 +40,8 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -148,7 +148,7 @@ class SiteDataCacheFacadeBrowserTest : public InProcessBrowserTest {
   void ExpectSiteData(const std::string& site,
                       SiteFeatureUsage expected_updates_title_in_background,
                       bool expected_is_dirty) {
-    const std::string browser_context_id = browser()->profile()->UniqueId();
+    const auto browser_context_id = browser()->GetProfile()->UniqueToken();
     const url::Origin origin = embedded_test_server()->GetOrigin(site);
 
     // Look up the reader and writer for `origin`.
@@ -185,7 +185,7 @@ class SiteDataCacheFacadeBrowserTest : public InProcessBrowserTest {
     NavigateParams params(browser(), url,
                           ui::PageTransition::PAGE_TRANSITION_LINK);
     params.tabstrip_index = index;
-    params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
     Navigate(&params);
     content::WebContents* web_contents = params.navigated_or_inserted_contents;
     return content::WaitForLoadStop(web_contents) ? web_contents : nullptr;
@@ -213,7 +213,7 @@ class SiteDataCacheFacadeBrowserTest : public InProcessBrowserTest {
   // Starts watching for shutdown and triggers ClearAllSiteData() at the last
   // possible time.
   void ClearAllSiteDataOnShutdown() {
-    clear_site_data_.emplace(browser()->profile());
+    clear_site_data_.emplace(browser()->GetProfile());
   }
 
  private:

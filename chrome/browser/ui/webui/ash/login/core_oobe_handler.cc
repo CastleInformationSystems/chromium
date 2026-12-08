@@ -7,7 +7,9 @@
 #include <type_traits>
 #include <utility>
 
+#include "ash/login/resources/grit/ash_login_strings.h"
 #include "ash/shell.h"
+#include "base/check_deref.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "chrome/browser/ash/login/configuration_keys.h"
@@ -32,7 +34,8 @@
 
 namespace ash {
 
-CoreOobeHandler::CoreOobeHandler() = default;
+CoreOobeHandler::CoreOobeHandler(PrefService* local_state)
+    : local_state_(CHECK_DEREF(local_state)) {}
 
 CoreOobeHandler::~CoreOobeHandler() = default;
 
@@ -81,7 +84,8 @@ void CoreOobeHandler::GetAdditionalParameters(base::DictValue* dict) {
   dict->Set("isDemoModeEnabled", DemoSetupController::IsDemoModeAllowed());
   if (fjord_util::ShouldShowFjordOobe()) {
     dict->Set("deviceFlowType", "fjord");
-  } else if (policy::EnrollmentRequisitionManager::IsMeetDevice()) {
+  } else if (policy::EnrollmentRequisitionManager::IsMeetDevice(
+                 local_state_.get())) {
     // The value is used to show a different UI for this type of the devices.
     dict->Set("deviceFlowType", "meet");
   }

@@ -12,9 +12,11 @@
 #include <string>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/sync_socket.h"
 #include "base/time/time.h"
+#include "base/unguessable_token.h"
 #include "build/build_config.h"
 #include "input_glitch_counter.h"
 #include "media/base/audio_bus.h"
@@ -61,8 +63,6 @@ class InputSyncWriter final : public InputController::SyncWriter {
   // called more than once.
   base::UnsafeSharedMemoryRegion TakeSharedMemoryRegion();
 
-  size_t shared_memory_segment_count() const { return audio_buses_.size(); }
-
   // InputController::SyncWriter implementation.
   void Write(const media::AudioBus* data,
              double volume,
@@ -108,6 +108,8 @@ class InputSyncWriter final : public InputController::SyncWriter {
   // Helper method for creating internal log messages prefixed with "AISW::".
   PRINTF_FORMAT(2, 3) void SendLogMessage(const char* format, ...);
 
+  const base::UnguessableToken id_;
+
   const base::RepeatingCallback<void(const std::string&)> log_callback_;
 
   // Socket used to signal that audio data is ready.
@@ -116,6 +118,10 @@ class InputSyncWriter final : public InputController::SyncWriter {
   // Shared memory for audio data and associated metadata.
   base::UnsafeSharedMemoryRegion shared_memory_region_;
   base::WritableSharedMemoryMapping shared_memory_mapping_;
+
+  // Base of the trace flow IDs shared with the renderer. See
+  // `media::GetAudioTraceFlowBaseId()`.
+  uint64_t trace_flow_base_id_ = 0;
 
   // The size in bytes of a single audio segment in the shared memory.
   const uint32_t shared_memory_segment_size_;
@@ -160,7 +166,7 @@ class InputSyncWriter final : public InputController::SyncWriter {
   std::vector<std::unique_ptr<media::AudioBus>> audio_buses_;
 
   // Vector of pointers to the AudioInputBuffers in the shared memory.
-  std::vector<media::AudioInputBuffer*> input_buffers_;
+  std::vector<raw_ptr<media::AudioInputBuffer>> input_buffers_;
 
   // Fifo for audio that is used in case there isn't room in the shared memory.
   // This can for example happen under load when the consumer side is starved.

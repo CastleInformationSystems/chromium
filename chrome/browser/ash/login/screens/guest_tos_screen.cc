@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ash/login/screens/guest_tos_screen.h"
 
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/constants/url_constants.h"
 #include "base/check_deref.h"
@@ -11,9 +12,8 @@
 #include "base/command_line.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/startup_utils.h"
-#include "chrome/browser/metrics/cros_pre_consent_metrics_manager.h"
+#include "chrome/browser/metrics/cros_pre_choice_metrics_manager.h"
 #include "chrome/browser/ui/webui/ash/login/guest_tos_screen_handler.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/prefs/pref_service.h"
@@ -72,7 +72,7 @@ GuestTosScreen::GuestTosScreen(
       application_locale_storage_(CHECK_DEREF(application_locale_storage)),
       view_(std::move(view)),
       exit_callback_(exit_callback) {
-  DCHECK(view_);
+  CHECK(view_, base::NotFatalUntil::M160);
 }
 
 GuestTosScreen::~GuestTosScreen() = default;
@@ -80,7 +80,7 @@ GuestTosScreen::~GuestTosScreen() = default;
 void GuestTosScreen::ShowImpl() {
   if (!view_)
     return;
-  const std::string& locale = application_locale_storage_->Get();
+  const std::string locale(application_locale_storage_->GetTag().tag_string());
   view_->Show(GetGoogleEulaOnlineUrl(locale), GetCrosEulaOnlineUrl(locale));
 }
 
@@ -102,14 +102,14 @@ void GuestTosScreen::OnUserAction(const base::ListValue& args) {
 }
 
 void GuestTosScreen::OnAccept(bool enable_usage_stats) {
-  // Disable pre-consent metrics for guest as guest has expressed consent. This
-  // is critical as crash_reportor is depending on the disable operation of
-  // CrOSPreConsentMetricsManager to end pre-consent stage.
-  if (metrics::CrOSPreConsentMetricsManager::Get()) {
-    metrics::CrOSPreConsentMetricsManager::Get()->Disable();
+  // Disable pre-choice metrics for guest as guest has expressed choice. This
+  // is critical as crash_reporter is depending on the disable operation of
+  // CrOSPreChoiceMetricsManager to end pre-choice stage.
+  if (metrics::CrOSPreChoiceMetricsManager::Get()) {
+    metrics::CrOSPreChoiceMetricsManager::Get()->Disable();
   }
 
-  // Store guest consent to local state so that correct metrics consent can be
+  // Store guest choice to local state so that correct metrics choice can be
   // loaded after browser restart.
   local_state_->SetBoolean(prefs::kOobeGuestMetricsEnabled, enable_usage_stats);
   local_state_->CommitPendingWrite(
@@ -118,7 +118,7 @@ void GuestTosScreen::OnAccept(bool enable_usage_stats) {
 }
 
 void GuestTosScreen::OnOobeGuestPrefWriteDone() {
-  DCHECK(exit_callback_);
+  CHECK(exit_callback_, base::NotFatalUntil::M161);
 
   exit_callback_.Run(Result::ACCEPT);
 }

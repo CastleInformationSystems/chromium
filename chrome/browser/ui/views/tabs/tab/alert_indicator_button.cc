@@ -11,25 +11,18 @@
 #include "base/metrics/user_metrics.h"
 #include "base/time/time.h"
 #include "cc/paint/skottie_wrapper.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/actor/resources/grit/actor_browser_resources.h"
-#include "chrome/browser/glic/browser_ui/glic_vector_icon_manager.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/layout_constants.h"
-#include "chrome/browser/ui/tabs/alert/tab_alert.h"
 #include "chrome/browser/ui/tabs/alert/tab_alert_icon.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_controller.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/content_settings/core/common/features.h"
-#include "components/vector_icons/vector_icons.h"
+#include "components/tabs/public/tab_alert.h"
 #include "media/base/media_switches.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
-#include "ui/base/pointer/touch_ui_controller.h"
 #include "ui/base/resource/resource_bundle.h"
-#include "ui/base/ui_base_features.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/animation/multi_animation.h"
 #include "ui/gfx/canvas.h"
@@ -39,7 +32,6 @@
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/animation_delegate_views.h"
 #include "ui/views/controls/animated_image_view.h"
-#include "ui/views/metrics.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 
@@ -146,7 +138,7 @@ class AlertIndicatorButton::FadeAnimationDelegate
 
 AlertIndicatorButton::AlertIndicatorButton(Delegate* delegate)
     : delegate_(delegate) {
-  DCHECK(delegate_);
+  CHECK(delegate_, base::NotFatalUntil::M162);
   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
 
   GetViewAccessibility().SetName(
@@ -207,6 +199,7 @@ void AlertIndicatorButton::MaybeLoadActorAccessingSpinner() {
         actor_indicator_spinner_->animated_image()->GetOriginalSize(),
         kActorAccessingSpinnerScaleFactor);
     actor_indicator_spinner_->SetImageSize(actor_spinner_scaled_size_.value());
+    SetActorAccessingSpinnerBounds();
   } else {
     actor_indicator_spinner_->SetPaintToLayer(ui::LAYER_TEXTURED);
     actor_indicator_spinner_->layer()->SetFillsBoundsOpaquely(false);
@@ -270,6 +263,7 @@ void AlertIndicatorButton::TransitionToAlertState(
     delegate_->AlertStateChanged();
   }
 
+  UpdateAlertIndicatorAnimation();
   UpdateEnabledForMuteToggle();
 }
 
@@ -402,7 +396,8 @@ void AlertIndicatorButton::NotifyClick(const ui::Event& event) {
     base::RecordAction(base::UserMetricsAction("AlertIndicatorButton_Mute"));
     TransitionToAlertState(tabs::TabAlert::kAudioMuting);
   } else {
-    DCHECK(alert_state_ == tabs::TabAlert::kAudioMuting);
+    CHECK(alert_state_ == tabs::TabAlert::kAudioMuting,
+          base::NotFatalUntil::M162);
     base::RecordAction(base::UserMetricsAction("AlertIndicatorButton_Unmute"));
     TransitionToAlertState(tabs::TabAlert::kAudioPlaying);
   }

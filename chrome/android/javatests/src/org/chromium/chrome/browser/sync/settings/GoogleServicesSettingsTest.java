@@ -11,6 +11,8 @@ import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
+import static org.mockito.Mockito.when;
+
 import androidx.test.filters.LargeTest;
 
 import org.junit.After;
@@ -25,25 +27,27 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.password_manager.PasswordManagerUtilBridge;
 import org.chromium.chrome.browser.password_manager.PasswordManagerUtilBridgeJni;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingUtilities;
+import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManagerImpl;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
-import org.chromium.chrome.browser.settings.SettingsActivityTestRule;
+import org.chromium.chrome.browser.settings.SettingsTestRule;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.SnackbarManageable;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.page.WebPageStation;
@@ -55,31 +59,39 @@ import org.chromium.components.user_prefs.UserPrefs;
 
 /** Tests for GoogleServicesSettings. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@DoNotBatch(reason = "A subset of tests requires adding a new account that could fail if batched.")
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
+@Batch(Batch.PER_CLASS)
 public class GoogleServicesSettingsTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Rule public final SigninTestRule mSigninTestRule = new SigninTestRule();
+    public final SigninTestRule mSigninTestRule = SigninTestRule.createWithCleanups();
 
     public final FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    public final SettingsActivityTestRule<GoogleServicesSettings> mSettingsActivityTestRule =
-            new SettingsActivityTestRule<>(GoogleServicesSettings.class);
+    public final SettingsTestRule<GoogleServicesSettings> mSettingsTestRule =
+            new SettingsTestRule<>(GoogleServicesSettings.class);
 
     // SettingsActivity has to be finished before the outer CTA can be finished or trying to finish
-    // CTA won't work.
+    // CTA won't work. SigninTestRule is the outer rule so accounts and sign-in state are torn down
+    // after all activities finish.
     @Rule
     public final RuleChain mRuleChain =
-            RuleChain.outerRule(mActivityTestRule).around(mSettingsActivityTestRule);
+            RuleChain.outerRule(mSigninTestRule)
+                    .around(mActivityTestRule)
+                    .around(mSettingsTestRule);
 
     @Mock private PasswordManagerUtilBridge.Natives mMockPasswordManagerUtilBridgeJni;
+    @Mock private PrivacyPreferencesManagerImpl mMockPrivacyPreferencesManager;
     private WebPageStation mPage;
 
     @Before
     public void setUp() {
+        NonNullObservableSupplier<Boolean> supplier =
+                ThreadUtils.runOnUiThreadBlocking(() -> ObservableSuppliers.createNonNull(false));
+        when(mMockPrivacyPreferencesManager.getUsageAndCrashReportingPermittedObservableSupplier())
+                .thenReturn(supplier);
         PasswordManagerUtilBridgeJni.setInstanceForTesting(mMockPasswordManagerUtilBridgeJni);
+        PrivacyPreferencesManagerImpl.setInstanceForTesting(mMockPrivacyPreferencesManager);
         mPage = mActivityTestRule.startOnBlankPage();
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
@@ -96,6 +108,7 @@ public class GoogleServicesSettingsTest {
                     PrefService prefService =
                             UserPrefs.get(ProfileManager.getLastUsedRegularProfile());
                     prefService.clearPref(Pref.SIGNIN_ALLOWED);
+                    prefService.clearPref(Pref.USAGE_STATS_ENABLED);
                 });
     }
 
@@ -135,7 +148,8 @@ public class GoogleServicesSettingsTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     SnackbarManager snackbarManager =
-                            mSettingsActivityTestRule.getActivity().getSnackbarManager();
+                            ((SnackbarManageable) mSettingsTestRule.getActivity())
+                                    .getSnackbarManager();
                     Assert.assertTrue(snackbarManager.isShowing());
                     Snackbar currentSnackbar = snackbarManager.getCurrentSnackbarForTesting();
                     Assert.assertEquals(
@@ -270,8 +284,48 @@ public class GoogleServicesSettingsTest {
                 });
     }
 
+    @Test
+    @LargeTest
+    public void testUsageAndCrashReportingHidden_MetricsConsentRestructureTrue() {
+        when(mMockPrivacyPreferencesManager.shouldUseMetricsChoiceRestructure()).thenReturn(true);
+
+        final GoogleServicesSettings googleServicesSettings = startGoogleServicesSettings();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    ChromeSwitchPreference usageAndCrashReporting =
+                            (ChromeSwitchPreference)
+                                    googleServicesSettings.findPreference(
+                                            GoogleServicesSettings.PREF_USAGE_AND_CRASH_REPORTING);
+                    Assert.assertFalse(
+                            "Usage and crash reporting should not be visible when"
+                                    + " MetricsConsentRestructure is enabled.",
+                            usageAndCrashReporting.isVisible());
+                });
+    }
+
+    @Test
+    @LargeTest
+    public void testUsageAndCrashReportingShown_MetricsConsentRestructureFalse() {
+        when(mMockPrivacyPreferencesManager.shouldUseMetricsChoiceRestructure()).thenReturn(false);
+
+        final GoogleServicesSettings googleServicesSettings = startGoogleServicesSettings();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    ChromeSwitchPreference usageAndCrashReporting =
+                            (ChromeSwitchPreference)
+                                    googleServicesSettings.findPreference(
+                                            GoogleServicesSettings.PREF_USAGE_AND_CRASH_REPORTING);
+                    Assert.assertTrue(
+                            "Usage and crash reporting should be visible when"
+                                    + " MetricsConsentRestructure is disabled.",
+                            usageAndCrashReporting.isVisible());
+                });
+    }
+
     private GoogleServicesSettings startGoogleServicesSettings() {
-        mSettingsActivityTestRule.startSettingsActivity();
-        return mSettingsActivityTestRule.getFragment();
+        mSettingsTestRule.startSettingsActivity();
+        return mSettingsTestRule.getFragment();
     }
 }

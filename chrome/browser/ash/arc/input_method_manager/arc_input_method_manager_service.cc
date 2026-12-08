@@ -18,7 +18,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.h"
 #include "chrome/browser/profiles/profile.h"
@@ -104,11 +104,12 @@ class ArcInputMethodManagerServiceFactory
   static constexpr const char* kName = "ArcInputMethodManagerServiceFactory";
 
   static ArcInputMethodManagerServiceFactory* GetInstance() {
-    return base::Singleton<ArcInputMethodManagerServiceFactory>::get();
+    static base::NoDestructor<ArcInputMethodManagerServiceFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcInputMethodManagerServiceFactory>;
+  friend base::NoDestructor<ArcInputMethodManagerServiceFactory>;
   ArcInputMethodManagerServiceFactory() = default;
   ~ArcInputMethodManagerServiceFactory() override = default;
 };
@@ -380,7 +381,7 @@ ArcInputMethodManagerService::ArcInputMethodManagerService(
       arc_ime_state_delegate_(
           std::make_unique<ArcInputMethodStateDelegateImpl>(profile_)),
       arc_ime_state_(arc_ime_state_delegate_.get()),
-      prefs_(profile_),
+      prefs_(profile_->GetPrefs()),
       is_virtual_keyboard_shown_(false),
       is_updating_imm_entry_(false),
       proxy_ime_extension_id_(
@@ -411,7 +412,7 @@ ArcInputMethodManagerService::ArcInputMethodManagerService(
             base::Unretained(this)));
   }
 
-  DCHECK(ash::IMEBridge::Get());
+  CHECK(ash::IMEBridge::Get(), base::NotFatalUntil::M160);
   ash::IMEBridge::Get()->AddObserver(this);
 }
 
@@ -466,7 +467,7 @@ void ArcInputMethodManagerService::OnActiveImeChanged(
     // Create a list of enabled Chrome OS IMEs.
     auto enabled_imes = imm->GetActiveIMEState()->GetEnabledInputMethodIds();
     std::erase_if(enabled_imes, ash::extension_ime_util::IsArcIME);
-    DCHECK(!enabled_imes.empty());
+    CHECK(!enabled_imes.empty(), base::NotFatalUntil::M160);
     imm->GetActiveIMEState()->ChangeInputMethod(enabled_imes[0],
                                                 false /* show_message */);
     return;
@@ -749,7 +750,7 @@ void ArcInputMethodManagerService::NotifyInputMethodManagerObservers(
   // TODO(yhanada): This is a temporary workaround for supporting ARC IMEs
   // and supports neither Chrome OS extensions nor state changes enforced by
   // the policy. The better way to do this is to add a dedicated event to
-  // language_settings_private.idl and send the new event to the JS side
+  // language_settings_private.webidl and send the new event to the JS side
   // instead.
   auto* manager = ash::input_method::InputMethodManager::Get();
   if (!manager)

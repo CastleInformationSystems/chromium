@@ -2,16 +2,28 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+//! This module defines the code for deparsing (serializing) `MojomValues`. That
+//! is, it defines how to convert a `MojomValue` into a `[u8]`.
+//!
+//! See `//docs/mojo/wire_format_spec.md` for details on the wire encoding.
+//! Like the parser, the functions in this file mirror the AST structure. The
+//! "core" functionality is in `deparse_structured_body`, which is called by
+//! various more specialized functions (`deparse_struct`, `deparse_array`, etc).
+//! Each of those functions operates by transforming their particular object
+//! into something that looks like a struct, so it can then be deparsed by the
+//! same code as other structured data.
+
 use crate::ast::*;
 
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Wrapper type for the output of the deparser
 pub struct DeparsedData {
     bytes: Vec<u8>,
     handles: Vec<UntypedHandle>,
+    interface_ids: Vec<InterfaceId>,
 }
 
 impl Default for DeparsedData {
@@ -22,7 +34,7 @@ impl Default for DeparsedData {
 
 impl DeparsedData {
     pub fn new() -> Self {
-        DeparsedData { bytes: vec![], handles: vec![] }
+        DeparsedData { bytes: vec![], handles: vec![], interface_ids: vec![] }
     }
 
     pub fn into_parts(self) -> (Vec<u8>, Vec<UntypedHandle>) {
@@ -168,16 +180,58 @@ fn deparse_leaf_value(
         (MojomValue::Float64(value), PackedLeafType::Float64) => data.extend(value.to_le_bytes()),
         (MojomValue::Enum(value), PackedLeafType::Enum { .. }) => data.extend(value.to_le_bytes()),
         (MojomValue::Handle(handle), PackedLeafType::Handle) => {
-            // Handles are represented on the wire as a 32-bit index into the
-            // attached handles array. So instead of writing the value directly
-            // to the wire, push it to the array and write its index instead.
-            let handle_idx = u32::try_from(data.handles.len()).unwrap();
-            data.handles.push(handle);
-            data.extend(handle_idx.to_le_bytes())
+            deparse_handle(data, handle);
+        }
+        (MojomValue::PendingReceiver(handle), PackedLeafType::PendingReceiver) => {
+            deparse_handle(data, handle.into());
+        }
+        (MojomValue::PendingRemote(handle), PackedLeafType::PendingRemote) => {
+            deparse_handle(data, handle.into());
+            // Remotes have a version field (4 bytes), which we don't use for
+            // now.
+            data.extend(0u32.to_le_bytes());
+        }
+        (
+            MojomValue::PendingAssociatedReceiver(interface_id),
+            PackedLeafType::PendingAssociatedReceiver,
+        ) => {
+            deparse_interface_id(data, interface_id);
+        }
+        (
+            MojomValue::PendingAssociatedRemote(interface_id),
+            PackedLeafType::PendingAssociatedRemote,
+        ) => {
+            deparse_interface_id(data, interface_id);
+            // Remotes have a version field (4 bytes), which we don't use for
+            // now.
+            data.extend(0u32.to_le_bytes());
         }
         (value, _) => wrong_type!(leaf_type, value),
     }
     Ok(())
+}
+
+/// Store a handle into the attached handle vector, and write its index to the
+/// wire.
+///
+/// Handles are represented on the wire as a 32-bit index into the
+/// attached handles vector. So instead of writing the value directly
+/// to the wire, we push it to the vector and write its index instead.
+///
+/// This is a helper function for `deparse_leaf_value` that unifies the
+/// deparsing process for handles, since there are several variants that use
+/// basically the same semantics.
+fn deparse_handle(data: &mut DeparsedData, handle: UntypedHandle) {
+    let handle_idx = u32::try_from(data.handles.len()).unwrap();
+    data.handles.push(handle);
+    data.extend(handle_idx.to_le_bytes())
+}
+
+/// Analogous to `deparse_handle`, but for associated interfaces.
+fn deparse_interface_id(data: &mut DeparsedData, interface_id: InterfaceId) {
+    let interfaces_idx = u32::try_from(data.interface_ids.len()).unwrap();
+    data.interface_ids.push(interface_id);
+    data.extend(interfaces_idx.to_le_bytes());
 }
 
 // Mojom structs and arrays are never nested inside each other. Instead, they
@@ -195,9 +249,9 @@ enum NestedData<'a> {
         array_type: &'a PackedArrayType,
     },
     Union {
-        tag: u32,
+        tag: i32,
         value: MojomValue,
-        variants: &'a BTreeMap<u32, MojomWireType>,
+        variants: &'a BTreeMap<i32, MojomWireType>,
     },
     Map {
         values_map: BTreeMap<MojomValue, MojomValue>,
@@ -285,9 +339,9 @@ fn deparse_array(
 fn deparse_union<'a>(
     data: &mut DeparsedData,
     enclosing_nested_data_list: Option<&mut Vec<NestedDataInfo<'a>>>,
-    tag: u32,
+    tag: i32,
     contained_value: MojomValue,
-    variants: &'a BTreeMap<u32, MojomWireType>,
+    variants: &'a BTreeMap<i32, MojomWireType>,
 ) -> Result<()> {
     // Write the union's header
     let expected_wire_type = variants
@@ -317,30 +371,7 @@ fn deparse_map(
 ) -> Result<()> {
     let (keys, values) = values_map.into_iter().unzip();
     let field_values = vec![MojomValue::Array(keys), MojomValue::Array(values)];
-    let packed_fields = [
-        StructuredBodyElement::SingleValue(
-            0,
-            MojomWireType::Pointer {
-                nested_data_type: PackedStructuredType::Array {
-                    // This clone is cheap because it's in an Arc
-                    element_type: key_type.clone(),
-                    array_type: PackedArrayType::UnsizedArray,
-                },
-                is_nullable: false,
-            },
-        ),
-        StructuredBodyElement::SingleValue(
-            1,
-            MojomWireType::Pointer {
-                nested_data_type: PackedStructuredType::Array {
-                    // This clone is cheap because it's in an Arc
-                    element_type: value_type.clone(),
-                    array_type: PackedArrayType::UnsizedArray,
-                },
-                is_nullable: false,
-            },
-        ),
-    ];
+    let packed_fields = convert_map_ty_to_struct_fields(key_type, value_type);
     deparse_struct(data, field_values, &packed_fields)
 }
 
@@ -368,7 +399,6 @@ fn deparse_string(data: &mut DeparsedData, value: String) -> Result<()> {
 /// The is_array argument controls whether we should write padding at the end
 /// of the body before or after we record the size of the body in its header.
 /// For arrays, the padding is not included in the header; for structs, it is.
-// FOR_RELEASE: Try to take the value by value instead of by reference
 fn deparse_structured_body<'a, 'b, IterT, BitfieldT>(
     data: &mut DeparsedData,
     enclosing_nested_data_list: Option<&mut Vec<NestedDataInfo<'a>>>,
@@ -405,8 +435,9 @@ where
                         MojomValue::Nullable(None) => false,
                         MojomValue::Nullable(Some(_)) if *is_tag_bit => true,
                         MojomValue::Nullable(Some(inner_value)) => {
-                            // If deref patterns are ever stabilized, we won't need
-                            // a nested match here.
+                            // If deref patterns are ever stabilized, we won't
+                            // need a nested match
+                            // here.
                             match &**inner_value {
                                 MojomValue::Bool(bit) => *bit,
                                 _ => bail!("Got non-bool value when deparsing a bitfield"),
@@ -426,9 +457,20 @@ where
                     MojomWireType::Leaf { leaf_type, is_nullable } => {
                         let num_bytes = wire_type.size();
                         let leaf_value = take_field_at_ordinal(&mut field_values, ordinal)?;
-                        // Null handles are indicated with all `f`s, everything else is all `0`s.
-                        let none_indicator_byte =
-                            if leaf_type == &PackedLeafType::Handle { 0xff } else { 0x00 };
+                        // Null handles are indicated with all `f`s, everything
+                        // else is all `0`s.
+                        let none_indicator_byte = if matches!(
+                            leaf_type,
+                            PackedLeafType::Handle
+                                | PackedLeafType::PendingReceiver
+                                | PackedLeafType::PendingRemote
+                                | PackedLeafType::PendingAssociatedReceiver
+                                | PackedLeafType::PendingAssociatedRemote
+                        ) {
+                            0xff
+                        } else {
+                            0x00
+                        };
                         let leaf_value = write_or_extract_nullable!(
                             data,
                             leaf_value,
@@ -479,7 +521,8 @@ where
                             ),
                         };
                         nested_data_list.push(NestedDataInfo { nested_data, ptr_loc: data.len() });
-                        // Allocate space for the pointer, we'll write to it later.
+                        // Allocate space for the pointer, we'll write to it
+                        // later.
                         pad_to_alignment(data, 8);
                         data.extend([0; 8]);
                     }
@@ -551,6 +594,27 @@ where
     Ok(())
 }
 
+/// Once we've finished deparsing the entire value, write the interface ID array
+/// to the end of the message body if the value contained any IDs.
+fn append_interface_ids(data: &mut DeparsedData) {
+    static INTERFACE_ARRAY_TY: LazyLock<Arc<MojomWireType>> = LazyLock::new(|| {
+        Arc::new(MojomWireType::Leaf { leaf_type: PackedLeafType::UInt32, is_nullable: false })
+    });
+
+    // We should always end messages at an 8-byte alignment...but check just in
+    // case
+    let mismatch = data.bytes.len() % 8;
+    assert!(mismatch == 0);
+
+    let array_mojom_value = MojomValue::Array(
+        data.interface_ids.iter().map(|&id| MojomValue::UInt32(id.into())).collect(),
+    );
+
+    deparse_array(data, array_mojom_value, &INTERFACE_ARRAY_TY, &PackedArrayType::UnsizedArray)
+        // There should be no way for this to fail
+        .unwrap();
+}
+
 /// Serialize a single mojom value of the given type, outside the context of a
 /// struct. This function is only useful for unit testing, since all mojom
 /// values in practice are members of a struct. The function only works for
@@ -602,4 +666,49 @@ pub fn deparse_single_value_for_testing(
         }
     };
     Ok(data)
+}
+
+/// The serialized representation of a top-level Mojom value.
+pub struct SerializedData {
+    /// The serialized bytes, including the interface ID array (if any).
+    pub bytes: Vec<u8>,
+    /// Any handles that were contained within the value.
+    pub handles: Vec<UntypedHandle>,
+    /// The offset from the beginning of `bytes` to the embedded interface ID
+    /// array, or 0 if the array is absent.
+    pub interface_ids_offset: u64,
+    /// The interface IDs that were serialized into the value.
+    pub interface_ids: Vec<InterfaceId>,
+}
+
+/// Serialize a value including its attached interface IDs array at the end.
+pub fn deparse_top_level_value(value: MojomValue, ty: &MojomWireType) -> Result<SerializedData> {
+    let mut data = DeparsedData::new();
+
+    // Make sure we actually got a struct, and unpack it.
+    let (field_values, packed_fields) = match (value, ty) {
+        (
+            MojomValue::Struct(_, field_values),
+            crate::MojomWireType::Pointer {
+                nested_data_type: crate::PackedStructuredType::Struct { packed_field_types, .. },
+                is_nullable: false,
+            },
+        ) => (field_values, packed_field_types),
+        _ => bail!("`deparse_top_level_value` must only be called on struct types"),
+    };
+
+    deparse_struct(&mut data, field_values, packed_fields)?;
+
+    // If we've got interface IDs, we need to append them to the payload as an
+    // array.
+    let interface_ids_offset = if data.interface_ids.is_empty() {
+        0
+    } else {
+        let offset = data.bytes.len() as u64;
+        append_interface_ids(&mut data);
+        offset
+    };
+
+    let DeparsedData { bytes, handles, interface_ids } = data;
+    Ok(SerializedData { bytes, handles, interface_ids_offset, interface_ids })
 }

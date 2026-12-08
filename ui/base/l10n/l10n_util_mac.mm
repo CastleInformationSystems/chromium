@@ -40,7 +40,7 @@ const std::string& GetLocaleOverride() {
 
 void OverrideLocaleWithCocoaLocale() {
   // NSBundle really should only be called on the main thread.
-  DCHECK(NSThread.isMainThread);
+  CHECK(NSThread.isMainThread, base::NotFatalUntil::M163);
 
   // Chrome really only has one concept of locale, but macOS has locale and
   // language that can be set independently.  After talking with Chrome UX folks
@@ -61,6 +61,12 @@ void OverrideLocaleWithCocoaLocale() {
   // passed this on the command line)
   if (locale_value == "en")
     locale_value = "en-US";
+
+  // The outer bundle can advertise a localization the framework has no
+  // locale.pak for (e.g. de-DE.lproj beside de.lproj); resolve to one that
+  // does, falling back to en-US like GetApplicationLocaleInternalNonMac().
+  locale_value =
+      l10n_util::CheckAndResolveLocale(locale_value).value_or("en-US");
 
   g_overridden_locale.Get() = locale_value;
 }

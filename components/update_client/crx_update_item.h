@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_UPDATE_CLIENT_CRX_UPDATE_ITEM_H_
 #define COMPONENTS_UPDATE_CLIENT_CRX_UPDATE_ITEM_H_
 
+#include <stdint.h>
+
 #include <map>
 #include <memory>
 #include <optional>
@@ -22,6 +24,8 @@ struct CrxUpdateItem {
   CrxUpdateItem();
   CrxUpdateItem(const CrxUpdateItem& other);
   CrxUpdateItem& operator=(const CrxUpdateItem& other);
+  CrxUpdateItem(CrxUpdateItem&& other) noexcept;
+  CrxUpdateItem& operator=(CrxUpdateItem&& other) noexcept;
   ~CrxUpdateItem();
 
   ComponentState state;

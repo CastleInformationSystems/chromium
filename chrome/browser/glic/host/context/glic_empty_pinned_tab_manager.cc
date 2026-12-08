@@ -4,6 +4,8 @@
 
 #include "chrome/browser/glic/host/context/glic_empty_pinned_tab_manager.h"
 
+#include "chrome/browser/glic/host/glic.mojom.h"
+
 namespace glic {
 
 GlicEmptyPinnedTabManager::GlicEmptyPinnedTabManager() = default;
@@ -40,6 +42,9 @@ bool GlicEmptyPinnedTabManager::PinTabs(
   return false;
 }
 
+void GlicEmptyPinnedTabManager::SetPinTrigger(tabs::TabHandle tab_handle,
+                                              GlicPinTrigger trigger) {}
+
 bool GlicEmptyPinnedTabManager::UnpinTabs(
     base::span<const tabs::TabHandle> tab_handles,
     GlicUnpinTrigger trigger) {
@@ -69,8 +74,8 @@ std::optional<GlicPinnedTabUsage> GlicEmptyPinnedTabManager::GetPinnedTabUsage(
   return std::nullopt;
 }
 
-std::vector<content::WebContents*> GlicEmptyPinnedTabManager::GetPinnedTabs()
-    const {
+std::vector<raw_ptr<tabs::TabInterface>>
+GlicEmptyPinnedTabManager::GetPinnedTabs() const {
   return {};
 }
 

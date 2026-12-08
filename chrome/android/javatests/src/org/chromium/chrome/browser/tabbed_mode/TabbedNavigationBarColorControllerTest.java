@@ -9,11 +9,9 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.animation.ValueAnimator;
@@ -29,8 +27,6 @@ import androidx.core.graphics.ColorUtils;
 import androidx.test.filters.MediumTest;
 import androidx.test.filters.SmallTest;
 
-import org.junit.Assume;
-import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -38,21 +34,18 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.MaxAndroidSdkLevel;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.TestAnimations.EnableAnimations;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
 import org.chromium.chrome.browser.layouts.LayoutTestUtils;
@@ -60,7 +53,6 @@ import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
@@ -82,8 +74,11 @@ import java.util.concurrent.TimeoutException;
 
 /** Tests for {@link TabbedNavigationBarColorController}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@Features.DisableFeatures({ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE})
+@Batch(Batch.PER_CLASS)
+@Features.DisableFeatures({
+    ChromeFeatureList.EDGE_TO_EDGE_MONITOR_CONFIGURATIONS,
+    ChromeFeatureList.ANDROID_BOTTOM_BAR
+})
 @SuppressLint("NewApi")
 public class TabbedNavigationBarColorControllerTest {
     @Rule
@@ -101,8 +96,9 @@ public class TabbedNavigationBarColorControllerTest {
     private EdgeToEdgeSystemBarColorHelper mEdgeToEdgeSystemBarColorHelper;
     private WindowSystemBarColorHelper mWindowSystemBarColorHelper;
 
-    @Before
-    public void setUp() throws InterruptedException {
+    // This should be called directly from tests to allow for settings 3-button mode via
+    // EdgeToEdgeUtils.
+    public void initialize() {
         mPage = mActivityTestRule.startOnBlankPage();
         mWindow = mActivityTestRule.getActivity().getWindow();
         Context context = mActivityTestRule.getActivity();
@@ -123,22 +119,31 @@ public class TabbedNavigationBarColorControllerTest {
         mWindowSystemBarColorHelper = mEdgeToEdgeSystemBarColorHelper.getWindowHelperForTesting();
     }
 
+    private int getNavigationBarColor() {
+        // TODO(crbug.com/571073808): Clean up E2E check
+        return EdgeToEdgeUtils.isEdgeToEdgeEverywhereEnabled()
+                ? mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor()
+                : mWindow.getNavigationBarColor();
+    }
+
     @Test
     @SmallTest
     @DisabledTest(message = "crbug.com/419391905")
     public void testToggleOverview() {
+        initialize();
+
         assertEquals(
                 "Navigation bar should match the tab background before entering overview mode.",
                 mActivityTestRule.getActivityTab().getBackgroundColor(),
-                mWindow.getNavigationBarColor());
+                getNavigationBarColor());
 
         LayoutTestUtils.startShowingAndWaitForLayout(
-                mActivityTestRule.getActivity().getLayoutManager(), LayoutType.TAB_SWITCHER, false);
+                mActivityTestRule.getActivity().getLayoutManager(), LayoutType.HUB, false);
 
         assertEquals(
                 "Navigation bar should be colorSurface in overview mode.",
                 mRegularNavigationColor,
-                mWindow.getNavigationBarColor());
+                getNavigationBarColor());
 
         LayoutTestUtils.startShowingAndWaitForLayout(
                 mActivityTestRule.getActivity().getLayoutManager(), LayoutType.BROWSING, false);
@@ -146,48 +151,58 @@ public class TabbedNavigationBarColorControllerTest {
         assertEquals(
                 "Navigation bar should match the tab background after exiting overview mode.",
                 mActivityTestRule.getActivityTab().getBackgroundColor(),
-                mWindow.getNavigationBarColor());
+                getNavigationBarColor());
     }
 
     @Test
     @SmallTest
-    // TODO(crbug.com/428056054): Do not read color from system window bars on B+.
-    @DisableIf.Build(
-            sdk_is_greater_than = Build.VERSION_CODES.VANILLA_ICE_CREAM,
-            message = "crbug.com/428056054")
-    public void testToggleIncognitoLegacy() {
+    @MaxAndroidSdkLevel(29)
+    public void testToggleIncognitoPreEdgeToEdge() {
+        initialize();
+
         IncognitoNewTabPageStation incognitoNtp = mPage.openNewIncognitoTabOrWindowFast();
 
-        assertWindowNavBarIsTransparentOrMatchesColor(
-                incognitoNtp.getActivity().getWindow(), mDarkNavigationColor);
+        assertEquals(
+                mDarkNavigationColor,
+                incognitoNtp.getActivity().getWindow().getNavigationBarColor());
 
         if (!incognitoNtp.getActivity().isIncognitoWindow()) {
             RegularNewTabPageStation regularNtp = incognitoNtp.openNewTabOrWindowFast();
-            assertWindowNavBarIsTransparentOrMatchesColor(
-                    regularNtp.getActivity().getWindow(),
-                    mActivityTestRule.getActivityTab().getBackgroundColor());
+            assertEquals(
+                    mActivityTestRule.getActivityTab().getBackgroundColor(),
+                    regularNtp.getActivity().getWindow().getNavigationBarColor());
         }
     }
 
-    // By default, the window navbar will match the tab's background color. However, when drawing
-    // edge-to-edge, the window navbar will be transparent, and allow tab contents to display
-    // directly. Either is acceptable, and depends on device navbar settings (3-button vs gesture)
-    // that are not explicitly exposed by Android.
-    private static void assertWindowNavBarIsTransparentOrMatchesColor(
-            Window window, @ColorInt int color) {
-        boolean hasTransparentNavBar = window.getNavigationBarColor() == Color.TRANSPARENT;
-        boolean navBarColorMatchesColor = window.getNavigationBarColor() == color;
-        assertTrue(hasTransparentNavBar || navBarColorMatchesColor);
+    @Test
+    @SmallTest
+    @MinAndroidSdkLevel(Build.VERSION_CODES.R)
+    @Restriction(DeviceFormFactor.PHONE)
+    public void testToggleIncognitoEdgeToEdge() {
+        initialize();
+
+        IncognitoNewTabPageStation incognitoNtp = mPage.openNewIncognitoTabOrWindowFast();
+        assertEquals(mDarkNavigationColor, mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor());
+
+        if (!incognitoNtp.getActivity().isIncognitoWindow()) {
+            RegularNewTabPageStation regularNtp = incognitoNtp.openNewTabOrWindowFast();
+            CriteriaHelper.pollUiThread(
+                    () ->
+                            mActivityTestRule.getActivityTab().getBackgroundColor()
+                                    == mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor());
+        }
     }
 
     @Test
     @MediumTest
-    @DisabledTest(message = "crbug.com/1381509")
+    @DisabledTest(message = "crbug.com/40876827")
     public void testToggleFullscreen() throws TimeoutException {
+        initialize();
+
         assertEquals(
                 "Navigation bar should be colorSurface before entering fullscreen mode.",
                 mRegularNavigationColor,
-                mWindow.getNavigationBarColor());
+                getNavigationBarColor());
 
         String url =
                 mActivityTestRule
@@ -204,20 +219,22 @@ public class TabbedNavigationBarColorControllerTest {
         assertEquals(
                 "Navigation bar should be dark in fullscreen mode.",
                 mDarkNavigationColor,
-                mWindow.getNavigationBarColor());
+                getNavigationBarColor());
 
         exitFullscreen(observer, activity.getCurrentWebContents());
 
         assertEquals(
                 "Navigation bar should be colorSurface after exiting fullscreen mode.",
                 mRegularNavigationColor,
-                mWindow.getNavigationBarColor());
+                getNavigationBarColor());
     }
 
     @Test
     @MediumTest
     @MaxAndroidSdkLevel(29)
     public void testSetNavigationBarScrimFractionPreEdgeToEdge() {
+        initialize();
+
         assertEquals(
                 "Navigation bar should match the tab background on normal tabs.",
                 mActivityTestRule.getActivityTab().getBackgroundColor(),
@@ -257,53 +274,109 @@ public class TabbedNavigationBarColorControllerTest {
 
     @Test
     @MediumTest
-    @EnableFeatures({
-        ChromeFeatureList.NAV_BAR_COLOR_ANIMATION,
-    })
-    @DisableFeatures(ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE)
-    @EnableAnimations
-    @Restriction({DeviceFormFactor.PHONE, DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
     @MinAndroidSdkLevel(Build.VERSION_CODES.R)
-    public void testNavBarColorAnimationsEdgeToEdgeBottomChin() throws InterruptedException {
-        Assume.assumeTrue(
-                "E2E not applicable.",
-                EdgeToEdgeUtils.isEdgeToEdgeBottomChinEnabled(mActivityTestRule.getActivity()));
-        testNavBarColorAnimations();
+    @Restriction(DeviceFormFactor.PHONE)
+    public void testSetNavigationBarScrimFractionNotEdgeToEdge() {
+        EdgeToEdgeUtils.setHas3ButtonNavBarForTesting(true);
+        initialize();
+
+        assertEquals(
+                "Navigation bar should match the tab background on normal tabs.",
+                mActivityTestRule.getActivityTab().getBackgroundColor(),
+                mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor());
+
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        View rootView = activity.findViewById(R.id.tab_switcher_view_holder_stub);
+        ScrimManager scrimManager = activity.getRootUiCoordinatorForTesting().getScrimManager();
+
+        PropertyModel outerPropertyModel =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            PropertyModel propertyModel =
+                                    new PropertyModel.Builder(ScrimProperties.ALL_KEYS)
+                                            .with(ScrimProperties.ANCHOR_VIEW, rootView)
+                                            .with(ScrimProperties.AFFECTS_NAVIGATION_BAR, true)
+                                            .build();
+                            scrimManager.showScrim(propertyModel);
+                            scrimManager.forceAnimationToFinish(propertyModel);
+                            return propertyModel;
+                        });
+
+        double regularBrightness = ColorUtils.calculateLuminance(mRegularNavigationColor);
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mActivityTestRule.getActivityTab().getBackgroundColor()
+                            != mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor();
+                },
+                "Navigation bar color should change due to the scrim.");
+        @ColorInt int withScrim = mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor();
+        assertTrue(regularBrightness > ColorUtils.calculateLuminance(withScrim));
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        scrimManager.hideScrim(
+                                outerPropertyModel, /* animate= */ false, /* duration= */ 0));
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mActivityTestRule.getActivityTab().getBackgroundColor()
+                            == mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor();
+                },
+                "Navigation bar color should reset after hiding the scrim.");
     }
 
     @Test
     @MediumTest
-    @EnableFeatures({
-        ChromeFeatureList.NAV_BAR_COLOR_ANIMATION,
-        ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE
-    })
+    @MinAndroidSdkLevel(Build.VERSION_CODES.R)
+    @Restriction(DeviceFormFactor.PHONE)
+    public void testSetNavigationBarScrimFractionEdgeToEdge() {
+        EdgeToEdgeUtils.setHas3ButtonNavBarForTesting(false);
+        initialize();
+
+        assertEquals(
+                "Navigation bar should match the tab background on normal tabs.",
+                mActivityTestRule.getActivityTab().getBackgroundColor(),
+                mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor());
+
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        View rootView = activity.findViewById(R.id.tab_switcher_view_holder_stub);
+        ScrimManager scrimManager = activity.getRootUiCoordinatorForTesting().getScrimManager();
+
+        PropertyModel outerPropertyModel =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            PropertyModel propertyModel =
+                                    new PropertyModel.Builder(ScrimProperties.ALL_KEYS)
+                                            .with(ScrimProperties.ANCHOR_VIEW, rootView)
+                                            .with(ScrimProperties.AFFECTS_NAVIGATION_BAR, true)
+                                            .build();
+                            scrimManager.showScrim(propertyModel);
+                            scrimManager.forceAnimationToFinish(propertyModel);
+                            return propertyModel;
+                        });
+
+        assertEquals(
+                "The scrim will show over the edge-to-edge bottom chin, so no color change is"
+                        + " expected.",
+                mActivityTestRule.getActivityTab().getBackgroundColor(),
+                mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor());
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        scrimManager.hideScrim(
+                                outerPropertyModel, /* animate= */ false, /* duration= */ 0));
+        assertEquals(
+                mActivityTestRule.getActivityTab().getBackgroundColor(),
+                mEdgeToEdgeSystemBarColorHelper.getNavigationBarColor());
+    }
+
+    @Test
+    @MediumTest
     @EnableAnimations
     @Restriction({DeviceFormFactor.PHONE, DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
     @MinAndroidSdkLevel(Build.VERSION_CODES.R)
     public void testNavBarColorAnimationsEdgeToEdgeEverywhere() throws InterruptedException {
+        initialize();
         testNavBarColorAnimations();
-    }
-
-    // Disable the dedicated feature flag.
-    @Test
-    @SmallTest
-    @DisableFeatures(ChromeFeatureList.NAV_BAR_COLOR_ANIMATION)
-    public void testNavBarColorAnimationsFeatureFlagDisabled() {
-        Assume.assumeTrue(
-                "E2E not applicable.",
-                EdgeToEdgeUtils.isEdgeToEdgeBottomChinEnabled(mActivityTestRule.getActivity()));
-        testNavBarColorAnimationsDisabled();
-    }
-
-    // Disable the two cached params.
-    @Test
-    @SmallTest
-    @EnableFeatures({
-        ChromeFeatureList.NAV_BAR_COLOR_ANIMATION
-                + ":disable_bottom_chin_color_animation/true/disable_edge_to_edge_layout_color_animation/true"
-    })
-    public void testNavBarColorAnimationsCachedParamsDisabled() {
-        testNavBarColorAnimationsDisabled();
     }
 
     private void enterFullscreen(FullscreenToggleObserver observer, WebContents webContents)
@@ -357,50 +430,28 @@ public class TabbedNavigationBarColorControllerTest {
         }
     }
 
-    private void testNavBarColorAnimationsDisabled() {
-        assertThat(mTabbedNavigationBarColorController).isNotNull();
-
-        // Create spies from real instances and inject the spies back.
-        EdgeToEdgeSystemBarColorHelper spyEdgeToEdgeSystemBarColorHelper =
-                Mockito.spy(mEdgeToEdgeSystemBarColorHelper);
-
-        mTabbedNavigationBarColorController.setEdgeToEdgeSystemBarColorHelperForTesting(
-                spyEdgeToEdgeSystemBarColorHelper);
-
-        Mockito.clearInvocations(spyEdgeToEdgeSystemBarColorHelper);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mTabbedNavigationBarColorController.onBottomAttachedColorChanged(
-                            Color.RED, false, false);
-                });
-
-        // Verify that setNavigationBarColor is called exactly once with Color.RED since animations
-        // are disabled.
-        verify(spyEdgeToEdgeSystemBarColorHelper, times(1)).setNavigationBarColor(eq(Color.RED));
-
-        // Since animations are disabled, setNavigationBarColor should not be called with any other
-        // colors other than Color.RED.
-        verify(spyEdgeToEdgeSystemBarColorHelper, times(1)).setNavigationBarColor(anyInt());
-    }
-
     private void testNavBarColorAnimations() {
         assertThat(mTabbedNavigationBarColorController).isNotNull();
 
-        // Create spies from real instances and inject the spies back.
+        // Wait for any initial nav bar color transition animation from activity startup to finish
+        // before attaching spies.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ValueAnimator valueAnimator =
+                            mTabbedNavigationBarColorController
+                                    .getNavbarColorTransitionAnimationForTesting();
+
+                    return valueAnimator == null || !valueAnimator.isRunning();
+                },
+                "Initial nav bar color animations did not finish.",
+                ANIMATION_MAX_TIMEOUT_MS,
+                ANIMATION_CHECK_INTERVAL_MS);
+
+        // Create spies from real instances and inject the spies back on the UI thread.
         EdgeToEdgeSystemBarColorHelper spyEdgeToEdgeSystemBarColorHelper =
                 Mockito.spy(mEdgeToEdgeSystemBarColorHelper);
-
-        mTabbedNavigationBarColorController.setEdgeToEdgeSystemBarColorHelperForTesting(
-                spyEdgeToEdgeSystemBarColorHelper);
-
         WindowSystemBarColorHelper spyWindowSystemBarColorHelper =
                 Mockito.spy(mWindowSystemBarColorHelper);
-
-        // Inject the spy back into spyEdgeToEdgeSystemBarColorHelper.
-        spyEdgeToEdgeSystemBarColorHelper.setWindowHelperForTesting(spyWindowSystemBarColorHelper);
-
-        Mockito.clearInvocations(spyEdgeToEdgeSystemBarColorHelper);
 
         // The initial nav bar color.
         int startColor = Color.BLUE;
@@ -408,9 +459,15 @@ public class TabbedNavigationBarColorControllerTest {
         // The target nav bar color after animations.
         int endColor = Color.RED;
 
-        // Trigger the color change on the UI thread.
+        // Trigger the spy injection and initial color change on the UI thread.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
+                    mTabbedNavigationBarColorController.setEdgeToEdgeSystemBarColorHelperForTesting(
+                            spyEdgeToEdgeSystemBarColorHelper);
+                    spyEdgeToEdgeSystemBarColorHelper.setWindowHelperForTesting(
+                            spyWindowSystemBarColorHelper);
+                    Mockito.clearInvocations(spyEdgeToEdgeSystemBarColorHelper);
+
                     // Set the initial navigation bar color to blue.
                     mTabbedNavigationBarColorController.onBottomAttachedColorChanged(
                             startColor, false, /* disableAnimation= */ true);

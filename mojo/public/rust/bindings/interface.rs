@@ -7,18 +7,6 @@
 //! useful parts are the `Remote` and `Receiver` types in the corresponding
 //! modules.
 //!
-//! FOR_RELEASE: Split this into multiple files, but for now it's convenient
-//! to have it all together.
-//! FOR_RELEASE: Make sure all the stuff here matches the final versions
-//!
-//! FOR_RELEASE: Per several discussions in the rustmojo chat, we may want to
-//! think more about the designs for remotes, receivers, ownership and the way
-//! they relate to each other. Commonly objects want to open a receiver that
-//! lasts as long as it does, but also allow the object to operate on itself.
-//! This is naturally expressed using circular or self-referential structures,
-//! which are difficult to do in rust, so we need to consider use-cases
-//! carefully.
-//!
 //! # High-level design
 //! This module is designed to work in tandem with the Rust Mojom bindings
 //! generator. Imagine we have a Mojom file with the following interface:
@@ -39,10 +27,10 @@
 //! ```
 //!
 //! This trait is then used to instantiate a `Remote` and `Receiver` pair,
-//! which send messages of the typesd defined in the `MathService` interface:
+//! which send messages of the types defined in the `MathService` interface:
 //!
 //! ```
-//! let (p_rem: PendingRemote<dyn MathService>, p_rec: PendingReceiver<dyn MathService>) = ...;
+//! let (p_rem: PendingRemote<dyn MathService>, p_rec: PendingReceiver<dyn MathService>) = PendingRemote::new_pipe();
 //! ```
 //!
 //! Side note: the type parameters here are used to ensure you only send
@@ -88,7 +76,7 @@
 //! After implementing the trait for a state object, you must also call the
 //! `register_mojom_state_object_impls` macro, which sets up some
 //! behind-the-scenes information needed by the compiler. Invoke the macro with
-//! the declaration of the `impl` you just wrote
+//! the declaration of the `impl` you just wrote:
 //!
 //! ```
 //! // A MathService which counts the number of times you've called `Add`.
@@ -141,12 +129,14 @@
 //! // Bind a receiver to the current sequence which counts the number of times
 //! // `Add` is called.
 //! let counting_receiver: Receiver<CountingMathService> =
-//! p_rec.bind(count_state); ... // Process some messages
-//! // Undbind the receiver, getting the state object out
+//! p_rec.bind(count_state);
+//! ... // Process some messages
+//! // Unbind the receiver, getting the state object out
 //! let (p_rec, count_state) = counting_receiver.unbind();
 //! // Rebind the receiver to a different state object: now it has different behavior!
 //! let saturating_receiver: Receiver<SaturatingMathService> =
 //! p_rec.bind(SaturatingMathService {});
+//! ```
 //!
 //! Note that receivers can receive messages while they are pending, but those
 //! messages simply sit in the pipe until the receiver is bound and begins
@@ -184,6 +174,10 @@
 
 use crate::message::MojomMessage;
 
+pub use crate::multiplex_router::ResponseSender;
+#[doc(hidden)] // Referenced by generated bindings code
+pub use crate::pending_associated_endpoint_parsing::Registrar;
+
 /// This trait abstracts over the parts of individual Mojom `interface`s, such
 /// as `MathService`. This trait is what's used by generic `Remote`s and
 /// `Receiver`s to handle incoming and outgoing messages.
@@ -205,25 +199,25 @@ pub trait MojomInterface {
     /// For use in `Remote`s. Takes a message with a parsed header, examines
     /// it to determine which message type it contains, ensures the callback
     /// has the right type, then invokes it on the parsed message body.
-    fn handle_incoming_response(message: MojomMessage, response_callback: Self::ResponseCallbackTy);
+    fn handle_incoming_response(
+        message: MojomMessage,
+        response_sender: ResponseSender,
+        response_callback: Self::ResponseCallbackTy,
+    );
 
     /// For use in `Receiver`s. Takes a message with a parsed header, examines
     /// it to determine which message type it contains, then invokes the
     /// corresponding user-defined handler on the parsed message body
-    fn handle_incoming_message(
-        &mut self,
-        message: MojomMessage,
-        send_response: impl FnOnce(MojomMessage) + Send + 'static,
-    );
+    fn handle_incoming_message(&mut self, message: MojomMessage, response_sender: ResponseSender);
 }
 
 #[doc(hidden)]
 pub mod internal {
     use super::*;
 
-    // This trait ensures users have called the `register_mojom_state_object_impls`
-    // macro, by being a supertrait of all the bindings-generated interface
-    // traits.
+    // This trait ensures users have called the
+    // `register_mojom_state_object_impls` macro, by being a supertrait of
+    // all the bindings-generated interface traits.
     #[diagnostic::on_unimplemented(
         message = "You must invoke the register_mojom_state_object_impls! macro after implementing an interface",
         label = "this type needs to be declared as a state object",
@@ -237,7 +231,10 @@ pub mod internal {
     // interface traits. A blanket implementation is fine because all the
     // `Remote` code is auto-generated, so there's nothing for a user to get
     // wrong.
-    impl<T> ImplementThisViaMacro for crate::remote::Remote<T> where T: DynMojomInterface + ?Sized {}
+    impl<T, Marker> ImplementThisViaMacro for crate::remote::GenericRemote<T, Marker> where
+        T: DynMojomInterface + ?Sized
+    {
+    }
 }
 
 /// This macro sets up some behind-the-scenes implementations that mojom state
@@ -269,6 +266,7 @@ macro_rules! register_mojom_state_object_impls {
             type ResponseCallbackTy = ();
             fn handle_incoming_response(
                 _message: $crate::message::MojomMessage,
+                _response_sender: $crate::interface::ResponseSender,
                 _response_callback: Self::ResponseCallbackTy,
             ) {
                 panic!("Receivers never get responses")
@@ -277,11 +275,11 @@ macro_rules! register_mojom_state_object_impls {
             fn handle_incoming_message(
                 &mut self,
                 message: $crate::message::MojomMessage,
-                send_response: impl FnOnce($crate::message::MojomMessage) + Send + 'static,
+                response_sender: $crate::interface::ResponseSender,
             ) {
                 // This method is present, with a default implementation, on all the
                 // traits generated by our bindings code.
-                <Self as $trait>::handle_incoming_message(self, message, send_response)
+                <Self as $trait>::handle_incoming_message(self, message, response_sender)
             }
         }
 

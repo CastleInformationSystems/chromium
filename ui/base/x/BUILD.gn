@@ -14,8 +14,8 @@ component("x") {
   output_name = "ui_base_x"
 
   sources = [
-    "selection_requestor.cc",
-    "selection_requestor.h",
+    "selection_requester.cc",
+    "selection_requester.h",
     "selection_utils.cc",
     "selection_utils.h",
     "x11_clipboard_helper.cc",
@@ -57,8 +57,6 @@ component("x") {
     "x11_xrandr_interval_only_vsync_provider.cc",
     "x11_xrandr_interval_only_vsync_provider.h",
   ]
-
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 
   defines = [ "IS_UI_BASE_X_IMPL" ]
 
@@ -128,7 +126,6 @@ source_set("gl") {
     "x11_gl_egl_utility.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
   deps = [
     ":x",
     "//base",
@@ -161,11 +158,13 @@ source_set("test_support") {
 source_set("unittests") {
   testonly = true
   sources = [
-    "selection_requestor_unittest.cc",
+    "selection_requester_unittest.cc",
     "selection_utils_unittest.cc",
     "x11_cursor_factory_unittest.cc",
     "x11_cursor_loader_unittest.cc",
     "x11_display_util_unittest.cc",
+    "x11_util_unittest.cc",
+    "x11_whole_screen_move_loop_unittest.cc",
   ]
   deps = [
     ":x",
@@ -175,6 +174,9 @@ source_set("unittests") {
     "//testing/gtest",
     "//ui/base/cursor",
     "//ui/base/cursor/mojom:cursor_type_shared",
+    "//ui/events",
+    "//ui/events/platform",
+    "//ui/gfx",
     "//ui/gfx/geometry",
     "//ui/gfx/x",
   ]

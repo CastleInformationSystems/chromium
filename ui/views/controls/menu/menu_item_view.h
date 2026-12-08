@@ -5,6 +5,7 @@
 #ifndef UI_VIEWS_CONTROLS_MENU_MENU_ITEM_VIEW_H_
 #define UI_VIEWS_CONTROLS_MENU_MENU_ITEM_VIEW_H_
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
@@ -51,6 +52,7 @@ class ImageView;
 class MenuController;
 class MenuControllerTest;
 class MenuDelegate;
+class MenuSeparator;
 class Separator;
 class SubmenuView;
 class TestMenuItemView;
@@ -122,11 +124,28 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
 
   // The data structure which is used to paint a background on the menu item.
   struct MenuItemBackground {
-    MenuItemBackground(ui::ColorId background_color_id, int corner_radius)
+    MenuItemBackground(ui::ColorId background_color_id,
+                       int top_radius,
+                       int bottom_radius,
+                       std::optional<int> horizontal_margin = std::nullopt)
         : background_color_id(background_color_id),
-          corner_radius(corner_radius) {}
+          top_radius(top_radius),
+          bottom_radius(bottom_radius),
+          horizontal_margin(horizontal_margin) {}
+    MenuItemBackground(ui::ColorId background_color_id, int corner_radius)
+        : MenuItemBackground(background_color_id,
+                             corner_radius,
+                             corner_radius) {}
+
     ui::ColorId background_color_id;
-    int corner_radius = 0;
+    int top_radius = 0;
+    int bottom_radius = 0;
+    std::optional<int> horizontal_margin = std::nullopt;
+    // Extra padding above and below the item's row, filled with the background
+    // color. The row keeps its height, and the selection highlight covers
+    // only the row.
+    int top_padding = 0;
+    int bottom_padding = 0;
   };
 
   // Constructor for use with the top level menu item. This menu is never
@@ -142,6 +161,7 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   std::u16string GetRenderedTooltipText(const gfx::Point& p) const override;
   bool HandleAccessibleAction(const ui::AXActionData& action_data) override;
   FocusBehavior GetFocusBehavior() const override;
+  std::unique_ptr<ActionViewInterface> GetActionViewInterface() override;
 
   // To update the custom tooltip, call this method with the new text.
   void UpdateTooltipText(std::optional<std::u16string> new_text = std::nullopt);
@@ -157,6 +177,7 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
       std::optional<ui::NewBadgeType> badge_type);
 
   // Hides and cancels the menu. This does nothing if the menu is not open.
+  // Must only be called on the root item.
   void Cancel();
 
   // Add an item to the menu at a specified index.  ChildrenChanged() should
@@ -173,16 +194,55 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
       ui::MenuSeparatorType separator_style,
       std::optional<ui::ColorId> submenu_background_color = std::nullopt,
       std::optional<ui::ColorId> foreground_color = std::nullopt,
-      std::optional<ui::ColorId> selected_color_id = std::nullopt);
+      std::optional<ui::ColorId> selected_color_id = std::nullopt,
+      std::optional<ui::ColorId> submenu_arrow_color_id = std::nullopt);
+
+  // Appends `item` to the menu, or inserts it at `index` if specified.
+  template <typename T>
+    requires(std::derived_from<T, MenuItemView>)
+  T* AddMenuItemView(
+      std::unique_ptr<T> item,
+      std::optional<size_t> index = std::nullopt,
+      std::optional<ui::ColorId> submenu_background_color = std::nullopt,
+      std::optional<ui::ColorId> foreground_color = std::nullopt,
+      std::optional<ui::ColorId> selected_color_id = std::nullopt,
+      std::optional<ui::ColorId> submenu_arrow_color_id = std::nullopt) {
+    return static_cast<T*>(AddMenuItemViewImpl(
+        std::move(item), index, submenu_background_color, foreground_color,
+        selected_color_id, submenu_arrow_color_id));
+  }
 
   void SetMenuItemBackground(
       std::optional<MenuItemBackground> menu_item_background) {
     menu_item_background_ = menu_item_background;
+    invalidate_dimensions();
+  }
+
+  void SetContainerStyle(ui::ColorId background_color_id,
+                         int top_radius = 0,
+                         int bottom_radius = 0,
+                         int top_margin = 8,
+                         int bottom_margin = 8) {
+    SetMenuItemBackground(
+        MenuItemBackground(background_color_id, top_radius, bottom_radius));
+    set_top_margin(top_margin);
+    set_bottom_margin(bottom_margin);
+  }
+
+  void set_top_margin(int top_margin) { top_margin_ = top_margin; }
+  int GetTopMargin() const { return top_margin_.value_or(GetVerticalMargin()); }
+
+  void set_bottom_margin(int bottom_margin) { bottom_margin_ = bottom_margin; }
+  int GetBottomMargin() const {
+    return bottom_margin_.value_or(GetVerticalMargin());
   }
 
   std::optional<MenuItemBackground> GetMenuItemBackground() {
     return menu_item_background_;
   }
+
+  // Returns how far the hover highlight is inset from this item's bounds.
+  gfx::Insets GetHighlightInsets() const;
 
   void SetSelectedColorId(std::optional<ui::ColorId> selected_color_id) {
     selected_color_id_ = selected_color_id;
@@ -225,11 +285,16 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
                               const std::u16string& label,
                               const ui::ImageModel& icon = ui::ImageModel());
 
-  // Adds a separator to this menu
-  void AppendSeparator();
+  // Adds a separator to this menu.
+  // The returned pointer is owned by this menu.
+  MenuSeparator* AppendSeparator(
+      ui::MenuSeparatorType type = ui::MenuSeparatorType::NORMAL_SEPARATOR);
 
   // Adds a separator to this menu at the specified position.
-  void AddSeparatorAt(size_t index);
+  // The returned pointer is owned by this menu.
+  MenuSeparator* AddSeparatorAt(
+      size_t index,
+      ui::MenuSeparatorType type = ui::MenuSeparatorType::NORMAL_SEPARATOR);
 
   // All the AppendXXX methods funnel into this.
   MenuItemView* AppendMenuItemImpl(int item_id,
@@ -259,6 +324,14 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   MenuItemView* GetParentMenuItem() { return parent_menu_item_; }
   const MenuItemView* GetParentMenuItem() const { return parent_menu_item_; }
 
+  // Associates this MenuItemView with a child View inside a container
+  // MenuItemView (e.g., a footer button) so MenuController can anchor this
+  // item's submenu to `anchor_view` and route keyboard/mouse submenu
+  // interactions through it.
+  void SetAnchorView(View* anchor_view);
+  View* GetAnchorView() { return anchor_view_; }
+  const View* GetAnchorView() const { return anchor_view_; }
+
   // Sets/Gets the title.
   void SetTitle(const std::u16string& title);
   const std::u16string& title() const { return title_; }
@@ -277,6 +350,9 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // Sets the minor icon.
   void SetMinorIcon(const ui::ImageModel& minor_icon);
 
+  // Returns the icon that should be displayed to the left of the minor text.
+  ui::ImageModel GetMinorIcon() const;
+
   // Returns the type of this menu.
   const Type& GetType() const { return type_; }
 
@@ -286,6 +362,8 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
 
   // Returns true if the item is selected.
   bool IsSelected() const { return selected_; }
+  void SetIsPinned(bool is_pinned);
+  bool IsPinned() const { return is_pinned_; }
 
   // Adds a callback subscription associated with the above selected property.
   // The callback will be invoked whenever the selected property changes.
@@ -307,6 +385,9 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // Sets the icon of this menu item.
   void SetIcon(const ui::ImageModel& icon);
   const ui::ImageModel GetIcon() const;
+
+  // Sets the color of the icon.
+  void SetIconColor(std::optional<ui::ColorVariant> icon_color);
 
   // Sets the view used to render the icon. This clobbers any icon set via
   // SetIcon(). MenuItemView takes ownership of |icon_view|.
@@ -356,13 +437,12 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // Returns the earliest horizontal position where content may appear.
   int GetContentStart() const;
 
-  void set_controller(MenuController* controller) {
-    if (controller) {
-      controller_ = controller->AsWeakPtr();
-    } else {
-      controller_.reset();
-    }
-  }
+  // Returns the trailing horizontal padding after content.
+  int GetTrailingPadding() const;
+
+  // Sets the controller running this menu. Only valid on the root item; other
+  // items get the controller from the root via GetMenuController().
+  void SetController(MenuController* controller);
   MenuController* GetMenuController();
   const MenuController* GetMenuController() const;
 
@@ -393,6 +473,12 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // Returns true if the menu has mnemonics. This only useful on the root menu
   // item.
   bool has_mnemonics() const { return has_mnemonics_; }
+
+  // Returns true if this menu's mnemonics should be shown (underlined).
+  // Reads the root menu item's state, so it can be called on any of its
+  // children, submenus, and the root itself. Views hosted inside a menu item
+  // can use this to show their own mnemonics consistently.
+  bool ShouldShowMnemonics() const;
 
   void set_vertical_margin(int vertical_margin) {
     vertical_margin_ = vertical_margin;
@@ -432,6 +518,9 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
 
   virtual void UpdateAccessibleCheckedState();
 
+  // Updates both the visual checkmark icon and accessibility checked state.
+  void RefreshCheckmarkState();
+
   void SetTriggerActionWithNonIconChildViews(
       bool trigger_action_with_non_icon_child_views) {
     trigger_action_with_non_icon_child_views_ =
@@ -459,15 +548,12 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // Returns the preferred size (and padding) of any children.
   virtual gfx::Size GetChildPreferredSize() const;
 
-  // Returns the various margins.
-  int GetTopMargin() const;
-  int GetBottomMargin() const;
-
  private:
   friend class MenuController;
   friend class internal::MenuRunnerImpl;
   friend class MenuControllerTest;
   friend class TestMenuItemView;
+  friend class MenuModelAdapter;
   FRIEND_TEST_ALL_PREFIXES(MenuControllerTest, RepostEventToEmptyMenuItem);
 
   enum class PaintMode { kNormal, kForDrag };
@@ -484,9 +570,22 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
                Type type,
                MenuDelegate* delegate);
 
+  MenuItemView* AddMenuItemViewImpl(
+      std::unique_ptr<MenuItemView> item,
+      std::optional<size_t> index,
+      std::optional<ui::ColorId> submenu_background_color = std::nullopt,
+      std::optional<ui::ColorId> foreground_color = std::nullopt,
+      std::optional<ui::ColorId> selected_color_id = std::nullopt,
+      std::optional<ui::ColorId> submenu_arrow_color_id = std::nullopt);
+
   const SubmenuView* GetContainingSubmenu() const {
     return parent_menu_item_->GetSubmenu();
   }
+
+  // Sets if the minor icon is displayed to the right of the minor text if
+  // present. This is only available via the SimpleMenuModel. This is exclusive
+  // to having a sub-menu.
+  void SetMinorIconOnRight(bool minor_icon_on_right);
 
   // The RunXXX methods call into this to set up the necessary state before
   // running.
@@ -532,9 +631,6 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
 
   // Returns true if the minor text should be rendered as a URL.
   bool GetMinorTextIsUrl() const;
-
-  // Returns the icon that should be displayed to the left of the minor text.
-  ui::ImageModel GetMinorIcon() const;
 
   // Returns the text color for the current state.  |minor| specifies if the
   // minor text or the normal text is desired.
@@ -610,9 +706,19 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
     foreground_color_id_ = foreground_color_id;
   }
 
+  void SetSubmenuArrowColorId(
+      std::optional<ui::ColorId> submenu_arrow_color_id) {
+    submenu_arrow_color_id_ = submenu_arrow_color_id;
+  }
+
   // Returns the corresponding margin from the `MenuConfig` if
   // `vertical_margin_` is not set.
   int GetVerticalMargin() const;
+
+  // Returns the top and bottom padding of `menu_item_background_`, or empty
+  // insets if there is no background. The item's row is its bounds minus
+  // this padding.
+  gfx::Insets GetBackgroundPadding() const;
 
   ViewAccessibility* GetSubmenuViewAccessibility();
   ViewAccessibility* GetScrollViewContainerViewAccessibility();
@@ -621,20 +727,23 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   void UpdateAccessibleName();
   void UpdateAccessibleSelection();
   void UpdateAccessibleKeyShortcuts();
+  void UpdateAccessibleDefaultActionVerb();
 
   // The delegate. This is only valid for the root menu item. You shouldn't
   // use this directly, instead use GetDelegate() which walks the tree as
   // as necessary.
   raw_ptr<MenuDelegate> delegate_ = nullptr;
 
-  // The controller for the run operation, or NULL if the menu isn't showing.
+  // The controller for the run operation, or null if the menu isn't showing.
+  // Only set on the root menu item; use GetMenuController() instead of
+  // accessing this directly.
   base::WeakPtr<MenuController> controller_;
 
   // Used to detect when Cancel was invoked.
   bool canceled_ = false;
 
   // Our parent.
-  const raw_ptr<MenuItemView> parent_menu_item_ = nullptr;
+  raw_ptr<MenuItemView> parent_menu_item_ = nullptr;
 
   // Type of menu. NOTE: MenuItemView doesn't itself represent SEPARATOR,
   // that is handled by an entirely different view class.
@@ -642,6 +751,8 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
 
   // Whether we're selected.
   bool selected_ = false;
+
+  bool is_pinned_ = false;
 
   bool last_paint_as_selected_ = false;
 
@@ -671,6 +782,7 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   std::u16string minor_text_;
   bool minor_text_is_url_ = false;
   ui::ImageModel minor_icon_;
+  bool minor_icon_on_right_ = false;
 
   // Does the title have a mnemonic? Only useful on the root menu item.
   bool has_mnemonics_ = false;
@@ -753,9 +865,35 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   std::optional<ui::ColorId> foreground_color_id_;
   std::optional<MenuItemBackground> menu_item_background_;
   std::optional<ui::ColorId> selected_color_id_;
+  std::optional<ui::ColorId> submenu_arrow_color_id_;
+  std::optional<int> top_margin_;
+  std::optional<int> bottom_margin_;
 
   base::CallbackListSubscription visible_changed_callback_;
   base::CallbackListSubscription enabled_changed_callback_;
+
+  // Optional child view in a container MenuItemView that anchors this item's
+  // submenu.
+  raw_ptr<View> anchor_view_ = nullptr;
+};
+
+// Property set on a child views::Button inside a container MenuItemView to
+// reference the MenuItemView that owns its submenu.
+VIEWS_EXPORT extern const ui::ClassProperty<MenuItemView*>* const
+    kSubmenuItemKey;
+
+// Property set on a child views::Button inside a container MenuItemView to
+// specify its mnemonic character for keyboard selection in MenuController.
+VIEWS_EXPORT extern const ui::ClassProperty<char16_t>* const kMenuMnemonicKey;
+
+class VIEWS_EXPORT MenuItemActionViewInterface
+    : public BaseActionViewInterface {
+ public:
+  explicit MenuItemActionViewInterface(MenuItemView* action_view);
+  ~MenuItemActionViewInterface() override = default;
+
+  // BaseActionViewInterface:
+  void ActionItemChangedImpl(actions::ActionItem* action_item) override;
 };
 
 // EmptyMenuMenuItem ----------------------------------------------------------
@@ -773,5 +911,8 @@ class VIEWS_EXPORT EmptyMenuMenuItem : public MenuItemView {
 };
 
 }  // namespace views
+
+DECLARE_EXPORTED_UI_CLASS_PROPERTY_TYPE(VIEWS_EXPORT, char16_t)
+DECLARE_EXPORTED_UI_CLASS_PROPERTY_TYPE(VIEWS_EXPORT, views::MenuItemView*)
 
 #endif  // UI_VIEWS_CONTROLS_MENU_MENU_ITEM_VIEW_H_

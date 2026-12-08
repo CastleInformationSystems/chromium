@@ -5,7 +5,6 @@
 #include <memory>
 
 #include "base/test/bind.h"
-#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/startup/default_browser_prompt/pin_infobar/pin_infobar_controller.h"
@@ -20,6 +19,7 @@
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/unowned_user_data/unowned_user_data_host.h"
 
 namespace default_browser {
 
@@ -32,7 +32,6 @@ class PinInfoBarControllerCrashTest : public testing::Test {
             std::make_unique<TabStripModel>(delegate_.get(), profile_.get())),
         browser_window_interface_(
             std::make_unique<MockBrowserWindowInterface>()) {
-    feature_list_.InitAndEnableFeature(features::kOfferPinToTaskbarInfoBar);
 
     ON_CALL(*browser_window_interface_, GetTabStripModel())
         .WillByDefault(::testing::Return(tab_strip_model_.get()));
@@ -41,6 +40,8 @@ class PinInfoBarControllerCrashTest : public testing::Test {
     ON_CALL(*browser_window_interface_, GetType())
         .WillByDefault(
             ::testing::Return(BrowserWindowInterface::Type::TYPE_NORMAL));
+    ON_CALL(*browser_window_interface_, GetUnownedUserDataHost())
+        .WillByDefault(::testing::ReturnRef(unowned_user_data_host_));
     delegate_->SetBrowserWindowInterface(browser_window_interface_.get());
   }
 
@@ -57,7 +58,6 @@ class PinInfoBarControllerCrashTest : public testing::Test {
 
  private:
   content::BrowserTaskEnvironment task_environment_;
-  base::test::ScopedFeatureList feature_list_;
   ChromeLayoutProvider layout_provider_;
   content::RenderViewHostTestEnabler rvh_test_enabler_;
   const std::unique_ptr<TestingProfile> profile_;
@@ -65,6 +65,7 @@ class PinInfoBarControllerCrashTest : public testing::Test {
   const std::unique_ptr<TabStripModel> tab_strip_model_;
   const std::unique_ptr<MockBrowserWindowInterface> browser_window_interface_;
   const tabs::TabModel::PreventFeatureInitializationForTesting prevent_;
+  ui::UnownedUserDataHost unowned_user_data_host_;
 };
 
 // Reproduce the crash in b/491643039: OnShouldOfferToPinResult called when

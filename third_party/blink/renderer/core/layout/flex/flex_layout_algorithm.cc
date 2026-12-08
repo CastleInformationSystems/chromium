@@ -6,7 +6,9 @@
 
 #include <memory>
 #include <optional>
+#include <ranges>
 
+#include "base/check_op.h"
 #include "base/types/optional_util.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/layout/baseline_utils.h"
@@ -28,7 +30,6 @@
 #include "third_party/blink/renderer/core/layout/layout_input_node.h"
 #include "third_party/blink/renderer/core/layout/length_utils.h"
 #include "third_party/blink/renderer/core/layout/logical_box_fragment.h"
-#include "third_party/blink/renderer/core/layout/logical_fragment.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/space_utils.h"
 #include "third_party/blink/renderer/core/layout/table/table_node.h"
@@ -37,7 +38,7 @@
 #include "third_party/blink/renderer/core/style/computed_style_base_constants.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/clear_collection_scope.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/text/writing_mode.h"
 #include "third_party/blink/renderer/platform/text/writing_mode_utils.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
@@ -167,9 +168,7 @@ LayoutUnit ColumnGap(const ComputedStyle& style,
 
 }  // anonymous namespace
 
-FlexLayoutAlgorithm::FlexLayoutAlgorithm(
-    const LayoutAlgorithmParams& params,
-    const HashMap<wtf_size_t, LayoutUnit>* cross_size_adjustments)
+FlexLayoutAlgorithm::FlexLayoutAlgorithm(const LayoutAlgorithmParams& params)
     : LayoutAlgorithm(params),
       is_webkit_box_(Style().IsDeprecatedFlexbox()),
       is_column_(Style().ResolvedIsColumnFlexDirection()),
@@ -179,7 +178,7 @@ FlexLayoutAlgorithm::FlexLayoutAlgorithm(
       is_horizontal_flow_(Style().IsHorizontalWritingMode() ? !is_column_
                                                             : is_column_),
       is_cross_size_definite_(IsContainerCrossSizeDefinite()),
-      balance_min_line_count_(Style().ResolvedFlexBalanceMinLineCount()),
+      balance_min_line_count_(Style().ResolvedFlexLineCount()),
       child_percentage_size_(
           CalculateChildPercentageSize(GetConstraintSpace(),
                                        Node(),
@@ -188,22 +187,36 @@ FlexLayoutAlgorithm::FlexLayoutAlgorithm(
                              ? RowGap(Style(), child_percentage_size_)
                              : ColumnGap(Style(), child_percentage_size_)),
       gap_between_lines_(is_column_ ? ColumnGap(Style(), child_percentage_size_)
-                                    : RowGap(Style(), child_percentage_size_)),
-      cross_size_adjustments_(cross_size_adjustments) {
+                                    : RowGap(Style(), child_percentage_size_)) {
   // TODO(layout-dev): Devtools support when there are multiple fragments.
   if (Node().GetLayoutBox()->NeedsDevtoolsInfo() &&
-      !InvolvedInBlockFragmentation(container_builder_))
-    layout_info_for_devtools_ = std::make_unique<DevtoolsFlexInfo>();
+      !InvolvedInBlockFragmentation(container_builder_)) {
+    layout_info_for_devtools_ = MakeGarbageCollected<DevtoolsFlexInfo>();
+  }
+  if (balance_min_line_count_) {
+    Node().GetDocument().CountWebDXFeature(
+        mojom::blink::WebDXFeature::kFlexWrapBalance);
+  }
 }
 
 void FlexLayoutAlgorithm::SetupRelayoutData(const FlexLayoutAlgorithm& previous,
                                             RelayoutType relayout_type) {
   LayoutAlgorithm::SetupRelayoutData(previous, relayout_type);
 
+  ignore_child_scrollbar_changes_ = previous.ignore_child_scrollbar_changes_;
+  cross_size_adjustments_ = previous.cross_size_adjustments_;
+
   if (relayout_type == kRelayoutIgnoringChildScrollbarChanges) {
     ignore_child_scrollbar_changes_ = true;
-  } else {
-    ignore_child_scrollbar_changes_ = previous.ignore_child_scrollbar_changes_;
+  } else if (relayout_type == kRelayoutWithNewRowSizes) {
+    cross_size_adjustments_ = &previous.row_cross_size_updates_;
+  }
+
+  // We may have aborted layout due to an early break previously. Ensure that
+  // the builder detects the correct space shortage, if so.
+  if (previous.early_break_) {
+    container_builder_.PropagateSpaceShortage(
+        previous.container_builder_.MinimalSpaceShortage());
   }
 }
 
@@ -216,9 +229,9 @@ StyleContentAlignmentData FlexLayoutAlgorithm::ResolvedJustifyContent() const {
           return ContentPosition::kCenter;
         case EBoxPack::kJustify:
         case EBoxPack::kStart:
-          return ContentPosition::kFlexStart;
+          return ContentPosition::kFlowStart;
         case EBoxPack::kEnd:
-          return ContentPosition::kFlexEnd;
+          return ContentPosition::kFlowEnd;
       }
     })();
     const ContentDistributionType distribution =
@@ -231,8 +244,8 @@ StyleContentAlignmentData FlexLayoutAlgorithm::ResolvedJustifyContent() const {
   const auto writing_direction = GetConstraintSpace().GetWritingDirection();
   const StyleContentAlignmentData& justify_content = Style().JustifyContent();
 
-  // Coerce "left"/"right" their logical variants.
-  ContentPosition position = justify_content.GetPosition();
+  // Coerce 'left'/'right' to their logical variants.
+  ContentPosition position = justify_content.GetUsedPosition();
   if (position == ContentPosition::kLeft ||
       position == ContentPosition::kRight) {
     if (is_column_) {
@@ -261,23 +274,23 @@ StyleContentAlignmentData FlexLayoutAlgorithm::ResolvedJustifyContent() const {
 ItemPosition FlexLayoutAlgorithm::ResolvedAlignSelf(
     const ComputedStyle& child_style,
     bool is_out_of_flow) const {
-  // Any auto-margins coerce the alignment to flex-start.
+  // Any auto-margins coerce the alignment to 'flex-start'.
   if (!is_out_of_flow) {
     if (is_horizontal_flow_) {
       if (child_style.MarginTop().IsAuto() ||
           child_style.MarginBottom().IsAuto()) {
-        return ItemPosition::kFlexStart;
+        return ItemPosition::kFlowStart;
       }
     } else {
       if (child_style.MarginLeft().IsAuto() ||
           child_style.MarginRight().IsAuto()) {
-        return ItemPosition::kFlexStart;
+        return ItemPosition::kFlowStart;
       }
     }
   }
 
-  // -webkit-box has a relatively simple alignment mapping (no need to coerce
-  // "self-start", etc).
+  // '-webkit-box' has a relatively simple alignment mapping (no need to coerce
+  // 'self-start', etc).
   if (is_webkit_box_) {
     switch (Style().BoxAlign()) {
       case EBoxAlignment::kBaseline:
@@ -287,9 +300,9 @@ ItemPosition FlexLayoutAlgorithm::ResolvedAlignSelf(
       case EBoxAlignment::kStretch:
         return ItemPosition::kStretch;
       case EBoxAlignment::kStart:
-        return ItemPosition::kFlexStart;
+        return ItemPosition::kFlowStart;
       case EBoxAlignment::kEnd:
-        return ItemPosition::kFlexEnd;
+        return ItemPosition::kFlowEnd;
     }
   }
 
@@ -297,23 +310,23 @@ ItemPosition FlexLayoutAlgorithm::ResolvedAlignSelf(
       child_style
           .ResolvedAlignSelf(
               {ItemPosition::kStretch, OverflowAlignment::kDefault}, &Style())
-          .GetPosition();
+          .GetUsedPosition();
   DCHECK_NE(align, ItemPosition::kAuto);
   DCHECK_NE(align, ItemPosition::kNormal);
   DCHECK_NE(align, ItemPosition::kLeft) << "left, right are only for justify";
   DCHECK_NE(align, ItemPosition::kRight) << "left, right are only for justify";
 
   if (align == ItemPosition::kStart) {
-    return ItemPosition::kFlexStart;
+    return ItemPosition::kFlowStart;
   }
   if (align == ItemPosition::kEnd) {
-    return ItemPosition::kFlexEnd;
+    return ItemPosition::kFlowEnd;
   }
 
   LogicalToLogical<ItemPosition> logical(
       child_style.GetWritingDirection(),
-      GetConstraintSpace().GetWritingDirection(), ItemPosition::kFlexStart,
-      ItemPosition::kFlexEnd, ItemPosition::kFlexStart, ItemPosition::kFlexEnd);
+      GetConstraintSpace().GetWritingDirection(), ItemPosition::kFlowStart,
+      ItemPosition::kFlowEnd, ItemPosition::kFlowStart, ItemPosition::kFlowEnd);
   if (align == ItemPosition::kSelfStart) {
     return is_column_ ? logical.InlineStart() : logical.BlockStart();
   }
@@ -322,10 +335,10 @@ ItemPosition FlexLayoutAlgorithm::ResolvedAlignSelf(
   }
 
   if (is_wrap_reverse_) {
-    if (align == ItemPosition::kFlexStart) {
-      align = ItemPosition::kFlexEnd;
-    } else if (align == ItemPosition::kFlexEnd) {
-      align = ItemPosition::kFlexStart;
+    if (align == ItemPosition::kFlowStart) {
+      align = ItemPosition::kFlowEnd;
+    } else if (align == ItemPosition::kFlowEnd) {
+      align = ItemPosition::kFlowStart;
     }
   }
 
@@ -427,12 +440,23 @@ bool FlexLayoutAlgorithm::ShouldApplyAutoMinSize(const BlockNode& child) const {
   // at the computed value of overflow not being scrollable, see:
   // https://github.com/w3c/csswg-drafts/issues/7714#issuecomment-1879319762
   const auto& child_style = child.Style();
-  if (child_style.IsScrollContainer()) {
+  if (is_horizontal_flow_ ? child_style.IsOverflowValueScrollableX()
+                          : child_style.IsOverflowValueScrollableY()) {
     return false;
   }
   const Length& min =
       is_horizontal_flow_ ? child_style.MinWidth() : child_style.MinHeight();
-  return min.HasAuto();
+  if (!min.HasAuto()) {
+    return false;
+  }
+  // Count if the child element on the flex main axis would have been allowed
+  // to collapse to zero (auto) if single-axis scroll containers were disabled.
+  if (is_horizontal_flow_ ? child_style.IsOverflowValueScrollableY()
+                          : child_style.IsOverflowValueScrollableX()) {
+    UseCounter::Count(child.GetDocument(),
+                      WebFeature::kSingleAxisScrollerAutoMinSize);
+  }
+  return true;
 }
 
 namespace {
@@ -443,11 +467,15 @@ enum AxisEdge { kStart, kCenter, kEnd };
 AxisEdge MainAxisStaticPositionEdge(
     const StyleContentAlignmentData& justify_content,
     bool is_reverse_direction) {
-  const ContentPosition content_position = justify_content.GetPosition();
+  const ContentPosition content_position =
+      justify_content.GetComputedPosition();
   DCHECK_NE(content_position, ContentPosition::kLeft);
   DCHECK_NE(content_position, ContentPosition::kRight);
-  if (content_position == ContentPosition::kFlexEnd)
+  DCHECK_NE(content_position, ContentPosition::kFlexStart);
+  DCHECK_NE(content_position, ContentPosition::kFlexEnd);
+  if (content_position == ContentPosition::kFlowEnd) {
     return is_reverse_direction ? AxisEdge::kStart : AxisEdge::kEnd;
+  }
 
   if (content_position == ContentPosition::kCenter ||
       justify_content.Distribution() == ContentDistributionType::kSpaceAround ||
@@ -466,15 +494,17 @@ AxisEdge MainAxisStaticPositionEdge(
 // Maps the resolved alignment value to a static-position edge.
 AxisEdge CrossAxisStaticPositionEdge(const ItemPosition alignment,
                                      bool is_wrap_reverse) {
-  // AlignmentForChild already accounted for wrap-reverse for kFlexStart and
-  // kFlexEnd, but not kStretch. kStretch is supposed to act like kFlexStart.
+  // `ResolvedAlignSelf` accounts for 'wrap-reverse' for 'flow-start' and
+  // 'flow-end', but not 'stretch'. For static positioning, 'stretch' should
+  // behave like 'flow-start'.
   if (is_wrap_reverse && alignment == ItemPosition::kStretch) {
     return AxisEdge::kEnd;
   }
 
-  if (alignment == ItemPosition::kFlexEnd ||
-      alignment == ItemPosition::kLastBaseline)
+  if (alignment == ItemPosition::kFlowEnd ||
+      alignment == ItemPosition::kLastBaseline) {
     return AxisEdge::kEnd;
+  }
 
   if (alignment == ItemPosition::kCenter)
     return AxisEdge::kCenter;
@@ -503,8 +533,7 @@ void FlexLayoutAlgorithm::HandleOutOfFlowPositionedItems(
   // size information (e.g. any expanded rows, etc), so for center aligned
   // items, we could end up with an incorrect static position.
   if (InvolvedInBlockFragmentation(container_builder_)) [[unlikely]] {
-    should_process_block_end = !container_builder_.DidBreakSelf() &&
-                               !container_builder_.ShouldBreakInside();
+    should_process_block_end = !container_builder_.ShouldBreak();
     if (should_process_block_end) {
       // Recompute the total block size in case |total_intrinsic_block_size|
       // changed as a result of fragmentation.
@@ -599,29 +628,26 @@ void FlexLayoutAlgorithm::SetReadingFlowNodes(
       reading_flow != EReadingFlow::kFlexFlow) {
     return;
   }
-  HeapVector<Member<blink::Node>> reading_flow_nodes;
-  reading_flow_nodes.ReserveInitialCapacity(flex_items_.size());
+  auto* reading_flow_nodes =
+      MakeGarbageCollected<GCedHeapVector<Member<blink::Node>>>();
+  reading_flow_nodes->ReserveInitialCapacity(flex_items_.size());
   // Add flex item if it is a DOM node
   auto add_item_if_needed = [&](const wtf_size_t item_index) {
     if (blink::Node* node = flex_items_[item_index].block_node.GetDOMNode()) {
-      reading_flow_nodes.push_back(node);
+      reading_flow_nodes->push_back(node);
     }
   };
   // Given CSS reading-flow, flex-flow, flex-direction; read values
   // in correct order.
   auto add_flex_items = [&](const FlexLine& line) {
-    if (reading_flow == EReadingFlow::kFlexFlow && is_reverse_direction_) {
-      for (const wtf_size_t item_index : base::Reversed(line.item_indices)) {
-        add_item_if_needed(item_index);
-      }
-    } else {
-      for (const wtf_size_t item_index : line.item_indices) {
-        add_item_if_needed(item_index);
-      }
+    const bool reverse =
+        reading_flow == EReadingFlow::kFlexVisual && is_reverse_direction_;
+    for (wtf_size_t i = 0; i < line.item_count; ++i) {
+      add_item_if_needed(line.ItemIndexAt(i, reverse));
     }
   };
   if (reading_flow == EReadingFlow::kFlexFlow && is_wrap_reverse_) {
-    for (const auto& line : base::Reversed(flex_lines)) {
+    for (const auto& line : std::views::reverse(flex_lines)) {
       add_flex_items(line);
     }
   } else {
@@ -629,7 +655,7 @@ void FlexLayoutAlgorithm::SetReadingFlowNodes(
       add_flex_items(line);
     }
   }
-  container_builder_.SetReadingFlowNodes(std::move(reading_flow_nodes));
+  container_builder_.SetReadingFlowNodes(reading_flow_nodes);
 }
 
 bool FlexLayoutAlgorithm::IsContainerCrossSizeDefinite() const {
@@ -825,7 +851,9 @@ void FlexLayoutAlgorithm::ConstructAndAppendFlexItems(
     if (phase == Phase::kColumnWrapIntrinsicSize) {
       auto space = BuildSpaceForIntrinsicInlineSize(child, alignment);
       MinMaxSizesResult child_contributions =
-          ComputeMinAndMaxContentContribution(Style(), child, space);
+          ComputeMinAndMaxContentContribution(
+              Style(), child, space,
+              MinMaxSizesInput::UnconstrainedUntriaged());
       max_content_contribution = child_contributions.sizes.max_size;
       BoxStrut child_margins =
           ComputeMarginsFor(space, child.Style(), GetConstraintSpace());
@@ -873,7 +901,9 @@ void FlexLayoutAlgorithm::ConstructAndAppendFlexItems(
       // We want the child's intrinsic inline sizes in its writing mode, so
       // pass child's writing mode as the first parameter, which is nominally
       // |container_writing_mode|.
-      return child.ComputeMinMaxSizes(child_writing_mode, type, child_space);
+      return child.ComputeMinMaxSizes(
+          child_writing_mode, type, child_space,
+          MinMaxSizesInput::UnconstrainedUntriaged());
     };
 
     auto InlineSizeFunc = [&]() -> LayoutUnit {
@@ -1075,8 +1105,7 @@ void FlexLayoutAlgorithm::ConstructAndAppendFlexItems(
         // being greater than the specified-size.
         //
         // We'll never shrink a flex-item under the conditions specified below.
-        if (RuntimeEnabledFeatures::LayoutFlexCacheFixEnabled() &&
-            min_length_in_main_axis.IsAuto() &&
+        if (min_length_in_main_axis.IsAuto() &&
             specified_size_suggestion <= base_border_size) {
           // If flex-shrink is zero we can't shrink.
           if (flex_shrink == 0.f) {
@@ -1242,7 +1271,9 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
   FlexBreakTokenData::FlexBreakBeforeRow break_before_row =
       FlexBreakTokenData::kNotBreakBeforeRow;
   LayoutUnit total_intrinsic_block_size;
-  LayoutUnit effective_gap_between_lines = gap_between_lines_;
+  FlexGapBreakTokenData current_gap_data{
+      gap_between_lines_, /*total_row_gap_count=*/0u, {}};
+  const FlexGapBreakTokenData* previous_gap_data = nullptr;
 
   ClearCollectionScope<FlexLineVector> scope(&flex_lines);
 
@@ -1254,7 +1285,11 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
     row_break_between_outputs = flex_data->row_break_between;
     break_before_row = flex_data->break_before_row;
     oof_children = flex_data->oof_children;
-    effective_gap_between_lines = flex_data->effective_gap_between_lines;
+    previous_gap_data = &flex_data->gap_data;
+    current_gap_data.effective_gap_between_lines =
+        previous_gap_data->effective_gap_between_lines;
+    current_gap_data.total_row_gap_count =
+        previous_gap_data->total_row_gap_count;
   } else {
     PlaceFlexItems(Phase::kLayout, &flex_lines, &oof_children,
                    &total_intrinsic_block_size);
@@ -1264,21 +1299,36 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
       GetConstraintSpace(), Node(), BorderPadding(), total_intrinsic_block_size,
       container_builder_.InlineSize());
 
+  // Gap-decoration values must be assigned in placement order, which can
+  // differ from the geometric order `ApplyReversals` produces (e.g.
+  // `flex-direction: row-reverse` or `flex-wrap: wrap-reverse`). Run it before
+  // constructing the accumulator so it always sees `flex_lines` in final
+  // geometric order.
+  if (!IsBreakInside(GetBreakToken())) {
+    ApplyReversals(&flex_lines);
+  }
+
   std::optional<FlexGapAccumulator> gap_accumulator = std::nullopt;
-  if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() &&
-      Style().HasGapRule() && !flex_lines.empty()) {
+  if (Style().HasGapRule() && !flex_lines.empty()) {
+    std::optional<GapGeometry::PlacementReversal> gap_placement_reversal;
+    if (is_wrap_reverse_ || is_reverse_direction_) {
+      gap_placement_reversal.emplace(is_wrap_reverse_, is_reverse_direction_);
+    }
     gap_accumulator = FlexGapAccumulator(
         gap_between_items_, gap_between_lines_, flex_lines.size(),
         flex_items_.size(), is_column_,
         container_builder_.BorderScrollbarPadding().block_start,
-        container_builder_.BorderScrollbarPadding().inline_start);
+        container_builder_.BorderScrollbarPadding().inline_start,
+        gap_placement_reversal);
   }
 
   if (!IsBreakInside(GetBreakToken())) {
-    ApplyReversals(&flex_lines);
     LayoutResult::EStatus status = GiveItemsFinalPositionAndSize(
         &flex_lines, &row_break_between_outputs, gap_accumulator,
-        effective_gap_between_lines);
+        current_gap_data.effective_gap_between_lines,
+        GetConstraintSpace().HasBlockFragmentation()
+            ? &current_gap_data.total_row_gap_count
+            : nullptr);
     if (status != LayoutResult::kSuccess) {
       return container_builder_.Abort(status);
     }
@@ -1304,16 +1354,28 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
     // For continuation fragments, set the effective gap from the break token.
     // The first fragment computes it in GiveItemsFinalPositionAndSize.
     if (IsBreakInside(GetBreakToken()) && gap_accumulator) {
-      gap_accumulator->SetEffectiveGapBetweenLines(effective_gap_between_lines);
+      gap_accumulator->SetEffectiveGapBetweenLines(
+          current_gap_data.effective_gap_between_lines);
+      if (!is_column_ && !previous_gap_data->gap_data_for_rows.empty()) {
+        const FlexRowGapBreakTokenData& previous_row_gap_data =
+            previous_gap_data->gap_data_for_rows.front();
+        gap_accumulator->SetFirstUnprocessedRowGapIndex(
+            previous_row_gap_data.first_row_gap_index +
+            previous_row_gap_data.row_gap_count);
+      }
     }
 
     LayoutResult::EStatus status =
         GiveItemsFinalPositionAndSizeForFragmentation(
             &flex_lines, &row_break_between_outputs, &break_before_row,
             &total_intrinsic_block_size, gap_accumulator,
-            effective_gap_between_lines);
+            current_gap_data.effective_gap_between_lines, previous_gap_data);
     if (status != LayoutResult::kSuccess) {
       return container_builder_.Abort(status);
+    }
+    if (gap_accumulator) {
+      current_gap_data.gap_data_for_rows =
+          gap_accumulator->FinalizeRowGapBreakTokenData();
     }
 
     intrinsic_block_size_ = ClampIntrinsicBlockSize(
@@ -1335,8 +1397,7 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
   if (has_column_percent_flex_basis_)
     container_builder_.SetHasDescendantThatDependsOnPercentageBlockSize(true);
   if (layout_info_for_devtools_) [[unlikely]] {
-    container_builder_.TransferFlexLayoutData(
-        std::move(layout_info_for_devtools_));
+    container_builder_.SetFlexLayoutData(layout_info_for_devtools_);
   }
 
   if (InvolvedInBlockFragmentation(container_builder_)) [[unlikely]] {
@@ -1356,7 +1417,10 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
 #endif
   }
 
-  SetReadingFlowNodes(flex_lines);
+  // Reading flow is set on the first layout pass, which will cover all items.
+  if (!IsBreakInside(GetBreakToken())) {
+    SetReadingFlowNodes(flex_lines);
+  }
   HandleOutOfFlowPositionedItems(total_intrinsic_block_size, oof_children);
 
   // For rows, the break-before of the first row and the break-after of the
@@ -1375,13 +1439,17 @@ const LayoutResult* FlexLayoutAlgorithm::LayoutInternal() {
         MakeGarbageCollected<FlexBreakTokenData>(
             flex_lines, row_break_between_outputs, oof_children,
             total_intrinsic_block_size, break_before_row,
-            effective_gap_between_lines));
+            std::move(current_gap_data)));
   }
 
   // Un-freeze descendant scrollbars before we run the OOF layout part.
   freeze_scrollbars.reset();
 
-  container_builder_.HandleOofsAndSpecialDescendants();
+  LayoutResult::EStatus oof_status =
+      container_builder_.HandleOofsAndSpecialDescendants();
+  if (oof_status != LayoutResult::kSuccess) {
+    return container_builder_.Abort(oof_status);
+  }
 
   if (gap_accumulator) {
     container_builder_.SetGapGeometry(
@@ -1427,7 +1495,8 @@ void FlexLayoutAlgorithm::PlaceFlexItems(
           // Treat the block-size as indefinite if we need to apply the
           // automatic-minimum size for aspect-ratio.
           // https://drafts.csswg.org/css-sizing-4/#aspect-ratio-minimum
-          if (!style.AspectRatio().IsAuto() && !style.IsScrollContainer() &&
+          if (!style.AspectRatio().IsAuto() &&
+              !style.IsOverflowValueScrollableBlock() &&
               style.LogicalMinHeight().HasAuto()) {
             return std::nullopt;
           }
@@ -1448,15 +1517,12 @@ void FlexLayoutAlgorithm::PlaceFlexItems(
   LayoutUnit sum_line_cross_size;
 
   flex_lines->reserve(result.flex_lines.size());
-  for (auto& line : result.flex_lines) {
+  for (const auto& line : result.flex_lines) {
     // Flex the items.
-    auto line_items = items.take_first(line.count);
+    const auto line_items = items.take_first(line.count);
     LineFlexer(line_items, main_axis_inner_size,
                line.sum_hypothetical_main_size, gap_between_items_)
         .Run();
-
-    Vector<wtf_size_t> item_indices;
-    item_indices.ReserveInitialCapacity(line.count);
 
     LayoutUnit main_axis_free_space =
         main_axis_inner_size - (line.count - 1u) * gap_between_items_;
@@ -1468,7 +1534,8 @@ void FlexLayoutAlgorithm::PlaceFlexItems(
     unsigned main_axis_auto_margin_count = 0;
 
     for (const FlexItem& flex_item : line_items) {
-      item_indices.push_back(flex_item.item_index);
+      CHECK_EQ(flex_item.item_index, line_items.front().item_index +
+                                         (&flex_item - line_items.data()));
       main_axis_free_space -= flex_item.FlexedMarginBoxSize();
       main_axis_auto_margin_count += flex_item.main_axis_auto_margin_count;
 
@@ -1557,9 +1624,10 @@ void FlexLayoutAlgorithm::PlaceFlexItems(
     // Ensure that we use the definite line cross-line if available.
     line_cross_size = definite_line_cross_size.value_or(line_cross_size);
 
-    flex_lines->emplace_back(std::move(item_indices), main_axis_free_space,
-                             line_cross_size, max_major_ascent,
-                             max_minor_ascent, main_axis_auto_margin_count);
+    flex_lines->emplace_back(line_items.front().item_index, line.count,
+                             main_axis_free_space, line_cross_size,
+                             max_major_ascent, max_minor_ascent,
+                             main_axis_auto_margin_count);
 
     sum_line_cross_size += line_cross_size;
   }
@@ -1592,12 +1660,6 @@ void FlexLayoutAlgorithm::PlaceFlexItems(
 void FlexLayoutAlgorithm::ApplyReversals(FlexLineVector* flex_lines) {
   if (is_wrap_reverse_) {
     flex_lines->Reverse();
-  }
-
-  if (is_reverse_direction_) {
-    for (auto& flex_line : *flex_lines) {
-      flex_line.item_indices.Reverse();
-    }
   }
 }
 
@@ -1638,22 +1700,24 @@ LayoutUnit InitialContentPositionOffset(const StyleContentAlignmentData& data,
     return LayoutUnit();
   }
 
-  switch (data.GetPosition()) {
+  switch (data.GetUsedPosition()) {
     case ContentPosition::kCenter:
       return free_space / 2;
     case ContentPosition::kStart:
       return LayoutUnit();
     case ContentPosition::kEnd:
       return free_space;
-    case ContentPosition::kFlexEnd:
+    case ContentPosition::kFlowEnd:
       return is_reverse ? LayoutUnit() : free_space;
-    case ContentPosition::kFlexStart:
+    case ContentPosition::kFlowStart:
     case ContentPosition::kNormal:
     case ContentPosition::kBaseline:
     case ContentPosition::kLastBaseline:
       return is_reverse ? free_space : LayoutUnit();
     case ContentPosition::kLeft:
     case ContentPosition::kRight:
+    case ContentPosition::kFlexStart:
+    case ContentPosition::kFlexEnd:
       NOTREACHED();
   }
 }
@@ -1684,7 +1748,8 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
     FlexLineVector* flex_lines,
     Vector<EBreakBetween>* row_break_between_outputs,
     std::optional<FlexGapAccumulator>& gap_accumulator,
-    LayoutUnit& effective_gap_between_lines) {
+    LayoutUnit& effective_gap_between_lines,
+    wtf_size_t* total_row_gap_count) {
   DCHECK(!IsBreakInside(GetBreakToken()));
 
   const bool should_propagate_row_break_values =
@@ -1732,7 +1797,7 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
 
   const bool is_align_content_stretch =
       align_content.Distribution() == ContentDistributionType::kStretch ||
-      (align_content.GetPosition() == ContentPosition::kNormal &&
+      (align_content.GetComputedPosition() == ContentPosition::kNormal &&
        align_content.Distribution() == ContentDistributionType::kDefault);
   if (!is_multi_line_) {
     // A single line flexbox will always be the cross-axis content-size.
@@ -1741,9 +1806,9 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
   } else if (cross_axis_free_space >= LayoutUnit() &&
              is_align_content_stretch) {
     // Stretch lines in a multi-line flexbox to the available free-space.
-    const LayoutUnit delta = cross_axis_free_space / num_lines;
+    LayoutUnitDiffuser extra(cross_axis_free_space, num_lines);
     for (FlexLine& line : *flex_lines) {
-      line.line_cross_size += delta;
+      line.line_cross_size += extra.Next();
     }
     cross_axis_free_space = LayoutUnit();
   }
@@ -1762,6 +1827,24 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
   // contributes to the gap size, so effective_gap = gap + distribution space.
   if (gap_accumulator) {
     gap_accumulator->SetEffectiveGapBetweenLines(effective_gap_between_lines);
+
+    // For fragmentation we need the total unfragmented row-gap count for the
+    // whole container (across all fragments), so we can paint the correct gap
+    // decoration pattern. For column flex containers, row gaps are the gaps
+    // between items within each flex line, so the total is the number of
+    // decorations that would appear between the items in each line. For row
+    // flex containers, row gaps are the gaps between flex lines, so the total
+    // is the number of gaps between all flex lines.
+    if (total_row_gap_count) {
+      *total_row_gap_count = 0;
+      if (is_column_) {
+        const wtf_size_t num_flex_items = flex_items_.size();
+        DCHECK_GE(num_flex_items, num_lines);
+        *total_row_gap_count = num_flex_items - num_lines;
+      } else if (num_lines > 0) {
+        *total_row_gap_count = num_lines - 1;
+      }
+    }
   }
 
   LayoutUnit line_cross_axis_offset =
@@ -1802,11 +1885,9 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
                                  flex_line.main_axis_auto_margin_count)
             : LayoutUnitDiffuser();
 
-    const wtf_size_t line_items_size = flex_line.item_indices.size();
+    const wtf_size_t line_items_size = flex_line.item_count;
     LayoutUnitDiffuser space_between_items = ContentDistributionSpace(
         justify_content, main_axis_free_space, line_items_size);
-
-    bool need_to_set_effective_gap_size = true;
 
     LayoutUnit main_axis_offset =
         (is_column_ ? BorderScrollbarPadding().block_start
@@ -1814,7 +1895,6 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
         InitialContentPositionOffset(justify_content, main_axis_free_space,
                                      line_items_size, is_reverse_direction_);
 
-    wtf_size_t item_index_in_line = 0;
     LayoutUnit border_scrollbar_padding =
         is_column_ ? container_builder_.BorderScrollbarPadding().block_end
                    : container_builder_.BorderScrollbarPadding().inline_end;
@@ -1823,7 +1903,10 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
                          border_scrollbar_padding
                    : container_builder_.InlineSize() - border_scrollbar_padding;
 
-    for (wtf_size_t item_index : flex_line.item_indices) {
+    for (wtf_size_t item_index_in_line = 0;
+         item_index_in_line < line_items_size; ++item_index_in_line) {
+      const wtf_size_t item_index =
+          flex_line.ItemIndexAt(item_index_in_line, is_reverse_direction_);
       const FlexItem& item = flex_items_[item_index];
 
       const ConstraintSpace child_space = BuildSpaceForLayout(
@@ -1860,11 +1943,11 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
           // Treat all columns as a "row" of columns, and accumulate the initial
           // and final break values for all columns, which will be propagated to
           // the container.
-          if (item_index == flex_line.item_indices.front()) {
+          if (item_index_in_line == 0) {
             (*row_break_between_outputs)[0] = JoinFragmentainerBreakValues(
                 (*row_break_between_outputs)[0], item_break_before);
           }
-          if (item_index == flex_line.item_indices.back()) {
+          if (item_index_in_line == line_items_size - 1) {
             (*row_break_between_outputs)[1] = JoinFragmentainerBreakValues(
                 (*row_break_between_outputs)[1], item_break_after);
           }
@@ -1932,9 +2015,9 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
           case ItemPosition::kCenter:
             offset = space / 2;
             break;
-          case ItemPosition::kFlexStart:
+          case ItemPosition::kFlowStart:
             break;
-          case ItemPosition::kFlexEnd:
+          case ItemPosition::kFlowEnd:
             offset = space;
             break;
           case ItemPosition::kStretch:
@@ -1968,11 +2051,12 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
                           current_space_between + gap_between_items_;
 
       // For gap decoration purposes, we only need to set the effective gap size
-      // once per line.
-      if (need_to_set_effective_gap_size && item_index_in_line > 0) {
+      // once per line. Use the space after the first item, since that is the
+      // space between the first two items. With `space-between`, the space
+      // after the last item is zero.
+      if (item_index_in_line == 0 && line_items_size > 1) {
         flex_line.effective_gap_between_items =
             current_space_between + gap_between_items_;
-        need_to_set_effective_gap_size = false;
       }
 
       const BoxStrut logical_margins =
@@ -2002,16 +2086,14 @@ LayoutResult::EStatus FlexLayoutAlgorithm::GiveItemsFinalPositionAndSize(
           !InvolvedInBlockFragmentation(container_builder_)) {
         // These are relative to the current flex line.
         const bool is_first_item = item_index_in_line == 0;
-        const bool is_last_item =
-            item_index_in_line == flex_line.item_indices.size() - 1;
+        const bool is_last_item = item_index_in_line == line_items_size - 1;
 
         gap_accumulator->BuildGapsForCurrentItem(
-            (*flex_lines)[flex_line_idx], flex_line_idx, offset, is_first_item,
-            is_last_item, is_last_line, flex_line.cross_axis_offset,
-            flex_line.LineCrossEnd(), container_main_end);
+            *flex_lines, flex_line_idx, item_index_in_line, offset,
+            is_first_item, is_last_item, is_last_line,
+            flex_line.cross_axis_offset, flex_line.LineCrossEnd(),
+            container_main_end);
       }
-
-      item_index_in_line++;
     }
 
     line_cross_axis_offset += flex_line.line_cross_size +
@@ -2040,11 +2122,16 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
     FlexBreakTokenData::FlexBreakBeforeRow* break_before_row,
     LayoutUnit* total_intrinsic_block_size,
     std::optional<FlexGapAccumulator>& gap_accumulator,
-    LayoutUnit effective_gap_between_lines) {
+    LayoutUnit effective_gap_between_lines,
+    const FlexGapBreakTokenData* previous_gap_data) {
   DCHECK(InvolvedInBlockFragmentation(container_builder_));
   DCHECK(flex_lines);
   DCHECK(row_break_between_outputs);
   DCHECK(break_before_row);
+
+  if (is_column_ && gap_accumulator) {
+    gap_accumulator->InitializeFragmentedColumnGapGeometry(*flex_lines);
+  }
 
   FlexItemIterator item_iterator(*flex_lines, GetBreakToken(), is_column_);
 
@@ -2053,9 +2140,9 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
   LayoutResult::EStatus status = LayoutResult::kSuccess;
   LayoutUnit fragmentainer_space = FragmentainerSpaceLeftForChildren();
 
-  HeapVector<FlexColumnBreakInfo> column_break_info;
+  HeapVector<ColumnBreakInfo> column_break_info;
   if (is_column_) {
-    column_break_info = HeapVector<FlexColumnBreakInfo>(flex_lines->size());
+    column_break_info = HeapVector<ColumnBreakInfo>(flex_lines->size());
   }
 
   LayoutUnit previously_consumed_block_size;
@@ -2091,28 +2178,34 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
       is_column_ ? container_builder_.BorderScrollbarPadding().block_end
                  : container_builder_.BorderScrollbarPadding().inline_end;
 
-  // The gap accumulator expects flex lines in ascending order, which isn't
-  // guaranteed during column flex fragmentation. Pre-set the minimum flex line
-  // index for this fragment.
-  if (gap_accumulator && is_column_) {
-    for (wtf_size_t i = 0; i < flex_lines->size(); i++) {
-      if (!(*flex_lines)[i].has_seen_all_children) {
-        gap_accumulator->SetFirstFlexLineProcessedIndex(i);
-        break;
-      }
+  for (auto entry = item_iterator.NextEntry(broke_before_row); !entry.IsNull();
+       entry = item_iterator.NextEntry(broke_before_row)) {
+    FlexItemData* flex_item = entry.flex_item;
+    const auto* item_break_token = To<BlockBreakToken>(entry.token);
+    if (!flex_item) {
+      // Resumed OOFs are found by the iterator, but they are not flex items.
+      // All we have to do now is making sure that it gets handled by OOF layout
+      // after regular in-flow layout.
+      DCHECK(item_break_token);
+      DCHECK(item_break_token->InputNode().IsOutOfFlowPositioned());
+      container_builder_.AddOutOfFlowChildCandidate(
+          item_break_token->InputNode(), LogicalStaticPosition(),
+          item_break_token);
+      continue;
     }
-  }
-
-  for (auto entry = item_iterator.NextItem(broke_before_row);
-       FlexItemData* flex_item = entry.flex_item;
-       entry = item_iterator.NextItem(broke_before_row)) {
     wtf_size_t flex_item_idx = entry.flex_item_idx;
     wtf_size_t flex_line_idx = entry.flex_line_idx;
 
     FlexLine& flex_line = (*flex_lines)[flex_line_idx];
-    const auto* item_break_token = To<BlockBreakToken>(entry.token);
     bool is_last_item_in_line =
         flex_item_idx == flex_line.line_items_data.size() - 1;
+
+    // A row with no in-flow content left completed in an earlier
+    // fragmentainer, and its items are only revisited to lay out overflow. Its
+    // gaps were built in that fragmentainer, so it must not build any here.
+    const bool row_completed_in_previous_fragmentainer =
+        !is_column_ && item_break_token && item_break_token->IsAtBlockEnd() &&
+        !flex_line.has_inflow_continuation;
 
     bool is_first_line = flex_line_idx == 0;
     bool is_last_line = flex_line_idx == flex_lines->size() - 1;
@@ -2249,7 +2342,6 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
       }
     }
 
-    const EarlyBreak* early_break_in_child = nullptr;
     if (early_break_) [[unlikely]] {
       if (!is_column_)
         container_builder_.SetLineCount(flex_line_idx);
@@ -2276,9 +2368,6 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
         }
         last_line_idx_to_process_first_child_ = flex_line_idx;
         continue;
-      } else {
-        early_break_in_child =
-            EnterEarlyBreakInChild(flex_item->block_node, *early_break_);
       }
     }
 
@@ -2313,6 +2402,7 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
           offset_in_stitched_container -
           (original_offset.block_offset + flex_line.item_offset_adjustment) -
           item_break_token->ConsumedBlockSize();
+      line_cross_size = line_cross_size.ClampNegativeToZero();
     }
 
     const bool min_block_size_should_encompass_intrinsic_size =
@@ -2323,11 +2413,14 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
         /* override_inline_size */ std::nullopt,
         flex_item->main_axis_final_size, line_cross_size, offset.block_offset,
         min_block_size_should_encompass_intrinsic_size);
-    const LayoutResult* layout_result = flex_item->block_node.Layout(
-        child_space, item_break_token, early_break_in_child);
+    FragmentationLayoutInput fragmentation =
+        GetFragmentationLayoutInputForChild(flex_item->block_node,
+                                            item_break_token);
+    const LayoutResult* layout_result =
+        flex_item->block_node.Layout(child_space, fragmentation);
 
     BreakStatus break_status = BreakStatus::kContinue;
-    FlexColumnBreakInfo* current_column_break_info = nullptr;
+    ColumnBreakInfo* current_column_break_info = nullptr;
     if (!early_break_ && GetConstraintSpace().HasBlockFragmentation()) {
       bool has_container_separation = false;
       if (!is_column_) {
@@ -2445,6 +2538,14 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
         UpdateOffsetAdjustmentForSuppressedRowGap(
             flex_line.effective_gap_between_items,
             /*previous_content_block_end=*/intrinsic_block_size_, &flex_line);
+        if (gap_accumulator) {
+          // Gap decoration styles can be supplied as a list, and a suppressed
+          // gap still consumes its slot in that list. This trailing row gap is
+          // a real gap split across a fragmentainer break, so we count it to
+          // keep later fragments aligned with the unfragmented gap decoration
+          // pattern.
+          gap_accumulator->IncrementRowGapCount(flex_line_idx);
+        }
       }
       ConsumeRemainingFragmentainerSpace(offset_in_stitched_container,
                                          &flex_line, current_column_break_info);
@@ -2482,7 +2583,7 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
     }
 
     // This item may have expanded due to fragmentation. Record how large the
-    // shift was (if any). Only do this if the item has completed layout.
+    // shift was (if any). Only do this if the item has reached its block end.
     if (is_column_) {
       LayoutUnit cloned_block_decorations;
       if (!is_at_block_end &&
@@ -2500,7 +2601,8 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
       flex_item->total_remaining_block_size -=
           fragment.BlockSize() - cloned_block_decorations;
       if (flex_item->total_remaining_block_size < LayoutUnit() &&
-          !physical_fragment.GetBreakToken()) {
+          is_at_block_end &&
+          !(item_break_token && item_break_token->IsAtBlockEnd())) {
         LayoutUnit expansion = -flex_item->total_remaining_block_size;
         flex_line.item_offset_adjustment += expansion;
       }
@@ -2569,7 +2671,7 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
 
     intrinsic_block_size_ = std::max(item_block_end, intrinsic_block_size_);
     container_builder_.AddResult(*layout_result, offset);
-    if (gap_accumulator) {
+    if (gap_accumulator && !row_completed_in_previous_fragmentainer) {
       LayoutUnit container_main_end =
           is_column_
               ? fragmentainer_space
@@ -2580,21 +2682,30 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
       }
 
       LayoutUnit line_cross_start =
-          !is_column_ ? offset.block_offset : offset.inline_offset;
+          !is_column_ ? offset.block_offset : flex_line.cross_axis_offset;
       LayoutUnit line_cross_end =
           !is_column_ ? item_block_end
-                      : offset.inline_offset + flex_line.line_cross_size;
+                      : flex_line.cross_axis_offset + flex_line.line_cross_size;
+
+      if (is_column_ && is_first_item_in_line) {
+        gap_accumulator->CalculateColumnFlexLineRowGapStart(
+            *flex_lines, flex_line_idx, previous_gap_data);
+      }
 
       gap_accumulator->BuildGapsForCurrentItem(
-          (*flex_lines)[flex_line_idx], flex_line_idx, offset,
+          *flex_lines, flex_line_idx, flex_item_idx, offset,
           is_first_item_in_line, is_last_item_in_line, is_last_line,
-          line_cross_start, line_cross_end, container_main_end);
+          line_cross_start, line_cross_end, container_main_end,
+          /*in_fragmentation=*/true);
 
       if (!is_column_ && is_last_item_in_line &&
           has_inflow_child_break_inside_line[flex_line_idx] && !is_last_line) {
         // If there was a break inside the line, we may have added a main gap in
         // cases where we shouldn't have, for example if the first item in a
         // line did not break but a subsequent one did in the same row.
+        // This gap moves to the next fragment instead of being suppressed, so
+        // it should not count toward this fragment's row gaps.
+        gap_accumulator->DecrementRowGapCount();
         gap_accumulator->SuppressLastMainGap(line_cross_end);
       }
     }
@@ -2633,6 +2744,11 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
     last_line_idx_to_process_first_child_ = flex_line_idx;
   }
 
+  for (wtf_size_t i = 0; i < flex_lines->size(); ++i) {
+    (*flex_lines)[i].has_inflow_continuation =
+        has_inflow_child_break_inside_line[i];
+  }
+
   if (needs_earlier_break_in_column ||
       status == LayoutResult::kNeedsEarlierBreak) {
     return LayoutResult::kNeedsEarlierBreak;
@@ -2648,7 +2764,7 @@ FlexLayoutAlgorithm::GiveItemsFinalPositionAndSizeForFragmentation(
   }
 
   if (!container_builder_.HasInflowChildBreakInside() &&
-      !item_iterator.NextItem(broke_before_row).flex_item) {
+      item_iterator.NextEntry(broke_before_row).IsNull()) {
     container_builder_.SetHasSeenAllChildren();
   }
 
@@ -2799,7 +2915,9 @@ FlexLayoutAlgorithm::ComputeMinMaxSizeOfMultilineColumnContainer() {
   return {min_max_sizes, /* depends_on_block_constraints */ true};
 }
 
-MinMaxSizesResult FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer() {
+MinMaxSizesResult FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer(
+    const MinMaxSizesInput& input) {
+  DCHECK(!is_column_);
   MinMaxSizes container_sizes;
   bool depends_on_block_constraints = false;
 
@@ -2812,87 +2930,110 @@ MinMaxSizesResult FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer() {
   // the flex basis is not definite.
   ConstructAndAppendFlexItems(Phase::kRowIntrinsicSize);
 
-  LayoutUnit largest_outer_min_content_contribution;
-  for (const FlexItem& item : flex_items_) {
-    const BlockNode& child = item.block_node;
-
-    const ConstraintSpace space =
-        BuildSpaceForIntrinsicInlineSize(child, item.alignment);
-    const MinMaxSizesResult min_max_content_contributions =
-        ComputeMinAndMaxContentContribution(Style(), child, space);
-    depends_on_block_constraints |=
-        min_max_content_contributions.depends_on_block_constraints;
-
-    MinMaxSizes item_final_contribution;
-    const LayoutUnit flex_base_size_border_box =
-        item.base_content_size + item.main_axis_border_padding;
-    const LayoutUnit hypothetical_main_size_border_box =
-        item.hypothetical_content_size + item.main_axis_border_padding;
-
-    const LayoutUnit main_axis_margins =
-        is_horizontal_flow_ ? item.initial_margins.HorizontalSum()
-                            : item.initial_margins.VerticalSum();
-
-    if (is_multi_line_) {
-      largest_outer_min_content_contribution = std::max(
-          largest_outer_min_content_contribution,
-          min_max_content_contributions.sizes.min_size + main_axis_margins);
-    } else {
-      const LayoutUnit min_contribution =
-          min_max_content_contributions.sizes.min_size;
-
-      // Note: |cant_move| is not actually necessary to pass the compat cases
-      // that have broke in the past, but it does restrict the new algorithm to
-      // a smaller set of scenarios where the old algorithm was egregiously
-      // wrong. If this version of the algorithm IS web compatible, we can then
-      // try removing the cant_move requirement.
-      const bool cant_move = (min_contribution > flex_base_size_border_box &&
-                              item.flex_grow == 0.f) ||
-                             (min_contribution < flex_base_size_border_box &&
-                              item.flex_shrink == 0.f);
-      // Note: We could further restrict the new algorithm to only apply to
-      // items that have both a fixed flex basis AND do not use automatic
-      // minimum sizing AND whose min and max properties do not depend on the
-      // item's content (e.g. fit-content, max-content etc). But last time we
-      // enabled this algorithm there were no bugs filed, so hopefully those
-      // further restrictions are not necessary. If we have compat problems this
-      // iteration, we can see if any would be fixed by employing such
-      // restrictions.
-      if (cant_move && !item.is_used_flex_basis_indefinite) {
-        item_final_contribution.min_size = hypothetical_main_size_border_box;
-      } else {
-        item_final_contribution.min_size = min_contribution;
-      }
-    }
-
-    const LayoutUnit max_contribution =
-        min_max_content_contributions.sizes.max_size;
-    const bool cant_move = (max_contribution > flex_base_size_border_box &&
-                            item.flex_grow == 0.f) ||
-                           (max_contribution < flex_base_size_border_box &&
-                            item.flex_shrink == 0.f);
-    if (cant_move && !item.is_used_flex_basis_indefinite) {
-      item_final_contribution.max_size = hypothetical_main_size_border_box;
-    } else {
-      item_final_contribution.max_size = max_contribution;
-    }
-
-    container_sizes += item_final_contribution;
-    container_sizes += main_axis_margins;
+  // Run the line-breaker if we are in a shrink-to-fit context or if we have
+  // "flex-wrap: balance" to ensure correct wrapping during intrinsic size
+  // calculation.
+  base::span<FlexItem> items = base::span(flex_items_);
+  std::optional<LayoutUnit> line_break_size;
+  if (is_multi_line_ && Style().IsInShrinkToFitSubtree() &&
+      input.constrained_inline_size != LayoutUnit::Max()) {
+    line_break_size = input.constrained_inline_size;
+  } else if (balance_min_line_count_) {
+    line_break_size = LayoutUnit::Max();
   }
 
-  if (!flex_items_.empty()) {
-    const LayoutUnit gap_inline_size =
-        (flex_items_.size() - 1) * gap_between_items_;
-    if (is_multi_line_) {
-      container_sizes.min_size = largest_outer_min_content_contribution;
-      container_sizes.max_size += gap_inline_size;
-    } else {
-      DCHECK_EQ(largest_outer_min_content_contribution, LayoutUnit())
-          << "largest_outer_min_content_contribution is not filled in for "
-             "singleline containers.";
-      container_sizes += gap_inline_size;
+  const FlexLineBreakerResult result =
+      line_break_size
+          ? BreakFlexItemsIntoLines(items, *line_break_size, gap_between_items_,
+                                    is_multi_line_, balance_min_line_count_)
+          : FlexLineBreakerResult(
+                {InitialFlexLine(flex_items_.size(), LayoutUnit())},
+                LayoutUnit());
+
+  LayoutUnit largest_outer_min_content_contribution;
+  for (const auto& line : result.flex_lines) {
+    const auto line_items = items.take_first(line.count);
+
+    MinMaxSizes line_sizes;
+    for (const FlexItem& item : line_items) {
+      const BlockNode& child = item.block_node;
+
+      const ConstraintSpace space =
+          BuildSpaceForIntrinsicInlineSize(child, item.alignment);
+      const MinMaxSizesResult min_max_content_contributions =
+          ComputeMinAndMaxContentContribution(
+              Style(), child, space,
+              MinMaxSizesInput::UnconstrainedUntriaged());
+      depends_on_block_constraints |=
+          min_max_content_contributions.depends_on_block_constraints;
+
+      const LayoutUnit flex_base_size_border_box =
+          item.base_content_size + item.main_axis_border_padding;
+      const LayoutUnit hypothetical_main_size_border_box =
+          item.hypothetical_content_size + item.main_axis_border_padding;
+
+      const LayoutUnit main_axis_margins =
+          is_horizontal_flow_ ? item.initial_margins.HorizontalSum()
+                              : item.initial_margins.VerticalSum();
+
+      MinMaxSizes item_final_contribution;
+      if (is_multi_line_) {
+        largest_outer_min_content_contribution = std::max(
+            largest_outer_min_content_contribution,
+            min_max_content_contributions.sizes.min_size + main_axis_margins);
+      } else {
+        const LayoutUnit min_contribution =
+            min_max_content_contributions.sizes.min_size;
+
+        // Note: |cant_move| is not actually necessary to pass the compat cases
+        // that have broke in the past, but it does restrict the new algorithm
+        // to a smaller set of scenarios where the old algorithm was
+        // egregiously wrong. If this version of the algorithm IS web
+        // compatible, we can then try removing the cant_move requirement.
+        const bool cant_move = (min_contribution > flex_base_size_border_box &&
+                                item.flex_grow == 0.f) ||
+                               (min_contribution < flex_base_size_border_box &&
+                                item.flex_shrink == 0.f);
+        // Note: We could further restrict the new algorithm to only apply to
+        // items that have both a fixed flex basis AND do not use automatic
+        // minimum sizing AND whose min and max properties do not depend on the
+        // item's content (e.g. fit-content, max-content etc). But last time we
+        // enabled this algorithm there were no bugs filed, so hopefully those
+        // further restrictions are not necessary. If we have compat problems
+        // this iteration, we can see if any would be fixed by employing such
+        // restrictions.
+        if (cant_move && !item.is_used_flex_basis_indefinite) {
+          item_final_contribution.min_size = hypothetical_main_size_border_box;
+        } else {
+          item_final_contribution.min_size = min_contribution;
+        }
+      }
+
+      const LayoutUnit max_contribution =
+          min_max_content_contributions.sizes.max_size;
+      const bool cant_move = (max_contribution > flex_base_size_border_box &&
+                              item.flex_grow == 0.f) ||
+                             (max_contribution < flex_base_size_border_box &&
+                              item.flex_shrink == 0.f);
+      if (cant_move && !item.is_used_flex_basis_indefinite) {
+        item_final_contribution.max_size = hypothetical_main_size_border_box;
+      } else {
+        item_final_contribution.max_size = max_contribution;
+      }
+
+      line_sizes += item_final_contribution;
+      line_sizes += main_axis_margins;
     }
+
+    line_sizes +=
+        line.count ? (line.count - 1u) * gap_between_items_ : LayoutUnit();
+
+    container_sizes.Encompass(line_sizes);
+  }
+
+  // For a wrapping flexbox, assume each item is on its own line.
+  if (is_multi_line_) {
+    container_sizes.min_size = largest_outer_min_content_contribution;
   }
 
   // Handle potential weirdness caused by items' negative margins.
@@ -2913,58 +3054,43 @@ MinMaxSizesResult FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer() {
 }
 
 MinMaxSizesResult FlexLayoutAlgorithm::ComputeMinMaxSizes(
-    const MinMaxSizesFloatInput&) {
+    const MinMaxSizesInput& input) {
   if (auto result = CalculateMinMaxSizesIgnoringChildren(
           Node(), BorderScrollbarPadding()))
     return *result;
 
-  if (is_column_ && is_multi_line_) {
+  if (!is_column_) {
+    return ComputeMinMaxSizeOfRowContainer(input);
+  }
+
+  if (is_multi_line_) {
     return ComputeMinMaxSizeOfMultilineColumnContainer();
   }
 
-  if (RuntimeEnabledFeatures::LayoutFlexNewRowAlgorithmEnabled() &&
-      !is_column_) {
-    return ComputeMinMaxSizeOfRowContainer();
-  }
-
+  // Calculate for non-wrappable column items. Although the
+  // ComputeMinMaxSizeOfMultilineColumnContainer() machinery would be fully
+  // capable of handling this scenario as well, we have a fast-path for
+  // performance reasons. See crrev.com/c/7661041
   MinMaxSizes sizes;
   bool depends_on_block_constraints = false;
 
-  int number_of_items = 0;
   FlexChildIterator iterator(Node());
   for (BlockNode child = iterator.NextChild(); child;
        child = iterator.NextChild()) {
     if (child.IsOutOfFlowPositioned())
       continue;
-    number_of_items++;
 
     const ConstraintSpace space = BuildSpaceForIntrinsicInlineSize(
         child, ResolvedAlignSelf(child.Style()));
-    MinMaxSizesResult child_result =
-        ComputeMinAndMaxContentContribution(Style(), child, space);
+    MinMaxSizesResult child_result = ComputeMinAndMaxContentContribution(
+        Style(), child, space, MinMaxSizesInput::UnconstrainedUntriaged());
     BoxStrut child_margins =
         ComputeMarginsFor(space, child.Style(), GetConstraintSpace());
     child_result.sizes += child_margins.InlineSum();
 
     depends_on_block_constraints |= child_result.depends_on_block_constraints;
-    if (is_column_) {
-      sizes.min_size = std::max(sizes.min_size, child_result.sizes.min_size);
-      sizes.max_size = std::max(sizes.max_size, child_result.sizes.max_size);
-    } else {
-      sizes.max_size += child_result.sizes.max_size;
-      if (is_multi_line_) {
-        sizes.min_size = std::max(sizes.min_size, child_result.sizes.min_size);
-      } else {
-        sizes.min_size += child_result.sizes.min_size;
-      }
-    }
-  }
-  if (!is_column_ && number_of_items > 0) {
-    LayoutUnit gap_inline_size = (number_of_items - 1) * gap_between_items_;
-    sizes.max_size += gap_inline_size;
-    if (!is_multi_line_) {
-      sizes.min_size += gap_inline_size;
-    }
+    sizes.min_size = std::max(sizes.min_size, child_result.sizes.min_size);
+    sizes.max_size = std::max(sizes.max_size, child_result.sizes.max_size);
   }
   sizes.max_size = std::max(sizes.max_size, sizes.min_size);
 
@@ -2984,7 +3110,7 @@ LayoutUnit FlexLayoutAlgorithm::FragmentainerSpaceAvailable(
 void FlexLayoutAlgorithm::ConsumeRemainingFragmentainerSpace(
     LayoutUnit offset_in_stitched_container,
     FlexLine* flex_line,
-    const FlexColumnBreakInfo* column_break_info) {
+    const ColumnBreakInfo* column_break_info) {
   if (To<BlockBreakToken>(container_builder_.LastChildBreakToken())
           ->IsForcedBreak()) {
     // This will be further adjusted by the total consumed block size once we
@@ -3033,7 +3159,7 @@ BreakStatus FlexLayoutAlgorithm::BreakBeforeRowIfNeeded(
 
   if (has_container_separation) {
     if (IsForcedBreakValue(GetConstraintSpace(), row_break_between)) {
-      BreakBeforeChild(GetConstraintSpace(), child, /*layout_result=*/nullptr,
+      BreakBeforeChild(child, /*layout_result=*/nullptr,
                        fragmentainer_block_offset, fragmentainer_block_size,
                        kBreakAppealPerfect, /*is_forced_break=*/true,
                        &container_builder_, row.line_cross_size);
@@ -3057,7 +3183,7 @@ BreakStatus FlexLayoutAlgorithm::BreakBeforeRowIfNeeded(
   // We're out of space. Figure out where to insert a soft break. It will either
   // be before this row, or before an earlier sibling, if there's a more
   // appealing breakpoint there.
-  if (!AttemptSoftBreak(GetConstraintSpace(), child,
+  if (!AttemptSoftBreak(child,
                         /*layout_result=*/nullptr, fragmentainer_block_offset,
                         fragmentainer_block_size, appeal_before,
                         &container_builder_, row.line_cross_size)) {
@@ -3141,24 +3267,7 @@ const LayoutResult* FlexLayoutAlgorithm::RelayoutWithNewRowSizes() {
   DCHECK(!row_cross_size_updates_.empty());
   DCHECK_LE(row_cross_size_updates_.size(), 2u);
 
-  LayoutAlgorithmParams params(Node(),
-                               container_builder_.InitialFragmentGeometry(),
-                               GetConstraintSpace(), GetBreakToken(),
-                               early_break_, additional_early_breaks_);
-  FlexLayoutAlgorithm algorithm_with_row_cross_sizes(params,
-                                                     &row_cross_size_updates_);
-  auto& new_builder = algorithm_with_row_cross_sizes.container_builder_;
-  new_builder.SetBoxType(container_builder_.GetBoxType());
-  algorithm_with_row_cross_sizes.ignore_child_scrollbar_changes_ =
-      ignore_child_scrollbar_changes_;
-
-  // We may have aborted layout due to an early break previously. Ensure that
-  // the builder detects the correct space shortage, if so.
-  if (early_break_) {
-    new_builder.PropagateSpaceShortage(
-        container_builder_.MinimalSpaceShortage());
-  }
-  return algorithm_with_row_cross_sizes.Layout();
+  return Relayout<FlexLayoutAlgorithm>(kRelayoutWithNewRowSizes);
 }
 
 // We are interested in cases where the flex item *may* expand due to

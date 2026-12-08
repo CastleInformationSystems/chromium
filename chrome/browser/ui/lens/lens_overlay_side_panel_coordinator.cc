@@ -19,19 +19,20 @@
 #include "chrome/browser/ui/lens/lens_help_menu_utils.h"
 #include "chrome/browser/ui/lens/lens_media_link_handler.h"
 #include "chrome/browser/ui/lens/lens_overlay_controller.h"
+#include "chrome/browser/ui/lens/lens_overlay_query_controller.h"
 #include "chrome/browser/ui/lens/lens_overlay_side_panel_web_view.h"
 #include "chrome/browser/ui/lens/lens_overlay_url_builder.h"
 #include "chrome/browser/ui/lens/lens_search_controller.h"
 #include "chrome/browser/ui/lens/lens_search_feature_flag_utils.h"
 #include "chrome/browser/ui/lens/lens_searchbox_controller.h"
 #include "chrome/browser/ui/lens/page_content_type_conversions.h"
+#include "chrome/browser/ui/side_panel/side_panel_content_proxy.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
+#include "chrome/browser/ui/side_panel/side_panel_util.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_content_proxy.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_util.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "components/google/core/common/google_util.h"
@@ -49,16 +50,20 @@
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_change_notifier.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/url_util.h"
+#include "third_party/lens_server_proto/lens_overlay_selection_type.pb.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/vector_icons.h"
@@ -111,10 +116,8 @@ bool IsSiteTrusted(const GURL& url) {
 }
 
 SidePanelUI* GetSidePanelUI(LensSearchController* controller) {
-  return controller->GetTabInterface()
-      ->GetBrowserWindowInterface()
-      ->GetFeatures()
-      .side_panel_ui();
+  return SidePanelUI::From(
+      controller->GetTabInterface()->GetBrowserWindowInterface());
 }
 
 }  // namespace
@@ -181,9 +184,8 @@ void LensOverlaySidePanelCoordinator::RegisterEntryAndShow() {
   initialization_data_ = std::make_unique<SidePanelInitializationData>();
 }
 
-SidePanelEntry::PanelType LensOverlaySidePanelCoordinator::GetPanelType()
-    const {
-  return SidePanelEntry::PanelType::kContent;
+SidePanelType LensOverlaySidePanelCoordinator::GetPanelType() const {
+  return SidePanelType::kContent;
 }
 
 void LensOverlaySidePanelCoordinator::RecordAndShowSidePanelErrorPage() {
@@ -232,7 +234,8 @@ LensOverlaySidePanelCoordinator::GetSidePanelWebContents() {
 }
 
 bool LensOverlaySidePanelCoordinator::MaybeHandleTextDirectives(
-    const GURL& nav_url) {
+    content::NavigationHandle* navigation_handle) {
+  const GURL& nav_url = navigation_handle->GetURL();
   if (ShouldHandleTextDirectives(nav_url)) {
     const GURL& page_url = lens_search_controller_->GetTabInterface()
                                ->GetContents()
@@ -250,9 +253,16 @@ bool LensOverlaySidePanelCoordinator::MaybeHandleTextDirectives(
           page_url_text_query != nav_url_text_query) {
         lens::RecordHandleTextDirectiveResult(
             lens::LensOverlayTextDirectiveResult::kOpenedInNewTab);
+        // Preserve security-relevant initiator information from the original
+        // navigation.
+        content::OpenURLParams params =
+            content::OpenURLParams::FromNavigationHandle(navigation_handle);
+        params.frame_tree_node_id = content::FrameTreeNodeId();
+        params.disposition =
+            ui::mojom::WindowOpenDisposition::kNewForegroundTab;
         lens_search_controller_->GetTabInterface()
             ->GetBrowserWindowInterface()
-            ->OpenGURL(nav_url, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+            ->OpenURL(params, /*navigation_handle_callback=*/{});
         return true;
       }
     }
@@ -267,11 +277,18 @@ bool LensOverlaySidePanelCoordinator::MaybeHandleTextDirectives(
                               ->GetPrimaryPage();
     companion::TextFinderManager* text_finder_manager =
         companion::TextFinderManager::GetOrCreateForPage(page);
+    // Preserve security-relevant initiator information from the original
+    // navigation.
+    content::OpenURLParams params =
+        content::OpenURLParams::FromNavigationHandle(navigation_handle);
+    params.frame_tree_node_id = content::FrameTreeNodeId();
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+
     text_finder_manager->CreateTextFinders(
         text_fragments,
         base::BindOnce(
             &LensOverlaySidePanelCoordinator::OnTextFinderLookupComplete,
-            weak_ptr_factory_.GetWeakPtr(), nav_url));
+            weak_ptr_factory_.GetWeakPtr(), std::move(params)));
     return true;
   }
   return false;
@@ -534,7 +551,7 @@ void LensOverlaySidePanelCoordinator::OnScrollToMessage(
   // If a PDFDocumentHelper is found attached to the current web contents,
   // that means that the PDF viewer is currently loaded in it.
   auto* pdf_helper =
-      pdf::PDFDocumentHelper::MaybeGetForWebContents(web_contents);
+      pdf::PDFDocumentHelper::MaybeGetForWebContents(*web_contents);
   if (pdf_helper) {
     if (ShouldHandlePDFViewportChange(latest_page_url_with_viewport_params)) {
       pdf_extension_util::DispatchShouldUpdateViewportEvent(
@@ -549,7 +566,7 @@ void LensOverlaySidePanelCoordinator::OnScrollToMessage(
   lens_search_controller_->GetTabInterface()
       ->GetBrowserWindowInterface()
       ->OpenGURL(latest_page_url_with_viewport_params,
-                 WindowOpenDisposition::NEW_FOREGROUND_TAB);
+                 ui::mojom::WindowOpenDisposition::kNewForegroundTab);
 }
 
 void LensOverlaySidePanelCoordinator::ExecuteCommand(int command_id,
@@ -786,9 +803,9 @@ LensOverlaySidePanelCoordinator::SidePanelInitializationData::
     ~SidePanelInitializationData() = default;
 
 void LensOverlaySidePanelCoordinator::DeregisterEntryAndCleanup() {
-  auto* registry = lens_search_controller_->GetTabInterface()
-                       ->GetTabFeatures()
-                       ->side_panel_registry();
+  auto* tab_interface = lens_search_controller_->GetTabInterface();
+  auto* registry = SidePanelRegistry::From(tab_interface);
+
   CHECK(registry);
 
   // Remove the side panel entry observer if it is present.
@@ -825,7 +842,7 @@ void LensOverlaySidePanelCoordinator::DidOpenRequestedURL(
     content::RenderFrameHost* source_render_frame_host,
     const GURL& url,
     const content::Referrer& referrer,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     ui::PageTransition transition,
     bool started_from_context_menu,
     bool renderer_initiated) {
@@ -836,21 +853,23 @@ void LensOverlaySidePanelCoordinator::DidOpenRequestedURL(
     return;
   }
 
-  // This navigation is created from this component, so we consider it to be
-  // browser initiated. In particular, we do not plumb all the parameters from
-  // the original navigation. For instance we do not populate the
-  // `initiator_frame_token`. This means some security properties like sandbox
-  // flags are lost along the way.
-  //
-  // This is not problematic because we trust the original navigation was
-  // initiated from the expected origin.
-  //
-  // Specifically, we need the navigation to be considered browser-initiated, as
-  // renderer-initiated navigation history entries may be skipped if the
-  // document does not receive any user interaction (like in our case). See
-  // https://issuetracker.google.com/285038653
-  content::OpenURLParams params(url, referrer, disposition, transition,
-                                /*is_renderer_initiated=*/false);
+  // This navigation is created from this component to open a link in a new tab.
+  // We use the `renderer_initiated` value from the source navigation and plumb
+  // the `initiator_origin`, `initiator_frame_token`, and `initiator_process_id`
+  // to preserve security properties (like sandbox flags).
+  content::OpenURLParams params =
+      renderer_initiated
+          ? content::OpenURLParams::CreateRendererInitiated(
+                lens::MaybeStripParamsForShopping(url), disposition, transition,
+                referrer,
+                source_render_frame_host->GetCurrentInitiatorNavigationState())
+          : content::OpenURLParams::CreateBrowserInitiated(
+                lens::MaybeStripParamsForShopping(url), disposition, transition,
+                referrer);
+  params.initiator_origin = source_render_frame_host->GetLastCommittedOrigin();
+  params.initiator_frame_token = source_render_frame_host->GetFrameToken();
+  params.initiator_process_id =
+      source_render_frame_host->GetProcess()->GetID().GetUnsafeValue();
 
   // We can't open a new tab while the observer is running because it might
   // destroy this WebContents. Post as task instead.
@@ -892,7 +911,7 @@ void LensOverlaySidePanelCoordinator::DidStartNavigation(
     // that means that the PDF viewer is currently loaded in it.
     if (ShouldHandlePDFViewportChange(nav_url)) {
       auto* pdf_helper =
-          pdf::PDFDocumentHelper::MaybeGetForWebContents(web_contents);
+          pdf::PDFDocumentHelper::MaybeGetForWebContents(*web_contents);
       if (pdf_helper) {
         pdf_extension_util::DispatchShouldUpdateViewportEvent(
             web_contents->GetPrimaryMainFrame(), nav_url);
@@ -904,7 +923,7 @@ void LensOverlaySidePanelCoordinator::DidStartNavigation(
     // If the contextual search box is enabled, cross-origin navigations could
     // be a citation that should be rendered as text highlights in the current
     // tab.
-    if (MaybeHandleTextDirectives(nav_url)) {
+    if (MaybeHandleTextDirectives(navigation_handle)) {
       return;
     }
 
@@ -914,9 +933,15 @@ void LensOverlaySidePanelCoordinator::DidStartNavigation(
       return;
     }
 
+    // Preserve security-relevant initiator information from the original
+    // navigation.
+    content::OpenURLParams params =
+        content::OpenURLParams::FromNavigationHandle(navigation_handle);
+    params.frame_tree_node_id = content::FrameTreeNodeId();
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     lens_search_controller_->GetTabInterface()
         ->GetBrowserWindowInterface()
-        ->OpenGURL(nav_url, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+        ->OpenURL(params, /*navigation_handle_callback=*/{});
     return;
   }
 
@@ -925,9 +950,16 @@ void LensOverlaySidePanelCoordinator::DidStartNavigation(
                             ->GetBrowserWindowInterface()
                             ->GetProfile();
   if (ShouldOpenSearchURLInNewTab(nav_url, lens::IsAimM3Enabled(profile))) {
+    // Preserve security-relevant initiator information from the original
+    // navigation.
+    content::OpenURLParams params =
+        content::OpenURLParams::FromNavigationHandle(navigation_handle);
+    params.url = lens::MaybeStripParamsForShopping(params.url);
+    params.frame_tree_node_id = content::FrameTreeNodeId();
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     lens_search_controller_->GetTabInterface()
         ->GetBrowserWindowInterface()
-        ->OpenGURL(nav_url, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+        ->OpenURL(params, /*navigation_handle_callback=*/{});
     return;
   }
 
@@ -974,24 +1006,6 @@ void LensOverlaySidePanelCoordinator::DOMContentLoaded(
 
   SetSidePanelNewTabUrl(render_frame_host->GetLastCommittedURL());
   SetSidePanelIsLoadingResults(false);
-}
-
-void LensOverlaySidePanelCoordinator::DidFinishNavigation(
-    content::NavigationHandle* navigation_handle) {
-  // Ignore navigations that are not the final results frame navigation
-  // initiated by the user.
-  if (!IsIframesResultsNavigation(navigation_handle)) {
-    return;
-  }
-
-  // Ignore navigations that were aborted due to user input. I.e the user
-  // issued a new query.
-  if (navigation_handle->GetNetErrorCode() == net::ERR_ABORTED) {
-    return;
-  }
-
-  lens::RecordIframeLoadStatus(navigation_handle->IsErrorPage(),
-                               navigation_handle->GetNetErrorCode());
 }
 
 web_modal::WebContentsModalDialogHost*
@@ -1053,8 +1067,9 @@ bool LensOverlaySidePanelCoordinator::ShouldHandlePDFViewportChange(
 }
 
 void LensOverlaySidePanelCoordinator::OnTextFinderLookupComplete(
-    const GURL& nav_url,
+    const content::OpenURLParams& params,
     const std::vector<std::pair<std::string, bool>>& lookup_results) {
+  const GURL& nav_url = params.url;
   const GURL& page_url = lens_search_controller_->GetTabInterface()
                              ->GetContents()
                              ->GetLastCommittedURL();
@@ -1072,7 +1087,7 @@ void LensOverlaySidePanelCoordinator::OnTextFinderLookupComplete(
         lens::LensOverlayTextDirectiveResult::kOpenedInNewTab);
     lens_search_controller_->GetTabInterface()
         ->GetBrowserWindowInterface()
-        ->OpenGURL(nav_url, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+        ->OpenURL(params, /*navigation_handle_callback=*/{});
     return;
   }
 
@@ -1093,7 +1108,7 @@ void LensOverlaySidePanelCoordinator::OnTextFinderLookupComplete(
           lens::LensOverlayTextDirectiveResult::kOpenedInNewTab);
       lens_search_controller_->GetTabInterface()
           ->GetBrowserWindowInterface()
-          ->OpenGURL(nav_url, WindowOpenDisposition::NEW_FOREGROUND_TAB);
+          ->OpenURL(params, /*navigation_handle_callback=*/{});
       return;
     }
     text_directives.push_back(pair.first);
@@ -1127,9 +1142,9 @@ void LensOverlaySidePanelCoordinator::OpenURLInBrowser(
 }
 
 void LensOverlaySidePanelCoordinator::RegisterEntry() {
-  auto* registry = lens_search_controller_->GetTabInterface()
-                       ->GetTabFeatures()
-                       ->side_panel_registry();
+  auto* tab_interface = lens_search_controller_->GetTabInterface();
+  auto* registry = SidePanelRegistry::From(tab_interface);
+
   CHECK(registry);
 
   // If the entry is already registered, don't register it again.
@@ -1229,7 +1244,9 @@ LensOverlaySidePanelCoordinator::GetMoreInfoMenuModel() {
   menu_model->AddItemWithIcon(
       COMMAND_LEARN_MORE,
       l10n_util::GetStringUTF16(IDS_LENS_OVERLAY_LEARN_MORE),
-      ui::ImageModel::FromVectorIcon(vector_icons::kInfoOutlineIcon,
+      ui::ImageModel::FromVectorIcon(::features::IsRoundedIconsEnabled()
+                                         ? vector_icons::kInfoIcon
+                                         : vector_icons::kInfoOutlineOldIcon,
                                      ui::kColorMenuIcon,
                                      ui::SimpleMenuModel::kDefaultIconSize));
 
@@ -1237,7 +1254,9 @@ LensOverlaySidePanelCoordinator::GetMoreInfoMenuModel() {
     menu_model->AddItemWithIcon(
         COMMAND_SEND_FEEDBACK,
         l10n_util::GetStringUTF16(IDS_LENS_SEND_FEEDBACK),
-        ui::ImageModel::FromVectorIcon(vector_icons::kFeedbackIcon,
+        ui::ImageModel::FromVectorIcon(::features::IsRoundedIconsEnabled()
+                                           ? vector_icons::kFeedbackIcon
+                                           : vector_icons::kFeedbackOldIcon,
                                        ui::kColorMenuIcon,
                                        ui::SimpleMenuModel::kDefaultIconSize));
   }

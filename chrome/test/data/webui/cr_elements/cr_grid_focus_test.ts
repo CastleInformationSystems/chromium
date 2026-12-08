@@ -5,6 +5,7 @@
 import 'chrome://resources/cr_elements/cr_grid/cr_grid.js';
 
 import type {CrGridElement} from 'chrome://resources/cr_elements/cr_grid/cr_grid.js';
+import {isMac} from 'chrome://resources/js/platform.js';
 import {getTrustedHTML} from 'chrome://resources/js/static_types.js';
 import {getDeepActiveElement} from 'chrome://resources/js/util.js';
 import {assertEquals} from 'chrome://webui-test/chai_assert.js';
@@ -239,6 +240,25 @@ suite('CrElementsGridFocusTest', () => {
     await itemClicked;
   });
 
+  test('control+enter does not click focused item on Mac', () => {
+    const grid = createGrid(1);
+    (grid.children[0] as HTMLElement).focus();
+    let clicked = false;
+    grid.children[0]!.addEventListener('click', () => {
+      clicked = true;
+    }, {once: true});
+
+    const keydown = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      cancelable: true,
+      bubbles: true,
+    });
+    grid.children[0]!.dispatchEvent(keydown);
+    assertEquals(!isMac, keydown.defaultPrevented);
+    assertEquals(!isMac, clicked);
+  });
+
   test('space clicks focused item', async () => {
     // Arrange.
     const grid = createGrid(1);
@@ -371,32 +391,32 @@ suite('CrElementsGridFocusTest', () => {
     const grid = createGrid(12);
 
     // Right arrow
-    let whenFocusChanged = eventToPromise('cr-grid-focus-changed', grid) as
-        Promise<CustomEvent<HTMLElement>>;
+    let whenFocusChanged =
+        eventToPromise<CustomEvent<HTMLElement>>('cr-grid-focus-changed', grid);
     keydown(grid.children[0]!, 'ArrowRight');
     let event = await whenFocusChanged;
     assertEquals(grid.children[1]!, event.detail);
     assertFocus(grid.children[1]!);
 
     // Left arrow
-    whenFocusChanged = eventToPromise('cr-grid-focus-changed', grid) as
-        Promise<CustomEvent<HTMLElement>>;
+    whenFocusChanged =
+        eventToPromise<CustomEvent<HTMLElement>>('cr-grid-focus-changed', grid);
     keydown(grid.children[1]!, 'ArrowLeft');
     event = await whenFocusChanged;
     assertEquals(grid.children[0]!, event.detail);
     assertFocus(grid.children[0]!);
 
     // Down arrow
-    whenFocusChanged = eventToPromise('cr-grid-focus-changed', grid) as
-        Promise<CustomEvent<HTMLElement>>;
+    whenFocusChanged =
+        eventToPromise<CustomEvent<HTMLElement>>('cr-grid-focus-changed', grid);
     keydown(grid.children[0]!, 'ArrowDown');
     event = await whenFocusChanged;
     assertEquals(grid.children[6]!, event.detail);
     assertFocus(grid.children[6]!);
 
     // Up arrow
-    whenFocusChanged = eventToPromise('cr-grid-focus-changed', grid) as
-        Promise<CustomEvent<HTMLElement>>;
+    whenFocusChanged =
+        eventToPromise<CustomEvent<HTMLElement>>('cr-grid-focus-changed', grid);
     keydown(grid.children[6]!, 'ArrowUp');
     event = await whenFocusChanged;
     assertEquals(grid.children[0]!, event.detail);

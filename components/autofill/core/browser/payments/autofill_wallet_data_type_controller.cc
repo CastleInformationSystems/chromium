@@ -4,12 +4,17 @@
 
 #include "components/autofill/core/browser/payments/autofill_wallet_data_type_controller.h"
 
+#include <memory>
 #include <utility>
 
+#include "base/check.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/prefs/pref_service.h"
+#include "components/sync/base/data_type.h"
+#include "components/sync/base/sync_stop_metadata_fate.h"
+#include "components/sync/model/data_type_controller_delegate.h"
+#include "components/sync/service/data_type_controller.h"
 #include "components/sync/service/sync_service.h"
 
 namespace browser_sync {
@@ -30,7 +35,6 @@ AutofillWalletDataTypeController::AutofillWalletDataTypeController(
   CHECK(type == syncer::AUTOFILL_WALLET_CREDENTIAL ||
         type == syncer::AUTOFILL_WALLET_DATA ||
         type == syncer::AUTOFILL_WALLET_METADATA ||
-        type == syncer::AUTOFILL_WALLET_OFFER ||
         type == syncer::AUTOFILL_WALLET_USAGE);
   CHECK(pref_service);
   CHECK(sync_service);
@@ -44,7 +48,7 @@ AutofillWalletDataTypeController::~AutofillWalletDataTypeController() {
 
 void AutofillWalletDataTypeController::Stop(syncer::SyncStopMetadataFate fate,
                                             StopCallback callback) {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   // Special case: For Wallet-related data types, we want to clear all data
   // even when Sync is stopped temporarily, regardless of incoming fate value.
   DataTypeController::Stop(syncer::SyncStopMetadataFate::CLEAR_METADATA,
@@ -54,7 +58,7 @@ void AutofillWalletDataTypeController::Stop(syncer::SyncStopMetadataFate fate,
 syncer::DataTypeController::PreconditionState
 AutofillWalletDataTypeController::GetPreconditionState(
     const PreconditionContext& context) const {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   bool preconditions_met =
       pref_service_->GetBoolean(autofill::prefs::kAutofillCreditCardEnabled);
   return preconditions_met ? PreconditionState::kPreconditionsMet
@@ -62,7 +66,7 @@ AutofillWalletDataTypeController::GetPreconditionState(
 }
 
 void AutofillWalletDataTypeController::OnUserPrefChanged() {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   sync_service_->DataTypePreconditionChanged(type());
 }
 
@@ -76,7 +80,7 @@ void AutofillWalletDataTypeController::SubscribeToPrefChanges() {
 
 void AutofillWalletDataTypeController::OnStateChanged(
     syncer::SyncService* sync) {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   sync_service_->DataTypePreconditionChanged(type());
 }
 

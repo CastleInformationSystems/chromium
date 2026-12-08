@@ -15,24 +15,23 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gtest_util.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_clock.h"
 #include "base/time/clock.h"
 #include "base/time/time.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/extensions/cws_info_service.h"
 #include "chrome/browser/extensions/cws_info_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/password_manager_test_util.h"
-#include "chrome/browser/permissions/notifications_engagement_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service.h"
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service_factory.h"
 #include "chrome/browser/ui/safety_hub/mock_safe_browsing_database_manager.h"
-#include "chrome/browser/ui/safety_hub/notification_permission_review_service_factory.h"
 #include "chrome/browser/ui/safety_hub/password_status_check_service.h"
 #include "chrome/browser/ui/safety_hub/password_status_check_service_factory.h"
+#include "chrome/browser/ui/safety_hub/revoked_permissions_result.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_constants.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_test_util.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_util.h"
@@ -55,8 +54,11 @@
 #include "components/content_settings/core/common/features.h"
 #include "components/crx_file/id_util.h"
 #include "components/desktop_to_mobile_promos/features.h"
+#include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/permissions/constants.h"
+#include "components/safe_browsing/buildflags.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/sync_preferences/features.h"
@@ -65,6 +67,7 @@
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_ui.h"
+#include "extensions/browser/cws_info_service.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_prefs_factory.h"
 #include "extensions/browser/extension_registry.h"
@@ -76,6 +79,7 @@
 #include "url/gurl.h"
 
 using extensions::mojom::ManifestLocation;
+using password_manager::PasswordString;
 using password_manager::TestPasswordStore;
 using safety_hub::SafetyHubCardState;
 
@@ -88,8 +92,6 @@ constexpr char16_t kUsername[] = u"bob";
 constexpr char16_t kCompromisedPassword[] = u"fnlsr4@cm^mdls@fkspnsg3d";
 constexpr ContentSettingsType kUnusedRegularPermission =
     ContentSettingsType::GEOLOCATION;
-constexpr ContentSettingsType kUnusedChooserPermission =
-    ContentSettingsType::FILE_SYSTEM_ACCESS_CHOOSER_DATA;
 const base::TimeDelta kLifetime = base::Days(30);
 
 namespace {
@@ -126,9 +128,6 @@ class SafetyHubHandlerTest : public testing::Test {
     feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
         {{content_settings::features::kSafetyCheckUnusedSitePermissions, {}},
-         {content_settings::features::
-              kSafetyCheckUnusedSitePermissionsForSupportedChooserPermissions,
-          {}},
          {features::kSafetyHubExtensionsUwSTrigger, {}},
          {features::kSafetyHubExtensionsOffStoreTrigger, {}},
          {kMobilePromoOnDesktopWithReminder,
@@ -144,13 +143,14 @@ class SafetyHubHandlerTest : public testing::Test {
     clock_.SetNow(time);
 
     safety_hub_test_util::CreateRevokedPermissionsService(profile());
-    safety_hub_test_util::CreateNotificationPermissionsReviewService(profile());
 
     hcsm_ = HostContentSettingsMapFactory::GetForProfile(profile());
     hcsm_->SetClockForTesting(&clock_);
 
-    // Set up safe browsing service.
+    // Set up Safe Browsing when it is available.
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
     SetUpSafeBrowsingService();
+#endif
 
     handler_ = std::make_unique<SafetyHubHandler>(profile());
     handler()->set_web_ui(web_ui());
@@ -166,43 +166,17 @@ class SafetyHubHandlerTest : public testing::Test {
     if (partition) {
       partition->WaitForDeletionTasksForTesting();
     }
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
     TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(nullptr);
-  }
-
-  void AddNotificationPermissionsForReview() {
-    // Set a host to have large number of notifications and keep engagement as
-    // NONE.
-    GURL url = GURL("https://example0.org:443");
-    hcsm()->SetContentSettingDefaultScope(
-        url, GURL(), ContentSettingsType::NOTIFICATIONS, CONTENT_SETTING_ALLOW);
-    auto* notifications_engagement_service =
-        NotificationsEngagementServiceFactory::GetForProfile(profile());
-    notifications_engagement_service->RecordNotificationDisplayed(url, 35);
-
-    // Trigger the update for changes to be seen.
-    NotificationPermissionsReviewService* service =
-        NotificationPermissionsReviewServiceFactory::GetForProfile(profile());
-    CHECK(service);
-    service->UpdateAsync();
-    RunUntilIdle();
+#endif
   }
 
   void AddRevokedPermission() {
-    auto dict =
-        base::DictValue()
-            .Set(permissions::kRevokedKey,
-                 base::ListValue()
-                     .Append(UnusedSitePermissionsManager::
-                                 ConvertContentSettingsTypeToKey(
-                                     kUnusedRegularPermission))
-                     .Append(UnusedSitePermissionsManager::
-                                 ConvertContentSettingsTypeToKey(
-                                     kUnusedChooserPermission)))
-            .Set(permissions::kRevokedChooserPermissionsKey,
-                 base::DictValue().Set(UnusedSitePermissionsManager::
-                                           ConvertContentSettingsTypeToKey(
-                                               kUnusedChooserPermission),
-                                       base::DictValue().Set("foo", "bar")));
+    auto dict = base::DictValue().Set(
+        permissions::kRevokedKey,
+        base::ListValue().Append(
+            UnusedSitePermissionsManager::ConvertContentSettingsTypeToKey(
+                kUnusedRegularPermission)));
 
     content_settings::ContentSettingConstraints constraint(clock()->Now());
     constraint.set_lifetime(kLifetime);
@@ -245,18 +219,9 @@ class SafetyHubHandlerTest : public testing::Test {
     auto dict =
         base::DictValue()
             .Set(permissions::kRevokedKey,
-                 base::ListValue()
-                     .Append(UnusedSitePermissionsManager::
-                                 ConvertContentSettingsTypeToKey(
-                                     kUnusedRegularPermission))
-                     .Append(UnusedSitePermissionsManager::
-                                 ConvertContentSettingsTypeToKey(
-                                     kUnusedChooserPermission)))
-            .Set(permissions::kRevokedChooserPermissionsKey,
-                 base::DictValue().Set(UnusedSitePermissionsManager::
-                                           ConvertContentSettingsTypeToKey(
-                                               kUnusedChooserPermission),
-                                       base::DictValue().Set("foo", "bar")))
+                 base::ListValue().Append(UnusedSitePermissionsManager::
+                                              ConvertContentSettingsTypeToKey(
+                                                  kUnusedRegularPermission)))
             .Set(safety_hub::kExpirationKey,
                  base::TimeToValue(constraint.expiration()))
             .Set(safety_hub::kLifetimeKey,
@@ -268,8 +233,8 @@ class SafetyHubHandlerTest : public testing::Test {
   }
 
   void CreateLeakedCredential() {
-    profile_store().AddLogin(
-        MakeForm(kUsername, kCompromisedPassword, kUsedTestSite, true));
+    profile_store().AddLogin(password_manager::FromPasswordForm(
+        MakeForm(kUsername, kCompromisedPassword, kUsedTestSite, true)));
     PasswordStatusCheckService* password_service =
         PasswordStatusCheckServiceFactory::GetForProfile(profile());
     safety_hub_test_util::UpdatePasswordCheckServiceAsync(password_service);
@@ -277,8 +242,8 @@ class SafetyHubHandlerTest : public testing::Test {
   }
 
   void FixLeakedCredential() {
-    profile_store().UpdateLogin(
-        MakeForm(kUsername, u"new_fnlsr4@cm^mls@fkspnsg3d"));
+    profile_store().UpdateLogin(password_manager::FromPasswordForm(
+        MakeForm(kUsername, u"new_fnlsr4@cm^mls@fkspnsg3d")));
     PasswordStatusCheckService* password_service =
         PasswordStatusCheckServiceFactory::GetForProfile(profile());
     safety_hub_test_util::UpdatePasswordCheckServiceAsync(password_service);
@@ -312,26 +277,12 @@ class SafetyHubHandlerTest : public testing::Test {
     EXPECT_EQ(ContentSetting::CONTENT_SETTING_ASK,
               hcsm()->GetContentSetting(GURL(url), GURL(url),
                                         kUnusedRegularPermission));
-    EXPECT_EQ(base::Value(),
-              hcsm()->GetWebsiteSetting(GURL(url), GURL(url),
-                                        kUnusedChooserPermission));
   }
 
   void ExpectRevokedAbusiveNotificationPermission(const std::string& url) {
     EXPECT_EQ(ContentSetting::CONTENT_SETTING_ASK,
               hcsm()->GetContentSetting(GURL(url), GURL(url),
                                         ContentSettingsType::NOTIFICATIONS));
-  }
-
-  void ValidateNotificationPermissionUpdate() {
-    const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-    EXPECT_EQ("cr.webUIListenerCallback", data.function_name());
-
-    ASSERT_TRUE(data.arg1()->is_string());
-    EXPECT_EQ("notification-permission-review-list-maybe-changed",
-              data.arg1()->GetString());
-
-    ASSERT_TRUE(data.arg2()->is_list());
   }
 
   void SetPrefsForSafeBrowsing(bool is_enabled,
@@ -444,14 +395,6 @@ class SafetyHubHandlerTest : public testing::Test {
         isModuleRecommended ? AddTriggeringExtension()
                             : ClearTriggeringExtensions();
         break;
-      case SafetyHubHandler::SafetyHubModule::kNotifications:
-        hcsm()->ClearSettingsForOneType(
-            ContentSettingsType::NOTIFICATION_PERMISSION_REVIEW);
-        isModuleRecommended
-            ? AddNotificationPermissionsForReview()
-            : handler()->HandleIgnoreOriginsForNotificationPermissionReview(
-                  base::ListValue().Append(GetOriginList(1)));
-        break;
       case SafetyHubHandler::SafetyHubModule::kUnusedSitePermissions:
         isModuleRecommended
             ? AddRevokedPermission()
@@ -534,7 +477,7 @@ class SafetyHubHandlerTest : public testing::Test {
                                           bool is_leaked = false) {
     password_manager::PasswordForm form;
     form.username_value = username;
-    form.password_value = password;
+    form.password_value = PasswordString(std::u16string(password));
     form.signon_realm = origin;
     form.url = GURL(origin);
 
@@ -568,6 +511,7 @@ class SafetyHubHandlerTest : public testing::Test {
   }
 
  private:
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   void SetUpSafeBrowsingService() {
     mock_database_manager_ =
         base::MakeRefCounted<MockSafeBrowsingDatabaseManager>();
@@ -578,6 +522,7 @@ class SafetyHubHandlerTest : public testing::Test {
     TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(
         safe_browsing_factory_->CreateSafeBrowsingService());
   }
+#endif
 
   base::test::ScopedFeatureList feature_list_;
   content::BrowserTaskEnvironment task_environment_;
@@ -590,9 +535,11 @@ class SafetyHubHandlerTest : public testing::Test {
   scoped_refptr<password_manager::TestPasswordStore> account_store_ =
       CreateAndUseTestAccountPasswordStore(&profile_);
   std::unique_ptr<SafetyHubHandler> handler_;
-  scoped_refptr<MockSafeBrowsingDatabaseManager> mock_database_manager_;
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   std::unique_ptr<safe_browsing::TestSafeBrowsingServiceFactory>
       safe_browsing_factory_;
+#endif
+  scoped_refptr<MockSafeBrowsingDatabaseManager> mock_database_manager_;
 };
 
 TEST_F(SafetyHubHandlerTest, PopulateUnusedSitePermissionsData) {
@@ -621,12 +568,6 @@ TEST_F(SafetyHubHandlerTest, PopulateUnusedSitePermissionsData) {
   const auto lifetime = base::ValueToTimeDelta(
       *revoked_permission_dict.Find(safety_hub::kLifetimeKey));
   EXPECT_EQ(lifetime, kLifetime);
-
-  const auto* chooser_permissions_data = revoked_permission_dict.FindDict(
-      safety_hub::kSafetyHubChooserPermissionsData);
-  EXPECT_TRUE(chooser_permissions_data->contains(
-      UnusedSitePermissionsManager::ConvertContentSettingsTypeToKey(
-          kUnusedChooserPermission)));
 }
 
 TEST_F(SafetyHubHandlerTest, HandleAllowPermissionsAgainForUnusedSite) {
@@ -655,10 +596,6 @@ TEST_F(SafetyHubHandlerTest, HandleAllowPermissionsAgainForUnusedSite) {
       ContentSetting::CONTENT_SETTING_ALLOW,
       hcsm()->GetContentSetting(GURL(kUnusedTestSite), GURL(kUnusedTestSite),
                                 kUnusedRegularPermission));
-  EXPECT_EQ(
-      base::DictValue().Set("foo", "bar"),
-      hcsm()->GetWebsiteSetting(GURL(kUnusedTestSite), GURL(kUnusedTestSite),
-                                kUnusedChooserPermission));
 
   // Undoing restores the initial state.
   handler()->HandleUndoAllowPermissionsAgainForUnusedSite(
@@ -692,6 +629,8 @@ TEST_F(SafetyHubHandlerTest,
             handler()->PopulateUnusedSitePermissionsData());
 }
 
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+
 TEST_F(SafetyHubHandlerTest, PopulateAbusiveAndUnusedSitePermissionsData) {
   AddAbusiveNotificationPermission();
   AddRevokedPermission();
@@ -714,23 +653,42 @@ TEST_F(SafetyHubHandlerTest, PopulateAbusiveAndUnusedSitePermissionsData) {
   // Unused site url should have unused permissions in permission list.
   auto* revoked_permission_list_unused =
       revoked_permissions[0].GetDict().FindList(site_settings::kPermissions);
-  EXPECT_EQ((*revoked_permission_list_unused)[0], "location");
-  EXPECT_EQ((*revoked_permission_list_unused)[1],
-            "file-system-access-handles-data");
+  EXPECT_EQ(revoked_permission_list_unused->size(), 1u);
+  EXPECT_EQ(*(*revoked_permission_list_unused)[0].GetDict().FindString(
+                site_settings::kType),
+            "location");
 
   // Abusive and unused site url should have both notifications and unused
   // permissions in permission list.
   auto* revoked_permission_list_abusive_and_unused =
       revoked_permissions[1].GetDict().FindList(site_settings::kPermissions);
-  EXPECT_EQ((*revoked_permission_list_abusive_and_unused)[0], "location");
-  EXPECT_EQ((*revoked_permission_list_abusive_and_unused)[1], "notifications");
-  EXPECT_EQ((*revoked_permission_list_abusive_and_unused)[2],
-            "file-system-access-handles-data");
+  EXPECT_EQ(revoked_permission_list_abusive_and_unused->size(), 2u);
+  EXPECT_EQ(
+      *(*revoked_permission_list_abusive_and_unused)[0].GetDict().FindString(
+          site_settings::kType),
+      "location");
+  EXPECT_EQ(
+      *(*revoked_permission_list_abusive_and_unused)[1].GetDict().FindString(
+          site_settings::kType),
+      "notifications");
 
   // Abusive notification url should have notifications in permission list.
   auto* revoked_permission_list_abusive =
       revoked_permissions[2].GetDict().FindList(site_settings::kPermissions);
-  EXPECT_EQ((*revoked_permission_list_abusive)[0], "notifications");
+  EXPECT_EQ(*(*revoked_permission_list_abusive)[0].GetDict().FindString(
+                site_settings::kType),
+            "notifications");
+
+  // Each entry should expose its revocation type under the key read by the
+  // WebUI (`UnusedSitePermissions.revocationType`).
+  EXPECT_EQ(revoked_permissions[0].GetDict().FindInt("revocationType"),
+            static_cast<int>(PermissionsRevocationType::kUnusedPermissions));
+  EXPECT_EQ(revoked_permissions[1].GetDict().FindInt("revocationType"),
+            static_cast<int>(PermissionsRevocationType::
+                                 kUnusedPermissionsAndAbusiveNotifications));
+  EXPECT_EQ(revoked_permissions[2].GetDict().FindInt("revocationType"),
+            static_cast<int>(
+                PermissionsRevocationType::kAbusiveNotificationPermissions));
 
   // Notifications should not be allowed.
   ExpectRevokedAbusiveNotificationPermission(kAbusiveAndUnusedTestSite);
@@ -858,116 +816,7 @@ TEST_F(SafetyHubHandlerTest,
       2U);
 }
 
-TEST_F(SafetyHubHandlerTest,
-       HandleIgnoreOriginsForNotificationPermissionReview) {
-  HostContentSettingsMap* content_settings =
-      HostContentSettingsMapFactory::GetForProfile(profile());
-  ContentSettingsForOneType ignored_patterns =
-      content_settings->GetSettingsForOneType(
-          ContentSettingsType::NOTIFICATION_PERMISSION_REVIEW);
-  ASSERT_EQ(0U, ignored_patterns.size());
-
-  base::ListValue args;
-  args.Append(GetOriginList(1));
-  handler()->HandleIgnoreOriginsForNotificationPermissionReview(args);
-
-  // Check there is 1 origin in ignore list.
-  ignored_patterns = content_settings->GetSettingsForOneType(
-      ContentSettingsType::NOTIFICATION_PERMISSION_REVIEW);
-  ASSERT_EQ(1U, ignored_patterns.size());
-
-  ValidateNotificationPermissionUpdate();
-}
-
-TEST_F(SafetyHubHandlerTest,
-       HandleUndoIgnoreOriginsForNotificationPermissionReview) {
-  base::ListValue args;
-  args.Append(GetOriginList(1));
-  handler()->HandleIgnoreOriginsForNotificationPermissionReview(args);
-
-  // Check there is 1 origin in ignore list.
-  HostContentSettingsMap* content_settings =
-      HostContentSettingsMapFactory::GetForProfile(profile());
-  ContentSettingsForOneType ignored_patterns =
-      content_settings->GetSettingsForOneType(
-          ContentSettingsType::NOTIFICATION_PERMISSION_REVIEW);
-  ASSERT_EQ(1U, ignored_patterns.size());
-
-  // Check there are no origins in ignore list.
-  handler()->HandleUndoIgnoreOriginsForNotificationPermissionReview(args);
-  ignored_patterns = content_settings->GetSettingsForOneType(
-      ContentSettingsType::NOTIFICATION_PERMISSION_REVIEW);
-  ASSERT_EQ(0U, ignored_patterns.size());
-}
-
-TEST_F(SafetyHubHandlerTest, HandleAllowNotificationPermissionForOrigins) {
-  base::ListValue args;
-  base::ListValue origins = GetOriginList(2);
-  args.Append(origins.Clone());
-  handler()->HandleAllowNotificationPermissionForOrigins(args);
-
-  // Check the permission for the two origins is allow.
-  HostContentSettingsMap* content_settings =
-      HostContentSettingsMapFactory::GetForProfile(profile());
-  ContentSettingsForOneType notification_permissions =
-      content_settings->GetSettingsForOneType(
-          ContentSettingsType::NOTIFICATIONS);
-  auto type = content_settings->GetContentSetting(
-      GURL(origins[0].GetString()), GURL(), ContentSettingsType::NOTIFICATIONS);
-  ASSERT_EQ(CONTENT_SETTING_ALLOW, type);
-
-  type = content_settings->GetContentSetting(
-      GURL(origins[1].GetString()), GURL(), ContentSettingsType::NOTIFICATIONS);
-  ASSERT_EQ(CONTENT_SETTING_ALLOW, type);
-
-  ValidateNotificationPermissionUpdate();
-}
-
-TEST_F(SafetyHubHandlerTest, HandleBlockNotificationPermissionForOrigins) {
-  base::ListValue args;
-  base::ListValue origins = GetOriginList(2);
-  args.Append(origins.Clone());
-
-  handler()->HandleBlockNotificationPermissionForOrigins(args);
-
-  // Check the permission for the two origins is block.
-  HostContentSettingsMap* content_settings =
-      HostContentSettingsMapFactory::GetForProfile(profile());
-  ContentSettingsForOneType notification_permissions =
-      content_settings->GetSettingsForOneType(
-          ContentSettingsType::NOTIFICATIONS);
-  auto type = content_settings->GetContentSetting(
-      GURL(origins[0].GetString()), GURL(), ContentSettingsType::NOTIFICATIONS);
-  ASSERT_EQ(CONTENT_SETTING_BLOCK, type);
-
-  type = content_settings->GetContentSetting(
-      GURL(origins[1].GetString()), GURL(), ContentSettingsType::NOTIFICATIONS);
-  ASSERT_EQ(CONTENT_SETTING_BLOCK, type);
-
-  ValidateNotificationPermissionUpdate();
-}
-
-TEST_F(SafetyHubHandlerTest, HandleResetNotificationPermissionForOrigins) {
-  HostContentSettingsMap* content_settings =
-      HostContentSettingsMapFactory::GetForProfile(profile());
-  base::ListValue args;
-  base::ListValue origins = GetOriginList(1);
-  args.Append(origins.Clone());
-
-  content_settings->SetContentSettingCustomScope(
-      ContentSettingsPattern::FromString(origins[0].GetString()),
-      ContentSettingsPattern::Wildcard(), ContentSettingsType::NOTIFICATIONS,
-      CONTENT_SETTING_ALLOW);
-
-  handler()->HandleResetNotificationPermissionForOrigins(args);
-
-  // Check the permission for the origin is reset.
-  auto type = content_settings->GetContentSetting(
-      GURL(origins[0].GetString()), GURL(), ContentSettingsType::NOTIFICATIONS);
-  ASSERT_EQ(CONTENT_SETTING_ASK, type);
-
-  ValidateNotificationPermissionUpdate();
-}
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 
 TEST_F(SafetyHubHandlerTest, HandleGetSafeBrowsingCardData_EnabledEnhanced) {
   SetPrefsForSafeBrowsing(true, true, SettingManager::USER);
@@ -1076,6 +925,8 @@ TEST_F(SafetyHubHandlerTest, RevokeAllContentSettingTypes) {
           ContentSettingsType::CAMERA_PAN_TILT_ZOOM,
           ContentSettingsType::FILE_SYSTEM_ACCESS_EXTENDED_PERMISSION,
           ContentSettingsType::POINTER_LOCK,
+          ContentSettingsType::LOCAL_NETWORK_ACCESS,
+          ContentSettingsType::SUB_APPS_WITHOUT_PROMPTS,
           // clang-format on
       });
 
@@ -1177,7 +1028,6 @@ TEST_F(SafetyHubHandlerTest,
   modules.push_back(SafetyHubHandler::SafetyHubModule::kVersion);
   modules.push_back(SafetyHubHandler::SafetyHubModule::kSafeBrowsing);
   modules.push_back(SafetyHubHandler::SafetyHubModule::kExtensions);
-  modules.push_back(SafetyHubHandler::SafetyHubModule::kNotifications);
   modules.push_back(SafetyHubHandler::SafetyHubModule::kUnusedSitePermissions);
 
   std::vector<int> masks;
@@ -1242,11 +1092,6 @@ TEST_F(SafetyHubHandlerTest,
 
   ValidateEntryPointSubheader(
       l10n_util::GetStringUTF8(
-          IDS_SETTINGS_SAFETY_HUB_NOTIFICATIONS_MODULE_UPPERCASE_NAME),
-      SafetyHubHandler::SafetyHubModule::kNotifications);
-
-  ValidateEntryPointSubheader(
-      l10n_util::GetStringUTF8(
           IDS_SETTINGS_SAFETY_HUB_PERMISSIONS_MODULE_UPPERCASE_NAME),
       SafetyHubHandler::SafetyHubModule::kUnusedSitePermissions);
 }
@@ -1290,16 +1135,6 @@ TEST_F(SafetyHubHandlerTest,
   ValidateEntryPointSubheader(expected_subheader,
                               SafetyHubHandler::SafetyHubModule::kExtensions);
 
-  // The expected subheader should be "Passwords, notifications"
-  expected_subheader =
-      l10n_util::GetStringUTF8(IDS_SETTINGS_SAFETY_HUB_PASSWORDS_MODULE_NAME) +
-      l10n_util::GetStringUTF8(IDS_SETTINGS_SAFETY_HUB_MODULE_NAME_SEPARATOR) +
-      " " +
-      l10n_util::GetStringUTF8(
-          IDS_SETTINGS_SAFETY_HUB_NOTIFICATIONS_MODULE_LOWERCASE_NAME);
-  ValidateEntryPointSubheader(
-      expected_subheader, SafetyHubHandler::SafetyHubModule::kNotifications);
-
   // The expected subheader should be "Passwords, permissions"
   expected_subheader =
       l10n_util::GetStringUTF8(IDS_SETTINGS_SAFETY_HUB_PASSWORDS_MODULE_NAME) +
@@ -1323,11 +1158,9 @@ TEST_F(SafetyHubHandlerTest,
       SafetyHubHandler::SafetyHubModule::kSafeBrowsing, true);
   SetupTestToShowOrHideRecommendationForModule(
       SafetyHubHandler::SafetyHubModule::kExtensions, true);
-  SetupTestToShowOrHideRecommendationForModule(
-      SafetyHubHandler::SafetyHubModule::kNotifications, true);
 
   // The expected subheader should be "Passwords, Chrome update, Safe Browsing,
-  // extensions, notifications, permissions"
+  // extensions, permissions"
   std::string expected_subheader =
       l10n_util::GetStringUTF8(IDS_SETTINGS_SAFETY_HUB_PASSWORDS_MODULE_NAME) +
       l10n_util::GetStringUTF8(IDS_SETTINGS_SAFETY_HUB_MODULE_NAME_SEPARATOR) +
@@ -1342,10 +1175,6 @@ TEST_F(SafetyHubHandlerTest,
       " " +
       l10n_util::GetStringUTF8(
           IDS_SETTINGS_SAFETY_HUB_EXTENSIONS_MODULE_LOWERCASE_NAME) +
-      l10n_util::GetStringUTF8(IDS_SETTINGS_SAFETY_HUB_MODULE_NAME_SEPARATOR) +
-      " " +
-      l10n_util::GetStringUTF8(
-          IDS_SETTINGS_SAFETY_HUB_NOTIFICATIONS_MODULE_LOWERCASE_NAME) +
       l10n_util::GetStringUTF8(IDS_SETTINGS_SAFETY_HUB_MODULE_NAME_SEPARATOR) +
       " " +
       l10n_util::GetStringUTF8(
@@ -1405,9 +1234,7 @@ class SafetyHubHandlerUnusedPermissionRevocationDisabledTest
     feature_list_.InitWithFeatures(
         /*enabled_features=*/{},
         /*disabled_features=*/
-        {content_settings::features::kSafetyCheckUnusedSitePermissions,
-         content_settings::features::
-             kSafetyCheckUnusedSitePermissionsForSupportedChooserPermissions});
+        {content_settings::features::kSafetyCheckUnusedSitePermissions});
   }
 
   // If the test parameter is true, enable safe browsing and expect that abusive
@@ -1422,28 +1249,33 @@ class SafetyHubHandlerUnusedPermissionRevocationDisabledTest
     clock_.SetNow(time);
 
     safety_hub_test_util::CreateRevokedPermissionsService(profile());
-    safety_hub_test_util::CreateNotificationPermissionsReviewService(profile());
 
     hcsm_ = HostContentSettingsMapFactory::GetForProfile(profile());
     hcsm_->SetClockForTesting(&clock_);
 
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
     if (IsSafeBrowsingEnabled()) {
       SetUpSafeBrowsingService();
     }
+#endif
 
     handler_ = std::make_unique<SafetyHubHandler>(profile());
     handler()->set_web_ui(web_ui());
     handler()->AllowJavascript();
 
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
     if (IsSafeBrowsingEnabled()) {
       AddAbusiveNotificationPermission();
     }
+#endif
   }
 
   void TearDown() override {
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
     if (IsSafeBrowsingEnabled()) {
       TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(nullptr);
     }
+#endif
   }
 
   TestingProfile* profile() { return &profile_; }
@@ -1473,6 +1305,7 @@ class SafetyHubHandlerUnusedPermissionRevocationDisabledTest
   }
 
  private:
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   void SetUpSafeBrowsingService() {
     mock_database_manager_ =
         base::MakeRefCounted<MockSafeBrowsingDatabaseManager>();
@@ -1483,6 +1316,7 @@ class SafetyHubHandlerUnusedPermissionRevocationDisabledTest
     TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(
         safe_browsing_factory_->CreateSafeBrowsingService());
   }
+#endif
 
   base::test::ScopedFeatureList feature_list_;
   content::BrowserTaskEnvironment task_environment_;
@@ -1491,9 +1325,11 @@ class SafetyHubHandlerUnusedPermissionRevocationDisabledTest
   scoped_refptr<HostContentSettingsMap> hcsm_;
   base::SimpleTestClock clock_;
   std::unique_ptr<SafetyHubHandler> handler_;
-  scoped_refptr<MockSafeBrowsingDatabaseManager> mock_database_manager_;
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   std::unique_ptr<safe_browsing::TestSafeBrowsingServiceFactory>
       safe_browsing_factory_;
+#endif
+  scoped_refptr<MockSafeBrowsingDatabaseManager> mock_database_manager_;
 };
 
 TEST_P(SafetyHubHandlerUnusedPermissionRevocationDisabledTest,
@@ -1509,7 +1345,9 @@ TEST_P(SafetyHubHandlerUnusedPermissionRevocationDisabledTest,
 
     auto* revoked_permission_list =
         revoked_permissions[0].GetDict().FindList(site_settings::kPermissions);
-    EXPECT_EQ((*revoked_permission_list)[0], "notifications");
+    EXPECT_EQ(*(*revoked_permission_list)[0].GetDict().FindString(
+                  site_settings::kType),
+              "notifications");
     // Notifications should not be allowed.
     ExpectRevokedAbusiveNotificationPermission(kAbusiveTestSite);
   } else {
@@ -1621,4 +1459,8 @@ TEST_P(SafetyHubHandlerUnusedPermissionRevocationDisabledTest,
 
 INSTANTIATE_TEST_SUITE_P(All,
                          SafetyHubHandlerUnusedPermissionRevocationDisabledTest,
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
                          testing::Bool());
+#else
+                         testing::Values(false));
+#endif

@@ -7,8 +7,8 @@
 #include <stdint.h>
 
 #include <memory>
-#include <vector>
 
+#include "base/location.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
@@ -16,12 +16,11 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
-#include "third_party/blink/renderer/platform/peerconnection/rtc_scoped_refptr_cross_thread_copier.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/webrtc/api/frame_transformer_interface.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
 #include "third_party/webrtc/rtc_base/ref_counted_object.h"
 
 namespace blink {
@@ -34,6 +33,7 @@ class MockWebRtcTransformedFrameCallback
   MOCK_METHOD1(OnTransformedFrame,
                void(std::unique_ptr<webrtc::TransformableFrameInterface>));
   MOCK_METHOD0(StartShortCircuiting, void());
+  MOCK_METHOD0(StopShortCircuiting, void());
 };
 
 class MockTransformerCallbackHolder {
@@ -120,6 +120,28 @@ TEST_F(RTCEncodedAudioStreamTransformerTest,
   webrtc::scoped_refptr<MockWebRtcTransformedFrameCallback> webrtc_callback_2(
       new webrtc::RefCountedObject<MockWebRtcTransformedFrameCallback>());
   EXPECT_CALL(*webrtc_callback_2, StartShortCircuiting);
+  encoded_audio_stream_transformer_.RegisterTransformedFrameCallback(
+      webrtc_callback_2);
+}
+
+TEST_F(RTCEncodedAudioStreamTransformerTest, StopShortCircuitingPropagated) {
+  EXPECT_CALL(*webrtc_callback_, StartShortCircuiting);
+  encoded_audio_stream_transformer_.StartShortCircuiting();
+
+  EXPECT_CALL(*webrtc_callback_, StopShortCircuiting);
+  encoded_audio_stream_transformer_.StopShortCircuiting();
+}
+
+TEST_F(RTCEncodedAudioStreamTransformerTest,
+       ShortCircuitingNotSetOnLateRegisteredCallbackAfterStop) {
+  EXPECT_CALL(*webrtc_callback_, StartShortCircuiting);
+  EXPECT_CALL(*webrtc_callback_, StopShortCircuiting);
+  encoded_audio_stream_transformer_.StartShortCircuiting();
+  encoded_audio_stream_transformer_.StopShortCircuiting();
+
+  webrtc::scoped_refptr<MockWebRtcTransformedFrameCallback> webrtc_callback_2(
+      new webrtc::RefCountedObject<MockWebRtcTransformedFrameCallback>());
+  EXPECT_CALL(*webrtc_callback_2, StartShortCircuiting).Times(0);
   encoded_audio_stream_transformer_.RegisterTransformedFrameCallback(
       webrtc_callback_2);
 }

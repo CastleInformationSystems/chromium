@@ -10,14 +10,15 @@
 #include "third_party/blink/renderer/core/layout/box_fragment_builder.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_node.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_sizing_tree.h"
+#include "third_party/blink/renderer/core/layout/grid/grid_track_sizing_algorithm.h"
 #include "third_party/blink/renderer/core/layout/layout_algorithm.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
 
 enum class GridItemContributionType;
-enum class SizingConstraint;
 class ConstraintSpace;
+class GridGapGeometry;
 struct GridItemPlacementData;
 
 class CORE_EXPORT GridLayoutAlgorithm
@@ -32,10 +33,11 @@ class CORE_EXPORT GridLayoutAlgorithm
   using LayoutAlgorithm::Style;
 
   const LayoutResult* Layout();
-  MinMaxSizesResult ComputeMinMaxSizes(const MinMaxSizesFloatInput&);
+  MinMaxSizesResult ComputeMinMaxSizes(const MinMaxSizesInput&);
 
   LayoutUnit ComputeSubgridIntrinsicBlockSize(
-      const GridSizingSubtree& sizing_subtree) const;
+      const GridSizingSubtree& sizing_subtree,
+      SizingConstraint sizing_constraint) const;
   MinMaxSizes ComputeSubgridMinMaxSizes(
       const GridSizingSubtree& sizing_subtree) const;
 
@@ -45,41 +47,85 @@ class CORE_EXPORT GridLayoutAlgorithm
       const GridPlacementData& placement_data,
       const GridLayoutData& layout_data,
       const ComputedStyle& grid_style,
-      const BoxStrut& borders,
-      const LogicalSize& border_box_size,
-      GridItemData* out_of_flow_item);
+      const LogicalRect& padding_box_rect,
+      GridItemData* item);
 
+  // TODO(layout-dev): It would be cleaner to split out creating the line
+  // resolver and merging it with the parent line names (in the case of
+  // subgrids) as separate methods. This would allow us to skip the latter in
+  // the case of `can_inherit_line_names_from_parent` rather than needing to
+  // pass that in.
   GridLineResolver BuildGridLineResolver(
       const GridArea& subgrid_area = GridArea(),
-      const GridLineResolver* opt_parent_line_resolver = nullptr) const;
+      const GridLineResolver* opt_parent_line_resolver = nullptr,
+      bool can_inherit_line_names_from_parent = true) const;
 
   // Builds a sizing track collection for `track_direction` and sets it on
-  // `layout_data`.
-  void BuildSizingCollection(GridTrackSizingDirection track_direction,
-                             const GridLineResolver& line_resolver,
-                             GridItems& grid_items,
-                             GridLayoutData& layout_data) const;
+  // `layout_data`. `sizing_constraint`, `needs_intrinsic_track_size`, and
+  // `opt_virtual_items` are not used in Grid. However, they are needed to
+  // maintain the same method signature as grid lanes for common use.
+  void BuildSizingCollection(
+      GridTrackSizingDirection track_direction,
+      const GridLineResolver& line_resolver,
+      GridItems& grid_items,
+      GridLayoutData& layout_data,
+      SizingConstraint sizing_constraint = SizingConstraint::kLayout,
+      bool needs_intrinsic_track_size = false,
+      VirtualItems** opt_virtual_items = nullptr) const;
 
   // `containing_grid_area` is an optional out parameter that holds the computed
   // grid area (offset and size) of the specified grid item.
+  // `opt_fixed_inline_size` isn't used here, but is needed to maintain the same
+  // method signature as grid lanes for common use.
   ConstraintSpace CreateConstraintSpaceForLayout(
-      const GridItemData& grid_item,
-      const GridLayoutData& layout_data,
-      GridLayoutSubtree&& opt_layout_subtree = GridLayoutSubtree(),
+      const SubgriddedItemData& subgridded_item,
+      const GridLayoutSubtree* opt_layout_subtree = nullptr,
       LogicalRect* containing_grid_area = nullptr,
       LayoutUnit unavailable_block_size = LayoutUnit(),
       bool min_block_size_should_encompass_intrinsic_size = false,
-      std::optional<LayoutUnit> opt_child_block_offset = std::nullopt) const;
+      std::optional<LayoutUnit> opt_child_block_offset = std::nullopt,
+      std::optional<LayoutUnit> opt_fixed_inline_size = std::nullopt) const;
 
   LogicalSize GetGridAvailableSize() const { return grid_available_size_; }
+
+  // Initializes the track sizes of a grid sizing subtree.
+  void InitializeTrackSizes(const GridSizingSubtree& sizing_subtree,
+                            const SubgriddedItemData& opt_subgrid_data,
+                            const std::optional<GridTrackSizingDirection>&
+                                opt_track_direction = std::nullopt) const;
+
+  // Computes and caches the used track sizes of a grid sizing subtree.
+  void CompleteTrackSizingAlgorithm(
+      const GridSizingSubtree& sizing_subtree,
+      const SubgriddedItemData& opt_subgrid_data,
+      GridTrackSizingDirection track_direction,
+      SizingConstraint sizing_constraint,
+      bool* opt_needs_additional_pass = nullptr) const;
+
+  // Performs the final baseline alignment pass of a grid sizing subtree.
+  void ComputeBaselineAlignment(
+      const GridLayoutTree* layout_tree,
+      const GridSizingSubtree& sizing_subtree,
+      const SubgriddedItemData& opt_subgrid_data,
+      const std::optional<GridTrackSizingDirection>& opt_track_direction,
+      SizingConstraint sizing_constraint,
+      bool is_measure_after_layout = false) const;
+
+  // Resolves deferred nested-subgrid baselines with a bottom-up pass, so that
+  // each grid sees finalized children when it's measured.
+  void ResolveBaselinesInStandaloneAxes(
+      const GridSizingSubtree& sizing_subtree,
+      GridSizingTree* sizing_tree,
+      SizingConstraint sizing_constraint,
+      bool is_measure_after_layout = false) const;
 
  private:
   friend class GridLayoutAlgorithmTest;
 
   const LayoutResult* LayoutInternal();
 
-  GridLayoutSubtree ComputeGridGeometry(
-      GridItems* grid_items,
+  const GridLayoutSubtree* ComputeGridGeometry(
+      GridItems** grid_items,
       LayoutUnit* intrinsic_block_size,
       HeapVector<Member<LayoutBox>>* oof_children);
 
@@ -103,18 +149,22 @@ class CORE_EXPORT GridLayoutAlgorithm
       wtf_size_t subgrid_span_size,
       GridTrackSizingDirection track_direction) const;
 
+  // Selects which baseline-collection phase a call performs; each phase
+  // includes a different subset of grid items.
+  enum class BaselineCollectionPhase {
+    kBaselinesForTrackSizing,
+    kFinalBaselines,
+    kBaselinesForStandaloneAxes,
+  };
+
   // Determines the major/minor alignment baselines for each row/column based on
   // each item in `grid_items`, and stores the results in `track_collection`.
-  void ComputeGridItemBaselines(const GridLayoutTreePtr& layout_tree,
+  void ComputeGridItemBaselines(const GridLayoutTree* layout_tree,
                                 const GridSizingSubtree& sizing_subtree,
                                 GridTrackSizingDirection track_direction,
-                                SizingConstraint sizing_constraint) const;
-
-  // Initializes the track sizes of a grid sizing subtree.
-  void InitializeTrackSizes(
-      const GridSizingSubtree& sizing_subtree,
-      const SubgriddedItemData& opt_subgrid_data,
-      const std::optional<GridTrackSizingDirection>& opt_track_direction) const;
+                                SizingConstraint sizing_constraint,
+                                BaselineCollectionPhase phase,
+                                bool is_measure_after_layout) const;
 
   // Helper that calls the method above for the entire grid sizing tree.
   void InitializeTrackSizes(GridSizingTree* sizing_tree,
@@ -127,27 +177,12 @@ class CORE_EXPORT GridLayoutAlgorithm
                              GridTrackSizingDirection track_direction,
                              SizingConstraint sizing_constraint) const;
 
-  // Computes and caches the used track sizes of a grid sizing subtree.
-  void CompleteTrackSizingAlgorithm(const GridSizingSubtree& sizing_subtree,
-                                    const SubgriddedItemData& opt_subgrid_data,
-                                    GridTrackSizingDirection track_direction,
-                                    SizingConstraint sizing_constraint,
-                                    bool* opt_needs_additional_pass) const;
-
   // Helper that calls the method above for the entire grid sizing tree.
   void CompleteTrackSizingAlgorithm(
       GridTrackSizingDirection track_direction,
       SizingConstraint sizing_constraint,
       GridSizingTree* sizing_tree,
       bool* opt_needs_additional_pass = nullptr) const;
-
-  // Performs the final baseline alignment pass of a grid sizing subtree.
-  void ComputeBaselineAlignment(
-      const GridLayoutTreePtr& layout_tree,
-      const GridSizingSubtree& sizing_subtree,
-      const SubgriddedItemData& opt_subgrid_data,
-      const std::optional<GridTrackSizingDirection>& opt_track_direction,
-      SizingConstraint sizing_constraint) const;
 
   // Helper that calls the method above for the entire grid sizing tree.
   void CompleteFinalBaselineAlignment(GridSizingTree* sizing_tree) const;
@@ -162,7 +197,7 @@ class CORE_EXPORT GridLayoutAlgorithm
       const GridItemData& grid_item,
       const LogicalSize& containing_grid_area_size,
       const LogicalSize& fixed_available_size,
-      GridLayoutSubtree&& opt_layout_subtree = GridLayoutSubtree(),
+      const GridLayoutSubtree* opt_layout_subtree = nullptr,
       bool min_block_size_should_encompass_intrinsic_size = false,
       std::optional<LayoutUnit> opt_child_block_offset = std::nullopt) const;
 
@@ -190,7 +225,7 @@ class CORE_EXPORT GridLayoutAlgorithm
       const GridLayoutSubtree& layout_subtree,
       Vector<EBreakBetween>* out_row_break_between,
       Vector<GridItemPlacementData>* out_grid_items_placement_data = nullptr,
-      const GapGeometry** out_unfragmented_gap_geometry = nullptr,
+      const GridGapGeometry** out_unfragmented_gap_geometry = nullptr,
       Vector<wtf_size_t>* out_track_idx_to_set_idx = nullptr);
 
   // Layout the |grid_items| for fragmentation (when there is a known
@@ -202,7 +237,7 @@ class CORE_EXPORT GridLayoutAlgorithm
       const GridItems& grid_items,
       const GridLayoutSubtree& layout_subtree,
       const Vector<EBreakBetween>& row_break_between,
-      const GapGeometry* full_gap_geometry,
+      const GridGapGeometry* full_gap_geometry,
       const Vector<wtf_size_t>* track_idx_to_set_idx,
       Vector<wtf_size_t>* column_gaps_segment_ranges_start_indices,
       Vector<GridItemPlacementData>* grid_item_placement_data,

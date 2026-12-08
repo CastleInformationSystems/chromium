@@ -10,9 +10,9 @@ struct Serializer<{{data_view}}, MaybeConstUserType> {
   using UserType = typename std::remove_const<MaybeConstUserType>::type;
   using Traits = UnionTraits<{{data_view}}, UserType>;
 
-  static void Serialize(MaybeConstUserType& input,
-                        MessageFragment<{{data_type}}>& fragment,
-                        bool inlined) {
+  NOINLINE static void Serialize(MaybeConstUserType& input,
+                                 MessageFragment<{{data_type}}>& fragment,
+                                 bool inlined) {
     {{union_macros.serialize(union, "default")}}
   }
 
@@ -23,7 +23,7 @@ struct Serializer<{{data_view}}, MaybeConstUserType> {
       return CallSetToNullIfExists<Traits>(output);
 
     {{data_view}} data_view(input, message);
-    return Traits::Read(data_view, output);
+    return CallTraitsRead<Traits>(data_view, output);
   }
 };
 

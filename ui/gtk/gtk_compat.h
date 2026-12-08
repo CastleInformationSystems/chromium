@@ -13,6 +13,7 @@
 
 #include <optional>
 
+#include "base/component_export.h"
 #include "base/files/file_path.h"
 #include "base/version.h"
 #include "ui/base/glib/scoped_gobject.h"
@@ -43,19 +44,20 @@ using SkColor = uint32_t;
 namespace gtk {
 
 // Loads libgtk and related libraries and returns true on success.
-bool LoadGtk(ui::LinuxUiBackend backend);
+COMPONENT_EXPORT(GTK) bool LoadGtk(ui::LinuxUiBackend backend);
 
 const base::Version& GtkVersion();
 
 // Returns true iff the runtime version of Gtk used meets
 // |major|.|minor|.|micro|. LoadGtk() must have been called
 // prior to calling this function.
+COMPONENT_EXPORT(GTK)
 bool GtkCheckVersion(uint32_t major, uint32_t minor = 0, uint32_t micro = 0);
 
 // The below functions replace GTK functions whose interface has
 // changed across versions, but whose (symbol) names have not.
 
-[[nodiscard]] bool GtkInitCheck(int* argc, char** argv);
+[[nodiscard]] COMPONENT_EXPORT(GTK) bool GtkInitCheck(int* argc, char** argv);
 
 gfx::Insets GtkStyleContextGetPadding(GtkStyleContext* context);
 
@@ -84,7 +86,7 @@ void GtkRenderIcon(GtkStyleContext* context,
                    double x,
                    double y);
 
-GtkWidget* GtkToplevelWindowNew();
+COMPONENT_EXPORT(GTK) GtkWidget* GtkToplevelWindowNew();
 
 void GtkCssProviderLoadFromData(GtkCssProvider* css_provider,
                                 const char* data,

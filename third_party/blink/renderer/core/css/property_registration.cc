@@ -79,33 +79,6 @@ void PropertyRegistration::Trace(Visitor* visitor) const {
   visitor->Trace(interpolation_types_);
 }
 
-static bool ComputationallyIndependent(const CSSValue& value) {
-  DCHECK(!value.IsCSSWideKeyword());
-
-  if (auto* variable_reference_value =
-          DynamicTo<CSSUnparsedDeclarationValue>(value)) {
-    return !variable_reference_value->VariableDataValue()
-                ->NeedsVariableResolution();
-  }
-
-  if (auto* value_list = DynamicTo<CSSValueList>(value)) {
-    for (const CSSValue* inner_value : *value_list) {
-      if (!ComputationallyIndependent(*inner_value)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  if (const auto* primitive_value = DynamicTo<CSSPrimitiveValue>(value)) {
-    return primitive_value->IsComputationallyIndependent();
-  }
-
-  // TODO(timloh): Images values can also contain lengths.
-
-  return true;
-}
-
 std::optional<CSSSyntaxDefinition> PropertyRegistration::ConvertSyntax(
     const CSSValue* syntax_value) {
   // https://drafts.css-houdini.org/css-properties-values-api-1/#the-syntax-descriptor
@@ -149,7 +122,7 @@ std::optional<const CSSValue*> PropertyRegistration::ConvertInitial(
     if (!initial) {
       return {};
     }
-    if (!ComputationallyIndependent(*initial)) {
+    if (!initial->IsComputationallyIndependent()) {
       return {};
     }
   }
@@ -182,8 +155,7 @@ PropertyRegistration* PropertyRegistration::MaybeCreateForDeclaredProperty(
   // CSSParserLocalContext with custom property name just to keep it consistent
   // in case we need it in the future.
   CSSParserLocalContext local_context(CSSPropertyName(name),
-                                      CSSPropertyID::kInvalid,
-                                      /*custom_function_name=*/g_null_atom);
+                                      CSSPropertyID::kInvalid);
   std::optional<const CSSValue*> initial = ConvertInitial(
       rule.GetInitialValue(), *syntax, *parser_context, local_context);
   if (!initial.has_value()) {
@@ -238,8 +210,7 @@ void PropertyRegistration::registerProperty(
     // This is called in JS `resolveValues` and we don't have a property context
     // at that time.
     CSSParserLocalContext local_context(CSSPropertyName(atomic_name),
-                                        CSSPropertyID::kInvalid,
-                                        /*custom_function_name=*/g_null_atom);
+                                        CSSPropertyID::kInvalid);
     initial = syntax_definition->Parse(property_definition->initialValue(),
                                        *parser_context, local_context,
                                        is_animation_tainted);
@@ -249,7 +220,7 @@ void PropertyRegistration::registerProperty(
           "The initial value provided does not parse for the given syntax.");
       return;
     }
-    if (!ComputationallyIndependent(*initial)) {
+    if (!initial->IsComputationallyIndependent()) {
       exception_state.ThrowDOMException(
           DOMExceptionCode::kSyntaxError,
           "The initial value provided is not computationally independent.");
@@ -269,22 +240,6 @@ void PropertyRegistration::registerProperty(
                                 property_definition->inherits(), initial));
 
   document->GetStyleEngine().PropertyRegistryChanged();
-}
-
-void PropertyRegistration::RemoveDeclaredProperties(Document& document) {
-  if (!document.GetPropertyRegistry()) {
-    return;
-  }
-
-  PropertyRegistry& registry = document.EnsurePropertyRegistry();
-
-  size_t version_before = registry.Version();
-  registry.RemoveDeclaredProperties();
-  size_t version_after = registry.Version();
-
-  if (version_before != version_after) {
-    document.GetStyleEngine().PropertyRegistryChanged();
-  }
 }
 
 }  // namespace blink

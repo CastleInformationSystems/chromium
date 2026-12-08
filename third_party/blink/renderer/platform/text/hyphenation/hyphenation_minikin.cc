@@ -12,8 +12,6 @@
 #include "base/files/memory_mapped_file.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
-#include "base/metrics/histogram_macros.h"
-#include "base/timer/elapsed_timer.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
 #include "third_party/blink/public/mojom/hyphenation/hyphenation.mojom-blink.h"
@@ -29,8 +27,9 @@ namespace blink {
 namespace {
 
 inline bool ShouldSkipLeadingChar(UChar32 c) {
-  if (Character::TreatAsSpace(c))
+  if (unicode::TreatAsSpace(c)) {
     return true;
+  }
   // Strip leading punctuation, defined as OP and QU line breaking classes,
   // see UAX #14.
   const int32_t lb = u_getIntPropertyValue(c, UCHAR_LINE_BREAK);
@@ -65,9 +64,7 @@ static mojom::blink::Hyphenation* GetService() {
 bool HyphenationMinikin::OpenDictionary(const AtomicString& locale) {
   mojom::blink::Hyphenation* service = GetService();
   base::File file;
-  base::ElapsedTimer timer;
   service->OpenDictionary(locale, &file);
-  UMA_HISTOGRAM_TIMES("Hyphenation.Open", timer.Elapsed());
 
   return OpenDictionary(std::move(file));
 }
@@ -80,21 +77,24 @@ bool HyphenationMinikin::OpenDictionary(base::File file) {
     return false;
   }
 
-  hyphenator_ = base::WrapUnique(Hyphenator::loadBinary(file_.data()));
+  hyphenator_ = base::WrapUnique(Hyphenator::loadBinary(file_.bytes().data()));
 
   return true;
 }
 
 StringView HyphenationMinikin::WordToHyphenate(
     const StringView& text,
-    unsigned* num_leading_chars_out) {
+    wtf_size_t* num_leading_chars_out) {
   if (text.Is8Bit()) {
     wtf_size_t begin = 0u;
     wtf_size_t end = text.length();
-    while (begin != end && ShouldSkipLeadingChar(text[begin])) {
+    // SAFETY: begin != end implies begin is valid index.
+    while (begin != end && ShouldSkipLeadingChar(UNSAFE_BUFFERS(text[begin]))) {
       ++begin;
     }
-    while (begin != end && ShouldSkipTrailingChar(text[end - 1])) {
+    // SAFETY: begin != end implies end - 1 is valid index.
+    while (begin != end &&
+           ShouldSkipTrailingChar(UNSAFE_BUFFERS(text[end - 1]))) {
       --end;
     }
     *num_leading_chars_out = begin;
@@ -130,10 +130,9 @@ Vector<uint8_t> HyphenationMinikin::Hyphenate(const StringView& text) const {
   if (text.Is8Bit()) {
     String text16_bit = text.ToString();
     text16_bit.Ensure16Bit();
-    hyphenator_->hyphenate(&result, text16_bit.SpanUint16().data(),
-                           text16_bit.length());
+    hyphenator_->hyphenate(&result, text16_bit.SpanUint16());
   } else {
-    hyphenator_->hyphenate(&result, text.SpanUint16().data(), text.length());
+    hyphenator_->hyphenate(&result, text.SpanUint16());
   }
   return result;
 }
@@ -141,7 +140,7 @@ Vector<uint8_t> HyphenationMinikin::Hyphenate(const StringView& text) const {
 wtf_size_t HyphenationMinikin::LastHyphenLocation(
     const StringView& text,
     wtf_size_t before_index) const {
-  unsigned num_leading_chars;
+  wtf_size_t num_leading_chars;
   const StringView word = WordToHyphenate(text, &num_leading_chars);
   if (before_index <= num_leading_chars || !ShouldHyphenateWord(word))
     return 0;
@@ -167,7 +166,7 @@ wtf_size_t HyphenationMinikin::LastHyphenLocation(
 
 Vector<wtf_size_t, 8> HyphenationMinikin::HyphenLocations(
     const StringView& text) const {
-  unsigned num_leading_chars;
+  wtf_size_t num_leading_chars;
   StringView word = WordToHyphenate(text, &num_leading_chars);
 
   Vector<wtf_size_t, 8> hyphen_locations;
@@ -279,7 +278,8 @@ AtomicString HyphenationMinikin::MapLocale(const AtomicString& locale) {
     const wtf_size_t last_hyphen = mapped_locale.rfind('-');
     if (last_hyphen == kNotFound || !last_hyphen)
       return mapped_locale;
-    mapped_locale = AtomicString(mapped_locale.GetString().Left(last_hyphen));
+    mapped_locale =
+        AtomicString(mapped_locale.GetString().substr(0, last_hyphen));
   }
 }
 
@@ -292,7 +292,7 @@ scoped_refptr<Hyphenation> Hyphenation::PlatformGetHyphenation(
 
   scoped_refptr<HyphenationMinikin> hyphenation(
       base::AdoptRef(new HyphenationMinikin));
-  const AtomicString lower_ascii_locale = locale.LowerASCII();
+  const AtomicString lower_ascii_locale = locale.ToAsciiLower();
   if (!hyphenation->OpenDictionary(lower_ascii_locale))
     return nullptr;
   hyphenation->Initialize(lower_ascii_locale);

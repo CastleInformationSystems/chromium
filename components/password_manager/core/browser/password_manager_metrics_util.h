@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 #include <string>
+#include <string_view>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -19,11 +20,17 @@
 #include "components/autofill/core/common/password_generation_util.h"
 #include "components/device_reauth/device_reauth_metrics_util.h"
 #include "components/password_manager/core/browser/features/password_manager_features_util.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/common/browser_assisted_login_type.h"
 #include "components/password_manager/core/common/credential_manager_types.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 
 class PrefService;
+
+namespace metrics {
+class ProfileMetricsService;
+}
 
 namespace password_manager::metrics_util {
 
@@ -91,13 +98,17 @@ enum UIDismissalReason {
   CLICKED_GOT_IT = 14,
   CLICKED_ABOUT_PASSWORD_CHANGE = 15,
   CLICKED_NOT_NOW = 16,
+  // The user clicked the button that starts resolving the error blocking
+  // saving (e.g. "Continue" for a trusted vault error).
+  CLICKED_RESOLVE_ERROR = 17,
   NUM_UI_RESPONSES,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/password/enums.xml:PasswordManagerUIDismissalReason)
 
 // Enum representing the different leak detection dialogs shown to the user.
-// Corresponds to LeakDetectionDialogType suffix in histogram_suffixes_list.xml
-// and PasswordLeakDetectionDialogType in enums.xml.
+// Corresponds to the DialogType token in
+// tools/metrics/histograms/metadata/password/histograms.xml and
+// PasswordLeakDetectionDialogType in enums.xml.
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
 // In case of adding a new type, NEXT VALUE: 4.
@@ -384,7 +395,9 @@ enum class PasswordDropdownSelectedOption {
   // "Trouble signing in" disclaimer, displayed when trying to log in with APC
   // password.
   kTroubleSigningIn = 9,
-  kMaxValue = kTroubleSigningIn
+  // User selected the WebAuthn passkey QR code suggestion.
+  kWebAuthnPasskeyQrCode = 10,
+  kMaxValue = kWebAuthnPasskeyQrCode
 };
 
 // These values are persisted to logs. Entries should not be renumbered and
@@ -398,6 +411,28 @@ enum class GenerationDialogChoice {
   kMaxValue = kRejected
 };
 
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// Metric: "PasswordManager.SaveWithTrustedVaultError.Outcome"
+//
+// LINT.IfChange(SaveWithTrustedVaultErrorOutcome)
+enum class SaveWithTrustedVaultErrorOutcome {
+  kSavedSuccessfully = 0,
+  kMessageTimedOut = 1,
+  kUserDismissedPrompt = 2,
+  kDeviceLockCanceled = 3,
+  kNewStoreError = 4,
+  kNeverForThisSite = 5,
+  kKeyRetrievalFailedOrCanceled = 6,
+  kTabDestroyed = 7,
+  // The pending save after starting trusted vault error resolution was
+  // abandoned before the error was resolved (e.g. primary-page navigation, new
+  // password submission, or account/sync state change).
+  kErrorResolutionAbandoned = 8,
+  kMaxValue = kErrorResolutionAbandoned,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/password/enums.xml:SaveWithTrustedVaultErrorOutcome)
+
 enum class SignInState {
   // The user is signed out.
   kSignedOut = 0,
@@ -406,18 +441,6 @@ enum class SignInState {
   // The user has enabled Sync.
   kSyncing = 2,
 };
-
-#if BUILDFLAG(IS_ANDROID)
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// Should be kept in sync with SaveFlowStep in enums.xml.
-enum class SaveFlowStep {
-  // The form was submitted. Does not strictly require a successful submission.
-  kFormSubmitted = 0,
-  kSavePromptShown = 1,
-  kMaxValue = kSavePromptShown,
-};
-#endif
 
 // Represents different user interactions related to adding credential from the
 // setting. These values are persisted to logs. Entries should not be renumbered
@@ -480,7 +503,7 @@ enum class PasswordNoteAction {
   kMaxValue = kNoteNotChanged,
 };
 
-std::string GetPasswordAccountStorageUserStateHistogramSuffix(
+std::string_view GetPasswordAccountStorageUserStateHistogramSuffix(
     password_manager::features_util::PasswordAccountStorageUserState
         user_state);
 
@@ -565,7 +588,8 @@ enum PasswordChangeFlowStep {
   kOpenFormStep = 0,
   kSubmitFormStep = 1,
   kVerifySubmissionStep = 2,
-  kMaxValue = kVerifySubmissionStep,
+  kLoginCheckStep = 3,
+  kMaxValue = kLoginCheckStep,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/password/enums.xml:PasswordChangeFlowStep)
 
@@ -629,36 +653,7 @@ enum class PasswordDropdownDuplicateCredentialsType {
   kMaxValue = kDuplicatePasswordsAndPasskeys,
 };
 
-// This enum describes the type of logins assisted by the browser. e.g. via
-// passwords, passkeys or federation.
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-//
-// LINT.IfChange(BrowserAssistedLoginType)
-// GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.password_manager
-enum class BrowserAssistedLoginType {
-  kFedCmPassive = 0,
-  kFedCmActive = 1,
-  kNonFedCmOAuth = 2,
-  kUnknown = 3,
-  kPasswordFullyAssisted = 4,
-  kPasswordPartiallyAssisted = 5,
-  kPasswordManuallyEntered = 6,
-  kPasswordNeitherManuallyEnteredNorGPMAssisted = 7,
-  kPasskeyStoredInGPM = 8,
-  kPasskeyStoredInWindowsHello = 9,
-  kPasskeyStoredInICloudKeychain = 10,
-  kPasskeyStoredInChromeProfile = 11,
-  kPasskeyHybrid = 12,
-  kPasskeySecurityKey = 13,
-  kPasskeyHybridOrSecurityKey = 14,
-  kPasskeyUnknown = 15,
-
-  kMaxValue = kPasskeyUnknown,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/password/enums.xml:BrowserAssistedLoginType)
-
-std::string GetPasswordAccountStorageUsageLevelHistogramSuffix(
+std::string_view GetPasswordAccountStorageUsageLevelHistogramSuffix(
     password_manager::features_util::PasswordAccountStorageUsageLevel
         usage_level);
 
@@ -691,7 +686,7 @@ class LeakDialogMetricsRecorder {
   double ukm_sampling_rate_ = 0.1;
 
   // Helper method to determine the suffix for the UMA.
-  const char* GetUMASuffix() const;
+  std::string_view GetUMASuffix() const;
 
   // The source id associated with the navigation.
   ukm::SourceId source_id_;
@@ -709,18 +704,21 @@ void LogGeneralUIDismissalReason(UIDismissalReason reason);
 // user-state-specific histogram.
 // If `log_adoption_metric` is true, additional histogram is recorded to
 // measure adoption among new users of password manager.
+// If `saving_blocked_error` is set, additional histogram
+// PasswordManager.SaveUIDismissalReason.{PasswordStoreError} is recorded.
 void LogSaveUIDismissalReason(
     UIDismissalReason reason,
     std::optional<features_util::PasswordAccountStorageUserState> user_state,
-    bool log_adoption_metric);
+    bool log_adoption_metric,
+    std::optional<ActionableError> saving_blocked_error);
+
+// Log the outcome of saving a password when saving is blocked by a trusted
+// vault error (logged on Android and Desktop).
+void LogSaveWithTrustedVaultErrorOutcome(
+    SaveWithTrustedVaultErrorOutcome outcome);
 
 // Log the |reason| a user dismissed the update password bubble.
 void LogUpdateUIDismissalReason(UIDismissalReason reason);
-
-// Log the |reason| a user dismissed the move password bubble.
-void LogMoveUIDismissalReason(
-    UIDismissalReason reason,
-    features_util::PasswordAccountStorageUserState user_state);
 
 // Log the appropriate display disposition.
 void LogUIDisplayDisposition(UIDisplayDisposition disposition);
@@ -787,7 +785,8 @@ void LogIfSavedPasswordWasGenerated(
     bool is_generated_password,
     password_manager::features_util::PasswordAccountStorageUsageLevel
         account_storage_usage_level,
-    ukm::SourceId ukm_source_id);
+    ukm::SourceId ukm_source_id,
+    metrics::ProfileMetricsService* profile_metrics_service);
 
 // Log whether the generated password was accepted or rejected for generation of
 // |type| (automatic or manual).
@@ -863,7 +862,7 @@ base::OnceCallback<R(Args...)> TimeCallbackMediumTimes(
 #if BUILDFLAG(IS_ANDROID)
 void LogTouchToFillPasswordGenerationTriggerOutcome(
     TouchToFillPasswordGenerationTriggerOutcome outcome);
-void LogFormSubmissionsVsSavePromptsHistogram(SaveFlowStep save_flow_step);
+
 void LogSharedPrefCredentialsAccessOutcome(
     SharedPrefCredentialsAccessOutcome outcome);
 #endif

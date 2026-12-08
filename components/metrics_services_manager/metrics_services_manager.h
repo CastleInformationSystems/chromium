@@ -148,7 +148,7 @@ class MetricsServicesManager {
   metrics::MetricsServiceClient* GetMetricsServiceClient();
 
   // Updates which services are running to match current permissions.
-  void UpdateRunningServices();
+  void UpdateRunningServices(bool may_record_and_upload_changed);
 
   // Updates the state of UkmService to match current permissions.
   void UpdateUkmService();
@@ -171,12 +171,14 @@ class MetricsServicesManager {
   // Called when loading state changed.
   void LoadingStateChanged(bool is_loading);
 
+
   // Used by |GetOnRendererUnresponsiveCb| to construct the callback that will
   // be run by |MetricsServicesWebContentsObserver|.
   void OnRendererUnresponsive();
 
   // The client passed in from the embedder.
   const std::unique_ptr<MetricsServicesManagerClient> client_;
+
 
   // Ensures that all functions are called from the same thread.
   base::ThreadChecker thread_checker_;
@@ -189,6 +191,9 @@ class MetricsServicesManager {
 
   // The current metrics setting for reporting metrics.
   bool consent_given_ = false;
+
+  // Whether `UpdatePermissions()` has been called at least once.
+  bool permissions_initialized_ = false;
 
   std::unique_ptr<variations::SyntheticTrialRegistry> synthetic_trial_registry_;
 

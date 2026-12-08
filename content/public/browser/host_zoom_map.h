@@ -61,13 +61,14 @@ class HostZoomMap {
 
   typedef std::vector<ZoomLevelChange> ZoomLevelVector;
 
-  // Gets the last committed URL for the RenderFrameHost, or
-  // kUnreachableWebDataURL if it's on an error page.
+  // Gets the URL that zoom levels for the RenderFrameHost are keyed on: its
+  // last committed URL without the fragment, or kUnreachableWebDataURL if
+  // it's on an error page.
   CONTENT_EXPORT static GURL GetURLForRenderFrameHost(
       GlobalRenderFrameHostId rfh_id);
 
-  // Gets the last committed URL for the WebContent's primary main frame
-  // RenderFrameHost, or kUnreachableWebDataURL if it's on an error page.
+  // Same as GetURLForRenderFrameHost() for the WebContents' primary main
+  // frame.
   CONTENT_EXPORT static GURL GetURLForWebContents(WebContents* web_contents);
 
   CONTENT_EXPORT static HostZoomMap* GetDefaultForBrowserContext(
@@ -208,24 +209,6 @@ class HostZoomMap {
       const std::string& scheme,
       const std::string& host) = 0;
 #endif
-
-  // Accessors for preview
-  //
-  // Zoom levels for preview are isolated from normal ones, stored to memory
-  // only in a session and not persisted to prefs.
-  //
-  // See also `PreviewZoomController`.
-  //
-  // In long-term, we are planning to persist zoom levels for preview as same as
-  // normal ones. An option is adding HostZoomMapImpl::is_for_preview_ and
-  // another instance of HostZoomMapImpl to StoragePartition via
-  // HostZoomLevelContext. In short-term, we tihs is not appropriate and we
-  // tentatively use HostZoomMapImpl.
-  //
-  // TODO(b:315313138): Revisit here and redesign it.
-  virtual double GetZoomLevelForPreviewAndHost(const std::string& host) = 0;
-  virtual void SetZoomLevelForPreviewAndHost(const std::string& host,
-                                             double level) = 0;
 
   // Allows lookup and setting of ZoomLevel for the content currently displayed
   // in the indicated FrameTreeNode. `ftn_id` must refer to a RenderFrameHost

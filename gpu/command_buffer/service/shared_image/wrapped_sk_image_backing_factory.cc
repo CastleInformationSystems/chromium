@@ -45,7 +45,6 @@ SharedImageUsageSet GetSupportedUsage(const SharedContextState* context_state) {
 
   if (context_state->IsGraphiteDawn()) {
     switch (context_state->dawn_context_provider()->backend_type()) {
-      case wgpu::BackendType::D3D12:
       case wgpu::BackendType::Vulkan:
         return kSupportedUsage | kGraphiteDawnFallbackUsage;
       default:
@@ -66,6 +65,12 @@ bool GraphiteSupportsCompressedTextures(
         wgpu::FeatureName::TextureCompressionETC2);
   }
 #endif
+#if BUILDFLAG(SKIA_USE_GRAPHITE_VULKAN)
+  if (context_state->IsGraphiteVulkan()) {
+    // TODO(crbug.com/552951905): Add a way to query for this info.
+    return true;
+  }
+#endif
   return false;
 }
 
@@ -83,21 +88,16 @@ WrappedSkImageBackingFactory::WrappedSkImageBackingFactory(
 WrappedSkImageBackingFactory::~WrappedSkImageBackingFactory() = default;
 
 std::unique_ptr<SharedImageBacking>
-WrappedSkImageBackingFactory::CreateSharedImage(
-    const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
-    bool is_thread_safe) {
+WrappedSkImageBackingFactory::CreateSharedImage(const Mailbox& mailbox,
+                                                const SharedImageInfo& si_info,
+                                                SurfaceHandle surface_handle,
+                                                bool is_thread_safe) {
+  if (si_info.array_layers > 1) {
+    return nullptr;
+  }
   if (use_graphite_) {
     auto backing = std::make_unique<WrappedGraphiteTextureBacking>(
-        base::PassKey<WrappedSkImageBackingFactory>(), mailbox, format, size,
-        color_space, surface_origin, alpha_type, usage, std::move(debug_label),
+        base::PassKey<WrappedSkImageBackingFactory>(), mailbox, si_info,
         context_state_, is_thread_safe);
     if (!backing->Initialize()) {
       return nullptr;
@@ -106,10 +106,9 @@ WrappedSkImageBackingFactory::CreateSharedImage(
   }
   CHECK(context_state_->gr_context());
   auto backing = std::make_unique<WrappedSkImageBacking>(
-      base::PassKey<WrappedSkImageBackingFactory>(), mailbox, format, size,
-      color_space, surface_origin, alpha_type, usage, debug_label,
+      base::PassKey<WrappedSkImageBackingFactory>(), mailbox, si_info,
       context_state_, is_thread_safe);
-  if (!backing->Initialize(debug_label)) {
+  if (!backing->Initialize(si_info.debug_label)) {
     return nullptr;
   }
   return backing;
@@ -118,19 +117,15 @@ WrappedSkImageBackingFactory::CreateSharedImage(
 std::unique_ptr<SharedImageBacking>
 WrappedSkImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     base::span<const uint8_t> data) {
+  if (si_info.array_layers > 1) {
+    return nullptr;
+  }
   if (use_graphite_) {
     auto backing = std::make_unique<WrappedGraphiteTextureBacking>(
-        base::PassKey<WrappedSkImageBackingFactory>(), mailbox, format, size,
-        color_space, surface_origin, alpha_type, usage, std::move(debug_label),
+        base::PassKey<WrappedSkImageBackingFactory>(), mailbox, si_info,
         context_state_, is_thread_safe);
     if (!backing->InitializeWithData(data)) {
       return nullptr;
@@ -139,10 +134,9 @@ WrappedSkImageBackingFactory::CreateSharedImage(
   }
   CHECK(context_state_->gr_context());
   auto backing = std::make_unique<WrappedSkImageBacking>(
-      base::PassKey<WrappedSkImageBackingFactory>(), mailbox, format, size,
-      color_space, surface_origin, alpha_type, usage, debug_label,
+      base::PassKey<WrappedSkImageBackingFactory>(), mailbox, si_info,
       context_state_, is_thread_safe);
-  if (!backing->InitializeWithData(debug_label, data)) {
+  if (!backing->InitializeWithData(si_info.debug_label, data)) {
     return nullptr;
   }
   return backing;
@@ -174,23 +168,16 @@ bool WrappedSkImageBackingFactory::IsSupported(
   // queues, we need to synchronize the reads/writes via semaphores.
   if (thread_safe) {
     bool is_vulkan = gr_context_type == GrContextType::kVulkan ||
-                     context_state_->IsGraphiteDawnVulkan();
+                     context_state_->IsGraphiteDawnVulkan() ||
+                     context_state_->IsGraphiteVulkan();
     bool is_dawn_metal = context_state_->IsGraphiteDawnMetal();
     if (!is_drdc_enabled_ || (!is_vulkan && !is_dawn_metal)) {
       return false;
     }
   }
 
-  if (format == viz::SinglePlaneFormat::kALPHA_8) {
-    // For ALPHA8 skia will pick format depending on context version and
-    // extensions available and we'll have to match that format when we record
-    // DDLs. To avoid matching logic here, fallback to other backings (e.g
-    // GLTextureImageBacking) where we control what format was used.
-    if (gr_context_type == GrContextType::kGL) {
-      return false;
-    }
-  } else if (format == viz::SinglePlaneFormat::kBGRX_8888 ||
-             format == viz::SinglePlaneFormat::kBGR_565) {
+  if (format == viz::SinglePlaneFormat::kBGRX_8888 ||
+      format == viz::SinglePlaneFormat::kBGR_565) {
     // For BGRX_8888/BGR_565 there is no equivalent SkColorType. Skia will use
     // the RGBX_8888/RGB_565 color type on upload so R/B channels are reversed.
     if (usage.Has(SHARED_IMAGE_USAGE_CPU_UPLOAD) || !pixel_data.empty()) {
@@ -220,15 +207,6 @@ bool WrappedSkImageBackingFactory::IsSupported(
     // Check that skia-ganesh can create the required backend textures.
     for (int plane = 0; plane < format.NumberOfPlanes(); ++plane) {
       SkColorType color_type = viz::ToClosestSkColorType(format, plane);
-      // For ALPHA8 skia will pick format depending on context version and
-      // extensions available and we'll have to match that format when we record
-      // DDLs. To avoid matching logic here, fallback to other backings (e.g
-      // GLTextureImageBacking) where we control what format was used.
-      if ((color_type == kAlpha_8_SkColorType ||
-           color_type == kR8_unorm_SkColorType) &&
-          context_state_->feature_info()->workarounds().r8_egl_images_broken) {
-        return false;
-      }
       auto backend_format = context_state_->gr_context()->defaultBackendFormat(
           color_type, GrRenderable::kYes);
       if (!backend_format.isValid()) {
@@ -246,6 +224,35 @@ SharedImageBackingType WrappedSkImageBackingFactory::GetBackingType() {
   } else {
     return SharedImageBackingType::kWrappedSkImage;
   }
+}
+
+bool WrappedSkImageBackingFactory::IsSupportedForAccessStream(
+    SharedImageAccessStream stream,
+    viz::SharedImageFormat format,
+    const AccessParams* params) const {
+  // `WrappedSkImageBackingFactory` is strictly bound to the
+  // `SharedContextState` it was created with (the GPU main thread). If a
+  // request is made from a different thread/context, we must return false early
+  // to prevent `SharedImageFactory` from calling `IsSupported`, which would
+  // unsafely access the thread-bound `context_state_`. Note that this currently
+  // restricts this factory to only be selected and used on the GPU main thread.
+  // If it's refactored in the future to remove its dependency on
+  // `SharedContextState` in `IsSupported`, this restriction can be relaxed.
+  if (params && params->context_state &&
+      params->context_state != context_state_) {
+    return false;
+  }
+
+  AccessParams access_params = params ? *params : AccessParams();
+  if (use_graphite_) {
+    // We create a temporary backing just to check for support.
+    // TODO(crbug.com/394385381): Consider refactoring this to not require a
+    // context_state or a backing instance.
+    return WrappedGraphiteTextureBacking::CheckSupportForAccessStream(
+        stream, format, access_params);
+  }
+  return WrappedSkImageBacking::CheckSupportForAccessStream(stream,
+                                                            access_params);
 }
 
 }  // namespace gpu

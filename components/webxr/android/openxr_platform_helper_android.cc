@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "base/android/jni_android.h"
+#include "base/functional/bind.h"
+#include "base/no_destructor.h"
 #include "components/webxr/android/webxr_utils.h"
 #include "components/webxr/android/xr_session_coordinator.h"
 #include "content/public/browser/web_contents.h"
@@ -18,7 +20,26 @@ namespace webxr {
 
 namespace {
 static PFN_xrInitializeLoaderKHR g_initialize_loader_fn_ = nullptr;
+static bool g_xr_host_activity_disabled_for_testing = false;
+
+base::RepeatingCallback<void(base::OnceClosure)>& GetSessionShutdownHook() {
+  static base::NoDestructor<base::RepeatingCallback<void(base::OnceClosure)>>
+      hook;
+  return *hook;
+}
 }  // anonymous namespace
+
+// static
+void OpenXrPlatformHelperAndroid::SetXrHostActivityDisabledForTesting(
+    bool disabled) {
+  g_xr_host_activity_disabled_for_testing = disabled;
+}
+
+// static
+void OpenXrPlatformHelperAndroid::SetSessionShutdownHookForTesting(
+    base::RepeatingCallback<void(base::OnceClosure)> hook) {
+  GetSessionShutdownHook() = std::move(hook);
+}
 
 OpenXrPlatformHelperAndroid::OpenXrPlatformHelperAndroid()
     : session_coordinator_(std::make_unique<XrSessionCoordinator>()) {}
@@ -44,14 +65,19 @@ void OpenXrPlatformHelperAndroid::GetPlatformCreateInfo(
   auto activity_ready_callback =
       base::BindOnce(&OpenXrPlatformHelperAndroid::OnXrActivityReady,
                      base::Unretained(this), std::move(result_callback));
+  bool needs_separate_activity = !g_xr_host_activity_disabled_for_testing;
   session_coordinator_->RequestXrSession(
       create_info.render_process_id, create_info.render_frame_id,
-      create_info.needs_separate_activity, std::move(activity_ready_callback),
+      needs_separate_activity, std::move(activity_ready_callback),
       std::move(shutdown_callback));
 }
 
 void OpenXrPlatformHelperAndroid::PrepareForSessionShutdown(
     base::OnceClosure shutdown_ready_callback) {
+  if (const auto& hook = GetSessionShutdownHook()) {
+    shutdown_ready_callback =
+        base::BindOnce(hook, std::move(shutdown_ready_callback));
+  }
   session_coordinator_->EndSession(std::move(shutdown_ready_callback));
 }
 
@@ -97,10 +123,6 @@ bool OpenXrPlatformHelperAndroid::Initialize() {
 
 bool OpenXrPlatformHelperAndroid::CheckHardwareSupport(
     content::WebContents* web_contents) {
-  if (!device::features::IsOpenXrArEnabled()) {
-    return true;
-  }
-
   XrInstance instance = XR_NULL_HANDLE;
   if (!XR_SUCCEEDED(CreateTemporaryInstance(&instance, web_contents))) {
     return false;

@@ -13,24 +13,25 @@ import androidx.annotation.VisibleForTesting;
 import org.chromium.base.ObserverList;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.back_press.BackPressManager;
-import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
-import org.chromium.chrome.browser.fullscreen.BrowserControlsManagerSupplier;
 import org.chromium.chrome.browser.keyboard_accessory.bar_component.KeyboardAccessoryCoordinator;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData;
 import org.chromium.chrome.browser.keyboard_accessory.data.Provider;
 import org.chromium.chrome.browser.keyboard_accessory.sheet_component.AccessorySheetCoordinator;
-import org.chromium.chrome.browser.password_manager.ConfirmationDialogHelper;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.components.autofill.AutofillDelegate;
 import org.chromium.components.autofill.AutofillSuggestion;
+import org.chromium.components.autofill.autofill_ai.AutofillAiSourceAttributionInfo;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.AsyncViewStub;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.insets.InsetObserver;
+import org.chromium.ui.modaldialog.ModalDialogManagerHolder;
 
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -43,10 +44,11 @@ import java.util.function.Supplier;
  * KeyboardAccessoryCoordinator} and {@link AccessorySheetCoordinator} to add and trigger surfaces
  * that may assist users while filling fields.
  */
+@NullMarked
 class ManualFillingCoordinator implements ManualFillingComponent {
     private final ManualFillingMediator mMediator = new ManualFillingMediator();
     private final ObserverList<Observer> mObserverList = new ObserverList<>();
-    private KeyboardAccessoryCoordinator mKeyboardAccessoryCoordinator;
+    private @MonotonicNonNull KeyboardAccessoryCoordinator mKeyboardAccessoryCoordinator;
 
     ManualFillingCoordinator() {}
 
@@ -74,15 +76,13 @@ class ManualFillingCoordinator implements ManualFillingComponent {
         mKeyboardAccessoryCoordinator =
                 new KeyboardAccessoryCoordinator(
                         profile,
+                        ((ModalDialogManagerHolder) context).getModalDialogManager(),
                         mMediator,
                         mMediator,
                         edgeToEdgeControllerSupplier,
                         insetObserver,
                         barStub,
-                        mMediator::isLargeFormFactor,
                         this::dismiss);
-        BrowserControlsManager browserControlsManager =
-                BrowserControlsManagerSupplier.getValueOrNullFrom(windowAndroid);
 
         initialize(
                 windowAndroid,
@@ -92,9 +92,7 @@ class ManualFillingCoordinator implements ManualFillingComponent {
                 isContextualSearchOpened,
                 backPressManager,
                 edgeToEdgeControllerSupplier,
-                keyboardDelegate,
-                new ConfirmationDialogHelper(context),
-                browserControlsManager);
+                keyboardDelegate);
     }
 
     @VisibleForTesting
@@ -105,10 +103,8 @@ class ManualFillingCoordinator implements ManualFillingComponent {
             BottomSheetController sheetController,
             BooleanSupplier isContextualSearchOpened,
             BackPressManager backPressManager,
-            Supplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
-            SoftKeyboardDelegate keyboardDelegate,
-            ConfirmationDialogHelper confirmationHelper,
-            @Nullable BrowserControlsManager controlsManager) {
+            Supplier<@Nullable EdgeToEdgeController> edgeToEdgeControllerSupplier,
+            SoftKeyboardDelegate keyboardDelegate) {
         mMediator.initialize(
                 accessoryBar,
                 accessorySheet,
@@ -117,9 +113,7 @@ class ManualFillingCoordinator implements ManualFillingComponent {
                 isContextualSearchOpened,
                 backPressManager,
                 edgeToEdgeControllerSupplier,
-                keyboardDelegate,
-                confirmationHelper,
-                controlsManager);
+                keyboardDelegate);
     }
 
     @Override
@@ -171,7 +165,7 @@ class ManualFillingCoordinator implements ManualFillingComponent {
     public void registerSheetDataProvider(
             WebContents webContents,
             @AccessoryTabType int sheetType,
-            Provider<KeyboardAccessoryData.AccessorySheetData> sheetDataProvider) {
+            Provider<KeyboardAccessoryData.@Nullable AccessorySheetData> sheetDataProvider) {
         mMediator.registerSheetDataProvider(webContents, sheetType, sheetDataProvider);
     }
 
@@ -192,8 +186,26 @@ class ManualFillingCoordinator implements ManualFillingComponent {
     }
 
     @Override
-    public void show(boolean waitForKeyboard, boolean isCredentialFieldOrHasAutofillSuggestions) {
-        mMediator.show(waitForKeyboard, isCredentialFieldOrHasAutofillSuggestions);
+    public void setSelectedSuggestion(@Nullable Integer suggestionIndex) {
+        mMediator.setSelectedSuggestion(suggestionIndex);
+    }
+
+    @Override
+    public boolean navigate(@NavigationAction int action) {
+        return mMediator.navigate(action);
+    }
+
+    @Override
+    public boolean acceptFallback() {
+        return mMediator.acceptFallback();
+    }
+
+    @Override
+    public void show(
+            boolean waitForKeyboard,
+            boolean shouldShowOnLargeFormFactor,
+            boolean isUnstructuredField) {
+        mMediator.show(waitForKeyboard, shouldShowOnLargeFormFactor, isUnstructuredField);
     }
 
     @Override
@@ -233,18 +245,38 @@ class ManualFillingCoordinator implements ManualFillingComponent {
 
     @Override
     public boolean removeObserver(Observer observer) {
-        return mObserverList.addObserver(observer);
+        return mObserverList.removeObserver(observer);
     }
 
     @Override
     public void confirmDeletionOperation(
             String title,
-            CharSequence message,
+            String body,
+            String bodyLink,
             String confirmButtonText,
             Runnable confirmedCallback,
             Runnable declinedCallback) {
         mMediator.confirmDeletionOperation(
-                title, message, confirmButtonText, confirmedCallback, declinedCallback);
+                title, body, bodyLink, confirmButtonText, confirmedCallback, declinedCallback);
+    }
+
+    @Override
+    public void showAutofillAiSuggestionDetails(
+            String title,
+            String body,
+            String confirmButtonText,
+            String primaryButtonText,
+            List<AutofillAiSourceAttributionInfo> sources,
+            Runnable confirmedCallback,
+            Runnable declinedCallback) {
+        mMediator.showAutofillAiSuggestionDetails(
+                title,
+                body,
+                confirmButtonText,
+                primaryButtonText,
+                sources,
+                confirmedCallback,
+                declinedCallback);
     }
 
     ManualFillingMediator getMediatorForTesting() {
@@ -269,8 +301,25 @@ class ManualFillingCoordinator implements ManualFillingComponent {
     }
 
     @Override
+    public NonNullObservableSupplier<Boolean> getIsAccessoryRequestedSupplier() {
+        return mMediator.getIsAccessoryRequestedSupplier();
+    }
+
+    @Override
     public void forceShowForTesting() {
         mMediator.show(
-                /* waitForKeyboard= */ true, /* isCredentialFieldOrHasAutofillSuggestions= */ true);
+                /* waitForKeyboard= */ true,
+                /* shouldShowOnLargeFormFactor= */ true,
+                /* isUnstructuredField= */ false);
+    }
+
+    @Override
+    public void setWaitingForFetch(boolean waiting) {
+        mMediator.setWaitingForFetch(waiting);
+    }
+
+    @Override
+    public void dismissIfWaitingForFetch() {
+        mMediator.dismissIfWaitingForFetch();
     }
 }

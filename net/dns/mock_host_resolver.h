@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/safe_ref.h"
@@ -32,13 +33,13 @@
 #include "net/base/host_port_pair.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_anonymization_key.h"
-#include "net/dns/canary_domain_service.h"
 #include "net/dns/host_resolver.h"
 #include "net/dns/host_resolver_proc.h"
 #include "net/dns/public/dns_query_type.h"
 #include "net/dns/public/host_resolver_results.h"
 #include "net/dns/public/host_resolver_source.h"
 #include "net/dns/public/mdns_listener_update_type.h"
+#include "net/dns/public/resolution_details.h"
 #include "net/dns/public/secure_dns_policy.h"
 #include "net/log/net_log_with_source.h"
 #include "url/scheme_host_port.h"
@@ -51,6 +52,7 @@ namespace net {
 
 class HostCache;
 class IPEndPoint;
+class ResolveContext;
 class URLRequestContext;
 
 // Fills `ip_endpoints` with a socket address for `host_list` which should be a
@@ -143,7 +145,7 @@ class MockHostResolverBase : public HostResolver {
       RuleResult();
       explicit RuleResult(
           std::vector<HostResolverEndpointResult> endpoints,
-          std::set<std::string> aliases = std::set<std::string>());
+          base::flat_set<std::string> aliases = base::flat_set<std::string>());
 
       ~RuleResult();
 
@@ -153,7 +155,7 @@ class MockHostResolverBase : public HostResolver {
       RuleResult& operator=(RuleResult&&);
 
       std::vector<HostResolverEndpointResult> endpoints;
-      std::set<std::string> aliases;
+      base::flat_set<std::string> aliases;
     };
 
     using ErrorResult = Error;
@@ -195,9 +197,10 @@ class MockHostResolverBase : public HostResolver {
     void AddIPLiteralRuleWithDnsAliases(std::string_view hostname_pattern,
                                         std::string_view ip_literal,
                                         std::vector<std::string> dns_aliases);
-    void AddIPLiteralRuleWithDnsAliases(std::string_view hostname_pattern,
-                                        std::string_view ip_literal,
-                                        std::set<std::string> dns_aliases);
+    void AddIPLiteralRuleWithDnsAliases(
+        std::string_view hostname_pattern,
+        std::string_view ip_literal,
+        base::flat_set<std::string> dns_aliases);
     void AddSimulatedFailure(std::string_view hostname_pattern);
     void AddSimulatedTimeoutFailure(std::string_view hostname_pattern);
     void AddRuleWithFlags(std::string_view host_pattern,
@@ -283,16 +286,19 @@ class MockHostResolverBase : public HostResolver {
   std::unique_ptr<ResolveHostRequest> CreateRequest(
       url::SchemeHostPort host,
       NetworkAnonymizationKey network_anonymization_key,
+      handles::NetworkHandle target_network,
       NetLogWithSource net_log,
       std::optional<ResolveHostParameters> optional_parameters) override;
   std::unique_ptr<ResolveHostRequest> CreateRequest(
       const HostPortPair& host,
       const NetworkAnonymizationKey& network_anonymization_key,
+      handles::NetworkHandle target_network,
       const NetLogWithSource& net_log,
       const std::optional<ResolveHostParameters>& optional_parameters) override;
   std::unique_ptr<ServiceEndpointRequest> CreateServiceEndpointRequest(
       Host host,
       NetworkAnonymizationKey network_anonymization_key,
+      handles::NetworkHandle target_network,
       NetLogWithSource net_log,
       ResolveHostParameters parameters) override;
   std::unique_ptr<ProbeRequest> CreateDohProbeRequest() override;
@@ -302,7 +308,6 @@ class MockHostResolverBase : public HostResolver {
   HostCache* GetHostCache() override;
   void SetRequestContext(URLRequestContext* request_context) override {}
   bool IsHappyEyeballsV3Enabled() const override;
-  std::unique_ptr<CanaryDomainService> CreateCanaryDomainService() override;
 
   // Preloads the cache with what would currently be the result of a request
   // with the given parameters. Returns the net error of the cached result.
@@ -346,6 +351,10 @@ class MockHostResolverBase : public HostResolver {
 
   // Returns the priority of the request with the given id.
   RequestPriority request_priority(size_t id);
+
+  // Returns the number of times ChangeRequestPriority() has been called for the
+  // request with the given id.
+  size_t num_change_request_priority_calls(size_t id);
 
   // Returns NetworkAnonymizationKey of the request with the given id.
   const NetworkAnonymizationKey& request_network_anonymization_key(size_t id);
@@ -424,6 +433,15 @@ class MockHostResolverBase : public HostResolver {
     resolve_context_ = resolve_context;
   }
 
+  void set_default_resolution_details(
+      std::optional<ResolutionDetails> details) {
+    default_resolution_details_ = std::move(details);
+  }
+
+  void set_is_stale_while_refreshing(bool is_stale_while_refreshing) {
+    is_stale_while_refreshing_ = is_stale_while_refreshing;
+  }
+
  private:
   friend class MockHostResolver;
   friend class MockCachingHostResolver;
@@ -453,7 +471,7 @@ class MockHostResolverBase : public HostResolver {
       HostResolverSource source,
       HostResolver::ResolveHostParameters::CacheUsage cache_usage,
       std::vector<HostResolverEndpointResult>* out_endpoints,
-      std::set<std::string>* out_aliases,
+      base::flat_set<std::string>* out_aliases,
       std::optional<HostCache::EntryStaleness>* out_stale_info);
   int DoSynchronousResolution(RequestBase& request);
 
@@ -484,6 +502,10 @@ class MockHostResolverBase : public HostResolver {
   raw_ptr<ResolveContext> resolve_context_;
 
   scoped_refptr<State> state_;
+
+  std::optional<ResolutionDetails> default_resolution_details_;
+
+  bool is_stale_while_refreshing_ = false;
 
   THREAD_CHECKER(thread_checker_);
 
@@ -728,16 +750,19 @@ class HangingHostResolver : public HostResolver {
   std::unique_ptr<ResolveHostRequest> CreateRequest(
       url::SchemeHostPort host,
       NetworkAnonymizationKey network_anonymization_key,
+      handles::NetworkHandle target_network,
       NetLogWithSource net_log,
       std::optional<ResolveHostParameters> optional_parameters) override;
   std::unique_ptr<ResolveHostRequest> CreateRequest(
       const HostPortPair& host,
       const NetworkAnonymizationKey& network_anonymization_key,
+      handles::NetworkHandle target_network,
       const NetLogWithSource& net_log,
       const std::optional<ResolveHostParameters>& optional_parameters) override;
   std::unique_ptr<ServiceEndpointRequest> CreateServiceEndpointRequest(
       Host host,
       NetworkAnonymizationKey network_anonymization_key,
+      handles::NetworkHandle target_network,
       NetLogWithSource net_log,
       ResolveHostParameters parameters) override;
 
@@ -762,6 +787,7 @@ class HangingHostResolver : public HostResolver {
 
  private:
   class RequestImpl;
+  class ServiceEndpointRequestImpl;
   class ProbeRequestImpl;
 
   HostPortPair last_host_;

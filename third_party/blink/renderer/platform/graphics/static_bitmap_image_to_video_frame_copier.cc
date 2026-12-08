@@ -5,11 +5,14 @@
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_to_video_frame_copier.h"
 
 #include "base/functional/callback_helpers.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/client/raster_interface.h"
+#include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/capabilities.h"
+#include "gpu/command_buffer/common/shared_image_capabilities.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_util.h"
 #include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
@@ -37,7 +40,8 @@ StaticBitmapImageToVideoFrameCopier::GetAcceleratedVideoFramePool(
         context_provider) {
   if (accelerated_frame_pool_enabled_ && !accelerated_frame_pool_) {
     accelerated_frame_pool_ =
-        std::make_unique<WebGraphicsContext3DVideoFramePool>(context_provider);
+        std::make_unique<WebGraphicsContext3DVideoFramePool>(
+            context_provider, media::PIXEL_FORMAT_NV12);
   }
   return accelerated_frame_pool_.get();
 }
@@ -95,9 +99,10 @@ void StaticBitmapImageToVideoFrameCopier::Convert(
 
   const bool supports_yuv_readback =
       context_provider.GetCapabilities().supports_yuv_readback;
-  // If supports_rgb_to_yuv_conversion is true, supports_yuv_readback must also
-  // be.
-  CHECK(!context_provider.GetCapabilities().supports_rgb_to_yuv_conversion ||
+  // If Skia can render into any YUV format, supports_yuv_readback must also be
+  // true.
+  auto* sii = context_provider.SharedImageInterface();
+  CHECK(!sii || sii->GetCapabilities().skia_writable_yuv_formats.empty() ||
         supports_yuv_readback);
 
   // Try async reading if image is texture backed.
@@ -109,7 +114,7 @@ void StaticBitmapImageToVideoFrameCopier::Convert(
       if (!accelerated_frame_pool_) {
         accelerated_frame_pool_ =
             std::make_unique<WebGraphicsContext3DVideoFramePool>(
-                context_provider_wrapper);
+                context_provider_wrapper, media::PIXEL_FORMAT_NV12);
       }
       if (accelerated_frame_pool_->CopyRGBATextureToVideoFrame(
               gfx::Size(image->width(), image->height()),
@@ -200,7 +205,8 @@ void StaticBitmapImageToVideoFrameCopier::ReadARGBPixelsAsync(
   context_provider->RasterInterface()->ReadbackARGBPixelsAsync(
       shared_image->mailbox(), shared_image->GetTextureTarget(), image_origin,
       image_size, src_point, info,
-      temp_argb_frame->stride(media::VideoFrame::Plane::kARGB),
+      base::checked_cast<GLuint>(
+          temp_argb_frame->stride(media::VideoFrame::Plane::kARGB)),
       temp_argb_frame->GetWritableVisiblePlaneData(
           media::VideoFrame::Plane::kARGB),
       blink::BindOnce(
@@ -234,16 +240,18 @@ void StaticBitmapImageToVideoFrameCopier::ReadYUVPixelsAsync(
       shared_image->BeginRasterAccess(context_provider->RasterInterface(),
                                       image->GetSyncToken(), /*readonly=*/true);
   context_provider->RasterInterface()->ReadbackYUVPixelsAsync(
-      shared_image->mailbox(), shared_image->GetTextureTarget(), image_size,
-      gfx::Rect(image_size),
+      shared_image->mailbox(), shared_image->GetTextureTarget(),
+      gfx::Rect(image_size), gfx::Rect(image_size),
       shared_image->surface_origin() != kTopLeft_GrSurfaceOrigin,
-      output_frame->stride(media::VideoFrame::Plane::kY),
+      base::checked_cast<int>(
+          output_frame->stride(media::VideoFrame::Plane::kY)),
       output_frame->GetWritableVisiblePlaneData(media::VideoFrame::Plane::kY),
-      output_frame->stride(media::VideoFrame::Plane::kU),
+      base::checked_cast<int>(
+          output_frame->stride(media::VideoFrame::Plane::kU)),
       output_frame->GetWritableVisiblePlaneData(media::VideoFrame::Plane::kU),
-      output_frame->stride(media::VideoFrame::Plane::kV),
+      base::checked_cast<int>(
+          output_frame->stride(media::VideoFrame::Plane::kV)),
       output_frame->GetWritableVisiblePlaneData(media::VideoFrame::Plane::kV),
-      gfx::Point(0, 0),
       blink::BindOnce(&StaticBitmapImageToVideoFrameCopier::OnReleaseMailbox,
                       weak_ptr_factory_.GetWeakPtr(), image),
       blink::BindOnce(

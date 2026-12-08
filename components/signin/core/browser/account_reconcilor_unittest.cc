@@ -26,13 +26,13 @@
 #include "base/time/time.h"
 #include "base/timer/mock_timer.h"
 #include "build/build_config.h"
-#include "components/account_manager_core/account_manager_facade.h"
 #include "components/content_settings/core/browser/content_settings_observer.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/core/browser/mirror_account_reconcilor_delegate.h"
 #include "components/signin/core/browser/test_account_reconcilor_observer.h"
 #include "components/signin/public/base/account_consistency_method.h"
+#include "components/signin/public/base/bound_session_oauth_multilogin_delegate.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/list_accounts_test_utils.h"
 #include "components/signin/public/base/signin_buildflags.h"
@@ -41,12 +41,14 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/base/test_signin_client.h"
 #include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
+#include "components/signin/public/identity_manager/accounts_cookie_mutator.h"
 #include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/signin/public/identity_manager/set_accounts_in_cookie_result.h"
 #include "components/signin/public/identity_manager/test_identity_manager_observer.h"
+#include "components/signin/public/identity_manager/token_binding_info.h"
 #include "components/supervised_user/core/common/buildflags.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "google_apis/gaia/core_account_id.h"
@@ -54,6 +56,8 @@
 #include "google_apis/gaia/gaia_id.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/google_service_auth_error.h"
+#include "net/base/features.h"
+#include "services/network/test/mock_device_bound_session_manager.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -61,15 +65,12 @@
 #include "components/signin/core/browser/dice_account_reconcilor_delegate.h"
 #endif
 
-#if BUILDFLAG(IS_CHROMEOS)
-#include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
-#include "components/account_manager_core/mock_account_manager_facade.h"
-#endif
-
 using ::base::test::RunOnceClosure;
 using ::signin_metrics::AccountReconcilorState;
 using ::testing::_;
 using ::testing::InSequence;
+using ::testing::Return;
+using ::testing::SaveArgByMove;
 
 namespace {
 
@@ -90,8 +91,10 @@ class SpyReconcilorDelegate : public signin::AccountReconcilorDelegate {
 
   bool IsReconcileEnabled() const override { return true; }
 
-  gaia::GaiaSource GetGaiaApiSource() const override {
-    return gaia::GaiaSource::kChrome;
+  gaia::GaiaSource GetGaiaApiSource(bool is_cookie_upgrade) const override {
+    return is_cookie_upgrade
+               ? gaia::GaiaSource::kAccountReconcilorDiceCookieUpgrade
+               : gaia::GaiaSource::kAccountReconcilorDice;
   }
 
   bool ShouldAbortReconcileIfPrimaryHasError() const override { return true; }
@@ -129,15 +132,9 @@ class DummyAccountReconcilorWithDelegate : public AccountReconcilor {
   DummyAccountReconcilorWithDelegate(
       signin::IdentityManager* identity_manager,
       SigninClient* client,
-#if BUILDFLAG(IS_CHROMEOS)
-      account_manager::AccountManagerFacade* account_manager_facade,
-#endif
       signin::AccountConsistencyMethod account_consistency)
       : AccountReconcilor(identity_manager,
                           client,
-#if BUILDFLAG(IS_CHROMEOS)
-                          account_manager_facade,
-#endif
                           CreateAccountReconcilorDelegate(identity_manager,
                                                           account_consistency,
                                                           client)) {
@@ -149,16 +146,10 @@ class DummyAccountReconcilorWithDelegate : public AccountReconcilor {
   DummyAccountReconcilorWithDelegate(
       signin::IdentityManager* identity_manager,
       SigninClient* client,
-#if BUILDFLAG(IS_CHROMEOS)
-      account_manager::AccountManagerFacade* account_manager_facade,
-#endif
       signin::AccountReconcilorDelegate* delegate)
       : AccountReconcilor(
             identity_manager,
             client,
-#if BUILDFLAG(IS_CHROMEOS)
-            account_manager_facade,
-#endif
             std::unique_ptr<signin::AccountReconcilorDelegate>(delegate)) {
     Initialize(false /* start_reconcile_if_tokens_available */);
   }
@@ -192,55 +183,56 @@ class MockAccountReconcilor
   MockAccountReconcilor(
       signin::IdentityManager* identity_manager,
       SigninClient* client,
-#if BUILDFLAG(IS_CHROMEOS)
-      account_manager::AccountManagerFacade* account_manager_facade,
-#endif
       signin::AccountConsistencyMethod account_consistency);
 
   MockAccountReconcilor(
       signin::IdentityManager* identity_manager,
       SigninClient* client,
-#if BUILDFLAG(IS_CHROMEOS)
-      account_manager::AccountManagerFacade* account_manager_facade,
-#endif
       std::unique_ptr<signin::AccountReconcilorDelegate> delegate);
 
   MOCK_METHOD0(PerformLogoutAllAccountsAction, void());
-  MOCK_METHOD1(PerformSetCookiesAction,
-               void(const signin::MultiloginParameters& parameters));
+  MOCK_METHOD2(PerformSetCookiesAction,
+               void(const signin::MultiloginParameters& parameters,
+                    bool is_cookie_upgrade));
 };
 
 MockAccountReconcilor::MockAccountReconcilor(
     signin::IdentityManager* identity_manager,
     SigninClient* client,
-#if BUILDFLAG(IS_CHROMEOS)
-    account_manager::AccountManagerFacade* account_manager_facade,
-#endif
     signin::AccountConsistencyMethod account_consistency)
     : testing::StrictMock<DummyAccountReconcilorWithDelegate>(
           identity_manager,
           client,
-#if BUILDFLAG(IS_CHROMEOS)
-          account_manager_facade,
-#endif
           account_consistency) {
 }
 
 MockAccountReconcilor::MockAccountReconcilor(
     signin::IdentityManager* identity_manager,
     SigninClient* client,
-#if BUILDFLAG(IS_CHROMEOS)
-    account_manager::AccountManagerFacade* account_manager_facade,
-#endif
     std::unique_ptr<signin::AccountReconcilorDelegate> delegate)
     : testing::StrictMock<DummyAccountReconcilorWithDelegate>(
           identity_manager,
           client,
-#if BUILDFLAG(IS_CHROMEOS)
-          account_manager_facade,
-#endif
           delegate.release()) {
 }
+
+class MockAccountReconcilorObserver : public AccountReconcilor::Observer {
+ public:
+  explicit MockAccountReconcilorObserver(AccountReconcilor* reconcilor) {
+    scoped_observation_.Observe(reconcilor);
+  }
+
+  MOCK_METHOD(void,
+              OnReconcileFinished,
+              (AccountReconcilor::Trigger trigger,
+               AccountReconcilor::Operation operation,
+               const GoogleServiceAuthError& error),
+              (override));
+
+ private:
+  base::ScopedObservation<AccountReconcilor, AccountReconcilor::Observer>
+      scoped_observation_{this};
+};
 
 struct Cookie {
   GaiaId gaia_id;
@@ -298,7 +290,8 @@ class AccountReconcilorTest : public ::testing::Test {
   void SimulateSetAccountsInCookieCompleted(
       AccountReconcilor* reconcilor,
       const std::vector<CoreAccountId>& accounts_to_send,
-      signin::SetAccountsInCookieResult result);
+      signin::SetAccountsInCookieResult result,
+      std::optional<base::TimeTicks> cookie_upgrade_start_time = std::nullopt);
 
   void SimulateLogOutFromCookieCompleted(AccountReconcilor* reconcilor,
                                          const GoogleServiceAuthError& error);
@@ -318,16 +311,15 @@ class AccountReconcilorTest : public ::testing::Test {
     mock_reconcilor_.reset();
   }
 
-  network::TestURLLoaderFactory test_url_loader_factory_;
+  void EnsureAccountsInCookieJarAreFresh() {
+    signin::IdentityManager* identity_manager =
+        identity_test_env()->identity_manager();
+    identity_manager->GetAccountsCookieMutator()->TriggerCookieJarUpdate();
+    base::RunLoop().RunUntilIdle();
+    ASSERT_TRUE(identity_manager->GetAccountsInCookieJar().AreAccountsFresh());
+  }
 
-  signin::ConsentLevel consent_level_for_reconcile_ =
-#if BUILDFLAG(IS_CHROMEOS)
-      // TODO(crbug.com/40067189): Migrate away from
-      // `ConsentLevel::kSync` on Ash.
-      signin::ConsentLevel::kSync;
-#else
-      signin::ConsentLevel::kSignin;
-#endif
+  network::TestURLLoaderFactory test_url_loader_factory_;
 
  private:
   base::test::SingleThreadTaskEnvironment task_environment_;
@@ -335,9 +327,6 @@ class AccountReconcilorTest : public ::testing::Test {
   sync_preferences::TestingPrefServiceSyncable pref_service_;
   TestSigninClient test_signin_client_;
   signin::IdentityTestEnvironment identity_test_env_;
-#if BUILDFLAG(IS_CHROMEOS)
-  account_manager::MockAccountManagerFacade mock_facade_;
-#endif
   std::unique_ptr<MockAccountReconcilor> mock_reconcilor_;
   base::HistogramTester histogram_tester_;
 };
@@ -393,9 +382,6 @@ MockAccountReconcilor* AccountReconcilorTest::GetMockReconcilor() {
   if (!mock_reconcilor_) {
     mock_reconcilor_ = std::make_unique<MockAccountReconcilor>(
         identity_test_env_.identity_manager(), &test_signin_client_,
-#if BUILDFLAG(IS_CHROMEOS)
-        &mock_facade_,
-#endif
         account_consistency_);
   }
 
@@ -407,9 +393,6 @@ MockAccountReconcilor* AccountReconcilorTest::CreateMockReconcilor(
   DCHECK(!mock_reconcilor_);
   mock_reconcilor_ = std::make_unique<MockAccountReconcilor>(
       identity_test_env_.identity_manager(), &test_signin_client_,
-#if BUILDFLAG(IS_CHROMEOS)
-      &mock_facade_,
-#endif
       std::move(delegate));
   return mock_reconcilor_.get();
 }
@@ -424,7 +407,7 @@ AccountReconcilorTest::~AccountReconcilorTest() {
 AccountInfo AccountReconcilorTest::ConnectProfileToAccount(
     const std::string& email) {
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
-      email, consent_level_for_reconcile_);
+      email, signin::ConsentLevel::kSignin);
   return account_info;
 }
 
@@ -438,8 +421,10 @@ CoreAccountId AccountReconcilorTest::PickAccountIdForAccount(
 void AccountReconcilorTest::SimulateSetAccountsInCookieCompleted(
     AccountReconcilor* reconcilor,
     const std::vector<CoreAccountId>& accounts_to_send,
-    signin::SetAccountsInCookieResult result) {
-  reconcilor->OnSetAccountsInCookieCompleted(accounts_to_send, result);
+    signin::SetAccountsInCookieResult result,
+    std::optional<base::TimeTicks> cookie_upgrade_start_time) {
+  reconcilor->OnSetAccountsInCookieCompleted(accounts_to_send,
+                                             cookie_upgrade_start_time, result);
 }
 
 void AccountReconcilorTest::SimulateLogOutFromCookieCompleted(
@@ -575,10 +560,8 @@ class BaseAccountReconcilorTestTable : public AccountReconcilorTest {
     EXPECT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(),
               tokens.size());
 
-    signin::ConsentLevel consent_level =
-        GetMockReconcilor()->delegate_->GetConsentLevelForPrimaryAccount();
     CoreAccountId primary_account_id =
-        identity_manager->GetPrimaryAccountId(consent_level);
+        identity_manager->GetPrimaryAccountId(signin::ConsentLevel::kSignin);
     bool authenticated_account_found = false;
     for (const Token& token : tokens) {
       CoreAccountId account_id =
@@ -604,16 +587,17 @@ class BaseAccountReconcilorTestTable : public AccountReconcilorTest {
     for (const Token& token : tokens) {
       CoreAccountId account_id;
       if (token.is_authenticated) {
-        account_id = ConnectProfileToAccount(token.email).account_id;
+        account_id = ConnectProfileToAccount(token.email).GetAccountId();
       } else {
-        account_id =
-            identity_test_env()->MakeAccountAvailable(token.email).account_id;
+        account_id = identity_test_env()
+                         ->MakeAccountAvailable(token.email)
+                         .GetAccountId();
       }
       if (token.has_error) {
         signin::UpdatePersistentErrorOfRefreshTokenForAccount(
             identity_test_env()->identity_manager(), account_id,
-            GoogleServiceAuthError(
-                GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+            GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+                GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
       }
     }
     VerifyCurrentTokens(tokens);
@@ -694,9 +678,9 @@ class BaseAccountReconcilorTestTable : public AccountReconcilorTest {
     ConfigureCookieManagerService(cookies);
     std::vector<Cookie> cookies_after_reconcile = cookies;
 
-    // Call list accounts now so that the next call completes synchronously.
-    identity_test_env()->identity_manager()->GetAccountsInCookieJar();
-    base::RunLoop().RunUntilIdle();
+    // Ensure that accounts in cookie jar are fresh so the next call to
+    // GetAccountsInCookieJar() completes synchronously.
+    EnsureAccountsInCookieJarAreFresh();
 
     // Setup tokens. This triggers listing cookies so we need to setup cookies
     // before that.
@@ -732,7 +716,9 @@ class BaseAccountReconcilorTestTable : public AccountReconcilorTest {
         DCHECK(!accounts_to_send.empty());
         const signin::MultiloginParameters params(mode, accounts_to_send);
         cookies_after_reconcile = FakeSetAccountsInCookie(params, cookies);
-        EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params))
+        EXPECT_CALL(
+            *GetMockReconcilor(),
+            PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false))
             .Times(1);
       }
     }
@@ -772,7 +758,7 @@ class BaseAccountReconcilorTestTable : public AccountReconcilorTest {
 
     // Another reconcile is sometimes triggered if Chrome accounts have
     // changed. Allow it to finish.
-    EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(testing::_))
+    EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
         .WillRepeatedly(testing::Return());
     ConfigureCookieManagerService({});
     base::RunLoop().RunUntilIdle();
@@ -819,7 +805,7 @@ TEST_F(AccountReconcilorMirrorTest, IdentityManagerRegistration) {
   ASSERT_FALSE(reconcilor->IsRegisteredWithIdentityManager());
 
   identity_test_env()->MakePrimaryAccountAvailable(
-      kFakeEmail, consent_level_for_reconcile_);
+      kFakeEmail, signin::ConsentLevel::kSignin);
   ASSERT_TRUE(reconcilor->IsRegisteredWithIdentityManager());
 
   EXPECT_CALL(*GetMockReconcilor(), PerformLogoutAllAccountsAction());
@@ -839,8 +825,8 @@ TEST_F(AccountReconcilorMirrorTest, Reauth) {
   auto* account_mutator =
       identity_test_env()->identity_manager()->GetPrimaryAccountMutator();
   DCHECK(account_mutator);
-  account_mutator->SetPrimaryAccount(account_info.account_id,
-                                     consent_level_for_reconcile_,
+  account_mutator->SetPrimaryAccount(account_info.GetAccountId(),
+                                     signin::ConsentLevel::kSignin,
                                      signin_metrics::AccessPoint::kStartPage);
 
   ASSERT_TRUE(reconcilor->IsRegisteredWithIdentityManager());
@@ -1053,7 +1039,6 @@ INSTANTIATE_TEST_SUITE_P(
 class AccountReconcilorDiceTest : public AccountReconcilorTest {
  public:
   AccountReconcilorDiceTest() {
-    consent_level_for_reconcile_ = signin::ConsentLevel::kSignin;
     SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
   }
 
@@ -1066,8 +1051,7 @@ TEST_F(AccountReconcilorDiceTest, ClearPrimaryAccountNotAllowed) {
   base::RunLoop run_loop;
   EXPECT_CALL(*GetMockReconcilor(), PerformLogoutAllAccountsAction())
       .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(testing::_))
-      .Times(0);
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction).Times(0);
 
   test_signin_client()->set_is_clear_primary_account_allowed_for_testing(
       SigninClient::SignoutDecision::CLEAR_PRIMARY_ACCOUNT_DISALLOWED);
@@ -1097,14 +1081,13 @@ TEST_F(AccountReconcilorDiceTest, DiceTokenServiceRegistration) {
   ASSERT_TRUE(reconcilor->IsRegisteredWithIdentityManager());
 
   identity_test_env()->MakePrimaryAccountAvailable(
-      kFakeEmail, consent_level_for_reconcile_);
+      kFakeEmail, signin::ConsentLevel::kSignin);
   ASSERT_TRUE(reconcilor->IsRegisteredWithIdentityManager());
 
   // Reconcilor should not logout all accounts from the cookies when
   // the primary account is cleared in IdentityManager.
   EXPECT_CALL(*GetMockReconcilor(), PerformLogoutAllAccountsAction()).Times(0);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(::testing::_))
-      .Times(0);
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction).Times(0);
 
   identity_test_env()->ClearPrimaryAccount();
   ASSERT_TRUE(reconcilor->IsRegisteredWithIdentityManager());
@@ -1117,8 +1100,7 @@ TEST_F(AccountReconcilorDiceTest, DiceReconcileWithoutSignin) {
   signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
 
   // The reconcilor does not rebuild cookies while signed out.
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(testing::_))
-      .Times(0);
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction).Times(0);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   TestAccountReconcilorObserver observer(
@@ -1136,8 +1118,7 @@ TEST_F(AccountReconcilorDiceTest, DiceReconcileNoop) {
   // No Chrome account and no cookie.
   signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
   EXPECT_CALL(*GetMockReconcilor(), PerformLogoutAllAccountsAction()).Times(0);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(testing::_))
-      .Times(0);
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction).Times(0);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   TestAccountReconcilorObserver observer(
@@ -1151,12 +1132,12 @@ TEST_F(AccountReconcilorDiceTest, DiceReconcileNoop) {
 
 // Tests that the first Gaia account is re-used when possible.
 TEST_F(AccountReconcilorDiceTest, DiceReconcileReuseGaiaFirstAccount) {
-    // Add an invalid primary account so that the reconcilor is in a mode where
-    // it rebuilds cookies.
-    AccountInfo primary_account_info =
-        identity_test_env()->MakePrimaryAccountAvailable(
-            "primary@gmail.com", signin::ConsentLevel::kSignin);
-    identity_test_env()->SetInvalidRefreshTokenForPrimaryAccount();
+  // Add an invalid primary account so that the reconcilor is in a mode where
+  // it rebuilds cookies.
+  AccountInfo primary_account_info =
+      identity_test_env()->MakePrimaryAccountAvailable(
+          "primary@gmail.com", signin::ConsentLevel::kSignin);
+  identity_test_env()->SetInvalidRefreshTokenForPrimaryAccount();
 
   // Add account "other" to the Gaia cookie.
   signin::SetListAccountsResponseTwoAccounts(
@@ -1166,10 +1147,10 @@ TEST_F(AccountReconcilorDiceTest, DiceReconcileReuseGaiaFirstAccount) {
   // Add accounts "user" and "other" to the token service.
   const AccountInfo account_info_1 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail);
-  const CoreAccountId account_id_1 = account_info_1.account_id;
+  const CoreAccountId account_id_1 = account_info_1.GetAccountId();
   const AccountInfo account_info_2 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail2);
-  const CoreAccountId account_id_2 = account_info_2.account_id;
+  const CoreAccountId account_id_2 = account_info_2.GetAccountId();
 
   auto* identity_manager = identity_test_env()->identity_manager();
   std::vector<CoreAccountInfo> accounts =
@@ -1185,7 +1166,8 @@ TEST_F(AccountReconcilorDiceTest, DiceReconcileReuseGaiaFirstAccount) {
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
   base::RunLoop run_loop;
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params))
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false))
       .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -1218,10 +1200,10 @@ TEST_F(AccountReconcilorDiceTest, DiceLastKnownFirstAccount) {
 
   AccountInfo account_info_1 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail);
-  const CoreAccountId account_id_1 = account_info_1.account_id;
+  const CoreAccountId account_id_1 = account_info_1.GetAccountId();
   AccountInfo account_info_2 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail2);
-  const CoreAccountId account_id_2 = account_info_2.account_id;
+  const CoreAccountId account_id_2 = account_info_2.GetAccountId();
 
   auto* identity_manager = identity_test_env()->identity_manager();
   std::vector<CoreAccountInfo> accounts =
@@ -1236,8 +1218,7 @@ TEST_F(AccountReconcilorDiceTest, DiceLastKnownFirstAccount) {
   {
     EXPECT_CALL(*GetMockReconcilor(), PerformLogoutAllAccountsAction())
         .Times(0);
-    EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(testing::_))
-        .Times(0);
+    EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction).Times(0);
 
     AccountReconcilor* reconcilor = GetMockReconcilor();
     TestAccountReconcilorObserver observer(
@@ -1259,7 +1240,8 @@ TEST_F(AccountReconcilorDiceTest, DiceLastKnownFirstAccount) {
       gaia::MultiloginMode::MULTILOGIN_PRESERVE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
   base::RunLoop run_loop;
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params))
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false))
       .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -1283,8 +1265,7 @@ TEST_F(AccountReconcilorDiceTest, UnverifiedAccountNoop) {
 
   // Check that nothing happens.
   EXPECT_CALL(*GetMockReconcilor(), PerformLogoutAllAccountsAction()).Times(0);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(testing::_))
-      .Times(0);
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction).Times(0);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   TestAccountReconcilorObserver observer(
@@ -1312,7 +1293,7 @@ TEST_F(AccountReconcilorDiceTest, UnverifiedAccountMerge) {
       identity_test_env()
           ->MakePrimaryAccountAvailable(kFakeEmail2,
                                         signin::ConsentLevel::kSignin)
-          .account_id;
+          .GetAccountId();
 
   // In PRESERVE mode it is up to Gaia to not delete existing accounts in
   // cookies and not sign out unveridied accounts.
@@ -1321,7 +1302,8 @@ TEST_F(AccountReconcilorDiceTest, UnverifiedAccountMerge) {
       gaia::MultiloginMode::MULTILOGIN_PRESERVE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
   base::RunLoop run_loop;
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params))
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false))
       .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -1343,24 +1325,24 @@ TEST_F(AccountReconcilorDiceTest, DeleteCookieForNonSyncingSupervisedUsers) {
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
       kFakeEmail, signin::ConsentLevel::kSignin);
 
-  AccountCapabilitiesTestMutator mutator(&account_info.capabilities);
+  AccountCapabilitiesTestMutator mutator(&account_info);
   mutator.set_is_subject_to_parental_controls(true);
   signin::UpdateAccountInfoForAccount(identity_manager, account_info);
 
-  ASSERT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info.account_id));
+  ASSERT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info.GetAccountId()));
   ASSERT_FALSE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info.account_id));
+          account_info.GetAccountId()));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   reconcilor->OnAccountsCookieDeletedByUserAction();
 
-  EXPECT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info.account_id));
+  EXPECT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info.GetAccountId()));
   EXPECT_FALSE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info.account_id));
+          account_info.GetAccountId()));
 }
 
 TEST_F(AccountReconcilorDiceTest, DeleteCookieForSyncingSupervisedUsers) {
@@ -1368,27 +1350,27 @@ TEST_F(AccountReconcilorDiceTest, DeleteCookieForSyncingSupervisedUsers) {
   signin::SetListAccountsResponseOneAccount(kFakeEmail, kFakeGaiaId,
                                             &test_url_loader_factory_);
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
-      kFakeEmail, consent_level_for_reconcile_);
+      kFakeEmail, signin::ConsentLevel::kSignin);
 
-  AccountCapabilitiesTestMutator mutator(&account_info.capabilities);
+  AccountCapabilitiesTestMutator mutator(&account_info);
   mutator.set_is_subject_to_parental_controls(true);
   signin::UpdateAccountInfoForAccount(identity_manager, account_info);
 
-  ASSERT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info.account_id));
+  ASSERT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info.GetAccountId()));
   ASSERT_FALSE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info.account_id));
+          account_info.GetAccountId()));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
 
   reconcilor->OnAccountsCookieDeletedByUserAction();
 
-  EXPECT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info.account_id));
+  EXPECT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info.GetAccountId()));
   EXPECT_FALSE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info.account_id));
+          account_info.GetAccountId()));
 }
 #endif  // BUILDFLAG(ENABLE_SUPERVISED_USERS)
 
@@ -1396,10 +1378,10 @@ TEST_F(AccountReconcilorDiceTest, DeleteCookie) {
   const CoreAccountId primary_account_id =
       identity_test_env()
           ->MakePrimaryAccountAvailable(kFakeEmail,
-                                        consent_level_for_reconcile_)
-          .account_id;
+                                        signin::ConsentLevel::kSignin)
+          .GetAccountId();
   const CoreAccountId secondary_account_id =
-      identity_test_env()->MakeAccountAvailable(kFakeEmail2).account_id;
+      identity_test_env()->MakeAccountAvailable(kFakeEmail2).GetAccountId();
 
   auto* identity_manager = identity_test_env()->identity_manager();
   ASSERT_TRUE(identity_manager->HasAccountWithRefreshToken(primary_account_id));
@@ -1432,22 +1414,22 @@ TEST_F(AccountReconcilorDiceTest, DeleteCookieForSignedInUser) {
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
       kFakeEmail, signin::ConsentLevel::kSignin);
 
-  ASSERT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info.account_id));
+  ASSERT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info.GetAccountId()));
   ASSERT_FALSE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info.account_id));
+          account_info.GetAccountId()));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   reconcilor->OnAccountsCookieDeletedByUserAction();
 
   EXPECT_TRUE(
       identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-  EXPECT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info.account_id));
+  EXPECT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info.GetAccountId()));
   EXPECT_FALSE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info.account_id));
+          account_info.GetAccountId()));
 }
 
 TEST_F(AccountReconcilorDiceTest, PendingStateThenClearPrimaryAccount) {
@@ -1462,7 +1444,7 @@ TEST_F(AccountReconcilorDiceTest, PendingStateThenClearPrimaryAccount) {
       signin::ConsentLevel::kSignin));
   ASSERT_TRUE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          primary_account_info.account_id));
+          primary_account_info.GetAccountId()));
   ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 1u);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -1510,17 +1492,18 @@ TEST_F(AccountReconcilorDiceTest, SetAccountsInCookiePersistentError) {
       identity_manager, signin::AccountAvailabilityOptionsBuilder()
                             .WithRefreshToken("refresh_token_2")
                             .Build(kFakeEmail2));
-  ASSERT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info_2.account_id));
+  ASSERT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info_2.GetAccountId()));
 
   MockAccountReconcilor* reconcilor = GetMockReconcilor();
 
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_PRESERVE_COOKIE_ACCOUNTS_ORDER,
-      /*accounts_to_send=*/{account_info_1.account_id,
-                            account_info_2.account_id});
+      /*accounts_to_send=*/{account_info_1.GetAccountId(),
+                            account_info_2.GetAccountId()});
   base::RunLoop run_loop;
-  EXPECT_CALL(*reconcilor, PerformSetCookiesAction(params))
+  EXPECT_CALL(*reconcilor,
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false))
       .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
 
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
@@ -1542,9 +1525,9 @@ TEST_F(AccountReconcilorDiceTest, SetAccountsInCookiePersistentError) {
       identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   EXPECT_FALSE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info_1.account_id));
-  EXPECT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info_2.account_id));
+          account_info_1.GetAccountId()));
+  EXPECT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info_2.GetAccountId()));
 }
 
 TEST_F(AccountReconcilorDiceTest,
@@ -1567,31 +1550,36 @@ TEST_F(AccountReconcilorDiceTest,
       identity_test_env()->identity_manager();
 
   const AccountInfo account_info_1 = signin::MakeAccountAvailable(
-      identity_manager, signin::AccountAvailabilityOptionsBuilder()
-                            .WithGaiaId(kFakeGaiaId)
-                            .WithRefreshToken("refresh_token_1")
-                            .WithRefreshTokenBindingKey(fake_binding_key)
-                            .AsPrimary(signin::ConsentLevel::kSignin)
-                            .Build(kFakeEmail));
+      identity_manager,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithGaiaId(kFakeGaiaId)
+          .WithRefreshToken("refresh_token_1")
+          .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+              fake_binding_key, /*mtls_token_binding=*/false))
+          .AsPrimary(signin::ConsentLevel::kSignin)
+          .Build(kFakeEmail));
   ASSERT_TRUE(identity_manager->HasPrimaryAccountWithRefreshToken(
       signin::ConsentLevel::kSignin));
 
   const AccountInfo account_info_2 = signin::MakeAccountAvailable(
-      identity_manager, signin::AccountAvailabilityOptionsBuilder()
-                            .WithRefreshToken("refresh_token_2")
-                            .WithRefreshTokenBindingKey(fake_binding_key_other)
-                            .Build(kFakeEmail2));
-  ASSERT_TRUE(
-      identity_manager->HasAccountWithRefreshToken(account_info_2.account_id));
+      identity_manager,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithRefreshToken("refresh_token_2")
+          .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+              fake_binding_key_other, /*mtls_token_binding=*/false))
+          .Build(kFakeEmail2));
+  ASSERT_TRUE(identity_manager->HasAccountWithRefreshToken(
+      account_info_2.GetAccountId()));
 
   MockAccountReconcilor* reconcilor = GetMockReconcilor();
 
   const signin::MultiloginParameters expected_params_1(
       gaia::MultiloginMode::MULTILOGIN_PRESERVE_COOKIE_ACCOUNTS_ORDER,
-      /*accounts_to_send=*/{account_info_1.account_id,
-                            account_info_2.account_id});
+      /*accounts_to_send=*/{account_info_1.GetAccountId(),
+                            account_info_2.GetAccountId()});
   base::RunLoop perform_set_cookies_run_loop;
-  EXPECT_CALL(*reconcilor, PerformSetCookiesAction(expected_params_1))
+  EXPECT_CALL(*reconcilor, PerformSetCookiesAction(expected_params_1,
+                                                   /*is_cookie_upgrade=*/false))
       .WillOnce(RunOnceClosure(perform_set_cookies_run_loop.QuitClosure()));
 
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
@@ -1611,13 +1599,13 @@ TEST_F(AccountReconcilorDiceTest,
 
   // Refresh tokens for secondary accounts are revoked and the refresh token for
   // the primary account is invalidated.
-  EXPECT_FALSE(
-      identity_manager->HasAccountWithRefreshToken(account_info_2.account_id));
+  EXPECT_FALSE(identity_manager->HasAccountWithRefreshToken(
+      account_info_2.GetAccountId()));
   ASSERT_TRUE(
       identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   EXPECT_TRUE(
       identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info_1.account_id));
+          account_info_1.GetAccountId()));
 
   base::RunLoop perform_logout_all_accounts_run_loop;
   // In the next reconcile cycle, there is no valid Chrome account (i.e. no
@@ -1761,7 +1749,7 @@ INSTANTIATE_TEST_SUITE_P(
 // automatically started when tokens are loaded.
 TEST_F(AccountReconcilorMirrorTest, TokensNotLoaded) {
   const CoreAccountId account_id =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
   identity_test_env()->ResetToAccountsNotYetLoadedFromDiskState();
 
@@ -1777,7 +1765,8 @@ TEST_F(AccountReconcilorMirrorTest, TokensNotLoaded) {
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   ASSERT_TRUE(reconcilor->is_reconcile_started_);
   EXPECT_EQ(AccountReconcilor::Trigger::kTokensLoaded, reconcilor->trigger_);
@@ -1793,17 +1782,18 @@ TEST_F(AccountReconcilorMirrorTest, TokensNotLoaded) {
 
 TEST_F(AccountReconcilorMirrorTest, GetAccountsFromCookieSuccess) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   signin::SetListAccountsResponseOneAccountWithParams(
-      {account_info.email, account_info.gaia, false /* valid */,
-       false /* signed_out */, true /* verified */},
+      {std::string(account_info.GetEmail()), account_info.GetGaiaId(),
+       false /* valid */, false /* signed_out */, true /* verified */},
       &test_url_loader_factory_);
 
   std::vector<CoreAccountId> accounts_to_send = {account_id};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -1830,17 +1820,18 @@ TEST_F(AccountReconcilorMirrorTest, GetAccountsFromCookieSuccess) {
 // doesn't have any effect. Regression test for https://crbug.com/1043651
 TEST_F(AccountReconcilorMirrorTest, EnableReconcileWhileAlreadyRunning) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   signin::SetListAccountsResponseOneAccountWithParams(
-      {account_info.email, account_info.gaia, false /* valid */,
-       false /* signed_out */, true /* verified */},
+      {std::string(account_info.GetEmail()), account_info.GetGaiaId(),
+       false /* valid */, false /* signed_out */, true /* verified */},
       &test_url_loader_factory_);
 
   std::vector<CoreAccountId> accounts_to_send = {account_id};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -1894,10 +1885,10 @@ TEST_F(AccountReconcilorMirrorTest, GetAccountsFromCookieFailure) {
 // Regression test for https://crbug.com/923716
 TEST_F(AccountReconcilorMirrorTest, ExtraCookieChangeNotification) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
-  gaia::CookieParams cookie_params = {account_info.email, account_info.gaia,
-                                      false /* valid */, false /* signed_out */,
-                                      true /* verified */};
+  const CoreAccountId account_id = account_info.GetAccountId();
+  gaia::CookieParams cookie_params = {
+      std::string(account_info.GetEmail()), account_info.GetGaiaId(),
+      false /* valid */, false /* signed_out */, true /* verified */};
 
   signin::SetListAccountsResponseOneAccountWithParams(
       cookie_params, &test_url_loader_factory_);
@@ -1906,7 +1897,8 @@ TEST_F(AccountReconcilorMirrorTest, ExtraCookieChangeNotification) {
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -1939,8 +1931,15 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileNoop) {
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
 
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
+
+  MockAccountReconcilorObserver observer(reconcilor);
+  EXPECT_CALL(observer,
+              OnReconcileFinished(AccountReconcilor::Trigger::kCookieChange,
+                                  AccountReconcilor::Operation::kNoop,
+                                  GoogleServiceAuthError::AuthErrorNone()));
 
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
   ASSERT_TRUE(reconcilor->is_reconcile_started_);
@@ -1956,9 +1955,49 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileNoop) {
       AccountReconcilor::Trigger::kCookieChange, 1);
 }
 
+TEST_F(AccountReconcilorMirrorTest, StartReconcileCookieJarFresh) {
+  AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
+
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
+  EnsureAccountsInCookieJarAreFresh();
+
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+  ASSERT_TRUE(reconcilor);
+  base::HistogramTester tester;
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+
+  // Cookie jar is fresh when StartReconcile is called, so it should record
+  // true.
+  tester.ExpectUniqueSample(AccountReconcilor::kCookieJarIsFreshHistogramName,
+                            true, 1);
+}
+
+TEST_F(AccountReconcilorMirrorTest, StartReconcileCookieJarStale) {
+  AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
+
+  // By default, the accounts in the cookie jar are stale/not fresh.
+  ASSERT_FALSE(identity_test_env()
+                   ->identity_manager()
+                   ->GetAccountsInCookieJar()
+                   .AreAccountsFresh());
+
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+  ASSERT_TRUE(reconcilor);
+
+  base::HistogramTester tester;
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+
+  // Cookie jar is stale when StartReconcile is called, so it should record
+  // false.
+  tester.ExpectUniqueSample(AccountReconcilor::kCookieJarIsFreshHistogramName,
+                            false, 1);
+}
+
 TEST_F(AccountReconcilorMirrorTest, StartReconcileCookiesDisabled) {
   const CoreAccountId account_id =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
   test_signin_client()->set_are_signin_cookies_allowed(false);
 
@@ -1969,7 +2008,6 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileCookiesDisabled) {
   ASSERT_FALSE(reconcilor->is_reconcile_started_);
 
   base::RunLoop().RunUntilIdle();
-  std::vector<gaia::ListedAccount> accounts;
   // This will be the first call to ListAccounts.
   signin::AccountsInCookieJarInfo accounts_in_cookie_jar_info =
       identity_test_env()->identity_manager()->GetAccountsInCookieJar();
@@ -1979,7 +2017,7 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileCookiesDisabled) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileContentSettings) {
   const CoreAccountId account_id =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -2000,7 +2038,7 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileContentSettings) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileContentSettingsGaiaUrl) {
   const CoreAccountId account_id =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -2014,7 +2052,7 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileContentSettingsGaiaUrl) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileContentSettingsNonGaiaUrl) {
   const CoreAccountId account_id =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -2029,7 +2067,7 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileContentSettingsNonGaiaUrl) {
 TEST_F(AccountReconcilorMirrorTest,
        StartReconcileContentSettingsWildcardPattern) {
   const CoreAccountId account_id =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -2052,8 +2090,9 @@ TEST_F(AccountReconcilorMirrorTest,
 // gaia::ParseBinaryListAccountsData().
 TEST_F(AccountReconcilorMirrorTest, StartReconcileNoopWithDots) {
   AccountInfo account_info = ConnectProfileToAccount("Dot.S@gmail.com");
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
 
@@ -2068,8 +2107,9 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileNoopMultiple) {
   AccountInfo account_info_2 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail2);
   signin::SetListAccountsResponseTwoAccounts(
-      account_info.email, account_info.gaia, account_info_2.email,
-      account_info_2.gaia, &test_url_loader_factory_);
+      account_info.GetEmail(), account_info.GetGaiaId(),
+      account_info_2.GetEmail(), account_info_2.GetGaiaId(),
+      &test_url_loader_factory_);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2081,21 +2121,29 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileNoopMultiple) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileAddToCookie) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
 
   const CoreAccountId account_id2 =
-      identity_test_env()->MakeAccountAvailable(kFakeEmail2).account_id;
+      identity_test_env()->MakeAccountAvailable(kFakeEmail2).GetAccountId();
 
   std::vector<CoreAccountId> accounts_to_send = {account_id, account_id2};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
+  MockAccountReconcilorObserver observer(reconcilor);
+  EXPECT_CALL(observer,
+              OnReconcileFinished(AccountReconcilor::Trigger::kCookieChange,
+                                  AccountReconcilor::Operation::kMultilogin,
+                                  GoogleServiceAuthError::AuthErrorNone()));
+
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
 
   base::RunLoop().RunUntilIdle();
@@ -2151,15 +2199,16 @@ TEST_F(AccountReconcilorTest, AuthErrorTriggersListAccount) {
 
   // Add one account to Chrome and instantiate the reconcilor.
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
   TestGaiaCookieObserver observer;
   identity_test_env()->identity_manager()->AddObserver(&observer);
   AccountReconcilor* reconcilor = GetMockReconcilor();
   base::RunLoop().RunUntilIdle();
   ASSERT_FALSE(reconcilor->is_reconcile_started_);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
 
   bool expect_logout =
       account_consistency == signin::AccountConsistencyMethod::kDice;
@@ -2190,19 +2239,21 @@ TEST_F(AccountReconcilorTest, AuthErrorTriggersListAccount) {
 
 TEST_F(AccountReconcilorMirrorTest, SignoutAfterErrorDoesNotRecordUma) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
 
   const CoreAccountId account_id2 =
-      identity_test_env()->MakeAccountAvailable(kFakeEmail2).account_id;
+      identity_test_env()->MakeAccountAvailable(kFakeEmail2).GetAccountId();
 
   std::vector<CoreAccountId> accounts_to_send = {account_id, account_id2};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
@@ -2227,17 +2278,18 @@ TEST_F(AccountReconcilorMirrorTest, SignoutAfterErrorDoesNotRecordUma) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileRemoveFromCookie) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   identity_test_env()->SetRefreshTokenForAccount(account_id);
   signin::SetListAccountsResponseTwoAccounts(
-      account_info.email, account_info.gaia, kFakeEmail2, kFakeGaiaId,
-      &test_url_loader_factory_);
+      account_info.GetEmail(), account_info.GetGaiaId(), kFakeEmail2,
+      kFakeGaiaId, &test_url_loader_factory_);
 
   std::vector<CoreAccountId> accounts_to_send = {account_id};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
@@ -2256,13 +2308,14 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileRemoveFromCookie) {
 TEST_F(AccountReconcilorMirrorTest, TokenErrorOnPrimary) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
-      identity_test_env()->identity_manager(), account_info.account_id,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      identity_test_env()->identity_manager(), account_info.GetAccountId(),
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   signin::SetListAccountsResponseTwoAccounts(
-      account_info.email, account_info.gaia, kFakeEmail2, GaiaId("67890"),
-      &test_url_loader_factory_);
+      account_info.GetEmail(), account_info.GetGaiaId(), kFakeEmail2,
+      GaiaId("67890"), &test_url_loader_factory_);
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
   base::RunLoop().RunUntilIdle();
   ASSERT_FALSE(reconcilor->is_reconcile_started_);
@@ -2270,23 +2323,26 @@ TEST_F(AccountReconcilorMirrorTest, TokenErrorOnPrimary) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileAddToCookieTwice) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   AccountInfo account_info2 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail2);
-  const CoreAccountId account_id2 = account_info2.account_id;
+  const CoreAccountId account_id2 = account_info2.GetAccountId();
 
   const std::string email3 = "third@gmail.com";
   const GaiaId gaia_id3 = signin::GetTestGaiaIdForEmail(email3);
   const CoreAccountId account_id3 = PickAccountIdForAccount(gaia_id3, email3);
 
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
 
   std::vector<CoreAccountId> accounts_to_send_1 = {account_id, account_id2};
   const signin::MultiloginParameters ml_params_1(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send_1);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(ml_params_1));
+  EXPECT_CALL(
+      *GetMockReconcilor(),
+      PerformSetCookiesAction(ml_params_1, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
@@ -2301,8 +2357,9 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileAddToCookieTwice) {
 
   // Do another pass after I've added a third account to the token service
   signin::SetListAccountsResponseTwoAccounts(
-      account_info.email, account_info.gaia, account_info2.email,
-      account_info2.gaia, &test_url_loader_factory_);
+      account_info.GetEmail(), account_info.GetGaiaId(),
+      account_info2.GetEmail(), account_info2.GetGaiaId(),
+      &test_url_loader_factory_);
   identity_test_env()->SetFreshnessOfAccountsInGaiaCookie(false);
 
   // This will cause the reconcilor to fire.
@@ -2312,7 +2369,9 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileAddToCookieTwice) {
   const signin::MultiloginParameters ml_params_2(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send_2);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(ml_params_2));
+  EXPECT_CALL(
+      *GetMockReconcilor(),
+      PerformSetCookiesAction(ml_params_2, /*is_cookie_upgrade=*/false));
   base::RunLoop().RunUntilIdle();
 
   ASSERT_TRUE(reconcilor->is_reconcile_started_);
@@ -2327,20 +2386,22 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileAddToCookieTwice) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileBadPrimary) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
 
   AccountInfo account_info2 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail2);
-  const CoreAccountId account_id2 = account_info2.account_id;
+  const CoreAccountId account_id2 = account_info2.GetAccountId();
   signin::SetListAccountsResponseTwoAccounts(
-      account_info2.email, account_info2.gaia, account_info.email,
-      account_info.gaia, &test_url_loader_factory_);
+      account_info2.GetEmail(), account_info2.GetGaiaId(),
+      account_info.GetEmail(), account_info.GetGaiaId(),
+      &test_url_loader_factory_);
 
   std::vector<CoreAccountId> accounts_to_send = {account_id, account_id2};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
@@ -2357,8 +2418,9 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileBadPrimary) {
 
 TEST_F(AccountReconcilorMirrorTest, StartReconcileOnlyOnce) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2373,8 +2435,9 @@ TEST_F(AccountReconcilorMirrorTest, StartReconcileOnlyOnce) {
 
 TEST_F(AccountReconcilorMirrorTest, Lock) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2446,13 +2509,15 @@ TEST_F(AccountReconcilorMirrorTest,
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
-  std::vector<CoreAccountId> accounts_to_send = {account_info.account_id};
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
   reconcilor->SetState(AccountReconcilorState::kOk);
   ASSERT_FALSE(reconcilor->is_reconcile_started_);
 
@@ -2469,13 +2534,15 @@ TEST_F(AccountReconcilorMirrorTest,
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
-  std::vector<CoreAccountId> accounts_to_send = {account_info.account_id};
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
   reconcilor->SetState(AccountReconcilorState::kError);
   ASSERT_FALSE(reconcilor->is_reconcile_started_);
 
@@ -2487,10 +2554,37 @@ TEST_F(AccountReconcilorMirrorTest,
 }
 
 TEST_F(AccountReconcilorMirrorTest,
+       CreateForceReconcileCallbackTriggersForcedReconciliation) {
+  // Get the reconcilor to an OK (AccountReconcilorState::kOk) state.
+  AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+  ASSERT_TRUE(reconcilor);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
+  const signin::MultiloginParameters params(
+      gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
+      accounts_to_send);
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
+  reconcilor->SetState(AccountReconcilorState::kOk);
+  ASSERT_FALSE(reconcilor->is_reconcile_started_);
+
+  TestAccountReconcilorObserver observer(
+      reconcilor, /*wait_state=*/AccountReconcilorState::kRunning);
+  reconcilor->CreateForceReconcileCallback().Run();
+  observer.WaitForStateChange();
+
+  EXPECT_EQ(AccountReconcilorState::kRunning, reconcilor->GetState());
+  EXPECT_TRUE(reconcilor->is_reconcile_started_);
+}
+
+TEST_F(AccountReconcilorMirrorTest,
        ForceReconcileSchedulesReconciliationIfReconcilorIsAlreadyRunning) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
   identity_test_env()->WaitForRefreshTokensLoaded();
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
 
   // Do NOT set a ListAccounts response. We do not want reconciliation to finish
   // immediately.
@@ -2498,7 +2592,8 @@ TEST_F(AccountReconcilorMirrorTest,
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2518,7 +2613,8 @@ TEST_F(AccountReconcilorMirrorTest,
   // unblock the regular (`AccountReconcilor::Trigger::kInitialized`)
   // reconciliation cycle.
   signin::SetListAccountsResponseOneAccount(
-      /*email=*/account_info.email, /*gaia_id=*/account_info.gaia,
+      /*email=*/account_info.GetEmail(),
+      /*gaia_id=*/account_info.GetGaiaId(),
       /*test_url_loader_factory=*/&test_url_loader_factory_);
   // This forced reconciliation attempt should also be blocked since
   // test_url_loader_factory_ will itself post a task to wake up pending
@@ -2544,32 +2640,6 @@ TEST_F(AccountReconcilorMirrorTest,
       AccountReconcilor::kTriggerMultiloginHistogramName, 1);
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
-// This feature is only available on ChromeOS for now. Extend this to other
-// Mirror platforms after implementing `AccountManagerFacade` for them.
-TEST_F(AccountReconcilorMirrorTest,
-       OnSigninDialogClosedNotificationTriggersForcedReconciliation) {
-  // Get the reconcilor to an OK (AccountReconcilorState::kOk) state.
-  AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  AccountReconcilor* reconcilor = GetMockReconcilor();
-  ASSERT_TRUE(reconcilor);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
-  std::vector<CoreAccountId> accounts_to_send = {account_info.account_id};
-  const signin::MultiloginParameters params(
-      gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
-      accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
-  reconcilor->SetState(AccountReconcilorState::kOk);
-  ASSERT_FALSE(reconcilor->is_reconcile_started_);
-
-  // Now try to force a reconcile.
-  reconcilor->OnSigninDialogClosed();
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(AccountReconcilorState::kRunning, reconcilor->GetState());
-  EXPECT_TRUE(reconcilor->is_reconcile_started_);
-}
-#endif  // BUILDFLAG(IS_CHROMEOS)
 #endif  // BUILDFLAG(ENABLE_MIRROR)
 
 // Checks that an "invalid" Gaia account can be refreshed in place, without
@@ -2579,15 +2649,15 @@ TEST_P(AccountReconcilorMethodParamTest,
   signin::AccountConsistencyMethod account_consistency = GetParam();
   SetAccountConsistency(account_consistency);
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   AccountInfo account_info2 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail2);
-  const CoreAccountId account_id2 = account_info2.account_id;
+  const CoreAccountId account_id2 = account_info2.GetAccountId();
   signin::SetListAccountsResponseWithParams(
-      {{account_info.email, account_info.gaia, false /* valid */,
-        false /* signed_out */, true /* verified */},
-       {account_info2.email, account_info2.gaia, true /* valid */,
-        false /* signed_out */, true /* verified */}},
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId(),
+        false /* valid */, false /* signed_out */, true /* verified */},
+       {std::string(account_info2.GetEmail()), account_info2.GetGaiaId(),
+        true /* valid */, false /* signed_out */, true /* verified */}},
       &test_url_loader_factory_);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
@@ -2599,14 +2669,16 @@ TEST_P(AccountReconcilorMethodParamTest,
       signin::MultiloginParameters params(
           gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
           accounts_to_send);
-      EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+      EXPECT_CALL(*GetMockReconcilor(),
+                  PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
       break;
     }
     case signin::AccountConsistencyMethod::kDice: {
       signin::MultiloginParameters params(
           gaia::MultiloginMode::MULTILOGIN_PRESERVE_COOKIE_ACCOUNTS_ORDER,
           accounts_to_send);
-      EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+      EXPECT_CALL(*GetMockReconcilor(),
+                  PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
       break;
     }
     case signin::AccountConsistencyMethod::kDisabled:
@@ -2627,17 +2699,18 @@ TEST_P(AccountReconcilorMethodParamTest,
 TEST_F(AccountReconcilorMirrorTest,
        AddAccountToCookieCompletedWithBogusAccount) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   signin::SetListAccountsResponseOneAccountWithParams(
-      {account_info.email, account_info.gaia, false /* valid */,
-       false /* signed_out */, true /* verified */},
+      {std::string(account_info.GetEmail()), account_info.GetGaiaId(),
+       false /* valid */, false /* signed_out */, true /* verified */},
       &test_url_loader_factory_);
 
   std::vector<CoreAccountId> accounts_to_send = {account_id};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2661,32 +2734,40 @@ TEST_F(AccountReconcilorMirrorTest,
 TEST_F(AccountReconcilorMirrorTest, NoLoopWithBadPrimary) {
   // Connect profile to a primary account and then add a secondary account.
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id1 = account_info.account_id;
+  const CoreAccountId account_id1 = account_info.GetAccountId();
   AccountInfo account_info2 =
       identity_test_env()->MakeAccountAvailable(kFakeEmail2);
-  const CoreAccountId account_id2 = account_info2.account_id;
+  const CoreAccountId account_id2 = account_info2.GetAccountId();
 
   std::vector<CoreAccountId> accounts_to_send = {account_id1, account_id2};
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   // The primary account is in auth error, so it is not in the cookie.
   signin::SetListAccountsResponseOneAccountWithParams(
-      {account_info2.email, account_info2.gaia, false /* valid */,
-       false /* signed_out */, true /* verified */},
+      {std::string(account_info2.GetEmail()), account_info2.GetGaiaId(),
+       false /* valid */, false /* signed_out */, true /* verified */},
       &test_url_loader_factory_);
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
 
+  MockAccountReconcilorObserver observer(reconcilor);
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
   base::RunLoop().RunUntilIdle();
   ASSERT_TRUE(reconcilor->is_reconcile_started_);
 
-  GoogleServiceAuthError error(
-      GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS);
+  GoogleServiceAuthError error =
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN);
+  EXPECT_CALL(observer,
+              OnReconcileFinished(AccountReconcilor::Trigger::kCookieChange,
+                                  AccountReconcilor::Operation::kMultilogin,
+                                  GoogleServiceAuthError::FromServiceError(
+                                      "Failed to set accounts in cookies")));
 
   // The primary cannot be added to cookie, so it fails.
   SimulateSetAccountsInCookieCompleted(
@@ -2697,6 +2778,7 @@ TEST_F(AccountReconcilorMirrorTest, NoLoopWithBadPrimary) {
   ASSERT_NE(GoogleServiceAuthError::State::NONE,
             reconcilor->error_during_last_reconcile_.state());
   testing::Mock::VerifyAndClearExpectations(GetMockReconcilor());
+  testing::Mock::VerifyAndClearExpectations(&observer);
 
   // Now that we've tried once, the token service knows that the primary
   // account has an auth error.
@@ -2704,6 +2786,15 @@ TEST_F(AccountReconcilorMirrorTest, NoLoopWithBadPrimary) {
       identity_test_env()->identity_manager(), account_id1, error);
 
   // A second attempt to reconcile should be a noop.
+
+  // `UpdatePersistentErrorOfRefreshTokenForAccount` above also triggers an
+  // asynchronous `/ListAccounts` request that completes during `RunUntilIdle()`
+  // and starts another `kCookieChange` reconcile cycle that also aborts as a
+  // noop.
+  EXPECT_CALL(observer,
+              OnReconcileFinished(AccountReconcilor::Trigger::kCookieChange,
+                                  AccountReconcilor::Operation::kNoop, error))
+      .Times(2);
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
   base::RunLoop().RunUntilIdle();
   ASSERT_FALSE(reconcilor->is_reconcile_started_);
@@ -2715,14 +2806,15 @@ TEST_F(AccountReconcilorMirrorTest, NoLoopWithBadPrimary) {
 TEST_F(AccountReconcilorMirrorTest, WontMergeAccountsWithError) {
   // Connect profile to a primary account and then add a secondary account.
   const CoreAccountId account_id1 =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   const CoreAccountId account_id2 =
-      identity_test_env()->MakeAccountAvailable(kFakeEmail2).account_id;
+      identity_test_env()->MakeAccountAvailable(kFakeEmail2).GetAccountId();
 
   // Mark the secondary account in auth error state.
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
       identity_test_env()->identity_manager(), account_id2,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
 
   // The cookie starts empty.
   signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
@@ -2734,7 +2826,8 @@ TEST_F(AccountReconcilorMirrorTest, WontMergeAccountsWithError) {
   const signin::MultiloginParameters params(
       gaia::MultiloginMode::MULTILOGIN_UPDATE_COOKIE_ACCOUNTS_ORDER,
       accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2763,9 +2856,9 @@ TEST_F(AccountReconcilorMirrorTest,
   InSequence seq;
   // Connect profile to a primary account and then add a secondary account.
   const CoreAccountId account_id1 =
-      ConnectProfileToAccount(kFakeEmail).account_id;
+      ConnectProfileToAccount(kFakeEmail).GetAccountId();
   const CoreAccountId account_id2 =
-      identity_test_env()->MakeAccountAvailable(kFakeEmail2).account_id;
+      identity_test_env()->MakeAccountAvailable(kFakeEmail2).GetAccountId();
 
   // The cookie starts empty.
   signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
@@ -2783,9 +2876,11 @@ TEST_F(AccountReconcilorMirrorTest,
   // The second call should be when the reconcilor discovers the error in the
   // second account and then retries reconciliation with just the first account.
   EXPECT_CALL(*GetMockReconcilor(),
-              PerformSetCookiesAction(params_with_both_accounts));
+              PerformSetCookiesAction(params_with_both_accounts,
+                                      /*is_cookie_upgrade=*/false));
   EXPECT_CALL(*GetMockReconcilor(),
-              PerformSetCookiesAction(params_with_primary_account));
+              PerformSetCookiesAction(params_with_primary_account,
+                                      /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* const reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2802,7 +2897,8 @@ TEST_F(AccountReconcilorMirrorTest,
   // the secondary account in auth error state.
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
       identity_test_env()->identity_manager(), account_id2,
-      GoogleServiceAuthError(GoogleServiceAuthError::INVALID_GAIA_CREDENTIALS));
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN));
   SimulateSetAccountsInCookieCompleted(
       reconcilor, params_with_both_accounts.accounts_to_send,
       signin::SetAccountsInCookieResult::kPersistentError);
@@ -2849,8 +2945,9 @@ TEST_F(AccountReconcilorTest, DelegateTimeoutIsCalled) {
 // valid timeout.
 TEST_F(AccountReconcilorMirrorTest, DelegateTimeoutIsNotCalled) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
   auto timer0 = std::make_unique<base::MockOneShotTimer>();
@@ -2864,8 +2961,9 @@ TEST_F(AccountReconcilorMirrorTest, DelegateTimeoutIsNotCalled) {
 
 TEST_F(AccountReconcilorTest, DelegateTimeoutIsNotCalledIfTimeoutIsNotReached) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  signin::SetListAccountsResponseOneAccount(
-      account_info.email, account_info.gaia, &test_url_loader_factory_);
+  signin::SetListAccountsResponseOneAccount(account_info.GetEmail(),
+                                            account_info.GetGaiaId(),
+                                            &test_url_loader_factory_);
   auto spy_delegate0 = std::make_unique<SpyReconcilorDelegate>();
   SpyReconcilorDelegate* spy_delegate = spy_delegate0.get();
   AccountReconcilor* reconcilor =
@@ -2902,13 +3000,14 @@ TEST_F(AccountReconcilorTest, ForcedReconcileTriggerShouldNotCallListAccounts) {
 #endif
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
   identity_test_env()->WaitForRefreshTokensLoaded();
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
 
   // Do not set a ListAccounts response, but still expect multilogin to be
   // called.
   std::vector<CoreAccountId> accounts_to_send = {account_id};
   const signin::MultiloginParameters params(multilogin_mode, accounts_to_send);
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -2937,17 +3036,19 @@ TEST_F(AccountReconcilorTest, ForcedReconcileTriggerShouldNotResultInNoop) {
 #endif
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
   identity_test_env()->WaitForRefreshTokensLoaded();
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
 
   // Set a ListAccounts response to match the Primary Account in Chrome.
   signin::SetListAccountsResponseOneAccount(
-      /*email=*/account_info.email, /*gaia_id=*/account_info.gaia,
+      /*email=*/account_info.GetEmail(),
+      /*gaia_id=*/account_info.GetGaiaId(),
       /*test_url_loader_factory=*/&test_url_loader_factory_);
   std::vector<CoreAccountId> accounts_to_send = {account_id};
   const signin::MultiloginParameters params(multilogin_mode, accounts_to_send);
   // `PerformSetCookiesAction()` should be called, despite the cookie jar having
   // the same account(s) as Chrome.
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(params));
+  EXPECT_CALL(*GetMockReconcilor(),
+              PerformSetCookiesAction(params, /*is_cookie_upgrade=*/false));
 
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
@@ -3013,7 +3114,7 @@ TEST_F(AccountReconcilorTest, MultiloginLogout) {
   // Logout call to Gaia.
   EXPECT_CALL(*reconcilor, PerformLogoutAllAccountsAction());
   // No multilogin call.
-  EXPECT_CALL(*reconcilor, PerformSetCookiesAction(testing::_)).Times(0);
+  EXPECT_CALL(*reconcilor, PerformSetCookiesAction).Times(0);
 
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
   ASSERT_TRUE(reconcilor->is_reconcile_started_);
@@ -3082,6 +3183,24 @@ TEST_F(AccountReconcilorTest, OnAccountsInCookieUpdatedLogoutInProgress) {
   AccountReconcilor* reconcilor = GetMockReconcilor();
   ASSERT_TRUE(reconcilor);
 
+  MockAccountReconcilorObserver observer(reconcilor);
+  {
+    InSequence seq;
+    // The explicit `OnAccountsInCookieUpdated()` call below passes the cached
+    // cookie jar (which is still empty before the `/ListAccounts` response is
+    // processed), completing synchronously as `kNoop`. Once `RunUntilIdle()`
+    // processes the `/ListAccounts` response containing `kFakeEmail`, a second
+    // reconcile cycle starts and performs `kLogout`.
+    EXPECT_CALL(observer,
+                OnReconcileFinished(AccountReconcilor::Trigger::kCookieChange,
+                                    AccountReconcilor::Operation::kNoop,
+                                    GoogleServiceAuthError::AuthErrorNone()));
+    EXPECT_CALL(observer,
+                OnReconcileFinished(AccountReconcilor::Trigger::kCookieChange,
+                                    AccountReconcilor::Operation::kLogout,
+                                    GoogleServiceAuthError::AuthErrorNone()));
+  }
+
   ASSERT_EQ(AccountReconcilorState::kScheduled, reconcilor->GetState());
   reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
   ASSERT_EQ(AccountReconcilorState::kRunning, reconcilor->GetState());
@@ -3105,7 +3224,6 @@ class AccountReconcilorThrottlerTest : public AccountReconcilorTest {
  public:
   AccountReconcilorThrottlerTest() {
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-    consent_level_for_reconcile_ = signin::ConsentLevel::kSignin;
     signin::AccountConsistencyMethod account_consistency =
         signin::AccountConsistencyMethod::kDice;
     SetAccountConsistency(account_consistency);
@@ -3128,7 +3246,8 @@ class AccountReconcilorThrottlerTest : public AccountReconcilorTest {
     AccountReconcilor* reconcilor = GetMockReconcilor();
     for (size_t i = 0; i < number_of_requests; ++i) {
       EXPECT_CALL(*GetMockReconcilor(),
-                  PerformSetCookiesAction(expected_params));
+                  PerformSetCookiesAction(expected_params,
+                                          /*is_cookie_upgrade=*/false));
       ASSERT_FALSE(reconcilor->is_reconcile_started_);
       reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
       base::RunLoop().RunUntilIdle();
@@ -3147,6 +3266,11 @@ class AccountReconcilorThrottlerTest : public AccountReconcilorTest {
 
   void VerifyRequestsBlockedByThrottler() {
     AccountReconcilor* reconcilor = GetMockReconcilor();
+    MockAccountReconcilorObserver observer(reconcilor);
+    EXPECT_CALL(observer, OnReconcileFinished(
+                              AccountReconcilor::Trigger::kCookieChange,
+                              AccountReconcilor::Operation::kThrottled,
+                              GoogleServiceAuthError::CreateRequestCanceled()));
     reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
     base::RunLoop().RunUntilIdle();
     // Reconciliation should fail.
@@ -3166,7 +3290,7 @@ class AccountReconcilorThrottlerTest : public AccountReconcilorTest {
 
 TEST_F(AccountReconcilorThrottlerTest, RefillOneRequest) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   signin::SetListAccountsResponseOneAccount(
       kFakeEmail2, signin::GetTestGaiaIdForEmail(kFakeEmail2),
       &test_url_loader_factory_);
@@ -3222,7 +3346,7 @@ TEST_F(AccountReconcilorThrottlerTest, RefillOneRequest) {
 
 TEST_F(AccountReconcilorThrottlerTest, RefillFiveRequests) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   signin::SetListAccountsResponseOneAccount(
       kFakeEmail2, signin::GetTestGaiaIdForEmail(kFakeEmail2),
       &test_url_loader_factory_);
@@ -3257,7 +3381,7 @@ TEST_F(AccountReconcilorThrottlerTest, RefillFiveRequests) {
 
 TEST_F(AccountReconcilorThrottlerTest, NewRequestParamsPasses) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   signin::SetListAccountsResponseOneAccount(
       kFakeEmail2, signin::GetTestGaiaIdForEmail(kFakeEmail2),
       &test_url_loader_factory_);
@@ -3275,7 +3399,7 @@ TEST_F(AccountReconcilorThrottlerTest, NewRequestParamsPasses) {
 
   // Trigger different params.
   AccountReconcilor* reconcilor = GetMockReconcilor();
-  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction(testing::_));
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction);
   identity_test_env()->MakeAccountAvailable(kFakeEmail2);
   base::RunLoop().RunUntilIdle();
   ASSERT_TRUE(reconcilor->is_reconcile_started_);
@@ -3290,7 +3414,7 @@ TEST_F(AccountReconcilorThrottlerTest, NewRequestParamsPasses) {
 
 TEST_F(AccountReconcilorThrottlerTest, BlockFiveRequests) {
   AccountInfo account_info = ConnectProfileToAccount(kFakeEmail);
-  const CoreAccountId account_id = account_info.account_id;
+  const CoreAccountId account_id = account_info.GetAccountId();
   signin::SetListAccountsResponseOneAccount(
       kFakeEmail2, signin::GetTestGaiaIdForEmail(kFakeEmail2),
       &test_url_loader_factory_);
@@ -3326,3 +3450,659 @@ TEST_F(AccountReconcilorThrottlerTest, BlockFiveRequests) {
   histogram_tester()->ExpectTotalCount(
       "Signin.Reconciler.RejectedRequestsDueToThrottler.Update", 1);
 }
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+TEST_F(AccountReconcilorTest, DeviceBoundSessionsFetchBlocksReconciliation) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+
+  // Make primary account available with a bound key first.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  network::MockDeviceBoundSessionManager mock_session_manager;
+  test_signin_client()->set_device_bound_session_manager(&mock_session_manager);
+
+  // Set expectation for GetAllSessions. We will capture the callback.
+  network::mojom::DeviceBoundSessionManager::GetAllSessionsCallback callback;
+  EXPECT_CALL(mock_session_manager, GetAllSessions)
+      .WillOnce(SaveArgByMove<0>(&callback));
+
+  // Create reconcilor.
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  // Try to start reconciliation manually.
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+
+  // Reconcilor should be blocked because sessions are not fetched yet.
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kScheduled);
+
+  // Set expectation on the mock reconcilor's action (e.g.
+  // PerformSetCookiesAction). This will be called once we unblock.
+  base::RunLoop run_loop;
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
+
+  // Invoke the callback to finish session prefetch.
+  std::move(callback).Run({});
+
+  // Now the reconcilor should start reconciliation and proceed.
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kRunning);
+
+  run_loop.Run();
+}
+
+TEST_F(
+    AccountReconcilorTest,
+    DeviceBoundSessionsFetchDoesNotBlockReconciliationWhenPreconditionsNotMet) {
+  base::test::ScopedFeatureList feature_list;
+  // Disable cookie binding upgrade feature.
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions},
+                                {switches::kEnableCookieBindingCookieUpgrade});
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+
+  // Make primary account available with a bound key first.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  network::MockDeviceBoundSessionManager mock_session_manager;
+  test_signin_client()->set_device_bound_session_manager(&mock_session_manager);
+
+  EXPECT_CALL(mock_session_manager, GetAllSessions).Times(0);
+
+  // Create reconcilor.
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  // Set expectation on PerformSetCookiesAction. It should be called
+  // immediately despite sessions not being fetched.
+  base::RunLoop run_loop;
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
+
+  // Start reconciliation.
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+
+  // Reconcilor should not be blocked and should proceed to running.
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kRunning);
+
+  run_loop.Run();
+}
+
+TEST_F(AccountReconcilorTest,
+       CookieUpgradeTriggersMultiloginEvenIfCookiesMatch) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+
+  // Make primary account available with a bound key first.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  // Set standard sessions fetched to empty.
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+  reconcilor->OnDeviceBoundSessionsFetched(std::nullopt, {});
+
+  // Set cookie jar containing the same account.
+  signin::SetListAccountsResponseOneAccount(
+      /*email=*/account_info.GetEmail(),
+      /*gaia_id=*/account_info.GetGaiaId(),
+      /*test_url_loader_factory=*/&test_url_loader_factory_);
+
+  // PerformSetCookiesAction should be called because we need to upgrade the
+  // cookie.
+  base::RunLoop run_loop;
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
+
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+  run_loop.Run();
+}
+
+class MockBoundSessionOAuthMultiLoginDelegate
+    : public signin::BoundSessionOAuthMultiLoginDelegate {
+ public:
+  MockBoundSessionOAuthMultiLoginDelegate() = default;
+  ~MockBoundSessionOAuthMultiLoginDelegate() override = default;
+
+  MOCK_METHOD(void,
+              BeforeSetCookies,
+              (const OAuthMultiloginResult&),
+              (override));
+  MOCK_METHOD(void, OnCookiesSet, (), (override));
+  MOCK_METHOD((std::vector<std::pair<GURL, std::string>>),
+              GetAllSessions,
+              (),
+              (const, override));
+};
+
+TEST_F(AccountReconcilorTest, NeedsCookieBindingUpgradeTriggersUpgrade) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+
+  // Make primary account available with a bound key first.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  // Create reconcilor.
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  // Feed empty sessions (simulating prefetch returned no sessions).
+  reconcilor->OnDeviceBoundSessionsFetched(std::nullopt, {});
+
+  // Verify that NeedsCookieBindingUpgrade returns kNeedsUpgrade because no
+  // sidts_session exists.
+  EXPECT_EQ(reconcilor->NeedsCookieBindingUpgrade(),
+            AccountReconcilor::CookieBindingUpgradeStatus::kNeedsUpgrade);
+}
+
+TEST_F(AccountReconcilorTest,
+       NeedsCookieBindingUpgradeNoUpgradeIfStandardSessionExists) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+
+  // Make primary account available with a bound key first.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  // Create reconcilor.
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  // Feed standard session matching secure google.com and sidts_session.
+  std::vector<net::device_bound_sessions::SessionKey> sessions;
+  sessions.emplace_back(
+      net::SchemefulSite(GaiaUrls::GetInstance()->secure_google_url()),
+      net::device_bound_sessions::SessionKey::Id("sidts_session"));
+  reconcilor->OnDeviceBoundSessionsFetched(std::nullopt, sessions);
+
+  // Verify that NeedsCookieBindingUpgrade returns kHasStandardSession since
+  // standard session exists.
+  EXPECT_EQ(reconcilor->NeedsCookieBindingUpgrade(),
+            AccountReconcilor::CookieBindingUpgradeStatus::kHasStandardSession);
+}
+
+TEST_F(AccountReconcilorTest,
+       NeedsCookieBindingUpgradeNoUpgradeIfPrototypeSessionExists) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+
+  // Make primary account available with a bound key first.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  // Setup prototype delegate to return a prototype session.
+  test_signin_client()->set_bound_session_oauth_multilogin_delegate_factory(
+      base::BindRepeating(
+          []() -> std::unique_ptr<signin::BoundSessionOAuthMultiLoginDelegate> {
+            auto mock_delegate = std::make_unique<
+                testing::NiceMock<MockBoundSessionOAuthMultiLoginDelegate>>();
+            std::vector<std::pair<GURL, std::string>> sessions;
+            sessions.emplace_back(GaiaUrls::GetInstance()->secure_google_url(),
+                                  "sidts_session");
+            ON_CALL(*mock_delegate, GetAllSessions)
+                .WillByDefault(Return(sessions));
+            return mock_delegate;
+          }));
+
+  // Create reconcilor.
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  // Feed empty standard sessions.
+  reconcilor->OnDeviceBoundSessionsFetched(std::nullopt, {});
+
+  // Verify that NeedsCookieBindingUpgrade returns kHasPrototypeSession since
+  // prototype session exists.
+  EXPECT_EQ(
+      reconcilor->NeedsCookieBindingUpgrade(),
+      AccountReconcilor::CookieBindingUpgradeStatus::kHasPrototypeSession);
+}
+
+TEST_F(AccountReconcilorTest,
+       CookieBindingUpgradeStatusMetricsFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      switches::kEnableCookieBindingCookieUpgrade);
+  base::HistogramTester tester;
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+  // Make primary account available.
+  AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
+      kFakeEmail, signin::ConsentLevel::kSignin);
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+  base::RunLoop run_loop;
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+  run_loop.Run();
+
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
+  SimulateSetAccountsInCookieCompleted(
+      reconcilor, accounts_to_send,
+      signin::SetAccountsInCookieResult::kSuccess);
+
+  // Update cookies in IdentityManager. This will trigger a no-op reconciliation
+  // run.
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kOk);
+
+  tester.ExpectUniqueSample("Signin.CookieBinding.NeedsUpgradeStatus",
+                            /*kFeatureDisabled=*/1, 1);
+}
+
+TEST_F(AccountReconcilorTest, CookieBindingUpgradeStatusMetricsNoWrappedKey) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+  base::HistogramTester tester;
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+  // Make primary account available WITHOUT wrapped key.
+  AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
+      kFakeEmail, signin::ConsentLevel::kSignin);
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+  base::RunLoop run_loop;
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+  run_loop.Run();
+
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
+  SimulateSetAccountsInCookieCompleted(
+      reconcilor, accounts_to_send,
+      signin::SetAccountsInCookieResult::kSuccess);
+
+  // Update cookies in IdentityManager. This will trigger a no-op reconciliation
+  // run.
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kOk);
+
+  tester.ExpectUniqueSample("Signin.CookieBinding.NeedsUpgradeStatus",
+                            /*kNoWrappedKey=*/2, 1);
+}
+
+TEST_F(AccountReconcilorTest, CookieBindingUpgradeStatusMetricsNeedsUpgrade) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+  base::HistogramTester tester;
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  // Set list accounts response first.
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+
+  // Make primary account available WITH wrapped key.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  network::MockDeviceBoundSessionManager mock_session_manager;
+  test_signin_client()->set_device_bound_session_manager(&mock_session_manager);
+  network::mojom::DeviceBoundSessionManager::GetAllSessionsCallback callback;
+  EXPECT_CALL(mock_session_manager, GetAllSessions)
+      .WillOnce(SaveArgByMove<0>(&callback));
+
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  base::RunLoop run_loop;
+  // Reconcilor will attempt to upgrade, so we must set expectation and call the
+  // real implementation.
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce([reconcilor, &run_loop](
+                    const signin::MultiloginParameters& parameters,
+                    bool is_cookie_upgrade) {
+        reconcilor->AccountReconcilor::PerformSetCookiesAction(
+            parameters, is_cookie_upgrade);
+        run_loop.Quit();
+      });
+
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+
+  // Deferral should be logged to true since DBSC sessions are not fetched yet.
+  tester.ExpectUniqueSample(
+      "Signin.CookieBinding.UpgradeReconciliationDeferredOnStartup", true, 1);
+
+  // Complete session fetch.
+  std::move(callback).Run({});
+  run_loop.Run();
+
+  // Simulate completion of multilogin request to log the duration.
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
+  SimulateSetAccountsInCookieCompleted(
+      reconcilor, accounts_to_send, signin::SetAccountsInCookieResult::kSuccess,
+      base::TimeTicks::Now());
+
+  // Update cookies in IdentityManager. This will trigger a no-op reconciliation
+  // run.
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kOk);
+
+  tester.ExpectUniqueSample("Signin.CookieBinding.NeedsUpgradeStatus",
+                            /*kNeedsUpgrade=*/6, 1);
+  tester.ExpectTotalCount("Signin.CookieBinding.UpgradeSessionFetchDuration",
+                          1);
+  tester.ExpectTotalCount("Signin.CookieBinding.UpgradeOAuthMultiloginDuration",
+                          1);
+}
+
+TEST_F(AccountReconcilorTest,
+       CookieBindingUpgradeStatusMetricsHasStandardSession) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+  base::HistogramTester tester;
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  // Set list accounts response first.
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+
+  network::MockDeviceBoundSessionManager mock_session_manager;
+  test_signin_client()->set_device_bound_session_manager(&mock_session_manager);
+  network::mojom::DeviceBoundSessionManager::GetAllSessionsCallback callback;
+  EXPECT_CALL(mock_session_manager, GetAllSessions)
+      .WillOnce(SaveArgByMove<0>(&callback));
+
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  // Reconcilor will attempt to reconcile, so we must set expectation.
+  base::RunLoop run_loop;
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
+
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+
+  // Deferral should be logged to true since DBSC sessions are not fetched yet.
+  tester.ExpectUniqueSample(
+      "Signin.CookieBinding.UpgradeReconciliationDeferredOnStartup", true, 1);
+
+  // Simulate standard session already fetched before StartReconcile completes.
+  std::vector<net::device_bound_sessions::SessionKey> sessions;
+  sessions.emplace_back(
+      net::SchemefulSite(GaiaUrls::GetInstance()->secure_google_url()),
+      net::device_bound_sessions::SessionKey::Id("sidts_session"));
+
+  std::move(callback).Run(sessions);
+  run_loop.Run();
+
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
+  SimulateSetAccountsInCookieCompleted(
+      reconcilor, accounts_to_send,
+      signin::SetAccountsInCookieResult::kSuccess);
+
+  // Update cookies in IdentityManager. This will trigger a no-op reconciliation
+  // run.
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kOk);
+
+  tester.ExpectUniqueSample("Signin.CookieBinding.NeedsUpgradeStatus",
+                            /*kHasStandardSession=*/3, 1);
+}
+
+TEST_F(AccountReconcilorTest,
+       CookieBindingUpgradeStatusMetricsUpgradeNotDeferred) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+  base::HistogramTester tester;
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  // Set list accounts response first.
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+
+  network::MockDeviceBoundSessionManager mock_session_manager;
+  test_signin_client()->set_device_bound_session_manager(&mock_session_manager);
+  network::mojom::DeviceBoundSessionManager::GetAllSessionsCallback callback;
+  EXPECT_CALL(mock_session_manager, GetAllSessions)
+      .WillOnce(SaveArgByMove<0>(&callback));
+
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  AccountReconcilor* reconcilor = GetMockReconcilor();
+
+  // Complete session fetch BEFORE starting reconciliation.
+  std::move(callback).Run({});
+
+  // Reconcilor will attempt to reconcile, so we must set expectation.
+  base::RunLoop run_loop;
+  EXPECT_CALL(*GetMockReconcilor(), PerformSetCookiesAction)
+      .WillOnce(RunOnceClosure(run_loop.QuitClosure()));
+
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+  run_loop.Run();
+
+  std::vector<CoreAccountId> accounts_to_send = {account_info.GetAccountId()};
+  SimulateSetAccountsInCookieCompleted(
+      reconcilor, accounts_to_send,
+      signin::SetAccountsInCookieResult::kSuccess);
+
+  // Update cookies in IdentityManager. This will trigger a no-op reconciliation
+  // run.
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  EXPECT_EQ(reconcilor->GetState(), AccountReconcilorState::kOk);
+
+  // Deferral should be logged to false since DBSC sessions were already
+  // fetched.
+  tester.ExpectUniqueSample(
+      "Signin.CookieBinding.UpgradeReconciliationDeferredOnStartup", false, 1);
+}
+
+TEST_F(AccountReconcilorTest, GetGaiaApiSourceNormalReconcileParameter) {
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+
+  // Mock GetCheckConnectionInfo response to allow OAML flow to proceed.
+  test_url_loader_factory_.AddResponse(
+      GaiaUrls::GetInstance()
+          ->GetCheckConnectionInfoURLWithSource("ChromiumBrowser")
+          .spec(),
+      "cc_result");
+
+  // Enable automatic token issuance so multilogin helper can get tokens and
+  // proceed.
+  identity_test_env()->SetAutomaticIssueOfAccessTokens(true);
+
+  AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
+      kFakeEmail, signin::ConsentLevel::kSignin);
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  auto spy_delegate = std::make_unique<SpyReconcilorDelegate>();
+  auto reconcilor = std::make_unique<AccountReconcilor>(
+      identity_test_env()->identity_manager(), test_signin_client(),
+      std::move(spy_delegate));
+  reconcilor->Initialize(/*start_reconcile_if_tokens_available=*/false);
+
+  // Set up interceptor to quit run loop when multilogin request is sent.
+  base::RunLoop run_loop;
+  test_url_loader_factory_.SetInterceptor(base::BindRepeating(
+      [](base::RepeatingClosure quit_closure,
+         const network::ResourceRequest& request) {
+        if (request.url.path() == "/oauth/multilogin") {
+          quit_closure.Run();
+        }
+      },
+      run_loop.QuitClosure()));
+
+  // Trigger reconciliation.
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+  run_loop.Run();
+
+  // Verify that the Multilogin request was sent with the correct normal source.
+  GURL multilogin_url;
+  for (const auto& pending : *test_url_loader_factory_.pending_requests()) {
+    if (pending.request.url.path() == "/oauth/multilogin") {
+      multilogin_url = pending.request.url;
+      break;
+    }
+  }
+  ASSERT_FALSE(multilogin_url.is_empty());
+  EXPECT_TRUE(multilogin_url.query().find(
+                  "source=ChromiumAccountReconcilorDice") != std::string::npos);
+
+  reconcilor->Shutdown();
+}
+
+TEST_F(AccountReconcilorTest, GetGaiaApiSourceCookieUpgradeParameter) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({net::features::kDeviceBoundSessions,
+                                 switches::kEnableCookieBindingCookieUpgrade},
+                                {});
+
+  SetAccountConsistency(signin::AccountConsistencyMethod::kDice);
+  signin::SetListAccountsResponseNoAccounts(&test_url_loader_factory_);
+
+  // Mock GetCheckConnectionInfo response to allow OAML flow to proceed.
+  test_url_loader_factory_.AddResponse(
+      GaiaUrls::GetInstance()
+          ->GetCheckConnectionInfoURLWithSource("ChromiumBrowser")
+          .spec(),
+      "cc_result");
+
+  // Enable automatic token issuance so multilogin helper can get tokens and
+  // proceed.
+  identity_test_env()->SetAutomaticIssueOfAccessTokens(true);
+
+  // Make primary account available with a bound key.
+  auto builder = identity_test_env()->CreateAccountAvailabilityOptionsBuilder();
+  builder.AsPrimary(signin::ConsentLevel::kSignin)
+      .WithRefreshTokenBindingInfo(signin::TokenBindingInfo(
+          /*wrapped_binding_key=*/{1, 2, 3, 4},
+          /*mtls_token_binding=*/false));
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable(builder.Build(kFakeEmail));
+  identity_test_env()->WaitForRefreshTokensLoaded();
+
+  auto spy_delegate = std::make_unique<SpyReconcilorDelegate>();
+  auto reconcilor = std::make_unique<AccountReconcilor>(
+      identity_test_env()->identity_manager(), test_signin_client(),
+      std::move(spy_delegate));
+  reconcilor->Initialize(/*start_reconcile_if_tokens_available=*/false);
+
+  // Feed empty DBSC sessions so that upgrade preconditions are met.
+  reconcilor->OnDeviceBoundSessionsFetched(std::nullopt, {});
+
+  // Set up interceptor to quit run loop when multilogin request is sent.
+  base::RunLoop run_loop;
+  test_url_loader_factory_.SetInterceptor(base::BindRepeating(
+      [](base::RepeatingClosure quit_closure,
+         const network::ResourceRequest& request) {
+        if (request.url.path() == "/oauth/multilogin") {
+          quit_closure.Run();
+        }
+      },
+      run_loop.QuitClosure()));
+
+  // Trigger reconciliation.
+  reconcilor->StartReconcile(AccountReconcilor::Trigger::kCookieChange);
+  run_loop.Run();
+
+  // Verify that the Multilogin request was sent with the correct upgrade
+  // source.
+  GURL multilogin_url;
+  for (const auto& pending : *test_url_loader_factory_.pending_requests()) {
+    if (pending.request.url.path() == "/oauth/multilogin") {
+      multilogin_url = pending.request.url;
+      break;
+    }
+  }
+  ASSERT_FALSE(multilogin_url.is_empty());
+  EXPECT_TRUE(multilogin_url.query().find(
+                  "source=ChromiumAccountReconcilorDiceCookieUpgrade") !=
+              std::string::npos);
+
+  reconcilor->Shutdown();
+}
+#endif

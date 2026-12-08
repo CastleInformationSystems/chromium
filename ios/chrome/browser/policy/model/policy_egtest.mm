@@ -14,7 +14,6 @@
 #import "components/password_manager/core/common/password_manager_pref_names.h"
 #import "components/policy/core/common/cloud/cloud_policy_constants.h"
 #import "components/policy/core/common/policy_loader_ios_constants.h"
-#import "components/policy/core/common/policy_switches.h"
 #import "components/policy/policy_constants.h"
 #import "components/policy/test_support/embedded_policy_test_server.h"
 #import "components/policy/test_support/signature_provider.h"
@@ -23,6 +22,7 @@
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/content_suggestions/public/content_suggestions_constants.h"
+#import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_constants.h"
 #import "ios/chrome/browser/policy/model/cloud/user_policy_constants.h"
 #import "ios/chrome/browser/policy/model/policy_app_interface.h"
@@ -32,7 +32,6 @@
 #import "ios/chrome/browser/settings/ui_bundled/elements/elements_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/language/language_settings_ui_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/password_settings_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/privacy/privacy_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
@@ -98,18 +97,25 @@ void VerifyManagedSettingItem(NSString* accessibilityID,
       onElementWithMatcher:grey_accessibilityID(containerViewAccessibilityID)]
       assertWithMatcher:grey_notNil()];
 
+  // Create a specific matcher for the info button inside the target cell.
+  id<GREYMatcher> infoButtonMatcher =
+      grey_allOf(grey_accessibilityID(kTableViewCellInfoButtonViewId),
+                 grey_ancestor(grey_accessibilityID(accessibilityID)),
+                 grey_sufficientlyVisible(), nil);
+
   // Click the info button.
-  [ChromeEarlGreyUI tapSettingsMenuButton:grey_accessibilityID(
-                                              kTableViewCellInfoButtonViewId)];
+  [[[EarlGrey selectElementWithMatcher:infoButtonMatcher]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 200)
+      onElementWithMatcher:grey_accessibilityID(containerViewAccessibilityID)]
+      performAction:grey_tap()];
 
   // Check if the contextual bubble is shown.
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
                                           kEnterpriseInfoBubbleViewId)]
       assertWithMatcher:grey_sufficientlyVisible()];
 
-  // Tap outside of the bubble.
-  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
-                                          kTableViewCellInfoButtonViewId)]
+  // Tap outside of the bubble (tapping the info button again toggles it off).
+  [[EarlGrey selectElementWithMatcher:infoButtonMatcher]
       performAction:grey_tap()];
 
   // Check if the contextual bubble is hidden.
@@ -168,11 +174,20 @@ const char kTestPageText[] = "pony";
   _settingsOpened = YES;
 }
 
+- (void)openAutofillSettingsPage {
+  [self openSettingsMenu];
+  [ChromeEarlGreyUI
+      tapSettingsMenuButton:grey_accessibilityID(
+                                kSettingsAutofillAndPasswordsCellId)];
+}
+
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   // Use commandline args to insert fake policy data into NSUserDefaults. To the
   // app, this policy data will appear under the
   // "com.apple.configuration.managed" key.
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
+  config.additional_args.push_back(
+      base::StrCat({"--", switches::kEnableChromeBrowserCloudManagement}));
   config.relaunch_policy = NoForceRelaunchAndResetState;
   return config;
 }
@@ -242,11 +257,10 @@ const char kTestPageText[] = "pony";
           userBooleanPref:password_manager::prefs::kCredentialsEnableService],
       @"Preference was unexpectedly true");
   // Open settings menu and tap password manager.
-  [self openSettingsMenu];
+  [self openAutofillSettingsPage];
 
   // Mock successful reauth when opening the Password Manager.
-  [PasswordSettingsAppInterface setUpMockReauthenticationModule];
-  [PasswordSettingsAppInterface mockReauthenticationModuleExpectedResult:
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
                                     ReauthenticationResult::kSuccess];
 
   [ChromeEarlGreyUI
@@ -260,9 +274,6 @@ const char kTestPageText[] = "pony";
   VerifyManagedSettingItem(
       kPasswordSettingsManagedSavePasswordSwitchTableViewId,
       kPasswordsSettingsTableViewId);
-
-  // Remove mock to keep the app in the same state as before running the test.
-  [PasswordSettingsAppInterface removeMockReauthenticationModule];
 }
 
 // Tests for the AutofillAddressEnabled policy Settings UI.
@@ -273,7 +284,7 @@ const char kTestPageText[] = "pony";
       [ChromeEarlGrey userBooleanPref:autofill::prefs::kAutofillProfileEnabled],
       @"Preference was unexpectedly true");
   // Open settings menu and tap Address and More setting.
-  [self openSettingsMenu];
+  [self openAutofillSettingsPage];
   [ChromeEarlGreyUI
       tapSettingsMenuButton:chrome_test_util::AddressesAndMoreButton()];
 
@@ -290,7 +301,7 @@ const char kTestPageText[] = "pony";
           userBooleanPref:autofill::prefs::kAutofillCreditCardEnabled],
       @"Preference was unexpectedly true");
   // Open settings menu and tap Payment Method setting.
-  [self openSettingsMenu];
+  [self openAutofillSettingsPage];
   [ChromeEarlGreyUI
       tapSettingsMenuButton:chrome_test_util::PaymentMethodsButton()];
 
@@ -451,8 +462,7 @@ const char kTestPageText[] = "pony";
 
 // Tests whether the managed item will be shown if UserPolicy is enabled and
 // the browser is signed in with a managed account.
-// TODO(crbug.com/435333773): Reenable this test.
-- (void)FLAKY_testPopupMenuItemWithUserPolicy {
+- (void)testPopupMenuItemWithUserPolicy {
   // Sign in with a managed account.
   NSString* managedAccountEmail = base::SysUTF8ToNSString(
       base::StrCat({"enterprise@", policy::SignatureProvider::kTestDomain1}));
@@ -468,13 +478,12 @@ const char kTestPageText[] = "pony";
       performAction:grey_scrollToContentEdge(kGREYContentEdgeBottom)];
   [ChromeEarlGreyUI
       tapToolsMenuAction:grey_accessibilityID(kTextMenuEnterpriseInfo)];
+
+  // Check the navigation before waiting for the page content.
+  [ChromeEarlGrey waitForWebStateVisibleURL:GURL(kChromeUIManagementURL)];
   [ChromeEarlGrey
       waitForWebStateContainingText:l10n_util::GetStringUTF8(
                                         IDS_IOS_MANAGEMENT_UI_DESC)];
-
-  // Check the navigation without assert the content (which is done in another
-  // test case).
-  [ChromeEarlGrey waitForWebStateVisibleURL:GURL(kChromeUIManagementURL)];
 }
 
 // Tests the chrome://management page when no machine level policy is set.
@@ -507,20 +516,11 @@ const char kTestPageText[] = "pony";
   _server = std::make_unique<policy::EmbeddedPolicyTestServer>();
   _server->Start();
 
-  // Enable machine level (browser) cloud policies.
+  // Enable machine level (browser) cloud policies. Use an enrollment token that
+  // will start chrome browser cloud management without making network calls.
   AppLaunchConfiguration config;
-  config.additional_args.push_back(
-      base::StrCat({"--", switches::kEnableChromeBrowserCloudManagement}));
-  config.additional_args.push_back("-com.apple.configuration.managed");
-  // Use an enrollment token that will start chrome browser cloud management
-  // without making network calls.
-  config.additional_args.push_back(
-      base::StrCat({"<dict><key>CloudManagementEnrollmentToken</key><string>",
-                    policy::kInvalidEnrollmentToken, "</string></dict>"}));
-  // Use the embedded test server as the policy server.
-  config.additional_args.push_back(
-      base::StrCat({"--", policy::switches::kDeviceManagementUrl, "=",
-                    _server->GetServiceURL().spec()}));
+  policy_test_utils::AddCBCMEnrollmentArguments(
+      config, policy::kInvalidEnrollmentToken, _server->GetServiceURL());
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 
   [PolicyAppInterface setBrowserCloudPolicyDataWithDomain:kDomain1];
@@ -614,20 +614,11 @@ const char kTestPageText[] = "pony";
   _server = std::make_unique<policy::EmbeddedPolicyTestServer>();
   _server->Start();
 
-  // Enable browser cloud policies.
+  // Enable browser cloud policies. Use a CBCM enrollment token that will start
+  // chrome browser cloud management without making network calls.
   AppLaunchConfiguration config;
-  config.additional_args.push_back(
-      base::StrCat({"--", switches::kEnableChromeBrowserCloudManagement}));
-  config.additional_args.push_back("-com.apple.configuration.managed");
-  // Use a CBCM enrollment token that will start chrome browser cloud management
-  // without making network calls.
-  config.additional_args.push_back(
-      base::StrCat({"<dict><key>CloudManagementEnrollmentToken</key><string>",
-                    policy::kInvalidEnrollmentToken, "</string></dict>"}));
-  // Use the embedded test server as the policy server.
-  config.additional_args.push_back(
-      base::StrCat({"--", policy::switches::kDeviceManagementUrl, "=",
-                    _server->GetServiceURL().spec()}));
+  policy_test_utils::AddCBCMEnrollmentArguments(
+      config, policy::kInvalidEnrollmentToken, _server->GetServiceURL());
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 
   // Set CBCM policies.
@@ -657,20 +648,11 @@ const char kTestPageText[] = "pony";
   _server = std::make_unique<policy::EmbeddedPolicyTestServer>();
   _server->Start();
 
-  // Enable browser cloud policies.
+  // Enable browser cloud policies. Use a CBCM enrollment token that will start
+  // chrome browser cloud management without making network calls.
   AppLaunchConfiguration config;
-  config.additional_args.push_back(
-      base::StrCat({"--", switches::kEnableChromeBrowserCloudManagement}));
-  config.additional_args.push_back("-com.apple.configuration.managed");
-  // Use a CBCM enrollment token that will start chrome browser cloud management
-  // without making network calls.
-  config.additional_args.push_back(
-      base::StrCat({"<dict><key>CloudManagementEnrollmentToken</key><string>",
-                    policy::kInvalidEnrollmentToken, "</string></dict>"}));
-  // Use the embedded test server as the policy server.
-  config.additional_args.push_back(
-      base::StrCat({"--", policy::switches::kDeviceManagementUrl, "=",
-                    _server->GetServiceURL().spec()}));
+  policy_test_utils::AddCBCMEnrollmentArguments(
+      config, policy::kInvalidEnrollmentToken, _server->GetServiceURL());
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 
   // Set CBCM policies.
@@ -702,17 +684,8 @@ const char kTestPageText[] = "pony";
   CHECK(_server->Start());
 
   AppLaunchConfiguration config;
-
-  config.additional_args.push_back(
-      base::StrCat({"--", switches::kEnableChromeBrowserCloudManagement}));
-  config.additional_args.push_back(base::StrCat(
-      {"-", base::SysNSStringToUTF8(kPolicyLoaderIOSConfigurationKey)}));
-  config.additional_args.push_back(
-      base::StrCat({"<dict><key>", policy::key::kCloudManagementEnrollmentToken,
-                    "</key><string>", kEnrollmentToken, "</string></dict>"}));
-  config.additional_args.push_back(
-      base::StrCat({"--", policy::switches::kDeviceManagementUrl, "=",
-                    _server->GetServiceURL().spec()}));
+  policy_test_utils::AddCBCMEnrollmentArguments(config, kEnrollmentToken,
+                                                _server->GetServiceURL());
 
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 
@@ -723,6 +696,12 @@ const char kTestPageText[] = "pony";
       waitForWebStateContainingText:
           l10n_util::GetStringFUTF8(
               IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION_BY, u"example.com")];
+
+  // Tap the button to show more info.
+  [ChromeEarlGrey
+      waitForWebStateContainingElement:VisibleElementSelector(
+                                           @"threat-protection-more")];
+  [ChromeEarlGrey tapWebStateElementWithID:@"threat-protection-more"];
 
   // Validate that the Connectors section is visible.
   GREYAssertTrue(
@@ -806,6 +785,32 @@ const char kTestPageText[] = "pony";
 }
 
 // Tests that the UI notifying the user of their sign out is displayed when the
+// policy changes while the app is launched.
+- (void)testBrowserSignInDisabledWhileAppVisibleFromManagedAccount {
+  FakeSystemIdentity* fakeManagedIdentity =
+      [FakeSystemIdentity fakeManagedIdentity];
+  [SigninEarlGrey
+      signinWithFakeManagedIdentityInPersonalProfile:fakeManagedIdentity];
+
+  // Force sign out.
+  SetPolicy(0, policy::key::kBrowserSignin);
+
+  // Check that the sign out pop up is presented.
+  ConditionBlock condition = ^{
+    NSError* error = nil;
+    [[EarlGrey
+        selectElementWithMatcher:grey_accessibilityLabel(l10n_util::GetNSString(
+                                     IDS_IOS_ENTERPRISE_SIGNED_OUT))]
+        assertWithMatcher:grey_sufficientlyVisible()
+                    error:&error];
+    return error == nil;
+  };
+  bool promptPresented = base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForUIElementTimeout, condition);
+  GREYAssertTrue(promptPresented, @"'Signed Out' prompt not shown");
+}
+
+// Tests that the UI notifying the user of their sign out is displayed when the
 // primary account is restricted.
 - (void)testBrowserAccountRestrictedAlert {
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
@@ -860,6 +865,11 @@ const char kTestPageText[] = "pony";
 // enterprise selected No Protection as the choice of protection.
 - (void)testEnterpriseBubbleInEnhancedSafeBrowsingPage {
   SetPolicy(0, policy::key::kSafeBrowsingProtectionLevel);
+  // Under Chrome Next, the NTP's tools menu button may be scrolled offscreen.
+  // Load a standard page to ensure a visible tools menu button.
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    [ChromeEarlGrey loadURL:GURL(kChromeUIVersionURL)];
+  }
   [ChromeEarlGreyUI openSettingsMenu];
   [ChromeEarlGreyUI
       tapSettingsMenuButton:chrome_test_util::SettingsMenuPrivacyButton()];

@@ -40,6 +40,7 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   bool CanFireEvents() const override;
   void OnDataChanged() override;
   void OnLocationChanged() override;
+  BrowserAccessibility* PlatformGetLowestPlatformAncestor() const override;
   std::u16string GetLocalizedStringForImageAnnotationStatus(
       ax::mojom::ImageAnnotationStatus status) const override;
 
@@ -77,8 +78,18 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   bool IsSubscript() const;
   bool IsSuperscript() const;
   bool IsTableHeader() const;
+
+  // This property tells Android if the node can be selected using text offsets.
+  // In Blink, WebAXObject::SetSelection() treats offsets as text offsets only
+  // when the target node is a text object (IsTextObject()) or an atomic text
+  // field (IsAtomicTextField()), otherwise it treats them as child indices.
+  bool IsTextSelectable() const;
   bool IsVisibleToUser() const;
   bool ShouldUsePaneTitle() const;
+
+  const std::string& GetMathTag() const;
+  const std::string& GetMathIntent() const;
+  const std::string& GetMathArg() const;
 
   // This returns true for all nodes that we should navigate to.
   // Nodes that have a generic role, no accessible name, and aren't
@@ -115,10 +126,14 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   bool HasImage() const;
   bool HasLayoutBasedActions() const;
 
+  // Returns true if all descendant nodes consist solely of `kGenericContainer`
+  // and text (`IsText()`), and contain no interactive controls, links,
+  // headings, tables, or focusable descendants.
+  bool HasOnlyTextAndGenericDescendants() const;
+
   const char* GetClassName() const;
   bool IsChildOfLeaf() const override;
   bool IsLeaf() const override;
-  bool IsLeafConsideringChildren() const;
 
   std::u16string GetBrailleLabel() const;
   std::u16string GetBrailleRoleDescription() const;
@@ -128,6 +143,12 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   // tree tests as "name" in the ...-android.txt files, but as "text" in the
   // ...-android-external.txt files. On other platforms this may be ::GetName().
   std::u16string GetTextContentUTF16() const override;
+
+  // Returns true if this node or its subtree has text content.
+  // Fast because passing min_length=1 allows GetSubstringTextContentUTF16 to
+  // short-circuit as soon as the first character of text is found, avoiding
+  // full subtree traversal and string allocations.
+  bool HasTextContent() const;
   std::u16string GetValueForControl() const override;
   int GetTextContentLengthUTF16() const override;
 
@@ -187,7 +208,7 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   std::u16string GetComboboxExpandedTextFallback() const;
 
   std::u16string GetMultiselectableStateDescription() const;
-  std::u16string GetToggleStateDescription() const;
+  std::u16string GetSwitchStateDescription() const;
   std::u16string GetCheckboxStateDescription() const;
   std::u16string GetAriaCurrentStateDescription() const;
   std::u16string GetRadioButtonStateDescription() const;
@@ -202,8 +223,8 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   int GetTextBackgroundColor() const;
   std::string GetFontFamily() const;
 
-  int GetItemIndex() const;
-  int GetItemCount() const;
+  std::optional<int> GetItemIndex() const;
+  std::optional<int> GetItemCount() const;
   int GetSelectedItemCount() const;
   int GetSelectionMode() const;
 
@@ -229,7 +250,9 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   int GetTextChangeRemovedCount() const;
   std::u16string GetTextChangeBeforeText() const;
 
+  // Returns ui::kAXAndroidUndefinedSelectionIndex if no selection.
   int GetSelectionStart() const;
+  // Returns ui::kAXAndroidUndefinedSelectionIndex if no selection.
   int GetSelectionEnd() const;
   int GetEditableTextLength() const;
 
@@ -237,13 +260,13 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   int AndroidLiveRegionType() const;
   int AndroidRangeType() const;
 
-  int RowCount() const;
-  int ColumnCount() const;
+  std::optional<int> RowCount() const;
+  std::optional<int> ColumnCount() const;
 
-  int RowIndex() const;
-  int RowSpan() const;
-  int ColumnIndex() const;
-  int ColumnSpan() const;
+  std::optional<int> RowIndex() const;
+  std::optional<int> RowSpan() const;
+  std::optional<int> ColumnIndex() const;
+  std::optional<int> ColumnSpan() const;
 
   // These are enums from
   // android.view.accessibility.AccessibilityNodeInfo.CollectionItemInfo in
@@ -307,7 +330,7 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
 
   // Used for tree dumps, generate a string representation of the
   // AccessibilityNodeInfo object for this node by calling through the
-  // manager to the web_contents_accessibility_android JNI.
+  // manager to the `WebContentsAccessibilityBase` JNI.
   std::u16string GenerateAccessibilityNodeInfoString() const;
 
   // Used to determine paint order to see in what order nodes are drawn.
@@ -317,6 +340,8 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   // Returns a list of Android IDs that were set on the node using
   // aria-labelledby.
   const std::vector<int> GetLabelledByAndroidIds() const;
+
+  void EraseLeafCacheDataForNode();
 
  protected:
   BrowserAccessibilityAndroid(ui::BrowserAccessibilityManager* manager,
@@ -334,8 +359,13 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   static size_t CommonEndLengths(const std::u16string& a,
                                  const std::u16string& b);
 
-  // BrowserAccessibility overrides.
-  BrowserAccessibility* PlatformGetLowestPlatformAncestor() const override;
+  // Computes whether there is an Android-specific reason that the node is a
+  // leaf. The computed value is cached in GetLeafMap() and is used in the
+  // IsLeaf() computation.
+  bool ComputeIsLeaf() const;
+
+  bool IsLeafConsideringChildren() const;
+  bool HasFocusableChild() const;
 
   bool HasOnlyTextChildren() const;
   bool HasOnlyTextAndImageChildren() const;
@@ -376,6 +406,17 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
 
   // Get image description string.
   std::u16string GetImageAnnotationText() const;
+
+  // Get canvas description string.
+  std::u16string GetCanvasAnnotationText() const;
+
+  // Returns true if we should inform the user that this image is unlabeled
+  // (e.g., to invite them to enable image descriptions).
+  bool ShouldInformUserAboutUnlabeledImage(
+      ax::mojom::ImageAnnotationStatus status) const;
+
+  std::optional<std::u16string> GetPopupRoleDescription(
+      ax::mojom::HasPopup has_popup) const;
 
   std::u16string old_value_;
   std::u16string new_value_;

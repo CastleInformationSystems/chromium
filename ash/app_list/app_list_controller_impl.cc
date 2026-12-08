@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -16,7 +17,6 @@
 #include "ash/app_list/app_list_model_provider.h"
 #include "ash/app_list/app_list_presenter_impl.h"
 #include "ash/app_list/app_list_view_delegate.h"
-#include "ash/app_list/apps_collections_controller.h"
 #include "ash/app_list/model/app_list_item.h"
 #include "ash/app_list/model/app_list_item_observer.h"
 #include "ash/app_list/model/app_list_model.h"
@@ -34,7 +34,6 @@
 #include "ash/app_list/views/search_box_view.h"
 #include "ash/capture_mode/capture_mode_constants.h"
 #include "ash/capture_mode/sunfish_scanner_feature_watcher.h"
-#include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/constants/web_app_id_constants.h"
@@ -72,7 +71,6 @@
 #include "base/callback_list.h"
 #include "base/check.h"
 #include "base/command_line.h"
-#include "base/containers/adapters.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
@@ -192,7 +190,7 @@ bool MinimizeAllWindows(const aura::Window::Windows& windows,
   aura::Window* container = Shell::Get()->GetPrimaryRootWindow()->GetChildById(
       kShellWindowId_HomeScreenContainer);
   aura::Window::Windows windows_to_minimize;
-  for (aura::Window* window : base::Reversed(windows)) {
+  for (aura::Window* window : std::views::reverse(windows)) {
     if (!container->Contains(window) &&
         !std::ranges::contains(windows_to_ignore, window) &&
         !WindowState::Get(window)->IsMinimized()) {
@@ -269,8 +267,7 @@ bool IsKioskSession() {
 }
 
 void MaybeLogWelcomeTourInteraction(AppListShowSource show_source) {
-  if (features::IsWelcomeTourEnabled() &&
-      IsAppListShowSourceUserTriggered(show_source)) {
+  if (IsAppListShowSourceUserTriggered(show_source)) {
     welcome_tour_metrics::RecordInteraction(
         GetLastActiveUserPrefService(),
         welcome_tour_metrics::Interaction::kLauncher);
@@ -296,9 +293,7 @@ AppListControllerImpl::AppListControllerImpl()
     : model_provider_(std::make_unique<AppListModelProvider>()),
       fullscreen_presenter_(std::make_unique<AppListPresenterImpl>(this)),
       bubble_presenter_(std::make_unique<AppListBubblePresenter>(this)),
-      badge_controller_(std::make_unique<AppListBadgeController>()),
-      apps_collections_controller_(
-          std::make_unique<AppsCollectionsController>()) {
+      badge_controller_(std::make_unique<AppListBadgeController>()) {
   SessionControllerImpl* session_controller =
       Shell::Get()->session_controller();
   session_controller->AddObserver(this);
@@ -363,12 +358,6 @@ void AppListControllerImpl::RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterTimePref(prefs::kLauncherSearchLastFileScanLogTime,
                              base::Time());
 
-  // The prefs for apps collections experiment.
-  registry->RegisterIntegerPref(
-      prefs::kLauncherAppsCollectionsExperimentArm,
-      static_cast<int>(
-          AppsCollectionsController::ExperimentalArm::kDefaultValue));
-
   // The prefs for the Sunfish launcher nudge.
   registry->RegisterIntegerPref(prefs::kSunfishLauncherNudgeShownCount, 0);
   registry->RegisterTimePref(prefs::kSunfishLauncherNudgeLastShown,
@@ -377,7 +366,6 @@ void AppListControllerImpl::RegisterProfilePrefs(PrefRegistrySimple* registry) {
 
 void AppListControllerImpl::SetClient(AppListClient* client) {
   client_ = client;
-  apps_collections_controller_->SetClient(client);
 }
 
 AppListClient* AppListControllerImpl::GetClient() {
@@ -389,14 +377,6 @@ AppListNotifier* AppListControllerImpl::GetNotifier() {
   if (!client_)
     return nullptr;
   return client_->GetNotifier();
-}
-
-std::unique_ptr<ScopedIphSession>
-AppListControllerImpl::CreateLauncherSearchIphSession() {
-  if (!client_) {
-    return nullptr;
-  }
-  return client_->CreateLauncherSearchIphSession();
 }
 
 void AppListControllerImpl::SetActiveModel(
@@ -493,10 +473,6 @@ void AppListControllerImpl::OnSessionStateChanged(
     if (in_clamshell)
       DismissAppList();
     return;
-  }
-
-  if (base::FeatureList::IsEnabled(features::kQuickAppAccessTestUI)) {
-    SetHomeButtonQuickApp(kOsSettingsAppId);
   }
 
   if (in_clamshell)
@@ -600,9 +576,6 @@ void AppListControllerImpl::UpdateAppListWithNewTemporarySortOrder(
       new_order, is_tablet_mode && animate,
       is_tablet_mode ? std::move(update_position_closure)
                      : base::NullCallback());
-
-  // Notify the AppsCollectionsController that there was a reorder.
-  apps_collections_controller_->SetAppsReordered();
 }
 
 ShelfAction AppListControllerImpl::ToggleAppList(
@@ -1057,7 +1030,7 @@ void AppListControllerImpl::SetKeyboardTraversalMode(bool engaged) {
   } else if (AppListToastView::IsToastButton(focused_view)) {
     // Toast button can become focused after app list sorting, so make sure the
     // focus ring appears correctly when updating `keyboard_traversal_engaged_`.
-    focused_view->SchedulePaint();
+    views::FocusRing::Get(focused_view)->Refresh();
   } else {
     // Ensure that when an app list item's focus ring is triggered by key
     // events, the item is selected.
@@ -1066,6 +1039,7 @@ void AppListControllerImpl::SetKeyboardTraversalMode(bool engaged) {
     // the item's selection status.
     if (focused_view->GetClassName() == AppListItemView::kViewClassName) {
       static_cast<AppListItemView*>(focused_view)->EnsureSelected();
+      views::FocusRing::Get(focused_view)->Refresh();
     }
 
     focused_view->SchedulePaint();
@@ -1137,10 +1111,10 @@ void AppListControllerImpl::OpenSearchResult(const std::string& result_id,
       case AppListLaunchedFrom::kLaunchedFromShelf:
       case AppListLaunchedFrom::kLaunchedFromContinueTask:
       case AppListLaunchedFrom::kLaunchedFromQuickAppAccess:
-      case AppListLaunchedFrom::kLaunchedFromAppsCollections:
       case AppListLaunchedFrom::kLaunchedFromDiscoveryChip:
       case AppListLaunchedFrom::kLaunchedFromSearchBoxIcon:
         break;
+      case AppListLaunchedFrom::DEPRECATED_kLaunchedFromAppsCollections:
       case AppListLaunchedFrom::DEPRECATED_kLaunchedFromSuggestionChip:
         NOTREACHED();
     }
@@ -1171,7 +1145,7 @@ void AppListControllerImpl::OpenSearchResult(const std::string& result_id,
     case AppListLaunchedFrom::kLaunchedFromShelf:
     case AppListLaunchedFrom::DEPRECATED_kLaunchedFromSuggestionChip:
     case AppListLaunchedFrom::kLaunchedFromQuickAppAccess:
-    case AppListLaunchedFrom::kLaunchedFromAppsCollections:
+    case AppListLaunchedFrom::DEPRECATED_kLaunchedFromAppsCollections:
     case AppListLaunchedFrom::kLaunchedFromDiscoveryChip:
     case AppListLaunchedFrom::kLaunchedFromSearchBoxIcon:
       NOTREACHED();
@@ -1235,9 +1209,6 @@ void AppListControllerImpl::ActivateItem(const std::string& id,
       break;
     case AppListLaunchedFrom::kLaunchedFromQuickAppAccess:
     // Metrics for quick app launch already recorded at RecordApplaunched().
-    case AppListLaunchedFrom::kLaunchedFromAppsCollections:
-    // Metrics for apps collections launch recorded by the
-    // AppListViewDelegate.
     case AppListLaunchedFrom::kLaunchedFromDiscoveryChip:
       // Metrics for discovery chip already recorded at RecordApplaunched().
       break;
@@ -1249,6 +1220,7 @@ void AppListControllerImpl::ActivateItem(const std::string& id,
     case AppListLaunchedFrom::kLaunchedFromSearchBox:
     case AppListLaunchedFrom::kLaunchedFromContinueTask:
     case AppListLaunchedFrom::kLaunchedFromShelf:
+    case AppListLaunchedFrom::DEPRECATED_kLaunchedFromAppsCollections:
     case AppListLaunchedFrom::DEPRECATED_kLaunchedFromSuggestionChip:
       NOTREACHED();
   }
@@ -1368,11 +1340,10 @@ void AppListControllerImpl::SetCategoryEnabled(
 
 void AppListControllerImpl::RecordAppsDefaultVisibility(
     const std::vector<std::string>& apps_above_the_fold,
-    const std::vector<std::string>& apps_below_the_fold,
-    bool is_apps_collections_page) {
+    const std::vector<std::string>& apps_below_the_fold) {
   if (client_) {
-    client_->RecordAppsDefaultVisibility(
-        apps_above_the_fold, apps_below_the_fold, is_apps_collections_page);
+    client_->RecordAppsDefaultVisibility(apps_above_the_fold,
+                                         apps_below_the_fold);
   }
 }
 
@@ -1414,7 +1385,7 @@ int AppListControllerImpl::GetShelfSize() {
 }
 
 int AppListControllerImpl::GetSystemShelfInsetsInTabletMode() {
-  return ShelfConfig::Get()->GetTabletModeShelfInsetsAndRecordUMA();
+  return ShelfConfig::Get()->GetTabletModeShelfInsets();
 }
 
 bool AppListControllerImpl::IsInTabletMode() const {
@@ -1440,10 +1411,6 @@ void AppListControllerImpl::OnVisibilityChanged(bool visible,
                                                 int64_t display_id) {
   // In the Kiosk session we should never show the app list.
   CHECK(!visible || !IsKioskSession());
-
-  if (client_) {
-    client_->RecalculateWouldTriggerLauncherSearchIph();
-  }
 
   DVLOG(1) << __PRETTY_FUNCTION__ << " visible " << visible << " display_id "
            << display_id;
@@ -1640,8 +1607,6 @@ void AppListControllerImpl::UpdateSearchBoxUiVisibilities() {
     return;
   }
 
-  client_->RecalculateWouldTriggerLauncherSearchIph();
-
   // Gemini app icon is loaded via `client_` for a dependency reason. This must
   // be after `client_` non-nullptr check.
   gemini_app_waiter_.emplace(
@@ -1653,9 +1618,7 @@ void AppListControllerImpl::UpdateSearchBoxUiVisibilities() {
 
 int64_t AppListControllerImpl::GetDisplayIdToShowAppListOn() {
   if (IsInTabletMode() && !Shell::Get()->display_manager()->IsInUnifiedMode()) {
-    return display::HasInternalDisplay()
-               ? display::Display::InternalDisplayId()
-               : display::Screen::Get()->GetPrimaryDisplay().id();
+    return display::Screen::Get()->GetPrimaryDisplay().id();
   }
 
   return display::Screen::Get()

@@ -30,6 +30,8 @@ avd_settings {
     key: "GLESDynamicVersion"
     value: "on"
   }
+  # Increase RAM to 3072MB to reduce OOM errors.
+  ram_size: 3072
 }
 avd_variants {
   key: "swarming"
@@ -54,4 +56,8 @@ min_sdk: 29
 additional_apk {
   package_name: "chrome_internal/third_party/google3/apks/gmscore/x86"
   version: "OYrEFrkwaK-a1rf2CSiqXp1ZugsWxQj3wS6LxjoEywMC" # 25.07.33
+}
+
+avd_launch_settings {
+  gpu_mode: "swiftshader_indirect"
 }

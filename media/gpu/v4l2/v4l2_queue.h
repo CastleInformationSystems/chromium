@@ -47,7 +47,7 @@ typedef struct SecureBufferData SecureBufferData;
 struct V4L2ExtCtrl {
   V4L2ExtCtrl(uint32_t id);
   V4L2ExtCtrl(uint32_t id, int32_t val);
-  struct v4l2_ext_control ctrl;
+  struct v4l2_ext_control ctrl = {};
 };
 
 // A unique reference to a buffer for clients to prepare and submit.
@@ -359,7 +359,7 @@ class MEDIA_GPU_EXPORT V4L2RequestsQueue {
 
   // Stores all available requests.
   std::vector<std::unique_ptr<V4L2Request>> requests_;
-  std::queue<V4L2Request*> free_requests_;
+  std::queue<raw_ptr<V4L2Request>> free_requests_;
 
   // Returns a new request file descriptor.
   std::optional<base::ScopedFD> CreateRequestFD();
@@ -490,7 +490,7 @@ class MEDIA_GPU_EXPORT V4L2Queue
   // as having its handle claimed. It expects another call later to
   // ReleaseSecureHandle to return control of the secure handle back to the
   // queue.
-  [[nodiscard]] CroStatus::Or<uint64_t> GetFreeSecureHandle();
+  [[nodiscard]] base::expected<uint64_t, CroStatus> GetFreeSecureHandle();
   void ReleaseSecureHandle(uint64_t secure_handle);
 
   // Return a reference to a free buffer for the caller to prepare and submit,

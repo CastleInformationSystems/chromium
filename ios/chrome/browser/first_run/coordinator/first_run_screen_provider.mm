@@ -4,12 +4,9 @@
 
 #import "ios/chrome/browser/first_run/coordinator/first_run_screen_provider.h"
 
-#import "base/feature_list.h"
 #import "base/notreached.h"
-#import "components/regional_capabilities/regional_capabilities_service.h"
 #import "ios/chrome/app/tests_hook.h"
 #import "ios/chrome/browser/first_run/public/features.h"
-#import "ios/chrome/browser/regional_capabilities/model/regional_capabilities_service_factory.h"
 #import "ios/chrome/browser/screen/ui_bundled/screen_provider+protected.h"
 #import "ios/chrome/browser/screen/ui_bundled/screen_type.h"
 #import "ios/chrome/browser/search_engine_choice/model/search_engine_choice_util.h"
@@ -21,27 +18,10 @@
 #import "ios/public/provider/chrome/browser/signin/choice_api.h"
 
 namespace {
-// Adds the Default Browser promo to the FRE based on
-// kSkipDefaultBrowserPromoInFirstRun.
-// void AddDBPromoScreen(NSMutableArray* screens, ProfileIOS* profile) {
-//   regional_capabilities::RegionalCapabilitiesService*
-//       regional_capabilities_service =
-//           ios::RegionalCapabilitiesServiceFactory::GetForProfile(profile);
-
-//   // Do not display the Default Browser promo if a user is in the EEA and
-//   // kSkipDefaultBrowserPromoInFirstRun is enabled. Otherwise, display the
-//   // Default Browser promo.
-//   if (!(regional_capabilities_service->IsInEeaCountry() &&
-//         base::FeatureList::IsEnabled(
-//             first_run::kSkipDefaultBrowserPromoInFirstRun))) {
-//     [screens addObject:@(kDefaultBrowserPromo)];
-//   }
-// }
 
 // Helper function to add the Best Features, Default Browser Promo, and Address
 // Bar screens when kUpdatedFirstRunSequence is disabled.
-// void AddDBPromoAndBestFeaturesScreens(NSMutableArray* screens,
-//                                       ProfileIOS* profile) {
+// void AddDBPromoAndBestFeaturesScreens(NSMutableArray* screens) {
 //   using enum first_run::BestFeaturesScreenVariationType;
 //   first_run::BestFeaturesScreenVariationType bestFeaturesType =
 //       first_run::GetBestFeaturesScreenVariationType();
@@ -50,19 +30,20 @@ namespace {
 //     case kGeneralScreenWithPasswordItemAfterDBPromo:
 //     case kShoppingUsersWithFallbackAfterDBPromo:
 //     case kSignedInUsersOnlyAfterDBPromo:
-//       AddDBPromoScreen(screens, profile);
+//       [screens addObject:@(kDefaultBrowserPromo)];
 //       [screens addObject:@(kBestFeatures)];
 //       break;
 //     case kGeneralScreenBeforeDBPromo:
 //       [screens addObject:@(kBestFeatures)];
-//       AddDBPromoScreen(screens, profile);
+//       [screens addObject:@(kDefaultBrowserPromo)];
 //       break;
 //     case kAddressBarPromoInsteadOfBestFeaturesScreen:
 //       // TODO(crbug.com/402429544): Add address bar promo screen.
-//       AddDBPromoScreen(screens, profile);
+//       [screens addObject:@(kDefaultBrowserPromo)];
 //       break;
 //     case kDisabled:
-//       AddDBPromoScreen(screens, profile);
+//     case kBestOfApp:
+//       [screens addObject:@(kDefaultBrowserPromo)];
 //       break;
 //   }
 // }

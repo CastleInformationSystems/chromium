@@ -4,7 +4,6 @@
 
 package org.chromium.chrome.browser.ui.signin.history_sync;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
 
 import androidx.annotation.VisibleForTesting;
 
@@ -15,6 +14,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileKeyedMap;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
@@ -30,31 +30,36 @@ import java.util.Set;
 public class HistorySyncHelper {
     private static final int MAX_SUCCESSIVE_DECLINES = 2;
     private static final long MIN_DAYS_SINCE_LAST_DECLINE = 14;
-    @Nullable private static HistorySyncHelper sInstance;
-    private final SyncService mSyncService;
+    private static final ProfileKeyedMap<HistorySyncHelper> sProfileMap =
+            new ProfileKeyedMap<>(ProfileKeyedMap.noRequiredCleanupAction());
+    @Nullable private static HistorySyncHelper sInstanceForTesting;
+    private final @Nullable SyncService mSyncService;
     private final PrefService mPrefService;
 
     public static HistorySyncHelper getForProfile(Profile profile) {
-        if (sInstance == null) {
-            sInstance = new HistorySyncHelper(profile);
+        if (sInstanceForTesting != null) {
+            return sInstanceForTesting;
         }
-        return sInstance;
+        return sProfileMap.getForProfile(profile, HistorySyncHelper::new);
     }
 
-    public static void setInstanceForTesting(HistorySyncHelper historySyncHelper) {
-        var oldInstance = sInstance;
-        sInstance = historySyncHelper;
-        ResettersForTesting.register(() -> sInstance = oldInstance);
+    public static void setInstanceForTesting(@Nullable HistorySyncHelper historySyncHelper) {
+        var oldInstance = sInstanceForTesting;
+        sInstanceForTesting = historySyncHelper;
+        ResettersForTesting.register(() -> sInstanceForTesting = oldInstance);
     }
 
     @VisibleForTesting
     HistorySyncHelper(Profile profile) {
-        mSyncService = assumeNonNull(SyncServiceFactory.getForProfile(profile));
+        mSyncService = SyncServiceFactory.getForProfile(profile);
         mPrefService = UserPrefs.get(profile);
     }
 
     /** Whether the user has already opted in to sync their history and tabs. */
     public boolean didAlreadyOptIn() {
+        if (mSyncService == null) {
+            return false;
+        }
         return mSyncService
                 .getSelectedTypes()
                 .containsAll(Set.of(UserSelectableType.HISTORY, UserSelectableType.TABS));
@@ -68,12 +73,18 @@ public class HistorySyncHelper {
      * of them is enabled.
      */
     public boolean isHistorySyncEnabled() {
+        if (mSyncService == null) {
+            return false;
+        }
         return mSyncService.getSelectedTypes().contains(UserSelectableType.HISTORY)
                 || mSyncService.getSelectedTypes().contains(UserSelectableType.TABS);
     }
 
     /** Whether history sync is disabled by enterprise policy. */
     public boolean isHistorySyncDisabledByPolicy() {
+        if (mSyncService == null) {
+            return false;
+        }
         return mSyncService.isSyncDisabledByEnterprisePolicy()
                 || mSyncService.isTypeManagedByPolicy(UserSelectableType.HISTORY)
                 || mSyncService.isTypeManagedByPolicy(UserSelectableType.TABS);
@@ -81,12 +92,18 @@ public class HistorySyncHelper {
 
     /** Whether history sync is disabled by the user's custodian. */
     public boolean isHistorySyncDisabledByCustodian() {
+        if (mSyncService == null) {
+            return false;
+        }
         return mSyncService.isTypeManagedByCustodian(UserSelectableType.HISTORY)
                 || mSyncService.isTypeManagedByCustodian(UserSelectableType.TABS);
     }
 
     /** Whether the history sync prompt should be displayed. */
     public boolean shouldDisplayHistorySync() {
+        if (mSyncService == null) {
+            return false;
+        }
         return !didAlreadyOptIn()
                 && !isHistorySyncDisabledByCustodian()
                 && !isHistorySyncDisabledByPolicy();
@@ -131,18 +148,23 @@ public class HistorySyncHelper {
 
     /** Enables or clears history and tabs sync */
     public void setHistoryAndTabsSync(boolean turnTypesOn) {
+        if (mSyncService == null) {
+            return;
+        }
         mSyncService.setSelectedType(UserSelectableType.HISTORY, turnTypesOn);
         mSyncService.setSelectedType(UserSelectableType.TABS, turnTypesOn);
     }
 
     private void recordUserAlreadyOptedIn(@SigninAccessPoint int accessPoint) {
         RecordHistogram.recordEnumeratedHistogram(
-                "Signin.HistorySyncOptIn.AlreadyOptedIn", accessPoint, SigninAccessPoint.MAX_VALUE);
+                "Signin.HistorySyncOptIn.AlreadyOptedIn",
+                accessPoint,
+                SigninAccessPoint.MAX_VALUE + 1);
     }
 
     private void recordHistorySyncSkipped(@SigninAccessPoint int accessPoint) {
         RecordHistogram.recordEnumeratedHistogram(
                 "Signin.HistorySyncOptIn.Skipped", accessPoint,
-                SigninAccessPoint.MAX_VALUE);
+                SigninAccessPoint.MAX_VALUE + 1);
     }
 }

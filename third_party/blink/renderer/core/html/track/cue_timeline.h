@@ -7,9 +7,14 @@
 
 #include <optional>
 
+#include "base/gtest_prod_util.h"
 #include "base/types/pass_key.h"
+#include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/html/track/text_track_cue.h"
 #include "third_party/blink/renderer/core/html/track/vtt/vtt_cue.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/timer.h"
 #include "third_party/blink/renderer/platform/wtf/pod_interval_tree.h"
@@ -22,17 +27,16 @@ class TextTrackCueList;
 
 // TODO(Oilpan): This needs to be PodIntervalTree<double, Member<TextTrackCue>>.
 // However, it is not easy to move PodIntervalTree to the heap (for a
-// C++-template reason) so we leave it as a raw pointer at the moment. This is
-// safe because CueTimeline and TextTrackCue are guaranteed to die at the same
-// time when the owner HTMLMediaElement dies. Thus the raw TextTrackCue* cannot
-// become stale pointers.
+// C++-template reason) so we leave it as a raw pointer at the moment. The raw
+// pointers are kept alive by `CueTimeline::tree_intervals_`, which mirrors the
+// tree contents with traced Members; see the comment there.
 using CueIntervalTree = PodIntervalTree<double, TextTrackCue*>;
 typedef CueIntervalTree::IntervalType CueInterval;
-typedef Vector<CueInterval> CueList;
+using CueList = HeapVector<Member<TextTrackCue>>;
 
 // This class manages the timeline and rendering updates of cues associated
 // with TextTracks. Owned by a HTMLMediaElement.
-class CueTimeline final : public GarbageCollected<CueTimeline> {
+class CORE_EXPORT CueTimeline final : public GarbageCollected<CueTimeline> {
  public:
   class IgnoreUpdateScope {
     STACK_ALLOCATED();
@@ -57,7 +61,9 @@ class CueTimeline final : public GarbageCollected<CueTimeline> {
   void AddCues(TextTrack*, const TextTrackCueList*);
   void AddCue(TextTrack*, TextTrackCue*);
   void RemoveCues(TextTrack*, const TextTrackCueList*);
+  void RemoveCues(TextTrack*, const CueList&);
   void RemoveCue(TextTrack*, TextTrackCue*);
+  void WillChangeCue(TextTrack*, TextTrackCue*);
   void HideCues(TextTrack*, const TextTrackCueList*);
 
   const CueList& CurrentlyActiveCues() const { return currently_active_cues_; }
@@ -78,10 +84,14 @@ class CueTimeline final : public GarbageCollected<CueTimeline> {
   void Trace(Visitor*) const;
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(CueTimelineTest,
+                           CueEventTimerFiredWithPosterFlagSet);
+
   HTMLMediaElement& MediaElement() const { return *media_element_; }
 
   void AddCueInternal(TextTrackCue*);
-  void RemoveCueInternal(TextTrackCue*);
+  // Detaches `cue` from the timeline and returns true if it was active.
+  bool RemoveCueInternal(TextTrackCue*);
   void TimeMarchesOn();
   void UpdateActiveCuePastAndFutureNodes();
 
@@ -96,6 +106,18 @@ class CueTimeline final : public GarbageCollected<CueTimeline> {
   Member<HTMLMediaElement> media_element_;
 
   CueIntervalTree cue_tree_;
+
+  // Mirrors `cue_tree_`: every cue currently in the tree is a key here, mapped
+  // to the (start, end) interval it was inserted under. This serves two
+  // purposes:
+  //  1. The Member keys keep the raw TextTrackCue* stored in `cue_tree_` alive,
+  //     so an ordering mistake between a script call-out (e.g. blur/focusout
+  //     from VTTCue::RemoveDisplayTree()) and a tree removal cannot leave a
+  //     dangling pointer in the tree.
+  //  2. RemoveCueInternal() removes the interval that was actually inserted,
+  //     rather than one recomputed from the cue's current start/end time.
+  using CueTimes = std::pair<double, double>;
+  HeapHashMap<Member<TextTrackCue>, CueTimes> tree_intervals_;
 
   CueList currently_active_cues_;
   HeapHashSet<Member<TextTrackCue>> newly_introduced_cues_;

@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.autofill.settings;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
-import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.intent.Intents.intended;
 import static androidx.test.espresso.intent.Intents.intending;
@@ -16,6 +15,7 @@ import static androidx.test.espresso.intent.matcher.IntentMatchers.hasData;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
 import static androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
@@ -29,8 +29,14 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -42,102 +48,90 @@ import android.content.Intent;
 import android.net.Uri;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.TextView;
 
 import androidx.annotation.LayoutRes;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceCategory;
-import androidx.preference.PreferenceGroup;
-import androidx.preference.PreferenceScreen;
 import androidx.test.espresso.intent.Intents;
 import androidx.test.espresso.matcher.ViewMatchers.Visibility;
 import androidx.test.filters.MediumTest;
+import androidx.test.filters.SmallTest;
 
 import org.hamcrest.Matchers;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.Callback;
+import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
-import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.base.test.util.UserActionTester;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.autofill.AndroidAutofillAvailabilityStatus;
 import org.chromium.chrome.browser.autofill.AutofillClientProviderUtils;
 import org.chromium.chrome.browser.autofill.AutofillTestHelper;
-import org.chromium.chrome.browser.autofill.GoogleWalletLauncher;
-import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManager;
-import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManager.EntityDataManagerObserver;
-import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManagerFactory;
+import org.chromium.chrome.browser.autofill.PersonalDataManager;
+import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
 import org.chromium.chrome.browser.autofill.editors.address.AddressEditorMediator;
 import org.chromium.chrome.browser.autofill.editors.address.EditorDialogView;
-import org.chromium.chrome.browser.autofill.options.AutofillOptionsFragment;
-import org.chromium.chrome.browser.device_reauth.ReauthenticatorBridge;
+import org.chromium.chrome.browser.autofill.settings.options.AutofillOptionsFragment;
+import org.chromium.chrome.browser.feedback.HelpAndFeedbackLauncher;
+import org.chromium.chrome.browser.feedback.HelpAndFeedbackLauncherFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.settings.SettingsActivity;
-import org.chromium.chrome.browser.settings.SettingsActivityTestRule;
+import org.chromium.chrome.browser.preferences.Pref;
+import org.chromium.chrome.browser.profiles.ProfileManager;
+import org.chromium.chrome.browser.settings.SettingsInTab;
+import org.chromium.chrome.browser.settings.SettingsTestRule;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.components.autofill.AutofillProfile;
 import org.chromium.components.autofill.FieldType;
 import org.chromium.components.autofill.RecordType;
-import org.chromium.components.autofill.autofill_ai.EntityInstance;
-import org.chromium.components.autofill.autofill_ai.EntityInstanceWithLabels;
-import org.chromium.components.autofill.autofill_ai.EntityType;
-import org.chromium.components.autofill.autofill_ai.utils.TestUtils;
 import org.chromium.components.browser_ui.settings.CardWithButtonPreference;
 import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
+import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.signin.base.AccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserSelectableType;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
 import org.chromium.ui.modelutil.PropertyModel;
 
-import java.time.LocalDate;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 
 /** Unit test suite for AutofillProfilesFragment. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@EnableFeatures({
-    ChromeFeatureList.PLUS_ADDRESSES_ENABLED,
-    ChromeFeatureList.AUTOFILL_ENABLE_SUPPORT_FOR_HOME_AND_WORK
-})
-@DoNotBatch(
-        reason =
-                "TODO(crbug.com/437074185): The tests are leaking state. Fix and re-enable"
-                        + " batching.")
+@DisableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
+@Batch(Batch.PER_CLASS)
 public class AutofillProfilesFragmentTest {
     private static final AutofillProfile sLocalOrSyncProfile =
             AutofillProfile.builder()
@@ -206,33 +200,27 @@ public class AutofillProfilesFragmentTest {
 
     @Rule public final AutofillTestRule rule = new AutofillTestRule();
 
-    @ClassRule
-    public static final SettingsActivityTestRule<AutofillProfilesFragment>
-            sSettingsActivityTestRule =
-                    new SettingsActivityTestRule<>(AutofillProfilesFragment.class);
+    @Rule
+    public final SettingsTestRule<AutofillProfilesFragment> mSettingsTestRule =
+            new SettingsTestRule<>(AutofillProfilesFragment.class);
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Mock private IdentityServicesProvider mIdentityServicesProvider;
+    @Mock private HelpAndFeedbackLauncher mHelpAndFeedbackLauncher;
     @Mock private IdentityManager mIdentityManagerMock;
     @Mock private SyncService mSyncService;
-    @Mock private ReauthenticatorBridge mMockReauthenticatorBridge;
-    private static EntityDataManager sEntityDataManager;
 
-    private final AutofillTestHelper mHelper = new AutofillTestHelper();
-
-    @BeforeClass
-    public static void setUpClass() {
-        sEntityDataManager = mock(EntityDataManager.class);
-        when(sEntityDataManager.getEntitiesWithLabels()).thenReturn(Collections.emptyList());
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-        sSettingsActivityTestRule.startSettingsActivity();
-    }
+    private AutofillTestHelper mHelper;
+    private UserActionTester mUserActionTester;
 
     @Before
     public void setUp() throws TimeoutException {
-        ReauthenticatorBridge.setInstanceForTesting(mMockReauthenticatorBridge);
         Intents.init();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> SyncServiceFactory.setInstanceForTesting(mSyncService));
+        when(mSyncService.getSelectedTypes()).thenReturn(Collections.emptySet());
+        mSettingsTestRule.startSettingsActivity();
+        mHelper = new AutofillTestHelper();
         mHelper.setProfile(sLocalOrSyncProfile);
         mHelper.setProfile(
                 AutofillProfile.builder()
@@ -280,23 +268,62 @@ public class AutofillProfilesFragmentTest {
                     AutofillClientProviderUtils.setAutofillAvailabilityToUseForTesting(
                             AndroidAutofillAvailabilityStatus.SETTING_TURNED_OFF);
                 });
+        HelpAndFeedbackLauncherFactory.setInstanceForTesting(mHelpAndFeedbackLauncher);
+        mUserActionTester = new UserActionTester();
     }
 
     @After
     public void tearDown() throws TimeoutException {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    // Use ProfileManager instead of mSettingsTestRule.getFragment().getProfile()
+                    // because tests might have navigated to another fragment (e.g.
+                    // AutofillOptionsFragment), causing mSettingsTestRule.getFragment() to throw a
+                    // ClassCastException.
+                    assertTrue(ProfileManager.isInitialized());
+                    UserPrefs.get(ProfileManager.getLastUsedRegularProfile())
+                            .clearPref(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED);
+                });
+        mUserActionTester.tearDown();
         Intents.release();
         mHelper.clearAllDataForTesting();
+        IdentityServicesProvider.setIdentityManagerForTesting(null);
+        PersonalDataManagerFactory.setInstanceForTesting(null);
+    }
+
+    private PersonalDataManager setUpSpiedPersonalDataManager() {
+        PersonalDataManager realPdm =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () ->
+                                PersonalDataManagerFactory.getForProfile(
+                                        mSettingsTestRule.getFragment().getProfile()));
+        PersonalDataManager spyPdm = spy(realPdm);
+        PersonalDataManagerFactory.setInstanceForTesting(spyPdm);
+        return spyPdm;
+    }
+
+    /** Opens the "More" menu of a verified email and selects "Remove permission". */
+    private void clickRemovePermission(String email) {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mSettingsTestRule.getFragment().scrollToPreference(email));
+        onView(
+                        allOf(
+                                withId(R.id.verified_email_more_button),
+                                withContentDescription(Matchers.containsString(email))))
+                .perform(click());
+        onView(withText(R.string.autofill_settings_remove_verified_email_permission))
+                .perform(click());
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testAddProfile() throws Exception {
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
         AutofillProfileEditorPreference addProfile =
                 autofillProfileFragment.findPreference(AutofillProfilesFragment.PREF_NEW_PROFILE);
         assertNotNull(addProfile);
@@ -318,39 +345,11 @@ public class AutofillProfilesFragmentTest {
                 R.id.editor_dialog_done_button,
                 false);
 
-        checkPreferenceCount(
-                8 /* One toggle + one add button + five profiles + plus address entry. */);
+        checkPreferenceCount(7 /* One toggle + one add button + five profiles. */);
         AutofillProfileEditorPreference addedProfile = findPreference("Alice Doe");
         assertNotNull(addedProfile);
         assertEquals("111 Added St, 90291", addedProfile.getSummary());
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testPlusAddressEntry() throws Exception {
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
-
-        // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
-        AutofillProfileEditorPreference plusAddressEntry =
-                autofillProfileFragment.findPreference(
-                        AutofillProfilesFragment.MANAGE_PLUS_ADDRESSES);
-        assertNotNull(plusAddressEntry);
-
-        assertEquals(
-                sSettingsActivityTestRule
-                        .getFragment()
-                        .getContext()
-                        .getString(R.string.plus_address_settings_entry_title),
-                plusAddressEntry.getTitle());
-        assertEquals(
-                sSettingsActivityTestRule
-                        .getFragment()
-                        .getContext()
-                        .getString(R.string.plus_address_settings_entry_summary),
-                plusAddressEntry.getSummary());
+        assertTrue(mUserActionTester.getActions().contains("AutofillAddressesAdded"));
     }
 
     /**
@@ -369,7 +368,7 @@ public class AutofillProfilesFragmentTest {
             AutofillProfile profile, @LayoutRes int expectedWidgetLayout, String expectedUrl)
             throws Exception {
         mHelper.setProfile(profile);
-        AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
 
         AutofillProfileEditorPreference profilePreference =
                 fragment.findPreference(profile.getInfo(FieldType.NAME_FULL));
@@ -388,7 +387,9 @@ public class AutofillProfilesFragmentTest {
 
         // Click the "Edit" link and verify the correct intent was sent.
         Context context = fragment.getContext();
-        onView(withText(context.getString(R.string.autofill_edit_address_label))).perform(click());
+        onView(withText(context.getString(R.string.autofill_edit_address_label)))
+                .inRoot(isDialog())
+                .perform(click());
         intended(intentMatcher);
     }
 
@@ -425,12 +426,12 @@ public class AutofillProfilesFragmentTest {
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testAddIncompletedProfile() throws Exception {
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
         AutofillProfileEditorPreference addProfile =
                 findPreference(AutofillProfilesFragment.PREF_NEW_PROFILE);
         assertNotNull(addProfile);
@@ -444,20 +445,19 @@ public class AutofillProfilesFragmentTest {
                 false);
 
         // Incomplete profile should still be added.
-        checkPreferenceCount(
-                8 /* One toggle + one add button + five profiles + plus address entry. */);
+        checkPreferenceCount(7 /* One toggle + one add button + five profiles. */);
         assertNotNull(findPreference("Mike Doe"));
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testAddProfileWithInvalidPhone() throws Exception {
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
         AutofillProfileEditorPreference addProfile =
                 autofillProfileFragment.findPreference(AutofillProfilesFragment.PREF_NEW_PROFILE);
         assertNotNull(addProfile);
@@ -483,7 +483,7 @@ public class AutofillProfilesFragmentTest {
     private void testDeleteProfile(
             String profileNameToDelete, int initialCount, String expectedConfirmationMessage)
             throws Exception {
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Check the preferences on the initial screen.
         checkPreferenceCount(initialCount);
@@ -555,35 +555,38 @@ public class AutofillProfilesFragmentTest {
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testDeleteLocalProfile() throws Exception {
-        Context context = sSettingsActivityTestRule.getFragment().getContext();
-        setUpMockSyncService(new HashSet());
+        Context context = mSettingsTestRule.getFragment().getContext();
+        setUpMockSyncService(new HashSet<>());
         testDeleteProfile(
                 "Seb Doe",
-                7 /* toggle + add button + 4 profiles + plus address entry */,
+                6 /* toggle + add button + 4 profiles */,
                 context.getString(R.string.autofill_delete_local_address_record_type_notice));
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testDeleteSyncableProfile() throws Exception {
-        Context context = sSettingsActivityTestRule.getFragment().getContext();
+        Context context = mSettingsTestRule.getFragment().getContext();
         setUpMockSyncService(Collections.singleton(UserSelectableType.AUTOFILL));
         testDeleteProfile(
                 "Seb Doe",
-                7 /* toggle + add button + 4 profiles + plus address entry */,
+                6 /* toggle + add button + 4 profiles */,
                 context.getString(R.string.autofill_delete_sync_address_record_type_notice));
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testDeleteAccountProfile() throws Exception {
         // Setup specific to this test case.
         setUpMockPrimaryAccount(TestAccounts.ACCOUNT1);
         mHelper.setProfile(sAccountProfile);
-        Context context = sSettingsActivityTestRule.getFragment().getContext();
+        Context context = mSettingsTestRule.getFragment().getContext();
 
         // Prepare the expected confirmation message with the account email.
         String expectedMessage =
@@ -591,21 +594,18 @@ public class AutofillProfilesFragmentTest {
                         .replace("$1", TestAccounts.ACCOUNT1.getEmail());
 
         // Call the reusable helper method with parameters for this test.
-        testDeleteProfile(
-                "Artik Doe",
-                8 /* toggle + add button + 5 profiles + plus address entry */,
-                expectedMessage);
+        testDeleteProfile("Artik Doe", 7 /* toggle + add button + 5 profiles */, expectedMessage);
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testEditProfile() throws Exception {
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
         AutofillProfileEditorPreference johnProfile =
                 autofillProfileFragment.findPreference("John Doe");
         assertNotNull(johnProfile);
@@ -636,17 +636,18 @@ public class AutofillProfilesFragmentTest {
                 R.id.editor_dialog_done_button, /* waitForPreferenceUpdate= */ true);
 
         // Check if the preferences are updated correctly.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
         AutofillProfileEditorPreference editedProfile = findPreference("Emily Doe");
         assertNotNull(editedProfile);
         assertEquals("111 Edited St, 90291", editedProfile.getSummary());
         assertNull(findPreference("John Doe"));
+        assertTrue(mUserActionTester.getActions().contains("AutofillAddressesEdited"));
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testEditAccountProfile() throws Exception {
         setUpMockPrimaryAccount(TestAccounts.ACCOUNT1);
 
@@ -665,12 +666,11 @@ public class AutofillProfilesFragmentTest {
                         .setLanguageCode("en-US")
                         .build());
 
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
         Context context = autofillProfileFragment.getContext();
 
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                8 /* One toggle + one add button + 5 profiles + plus address entry. */);
+        checkPreferenceCount(7 /* One toggle + one add button + 5 profiles. */);
         AutofillProfileEditorPreference johnProfile = findPreference("Account Updated #0");
         assertNotNull(johnProfile);
 
@@ -685,6 +685,7 @@ public class AutofillProfilesFragmentTest {
                                         .autofill_address_already_saved_in_account_record_type_notice)
                         .replace("$1", TestAccounts.ACCOUNT1.getEmail());
         onView(withText(expectedMessage))
+                .inRoot(isDialog())
                 .check(matches(withEffectiveVisibility(Visibility.VISIBLE)));
 
         // Invalid input.
@@ -717,14 +718,15 @@ public class AutofillProfilesFragmentTest {
                 R.id.editor_dialog_done_button, /* waitForPreferenceUpdate= */ true);
 
         // Check if the preferences are updated correctly.
-        checkPreferenceCount(
-                8 /* One toggle + one add button + five profiles + plus address entry. */);
+        checkPreferenceCount(7 /* One toggle + one add button + five profiles. */);
         assertNotNull(findPreference("Account Updated #2"));
+        assertTrue(mUserActionTester.getActions().contains("AutofillAddressesEdited"));
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testEditInvalidAccountProfile() throws Exception {
         mHelper.setProfile(
                 AutofillProfile.builder()
@@ -742,11 +744,10 @@ public class AutofillProfilesFragmentTest {
                         .setLanguageCode("en-US")
                         .build());
 
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                8 /* One toggle + one add button + 5 profiles + plus address entry. */);
+        checkPreferenceCount(7 /* One toggle + one add button + 5 profiles. */);
         AutofillProfileEditorPreference johnProfile = findPreference("Account Updated #0");
         assertNotNull(johnProfile);
 
@@ -768,54 +769,49 @@ public class AutofillProfilesFragmentTest {
                 false);
 
         // Check if the preferences are updated correctly.
-        checkPreferenceCount(
-                8 /* One toggle + one add button + five profiles + plus address entry. */);
+        checkPreferenceCount(7 /* One toggle + one add button + five profiles. */);
         assertNotNull(findPreference("Account Updated #1"));
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testOpenProfileWithCompleteState() throws Exception {
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
         AutofillProfileEditorPreference bobProfile = findPreference("Bob Doe");
         assertNotNull(bobProfile);
         assertEquals("Bob Doe", bobProfile.getTitle());
 
         // Open the profile.
         ThreadUtils.runOnUiThreadBlocking(bobProfile::performClick);
-        rule.setEditorDialogAndWait(
-                sSettingsActivityTestRule.getFragment().getEditorDialogForTest());
+        rule.setEditorDialogAndWait(mSettingsTestRule.getFragment().getEditorDialogForTest());
         rule.clickInEditorAndWait(
                 R.id.editor_dialog_done_button, /* waitForPreferenceUpdate= */ true);
 
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
     }
 
     @Test
     @MediumTest
     @Feature({"Preferences"})
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testOpenProfileWithInvalidState() throws Exception {
         // Check the preferences on the initial screen.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
         AutofillProfileEditorPreference billProfile = findPreference("Bill Doe");
         assertNotNull(billProfile);
         assertEquals("Bill Doe", billProfile.getTitle());
 
         // Open the profile.
         ThreadUtils.runOnUiThreadBlocking(billProfile::performClick);
-        rule.setEditorDialogAndWait(
-                sSettingsActivityTestRule.getFragment().getEditorDialogForTest());
+        rule.setEditorDialogAndWait(mSettingsTestRule.getFragment().getEditorDialogForTest());
         rule.clickInEditorAndWait(
                 R.id.editor_dialog_done_button, /* waitForPreferenceUpdate= */ true);
 
         // Check if the preferences are updated correctly.
-        checkPreferenceCount(
-                7 /* One toggle + one add button + four profiles + plus address entry. */);
+        checkPreferenceCount(6 /* One toggle + one add button + four profiles. */);
     }
 
     @Test
@@ -823,7 +819,7 @@ public class AutofillProfilesFragmentTest {
     @Feature({"Preferences"})
     @DisabledTest(message = "https://crbug.com/381982174")
     public void testKeyboardShownOnDpadCenter() throws TimeoutException {
-        AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
         AutofillProfileEditorPreference addProfile =
                 fragment.findPreference(AutofillProfilesFragment.PREF_NEW_PROFILE);
         assertNotNull(addProfile);
@@ -832,7 +828,7 @@ public class AutofillProfilesFragmentTest {
         ThreadUtils.runOnUiThreadBlocking(addProfile::performClick);
         rule.setEditorDialogAndWait(fragment.getEditorDialogForTest());
         // The keyboard is shown as soon as AutofillProfileEditorPreference comes into view.
-        waitForKeyboardStatus(true, sSettingsActivityTestRule.getActivity());
+        waitForKeyboardStatus(true, mSettingsTestRule.getActivity());
 
         final List<EditText> fields =
                 fragment.getEditorDialogForTest().getEditableTextFieldsForTest();
@@ -847,7 +843,7 @@ public class AutofillProfilesFragmentTest {
                     KeyboardVisibilityDelegate.getInstance().hideKeyboard(fields.get(0));
                 });
         // Check that the keyboard is hidden.
-        waitForKeyboardStatus(false, sSettingsActivityTestRule.getActivity());
+        waitForKeyboardStatus(false, mSettingsTestRule.getActivity());
 
         // Send a d-pad key event to one of the text fields
         try {
@@ -856,7 +852,7 @@ public class AutofillProfilesFragmentTest {
             ex.printStackTrace();
         }
         // Check that the keyboard was shown.
-        waitForKeyboardStatus(true, sSettingsActivityTestRule.getActivity());
+        waitForKeyboardStatus(true, mSettingsTestRule.getActivity());
 
         // Close the dialog.
         rule.clickInEditorAndWait(
@@ -890,10 +886,8 @@ public class AutofillProfilesFragmentTest {
     @MediumTest
     @Feature({"Preferences"})
     public void testLocalProfiles_UserNotSignedIn() throws Exception {
-        IdentityServicesProvider.setInstanceForTests(mIdentityServicesProvider);
-        when(IdentityServicesProvider.get().getIdentityManager(any()))
-                .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(false);
+        IdentityServicesProvider.setIdentityManagerForTesting(mIdentityManagerMock);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(false);
         setUpMockSyncService(new HashSet<>());
 
         verifyAddressProfileIcons(/* expectedLocalIconLayout= */ 0);
@@ -941,7 +935,7 @@ public class AutofillProfilesFragmentTest {
                             AndroidAutofillAvailabilityStatus.AVAILABLE);
                 });
 
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Trigger address profile list rebuild.
         mHelper.setProfile(sAccountProfile);
@@ -964,12 +958,6 @@ public class AutofillProfilesFragmentTest {
         AutofillProfileEditorPreference addProfile =
                 autofillProfileFragment.findPreference(AutofillProfilesFragment.PREF_NEW_PROFILE);
         assertNull(addProfile);
-
-        // Plus address entry should be shown.
-        AutofillProfileEditorPreference plusAddressEntry =
-                autofillProfileFragment.findPreference(
-                        AutofillProfilesFragment.MANAGE_PLUS_ADDRESSES);
-        assertNotNull(plusAddressEntry);
     }
 
     @Test
@@ -980,33 +968,32 @@ public class AutofillProfilesFragmentTest {
                     AutofillClientProviderUtils.setAutofillAvailabilityToUseForTesting(
                             AndroidAutofillAvailabilityStatus.AVAILABLE);
                 });
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
 
         // Trigger address profile list rebuild.
         mHelper.setProfile(sAccountProfile);
 
         assertNotNull(
-                autofillProfileFragment.findPreference(
-                        AutofillProfilesFragment.DISABLED_SETTINGS_INFO));
+                autofillProfileFragment.findPreference(AutofillAiDelegate.DISABLED_SETTINGS_INFO));
     }
 
     @Test
     @MediumTest
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
     public void testDisabledSettingsText_linksToAutofillOptionsPage() throws Exception {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     AutofillClientProviderUtils.setAutofillAvailabilityToUseForTesting(
                             AndroidAutofillAvailabilityStatus.AVAILABLE);
                 });
-        AutofillProfilesFragment autofillProfileFragment = sSettingsActivityTestRule.getFragment();
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
         Context context = autofillProfileFragment.getContext();
 
         // Trigger address profile list rebuild.
         mHelper.setProfile(sAccountProfile);
 
         CardWithButtonPreference disabledSettingsInfoPref =
-                autofillProfileFragment.findPreference(
-                        AutofillProfilesFragment.DISABLED_SETTINGS_INFO);
+                autofillProfileFragment.findPreference(AutofillAiDelegate.DISABLED_SETTINGS_INFO);
         assertNotNull(disabledSettingsInfoPref);
         onView(allOf(withId(R.id.icon), isDescendantOfA(withId(R.id.card_layout))))
                 .check(matches(isDisplayed()));
@@ -1026,592 +1013,90 @@ public class AutofillProfilesFragmentTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    sSettingsActivityTestRule.getActivity().onBackPressed();
+                    mSettingsTestRule.getActivity().onBackPressed();
                 });
     }
 
     @Test
     @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_renderedCorrectly() throws Exception {
-        EntityType vehicleType = TestUtils.getVehicleEntityType();
-        EntityType passportType = TestUtils.getPassportEntityType();
-        EntityType nationalIdType = TestUtils.getNationalIdEntityType();
-
-        EntityInstanceWithLabels entity1 =
-                new EntityInstanceWithLabels(
-                        "guid1",
-                        vehicleType,
-                        /* entityInstanceLabel= */ "Vehicle",
-                        /* entityInstanceSubLabel= */ "Mercedez",
-                        /* storedInWallet= */ false);
-
-        EntityInstanceWithLabels entity2 =
-                new EntityInstanceWithLabels(
-                        "guid2",
-                        passportType,
-                        /*entityName*/ "Passport",
-                        /* entityInstanceSubLabel= */ "Germany",
-                        /* storedInWallet= */ false);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(vehicleType, Arrays.asList(entity1));
-        instancesMap.put(passportType, Arrays.asList(entity2));
-        instancesMap.put(nationalIdType, Collections.emptyList());
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Trigger a rebuild of the profile list to pick up the new mock entities.
+    @EnableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
+    public void testDisabledSettingsText_linksToAutofillOptionsPage_defaultAvailabilityEnabled()
+            throws Exception {
         ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        CriteriaHelper.pollUiThread(
                 () -> {
-                    AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
-                    Preference vehicleCategory = fragment.findPreference("Vehicle");
-                    Criteria.checkThat(
-                            "Vehicle entity category should exist",
-                            vehicleCategory,
-                            Matchers.notNullValue());
-                    PreferenceGroup vehicleGroup = (PreferenceGroup) vehicleCategory;
-                    Preference vehicleEntity = fragment.findPreference("guid1");
-                    Criteria.checkThat(
-                            "Vehicle entity should exist", vehicleEntity, Matchers.notNullValue());
-                    Criteria.checkThat(
-                            "Vehicle summary should match",
-                            vehicleEntity.getSummary(),
-                            Matchers.is("Mercedez"));
-                    Preference addVehicle = vehicleGroup.findPreference("Vehicle" + " Add");
-                    Criteria.checkThat(
-                            "Add Vehicle button should exist in category",
-                            addVehicle,
-                            Matchers.notNullValue());
-
-                    Preference passportCategory = fragment.findPreference("Passport");
-                    Criteria.checkThat(
-                            "Passport entity category should exist",
-                            passportCategory,
-                            Matchers.notNullValue());
-                    PreferenceGroup passportGroup = (PreferenceGroup) passportCategory;
-                    Preference passportEntity = fragment.findPreference("guid2");
-                    Criteria.checkThat(
-                            "Passport entity should exist",
-                            passportEntity,
-                            Matchers.notNullValue());
-                    Preference addPassport = passportGroup.findPreference("Passport" + " Add");
-                    Criteria.checkThat(
-                            "Add Passport button should exist because it is writable by default in"
-                                    + " TestUtils",
-                            addPassport,
-                            Matchers.notNullValue());
-
-                    Preference nationalIdCategory = fragment.findPreference("National ID");
-                    Criteria.checkThat(
-                            "National ID entity category should exist",
-                            nationalIdCategory,
-                            Matchers.notNullValue());
-                    PreferenceGroup nationalIdGroup = (PreferenceGroup) nationalIdCategory;
-                    Preference addNationalId =
-                            nationalIdGroup.findPreference("National ID" + " Add");
-                    Criteria.checkThat(
-                            "Add National ID button should exist in category even if no entities"
-                                    + " exist",
-                            addNationalId,
-                            Matchers.notNullValue());
-
-                    PreferenceScreen screen = fragment.getPreferenceScreen();
-                    int categoryCount = 0;
-                    for (int i = 0; i < screen.getPreferenceCount(); i++) {
-                        Preference pref = screen.getPreference(i);
-                        if (pref instanceof PreferenceCategory) {
-                            categoryCount++;
-                        }
-                    }
-                    Criteria.checkThat(
-                            "Entities category count should be 3 (Passport, Vehicle, and National"
-                                    + " ID)",
-                            categoryCount,
-                            Matchers.is(3));
+                    AutofillClientProviderUtils.setAutofillAvailabilityToUseForTesting(
+                            AndroidAutofillAvailabilityStatus.AVAILABLE);
                 });
-    }
+        AutofillProfilesFragment autofillProfileFragment = mSettingsTestRule.getFragment();
+        Context context = autofillProfileFragment.getContext();
 
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_notRenderedIfDisabledAndEmpty() throws Exception {
-        EntityType disabledType =
-                TestUtils.getVehicleEntityType(/* isReadOnly= */ false, /* isEnabled= */ false);
+        // Trigger address profile list rebuild.
+        mHelper.setProfile(sAccountProfile);
 
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(disabledType, Collections.emptyList());
+        CardWithButtonPreference disabledSettingsInfoPref =
+                autofillProfileFragment.findPreference(AutofillAiDelegate.DISABLED_SETTINGS_INFO);
+        assertNotNull(disabledSettingsInfoPref);
+        onView(allOf(withId(R.id.icon), isDescendantOfA(withId(R.id.card_layout))))
+                .check(matches(isDisplayed()));
+        String title = disabledSettingsInfoPref.getTitle().toString();
+        assertThat(title)
+                .isEqualTo(context.getString(R.string.autofill_disable_settings_explanation_title));
+        String summary = disabledSettingsInfoPref.getSummary().toString();
+        assertThat(summary)
+                .isEqualTo(context.getString(R.string.autofill_disable_settings_explanation_v2));
 
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
+        onView(withId(R.id.card_button))
+                .check(matches(withText(R.string.autofill_disable_settings_button_label)))
+                .perform(scrollTo(), click());
+
+        // Verify that the Autofill options fragment is opened.
+        assertTrue(rule.getLastestShownFragment() instanceof AutofillOptionsFragment);
 
         ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        CriteriaHelper.pollUiThread(
                 () -> {
-                    AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
-                    Preference category =
-                            fragment.findPreference(disabledType.getTypeNameAsString());
-                    Criteria.checkThat(
-                            "Disabled empty category should NOT exist",
-                            category,
-                            Matchers.nullValue());
+                    mSettingsTestRule.getActivity().onBackPressed();
                 });
     }
 
     @Test
     @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_notRenderedIfReadOnlyAndEmpty() throws Exception {
-        EntityType readOnlyType =
-                TestUtils.getPassportEntityType(/* isReadOnly= */ true, /* isEnabled= */ true);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(readOnlyType, Collections.emptyList());
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
-                    Preference category =
-                            fragment.findPreference(readOnlyType.getTypeNameAsString());
-                    Criteria.checkThat(
-                            "ReadOnly empty category should NOT exist",
-                            category,
-                            Matchers.nullValue());
-                });
+    @EnableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
+    public void testAddressSectionTitle_featureEnabled_showsTitle() throws Exception {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        Preference category = fragment.findPreference("autofill_section_title");
+        assertNotNull(category);
+        assertEquals(
+                mSettingsTestRule
+                        .getActivity()
+                        .getString(R.string.autofill_addresses_section_title),
+                category.getTitle());
     }
 
     @Test
     @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_renderedIfDisabledButNotEmpty() throws Exception {
-        EntityType disabledType =
-                TestUtils.getVehicleEntityType(/* isReadOnly= */ false, /* isEnabled= */ false);
-
-        EntityInstanceWithLabels entity =
-                new EntityInstanceWithLabels(
-                        "guid1", disabledType, "Label", "Sublabel", /* storedInWallet= */ false);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(disabledType, Arrays.asList(entity));
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
-                    Preference category =
-                            fragment.findPreference(disabledType.getTypeNameAsString());
-                    Criteria.checkThat(
-                            "Disabled NOT empty category should exist",
-                            category,
-                            Matchers.notNullValue());
-                    PreferenceGroup group = (PreferenceGroup) category;
-                    assertNotNull(group.findPreference("guid1"));
-                    assertNull(group.findPreference(disabledType.getTypeNameAsString() + " Add"));
-                });
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)
+    public void testAddressSectionTitle_featureDisabled_noTitle() throws Exception {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        Preference category = fragment.findPreference("autofill_section_title");
+        assertNull(category);
     }
 
     @Test
     @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_sorting() throws Exception {
-        EntityType vehicleType = TestUtils.getVehicleEntityType();
-
-        EntityInstanceWithLabels entity1 =
-                new EntityInstanceWithLabels(
-                        "guid1",
-                        vehicleType,
-                        /* entityInstanceLabel= */ "B",
-                        /* entityInstanceSubLabel= */ "2",
-                        /* storedInWallet= */ false);
-
-        EntityInstanceWithLabels entity2 =
-                new EntityInstanceWithLabels(
-                        "guid2",
-                        vehicleType,
-                        /* entityInstanceLabel= */ "A",
-                        /* entityInstanceSubLabel= */ "1",
-                        /* storedInWallet= */ false);
-
-        EntityInstanceWithLabels entity3 =
-                new EntityInstanceWithLabels(
-                        "guid3",
-                        vehicleType,
-                        /* entityInstanceLabel= */ "A",
-                        /* entityInstanceSubLabel= */ "2",
-                        /* storedInWallet= */ false);
-
-        // Sorting is now expected to be done by getInstancesToList.
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(vehicleType, Arrays.asList(entity2, entity3, entity1));
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Trigger a rebuild of the profile list to pick up the new mock entities.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
-                    PreferenceCategory category = fragment.findPreference("Vehicle");
-                    Criteria.checkThat(
-                            "Vehicle category should exist", category, Matchers.notNullValue());
-                    Criteria.checkThat(
-                            "Category should have 4 preferences (3 entities + 1 add button)",
-                            category.getPreferenceCount(),
-                            Matchers.is(4));
-                    Criteria.checkThat(
-                            "First entity should be guid2 (A1)",
-                            category.getPreference(0).getKey(),
-                            Matchers.is("guid2"));
-                    Criteria.checkThat(
-                            "Second entity should be guid3 (A2)",
-                            category.getPreference(1).getKey(),
-                            Matchers.is("guid3"));
-                    Criteria.checkThat(
-                            "Third entity should be guid1 (B2)",
-                            category.getPreference(2).getKey(),
-                            Matchers.is("guid1"));
-                });
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_opensEditorOnAddClick() throws Exception {
-        EntityType vehicleType = TestUtils.getVehicleEntityType();
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(vehicleType, Collections.emptyList());
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Trigger a rebuild of the profile list to pick up the new mock entities.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        Preference addVehicle =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> {
-                            PreferenceCategory category =
-                                    sSettingsActivityTestRule
-                                            .getFragment()
-                                            .findPreference("Vehicle");
-                            return category.findPreference("Vehicle" + " Add");
-                        });
-        assertNotNull(addVehicle);
-        ThreadUtils.runOnUiThreadBlocking(addVehicle::performClick);
-
-        onView(withText("Add Vehicle")).check(matches(isDisplayed()));
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_opensEditorOnClick() throws Exception {
-        EntityType vehicleType = TestUtils.getVehicleEntityType();
-
-        EntityInstanceWithLabels entity1 =
-                new EntityInstanceWithLabels(
-                        "guid1",
-                        vehicleType,
-                        /* entityInstanceLabel= */ "Vehicle",
-                        /* entityInstanceSubLabel= */ "Mercedez",
-                        /* storedInWallet= */ false);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(vehicleType, Arrays.asList(entity1));
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-
-        EntityInstance entityInstance =
-                new EntityInstance.Builder(vehicleType)
-                        .setGUID("guid1")
-                        .setRecordType(
-                                org.chromium.components.autofill.autofill_ai.RecordType.LOCAL)
-                        .setModifiedDate(LocalDate.of(2026, 2, 12))
-                        .setUseCount(0)
-                        .build();
-
-        when(sEntityDataManager.getEntityInstance("guid1")).thenReturn(entityInstance);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Trigger a rebuild of the profile list to pick up the new mock entities.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        Preference vehicleEntity =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> sSettingsActivityTestRule.getFragment().findPreference("guid1"));
-        assertNotNull(vehicleEntity);
-        ThreadUtils.runOnUiThreadBlocking(vehicleEntity::performClick);
-
-        onView(withText("Edit Vehicle")).check(matches(isDisplayed()));
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_opensWalletOnClick() throws Exception {
-        EntityType vehicleType = TestUtils.getVehicleEntityType();
-
-        EntityInstanceWithLabels entity1 =
-                new EntityInstanceWithLabels(
-                        "guid1",
-                        vehicleType,
-                        /* entityInstanceLabel= */ "Vehicle",
-                        /* entityInstanceSubLabel= */ "Mercedez",
-                        /* storedInWallet= */ true);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(vehicleType, Arrays.asList(entity1));
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Trigger a rebuild of the profile list to pick up the new mock entities.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        Preference vehicleEntity =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> sSettingsActivityTestRule.getFragment().findPreference("guid1"));
-        assertNotNull(vehicleEntity);
-
-        // Mock the intent that should be fired.
-        Instrumentation.ActivityResult result =
-                new Instrumentation.ActivityResult(Activity.RESULT_OK, null);
-        // Since we don't have Google Wallet installed in tests, it will fallback to CCT.
-        var intentMatcher =
-                allOf(
-                        hasAction(Intent.ACTION_VIEW),
-                        hasData(Uri.parse(GoogleWalletLauncher.GOOGLE_WALLET_PASSES_URL)));
-        intending(intentMatcher).respondWith(result);
-
-        ThreadUtils.runOnUiThreadBlocking(vehicleEntity::performClick);
-
-        intended(intentMatcher);
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_rebuildsOnEntityChange() throws Exception {
-        EntityType vehicleType = TestUtils.getVehicleEntityType();
-
-        EntityInstanceWithLabels entity1 =
-                new EntityInstanceWithLabels(
-                        "guid1",
-                        vehicleType,
-                        /* entityInstanceLabel= */ "Vehicle",
-                        /* entityInstanceSubLabel= */ "Mercedez",
-                        /* storedInWallet= */ false);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap1 =
-                new LinkedHashMap<>();
-        instancesMap1.put(vehicleType, Arrays.asList(entity1));
-
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap1);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Capture the observer registered by the fragment.
-        ArgumentCaptor<EntityDataManagerObserver> captor =
-                ArgumentCaptor.forClass(EntityDataManagerObserver.class);
-        verify(sEntityDataManager, atLeastOnce()).registerDataObserver(captor.capture());
-        EntityDataManagerObserver observer = captor.getValue();
-
-        // Initially check that the entity is rendered.
-        ThreadUtils.runOnUiThreadBlocking(() -> observer.onEntityInstancesChanged());
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Preference vehicleEntity =
-                            sSettingsActivityTestRule.getFragment().findPreference("guid1");
-                    Criteria.checkThat(
-                            "Vehicle entity should exist", vehicleEntity, Matchers.notNullValue());
-                });
-
-        // Change the entities and notify the observer.
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap2 =
-                new LinkedHashMap<>();
-        instancesMap2.put(vehicleType, Collections.emptyList());
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap2);
-        ThreadUtils.runOnUiThreadBlocking(() -> observer.onEntityInstancesChanged());
-
-        // Verify that the entity is gone.
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Preference vehicleEntity =
-                            sSettingsActivityTestRule.getFragment().findPreference("guid1");
-                    Criteria.checkThat(
-                            "Vehicle entity should no longer exist",
-                            vehicleEntity,
-                            Matchers.nullValue());
-                });
-    }
-
-    @Test
-    @MediumTest
-    @DisableFeatures({
-        ChromeFeatureList.YOUR_SAVED_INFO_SETTINGS_PAGE_ANDROID
-    })
-    public void testTitle_HoTDisabled_showsAddresses() throws Exception {
-        sSettingsActivityTestRule.startSettingsActivity();
-
-        AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
+    public void testTitle_showsContactInfo() throws Exception {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
         assertThat(fragment.getPageTitle().get())
                 .isEqualTo(
-                        sSettingsActivityTestRule
-                                .getActivity()
-                                .getString(R.string.autofill_addresses_settings_title));
-    }
-
-    @Test
-    @MediumTest
-    @EnableFeatures({
-        ChromeFeatureList.YOUR_SAVED_INFO_SETTINGS_PAGE_ANDROID
-    })
-    public void testTitle_HoTEnabled_showsContactInfo() throws Exception {
-        sSettingsActivityTestRule.startSettingsActivity();
-
-        AutofillProfilesFragment fragment = sSettingsActivityTestRule.getFragment();
-        assertThat(fragment.getPageTitle().get())
-                .isEqualTo(
-                        sSettingsActivityTestRule
+                        mSettingsTestRule
                                 .getActivity()
                                 .getString(R.string.autofill_contact_info_title));
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_opensEditorOnSuccessfulReauth() throws Exception {
-        EntityInstanceWithLabels entity1 =
-                new EntityInstanceWithLabels(
-                        "guid1",
-                        TestUtils.getVehicleEntityType(),
-                        /* entityInstanceLabel= */ "Vehicle",
-                        /* entityInstanceSubLabel= */ "Mercedez",
-                        /* storedInWallet= */ false);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(TestUtils.getVehicleEntityType(), Arrays.asList(entity1));
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-
-        EntityInstance entityInstance =
-                new EntityInstance.Builder(TestUtils.getVehicleEntityType())
-                        .setGUID("guid1")
-                        .setRecordType(
-                                org.chromium.components.autofill.autofill_ai.RecordType.LOCAL)
-                        .setModifiedDate(LocalDate.of(2026, 2, 12))
-                        .setUseCount(0)
-                        .setRequiresReauthToSee(true)
-                        .build();
-
-        when(sEntityDataManager.getEntityInstance("guid1")).thenReturn(entityInstance);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Trigger a rebuild of the profile list.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        Preference vehicleEntity =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> sSettingsActivityTestRule.getFragment().findPreference("guid1"));
-
-        // Click entity and capture reauth callback.
-        ThreadUtils.runOnUiThreadBlocking(vehicleEntity::performClick);
-        ArgumentCaptor<Callback<Boolean>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
-        verify(mMockReauthenticatorBridge).reauthenticate(callbackCaptor.capture());
-
-        // Simulate successful reauth.
-        ThreadUtils.runOnUiThreadBlocking(() -> callbackCaptor.getValue().onResult(true));
-
-        onView(withText("Edit Vehicle")).inRoot(isDialog()).check(matches(isDisplayed()));
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Preferences"})
-    public void testAutofillAiEntities_doesNotOpenEditorOnFailedReauth() throws Exception {
-        EntityInstanceWithLabels entity1 =
-                new EntityInstanceWithLabels(
-                        "guid1",
-                        TestUtils.getVehicleEntityType(),
-                        /* entityInstanceLabel= */ "Vehicle",
-                        /* entityInstanceSubLabel= */ "Mercedez",
-                        /* storedInWallet= */ false);
-
-        LinkedHashMap<EntityType, List<EntityInstanceWithLabels>> instancesMap =
-                new LinkedHashMap<>();
-        instancesMap.put(TestUtils.getVehicleEntityType(), Arrays.asList(entity1));
-        when(sEntityDataManager.getInstancesToList()).thenReturn(instancesMap);
-
-        EntityInstance entityInstance =
-                new EntityInstance.Builder(TestUtils.getVehicleEntityType())
-                        .setGUID("guid1")
-                        .setRecordType(
-                                org.chromium.components.autofill.autofill_ai.RecordType.LOCAL)
-                        .setModifiedDate(LocalDate.of(2026, 2, 12))
-                        .setUseCount(0)
-                        .setRequiresReauthToSee(true)
-                        .build();
-
-        when(sEntityDataManager.getEntityInstance("guid1")).thenReturn(entityInstance);
-        EntityDataManagerFactory.setInstanceForTesting(sEntityDataManager);
-
-        // Trigger a rebuild of the profile list.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().onPersonalDataChanged());
-
-        Preference vehicleEntity =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> sSettingsActivityTestRule.getFragment().findPreference("guid1"));
-
-        // Click entity and capture reauth callback.
-        ThreadUtils.runOnUiThreadBlocking(vehicleEntity::performClick);
-        ArgumentCaptor<Callback<Boolean>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
-        verify(mMockReauthenticatorBridge).reauthenticate(callbackCaptor.capture());
-
-        // Simulate failed reauth.
-        ThreadUtils.runOnUiThreadBlocking(() -> callbackCaptor.getValue().onResult(false));
-
-        // Editor should NOT be displayed.
-        onView(withText("Edit Vehicle")).check(doesNotExist());
     }
 
     private void checkPreferenceCount(int expectedPreferenceCount) {
         int preferenceCount =
                 ThreadUtils.runOnUiThreadBlocking(
                         () ->
-                                sSettingsActivityTestRule
+                                mSettingsTestRule
                                         .getFragment()
                                         .getPreferenceScreen()
                                         .getPreferenceCount());
@@ -1621,16 +1106,19 @@ public class AutofillProfilesFragmentTest {
     @Nullable
     private AutofillProfileEditorPreference findPreference(String title) {
         return ThreadUtils.runOnUiThreadBlocking(
-                () -> sSettingsActivityTestRule.getFragment().findPreference(title));
+                () -> mSettingsTestRule.getFragment().findPreference(title));
     }
 
-    private void waitForKeyboardStatus(
-            final boolean keyboardVisible, final SettingsActivity activity) {
+    private void waitForKeyboardStatus(final boolean keyboardVisible, final Activity activity) {
         CriteriaHelper.pollUiThread(
                 () -> {
+                    // TODO(crbug.com/521895796): Figure out if this should be android.R.id.content
+                    // (i.e. the whole activity's content area) or R.id.settings_content (i.e. the
+                    // settings activity/page's content).
                     Criteria.checkThat(
                             KeyboardVisibilityDelegate.getInstance()
-                                    .isKeyboardShowing(activity.findViewById(android.R.id.content)),
+                                    .isKeyboardObscuring(
+                                            activity.findViewById(android.R.id.content)),
                             Matchers.is(keyboardVisible));
                 });
     }
@@ -1657,17 +1145,662 @@ public class AutofillProfilesFragmentTest {
 
     private void setUpMockPrimaryAccount(AccountInfo accountInfo) {
         rule.addAccount(accountInfo);
-        IdentityServicesProvider.setInstanceForTests(mIdentityServicesProvider);
-        when(IdentityServicesProvider.get().getIdentityManager(any()))
-                .thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.getPrimaryAccountInfo(ConsentLevel.SIGNIN))
-                .thenReturn(accountInfo);
-        when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(true);
+        IdentityServicesProvider.setIdentityManagerForTesting(mIdentityManagerMock);
+        when(mIdentityManagerMock.getPrimaryAccountInfo()).thenReturn(accountInfo);
+        when(mIdentityManagerMock.hasPrimaryAccount()).thenReturn(true);
     }
 
     private void setUpMockSyncService(Set<Integer> selectedTypes) {
         ThreadUtils.runOnUiThreadBlocking(
-                () -> SyncServiceFactory.setInstanceForTesting(mSyncService));
-        when(mSyncService.getSelectedTypes()).thenReturn(selectedTypes);
+                () -> when(mSyncService.getSelectedTypes()).thenReturn(selectedTypes));
+    }
+
+    @Test
+    @SmallTest
+    public void testHelpMenuTriggersAutofillHelp() {
+        // Settings in a tab doesn't have a help button or menu.
+        Assume.assumeTrue(!SettingsInTab.shouldOpenSettingsInTab());
+
+        onView(withId(R.id.menu_id_targeted_help)).perform(click());
+
+        verify(mHelpAndFeedbackLauncher)
+                .show(
+                        mSettingsTestRule.getActivity(),
+                        ContextUtils.getApplicationContext()
+                                .getString(R.string.help_context_autofill),
+                        /* url= */ null);
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerificationToggle_InitialStateTrue() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(fragment.getProfile())
+                            .setBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED, true);
+                    fragment.onPersonalDataChanged();
+                });
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    Criteria.checkThat(toggle, Matchers.notNullValue());
+                    Criteria.checkThat(toggle.isChecked(), Matchers.is(true));
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerificationToggle_InitialStateFalse() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(fragment.getProfile())
+                            .setBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED, false);
+                    fragment.onPersonalDataChanged();
+                });
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    Criteria.checkThat(toggle, Matchers.notNullValue());
+                    Criteria.checkThat(toggle.isChecked(), Matchers.is(false));
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerificationToggle_ClickToDisable() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(fragment.getProfile())
+                            .setBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED, true);
+                    fragment.onPersonalDataChanged();
+                });
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    Criteria.checkThat(toggle, Matchers.notNullValue());
+                    Criteria.checkThat(toggle.isChecked(), Matchers.is(true));
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    toggle.performClick();
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    boolean enabled =
+                            UserPrefs.get(fragment.getProfile())
+                                    .getBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED);
+                    Criteria.checkThat(enabled, Matchers.is(false));
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerificationToggle_ClickToEnable() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(fragment.getProfile())
+                            .setBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED, false);
+                    fragment.onPersonalDataChanged();
+                });
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    Criteria.checkThat(toggle, Matchers.notNullValue());
+                    Criteria.checkThat(toggle.isChecked(), Matchers.is(false));
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    toggle.performClick();
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    boolean enabled =
+                            UserPrefs.get(fragment.getProfile())
+                                    .getBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED);
+                    Criteria.checkThat(enabled, Matchers.is(true));
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerificationToggle_Visibility() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    Criteria.checkThat(toggle, Matchers.notNullValue());
+                    Criteria.checkThat(toggle.isVisible(), Matchers.is(true));
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testVerifiedEmailList_EmptyState() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of()).when(pdm).getEmailVerificationAddresses();
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(category, Matchers.notNullValue());
+
+                    // The section contains the toggle, the info and the empty state label.
+                    Criteria.checkThat(category.getPreferenceCount(), Matchers.is(3));
+                    Criteria.checkThat(
+                            category.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_EMPTY),
+                            Matchers.notNullValue());
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testVerifiedEmailList_SingleEmail() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com")).when(pdm).getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer("test@example.com");
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(category, Matchers.notNullValue());
+                    Preference pref = category.findPreference("test@example.com");
+                    Criteria.checkThat(
+                            pref, Matchers.instanceOf(AutofillVerifiedEmailPreference.class));
+                    Criteria.checkThat(pref.getTitle().toString(), Matchers.is("test@example.com"));
+                    // The issuer is no longer shown as a secondary line.
+                    Criteria.checkThat(pref.getSummary(), Matchers.nullValue());
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testVerifiedEmailList_MultipleEmails() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com", "other@gmail.com"))
+                .when(pdm)
+                .getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer("test@example.com");
+        doReturn("https://gmail.com").when(pdm).getEmailVerificationIssuer("other@gmail.com");
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(category, Matchers.notNullValue());
+                    Preference pref1 = category.findPreference("test@example.com");
+                    Preference pref2 = category.findPreference("other@gmail.com");
+                    Criteria.checkThat(pref1, Matchers.notNullValue());
+                    Criteria.checkThat(pref2, Matchers.notNullValue());
+                    Criteria.checkThat(
+                            fragment.findPreference("autofill_email_verification_enabled"),
+                            Matchers.notNullValue());
+                    // The section contains the toggle, the info and the two emails.
+                    Criteria.checkThat(category.getPreferenceCount(), Matchers.is(4));
+                    Criteria.checkThat(
+                            category.getPreference(0).getKey(),
+                            Matchers.is(AutofillProfilesFragment.PREF_EMAIL_VERIFICATION));
+                    Criteria.checkThat(
+                            category.getPreference(1).getKey(),
+                            Matchers.is(AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_INFO));
+                    Criteria.checkThat(
+                            category.getPreference(2).getKey(), Matchers.is("test@example.com"));
+                    Criteria.checkThat(
+                            category.getPreference(3).getKey(), Matchers.is("other@gmail.com"));
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testVerifiedEmailList_EmailTruncation() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        String longEmail = "a".repeat(90) + "@example.com";
+        doReturn(List.of(longEmail)).when(pdm).getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer(longEmail);
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(category, Matchers.notNullValue());
+                    Preference pref = category.findPreference(longEmail);
+                    Criteria.checkThat(pref, Matchers.notNullValue());
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testRemoveEmail_ClickShowsDialog() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com")).when(pdm).getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer("test@example.com");
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Preference pref = fragment.findPreference("test@example.com");
+                    Criteria.checkThat(pref, Matchers.notNullValue());
+                });
+
+        clickRemovePermission("test@example.com");
+
+        onView(withText(R.string.autofill_settings_remove_verified_email_permission_title))
+                .inRoot(isDialog())
+                .check(matches(isDisplayed()));
+        String expectedBody =
+                ContextUtils.getApplicationContext()
+                        .getString(
+                                R.string.autofill_settings_remove_verified_email_permission_body,
+                                "example.com");
+        onView(withText(expectedBody)).inRoot(isDialog()).check(matches(isDisplayed()));
+        onView(withId(android.R.id.button1))
+                .inRoot(isDialog())
+                .check(matches(withText(R.string.remove)));
+        onView(withId(android.R.id.button2)).inRoot(isDialog()).check(matches(isDisplayed()));
+        onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testRemoveEmail_DialogCancelDoesNotRemove() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com")).when(pdm).getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer("test@example.com");
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        clickRemovePermission("test@example.com");
+
+        onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+
+        verify(pdm, never()).removeEmailVerificationAddress(any());
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testRemoveEmail_DialogConfirmRemovesEmail() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com")).when(pdm).getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer("test@example.com");
+        doNothing().when(pdm).removeEmailVerificationAddress(any());
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        clickRemovePermission("test@example.com");
+
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
+
+        verify(pdm).removeEmailVerificationAddress("test@example.com");
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testRemoveEmail_MultiEmailRemoval() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com", "other@gmail.com"))
+                .when(pdm)
+                .getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer("test@example.com");
+        doReturn("https://gmail.com").when(pdm).getEmailVerificationIssuer("other@gmail.com");
+        doNothing().when(pdm).removeEmailVerificationAddress(any());
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        clickRemovePermission("test@example.com");
+
+        doReturn(List.of("other@gmail.com")).when(pdm).getEmailVerificationAddresses();
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        verify(pdm).removeEmailVerificationAddress("test@example.com");
+        verify(pdm, never()).removeEmailVerificationAddress("other@gmail.com");
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(
+                            category.findPreference("test@example.com"), Matchers.nullValue());
+                    Criteria.checkThat(
+                            category.findPreference("other@gmail.com"), Matchers.notNullValue());
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testRemoveEmail_ListTransitionToEmpty() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com")).when(pdm).getEmailVerificationAddresses();
+        doReturn("https://example.com").when(pdm).getEmailVerificationIssuer("test@example.com");
+        doNothing().when(pdm).removeEmailVerificationAddress(any());
+
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        clickRemovePermission("test@example.com");
+
+        doReturn(List.of()).when(pdm).getEmailVerificationAddresses();
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
+        ThreadUtils.runOnUiThreadBlocking(() -> fragment.onPersonalDataChanged());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(category, Matchers.notNullValue());
+                    // The section contains the toggle, the info and the empty state label.
+                    Criteria.checkThat(category.getPreferenceCount(), Matchers.is(3));
+                    Criteria.checkThat(
+                            category.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_EMPTY),
+                            Matchers.notNullValue());
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerification_InteractionToggleAndList() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        PersonalDataManager pdm = setUpSpiedPersonalDataManager();
+        doReturn(List.of("test@example.com")).when(pdm).getEmailVerificationAddresses();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(fragment.getProfile())
+                            .setBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED, false);
+                    fragment.onPersonalDataChanged();
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(category, Matchers.notNullValue());
+                    // Only the toggle and the info are shown when the feature is disabled.
+                    Criteria.checkThat(category.getPreferenceCount(), Matchers.is(2));
+                    Criteria.checkThat(
+                            category.findPreference("test@example.com"), Matchers.nullValue());
+                });
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerification_InfoShownWhenToggleOff() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(fragment.getProfile())
+                            .setBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED, false);
+                    fragment.onPersonalDataChanged();
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Preference info =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_INFO);
+                    Criteria.checkThat(info, Matchers.notNullValue());
+                    Criteria.checkThat(info.isSelectable(), Matchers.is(false));
+                });
+        verifyEmailVerificationInfoDisplayed();
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerification_InfoShownWhenToggleOn() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    UserPrefs.get(fragment.getProfile())
+                            .setBoolean(Pref.AUTOFILL_EMAIL_VERIFICATION_ENABLED, true);
+                    fragment.onPersonalDataChanged();
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_INFO),
+                            Matchers.notNullValue());
+                });
+        verifyEmailVerificationInfoDisplayed();
+    }
+
+    private void verifyEmailVerificationInfoDisplayed() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        int[] stringIds = {
+            R.string.settings_heading_when_on,
+            R.string.autofill_settings_email_verification_when_on_confirm,
+            R.string.settings_heading_consider,
+            R.string.autofill_settings_email_verification_consider_supported_sites,
+            R.string.autofill_settings_email_verification_consider_per_email,
+            R.string.autofill_settings_email_verification_consider_signed_in,
+        };
+        // The list may be rebuilt asynchronously after onPersonalDataChanged(), which can make an
+        // earlier scroll target stale. Re-scroll on every poll until the info view is bound.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    View header =
+                            fragment.getListView()
+                                    .findViewById(R.id.email_verification_when_on_header);
+                    if (header == null || !header.isShown()) {
+                        fragment.scrollToPreference(
+                                AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_INFO);
+                    }
+                    Criteria.checkThat(header, Matchers.notNullValue());
+                    Criteria.checkThat(header.isShown(), Matchers.is(true));
+                    // The header's parent is the root of the info layout.
+                    String infoText = collectText((View) header.getParent());
+                    for (int id : stringIds) {
+                        Criteria.checkThat(
+                                infoText, Matchers.containsString(fragment.getString(id)));
+                    }
+                },
+                CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL * 3,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+    }
+
+    /** Returns the concatenated text of all TextViews in the given view hierarchy. */
+    private static String collectText(View view) {
+        if (view instanceof TextView textView) {
+            return textView.getText() + "\n";
+        }
+        StringBuilder text = new StringBuilder();
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                text.append(collectText(group.getChildAt(i)));
+            }
+        }
+        return text.toString();
+    }
+
+    @Test
+    @DisableFeatures({ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL})
+    @MediumTest
+    public void testEmailVerification_FeatureDisabled() {
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeSwitchPreference toggle =
+                            fragment.findPreference("autofill_email_verification_enabled");
+                    PreferenceCategory category =
+                            fragment.findPreference(
+                                    AutofillProfilesFragment.PREF_EMAIL_VERIFICATION_SECTION);
+                    Criteria.checkThat(toggle, Matchers.nullValue());
+                    Criteria.checkThat(category, Matchers.nullValue());
+                });
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL)
+    public void testSearchIndexWhenEmailVerificationEnabled() {
+        mSettingsTestRule.startSettingsActivity();
+        SettingsIndexData indexDataMock = mock(SettingsIndexData.class);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    AutofillProfilesFragment.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                            mSettingsTestRule.getActivity(),
+                            indexDataMock,
+                            mSettingsTestRule.getFragment().getProfile());
+                });
+
+        verify(indexDataMock, atLeastOnce())
+                .addEntryForKey(
+                        eq(AutofillProfilesFragment.class.getName()),
+                        eq(AutofillProfilesFragment.PREF_EMAIL_VERIFICATION),
+                        anyInt());
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL)
+    public void testSearchIndexWhenEmailVerificationDisabled() {
+        mSettingsTestRule.startSettingsActivity();
+        SettingsIndexData indexDataMock = mock(SettingsIndexData.class);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    AutofillProfilesFragment.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                            mSettingsTestRule.getActivity(),
+                            indexDataMock,
+                            mSettingsTestRule.getFragment().getProfile());
+                });
+
+        verify(indexDataMock, never())
+                .addEntryForKey(
+                        eq(AutofillProfilesFragment.class.getName()),
+                        eq(AutofillProfilesFragment.PREF_EMAIL_VERIFICATION),
+                        anyInt());
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"Autofill"})
+    public void testSaveAndFillAddressesToggle_whenUserEnabled() {
+        PersonalDataManager spyPdm = setUpSpiedPersonalDataManager();
+        doReturn(true).when(spyPdm).isAutofillProfileEnabled();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mSettingsTestRule.getFragment().rebuildProfileList();
+                });
+        ChromeSwitchPreference switchPref =
+                mSettingsTestRule
+                        .getFragment()
+                        .findPreference(AutofillProfilesFragment.SAVE_AND_FILL_ADDRESSES);
+        assertNotNull(switchPref);
+        assertTrue(switchPref.isChecked());
+        assertTrue(switchPref.isEnabled());
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"Autofill"})
+    public void testSaveAndFillAddressesToggle_whenUserDisabled() {
+        PersonalDataManager spyPdm = setUpSpiedPersonalDataManager();
+        doReturn(false).when(spyPdm).isAutofillProfileEnabled();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mSettingsTestRule.getFragment().rebuildProfileList();
+                });
+        ChromeSwitchPreference switchPref =
+                mSettingsTestRule
+                        .getFragment()
+                        .findPreference(AutofillProfilesFragment.SAVE_AND_FILL_ADDRESSES);
+        assertNotNull(switchPref);
+        assertFalse(switchPref.isChecked());
+        assertTrue(switchPref.isEnabled());
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"Autofill"})
+    public void testSaveAndFillAddressesToggle_whenManagedByPolicy() {
+        PersonalDataManager spyPdm = setUpSpiedPersonalDataManager();
+        doReturn(true).when(spyPdm).isAutofillProfileManaged();
+        doReturn(false).when(spyPdm).isAutofillProfileEnabled();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mSettingsTestRule.getFragment().rebuildProfileList();
+                });
+        AutofillProfilesFragment fragment = mSettingsTestRule.getFragment();
+        ChromeSwitchPreference switchPref =
+                fragment.findPreference(AutofillProfilesFragment.SAVE_AND_FILL_ADDRESSES);
+        assertNotNull(switchPref);
+        // When managed by organization policy, the toggle must be shown as turned OFF.
+        assertFalse(switchPref.isChecked());
+        assertFalse(switchPref.isEnabled());
+        assertNotNull(switchPref.getManagedPreferenceDelegate());
+        assertTrue(
+                switchPref
+                        .getManagedPreferenceDelegate()
+                        .isPreferenceControlledByPolicy(switchPref));
+        assertTrue(switchPref.getManagedPreferenceDelegate().isPreferenceClickDisabled(switchPref));
+
+        // Add address button should not be shown when the setting is managed / disabled.
+        AutofillProfileEditorPreference addProfile =
+                fragment.findPreference(AutofillProfilesFragment.PREF_NEW_PROFILE);
+        assertNull(addProfile);
     }
 }

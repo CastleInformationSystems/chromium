@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 
+#include <array>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -42,8 +43,6 @@
 #include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
-#include "chrome/browser/extensions/webstore_data_fetcher.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chromeos/ash/components/policy/device_local_account/device_local_account_type.h"
@@ -54,6 +53,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_utils.h"
 #include "extensions/browser/sandboxed_unpacker.h"
+#include "extensions/browser/webstore_data_fetcher.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
 #include "net/dns/mock_host_resolver.h"
@@ -85,7 +85,7 @@ scoped_refptr<extensions::Extension> MakeKioskApp(
     const std::string& name,
     const std::string& version,
     const std::string& id,
-    const std::string& required_platform_version) {
+    std::string_view required_platform_version) {
   auto value = base::DictValue()
                    .Set("name", name)
                    .Set("version", version)
@@ -206,7 +206,7 @@ class ChromeAppKioskAppManagerTest : public InProcessBrowserTest {
 
     settings_helper_.ReplaceDeviceSettingsProviderWithStub();
     owner_settings_service_ =
-        settings_helper_.CreateOwnerSettingsService(browser()->profile());
+        settings_helper_.CreateOwnerSettingsService(browser()->GetProfile());
   }
 
   void TearDownOnMainThread() override {
@@ -509,7 +509,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAppKioskAppManagerTest, UpdateAppDataFromProfile) {
 
   scoped_refptr<extensions::Extension> updated_app =
       MakeKioskApp("Updated App1 Name", "2.0", "app_1", "1234");
-  manager()->UpdateAppDataFromProfile("app_1", browser()->profile(),
+  manager()->UpdateAppDataFromProfile("app_1", browser()->GetProfile(),
                                       updated_app.get());
 
   waiter.Reset();
@@ -682,7 +682,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAppKioskAppManagerTest, DownloadNewApp) {
   RunAddNewAppTest(kTestLocalFsKioskApp, "1.0.0", kTestLocalFsKioskAppName, "");
 }
 
-// Flaky https://crbug.com/1090937
+// Flaky https://crbug.com/40133955
 IN_PROC_BROWSER_TEST_F(ChromeAppKioskAppManagerTest, RemoveApp) {
   // Add a new app.
   RunAddNewAppTest(kTestLocalFsKioskApp, "1.0.0", kTestLocalFsKioskAppName, "");
@@ -886,35 +886,42 @@ IN_PROC_BROWSER_TEST_F(ChromeAppKioskAppManagerTest,
       kAppId);
   manager()->SetAppWasAutoLaunchedWithZeroDelay(kAppId);
 
-  struct {
-    const std::string required_platform_version;
-    const bool expected_compliant;
-  } kTestCases[] = {
-      {"", true},          {"1234", true},      {"1234.1", true},
-      {"1234.1.2", true},  {"123", false},      {"1234.2", false},
-      {"1234.1.1", false}, {"1234.1.3", false},
+  struct TestCase {
+    std::string_view required_platform_version;
+    bool expected_compliant;
   };
+  static constexpr auto kTestCases = std::to_array<TestCase>({
+      {"", true},
+      {"1234", true},
+      {"1234.1", true},
+      {"1234.1.2", true},
+      {"123", false},
+      {"1234.2", false},
+      {"1234.1.1", false},
+      {"1234.1.3", false},
+  });
 
-  for (size_t i = 0; i < std::size(kTestCases); ++i) {
-    scoped_refptr<extensions::Extension> app =
-        MakeKioskApp("App Name", "1.0", kAppId,
-                     UNSAFE_TODO(kTestCases[i]).required_platform_version);
-    UNSAFE_TODO(EXPECT_EQ(kTestCases[i].expected_compliant,
-                          manager()->IsPlatformCompliantWithApp(app.get())))
+  for (size_t i = 0; const auto& test_case : kTestCases) {
+    scoped_refptr<extensions::Extension> app = MakeKioskApp(
+        "App Name", "1.0", kAppId, test_case.required_platform_version);
+    EXPECT_EQ(test_case.expected_compliant,
+              manager()->IsPlatformCompliantWithApp(app.get()))
         << "Test case: " << i << ", required_platform_version="
-        << UNSAFE_TODO(kTestCases[i]).required_platform_version;
+        << test_case.required_platform_version;
+    ++i;
   }
 
   // If an app is not auto launched with zero delay, it is always compliant.
   const char kNoneAutoLaucnhedAppId[] = "none_auto_launch_app_id";
-  for (size_t i = 0; i < std::size(kTestCases); ++i) {
+  for (size_t i = 0; const auto& test_case : kTestCases) {
     scoped_refptr<extensions::Extension> app =
         MakeKioskApp("App Name", "1.0", kNoneAutoLaucnhedAppId,
-                     UNSAFE_TODO(kTestCases[i]).required_platform_version);
+                     test_case.required_platform_version);
     EXPECT_TRUE(manager()->IsPlatformCompliantWithApp(app.get()))
         << "Test case for non auto launch app: " << i
         << ", required_platform_version="
-        << UNSAFE_TODO(kTestCases[i]).required_platform_version;
+        << test_case.required_platform_version;
+    ++i;
   }
 }
 

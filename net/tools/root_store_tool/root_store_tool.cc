@@ -251,13 +251,13 @@ void MaybeWriteConstraintsConstant(
     }
 
     constraint_params.push_back(
-        constraint.has_index_not_after()
-            ? base::NumberToString(constraint.index_not_after())
+        constraint.has_serial_not_after()
+            ? base::NumberToString(constraint.serial_not_after())
             : kNulloptString);
 
     constraint_params.push_back(
-        constraint.has_index_after()
-            ? base::NumberToString(constraint.index_after())
+        constraint.has_serial_after()
+            ? base::NumberToString(constraint.serial_after())
             : kNulloptString);
 
     constraint_params.push_back(
@@ -346,6 +346,12 @@ bool WriteRootCppFile(const RootStore& root_store,
     } else {
       base::StringAppendF(&string_to_write, ", kChromeRootTrustAnchorID%d", i);
     }
+
+    if (anchor.has_crs_root_id()) {
+      base::StringAppendF(&string_to_write, ", %d", anchor.crs_root_id());
+    } else {
+      string_to_write += ", std::nullopt";
+    }
     string_to_write += "},\n";
   }
   // Append additional_certs as TLS trust anchors, if they are marked as such.
@@ -372,6 +378,12 @@ bool WriteRootCppFile(const RootStore& root_store,
     } else {
       base::StringAppendF(&string_to_write, ", kAdditionalTrustAnchorID%d", i);
     }
+
+    if (anchor.has_crs_root_id()) {
+      base::StringAppendF(&string_to_write, ", %d", anchor.crs_root_id());
+    } else {
+      string_to_write += ", std::nullopt";
+    }
     string_to_write += "},\n";
   }
   string_to_write += "};\n\n";
@@ -393,37 +405,6 @@ bool WriteRootCppFile(const RootStore& root_store,
       continue;
     }
     base::StringAppendF(&string_to_write, "    kAdditionalCert%d,\n", i);
-  }
-  string_to_write += "};\n\n";
-
-  // Write constants used by MTC anchors.
-  for (int i = 0; i < root_store.mtc_anchors_size(); i++) {
-    const auto& anchor = root_store.mtc_anchors(i);
-    if (!anchor.tls_trust_anchor()) {
-      continue;
-    }
-    WriteByteArrayConstant(base::StringPrintf("kMtcAnchorLogId%d", i),
-                           anchor.log_id(), &string_to_write);
-    MaybeWriteConstraintsConstant(
-        base::StringPrintf("kMtcAnchorConstraints%d", i), anchor.constraints(),
-        &string_to_write);
-  }
-
-  // Assemble list of trusted MTC anchors.
-  string_to_write +=
-      "constexpr ChromeMtcAnchorInfo kChromeTrustedMtcAnchorList[] = {\n";
-  for (int i = 0; i < root_store.mtc_anchors_size(); i++) {
-    const auto& anchor = root_store.mtc_anchors(i);
-    if (!anchor.tls_trust_anchor()) {
-      continue;
-    }
-    base::StringAppendF(&string_to_write, "  {kMtcAnchorLogId%d", i);
-    if (anchor.constraints().size() > 0) {
-      base::StringAppendF(&string_to_write, ", kMtcAnchorConstraints%d", i);
-    } else {
-      string_to_write += ", {}";
-    }
-    string_to_write += "},\n";
   }
   string_to_write += "};\n\n";
 
@@ -501,7 +482,7 @@ bool WriteEvCppFile(const RootStore& root_store,
       if (i < oids_size) {
         oid = anchor.ev_policy_oids(i);
       }
-      string_to_write += "            \"" + oid + "\",\n";
+      base::StrAppend(&string_to_write, {"            \"", oid, "\",\n"});
     }
 
     // End struct

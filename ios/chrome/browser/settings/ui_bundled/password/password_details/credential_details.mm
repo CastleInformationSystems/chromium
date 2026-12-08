@@ -8,7 +8,6 @@
 #import "base/strings/sys_string_conversions.h"
 #import "components/affiliations/core/browser/affiliation_utils.h"
 #import "components/password_manager/core/browser/ui/credential_ui_entry.h"
-#import "ios/chrome/browser/credential_provider/model/features.h"
 
 @implementation CredentialDetails
 
@@ -44,7 +43,7 @@
     _userDisplayName = base::SysUTF16ToNSString(credential.user_display_name);
 
     if (!credential.federation_origin.IsValid()) {
-      _password = base::SysUTF16ToNSString(credential.password);
+      _password = base::SysUTF16ToNSString(credential.password.secure_value());
     } else {
       _federation =
           base::SysUTF8ToNSString(credential.federation_origin.host());
@@ -63,9 +62,7 @@
     if (!credential.passkey_credential_id.empty()) {
       _credentialType = CredentialTypePasskey;
     }
-    if (base::FeatureList::IsEnabled(kCredentialProviderSignalAPI)) {
-      _hidden = credential.hidden;
-    }
+    _hidden = credential.hidden;
   }
   return self;
 }

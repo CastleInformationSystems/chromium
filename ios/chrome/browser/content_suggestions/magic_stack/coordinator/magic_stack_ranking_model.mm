@@ -11,6 +11,7 @@
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/histogram_macros.h"
+#import "base/values.h"
 #import "components/bookmarks/browser/bookmark_model.h"
 #import "components/bookmarks/browser/bookmark_node.h"
 #import "components/commerce/core/commerce_feature_list.h"
@@ -21,6 +22,8 @@
 #import "components/power_bookmarks/core/power_bookmark_utils.h"
 #import "components/power_bookmarks/core/proto/power_bookmark_meta.pb.h"
 #import "components/power_bookmarks/core/proto/shopping_specifics.pb.h"
+#import "components/prefs/ios/pref_observer_bridge.h"
+#import "components/prefs/pref_change_registrar.h"
 #import "components/prefs/pref_service.h"
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #import "components/search/search.h"
@@ -40,12 +43,14 @@
 #import "components/segmentation_platform/public/segmentation_platform_service.h"
 #import "components/send_tab_to_self/features.h"
 #import "components/send_tab_to_self/pref_names.h"
+#import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/app_store_bundle/model/app_store_bundle_service.h"
 #import "ios/chrome/browser/content_suggestions/app_bundle_promo/coordinator/app_bundle_promo_mediator.h"
 #import "ios/chrome/browser/content_suggestions/app_bundle_promo/coordinator/app_bundle_promo_mediator_delegate.h"
 #import "ios/chrome/browser/content_suggestions/app_bundle_promo/ui/app_bundle_promo_config.h"
 #import "ios/chrome/browser/content_suggestions/default_browser/coordinator/default_browser_mediator.h"
 #import "ios/chrome/browser/content_suggestions/default_browser/ui/default_browser_config.h"
+#import "ios/chrome/browser/content_suggestions/level_up/ui/level_up_config.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/coordinator/magic_stack_ranking_model_delegate.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/public/magic_stack_utils.h"
 #import "ios/chrome/browser/content_suggestions/model/content_suggestions_metrics_constants.h"
@@ -81,10 +86,14 @@
 #import "ios/chrome/browser/content_suggestions/tips/coordinator/tips_magic_stack_mediator_delegate.h"
 #import "ios/chrome/browser/content_suggestions/tips/ui/tips_module_config.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
+#import "ios/chrome/browser/home_customization/model/home_background_customization_service.h"
 #import "ios/chrome/browser/lens/ui_bundled/lens_availability.h"
 #import "ios/chrome/browser/lens/ui_bundled/lens_entrypoint.h"
+#import "ios/chrome/browser/level_up/model/level_up_service.h"
 #import "ios/chrome/browser/ntp/ui_bundled/home_start_data_source.h"
 #import "ios/chrome/browser/ntp_tiles/model/tab_resumption/tab_resumption_prefs.h"
+#import "ios/chrome/browser/push_notification/model/push_notification_client_id.h"
+#import "ios/chrome/browser/push_notification/model/push_notification_settings_util.h"
 #import "ios/chrome/browser/safety_check/model/ios_chrome_safety_check_manager_constants.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
@@ -92,28 +101,9 @@
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/tips_manager/model/tips_manager_ios.h"
+#import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/device_form_factor.h"
-
-namespace {
-
-// Move ShopCard to front of Magic Stack. Not used in production, only
-// for testing impression limiits. ShopCards are only shown for a maximum
-// of 3 impressions and an impression only counts if the card is at the
-// front of the Magic Stack.
-BOOL PromoteShopCardToFrontOfStack() {
-  return commerce::kShopCardPosition.Get() == commerce::kShopCardFrontPosition;
-}
-
-BOOL PromoteTabResumptionShopCardToFrontOfStack() {
-  return (commerce::kShopCardVariation.Get().contains(
-              commerce::kShopCardArm3) ||
-          commerce::kShopCardVariation.Get() == commerce::kShopCardArm4 ||
-          commerce::kShopCardVariation.Get() == commerce::kShopCardArm5 ||
-          commerce::kShopCardVariation.Get() == commerce::kShopCardArm6) &&
-         commerce::kShopCardPosition.Get() == commerce::kShopCardFrontPosition;
-}
-
-}  // namespace
+#import "ui/base/l10n/l10n_util.h"
 
 using segmentation_platform::TipIdentifier;
 using segmentation_platform::TipIdentifierForOutputLabel;
@@ -128,11 +118,12 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
                                       PriceTrackingPromoMediatorDelegate,
                                       SafetyCheckMagicStackMediatorDelegate,
                                       SendTabPromoMediatorDelegate,
-                                      ShopCardMediatorDelegate,
                                       SetUpListMediatorAudience,
+                                      ShopCardMediatorDelegate,
                                       ShortcutsMediatorDelegate,
                                       TabResumptionMediatorDelegate,
-                                      TipsMagicStackMediatorDelegate>
+                                      TipsMagicStackMediatorDelegate,
+                                      PrefObserverDelegate>
 // For testing-only
 @property(nonatomic, assign) BOOL hasReceivedMagicStackResponse;
 @property(nonatomic, assign) BOOL hasReceivedEphemericalCardResponse;
@@ -167,24 +158,33 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
   AppBundlePromoMediator* _appBundlePromoMediator;
   DefaultBrowserMediator* _defaultBrowserMediator;
   raw_ptr<TipsManagerIOS, DanglingUntriaged> _tipsManager;
-  base::TimeTicks ranking_fetch_start_time_;
   ContentSuggestionsModuleType _ephemeralCardToShow;
   raw_ptr<TemplateURLService, DanglingUntriaged> _templateURLService;
   raw_ptr<bookmarks::BookmarkModel, DanglingUntriaged> _bookmarkModel;
+  raw_ptr<LevelUpService, DanglingUntriaged> _levelUpService;
+  // Registrar for user Pref changes notifications.
+  PrefChangeRegistrar _prefChangeRegistrar;
+  // Bridge to listen to Pref changes.
+  std::unique_ptr<PrefObserverBridge> _prefObserverBridge;
+  raw_ptr<HomeBackgroundCustomizationService> _backgroundCustomizationService;
 }
 
 - (instancetype)
-    initWithSegmentationService:
-        (segmentation_platform::SegmentationPlatformService*)segmentationService
-                shoppingService:(commerce::ShoppingService*)shoppingService
-                    authService:(AuthenticationService*)authenticationService
-                    prefService:(PrefService*)prefService
-                     localState:(PrefService*)localState
-                moduleMediators:(NSArray*)moduleMediators
-                    tipsManager:(TipsManagerIOS*)tipsManager
-             templateURLService:(TemplateURLService*)templateURLService
-          appStoreBundleService:(AppStoreBundleService*)appStoreBundleService
-                  bookmarkModel:(bookmarks::BookmarkModel*)bookmarkModel {
+       initWithSegmentationService:
+           (segmentation_platform::SegmentationPlatformService*)
+               segmentationService
+                   shoppingService:(commerce::ShoppingService*)shoppingService
+                       authService:(AuthenticationService*)authenticationService
+                       prefService:(PrefService*)prefService
+                        localState:(PrefService*)localState
+                   moduleMediators:(NSArray*)moduleMediators
+                       tipsManager:(TipsManagerIOS*)tipsManager
+                templateURLService:(TemplateURLService*)templateURLService
+             appStoreBundleService:(AppStoreBundleService*)appStoreBundleService
+                     bookmarkModel:(bookmarks::BookmarkModel*)bookmarkModel
+                    levelUpService:(LevelUpService*)levelUpService
+    backgroundCustomizationService:
+        (HomeBackgroundCustomizationService*)backgroundCustomizationService {
   self = [super init];
   if (self) {
     _segmentationService = segmentationService;
@@ -197,6 +197,8 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
     _templateURLService = templateURLService;
     _bookmarkModel = bookmarkModel;
     _tipsManager = tipsManager;
+    _levelUpService = levelUpService;
+    _backgroundCustomizationService = backgroundCustomizationService;
 
     for (id mediator in moduleMediators) {
       if ([mediator isKindOfClass:[MostVisitedTilesMediator class]]) {
@@ -242,6 +244,14 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
         NOTREACHED();
       }
     }
+    if (_prefService && IsLevelUpEnabled()) {
+      _prefChangeRegistrar.Init(_prefService);
+      _prefObserverBridge = std::make_unique<PrefObserverBridge>(self);
+      _prefObserverBridge->ObserveChangesForPreference(prefs::kLevelUpOptIn,
+                                                       &_prefChangeRegistrar);
+      _prefObserverBridge->ObserveChangesForPreference(
+          prefs::kLevelUpCompletedTasks, &_prefChangeRegistrar);
+    }
   }
   return self;
 }
@@ -258,6 +268,10 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
   _tipsMediator = nil;
   _tipsManager = nil;
   _appBundlePromoMediator = nil;
+  _prefChangeRegistrar.Reset();
+  _prefObserverBridge.reset();
+  _backgroundCustomizationService = nullptr;
+  _levelUpHandler = nil;
 }
 
 #pragma mark - Public
@@ -266,17 +280,13 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
   _magicStackOrderFromSegmentationReceived = NO;
   _magicStackOrderFromSegmentation = nil;
   _latestMagicStackConfigOrder = nil;
-  if (base::FeatureList::IsEnabled(
-          segmentation_platform::features::
-              kSegmentationPlatformEphemeralCardRanker)) {
-    _ephemeralCardToShow = ContentSuggestionsModuleType::kInvalid;
-    [self fetchEphemeralCardFromSegmentationPlatform];
-  }
+  _ephemeralCardToShow = ContentSuggestionsModuleType::kInvalid;
+  [self fetchEphemeralCardFromSegmentationPlatform];
   [self fetchMagicStackModuleRankingFromSegmentationPlatform];
 }
 
 - (void)logMagicStackEngagementForType:(ContentSuggestionsModuleType)type {
-  [self.contentSuggestionsMetricsRecorder
+  [ContentSuggestionsMetricsRecorder
       recordMagicStackModuleEngagementForType:type
                                       atIndex:
                                           [self indexForMagicStackModule:type]];
@@ -386,7 +396,7 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
     return;
   }
 
-  TipsModuleConfig* config = _tipsMediator.config;
+  MagicStackModule* config = _tipsMediator.activeConfig;
   [self.delegate magicStackRankingModel:self didReconfigureItem:config];
 }
 
@@ -399,7 +409,7 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
                                 ContentSuggestionsModuleType::kTips);
 
   [self.delegate magicStackRankingModel:self
-                          didRemoveItem:_tipsMediator.config
+                          didRemoveItem:_tipsMediator.activeConfig
                                 animate:YES
                          withCompletion:completion];
 }
@@ -461,6 +471,20 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
                           didRemoveItem:_tabResumptionMediator.itemConfig
                                 animate:NO
                          withCompletion:nil];
+}
+
+#pragma mark - PrefObserverDelegate
+
+- (void)onPreferenceChanged:(const std::string&)preferenceName {
+  if (preferenceName == prefs::kLevelUpOptIn ||
+      preferenceName == prefs::kLevelUpCompletedTasks) {
+    if (![self isMagicStackOrderReady]) {
+      return;
+    }
+    _latestMagicStackConfigOrder = [self latestMagicStackConfigRank];
+    [self.delegate magicStackRankingModel:self
+                 didGetLatestRankingOrder:_latestMagicStackConfigOrder];
+  }
 }
 
 - (NSUInteger)indexForMagicStackModule:
@@ -547,13 +571,20 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
       segmentation_platform::processing::ProcessedValue::FromFloat(
           _shoppingService->IsShoppingListEligible()));
 
-    inputContext->metadata_args.emplace(
-        segmentation_platform::kSendTabInfobarReceivedInLastSession,
-        segmentation_platform::processing::ProcessedValue::FromFloat(
-            !_prefService
-                 ->GetString(send_tab_to_self::prefs::
-                                 kIOSSendTabToSelfLastReceivedTabURLPref)
-                 .empty()));
+  inputContext->metadata_args.emplace(
+      segmentation_platform::kSendTabInfobarReceivedInLastSession,
+      segmentation_platform::processing::ProcessedValue::FromFloat(
+          !_prefService
+               ->GetString(send_tab_to_self::prefs::
+                               kIOSSendTabToSelfLastReceivedTabURLPref)
+               .empty()));
+
+  bool ntpThemeTipEnabled = base::FeatureList::IsEnabled(
+      segmentation_platform::features::kMagicStackNTPThemeTipIos);
+  bool ntpCustomizationTipEnabled = base::FeatureList::IsEnabled(
+      segmentation_platform::features::kMagicStackNTPCustomizationTipIos);
+  bool tipsNotificationTipEnabled = base::FeatureList::IsEnabled(
+      segmentation_platform::features::kMagicStackTipsNotificationTipIos);
 
   if (_tipsManager) {
     // Profile signals
@@ -610,7 +641,7 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
     inputContext->metadata_args.emplace(
         segmentation_platform::kEnhancedSafeBrowsingAllowedByEnterprisePolicy,
         segmentation_platform::processing::ProcessedValue::FromFloat(
-            _prefService->GetBoolean(prefs::kAdvancedProtectionAllowed)));
+            !safe_browsing::IsSafeBrowsingPolicyManaged(*_prefService)));
 
     // Local signals
     inputContext->metadata_args.emplace(
@@ -619,6 +650,15 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
             !_tipsManager->WasSignalFired(
                 segmentation_platform::tips_manager::signals::
                     kAddressBarPositionChoiceScreenDisplayed)));
+    if (tipsNotificationTipEnabled) {
+      inputContext->metadata_args.emplace(
+          segmentation_platform::kTipsOptInPromptNotReceivedRecently,
+          segmentation_platform::processing::ProcessedValue::FromFloat(
+              !_tipsManager->WasSignalFiredWithin(
+                  segmentation_platform::tips_manager::signals::
+                      kTipsNotificationOptInPromptReceived,
+                  base::Days(60))));
+    }
 
     // Miscellaneous signals
     BOOL isPhone = ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_PHONE;
@@ -632,19 +672,60 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
         segmentation_platform::processing::ProcessedValue::FromFloat(
             [self isLensEnabled]));
 
-    if (segmentation_platform::features::
-            IsAppBundlePromoEphemeralCardEnabled()) {
-      CHECK(_appStoreBundleService);
-      inputContext->metadata_args.emplace(
-          segmentation_platform::kAppBundleAppsInstalledCount,
-          segmentation_platform::processing::ProcessedValue::FromFloat(
-              static_cast<float>(
-                  _appStoreBundleService->GetInstalledAppCount())));
-    }
+    CHECK(_appStoreBundleService);
+    inputContext->metadata_args.emplace(
+        segmentation_platform::kAppBundleAppsInstalledCount,
+        segmentation_platform::processing::ProcessedValue::FromFloat(
+            static_cast<float>(
+                _appStoreBundleService->GetInstalledAppCount())));
+
     inputContext->metadata_args.emplace(
         segmentation_platform::kIsDefaultBrowserChromeIos,
         segmentation_platform::processing::ProcessedValue::FromFloat(
             IsChromeLikelyDefaultBrowser()));
+
+    if (ntpThemeTipEnabled) {
+      inputContext->metadata_args.emplace(
+          segmentation_platform::kNTPBackgroundNotSelectedRecently,
+          segmentation_platform::processing::ProcessedValue::FromFloat(
+              !_tipsManager->WasSignalFiredWithin(
+                  segmentation_platform::tips_manager::signals::
+                      kNTPBackgroundSelected,
+                  base::Days(90))));
+    }
+    if (ntpCustomizationTipEnabled) {
+      inputContext->metadata_args.emplace(
+          segmentation_platform::kNeverCustomizeNTP,
+          segmentation_platform::processing::ProcessedValue::FromFloat(
+              !_tipsManager->WasSignalFired(
+                  segmentation_platform::tips_manager::signals::
+                      kNTPCustomized)));
+    }
+  }
+
+  if (tipsNotificationTipEnabled) {
+    // TipsNotification is an app-wide client, not tied to any account. An empty
+    // `GaiaId` is passed.
+    bool notOptedIntoTipsNotifications =
+        !push_notification_settings::
+            GetMobileNotificationPermissionStatusForClient(
+                PushNotificationClientId::kTips, GaiaId());
+    inputContext->metadata_args.emplace(
+        segmentation_platform::kNotOptInTipsNotifications,
+        segmentation_platform::processing::ProcessedValue::FromFloat(
+            notOptedIntoTipsNotifications));
+  }
+
+  if (ntpThemeTipEnabled && _backgroundCustomizationService) {
+    const bool hasNoNTPBackground =
+        !_backgroundCustomizationService->GetCurrentCustomBackground()
+             .has_value() &&
+        !_backgroundCustomizationService->GetCurrentColorTheme().has_value();
+
+    inputContext->metadata_args.emplace(
+        segmentation_platform::kLacksNTPBackground,
+        segmentation_platform::processing::ProcessedValue::FromFloat(
+            hasNoNTPBackground));
   }
 
   __weak MagicStackRankingModel* weakSelf = self;
@@ -693,40 +774,26 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
       TipIdentifier tipIdentifier = TipIdentifierForOutputLabel(label);
 
       if (tipIdentifier != TipIdentifier::kUnknown) {
-        BOOL shouldShowTipsWithProductImage =
-            tipIdentifier == TipIdentifier::kLensShop &&
-            _tipsMediator.config.productImageData.length > 0;
-
-        _ephemeralCardToShow =
-            shouldShowTipsWithProductImage
-                ? ContentSuggestionsModuleType::kTipsWithProductImage
-                : ContentSuggestionsModuleType::kTips;
-
-        [_tipsMediator reconfigureWithTipIdentifier:tipIdentifier];
-
-        card = _tipsMediator.config;
-
-        break;
+          [_tipsMediator reconfigureWithTipIdentifier:tipIdentifier];
+          card = _tipsMediator.activeConfig;
+          _ephemeralCardToShow = card.type;
+          break;
       }
     } else if (label == segmentation_platform::kSendTabNotificationPromo) {
-        _ephemeralCardToShow = ContentSuggestionsModuleType::kSendTabPromo;
-        card = _sendTabPromoMediator.sendTabPromoConfigToShow;
-        break;
-    } else if (label == segmentation_platform::kAppBundlePromoEphemeralModule) {
-      if (segmentation_platform::features::
-              IsAppBundlePromoEphemeralCardEnabled() &&
-          areTipsCardsEnabled) {
-        _ephemeralCardToShow = ContentSuggestionsModuleType::kAppBundlePromo;
-        card = _appBundlePromoMediator.config;
-        break;
-      }
+      _ephemeralCardToShow = ContentSuggestionsModuleType::kSendTabPromo;
+      card = _sendTabPromoMediator.sendTabPromoConfigToShow;
+      break;
+    } else if (label == segmentation_platform::kAppBundlePromoEphemeralModule &&
+               areTipsCardsEnabled) {
+      _ephemeralCardToShow = ContentSuggestionsModuleType::kAppBundlePromo;
+      card = _appBundlePromoMediator.config;
+      break;
     } else if (label ==
-               segmentation_platform::kDefaultBrowserPromoEphemeralModule) {
-      if (areTipsCardsEnabled) {
-        _ephemeralCardToShow = ContentSuggestionsModuleType::kDefaultBrowser;
-        card = _defaultBrowserMediator.config;
-        break;
-      }
+                   segmentation_platform::kDefaultBrowserPromoEphemeralModule &&
+               areTipsCardsEnabled) {
+      _ephemeralCardToShow = ContentSuggestionsModuleType::kDefaultBrowser;
+      card = _defaultBrowserMediator.config;
+      break;
     }
   }
   if (_ephemeralCardToShow != ContentSuggestionsModuleType::kInvalid && card) {
@@ -747,24 +814,12 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
 
 // Starts a fetch of the Segmentation module ranking.
 - (void)fetchMagicStackModuleRankingFromSegmentationPlatform {
-  if (!base::FeatureList::IsEnabled(segmentation_platform::features::
-                                        kSegmentationPlatformIosModuleRanker)) {
-    segmentation_platform::ClassificationResult result(
-        segmentation_platform::PredictionStatus::kNotReady);
-    self.hasReceivedMagicStackResponse = YES;
-    [self didReceiveSegmentationServiceResult:result];
-    return;
-  }
   auto inputContext =
       base::MakeRefCounted<segmentation_platform::InputContext>();
-  if (base::FeatureList::IsEnabled(
-          segmentation_platform::features::
-              kSegmentationPlatformIosModuleRankerSplitBySurface)) {
-    inputContext->metadata_args.emplace(
-        segmentation_platform::kIsShowingStartSurface,
-        segmentation_platform::processing::ProcessedValue::FromFloat(
-            [self.homeStartDataSource isStartSurface]));
-  }
+  inputContext->metadata_args.emplace(
+      segmentation_platform::kIsShowingStartSurface,
+      segmentation_platform::processing::ProcessedValue::FromFloat(
+          [self.homeStartDataSource isStartSurface]));
   int mvtFreshnessImpressionCount = _prefService->GetInteger(
       prefs::kIosMagicStackSegmentationMVTImpressionsSinceFreshness);
   inputContext->metadata_args.emplace(
@@ -803,25 +858,27 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
       segmentation_platform::kShopCardFreshness,
       segmentation_platform::processing::ProcessedValue::FromFloat(
           shopCardFreshnessImpressionCount));
+  int levelUpFreshnessImpressionCount = _prefService->GetInteger(
+      prefs::kIosMagicStackSegmentationLevelUpImpressionsSinceFreshness);
+  inputContext->metadata_args.emplace(
+      segmentation_platform::kLevelUpFreshness,
+      segmentation_platform::processing::ProcessedValue::FromFloat(
+          levelUpFreshnessImpressionCount));
   segmentation_platform::PredictionOptions options;
 
-  if (base::FeatureList::IsEnabled(
-          kSegmentationPlatformIosModuleRankerCaching)) {
-    // Ignores tab resumption freshness since local tab always logs a freshness
-    // signal for Start.
-    BOOL hasNoFreshnessSignal = shortcutsFreshnessImpressionCount != 0 &&
-                                parcelTrackingFreshnessImpressionCount != 0;
-    hasNoFreshnessSignal =
-        hasNoFreshnessSignal && safetyCheckFreshnessImpressionCount != 0;
-    if (hasNoFreshnessSignal && [self.homeStartDataSource isStartSurface]) {
-      options = segmentation_platform::PredictionOptions::ForCached(true);
-    } else {
-      options = segmentation_platform::PredictionOptions::ForOnDemand(true);
-    }
-    options.can_update_cache_for_future_requests = true;
+  // Ignores tab resumption freshness since local tab always logs a freshness
+  // signal for Start.
+  BOOL hasNoFreshnessSignal = shortcutsFreshnessImpressionCount != 0 &&
+                              parcelTrackingFreshnessImpressionCount != 0 &&
+                              levelUpFreshnessImpressionCount != 0;
+  hasNoFreshnessSignal =
+      hasNoFreshnessSignal && safetyCheckFreshnessImpressionCount != 0;
+  if (hasNoFreshnessSignal && [self.homeStartDataSource isStartSurface]) {
+    options = segmentation_platform::PredictionOptions::ForCached(true);
   } else {
-    options.on_demand_execution = true;
+    options = segmentation_platform::PredictionOptions::ForOnDemand(true);
   }
+  options.can_update_cache_for_future_requests = true;
   inputContext->metadata_args.emplace(
       segmentation_platform::kNumPriceDropsInShoppingList,
       segmentation_platform::processing::ProcessedValue::FromFloat(-1.0f));
@@ -869,7 +926,6 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
                    inputContext:
                        (scoped_refptr<segmentation_platform::InputContext>)
                            inputContext {
-  ranking_fetch_start_time_ = base::TimeTicks::Now();
   __weak MagicStackRankingModel* weakSelf = self;
   _segmentationService->GetClassificationResult(
       segmentation_platform::kIosModuleRankerKey, options, inputContext,
@@ -884,16 +940,6 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
     (const segmentation_platform::ClassificationResult&)result {
   if (result.status != segmentation_platform::PredictionStatus::kSucceeded) {
     return;
-  }
-
-  if ([self.homeStartDataSource isStartSurface]) {
-    base::UmaHistogramMediumTimes(
-        kMagicStackStartSegmentationRankingFetchTimeHistogram,
-        base::TimeTicks::Now() - ranking_fetch_start_time_);
-  } else {
-    base::UmaHistogramMediumTimes(
-        kMagicStackNTPSegmentationRankingFetchTimeHistogram,
-        base::TimeTicks::Now() - ranking_fetch_start_time_);
   }
 
   NSMutableArray* magicStackOrder = [NSMutableArray array];
@@ -915,7 +961,16 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
     } else if (label == segmentation_platform::kShopCard) {
       [magicStackOrder
           addObject:@(int(ContentSuggestionsModuleType::kShopCard))];
+    } else if (label == segmentation_platform::kLevelUp) {
+      [magicStackOrder
+          addObject:@(int(ContentSuggestionsModuleType::kLevelUp))];
     }
+  }
+
+  if (IsLevelUpEnabled() &&
+      ![magicStackOrder
+          containsObject:@(int(ContentSuggestionsModuleType::kLevelUp))]) {
+    [magicStackOrder addObject:@(int(ContentSuggestionsModuleType::kLevelUp))];
   }
 
   _magicStackOrderFromSegmentationReceived = YES;
@@ -927,10 +982,6 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
 
 - (NSArray<MagicStackModule*>*)latestMagicStackConfigRank {
   NSMutableArray<MagicStackModule*>* magicStackOrder = [NSMutableArray array];
-  if (PromoteShopCardToFrontOfStack() && _shopCardMediator &&
-      _shopCardMediator.shopCardItemToShow) {
-    [magicStackOrder addObject:_shopCardMediator.shopCardItemToShow];
-  }
 
   // Always add Set Up List at the front.
   if ([_setUpListMediator shouldShowSetUpList]) {
@@ -938,46 +989,50 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
   }
   // Currently assume ephemeral cards are always added to the front of the Magic
   // Stack when it can show.
-  if (base::FeatureList::IsEnabled(
-          segmentation_platform::features::
-              kSegmentationPlatformEphemeralCardRanker)) {
-    switch (_ephemeralCardToShow) {
-      case ContentSuggestionsModuleType::kPriceTrackingPromo:
-        if (_priceTrackingPromoMediator &&
-            _priceTrackingPromoMediator.priceTrackingPromoConfigToShow) {
-          [magicStackOrder addObject:_priceTrackingPromoMediator
-                                         .priceTrackingPromoConfigToShow];
-        }
-        break;
-      case ContentSuggestionsModuleType::kSendTabPromo:
-        if (_sendTabPromoMediator &&
-            _sendTabPromoMediator.sendTabPromoConfigToShow) {
-          [magicStackOrder
-              addObject:_sendTabPromoMediator.sendTabPromoConfigToShow];
-        }
-        break;
-      case ContentSuggestionsModuleType::kTips:
-      case ContentSuggestionsModuleType::kTipsWithProductImage: {
-        if (_tipsMediator && _tipsMediator.config) {
-          [magicStackOrder addObject:_tipsMediator.config];
-        }
-        break;
+  switch (_ephemeralCardToShow) {
+    case ContentSuggestionsModuleType::kPriceTrackingPromo:
+      if (_priceTrackingPromoMediator &&
+          _priceTrackingPromoMediator.priceTrackingPromoConfigToShow) {
+        [magicStackOrder addObject:_priceTrackingPromoMediator
+                                       .priceTrackingPromoConfigToShow];
       }
-      case ContentSuggestionsModuleType::kAppBundlePromo:
-        if (segmentation_platform::features::
-                IsAppBundlePromoEphemeralCardEnabled() &&
-            _appBundlePromoMediator && _appBundlePromoMediator.config) {
-          [magicStackOrder addObject:_appBundlePromoMediator.config];
-        }
-        break;
-      case ContentSuggestionsModuleType::kDefaultBrowser:
-        if (_defaultBrowserMediator) {
-          [magicStackOrder addObject:_defaultBrowserMediator.config];
-        }
-        break;
-      default:
-        break;
+      break;
+    case ContentSuggestionsModuleType::kSendTabPromo:
+      if (_sendTabPromoMediator &&
+          _sendTabPromoMediator.sendTabPromoConfigToShow) {
+        [magicStackOrder
+            addObject:_sendTabPromoMediator.sendTabPromoConfigToShow];
+      }
+      break;
+    case ContentSuggestionsModuleType::kTips:
+    case ContentSuggestionsModuleType::kTipsWithProductImage:
+    case ContentSuggestionsModuleType::kTipsNTPThemeActionable: {
+      if (_tipsMediator && _tipsMediator.activeConfig) {
+        [magicStackOrder addObject:_tipsMediator.activeConfig];
+      }
+      break;
     }
+    case ContentSuggestionsModuleType::kAppBundlePromo:
+      if (_appBundlePromoMediator && _appBundlePromoMediator.config) {
+        [magicStackOrder addObject:_appBundlePromoMediator.config];
+      }
+      break;
+    case ContentSuggestionsModuleType::kDefaultBrowser:
+      if (_defaultBrowserMediator) {
+        [magicStackOrder addObject:_defaultBrowserMediator.config];
+      }
+      break;
+    case ContentSuggestionsModuleType::kLevelUp: {
+      if (IsLevelUpEnabled()) {
+        LevelUpConfig* config = [self createLevelUpConfig];
+        if (config) {
+          [magicStackOrder addObject:config];
+        }
+      }
+      break;
+    }
+    default:
+      break;
   }
   for (NSNumber* moduleNumber in _magicStackOrderFromSegmentation) {
     ContentSuggestionsModuleType moduleType =
@@ -990,12 +1045,7 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
         if (![self shouldShowTabResumption]) {
           break;
         }
-        if (PromoteTabResumptionShopCardToFrontOfStack()) {
-          [magicStackOrder insertObject:_tabResumptionMediator.itemConfig
-                                atIndex:0];
-        } else {
-          [magicStackOrder addObject:_tabResumptionMediator.itemConfig];
-        }
+        [magicStackOrder addObject:_tabResumptionMediator.itemConfig];
         break;
       case ContentSuggestionsModuleType::kSafetyCheck: {
         // Handles adding Safety Check to Magic Stack. Disables/hides if:
@@ -1035,11 +1085,19 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
         [magicStackOrder addObject:_shortcutsMediator.shortcutsConfig];
         break;
       case ContentSuggestionsModuleType::kShopCard:
-        if (!PromoteShopCardToFrontOfStack() && _shopCardMediator &&
-            _shopCardMediator.shopCardItemToShow) {
+        if (_shopCardMediator && _shopCardMediator.shopCardItemToShow) {
           [magicStackOrder addObject:_shopCardMediator.shopCardItemToShow];
         }
         break;
+      case ContentSuggestionsModuleType::kLevelUp: {
+        if ([self shouldShowLevelUp]) {
+          LevelUpConfig* config = [self createLevelUpConfig];
+          if (config) {
+            [magicStackOrder addObject:config];
+          }
+        }
+        break;
+      }
       default:
         // These module types should not have been added by the logic
         // receiving the order list from Segmentation.
@@ -1084,6 +1142,93 @@ using segmentation_platform::home_modules::SavePasswordsEphemeralModule;
 
   return lens_availability::CheckAndLogAvailabilityForLensEntryPoint(
       LensEntrypoint::NewTabPage, isGoogleDefaultSearchProvider);
+}
+
+// Returns YES if all tasks in `category` are completed.
+- (BOOL)isCategoryCompleted:(LevelUpTaskCategory)category {
+  if (!_levelUpService) {
+    return YES;
+  }
+  for (const auto& [type, taskInfo] : _levelUpService->GetTasks()) {
+    if (taskInfo->GetCategory() == category &&
+        !_levelUpService->IsTaskCompleted(type)) {
+      return NO;
+    }
+  }
+  return YES;
+}
+
+// Returns the category for the Level Up card based on the latest completed
+// task.
+- (std::optional<LevelUpTaskCategory>)levelUpCategory {
+  const base::ListValue& completedTasks =
+      _prefService->GetList(prefs::kLevelUpCompletedTasks);
+  if (!completedTasks.empty()) {
+    std::string latestTaskId = completedTasks.back().GetString();
+    for (const auto& [type, taskInfo] : _levelUpService->GetTasks()) {
+      if (TaskTypeToString(type) == latestTaskId) {
+        LevelUpTaskCategory latestCategory = taskInfo->GetCategory();
+        if (![self isCategoryCompleted:latestCategory]) {
+          return latestCategory;
+        }
+      }
+    }
+  }
+
+  // If the latest category was fully completed, find the first category with
+  // incomplete tasks.
+  std::vector<LevelUpTaskCategory> categories = {
+      LevelUpTaskCategory::kProductivity, LevelUpTaskCategory::kSearch,
+      LevelUpTaskCategory::kSafety};
+
+  for (LevelUpTaskCategory category : categories) {
+    if (![self isCategoryCompleted:category]) {
+      return category;
+    }
+  }
+
+  // If all categories are completed, return empty so the card won't
+  // be shown.
+  return std::nullopt;
+}
+
+// Returns the title for the given `category`.
+- (NSString*)titleForCategory:(LevelUpTaskCategory)category {
+  switch (category) {
+    case LevelUpTaskCategory::kProductivity:
+      return l10n_util::GetNSString(IDS_IOS_LEVEL_UP_PRODUCTIVITY_TITLE);
+    case LevelUpTaskCategory::kSearch:
+      return l10n_util::GetNSString(IDS_IOS_LEVEL_UP_SEARCH_TITLE);
+    case LevelUpTaskCategory::kSafety:
+      return l10n_util::GetNSString(IDS_IOS_LEVEL_UP_SAFETY_TITLE);
+  }
+}
+
+// Returns YES if the Level Up module should be added into the Magic Stack.
+- (BOOL)shouldShowLevelUp {
+  return IsLevelUpEnabled() && _prefService &&
+         _prefService->GetBoolean(prefs::kLevelUpOptIn);
+}
+
+// Returns the configured LevelUpConfig if incomplete tasks exist, or nil
+// otherwise.
+- (LevelUpConfig*)createLevelUpConfig {
+  if (![self shouldShowLevelUp]) {
+    return nil;
+  }
+  std::optional<LevelUpTaskCategory> category = [self levelUpCategory];
+  if (!category) {
+    return nil;
+  }
+  auto [remaining, total] = _levelUpService->GetTasksRemainingForNextLevel();
+  LevelUpConfig* config = [[LevelUpConfig alloc] init];
+  config.titleText = [self titleForCategory:*category];
+  config.descriptionText = l10n_util::GetPluralNSStringF(
+      IDS_IOS_LEVEL_UP_TASKS_REMAINING, remaining);
+  config.progressTotal = total;
+  config.progressCompleted = total - remaining;
+  config.commandHandler = self.levelUpHandler;
+  return config;
 }
 
 #pragma mark - Testing category methods

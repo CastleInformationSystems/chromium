@@ -14,7 +14,6 @@
 #include "chrome/browser/ash/printing/history/print_job_history_service.h"
 #include "chrome/browser/ash/printing/history/print_job_history_service_factory.h"
 #include "chrome/browser/ash/printing/history/print_job_info.pb.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -22,6 +21,7 @@
 #include "chrome/test/base/ash/interactive/interactive_ash_test.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/events/test/event_generator.h"
 
 namespace ash {
@@ -115,9 +115,8 @@ class PrintManagementInteractiveUiTest : public InteractiveAshTest {
       // The test always starts from an empty state so the Print Management app
       // will always be the first browser.
       ASSERT_FALSE(GlobalBrowserCollection::GetInstance()->IsEmpty());
-      chrome::Reload(GetLastActiveBrowserWindowInterfaceWithAnyProfile()
-                         ->GetBrowserForMigrationOnly(),
-                     WindowOpenDisposition::CURRENT_TAB);
+      chrome::Reload(GetLastActiveBrowserWindowInterfaceWithAnyProfile(),
+                     ui::mojom::WindowOpenDisposition::kCurrentTab);
     });
   }
 };

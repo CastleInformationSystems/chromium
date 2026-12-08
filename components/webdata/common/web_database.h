@@ -10,6 +10,7 @@
 
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "components/webdata/common/web_database_table.h"
 #include "components/webdata/common/webdata_export.h"
 #include "sql/database.h"
@@ -24,6 +25,22 @@ class Encryptor;
 // This class manages a SQLite database that stores various web page meta data.
 class WEBDATA_EXPORT WebDatabase {
  public:
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  enum class InitResult {
+    kSuccess = 0,
+    kCouldNotOpen = 1,
+    // kDatabaseLocked = 2,  // No longer used.
+    kCouldNotRazeIncompatibleVersion = 3,
+    kFailedToBeginInitTransaction = 4,
+    kMetaTableInitFailed = 5,
+    // kCurrentVersionTooNew = 6,  // No longer used.
+    kMigrationError = 7,
+    kFailedToCreateTable = 8,
+    kFailedToCommitInitTransaction = 9,
+    kMaxValue = kFailedToCommitInitTransaction
+  };
+
   enum State { COMMIT_NOT_NEEDED, COMMIT_NEEDED };
 
   // Current database version number.
@@ -31,7 +48,7 @@ class WEBDATA_EXPORT WebDatabase {
   // Note: when changing the current version number, corresponding changes must
   // happen in the unit tests, and new migration test added to
   // `WebDatabaseMigrationTest`.
-  static constexpr int kCurrentVersionNumber = 149;
+  static constexpr int kCurrentVersionNumber = 161;
 
   // To support users who are upgrading from older versions of Chrome, we enable
   // migrating from any database version newer than `kDeprecatedVersionNumber`.
@@ -87,8 +104,9 @@ class WEBDATA_EXPORT WebDatabase {
   // managing the database.
   //
   // `encryptor` must not be null except in test code.
-  sql::InitStatus Init(const base::FilePath& db_name,
-                       const os_crypt_async::Encryptor* encryptor = nullptr);
+  sql::InitStatus Init(
+      const base::FilePath& db_name,
+      scoped_refptr<const os_crypt_async::Encryptor> encryptor = nullptr);
 
   // Transactions management
   void BeginTransaction();
@@ -125,6 +143,7 @@ class WEBDATA_EXPORT WebDatabase {
   bool MigrateToVersion58DropWebAppsAndIntents();
   bool MigrateToVersion79DropLoginsTable();
   bool MigrateToVersion105DropIbansTable();
+  bool MigrateToVersion154DropPlusAddressTables();
 
   sql::Database db_;
   sql::MetaTable meta_table_;

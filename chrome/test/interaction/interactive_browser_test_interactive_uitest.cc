@@ -2,32 +2,41 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/test/interaction/interactive_browser_test.h"
+
 #include <memory>
 #include <optional>
+#include <set>
 
 #include "base/callback_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/weak_ptr.h"
 #include "base/test/bind.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/views/bubble/webui_bubble_dialog_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
-#include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/browser/ui/views/toolbar/webui_toolbar_web_view.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/test/interaction/interactive_browser_test.h"
 #include "chrome/test/interaction/tracked_element_webcontents.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "ui/base/clipboard/clipboard_format_type.h"
+#include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/interaction/interaction_sequence.h"
@@ -35,15 +44,17 @@
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/compositor/layer_tree_owner.h"
 #include "ui/display/screen.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/views/bubble/bubble_anchor.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/event_monitor.h"
 #include "ui/views/interaction/element_tracker_views.h"
@@ -62,6 +73,45 @@ namespace {
 constexpr char kDocumentWithNamedElement[] = "/select.html";
 constexpr char kDocumentWithTitle[] = "/title3.html";
 constexpr char kDocumentWithTextField[] = "/form_interaction.html";
+
+// Observes when the WebUI toolbar's `WebContents` has produced a copyable
+// compositor frame after its layout has settled.
+class ToolbarCopyableViewStateObserver : public ui::test::StateObserver<bool> {
+ public:
+  explicit ToolbarCopyableViewStateObserver(
+      BrowserElementsViews* browser_elements) {
+    auto* const webui_toolbar =
+        browser_elements->GetViewAs<WebUIToolbarWebView>(
+            kWebUIToolbarElementIdentifier);
+    content::WebContents* const web_contents =
+        webui_toolbar ? webui_toolbar->GetWebViewForTesting()->GetWebContents()
+                      : nullptr;
+    if (!web_contents || !web_contents->GetRenderWidgetHostView()) {
+      ready_ = true;
+      return;
+    }
+    content::NotifyCopyableViewInWebContents(
+        web_contents,
+        base::BindOnce(&ToolbarCopyableViewStateObserver::OnCopyableViewReady,
+                       weak_ptr_factory_.GetWeakPtr()));
+  }
+  ~ToolbarCopyableViewStateObserver() override = default;
+
+  bool GetStateObserverInitialState() const override { return ready_; }
+
+ private:
+  void OnCopyableViewReady() {
+    ready_ = true;
+    OnStateObserverStateChanged(true);
+  }
+
+  bool ready_ = false;
+  base::WeakPtrFactory<ToolbarCopyableViewStateObserver> weak_ptr_factory_{
+      this};
+};
+
+DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ToolbarCopyableViewStateObserver,
+                                    kToolbarCopyableViewState);
 }  // namespace
 
 class InteractiveBrowserTestUiTest : public InteractiveBrowserTest {
@@ -77,12 +127,57 @@ class InteractiveBrowserTestUiTest : public InteractiveBrowserTest {
 
   void SetUpOnMainThread() override {
     InteractiveBrowserTest::SetUpOnMainThread();
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
+        prefs::kTabSearchPinnedToTabstrip, true);
     embedded_test_server()->StartAcceptingConnections();
   }
 
   void TearDownOnMainThread() override {
     EXPECT_TRUE(embedded_test_server()->ShutdownAndWaitUntilComplete());
     InteractiveBrowserTest::TearDownOnMainThread();
+  }
+
+  // When `WebUIToolbar` is enabled, the toolbar's responsive layout and
+  // `TrackedElementManager`'s debounced bounds update run asynchronously after
+  // the elements are first registered with `ElementTracker`. In Incognito
+  // windows, `<avatar-button>` also expands asynchronously once its profile
+  // label state arrives, temporarily overlapping `#app-menu` until
+  // `#location-bar` shrinks. Wait until the toolbar layout and its compositor
+  // frame settle before targeting `#app-menu` with screen-coordinate mouse
+  // actions or anchoring bubbles to it.
+  auto WaitForAppMenuButtonLayout(BrowserWindowInterface* target_browser) {
+    return Steps(
+        WaitForElementMatching(
+            kToolbarAppMenuButtonElementId,
+            [target_browser](const ui::TrackedElement* el) {
+              auto* const browser_view =
+                  BrowserView::GetBrowserViewForBrowser(target_browser);
+              const gfx::Rect bounds = el->GetScreenBounds();
+              if (bounds.width() <= 1 || bounds.height() <= 1 ||
+                  bounds.right() < browser_view->GetBoundsInScreen().right() -
+                                       bounds.width()) {
+                return false;
+              }
+              if (target_browser->GetProfile()->IsOffTheRecord()) {
+                auto* const avatar =
+                    ui::ElementTracker::GetElementTracker()
+                        ->GetFirstMatchingElement(kToolbarAvatarButtonElementId,
+                                                  el->context());
+                if (!avatar) {
+                  return false;
+                }
+                const gfx::Rect avatar_bounds = avatar->GetScreenBounds();
+                if (avatar_bounds.width() <= avatar_bounds.height() ||
+                    avatar_bounds.right() > bounds.x()) {
+                  return false;
+                }
+              }
+              return true;
+            }),
+        ObserveState(kToolbarCopyableViewState,
+                     BrowserElementsViews::From(target_browser)),
+        WaitForState(kToolbarCopyableViewState, true),
+        StopObservingState(kToolbarCopyableViewState));
   }
 };
 
@@ -125,7 +220,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
 
   RunTestSequence(
       // Ensure the mouse isn't over the app menu button.
-      MoveMouseTo(kTabStripElementId),
+      MoveMouseTo(kTabStripElementId), WaitForAppMenuButtonLayout(browser()),
       // Simulate press of the menu button and ensure the button activates and
       // the menu appears.
       PressButton(kToolbarAppMenuButtonElementId),
@@ -154,7 +249,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest, TestNameAndDrag) {
       NameViewRelative(
           kBrowserViewElementId, kWebContentsName,
           base::BindOnce([](BrowserView* browser_view) -> views::View* {
-            return browser_view->contents_web_view();
+            return browser_view->GetContentsView();
           })),
       WithView(kWebContentsName,
                base::BindLambdaForTesting([&p1](views::View* view) {
@@ -196,12 +291,13 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest, TestNameAndDrag) {
 
 IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
                        MouseToNewWindowAndDoActionsInSameContext) {
-  Browser* const incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* const incognito = CreateIncognitoBrowser();
   const auto context = BrowserElements::From(incognito)->GetContext();
 
   RunTestSequenceInContext(
       context, WaitForShow(kBrowserViewElementId),
       ActivateSurface(kBrowserViewElementId),
+      WaitForAppMenuButtonLayout(incognito),
       MoveMouseTo(kToolbarAppMenuButtonElementId), ClickMouse(),
       SelectMenuItem(AppMenuModel::kDownloadsMenuItem),
       WaitForHide(AppMenuModel::kDownloadsMenuItem),
@@ -222,6 +318,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
 
   RunTestSequenceInContext(
       context, ActivateSurface(kBrowserViewElementId),
+      WaitForAppMenuButtonLayout(incognito),
       MoveMouseTo(kToolbarAppMenuButtonElementId), ClickMouse(),
       SelectMenuItem(AppMenuModel::kDownloadsMenuItem),
       WaitForHide(AppMenuModel::kDownloadsMenuItem),
@@ -248,10 +345,12 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest, ActivateMultipleSurfaces) {
                               "programmatically raising/activating windows. "
                               "This invalidates the rest of the test."),
       InContext(context, ActivateSurface(kBrowserViewElementId),
+                WaitForAppMenuButtonLayout(incognito),
                 MoveMouseTo(kToolbarAppMenuButtonElementId), ClickMouse(),
                 SelectMenuItem(AppMenuModel::kDownloadsMenuItem),
                 WaitForHide(AppMenuModel::kDownloadsMenuItem)),
       ActivateSurface(kBrowserViewElementId),
+      WaitForAppMenuButtonLayout(browser()),
       MoveMouseTo(kToolbarAppMenuButtonElementId), ClickMouse(),
       WaitForShow(AppMenuModel::kDownloadsMenuItem));
 }
@@ -270,6 +369,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
                               "This invalidates the rest of the test."),
       ObserveState(views::test::kCurrentWidgetFocus),
       InContext(context, ActivateSurface(kBrowserViewElementId),
+                WaitForAppMenuButtonLayout(incognito),
                 MoveMouseTo(kToolbarAppMenuButtonElementId), ClickMouse(),
                 SelectMenuItem(AppMenuModel::kDownloadsMenuItem),
                 WaitForHide(AppMenuModel::kDownloadsMenuItem)),
@@ -294,6 +394,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
                               "This invalidates the rest of the test."),
       ObserveState(views::test::kCurrentWidgetFocus),
       InContext(context, ActivateSurface(kBrowserViewElementId),
+                WaitForAppMenuButtonLayout(incognito),
                 MoveMouseTo(kToolbarAppMenuButtonElementId), ClickMouse(),
                 SelectMenuItem(AppMenuModel::kDownloadsMenuItem),
                 WaitForHide(AppMenuModel::kDownloadsMenuItem)),
@@ -342,6 +443,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
                               "This invalidates the rest of the test."),
       ObserveState(views::test::kCurrentWidgetFocus),
       InContext(context, ActivateSurface(kBrowserViewElementId),
+                WaitForAppMenuButtonLayout(incognito),
                 MoveMouseTo(kToolbarAppMenuButtonElementId), ClickMouse(),
                 SelectMenuItem(AppMenuModel::kDownloadsMenuItem),
                 WaitForHide(AppMenuModel::kDownloadsMenuItem)),
@@ -398,7 +500,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
         BrowserView* const browser_view =
             BrowserView::GetBrowserViewForBrowser(browser());
         const gfx::Rect web_contents_bounds =
-            browser_view->contents_web_view()->GetBoundsInScreen();
+            browser_view->GetContentsView()->GetBoundsInScreen();
         const gfx::Point point = display::Screen::Get()->GetCursorScreenPoint();
         if (!web_contents_bounds.Contains(point)) {
           LOG(ERROR) << "Expected cursor pos " << point.ToString() << " to in "
@@ -414,7 +516,7 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kBrowserPageId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kIncognitoPageId);
 
-  Browser* const incognito = this->CreateIncognitoBrowser();
+  BrowserWindowInterface* const incognito = this->CreateIncognitoBrowser();
   const auto context = BrowserElements::From(incognito)->GetContext();
 
   // Run the test in the context of the incognito browser.
@@ -493,19 +595,41 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest, SendKeyToWebContents) {
 
 IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest, FocusElement) {
   RunTestSequence(
-      FocusElement(kToolbarAppMenuButtonElementId),
-      CheckViewProperty(kToolbarAppMenuButtonElementId, &views::View::HasFocus,
-                        true),
-      FocusElement(kOmniboxElementId),
-      CheckViewProperty(kOmniboxElementId, &views::View::HasFocus, true));
+      FocusElement(kNewTabButtonElementId),
+      CheckViewProperty(kNewTabButtonElementId, &views::View::HasFocus, true),
+      FocusElement(kTabSearchButtonElementId),
+      CheckViewProperty(kTabSearchButtonElementId, &views::View::HasFocus,
+                        true));
 }
 
 IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest, SendKeyPress) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTextfieldId);
+
+  auto delegate = std::make_unique<views::BubbleDialogDelegate>(
+      BrowserView::GetBrowserViewForBrowser(browser())->toolbar(),
+      views::BubbleBorder::TOP_LEFT);
+  auto textfield = std::make_unique<views::Textfield>();
+  textfield->SetProperty(views::kElementIdentifierKey, kTextfieldId);
+  textfield->SetAccessibleName(u"Test Textfield");
+  textfield->SetPreferredSize(gfx::Size(100, 30));
+  delegate->SetContentsView(std::move(textfield));
+
+  auto bubble_widget =
+      views::BubbleDialogDelegate::CreateBubble(delegate.get());
+  bubble_widget->Show();
+
   RunTestSequence(
-      FocusElement(kOmniboxElementId),
-      SendKeyPress(kOmniboxElementId, ui::VKEY_A),
-      SendKeyPress(kOmniboxElementId, ui::VKEY_B, ui::EF_SHIFT_DOWN),
-      CheckViewProperty(kOmniboxElementId, &OmniboxViewViews::GetText, u"aB"));
+      WaitForShow(kTextfieldId), FocusElement(kTextfieldId),
+      SendKeyPress(kTextfieldId, ui::VKEY_A),
+      SendKeyPress(kTextfieldId, ui::VKEY_B, ui::EF_SHIFT_DOWN),
+      CheckViewProperty(kTextfieldId, &views::Textfield::GetText, u"aB"));
+
+  bubble_widget->CloseNow();
+}
+
+IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestUiTest,
+                       MaybeEnterInteractiveMode) {
+  RunTestSequence(MaybeEnterInteractiveMode(kBrowserViewElementId));
 }
 
 // Simple bubble containing a WebView. Allows us to simulate swapping out one
@@ -517,14 +641,14 @@ class WebBubbleView : public views::BubbleDialogDelegateView {
   ~WebBubbleView() override = default;
 
   // Creates a bubble with a WebView and loads `url` in the view.
-  static WebBubbleView* CreateBubble(Browser* browser, GURL url) {
+  static WebBubbleView* CreateBubble(BrowserWindowInterface* browser,
+                                     GURL url) {
     BrowserView* const browser_view =
         BrowserView::GetBrowserViewForBrowser(browser);
     auto bubble_ptr = base::WrapUnique(
-        new WebBubbleView(browser_view->toolbar(), browser->profile(), url));
+        new WebBubbleView(browser_view->toolbar(), browser->GetProfile(), url));
     auto* const bubble = bubble_ptr.get();
-    views::BubbleDialogDelegateView::CreateBubble(std::move(bubble_ptr))
-        ->Show();
+    views::BubbleDialogDelegateView::CreateBubble(bubble_ptr.release())->Show();
     return bubble;
   }
 
@@ -681,8 +805,8 @@ class HoverDetectionBubbleView : public views::FlexLayoutView,
   METADATA_HEADER(HoverDetectionBubbleView, views::FlexLayoutView)
 
  public:
-  explicit HoverDetectionBubbleView(views::View* anchor_view)
-      : BubbleDialogDelegate(anchor_view, views::BubbleBorder::TOP_RIGHT) {
+  explicit HoverDetectionBubbleView(views::BubbleAnchor anchor)
+      : BubbleDialogDelegate(anchor, views::BubbleBorder::TOP_RIGHT) {
     SetOwnedByWidget(OwnedByWidgetPassKey());
 
     auto* view = AddChildView(std::make_unique<HoverDetectionView>());
@@ -724,19 +848,22 @@ class InteractiveBrowserTestHoverUiTest : public InteractiveBrowserTestUiTest {
     // Move the mouse somewhere completely outside where the dialog will show.
     auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
     mouse_util().PerformGestures(
-        {browser_view->GetNativeWindow(), /*force_async=*/false},
+        views::test::InteractionTestUtilMouse::GestureParams(
+            browser_view->GetNativeWindow()),
         views::test::InteractionTestUtilMouse::MoveTo(
             browser_view->GetBoundsInScreen().origin() +
             gfx::Vector2d(10, 10)));
 
     // Create and show the bubble.
-    auto* const anchor_view = BrowserElementsViews::From(browser())->GetView(
+    RunTestSequence(WaitForAppMenuButtonLayout(browser()));
+    auto* const anchor = BrowserElements::From(browser())->GetElement(
         kToolbarAppMenuButtonElementId);
-    CHECK(anchor_view);
-    auto bubble_view = std::make_unique<HoverDetectionBubbleView>(anchor_view);
+    ASSERT_TRUE(anchor);
+    auto bubble_view =
+        std::make_unique<HoverDetectionBubbleView>(views::BubbleAnchor(anchor));
     bubble_view_ = bubble_view.get();
-    bubble_widget_ = base::WrapUnique(views::BubbleDialogDelegate::CreateBubble(
-        std::move(bubble_view), views::Widget::InitParams::CLIENT_OWNS_WIDGET));
+    bubble_widget_ = views::BubbleDialogDelegate::CreateBubble(
+        std::move(bubble_view).release());
     bubble_widget_->Show();
     bubble_view_->SizeToContents();
   }
@@ -791,4 +918,127 @@ IN_PROC_BROWSER_TEST_F(InteractiveBrowserTestHoverUiTest,
           })),
       WaitForState(kHoverView3State,
                    testing::Contains(ui::EventType::kMouseExited)));
+}
+
+namespace {
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kDraggableViewId);
+
+// A view that records drag operations.
+class DraggableView : public views::View {
+  METADATA_HEADER(DraggableView, views::View)
+ public:
+  DraggableView() {
+    SetProperty(views::kElementIdentifierKey, kDraggableViewId);
+    SetBackground(views::CreateSolidBackground(SK_ColorRED));
+  }
+
+  int GetDragOperations(const gfx::Point& press_pt) override {
+    return ui::DragDropTypes::DRAG_MOVE;
+  }
+
+  void WriteDragData(const gfx::Point& press_pt,
+                     ui::OSExchangeData* data) override {
+    data->SetString(u"placeholder");
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(/*width=*/10, /*height=*/10);
+    data->provider().SetDragImage(gfx::ImageSkia::CreateFrom1xBitmap(bitmap),
+                                  gfx::Vector2d());
+  }
+
+  int OnDragUpdated(const ui::DropTargetEvent& event) override {
+    last_drag_position_ =
+        views::View::ConvertPointToScreen(this, event.location());
+    return ui::DragDropTypes::DRAG_MOVE;
+  }
+
+  bool CanDrop(const OSExchangeData& data) override { return true; }
+
+  views::View::DropCallback GetDropCallback(
+      const ui::DropTargetEvent& event) override {
+    return base::BindOnce(
+        [](DraggableView* view, const ui::DropTargetEvent& /*event*/,
+           ui::mojom::DragOperation& output_drag_op,
+           std::unique_ptr<ui::LayerTreeOwner> /*drag_image_layer_owner*/) {
+          view->dropped_ = true;
+          output_drag_op = ui::mojom::DragOperation::kMove;
+        },
+        base::Unretained(this));
+  }
+
+  bool GetDropFormats(
+      int* formats,
+      std::set<ui::ClipboardFormatType>* format_types) override {
+    *formats = ui::OSExchangeData::STRING;
+    return true;
+  }
+
+  gfx::Point last_drag_position() const { return last_drag_position_; }
+  bool dropped() const { return dropped_; }
+
+ private:
+  gfx::Point last_drag_position_;
+  bool dropped_ = false;
+};
+
+BEGIN_METADATA(DraggableView)
+END_METADATA
+}  // namespace
+
+class DragInteractiveUiTest : public InteractiveBrowserTest {
+ public:
+  void SetUpOnMainThread() override {
+    InteractiveBrowserTest::SetUpOnMainThread();
+
+    views::Widget::InitParams params(
+        views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+        views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+    params.bounds = gfx::Rect(0, 0, 800, 800);
+    params.context = browser()->GetWindow()->GetNativeWindow();
+    params.activatable = views::Widget::InitParams::Activatable::kYes;
+    test_widget_ = std::make_unique<views::Widget>();
+    test_widget_->Init(std::move(params));
+    draggable_view_ =
+        test_widget_->SetContentsView(std::make_unique<DraggableView>());
+    test_widget_->Show();
+  }
+
+  void TearDownOnMainThread() override {
+    draggable_view_ = nullptr;
+    if (test_widget_) {
+      test_widget_->CloseNow();
+      test_widget_.reset();
+    }
+    InteractiveBrowserTest::TearDownOnMainThread();
+  }
+
+  auto CheckLastDragPosition(gfx::Point expected_pos) {
+    return Do([&, expected_pos]() {
+      EXPECT_EQ(draggable_view_->last_drag_position(), expected_pos);
+    });
+  }
+
+ protected:
+  std::unique_ptr<views::Widget> test_widget_;
+  raw_ptr<DraggableView> draggable_view_ = nullptr;
+};
+
+// A simple test that verifies widget dragging works by moving a view around.
+// The bounds of the view are expected to change as the mouse moves.
+IN_PROC_BROWSER_TEST_F(DragInteractiveUiTest, DragView) {
+  ui::ElementContext widget_context =
+      views::ElementTrackerViews::GetContextForWidget(test_widget_.get());
+  RunTestSequenceInContext(
+      widget_context, WaitForShow(kDraggableViewId),
+      MoveMouseTo(kDraggableViewId), Log("Start drag"),
+      DragMouseTo(gfx::Point(50, 50), false),
+      // The initial drag movement isn't checked because some platforms consume
+      // the initial input event, preventing the view from getting the "drag
+      // update".
+
+      Log("Continue drag to (100, 100)"), MoveMouseTo(gfx::Point(100, 100)),
+      CheckLastDragPosition({100, 100}), Log("Continue drag to (400, 400)"),
+      MoveMouseTo(gfx::Point(400, 400)), CheckLastDragPosition({400, 400}),
+      Log("Continue drag to (200, 200)"), MoveMouseTo(gfx::Point(200, 200)),
+      CheckLastDragPosition({200, 200}), Log("End drag"), ReleaseMouse(),
+      CheckResult([this]() { return draggable_view_->dropped(); }, true));
 }

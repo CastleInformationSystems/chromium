@@ -15,12 +15,11 @@
 #include "chrome/browser/ash/app_mode/arcvm_app/kiosk_arcvm_app_manager.h"
 #include "chrome/browser/ash/app_mode/kiosk_cryptohome_remover.h"
 #include "chrome/browser/ash/arc/policy/arc_policy_bridge.h"
-#include "chrome/browser/ash/ownership/fake_owner_settings_service.h"
 #include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chromeos/ash/components/dbus/beam/zr_vendor_os_client.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/experiences/arc/session/arc_service_manager.h"
@@ -58,7 +57,8 @@ class FakeController : public KioskAppLauncher::NetworkDelegate,
   // KioskAppLauncher::Delegate:
   bool IsNetworkReady() const override { return true; }
 
-  void OnAppWindowCreated(const std::optional<std::string>& app_name) override {
+  void OnAppWindowCreated(
+      const std::optional<webapps::AppId>& app_id) override {
     window_created_signal_.SetValue();
   }
 
@@ -92,6 +92,7 @@ class KioskArcvmAppServiceTest : public testing::Test {
   KioskArcvmAppServiceTest() = default;
 
   void SetUp() override {
+    ash::ZrVendorOsClient::InitializeFake();
     arc_app_test_.set_persist_service_manager(true);
     arc_app_test_.SetUserEmail(kAppEmail);
     arc_app_test_.PreProfileSetUp();
@@ -138,6 +139,7 @@ class KioskArcvmAppServiceTest : public testing::Test {
     ash_test_helper_->TearDown();
     ash_test_helper_.reset();
     arc_app_test_.PostProfileTearDown();
+    ash::ZrVendorOsClient::Shutdown();
   }
 
   TestingProfile* profile() { return profile_.get(); }

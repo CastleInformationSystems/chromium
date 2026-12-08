@@ -11,6 +11,8 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/login/resources/grit/ash_login_strings.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -27,7 +29,6 @@
 #include "chrome/browser/ash/policy/enrollment/enrollment_requisition_manager.h"
 #include "chrome/browser/ash/system/input_device_settings.h"
 #include "chrome/browser/ash/system/timezone_util.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/ash/login/input_events_blocker.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/webui/ash/login/core_oobe_handler.h"
@@ -40,6 +41,7 @@
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/dbus/constants/dbus_switches.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/login/localized_values_builder.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
@@ -55,7 +57,12 @@ namespace ash {
 
 // WelcomeScreenHandler, public: -----------------------------------------------
 
-WelcomeScreenHandler::WelcomeScreenHandler() : BaseScreenHandler(kScreenId) {}
+WelcomeScreenHandler::WelcomeScreenHandler(
+    PrefService* local_state,
+    const ApplicationLocaleStorage* application_locale_storage)
+    : BaseScreenHandler(kScreenId),
+      local_state_(CHECK_DEREF(local_state)),
+      application_locale_storage_(CHECK_DEREF(application_locale_storage)) {}
 
 WelcomeScreenHandler::~WelcomeScreenHandler() = default;
 
@@ -63,9 +70,8 @@ WelcomeScreenHandler::~WelcomeScreenHandler() = default;
 
 void WelcomeScreenHandler::Show() {
   // TODO(crbug.com/1105387): Part of initial screen logic.
-  PrefService* prefs = g_browser_process->local_state();
-  if (prefs->GetBoolean(ash::prefs::kFactoryResetRequested)) {
-    DCHECK(LoginDisplayHost::default_host());
+  if (local_state_->GetBoolean(ash::prefs::kFactoryResetRequested)) {
+    CHECK(LoginDisplayHost::default_host(), base::NotFatalUntil::M162);
     LoginDisplayHost::default_host()->StartWizard(ResetView::kScreenId);
     return;
   }
@@ -107,7 +113,8 @@ void WelcomeScreenHandler::DeclareLocalizedValues(
   if (fjord_util::ShouldShowFjordOobe()) {
     builder->Add("welcomeScreenGreeting", IDS_FJORD_WELCOME_MESSAGE);
     builder->Add("welcomeScreenGreetingSubtitle", IDS_EMPTY_STRING);
-  } else if (policy::EnrollmentRequisitionManager::IsMeetDevice()) {
+  } else if (policy::EnrollmentRequisitionManager::IsMeetDevice(
+                 local_state_.get())) {
     builder->Add("welcomeScreenGreeting", IDS_REMORA_CONFIRM_MESSAGE);
     builder->Add("welcomeScreenGreetingSubtitle", IDS_EMPTY_STRING);
   } else if (switches::IsRevenBranding()) {
@@ -252,8 +259,6 @@ void WelcomeScreenHandler::GetAdditionalParameters(base::DictValue* dict) {
     return;
   }
 
-  const std::string application_locale =
-      g_browser_process->GetApplicationLocale();
   input_method::InputMethodManager* input_method_manager =
       input_method::InputMethodManager::Get();
   const std::string selected_input_method =
@@ -262,15 +267,21 @@ void WelcomeScreenHandler::GetAdditionalParameters(base::DictValue* dict) {
   base::ListValue language_list = language_list_.Clone();
 
   if (language_list.empty()) {
-    language_list = GetMinimalUILanguageList();
+    language_list = GetMinimalUILanguageList(
+        application_locale_storage_->GetTag().tag_string());
   }
 
   dict->Set("languageList", std::move(language_list));
-  dict->Set("inputMethodsList", GetAndActivateOobeInputMethods(
-                                    application_locale, selected_input_method,
-                                    input_method_manager));
+  dict->Set("inputMethodsList",
+            GetAndActivateOobeInputMethods(
+                std::string(application_locale_storage_->GetTag().tag_string()),
+                selected_input_method, input_method_manager));
   dict->Set("timezoneList", GetTimezoneList());
-  dict->Set("demoModeCountryList", DemoSession::GetCountryList());
+  dict->Set(
+      "demoModeCountryList",
+      DemoSession::GetCountryList(
+          local_state_.get(),
+          std::string(application_locale_storage_->GetTag().tag_string())));
 
   // If this switch is set allow to open advanced options and configure device
   // requisition.

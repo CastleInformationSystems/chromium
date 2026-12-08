@@ -6,7 +6,7 @@
 #define IOS_CHROME_BROWSER_INTELLIGENCE_FEATURES_FEATURES_H_
 
 #import "base/feature_list.h"
-#import "ios/chrome/browser/intelligence/actuation/actuation_util.h"
+#import "components/optimization_guide/proto/features/actions_data.pb.h"
 
 namespace base {
 class TimeDelta;
@@ -45,62 +45,24 @@ BASE_DECLARE_FEATURE(kGeminiKillSwitch);
 // Returns true if the page action menu is enabled.
 bool IsPageActionMenuEnabled();
 
-// Feature flag controlling the Ask Gemini chip.
-BASE_DECLARE_FEATURE(kAskGeminiChip);
+// Feature flag controlling the Ask Gemini auth flow in the Page Action Menu.
+BASE_DECLARE_FEATURE(kPageActionMenuAuthFlow);
 
-// Returns true if the Ask Gemini chip is enabled.
-bool IsAskGeminiChipEnabled();
+// Returns true if the Ask Gemini auth flow in the Page Action Menu is enabled.
+bool IsPageActionMenuAuthFlowEnabled();
+
+// Feature flag controlling if the Ask Gemini chip should ignore FET and time
+// criteria.
+BASE_DECLARE_FEATURE(kAskGeminiChipIgnoreCriteria);
 
 // Returns true if the Ask Gemini chip should be shown without checking the FET
 // and time criteria.
-bool IsAskGeminiChipIgnoreCriteria();
-extern const char kAskGeminiChipIgnoreCriteria[];
-
-// Returns true if the Ask Gemini chip should prepopulate the Gemini Floaty with
-// a prompt.
-bool IsAskGeminiChipPrepopulateFloatyEnabled();
-extern const char kAskGeminiChipPrepopulateFloaty[];
-
-// A variation that combines `kAskGeminiChipIgnoreCriteria` and
-// `kAskGeminiChipPrepopulateFloaty`.
-extern const char kAskGeminiChipPrepopulateAndIgnoreCriteria[];
-
-// Returns true if the Ask Gemini chip should allow non-consented users.
-bool IsAskGeminiChipAllowNonconsentedUsersEnabled();
-extern const char kAskGeminiChipAllowNonconsentedUsers[];
+bool IsAskGeminiChipIgnoreCriteriaEnabled();
 
 // Whether the omnibox entry point opens the BWG overlay immediately, skipping
 // the AI hub.
 bool IsDirectBWGEntryPoint();
 extern const char kPageActionMenuDirectEntryPointParam[];
-
-// The BWG session validity duration in minutes.
-const base::TimeDelta BWGSessionValidityDuration();
-extern const char kBWGSessionValidityDurationParam[];
-
-// Holds the variations of the BWG Promo Consent flow.
-enum class BWGPromoConsentVariations {
-  kDisabled = 0,
-  kSinglePage = 1,
-  kDoublePage = 2,
-  kSkipConsent = 3,
-  kForceFRE = 4,
-  kSkipNewUserDelay = 5,
-};
-extern const char kBWGPromoConsentParams[];
-
-// Returns the variation of the BWG Promo Consent flow.
-BWGPromoConsentVariations BWGPromoConsentVariationsParam();
-
-// Returns YES if the promo should be forced.
-bool ShouldForceBWGPromo();
-
-// Returns YES if the Chrome FRE recency check should be skipped when evaluating
-// whether to show the Gemini on-navigation promo.
-bool ShouldSkipBWGPromoNewUserDelay();
-
-// Feature flag to enable BWG Promo Consent.
-BASE_DECLARE_FEATURE(kBWGPromoConsent);
 
 // Feature flag to enable Explain Gemini in Edit Menu.
 BASE_DECLARE_FEATURE(kExplainGeminiEditMenu);
@@ -112,16 +74,17 @@ enum class PositionForExplainGeminiEditMenu {
   kDisabled = 0,
   kAfterEdit = 1,
   kAfterSearch = 2,
+  kAdjacent = 3,
 };
 
 // Returns the position of Explain Gemini in the EditMenu.
 PositionForExplainGeminiEditMenu ExplainGeminiEditMenuPosition();
 
-// Feature flag to enable Precise Location in BWG Settings Menu.
-BASE_DECLARE_FEATURE(kBWGPreciseLocation);
+// Feature flag to enable Precise Location in Gemini Settings Menu.
+BASE_DECLARE_FEATURE(kGeminiPreciseLocation);
 
 // Returns true if the precise location setting is enabled.
-bool IsBWGPreciseLocationEnabled();
+bool IsGeminiPreciseLocationEnabled();
 
 // Feature flag to show the AI Hub new badge.
 BASE_DECLARE_FEATURE(kAIHubNewBadge);
@@ -195,40 +158,23 @@ BASE_DECLARE_FEATURE(kCleanupPersistedTabContexts);
 // Returns true if persisted tab contexts cleanup is enabled.
 bool IsCleanupPersistedTabContextsEnabled();
 
-// Feature flag for the automatic Gemini promo shown on navigation.
-BASE_DECLARE_FEATURE(kGeminiNavigationPromo);
-
-// Returns true if the Gemini navigation promo is enabled.
-bool IsGeminiNavigationPromoEnabled();
-
 // Feature flag to enable zero-state suggestions.
 BASE_DECLARE_FEATURE(kZeroStateSuggestions);
 
 // Returns true if zero-state suggestions are enabled.
 bool IsZeroStateSuggestionsEnabled();
 
-// Parameter names for the zero-state suggestions placement.
-extern const char kZeroStateSuggestionsPlacementAIHub[];
-extern const char kZeroStateSuggestionsPlacementAskGemini[];
+// Feature flag to enable the 'What can Gemini do' static chip.
+BASE_DECLARE_FEATURE(kZeroStateSuggestionsWCGD);
 
-// Returns true if zero-state suggestions should be executed in the AI Hub.
-bool IsZeroStateSuggestionsAIHubEnabled();
+// Returns true if the 'What can Gemini do' static chip is enabled.
+bool IsZeroStateSuggestionsWCGDEnabled();
 
-// Returns true if zero-state suggestions should be executed in the Ask Gemini
-// overlay.
-bool IsZeroStateSuggestionsAskGeminiEnabled();
+// Feature flag to enable centralization of zero-state suggestions.
+BASE_DECLARE_FEATURE(kZeroStateSuggestionsCentralization);
 
-// Feature flag for showing full chat history in the floaty.
-BASE_DECLARE_FEATURE(kGeminiFullChatHistory);
-bool IsGeminiFullChatHistoryEnabled();
-
-// Feature flag for the redesigned loading state UI.
-BASE_DECLARE_FEATURE(kGeminiLoadingStateRedesign);
-bool IsGeminiLoadingStateRedesignEnabled();
-
-// Feature flag for the floaty latency improvements.
-BASE_DECLARE_FEATURE(kGeminiLatencyImprovement);
-bool IsGeminiLatencyImprovementEnabled();
+// Returns true if centralization of zero-state suggestions is enabled.
+bool IsZeroStateSuggestionsCentralizationEnabled();
 
 // Feature flag to use the new refactored version of the page context extractor.
 // Acts as a killswitch where the feature is enabled by default.
@@ -237,89 +183,101 @@ BASE_DECLARE_FEATURE(kPageContextExtractorRefactored);
 // Returns true if the refactored page context extractor is enabled.
 bool IsPageContextExtractorRefactoredEnabled();
 
-// Feature flag to enable the refactored FRE flow (Gemini architecture).
-BASE_DECLARE_FEATURE(kGeminiRefactoredFRE);
-
-// Returns true if the Gemini refactored FRE is enabled.
-bool IsGeminiRefactoredFREEnabled();
-
-// Feature flag to enable the updated eligibility checks for Gemini.
-BASE_DECLARE_FEATURE(kGeminiUpdatedEligibility);
-
-// Returns true if the updated eligibiliy checks for Gemini are enabled.
-bool IsGeminiUpdatedEligibilityEnabled();
-
-// Feature flag for enabling the image remixing tool in the Gemini floaty.
-BASE_DECLARE_FEATURE(kGeminiImageRemixTool);
-bool IsGeminiImageRemixToolEnabled();
-
-// Returns true if the Gemini FRE should show the image remix row.
-bool IsGeminiImageRemixToolShowFRERowEnabled();
-extern const char kGeminiImageRemixToolShowFRERow[];
-
-// Returns true if the image remix tool should appear above
-// search image with Google (entry point will be in that same section).
-bool IsGeminiImageRemixToolShowAboveSearchImageEnabled();
-extern const char kGeminiImageRemixToolShowAboveSearchImage[];
-
-// Returns true if the image remix tool should appear below
-// search image with Google (entry point will be in that same section).
-bool IsGeminiImageRemixToolShowBelowSearchImageEnabled();
-extern const char kGeminiImageRemixToolShowBelowSearchImage[];
-
-// Returns true if the image remix tool should remove/disable PageContext.
-bool IsGeminiImageRemixToolRemovePageContextEnabled();
-extern const char kGeminiImageRemixToolRemovePageContext[];
-
 // Feature flag for enabling the Gemini eligibility ablation experiment.
 BASE_DECLARE_FEATURE(kGeminiEligibilityAblation);
 bool IsGeminiEligibilityAblationEnabled();
 
 // Feature flag for Gemini Live.
 BASE_DECLARE_FEATURE(kGeminiLive);
+
+// Feature flag to allow Gemini Live when `kIOSGeminiBottomSheetMigration` is
+// enabled. This is useful for running Gemini Live experiments excluding
+// `kIOSGeminiBottomSheetMigration` users, or experiments that combine
+// `kIOSGeminiBottomSheetMigration` and Gemini Live.
+BASE_DECLARE_FEATURE(kEnableGeminiLiveInBottomSheet);
+
+// Returns true if Gemini Live is enabled.
 bool IsGeminiLiveEnabled();
 
-// Feature flag for Gemini Personalization.
-BASE_DECLARE_FEATURE(kGeminiPersonalization);
-bool IsGeminiPersonalizationEnabled();
+// Parameter to skip the Gemini Live FRE intro.
+inline constexpr char kGeminiLiveSkipIntroParam[] = "skip_intro";
 
-// Feature flag for Gemini Copresence.
-BASE_DECLARE_FEATURE(kGeminiCopresence);
-bool IsGeminiCopresenceEnabled();
+// Returns true if the Gemini Live FRE intro should be skipped.
+bool ShouldSkipGeminiLiveIntro();
+
+// Parameter to disable the Gemini Live IPH and New badge.
+inline constexpr char kGeminiLiveDisableIPHParam[] = "disable_iph";
+
+// Returns true if the Gemini Live IPH and New badge are disabled.
+bool IsGeminiLiveIPHDisabled();
+
+// Feature flag for Gemini Live Dormant Reasons.
+BASE_DECLARE_FEATURE(kGeminiLiveDormantReasons);
+bool IsGeminiLiveDormantReasonsEnabled();
+
+// Feature flag for Gemini configurable parameters.
+BASE_DECLARE_FEATURE(kGeminiConfigParams);
 
 // The threshold interval for displaying the response ready state in seconds.
-extern const char kGeminiCopresenceResponseReadyInterval[];
-double GetGeminiCopresenceResponseReadyInterval();
+extern const char kGeminiResponseReadyInterval[];
+double GetGeminiResponseReadyInterval();
 
-// Returns true if the Gemini chat persistence is enabled.
-bool IsGeminiChatPersistenceEnabled();
-BASE_DECLARE_FEATURE(kGeminiChatPersistence);
+// The Gemini session validity duration in minutes.
+base::TimeDelta GetGeminiSessionValidityDuration();
+extern const char kGeminiSessionValidityDuration[];
 
-// Returns true if the fullscreen disabler is enabled with Gemini Copresence.
-bool IsGeminiCopresenceWithFullscreenDisablerEnabled();
-extern const char kGeminiCopresenceWithFullscreenDisabler[];
-
-// Returns true if Gemini Copresence tracks multiple hiding sources.
-bool IsGeminiCopresenceTrackSourcesEnabled();
-extern const char kGeminiCopresenceTrackSources[];
-
-// Feature flag for Gemini Dynamic Resizing.
-BASE_DECLARE_FEATURE(kGeminiResponseViewDynamicResizing);
-
-// Returns true if Gemini Dynamic Resizing is enabled.
-bool IsGeminiResponseViewDynamicResizingEnabled();
-
-// Feature flag for Gemini Dynamic Settings.
-BASE_DECLARE_FEATURE(kGeminiDynamicSettings);
-bool IsGeminiDynamicSettingsEnabled();
-
-// Feature flag for Actuation tools.
-BASE_DECLARE_FEATURE(kActuationTools);
-bool IsActuationEnabled();
+// Feature flag for Actor tools.
+BASE_DECLARE_FEATURE(kActorTools);
+bool IsActorEnabled();
+extern const char kActorToolsPageStabilityParam[];
+bool IsPageStabilityEnabled();
+base::TimeDelta GetActorObservationDelayTimeout();
+// Used to configure how long the PageStabilityMonitor in Chrome for iOS waits.
+base::TimeDelta GetActorPageStabilityMinWait();
+base::TimeDelta GetActorPageStabilityTimeout();
+// The maximum number of mutations allowed within a post-interaction observation
+// window for the page to be considered stable.
+int GetActorPageStabilityMutationCap();
+// The post-interaction observation window duration for page stability checking.
+base::TimeDelta GetActorPageStabilityWindowDuration();
+// The amount of time to wait for LCP if it hasn't occurred yet.
+//
+// Based on the Desktop equivalent at
+// https://source.chromium.org/chromium/chromium/src/+/main:chrome/common/chrome_features.cc;l=422;drc=9c4f58fb857251ee67e9d98abcfcacef0500e51d.
+base::TimeDelta GetActorPageStabilityLcpDelay();
+// The amount of time to wait for Autofill to finish parsing and predicting form
+// fields on the page.
+//
+// Based on the Desktop equivalent at
+// https://source.chromium.org/chromium/chromium/src/+/main:chrome/common/chrome_features.cc;l=428;drc=9c4f58fb857251ee67e9d98abcfcacef0500e51d.
+base::TimeDelta GetActorPageStabilityAutofillPredictionsTimeout();
 
 // Returns true if the specified tool is disabled via the "DisabledTools"
-// feature parameter of the `kActuationTools` feature.
+// feature parameter of the `kActorTools` feature.
 bool IsToolDisabled(optimization_guide::proto::Action::ActionCase tool);
+
+// Feature parameter for `kActorTools` controlling whether input views are
+// suppressed during Actor actuation.
+extern const char kActorToolsDisableInputDuringActuationParam[];
+
+// Returns true if input views (the software keyboard, input accessory views,
+// and tablet shortcut bar) should be suppressed during Actor actuation.
+bool ActorDisablesInputDuringActuation();
+
+// Feature flag controlling Actor origin gating.
+BASE_DECLARE_FEATURE(kActorOriginGating);
+
+// Returns true if Actor origin gating is enabled.
+bool IsActorOriginGatingEnabled();
+
+extern const char kActorOriginGatingExplicitParam[];
+extern const char kActorOriginGatingImplicitParam[];
+
+// Returns true if origin gating is enabled for explicit navigations.
+bool IsActorOriginGatingForExplicitNavigationEnabled();
+
+// Returns true if origin gating is enabled for implicit navigations.
+bool IsActorOriginGatingForImplicitNavigationEnabled();
 
 // Feature flag for Model based page classification experiment.
 BASE_DECLARE_FEATURE(kModelBasedPageClassification);
@@ -347,27 +305,53 @@ enum class PageActionMenuIconVariations {
 
 PageActionMenuIconVariations GetPageActionMenuIcon();
 
-// Feature flag for enabling Gemini backend migration.
-BASE_DECLARE_FEATURE(kGeminiBackendMigration);
-bool IsGeminiBackendMigrationEnabled();
+// Feature flag for enabling Project Aureus (quota enforcement and usage
+// limits).
+BASE_DECLARE_FEATURE(kGeminiAureus);
+bool IsGeminiAureusEnabled();
+
+// Parameter to enable or disable refreshing Gemini quota when the app enters
+// the foreground.
+inline constexpr char kGeminiAureusForegroundQuotaRefreshParam[] =
+    "foreground_quota_refresh_enabled";
+
+// Returns true if Project Aureus is enabled and refreshing quota on foreground
+// is enabled.
+bool IsGeminiAureusForegroundQuotaRefreshEnabled();
 
 // Feature flag for enabling Gemini actor.
 BASE_DECLARE_FEATURE(kGeminiActor);
 bool IsGeminiActorEnabled();
 
-// Feature flag for enabling rich APC (v2) extraction for Gemini.
-BASE_DECLARE_FEATURE(kGeminiRichAPCExtraction);
-bool IsGeminiRichAPCExtractionEnabled();
+// Parameter to enable or disable backgrounding in Gemini Actor.
+extern const char kGeminiActorBackgroundingParam[];
 
-// Feature flag to enable Gemini Floaty on all pages.
-BASE_DECLARE_FEATURE(kGeminiFloatyAllPages);
-bool IsGeminiFloatyAllPagesEnabled();
+// Returns true if backgrounding for Gemini Actor is enabled.
+bool IsGeminiActorBackgroundingEnabled();
 
-// Enables the GeminiMapsRichUI feature.
-BASE_DECLARE_FEATURE(kGeminiMapsRichUI);
+// Parameter for the interval between JS heartbeat pings that keep controlled
+// WebState WebContent processes alive in the background. The default, 400ms,
+// was found to be the sweet spot for keeping renderer processes alive and
+// accepting IPC messages (otherwise they drop their keep-alive assertions after
+// about 1 second of inactivity).
+extern const char
+    kGeminiActorBackgroundWebStateKeepAliveHeartbeatIntervalParam[];
 
-// Returns true if the GeminiMapsRichUI feature is enabled.
-bool IsGeminiMapsRichUIEnabled();
+// Returns the interval between JS heartbeat pings that keep controlled WebState
+// WebContent processes alive in the background.
+base::TimeDelta GetGeminiActorBackgroundWebStateKeepAliveHeartbeatInterval();
+
+// Parameter for the interval of the system progress heartbeat of the actor's
+// background tasks. Zero disables the heartbeat.
+extern const char kGeminiActorBackgroundProgressHeartbeatIntervalParam[];
+
+// Returns the interval of the system progress heartbeat of the actor's
+// background tasks.
+base::TimeDelta GetGeminiActorBackgroundProgressHeartbeatInterval();
+
+// The timeout for Page Context extraction during an Actor tab observation,
+// the "ActorTabObservationPageContextTimeout" parameter of `kGeminiActor`.
+base::TimeDelta GetActorTabObservationPageContextTimeout();
 
 // Enables the GeminiUnaryMigration feature.
 BASE_DECLARE_FEATURE(kGeminiUnaryMigration);
@@ -380,5 +364,212 @@ BASE_DECLARE_FEATURE(kGeminiBinaryMigration);
 
 // Returns true if the GeminiBinaryMigration feature is enabled.
 bool IsGeminiBinaryMigrationEnabled();
+
+// Enables the PageContextActionableOptimization feature.
+BASE_DECLARE_FEATURE(kPageContextActionableOptimization);
+
+// Returns true if the PageContextActionableOptimization feature is enabled.
+bool IsPageContextActionableOptimizationEnabled();
+
+// Enables the PageContextPdf feature. This allows PDFs to be used as context
+// for prompts for Gemini only. Other providers would have separate flags.
+BASE_DECLARE_FEATURE(kPageContextPdf);
+
+// Returns true if the PageContextPdf feature is enabled.
+bool IsPageContextPDFEnabled();
+
+// Enables the GeminiMultiTabContext feature.
+BASE_DECLARE_FEATURE(kGeminiMultiTabContext);
+
+// Returns true if the GeminiMultiTabContext feature is enabled.
+bool IsGeminiMultiTabContextEnabled();
+
+// Feature flag controlling the generalized Gemini entry flow outside of the
+// Page Action Menu.
+BASE_DECLARE_FEATURE(kGeneralizedGeminiEntryFlow);
+
+// Returns true if the generalized Gemini entry flow is enabled.
+bool IsGeneralizedGeminiEntryFlowEnabled();
+
+// Feature flag controlling Gemini Luminous.
+BASE_DECLARE_FEATURE(kGeminiLuminous);
+
+// Returns true if Gemini Luminous is enabled.
+bool IsGeminiLuminousEnabled();
+
+// Feature flag controlling App Switcher AI summarization.
+BASE_DECLARE_FEATURE(kAppSwitcherAISummarization);
+
+// Returns true if App Switcher AI summarization is enabled.
+bool IsAppSwitcherAISummarizationEnabled();
+
+#pragma mark - Debugging Features
+
+// Holds the variations of the BWG Promo Consent flow for debugging.
+enum class BWGPromoConsentVariations {
+  kDisabled = 0,
+  kSinglePage = 1,
+  kDoublePage = 2,
+  kSkipConsent = 3,
+  kForceFRE = 4,
+  kSkipNewUserDelay = 5,
+  kForceLiveFRE = 6,
+};
+extern const char kBWGPromoConsentParams[];
+
+// Returns the variation of the BWG Promo Consent flow.
+BWGPromoConsentVariations BWGPromoConsentVariationsParam();
+
+// Returns YES if the promo should be forced.
+bool ShouldForceBWGPromo();
+
+// Returns YES if the Gemini Live FRE should be forced.
+bool ShouldForceGeminiLiveFRE();
+
+// Returns YES if the Chrome FRE recency check should be skipped when evaluating
+// whether to show the Gemini on-navigation promo.
+bool ShouldSkipBWGPromoNewUserDelay();
+
+// Feature flag to enable BWG Promo Consent for debugging.
+BASE_DECLARE_FEATURE(kBWGPromoConsent);
+
+// Feature flag to enable the ActorServiceLogging feature for debugging.
+BASE_DECLARE_FEATURE(kActorServiceLogging);
+bool IsActorServiceLoggingEnabled();
+
+// Feature flag to enable the iOS bottom sheet migration.
+BASE_DECLARE_FEATURE(kIOSGeminiBottomSheetMigration);
+
+// Helper function to check if `kIOSGeminiBottomSheetMigration` is enabled.
+bool IsIOSGeminiBottomSheetMigrationEnabled();
+
+// Enables the GeminiQuizzes feature.
+BASE_DECLARE_FEATURE(kGeminiQuizzes);
+
+// Returns true if the GeminiQuizzes feature is enabled.
+bool IsGeminiQuizzesEnabled();
+
+// Parameter on GeminiQuizzes to open quizzes in a new tab instead of the Gemini
+// web modal.
+inline constexpr char kGeminiQuizzesOpenInNewTabParam[] =
+    "gemini_quizzes_open_in_new_tab";
+
+// Returns true if quizzes should open in a new tab instead of the Gemini web
+// modal.
+bool ShouldOpenGeminiQuizzesInNewTab();
+
+// Feature flag to enable the Gemini FRE UI refactoring.
+BASE_DECLARE_FEATURE(kGeminiFRERefactor);
+
+// Helper function to check if `kGeminiFRERefactor` is enabled.
+bool IsGeminiFRERefactorEnabled();
+
+// Feature flag to control the Gemini coordinator teardown crash fix.
+BASE_DECLARE_FEATURE(kGeminiCoordinatorTeardownFix);
+
+// Returns true if the Gemini coordinator teardown crash fix is enabled.
+bool IsGeminiCoordinatorTeardownFixEnabled();
+
+// Feature flag to enable the Gemini FRE experiment.
+BASE_DECLARE_FEATURE(kGeminiFREExperiment);
+
+// Variations of the Lightweight FRE promo title/string.
+enum class GeminiLightweightFREVariant {
+  kConvenience = 0,
+  kPageSharing = 1,
+  kDiverse = 2,
+};
+
+// Feature parameter for Gemini FRE experiment variations.
+extern const char kGeminiFREExperimentParam[];
+extern const char kGeminiFREExperimentParamVisualRich[];
+extern const char kGeminiFREExperimentParamLightweightConvenience[];
+extern const char kGeminiFREExperimentParamLightweightPageSharing[];
+extern const char kGeminiFREExperimentParamLightweightDiverse[];
+
+// Returns true if the Gemini FRE experiment is enabled (any variation).
+bool IsGeminiFREExperimentEnabled();
+
+// Returns true if the Visual Rich variant is enabled.
+bool IsGeminiVisualRichFREEnabled();
+
+// Returns true if any Lightweight variant is enabled.
+bool IsGeminiLightweightFREEnabled();
+
+// Returns the specific Lightweight variant configured for the experiment.
+GeminiLightweightFREVariant GetGeminiLightweightFREVariant();
+
+// Feature flag for Gemini Experimental Guided Onboarding.
+// Meant for experiments only.
+BASE_DECLARE_FEATURE(kGeminiExperimentalGuidedOnboarding);
+
+// Feature parameter to force Gemini Experimental Guided Onboarding for
+// debugging.
+extern const char kGeminiExperimentalGuidedOnboardingForceParam[];
+
+// Returns true if Gemini Experimental Guided Onboarding is enabled.
+bool IsGeminiExperimentalGuidedOnboardingEnabled();
+
+// Returns true if Gemini Experimental Guided Onboarding should be forced for
+// debugging.
+bool ShouldForceGeminiExperimentalGuidedOnboarding();
+
+// Controls whether blacked out bounding boxes for sensitive payment fields are
+// applied to the screenshot in `PageContext`. Matches Blink's
+// `kGlicScreenshotSensitivePaymentRedaction`.
+// Note: When enabled, this feature enforces screenshot payment redactions on
+// `PageContext` extractions that use rich extraction, overriding any local
+// `PageContextWrapperConfig` setting. It has no effect on light extractions.
+BASE_DECLARE_FEATURE(kPageContextScreenshotSensitivePaymentRedaction);
+
+// Returns true if `kPageContextScreenshotSensitivePaymentRedaction` is enabled.
+bool IsPageContextScreenshotSensitivePaymentRedactionEnabled();
+
+// Controls whether Autofill credit card redactions are applied to clear
+// sensitive field values in the `AnnotatedPageContent` (APC) proto. Matches
+// Blink's `kAnnotatedPageContentAutofillCreditCardRedactions`.
+// Note: When enabled, this feature enforces field value redactions on
+// `PageContext` extractions that use rich extraction, overriding any local
+// `PageContextWrapperConfig` setting. It has no effect on light extractions.
+BASE_DECLARE_FEATURE(kPageContextAutofillCreditCardRedactions);
+
+// Returns true if `kPageContextAutofillCreditCardRedactions` is
+// enabled.
+bool IsPageContextAutofillCreditCardRedactionsEnabled();
+
+// Controls whether Autofill OTP redactions are applied to clear sensitive
+// field values in the APC proto and screenshot. Matches Blink's
+// `kAnnotatedPageContentAutofillOtpRedactions`.
+// Note: When enabled, this feature enforces redactions on
+// `PageContext` extractions that use rich extraction, overriding any local
+// `PageContextWrapperConfig` setting. It has no effect on light extractions.
+BASE_DECLARE_FEATURE(kPageContextAutofillOtpRedactions);
+
+// Returns true if `kPageContextAutofillOtpRedactions` is enabled.
+bool IsPageContextAutofillOtpRedactionsEnabled();
+
+// Controls whether blacked out bounding boxes for password fields are applied
+// to the screenshot in `PageContext`. Matches Blink's
+// `kGlicScreenshotPasswordRedaction` behavior.
+// Note: When enabled, this feature enforces screenshot password redactions on
+// `PageContext` extractions that use rich extraction, overriding any local
+// `PageContextWrapperConfig` setting. It has no effect on light extractions.
+BASE_DECLARE_FEATURE(kPageContextScreenshotPasswordRedaction);
+
+// Returns true if `kPageContextScreenshotPasswordRedaction` is enabled.
+bool IsPageContextScreenshotPasswordRedactionEnabled();
+
+// When enabled, the "Get insights with Gemini chip" is disabled.
+BASE_DECLARE_FEATURE(kGeminiInsightsChipAblation);
+
+// Returns true if the `GeminiInsightsChipAblation` feature is enabled.
+bool IsGeminiInsightsChipAblationEnabled();
+
+// Feature flag gating passing Chrome iOS active Finch GWS variation IDs to the
+// embedded Gemini iOS SDK (`hostExperimentIDs`).
+BASE_DECLARE_FEATURE(kGeminiHostExperimentIDs);
+
+// Returns true if `kGeminiHostExperimentIDs` is enabled.
+bool IsGeminiHostExperimentIDsEnabled();
 
 #endif  // IOS_CHROME_BROWSER_INTELLIGENCE_FEATURES_FEATURES_H_

@@ -14,7 +14,6 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -28,12 +27,9 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
-import android.widget.Spinner;
 
 import androidx.annotation.DrawableRes;
 import androidx.test.core.app.ActivityScenario;
-import androidx.test.filters.MediumTest;
-import androidx.test.filters.SmallTest;
 
 import com.google.android.material.textfield.TextInputLayout;
 
@@ -47,34 +43,34 @@ import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.UserActionTester;
 import org.chromium.build.NullUtil;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.actor.ActorKeyedService;
+import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
 import org.chromium.chrome.browser.autofill.AutofillTestHelper;
 import org.chromium.chrome.browser.autofill.CreditCardScanner;
 import org.chromium.chrome.browser.autofill.PersonalDataManager;
 import org.chromium.chrome.browser.autofill.PersonalDataManager.CreditCard;
 import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
 import org.chromium.chrome.browser.autofill.PersonalDataManagerJni;
-import org.chromium.chrome.browser.autofill.settings.CreditCardScannerManager.FieldType;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.profiles.ProfileManagerUtilsJni;
+import org.chromium.chrome.browser.settings.MainSettings;
 import org.chromium.chrome.browser.settings.SettingsActivity;
 import org.chromium.chrome.browser.settings.SettingsIntentUtil;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.components.autofill.AutofillProfile;
+import org.chromium.components.autofill.ScanCreditCardPromptEntryPoint;
 import org.chromium.components.autofill.VirtualCardEnrollmentState;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
+import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.test.util.modaldialog.FakeModalDialogManager;
 
@@ -82,15 +78,12 @@ import java.util.List;
 
 /** Unit tests for {@link AutofillLocalCardEditorTest}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
-@EnableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_CVC_STORAGE})
-@DisableFeatures(ChromeFeatureList.SETTINGS_MULTI_COLUMN)
 public class AutofillLocalCardEditorTest {
     // This is a non-amex card without a CVC code.
     private static CreditCard getSampleLocalCard() {
         return new CreditCard(
                 /* guid= */ "",
-                /* origin= */ "",
+                /* isUserConfirmed= */ false,
                 /* isLocal= */ true,
                 /* name= */ "John Doe",
                 /* number= */ NON_AMEX_CARD_NUMBER,
@@ -107,7 +100,7 @@ public class AutofillLocalCardEditorTest {
     private static CreditCard getSampleLocalCardWithCvc() {
         return new CreditCard(
                 /* guid= */ "",
-                /* origin= */ "",
+                /* isUserConfirmed= */ false,
                 /* isLocal= */ true,
                 /* isVirtual= */ false,
                 /* name= */ "John Doe",
@@ -138,7 +131,7 @@ public class AutofillLocalCardEditorTest {
     private static CreditCard getSampleAmexCardWithCvc() {
         return new CreditCard(
                 /* guid= */ "",
-                /* origin= */ "",
+                /* isUserConfirmed= */ false,
                 /* isLocal= */ true,
                 /* isVirtual= */ false,
                 /* name= */ "John Doe",
@@ -178,8 +171,8 @@ public class AutofillLocalCardEditorTest {
     @Mock private SettingsNavigation mMockSettingsNavigation;
     @Mock private ChromeBrowserInitializer mMockInitializer;
     @Mock private CreditCardScanner mMockScanner;
-    @Mock private CreditCardScannerManager mMockScannerManager;
     @Mock private ProfileManagerUtilsJni mMockProfileManagerUtilsJni;
+    @Mock private ActorKeyedService mMockActorKeyedService;
 
     private UserActionTester mActionTester;
 
@@ -188,8 +181,6 @@ public class AutofillLocalCardEditorTest {
     private EditText mNicknameText;
     private TextInputLayout mNicknameLabel;
 
-    private Spinner mExpirationMonth;
-    private Spinner mExpirationYear;
     private EditText mExpirationDate;
     private EditText mCvc;
 
@@ -231,9 +222,12 @@ public class AutofillLocalCardEditorTest {
         ProfileManagerUtilsJni.setInstanceForTesting(mMockProfileManagerUtilsJni);
         ChromeBrowserInitializer.setForTesting(mMockInitializer);
         ProfileManager.setLastUsedProfileForTesting(mMockProfile);
+        ActorKeyedServiceFactory.setForTesting(mMockActorKeyedService);
         mActionTester = new UserActionTester();
 
         CreditCardScanner.setFactory(delegate -> mMockScanner);
+        SettingsIndexData.createInstance().resetNeedsIndexing();
+        MainSettings.setSkipPreferencesForTesting(true);
     }
 
     @After
@@ -242,6 +236,7 @@ public class AutofillLocalCardEditorTest {
             mActivityScenario.close();
         }
         mActionTester.tearDown();
+        SettingsIndexData.reset();
     }
 
     private void initFragment(CreditCard card) {
@@ -272,25 +267,16 @@ public class AutofillLocalCardEditorTest {
         mNicknameLabel = mSettingsActivity.findViewById(R.id.credit_card_nickname_label);
         mNicknameInvalidError =
                 mSettingsActivity.getString(R.string.autofill_credit_card_editor_invalid_nickname);
-        mExpirationMonth =
-                mSettingsActivity.findViewById(R.id.autofill_credit_card_editor_month_spinner);
-        mExpirationYear =
-                mSettingsActivity.findViewById(R.id.autofill_credit_card_editor_year_spinner);
         mExpirationDate = mSettingsActivity.findViewById(R.id.expiration_month_and_year);
 
         View cvcLegacyContainer = mSettingsActivity.findViewById(R.id.cvc_legacy_container);
         TextInputLayout cvcMaterialLabel =
                 mSettingsActivity.findViewById(R.id.credit_card_security_code_label_material);
 
-        if (ChromeFeatureList.sAndroidSettingsContainment.isEnabled()) {
-            cvcLegacyContainer.setVisibility(View.GONE);
-            cvcMaterialLabel.setVisibility(View.VISIBLE);
-            mCvc = NullUtil.assertNonNull(cvcMaterialLabel.getEditText());
-        } else {
-            cvcLegacyContainer.setVisibility(View.VISIBLE);
-            cvcMaterialLabel.setVisibility(View.GONE);
-            mCvc = mSettingsActivity.findViewById(R.id.cvc);
-        }
+        cvcLegacyContainer.setVisibility(View.GONE);
+        cvcMaterialLabel.setVisibility(View.VISIBLE);
+        mCvc = NullUtil.assertNonNull(cvcMaterialLabel.getEditText());
+
         mCvcHintImage = mSettingsActivity.findViewById(R.id.cvc_hint_image);
         mNumberText = mSettingsActivity.findViewById(R.id.credit_card_number_edit);
         mExpirationDateInvalidError =
@@ -328,7 +314,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void nicknameFieldEmpty_cardDoesNotHaveNickname() {
         initFragment(getSampleLocalCard());
 
@@ -337,7 +322,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void nicknameFieldSet_cardHasNickname() {
         CreditCard card = getSampleLocalCard();
         String nickname = "test nickname";
@@ -349,7 +333,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testNicknameFieldIsShown() {
         initFragment(getSampleLocalCard());
         // By default nickname label should be visible.
@@ -357,7 +340,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testInvalidNicknameShowsErrorMessage() {
         initFragment(getSampleLocalCard());
         // "Nickname 123" is an incorrect nickname because it contains digits.
@@ -369,40 +351,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
-    @DisableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_CVC_STORAGE})
-    public void testErrorMessageHiddenAfterNicknameIsEditedFromInvalidToValid() {
-        initFragment(getSampleLocalCard());
-        // "Nickname 123" is an incorrect nickname because it contains digits.
-        mNicknameText.setText("Nickname 123");
-
-        assertThat(mNicknameLabel.getError()).isEqualTo(mNicknameInvalidError);
-
-        // Set the nickname to valid one.
-        mNicknameText.setText("Valid Nickname");
-        assertThat(mNicknameLabel.getError()).isNull();
-        assertTrue(mCardEditor.validateFormAndUpdateErrorAndFocusErrorField());
-    }
-
-    @Test
-    @MediumTest
-    @DisableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_CVC_STORAGE})
-    public void testErrorMessageHiddenAfterNicknameIsEditedFromInvalidToEmpty() {
-        initFragment(getSampleLocalCard());
-        // "Nickname 123" is an incorrect nickname because it contains digits.
-        mNicknameText.setText("Nickname 123");
-
-        assertThat(mNicknameLabel.getError()).isEqualTo(mNicknameInvalidError);
-
-        // Set the nickname to null.
-        mNicknameText.setText(null);
-
-        assertThat(mNicknameLabel.getError()).isNull();
-        assertTrue(mCardEditor.validateFormAndUpdateErrorAndFocusErrorField());
-    }
-
-    @Test
-    @MediumTest
     public void testNicknameLengthCappedAt25Characters() {
         initFragment(getSampleLocalCard());
         String veryLongNickname = "This is a very very long nickname";
@@ -413,42 +361,18 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
-    @DisableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_CVC_STORAGE})
-    public void testExpirationDateSpinnerAreShownWhenCvcFlagOff() {
-        initFragment(getSampleLocalCardWithCvc());
-
-        // When the flag is off, month and year fields should be visible.
-        assertThat(mExpirationMonth.getVisibility()).isEqualTo(View.VISIBLE);
-        assertThat(mExpirationYear.getVisibility()).isEqualTo(View.VISIBLE);
-
-        assertTrue(mExpirationMonth.isShown());
-        assertTrue(mExpirationYear.isShown());
-
-        // The expiration date and the cvc fields should not be shown to the user.
-        assertFalse(mExpirationDate.isShown());
-        assertFalse(mCvc.isShown());
-    }
-
-    @Test
-    @MediumTest
     public void testExpirationDateAndSecurityCodeFieldsAreShown() {
         initFragment(getSampleLocalCardWithCvc());
 
-        // When the flag is on, expiration date and cvc fields should be visible.
+        // Expiration date and cvc fields should be visible.
         assertThat(mExpirationDate.getVisibility()).isEqualTo(View.VISIBLE);
         assertThat(mCvc.getVisibility()).isEqualTo(View.VISIBLE);
 
         assertTrue(mExpirationDate.isShown());
         assertTrue(mCvc.isShown());
-
-        // When the flag is on, month and year fields shouldn't be visible.
-        assertFalse(mExpirationMonth.isShown());
-        assertFalse(mExpirationYear.isShown());
     }
 
     @Test
-    @MediumTest
     public void securityCodeFieldSet_cardHasCvc() {
         CreditCard card = getSampleLocalCardWithCvc();
         String cvc = "234";
@@ -460,7 +384,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testSecurityCode_whenAmExCardIsSet_usesAmExCvcHintImage() {
         initFragment(getSampleAmexCardWithCvc());
 
@@ -468,7 +391,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testSecurityCode_whenNonAmExCardIsSet_usesDefaultCvcHintImage() {
         initFragment(getSampleLocalCardWithCvc());
 
@@ -476,7 +398,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testSecurityCode_whenCardIsNotSet_usesDefaultCvcHintImage() {
         initFragment(null);
 
@@ -484,7 +405,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testSecurityCode_whenAmExCardNumberIsEntered_usesAmExCvcHintImage() {
         initFragment(getSampleLocalCardWithCvc());
 
@@ -494,7 +414,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testSecurityCode_whenNonAmExCardNumberIsEntered_usesDefaultCvcHintImage() {
         initFragment(getSampleAmexCardWithCvc());
 
@@ -504,7 +423,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testSecurityCode_whenNumberIsChangedFromNonAmExToAmEx_usesAmExCvcHintImage() {
         initFragment(getSampleLocalCardWithCvc());
 
@@ -515,7 +433,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testSecurityCode_whenNumberIsChangedFromAmExToNonAmEx_usesDefaultCvcHintImage() {
         initFragment(getSampleLocalCardWithCvc());
 
@@ -526,7 +443,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void expirationDateFieldSet_cardHasExpirationDate() {
         CreditCard card = getSampleLocalCardWithCvc();
         String validExpirationMonth = "12";
@@ -543,7 +459,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testExpirationDate_whenInvalidDate_showsErrorMessage() {
         initFragment(getSampleLocalCardWithCvc());
         String invalidExpirationMonth = "14";
@@ -557,7 +472,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testExpirationDate_whenDateInPast_showsErrorMessage() {
         initFragment(getSampleLocalCardWithCvc());
         String validExpirationMonth = "12";
@@ -572,7 +486,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testExpirationDate_whenDateIsCorrected_removesErrorMessage() {
         CreditCard card = getSampleLocalCardWithCvc();
         String validExpirationMonth = "12";
@@ -594,7 +507,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testExpirationDate_whenDateIsEditedFromValidToIncomplete_disablesSaveButton() {
         initFragment(getSampleLocalCardWithCvc());
         String validExpirationMonth = "12";
@@ -615,7 +527,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testExpirationDate_whenDateIsEditedFromValidToEmpty_disablesSaveButton() {
         initFragment(getSampleLocalCardWithCvc());
         String validExpirationMonth = "12";
@@ -635,7 +546,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void
             testExpirationDate_whenCorrectingOnlyNickname_keepsSaveButtonDisabledDueToInvalidDate() {
         initFragment(getSampleLocalCardWithCvc());
@@ -668,7 +578,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void deleteCreditCardConfirmationDialog_deleteEntryCanceled_dialogDismissed() {
         CreditCard card = getSampleLocalCard();
         initFragment(card);
@@ -689,7 +598,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void
             deleteCreditCardConfirmationDialog_deleteEntryConfirmed_dialogDismissedAndEntryDeleted() {
         CreditCard card = getSampleLocalCard();
@@ -711,84 +619,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
-    @DisableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_CVC_STORAGE})
-    public void testRecordHistogram_whenNewCreditCardIsAddedWithoutCvc() {
-        initFragment(null);
-        // Mock that there are already 4 cards saved.
-        when(mMockPersonalDataManager.getCreditCardCountForSettings()).thenReturn(4);
-
-        // Expect histogram to record 4 for 4 existing cards.
-        HistogramWatcher saveCardCountHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectIntRecord(
-                                AutofillLocalCardEditor.CARD_COUNT_BEFORE_ADDING_NEW_CARD_HISTOGRAM,
-                                4)
-                        .build();
-
-        mNumberText.setText(NON_AMEX_CARD_NUMBER);
-        mExpirationMonth.setSelection(/* monthSelection= */ 1);
-        mExpirationYear.setSelection(/* yearSelection= */ 1);
-        mDoneButton.performClick();
-
-        saveCardCountHistogram.assertExpected();
-    }
-
-    @Test
-    @MediumTest
-    public void testRecordHistogram_whenNewCreditCardIsAddedWithCvc() {
-        initFragment(null);
-
-        // Mock that there are already 4 cards saved.
-        when(mMockPersonalDataManager.getCreditCardCountForSettings()).thenReturn(4);
-
-        // Expect histogram to record 4 for 4 existing cards.
-        HistogramWatcher saveCardCountHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectIntRecord(
-                                AutofillLocalCardEditor.CARD_COUNT_BEFORE_ADDING_NEW_CARD_HISTOGRAM,
-                                4)
-                        .build();
-
-        // Expect histogram to record false for adding a with existing cards.
-        HistogramWatcher saveCardWithoutExistingCardsHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectBooleanRecord(
-                                AutofillLocalCardEditor.CARD_ADDED_WITHOUT_EXISTING_CARDS_HISTOGRAM,
-                                false)
-                        .build();
-
-        mNumberText.setText(NON_AMEX_CARD_NUMBER);
-        mExpirationDate.setText(String.format("12/%s", AutofillTestHelper.nextYear().substring(2)));
-        mCvc.setText(/* code= */ "321");
-        mDoneButton.performClick();
-
-        saveCardCountHistogram.assertExpected();
-        saveCardWithoutExistingCardsHistogram.assertExpected();
-    }
-
-    @Test
-    @MediumTest
-    public void testRecordHistogram_whenNewCreditCardIsAddedWithoutExistingCards() {
-        initFragment(null);
-        // Expect histogram to record true for adding a card without existing cards.
-        HistogramWatcher saveCardWithoutExistingCardsHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectBooleanRecord(
-                                AutofillLocalCardEditor.CARD_ADDED_WITHOUT_EXISTING_CARDS_HISTOGRAM,
-                                true)
-                        .build();
-
-        mNumberText.setText(NON_AMEX_CARD_NUMBER);
-        mExpirationDate.setText(String.format("12/%s", AutofillTestHelper.nextYear().substring(2)));
-        mCvc.setText(/* code= */ "321");
-        mDoneButton.performClick();
-
-        saveCardWithoutExistingCardsHistogram.assertExpected();
-    }
-
-    @Test
-    @MediumTest
     public void testRecordUserAction_whenNewCreditCardIsAddedWithCvc() {
         initFragment(null);
         String validExpirationYear = AutofillTestHelper.nextYear();
@@ -804,7 +634,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testRecordUserAction_whenExistingCreditCardWithoutCvcIsEditedAndCvcIsLeftBlank() {
         initFragment(getSampleLocalCard());
         String validExpirationYear = AutofillTestHelper.nextYear();
@@ -819,7 +648,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testRecordUserAction_whenExistingCreditCardWithoutCvcIsEditedAndCvcIsAdded() {
         initFragment(getSampleLocalCard());
 
@@ -830,7 +658,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testRecordUserAction_whenExistingCreditCardWithCvcIsEditedAndCvcIsRemoved() {
         initFragment(getSampleLocalCardWithCvc());
 
@@ -842,7 +669,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testRecordUserAction_whenExistingCreditCardWithCvcIsEditedAndCvcIsUpdated() {
         initFragment(getSampleLocalCardWithCvc());
 
@@ -854,7 +680,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void testRecordUserAction_whenExistingCreditCardWithCvcIsEditedAndCvcIsUnchanged() {
         initFragment(getSampleLocalCardWithCvc());
         String validExpirationYear = AutofillTestHelper.nextYear();
@@ -869,128 +694,107 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
-    public void testRecordHistogram_whenAddCardFlowStarted() {
-        // Expect histogram to record add card flow.
-        HistogramWatcher addCardFlowHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectBooleanRecord(AutofillLocalCardEditor.ADD_CARD_FLOW_HISTOGRAM, true)
-                        .build();
-        initFragment(null);
-
-        addCardFlowHistogram.assertExpected();
-    }
-
-    @Test
-    @MediumTest
-    public void testRecordHistogram_whenAddCardFlowStartedWithoutExistingCards() {
-        // Expect histogram to record true for entering the add card flow without existing cards.
-        HistogramWatcher addCardFlowWithoutExistingCardsHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectBooleanRecord(
-                                AutofillLocalCardEditor
-                                        .ADD_CARD_FLOW_WITHOUT_EXISTING_CARDS_HISTOGRAM,
-                                true)
-                        .build();
-        initFragment(null);
-
-        addCardFlowWithoutExistingCardsHistogram.assertExpected();
-    }
-
-    @Test
-    @MediumTest
-    public void testRecordHistogram_whenAddCardFlowStartedWithExistingCards() {
-        when(mMockPersonalDataManager.getCreditCardsForSettings())
-                .thenReturn(List.of(getSampleLocalCard()));
-        // Expect histogram to record false for entering the card added with existing cards.
-        HistogramWatcher addCardFlowWithoutExistingCardsHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectBooleanRecord(
-                                AutofillLocalCardEditor
-                                        .ADD_CARD_FLOW_WITHOUT_EXISTING_CARDS_HISTOGRAM,
-                                false)
-                        .build();
-        initFragment(null);
-
-        addCardFlowWithoutExistingCardsHistogram.assertExpected();
-    }
-
-    @Test
-    @MediumTest
-    public void testRecordHistogram_notRecordedWhenCardEditFlowStarted() {
-        // If the editor is opened for editing an existing card, the 'add card' histograms should
-        // not be recorded.
-        HistogramWatcher addCardFlowHistogram =
-                HistogramWatcher.newBuilder()
-                        .expectNoRecords(AutofillLocalCardEditor.ADD_CARD_FLOW_HISTOGRAM)
-                        .expectNoRecords(
-                                AutofillLocalCardEditor
-                                        .ADD_CARD_FLOW_WITHOUT_EXISTING_CARDS_HISTOGRAM)
-                        .build();
-        initFragment(getSampleLocalCard());
-
-        addCardFlowHistogram.assertExpected();
-    }
-
-    @Test
-    @SmallTest
     public void getExpirationMonth_whenDoubleDigitMonth_returnsMonth() {
         assertThat(AutofillLocalCardEditor.getExpirationMonth("12/23")).isEqualTo("12");
     }
 
     @Test
-    @SmallTest
     public void getExpirationMonth_whenSingleDigitMonth_returnsMonthWithoutLeadingZero() {
         assertThat(AutofillLocalCardEditor.getExpirationMonth("02/23")).isEqualTo("2");
     }
 
     @Test
-    @SmallTest
     public void getExpirationYear_returnsYearWithPrefix() {
         assertThat(AutofillLocalCardEditor.getExpirationYear("12/23")).isEqualTo("2023");
     }
 
     @Test
-    @SmallTest
     public void testIsAmExCard_whenAmExCardNumberPrefixIsEntered_returnsTrue() {
         // Underlying JNI call is mocked for `isAmExCard` method.
         assertTrue(AutofillLocalCardEditor.isAmExCard(AMEX_CARD_NUMBER_PREFIX));
     }
 
     @Test
-    @SmallTest
     public void testIsAmExCard_whenNonAmExCardNumberPrefixIsEntered_returnsFalse() {
         // Underlying JNI call is mocked for `isAmExCard` method.
         assertFalse(AutofillLocalCardEditor.isAmExCard(NON_AMEX_CARD_NUMBER_PREFIX));
     }
 
     @Test
-    @MediumTest
-    public void scanButtonIsVisible() {
+    public void scanButtonIsVisible_newUser() {
+        HistogramWatcher histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Autofill.ScanCreditCardPrompt.NewUser.Shown.EntryPoint",
+                                ScanCreditCardPromptEntryPoint.SETTINGS_PAGE)
+                        .build();
         initFragment(null);
         assertEquals(View.VISIBLE, mScanButton.getVisibility());
+        histogramWatcher.assertExpected();
     }
 
     @Test
-    @MediumTest
+    public void scanButtonIsVisible_existingUser() {
+        when(mMockPersonalDataManager.getCreditCardsForSettings())
+                .thenReturn(List.of(getSampleLocalCard()));
+        HistogramWatcher histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Autofill.ScanCreditCardPrompt.ExistingUser.Shown.EntryPoint",
+                                ScanCreditCardPromptEntryPoint.SETTINGS_PAGE)
+                        .build();
+        initFragment(null);
+        assertEquals(View.VISIBLE, mScanButton.getVisibility());
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
     public void scannerCannotScan_scanButtonIsHidden() {
         when(mMockScanner.canScan()).thenReturn(false);
+        HistogramWatcher histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(
+                                "Autofill.ScanCreditCardPrompt.NewUser.Shown.EntryPoint")
+                        .build();
         initFragment(null);
 
         assertEquals(View.GONE, mScanButton.getVisibility());
+        histogramWatcher.assertExpected();
     }
 
     @Test
-    @MediumTest
-    public void scannerButtonClicked_scanIsCalled() {
+    public void scannerButtonClicked_scanIsCalled_newUser() {
         initFragment(null);
 
+        HistogramWatcher histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Autofill.ScanCreditCardPrompt.NewUser.Selected.EntryPoint",
+                                ScanCreditCardPromptEntryPoint.SETTINGS_PAGE)
+                        .build();
         mScanButton.performClick();
         verify(mMockScanner).scan(mSettingsActivity.getIntentRequestTracker());
+        histogramWatcher.assertExpected();
     }
 
     @Test
-    @MediumTest
+    public void scannerButtonClicked_scanIsCalled_existingUser() {
+        when(mMockPersonalDataManager.getCreditCardsForSettings())
+                .thenReturn(List.of(getSampleLocalCard()));
+        initFragment(null);
+
+        HistogramWatcher histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Autofill.ScanCreditCardPrompt.ExistingUser.Selected.EntryPoint",
+                                ScanCreditCardPromptEntryPoint.SETTINGS_PAGE)
+                        .build();
+        mScanButton.performClick();
+        verify(mMockScanner).scan(mSettingsActivity.getIntentRequestTracker());
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
     public void onScanCompleted_cardDataIsAdded() {
         initFragment(null);
         CreditCard card = getSampleLocalCard();
@@ -1015,7 +819,6 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
     public void paymentSettingsOnScanCompleted_twoDigitMonth() {
         initFragment(null);
         CreditCard card = getSampleLocalCard();
@@ -1035,102 +838,7 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
-    @DisableFeatures({
-        ChromeFeatureList.AUTOFILL_ENABLE_CVC_STORAGE
-    }) // Feature disabled to allow saving cards without expiration dates.
-    public void onCardSave_scannerManagerLogScanResultIsCalled() {
-        initFragment(null);
-        mCardEditor.setCreditCardScannerManagerForTesting(mMockScannerManager);
-        mNumberText.setText(NON_AMEX_CARD_NUMBER);
-
-        mDoneButton.performClick();
-
-        verify(mMockScannerManager).logScanResult();
-    }
-
-    @Test
-    @MediumTest
-    public void onFinishPage_scannerManagerFormClosedIsCalled() {
-        initFragment(null);
-        mCardEditor.setCreditCardScannerManagerForTesting(mMockScannerManager);
-
-        mCardEditor.finishPage();
-
-        verify(mMockScannerManager).formClosed();
-    }
-
-    @Test
-    @MediumTest
-    public void nameFieldEdited_scannerManagerFieldEditedIsCalledWithName() {
-        initFragment(null);
-        mCardEditor.setCreditCardScannerManagerForTesting(mMockScannerManager);
-        mNameText.setText("Okarun");
-
-        verify(mMockScannerManager).fieldEdited(FieldType.NAME);
-    }
-
-    @Test
-    @MediumTest
-    public void numberFieldEdited_scannerManagerFieldEditedIsCalledWithNumber() {
-        initFragment(null);
-        mCardEditor.setCreditCardScannerManagerForTesting(mMockScannerManager);
-        mNumberText.setText(NON_AMEX_CARD_NUMBER);
-
-        // Field edit may be called more than once because there are other listeners for the number
-        // field that format the number as it's entered into the text field.
-        verify(mMockScannerManager, atLeastOnce()).fieldEdited(FieldType.NUMBER);
-    }
-
-    @Test
-    @MediumTest
-    public void expirationDateFieldEdited_scannerManagerFieldEditedIsCalledWithMonthAndYear() {
-        initFragment(null);
-        mCardEditor.setCreditCardScannerManagerForTesting(mMockScannerManager);
-
-        mExpirationDate.setText("10/95");
-
-        verify(mMockScannerManager).fieldEdited(FieldType.MONTH);
-        verify(mMockScannerManager).fieldEdited(FieldType.YEAR);
-    }
-
-    @Test
-    @MediumTest
-    public void cvcFieldEdited_scannerManagerFieldEditedIsCalledWithUnknown() {
-        initFragment(null);
-        mCardEditor.setCreditCardScannerManagerForTesting(mMockScannerManager);
-
-        mCvc.setText("101");
-
-        verify(mMockScannerManager).fieldEdited(FieldType.UNKNOWN);
-    }
-
-    @Test
-    @MediumTest
-    @DisableFeatures({ChromeFeatureList.ANDROID_SETTINGS_CONTAINMENT})
-    public void saveCard_withBillingAddress_SettingsContainmentDisabled() {
-        CreditCard card = getSampleLocalCard();
-        List<AutofillProfile> profiles = setupBillingAddressProfiles();
-        initFragment(card);
-
-        mCardEditor.mBillingAddressSpinner.setSelection(
-                2); // 0 is "Select", 1 is address1, 2 is address2
-        mDoneButton.performClick();
-
-        verify(mMockPersonalDataManager)
-                .setCreditCard(
-                        argThat(
-                                c -> {
-                                    assertThat(c.getBillingAddressId())
-                                            .isEqualTo(profiles.get(1).getGUID());
-                                    return true;
-                                }));
-    }
-
-    @Test
-    @MediumTest
-    @EnableFeatures({ChromeFeatureList.ANDROID_SETTINGS_CONTAINMENT})
-    public void saveCard_withBillingAddress_SettingsContainmentEnabled() {
+    public void saveCard_withBillingAddress() {
         CreditCard card = getSampleLocalCard();
         List<AutofillProfile> profiles = setupBillingAddressProfiles();
         initFragment(card);
@@ -1153,9 +861,7 @@ public class AutofillLocalCardEditorTest {
     }
 
     @Test
-    @MediumTest
-    @EnableFeatures({ChromeFeatureList.ANDROID_SETTINGS_CONTAINMENT})
-    public void saveCard_noBillingAddressSelected_SettingsContainmentEnabled() {
+    public void saveCard_noBillingAddressSelected() {
         CreditCard card = getSampleLocalCard();
         setupBillingAddressProfiles();
         initFragment(card);

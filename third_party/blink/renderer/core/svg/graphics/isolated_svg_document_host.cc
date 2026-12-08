@@ -84,6 +84,7 @@ IsolatedSVGDocumentHost::IsolatedSVGDocumentHost(
     IsolatedSVGChromeClient& chrome_client,
     AgentGroupScheduler& agent_group_scheduler,
     scoped_refptr<const SharedBuffer> data,
+    const KURL& base_url,
     base::OnceClosure async_load_callback,
     const Settings* inherited_settings,
     const ColorProviderColorMaps* inherited_color_maps,
@@ -135,6 +136,7 @@ IsolatedSVGDocumentHost::IsolatedSVGDocumentHost(
         nullptr, mojo::NullRemote());
     frame->SetView(MakeGarbageCollected<LocalFrameView>(*frame));
     frame->Init(/*opener=*/nullptr, DocumentToken(),
+                /*initiator_state_token=*/InitiatorStateToken(),
                 /*policy_container=*/nullptr, StorageKey(),
                 /*document_ukm_source_id=*/ukm::kInvalidSourceId,
                 /*creator_base_url=*/NullUrl());
@@ -149,8 +151,8 @@ IsolatedSVGDocumentHost::IsolatedSVGDocumentHost(
   {
     TRACE_EVENT("blink",
                 "IsolatedSVGDocumentHost::IsolatedSVGDocumentHost::load");
-    frame->ForceSynchronousDocumentInstall(AtomicString("image/svg+xml"),
-                                           *data);
+    frame->ForceSynchronousDocumentInstall(AtomicString("image/svg+xml"), *data,
+                                           base_url);
   }
 
   // Set up our Page reference after installing our document. This avoids
@@ -216,9 +218,10 @@ void IsolatedSVGDocumentHost::LoadCompleted() {
 
     case kWaitingForAsyncLoadCompletion:
       // Because LoadCompleted() is called synchronously from
-      // Document::ImplicitClose(), we defer AsyncLoadCompleted() to avoid
-      // potential bugs and timing dependencies around ImplicitClose() and
-      // to make LoadEventFinished() true when AsyncLoadCompleted() is called.
+      // Document::DispatchLoadEventAndFinalize(), we defer AsyncLoadCompleted()
+      // to avoid potential bugs and timing dependencies around
+      // DispatchLoadEventAndFinalize() and to make LoadEventFinished() true
+      // when AsyncLoadCompleted() is called.
       async_load_task_handle_ = PostCancellableTask(
           *GetFrame()->GetTaskRunner(TaskType::kInternalLoading), FROM_HERE,
           BindOnce(&IsolatedSVGDocumentHost::AsyncLoadCompleted,

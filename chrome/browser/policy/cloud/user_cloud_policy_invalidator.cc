@@ -35,7 +35,7 @@ UserCloudPolicyInvalidator::UserCloudPolicyInvalidator(
     Profile* profile,
     CloudPolicyManager* policy_manager)
     : profile_(profile), policy_manager_(policy_manager) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M162);
 
   // Register for notification that profile creation is complete. The
   // invalidator must not be initialized before then because the invalidation
@@ -51,7 +51,7 @@ UserCloudPolicyInvalidator::UserCloudPolicyInvalidator(
 UserCloudPolicyInvalidator::~UserCloudPolicyInvalidator() = default;
 
 void UserCloudPolicyInvalidator::StartExtensionInstallInvalidator() {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   CHECK(base::FeatureList::IsEnabled(
       policy::features::kEnableExtensionInstallPolicyFetching));
 
@@ -76,21 +76,16 @@ void UserCloudPolicyInvalidator::StartExtensionInstallInvalidator() {
 
 void UserCloudPolicyInvalidator::Shutdown() {
   profile_observation_.Reset();
-  if (invalidator_) {
-    invalidator_->Shutdown();
     invalidator_.reset();
-  }
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  if (extension_install_invalidator_) {
-    extension_install_invalidator_->Shutdown();
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
     extension_install_invalidator_.reset();
-  }
 #endif
 }
 
 void UserCloudPolicyInvalidator::OnProfileInitializationComplete(
     Profile* profile) {
-  DCHECK(profile_observation_.IsObservingSource(profile));
+  CHECK(profile_observation_.IsObservingSource(profile),
+        base::NotFatalUntil::M162);
   profile_observation_.Reset();
 
   // Initialize now that profile creation is complete and the invalidation

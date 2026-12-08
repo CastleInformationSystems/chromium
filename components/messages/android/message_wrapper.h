@@ -55,9 +55,14 @@ class MessageWrapper {
   void SetPrimaryButtonText(const std::u16string& primary_button_text);
   int GetPrimaryButtonTextMaxLines();
   void SetPrimaryButtonTextMaxLines(int max_lines);
+  PrimaryWidgetAppearance GetPrimaryWidgetAppearance();
+  void SetPrimaryWidgetAppearance(PrimaryWidgetAppearance appearance);
   std::u16string GetSecondaryButtonMenuText();
   void SetSecondaryButtonMenuText(
       const std::u16string& secondary_button_menu_text);
+  std::u16string GetSecondaryIconContentDescription();
+  void SetSecondaryIconContentDescription(
+      const std::u16string& secondary_icon_content_description);
 
   // Methods to manage secondary menu items.
   void SetSecondaryMenuMaxSize(SecondaryMenuMaxSize max_size);
@@ -116,6 +121,8 @@ class MessageWrapper {
     return java_window_android_;
   }
 
+  bool is_in_queue() const { return is_in_queue_; }
+
   const SkBitmap GetIconBitmap();
 
  private:
@@ -125,7 +132,7 @@ class MessageWrapper {
   SecondaryMenuItemSelectedCallback secondary_menu_item_selected_callback_;
   DismissCallback dismiss_callback_;
   // True if message is in queue.
-  bool message_enqueued_;
+  bool is_in_queue_;
   base::android::ScopedJavaGlobalRef<jobject> java_window_android_;
 
   SecondaryMenuMaxSize secondary_menu_max_size_ = SecondaryMenuMaxSize::SMALL;

@@ -16,6 +16,7 @@ import sys
 import textwrap
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Collection
 from typing import Any
 
@@ -35,14 +36,17 @@ DEFAULT_EXTENSIONS = [
 ]
 DEFAULT_SKILLS = []
 
-MODEL = 'gemini-2.5-pro'
+MODEL = 'gemini-3-flash-preview'
 
 
 @dataclasses.dataclass
 class GeminiCliArguments:
     """Information that is relevant to starting gemini-cli for a test."""
+
     # The command to run gemini-cli.
-    command: list[str]
+    base_gemini_cli_cmd: list[str]
+    # Additional arguments to pass to gemini-cli when running a test.
+    gemini_cli_args: list[str]
     # The home directory that gemini-cli will use.
     home_dir: pathlib.Path | None
     # The environment that gemini-cli will be started in.
@@ -58,6 +62,11 @@ class GeminiCliArguments:
     # How wide to treat the console that gemini-cli is run in.
     console_width: int
 
+    @property
+    def command(self):
+        """The command to use to run a test in gemini-cli."""
+        return self.base_gemini_cli_cmd + self.gemini_cli_args
+
 
 def _stream_reader(stream, output_list: list[str], width):
     """Reads a stream line-by-line and appends to a list."""
@@ -65,7 +74,8 @@ def _stream_reader(stream, output_list: list[str], width):
         for line in iter(stream.readline, ''):
             output_list.append(line)
             wrapped_text = '\n'.join(
-                textwrap.wrap(line.rstrip('\r\n'), width=width))
+                textwrap.wrap(line.rstrip('\r\n'), width=width)
+            )
             sys.stderr.write(wrapped_text + '\n')
     except OSError:
         # Stream may be closed unexpectedly
@@ -74,9 +84,15 @@ def _stream_reader(stream, output_list: list[str], width):
         stream.close()
 
 
-def _get_sandbox_image_tag() -> str | None:
-    """Gets the full sandbox image tag."""
-    gemini_version = gemini_helpers.get_gemini_version()
+def _get_sandbox_image_tag(gemini_cli_cmd: list[str]) -> str | None:
+    """Gets the full sandbox image tag.
+
+    Args:
+        gemini_cli_cmd: The command to run Gemini CLI.
+    """
+    gemini_version = gemini_helpers.get_gemini_version(
+        gemini_cli_cmd=tuple(gemini_cli_cmd)
+    )
     if not gemini_version:
         logging.error('Failed to get gemini version.')
         return None
@@ -92,16 +108,19 @@ def _get_container_path(sandbox_image: str | None) -> str | None:
     # This is a Go template that iterates over all environment variables in the
     # image's configuration and prints each one on a new line.
     command = [
-        'docker', 'inspect',
+        'docker',
+        'inspect',
         r'--format={{range .Config.Env}}{{printf "%s\n" .}}{{end}}',
-        sandbox_image
+        sandbox_image,
     ]
     try:
-        result = subprocess.run(command,
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE,
-                                text=True,
-                                check=True)
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
         logging.debug('docker inspect output:\n%s', result.stdout)
         for line in result.stdout.splitlines():
             if line.startswith('PATH='):
@@ -118,31 +137,56 @@ def _get_container_path(sandbox_image: str | None) -> str | None:
 
 
 def _get_env_with_overrides(
-        home: pathlib.Path | None = None,
-        sandbox_flags: list[str] | None = None,
-        sandbox_image: str | None = None) -> dict[str, str]:
+    home: pathlib.Path | None = None,
+    sandbox_flags: list[str] | None = None,
+    sandbox_image: str | None = None,
+) -> dict[str, str]:
     """Returns a copy of the environment with the given overrides."""
     env = os.environ.copy()
     if home:
         env['HOME'] = str(home)
         logging.debug('HOME: %s', env.get('HOME'))
+        mock_bin_path = home / 'mock_bin'
+        env['PATH'] = f"{mock_bin_path}:{env.get('PATH', '')}"
+        logging.debug('PATH: %s', env.get('PATH'))
     if sandbox_flags:
         env['SANDBOX_FLAGS'] = ' '.join(sandbox_flags)
         logging.debug('SANDBOX_FLAGS: %s', env.get('SANDBOX_FLAGS'))
     if sandbox_image:
         env['GEMINI_SANDBOX_IMAGE'] = sandbox_image
-        logging.debug('GEMINI_SANDBOX_IMAGE: %s',
-                      env.get('GEMINI_SANDBOX_IMAGE'))
+        logging.debug(
+            'GEMINI_SANDBOX_IMAGE: %s', env.get('GEMINI_SANDBOX_IMAGE')
+        )
     return env
 
 
-def _install_extensions(extensions: Collection[str] | None = None,
-                        home_dir: pathlib.Path | None = None) -> None:
+def _install_extensions(
+    gemini_cli_cmd: list[str],
+    extensions: Collection[str] | None = None,
+    home_dir: pathlib.Path | None = None,
+) -> None:
+    """Installs the provided extensions.
+
+    Args:
+        gemini_cli_cmd: The command to use to run Gemini CLI when installing
+            extensions.
+        extensions: An optional collection of extension names to install.
+        home_dir: An optional home directory to use for installing extensions.
+    """
     # The installation script should identify the working tree as the "repo
     # root", so use the copy in the working tree with the CWD set
     # appropriately for subprocesses like `git`.
     if not extensions:
         return
+
+    if len(gemini_cli_cmd) != 1:
+        raise RuntimeError(
+            f'Gemini CLI command {gemini_cli_cmd} cannot be '
+            f'used when installing extensions since only a '
+            f'single path can be passed to the install script. '
+            f'If this is actually needed, the install and test '
+            f'scripts will need to be refactored.'
+        )
 
     logging.info('Installing extensions: %s', extensions)
     command = [
@@ -150,25 +194,32 @@ def _install_extensions(extensions: Collection[str] | None = None,
         pathlib.Path('agents', 'extensions', 'install.py'),
         '--extra-extensions-dir',
         pathlib.Path('agents', 'testing', 'extensions'),
+        '--gemini-cli-bin',
+        gemini_cli_cmd[0],
         'add',
         '--copy',
         '--skip-prompt',
         *extensions,
     ]
-    result = subprocess.run(command,
-                            env=_get_env_with_overrides(home=home_dir),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            check=False)
+    result = subprocess.run(
+        command,
+        env=_get_env_with_overrides(home=home_dir),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
     logging.debug('Extension install output:\n%s', result.stdout)
     result.check_returncode()
-    logging.debug('Installed extensions:\n%s',
-                  _get_installed_extensions(home_dir))
+    logging.debug(
+        'Installed extensions:\n%s',
+        _get_installed_extensions(gemini_cli_cmd, home_dir),
+    )
 
 
-def _install_skills(skills: Collection[str] | None = None,
-                    home_dir: pathlib.Path | None = None) -> None:
+def _install_skills(
+    skills: Collection[str] | None = None, home_dir: pathlib.Path | None = None
+) -> None:
     """Installs skills into the home directory.
 
     Args:
@@ -184,6 +235,8 @@ def _install_skills(skills: Collection[str] | None = None,
 
     for skill in skills:
         src = pathlib.Path('agents', 'skills', skill)
+        if not src.exists():
+            src = pathlib.Path('internal', 'agents', 'skills', skill)
         dest = skills_dir / skill
         if not src.exists():
             raise FileNotFoundError(f'Skill {skill} not found at {src}')
@@ -219,7 +272,8 @@ def _apply_changes(changes: list[dict[str, str]]) -> None:
     for change in changes:
         if len(change) != 1:
             raise ValueError(
-                'Invalid change object: must have exactly one key.')
+                'Invalid change object: must have exactly one key.'
+            )
 
         if 'apply' in change:
             subprocess.check_call(['git', 'apply', change['apply']])
@@ -227,15 +281,39 @@ def _apply_changes(changes: list[dict[str, str]]) -> None:
             subprocess.check_call(['git', 'add', change['stage']])
         else:
             raise ValueError(
-                'Invalid change object: key must be "apply" or "stage".')
+                'Invalid change object: key must be "apply" or "stage".'
+            )
 
 
-def _get_installed_extensions(home_dir: pathlib.Path | None) -> str:
-    """Returns a string listing the installed extensions."""
+def _get_installed_extensions(
+    gemini_cli_cmd: list[str], home_dir: pathlib.Path | None
+) -> str:
+    """Check installed Gemini CLI extensions.
+
+    Args:
+        gemini_cli_cmd: The command to use to run Gemini CLI when listing
+            extensions.
+        home_dir: An optional home directory to use when listing extensions.
+
+    Returns:
+        A list of installed extension names.
+    """
+
+    if len(gemini_cli_cmd) != 1:
+        raise RuntimeError(
+            f'Gemini CLI command {gemini_cli_cmd} cannot be '
+            f'used when installing extensions since only a '
+            f'single path can be passed to the install script. '
+            f'If this is actually needed, the install and test '
+            f'scripts will need to be refactored.'
+        )
+
     return subprocess.check_output(
         [
             sys.executable,
             pathlib.Path('agents', 'extensions', 'install.py'),
+            '--gemini-cli-bin',
+            gemini_cli_cmd[0],
             'list',
         ],
         env=_get_env_with_overrides(home_dir),
@@ -243,7 +321,9 @@ def _get_installed_extensions(home_dir: pathlib.Path | None) -> str:
     )
 
 
-def _get_sandbox_flags() -> tuple[list[str], str]:
+def _get_sandbox_flags(
+    gemini_cli_cmd: list[str], home_dir: pathlib.Path | None = None
+) -> tuple[list[str], str]:
     """Gets flags for the gemini-cli sandbox.
 
     Returns:
@@ -254,22 +334,38 @@ def _get_sandbox_flags() -> tuple[list[str], str]:
     sandbox_flags = []
     depot_tools_path = checkout_helpers.get_depot_tools_path()
     if not depot_tools_path:
-        return ([],
-                'Sandbox requires depot_tools, but it could not be located.')
+        return (
+            [],
+            'Sandbox requires depot_tools, but it could not be located.',
+        )
     sandbox_flags.append(f'-v {depot_tools_path.as_posix()}:/depot_tools')
 
-    container_path = _get_container_path(_get_sandbox_image_tag())
+    if home_dir:
+        mock_bin_path = home_dir / 'mock_bin'
+        sandbox_flags.append(f'-v {mock_bin_path.as_posix()}:/mock_bin')
+
+    container_path = _get_container_path(
+        _get_sandbox_image_tag(gemini_cli_cmd=gemini_cli_cmd)
+    )
     if container_path:
-        sandbox_flags.append(f'-e PATH=/depot_tools:{container_path}')
+        if home_dir:
+            sandbox_flags.append(
+                f'-e PATH=/mock_bin:/depot_tools:{container_path}'
+            )
+        else:
+            sandbox_flags.append(f'-e PATH=/depot_tools:{container_path}')
     else:
-        return ([], 'Could not determine container PATH. PATH will not be '
-                'overridden.')
+        return (
+            [],
+            'Could not determine container PATH. PATH will not be overridden.',
+        )
 
     return sandbox_flags, ''
 
 
-def _configure_gemini_cli(home_dir: pathlib.Path,
-                          telemetry_outfile: pathlib.Path) -> None:
+def _configure_gemini_cli(
+    home_dir: pathlib.Path, telemetry_outfile: pathlib.Path
+) -> None:
     """Configures gemini-cli via its settings files.
 
     Args:
@@ -295,6 +391,9 @@ def _configure_gemini_cli(home_dir: pathlib.Path,
     settings_json['telemetry']['enabled'] = True
     settings_json['telemetry']['outfile'] = str(telemetry_outfile)
 
+    settings_json.setdefault('tools', {})
+    settings_json['tools']['useRipgrep'] = True
+
     with open(settings_file, 'w', encoding='utf-8') as outfile:
         json.dump(settings_json, outfile)
 
@@ -311,13 +410,18 @@ def _configure_gemini_cli(home_dir: pathlib.Path,
 
     with open(trusted_folders_file, 'w', encoding='utf-8') as outfile:
         json.dump(trusted_folders_json, outfile)
-    logging.debug('Wrote trusted folder %s: %s', trusted_folders_file,
-                  trusted_folders_json)
+    logging.debug(
+        'Wrote trusted folder %s: %s',
+        trusted_folders_file,
+        trusted_folders_json,
+    )
 
 
 def _get_gemini_cli_arguments(
-        provider_vars: dict[str, Any], provider_config: dict[str, Any],
-        user_prompt: str) -> tuple[GeminiCliArguments | None, str]:
+    provider_vars: dict[str, Any],
+    provider_config: dict[str, Any],
+    user_prompt: str,
+) -> tuple[GeminiCliArguments | None, str]:
     """Collects arguments relevant to starting/running gemini-cli.
 
     Args:
@@ -332,40 +436,45 @@ def _get_gemini_cli_arguments(
         be a non-empty string containing the error message.
     """
     try:
-        unparsed_timeout = provider_config.get('timeoutSeconds',
-                                               DEFAULT_TIMEOUT_SECONDS)
+        unparsed_timeout = provider_config.get(
+            'timeoutSeconds', DEFAULT_TIMEOUT_SECONDS
+        )
         timeout_seconds = int(unparsed_timeout)
     except (ValueError, TypeError):
         return None, f'Failed to parse timeout from {unparsed_timeout}'
 
-    command = []
+    base_gemini_cli_cmd = []
+    gemini_cli_args = []
     node_bin = provider_vars.get('node_bin')
     if node_bin:
-        command.append(node_bin)
+        base_gemini_cli_cmd.append(node_bin)
     gemini_cli_bin = provider_vars.get('gemini_cli_bin')
     if gemini_cli_bin:
-        command.append(gemini_cli_bin)
+        base_gemini_cli_cmd.append(gemini_cli_bin)
     else:
-        command = gemini_helpers.get_gemini_command()
-    command.extend(['-y', '--model', MODEL])
-
-    sandbox_flags = []
-    if provider_vars.get('sandbox', False):
-        command.append('--sandbox')
-        sandbox_flags, error = _get_sandbox_flags()
-        if error:
-            return None, error
+        base_gemini_cli_cmd = gemini_helpers.get_gemini_command()
+    gemini_cli_args.extend(['-y', '--model', MODEL])
 
     home_dir_str = provider_vars.get('home_dir')
     home_dir = pathlib.Path(home_dir_str) if home_dir_str else None
 
+    sandbox_flags = []
+    if provider_vars.get('sandbox', False):
+        gemini_cli_args.append('--sandbox')
+        sandbox_flags, error = _get_sandbox_flags(base_gemini_cli_cmd, home_dir)
+        if error:
+            return None, error
+
     return GeminiCliArguments(
-        command=command,
+        base_gemini_cli_cmd=base_gemini_cli_cmd,
+        gemini_cli_args=gemini_cli_args,
         home_dir=home_dir,
         env=_get_env_with_overrides(
             home=home_dir,
             sandbox_flags=sandbox_flags,
-            sandbox_image=_get_sandbox_image_tag(),
+            sandbox_image=_get_sandbox_image_tag(
+                gemini_cli_cmd=base_gemini_cli_cmd
+            ),
         ),
         timeout_seconds=timeout_seconds,
         system_prompt=_get_system_prompt(provider_config),
@@ -388,7 +497,8 @@ def _get_system_prompt(provider_config: dict[str, Any]) -> str:
 
 
 def _run_gemini_cli_with_output_streaming(
-        arguments: GeminiCliArguments) -> tuple[subprocess.Popen, list[str]]:
+    arguments: GeminiCliArguments,
+) -> tuple[subprocess.Popen, list[str]]:
     """Runs gemini-cli and with output streamed to console.
 
     The caller is responsible for handling any exceptions that may arise from
@@ -407,19 +517,20 @@ def _run_gemini_cli_with_output_streaming(
     process = None
     combined_output = []
     try:
-        pathlib.Path('GEMINI.md').write_text(arguments.template_prompt,
-                                             encoding='utf-8')
+        pathlib.Path('GEMINI.md').write_text(
+            arguments.template_prompt, encoding='utf-8'
+        )
         with tempfile_ext.mkstemp_closed(suffix='.md') as system_prompt_path:
-
             # If a system prompt is included in the test it should replace the
             # gemini cli system prompt and is not just another user prompt.
             env = arguments.env
             if arguments.system_prompt:
-                system_prompt_path.write_text(arguments.system_prompt,
-                                              encoding='utf-8')
+                system_prompt_path.write_text(
+                    arguments.system_prompt, encoding='utf-8'
+                )
                 env['GEMINI_SYSTEM_MD'] = str(system_prompt_path)
 
-            process = subprocess.Popen(  # pylint: disable=consider-using-with
+            process = subprocess.Popen(
                 arguments.command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -430,12 +541,13 @@ def _run_gemini_cli_with_output_streaming(
             )
             process.stdin.write(arguments.user_prompt)
             process.stdin.close()
-            logging.info('--- Streaming Output (Timeout: %ss) ---',
-                         arguments.timeout_seconds)
+            logging.info(
+                '--- Streaming Output (Timeout: %ss) ---',
+                arguments.timeout_seconds,
+            )
             output_thread = threading.Thread(
                 target=_stream_reader,
-                args=(process.stdout, combined_output,
-                      arguments.console_width),
+                args=(process.stdout, combined_output, arguments.console_width),
                 daemon=True,
             )
             output_thread.start()
@@ -452,8 +564,7 @@ def _run_gemini_cli_with_output_streaming(
                 logging.warning('Output thread did not cleanly terminate.')
 
 
-def _parse_telemetry_data(
-        telemetry_file: pathlib.Path) -> list[dict[str, Any]]:
+def _parse_telemetry_data(telemetry_file: pathlib.Path) -> list[dict[str, Any]]:
     """Parses gemini-cli telemetry into a list of JSON objects.
 
     Args:
@@ -484,7 +595,8 @@ def _parse_telemetry_data(
 
 
 def _extract_token_usage(
-        telemetry_data: list[dict[str, Any]]) -> dict[str, int]:
+    telemetry_data: list[dict[str, Any]],
+) -> dict[str, int]:
     """Extracts token usage data from gemini-cli telemetry.
 
     Args:
@@ -511,8 +623,10 @@ def _extract_token_usage(
                 if sm.get('scope', {}).get('name') != 'gemini-cli':
                     continue
                 for metric in sm.get('metrics', []):
-                    if (metric.get('descriptor', {}).get('name')
-                            != 'gemini_cli.token.usage'):
+                    if (
+                        metric.get('descriptor', {}).get('name')
+                        != 'gemini_cli.token.usage'
+                    ):
                         continue
                     for dp in metric.get('dataPoints', []):
                         token_type = dp['attributes']['type']
@@ -525,7 +639,8 @@ def _extract_token_usage(
 
 
 def _extract_tool_calls(
-        telemetry_data: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    telemetry_data: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Extracts tool call data from gemini-cli telemetry.
 
     Args:
@@ -546,27 +661,25 @@ def _extract_tool_calls(
         if attributes.get('event.name') == 'gemini_cli.tool_call':
             function_name = attributes.get('function_name')
             if function_name:
-                tool_calls.append({
-                    'function_name':
-                    function_name,
-                    'function_args':
-                    attributes.get('function_args', ''),
-                    'success':
-                    attributes.get('success', False),
-                    'duration_ms':
-                    attributes.get('duration_ms', 0),
-                    'tool_type':
-                    attributes.get('tool_type', ''),
-                    'mcp_server_name':
-                    attributes.get('mcp_server_name', ''),
-                    'extension_name':
-                    attributes.get('extension_name', ''),
-                })
+                tool_calls.append(
+                    {
+                        'function_name': function_name,
+                        'function_args': attributes.get('function_args', ''),
+                        'success': attributes.get('success', False),
+                        'duration_ms': attributes.get('duration_ms', 0),
+                        'tool_type': attributes.get('tool_type', ''),
+                        'mcp_server_name': attributes.get(
+                            'mcp_server_name', ''
+                        ),
+                        'extension_name': attributes.get('extension_name', ''),
+                    }
+                )
     return tool_calls
 
 
-def call_api(prompt: str, options: dict[str, Any],
-             context: dict[str, Any]) -> dict[str, Any]:
+def call_api(
+    prompt: str, options: dict[str, Any], context: dict[str, Any]
+) -> dict[str, Any]:
     """A flexible promptfoo provider that runs a command-line tool.
 
     This provider streams the tool's output and captures artifacts with a
@@ -576,21 +689,86 @@ def call_api(prompt: str, options: dict[str, Any],
     provider_vars = context.get('vars', {}) if context else {}
     logging.basicConfig(
         level=logging.DEBUG
-        if provider_vars.get('verbose', False) else logging.INFO,
+        if provider_vars.get('verbose', False)
+        else logging.INFO,
         format='%(message)s',
     )
     logging.debug('options: %s', json.dumps(options, indent=2))
     logging.debug('context: %s', json.dumps(context, indent=2))
 
     with tempfile_ext.mkstemp_closed() as telemetry_outfile:
-        return _run_gemini_cli_with_telemetry_output(provider_config,
-                                                     provider_vars, prompt,
-                                                     telemetry_outfile)
+        return _run_gemini_cli_with_telemetry_output(
+            provider_config, provider_vars, prompt, telemetry_outfile
+        )
+
+
+def _install_mock_commands(
+    provider_config: dict[str, Any], home_dir: pathlib.Path
+) -> None:
+    """Installs generic mock executables in home_dir/mock_bin."""
+    mocks = provider_config.get('mocks', [])
+    if not mocks:
+        return
+
+    mock_bin_dir = home_dir / 'mock_bin'
+    mock_bin_dir.mkdir(parents=True, exist_ok=True)
+
+    command_rules = defaultdict(list)
+    for mock in mocks:
+        command = mock.get('command')
+        if not command:
+            raise ValueError('Mock command has no command name.')
+        rules = mock.get('rules', [])
+        command_rules[command].extend(rules)
+
+    for command, rules in command_rules.items():
+        cmd_path = mock_bin_dir / command
+
+        # Generate Python script content
+        rules_json = json.dumps(rules, indent=4)
+        script_content = textwrap.dedent(f"""\
+            #!/usr/bin/env python3
+            import sys
+            import fnmatch
+            import json
+
+            RULES = {rules_json}
+
+            def match_args(rule_args, sys_args):
+                args_str = " ".join(sys_args)
+                return all(fnmatch.fnmatch(args_str, f"*{{pattern}}*") for pattern in rule_args)
+
+            def main():
+                args = sys.argv[1:]
+                for rule in RULES:
+                    if match_args(rule.get("args", []), args):
+                        if rule.get("stdout"):
+                            sys.stdout.write(rule["stdout"])
+                        if rule.get("stderr"):
+                            sys.stderr.write(rule["stderr"])
+                        sys.exit(rule.get("exit_code", 0))
+
+                sys.stderr.write(f"Mock command {command} failed to match arguments: {{args}}\\n")
+                sys.exit(1)
+
+            if __name__ == "__main__":
+                main()
+        """)
+        cmd_path.write_text(script_content, encoding='utf-8')
+        cmd_path.chmod(0o755)
+        logging.info(
+            'Installed generic mock command: %s with %d rules',
+            command,
+            len(rules),
+        )
 
 
 def _run_gemini_cli_with_telemetry_output(
-        provider_config: dict[str, Any], provider_vars: dict[str, Any],
-        user_prompt: str, telemetry_outfile: pathlib.Path) -> dict[str, Any]:
+    provider_config: dict[str, Any],
+    provider_vars: dict[str, Any],
+    user_prompt: str,
+    telemetry_outfile: pathlib.Path,
+) -> dict[str, Any]:
     """Runs gemini-cli using the provided information.
 
     Args:
@@ -603,21 +781,25 @@ def _run_gemini_cli_with_telemetry_output(
         A promptfoo result dict.
     """
 
-    gcli_arguments, error = _get_gemini_cli_arguments(provider_vars,
-                                                      provider_config,
-                                                      user_prompt)
+    gcli_arguments, error = _get_gemini_cli_arguments(
+        provider_vars, provider_config, user_prompt
+    )
     if error:
         return {'error': error}
 
     # The provider is also used for asserts which do not receive the
     # full options/context
     if gcli_arguments.home_dir:
+        _install_mock_commands(provider_config, gcli_arguments.home_dir)
         _configure_gemini_cli(gcli_arguments.home_dir, telemetry_outfile)
-        _install_extensions(provider_config.get('extensions',
-                                                DEFAULT_EXTENSIONS),
-                            home_dir=gcli_arguments.home_dir)
-        _install_skills(provider_config.get('skills', DEFAULT_SKILLS),
-                        home_dir=gcli_arguments.home_dir)
+        _install_extensions(
+            provider_config.get('extensions', DEFAULT_EXTENSIONS),
+            home_dir=gcli_arguments.home_dir,
+        )
+        _install_skills(
+            provider_config.get('skills', DEFAULT_SKILLS),
+            home_dir=gcli_arguments.home_dir,
+        )
         _apply_changes(provider_config.get('changes', []))
 
     process = None
@@ -630,7 +812,8 @@ def _run_gemini_cli_with_telemetry_output(
     try:
         start_time = time.time()
         process, combined_output = _run_gemini_cli_with_output_streaming(
-            gcli_arguments)
+            gcli_arguments
+        )
         elapsed_time = time.time() - start_time
 
         full_output = ''.join(combined_output)
@@ -641,32 +824,51 @@ def _run_gemini_cli_with_telemetry_output(
         # a clear mapping from gemini-cli's data to what promptfoo wants.
         telemetry_data = _parse_telemetry_data(telemetry_outfile)
         metrics[constants.GEMINI_CLI_TOKEN_USAGE] = _extract_token_usage(
-            telemetry_data)
+            telemetry_data
+        )
         metrics['tool_calls'] = _extract_tool_calls(telemetry_data)
         if process.returncode != 0:
             error_message = (
                 f"Command '{' '.join(gcli_arguments.command)}' failed with "
                 f'return code {process.returncode}.\n'
-                f'Output:\n{full_output}')
+                f'Output:\n{full_output}'
+            )
             return {'error': error_message, 'metrics': metrics}
+        git_diff = ''
+        if diff_files := provider_vars.get('diff_files'):
+            if isinstance(diff_files, str):
+                diff_files = [f.strip() for f in diff_files.split(',')]
+            else:
+                assert isinstance(diff_files, list)
+                assert all(isinstance(f, str) for f in diff_files)
+            logging.info('diff_files: %s', diff_files)
+            cmd = ['git', 'diff', '--', *diff_files]
+            git_diff = subprocess.check_output(cmd, text=True)
+
+        output_text = full_output.strip()
+        if git_diff:
+            output_text += f"\n\nCode Changes:\n{git_diff}"
+
         return {
-            'output': full_output.strip(),
+            'output': output_text,
             'metrics': metrics,
         }
     except subprocess.TimeoutExpired:
         metrics['full_output'] = ''.join(combined_output)
         return {
-            'error': (f'Command timed out after '
-                      f'{gcli_arguments.timeout_seconds} seconds.'),
-            'metrics':
-            metrics,
+            'error': (
+                f'Command timed out after '
+                f'{gcli_arguments.timeout_seconds} seconds.'
+            ),
+            'metrics': metrics,
         }
     except FileNotFoundError:
         return {
-            'error': (f"Command not found: '{gcli_arguments.command[0]}'. "
-                      f'Please ensure it is in your PATH.'),
-            'metrics':
-            metrics,
+            'error': (
+                f"Command not found: '{gcli_arguments.command[0]}'. "
+                f'Please ensure it is in your PATH.'
+            ),
+            'metrics': metrics,
         }
     except Exception as e:
         metrics['full_output'] = ''.join(combined_output)

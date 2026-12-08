@@ -18,6 +18,7 @@
 #include "base/test/scoped_mock_clock_override.h"
 #include "base/test/task_environment.h"
 #include "base/time/default_clock.h"
+#include "build/blink_buildflags.h"
 #include "components/affiliations/core/browser/fake_affiliation_service.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/common/autofill_prefs.h"
@@ -30,7 +31,6 @@
 #include "components/history/core/common/pref_names.h"
 #include "components/history/core/test/history_service_test_util.h"
 #include "components/password_manager/core/browser/features/password_manager_features_util.h"
-#include "components/password_manager/core/browser/import/csv_password_sequence.h"
 #include "components/password_manager/core/browser/import/import_results.h"
 #include "components/password_manager/core/browser/import/password_importer.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
@@ -55,8 +55,13 @@
 #include "components/user_data_importer/content/content_bookmark_parser.h"
 #include "components/user_data_importer/content/fake_bookmark_html_parser.h"
 #include "components/user_data_importer/mojom/bookmark_html_parser.mojom.h"
-#include "content/public/test/browser_task_environment.h"  // nogncheck
 #endif  // !BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(USE_BLINK)
+#include "content/public/test/browser_task_environment.h"  // nogncheck
+#else
+#include "ios/web/public/test/web_task_environment.h"
+#endif  // BUILDFLAG(USE_BLINK)
 
 using bookmarks::test::IsFolder;
 using bookmarks::test::IsUrlBookmark;
@@ -131,13 +136,13 @@ class SafariDataImporterTest : public testing::Test {
   TestingPrefServiceSimple pref_service_;
 
  protected:
-#if BUILDFLAG(IS_IOS)
-  base::test::TaskEnvironment task_environment_{
-      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
-#else
+#if BUILDFLAG(USE_BLINK)
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
-#endif  // BUILDFLAG(IS_IOS)
+#else
+  web::WebTaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+#endif  // BUILDFLAG(USE_BLINK)
 
   void SetUp() override {
     CHECK(history_dir_.CreateUniqueTempDir());
@@ -192,8 +197,8 @@ class SafariDataImporterTest : public testing::Test {
     importer_->password_importer_->SetDeleteFileForTesting(
         mock_delete_file_.Get());
 
-    profile_store_->Init(/*affiliated_match_helper=*/nullptr);
-    account_store_->Init(/*affiliated_match_helper=*/nullptr);
+    profile_store_->Init();
+    account_store_->Init();
     // Use of Unretained below is safe because the RunUntil loop below
     // guarantees this outlives the tasks.
     presenter_.Init(base::BindOnce(&SafariDataImporterTest::OnPresenterReady,
@@ -325,8 +330,8 @@ class SafariDataImporterTest : public testing::Test {
 
     CompleteImport({});
 
-    EXPECT_THAT(account_store()->stored_passwords(), SizeIs(1));
-    EXPECT_THAT(profile_store()->stored_passwords(), IsEmpty());
+    EXPECT_THAT(GetAllLoginsSync(account_store()), SizeIs(1));
+    EXPECT_THAT(GetAllLoginsSync(profile_store()), IsEmpty());
   }
 
   // Helper function for the "sync disabled" test.
@@ -356,8 +361,8 @@ class SafariDataImporterTest : public testing::Test {
 
     CompleteImport({});
 
-    EXPECT_THAT(profile_store()->stored_passwords(), SizeIs(1));
-    EXPECT_THAT(account_store()->stored_passwords(), IsEmpty());
+    EXPECT_THAT(GetAllLoginsSync(profile_store()), SizeIs(1));
+    EXPECT_THAT(GetAllLoginsSync(account_store()), IsEmpty());
   }
 
   // Helper to set up common expectations for the "Ready" phase of an
@@ -1238,7 +1243,8 @@ TEST_F(SafariDataImporterTest, ImportToBothStoresSequentially) {
 
   // Clear the account store before the next import since
   // `PasswordsImportToProfileStore` expects account store to be empty.
-  account_store()->Clear();
+  account_store()->RemoveLoginsCreatedBetween(FROM_HERE, base::Time(),
+                                              base::Time::Max());
 
   PasswordsImportToProfileStore();
 }
@@ -1266,8 +1272,8 @@ TEST_F(SafariDataImporterTest, ImportPasswordsBlockedByPolicy) {
 
   CompleteImport({});
 
-  EXPECT_THAT(profile_store()->stored_passwords(), IsEmpty());
-  EXPECT_THAT(account_store()->stored_passwords(), IsEmpty());
+  EXPECT_THAT(GetAllLoginsSync(profile_store()), IsEmpty());
+  EXPECT_THAT(GetAllLoginsSync(account_store()), IsEmpty());
 }
 
 // Tests that password import is directed to the local store when password sync
@@ -1304,8 +1310,8 @@ TEST_F(SafariDataImporterTest,
 
   CompleteImport({});
 
-  EXPECT_THAT(profile_store()->stored_passwords(), SizeIs(1));
-  EXPECT_THAT(account_store()->stored_passwords(), IsEmpty());
+  EXPECT_THAT(GetAllLoginsSync(profile_store()), SizeIs(1));
+  EXPECT_THAT(GetAllLoginsSync(account_store()), IsEmpty());
 }
 
 // Tests that history import is blocked when disabled by enterprise policy.

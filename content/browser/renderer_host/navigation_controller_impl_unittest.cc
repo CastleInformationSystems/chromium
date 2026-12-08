@@ -13,7 +13,6 @@
 #include <tuple>
 #include <utility>
 
-#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/strings/string_util.h"
@@ -21,20 +20,26 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "content/browser/browser_url_handler_impl.h"
 #include "content/browser/renderer_host/frame_navigation_entry.h"
+#include "content/browser/renderer_host/initiator_navigation_state_impl.h"
 #include "content/browser/renderer_host/navigation_entry_impl.h"
 #include "content/browser/renderer_host/navigation_entry_restore_context_impl.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/navigator.h"
+#include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/site_instance_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/content_navigation_policy.h"
+#include "content/common/features.h"
 #include "content/common/frame.mojom.h"
 #include "content/public/browser/navigation_details.h"
 #include "content/public/browser/render_view_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/bindings_policy.h"
@@ -65,6 +70,7 @@
 #include "third_party/blink/public/mojom/frame/frame_owner_properties.mojom.h"
 #include "third_party/blink/public/mojom/frame/remote_frame.mojom.h"
 #include "third_party/blink/public/mojom/frame/user_activation_update_types.mojom.h"
+#include "ui/gfx/skia_util.h"
 
 using base::Time;
 
@@ -85,19 +91,7 @@ gfx::Image CreateImage(SkColor color) {
 // Returns true if images |a| and |b| have the same pixel data.
 bool DoImagesMatch(const gfx::Image& a, const gfx::Image& b) {
   // Assume that if the 1x bitmaps match, the images match.
-  SkBitmap a_bitmap = a.AsBitmap();
-  SkBitmap b_bitmap = b.AsBitmap();
-
-  if (a_bitmap.width() != b_bitmap.width() ||
-      a_bitmap.height() != b_bitmap.height()) {
-    return false;
-  }
-
-  // memcmp(nullptr, nullptr, 0) is undefined, so empty bitmaps must be
-  // special-cased.
-  return a_bitmap.computeByteSize() == 0 ||
-         UNSAFE_TODO(memcmp(a_bitmap.getPixels(), b_bitmap.getPixels(),
-                            a_bitmap.computeByteSize())) == 0;
+  return gfx::BitmapsAreEqual(a.AsBitmap(), b.AsBitmap());
 }
 
 class MockPageBroadcast : public blink::mojom::PageBroadcast {
@@ -159,14 +153,11 @@ class MockPageBroadcast : public blink::mojom::PageBroadcast {
               (override));
 
   MOCK_METHOD(void,
-              SetPageAttributionSupport,
-              (network::mojom::AttributionSupport support),
-              (override));
-
-  MOCK_METHOD(void,
               SetSupportsDraggableRegions,
               (bool supports_draggable_regions),
               (override));
+
+  MOCK_METHOD(void, UpgradePrerenderUntilScriptToFullPrerender, (), (override));
 
   mojo::PendingAssociatedRemote<blink::mojom::PageBroadcast> GetRemote() {
     return receiver_.BindNewEndpointAndPassDedicatedRemote();
@@ -400,6 +391,15 @@ TEST_F(NavigationControllerTest, Defaults) {
   EXPECT_FALSE(controller.CanGoForward());
 }
 
+// The initial RenderFrameHost tracks the FrameNavigationEntry of the initial
+// NavigationEntry.
+TEST_F(NavigationControllerTest, InitialEntrySetsLastCommittedFrameEntry) {
+  NavigationControllerImpl& controller = controller_impl();
+  ASSERT_TRUE(controller.GetLastCommittedEntry()->IsInitialEntry());
+  EXPECT_EQ(controller.GetLastCommittedEntry()->root_node()->frame_entry.get(),
+            main_test_rfh()->last_committed_frame_entry());
+}
+
 TEST_F(NavigationControllerTest, GoToOffset) {
   NavigationControllerImpl& controller = controller_impl();
 
@@ -527,9 +527,9 @@ TEST_F(NavigationControllerTest, LoadURL) {
 
   // Simulate a user gesture so that the above entry is not marked to be skipped
   // on back.
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
 
   // Load another...
   controller.LoadURL(url2, Referrer(), ui::PAGE_TRANSITION_TYPED,
@@ -697,6 +697,34 @@ TEST_F(NavigationControllerTest, LoadURLWithParams_Reload) {
   CheckNavigationEntryMatchLoadParams(load_url_params, entry);
 }
 
+TEST_F(NavigationControllerTest, LoadURLWithParams_DebugWithOpaqueOrigin) {
+  // Start a navigation in order to have enough state to fake a transfer.
+  const GURL url1("http://foo");
+  const GURL url2("chrome://crashdump/");
+
+  contents()->NavigateAndCommit(url1);
+  NavigationControllerImpl& controller = controller_impl();
+
+  auto navigation =
+      NavigationSimulatorImpl::CreateBrowserInitiated(url2, contents());
+  NavigationController::LoadURLParams load_url_params(url2);
+  load_url_params.initiator_origin = url::Origin();
+  load_url_params.transition_type = ui::PAGE_TRANSITION_LINK;
+  load_url_params.load_type = NavigationController::LOAD_TYPE_DEFAULT;
+  load_url_params.is_renderer_initiated = false;
+  load_url_params.override_user_agent = NavigationController::UA_OVERRIDE_TRUE;
+  navigation->SetLoadURLParams(&load_url_params);
+  navigation->Start();
+  ASSERT_FALSE(controller.GetPendingEntry());
+
+  auto navigation2 =
+      NavigationSimulatorImpl::CreateBrowserInitiated(url2, contents());
+  load_url_params.initiator_origin = url::Origin::Create(url1);
+  navigation2->SetLoadURLParams(&load_url_params);
+  navigation2->Start();
+  ASSERT_TRUE(controller.GetPendingEntry());
+}
+
 TEST_F(NavigationControllerTest, LoadURLWithExtraParams_Data) {
   NavigationControllerImpl& controller = controller_impl();
   GURL url("data:text/html,dataurl");
@@ -713,6 +741,77 @@ TEST_F(NavigationControllerTest, LoadURLWithExtraParams_Data) {
 
   NavigationEntryImpl* entry = controller.GetPendingEntry();
   CheckNavigationEntryMatchLoadParams(load_url_params, entry);
+}
+
+TEST_F(NavigationControllerTest,
+       LoadURLWithParamsForResult_NavigationNotStartedReason) {
+  NavigationControllerImpl& controller = controller_impl();
+
+  // Valid URL returns a live handle for the navigation that is now in flight.
+  {
+    NavigationController::LoadURLParams params(GURL("https://example.com"));
+    base::expected<base::WeakPtr<NavigationHandle>, NavigationNotStartedReason>
+        result = controller.LoadURLWithParamsForResult(params);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_TRUE(result.value());
+    EXPECT_EQ(result.value()->GetURL(), GURL("https://example.com"));
+    controller.DiscardNonCommittedEntries();
+  }
+
+  // Invalid URL returns kInvalidUrl error.
+  {
+    NavigationController::LoadURLParams params(GURL("http://google.com:foo"));
+    base::expected<base::WeakPtr<NavigationHandle>, NavigationNotStartedReason>
+        result = controller.LoadURLWithParamsForResult(params);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), NavigationNotStartedReason::kInvalidUrl);
+  }
+
+  // Oversized URL returns kOversizedUrl error.
+  {
+    std::string long_url =
+        "https://example.com/?" + std::string(url::kMaxURLChars, 'a');
+    GURL long_gurl(long_url);
+    NavigationController::LoadURLParams params(long_gurl);
+    base::expected<base::WeakPtr<NavigationHandle>, NavigationNotStartedReason>
+        result = controller.LoadURLWithParamsForResult(params);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), NavigationNotStartedReason::kOversizedUrl);
+  }
+
+  // JavaScript URL is handled without creating a navigation request.
+  {
+    NavigationController::LoadURLParams params(GURL("javascript:void(0)"));
+    base::expected<base::WeakPtr<NavigationHandle>, NavigationNotStartedReason>
+        result = controller.LoadURLWithParamsForResult(params);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(),
+              NavigationNotStartedReason::kRendererDebugUrlHandled);
+  }
+
+  // Debug URL with opaque origin returns kBlockedRendererDebugUrl error.
+  {
+    NavigationController::LoadURLParams params(GURL("chrome://crashdump/"));
+    params.initiator_origin = url::Origin();
+    base::expected<base::WeakPtr<NavigationHandle>, NavigationNotStartedReason>
+        result = controller.LoadURLWithParamsForResult(params);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(),
+              NavigationNotStartedReason::kBlockedRendererDebugUrl);
+  }
+}
+
+// LoadURLWithParams() collapses every initiation error to a null handle, which
+// is the contract its callers rely on.
+TEST_F(NavigationControllerTest, LoadURLWithParamsReturnsNullOnError) {
+  NavigationControllerImpl& controller = controller_impl();
+  const int entry_count_before = controller.GetEntryCount();
+
+  NavigationController::LoadURLParams params(GURL("http://google.com:foo"));
+  EXPECT_FALSE(controller.LoadURLWithParams(params));
+
+  EXPECT_FALSE(controller.GetPendingEntry());
+  EXPECT_EQ(controller.GetEntryCount(), entry_count_before);
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -815,10 +914,11 @@ TEST_F(NavigationControllerTest, CrossOriginRedirectRemovesHeaders) {
   NavigationControllerImpl& controller = controller_impl();
   const GURL url1("http://foo1.com/foo");
   const GURL url2("http://foo2.com/bar");
-  const std::string kExtraHeaders = "Foo: Bar\nBaz: Qux";
+  const std::string kExtraHeaders = "Foo: Bar\nBaz: Qux\nX-Geo: w CgwI";
   std::string kExtraHeadersCRLF;
   base::ReplaceChars(kExtraHeaders, "\n", "\r\n", &kExtraHeadersCRLF);
 
+  base::HistogramTester histogram_tester;
   auto navigation =
       NavigationSimulatorImpl::CreateBrowserInitiated(url1, contents());
   NavigationController::LoadURLParams load_url_params(url1);
@@ -834,6 +934,8 @@ TEST_F(NavigationControllerTest, CrossOriginRedirectRemovesHeaders) {
 
   // Redirect to a cross-origin URL.
   navigation->Redirect(url2);
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.RemoveExtraHeadersOnCrossOriginRedirect", true, 1);
   navigation->Commit();
 
   // The committed entry should not have the extra headers.
@@ -852,6 +954,7 @@ TEST_F(NavigationControllerTest, SameOriginRedirectKeepsHeaders) {
   std::string kExtraHeadersCRLF;
   base::ReplaceChars(kExtraHeaders, "\n", "\r\n", &kExtraHeadersCRLF);
 
+  base::HistogramTester histogram_tester;
   auto navigation =
       NavigationSimulatorImpl::CreateBrowserInitiated(url1, contents());
   NavigationController::LoadURLParams load_url_params(url1);
@@ -867,6 +970,8 @@ TEST_F(NavigationControllerTest, SameOriginRedirectKeepsHeaders) {
 
   // Redirect to a same-origin URL.
   navigation->Redirect(url2);
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.RemoveExtraHeadersOnCrossOriginRedirect", false, 1);
   navigation->Commit();
 
   // The committed entry should have the extra headers.
@@ -946,6 +1051,106 @@ TEST_F(NavigationControllerTest, CrossOriginRedirectRemovesHeaders_Reload) {
   NavigationEntryImpl* reload_entry = controller.GetLastCommittedEntry();
   ASSERT_TRUE(reload_entry);
   EXPECT_TRUE(reload_entry->extra_headers().empty());
+}
+
+// Test that extra headers are cleared on cross-origin redirect without crashing
+// when a committed entry with |remove_extra_headers_on_cross_origin_redirect|
+// is later navigated to via a renderer-initiated history.back() call that
+// encounters a cross-origin redirect.
+TEST_F(NavigationControllerTest,
+       CrossOriginRedirectRemovesHeaders_RendererHistoryBack) {
+  DisableBackForwardCacheForTesting(RenderViewHostTestHarness::web_contents(),
+                                    BackForwardCache::TEST_REQUIRES_NO_CACHING);
+  NavigationControllerImpl& controller = controller_impl();
+  const GURL url1("http://foo1.com/foo");
+  const GURL url2("http://foo1.com/page2");
+  const GURL url3("http://foo2.com/bar");
+  const std::string kExtraHeaders = "Foo: Bar\nBaz: Qux";
+
+  // 1. Browser-initiated navigation to url1 commits without redirect.
+  auto nav1 = NavigationSimulatorImpl::CreateBrowserInitiated(url1, contents());
+  NavigationController::LoadURLParams load_url_params(url1);
+  load_url_params.extra_headers = kExtraHeaders;
+  load_url_params.remove_extra_headers_on_cross_origin_redirect = true;
+  nav1->SetLoadURLParams(&load_url_params);
+  nav1->Commit();
+
+  // 2. Navigate forward to url2.
+  NavigationSimulator::NavigateAndCommitFromDocument(url2, main_test_rfh());
+  EXPECT_EQ(2, controller.GetEntryCount());
+
+  // 3. Renderer initiates history.back() to url1, which now redirects
+  // cross-origin to url3.
+  auto back_nav = NavigationSimulatorImpl::CreateHistoryNavigation(
+      -1, contents(), /*is_renderer_initiated=*/true);
+  back_nav->Start();
+
+  NavigationRequest* request =
+      main_test_rfh()->frame_tree_node()->navigation_request();
+  ASSERT_TRUE(request);
+  EXPECT_FALSE(request->browser_initiated());
+  EXPECT_TRUE(request->GetRequestHeaders().HasHeader("Foo"));
+  EXPECT_TRUE(request->GetRequestHeaders().HasHeader("Baz"));
+
+  back_nav->Redirect(url3);
+  EXPECT_FALSE(request->GetRequestHeaders().HasHeader("Foo"));
+  EXPECT_FALSE(request->GetRequestHeaders().HasHeader("Baz"));
+  back_nav->Commit();
+
+  NavigationEntryImpl* committed_entry = controller.GetLastCommittedEntry();
+  ASSERT_TRUE(committed_entry);
+  EXPECT_TRUE(committed_entry->extra_headers().empty());
+}
+
+// Test that extra headers are still removed on a cross-origin redirect even if
+// the current page performs a same-document history.pushState() navigation that
+// discards the pending NavigationEntry while the cross-document request is in
+// flight.
+TEST_F(NavigationControllerTest,
+       CrossOriginRedirectRemovesHeaders_ConcurrentPushState) {
+  NavigationControllerImpl& controller = controller_impl();
+  const GURL initial_url("http://foo1.com/initial");
+  const GURL pushed_url("http://foo1.com/pushed");
+  const GURL url1("http://foo1.com/foo");
+  const GURL url2("http://foo2.com/bar");
+  const std::string kExtraHeaders = "Foo: Bar\nBaz: Qux";
+
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), initial_url);
+
+  // Start a browser-initiated navigation with extra headers that waits before
+  // redirecting.
+  auto navigation =
+      NavigationSimulatorImpl::CreateBrowserInitiated(url1, contents());
+  NavigationController::LoadURLParams load_url_params(url1);
+  load_url_params.extra_headers = kExtraHeaders;
+  load_url_params.remove_extra_headers_on_cross_origin_redirect = true;
+  navigation->SetLoadURLParams(&load_url_params);
+  navigation->Start();
+  EXPECT_TRUE(controller.GetPendingEntry());
+
+  // While the navigation request is in flight, the current document executes a
+  // same-document history.pushState(), which discards the pending entry in
+  // NavigationControllerImpl::RendererDidNavigate (!keep_pending_entry).
+  auto push_state =
+      NavigationSimulator::CreateRendererInitiated(pushed_url, main_test_rfh());
+  push_state->CommitSameDocument();
+  EXPECT_FALSE(controller.GetPendingEntry());
+
+  NavigationRequest* request =
+      main_test_rfh()->frame_tree_node()->navigation_request();
+  ASSERT_TRUE(request);
+  EXPECT_TRUE(request->GetRequestHeaders().HasHeader("Foo"));
+  EXPECT_TRUE(request->GetRequestHeaders().HasHeader("Baz"));
+
+  // Now the in-flight navigation redirects cross-origin to url2.
+  navigation->Redirect(url2);
+  EXPECT_FALSE(request->GetRequestHeaders().HasHeader("Foo"));
+  EXPECT_FALSE(request->GetRequestHeaders().HasHeader("Baz"));
+  navigation->Commit();
+
+  NavigationEntryImpl* committed_entry = controller.GetLastCommittedEntry();
+  ASSERT_TRUE(committed_entry);
+  EXPECT_TRUE(committed_entry->extra_headers().empty());
 }
 
 // Tests what happens when the same page is loaded again.  Should not create a
@@ -1116,9 +1321,9 @@ TEST_F(NavigationControllerTest, LoadURL_ExistingPending) {
 
   // Simulate a user gesture so that the above entry is not marked to be skipped
   // on back.
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
 
   const GURL kExistingURL2("http://foo/bee");
   NavigationSimulator::NavigateAndCommitFromBrowser(contents(), kExistingURL2);
@@ -1163,9 +1368,9 @@ TEST_F(NavigationControllerTest, LoadURL_PrivilegedPending) {
                 ->bindings());
   // Simulate a user gesture so that the above entry is not marked to be skipped
   // on back.
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
 
   // Navigate cross-process to a second URL.
   const GURL kExistingURL2("http://foo/eh");
@@ -1843,9 +2048,9 @@ TEST_F(NavigationControllerTest, Back_NewPending) {
 
   // Simulate a user gesture so that the above entry is not marked to be skipped
   // on back.
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
 
   // controller.LoadURL(kUrl2, ui::PAGE_TRANSITION_TYPED);
   NavigationSimulator::NavigateAndCommitFromDocument(kUrl2, main_test_rfh());
@@ -1886,9 +2091,9 @@ TEST_F(NavigationControllerTest, Forward) {
 
   // Simulate a user gesture so that the above entry is not marked to be skipped
   // on back.
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
 
   auto forward_navigation = NavigationSimulator::CreateHistoryNavigation(
       1, contents(), false /* is_renderer_initiated */);
@@ -1955,9 +2160,9 @@ TEST_F(NavigationControllerTest, Forward_GeneratesNewPage) {
 
   // Simulate a user gesture so that the above entry is not marked to be skipped
   // on back.
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
 
   auto forward_navigation = NavigationSimulator::CreateHistoryNavigation(
       1, contents(), false /* is_renderer_initiated */);
@@ -2127,8 +2332,9 @@ TEST_F(NavigationControllerTest, AutoSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name0,
       false, blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(), kOwnerType, ukm::kInvalidSourceId);
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(), kOwnerType,
+      ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
                                             ->GetPrimaryFrameTree()
@@ -2172,8 +2378,9 @@ TEST_F(NavigationControllerTest, AutoSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name1,
       false, blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(), kOwnerType, ukm::kInvalidSourceId);
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(), kOwnerType,
+      ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe2 =
       static_cast<TestRenderFrameHost*>(contents()
                                             ->GetPrimaryFrameTree()
@@ -2217,8 +2424,9 @@ TEST_F(NavigationControllerTest, AutoSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name2,
       false, blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(), kOwnerType, ukm::kInvalidSourceId);
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(), kOwnerType,
+      ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe3 =
       static_cast<TestRenderFrameHost*>(contents()
                                             ->GetPrimaryFrameTree()
@@ -2276,8 +2484,8 @@ TEST_F(NavigationControllerTest, BackSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   FrameTreeNode* subframe =
       contents()->GetPrimaryFrameTree().root()->child_at(0);
@@ -2368,9 +2576,9 @@ TEST_F(NavigationControllerTest, LinkClick) {
   navigation_entry_committed_counter_ = 0;
 
   // Simulate a user gesture.
-  main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
+  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
       blink::mojom::UserActivationUpdateType::kNotifyActivation,
-      blink::mojom::UserActivationNotificationType::kTest);
+      blink::mojom::UserActivationNotificationType::kTest));
 
   NavigationSimulator::NavigateAndCommitFromDocument(url2, main_test_rfh());
   EXPECT_EQ(1U, navigation_entry_committed_counter_);
@@ -2617,9 +2825,10 @@ TEST_F(NavigationControllerTest, RestoreNavigate) {
   EXPECT_EQ(0, our_controller.GetLastCommittedEntryIndex());
   EXPECT_FALSE(our_controller.GetPendingEntry());
   if (AreStrictSiteInstancesEnabled()) {
-    EXPECT_EQ(
-        url,
-        our_controller.GetLastCommittedEntry()->site_instance()->GetSiteURL());
+    EXPECT_EQ(url, our_controller.GetLastCommittedEntry()
+                       ->site_instance()
+                       ->GetSecurityPrincipal()
+                       .GetDeprecatedSiteURL());
   } else {
     // Verify we get the default SiteInstance since |url| does not require a
     // dedicated process.
@@ -2692,9 +2901,10 @@ TEST_F(NavigationControllerTest, RestoreNavigateAfterFailure) {
   EXPECT_EQ(0, our_controller.GetLastCommittedEntryIndex());
   EXPECT_FALSE(our_controller.GetPendingEntry());
   if (AreStrictSiteInstancesEnabled()) {
-    EXPECT_EQ(
-        url,
-        our_controller.GetLastCommittedEntry()->site_instance()->GetSiteURL());
+    EXPECT_EQ(url, our_controller.GetLastCommittedEntry()
+                       ->site_instance()
+                       ->GetSecurityPrincipal()
+                       .GetDeprecatedSiteURL());
   } else {
     // Verify we get the default SiteInstance since |url| does not require a
     // dedicated process.
@@ -2998,6 +3208,221 @@ TEST_F(NavigationControllerTest, ShowRendererURLAfterFailUntilModified) {
   EXPECT_EQ(url, controller.GetPendingEntry()->GetURL());
 }
 
+// Tests that a visually non-empty CompositorFrame detected by Viz (rather than
+// reported by the untrusted DidAccessInitialMainDocument IPC) discards the
+// pending URL and reverts the visible entry to the initial blank entry,
+// preventing a URL spoof. See https://crbug.com/40055319.
+TEST_F(NavigationControllerTest,
+       VisuallyNonEmptyCompositorFrameRevertsPendingURL) {
+  base::HistogramTester histogram_tester;
+  NavigationControllerImpl& controller = controller_impl();
+
+  const GURL url("http://foo");
+  auto navigation =
+      NavigationSimulator::CreateRendererInitiated(url, main_test_rfh());
+  navigation->Start();
+
+  EXPECT_EQ(url, controller.GetVisibleEntry()->GetURL());
+  EXPECT_TRUE(controller.GetPendingEntry()->is_renderer_initiated());
+  EXPECT_TRUE(controller.IsUnmodifiedBlankTab());
+  EXPECT_FALSE(contents()->HasAccessedInitialDocument());
+
+  // Simulate Viz reporting a non-empty CompositorFrame for the main frame's
+  // widget, without the renderer sending DidAccessInitialMainDocument.
+  main_test_rfh()
+      ->GetRenderWidgetHost()
+      ->OnFirstVisuallyNonEmptyCompositorFrame();
+
+  EXPECT_TRUE(contents()->HasAccessedInitialDocument());
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  EXPECT_NE(controller.GetPendingEntry(), controller.GetVisibleEntry());
+  EXPECT_EQ(GURL::EmptyGURL(), controller.GetVisibleEntry()->GetURL());
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.InitialDocument.NonEmptyCompositorFrameTreatedAsAccess", true,
+      1);
+}
+
+// Tests that a visually non-empty CompositorFrame also reverts the pending URL
+// that is preserved after a renderer-initiated navigation fails on a blank tab.
+TEST_F(NavigationControllerTest,
+       VisuallyNonEmptyCompositorFrameAfterFailRevertsPendingURL) {
+  base::HistogramTester histogram_tester;
+  NavigationControllerImpl& controller = controller_impl();
+
+  const GURL url("http://foo");
+  auto navigation =
+      NavigationSimulator::CreateRendererInitiated(url, main_test_rfh());
+  navigation->Start();
+
+  // The pending URL stays visible after the navigation aborts, as long as the
+  // blank tab is unmodified.
+  navigation->Fail(net::ERR_FAILED);
+  EXPECT_EQ(url, controller.GetVisibleEntry()->GetURL());
+  EXPECT_FALSE(contents()->HasAccessedInitialDocument());
+
+  main_test_rfh()
+      ->GetRenderWidgetHost()
+      ->OnFirstVisuallyNonEmptyCompositorFrame();
+
+  EXPECT_TRUE(contents()->HasAccessedInitialDocument());
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  EXPECT_NE(controller.GetPendingEntry(), controller.GetVisibleEntry());
+  EXPECT_EQ(GURL::EmptyGURL(), controller.GetVisibleEntry()->GetURL());
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.InitialDocument.NonEmptyCompositorFrameTreatedAsAccess", true,
+      1);
+}
+
+// Tests the draw-then-navigate spoof: a renderer draws content into the
+// initial empty document before starting a slow renderer-initiated navigation,
+// so that there is no pending URL to remove at that time. The subsequent
+// pending URL must still be suppressed.
+TEST_F(NavigationControllerTest,
+       VisuallyNonEmptyCompositorFrameWithoutPendingEntry) {
+  base::HistogramTester histogram_tester;
+  NavigationControllerImpl& controller = controller_impl();
+
+  ASSERT_TRUE(controller.IsUnmodifiedBlankTab());
+  ASSERT_FALSE(controller.GetPendingEntry());
+
+  main_test_rfh()
+      ->GetRenderWidgetHost()
+      ->OnFirstVisuallyNonEmptyCompositorFrame();
+
+  EXPECT_TRUE(contents()->HasAccessedInitialDocument());
+  EXPECT_FALSE(controller.IsUnmodifiedBlankTab());
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.InitialDocument.NonEmptyCompositorFrameTreatedAsAccess", true,
+      1);
+
+  // The pending URL of a navigation started after the CompositorFrame is not
+  // shown over the content the renderer already drew.
+  const GURL url("http://foo");
+  auto navigation =
+      NavigationSimulator::CreateRendererInitiated(url, main_test_rfh());
+  navigation->Start();
+
+  EXPECT_EQ(url, controller.GetPendingEntry()->GetURL());
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  EXPECT_EQ(GURL::EmptyGURL(), controller.GetVisibleEntry()->GetURL());
+}
+
+// Tests that a non-empty CompositorFrame is not counted as true in the
+// histogram once the renderer has already reported accessing the initial empty
+// document. This is what a page that opens an about:blank popup and writes
+// content into it does, which is legitimate and common, and is the main
+// population of the histogram's false bucket.
+TEST_F(NavigationControllerTest,
+       VisuallyNonEmptyCompositorFrameAfterReportedAccess) {
+  base::HistogramTester histogram_tester;
+  NavigationControllerImpl& controller = controller_impl();
+
+  ASSERT_TRUE(controller.IsUnmodifiedBlankTab());
+  main_test_rfh()->DidAccessInitialMainDocument();
+  ASSERT_FALSE(controller.IsUnmodifiedBlankTab());
+
+  main_test_rfh()
+      ->GetRenderWidgetHost()
+      ->OnFirstVisuallyNonEmptyCompositorFrame();
+
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.InitialDocument.NonEmptyCompositorFrameTreatedAsAccess",
+      false, 1);
+}
+
+// Tests that a visually non-empty CompositorFrame also discards a pending URL
+// that was preserved after a browser-initiated navigation aborted on a blank
+// tab, in the same way that an access reported by the renderer would. See
+// https://crbug.com/40079181.
+TEST_F(NavigationControllerTest,
+       VisuallyNonEmptyCompositorFrameAfterBrowserInitiatedAbort) {
+  base::HistogramTester histogram_tester;
+  NavigationControllerImpl& controller = controller_impl();
+
+  const GURL url("http://foo");
+  auto navigation =
+      NavigationSimulatorImpl::CreateBrowserInitiated(url, contents());
+  NavigationController::LoadURLParams load_url_params(url);
+  load_url_params.transition_type = ui::PAGE_TRANSITION_TYPED;
+  load_url_params.is_renderer_initiated = false;
+  navigation->SetLoadURLParams(&load_url_params);
+  navigation->Start();
+  ASSERT_FALSE(controller.GetPendingEntry()->is_renderer_initiated());
+
+  // Suppose it aborts before committing, as a 204 or download or a stop would.
+  // The URL remains visible while the blank tab is unmodified.
+  main_test_rfh()->frame_tree_node()->navigator().CancelNavigation(
+      main_test_rfh()->frame_tree_node(),
+      NavigationDiscardReason::kExplicitCancellation);
+  ASSERT_TRUE(controller.IsUnmodifiedBlankTab());
+  ASSERT_EQ(url, controller.GetVisibleEntry()->GetURL());
+
+  main_test_rfh()
+      ->GetRenderWidgetHost()
+      ->OnFirstVisuallyNonEmptyCompositorFrame();
+
+  EXPECT_TRUE(contents()->HasAccessedInitialDocument());
+  EXPECT_TRUE(controller.GetVisibleEntry()->IsInitialEntry());
+  EXPECT_FALSE(controller.GetPendingEntry());
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.InitialDocument.NonEmptyCompositorFrameTreatedAsAccess", true,
+      1);
+}
+
+// Tests that the killswitch suppresses the behavior change while still
+// recording the metric used to judge whether the killswitch is needed.
+TEST_F(NavigationControllerTest,
+       VisuallyNonEmptyCompositorFrameWithFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kClearPendingUrlOnNonEmptyCompositorFrame);
+  base::HistogramTester histogram_tester;
+  NavigationControllerImpl& controller = controller_impl();
+
+  const GURL url("http://foo");
+  auto navigation =
+      NavigationSimulator::CreateRendererInitiated(url, main_test_rfh());
+  navigation->Start();
+  EXPECT_EQ(url, controller.GetVisibleEntry()->GetURL());
+
+  main_test_rfh()
+      ->GetRenderWidgetHost()
+      ->OnFirstVisuallyNonEmptyCompositorFrame();
+
+  EXPECT_FALSE(contents()->HasAccessedInitialDocument());
+  EXPECT_EQ(url, controller.GetVisibleEntry()->GetURL());
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.InitialDocument.NonEmptyCompositorFrameTreatedAsAccess", true,
+      1);
+}
+
+// Tests a fallback case: the tab has already left the initial empty document
+// by the time it draws, but the callback is not cancelled before it is
+// invoked. The notification has no effect on behavior, but still records false
+// in the histogram.
+TEST_F(NavigationControllerTest,
+       VisuallyNonEmptyCompositorFrameAfterCommitIsNoOp) {
+  base::HistogramTester histogram_tester;
+  NavigationControllerImpl& controller = controller_impl();
+
+  const GURL url("http://foo");
+  NavigationSimulator::NavigateAndCommitFromDocument(url, main_test_rfh());
+  EXPECT_FALSE(controller.IsUnmodifiedBlankTab());
+
+  // Simulate a callback that was not cancelled by the navigation commit.
+  main_test_rfh()
+      ->GetRenderWidgetHost()
+      ->OnFirstVisuallyNonEmptyCompositorFrame();
+
+  EXPECT_FALSE(contents()->HasAccessedInitialDocument());
+  EXPECT_EQ(url, controller.GetVisibleEntry()->GetURL());
+  histogram_tester.ExpectUniqueSample(
+      "Navigation.InitialDocument.NonEmptyCompositorFrameTreatedAsAccess",
+      false, 1);
+}
+
 // Tests that the URLs for renderer-initiated navigations in new tabs are
 // displayed to the user after they got canceled, as long as the initial
 // about:blank page has not been modified. If so, we must revert to showing
@@ -3109,8 +3534,8 @@ TEST_F(NavigationControllerTest, SameSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
@@ -3267,8 +3692,8 @@ TEST_F(NavigationControllerTest, SubframeWhilePending) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
@@ -3343,14 +3768,14 @@ TEST_F(NavigationControllerTest, CopyStateFrom) {
   EXPECT_EQ(url1, other_controller.GetEntryAtIndex(0)->GetURL());
   EXPECT_EQ(url2, other_controller.GetEntryAtIndex(1)->GetURL());
 
-  // Ensure the SessionStorageNamespaceMaps are the same size and have
+  // Ensure the SessionStorageNamespaceHandleMaps are the same size and have
   // the same partitons loaded.
   //
   // TODO(ajwong): We should load a url from a different partition earlier
   // to make sure this map has more than one entry.
-  const SessionStorageNamespaceMap& session_storage_namespace_map =
+  const SessionStorageNamespaceHandleMap& session_storage_namespace_map =
       controller.GetSessionStorageNamespaceMap();
-  const SessionStorageNamespaceMap& other_session_storage_namespace_map =
+  const SessionStorageNamespaceHandleMap& other_session_storage_namespace_map =
       other_controller.GetSessionStorageNamespaceMap();
   EXPECT_EQ(session_storage_namespace_map.size(),
             other_session_storage_namespace_map.size());
@@ -3803,77 +4228,6 @@ TEST_F(NavigationControllerTest, ClearHistoryList) {
   EXPECT_EQ(url4, controller.GetVisibleEntry()->GetURL());
 }
 
-// Tests that if a stale navigation comes back from the renderer, it is properly
-// resurrected.
-TEST_F(NavigationControllerTest, StaleNavigationsResurrected) {
-  if (ShouldQueueNavigationsWhenPendingCommitRFHExists()) {
-    GTEST_SKIP() << "When navigation queueing is enabled, there will be no "
-                    "stale navigations, as newer navigations will wait for "
-                    "pending commit navigations to finish";
-  }
-
-  NavigationControllerImpl& controller = controller_impl();
-  // When back/forward cache is enabled, the ReadyToCommit() call for the
-  // forward navigation to B will commit the navigation immediately, making the
-  // navigation to page C not prune the entry to B. Disable back/forward cache
-  // to ensure that it doesn't get preserved in the cache.
-  DisableBackForwardCacheForTesting(RenderViewHostTestHarness::web_contents(),
-                                    BackForwardCache::TEST_REQUIRES_NO_CACHING);
-  // Start on page A.
-  const GURL url_a("http://foo.com/a");
-  NavigationSimulator::NavigateAndCommitFromDocument(url_a, main_test_rfh());
-  EXPECT_EQ(1U, navigation_entry_committed_counter_);
-  navigation_entry_committed_counter_ = 0;
-  EXPECT_EQ(1, controller.GetEntryCount());
-  EXPECT_EQ(0, controller.GetCurrentEntryIndex());
-
-  // Go to page B.
-  const GURL url_b("http://foo.com/b");
-  NavigationSimulator::NavigateAndCommitFromDocument(url_b, main_test_rfh());
-  EXPECT_EQ(1U, navigation_entry_committed_counter_);
-  navigation_entry_committed_counter_ = 0;
-  EXPECT_EQ(2, controller.GetEntryCount());
-  EXPECT_EQ(1, controller.GetCurrentEntryIndex());
-  int b_entry_id = controller.GetLastCommittedEntry()->GetUniqueID();
-
-  // Back to page A.
-  NavigationSimulator::GoBack(contents());
-  EXPECT_EQ(1U, navigation_entry_committed_counter_);
-  navigation_entry_committed_counter_ = 0;
-  EXPECT_EQ(2, controller.GetEntryCount());
-  EXPECT_EQ(0, controller.GetCurrentEntryIndex());
-
-  // Start going forward to page B.
-  auto forward_navigation = NavigationSimulator::CreateHistoryNavigation(
-      1, contents(), false /* is_renderer_initiated */);
-  forward_navigation->ReadyToCommit();
-
-  // But the renderer unilaterally navigates to page C, pruning B.
-  const GURL url_c("http://foo.com/c");
-  NavigationSimulator::NavigateAndCommitFromDocument(url_c, main_test_rfh());
-  EXPECT_EQ(1U, navigation_entry_committed_counter_);
-  navigation_entry_committed_counter_ = 0;
-  EXPECT_EQ(2, controller.GetEntryCount());
-  EXPECT_EQ(1, controller.GetCurrentEntryIndex());
-  int c_entry_id = controller.GetLastCommittedEntry()->GetUniqueID();
-  EXPECT_NE(c_entry_id, b_entry_id);
-
-  // And then the navigation to B gets committed.
-  forward_navigation->Commit();
-  EXPECT_EQ(1U, navigation_entry_committed_counter_);
-  navigation_entry_committed_counter_ = 0;
-
-  // Even though we were doing a history navigation, because the entry was
-  // pruned it will end up as a *new* entry at the end of the entry list. This
-  // means that occasionally a navigation conflict will end up with one entry
-  // bubbling to the end of the entry list, but that's the least-bad option.
-  EXPECT_EQ(3, controller.GetEntryCount());
-  EXPECT_EQ(2, controller.GetCurrentEntryIndex());
-  EXPECT_EQ(url_a, controller.GetEntryAtIndex(0)->GetURL());
-  EXPECT_EQ(url_c, controller.GetEntryAtIndex(1)->GetURL());
-  EXPECT_EQ(url_b, controller.GetEntryAtIndex(2)->GetURL());
-}
-
 // Tests that successive navigations with intermittent duplicate navigations
 // are correctly marked as reload in the navigation controller.
 // We test the cases where in a navigation is pending/committed before the new
@@ -4001,8 +4355,8 @@ TEST_F(NavigationControllerTest, SubFrameNavigationUIData) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::FramePolicy(),
-      blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), blink::InitiatorStateToken(),
+      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
@@ -4058,15 +4412,14 @@ TEST_F(NavigationControllerTest, NoURLRewriteForSubframes) {
   controller_impl().NavigateFromFrameProxy(
       subframe_node->current_frame_host(), kSrcDoc,
       nullptr /* initiator_frame_token */,
-      ChildProcessHost::kInvalidUniqueID /* initiator_process_id */,
-      url::Origin::Create(kUrl2), /* initiator_base_url= */ std::nullopt,
-      true /* is_renderer_initiated */, main_test_rfh()->GetSiteInstance(),
-      Referrer(), ui::PAGE_TRANSITION_LINK,
-      false /* should_replace_current_entry */,
+      ChildProcessId() /* initiator_process_id */, url::Origin::Create(kUrl2),
+      /* initiator_base_url= */ std::nullopt, true /* is_renderer_initiated */,
+      main_test_rfh()->GetCurrentInitiatorNavigationState(), Referrer(),
+      ui::PAGE_TRANSITION_LINK, false /* should_replace_current_entry */,
       blink::NavigationDownloadPolicy(), "GET", nullptr, "",
       network::mojom::SourceLocation::New(), nullptr,
-      false /* is_form_submission */, std::nullopt,
-      false /* has_user_gesture */, false /* started_by_ad */,
+      false /* is_form_submission */, false /* has_user_gesture */,
+      false /* started_by_ad */,
       base::TimeTicks::Now() /* actual_navigation_start_time */,
       base::TimeTicks::Now() /* navigation_start_time */);
 
@@ -4103,14 +4456,15 @@ TEST_F(NavigationControllerTest,
   const bool should_replace_current_entry = true;
   other_controller.NavigateFromFrameProxy(
       frame, other_contents_url, nullptr /* initiator_frame_token */,
-      ChildProcessHost::kInvalidUniqueID /* initiator_process_id */,
+      ChildProcessId() /* initiator_process_id */,
       url::Origin::Create(main_url), /* initiator_base_url= */ std::nullopt,
-      true /* is_renderer_initiated */, main_test_rfh()->GetSiteInstance(),
-      Referrer(), ui::PAGE_TRANSITION_LINK, should_replace_current_entry,
+      true /* is_renderer_initiated */,
+      main_test_rfh()->GetCurrentInitiatorNavigationState(), Referrer(),
+      ui::PAGE_TRANSITION_LINK, should_replace_current_entry,
       blink::NavigationDownloadPolicy(), "GET", nullptr, "",
       network::mojom::SourceLocation::New(), nullptr,
-      false /* is_form_submission */, std::nullopt,
-      false /* has_user_gesture */, false /* started_by_ad */,
+      false /* is_form_submission */, false /* has_user_gesture */,
+      false /* started_by_ad */,
       base::TimeTicks::Now() /* actual_navigation_start_time */,
       base::TimeTicks::Now() /* navigation_start_time */);
   NavigationRequest* request = node->navigation_request();
@@ -4488,15 +4842,14 @@ TEST_F(NavigationControllerFencedFrameTest, NoURLRewriteForFencedFrames) {
   fenced_frame_tree->controller().NavigateFromFrameProxy(
       fenced_frame_root, GURL(kTestRewriteURL),
       nullptr /* initiator_frame_token */,
-      ChildProcessHost::kInvalidUniqueID /* initiator_process_id */,
-      url::Origin::Create(kUrl2), /* initiator_base_url= */ std::nullopt,
-      true /* is_renderer_initiated */, fenced_frame_root->GetSiteInstance(),
-      Referrer(), ui::PAGE_TRANSITION_LINK,
-      false /* should_replace_current_entry */,
+      ChildProcessId() /* initiator_process_id */, url::Origin::Create(kUrl2),
+      /* initiator_base_url= */ std::nullopt, true /* is_renderer_initiated */,
+      main_test_rfh()->GetCurrentInitiatorNavigationState(), Referrer(),
+      ui::PAGE_TRANSITION_LINK, false /* should_replace_current_entry */,
       blink::NavigationDownloadPolicy(), "GET", nullptr, "",
       network::mojom::SourceLocation::New(), nullptr,
-      false /* is_form_submission */, std::nullopt,
-      false /* has_user_gesture */, false /* started_by_ad */,
+      false /* is_form_submission */, false /* has_user_gesture */,
+      false /* started_by_ad */,
       base::TimeTicks::Now() /* actual_navigation_start_time */,
       base::TimeTicks::Now() /* navigation_start_time */);
 
@@ -4508,6 +4861,87 @@ TEST_F(NavigationControllerFencedFrameTest, NoURLRewriteForFencedFrames) {
 
   // Clean up the handler.
   BrowserURLHandlerImpl::GetInstance()->RemoveHandlerForTesting(&URLRewriter);
+}
+
+TEST_F(NavigationControllerTest, NavigationApiHistoryEntries_OpaqueOrigin) {
+  NavigationControllerImpl& controller = controller_impl();
+
+  // 1. Navigate main frame to a.com.
+  const GURL url_a("http://a.com");
+  NavigationSimulator::NavigateAndCommitFromDocument(url_a, main_test_rfh());
+  EXPECT_EQ(1U, navigation_entry_committed_counter_);
+  navigation_entry_committed_counter_ = 0;
+
+  // 2. Append a child frame and navigate it to a.com/subframe1.
+  // This updates the current entry (Entry 1).
+  const GURL subframe_url1("http://a.com/subframe1");
+  TestRenderFrameHost* subframe = static_cast<TestRenderFrameHost*>(
+      main_test_rfh()->AppendChild("subframe"));
+  subframe = static_cast<TestRenderFrameHost*>(
+      NavigationSimulator::NavigateAndCommitFromDocument(subframe_url1,
+                                                         subframe));
+  EXPECT_EQ(1U, navigation_entry_changed_counter_);
+  navigation_entry_changed_counter_ = 0;
+
+  // 3. Navigate the child frame to a.com/subframe2.
+  // This creates a new entry (Entry 2).
+  const GURL subframe_url2("http://a.com/subframe2");
+  subframe = static_cast<TestRenderFrameHost*>(
+      NavigationSimulator::NavigateAndCommitFromDocument(subframe_url2,
+                                                         subframe));
+  EXPECT_EQ(1U, navigation_entry_committed_counter_);
+  navigation_entry_committed_counter_ = 0;
+  EXPECT_EQ(2, controller.GetEntryCount());
+
+  // 4. Navigate the child frame to the same URL but with an opaque origin
+  // (sandboxed).
+  blink::FramePolicy sandbox_policy;
+  sandbox_policy.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  subframe->frame_tree_node()->SetPendingFramePolicy(sandbox_policy);
+
+  subframe = static_cast<TestRenderFrameHost*>(
+      NavigationSimulator::NavigateAndCommitFromDocument(subframe_url2,
+                                                         subframe));
+  EXPECT_EQ(1U, navigation_entry_changed_counter_);
+  navigation_entry_changed_counter_ = 0;
+  navigation_entry_committed_counter_ = 0;
+
+  // 5. Call GetNavigationApiHistoryEntryVectors for the child frame.
+  blink::mojom::NavigationApiHistoryEntryArraysPtr arrays =
+      controller.GetNavigationApiHistoryEntryVectors(
+          subframe->frame_tree_node(), nullptr);
+
+  // The returned arrays should be empty because the current origin is opaque,
+  // preventing it from matching any same-origin entries (even though the URL
+  // looks same-origin).
+  EXPECT_TRUE(arrays->back_entries.empty());
+  EXPECT_TRUE(arrays->forward_entries.empty());
+}
+
+TEST_F(NavigationControllerTest,
+       NavigationApiHistoryEntries_UrlOriginMismatch) {
+  NavigationControllerImpl& controller = controller_impl();
+
+  const GURL url_a1("http://a.com/1");
+  const GURL url_a2("http://a.com/2");
+  NavigationSimulator::NavigateAndCommitFromDocument(url_a1, main_test_rfh());
+  NavigationSimulator::NavigateAndCommitFromDocument(url_a2, main_test_rfh());
+
+  // Simulate an entry whose PageState URL cannot be derived from the pending
+  // origin, even if the FrameNavigationEntry URL was same-origin.
+  NavigationEntryImpl* entry1 = controller.GetEntryAtIndex(0);
+  blink::PageState mismatched_state =
+      blink::PageState::CreateFromURL(GURL("http://b.com/mismatched"));
+  entry1->GetFrameEntry(main_test_rfh()->frame_tree_node())
+      ->SetPageState(mismatched_state);
+
+  blink::mojom::NavigationApiHistoryEntryArraysPtr arrays =
+      controller.GetNavigationApiHistoryEntryVectors(
+          main_test_rfh()->frame_tree_node(), nullptr);
+
+  // The mismatched back entry should be excluded from back_entries without
+  // crashing.
+  EXPECT_TRUE(arrays->back_entries.empty());
 }
 
 }  // namespace content

@@ -5,7 +5,6 @@
 #include "chrome/browser/ui/search_engines/edit_search_engine_controller.h"
 
 #include "base/memory/ptr_util.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -25,7 +24,7 @@ EditSearchEngineController::EditSearchEngineController(
     : template_url_(template_url),
       edit_keyword_delegate_(edit_keyword_delegate),
       profile_(profile) {
-  DCHECK(profile_);
+  CHECK(profile_, base::NotFatalUntil::M162);
 }
 
 bool EditSearchEngineController::IsTitleValid(
@@ -51,12 +50,12 @@ void EditSearchEngineController::AcceptAddOrEdit(
     const std::u16string& title_input,
     const std::u16string& keyword_input,
     const std::string& url_input) {
-  DCHECK(!keyword_input.empty());
+  CHECK(!keyword_input.empty(), base::NotFatalUntil::M162);
   TemplateURLService* template_url_service =
       TemplateURLServiceFactory::GetForProfile(profile_);
-  std::string url_string = GetFixedUpSearchEngineUrl(
+  std::string fixed_up_url = GetFixedUpSearchEngineUrl(
       url_input, template_url_service->search_terms_data());
-  DCHECK(!url_string.empty());
+  CHECK(!fixed_up_url.empty());
 
   const TemplateURL* existing =
       template_url_service->GetTemplateURLForKeyword(keyword_input);
@@ -74,15 +73,15 @@ void EditSearchEngineController::AcceptAddOrEdit(
   if (!edit_keyword_delegate_) {
     // Confiming an entry we got from JS. We have a template_url_, but it
     // hasn't yet been added to the model.
-    DCHECK(template_url_);
+    CHECK(template_url_, base::NotFatalUntil::M162);
     template_url_service->AddWithOverrides(
         base::WrapUnique(template_url_.get()), title_input, keyword_input,
-        url_string);
+        fixed_up_url);
     base::RecordAction(UserMetricsAction("KeywordEditor_AddKeywordJS"));
   } else {
     // Adding or modifying an entry via the Delegate.
     edit_keyword_delegate_->OnEditedKeyword(template_url_, title_input,
-                                            keyword_input, url_string);
+                                            keyword_input, fixed_up_url);
   }
 }
 

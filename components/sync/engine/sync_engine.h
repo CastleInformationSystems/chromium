@@ -9,7 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "base/files/file_path.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -22,7 +21,6 @@
 #include "components/sync/engine/sync_credentials.h"
 #include "components/sync/engine/sync_encryption_handler.h"
 #include "components/sync/engine/sync_manager_factory.h"
-#include "url/gurl.h"
 
 namespace os_crypt_async {
 class Encryptor;
@@ -30,10 +28,8 @@ class Encryptor;
 
 namespace syncer {
 
+class CustomPassphraseBootstrapToken;
 class EngineComponentsFactory;
-class HttpPostProviderFactory;
-class KeyDerivationParams;
-class Nigori;
 class SyncEngineHost;
 struct SyncStatus;
 
@@ -42,9 +38,6 @@ struct SyncStatus;
 // Lives on the UI thread.
 class SyncEngine : public DataTypeConfigurer {
  public:
-  using HttpPostProviderFactoryGetter =
-      base::OnceCallback<std::unique_ptr<HttpPostProviderFactory>()>;
-
   // Utility struct for holding initialization options.
   struct InitParams {
     InitParams();
@@ -59,14 +52,10 @@ class SyncEngine : public DataTypeConfigurer {
     raw_ptr<SyncEngineHost> host = nullptr;
     std::unique_ptr<SyncEncryptionHandler::Observer> encryption_observer_proxy;
     scoped_refptr<ExtensionsActivity> extensions_activity;
-    GURL service_url;
-    SyncEngine::HttpPostProviderFactoryGetter http_factory_getter;
     CoreAccountInfo authenticated_account_info;
     std::unique_ptr<SyncManagerFactory> sync_manager_factory;
-    bool enable_local_sync_backend = false;
-    base::FilePath local_sync_backend_folder;
     std::unique_ptr<EngineComponentsFactory> engine_components_factory;
-    std::unique_ptr<os_crypt_async::Encryptor> encryptor;
+    scoped_refptr<os_crypt_async::Encryptor> encryptor;
   };
 
   SyncEngine();
@@ -97,6 +86,10 @@ class SyncEngine : public DataTypeConfigurer {
   // Invalidates the SyncCredentials.
   virtual void InvalidateCredentials() = 0;
 
+  // Notifies the engine that credentials have changed when access token
+  // propagation is enabled.
+  virtual void OnCredentialsChanged() = 0;
+
   // Transport metadata getters.
   virtual std::string GetCacheGuid() const = 0;
   virtual std::string GetBirthday() const = 0;
@@ -120,16 +113,15 @@ class SyncEngine : public DataTypeConfigurer {
   // error to call SetEncryptionPassphrase under the following circumstances:
   // - An explicit passphrase has already been set
   // - We have pending keys.
-  virtual void SetEncryptionPassphrase(
-      const std::string& passphrase,
-      const KeyDerivationParams& key_derivation_params) = 0;
+  virtual void SetEncryptionPassphrase(const std::string& passphrase) = 0;
 
   // Use the provided decryption key to asynchronously attempt decryption. If
   // new encrypted keys arrive during the asynchronous call,
   // OnPassphraseRequired may be triggered at a later time. It is an error to
   // call this when there are no pending keys.
-  virtual void SetExplicitPassphraseDecryptionKey(
-      std::unique_ptr<Nigori> key) = 0;
+  virtual void SetDecryptionPassphrase(const std::string& passphrase) = 0;
+  virtual void SetDecryptionBootstrapToken(
+      const CustomPassphraseBootstrapToken& bootstrap_token) = 0;
 
   // Analogous to SetExplicitPassphraseDecryptionKey() but specifically for
   // TRUSTED_VAULT_PASSPHRASE: it provides new decryption keys that could

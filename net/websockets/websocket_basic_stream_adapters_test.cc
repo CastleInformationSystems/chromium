@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
@@ -21,6 +22,7 @@
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/time/default_tick_clock.h"
 #include "base/time/time.h"
@@ -97,6 +99,7 @@
 #include "net/third_party/quiche/src/quiche/quic/core/quic_utils.h"
 #include "net/third_party/quiche/src/quiche/quic/core/quic_versions.h"
 #include "net/third_party/quiche/src/quiche/quic/platform/api/quic_socket_address.h"
+#include "net/third_party/quiche/src/quiche/quic/platform/api/quic_test.h"
 #include "net/third_party/quiche/src/quiche/quic/test_tools/crypto_test_utils.h"
 #include "net/third_party/quiche/src/quiche/quic/test_tools/mock_clock.h"
 #include "net/third_party/quiche/src/quiche/quic/test_tools/mock_connection_id_generator.h"
@@ -172,12 +175,13 @@ class WebSocketClientSocketHandleAdapterTest : public TestWithTaskEnvironment {
         ClientSocketPool::GroupId(
             url::SchemeHostPort(url::kHttpsScheme, "www.example.org", 443),
             PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-            SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false),
+            SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+            handles::kInvalidNetworkHandle),
         socks_params, /*proxy_annotation_tag=*/TRAFFIC_ANNOTATION_FOR_TESTS,
         MEDIUM, SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
         callback.callback(), ClientSocketPool::ProxyAuthCallback(),
-        network_session_->GetSocketPool(HttpNetworkSession::NORMAL_SOCKET_POOL,
-                                        ProxyChain::Direct()),
+        network_session_->GetSocketPool(
+            HttpNetworkSession::SocketPoolType::kNormal, ProxyChain::Direct()),
         NetLogWithSource());
     rv = callback.GetResult(rv);
     return rv == OK;
@@ -315,17 +319,55 @@ TEST_F(WebSocketClientSocketHandleAdapterTest, Write) {
 
   auto write_buf1 = base::MakeRefCounted<StringIOBuffer>("foo");
   int rv =
-      adapter.Write(write_buf1.get(), write_buf1->size(),
+      adapter.Write(write_buf1.get(), write_buf1->size(), false,
                     CompletionOnceCallback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   ASSERT_EQ(3, rv);
 
   auto write_buf2 = base::MakeRefCounted<StringIOBuffer>("bar");
   TestCompletionCallback callback;
-  rv = adapter.Write(write_buf2.get(), write_buf2->size(), callback.callback(),
-                     TRAFFIC_ANNOTATION_FOR_TESTS);
+  rv = adapter.Write(write_buf2.get(), write_buf2->size(), false,
+                     callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
   rv = callback.WaitForResult();
   ASSERT_EQ(3, rv);
+
+  EXPECT_TRUE(data.AllReadDataConsumed());
+  EXPECT_TRUE(data.AllWriteDataConsumed());
+}
+
+// A socket may accept only part of the buffer at a time. Write() owns the
+// remaining writes and reports only the total, so a partial count never
+// reaches the caller and `is_final_write` cannot be applied to a partial write.
+TEST_F(WebSocketClientSocketHandleAdapterTest, WriteInBits) {
+  MockWrite writes[] = {MockWrite(SYNCHRONOUS, "foo"), MockWrite(ASYNC, "ba"),
+                        MockWrite(ASYNC, "r")};
+  StaticSocketDataProvider data(base::span<MockRead>(), writes);
+  session_deps_.socket_factory->AddSocketDataProvider(&data);
+  SSLSocketDataProvider ssl_socket_data(ASYNC, OK);
+  session_deps_.socket_factory->AddSSLSocketDataProvider(&ssl_socket_data);
+
+  auto connection = std::make_unique<ClientSocketHandle>();
+  EXPECT_TRUE(InitClientSocketHandle(connection.get()));
+
+  WebSocketClientSocketHandleAdapter adapter(std::move(connection));
+  EXPECT_TRUE(adapter.is_initialized());
+
+  // The socket takes all of this one synchronously.
+  auto write_buf1 = base::MakeRefCounted<StringIOBuffer>("foo");
+  int rv = adapter.Write(write_buf1.get(), write_buf1->size(),
+                         /*is_final_write=*/true, CompletionOnceCallback(),
+                         TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_EQ(3, rv);
+
+  // This one takes two writes, and the callback sees the total rather than the
+  // count of either.
+  auto write_buf2 = base::MakeRefCounted<StringIOBuffer>("bar");
+  TestCompletionCallback callback;
+  rv = adapter.Write(write_buf2.get(), write_buf2->size(),
+                     /*is_final_write=*/true, callback.callback(),
+                     TRAFFIC_ANNOTATION_FOR_TESTS);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+  EXPECT_EQ(3, callback.WaitForResult());
 
   EXPECT_TRUE(data.AllReadDataConsumed());
   EXPECT_TRUE(data.AllWriteDataConsumed());
@@ -355,7 +397,7 @@ TEST_F(WebSocketClientSocketHandleAdapterTest, AsyncReadAndWrite) {
 
   auto write_buf = base::MakeRefCounted<StringIOBuffer>("baz");
   TestCompletionCallback write_callback;
-  rv = adapter.Write(write_buf.get(), write_buf->size(),
+  rv = adapter.Write(write_buf.get(), write_buf->size(), false,
                      write_callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
 
@@ -392,7 +434,8 @@ class WebSocketSpdyStreamAdapterTest : public TestWithTaskEnvironment {
              SocketTag(),
              NetworkAnonymizationKey(),
              SecureDnsPolicy::kAllow,
-             /*disable_cert_verification_network_fetches=*/false),
+             /*disable_cert_verification_network_fetches=*/false,
+             handles::kInvalidNetworkHandle),
         session_(SpdySessionDependencies::SpdyCreateSession(&session_deps_)),
         ssl_(SYNCHRONOUS, OK) {}
 
@@ -677,6 +720,11 @@ TEST_F(WebSocketSpdyStreamAdapterTest,
 // Previously we failed to detect a half-close by the server that indicated the
 // stream should be closed. This test ensures a half-close is correctly
 // detected. See https://crbug.com/1151393.
+// The peer's END_STREAM is reported to a pending read as the end of the
+// stream. It must not be answered from there: the layer above still owes the
+// peer a Close frame in response to the one that read may have delivered (RFC
+// 6455 section 5.5.1), and the END_STREAM that closes our half rides on that
+// write. The stream therefore outlives the peer's END_STREAM.
 TEST_F(WebSocketSpdyStreamAdapterTest, OnHeadersReceivedThenStreamEnd) {
   spdy::SpdySerializedFrame response_headers(
       spdy_util_.ConstructSpdyResponseHeaders(1, ResponseHeaders(), false));
@@ -684,18 +732,21 @@ TEST_F(WebSocketSpdyStreamAdapterTest, OnHeadersReceivedThenStreamEnd) {
       spdy_util_.ConstructSpdyDataFrame(1, "", true));
   MockRead reads[] = {CreateMockRead(response_headers, 1),
                       CreateMockRead(stream_end, 2),
-                      MockRead(ASYNC, ERR_IO_PENDING, 3),  // pause here
                       MockRead(ASYNC, 0, 4)};
   spdy::SpdySerializedFrame request_headers(spdy_util_.ConstructSpdyHeaders(
       1, RequestHeaders(), DEFAULT_PRIORITY, /* fin = */ false));
-  MockWrite writes[] = {CreateMockWrite(request_headers, 0)};
+  // Nothing is written when the END_STREAM arrives. Abandoning the stream
+  // afterwards is the RST exception of RFC 8441 section 5.
+  spdy::SpdySerializedFrame rst(
+      spdy_util_.ConstructSpdyRstStream(1, spdy::ERROR_CODE_CANCEL));
+  MockWrite writes[] = {CreateMockWrite(request_headers, 0),
+                        CreateMockWrite(rst, 3)};
   SequencedSocketData data(reads, writes);
   AddSocketData(&data);
   AddSSLSocketData();
 
   EXPECT_CALL(mock_delegate_, OnHeadersSent());
   EXPECT_CALL(mock_delegate_, OnHeadersReceived(_));
-  EXPECT_CALL(mock_delegate_, OnClose(ERR_CONNECTION_CLOSED));
 
   // Must create buffer before `adapter`, since `adapter` doesn't hold onto a
   // reference to it.
@@ -719,11 +770,18 @@ TEST_F(WebSocketSpdyStreamAdapterTest, OnHeadersReceivedThenStreamEnd) {
   EXPECT_TRUE(stream);
   rv = read_callback.WaitForResult();
   EXPECT_EQ(ERR_CONNECTION_CLOSED, rv);
-  EXPECT_TRUE(session);
-  EXPECT_FALSE(stream);
 
-  // Close the session.
-  data.Resume();
+  // Only the read side is finished, so the stream is still there and the
+  // delegate has not been told of a close.
+  EXPECT_TRUE(session);
+  EXPECT_TRUE(stream);
+
+  // A further read still reports the end of the stream.
+  rv = adapter.Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  EXPECT_EQ(ERR_CONNECTION_CLOSED, rv);
+
+  adapter.Disconnect();
+  EXPECT_FALSE(stream);
 
   ASSERT_TRUE(base::test::RunUntil([&] {
     return data.AllReadDataConsumed() && data.AllWriteDataConsumed();
@@ -772,7 +830,7 @@ TEST_F(WebSocketSpdyStreamAdapterTest, Read) {
   spdy::SpdySerializedFrame data_frame2(
       spdy_util_.ConstructSpdyDataFrame(1, "ba", false));
   spdy::SpdySerializedFrame data_frame3(
-      spdy_util_.ConstructSpdyDataFrame(1, "rbaz", true));
+      spdy_util_.ConstructSpdyDataFrame(1, "rbaz", false));
   MockRead reads[] = {CreateMockRead(response_headers, 1),
                       CreateMockRead(data_frame1, 2),
                       CreateMockRead(data_frame2, 3),
@@ -810,8 +868,8 @@ TEST_F(WebSocketSpdyStreamAdapterTest, Read) {
 
   // HTTP/2 raw_received_bytes() includes the 9-byte frame header for each
   // frame received so far (at least a HEADERS frame and a DATA frame).
-  int64_t received_bytes = stream->raw_received_bytes();
-  EXPECT_GE(received_bytes, static_cast<int64_t>(spdy::kFrameHeaderSize + rv));
+  EXPECT_GE(stream->raw_received_bytes().InBytes(),
+            spdy::kFrameHeaderSize + rv);
 
   // Read EOF to destroy the connection and the stream.
   // This calls SpdySession::Delegate::OnClose().
@@ -927,16 +985,15 @@ TEST_F(WebSocketSpdyStreamAdapterTest, Write) {
 
   auto write_buf = base::MakeRefCounted<StringIOBuffer>("foo");
   TestCompletionCallback callback;
-  rv = adapter.Write(write_buf.get(), write_buf->size(), callback.callback(),
-                     TRAFFIC_ANNOTATION_FOR_TESTS);
+  rv = adapter.Write(write_buf.get(), write_buf->size(), false,
+                     callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
   rv = callback.WaitForResult();
   ASSERT_EQ(3, rv);
 
   // raw_sent_bytes() should include the HEADERS frame + DATA frame sent.
-  int64_t sent_bytes = stream->raw_sent_bytes();
-  EXPECT_GE(sent_bytes,
-            static_cast<int64_t>(spdy::kFrameHeaderSize + write_buf->size()));
+  EXPECT_GE(stream->raw_sent_bytes().InBytes(),
+            spdy::kFrameHeaderSize + write_buf->size());
 
   // Read EOF.
   ASSERT_TRUE(base::test::RunUntil([&] {
@@ -950,7 +1007,7 @@ TEST_F(WebSocketSpdyStreamAdapterTest, AsyncReadAndWrite) {
   spdy::SpdySerializedFrame response_headers(
       spdy_util_.ConstructSpdyResponseHeaders(1, ResponseHeaders(), false));
   spdy::SpdySerializedFrame read_data_frame(
-      spdy_util_.ConstructSpdyDataFrame(1, "foobar", true));
+      spdy_util_.ConstructSpdyDataFrame(1, "foobar", false));
   MockRead reads[] = {CreateMockRead(response_headers, 1),
                       CreateMockRead(read_data_frame, 3),
                       MockRead(ASYNC, 0, 4)};
@@ -982,7 +1039,7 @@ TEST_F(WebSocketSpdyStreamAdapterTest, AsyncReadAndWrite) {
 
   auto write_buf = base::MakeRefCounted<StringIOBuffer>("baz");
   TestCompletionCallback write_callback;
-  rv = adapter.Write(write_buf.get(), write_buf->size(),
+  rv = adapter.Write(write_buf.get(), write_buf->size(), false,
                      write_callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
 
@@ -1080,7 +1137,7 @@ TEST_F(WebSocketSpdyStreamAdapterTest, WriteCallbackDestroysAdapter) {
   DeleterCallback callback(std::move(adapter));
 
   auto write_buf = base::MakeRefCounted<StringIOBuffer>("foo");
-  rv = adapter_raw->Write(write_buf.get(), write_buf->size(),
+  rv = adapter_raw->Write(write_buf.get(), write_buf->size(), false,
                           callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
 
@@ -1136,6 +1193,280 @@ TEST_F(WebSocketSpdyStreamAdapterTest,
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
   rv = callback.WaitForResult();
   ASSERT_EQ(ERR_CONNECTION_CLOSED, rv);
+}
+
+// A write with `is_final_write` carries the END_STREAM that closes our half,
+// which is the orderly close of RFC 8441 section 5. The send side is finished
+// once it is queued, so a Write() racing in after that must fail rather than
+// reach SpdyStream::SendData(), which would CHECK. The stream outlives the
+// frame, so Write() cannot rely on the stream being gone.
+TEST_F(WebSocketSpdyStreamAdapterTest, WriteWithFinThenWriteFails) {
+  spdy::SpdySerializedFrame response_headers(
+      spdy_util_.ConstructSpdyResponseHeaders(1, ResponseHeaders(), false));
+  spdy::SpdySerializedFrame stream_end(
+      spdy_util_.ConstructSpdyDataFrame(1, "", true));
+  MockRead reads[] = {CreateMockRead(response_headers, 1),
+                      MockRead(ASYNC, ERR_IO_PENDING, 3),  // pause here
+                      CreateMockRead(stream_end, 4), MockRead(ASYNC, 0, 5)};
+  spdy::SpdySerializedFrame request_headers(spdy_util_.ConstructSpdyHeaders(
+      1, RequestHeaders(), DEFAULT_PRIORITY, /* fin = */ false));
+  // Our data and the END_STREAM that closes our half, in one frame. No
+  // RST_STREAM follows it.
+  spdy::SpdySerializedFrame data_frame(
+      spdy_util_.ConstructSpdyDataFrame(1, "foo", true));
+  MockWrite writes[] = {CreateMockWrite(request_headers, 0),
+                        CreateMockWrite(data_frame, 2)};
+  SequencedSocketData data(reads, writes);
+  AddSocketData(&data);
+  AddSSLSocketData();
+
+  base::WeakPtr<SpdySession> session = CreateSpdySession();
+  base::WeakPtr<SpdyStream> stream = CreateSpdyStream(session);
+  WebSocketSpdyStreamAdapter adapter(stream, nullptr, NetLogWithSource());
+
+  int rv = stream->SendRequestHeaders(RequestHeaders(), MORE_DATA_TO_SEND);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+  ASSERT_TRUE(base::test::RunUntil([&] { return data.IsIdle(); }));
+
+  auto write_buf = base::MakeRefCounted<StringIOBuffer>("foo");
+  TestCompletionCallback write_callback;
+  rv =
+      adapter.Write(write_buf.get(), write_buf->size(), /*is_final_write=*/true,
+                    write_callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+  EXPECT_EQ(write_buf->size(), write_callback.WaitForResult());
+
+  // The stream is half-closed(local) and still waiting for the peer.
+  ASSERT_TRUE(base::test::RunUntil([&] { return data.IsPaused(); }));
+  ASSERT_TRUE(stream);
+
+  auto late_buf = base::MakeRefCounted<StringIOBuffer>("bar");
+  TestCompletionCallback late_callback;
+  rv = adapter.Write(late_buf.get(), late_buf->size(), /*is_final_write=*/false,
+                     late_callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  EXPECT_THAT(rv, IsError(ERR_CONNECTION_CLOSED));
+
+  // The peer's END_STREAM completes the orderly close, so the stream goes away
+  // without a RST_STREAM.
+  data.Resume();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return data.AllReadDataConsumed() && data.AllWriteDataConsumed();
+  }));
+  EXPECT_FALSE(stream);
+}
+
+// A server-initiated close: the peer's END_STREAM is reported to a pending
+// read as the end of the stream, the layer above answers the Close frame it
+// carried with one of its own (RFC 6455 section 5.5.1), and the END_STREAM
+// riding on that write completes the orderly close of RFC 8441 section 5. The
+// stream is deleted right after our write callback runs, so no RST_STREAM
+// follows and the callback must still see the byte count.
+TEST_F(WebSocketSpdyStreamAdapterTest, EndStreamThenEchoWithFin) {
+  spdy::SpdySerializedFrame response_headers(
+      spdy_util_.ConstructSpdyResponseHeaders(1, ResponseHeaders(), false));
+  spdy::SpdySerializedFrame stream_end(
+      spdy_util_.ConstructSpdyDataFrame(1, "", true));
+  MockRead reads[] = {CreateMockRead(response_headers, 1),
+                      CreateMockRead(stream_end, 2), MockRead(ASYNC, 0, 4)};
+  spdy::SpdySerializedFrame request_headers(spdy_util_.ConstructSpdyHeaders(
+      1, RequestHeaders(), DEFAULT_PRIORITY, /* fin = */ false));
+  // The echo carries the END_STREAM that closes our half. No RST_STREAM
+  // follows it, as an unexpected write would fail the mock socket.
+  spdy::SpdySerializedFrame echo(
+      spdy_util_.ConstructSpdyDataFrame(1, "bar", true));
+  MockWrite writes[] = {CreateMockWrite(request_headers, 0),
+                        CreateMockWrite(echo, 3)};
+  SequencedSocketData data(reads, writes);
+  AddSocketData(&data);
+  AddSSLSocketData();
+
+  EXPECT_CALL(mock_delegate_, OnHeadersSent());
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_));
+  // Sending our END_STREAM closes the stream, which is reported as a close of
+  // the transport.
+  EXPECT_CALL(mock_delegate_, OnClose(ERR_CONNECTION_CLOSED));
+
+  // Must create buffers before `adapter`, since `adapter` doesn't hold onto a
+  // reference to them.
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  auto echo_buf = base::MakeRefCounted<StringIOBuffer>("bar");
+
+  base::WeakPtr<SpdySession> session = CreateSpdySession();
+  base::WeakPtr<SpdyStream> stream = CreateSpdyStream(session);
+  WebSocketSpdyStreamAdapter adapter(stream, &mock_delegate_,
+                                     NetLogWithSource());
+
+  int rv = stream->SendRequestHeaders(RequestHeaders(), MORE_DATA_TO_SEND);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  int read_result = ERR_IO_PENDING;
+  int echo_result = ERR_IO_PENDING;
+  int echo_completion = ERR_IO_PENDING;
+  rv = adapter.Read(
+      read_buf.get(), kReadBufSize, base::BindLambdaForTesting([&](int result) {
+        read_result = result;
+        // Answering the peer's Close frame from the read completion is what
+        // WebSocketChannel does. The stream is in STATE_HALF_CLOSED_REMOTE, so
+        // this write both echoes and completes the close.
+        echo_result = adapter.Write(
+            echo_buf.get(), echo_buf->size(), /*is_final_write=*/true,
+            base::BindLambdaForTesting(
+                [&](int write_result) { echo_completion = write_result; }),
+            TRAFFIC_ANNOTATION_FOR_TESTS);
+      }));
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return echo_completion != ERR_IO_PENDING; }));
+
+  EXPECT_EQ(ERR_CONNECTION_CLOSED, read_result);
+  EXPECT_THAT(echo_result, IsError(ERR_IO_PENDING));
+  EXPECT_EQ(echo_buf->size(), echo_completion);
+
+  // Our END_STREAM completed the close, so the stream is gone. Nothing was
+  // written after the echo.
+  EXPECT_FALSE(stream);
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return data.AllReadDataConsumed() && data.AllWriteDataConsumed();
+  }));
+}
+
+// WebSocketChannel batches a Close frame behind a data write that is already in
+// flight, so the write carrying our END_STREAM is issued from inside the
+// previous write's completion callback. SpdyStream calls that callback from
+// OnFrameWriteComplete() with its write handler guard set, so the reentrant
+// write must reach SpdyStream::SendData() and set END_STREAM without tearing
+// the stream down underneath the guard.
+TEST_F(WebSocketSpdyStreamAdapterTest, ReentrantFinalWriteFromWriteCallback) {
+  spdy::SpdySerializedFrame response_headers(
+      spdy_util_.ConstructSpdyResponseHeaders(1, ResponseHeaders(), false));
+  spdy::SpdySerializedFrame stream_end(
+      spdy_util_.ConstructSpdyDataFrame(1, "", true));
+  MockRead reads[] = {CreateMockRead(response_headers, 1),
+                      CreateMockRead(stream_end, 4), MockRead(ASYNC, 0, 5)};
+  spdy::SpdySerializedFrame request_headers(spdy_util_.ConstructSpdyHeaders(
+      1, RequestHeaders(), DEFAULT_PRIORITY, /* fin = */ false));
+  spdy::SpdySerializedFrame client_data(
+      spdy_util_.ConstructSpdyDataFrame(1, "foo", false));
+  // The Close frame written from the first write's callback, carrying the
+  // END_STREAM that closes our half. No RST_STREAM follows it.
+  spdy::SpdySerializedFrame client_close(
+      spdy_util_.ConstructSpdyDataFrame(1, "bar", true));
+  MockWrite writes[] = {CreateMockWrite(request_headers, 0),
+                        CreateMockWrite(client_data, 2),
+                        CreateMockWrite(client_close, 3)};
+  SequencedSocketData data(reads, writes);
+  AddSocketData(&data);
+  AddSSLSocketData();
+
+  base::WeakPtr<SpdySession> session = CreateSpdySession();
+  base::WeakPtr<SpdyStream> stream = CreateSpdyStream(session);
+  WebSocketSpdyStreamAdapter adapter(stream, nullptr, NetLogWithSource());
+
+  int rv = stream->SendRequestHeaders(RequestHeaders(), MORE_DATA_TO_SEND);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+  ASSERT_TRUE(base::test::RunUntil([&] { return data.IsIdle(); }));
+
+  auto write_buf = base::MakeRefCounted<StringIOBuffer>("foo");
+  auto close_buf = base::MakeRefCounted<StringIOBuffer>("bar");
+  int write_result = ERR_IO_PENDING;
+  int reentrant_result = ERR_IO_PENDING;
+  int reentrant_completion = ERR_IO_PENDING;
+
+  rv = adapter.Write(
+      write_buf.get(), write_buf->size(), /*is_final_write=*/false,
+      base::BindLambdaForTesting([&](int result) {
+        write_result = result;
+        reentrant_result = adapter.Write(
+            close_buf.get(), close_buf->size(), /*is_final_write=*/true,
+            base::BindLambdaForTesting(
+                [&](int close_result) { reentrant_completion = close_result; }),
+            TRAFFIC_ANNOTATION_FOR_TESTS);
+      }),
+      TRAFFIC_ANNOTATION_FOR_TESTS);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return reentrant_completion != ERR_IO_PENDING; }));
+  EXPECT_EQ(write_buf->size(), write_result);
+  EXPECT_THAT(reentrant_result, IsError(ERR_IO_PENDING));
+  EXPECT_EQ(close_buf->size(), reentrant_completion);
+
+  // The stream is half-closed(local), waiting for the peer's END_STREAM, which
+  // then completes the orderly close without a RST_STREAM.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return data.AllReadDataConsumed() && data.AllWriteDataConsumed();
+  }));
+  EXPECT_FALSE(stream);
+}
+
+// The peer's END_STREAM must not discard data that arrived but has not been
+// read yet: buffered data stays readable, and only once it has all been
+// consumed do reads report the end of the stream.
+TEST_F(WebSocketSpdyStreamAdapterTest, EndStreamWithBufferedDataUnread) {
+  spdy::SpdySerializedFrame response_headers(
+      spdy_util_.ConstructSpdyResponseHeaders(1, ResponseHeaders(), false));
+  // Payload and END_STREAM in the same DATA frame, so the stream ends while
+  // "bar" is still sitting in the adapter's read queue.
+  spdy::SpdySerializedFrame data_frame(
+      spdy_util_.ConstructSpdyDataFrame(1, "foobar", true));
+  MockRead reads[] = {CreateMockRead(response_headers, 1),
+                      CreateMockRead(data_frame, 2), MockRead(ASYNC, 0, 4)};
+  spdy::SpdySerializedFrame request_headers(spdy_util_.ConstructSpdyHeaders(
+      1, RequestHeaders(), DEFAULT_PRIORITY, /* fin = */ false));
+  // Nothing is written when the END_STREAM arrives; abandoning the stream
+  // afterwards resets it.
+  spdy::SpdySerializedFrame rst(
+      spdy_util_.ConstructSpdyRstStream(1, spdy::ERROR_CODE_CANCEL));
+  MockWrite writes[] = {CreateMockWrite(request_headers, 0),
+                        CreateMockWrite(rst, 3)};
+  SequencedSocketData data(reads, writes);
+  AddSocketData(&data);
+  AddSSLSocketData();
+
+  EXPECT_CALL(mock_delegate_, OnHeadersSent());
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_));
+
+  // Must create buffer before `adapter`, since `adapter` doesn't hold onto a
+  // reference to it.
+  constexpr int kReadBufSize = 3;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+
+  base::WeakPtr<SpdySession> session = CreateSpdySession();
+  base::WeakPtr<SpdyStream> stream = CreateSpdyStream(session);
+  WebSocketSpdyStreamAdapter adapter(stream, &mock_delegate_,
+                                     NetLogWithSource());
+
+  int rv = stream->SendRequestHeaders(RequestHeaders(), MORE_DATA_TO_SEND);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  TestCompletionCallback callback;
+  rv = adapter.Read(read_buf.get(), kReadBufSize, callback.callback());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+  rv = callback.WaitForResult();
+  ASSERT_EQ(3, rv);
+  EXPECT_EQ("foo", std::string_view(read_buf->data(), rv));
+
+  // Only the read side is finished, so the stream is still there.
+  EXPECT_TRUE(stream);
+
+  // The remainder of the payload is still readable behind the END_STREAM.
+  rv = adapter.Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  ASSERT_EQ(3, rv);
+  EXPECT_EQ("bar", std::string_view(read_buf->data(), rv));
+
+  // Only now does a read report the end of the stream.
+  rv = adapter.Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  EXPECT_EQ(ERR_CONNECTION_CLOSED, rv);
+
+  adapter.Disconnect();
+  EXPECT_FALSE(stream);
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return data.AllReadDataConsumed() && data.AllWriteDataConsumed();
+  }));
 }
 
 class MockQuicDelegate : public WebSocketQuicStreamAdapter::Delegate {
@@ -1294,12 +1625,13 @@ class WebSocketQuicStreamAdapterTest
         /*server_info=*/nullptr,
         QuicSessionAliasKey(
             url::SchemeHostPort(),
-            QuicSessionKey(
-                "mail.example.org", 80, PRIVACY_MODE_DISABLED,
-                ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
-                NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                /*require_dns_https_alpn=*/false,
-                /*disable_cert_verification_network_fetches=*/false)),
+            QuicSessionKey("mail.example.org", 80, PRIVACY_MODE_DISABLED,
+                           ProxyChain::Direct(), SessionUsage::kDestination,
+                           SocketTag(), NetworkAnonymizationKey(),
+                           SecureDnsPolicy::kAllow,
+                           /*require_dns_https_alpn=*/false,
+                           /*disable_cert_verification_network_fetches=*/false,
+                           handles::kInvalidNetworkHandle)),
         /*require_confirmation=*/false,
         /*migrate_session_early_v2=*/false,
         /*migrate_session_on_network_change_v2=*/false,
@@ -1317,12 +1649,14 @@ class WebSocketQuicStreamAdapterTest
         /*cert_verify_flags=*/0, quic::test::DefaultQuicConfig(),
         std::make_unique<TestQuicCryptoClientConfigHandle>(&crypto_config_),
         "CONNECTION_UNKNOWN", dns_start, dns_end,
+        /*resolution_details=*/std::nullopt,
         base::DefaultTickClock::GetInstance(),
         base::SingleThreadTaskRunner::GetCurrentDefault().get(),
         /*socket_performance_watcher=*/nullptr, ConnectionEndpointMetadata(),
         /*enable_origin_frame=*/true, /*allow_server_preferred_address=*/true,
         MultiplexedSessionCreationInitiator::kUnknown,
-        NetLogWithSource::Make(NetLogSourceType::NONE));
+        NetLogWithSource::Make(NetLogSourceType::NONE),
+        QuicConnectionReuseDetails());
 
     session_->Initialize();
 
@@ -1440,6 +1774,12 @@ TEST_P(WebSocketQuicStreamAdapterTest, Disconnect) {
   adapter->Disconnect();
   EXPECT_EQ(0u, session_->GetNumActiveStreams());
 
+  // `Read()` after `Disconnect()` should return `ERR_UNEXPECTED`.
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  EXPECT_EQ(ERR_UNEXPECTED, adapter->Read(read_buf.get(), kReadBufSize,
+                                          CompletionOnceCallback()));
+
   // Session should still be valid after stream disconnect (only the stream is
   // closed, not the connection).
   EXPECT_TRUE(session_->connection()->connected());
@@ -1452,6 +1792,217 @@ TEST_P(WebSocketQuicStreamAdapterTest, Disconnect) {
 
   // Session connection should be closed after reading connection close.
   EXPECT_FALSE(session_->connection()->connected());
+}
+
+// Tests that a pending read callback is not invoked after `Disconnect()` and is
+// safely dropped when the adapter is destroyed.
+TEST_P(WebSocketQuicStreamAdapterTest, DisconnectDropsPendingReadCallback) {
+  int client_packet_number = 1;
+  int server_packet_number = 1;
+
+  // Client sends SETTINGS during session initialization.
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(client_packet_number++));
+
+  // Client sends REQUEST HEADERS.
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          client_packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  // Server sends RESPONSE HEADERS.
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 server_packet_number++, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block), nullptr));
+
+  // Pause to let the test issue a `Read()` before any data arrives.
+  mock_quic_data_.AddRead(ASYNC, ERR_IO_PENDING);
+
+  // Client sends RST_STREAM when `Disconnect()` is called. Must be ASYNC
+  // because it follows a read pause.
+  mock_quic_data_.AddWrite(
+      ASYNC, ConstructAckAndRstPacket(client_packet_number++,
+                                      quic::QUIC_STREAM_CANCELLED, 1, 0));
+
+  // Connection close for cleanup.
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  bool headers_received = false;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    headers_received = true;
+  });
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+  EXPECT_TRUE(adapter->is_initialized());
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  // Wait for response headers.
+  session_->StartReading();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return headers_received &&
+           mock_quic_data_.GetSequencedSocketData()->IsPaused();
+  }));
+
+  // `Read()` returns `ERR_IO_PENDING` since no data is available yet.
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  TestCompletionCallback read_callback;
+  int rv =
+      adapter->Read(read_buf.get(), kReadBufSize, read_callback.callback());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  // `Disconnect()` while the read callback is pending.
+  adapter->Disconnect();
+  EXPECT_FALSE(read_callback.have_result());
+
+  // Destroying the adapter silently drops the pending callback.
+  adapter.reset();
+  EXPECT_FALSE(read_callback.have_result());
+
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !session_->connection()->connected(); }));
+  EXPECT_FALSE(read_callback.have_result());
+}
+
+// Tests that a pending write callback is not invoked after `Disconnect()` and
+// is safely dropped when the adapter is destroyed.
+TEST_P(WebSocketQuicStreamAdapterTest, DisconnectDropsPendingWriteCallback) {
+  // Set a very low buffer threshold so that buffered data immediately exceeds
+  // it, causing Write() to return ERR_IO_PENDING.
+  quic::test::QuicFlagSaver flag_saver;
+  SetQuicheFlag(quic_buffered_data_threshold, 1);
+
+  int client_packet_number = 1;
+  int server_packet_number = 1;
+
+  // Client sends SETTINGS during session initialization.
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(client_packet_number++));
+
+  // Client sends REQUEST HEADERS.
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          client_packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  // Server sends RESPONSE HEADERS.
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 server_packet_number++, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block), nullptr));
+
+  // (A) Pause reading so the test can block flow control and issue a `Write()`.
+  mock_quic_data_.AddRead(ASYNC, ERR_IO_PENDING);
+
+  // When flow control is blocked, QUIC sends a STREAM_BLOCKED frame. The
+  // blocked offset is 170 because `WriteHeaders()` already wrote 170 bytes on
+  // this stream: a 3-byte HTTP/3 HEADERS frame header and 167 bytes of
+  // QPACK-encoded WebSocket CONNECT request headers.
+  mock_quic_data_.AddWrite(
+      ASYNC, client_maker_.Packet(client_packet_number++)
+                 .AddAckFrame(1, 1, 1)
+                 .AddFrame(quic::QuicFrame(
+                     quic::QuicBlockedFrame(1, client_data_stream_id1_, 170)))
+                 .Build());
+
+  // (B) Pause again so the test can call `Disconnect()` before the connection
+  // close is delivered.
+  mock_quic_data_.AddRead(ASYNC, ERR_IO_PENDING);
+
+  // Client sends RST_STREAM when `Disconnect()` is called. Must be ASYNC
+  // because it follows a read pause.
+  mock_quic_data_.AddWrite(
+      ASYNC,
+      ConstructRstPacket(client_packet_number++, quic::QUIC_STREAM_CANCELLED));
+
+  // Connection close for cleanup.
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_));
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+  EXPECT_TRUE(adapter->is_initialized());
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  // Wait for response headers, then hit pause (A).
+  session_->StartReading();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return mock_quic_data_.GetSequencedSocketData()->IsPaused(); }));
+
+  // Block flow control to force data to be buffered. Combined with the low
+  // buffer threshold (1 byte), this causes CanWriteNewData() to return false
+  // and Write() to return ERR_IO_PENDING.
+  quic::QuicStream* quic_stream =
+      session_->GetActiveStream(client_data_stream_id1_);
+  ASSERT_TRUE(quic_stream);
+  quic::QuicStreamOffset current_offset =
+      quic::test::QuicStreamPeer::SendWindowOffset(quic_stream) -
+      quic::test::QuicStreamPeer::SendWindowSize(quic_stream);
+  quic::test::QuicStreamPeer::SetSendWindowOffset(quic_stream, current_offset);
+
+  // `Write()` returns `ERR_IO_PENDING` because flow control is blocked and
+  // buffered data exceeds the threshold.
+  std::string write_data = "foo";
+  auto write_buf = base::MakeRefCounted<StringIOBuffer>(write_data);
+  TestCompletionCallback write_callback;
+  int rv =
+      adapter->Write(write_buf.get(), write_buf->size(), false,
+                     write_callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  // Resume (A) to let the BLOCKED frame be sent, then hit pause (B). The
+  // write callback remains pending because no `WINDOW_UPDATE` is delivered.
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return mock_quic_data_.GetSequencedSocketData()->IsPaused(); }));
+  EXPECT_FALSE(write_callback.have_result());
+
+  // `Disconnect()` while the write callback is pending.
+  adapter->Disconnect();
+  EXPECT_FALSE(write_callback.have_result());
+
+  // Destroying the adapter silently drops the pending callback.
+  adapter.reset();
+  EXPECT_FALSE(write_callback.have_result());
+
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !session_->connection()->connected(); }));
+  EXPECT_FALSE(write_callback.have_result());
 }
 
 TEST_P(WebSocketQuicStreamAdapterTest, AsyncAdapterCreation) {
@@ -1567,7 +2118,8 @@ TEST_P(WebSocketQuicStreamAdapterTest, OnHeadersReceivedThenDisconnect) {
           /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
           std::move(request_header_block), nullptr));
 
-  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  quiche::HttpHeaderBlock response_header_block =
+      WebSocketHttp2Response({{"content-length", "0"}});
   mock_quic_data_.AddRead(
       ASYNC, server_maker_.MakeResponseHeadersPacket(
                  /*packet_number=*/1, client_data_stream_id1_, /*fin=*/false,
@@ -1577,11 +2129,17 @@ TEST_P(WebSocketQuicStreamAdapterTest, OnHeadersReceivedThenDisconnect) {
   mock_quic_data_.AddWrite(
       SYNCHRONOUS, ConstructAckAndRstPacket(packet_number++,
                                             quic::QUIC_STREAM_CANCELLED, 1, 0));
-  base::RunLoop run_loop;
-  auto quit_closure = run_loop.QuitClosure();
-  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
-    std::move(quit_closure).Run();
-  });
+  bool headers_received = false;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_))
+      .WillOnce([&](const quiche::HttpHeaderBlock& response_headers) {
+        // The content-length can be extracted by a lower layer, it is not a
+        // requirement for this test.
+        auto it = response_headers.find("content-length");
+        if (it != response_headers.end()) {
+          EXPECT_EQ("0", it->second);
+        }
+        headers_received = true;
+      });
 
   Initialize();
 
@@ -1599,7 +2157,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, OnHeadersReceivedThenDisconnect) {
   adapter->WriteHeaders(RequestHeaders(), false);
 
   session_->StartReading();
-  run_loop.Run();
+  ASSERT_TRUE(base::test::RunUntil([&]() { return headers_received; }));
 
   adapter->Disconnect();
 
@@ -1647,6 +2205,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, Read) {
   EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
     run_loop.Quit();
   });
+  EXPECT_CALL(mock_delegate_, OnClose(_)).Times(AnyNumber());
 
   Initialize();
 
@@ -1699,6 +2258,691 @@ TEST_P(WebSocketQuicStreamAdapterTest, Read) {
 
   adapter->Disconnect();
 
+  EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
+  EXPECT_TRUE(mock_quic_data_.AllWriteDataConsumed());
+}
+
+// RFC 9220 section 3 makes HTTP/3 stream closure analogous to TCP connection
+// closure: "Orderly TCP-level closures are represented as a FIN bit on the
+// stream", while H3_REQUEST_CANCELLED is reserved for RST exceptions. So once
+// the peer has half-closed with a FIN, closing the stream must answer it with
+// our own FIN rather than resetting, or dropping the stream and leaving the
+// peer waiting on us.
+TEST_P(WebSocketQuicStreamAdapterTest, ServerFinIsAnsweredWithFin) {
+  int packet_number = 1;
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 /*packet_number=*/1, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block),
+                 /*spdy_headers_frame_length=*/nullptr));
+  mock_quic_data_.AddRead(ASYNC, ERR_IO_PENDING);
+
+  // The server's last DATA frame carries FIN, half-closing the stream.
+  quiche::QuicheBuffer data_header =
+      quic::HttpEncoder::SerializeDataFrameHeader(
+          3, quiche::SimpleBufferAllocator::Get());
+  mock_quic_data_.AddRead(
+      ASYNC,
+      server_maker_.Packet(2)
+          .AddStreamFrame(client_data_stream_id1_, /*fin=*/true,
+                          base::StrCat({data_header.AsStringView(), "foo"}))
+          .Build());
+
+  // Reading the peer's FIN only closes the read side, so the only packet the
+  // read produces is the ACK.
+  mock_quic_data_.AddWrite(ASYNC,
+                           ConstructClientAckPacket(packet_number++, 2, 0));
+  mock_quic_data_.AddReadPause();
+
+  // RFC 9220 section 3: "Orderly TCP-level closures are represented as a FIN
+  // bit on the stream". Answering the peer's FIN with our own is the orderly
+  // close; H3_REQUEST_CANCELLED is reserved for RST exceptions. An unexpected
+  // write, such as a RST_STREAM, would fail the mock socket.
+  mock_quic_data_.AddWrite(ASYNC, client_maker_.Packet(packet_number++)
+                                      .AddStreamFrame(client_data_stream_id1_,
+                                                      /*fin=*/true, "")
+                                      .Build());
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    run_loop.Quit();
+  });
+  EXPECT_CALL(mock_delegate_, OnClose(_)).Times(AnyNumber());
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  run_loop.Run();
+
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  TestCompletionCallback read_callback;
+  int rv =
+      adapter->Read(read_buf.get(), kReadBufSize, read_callback.callback());
+  ASSERT_EQ(ERR_IO_PENDING, rv);
+
+  mock_quic_data_.Resume();
+  rv = read_callback.WaitForResult();
+  ASSERT_EQ(3, rv);
+  EXPECT_EQ("foo", std::string_view(read_buf->data(), rv));
+
+  // A further read reports the peer's FIN as EOF. The stream is still alive:
+  // only its read side has closed.
+  rv = adapter->Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  EXPECT_EQ(0, rv);
+
+  // Let the ACK the read produced go out before closing.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mock_quic_data_.GetSequencedSocketData()->IsPaused(); }));
+
+  // Having seen the peer's FIN, we owe it ours.
+  adapter->Disconnect();
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mock_quic_data_.AllWriteDataConsumed(); }));
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
+  EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
+}
+
+// A server with nothing left to send may bundle its FIN with the DATA frame
+// carrying its Close frame, half-closing the stream. RFC 6455 section 5.5.1
+// still requires us to answer that Close frame with one of our own, so reading
+// the peer's FIN must not finish our send side: the closing handshake is only
+// complete once the echo has been written. Our FIN follows when the WebSocket
+// layer closes the stream.
+TEST_P(WebSocketQuicStreamAdapterTest, ClosingHandshakeEchoAfterServerFin) {
+  int packet_number = 1;
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 /*packet_number=*/1, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block),
+                 /*spdy_headers_frame_length=*/nullptr));
+  mock_quic_data_.AddReadPause();
+
+  // The server's Close frame arrives with the FIN bundled onto the same DATA
+  // frame, half-closing the stream. "foo" stands in for the Close frame
+  // payload; the adapter does not parse frames.
+  quiche::QuicheBuffer data_header =
+      quic::HttpEncoder::SerializeDataFrameHeader(
+          3, quiche::SimpleBufferAllocator::Get());
+  mock_quic_data_.AddRead(
+      ASYNC,
+      server_maker_.Packet(2)
+          .AddStreamFrame(client_data_stream_id1_, /*fin=*/true,
+                          base::StrCat({data_header.AsStringView(), "foo"}))
+          .Build());
+
+  // The echo Close frame must reach the wire, and carries the FIN that answers
+  // the peer's: the orderly close of RFC 9220 section 3. No RST_STREAM
+  // follows it, as an unexpected write would fail the mock socket.
+  mock_quic_data_.AddWrite(
+      ASYNC, client_maker_.Packet(packet_number++)
+                 .AddAckFrame(1, 2, 0)
+                 .AddStreamFrame(client_data_stream_id1_, /*fin=*/true,
+                                 ConstructDataFrameForVersion("bar", version_))
+                 .Build());
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    run_loop.Quit();
+  });
+  EXPECT_CALL(mock_delegate_, OnClose(_)).Times(AnyNumber());
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  run_loop.Run();
+
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  int read_result = ERR_IO_PENDING;
+  int echo_result = ERR_IO_PENDING;
+  int rv = adapter->Read(
+      read_buf.get(), kReadBufSize, base::BindLambdaForTesting([&](int result) {
+        read_result = result;
+        // Reading the peer's FIN must leave our send side usable, so that the
+        // WebSocket layer can answer the Close frame it has just read. That
+        // answer carries our FIN. This runs from inside the read completion,
+        // as WebSocketChannel's does.
+        auto echo_buf = base::MakeRefCounted<StringIOBuffer>("bar");
+        echo_result = adapter->Write(echo_buf.get(), echo_buf->size(),
+                                     /*is_final_write=*/true, base::DoNothing(),
+                                     TRAFFIC_ANNOTATION_FOR_TESTS);
+      }));
+  ASSERT_EQ(ERR_IO_PENDING, rv);
+
+  // Deliver the server's Close frame and FIN.
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return read_result != ERR_IO_PENDING; }));
+  ASSERT_EQ(3, read_result);
+  EXPECT_EQ("foo", std::string_view(read_buf->data(), 3));
+
+  // The echo was written in full, even though sending its FIN completed the
+  // close and destroyed the stream.
+  EXPECT_EQ(3, echo_result);
+
+  // Both halves are closed, so the stream is gone and reads report it.
+  rv = adapter->Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  EXPECT_EQ(ERR_CONNECTION_CLOSED, rv);
+
+  // Nothing more is owed to the peer, so disconnecting writes nothing.
+  adapter->Disconnect();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mock_quic_data_.AllWriteDataConsumed(); }));
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
+  EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
+}
+
+// The commonest close direction: we send the Close frame first, so the FIN
+// that half-closes the stream rides on it (RFC 9220 section 3), and the peer
+// answers with its own Close frame and FIN. Consuming that FIN closes both
+// halves and destroys the stream from inside Read(), so the Close frame it
+// delivered must still reach the reader.
+TEST_P(WebSocketQuicStreamAdapterTest, ClientInitiatedCloseWithFin) {
+  int packet_number = 1;
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 /*packet_number=*/1, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block),
+                 /*spdy_headers_frame_length=*/nullptr));
+  mock_quic_data_.AddReadPause();
+
+  // Our Close frame, with the FIN bundled onto the same DATA frame. "bar"
+  // stands in for the Close frame payload; the adapter does not parse frames.
+  mock_quic_data_.AddWrite(
+      ASYNC, client_maker_.Packet(packet_number++)
+                 .AddAckFrame(1, 1, 0)
+                 .AddStreamFrame(client_data_stream_id1_, /*fin=*/true,
+                                 ConstructDataFrameForVersion(
+                                     "client_close_frame", version_))
+                 .Build());
+
+  // The server answers with its own Close frame and FIN.
+  quiche::QuicheBuffer data_header =
+      quic::HttpEncoder::SerializeDataFrameHeader(
+          18, quiche::SimpleBufferAllocator::Get());
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.Packet(2)
+                 .AddStreamFrame(client_data_stream_id1_, /*fin=*/true,
+                                 base::StrCat({data_header.AsStringView(),
+                                               "server_close_frame"}))
+                 .Build());
+
+  // Reading that closes both halves retires the stream and writes nothing:
+  // our FIN has already been sent, the ACK for the packet above is left to the
+  // delayed-ack alarm, and a RST_STREAM would fail the mock socket.
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    run_loop.Quit();
+  });
+  EXPECT_CALL(mock_delegate_, OnClose(_)).Times(AnyNumber());
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  run_loop.Run();
+
+  // Write the Close frame. WriteOrBufferBody() takes the whole buffer, so the
+  // write succeeds even though the mock socket is parked and the packet has
+  // not left yet.
+  auto close_buf = base::MakeRefCounted<StringIOBuffer>("client_close_frame");
+  EXPECT_EQ(close_buf->size(),
+            adapter->Write(close_buf.get(), close_buf->size(),
+                           /*is_final_write=*/true, base::DoNothing(),
+                           TRAFFIC_ANNOTATION_FOR_TESTS));
+
+  // The stream is half-closed(local): the send side is finished, so a write
+  // racing in after the Close frame must fail rather than reach
+  // WriteOrBufferBody(), but the stream is still there awaiting the peer.
+  EXPECT_EQ(1u, session_->GetNumActiveStreams());
+  auto late_buf = base::MakeRefCounted<StringIOBuffer>("late");
+  EXPECT_EQ(
+      ERR_CONNECTION_CLOSED,
+      adapter->Write(late_buf.get(), late_buf->size(), /*is_final_write=*/false,
+                     base::DoNothing(), TRAFFIC_ANNOTATION_FOR_TESTS));
+
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  int read_result = ERR_IO_PENDING;
+  int rv = adapter->Read(
+      read_buf.get(), kReadBufSize,
+      base::BindLambdaForTesting([&](int result) { read_result = result; }));
+  ASSERT_EQ(ERR_IO_PENDING, rv);
+
+  // Let our Close frame out, then deliver the server's.
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return read_result != ERR_IO_PENDING; }));
+
+  // Consuming the peer's FIN destroys the stream from inside Read(), but the
+  // Close frame that same read delivered still reaches the reader.
+  ASSERT_EQ(18, read_result);
+  EXPECT_EQ("server_close_frame", std::string_view(read_buf->data(), 18));
+  EXPECT_EQ(0u, session_->GetNumActiveStreams());
+
+  // The closing handshake is complete, so a further read reports it and
+  // disconnecting writes nothing.
+  rv = adapter->Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  EXPECT_EQ(ERR_CONNECTION_CLOSED, rv);
+
+  adapter->Disconnect();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mock_quic_data_.AllWriteDataConsumed(); }));
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
+  EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
+}
+
+// A Close frame written while flow control is exhausted leaves the FIN
+// buffered with the write side still open. That orderly close is already
+// decided, so Disconnect() must write nothing rather than turn it into a
+// reset: the FIN goes out on its own once the peer opens the window.
+TEST_P(WebSocketQuicStreamAdapterTest, DisconnectWithFinBufferedWritesNothing) {
+  int client_packet_number = 1;
+  int server_packet_number = 1;
+
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(client_packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          client_packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(ASYNC,
+                          server_maker_.MakeResponseHeadersPacket(
+                              server_packet_number++, client_data_stream_id1_,
+                              /*fin=*/false, std::move(response_header_block),
+                              /*spdy_headers_frame_length=*/nullptr));
+
+  // Server ACKs client packets 1-2 (SETTINGS + REQUEST HEADERS).
+  mock_quic_data_.AddRead(ASYNC, server_maker_.Packet(server_packet_number++)
+                                     .AddAckFrame(1, 2, 1)
+                                     .Build());
+
+  // Flow control is exhausted below, so writing the Close frame only manages
+  // to send BLOCKED frames. The offsets are where the headers left the stream
+  // and the connection.
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.Packet(client_packet_number++)
+          .AddAckFrame(1, 2, 1)
+          .AddFrame(quic::QuicFrame(
+              quic::QuicBlockedFrame(1, client_data_stream_id1_, 170)))
+          .AddFrame(quic::QuicFrame(quic::QuicBlockedFrame(
+              2,
+              quic::QuicUtils::GetInvalidStreamId(version_.transport_version),
+              195)))
+          .Build());
+
+  // Nothing else is written: Disconnect() must not reset the stream, and an
+  // unexpected write would fail the mock socket.
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  bool headers_received = false;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    headers_received = true;
+  });
+  EXPECT_CALL(mock_delegate_, OnClose(_)).Times(AnyNumber());
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return headers_received &&
+           mock_quic_data_.GetSequencedSocketData()->IsIdle();
+  }));
+
+  // Exhaust stream and connection level flow control so that the Close frame
+  // is buffered instead of sent.
+  quic::QuicStream* quic_stream =
+      session_->GetActiveStream(client_data_stream_id1_);
+  ASSERT_TRUE(quic_stream);
+  quic::test::QuicStreamPeer::SetSendWindowOffset(
+      quic_stream, quic::test::QuicStreamPeer::SendWindowOffset(quic_stream) -
+                       quic::test::QuicStreamPeer::SendWindowSize(quic_stream));
+  quic::test::QuicFlowControllerPeer::SetSendWindowOffset(
+      session_->flow_controller(),
+      quic::test::QuicFlowControllerPeer::SendWindowOffset(
+          session_->flow_controller()) -
+          quic::test::QuicFlowControllerPeer::SendWindowSize(
+              session_->flow_controller()));
+
+  // WriteOrBufferBody() takes the whole buffer even when it cannot send it, so
+  // the write of the Close frame succeeds.
+  auto close_buf = base::MakeRefCounted<StringIOBuffer>("bar");
+  EXPECT_EQ(close_buf->size(),
+            adapter->Write(close_buf.get(), close_buf->size(),
+                           /*is_final_write=*/true, base::DoNothing(),
+                           TRAFFIC_ANNOTATION_FOR_TESTS));
+
+  // The FIN is queued but not yet consumed by the connection, so the write
+  // side is still open. This is the state DetachDelegate() must leave alone.
+  EXPECT_TRUE(quic_stream->fin_buffered());
+  EXPECT_FALSE(quic_stream->write_side_closed());
+
+  adapter->Disconnect();
+
+  // The stream stays in the session with its FIN queued, waiting for the
+  // window to open, rather than being reset. In production, this state does
+  // not persist indefinitely: either the peer eventually opens the window,
+  // letting the FIN out and destroying the stream, or the connection times out
+  // and destroys the session.
+  EXPECT_EQ(1u, session_->GetNumActiveStreams());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
+}
+
+// An empty FIN arriving while a read is pending completes that read with EOF.
+// Destroying the adapter from inside its own read callback - which is how the
+// layer above reacts to EOF - must complete the orderly close and must not
+// touch freed state.
+TEST_P(WebSocketQuicStreamAdapterTest, AsyncFinDestroysAdapter) {
+  int packet_number = 1;
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 /*packet_number=*/1, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block),
+                 /*spdy_headers_frame_length=*/nullptr));
+
+  mock_quic_data_.AddRead(ASYNC, ERR_IO_PENDING);
+
+  // Server sends an empty stream frame with FIN.
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.Packet(2)
+                 .AddStreamFrame(client_data_stream_id1_, /*fin=*/true, "")
+                 .Build());
+
+  // Destroying the adapter from the read callback runs while the FIN-bearing
+  // packet is still being processed, so our FIN is coalesced with the ACK for
+  // it. No RST_STREAM: an unexpected write would fail the mock socket.
+  mock_quic_data_.AddWrite(
+      ASYNC, client_maker_.Packet(packet_number++)
+                 .AddAckFrame(1, 2, 0)
+                 .AddStreamFrame(client_data_stream_id1_, /*fin=*/true, "")
+                 .Build());
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    run_loop.Quit();
+  });
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  run_loop.Run();
+
+  // Issue async read. Its callback destroys the adapter, so `mock_delegate_`
+  // is a StrictMock with no OnClose() expectation: the delegate must not be
+  // called back once it has dropped the adapter.
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  int read_result = ERR_IO_PENDING;
+  int rv = adapter->Read(read_buf.get(), kReadBufSize,
+                         base::BindLambdaForTesting([&](int result) {
+                           read_result = result;
+                           adapter.reset();
+                         }));
+  ASSERT_EQ(ERR_IO_PENDING, rv);
+
+  // Resume mock data to deliver FIN.
+  mock_quic_data_.Resume();
+
+  // The read callback should be called with 0 (EOF) because the server sent
+  // FIN.
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return read_result != ERR_IO_PENDING; }));
+  EXPECT_EQ(0, read_result);
+  EXPECT_FALSE(adapter);
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mock_quic_data_.AllWriteDataConsumed(); }));
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
+  EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
+}
+
+// Tests that WebSocketQuicStreamAdapter::Read() safely returns when
+// QuicStream::Readv() synchronously closes the QUIC stream (e.g., if the
+// write side was already closed by a sent FIN) and a delegate deletes
+// the adapter before Read() continues.
+TEST_P(WebSocketQuicStreamAdapterTest, ReadSyncStreamCloseDestroysAdapter) {
+  int client_packet_number = 1;
+  int server_packet_number = 1;
+
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(client_packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS, client_maker_.MakeRequestHeadersPacket(
+                       client_packet_number++, client_data_stream_id1_, false,
+                       ConvertRequestPriorityToQuicPriority(LOWEST),
+                       std::move(request_header_block), nullptr));
+
+  // Client manually sends a FIN to close the write side before reading starts,
+  // allowing it to be synchronous.
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.Packet(client_packet_number++)
+          .AddStreamFrame(client_data_stream_id1_, /*fin=*/true, "")
+          .Build());
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 server_packet_number++, client_data_stream_id1_, false,
+                 std::move(response_header_block), nullptr));
+
+  // Server sends a DATA frame without FIN.
+  quiche::QuicheBuffer data_header =
+      quic::HttpEncoder::SerializeDataFrameHeader(
+          3, quiche::SimpleBufferAllocator::Get());
+  mock_quic_data_.AddRead(
+      ASYNC,
+      server_maker_.Packet(server_packet_number++)
+          .AddStreamFrame(client_data_stream_id1_, /*fin=*/false,
+                          base::StrCat({data_header.AsStringView(), "foo"}))
+          .Build());
+
+  // Server sends an empty stream frame with FIN.
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.Packet(server_packet_number++)
+                 .AddStreamFrame(client_data_stream_id1_, /*fin=*/true, "")
+                 .Build());
+  mock_quic_data_.AddRead(ASYNC, ERR_IO_PENDING);
+
+  // Client ACKs the server's packets (response headers + DATA + FIN).
+  mock_quic_data_.AddWrite(ASYNC, client_maker_.Packet(client_packet_number++)
+                                      .AddAckFrame(1, 2, 1)
+                                      .Build());
+
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_));
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback creation_callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, creation_callback.callback(),
+          TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+  EXPECT_TRUE(adapter->is_initialized());
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  // Get the active stream and manually close the write side by sending a FIN.
+  quic::QuicStream* quic_stream =
+      session_->GetActiveStream(client_data_stream_id1_);
+  ASSERT_TRUE(quic_stream);
+  auto* ws_stream = static_cast<WebSocketQuicSpdyStream*>(quic_stream);
+  ws_stream->WriteOrBufferBody("", /*fin=*/true);
+
+  session_->StartReading();
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return mock_quic_data_.GetSequencedSocketData()->IsPaused(); }));
+
+  // At this point, the stream has received the FIN, but it's buffered.
+  // The write side is closed.
+  // When we Read(), the read side will close, closing the entire stream and
+  // invoking OnClose().
+  EXPECT_CALL(mock_delegate_, OnClose(_)).WillOnce([&adapter](int status) {
+    // Destroy the adapter during OnClose(), which is invoked synchronously
+    // inside adapter->Read().
+    adapter.reset();
+  });
+
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+
+  // This Read() will read "foo", consume the FIN, and trigger stream closure.
+  int rv = adapter->Read(read_buf.get(), kReadBufSize, base::DoNothing());
+
+  // We want to complete the last read so there is no data loss on the stream.
+  EXPECT_EQ(3, rv);
+
+  mock_quic_data_.Resume();
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !session_->connection()->connected(); }));
   EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
   EXPECT_TRUE(mock_quic_data_.AllWriteDataConsumed());
 }
@@ -1788,6 +3032,124 @@ TEST_P(WebSocketQuicStreamAdapterTest, ReadIntoSmallBuffer) {
 
   EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
   EXPECT_TRUE(mock_quic_data_.AllWriteDataConsumed());
+}
+
+// A DATA frame that carries the FIN may need more than one Read() to drain.
+// The FIN must not be consumed until the last body byte has been, or closing
+// the read side would discard the rest of the body. QuicSpdyStream only
+// reports IsDoneReading() once the sequencer has consumed everything, and body
+// bytes are marked consumed as they leave the body manager, which is what
+// makes that hold.
+TEST_P(WebSocketQuicStreamAdapterTest, ReadFinBearingDataIntoSmallBuffer) {
+  int packet_number = 1;
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 /*packet_number=*/1, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block),
+                 /*spdy_headers_frame_length=*/nullptr));
+  mock_quic_data_.AddReadPause();
+
+  // A six byte body with the FIN on the same DATA frame, read below through a
+  // three byte buffer.
+  quiche::QuicheBuffer data_header =
+      quic::HttpEncoder::SerializeDataFrameHeader(
+          6, quiche::SimpleBufferAllocator::Get());
+  mock_quic_data_.AddRead(
+      ASYNC,
+      server_maker_.Packet(2)
+          .AddStreamFrame(client_data_stream_id1_, /*fin=*/true,
+                          base::StrCat({data_header.AsStringView(), "abcdef"}))
+          .Build());
+
+  // The read produces only an ACK.
+  mock_quic_data_.AddWrite(ASYNC,
+                           ConstructClientAckPacket(packet_number++, 2, 0));
+  mock_quic_data_.AddReadPause();
+
+  // Closing answers the peer's FIN with ours.
+  mock_quic_data_.AddWrite(ASYNC, client_maker_.Packet(packet_number++)
+                                      .AddStreamFrame(client_data_stream_id1_,
+                                                      /*fin=*/true, "")
+                                      .Build());
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    run_loop.Quit();
+  });
+  EXPECT_CALL(mock_delegate_, OnClose(_)).Times(AnyNumber());
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  run_loop.Run();
+
+  quic::QuicStream* quic_stream =
+      session_->GetActiveStream(client_data_stream_id1_);
+  ASSERT_TRUE(quic_stream);
+
+  constexpr int kReadBufSize = 3;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  TestCompletionCallback read_callback;
+  int rv =
+      adapter->Read(read_buf.get(), kReadBufSize, read_callback.callback());
+  ASSERT_EQ(ERR_IO_PENDING, rv);
+
+  mock_quic_data_.Resume();
+  rv = read_callback.WaitForResult();
+  ASSERT_EQ(3, rv);
+  EXPECT_EQ("abc", std::string_view(read_buf->data(), rv));
+
+  // Half the body is still buffered, so the FIN must not have been consumed.
+  EXPECT_FALSE(quic_stream->read_side_closed());
+
+  rv = adapter->Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  ASSERT_EQ(3, rv);
+  EXPECT_EQ("def", std::string_view(read_buf->data(), rv));
+
+  // The body is drained, so that read consumed the FIN as well.
+  EXPECT_TRUE(quic_stream->read_side_closed());
+
+  rv = adapter->Read(read_buf.get(), kReadBufSize, CompletionOnceCallback());
+  EXPECT_EQ(0, rv);
+
+  // Let the ACK the read produced go out before closing.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mock_quic_data_.GetSequencedSocketData()->IsPaused(); }));
+
+  adapter->Disconnect();
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mock_quic_data_.AllWriteDataConsumed(); }));
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
+  EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
 }
 
 TEST_P(WebSocketQuicStreamAdapterTest, Write) {
@@ -1887,8 +3249,8 @@ TEST_P(WebSocketQuicStreamAdapterTest, Write) {
 
   // Perform the write. Since the mock socket write is synchronous, this should
   // complete synchronously.
-  int rv = adapter->Write(write_buf.get(), write_buf->size(), base::DoNothing(),
-                          TRAFFIC_ANNOTATION_FOR_TESTS);
+  int rv = adapter->Write(write_buf.get(), write_buf->size(), false,
+                          base::DoNothing(), TRAFFIC_ANNOTATION_FOR_TESTS);
 
   EXPECT_EQ(9, rv);
 
@@ -2007,6 +3369,59 @@ TEST_P(WebSocketQuicStreamAdapterTest, ReadCallbackDestroysAdapter) {
   EXPECT_TRUE(mock_quic_data_.AllWriteDataConsumed());
 }
 
+// Verifies that WebSocketQuicStreamAdapter::Write() returns an error when
+// QuicSpdyStream::WriteOrBufferBody() synchronously closes the QUIC stream,
+// and the close is deferred and delivered via a pending read callback
+// which deletes the adapter.
+TEST_P(WebSocketQuicStreamAdapterTest,
+       WriteSyncSocketErrorDestroysAdapterWithPendingRead) {
+  int packet_number = 1;
+
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS, client_maker_.MakeRequestHeadersPacket(
+                       packet_number++, client_data_stream_id1_, /*fin=*/false,
+                       ConvertRequestPriorityToQuicPriority(LOWEST),
+                       RequestHeaders(), nullptr));
+  // This write is the DATA packet from WebSocketQuicStreamAdapter::Write().
+  // Fail it synchronously to close the connection inside WriteOrBufferBody().
+  mock_quic_data_.AddWrite(SYNCHRONOUS, ERR_CONNECTION_REFUSED);
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback creation_callback;
+  auto adapter = session_handle->CreateWebSocketQuicStreamAdapter(
+      &mock_delegate_, creation_callback.callback(),
+      TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  // Start a Read() that will finish later. DeleterCallback owns the adapter and
+  // deletes it when the read callback runs.
+  DeleterCallback callback(std::move(adapter));
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  int rv = callback.adapter()->Read(read_buf.get(), kReadBufSize,
+                                    callback.callback());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  // This WebSocketQuicStreamAdapter::Write() triggers the mocked socket error.
+  // Write() will return the error synchronously.
+  // The close is also delivered asynchronously via the pending
+  // read callback, which then deletes the adapter.
+  auto write_buf = base::MakeRefCounted<StringIOBuffer>("test data");
+  rv = callback.adapter()->Write(write_buf.get(), write_buf->size(), false,
+                                 base::DoNothing(),
+                                 TRAFFIC_ANNOTATION_FOR_TESTS);
+  EXPECT_THAT(rv, IsError(ERR_QUIC_PROTOCOL_ERROR));
+  EXPECT_THAT(callback.WaitForResult(), IsError(ERR_QUIC_PROTOCOL_ERROR));
+}
+
 // Tests that the adapter correctly handles being destroyed from within its own
 // OnClose() delegate method, when there are no pending read or write
 // callbacks.
@@ -2083,6 +3498,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, WritePendingWhenBufferFull) {
   // Set a threshold so we can control when buffer crosses it.
   // With threshold=100, first write of 90 bytes succeeds, second write of 20
   // bytes (total 110 >= 100) returns ERR_IO_PENDING.
+  quic::test::QuicFlagSaver flag_saver;
   SetQuicheFlag(quic_buffered_data_threshold, 100);
 
   int client_packet_number = 1;
@@ -2248,7 +3664,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, WritePendingWhenBufferFull) {
   // BufferedDataBytes = 90 < threshold(100), so CanWriteNewData() = true.
   // Write should complete synchronously with return value = 90.
   auto write_buf1 = base::MakeRefCounted<StringIOBuffer>(first_data);
-  int rv = adapter->Write(write_buf1.get(), write_buf1->size(),
+  int rv = adapter->Write(write_buf1.get(), write_buf1->size(), false,
                           base::DoNothing(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_EQ(static_cast<int>(first_data.size()), rv);
 
@@ -2257,7 +3673,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, WritePendingWhenBufferFull) {
   // Write should return ERR_IO_PENDING.
   auto write_buf2 = base::MakeRefCounted<StringIOBuffer>(second_data);
   TestCompletionCallback write_callback2;
-  rv = adapter->Write(write_buf2.get(), write_buf2->size(),
+  rv = adapter->Write(write_buf2.get(), write_buf2->size(), false,
                       write_callback2.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_EQ(ERR_IO_PENDING, rv);
 
@@ -2286,6 +3702,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, WritePendingWhenBufferFull) {
 // Tests that receiving a RST_STREAM from the server while a Write() is pending
 // correctly completes the write callback with an error.
 TEST_P(WebSocketQuicStreamAdapterTest, RstStreamReceivedWhileWritePending) {
+  quic::test::QuicFlagSaver flag_saver;
   SetQuicheFlag(quic_buffered_data_threshold, 100);
 
   int client_packet_number = 1;
@@ -2402,7 +3819,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, RstStreamReceivedWhileWritePending) {
   // First write (90 bytes): buffers, returns synchronously.
   std::string first_data(90, 'x');
   auto write_buf1 = base::MakeRefCounted<StringIOBuffer>(first_data);
-  int rv = adapter->Write(write_buf1.get(), write_buf1->size(),
+  int rv = adapter->Write(write_buf1.get(), write_buf1->size(), false,
                           base::DoNothing(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_EQ(static_cast<int>(first_data.size()), rv);
 
@@ -2410,7 +3827,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, RstStreamReceivedWhileWritePending) {
   std::string second_data(20, 'y');
   auto write_buf2 = base::MakeRefCounted<StringIOBuffer>(second_data);
   TestCompletionCallback write_callback;
-  rv = adapter->Write(write_buf2.get(), write_buf2->size(),
+  rv = adapter->Write(write_buf2.get(), write_buf2->size(), false,
                       write_callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_EQ(ERR_IO_PENDING, rv);
 
@@ -2500,6 +3917,7 @@ TEST_P(WebSocketQuicStreamAdapterTest,
   // Set a very low buffer threshold. When combined with flow control blocking,
   // any buffered data will exceed this threshold and cause Write() to return
   // ERR_IO_PENDING.
+  quic::test::QuicFlagSaver flag_saver;
   SetQuicheFlag(quic_buffered_data_threshold, 1);
 
   int packet_number = 1;
@@ -2585,7 +4003,7 @@ TEST_P(WebSocketQuicStreamAdapterTest,
   // 3. CanWriteNewData() returns false
   std::string write_data = "foo";
   auto write_buf = base::MakeRefCounted<StringIOBuffer>(write_data);
-  int rv = callback.adapter()->Write(write_buf.get(), write_buf->size(),
+  int rv = callback.adapter()->Write(write_buf.get(), write_buf->size(), false,
                                      callback.callback(),
                                      TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
@@ -2614,6 +4032,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, WriteCallbackDestroysAdapter) {
   // Set a very low buffer threshold. When combined with flow control blocking,
   // any buffered data will exceed this threshold and cause Write() to return
   // ERR_IO_PENDING.
+  quic::test::QuicFlagSaver flag_saver;
   SetQuicheFlag(quic_buffered_data_threshold, 1);
 
   int packet_number = 1;
@@ -2706,7 +4125,7 @@ TEST_P(WebSocketQuicStreamAdapterTest, WriteCallbackDestroysAdapter) {
   // 3. CanWriteNewData() returns false
   std::string write_data = "foo";
   auto write_buf = base::MakeRefCounted<StringIOBuffer>(write_data);
-  int rv = callback.adapter()->Write(write_buf.get(), write_buf->size(),
+  int rv = callback.adapter()->Write(write_buf.get(), write_buf->size(), false,
                                      callback.callback(),
                                      TRAFFIC_ANNOTATION_FOR_TESTS);
   EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
@@ -2723,6 +4142,281 @@ TEST_P(WebSocketQuicStreamAdapterTest, WriteCallbackDestroysAdapter) {
 
   EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
   EXPECT_TRUE(mock_quic_data_.AllWriteDataConsumed());
+}
+
+// A peer STOP_SENDING closes the write side while the stream stays alive and
+// readable. WriteOrBufferBody() would drop data written in that state with
+// only a log line, so Write() must reject it rather than report a successful
+// write of bytes that never left.
+TEST_P(WebSocketQuicStreamAdapterTest, WriteAfterPeerStopSending) {
+  int packet_number = 1;
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.MakeRequestHeadersPacket(
+          packet_number++, client_data_stream_id1_,
+          /*fin=*/false, ConvertRequestPriorityToQuicPriority(LOWEST),
+          std::move(request_header_block), nullptr));
+
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 /*packet_number=*/1, client_data_stream_id1_, /*fin=*/false,
+                 std::move(response_header_block),
+                 /*spdy_headers_frame_length=*/nullptr));
+  mock_quic_data_.AddReadPause();
+
+  // The server asks us to stop sending, which closes our write side only.
+  mock_quic_data_.AddRead(ASYNC,
+                          server_maker_.Packet(2)
+                              .AddStopSendingFrame(client_data_stream_id1_,
+                                                   quic::QUIC_STREAM_CANCELLED)
+                              .Build());
+
+  // QUIC answers STOP_SENDING with RESET_STREAM.
+  mock_quic_data_.AddWrite(ASYNC,
+                           client_maker_.Packet(packet_number++)
+                               .AddAckFrame(1, 2, 0)
+                               .AddRstStreamFrame(client_data_stream_id1_,
+                                                  quic::QUIC_STREAM_CANCELLED)
+                               .Build());
+  mock_quic_data_.AddReadPause();
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    run_loop.Quit();
+  });
+  EXPECT_CALL(mock_delegate_, OnClose(_)).Times(AnyNumber());
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, callback.callback(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  run_loop.Run();
+
+  // Deliver the STOP_SENDING.
+  mock_quic_data_.Resume();
+  quic::QuicStream* quic_stream =
+      session_->GetActiveStream(client_data_stream_id1_);
+  ASSERT_TRUE(quic_stream);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return quic_stream->write_side_closed(); }));
+
+  // The stream is still alive and readable, so the adapter still holds it.
+  EXPECT_FALSE(quic_stream->read_side_closed());
+
+  auto write_buf = base::MakeRefCounted<StringIOBuffer>("bar");
+  EXPECT_EQ(ERR_CONNECTION_CLOSED,
+            adapter->Write(write_buf.get(), write_buf->size(), false,
+                           base::DoNothing(), TRAFFIC_ANNOTATION_FOR_TESTS));
+
+  adapter->Disconnect();
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
+  EXPECT_TRUE(mock_quic_data_.AllReadDataConsumed());
+  EXPECT_TRUE(mock_quic_data_.AllWriteDataConsumed());
+}
+
+// The closing handshake echo of ClosingHandshakeEchoAfterServerFin, driven
+// entirely by the wire and interleaved with a pending write: the write
+// completes because the peer opens the flow control window, and its callback
+// reads the peer's Close frame and FIN, then answers with a Close frame of its
+// own. That write must be accepted, and destroying the adapter afterwards
+// completes the orderly close.
+TEST_P(WebSocketQuicStreamAdapterTest, WriteAndFinInPendingWriteCallback) {
+  quic::test::QuicFlagSaver flag_saver;
+  SetQuicheFlag(quic_buffered_data_threshold, 100);
+
+  int client_packet_number = 1;
+  int server_packet_number = 1;
+
+  // Client sends SETTINGS.
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(client_packet_number++));
+
+  // Client sends REQUEST HEADERS.
+  quiche::HttpHeaderBlock request_header_block = WebSocketHttp2Request(
+      "/", "www.example.org:443", "http://www.example.org", {});
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS, client_maker_.MakeRequestHeadersPacket(
+                       client_packet_number++, client_data_stream_id1_, false,
+                       ConvertRequestPriorityToQuicPriority(LOWEST),
+                       std::move(request_header_block), nullptr));
+
+  // Server sends RESPONSE HEADERS.
+  quiche::HttpHeaderBlock response_header_block = WebSocketHttp2Response({});
+  mock_quic_data_.AddRead(
+      ASYNC, server_maker_.MakeResponseHeadersPacket(
+                 server_packet_number++, client_data_stream_id1_, false,
+                 std::move(response_header_block), nullptr));
+
+  // Server ACKs client packets 1-2 (SETTINGS + REQUEST HEADERS).
+  mock_quic_data_.AddRead(ASYNC, server_maker_.Packet(server_packet_number++)
+                                     .AddAckFrame(1, 2, 1)
+                                     .Build());
+
+  // Flow control is exhausted below, so the first Write() only manages to send
+  // BLOCKED frames.
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS,
+      client_maker_.Packet(client_packet_number++)
+          .AddAckFrame(1, 2, 1)
+          .AddFrame(quic::QuicFrame(
+              quic::QuicBlockedFrame(1, client_data_stream_id1_, 170)))
+          .AddFrame(quic::QuicFrame(quic::QuicBlockedFrame(
+              2,
+              quic::QuicUtils::GetInvalidStreamId(version_.transport_version),
+              195)))
+          .Build());
+
+  // Pause so both writes are issued before the server's packets arrive.
+  mock_quic_data_.AddReadPause();
+
+  // Server sends its last DATA frame with FIN, half-closing the stream.
+  quiche::QuicheBuffer data_header =
+      quic::HttpEncoder::SerializeDataFrameHeader(
+          3, quiche::SimpleBufferAllocator::Get());
+  mock_quic_data_.AddRead(
+      ASYNC,
+      server_maker_.Packet(server_packet_number++)
+          .AddStreamFrame(client_data_stream_id1_, /*fin=*/true,
+                          base::StrCat({data_header.AsStringView(), "foo"}))
+          .Build());
+
+  // Server opens both flow control windows, which frees space in the send
+  // queue and completes the pending write.
+  mock_quic_data_.AddRead(
+      ASYNC,
+      server_maker_.Packet(server_packet_number++)
+          .AddFrame(quic::QuicFrame(
+              quic::QuicWindowUpdateFrame(1, client_data_stream_id1_, 10000)))
+          .AddFrame(quic::QuicFrame(quic::QuicWindowUpdateFrame(
+              2,
+              quic::QuicUtils::GetInvalidStreamId(version_.transport_version),
+              10000)))
+          .Build());
+
+  // The buffered data is flushed in one packet, followed by the echo the
+  // callback writes and the FIN from destroying the adapter, all coalesced
+  // onto the same stream frame.
+  const std::string first_data(90, 'x');
+  const std::string second_data(20, 'y');
+  std::string combined_data =
+      ConstructDataFrameForVersion(first_data, version_) +
+      ConstructDataFrameForVersion(second_data, version_) +
+      ConstructDataFrameForVersion("late", version_);
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           client_maker_.Packet(client_packet_number++)
+                               .AddAckFrame(1, 4, 1)
+                               .AddStreamFrame(client_data_stream_id1_,
+                                               /*fin=*/true, combined_data)
+                               .Build());
+
+  mock_quic_data_.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+
+  bool headers_received = false;
+  EXPECT_CALL(mock_delegate_, OnHeadersReceived(_)).WillOnce([&]() {
+    headers_received = true;
+  });
+
+  Initialize();
+
+  net::QuicChromiumClientSession::Handle* session_handle =
+      GetQuicSessionHandle();
+  ASSERT_TRUE(session_handle);
+
+  TestWebSocketQuicStreamAdapterCompletionCallback creation_callback;
+  std::unique_ptr<WebSocketQuicStreamAdapter> adapter =
+      session_handle->CreateWebSocketQuicStreamAdapter(
+          &mock_delegate_, creation_callback.callback(),
+          TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_TRUE(adapter);
+
+  adapter->WriteHeaders(RequestHeaders(), false);
+
+  session_->StartReading();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return headers_received &&
+           mock_quic_data_.GetSequencedSocketData()->IsIdle();
+  }));
+
+  // Exhaust stream and connection level flow control so that written data is
+  // buffered instead of sent.
+  quic::QuicStream* quic_stream =
+      session_->GetActiveStream(client_data_stream_id1_);
+  ASSERT_TRUE(quic_stream);
+  quic::test::QuicStreamPeer::SetSendWindowOffset(
+      quic_stream, quic::test::QuicStreamPeer::SendWindowOffset(quic_stream) -
+                       quic::test::QuicStreamPeer::SendWindowSize(quic_stream));
+  quic::test::QuicFlowControllerPeer::SetSendWindowOffset(
+      session_->flow_controller(),
+      quic::test::QuicFlowControllerPeer::SendWindowOffset(
+          session_->flow_controller()) -
+          quic::test::QuicFlowControllerPeer::SendWindowSize(
+              session_->flow_controller()));
+
+  // First write: 90 bytes buffered, still below the threshold.
+  auto write_buf1 = base::MakeRefCounted<StringIOBuffer>(first_data);
+  int rv = adapter->Write(write_buf1.get(), write_buf1->size(), false,
+                          base::DoNothing(), TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_EQ(static_cast<int>(first_data.size()), rv);
+
+  // Second write: the send queue is now full, so the write is left pending.
+  constexpr int kReadBufSize = 1024;
+  auto read_buf = base::MakeRefCounted<IOBufferWithSize>(kReadBufSize);
+  auto write_buf2 = base::MakeRefCounted<StringIOBuffer>(second_data);
+  int write_result = ERR_IO_PENDING;
+  bool write_callback_run = false;
+  rv = adapter->Write(
+      write_buf2.get(), write_buf2->size(), false,
+      base::BindLambdaForTesting([&](int result) {
+        write_callback_run = true;
+        write_result = result;
+        // Read the server's remaining data. This consumes the peer's FIN,
+        // which closes the read side only.
+        EXPECT_EQ(3, adapter->Read(read_buf.get(), kReadBufSize,
+                                   CompletionOnceCallback()));
+        // The send side is still open, so the layer above can answer the
+        // Close frame the read above delivered.
+        auto late_buf = base::MakeRefCounted<StringIOBuffer>("late");
+        EXPECT_EQ(late_buf->size(),
+                  adapter->Write(late_buf.get(), late_buf->size(),
+                                 /*is_final_write=*/false, base::DoNothing(),
+                                 TRAFFIC_ANNOTATION_FOR_TESTS));
+        // Destroying the adapter from inside its own write callback must not
+        // touch freed state. It answers the peer's FIN with ours.
+        adapter.reset();
+      }),
+      TRAFFIC_ANNOTATION_FOR_TESTS);
+  ASSERT_EQ(ERR_IO_PENDING, rv);
+
+  // Deliver the server's DATA + FIN followed by the window updates.
+  mock_quic_data_.Resume();
+  ASSERT_TRUE(base::test::RunUntil([&] { return write_callback_run; }));
+
+  EXPECT_EQ(static_cast<int>(second_data.size()), write_result);
+  EXPECT_FALSE(adapter);
+  EXPECT_EQ("foo", std::string_view(read_buf->data(), 3));
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !session_->connection()->connected(); }));
 }
 
 }  // namespace net::test

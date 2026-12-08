@@ -9,9 +9,11 @@
 #include <utility>
 #include <vector>
 
+#include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gtest_util.h"
+#include "base/test/run_until.h"
 #include "build/build_config.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -28,13 +30,17 @@
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/views/accessibility/ax_virtual_view.h"
+#include "ui/views/cascading_property.h"
 #include "ui/views/controls/button/button.h"
+#include "ui/views/controls/button/radio_button.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/menu/submenu_view.h"
 #include "ui/views/controls/menu/test_menu_item_view.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/controls/table/table_view.h"
 #include "ui/views/controls/textfield/textfield.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/test/menu_test_utils.h"
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/widget/widget.h"
@@ -98,9 +104,9 @@ class TestTableModel : public ui::TableModel {
   TestTableModel& operator=(const TestTableModel&) = delete;
 
   // ui::TableModel:
-  size_t RowCount() override { return 10; }
+  size_t RowCount() const override { return 10; }
 
-  std::u16string GetText(size_t row, int column_id) override {
+  std::u16string GetText(size_t row, int column_id) const override {
     const std::array<std::array<const char* const, 4>, 5> cells({
         {{"Orange", "Orange", "South america", "$5"}},
         {{"Apple", "Green", "Canada", "$3"}},
@@ -610,6 +616,61 @@ TEST_F(ViewAXPlatformNodeDelegateTest, LabelIsChildOfButton) {
   EXPECT_EQ(ax::mojom::Role::kStaticText, label_accessibility()->GetRole());
 }
 
+// An ignored view is left out of its parent's children, but still reports that
+// parent. Asking it for its index in parent therefore searches a list it can
+// never appear in.
+TEST_F(ViewAXPlatformNodeDelegateTest, IgnoredChildIndexInParent) {
+  button_->SetInstallFocusRingOnFocus(false);
+
+  // A focusable button ignores all of its children, and a parent with no
+  // unignored children is a leaf, which is handled separately. So make the
+  // button unfocusable and give the label a sibling.
+  button_->SetFocusBehavior(View::FocusBehavior::NEVER);
+  button_->AddChildView(std::make_unique<Label>());
+  label_->GetViewAccessibility().SetIsIgnored(true);
+
+  ASSERT_EQ(1u, button_accessibility()->GetChildCount());
+  ASSERT_NE(label_->GetNativeViewAccessible(),
+            button_accessibility()->ChildAtIndex(0));
+  ASSERT_EQ(button_->GetNativeViewAccessible(),
+            label_accessibility()->GetParent());
+
+  auto* label_node = static_cast<ui::AXPlatformNodeBase*>(
+      ui::AXPlatformNode::FromNativeViewAccessible(
+          label_->GetNativeViewAccessible()));
+  ASSERT_NE(nullptr, label_node);
+
+  EXPECT_FALSE(label_node->GetIndexInParent().has_value());
+}
+
+// A virtual child hides all of its parent's real children, but those children
+// still report that parent. Asking one of them for its index in parent
+// therefore searches a list it can never appear in.
+TEST_F(ViewAXPlatformNodeDelegateTest, HiddenRealChildIndexInParent) {
+  button_->SetInstallFocusRingOnFocus(false);
+  button_->SetFocusBehavior(View::FocusBehavior::NEVER);
+
+  auto virtual_label = std::make_unique<AXVirtualView>();
+  virtual_label->SetRole(ax::mojom::Role::kStaticText);
+  virtual_label->SetName("Virtual label");
+  button_->GetViewAccessibility().AddVirtualChildView(std::move(virtual_label));
+
+  // The virtual child is now the button's only child, and the real label is
+  // nowhere among them.
+  ASSERT_EQ(1u, button_accessibility()->GetChildCount());
+  ASSERT_NE(label_->GetNativeViewAccessible(),
+            button_accessibility()->ChildAtIndex(0));
+  ASSERT_EQ(button_->GetNativeViewAccessible(),
+            label_accessibility()->GetParent());
+
+  auto* label_node = static_cast<ui::AXPlatformNodeBase*>(
+      ui::AXPlatformNode::FromNativeViewAccessible(
+          label_->GetNativeViewAccessible()));
+  ASSERT_NE(nullptr, label_node);
+
+  EXPECT_FALSE(label_node->GetIndexInParent().has_value());
+}
+
 // Verify Views with invisible ancestors have ax::mojom::State::kInvisible.
 TEST_F(ViewAXPlatformNodeDelegateTest, InvisibleViews) {
   EXPECT_TRUE(widget_->IsVisible());
@@ -736,8 +797,9 @@ TEST_F(ViewAXPlatformNodeDelegateTest, SetNameAndDescription) {
             ax::mojom::NameFrom::kRelatedElement);
 
   // Setting the labelledby View to itself should trigger a DCHECK.
-  EXPECT_DCHECK_DEATH_WITH(button_accessibility()->SetName(*button_),
-                           "DCHECK failed: view_ != &naming_view");
+  EXPECT_CHECK_DEATH_WITH(button_accessibility()->SetName(*button_),
+                          "Check failed: view_ != &naming_view",
+                          base::NotFatalUntil::M163);
 }
 
 TEST_F(ViewAXPlatformNodeDelegateTest, SetIsSelected) {
@@ -859,6 +921,27 @@ TEST_F(ViewAXPlatformNodeDelegateTest, SetSizeAndPosition) {
 
   EXPECT_EQ(view_accessibility(group_ids[4])->GetSetSize(), 4);
   EXPECT_EQ(view_accessibility(group_ids[4])->GetPosInSet(), 1);
+}
+
+TEST_F(ViewAXPlatformNodeDelegateTest, NonSiblingRadioButtons) {
+  // Ensure that radio buttons that aren't direct siblings read properly when
+  // the Cascading property is applied.
+  auto* group_owner =
+      widget_->GetRootView()->AddChildView(std::make_unique<View>());
+  SetCascadingRadioGroupView(group_owner, kCascadingRadioGroupView);
+
+  auto* wrapper1 = group_owner->AddChildView(std::make_unique<View>());
+  auto* radio1 =
+      wrapper1->AddChildView(std::make_unique<RadioButton>(u"Radio 1", 1));
+  auto* wrapper2 = group_owner->AddChildView(std::make_unique<View>());
+  auto* radio2 =
+      wrapper2->AddChildView(std::make_unique<RadioButton>(u"Radio 2", 1));
+
+  EXPECT_EQ(view_accessibility(radio1)->GetSetSize(), 2);
+  EXPECT_EQ(view_accessibility(radio1)->GetPosInSet(), 1);
+
+  EXPECT_EQ(view_accessibility(radio2)->GetSetSize(), 2);
+  EXPECT_EQ(view_accessibility(radio2)->GetPosInSet(), 2);
 }
 
 TEST_F(ViewAXPlatformNodeDelegateTest, TreeNavigation) {
@@ -1211,6 +1294,29 @@ TEST_F(ViewAXPlatformNodeDelegateTest, FocusOnMenuClose) {
             button_accessibility()->GetFocus());
 }
 
+TEST_F(ViewAXPlatformNodeDelegateTest, TransientFocusDelaysNextFocusEvent) {
+  button_accessibility()->SetName("Button", ax::mojom::NameFrom::kAttribute);
+  textfield_accessibility()->SetName("Textfield",
+                                     ax::mojom::NameFrom::kAttribute);
+
+  int focus_events = 0;
+  ui::AXPlatformNodeBase::SetOnNotifyEventCallbackForTesting(
+      ax::mojom::Event::kFocus,
+      base::BindRepeating([](int* count) { ++*count; }, &focus_events));
+
+  widget()->GetRootView()->GetViewAccessibility().NotifyTransientFocus();
+  EXPECT_EQ(1, focus_events);
+
+  button_->NotifyAccessibilityEventDeprecated(ax::mojom::Event::kFocus, true);
+  EXPECT_EQ(1, focus_events);
+
+  EXPECT_TRUE(base::test::RunUntil([&]() { return focus_events == 2; }));
+  EXPECT_EQ(2, focus_events);
+
+  ui::AXPlatformNodeBase::SetOnNotifyEventCallbackForTesting(
+      ax::mojom::Event::kFocus, {});
+}
+
 TEST_F(ViewAXPlatformNodeDelegateTest, GetUnignoredSelection) {
   // Initialize the selection to a collapsed selection at the start of the
   // textfield, as if it was the caret.
@@ -1311,10 +1417,14 @@ TEST_F(ViewAXPlatformNodeDelegateTableTest, TableHasCell) {
   EXPECT_NE(std::nullopt, table_accessibility()->GetCellId(0, 0));
   EXPECT_NE(std::nullopt, table_accessibility()->GetCellId(0, 3));
   EXPECT_NE(std::nullopt, table_accessibility()->GetCellId(9, 3));
-  EXPECT_DCHECK_DEATH(table_accessibility()->GetCellId(-1, 0));
-  EXPECT_DCHECK_DEATH(table_accessibility()->GetCellId(0, -1));
-  EXPECT_DCHECK_DEATH(table_accessibility()->GetCellId(10, 0));
-  EXPECT_DCHECK_DEATH(table_accessibility()->GetCellId(0, 4));
+  EXPECT_CHECK_DEATH(table_accessibility()->GetCellId(-1, 0),
+                     base::NotFatalUntil::M163);
+  EXPECT_CHECK_DEATH(table_accessibility()->GetCellId(0, -1),
+                     base::NotFatalUntil::M163);
+  EXPECT_CHECK_DEATH(table_accessibility()->GetCellId(10, 0),
+                     base::NotFatalUntil::M163);
+  EXPECT_CHECK_DEATH(table_accessibility()->GetCellId(0, 4),
+                     base::NotFatalUntil::M163);
 }
 
 TEST_F(ViewAXPlatformNodeDelegateMenuTest, MenuTest) {
@@ -1519,5 +1629,98 @@ TEST_F(AXViewTest, LayoutCalledInvalidateRootView) {
   cache.GetOrCreate(widget.get());
 }
 #endif
+
+// On Mac, ViewAXPlatformNodeDelegateMac::GetParent() resolves a root view
+// through its NSView rather than through the widget hierarchy.
+#if !BUILDFLAG(IS_MAC)
+TEST_F(ViewAXPlatformNodeDelegateTest, HiddenChildWidgetRootViewHasNoParent) {
+  auto parent_widget = std::make_unique<Widget>();
+  Widget::InitParams parent_params =
+      CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                   Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  parent_widget->Init(std::move(parent_params));
+  parent_widget->SetContentsView(std::make_unique<View>());
+  parent_widget->Show();
+
+  auto child_widget = std::make_unique<Widget>();
+  Widget::InitParams child_params = CreateParams(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_CONTROL);
+  child_params.parent = parent_widget->GetNativeView();
+  child_widget->Init(std::move(child_params));
+  child_widget->SetContentsView(std::make_unique<View>());
+
+  ViewAXPlatformNodeDelegate* child_root_view =
+      view_accessibility(child_widget->GetRootView());
+
+  EXPECT_EQ(parent_widget->GetRootView()->GetNativeViewAccessible(),
+            child_root_view->GetParent());
+
+  child_widget->Hide();
+  EXPECT_FALSE(child_root_view->GetParent());
+
+  child_widget->Show();
+  EXPECT_EQ(parent_widget->GetRootView()->GetNativeViewAccessible(),
+            child_root_view->GetParent());
+}
+#endif  // !BUILDFLAG(IS_MAC)
+
+#if defined(USE_AURA)
+TEST_F(ViewAXPlatformNodeDelegateTest,
+       NativeChildWidgetsPreserveAccessibilityAndFocus) {
+  // Native parenting: widget() -> owned_widget -> transitively_owned_widget.
+  ViewAXPlatformNodeDelegate* root_view_accessibility =
+      view_accessibility(widget()->GetRootView());
+  const size_t initial_child_count = root_view_accessibility->GetChildCount();
+
+  auto owned_widget = std::make_unique<Widget>();
+  Widget::InitParams owned_params = CreateParams(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_CONTROL);
+  owned_params.parent = widget()->GetNativeView();
+  owned_widget->Init(std::move(owned_params));
+  owned_widget->SetContentsView(std::make_unique<View>());
+  owned_widget->Show();
+
+  EXPECT_EQ(initial_child_count + 1, root_view_accessibility->GetChildCount());
+
+  ViewAXPlatformNodeDelegate* owned_root_view_accessibility =
+      view_accessibility(owned_widget->GetRootView());
+  const size_t owned_child_count =
+      owned_root_view_accessibility->GetChildCount();
+
+  auto transitively_owned_widget = std::make_unique<Widget>();
+  Widget::InitParams transitively_owned_params = CreateParams(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_CONTROL);
+  transitively_owned_params.parent = owned_widget->GetNativeView();
+  transitively_owned_widget->Init(std::move(transitively_owned_params));
+  transitively_owned_widget->SetContentsView(std::make_unique<View>());
+  transitively_owned_widget->Show();
+
+  ASSERT_TRUE(Widget::GetAllOwnedWidgets(widget()->GetNativeView())
+                  .contains(transitively_owned_widget.get()));
+
+  EXPECT_EQ(owned_child_count + 1,
+            owned_root_view_accessibility->GetChildCount());
+  EXPECT_EQ(transitively_owned_widget->GetRootView()->GetNativeViewAccessible(),
+            owned_root_view_accessibility->ChildAtIndex(owned_child_count));
+
+  // Unfocused root-view child lists (ordinary view children omitted):
+  //   widget(): owned_widget, transitively_owned_widget
+  //   owned_widget: transitively_owned_widget
+  // The desktop HWND filter must not prune these native descendants.
+  EXPECT_EQ(initial_child_count + 2, root_view_accessibility->GetChildCount());
+  auto* focused = transitively_owned_widget->GetContentsView();
+  focused->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  widget()->GetFocusManager()->SetFocusedView(focused);
+  // Focus projects widget()'s children to just transitively_owned_widget.
+  EXPECT_EQ(1u, root_view_accessibility->GetChildCount());
+  EXPECT_EQ(transitively_owned_widget->GetRootView()->GetNativeViewAccessible(),
+            root_view_accessibility->ChildAtIndex(0));
+  widget()->GetFocusManager()->SetFocusedView(nullptr);
+  transitively_owned_widget->Hide();
+  EXPECT_EQ(initial_child_count + 1, root_view_accessibility->GetChildCount());
+  transitively_owned_widget->CloseNow();
+  EXPECT_EQ(initial_child_count + 1, root_view_accessibility->GetChildCount());
+}
+#endif  // defined(USE_AURA)
 
 }  // namespace views::test

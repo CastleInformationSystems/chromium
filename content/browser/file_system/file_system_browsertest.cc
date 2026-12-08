@@ -147,11 +147,12 @@ IN_PROC_BROWSER_TEST_P(FileSystemBrowserTestWithLowQuota, QuotaTest) {
   }
   int64_t disk_quota_GiB = std::min(int64_t{10}, (disk_size - 1) / kGiB + 1);
 
-  // Incognito reports a static quota of 1 GiB because it calculates on ram, not
-  // on disk size. TODO(crbug.com/464484739): Set to disk_quota_GiB when fixed.
-  const int64_t quota = should_report_static_quota()
-                            ? (is_incognito() ? 1 : disk_quota_GiB) * kGiB
-                            : 5 * kMeg;
+  // Incognito always reports 10 GiB when static quota is enabled.
+  constexpr int64_t kStaticIncognitoQuotaGiB = 10;
+  const int64_t quota =
+      should_report_static_quota()
+          ? (is_incognito() ? kStaticIncognitoQuotaGiB : disk_quota_GiB) * kGiB
+          : 5 * kMeg;
 
   SimpleTest(embedded_test_server()->GetURL("/fileapi/quota_test.html?quota=" +
                                             base::NumberToString(quota)));

@@ -1,10 +1,14 @@
+# META: timeout=long
+
+# Longer timeout required due to a large number of network interception and navigation subtests.
+
 import asyncio
 import random
+from urllib.parse import urlencode
 
 import pytest
 from webdriver.bidi.modules.script import ContextTarget
 
-from tests.bidi import wait_for_bidi_events
 from .. import (
     assert_response_event,
     get_network_event_timerange,
@@ -21,8 +25,9 @@ from .. import (
     RESPONSE_STARTED_EVENT,
 )
 
+pytestmark = pytest.mark.asyncio
 
-@pytest.mark.asyncio
+
 async def test_subscribe_status(bidi_session, subscribe_events, top_context, wait_for_event, wait_for_future_safe, url, fetch):
     await subscribe_events(events=[RESPONSE_STARTED_EVENT])
 
@@ -74,7 +79,6 @@ async def test_subscribe_status(bidi_session, subscribe_events, top_context, wai
     remove_listener()
 
 
-@pytest.mark.asyncio
 async def test_iframe_load(
     bidi_session,
     top_context,
@@ -111,7 +115,6 @@ async def test_iframe_load(
     )
 
 
-@pytest.mark.asyncio
 async def test_load_page_twice(
     bidi_session, top_context, wait_for_event, wait_for_future_safe, url, setup_network_test
 ):
@@ -149,7 +152,6 @@ async def test_load_page_twice(
     )
 
 
-@pytest.mark.asyncio
 async def test_request_bodysize(
     wait_for_event, wait_for_future_safe, url, fetch, setup_network_test
 ):
@@ -173,7 +175,6 @@ async def test_request_bodysize(
     assert events[0]["request"]["bodySize"] > 0
 
 
-@pytest.mark.asyncio
 async def test_request_timing_info(
     bidi_session,
     url,
@@ -218,7 +219,6 @@ async def test_request_timing_info(
     "status, status_text",
     HTTP_STATUS_AND_STATUS_TEXT,
 )
-@pytest.mark.asyncio
 async def test_response_status(
     wait_for_event, wait_for_future_safe, url, fetch, setup_network_test, status, status_text
 ):
@@ -253,7 +253,6 @@ async def test_response_status(
     )
 
 
-@pytest.mark.asyncio
 async def test_response_headers(wait_for_event, wait_for_future_safe, url, fetch, setup_network_test):
     headers_url = url(
         "/webdriver/tests/support/http_handlers/headers.py?header=foo:bar&header=baz:biz"
@@ -292,6 +291,56 @@ async def test_response_headers(wait_for_event, wait_for_future_safe, url, fetch
 
 
 @pytest.mark.parametrize(
+    "header_name, header_values",
+    [
+        ("Proxy-Authenticate", ["Basic realm=foo", "Digest realm=bar"]),
+        ("Set-Cookie", ["foo=bar;Max-Age=0", "baz=qux;Max-Age=0"]),
+        ("WWW-Authenticate", ["Basic realm=foo", "Digest realm=bar"]),
+    ],
+)
+async def test_response_headers_multiple_values(
+    wait_for_event,
+    wait_for_future_safe,
+    url,
+    fetch,
+    setup_network_test,
+    header_name,
+    header_values,
+):
+    # individual pipe header values using append=True as third parameter.
+    pipe = "|".join(f"header({header_name},{value},True)" for value in header_values)
+    headers_url = url(PAGE_EMPTY_TEXT, query=urlencode({"pipe": pipe}))
+
+    network_events = await setup_network_test(events=[RESPONSE_STARTED_EVENT])
+    events = network_events[RESPONSE_STARTED_EVENT]
+
+    on_response_started = wait_for_event(RESPONSE_STARTED_EVENT)
+    await fetch(headers_url, method="GET")
+    await wait_for_future_safe(on_response_started)
+
+    assert len(events) == 1
+
+    expected_headers = tuple(
+        {"name": header_name, "value": {"type": "string", "value": value}}
+        for value in header_values
+    )
+    assert_response_event(
+        events[0],
+        expected_event={
+            "request": {"method": "GET", "url": headers_url},
+            "response": {"url": headers_url, "headers": expected_headers},
+        },
+    )
+
+    matching_headers = [
+        h
+        for h in events[0]["response"]["headers"]
+        if h["name"].lower() == header_name.lower()
+    ]
+    assert len(matching_headers) == len(header_values)
+
+
+@pytest.mark.parametrize(
     "page_url, mime_type",
     [
         (PAGE_EMPTY_HTML, "text/html"),
@@ -301,7 +350,6 @@ async def test_response_headers(wait_for_event, wait_for_future_safe, url, fetch
         (PAGE_EMPTY_SVG, "image/svg+xml"),
     ],
 )
-@pytest.mark.asyncio
 async def test_response_mime_type_file(
     url, wait_for_event, wait_for_future_safe, fetch, setup_network_test, page_url, mime_type
 ):
@@ -326,7 +374,6 @@ async def test_response_mime_type_file(
     )
 
 
-@pytest.mark.asyncio
 async def test_www_authenticate(
     bidi_session, url, fetch, new_tab, wait_for_event, wait_for_future_safe, setup_network_test
 ):
@@ -367,8 +414,7 @@ async def test_www_authenticate(
     )
 
 
-@pytest.mark.asyncio
-async def test_redirect(bidi_session, url, fetch, setup_network_test):
+async def test_redirect(bidi_session, url, wait_for_bidi_events, fetch, setup_network_test):
     text_url = url(PAGE_EMPTY_TEXT)
     redirect_url = url(
         f"/webdriver/tests/support/http_handlers/redirect.py?location={text_url}"
@@ -381,7 +427,7 @@ async def test_redirect(bidi_session, url, fetch, setup_network_test):
 
     # Wait until we receive two events, one for the initial request and one for
     # the redirection.
-    await wait_for_bidi_events(bidi_session, events, 2)
+    await wait_for_bidi_events(events, 2)
     expected_request = {"method": "GET", "url": redirect_url}
     assert_response_event(
         events[0], expected_event={"request": expected_request, "redirectCount": 0}
@@ -395,7 +441,6 @@ async def test_redirect(bidi_session, url, fetch, setup_network_test):
     assert events[0]["request"]["request"] == events[1]["request"]["request"]
 
 
-@pytest.mark.asyncio
 async def test_serviceworker_request(
     bidi_session,
     new_tab,
@@ -453,7 +498,6 @@ async def test_serviceworker_request(
     )
 
 
-@pytest.mark.asyncio
 async def test_url_with_fragment(
     bidi_session,
     url,
@@ -502,7 +546,6 @@ async def test_url_with_fragment(
     [(PAGE_DATA_URL_HTML, "text/html"), (PAGE_DATA_URL_IMAGE, "image/png")],
     ids=["html", "image"],
 )
-@pytest.mark.asyncio
 async def test_navigate_data_url(
     bidi_session,
     top_context,
@@ -563,7 +606,6 @@ async def test_navigate_data_url(
     [(PAGE_DATA_URL_HTML, "text/html"), (PAGE_DATA_URL_IMAGE, "image/png")],
     ids=["html", "image"],
 )
-@pytest.mark.asyncio
 async def test_fetch_data_url(
     bidi_session,
     wait_for_event,
@@ -615,7 +657,6 @@ async def test_fetch_data_url(
     assert events[0]["navigation"] is None
 
 
-@pytest.mark.asyncio
 async def test_destination_initiator(
     bidi_session,
     top_context,

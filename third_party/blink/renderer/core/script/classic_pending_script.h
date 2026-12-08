@@ -10,9 +10,9 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_streamer.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/loader/resource/script_resource.h"
+#include "third_party/blink/renderer/core/script/cache_hint_attribute_value.h"
 #include "third_party/blink/renderer/core/script/classic_script.h"
 #include "third_party/blink/renderer/core/script/pending_script.h"
-#include "third_party/blink/renderer/platform/instrumentation/memory_pressure_listener.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
 
 namespace blink {
@@ -52,7 +52,8 @@ class CORE_EXPORT ClassicPendingScript final
                                             const String& source_text,
                                             ScriptSourceLocationType,
                                             const ScriptFetchOptions&,
-                                            scheduler::TaskAttributionInfo*);
+                                            scheduler::TaskAttributionInfo*,
+                                            CacheHintAttributeValue);
 
   ClassicPendingScript(ScriptElementBase*,
                        const TextPosition&,
@@ -62,7 +63,8 @@ class CORE_EXPORT ClassicPendingScript final
                        ScriptSourceLocationType,
                        const ScriptFetchOptions&,
                        bool is_external,
-                       scheduler::TaskAttributionInfo* task_state);
+                       scheduler::TaskAttributionInfo* task_state,
+                       CacheHintAttributeValue cache_hint);
   ~ClassicPendingScript() override;
 
   void Trace(Visitor*) const override;
@@ -133,6 +135,7 @@ class CORE_EXPORT ClassicPendingScript final
   const ScriptSourceLocationType source_location_type_;
   const bool is_external_;
   ReadyState ready_state_;
+  const CacheHintAttributeValue cache_hint_;
 
   // The request is intervened by document.write() intervention.
   bool intervened_ = false;

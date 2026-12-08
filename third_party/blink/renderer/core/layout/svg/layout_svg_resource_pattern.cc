@@ -24,7 +24,6 @@
 #include <memory>
 
 #include "base/memory/ptr_util.h"
-#include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
 #include "third_party/blink/renderer/core/layout/svg/svg_layout_support.h"
 #include "third_party/blink/renderer/core/layout/svg/svg_resources.h"
 #include "third_party/blink/renderer/core/paint/svg_object_painter.h"
@@ -47,11 +46,11 @@ struct PatternData {
  public:
   std::unique_ptr<Pattern> pattern;
   AffineTransform transform;
+  PaintFlags paint_flags = PaintFlag::kNoFlag;
 };
 
 LayoutSVGResourcePattern::LayoutSVGResourcePattern(SVGPatternElement* node)
-    : LayoutSVGResourcePaintServer(node),
-      should_collect_pattern_attributes_(true) {}
+    : LayoutSVGResourcePaintServer(node) {}
 
 void LayoutSVGResourcePattern::Trace(Visitor* visitor) const {
   visitor->Trace(attributes_);
@@ -67,18 +66,19 @@ void LayoutSVGResourcePattern::RemoveAllClientsFromCache() {
   MarkAllClientsForInvalidation(kPaintInvalidation);
 }
 
-void LayoutSVGResourcePattern::WillBeDestroyed() {
+void LayoutSVGResourcePattern::WillBeDestroyed(const ComputedStyle* style) {
   NOT_DESTROYED();
   To<SVGPatternElement>(*GetElement()).InvalidateDependentPatterns();
-  LayoutSVGResourcePaintServer::WillBeDestroyed();
+  LayoutSVGResourcePaintServer::WillBeDestroyed(style);
 }
 
 void LayoutSVGResourcePattern::StyleDidChange(
     StyleDifference diff,
     const ComputedStyle* old_style,
+    const ComputedStyle& new_style,
     const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
-  LayoutSVGResourcePaintServer::StyleDidChange(diff, old_style,
+  LayoutSVGResourcePaintServer::StyleDidChange(diff, old_style, new_style,
                                                style_change_context);
   if (old_style)
     return;
@@ -96,6 +96,14 @@ bool LayoutSVGResourcePattern::RemoveClientFromCache(
   }
   pattern_map_.erase(entry);
   return true;
+}
+
+void LayoutSVGResourcePattern::LastClientRemoved() {
+  NOT_DESTROYED();
+  // Reset cached attributes so a collected `LocalSVGResource` cannot leave
+  // stale `href` attributes cached across a display-lock change.
+  should_collect_pattern_attributes_ = true;
+  attributes_ = PatternAttributes();
 }
 
 const PatternAttributes& LayoutSVGResourcePattern::EnsureAttributes() const {
@@ -123,7 +131,8 @@ bool LayoutSVGResourcePattern::FindCycleFromSelf() const {
 }
 
 std::unique_ptr<PatternData> LayoutSVGResourcePattern::BuildPatternData(
-    const gfx::RectF& object_bounding_box) {
+    const gfx::RectF& object_bounding_box,
+    PaintFlags paint_flags) {
   NOT_DESTROYED();
   auto pattern_data = std::make_unique<PatternData>();
 
@@ -170,7 +179,8 @@ std::unique_ptr<PatternData> LayoutSVGResourcePattern::BuildPatternData(
   }
 
   pattern_data->pattern = Pattern::CreatePaintRecordPattern(
-      AsPaintRecord(tile_transform), gfx::RectF(tile_bounds.size()));
+      AsPaintRecord(tile_transform, paint_flags),
+      gfx::RectF(tile_bounds.size()));
 
   // Compute pattern space transformation.
   pattern_data->transform.Translate(tile_bounds.x(), tile_bounds.y());
@@ -184,14 +194,25 @@ bool LayoutSVGResourcePattern::ApplyShader(
     const gfx::RectF& reference_box,
     const AffineTransform* additional_transform,
     const AutoDarkMode&,
-    cc::PaintFlags& flags) {
+    cc::PaintFlags& flags,
+    PaintFlags paint_flags) {
   NOT_DESTROYED();
   ClearInvalidationMask();
 
-  std::unique_ptr<PatternData>& pattern_data =
-      pattern_map_.insert(&client, nullptr).stored_value->value;
-  if (!pattern_data)
-    pattern_data = BuildPatternData(reference_box);
+  auto iter = pattern_map_.find(&client);
+  PatternData* pattern_data =
+      (iter == pattern_map_.end() ? nullptr : iter->value.get());
+  if (pattern_data && pattern_data->paint_flags != paint_flags) {
+    pattern_data = nullptr;
+  }
+
+  if (!pattern_data) {
+    auto new_pattern_data = BuildPatternData(reference_box, paint_flags);
+    pattern_data = new_pattern_data.get();
+    CHECK(pattern_data);
+    pattern_map_.Set(&client, std::move(new_pattern_data));
+    pattern_data->paint_flags = paint_flags;
+  }
 
   if (!pattern_data->pattern)
     return false;
@@ -205,7 +226,8 @@ bool LayoutSVGResourcePattern::ApplyShader(
 }
 
 PaintRecord LayoutSVGResourcePattern::AsPaintRecord(
-    const AffineTransform& tile_transform) const {
+    const AffineTransform& tile_transform,
+    PaintFlags paint_flags) const {
   NOT_DESTROYED();
   DCHECK(!should_collect_pattern_attributes_);
 
@@ -214,13 +236,6 @@ PaintRecord LayoutSVGResourcePattern::AsPaintRecord(
 
   auto* pattern_content_element = attributes_.PatternContentElement();
   DCHECK(pattern_content_element);
-  // If the element or some of its ancestor prevents us from doing paint, we can
-  // early out. Note that any locked ancestor would prevent paint.
-  if (DisplayLockUtilities::LockedInclusiveAncestorPreventingPaint(
-          *pattern_content_element)) {
-    return paint_recorder.finishRecordingAsPicture();
-  }
-
   const auto* pattern_layout_object = To<LayoutSVGResourceContainer>(
       pattern_content_element->GetLayoutObject());
   DCHECK(pattern_layout_object);
@@ -231,7 +246,8 @@ PaintRecord LayoutSVGResourcePattern::AsPaintRecord(
   PaintRecordBuilder builder;
   for (LayoutObject* child = pattern_layout_object->FirstChild(); child;
        child = child->NextSibling()) {
-    SVGObjectPainter(*child, nullptr).PaintResourceSubtree(builder.Context());
+    SVGObjectPainter(*child, nullptr)
+        .PaintResourceSubtree(builder.Context(), paint_flags);
   }
   canvas->save();
   canvas->concat(tile_transform.ToSkM44());

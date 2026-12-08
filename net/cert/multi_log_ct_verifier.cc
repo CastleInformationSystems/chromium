@@ -9,6 +9,7 @@
 
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "net/base/net_errors.h"
 #include "net/cert/ct_log_verifier.h"
@@ -25,16 +26,8 @@ namespace net {
 
 namespace {
 
-// Record SCT verification status. This metric would help detecting presence
-// of unknown CT logs as well as bad deployments (invalid SCTs).
-void LogSCTStatusToUMA(ct::SCTVerifyStatus status) {
-  // Note SCT_STATUS_MAX + 1 is passed to the UMA_HISTOGRAM_ENUMERATION as that
-  // macro requires the values to be strictly less than the boundary value,
-  // and SCT_STATUS_MAX is the last valid value of the SCTVerifyStatus enum
-  // (since that enum is used for IPC as well).
-  UMA_HISTOGRAM_ENUMERATION("Net.CertificateTransparency.SCTStatus", status,
-                            ct::SCT_STATUS_MAX + 1);
-}
+// Allow SCTs future-dated by this grace period to account for clock skew.
+constexpr base::TimeDelta kFutureTimestampGracePeriod = base::Seconds(60);
 
 // Record SCT origin enum. This metric measure the popularity
 // of the various channels of providing SCTs for a certificate.
@@ -42,13 +35,6 @@ void LogSCTOriginToUMA(ct::SignedCertificateTimestamp::Origin origin) {
   UMA_HISTOGRAM_ENUMERATION("Net.CertificateTransparency.SCTOrigin",
                             origin,
                             ct::SignedCertificateTimestamp::SCT_ORIGIN_MAX);
-}
-
-void AddSCTAndLogStatus(scoped_refptr<ct::SignedCertificateTimestamp> sct,
-                        ct::SCTVerifyStatus status,
-                        SignedCertificateTimestampAndStatusList* sct_list) {
-  LogSCTStatusToUMA(status);
-  sct_list->push_back(SignedCertificateTimestampAndStatus(sct, status));
 }
 
 std::map<std::string, scoped_refptr<const CTLogVerifier>> CreateLogsMap(
@@ -70,7 +56,6 @@ MultiLogCTVerifier::~MultiLogCTVerifier() = default;
 
 void MultiLogCTVerifier::Verify(
     X509Certificate* cert,
-    std::string_view stapled_ocsp_response,
     std::string_view sct_list_from_tls_extension,
     base::Time current_time,
     SignedCertificateTimestampAndStatusList* output_scts,
@@ -94,27 +79,16 @@ void MultiLogCTVerifier::Verify(
     }
   }
 
-  std::string sct_list_from_ocsp;
-  if (!stapled_ocsp_response.empty() && !cert->intermediate_buffers().empty()) {
-    ct::ExtractSCTListFromOCSPResponse(
-        cert->intermediate_buffers().front().get(), cert->serial_number(),
-        stapled_ocsp_response, &sct_list_from_ocsp);
-  }
-
   // Log to Net Log, after extracting SCTs but before possibly failing on
   // X.509 entry creation.
-  net_log.AddEvent(
-      NetLogEventType::SIGNED_CERTIFICATE_TIMESTAMPS_RECEIVED, [&] {
-        return NetLogRawSignedCertificateTimestampParams(
-            embedded_scts, sct_list_from_ocsp, sct_list_from_tls_extension);
-      });
+  net_log.AddEvent(NetLogEventType::SIGNED_CERTIFICATE_TIMESTAMPS_RECEIVED,
+                   [&] {
+                     return NetLogRawSignedCertificateTimestampParams(
+                         embedded_scts, sct_list_from_tls_extension);
+                   });
 
   ct::SignedEntryData x509_entry;
   if (ct::GetX509SignedEntry(cert->cert_buffer(), &x509_entry)) {
-    VerifySCTs(sct_list_from_ocsp, x509_entry,
-               ct::SignedCertificateTimestamp::SCT_FROM_OCSP_RESPONSE,
-               current_time, cert, output_scts);
-
     VerifySCTs(sct_list_from_tls_extension, x509_entry,
                ct::SignedCertificateTimestamp::SCT_FROM_TLS_EXTENSION,
                current_time, cert, output_scts);
@@ -147,7 +121,6 @@ void MultiLogCTVerifier::VerifySCTs(
 
     scoped_refptr<ct::SignedCertificateTimestamp> decoded_sct;
     if (!DecodeSignedCertificateTimestamp(&encoded_sct, &decoded_sct)) {
-      LogSCTStatusToUMA(ct::SCT_STATUS_NONE);
       continue;
     }
     decoded_sct->origin = origin;
@@ -166,24 +139,24 @@ bool MultiLogCTVerifier::VerifySingleSCT(
   // Assume this SCT is untrusted until proven otherwise.
   const auto& it = logs_.find(sct->log_id);
   if (it == logs_.end()) {
-    AddSCTAndLogStatus(sct, ct::SCT_STATUS_LOG_UNKNOWN, output_scts);
+    output_scts->emplace_back(sct, ct::SCT_STATUS_LOG_UNKNOWN);
     return false;
   }
 
   sct->log_description = it->second->description();
 
   if (!it->second->Verify(expected_entry, *sct.get())) {
-    AddSCTAndLogStatus(sct, ct::SCT_STATUS_INVALID_SIGNATURE, output_scts);
+    output_scts->emplace_back(sct, ct::SCT_STATUS_INVALID_SIGNATURE);
     return false;
   }
 
   // SCT verified ok, just make sure the timestamp is legitimate.
-  if (sct->timestamp > current_time) {
-    AddSCTAndLogStatus(sct, ct::SCT_STATUS_INVALID_TIMESTAMP, output_scts);
+  if (sct->timestamp > current_time + kFutureTimestampGracePeriod) {
+    output_scts->emplace_back(sct, ct::SCT_STATUS_INVALID_TIMESTAMP);
     return false;
   }
 
-  AddSCTAndLogStatus(sct, ct::SCT_STATUS_OK, output_scts);
+  output_scts->emplace_back(sct, ct::SCT_STATUS_OK);
   return true;
 }
 

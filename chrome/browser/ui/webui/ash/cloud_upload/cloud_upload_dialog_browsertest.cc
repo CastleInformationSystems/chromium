@@ -12,9 +12,12 @@
 #include <string_view>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/constants/web_app_id_constants.h"
 #include "ash/constants/webui_url_constants.h"
+#include "base/containers/flat_set.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback_helpers.h"
@@ -27,8 +30,10 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "build/branding_buildflags.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+#include "chrome/browser/ash/cloud_upload/upload_office_to_cloud.h"
 #include "chrome/browser/ash/file_manager/file_manager_test_util.h"
 #include "chrome/browser/ash/file_manager/file_tasks.h"
 #include "chrome/browser/ash/file_manager/fileapi_util.h"
@@ -40,10 +45,10 @@
 #include "chrome/browser/ash/file_system_provider/fake_extension_provider.h"
 #include "chrome/browser/ash/file_system_provider/service.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
-#include "chrome/browser/chromeos/upload_office_to_cloud/upload_office_to_cloud.h"
+#include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_open_metrics.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_dialog.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_util.h"
@@ -51,14 +56,11 @@
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
-#include "chrome/common/chrome_paths.h"
-#include "chrome/common/extensions/extension_constants.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
 #include "chromeos/ash/components/file_manager/app_id.h"
-#include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
@@ -68,6 +70,7 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "extensions/common/constants.h"
 #include "storage/browser/file_system/external_mount_points.h"
+#include "ui/base/base_window.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/gfx/native_ui_types.h"
 
@@ -76,10 +79,6 @@ namespace ash::cloud_upload {
 namespace {
 
 namespace fm_tasks = ::file_manager::file_tasks;
-
-using chromeos::cloud_upload::kCloudUploadPolicyAllowed;
-using chromeos::cloud_upload::kCloudUploadPolicyAutomated;
-using chromeos::cloud_upload::kCloudUploadPolicyDisallowed;
 
 // The mime type and file_extension must be matching for
 // `CreateFakeWebApps()`.
@@ -234,8 +233,7 @@ content::WebContents* LaunchCloudUploadDialogAndGetWebContentsForDialog(
 // Set email (using a domain from |kNonManagedDomainPatterns|) to login a
 // non-managed user. Intended to be used in the override of |SetUpCommandLine|
 // from |InProcessBrowserTest| to ensure
-// |IsEligibleAndEnabledUploadOfficeToCloud| returns the result of
-// |IsUploadOfficeToCloudEnabled| in browser tests.
+// |IsEligibleAndEnabledUploadOfficeToCloud| returns true in browser tests.
 void SetUpCommandLineForNonManagedUser(base::CommandLine* command_line) {
   command_line->AppendSwitchASCII(switches::kLoginUser, "testuser@gmail.com");
   command_line->AppendSwitchASCII(switches::kLoginProfile, "user");
@@ -263,13 +261,9 @@ auto IsOpenInOfficeTask() {
 // selected on the JS side gets executed.
 class FileHandlerDialogBrowserTest : public InProcessBrowserTest {
  public:
-  FileHandlerDialogBrowserTest() {
-    feature_list_.InitWithFeatures({chromeos::features::kUploadOfficeToCloud},
-                                   {});
-  }
+  FileHandlerDialogBrowserTest() = default;
 
-  explicit FileHandlerDialogBrowserTest(int num_tasks)
-      : FileHandlerDialogBrowserTest() {
+  explicit FileHandlerDialogBrowserTest(int num_tasks) {
     num_tasks_ = num_tasks;
   }
 
@@ -277,13 +271,13 @@ class FileHandlerDialogBrowserTest : public InProcessBrowserTest {
   FileHandlerDialogBrowserTest& operator=(const FileHandlerDialogBrowserTest&) =
       delete;
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
 
     // Needed to check that Files app was launched as the dialog's modal parent.
-    ash::SystemWebAppManager::GetForTest(browser()->profile())
+    ash::SystemWebAppManager::GetForTest(browser()->GetProfile())
         ->InstallSystemAppsForTesting();
 
     SetUpTasksAndFiles();
@@ -305,8 +299,7 @@ class FileHandlerDialogBrowserTest : public InProcessBrowserTest {
 
  protected:
   // Use a non-managed user in this browser test to ensure
-  // |IsEligibleAndEnabledUploadOfficeToCloud| returns the result of
-  // |IsUploadOfficeToCloudEnabled|.
+  // |IsEligibleAndEnabledUploadOfficeToCloud| returns true.
   void SetUpCommandLine(base::CommandLine* command_line) override {
     SetUpCommandLineForNonManagedUser(command_line);
   }
@@ -316,18 +309,15 @@ class FileHandlerDialogBrowserTest : public InProcessBrowserTest {
   std::vector<file_manager::file_tasks::TaskDescriptor> tasks_;
   std::vector<storage::FileSystemURL> files_;
   base::HistogramTester histogram_;
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 // Tests that a new Files app window is created if no Files app window exists.
 IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest, NewModalParentCreated) {
   file_manager::test::AddDefaultComponentExtensionsOnMainThread(profile());
 
-  Browser* browser =
-      FindSystemWebAppBrowser(profile(), SystemWebAppType::FILE_MANAGER);
-  ASSERT_EQ(nullptr, browser);
+  ash::BrowserDelegate* app_browser = FindSystemWebAppBrowser(
+      profile(), SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
+  ASSERT_EQ(nullptr, app_browser);
 
   // Launch File Handler dialog.
   LaunchCloudUploadDialog(
@@ -335,7 +325,8 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest, NewModalParentCreated) {
       std::make_unique<CloudOpenMetrics>(CloudProvider::kGoogleDrive,
                                          /*file_count=*/1));
 
-  browser = FindSystemWebAppBrowser(profile(), SystemWebAppType::FILE_MANAGER);
+  ash::BrowserDelegate* browser = FindSystemWebAppBrowser(
+      profile(), SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
   ASSERT_NE(nullptr, browser);
 }
 
@@ -345,9 +336,9 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
                        ExistingWindowUsedAsModalParent) {
   file_manager::test::AddDefaultComponentExtensionsOnMainThread(profile());
 
-  Browser* browser =
-      FindSystemWebAppBrowser(profile(), SystemWebAppType::FILE_MANAGER);
-  ASSERT_EQ(nullptr, browser);
+  ash::BrowserDelegate* app_browser = FindSystemWebAppBrowser(
+      profile(), SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
+  ASSERT_EQ(nullptr, app_browser);
 
   // Open a files app window.
   ui_test_utils::BrowserCreatedObserver browser_created_observer;
@@ -357,8 +348,9 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
   EXPECT_EQ(future.Get(), platform_util::OpenOperationResult::OPEN_SUCCEEDED);
   browser_created_observer.Wait();
 
-  browser = FindSystemWebAppBrowser(profile(), SystemWebAppType::FILE_MANAGER);
-  ASSERT_NE(nullptr, browser);
+  app_browser = FindSystemWebAppBrowser(
+      profile(), SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
+  ASSERT_NE(nullptr, app_browser);
 
   // Launch File Handler dialog.
   LaunchCloudUploadDialog(
@@ -367,8 +359,9 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
                                          /*file_count=*/1));
 
   // Check that the existing Files app window was used.
-  ASSERT_EQ(browser,
-            FindSystemWebAppBrowser(profile(), SystemWebAppType::FILE_MANAGER));
+  ash::BrowserDelegate* new_browser = FindSystemWebAppBrowser(
+      profile(), SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
+  ASSERT_EQ(app_browser, new_browser);
 }
 
 // Test which launches a `CloudUploadDialog` which in turn creates a
@@ -429,9 +422,9 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
 
   // Close the Files app and wait for the dialog to close.
   content::WebContentsDestroyedWatcher watcher(web_contents);
-  Browser* files_app_browser =
-      FindSystemWebAppBrowser(profile(), SystemWebAppType::FILE_MANAGER);
-  files_app_browser->window()->Close();
+  ash::BrowserDelegate* files_app_browser = FindSystemWebAppBrowser(
+      profile(), SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
+  files_app_browser->Close();
   watcher.Wait();
 
   // Expect a kCancelledAtSetup TaskResult.
@@ -711,8 +704,8 @@ gfx::NativeWindow LaunchFilesAppAndWait(Profile* profile) {
   params.url = files_swa_url;
   ash::LaunchSystemWebAppAsync(profile, ash::SystemWebAppType::FILE_MANAGER,
                                params);
-  Browser* files_app = ui_test_utils::WaitForBrowserToOpen();
-  return files_app->window()->GetNativeWindow();
+  BrowserWindowInterface* files_app = ui_test_utils::WaitForBrowserToOpen();
+  return files_app->GetWindow()->GetNativeWindow();
 }
 
 class CloudUploadDialogNoTasksBrowserTest
@@ -739,16 +732,16 @@ IN_PROC_BROWSER_TEST_P(CloudUploadDialogHandlerDisabledBrowserTest,
   auto* prefs = profile()->GetPrefs();
   if (google_workspace_test) {
     // Disable Microsoft365.
-    prefs->SetString(prefs::kGoogleWorkspaceCloudUpload,
-                     chromeos::cloud_upload::kCloudUploadPolicyAllowed);
-    prefs->SetString(prefs::kMicrosoftOfficeCloudUpload,
-                     chromeos::cloud_upload::kCloudUploadPolicyDisallowed);
+    prefs->SetString(ash::prefs::kGoogleWorkspaceCloudUpload,
+                     kCloudUploadPolicyAllowed);
+    prefs->SetString(ash::prefs::kMicrosoftOfficeCloudUpload,
+                     kCloudUploadPolicyDisallowed);
   } else {
     // Disable Google Workspace.
-    prefs->SetString(prefs::kGoogleWorkspaceCloudUpload,
-                     chromeos::cloud_upload::kCloudUploadPolicyDisallowed);
-    prefs->SetString(prefs::kMicrosoftOfficeCloudUpload,
-                     chromeos::cloud_upload::kCloudUploadPolicyAllowed);
+    prefs->SetString(ash::prefs::kGoogleWorkspaceCloudUpload,
+                     kCloudUploadPolicyDisallowed);
+    prefs->SetString(ash::prefs::kMicrosoftOfficeCloudUpload,
+                     kCloudUploadPolicyAllowed);
 
     // Perform the necessary OneDrive & Microsoft365 setup.
     file_manager::test::MountFakeProvidedFileSystemOneDrive(profile());
@@ -795,10 +788,10 @@ IN_PROC_BROWSER_TEST_F(
     CloudUploadDialogNoTasksBrowserTest,
     OneDriveSetupDialogShownWhenFixupFlowIsNecessaryForMicrosoft365) {
   auto* prefs = profile()->GetPrefs();
-  prefs->SetString(prefs::kGoogleWorkspaceCloudUpload,
-                   chromeos::cloud_upload::kCloudUploadPolicyDisallowed);
-  prefs->SetString(prefs::kMicrosoftOfficeCloudUpload,
-                   chromeos::cloud_upload::kCloudUploadPolicyAllowed);
+  prefs->SetString(ash::prefs::kGoogleWorkspaceCloudUpload,
+                   kCloudUploadPolicyDisallowed);
+  prefs->SetString(ash::prefs::kMicrosoftOfficeCloudUpload,
+                   kCloudUploadPolicyAllowed);
 
   const auto& doc_file = files_[0];
   ASSERT_EQ(doc_file.path().Extension(), ".docx");
@@ -829,29 +822,22 @@ class FileHandlerDialogBrowserTestWithAutomatedFlow
   // mime types.
   bool ExplicitFileHandlersForOfficeExtensionsAndMimeTypesNotSet() {
     return ExplicitFileHandlersForExtensionsAndMimeTypesNotSet(
-               fm_tasks::WordGroupExtensions(),
-               fm_tasks::WordGroupMimeTypes()) &&
-           ExplicitFileHandlersForExtensionsAndMimeTypesNotSet(
-               fm_tasks::ExcelGroupExtensions(),
-               fm_tasks::ExcelGroupMimeTypes()) &&
-           ExplicitFileHandlersForExtensionsAndMimeTypesNotSet(
-               fm_tasks::PowerPointGroupExtensions(),
-               fm_tasks::PowerPointGroupMimeTypes());
+        fm_tasks::OfficeGroupExtensions(), fm_tasks::OfficeGroupMimeTypes());
   }
 
   // Tests that there are no explicit file handlers set for the given extensions
   // and mime types.
   bool ExplicitFileHandlersForExtensionsAndMimeTypesNotSet(
-      const std::set<std::string>& extensions,
-      const std::set<std::string>& mime_types) {
+      base::span<const std::string_view> extensions,
+      base::span<const std::string_view> mime_types) {
     const auto& prefs = *profile()->GetPrefs();
-    for (const auto& extension : extensions) {
+    for (std::string_view extension : extensions) {
       if (fm_tasks::GetDefaultTaskFromPrefs(prefs,
                                             /*mime_type=*/{}, extension)) {
         return false;
       }
     }
-    for (const auto& mime_type : mime_types) {
+    for (std::string_view mime_type : mime_types) {
       fm_tasks::TaskDescriptor default_task;
       if (fm_tasks::GetDefaultTaskFromPrefs(prefs, mime_type,
                                             /*suffix=*/{})) {
@@ -866,8 +852,7 @@ class FileHandlerDialogBrowserTestWithAutomatedFlow
   // on the test configuration).
   bool ExplicitFileHandlersForOfficeExtensionsAndMimeTypesSet() {
     const bool google_workspace_test =
-        chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(
-            profile());
+        IsGoogleWorkspaceCloudUploadAutomated(profile());
     return ExplicitFileHandlersForExtensionsAndMimeTypesSetTo(
                fm_tasks::WordGroupExtensions(), fm_tasks::WordGroupMimeTypes(),
                google_workspace_test ? fm_tasks::kActionIdWebDriveOfficeWord
@@ -888,8 +873,8 @@ class FileHandlerDialogBrowserTestWithAutomatedFlow
   // Tests that there are no explicit file handlers set for the given extensions
   // and mime types are set to a task with a given |action_id|.
   bool ExplicitFileHandlersForExtensionsAndMimeTypesSetTo(
-      const std::set<std::string>& extensions,
-      const std::set<std::string>& mime_types,
+      base::span<const std::string_view> extensions,
+      base::span<const std::string_view> mime_types,
       std::string_view action_id) {
     return ExplicitFileHandlersForExtensionsAndMimeTypesSetTo(
         extensions, mime_types,
@@ -902,18 +887,18 @@ class FileHandlerDialogBrowserTestWithAutomatedFlow
   // Tests that there are no explicit file handlers set for the given extensions
   // and mime types are set to a particular |task|.
   bool ExplicitFileHandlersForExtensionsAndMimeTypesSetTo(
-      const std::set<std::string>& extensions,
-      const std::set<std::string>& mime_types,
+      base::span<const std::string_view> extensions,
+      base::span<const std::string_view> mime_types,
       const fm_tasks::TaskDescriptor& task) {
     const auto& prefs = *profile()->GetPrefs();
-    for (const auto& extension : extensions) {
+    for (std::string_view extension : extensions) {
       if (fm_tasks::GetDefaultTaskFromPrefs(prefs,
                                             /*mime_type=*/{},
                                             extension) != task) {
         return false;
       }
     }
-    for (const auto& mime_type : mime_types) {
+    for (std::string_view mime_type : mime_types) {
       if (fm_tasks::GetDefaultTaskFromPrefs(prefs, mime_type, /*suffix=*/{}) !=
           task) {
         return false;
@@ -927,11 +912,11 @@ class FileHandlerDialogBrowserTestWithAutomatedFlow
     auto [google_workspace_cloud_upload, microsoft_office_cloud_upload] =
         GetParam();
     auto* prefs = profile()->GetPrefs();
-    prefs->SetString(prefs::kGoogleWorkspaceCloudUpload,
+    prefs->SetString(ash::prefs::kGoogleWorkspaceCloudUpload,
                      google_workspace_cloud_upload);
-    prefs->SetString(prefs::kMicrosoftOneDriveMount,
+    prefs->SetString(ash::prefs::kMicrosoftOneDriveMount,
                      microsoft_office_cloud_upload);
-    prefs->SetString(prefs::kMicrosoftOfficeCloudUpload,
+    prefs->SetString(ash::prefs::kMicrosoftOfficeCloudUpload,
                      microsoft_office_cloud_upload);
   }
 };
@@ -944,8 +929,7 @@ IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
 
   AssignClippyPrefs();
 
-  if (chromeos::cloud_upload::IsMicrosoftOfficeCloudUploadAutomated(
-          profile())) {
+  if (IsMicrosoftOfficeCloudUploadAutomated(profile())) {
     // Perform the necessary OneDrive & Microsoft365 setup.
     file_manager::test::MountFakeProvidedFileSystemOneDrive(profile());
     file_manager::test::AddFakeWebApp(
@@ -956,7 +940,7 @@ IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
   EXPECT_TRUE(ExplicitFileHandlersForOfficeExtensionsAndMimeTypesSet());
 
   const CloudProvider cloud_provider =
-      chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(profile())
+      IsGoogleWorkspaceCloudUploadAutomated(profile())
           ? CloudProvider::kGoogleDrive
           : CloudProvider::kOneDrive;
   // Launch move confirmation dialog and get the web contents of the dialog to
@@ -975,12 +959,11 @@ IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
   )";
 
   // Validate that the confirmation page is displayed for the correct drive.
-  ASSERT_EQ(content::EvalJs(web_contents, kGetProviderNameScript),
-            l10n_util::GetStringUTF8(
-                chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(
-                    profile())
-                    ? IDS_OFFICE_CLOUD_PROVIDER_GOOGLE_DRIVE
-                    : IDS_OFFICE_CLOUD_PROVIDER_ONEDRIVE));
+  ASSERT_EQ(
+      content::EvalJs(web_contents, kGetProviderNameScript),
+      l10n_util::GetStringUTF8(IsGoogleWorkspaceCloudUploadAutomated(profile())
+                                   ? IDS_OFFICE_CLOUD_PROVIDER_GOOGLE_DRIVE
+                                   : IDS_OFFICE_CLOUD_PROVIDER_ONEDRIVE));
 }
 
 // Tests that toggling the pref to `automated` and then back to `disallowed`
@@ -998,9 +981,9 @@ IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
 
   // Now toggle the automated policy to disallowed.
   profile()->GetPrefs()->SetString(
-      chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(profile())
-          ? prefs::kGoogleWorkspaceCloudUpload
-          : prefs::kMicrosoftOfficeCloudUpload,
+      IsGoogleWorkspaceCloudUploadAutomated(profile())
+          ? ash::prefs::kGoogleWorkspaceCloudUpload
+          : ash::prefs::kMicrosoftOfficeCloudUpload,
       kCloudUploadPolicyDisallowed);
 
   // All handlers are reset.
@@ -1012,16 +995,21 @@ IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
 // office extensions or mime types.
 IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
                        PreexistingFileHandlersAreNotOverwritten) {
-  std::set<std::string> test_extensions({".docx", ".pptx", ".xslx"});
-  std::set<std::string> test_mime_types({"application/msword",
-                                         "application/vnd.ms-excel",
-                                         "application/vnd.ms-excel"});
+  base::flat_set<std::string_view> test_extensions({".docx", ".pptx", ".xlsx"});
+  base::flat_set<std::string_view> test_mime_types(
+      {"application/msword", "application/vnd.ms-excel",
+       "application/vnd.ms-powerpoint"});
 
   // Create sets of office extensions excluding the ones reserved for testing.
-  std::set<std::string> word_extensions(fm_tasks::WordGroupExtensions());
-  std::set<std::string> excel_extensions(fm_tasks::ExcelGroupExtensions());
-  std::set<std::string> power_point_extensions(
-      fm_tasks::PowerPointGroupExtensions());
+  base::flat_set<std::string_view> word_extensions(
+      fm_tasks::WordGroupExtensions().begin(),
+      fm_tasks::WordGroupExtensions().end());
+  base::flat_set<std::string_view> excel_extensions(
+      fm_tasks::ExcelGroupExtensions().begin(),
+      fm_tasks::ExcelGroupExtensions().end());
+  base::flat_set<std::string_view> power_point_extensions(
+      fm_tasks::PowerPointGroupExtensions().begin(),
+      fm_tasks::PowerPointGroupExtensions().end());
   for (const auto& extension : test_extensions) {
     word_extensions.erase(extension);
     excel_extensions.erase(extension);
@@ -1029,10 +1017,15 @@ IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
   }
 
   // Create sets of office mime types excluding the ones reserved for testing.
-  std::set<std::string> word_mime_types(fm_tasks::WordGroupMimeTypes());
-  std::set<std::string> excel_mime_types(fm_tasks::ExcelGroupMimeTypes());
-  std::set<std::string> power_point_mime_types(
-      fm_tasks::PowerPointGroupMimeTypes());
+  base::flat_set<std::string_view> word_mime_types(
+      fm_tasks::WordGroupMimeTypes().begin(),
+      fm_tasks::WordGroupMimeTypes().end());
+  base::flat_set<std::string_view> excel_mime_types(
+      fm_tasks::ExcelGroupMimeTypes().begin(),
+      fm_tasks::ExcelGroupMimeTypes().end());
+  base::flat_set<std::string_view> power_point_mime_types(
+      fm_tasks::PowerPointGroupMimeTypes().begin(),
+      fm_tasks::PowerPointGroupMimeTypes().end());
   for (const auto& mime_type : test_mime_types) {
     word_mime_types.erase(mime_type);
     excel_mime_types.erase(mime_type);
@@ -1065,25 +1058,25 @@ IN_PROC_BROWSER_TEST_P(FileHandlerDialogBrowserTestWithAutomatedFlow,
   // Microsoft.
   EXPECT_TRUE(ExplicitFileHandlersForExtensionsAndMimeTypesSetTo(
       word_extensions, word_mime_types,
-      chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(profile())
+      IsGoogleWorkspaceCloudUploadAutomated(profile())
           ? fm_tasks::kActionIdWebDriveOfficeWord
           : fm_tasks::kActionIdOpenInOffice));
   EXPECT_TRUE(ExplicitFileHandlersForExtensionsAndMimeTypesSetTo(
       excel_extensions, excel_mime_types,
-      chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(profile())
+      IsGoogleWorkspaceCloudUploadAutomated(profile())
           ? fm_tasks::kActionIdWebDriveOfficeExcel
           : fm_tasks::kActionIdOpenInOffice));
   EXPECT_TRUE(ExplicitFileHandlersForExtensionsAndMimeTypesSetTo(
       power_point_extensions, power_point_mime_types,
-      chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(profile())
+      IsGoogleWorkspaceCloudUploadAutomated(profile())
           ? fm_tasks::kActionIdWebDriveOfficePowerPoint
           : fm_tasks::kActionIdOpenInOffice));
 
   // Now toggle the automated policy to disallowed.
   profile()->GetPrefs()->SetString(
-      chromeos::cloud_upload::IsGoogleWorkspaceCloudUploadAutomated(profile())
-          ? prefs::kGoogleWorkspaceCloudUpload
-          : prefs::kMicrosoftOfficeCloudUpload,
+      IsGoogleWorkspaceCloudUploadAutomated(profile())
+          ? ash::prefs::kGoogleWorkspaceCloudUpload
+          : ash::prefs::kMicrosoftOfficeCloudUpload,
       kCloudUploadPolicyDisallowed);
 
   // Check that user-selected handlers remain unchanged on `disallowed`.
@@ -1118,7 +1111,8 @@ IN_PROC_BROWSER_TEST_F(
   navigation_observer_dialog.StartWatchingNewWebContents();
 
   // Launch the Connect OneDrive dialog on top of a files app.
-  gfx::NativeWindow modal_parent = LaunchFilesAppAndWait(browser()->profile());
+  gfx::NativeWindow modal_parent =
+      LaunchFilesAppAndWait(browser()->GetProfile());
   ASSERT_TRUE(ShowConnectOneDriveDialog(modal_parent));
 
   // Wait for chrome://cloud-upload to open.
@@ -1232,19 +1226,16 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
 // cannot change the default task set.
 class FixUpFlowBrowserTest : public InProcessBrowserTest {
  public:
-  FixUpFlowBrowserTest() {
-    feature_list_.InitAndEnableFeature(
-        chromeos::features::kUploadOfficeToCloud);
-  }
+  FixUpFlowBrowserTest() = default;
 
   FixUpFlowBrowserTest(const FixUpFlowBrowserTest&) = delete;
   FixUpFlowBrowserTest& operator=(const FixUpFlowBrowserTest&) = delete;
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   void SetUpOnMainThread() override {
     // Needed to check that Files app was launched as the dialog's modal parent.
-    ash::SystemWebAppManager::GetForTest(browser()->profile())
+    ash::SystemWebAppManager::GetForTest(browser()->GetProfile())
         ->InstallSystemAppsForTesting();
   }
 
@@ -1270,15 +1261,11 @@ class FixUpFlowBrowserTest : public InProcessBrowserTest {
 
  protected:
   // Use a non-managed user in this browser test to ensure
-  // |IsEligibleAndEnabledUploadOfficeToCloud| returns the result of
-  // |IsUploadOfficeToCloudEnabled|.
+  // |IsEligibleAndEnabledUploadOfficeToCloud| returns true.
   void SetUpCommandLine(base::CommandLine* command_line) override {
     SetUpCommandLineForNonManagedUser(command_line);
   }
   std::vector<storage::FileSystemURL> files_;
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 using file_manager::file_tasks::kActionIdWebDriveOfficeWord;
@@ -1297,7 +1284,7 @@ IN_PROC_BROWSER_TEST_F(FixUpFlowBrowserTest, FixUpFlowWhenODFSNotMounted) {
   // ODFS is not mounted, expect that the Fixup flow will need to run.
   ASSERT_TRUE(ShouldFixUpOffice(profile(), CloudProvider::kOneDrive));
 
-  LaunchFilesAppAndWait(browser()->profile());
+  LaunchFilesAppAndWait(browser()->GetProfile());
 
   // Launch setup and get the web contents of the dialog to be able to
   // query `CloudUploadElement`.
@@ -1342,7 +1329,7 @@ IN_PROC_BROWSER_TEST_F(FixUpFlowBrowserTest,
   // Office PWA is not installed, expect that the Fixup flow will need to run.
   ASSERT_TRUE(ShouldFixUpOffice(profile(), CloudProvider::kOneDrive));
 
-  LaunchFilesAppAndWait(browser()->profile());
+  LaunchFilesAppAndWait(browser()->GetProfile());
 
   // Launch setup and get the web contents of the dialog to be able to
   // query `CloudUploadElement`.
@@ -1387,7 +1374,8 @@ IN_PROC_BROWSER_TEST_F(
   // ODFS is not mounted, expect that the Fixup flow will need to run.
   ASSERT_TRUE(ShouldFixUpOffice(profile(), CloudProvider::kOneDrive));
 
-  gfx::NativeWindow modal_parent1 = LaunchFilesAppAndWait(browser()->profile());
+  gfx::NativeWindow modal_parent1 =
+      LaunchFilesAppAndWait(browser()->GetProfile());
 
   // Launch the setup dialog at chrome://cloud-upload.
   LaunchCloudUploadDialogAndGetWebContentsForDialog(
@@ -1396,7 +1384,8 @@ IN_PROC_BROWSER_TEST_F(
                                          /*file_count=*/1),
       "cloud-upload");
 
-  gfx::NativeWindow modal_parent2 = LaunchFilesAppAndWait(browser()->profile());
+  gfx::NativeWindow modal_parent2 =
+      LaunchFilesAppAndWait(browser()->GetProfile());
 
   auto* modal_parent_widget1 =
       views::Widget::GetWidgetForNativeWindow(modal_parent1);
@@ -1443,7 +1432,8 @@ IN_PROC_BROWSER_TEST_F(
   // ODFS is not mounted, expect that the Fixup flow will need to run.
   ASSERT_TRUE(ShouldFixUpOffice(profile(), CloudProvider::kOneDrive));
 
-  gfx::NativeWindow modal_parent1 = LaunchFilesAppAndWait(browser()->profile());
+  gfx::NativeWindow modal_parent1 =
+      LaunchFilesAppAndWait(browser()->GetProfile());
 
   // Launch the setup dialog at chrome://cloud-upload.
   LaunchCloudUploadDialogAndGetWebContentsForDialog(
@@ -1452,7 +1442,8 @@ IN_PROC_BROWSER_TEST_F(
                                          /*file_count=*/1),
       "cloud-upload");
 
-  gfx::NativeWindow modal_parent2 = LaunchFilesAppAndWait(browser()->profile());
+  gfx::NativeWindow modal_parent2 =
+      LaunchFilesAppAndWait(browser()->GetProfile());
 
   auto* modal_parent_widget1 =
       views::Widget::GetWidgetForNativeWindow(modal_parent1);
@@ -1492,7 +1483,8 @@ IN_PROC_BROWSER_TEST_F(
   // ODFS is not mounted, expect that the Fixup flow will need to run.
   ASSERT_TRUE(ShouldFixUpOffice(profile(), CloudProvider::kOneDrive));
 
-  gfx::NativeWindow modal_parent = LaunchFilesAppAndWait(browser()->profile());
+  gfx::NativeWindow modal_parent =
+      LaunchFilesAppAndWait(browser()->GetProfile());
 
   // Launch the setup dialog at chrome://cloud-upload.
   LaunchCloudUploadDialogAndGetWebContentsForDialog(
@@ -1503,8 +1495,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // Launch a settings page.
   ash::LaunchSystemWebAppAsync(profile(), ash::SystemWebAppType::SETTINGS);
-  Browser* files_app = ui_test_utils::WaitForBrowserToOpen();
-  gfx::NativeWindow settings = files_app->window()->GetNativeWindow();
+  BrowserWindowInterface* files_app = ui_test_utils::WaitForBrowserToOpen();
+  gfx::NativeWindow settings = files_app->GetWindow()->GetNativeWindow();
 
   auto* modal_parent_widget =
       views::Widget::GetWidgetForNativeWindow(modal_parent);
@@ -1809,12 +1801,11 @@ class CloudOpenTaskBrowserTest : public InProcessBrowserTest {
     upload_task_->OnMoveConfirmationComplete(user_response);
   }
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
  protected:
   // Use a non-managed user in this browser test to ensure
-  // |IsEligibleAndEnabledUploadOfficeToCloud| returns the result of
-  // |IsUploadOfficeToCloudEnabled|.
+  // |IsEligibleAndEnabledUploadOfficeToCloud| returns true.
   void SetUpCommandLine(base::CommandLine* command_line) override {
     SetUpCommandLineForNonManagedUser(command_line);
   }
@@ -2161,5 +2152,6 @@ IN_PROC_BROWSER_TEST_F(CloudOpenTaskBrowserTest,
 
 void NonManagedUserWebUIBrowserTest::SetUpCommandLine(
     base::CommandLine* command_line) {
+  WebUIMochaBrowserTest::SetUpCommandLine(command_line);
   ash::cloud_upload::SetUpCommandLineForNonManagedUser(command_line);
 }

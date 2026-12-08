@@ -94,7 +94,7 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <histogram name="Notifications.Actions" enum="NotificationActionType"
-    expires_after="2026-07-12">
+    expires_after="2027-03-21">
   <owner>dewittj@chromium.org</owner>
   <owner>newcomer@chromium.org</owner>
   <owner>cros-status-area-eng@google.com</owner>
@@ -134,14 +134,25 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Notifications.Android.ImageMemorySizeInKB" units="KB"
-    expires_after="2026-05-31">
+<histogram name="Notifications.Android.ChannelMigration.Result"
+    enum="ChannelMigrationResult" expires_after="2027-09-02">
+  <owner>dibyapal@chromium.org</owner>
+  <owner>pwa-team@chromium.org</owner>
+  <summary>
+    Recorded when notification channels for a site are queried on Android (e.g.
+    when displaying a notification or requesting notification permissions).
+    Measures the migration result of the channel from default priority to high
+    priority, or vice versa, or whether no migration was needed.
+  </summary>
+</histogram>
+
+<histogram name="Notifications.Android.ImageMemorySizeInKB2" units="KB"
+    expires_after="2027-05-31">
   <owner>peilinwang@google.com</owner>
   <owner>clank-performance-team@google.com</owner>
   <summary>
-    Record the memory size in KB of notification images. Recorded whenever we
-    try to display a notification with an image on Android with API level
-    greater than or equal to 19.
+    Record the memory size in KB of notification images. Recorded when setting
+    BigPictureStyle in ChromeNotificationWrapperBuilder on Android.
   </summary>
 </histogram>
 
@@ -212,7 +223,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Android.JobNativeStartupDuration{IntentAction}"
-    units="ms" expires_after="2026-07-05">
+    units="ms" expires_after="2026-09-06">
   <owner>peter@chromium.org</owner>
   <owner>engedy@chromium.org</owner>
   <summary>
@@ -267,7 +278,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Android.JobStage{IntentAction}"
-    enum="NotificationJobStage" expires_after="2026-07-12">
+    enum="NotificationJobStage" expires_after="2026-09-13">
   <owner>peter@chromium.org</owner>
   <owner>engedy@chromium.org</owner>
   <summary>
@@ -313,7 +324,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Android.SitesChannel" enum="BooleanUsage"
-    expires_after="2027-02-13">
+    expires_after="2027-04-18">
   <owner>peter@chromium.org</owner>
   <summary>
     Recorded when the Sites channel (which we hope to deprecate) is used as a
@@ -323,6 +334,27 @@ chromium-metrics-reviews@google.com.
 
     This histogram was previously unused from 2025-01-26 to 2026-02-13, so data
     might be missing.
+  </summary>
+</histogram>
+
+<histogram name="Notifications.Android.TrampolineActivity"
+    enum="NotificationsAndroidTrampolineActivityEvent"
+    expires_after="2027-04-18">
+  <owner>qinmin@chromium.org</owner>
+  <owner>peter@chromium.org</owner>
+  <summary>
+    Records key lifecycle events (Creation/Launch and Destruction/Teardown) of
+    the notification click TrampolineActivity. Measured on Android.
+  </summary>
+</histogram>
+
+<histogram name="Notifications.Android.TrampolineActivity.Duration" units="ms"
+    expires_after="2027-04-18">
+  <owner>qinmin@chromium.org</owner>
+  <owner>peter@chromium.org</owner>
+  <summary>
+    Records the lifespan duration of a trampoline activity, from its creation in
+    onCreate() to its destruction in onDestroy(). Measured on Android.
   </summary>
 </histogram>
 
@@ -493,8 +525,54 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Notifications.ChromeFinds.NotificationInteraction"
+    enum="FindsNotificationUserInteraction" expires_after="2027-08-25">
+  <owner>wylieb@google.com</owner>
+  <owner>bjfong@google.com</owner>
+  <owner>evanluo@google.com</owner>
+  <summary>
+    Records interactions with a Chrome finds notification, such as a
+    notification body click, dismissal, or button clicks (helpful or unhelpful
+    buttons).
+  </summary>
+</histogram>
+
+<histogram name="Notifications.ChromeFinds.NotificationShown" enum="Boolean"
+    expires_after="2027-08-25">
+  <owner>wylieb@google.com</owner>
+  <owner>bjfong@google.com</owner>
+  <owner>evanluo@google.com</owner>
+  <summary>
+    Records when a Chrome finds notification is shown to the user.
+  </summary>
+</histogram>
+
+<histogram name="Notifications.ChromeFinds.OptInCriteriaFulfilled.Reason"
+    enum="FindsOptInTriggerReason" expires_after="2027-08-25">
+  <owner>wylieb@google.com</owner>
+  <owner>bjfong@google.com</owner>
+  <owner>evanluo@google.com</owner>
+  <summary>
+    Records the reason why the opt-in criteria was fulfilled for Chrome Finds.
+    Recorded when the user reaches some trigger criteria.
+  </summary>
+</histogram>
+
+<histogram name="Notifications.ChromeFinds.OptInEvent"
+    enum="ChromeFindsOptInEvent" expires_after="2027-08-25">
+  <owner>wylieb@google.com</owner>
+  <owner>bjfong@google.com</owner>
+  <owner>evanluo@google.com</owner>
+  <summary>
+    Records everything around the opt-in flow journey for Chrome Finds. Recorded
+    when the bottom sheet is shown, accepted (first-time vs re-opt-in),
+    declined, dismissed, or when the action in the confirmation snackbar is
+    clicked.
+  </summary>
+</histogram>
+
 <histogram name="Notifications.Cros.Actions.{NotificationAction}"
-    enum="NotificationTypeDetailed" expires_after="2026-07-12">
+    enum="NotificationTypeDetailed" expires_after="2027-02-07">
   <owner>newcomer@chromium.org</owner>
   <owner>cros-status-area-eng@google.com</owner>
   <summary>
@@ -665,7 +743,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Database.WriteNotificationMetadataReadResult"
-    enum="NotificationDatabaseStatus" expires_after="2026-04-22">
+    enum="NotificationDatabaseStatus" expires_after="2027-04-22">
   <owner>skrakowi@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -677,7 +755,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Database.WriteNotificationMetadataUpdateResult"
-    enum="NotificationDatabaseStatus" expires_after="2026-04-22">
+    enum="NotificationDatabaseStatus" expires_after="2027-04-22">
   <owner>skrakowi@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -702,7 +780,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Engagement.{Type}.Volume{Volume}"
-    units="site-engagement-score*2" expires_after="2026-08-09">
+    units="site-engagement-score*2" expires_after="2027-04-18">
   <owner>antoniosartori@chromium.org</owner>
   <owner>feuunk@chromium.org</owner>
   <summary>
@@ -745,8 +823,24 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Notifications.macOS.ActionReceived.{Style}"
+    enum="NotificationOperation" expires_after="2027-05-02">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    Records the operation (e.g. click, close, settings) received for a macOS
+    notification, sliced by the UI style {Style} of the notification. This can
+    be used alongside Notifications.macOS.DisplayNotificationResult.{Style} to
+    compute click-through rates (CTR) across macOS notification styles. Note
+    that Close counts may not be directly comparable across styles due to
+    differences in how NSUserNotificationCenter and UNUserNotificationCenter
+    report notification dismissals and removals.
+  </summary>
+  <token key="Style" variants="MacOSNotificationStyle"/>
+</histogram>
+
 <histogram name="Notifications.macOS.AppShimProcess.UptimeOnDisconnect"
-    units="ms" expires_after="2027-03-01">
+    units="ms" expires_after="2027-05-02">
   <owner>mek@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -758,7 +852,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Notifications.macOS.AppShimProcess.UptimeOnUnexpectedDisconnect"
-    units="ms" expires_after="2027-03-01">
+    units="ms" expires_after="2027-05-02">
   <owner>mek@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -767,6 +861,57 @@ chromium-metrics-reviews@google.com.
     to the notification service in the app shim process dies, and this wasn't
     because the user closed the app nor because chrome initiated the disconnect.
   </summary>
+</histogram>
+
+<histogram name="Notifications.macOS.AttributionOutcome"
+    enum="MacNotificationAttributionOutcome" expires_after="2027-05-02">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    Records the outcome of attempting to attribute a Web App notification to its
+    App Shim on macOS. Recorded when displaying a notification that has a Web
+    App ID: synchronously when no installed App Shim is eligible for
+    attribution, or asynchronously once the App Shim's DisplayNotification call
+    completes (or its Mojo connection fails).
+  </summary>
+</histogram>
+
+<histogram name="Notifications.macOS.DeliveryResult{Attempt}.{Style}"
+    enum="UNNotificationDeliveryResult" expires_after="2027-05-02">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    Records the result of {Attempt} to the macOS UNUserNotificationCenter.
+    Recorded when the macOS API completion handler is called. Logs 0 for
+    success, or the NSError code on failure. Note that the NSError domain is not
+    recorded, so codes could in theory be ambiguous; labels assume the error is
+    either in the UNErrorDomain or, for codes in the 4096-4224 range, in the
+    NSCocoaErrorDomain.
+  </summary>
+  <token key="Attempt">
+    <variant name="" summary="adding a notification request"/>
+    <variant name=".RetryWithoutAttachment"
+        summary="retrying a notification request without attachments after an
+                 attachment error"/>
+  </token>
+  <token key="Style" variants="MacOSNotificationStyle"/>
+</histogram>
+
+<histogram name="Notifications.macOS.DisplayNotificationResult.{Style}"
+    enum="MacNotificationDisplayResult" expires_after="2027-03-01">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    Records the browser-observed result of attempting to display a notification
+    via the {Style} macOS notification service over Mojo, including permission
+    states, OS delivery errors, and Mojo connection or process launch failures.
+    Recorded when the DisplayNotification Mojo call completes or its pipe
+    disconnects. Note that NSUserNotificationCenter-backed services always
+    report Success when connected (or ConnectionFailed on Mojo disconnect),
+    whereas UNUserNotificationCenter-backed services (such as AppShim) also
+    report OS permission and delivery errors.
+  </summary>
+  <token key="Style" variants="MacOSNotificationStyle"/>
 </histogram>
 
 <histogram name="Notifications.macOS.ServiceProcessKilled" units="ms"
@@ -802,8 +947,25 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Notifications.macOS.{ProcessType}.TimeToFirstResponse"
+    units="ms" expires_after="2027-03-01">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    The time elapsed from launching or connecting to a macOS notification
+    service in {ProcessType} until the first response or action is received over
+    Mojo from that service instance. Logged at most once per service connection,
+    when the first response is received.
+  </summary>
+  <token key="ProcessType">
+    <variant name="AppShimProcess" summary="an app shim (PWA) process"/>
+    <variant name="ServiceProcess"
+        summary="the alert notification utility process"/>
+  </token>
+</histogram>
+
 <histogram name="Notifications.NonPersistentNotificationThirdPartyCount"
-    enum="Boolean" expires_after="2026-07-05">
+    enum="Boolean" expires_after="2026-11-15">
   <owner>awillia@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -831,10 +993,13 @@ chromium-metrics-reviews@google.com.
 <histogram
     name="Notifications.NotificationHelper.NotificationActivatorPrimaryStatus"
     enum="NotificationHelperNotificationActivatorPrimaryStatus"
-    expires_after="2026-05-24">
+    expires_after="2027-06-13">
   <owner>finnur@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
+    Warning: this histogram was expired from 2026-05-24 to 2026-07; data may be
+    missing.
+
     The primary execute status of NotificationActivator::Activate. Logged
     whenever a notification_helper process is launched by Windows. Note: Not
     logged after M85 until end of August 2022, and also not at the beginning of
@@ -891,8 +1056,103 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Notifications.Permissions.AppShim.BadgeUpdateOSStatus"
+    enum="MacAppShimBadgeOSStatus" expires_after="2027-06-01">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    The macOS system notification and badging permission status of an installed
+    web app's app shim at the time Chrome updates the app badge in the Dock.
+    Recorded in the app shim process when SetBadgeLabel queries the OS
+    notification settings (macOS only).
+  </summary>
+</histogram>
+
+<histogram name="Notifications.Permissions.AppShim.BadgeUpdateResult"
+    enum="MacAppShimBadgeResult" expires_after="2027-06-01">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    The result of updating an installed web app's Dock badge in its app shim
+    process when Chrome updates a profile's app badge to a non-empty value.
+    Recorded in the browser process when the SetBadgeLabel Mojo callback runs
+    (or when the connection drops before completing) (macOS only).
+  </summary>
+</histogram>
+
+<histogram
+    name="Notifications.Permissions.AppShim.OSPermissionRequestResult{Source}"
+    enum="UNNotificationPermissionRequestResult" expires_after="2027-06-01">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    The result of asking a web app's app shim to request macOS notification
+    permission. Recorded in the browser process {Source} for a site that is
+    attributed to an installed web app with an app shim (macOS only). Unlike
+    Notifications.Permissions.UNNotification.AppShim.PermissionRequest (which is
+    recorded in the app shim process), this also captures requests that failed
+    because the app shim could not be launched or did not support the
+    UNNotification API.
+  </summary>
+  <token key="Source">
+    <variant name=""
+        summary="after the user grants notification permission in Chrome"/>
+    <variant name=".FromNotificationsBubble"
+        summary="after the user clicks Allow in the notifications content
+                 setting bubble"/>
+  </token>
+</histogram>
+
+<histogram
+    name="Notifications.Permissions.AppShim.OSStatus.Chrome{ChromeSetting}"
+    enum="MacAppShimNotificationPermissionStatus" expires_after="2027-06-01">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    The macOS system notification permission status of an installed web app's
+    app shim when Chrome's notification content setting for the app's start URL
+    is {ChromeSetting}. Recorded at most once per day per (profile, app) within
+    a browser session for each loaded profile where the app is installed with OS
+    integration when an app shim process reports a non-pending permission status
+    (macOS only). Note that if a user grants Chrome notification permission
+    while the app shim is not running, Chrome updates the content setting to
+    Allow and launches the shim in the background to request OS permission, so
+    that report on connect will record NotDetermined and suppress recording the
+    post-prompt status for the next day.
+  </summary>
+  <token key="ChromeSetting">
+    <variant name="Allow"/>
+    <variant name="Ask"/>
+    <variant name="Block"/>
+  </token>
+</histogram>
+
+<!-- LINT.IfChange(NotificationPermissionStatusVariant) -->
+
+<histogram
+    name="Notifications.Permissions.AppShim.StatusTransition.{OldStatus}"
+    enum="MacAppShimNotificationPermissionStatus" expires_after="2027-06-01">
+  <owner>mek@chromium.org</owner>
+  <owner>pwa-team@google.com</owner>
+  <summary>
+    The new macOS system notification permission status for an installed web
+    app's app shim when its status in AppShimRegistry changes from {OldStatus}
+    to a different status (macOS only). Apps without a previously persisted
+    status in Local State default to NotDetermined.
+  </summary>
+  <token key="OldStatus">
+    <variant name="ExplicitlyDenied"/>
+    <variant name="Granted"/>
+    <variant name="ImplicitlyDenied"/>
+    <variant name="NotDetermined"/>
+    <variant name="PromptPending"/>
+  </token>
+</histogram>
+
+<!-- LINT.ThenChange(//chrome/browser/web_applications/os_integration/mac/app_shim_registry.cc:NotificationPermissionStatusVariant) -->
+
 <histogram name="Notifications.Permissions.RevokeDeleteCount" units="units"
-    expires_after="2027-02-13">
+    expires_after="2027-04-18">
   <owner>knollr@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -906,7 +1166,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Notifications.Permissions.UNNotification.{Style}.PermissionRequest"
-    enum="UNNotificationPermissionRequestResult" expires_after="2027-03-01">
+    enum="UNNotificationPermissionRequestResult" expires_after="2027-05-02">
   <owner>mek@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -920,7 +1180,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Notifications.Permissions.UNNotification.{Style}.PermissionStatus"
-    enum="UNNotificationPermissionStatus" expires_after="2027-03-01">
+    enum="UNNotificationPermissionStatus" expires_after="2027-05-02">
   <owner>mek@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -933,7 +1193,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Permissions.UNNotification.{Style}.Style"
-    enum="UNNotificationStyle" expires_after="2027-03-01">
+    enum="UNNotificationStyle" expires_after="2027-05-02">
   <owner>mek@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -947,11 +1207,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.PerNotificationActions"
-    enum="NotificationActionType" expires_after="2026-03-15">
+    enum="NotificationActionType" expires_after="2027-06-13">
   <owner>dewittj@chromium.org</owner>
   <owner>newcomer@chromium.org</owner>
   <owner>cros-status-area-eng@google.com</owner>
   <summary>
+    Warning: this histogram was expired from 2026-03-15 to 2026-07; data may be
+    missing.
+
     The actions taken on notifications, recorded once per notification, when it
     is closed. This differs from the Notifications.Actions histogram in that
     multiple events of the same type on a single notification will only record a
@@ -960,16 +1223,19 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.PersistentNotificationActionCount"
-    units="buttons" expires_after="2026-03-22">
+    units="buttons" expires_after="2027-06-13">
   <owner>peter@chromium.org</owner>
   <summary>
+    Warning: this histogram was expired from 2026-03-22 to 2026-07; data may be
+    missing.
+
     The number of action buttons the developer provided for a persistent Web
     Notification. Logged whenever showNotification is called.
   </summary>
 </histogram>
 
 <histogram name="Notifications.PersistentNotificationDisplayResult"
-    enum="PersistentNotificationDisplayResult" expires_after="2026-07-12">
+    enum="PersistentNotificationDisplayResult" expires_after="2027-03-21">
   <owner>knollr@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -983,7 +1249,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.PersistentNotificationThirdPartyCount"
-    enum="Boolean" expires_after="2026-07-12">
+    enum="Boolean" expires_after="2026-11-15">
   <owner>awillia@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -995,7 +1261,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.PersistentWebNotificationClickResult"
-    enum="PlatformNotificationStatus" expires_after="2027-02-13">
+    enum="PlatformNotificationStatus" expires_after="2027-04-18">
   <owner>peter@chromium.org</owner>
   <owner>deepak.m1@samsung.com</owner>
   <summary>
@@ -1008,7 +1274,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.PersistentWebNotificationCloseResult"
-    enum="PlatformNotificationStatus" expires_after="2027-02-13">
+    enum="PlatformNotificationStatus" expires_after="2027-04-18">
   <owner>peter@chromium.org</owner>
   <owner>knollr@chromium.org</owner>
   <summary>
@@ -1035,7 +1301,7 @@ chromium-metrics-reviews@google.com.
 <histogram
     name="Notifications.Scheduler.NotificationLifeCycleEvent{NotificationSchedulerClientType}"
     enum="NotificationSchedulerNotificationLifeCycleEvent"
-    expires_after="2026-08-09">
+    expires_after="2027-04-18">
   <owner>shaktisahu@chromium.org</owner>
   <owner>nyquist@chromium.org</owner>
   <summary>
@@ -1049,6 +1315,7 @@ chromium-metrics-reviews@google.com.
   <token key="NotificationSchedulerClientType">
     <variant name=""/>
     <variant name=".__Test__" summary=""/>
+    <variant name=".ChromeFinds" summary=""/>
     <variant name=".ChromeUpdate" summary=""/>
     <variant name=".FeatureGuide" summary="Deprecated"/>
     <variant name=".Prefetch" summary=""/>
@@ -1061,7 +1328,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Notifications.Scheduler.Tips.FeatureTypeAction{NotificationTipsFeatureType}"
-    enum="NotificationSchedulerUserActionType" expires_after="2026-08-09">
+    enum="NotificationSchedulerUserActionType" expires_after="2027-04-18">
   <owner>wylieb@google.com</owner>
   <owner>bjfong@google.com</owner>
   <summary>
@@ -1084,7 +1351,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Scheduler.Tips.FeatureTypeShown"
-    enum="TipsNotificationsFeatureType" expires_after="2026-08-09">
+    enum="TipsNotificationsFeatureType" expires_after="2027-04-18">
   <owner>wylieb@google.com</owner>
   <owner>bjfong@google.com</owner>
   <summary>
@@ -1096,7 +1363,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Notifications.Tips.FeatureTipPromo.EventType{NotificationTipsFeatureType}"
-    enum="TipsNotificationsFeatureTipPromoEventType" expires_after="2026-08-09">
+    enum="TipsNotificationsFeatureTipPromoEventType" expires_after="2027-04-18">
   <owner>wylieb@google.com</owner>
   <owner>bjfong@google.com</owner>
   <summary>
@@ -1119,15 +1386,16 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<histogram name="Notifications.Tips.OptInPromo.EventType"
-    enum="TipsNotificationsOptInPromoEventType" expires_after="2026-08-09">
+<histogram name="Notifications.Tips.OptInPromo.EventType2"
+    enum="TipsNotificationsOptInPromoEventType" expires_after="2027-03-21">
   <owner>wylieb@google.com</owner>
   <owner>bjfong@google.com</owner>
   <summary>
     Records the event type for user actions on the Tips Opt In Promo. This is
-    recorded on show, on promo acceptance, and on promo ignore. Ignoring the
-    promo includes dismissal by scrim touch, backpress and swipe away and
-    includes the close button on the promo. This is for Android only.
+    recorded on show, on promo acceptance, on promo decline, and on promo
+    ignore. Declining the promo includes clicking the negative button. Ignoring
+    the promo includes dismissal by scrim touch, backpress, and swipe away. This
+    is for Android only.
   </summary>
 </histogram>
 
@@ -1141,6 +1409,19 @@ chromium-metrics-reviews@google.com.
   <summary>
     Indicates if Chrome is using system notifications or the Chrome notification
     center. Logged on each start up.
+  </summary>
+</histogram>
+
+<histogram name="Notifications.Webapk.ChannelMigration.Result"
+    enum="ChannelMigrationResult" expires_after="2027-09-02">
+  <owner>dibyapal@chromium.org</owner>
+  <owner>pwa-team@chromium.org</owner>
+  <summary>
+    Recorded when a notification channel for a WebAPK is resolved on Android
+    (e.g. when displaying a WebAPK notification or requesting notification
+    permissions). Measures whether the WebAPK's notification channel migrated
+    from default priority to high priority, from high priority to default
+    priority, or whether no migration was needed.
   </summary>
 </histogram>
 
@@ -1175,10 +1456,13 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Windows.ActivationStatus"
-    enum="WindowsNotificationActivationStatus" expires_after="2026-06-07">
+    enum="WindowsNotificationActivationStatus" expires_after="2027-06-13">
   <owner>finnur@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
+    Warning: this histogram was expired from 2026-06-07 to 2026-07; data may be
+    missing.
+
     The status of Activation requests in NotificationPlatformBridgeWin (Windows
     only). Logged whenever an activation from a notification occurs. Note: Not
     logged from January 2021 to end of August 2022.
@@ -1217,7 +1501,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Windows.DisplayFailure" enum="Hresult"
-    expires_after="2027-02-13">
+    expires_after="2027-04-18">
   <owner>finnur@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -1230,7 +1514,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.Windows.DisplayStatus"
-    enum="WindowsNotificationDisplayStatus" expires_after="2027-02-13">
+    enum="WindowsNotificationDisplayStatus" expires_after="2027-04-18">
   <owner>finnur@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>

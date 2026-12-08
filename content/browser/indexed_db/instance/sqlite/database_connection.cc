@@ -8,7 +8,6 @@
 #include <string>
 #include <utility>
 
-#include "base/byte_count.h"
 #include "base/byte_size.h"
 #include "base/check.h"
 #include "base/check_op.h"
@@ -18,6 +17,8 @@
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
+#include "base/functional/function_ref.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notimplemented.h"
@@ -28,6 +29,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/system/sys_info.h"
+#include "base/trace_event/process_memory_dump.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
 #include "build/build_config.h"
@@ -90,12 +92,22 @@
 
 namespace content::indexed_db::sqlite {
 
+#define FSA_HANDLE_TYPE " 2 "
+static_assert(
+    2 == static_cast<int>(
+             IndexedDBExternalObject::ObjectType::kFileSystemAccessHandle));
+
 #if BUILDFLAG(IS_WIN)
 // This exists as an escape hatch and/or to experiment with its impact on
 // reliability metrics.
 BASE_FEATURE(kIdbSqliteExclusiveDatabaseFileLock,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
+
+// The delay before a released `DatabaseConnection` actually destructs. This
+// gives the page a chance to re-open the same database without the overhead of
+// closing and re-opening the underlying SQLite connection.
+constexpr base::TimeDelta kDestructionGracePeriod = base::Seconds(2);
 
 namespace {
 
@@ -126,7 +138,7 @@ const char* g_vfs_name_override = nullptr;
 // range of a few million if that is possible".
 // https://www.sqlite.org/limits.html
 base::ByteSize GetMaxBlobSize() {
-  return g_max_blob_size_override.value_or(base::MiBU(5));
+  return g_max_blob_size_override.value_or(base::MiB(5));
 }
 
 // For a given path, extracts the blob ID if the path matches the pattern for
@@ -147,7 +159,7 @@ uint32_t GetPageCount(sql::Database& db) {
   if (!statement.Step()) {
     return 0;
   }
-  return static_cast<uint32_t>(statement.ColumnInt(0));
+  return base::checked_cast<uint32_t>(statement.ColumnInt(0));
 }
 
 uint32_t GetFreelistCount(sql::Database& db) {
@@ -155,26 +167,27 @@ uint32_t GetFreelistCount(sql::Database& db) {
   if (!statement.Step()) {
     return 0;
   }
-  return static_cast<uint32_t>(statement.ColumnInt(0));
+  return base::checked_cast<uint32_t>(statement.ColumnInt(0));
 }
 
-uint16_t GetPageSize(sql::Database& db) {
+base::ByteSize GetPageSize(sql::Database& db) {
   // The maximum page size is 65536 bytes.
   sql::Statement statement(db.GetReadonlyStatement("PRAGMA page_size"));
   if (!statement.Step()) {
-    return 0;
+    return base::ByteSize();
   }
-  return static_cast<uint16_t>(statement.ColumnInt(0));
+  return base::ByteSize(static_cast<uint64_t>(statement.ColumnInt(0)));
 }
 
 // Returns the size of the used portion of the database (excluding free pages).
-uint64_t GetUsedSize(sql::Database& db) {
+base::ByteSize GetUsedSize(sql::Database& db) {
   uint32_t page_count = GetPageCount(db);
   uint32_t freelist_count = GetFreelistCount(db);
-  if (page_count < freelist_count) {
-    return 0;
+  if (page_count <= freelist_count) {
+    return base::ByteSize();
   }
-  return static_cast<uint64_t>(page_count - freelist_count) * GetPageSize(db);
+
+  return GetPageSize(db) * (page_count - freelist_count);
 }
 
 // The separator used to join the strings when encoding an `IndexedDBKeyPath` of
@@ -273,29 +286,85 @@ StatusOr<mojo_base::BigBuffer> DoDecompress(
 // numeric values should never be reused.
 // LINT.IfChange(VacuumEvent)
 enum class VacuumEvent {
-  // First level of the funnel, logged when the threshold for vacuuming is met.
-  kNeeded = 0,
-
-  // Second level.
-  // Vacuuming not requested since the backing store was force-closing.
-  kForceClosing = 1,
-  // Vacuuming requested in the cleanup task.
-  kRequested = 2,
-
-  // Third level, reached only if vacuuming was requested.
+  // Unused.
+  kObsolete = 0,
+  // Vacuuming requested on close because conditions were met.
+  kRequestedOnClose = 1,
   // Vacuuming succeeded.
-  kSucceeded = 3,
-  // Error occurred while determining required/available disk space
+  kSucceeded = 2,
+  // Skipped because the backing store was being force-closed.
+  kForceClosing = 3,
+  // Error occurred while determining required/available disk space.
   kErrorComputingSpaceRequirements = 4,
   // Not performed because of insufficient disk space.
   kInsufficientDiskSpace = 5,
   // Attempted but failed at the SQLite layer.
   kFailed = 6,
-  kMaxValue = kFailed,
+  // Vacuuming requested on long idle because conditions were met.
+  kRequestedOnLongIdle = 7,
+  // Checkpoint before vacuuming failed.
+  kCheckpointFailed = 8,
+  kMaxValue = kCheckpointFailed,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/storage/enums.xml:IndexedDbSqliteVacuumEvent)
 void LogVacuumEvent(VacuumEvent event) {
   base::UmaHistogramEnumeration("IndexedDB.SQLite.VacuumEvent", event);
+}
+
+std::tuple<bool, unsigned int /*freelist_percentage*/> NeedsVacuum(
+    sql::Database& db) {
+  unsigned int freelist_percentage =
+      base::ClampDiv(GetFreelistCount(db) * 100, GetPageCount(db));
+  // Default autovacuum is enabled on Android, so reclaiming free space is
+  // not a reason to vacuum.
+  // TODO(crbug.com/436880909): consider vacuuming old-ish databases that
+  // may be fragmented.
+#if !BUILDFLAG(IS_ANDROID)
+  // Note that //sql configures a multi-page chunk size for large DBs, so if
+  // this threshold is too low (<25%), vacuuming may not always reduce the
+  // file size. See SQLITE_FCNTL_CHUNK_SIZE.
+  constexpr unsigned int kMinFreelistPercentageForVacuum = 33;
+  if (freelist_percentage >= kMinFreelistPercentageForVacuum) {
+    return {true, freelist_percentage};
+  }
+#endif
+  return {false, freelist_percentage};
+}
+
+// Returns `true` if vacuuming was attempted and succeeded. Logs success/error
+// `VacuumEvent`s as appropriate. Runs `checkpoint` right before attempting
+// vacuuming, which is expected to checkpoint the WAL (after dropping open
+// resources if needed). Vacuuming is not attempted if this fails.
+bool TryVacuum(sql::Database& db,
+               const base::FilePath& db_path,
+               base::FunctionRef<bool()> checkpoint) {
+  // VACUUM copies the used pages into a temp database and then overwrites the
+  // original, requiring approximately twice the used size in free space:
+  // https://www.sqlite.org/lang_vacuum.html.
+  base::ByteSize needed_space = GetUsedSize(db) * 2;
+  std::optional<base::SysInfo::DiskSpaceInfo> disk_space =
+      base::SysInfo::AmountOfDiskSpace(db_path.DirName());
+  if (needed_space.is_zero() || !disk_space ||
+      disk_space->total < disk_space->available) {
+    LogVacuumEvent(VacuumEvent::kErrorComputingSpaceRequirements);
+    return false;
+  }
+  // Leave a buffer of 1% of total disk space since other write operations
+  // may be in progress.
+  base::ByteSize buffer = disk_space->total / 100;
+  if (needed_space + buffer > disk_space->available) {
+    LogVacuumEvent(VacuumEvent::kInsufficientDiskSpace);
+    return false;
+  }
+  // Checkpointing is needed before vacuuming to ensure deleted data is
+  // wiped from disk. See crbug.com/483899632.
+  if (!checkpoint()) {
+    LogVacuumEvent(VacuumEvent::kCheckpointFailed);
+    return false;
+  }
+  bool success = db.Vacuum();
+  LogVacuumEvent(success ? VacuumEvent::kSucceeded : VacuumEvent::kFailed);
+  return success;
 }
 
 // Key used in MetaTable to track the data encoding version used by Blink/V8.
@@ -426,8 +495,10 @@ Status CreateSchema(sql::Database* db, std::u16string_view name) {
       // This column is null if the blob is stored on disk, which will be the
       // case for legacy blobs. It's also temporarily null while FSA handles are
       // being serialized into a token (after which point, this holds the
-      // token). If there are more bytes than fit into a single SQLite BLOB
-      // (GetMaxBlobSize()), additional bytes will be stored in
+      // token). It's also null for in-memory databases, since a reference to
+      // the remote blob will be stored in `in_memory_blob_references_` instead
+      // of writing it here. If there are more bytes than fit into a single
+      // SQLite BLOB (GetMaxBlobSize()), additional bytes will be stored in
       // `overflow_blob_chunks` table.
       " bytes BLOB)");
   // Partial index to expedite scanning for legacy blobs.
@@ -928,31 +999,35 @@ class IndexCursorImpl : public BackingStoreCursorImpl {
 StatusOr<std::unique_ptr<DatabaseConnection>> DatabaseConnection::Open(
     std::optional<std::u16string_view> name,
     base::FilePath path,
-    BackingStoreImpl& backing_store,
-    bool erase_if_zygotic) {
+    BackingStoreImpl& backing_store) {
   auto connection =
       base::WrapUnique(new DatabaseConnection(path, backing_store));
   Status s = connection->Init(name);
   if (!path.empty() && !s.ok()) {
+    bool should_retry_opening = true;
     IndexedDBDataLossInfo loss;
     if (connection->marked_for_permanent_deletion_) {
-      loss.status = blink::mojom::IDBDataLoss::Total;
-      loss.message = s.ToString();
+      if (!name) {
+        // Don't bother retrying since the caller doesn't want to create the DB.
+        should_retry_opening = false;
+      } else {
+        // Capture and surface data loss info.
+        loss.status = blink::mojom::IDBDataLoss::Total;
+        loss.message = s.ToString();
+      }
     }
-    // If opening fails, recover or destroy the DB and try once more.
-    std::move(*connection).GetCleanupTask(/*force_closing=*/false).Run();
-    connection = base::WrapUnique(new DatabaseConnection(path, backing_store));
-    s = connection->Init(name);
-    connection->data_loss_info_ = std::move(loss);
-    s.Log("IndexedDB.SQLite.OpenRetryResult");
-  }
-  if (s.ok() && erase_if_zygotic && connection->IsZygotic()) {
-    s = Status::Corruption(
-        "Database was zygotic on open, indicating prior unclean shutdown");
-    connection->marked_for_permanent_deletion_ = true;
+    if (should_retry_opening) {
+      // Recover or destroy the DB and try once more.
+      std::move(*connection).GetCleanupTask().Run(/*force_closing=*/false);
+      connection =
+          base::WrapUnique(new DatabaseConnection(path, backing_store));
+      s = connection->Init(name);
+      connection->data_loss_info_ = std::move(loss);
+      s.Log("IndexedDB.SQLite.OpenRetryResult");
+    }
   }
   if (!s.ok()) {
-    std::move(*connection).GetCleanupTask(/*force_closing=*/false).Run();
+    std::move(*connection).GetCleanupTask().Run(/*force_closing=*/false);
     return base::unexpected(s);
   }
 
@@ -965,12 +1040,46 @@ void DatabaseConnection::Release(base::WeakPtr<DatabaseConnection> db) {
     return;
   }
 
-  // TODO(crbug.com/419203257):  Consider delaying destruction by a short period
-  // in case the page reopens the same database soon.
+  // Skip the grace period if:
+  // 1. the database is in memory (it either can't be deleted or can't be opened
+  //    again),
+  // 2. the database isn't finished initializing, or
+  // 3. the database had an error.
+  if (db->in_memory() || db->IsZygotic() || db->sql_error_) {
+    MaybeSelfDestruct(std::move(db), /*was_delayed=*/false);
+    return;
+  }
+
+  // Delay destruction by a short period in case the page reopens the same
+  // database soon.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&DatabaseConnection::MaybeSelfDestruct, std::move(db),
+                     /*was_delayed=*/true),
+      kDestructionGracePeriod);
+}
+
+// static
+void DatabaseConnection::MaybeSelfDestruct(base::WeakPtr<DatabaseConnection> db,
+                                           bool was_delayed) {
+  if (!db) {
+    return;
+  }
+
   DatabaseConnection* db_ptr = db.get();
   db.reset();
 
-  if (db_ptr->CanSelfDestruct()) {
+  const bool can_self_destruct = db_ptr->CanSelfDestruct();
+  if (was_delayed) {
+    base::UmaHistogramBoolean(
+        "IndexedDB.SQLite.ConnectionDestructionGracePeriodWasUseful",
+        !can_self_destruct);
+  }
+  if (can_self_destruct) {
+    if (was_delayed) {
+      db_ptr->backing_store_->DestructionGracePeriodElapsed(
+          db_ptr->metadata_.name);
+    }
     db_ptr->backing_store_->DestroyConnection(db_ptr->metadata_.name);
   }
 }
@@ -983,13 +1092,26 @@ void DatabaseConnection::CloseDatabase(
     bool should_delete,
     bool should_attempt_recovery,
     bool should_vacuum,
-    std::optional<std::set<int64_t>> known_legacy_blob_ids) {
+    std::optional<std::set<int64_t>> known_legacy_blob_ids,
+    bool force_closing) {
   if (should_delete) {
-    db->CloseAndDelete();
+    if (!(db->is_open() ? db->CloseAndDelete()
+                        : sql::Database::Delete(db_path))) {
+      base::UmaHistogramEnumeration(
+          "IndexedDB.SQLite.SpecificEvent.OnDisk",
+          DatabaseConnection::SpecificEvent::kDatabaseDeletionFailed);
+    }
     if (!base::DeletePathRecursively(legacy_blob_directory)) {
       base::UmaHistogramEnumeration(
           "IndexedDB.SQLite.SpecificEvent.OnDisk",
           DatabaseConnection::SpecificEvent::kLegacyBlobFileDeletionFailed);
+    }
+    return;
+  }
+
+  if (force_closing) {
+    if (should_vacuum) {
+      LogVacuumEvent(VacuumEvent::kForceClosing);
     }
     return;
   }
@@ -1001,32 +1123,11 @@ void DatabaseConnection::CloseDatabase(
     return;
   }
 
-  // TODO(crbug.com/436880909): Skip vacuuming and other intensive tasks if the
-  // bucket started force-closing after the task was posted.
   if (should_vacuum) {
-    // VACUUM copies the used pages into a temp database and then overwrites the
-    // original, requiring approximately twice the used size in free space:
-    // https://www.sqlite.org/lang_vacuum.html.
-    uint64_t needed_space = 2 * GetUsedSize(*db);
-    std::optional<int64_t> free_space =
-        base::SysInfo::AmountOfFreeDiskSpace(db_path.DirName());
-    std::optional<int64_t> total_space =
-        base::SysInfo::AmountOfTotalDiskSpace(db_path.DirName());
-    if (needed_space == 0 || !free_space || *free_space < 0 || !total_space ||
-        *total_space < 0 || *total_space < *free_space) {
-      LogVacuumEvent(VacuumEvent::kErrorComputingSpaceRequirements);
-    } else {
-      // Leave a buffer of 1% of total disk space since other write operations
-      // may be in progress.
-      uint64_t used_space = static_cast<uint64_t>(*total_space - *free_space);
-      if (used_space + needed_space > 99.0 / 100 * *total_space) {
-        LogVacuumEvent(VacuumEvent::kInsufficientDiskSpace);
-      } else {
-        bool success = db->Execute("VACUUM");
-        LogVacuumEvent(success ? VacuumEvent::kSucceeded
-                               : VacuumEvent::kFailed);
-      }
-    }
+    TryVacuum(*db, db_path,
+              [&]() { return db->CheckpointDatabase(/*truncate=*/false); });
+    // No need to explicitly truncate-checkpoint after the vacuum here since
+    // closing the database deletes the WAL file.
   }
 
   if (known_legacy_blob_ids) {
@@ -1061,19 +1162,23 @@ DatabaseConnection::~DatabaseConnection() {
   CHECK(!db_) << "GetCleanupTask() must be called before destruction";
 }
 
-base::OnceClosure DatabaseConnection::GetCleanupTask(bool force_closing) && {
+void DatabaseConnection::OnSqlError(int error, sql::Statement*) {
+  // Record the first error, but let a catastrophic code displace a
+  // non-catastrophic one since recovery is attempted for catastrophic errors.
+  if (!sql_error_ || (sql::IsErrorCatastrophic(error) &&
+                      !sql::IsErrorCatastrophic(*sql_error_))) {
+    sql_error_ = error;
+  }
+}
+
+base::OnceCallback<void(bool)> DatabaseConnection::GetCleanupTask() && {
   CHECK(db_);
 
   // Although generally active blobs will keep `this` alive, when the backing
   // store is being force-closed, blobs may still be active.
-  if (force_closing) {
-    active_blobs_.clear();
-  } else {
-    CHECK(active_blobs_.empty());
-  }
+  active_blobs_.clear();
 
-  bool had_sql_error =
-      !sql::IsSqliteSuccessCode(sql::ToSqliteResultCode(db_->GetErrorCode()));
+  bool had_sql_error = sql_error_.has_value();
   if (had_sql_error) {
     LogEvent(SpecificEvent::kDatabaseHadSqlError);
   }
@@ -1086,63 +1191,55 @@ base::OnceClosure DatabaseConnection::GetCleanupTask(bool force_closing) && {
   if (!in_memory()) {
     // When the database never finished initializing, it will be zygotic. This
     // could happen if version change transaction was aborted/rolled back. In
-    // this case the newly created database should be deleted.
+    // this case the newly created database should be deleted. On the other
+    // hand, if `Init` fails to read the metadata due to an error, `IsZygotic()`
+    // will be true, but we don't want to immediately delete the database,
+    // instead attempting recovery or just re-opening if the error was
+    // transient.
     should_delete_db =
         marked_for_permanent_deletion_ || (IsZygotic() && !had_sql_error);
 
-    // Note that `DatabaseConnection` does not set an error callback on
-    // sql::Database. Instead, errors are returned for individual operations,
-    // which will trickle up through backing store agnostic code and close all
+    // `DatabaseConnection`'s error callback only records `sql_error_`; it does
+    // not recover from within the callback. Errors are otherwise returned per
+    // operation and trickle up through backing-store-agnostic code, closing all
     // `Transaction`s, `Connection`s and `Database`s. When the last
-    // `BackingStore::Database` is deleted, `this` will be deleted, at which
-    // point recovery will be attempted if appropriate.
-#if BUILDFLAG(IS_FUCHSIA)
-    // Recovery is not supported with WAL mode DBs in Fuchsia.
-    if (had_sql_error && sql::IsErrorCatastrophic(db_->GetErrorCode())) {
+    // `BackingStore::Database` is deleted, `this` is deleted, at which point
+    // recovery is attempted if `sql_error_` warrants it.
+    should_attempt_recovery =
+        had_sql_error &&
+        sql::Recovery::ShouldAttemptRecovery(db_.get(), *sql_error_);
+    if (!should_attempt_recovery && had_sql_error &&
+        sql::IsErrorCatastrophic(*sql_error_)) {
       should_delete_db = true;
     }
-#else
-    // Don't attempt recovery if we're force closing. Note that this should be
-    // rare since a database error should lead to only this database being
-    // closed, not the whole backing store.
-    should_attempt_recovery =
-        !force_closing && had_sql_error &&
-        sql::Recovery::ShouldAttemptRecovery(db_.get(), db_->GetErrorCode());
-#endif
 
     // Determine whether to vacuum.
     if (!had_sql_error && !should_delete_db) {
-      unsigned int freelist_percentage =
-          base::ClampDiv(GetFreelistCount(*db_) * 100, GetPageCount(*db_));
+      unsigned int freelist_percentage;
+      std::tie(should_vacuum, freelist_percentage) = NeedsVacuum(*db_);
       base::UmaHistogramPercentage("IndexedDB.SQLite.FreelistPercentageAtClose",
                                    freelist_percentage);
-      // Default autovacuum is enabled on Android, so reclaiming free space is
-      // not a reason to vacuum.
-      // TODO(crbug.com/436880909): consider vacuuming old-ish databases that
-      // may be fragmented.
-#if !BUILDFLAG(IS_ANDROID)
-      // Note that //sql configures a multi-page chunk size for large DBs, so if
-      // this threshold is too low (<25%), vacuuming may not always reduce the
-      // file size. See SQLITE_FCNTL_CHUNK_SIZE.
-      constexpr const unsigned int kMinFreelistPercentageForVacuum = 33;
-      if (freelist_percentage >= kMinFreelistPercentageForVacuum) {
-        LogVacuumEvent(VacuumEvent::kNeeded);
-        if (force_closing) {
-          LogVacuumEvent(VacuumEvent::kForceClosing);
-        } else {
-          should_vacuum = true;
-          LogVacuumEvent(VacuumEvent::kRequested);
-        }
+      if (should_vacuum) {
+        LogVacuumEvent(VacuumEvent::kRequestedOnClose);
       }
-#endif
     }
 
-    // Don't clean up legacy blobs if force closing.
-    // Also skip if `legacy_blob_files_to_move_` is non-empty, which would
-    // indicate that there was a migration executed by this instance of
-    // `DatabaseConnection`.
-    should_delete_legacy_blobs = !force_closing && legacy_blob_files_ &&
-                                 legacy_blob_files_to_move_.empty();
+    // Skip if `legacy_blob_files_to_move_` is non-empty, which would indicate
+    // that there was a migration executed by `this`.
+    should_delete_legacy_blobs =
+        legacy_blob_files_ && legacy_blob_files_to_move_.empty();
+  }
+
+  wal_checkpoint_weak_factory_.InvalidateWeakPtrs();
+  cursor_weak_factory_.InvalidateWeakPtrs();
+  cursor_statements_.clear();
+
+  // The error callback is no longer needed since `this` will be deleted soon.
+  db_->reset_error_callback();
+
+  if (in_memory()) {
+    db_.reset();
+    return base::DoNothing();
   }
 
   db_->DetachFromSequence();
@@ -1159,8 +1256,12 @@ Status DatabaseConnection::Init(std::optional<std::u16string_view> name) {
 
   constexpr sql::Database::Tag kSqlTag = "IndexedDB";
   constexpr sql::Database::Tag kSqlTagInMemory = "IndexedDBEphemeral";
-  auto options =
-      sql::DatabaseOptions().set_wal_mode(true).set_enable_triggers(true);
+  auto options = sql::DatabaseOptions()
+                     .set_enable_triggers(true)
+                     .set_wal_mode(true)
+                     .set_wal_commit_callback(base::BindRepeating(
+                         &DatabaseConnection::OnWalFileWritten,
+                         wal_checkpoint_weak_factory_.GetWeakPtr()));
 
 #if BUILDFLAG(IS_WIN)
   // *Enforce* exclusivity on Windows, for the purposes of reliability.
@@ -1174,6 +1275,11 @@ Status DatabaseConnection::Init(std::optional<std::u16string_view> name) {
 
   db_ = std::make_unique<sql::Database>(
       std::move(options), in_memory() ? kSqlTagInMemory : kSqlTag);
+
+  // `Unretained` is safe here because the error callback is reset before `db_`
+  // is moved out of `this` in `GetCleanupTask()`.
+  db_->set_error_callback(base::BindRepeating(&DatabaseConnection::OnSqlError,
+                                              base::Unretained(this)));
 
   if (in_memory()) {
     RETURN_STATUS_ON_ERROR(db_->OpenInMemory());
@@ -1190,6 +1296,10 @@ Status DatabaseConnection::Init(std::optional<std::u16string_view> name) {
 
   const bool is_new_db = !sql::MetaTable::DoesTableExist(db_.get());
   if (is_new_db) {
+    if (!name) {
+      return Fatal(Status::Corruption("Missing meta table"),
+                   SpecificEvent::kMissingMetaTable);
+    }
     IDB_RETURN_IF_ERROR(CreateSchema(db_.get(), *name));
   }
 
@@ -1207,22 +1317,27 @@ Status DatabaseConnection::Init(std::optional<std::u16string_view> name) {
   // database that is too new (written by a future version of the browser),
   // which will be a fatal error.
   const auto current_data_format = IndexedDBDataFormatVersion::GetCurrent();
+  std::optional<IndexedDBDataFormatVersion> stored_data_format;
   if (!is_new_db) {
     int64_t data_format_version;
     if (!meta_table_->GetValue(kV8DataVersionKey, &data_format_version)) {
       return Fatal(Status::Corruption("Missing data format version"),
                    SpecificEvent::kV8FormatTooNewOrMissing);
     }
-    std::optional<IndexedDBDataFormatVersion> decoded =
+    stored_data_format =
         IndexedDBDataFormatVersion::Decode(data_format_version);
-    if (!decoded || !current_data_format.IsAtLeast(*decoded)) {
+    if (!stored_data_format ||
+        !current_data_format.IsAtLeast(*stored_data_format)) {
       return Fatal(
           Status::NotFound(
               "Unintelligible data format version: invalid or too new"),
           SpecificEvent::kV8FormatTooNewOrMissing);
     }
   }
-  meta_table_->SetValue(kV8DataVersionKey, current_data_format.Encode());
+  // The first write to the DB is SLOW, so we avoid it when possible.
+  if (stored_data_format != current_data_format) {
+    meta_table_->SetValue(kV8DataVersionKey, current_data_format.Encode());
+  }
 
   if (is_new_db) {
     // Store the creation timestamp. This may be used for heuristics-based
@@ -1258,12 +1373,18 @@ Status DatabaseConnection::Init(std::optional<std::u16string_view> name) {
                  SpecificEvent::kDatabaseNameMismatch);
   }
 
+  if ((!is_new_db &&
+       metadata_.version == blink::IndexedDBDatabaseMetadata::NO_VERSION) ||
+      metadata_.version < blink::IndexedDBDatabaseMetadata::NO_VERSION) {
+    return Fatal(Status::Corruption("Database IDB version is invalid"),
+                 SpecificEvent::kDatabaseIdbVersionInvalid);
+  }
+
   // There should be no active blobs in this database at this point, so we can
   // remove blob references that were associated with active blobs. These may
   // have been left behind if Chromium crashed. Deleting the blob references
   // should also delete the blob if appropriate.
-  sql::Statement statement(db_->GetCachedStatement(
-      SQL_FROM_HERE,
+  sql::Statement statement(db_->GetUniqueStatement(
       "DELETE FROM blob_references WHERE record_row_id IS NULL"));
   RETURN_STATUS_ON_ERROR(statement.Run());
 
@@ -1271,14 +1392,29 @@ Status DatabaseConnection::Init(std::optional<std::u16string_view> name) {
   return Status::OK();
 }
 
-void DatabaseConnection::PerformIdleMaintenance() {
-  if (active_rw_transaction_) {
+// static
+void DatabaseConnection::OnWalFileWritten(base::WeakPtr<DatabaseConnection> db,
+                                          int wal_file_page_count) {
+  // `WeakPtr::IsValid()` is not thread-safe, and this may be called from the
+  // cleanup task runner, but only after `db` has been invalidated in
+  // `GetCleanupTask()`.
+  if (!db.MaybeValid()) {
     return;
   }
-  if (in_memory()) {
-    db_->TrimMemory();
-    return;
+
+  db->is_wal_dirty_ = true;
+
+  // The default is to auto-checkpoint after 1000 pages, and each page is 4096
+  // bytes. We mainly rely on `PerformIdleMaintenance()` to checkpoint at times
+  // where the database (and the whole bucket thread) are not in use. However,
+  // we still want to prevent excessively large WAL files.
+  if (wal_file_page_count >= 10000) {
+    db->Checkpoint(/*truncate=*/true);
   }
+}
+
+bool DatabaseConnection::Checkpoint(bool truncate) {
+  CHECK(!db_->HasActiveTransactions());
 
   // Open statements would block checkpointing.
   for (const auto& [_, statement_holder] : cursor_statements_) {
@@ -1286,7 +1422,41 @@ void DatabaseConnection::PerformIdleMaintenance() {
     BackingStoreCursorImpl::InvalidateStatement(*statement);
   }
 
-  db_->CheckpointDatabase(/*truncate=*/false);
+  // Streaming blob handles would also block checkpointing. Most of the time
+  // this will be a no-op, as each `ActiveBlobStreamer` only holds a blob handle
+  // while serving a single request.
+  for (auto& [_, active_blob] : active_blobs_) {
+    active_blob->ReleaseDatabaseResources();
+  }
+
+  bool success = db_->CheckpointDatabase(truncate);
+  if (success) {
+    is_wal_dirty_ = false;
+  }
+  return success;
+}
+
+void DatabaseConnection::PerformIdleMaintenance(bool long_idle) {
+  if (active_rw_transaction_) {
+    return;
+  }
+  if (in_memory()) {
+    db_->TrimMemory();
+    return;
+  }
+  if (long_idle) {
+    if (std::get<bool>(NeedsVacuum(*db_))) {
+      LogVacuumEvent(VacuumEvent::kRequestedOnLongIdle);
+      if (TryVacuum(*db_, path_,
+                    [this]() { return Checkpoint(/*truncate=*/false); })) {
+        // Disk space used by the WAL file (during vacuum) is not reclaimed
+        // until a TRUNCATE checkpoint. See crbug.com/483988149.
+        Checkpoint(/*truncate=*/true);
+      }
+    }
+  } else if (is_wal_dirty_) {
+    Checkpoint(/*truncate=*/false);
+  }
 }
 
 bool DatabaseConnection::IsZygotic() const {
@@ -1298,12 +1468,22 @@ int64_t DatabaseConnection::GetCommittedVersion() const {
 }
 
 uint64_t DatabaseConnection::GetSize() const {
-  uint64_t used_size = GetUsedSize(*db_);
-  if (used_size == 0) {
+  base::ByteSize used_size = GetUsedSize(*db_);
+  if (used_size.is_zero()) {
     // Can only happen if one of the pragmas failed. Log under a common bucket.
     LogEvent(SpecificEvent::kPragmaPageCountFailed);
   }
-  return used_size;
+  if (in_memory()) {
+    return used_size.InBytes();
+  }
+  return used_size.InBytes() +
+         base::ComputeDirectorySize(GetLegacyBlobDirectory());
+}
+
+bool DatabaseConnection::ReportMemoryUsage(
+    base::trace_event::ProcessMemoryDump* pmd,
+    const std::string& dump_name) {
+  return db_->ReportMemoryUsage(pmd, dump_name);
 }
 
 std::unique_ptr<BackingStoreDatabaseImpl>
@@ -1369,14 +1549,15 @@ StatusOr<bool> DatabaseConnection::CommitTransactionPhaseOne(
   CHECK_EQ(outstanding_external_object_writes_, 0U);
 
   for (auto& [blob_row_id, external_object] : blobs_staged_for_commit_) {
-    {
-      // The blob may have been added and deleted in the same txn.
-      sql::Statement statement(db_->GetCachedStatement(
-          SQL_FROM_HERE, "SELECT 1 FROM blobs WHERE row_id = ?"));
-      statement.BindInt64(0, blob_row_id);
-      if (!statement.Step()) {
-        continue;
-      }
+    // The blob may have been added and deleted in the same txn.
+    if (!RowExistsInBlobTable(blob_row_id)) {
+      continue;
+    }
+
+    if (in_memory()) {
+      in_memory_blob_references_.emplace(blob_row_id,
+                                         std::move(external_object));
+      continue;
     }
 
     ++outstanding_external_object_writes_;
@@ -1415,6 +1596,8 @@ std::optional<sql::StreamingBlobHandle>
 DatabaseConnection::OpenBlobChunkForStreaming(int64_t blob_row_id,
                                               bool readonly,
                                               size_t chunk_index) {
+  backing_store_->on_blob_activity().Run(std::nullopt);
+
   if (chunk_index == 0) {
     return db_->GetStreamingBlob("blobs", "bytes", blob_row_id, readonly);
   }
@@ -1489,14 +1672,14 @@ Status DatabaseConnection::CommitTransactionPhaseTwo(
     // Nothing to do.
     return Status::OK();
   }
-  // No need to sync active blobs when the transaction successfully commits.
-  sync_active_blobs_after_transaction_ = false;
   RETURN_STATUS_ON_ERROR(active_rw_transaction_->Commit());
   if (transaction.mode() == blink::mojom::IDBTransactionMode::VersionChange) {
     CHECK(metadata_snapshot_.has_value());
     metadata_snapshot_.reset();
   }
-
+  // No need to sync active blobs when the transaction successfully commits.
+  sync_active_blobs_after_transaction_ = false;
+  sweep_unused_in_memory_blobs_ = in_memory();
   return Status::OK();
 }
 
@@ -1583,6 +1766,20 @@ void DatabaseConnection::EndTransaction(
       LogEvent(SpecificEvent::kSyncActiveBlobsFailed);
     }
     sync_active_blobs_after_transaction_ = false;
+  }
+
+  // Normal on-disk blobs are deleted via a SQLite trigger, but for in-memory
+  // blobs we have to do it manually.
+  if (sweep_unused_in_memory_blobs_) {
+    for (auto iter = in_memory_blob_references_.begin();
+         iter != in_memory_blob_references_.end();) {
+      if (!RowExistsInBlobTable(iter->first)) {
+        iter = in_memory_blob_references_.erase(iter);
+      } else {
+        ++iter;
+      }
+    }
+    sweep_unused_in_memory_blobs_ = false;
   }
 
   // Sweep legacy blob files that have been deleted from the DB during the
@@ -1869,22 +2066,23 @@ StatusOr<IndexedDBValue> DatabaseConnection::AddExternalObjectMetadataToValue(
         "FROM blobs INNER JOIN blob_references"
         "  ON blob_references.blob_row_id = blobs.row_id "
         "WHERE"
-        "  blob_references.record_row_id = ? AND object_type != ? "
+        "  blob_references.record_row_id = ? AND object_type !=" FSA_HANDLE_TYPE
         // The order is important because the serialized data uses indexes to
         // refer to embedded external objects.
         "ORDER BY blob_references.blob_row_id"));
     statement.BindInt64(0, record_row_id);
-    statement.BindInt64(
-        1, static_cast<int>(
-               IndexedDBExternalObject::ObjectType::kFileSystemAccessHandle));
     while (statement.Step()) {
       const int64_t blob_row_id = statement.ColumnInt64(0);
       if (auto it = blobs_staged_for_commit_.find(blob_row_id);
           it != blobs_staged_for_commit_.end()) {
-        // If the blob is being written in this transaction, copy the external
-        // object (and later the Blob mojo endpoint) from
+        // If this is a blob that was written earlier in the same transaction,
+        // copy the external object (and later the Blob mojo endpoint) from
         // `blobs_staged_for_commit_`.
         value.external_objects.emplace_back(it->second);
+      } else if (in_memory()) {
+        auto in_memory_ref = in_memory_blob_references_.find(blob_row_id);
+        CHECK(in_memory_ref != in_memory_blob_references_.end());
+        value.external_objects.emplace_back(in_memory_ref->second);
       } else {
         auto object_type = static_cast<IndexedDBExternalObject::ObjectType>(
             statement.ColumnInt(1));
@@ -1905,7 +2103,7 @@ StatusOr<IndexedDBValue> DatabaseConnection::AddExternalObjectMetadataToValue(
               Fatal(Status::Corruption("Unknown object type in `blobs`"),
                     SpecificEvent::kBlobTypeUnknown));
         }
-        bool is_legacy_blob = statement.ColumnBool(6);
+        bool is_legacy_blob = !in_memory() && statement.ColumnBool(6);
         if (is_legacy_blob) {
           value.external_objects.back().set_indexed_db_file_path(
               GetBlobFilePath(blob_row_id));
@@ -1923,12 +2121,9 @@ StatusOr<IndexedDBValue> DatabaseConnection::AddExternalObjectMetadataToValue(
         "FROM blobs INNER JOIN blob_references"
         "  ON blob_references.blob_row_id = blobs.row_id "
         "WHERE"
-        "  blob_references.record_row_id = ? AND object_type = ? "
+        "  blob_references.record_row_id = ? AND object_type =" FSA_HANDLE_TYPE
         "ORDER BY blob_references.blob_row_id"));
     statement.BindInt64(0, record_row_id);
-    statement.BindInt64(
-        1, static_cast<int>(
-               IndexedDBExternalObject::ObjectType::kFileSystemAccessHandle));
     while (statement.Step()) {
       const int64_t blob_row_id = statement.ColumnInt64(0);
       if (auto it = blobs_staged_for_commit_.find(blob_row_id);
@@ -1938,6 +2133,10 @@ StatusOr<IndexedDBValue> DatabaseConnection::AddExternalObjectMetadataToValue(
         it->second.file_system_access_token_remote()->Clone(
             token_clone.InitWithNewPipeAndPassReceiver());
         value.external_objects.emplace_back(std::move(token_clone));
+      } else if (in_memory()) {
+        auto in_memory_ref = in_memory_blob_references_.find(blob_row_id);
+        CHECK(in_memory_ref != in_memory_blob_references_.end());
+        value.external_objects.emplace_back(in_memory_ref->second);
       } else {
         base::span<const uint8_t> serialized_handle = statement.ColumnBlob(1);
         value.external_objects.emplace_back(std::vector<uint8_t>(
@@ -1977,17 +2176,12 @@ StatusOr<BackingStore::RecordIdentifier> DatabaseConnection::PutRecord(
 
     CompressionType compression_type = CompressionType::kUncompressed;
 
-    static constexpr base::ByteSize kMinimumCompressionSize(64);
+    static constexpr base::ByteSize kMinimumCompressionSize(450);
     static constexpr float kMinimumCompressionRatio = 0.8f;
-    if (value.bits.storage_type() ==
-        mojo_base::BigBuffer::StorageType::kSharedMemory) {
-      // Make a copy of the bits if they are in shared memory before attempting
-      // to compress. See BigBuffer docs re: TOCTOU bugs.
-      bits_copy = base::ToVector(std::move(value.bits));
-      bits_span = base::span(bits_copy);
-    } else {
-      bits_span = base::span(value.bits);
-    }
+    // Should have already been copied to private memory in `Transaction`.
+    CHECK_EQ(value.bits.storage_type(),
+             mojo_base::BigBuffer::StorageType::kBytes);
+    bits_span = base::span(value.bits);
 
     // Maybe compress, updating `bits_span` and `bits_copy` as appropriate.
     if (bits_span.size() >= kMinimumCompressionSize.InBytes()) {
@@ -2078,7 +2272,8 @@ StatusOr<BackingStore::RecordIdentifier> DatabaseConnection::PutRecord(
           !external_object.indexed_db_file_path().empty();
       // Empty blob.
       bool is_empty_blob = external_object.size() == 0;
-      can_insert_inline = is_empty_blob || being_migrated_from_leveldb;
+      can_insert_inline =
+          !in_memory() && (is_empty_blob || being_migrated_from_leveldb);
       {
         sql::Statement statement(
             db_->GetCachedStatement(SQL_FROM_HERE,
@@ -2120,7 +2315,7 @@ StatusOr<BackingStore::RecordIdentifier> DatabaseConnection::PutRecord(
         legacy_blob_files_to_move_.emplace_back(
             external_object.indexed_db_file_path(),
             GetBlobFilePath(blob_row_id));
-      } else {
+      } else if (!in_memory()) {
         // Reserve space for overflow chunks, if any.
         int chunk_index = 1;
         for (int64_t bytes_written = main_chunk_size;
@@ -2324,7 +2519,8 @@ DatabaseConnection::CreateAllExternalObjects(
     mojo::PendingReceiver<blink::mojom::Blob> receiver =
         mojo_object->get_blob_or_file()->blob.InitWithNewPipeAndPassReceiver();
     // The remote will be valid if this is a pending blob i.e. came from
-    // `blobs_staged_for_commit_`.
+    // `blobs_staged_for_commit_`. For in-memory, it might also come from
+    // `in_memory_blob_references_`.
     if (object.is_remote_valid()) {
       object.Clone(std::move(receiver));
       continue;
@@ -2332,16 +2528,22 @@ DatabaseConnection::CreateAllExternalObjects(
 
     // Otherwise the blob is in the database already. Look up or create the
     // object that manages the active blob.
-    auto it = active_blobs_.find(object.blob_number());
-    if (it == active_blobs_.end()) {
-      std::unique_ptr<BlobEndpoint> endpoint;
+    auto [it, inserted] = active_blobs_.try_emplace(object.blob_number());
+    if (inserted) {
       const bool is_legacy_blob = !object.indexed_db_file_path().empty();
       base::UmaHistogramBoolean("IndexedDB.SQLite.BlobServedFromLegacyFile",
                                 is_legacy_blob);
+
+      auto blob_read_complete = base::BindRepeating(
+          [](base::RepeatingCallback<void(std::optional<net::Error>)>
+                 on_activity,
+             net::Error error) { on_activity.Run(error); },
+          backing_store_->on_blob_activity());
+
       if (!is_legacy_blob) {
-        endpoint = std::make_unique<ActiveBlobStreamer>(
+        it->second = std::make_unique<ActiveBlobStreamer>(
             object,
-            // Unretained is safe because `this` owns `endpoint`.
+            // Unretained is safe because `this` owns the `std::unique_ptr`.
             base::BindRepeating(&DatabaseConnection::OpenBlobChunkForStreaming,
                                 base::Unretained(this), object.blob_number(),
                                 /*readonly=*/true),
@@ -2349,18 +2551,16 @@ DatabaseConnection::CreateAllExternalObjects(
             base::BindOnce(&DatabaseConnection::OnBlobBecameInactive,
                            base::Unretained(this), object.blob_number(),
                            /*is_legacy_blob=*/false),
-            backing_store_->on_blob_read_complete());
+            blob_read_complete);
       } else {
-        endpoint = std::make_unique<BlobReader>(
+        it->second = std::make_unique<BlobReader>(
             object,
-            // Unretained is safe because `this` owns `endpoint`.
+            // Unretained is safe because `this` owns the `std::unique_ptr`.
             base::BindOnce(&DatabaseConnection::OnBlobBecameInactive,
                            base::Unretained(this), object.blob_number(),
                            /*is_legacy_blob=*/true),
-            backing_store_->on_blob_read_complete());
+            blob_read_complete);
       }
-      it = active_blobs_.emplace(object.blob_number(), std::move(endpoint))
-               .first;
       if (!AddActiveBlobReference(object.blob_number())) {
         LogEvent(SpecificEvent::kAddActiveBlobReferenceFailed);
       }
@@ -2420,7 +2620,7 @@ void DatabaseConnection::DeleteIdbDatabase(
     //
     // In the case where blobs are *not* still present, this is ensured by the
     // post-close checkpoint + WAL deletion.
-    db_->CheckpointDatabase(/*truncate=*/true);
+    Checkpoint(/*truncate=*/true);
   } else {
     // If there are any errors in the above, then blobs will probably error out
     // too, so go ahead and destroy `this`.
@@ -2447,26 +2647,17 @@ void DatabaseConnection::OnBlobBecameInactive(int64_t blob_number,
 
   if (active_rw_transaction_) {
     sync_active_blobs_after_transaction_ = true;
-  } else if (is_legacy_blob) {
+  } else if (is_legacy_blob && !RowExistsInBlobTable(blob_number)) {
     // If there's no active RW transaction, and this legacy blob is no longer
     // referenced, it can be deleted from disk. If there is a RW txn, deletion
     // has to be deferred until after commit, in case of rollback.
-    sql::Statement statement(db_->GetCachedStatement(
-        SQL_FROM_HERE, "SELECT 1 FROM blobs WHERE row_id = ?"));
-    statement.BindInt64(0, blob_number);
-    if (!statement.Step()) {
-      if (!statement.Succeeded()) {
-        LogEvent(SpecificEvent::kRemoveActiveBlobReferenceFailed);
-      } else {
-        if (!base::DeleteFile(GetBlobFilePath(blob_number))) {
-          LogEvent(SpecificEvent::kLegacyBlobFileDeletionFailed);
-        }
-        // `legacy_blob_files_` should not be null, but DB corruption could
-        // technically lead to this state, so don't CHECK.
-        if (legacy_blob_files_) {
-          legacy_blob_files_->erase(blob_number);
-        }
-      }
+    if (!base::DeleteFile(GetBlobFilePath(blob_number))) {
+      LogEvent(SpecificEvent::kLegacyBlobFileDeletionFailed);
+    }
+    // `legacy_blob_files_` should not be null, but DB corruption could
+    // technically lead to this state, so don't CHECK.
+    if (legacy_blob_files_) {
+      legacy_blob_files_->erase(blob_number);
     }
   }
 
@@ -2478,6 +2669,8 @@ void DatabaseConnection::OnBlobBecameInactive(int64_t blob_number,
 }
 
 bool DatabaseConnection::AddActiveBlobReference(int64_t blob_number) {
+  CHECK(!in_memory());
+
   if (active_rw_transaction_) {
     sync_active_blobs_after_transaction_ = true;
   }
@@ -2568,6 +2761,13 @@ void DatabaseConnection::OnRecordsModified(int64_t object_store_id) {
       BackingStoreCursorImpl::InvalidateStatement(*statement);
     }
   }
+}
+
+bool DatabaseConnection::RowExistsInBlobTable(int64_t blob_row_id) const {
+  sql::Statement statement(db_->GetCachedStatement(
+      SQL_FROM_HERE, "SELECT 1 FROM blobs WHERE row_id = ?"));
+  statement.BindInt64(0, blob_row_id);
+  return statement.Step();
 }
 
 Status DatabaseConnection::GetStatusOfLastOperation(
@@ -2689,13 +2889,14 @@ StatusOr<mojo_base::BigBuffer> DatabaseConnection::Decompress(
 }
 
 std::set<int64_t> DatabaseConnection::SnapshotLegacyBlobFiles() {
-  sql::Statement statement(
-      db_->GetCachedStatement(SQL_FROM_HERE,
-                              "SELECT row_id FROM blobs "
-                              "WHERE object_type != ? AND bytes IS NULL"));
-  statement.BindInt64(
-      0, static_cast<int>(
-             IndexedDBExternalObject::ObjectType::kFileSystemAccessHandle));
+  if (in_memory()) {
+    return {};
+  }
+
+  sql::Statement statement(db_->GetCachedStatement(
+      SQL_FROM_HERE,
+      "SELECT row_id FROM blobs "
+      "WHERE object_type !=" FSA_HANDLE_TYPE "AND bytes IS NULL"));
 
   std::set<int64_t> result;
   while (statement.Step()) {
@@ -2705,15 +2906,23 @@ std::set<int64_t> DatabaseConnection::SnapshotLegacyBlobFiles() {
 }
 
 base::FilePath DatabaseConnection::GetLegacyBlobDirectory() const {
+  return GetLegacyBlobDirectory(path_);
+}
+
+// static
+base::FilePath DatabaseConnection::GetLegacyBlobDirectory(
+    const base::FilePath& db_path) {
+  CHECK(!db_path.empty());
   // For the sake of avoiding path length limits, the directory is given a short
   // name instead of a descriptive name.
-  return path_.InsertBeforeExtensionASCII("_");
+  return db_path.InsertBeforeExtensionASCII("_");
 }
 
 base::FilePath DatabaseConnection::GetBlobFilePath(int64_t blob_id) const {
   base::FilePath path = GetLegacyBlobDirectory().AppendASCII(
       absl::StrFormat("%" PRIx64, blob_id));
-  DCHECK_EQ(blob_id, GetBlobIdFromLegacyFilePath(path).value_or(-1));
+  CHECK_EQ(blob_id, GetBlobIdFromLegacyFilePath(path).value_or(-1),
+           base::NotFatalUntil::M158);
   return path;
 }
 
@@ -2725,6 +2934,11 @@ void DatabaseConnection::OverrideMaxBlobSizeForTesting(base::ByteSize size) {
 // static
 void DatabaseConnection::OverrideVfsNameForTesting(const char* vfs_name) {
   g_vfs_name_override = vfs_name;
+}
+
+// static
+base::TimeDelta DatabaseConnection::GetDestructionGracePeriodForTesting() {
+  return kDestructionGracePeriod;
 }
 
 }  // namespace content::indexed_db::sqlite

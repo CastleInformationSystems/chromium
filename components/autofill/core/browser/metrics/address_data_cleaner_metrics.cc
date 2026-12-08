@@ -4,15 +4,11 @@
 
 #include "components/autofill/core/browser/metrics/address_data_cleaner_metrics.h"
 
+#include <stddef.h>
+
 #include "base/metrics/histogram_functions.h"
 
 namespace autofill::autofill_metrics {
-
-void LogNumberOfNamesMigratedDuringCleanup(size_t num_names) {
-  base::UmaHistogramCounts100(
-      "Autofill.NumberOfNamesMigratedToAlternativeNamesDuringCleanUp",
-      num_names);
-}
 
 void LogNumberOfProfilesConsideredForDedupe(size_t num_considered) {
   base::UmaHistogramCounts100("Autofill.NumberOfProfilesConsideredForDedupe",

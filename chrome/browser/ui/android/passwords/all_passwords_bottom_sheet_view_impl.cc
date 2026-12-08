@@ -16,19 +16,16 @@
 #include "components/affiliations/core/browser/affiliation_utils.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_driver.h"
+#include "third_party/jni_zero/default_conversions.h"
 #include "ui/android/window_android.h"
 #include "ui/base/l10n/l10n_util.h"
 
-// Must come after all headers that specialize FromJniType() / ToJniType().
+// Must come after headers that provide symbols used by @JniType.
 #include "chrome/browser/keyboard_accessory/android/internal/jni/AllPasswordsBottomSheetBridge_jni.h"
 #include "chrome/browser/keyboard_accessory/android/internal/jni/Credential_jni.h"
 
 using autofill::mojom::FocusedFieldType;
 using base::android::AttachCurrentThread;
-using base::android::ConvertJavaStringToUTF16;
-using base::android::ConvertUTF16ToJavaString;
-using base::android::ConvertUTF8ToJavaString;
-using base::android::JavaRef;
 
 AllPasswordsBottomSheetViewImpl::AllPasswordsBottomSheetViewImpl(
     AllPasswordsBottomSheetController* controller)
@@ -43,8 +40,7 @@ AllPasswordsBottomSheetViewImpl::~AllPasswordsBottomSheetViewImpl() {
 }
 
 void AllPasswordsBottomSheetViewImpl::Show(
-    const std::vector<std::unique_ptr<password_manager::PasswordForm>>&
-        credentials,
+    const std::vector<password_manager::PasswordForm>& credentials,
     FocusedFieldType focused_field_type) {
   auto java_object = GetOrCreateJavaObject();
   if (!java_object) {
@@ -53,12 +49,12 @@ void AllPasswordsBottomSheetViewImpl::Show(
 
   JNIEnv* env = AttachCurrentThread();
 
-  std::vector<base::android::ScopedJavaLocalRef<jobject>> java_credentials;
+  std::vector<jni_zero::ScopedJavaLocalRef<jobject>> java_credentials;
   java_credentials.reserve(credentials.size());
   for (const auto& credential : credentials) {
     auto facet = affiliations::FacetURI::FromPotentiallyInvalidSpec(
-        credential->signon_realm);
-    std::string app_display_name = credential->app_display_name;
+        credential.signon_realm);
+    std::string app_display_name = credential.app_display_name;
     if (facet.IsValidAndroidFacetURI() && app_display_name.empty()) {
       app_display_name = l10n_util::GetStringFUTF8(
           IDS_SETTINGS_PASSWORDS_ANDROID_APP,
@@ -66,11 +62,9 @@ void AllPasswordsBottomSheetViewImpl::Show(
     }
 
     java_credentials.emplace_back(Java_Credential_Constructor(
-        env, credential->username_value, credential->password_value,
-        GetDisplayUsername(*credential), credential->url.spec(),
-        facet.IsValidAndroidFacetURI(), app_display_name,
-        controller_->IsPlusAddress(
-            base::UTF16ToUTF8(credential->username_value))));
+        env, credential.username_value, credential.password_value.value(),
+        GetDisplayUsername(credential), credential.url.spec(),
+        facet.IsValidAndroidFacetURI(), app_display_name));
   }
 
   const bool is_password_field =
@@ -80,7 +74,6 @@ void AllPasswordsBottomSheetViewImpl::Show(
 }
 
 void AllPasswordsBottomSheetViewImpl::OnCredentialSelected(
-    JNIEnv* env,
     const std::u16string& username,
     const std::u16string& password,
     bool requests_to_fill_password) {
@@ -90,11 +83,11 @@ void AllPasswordsBottomSheetViewImpl::OnCredentialSelected(
           requests_to_fill_password));
 }
 
-void AllPasswordsBottomSheetViewImpl::OnDismiss(JNIEnv* env) {
+void AllPasswordsBottomSheetViewImpl::OnDismiss() {
   controller_->OnDismiss();
 }
 
-base::android::ScopedJavaGlobalRef<jobject>
+jni_zero::ScopedJavaGlobalRef<jobject>
 AllPasswordsBottomSheetViewImpl::GetOrCreateJavaObject() {
   if (java_object_internal_) {
     return java_object_internal_;
@@ -105,9 +98,9 @@ AllPasswordsBottomSheetViewImpl::GetOrCreateJavaObject() {
   }
   return java_object_internal_ = Java_AllPasswordsBottomSheetBridge_create(
              AttachCurrentThread(), reinterpret_cast<intptr_t>(this),
-             controller_->GetProfile()->GetJavaObject(),
-             controller_->GetNativeView()->GetWindowAndroid()->GetJavaObject(),
-             controller_->GetFrameUrl().spec());
+             controller_->GetProfile(),
+             controller_->GetNativeView()->GetWindowAndroid(),
+             controller_->GetFrameOriginUrl().spec());
 }
 
 DEFINE_JNI(AllPasswordsBottomSheetBridge)

@@ -5,7 +5,10 @@
 #include "gpu/command_buffer/service/shared_image/d3d_image_backing.h"
 
 #include <d3d11_3.h>
+#include <d3d11on12.h>
 #include <wrl/client.h>
+
+#include <variant>
 
 #include "base/compiler_specific.h"
 
@@ -18,26 +21,33 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
+#include "base/notreached.h"
+#include "base/strings/stringprintf.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "gpu/command_buffer/common/shared_image_trace_utils.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
+#include "gpu/command_buffer/service/dawn_context_provider.h"
 #include "gpu/command_buffer/service/dxgi_shared_handle_manager.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/command_buffer/service/shared_image/copy_image_plane.h"
+#include "gpu/command_buffer/service/shared_image/d3d_access_object.h"
 #include "gpu/command_buffer/service/shared_image/d3d_image_representation.h"
 #include "gpu/command_buffer/service/shared_image/d3d_image_utils.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
 #include "gpu/command_buffer/service/shared_image/skia_gl_image_representation.h"
 #include "gpu/command_buffer/service/shared_image/skia_graphite_dawn_image_representation.h"
 #include "gpu/config/gpu_finch_features.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
 #include "ui/gfx/color_space_win.h"
+#include "ui/gfx/win/d3d_shared_fence.h"
 #include "ui/gl/direct_composition_support.h"
 #include "ui/gl/egl_util.h"
 #include "ui/gl/gl_angle_util_win.h"
 #include "ui/gl/gl_bindings.h"
+#include "ui/gl/gl_features.h"
 #include "ui/gl/scoped_restore_texture.h"
 
 #if BUILDFLAG(SKIA_USE_DAWN)
@@ -58,6 +68,104 @@
 namespace gpu {
 
 namespace {
+
+bool WaitFence(const D3DAccessObject& access_object,
+               gfx::D3DSharedFence* fence) {
+  return std::visit(
+      absl::Overload{
+          [&](const Microsoft::WRL::ComPtr<ID3D11Device>& device) {
+            return fence->WaitD3D11(device);
+          },
+          [&](const Microsoft::WRL::ComPtr<ID3D12CommandQueue>& queue) {
+            return fence->WaitD3D12(queue);
+          }},
+      access_object);
+}
+
+scoped_refptr<gfx::D3DSharedFence> CreateFence(
+    const D3DAccessObject& access_object) {
+  return std::visit(
+      absl::Overload{
+          [](const Microsoft::WRL::ComPtr<ID3D11Device>& device) {
+            return gfx::D3DSharedFence::CreateForD3D11(device);
+          },
+          [](const Microsoft::WRL::ComPtr<ID3D12CommandQueue>& queue) {
+            return gfx::D3DSharedFence::CreateForD3D12(queue);
+          }},
+      access_object);
+}
+
+bool SignalFence(const D3DAccessObject& access_object,
+                 gfx::D3DSharedFence* fence) {
+  return std::visit(
+      absl::Overload{
+          [&](const Microsoft::WRL::ComPtr<ID3D11Device>& /*device*/) {
+            return fence->IncrementAndSignalD3D11();
+          },
+          [&](const Microsoft::WRL::ComPtr<ID3D12CommandQueue>& /*queue*/) {
+            return fence->IncrementAndSignalD3D12();
+          }},
+      access_object);
+}
+
+// Returns true if `d3d11_device` is a D3D11On12 device whose texture can be
+// unwrapped to a D3D12 resource. Requires the kDCompOnD3D12 feature.
+bool CanUseD3D12(ID3D11Device* d3d11_device,
+                 const D3D11_TEXTURE2D_DESC& d3d11_texture_desc) {
+  if (!base::FeatureList::IsEnabled(features::kDCompOnD3D12)) {
+    return false;
+  }
+  Microsoft::WRL::ComPtr<ID3D11On12Device2> d3d11on12_device;
+  HRESULT hr = d3d11_device->QueryInterface(IID_PPV_ARGS(&d3d11on12_device));
+  // D3D11 keyed mutex resources can not be unwrapped to D3D12 resources by
+  // D3D11On12.
+  return SUCCEEDED(hr) && !(d3d11_texture_desc.MiscFlags &
+                            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX);
+}
+
+// Unwraps a D3D11on12 texture to its underlying D3D12 resource. Note that
+// UnwrapUnderlyingResource is not guaranteed to return the same D3D12 resource
+// for multiple calls with the same D3D11 resource.
+Microsoft::WRL::ComPtr<ID3D12Resource> PrepareD3D11on12TextureForD3D12(
+    ID3D11Resource* d3d11_texture,
+    ID3D12CommandQueue* d3d12_command_queue) {
+  CHECK(d3d11_texture);
+  CHECK(d3d12_command_queue);
+  Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device;
+  d3d11_texture->GetDevice(&d3d11_device);
+  Microsoft::WRL::ComPtr<ID3D11On12Device2> d3d11on12_device;
+  HRESULT hr = d3d11_device.As(&d3d11on12_device);
+  CHECK_EQ(hr, S_OK);
+
+  // Get D3D12 resource ready.
+  Microsoft::WRL::ComPtr<ID3D12Resource> d3d12_resource;
+  hr = d3d11on12_device->UnwrapUnderlyingResource(
+      d3d11_texture, d3d12_command_queue, IID_PPV_ARGS(&d3d12_resource));
+  CHECK_EQ(hr, S_OK) << "Failed to unwrap D3D11 texture: "
+                     << logging::SystemErrorCodeToString(hr);
+
+  // UnwrapUnderlyingResource doesn't flush, and it may schedule GPU work. We
+  // should therefore flush the D3D11 device context here. See:
+  // https://learn.microsoft.com/en-us/windows/win32/api/d3d11on12/nf-d3d11on12-id3d11on12device2-unwrapunderlyingresource
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> device_context;
+  d3d11_device->GetImmediateContext(&device_context);
+  device_context->Flush();
+
+  return d3d12_resource;
+}
+
+// Returns the D3D11on12 texture back to the 11On12 layer.
+void PrepareD3D11on12TextureForD3D11(ID3D11Resource* d3d11_texture) {
+  Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device;
+  d3d11_texture->GetDevice(&d3d11_device);
+  Microsoft::WRL::ComPtr<ID3D11On12Device2> d3d11on12_device2;
+  HRESULT hr = d3d11_device.As(&d3d11on12_device2);
+  CHECK_EQ(hr, S_OK);
+
+  // Acquire wrapped resources.
+  d3d11on12_device2->ReturnUnderlyingResource(d3d11_texture, 0, nullptr,
+                                              nullptr);
+}
 
 bool BindEGLImageToTexture(GLenum texture_target, void* egl_image) {
   if (!egl_image) {
@@ -93,8 +201,33 @@ bool CanUseUpdateSubresource(const std::vector<SkPixmap>& pixmaps) {
   return true;
 }
 
+Microsoft::WRL::ComPtr<ID3D11Device> GetDawnD3D11Device(
+    const wgpu::Device& device,
+    wgpu::BackendType backend_type,
+    const bool is_graphite_device) {
+  // For D3D12 backend, D3D11On12 interop is only set up when the device is the
+  // graphite device (the primary device from DawnContextProvider). A
+  // non-graphite WebGPU device can also have a D3D12 backend, but in that case
+  // we skip the D3D11On12 path and return nullptr. The caller should fall back
+  // to using a DXGI shared handle to import the texture into the WebGPU device
+  // instead.
+  Microsoft::WRL::ComPtr<ID3D11Device> dawn_d3d11_device;
+  if (backend_type == wgpu::BackendType::D3D11) {
+    dawn_d3d11_device = dawn::native::d3d11::GetD3D11Device(device.Get());
+  } else if (base::FeatureList::IsEnabled(features::kDCompOnD3D12) &&
+             backend_type == wgpu::BackendType::D3D12 && is_graphite_device) {
+    Microsoft::WRL::ComPtr<ID3D11On12Device> dawn_d3d12_device;
+    dawn_d3d12_device =
+        dawn::native::d3d12::GetOrCreateD3D11On12Device(device.Get());
+    HRESULT hr = dawn_d3d12_device.As(&dawn_d3d11_device);
+    CHECK_EQ(hr, S_OK);
+  }
+  // Return a nullptr for D3D12 if kDCompOnD3D12 is not enabled.
+  return dawn_d3d11_device;
+}
+
 Microsoft::WRL::ComPtr<IDCompositionTexture> CreateDCompTexture(
-    ID3D11Texture2D* d3d11_texture,
+    IUnknown* d3d_resource,
     SkAlphaType alpha_type,
     const gfx::ColorSpace& color_space) {
   HRESULT hr = S_OK;
@@ -107,7 +240,7 @@ Microsoft::WRL::ComPtr<IDCompositionTexture> CreateDCompTexture(
                      << logging::SystemErrorCodeToString(hr);
 
   Microsoft::WRL::ComPtr<IDCompositionTexture> dcomp_texture;
-  hr = dcomp_device4->CreateCompositionTexture(d3d11_texture, &dcomp_texture);
+  hr = dcomp_device4->CreateCompositionTexture(d3d_resource, &dcomp_texture);
   CHECK_EQ(hr, S_OK) << ", CreateCompositionTexture failed: "
                      << logging::SystemErrorCodeToString(hr);
 
@@ -123,6 +256,30 @@ Microsoft::WRL::ComPtr<IDCompositionTexture> CreateDCompTexture(
                      << logging::SystemErrorCodeToString(hr);
 
   return dcomp_texture;
+}
+
+// Returns true if we need to wait for the DComp texture fence, false if the
+// fence is already past the wait value.
+template <typename T>
+bool ShouldWaitForDCompTextureFence(T& d3d_fence,
+                                    uint64_t& fence_value,
+                                    IDCompositionTexture* dcomp_texture) {
+  HRESULT hr =
+      dcomp_texture->GetAvailableFence(&fence_value, IID_PPV_ARGS(&d3d_fence));
+  CHECK_EQ(hr, S_OK) << ", GetAvailableFence failed: "
+                     << logging::SystemErrorCodeToString(hr);
+  // `GetAvailableFence` will return a null fence if the texture is still
+  // attached to the DComp tree. We cannot end the read access at this point
+  // since DWM can still scanout from the texture. This is probably a bug where
+  // the output device ended an overlay access while the overlay image was
+  // still in the DComp tree.
+  //
+  // This can also trigger if we have multiple concurrent outstanding overlay
+  // read accesses, which is not currently supported.
+  CHECK(d3d_fence) << "Overlay access is still in use by DWM.";
+
+  // If the fence is already past the wait value, we don't need to wait on it.
+  return d3d_fence->GetCompletedValue() < fence_value;
 }
 
 }  // namespace
@@ -171,12 +328,15 @@ class D3DImageBacking::PersistentGraphiteDawnAccess
   PersistentGraphiteDawnAccess(scoped_refptr<SharedContextState> context_state,
                                wgpu::Device device,
                                wgpu::Texture texture,
-                               wgpu::SharedTextureMemory texture_memory);
+                               wgpu::SharedTextureMemory texture_memory,
+                               bool is_multi_plane);
 
-  // Must be called once after construction. Since constructor cannot return
-  // error, this provides a way to initialize the access and return a result.
+  // Must be called after construction. Since constructor cannot return error,
+  // this provides a way to initialize the access and return a result.
   bool BeginAccess(bool is_cleared,
                    scoped_refptr<gfx::D3DSharedFence> wait_fence = nullptr);
+
+  bool access_begun() const { return access_begun_; }
 
   // Force EndAccess and invalidate the persistent access. It's invalid to use
   // this persistent access afterwards.
@@ -214,6 +374,8 @@ class D3DImageBacking::PersistentGraphiteDawnAccess
   wgpu::Device device_;
   wgpu::Texture texture_;
   wgpu::SharedTextureMemory texture_memory_;
+  const bool is_multi_plane_;
+  bool access_begun_ = false;
   // Flag indicates whether should flush graphite's submits before accessing
   // the backing in ANGLE/WebGPU.
   bool need_flush_commands_ = false;
@@ -223,11 +385,13 @@ D3DImageBacking::PersistentGraphiteDawnAccess::PersistentGraphiteDawnAccess(
     scoped_refptr<SharedContextState> context_state,
     wgpu::Device device,
     wgpu::Texture texture,
-    wgpu::SharedTextureMemory texture_memory)
+    wgpu::SharedTextureMemory texture_memory,
+    bool is_multi_plane)
     : context_state_(std::move(context_state)),
       device_(std::move(device)),
       texture_(std::move(texture)),
-      texture_memory_(std::move(texture_memory)) {}
+      texture_memory_(std::move(texture_memory)),
+      is_multi_plane_(is_multi_plane) {}
 
 bool D3DImageBacking::PersistentGraphiteDawnAccess::BeginAccess(
     bool is_cleared,
@@ -245,17 +409,19 @@ bool D3DImageBacking::PersistentGraphiteDawnAccess::BeginAccess(
   if (wait_fence) {
     shared_fence = CreateDawnSharedFence(device_, wait_fence);
     signaled_value = wait_fence->GetFenceValue();
-
     desc.fenceCount = 1;
     desc.fences = &shared_fence;
+    desc.signaledValueCount = 1;
     desc.signaledValues = &signaled_value;
   }
 
   if (texture_memory_.BeginAccess(texture_, &desc) == wgpu::Status::Success) {
+    access_begun_ = true;
     return true;
   }
 
   LOG(ERROR) << "SharedTextureMemory::BeginAccess() failed.";
+  access_begun_ = false;
   texture_memory_ = nullptr;
   texture_ = nullptr;
   return false;
@@ -267,11 +433,15 @@ D3DImageBacking::PersistentGraphiteDawnAccess::~PersistentGraphiteDawnAccess() {
 
 void D3DImageBacking::PersistentGraphiteDawnAccess::Invalidate() {
   if (!texture_memory_ || texture_memory_.IsDeviceLost()) {
+    access_begun_ = false;
     return;
   }
 
-  wgpu::SharedTextureMemoryEndAccessState end_state = {};
-  texture_memory_.EndAccess(texture_, &end_state);
+  if (access_begun_) {
+    wgpu::SharedTextureMemoryEndAccessState end_state = {};
+    texture_memory_.EndAccess(texture_, &end_state);
+    access_begun_ = false;
+  }
 
   texture_memory_ = nullptr;
   texture_ = nullptr;
@@ -300,9 +470,18 @@ bool D3DImageBacking::PersistentGraphiteDawnAccess::WaitForDCompBeforeWrite(
     return true;
   }
 
-  // Temporarily end Dawn's access.
-  wgpu::SharedTextureMemoryEndAccessState end_state = {};
-  texture_memory_.EndAccess(texture_, &end_state);
+  bool is_cleared = false;
+  if (access_begun_) {
+    // Temporarily end Dawn's access.
+    wgpu::SharedTextureMemoryEndAccessState end_state = {};
+    texture_memory_.EndAccess(texture_, &end_state);
+    access_begun_ = false;
+
+    // Sanity check that EndAccess() didn't forward prior fences because we
+    // didn't submit. There should be only one fence exported (owned by Dawn).
+    CHECK_LE(end_state.fenceCount, 1u);
+    is_cleared = end_state.initialized;
+  }
 
   // Restart BeginAccess to pass the fence to Dawn.
   // When Dawn's submit() is called after this point, it will wait for the fence
@@ -312,20 +491,24 @@ bool D3DImageBacking::PersistentGraphiteDawnAccess::WaitForDCompBeforeWrite(
   // only got here because of an exclusive write access, there shouldn't be any
   // concurrent dcomp texture access in the middle between the prior write
   // access and current write access.
-
-  // Sanity check that EndAccess() didn't forward prior fences because we din't
-  // submit. There should be only one fence exported (owned by Dawn).
-  CHECK_LE(end_state.fenceCount, 1u);
-  return BeginAccess(end_state.initialized,
-                     std::move(dcomp_texture_available_fence));
+  return BeginAccess(is_cleared, std::move(dcomp_texture_available_fence));
 }
 
 bool D3DImageBacking::PersistentGraphiteDawnAccess::SetCleared(
     bool is_cleared) {
   // The only way to notify Dawn about init status is via STM.BeginAccess. So
   // end Dawn's access temporarily and BeginAccess again.
-  wgpu::SharedTextureMemoryEndAccessState end_state = {};
-  texture_memory_.EndAccess(texture_, &end_state);
+  if (access_begun_) {
+    wgpu::SharedTextureMemoryEndAccessState end_state = {};
+    texture_memory_.EndAccess(texture_, &end_state);
+    access_begun_ = false;
+  }
+
+  // Multiplanar textures cannot have Dawn access begun until they are
+  // initialized.
+  if (is_multi_plane_ && !is_cleared) {
+    return true;
+  }
 
   // Call Dawn's BeginAccess again.
   return BeginAccess(is_cleared);
@@ -438,12 +621,14 @@ std::unique_ptr<D3DImageBacking> D3DImageBacking::CreateFromSwapChainBuffers(
     gpu::SharedImageUsageSet usage,
     Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer_texture,
     Microsoft::WRL::ComPtr<ID3D11Texture2D> front_buffer_texture,
-    Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain,
+    Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain,
     const GLFormatCaps& gl_format_caps) {
   DCHECK(format.is_single_plane());
   auto backing = base::WrapUnique(new D3DImageBacking(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      "SwapChainBuffer", std::move(back_buffer_texture),
+      mailbox,
+      SharedImageInfo(format, size, color_space, surface_origin, alpha_type,
+                      usage, "SwapChainBuffer"),
+      std::move(back_buffer_texture),
       /*dxgi_shared_handle_state=*/nullptr, gl_format_caps, GL_TEXTURE_2D,
       /*array_slice=*/0u));
   backing->swap_chain_ = std::move(swap_chain);
@@ -459,23 +644,18 @@ std::unique_ptr<D3DImageBacking> D3DImageBacking::CreateFromD3D12Buffer(
     std::string debug_label,
     Microsoft::WRL::ComPtr<ID3D12Resource> d3d12_buffer,
     Microsoft::WRL::ComPtr<ID3D12Heap> d3d12_heap,
+    std::unique_ptr<void, VirtualAllocAddressDeleter> d3d12_heap_memory,
     bool is_thread_safe) {
   auto backing = base::WrapUnique(new D3DImageBacking(
       mailbox, size, usage, std::move(debug_label), std::move(d3d12_buffer),
-      std::move(d3d12_heap), is_thread_safe));
+      std::move(d3d12_heap), std::move(d3d12_heap_memory), is_thread_safe));
   return backing;
 }
 
 // static
 std::unique_ptr<D3DImageBacking> D3DImageBacking::Create(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    gpu::SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture,
     scoped_refptr<DXGISharedHandleState> dxgi_shared_handle_state,
     const GLFormatCaps& gl_format_caps,
@@ -485,28 +665,41 @@ std::unique_ptr<D3DImageBacking> D3DImageBacking::Create(
     bool want_dcomp_texture,
     bool is_thread_safe,
     bool share_dxgi_handle_with_other_backings) {
-  const bool has_webgpu_usage = usage.HasAny(SHARED_IMAGE_USAGE_WEBGPU_READ |
-                                             SHARED_IMAGE_USAGE_WEBGPU_WRITE);
+  const bool has_webgpu_usage = si_info.usage.HasAny(
+      SHARED_IMAGE_USAGE_WEBGPU_READ | SHARED_IMAGE_USAGE_WEBGPU_WRITE);
   // DXGI shared handle is required for WebGPU/Dawn/D3D12 interop.
   CHECK(!has_webgpu_usage || dxgi_shared_handle_state);
   auto backing = base::WrapUnique(new D3DImageBacking(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      std::move(debug_label), std::move(d3d11_texture),
+      mailbox, si_info, std::move(d3d11_texture),
       std::move(dxgi_shared_handle_state), gl_format_caps, texture_target,
       array_slice, use_update_subresource1, want_dcomp_texture, is_thread_safe,
       share_dxgi_handle_with_other_backings));
   return backing;
 }
 
+// static
+std::unique_ptr<D3DImageBacking> D3DImageBacking::CreateFromD3D12Texture(
+    const Mailbox& mailbox,
+    const SharedImageInfo& si_info,
+    Microsoft::WRL::ComPtr<ID3D12Resource> d3d12_resource,
+    const GLFormatCaps& gl_format_caps,
+    GLenum texture_target,
+    size_t array_slice,
+    bool is_thread_safe) {
+  CHECK(d3d12_resource);
+  auto backing = base::WrapUnique(new D3DImageBacking(
+      mailbox, si_info, /*d3d11_texture=*/nullptr,
+      /*dxgi_shared_handle_state=*/nullptr, gl_format_caps, texture_target,
+      array_slice, /*use_update_subresource1=*/false,
+      /*want_dcomp_texture=*/false, is_thread_safe,
+      /*share_dxgi_handle_with_other_backings=*/false,
+      std::move(d3d12_resource)));
+  return backing;
+}
+
 D3DImageBacking::D3DImageBacking(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    gpu::SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture,
     scoped_refptr<DXGISharedHandleState> dxgi_shared_handle_state,
     const GLFormatCaps& gl_format_caps,
@@ -515,23 +708,14 @@ D3DImageBacking::D3DImageBacking(
     bool use_update_subresource1,
     bool want_dcomp_texture,
     bool is_thread_safe,
-    bool share_dxgi_handle_with_other_backings)
-    : ClearTrackingSharedImageBacking(mailbox,
-                                      format,
-                                      size,
-                                      color_space,
-                                      surface_origin,
-                                      alpha_type,
-                                      usage,
-                                      std::move(debug_label),
-                                      format.EstimatedSizeInBytes(size),
-                                      is_thread_safe),
+    bool share_dxgi_handle_with_other_backings,
+    Microsoft::WRL::ComPtr<ID3D12Resource> d3d12_resource)
+    : ClearTrackingSharedImageBacking(
+          mailbox,
+          si_info,
+          si_info.format.EstimatedSizeInBytes(si_info.size),
+          is_thread_safe),
       d3d11_texture_(std::move(d3d11_texture)),
-      dcomp_texture_(want_dcomp_texture && d3d11_texture_
-                         ? CreateDCompTexture(d3d11_texture_.Get(),
-                                              alpha_type,
-                                              color_space)
-                         : nullptr),
       dxgi_shared_handle_state_(std::move(dxgi_shared_handle_state)),
       gl_format_caps_(gl_format_caps),
       texture_target_(texture_target),
@@ -539,12 +723,22 @@ D3DImageBacking::D3DImageBacking(
       use_update_subresource1_(use_update_subresource1),
       share_dxgi_handle_with_other_backings_(
           dxgi_shared_handle_state_ && share_dxgi_handle_with_other_backings),
+      want_dcomp_texture_(want_dcomp_texture),
       angle_d3d11_device_(gl::QueryD3D11DeviceObjectFromANGLE()),
       dawn_shared_texture_cache_(
           base::MakeRefCounted<DawnSharedTextureCache>()) {
   if (d3d11_texture_) {
     d3d11_texture_->GetDevice(&texture_d3d11_device_);
     d3d11_texture_->GetDesc(&d3d11_texture_desc_);
+    texture_device_can_use_d3d12_ =
+        CanUseD3D12(texture_d3d11_device_.Get(), d3d11_texture_desc_);
+  }
+  // If a D3D12 resource is provided, use it directly instead of going through
+  // D3D11On12.
+  if (d3d12_resource) {
+    d3d12_resource_ = std::move(d3d12_resource);
+    is_texture_unwrapped_for_d3d12_ = true;
+    texture_device_can_use_d3d12_ = true;
   }
 }
 
@@ -555,17 +749,20 @@ D3DImageBacking::D3DImageBacking(
     std::string debug_label,
     Microsoft::WRL::ComPtr<ID3D12Resource> d3d12_buffer,
     Microsoft::WRL::ComPtr<ID3D12Heap> d3d12_heap,
+    std::unique_ptr<void, VirtualAllocAddressDeleter> d3d12_heap_memory,
     bool is_thread_safe)
-    : ClearTrackingSharedImageBacking(mailbox,
-                                      viz::SharedImageFormat(),
-                                      size,
-                                      gfx::ColorSpace(),
-                                      GrSurfaceOrigin::kTopLeft_GrSurfaceOrigin,
-                                      SkAlphaType::kUnknown_SkAlphaType,
-                                      usage,
-                                      std::move(debug_label),
-                                      size.width(),
-                                      is_thread_safe),
+    : ClearTrackingSharedImageBacking(
+          mailbox,
+          SharedImageInfo(viz::SharedImageFormat(),
+                          size,
+                          gfx::ColorSpace(),
+                          GrSurfaceOrigin::kTopLeft_GrSurfaceOrigin,
+                          SkAlphaType::kUnknown_SkAlphaType,
+                          usage,
+                          std::move(debug_label)),
+          size.width(),
+          is_thread_safe),
+      d3d12_heap_memory_(std::move(d3d12_heap_memory)),
       d3d12_heap_(std::move(d3d12_heap)),
       d3d12_buffer_(std::move(d3d12_buffer)),
       texture_target_(0),
@@ -618,7 +815,7 @@ SharedImageBackingType D3DImageBacking::GetType() const {
   return SharedImageBackingType::kD3D;
 }
 
-void D3DImageBacking::Update(std::unique_ptr<gfx::GpuFence> in_fence) {
+void D3DImageBacking::Update(gfx::GpuFenceHandle in_fence) {
   // Do nothing since D3DImageBackings are only ever backed by DXGI GMB handles,
   // which are synonymous with D3D textures, and no explicit update is needed.
 }
@@ -643,6 +840,7 @@ bool D3DImageBacking::UploadFromMemory(const std::vector<SkPixmap>& pixmaps) {
         pixmaps[0].addr(), pixmaps[0].rowBytes(), /*SrcDepthPitch=*/0,
         D3D11_COPY_DISCARD);
 
+    MarkClearedAfterUpload();
     return true;
   }
 
@@ -686,6 +884,7 @@ bool D3DImageBacking::UploadFromMemory(const std::vector<SkPixmap>& pixmaps) {
   device_context->Unmap(staging_texture, 0);
   device_context->CopyResource(d3d11_texture_.Get(), staging_texture);
 
+  MarkClearedAfterUpload();
   return true;
 }
 
@@ -829,14 +1028,35 @@ std::unique_ptr<DawnImageRepresentation> D3DImageBacking::ProduceDawn(
         dawn_context_provider &&
         dawn_context_provider->GetDevice().Get() == device.Get();
 
+    Microsoft::WRL::ComPtr<ID3D11Device> dawn_d3d11_device =
+        GetDawnD3D11Device(device, backend_type, is_graphite_device);
+    Microsoft::WRL::ComPtr<ID3D12Resource> unwrapped_d3d12_resource;
+    // If there is no texture_d3d11_device_, it is safe to assume that the
+    // resource was created with the Dawn D3D12 device.
+    // TODO(crbug.com/543937339): This logic can be simplified by making
+    // texture_d3d11_device_ a variant as well.
+    // TODO(crbug.com/481916492) Consider creating a D3D12 resource and
+    // wrapping it when the D3D11 texture is required. That way only
+    // UploadTo/FromMemory related operations will need D3D11On12.
+    if (backend_type == wgpu::BackendType::D3D12 &&
+        texture_device_can_use_d3d12_ &&
+        (!texture_d3d11_device_ ||
+         (texture_d3d11_device_ == dawn_d3d11_device))) {
+      // ProduceDawn can be called during D3D12 access. Ensure the texture is
+      // unwrapped for D3D12.
+      unwrapped_d3d12_resource = EnsureD3D12Resource();
+    }
+
     // Persistently open the shared handle by caching it on this backing.
     auto shared_texture_memory = GetSharedTextureMemory(device);
+
     if (!shared_texture_memory) {
-      Microsoft::WRL::ComPtr<ID3D11Device> dawn_d3d11_device;
-      if (backend_type == wgpu::BackendType::D3D11) {
-        dawn_d3d11_device = dawn::native::d3d11::GetD3D11Device(device.Get());
-      }
-      if (dawn_d3d11_device == texture_d3d11_device_) {
+      if (unwrapped_d3d12_resource) {
+        shared_texture_memory =
+            CreateDawnSharedTextureMemory(device, unwrapped_d3d12_resource);
+        d3d12_shared_texture_memory_is_current_ = true;
+      } else if (dawn_d3d11_device == texture_d3d11_device_ &&
+                 backend_type == wgpu::BackendType::D3D11) {
         shared_texture_memory =
             CreateDawnSharedTextureMemory(device, d3d11_texture_);
       } else {
@@ -844,8 +1064,8 @@ std::unique_ptr<DawnImageRepresentation> D3DImageBacking::ProduceDawn(
         const HANDLE shared_handle =
             dxgi_shared_handle_state_->GetSharedHandle();
         CHECK(base::win::HandleTraits::IsHandleValid(shared_handle));
-        bool use_keyed_mutex = d3d11_texture_desc_.MiscFlags &
-                               D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        const bool use_keyed_mutex = d3d11_texture_desc_.MiscFlags &
+                                     D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
         shared_texture_memory = CreateDawnSharedTextureMemory(
             device, use_keyed_mutex, shared_handle);
       }
@@ -877,7 +1097,8 @@ std::unique_ptr<DawnImageRepresentation> D3DImageBacking::ProduceDawn(
       // managed by DXGISharedHandleState. However, to make it simple for now,
       // just disable the persistent access in this case.
       const bool already_accessed_by_other_device =
-          d3d11_signaled_fence_map_[texture_d3d11_device_] != nullptr;
+          signaled_fence_map_[D3DAccessObject{texture_d3d11_device_}] !=
+          nullptr;
       if (is_graphite_device && context_state->IsGraphiteDawnD3D11() &&
           !is_thread_safe() && !share_dxgi_handle_with_other_backings_ &&
           !already_accessed_by_other_device) {
@@ -948,12 +1169,37 @@ void D3DImageBacking::InitPersistentGraphiteDawnAccess(
   persistent_graphite_dawn_access_ =
       base::MakeRefCounted<PersistentGraphiteDawnAccess>(
           std::move(context_state), std::move(device), std::move(texture),
-          std::move(shared_texture_memory));
+          std::move(shared_texture_memory), format().is_multi_plane());
 
-  if (!persistent_graphite_dawn_access_->BeginAccess(
-          /*is_cleared=*/ClearedRectInternal() == gfx::Rect(size()))) {
+  // Multiplanar textures cannot have Dawn access begun until they are
+  // initialized. If this backing is not yet cleared (e.g. lazily allocated in
+  // CompoundImageBacking before UploadFromMemory runs), defer BeginAccess until
+  // NotifyGraphiteAboutInitializedStatus() or BeginAccessDawn().
+  const bool is_cleared = ClearedRectInternal() == gfx::Rect(size());
+  if ((!format().is_multi_plane() || is_cleared) &&
+      !persistent_graphite_dawn_access_->BeginAccess(is_cleared)) {
     persistent_graphite_dawn_access_.reset();
   }
+}
+
+Microsoft::WRL::ComPtr<ID3D12Resource> D3DImageBacking::EnsureD3D12Resource() {
+  if (is_texture_unwrapped_for_d3d12_) {
+    return d3d12_resource_;
+  }
+  auto d3d12_resource = PrepareD3D11on12TextureForD3D12(
+      d3d11_texture_.Get(), GetOrCreateCommandQueueFor11On12());
+  is_texture_unwrapped_for_d3d12_ = true;
+  // We want to avoid churning DCompTextures as much as possible. However,
+  // `d3d12_resource` may not equal `d3d12_resource_` in the case where
+  // D3D11on12 has decided to allocate a new object for the resource.
+  // Example: Developer calls UpdateSubresource to modify a resource that is
+  // currently being read or written to by the GPU.
+  if (d3d12_resource != d3d12_resource_) {
+    dcomp_texture_.Reset();
+    d3d12_resource_ = std::move(d3d12_resource);
+    d3d12_shared_texture_memory_is_current_ = false;
+  }
+  return d3d12_resource_;
 }
 
 wgpu::Texture D3DImageBacking::GetOrCreateDawnTexture(
@@ -992,59 +1238,81 @@ void D3DImageBacking::UpdateExternalFence(
 std::unique_ptr<VideoImageRepresentation> D3DImageBacking::ProduceVideo(
     SharedImageManager* manager,
     MemoryTypeTracker* tracker,
-    VideoDevice device) {
+    VideoDevice video_device) {
   D3D11TextureAndArrayIndex src_texture(d3d11_texture_, array_slice_);
-  if (texture_d3d11_device_ != device) {
-    // Readback is the only option for a caller cannot create a representation
-    // for this shared image.  When the caller cannot use a shared device
-    // (GL/Ganesh) create a copy since this is much more efficient than forcing
-    // readback.
+  // TODO(crbug.com/543924637) Find a way for D3D11 video_device to access a
+  // backing created with a D3D12 resource. E.g VP9 hardware encoding can't be
+  // done on D3D12.
+  if (std::holds_alternative<Microsoft::WRL::ComPtr<ID3D12CommandQueue>>(
+          video_device)) {
+    return std::make_unique<D3DVideoImageRepresentation>(
+        manager, this, tracker, std::move(video_device),
+        std::move(src_texture));
+  }
+
+  auto d3d11_device =
+      std::get<Microsoft::WRL::ComPtr<ID3D11Device>>(video_device);
+  if (d3d11_device != texture_d3d11_device_) {
+    // Create a copy since this is much more efficient than forcing readback.
     return D3D11VideoImageCopyRepresentation::CreateFromD3D(
-        manager, this, tracker, device.Get(), src_texture, debug_label(),
+        manager, this, tracker, d3d11_device.Get(), src_texture, debug_label(),
         texture_d3d11_device_.Get());
   }
 
-  return std::make_unique<D3D11VideoImageRepresentation>(manager, this, tracker,
-                                                         device, src_texture);
+  return std::make_unique<D3DVideoImageRepresentation>(
+      manager, this, tracker, std::move(video_device), std::move(src_texture));
 }
 
-std::vector<scoped_refptr<gfx::D3DSharedFence>>
-D3DImageBacking::GetPendingWaitFences(
-    const Microsoft::WRL::ComPtr<ID3D11Device>& wait_d3d11_device,
-    const wgpu::Device& wait_dawn_device,
-    bool write_access) {
+std::optional<std::vector<scoped_refptr<gfx::D3DSharedFence>>>
+D3DImageBacking::GetPendingWaitFences(const D3DAccessObject& access_object,
+                                      const wgpu::Device& wait_dawn_device,
+                                      bool write_access) {
   // We don't need to use fences for single device scenarios (no shared handle),
   // or if we're using a keyed mutex instead. The existence of |dcomp_texture_|
   // (i.e. scanout cases) means we always need to check for the presence of the
   // availability fence.
   if (!use_cross_device_fence_synchronization() && !dcomp_texture_) {
-    return {};
+    return std::vector<scoped_refptr<gfx::D3DSharedFence>>{};
   }
 
-  // Lazily create and signal the D3D11 fence on the texture's original device
-  // if not present and we're using the backing on another device.
-  auto& texture_device_fence = d3d11_signaled_fence_map_[texture_d3d11_device_];
-  if (wait_d3d11_device != texture_d3d11_device_ && !texture_device_fence) {
-    texture_device_fence =
-        gfx::D3DSharedFence::CreateForD3D11(texture_d3d11_device_);
+  // Lazily create and signal a fence on the texture's original device if
+  // not present and we're using the backing on another device.
+  // TODO(crbug.com/543937339): Convert texture_d3d11_device_ to a
+  // D3DAccessObject so that this block works for backings with D3D12 command
+  // queues as well.
+  if (texture_d3d11_device_ && !IsSameAccessObject(access_object)) {
+    const D3DAccessObject texture_object{texture_d3d11_device_};
+    auto it = signaled_fence_map_.find(texture_object);
+    scoped_refptr<gfx::D3DSharedFence> texture_device_fence =
+        it != signaled_fence_map_.end() ? it->second : nullptr;
+
     if (!texture_device_fence) {
-      LOG(ERROR) << "Failed to retrieve D3D11 signal fence";
-      return {};
-    }
-    // Make D3D11 device wait for |write_fences_| since we'll replace it below.
-    for (auto& fence : write_fences_) {
-      if (!fence->WaitD3D11(texture_d3d11_device_)) {
-        LOG(ERROR) << "Failed to wait for write fence";
-        return {};
+      texture_device_fence = CreateFence(texture_object);
+      if (!texture_device_fence) {
+        LOG(ERROR) << "Failed to retrieve D3D11 signal fence";
+        return std::nullopt;
       }
+      // Make `texture_object` wait for |write_fences_| since we'll replace it
+      // below.
+      for (auto& fence : write_fences_) {
+        if (!WaitFence(texture_object, fence.get())) {
+          LOG(ERROR) << "Failed to wait for write fence";
+          return std::nullopt;
+        }
+      }
+      if (!SignalFence(texture_object, texture_device_fence.get())) {
+        LOG(ERROR) << "Failed to signal D3D11 signal fence";
+        return std::nullopt;
+      }
+      // Store it in |write_fences_| so it's waited on for all subsequent
+      // access.
+      write_fences_.clear();
+      write_fences_.insert(texture_device_fence);
+
+      // Insert in the map only when everything succeeds.
+      signaled_fence_map_.insert_or_assign(texture_object,
+                                           std::move(texture_device_fence));
     }
-    if (!texture_device_fence->IncrementAndSignalD3D11()) {
-      LOG(ERROR) << "Failed to signal D3D11 signal fence";
-      return {};
-    }
-    // Store it in |write_fences_| so it's waited on for all subsequent access.
-    write_fences_.clear();
-    write_fences_.insert(texture_device_fence);
   }
 
   // TODO(crbug.com/335003893): Investigate how to avoid passing any fences back
@@ -1117,6 +1385,12 @@ wgpu::Texture D3DImageBacking::BeginAccessDawn(
   // is already open.
   if (persistent_graphite_dawn_access_) {
     if (persistent_graphite_dawn_access_->IsGraphiteDevice(device)) {
+      if (!persistent_graphite_dawn_access_->access_begun() &&
+          !persistent_graphite_dawn_access_->BeginAccess(
+              /*is_cleared=*/ClearedRectInternal() == gfx::Rect(size()))) {
+        persistent_graphite_dawn_access_.reset();
+        return nullptr;
+      }
       if (dcomp_texture_ && write_access) {
         // For dcomp, we only need to wait for dcomp read fence before we write.
         // We don't need to signal any fence after that so it's still safe to
@@ -1136,25 +1410,52 @@ wgpu::Texture D3DImageBacking::BeginAccessDawn(
     InvalidatePersistentGraphiteDawnAccess();
   }
 
-  Microsoft::WRL::ComPtr<ID3D11Device> dawn_d3d11_device;
-  if (backend_type == wgpu::BackendType::D3D11) {
-    dawn_d3d11_device = dawn::native::d3d11::GetD3D11Device(device.Get());
-    CHECK(dawn_d3d11_device);
-  }
+  // The presence of d3d12_resource_ with D3D12 backend implies ProduceDawn
+  // already took the graphite D3D11on12 path.
+  const bool is_graphite_device =
+      backend_type == wgpu::BackendType::D3D12 && d3d12_resource_;
+  Microsoft::WRL::ComPtr<ID3D11Device> dawn_d3d11_device =
+      GetDawnD3D11Device(device, backend_type, is_graphite_device);
 
   // Dawn access is allowed without shared handle for single device scenarios.
   CHECK(dxgi_shared_handle_state_ ||
         dawn_d3d11_device == texture_d3d11_device_);
 
+  if (backend_type == wgpu::BackendType::D3D12) {
+    // If there is no texture_d3d11_device_, it is safe to assume that the
+    // resource was created with the Dawn D3D12 device.
+    // TODO(crbug.com/543937339): This logic can be simplified by making
+    // texture_d3d11_device_ a variant as well.
+    if (texture_device_can_use_d3d12_ &&
+        (!texture_d3d11_device_ ||
+         (texture_d3d11_device_ == dawn_d3d11_device))) {
+      auto unwrapped_d3d12_resource = EnsureD3D12Resource();
+      // If the resource changed, invalidate and recreate shared texture
+      // memory for the new resource.
+      if (!d3d12_shared_texture_memory_is_current_) {
+        dawn_shared_texture_cache_->EraseDawnSharedTextureCache(device);
+        auto shared_texture_memory =
+            CreateDawnSharedTextureMemory(device, unwrapped_d3d12_resource);
+        dawn_shared_texture_cache_->MaybeCacheSharedTextureMemory(
+            device, shared_texture_memory);
+        d3d12_shared_texture_memory_is_current_ = true;
+      }
+    }
+  }
+
   auto shared_texture_memory = GetSharedTextureMemory(device);
   CHECK(shared_texture_memory);
 
   // Defer clearing fences until later to handle Dawn failure to import texture.
-  std::vector<scoped_refptr<gfx::D3DSharedFence>> wait_fences =
-      GetPendingWaitFences(dawn_d3d11_device, device, write_access);
+  auto wait_fences = GetPendingWaitFences(D3DAccessObject{dawn_d3d11_device},
+                                          device, write_access);
+  if (!wait_fences) {
+    LOG(ERROR) << "Failed to get pending wait fences";
+    return nullptr;
+  }
   std::vector<wgpu::SharedFence> shared_fences;
   std::vector<uint64_t> signaled_values;
-  for (auto& wait_fence : wait_fences) {
+  for (auto& wait_fence : *wait_fences) {
     // TODO(crbug.com/335003893): Look into caching the wgpu::SharedFence object
     // in gfx::D3DSharedFence.
     shared_fences.push_back(CreateDawnSharedFence(device, wait_fence));
@@ -1177,6 +1478,7 @@ wgpu::Texture D3DImageBacking::BeginAccessDawn(
   desc.concurrentRead = !write_access && is_clear;
   desc.fenceCount = shared_fences.size();
   desc.fences = shared_fences.data();
+  desc.signaledValueCount = signaled_values.size();
   desc.signaledValues = signaled_values.data();
   desc.nextInChain = &swapchain_begin_state;
 
@@ -1259,6 +1561,7 @@ void D3DImageBacking::EndAccessDawn(const wgpu::Device& device,
   // OK since we check for it explicitly below.
   wgpu::SharedTextureMemoryEndAccessState end_state = {};
   shared_texture_memory.EndAccess(texture.Get(), &end_state);
+  CHECK(end_state.fenceCount == end_state.signaledValueCount);
 
   D3DSharedFenceSet signaled_fences;
   if (use_cross_device_fence_synchronization()) {
@@ -1351,6 +1654,21 @@ void D3DImageBacking::CheckForDawnDeviceLoss(
   }
 }
 
+void D3DImageBacking::MarkClearedAfterUpload() {
+  SetClearedRectInternal(gfx::Rect(size()));
+  // Notifying Graphite ends and restarts Dawn's persistent access. Skip that
+  // round trip if Dawn already considers the texture initialized. This queries
+  // Dawn directly rather than ClearedRectInternal(), which may have been
+  // updated via SetClearedRect() without notifying Dawn.
+  if (persistent_graphite_dawn_access_ &&
+      persistent_graphite_dawn_access_->access_begun() &&
+      dawn::native::IsTextureSubresourceInitialized(
+          persistent_graphite_dawn_access_->texture().Get(), 0, 1, 0, 1)) {
+    return;
+  }
+  NotifyGraphiteAboutInitializedStatus();
+}
+
 void D3DImageBacking::NotifyGraphiteAboutInitializedStatus() {
   // Since we keep Dawn's access open indefinitely for Graphite, we need to
   // notify Dawn that the texture's content is already initialized externally or
@@ -1373,42 +1691,109 @@ wgpu::SharedTextureMemory D3DImageBacking::GetSharedTextureMemory(
   return dawn_shared_texture_cache_->GetSharedTextureMemory(device);
 }
 
-bool D3DImageBacking::BeginAccessD3D11(
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device,
-    bool write_access,
-    bool is_overlay_access) {
-  AutoLock auto_lock(this);
+bool D3DImageBacking::IsSameAccessObject(
+    const D3DAccessObject& access_device) const {
+  return std::visit(
+      absl::Overload{
+          [&](const Microsoft::WRL::ComPtr<ID3D11Device>& device) {
+            return device == texture_d3d11_device_;
+          },
+          [&](const Microsoft::WRL::ComPtr<ID3D12CommandQueue>& queue) {
+            CHECK(d3d12_resource_);
+            Microsoft::WRL::ComPtr<ID3D12Device> queue_device;
+            HRESULT hr = queue->GetDevice(IID_PPV_ARGS(&queue_device));
+            CHECK_EQ(hr, S_OK);
+            Microsoft::WRL::ComPtr<ID3D12Device> resource_device;
+            hr = d3d12_resource_->GetDevice(IID_PPV_ARGS(&resource_device));
+            CHECK_EQ(hr, S_OK);
+            return queue_device == resource_device;
+          }},
+      access_device);
+}
 
-  if (persistent_graphite_dawn_access_) {
-    if (persistent_graphite_dawn_access_->IsGraphiteD3D11Device(d3d11_device)) {
-      FlushGraphiteCommandsIfNeeded();
-    } else {
-      // A different D3D11 device is accessing this backing, disable graphite's
-      // persistent access.
-      InvalidatePersistentGraphiteDawnAccess();
-    }
+bool D3DImageBacking::BeginAccessD3D(const D3DAccessObject& access_device,
+                                     bool write_access,
+                                     bool is_overlay_access) {
+  AutoLock auto_lock(this);
+  const auto* d3d11_device =
+      std::get_if<Microsoft::WRL::ComPtr<ID3D11Device>>(&access_device);
+  // If persistent Graphite Dawn access is held for a different device than the
+  // one now accessing the backing, disable it so that it flushes pending
+  // Graphite work and ends the access. Keeping access open for a different
+  // device could lead to the reading of stale data and leave the backing in an
+  // unsafe state.
+  if (persistent_graphite_dawn_access_ &&
+      !(d3d11_device && persistent_graphite_dawn_access_->IsGraphiteD3D11Device(
+                            *d3d11_device))) {
+    InvalidatePersistentGraphiteDawnAccess();
+  } else {
+    FlushGraphiteCommandsIfNeeded();
   }
 
   if (!ValidateBeginAccess(write_access)) {
     return false;
   }
 
-  // Defer clearing fences until later to handle D3D11 failure to synchronize.
-  std::vector<scoped_refptr<gfx::D3DSharedFence>> wait_fences =
-      GetPendingWaitFences(d3d11_device, /*dawn_device=*/nullptr, write_access);
-  for (auto& wait_fence : wait_fences) {
-    if (!wait_fence->WaitD3D11(d3d11_device)) {
+  Microsoft::WRL::ComPtr<ID3D12Resource> unwrapped_d3d12_resource;
+  const bool access_as_d3d12 = std::visit(
+      absl::Overload{
+          [&](const Microsoft::WRL::ComPtr<ID3D11Device>& device) {
+            return CanUseD3D12(device.Get(), d3d11_texture_desc_);
+          },
+          [](const Microsoft::WRL::ComPtr<ID3D12CommandQueue>& /*queue*/) {
+            return true;
+          }},
+      access_device);
+  if (access_as_d3d12) {
+    // Unwrap the D3D11 texture via D3D11On12, or return the native D3D12
+    // resource.
+    unwrapped_d3d12_resource = EnsureD3D12Resource();
+  } else if (is_texture_unwrapped_for_d3d12_) {
+    // Return the texture to the 11On12 translation layer for D3D11 access. Do
+    // not release the D3D12 resource here since it may back Dawn's shared
+    // texture memory or a DComp texture.
+    PrepareD3D11on12TextureForD3D11(d3d11_texture_.Get());
+    is_texture_unwrapped_for_d3d12_ = false;
+  }
+
+  // Defer clearing fences until later to handle failure to synchronize.
+  auto wait_fences = GetPendingWaitFences(
+      access_device, /*dawn_device=*/nullptr, write_access);
+  if (!wait_fences) {
+    LOG(ERROR) << "Failed to get pending wait fences";
+    return false;
+  }
+  for (auto& wait_fence : *wait_fences) {
+    if (!WaitFence(access_device, wait_fence.get())) {
       LOG(ERROR) << "Failed to wait for fence";
       return false;
     }
   }
 
-  // D3D11 access is allowed without shared handle for single device scenarios.
-  CHECK(dxgi_shared_handle_state_ || d3d11_device == texture_d3d11_device_);
-  if (dxgi_shared_handle_state_ &&
-      !dxgi_shared_handle_state_->AcquireKeyedMutex(d3d11_device)) {
-    LOG(ERROR) << "Failed to synchronize using keyed mutex";
-    return false;
+  // No keyed mutex synchronization in D3D12.
+  if (!access_as_d3d12) {
+    CHECK(d3d11_device);
+    // D3D11 access is allowed without shared handle for single device
+    // scenarios.
+    CHECK(dxgi_shared_handle_state_ || IsSameAccessObject(access_device));
+    if (dxgi_shared_handle_state_) {
+      // Trace event for backings with DXGI shared handles (e.g. camera capture
+      // textures). Used by the MediaFoundationD3D11VideoCapture trace test.
+      TRACE_EVENT0("gpu",
+                   "D3DImageBacking::BeginAccessD3D11::DXGISharedHandle");
+      if (!dxgi_shared_handle_state_->AcquireKeyedMutex(*d3d11_device)) {
+        LOG(ERROR) << "Failed to synchronize using keyed mutex";
+        return false;
+      }
+    }
+  }
+
+  if (want_dcomp_texture_ && !dcomp_texture_) {
+    IUnknown* dcomp_source =
+        access_as_d3d12 ? static_cast<IUnknown*>(unwrapped_d3d12_resource.Get())
+                        : static_cast<IUnknown*>(d3d11_texture_.Get());
+    dcomp_texture_ =
+        CreateDCompTexture(dcomp_source, alpha_type(), color_space());
   }
 
   if (is_overlay_access && dcomp_texture_) {
@@ -1416,35 +1801,56 @@ bool D3DImageBacking::BeginAccessD3D11(
     BeginDCompTextureAccess();
   }
 
-  // Clear fences and update state iff D3D11 BeginAccess succeeds.
+  // Clear fences and update state iff BeginAccess succeeds.
   BeginAccessCommon(write_access);
+
   return true;
 }
 
-void D3DImageBacking::EndAccessD3D11(
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device,
-    bool is_overlay_access) {
-  const bool is_texture_device = d3d11_device == texture_d3d11_device_;
+void D3DImageBacking::EndAccessD3D(
+    const D3DAccessObject& access_device,
+    bool is_overlay_access,
+    scoped_refptr<gfx::D3DSharedFence> external_fence) {
+  const bool is_texture_device = IsSameAccessObject(access_device);
   // If shared handle is not present, we can only access on the same device.
   AutoLock auto_lock(this);
   CHECK(dxgi_shared_handle_state_ || is_texture_device);
+
   // Do not create a fence for the texture's original device if we're only using
   // the texture on one device or using a keyed mutex. The fence is lazily
   // created on the first access from another device in GetPendingWaitFences().
   D3DSharedFenceSet signaled_fence;
-  if (use_cross_device_fence_synchronization()) {
-    auto& d3d11_signal_fence = d3d11_signaled_fence_map_[d3d11_device];
-    if (d3d11_signal_fence) {
-      if (d3d11_signal_fence->IncrementAndSignalD3D11()) {
-        signaled_fence.insert(d3d11_signal_fence);
+  if (external_fence) {
+    // External fences are created and owned outside of D3DImageBacking. We
+    // avoid caching them in `signaled_fence_map_` as it would cause the backing
+    // to re-signal them; hence publish them directly as a write fence and avoid
+    // the `signaled_fence_map_` lookup.
+    signaled_fence.insert(std::move(external_fence));
+  } else if (use_cross_device_fence_synchronization()) {
+    auto& signal_fence = signaled_fence_map_[access_device];
+    // If the accessing device was not the texture's original device, create
+    // the fence so that future access of the backing waits for all pending work
+    // to be completed on `EndAccess`. This is necessary in the case where Dawn
+    // may need to access the backing after WebGL has accessed it for write, and
+    // therefore must wait for WebGL work to be completed.
+    if (!signal_fence && !is_texture_device) {
+      signal_fence = CreateFence(access_device);
+    }
+    if (signal_fence) {
+      if (SignalFence(access_device, signal_fence.get())) {
+        signaled_fence.insert(signal_fence);
       } else {
-        LOG(ERROR) << "Failed to signal D3D11 device fence on EndAccess";
+        LOG(ERROR) << "Failed to signal device fence on EndAccess";
       }
     }
   }
 
-  if (dxgi_shared_handle_state_) {
-    dxgi_shared_handle_state_->ReleaseKeyedMutex(d3d11_device);
+  if (dxgi_shared_handle_state_ &&
+      dxgi_shared_handle_state_->has_keyed_mutex()) {
+    if (const auto* d3d11_device =
+            std::get_if<Microsoft::WRL::ComPtr<ID3D11Device>>(&access_device)) {
+      dxgi_shared_handle_state_->ReleaseKeyedMutex(*d3d11_device);
+    }
   }
 
   if (is_overlay_access && dcomp_texture_) {
@@ -1489,33 +1895,28 @@ void D3DImageBacking::EndDCompTextureAccess() {
     return;
   }
 
-  Microsoft::WRL::ComPtr<ID3D11Fence> d3d11_fence;
   uint64_t fence_value = 0;
-  HRESULT hr = dcomp_texture_->GetAvailableFence(&fence_value,
-                                                 IID_PPV_ARGS(&d3d11_fence));
-  CHECK_EQ(hr, S_OK) << ", GetAvailableFence failed: "
-                     << logging::SystemErrorCodeToString(hr);
-
-  // |GetAvailableFence| will return a null fence if the texture is still
-  // attached to the DComp tree. We cannot end the read access at this point
-  // since DWM can still scanout from the texture. This is probably a bug where
-  // the output device returned an overlay access while the overlay image was
-  // still in the DComp tree.
-  //
-  // This can also trigger if we have multiple concurrent outstanding overlay
-  // read accesses, which is not currently supported.
-  CHECK(d3d11_fence) << "Overlay access is still in use by DWM.";
-
-  // If the fence is already passed the wait value, we don't need to wait on it.
-  if (d3d11_fence->GetCompletedValue() >= fence_value) {
-    return;
+  if (texture_device_can_use_d3d12_) {
+    Microsoft::WRL::ComPtr<ID3D12Fence> d3d12_fence;
+    if (!ShouldWaitForDCompTextureFence(d3d12_fence, fence_value,
+                                        dcomp_texture_.Get())) {
+      return;
+    }
+    CHECK(!dcomp_texture_available_fence_);
+    dcomp_texture_available_fence_ = gfx::D3DSharedFence::CreateFromD3D12Fence(
+        std::move(d3d12_fence), fence_value);
+  } else {
+    Microsoft::WRL::ComPtr<ID3D11Fence> d3d11_fence;
+    if (!ShouldWaitForDCompTextureFence(d3d11_fence, fence_value,
+                                        dcomp_texture_.Get())) {
+      return;
+    }
+    // Note we're passing a null device since the DWM internal device will
+    // signal this fence.
+    CHECK(!dcomp_texture_available_fence_);
+    dcomp_texture_available_fence_ = gfx::D3DSharedFence::CreateFromD3D11Fence(
+        /*d3d11_signal_device=*/nullptr, std::move(d3d11_fence), fence_value);
   }
-
-  // Note we're passing a null device since the DWM internal device will signal
-  // this fence.
-  CHECK(!dcomp_texture_available_fence_);
-  dcomp_texture_available_fence_ = gfx::D3DSharedFence::CreateFromD3D11Fence(
-      /*d3d11_signal_device=*/nullptr, std::move(d3d11_fence), fence_value);
 }
 
 std::optional<scoped_refptr<gfx::D3DSharedFence>>
@@ -1588,7 +1989,16 @@ wgpu::Buffer D3DImageBacking::BeginAccessDawnBuffer(
     const wgpu::Device& device,
     wgpu::BackendType backend_type,
     wgpu::BufferUsage usage) {
+  CHECK(this->usage().HasAll(SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER |
+                             SHARED_IMAGE_USAGE_WEBGPU_READ |
+                             SHARED_IMAGE_USAGE_WEBGPU_WRITE));
+
   AutoLock auto_lock(this);
+
+  if (!ValidateBeginAccess(true)) {
+    return nullptr;
+  }
+
   Microsoft::WRL::ComPtr<ID3D12Device> dawn_d3d12_device;
   if (backend_type == wgpu::BackendType::D3D12) {
     dawn_d3d12_device = dawn::native::d3d12::GetD3D12Device(device.Get());
@@ -1618,6 +2028,7 @@ wgpu::Buffer D3DImageBacking::BeginAccessDawnBuffer(
   desc.initialized = true;
   desc.fenceCount = shared_fences.size();
   desc.fences = shared_fences.data();
+  desc.signaledValueCount = signaled_values.size();
   desc.signaledValues = signaled_values.data();
 
   wgpu::Buffer buffer =
@@ -1647,6 +2058,7 @@ void D3DImageBacking::EndAccessDawnBuffer(const wgpu::Device& device,
 
   wgpu::SharedBufferMemoryEndAccessState end_state = {};
   dawn_shared_buffer_memory_.EndAccess(buffer.Get(), &end_state);
+  CHECK(end_state.fenceCount == end_state.signaledValueCount);
 
   D3DSharedFenceSet signaled_fences;
   signaled_fences.reserve(end_state.fenceCount);
@@ -1660,20 +2072,31 @@ void D3DImageBacking::EndAccessDawnBuffer(const wgpu::Device& device,
     DCHECK_EQ(export_info.type, wgpu::SharedFenceType::DXGISharedHandle);
 
     scoped_refptr<gfx::D3DSharedFence> signaled_fence;
-    if (backend_type == wgpu::BackendType::D3D12) {
-      Microsoft::WRL::ComPtr<ID3D12Device> dawn_d3d12_device =
-          dawn::native::d3d12::GetD3D12Device(device.Get());
-      signaled_fence =
-          gfx::D3DSharedFence::CreateFromUnownedHandleAndOpenD3D12Fence(
-              dawn_d3d12_device.Get(), shared_handle_info.handle);
-    } else {
-      signaled_fence = gfx::D3DSharedFence::CreateFromUnownedHandle(
-          shared_handle_info.handle);
+    if (cached_buffer_write_fence_ &&
+        cached_buffer_write_fence_->IsSameFenceAsHandle(
+            shared_handle_info.handle)) {
+      signaled_fence = cached_buffer_write_fence_;
+    }
+
+    if (!signaled_fence) {
+      if (backend_type == wgpu::BackendType::D3D12) {
+        Microsoft::WRL::ComPtr<ID3D12Device> dawn_d3d12_device =
+            dawn::native::d3d12::GetD3D12Device(device.Get());
+        signaled_fence =
+            gfx::D3DSharedFence::CreateFromUnownedHandleAndOpenD3D12Fence(
+                dawn_d3d12_device.Get(), shared_handle_info.handle);
+      } else {
+        signaled_fence = gfx::D3DSharedFence::CreateFromUnownedHandle(
+            shared_handle_info.handle);
+      }
     }
 
     if (signaled_fence) {
       signaled_fence->Update(signaled_value);
       signaled_fences.insert(signaled_fence);
+      // Update the cache so the next access cycle can reuse the fence and its
+      // already opened handle.
+      cached_buffer_write_fence_ = signaled_fence;
     } else {
       LOG(ERROR) << "Failed to import D3D fence from Dawn on EndAccess";
     }
@@ -1739,7 +2162,7 @@ void D3DImageBacking::EndAccessCommon(
     // If this backing is holding both buffers of a swapchain (i.e., being used
     // for concurrent read/write), ensure that the contents of the write are
     // presented as soon as possible by calling Present() on the swapchain. Note
-    // that it is necessary to do this here rather than in EndAccessD3D11() to
+    // that it is necessary to do this here rather than in EndAccessD3D() to
     // ensure that this executes if Graphite is being used.
     if (swap_chain_front_buffer_texture_) {
       PresentSwapChain();
@@ -1930,6 +2353,22 @@ Microsoft::WRL::ComPtr<ID3D12Resource> D3DImageBacking::GetD3D12Buffer() const {
   return d3d12_buffer_;
 }
 
+base::win::ScopedHandle D3DImageBacking::GetD3D12HeapHandle() const {
+  if (!d3d12_heap_) {
+    return base::win::ScopedHandle();
+  }
+  Microsoft::WRL::ComPtr<ID3D12Device> d3d12_device;
+  CHECK_EQ(d3d12_heap_->GetDevice(IID_PPV_ARGS(&d3d12_device)), S_OK);
+
+  HANDLE shared_handle = nullptr;
+  // TODO(crbug.com/419598085): Cache the shared handle.
+  CHECK_EQ(
+      d3d12_device->CreateSharedHandle(d3d12_heap_.Get(), nullptr, GENERIC_ALL,
+                                       nullptr, &shared_handle),
+      S_OK);
+  return base::win::ScopedHandle(shared_handle);
+}
+
 bool D3DImageBacking::HasStagingTextureForTesting() const {
   AutoLock auto_lock(this);
   return !!staging_texture_;
@@ -1966,6 +2405,33 @@ bool D3DImageBacking::SupportsDeferredGraphiteSubmit() const {
   // If we have long lived graphite's access then deferred submits are
   // supported.
   return persistent_graphite_dawn_access_ != nullptr;
+}
+
+ID3D12CommandQueue* D3DImageBacking::GetOrCreateCommandQueueFor11On12() {
+  if (d3d12_texture_unwrap_command_queue_) {
+    return d3d12_texture_unwrap_command_queue_.Get();
+  }
+
+  Microsoft::WRL::ComPtr<ID3D11On12Device2> d3d11on12_device;
+  HRESULT hr = texture_d3d11_device_.As(&d3d11on12_device);
+  CHECK_EQ(hr, S_OK);
+
+  D3D12_COMMAND_QUEUE_DESC command_queue_desc = {};
+  command_queue_desc.Type = D3D12_COMMAND_LIST_TYPE_NONE;
+  command_queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+  command_queue_desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+  command_queue_desc.NodeMask = 0;
+
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> command_queue;
+  Microsoft::WRL::ComPtr<ID3D12Device> d3d12_device;
+  d3d11on12_device->GetD3D12Device(IID_PPV_ARGS(&d3d12_device));
+  // `CreateCommandQueue` with D3D12_COMMAND_QUEUE_FLAG_NONE should always
+  // succeed, even if the device has been removed.
+  hr = d3d12_device->CreateCommandQueue(&command_queue_desc,
+                                        IID_PPV_ARGS(&command_queue));
+  CHECK_EQ(hr, S_OK);
+  d3d12_texture_unwrap_command_queue_ = std::move(command_queue);
+  return d3d12_texture_unwrap_command_queue_.Get();
 }
 
 }  // namespace gpu

@@ -8,6 +8,7 @@
 
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/memory_coordinator/traits.h"
 #include "base/notreached.h"
 #include "services/network/shared_dictionary/shared_dictionary_storage_in_memory.h"
 
@@ -78,12 +79,22 @@ class EvictionCandidate {
   std::set<mojom::RequestDestination> match_dest_;
 };
 
+constexpr base::MemoryConsumerTraits kInMemoryTraits(
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kMedium,
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    base::MemoryConsumerTraits::ExecutionType::kAsynchronous,
+    base::MemoryConsumerTraits::IsStateful::kYes);
+
 }  // namespace
 
 SharedDictionaryManagerInMemory::SharedDictionaryManagerInMemory(
-    uint64_t cache_max_size,
+    std::optional<base::ByteSize> cache_max_size,
     uint64_t cache_max_count)
-    : cache_max_size_(cache_max_size), cache_max_count_(cache_max_count) {}
+    : SharedDictionaryManager("SharedDictionaryManagerInMemory",
+                              kInMemoryTraits),
+      cache_max_size_(cache_max_size),
+      cache_max_count_(cache_max_count) {}
 
 SharedDictionaryManagerInMemory::~SharedDictionaryManagerInMemory() = default;
 
@@ -98,7 +109,8 @@ SharedDictionaryManagerInMemory::CreateStorage(
                          GetWeakPtr(), isolation_key)));
 }
 
-void SharedDictionaryManagerInMemory::SetCacheMaxSize(uint64_t cache_max_size) {
+void SharedDictionaryManagerInMemory::SetCacheMaxSize(
+    std::optional<base::ByteSize> cache_max_size) {
   cache_max_size_ = cache_max_size;
   MaybeRunCacheEviction();
 }
@@ -118,6 +130,12 @@ void SharedDictionaryManagerInMemory::ClearData(
     }
     storage->ClearData(start_time, end_time, std::move(matcher));
   }
+  // Pervasive dictionaries are unpartitioned global resources, so they are
+  // only cleared during full bulk wipes (when url_matcher is null).
+  if (!url_matcher && pervasive_storage()) {
+    reinterpret_cast<SharedDictionaryStorageInMemory*>(pervasive_storage())
+        ->ClearData(start_time, end_time, url_matcher);
+  }
   std::move(callback).Run();
 }
 
@@ -135,22 +153,27 @@ void SharedDictionaryManagerInMemory::ClearDataForIsolationKey(
 
 void SharedDictionaryManagerInMemory::MaybeRunCacheEvictionPerSite(
     const net::SchemefulSite& top_frame_site) {
-  RunCacheEvictionImpl(top_frame_site, cache_max_size_ / 2, cache_max_size_ / 2,
+  const std::optional<base::ByteSize> max_size_per_site =
+      cache_max_size_.transform([](base::ByteSize size) { return size / 2; });
+  RunCacheEvictionImpl(top_frame_site, max_size_per_site, max_size_per_site,
                        cache_max_count_ / 2, cache_max_count_ / 2);
 }
 
 void SharedDictionaryManagerInMemory::MaybeRunCacheEviction() {
-  RunCacheEvictionImpl(std::nullopt, cache_max_size_, cache_max_size_ * 0.9,
-                       cache_max_count_, cache_max_count_ * 0.9);
+  RunCacheEvictionImpl(
+      std::nullopt, cache_max_size_,
+      cache_max_size_.transform([](base::ByteSize size) { return size * 0.9; }),
+      cache_max_count_, cache_max_count_ * 0.9);
 }
 
 void SharedDictionaryManagerInMemory::RunCacheEvictionImpl(
     std::optional<net::SchemefulSite> top_frame_site,
-    uint64_t max_size,
-    uint64_t size_low_watermark,
+    std::optional<base::ByteSize> max_size,
+    std::optional<base::ByteSize> size_low_watermark,
     uint64_t max_count,
     uint64_t count_low_watermark) {
-  uint64_t total_size = 0u;
+  CHECK_EQ(max_size.has_value(), size_low_watermark.has_value());
+  base::ByteSize total_size;
   size_t dictionary_count = 0u;
   for (const auto& it1 : storages()) {
     if (top_frame_site && it1.first.top_frame_site() != *top_frame_site) {
@@ -161,12 +184,12 @@ void SharedDictionaryManagerInMemory::RunCacheEvictionImpl(
     for (const auto& it2 : storage->GetDictionaryMap()) {
       dictionary_count += it2.second.size();
       for (const auto& it3 : it2.second) {
-        total_size += it3.second.size();
+        total_size += base::ByteSize(it3.second.size());
       }
     }
   }
 
-  if ((max_size == 0 || total_size <= max_size) &&
+  if ((!max_size.has_value() || total_size <= *max_size) &&
       dictionary_count <= max_count) {
     return;
   }
@@ -195,11 +218,12 @@ void SharedDictionaryManagerInMemory::RunCacheEvictionImpl(
 
   std::vector<EvictionCandidate> eviction_candidates;
   for (auto& dict_ref : dictionaries) {
-    total_size -= dict_ref.dict()->size();
+    total_size -= base::ByteSize(dict_ref.dict()->size());
     eviction_candidates.emplace_back(
         dict_ref.storage(), url::SchemeHostPort(dict_ref.dict()->url()),
         dict_ref.dict()->match(), dict_ref.dict()->match_dest());
-    if ((max_size == 0 || size_low_watermark >= total_size) &&
+    if ((!size_low_watermark.has_value() ||
+         total_size <= *size_low_watermark) &&
         eviction_candidates.size() >= to_be_removed_count) {
       break;
     }
@@ -247,7 +271,6 @@ void SharedDictionaryManagerInMemory::GetSharedDictionaryInfo(
   SharedDictionaryStorageInMemory* storage =
       reinterpret_cast<SharedDictionaryStorageInMemory*>(it->second.get());
 
-  std::vector<network::mojom::SharedDictionaryInfoPtr> dicts;
   for (const auto& it1 : storage->GetDictionaryMap()) {
     for (const auto& it2 : it1.second) {
       dictionaries.push_back(ToMojoSharedDictionaryInfo(it2.second));

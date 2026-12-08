@@ -12,7 +12,7 @@ const char kAXAbsListViewClassname[] = "android.widget.AbsListView";
 const char kAXAlertDialogClassname[] = "android.app.AlertDialog";
 const char kAXButtonClassname[] = "android.widget.Button";
 const char kAXCheckBoxClassname[] = "android.widget.CheckBox";
-const char kAXCheckedTextViewClassname[] = " android.widget.CheckedTextView";
+const char kAXCheckedTextViewClassname[] = "android.widget.CheckedTextView";
 const char kAXCompoundButtonClassname[] = "android.widget.CompoundButton";
 const char kAXDatePickerClassname[] = "android.widget.DatePicker";
 const char kAXEditTextClassname[] = "android.widget.EditText";
@@ -48,5 +48,9 @@ const char16_t kSecurePasswordBullet = 0x2022;
 
 // Value should match static constant View.NO_ID in android.view.View.
 const int kAXAndroidInvalidViewId = -1;
+
+// Value should match static constant in UNDEFINED_SELECTION_INDEX in
+// android.view.accessibility.AccessibilityNodeInfo.
+const int kAXAndroidUndefinedSelectionIndex = -1;
 
 }  // namespace ui

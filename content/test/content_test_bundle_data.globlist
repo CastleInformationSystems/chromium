@@ -6,6 +6,9 @@
 # files are used to update their .filelist counterparts.
 
 data/**
+# push(ignore-relative)
+../../third_party/aria-practices/src/content/patterns/**
+# pop(ignore-relative)
 -data/**/OWNERS
 -data/**/DIR_METADATA
 -data/**/README.md
@@ -14,6 +17,8 @@ data/**
 -data/gpu/gpu_reference/**
 -data/gpu/mediapipe/**
 -data/gpu/mediapipe_zip/**
+-data/gpu/meet_effects/**
 -data/layout_tests/**
 -data/plugin/**
 -data/fuzzer_*/**
+data/fuzzer_corpus/clear_site_data/*

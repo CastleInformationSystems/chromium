@@ -12,9 +12,9 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sync/device_info_sync_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service.h"
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service_factory.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -29,6 +29,7 @@
 #include "components/sync_device_info/device_info.h"
 #include "components/sync_device_info/fake_device_info_sync_service.h"
 #include "components/sync_device_info/fake_device_info_tracker.h"
+#include "components/sync_device_info/test_device_info_builder.h"
 #include "components/sync_preferences/features.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -55,27 +56,17 @@ std::unique_ptr<KeyedService> BuildTestSyncService(
 }
 
 std::unique_ptr<syncer::DeviceInfo> CreateDeviceInfo(
-    const std::string& guid,
-    syncer::DeviceInfo::OsType os_type,
-    syncer::DeviceInfo::FormFactor form_factor,
-    bool desktop_to_ios_promo_receiving_enabled) {
-  return std::make_unique<syncer::DeviceInfo>(
-      guid, "name", "chrome_version", "user_agent",
-      sync_pb::SyncEnums_DeviceType_TYPE_PHONE, os_type, form_factor,
-      "scoped_id", "manufacturer", "model", "full_hardware_class",
-      /*last_updated_timestamp=*/base::Time::Now(),
-      /*pulse_interval=*/base::Days(1),
-      /*send_tab_to_self_receiving_enabled=*/
-      false,
-      /*send_tab_to_self_receiving_type=*/
-      sync_pb::
-          SyncEnums_SendTabReceivingType_SEND_TAB_RECEIVING_TYPE_CHROME_OR_UNSPECIFIED,
-      /*sharing_info=*/std::nullopt,
-      /*paask_info=*/std::nullopt,
-      /*fcm_registration_token=*/std::string(),
-      /*interested_data_types=*/syncer::DataTypeSet::All(),
-      /*auto_sign_out_last_signin_timestamp=*/std::nullopt,
-      desktop_to_ios_promo_receiving_enabled);
+    bool desktop_to_ios_promo_receiving_enabled,
+    const MobilePromoOnDesktopPromoTypeSet&
+        desktop_to_ios_promo_receiving_types = {}) {
+  auto device_info =
+      syncer::TestDeviceInfoBuilder(syncer::DeviceInfo::OsType::kIOS)
+          .WithDesktopToIosPromoReceivingEnabled(
+              desktop_to_ios_promo_receiving_enabled)
+          .WithDesktopToIosPromoReceivingTypes(
+              desktop_to_ios_promo_receiving_types)
+          .Build();
+  return device_info;
 }
 
 }  // namespace
@@ -120,7 +111,7 @@ class IOSPromoControllerBrowserTest : public InProcessBrowserTest {
   syncer::FakeDeviceInfoTracker* device_info_tracker() {
     return static_cast<syncer::FakeDeviceInfoSyncService*>(
                DeviceInfoSyncServiceFactory::GetForProfile(
-                   browser()->profile()))
+                   browser()->GetProfile()))
         ->GetDeviceInfoTracker();
   }
 
@@ -130,7 +121,8 @@ class IOSPromoControllerBrowserTest : public InProcessBrowserTest {
   }
 
   IOSPromoTriggerService* promo_service() {
-    return IOSPromoTriggerServiceFactory::GetForProfile(browser()->profile());
+    return IOSPromoTriggerServiceFactory::GetForProfile(
+        browser()->GetProfile());
   }
 
  protected:
@@ -145,8 +137,8 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
                        ShowPromo_ReceivingEnabled) {
   // Add a device with receiving enabled.
   device_info_tracker()->Add(
-      CreateDeviceInfo("guid1", syncer::DeviceInfo::OsType::kIOS,
-                       syncer::DeviceInfo::FormFactor::kPhone, true));
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
+                       {MobilePromoOnDesktopPromoType::kAllPromos}));
 
   views::Widget* widget =
       BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
@@ -166,8 +158,7 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
                        ShowPromo_ReceivingDisabled) {
   // Add a device with receiving disabled.
   device_info_tracker()->Add(
-      CreateDeviceInfo("guid1", syncer::DeviceInfo::OsType::kIOS,
-                       syncer::DeviceInfo::FormFactor::kPhone, false));
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/false));
 
   views::Widget* widget =
       BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
@@ -187,11 +178,11 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
                        ShowPromo_BlockedByCooldown) {
   // Add a device with receiving enabled.
   device_info_tracker()->Add(
-      CreateDeviceInfo("guid1", syncer::DeviceInfo::OsType::kIOS,
-                       syncer::DeviceInfo::FormFactor::kPhone, true));
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
+                       {MobilePromoOnDesktopPromoType::kAllPromos}));
 
   // Set the last impression timestamp to now.
-  browser()->profile()->GetPrefs()->SetTime(
+  browser()->GetProfile()->GetPrefs()->SetTime(
       promos_prefs::kDesktopToiOSPasswordPromoLastImpressionTimestamp,
       base::Time::Now());
 
@@ -213,11 +204,11 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
                        ShowPromo_BlockedByImpressionLimit) {
   // Add a device with receiving enabled.
   device_info_tracker()->Add(
-      CreateDeviceInfo("guid1", syncer::DeviceInfo::OsType::kIOS,
-                       syncer::DeviceInfo::FormFactor::kPhone, true));
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
+                       {MobilePromoOnDesktopPromoType::kAllPromos}));
 
   // Set the impression count to the maximum.
-  browser()->profile()->GetPrefs()->SetInteger(
+  browser()->GetProfile()->GetPrefs()->SetInteger(
       promos_prefs::kDesktopToiOSPasswordPromoImpressionsCounter, 10);
 
   views::Widget* widget =
@@ -227,6 +218,94 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(0);
+
+  // Trigger the promo.
+  promo_service()->NotifyPromoShouldBeShown(PromoType::kPassword);
+}
+
+// Verifies that the promo is not shown when the "desktop to iOS promo" feature
+// is enabled on the user's iOS device, but not for the specific promo type.
+IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
+                       ShowPromo_ReceivingEnabled_WrongType) {
+  // Add a device with receiving enabled, but for a different promo type (Lens).
+  // Note: An iOS client with only specific promos enabled (and not kAllPromos)
+  // will populate the legacy boolean as false.
+  device_info_tracker()->Add(
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/false,
+                       {MobilePromoOnDesktopPromoType::kLensPromo}));
+
+  views::Widget* widget =
+      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
+  views::test::WidgetTest::SimulateNativeActivate(widget);
+  views::test::WaitForWidgetActive(widget, true);
+
+  EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
+      .Times(0);
+
+  // Trigger the promo. Password maps to something else, not Lens.
+  promo_service()->NotifyPromoShouldBeShown(PromoType::kPassword);
+}
+
+// Verifies that the promo is not shown when the "desktop to iOS promo" feature
+// legacy boolean is true (due to a different legacy promo being enabled), but
+// the specific promo type requested is not enabled on the user's iOS device.
+IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
+                       ShowPromo_ReceivingEnabled_LegacyBooleanTrue_WrongType) {
+  // Add a device where legacy receiving is true (because ESBPromo is enabled),
+  // but AutofillPromo (Password) is not in the types list.
+  device_info_tracker()->Add(
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
+                       {MobilePromoOnDesktopPromoType::kESBPromo}));
+
+  views::Widget* widget =
+      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
+  views::test::WidgetTest::SimulateNativeActivate(widget);
+  views::test::WaitForWidgetActive(widget, true);
+
+  EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
+      .Times(0);
+
+  // Trigger the promo.
+  promo_service()->NotifyPromoShouldBeShown(PromoType::kPassword);
+}
+
+// Verifies that the promo is shown when the "desktop to iOS promo" feature
+// is enabled on an older iOS device that only populates the legacy boolean.
+IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
+                       ShowPromo_ReceivingEnabled_LegacyClient) {
+  // Add a device with legacy receiving enabled, and an empty types list.
+  device_info_tracker()->Add(
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true, {}));
+
+  views::Widget* widget =
+      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
+  views::test::WidgetTest::SimulateNativeActivate(widget);
+  views::test::WaitForWidgetActive(widget, true);
+
+  EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
+      .Times(1);
+
+  // Trigger the promo.
+  promo_service()->NotifyPromoShouldBeShown(PromoType::kPassword);
+}
+
+// Verifies that the promo is shown when the specific promo type is enabled,
+// even if kAllPromos is not present.
+IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
+                       ShowPromo_ReceivingEnabled_SpecificType) {
+  // Add a device with legacy receiving enabled (because AutofillPromo is
+  // enabled), and the specific type (kAutofillPromo) is in the types list.
+  device_info_tracker()->Add(
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
+                       {MobilePromoOnDesktopPromoType::kAutofillPromo}));
+
+  views::Widget* widget =
+      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
+  views::test::WidgetTest::SimulateNativeActivate(widget);
+  views::test::WaitForWidgetActive(widget, true);
+
+  EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
+      .Times(1);
 
   // Trigger the promo.
   promo_service()->NotifyPromoShouldBeShown(PromoType::kPassword);

@@ -9,6 +9,7 @@
 #include <mfidl.h>
 #include <wrl.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -52,6 +53,8 @@ class MEDIA_EXPORT MediaFoundationStreamWrapper
   MediaFoundationStreamWrapper();
   ~MediaFoundationStreamWrapper() override;
 
+  IFACEMETHODIMP_(ULONG) Release() override;
+
   static HRESULT Create(int stream_id,
                         IMFMediaSource* parent_source,
                         DemuxerStream* demuxer_stream,
@@ -79,7 +82,7 @@ class MEDIA_EXPORT MediaFoundationStreamWrapper
   // TODO: revisting inheritance and potentially replacing it with composition.
 
   // The stream is encrypted or not.
-  virtual bool IsEncrypted() const = 0;
+  bool IsEncrypted() const;
   // Let derived class to adjust the IMFSample if necessary.
   virtual HRESULT TransformSample(Microsoft::WRL::ComPtr<IMFSample>& sample);
   // Allow derived class to tell us if we can send MEStreamFormatChanged to MF.
@@ -94,8 +97,10 @@ class MEDIA_EXPORT MediaFoundationStreamWrapper
   void ProcessRequestsIfPossible();
   void OnDemuxerStreamRead(DemuxerStream::Status status,
                            scoped_refptr<DecoderBuffer> buffer);
-  // Receive the data from MojoDemuxerStreamAdapter.
-  void OnDemuxerStreamReadBuffers(DemuxerStream::Status status,
+  // Receive the data from MojoDemuxerStreamAdapter. |flush_generation| is the
+  // value |flush_generation_| had when the read was requested.
+  void OnDemuxerStreamReadBuffers(uint32_t flush_generation,
+                                  DemuxerStream::Status status,
                                   DemuxerStream::DecoderBufferVector buffers);
 
   // IMFMediaStream implementation - it is in general running in MF threadpool
@@ -145,7 +150,7 @@ class MEDIA_EXPORT MediaFoundationStreamWrapper
 
   // Need exclusive access to some members between calls from MF threadpool
   // thread and calling thread from Chromium media stack.
-  base::Lock lock_;
+  mutable base::Lock lock_;
 
   // Indicates whether the stream is selected in the MF pipeline.
   bool selected_ GUARDED_BY(lock_) = false;
@@ -193,7 +198,16 @@ class MEDIA_EXPORT MediaFoundationStreamWrapper
   // DemuxerStream::Read() API.
   uint32_t batch_read_count_ = 1;
 
-  bool stream_ended_ = false;
+  // Whether kMediaFoundationBatchRead is enabled.
+  bool batch_read_enabled_ = false;
+
+  // Incremented by every Flush(). A read stamped with an older value was
+  // requested before that flush, so its buffers are from the position playback
+  // seeked away from. Only ever compared for equality, which stays correct if
+  // the counter wraps.
+  uint32_t flush_generation_ GUARDED_BY(lock_) = 0;
+
+  std::atomic<bool> stream_ended_{false};
   GUID last_key_id_ = GUID_NULL;
 
   static constexpr MFTIME kInvalidTime = -1;
@@ -208,6 +222,9 @@ class MEDIA_EXPORT MediaFoundationStreamWrapper
       GUARDED_BY(lock_);
 
   bool encryption_type_reported_ = false;
+
+  bool is_encrypted_ = false;
+  bool has_cdm_ GUARDED_BY(lock_) = false;
 
   // NOTE: Weak pointers must be invalidated before all other member variables.
   base::WeakPtrFactory<MediaFoundationStreamWrapper> weak_factory_{this};

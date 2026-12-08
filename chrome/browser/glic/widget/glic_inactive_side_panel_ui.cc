@@ -7,6 +7,7 @@
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "chrome/browser/glic/public/glic_side_panel_coordinator.h"
+#include "chrome/browser/glic/widget/conversions.h"
 #include "chrome/browser/glic/widget/glic_side_panel_ui.h"
 #include "chrome/browser/glic/widget/inactive_view_controller.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
@@ -40,8 +41,6 @@ GlicInactiveSidePanelUi::CreateForBackgroundTab(
   // Using `new` to access a private constructor.
   auto inactive_side_panel =
       base::WrapUnique(new GlicInactiveSidePanelUi(tab, delegate));
-  // Mark the side panel for showing next time the tab becomes active.
-  inactive_side_panel->Show(ShowOptions::ForSidePanel(*tab));
   return inactive_side_panel;
 }
 
@@ -59,7 +58,10 @@ GlicInactiveSidePanelUi::GlicInactiveSidePanelUi(
   // hierarchy. This ensures that the webcontents still has a compositor
   // attached, which allows us to ensure that the captured screenshot comes from
   // the instant it was requested, instead of at some point in the future.
-  inactive_view_controller_.CaptureScreenshot(delegate.host().webui_contents());
+  inactive_view_controller_.CaptureScreenshot(
+      delegate.host().IsShowingNativeLoading()
+          ? nullptr
+          : delegate.host().webui_contents());
   scoped_view_observation_.Observe(view.get());
   glic_side_panel_coordinator->SetContentsView(std::move(view));
 }
@@ -87,12 +89,11 @@ Host::EmbedderDelegate* GlicInactiveSidePanelUi::GetHostEmbedderDelegate() {
 }
 
 bool GlicInactiveSidePanelUi::IsShowing() const {
-  auto* glic_side_panel_coordinator = GetGlicSidePanelCoordinator();
-  if (!glic_side_panel_coordinator) {
-    return false;
-  }
-  return glic_side_panel_coordinator->state() !=
-         GlicSidePanelCoordinator::State::kClosed;
+  return GlicSidePanelCoordinator::IsShowing(tab_.get());
+}
+
+bool GlicInactiveSidePanelUi::IsShowingOrBackgrounded() const {
+  return GlicSidePanelCoordinator::IsShowingOrBackgrounded(tab_.get());
 }
 
 void GlicInactiveSidePanelUi::Show(const ShowOptions& options) {
@@ -100,12 +101,8 @@ void GlicInactiveSidePanelUi::Show(const ShowOptions& options) {
   if (!glic_side_panel_coordinator) {
     return;
   }
-  bool suppress_animations = false;
-  if (const auto* side_panel_options =
-          std::get_if<SidePanelShowOptions>(&options.embedder_options)) {
-    suppress_animations = side_panel_options->suppress_opening_animation;
-  }
-  glic_side_panel_coordinator->Show(suppress_animations);
+  glic_side_panel_coordinator->Show(ConvertToCoordinatorShowOptions(
+      options, glic_side_panel_coordinator->SupportsPeek()));
 }
 
 void GlicInactiveSidePanelUi::Close(const CloseOptions& options) {

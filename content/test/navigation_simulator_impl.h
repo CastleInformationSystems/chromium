@@ -22,14 +22,18 @@
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "net/base/host_port_pair.h"
 #include "net/base/ip_endpoint.h"
-#include "net/base/load_flags.h"
 #include "net/dns/public/resolve_error_info.h"
 #include "net/http/http_connection_info.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
-#include "third_party/blink/public/common/navigation/impression.h"
+#include "services/network/public/mojom/source_location.mojom.h"
 #include "third_party/blink/public/mojom/loader/mixed_content.mojom.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom-forward.h"
+#include "third_party/blink/public/mojom/navigation/navigation_params.mojom-forward.h"
 #include "url/gurl.h"
+
+namespace network {
+class ResourceRequestBody;
+}  // namespace network
 
 namespace content {
 
@@ -91,6 +95,8 @@ class NavigationSimulatorImpl : public NavigationSimulator,
   void SetNavigationStart(base::TimeTicks navigation_start) override;
   void SetReloadType(ReloadType reload_type) override;
   void SetMethod(const std::string& method) override;
+  void SetResourceRequestBody(scoped_refptr<network::ResourceRequestBody>
+                                  resource_request_body) override;
   void SetIsFormSubmission(bool is_form_submission) override;
   void SetReferrer(blink::mojom::ReferrerPtr referrer) override;
   void SetSocketAddress(const net::IPEndPoint& remote_endpoint) override;
@@ -172,10 +178,6 @@ class NavigationSimulatorImpl : public NavigationSimulator,
 
   void set_origin(const url::Origin& origin) { origin_ = origin; }
 
-  void set_impression(const blink::Impression& impression) {
-    impression_ = impression;
-  }
-
   void set_skip_service_worker(bool skip_service_worker) {
     skip_service_worker_ = skip_service_worker;
   }
@@ -187,7 +189,12 @@ class NavigationSimulatorImpl : public NavigationSimulator,
 
   void set_request_headers(const std::string& headers) { headers_ = headers; }
 
-  void set_load_flags(int load_flags) { load_flags_ = load_flags; }
+  // Overrides the navigation type sent to the browser for renderer-initiated
+  // navigations. By default, the type is derived from the transition. Note that
+  // the browser derives cache-related load flags from the navigation type.
+  void set_navigation_type(blink::mojom::NavigationType navigation_type) {
+    navigation_type_ = navigation_type;
+  }
 
   void set_mixed_content_context_type(
       blink::mojom::MixedContentContextType mixed_content_context_type) {
@@ -212,6 +219,12 @@ class NavigationSimulatorImpl : public NavigationSimulator,
     request_context_type_ = request_context_type;
   }
 
+  // Sets the source location reported for the navigation. Only supported for
+  // renderer-initiated navigations.
+  void set_source_location(network::mojom::SourceLocationPtr source_location) {
+    source_location_ = std::move(source_location);
+  }
+
   void set_insecure_request_policy(
       blink::mojom::InsecureRequestPolicy insecure_request_policy) {
     insecure_request_policy_ = insecure_request_policy;
@@ -220,12 +233,6 @@ class NavigationSimulatorImpl : public NavigationSimulator,
   void set_insecure_navigations_set(
       const std::vector<uint32_t> insecure_navigations_set) {
     insecure_navigations_set_ = insecure_navigations_set;
-  }
-
-  void set_has_potentially_trustworthy_unique_origin(
-      bool has_potentially_trustworthy_unique_origin) {
-    has_potentially_trustworthy_unique_origin_ =
-        has_potentially_trustworthy_unique_origin;
   }
 
   void set_supports_loading_mode_header(std::string value) {
@@ -395,12 +402,12 @@ class NavigationSimulatorImpl : public NavigationSimulator,
   std::optional<net::SSLInfo> ssl_info_;
   std::optional<blink::PageState> page_state_;
   std::optional<url::Origin> origin_;
-  std::optional<blink::Impression> impression_;
+  scoped_refptr<network::ResourceRequestBody> resource_request_body_;
   int64_t post_id_ = -1;
   bool skip_service_worker_ = false;
   std::optional<url::Origin> initiator_origin_;
   std::string headers_;
-  int load_flags_ = net::LOAD_NORMAL;
+  std::optional<blink::mojom::NavigationType> navigation_type_;
   blink::mojom::MixedContentContextType mixed_content_context_type_ =
       blink::mojom::MixedContentContextType::kBlockable;
   GURL searchable_form_url_;
@@ -408,10 +415,10 @@ class NavigationSimulatorImpl : public NavigationSimulator,
   std::string href_translate_;
   blink::mojom::RequestContextType request_context_type_ =
       blink::mojom::RequestContextType::LOCATION;
+  network::mojom::SourceLocationPtr source_location_;
   blink::mojom::InsecureRequestPolicy insecure_request_policy_ =
       blink::mojom::InsecureRequestPolicy::kLeaveInsecureRequestsAlone;
   std::vector<uint32_t> insecure_navigations_set_;
-  bool has_potentially_trustworthy_unique_origin_ = false;
 
   // Any DNS aliases, as read from CNAME records, for the request URL that
   // would be in the network::mojom::URLResponseHead. The alias chain order

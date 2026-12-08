@@ -6,9 +6,10 @@
 #define NET_EXTRAS_SQLITE_SQLITE_PERSISTENT_SHARED_DICTIONARY_STORE_H_
 
 #include <map>
-#include <set>
+#include <optional>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/component_export.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
@@ -19,6 +20,7 @@
 #include "base/unguessable_token.h"
 #include "net/extras/shared_dictionary/shared_dictionary_info.h"
 #include "net/extras/shared_dictionary/shared_dictionary_usage_info.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "url/origin.h"
 
 namespace base {
@@ -54,7 +56,8 @@ class COMPONENT_EXPORT(NET_EXTRAS) SQLitePersistentSharedDictionaryStore {
     RegisterDictionaryResult(
         int64_t primary_key_in_database,
         std::optional<base::UnguessableToken> replaced_disk_cache_key_token,
-        std::set<base::UnguessableToken> evicted_disk_cache_key_tokens,
+        absl::flat_hash_set<base::UnguessableToken>
+            evicted_disk_cache_key_tokens,
         uint64_t total_dictionary_size,
         uint64_t total_dictionary_count);
     ~RegisterDictionaryResult();
@@ -69,8 +72,8 @@ class COMPONENT_EXPORT(NET_EXTRAS) SQLitePersistentSharedDictionaryStore {
         const {
       return replaced_disk_cache_key_token_;
     }
-    const std::set<base::UnguessableToken>& evicted_disk_cache_key_tokens()
-        const {
+    const absl::flat_hash_set<base::UnguessableToken>&
+    evicted_disk_cache_key_tokens() const {
       return evicted_disk_cache_key_tokens_;
     }
     uint64_t total_dictionary_size() const { return total_dictionary_size_; }
@@ -79,7 +82,7 @@ class COMPONENT_EXPORT(NET_EXTRAS) SQLitePersistentSharedDictionaryStore {
    private:
     int64_t primary_key_in_database_;
     std::optional<base::UnguessableToken> replaced_disk_cache_key_token_;
-    std::set<base::UnguessableToken> evicted_disk_cache_key_tokens_;
+    absl::flat_hash_set<base::UnguessableToken> evicted_disk_cache_key_tokens_;
     uint64_t total_dictionary_size_;
     uint64_t total_dictionary_count_;
   };
@@ -93,7 +96,7 @@ class COMPONENT_EXPORT(NET_EXTRAS) SQLitePersistentSharedDictionaryStore {
       std::map<SharedDictionaryIsolationKey, std::vector<SharedDictionaryInfo>>,
       Error>;
   using UnguessableTokenSetOrError =
-      base::expected<std::set<base::UnguessableToken>, Error>;
+      base::expected<absl::flat_hash_set<base::UnguessableToken>, Error>;
   using UsageInfoOrError =
       base::expected<std::vector<SharedDictionaryUsageInfo>, Error>;
   using OriginListOrError = base::expected<std::vector<url::Origin>, Error>;
@@ -114,8 +117,8 @@ class COMPONENT_EXPORT(NET_EXTRAS) SQLitePersistentSharedDictionaryStore {
   void RegisterDictionary(
       const SharedDictionaryIsolationKey& isolation_key,
       SharedDictionaryInfo dictionary_info,
-      const uint64_t max_size_per_site,
-      const uint64_t max_count_per_site,
+      std::optional<base::ByteSize> max_size_per_site,
+      uint64_t max_count_per_site,
       base::OnceCallback<void(RegisterDictionaryResultOrError)> callback);
   void GetDictionaries(
       const SharedDictionaryIsolationKey& isolation_key,
@@ -140,20 +143,20 @@ class COMPONENT_EXPORT(NET_EXTRAS) SQLitePersistentSharedDictionaryStore {
       const base::Time now,
       base::OnceCallback<void(UnguessableTokenSetOrError)> callback);
   // Deletes dictionaries in order of `last_used_time` if the total size of all
-  // dictionaries exceeds `cache_max_size` or the total dictionary count exceeds
-  // `cache_max_count` until the total size reaches `size_low_watermark` and the
-  // total count reaches `count_low_watermark`. If `cache_max_size` is zero, the
-  // size limitation is ignored.
+  // dictionaries exceeds `cache_max_size` (if set) or the total dictionary
+  // count exceeds `cache_max_count` until the total size reaches
+  // `size_low_watermark` (if set) and the total count reaches
+  // `count_low_watermark`.
   void ProcessEviction(
-      const uint64_t cache_max_size,
-      const uint64_t size_low_watermark,
-      const uint64_t cache_max_count,
-      const uint64_t count_low_watermark,
+      std::optional<base::ByteSize> cache_max_size,
+      std::optional<base::ByteSize> size_low_watermark,
+      uint64_t cache_max_count,
+      uint64_t count_low_watermark,
       base::OnceCallback<void(UnguessableTokenSetOrError)> callback);
   void GetAllDiskCacheKeyTokens(
       base::OnceCallback<void(UnguessableTokenSetOrError)> callback);
   void DeleteDictionariesByDiskCacheKeyTokens(
-      std::set<base::UnguessableToken> disk_cache_key_tokens,
+      absl::flat_hash_set<base::UnguessableToken> disk_cache_key_tokens,
       base::OnceCallback<void(Error)> callback);
   void UpdateDictionaryLastFetchTime(const int64_t primary_key_in_database,
                                      const base::Time last_fetch_time,

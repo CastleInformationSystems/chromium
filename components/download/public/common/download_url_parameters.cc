@@ -4,6 +4,8 @@
 
 #include "components/download/public/common/download_url_parameters.h"
 
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+
 #include "base/types/pass_key.h"
 
 namespace download {
@@ -36,6 +38,7 @@ DownloadUrlParameters::DownloadUrlParameters(
       use_if_range_(true),
       method_("GET"),
       credentials_mode_(::network::mojom::CredentialsMode::kInclude),
+      fetch_request_mode_(::network::mojom::RequestMode::kNavigate),
       post_id_(-1),
       prefer_cache_(false),
       referrer_policy_(
@@ -52,8 +55,20 @@ DownloadUrlParameters::DownloadUrlParameters(
       download_source_(DownloadSource::UNKNOWN),
       require_safety_checks_(true),
       has_user_gesture_(false),
-      update_first_party_url_on_redirect_(true) {}
+      update_first_party_url_on_redirect_(true),
+      skip_service_worker_interception_(false) {}
 
 DownloadUrlParameters::~DownloadUrlParameters() = default;
+
+void DownloadUrlParameters::set_url_loader_factory(
+    std::unique_ptr<network::PendingSharedURLLoaderFactory>
+        url_loader_factory) {
+  url_loader_factory_ = std::move(url_loader_factory);
+}
+
+std::unique_ptr<network::PendingSharedURLLoaderFactory>
+DownloadUrlParameters::take_url_loader_factory() {
+  return std::move(url_loader_factory_);
+}
 
 }  // namespace download

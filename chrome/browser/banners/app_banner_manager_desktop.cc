@@ -26,6 +26,7 @@
 #include "chrome/browser/web_applications/web_app_pref_guardrails.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/webapps/browser/banners/app_banner_metrics.h"
 #include "components/webapps/browser/banners/app_banner_settings_helper.h"
 #include "components/webapps/browser/features.h"
@@ -34,9 +35,9 @@
 #include "components/webapps/browser/installable/ml_installability_promoter.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/constants.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/blink/public/common/manifest/manifest_util.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/app_list/arc/arc_app_list_prefs.h"
@@ -61,21 +62,26 @@ AppBannerManagerDesktop::CreateAppBannerManagerForTesting
     AppBannerManagerDesktop::override_app_banner_manager_desktop_for_testing_ =
         nullptr;
 
-// static
-void AppBannerManagerDesktop::CreateForWebContents(
-    content::WebContents* web_contents) {
-  if (FromWebContents(web_contents))
-    return;
+DEFINE_USER_DATA(AppBannerManagerDesktop);
 
+// static
+std::unique_ptr<AppBannerManagerDesktop> AppBannerManagerDesktop::Create(
+    tabs::TabInterface& tab,
+    content::WebContents* web_contents) {
   if (override_app_banner_manager_desktop_for_testing_) {
-    web_contents->SetUserData(
-        UserDataKey(),
-        override_app_banner_manager_desktop_for_testing_(web_contents));
-    return;
+    return override_app_banner_manager_desktop_for_testing_(tab, web_contents);
   }
-  web_contents->SetUserData(
-      UserDataKey(),
-      base::WrapUnique(new AppBannerManagerDesktop(web_contents)));
+  return base::WrapUnique(new AppBannerManagerDesktop(tab, web_contents));
+}
+
+// static
+AppBannerManagerDesktop* AppBannerManagerDesktop::From(
+    tabs::TabInterface* tab) {
+  return Get(tab->GetUnownedUserDataHost());
+}
+
+void AppBannerManagerDesktop::DeregisterFromTabForDiscard() {
+  scoped_unowned_user_data_.reset();
 }
 
 TestAppBannerManagerDesktop*
@@ -84,9 +90,10 @@ AppBannerManagerDesktop::AsTestAppBannerManagerDesktopForTesting() {
 }
 
 AppBannerManagerDesktop::AppBannerManagerDesktop(
+    tabs::TabInterface& tab,
     content::WebContents* web_contents)
-    : content::WebContentsUserData<AppBannerManagerDesktop>(*web_contents),
-      app_banner_manager_(AppBannerManager::Create(this, web_contents)) {
+    : app_banner_manager_(AppBannerManager::Create(this, web_contents)) {
+  scoped_unowned_user_data_.emplace(tab.GetUnownedUserDataHost(), *this);
   Profile* profile =
       Profile::FromBrowserContext(web_contents->GetBrowserContext());
   extension_registry_ = extensions::ExtensionRegistry::Get(profile);
@@ -112,14 +119,14 @@ AppBannerManagerDesktop::ParamsToPerformInstallableWebAppCheck() {
 }
 
 bool AppBannerManagerDesktop::ShouldDoNativeAppCheck(
-    const blink::mojom::Manifest& manifest) const {
+    const blink::Manifest& manifest) const {
   return false;
 }
 
 void AppBannerManagerDesktop::DoNativeAppInstallableCheck(
     content::WebContents* web_contents,
     const GURL& validated_url,
-    const blink::mojom::Manifest& manifest,
+    const blink::Manifest& manifest,
     NativeCheckCallback callback) {
   NOTREACHED();
 }
@@ -129,7 +136,7 @@ void AppBannerManagerDesktop::OnWebAppInstallableCheckedNoErrors(
 
 base::expected<void, InstallableStatusCode>
 AppBannerManagerDesktop::CanRunWebAppInstallableChecks(
-    const blink::mojom::Manifest& manifest) {
+    const blink::Manifest& manifest) {
   return base::ok();
 }
 
@@ -143,8 +150,9 @@ void AppBannerManagerDesktop::InstallableWebAppStatusUpdate() {}
 
 bool AppBannerManagerDesktop::IsSupportedNonWebAppPlatform(
     const std::u16string& platform) const {
-  if (base::EqualsASCII(platform, kPlatformChromeWebStore))
+  if (base::EqualsASCII(platform, kPlatformChromeWebStore)) {
     return true;
+  }
 
 #if BUILDFLAG(IS_CHROMEOS)
   if (base::EqualsASCII(platform, kPlatformPlay) &&
@@ -198,12 +206,13 @@ web_app::WebAppRegistrar& AppBannerManagerDesktop::registrar() const {
   auto* provider =
       web_app::WebAppProvider::GetForWebApps(Profile::FromBrowserContext(
           app_banner_manager_->web_contents()->GetBrowserContext()));
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M161);
   return provider->registrar_unsafe();
 }
 
-void AppBannerManagerDesktop::ShowBannerUi(WebappInstallSource install_source,
-                                           const InstallBannerConfig& config) {
+AppBannerManager::ShowBannerUiResult AppBannerManagerDesktop::ShowBannerUi(
+    WebappInstallSource install_source,
+    const InstallBannerConfig& config) {
   AppBannerSettingsHelper::RecordBannerEvent(
       app_banner_manager_->web_contents(), config,
       AppBannerSettingsHelper::APP_BANNER_EVENT_DID_SHOW,
@@ -212,8 +221,9 @@ void AppBannerManagerDesktop::ShowBannerUi(WebappInstallSource install_source,
   CreateWebApp(install_source,
                base::BindOnce(&AppBannerManagerDesktop::DidFinishCreatingWebApp,
                               weak_factory_.GetWeakPtr(),
-                              config.web_app_data.manifest().id,
+                              config.web_app_data.manifest_id,
                               weak_factory_.GetWeakPtr()));
+  return AppBannerManager::ShowBannerUiResult::kShownAppInstallationDialog;
 }
 
 void AppBannerManagerDesktop::OnWebAppInstalledWithOsHooks(
@@ -261,7 +271,7 @@ void AppBannerManagerDesktop::CreateWebApp(
     WebappInstallSource install_source,
     web_app::WebAppInstalledCallback install_callback) {
   content::WebContents* contents = app_banner_manager_->web_contents();
-  DCHECK(contents);
+  CHECK(contents, base::NotFatalUntil::M161);
 
   web_app::CreateWebAppFromManifest(contents, install_source,
                                     std::move(install_callback));
@@ -273,11 +283,13 @@ void AppBannerManagerDesktop::DidFinishCreatingWebApp(
     const webapps::AppId& app_id,
     webapps::InstallResultCode code) {
   content::WebContents* contents = app_banner_manager_->web_contents();
-  if (!contents)
+  if (!contents) {
     return;
+  }
 
-  // Catch only kSuccessNewInstall and kUserInstallDeclined. Report nothing on
-  // all other errors.
+  // Catch kSuccessNewInstall, kUserInstallDeclined, and pre-dialog tab-switch
+  // cancellations (kCancelledDueToMainFrameNavigation). Report nothing on all
+  // other errors.
   if (code == webapps::InstallResultCode::kSuccessNewInstall) {
     if (is_navigation_current) {
       app_banner_manager_->SendBannerAccepted();
@@ -292,6 +304,11 @@ void AppBannerManagerDesktop::DidFinishCreatingWebApp(
     TrackUserResponse(USER_RESPONSE_WEB_APP_DISMISSED);
     AppBannerSettingsHelper::RecordBannerDismissEvent(contents,
                                                       manifest_id.spec());
+  } else if (code ==
+             webapps::InstallResultCode::kCancelledDueToMainFrameNavigation) {
+    if (is_navigation_current) {
+      app_banner_manager_->SendBannerDismissed();
+    }
   }
 }
 
@@ -304,7 +321,5 @@ void AppBannerManagerDesktop::DidCreateWebAppFromMLDialog(
     TrackUserResponse(USER_RESPONSE_WEB_APP_DISMISSED);
   }
 }
-
-WEB_CONTENTS_USER_DATA_KEY_IMPL(AppBannerManagerDesktop);
 
 }  // namespace webapps

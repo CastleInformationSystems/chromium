@@ -398,12 +398,19 @@ PageLoadMetricsUpdateDispatcher::PageLoadMetricsUpdateDispatcher(
       main_frame_metadata_(mojom::FrameMetadata::New()),
       subframe_metadata_(mojom::FrameMetadata::New()),
       is_prerendered_page_load_(navigation_handle->IsInPrerenderedMainFrame()),
-      soft_navigation_largest_contentful_paint_(
-          false,
-          blink::LargestContentfulPaintType::kNone) {}
+      soft_navigation_tracker_(client) {}
 
 PageLoadMetricsUpdateDispatcher::~PageLoadMetricsUpdateDispatcher() {
   ShutDown();
+}
+
+void PageLoadMetricsUpdateDispatcher::OnHidden(
+    base::TimeDelta background_time) {
+  soft_navigation_tracker_.OnHidden(background_time);
+}
+
+void PageLoadMetricsUpdateDispatcher::OnShown(base::TimeDelta shown_time) {
+  soft_navigation_tracker_.OnShown(shown_time);
 }
 
 void PageLoadMetricsUpdateDispatcher::ShutDown() {
@@ -417,6 +424,12 @@ void PageLoadMetricsUpdateDispatcher::ShutDown() {
   if (should_dispatch) {
     DispatchTimingUpdates();
   }
+
+  // Finalize and report any currently active soft navigation before page
+  // teardown completes. This is not tied to `should_dispatch` because it is not
+  // about flushing buffered timer events, but rather forcing active soft
+  // navigations to wrap up and notify observers.
+  FlushSoftNavigationMetrics();
 }
 
 void PageLoadMetricsUpdateDispatcher::UpdateMetrics(
@@ -433,6 +446,7 @@ void PageLoadMetricsUpdateDispatcher::UpdateMetrics(
     std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
     std::vector<mojom::LargestContentfulPaintTimingPtr>
         soft_largest_contentful_paint,
+    mojom::FontLoadingMetricsPtr font_loading_metrics,
     internal::PageLoadTrackerPageType page_type) {
   if (embedder_interface_->IsExtensionUrl(
           render_frame_host->GetLastCommittedURL())) {
@@ -457,9 +471,13 @@ void PageLoadMetricsUpdateDispatcher::UpdateMetrics(
     if (subresource_load_metrics) {
       UpdateMainFrameSubresourceLoadMetrics(*subresource_load_metrics);
     }
-    UpdateSoftNavigationMetrics(std::move(soft_navigation_metrics),
-                                event_timings, render_data->new_layout_shifts,
-                                soft_largest_contentful_paint);
+    if (font_loading_metrics) {
+      UpdateMainFrameFontLoadingMetrics(*font_loading_metrics);
+    }
+    if (!soft_largest_contentful_paint.empty()) {
+      client_->OnSoftNavigationLargestContentfulPaint(
+          soft_largest_contentful_paint.size());
+    }
   } else {
     if (!render_frame_host->GetParentOrOuterDocument()) {
       // TODO(crbug.com/40065854): This can be removed once
@@ -472,7 +490,6 @@ void PageLoadMetricsUpdateDispatcher::UpdateMetrics(
 
     UpdateSubFrameMetadata(render_frame_host, std::move(new_metadata));
     UpdateSubFrameTiming(render_frame_host, std::move(new_timing));
-    // This path is just for the AMP metrics.
     UpdateSubFrameEventTiming(render_frame_host, event_timings);
   }
   UpdatePageEventTiming(render_frame_host, event_timings);
@@ -480,6 +497,29 @@ void PageLoadMetricsUpdateDispatcher::UpdateMetrics(
   if (!is_main_frame) {
     // This path is just for the AMP metrics.
     OnSubFrameRenderDataChanged(render_frame_host, *render_data);
+  }
+
+  // Route metrics to SoftNavigationTracker. Main frame and subframe metrics
+  // arrive in separate, mutually exclusive per-frame IPC batches.
+  if (is_main_frame) {
+    soft_navigation_tracker_.UpdateMainFrameMetrics(
+        render_frame_host->GetGlobalFrameToken(), soft_navigation_metrics,
+        event_timings, render_data->new_layout_shifts,
+        soft_largest_contentful_paint);
+  } else {
+    soft_navigation_tracker_.UpdateSubFrameMetrics(
+        render_frame_host->GetGlobalFrameToken(), event_timings,
+        render_data->new_layout_shifts);
+  }
+
+  if (subresource_load_metrics) {
+    auto [it, inserted] = subresource_load_metrics_by_frame_.try_emplace(
+        render_frame_host->GetFrameTreeNodeId(), *subresource_load_metrics);
+    if (inserted || it->second != *subresource_load_metrics) {
+      it->second = *subresource_load_metrics;
+      client_->OnSubresourceLoadMetricsObserved(render_frame_host,
+                                                *subresource_load_metrics);
+    }
   }
 
   client_->UpdateFeaturesUsage(render_frame_host, new_features);
@@ -511,16 +551,6 @@ void PageLoadMetricsUpdateDispatcher::UpdateFeatures(
   client_->UpdateFeaturesUsage(render_frame_host, new_features);
 }
 
-void PageLoadMetricsUpdateDispatcher::SetUpSharedMemoryForDroppedFrames(
-    content::RenderFrameHost* render_frame_host,
-    base::ReadOnlySharedMemoryRegion dropped_frames_memory) {
-  const bool is_main_frame = client_->IsPageMainFrame(render_frame_host);
-  if (is_main_frame) {
-    client_->SetUpSharedMemoryForDroppedFrames(
-        std::move(dropped_frames_memory));
-  }
-}
-
 void PageLoadMetricsUpdateDispatcher::DidFinishSubFrameNavigation(
     content::NavigationHandle* navigation_handle) {
   if (!navigation_handle->HasCommitted())
@@ -529,6 +559,8 @@ void PageLoadMetricsUpdateDispatcher::DidFinishSubFrameNavigation(
   // We have a new committed navigation, so discard information about the
   // previously committed navigation.
   subframe_navigation_start_offset_.erase(
+      navigation_handle->GetFrameTreeNodeId());
+  subresource_load_metrics_by_frame_.erase(
       navigation_handle->GetFrameTreeNodeId());
 
   if (navigation_start_ > navigation_handle->NavigationStart()) {
@@ -544,6 +576,7 @@ void PageLoadMetricsUpdateDispatcher::DidFinishSubFrameNavigation(
 void PageLoadMetricsUpdateDispatcher::OnSubFrameDeleted(
     content::FrameTreeNodeId frame_tree_node_id) {
   subframe_navigation_start_offset_.erase(frame_tree_node_id);
+  subresource_load_metrics_by_frame_.erase(frame_tree_node_id);
 }
 
 void PageLoadMetricsUpdateDispatcher::UpdateSubFrameTiming(
@@ -592,18 +625,10 @@ void PageLoadMetricsUpdateDispatcher::UpdateFrameCpuTiming(
 void PageLoadMetricsUpdateDispatcher::UpdateSubFrameMetadata(
     content::RenderFrameHost* render_frame_host,
     mojom::FrameMetadataPtr subframe_metadata) {
-  if (subframe_metadata->main_frame_viewport_rect) {
-    mojo::ReportBadMessage(
-        "Unexpected main_frame_viewport_rect set for a subframe.");
-    return;
-  }
-
   // Merge the subframe loading behavior flags with any we've already observed,
   // possibly from other subframes.
   subframe_metadata_->behavior_flags |= subframe_metadata->behavior_flags;
   client_->OnSubframeMetadataChanged(render_frame_host, *subframe_metadata);
-
-  MaybeUpdateMainFrameIntersectionRect(render_frame_host, subframe_metadata);
 }
 
 void PageLoadMetricsUpdateDispatcher::UpdateMainFrameSubresourceLoadMetrics(
@@ -611,70 +636,26 @@ void PageLoadMetricsUpdateDispatcher::UpdateMainFrameSubresourceLoadMetrics(
   subresource_load_metrics_ = subresource_load_metrics;
 }
 
-void PageLoadMetricsUpdateDispatcher::UpdateSoftNavigationMetrics(
-    std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
-    base::span<const mojom::EventTimingPtr> event_timings,
-    base::span<const mojom::LayoutShiftPtr> layout_shifts,
-    base::span<const mojom::LargestContentfulPaintTimingPtr> soft_lcps) {
-  CHECK(!soft_navigation_tracker_.HasNextSoftNavigation());
-  if (!soft_navigation_tracker_.UpdateAndValidateMetrics(
-          std::move(soft_navigation_metrics))) {
-    return;
-  }
-  while (true) {
-    soft_navigation_tracker_.Process(
-        &event_timings, &soft_navigation_interaction_to_next_paint_);
-    soft_navigation_tracker_.Process(
-        &layout_shifts, &soft_navigation_layout_shift_normalization_);
-    size_t num_soft_lcps_processed = soft_navigation_tracker_.Process(
-        &soft_lcps, &soft_navigation_largest_contentful_paint_);
-    if (num_soft_lcps_processed) {
-      client_->OnSoftNavigationLargestContentfulPaint(num_soft_lcps_processed);
-    }
-    if (!soft_navigation_tracker_.HasNextSoftNavigation()) {
-      break;
-    }
-    client_->OnSoftNavigation();  // Notify observers, via PageLoadTracker.
-    soft_navigation_tracker_.AdvanceToNextSoftNavigation();
-    soft_navigation_interaction_to_next_paint_.ClearEventTimings();
-    soft_navigation_layout_shift_normalization_.ClearAllLayoutShifts();
-    soft_navigation_largest_contentful_paint_.Clear();
-  }
+void PageLoadMetricsUpdateDispatcher::UpdateMainFrameFontLoadingMetrics(
+    const mojom::FontLoadingMetrics& font_loading_metrics) {
+  font_loading_metrics_ = font_loading_metrics.Clone();
 }
 
-void PageLoadMetricsUpdateDispatcher::MaybeUpdateMainFrameIntersectionRect(
-    content::RenderFrameHost* render_frame_host,
-    const mojom::FrameMetadataPtr& frame_metadata) {
-  // Handle intersection updates if included in the metadata.
-  if (!frame_metadata->main_frame_intersection_rect)
-    return;
+void PageLoadMetricsUpdateDispatcher::FlushSoftNavigationMetrics() {
+  soft_navigation_tracker_.CompleteActiveNavigationAndFlush();
+}
 
-  // Do not notify intersections for untracked loads,
-  // subframe_navigation_start_offset_ excludes untracked loads.
-  // TODO(crbug.com/40679417): Document definition of untracked loads in page
-  // load metrics.
-  const content::FrameTreeNodeId frame_tree_node_id =
-      render_frame_host->GetFrameTreeNodeId();
-  bool is_main_frame = client_->IsPageMainFrame(render_frame_host);
-  if (!is_main_frame &&
-      subframe_navigation_start_offset_.find(frame_tree_node_id) ==
-          subframe_navigation_start_offset_.end()) {
+void PageLoadMetricsUpdateDispatcher::MaybeUpdateMainFrameRect(
+    const mojom::FrameMetadataPtr& frame_metadata) {
+  // Handle main frame rect updates if included in the metadata.
+  if (!frame_metadata->main_frame_rect) {
     return;
   }
 
-  auto existing_intersection_it =
-      main_frame_intersection_rects_.find(frame_tree_node_id);
-
-  // Check if we already have a frame intersection rect for the frame, dispatch
-  // updates for the first frame intersection rect or if the intersection has
-  // changed.
-  if (existing_intersection_it == main_frame_intersection_rects_.end() ||
-      existing_intersection_it->second !=
-          *frame_metadata->main_frame_intersection_rect) {
-    main_frame_intersection_rects_[frame_tree_node_id] =
-        *frame_metadata->main_frame_intersection_rect;
-    client_->OnMainFrameIntersectionRectChanged(
-        render_frame_host, *frame_metadata->main_frame_intersection_rect);
+  if (!main_frame_rect_ ||
+      *frame_metadata->main_frame_rect != *main_frame_rect_) {
+    main_frame_rect_ = *frame_metadata->main_frame_rect;
+    client_->OnMainFrameRectChanged(*main_frame_rect_);
   }
 }
 
@@ -763,8 +744,7 @@ void PageLoadMetricsUpdateDispatcher::UpdateMainFrameMetadata(
   client_->OnMainFrameMetadataChanged();
 
   if (!main_frame_metadata_.is_null()) {
-    MaybeUpdateMainFrameIntersectionRect(render_frame_host,
-                                         main_frame_metadata_);
+    MaybeUpdateMainFrameRect(main_frame_metadata_);
     MaybeUpdateMainFrameViewportRect(main_frame_metadata_);
 
     client_->OnMainFrameAdRectsChanged(

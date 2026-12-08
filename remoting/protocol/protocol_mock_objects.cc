@@ -9,6 +9,7 @@
 
 #include "base/check.h"
 #include "base/task/single_thread_task_runner.h"
+#include "remoting/proto/video.pb.h"
 #include "remoting/protocol/session_plugin.h"
 #include "remoting/protocol/video_stream.h"
 #include "remoting/signaling/signaling_address.h"
@@ -41,7 +42,27 @@ MockCursorShapeStub::~MockCursorShapeStub() = default;
 MockVideoStub::MockVideoStub() = default;
 MockVideoStub::~MockVideoStub() = default;
 
-MockSession::MockSession() = default;
+void MockVideoStub::ProcessVideoPacket(
+    std::unique_ptr<VideoPacket> video_packet,
+    base::OnceClosure done) {
+  ProcessVideoPacketPtr(video_packet.get(), &done);
+}
+
+MockSession::MockSession() {
+  ON_CALL(*this, SetEventHandler(testing::_))
+      .WillByDefault(
+          [this](Session::EventHandler* handler) { event_handler_ = handler; });
+  ON_CALL(*this, error()).WillByDefault([this]() { return error_; });
+  ON_CALL(*this, Close(testing::_, testing::_, testing::_))
+      .WillByDefault([this](ErrorCode error, std::string_view error_details,
+                            const SourceLocation& location) {
+        error_ = error;
+        if (event_handler_) {
+          event_handler_->OnSessionStateChange(
+              error == ErrorCode::OK ? Session::CLOSED : Session::FAILED);
+        }
+      });
+}
 MockSession::~MockSession() = default;
 
 MockSessionManager::MockSessionManager() = default;

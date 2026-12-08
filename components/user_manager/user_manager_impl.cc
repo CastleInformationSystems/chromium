@@ -19,6 +19,7 @@
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/format_macros.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -121,7 +122,6 @@ const char UserManagerImpl::kDeprecatedArcKioskUsersHistogramName[] =
     "Kiosk.DeprecatedArcKioskUsers";
 // static
 BASE_FEATURE(kRemoveDeprecatedArcKioskUsersOnStartup,
-             "RemoveDeprecatedArcKioskUsersOnStartup",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 UserManagerImpl::UserManagerImpl(std::unique_ptr<Delegate> delegate,
@@ -614,6 +614,80 @@ bool UserManagerImpl::RemoveStaleEphemeralUsers() {
   return changed;
 }
 
+void UserManagerImpl::SetMaxUserProfiles(std::optional<int> max_user_profiles) {
+  if (max_user_profiles.has_value() && max_user_profiles.value() <= 0) {
+    max_user_profiles_ = std::nullopt;
+  } else {
+    max_user_profiles_ = max_user_profiles;
+  }
+}
+
+std::optional<int> UserManagerImpl::GetMaxUserProfiles() const {
+  return max_user_profiles_;
+}
+
+bool UserManagerImpl::TrimExcessUsers() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Trimming is only supported on the login screen, because removing a user
+  // that owns a running session is not safe. Report the misuse, but keep the
+  // browser alive and leave the user list untouched.
+  if (IsUserLoggedIn()) {
+    base::debug::DumpWithoutCrashing();
+    return false;
+  }
+  if (!max_user_profiles_.has_value() || max_user_profiles_.value() <= 0) {
+    return false;
+  }
+
+  const int max_allowed = max_user_profiles_.value();
+  const auto owner_id = GetOwnerAccountId();
+
+  // Snapshot list of candidate GAIA user AccountIds to avoid pointer
+  // invalidation.
+  std::vector<AccountId> gaia_users;
+  for (const User* user : persisted_users_) {
+    if (user->HasGaiaAccount()) {
+      gaia_users.push_back(user->GetAccountId());
+    }
+  }
+
+  if (static_cast<int>(gaia_users.size()) <= max_allowed) {
+    return false;
+  }
+
+  bool changed = false;
+  size_t current_count = gaia_users.size();
+  // `persisted_users_` has MRU at begin() and LRU at rbegin().
+  // Prune from oldest (back) to newest (front).
+  for (auto it = gaia_users.rbegin(); it != gaia_users.rend(); ++it) {
+    if (static_cast<int>(current_count) <= max_allowed) {
+      break;
+    }
+    const AccountId& account_id = *it;
+    const User* user = FindUser(account_id);
+    if (!user) {
+      continue;
+    }
+
+    // The owner is never removed. Logged in users, non-GAIA users and other
+    // non-removable users are filtered out by `CanUserBeRemoved()`.
+    if (account_id == owner_id || !CanUserBeRemoved(user)) {
+      continue;
+    }
+
+    // `RemoveUserInternal()` waits for the owner ID to be resolved before it
+    // removes anything. Callers are expected to have it resolved already (e.g.
+    // `PolicyUserManagerController` sets it from the same trusted device
+    // policies), so that the removal, and thus the update of
+    // `persisted_users_`, happens synchronously here.
+    RemoveUserInternal(account_id,
+                       UserRemovalReason::DEVICE_MAX_USERS_EXCEEDED);
+    --current_count;
+    changed = true;
+  }
+  return changed;
+}
+
 void UserManagerImpl::CleanStaleUserInformationFor(
     const AccountId& account_id) {
   KnownUser known_user(local_state_);
@@ -859,15 +933,21 @@ std::optional<std::string> UserManagerImpl::GetOwnerEmail() {
 }
 
 void UserManagerImpl::RecordOwner(const AccountId& owner) {
+  RecordOwner(*local_state_, owner.GetUserEmail());
+}
+
+// static
+void UserManagerImpl::RecordOwner(PrefService& local_state,
+                                  std::string_view user_email) {
   base::DictValue owner_dict;
   owner_dict.Set(prefs::kOwnerAccountType,
                  static_cast<int>(OwnerAccountType::kGoogleEmail));
-  owner_dict.Set(prefs::kOwnerAccountIdentity, owner.GetUserEmail());
-  local_state_->SetDict(prefs::kOwnerAccount, std::move(owner_dict));
+  owner_dict.Set(prefs::kOwnerAccountIdentity, user_email);
+  local_state.SetDict(prefs::kOwnerAccount, std::move(owner_dict));
   // The information about the owner might be needed for recovery if Chrome
   // crashes before establishing ownership, so it needs to be written on disk as
   // soon as possible.
-  local_state_->CommitPendingWrite();
+  local_state.CommitPendingWrite();
 }
 
 void UserManagerImpl::UpdateUserAccountData(

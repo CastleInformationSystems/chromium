@@ -19,9 +19,6 @@ import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
-import org.chromium.components.browser_ui.site_settings.ContentSettingsResources;
-import org.chromium.components.browser_ui.site_settings.SingleCategorySettings;
-import org.chromium.components.browser_ui.site_settings.SiteSettingsCategory;
 
 @NullMarked
 public abstract class SafetyHubBaseFragment extends ChromeBaseSettingsFragment {
@@ -58,9 +55,8 @@ public abstract class SafetyHubBaseFragment extends ChromeBaseSettingsFragment {
             SnackbarManager.SnackbarController controller,
             Object actionData) {
         Activity activity = ApplicationStatus.getLastTrackedFocusedActivity();
-        if (activity instanceof SnackbarManager.SnackbarManageable) {
-            SnackbarManager snackbarManager =
-                    ((SnackbarManager.SnackbarManageable) activity).getSnackbarManager();
+        if (activity instanceof SnackbarManager.SnackbarManageable manageable) {
+            SnackbarManager snackbarManager = manageable.getSnackbarManager();
             if (snackbarManager != null) {
                 showSnackbar(snackbarManager, text, identifier, controller, actionData);
             }
@@ -81,24 +77,11 @@ public abstract class SafetyHubBaseFragment extends ChromeBaseSettingsFragment {
     }
 
     protected void startSettings(Class<? extends Fragment> fragment) {
-        SettingsNavigationFactory.createSettingsNavigation()
+        SettingsNavigationFactory.createSettingsNavigation(getContext())
                 .startSettings(
                         getContext(),
                         fragment,
                         /* fragmentArgs= */ null,
                         /* addToBackStack= */ true);
-    }
-
-    protected void launchSiteSettingsActivity(@SiteSettingsCategory.Type int category) {
-        Bundle extras = new Bundle();
-        extras.putString(
-                SingleCategorySettings.EXTRA_CATEGORY,
-                SiteSettingsCategory.preferenceKey(category));
-        extras.putString(
-                SingleCategorySettings.EXTRA_TITLE,
-                getContext().getString(ContentSettingsResources.getTitleForCategory(category)));
-
-        SettingsNavigationFactory.createSettingsNavigation()
-                .startSettings(getContext(), SingleCategorySettings.class, extras);
     }
 }

@@ -7,7 +7,10 @@
 
 #include <vector>
 
+#include "base/check.h"
+#include "base/types/expected.h"
 #include "components/viz/common/quads/frame_interval_inputs.h"
+#include "mojo/public/cpp/bindings/deserialization_error.h"
 #include "services/viz/public/mojom/compositing/frame_interval_inputs.mojom-shared.h"
 
 namespace mojo {
@@ -17,8 +20,8 @@ struct EnumTraits<viz::mojom::ContentFrameIntervalType,
                   viz::ContentFrameIntervalType> {
   static viz::mojom::ContentFrameIntervalType ToMojom(
       viz::ContentFrameIntervalType type);
-  static bool FromMojom(viz::mojom::ContentFrameIntervalType input,
-                        viz::ContentFrameIntervalType* out);
+  static viz::ContentFrameIntervalType FromMojom(
+      viz::mojom::ContentFrameIntervalType input);
 };
 
 template <>
@@ -31,6 +34,9 @@ struct StructTraits<viz::mojom::ContentFrameIntervalInfoDataView,
 
   static base::TimeDelta frame_interval(
       const viz::ContentFrameIntervalInfo& info) {
+    // Read() rejects negative intervals. Also check here, so a client bug that
+    // produces one crashes in the client, where the stack shows its source.
+    CHECK(!info.frame_interval.is_negative());
     return info.frame_interval;
   }
 
@@ -38,8 +44,9 @@ struct StructTraits<viz::mojom::ContentFrameIntervalInfoDataView,
     return info.duplicate_count;
   }
 
-  static bool Read(viz::mojom::ContentFrameIntervalInfoDataView info,
-                   viz::ContentFrameIntervalInfo* out);
+  static base::expected<void, DeserializationError> Read(
+      viz::mojom::ContentFrameIntervalInfoDataView info,
+      viz::ContentFrameIntervalInfo* out);
 };
 
 template <>
@@ -72,8 +79,9 @@ struct StructTraits<viz::mojom::FrameIntervalInputsDataView,
     return inputs.has_only_content_frame_interval_updates;
   }
 
-  static bool Read(viz::mojom::FrameIntervalInputsDataView inputs,
-                   viz::FrameIntervalInputs* out);
+  static base::expected<void, DeserializationError> Read(
+      viz::mojom::FrameIntervalInputsDataView inputs,
+      viz::FrameIntervalInputs* out);
 };
 
 }  // namespace mojo

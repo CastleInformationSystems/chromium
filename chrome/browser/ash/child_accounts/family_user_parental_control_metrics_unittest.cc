@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "ash/constants/ash_pref_names.h"
 #include "base/containers/flat_map.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
@@ -26,8 +27,6 @@
 #include "chrome/browser/ash/child_accounts/time_limits/app_time_limits_policy_builder.h"
 #include "chrome/browser/ash/child_accounts/time_limits/app_types.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/experiences/arc/test/fake_app_instance.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -36,6 +35,7 @@
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/message_center/message_center.h"
 
 namespace ash {
 
@@ -45,7 +45,7 @@ constexpr base::TimeDelta kOneHour = base::Hours(1);
 constexpr base::TimeDelta kOneDay = base::Days(1);
 constexpr char kStartTime[] = "1 Jan 2020 21:15";
 
-const app_time::AppId kArcApp(apps::AppType::kArc, "packageName");
+constexpr char kArcPackageName[] = "packageName";
 
 }  // namespace
 
@@ -59,6 +59,8 @@ class FamilyUserParentalControlMetricsTest : public testing::Test {
     base::TimeDelta forward_by = start_time - base::Time::Now();
     EXPECT_LT(base::TimeDelta(), forward_by);
     task_environment_.AdvanceClock(forward_by);
+
+    message_center::MessageCenter::Initialize();
 
     // Build a child profile.
     std::unique_ptr<sync_preferences::TestingPrefServiceSyncable> prefs =
@@ -76,6 +78,7 @@ class FamilyUserParentalControlMetricsTest : public testing::Test {
   void TearDown() override {
     parental_control_metrics_.reset();
     profile_.reset();
+    message_center::MessageCenter::Shutdown();
   }
 
  protected:
@@ -90,6 +93,8 @@ class FamilyUserParentalControlMetricsTest : public testing::Test {
   void OnNewDay() { parental_control_metrics_->OnNewDay(); }
 
   PrefService* GetPrefs() { return profile_->GetPrefs(); }
+
+  const app_time::AppId arc_app_{apps::AppType::kArc, kArcPackageName};
 
   std::unique_ptr<TestingProfile> profile_;
   content::BrowserTaskEnvironment task_environment_{
@@ -119,7 +124,7 @@ TEST_F(FamilyUserParentalControlMetricsTest, BedAndScreenTimeLimitMetrics) {
       /*quota*/ kOneHour,
       /*last_updated=*/base::Time::Now());
 
-  GetPrefs()->SetDict(prefs::kUsageTimeLimit, policy_content.Clone());
+  GetPrefs()->SetDict(ash::prefs::kUsageTimeLimit, policy_content.Clone());
 
   histogram_tester_.ExpectBucketCount(
       ChildUserService::GetTimeLimitPolicyTypesHistogramNameForTest(),
@@ -167,7 +172,7 @@ TEST_F(FamilyUserParentalControlMetricsTest, OverrideTimeLimitMetrics) {
       /*action=*/usage_time_limit::TimeLimitOverride::Action::kLock,
       /*created_at=*/base::Time::Now() - kOneDay,
       /*duration=*/base::Hours(2));
-  GetPrefs()->SetDict(prefs::kUsageTimeLimit, policy_content.Clone());
+  GetPrefs()->SetDict(ash::prefs::kUsageTimeLimit, policy_content.Clone());
 
   // The override time limit policy would not get reported since the difference
   // between reported and created time are greater than 1 day.
@@ -188,7 +193,7 @@ TEST_F(FamilyUserParentalControlMetricsTest, OverrideTimeLimitMetrics) {
       /*action=*/usage_time_limit::TimeLimitOverride::Action::kLock,
       /*created_at=*/base::Time::Now() - base::Hours(23),
       /*duration=*/base::Hours(2));
-  GetPrefs()->SetDict(prefs::kUsageTimeLimit, policy_content.Clone());
+  GetPrefs()->SetDict(ash::prefs::kUsageTimeLimit, policy_content.Clone());
 
   // The override time limit policy would get reported since the created
   // time and reported time are within 1 day.
@@ -227,8 +232,8 @@ TEST_F(FamilyUserParentalControlMetricsTest, AppTimeLimitMetrics) {
   arc_app_test_.PostProfileSetUp(profile_.get());
   arc_app_test_.app_instance()->set_icon_response_type(
       arc::FakeAppInstance::IconResponseType::ICON_RESPONSE_SKIP);
-  EXPECT_EQ(apps::AppType::kArc, kArcApp.app_type());
-  std::string package_name = kArcApp.app_id();
+  EXPECT_EQ(apps::AppType::kArc, arc_app_.app_type());
+  std::string package_name = arc_app_.app_id();
   arc_app_test_.AddPackage(CreateArcAppPackage(package_name)->Clone());
   std::vector<arc::mojom::AppInfoPtr> apps;
   apps.emplace_back(CreateArcAppInfo(package_name, package_name));
@@ -237,7 +242,7 @@ TEST_F(FamilyUserParentalControlMetricsTest, AppTimeLimitMetrics) {
   // Add limit policy to the Chrome and the Arc app.
   {
     app_time::AppTimeLimitsPolicyBuilder builder;
-    builder.AddAppLimit(kArcApp,
+    builder.AddAppLimit(arc_app_,
                         app_time::AppLimit(app_time::AppRestriction::kTimeLimit,
                                            base::Hours(1), base::Time::Now()));
     builder.AddAppLimit(app_time::GetChromeAppId(),
@@ -245,7 +250,7 @@ TEST_F(FamilyUserParentalControlMetricsTest, AppTimeLimitMetrics) {
                                            base::Hours(1), base::Time::Now()));
 
     builder.SetResetTime(6, 0);
-    GetPrefs()->SetDict(prefs::kPerAppTimeLimitsPolicy,
+    GetPrefs()->SetDict(ash::prefs::kPerAppTimeLimitsPolicy,
                         builder.value().Clone());
   }
 

@@ -6,22 +6,22 @@
 #include "base/test/gmock_expected_support.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
 #include "chrome/browser/glic/actor/glic_actor_functional_browsertest.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "content/public/test/browser_test.h"
 
 namespace glic::actor {
 namespace {
 
+using ::actor::ScopedMockTabObservationResult;
 using ::base::test::ValueIs;
 using ::optimization_guide::proto::Actions;
 using ::optimization_guide::proto::ActionsResult;
 using ::optimization_guide::proto::ClickAction;
+using ::optimization_guide::proto::TabObservation;
+using ::page_content_annotations::FetchPageContextResult;
 
-class GlicActorContextFetchFunctionalBrowserTest
-    : public GlicActorFunctionalBrowserTestBase {
- public:
-  GlicActorContextFetchFunctionalBrowserTest() = default;
-  ~GlicActorContextFetchFunctionalBrowserTest() override = default;
-};
+using GlicActorContextFetchFunctionalBrowserTest =
+    GlicActorFunctionalBrowserTestBase;
 
 IN_PROC_BROWSER_TEST_F(GlicActorContextFetchFunctionalBrowserTest,
                        RetryFailedContextFetchAfterPerformActions) {

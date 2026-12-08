@@ -6,6 +6,7 @@
 
 #include <tuple>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_functions.h"
@@ -26,7 +27,6 @@
 #include "services/network/throttling/throttling_network_interceptor.h"
 #include "services/network/throttling/throttling_p2p_network_interceptor.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
-#include "third_party/webrtc/media/base/rtp_utils.h"
 #include "third_party/webrtc/rtc_base/time_utils.h"
 
 namespace {
@@ -169,8 +169,6 @@ SetTosArguments GetSetTosEnumForLogging(net::DiffServCodePoint dscp,
 }  // namespace
 
 namespace network {
-
-BASE_FEATURE(kP2PSocketSendRetry, base::FEATURE_ENABLED_BY_DEFAULT);
 
 P2PPendingPacket::P2PPendingPacket(
     const net::IPEndPoint& to,
@@ -375,7 +373,9 @@ bool P2PSocketUdp::HandleReadResult(int result) {
       }
     }
 
-    delegate_->DumpPacket(data, true);
+    if (delegate_) {
+      delegate_->DumpPacket(data, true);
+    }
     net::DscpAndEcn last_tos =
         socket_ == nullptr
             ? net::DscpAndEcn(net::DSCP_DEFAULT, net::ECN_DEFAULT)
@@ -418,6 +418,16 @@ bool P2PSocketUdp::DoSend(P2PPendingPacket packet) {
   int64_t send_time_us = webrtc::TimeMicros();
   int64_t send_time_ms = send_time_us / 1000;
 
+  if (base::FeatureList::IsEnabled(kEnforceP2PSocketPortRestrictions)) {
+    if (!net::IsPortAllowedForScheme(packet.to.port(), "stun")) {
+      // Drop the packet without destroying the socket. The renderer expects
+      // send completions in order for all packets it generates.
+      send_completions_.emplace_back(packet.id, packet.packet_options.packet_id,
+                                     send_time_ms);
+      return true;
+    }
+  }
+
   if (!net::IsPortAllowedForIpEndpoint(packet.to)) {
     OnError();
     return false;
@@ -457,11 +467,8 @@ bool P2PSocketUdp::DoSend(P2PPendingPacket packet) {
       static_cast<net::DiffServCodePoint>(packet.packet_options.dscp),
       packet.packet_options.ect_1 ? net::ECN_ECT1 : net::ECN_NOT_ECT);
 
-  webrtc::ApplyPacketOptions(
-      webrtc::ArrayView<uint8_t>(packet.data->bytes(), packet.size),
-      packet.packet_options.packet_time_params, send_time_us);
   bool success = DoSendToSocket(packet, send_time_ms);
-  if (success) {
+  if (success && delegate_) {
     delegate_->DumpPacket(packet.data->first(packet.size), /*incoming=*/false);
   }
   return success;
@@ -538,10 +545,6 @@ void P2PSocketUdp::SendQueuedPackets() {
 }
 
 bool P2PSocketUdp::IsRetryableSendError(int socket_result_code) const {
-  if (!base::FeatureList::IsEnabled(kP2PSocketSendRetry)) {
-    return false;
-  }
-
   if (socket_result_code != net::ERR_NO_BUFFER_SPACE) {
     return false;
   }
@@ -551,12 +554,6 @@ bool P2PSocketUdp::IsRetryableSendError(int socket_result_code) const {
 void P2PSocketUdp::StartSendRetryTimer(P2PPendingPacket packet,
                                        int64_t send_time_ms) {
   CHECK_LT(send_retry_count_, kMaxSendRetries);
-
-  if (send_retry_count_ == 0) {
-    // Record the timestamp of the first retry attempt to measure the total
-    // delay for this packet's retries.
-    send_retry_start_time_ = base::Time::Now();
-  }
 
   // Double the `delay` interval for each retry.
   base::TimeDelta delay = base::Milliseconds(UINT64_C(1) << send_retry_count_);
@@ -592,21 +589,10 @@ bool P2PSocketUdp::HandleSendResult(uint64_t packet_id,
                                     int64_t send_time_ms,
                                     int result) {
   CHECK(!send_pending_);
+  send_retry_count_ = 0;
 
   int result_to_record = std::min(result, static_cast<int>(net::OK));
   UMA_HISTOGRAM_SPARSE("WebRTC.P2P.UDP.SendResult", result_to_record);
-
-  if (send_retry_count_ > 0) {
-    send_retry_count_ = 0;
-
-    // Record the final outcome of the retry to determine effectiveness.
-    base::UmaHistogramSparse("WebRTC.P2P.UDP.SendRetryResult",
-                             result_to_record);
-
-    // Also record how long the retry stalled.
-    base::TimeDelta delay_time_ms = base::Time::Now() - send_retry_start_time_;
-    base::UmaHistogramTimes("WebRTC.P2P.UDP.SendRetryDelay", delay_time_ms);
-  }
 
   // End the in-process "UdpAsyncSendTo" event.
   TRACE_EVENT_END("p2p", perfetto::Track(packet_id), "result", result);

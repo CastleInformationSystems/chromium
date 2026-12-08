@@ -113,7 +113,13 @@ public class EducationalTipModuleMediator {
         }
         mModel.set(
                 EducationalTipModuleProperties.MODULE_BUTTON_ON_CLICK_LISTENER,
-                v -> assumeNonNull(mEducationalTipCardProvider).onCardClicked());
+                _ -> {
+                    if (mEducationalTipCardProvider == null) return;
+                    mEducationalTipCardProvider.onCardClicked();
+                });
+        mModel.set(
+                EducationalTipModuleProperties.USE_TRANSPARENT_ICON_BACKGROUND,
+                mEducationalTipCardProvider.useTransparentIconBackground());
 
         mModuleDelegate.onDataReady(mModuleType, mModel);
     }
@@ -140,7 +146,7 @@ public class EducationalTipModuleMediator {
                 } else {
                     notifyDefaultBrowserPromoVisible();
                     mTracker.addOnInitializedCallback(
-                            (T) ->
+                            _ ->
                                     mTracker.shouldTriggerHelpUi(
                                             FeatureConstants.DEFAULT_BROWSER_PROMO_MAGIC_STACK));
                 }

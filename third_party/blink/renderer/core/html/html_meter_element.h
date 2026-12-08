@@ -35,6 +35,10 @@ class CORE_EXPORT HTMLMeterElement final : public HTMLElement {
   explicit HTMLMeterElement(Document&);
   ~HTMLMeterElement() override;
 
+  ElementType GetElementType() const final {
+    return ElementType::kHTMLMeterElement;
+  }
+
   enum GaugeRegion {
     kGaugeRegionOptimum,
     kGaugeRegionSuboptimal,
@@ -67,6 +71,9 @@ class CORE_EXPORT HTMLMeterElement final : public HTMLElement {
   void AdjustStyle(ComputedStyleBuilder& builder) override;
 
   void Trace(Visitor*) const override;
+
+ protected:
+  bool SupportsBaseAppearanceInternal(BaseAppearanceValue) const override;
 
  private:
   bool IsLabelable() const override { return true; }

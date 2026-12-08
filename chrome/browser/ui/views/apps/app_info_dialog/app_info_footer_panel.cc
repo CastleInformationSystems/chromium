@@ -5,7 +5,6 @@
 #include "chrome/browser/ui/views/apps/app_info_dialog/app_info_footer_panel.h"
 
 #include "base/functional/callback_helpers.h"
-#include "base/memory/ptr_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
@@ -17,8 +16,6 @@
 #include "extensions/common/extension.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
-#include "ui/events/event.h"
-#include "ui/gfx/geometry/insets.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
@@ -26,6 +23,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/public/cpp/shelf_model.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "chrome/browser/ui/ash/shelf/app_shortcut_shelf_item_controller.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller_util.h"
@@ -122,7 +120,7 @@ void AppInfoFooterPanel::OnExtensionUninstallDialogClosed(
 }
 
 void AppInfoFooterPanel::CreateShortcuts() {
-  DCHECK(CanCreateShortcuts(app_));
+  CHECK(CanCreateShortcuts(app_), base::NotFatalUntil::M162);
   chrome::ShowCreateChromeAppShortcutsDialog(GetWidget()->GetNativeWindow(),
                                              profile_, app_, base::DoNothing());
 }
@@ -140,10 +138,10 @@ bool AppInfoFooterPanel::CanCreateShortcuts(const extensions::Extension* app) {
 
 #if BUILDFLAG(IS_CHROMEOS)
 void AppInfoFooterPanel::SetPinnedToShelf(bool value) {
-  DCHECK(CanSetPinnedToShelf(profile_, app_));
+  CHECK(CanSetPinnedToShelf(profile_, app_), base::NotFatalUntil::M162);
   ash::ShelfModel* shelf_model =
       ChromeShelfController::instance()->shelf_model();
-  DCHECK(shelf_model);
+  CHECK(shelf_model, base::NotFatalUntil::M162);
   ash::ShelfModel::ScopedUserTriggeredMutation user_triggered(shelf_model);
   if (value) {
     PinAppWithIDToShelf(app_->id());
@@ -166,7 +164,7 @@ bool AppInfoFooterPanel::CanSetPinnedToShelf(Profile* profile,
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 void AppInfoFooterPanel::UninstallApp() {
-  DCHECK(CanUninstallApp(profile_, app_));
+  CHECK(CanUninstallApp(profile_, app_), base::NotFatalUntil::M162);
   extension_uninstall_dialog_ = extensions::ExtensionUninstallDialog::Create(
       profile_, GetWidget()->GetNativeWindow(), this);
   extension_uninstall_dialog_->ConfirmUninstall(

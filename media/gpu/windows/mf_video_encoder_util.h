@@ -113,6 +113,10 @@ static constexpr uint8_t kAV1MaxQuantizer = 56;
 // scenarios.
 static constexpr uint8_t kH264MinQuantizer = 16;
 static constexpr uint8_t kH264MaxQuantizer = 51;
+// Maximum quantizer applied by the H.264 SW bitrate controller for desktop
+// sources. It keeps minimum video quality at the expense of motion. The value
+// is determined by examining the subjective quality of the encoded video.
+static constexpr uint8_t kH264DesktopSWBRCMaxQuantizer = 35;
 
 #if BUILDFLAG(ENABLE_PLATFORM_HEVC)
 // For H.265, ideally we may reuse Min/MaxQp for H.264 from
@@ -122,6 +126,19 @@ static constexpr uint8_t kH264MaxQuantizer = 51;
 static constexpr uint8_t kH265MinQuantizer = 10;
 static constexpr uint8_t kH265MaxQuantizer = 42;
 #endif  // BUILDFLAG(ENABLE_PLATFORM_HEVC)
+
+// Shuts down an activated IMFActivate on scope exit.
+class ScopedActivationShutdown {
+ public:
+  explicit ScopedActivationShutdown(IMFActivate* activate);
+  ~ScopedActivationShutdown();
+
+  ScopedActivationShutdown(const ScopedActivationShutdown&) = delete;
+  ScopedActivationShutdown& operator=(const ScopedActivationShutdown&) = delete;
+
+ private:
+  ComMFActivate activate_;
+};
 
 // Returns true if |qp| is a valid quantizer parameter for |codec|.
 bool IsValidQp(VideoCodec codec, uint64_t qp);
@@ -159,11 +176,13 @@ std::vector<Microsoft::WRL::ComPtr<IMFActivate>> EnumerateHardwareEncoders(
     VideoCodec codec);
 
 // Get the maximum supported framerate and resolution combinations for the given
-// codec and HMFT. If |allow_set_output_type| is true, it will try to set the
-// output type to get the maximum supported framerate and resolution; otherwise,
-// we merely query the maximum supported macroblocks per second for calculation.
+// codec and HMFT from |vendor|. If |allow_set_output_type| is true, it will try
+// to set the output type to get the maximum supported framerate and resolution;
+// otherwise, we merely query the maximum supported macroblocks per second for
+// calculation.
 std::vector<FramerateAndResolution> GetMaxFramerateAndResolutionsFromMFT(
     VideoCodec codec,
+    DriverVendor vendor,
     IMFTransform* encoder,
     bool allow_set_output_type);
 
@@ -172,6 +191,11 @@ gfx::Size GetMinResolution(VideoCodec codec, DriverVendor vendor);
 
 // Get the hash of the CLSID of the IMFActivate instance.
 size_t GetMFTGuidHash(IMFActivate* activate);
+
+// Returns whether Media Foundation D3D video processing should be used,
+// taking both feature flags and driver workarounds into account.
+bool IsMediaFoundationD3DVideoProcessingEnabled(
+    const gpu::GpuDriverBugWorkarounds& workarounds);
 
 }  // namespace media
 

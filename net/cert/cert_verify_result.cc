@@ -15,28 +15,17 @@
 
 namespace net {
 
-CertVerifyResult::CertVerifyResult() {
-  Reset();
-}
-
-CertVerifyResult::CertVerifyResult(const CertVerifyResult& other) {
-  *this = other;
-}
-
+CertVerifyResult::CertVerifyResult() = default;
+CertVerifyResult::CertVerifyResult(const CertVerifyResult& other) = default;
+CertVerifyResult& CertVerifyResult::operator=(const CertVerifyResult& other) =
+    default;
+CertVerifyResult::CertVerifyResult(CertVerifyResult&& other) = default;
+CertVerifyResult& CertVerifyResult::operator=(CertVerifyResult&& other) =
+    default;
 CertVerifyResult::~CertVerifyResult() = default;
 
 void CertVerifyResult::Reset() {
-  verified_cert = nullptr;
-  cert_status = 0;
-  is_issued_by_known_root = false;
-
-  public_key_hashes.clear();
-  ocsp_result = bssl::OCSPVerifyResult();
-
-  scts.clear();
-  policy_compliance =
-      ct::CTPolicyCompliance::CT_POLICY_COMPLIANCE_DETAILS_NOT_AVAILABLE;
-  ct_requirement_status = ct::CTRequirementsStatus::CT_NOT_REQUIRED;
+  *this = CertVerifyResult();
 }
 
 base::DictValue CertVerifyResult::NetLogParams(int net_error) const {
@@ -55,7 +44,9 @@ base::DictValue CertVerifyResult::NetLogParams(int net_error) const {
 
   base::ListValue hashes;
   for (const auto& public_key_hash : public_key_hashes)
-    hashes.Append(HashValue(public_key_hash).ToString());
+    hashes.Append(
+        HashValue(net::HashValueTag::HASH_VALUE_SHA256, public_key_hash)
+            .ToString());
   dict.Set("public_key_hashes", std::move(hashes));
 
   dict.Set("scts", net::NetLogSignedCertificateTimestampParams(&scts));

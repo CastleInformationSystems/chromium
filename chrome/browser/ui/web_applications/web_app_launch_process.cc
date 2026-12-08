@@ -7,18 +7,24 @@
 #include "base/debug/crash_logging.h"
 #include "base/files/file_path.h"
 #include "base/memory/values_equivalent.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "build/build_config.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/share_target_utils.h"
+#include "chrome/browser/ui/web_applications/web_app_launch_navigation_handle_user_data.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
 #include "chrome/browser/web_applications/web_app.h"
@@ -30,19 +36,48 @@
 #include "components/services/app_service/public/cpp/intent_util.h"
 #include "components/webapps/browser/launch_queue/launch_queue.h"
 #include "extensions/common/constants.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/display/scoped_display_for_new_windows.h"
+#include "ui/display/types/display_constants.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
 #endif
 
 namespace web_app {
 
 namespace {
+
+// Returns the most recently activated tabbed (TYPE_NORMAL) browser for
+// `profile`, filtered by `display_id` when it is not kInvalidDisplayId.
+// Browsers scheduled for deletion are excluded.
+BrowserWindowInterface* FindTabbedBrowser(Profile* profile,
+                                          int64_t display_id) {
+  BrowserWindowInterface* match = nullptr;
+  ProfileBrowserCollection::GetForProfile(profile)->ForEach(
+      [&match, display_id](BrowserWindowInterface* browser) {
+        if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+            browser->IsDeleteScheduled()) {
+          return true;
+        }
+        if (display_id != display::kInvalidDisplayId &&
+            display::Screen::Get()
+                    ->GetDisplayNearestWindow(
+                        browser->GetWindow()->GetNativeWindow())
+                    .id() != display_id) {
+          return true;
+        }
+        match = browser;
+        return false;  // stop iterating
+      },
+      BrowserCollection::Order::kActivation);
+  return match;
+}
 
 std::optional<GURL> GetProtocolHandlingTranslatedUrl(
     OsIntegrationManager& os_integration_manager,
@@ -81,8 +116,17 @@ content::WebContents* WebAppLaunchProcess::CreateAndRun(
     WebAppRegistrar& registrar,
     OsIntegrationManager& os_integration_manager,
     const apps::AppLaunchParams& params) {
-  return WebAppLaunchProcess(profile, registrar, os_integration_manager, params)
-      .Run();
+  content::WebContents* web_contents =
+      WebAppLaunchProcess(profile, registrar, os_integration_manager, params)
+          .Run();
+  if (web_contents) {
+    // A launch can reuse a pinned home tab without navigating. Request
+    // revalidation even when no launch params will be delivered.
+    if (auto* tab_helper = WebAppTabHelper::FromWebContents(web_contents)) {
+      tab_helper->ScheduleOriginAssociationRevalidation(params.app_id);
+    }
+  }
+  return web_contents;
 }
 
 // static
@@ -111,8 +155,8 @@ WebAppLaunchProcess::WebAppLaunchProcess(
       web_app_(registrar_->GetAppById(params.app_id)) {}
 
 content::WebContents* WebAppLaunchProcess::Run() {
-  if (Browser::GetCreationStatusForProfile(&profile_.get()) !=
-          Browser::CreationStatus::kOk ||
+  if (GetBrowserWindowCreationStatusForProfile(profile_.get()) !=
+          BrowserWindowInterface::CreationStatus::kOk ||
       !registrar_->AppMatches(params_->app_id,
                               WebAppFilter::IsAppSurfaceableToUser())) {
     return nullptr;
@@ -129,8 +173,11 @@ content::WebContents* WebAppLaunchProcess::Run() {
 
   auto web_app_scope = registrar_->GetEffectiveScope(params_->app_id);
   CHECK(web_app_scope);
+  // File handling action URLs (`launch_url`) must be within the app's primary
+  // scope rather than `scope_extensions`.
   LaunchUrlInScopeResult in_scope_result =
-      web_app_scope->GetScopeScore(launch_url) > 0
+      web_app_scope->GetScopeScore(
+          launch_url, {.exclude_scope_extensions = is_file_handling}) > 0
           ? LaunchUrlInScopeResult::kInScope
           : LaunchUrlInScopeResult::kNotInScope;
 #if BUILDFLAG(IS_CHROMEOS)
@@ -179,28 +226,147 @@ content::WebContents* WebAppLaunchProcess::Run() {
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-  auto [browser, is_new_browser] = EnsureBrowser();
+  // During install, shortcut urls are required to be in-scope. But some users &
+  // admins create custom shortcuts to launch weirdly configured apps with
+  // out-of-scope but same-origin urls. So specifically also allow same-origin
+  // urls to be launched here, even if they are not in scope, except for file
+  // handling launches whose action URL must be in the primary scope.
+  if (in_scope_result == LaunchUrlInScopeResult::kNotInScope &&
+      (is_file_handling ||
+       !url::IsSameOriginWith(launch_url, web_app_scope->scope()))) {
+    launch_url = registrar_->GetAppStartUrl(params_->app_id);
+    // If this was a file handler launch, then it would be unexpected that a
+    // file handle exists if we are resetting the URL. Thus, reset to only a
+    // regular launch.
+    is_file_handling = false;
+  }
 
-  NavigateResult navigate_result =
-      MaybeNavigateBrowser(browser, is_new_browser, launch_url, share_target);
-  content::WebContents* web_contents = navigate_result.web_contents;
-  if (!web_contents) {
+  BrowserWindowInterface* browser = MaybeFindBrowserForLaunch();
+  bool is_new_browser = false;
+  if (browser) {
+    browser->GetWindow()->Activate();
+  } else {
+    browser = CreateBrowserForLaunch();
+    is_new_browser = true;
+  }
+  base::WeakPtr<BrowserWindowInterface> browser_weak = browser->GetWeakPtr();
+  browser->GetWindow()->Show();
+  if (!browser_weak) {
     return nullptr;
   }
 
-  MaybeEnqueueWebLaunchParams(
-      launch_url, is_file_handling, web_contents,
-      /*started_new_navigation=*/navigate_result.did_navigate);
+  ui::mojom::WindowOpenDisposition navigation_disposition =
+      GetNavigationDisposition(is_new_browser);
+  content::WebContents* existing_tab =
+      browser->GetTabStripModel()->GetActiveWebContents();
+  bool open_in_new_window =
+      !existing_tab ||
+      navigation_disposition != ui::mojom::WindowOpenDisposition::kCurrentTab;
 
-  UpdateLaunchStats(web_contents, params_->app_id, launch_url);
-  RecordLaunchMetrics(params_->app_id, params_->container,
-                      params_->launch_source, launch_url, web_contents);
+  auto* const app_controller = web_app::AppBrowserController::From(browser);
+  if (app_controller && app_controller->IsUrlInHomeTabScope(launch_url)) {
+    // Navigations to the home tab URL in tabbed apps should happen in the home
+    // tab.
+    browser->GetTabStripModel()->ActivateTabAt(0);
+    content::WebContents* home_tab_web_contents =
+        browser->GetTabStripModel()->GetWebContentsAt(0);
+    GURL previous_home_tab_url = home_tab_web_contents->GetLastCommittedURL();
+    if (previous_home_tab_url == launch_url) {
+      // URL is identical so no need for the navigation.
+      return home_tab_web_contents;
+    }
+    navigation_disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
+  }
 
-  return web_contents;
+  webapps::LaunchParams launch_params;
+  launch_params.set_app_id(web_app_->app_id());
+  launch_params.set_target_url(launch_url);
+  launch_params.set_paths(is_file_handling ? params_->launch_files
+                                           : std::vector<base::FilePath>());
+  // In the case of prevent-close, we do not navigate but instead focus the
+  // existing window.
+  bool app_wants_focus_existing_without_navigation =
+      GetLaunchHandler().NeverNavigateExistingClients() ||
+      registrar_->IsPreventCloseEnabled(params_->app_id);
+  if (!open_in_new_window && app_wants_focus_existing_without_navigation) {
+    auto* tab_helper = WebAppTabHelper::FromWebContents(existing_tab);
+    if (tab_helper->pending_launch_app_id() == params_->app_id) {
+      // This WebContents is already handling a launch for this app. It may
+      // currently be out of scope but the in progress app launch will put it
+      // back in scope. The new app launch params are added on here, so that
+      // it can be tied to the current navigation.
+      if (auto holder = tab_helper->pending_launch_params_holder()) {
+        holder->SetLaunchParams(std::move(launch_params));
+      }
+      return existing_tab;
+    }
+
+    // `CanBeUsedForFocusExisting()` is the single definition of whether a tab
+    // may be reused in place; it is shared with navigation capturing. It
+    // rejects documents that committed an opaque origin (e.g. those served
+    // with `Content-Security-Policy: sandbox`), which are cross-origin to the
+    // app, and documents that cannot set a launch consumer. Those fall through
+    // to navigating to the real target URL instead.
+    if (tab_helper->CanBeUsedForFocusExisting() &&
+        registrar_->IsUrlInAppExtendedScope(existing_tab->GetLastCommittedURL(),
+                                            params_->app_id)) {
+      // If the web contents is currently navigating then interrupt it. The
+      // current page is now being used for this app launch.
+      existing_tab->Stop();
+      launch_params.set_started_new_navigation(false);
+      WebAppLaunchNavigationHandleUserData::DispatchLaunchParams(
+          existing_tab, std::move(launch_params), params_->container,
+          params_->launch_source);
+      return existing_tab;
+    }
+  }
+
+  const GURL& url_to_navigate =
+      AppBrowserController::IsIsolatedWebApp(browser) &&
+              launch_url.SchemeIsHTTPOrHTTPS() && open_in_new_window
+          ? AppBrowserController::From(browser)->GetAppStartUrl()
+          : launch_url;
+
+  NavigateParams nav_params =
+      share_target
+          ? NavigateParamsForShareTarget(
+                browser, *share_target, *params_->intent, params_->launch_files)
+          : NavigateParams(browser, url_to_navigate,
+                           ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+  nav_params.disposition = navigation_disposition;
+  // Only overwrite the initiator origin when the launch actually carries one.
+  // `NavigateParamsForShareTarget()` attributes share target navigations to the
+  // app itself, and share launches have no `initiator_origin`; assigning it
+  // unconditionally would reset that back to std::nullopt, which makes the
+  // navigation look like a user-typed URL to the network stack. See
+  // crbug.com/40061291.
+  if (params_->initiator_origin.has_value()) {
+    nav_params.initiator_origin = params_->initiator_origin;
+  }
+  if (params_->initiator_origin.has_value() ||
+      !params_->referrer_url.is_empty()) {
+    nav_params.referrer = content::Referrer::SanitizeForRequest(
+        url_to_navigate,
+        content::Referrer(params_->referrer_url, params_->referrer_policy));
+  } else if (!open_in_new_window) {
+    nav_params.referrer = content::Referrer::SanitizeForRequest(
+        url_to_navigate,
+        content::Referrer(existing_tab->GetURL(),
+                          network::mojom::ReferrerPolicy::kDefault));
+  }
+
+  if (!nav_params.web_app_navigation_data) {
+    nav_params.web_app_navigation_data.emplace();
+  }
+
+  nav_params.web_app_navigation_data->SetLaunchParams(std::move(launch_params));
+  nav_params.web_app_navigation_data->SetLaunchSource(params_->launch_source);
+  Navigate(&nav_params);
+  return nav_params.navigated_or_inserted_contents;
 }
 
 const apps::ShareTarget* WebAppLaunchProcess::MaybeGetShareTarget() const {
-  DCHECK(web_app_);
+  CHECK(web_app_, base::NotFatalUntil::M162);
   bool is_share_intent = params_->intent && params_->intent->IsShareIntent();
   return is_share_intent && web_app_->share_target().has_value()
              ? &web_app_->share_target().value()
@@ -209,7 +375,7 @@ const apps::ShareTarget* WebAppLaunchProcess::MaybeGetShareTarget() const {
 
 std::tuple<GURL, bool /*is_file_handling*/> WebAppLaunchProcess::GetLaunchUrl(
     const apps::ShareTarget* share_target) const {
-  DCHECK(web_app_);
+  CHECK(web_app_, base::NotFatalUntil::M162);
   GURL launch_url;
   bool is_file_handling = false;
   bool is_note_taking_intent =
@@ -235,26 +401,26 @@ std::tuple<GURL, bool /*is_file_handling*/> WebAppLaunchProcess::GetLaunchUrl(
     // This is a default launch.
     launch_url = registrar_->GetAppLaunchUrl(params_->app_id);
   }
-  DCHECK(launch_url.is_valid());
+  CHECK(launch_url.is_valid(), base::NotFatalUntil::M162);
 
   return {launch_url, is_file_handling};
 }
 
-WindowOpenDisposition WebAppLaunchProcess::GetNavigationDisposition(
+ui::mojom::WindowOpenDisposition WebAppLaunchProcess::GetNavigationDisposition(
     bool is_new_browser) const {
   // For prevent-close, we always want to focus the existing window
   if (registrar_->IsPreventCloseEnabled(params_->app_id)) {
-    return WindowOpenDisposition::CURRENT_TAB;
+    return ui::mojom::WindowOpenDisposition::kCurrentTab;
   }
 
   if (registrar_->IsTabbedWindowModeEnabled(params_->app_id)) {
-    return WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    return ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   }
 
   if (is_new_browser) {
     // By opening a new window we've already performed part of a "disposition",
     // the only remaining thing for Navigate() to do is navigate the new window.
-    return WindowOpenDisposition::CURRENT_TAB;
+    return ui::mojom::WindowOpenDisposition::kCurrentTab;
     // TODO(crbug.com/40762104): Use NEW_FOREGROUND_TAB instead of CURRENT_TAB.
     // The window has no tabs so it doesn't make sense to open the "current"
     // tab. We use it anyway because it happens to work.
@@ -267,18 +433,18 @@ WindowOpenDisposition WebAppLaunchProcess::GetNavigationDisposition(
   // If launch handler is routing to an existing client, we want to use the
   // existing WebContents rather than opening a new tab.
   if (GetLaunchHandler().TargetsExistingClients()) {
-    return WindowOpenDisposition::CURRENT_TAB;
+    return ui::mojom::WindowOpenDisposition::kCurrentTab;
   }
 
   // Only CURRENT_TAB and NEW_FOREGROUND_TAB dispositions are supported for web
   // app launches.
-  return params_->disposition == WindowOpenDisposition::CURRENT_TAB
-             ? WindowOpenDisposition::CURRENT_TAB
-             : WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  return params_->disposition == ui::mojom::WindowOpenDisposition::kCurrentTab
+             ? ui::mojom::WindowOpenDisposition::kCurrentTab
+             : ui::mojom::WindowOpenDisposition::kNewForegroundTab;
 }
 
 LaunchHandler WebAppLaunchProcess::GetLaunchHandler() const {
-  DCHECK(web_app_);
+  CHECK(web_app_, base::NotFatalUntil::M162);
   return web_app_->launch_handler().value_or(LaunchHandler());
 }
 
@@ -288,20 +454,6 @@ LaunchHandler::ClientMode WebAppLaunchProcess::GetLaunchClientMode() const {
     return LaunchHandler::ClientMode::kNavigateNew;
   }
   return launch_handler.parsed_client_mode();
-}
-
-std::tuple<BrowserWindowInterface*, bool /*is_new_browser*/>
-WebAppLaunchProcess::EnsureBrowser() {
-  BrowserWindowInterface* browser = MaybeFindBrowserForLaunch();
-  bool is_new_browser = false;
-  if (browser) {
-    browser->GetWindow()->Activate();
-  } else {
-    browser = CreateBrowserForLaunch();
-    is_new_browser = true;
-  }
-  browser->GetWindow()->Show();
-  return {browser, is_new_browser};
 }
 
 BrowserWindowInterface* WebAppLaunchProcess::MaybeFindBrowserForLaunch() const {
@@ -315,146 +467,50 @@ BrowserWindowInterface* WebAppLaunchProcess::MaybeFindBrowserForLaunch() const {
     // tab).
     int64_t display_id = display::kInvalidDisplayId;
 #if BUILDFLAG(IS_CHROMEOS)
-    if (params_->disposition != WindowOpenDisposition::CURRENT_TAB) {
+    if (params_->disposition != ui::mojom::WindowOpenDisposition::kCurrentTab) {
       display_id = display::Screen::Get()->GetDisplayForNewWindows().id();
     }
 #endif
-    return chrome::FindTabbedBrowser(
-        &profile_.get(), /*match_original_profiles=*/false, display_id);
-  }
-
-  if (params_->disposition == WindowOpenDisposition::NEW_WINDOW) {
-    return nullptr;
+    return FindTabbedBrowser(&profile_.get(), display_id);
   }
 
   // In the case of prevent-close, we do not want to create a new browser, but
   // instead continue to find the existing browser window.
+  if (registrar_->IsPreventCloseEnabled(params_->app_id)) {
+    return AppBrowserController::FindForWebApp(*profile_, params_->app_id);
+  }
+
+  if (params_->disposition == ui::mojom::WindowOpenDisposition::kNewWindow) {
+    return nullptr;
+  }
+
   if (!registrar_->IsTabbedWindowModeEnabled(params_->app_id) &&
-      GetLaunchClientMode() == LaunchHandler::ClientMode::kNavigateNew &&
-      !registrar_->IsPreventCloseEnabled(params_->app_id)) {
+      GetLaunchClientMode() == LaunchHandler::ClientMode::kNavigateNew) {
     return nullptr;
   }
 
   return AppBrowserController::FindForWebApp(*profile_, params_->app_id);
 }
 
-Browser* WebAppLaunchProcess::CreateBrowserForLaunch() {
+BrowserWindowInterface* WebAppLaunchProcess::CreateBrowserForLaunch() {
   if (params_->container == apps::LaunchContainer::kLaunchContainerTab) {
-    return Browser::Create(Browser::CreateParams(Browser::TYPE_NORMAL,
-                                                 &profile_.get(),
-                                                 /*user_gesture=*/true));
+    return CreateBrowserWindow(BrowserWindowCreateParams(
+        BrowserWindowInterface::TYPE_NORMAL, &profile_.get(),
+        /*from_user_gesture=*/true));
   }
 
-  Browser::CreateParams browser_params = web_app::CreateParamsForApp(
+  BrowserWindowCreateParams browser_params = web_app::CreateParamsForApp(
       params_->app_id,
-      /*is_popup=*/params_->disposition == WindowOpenDisposition::NEW_POPUP,
+      /*is_popup=*/params_->disposition ==
+          ui::mojom::WindowOpenDisposition::kNewPopup,
       /*trusted_source=*/true, /*window_bounds=*/gfx::Rect(),
       /*profile=*/&profile_.get(),
       /*user_gesture*/ true);
 #if BUILDFLAG(IS_CHROMEOS)
   browser_params.restore_id = params_->restore_id;
 #endif
-  return CreateWebAppWindowMaybeWithHomeTab(params_->app_id, browser_params);
-}
-
-WebAppLaunchProcess::NavigateResult WebAppLaunchProcess::MaybeNavigateBrowser(
-    BrowserWindowInterface* browser,
-    bool is_new_browser,
-    const GURL& launch_url,
-    const apps::ShareTarget* share_target) {
-  WindowOpenDisposition navigation_disposition =
-      GetNavigationDisposition(is_new_browser);
-
-  if (share_target) {
-    // TODO(crbug.com/40768956): Expose share target in the LaunchParams and
-    // don't navigate if navigate_existing_client: never is in effect.
-    NavigateParams nav_params = NavigateParamsForShareTarget(
-        browser->GetBrowserForMigrationOnly(), *share_target, *params_->intent,
-        params_->launch_files);
-    nav_params.disposition = navigation_disposition;
-    return {.web_contents = NavigateWebAppUsingParams(nav_params),
-            .did_navigate = true};
-  }
-
-  TabStripModel* const tab_strip = browser->GetFeatures().tab_strip_model();
-  if (tab_strip->empty() ||
-      navigation_disposition != WindowOpenDisposition::CURRENT_TAB) {
-    // Expected use-case for navigation capturing in Isolated Web Apps,
-    // launch_url will be queued in window.launchQueue.
-    const GURL& url_to_navigate =
-        AppBrowserController::IsIsolatedWebApp(browser) &&
-                launch_url.SchemeIsHTTPOrHTTPS()
-            ? AppBrowserController::From(browser)->GetAppStartUrl()
-            : launch_url;
-
-    NavigateParams nav_params(browser->GetBrowserForMigrationOnly(),
-                              url_to_navigate,
-                              ui::PAGE_TRANSITION_AUTO_BOOKMARK);
-    nav_params.disposition = navigation_disposition;
-    return {.web_contents = NavigateWebAppUsingParams(nav_params),
-            .did_navigate = true};
-  }
-
-  content::WebContents* existing_tab = tab_strip->GetActiveWebContents();
-  DCHECK(existing_tab);
-  // In the case of prevent-close, we do not navigate but instead focus the
-  // existing window
-  if (GetLaunchHandler().NeverNavigateExistingClients() ||
-      registrar_->IsPreventCloseEnabled(params_->app_id)) {
-    if (base::ValuesEquivalent(WebAppTabHelper::FromWebContents(existing_tab)
-                                   ->EnsureLaunchQueue()
-                                   .GetPendingLaunchAppId(),
-                               &params_->app_id)) {
-      // This WebContents is already handling a launch for this app. It may
-      // currently be out of scope but the in progress app launch will put it
-      // back in scope. The new app launch params can be queued up to fire after
-      // the existing app launch completes.
-      return {.web_contents = existing_tab, .did_navigate = false};
-    }
-
-    if (registrar_->IsUrlInAppExtendedScope(existing_tab->GetLastCommittedURL(),
-                                            params_->app_id)) {
-      // If the web contents is currently navigating then interrupt it. The
-      // current page is now being used for this app launch.
-      existing_tab->Stop();
-      return {.web_contents = existing_tab, .did_navigate = false};
-    }
-  }
-
-  const int tab_index = tab_strip->GetIndexOfWebContents(existing_tab);
-
-  existing_tab->OpenURL(
-      content::OpenURLParams(
-          launch_url,
-          content::Referrer::SanitizeForRequest(
-              launch_url,
-              content::Referrer(existing_tab->GetURL(),
-                                network::mojom::ReferrerPolicy::kDefault)),
-          navigation_disposition, ui::PAGE_TRANSITION_AUTO_BOOKMARK,
-          /*is_renderer_initiated=*/false),
-      /*navigation_handle_callback=*/{});
-
-  content::WebContents* web_contents = tab_strip->GetActiveWebContents();
-  tab_strip->ActivateTabAt(
-      tab_index, TabStripUserGestureDetails(
-                     TabStripUserGestureDetails::GestureType::kOther));
-  return {.web_contents = web_contents, .did_navigate = true};
-}
-
-void WebAppLaunchProcess::MaybeEnqueueWebLaunchParams(
-    const GURL& launch_url,
-    bool is_file_handling,
-    content::WebContents* web_contents,
-    bool started_new_navigation) {
-  webapps::LaunchParams launch_params;
-  launch_params.started_new_navigation = started_new_navigation;
-  launch_params.app_id = web_app_->app_id();
-  launch_params.target_url = launch_url;
-  launch_params.paths =
-      is_file_handling ? params_->launch_files : std::vector<base::FilePath>();
-  WebAppTabHelper::FromWebContents(web_contents)
-      ->EnsureLaunchQueue()
-      .Enqueue(std::move(launch_params));
+  return CreateWebAppWindowMaybeWithHomeTab(params_->app_id,
+                                            std::move(browser_params));
 }
 
 }  // namespace web_app

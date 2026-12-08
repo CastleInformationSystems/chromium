@@ -9,14 +9,17 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
+#include "build/buildflag.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/strike_databases/addresses/address_on_typing_suggestion_strike_database.h"
@@ -24,15 +27,19 @@
 #include "components/autofill/core/browser/strike_databases/addresses/autofill_profile_migration_strike_database.h"
 #include "components/autofill/core/browser/strike_databases/addresses/autofill_profile_save_strike_database.h"
 #include "components/autofill/core/browser/strike_databases/addresses/autofill_profile_update_strike_database.h"
+#include "components/autofill/core/browser/webdata/autofill_change.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service_observer.h"
 #include "components/autofill/core/common/dense_set.h"
+#include "components/autofill/core/common/signatures.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/prefs/pref_member.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/strike_database/strike_database_base.h"
+#include "components/sync/base/data_type.h"
 #include "components/sync/service/sync_service.h"
-#include "components/webdata/common/web_data_service_consumer.h"
+#include "components/webdata/common/web_data_results.h"
+#include "components/webdata/common/web_data_service_base.h"
 
 namespace signin {
 class IdentityManager;
@@ -45,7 +52,6 @@ namespace autofill {
 class AccountNameEmailStore;
 class AddressDataCleaner;
 class AlternativeStateNameMapUpdater;
-class ContactInfoPreconditionChecker;
 class HomeAndWorkMetadataStore;
 
 // Contains all address-related logic of the `PersonalDataManager`. See comment
@@ -89,7 +95,6 @@ class AddressDataManager : public AutofillWebDataServiceObserverOnUISequence {
 
   AddressDataManager(scoped_refptr<AutofillWebDataService> webdata_service,
                      PrefService* pref_service,
-                     PrefService* local_state,
                      syncer::SyncService* sync_service,
                      signin::IdentityManager* identity_manager,
                      strike_database::StrikeDatabaseBase* strike_database,
@@ -99,6 +104,8 @@ class AddressDataManager : public AutofillWebDataServiceObserverOnUISequence {
   ~AddressDataManager() override;
   AddressDataManager(const AddressDataManager&) = delete;
   AddressDataManager& operator=(const AddressDataManager&) = delete;
+
+  base::WeakPtr<AddressDataManager> GetWeakPtr();
 
   // Only intended to be called during shutdown of the parent `KeyedService`.
   void Shutdown();
@@ -271,20 +278,6 @@ class AddressDataManager : public AutofillWebDataServiceObserverOnUISequence {
   // SyncService::IsSyncFeatureEnabled() are deleted from the codebase.
   bool IsSyncFeatureEnabledForAutofill() const;
 
-  // Returns true if `syncer::UserSelectableType::kAutofill` is enabled.
-  bool IsAutofillUserSelectableTypeEnabled() const;
-
-  // Defines whether the Sync toggle on the Autofill Settings page is visible.
-  // TODO(crbug.com/40943238): Remove when toggle becomes available on the Sync
-  // page for non-syncing users.
-  bool IsAutofillSyncToggleAvailable() const;
-
-  // Sets the Sync UserSelectableType::kAutofill toggle value.
-  // TODO(crbug.com/40943238): Used for the toggle on the Autofill Settings page
-  // only. It controls syncing of autofill data stored in user accounts for
-  // non-syncing users. Remove when toggle becomes available on the Sync page.
-  void SetAutofillSelectableTypeEnabled(bool enabled);
-
   // Returns the account info of currently signed-in user, or std::nullopt if
   // the user is not signed-in or the identity manager is not available.
   std::optional<CoreAccountInfo> GetPrimaryAccountInfo() const;
@@ -316,6 +309,7 @@ class AddressDataManager : public AutofillWebDataServiceObserverOnUISequence {
 #if BUILDFLAG(IS_IOS)
   // Calls `account_name_email_store_` in order to create or update the
   // kAccountNameEmail profile using current primary account info.
+  // If `account_name` is empty, this method does nothing.
   // TODO(crbug.com/449708427): Remove once `AccountInfo` supports full_name on
   // IOS.
   void MaybeCreateAccountNameEmailProfile(std::string account_name,
@@ -405,9 +399,6 @@ class AddressDataManager : public AutofillWebDataServiceObserverOnUISequence {
       /*check_empty=*/false,
       base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
       observers_;
-
-  std::unique_ptr<ContactInfoPreconditionChecker>
-      contact_info_precondition_checker_;
 
   WebDataServiceBase::Handle pending_profile_query_ = 0;
 

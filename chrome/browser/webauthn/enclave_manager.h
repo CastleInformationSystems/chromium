@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/cancelable_callback.h"
@@ -108,6 +109,10 @@ class EnclaveManager : public EnclaveManagerInterface {
       MAC_TEAM_IDENTIFIER_STRING "." MAC_BUNDLE_IDENTIFIER_STRING
                                  ".webauthn-uvk";
 #endif  // BUILDFLAG(IS_MAC)
+  // The timeout for keeping cached opportunistically retrieved keys.
+  static constexpr base::TimeDelta kOpportunisticRetrievalKeyTTL =
+      base::Minutes(5);
+
   struct StoreKeysArgs;
 
   struct UVKeyOptions {
@@ -135,29 +140,110 @@ class EnclaveManager : public EnclaveManagerInterface {
     std::optional<webauthn::LocalAuthenticationToken> local_auth_token;
   };
 
-  // These values are detailed failure reasons. They are emitted whenever PIN
-  // renewal fails and give detailed information about why the attempt failed.
+  // LINT.IfChange(EnclaveManagerActionOutcome)
+  enum class ActionOutcome {
+    // This outcome indicates successful completion of the action executed by
+    // Enclave Manager's state machine:
+    kSuccess = 0,
+    // All remaining outcomes correspond to different failures.
+    // These outcomes indicate that the state machine has been either cancelled,
+    // or destroyed, or did not execute any steps:
+    kGenericError = 1,
+    kStateMachineHasBeenDestroyed = 2,
+    kActionCancelled = 3,
+    // These outcomes indicate failures of different steps of the Enclave
+    // Manager's state machine. The names of these enum entries obey the format
+    // `k<StepName>Failed<FailureReason>`.
+    kDoDownloadingRecoveryKeyStoreKeysFailedFetchingCertXmlOrSigXml = 4,
+    kDoGeneratingKeysFailedEventFailure = 5,
+    kDoJoiningDomainFailedTrustedVaultRegistrationError = 6,
+    kDoJoiningPINToDomainFailedSecretWrappingMalformedResponse = 7,
+    kDoJoiningPINToDomainFailedTrustedVaultRegistrationStatusFailure = 8,
+    kDoJoiningUpdatedPINToDomainFailedTrustedVaultRegistrationStatusError = 9,
+    kDoNextActionFailedRenewPinWhileUserNotRegistered = 10,
+    kDoNextActionFailedSetOrUpdatePinWhileUserNotRegistered = 11,
+    kDoRegisteringWithEnclaveFailedEnclaveRegistrationError = 12,
+    kDoRegisteringWithEnclaveFailedEventFailure = 13,
+    kDoRegisteringWithEnclaveFailedWrappedKeyWasInvalid = 14,
+    kDoRenewingPINFailedCohortNotYetDeprecated = 15,
+    kDoRenewingPINFailedErrorResponse = 16,
+    kDoRenewingPINFailedEventFailure = 17,
+    kDoRenewingPINFailedParseWrappedPinFromCborFailure = 18,
+    kDoRenewingPINFailedRecoveryStoreDowngrade = 19,
+    kDoSettingPINFailedCanNotParseWrappedPinFromCbor = 20,
+    kDoSettingPINFailedEventFailure = 21,
+    kDoSettingPINFailedPinChangeResultedInErrorResponse = 22,
+    kDoStoringOpportunisticallyRetrievedKeyFailedNoSystemUvNoGpmPin = 23,
+    kDoStoringOpportunisticallyRetrievedKeyFailedWrappedPinParsingProblem = 24,
+    kDoSyncingWithSecurityDomainFailedAlreadyHasPin = 25,
+    kDoSyncingWithSecurityDomainFailedSecurityDomainHasBeenReset = 26,
+    kDoSyncingWithSecurityDomainFailedTriedToChangePinButSdsReportsNoPin = 27,
+    kDoSyncingWithSecurityDomainFailedTrustedVaultErrorResponse = 28,
+    kDoUnregisteringFailedEnclaveResponseError = 29,
+    kDoUnregisteringFailedEventFailure = 30,
+    kDoWaitingForEnclaveTokenForPINWrappingFailedEventFailure = 31,
+    kDoWaitingForEnclaveTokenForRegistrationFailedEventFailure = 32,
+    kDoWaitingForEnclaveTokenForUnregisterFailedEventFailure = 33,
+    kDoWaitingForEnclaveTokenForWrappingFailedToGetAccessToken = 34,
+    kDoWaitingForRecoveryKeyStoreFailedToUploadToRecoveryKeyStore = 35,
+    kDoWrappingPINAndSecretFailedErrorResponse = 36,
+    kDoWrappingPINAndSecretFailedEventFailure = 37,
+    kDoWrappingPINAndSecretFailedToTranslateResponseToProto = 38,
+    kDoWrappingSecretsFailedToStoreWrappedSecrets = 39,
+    kDoWrappingSecretsFailedToWrapSecurityDomainSecrets = 40,
+    kDoWrappingSecretsFailedWrappingResultedInError = 41,
+    kUploadVaultAndMemberFromResponseFailedResponseWasNotMap = 42,
+    kUploadVaultAndMemberFromResponseFailedToParseResponse = 43,
+    kDoNextActionFailedAccountMismatch = 44,
+    // Indicates that the action was not started because the wrapped PIN could
+    // not be parsed or failed invariants check in `AddDeviceToAccount`.
+    kAddDeviceToAccountNotStartedWrappedPinParsingError = 45,
+    // Indicates that the action was not started because the wrapped PIN from
+    // security domain update could not be parsed or failed invariants check in
+    // `ConsiderSecurityDomainState`.
+    kConsiderSecurityDomainStateNotStartedWrappedPinParsingError = 46,
+    kDoNextActionFailedICloudKeychainKeyAlreadyReady = 47,
+    kStartICloudKeychainRecoveryFailedTrustedVaultErrorResponse = 48,
+    kStartICloudKeychainRecoveryFailedNoICloudKeysInAccount = 49,
+    kDoRecoveringWithICloudKeychainFailedNoMatchingLocalICloudKey = 50,
+    kDoRecoveringWithICloudKeychainFailedDecryptionFailed = 51,
+    kMaxValue = kDoRecoveringWithICloudKeychainFailedDecryptionFailed,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/enums.xml:EnclaveManagerActionOutcome)
+
+  // LINT.IfChange(EnclaveManagerActionForUMA)
+  enum class ActionForUMA {
+    kRegisterIfNeeded,
+    kSetupWithPIN,
+    kAddDeviceToAccount,
+    kAddDeviceAndPINToAccount,
+    kSetPIN,
+    kChangePIN,
+#if BUILDFLAG(IS_MAC)
+    kAddICloudRecoveryKey,
+    kRecoverWithICloudKeychain,
+#endif  // BUILDFLAG(IS_MAC)
+    kUnenroll,
+    kConsiderSecurityDomainState,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/histograms.xml:EnclaveManagerActionForUMA)
+
+#if BUILDFLAG(IS_MAC)
+  // Whether the security domain state passed to `RecoverWithICloudKeychain()`
+  // was used or discarded by the state machine because the primary account
+  // changed.
+  //
   // These values are persisted to logs. Entries should not be renumbered and
   // numeric values should never be reused.
-  //
-  // LINT.IfChange(PinRenewalFailureCause)
-  enum class PinRenewalFailureCause {
-    kDuringDownload = 1,
-    kGettingAccessToken = 2,
-    kEnclaveRequest1 = 3,
-    kEnclaveRequest2 = 4,
-    kEnclaveResponse1 = 5,
-    kEnclaveResponse2 = 6,
-    kRKSUpload = 7,
-    kJoiningToDomain = 8,
-    kSecurityDomainReportsNoPin = 9,
-    kSecurityDomainReset = 10,
-    kCohortNotYetDeprecated = 11,
-    kRecoveryKeyStoreDowngrade = 12,
-
-    kMaxValue = kRecoveryKeyStoreDowngrade,
+  // LINT.IfChange(ICloudRecoveryAccountStateUsage)
+  enum class ICloudRecoveryAccountStateUsage {
+    kNotProvided = 0,
+    kProvidedAndUsed = 1,
+    kProvidedAndDiscarded = 2,
+    kMaxValue = kProvidedAndDiscarded,
   };
-  // LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/enums.xml:WebAuthenticationPinRenewalFailureCause)
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/enums.xml:ICloudRecoveryAccountStateUsage)
+#endif  // BUILDFLAG(IS_MAC)
 
   class UvKeyCreationLock {
    public:
@@ -204,6 +290,18 @@ class EnclaveManager : public EnclaveManagerInterface {
   bool IsLoaded() const override;
   // Returns true if the current user has been registered with the enclave.
   bool IsRegistered() const override;
+  // Loads the persistent state from disk if needed and invokes `callback` with
+  // whether the current user is registered with the enclave.
+  void LoadAndCheckIsRegistered(Callback callback) override;
+  // Invokes `callback` with true if the account identified by `gaia_id` has
+  // been registered with the enclave, irrespective of whether it is the current
+  // primary account, loading persistent state first if needed.
+  void IsRegisteredForAccount(const GaiaId& gaia_id,
+                              base::OnceCallback<void(bool)> callback);
+  // Returns true if at least one `StoreKeysLock` (see `GetStoreKeysLock`) is
+  // outstanding, i.e. an explicit flow is waiting for keys to be provided via
+  // `StoreKeys`.
+  bool has_store_keys_lock() const;
   // Returns true if `StoreKeys` has been called and thus `AddDeviceToAccount`
   // or `AddDeviceAndPINToAccount` can be called.
   bool has_pending_keys() const;
@@ -232,8 +330,7 @@ class EnclaveManager : public EnclaveManagerInterface {
   std::unique_ptr<StoreKeysLock> GetStoreKeysLock();
   // Adds the current device to the security domain. This method is supposed to
   // be called after calling `StoreKeys` (with a lock outstanding from
-  // `GetStoreKeysLock`) and thus `has_pending_keys` returns true. Also, this
-  // method is being called from `StoreKeysFromOutOfContextRetrieval`.
+  // `GetStoreKeysLock`) and thus `has_pending_keys` returns true.
   //
   // If `pin_metadata` has a value then it is taken to be the current GPM PIN.
   // If you want to add a new PIN to the account, see
@@ -340,9 +437,32 @@ class EnclaveManager : public EnclaveManagerInterface {
     // biometrics.
     kUsesChromeUI,
   };
-  UvKeyState uv_key_state(bool platform_has_biometrics) const;
+  // PlatformUvSupport enumerates the kind of user verifying key support
+  // available on this device.
+  enum class PlatformUvSupport {
+    // User verifying keys are not supported.
+    kNoUvKey,
 
-  void CheckGpmPinAvailability(GpmPinAvailabilityCallback callback) override;
+    // User verifying keys are supported, but biometrics are not available.
+    kUvKeyButNoBiometrics,
+
+    // User verifying keys are supported with biometrics.
+    kUvKeyWithBiometrics,
+  };
+
+  UvKeyState uv_key_state(PlatformUvSupport platform_uv_support) const;
+
+  std::unique_ptr<trusted_vault::TrustedVaultConnection::Request>
+  CheckGpmPinAvailability(GpmPinAvailabilityCallback callback) override;
+
+#if BUILDFLAG(IS_MAC)
+  void RecoverWithICloudKeychain(
+      std::optional<
+          trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult>
+          account_state,
+      std::optional<GaiaId> account_state_gaia_id,
+      Callback callback) override;
+#endif  // BUILDFLAG(IS_MAC)
 
   // Checks whether UserVerifyingKeyCreationCallback() is available to be
   // called, returning true if not. There should only be one key creation
@@ -378,6 +498,7 @@ class EnclaveManager : public EnclaveManagerInterface {
       std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys,
       std::optional<trusted_vault::TrustedVaultUserActionTriggerForUMA>
           user_action_trigger);
+  bool IsStoringKeysFromOutOfContextRetrievalEnabled();
 
   // Slowly compute a PIN claim for the given PIN for submission to the enclave.
   static std::unique_ptr<device::enclave::ClaimedPIN> MakeClaimedPINSlowly(
@@ -410,18 +531,6 @@ class EnclaveManager : public EnclaveManagerInterface {
 
   unsigned renewal_checks_for_testing() const;
   unsigned renewal_attempts_for_testing() const;
-
-  // Create a wrapped PIN, suitable for putting into a simulated security domain
-  // member.
-  static std::string MakeWrappedPINForTesting(
-      base::span<const uint8_t> security_domain_secret,
-      std::string_view pin);
-
-  // Encrypts `cbor_bytes` representing a wrapped PIN with
-  // `security_domain_secret`.
-  static std::vector<uint8_t> EncryptWrappedPIN(
-      base::span<const uint8_t> security_domain_secret,
-      base::span<const uint8_t> cbor_bytes);
 
   base::WeakPtr<EnclaveManager> GetWeakPtr();
 
@@ -486,6 +595,7 @@ class EnclaveManager : public EnclaveManagerInterface {
   // reset, and can be initiated from scratch.
   void ClearRegistration();
 
+  void DoUnenroll(Callback callback, bool is_registered);
   void UnregisterComplete(Callback callback, bool success);
 
   // Store the secret that `TakeSecret` will make available.
@@ -514,7 +624,7 @@ class EnclaveManager : public EnclaveManagerInterface {
           state);
 
   // Called when the OSCrypt encryptor is available.
-  void OnOsCryptReady(os_crypt_async::Encryptor encryptor);
+  void OnOsCryptReady(scoped_refptr<os_crypt_async::Encryptor> encryptor);
 
   // Stores keys in the pending state (the keys will remain in this state until
   // `AddDeviceToAccount` is called).
@@ -527,19 +637,24 @@ class EnclaveManager : public EnclaveManagerInterface {
   void StoreKeysFromOutOfContextRetrieval(
       const GaiaId& gaia_id,
       std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys);
-  // This is called when all checks related to opportunistic key retrieval are
-  // complete. `opportunistic_retrieval_checks` must contain exactly one entry
-  // per type in `OpportunisticRetrievalCheck`. Will store opportunistically
-  // retrieved keys if either GPM PIN or system UV are available.
-  void OpportunisticStoreKeysChecksComplete(
+  void DoStoreKeysFromOutOfContextRetrieval(
       std::unique_ptr<StoreKeysArgs> pending_keys,
-      std::vector<OpportunisticRetrievalCheck> opportunistic_retrieval_checks);
-  void OpportunisticStoreKeysAddComplete(bool success);
+      bool is_registered);
+  void OpportunisticStoreKeysAddComplete(ActionOutcome action_outcome);
   void NotifyObserversAboutOutOfContextRecoveryOutcome(
       OutOfContextRecoveryOutcome outcome);
   void TemporarilyCachePendingOpportunisticKeys(
       const GaiaId& gaia_id,
       std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys);
+
+  void RemoveGaiaIdsFromLocalState(base::flat_set<GaiaId> gaia_ids_to_remove);
+
+  // Returns a callback that records the `ActionOutcome` metric to
+  // the histogram corresponding to `action` and then invokes `callback` with a
+  // boolean indicating whether the outcome was successful.
+  base::OnceCallback<void(EnclaveManager::ActionOutcome)>
+  ToActionOutcomeCallback(EnclaveManager::Callback callback,
+                          ActionForUMA action);
 
   const base::FilePath file_path_;
   const raw_ptr<signin::IdentityManager> identity_manager_;
@@ -596,10 +711,7 @@ class EnclaveManager : public EnclaveManagerInterface {
 
   base::ObserverList<Observer> observer_list_;
 
-  std::optional<os_crypt_async::Encryptor> encryptor_;
-
-  std::unique_ptr<trusted_vault::TrustedVaultConnection::Request>
-      download_account_state_request_;
+  scoped_refptr<os_crypt_async::Encryptor> encryptor_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

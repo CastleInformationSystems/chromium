@@ -28,17 +28,18 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource_content.h"
-#include "third_party/blink/renderer/core/paint/timing/image_element_timing.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing_detector.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/svg/graphics/svg_image_for_container.h"
 #include "third_party/blink/renderer/platform/graphics/bitmap_image.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
 StyleFetchedImage::StyleFetchedImage(ImageResourceContent* image,
                                      const CSSUrlData& url_data,
-                                     const Document& document,
+                                     Document& document,
                                      const KURL& url,
                                      const float override_image_resolution)
     : url_data_(url_data),
@@ -120,16 +121,12 @@ bool StyleFetchedImage::ErrorOccurred() const {
   return image_->ErrorOccurred();
 }
 
-bool StyleFetchedImage::IsAccessAllowed(String& failing_url) const {
+bool StyleFetchedImage::IsCorsSameOrigin() const {
   if (!image_->IsLoaded() && image_->GetImage() &&
       image_->GetImage()->IsSVGImage()) {
     return false;
   }
-  if (image_->IsAccessAllowed()) {
-    return true;
-  }
-  failing_url = image_->Url().ElidedString();
-  return false;
+  return image_->IsCorsSameOrigin();
 }
 
 float StyleFetchedImage::ApplyImageResolution(float multiplier) const {
@@ -148,9 +145,9 @@ gfx::SizeF StyleFetchedImage::ImageSize(
     RespectImageOrientationEnum respect_orientation) const {
   multiplier = ApplyImageResolution(multiplier);
 
-  Image& image = *image_->GetImage();
+  scoped_refptr<Image> image = image_->GetImage();
   gfx::SizeF size;
-  if (auto* svg_image = DynamicTo<SVGImage>(image)) {
+  if (auto* svg_image = DynamicTo<SVGImage>(image.get())) {
     const SVGImageViewInfo* view_info =
         SVGImageForContainer::CreateViewInfo(*svg_image, url_);
     const gfx::SizeF unzoomed_default_object_size =
@@ -159,7 +156,7 @@ gfx::SizeF StyleFetchedImage::ImageSize(
         *svg_image, view_info, unzoomed_default_object_size);
   } else {
     size = gfx::SizeF(
-        image.Size(ForceOrientationIfNecessary(respect_orientation)));
+        image->Size(ForceOrientationIfNecessary(respect_orientation)));
   }
   return ApplyZoom(size, multiplier);
 }
@@ -167,9 +164,9 @@ gfx::SizeF StyleFetchedImage::ImageSize(
 NaturalSizingInfo StyleFetchedImage::GetNaturalSizingInfo(
     float multiplier,
     RespectImageOrientationEnum respect_orientation) const {
-  Image& image = *image_->GetImage();
+  scoped_refptr<Image> image = image_->GetImage();
   NaturalSizingInfo sizing_info;
-  if (auto* svg_image = DynamicTo<SVGImage>(image)) {
+  if (auto* svg_image = DynamicTo<SVGImage>(image.get())) {
     const SVGImageViewInfo* view_info =
         SVGImageForContainer::CreateViewInfo(*svg_image, url_);
     sizing_info =
@@ -177,7 +174,7 @@ NaturalSizingInfo StyleFetchedImage::GetNaturalSizingInfo(
             .value_or(NaturalSizingInfo::None());
   } else {
     gfx::SizeF size(
-        image.Size(ForceOrientationIfNecessary(respect_orientation)));
+        image->Size(ForceOrientationIfNecessary(respect_orientation)));
     sizing_info = NaturalSizingInfo::MakeFixed(size);
   }
 
@@ -187,15 +184,15 @@ NaturalSizingInfo StyleFetchedImage::GetNaturalSizingInfo(
 }
 
 bool StyleFetchedImage::HasIntrinsicSize() const {
-  Image& image = *image_->GetImage();
-  if (auto* svg_image = DynamicTo<SVGImage>(image)) {
+  scoped_refptr<Image> image = image_->GetImage();
+  if (auto* svg_image = DynamicTo<SVGImage>(image.get())) {
     const SVGImageViewInfo* view_info =
         SVGImageForContainer::CreateViewInfo(*svg_image, url_);
     std::optional<NaturalSizingInfo> natural_sizing_info =
         SVGImageForContainer::GetNaturalDimensions(*svg_image, view_info);
     return natural_sizing_info && !natural_sizing_info->IsNone();
   }
-  return image.HasIntrinsicSize();
+  return image->HasIntrinsicSize();
 }
 
 void StyleFetchedImage::AddClient(ImageResourceObserver* observer) {
@@ -219,13 +216,12 @@ void StyleFetchedImage::ImageNotifyFinished(ImageResourceContent*) {
       // has been dispatched in the SVG document).
       svg_image->CheckLoaded();
       svg_image->UpdateUseCountersAfterLoad(*document_);
-      svg_image->MaybeRecordSvgImageProcessingTime(*document_);
     }
     image_->RecordDecodedImageType(document_->GetExecutionContext());
   }
 
-  if (LocalDOMWindow* window = document_->domWindow()) {
-    ImageElementTiming::From(*window).NotifyBackgroundImageFinished(this);
+  if (document_->domWindow()) {
+    PaintTimingDetector::From(*document_).NotifyBackgroundImageFinished(this);
   }
 
   // Oilpan: do not prolong the Document's lifetime.
@@ -237,13 +233,18 @@ scoped_refptr<Image> StyleFetchedImage::GetImage(
     const Node& node,
     const ComputedStyle& style,
     const gfx::SizeF& target_size) const {
-  Image* image = image_->GetImage();
-  auto* svg_image = DynamicTo<SVGImage>(image);
+  scoped_refptr<Image> image = image_->GetImage();
+  auto* svg_image = DynamicTo<SVGImage>(image.get());
   if (!svg_image) {
     return image;
   }
-  const SVGImageViewInfo* view_info =
-      SVGImageForContainer::CreateViewInfo(*svg_image, url_);
+  const LinkParameterList* link_parameter_list =
+      RuntimeEnabledFeatures::CSSLinkParametersPropertyEnabled()
+          ? style.LinkParameters()
+          : nullptr;
+  const SVGImageViewInfo* view_info = SVGImageForContainer::CreateViewInfo(
+      *svg_image, url_, link_parameter_list);
+
   return SVGImageForContainer::Create(
       *svg_image, target_size, style.EffectiveZoom(), view_info,
       node.GetDocument().GetStyleEngine().ResolveColorSchemeForEmbedding(
@@ -253,21 +254,6 @@ scoped_refptr<Image> StyleFetchedImage::GetImage(
 bool StyleFetchedImage::KnownToBeOpaque(const Document&,
                                         const ComputedStyle&) const {
   return image_->GetImage()->IsOpaque();
-}
-
-RespectImageOrientationEnum StyleFetchedImage::ForceOrientationIfNecessary(
-    RespectImageOrientationEnum default_orientation) const {
-  // SVG Images don't have orientation and assert on loading when
-  // IsAccessAllowed is called.
-  if (image_->GetImage()->IsSVGImage()) {
-    return default_orientation;
-  }
-  // Cross-origin images must always respect orientation to prevent
-  // potentially private data leakage.
-  if (!image_->IsAccessAllowed()) {
-    return kRespectImageOrientation;
-  }
-  return default_orientation;
 }
 
 bool StyleFetchedImage::GetImageAnimationPolicy(

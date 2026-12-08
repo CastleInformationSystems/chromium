@@ -59,6 +59,7 @@ class HTMLSpanElement;
 struct LocalCaretRect;
 class Node;
 class SystemClipboard;
+class TextControlElement;
 
 // This file contains a set of helper functions used by the editing commands
 
@@ -73,9 +74,6 @@ CORE_EXPORT bool NeedsLayoutTreeUpdate(const PositionInFlatTree&);
 // Returns true if |node| has "user-select:contain".
 CORE_EXPORT bool IsUserSelectContain(const Node& /* node */);
 
-// Returns true if element is input element or has editable style.
-CORE_EXPORT bool IsEditableElement(const Node&);
-
 CORE_EXPORT bool IsEditable(const Node&);
 CORE_EXPORT bool IsRichlyEditable(const Node&);
 
@@ -83,6 +81,11 @@ CORE_EXPORT bool IsRootEditableElement(const Node&);
 CORE_EXPORT Element* RootEditableElement(const Node&);
 Element* RootEditableElementOf(const Position&);
 Element* RootEditableElementOf(const PositionInFlatTree&);
+// Returns the text control enclosing |position| if the caret may be shown and
+// moved with the keyboard inside of it even when the text control isn't
+// editable, e.g. a readonly <input>. Returns nullptr if the text control is
+// disabled.
+TextControlElement* EnclosingCaretNavigableTextControl(const Position&);
 ContainerNode* RootEditableElementOrTreeScopeRootNodeOf(const Position&);
 // highestEditableRoot returns the highest editable node. If the
 // rootEditableElement of the speicified Position is <body>, this returns the
@@ -123,9 +126,12 @@ CORE_EXPORT Node* EnclosingNodeOfType(
     EditingBoundaryCrossingRule = kCannotCrossEditingBoundary);
 
 HTMLSpanElement* TabSpanElement(const Node*);
-Element* TableElementJustAfter(const VisiblePosition&);
+CORE_EXPORT Element* TableElementJustBefore(const Position&);
+CORE_EXPORT Element* TableElementJustBefore(const PositionInFlatTree&);
 CORE_EXPORT Element* TableElementJustBefore(const VisiblePosition&);
 CORE_EXPORT Element* TableElementJustBefore(const VisiblePositionInFlatTree&);
+Element* TableElementJustAfter(const Position&);
+Element* TableElementJustAfter(const VisiblePosition&);
 Element* EnclosingTableCell(const Position&);
 Element* EnclosingTableCell(const PositionInFlatTree&);
 
@@ -160,21 +166,23 @@ inline bool CanHaveChildrenForEditing(const Node* node) {
 bool IsAtomicNode(const Node*);
 bool IsAtomicNodeInFlatTree(const Node*);
 CORE_EXPORT bool IsEnclosingBlock(const Node*);
-CORE_EXPORT bool IsTabHTMLSpanElement(const Node*);
-bool IsTabHTMLSpanElementTextNode(const Node*);
-bool IsMailHTMLBlockquoteElement(const Node*);
+// Returns true if the specified node is an HTMLSpanElement and its first child
+// is a Text, contains a TAB character, and the style has white-space:pre.
+CORE_EXPORT bool IsTabSpanElement(const Node*);
+bool IsTabSpanElementTextNode(const Node*);
+bool IsMailHtmlBlockquoteElement(const Node*);
 // Returns true if the specified node is visible <table>. We don't want to add
 // invalid nodes to <table> elements.
 bool IsDisplayInsideTable(const Node*);
 bool IsTableCell(const Node*);
 bool IsTablePartElement(const Node*);
-bool IsHTMLListElement(const Node*);
+bool IsHtmlListElement(const Node*);
 bool IsListItem(const Node*);
 bool IsListItemTag(const Node*);
 bool IsListElementTag(const Node*);
-bool IsPresentationalHTMLElement(const Node*);
+bool IsPresentationalHtmlElement(const Node*);
 CORE_EXPORT bool IsRenderedAsNonInlineTableImageOrHR(const Node*);
-bool IsNonTableCellHTMLBlockElement(const Node*);
+bool IsNonTableCellHtmlBlockElement(const Node*);
 bool IsBlockFlowElement(const Node&);
 bool IsInPasswordField(const Position&);
 CORE_EXPORT TextDirection DirectionOfEnclosingBlockOf(const Position&);
@@ -241,8 +249,16 @@ CORE_EXPORT PositionInFlatTree PreviousPositionOf(const PositionInFlatTree&,
 CORE_EXPORT PositionInFlatTree NextPositionOf(const PositionInFlatTree&,
                                               PositionMoveType);
 
-CORE_EXPORT int PreviousGraphemeBoundaryOf(const Node&, int current);
-CORE_EXPORT int NextGraphemeBoundaryOf(const Node&, int current);
+CORE_EXPORT wtf_size_t PreviousGraphemeBoundaryOf(const Node&,
+                                                  wtf_size_t current);
+CORE_EXPORT wtf_size_t NextGraphemeBoundaryOf(const Node&, wtf_size_t current);
+
+// Narrows |selection|, a caret extended backward by character granularity, to
+// the code points a backward deletion actually removes, which can be only a
+// part of the grapheme cluster it covers. Returns |selection| as is when there
+// is nothing to narrow. See |PositionMoveType::kBackwardDeletion|.
+CORE_EXPORT SelectionInDomTree
+NarrowSelectionToBackwardDeletionUnit(const SelectionInDomTree&);
 
 // Comparison functions on Position
 // Note: These functions reside in "compare_positions.cc" instead of
@@ -250,16 +266,11 @@ CORE_EXPORT int NextGraphemeBoundaryOf(const Node&, int current);
 
 // |disconnected| is optional output parameter having true if specified
 // positions don't have common ancestor.
-int16_t ComparePositionsInDOMTree(const Node* container_a,
+int16_t ComparePositionsInDomTree(const Node* container_a,
                                   int offset_a,
                                   const Node* container_b,
                                   int offset_b,
                                   bool* disconnected = nullptr);
-int16_t ComparePositionsInFlatTree(const Node* container_a,
-                                   int offset_a,
-                                   const Node* container_b,
-                                   int offset_b,
-                                   bool* disconnected = nullptr);
 // TODO(yosin): We should replace `ComparePositions()` by `Position::
 // operator<()` to utilize `DCHECK_XX()`.
 int16_t ComparePositions(const Position&, const Position&);
@@ -311,8 +322,8 @@ Position PositionAfterNode(const Node&);
 
 int16_t ComparePositions(const VisiblePosition&, const VisiblePosition&);
 
-CORE_EXPORT int IndexForVisiblePosition(const VisiblePosition&,
-                                        ContainerNode*& scope);
+CORE_EXPORT wtf_size_t IndexForVisiblePosition(const VisiblePosition&,
+                                               ContainerNode*& scope);
 EphemeralRange MakeRange(const VisiblePosition&, const VisiblePosition&);
 EphemeralRange NormalizeRange(const EphemeralRange&);
 EphemeralRangeInFlatTree NormalizeRange(const EphemeralRangeInFlatTree&);
@@ -372,7 +383,7 @@ String StringWithRebalancedWhitespace(const StringView&,
                                       bool start_is_start_of_paragraph,
                                       bool should_emit_nbs_pbefore_end);
 
-CORE_EXPORT String RepeatString(const String&, unsigned);
+CORE_EXPORT String RepeatString(const String&, wtf_size_t);
 
 // -------------------------------------------------------------------------
 // Distance calculation functions
@@ -413,7 +424,7 @@ DispatchEventResult DispatchBeforeInputDataTransfer(Node*,
 
 // Helper function to dispatch beforeinput and input events whose inputType is
 // insertReplacementText.
-void InsertTextAndSendInputEventsOfTypeInsertReplacementText(
+CORE_EXPORT void InsertTextAndSendInputEventsOfTypeInsertReplacementText(
     LocalFrame&,
     const String&,
     bool allow_edit_context = false);

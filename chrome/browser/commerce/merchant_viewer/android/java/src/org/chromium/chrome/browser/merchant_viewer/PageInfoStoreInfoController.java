@@ -8,20 +8,18 @@ import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
 
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.merchant_viewer.MerchantTrustMessageViewModel.MessageDescriptionUi;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.commerce.core.ShoppingService.MerchantInfo;
 import org.chromium.components.page_info.PageInfoAction;
 import org.chromium.components.page_info.PageInfoMainController;
 import org.chromium.components.page_info.PageInfoRowView;
 import org.chromium.components.page_info.PageInfoSubpageController;
 import org.chromium.content_public.browser.WebContents;
-
-import java.util.function.Supplier;
 
 /** Class for controlling the {@link ChromePageInfo} "store info" section. */
 @NullMarked
@@ -34,7 +32,8 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
         void onStoreInfoClicked(MerchantInfo merchantInfo);
     }
 
-    private final @Nullable Supplier<StoreInfoActionHandler> mActionHandlerSupplier;
+    private final @Nullable MonotonicObservableSupplier<StoreInfoActionHandler>
+            mActionHandlerSupplier;
     private final PageInfoMainController mMainController;
     private final PageInfoRowView mRowView;
     private final Context mContext;
@@ -45,7 +44,7 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
     public PageInfoStoreInfoController(
             PageInfoMainController mainController,
             PageInfoRowView rowView,
-            @Nullable Supplier<StoreInfoActionHandler> actionHandlerSupplier,
+            @Nullable MonotonicObservableSupplier<StoreInfoActionHandler> actionHandlerSupplier,
             boolean pageInfoOpenedFromStoreIcon,
             WebContents webContents,
             Profile profile) {
@@ -69,8 +68,9 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
 
     private void setupStoreInfoRow(@Nullable MerchantInfo merchantInfo) {
         PageInfoRowView.ViewParams rowParams = new PageInfoRowView.ViewParams();
-        if (mActionHandlerSupplier == null
-                || mActionHandlerSupplier.get() == null
+        var actionHandlerSupplier = mActionHandlerSupplier;
+        if (actionHandlerSupplier == null
+                || actionHandlerSupplier.get() == null
                 || merchantInfo == null) {
             rowParams.visible = false;
         } else {
@@ -78,7 +78,7 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
             rowParams.title = mContext.getString(R.string.page_info_store_info_title);
             rowParams.subtitle = getRowSubtitle(merchantInfo);
             // The icons in PageInfo are tinted automatically.
-            rowParams.iconResId = R.drawable.ic_storefront_blue;
+            rowParams.iconResId = R.drawable.ic_storefront_accent1;
             // If user enters page info via the store icon in omnibox, highlight the "Store info"
             // row.
             if (mPageInfoOpenedFromStoreIcon) {
@@ -89,7 +89,7 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
                         mMainController.recordAction(PageInfoAction.PAGE_INFO_STORE_INFO_CLICKED);
                         mMainController.dismiss();
                         mMetrics.recordUkmOnRowClicked(mWebContents);
-                        mActionHandlerSupplier.get().onStoreInfoClicked(merchantInfo);
+                        actionHandlerSupplier.asNonNull().get().onStoreInfoClicked(merchantInfo);
                     };
             mMetrics.recordUkmOnRowSeen(mWebContents);
         }

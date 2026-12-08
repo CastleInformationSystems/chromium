@@ -63,7 +63,8 @@ auto FreeNotificationMatches(
     size_t size,
     partition_alloc::TagViolationReportingMode mte_mode =
         partition_alloc::TagViolationReportingMode::kUndefined) {
-  return ::partition_alloc::AllocationNotificationData(address, size, nullptr)
+  return ::partition_alloc::AllocationNotificationData(
+             address, size, nullptr, partition_alloc::AllocFlags::kNone)
 #if PA_BUILDFLAG(HAS_MEMORY_TAGGING)
       .SetMteReportingMode(mte_mode)
 #endif
@@ -94,31 +95,49 @@ struct AllocationEventDispatcherInternalTest : public DispatcherTest {
 
 #if PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
   AllocatorDispatch* GetNextAllocatorDispatch() { return &allocator_dispatch_; }
-  static void* alloc_function(size_t, AllocToken, void*) {
+  static void* alloc_function(size_t, allocator_shim::AllocToken, void*) {
     return GetAllocatedAddress();
   }
-  static void* alloc_unchecked_function(size_t, AllocToken, void*) {
+  static void* alloc_unchecked_function(size_t,
+                                        allocator_shim::AllocToken,
+                                        void*) {
     return GetAllocatedAddress();
   }
   static void* alloc_zero_initialized_function(size_t,
                                                size_t,
-                                               AllocToken,
+                                               allocator_shim::AllocToken,
                                                void*) {
     return GetAllocatedAddress();
   }
-  static void* alloc_zero_initialized_unchecked_function(size_t,
-                                                         size_t,
-                                                         AllocToken,
-                                                         void*) {
+  static void* alloc_zero_initialized_unchecked_function(
+      size_t,
+      size_t,
+      allocator_shim::AllocToken,
+      void*) {
     return GetAllocatedAddress();
   }
-  static void* alloc_aligned_function(size_t, size_t, AllocToken, void*) {
+  static void* alloc_aligned_function(size_t,
+                                      size_t,
+                                      allocator_shim::AllocToken,
+                                      void*) {
     return GetAllocatedAddress();
   }
-  static void* realloc_function(void*, size_t, AllocToken, void*) {
+  static void* alloc_aligned_unchecked_function(size_t,
+                                                size_t,
+                                                allocator_shim::AllocToken,
+                                                void*) {
     return GetAllocatedAddress();
   }
-  static void* realloc_unchecked_function(void*, size_t, AllocToken, void*) {
+  static void* realloc_function(void*,
+                                size_t,
+                                allocator_shim::AllocToken,
+                                void*) {
+    return GetAllocatedAddress();
+  }
+  static void* realloc_unchecked_function(void*,
+                                          size_t,
+                                          allocator_shim::AllocToken,
+                                          void*) {
     return GetAllocatedAddress();
   }
   static size_t get_size_estimate_function(void*, void*) {
@@ -134,26 +153,36 @@ struct AllocationEventDispatcherInternalTest : public DispatcherTest {
                                         void*) {
     return num_requested;
   }
-  static void* aligned_malloc_function(size_t, size_t, AllocToken, void*) {
+  static void* aligned_malloc_function(size_t,
+                                       size_t,
+                                       allocator_shim::AllocToken,
+                                       void*) {
     return GetAllocatedAddress();
   }
   static void* aligned_malloc_unchecked_function(size_t,
                                                  size_t,
-                                                 AllocToken,
+                                                 allocator_shim::AllocToken,
+                                                 void*) {
+    return GetAllocatedAddress();
+  }
+  static void* aligned_calloc_unchecked_function(size_t,
+                                                 size_t,
+                                                 size_t,
+                                                 allocator_shim::AllocToken,
                                                  void*) {
     return GetAllocatedAddress();
   }
   static void* aligned_realloc_function(void*,
                                         size_t,
                                         size_t,
-                                        AllocToken,
+                                        allocator_shim::AllocToken,
                                         void*) {
     return GetAllocatedAddress();
   }
   static void* aligned_realloc_unchecked_function(void*,
                                                   size_t,
                                                   size_t,
-                                                  AllocToken,
+                                                  allocator_shim::AllocToken,
                                                   void*) {
     return GetAllocatedAddress();
   }
@@ -164,6 +193,7 @@ struct AllocationEventDispatcherInternalTest : public DispatcherTest {
       &alloc_zero_initialized_function,
       &alloc_zero_initialized_unchecked_function,
       &alloc_aligned_function,
+      &alloc_aligned_unchecked_function,
       &realloc_function,
       &realloc_unchecked_function,
       [](void*, void*) {},
@@ -178,6 +208,7 @@ struct AllocationEventDispatcherInternalTest : public DispatcherTest {
       [](void*, void*) {},
       &aligned_malloc_function,
       &aligned_malloc_unchecked_function,
+      &aligned_calloc_unchecked_function,
       &aligned_realloc_function,
       &aligned_realloc_unchecked_function,
       [](void*, void*) {}};
@@ -269,7 +300,8 @@ TEST_F(AllocationEventDispatcherInternalTest,
 
 namespace {
 // TODO(crbug.com/477186304): Support tests with multiple alloc tokens.
-inline static constexpr AllocToken kAllocTokenForTesting = AllocToken(0);
+inline constexpr allocator_shim::AllocToken kAllocTokenForTesting =
+    allocator_shim::AllocToken(0);
 }  // namespace
 
 TEST_F(AllocationEventDispatcherInternalTest, VerifyAllocatorShimDataIsSet) {
@@ -283,6 +315,7 @@ TEST_F(AllocationEventDispatcherInternalTest, VerifyAllocatorShimDataIsSet) {
   EXPECT_NE(nullptr, allocator_dispatch->alloc_unchecked_function);
   EXPECT_NE(nullptr, allocator_dispatch->alloc_zero_initialized_function);
   EXPECT_NE(nullptr, allocator_dispatch->alloc_aligned_function);
+  EXPECT_NE(nullptr, allocator_dispatch->alloc_aligned_unchecked_function);
   EXPECT_NE(nullptr, allocator_dispatch->realloc_function);
   EXPECT_NE(nullptr, allocator_dispatch->realloc_unchecked_function);
   EXPECT_NE(nullptr, allocator_dispatch->free_function);
@@ -292,6 +325,7 @@ TEST_F(AllocationEventDispatcherInternalTest, VerifyAllocatorShimDataIsSet) {
   EXPECT_NE(nullptr, allocator_dispatch->try_free_default_function);
   EXPECT_NE(nullptr, allocator_dispatch->aligned_malloc_function);
   EXPECT_NE(nullptr, allocator_dispatch->aligned_malloc_unchecked_function);
+  EXPECT_NE(nullptr, allocator_dispatch->aligned_calloc_unchecked_function);
   EXPECT_NE(nullptr, allocator_dispatch->aligned_realloc_function);
   EXPECT_NE(nullptr, allocator_dispatch->aligned_realloc_unchecked_function);
   EXPECT_NE(nullptr, allocator_dispatch->aligned_free_function);
@@ -431,6 +465,33 @@ TEST_F(AllocationEventDispatcherInternalTest,
 
   auto* const allocated_address = allocator_dispatch->alloc_aligned_function(
       2048, GetAllocatedSize(), kAllocTokenForTesting, nullptr);
+
+  EXPECT_EQ(allocated_address, GetAllocatedAddress());
+}
+
+TEST_F(
+    AllocationEventDispatcherInternalTest,
+    VerifyAllocatorShimHooksTriggerCorrectly_alloc_aligned_unchecked_function) {
+  std::array<ObserverMock, kMaximumNumberOfObservers> observers;
+
+  for (auto& mock : observers) {
+    EXPECT_CALL(mock, OnAllocation(_)).Times(0);
+    EXPECT_CALL(mock, OnAllocation(AllocationNotificationMatches(
+                          GetAllocatedAddress(), GetAllocatedSize(),
+                          AllocationSubsystem::kAllocatorShim)))
+        .Times(1);
+    EXPECT_CALL(mock, OnFree(_)).Times(0);
+  }
+
+  auto const dispatch_data =
+      GetNotificationHooks(CreateTupleOfPointers(observers));
+
+  auto* const allocator_dispatch = dispatch_data.GetAllocatorDispatch();
+  allocator_dispatch->next = GetNextAllocatorDispatch();
+
+  auto* const allocated_address =
+      allocator_dispatch->alloc_aligned_unchecked_function(
+          2048, GetAllocatedSize(), kAllocTokenForTesting, nullptr);
 
   EXPECT_EQ(allocated_address, GetAllocatedAddress());
 }
@@ -667,6 +728,34 @@ TEST_F(
   auto* const allocated_address =
       allocator_dispatch->aligned_malloc_unchecked_function(
           GetAllocatedSize(), 2048, kAllocTokenForTesting, nullptr);
+
+  EXPECT_EQ(allocated_address, GetAllocatedAddress());
+}
+
+TEST_F(
+    AllocationEventDispatcherInternalTest,
+    VerifyAllocatorShimHooksTriggerCorrectly_aligned_calloc_unchecked_function) {
+  std::array<ObserverMock, kMaximumNumberOfObservers> observers;
+  constexpr int n = 8;
+
+  for (auto& mock : observers) {
+    EXPECT_CALL(mock, OnAllocation(_)).Times(0);
+    EXPECT_CALL(mock, OnAllocation(AllocationNotificationMatches(
+                          GetAllocatedAddress(), n * GetAllocatedSize(),
+                          AllocationSubsystem::kAllocatorShim)))
+        .Times(1);
+    EXPECT_CALL(mock, OnFree(_)).Times(0);
+  }
+
+  auto const dispatch_data =
+      GetNotificationHooks(CreateTupleOfPointers(observers));
+
+  auto* const allocator_dispatch = dispatch_data.GetAllocatorDispatch();
+  allocator_dispatch->next = GetNextAllocatorDispatch();
+
+  auto* const allocated_address =
+      allocator_dispatch->aligned_calloc_unchecked_function(
+          n, GetAllocatedSize(), 2048, kAllocTokenForTesting, nullptr);
 
   EXPECT_EQ(allocated_address, GetAllocatedAddress());
 }

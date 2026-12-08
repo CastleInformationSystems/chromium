@@ -8,6 +8,7 @@
 #include "base/android/jni_string.h"
 #include "base/memory/ptr_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/profiles/profile_key_android.h"
 #include "chrome/common/chrome_constants.h"
@@ -60,8 +61,13 @@ static ScopedJavaLocalRef<jobject> JNI_Profile_GetOriginalProfile(JNIEnv* env,
                                                                   int64_t ptr) {
   Profile* self = reinterpret_cast<Profile*>(ptr);
   Profile* original_profile = self->GetOriginalProfile();
-  DCHECK(original_profile);
+  CHECK(original_profile, base::NotFatalUntil::M162);
   return original_profile->GetJavaObject();
+}
+
+static int64_t JNI_Profile_GetCreationTime(JNIEnv* env, int64_t ptr) {
+  Profile* self = reinterpret_cast<Profile*>(ptr);
+  return self->GetCreationTime().InMillisecondsSinceUnixEpoch();
 }
 
 static bool JNI_Profile_IsInitialProfile(JNIEnv* env, int64_t ptr) {
@@ -82,7 +88,7 @@ static ScopedJavaLocalRef<jobject> JNI_Profile_GetOffTheRecordProfile(
   if (!j_create_if_needed && !otr_profile) {
     return nullptr;
   }
-  DCHECK(otr_profile);
+  CHECK(otr_profile, base::NotFatalUntil::M162);
   return otr_profile->GetJavaObject();
 }
 
@@ -95,7 +101,7 @@ static ScopedJavaLocalRef<jobject> JNI_Profile_GetPrimaryOtrProfile(
   if (!j_create_if_needed && !otr_profile) {
     return nullptr;
   }
-  DCHECK(otr_profile);
+  CHECK(otr_profile, base::NotFatalUntil::M162);
   return otr_profile->GetJavaObject();
 }
 
@@ -119,7 +125,7 @@ static ScopedJavaLocalRef<jobject> JNI_Profile_GetProfileKey(JNIEnv* env,
   Profile* self = reinterpret_cast<Profile*>(ptr);
   ProfileKeyAndroid* profile_key =
       self->GetProfileKey()->GetProfileKeyAndroid();
-  DCHECK(profile_key);
+  CHECK(profile_key, base::NotFatalUntil::M162);
   return profile_key->GetJavaObject();
 }
 

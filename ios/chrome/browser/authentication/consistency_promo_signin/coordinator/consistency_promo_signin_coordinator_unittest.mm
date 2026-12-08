@@ -6,6 +6,8 @@
 
 #import <UIKit/UIKit.h>
 
+#import <utility>
+
 #import "components/signin/core/browser/account_reconcilor.h"
 #import "components/test/ios/test_utils.h"
 #import "ios/chrome/app/profile/profile_state.h"
@@ -13,15 +15,13 @@
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_test_util.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_default_account/consistency_default_account_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_sheet/consistency_sheet_navigation_controller.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_in_progress.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
-#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/platform_test.h"
@@ -33,16 +33,15 @@ namespace {
 class ConsistencyPromoSigninCoordinatorTest : public PlatformTest {
  public:
   ConsistencyPromoSigninCoordinatorTest() {
-    // The profile state will receive UI blocker request. They are not tested
-    // here, so it’s a non-strict mock.
-    profile_state_ = OCMClassMock([ProfileState class]);
-    scene_state_ = [[SceneState alloc] initWithAppState:nil];
+    profile_state_ = [[ProfileState alloc] initWithAppState:nil];
+    scene_state_ = [[SceneState alloc] init];
     scene_state_.profileState = profile_state_;
     TestProfileIOS::Builder builder = TestProfileIOS::Builder();
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
     profile_ = std::move(builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get(), scene_state_);
     base_view_controller_mock_ = OCMStrictClassMock([UIViewController class]);
@@ -52,6 +51,7 @@ class ConsistencyPromoSigninCoordinatorTest : public PlatformTest {
                            browser:browser_.get()
                       contextStyle:SigninContextStyle::kDefault
                        accessPoint:access_point_
+              confirmChangeProfile:nil
               prepareChangeProfile:nil
               continuationProvider:NotReachedContinuationProvider()];
     mediator_mock_ = OCMStrictClassMock([ConsistencyPromoSigninMediator class]);
@@ -66,7 +66,7 @@ class ConsistencyPromoSigninCoordinatorTest : public PlatformTest {
     EXPECT_OCMOCK_VERIFY((id)base_view_controller_mock_);
     EXPECT_OCMOCK_VERIFY((id)consistency_default_account_coordinator_mock_);
     EXPECT_OCMOCK_VERIFY((id)consistency_sheet_navigation_controller_mock_);
-    EXPECT_OCMOCK_VERIFY((id)profile_state_);
+    [coordinator_ stop];
     PlatformTest::TearDown();
   }
 
@@ -147,6 +147,12 @@ class ConsistencyPromoSigninCoordinatorTest : public PlatformTest {
   }
 
  protected:
+  web::WebTaskEnvironment task_environment_;
+  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
+  std::unique_ptr<TestProfileIOS> profile_;
+  ProfileState* profile_state_;
+  SceneState* scene_state_;
+  std::unique_ptr<TestBrowser> browser_;
   ConsistencyPromoSigninCoordinator* coordinator_ = nil;
   ConsistencyPromoSigninMediator* mediator_mock_ = nil;
   UIViewController* base_view_controller_mock_ = nil;
@@ -156,35 +162,25 @@ class ConsistencyPromoSigninCoordinatorTest : public PlatformTest {
       consistency_default_account_coordinator_mock_ = nil;
   ConsistencySheetNavigationController*
       consistency_sheet_navigation_controller_mock_ = nil;
-  SceneState* scene_state_;
-
- private:
-  web::WebTaskEnvironment task_environment_;
-  std::unique_ptr<TestProfileIOS> profile_;
-  std::unique_ptr<TestBrowser> browser_;
-  // Required for UI blocker.
-  ProfileState* profile_state_;
-  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
 };
 
 // Tests that all coordinators are stopped and delegates are set to nil when
 // cancelling ConsistencyPromoSigninCoordinator.
 // See crbug.com/372272374.
 TEST_F(ConsistencyPromoSigninCoordinatorTest, StartAndCancel) {
-  __block SigninCoordinatorResult coordinator_result;
-  __block id<SystemIdentity> signed_in_identity = nil;
+  __block SigninCoordinatorResultOrIdentity coordinator_result =
+      base::unexpected(SigninCoordinatorResultInterrupted);
   __block bool signin_completion_called = false;
-  coordinator_.signinCompletion =
-      ^(SigninCoordinator* coordinator, SigninCoordinatorResult result,
-        id<SystemIdentity> identity) {
-        coordinator_result = result;
-        signed_in_identity = identity;
-        signin_completion_called = true;
-      };
+  coordinator_.signinCompletion = ^(SigninCoordinator* coordinator,
+                                    SigninCoordinatorResultOrIdentity result) {
+    coordinator_result = std::move(result);
+    signin_completion_called = true;
+  };
   StartCoordinator();
   // Simulate cancel from the user.
-  OCMExpect([base_view_controller_mock_ dismissViewControllerAnimated:YES
-                                                           completion:nil]);
+  OCMExpect([base_view_controller_mock_
+      dismissViewControllerAnimated:YES
+                         completion:[OCMArg invokeBlock]]);
   // Expect the navigation controller delegates to be reset.
   OCMExpect([consistency_sheet_navigation_controller_mock_ setDelegate:nil]);
   OCMExpect([consistency_sheet_navigation_controller_mock_
@@ -196,16 +192,24 @@ TEST_F(ConsistencyPromoSigninCoordinatorTest, StartAndCancel) {
   OCMExpect([consistency_default_account_coordinator_mock_ stop]);
   // Expect the mediator to be stopped and the delegate to be reset.
   OCMExpect([mediator_mock_ setDelegate:nil]);
-  OCMExpect([mediator_mock_
-      disconnectWithResult:SigninCoordinatorResultCanceledByUser]);
+  OCMExpect(
+      [[(id)mediator_mock_ ignoringNonObjectArgs]
+          disconnectWithResult:base::unexpected(
+                                   SigninCoordinatorResultCanceledByUser)])
+      .andCallBlockWithParameterAtIndex(
+          const SigninCoordinatorResultOrIdentity, 0,
+          ^(const SigninCoordinatorResultOrIdentity* result) {
+            EXPECT_EQ(*result,
+                      base::unexpected(SigninCoordinatorResultCanceledByUser));
+          });
   // Call the cancel skip method.
   [GetConsistencyDefaultAccountCoordinatorDelegate()
       consistencyDefaultAccountCoordinatorSkip:
           consistency_default_account_coordinator_mock_];
   // Expect the sign-in completion block called.
   EXPECT_TRUE(signin_completion_called);
-  EXPECT_EQ(SigninCoordinatorResultCanceledByUser, coordinator_result);
-  EXPECT_EQ(nil, signed_in_identity);
+  EXPECT_EQ(base::unexpected(SigninCoordinatorResultCanceledByUser),
+            coordinator_result);
   EXPECT_TRUE(scene_state_.signinInProgress);
   [coordinator_ stop];
   coordinator_ = nil;

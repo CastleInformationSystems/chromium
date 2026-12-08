@@ -16,6 +16,10 @@ interface DocumentOrShadowRoot {
 
 interface HTMLElement {
   scrollIntoViewIfNeeded(): void;
+
+  // Not implemented on CrOS as of this writing.
+  //https://developer.mozilla.org/en-US/docs/Web/API/Element/ariaNotify
+  ariaNotify?(message: string): void;
 }
 
 interface HTMLDialogElement {
@@ -23,6 +27,16 @@ interface HTMLDialogElement {
   open: boolean;
   returnValue: string;
   showModal(): void;
+}
+
+/**
+ * Extends HTMLDialogElement with optional methods provided at runtime when
+ * the Blink UnboundedElement feature is enabled.
+ */
+interface UnboundedDialogElement extends HTMLDialogElement {
+  hideUnboundedElement(): Promise<void>;
+  showUnboundedElement(): Promise<void>;
+  unbounded: boolean;
 }
 
 // https://developer.mozilla.org/en-US/docs/Web/API/UIEvent/sourceCapabilities
@@ -111,49 +125,32 @@ interface PerformanceObserverInit {
   durationThreshold?: number;
 }
 
-// https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DurationFormat
-declare namespace Intl {
-  interface DurationFormatOptions {
-    localeMatcher?: 'best fit'|'lookup';
-    style?: 'long'|'short'|'narrow'|'digital';
-    years?: 'long'|'short'|'narrow';
-    months?: 'long'|'short'|'narrow';
-    weeks?: 'long'|'short'|'narrow';
-    days?: 'long'|'short'|'narrow';
-    hours?: 'long'|'short'|'narrow'|'numeric'|'2-digit';
-    minutes?: 'long'|'short'|'narrow'|'numeric'|'2-digit';
-    seconds?: 'long'|'short'|'narrow'|'numeric'|'2-digit';
-    milliseconds?: 'long'|'short'|'narrow'|'numeric';
-    microseconds?: 'long'|'short'|'narrow'|'numeric';
-    nanoseconds?: 'long'|'short'|'narrow'|'numeric';
-    fractionalDigits?: 0|1|2|3|4|5|6|7|8|9;
-    numberingSystem?: string;
-  }
+// https://developer.mozilla.org/en-US/docs/Web/API/VirtualKeyboard
+interface VirtualKeyboard extends EventTarget {
+  readonly boundingRect: DOMRect;
+  overlaysContent: boolean;
+  ongeometrychange: ((this: VirtualKeyboard, event: Event) => any)|null;
+  hide(): void;
+  show(): void;
+}
 
-  interface Duration {
-    years?: number;
-    months?: number;
-    weeks?: number;
-    days?: number;
-    hours?: number;
-    minutes?: number;
-    seconds?: number;
-    milliseconds?: number;
-    microseconds?: number;
-    nanoseconds?: number;
-  }
+interface Navigator {
+  readonly virtualKeyboard: VirtualKeyboard;
+}
 
-  interface DurationFormat {
-    format(duration: Duration): string;
-    resolvedOptions(): DurationFormatOptions;
-  }
+// https://w3c.github.io/IntersectionObserver/v2/
+interface IntersectionObserverInit {
+  delay?: number;
+  trackVisibility?: boolean;
+}
 
-  const DurationFormat: {
-    new (locales?: string|string[], options?: DurationFormatOptions):
-        DurationFormat,
-    supportedLocalesOf(
-        locales: string|string[], options?: DurationFormatOptions): string[],
-  };
+interface IntersectionObserver {
+  readonly delay: number;
+  readonly trackVisibility: boolean;
+}
+
+interface IntersectionObserverEntry {
+  readonly isVisible: boolean;
 }
 
 // See https://github.com/microsoft/TypeScript/issues/46135.

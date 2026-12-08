@@ -45,14 +45,17 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/model/prefs:pref_names",
     "//ios/chrome/browser/shared/model/profile",
     "//ios/chrome/browser/shared/model/profile/test",
+    "//ios/chrome/test:ios_chrome_test_with_web_state",
     "//ios/components/security_interstitials/https_only_mode",
     "//ios/components/security_interstitials/https_only_mode:feature",
     "//ios/components/security_interstitials/https_only_mode:test_util",
     "//ios/web/public",
     "//ios/web/public/test",
     "//net",
+    "//net:test_support",
     "//services/metrics/public/cpp:metrics_cpp",
     "//testing/gtest",
+    "//url",
   ]
 }
 
@@ -121,7 +124,6 @@ source_set("eg2_tests") {
     "//ios/testing/earl_grey:eg_test_support+eg2",
     "//ios/web/common:features",
     "//ios/web/public/test:element_selector",
-    "//ios/web/public/test/http_server",
     "//net:test_support",
     "//ui/base",
     "//url",

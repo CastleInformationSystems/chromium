@@ -126,7 +126,9 @@ class LocalWifiConfigurationChecker
 };
 
 // TODO(crbug.com/1077152): add more tests.
-class SingleClientWifiConfigurationSyncTest : public SyncTest {
+class SingleClientWifiConfigurationSyncTest
+    : public SyncTest,
+      public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
   SingleClientWifiConfigurationSyncTest() : SyncTest(SINGLE_CLIENT) {}
   SingleClientWifiConfigurationSyncTest(
@@ -142,9 +144,8 @@ class SingleClientWifiConfigurationSyncTest : public SyncTest {
     SyncTest::SetUpOnMainThread();
   }
 
-  // This test suite is ChromeOS specific, where there's only Sync-the-feature.
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
-    return SetupSyncMode::kSyncTheFeature;
+    return GetParam();
   }
 
   void SetupShill() {
@@ -164,7 +165,16 @@ class SingleClientWifiConfigurationSyncTest : public SyncTest {
       remote_cros_network_config_;
 };
 
-IN_PROC_BROWSER_TEST_F(SingleClientWifiConfigurationSyncTest,
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SingleClientWifiConfigurationSyncTest,
+    // TODO(crbug.com/509847617): Use GetSyncTestModes() when the sync
+    // integration tests get parameterized on ChromeOS.
+    testing::Values(SyncTest::SetupSyncMode::kSyncTransportOnly,
+                    SyncTest::SetupSyncMode::kSyncTheFeature),
+    testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(SingleClientWifiConfigurationSyncTest,
                        ShouldDownloadSingleWifiConfiguration) {
   const std::string kTestSsid = "test_wifi";
   InjectKeystoreEncryptedServerWifiConfiguration(
@@ -180,10 +190,10 @@ IN_PROC_BROWSER_TEST_F(SingleClientWifiConfigurationSyncTest,
           .Wait());
 }
 
-// Regression test for crbug.com/1318390: the client should clear metadata when
+// Regression test for crbug.com/40835352: the client should clear metadata when
 // sync requires it and perform initial sync again (was crashing before the
 // fix).
-IN_PROC_BROWSER_TEST_F(SingleClientWifiConfigurationSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientWifiConfigurationSyncTest,
                        ShouldHandleClientDataObsolete) {
   const std::string kTestSsid1 = "test_wifi";
   InjectKeystoreEncryptedServerWifiConfiguration(

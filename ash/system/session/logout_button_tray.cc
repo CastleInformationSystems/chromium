@@ -13,7 +13,6 @@
 #include "ash/session/session_controller_impl.h"
 #include "ash/shelf/shelf.h"
 #include "ash/shell.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/system/session/logout_confirmation_controller.h"
 #include "ash/system/status_area_widget.h"
 #include "ash/system/tray/tray_constants.h"
@@ -52,6 +51,8 @@ LogoutButtonTray::LogoutButtonTray(Shelf* shelf)
                               base::Unretained(this)),
           std::u16string(), CONTEXT_LAUNCHER_BUTTON));
   button_->SetStyle(ui::ButtonStyle::kProminent);
+  button_->SetBgColorOverride(cros_tokens::kColorAlert);
+  button_->SetEnabledTextColors(cros_tokens::kColorPrimaryInverted);
   set_use_bounce_in_animation(false);
 
   SetFocusBehavior(FocusBehavior::NEVER);
@@ -100,14 +101,6 @@ void LogoutButtonTray::OnActiveUserPrefServiceChanged(PrefService* prefs) {
 std::u16string LogoutButtonTray::GetLoginStatusString() {
   LoginStatus login_status = shelf()->GetStatusAreaWidget()->login_status();
   return user::GetLocalizedSignOutStringForStatus(login_status, false);
-}
-
-void LogoutButtonTray::OnThemeChanged() {
-  TrayBackgroundView::OnThemeChanged();
-  const auto* color_provider = GetColorProvider();
-  button_->SetBgColorIdOverride(cros_tokens::kColorAlert);
-  button_->SetEnabledTextColors(
-      color_provider->GetColor(cros_tokens::kColorPrimaryInverted));
 }
 
 void LogoutButtonTray::UpdateShowLogoutButtonInTray() {

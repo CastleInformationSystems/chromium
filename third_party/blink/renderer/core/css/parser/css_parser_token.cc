@@ -16,6 +16,7 @@
 #include "third_party/blink/renderer/core/css_value_keywords.h"
 #include "third_party/blink/renderer/platform/wtf/dtoa.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 namespace blink {
@@ -121,24 +122,6 @@ CSSValueID CSSParserToken::Id() const {
     id_ = static_cast<int>(CssValueKeywordID(Value()));
   }
   return static_cast<CSSValueID>(id_);
-}
-
-bool CSSParserToken::HasStringBacking() const {
-  CSSParserTokenType token_type = GetType();
-  if (value_is_inline_) {
-    return false;
-  }
-  return token_type == kIdentToken || token_type == kFunctionToken ||
-         token_type == kAtKeywordToken || token_type == kHashToken ||
-         token_type == kUrlToken || token_type == kDimensionToken ||
-         token_type == kStringToken;
-}
-
-CSSParserToken CSSParserToken::CopyWithUpdatedString(
-    const StringView& string) const {
-  CSSParserToken copy(*this);
-  copy.InitValueFromStringView(string);
-  return copy;
 }
 
 bool CSSParserToken::ValueDataCharRawEqual(const CSSParserToken& other) const {
@@ -252,8 +235,8 @@ void CSSParserToken::Serialize(StringBuilder& builder) const {
       break;
     }
     case kUnicodeRangeToken:
-      return builder.Append(
-          String::Format("U+%X-%X", UnicodeRangeStart(), UnicodeRangeEnd()));
+      FormatTo(builder, "U+{:X}-{:X}", UnicodeRangeStart(), UnicodeRangeEnd());
+      return;
     case kStringToken:
       return SerializeString(Value().ToString(), builder);
 

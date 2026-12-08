@@ -16,9 +16,10 @@
 #include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
+#include "base/memory/safety_checks.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "content/browser/renderer_host/back_forward_cache_metrics.h"
+#include "content/browser/back_forward_cache/back_forward_cache_metrics.h"
 #include "content/browser/renderer_host/frame_navigation_entry.h"
 #include "content/browser/renderer_host/navigation_transitions/navigation_transition_data.h"
 #include "content/browser/site_instance_impl.h"
@@ -58,6 +59,10 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
   // Represents a tree of FrameNavigationEntries that make up this joint session
   // history item.
   struct TreeNode {
+    // TODO(https://crbug.com/495931147): Remove this macro.
+    SANITIZED_OBJECT();
+
+   public:
     TreeNode(TreeNode* parent, scoped_refptr<FrameNavigationEntry> frame_entry);
     ~TreeNode();
 
@@ -177,8 +182,9 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
   bool IsRestored() const override;
   std::string GetExtraHeaders() const override;
   void AddExtraHeaders(const std::string& extra_headers) override;
+  bool GetRemoveExtraHeadersOnCrossOriginRedirect() const override;
+  void SetRemoveExtraHeadersOnCrossOriginRedirect(bool value) override;
   int64_t GetMainFrameDocumentSequenceNumber() const override;
-  bool IsPossiblySkippableAdEntryForTesting() const override;
 
   // Creates a copy of this NavigationEntryImpl that can be modified
   // independently from the original, but that shares FrameNavigationEntries.
@@ -256,10 +262,10 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
   // exists, or else the existing one (which might be shared with other
   // NavigationEntries) is updated or replaced (based on |update_policy|) with
   // the given parameters.
-  // Does nothing if there is no entry already and |url| is about:blank, since
-  // that does not count as a real commit.
+  // Returns the added or updated FrameNavigationEntry, or nullptr if the
+  // parent TreeNode could not be found.
   enum class UpdatePolicy { kUpdate, kReplace };
-  void AddOrUpdateFrameEntry(
+  FrameNavigationEntry* AddOrUpdateFrameEntry(
       FrameTreeNode* frame_tree_node,
       UpdatePolicy update_policy,
       int64_t item_sequence_number,
@@ -484,8 +490,8 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
 
   void set_back_forward_cache_metrics(
       scoped_refptr<BackForwardCacheMetrics> metrics) {
-    DCHECK(metrics);
-    DCHECK(!back_forward_cache_metrics_);
+    CHECK(metrics, base::NotFatalUntil::M158);
+    CHECK(!back_forward_cache_metrics_, base::NotFatalUntil::M158);
     back_forward_cache_metrics_ = metrics;
   }
 
@@ -553,14 +559,6 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
     return navigation_transition_data_;
   }
 
-  void set_remove_extra_headers_on_cross_origin_redirect(bool value) {
-    remove_extra_headers_on_cross_origin_redirect_ = value;
-  }
-
-  bool remove_extra_headers_on_cross_origin_redirect() const {
-    return remove_extra_headers_on_cross_origin_redirect_;
-  }
-
  private:
   std::unique_ptr<NavigationEntryImpl> CloneAndReplaceInternal(
       scoped_refptr<FrameNavigationEntry> frame_entry,
@@ -610,7 +608,9 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
   // compiler provided copy constructor.  Cleared in |ResetForCommit|.
   scoped_refptr<network::ResourceRequestBody> post_data_;
 
-  // This member is not persisted with session restore.
+  // Additional HTTP headers to be passed as part of the request.
+  // This member is not persisted with session restore, except in Android
+  // WebView when the kWebViewSaveStateIncludeHeaders feature is enabled.
   std::string extra_headers_;
 
   // If true, any extra headers provided will be removed on a cross-origin

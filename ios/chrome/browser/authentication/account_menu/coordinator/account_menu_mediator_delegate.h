@@ -11,16 +11,18 @@
 #import <string_view>
 
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
-#import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/signin/model/constants.h"
 
 @class AccountMenuMediator;
 @class AuthenticationFlow;
 @protocol SystemIdentity;
 
+// Delegate for `AccountMenuMediator`. All identities dealt with by this
+// protocol are on the device and match the `kRestrictAccountsToPatterns`
+// policy.
 @protocol AccountMenuMediatorDelegate <NSObject>
 
-// Requests to dismiss the account menu.
+// Requests to dismiss the account menu synchronously.
 - (void)mediatorWantsToBeDismissed:(AccountMenuMediator*)mediator
              withCancelationReason:
                  (signin_ui::CancelationReason)cancelationReason

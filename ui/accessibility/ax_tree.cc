@@ -36,7 +36,6 @@
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_event.h"
-#include "ui/accessibility/ax_language_detection.h"
 #include "ui/accessibility/ax_node.h"
 #include "ui/accessibility/ax_node_id_forward.h"
 #include "ui/accessibility/ax_node_position.h"
@@ -193,7 +192,8 @@ void CallIfAttributeValuesChanged(const ui::AXBitset<EnumType>& old_attributes,
     bool effective_old_value = static_cast<bool>(old_values & mask);
     bool effective_new_value = static_cast<bool>(new_values & mask);
 
-    DCHECK_NE(effective_old_value, effective_new_value);
+    CHECK_NE(effective_old_value, effective_new_value,
+             base::NotFatalUntil::M163);
     EnumType attr = static_cast<EnumType>(index);
     callback(attr, effective_old_value, effective_new_value);
 
@@ -204,6 +204,14 @@ void CallIfAttributeValuesChanged(const ui::AXBitset<EnumType>& old_attributes,
 
 bool IsCollapsed(const AXNode* node) {
   return node && node->HasState(ax::mojom::State::kCollapsed);
+}
+
+// `AXComputedNodeData` includes the contents of child trees, so a change to a
+// child tree also invalidates its host node and all of that node's ancestors.
+void ClearComputedNodeDataCrossingTreeBoundary(AXNode* node) {
+  for (; node; node = node->GetParentCrossingTreeBoundary()) {
+    node->ClearComputedNodeData();
+  }
 }
 
 }  // namespace
@@ -416,8 +424,9 @@ struct AXTreeUpdateState {
         << "This method should only be called while computing pending changes, "
            "before updates are made to the tree.";
     PendingStructureChanges* data = GetOrCreatePendingStructureChanges(node_id);
-    DCHECK(!data->parent_node_id ||
-           ShouldPendingNodeExistInTree(*data->parent_node_id));
+    CHECK(!data->parent_node_id ||
+              ShouldPendingNodeExistInTree(*data->parent_node_id),
+          base::NotFatalUntil::M163);
     return data->parent_node_id;
   }
 
@@ -490,7 +499,7 @@ struct AXTreeUpdateState {
         << "This method should not be called before pending changes have "
            "finished computing.";
     if (PendingStructureChanges* data = GetPendingStructureChanges(node_id)) {
-      DCHECK_GT(data->destroy_subtree_count, 0);
+      CHECK_GT(data->destroy_subtree_count, 0, base::NotFatalUntil::M163);
       --data->destroy_subtree_count;
     }
   }
@@ -539,7 +548,7 @@ struct AXTreeUpdateState {
         << "This method should not be called before pending changes have "
            "finished computing.";
     if (PendingStructureChanges* data = GetPendingStructureChanges(node_id)) {
-      DCHECK_GT(data->destroy_node_count, 0);
+      CHECK_GT(data->destroy_node_count, 0, base::NotFatalUntil::M163);
       --data->destroy_node_count;
     }
   }
@@ -589,7 +598,7 @@ struct AXTreeUpdateState {
         << "This method should not be called before pending changes have "
            "finished computing.";
     if (PendingStructureChanges* data = GetPendingStructureChanges(node_id)) {
-      DCHECK_GT(data->create_node_count, 0);
+      CHECK_GT(data->create_node_count, 0, base::NotFatalUntil::M163);
       --data->create_node_count;
     }
   }
@@ -803,6 +812,18 @@ void AXTree::SetFocusedNodeShouldNeverBeIgnored() {
 }
 
 // static
+bool AXTree::MightBeIgnoredChildTreeHost(const AXNodeData& node_data) {
+  // `ComputeNodeIsIgnored` reads the focus as well, but the focus can only
+  // make a node unignored. This test is thus never false for a node that
+  // `AXNode::IsIgnored` reports as ignored.
+  return node_data.HasStringAttribute(
+             ax::mojom::StringAttribute::kChildTreeId) &&
+         (node_data.HasState(ax::mojom::State::kIgnored) ||
+          node_data.role == ax::mojom::Role::kNone ||
+          node_data.role == ax::mojom::Role::kRowGroup);
+}
+
+// static
 bool AXTree::ComputeNodeIsIgnored(const AXTreeData* optional_tree_data,
                                   const AXNodeData& node_data) {
   // A node with an ARIA presentational role (role="none") should also be
@@ -889,30 +910,14 @@ std::unique_ptr<AXNode> ExtraAnnouncementNodes::CreateNode(
 }
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 
-AXTree::AXTree() {
-  // TODO(chrishall): should language_detection_manager be a member or pointer?
-  // TODO(chrishall): do we want to initialize all the time, on demand, or only
-  //                  when feature flag is set?
-  DCHECK(!language_detection_manager);
-  language_detection_manager =
-      std::make_unique<AXLanguageDetectionManager>(this);
-}
+AXTree::AXTree() = default;
 
 AXTree::AXTree(const AXTreeUpdate& initial_state) {
   CHECK(Unserialize(initial_state)) << error();
-  DCHECK(!language_detection_manager);
-  language_detection_manager =
-      std::make_unique<AXLanguageDetectionManager>(this);
 }
 
 AXTree::~AXTree() {
   Destroy();
-
-  // Language detection manager will detach from AXTree observer list in its
-  // destructor. But because of variable order, when destroying AXTree, the
-  // observer list will already be destroyed. To avoid that problem, free
-  // language detection manager before.
-  language_detection_manager.reset();
 
   CHECK(observers_.empty());
 }
@@ -1155,7 +1160,7 @@ gfx::RectF AXTree::GetTreeBounds(const AXNode* node,
 
 std::set<AXNodeID> AXTree::GetReverseRelations(ax::mojom::IntAttribute attr,
                                                AXNodeID dst_id) const {
-  DCHECK(IsNodeIdIntAttribute(attr));
+  CHECK(IsNodeIdIntAttribute(attr), base::NotFatalUntil::M163);
 
   // Conceptually, this is the "const" version of:
   //   return int_reverse_relations_[attr][dst_id];
@@ -1170,7 +1175,7 @@ std::set<AXNodeID> AXTree::GetReverseRelations(ax::mojom::IntAttribute attr,
 
 std::set<AXNodeID> AXTree::GetReverseRelations(ax::mojom::IntListAttribute attr,
                                                AXNodeID dst_id) const {
-  DCHECK(IsNodeIdIntListAttribute(attr));
+  CHECK(IsNodeIdIntListAttribute(attr), base::NotFatalUntil::M163);
 
   // Conceptually, this is the "const" version of:
   //   return intlist_reverse_relations_[attr][dst_id];
@@ -1195,8 +1200,9 @@ std::set<AXNodeID> AXTree::GetNodeIdsForChildTreeId(
 
 const std::set<AXTreeID> AXTree::GetAllChildTreeIds() const {
   std::set<AXTreeID> result;
-  for (auto entry : child_tree_id_reverse_map_)
-    result.insert(entry.first);
+  for (const auto& [child_tree_id, _] : child_tree_id_reverse_map_) {
+    result.insert(child_tree_id);
+  }
   return result;
 }
 
@@ -1274,6 +1280,21 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
     }
   }
 
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+  if (update_state.should_clear_extra_announcement_nodes &&
+      extra_announcement_nodes_) {
+    // Notify observers and record both generated IDs for deletion before
+    // OnAtomicUpdateStarting so platform wrappers are erased before reset.
+    AXNode& assertive_node = extra_announcement_nodes_->AssertiveNode();
+    AXNode& polite_node = extra_announcement_nodes_->PoliteNode();
+    observers_.Notify(&AXTreeObserver::OnNodeWillBeDeleted, this,
+                      &assertive_node);
+    observers_.Notify(&AXTreeObserver::OnNodeWillBeDeleted, this, &polite_node);
+    update_state.deleting_node_ids.insert(assertive_node.id());
+    update_state.deleting_node_ids.insert(polite_node.id());
+  }
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+
   // Notify observers of nodes that are about to change their ignored state or
   // their data. This must be done before applying any updates to the tree. This
   // is iterating in reverse order so that we only notify once per node id, and
@@ -1294,16 +1315,21 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
         notified_node_attributes_will_change.insert(new_data.id).second) {
       if (new_data.HasIntListAttribute(
               ax::mojom::IntListAttribute::kTextOperationStartOffsets)) {
-        DCHECK(new_data.HasIntListAttribute(
-            ax::mojom::IntListAttribute::kTextOperationStartOffsets));
-        DCHECK(new_data.HasIntListAttribute(
-            ax::mojom::IntListAttribute::kTextOperationEndOffsets));
-        DCHECK(new_data.HasIntListAttribute(
-            ax::mojom::IntListAttribute::kTextOperationStartAnchorIds));
-        DCHECK(new_data.HasIntListAttribute(
-            ax::mojom::IntListAttribute::kTextOperationEndAnchorIds));
-        DCHECK(new_data.HasIntListAttribute(
-            ax::mojom::IntListAttribute::kTextOperations));
+        CHECK(new_data.HasIntListAttribute(
+                  ax::mojom::IntListAttribute::kTextOperationStartOffsets),
+              base::NotFatalUntil::M163);
+        CHECK(new_data.HasIntListAttribute(
+                  ax::mojom::IntListAttribute::kTextOperationEndOffsets),
+              base::NotFatalUntil::M163);
+        CHECK(new_data.HasIntListAttribute(
+                  ax::mojom::IntListAttribute::kTextOperationStartAnchorIds),
+              base::NotFatalUntil::M163);
+        CHECK(new_data.HasIntListAttribute(
+                  ax::mojom::IntListAttribute::kTextOperationEndAnchorIds),
+              base::NotFatalUntil::M163);
+        CHECK(new_data.HasIntListAttribute(
+                  ax::mojom::IntListAttribute::kTextOperations),
+              base::NotFatalUntil::M163);
         observers_.Notify(&AXTreeObserver::OnTextDeletionOrInsertion, *node,
                           new_data);
       }
@@ -1346,6 +1372,15 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
   {
     ScopedTreeUpdateInProgressStateSetter tree_update_in_progress(*this);
 
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+    // Reset extra announcement nodes before node_id_to_clear or UpdateNode can
+    // free the previous root, keeping their parent pointers valid throughout.
+    if (update_state.should_clear_extra_announcement_nodes &&
+        extra_announcement_nodes_) {
+      extra_announcement_nodes_.reset();
+    }
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+
     // Update the tree data. Do not call `UpdateDataForTesting` since this
     // method should be used only for testing, but importantly, we want to defer
     // the `OnTreeDataChanged` event until after the tree has finished updating.
@@ -1360,18 +1395,9 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
     // ID of the new root.
     bool root_updated = false;
     if (update.node_id_to_clear != kInvalidAXNodeID) {
-      // If the incoming tree was initialized with a root with an id != 1, the
-      // update won't match the tree created by CreateEmptyDocument In this
-      // case, the update won't be able to set the right node_id_to_clear.
-      // If node_id_to_clear was set and the update's root_id doesn't match the
-      // old_root_id, we assume that the update meant to replace the root.
-      int node_id_to_clear = update.node_id_to_clear;
-      if (!GetFromId(node_id_to_clear) && update.root_id == node_id_to_clear &&
-          update.root_id != old_root_id && root_) {
-        node_id_to_clear = old_root_id;
-      }
+      AXNodeID node_id_to_clear = GetNodeIdToClear(update);
       if (AXNode* cleared_node = GetFromId(node_id_to_clear)) {
-        DCHECK(root_);
+        CHECK(root_, base::NotFatalUntil::M163);
         if (cleared_node == root_) {
           // Only destroy the root if the root was replaced and not if it's
           // simply updated. To figure out if the root was simply updated, we
@@ -1402,8 +1428,8 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
       }
     }
 
-    DCHECK_EQ(update.root_id != kInvalidAXNodeID && !GetFromId(update.root_id),
-              update_state.root_will_be_created);
+    CHECK_EQ(update.root_id != kInvalidAXNodeID && !GetFromId(update.root_id),
+             update_state.root_will_be_created, base::NotFatalUntil::M163);
 
     // Update all of the nodes in the update.
     update_state.node_data_changed_ids.reserve(
@@ -1536,8 +1562,12 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
         }
       }
     }
-
   }  // tree_update_in_progress.
+
+  if (!update_state.node_data_changed_ids.empty()) {
+    ClearComputedNodeDataCrossingTreeBoundary(
+        root_->GetParentCrossingTreeBoundary());
+  }
 
   if (update_state.old_tree_data) {
     DCHECK(update.has_tree_data)
@@ -1574,7 +1604,7 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
   // node changes.
   for (AXNodeID changed_id : update_state.node_data_changed_ids) {
     AXNode* node = GetFromId(changed_id);
-    DCHECK(node);
+    CHECK(node, base::NotFatalUntil::M163);
 
     // If the node exists and is in the old data map, then the node data
     // may have changed unless this is a new root.
@@ -1600,12 +1630,6 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
 
   observers_.Notify(&AXTreeObserver::OnAtomicUpdateFinished, this,
                     root_->id() != old_root_id, changes);
-
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-  if (update_state.should_clear_extra_announcement_nodes) {
-    ClearExtraAnnouncementNodes();
-  }
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 
 #if AX_FAIL_FAST_BUILD()
   CheckTreeConsistency(update);
@@ -1639,9 +1663,9 @@ void AXTree::CheckTreeConsistency(const AXTreeUpdate& update) {
 #endif  // AX_FAIL_FAST_BUILD()
 
 AXTableInfo* AXTree::GetTableInfo(const AXNode* const_table_node) const {
-  DCHECK(!GetTreeUpdateInProgressState());
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
-  DCHECK(const_table_node);
+  CHECK(const_table_node, base::NotFatalUntil::M163);
   if (!const_table_node->IsTable() ||
       const_table_node->IsInvisibleOrIgnored()) {
     return nullptr;
@@ -1672,7 +1696,7 @@ AXTableInfo* AXTree::GetTableInfo(const AXNode* const_table_node) const {
   }
 
   AXTableInfo* table_info = AXTableInfo::Create(tree, table_node);
-  DCHECK(table_info);
+  CHECK(table_info, base::NotFatalUntil::M163);
   cached->second.reset(table_info);
 
   return table_info;
@@ -1686,12 +1710,14 @@ AXNode* AXTree::CreateNode(AXNode* parent,
                            AXNodeID id,
                            size_t index_in_parent,
                            AXTreeUpdateState* update_state) {
-  DCHECK(GetTreeUpdateInProgressState());
+  CHECK(GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   // |update_state| must already contain information about all of the expected
   // changes and invalidations to apply. If any of these are missing, observers
   // may not be notified of changes.
   SANITIZER_CHECK(id != kInvalidAXNodeID);
-  DCHECK(!GetFromId(id));
+  CHECK(!GetFromId(id), base::NotFatalUntil::M163);
+  // TODO(crbug.com/586428406): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_GT(update_state->GetPendingCreateNodeCount(id), 0);
   DCHECK(update_state->InvalidatesUnignoredCachedValues(id));
   DCHECK(!parent ||
@@ -1706,7 +1732,7 @@ AXNode* AXTree::CreateNode(AXNode* parent,
   [[maybe_unused]] bool inserted =
       id_map_.try_emplace(id, std::move(node)).second;
   // There should not have been a node already in the map with the same id.
-  DCHECK(inserted);
+  CHECK(inserted);
   return node_raw;
 }
 
@@ -1736,8 +1762,9 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
   // Otherwise if the root is being replaced, update.root_id should hold the ID
   // of the new root.
   if (update.node_id_to_clear != kInvalidAXNodeID) {
-    if (AXNode* cleared_node = GetFromId(update.node_id_to_clear)) {
-      DCHECK(root_);
+    AXNodeID node_id_to_clear = GetNodeIdToClear(update);
+    if (AXNode* cleared_node = GetFromId(node_id_to_clear)) {
+      CHECK(root_, base::NotFatalUntil::M163);
       if (cleared_node == root_ &&
           update.root_id != update_state->pending_root_id) {
         // Only destroy the root if the root was replaced and not if it's simply
@@ -1768,9 +1795,19 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
   // Populate |update_state| with all of the changes that will be performed
   // on the tree during the update.
   int number_of_inline_textboxes = 0;
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+  bool root_in_update = false;
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   for (const AXNodeData& new_data : update_state->pending_tree_update->nodes) {
-    if (new_data.id == kInvalidAXNodeID)
-      continue;
+    if (new_data.id == kInvalidAXNodeID) {
+      RecordError(*update_state, "Node ID is invalid.");
+      return false;
+    }
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+    if (root_ && new_data.id == root_->id()) {
+      root_in_update = true;
+    }
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
     bool is_new_root =
         update_state->root_will_be_created && new_data.id == update.root_id;
     if (!ComputePendingChangesToNode(new_data, is_new_root, update_state)) {
@@ -1783,6 +1820,23 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
     }
   }
 
+  if (!update_state->pending_root_id) {
+    ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
+        AXTreeUnserializeError::kNoRoot);
+    RecordError(*update_state, "Tree has no root.", false);
+    update_state->pending_update_status = AXTreePendingStructureStatus::kFailed;
+    return false;
+  }
+
+  if (update_state->root_will_be_created &&
+      *update_state->pending_root_id != update.root_id) {
+    ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
+        AXTreeUnserializeError::kNoRoot);
+    RecordError(*update_state, "Update did not include new root.", false);
+    update_state->pending_update_status = AXTreePendingStructureStatus::kFailed;
+    return false;
+  }
+
   // Track the number of inline text boxes for each AXTreeUpdate.
   base::UmaHistogramBoolean("Accessibility.InlineTextBoxes.PresentInUpdate",
                             number_of_inline_textboxes > 0);
@@ -1793,7 +1847,35 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
   }
 
   update_state->pending_update_status = AXTreePendingStructureStatus::kComplete;
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+  // Compute after pending_update_status is kComplete because
+  // GetPendingDestroyNodeCount() checks that pending structure analysis ended.
+  // Latch unconditionally so extra announcement nodes created during
+  // pre-mutation observer callbacks are still cleared before the old root is
+  // freed.
+  if (!root_ || update_state->root_will_be_created || root_in_update ||
+      update_state->GetPendingDestroyNodeCount(root_->id()) > 0) {
+    update_state->should_clear_extra_announcement_nodes = true;
+  }
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+
   return true;
+}
+
+AXNodeID AXTree::GetNodeIdToClear(const AXTreeUpdate& update) const {
+  // If the incoming tree was initialized with a root with an ID !=
+  // `kInitialEmptyDocumentRootNodeID`, the update won't match the tree created
+  // by `BrowserAccessibilityManager::GetEmptyDocument`. In this case, the
+  // update won't be able to set the right `node_id_to_clear`. If
+  // `node_id_to_clear` was set and the update's `root_id` doesn't match the
+  // old root ID, we assume that the update meant to replace the root.
+  AXNodeID node_id_to_clear = update.node_id_to_clear;
+  if (update.root_id == node_id_to_clear && root_ &&
+      update.root_id != root_->id() && !GetFromId(node_id_to_clear)) {
+    node_id_to_clear = root_->id();
+  }
+  return node_id_to_clear;
 }
 
 bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
@@ -1804,6 +1886,10 @@ bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
   // unignored index in parent.
   size_t j = 0;
   for (auto child_id : new_data.child_ids) {
+    if (child_id == kInvalidAXNodeID) {
+      RecordError(*update_state, "Child ID is invalid.");
+      return false;
+    }
     if (const AXNode* node = GetFromId(child_id);
         node && node->GetIndexInParent() != j) {
       update_state->InvalidateParentNodeUnignoredCacheValues(node->id());
@@ -1824,19 +1910,8 @@ bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
       return false;
     }
 
-    // Creation is implicit for new root nodes. If |new_data.id| is already
-    // pending for creation, then it must be a duplicate entry in the tree.
-    if (!update_state->IncrementPendingCreateNodeCount(new_data.id,
-                                                       std::nullopt)) {
-      ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
-          AXTreeUnserializeError::kCreationPending);
-      RecordError(
-          *update_state,
-          base::StrCat(
-              {"Node ", base::NumberToString(new_data.id),
-               " is already pending for creation, cannot be the new root"}));
-      return false;
-    }
+    // Creation is implicit for new root nodes.
+    update_state->IncrementPendingCreateNodeCount(new_data.id, std::nullopt);
     if (update_state->pending_root_id) {
       MarkSubtreeForDestruction(*update_state->pending_root_id, update_state);
     }
@@ -1855,6 +1930,20 @@ bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
                       base::NumberToString(new_data.child_ids.size() -
                                            new_child_id_set.size()),
                       " duplicate child ids"}));
+    return false;
+  }
+
+  // A newly created root node cannot have a parent, so it must not appear in
+  // any node's `child_ids`.
+  if (update_state->root_will_be_created &&
+      new_child_id_set.contains(update_state->pending_tree_update->root_id)) {
+    ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
+        AXTreeUnserializeError::kCreationPendingForChild);
+    RecordError(*update_state,
+                base::StrCat({"Node ",
+                              base::NumberToString(
+                                  update_state->pending_tree_update->root_id),
+                              " is the new root and cannot be a child"}));
     return false;
   }
 
@@ -2005,7 +2094,7 @@ bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
 bool AXTree::UpdateNode(const AXNodeData& src,
                         bool is_new_root,
                         AXTreeUpdateState* update_state) {
-  DCHECK(GetTreeUpdateInProgressState());
+  CHECK(GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   // This method updates one node in the tree based on serialized data
   // received in an AXTreeUpdate. See AXTreeUpdate for pre and post
   // conditions.
@@ -2015,6 +2104,17 @@ bool AXTree::UpdateNode(const AXNodeData& src,
   // and this is a serious error.
   AXNode* node = GetFromId(src.id);
   if (node) {
+    // Check safety before replacing root; `UpdateNode` can still reach here if
+    // a tree is reused after an earlier failed update left stale `child_ids`.
+    if (is_new_root && (node != root_ || node->parent())) {
+      ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
+          AXTreeUnserializeError::kCreationPending);
+      RecordError(*update_state,
+                  base::StrCat({"Node ", base::NumberToString(src.id),
+                                " already exists as non-root or child node, "
+                                "cannot be the new root"}));
+      return false;
+    }
     // Node is changing.
     update_state->pending_node_ids.erase(node->id());
     UpdateReverseRelations(node, src);
@@ -2037,6 +2137,18 @@ bool AXTree::UpdateNode(const AXNodeData& src,
     node = CreateNode(nullptr, src.id, 0, update_state);
     UpdateReverseRelations(node, src, /*is_new_node*/ true);
     node->SetData(src);
+  }
+
+  // The browser must not trust the renderer to correctly supply the
+  // kClipsChildren attribute for rootWebArea nodes. A compromised renderer
+  // could omit it to supply out-of-bounds coordinates that bypass clipping,
+  // allowing spoofed accessibility focus rings and synthesized taps at
+  // arbitrary screen locations. Enforce the attribute unconditionally.
+  if (src.role == ax::mojom::Role::kRootWebArea) {
+    AXNodeData enforced_data = node->data();
+    enforced_data.AddBoolAttribute(ax::mojom::BoolAttribute::kClipsChildren,
+                                   true);
+    node->SetData(enforced_data);
   }
 
   // If we come across a page breaking object, mark the tree as a paginated root
@@ -2074,7 +2186,7 @@ bool AXTree::UpdateNode(const AXNodeData& src,
 void AXTree::NotifySubtreeWillBeReparentedOrDeleted(
     AXNode* node,
     const AXTreeUpdateState* update_state) {
-  DCHECK(!GetTreeUpdateInProgressState());
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (node->id() == kInvalidAXNodeID)
     return;
 
@@ -2099,7 +2211,7 @@ void AXTree::NotifySubtreeWillBeReparentedOrDeleted(
 void AXTree::NotifyNodeWillBeReparentedOrDeleted(
     AXNode& node,
     const AXTreeUpdateState& update_state) {
-  DCHECK(!GetTreeUpdateInProgressState());
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   AXNodeID id = node.id();
   if (id == kInvalidAXNodeID)
@@ -2126,7 +2238,7 @@ void AXTree::RecursivelyNotifyNodeWillBeDeletedForTreeTeardown(
     absl::flat_hash_set<AXNodeID>& deleted_nodes) {
   // TODO(crbug.com/366332767): Migrate tree observers to listen for tree
   // teardown by observing AXTreeManager.
-  DCHECK(!GetTreeUpdateInProgressState());
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (node.id() == kInvalidAXNodeID) {
     return;
   }
@@ -2141,7 +2253,7 @@ void AXTree::RecursivelyNotifyNodeWillBeDeletedForTreeTeardown(
 }
 
 void AXTree::NotifyNodeHasBeenDeleted(AXNodeID node_id) {
-  DCHECK(!GetTreeUpdateInProgressState());
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
 
   if (node_id == kInvalidAXNodeID)
     return;
@@ -2152,7 +2264,7 @@ void AXTree::NotifyNodeHasBeenDeleted(AXNodeID node_id) {
 void AXTree::NotifyNodeHasBeenReparentedOrCreated(
     AXNode* node,
     const AXTreeUpdateState* update_state) {
-  DCHECK(!GetTreeUpdateInProgressState());
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (node->id() == kInvalidAXNodeID)
     return;
 
@@ -2167,7 +2279,8 @@ void AXTree::NotifyNodeHasBeenReparentedOrCreated(
 
 void AXTree::NotifyChildTreeConnectionChanged(AXNode* node,
                                               AXTree* child_tree) {
-  DCHECK(node->tree() == this);
+  CHECK(node->tree() == this, base::NotFatalUntil::M163);
+  ClearComputedNodeDataCrossingTreeBoundary(node);
   observers_.Notify(&AXTreeObserver::OnChildTreeConnectionChanged, node);
 }
 
@@ -2178,7 +2291,7 @@ void AXTree::NotifyNodeAttributesWillChange(
     const AXNodeData& old_data,
     const AXTreeData* optional_new_tree_data,
     const AXNodeData& new_data) {
-  DCHECK(!GetTreeUpdateInProgressState());
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   if (new_data.id == kInvalidAXNodeID)
     return;
 
@@ -2258,9 +2371,9 @@ void AXTree::NotifyNodeAttributesHaveBeenChanged(
     const AXNodeData& old_data,
     const AXTreeData* optional_new_tree_data,
     const AXNodeData& new_data) {
-  DCHECK(!GetTreeUpdateInProgressState());
-  DCHECK(node);
-  DCHECK(node->id() != kInvalidAXNodeID);
+  CHECK(!GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  CHECK(node, base::NotFatalUntil::M163);
+  CHECK(node->id() != kInvalidAXNodeID, base::NotFatalUntil::M163);
 
   // Do not fire generated events for initial empty document:
   // The initial empty document and changes to it are uninteresting. It is a
@@ -2309,7 +2422,7 @@ void AXTree::NotifyNodeAttributesHaveBeenChanged(
   auto string_callback = [this, node](ax::mojom::StringAttribute attr,
                                       const std::string& old_string,
                                       const std::string& new_string) {
-    DCHECK_NE(old_string, new_string);
+    CHECK_NE(old_string, new_string, base::NotFatalUntil::M163);
     observers_.Notify(&AXTreeObserver::OnStringAttributeChanged, this, node,
                       attr, old_string, new_string);
   };
@@ -2320,7 +2433,7 @@ void AXTree::NotifyNodeAttributesHaveBeenChanged(
   auto bool_callback = [this, node](ax::mojom::BoolAttribute attr,
                                     const bool& old_bool,
                                     const bool& new_bool) {
-    DCHECK_NE(old_bool, new_bool);
+    CHECK_NE(old_bool, new_bool, base::NotFatalUntil::M163);
     observers_.Notify(&AXTreeObserver::OnBoolAttributeChanged, this, node, attr,
                       new_bool);
   };
@@ -2331,7 +2444,7 @@ void AXTree::NotifyNodeAttributesHaveBeenChanged(
   auto float_callback = [this, node](ax::mojom::FloatAttribute attr,
                                      const float& old_float,
                                      const float& new_float) {
-    DCHECK_NE(old_float, new_float);
+    CHECK_NE(old_float, new_float, base::NotFatalUntil::M163);
     observers_.Notify(&AXTreeObserver::OnFloatAttributeChanged, this, node,
                       attr, old_float, new_float);
   };
@@ -2340,7 +2453,7 @@ void AXTree::NotifyNodeAttributesHaveBeenChanged(
 
   auto int_callback = [this, node](ax::mojom::IntAttribute attr,
                                    const int& old_int, const int& new_int) {
-    DCHECK_NE(old_int, new_int);
+    CHECK_NE(old_int, new_int, base::NotFatalUntil::M163);
     observers_.Notify(&AXTreeObserver::OnIntAttributeChanged, this, node, attr,
                       old_int, new_int);
   };
@@ -2373,7 +2486,7 @@ void AXTree::NotifyNodeAttributesHaveBeenChanged(
 void AXTree::UpdateReverseRelations(AXNode* node,
                                     const AXNodeData& new_data,
                                     bool is_new_node) {
-  DCHECK(GetTreeUpdateInProgressState());
+  CHECK(GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   const AXNodeData& old_data = node->data();
   // This is the id of the source node, which does not change between the old
   // and the new data.
@@ -2394,13 +2507,15 @@ void AXTree::UpdateReverseRelations(AXNode* node,
           }
         }
       }
-      map[new_relation_target_id].insert(id);
+      if (new_relation_target_id != kInvalidAXNodeID) {
+        map[new_relation_target_id].insert(id);
+      }
     }
   }
 
   for (const auto& attr : kReverseRelationIntListAttributes) {
-    const std::vector<int32_t>& old_idlist = old_data.GetIntListAttribute(attr);
-    const std::vector<int32_t>& new_idlist = new_data.GetIntListAttribute(attr);
+    base::span<const int32_t> old_idlist = old_data.GetIntListAttribute(attr);
+    base::span<const int32_t> new_idlist = new_data.GetIntListAttribute(attr);
     if (is_new_node || old_idlist != new_idlist) {
       auto& map = intlist_reverse_relations_[attr];
       if (!is_new_node) {
@@ -2419,6 +2534,16 @@ void AXTree::UpdateReverseRelations(AXNode* node,
         map[new_relation_target_id].insert(id);
       }
     }
+  }
+
+  // Update the set of nodes that could be ignored and host a child tree. The
+  // ignored state and the child tree ID can each change on their own, thus
+  // both need a check here. A node that goes away arrives here with empty
+  // data, which takes it out of the set.
+  if (MightBeIgnoredChildTreeHost(new_data)) {
+    ignored_child_tree_host_ids_.insert(id);
+  } else if (!is_new_node && MightBeIgnoredChildTreeHost(old_data)) {
+    ignored_child_tree_host_ids_.erase(id);
   }
 
   // Update child tree id reverse map.
@@ -2514,14 +2639,16 @@ void AXTree::MarkNodesForDestructionRecursive(AXNodeID node_id,
 
 void AXTree::DestroySubtree(AXNode* node,
                             AXTreeUpdateState* update_state) {
-  DCHECK(GetTreeUpdateInProgressState());
+  CHECK(GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   // |update_state| must already contain information about all of the expected
   // changes and invalidations to apply. If any of these are missing, observers
   // may not be notified of changes.
-  DCHECK(update_state);
-  DCHECK_GT(update_state->GetPendingDestroySubtreeCount(node->id()), 0);
-  DCHECK(!node->parent() ||
-         update_state->InvalidatesUnignoredCachedValues(node->parent()->id()));
+  CHECK(update_state, base::NotFatalUntil::M163);
+  CHECK_GT(update_state->GetPendingDestroySubtreeCount(node->id()), 0,
+           base::NotFatalUntil::M163);
+  CHECK(!node->parent() || update_state->InvalidatesUnignoredCachedValues(
+                               node->parent()->id()),
+        base::NotFatalUntil::M163);
   update_state->DecrementPendingDestroySubtreeCount(node->id());
   DestroyNodeAndSubtree(node, update_state);
 }
@@ -2530,8 +2657,9 @@ void AXTree::DestroyNodeAndSubtree(AXNode* node,
                                    AXTreeUpdateState* update_state) {
   AXNodeID id = node->id();
 
-  DCHECK(GetTreeUpdateInProgressState());
-  DCHECK(!update_state || update_state->GetPendingDestroyNodeCount(id) > 0);
+  CHECK(GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
+  CHECK(!update_state || update_state->GetPendingDestroyNodeCount(id) > 0,
+        base::NotFatalUntil::M163);
 
   // Clear out any reverse relations.
   static base::NoDestructor<AXNodeData> empty_data;
@@ -2539,6 +2667,11 @@ void AXTree::DestroyNodeAndSubtree(AXNode* node,
 
   auto iter = id_map_.find(id);
   CHECK(iter != id_map_.end());
+  // Ensure `root_` is never a dangling pointer, even though callers are
+  // expected to clear or replace `root_` first.
+  if (root_ == node) {
+    root_ = nullptr;
+  }
   std::unique_ptr<AXNode> node_to_delete = std::move(iter->second);
   id_map_.erase(iter);
   node = nullptr;
@@ -2566,7 +2699,7 @@ void AXTree::DestroyNodeAndSubtree(AXNode* node,
 void AXTree::DeleteOldChildren(AXNode* node,
                                const std::vector<AXNodeID>& new_child_ids,
                                AXTreeUpdateState* update_state) {
-  DCHECK(GetTreeUpdateInProgressState());
+  CHECK(GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   // Create a set of child ids in |src| for fast lookup, we know the set does
   // not contain duplicate entries already, because that was handled when
   // populating |update_state| with information about all of the expected
@@ -2585,16 +2718,8 @@ bool AXTree::CreateNewChildVector(
     const std::vector<AXNodeID>& new_child_ids,
     std::vector<raw_ptr<AXNode, VectorExperimental>>* new_children,
     AXTreeUpdateState* update_state) {
-  DCHECK(GetTreeUpdateInProgressState());
+  CHECK(GetTreeUpdateInProgressState(), base::NotFatalUntil::M163);
   bool success = true;
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-  // If the root node has children added, clear the extra announcement nodes,
-  // which should always have their indices as the last two children of the root
-  // node. They will be recreated if needed, and given the correct indices.
-  if (node == root() && extra_announcement_nodes_) {
-    update_state->should_clear_extra_announcement_nodes = true;
-  }
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   new_children->reserve(new_child_ids.size());
   size_t i = 0;
   for (AXNodeID child_id : new_child_ids) {
@@ -2651,8 +2776,12 @@ AXNode* AXTree::GetUnignoredAncestorFromId(AXNodeID node_id) const {
 AXNodeID AXTree::GetNextNegativeInternalNodeId() {
   AXNodeID return_value = next_negative_internal_node_id_;
   next_negative_internal_node_id_--;
-  if (next_negative_internal_node_id_ > 0)
-    next_negative_internal_node_id_ = -1;
+  if (next_negative_internal_node_id_ < kLastGeneratedBrowserNodeID ||
+      next_negative_internal_node_id_ > kFirstGeneratedBrowserNodeID) {
+    next_negative_internal_node_id_ = kFirstGeneratedBrowserNodeID;
+  }
+  // Fail on already-claimed node ID.
+  CHECK(!GetFromId(return_value));
   return return_value;
 }
 
@@ -2704,6 +2833,11 @@ void AXTree::PopulateOrderedSetItemsMap(
   }
 }
 
+// TODO(dgrogan): Remove the IsContentViolatedMenu checks from this method.
+// Instead, add a separate IsContentViolatedMenu-specific method with its
+// simpler rules (all items flatten to the same level, radios aren't
+// special-cased, and we only recurse into non-member containers like
+// <fieldset>).
 void AXTree::RecursivelyPopulateOrderedSetItemsMap(
     const AXNode& original_node,
     const AXNode* ordered_set,
@@ -2728,6 +2862,15 @@ void AXTree::RecursivelyPopulateOrderedSetItemsMap(
       ordered_set != local_parent)
     return;
 
+  // Radio buttons report PosInSet/SetSize even when they aren't items of their
+  // container; they can be directly inside e.g. a form, or a list alongside
+  // list items. So unless |ordered_set| is a content-violated menu, a radio
+  // button's set is the other radio buttons, not |ordered_set|'s items. In a
+  // content-violated menu, radio buttons are items of the menu like any other.
+  const bool count_only_radios =
+      original_node.GetRole() == ax::mojom::Role::kRadioButton &&
+      !ordered_set->IsContentViolatedMenu();
+
   for (AXNode::UnignoredChildIterator
            itr = local_parent->UnignoredChildrenBegin(),
            end = local_parent->UnignoredChildrenEnd();
@@ -2749,14 +2892,12 @@ void AXTree::RecursivelyPopulateOrderedSetItemsMap(
 
     std::optional<int> curr_level = child->GetHierarchicalLevel();
 
-    // Add child to |items_map_to_be_populated| if role matches with the role of
-    // |ordered_set|. If role of node is kRadioButton, don't add items of other
-    // roles, even if item role matches the role of |ordered_set|.
-    if (child->GetRole() == ax::mojom::Role::kComment ||
-        (original_node.GetRole() == ax::mojom::Role::kRadioButton &&
+    const bool child_is_set_member =
+        child->GetRole() == ax::mojom::Role::kComment ||
+        (count_only_radios &&
          child->GetRole() == ax::mojom::Role::kRadioButton) ||
-        (original_node.GetRole() != ax::mojom::Role::kRadioButton &&
-         child->SetRoleMatchesItemRole(ordered_set))) {
+        (!count_only_radios && child->SetRoleMatchesItemRole(ordered_set));
+    if (child_is_set_member) {
       // According to WAI-ARIA spec, some ordered set items do not support
       // hierarchical level while its ordered set container does. For example,
       // <tab> does not support level, while <tablist> supports level.
@@ -2765,8 +2906,14 @@ void AXTree::RecursivelyPopulateOrderedSetItemsMap(
       // For this special case, when we add set items (e.g. tab) to
       // |items_map_to_be_populated|, set item is placed at the same level as
       // its container (e.g. tablist) in |items_map_to_be_populated|.
-      if (!curr_level && child->GetUnignoredParent() == ordered_set)
+      // In a content-violated menu, every item is an item of the menu, so it
+      // is placed at the menu's level even if it has a level of its own (e.g.
+      // a <menuitem> inside a <fieldset> has level 1 while the menu's level is
+      // unset when it has no direct-child <menuitem>).
+      if ((!curr_level && child->GetUnignoredParent() == ordered_set) ||
+          ordered_set->IsContentViolatedMenu()) {
         curr_level = ordered_set_min_level;
+      }
 
       // We only add child to |items_map_to_be_populated| if the child set item
       // is at the same hierarchical level as |ordered_set|'s level.
@@ -2785,7 +2932,11 @@ void AXTree::RecursivelyPopulateOrderedSetItemsMap(
     // If |child| is an ignored container for ordered set and should not be used
     // to contribute to |items_map_to_be_populated|, we recurse into |child|'s
     // descendants to populate |items_map_to_be_populated|.
-    if (child->IsIgnoredContainerForOrderedSet()) {
+    // In a content-violated menu, a <menuitem> has the kListItem role, which is
+    // both an item and an ignored container. Don't recurse into it, or its own
+    // contents would be counted as its siblings.
+    if (child->IsIgnoredContainerForOrderedSet() &&
+        !(child_is_set_member && ordered_set->IsContentViolatedMenu())) {
       RecursivelyPopulateOrderedSetItemsMap(original_node, ordered_set, child,
                                             ordered_set_min_level, curr_level,
                                             items_map_to_be_populated);
@@ -2824,7 +2975,7 @@ void AXTree::RecursivelyPopulateOrderedSetItemsMap(
 // Ordered_set should never be nullptr.
 void AXTree::ComputeSetSizePosInSetAndCache(const AXNode& node,
                                             const AXNode* ordered_set) {
-  DCHECK(ordered_set);
+  CHECK(ordered_set, base::NotFatalUntil::M163);
 
   // Set items role::kComment and role::kDisclosureTriangleGrouped and
   // role::kRadioButton are special cases and do not necessarily need to be
@@ -2872,8 +3023,8 @@ void AXTree::ComputeSetSizePosInSetAndCache(const AXNode& node,
   // Iterate over all items from OrderedSetItemsMap to compute and cache each
   // ordered set item's PosInSet and SetSize and corresponding ordered set
   // container's SetSize.
-  for (auto& element : items_map_to_be_populated.items_map_) {
-    for (const OrderedSetContent& ordered_set_content : element.second) {
+  for (const auto& [_, sets_list] : items_map_to_be_populated.items_map_) {
+    for (const OrderedSetContent& ordered_set_content : sets_list) {
       ComputeSetSizePosInSetAndCacheHelper(ordered_set_content);
     }
   }
@@ -2963,7 +3114,7 @@ std::optional<int> AXTree::GetPosInSet(const AXNode& node) {
   if (node.GetRole() == ax::mojom::Role::kRadioButton &&
       !node.HasIntAttribute(ax::mojom::IntAttribute::kPosInSet) &&
       node.HasIntListAttribute(ax::mojom::IntListAttribute::kRadioGroupIds)) {
-    const std::vector<int32_t>& ids =
+    base::span<const int32_t> ids =
         node.GetIntListAttribute(ax::mojom::IntListAttribute::kRadioGroupIds);
     for (size_t i = 0; i < ids.size(); ++i) {
       if (ids[i] == node.id()) {
@@ -3067,6 +3218,20 @@ std::optional<int> AXTree::GetSetSize(const AXNode& node) {
       node_set_size_pos_in_set_info_map_[node.id()].set_size =
           controlled_item_set_size;
       return controlled_item_set_size;
+    }
+
+    // We want screen readers to announce buttons that pop up a menulist as
+    // pop up buttons. That means exposing their role to kPopUpButton. But
+    // for elements with the kPopUpButton role that aren't linked
+    // to their popups (via aria-controls), the set size calculation returns 0.
+    // <menulist>s aren't linked to their invoker buttons, and we don't want the
+    // invoker buttons to have a setsize anyway, so just return null here,
+    // making the <menulist>-invoking buttons have a setsize property at all.
+    // Unlinked explicit popup buttons get caught here too, but exposing no
+    // setsize for <button aria-haspopup="menu">button</button> seems fine.
+    if (node.GetRole() == ax::mojom::Role::kPopUpButton) {
+      node_set_size_pos_in_set_info_map_[node.id()].set_size = std::nullopt;
+      return std::nullopt;
     }
   }
 

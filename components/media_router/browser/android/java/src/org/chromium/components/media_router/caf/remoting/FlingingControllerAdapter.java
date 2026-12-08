@@ -74,17 +74,15 @@ public class FlingingControllerAdapter implements FlingingController, MediaContr
         return mStreamPositionExtrapolator.getPosition();
     }
 
-    public long getDuration() {
-        return mStreamPositionExtrapolator.getDuration();
-    }
-
     ////////////////////////////////////////////
     // FlingingController implementation end
     ////////////////////////////////////////////
 
     /** Starts loading the media URL, from the given position. */
     public void load(long position, boolean autoplay) {
-        if (!mSessionController.isConnected()) return;
+        if (!mSessionController.isConnected()) {
+            return;
+        }
         assumeNonNull(mSessionController.getRemoteMediaClient());
 
         mLoaded = true;

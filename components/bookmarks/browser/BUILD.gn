@@ -15,6 +15,7 @@ static_library("browser") {
     "base_bookmark_model_observer.h",
     "bookmark_client.h",
     "bookmark_codec.h",
+    "bookmark_form_factor.h",
     "bookmark_model.h",
     "bookmark_model_load_waiter.h",
     "bookmark_model_observer.h",
@@ -58,15 +59,19 @@ static_library("browser") {
     "uuid_index.h",
   ]
 
-  public_deps = [ "//components/bookmarks/common" ]
+  public_deps = [
+    "//components/bookmarks/common",
+    "//third_party/abseil-cpp:absl",
+  ]
 
   deps = [
     "//base",
     "//base:i18n",
+    "//build:android_buildflags",
     "//components/favicon_base",
     "//components/keyed_service/core",
     "//components/omnibox/common",
-    "//components/os_crypt/async/common",
+    "//components/os_crypt/common",
     "//components/pref_registry",
     "//components/prefs",
     "//components/query_parser",
@@ -156,11 +161,12 @@ source_set("unit_tests") {
     ":browser",
     ":unit_tests_bundle_data",
     "//base/test:test_support",
+    "//build:android_buildflags",
     "//components/bookmarks/common",
     "//components/bookmarks/test",
     "//components/favicon_base",
-    "//components/os_crypt/async/browser:test_support",
-    "//components/os_crypt/async/common",
+    "//components/os_crypt/browser:test_support",
+    "//components/os_crypt/common",
     "//components/pref_registry",
     "//components/prefs",
     "//components/prefs:test_support",
@@ -178,6 +184,10 @@ source_set("unit_tests") {
   if (toolkit_views) {
     sources += [ "bookmark_node_data_unittest.cc" ]
   }
+
+  if (is_mac) {
+    sources += [ "bookmark_pasteboard_helper_mac_unittest.mm" ]
+  }
 }
 
 # The fuzzer depends on code that is not built on Mac.
@@ -188,6 +198,7 @@ if (!is_mac) {
       ":browser",
       "//base",
       "//base:i18n",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
     ]
   }
 }

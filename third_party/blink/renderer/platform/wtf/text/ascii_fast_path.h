@@ -25,12 +25,12 @@
 #include <stdint.h>
 
 #include <limits>
+#include <ranges>
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/dcheck_is_on.h"
-#include "base/types/zip.h"
 #include "build/build_config.h"
 #include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
@@ -82,11 +82,11 @@ struct AsciiStringAttributes {
   AsciiStringAttributes(bool contains_only_ascii, bool is_lower_ascii)
       : contains_only_ascii(contains_only_ascii),
         is_lower_ascii(is_lower_ascii) {}
-  unsigned contains_only_ascii : 1;
+  uint32_t contains_only_ascii : 1;
 
   // True if there are no upper-case ascii characters in the string.
   // Only valid if contains_only_ascii is true.
-  unsigned is_lower_ascii : 1;
+  uint32_t is_lower_ascii : 1;
 };
 
 // Note: This function assumes the input is likely all ASCII, and
@@ -102,10 +102,10 @@ CharacterAttributes(base::span<const CharacterType> chars) {
   bool contains_upper_case = false;
   for (CharacterType ch : chars) {
     all_char_bits |= ch;
-    contains_upper_case |= IsASCIIUpper(ch);
+    contains_upper_case |= IsAsciiUpper(ch);
   }
 
-  return AsciiStringAttributes(IsASCII(all_char_bits), !contains_upper_case);
+  return AsciiStringAttributes(IsAscii(all_char_bits), !contains_upper_case);
 }
 
 // Fast-path specialization for LChar as it's called very frequently by
@@ -119,7 +119,7 @@ template <typename CharacterType>
 ALWAYS_INLINE bool ContainsNoAsciiUpper(base::span<const CharacterType> chars) {
   bool contains_upper_case = false;
   for (CharacterType ch : chars) {
-    contains_upper_case |= IsASCIIUpper(ch);
+    contains_upper_case |= IsAsciiUpper(ch);
   }
   return !contains_upper_case;
 }
@@ -129,7 +129,7 @@ template <typename CharacterType>
 ALWAYS_INLINE bool ContainsNoAsciiLower(base::span<const CharacterType> chars) {
   bool contains_lower_case = false;
   for (CharacterType ch : chars) {
-    contains_lower_case |= IsASCIILower(ch);
+    contains_lower_case |= IsAsciiLower(ch);
   }
   return !contains_lower_case;
 }
@@ -143,7 +143,7 @@ class LowerConverter {
 
   template <typename CharType>
   ALWAYS_INLINE static CharType Convert(CharType ch) {
-    return ToASCIILower(ch);
+    return ToAsciiLower(ch);
   }
 };
 
@@ -156,7 +156,7 @@ class UpperConverter {
 
   template <typename CharType>
   ALWAYS_INLINE static CharType Convert(CharType ch) {
-    return ToASCIIUpper(ch);
+    return ToAsciiUpper(ch);
   }
 };
 
@@ -167,15 +167,13 @@ ALWAYS_INLINE typename Allocator::ResultStringType ConvertAsciiCase(
     Allocator&& allocator) {
   CHECK_LE(string.length(), std::numeric_limits<wtf_size_t>::max());
   return VisitCharacters(string, [&](auto chars) {
-    // First scan the string for the desired case.
-    if (converter.IsCorrectCase(chars)) {
-      return allocator.CoerceOriginal(string);
-    }
+    // Callers must ensure that the string needs conversion.
+    DCHECK(!converter.IsCorrectCase(chars));
 
     base::span<typename decltype(chars)::value_type> data;
     auto new_impl = allocator.Alloc(string.length(), data);
 
-    for (auto [dest, src] : base::zip(data, chars)) {
+    for (auto [dest, src] : std::views::zip(data, chars)) {
       dest = converter.Convert(src);
     }
     return new_impl;

@@ -8,7 +8,11 @@
 #include <stdint.h>
 
 #include <memory>
+#include <optional>
+#include <string>
 
+#include "base/containers/span.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/synchronization/lock.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
@@ -18,9 +22,10 @@
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/modules/peerconnection/peer_connection_util.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "third_party/webrtc/api/frame_transformer_interface.h"
-#include "third_party/webrtc/api/units/timestamp.h"
 
 namespace blink {
 
@@ -34,11 +39,11 @@ class RTCEncodedAudioFrameDelegate
  public:
   explicit RTCEncodedAudioFrameDelegate(
       std::unique_ptr<webrtc::TransformableAudioFrameInterface> webrtc_frame,
-      webrtc::ArrayView<const unsigned int> contributing_sources,
+      base::span<const unsigned int> contributing_sources,
       std::optional<uint16_t> sequence_number);
 
-  uint32_t RtpTimestamp() const;
-  DOMArrayBuffer* CreateDataBuffer(v8::Isolate* isolate) const;
+  std::optional<uint32_t> RtpTimestamp() const;
+  DOMArrayBuffer* CreateDataBuffer() const;
   void SetData(const DOMArrayBuffer* data);
 
   // This method can only be called from the main thread.
@@ -82,7 +87,7 @@ class RTCEncodedAudioFrameDelegate
     std::optional<CaptureTimeInfo> capture_time_info;
     std::optional<base::TimeDelta> sender_capture_time_offset;
     std::optional<double> audio_level;
-    uint32_t rtp_timestamp = 0;
+    std::optional<webrtc::RtpTimestampInfo> rtp_timestamp_info;
   };
   // This field is set after the frame is neutered (e.g., written to a stream or
   // transferred).
@@ -92,7 +97,7 @@ class RTCEncodedAudioFrameDelegate
 class MODULES_EXPORT RTCEncodedAudioFramesAttachment
     : public SerializedScriptValue::Attachment {
  public:
-  static const void* kAttachmentKey;
+  static const void* const kAttachmentKey;
   RTCEncodedAudioFramesAttachment() = default;
   ~RTCEncodedAudioFramesAttachment() override = default;
 

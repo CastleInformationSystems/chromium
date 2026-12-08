@@ -5,7 +5,7 @@
 //! This module defines the format of mojom message headers, and the code to
 //! parse them. These headers are always the first thing in a mojom message.
 //!
-//! They are encoded as a regular mojom struct; however, that encoding makes
+//! Headers are encoded as a regular mojom struct; however, that encoding makes
 //! use of mojom's versioning feature, which is not yet implemented in the
 //! parser. Since headers are unavoidable, we define special parsing logic for
 //! them.
@@ -21,8 +21,8 @@
 //! field, which is fundamental enough that we should avoid special-casing it
 //! if possible.
 //!
-//! FOR_RELEASE: Once we completely support versioning, move all of this into
-//! `bindings/message_header.rs`.
+//! TODO(crbug.com/496924230): Once we completely support versioning, move all
+//! of this into `bindings/message_header.rs`.
 
 use crate::errors::*;
 use crate::parse_primitives::*;
@@ -81,7 +81,7 @@ impl MessageHeader {
     /// This function supports versions 1, 2, and 3. Version 0 is not supported.
     /// If a version higher than 3 is encountered, it is parsed as version 3.
     pub fn deserialize(bytes: &[u8]) -> ParsingResult<(&[u8], Self)> {
-        let mut parser_data = ParserData::new(bytes, &mut []);
+        let mut parser_data = ParserData::new(bytes, &mut [], vec![]);
         let data = &mut parser_data;
         let start_offset = data.bytes_parsed();
         let size = parse_u32(data)? as usize;

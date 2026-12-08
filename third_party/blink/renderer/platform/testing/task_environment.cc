@@ -8,6 +8,7 @@
 #include "third_party/blink/public/web/blink.h"
 #include "third_party/blink/renderer/platform/fonts/font_cache.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
+#include "third_party/blink/renderer/platform/loader/fetch/memory_cache.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
 #include "third_party/blink/renderer/platform/scheduler/public/main_thread_scheduler.h"
 #include "third_party/blink/renderer/platform/wtf/wtf.h"
@@ -15,15 +16,28 @@
 namespace blink::test {
 
 TaskEnvironment::~TaskEnvironment() {
-  // Since `SimpleFontData` is associated with `v8::isolate`, it must be
-  // destroyed before `main_thread_isolate_.reset()`.
-  FontCache::Get().Invalidate();
-
-  // Run a full GC before resetting the main thread overrider. This ensures that
-  // we can properly clean up objects like PerformanceMonitor that need to call
-  // MainThreadImpl::RemoveTaskTimeObserver().
+  // Evict MemoryCache resources (e.g., cached data URIs keeping
+  // `IsolatedSVGDocumentHost`s alive) and run a full GC before `RunUntilIdle()`
+  // so unreachable objects from the test run their prefinalizers/destructors
+  // (e.g., cancelling Mojo watchers) before pending tasks are drained.
+  // Sweeping an `SVGImage` posts a deferred
+  // `IsolatedSVGDocumentHost::Shutdown()` task (which may in turn release
+  // nested `SVGImage`s), so keep draining tasks, evicting cached resources, and
+  // collecting garbage in a loop until the main thread stays idle before
+  // resetting `main_thread_overrider_` and `main_thread_isolate_`.
+  MemoryCache::Get()->EvictResources();
   ThreadState::Current()->CollectAllGarbageForTesting();
-  RunUntilIdle();
+  do {
+    RunUntilIdle();
+    MemoryCache::Get()->EvictResources();
+    ThreadState::Current()->CollectAllGarbageForTesting();
+  } while (!MainThreadIsIdle());
+
+  // Since `SimpleFontData` is associated with `v8::isolate`, invalidate
+  // `FontCache` after draining cleanup tasks (such as deferred
+  // `IsolatedSVGDocumentHost::Shutdown()`) so `main_thread_isolate_.reset()`'s
+  // GC destroys any `SimpleFontData` before the isolate is torn down.
+  FontCache::Get().Invalidate();
 
   main_thread_overrider_.reset();
   main_thread_isolate_.reset();
@@ -36,7 +50,7 @@ TaskEnvironment::TaskEnvironment(
   CHECK(IsMainThread());
   scheduler_ =
       std::make_unique<scheduler::MainThreadSchedulerImpl>(sequence_manager());
-  DeferredInitFromSubclass(scheduler_->DefaultTaskRunner());
+  DeferredInitFromSubclass(scheduler_->DefaultTaskQueue()->GetTaskQueue());
 
   main_thread_isolate_.emplace();
 

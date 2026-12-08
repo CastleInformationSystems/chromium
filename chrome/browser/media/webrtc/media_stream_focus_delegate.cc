@@ -10,13 +10,10 @@
 #error "Unsupported on Android."
 #endif  // BUILDFLAG(IS_ANDROID)
 
-#include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
-#include "base/time/time.h"
 #include "chrome/browser/bad_message.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "content/public/browser/browser_thread.h"
@@ -24,21 +21,11 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "modules/desktop_capture/desktop_capture_options.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capturer.h"
 
 namespace {
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-enum class ConditionalFocusDecision {
-  kExplicitFocusCapturedSurface = 0,
-  kExplicitNoFocusChange = 1,
-  kMicrotaskClosedWindow = 2,
-  kBrowserSideTimerClosedWindow = 3,
-  kMaxValue = kBrowserSideTimerClosedWindow
-};
-using Decision = ConditionalFocusDecision;
-
 // Readability-enhancing aliases.
 constexpr bad_message::BadMessageReason MSFD_MULTIPLE_EXPLICIT_CALLS_TO_FOCUS =
     bad_message::BadMessageReason::MSFD_MULTIPLE_EXPLICIT_CALLS_TO_FOCUS;
@@ -48,19 +35,19 @@ constexpr bad_message::BadMessageReason
 }  // namespace
 
 MediaStreamFocusDelegate::MediaStreamFocusDelegate(
-    content::WebContents* web_contents)
-    : capture_start_time_(base::TimeTicks::Now()) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    content::WebContents* web_contents) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (!web_contents) {
     return;
   }
 
-  Browser* const browser = chrome::FindBrowserWithTab(web_contents);
+  BrowserWindowInterface* const browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
   if (!browser) {
     return;
   }
 
-  TabStripModel* const tab_strip_model = browser->tab_strip_model();
+  TabStripModel* const tab_strip_model = browser->GetTabStripModel();
 
   if (!tab_strip_model) {
     return;
@@ -72,20 +59,20 @@ MediaStreamFocusDelegate::MediaStreamFocusDelegate(
 }
 
 MediaStreamFocusDelegate::~MediaStreamFocusDelegate() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 }
 
 void MediaStreamFocusDelegate::SetFocus(const content::DesktopMediaID& media_id,
                                         bool focus,
                                         bool is_from_microtask,
                                         bool is_from_timer) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (!capturing_web_contents_) {
     return;
   }
 
-  if (!UpdateUMA(focus, is_from_microtask, is_from_timer)) {
+  if (!ValidateCall(focus, is_from_microtask, is_from_timer)) {
     return;  // Render process killed off - |capturing_web_contents_| invalid.
   }
 
@@ -98,8 +85,8 @@ void MediaStreamFocusDelegate::SetFocus(const content::DesktopMediaID& media_id,
     return;  // Window of opportunity to change focus now closed - we're done.
   }
 
-  if (!IsWidgetFocused()) {
-    // Capturing window not focused - likely the user has alt-tabbed away.
+  if (!IsBrowserActive()) {
+    // Capturing window not active - likely the user has alt-tabbed away.
     return;
   }
 
@@ -114,26 +101,30 @@ void MediaStreamFocusDelegate::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   focus_window_of_opportunity_open_ = false;
 }
 
-bool MediaStreamFocusDelegate::IsWidgetFocused() const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK(capturing_web_contents_);  // Tested by caller.
+bool MediaStreamFocusDelegate::IsBrowserActive() const {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(capturing_web_contents_,
+        base::NotFatalUntil::M161);  // Tested by caller.
 
-  content::RenderWidgetHostView* const rwhv =
-      capturing_web_contents_->GetRenderWidgetHostView();
-  if (!rwhv) {
-    return false;
-  }
-
-  return rwhv->HasFocus();
+  // Use BrowserWindowInterface::IsActive() rather than
+  // RenderWidgetHostView::HasFocus(). When the screen picker dialog is accepted
+  // and closing (e.g. during the asynchronous modal close animation on macOS),
+  // the child modal dialog window may still be the OS key window when
+  // SetFocus() runs, causing RenderWidgetHostView::HasFocus() to return false
+  // even though the browser window is still logically active.
+  BrowserWindowInterface* const browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          capturing_web_contents_.get());
+  return browser && browser->IsActive();
 }
 
 void MediaStreamFocusDelegate::FocusTab(
     const content::DesktopMediaID& media_id) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   content::RenderFrameHost* const rfh = content::RenderFrameHost::FromID(
       media_id.web_contents_id.render_process_id,
@@ -154,15 +145,16 @@ void MediaStreamFocusDelegate::FocusTab(
   }
 
   delegate->ActivateContents(web_contents);
-  Browser* const browser = chrome::FindBrowserWithTab(web_contents);
-  if (browser && browser->window()) {
-    browser->window()->Activate();
+  BrowserWindowInterface* const browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+  if (browser && browser->GetWindow()) {
+    browser->GetWindow()->Activate();
   }
 }
 
 void MediaStreamFocusDelegate::FocusWindow(
     const content::DesktopMediaID& media_id) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   std::unique_ptr<webrtc::DesktopCapturer> window_capturer =
       window_capturer_for_testing_ != nullptr
@@ -174,55 +166,24 @@ void MediaStreamFocusDelegate::FocusWindow(
   }
 }
 
-bool MediaStreamFocusDelegate::UpdateUMA(bool focus,
-                                         bool is_from_microtask,
-                                         bool is_from_timer) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK(capturing_web_contents_);               // Tested by caller.
-  DCHECK(!is_from_microtask || !is_from_timer);  // Can't be both.
+bool MediaStreamFocusDelegate::ValidateCall(bool focus,
+                                            bool is_from_microtask,
+                                            bool is_from_timer) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(capturing_web_contents_,
+        base::NotFatalUntil::M161);  // Tested by caller.
+  CHECK(!is_from_microtask || !is_from_timer,
+        base::NotFatalUntil::M161);  // Can't be both.
 
   const bool explicit_decision = (!is_from_microtask && !is_from_timer);
   // Invocations from the microtask/timer focus the captured display surface.
-  DCHECK(explicit_decision || focus);
-
-  // The shape and result of the API invocation is only recorded once,
-  // on the first invocation that has an effect.
-  if (focus_window_of_opportunity_open_) {
-    base::UmaHistogramEnumeration(
-        "Media.ConditionalFocus.Decision",
-        is_from_microtask
-            ? Decision::kMicrotaskClosedWindow
-            : is_from_timer ? Decision::kBrowserSideTimerClosedWindow
-                            : focus ? Decision::kExplicitFocusCapturedSurface
-                                    : Decision::kExplicitNoFocusChange);
-  }
-
-  const base::TimeDelta delay = base::TimeTicks::Now() - capture_start_time_;
+  CHECK(explicit_decision || focus, base::NotFatalUntil::M161);
 
   if (explicit_decision) {
     if (explicit_decision_) {
       return BadMessage(MSFD_MULTIPLE_EXPLICIT_CALLS_TO_FOCUS);
     }
     explicit_decision_ = true;
-
-    if (!microtask_fired_ && !timer_expired_) {  // Timely API invocation.
-      // Record the delay of this on-time explicit API invocation.
-      // Note that 1s corresponds to the value GetConditionalFocusWindow()
-      // returns by default.
-      UMA_HISTOGRAM_CUSTOM_TIMES("Media.ConditionalFocus.ExplicitOnTimeCall",
-                                 delay, base::Milliseconds(1), base::Seconds(1),
-                                 100);
-    } else if (timer_expired_) {  // Late (compared to browser-side timer).
-      // Record the delay of this late explicit API invocation.
-      // Note that 1s corresponds to the value GetConditionalFocusWindow()
-      // returns by default.
-      UMA_HISTOGRAM_CUSTOM_TIMES("Media.ConditionalFocus.ExplicitLateCall",
-                                 delay, base::Seconds(1), base::Seconds(5),
-                                 100);
-    } else {  // microtask_fired_
-      // The case of |microtask_fired_| is not currently measured.
-      // It's an error on the Web-application's part and addressable by the app.
-    }
   }
 
   if (is_from_microtask) {
@@ -230,14 +191,12 @@ bool MediaStreamFocusDelegate::UpdateUMA(bool focus,
       return BadMessage(MSFD_MULTIPLE_CLOSURES_OF_FOCUSABILITY_WINDOW);
     }
 
-    UMA_HISTOGRAM_CUSTOM_TIMES("Media.ConditionalFocus.MicrotaskDelay", delay,
-                               base::Milliseconds(1), base::Seconds(5), 100);
-
     microtask_fired_ = true;
   }
 
   if (is_from_timer) {
-    DCHECK(!timer_expired_);  // The timer can only expire once.
+    CHECK(!timer_expired_,
+          base::NotFatalUntil::M161);  // The timer can only expire once.
     timer_expired_ = true;
   }
 

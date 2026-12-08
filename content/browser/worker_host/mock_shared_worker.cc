@@ -100,7 +100,8 @@ bool MockSharedWorkerFactory::CheckReceivedCreateSharedWorker(
     const std::vector<network::mojom::ContentSecurityPolicyPtr>&
         expected_content_security_policies,
     mojo::Remote<blink::mojom::SharedWorkerHost>* host,
-    mojo::PendingReceiver<blink::mojom::SharedWorker>* receiver) {
+    mojo::PendingReceiver<blink::mojom::SharedWorker>* receiver,
+    blink::mojom::WorkerMainScriptLoadParamsPtr* main_script_load_params) {
   std::unique_ptr<CreateParams> create_params = std::move(create_params_);
   if (!create_params)
     return false;
@@ -118,6 +119,10 @@ bool MockSharedWorkerFactory::CheckReceivedCreateSharedWorker(
   }
   host->Bind(std::move(create_params->host));
   *receiver = std::move(create_params->receiver);
+  if (main_script_load_params) {
+    *main_script_load_params =
+        std::move(create_params->main_script_load_params);
+  }
   return true;
 }
 
@@ -163,11 +168,12 @@ void MockSharedWorkerFactory::CreateSharedWorker(
     mojo::PendingReceiver<blink::mojom::ReportingObserver>
         dip_reporting_observer,
     bool cross_origin_isolated) {
-  DCHECK(!create_params_);
+  CHECK(!create_params_, base::NotFatalUntil::M160);
   create_params_ = std::make_unique<CreateParams>();
   create_params_->info = std::move(info);
   create_params_->pause_on_start = pause_on_start;
   create_params_->content_settings = std::move(content_settings);
+  create_params_->main_script_load_params = std::move(main_script_load_params);
   create_params_->host = std::move(host);
   create_params_->receiver = std::move(receiver);
   create_params_->ukm_source_id = ukm_source_id;

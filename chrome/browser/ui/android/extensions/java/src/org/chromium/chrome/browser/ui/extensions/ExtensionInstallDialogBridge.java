@@ -14,6 +14,8 @@ import android.text.Editable;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RatingBar;
 import android.widget.TextView;
 
 import androidx.annotation.VisibleForTesting;
@@ -23,11 +25,15 @@ import com.google.android.material.textfield.TextInputLayout;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
@@ -40,25 +46,33 @@ import org.chromium.ui.widget.TextViewWithLeading;
 @JNINamespace("extensions")
 @NullMarked
 public class ExtensionInstallDialogBridge implements ModalDialogProperties.Controller {
-    private final long mNativeExtensionInstallDialogView;
+    @JniType("::extensions::ExtensionInstallDialogViewAndroid")
+    interface NativeExtensionInstallDialogViewAndroid extends JniTypeToken {}
+
+    private @Nullable JniUniquePtr<NativeExtensionInstallDialogViewAndroid> mNative;
     private final ModalDialogManager mModalDialogManager;
     private final Context mContext;
     private final PropertyModel.Builder mPropertyModelBuilder;
     private @Nullable PropertyModel mDialogModel;
     private @Nullable View mContentView;
     private @Nullable TextInputEditText mJustificationInputText;
+    private @Nullable RadioButton mOnClickRadioButton;
 
     @VisibleForTesting
     public ExtensionInstallDialogBridge(
-            long nativeExtensionInstallDialogView,
+            JniUniquePtr<NativeExtensionInstallDialogViewAndroid> nativeExtensionInstallDialogView,
             Context context,
             ModalDialogManager modalDialogManager) {
-        this.mNativeExtensionInstallDialogView = nativeExtensionInstallDialogView;
+        this.mNative = nativeExtensionInstallDialogView;
         this.mModalDialogManager = modalDialogManager;
         this.mContext = context;
         this.mPropertyModelBuilder =
                 new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
-                        .with(ModalDialogProperties.CONTROLLER, this);
+                        .with(ModalDialogProperties.CONTROLLER, this)
+                        .with(ModalDialogProperties.FILTER_TOUCH_FOR_SECURITY, true)
+                        .with(
+                                ModalDialogProperties.BUTTON_TAP_PROTECTION_PERIOD_MS,
+                                UiUtils.PROMPT_INPUT_PROTECTION_SHORT_DELAY_MS);
     }
 
     /**
@@ -69,7 +83,8 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
      */
     @CalledByNative
     private static @Nullable ExtensionInstallDialogBridge create(
-            long nativeExtensionInstallDialogView, WindowAndroid windowAndroid) {
+            JniUniquePtr<NativeExtensionInstallDialogViewAndroid> nativeExtensionInstallDialogView,
+            @JniType("ui::WindowAndroid*") WindowAndroid windowAndroid) {
         Context context = windowAndroid.getActivity().get();
         ModalDialogManager modalDialogManager = windowAndroid.getModalDialogManager();
         if (context == null || modalDialogManager == null) {
@@ -121,6 +136,7 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
     public void withPermissions(
             @JniType("std::u16string") final String permissionsHeading,
             @JniType("std::vector<std::u16string>") final String[] permissionsText,
+            @JniType("std::vector<std::u16string>") final String[] permissionsVisibleDetails,
             @JniType("std::vector<std::u16string>") final String[] permissionsDetails,
             @JniType("std::u16string") final String permissionsShowDetails,
             @JniType("std::u16string") final String permissionsHideDetails) {
@@ -149,6 +165,16 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
             // Add the permission's main text.
             TextViewWithLeading mainText = permissionRow.findViewById(R.id.permission_item_text);
             mainText.setText(permissionsText[i]);
+
+            // Add visible details, if existent.
+            TextViewWithLeading visibleDetails =
+                    permissionRow.findViewById(R.id.permission_item_visible_details);
+            if (permissionsVisibleDetails[i].isEmpty()) {
+                visibleDetails.setVisibility(View.GONE);
+            } else {
+                visibleDetails.setText(permissionsVisibleDetails[i]);
+                visibleDetails.setVisibility(View.VISIBLE);
+            }
 
             // Add toggle to open the permission's details, if existent.
             TextViewWithLeading toggle = permissionRow.findViewById(R.id.permission_item_toggle);
@@ -222,6 +248,77 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
                 });
     }
 
+    /**
+     * Populates the site access options section of the dialog.
+     *
+     * @param siteAccessHeading The heading text for the site access section.
+     * @param onClickText The label text for the "on click" option.
+     * @param alwaysAllSitesText The label text for the "always on all sites" option.
+     */
+    @CalledByNative
+    public void withSiteAccessOptions(
+            @JniType("std::u16string") final String siteAccessHeading,
+            @JniType("std::u16string") final String onClickText,
+            @JniType("std::u16string") final String alwaysAllSitesText) {
+        View contentView = getContentView();
+        LinearLayout scrollViewContainer = contentView.findViewById(R.id.scroll_view_container);
+
+        LinearLayout siteAccessContainer =
+                scrollViewContainer.findViewById(R.id.site_access_container);
+        siteAccessContainer.setVisibility(View.VISIBLE);
+
+        TextView siteAccessHeadingView = siteAccessContainer.findViewById(R.id.site_access_heading);
+        siteAccessHeadingView.setText(siteAccessHeading);
+
+        mOnClickRadioButton = siteAccessContainer.findViewById(R.id.site_access_on_click);
+        mOnClickRadioButton.setText(onClickText);
+        mOnClickRadioButton.setChecked(true);
+
+        RadioButton alwaysAllSitesRadioButton =
+                siteAccessContainer.findViewById(R.id.site_access_always_all_sites);
+        alwaysAllSitesRadioButton.setText(alwaysAllSitesText);
+        alwaysAllSitesRadioButton.setChecked(false);
+    }
+
+    @CalledByNative
+    public void withWebstoreData(
+            @JniType("std::u16string") final String storeLinkText,
+            @JniType("std::u16string") final String ratingText,
+            @JniType("std::u16string") final String userCountText,
+            double averageRating,
+            @JniType("std::string") final String storeUrl) {
+        View contentView = getContentView();
+        LinearLayout webstoreInfoContainer = contentView.findViewById(R.id.webstore_info_container);
+        webstoreInfoContainer.setVisibility(View.VISIBLE);
+
+        if (!ratingText.isEmpty()) {
+            TextView userCountView = contentView.findViewById(R.id.webstore_user_count);
+            userCountView.setText(ratingText);
+            userCountView.setVisibility(View.VISIBLE);
+        }
+
+        RatingBar ratingBar = contentView.findViewById(R.id.webstore_rating_bar);
+        if (ratingBar != null) {
+            ratingBar.setRating((float) averageRating);
+            ratingBar.setVisibility(View.VISIBLE);
+        }
+        if (!userCountText.isEmpty()) {
+            TextView realUserCountView = contentView.findViewById(R.id.webstore_real_user_count);
+            realUserCountView.setText(userCountText);
+            realUserCountView.setVisibility(View.VISIBLE);
+        }
+        if (!storeLinkText.isEmpty()) {
+            TextView storeLink = contentView.findViewById(R.id.store_link);
+            storeLink.setText(storeLinkText);
+            storeLink.setVisibility(View.VISIBLE);
+            storeLink.setOnClickListener(
+                    v -> {
+                        if (mNative == null) return;
+                        ExtensionInstallDialogBridgeJni.get().onStoreLinkClicked(mNative, storeUrl);
+                    });
+        }
+    }
+
     /** Shows the extension install dialog. */
     @CalledByNative
     public void showDialog() {
@@ -241,6 +338,7 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
 
     @Override
     public void onDismiss(PropertyModel model, int dismissalCause) {
+        if (mNative == null) return;
         switch (dismissalCause) {
             case DialogDismissalCause.POSITIVE_BUTTON_CLICKED:
                 String justificationText = "";
@@ -250,19 +348,20 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
                         justificationText = text.toString().trim();
                     }
                 }
+                boolean withWithheldPermissions =
+                        mOnClickRadioButton != null && mOnClickRadioButton.isChecked();
                 ExtensionInstallDialogBridgeJni.get()
-                        .onDialogAccepted(mNativeExtensionInstallDialogView, justificationText);
+                        .onDialogAccepted(mNative, justificationText, withWithheldPermissions);
                 break;
             case DialogDismissalCause.NEGATIVE_BUTTON_CLICKED:
-                ExtensionInstallDialogBridgeJni.get()
-                        .onDialogCanceled(mNativeExtensionInstallDialogView);
+                ExtensionInstallDialogBridgeJni.get().onDialogCanceled(mNative);
                 break;
             default:
-                ExtensionInstallDialogBridgeJni.get()
-                        .onDialogDismissed(mNativeExtensionInstallDialogView);
+                ExtensionInstallDialogBridgeJni.get().onDialogDismissed(mNative);
                 break;
         }
-        ExtensionInstallDialogBridgeJni.get().destroy(mNativeExtensionInstallDialogView);
+        mNative.destroy();
+        mNative = null;
     }
 
     /** Enables or disables the positive button in the dialog. */
@@ -283,15 +382,23 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
         return mContentView;
     }
 
+    public void setContentViewForTesting(View view) {
+        mContentView = view;
+    }
+
     @NativeMethods
     interface Natives {
         void onDialogAccepted(
-                long nativeExtensionInstallDialogViewAndroid, String justificationText);
+                JniPtr<NativeExtensionInstallDialogViewAndroid> self,
+                @JniType("std::string") String justificationText,
+                boolean withWithheldPermissions);
 
-        void onDialogCanceled(long nativeExtensionInstallDialogViewAndroid);
+        void onDialogCanceled(JniPtr<NativeExtensionInstallDialogViewAndroid> self);
 
-        void onDialogDismissed(long nativeExtensionInstallDialogViewAndroid);
+        void onDialogDismissed(JniPtr<NativeExtensionInstallDialogViewAndroid> self);
 
-        void destroy(long nativeExtensionInstallDialogViewAndroid);
+        void onStoreLinkClicked(
+                JniPtr<NativeExtensionInstallDialogViewAndroid> self,
+                @JniType("std::string") String storeUrl);
     }
 }

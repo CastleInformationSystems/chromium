@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-const path = require('node:path');
+import path from 'node:path';
 
 const replacements = new Map([
   // Classes/Mixins
@@ -13,7 +13,11 @@ const replacements = new Map([
 
   // URLs
   [
-    '//resources/cr_components/help_bubble/help_bubble_mixin.js',
+    '../help_bubble_mixin.js',
+    '//resources/cr_components/help_bubble/help_bubble_mixin_lit.js',
+  ],
+  [
+    './help_bubble_mixin.js',
     '//resources/cr_components/help_bubble/help_bubble_mixin_lit.js',
   ],
   [
@@ -21,8 +25,8 @@ const replacements = new Map([
     '//resources/cr_elements/i18n_mixin_lit.js',
   ],
   [
-    '//resources/cr_elements/web_ui_listener_mixin.js',
-    '//resources/cr_elements/web_ui_listener_mixin_lit.js',
+    '/shared/settings/web_ui_listener_mixin.js',
+    'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js',
   ],
   [
     '//resources/polymer/v3_0/polymer/polymer_bundled.min.js',
@@ -57,7 +61,7 @@ function getNewTemplateImport(basename) {
 import {getHtml} from './${basename}.html.js';`;
 }
 
-module.exports = function transformer(file, api) {
+export default function transformer(file, api) {
   // First perform easy regex based transformations that don't require a  parser
   // and a full AST representation.
 
@@ -128,4 +132,4 @@ module.exports = function transformer(file, api) {
 
   const outputOptions = {quote: 'single'};
   return root.toSource(outputOptions);
-};
+}

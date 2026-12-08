@@ -34,7 +34,7 @@ JavaScriptDialogTest.*
 JavaScriptDialogOriginTest.*
 JavaScriptDialogForPrerenderTest.*
 BrowserNavigatorTest.*
-MAYBE_BrowserNavigatorTestWithMockScreen.*
+*BrowserNavigatorTestWithMockScreen.*
 OmniboxViewTest.*
 
 # Browser web UI
@@ -102,7 +102,6 @@ BrowserRootViewBrowserTest.*
 -SessionRestoreTest.RestoredTabsHaveCorrectInitialSize
 -TabSharingUIViewsPreferCurrentTabBrowserTest.VerifyUiWhenCapturingAnotherTab
 -TabSharingUIViewsPreferCurrentTabBrowserTest.VerifyUiWhenSelfCapturing
--WebAppFrameToolbarBrowserTest_Borderless.*
 -WebAppFrameToolbarBrowserTest_WindowControlsOverlay.*
 -WebAppGlassBrowserFrameViewWindowControlsOverlayTest.*
 -WebAppBrowserFrameViewWinWindowControlsOverlayTest.*
@@ -146,9 +145,6 @@ BrowserRootViewBrowserTest.*
 -SingleClientPasswordsSyncTest.*
 -SingleClientPasswordsSyncTestWithVerifier.*
 -SingleClientPasswordsWithAccountStorageSyncTest.*
--SingleClientPlusAddressManagedAccountTest.*
--SingleClientPlusAddressSettingSyncTest.*
--SingleClientPlusAddressSyncTest.*
 -SingleClientPollingSyncTest.*
 -SingleClientPollingSyncTestNoIpProt.*
 -SingleClientPreferencesWithAccountStorageMergeSyncTest.*
@@ -156,7 +152,6 @@ BrowserRootViewBrowserTest.*
 -SingleClientReadingListSyncTest.*
 -SingleClientSavedTabGroupsSyncTest.*
 -SingleClientSearchEnginesSyncTest.*
--SingleClientSearchEnginesSyncTestWithSeparateLocalAndAccountSearchEnginesEnabled.*
 -SingleClientSecondaryAccountSyncTest.*
 -SingleClientSendTabToSelfSyncTest.*
 -SingleClientSessionsSyncTest.*
@@ -168,8 +163,7 @@ BrowserRootViewBrowserTest.*
 -SingleClientStandaloneTransportWithReplaceSyncWithSigninSyncTest.*
 -SingleClientSyncInvalidationsTest.*
 -SingleClientThemesSyncTest.*
--SingleClientThemesSyncTestWithAccountThemesSeparation.*
--SingleClientThemesSyncTestWithAccountThemesSeparationInSigninPendingState.*
+-SingleClientThemesSyncInSigninPendingStateTest.*
 -SingleClientTrackedPreferencesSyncTest.*
 -SingleClientTrackedPreferencesSyncTestWithAttack.*
 -SingleClientUserConsentsSyncTest.*

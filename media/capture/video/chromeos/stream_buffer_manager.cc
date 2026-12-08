@@ -20,9 +20,8 @@
 #include "media/capture/video/chromeos/pixel_format_utils.h"
 #include "media/capture/video/chromeos/request_builder.h"
 #include "media/capture/video/chromeos/request_manager.h"
-#include "media/capture/video/video_capture_buffer_pool.h"
+#include "media/capture/video/video_capture_buffer_pool_constants.h"
 #include "mojo/public/cpp/platform/platform_handle.h"
-#include "mojo/public/cpp/system/platform_handle.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/libyuv/include/libyuv.h"
 
@@ -260,6 +259,14 @@ void StreamBufferManager::SetUpStreamsAndBuffers(
       case StreamType::kRecordingOutput: {
         stream_context->buffer_dimension = gfx::Size(
             stream_context->stream->width, stream_context->stream->height);
+        // HAL must not change stream width/height in configure_streams(). A
+        // mismatch here causes AcquireBufferForClientById to allocate the
+        // rotated destination at |capture_format.frame_size| while libyuv
+        // writes |buffer_dimension worth of data, producing a
+        // controlled-content OOB write in the unsandboxed Video Capture
+        // Service.
+        CHECK_EQ(stream_context->buffer_dimension,
+                 stream_context->capture_format.frame_size);
         stream_context->buffer_usage =
             gfx::BufferUsage::VEA_READ_CAMERA_AND_CPU_READ_WRITE;
         break;
@@ -352,7 +359,7 @@ std::optional<BufferInfo> StreamBufferManager::RequestBufferForCaptureRequest(
     buffer_info.modifier =
         buffer_info.gpu_memory_buffer_handle.native_pixmap_handle().modifier;
   } else {
-    CHECK_IS_TEST(base::NotFatalUntil::M139);
+    CHECK_IS_TEST();
   }
   return buffer_info;
 }
@@ -457,8 +464,8 @@ void StreamBufferManager::ReserveBufferFromPool(StreamType stream_type) {
   }
   Buffer vcd_buffer;
   auto client_type = kStreamClientTypeMap[static_cast<int>(stream_type)];
-  int require_new_buffer_id = VideoCaptureBufferPool::kInvalidId;
-  int retire_old_buffer_id = VideoCaptureBufferPool::kInvalidId;
+  int require_new_buffer_id = VideoCaptureBufferPoolConstants::kInvalidId;
+  int retire_old_buffer_id = VideoCaptureBufferPoolConstants::kInvalidId;
   if (!device_context_->ReserveVideoCaptureBufferFromPool(
           client_type, stream_context->buffer_dimension,
           stream_context->capture_format.pixel_format, &vcd_buffer,
@@ -470,7 +477,7 @@ void StreamBufferManager::ReserveBufferFromPool(StreamType stream_type) {
   // service crash until we figure out the crash root cause.
   const bool kEnableBufferSynchronizationWithCameraService = false;
   if (kEnableBufferSynchronizationWithCameraService &&
-      retire_old_buffer_id != VideoCaptureBufferPool::kInvalidId) {
+      retire_old_buffer_id != VideoCaptureBufferPoolConstants::kInvalidId) {
     buffer_observer_->OnBufferRetired(
         client_type, GetBufferIpcId(stream_type, retire_old_buffer_id));
   }
@@ -491,13 +498,13 @@ void StreamBufferManager::ReserveBufferFromPool(StreamType stream_type) {
   }
 
   if (kEnableBufferSynchronizationWithCameraService &&
-      require_new_buffer_id != VideoCaptureBufferPool::kInvalidId) {
+      require_new_buffer_id != VideoCaptureBufferPoolConstants::kInvalidId) {
     gfx::NativePixmapHandle native_pixmap_handle;
     if (auto gmb_handle = shared_image->CloneGpuMemoryBufferHandle();
         gmb_handle.type == gfx::NATIVE_PIXMAP) {
       native_pixmap_handle = std::move(gmb_handle).native_pixmap_handle();
     } else {
-      CHECK_IS_TEST(base::NotFatalUntil::M139);
+      CHECK_IS_TEST();
     }
     auto buffer_handle = cros::mojom::CameraBufferHandle::New();
     buffer_handle->buffer_id = GetBufferIpcId(stream_type, vcd_buffer.id);
@@ -512,15 +519,8 @@ void StreamBufferManager::ReserveBufferFromPool(StreamType stream_type) {
     size_t num_planes = native_pixmap_handle.planes.size();
     std::vector<StreamCaptureInterface::Plane> planes(num_planes);
     for (size_t i = 0; i < num_planes; ++i) {
-      mojo::ScopedHandle mojo_fd = mojo::WrapPlatformHandle(
-          mojo::PlatformHandle(std::move(native_pixmap_handle.planes[i].fd)));
-      if (!mojo_fd.is_valid()) {
-        device_context_->SetErrorState(
-            media::VideoCaptureError::
-                kCrosHalV3BufferManagerFailedToWrapGpuMemoryHandle,
-            FROM_HERE, "Failed to wrap gpu memory handle");
-      }
-      buffer_handle->fds.push_back(std::move(mojo_fd));
+      buffer_handle->fds.emplace_back(
+          std::move(native_pixmap_handle.planes[i].fd));
       buffer_handle->strides.push_back(native_pixmap_handle.planes[i].stride);
       buffer_handle->offsets.push_back(native_pixmap_handle.planes[i].offset);
     }

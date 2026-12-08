@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -16,6 +17,8 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "build/build_config.h"
+#include "build/config/linux/dbus/buildflags.h"
 #include "chrome/browser/background/extensions/background_application_list_model.h"
 #include "chrome/browser/extensions/forced_extensions/force_installed_tracker.h"
 #include "chrome/browser/profiles/profile.h"
@@ -23,7 +26,7 @@
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/status_icons/status_icon.h"
 #include "chrome/browser/status_icons/status_icon_menu_model.h"
-#include "chrome/browser/ui/browser_list_observer.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -33,9 +36,20 @@
 #include "chrome/browser/startup/startup_launch_manager.h"
 #endif
 
-class Browser;
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
+#include "base/types/expected.h"
+
+namespace dbus_xdg {
+class BackgroundPortalClient;
+struct BackgroundResult;
+enum class ResponseError;
+}  // namespace dbus_xdg
+#endif
+
+class BrowserWindowInterface;
 class PrefRegistrySimple;
 class Profile;
+class GlobalBrowserCollection;
 class ScopedProfileKeepAlive;
 class StatusIcon;
 class StatusTray;
@@ -64,7 +78,7 @@ using CommandIdHandlerVector = std::vector<base::RepeatingClosure>;
 // Additionally, when in background mode, Chrome will launch on OS login with
 // no open windows to allow apps with the "background" permission to run in the
 // background.
-class BackgroundModeManager : public BrowserListObserver,
+class BackgroundModeManager : public BrowserCollectionObserver,
                               public BackgroundApplicationListModel::Observer,
                               public ProfileAttributesStorage::Observer,
                               public StatusIconMenuModel::Delegate {
@@ -93,7 +107,7 @@ class BackgroundModeManager : public BrowserListObserver,
 
   // Gets a browser window for |profile| associated with the active desktop.
   // Opens a new browser window if there isn't one for the active desktop.
-  static Browser* GetBrowserWindowForProfile(Profile* profile);
+  static BrowserWindowInterface* GetBrowserWindowForProfile(Profile* profile);
 
   // Getter and setter for the flag indicating whether Chrome should start in
   // background mode the next time.
@@ -124,6 +138,12 @@ class BackgroundModeManager : public BrowserListObserver,
     return client_installed_notifications_;
   }
 
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
+  // Allows injecting a fake portal client in tests.
+  void SetBackgroundPortalClientForTesting(
+      std::unique_ptr<dbus_xdg::BackgroundPortalClient> portal_client);
+#endif
+
  private:
   friend class AppBackgroundPageApiTest;
   friend class BackgroundModeManagerTest;
@@ -147,6 +167,10 @@ class BackgroundModeManager : public BrowserListObserver,
   FRIEND_TEST_ALL_PREFIXES(BackgroundModeManagerTest,
                            ProfileAttributesStorageObserver);
   FRIEND_TEST_ALL_PREFIXES(BackgroundModeManagerTest, DeleteBackgroundProfile);
+  FRIEND_TEST_ALL_PREFIXES(BackgroundModeManagerTest,
+                           LinuxPortalSyncOnProfileDeletion);
+  FRIEND_TEST_ALL_PREFIXES(BackgroundModeManagerTest,
+                           ProfileDestructionKeepsLaunchOnStartupRegistration);
   FRIEND_TEST_ALL_PREFIXES(BackgroundModeManagerTest,
                            ForceInstalledExtensionsKeepAlive);
   FRIEND_TEST_ALL_PREFIXES(
@@ -186,7 +210,7 @@ class BackgroundModeManager : public BrowserListObserver,
     // Returns a browser window, or creates one if none are open. Used by
     // operations (like displaying the preferences dialog) that require a
     // Browser window.
-    Browser* GetBrowserWindow();
+    BrowserWindowInterface* GetBrowserWindow();
 
     // Returns if this profile has persistent background clients. A client is an
     // extension.
@@ -290,8 +314,8 @@ class BackgroundModeManager : public BrowserListObserver,
   // Overrides from StatusIconMenuModel::Delegate implementation.
   void ExecuteCommand(int command_id, int event_flags) override;
 
-  // BrowserListObserver implementation.
-  void OnBrowserAdded(Browser* browser) override;
+  // BrowserCollectionObserver implementation.
+  void OnBrowserCreated(BrowserWindowInterface* browser) override;
 
   // Enables or disables background mode as needed, taking into account the
   // number of background clients. Updates the background status of |profile| in
@@ -436,6 +460,9 @@ class BackgroundModeManager : public BrowserListObserver,
   // user disables/enables background mode via preferences.
   bool in_background_mode_ = false;
 
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+      browser_collection_observation_{this};
+
   // Background mode does not always keep Chrome alive. When it does, it is
   // using this scoped object.
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
@@ -461,6 +488,57 @@ class BackgroundModeManager : public BrowserListObserver,
 
   // Set to true when background mode is suspended.
   bool background_mode_suspended_ = false;
+
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
+  // Synchronizes background permission and autostart configuration with
+  // xdg-desktop-portal on Linux when in a sandboxed environment. Does nothing
+  // until background mode has been entered once in this session.
+  void SynchronizeBackgroundPortalState();
+
+  // Called once extensions are ready. Turns off autostart through the portal
+  // if it was enabled in an earlier session but background mode isn't needed
+  // any more.
+  void MaybeClearStalePortalAutostart();
+
+  // Sends a RequestBackground call to the portal for `autostart`.
+  void RequestBackgroundFromPortal(bool autostart);
+
+  // Sets the portal background status message for the active background mode
+  // session.
+  void SetBackgroundPortalStatus();
+
+  // Handles response from BackgroundPortalClient::RequestBackground.
+  void OnBackgroundPortalResponse(
+      uint64_t generation,
+      base::expected<dbus_xdg::BackgroundResult, dbus_xdg::ResponseError>
+          result);
+
+  // Monotonically increasing generation ID to ignore stale DBus portal
+  // callbacks.
+  uint64_t background_portal_request_generation_ = 0;
+
+  // Set to true if the portal denied background permission or the user
+  // cancelled the permission prompt.
+  bool portal_denied_ = false;
+
+  // Set to true once a RequestBackground call was made in this session.
+  bool portal_request_made_ = false;
+
+  // Set to true while the latest RequestBackground call has not yet completed.
+  bool portal_request_in_flight_ = false;
+
+  // Set to true once SetStatus() has been called for the current active
+  // background mode session; reset when background mode ends.
+  bool portal_status_set_ = false;
+
+  // Most recent `autostart` value requested from the portal, used to skip
+  // redundant RequestBackground calls. Reset on error so retries can succeed.
+  std::optional<bool> last_requested_autostart_;
+
+  // Client used to communicate with the org.freedesktop.portal.Background D-Bus
+  // service.
+  std::unique_ptr<dbus_xdg::BackgroundPortalClient> background_portal_client_;
+#endif
 
   base::WeakPtrFactory<BackgroundModeManager> weak_factory_{this};
 };

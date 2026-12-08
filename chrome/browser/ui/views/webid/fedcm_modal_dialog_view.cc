@@ -11,8 +11,11 @@
 #include "components/constrained_window/constrained_window_views.h"
 #include "components/url_formatter/elide_url.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/layout/box_layout.h"
@@ -56,32 +59,49 @@ content::WebContents* FedCmModalDialogView::ShowPopupWindow(
   }
 
   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
-    UMA_HISTOGRAM_ENUMERATION(
-        "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult",
-        ShowPopupWindowResult::kFailedByInvalidUrl);
-
     return nullptr;
   }
 
-  content::OpenURLParams params(
-      url, content::Referrer(), WindowOpenDisposition::NEW_POPUP,
-      ui::PAGE_TRANSITION_AUTO_TOPLEVEL, /*is_renderer_initiated=*/false);
-  popup_window_ = source_window_->GetDelegate()->OpenURLFromTab(
+  // We use `GetDisplayMode` instead of `source_window_->IsFullscreen()` because
+  // the latter only tracks tab fullscreen (e.g., a video playing in
+  // fullscreen), not browser fullscreen (e.g., pressing F11). `GetDisplayMode`
+  // returns `kFullscreen` in both cases.
+  content::WebContentsDelegate* delegate = source_window_->GetDelegate();
+  if (!delegate) {
+    return nullptr;
+  }
+  bool is_fullscreen = delegate->GetDisplayMode(source_window_) ==
+                       blink::mojom::DisplayMode::kFullscreen;
+  ui::mojom::WindowOpenDisposition disposition =
+      is_fullscreen ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+                    : ui::mojom::WindowOpenDisposition::kNewPopup;
+
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          url, disposition, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+  base::WeakPtr<FedCmModalDialogView> weak_this =
+      weak_ptr_factory_.GetWeakPtr();
+  content::WebContents* popup_window = delegate->OpenURLFromTab(
       source_window_, params, /*navigation_handle_callback=*/{});
 
-  if (!popup_window_) {
-    UMA_HISTOGRAM_ENUMERATION(
-        "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult",
-        ShowPopupWindowResult::kFailedForOtherReasons);
-
+  if (!weak_this) {
     return nullptr;
   }
 
-  ResizeAndFocusPopupWindow();
-  Observe(popup_window_);
+  popup_window_ = popup_window;
+  if (!popup_window_) {
+    return nullptr;
+  }
 
-  UMA_HISTOGRAM_ENUMERATION("Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult",
-                            ShowPopupWindowResult::kSuccess);
+  // When `is_fullscreen` is true, the content will be automatically activated
+  // because we requested a `NEW_FOREGROUND_TAB` disposition.
+  if (!is_fullscreen) {
+    ResizeAndFocusPopupWindow();
+    if (!weak_this) {
+      return nullptr;
+    }
+  }
+  Observe(popup_window_);
 
   return popup_window_;
 }
@@ -109,6 +129,9 @@ void FedCmModalDialogView::ClosePopupWindow() {
   content::WebContents* popup = popup_window_;
   popup_window_ = nullptr;
   popup->Close();
+  // `this` may be deleted now: closing the pop-up can destroy the
+  // `FedCmAccountSelectionView` that owns this object. Do not access members
+  // after this point.
 
   UMA_HISTOGRAM_ENUMERATION(
       "Blink.FedCm.IdpSigninStatus.ClosePopupWindowReason",

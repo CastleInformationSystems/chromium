@@ -8,10 +8,8 @@
 
 namespace autofill {
 
-MockMerchantPromoCodeManager::MockMerchantPromoCodeManager(
-    PaymentsDataManager* payments_data_manager)
-    : MerchantPromoCodeManager(payments_data_manager,
-                               /*is_off_the_record=*/false) {}
+MockMerchantPromoCodeManager::MockMerchantPromoCodeManager()
+    : MerchantPromoCodeManager(/*autofill_client=*/nullptr) {}
 
 MockMerchantPromoCodeManager::~MockMerchantPromoCodeManager() = default;
 

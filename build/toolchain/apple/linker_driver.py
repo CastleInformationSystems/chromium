@@ -80,10 +80,9 @@ LINKER_DRIVER_COMPILER_ARG_PREFIX = '-Wcrl,driver,'
 # -Wcrl,nmpath,<nm path>
 #    Sets the path to the nm for solink process.
 #
-# -Wcrl.tocname,<tocname>
+# -Wcrl,tocname,<tocname>
 #    Output TOC for solink.
-#    It would be processed both before the linker (to check reexport
-#    in old module) and after the linker (to produce TOC if needed).
+
 
 class LinkerDriver(object):
     def __init__(self, args):
@@ -106,7 +105,6 @@ class LinkerDriver(object):
             ('strippath,', self.set_strip_path),
             ('otoolpath,', self.set_otool_path),
             ('nmpath,', self.set_nm_path),
-            ('tocname,', self.check_reexport_in_old_module),
         ]
 
         # List of linker driver actions. **The sort order of this list affects
@@ -132,9 +130,6 @@ class LinkerDriver(object):
         # The linker output file, lazily computed in self._get_linker_output().
         self._linker_output = None
 
-        # may not need to reexport unless LC_REEXPORT_DYLIB is used.
-        self._reexport_in_old_module = False
-
         # temp directory for lto cache.
         self._object_path_lto = None
 
@@ -152,8 +147,9 @@ class LinkerDriver(object):
         for index, arg in enumerate(self._args[1:]):
             if arg.startswith(LINKER_DRIVER_COMPILER_ARG_PREFIX):
                 assert not self._driver_path
-                self._driver_path = arg[len(LINKER_DRIVER_COMPILER_ARG_PREFIX
-                                            ):]
+                self._driver_path = arg[
+                    len(LINKER_DRIVER_COMPILER_ARG_PREFIX) :
+                ]
             elif arg.startswith(LINKER_DRIVER_ARG_PREFIX):
                 # Convert driver actions into a map of name => lambda to invoke.
                 self._process_driver_arg(arg)
@@ -169,17 +165,20 @@ class LinkerDriver(object):
         if not self._driver_path:
             raise RuntimeError(
                 "Usage: linker_driver.py -Wcrl,driver,<compiler-driver> "
-                "[linker-args]...")
+                "[linker-args]..."
+            )
 
         if self._get_linker_output() is None:
             raise ValueError(
-                'Could not find path to linker output (-o or --output)')
+                'Could not find path to linker output (-o or --output)'
+            )
 
         # We want to link rlibs as --whole-archive if they are part of a unit
         # test target. This is determined by switch
         # `-LinkWrapper,add-whole-archive`.
         self._compiler_driver_args = whole_archive.wrap_with_whole_archive(
-            self._compiler_driver_args, is_apple=True)
+            self._compiler_driver_args, is_apple=True
+        )
 
         linker_driver_outputs = [self._get_linker_output()]
 
@@ -197,17 +196,16 @@ class LinkerDriver(object):
                     self._linker_driver_pre_actions[name]()
 
             # Run the linker by invoking the compiler driver.
-            subprocess.check_call([self._driver_path] +
-                                  self._compiler_driver_args,
-                                  env=env)
+            subprocess.check_call(
+                [self._driver_path] + self._compiler_driver_args, env=env
+            )
 
             # Run the linker driver actions, in the order specified by the
             # actions list.
             for action in self._actions:
                 name = action[0]
                 if name in self._linker_driver_actions:
-                    linker_driver_outputs += self._linker_driver_actions[name](
-                    )
+                    linker_driver_outputs += self._linker_driver_actions[name]()
         except:
             # If a linker driver action failed, remove all the outputs to make
             # the build step atomic.
@@ -239,18 +237,20 @@ class LinkerDriver(object):
                    argument and returns a list of outputs from the action.
         """
         if not arg.startswith(LINKER_DRIVER_ARG_PREFIX):
-            raise ValueError('%s is not a linker driver argument' % (arg, ))
+            raise ValueError('%s is not a linker driver argument' % (arg,))
 
-        sub_arg = arg[len(LINKER_DRIVER_ARG_PREFIX):]
+        sub_arg = arg[len(LINKER_DRIVER_ARG_PREFIX) :]
 
         found = False
         for driver_action in self._pre_actions:
             (pre_name, pre_action) = driver_action
             if sub_arg.startswith(pre_name):
-                assert pre_name not in self._linker_driver_pre_actions, \
+                assert pre_name not in self._linker_driver_pre_actions, (
                     f"Name '{pre_name}' found in linker driver pre actions"
-                self._linker_driver_pre_actions[pre_name] = \
-                    lambda: pre_action(sub_arg[len(pre_name):])
+                )
+                self._linker_driver_pre_actions[pre_name] = lambda: pre_action(
+                    sub_arg[len(pre_name) :]
+                )
                 # same sub_arg may be used in actions.
                 found = True
                 break
@@ -258,14 +258,16 @@ class LinkerDriver(object):
         for driver_action in self._actions:
             (name, action) = driver_action
             if sub_arg.startswith(name):
-                assert name not in self._linker_driver_actions, \
+                assert name not in self._linker_driver_actions, (
                     f"Name '{name}' found in linker driver actions"
-                self._linker_driver_actions[name] = \
-                        lambda: action(sub_arg[len(name):])
+                )
+                self._linker_driver_actions[name] = lambda: action(
+                    sub_arg[len(name) :]
+                )
                 return
 
         if not found:
-            raise ValueError('Unknown linker driver argument: %s' % (arg, ))
+            raise ValueError('Unknown linker driver argument: %s' % (arg,))
 
     def prepare_object_path_lto(self, arg):
         """Linker driver pre-action for -Wcrl,object_path_lto.
@@ -277,29 +279,11 @@ class LinkerDriver(object):
         # The temporary directory for intermediate LTO object files. If it
         # exists, it will clean itself up on script exit.
         self._object_path_lto = tempfile.TemporaryDirectory(dir=os.getcwd())
-        self._compiler_driver_args.append('-Wl,-object_path_lto,{}'.format(
-            os.path.relpath(self._object_path_lto.name)))
-
-    def check_reexport_in_old_module(self, tocname):
-        """Linker driver pre-action for -Wcrl,tocname,<path>.
-
-        Check whether it contains LC_REEXPORT_DYLIB in old module, so that
-        needs to ouptupt TOC file for solink even if the same TOC.
-
-        Returns:
-           True if old module have LC_REEXPORT_DYLIB
-        """
-        if not os.path.exists(tocname):
-            return
-        dylib = self._get_linker_output()
-        if not os.path.exists(dylib):
-            return
-        p = subprocess.run(self._otool_cmd + ['-l', dylib],
-                           capture_output=True)
-        if p.returncode != 0:
-            return
-        if re.match(rb'\s+cmd LC_REEXPORT_DYLIB$', p.stdout, re.MULTILINE):
-            self._reexport_in_old_module = True
+        self._compiler_driver_args.append(
+            '-Wl,-object_path_lto,{}'.format(
+                os.path.relpath(self._object_path_lto.name)
+            )
+        )
 
     def set_install_name_tool_path(self, install_name_tool_path):
         """Linker driver pre-action for -Wcrl,installnametoolpath,<path>.
@@ -358,9 +342,22 @@ class LinkerDriver(object):
             tools_paths.append(os.environ['PATH'])
         dsymutil_env = os.environ.copy()
         dsymutil_env['PATH'] = ':'.join(tools_paths)
-        subprocess.check_call(self._dsymutil_cmd +
-                              ['-o', dsym_out, linker_output],
-                              env=dsymutil_env)
+        subprocess.check_call(
+            self._dsymutil_cmd
+            + [
+                # TODO(crbug.com/532150826): Switch to `--linker parallel` when
+                # we figure out how to prevent memory/thread explosion.
+                '--linker=classic',
+                # TODO(crbug.com/513203450): Until we figure out what to do
+                # with > 4GB DWARF data, pass this flag to suppress the
+                # warning
+                '--allow-section-header-offset-overflow',
+                '-o',
+                dsym_out,
+                linker_output,
+            ],
+            env=dsymutil_env,
+        )
         return [dsym_out]
 
     def set_dsymutil_path(self, dsymutil_path):
@@ -390,8 +387,9 @@ class LinkerDriver(object):
             raise ValueError('Unspecified unstripped output file')
 
         base = os.path.basename(self._get_linker_output())
-        unstripped_out = os.path.join(unstripped_path_prefix,
-                                      base + '.unstripped')
+        unstripped_out = os.path.join(
+            unstripped_path_prefix, base + '.unstripped'
+        )
 
         shutil.copyfile(self._get_linker_output(), unstripped_out)
         return [unstripped_out]
@@ -450,10 +448,6 @@ class LinkerDriver(object):
 
         Produce *.TOC from linker output.
 
-        TODO(ukai): recursively collect symbols from all 'LC_REEXPORT_DYLIB'-
-        exported modules and present them all in the TOC, and
-        drop self._reexport_in_old_module.
-
         Args:
            tocname: string, The path to *.TOC file.
         Returns:
@@ -461,18 +455,17 @@ class LinkerDriver(object):
         """
         new_toc = self._extract_toc()
         old_toc = None
-        if not self._reexport_in_old_module:
-            try:
-                with open(tocname, 'rb') as f:
-                    old_toc = f.read()
-            except OSError:
-                pass
+        try:
+            with open(tocname, 'rb') as f:
+                old_toc = f.read()
+        except OSError:
+            pass
 
-        if self._reexport_in_old_module or new_toc != old_toc:
+        if new_toc != old_toc:
             # TODO: use delete_on_close in python 3.12 or later.
-            with tempfile.NamedTemporaryFile(prefix=tocname + '.',
-                                             dir='.',
-                                             delete=False) as f:
+            with tempfile.NamedTemporaryFile(
+                prefix=tocname + '.', dir='.', delete=False
+            ) as f:
                 f.write(new_toc)
                 f.close()
                 os.rename(f.name, tocname)
@@ -496,7 +489,7 @@ class LinkerDriver(object):
 
             # Not any LC_ID_DYLIBs? Probably not an MH_DYLIB. Probably fine, we
             # can proceed with ID-less TOC generation.
-            if line == b'      cmd LC_ID_DYLIB':
+            if line.lstrip() == b'cmd LC_ID_DYLIB':
                 if found_id:
                     raise ValueError('Too many LC_ID_DYLIBs in %s' % dylib)
                 toc += line + b'\n'

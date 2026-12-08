@@ -38,10 +38,7 @@ class UI_CHROMEOS_EXPORT CandidateWindowView
   CandidateWindowView(const CandidateWindowView&) = delete;
   CandidateWindowView& operator=(const CandidateWindowView&) = delete;
   ~CandidateWindowView() override;
-  views::Widget* InitWidget();
-
-  // views::BubbleDialogDelegateView:
-  void OnThemeChanged() override;
+  std::unique_ptr<views::Widget> InitWidget();
 
   // Adds the given observer. The ownership is not transferred.
   void AddObserver(Observer* observer) { observers_.AddObserver(observer); }

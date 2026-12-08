@@ -5,6 +5,15 @@
 import("//build/config/features.gni")
 import("//build/config/ui.gni")
 
+if (is_android) {
+  import("//build/config/android/rules.gni")
+
+  # Exposes device_signals::SettingValue to Java.
+  java_cpp_enum("java_enums") {
+    sources = [ "common_types.h" ]
+  }
+}
+
 static_library("common") {
   public = [
     "cached_signal.h",
@@ -25,12 +34,17 @@ static_library("common") {
 
   deps = [
     "//base",
+    "//build:chromeos_buildflags",
+    "//components/certificate_matching",
     "//components/policy/core/common",
   ]
 
   if (is_win) {
     sources += [ "win/platform_utils_win.cc" ]
     libs = [
+      "iphlpapi.lib",
+      "netapi32.lib",
+      "powrprof.lib",
       "propsys.lib",
       "secur32.lib",
     ]
@@ -49,6 +63,9 @@ static_library("common") {
     if (use_glib) {
       deps += [ "//ui/base/glib" ]
     }
+    if (is_chromeos) {
+      deps += [ "//chromeos/dbus/power" ]
+    }
     sources += [ "linux/platform_utils_linux.cc" ]
   }
 
@@ -57,10 +74,6 @@ static_library("common") {
   if (use_gio) {
     configs += [ "//build/linux:gio_config" ]
   }
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 source_set("features") {

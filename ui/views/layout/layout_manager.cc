@@ -6,6 +6,7 @@
 
 #include "base/auto_reset.h"
 #include "base/memory/raw_ptr.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/view.h"
 
 namespace views {
@@ -57,8 +58,9 @@ void LayoutManager::ViewVisibilitySet(View* host,
 }
 
 void LayoutManager::SetViewVisibility(View* view, bool visible) {
-  DCHECK(!view->parent() || view->parent()->GetLayoutManager() == this ||
-         view->parent()->GetLayoutManager() == nullptr);
+  CHECK(!view->parent() || view->parent()->GetLayoutManager() == this ||
+            view->parent()->GetLayoutManager() == nullptr,
+        base::NotFatalUntil::M163);
   base::AutoReset<raw_ptr<View>> setter(&view_setting_visibility_on_, view);
   view->SetVisible(visible);
 }
@@ -67,5 +69,8 @@ std::vector<raw_ptr<View, VectorExperimental>>
 LayoutManager::GetChildViewsInPaintOrder(const View* host) const {
   return host->children();
 }
+
+BEGIN_METADATA_BASE(LayoutManager)
+END_METADATA
 
 }  // namespace views

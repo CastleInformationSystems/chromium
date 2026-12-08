@@ -15,9 +15,13 @@
 #include "chrome/browser/extensions/api/declarative_net_request/dnr_test_base.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_util.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/ukm/test_ukm_recorder.h"
 #include "components/version_info/channel.h"
 #include "content/public/test/mock_navigation_handle.h"
 #include "content/public/test/web_contents_tester.h"
+#include "extensions/browser/api/constants.h"
 #include "extensions/browser/api/declarative_net_request/composite_matcher.h"
 #include "extensions/browser/api/declarative_net_request/file_backed_ruleset_source.h"
 #include "extensions/browser/api/declarative_net_request/prefs_helper.h"
@@ -29,6 +33,7 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/api/declarative_net_request.h"
 #include "extensions/common/api/declarative_net_request/constants.h"
 #include "extensions/common/api/declarative_net_request/test_utils.h"
@@ -39,6 +44,7 @@
 #include "extensions/common/url_pattern.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_util.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -80,7 +86,9 @@ class RulesetManagerTest : public DNRTestBase {
       const std::string& extension_dirname,
       std::unique_ptr<CompositeMatcher>* matcher,
       const std::vector<std::string>& host_permissions = {},
-      bool has_background_script = false) {
+      bool has_background_script = false,
+      bool allow_file_access = false,
+      mojom::ManifestLocation location = mojom::ManifestLocation::kInternal) {
     base::FilePath extension_dir =
         temp_dir().GetPath().AppendASCII(extension_dirname);
 
@@ -96,8 +104,14 @@ class RulesetManagerTest : public DNRTestBase {
     TestRulesetInfo info(kRulesetID, kJSONRulesFilename, ToListValue(rules));
     WriteManifestAndRuleset(extension_dir, info, host_permissions, flags);
 
-    last_loaded_extension_ =
-        CreateExtensionLoader()->LoadExtension(extension_dir);
+    auto loader = CreateExtensionLoader();
+    loader->set_allow_file_access(allow_file_access);
+    if (location != mojom::ManifestLocation::kInternal) {
+      loader->set_pack_extension(true);
+      loader->set_location(location);
+      loader->set_ignore_manifest_warnings(true);
+    }
+    last_loaded_extension_ = loader->LoadExtension(extension_dir);
     ASSERT_TRUE(last_loaded_extension_);
 
     ExtensionRegistry::Get(browser_context())
@@ -139,11 +153,11 @@ class RulesetManagerTest : public DNRTestBase {
       std::string_view url,
       std::optional<url::Origin> initiator = std::nullopt,
       WebRequestResourceType web_request_type = WebRequestResourceType::OTHER) {
-    const int kRendererId = 1;
+    const content::ChildProcessId kRendererId(1);
     WebRequestInfoInitParams info;
     info.url = GURL(url);
     info.method = net::HttpRequestHeaders::kGetMethod;
-    info.render_process_id = kRendererId;
+    info.global_id.child_id = kRendererId;
     info.initiator = std::move(initiator);
     info.web_request_type = web_request_type;
     return info;
@@ -154,11 +168,11 @@ class RulesetManagerTest : public DNRTestBase {
   WebRequestInfoInitParams GetRequestParamsForURLWithHeaders(
       std::string_view url,
       const std::vector<std::string>& request_headers) {
-    const int kRendererId = 1;
+    const content::ChildProcessId kRendererId(1);
     WebRequestInfoInitParams info;
     info.url = GURL(url);
     info.method = net::HttpRequestHeaders::kGetMethod;
-    info.render_process_id = kRendererId;
+    info.global_id.child_id = kRendererId;
 
     net::HttpRequestHeaders extra_request_headers;
     for (const auto& header : request_headers) {
@@ -170,6 +184,20 @@ class RulesetManagerTest : public DNRTestBase {
   }
 
   RulesetManager* manager() { return manager_.get(); }
+
+  void SetUpDSE() {
+    auto* template_url_service = static_cast<TemplateURLService*>(
+        TemplateURLServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+            profile(),
+            base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor)));
+    TemplateURLData data;
+    data.SetShortName(u"google");
+    data.SetKeyword(u"google");
+    data.SetURL("http://google.com/search?q={searchTerms}");
+    TemplateURL* template_url =
+        template_url_service->Add(std::make_unique<TemplateURL>(data));
+    template_url_service->SetUserSelectedDefaultSearchProvider(template_url);
+  }
 
  private:
   scoped_refptr<const Extension> last_loaded_extension_;
@@ -392,6 +420,7 @@ TEST_P(RulesetManagerTest, Redirect) {
       CreateMatcherForRules({rule}, "test_extension", &matcher,
                             {"*://example.com/*", "*://abc.com/*"}));
   manager()->AddRuleset(last_loaded_extension()->id(), std::move(matcher));
+  base::HistogramTester tester;
 
   // Create a request to "example.com" with an empty initiator. It should be
   // redirected to "google.com".
@@ -426,6 +455,219 @@ TEST_P(RulesetManagerTest, Redirect) {
       GetRequestParamsForURL("ws://example.com", std::nullopt));
   manager()->EvaluateBeforeRequest(request_4, is_incognito_context);
   EXPECT_TRUE(request_4.dnr_actions->empty());
+
+  tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                           0 /* kNonMainFrameRedirects */, 2);
+  tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                           2 /* kOtherMainFrameRedirects */, 0);
+  tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                           1 /* kMainFrameDSERedirects */, 0);
+}
+
+// Test redirect rules for the default search engine (DSE).
+TEST_P(RulesetManagerTest, RedirectDSE) {
+  // Add an extension ruleset which redirects DSE to another host.
+  TestRule rule = CreateGenericRule();
+  rule.condition->url_filter = std::string("google.com");
+  rule.condition->resource_types = std::vector<std::string>({"main_frame"});
+  rule.priority = kMinValidPriority;
+  rule.action->type = std::string("redirect");
+  rule.action->redirect.emplace();
+  rule.action->redirect->url = std::string("http://abc.com");
+
+  SetUpDSE();
+
+  std::unique_ptr<CompositeMatcher> matcher;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMatcherForRules({rule}, "test_extension", &matcher,
+                            {"*://google.com/*", "*://abc.com/*"}));
+  manager()->AddRuleset(last_loaded_extension()->id(), std::move(matcher));
+  base::HistogramTester tester;
+  ukm::TestAutoSetUkmRecorder test_ukm_recorder;
+
+  // Redirect from DSE page to abc.com.
+  const bool is_incognito_context = false;
+  const char* kGoogleURL = "http://google.com/search?q=foo";
+  RequestAction expected_redirect_action = CreateRequestActionForTesting(
+      RequestActionType::REDIRECT, *rule.id, *rule.priority,
+      kMinValidStaticRulesetID, last_loaded_extension()->id());
+  expected_redirect_action.redirect_url = GURL("http://abc.com");
+  WebRequestInfo request(GetRequestParamsForURL(
+      kGoogleURL, url::Origin::Create(GURL("http://abc.com")),
+      WebRequestResourceType::MAIN_FRAME));
+  manager()->EvaluateBeforeRequest(request, is_incognito_context);
+  ASSERT_EQ(1u, request.dnr_actions->size());
+  EXPECT_EQ(expected_redirect_action, (*request.dnr_actions)[0]);
+  tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                           2 /* kOtherMainFrameRedirects */, 0);
+  tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                           1 /* kMainFrameDSERedirects */, 1);
+
+  auto dse_entries = test_ukm_recorder.GetEntriesByName(
+      ukm::builders::Extensions_DeclarativeNetRequest_DSERedirect::kEntryName);
+  EXPECT_EQ(1u, dse_entries.size());
+  test_ukm_recorder.ExpectEntryMetric(
+      dse_entries[0],
+      ukm::builders::Extensions_DeclarativeNetRequest_DSERedirect::kSeenName,
+      true);
+
+  auto search_redirect_entries = test_ukm_recorder.GetEntriesByName(
+      ukm::builders::Extensions_SearchRedirect::kEntryName);
+  EXPECT_EQ(1u, search_redirect_entries.size());
+  test_ukm_recorder.ExpectEntryMetric(
+      search_redirect_entries[0],
+      ukm::builders::Extensions_SearchRedirect::kApiName,
+      static_cast<int64_t>(
+          ExtensionSearchRedirectedByApi::kDeclarativeNetRequest));
+
+  // Redirect to google HTTPS
+  manager()->RemoveRuleset(last_loaded_extension()->id());
+  rule.action->redirect->url = std::string("https://google.com/search?q=foo");
+  std::unique_ptr<CompositeMatcher> matcher_2;
+  ASSERT_NO_FATAL_FAILURE(
+      CreateMatcherForRules({rule}, "test_extension_2", &matcher_2,
+                            {"*://google.com/*", "*://*.google.com/*"}));
+  manager()->AddRuleset(last_loaded_extension()->id(), std::move(matcher_2));
+
+  expected_redirect_action = CreateRequestActionForTesting(
+      RequestActionType::REDIRECT, *rule.id, *rule.priority,
+      kMinValidStaticRulesetID, last_loaded_extension()->id());
+  expected_redirect_action.redirect_url =
+      GURL("https://google.com/search?q=foo");
+  WebRequestInfo request_2(GetRequestParamsForURL(
+      kGoogleURL, url::Origin::Create(GURL("https://google.com")),
+      WebRequestResourceType::MAIN_FRAME));
+  manager()->EvaluateBeforeRequest(request_2, is_incognito_context);
+  ASSERT_EQ(1u, request_2.dnr_actions->size());
+  EXPECT_EQ(expected_redirect_action, (*request_2.dnr_actions)[0]);
+
+  // DSE redirect histogram should not be incremented since the domain is the
+  // same.
+  tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                           2 /* kOtherMainFrameRedirects */, 1);
+  tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                           1 /* kMainFrameDSERedirects */, 1);
+}
+
+class RulesetManagerDSERedirectExemptionTest : public RulesetManagerTest {
+ public:
+  RulesetManagerDSERedirectExemptionTest() = default;
+
+  void SetUp() override {
+    RulesetManagerTest::SetUp();
+    SetUpDSE();
+  }
+
+  void TearDown() override {
+    if (last_loaded_extension()) {
+      manager()->RemoveRuleset(last_loaded_extension()->id());
+    }
+    RulesetManagerTest::TearDown();
+  }
+
+ protected:
+  // Evaluates a redirect rule for an exempt extension and verifies that:
+  // 1. The returned action matches an expected RequestAction derived from the
+  //    rule.
+  // 2. The redirect is logged under `kOtherMainFrameRedirects` rather than DSE
+  //    histograms or UKMs.
+  void VerifyDSERedirectExemption(
+      const TestRule& rule,
+      const std::string& extension_name,
+      const std::vector<std::string>& host_permissions = {},
+      mojom::ManifestLocation location = mojom::ManifestLocation::kInternal) {
+    std::unique_ptr<CompositeMatcher> matcher;
+    ASSERT_NO_FATAL_FAILURE(CreateMatcherForRules(
+        {rule}, extension_name, &matcher, host_permissions,
+        /*has_background_script=*/false, /*allow_file_access=*/false,
+        location));
+    const ExtensionId extension_id = last_loaded_extension()->id();
+    manager()->AddRuleset(extension_id, std::move(matcher));
+
+    base::HistogramTester tester;
+    ukm::TestAutoSetUkmRecorder test_ukm_recorder;
+
+    RequestAction expected_redirect_action = CreateRequestActionForTesting(
+        RequestActionType::REDIRECT, *rule.id, *rule.priority,
+        kMinValidStaticRulesetID, extension_id);
+    if (rule.action->redirect->extension_path) {
+      std::string path = *rule.action->redirect->extension_path;
+      if (!path.empty() && path.front() == '/') {
+        path = path.substr(1);
+      }
+      expected_redirect_action.redirect_url =
+          Extension::GetBaseURLFromExtensionId(extension_id).Resolve(path);
+    } else {
+      expected_redirect_action.redirect_url = GURL(*rule.action->redirect->url);
+    }
+
+    std::optional<url::Origin> initiator =
+        rule.action->redirect->url
+            ? std::make_optional(
+                  url::Origin::Create(*expected_redirect_action.redirect_url))
+            : std::nullopt;
+
+    WebRequestInfo request(GetRequestParamsForURL(
+        "http://google.com/search?q=foo", std::move(initiator),
+        WebRequestResourceType::MAIN_FRAME));
+    manager()->EvaluateBeforeRequest(request, /*is_incognito_context=*/false);
+
+    ASSERT_EQ(1u, request.dnr_actions->size());
+    EXPECT_EQ(expected_redirect_action, (*request.dnr_actions)[0]);
+
+    tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                             2 /* kOtherMainFrameRedirects */, 1);
+    tester.ExpectBucketCount("Extensions.DeclarativeNetRequest.RedirectAction",
+                             1 /* kMainFrameDSERedirects */, 0);
+    EXPECT_EQ(
+        0u,
+        test_ukm_recorder
+            .GetEntriesByName(
+                ukm::builders::Extensions_DeclarativeNetRequest_DSERedirect::
+                    kEntryName)
+            .size());
+  }
+};
+
+TEST_P(RulesetManagerDSERedirectExemptionTest, InternalExtensionPage) {
+  TestRule rule = CreateGenericRule();
+  rule.condition->url_filter = std::string("google.com");
+  rule.condition->resource_types = std::vector<std::string>({"main_frame"});
+  rule.priority = kMinValidPriority;
+  rule.action->type = std::string("redirect");
+  rule.action->redirect.emplace();
+  rule.action->redirect->extension_path = std::string("/page.html");
+
+  VerifyDSERedirectExemption(rule, "extension_page_redirect",
+                             {"*://google.com/*"});
+}
+
+TEST_P(RulesetManagerDSERedirectExemptionTest, ComponentExtension) {
+  TestRule rule = CreateGenericRule();
+  rule.condition->url_filter = std::string("google.com");
+  rule.condition->resource_types = std::vector<std::string>({"main_frame"});
+  rule.priority = kMinValidPriority;
+  rule.action->type = std::string("redirect");
+  rule.action->redirect.emplace();
+  rule.action->redirect->url = std::string("http://abc.com");
+
+  VerifyDSERedirectExemption(rule, "component_extension_redirect",
+                             {"*://google.com/*", "*://abc.com/*"},
+                             mojom::ManifestLocation::kComponent);
+}
+
+TEST_P(RulesetManagerDSERedirectExemptionTest, PolicyExtension) {
+  TestRule rule = CreateGenericRule();
+  rule.condition->url_filter = std::string("google.com");
+  rule.condition->resource_types = std::vector<std::string>({"main_frame"});
+  rule.priority = kMinValidPriority;
+  rule.action->type = std::string("redirect");
+  rule.action->redirect.emplace();
+  rule.action->redirect->url = std::string("http://abc.com");
+
+  VerifyDSERedirectExemption(rule, "policy_extension_redirect",
+                             {"*://google.com/*", "*://abc.com/*"},
+                             mojom::ManifestLocation::kExternalPolicy);
 }
 
 // Tests that an extension can't block or redirect resources on the chrome-
@@ -575,7 +817,7 @@ TEST_P(RulesetManagerTest, ModifyHeaders) {
 }
 
 // Ensures that an allow rule doesn't win over a higher priority modifyHeaders
-// rule. Regression test for crbug.com/1244249.
+// rule. Regression test for crbug.com/40787767.
 TEST_P(RulesetManagerTest, ModifyHeadersWithAllowRules) {
   int rule_id = kMinValidID;
 
@@ -1187,6 +1429,108 @@ TEST_P(RulesetManagerTest, TopDomainRequestMatching) {
   }
 }
 
+// Tests that an extension must have local file access to intercept requests
+// from file URLs.
+TEST_P(RulesetManagerTest, LocalFileAccess) {
+  TestRule block_rule = CreateGenericRule();
+  block_rule.id = kMinValidID;
+  block_rule.priority = kMinValidPriority;
+  block_rule.condition->url_filter = std::string("file:///abc");
+  block_rule.action->type = std::string("block");
+
+  TestRule redirect_rule = CreateGenericRule();
+  redirect_rule.id = kMinValidID + 1;
+  redirect_rule.priority = kMinValidPriority + 1;
+  redirect_rule.condition->url_filter = std::string("file:///def");
+  redirect_rule.action->type = std::string("redirect");
+  redirect_rule.action->redirect.emplace();
+  redirect_rule.action->redirect->url = std::string("http://google.com");
+
+  auto run_test = [&](const std::string& name, bool allow_file_access) {
+    std::unique_ptr<CompositeMatcher> matcher;
+    ASSERT_NO_FATAL_FAILURE(CreateMatcherForRules(
+        {block_rule, redirect_rule}, name, &matcher,
+        {URLPattern::kAllUrlsPattern},
+        /*has_background_script=*/false, allow_file_access));
+    const Extension* extension = last_loaded_extension();
+    manager()->AddRuleset(extension->id(), std::move(matcher));
+
+    // Send two requests: one matching `block_rule` and one matching
+    // `redirect_rule`.
+    WebRequestInfo request_1(GetRequestParamsForURL("file:///abc"));
+    manager()->EvaluateBeforeRequest(request_1,
+                                     /*is_incognito_context=*/false);
+
+    WebRequestInfo request_2(GetRequestParamsForURL("file:///def"));
+    manager()->EvaluateBeforeRequest(request_2,
+                                     /*is_incognito_context=*/false);
+
+    if (allow_file_access) {
+      ASSERT_EQ(1u, request_1.dnr_actions->size());
+      RequestAction expected_block = CreateRequestActionForTesting(
+          RequestActionType::BLOCK, *block_rule.id, *block_rule.priority,
+          kMinValidStaticRulesetID, extension->id());
+      EXPECT_EQ(expected_block, (*request_1.dnr_actions)[0]);
+
+      ASSERT_EQ(1u, request_2.dnr_actions->size());
+      RequestAction expected_redirect = CreateRequestActionForTesting(
+          RequestActionType::REDIRECT, *redirect_rule.id,
+          *redirect_rule.priority, kMinValidStaticRulesetID, extension->id());
+      expected_redirect.redirect_url = GURL("http://google.com");
+      EXPECT_EQ(expected_redirect, (*request_2.dnr_actions)[0]);
+    } else {
+      // Neither request should be matched with the extension's rulesets so DNR
+      // actions should be empty.
+      EXPECT_TRUE(request_1.dnr_actions->empty());
+      EXPECT_TRUE(request_2.dnr_actions->empty());
+    }
+  };
+
+  run_test("ext_denied", false);
+  run_test("ext_allowed", true);
+}
+
+// Tests that an extension must have local file access to redirect TO file URLs.
+TEST_P(RulesetManagerTest, RedirectToFileUrl) {
+  TestRule redirect_rule = CreateGenericRule();
+  redirect_rule.id = kMinValidID + 1;
+  redirect_rule.priority = kMinValidPriority + 1;
+  redirect_rule.condition->url_filter = std::string("http://example.com/xyz");
+  redirect_rule.action->type = std::string("redirect");
+  redirect_rule.action->redirect.emplace();
+  redirect_rule.action->redirect->url = std::string("file:///def");
+
+  auto run_test = [&](const std::string& name, bool allow_file_access) {
+    std::unique_ptr<CompositeMatcher> matcher;
+    ASSERT_NO_FATAL_FAILURE(CreateMatcherForRules(
+        {redirect_rule}, name, &matcher, {URLPattern::kAllUrlsPattern},
+        /*has_background_script=*/false, allow_file_access));
+    const Extension* extension = last_loaded_extension();
+    manager()->AddRuleset(extension->id(), std::move(matcher));
+
+    WebRequestInfo request(GetRequestParamsForURL("http://example.com/xyz"));
+    const std::vector<RequestAction>& actions =
+        manager()->EvaluateBeforeRequest(request,
+                                         /*is_incognito_context=*/false);
+
+    if (allow_file_access) {
+      ASSERT_EQ(1u, actions.size());
+      RequestAction expected_redirect = CreateRequestActionForTesting(
+          RequestActionType::REDIRECT, *redirect_rule.id,
+          *redirect_rule.priority, kMinValidStaticRulesetID, extension->id());
+      expected_redirect.redirect_url = GURL("file:///def");
+      EXPECT_EQ(expected_redirect, actions[0]);
+    } else {
+      // No actions should be matched if the extension does not have file
+      // access.
+      EXPECT_TRUE(actions.empty());
+    }
+  };
+
+  run_test("ext_denied", false);
+  run_test("ext_allowed", true);
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          RulesetManagerTest,
                          ::testing::Values(ExtensionLoadType::PACKED,
@@ -1194,6 +1538,11 @@ INSTANTIATE_TEST_SUITE_P(All,
 
 INSTANTIATE_TEST_SUITE_P(All,
                          RulesetManagerResponseHeadersTest,
+                         ::testing::Values(ExtensionLoadType::PACKED,
+                                           ExtensionLoadType::UNPACKED));
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         RulesetManagerDSERedirectExemptionTest,
                          ::testing::Values(ExtensionLoadType::PACKED,
                                            ExtensionLoadType::UNPACKED));
 

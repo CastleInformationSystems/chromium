@@ -11,10 +11,11 @@
 
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/tabs/tab_types.h"
+#include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
-#include "chrome/browser/ui/views/tabs/tab_strip_types.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
+#include "components/tabs/public/tab_group.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
 
@@ -56,7 +57,6 @@ class FakeBaseTabStripController : public TabStripController {
   void OnCloseTab(int index,
                   CloseTabSource source,
                   base::OnceCallback<void(CloseTabSource)> callback) override;
-  void CloseTab(int index) override;
   void ToggleTabAudioMute(int index) override;
   void MoveTab(int from_index, int to_index) override;
   void MoveGroup(const tab_groups::TabGroupId&, int to_index) override;
@@ -94,7 +94,9 @@ class FakeBaseTabStripController : public TabStripController {
   BrowserWindowInterface* GetBrowserWindowInterface() override;
 
   std::optional<tab_groups::TabGroupId> GetFocusedGroup() const override;
-  void SetFocusedGroup(std::optional<tab_groups::TabGroupId> group) override;
+  void EnterFocusMode(const tab_groups::TabGroupId& group) override;
+  using TabStripController::ExitFocusMode;
+  void ExitFocusMode(std::optional<TabGroupFocusExitReason> reason) override;
 
  private:
   void SetActiveIndex(int new_index);
@@ -104,13 +106,16 @@ class FakeBaseTabStripController : public TabStripController {
 
   int num_tabs_ = 0;
   int num_pinned_tabs_ = 0;
-  std::optional<int> active_index_ = std::nullopt;
+  std::optional<int> active_index_;
 
   tab_groups::TabGroupVisualData fake_group_data_;
   std::vector<std::optional<tab_groups::TabGroupId>> tab_groups_;
 
   std::optional<tab_groups::TabGroupId> focused_group_;
   ui::ListSelectionModel selection_model_;
+
+  std::unique_ptr<TabGroup::Factory> factory_;
+  std::unique_ptr<tabs::TabGroupTabCollection> dummy_group_collection_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_TABS_FAKE_BASE_TAB_STRIP_CONTROLLER_H_

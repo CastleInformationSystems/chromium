@@ -22,9 +22,8 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {getCss} from './appearance.css.js';
 import {getHtml} from './appearance.html.js';
 import {CustomizeChromeAction, recordCustomizeChromeAction} from './common.js';
-import {NewTabPageType} from './customize_chrome.mojom-webui.js';
-import type {Theme} from './customize_chrome.mojom-webui.js';
-import {CustomizeChromeApiProxy} from './customize_chrome_api_proxy.js';
+import {browserProxyFactory, NewTabPageType} from './customize_chrome.mojom-webui.js';
+import type {BrowserProxy, Theme} from './customize_chrome.mojom-webui.js';
 
 export interface AppearanceElement {
   $: {
@@ -81,7 +80,7 @@ export class AppearanceElement extends AppearanceElementBase {
       showManagedDialog_: {type: Boolean},
       showEditTheme_: {type: Boolean},
       managedByName_: {type: String},
-      managedByDescription_: {type: String},
+      managedByDesc_: {type: String},
       newTabPageType_: {type: Number},
 
       wallpaperSearchButtonEnabled_: {
@@ -113,32 +112,31 @@ export class AppearanceElement extends AppearanceElementBase {
       loadTimeData.getBoolean('wallpaperSearchEnabled');
   private accessor footerEnabled_: boolean =
       loadTimeData.getBoolean('footerEnabled');
-  protected accessor newTabPageType_: NewTabPageType =
+  private accessor newTabPageType_: NewTabPageType =
       NewTabPageType.kFirstPartyWebUI;
   protected accessor showEditTheme_: boolean = true;
   protected accessor managedByName_: string = '';
-  protected managedByDesc_: string = '';
+  protected accessor managedByDesc_: string = '';
   private listenerIds_: number[] = [];
-  private apiProxy_: CustomizeChromeApiProxy =
-      CustomizeChromeApiProxy.getInstance();
+  private apiProxy_: BrowserProxy = browserProxyFactory.getInstance();
 
   override connectedCallback() {
     super.connectedCallback();
 
     this.listenerIds_ = [
-      this.apiProxy_.callbackRouter.setTheme.addListener((theme: Theme) => {
+      this.apiProxy_.callbackRouter.setTheme.addListener(theme => {
         this.theme_ = theme;
       }),
       this.apiProxy_.callbackRouter.attachedTabStateUpdated.addListener(
-          (newTabPageType: NewTabPageType) => {
+          newTabPageType => {
             this.newTabPageType_ = newTabPageType;
           }),
       this.apiProxy_.callbackRouter.setThemeEditable.addListener(
-          (isThemeEditable: boolean) => {
+          isThemeEditable => {
             this.showEditTheme_ = isThemeEditable;
           }),
       this.apiProxy_.callbackRouter.ntpManagedByNameUpdated.addListener(
-          (name: string, description: string) => {
+          (name, description) => {
             this.managedByName_ = name;
             this.managedByDesc_ = description;
           }),
@@ -230,7 +228,7 @@ export class AppearanceElement extends AppearanceElementBase {
   }
 
   private computeShowBottomDivider_(): boolean {
-    return !!(this.showClassicChromeButton_ || this.showDeviceThemeToggle_);
+    return this.showClassicChromeButton_ || this.showDeviceThemeToggle_;
   }
 
   private computeShowClassicChromeButton_(): boolean {
@@ -279,6 +277,13 @@ export class AppearanceElement extends AppearanceElementBase {
   private computeShowManagedButton_(): boolean {
     return this.newTabPageType_ !== NewTabPageType.kFirstPartyWebUI &&
         !!this.managedByName_;
+  }
+
+  protected onThemeSnapshotKeydown_(e: KeyboardEvent) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      this.onEditThemeClick_();
+    }
   }
 
   protected onEditThemeClick_() {

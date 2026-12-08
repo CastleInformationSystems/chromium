@@ -12,6 +12,7 @@
 #include "ash/test/pixel/ash_pixel_test_init_params.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/background.h"
@@ -36,9 +37,9 @@ AnchoredNudgeData CreateBaseNudgeData() {
 }
 
 // Nudge constants
-const std::u16string button_text = u"Button";
-const std::u16string title_text = u"Title text";
-const std::u16string long_body_text =
+constexpr char16_t button_text[] = u"Button";
+constexpr char16_t title_text[] = u"Title text";
+constexpr char16_t long_body_text[] =
     u"Nudge body text should be clear, short and succinct (80 characters "
     u"recommended)";
 
@@ -96,7 +97,7 @@ TEST_P(SystemNudgeViewPixelTest, TextOnly) {
 
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       GenerateScreenshotName("screenshot"),
-      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 1 : 1,
+      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 2 : 2,
       GetContentsView()));
 }
 
@@ -110,7 +111,7 @@ TEST_P(SystemNudgeViewPixelTest, TextOnly_LongText) {
 
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       GenerateScreenshotName("screenshot"),
-      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 1 : 1,
+      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 2 : 2,
       GetContentsView()));
 }
 
@@ -126,7 +127,7 @@ TEST_P(SystemNudgeViewPixelTest, WithButtons) {
 
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       GenerateScreenshotName("screenshot"),
-      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 1 : 1,
+      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 2 : 2,
       GetContentsView()));
 }
 
@@ -134,7 +135,9 @@ TEST_P(SystemNudgeViewPixelTest, TitleAndLeadingImage) {
   // Set up base nudge data, set a long text, a title and a leading image.
   auto nudge_data = CreateBaseNudgeData();
   nudge_data.image_model = ui::ImageModel::FromVectorIcon(
-      vector_icons::kDogfoodIcon, cros_tokens::kCrosSysOnSurface,
+      ::features::IsRoundedIconsEnabled() ? vector_icons::kPetsIcon
+                                          : vector_icons::kDogfoodOldIcon,
+      cros_tokens::kCrosSysOnSurface,
       /*icon_size=*/60);
   nudge_data.title_text = title_text;
   nudge_data.body_text = long_body_text;
@@ -144,7 +147,7 @@ TEST_P(SystemNudgeViewPixelTest, TitleAndLeadingImage) {
 
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       GenerateScreenshotName("screenshot"),
-      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 1 : 1,
+      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 2 : 2,
       GetContentsView()));
 }
 
@@ -152,7 +155,9 @@ TEST_P(SystemNudgeViewPixelTest, TitleAndLeadingImageWithButtons) {
   // Set up base nudge data, set a long text, title, leading image and buttons.
   auto nudge_data = CreateBaseNudgeData();
   nudge_data.image_model = ui::ImageModel::FromVectorIcon(
-      vector_icons::kDogfoodIcon, cros_tokens::kCrosSysOnSurface,
+      ::features::IsRoundedIconsEnabled() ? vector_icons::kPetsIcon
+                                          : vector_icons::kDogfoodOldIcon,
+      cros_tokens::kCrosSysOnSurface,
       /*icon_size=*/60);
   nudge_data.title_text = title_text;
   nudge_data.body_text = long_body_text;
@@ -164,7 +169,7 @@ TEST_P(SystemNudgeViewPixelTest, TitleAndLeadingImageWithButtons) {
 
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       GenerateScreenshotName("screenshot"),
-      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 1 : 1,
+      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 2 : 2,
       GetContentsView()));
 }
 
@@ -182,7 +187,7 @@ TEST_P(SystemNudgeViewPixelTest, AnchoredNudgeWithPointyCorner) {
 
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       GenerateScreenshotName("screenshot"),
-      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 1 : 1,
+      /*revision_number=*/pixel_test_helper()->IsSystemBlurEnabled() ? 2 : 2,
       GetContentsView()));
 }
 

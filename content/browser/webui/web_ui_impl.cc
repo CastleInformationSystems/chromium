@@ -20,12 +20,12 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/renderer_host/dip_util.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/browser/web_contents/web_contents_view.h"
 #include "content/browser/webui/url_data_manager_backend.h"
@@ -33,12 +33,15 @@
 #include "content/browser/webui/web_ui_data_source_impl.h"
 #include "content/browser/webui/web_ui_main_frame_observer.h"
 #include "content/common/features.h"
+#include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui_browser_interface_broker_registry.h"
 #include "content/public/browser/web_ui_controller.h"
 #include "content/public/browser/web_ui_message_handler.h"
+#include "content/public/browser/webui_config.h"
+#include "content/public/browser/webui_config_map.h"
 #include "content/public/common/bindings_policy.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
@@ -68,21 +71,46 @@ std::u16string GetJavascriptCallImpl(std::string_view function_name,
   return result;
 }
 
-// Populates `path_to_resource_map` with resources from `webui_data_source`.
-// This includes both IDR resources (mapped to resource IDs) and generated
-// resources (mapped to response bodies).
-void PopulateLocalResourceMap(
-    const WebUIDataSourceImpl& webui_data_source,
-    base::flat_map<std::string, blink::mojom::LocalResourceValuePtr>&
-        path_to_resource_map) {
-  // Add IDR resources.
-  for (const auto& [path, resource_id] : webui_data_source.path_to_idr_map()) {
-    path_to_resource_map[path] =
-        blink::mojom::LocalResourceValue::NewResourceId(resource_id);
+// Populates `loader_source`'s resource and replacement maps from
+// `webui_data_source`. This includes IDR resources (mapped to resource IDs),
+// string replacements, and generated resources (mapped to response bodies).
+void PopulateLocalResourceMap(const WebUIDataSourceImpl& webui_data_source,
+                              blink::mojom::LocalResourceSource& loader_source,
+                              bool enable_in_process_loading_v2) {
+  const auto& idr_map = webui_data_source.path_to_idr_map();
+  const auto* replacements = webui_data_source.GetReplacements();
+  if (base::FeatureList::IsEnabled(
+          features::kWebUIOptimizeLocalResourceLoaderConfig)) {
+    // `path_to_idr_map()` and `*GetReplacements()` are already sorted, unique
+    // maps. Build the underlying vectors in a single reserved pass and adopt
+    // them via `base::flat_map::replace()` to avoid O(N log N) insertions and
+    // reallocations (~700 entries for `chrome://resources`).
+    using ResourceMap =
+        base::flat_map<std::string, blink::mojom::LocalResourceValuePtr>;
+    ResourceMap::container_type resource_entries;
+    resource_entries.reserve(idr_map.size());
+    for (const auto& [path, resource_id] : idr_map) {
+      resource_entries.emplace_back(
+          path, blink::mojom::LocalResourceValue::NewResourceId(resource_id));
+    }
+    loader_source.path_to_resource_map.replace(std::move(resource_entries));
+
+    using ReplacementMap = base::flat_map<std::string, std::string>;
+    ReplacementMap::container_type replacement_entries;
+    replacement_entries.reserve(replacements->size());
+    replacement_entries.assign(replacements->begin(), replacements->end());
+    loader_source.replacement_strings.replace(std::move(replacement_entries));
+  } else {
+    // Add IDR resources and replacement strings.
+    for (const auto& [path, resource_id] : idr_map) {
+      loader_source.path_to_resource_map[path] =
+          blink::mojom::LocalResourceValue::NewResourceId(resource_id);
+    }
+    loader_source.replacement_strings.insert(replacements->begin(),
+                                             replacements->end());
   }
 
-  if (!base::FeatureList::IsEnabled(
-          features::kWebUIInProcessResourceLoadingV2)) {
+  if (!enable_in_process_loading_v2) {
     return;
   }
 
@@ -91,65 +119,90 @@ void PopulateLocalResourceMap(
   webui_data_source.PopulateWebUIResources(generated_resources);
 
   for (auto& [path, content] : generated_resources) {
-    // Ensures dynamic resources, e.g., string.m.js, do not have a resource id.
-    CHECK(path_to_resource_map.find(path) == path_to_resource_map.end());
-    path_to_resource_map[path] =
-        blink::mojom::LocalResourceValue::NewResponseBody(std::move(content));
+    auto [it, inserted] = loader_source.path_to_resource_map.try_emplace(
+        path,
+        blink::mojom::LocalResourceValue::NewResponseBody(std::move(content)));
+    // Ensures dynamic resources, e.g., strings.m.js, do not collide with an
+    // existing resource id in `path_to_resource_map`.
+    CHECK(inserted);
   }
 }
 
-// Returns true if the data source from `origin` should be included for a WebUI
-// with `current_origin`.
-// For performance, a WebUI page should only receives data from its own data
-// sources and shared resources.
+// Returns true if `webui_data_source` from `origin` should be included for a
+// WebUI with `current_origin`.
+// For performance, a WebUI page should only receive data from its own data
+// sources, shared resources, or cross-origin data sources that explicitly grant
+// CORS access to `current_origin`.
 // TODO(crbug.com/459528908): Allow configuring this from URLDataSource.
-bool ShouldIncludeDataSource(const url::Origin& origin,
-                             const url::Origin& current_origin) {
+bool ShouldIncludeDataSource(const WebUIDataSourceImpl& webui_data_source,
+                             const url::Origin& origin,
+                             const url::Origin& current_origin,
+                             bool enable_in_process_loading_v2) {
   // We only support data sources that serve URLs of the form: chrome://*
   if (origin.scheme() != kChromeUIScheme) {
     return false;
   }
 
-  if (!base::FeatureList::IsEnabled(
-          features::kWebUIInProcessResourceLoadingV2)) {
+  if (origin == current_origin || origin.host() == kChromeUIResourcesHost ||
+      origin.host() == kChromeUIThemeHost) {
     return true;
   }
 
-  return origin == current_origin || origin.host() == kChromeUIResourcesHost ||
-         origin.host() == kChromeUIThemeHost;
+  if (!enable_in_process_loading_v2 &&
+      !base::FeatureList::IsEnabled(
+          features::kWebUIOptimizeLocalResourceLoaderConfig)) {
+    return true;
+  }
+
+  const std::string current_origin_str = current_origin.Serialize();
+  const std::string allowed_origin =
+      webui_data_source.source()->GetAccessControlAllowOriginForOrigin(
+          current_origin_str);
+  return allowed_origin == "*" || allowed_origin == current_origin_str;
 }
 
 // Helper to add a single data source to the config.
 void AddDataSourceToConfig(
     WebUIDataSourceImpl* webui_data_source,
     const url::Origin& current_origin,
-    blink::mojom::LocalResourceLoaderConfig* loader_config) {
+    blink::mojom::LocalResourceLoaderConfig* loader_config,
+    bool enable_in_process_loading_v2) {
   url::Origin origin = webui_data_source->GetOrigin();
 
-  if (!ShouldIncludeDataSource(origin, current_origin)) {
+  if (!ShouldIncludeDataSource(*webui_data_source, origin, current_origin,
+                               enable_in_process_loading_v2)) {
     return;
   }
 
   auto loader_source = blink::mojom::LocalResourceSource::New();
   webui_data_source->EnsureLoadTimeDataDefaultsAdded();
   loader_source->headers =
-      URLDataManagerBackend::GetHeaders(webui_data_source, GURL("/"), "")
+      URLDataManagerBackend::GetHeaders(
+          webui_data_source, GURL("/"),
+          origin == current_origin ? std::string() : current_origin.Serialize())
           ->raw_headers();
   loader_source->should_replace_i18n_in_js =
       webui_data_source->source()->ShouldReplaceI18nInJS();
-  PopulateLocalResourceMap(*webui_data_source,
-                           loader_source->path_to_resource_map);
-  loader_source->replacement_strings.insert(
-      webui_data_source->source()->GetReplacements()->begin(),
-      webui_data_source->source()->GetReplacements()->end());
+  PopulateLocalResourceMap(*webui_data_source, *loader_source,
+                           enable_in_process_loading_v2);
   loader_config->sources[origin] = std::move(loader_source);
 }
 
 blink::mojom::LocalResourceLoaderConfigPtr CreateLocalResourceLoaderConfig(
+    BrowserContext* browser_context,
     URLDataManagerBackend* data_backend,
     const url::Origin& current_origin,
     WebUIController* controller) {
   auto loader_config = blink::mojom::LocalResourceLoaderConfig::New();
+  bool enable_in_process_loading_v2 = false;
+  if (base::FeatureList::IsEnabled(
+          features::kWebUIInProcessResourceLoadingV2)) {
+    WebUIConfig* config = WebUIConfigMap::GetInstance().GetConfig(
+        browser_context, current_origin.GetURL());
+    if (config && config->SupportsInProcessResourceLoadingV2()) {
+      enable_in_process_loading_v2 = true;
+    }
+  }
 
   // 1. Process data sources from the backend.
   for (auto const& [source_name, data_source] : data_backend->data_sources()) {
@@ -164,13 +217,11 @@ blink::mojom::LocalResourceLoaderConfigPtr CreateLocalResourceLoaderConfig(
     auto* webui_data_source =
         static_cast<WebUIDataSourceImpl*>(data_source.get());
     AddDataSourceToConfig(webui_data_source, current_origin,
-                          loader_config.get());
+                          loader_config.get(), enable_in_process_loading_v2);
   }
 
   // 2. Process shared data sources provided by the controller.
-  if (base::FeatureList::IsEnabled(
-          features::kWebUIInProcessResourceLoadingV2) &&
-      controller) {
+  if (enable_in_process_loading_v2 && controller) {
     controller->PopulateLocalResourceLoaderConfig(loader_config.get(),
                                                   current_origin);
   }
@@ -201,11 +252,10 @@ std::u16string WebUI::GetJavascriptCall(std::string_view function_name,
 }
 
 WebUIImpl::WebUIImpl(WebContents* web_contents)
-    : requestable_schemes_({kChromeUIScheme, url::kFileScheme}),
-      web_contents_(web_contents),
+    : web_contents_(web_contents),
       web_contents_observer_(
           std::make_unique<WebUIMainFrameObserver>(this, web_contents_)) {
-  DCHECK(web_contents_);
+  CHECK(web_contents_, base::NotFatalUntil::M158);
 }
 
 WebUIImpl::WebUIImpl(NavigationRequest* request)
@@ -226,14 +276,14 @@ WebUIImpl::~WebUIImpl() {
 }
 
 void WebUIImpl::SetProperty(const std::string& name, const std::string& value) {
-  DCHECK(remote_);
+  CHECK(remote_, base::NotFatalUntil::M158);
   remote_->SetProperty(name, value);
 }
 
 void WebUIImpl::Send(const std::string& message, base::ListValue args) {
   const GURL& source_url = frame_host_->GetLastCommittedURL();
   if (!ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-          frame_host_->GetProcess()->GetDeprecatedID()) ||
+          frame_host_->GetProcess()->GetID()) ||
       !WebUIControllerFactoryRegistry::GetInstance()->IsURLAcceptableForWebUI(
           web_contents_->GetBrowserContext(), source_url)) {
     bad_message::ReceivedBadMessage(
@@ -256,10 +306,11 @@ void WebUIImpl::SetRenderFrameHost(RenderFrameHost* render_frame_host) {
   frame_host_ =
       static_cast<RenderFrameHostImpl*>(render_frame_host)->GetWeakPtr();
   // Assert that we can only open WebUI for the active or speculative pages.
-  DCHECK(frame_host_->lifecycle_state() ==
-             RenderFrameHostImpl::LifecycleStateImpl::kActive ||
-         frame_host_->lifecycle_state() ==
-             RenderFrameHostImpl::LifecycleStateImpl::kSpeculative);
+  CHECK(frame_host_->lifecycle_state() ==
+                RenderFrameHostLifecycleStateImpl::kActive ||
+            frame_host_->lifecycle_state() ==
+                RenderFrameHostLifecycleStateImpl::kSpeculative,
+        base::NotFatalUntil::M158);
 }
 
 void WebUIImpl::WebUIRenderFrameCreated(RenderFrameHost* render_frame_host,
@@ -333,6 +384,11 @@ void WebUIImpl::TearDownMojoConnection() {
   receiver_.reset();
 }
 
+WebUIConfig* WebUIImpl::GetWebUIConfig() {
+  return WebUIConfigMap::GetInstance().GetConfig(
+      web_contents_->GetBrowserContext(), web_contents_->GetLastCommittedURL());
+}
+
 WebContents* WebUIImpl::GetWebContents() {
   return web_contents_;
 }
@@ -385,7 +441,7 @@ void WebUIImpl::SetController(std::unique_ptr<WebUIController> controller) {
 
 bool WebUIImpl::CanCallJavascript() {
   return (ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-              frame_host_->GetProcess()->GetDeprecatedID()) ||
+              frame_host_->GetProcess()->GetID()) ||
           // It's possible to load about:blank in a Web UI renderer.
           // See http://crbug.com/42547
           frame_host_->GetLastCommittedURL().spec() == url::kAboutBlankURL);
@@ -394,7 +450,7 @@ bool WebUIImpl::CanCallJavascript() {
 void WebUIImpl::CallJavascriptFunctionUnsafe(
     std::string_view function_name,
     base::span<const base::ValueView> args) {
-  DCHECK(base::IsStringASCII(function_name));
+  CHECK(base::IsStringASCII(function_name), base::NotFatalUntil::M158);
   ExecuteJavascript(GetJavascriptCall(function_name, args));
 }
 
@@ -431,6 +487,8 @@ WebUIImpl::GetHandlersForTesting() {
 
 void WebUIImpl::AddMessageHandler(
     std::unique_ptr<WebUIMessageHandler> handler) {
+  // TODO(crbug.com/569126413): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!handler->web_ui());
   handler->set_web_ui(this);
   handler->RegisterMessages();
@@ -456,18 +514,20 @@ WebUIImpl::GetLocalResourceLoaderConfig(const url::Origin& origin_to_commit) {
   URLDataManagerBackend* data_backend =
       URLDataManagerBackend::GetForBrowserContext(
           web_contents_->GetBrowserContext());
-  return CreateLocalResourceLoaderConfig(data_backend, origin_to_commit,
+  return CreateLocalResourceLoaderConfig(web_contents_->GetBrowserContext(),
+                                         data_backend, origin_to_commit,
                                          controller_.get());
 }
 
 // static
 blink::mojom::LocalResourceLoaderConfigPtr
 WebUIImpl::GetLocalResourceLoaderConfigForTesting(
+    BrowserContext* browser_context,
     URLDataManagerBackend* data_backend,
     const url::Origin& current_origin,
     WebUIController* controller) {
-  return CreateLocalResourceLoaderConfig(data_backend, current_origin,
-                                         controller);
+  return CreateLocalResourceLoaderConfig(browser_context, data_backend,
+                                         current_origin, controller);
 }
 
 }  // namespace content

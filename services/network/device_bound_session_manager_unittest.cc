@@ -4,6 +4,7 @@
 
 #include "services/network/device_bound_session_manager.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/task_environment.h"
@@ -12,6 +13,7 @@
 #include "components/unexportable_keys/unexportable_key_service_impl.h"
 #include "components/unexportable_keys/unexportable_key_task_manager.h"
 #include "crypto/scoped_fake_unexportable_key_provider.h"
+#include "crypto/sign.h"
 #include "net/base/schemeful_site.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_options.h"
@@ -19,6 +21,7 @@
 #include "net/device_bound_sessions/session_service_impl.h"
 #include "net/device_bound_sessions/test_support.h"
 #include "net/extras/sqlite/sqlite_persistent_cookie_store.h"
+#include "net/ssl/ssl_cert_request_info.h"
 #include "net/url_request/url_request_context.h"
 #include "net/url_request/url_request_context_builder.h"
 #include "net/url_request/url_request_test_util.h"
@@ -146,10 +149,11 @@ class DeviceBoundSessionManagerTest : public ::testing::Test {
             unexportable_key_service_,
             context_.get(),
             /*store=*/nullptr,
-            /*restricted_sites=*/std::vector<net::SchemefulSite>())),
+            /*restricted_sites=*/std::vector<net::SchemefulSite>(),
+            /*has_cookie_access_cb=*/base::NullCallback(),
+            /*client_cert_handler=*/base::DoNothing())),
         cookie_manager_(std::make_unique<CookieManager>(
             context_.get(),
-            nullptr,
             base::MakeRefCounted<SessionCleanupCookieStore>(
                 base::MakeRefCounted<net::SQLitePersistentCookieStore>(
                     base::FilePath(),
@@ -158,7 +162,6 @@ class DeviceBoundSessionManagerTest : public ::testing::Test {
                     false,
                     nullptr,
                     false)),
-            nullptr,
             nullptr)),
         manager_(DeviceBoundSessionManager::Create(service_.get(),
                                                    cookie_manager_.get())) {}
@@ -168,10 +171,10 @@ class DeviceBoundSessionManagerTest : public ::testing::Test {
   SessionServiceImpl& service() { return *service_; }
 
   std::vector<uint8_t> GetWrappedKey() {
-    base::test::TestFuture<
-        unexportable_keys::ServiceErrorOr<unexportable_keys::UnexportableKeyId>>
+    base::test::TestFuture<unexportable_keys::ServiceErrorOr<
+        unexportable_keys::UnexportableSigningKeyId>>
         generate_key_future;
-    auto supported_algorithm = {crypto::SignatureVerifier::ECDSA_SHA256};
+    auto supported_algorithm = {crypto::sign::ECDSA_SHA256};
     unexportable_key_service_.GenerateSigningKeySlowlyAsync(
         supported_algorithm,
         unexportable_keys::BackgroundTaskPriority::kBestEffort,
@@ -211,12 +214,13 @@ TEST_F(DeviceBoundSessionManagerTest, ObserverNotifiesChangeOnlyOnSite) {
                         off_site_observer.GetPendingRemote());
 
   auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
-      url, {crypto::SignatureVerifier::SignatureAlgorithm::ECDSA_SHA256},
-      "challenge", /*authorization=*/std::nullopt);
+      url, {crypto::sign::ECDSA_SHA256}, "challenge",
+      /*authorization=*/std::nullopt);
   service().RegisterBoundSession(
       base::NullCallback(), std::move(fetch_param),
       net::IsolationInfo::CreateTransient(/*nonce=*/std::nullopt),
-      net::NetLogWithSource(), /*original_request_initiator=*/std::nullopt);
+      net::SiteForCookies(), net::NetLogWithSource(),
+      /*original_request_initiator=*/std::nullopt);
 
   observer.WaitForNotification();
 
@@ -232,37 +236,18 @@ TEST_F(DeviceBoundSessionManagerTest, CreateBoundSessions) {
   GURL url("https://example.com/path");
   std::string session_id = "session123";
 
-  std::vector<SessionParams::Scope::Specification> specifications;
-  specifications.emplace_back(
-      SessionParams::Scope::Specification::Type::kInclude, "sub.example.com",
-      "/path");
-  SessionParams::Scope scope;
-  scope.include_site = true;
-  scope.specifications = std::move(specifications);
-  scope.origin = url::Origin::Create(url).Serialize();
-
-  SessionParams params(
-      session_id, url, "https://example.com/refresh", std::move(scope),
-      {SessionParams::Credential{"test_cookie", "SameSite=Strict"}},
-      unexportable_keys::UnexportableKeyId(), {"example.com"});
-
   net::CookieInclusionStatus status;
   auto cookie = net::CanonicalCookie::Create(
       url, "test_cookie=value", base::Time::Now(), std::nullopt,
       std::nullopt /* cookie_partition_key */, net::CookieSourceType::kHTTP,
       &status);
   ASSERT_TRUE(cookie);
-  std::vector<net::CanonicalCookie> cookies_to_set;
-  cookies_to_set.push_back(*cookie);
 
   net::CookieOptions cookie_options;
   cookie_options.set_include_httponly();
   // Permit it to set a SameSite cookie if it wants to.
   cookie_options.set_same_site_cookie_context(
       net::CookieOptions::SameSiteCookieContext::MakeInclusive());
-
-  std::vector<SessionParams> params_list;
-  params_list.push_back(std::move(params));
 
   FakeDeviceBoundSessionAccessObserver observer;
   manager().AddObserver(url, observer.GetPendingRemote());
@@ -271,9 +256,29 @@ TEST_F(DeviceBoundSessionManagerTest, CreateBoundSessions) {
       const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
       std::vector<net::CookieInclusionStatus>>
       create_future;
-  manager().CreateBoundSessions(std::move(params_list), GetWrappedKey(),
-                                cookies_to_set, cookie_options,
-                                create_future.GetCallback());
+  manager().CreateBoundSessions(
+      {{
+          .session_id = session_id,
+          .fetcher_url = url,
+          .refresh_url = "https://example.com/refresh",
+          .scope =
+              {
+                  .include_site = true,
+                  .specifications = {{
+                      .type =
+                          SessionParams::Scope::Specification::Type::kInclude,
+                      .domain = "sub.example.com",
+                      .path = "/path",
+                  }},
+                  .origin = url::Origin::Create(url).Serialize(),
+              },
+          .credentials = {{
+              .name = "test_cookie",
+              .attributes = "SameSite=Strict",
+          }},
+          .allowed_refresh_initiators = {"example.com"},
+      }},
+      GetWrappedKey(), {*cookie}, cookie_options, create_future.GetCallback());
 
   observer.WaitForNotification();
   EXPECT_THAT(observer.notifications(),
@@ -314,28 +319,12 @@ TEST_F(DeviceBoundSessionManagerTest,
   GURL url("https://subdomain.example.com/path");
   std::string session_id = "session123";
 
-  std::vector<SessionParams::Scope::Specification> specifications;
-  specifications.emplace_back(
-      SessionParams::Scope::Specification::Type::kInclude, "sub.example.com",
-      "/path");
-  SessionParams::Scope scope;
-  scope.include_site = true;
-  scope.specifications = std::move(specifications);
-  scope.origin = url::Origin::Create(url).Serialize();
-
-  SessionParams params(
-      session_id, url, "https://example.com/refresh", std::move(scope),
-      {SessionParams::Credential{"test_cookie", "SameSite=Strict"}},
-      unexportable_keys::UnexportableKeyId(), {"example.com"});
-
   net::CookieInclusionStatus status;
   auto cookie = net::CanonicalCookie::Create(
       url, "test_cookie=value", base::Time::Now(), std::nullopt,
       std::nullopt /* cookie_partition_key */, net::CookieSourceType::kHTTP,
       &status);
   ASSERT_TRUE(cookie);
-  std::vector<net::CanonicalCookie> cookies_to_set;
-  cookies_to_set.push_back(*cookie);
 
   net::CookieOptions cookie_options;
   cookie_options.set_include_httponly();
@@ -343,16 +332,34 @@ TEST_F(DeviceBoundSessionManagerTest,
   cookie_options.set_same_site_cookie_context(
       net::CookieOptions::SameSiteCookieContext::MakeInclusive());
 
-  std::vector<SessionParams> params_list;
-  params_list.push_back(std::move(params));
-
   base::test::TestFuture<
       const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
       std::vector<net::CookieInclusionStatus>>
       create_future;
-  manager().CreateBoundSessions(std::move(params_list), GetWrappedKey(),
-                                cookies_to_set, cookie_options,
-                                create_future.GetCallback());
+  manager().CreateBoundSessions(
+      {{
+          .session_id = session_id,
+          .fetcher_url = url,
+          .refresh_url = "https://example.com/refresh",
+          .scope =
+              {
+                  .include_site = true,
+                  .specifications = {{
+                      .type =
+                          SessionParams::Scope::Specification::Type::kInclude,
+                      .domain = "sub.example.com",
+                      .path = "/path",
+                  }},
+                  .origin = url::Origin::Create(url).Serialize(),
+              },
+          .credentials = {{
+              .name = "test_cookie",
+              .attributes = "SameSite=Strict",
+          }},
+          .allowed_refresh_initiators = {"example.com"},
+      }},
+      GetWrappedKey(), {*cookie}, cookie_options, create_future.GetCallback());
+
   EXPECT_THAT(create_future.Get<0>(),
               ElementsAre(net::device_bound_sessions::SessionError::ErrorType::
                               kInvalidScopeIncludeSite));
@@ -374,38 +381,19 @@ TEST_F(DeviceBoundSessionManagerTest, CreateBoundSessions_InvalidCookie) {
   GURL url("https://example.com/path");
   std::string session_id = "session123";
 
-  std::vector<SessionParams::Scope::Specification> specifications;
-  specifications.emplace_back(
-      SessionParams::Scope::Specification::Type::kInclude, "sub.example.com",
-      "/path");
-  SessionParams::Scope scope;
-  scope.include_site = true;
-  scope.specifications = std::move(specifications);
-  scope.origin = url::Origin::Create(url).Serialize();
-
-  SessionParams params(
-      session_id, url, "https://example.com/refresh", std::move(scope),
-      {SessionParams::Credential{"test_cookie", "SameSite=Strict"}},
-      unexportable_keys::UnexportableKeyId(), {"example.com"});
-
   // This cookie is HttpOnly and our CookieOptions will forbid setting that.
   net::CookieInclusionStatus status;
   auto cookie = net::CanonicalCookie::CreateForTesting(
-      url, "test_cookie=value; HttpOnly", base::Time::Now(), std::nullopt,
-      std::nullopt /* cookie_partition_key */, net::CookieSourceType::kHTTP,
-      &status);
+      url, "test_cookie=value; HttpOnly", /*creation_time=*/base::Time::Now(),
+      net::CookieSourceType::kHTTP, /*server_time=*/std::nullopt,
+      /*cookie_partition_key=*/std::nullopt, &status);
   ASSERT_TRUE(cookie);
-  std::vector<net::CanonicalCookie> cookies_to_set;
-  cookies_to_set.push_back(*cookie);
 
   net::CookieOptions cookie_options;
   cookie_options.set_exclude_httponly();
   // Permit it to set a SameSite cookie if it wants to.
   cookie_options.set_same_site_cookie_context(
       net::CookieOptions::SameSiteCookieContext::MakeInclusive());
-
-  std::vector<SessionParams> params_list;
-  params_list.push_back(std::move(params));
 
   FakeDeviceBoundSessionAccessObserver observer;
   manager().AddObserver(url, observer.GetPendingRemote());
@@ -414,9 +402,29 @@ TEST_F(DeviceBoundSessionManagerTest, CreateBoundSessions_InvalidCookie) {
       const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
       std::vector<net::CookieInclusionStatus>>
       create_future;
-  manager().CreateBoundSessions(std::move(params_list), GetWrappedKey(),
-                                cookies_to_set, cookie_options,
-                                create_future.GetCallback());
+  manager().CreateBoundSessions(
+      {{
+          .session_id = session_id,
+          .fetcher_url = url,
+          .refresh_url = "https://example.com/refresh",
+          .scope =
+              {
+                  .include_site = true,
+                  .specifications = {{
+                      .type =
+                          SessionParams::Scope::Specification::Type::kInclude,
+                      .domain = "sub.example.com",
+                      .path = "/path",
+                  }},
+                  .origin = url::Origin::Create(url).Serialize(),
+              },
+          .credentials = {{
+              .name = "test_cookie",
+              .attributes = "SameSite=Strict",
+          }},
+          .allowed_refresh_initiators = {"example.com"},
+      }},
+      GetWrappedKey(), {*cookie}, cookie_options, create_future.GetCallback());
 
   observer.WaitForNotification();
   EXPECT_THAT(observer.notifications(),
@@ -438,34 +446,6 @@ TEST_F(DeviceBoundSessionManagerTest, CreateBoundSessions_MultipleSessions) {
   const std::string session_id_1 = "session123";
   const std::string session_id_2 = "session456";
 
-  std::vector<SessionParams> params_list;
-
-  {
-    std::vector<SessionParams::Scope::Specification> specifications;
-    specifications.emplace_back(
-        SessionParams::Scope::Specification::Type::kInclude, "sub.example.com",
-        "/path");
-    SessionParams::Scope scope;
-    scope.include_site = true;
-    scope.specifications = std::move(specifications);
-    scope.origin = url::Origin::Create(url).Serialize();
-
-    params_list.push_back(SessionParams(
-        session_id_1, url, "https://example.com/refresh", std::move(scope),
-        {SessionParams::Credential{"test_cookie", "SameSite=Strict"}},
-        unexportable_keys::UnexportableKeyId(), {"example.com"}));
-  }
-
-  {
-    SessionParams::Scope scope;
-    scope.include_site = true;
-    scope.origin = url::Origin::Create(url).Serialize();
-    params_list.push_back(SessionParams(
-        session_id_2, url, "https://example.com/refresh", std::move(scope),
-        {SessionParams::Credential{"test_cookie", "SameSite=Strict"}},
-        unexportable_keys::UnexportableKeyId(), {"example.com"}));
-  }
-
   net::CookieOptions cookie_options;
   cookie_options.set_include_httponly();
   // Permit it to set a SameSite cookie if it wants to.
@@ -479,8 +459,44 @@ TEST_F(DeviceBoundSessionManagerTest, CreateBoundSessions_MultipleSessions) {
       const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
       std::vector<net::CookieInclusionStatus>>
       create_future;
-  manager().CreateBoundSessions(std::move(params_list), GetWrappedKey(), {},
-                                cookie_options, create_future.GetCallback());
+  manager().CreateBoundSessions(
+      {{
+           .session_id = session_id_1,
+           .fetcher_url = url,
+           .refresh_url = "https://example.com/refresh",
+           .scope =
+               {
+                   .include_site = true,
+                   .specifications = {{
+                       .type =
+                           SessionParams::Scope::Specification::Type::kInclude,
+                       .domain = "sub.example.com",
+                       .path = "/path",
+                   }},
+                   .origin = url::Origin::Create(url).Serialize(),
+               },
+           .credentials = {{
+               .name = "test_cookie",
+               .attributes = "SameSite=Strict",
+           }},
+           .allowed_refresh_initiators = {"example.com"},
+       },
+       {
+           .session_id = session_id_2,
+           .fetcher_url = url,
+           .refresh_url = "https://example.com/refresh",
+           .scope =
+               {
+                   .include_site = true,
+                   .origin = url::Origin::Create(url).Serialize(),
+               },
+           .credentials = {{
+               .name = "test_cookie",
+               .attributes = "SameSite=Strict",
+           }},
+           .allowed_refresh_initiators = {"example.com"},
+       }},
+      GetWrappedKey(), {}, cookie_options, create_future.GetCallback());
 
   // We expect two notifications, one for each session.
   observer.WaitForNotification();
@@ -519,34 +535,6 @@ TEST_F(DeviceBoundSessionManagerTest,
   const std::string session_id_1 = "session123";
   const std::string session_id_2 = "session456";
 
-  std::vector<SessionParams> params_list;
-
-  {
-    std::vector<SessionParams::Scope::Specification> specifications;
-    specifications.emplace_back(
-        SessionParams::Scope::Specification::Type::kInclude, "sub.example.com",
-        "/path");
-    SessionParams::Scope scope;
-    scope.include_site = true;
-    scope.specifications = std::move(specifications);
-    scope.origin = url::Origin::Create(url).Serialize();
-
-    params_list.push_back(SessionParams(
-        session_id_1, url, "https://example.com/refresh", std::move(scope),
-        {SessionParams::Credential{"test_cookie", "SameSite=Strict"}},
-        unexportable_keys::UnexportableKeyId(), {"example.com"}));
-  }
-
-  {
-    SessionParams::Scope scope;
-    scope.include_site = true;
-    scope.origin = url::Origin::Create(url).Serialize();
-    params_list.push_back(SessionParams(
-        session_id_2, url, "https://example.com/refresh", std::move(scope),
-        {SessionParams::Credential{"test_cookie", "SameSite=Strict"}},
-        unexportable_keys::UnexportableKeyId(), {""}));
-  }
-
   net::CookieOptions cookie_options;
   cookie_options.set_include_httponly();
   // Permit it to set a SameSite cookie if it wants to.
@@ -560,8 +548,44 @@ TEST_F(DeviceBoundSessionManagerTest,
       const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
       std::vector<net::CookieInclusionStatus>>
       create_future;
-  manager().CreateBoundSessions(std::move(params_list), GetWrappedKey(), {},
-                                cookie_options, create_future.GetCallback());
+  manager().CreateBoundSessions(
+      {{
+           .session_id = session_id_1,
+           .fetcher_url = url,
+           .refresh_url = "https://example.com/refresh",
+           .scope =
+               {
+                   .include_site = true,
+                   .specifications = {{
+                       .type =
+                           SessionParams::Scope::Specification::Type::kInclude,
+                       .domain = "sub.example.com",
+                       .path = "/path",
+                   }},
+                   .origin = url::Origin::Create(url).Serialize(),
+               },
+           .credentials = {{
+               .name = "test_cookie",
+               .attributes = "SameSite=Strict",
+           }},
+           .allowed_refresh_initiators = {"example.com"},
+       },
+       {
+           .session_id = session_id_2,
+           .fetcher_url = url,
+           .refresh_url = "https://example.com/refresh",
+           .scope =
+               {
+                   .include_site = true,
+                   .origin = url::Origin::Create(url).Serialize(),
+               },
+           .credentials = {{
+               .name = "test_cookie",
+               .attributes = "SameSite=Strict",
+           }},
+           .allowed_refresh_initiators = {""},
+       }},
+      GetWrappedKey(), {}, cookie_options, create_future.GetCallback());
 
   observer.WaitForNotification();
   EXPECT_THAT(observer.notifications(),
@@ -592,18 +616,17 @@ TEST_F(DeviceBoundSessionManagerTest, OnSessionCreatedEvent) {
   FakeDeviceBoundSessionEventObserver event_observer;
   manager().AddEventObserver(event_observer.GetPendingRemote());
 
-  std::vector<SessionParams> params_list;
-  params_list.push_back(SessionParams(
-      session_id, url, "https://example.com/refresh", SessionParams::Scope(),
-      {}, unexportable_keys::UnexportableKeyId(), {}));
-
   base::test::TestFuture<
       const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
       std::vector<net::CookieInclusionStatus>>
       create_future;
-  manager().CreateBoundSessions(std::move(params_list), GetWrappedKey(), {},
-                                net::CookieOptions(),
-                                create_future.GetCallback());
+  manager().CreateBoundSessions(
+      {{
+          .session_id = session_id,
+          .fetcher_url = url,
+          .refresh_url = "https://example.com/refresh",
+      }},
+      GetWrappedKey(), {}, net::CookieOptions(), create_future.GetCallback());
 
   event_observer.WaitForEvent();
 
@@ -623,21 +646,22 @@ TEST_F(DeviceBoundSessionManagerTest, AddEventObserverAndInitialDisplays) {
   const std::string session_id_1 = "session123";
   const std::string session_id_2 = "session456";
 
-  std::vector<SessionParams> params_list;
-  params_list.push_back(SessionParams(
-      session_id_1, url, "https://example.com/refresh1", SessionParams::Scope(),
-      {}, unexportable_keys::UnexportableKeyId(), {}));
-  params_list.push_back(SessionParams(
-      session_id_2, url, "https://example.com/refresh2", SessionParams::Scope(),
-      {}, unexportable_keys::UnexportableKeyId(), {}));
-
   base::test::TestFuture<
       const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
       std::vector<net::CookieInclusionStatus>>
       create_future;
-  manager().CreateBoundSessions(std::move(params_list), GetWrappedKey(), {},
-                                net::CookieOptions(),
-                                create_future.GetCallback());
+  manager().CreateBoundSessions(
+      {{
+           .session_id = session_id_1,
+           .fetcher_url = url,
+           .refresh_url = "https://example.com/refresh1",
+       },
+       {
+           .session_id = session_id_2,
+           .fetcher_url = url,
+           .refresh_url = "https://example.com/refresh2",
+       }},
+      GetWrappedKey(), {}, net::CookieOptions(), create_future.GetCallback());
   ASSERT_TRUE(create_future.Wait());
 
   FakeDeviceBoundSessionEventObserver event_observer;
@@ -657,6 +681,115 @@ TEST_F(DeviceBoundSessionManagerTest, AddEventObserverAndInitialDisplays) {
                                   net::SchemefulSite(url)),
                             Field(&net::device_bound_sessions::SessionKey::id,
                                   Session::Id(session_id_2)))))));
+}
+
+TEST_F(DeviceBoundSessionManagerTest,
+       PrewarmSessionsForUrl_NoMatchingSessions) {
+  base::test::TestFuture<
+      const std::vector<net::device_bound_sessions::RefreshResult>&,
+      std::optional<base::Time>>
+      future;
+  manager().PrewarmSessionsForUrl(GURL("https://example.com/test"),
+                                  future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+  EXPECT_TRUE(future.Get<0>().empty());
+  EXPECT_FALSE(future.Get<1>().has_value());
+}
+
+TEST_F(DeviceBoundSessionManagerTest,
+       PrewarmSessionsForUrl_WithMatchingSession) {
+  GURL url("https://example.com/path");
+  base::test::TestFuture<
+      const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
+      std::vector<net::CookieInclusionStatus>>
+      create_future;
+  manager().CreateBoundSessions(
+      {{
+          .session_id = "session123",
+          .fetcher_url = url,
+          .refresh_url = "https://example.com/refresh",
+          .scope =
+              {
+                  .include_site = true,
+                  .origin = url::Origin::Create(url).Serialize(),
+              },
+          .credentials = {{.name = "test_cookie", .attributes = "secure"}},
+          .allowed_refresh_initiators = {"example.com"},
+      }},
+      GetWrappedKey(), {}, net::CookieOptions(), create_future.GetCallback());
+  ASSERT_TRUE(create_future.Wait());
+  EXPECT_THAT(
+      create_future.Get<0>(),
+      ElementsAre(
+          net::device_bound_sessions::SessionError::ErrorType::kSuccess));
+
+  auto scoped_test_fetcher = ScopedTestRegistrationFetcher::CreateWithSuccess(
+      "session123", "https://example.com/refresh", "https://example.com");
+
+  base::test::TestFuture<
+      const std::vector<net::device_bound_sessions::RefreshResult>&,
+      std::optional<base::Time>>
+      prewarm_future;
+  manager().PrewarmSessionsForUrl(url, prewarm_future.GetCallback());
+  EXPECT_TRUE(prewarm_future.Wait());
+  EXPECT_THAT(
+      prewarm_future.Get<0>(),
+      ElementsAre(net::device_bound_sessions::RefreshResult::kRefreshed));
+  EXPECT_FALSE(prewarm_future.Get<1>().has_value());
+}
+
+TEST_F(DeviceBoundSessionManagerTest, PrewarmSessionsForUrl_FreshCookies) {
+  GURL url("https://example.com/path");
+  net::CookieInclusionStatus status;
+  auto cookie = net::CanonicalCookie::Create(
+      url, "test_cookie=v; Secure; Max-Age=500", base::Time::Now(),
+      std::nullopt, std::nullopt, net::CookieSourceType::kHTTP, &status);
+  ASSERT_TRUE(cookie);
+
+  net::CookieOptions cookie_options;
+  cookie_options.set_include_httponly();
+  cookie_options.set_same_site_cookie_context(
+      net::CookieOptions::SameSiteCookieContext::MakeInclusive());
+
+  base::test::TestFuture<
+      const std::vector<net::device_bound_sessions::SessionError::ErrorType>&,
+      std::vector<net::CookieInclusionStatus>>
+      create_future;
+  manager().CreateBoundSessions(
+      {{
+          .session_id = "session123",
+          .fetcher_url = url,
+          .refresh_url = "https://example.com/refresh",
+          .scope =
+              {
+                  .include_site = true,
+                  .origin = url::Origin::Create(url).Serialize(),
+              },
+          .credentials = {{.name = "test_cookie", .attributes = "secure"}},
+          .allowed_refresh_initiators = {"example.com"},
+      }},
+      GetWrappedKey(), {*cookie}, cookie_options, create_future.GetCallback());
+  ASSERT_TRUE(create_future.Wait());
+  EXPECT_THAT(
+      create_future.Get<0>(),
+      ElementsAre(
+          net::device_bound_sessions::SessionError::ErrorType::kSuccess));
+
+  auto scoped_test_fetcher = ScopedTestRegistrationFetcher::CreateWithSuccess(
+      "session123", "https://example.com/refresh", "https://example.com");
+
+  base::test::TestFuture<
+      const std::vector<net::device_bound_sessions::RefreshResult>&,
+      std::optional<base::Time>>
+      prewarm_future;
+  manager().PrewarmSessionsForUrl(url, prewarm_future.GetCallback());
+  EXPECT_TRUE(prewarm_future.Wait());
+  EXPECT_THAT(prewarm_future.Get<0>(),
+              ElementsAre(net::device_bound_sessions::RefreshResult::
+                              kInScopeRefreshNotYetNeeded));
+  ASSERT_TRUE(prewarm_future.Get<1>().has_value());
+  EXPECT_NEAR((*prewarm_future.Get<1>() - base::Time::Now()).InSecondsF(),
+              380.0, 2.0);
 }
 
 }  // namespace

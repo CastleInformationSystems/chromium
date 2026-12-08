@@ -32,6 +32,7 @@ FORWARD_DECLARE_TEST(IOSChromeMetricsServiceClientTest,
 class ChromeMetricsServiceClientTestIgnoredForAppMetrics;
 
 namespace metrics {
+class MetricsServiceObserver;
 class MetricsServiceClient;
 class UkmBrowserTestBase;
 class UkmRecorderClientInterfaceRegistry;
@@ -99,6 +100,11 @@ class UkmService : public UkmRecorderImpl {
   // collected event metrics, etc.).
   void Purge();
 
+  // Deletes all in-memory recordings and clears in-memory log observers (e.g.,
+  // for chrome://ukm and chrome://metrics-internals), while preserving
+  // persisted unsent logs in ukm_log_store().
+  void PurgeInMemoryRecordings();
+
   // Deletes all unsent local data related to Chrome extensions.
   void PurgeExtensionsData();
 
@@ -128,6 +134,21 @@ class UkmService : public UkmRecorderImpl {
 
   ukm::UkmReportingService* reporting_service() { return &reporting_service_; }
 
+  uint64_t client_id() const { return client_id_; }
+  int32_t session_id() const { return session_id_; }
+
+  // Returns whether UKM debug data (e.g., for chrome://ukm and
+  // chrome://metrics-internals) is allowed to be exposed.
+  bool IsDebugDataAllowed() const;
+
+  // Adds/removes an observer that monitors logs events.
+  void AddLogsObserver(metrics::MetricsLogsEventManager::Observer* observer);
+  void RemoveLogsObserver(metrics::MetricsLogsEventManager::Observer* observer);
+
+  metrics::MetricsServiceObserver* logs_event_observer() {
+    return logs_event_observer_.get();
+  }
+
   // Makes sure that the serialized UKM report can be parsed.
   static bool LogCanBeParsed(const std::string& serialized_data);
 
@@ -138,7 +159,6 @@ class UkmService : public UkmRecorderImpl {
   friend ::metrics::UkmBrowserTestBase;
   friend ::ukm::UkmTestHelper;
   friend ::ukm::debug::UkmDebugDataExtractor;
-  friend ::ukm::UkmUtilsForTest;
 
   FRIEND_TEST_ALL_PREFIXES(::ChromeMetricsServiceClientTest,
                            TestRegisterUKMProviders);
@@ -153,6 +173,9 @@ class UkmService : public UkmRecorderImpl {
   FRIEND_TEST_ALL_PREFIXES(UkmServiceTest, PurgeAppDataFromUnsentLogStore);
   FRIEND_TEST_ALL_PREFIXES(UkmServiceTest, PurgeMsbbDataFromUnsentLogStore);
   FRIEND_TEST_ALL_PREFIXES(UkmServiceTest, PurgeAppDataLogMetadataUpdate);
+
+  // UkmRecorderImpl:
+  bool ShouldUseMetricsConsentRestructure() const override;
 
   // Updates the |recorder_client_registry_| about the changes in
   // UkmRecorderParameters. Thread-safe.
@@ -235,6 +258,16 @@ class UkmService : public UkmRecorderImpl {
   // Subscription for a callback that runs if this install is detected as
   // cloned.
   base::CallbackListSubscription cloned_install_subscription_;
+
+  // Event manager to notify observers of log events.
+  metrics::MetricsLogsEventManager logs_event_manager_;
+
+  // An observer that observes all events notified through |logs_event_manager_|
+  // since the creation of this UkmService instance. This is only created if
+  // this is a debug build, or the |kExportUkmLogsToFile| command line flag is
+  // passed. This is primarily used by the chrome://metrics-internals debug
+  // page.
+  std::unique_ptr<metrics::MetricsServiceObserver> logs_event_observer_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

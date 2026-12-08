@@ -6,24 +6,26 @@
 
 #include <string>
 
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/notifier_catalogs.h"
 #include "ash/public/cpp/notification_utils.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
+#include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "chrome/browser/ash/tpm/tpm_firmware_update.h"
-#include "chrome/browser/notifications/notification_display_service.h"
-#include "chrome/browser/notifications/notification_display_service_factory.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "components/prefs/pref_service.h"
+#include "components/user_manager/user.h"
+#include "components/user_prefs/user_prefs.h"
+#include "content/public/browser/browser_context.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/chromeos/devicetype_utils.h"
 #include "ui/gfx/vector_icon_types.h"
+#include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/notification.h"
 
 namespace ash {
@@ -36,8 +38,11 @@ constexpr char kTPMFirmwareUpdateNotificationId[] =
 class TPMFirmwareUpdateNotificationDelegate
     : public message_center::NotificationDelegate {
  public:
-  explicit TPMFirmwareUpdateNotificationDelegate(Profile* profile)
-      : profile_(profile) {}
+  TPMFirmwareUpdateNotificationDelegate(
+      content::BrowserContext* browser_context,
+      std::string notification_id)
+      : browser_context_(browser_context),
+        notification_id_(std::move(notification_id)) {}
 
   TPMFirmwareUpdateNotificationDelegate(
       const TPMFirmwareUpdateNotificationDelegate&) = delete;
@@ -50,70 +55,76 @@ class TPMFirmwareUpdateNotificationDelegate
   // NotificationDelegate:
   void Close(bool by_user) override {
     if (by_user) {
-      profile_->GetPrefs()->SetBoolean(
-          prefs::kTPMFirmwareUpdateCleanupDismissed, true);
+      user_prefs::UserPrefs::Get(browser_context_)
+          ->SetBoolean(ash::prefs::kTPMFirmwareUpdateCleanupDismissed, true);
     }
   }
   void Click(const std::optional<int>& button_index,
              const std::optional<std::u16string>& reply) override {
     // Show the about page which contains the line item allowing the user to
     // trigger TPM firmware update installation.
-    auto* user = ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
-        profile_.get());
-    if (user) {
-      // TODO(crbug.com/447287122): Revisit here to see if we always have the
-      // user.
-      ash::SettingsAppManager::Get()->Open(
-          *user,
-          {.sub_page = chromeos::settings::mojom::kAboutChromeOsSectionPath});
-    }
+    const user_manager::User& user =
+        CHECK_DEREF(ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
+            browser_context_));
+    ash::SettingsAppManager::Get()->Open(
+        user,
+        {.sub_page = chromeos::settings::mojom::kAboutChromeOsSectionPath});
 
-    profile_->GetPrefs()->SetBoolean(prefs::kTPMFirmwareUpdateCleanupDismissed,
-                                     true);
-    NotificationDisplayServiceFactory::GetForProfile(profile_)->Close(
-        NotificationHandler::Type::TRANSIENT, kTPMFirmwareUpdateNotificationId);
+    user_prefs::UserPrefs::Get(browser_context_)
+        ->SetBoolean(ash::prefs::kTPMFirmwareUpdateCleanupDismissed, true);
+    message_center::MessageCenter::Get()->RemoveNotification(notification_id_,
+                                                             /*by_user=*/false);
   }
 
-  const raw_ptr<Profile> profile_;
+  const raw_ptr<content::BrowserContext> browser_context_;
+  const std::string notification_id_;
 };
 
-void OnAvailableUpdateModes(Profile* profile,
+void OnAvailableUpdateModes(content::BrowserContext* browser_context,
                             const std::set<tpm_firmware_update::Mode>& modes) {
   if (modes.count(tpm_firmware_update::Mode::kCleanup) == 0) {
     return;
   }
 
-  message_center::Notification notification = CreateSystemNotification(
-      message_center::NOTIFICATION_TYPE_SIMPLE,
+  const user_manager::User& user =
+      CHECK_DEREF(ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
+          browser_context));
+  const std::string notification_id = CreateUserScopedNotificationId(
+      kTPMFirmwareUpdateNotificationId, user.username_hash());
+  message_center::NotifierId notifier_id(
+      message_center::NotifierType::SYSTEM_COMPONENT,
       kTPMFirmwareUpdateNotificationId,
+      NotificationCatalogName::kTPMFirmwareUpdate);
+  notifier_id.profile_id = user.GetAccountId().GetUserEmail();
+
+  auto notification = CreateSystemNotificationPtr(
+      message_center::NOTIFICATION_TYPE_SIMPLE, notification_id,
       l10n_util::GetStringUTF16(IDS_TPM_FIRMWARE_UPDATE_NOTIFICATION_TITLE),
       l10n_util::GetStringFUTF16(IDS_TPM_FIRMWARE_UPDATE_NOTIFICATION_MESSAGE,
                                  ui::GetChromeOSDeviceName()),
-      std::u16string(), GURL(kTPMFirmwareUpdateNotificationId),
-      message_center::NotifierId(message_center::NotifierType::SYSTEM_COMPONENT,
-                                 kTPMFirmwareUpdateNotificationId,
-                                 NotificationCatalogName::kTPMFirmwareUpdate),
-      message_center::RichNotificationData(),
-      base::MakeRefCounted<TPMFirmwareUpdateNotificationDelegate>(profile),
+      std::u16string(), notifier_id, message_center::RichNotificationData(),
+      base::MakeRefCounted<TPMFirmwareUpdateNotificationDelegate>(
+          browser_context, notification_id),
       gfx::VectorIcon::EmptyIcon(),
       message_center::SystemNotificationWarningLevel::WARNING);
 
-  NotificationDisplayServiceFactory::GetForProfile(profile)->Display(
-      NotificationHandler::Type::TRANSIENT, notification,
-      /*metadata=*/nullptr);
+  message_center::MessageCenter::Get()->AddNotification(
+      std::move(notification));
 }
 
 }  // namespace
 
-void ShowNotificationIfNeeded(Profile* profile) {
-  bool cleanup_dismissed = profile->GetPrefs()->GetBoolean(
-      prefs::kTPMFirmwareUpdateCleanupDismissed);
+void ShowNotificationIfNeeded(content::BrowserContext* browser_context) {
+  bool cleanup_dismissed =
+      user_prefs::UserPrefs::Get(browser_context)
+          ->GetBoolean(ash::prefs::kTPMFirmwareUpdateCleanupDismissed);
   if (cleanup_dismissed) {
     return;
   }
 
   tpm_firmware_update::GetAvailableUpdateModes(
-      base::BindOnce(&OnAvailableUpdateModes, profile), base::TimeDelta());
+      base::BindOnce(&OnAvailableUpdateModes, browser_context),
+      base::TimeDelta());
 }
 
 }  // namespace tpm_firmware_update

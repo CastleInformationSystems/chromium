@@ -5,13 +5,19 @@
 #include "net/disk_cache/memory/mem_backend_impl.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <utility>
 
 #include "base/byte_size.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/memory_coordinator/memory_consumer.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/task/sequenced_task_runner.h"
@@ -40,7 +46,7 @@ int32_t CalculateDefaultMaxSize() {
 
   // We want to use up to 2% of the computer's memory, with a limit of 50 MB,
   // reached on system with more than 2.5 GB of RAM.
-  if (total_memory >= base::MiBU(2500)) {
+  if (total_memory >= base::MiB(2500)) {
     return kMaxMemoryCacheSize;
   }
 
@@ -51,9 +57,9 @@ int32_t CalculateDefaultMaxSize() {
 // Returns the next entry after |node| in |lru_list| that's not a child
 // of |node|.  This is useful when dooming, since dooming a parent entry
 // will also doom its children.
-base::LinkNode<MemEntryImpl>* NextSkippingChildren(
-    const base::LinkedList<MemEntryImpl>& lru_list,
-    base::LinkNode<MemEntryImpl>* node) {
+base::UnsafeLinkNode<MemEntryImpl>* NextSkippingChildren(
+    const base::UnsafeLinkedList<MemEntryImpl>& lru_list,
+    base::UnsafeLinkNode<MemEntryImpl>* node) {
   MemEntryImpl* cur = node->value();
   do {
     node = node->next();
@@ -61,15 +67,26 @@ base::LinkNode<MemEntryImpl>* NextSkippingChildren(
   return node;
 }
 
+constexpr base::MemoryConsumerTraits kMemBackendImplTraits(
+    // Scales with system RAM up to a cap in the tens of MBs.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kMedium,
+    // Eviction walks the linked list, reading the entries being freed.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    // Evicted entries can be re-fetched from network.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Eviction runs inline synchronously.
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous);
+
 }  // namespace
 
 MemBackendImpl::MemBackendImpl(net::NetLog* net_log)
     : Backend(net::MEMORY_CACHE),
       net_log_(net_log),
-      memory_pressure_listener_registration_(
-          FROM_HERE,
-          base::MemoryPressureListenerTag::kMemBackend,
-          this) {}
+      memory_consumer_registration_(
+          "MemBackendImpl",
+          kMemBackendImplTraits,
+          this,
+          base::AsyncMemoryConsumerRegistration::CheckUnregister::kDisabled) {}
 
 MemBackendImpl::~MemBackendImpl() {
   while (!entries_.empty())
@@ -106,7 +123,7 @@ void MemBackendImpl::OnEntryInserted(MemEntryImpl* entry) {
 }
 
 void MemBackendImpl::OnEntryUpdated(MemEntryImpl* entry) {
-  // LinkedList<>::RemoveFromList() removes |entry| from |lru_list_|.
+  // UnsafeLinkedList<>::RemoveFromList() removes |entry| from |lru_list_|.
   entry->RemoveFromList();
   lru_list_.Append(entry);
 }
@@ -114,7 +131,7 @@ void MemBackendImpl::OnEntryUpdated(MemEntryImpl* entry) {
 void MemBackendImpl::OnEntryDoomed(MemEntryImpl* entry) {
   if (entry->type() == MemEntryImpl::EntryType::kParent)
     entries_.erase(entry->key());
-  // LinkedList<>::RemoveFromList() removes |entry| from |lru_list_|.
+  // UnsafeLinkedList<>::RemoveFromList() removes |entry| from |lru_list_|.
   entry->RemoveFromList();
 }
 
@@ -210,7 +227,7 @@ net::Error MemBackendImpl::DoomEntriesBetween(Time initial_time,
     end_time = Time::Max();
   DCHECK_GE(end_time, initial_time);
 
-  base::LinkNode<MemEntryImpl>* node = lru_list_.head();
+  base::UnsafeLinkNode<MemEntryImpl>* node = lru_list_.head();
   while (node != lru_list_.end()) {
     MemEntryImpl* candidate = node->value();
     node = NextSkippingChildren(lru_list_, node);
@@ -243,7 +260,7 @@ int64_t MemBackendImpl::CalculateSizeOfEntriesBetween(
   DCHECK_GE(end_time, initial_time);
 
   int size = 0;
-  base::LinkNode<MemEntryImpl>* node = lru_list_.head();
+  base::UnsafeLinkNode<MemEntryImpl>* node = lru_list_.head();
   while (node != lru_list_.end()) {
     MemEntryImpl* entry = node->value();
     if (entry->GetLastUsed() >= initial_time &&
@@ -309,6 +326,20 @@ void MemBackendImpl::OnExternalCacheHit(const std::string& key) {
     it->second->UpdateStateOnUse();
 }
 
+void MemBackendImpl::SetMaxBytes(base::ByteSize max_bytes) {
+  max_size_ = base::saturated_cast<int32_t>(max_bytes.InBytes());
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    current_max_size_ = CalculateTargetMemoryLimit();
+  } else {
+    current_max_size_ = max_size_;
+  }
+  EvictTill(current_max_size_);
+}
+
+base::ByteSize MemBackendImpl::GetMaxBytesForTesting() const {
+  return base::ByteSize(base::checked_cast<uint64_t>(max_size_));
+}
+
 void MemBackendImpl::Init(int32_t max_bytes) {
   max_size_ = max_bytes ? max_bytes : CalculateDefaultMaxSize();
   current_max_size_ = max_size_;
@@ -325,7 +356,7 @@ void MemBackendImpl::EvictIfNeeded() {
 }
 
 void MemBackendImpl::EvictTill(int target_size) {
-  base::LinkNode<MemEntryImpl>* entry = lru_list_.head();
+  base::UnsafeLinkNode<MemEntryImpl>* entry = lru_list_.head();
   while (current_size_ > target_size && entry != lru_list_.end()) {
     MemEntryImpl* to_doom = entry->value();
     entry = NextSkippingChildren(lru_list_, entry);
@@ -335,20 +366,44 @@ void MemBackendImpl::EvictTill(int target_size) {
   }
 }
 
-void MemBackendImpl::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  switch (memory_pressure_level) {
-    case base::MEMORY_PRESSURE_LEVEL_NONE:
-      current_max_size_ = max_size_;
-      break;
-    case base::MEMORY_PRESSURE_LEVEL_MODERATE:
-      current_max_size_ = max_size_ / 2;
-      break;
-    case base::MEMORY_PRESSURE_LEVEL_CRITICAL:
-      current_max_size_ = max_size_ / 10;
-      break;
+int32_t MemBackendImpl::CalculateTargetMemoryLimit() const {
+  if (memory_limit() <= base::MemoryLimit::ModeratePressureThreshold()) {
+    // Under moderate pressure or worse, we use linear interpolation to ensure
+    // the cache is never completely cleared. We map the [0, 50] memory limit
+    // range to [10%, 50%] of max_size_.
+    float min = max_size_ / 10.0f;
+    float max = max_size_ / 2.0f;
+    return base::checked_cast<int32_t>(
+        std::lerp(min, max, memory_limit().ratio() / 0.5));
   }
-  EvictTill(current_max_size_);
+
+  return memory_limit().Scale(max_size_);
+}
+
+void MemBackendImpl::OnUpdateMemoryLimit() {
+  if (!base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    return;
+  }
+  // IMPORTANT: Ensure no memory is released during this call.
+  // By using std::max, we ensure the new limit is at least the current size,
+  // preventing growth without triggering immediate eviction.
+  current_max_size_ = std::max(current_size_, CalculateTargetMemoryLimit());
+}
+
+void MemBackendImpl::OnReleaseMemory() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    // Now we actually evict entries to reach the target size.
+    current_max_size_ = CalculateTargetMemoryLimit();
+    EvictTill(current_max_size_);
+  } else {
+    // Stateless behavior, evict to specific limits.
+    if (memory_limit() <= base::MemoryLimit::CriticalPressureThreshold()) {
+      EvictTill(max_size_ / 10);
+    } else if (memory_limit() <=
+               base::MemoryLimit::ModeratePressureThreshold()) {
+      EvictTill(max_size_ / 2);
+    }
+  }
 }
 
 }  // namespace disk_cache

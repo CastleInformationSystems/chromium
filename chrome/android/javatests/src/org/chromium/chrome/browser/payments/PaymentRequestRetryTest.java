@@ -10,18 +10,21 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.autofill.AutofillTestHelper;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.payments.PaymentRequestTestRule.AppPresence;
 import org.chromium.chrome.browser.payments.PaymentRequestTestRule.FactorySpeed;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.components.autofill.AutofillProfile;
 import org.chromium.ui.base.DeviceFormFactor;
@@ -33,15 +36,21 @@ import java.util.concurrent.TimeoutException;
  * A payment integration test for a merchant that retries payment request with payment validation.
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
-    PaymentRequestTestRule.ENABLE_EXPERIMENTAL_WEB_PLATFORM_FEATURES
-})
+@Batch(Batch.PER_CLASS)
+@CommandLineFlags.Add(PaymentRequestTestRule.ENABLE_EXPERIMENTAL_WEB_PLATFORM_FEATURES)
 @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/376100658
 public class PaymentRequestRetryTest {
+    private static final int RENDER_TEST_PORT = 41234;
+
+    public final AutoResetCtaTransitTestRule mCtaTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
+
+    public final PaymentRequestTestRule mPaymentRequestTestRule =
+            new PaymentRequestTestRule(mCtaTestRule, "payment_request_retry.html");
+
     @Rule
-    public PaymentRequestTestRule mPaymentRequestTestRule =
-            new PaymentRequestTestRule("payment_request_retry.html");
+    public final RuleChain mRuleChain =
+            RuleChain.outerRule(mCtaTestRule).around(mPaymentRequestTestRule);
 
     @Rule
     public RenderTestRule mRenderTestRule =
@@ -51,7 +60,9 @@ public class PaymentRequestRetryTest {
                     .build();
 
     @Before
-    public void setUp() throws TimeoutException {
+    public void setUp() throws TimeoutException, InterruptedException {
+        mCtaTestRule.getEmbeddedTestServerRule().setServerPort(RENDER_TEST_PORT);
+        mPaymentRequestTestRule.startOnTestPage();
         AutofillTestHelper helper = new AutofillTestHelper();
         helper.setProfile(
                 AutofillProfile.builder()
@@ -107,7 +118,7 @@ public class PaymentRequestRetryTest {
         mPaymentRequestTestRule.retryPaymentRequest("{}", mPaymentRequestTestRule.getReadyToPay());
 
         Assert.assertEquals(
-                mPaymentRequestTestRule.getActivity().getString(R.string.payments_error_message),
+                mCtaTestRule.getActivity().getString(R.string.payments_error_message),
                 mPaymentRequestTestRule.getRetryErrorMessage());
     }
 
@@ -131,6 +142,7 @@ public class PaymentRequestRetryTest {
     @Test
     @MediumTest
     @Feature({"Payments", "RenderTest"})
+    @DisabledTest(message = "https://crbug.com/519619313")
     public void testRetryWithShippingAddressErrors() throws Throwable {
         mPaymentRequestTestRule.triggerUiAndWait(
                 "buyWithUrlMethod", mPaymentRequestTestRule.getReadyForInput());
@@ -155,7 +167,7 @@ public class PaymentRequestRetryTest {
         mPaymentRequestTestRule.clickInEditorAndWait(
                 R.id.editor_dialog_done_button, mPaymentRequestTestRule.getReadyToEdit());
 
-        mPaymentRequestTestRule
+        mCtaTestRule
                 .getKeyboardDelegate()
                 .hideKeyboard(mPaymentRequestTestRule.getEditorDialogView());
 
@@ -165,7 +177,7 @@ public class PaymentRequestRetryTest {
                 "retry_with_shipping_address_errors");
 
         mPaymentRequestTestRule.setSpinnerSelectionInEditorAndWait(
-                0 /* Afghanistan */, mPaymentRequestTestRule.getEditorTextUpdate());
+                0, mPaymentRequestTestRule.getEditorTextUpdate());
         mPaymentRequestTestRule.setTextInEditorAndWait(
                 new String[] {
                     "Alice", "Supreme Court", "Airport Road", "Kabul", "1043", "020-253-0000"
@@ -179,6 +191,7 @@ public class PaymentRequestRetryTest {
     @Test
     @MediumTest
     @Feature({"Payments", "RenderTest"})
+    @DisabledTest(message = "https://crbug.com/519625746")
     public void testRetryWithPayerErrors() throws Throwable {
         mPaymentRequestTestRule.triggerUiAndWait(
                 "buyWithUrlMethod", mPaymentRequestTestRule.getReadyForInput());
@@ -198,7 +211,7 @@ public class PaymentRequestRetryTest {
         mPaymentRequestTestRule.clickInEditorAndWait(
                 R.id.editor_dialog_done_button, mPaymentRequestTestRule.getReadyToEdit());
 
-        mPaymentRequestTestRule
+        mCtaTestRule
                 .getKeyboardDelegate()
                 .hideKeyboard(mPaymentRequestTestRule.getEditorDialogView());
 

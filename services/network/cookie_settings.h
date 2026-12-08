@@ -23,8 +23,8 @@
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_setting_override.h"
 #include "net/cookies/cookie_util.h"
-#include "net/first_party_sets/first_party_set_metadata.h"
 #include "services/network/public/cpp/session_cookie_delete_predicate.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 class GURL;
 
@@ -38,10 +38,6 @@ class Origin;
 }  // namespace url
 
 namespace network {
-
-namespace tpcd::metadata {
-class Manager;
-}
 
 // Handles cookie access and deletion logic for the network service.
 class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
@@ -66,6 +62,11 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
         secure_origin_cookies_allowed_schemes.end());
   }
 
+  // Cannot be an opaque origin. Opaque origins will be ignored.
+  void set_secure_origin_cookies_allowed_origins(
+      std::vector<std::pair<url::Origin, std::vector<net::SchemefulSite>>>
+          secure_origin_cookies_allowed_origins);
+
   void set_matching_scheme_cookies_allowed_schemes(
       const std::vector<std::string>& matching_scheme_cookies_allowed_schemes) {
     matching_scheme_cookies_allowed_schemes_.clear();
@@ -85,18 +86,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
   void set_content_settings(ContentSettingsType type,
                             const ContentSettingsForOneType& settings);
 
-  void set_mitigations_enabled_for_3pcd(bool enable) {
-    mitigations_enabled_for_3pcd_ = enable;
-  }
-
-  void set_tracking_protection_enabled_for_3pcd(bool enable) {
-    tracking_protection_enabled_for_3pcd_ = enable;
-  }
-
-  void set_tpcd_metadata_manager(tpcd::metadata::Manager* manager) {
-    tpcd_metadata_manager_ = manager;
-  }
-
   // Returns a predicate that takes the domain of a cookie and a bool whether
   // the cookie is secure and returns true if the cookie should be deleted on
   // exit.
@@ -105,7 +94,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
   // content_settings::CookieSettingsBase:
   bool ShouldIgnoreSameSiteRestrictions(
       const GURL& url,
-      const net::SiteForCookies& site_for_cookies) const override;
+      const net::SiteForCookies& site_for_cookies,
+      const url::Origin& top_level_origin) const override;
 
   // Returns kStateDisallowed iff the given |url| has to be requested over
   // connection that is not tracked by the server. Usually is kStateAllowed,
@@ -127,7 +117,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
       const GURL& url,
       const net::SiteForCookies& site_for_cookies,
       base::optional_ref<const url::Origin> top_frame_origin,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       net::CookieSettingOverrides overrides,
       net::CookieInclusionStatus* cookie_inclusion_status) const;
 
@@ -142,7 +131,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
       const GURL& url,
       const net::SiteForCookies& site_for_cookies,
       base::optional_ref<const url::Origin> top_frame_origin,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       net::CookieSettingOverrides overrides,
       net::CookieAccessResultList& maybe_included_cookies,
       net::CookieAccessResultList& excluded_cookies) const;
@@ -173,7 +161,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
   bool ShouldBlockThirdPartyCookies(
       base::optional_ref<const url::Origin> top_frame_origin,
       net::CookieSettingOverrides overrides) const override;
-  bool MitigationsEnabledFor3pcd() const override;
 
   // Returns true iff any of the ways of enabling third-party cookies
   // restrictions are enabled.
@@ -221,20 +208,22 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
       const net::CanonicalCookie& cookie,
       base::optional_ref<const url::Origin> top_frame_origin,
       const CookieSettings::CookieSettingWithMetadata& setting_with_metadata,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       net::CookieSettingOverrides overrides,
       net::CookieInclusionStatus& out_status) const;
 
   // Returns true if at least one content settings is session only.
   bool HasSessionOnlyOrigins() const;
 
+  bool HasSecureOriginException(const url::Origin& first_party_origin,
+                                const GURL& url) const;
+
   // Returns true if user blocks 3PC or 3PCD is on.
   bool block_third_party_cookies_ =
       net::cookie_util::IsForceThirdPartyCookieBlockingEnabled();
-  bool mitigations_enabled_for_3pcd_ = false;
-  // This bool makes sure the correct cookie exclusion reasons are used.
-  bool tracking_protection_enabled_for_3pcd_ = false;
+
   std::set<std::string, std::less<>> secure_origin_cookies_allowed_schemes_;
+  absl::flat_hash_map<url::Origin, std::vector<net::SchemefulSite>>
+      secure_origin_cookies_allowed_origins_;
   std::set<std::string, std::less<>> matching_scheme_cookies_allowed_schemes_;
   std::set<std::string, std::less<>> third_party_cookies_allowed_schemes_;
 
@@ -247,7 +236,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CookieSettings
 
   EntryIndex content_settings_;
 
-  raw_ptr<tpcd::metadata::Manager> tpcd_metadata_manager_;
 };
 
 }  // namespace network

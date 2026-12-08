@@ -17,12 +17,6 @@ TextIteratorBehavior TextIteratorBehavior::Builder::Build() {
 }
 
 TextIteratorBehavior::Builder&
-TextIteratorBehavior::Builder::SetDoesNotBreakAtReplacedElement(bool value) {
-  behavior_.values_.bits.does_not_break_at_replaced_element = value;
-  return *this;
-}
-
-TextIteratorBehavior::Builder&
 TextIteratorBehavior::Builder::SetEmitsCharactersBetweenAllVisiblePositions(
     bool value) {
   behavior_.values_.bits.emits_characters_between_all_visible_positions = value;
@@ -83,12 +77,6 @@ TextIteratorBehavior::Builder::SetForSelectionToString(bool value) {
   return *this;
 }
 
-TextIteratorBehavior::Builder& TextIteratorBehavior::Builder::SetForWindowFind(
-    bool value) {
-  behavior_.values_.bits.for_window_find = value;
-  return *this;
-}
-
 TextIteratorBehavior::Builder&
 TextIteratorBehavior::Builder::SetIgnoresStyleVisibility(bool value) {
   behavior_.values_.bits.ignores_style_visibility = value;
@@ -133,7 +121,7 @@ TextIteratorBehavior::Builder::SetEmitsPunctuationForReplacedElements(
 }
 
 TextIteratorBehavior::Builder&
-TextIteratorBehavior::Builder::SetIgnoresCSSTextTransforms(bool value) {
+TextIteratorBehavior::Builder::SetIgnoresCssTextTransforms(bool value) {
   behavior_.values_.bits.ignores_css_text_transforms = value;
   return *this;
 }
@@ -155,13 +143,6 @@ TextIteratorBehavior
 TextIteratorBehavior::EmitsObjectReplacementCharacterBehavior() {
   return TextIteratorBehavior::Builder()
       .SetEmitsObjectReplacementCharacter(true)
-      .Build();
-}
-
-// static
-TextIteratorBehavior TextIteratorBehavior::IgnoresStyleVisibilityBehavior() {
-  return TextIteratorBehavior::Builder()
-      .SetIgnoresStyleVisibility(true)
       .Build();
 }
 

@@ -50,8 +50,9 @@ bool IsMicrosoftIme(const wchar_t* ime_guid) {
     return base::CompareCaseInsensitiveASCII(lhs, rhs) == -1;
   };
 
-  DCHECK(std::is_sorted(std::begin(kMicrosoftImeGuids),
-                        std::end(kMicrosoftImeGuids), comp));
+  CHECK(std::is_sorted(std::begin(kMicrosoftImeGuids),
+                       std::end(kMicrosoftImeGuids), comp),
+        base::NotFatalUntil::M163);
 
   return std::binary_search(std::begin(kMicrosoftImeGuids),
                             std::end(kMicrosoftImeGuids), ime_guid, comp);
@@ -76,7 +77,6 @@ void EnumerateImesOnBlockingSequence(
     scoped_refptr<base::SequencedTaskRunner> task_runner,
     OnImeEnumeratedCallback on_ime_enumerated,
     base::OnceClosure on_enumeration_finished) {
-  int nb_imes = 0;
   for (base::win::RegistryKeyIterator iter(HKEY_LOCAL_MACHINE, kImeRegistryKey);
        iter.Valid(); ++iter) {
     const wchar_t* guid = iter.Name();
@@ -96,16 +96,12 @@ void EnumerateImesOnBlockingSequence(
       continue;
     }
 
-    nb_imes++;
     task_runner->PostTask(
         FROM_HERE, base::BindOnce(on_ime_enumerated, dll_path, size_of_image,
                                   time_date_stamp));
   }
 
   task_runner->PostTask(FROM_HERE, std::move(on_enumeration_finished));
-
-  base::UmaHistogramCounts100("ThirdPartyModules.InputMethodEditorsCount",
-                              nb_imes);
 }
 
 }  // namespace

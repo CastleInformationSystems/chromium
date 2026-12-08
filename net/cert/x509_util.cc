@@ -8,14 +8,17 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
+#include "base/containers/extend.h"
 #include "base/containers/span.h"
 #include "base/containers/span_reader.h"
 #include "base/containers/to_vector.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -25,6 +28,7 @@
 #include "crypto/hash.h"
 #include "crypto/keypair.h"
 #include "crypto/openssl_util.h"
+#include "crypto/sign.h"
 #include "net/base/hash_value.h"
 #include "net/cert/asn1_util.h"
 #include "net/cert/time_conversions.h"
@@ -44,11 +48,14 @@
 #include "third_party/boringssl/src/pki/parse_certificate.h"
 #include "third_party/boringssl/src/pki/parse_name.h"
 #include "third_party/boringssl/src/pki/parse_values.h"
+#include "third_party/boringssl/src/pki/parser.h"
 #include "third_party/boringssl/src/pki/signature_algorithm.h"
 
 namespace net::x509_util {
 
 namespace {
+
+constexpr size_t kMaxBase128Uint64Size = 10;
 
 bool AddSignatureAlgorithm(CBB* cbb,
                            base::span<const uint8_t> oid_bytes,
@@ -95,6 +102,32 @@ const EVP_MD* ToEVP(DigestAlgorithm alg) {
       return EVP_sha256();
   }
   return nullptr;
+}
+
+// Given a DER-encoded OID component, returns the value as an integer. Returns
+// nullopt if parsing failed or if the component cannot fit an a uint64.
+std::optional<uint64_t> ParseOidComponent(
+    base::span<const uint8_t> oid_component) {
+  if (oid_component.empty() || oid_component[0] == 0x80) {
+    return std::nullopt;
+  }
+  uint64_t out = 0;
+  while (!oid_component.empty()) {
+    uint8_t b = oid_component.take_first_elem();
+    // The continuation bit must be set exactly when there are more bytes to
+    // read.
+    bool continuation_bit = (b & 0x80) != 0;
+    if (continuation_bit == oid_component.empty()) {
+      return std::nullopt;
+    }
+    if (out >= (1llu << 57)) {
+      // Ensure we don't overflow |out|.
+      return std::nullopt;
+    }
+    out <<= 7;
+    out |= b & 0x7f;
+  }
+  return out;
 }
 
 }  // namespace
@@ -186,9 +219,7 @@ bssl::ParsedCertificateList ParseAllValidCerts(
   bssl::ParsedCertificateList parsed_certs;
   for (const auto& x509_cert : x509_certs) {
     std::shared_ptr<const bssl::ParsedCertificate> cert =
-        bssl::ParsedCertificate::Create(
-            bssl::UpRef(x509_cert->cert_buffer()),
-            net::x509_util::DefaultParseCertificateOptions(), nullptr);
+        CreateParsedCertificate(bssl::UpRef(x509_cert->cert_buffer()), nullptr);
     if (cert) {
       parsed_certs.push_back(std::move(cert));
     }
@@ -503,23 +534,110 @@ bool CreateCertBuffersFromPKCS7Bytes(
 
 bssl::ParseCertificateOptions DefaultParseCertificateOptions() {
   bssl::ParseCertificateOptions options;
+  // It is sadly common for certificates to have serial numbers over 20 bytes,
+  // especially if the CA counted bytes before the leading zero byte is added
+  // in the INTEGER encoding.
+  //
+  // TODO(crbug.com/533048005): This option also allows non-integers, which is
+  // more problematic and less necessary. Remove this option once BoringSSL
+  // separates the two.
   options.allow_invalid_serial_numbers = true;
   return options;
 }
 
-bool CalculateSha256SpkiHash(const CRYPTO_BUFFER* buffer,
-                             SHA256HashValue* hash) {
-  std::string_view spki;
-  if (!asn1::ExtractSPKIFromDERCert(CryptoBufferAsStringPiece(buffer), &spki)) {
-    return false;
+namespace {
+
+// Classifies the attribute order of the RDNs in `name_tlv`, or returns
+// `std::nullopt` if `name_tlv` is not a valid Name. This is used for metrics.
+//
+// TODO(crbug.com/506186107): If metrics show it is safe, require sorted RDNs in
+// `bssl::ParseNameValue` and `bssl::ReadRdn`, and remove this.
+std::optional<RdnAttributeOrder> GetRdnAttributeOrder(
+    bssl::der::Input name_tlv) {
+  bssl::der::Parser name_parser(name_tlv);
+  bssl::der::Parser rdn_sequence_parser;
+  if (!name_parser.ReadSequence(&rdn_sequence_parser) ||
+      name_parser.HasMore()) {
+    return std::nullopt;
   }
-  *hash = crypto::hash::Sha256(base::as_byte_span(spki));
-  return true;
+
+  RdnAttributeOrder order = RdnAttributeOrder::kAllSingleValued;
+  while (rdn_sequence_parser.HasMore()) {
+    bssl::der::Input rdn;
+    if (!rdn_sequence_parser.ReadTag(CBS_ASN1_SET, &rdn)) {
+      return std::nullopt;
+    }
+    CBS rdn_cbs;
+    CBS_init(&rdn_cbs, rdn.data(), rdn.size());
+    if (!CBS_is_valid_asn1_set_of(&rdn_cbs)) {
+      return RdnAttributeOrder::kMultiValuedUnsorted;
+    }
+
+    bssl::der::Parser rdn_parser(rdn);
+    bssl::der::Input attribute;
+    if (!rdn_parser.ReadRawTLV(&attribute)) {
+      return std::nullopt;
+    }
+    if (rdn_parser.HasMore()) {
+      order = RdnAttributeOrder::kMultiValuedSorted;
+    }
+  }
+  return order;
 }
 
-bool SignatureVerifierInitWithCertificate(
-    crypto::SignatureVerifier* verifier,
-    crypto::SignatureVerifier::SignatureAlgorithm signature_algorithm,
+}  // namespace
+
+std::shared_ptr<const bssl::ParsedCertificate> CreateParsedCertificate(
+    bssl::UniquePtr<CRYPTO_BUFFER> cert_buffer,
+    bssl::CertErrors* errors) {
+  std::shared_ptr<const bssl::ParsedCertificate> cert =
+      bssl::ParsedCertificate::Create(std::move(cert_buffer),
+                                      DefaultParseCertificateOptions(), errors);
+  if (!cert) {
+    return nullptr;
+  }
+
+  bssl::der::Input serial = cert->tbs().serial_number;
+  base::UmaHistogramCounts100("Net.Certificate.SerialNumberLength",
+                              serial.size());
+
+  SerialNumberType type;
+  bool negative;
+  static constexpr uint8_t kZero[] = {0};
+  if (!bssl::der::IsValidInteger(serial, &negative)) {
+    type = SerialNumberType::kInvalid;
+  } else if (negative) {
+    type = SerialNumberType::kNegative;
+  } else if (serial == bssl::der::Input(kZero)) {
+    type = SerialNumberType::kZero;
+  } else {
+    type = SerialNumberType::kPositive;
+  }
+  base::UmaHistogramEnumeration("Net.Certificate.SerialNumberType", type);
+
+  // `bssl::ParsedCertificate::Create` already checked that both names parse.
+  if (std::optional<RdnAttributeOrder> order =
+          GetRdnAttributeOrder(cert->tbs().subject_tlv)) {
+    base::UmaHistogramEnumeration("Net.Certificate.RdnAttributeOrder.Subject",
+                                  *order);
+  }
+  if (std::optional<RdnAttributeOrder> order =
+          GetRdnAttributeOrder(cert->tbs().issuer_tlv)) {
+    base::UmaHistogramEnumeration("Net.Certificate.RdnAttributeOrder.Issuer",
+                                  *order);
+  }
+
+  return cert;
+}
+
+SHA256HashValue CalculateSha256SpkiHash(const CRYPTO_BUFFER* buffer) {
+  std::string_view spki;
+  CHECK(asn1::ExtractSPKIFromDERCert(CryptoBufferAsStringPiece(buffer), &spki));
+  return crypto::hash::Sha256(base::as_byte_span(spki));
+}
+
+std::optional<crypto::sign::Verifier> CreateSignatureVerifierWithCertificate(
+    crypto::sign::SignatureKind signature_algorithm,
     base::span<const uint8_t> signature,
     const CRYPTO_BUFFER* certificate) {
   std::string_view cert_der = x509_util::CryptoBufferAsStringPiece(certificate);
@@ -533,14 +651,14 @@ bool SignatureVerifierInitWithCertificate(
                               nullptr) ||
       !ParseTbsCertificate(tbs_certificate_tlv,
                            DefaultParseCertificateOptions(), &tbs, nullptr)) {
-    return false;
+    return std::nullopt;
   }
 
   // The key usage extension, if present, must assert the digitalSignature bit.
   if (tbs.extensions_tlv) {
     std::map<bssl::der::Input, bssl::ParsedExtension> extensions;
     if (!ParseExtensions(tbs.extensions_tlv.value(), &extensions)) {
-      return false;
+      return std::nullopt;
     }
     bssl::ParsedExtension key_usage_ext;
     if (ConsumeExtension(bssl::der::Input(bssl::kKeyUsageOid), &extensions,
@@ -548,12 +666,19 @@ bool SignatureVerifierInitWithCertificate(
       bssl::der::BitString key_usage;
       if (!bssl::ParseKeyUsage(key_usage_ext.value, &key_usage) ||
           !key_usage.AssertsBit(bssl::KEY_USAGE_BIT_DIGITAL_SIGNATURE)) {
-        return false;
+        return std::nullopt;
       }
     }
   }
 
-  return verifier->VerifyInit(signature_algorithm, signature, tbs.spki_tlv);
+  std::optional<crypto::keypair::PublicKey> public_key =
+      crypto::keypair::PublicKey::FromSubjectPublicKeyInfo(tbs.spki_tlv);
+  if (!public_key) {
+    return std::nullopt;
+  }
+
+  return crypto::sign::Verifier(signature_algorithm, std::move(*public_key),
+                                signature);
 }
 
 bool HasRsaPkcs1Sha1Signature(const CRYPTO_BUFFER* cert_buffer) {
@@ -575,18 +700,13 @@ bool HasRsaPkcs1Sha1Signature(const CRYPTO_BUFFER* cert_buffer) {
 
 std::vector<uint8_t> AppendOidComponent(base::span<const uint8_t> oid,
                                         uint64_t component) {
-  constexpr size_t kMaxBase128Uint64Size = 10;
   bssl::ScopedCBB cbb;
   CHECK(CBB_init(cbb.get(),
                  /*initial_capacity=*/oid.size() + kMaxBase128Uint64Size) &&
         CBB_add_bytes(cbb.get(), oid.data(), oid.size()) &&
-        CBB_add_asn1_oid_component(cbb.get(), component) &&
-        CBB_flush(cbb.get()));
+        CBB_add_asn1_oid_component(cbb.get(), component));
 
-  // SAFETY: CBB_data(cbb) returns a pointer to the written data with length
-  // CBB_len(cbb).
-  return base::ToVector(UNSAFE_BUFFERS(
-      base::span<const uint8_t>(CBB_data(cbb.get()), CBB_len(cbb.get()))));
+  return base::ToVector(crypto::CbbAsSpan(cbb.get()));
 }
 
 std::optional<uint64_t> LastOidComponentFromBase(
@@ -596,26 +716,35 @@ std::optional<uint64_t> LastOidComponentFromBase(
     return std::nullopt;
   }
   auto [oid_base, rest] = oid.split_at(base.size());
-  if (oid_base != base || rest.empty() || rest[0] == 0x80) {
+  if (oid_base != base) {
     return std::nullopt;
   }
-  uint64_t out = 0;
-  while (!rest.empty()) {
-    uint8_t b = rest.take_first_elem();
-    // The continuation bit must be set exactly when there are more bytes to
-    // read.
-    bool continuation_bit = (b & 0x80) != 0;
-    if (continuation_bit == rest.empty()) {
-      return std::nullopt;
-    }
-    if (out >= (1llu << 57)) {
-      // Ensure we don't overflow |out|.
-      return std::nullopt;
-    }
-    out <<= 7;
-    out |= b & 0x7f;
+  return ParseOidComponent(rest);
+}
+
+std::optional<BaseOidAndComponent> SplitLastOidComponent(
+    base::span<const uint8_t> oid) {
+  if (oid.size() == 0) {
+    return std::nullopt;
   }
-  return out;
+  // Iterate in reverse over the OID starting from the second to last byte,
+  // looking for a byte without the continuation bit.
+  size_t last_component_size = 1;
+  for (; last_component_size < oid.size(); ++last_component_size) {
+    uint8_t b = oid[oid.size() - last_component_size - 1];
+    bool continuation_bit = (b & 0x80) != 0;
+    if (!continuation_bit) {
+      // Found the last byte of the next-to-last component in `oid`.
+      break;
+    }
+  }
+  std::optional<uint64_t> last_component =
+      ParseOidComponent(oid.last(last_component_size));
+  if (!last_component) {
+    return std::nullopt;
+  }
+  return BaseOidAndComponent(oid.first(oid.size() - last_component_size),
+                             *last_component);
 }
 
 std::string RelativeOidToString(base::span<const uint8_t> relative_oid) {
@@ -652,6 +781,32 @@ std::string TrustAnchorIDsToString(
     oid_strings.emplace_back(RelativeOidToString(id));
   }
   return base::JoinString(oid_strings, ", ");
+}
+
+std::vector<uint8_t> CreateMtcLandmarkGroupTrustAnchorID(
+    base::span<const uint8_t> ca_id,
+    uint16_t log_number,
+    uint64_t landmark_number) {
+  bssl::ScopedCBB cbb;
+  CHECK(
+      CBB_init(cbb.get(),
+               /*initial_capacity=*/ca_id.size() + kMaxBase128Uint64Size * 3) &&
+      CBB_add_bytes(cbb.get(), ca_id.data(), ca_id.size()) &&
+      CBB_add_asn1_oid_component(cbb.get(), 2) &&
+      CBB_add_asn1_oid_component(cbb.get(), log_number) &&
+      CBB_add_asn1_oid_component(cbb.get(), landmark_number));
+  return base::ToVector(crypto::CbbAsSpan(cbb.get()));
+}
+
+std::vector<uint8_t> EncodeTlsRequestedTrustAnchorIDList(
+    std::vector<std::vector<uint8_t>> trust_anchor_ids) {
+  std::vector<uint8_t> result;
+  std::sort(trust_anchor_ids.begin(), trust_anchor_ids.end());
+  for (const auto& tai : trust_anchor_ids) {
+    result.emplace_back(base::checked_cast<uint8_t>(tai.size()));
+    base::Extend(result, tai);
+  }
+  return result;
 }
 
 }  // namespace net::x509_util

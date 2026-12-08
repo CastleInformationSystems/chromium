@@ -15,6 +15,10 @@
 
 class TabStripModel;
 
+namespace content {
+class WebContents;
+}  // namespace content
+
 namespace ui {
 class ImageModel;
 }  // namespace ui
@@ -29,10 +33,13 @@ enum class SplitTabActiveLocation;
 enum class SplitTabLayout;
 }  // namespace split_tabs
 
+#include "components/tabs/public/tab_interface.h"
+
 class SplitTabMenuModel : public ui::SimpleMenuModel,
                           public ui::SimpleMenuModel::Delegate {
  public:
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kReversePositionMenuItem);
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kToggleOrientationMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kCloseMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kCloseStartTabMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kCloseEndTabMenuItem);
@@ -48,7 +55,8 @@ class SplitTabMenuModel : public ui::SimpleMenuModel,
     kCloseEndTab,
     kExitSplit,
     kSendFeedback,
-    kMaxValue = kSendFeedback,
+    kToggleOrientation,
+    kMaxValue = kToggleOrientation,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/enums.xml:SplitViewMenuEntry)
 
@@ -62,7 +70,11 @@ class SplitTabMenuModel : public ui::SimpleMenuModel,
 
   SplitTabMenuModel(TabStripModel* tab_strip_model,
                     MenuSource menu_source,
-                    std::optional<int> split_tab_index = std::nullopt);
+                    tabs::TabHandle split_tab = tabs::TabHandle::Null());
+  // Temporary forwarding constructor:
+  SplitTabMenuModel(TabStripModel* tab_strip_model,
+                    MenuSource menu_source,
+                    std::optional<int> split_tab_index);
   ~SplitTabMenuModel() override;
 
   // ui::SimpleMenuModel::Delegate override
@@ -77,7 +89,7 @@ class SplitTabMenuModel : public ui::SimpleMenuModel,
   const gfx::VectorIcon& GetReversePositionIcon(
       split_tabs::SplitTabActiveLocation active_split_tab_location) const;
   split_tabs::SplitTabLayout GetSplitLayout() const;
-  void CloseTabAtIndex(int index);
+  void CloseWebContents(content::WebContents* contents);
   void SendFeedback();
 
   raw_ptr<TabStripModel> tab_strip_model_ = nullptr;
@@ -88,7 +100,7 @@ class SplitTabMenuModel : public ui::SimpleMenuModel,
 
   // This represents the tab that this menu model should be operating on. If
   // nothing is provided, use the currently active tab.
-  std::optional<int> split_tab_index_;
+  tabs::TabHandle split_tab_ = tabs::TabHandle::Null();
 };
 
 #endif  // CHROME_BROWSER_UI_TABS_SPLIT_TAB_MENU_MODEL_H_

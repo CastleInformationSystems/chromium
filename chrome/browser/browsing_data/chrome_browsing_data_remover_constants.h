@@ -21,6 +21,9 @@ constexpr DataType DATA_TYPE_EMBEDDER_BEGIN =
     content::BrowsingDataRemover::DATA_TYPE_CONTENT_END << 1;
 
 // Chrome-specific datatypes.
+// Data types defined here usually also need to be defined on iOS. Keep the
+// two in sync.
+// LINT.IfChange(DataTypes)
 constexpr DataType DATA_TYPE_HISTORY = DATA_TYPE_EMBEDDER_BEGIN;
 constexpr DataType DATA_TYPE_FORM_DATA = DATA_TYPE_EMBEDDER_BEGIN << 1;
 constexpr DataType DATA_TYPE_PASSWORDS = DATA_TYPE_EMBEDDER_BEGIN << 2;
@@ -46,6 +49,10 @@ constexpr DataType DATA_TYPE_READING_LIST = DATA_TYPE_EMBEDDER_BEGIN << 14;
 constexpr DataType DATA_TYPE_TABS = DATA_TYPE_EMBEDDER_BEGIN << 15;
 constexpr DataType DATA_TYPE_SEARCH_ENGINE_CHOICE = DATA_TYPE_EMBEDDER_BEGIN
                                                     << 16;
+constexpr DataType DATA_TYPE_PRIVATE_VERIFICATION_TOKENS =
+    DATA_TYPE_EMBEDDER_BEGIN << 17;
+constexpr DataType DATA_TYPE_SKILLS = DATA_TYPE_EMBEDDER_BEGIN << 18;
+// LINT.ThenChange(//ios/chrome/browser/browsing_data/model/browsing_data_remove_mask.h:BrowsingDataRemoveMask)
 
 // Group datatypes.
 
@@ -62,7 +69,9 @@ constexpr DataType DATA_TYPE_SITE_DATA =
     DATA_TYPE_EXTERNAL_PROTOCOL_DATA | DATA_TYPE_ISOLATED_ORIGINS |
     DATA_TYPE_ISOLATED_WEB_APP_COOKIES |
     content::BrowsingDataRemover::DATA_TYPE_PRIVACY_SANDBOX |
-    content::BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS;
+    content::BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS |
+    content::BrowsingDataRemover::DATA_TYPE_DECLARATIVE_PERFORMANCE_OBSERVER |
+    DATA_TYPE_PRIVATE_VERIFICATION_TOKENS;
 
 // Datatypes protected by Important Sites.
 constexpr DataType IMPORTANT_SITES_DATA_TYPES =
@@ -82,6 +91,9 @@ constexpr DataType FILTERABLE_DATA_TYPES =
 // look like a new Profile. Does not delete account-scoped data like
 // passwords but will remove access to account-scoped data by signing the
 // user out.
+//
+// TODO(crbug.com/506130502): This treats account vs local data inconsistently,
+// remove or fix.
 constexpr DataType ALL_DATA_TYPES =
     DATA_TYPE_SITE_DATA |  //
     content::BrowsingDataRemover::DATA_TYPE_CACHE |

@@ -5,9 +5,7 @@
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_identity_item.h"
 
 #import "base/strings/sys_string_conversions.h"
-#import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_identity_cell.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util_mac.h"
@@ -30,23 +28,16 @@
   return self;
 }
 
-- (void)configureCell:(TableViewIdentityCell*)cell
-           withStyler:(ChromeTableViewStyler*)styler {
-  [super configureCell:cell withStyler:styler];
-  [self configureCell:cell completion:nil];
+- (void)configureCell:(TableViewIdentityCell*)cell {
+  // Nit: technically this super call is not necessary as it is duplicated in
+  // configureCell:withCompletion: but it is required by the method.
+  [super configureCell:cell];
+  [self configureCell:cell withCompletion:nil];
 }
 
 - (void)configureCell:(TableViewIdentityCell*)cell
-           withStyler:(ChromeTableViewStyler*)styler
-           completion:(ProceduralBlock)completion {
-  [super configureCell:cell withStyler:styler];
-  [self configureCell:cell completion:completion];
-}
-
-#pragma mark - Private
-
-- (void)configureCell:(TableViewIdentityCell*)cell
-           completion:(ProceduralBlock)completion {
+       withCompletion:(ProceduralBlock)completion {
+  [super configureCell:cell];
   NSString* title = self.name;
   NSString* subtitle = self.email;
   if (!title.length) {

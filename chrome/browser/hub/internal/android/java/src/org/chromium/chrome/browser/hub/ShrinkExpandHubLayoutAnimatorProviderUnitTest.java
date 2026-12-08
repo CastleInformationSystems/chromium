@@ -14,7 +14,6 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
-import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -27,18 +26,18 @@ import static org.chromium.chrome.browser.hub.HubAnimationConstants.HUB_LAYOUT_S
 import static org.chromium.chrome.browser.hub.HubAnimationConstants.HUB_LAYOUT_TIMEOUT_MS;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
 import android.util.Size;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
-import androidx.annotation.NonNull;
-import androidx.test.ext.junit.rules.ActivityScenarioRule;
-
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -48,36 +47,95 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.supplier.SyncOneshotSupplierImpl;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.hub.NewTabAnimationUtils.RectStart;
 import org.chromium.chrome.browser.hub.ShrinkExpandHubLayoutAnimatorProvider.ImageViewWeakRefBitmapCallback;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarUtils;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.TestActivity;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.DoubleConsumer;
 
 /** Unit tests for {@link ShrinkExpandHubLayoutAnimatorProvider}. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
+    /**
+     * Records calls to {@link ShrinkExpandImageView#setRoundedCorners}, since {@link
+     * org.chromium.components.browser_ui.widget.RoundedCornerImageView} does not expose the corner
+     * radii it was given.
+     */
+    private static class CornerRecordingImageView extends ShrinkExpandImageView {
+        // Initialized inline so that it is assigned after the super constructor runs, which drops
+        // the setRoundedCorners() call made during construction (null while in super()).
+        private final List<List<Integer>> mRoundedCornersCalls = new ArrayList<>();
+
+        CornerRecordingImageView(Context context) {
+            super(context);
+        }
+
+        @Override
+        public void setRoundedCorners(
+                int cornerRadiusTopStart,
+                int cornerRadiusTopEnd,
+                int cornerRadiusBottomStart,
+                int cornerRadiusBottomEnd) {
+            super.setRoundedCorners(
+                    cornerRadiusTopStart,
+                    cornerRadiusTopEnd,
+                    cornerRadiusBottomStart,
+                    cornerRadiusBottomEnd);
+            if (mRoundedCornersCalls == null) return;
+            mRoundedCornersCalls.add(
+                    Arrays.asList(
+                            cornerRadiusTopStart,
+                            cornerRadiusTopEnd,
+                            cornerRadiusBottomStart,
+                            cornerRadiusBottomEnd));
+        }
+
+        void assertRoundedCornersSet(
+                int cornerRadiusTopStart,
+                int cornerRadiusTopEnd,
+                int cornerRadiusBottomStart,
+                int cornerRadiusBottomEnd) {
+            List<Integer> expected =
+                    Arrays.asList(
+                            cornerRadiusTopStart,
+                            cornerRadiusTopEnd,
+                            cornerRadiusBottomStart,
+                            cornerRadiusBottomEnd);
+            assertTrue(
+                    "Expected " + expected + " in " + mRoundedCornersCalls,
+                    mRoundedCornersCalls != null && mRoundedCornersCalls.contains(expected));
+        }
+    }
+
     private static final int WIDTH = 100;
     private static final int HEIGHT = 1000;
-
-    @Rule
-    public ActivityScenarioRule<TestActivity> mActivityScenarioRule =
-            new ActivityScenarioRule<>(TestActivity.class);
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Spy private HubLayoutAnimationListener mListener;
     @Mock private Runnable mRunnableMock;
-    @Mock private ImageView mImageViewMock;
     @Mock private Bitmap mBitmap;
     @Mock private DoubleConsumer mOnAlphaChange;
 
+    private ActivityController<TestActivity> mActivityController;
     private Activity mActivity;
     private FrameLayout mRootView;
     private HubContainerView mHubContainerView;
@@ -85,17 +143,23 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
 
     @Before
     public void setUp() {
-        mActivityScenarioRule.getScenario().onActivity(this::onActivityCreated);
+        mActivityController = Robolectric.buildActivity(TestActivity.class).setup();
+        mActivity = mActivityController.get();
+        onActivityCreated(mActivity);
         RobolectricUtil.runAllBackgroundAndUi();
         mAnimationDataSupplier = new SyncOneshotSupplierImpl<>();
     }
 
-    private void onActivityCreated(Activity activity) {
-        mActivity = activity;
-        mRootView = new FrameLayout(mActivity);
-        mActivity.setContentView(mRootView);
+    @After
+    public void tearDown() {
+        mActivityController.close();
+    }
 
-        mHubContainerView = new HubContainerView(mActivity);
+    private void onActivityCreated(Activity activity) {
+        mRootView = new FrameLayout(activity);
+        activity.setContentView(mRootView);
+
+        mHubContainerView = new HubContainerView(activity);
         mHubContainerView.setVisibility(View.INVISIBLE);
         View hubLayout = LayoutInflater.from(activity).inflate(R.layout.hub_layout, null);
         mHubContainerView.addView(hubLayout);
@@ -114,7 +178,7 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         .expectAnyRecord(
                                 "Android.GridTabSwitcher.Animation.FirstFrameLatency.Shrink")
                         .build();
-        ShrinkExpandImageView imageView = spy(new ShrinkExpandImageView(mActivity));
+        CornerRecordingImageView imageView = new CornerRecordingImageView(mActivity);
         HubLayoutAnimatorProvider animatorProvider =
                 new ShrinkExpandHubLayoutAnimatorProvider(
                         HubLayoutAnimationType.SHRINK_TAB,
@@ -124,7 +188,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.BLUE,
                         HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
         assertEquals(HubLayoutAnimationType.SHRINK_TAB, animatorProvider.getPlannedAnimationType());
         Callback<Bitmap> thumbnailCallback = animatorProvider.getThumbnailCallback();
         assertNotNull(thumbnailCallback);
@@ -146,7 +211,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         finalBottomCornerUnscaled,
                         thumbnailSize,
                         /* isTopToolbar= */ true,
-                        /* useFallbackAnimation= */ false);
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
         int[] finalCornerRadius = data.getFinalCornerRadii();
 
         HubLayoutAnimationRunner runner =
@@ -167,18 +233,13 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
 
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
 
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(
-                        initialTopCorner,
-                        initialTopCorner,
-                        initialBottomCorner,
-                        initialBottomCorner);
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(
-                        finalCornerRadius[0],
-                        finalCornerRadius[1],
-                        finalCornerRadius[2],
-                        finalCornerRadius[3]);
+        imageView.assertRoundedCornersSet(
+                initialTopCorner, initialTopCorner, initialBottomCorner, initialBottomCorner);
+        imageView.assertRoundedCornersSet(
+                finalCornerRadius[0],
+                finalCornerRadius[1],
+                finalCornerRadius[2],
+                finalCornerRadius[3]);
         verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
         watcher.assertExpected();
     }
@@ -193,7 +254,7 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         .expectAnyRecord(
                                 "Android.GridTabSwitcher.Animation.FirstFrameLatency.Expand")
                         .build();
-        ShrinkExpandImageView imageView = spy(new ShrinkExpandImageView(mActivity));
+        CornerRecordingImageView imageView = new CornerRecordingImageView(mActivity);
         HubLayoutAnimatorProvider animatorProvider =
                 new ShrinkExpandHubLayoutAnimatorProvider(
                         HubLayoutAnimationType.EXPAND_TAB,
@@ -203,7 +264,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.RED,
                         HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
         assertEquals(HubLayoutAnimationType.EXPAND_TAB, animatorProvider.getPlannedAnimationType());
         Callback<Bitmap> thumbnailCallback = animatorProvider.getThumbnailCallback();
         assertNotNull(thumbnailCallback);
@@ -225,7 +287,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         finalBottomCorner,
                         thumbnailSize,
                         /* isTopToolbar= */ true,
-                        /* useFallbackAnimation= */ false);
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
 
         HubLayoutAnimationRunner runner =
                 HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
@@ -245,23 +308,18 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
 
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
 
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(
-                        initialTopCorner,
-                        initialTopCorner,
-                        initialBottomCorner,
-                        initialBottomCorner);
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(
-                        finalTopCorner, finalTopCorner, finalBottomCorner, finalBottomCorner);
+        imageView.assertRoundedCornersSet(
+                initialTopCorner, initialTopCorner, initialBottomCorner, initialBottomCorner);
+        imageView.assertRoundedCornersSet(
+                finalTopCorner, finalTopCorner, finalBottomCorner, finalBottomCorner);
         verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
         watcher.assertExpected();
     }
 
     @Test
     public void testNewTab() {
-        ShrinkExpandImageView imageView = spy(new ShrinkExpandImageView(mActivity));
-        HubLayoutAnimatorProvider animatorProvider =
+        CornerRecordingImageView imageView = new CornerRecordingImageView(mActivity);
+        ShrinkExpandHubLayoutAnimatorProvider animatorProvider =
                 new ShrinkExpandHubLayoutAnimatorProvider(
                         HubLayoutAnimationType.EXPAND_NEW_TAB,
                         /* needsBitmap= */ false,
@@ -270,7 +328,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.RED,
                         HUB_LAYOUT_EXPAND_NEW_TAB_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
         assertEquals(
                 HubLayoutAnimationType.EXPAND_NEW_TAB, animatorProvider.getPlannedAnimationType());
         assertNull(animatorProvider.getThumbnailCallback());
@@ -287,7 +346,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         initialRect,
                         finalRect,
                         startCornerRadius,
-                        /* useFallbackAnimation= */ false);
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
 
         assertArrayEquals(initialCornerRadius, data.getInitialCornerRadii());
         assertArrayEquals(finalCornerRadius, data.getFinalCornerRadii());
@@ -311,12 +371,73 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
 
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
 
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(0, startCornerRadius, startCornerRadius, startCornerRadius);
+        imageView.assertRoundedCornersSet(
+                0, startCornerRadius, startCornerRadius, startCornerRadius);
 
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(0, endCornerRadius, endCornerRadius, endCornerRadius);
+        imageView.assertRoundedCornersSet(0, endCornerRadius, endCornerRadius, endCornerRadius);
 
+        assertNull(animatorProvider.getFakeBottomControlsViewForTesting());
+        verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
+    }
+
+    @Test
+    public void testNewTabAnimation_BottomCenter() {
+        CornerRecordingImageView imageView = new CornerRecordingImageView(mActivity);
+        ShrinkExpandHubLayoutAnimatorProvider animatorProvider =
+                new ShrinkExpandHubLayoutAnimatorProvider(
+                        HubLayoutAnimationType.EXPAND_NEW_TAB,
+                        /* needsBitmap= */ false,
+                        mHubContainerView,
+                        imageView,
+                        mAnimationDataSupplier,
+                        Color.RED,
+                        HUB_LAYOUT_EXPAND_NEW_TAB_DURATION_MS,
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
+        assertEquals(
+                HubLayoutAnimationType.EXPAND_NEW_TAB, animatorProvider.getPlannedAnimationType());
+        assertNull(animatorProvider.getThumbnailCallback());
+
+        Rect initialRect = new Rect(20, -10, 40, HEIGHT);
+        Rect finalRect = new Rect(20, -10, WIDTH + 10, HEIGHT + 15);
+        int startCornerRadius = 30;
+        int endCornerRadius = 7;
+        int[] initialCornerRadius = new int[] {startCornerRadius, startCornerRadius, 0, 0};
+        int[] finalCornerRadius = new int[] {endCornerRadius, endCornerRadius, 0, 0};
+        ShrinkExpandAnimationData data =
+                ShrinkExpandAnimationData.createHubNewTabAnimationData(
+                        initialRect,
+                        finalRect,
+                        startCornerRadius,
+                        RectStart.BOTTOM_CENTER,
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
+
+        assertArrayEquals(initialCornerRadius, data.getInitialCornerRadii());
+        assertArrayEquals(finalCornerRadius, data.getFinalCornerRadii());
+
+        mAnimationDataSupplier.set(data);
+
+        HubLayoutAnimationRunner runner =
+                HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
+
+        setUpShrinkExpandListener(
+                /* isShrink= */ false,
+                imageView,
+                initialRect,
+                finalRect,
+                /* hasBitmap= */ false,
+                /* toolbarFades= */ true);
+        runner.addListener(mListener);
+        runner.runWithWaitForAnimatorTimeout(HUB_LAYOUT_TIMEOUT_MS);
+
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        imageView.assertRoundedCornersSet(startCornerRadius, startCornerRadius, 0, 0);
+
+        imageView.assertRoundedCornersSet(endCornerRadius, endCornerRadius, 0, 0);
+
+        assertNull(animatorProvider.getFakeBottomControlsViewForTesting());
         verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
     }
 
@@ -328,7 +449,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.BLUE,
                         HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
 
         HubLayoutAnimationRunner runner =
                 HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
@@ -354,7 +476,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.BLUE,
                         HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
 
         Size thumbnailSize = new Size(20, 85);
         Rect initialRect = new Rect(0, 0, WIDTH, HEIGHT);
@@ -369,7 +492,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         /* finalBottomCornerRadius= */ 0,
                         thumbnailSize,
                         /* isTopToolbar= */ true,
-                        /* useFallbackAnimation= */ false);
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
         HubLayoutAnimationRunner runner =
                 HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
 
@@ -393,7 +517,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.BLUE,
                         HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
 
         Size thumbnailSize = new Size(20, 85);
         Rect initialRect = new Rect(0, 0, WIDTH, HEIGHT);
@@ -408,7 +533,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         /* finalBottomCornerRadius= */ 0,
                         thumbnailSize,
                         /* isTopToolbar= */ true,
-                        /* useFallbackAnimation= */ true);
+                        /* useFallbackAnimation= */ true,
+                        /* bottomMargin= */ 0);
         HubLayoutAnimationRunner runner =
                 HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
 
@@ -425,6 +551,67 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
     }
 
     @Test
+    public void testExpandFallbackAnimationDueToLateThumbnail() {
+        var watcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords("GridTabSwitcher.FramePerSecond.Expand")
+                        .expectNoRecords("GridTabSwitcher.MaxFrameInterval.Expand")
+                        .expectNoRecords("Android.GridTabSwitcher.Animation.TotalDuration.Expand")
+                        .expectNoRecords(
+                                "Android.GridTabSwitcher.Animation.FirstFrameLatency.Expand")
+                        .build();
+        HubLayoutAnimatorProvider animatorProvider =
+                ShrinkExpandHubLayoutAnimationFactory.createExpandTabAnimatorProvider(
+                        mHubContainerView,
+                        mAnimationDataSupplier,
+                        Color.BLUE,
+                        HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
+        assertEquals(HubLayoutAnimationType.EXPAND_TAB, animatorProvider.getPlannedAnimationType());
+        Callback<Bitmap> thumbnailCallback = animatorProvider.getThumbnailCallback();
+        assertNotNull(thumbnailCallback);
+
+        Size thumbnailSize = new Size(20, 85);
+        Rect initialRect = new Rect(50, 10, 70, 95);
+        Rect finalRect = new Rect(0, 0, WIDTH, HEIGHT);
+        ShrinkExpandAnimationData data =
+                ShrinkExpandAnimationData.createHubShrinkExpandAnimationData(
+                        initialRect,
+                        finalRect,
+                        /* initialTopCornerRadius= */ 30,
+                        /* initialBottomCornerRadius= */ 40,
+                        /* finalTopCornerRadius= */ 0,
+                        /* finalBottomCornerRadius= */ 0,
+                        thumbnailSize,
+                        /* isTopToolbar= */ true,
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
+
+        HubLayoutAnimationRunner runner =
+                HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
+
+        setUpFadeListener(/* initialAlpha= */ 1f, /* finalAlpha= */ 0f);
+        runner.addListener(mListener);
+        runner.runWithWaitForAnimatorTimeout(HUB_LAYOUT_TIMEOUT_MS);
+
+        mAnimationDataSupplier.set(data);
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertNull(getImageView(animatorProvider).getBitmap());
+
+        ShadowLooper.idleMainLooper(HUB_LAYOUT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        assertEquals(HubLayoutAnimationType.FADE_OUT, runner.getAnimationType());
+        assertNull(getImageView(animatorProvider));
+
+        thumbnailCallback.onResult(mBitmap);
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        assertEquals(HubLayoutAnimationType.FADE_OUT, runner.getAnimationType());
+        verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
+        watcher.assertExpected();
+    }
+
+    @Test
     public void testExpandFallbackAnimationViaForcedToFinish() {
         HubLayoutAnimatorProvider animatorProvider =
                 ShrinkExpandHubLayoutAnimationFactory.createExpandTabAnimatorProvider(
@@ -432,7 +619,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.BLUE,
                         HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
 
         HubLayoutAnimationRunner runner =
                 HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
@@ -456,7 +644,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.RED,
                         HUB_LAYOUT_EXPAND_NEW_TAB_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
 
         HubLayoutAnimationRunner runner =
                 HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
@@ -468,7 +657,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         initialRect,
                         finalRect,
                         /* cornerRadius= */ 0,
-                        /* useFallbackAnimation= */ true);
+                        /* useFallbackAnimation= */ true,
+                        /* bottomMargin= */ 0);
 
         ShrinkExpandImageView imageView = getImageView(animatorProvider);
         setUpShrinkExpandListener(
@@ -490,12 +680,14 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
 
     @Test
     public void testImageViewWeakRefBitmapCallback() {
+        ImageView imageView = new ImageView(mActivity);
+        Bitmap bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
         ImageViewWeakRefBitmapCallback weakRefCallback =
-                new ImageViewWeakRefBitmapCallback(mImageViewMock, mRunnableMock);
+                new ImageViewWeakRefBitmapCallback(imageView, mRunnableMock);
 
-        weakRefCallback.onResult(mBitmap);
+        weakRefCallback.onResult(bitmap);
 
-        verify(mImageViewMock).setImageBitmap(eq(mBitmap));
+        assertEquals(bitmap, ((BitmapDrawable) imageView.getDrawable()).getBitmap());
         verify(mRunnableMock).run();
     }
 
@@ -552,17 +744,19 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.RED,
                         HUB_LAYOUT_EXPAND_NEW_TAB_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
 
         // Remove all views like a tear down/destroy would.
         mHubContainerView.removeAllViews();
 
         ShrinkExpandAnimationData data =
                 ShrinkExpandAnimationData.createHubNewTabAnimationData(
-                        /* initialRect */ new Rect(100, 0, 101, 1),
+                        /* initialRect= */ new Rect(100, 0, 101, 1),
                         /* finalRect= */ new Rect(10, 15, WIDTH - 10, HEIGHT - 15),
                         /* cornerRadius= */ 0,
-                        /* useFallbackAnimation= */ false);
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
         mAnimationDataSupplier.set(data);
 
         HubLayoutAnimationRunner runner =
@@ -589,7 +783,7 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         .expectAnyRecord(
                                 "Android.GridTabSwitcher.Animation.FirstFrameLatency.Shrink")
                         .build();
-        ShrinkExpandImageView imageView = spy(new ShrinkExpandImageView(mActivity));
+        CornerRecordingImageView imageView = new CornerRecordingImageView(mActivity);
         HubLayoutAnimatorProvider animatorProvider =
                 new ShrinkExpandHubLayoutAnimatorProvider(
                         HubLayoutAnimationType.SHRINK_TAB,
@@ -599,7 +793,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         mAnimationDataSupplier,
                         Color.BLUE,
                         HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
-                        mOnAlphaChange);
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
         assertEquals(HubLayoutAnimationType.SHRINK_TAB, animatorProvider.getPlannedAnimationType());
         Callback<Bitmap> thumbnailCallback = animatorProvider.getThumbnailCallback();
         assertNotNull(thumbnailCallback);
@@ -621,7 +816,8 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         finalBottomCornerUnscaled,
                         thumbnailSize,
                         /* isTopToolbar= */ false,
-                        /* useFallbackAnimation= */ false);
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
         int[] finalCornerRadius = data.getFinalCornerRadii();
 
         HubLayoutAnimationRunner runner =
@@ -642,27 +838,22 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
 
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
 
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(
-                        initialTopCorner,
-                        initialTopCorner,
-                        initialBottomCorner,
-                        initialBottomCorner);
-        verify(imageView, atLeastOnce())
-                .setRoundedCorners(
-                        finalCornerRadius[0],
-                        finalCornerRadius[1],
-                        finalCornerRadius[2],
-                        finalCornerRadius[3]);
+        imageView.assertRoundedCornersSet(
+                initialTopCorner, initialTopCorner, initialBottomCorner, initialBottomCorner);
+        imageView.assertRoundedCornersSet(
+                finalCornerRadius[0],
+                finalCornerRadius[1],
+                finalCornerRadius[2],
+                finalCornerRadius[3]);
         verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
         watcher.assertExpected();
     }
 
     private void setUpShrinkExpandListener(
             boolean isShrink,
-            @NonNull ShrinkExpandImageView imageView,
-            @NonNull Rect initialRect,
-            @NonNull Rect finalRect,
+            ShrinkExpandImageView imageView,
+            Rect initialRect,
+            Rect finalRect,
             boolean hasBitmap,
             boolean toolbarFades) {
         View toolbarView = mHubContainerView.findViewById(R.id.hub_toolbar);
@@ -803,8 +994,183 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                         });
     }
 
-    private ShrinkExpandImageView getImageView(
-            @NonNull HubLayoutAnimatorProvider animatorProvider) {
+    @Test
+    @EnableFeatures({ChromeFeatureList.ANDROID_BOTTOM_BAR})
+    public void testFakeBottomControlsViewAnimation() {
+        DeviceFormFactor.setIsTabletForTesting(false);
+        ShrinkExpandImageView imageView = new ShrinkExpandImageView(mActivity);
+        ShrinkExpandHubLayoutAnimatorProvider animatorProvider =
+                new ShrinkExpandHubLayoutAnimatorProvider(
+                        HubLayoutAnimationType.SHRINK_TAB,
+                        /* needsBitmap= */ true,
+                        mHubContainerView,
+                        imageView,
+                        mAnimationDataSupplier,
+                        Color.BLUE,
+                        HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
+        assertEquals(HubLayoutAnimationType.SHRINK_TAB, animatorProvider.getPlannedAnimationType());
+        Callback<Bitmap> thumbnailCallback = animatorProvider.getThumbnailCallback();
+        assertNotNull(thumbnailCallback);
+
+        Size thumbnailSize = new Size(20, 85);
+        Rect initialRect = new Rect(0, 0, WIDTH, 370);
+        Rect finalRect = new Rect(50, 10, 70, 95);
+        ShrinkExpandAnimationData data =
+                ShrinkExpandAnimationData.createHubShrinkExpandAnimationData(
+                        initialRect,
+                        finalRect,
+                        /* initialTopCornerRadius= */ 0,
+                        /* initialBottomCornerRadius= */ 0,
+                        /* finalTopCornerRadius= */ 30,
+                        /* finalBottomCornerRadius= */ 40,
+                        thumbnailSize,
+                        /* isTopToolbar= */ true,
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ 0);
+
+        HubLayoutAnimationRunner runner =
+                HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
+
+        mListener =
+                spy(
+                        new HubLayoutAnimationListener() {
+                            @Override
+                            public void onStart() {
+                                assertNotNull(
+                                        animatorProvider.getFakeBottomControlsViewForTesting());
+                                assertEquals(3, mHubContainerView.getChildCount());
+                                assertEquals(
+                                        animatorProvider.getFakeBottomControlsViewForTesting(),
+                                        mHubContainerView.getChildAt(2));
+                                assertEquals(
+                                        1.0f,
+                                        animatorProvider
+                                                .getFakeBottomControlsViewForTesting()
+                                                .getScaleY(),
+                                        EPSILON);
+                            }
+
+                            @Override
+                            public void onEnd(boolean wasForcedToFinish) {
+                                assertNotNull(
+                                        animatorProvider.getFakeBottomControlsViewForTesting());
+                                assertEquals(
+                                        0.0f,
+                                        animatorProvider
+                                                .getFakeBottomControlsViewForTesting()
+                                                .getScaleY(),
+                                        EPSILON);
+                            }
+
+                            @Override
+                            public void afterEnd() {
+                                assertNull(animatorProvider.getFakeBottomControlsViewForTesting());
+                            }
+                        });
+        runner.addListener(mListener);
+        runner.runWithWaitForAnimatorTimeout(HUB_LAYOUT_TIMEOUT_MS);
+
+        mAnimationDataSupplier.set(data);
+        thumbnailCallback.onResult(mBitmap);
+
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.ANDROID_BOTTOM_BAR})
+    public void testFakeBottomControlsViewAnimation_ShownOnGts() {
+        ChromeFeatureList.sAndroidBottomBarShowBottomBarOnGts.setForTesting(true);
+        DeviceFormFactor.setIsTabletForTesting(false);
+        ShrinkExpandImageView imageView = new ShrinkExpandImageView(mActivity);
+        ShrinkExpandHubLayoutAnimatorProvider animatorProvider =
+                new ShrinkExpandHubLayoutAnimatorProvider(
+                        HubLayoutAnimationType.SHRINK_TAB,
+                        /* needsBitmap= */ true,
+                        mHubContainerView,
+                        imageView,
+                        mAnimationDataSupplier,
+                        Color.BLUE,
+                        HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS,
+                        mOnAlphaChange,
+                        /* isIncognito= */ false);
+        assertEquals(HubLayoutAnimationType.SHRINK_TAB, animatorProvider.getPlannedAnimationType());
+        Callback<Bitmap> thumbnailCallback = animatorProvider.getThumbnailCallback();
+        assertNotNull(thumbnailCallback);
+
+        Size thumbnailSize = new Size(20, 85);
+        int bottomBarHeight =
+                BottomBarUtils.getBottomBarHeight(
+                        mHubContainerView.getContext(), /* isBottomOmniboxPresent= */ false);
+        Rect initialRect = new Rect(0, 0, WIDTH, 10);
+        Rect finalRect = new Rect(50, 10, 70, 95);
+        ShrinkExpandAnimationData data =
+                ShrinkExpandAnimationData.createHubShrinkExpandAnimationData(
+                        initialRect,
+                        finalRect,
+                        /* initialTopCornerRadius= */ 0,
+                        /* initialBottomCornerRadius= */ 0,
+                        /* finalTopCornerRadius= */ 30,
+                        /* finalBottomCornerRadius= */ 40,
+                        thumbnailSize,
+                        /* isTopToolbar= */ true,
+                        /* useFallbackAnimation= */ false,
+                        /* bottomMargin= */ bottomBarHeight);
+
+        HubLayoutAnimationRunner runner =
+                HubLayoutAnimationRunnerFactory.createHubLayoutAnimationRunner(animatorProvider);
+
+        mListener =
+                spy(
+                        new HubLayoutAnimationListener() {
+                            @Override
+                            public void onStart() {
+                                assertNotNull(
+                                        animatorProvider.getFakeBottomControlsViewForTesting());
+                                assertEquals(3, mHubContainerView.getChildCount());
+                                assertEquals(
+                                        animatorProvider.getFakeBottomControlsViewForTesting(),
+                                        mHubContainerView.getChildAt(2));
+                                assertEquals(
+                                        1.0f,
+                                        animatorProvider
+                                                .getFakeBottomControlsViewForTesting()
+                                                .getScaleY(),
+                                        EPSILON);
+                            }
+
+                            @Override
+                            public void onEnd(boolean wasForcedToFinish) {
+                                assertNotNull(
+                                        animatorProvider.getFakeBottomControlsViewForTesting());
+                                assertEquals(
+                                        0.0f,
+                                        animatorProvider
+                                                .getFakeBottomControlsViewForTesting()
+                                                .getScaleY(),
+                                        EPSILON);
+                            }
+
+                            @Override
+                            public void afterEnd() {
+                                assertNull(animatorProvider.getFakeBottomControlsViewForTesting());
+                            }
+                        });
+        runner.addListener(mListener);
+        runner.runWithWaitForAnimatorTimeout(HUB_LAYOUT_TIMEOUT_MS);
+
+        mAnimationDataSupplier.set(data);
+        thumbnailCallback.onResult(mBitmap);
+
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        verifyFinalState(animatorProvider, /* wasForcedToFinish= */ false);
+    }
+
+    private ShrinkExpandImageView getImageView(HubLayoutAnimatorProvider animatorProvider) {
         if (animatorProvider
                 instanceof ShrinkExpandHubLayoutAnimatorProvider shrinkExpandAnimatorProvider) {
             return shrinkExpandAnimatorProvider.getImageViewForTesting();
@@ -815,7 +1181,7 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
     }
 
     private void verifyFinalState(
-            @NonNull HubLayoutAnimatorProvider animatorProvider, boolean wasForcedToFinish) {
+            HubLayoutAnimatorProvider animatorProvider, boolean wasForcedToFinish) {
         verify(mListener).beforeStart();
         verify(mListener).onEnd(eq(wasForcedToFinish));
         verify(mListener).afterEnd();
@@ -827,7 +1193,7 @@ public class ShrinkExpandHubLayoutAnimatorProviderUnitTest {
                 mHubContainerView.getChildCount());
     }
 
-    private void assertImageViewRect(@NonNull ShrinkExpandImageView imageView, @NonNull Rect rect) {
+    private void assertImageViewRect(ShrinkExpandImageView imageView, Rect rect) {
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) imageView.getLayoutParams();
         assertEquals("Width mismatch", rect.width(), params.width);
         assertEquals("Height mismatch", rect.height(), params.height);

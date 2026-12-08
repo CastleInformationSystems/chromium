@@ -97,6 +97,8 @@ class GPU_GLES2_EXPORT FeatureInfo : public base::RefCounted<FeatureInfo> {
     bool angle_request_extension = false;
     bool ext_debug_marker = false;
     bool ext_pixel_buffer_object = false;
+    bool nv_pack_subimage = false;
+    bool ext_unpack_subimage = false;
     bool ext_window_rectangles = false;
     bool chromium_gpu_fence = false;
     bool separate_stencil_ref_mask_writemask = false;
@@ -121,6 +123,7 @@ class GPU_GLES2_EXPORT FeatureInfo : public base::RefCounted<FeatureInfo> {
     bool ext_clip_control = false;
     bool ext_polygon_offset_clamp = false;
     bool angle_blob_cache = false;
+    bool angle_trim_memory = false;
   };
 
   FeatureInfo();
@@ -198,6 +201,8 @@ class GPU_GLES2_EXPORT FeatureInfo : public base::RefCounted<FeatureInfo> {
   void EnableOESFboRenderMipmap();
   void EnableOESTextureFloatLinear();
   void EnableOESTextureHalfFloatLinear();
+  void EnableWebGLCompressedTextureETC();
+  void EnableWebGLCompressedTextureETC1();
 
   bool ext_color_buffer_float_available() const {
     return ext_color_buffer_float_available_;
@@ -225,7 +230,6 @@ class GPU_GLES2_EXPORT FeatureInfo : public base::RefCounted<FeatureInfo> {
 
  private:
   friend class base::RefCounted<FeatureInfo>;
-  friend class BufferManagerClientSideArraysTest;
 
   ~FeatureInfo();
 
@@ -261,6 +265,8 @@ class GPU_GLES2_EXPORT FeatureInfo : public base::RefCounted<FeatureInfo> {
   bool oes_texture_float_available_ = false;
   bool oes_texture_float_linear_available_ = false;
   bool oes_texture_half_float_linear_available_ = false;
+  bool webgl_compressed_texture_etc_available_ = false;
+  bool webgl_compressed_texture_etc1_available_ = false;
 
   bool disable_shader_translator_;
   std::unique_ptr<gl::GLVersionInfo> gl_version_info_;

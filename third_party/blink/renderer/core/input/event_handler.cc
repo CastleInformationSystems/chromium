@@ -36,12 +36,12 @@
 #include "base/debug/dump_without_crashing.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-blink.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
-#include "third_party/blink/public/web/web_link_preview_triggerer.h"
 #include "third_party/blink/renderer/core/clipboard/data_transfer.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/document.h"
@@ -69,10 +69,14 @@
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+#include "third_party/blink/renderer/core/html/html_area_element.h"
 #include "third_party/blink/renderer/core/html/html_dialog_element.h"
+#include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/html_frame_element_base.h"
 #include "third_party/blink/renderer/core/html/html_frame_set_element.h"
+#include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/html_plugin_element.h"
+#include "third_party/blink/renderer/core/html/menu_safe_triangle.h"
 #include "third_party/blink/renderer/core/input/event_handling_util.h"
 #include "third_party/blink/renderer/core/input/input_device_capabilities.h"
 #include "third_party/blink/renderer/core/input_type_names.h"
@@ -230,10 +234,9 @@ const ComputedStyle* GetComputedStyleFromScrollbar(
       return nullptr;
     }
 
-    LayoutCustomScrollbarPart* scroll_corner_layout_object =
-        scrollable_area->ScrollCorner();
-    if (scroll_corner_layout_object) {
-      return scroll_corner_layout_object->Style();
+    if (const LayoutCustomScrollbarPart* scroll_corner_layout_object =
+            scrollable_area->ScrollCorner()) {
+      return &scroll_corner_layout_object->Style();
     }
   }
 
@@ -254,11 +257,6 @@ const ComputedStyle* GetComputedStyleFromScrollbar(
 // The amount of time to wait for a cursor update on style and layout changes
 // Set to 50Hz, no need to be faster than common screen refresh rate
 static constexpr base::TimeDelta kCursorUpdateInterval = base::Milliseconds(20);
-
-// The maximum size a cursor can be without falling back to the default cursor
-// when intersecting browser native UI.
-// https://developer.mozilla.org/en-US/docs/Web/CSS/cursor#icon_size_limits.
-static const int kMaximumCursorSizeWithoutFallback = 32;
 
 // The minimum amount of time an element stays active after a ShowPress
 // This is roughly 9 frames, which should be long enough to be noticeable.
@@ -418,10 +416,15 @@ HitTestResult EventHandler::HitTestResultAtLocation(
           if (hit_type & HitTestRequest::kHitTestVisualOverflow) {
             // Apply ancestor transforms to location rect
             PhysicalRect local_rect = location.BoundingBox();
+            MapCoordinatesFlags map_flags = {
+                MapCoordinatesMode::kTraverseDocumentBoundaries};
+            if (RuntimeEnabledFeatures::
+                    UsePaintGeometryForIntersectionEnabled()) {
+              map_flags.Put(MapCoordinatesMode::kUseGeometryMapper);
+            }
             PhysicalRect main_frame_rect =
                 frame_view->GetLayoutView()->LocalToAncestorRect(
-                    local_rect, main_view->GetLayoutView(),
-                    kTraverseDocumentBoundaries);
+                    local_rect, main_view->GetLayoutView(), map_flags);
             adjusted_location = HitTestLocation(main_frame_rect);
           } else {
             // Don't apply ancestor transforms to bounding box
@@ -435,7 +438,8 @@ HitTestResult EventHandler::HitTestResultAtLocation(
               frame_view->ConvertToRootFrame(location.Point())));
         }
         return main_frame.GetEventHandler().HitTestResultAtLocation(
-            adjusted_location, hit_type, stop_node, no_lifecycle_update);
+            adjusted_location, hit_type, stop_node, no_lifecycle_update,
+            std::move(hit_node_cb));
       }
     }
   }
@@ -553,7 +557,7 @@ bool EventHandler::IsSelectingLink(const HitTestResult& result) {
       mouse_event_manager_->MousePressed() &&
       GetSelectionController().MouseDownMayStartSelect() &&
       !mouse_event_manager_->MouseDownMayStartDrag() &&
-      !frame_->Selection().ComputeVisibleSelectionInDOMTree().IsNone();
+      !frame_->Selection().ComputeVisibleSelectionInDomTree().IsNone();
   return mouse_selection && result.IsOverLink();
 }
 
@@ -585,14 +589,33 @@ std::optional<ui::Cursor> EventHandler::SelectCursor(
   }
 
   Node* node = result.InnerPossiblyPseudoNode();
-  if (!node || !node->GetLayoutObject()) {
+  if (!node) {
+    return SelectAutoCursor(result, node, IBeamCursor());
+  }
+  const LayoutObject* hit_layout_object = node->GetLayoutObject();
+
+  // A default-styled <area> has no layout object, but hit testing still
+  // resolves image map hits to it (see HitTestResult::ImageAreaForImage). Use
+  // the image's box for geometry and the area's own style, retained during
+  // style recalc, for the cursor.
+  const ComputedStyle* area_style = nullptr;
+  if (auto* area = DynamicTo<HTMLAreaElement>(node);
+      area && !hit_layout_object) {
+    area_style = ComputedStyle::NullifyEnsured(area->GetComputedStyle());
+    if (area_style) {
+      HTMLImageElement* image = area->ImageElement();
+      hit_layout_object = image ? image->GetLayoutObject() : nullptr;
+    }
+  }
+
+  if (!hit_layout_object) {
     return SelectAutoCursor(result, node, IBeamCursor());
   }
 
-  const LayoutObject& layout_object = *node->GetLayoutObject();
-  if (ShouldShowResizeForNode(layout_object, location)) {
+  const LayoutObject& layout_object = *hit_layout_object;
+  if (!area_style && ShouldShowResizeForNode(layout_object, location)) {
     const LayoutBox* box = layout_object.EnclosingLayer()->GetLayoutBox();
-    EResize resize = box->StyleRef().UsedResize();
+    EResize resize = box->Style().UsedResize();
     switch (resize) {
       case EResize::kVertical:
         return NorthSouthResizeCursor();
@@ -624,8 +647,9 @@ std::optional<ui::Cursor> EventHandler::SelectCursor(
   const ComputedStyle* scrollbar_style =
       GetComputedStyleFromScrollbar(layout_object, result);
 
-  const ComputedStyle& style =
-      scrollbar_style ? *scrollbar_style : layout_object.StyleRef();
+  const ComputedStyle& style = area_style        ? *area_style
+                               : scrollbar_style ? *scrollbar_style
+                                                 : layout_object.Style();
 
   if (const CursorList* cursors = style.Cursors()) {
     for (const auto& cursor : *cursors) {
@@ -639,84 +663,44 @@ std::optional<ui::Cursor> EventHandler::SelectCursor(
       // one).
       CHECK(style_image->CachedImage());
 
-      // Compute the concrete object size in DIP based on the
-      // default cursor size obtained from the OS.
-      const gfx::SizeF size_in_css_pixels =
-          style_image->ImageSize(1,
-                                 gfx::SizeF(page->GetChromeClient()
-                                                .GetScreenInfos(*frame_)
-                                                .system_cursor_size),
-                                 kRespectImageOrientation);
-
       float scale = style_image->ImageScaleFactor();
-      Image* image = style_image->CachedImage()->GetImage();
+      scoped_refptr<Image> image = style_image->CachedImage()->GetImage();
 
       const float device_scale_factor =
           page->GetChromeClient().GetScreenInfo(*frame_).device_scale_factor;
 
-      scoped_refptr<Image> svg_image_holder;
-      if (RuntimeEnabledFeatures::CSSCursorSizeCheckFixEnabled()) {
-        // If the image is an SVG, then adjust the scale to reflect the device
-        // scale factor so that the SVG can be rasterized in the native
-        // resolution and scaled down to the correct size for the cursor.
-        if (auto* svg_image = DynamicTo<SVGImage>(image)) {
-          // Adjust the total scale factor. The image scale factor doesn't
-          // really affect SVG images though (as is evident below), so this
-          // should probably be dropped (scale should be set to the DPR).
-          scale *= device_scale_factor;
+      // If the image is an SVG, then adjust the scale to reflect the device
+      // scale factor so that the SVG can be rasterized in the native
+      // resolution and scaled down to the correct size for the cursor.
+      if (auto* svg_image = DynamicTo<SVGImage>(image.get())) {
+        // Adjust the total scale factor. The image scale factor doesn't
+        // really affect SVG images though (as is evident below), so this
+        // should probably be dropped (scale should be set to the DPR).
+        scale *= device_scale_factor;
 
-          // Scale from DIP to device pixels.
-          const gfx::SizeF size_in_device_pixels =
-              gfx::ScaleSize(size_in_css_pixels, device_scale_factor);
+        // Get the default cursor size in DIP from the OS.
+        const gfx::SizeF default_cursor_size_in_dip(
+            page->GetChromeClient().GetScreenInfos(*frame_).system_cursor_size);
+        // Compute the concrete object size in device pixels.
+        const gfx::SizeF size_in_device_pixels = style_image->ImageSize(
+            device_scale_factor,
+            gfx::ScaleSize(default_cursor_size_in_dip, device_scale_factor),
+            kRespectImageOrientation);
 
-          // TODO(fs): Should pass proper URL. Use StyleImage::GetImage.
-          svg_image_holder = SVGImageForContainer::Create(
-              *svg_image, size_in_device_pixels, device_scale_factor, nullptr,
-              frame_->GetDocument()
-                  ->GetStyleEngine()
-                  .ResolveColorSchemeForEmbedding(&style));
-          image = svg_image_holder.get();
-        }
+        // TODO(fs): Should pass proper URL. Use StyleImage::GetImage.
+        image = SVGImageForContainer::Create(
+            *svg_image, size_in_device_pixels, device_scale_factor, nullptr,
+            frame_->GetDocument()
+                ->GetStyleEngine()
+                .ResolveColorSchemeForEmbedding(&style));
+      }
 
-        // Reject empty and too large cursors.
-        const gfx::Size size_in_device_pixels =
-            image->Size(kRespectImageOrientation);
-        if (size_in_device_pixels.IsEmpty() ||
-            !ui::Cursor::AreDimensionsValidForWeb(size_in_device_pixels,
-                                                  scale)) {
-          continue;
-        }
-      } else {
-        gfx::SizeF size = size_in_css_pixels;
-        if (image->IsSVGImage()) {
-          // `StyleImage::ImageSize` does not take
-          // `StyleImage::ImageScaleFactor` into account when computing the size
-          // for SVG images.
-          size.Scale(1 / scale);
-        }
-
-        if (size.IsEmpty() ||
-            !ui::Cursor::AreDimensionsValidForWeb(
-                gfx::ToCeiledSize(gfx::ScaleSize(size, scale)), scale)) {
-          continue;
-        }
-
-        // If the image is an SVG, then adjust the scale to reflect the device
-        // scale factor so that the SVG can be rasterized in the native
-        // resolution and scaled down to the correct size for the cursor.
-        if (auto* svg_image = DynamicTo<SVGImage>(image)) {
-          scale *= device_scale_factor;
-          // Re-scale back from DIP to device pixels.
-          size.Scale(scale);
-
-          // TODO(fs): Should pass proper URL. Use StyleImage::GetImage.
-          svg_image_holder = SVGImageForContainer::Create(
-              *svg_image, size, device_scale_factor, nullptr,
-              frame_->GetDocument()
-                  ->GetStyleEngine()
-                  .ResolveColorSchemeForEmbedding(&style));
-          image = svg_image_holder.get();
-        }
+      // Reject empty and too large cursors.
+      const gfx::Size size_in_device_pixels =
+          image->Size(kRespectImageOrientation);
+      if (size_in_device_pixels.IsEmpty() ||
+          !ui::Cursor::AreDimensionsValidForWeb(size_in_device_pixels, scale)) {
+        continue;
       }
 
       // Convert from DIP to physical pixels.
@@ -727,49 +711,43 @@ std::optional<ui::Cursor> EventHandler::SelectCursor(
           image->AsSkBitmapForCurrentFrame(kRespectImageOrientation),
           DetermineHotSpot(*image, hot_spot_specified, hot_spot), scale);
 
-      // For large cursors below the max size, limit their ability to cover UI
-      // elements by removing them when they are not fully contained by the
-      // visual viewport. Careful, we need to make sure to translate coordinate
-      // spaces if we are in an OOPIF.
+      // Limit custom cursors from covering UI elements by removing them when
+      // they are not fully contained by the visual viewport. Careful, we need
+      // to make sure to translate coordinate spaces if we are in an OOPIF.
       //
       // TODO(csharrison): Consider sending a fallback cursor in the IPC to the
-      // browser process so we can do that calculation there instead, this would
-      // ensure even a compromised renderer could not obscure browser UI with a
-      // large cursor. Also, consider augmenting the intervention to drop the
-      // cursor for iframes if the cursor image obscures content in the parent
-      // frame.
+      // browser process so we can do that calculation there instead. Also,
+      // consider augmenting the intervention to drop the cursor for iframes if
+      // the cursor image obscures content in the parent frame.
       gfx::SizeF custom_bitmap_size(custom_cursor.custom_bitmap().width(),
                                     custom_cursor.custom_bitmap().height());
       custom_bitmap_size.Scale(1.f / custom_cursor.image_scale_factor());
-      if (custom_bitmap_size.width() > kMaximumCursorSizeWithoutFallback ||
-          custom_bitmap_size.height() > kMaximumCursorSizeWithoutFallback) {
-        PhysicalOffset ancestor_location =
-            frame_->ContentLayoutObject()->LocalToAncestorPoint(
-                location.Point(),
-                nullptr,  // no ancestor maps all the way up the hierarchy
-                kTraverseDocumentBoundaries | kApplyRemoteMainFrameTransform);
+      PhysicalOffset ancestor_location =
+          frame_->ContentLayoutObject()->LocalToAncestorPoint(
+              location.Point(),
+              nullptr,  // no ancestor maps all the way up the hierarchy
+              {MapCoordinatesMode::kTraverseDocumentBoundaries,
+               MapCoordinatesMode::kApplyRemoteMainFrameTransform});
 
-        // Check the cursor rect with device and accessibility scaling applied.
-        const float scale_factor =
-            cursor_accessibility_scale_factor_ *
-            (image->IsSVGImage() ? 1.f : device_scale_factor);
-        gfx::SizeF scaled_size(custom_bitmap_size);
-        scaled_size.Scale(scale_factor);
-        gfx::PointF scaled_hot_spot(custom_cursor.custom_hotspot());
-        scaled_hot_spot.Scale(scale_factor /
-                              custom_cursor.image_scale_factor());
-        PhysicalRect cursor_rect(
-            ancestor_location -
-                PhysicalOffset::FromPointFFloor(scaled_hot_spot),
-            PhysicalSize::FromSizeFFloor(scaled_size));
+      // Check the cursor rect with device and accessibility scaling applied.
+      const float scale_factor =
+          cursor_accessibility_scale_factor_ *
+          (image->IsSVGImage() ? 1.f : device_scale_factor);
+      gfx::SizeF scaled_size(custom_bitmap_size);
+      scaled_size.Scale(scale_factor);
+      gfx::PointF scaled_hot_spot(custom_cursor.custom_hotspot());
+      scaled_hot_spot.Scale(scale_factor / custom_cursor.image_scale_factor());
+      PhysicalRect cursor_rect(
+          ancestor_location - PhysicalOffset::FromPointFFloor(scaled_hot_spot),
+          PhysicalSize::FromSizeFFloor(scaled_size));
 
-        PhysicalRect frame_rect(page->GetVisualViewport().VisibleContentRect());
-        frame_->ContentLayoutObject()->MapToVisualRectInAncestorSpace(
-            nullptr, frame_rect);
+      PhysicalRect frame_rect(
+          page->GetVisualViewport().VisibleContentRect(kExcludeScrollbars));
+      frame_->ContentLayoutObject()->MapToVisualRectInAncestorSpace(nullptr,
+                                                                    frame_rect);
 
-        if (!frame_rect.Contains(cursor_rect)) {
-          continue;
-        }
+      if (!frame_rect.Contains(cursor_rect)) {
+        continue;
       }
 
       return custom_cursor;
@@ -916,8 +894,14 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
   if (subframe) {
     WebInputEventResult result = PassMousePressEventToSubframe(mev, subframe);
     if (mouse_event_manager_->MousePressed()) {
-      capturing_mouse_events_element_ = mev.InnerElement();
-      capturing_subframe_element_ = mev.InnerElement();
+      if (RuntimeEnabledFeatures::SubframeMouseCaptureOwnerEnabled()) {
+        Element* subframe_owner = subframe->DeprecatedLocalOwner();
+        capturing_mouse_events_element_ =
+            subframe_owner ? subframe_owner : mev.InnerElement();
+      } else {
+        capturing_mouse_events_element_ = mev.InnerElement();
+      }
+      capturing_subframe_element_ = capturing_mouse_events_element_;
     }
 
     mouse_event_manager_->InvalidateClick();
@@ -942,7 +926,8 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
   }
 
   LocalFrame::NotifyUserActivation(
-      frame_, mojom::blink::UserActivationNotificationType::kInteraction);
+      frame_, mojom::blink::UserActivationNotificationType::kInteraction,
+      RuntimeEnabledFeatures::TrustedUserActivationTriggersEnabled());
 
   if (RuntimeEnabledFeatures::MiddleClickAutoscrollEnabled()) {
     // We store whether middle click autoscroll is in progress before calling
@@ -965,6 +950,13 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
 
   if (!mouse_event.FromTouch())
     frame_->Selection().SetCaretBlinkingSuspended(true);
+
+  if (mev.GetHitTestResult().InnerNode() &&
+      mouse_event.button == WebPointerProperties::Button::kLeft) {
+    HitTestResult result = mev.GetHitTestResult();
+    result.SetToShadowHostIfInUAShadowRoot();
+    frame_->GetChromeClient().WillDispatchPointerDown(*result.InnerNode());
+  }
 
   WebInputEventResult event_result = DispatchMousePointerEvent(
       WebInputEvent::Type::kPointerDown, mev.InnerPossiblyPseudoElement(),
@@ -1032,7 +1024,7 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
     DCHECK_EQ(WebInputEvent::Type::kMouseDown, mouse_event.GetType());
     HitTestResult result = mev.GetHitTestResult();
     result.SetToShadowHostIfInUAShadowRoot();
-    frame_->GetChromeClient().OnMouseDown(*result.InnerNode());
+    frame_->GetChromeClient().DidDispatchMouseDown(*result.InnerNode());
   }
 
   return event_result;
@@ -1073,12 +1065,6 @@ void EventHandler::HandleMouseLeaveEvent(const WebMouseEvent& event) {
   if (page)
     page->GetChromeClient().ClearToolTip(*frame_);
 
-  WebLinkPreviewTriggerer* triggerer =
-      frame_->GetOrCreateLinkPreviewTriggerer();
-  if (triggerer) {
-    triggerer->MaybeChangedKeyEventModifier(WebInputEvent::kNoModifiers);
-  }
-
   HandleMouseMoveOrLeaveEvent(event, Vector<WebMouseEvent>(),
                               Vector<WebMouseEvent>());
   pointer_event_manager_->RemoveLastMousePosition();
@@ -1106,6 +1092,11 @@ WebInputEventResult EventHandler::HandleMouseMoveOrLeaveEvent(
         frame_->GetDocument()->GetAnchorElementInteractionTracker();
     if (tracker) {
       tracker->OnMouseMoveEvent(mouse_event);
+    }
+
+    if (MenuSafeTriangle* safe_triangle =
+            frame_->GetDocument()->GetMenuSafeTriangle()) {
+      safe_triangle->Recheck();
     }
   }
 
@@ -1368,11 +1359,9 @@ static LocalFrame* LocalFrameFromTargetNode(Node* target) {
     return DynamicTo<LocalFrame>(html_frame_base_element->ContentFrame());
   }
 
-  if (RuntimeEnabledFeatures::DragAndDropPluginElementSupportEnabled()) {
-    auto* html_plugin_element = DynamicTo<HTMLPlugInElement>(target);
-    if (html_plugin_element) {
-      return DynamicTo<LocalFrame>(html_plugin_element->ContentFrame());
-    }
+  auto* html_plugin_element = DynamicTo<HTMLPlugInElement>(target);
+  if (html_plugin_element) {
+    return DynamicTo<LocalFrame>(html_plugin_element->ContentFrame());
   }
 
   return nullptr;
@@ -1450,17 +1439,9 @@ WebInputEventResult EventHandler::UpdateDragAndDrop(
       event_result = target_frame->GetEventHandler().UpdateDragAndDrop(
           event, data_transfer);
     } else if (drag_target_) {
-      Element* related_target = new_target;
-      if (RuntimeEnabledFeatures::DontLeakShadowTreesInDragEventsEnabled() &&
-          related_target) {
-        // Avoid exposing the shadow DOM details to the drag target.
-        // See https://crbug.com/328662546.
-        related_target =
-            &drag_target_->GetTreeScope().Retarget(*related_target);
-      }
-      mouse_event_manager_->DispatchDragEvent(
-          event_type_names::kDragleave, drag_target_.Get(), related_target,
-          event, data_transfer);
+      mouse_event_manager_->DispatchDragEvent(event_type_names::kDragleave,
+                                              drag_target_.Get(), new_target,
+                                              event, data_transfer);
     }
 
     if (new_target) {
@@ -1744,10 +1725,21 @@ WebInputEventResult EventHandler::HandleGestureEvent(
     UpdateGestureTargetNodeForMouseEvent(targeted_event);
 
   // Route to the correct frame.
+  if (auto unbounded_result =
+          event_handling_util::SubframeForActiveUnboundedElement(
+              frame_, targeted_event.Event().PositionInRootFrame())) {
+    GestureEventWithHitTestResults subframe_event(targeted_event.Event(),
+                                                  unbounded_result->location,
+                                                  unbounded_result->result);
+    return unbounded_result->frame->GetEventHandler().HandleGestureEventInFrame(
+        subframe_event);
+  }
+
   if (LocalFrame* inner_frame =
-          targeted_event.GetHitTestResult().InnerNodeFrame())
+          targeted_event.GetHitTestResult().InnerNodeFrame()) {
     return inner_frame->GetEventHandler().HandleGestureEventInFrame(
         targeted_event);
+  }
 
   // No hit test result, handle in root instance. Perhaps we should just return
   // false instead?
@@ -2202,7 +2194,14 @@ WebInputEventResult EventHandler::SendContextMenuEvent(
 
   PhysicalOffset position_in_contents(v->ConvertFromRootFrame(
       gfx::ToFlooredPoint(event.PositionInRootFrame())));
-  HitTestRequest request(HitTestRequest::kActive);
+  HitTestRequest::HitTestRequestType hit_type = HitTestRequest::kActive;
+  if (RuntimeEnabledFeatures::LongPressReleasesActiveStateEnabled()) {
+    // This hit test must not modify the hover/active state. The input event
+    // handler calling into this method should have done it by now
+    // (https://crbug.com/358393574).
+    hit_type |= HitTestRequest::kReadOnly;
+  }
+  HitTestRequest request(hit_type);
   Document& document = *frame_->GetDocument();
   MouseEventWithHitTestResults mev =
       document.PerformMouseEventHitTest(request, position_in_contents, event);
@@ -2229,6 +2228,25 @@ WebInputEventResult EventHandler::SendContextMenuEvent(
   return result;
 }
 
+// The contextmenu event is dispatched from the browser process or from
+// in-renderer touch selection code paths, without a real input event to
+// inherit the pointer type from.
+static bool IsTouchMenuSourceType(
+    ui::mojom::blink::MenuSourceType source_type) {
+  switch (source_type) {
+    case ui::mojom::blink::MenuSourceType::kTouch:
+    case ui::mojom::blink::MenuSourceType::kLongPress:
+    case ui::mojom::blink::MenuSourceType::kLongTap:
+    case ui::mojom::blink::MenuSourceType::kTouchEditMenu:
+    case ui::mojom::blink::MenuSourceType::kTouchHandle:
+    case ui::mojom::blink::MenuSourceType::kAdjustSelection:
+    case ui::mojom::blink::MenuSourceType::kAdjustSelectionReset:
+      return true;
+    default:
+      return false;
+  }
+}
+
 static bool ShouldShowContextMenuAtSelection(const FrameSelection& selection) {
   // TODO(editing-dev): The use of UpdateStyleAndLayout
   // needs to be audited.  See http://crbug.com/590369 for more details.
@@ -2236,7 +2254,7 @@ static bool ShouldShowContextMenuAtSelection(const FrameSelection& selection) {
       DocumentUpdateReason::kContextMenu);
 
   const VisibleSelection& visible_selection =
-      selection.ComputeVisibleSelectionInDOMTree();
+      selection.ComputeVisibleSelectionInDomTree();
   if (!visible_selection.IsRange() && !visible_selection.RootEditableElement())
     return false;
   return selection.SelectionHasFocus();
@@ -2244,7 +2262,7 @@ static bool ShouldShowContextMenuAtSelection(const FrameSelection& selection) {
 
 WebInputEventResult EventHandler::ShowNonLocatedContextMenu(
     Element* override_target_element,
-    WebMenuSourceType source_type) {
+    ui::mojom::blink::MenuSourceType source_type) {
   LocalFrameView* view = frame_->View();
   if (!view)
     return WebInputEventResult::kNotHandled;
@@ -2267,8 +2285,8 @@ WebInputEventResult EventHandler::ShowNonLocatedContextMenu(
 
     // Enclose the selection rect fully between the handles. If the handles are
     // on the same line, the selection rect is empty.
-    const SelectionInDOMTree& visible_selection =
-        selection.ComputeVisibleSelectionInDOMTree().AsSelection();
+    const SelectionInDomTree& visible_selection =
+        selection.ComputeVisibleSelectionInDomTree().AsSelection();
     const PositionWithAffinity start_position(
         visible_selection.ComputeStartPosition(), visible_selection.Affinity());
     const gfx::Point start_point =
@@ -2352,6 +2370,10 @@ WebInputEventResult EventHandler::ShowNonLocatedContextMenu(
       WebPointerProperties::Button::kNoButton, /* clickCount */ 0,
       WebInputEvent::kNoModifiers, base::TimeTicks::Now(), source_type);
   mouse_event.id = PointerEventFactory::kMouseId;
+  if (base::FeatureList::IsEnabled(features::kContextMenuPointerTypeForTouch) &&
+      IsTouchMenuSourceType(source_type)) {
+    mouse_event.pointer_type = WebPointerProperties::PointerType::kTouch;
+  }
 
   // TODO(dtapuska): Transition the mouseEvent to be created really in viewport
   // coordinates instead of root frame coordinates.
@@ -2474,6 +2496,10 @@ WebInputEventResult EventHandler::KeyEvent(
 void EventHandler::DefaultKeyboardEventHandler(KeyboardEvent* event) {
   keyboard_event_manager_->DefaultKeyboardEventHandler(
       event, mouse_event_manager_->MousePressNode());
+}
+
+bool EventHandler::DefaultTabEventHandler(KeyboardEvent* event) {
+  return keyboard_event_manager_->DefaultTabEventHandler(event);
 }
 
 void EventHandler::DragSourceEndedAt(

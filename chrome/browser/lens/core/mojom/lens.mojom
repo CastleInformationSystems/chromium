@@ -59,19 +59,6 @@ interface LensPageHandlerFactory {
                     pending_remote<LensPage> page);
 };
 
-// Dynamic theme colors.
-struct OverlayTheme {
-  skia.mojom.SkColor primary;
-  skia.mojom.SkColor shader_layer_1;
-  skia.mojom.SkColor shader_layer_2;
-  skia.mojom.SkColor shader_layer_3;
-  skia.mojom.SkColor shader_layer_4;
-  skia.mojom.SkColor shader_layer_5;
-  skia.mojom.SkColor scrim;
-  skia.mojom.SkColor surface_container_highest_light;
-  skia.mojom.SkColor surface_container_highest_dark;
-  skia.mojom.SkColor selection_element;
-};
 
 // Browser-side handler for requests from WebUI page. (TypeScript -> C++)
 interface LensPageHandler {
@@ -194,18 +181,6 @@ interface LensPageHandler {
   // Records a semantic event for the lens overlay.
   RecordLensOverlaySemanticEvent(SemanticEvent event);
 
-  // Requests to show a feature promo on the translate button. This is a no-op
-  // if the promo show fails for reasons listed out at
-  // //components/user_education/common/feature_promo/feature_promo_result.h.
-  // The most common
-  // failures are due to the anchor not being visible or it has already been
-  // shown and dismissed.
-  MaybeShowTranslateFeaturePromo();
-
-  // Requests to close the feature promo on the translate button with a
-  // parameter denoting whether the feature was engaged. A no-op if no promo is
-  // showing.
-  MaybeCloseTranslateFeaturePromo(bool feature_engaged);
 
   // Requests to fetch the supported languages from the translate server.
   // Returns the supported source and target languages to translate from and to.
@@ -261,8 +236,6 @@ interface LensPage {
   // cropped from the page screenshot.
   RegionTextReceived(Text text, bool is_injected_image);
 
-  // Passes the dynamic theme to WebUI.
-  ThemeReceived(OverlayTheme theme);
 
   // Sets whether the contextual searchbox should be shown to the user.
   ShouldShowContextualSearchBox(bool should_show);

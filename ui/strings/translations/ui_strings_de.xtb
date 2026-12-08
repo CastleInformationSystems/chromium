@@ -1,7 +1,6 @@
 <?xml version="1.0" ?>
 <!DOCTYPE translationbundle>
 <translationbundle lang="de">
-<translation id="1028699632127661925">Wird an <ph name="DEVICE_NAME" /> gesendet…</translation>
 <translation id="111910763555783249">Benachrichtigungseinstellungen</translation>
 <translation id="1127811143501539442">{DAYS,plural, =1{vor 1 Tag}other{vor # Tagen}}</translation>
 <translation id="1156623771253174079">{SECONDS,plural, =1{vor 1 Minute}other{vor # Minuten}}</translation>
@@ -12,7 +11,6 @@
 <translation id="1253734725326687145">Berührungsziel wurde nach oben rechts verschoben. Hier tippen.</translation>
 <translation id="1266864766717917324"><ph name="CONTENT_TYPE" /> konnte nicht geteilt werden</translation>
 <translation id="1269641567813814718">Win</translation>
-<translation id="1291104554099683393">Bitte teile den Text in mehrere Abschnitte ein.</translation>
 <translation id="1293699935367580298">Esc</translation>
 <translation id="1368832886055348810">Rechtsläufig</translation>
 <translation id="1383876407941801731">Suchen</translation>
@@ -39,13 +37,11 @@
 <translation id="1901303067676059328">&amp;Alles auswählen</translation>
 <translation id="19085484004813472">Dies ist eine neue Funktion</translation>
 <translation id="2006524834898217237">Prüfe, ob das Gerät mit dem Internet verbunden ist.</translation>
-<translation id="208586643495776849">Versuche es bitte noch einmal</translation>
 <translation id="2111134541987263231">Aktiviere die Option <ph name="BEGIN_BOLD" />Im Inkognitomodus zulassen<ph name="END_BOLD" /></translation>
 <translation id="2141853158323869627">{DAYS,plural, =1{1 Tag}other{# Tage}}</translation>
 <translation id="2148716181193084225">Heute</translation>
 <translation id="2168039046890040389">Nach oben</translation>
 <translation id="2190355936436201913">(leer)</translation>
-<translation id="2192232475740621500">Niedrige Anzeigedichte verwenden</translation>
 <translation id="2267918077332197517">Alle Benachrichtigungen von dieser Website blockieren</translation>
 <translation id="2283117145434822734">F6</translation>
 <translation id="2289052229480071835">Tippe auf die Zielelemente auf dem Bildschirm.</translation>
@@ -57,7 +53,6 @@
 <translation id="2388990488038464401">Möchtest du diese Nummer auf deinem Smartphone anrufen?</translation>
 <translation id="2435457462613246316">Passwort anzeigen</translation>
 <translation id="24452542372838207">Benachrichtigung erweitern</translation>
-<translation id="2445449901874883781">Hohe Anzeigedichte verwenden</translation>
 <translation id="2448407890032181691">Berührungsziel wurde nach rechts unten verschoben. Hier tippen.</translation>
 <translation id="2482878487686419369">Benachrichtigungen</translation>
 <translation id="2497284189126895209">Alle Dateien</translation>
@@ -70,7 +65,6 @@
 <translation id="2586657967955657006">Zwischenablage</translation>
 <translation id="2653844658857826081">Neu</translation>
 <translation id="2666092431469916601">Oben</translation>
-<translation id="2701330563083355633">Geteilt von <ph name="DEVICE_NAME" /></translation>
 <translation id="2824719307700604149">{YEARS,plural, =1{vor 1 Jahr}other{vor # Jahren}}</translation>
 <translation id="2878511608894704031">Alle löschen</translation>
 <translation id="2907671656515444832">{DAYS,plural, =1{in 1 T.}other{in # T.}}</translation>
@@ -89,12 +83,11 @@
 <translation id="3306688585798492231">Integriertes Display</translation>
 <translation id="335581015389089642">Sprachausgabe</translation>
 <translation id="3372635229069101468">Klicke auf <ph name="BEGIN_BOLD" />Details<ph name="END_BOLD" /></translation>
-<translation id="3389286852084373014">SMS zu lang</translation>
 <translation id="3406306243914553062">HTML-Inhalte</translation>
 <translation id="3600566671520689681">{DAYS,plural, =1{1 Tag übrig}other{# Tage übrig}}</translation>
 <translation id="3600969208114796418"><ph name="SAVEAS_EXTENSION_TYPE" />-Datei</translation>
 <translation id="3608915363409716668">&gt;<ph name="MAXIMUM_VALUE" /></translation>
-<translation id="3618849550573277856">"<ph name="LOOKUP_STRING" />" nachschlagen</translation>
+<translation id="3618849550573277856">„<ph name="LOOKUP_STRING" />“ nachschlagen</translation>
 <translation id="3622035490309591977">Zwischenablagenverlauf</translation>
 <translation id="364720409959344976">Ordner zum Hochladen auswählen</translation>
 <translation id="3660179305079774227">Aufwärtspfeil</translation>
@@ -110,6 +103,7 @@
 <translation id="4031910098617850788">F5</translation>
 <translation id="40579289237549812">{UNREAD_NOTIFICATIONS,plural, =1{1 ungelesene Benachrichtigung}other{# ungelesene Benachrichtigungen}}</translation>
 <translation id="41501027364808384">{COUNT,plural, =1{Aktiviere die folgende Erweiterung im Inkognitomodus:}other{Aktiviere die folgenden Erweiterungen im Inkognitomodus:}}</translation>
+<translation id="4230098358142093034">Startseite</translation>
 <translation id="4266252015790371705">{MONTHS,plural, =1{vor 1 Monat}other{vor # Monaten}}</translation>
 <translation id="4277033906326892359">Spalte „<ph name="COLUMN_NAME" />“ in aufsteigender Reihenfolge</translation>
 <translation id="4289300219472526559">Sprachausgabe starten</translation>
@@ -131,7 +125,6 @@
 <translation id="5046499563572181734">Hier tippen</translation>
 <translation id="5076340679995252485">&amp;Einfügen</translation>
 <translation id="520299402983819650"><ph name="QUANTITY" /> PB</translation>
-<translation id="5278860589123563674">Fehler beim Senden</translation>
 <translation id="5283101102242354279">So aktivierst du eine Erweiterung im Inkognitomodus:</translation>
 <translation id="528468243742722775">Ende</translation>
 <translation id="5329858601952122676">&amp;Löschen</translation>
@@ -150,7 +143,6 @@
 <translation id="5768079895599174203">{DAYS,plural, =1{1 Tag und  }other{# Tage und  }}</translation>
 <translation id="5789643057113097023">.</translation>
 <translation id="5843690142429128814">Bild.</translation>
-<translation id="5860491529813859533">Aktivieren</translation>
 <translation id="5866104238061687188">{YEARS,plural, =1{in 1 J.}other{in # J.}}</translation>
 <translation id="588258955323874662">Vollbild</translation>
 <translation id="5906667377645263094">{SECONDS,plural, =1{1 Sekunde übrig}other{# Sekunden übrig}}</translation>
@@ -191,7 +183,6 @@
 <translation id="6965382102122355670">OK</translation>
 <translation id="6974053822202609517">Linksläufig</translation>
 <translation id="7052633198403197513">F1</translation>
-<translation id="7170202025028120564">Die Displayeinstellungen deiner App werden beim nächsten Neustart übernommen.</translation>
 <translation id="7222373446505536781">F11</translation>
 <translation id="7238427729722629793">{MINUTES,plural, =1{1 min übrig}other{# min übrig}}</translation>
 <translation id="7252604552361840748">Suche nach der Erweiterung oben</translation>
@@ -201,6 +192,7 @@
 <translation id="7410957453383678442">{MINUTES,plural, =1{1 Minute übrig}other{# Minuten übrig}}</translation>
 <translation id="7437971918971306061">Spalte <ph name="COLUMN_NAME" /> nicht sortiert.</translation>
 <translation id="7460907917090416791"><ph name="QUANTITY" /> TB</translation>
+<translation id="7485236722522518129">F4</translation>
 <translation id="7507604095951736240">Emojis</translation>
 <translation id="7620655452534002301">Entfernt.</translation>
 <translation id="7658239707568436148">Abbrechen</translation>
@@ -247,7 +239,6 @@
 <translation id="9170848237812810038">&amp;Rückgängig</translation>
 <translation id="9195990613383871904">Morgen</translation>
 <translation id="928628199082367701">Super</translation>
-<translation id="932327136139879170">Privat</translation>
 <translation id="944069440740578670">Ungelesene Benachrichtigungen</translation>
 <translation id="966963601246348639">{SECONDS,plural, =1{vor 1 Sekunde}other{vor # Sekunden}}</translation>
 </translationbundle>

@@ -26,7 +26,7 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "url/gurl.h"
 
 // static
@@ -55,7 +55,7 @@ bool OmniboxEditModel::AskJatter(base::TimeTicks match_selection_timestamp) {
   // Jatter provider don't show Ask Jatter anywhere, so the shortcut is off too.
   AutocompleteProvider* jatter_provider = nullptr;
   for (const auto& provider : autocomplete_controller()->providers()) {
-    if (provider->type() == AutocompleteProvider::TYPE_JATTER) {
+    if (provider->type() == AutocompleteProvider::Type::kJatter) {
       jatter_provider = provider.get();
       break;
     }
@@ -73,7 +73,7 @@ bool OmniboxEditModel::AskJatter(base::TimeTicks match_selection_timestamp) {
   }
 
   OpenMatch(OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch),
-            *std::move(match), WindowOpenDisposition::CURRENT_TAB,
+            *std::move(match), ui::mojom::WindowOpenDisposition::kCurrentTab,
             /*alternate_nav_url=*/GURL(), /*pasted_text=*/std::u16string(),
             match_selection_timestamp);
   return true;

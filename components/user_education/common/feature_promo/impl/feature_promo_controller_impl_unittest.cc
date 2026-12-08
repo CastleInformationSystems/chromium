@@ -19,8 +19,10 @@
 #include "components/user_education/common/feature_promo/feature_promo_session_policy.h"
 #include "components/user_education/common/feature_promo/feature_promo_specification.h"
 #include "components/user_education/common/help_bubble/help_bubble_params.h"
+#include "components/user_education/common/user_education_data.h"
 #include "components/user_education/test/feature_promo_controller_test_base.h"
 #include "components/user_education/test/mock_user_education_context.h"
+#include "components/user_education/test/test_help_bubble.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
@@ -112,7 +114,7 @@ class FeaturePromoControllerQueueTest
         std::make_unique<TestPromoController<TestFeaturePromoControllerImpl>>(
             &tracker(), &promo_registry(), &help_bubble_factory_registry(),
             &storage_service(), &session_policy(), &tutorial_service(),
-            &messaging_controller());
+            messaging_controller());
     result->Init();
     test_promo_controller_ = result.get();
     return result;
@@ -200,8 +202,9 @@ TEST_F(FeaturePromoControllerQueueTest, QueueTwoPromosTogetherBothAreEligible) {
                                              promo_context());
   });
 
-  EXPECT_ASYNC_CALL_IN_SCOPE(result2, Run(FeaturePromoResult::Success()),
-                             GetHelpBubble()->Close());
+  EXPECT_ASYNC_CALL_IN_SCOPE(
+      result2, Run(FeaturePromoResult::Success()),
+      GetHelpBubble()->Close(HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(FeaturePromoControllerQueueTest,
@@ -226,7 +229,9 @@ TEST_F(FeaturePromoControllerQueueTest,
                              { anchor_element().Show(); });
 
   // The second promo can show right away.
-  EXPECT_ASYNC_CALL_IN_SCOPE(result2, Run, GetHelpBubble()->Close());
+  EXPECT_ASYNC_CALL_IN_SCOPE(
+      result2, Run,
+      GetHelpBubble()->Close(HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(FeaturePromoControllerQueueTest,
@@ -300,8 +305,9 @@ TEST_F(FeaturePromoControllerQueueTest, QueueMidThenLowPriority) {
     promo_controller().MaybeShowStartupPromo(std::move(params2),
                                              promo_context());
   });
-  EXPECT_ASYNC_CALL_IN_SCOPE(result2, Run(FeaturePromoResult::Success()),
-                             GetHelpBubble()->Close());
+  EXPECT_ASYNC_CALL_IN_SCOPE(
+      result2, Run(FeaturePromoResult::Success()),
+      GetHelpBubble()->Close(HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(FeaturePromoControllerQueueTest, QueueLowThenMidPriority) {
@@ -323,8 +329,9 @@ TEST_F(FeaturePromoControllerQueueTest, QueueLowThenMidPriority) {
     promo_controller().MaybeShowStartupPromo(std::move(params),
                                              promo_context());
   });
-  EXPECT_ASYNC_CALL_IN_SCOPE(result2, Run(FeaturePromoResult::Success()),
-                             GetHelpBubble()->Close());
+  EXPECT_ASYNC_CALL_IN_SCOPE(
+      result2, Run(FeaturePromoResult::Success()),
+      GetHelpBubble()->Close(HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(FeaturePromoControllerQueueTest, QueueHighThenLowPriority) {
@@ -344,8 +351,9 @@ TEST_F(FeaturePromoControllerQueueTest, QueueHighThenLowPriority) {
     promo_controller().MaybeShowStartupPromo(std::move(params2),
                                              promo_context());
   });
-  EXPECT_ASYNC_CALL_IN_SCOPE(result2, Run(FeaturePromoResult::Success()),
-                             GetHelpBubble()->Close());
+  EXPECT_ASYNC_CALL_IN_SCOPE(
+      result2, Run(FeaturePromoResult::Success()),
+      GetHelpBubble()->Close(HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(FeaturePromoControllerQueueTest, QueueLowThenHighPriority) {
@@ -367,8 +375,9 @@ TEST_F(FeaturePromoControllerQueueTest, QueueLowThenHighPriority) {
     promo_controller().MaybeShowStartupPromo(std::move(params),
                                              promo_context());
   });
-  EXPECT_ASYNC_CALL_IN_SCOPE(result2, Run(FeaturePromoResult::Success()),
-                             GetHelpBubble()->Close());
+  EXPECT_ASYNC_CALL_IN_SCOPE(
+      result2, Run(FeaturePromoResult::Success()),
+      GetHelpBubble()->Close(HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(FeaturePromoControllerQueueTest, DemoOverridesOtherPromos) {
@@ -417,8 +426,9 @@ TEST_F(FeaturePromoControllerQueueTest, ShowHighThenQueueLowPriority) {
   });
 
   promo_controller().MaybeShowStartupPromo(std::move(params2), promo_context());
-  EXPECT_ASYNC_CALL_IN_SCOPE(result2, Run(FeaturePromoResult::Success()),
-                             GetHelpBubble()->Close());
+  EXPECT_ASYNC_CALL_IN_SCOPE(
+      result2, Run(FeaturePromoResult::Success()),
+      GetHelpBubble()->Close(HelpBubble::CloseReason::kProgrammaticallyClosed));
 }
 
 TEST_F(FeaturePromoControllerQueueTest, ShowLowThenQueueHighPriority) {
@@ -782,6 +792,56 @@ TEST_F(FeaturePromoControllerQueueTest, CallsTestCallbackOnFailure) {
           FeaturePromoResult(FeaturePromoResult::kAnchorNotVisible)),
       promo_controller().MaybeShowPromo(kIPHTestLowPriorityToast,
                                         promo_context()));
+}
+
+TEST_F(FeaturePromoControllerQueueTest,
+       GetCurrentPromoSpecificationForAnchor_CloseAndContinue) {
+  EXPECT_EQ(nullptr, promo_controller().GetCurrentPromoSpecificationForAnchor(
+                         kAnchorElementId));
+  UNCALLED_MOCK_CALLBACK(FeaturePromoController::ShowPromoResultCallback,
+                         result);
+  FeaturePromoParams params(kIPHTestLowPriorityToast);
+  params.show_promo_result_callback = result.Get();
+  EXPECT_ASYNC_CALL_IN_SCOPE(result, Run(FeaturePromoResult::Success()),
+                             promo_controller().MaybeShowStartupPromo(
+                                 std::move(params), promo_context()));
+  const auto* const spec =
+      promo_controller().GetCurrentPromoSpecificationForAnchor(
+          kAnchorElementId);
+  ASSERT_NE(nullptr, spec);
+  ASSERT_EQ(&kIPHTestLowPriorityToast, spec->feature());
+  {
+    auto handle = promo_controller().CloseBubbleAndContinuePromo(
+        kIPHTestLowPriorityToast);
+    EXPECT_EQ(nullptr, promo_controller().GetCurrentPromoSpecificationForAnchor(
+                           kAnchorElementId));
+  }
+  EXPECT_EQ(nullptr, promo_controller().GetCurrentPromoSpecificationForAnchor(
+                         kAnchorElementId));
+}
+
+TEST_F(FeaturePromoControllerQueueTest,
+       GetCurrentPromoSpecificationForAnchor_CloseBubble) {
+  EXPECT_EQ(nullptr, promo_controller().GetCurrentPromoSpecificationForAnchor(
+                         kAnchorElementId));
+  UNCALLED_MOCK_CALLBACK(FeaturePromoController::ShowPromoResultCallback,
+                         result);
+  FeaturePromoParams params(kIPHTestLowPriorityToast);
+  params.show_promo_result_callback = result.Get();
+  EXPECT_ASYNC_CALL_IN_SCOPE(result, Run(FeaturePromoResult::Success()),
+                             promo_controller().MaybeShowStartupPromo(
+                                 std::move(params), promo_context()));
+  const auto* const spec =
+      promo_controller().GetCurrentPromoSpecificationForAnchor(
+          kAnchorElementId);
+  ASSERT_NE(nullptr, spec);
+  ASSERT_EQ(&kIPHTestLowPriorityToast, spec->feature());
+  promo_controller()
+      .promo_bubble_for_testing()
+      ->AsA<test::TestHelpBubble>()
+      ->SimulateDismiss();
+  EXPECT_EQ(nullptr, promo_controller().GetCurrentPromoSpecificationForAnchor(
+                         kAnchorElementId));
 }
 
 class FeaturePromoControllerQueueNoInitializationTest

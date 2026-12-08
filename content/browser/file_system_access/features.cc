@@ -11,12 +11,19 @@
 
 namespace content::features {
 
+// When enabled, `FileSystemAccessFileHandleImpl::AsBlob()` performs a sensitive
+// entry access check unless the handle is exempt (e.g., OS-initiated
+// single-file handles). When disabled, `AsBlob()` does not perform the
+// blocklist check.
+BASE_FEATURE(kFileSystemAccessAsBlobBlocklistCheck,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // TODO(crbug.com/40896420): Remove this flag eventually.
 // TODO(b/354661640): Temporarily disable this flag while investigating CrOS
 // file saving issue.
 //
-// When enabled, GetFile() and GetEntries() on a directory handle performs
-// the blocklist check on child file handles.
+// When enabled, GetFile() and GetEntries() on a directory handle perform the
+// blocklist check.
 BASE_FEATURE(kFileSystemAccessDirectoryIterationBlocklistCheck,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -26,6 +33,9 @@ BASE_FEATURE(kFileSystemAccessDirectoryIterationBlocklistCheck,
 // limit.
 BASE_FEATURE(kFileSystemAccessObserverQuotaLimit,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, check for hidden WebContents before showing chooser.
+BASE_FEATURE(kFileSystemAccessCheckHidden, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // On Linux, the quota limit is found by:
 // 1. Rounding down the system limit (read from
@@ -68,4 +78,20 @@ BASE_FEATURE_PARAM(size_t,
                    2 << 28  // 1/2GiB
 );
 
+// When enabled, rename in the local file system requires write permission to
+// its parent directory.
+BASE_FEATURE(kFileSystemAccessRenameRequiresParentWritePermission,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Controls whether the rename permission check is restricted to the home
+// directory.
+BASE_FEATURE_PARAM(bool,
+                   kOnlyInHomedir,
+                   &kFileSystemAccessRenameRequiresParentWritePermission,
+                   false);
+
+// When enabled, CreateFileWriter() and GetFile()/GetDirectory() with
+// create=true perform sensitive entry access checks for write operations.
+BASE_FEATURE(kFileSystemAccessWriteBlocklistCheck,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 }  // namespace content::features

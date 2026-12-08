@@ -5,6 +5,7 @@
 #include "third_party/blink/public/web/web_bundled_code_cache_generator.h"
 
 #include "base/logging.h"
+#include "base/numerics/safe_conversions.h"
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_code_cache.h"
 #include "third_party/blink/renderer/platform/loader/fetch/cached_metadata.h"
@@ -24,14 +25,18 @@ WebBundledCodeCacheGenerator::CreateSerializedCodeCacheForModule(
   v8::Local<v8::String> module_source =
       v8::String::NewFromUtf8(isolate, module_text_utf8.c_str(),
                               v8::NewStringType::kNormal,
-                              module_text_utf8.size())
+                              base::checked_cast<int>(module_text_utf8.size()))
           .ToLocalChecked();
 
+  // `resource_is_shared_cross_origin` must match
+  // `V8ScriptRunner::CompileModule()` (`true`, as CORS is enforced for module
+  // scripts) so the deserialized `Script`'s `origin_options()` matches
+  // subsequent runtime lookups in V8's per-isolate `CompilationCacheScript`.
   v8::Local<v8::String> resource_name =
       v8::String::NewFromUtf8Literal(isolate, "compiled-module");
   v8::ScriptOrigin origin(
       resource_name, /*resource_line_offset =*/0,
-      /*resource_column_offset=*/0, /*resource_is_shared_cross_origin=*/false,
+      /*resource_column_offset=*/0, /*resource_is_shared_cross_origin=*/true,
       /*script_id=*/-1,
       /*source_map_url=*/v8::Local<v8::Value>(), /*resource_is_opaque=*/false,
       /*is_wasm=*/false, /*is_module=*/true);

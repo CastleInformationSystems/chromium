@@ -31,43 +31,37 @@ namespace regional_capabilities {
 class RegionalCapabilitiesService;
 }  // namespace regional_capabilities
 
+namespace metrics {
+class ProfileMetricsService;
+}  // namespace metrics
+
 namespace search_engines {
 
 inline constexpr char
     kSearchEngineChoiceScreenProfileInitConditionsHistogram[] =
         "Search.ChoiceScreenProfileInitConditions";
-inline constexpr char kPumaSearchChoiceScreenProfileInitConditionsHistogram[] =
-    "PUMA.RegionalCapabilities.Search.ChoiceScreenProfileInitConditions";
 inline constexpr char kSearchEngineChoiceScreenNavigationConditionsHistogram[] =
     "Search.ChoiceScreenNavigationConditions";
-inline constexpr char kPumaSearchChoiceScreenNavigationConditionsHistogram[] =
-    "PUMA.RegionalCapabilities.Search.ChoiceScreenNavigationConditions";
 inline constexpr char kChoiceScreenProfileInitConditionsPostRestoreHistogram[] =
     "Search.ChoiceScreenProfileInitConditions.PostRestore";
 inline constexpr char kChoiceScreenNavigationConditionsPostRestoreHistogram[] =
     "Search.ChoiceScreenNavigationConditions.PostRestore";
 inline constexpr char kSearchEngineChoiceScreenEventsHistogram[] =
     "Search.ChoiceScreenEvents";
-inline constexpr char kPumaSearchChoiceScreenEventsHistogram[] =
-    "PUMA.RegionalCapabilities.Search.ChoiceScreenEvents";
 inline constexpr char kChoiceScreenEventsPostRestoreHistogram[] =
     "Search.ChoiceScreenEvents.PostRestore";
 inline constexpr char
     kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram[] =
         "Search.ChoiceScreenDefaultSearchEngineType";
 inline constexpr char
-    kPumaSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram[] =
-        "PUMA.RegionalCapabilities.Search.ChoiceScreenDefaultSearchEngineType";
-inline constexpr char
     kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram[] =
         "Search.ChoiceScreenDefaultSearchEngineType2";
-inline constexpr char
-    kPumaSearchEngineChoiceScreenDefaultSearchEngineType2Histogram[] =
-        "PUMA.RegionalCapabilities.Search.ChoiceScreenDefaultSearchEngineType2";
+inline constexpr char kSearchEngineCountInSettingsFullListHistogram[] =
+    "Search.EngineCountInSettings.FullList";
+inline constexpr char kSearchEngineCountInSettingsDsePickerHistogram[] =
+    "Search.EngineCountInSettings.DsePicker";
 inline constexpr char kSearchEngineChoiceScreenSelectedEngineIndexHistogram[] =
     "Search.ChoiceScreenSelectedEngineIndex";
-inline constexpr char kPumaSearchChoiceScreenSelectedEngineIndexHistogram[] =
-    "PUMA.RegionalCapabilities.Search.ChoiceScreenSelectedEngineIndex";
 inline constexpr char
     kSearchEngineChoiceScreenShowedEngineAtHistogramPattern[] =
         "Search.ChoiceScreenShowedEngineAt.Index%d";
@@ -134,8 +128,9 @@ enum class SearchEngineChoiceWipeReason {
   kInvalidMetadata = 6,
   kMissingDefaultSearchEngine = 7,
   kChoiceRemadeAfterImport = 8,
+  kProgramChanged = 9,
 
-  kMaxValue = kChoiceRemadeAfterImport,
+  kMaxValue = kProgramChanged,
 };
 
 // Exposed for testing.
@@ -249,7 +244,8 @@ class ChoiceScreenData {
 // in the search engine choice screen or in the settings page.
 void RecordChoiceScreenDefaultSearchProviderType(
     SearchEngineType engine_type,
-    ChoiceMadeLocation choice_location);
+    ChoiceMadeLocation choice_location,
+    metrics::ProfileMetricsService& profile_metrics_service);
 
 // Records the index of the search engine that was chosen by the user as it was
 // displayed on the choice screen.
@@ -262,7 +258,8 @@ void RecordChoiceScreenSelectedIndex(int selected_engine_index);
 // Don't call this directly. Instead, go through
 // `SearchEngineChoiceService::MaybeRecordChoiceScreenDisplayState()`.
 void RecordChoiceScreenPositions(
-    const std::vector<SearchEngineType>& displayed_search_engines);
+    const std::vector<SearchEngineType>& displayed_search_engines,
+    metrics::ProfileMetricsService& profile_metrics_service);
 
 // Records whether `RecordChoiceScreenPositions()` had to be skipped due to
 // a mismatch between the Variations/UMA country and the profile/choice

@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/base64.h"
@@ -53,6 +54,7 @@ namespace {
 namespace em = ::enterprise_management;
 
 using attestation::MockTpmChallengeKeySubtle;
+using attestation::TpmChallengeKeySubtleFactory;
 using ::base::test::IsJson;
 using ::base::test::ParseJsonDict;
 using ::base::test::RunOnceCallback;
@@ -453,6 +455,23 @@ class StateChangeCallbackObserver {
   MOCK_METHOD(void, StateChangeCallback, ());
 };
 
+// Replaces the next result of TpmChallengeKeySubtleFactory with a new mock
+// while the returned override is alive. The mock will be injected into the
+// worker and will live until the worker's destruction.
+[[nodiscard]] std::pair<
+    TpmChallengeKeySubtleFactory::ScopedOneshotOverrideForTesting,
+    MockTpmChallengeKeySubtle*>
+PrepareTpmChallengeKey() {
+  auto mock_tpm_challenge_key_subtle_impl =
+      std::make_unique<MockTpmChallengeKeySubtle>();
+  MockTpmChallengeKeySubtle* mock = mock_tpm_challenge_key_subtle_impl.get();
+  // NOTE: ScopedOneshotOverrideForTesting is non-movable. Relying on C++17 RVO.
+  return std::pair<
+      TpmChallengeKeySubtleFactory::ScopedOneshotOverrideForTesting,
+      MockTpmChallengeKeySubtle*>(std::move(mock_tpm_challenge_key_subtle_impl),
+                                  mock);
+}
+
 class CertProvisioningWorkerDynamicTest : public ::testing::Test {
  public:
   CertProvisioningWorkerDynamicTest() { Init(); }
@@ -469,11 +488,7 @@ class CertProvisioningWorkerDynamicTest : public ::testing::Test {
     RegisterLocalStatePrefs(testing_pref_service_.registry());
   }
 
-  void TearDown() override {
-    EXPECT_FALSE(
-        attestation::TpmChallengeKeySubtleFactory::WillReturnTestingInstance());
-    AttestationClient::Shutdown();
-  }
+  void TearDown() override { AttestationClient::Shutdown(); }
 
  protected:
   void Init() {
@@ -566,24 +581,6 @@ class CertProvisioningWorkerDynamicTest : public ::testing::Test {
               CertProvisioningWorkerState::kReadyForNextOperation);
   }
 
-  // Replaces next result of TpmChallengeKeySubtleFactory and return pointer to
-  // the mock. The mock will injected into next created worker and will live
-  // until worker's destruction. Should be called before creation of every
-  // worker.
-  MockTpmChallengeKeySubtle* PrepareTpmChallengeKey() {
-    auto mock_tpm_challenge_key_subtle_impl =
-        std::make_unique<MockTpmChallengeKeySubtle>();
-
-    MockTpmChallengeKeySubtle* tpm_challenge_key_impl =
-        mock_tpm_challenge_key_subtle_impl.get();
-
-    attestation::TpmChallengeKeySubtleFactory::SetForTesting(
-        std::move(mock_tpm_challenge_key_subtle_impl));
-
-    CHECK(tpm_challenge_key_impl);
-    return tpm_challenge_key_impl;
-  }
-
   base::RepeatingClosure GetStateChangeCallback() {
     return base::BindRepeating(
         &StateChangeCallbackObserver ::StateChangeCallback,
@@ -641,7 +638,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, SuccessWithAllStepsRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -844,7 +842,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, SuccessWithAllStepsEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -1048,7 +1047,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, SuccessWithAllStepsNoWaitingRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -1217,7 +1217,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, SuccessWithAllStepsNoWaitingEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -1382,7 +1383,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, VaChallengeRequiredRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -1434,7 +1436,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, VaChallengeRequiredEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -1484,7 +1487,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, NoProofOfPossessionRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -1563,7 +1567,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, NoProofOfPossessionEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -1780,7 +1785,8 @@ TEST_F(CertProvisioningWorkerDynamicTest,
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -1873,7 +1879,8 @@ TEST_F(CertProvisioningWorkerDynamicTest,
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -2423,7 +2430,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, TryLaterManualRetryRsaKeys) {
       process_id, CertScope::kDevice, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kDevice, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -2553,7 +2561,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, TryLaterManualRetryEcKeys) {
       process_id, CertScope::kDevice, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kDevice, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -2684,7 +2693,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, TryLaterWaitRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -2952,7 +2962,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, TryLaterWaitEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3116,7 +3127,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, TryLaterWaitForInvalidationRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3256,7 +3268,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, TryLaterWaitForInvalidationEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3396,7 +3409,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, StatusErrorHandlingRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3449,7 +3463,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, StatusErrorHandlingEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3504,7 +3519,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, ResponseErrorHandlingRsaKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3567,7 +3583,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, ResponseErrorHandlingEcKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3626,7 +3643,8 @@ TEST_F(CertProvisioningWorkerDynamicTest,
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3672,7 +3690,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, InconsistentDataErrorHandlingEcKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3718,7 +3737,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, ProfileNotFoundErrorHandlingRsaKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3765,7 +3785,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, ProfileNotFoundErrorHandlingEcKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3815,7 +3836,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, BackoffStrategyRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3891,7 +3913,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, BackoffStrategyEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -3966,7 +3989,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, RetryAuthorizeRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -4057,7 +4081,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, RetryAuthorizeEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -4358,7 +4383,8 @@ TEST_F(CertProvisioningWorkerDynamicTest,
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -4427,7 +4453,8 @@ TEST_F(CertProvisioningWorkerDynamicTest,
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -4498,7 +4525,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, RemoveRegisteredKeyRsaKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -4588,7 +4616,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, RemoveRegisteredKeyEcKeys) {
       process_id, CertScope::kUser, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
   CertProvisioningWorkerDynamic worker(
       process_id, CertScope::kUser, GetProfile(), &testing_pref_service_,
@@ -4737,7 +4766,6 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessRsaKeys) {
   std::unique_ptr<MockCertProvisioningInvalidator> mock_invalidator_obj;
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
   std::unique_ptr<CertProvisioningWorker> worker =
       CertProvisioningWorkerFactory::Get()->Create(
           process_id, kCertScope, GetProfile(), &testing_pref_service_,
@@ -4756,6 +4784,9 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessRsaKeys) {
   {
     testing::InSequence seq;
 
+    auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+        PrepareTpmChallengeKey();
+
     EXPECT_PREPARE_KEY_OK(*mock_tpm_challenge_key,
                           StartPrepareKeyStep(::attestation::ENTERPRISE_USER,
                                               /*will_register_key=*/true,
@@ -4764,32 +4795,6 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessRsaKeys) {
                                               /*profile=*/_,
                                               /*callback=*/_, /*signals=*/_),
                           KeyType::kRsa);
-
-    // Serialized in kKeypairGenerated = 1 state
-    pref_val = ParseJsonDict(base::StringPrintf(
-        R"({
-          "cert_profile_1": {
-            "cert_profile": {
-              "policy_version": "cert_profile_version_1",
-              "name": "Certificate Profile 1",
-              "profile_id": "cert_profile_1",
-              "va_enabled": true,
-              "renewal_period": 1200300,
-              "protocol_version": 2,
-              "key_type": 1
-            },
-            "cert_scope": 0,
-            "key_location": 1,
-            "process_id": "%s",
-            "attempted_va_challenge": false,
-            "attempted_proof_of_possession": false,
-            "proof_of_possession_signature": "",
-            "public_key": "%s",
-            "state": 1
-          }
-        })",
-        process_id.c_str(), kPublicKeyRsaBase64));
-    EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
 
     EXPECT_START(Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
                  StartResultOk());
@@ -4828,14 +4833,15 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessRsaKeys) {
     worker->DoStep();
   }
 
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
+
   // Recreate worker.
   {
     testing::InSequence seq;
 
     mock_invalidator_obj = MakeInvalidator(&mock_invalidator);
     EXPECT_CALL(*mock_invalidator, Register(listener_type, _)).Times(1);
-
-    mock_tpm_challenge_key = PrepareTpmChallengeKey();
 
     EXPECT_CALL(*mock_tpm_challenge_key,
                 RestorePreparedKeyState(
@@ -5080,7 +5086,6 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessEcKeys) {
   std::unique_ptr<MockCertProvisioningInvalidator> mock_invalidator_obj;
   MockCertProvisioningInvalidator* mock_invalidator = nullptr;
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
   std::unique_ptr<CertProvisioningWorker> worker =
       CertProvisioningWorkerFactory::Get()->Create(
           process_id, kCertScope, GetProfile(), &testing_pref_service_,
@@ -5099,6 +5104,9 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessEcKeys) {
   {
     testing::InSequence seq;
 
+    auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+        PrepareTpmChallengeKey();
+
     EXPECT_PREPARE_KEY_OK(*mock_tpm_challenge_key,
                           StartPrepareKeyStep(::attestation::ENTERPRISE_USER,
                                               /*will_register_key=*/true,
@@ -5107,32 +5115,6 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessEcKeys) {
                                               /*profile=*/_,
                                               /*callback=*/_, /*signals=*/_),
                           KeyType::kEc);
-
-    // Serialized in kKeypairGenerated = 1 state
-    pref_val = ParseJsonDict(base::StringPrintf(
-        R"({
-          "cert_profile_1": {
-            "cert_profile": {
-              "policy_version": "cert_profile_version_1",
-              "name": "Certificate Profile 1",
-              "profile_id": "cert_profile_1",
-              "va_enabled": true,
-              "renewal_period": 1200300,
-              "protocol_version": 2,
-              "key_type": 2
-            },
-            "cert_scope": 0,
-            "key_location": 1,
-            "process_id": "%s",
-            "attempted_va_challenge": false,
-            "attempted_proof_of_possession": false,
-            "proof_of_possession_signature": "",
-            "public_key": "%s",
-            "state": 1
-          }
-        })",
-        process_id.c_str(), kPublicKeyEcBase64));
-    EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
 
     EXPECT_START(Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
                  StartResultOk());
@@ -5171,14 +5153,15 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationSuccessEcKeys) {
     worker->DoStep();
   }
 
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
+
   // Recreate worker.
   {
     testing::InSequence seq;
 
     mock_invalidator_obj = MakeInvalidator(&mock_invalidator);
     EXPECT_CALL(*mock_invalidator, Register(listener_type, _)).Times(1);
-
-    mock_tpm_challenge_key = PrepareTpmChallengeKey();
 
     EXPECT_CALL(*mock_tpm_challenge_key,
                 RestorePreparedKeyState(
@@ -5420,7 +5403,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationOnFailureRsaKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -5444,6 +5428,10 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationOnFailureRsaKeys) {
                                               /*callback=*/_, /*signals=*/_),
                           KeyType::kRsa);
 
+    EXPECT_START(Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
+                 StartResultOk());
+
+    // Serialized in kReadyForNextOperation = 12 state
     pref_val = ParseJsonDict(base::StringPrintf(
         R"({
           "cert_profile_1": {
@@ -5462,15 +5450,16 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationOnFailureRsaKeys) {
             "attempted_proof_of_possession": false,
             "proof_of_possession_signature": "",
             "public_key": "%s",
-            "state": 1
+            "state": 12
           }
         })",
         process_id.c_str(), kPublicKeyRsaBase64));
-    EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
 
-    EXPECT_START(
-        Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
-        base::unexpected(BackendError(em::CertProvBackendError::CA_FAILURE)));
+    EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
+    EXPECT_GET_NEXT_INSTRUCTION(
+        GetNextInstruction(Eq(std::ref(provisioning_process)), /*callback=*/_),
+        base::unexpected(BackendError(
+            em::CertProvBackendError::BAD_ADAPTER_CERTIFICATE_RECEIVED)));
 
     pref_val = ParseJsonDict("{}");
     EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
@@ -5497,7 +5486,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationOnFailureEcKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -5521,6 +5511,10 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationOnFailureEcKeys) {
                                               /*callback=*/_, /*signals=*/_),
                           KeyType::kEc);
 
+    EXPECT_START(Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
+                 StartResultOk());
+
+    // Serialized in kReadyForNextOperation = 12 state
     pref_val = ParseJsonDict(base::StringPrintf(
         R"({
           "cert_profile_1": {
@@ -5539,15 +5533,16 @@ TEST_F(CertProvisioningWorkerDynamicTest, SerializationOnFailureEcKeys) {
             "attempted_proof_of_possession": false,
             "proof_of_possession_signature": "",
             "public_key": "%s",
-            "state": 1
+            "state": 12
           }
         })",
         process_id.c_str(), kPublicKeyEcBase64));
-    EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
 
-    EXPECT_START(
-        Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
-        base::unexpected(BackendError(em::CertProvBackendError::CA_FAILURE)));
+    EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
+    EXPECT_GET_NEXT_INSTRUCTION(
+        GetNextInstruction(Eq(std::ref(provisioning_process)), /*callback=*/_),
+        base::unexpected(BackendError(
+            em::CertProvBackendError::BAD_ADAPTER_CERTIFICATE_RECEIVED)));
 
     pref_val = ParseJsonDict("{}");
     EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
@@ -5574,7 +5569,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, InformationalGettersRsaKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kRsa));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -5639,7 +5635,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, InformationalGettersEcKeys) {
       process_id, kCertScope, kCertProfileId, kCertProfileVersion,
       GetPublicKeyBin(KeyType::kEc));
 
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   CertProvisioningWorkerDynamic worker(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -5708,7 +5705,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, CancelDeviceWorkerRsaKeys) {
 
   EXPECT_CALL(state_change_callback_observer_, StateChangeCallback)
       .Times(AtLeast(1));
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -5731,6 +5729,9 @@ TEST_F(CertProvisioningWorkerDynamicTest, CancelDeviceWorkerRsaKeys) {
                             /*callback=*/_, /*signals=*/_),
         KeyType::kRsa);
 
+    EXPECT_START(Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
+                 StartResultOk());
+
     pref_val = ParseJsonDict(base::StringPrintf(
         R"({
           "cert_profile_1": {
@@ -5749,14 +5750,14 @@ TEST_F(CertProvisioningWorkerDynamicTest, CancelDeviceWorkerRsaKeys) {
             "attempted_proof_of_possession": false,
             "proof_of_possession_signature": "",
             "public_key": "%s",
-            "state": 1
+            "state": 12
           }
         })",
         process_id.c_str(), kPublicKeyRsaBase64));
     EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
 
-    EXPECT_START_NO_OP(
-        Start(Eq(std::ref(provisioning_process)), /*callback=*/_));
+    EXPECT_GET_NEXT_INSTRUCTION_NO_OP(
+        GetNextInstruction(Eq(std::ref(provisioning_process)), /*callback=*/_));
 
     worker->DoStep();
   }
@@ -5796,7 +5797,8 @@ TEST_F(CertProvisioningWorkerDynamicTest, CancelDeviceWorkerEcKeys) {
 
   EXPECT_CALL(state_change_callback_observer_, StateChangeCallback)
       .Times(AtLeast(1));
-  MockTpmChallengeKeySubtle* mock_tpm_challenge_key = PrepareTpmChallengeKey();
+  auto [scoped_tpm_challenge_key_override, mock_tpm_challenge_key] =
+      PrepareTpmChallengeKey();
   auto worker = CertProvisioningWorkerFactory::Get()->Create(
       process_id, kCertScope, GetProfile(), &testing_pref_service_,
       cert_profile, &cert_provisioning_client_, MakeInvalidator(),
@@ -5819,6 +5821,9 @@ TEST_F(CertProvisioningWorkerDynamicTest, CancelDeviceWorkerEcKeys) {
                             /*callback=*/_, /*signals=*/_),
         KeyType::kEc);
 
+    EXPECT_START(Start(Eq(std::ref(provisioning_process)), /*callback=*/_),
+                 StartResultOk());
+
     pref_val = ParseJsonDict(base::StringPrintf(
         R"({
           "cert_profile_1": {
@@ -5837,14 +5842,14 @@ TEST_F(CertProvisioningWorkerDynamicTest, CancelDeviceWorkerEcKeys) {
             "attempted_proof_of_possession": false,
             "proof_of_possession_signature": "",
             "public_key": "%s",
-            "state": 1
+            "state": 12
           }
         })",
         process_id.c_str(), kPublicKeyEcBase64));
     EXPECT_CALL(pref_observer, OnPrefValueUpdated(IsJson(pref_val))).Times(1);
 
-    EXPECT_START_NO_OP(
-        Start(Eq(std::ref(provisioning_process)), /*callback=*/_));
+    EXPECT_GET_NEXT_INSTRUCTION_NO_OP(
+        GetNextInstruction(Eq(std::ref(provisioning_process)), /*callback=*/_));
 
     worker->DoStep();
   }

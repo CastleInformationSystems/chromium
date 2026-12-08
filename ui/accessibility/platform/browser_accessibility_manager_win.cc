@@ -7,41 +7,44 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <set>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "base/command_line.h"
 #include "base/containers/heap_array.h"
+#include "base/memory/weak_ptr.h"
+#include "base/notreached.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/typed_macros.h"
+#include "base/tracing/protos/chrome_track_event.pbzero.h"
 #include "base/win/scoped_bstr.h"
 #include "base/win/scoped_variant.h"
 #include "base/win/windows_version.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_role_properties.h"
+#include "ui/accessibility/platform/assistive_tech.h"
 #include "ui/accessibility/platform/ax_fragment_root_win.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/accessibility/platform/ax_platform_node_delegate_utils_win.h"
 #include "ui/accessibility/platform/ax_platform_node_textprovider_win.h"
+#include "ui/accessibility/platform/ax_platform_node_win.h"
 #include "ui/accessibility/platform/ax_platform_tree_manager_delegate.h"
 #include "ui/accessibility/platform/browser_accessibility_win.h"
 #include "ui/accessibility/platform/uia_registrar_win.h"
-#include "ui/base/win/atl_module.h"
 
 namespace ui {
 
 namespace {
 
-#if DCHECK_IS_ON()
-#define DCHECK_IN_ON_ACCESSIBILITY_EVENTS()                                \
-  DCHECK(in_on_accessibility_events_)                                      \
+#define CHECK_IN_ON_ACCESSIBILITY_EVENTS(...)                              \
+  CHECK(in_on_accessibility_events_, __VA_ARGS__)                          \
       << "This method should only be called during OnAccessibilityEvents " \
          "because memoized information is cleared afterwards in "          \
          "FinalizeAccessibilityEvents"
-#else
-#define DCHECK_IN_ON_ACCESSIBILITY_EVENTS()
-#endif  // DCHECK_IS_ON()
 
 BrowserAccessibility* GetUiaTextPatternProvider(BrowserAccessibility& node) {
   for (BrowserAccessibility* current_node = &node; current_node;
@@ -54,6 +57,21 @@ BrowserAccessibility* GetUiaTextPatternProvider(BrowserAccessibility& node) {
   }
 
   return nullptr;
+}
+
+// Used by the JAWS kSelection workaround (see kWindowActivated handling in
+// FireSourceEvent). Must match View::GetClassName() of `BrowserRootView`,
+// `Tab`, and `TabView`.
+constexpr char kBrowserRootViewClassName[] = "BrowserRootView";
+constexpr char kTabClassName[] = "Tab";
+constexpr char kTabViewClassName[] = "TabView";
+
+BrowserAccessibilityComWin* ToBrowserAccessibilityComWin(AXPlatformNode* node) {
+  if (!node) {
+    return nullptr;
+  }
+  return ::ui::ToBrowserAccessibilityComWin(
+      BrowserAccessibility::FromAXPlatformNodeDelegate(node->GetDelegate()));
 }
 
 }  // namespace
@@ -86,13 +104,12 @@ BrowserAccessibilityManagerWin::BrowserAccessibilityManagerWin(
     AXNodeIdDelegate& node_id_delegate,
     AXPlatformTreeManagerDelegate* delegate)
     : BrowserAccessibilityManager(node_id_delegate, delegate) {
-  win::CreateATLModuleIfNeeded();
-  // Hydrate the custom property registry if MathML support is enabled.
-  // Since we don't fire any events that call into the registrar like the other
-  // custom properties, we need to ensure it's initialized here.
-  if (features::IsUiaMathMlSupportEnabled()) {
-    ui::UiaRegistrarWin::GetInstance();
-  }
+  // Hydrate the custom property registry. Properties like MathML and
+  // AriaActions don't fire events that call into the registrar like the other
+  // custom properties, so we ensure it's initialized here. The AriaActions
+  // property is registered unconditionally; MathML is registered when its
+  // feature flag is enabled.
+  ui::UiaRegistrarWin::GetInstance();
   Initialize(initial_tree);
 }
 
@@ -128,9 +145,10 @@ AXTreeUpdate BrowserAccessibilityManagerWin::GetEmptyDocument() {
 }
 
 HWND BrowserAccessibilityManagerWin::GetParentHWND() const {
-  AXPlatformTreeManagerDelegate* delegate = GetDelegateFromRootManager();
-  if (!delegate)
-    return NULL;
+  AXPlatformTreeManagerDelegate* delegate = GetDelegateForNativeView();
+  if (!delegate) {
+    return nullptr;
+  }
   return delegate->AccessibilityGetAcceleratedWidget();
 }
 
@@ -146,7 +164,7 @@ void BrowserAccessibilityManagerWin::FireAriaNotificationEvent(
     ax::mojom::AriaNotificationPriority priority_property,
     ax::mojom::AriaNotificationInterrupt interrupt_property,
     const std::string& type) {
-  DCHECK(node);
+  CHECK(node, base::NotFatalUntil::M163);
   // Allow fallback implementation when UIA is not supported or enabled.
   if (ShouldExposeExtraAnnouncementNodes()) {
     BrowserAccessibility* announcement_browser_accessibility =
@@ -171,8 +189,15 @@ void BrowserAccessibilityManagerWin::FireAriaNotificationEvent(
     provider = ToBrowserAccessibilityWin(parent)->GetCOM();
     node = parent;
   }
+  // Skip the event listener check for Views (non-web) content.
+  // UIA only calls AdviseEventAdded on fragment roots it has
+  // already discovered, so transient HWNDs (e.g. popup menus)
+  // have empty listener maps and HasEventListenerForEvent
+  // returns false even when a client is listening. Views event
+  // volume is low enough that always firing is acceptable.
   if (!provider ||
-      !provider->HasEventListenerForEvent(UIA_NotificationEventId)) {
+      (delegate()->AccessibilityIsWebContentSource() &&
+       !provider->HasEventListenerForEvent(UIA_NotificationEventId))) {
     return;
   }
 
@@ -254,7 +279,7 @@ size_t BrowserAccessibilityManagerWin::TreeExtraAnnouncementNodesCount() const {
 
 void BrowserAccessibilityManagerWin::FireFocusEvent(AXNode* node) {
   AXTreeManager::FireFocusEvent(node);
-  DCHECK(node);
+  CHECK(node, base::NotFatalUntil::M163);
   BrowserAccessibility* wrapper = GetFromAXNode(node);
   FireWinAccessibilityEvent(EVENT_OBJECT_FOCUS, wrapper);
   FireUiaAccessibilityEvent(UIA_AutomationFocusChangedEventId, wrapper);
@@ -264,7 +289,7 @@ void BrowserAccessibilityManagerWin::FireSourceEvent(
     ax::mojom::Event event_type,
     BrowserAccessibility* node,
     int action_request_id) {
-  DCHECK(CanFireEvents());
+  CHECK(CanFireEvents(), base::NotFatalUntil::M163);
 
   BrowserAccessibilityManager::FireSourceEvent(event_type, node,
                                                action_request_id);
@@ -278,9 +303,13 @@ void BrowserAccessibilityManagerWin::FireSourceEvent(
       FireUiaPropertyChangedEvent(UIA_ControllerForPropertyId, node);
       break;
     case ax::mojom::Event::kEndOfTest:
-      // Event tests use kEndOfTest as a sentinel to mark the end of the test.
-      FireUiaAccessibilityEvent(
-          UiaRegistrarWin::GetInstance().GetTestCompleteEventId(), node);
+      // Defer the TestComplete UIA event to FinalizeAccessibilityEvents so it
+      // fires after all other finalized UIA events (e.g. Text_TextChanged).
+      // Source events fire before FinalizeAccessibilityEvents, so firing
+      // TestComplete here would cause the UIA event recorder to shut down
+      // before receiving events that are enqueued during generated-event
+      // processing and only raised during finalization.
+      end_of_test_node_id_ = node->GetId();
       break;
     case ax::mojom::Event::kLoadComplete:
       FireWinAccessibilityEvent(IA2_EVENT_DOCUMENT_LOAD_COMPLETE, node);
@@ -300,9 +329,54 @@ void BrowserAccessibilityManagerWin::FireSourceEvent(
       if (!node->IsWebContent())
         EnqueueTextChangedEvent(*node);
       break;
+    case ax::mojom::Event::kTooltipClosed:
+      FireWinAccessibilityEvent(EVENT_OBJECT_HIDE, node);
+      FireUiaAccessibilityEvent(UIA_ToolTipClosedEventId, node);
+      break;
+    case ax::mojom::Event::kTooltipOpened:
+      // SUBTREE_CREATED already fires EVENT_OBJECT_SHOW for the new tooltip
+      // node, so only fire the UIA-specific tooltip event here.
+      FireUiaAccessibilityEvent(UIA_ToolTipOpenedEventId, node);
+      break;
+    case ax::mojom::Event::kWindowActivated:
+      // JAWS uses kSelection events to track which tab is active. This is
+      // an imperfect approach to enable per-tab settings (e.g. virtual
+      // cursor): switching tabs within a window fires kSelection naturally,
+      // but Alt+Tabbing between windows does not, so the correct state is
+      // not restored. Re-fire the event on the last selected tab when the
+      // browser window is activated to bridge that gap. Only applies to
+      // BrowserRootView (not dialogs/popups), and only for older versions of
+      // JAWS. Newer versions detect the active tab on their own.
+      // TODO(crbug.com/505781387): Remove once the oldest supported JAWS
+      // version no longer needs this event.
+      if (node == GetBrowserAccessibilityRoot() &&
+          AXPlatform::GetInstance().active_assistive_tech() ==
+              AssistiveTech::kJaws &&
+          AXPlatform::GetInstance().JawsNeedsTabSelectionEvent()) {
+        const std::string& root_class = node->GetData().GetStringAttribute(
+            ax::mojom::StringAttribute::kClassName);
+        if (root_class == kBrowserRootViewClassName) {
+          BrowserAccessibility* tab = GetFromID(last_selected_tab_id_);
+          if (tab) {
+            FireWinAccessibilityEvent(EVENT_OBJECT_SELECTION, tab);
+          }
+        }
+      }
+      break;
     default:
       break;
   }
+}
+
+// static
+LONG BrowserAccessibilityManagerWin::GetCheckedStateChangedUiaProperty(
+    const BrowserAccessibility& node) {
+  // Buttons that expose ExpandCollapse suppress Toggle (see IsToggleSupported),
+  // so their state change is reported through ExpandCollapseState.
+  if (ToBrowserAccessibilityWin(&node)->GetCOM()->IsExpandCollapseButton()) {
+    return UIA_ExpandCollapseExpandCollapseStatePropertyId;
+  }
+  return UIA_ToggleToggleStatePropertyId;
 }
 
 void BrowserAccessibilityManagerWin::FireGeneratedEvent(
@@ -310,7 +384,7 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
     const AXNode* node) {
   BrowserAccessibilityManager::FireGeneratedEvent(event_type, node);
   BrowserAccessibility* wrapper = GetFromAXNode(node);
-  DCHECK(wrapper);
+  CHECK(wrapper, base::NotFatalUntil::M163);
   switch (event_type) {
     case AXEventGenerator::Event::ACCESS_KEY_CHANGED:
       FireUiaPropertyChangedEvent(UIA_AccessKeyPropertyId, wrapper);
@@ -339,7 +413,8 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
         HandleSelectedStateChanged(uia_selection_events_, wrapper,
                                    IsUIANodeSelected(wrapper));
       }
-      FireUiaPropertyChangedEvent(UIA_ToggleToggleStatePropertyId, wrapper);
+      FireUiaPropertyChangedEvent(GetCheckedStateChangedUiaProperty(*wrapper),
+                                  wrapper);
       HandleAriaPropertiesChangedEvent(*wrapper);
       break;
     case AXEventGenerator::Event::CHILDREN_CHANGED: {
@@ -397,7 +472,7 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
           // Fire the event on the root object, which in the absence of a text
           // field ancestor is the closest UIA text provider (other than the
           // focused object) in which the selection has changed.
-          DCHECK(IsPlatformDocument(wrapper->GetRole()));
+          CHECK(wrapper->IsPlatformDocument(), base::NotFatalUntil::M163);
           EnqueueSelectionChangedEvent(*wrapper);
 
           // "IA2_EVENT_TEXT_CARET_MOVED" should only be fired when a visible
@@ -521,22 +596,30 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
       HandleAriaPropertiesChangedEvent(*wrapper);
       break;
     case AXEventGenerator::Event::RANGE_VALUE_CHANGED:
+      // TODO(crbug.com/580063009): CHECK-exclusion: Convert to a CHECK once
+      // we are confident it won't be triggered.
       DCHECK(wrapper->GetData().IsRangeValueSupported());
       FireWinAccessibilityEvent(EVENT_OBJECT_VALUECHANGE, wrapper);
       FireUiaPropertyChangedEvent(UIA_RangeValueValuePropertyId, wrapper);
       HandleAriaPropertiesChangedEvent(*wrapper);
       break;
     case AXEventGenerator::Event::RANGE_VALUE_MAX_CHANGED:
+      // TODO(crbug.com/580063009): CHECK-exclusion: Convert to a CHECK once
+      // we are confident it won't be triggered.
       DCHECK(wrapper->GetData().IsRangeValueSupported());
       FireUiaPropertyChangedEvent(UIA_RangeValueMaximumPropertyId, wrapper);
       HandleAriaPropertiesChangedEvent(*wrapper);
       break;
     case AXEventGenerator::Event::RANGE_VALUE_MIN_CHANGED:
+      // TODO(crbug.com/580063009): CHECK-exclusion: Convert to a CHECK once
+      // we are confident it won't be triggered.
       DCHECK(wrapper->GetData().IsRangeValueSupported());
       FireUiaPropertyChangedEvent(UIA_RangeValueMinimumPropertyId, wrapper);
       HandleAriaPropertiesChangedEvent(*wrapper);
       break;
     case AXEventGenerator::Event::RANGE_VALUE_STEP_CHANGED:
+      // TODO(crbug.com/580063009): CHECK-exclusion: Convert to a CHECK once
+      // we are confident it won't be triggered.
       DCHECK(wrapper->GetData().IsRangeValueSupported());
       FireUiaPropertyChangedEvent(UIA_RangeValueSmallChangePropertyId, wrapper);
       FireUiaPropertyChangedEvent(UIA_RangeValueLargeChangePropertyId, wrapper);
@@ -575,12 +658,30 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
       HandleSelectedStateChanged(uia_selection_events_, wrapper,
                                  IsUIANodeSelected(wrapper));
       HandleAriaPropertiesChangedEvent(*wrapper);
+
+      // Cache the last selected tab for the JAWS workaround. See
+      // kWindowActivated handling in FireSourceEvent for details.
+      if (wrapper->GetData().GetBoolAttribute(
+              ax::mojom::BoolAttribute::kSelected)) {
+        const std::string& class_name = wrapper->GetData().GetStringAttribute(
+            ax::mojom::StringAttribute::kClassName);
+        if (class_name == kTabClassName || class_name == kTabViewClassName) {
+          BrowserAccessibility* root = GetBrowserAccessibilityRoot();
+          const std::string& root_class =
+              root ? root->GetData().GetStringAttribute(
+                         ax::mojom::StringAttribute::kClassName)
+                   : "";
+          if (root_class == kBrowserRootViewClassName) {
+            last_selected_tab_id_ = node->id();
+          }
+        }
+      }
       break;
     case AXEventGenerator::Event::SELECTED_CHILDREN_CHANGED:
       FireWinAccessibilityEvent(EVENT_OBJECT_SELECTIONWITHIN, wrapper);
       break;
     case AXEventGenerator::Event::SELECTED_VALUE_CHANGED:
-      DCHECK(IsSelectElement(wrapper->GetRole()));
+      CHECK(IsSelectElement(wrapper->GetRole()), base::NotFatalUntil::M163);
       FireWinAccessibilityEvent(EVENT_OBJECT_VALUECHANGE, wrapper);
       FireUiaPropertyChangedEvent(UIA_ValueValuePropertyId, wrapper);
       // By changing the value of a combo box, the document's text contents will
@@ -602,6 +703,12 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
     case AXEventGenerator::Event::TEXT_ATTRIBUTE_CHANGED:
       FireWinAccessibilityEvent(IA2_EVENT_TEXT_ATTRIBUTE_CHANGED, wrapper);
       break;
+    case AXEventGenerator::Event::TEXT_SELECTION_CHANGED:
+      if (delegate() && !delegate()->AccessibilityIsWebContentSource()) {
+        FireWinAccessibilityEvent(IA2_EVENT_TEXT_CARET_MOVED, wrapper);
+        EnqueueSelectionChangedEvent(*wrapper);
+      }
+      break;
     case AXEventGenerator::Event::SPELLING_MARKER_CHANGED:
       FireUiaChangesEvent(wrapper, AnnotationType_SpellingError);
       break;
@@ -612,6 +719,10 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
       FireUiaChangesEvent(wrapper, AnnotationType_Highlighted);
       break;
     case AXEventGenerator::Event::VALUE_IN_TEXT_FIELD_CHANGED:
+    case AXEventGenerator::Event::VALUE_IN_SPIN_BUTTON_DECREMENTED:
+    case AXEventGenerator::Event::VALUE_IN_SPIN_BUTTON_INCREMENTED:
+      // TODO(crbug.com/580063009): CHECK-exclusion: Convert to a CHECK once
+      // we are confident it won't be triggered.
       DCHECK(wrapper->IsTextField());
       FireWinAccessibilityEvent(EVENT_OBJECT_VALUECHANGE, wrapper);
       FireUiaPropertyChangedEvent(UIA_ValueValuePropertyId, wrapper);
@@ -641,7 +752,6 @@ void BrowserAccessibilityManagerWin::FireGeneratedEvent(
     case AXEventGenerator::Event::RELATED_NODE_CHANGED:
     case AXEventGenerator::Event::ROW_COUNT_CHANGED:
     case AXEventGenerator::Event::STATE_CHANGED:
-    case AXEventGenerator::Event::TEXT_SELECTION_CHANGED:
       break;
   }
 }
@@ -650,6 +760,13 @@ void BrowserAccessibilityManagerWin::FireWinAccessibilityEvent(
     LONG win_event_type,
     BrowserAccessibility* node) {
   TRACE_EVENT("accessibility", "FireWinAccessibilityEvent");
+  if (platform_event_callback_for_testing_) {
+    // Copy first: the callback may destroy `this`.
+    PlatformEventCallbackForTesting callback =
+        platform_event_callback_for_testing_;
+    callback.Run(PlatformEventTypeForTesting::kWinEvent, win_event_type, node);
+    return;
+  }
   if (!ShouldFireEventForNode(node))
     return;
   // Suppress events when |IGNORED_CHANGED| except for related SHOW / HIDE.
@@ -681,21 +798,36 @@ void BrowserAccessibilityManagerWin::FireWinAccessibilityEvent(
   // on the HWND's accessibility object and pass it that same id, which
   // we can use to retrieve the IAccessible for this node.
   auto* const com = ToBrowserAccessibilityWin(node)->GetCOM();
-  TRACE_EVENT("accessibility", "NotifyWinEvent",
-              perfetto::Flow::FromPointer(com), "win_event_type",
-              base::StringPrintf("0x%04lX", win_event_type));
+  TRACE_EVENT(
+      "accessibility", "NotifyWinEvent", perfetto::Flow::FromPointer(com),
+      [&](perfetto::EventContext ctx) {
+        auto* event = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
+        auto* accessibility_event =
+            event->set_chrome_accessibility_win_notify_win_event();
+        accessibility_event->set_native_event(win_event_type);
+      });
   ::NotifyWinEvent(win_event_type, hwnd, OBJID_CLIENT, -(com->GetUniqueId()));
 }
 
 bool BrowserAccessibilityManagerWin::IsIgnoredChangedNode(
     const BrowserAccessibility* node) const {
-  return ignored_changed_nodes_.contains(
-      const_cast<BrowserAccessibility*>(node));
+  // `ignored_changed_nodes_` only holds IDs from this manager's tree, but
+  // events can be fired from here on a node from another frame's tree (e.g.
+  // focus).
+  return node->manager() == this &&
+         ignored_changed_nodes_.contains(node->GetId());
 }
 
 void BrowserAccessibilityManagerWin::FireUiaAccessibilityEvent(
     LONG uia_event,
     BrowserAccessibility* node) {
+  if (platform_event_callback_for_testing_) {
+    // Copy first: the callback may destroy `this`.
+    PlatformEventCallbackForTesting callback =
+        platform_event_callback_for_testing_;
+    callback.Run(PlatformEventTypeForTesting::kUiaEvent, uia_event, node);
+    return;
+  }
   if (!AXPlatform::GetInstance().IsUiaProviderEnabled()) {
     return;
   }
@@ -720,6 +852,12 @@ void BrowserAccessibilityManagerWin::FireUiaAccessibilityEvent(
         // ignored state may hide/show a popup by exposing it to the tree or
         // not.
         break;
+      case UIA_ToolTipOpenedEventId:
+      case UIA_ToolTipClosedEventId:
+        // Don't suppress ToolTipOpened/ToolTipClosed events since tooltip
+        // widgets transition from invisible (ignored) to visible (unignored)
+        // when they appear, and assistive technologies rely on these events.
+        break;
       default:
         return;
     }
@@ -741,6 +879,14 @@ void BrowserAccessibilityManagerWin::FireUiaAccessibilityEvent(
 void BrowserAccessibilityManagerWin::FireUiaPropertyChangedEvent(
     LONG uia_property,
     BrowserAccessibility* node) {
+  if (platform_event_callback_for_testing_) {
+    // Copy first: the callback may destroy `this`.
+    PlatformEventCallbackForTesting callback =
+        platform_event_callback_for_testing_;
+    callback.Run(PlatformEventTypeForTesting::kUiaPropertyChanged, uia_property,
+                 node);
+    return;
+  }
   if (!AXPlatform::GetInstance().IsUiaProviderEnabled()) {
     return;
   }
@@ -775,6 +921,14 @@ void BrowserAccessibilityManagerWin::FireUiaPropertyChangedEvent(
 void BrowserAccessibilityManagerWin::FireUiaStructureChangedEvent(
     StructureChangeType change_type,
     BrowserAccessibility* node) {
+  if (platform_event_callback_for_testing_) {
+    // Copy first: the callback may destroy `this`.
+    PlatformEventCallbackForTesting callback =
+        platform_event_callback_for_testing_;
+    callback.Run(PlatformEventTypeForTesting::kUiaStructureChanged,
+                 static_cast<LONG>(change_type), node);
+    return;
+  }
   if (!AXPlatform::GetInstance().IsUiaProviderEnabled()) {
     return;
   }
@@ -917,18 +1071,80 @@ bool BrowserAccessibilityManagerWin::CanFireEvents() const {
     return false;
   }
 
-  if (delegate()->AccessibilityIsWebContentSource()) {
-    return GetDelegateFromRootManager() &&
-           GetDelegateFromRootManager()->AccessibilityGetAcceleratedWidget();
+  AXPlatformTreeManagerDelegate* delegate = GetDelegateForNativeView();
+  return delegate && delegate->AccessibilityGetAcceleratedWidget();
+}
+
+void BrowserAccessibilityManagerWin::SetLocationChangeEventCallbackForTesting(
+    const LocationChangeEventCallbackForTesting& callback) {
+  location_change_event_callback_for_testing_ = callback;
+}
+
+void BrowserAccessibilityManagerWin::SetPlatformEventCallbackForTesting(
+    PlatformEventCallbackForTesting callback) {
+  platform_event_callback_for_testing_ = std::move(callback);
+}
+
+void BrowserAccessibilityManagerWin::SendLocationChangeEvents(
+    const std::vector<AXLocationChange>& changes) {
+  if (!features::IsAccessibilityGroupLocationChangeByCommonAncestorEnabled()) {
+    BrowserAccessibilityManager::SendLocationChangeEvents(changes);
+    return;
   }
 
-  return delegate()->AccessibilityGetAcceleratedWidget();
+  if (changes.empty()) {
+    return;
+  } else if (changes.size() == 1) {
+    BrowserAccessibility* obj = GetFromID(changes.front().id);
+    if (obj) {
+      obj->OnLocationChanged();
+      if (!location_change_event_callback_for_testing_.is_null()) {
+        location_change_event_callback_for_testing_.Run(obj);
+      }
+    }
+    return;
+  }
+
+  // Track changed subtrees per node, updating the least common ancestor of the
+  // set of nodes each iteration.
+  absl::flat_hash_map<BrowserAccessibility*, size_t> changed_children;
+  BrowserAccessibility* least_ancestor = nullptr;
+  for (const auto& change : changes) {
+    BrowserAccessibility* obj = GetFromID(change.id);
+    BrowserAccessibility* obj_least_ancestor = nullptr;
+    size_t max_changed_children = 0;
+
+    // Search upward, finding the lowest parent with the most changed children.
+    while (obj) {
+      size_t obj_changed_children = ++changed_children[obj];
+      if (obj_changed_children > max_changed_children) {
+        obj_least_ancestor = obj;
+        max_changed_children = obj_changed_children;
+      }
+      obj = obj->PlatformGetParent();
+    }
+
+    // The least ancestor of the whole set will always be an ancestor of this
+    // node.
+    if (obj_least_ancestor != nullptr) {
+      least_ancestor = obj_least_ancestor;
+    }
+  }
+
+  // At this point, `least_ancestor` is the lowest common ancestor of all the
+  // nodes with location changes; fire a single location changed event on it.
+  if (least_ancestor) {
+    least_ancestor->OnLocationChanged();
+    if (!location_change_event_callback_for_testing_.is_null()) {
+      location_change_event_callback_for_testing_.Run(least_ancestor);
+    }
+  }
 }
 
 void BrowserAccessibilityManagerWin::OnSubtreeWillBeDeleted(AXTree* tree,
                                                             AXNode* node) {
   BrowserAccessibility* obj = GetFromAXNode(node);
-  DCHECK(obj);
+  CHECK(obj, base::NotFatalUntil::M163);
   if (obj) {
     FireWinAccessibilityEvent(EVENT_OBJECT_HIDE, obj);
     FireUiaStructureChangedEvent(StructureChangeType_ChildRemoved, obj);
@@ -949,38 +1165,53 @@ void BrowserAccessibilityManagerWin::OnAtomicUpdateFinished(
   absl::flat_hash_set<AXPlatformNode*> objs_to_update;
   CollectChangedNodesAndParentsForAtomicUpdate(tree, changes, &objs_to_update);
 
-  // Allocate space to hold intermediate state for all nodes.
+  // Allocate space to hold intermediate state for all nodes;
+  // `objs_to_update.size()` is an upper bound on the number of
+  // `BrowserAccessibilityComWin` nodes updated.
   auto update_states =
       base::HeapArray<BrowserAccessibilityComWin::UpdateState>::WithSize(
           objs_to_update.size());
 
   // The first step moves win_attributes_ to old_win_attributes_ and then
-  // recomputes all of win_attributes_ other than IAccessibleText.
+  // recomputes all of win_attributes_ other than IAccessibleText. Also record
+  // the AXNodeID of each node for Step 3 because firing synchronous WinEvents
+  // can mutate the tree and remove individual nodes without destroying `this`.
+  std::vector<AXNodeID> node_ids_to_update;
+  node_ids_to_update.reserve(objs_to_update.size());
   auto state_scan = update_states.begin();
   for (auto* node : objs_to_update) {
-    static_cast<BrowserAccessibilityComWin*>(node)
-        ->UpdateStep1ComputeWinAttributes(&*state_scan);
-    ++state_scan;
+    if (auto* com_win = ToBrowserAccessibilityComWin(node)) {
+      com_win->UpdateStep1ComputeWinAttributes(&*state_scan);
+      node_ids_to_update.push_back(com_win->GetDelegate()->GetId());
+      ++state_scan;
+    }
   }
 
   // The next step updates the hypertext of each node, which is a
   // concatenation of all of its child text nodes, so it can't run until
   // the text of all of the nodes was computed in the previous step.
   for (auto* node : objs_to_update) {
-    static_cast<BrowserAccessibilityComWin*>(node)
-        ->UpdateStep2ComputeHypertext();
+    if (auto* com_win = ToBrowserAccessibilityComWin(node)) {
+      com_win->UpdateStep2ComputeHypertext();
+    }
   }
 
   // The third step fires events on nodes based on what's changed - like
   // if the name, value, or description changed, or if the hypertext had
-  // text inserted or removed. It's able to figure out exactly what changed
-  // because we still have old_win_attributes_ populated.
-  // This step has to run after the previous two steps complete because the
+  // text inserted or removed. It's able to figure out those details because
+  // old_win_attributes_ is still pinned in update_states.
+  // This has to run after all nodes have been updated because a
   // client may walk the tree when it receives any of these events.
   // At the end, it deletes old_win_attributes_ since they're not needed
   // anymore.
-  for (auto* node : objs_to_update) {
-    static_cast<BrowserAccessibilityComWin*>(node)->UpdateStep3FireEvents();
+  base::WeakPtr<AXTreeManager> alive = GetWeakPtr();
+  for (AXNodeID id : node_ids_to_update) {
+    if (auto* com_win = ToBrowserAccessibilityComWin(GetFromID(id))) {
+      com_win->UpdateStep3FireEvents();
+      if (!alive) {
+        return;
+      }
+    }
   }
 }
 
@@ -1000,20 +1231,36 @@ void BrowserAccessibilityManagerWin::FireIA2SelectionEvents(
     BrowserAccessibility* container,
     BrowserAccessibility* only_selected_child,
     const SelectionEvents& changes) {
+  base::WeakPtr<AXPlatformTreeManager> weak_this = GetWeakPtr();
   if (only_selected_child) {
     // Fire 'ElementSelected' on the only selected child.
     FireWinAccessibilityEvent(EVENT_OBJECT_SELECTION, only_selected_child);
   } else {
     const bool container_is_multiselectable =
         container && container->HasState(ax::mojom::State::kMultiselectable);
-    for (BrowserAccessibility* item : changes.added) {
-      if (container_is_multiselectable)
+    for (AXNodeID item_id : changes.added) {
+      BrowserAccessibility* item = GetFromID(item_id);
+      if (!item) {
+        continue;
+      }
+      if (container_is_multiselectable) {
         FireWinAccessibilityEvent(EVENT_OBJECT_SELECTIONADD, item);
-      else
+      } else {
         FireWinAccessibilityEvent(EVENT_OBJECT_SELECTION, item);
+      }
+      if (!weak_this) {
+        return;
+      }
     }
-    for (BrowserAccessibility* item : changes.removed) {
+    for (AXNodeID item_id : changes.removed) {
+      BrowserAccessibility* item = GetFromID(item_id);
+      if (!item) {
+        continue;
+      }
       FireWinAccessibilityEvent(EVENT_OBJECT_SELECTIONREMOVE, item);
+      if (!weak_this) {
+        return;
+      }
     }
   }
 }
@@ -1022,14 +1269,36 @@ void BrowserAccessibilityManagerWin::FireUIASelectionEvents(
     BrowserAccessibility* container,
     BrowserAccessibility* only_selected_child,
     const SelectionEvents& changes) {
+  base::WeakPtr<AXPlatformTreeManager> weak_this = GetWeakPtr();
+  // Fires `uia_event` (if set) and then a SelectionItemIsSelected property
+  // change on the node with `id`, looking the node up again after each raise.
+  // Returns false if a raise destroyed `this`, in which case the caller must
+  // return without touching `this`.
+  auto fire_item_events = [&](AXNodeID id, std::optional<LONG> uia_event) {
+    BrowserAccessibility* item = GetFromID(id);
+    if (item && uia_event) {
+      FireUiaAccessibilityEvent(*uia_event, item);
+      if (!weak_this) {
+        return false;
+      }
+      item = GetFromID(id);
+    }
+    if (item) {
+      FireUiaPropertyChangedEvent(UIA_SelectionItemIsSelectedPropertyId, item);
+    }
+    return !!weak_this;
+  };
+
   if (only_selected_child) {
     // Fire 'ElementSelected' on the only selected child.
-    FireUiaAccessibilityEvent(UIA_SelectionItem_ElementSelectedEventId,
-                              only_selected_child);
-    FireUiaPropertyChangedEvent(UIA_SelectionItemIsSelectedPropertyId,
-                                only_selected_child);
-    for (BrowserAccessibility* item : changes.removed) {
-      FireUiaPropertyChangedEvent(UIA_SelectionItemIsSelectedPropertyId, item);
+    if (!fire_item_events(only_selected_child->GetId(),
+                          UIA_SelectionItem_ElementSelectedEventId)) {
+      return;
+    }
+    for (AXNodeID item_id : changes.removed) {
+      if (!fire_item_events(item_id, std::nullopt)) {
+        return;
+      }
     }
   } else {
     // Per UIA documentation, beyond the "invalidate limit" we're supposed to
@@ -1037,27 +1306,24 @@ void BrowserAccessibilityManagerWin::FireUIASelectionEvents(
     // but System.Windows.Automation.Provider uses a value of 20.
     static const size_t kInvalidateLimit = 20;
     if ((changes.added.size() + changes.removed.size()) > kInvalidateLimit) {
-      DCHECK_NE(container, nullptr);
+      CHECK_NE(container, nullptr, base::NotFatalUntil::M163);
       FireUiaAccessibilityEvent(UIA_Selection_InvalidatedEventId, container);
     } else {
-      const bool container_is_multiselectable =
-          container && container->HasState(ax::mojom::State::kMultiselectable);
-      for (BrowserAccessibility* item : changes.added) {
-        if (container_is_multiselectable) {
-          FireUiaAccessibilityEvent(
-              UIA_SelectionItem_ElementAddedToSelectionEventId, item);
-        } else {
-          FireUiaAccessibilityEvent(UIA_SelectionItem_ElementSelectedEventId,
-                                    item);
+      const LONG added_event =
+          container && container->HasState(ax::mojom::State::kMultiselectable)
+              ? UIA_SelectionItem_ElementAddedToSelectionEventId
+              : UIA_SelectionItem_ElementSelectedEventId;
+      for (AXNodeID item_id : changes.added) {
+        if (!fire_item_events(item_id, added_event)) {
+          return;
         }
-        FireUiaPropertyChangedEvent(UIA_SelectionItemIsSelectedPropertyId,
-                                    item);
       }
-      for (BrowserAccessibility* item : changes.removed) {
-        FireUiaAccessibilityEvent(
-            UIA_SelectionItem_ElementRemovedFromSelectionEventId, item);
-        FireUiaPropertyChangedEvent(UIA_SelectionItemIsSelectedPropertyId,
-                                    item);
+      for (AXNodeID item_id : changes.removed) {
+        if (!fire_item_events(
+                item_id,
+                UIA_SelectionItem_ElementRemovedFromSelectionEventId)) {
+          return;
+        }
       }
     }
   }
@@ -1072,30 +1338,35 @@ void BrowserAccessibilityManagerWin::HandleSelectedStateChanged(
   // selection container as the key because |FinalizeSelectionEvents| needs to
   // determine whether or not there is only one element selected in order to
   // optimize what platform events are sent.
-  BrowserAccessibility* key = node;
-  if (auto* selection_container = node->PlatformGetSelectionContainer())
-    key = selection_container;
+  AXNodeID key = node->GetId();
+  if (auto* selection_container = node->PlatformGetSelectionContainer()) {
+    key = selection_container->GetId();
+  }
 
-  if (is_selected)
-    selection_events_map[key].added.push_back(node);
-  else
-    selection_events_map[key].removed.push_back(node);
+  if (is_selected) {
+    selection_events_map[key].added.push_back(node->GetId());
+  } else {
+    selection_events_map[key].removed.push_back(node->GetId());
+  }
 }
 
-// static
 void BrowserAccessibilityManagerWin::FinalizeSelectionEvents(
     SelectionEventsMap& selection_events_map,
     IsSelectedPredicate is_selected_predicate,
     FirePlatformSelectionEventsCallback fire_platform_events_callback) {
-  for (auto&& selected : selection_events_map) {
-    BrowserAccessibility* key_node = selected.first;
+  base::WeakPtr<AXPlatformTreeManager> weak_this = GetWeakPtr();
+  SelectionEventsMap local_selection_events =
+      std::exchange(selection_events_map, {});
+  for (auto&& selected : local_selection_events) {
+    AXNodeID key_node_id = selected.first;
     SelectionEvents& changes = selected.second;
 
     // Determine if |node| is a selection container with one selected child in
     // order to optimize what platform events are sent.
     BrowserAccessibility* container = nullptr;
     BrowserAccessibility* only_selected_child = nullptr;
-    if (IsContainerWithSelectableChildren(key_node->GetRole())) {
+    BrowserAccessibility* key_node = GetFromID(key_node_id);
+    if (key_node && IsContainerWithSelectableChildren(key_node->GetRole())) {
       container = key_node;
       for (auto it = container->InternalChildrenBegin();
            it != container->InternalChildrenEnd(); ++it) {
@@ -1113,38 +1384,68 @@ void BrowserAccessibilityManagerWin::FinalizeSelectionEvents(
     }
 
     fire_platform_events_callback.Run(container, only_selected_child, changes);
+    if (!weak_this) {
+      return;
+    }
   }
-
-  selection_events_map.clear();
 }
 
 void BrowserAccessibilityManagerWin::HandleAriaPropertiesChangedEvent(
     BrowserAccessibility& node) {
-  DCHECK_IN_ON_ACCESSIBILITY_EVENTS();
-  aria_properties_events_.insert(&node);
+  CHECK_IN_ON_ACCESSIBILITY_EVENTS(base::NotFatalUntil::M163);
+  // ARIA properties are a web concept; skip for non-web-content sources
+  // (e.g. Views-sourced managers via WidgetAXManager).
+  if (delegate_ && !delegate_->AccessibilityIsWebContentSource()) {
+    return;
+  }
+  // Node IDs are only unique within a tree, so a node from another tree can't
+  // be looked up again in FinalizeAccessibilityEvents().
+  if (node.manager() != this) {
+    NOTREACHED(base::NotFatalUntil::M161);
+    return;
+  }
+  aria_properties_events_.insert(node.GetId());
 }
 
 void BrowserAccessibilityManagerWin::EnqueueTextChangedEvent(
     BrowserAccessibility& node) {
-  DCHECK_IN_ON_ACCESSIBILITY_EVENTS();
-  if (BrowserAccessibility* text_provider = GetUiaTextPatternProvider(node))
-    text_changed_nodes_.insert(text_provider);
+  CHECK_IN_ON_ACCESSIBILITY_EVENTS(base::NotFatalUntil::M163);
+  // Node IDs are only unique within a tree, so a node from another tree can't
+  // be looked up again in FinalizeAccessibilityEvents().
+  if (node.manager() != this) {
+    NOTREACHED(base::NotFatalUntil::M161);
+    return;
+  }
+  BrowserAccessibility* text_provider = GetUiaTextPatternProvider(node);
+  // GetUiaTextPatternProvider() walks platform ancestors, which can cross into
+  // a parent tree. Skip a provider in another tree, for the reason above. This
+  // doesn't happen for web content, where every tree's root is a document and
+  // therefore a text pattern provider.
+  if (text_provider && text_provider->manager() == this) {
+    text_changed_nodes_.insert(text_provider->GetId());
+  }
 }
 
 void BrowserAccessibilityManagerWin::EnqueueSelectionChangedEvent(
     BrowserAccessibility& node) {
-  DCHECK_IN_ON_ACCESSIBILITY_EVENTS();
-  selection_changed_nodes_.insert(&node);
+  CHECK_IN_ON_ACCESSIBILITY_EVENTS(base::NotFatalUntil::M163);
+  // Node IDs are only unique within a tree, so a node from another tree can't
+  // be looked up again in FinalizeAccessibilityEvents().
+  if (node.manager() != this) {
+    NOTREACHED(base::NotFatalUntil::M161);
+    return;
+  }
+  selection_changed_nodes_.insert(node.GetId());
 }
 
 gfx::Rect BrowserAccessibilityManagerWin::GetViewBoundsInScreenCoordinates()
     const {
-  AXPlatformTreeManagerDelegate* delegate = GetDelegateFromRootManager();
-  if (!delegate) {
+  AXPlatformTreeManagerDelegate* target_delegate = GetDelegateForNativeView();
+  if (!target_delegate) {
     return gfx::Rect();
   }
 
-  gfx::Rect bounds = delegate->AccessibilityGetViewBounds();
+  gfx::Rect bounds = target_delegate->AccessibilityGetViewBounds();
 
   // On Windows, we cannot directly multiply the bounds in screen DIPs by the
   // display's scale factor to get screen physical coordinates like we can on
@@ -1160,10 +1461,10 @@ gfx::Rect BrowserAccessibilityManagerWin::GetViewBoundsInScreenCoordinates()
 void BrowserAccessibilityManagerWin::BeforeAccessibilityEvents() {
   BrowserAccessibilityManager::BeforeAccessibilityEvents();
 
-  DCHECK(aria_properties_events_.empty());
-  DCHECK(text_changed_nodes_.empty());
-  DCHECK(selection_changed_nodes_.empty());
-  DCHECK(ignored_changed_nodes_.empty());
+  CHECK(aria_properties_events_.empty(), base::NotFatalUntil::M163);
+  CHECK(text_changed_nodes_.empty(), base::NotFatalUntil::M163);
+  CHECK(selection_changed_nodes_.empty(), base::NotFatalUntil::M163);
+  CHECK(ignored_changed_nodes_.empty(), base::NotFatalUntil::M163);
 
   for (const auto& targeted_event : event_generator()) {
     if (targeted_event.event_params->event ==
@@ -1172,11 +1473,12 @@ void BrowserAccessibilityManagerWin::BeforeAccessibilityEvents() {
       if (!event_target)
         continue;
 
-      const auto insert_pair = ignored_changed_nodes_.insert(event_target);
+      const auto insert_pair =
+          ignored_changed_nodes_.insert(event_target->GetId());
 
       // Expect that |IGNORED_CHANGED| only fires once for a given
       // node in a given event frame.
-      DCHECK(insert_pair.second);
+      CHECK(insert_pair.second, base::NotFatalUntil::M163);
     }
   }
 }
@@ -1184,27 +1486,54 @@ void BrowserAccessibilityManagerWin::BeforeAccessibilityEvents() {
 void BrowserAccessibilityManagerWin::FinalizeAccessibilityEvents() {
   BrowserAccessibilityManager::FinalizeAccessibilityEvents();
 
+  base::WeakPtr<AXPlatformTreeManager> weak_this = GetWeakPtr();
+
   // Finalize aria properties events.
-  for (BrowserAccessibility* event_node : aria_properties_events_)
+  absl::flat_hash_set<AXNodeID> aria_properties_events =
+      std::exchange(aria_properties_events_, {});
+  for (AXNodeID event_node_id : aria_properties_events) {
+    BrowserAccessibility* event_node = GetFromID(event_node_id);
+    if (!event_node) {
+      continue;
+    }
     FireUiaPropertyChangedEvent(UIA_AriaPropertiesPropertyId, event_node);
-  aria_properties_events_.clear();
+    if (!weak_this) {
+      return;
+    }
+  }
 
   // Finalize selection changed events.
-  for (BrowserAccessibility* event_node : selection_changed_nodes_) {
-    DCHECK(event_node);
+  absl::flat_hash_set<AXNodeID> selection_changed_nodes =
+      std::exchange(selection_changed_nodes_, {});
+  for (AXNodeID event_node_id : selection_changed_nodes) {
+    BrowserAccessibility* event_node = GetFromID(event_node_id);
+    if (!event_node) {
+      continue;
+    }
     if (ToBrowserAccessibilityWin(event_node)
             ->GetCOM()
             ->IsPatternProviderSupported(UIA_TextPatternId)) {
       FireUiaAccessibilityEvent(UIA_Text_TextSelectionChangedEventId,
                                 event_node);
+      if (!weak_this) {
+        return;
+      }
     }
   }
-  selection_changed_nodes_.clear();
 
   // Finalize text changed events.
-  for (BrowserAccessibility* event_node : text_changed_nodes_)
+  absl::flat_hash_set<AXNodeID> text_changed_nodes =
+      std::exchange(text_changed_nodes_, {});
+  for (AXNodeID event_node_id : text_changed_nodes) {
+    BrowserAccessibility* event_node = GetFromID(event_node_id);
+    if (!event_node) {
+      continue;
+    }
     FireUiaAccessibilityEvent(UIA_Text_TextChangedEventId, event_node);
-  text_changed_nodes_.clear();
+    if (!weak_this) {
+      return;
+    }
+  }
 
   // Finalize selection item events.
   FinalizeSelectionEvents(
@@ -1212,13 +1541,30 @@ void BrowserAccessibilityManagerWin::FinalizeAccessibilityEvents() {
       base::BindRepeating(
           &BrowserAccessibilityManagerWin::FireIA2SelectionEvents,
           base::Unretained(this)));
+  if (!weak_this) {
+    return;
+  }
   FinalizeSelectionEvents(
       uia_selection_events_, base::BindRepeating(&IsUIANodeSelected),
       base::BindRepeating(
           &BrowserAccessibilityManagerWin::FireUIASelectionEvents,
           base::Unretained(this)));
+  if (!weak_this) {
+    return;
+  }
 
   ignored_changed_nodes_.clear();
+
+  // Fire the TestComplete sentinel last, after all other finalized events.
+  // This ensures the UIA event recorder receives every platform event before
+  // shutting down.
+  const AXNodeID end_of_test_node_id =
+      std::exchange(end_of_test_node_id_, kInvalidAXNodeID);
+  if (BrowserAccessibility* end_of_test_node = GetFromID(end_of_test_node_id)) {
+    FireUiaAccessibilityEvent(
+        UiaRegistrarWin::GetInstance().GetTestCompleteEventId(),
+        end_of_test_node);
+  }
 }
 
 BrowserAccessibilityManagerWin::SelectionEvents::SelectionEvents() = default;

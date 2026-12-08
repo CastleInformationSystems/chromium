@@ -8,15 +8,16 @@ import type {ReloadButtonElement} from './reload_button.js';
 
 export function getHtml(this: ReloadButtonElement) {
   return html`<!--_html_template_start_-->
-<cr-icon-button class="${
-      this.state.isNavigationLoading ? 'icon-clear' : 'icon-refresh'}"
-    title="${this.tooltip}"
-    aria-label="${this.accName_}"
-    aria-haspopup="${this.state.canShowMenu}"
-    is-menu-open="${this.state.isContextMenuVisible}"
-    @pointerdown="${this.onReloadButtonPointerdown_}"
-    @pointerup="${this.onReloadButtonPointerup_}"
-    @contextmenu="${this.onContextmenu_}">
+<cr-icon-button id="button" class="iph-visual-target"
+    iron-icon="${this.getIronIcon_()}" title="${this.tooltip}"
+    aria-label="${this.accName_}" aria-haspopup="${this.state.canShowMenu}"
+    ?disabled="${this.isDisabled}"
+    ?is-menu-open="${this.state.isContextMenuVisible}"
+    ?noink="${this.glowUpEnabled}" @pointerdown="${this.onPointerdown_}"
+    @pointerup="${this.onPointerup_}"
+    @pointercancel="${this.pressHandler_.onPointercancel}"
+    @contextmenu="${this.pressHandler_.onContextmenu}"
+    @click="${this.onClick_}">
 </cr-icon-button>
 <!--_html_template_end_-->`;
 }

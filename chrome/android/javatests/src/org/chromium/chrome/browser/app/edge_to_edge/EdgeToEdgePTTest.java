@@ -22,6 +22,7 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.TransitAsserts;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
@@ -40,10 +41,7 @@ import org.chromium.ui.test.util.DeviceRestriction;
 
 /** Tests for edge to edge using public transit. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
-    ChromeSwitches.DISABLE_MINIMUM_SHOW_DURATION
-})
+@CommandLineFlags.Add(ChromeSwitches.DISABLE_MINIMUM_SHOW_DURATION)
 @EnableFeatures({"DrawCutoutEdgeToEdge"})
 @Batch(Batch.PER_CLASS)
 // Bots <= VERSION_CODES.S use 3-bottom nav bar. See crbug.com/352402600
@@ -66,6 +64,7 @@ public class EdgeToEdgePTTest {
     /** Test that show the bottom controls by showing tab in group from context menu. */
     @Test
     @MediumTest
+    @DisabledTest(message = "crbug.com/490315962")
     public void openNewTabInGroupAtPageBottom() {
         ThreadUtils.runOnUiThread(() -> FirstRunStatus.setFirstRunFlowComplete(true));
         WebPageStation blankPage = mCtaTestRule.startOnBlankPage();

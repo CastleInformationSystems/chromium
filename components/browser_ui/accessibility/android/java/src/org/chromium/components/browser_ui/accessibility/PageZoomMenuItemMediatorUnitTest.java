@@ -9,14 +9,14 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -30,7 +30,6 @@ import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.ui.modelutil.PropertyModel;
 
 /** Unit tests for {@link PageZoomMenuItemMediator}. */
-@SmallTest
 @RunWith(BaseRobolectricTestRunner.class)
 @DisableFeatures({ContentFeatures.ANDROID_DESKTOP_ZOOM_SCALING})
 public class PageZoomMenuItemMediatorUnitTest {
@@ -49,6 +48,7 @@ public class PageZoomMenuItemMediatorUnitTest {
             "Failure to disable decrease button when zoom reached minimum.";
     private static final String INCREASE_DISABLED_FAILURE =
             "Failure to disable increase button when zoom reached maximum.";
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private HostZoomMapImpl.Natives mHostZoomMapMock;
     @Mock private ContentFeatureMap.Natives mContentFeatureListMapMock;
@@ -62,7 +62,6 @@ public class PageZoomMenuItemMediatorUnitTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
 
         HostZoomMapImplJni.setInstanceForTesting(mHostZoomMapMock);
         ContentFeatureMapJni.setInstanceForTesting(mContentFeatureListMapMock);
@@ -70,6 +69,7 @@ public class PageZoomMenuItemMediatorUnitTest {
         when(mPageZoomManagerDelegateMock.getWebContents()).thenReturn(mWebContentsMock);
         when(mPageZoomManagerDelegateMock.getBrowserContextHandle())
                 .thenReturn(mBrowserContextHandleMock);
+        when(mPageZoomManagerDelegateMock.isPageZoomSupported()).thenReturn(true);
 
         mModel = new PropertyModel.Builder(PageZoomProperties.ALL_KEYS_FOR_MENU_ITEM).build();
         mManager = new PageZoomManager(mPageZoomManagerDelegateMock);

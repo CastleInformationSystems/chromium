@@ -17,6 +17,8 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_language_model_expected.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_language_model_sampling_mode.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_performance_preference.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_proofreader_create_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rewriter_create_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_summarizer_create_options.h"
@@ -29,6 +31,7 @@
 
 namespace blink {
 
+class ExecutionContext;
 class LanguageModelCreateCoreOptions;
 class LanguageModelMessageContent;
 class LocalDOMWindow;
@@ -41,9 +44,21 @@ static constexpr uint64_t kNormalizedDownloadProgressMax = 0x10000;
 // types embedded within dictionaries/lists.
 MODULES_EXPORT bool ContainsNoneType(const base::Value& value);
 
+// Converts IDL sampling mode to Mojo enum.
+MODULES_EXPORT mojom::blink::AILanguageModelSamplingMode
+ConvertSamplingModeToMojo(V8LanguageModelSamplingMode sampling_mode);
+
+MODULES_EXPORT std::optional<V8LanguageModelSamplingMode>
+ConvertSamplingModeToV8(
+    std::optional<mojom::blink::AILanguageModelSamplingMode> sampling_mode);
+
 // Converts string language codes to AILanguageCode mojo struct.
-Vector<mojom::blink::AILanguageCodePtr> ToMojoLanguageCodes(
+MODULES_EXPORT Vector<mojom::blink::AILanguageCodePtr> ToMojoLanguageCodes(
     const Vector<String>& language_codes);
+
+// Converts IDL performance preference to Mojo enum.
+MODULES_EXPORT mojom::blink::PerformancePreference ToMojoPerformancePreference(
+    V8PerformancePreference preference);
 
 enum class SamplingParamsOptionError {
   kOnlyOneOfTopKAndTemperatureIsProvided,
@@ -55,7 +70,8 @@ enum class SamplingParamsOptionError {
 // otherwise.
 MODULES_EXPORT base::expected<mojom::blink::AILanguageModelSamplingParamsPtr,
                               SamplingParamsOptionError>
-ResolveSamplingParamsOption(const LanguageModelCreateCoreOptions* options);
+ResolveSamplingParamsOption(const LanguageModelCreateCoreOptions* options,
+                            ExecutionContext* execution_context);
 
 mojom::blink::AISummarizerCreateOptionsPtr ToMojoSummarizerCreateOptions(
     const SummarizerCreateOptions* options);
@@ -104,7 +120,7 @@ std::optional<String> LookupMatchingLocaleByBestFit(
     if (pos == -1) {
       pos = 0;
     }
-    prefix = prefix.Substring(0, pos);
+    prefix = prefix.substr(0, pos);
   }
   return std::nullopt;
 }
@@ -165,20 +181,18 @@ class RunOnDestruction {
 };
 
 // Returns a closure that rejects `resolver` if it's destroyed before being run.
-// If `signal` is aborted on destruction, its reason is passed with rejection.
-template <typename T>
-base::OnceClosure RejectOnDestruction(ScriptPromiseResolver<T>* resolver,
-                                      AbortSignal* signal = nullptr) {
+template <typename Resolver>
+base::OnceClosure RejectOnDestruction(Resolver* resolver) {
   CHECK(resolver);
   RunOnDestruction run_on_destruction(BindOnce(
-      [](ScriptPromiseResolver<T>* resolver, AbortSignal* signal) {
-        if (signal && signal->aborted()) {
-          resolver->Reject(signal->reason(resolver->GetScriptState()));
-        } else {
+      [](Resolver* resolver) {
+        // Heap termination can clear persistent handles before their owning
+        // callbacks are destroyed.
+        if (resolver) {
           resolver->Reject();
         }
       },
-      WrapPersistent(resolver), WrapPersistent(signal)));
+      WrapPersistent(resolver)));
 
   return BindOnce(
       [](RunOnDestruction resolver_holder) { resolver_holder.Reset(); },

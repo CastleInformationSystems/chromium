@@ -35,6 +35,7 @@
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/scoped_blocking_call.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/trace_event/trace_event.h"
 #include "base/version.h"
 #include "build/build_config.h"
@@ -46,7 +47,6 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_features.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate_factory.h"
 #include "chrome/browser/client_hints/client_hints_factory.h"
@@ -54,7 +54,6 @@
 #include "chrome/browser/content_index/content_index_provider_impl.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/dom_distiller/profile_utils.h"
 #include "chrome/browser/download/chrome_download_manager_delegate.h"
 #include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/download/download_core_service_factory.h"
@@ -62,12 +61,11 @@
 #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
 #include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
 #include "chrome/browser/heavy_ad_intervention/heavy_ad_service_factory.h"
-#include "chrome/browser/k_anonymity_service/k_anonymity_service_factory.h"
 #include "chrome/browser/notifications/platform_notification_service_factory.h"
 #include "chrome/browser/notifications/platform_notification_service_impl.h"
 #include "chrome/browser/origin_trials/origin_trials_factory.h"
-#include "chrome/browser/password_manager/account_password_store_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/account_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/permissions/permission_manager_factory.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
@@ -85,13 +83,16 @@
 #include "chrome/browser/profiles/pref_service_builder_utils.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_selections.h"
+#include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/push_messaging/push_messaging_service_factory.h"
 #include "chrome/browser/push_messaging/push_messaging_service_impl.h"
+#include "chrome/browser/reader_mode/profile_utils.h"
 #include "chrome/browser/reading_list/reading_list_model_factory.h"
 #include "chrome/browser/reduce_accept_language/reduce_accept_language_factory.h"
 #include "chrome/browser/sessions/exit_type_service.h"
@@ -102,6 +103,7 @@
 #include "chrome/browser/ssl/stateful_ssl_host_state_delegate_factory.h"
 #include "chrome/browser/startup_data.h"
 #include "chrome/browser/storage/storage_notification_service_factory.h"
+#include "chrome/browser/subscription_eligibility/subscription_eligibility_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/transition_manager/full_browser_transition_manager.h"
 #include "chrome/browser/ui/signin/dice_migration_service.h"
@@ -118,12 +120,12 @@
 #include "chrome/common/buildflags.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_constants.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
-#include "chrome/grit/branded_strings.h"
 #include "components/background_sync/background_sync_controller_impl.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/browser_sync/sync_to_signin_migration.h"
@@ -141,7 +143,6 @@
 #include "components/language/core/browser/pref_names.h"
 #include "components/language/core/common/locale_util.h"
 #include "components/metrics/metrics_service.h"
-#include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/payments/core/payment_request_metrics.h"
 #include "components/permissions/permission_manager.h"
 #include "components/policy/core/common/cloud/cloud_policy_manager.h"
@@ -159,9 +160,10 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/site_isolation/site_isolation_policy.h"
 #include "components/spellcheck/spellcheck_buildflags.h"
+#include "components/subscription_eligibility/subscription_eligibility_prefs.h"
+#include "components/subscription_eligibility/subscription_eligibility_service.h"
 #include "components/supervised_user/core/common/pref_names.h"
 #include "components/supervised_user/core/common/supervised_user_constants.h"
-#include "components/sync/base/features.h"
 #include "components/sync_preferences/pref_service_syncable.h"
 #include "components/url_formatter/url_fixer.h"
 #include "components/user_prefs/user_prefs.h"
@@ -185,12 +187,14 @@
 #include "pdf/buildflags.h"
 #include "printing/buildflags/buildflags.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/preferences/public/mojom/preferences.mojom.h"
 #include "services/preferences/public/mojom/tracked_preference_validation_delegate.mojom.h"
 #include "services/service_manager/public/cpp/service.h"
 #include "ui/base/l10n/l10n_util.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
@@ -206,6 +210,8 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/secure_channel/secure_channel_client_provider.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
+#include "chrome/browser/browser_process_platform_part.h"  // nogncheck crbug.com/40147906
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/signin/chrome_device_id_helper.h"
 #include "chromeos/ash/components/account_manager/account_manager_factory.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
@@ -218,22 +224,24 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/android/profile_key_startup_accessor.h"
-#include "chrome/browser/password_manager/password_manager_settings_service_factory.h"
+#include "chrome/browser/password_manager/factories/password_manager_settings_service_factory.h"
+#include "components/leveldb_proto/public/proto_database_provider.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #else
 #include "chrome/browser/accessibility/ax_main_node_annotator_controller_factory.h"
 #include "chrome/browser/first_run/first_run.h"
+#include "chrome/browser/ui/startup/features.h"
 #include "content/public/common/page_zoom.h"
 #include "ui/accessibility/accessibility_features.h"
 #endif
 
 #if BUILDFLAG(ENABLE_BACKGROUND_MODE)
-#include "chrome/browser/background/extensions/background_mode_manager.h"
+#include "chrome/browser/background/extensions/background_mode_manager.h"  // nogncheck crbug.com/40147906
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
-#include "chrome/browser/extensions/extension_special_storage_policy.h"
+#include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"  // nogncheck crbug.com/40147906
+#include "chrome/browser/extensions/extension_special_storage_policy.h"  // nogncheck crbug.com/40147906
 #include "extensions/browser/extension_pref_store.h"
 #include "extensions/browser/extension_pref_value_map.h"
 #include "extensions/browser/extension_pref_value_map_factory.h"
@@ -254,6 +262,10 @@
 #include "chrome/browser/sessions/session_service_factory.h"
 #endif
 
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/profiles/profile_load_tracker_win.h"
+#endif
+
 #if BUILDFLAG(IS_WIN) && BUILDFLAG(USE_BROWSER_SPELLCHECKER)
 #include "chrome/browser/spellchecker/spellcheck_service.h"
 #endif
@@ -261,6 +273,11 @@
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
 #endif
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+#include "chrome/browser/gapis/gapis_service_factory.h"
+#include "components/gapis/gapis_service.h"
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/themes/theme_service_factory.h"
@@ -332,6 +349,14 @@ bool LocaleNotChanged(const std::string& pref_locale,
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
+#if !BUILDFLAG(IS_CHROMEOS)
+ProfileImpl::CloudPolicyManagerTestFactory&
+GetTestingCloudPolicyManagerFactory() {
+  static base::NoDestructor<ProfileImpl::CloudPolicyManagerTestFactory> factory;
+  return *factory;
+}
+#endif
+
 }  // namespace
 
 // static
@@ -350,16 +375,16 @@ std::unique_ptr<Profile> Profile::CreateProfile(const base::FilePath& path,
   base::Time creation_time = base::Time::Now();
   switch (create_mode) {
     case CreateMode::kAsynchronous:
-      DCHECK(delegate);
+      CHECK(delegate, base::NotFatalUntil::M162);
       creation_time = CreateProfileDirectory(io_task_runner.get(), path, true);
       break;
     case CreateMode::kSynchronous:
       if (base::PathExists(path)) {
         creation_time = GetCreationTimeForPath(path);
       } else {
-        // TODO(rogerta): http://crbug/160553 - Bad things happen if we can't
-        // write to the profile directory.  We should eventually be able to run
-        // in this situation.
+        // TODO(rogerta): http://crbug.com/40293891 - Bad things happen if we
+        // can't write to the profile directory.  We should eventually be able
+        // to run in this situation.
         if (!base::CreateDirectory(path)) {
           return nullptr;
         }
@@ -436,11 +461,21 @@ void ProfileImpl::RegisterProfilePrefs(
 #endif
   registry->RegisterIntegerPref(prefs::kEnterpriseBadgingTemporarySetting, 0);
 
+  registry->RegisterUint64Pref(prefs::kLomProfileId, 0u);
+
   // Jatter
   registry->RegisterDictionaryPref(prefs::kJatterAuthenticationToken,
                                    base::DictValue(),
                                    PrefRegistry::NO_REGISTRATION_FLAGS);
 }
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// static
+void ProfileImpl::SetCloudPolicyManagerFactoryForTesting(
+    CloudPolicyManagerTestFactory factory) {
+  GetTestingCloudPolicyManagerFactory() = std::move(factory);
+}
+#endif
 
 ProfileImpl::ProfileImpl(
     const base::FilePath& path,
@@ -462,12 +497,9 @@ ProfileImpl::ProfileImpl(
   // In ChromeOS Guest Mode, there can be only three profiles, main guest
   // profile, otr guest profile and sign in profile, and only main and otr ,
   // which are 'user profile', should be the guest
-  bool is_guest_session = path == ProfileManager::GetGuestProfilePath();
-  if (new_guest_profile_impl_) {
-    is_guest_session = base::CommandLine::ForCurrentProcess()->HasSwitch(
-                           ash::switches::kGuestSession) &&
-                       ash::IsUserBrowserContextBaseName(path_.BaseName());
-  }
+  bool is_guest_session = base::CommandLine::ForCurrentProcess()->HasSwitch(
+                              ash::switches::kGuestSession) &&
+                          ash::IsUserBrowserContextBaseName(path_.BaseName());
 #else
   bool is_guest_session = path == ProfileManager::GetGuestProfilePath();
 #endif
@@ -485,6 +517,12 @@ ProfileImpl::ProfileImpl(
         this, profile_metrics::BrowserProfileType::kRegular);
   }
 
+#if BUILDFLAG(IS_WIN)
+  if (base::FeatureList::IsEnabled(features::kProfileLoadTracker)) {
+    profile_load_tracker_ = std::make_unique<ProfileLoadTracker>(*this);
+  }
+#endif
+
   if (delegate_) {
     delegate_->OnProfileCreationStarted(this, create_mode);
   }
@@ -494,9 +532,17 @@ ProfileImpl::ProfileImpl(
 
 #if BUILDFLAG(IS_ANDROID)
   auto* startup_data = g_browser_process->startup_data();
-  DCHECK(startup_data && startup_data->GetProfileKey());
-  TakePrefsFromStartupData();
-  async_prefs = false;
+  if (profiles::IsAndroidMultiprofileStartupDataEnabled() && startup_data &&
+      !startup_data->GetProfileKey()) {
+    // StartupData pre-creates objects only for the first profile, which has
+    // already taken them over.
+    LoadPrefsForNormalStartup(async_prefs);
+  } else {
+    CHECK(startup_data && startup_data->GetProfileKey(),
+          base::NotFatalUntil::M162);
+    TakePrefsFromStartupData();
+    async_prefs = false;
+  }
 #else
   LoadPrefsForNormalStartup(async_prefs);
 #endif
@@ -526,9 +572,8 @@ ProfileImpl::ProfileImpl(
         std::move(shared_url_loader_factory), path_,
         base::DoNothing() /* initialization_callback */);
 
-    auto* account_manager = g_browser_process->platform_part()
-                                ->GetAccountManagerFactory()
-                                ->GetAccountManager(path_.value());
+    auto* account_manager =
+        ash::AccountManagerFactory::Get()->GetAccountManager(path_.value());
     account_manager->SetPrefService(GetPrefs());
   }
 #endif
@@ -547,7 +592,7 @@ ProfileImpl::ProfileImpl(
 #if !BUILDFLAG(IS_ANDROID)
   if (IsGuestSession()) {
     PrefService* local_state = g_browser_process->local_state();
-    DCHECK(local_state);
+    CHECK(local_state, base::NotFatalUntil::M162);
     base::UmaHistogramBoolean(
         "Profile.Guest.ForcedByPolicy",
         local_state->GetBoolean(prefs::kBrowserGuestModeEnforced));
@@ -558,6 +603,12 @@ ProfileImpl::ProfileImpl(
 #if BUILDFLAG(IS_ANDROID)
 void ProfileImpl::TakePrefsFromStartupData() {
   auto* startup_data = g_browser_process->startup_data();
+  if (profiles::IsAndroidMultiprofileStartupDataEnabled()) {
+    // StartupData's prefs, policy cache and proto databases live in its
+    // profile directory, so only the profile at that path may take them over.
+    // The first profile created must therefore be the startup profile.
+    CHECK_EQ(startup_data->GetProfileKey()->GetPath(), GetPath());
+  }
 
   // On Android, it is possible that the ProfileKey has been build before the
   // ProfileImpl is created. The ownership of all these pre-created objects
@@ -580,6 +631,21 @@ void ProfileImpl::TakePrefsFromStartupData() {
 
 void ProfileImpl::LoadPrefsForNormalStartup(bool async_prefs) {
   key_ = std::make_unique<ProfileKey>(GetPath());
+#if BUILDFLAG(IS_ANDROID)
+  // On Android this is only called when
+  // profiles::IsAndroidMultiprofileStartupDataEnabled() is true (see the
+  // constructor), so the flag doesn't need to be checked again here.
+  //
+  // Some SimpleKeyedServices created with the browser context services (e.g.
+  // the image fetcher) need the key's ProtoDatabaseProvider before the default
+  // StoragePartition exists. StartupData provides it for the startup profile;
+  // create it here for any other profile. The StoragePartition takes it over in
+  // TakeDefaultProtoDatabaseProvider().
+  default_proto_db_provider_ =
+      std::make_unique<leveldb_proto::ProtoDatabaseProvider>(
+          GetPath(), /*is_in_memory=*/false);
+  key_->SetProtoDatabaseProvider(default_proto_db_provider_.get());
+#endif
   pref_registry_ = base::MakeRefCounted<user_prefs::PrefRegistrySyncable>();
 
   policy::ChromeBrowserPolicyConnector* connector =
@@ -593,8 +659,8 @@ void ProfileImpl::LoadPrefsForNormalStartup(bool async_prefs) {
   // policy data immediately.
   bool force_immediate_policy_load = !async_prefs;
 
-  policy::CloudPolicyManager* cloud_policy_manager;
-  policy::ConfigurationPolicyProvider* policy_provider;
+  policy::CloudPolicyManager* cloud_policy_manager = nullptr;
+  policy::ConfigurationPolicyProvider* policy_provider = nullptr;
 #if BUILDFLAG(IS_CHROMEOS)
   if (force_immediate_policy_load)
     ash::DeviceSettingsService::Get()->LoadImmediately();
@@ -602,35 +668,61 @@ void ProfileImpl::LoadPrefsForNormalStartup(bool async_prefs) {
     ash::DeviceSettingsService::Get()->LoadIfNotPresent();
 
   user_cloud_policy_manager_ash_ = policy::CreateUserCloudPolicyManagerAsh(
-      this, force_immediate_policy_load, io_task_runner_);
+      g_browser_process->local_state(),
+      g_browser_process->shared_url_loader_factory(),
+      g_browser_process->platform_part()->browser_policy_connector_ash(), this,
+      force_immediate_policy_load, io_task_runner_);
 
   cloud_policy_manager = nullptr;
   policy_provider = GetUserCloudPolicyManagerAsh();
 #else  // !BUILDFLAG(IS_CHROMEOS)
   {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-    ProfileManager* profile_manager = g_browser_process->profile_manager();
-    ProfileAttributesEntry* entry =
-        profile_manager->GetProfileAttributesStorage()
-            .GetProfileAttributesWithPath(GetPath());
-
-    if (entry && (!entry->GetProfileManagementEnrollmentToken().empty() ||
-                  entry->IsDasherlessManagement())) {
-      profile_cloud_policy_manager_ = policy::ProfileCloudPolicyManager::Create(
-          GetPath(), GetPolicySchemaRegistryService()->registry(),
-          force_immediate_policy_load, io_task_runner_,
-          base::BindRepeating(&content::GetNetworkConnectionTracker),
-          entry->IsDasherlessManagement());
-      cloud_policy_manager = profile_cloud_policy_manager_.get();
-    } else {
-#else
-    {
+    if (GetTestingCloudPolicyManagerFactory()) {
+      auto result = GetTestingCloudPolicyManagerFactory().Run(this);
+      if (std::holds_alternative<
+              std::unique_ptr<policy::ProfileCloudPolicyManager>>(result)) {
+        profile_cloud_policy_manager_ = std::move(
+            std::get<std::unique_ptr<policy::ProfileCloudPolicyManager>>(
+                result));
+        cloud_policy_manager = profile_cloud_policy_manager_.get();
+      } else if (std::holds_alternative<
+                     std::unique_ptr<policy::UserCloudPolicyManager>>(result)) {
+        user_cloud_policy_manager_ = std::move(
+            std::get<std::unique_ptr<policy::UserCloudPolicyManager>>(result));
+        cloud_policy_manager = user_cloud_policy_manager_.get();
+      }
+    }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-      user_cloud_policy_manager_ = policy::UserCloudPolicyManager::Create(
-          GetPath(), GetPolicySchemaRegistryService()->registry(),
-          force_immediate_policy_load, io_task_runner_,
-          base::BindRepeating(&content::GetNetworkConnectionTracker));
-      cloud_policy_manager = user_cloud_policy_manager_.get();
+
+    if (!cloud_policy_manager) {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+      ProfileAttributesEntry* entry = nullptr;
+      if (g_browser_process->profile_manager()) {
+        entry = g_browser_process->profile_manager()
+                    ->GetProfileAttributesStorage()
+                    .GetProfileAttributesWithPath(GetPath());
+      }
+
+      if (entry && (!entry->GetProfileManagementEnrollmentToken().empty() ||
+                    entry->IsDasherlessManagement())) {
+        profile_cloud_policy_manager_ =
+            policy::ProfileCloudPolicyManager::Create(
+                GetPath(), GetPolicySchemaRegistryService()->registry(),
+                force_immediate_policy_load, io_task_runner_,
+                base::BindRepeating(&content::GetNetworkConnectionTracker),
+                entry->IsDasherlessManagement());
+        cloud_policy_manager = profile_cloud_policy_manager_.get();
+      } else {
+#else
+      {
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+        user_cloud_policy_manager_ = policy::UserCloudPolicyManager::Create(
+            GetPath(), GetPolicySchemaRegistryService()->registry(),
+            force_immediate_policy_load, io_task_runner_,
+            base::BindRepeating(&content::GetNetworkConnectionTracker));
+        cloud_policy_manager = user_cloud_policy_manager_.get();
+      }
     }
     policy_provider = cloud_policy_manager;
   }
@@ -723,6 +815,11 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
       base::BindRepeating(&ProfileImpl::UpdateIsEphemeralInStorage,
                           base::Unretained(this)));
 
+  pref_change_registrar_.Add(
+      subscription_eligibility::prefs::kAiSubscriptionTier,
+      base::BindRepeating(&ProfileImpl::UpdateAiSubscriptionTierInStorage,
+                          base::Unretained(this)));
+
   base::FilePath base_cache_path;
   // It would be nice to use PathService for fetching this directory, but
   // the cache directory depends on the profile directory, which isn't available
@@ -734,6 +831,7 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
   // Initialize components that depend on the current value.
   UpdateSupervisedUserIdInStorage();
   UpdateIsEphemeralInStorage();
+  UpdateAiSubscriptionTierInStorage();
 
   // Background mode and plugins are not used with all profiles. These use
   // KeyedServices that might not be available such as the ExtensionSystem for
@@ -766,9 +864,9 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
   auto* db_provider = GetDefaultStoragePartition()->GetProtoDatabaseProvider();
   key_->SetProtoDatabaseProvider(db_provider);
 
-  // The DomDistillerViewerSource is not a normal WebUI so it must be registered
+  // The WebDistillerViewerSource is not a normal WebUI so it must be registered
   // as a URLDataSource early.
-  dom_distiller::RegisterViewerSource(this);
+  reader_mode::RegisterViewerSource(this);
 
 #if BUILDFLAG(IS_CHROMEOS)
   MigrateSigninScopedDeviceId(this);
@@ -790,6 +888,14 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
     new BookmarkModelLoadedObserver(this, model);
   }
 #endif
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+  // Bootstrap and initialize the Gapis service.
+  if (gapis::GapisService* gapis_service =
+          GapisServiceFactory::GetForProfile(this)) {
+    gapis_service->FetchAppTokenIfNeeded();
+  }
+#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
 
   // The ad service might not be available for some irregular profiles, like the
   // System Profile.
@@ -873,6 +979,12 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
   // as it depends on the default StoragePartition being initialized.
   GetOriginTrialsControllerDelegate();
 
+  // Create the `KeyedService`s that opted into post-startup creation once
+  // browser startup is complete, so that they stay off the startup critical
+  // path. This runs after profile initialization so that those services
+  // observe a fully initialized profile.
+  ScheduleCreateServicesAfterStartup();
+
   // third-party cookie deprecation must be created with the profile, but after
   // the initialization of the OriginTrialsControllerDelegate, as it depends on
   // it.
@@ -924,7 +1036,7 @@ ProfileImpl::~ProfileImpl() {
           AreExtensionsDisabledForProfile(this)) {
     ExtensionPrefValueMap* pref_value_map =
         ExtensionPrefValueMapFactory::GetForBrowserContext(this);
-    DCHECK(pref_value_map);
+    CHECK(pref_value_map, base::NotFatalUntil::M162);
     pref_value_map->ClearAllIncognitoSessionOnlyPreferences();
   }
 #endif
@@ -1023,7 +1135,7 @@ std::vector<Profile*> ProfileImpl::GetAllOffTheRecordProfiles() {
 void ProfileImpl::DestroyOffTheRecordProfile(Profile* otr_profile) {
   CHECK(otr_profile);
   OTRProfileID profile_id = otr_profile->GetOTRProfileID();
-  DCHECK(HasOffTheRecordProfile(profile_id));
+  CHECK(HasOffTheRecordProfile(profile_id), base::NotFatalUntil::M162);
   otr_profiles_.erase(profile_id);
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   // Extensions are only supported on primary OTR profile.
@@ -1032,7 +1144,7 @@ void ProfileImpl::DestroyOffTheRecordProfile(Profile* otr_profile) {
           AreExtensionsDisabledForProfile(this)) {
     ExtensionPrefValueMap* pref_value_map =
         ExtensionPrefValueMapFactory::GetForBrowserContext(this);
-    DCHECK(pref_value_map);
+    CHECK(pref_value_map, base::NotFatalUntil::M162);
     pref_value_map->ClearAllIncognitoSessionOnlyPreferences();
   }
 #endif
@@ -1086,7 +1198,7 @@ void ProfileImpl::OnLocaleReady(CreateMode create_mode) {
           AreExtensionsDisabledForProfile(this)) {
     extensions::ExtensionPrefs* extension_prefs =
         extensions::ExtensionPrefs::Get(this);
-    DCHECK(extension_prefs);
+    CHECK(extension_prefs, base::NotFatalUntil::M162);
     extension_prefs->MigrateObsoleteExtensionPrefs();
   }
 #endif
@@ -1104,9 +1216,22 @@ void ProfileImpl::OnLocaleReady(CreateMode create_mode) {
   CHECK(!ReadingListModelFactory::HasModel(this));
 #if !BUILDFLAG(IS_ANDROID)
   CHECK(!ThemeServiceFactory::GetForProfileIfExists(this));
-#endif  // !BUILDFLAG(IS_ANDROID)
-  browser_sync::MaybeMigrateSyncingUserToSignedIn(GetPath(), GetPrefs());
 
+  if (create_mode == CreateMode::kAsynchronous) {
+    browser_sync::MaybeMigrateSyncingUserToSignedInAsync(
+        GetPath(), GetPrefs(),
+        base::BindOnce(&ProfileImpl::OnSyncToSigninMigrationMaybeCompleted,
+                       weak_ptr_factory_.GetWeakPtr(), create_mode));
+  } else
+#endif  // !BUILDFLAG(IS_ANDROID)
+  {
+    browser_sync::MaybeMigrateSyncingUserToSignedIn(GetPath(), GetPrefs());
+    OnSyncToSigninMigrationMaybeCompleted(create_mode);
+  }
+}
+
+void ProfileImpl::OnSyncToSigninMigrationMaybeCompleted(
+    CreateMode create_mode) {
 #if BUILDFLAG(IS_CHROMEOS)
   // If this is a kiosk profile, reset some of its prefs which should not
   // persist between sessions.
@@ -1204,13 +1329,35 @@ bool ProfileImpl::ShouldPersistSessionCookies() const {
   return true;
 }
 
+bool ProfileImpl::ShouldClearSessionStorageOnStartup() {
+#if BUILDFLAG(IS_ANDROID)
+  // On Android, Session Storage doesn't support restore. So, we always clear
+  // session storage on open. As such, we don't need to signal it from the
+  // browser process.
+  return false;
+#else
+  if (!base::FeatureList::IsEnabled(
+          features::kClearSessionStorageDiskStateOnStartup)) {
+    return false;
+  }
+  SessionStartupPref startup_pref =
+      StartupBrowserCreator::GetSessionStartupPref(
+          *base::CommandLine::ForCurrentProcess(), this);
+  // Clear the session storage database when no crash recovery and no session
+  // restore is needed.
+  return ExitTypeService::GetLastSessionExitType(this) != ExitType::kCrashed &&
+         !startup_pref.ShouldRestoreLastSession();
+#endif
+}
+
 PrefService* ProfileImpl::GetPrefs() {
   return const_cast<PrefService*>(
       static_cast<const ProfileImpl*>(this)->GetPrefs());
 }
 
 const PrefService* ProfileImpl::GetPrefs() const {
-  DCHECK(prefs_);  // Should explicitly be initialized.
+  CHECK(prefs_,
+        base::NotFatalUntil::M162);  // Should explicitly be initialized.
   return prefs_.get();
 }
 
@@ -1284,11 +1431,6 @@ const policy::ProfilePolicyConnector* ProfileImpl::GetProfilePolicyConnector()
   return profile_policy_connector_.get();
 }
 
-scoped_refptr<network::SharedURLLoaderFactory>
-ProfileImpl::GetURLLoaderFactory() {
-  return GetDefaultStoragePartition()->GetURLLoaderFactoryForBrowserProcess();
-}
-
 content::BrowserPluginGuestManager* ProfileImpl::GetGuestManager() {
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
   return guest_view::GuestViewManager::FromBrowserContext(this);
@@ -1312,7 +1454,7 @@ storage::SpecialStoragePolicy* ProfileImpl::GetSpecialStoragePolicy() {
 
 content::PlatformNotificationService*
 ProfileImpl::GetPlatformNotificationService() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   return PlatformNotificationServiceFactory::GetForProfile(this);
 }
 
@@ -1378,11 +1520,6 @@ ProfileImpl::GetFederatedIdentityPermissionContext() {
   return FederatedIdentityPermissionContextFactory::GetForProfile(this);
 }
 
-content::KAnonymityServiceDelegate*
-ProfileImpl::GetKAnonymityServiceDelegate() {
-  return KAnonymityServiceFactory::GetForProfile(this);
-}
-
 content::ReduceAcceptLanguageControllerDelegate*
 ProfileImpl::GetReduceAcceptLanguageControllerDelegate() {
   return ReduceAcceptLanguageFactory::GetForProfile(this);
@@ -1396,8 +1533,13 @@ ProfileImpl::GetOriginTrialsControllerDelegate() {
 std::unique_ptr<leveldb_proto::ProtoDatabaseProvider>
 ProfileImpl::TakeDefaultProtoDatabaseProvider() {
 #if BUILDFLAG(IS_ANDROID)
-  // On Android StartupData creates proto database provider for the profile
-  // before profile is created, so move ownership to storage partition.
+  // On Android the proto database provider is created before the profile's
+  // StoragePartition, by StartupData for the startup profile or by
+  // LoadPrefsForNormalStartup() for any other profile, so move ownership to
+  // the storage partition.
+  if (default_proto_db_provider_) {
+    return std::move(default_proto_db_provider_);
+  }
   return g_browser_process->startup_data()->TakeProtoDatabaseProvider();
 #else
   return nullptr;
@@ -1423,7 +1565,7 @@ base::Time ProfileImpl::GetStartTime() const {
 }
 
 ProfileKey* ProfileImpl::GetProfileKey() const {
-  DCHECK(key_);
+  CHECK(key_, base::NotFatalUntil::M162);
   return key_.get();
 }
 
@@ -1444,7 +1586,7 @@ void ProfileImpl::ChangeAppLocale(const std::string& new_locale,
     NOTREACHED();
   }
   PrefService* local_state = g_browser_process->local_state();
-  DCHECK(local_state);
+  CHECK(local_state, base::NotFatalUntil::M162);
   if (local_state->IsManagedPreference(language::prefs::kApplicationLocale))
     return;
   std::string pref_locale =
@@ -1458,8 +1600,8 @@ void ProfileImpl::ChangeAppLocale(const std::string& new_locale,
       // of kApplicationLocale preference would change due to sync from other
       // device then kApplicationLocaleBackup value will trigger and allow us to
       // show notification about automatic locale change in LocaleChangeGuard.
-      GetPrefs()->SetString(prefs::kApplicationLocaleBackup, new_locale);
-      GetPrefs()->ClearPref(prefs::kApplicationLocaleAccepted);
+      GetPrefs()->SetString(ash::prefs::kApplicationLocaleBackup, new_locale);
+      GetPrefs()->ClearPref(ash::prefs::kApplicationLocaleAccepted);
       // We maintain kApplicationLocale property in both a global storage
       // and user's profile.  Global property determines locale of login screen,
       // while user's profile determines their personal locale preference.
@@ -1468,38 +1610,43 @@ void ProfileImpl::ChangeAppLocale(const std::string& new_locale,
     case APP_LOCALE_CHANGED_VIA_LOGIN:
     case APP_LOCALE_CHANGED_VIA_PUBLIC_SESSION_LOGIN: {
       if (!pref_locale.empty()) {
-        DCHECK(LocaleNotChanged(pref_locale, new_locale));
+        CHECK(LocaleNotChanged(pref_locale, new_locale),
+              base::NotFatalUntil::M162);
 
         if (!locale_change_guard_) {
-          locale_change_guard_ =
-              std::make_unique<ash::LocaleChangeGuard>(this, local_state);
+          locale_change_guard_ = std::make_unique<ash::LocaleChangeGuard>(
+              local_state,
+              g_browser_process->GetFeatures()->application_locale_storage(),
+              this);
         }
         locale_change_guard_->set_locale_changed_during_login(true);
 
         std::string accepted_locale =
-            GetPrefs()->GetString(prefs::kApplicationLocaleAccepted);
+            GetPrefs()->GetString(ash::prefs::kApplicationLocaleAccepted);
         if (accepted_locale == new_locale) {
           // If locale is accepted then we do not want to show LocaleChange
           // notification.  This notification is triggered by different values
           // of kApplicationLocaleBackup and kApplicationLocale preferences,
           // so make them identical.
-          GetPrefs()->SetString(prefs::kApplicationLocaleBackup, new_locale);
+          GetPrefs()->SetString(ash::prefs::kApplicationLocaleBackup,
+                                new_locale);
         } else {
           // Back up locale of login screen.
           std::string cur_locale = g_browser_process->GetApplicationLocale();
-          GetPrefs()->SetString(prefs::kApplicationLocaleBackup, cur_locale);
+          GetPrefs()->SetString(ash::prefs::kApplicationLocaleBackup,
+                                cur_locale);
           locale_change_guard_->PrepareChangingLocale(cur_locale, new_locale);
         }
       } else {
         std::string cur_locale = g_browser_process->GetApplicationLocale();
         std::string backup_locale =
-            GetPrefs()->GetString(prefs::kApplicationLocaleBackup);
+            GetPrefs()->GetString(ash::prefs::kApplicationLocaleBackup);
         // Profile synchronization takes time and is not completed at that
         // moment at first login.  So we initialize locale preference in steps:
         // (1) first save it to temporary backup;
         // (2) on next login we assume that synchronization is already completed
         //     and we may finalize initialization.
-        GetPrefs()->SetString(prefs::kApplicationLocaleBackup, cur_locale);
+        GetPrefs()->SetString(ash::prefs::kApplicationLocaleBackup, cur_locale);
         if (!new_locale.empty())
           GetPrefs()->SetString(language::prefs::kApplicationLocale,
                                 new_locale);
@@ -1513,7 +1660,7 @@ void ProfileImpl::ChangeAppLocale(const std::string& new_locale,
     case APP_LOCALE_CHANGED_VIA_POLICY: {
       // If the locale change has been triggered by policy, the original locale
       // is not allowed and can't be switched back to.
-      GetPrefs()->SetString(prefs::kApplicationLocaleBackup, new_locale);
+      GetPrefs()->SetString(ash::prefs::kApplicationLocaleBackup, new_locale);
       break;
     }
     case APP_LOCALE_CHANGED_VIA_DEMO_SESSION_REVERT:
@@ -1532,21 +1679,25 @@ void ProfileImpl::ChangeAppLocale(const std::string& new_locale,
 
   if (user_manager::UserManager::Get()->GetOwnerAccountId() ==
       ash::ProfileHelper::Get()->GetUserByProfile(this)->GetAccountId())
-    local_state->SetString(prefs::kOwnerLocale, new_locale);
+    local_state->SetString(ash::prefs::kOwnerLocale, new_locale);
 }
 
 void ProfileImpl::OnLogin() {
   if (!locale_change_guard_) {
     locale_change_guard_ = std::make_unique<ash::LocaleChangeGuard>(
-        this, g_browser_process->local_state());
+        g_browser_process->local_state(),
+        g_browser_process->GetFeatures()->application_locale_storage(), this);
   }
   locale_change_guard_->OnLogin();
 }
 
 void ProfileImpl::InitChromeOSPreferences() {
-  chromeos_preferences_ = std::make_unique<ash::Preferences>();
-  chromeos_preferences_->Init(
-      this, ash::ProfileHelper::Get()->GetUserByProfile(this));
+  chromeos_preferences_ = std::make_unique<ash::Preferences>(
+      g_browser_process->local_state(),
+      g_browser_process->GetFeatures()->application_locale_storage(),
+      g_browser_process->platform_part()->GetTimezoneResolverManager());
+  chromeos_preferences_->Init(ash::ProfileHelper::Get()->GetUserByProfile(this),
+                              this, PrefServiceSyncableFromProfile(this));
 }
 
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -1568,15 +1719,19 @@ void ProfileImpl::SetCreationTimeForTesting(base::Time creation_time) {
   prefs_->SetTime(prefs::kProfileCreationTime, creation_time);
 }
 
+#if BUILDFLAG(IS_WIN)
+void ProfileImpl::AckCrashForTracking() {
+  if (profile_load_tracker_) {
+    profile_load_tracker_->AckCrashForTracking();
+  }
+}
+#endif
+
 bool ProfileImpl::IsSignedIn() {
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(this);
-  // TODO(crbug.com/348368545): Switch to ConsentLevel::kSignin on ChromeOS.
-  signin::ConsentLevel consent_level =
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
-          ? signin::ConsentLevel::kSignin
-          : signin::ConsentLevel::kSync;
-  return identity_manager && identity_manager->HasPrimaryAccount(consent_level);
+  return identity_manager &&
+         identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin);
 }
 
 GURL ProfileImpl::GetHomePage() {
@@ -1599,11 +1754,11 @@ GURL ProfileImpl::GetHomePage() {
   }
 
   if (GetPrefs()->GetBoolean(prefs::kHomePageIsNewTabPage))
-    return GURL(chrome::kChromeUINewTabURL);
+    return chrome::ChromeUINewTabURLAsGURL();
   GURL home_page(
       url_formatter::FixupURL(GetPrefs()->GetString(prefs::kHomePage)));
   if (!home_page.is_valid())
-    return GURL(chrome::kChromeUINewTabURL);
+    return chrome::ChromeUINewTabURLAsGURL();
   return home_page;
 }
 
@@ -1631,8 +1786,8 @@ void ProfileImpl::UpdateAvatarInStorage() {
                                       ->GetProfileAttributesStorage()
                                       .GetProfileAttributesWithPath(GetPath());
   if (entry) {
-    entry->SetAvatarIconIndex(
-        GetPrefs()->GetInteger(prefs::kProfileAvatarIndex));
+    entry->SetAvatarIconIndex(profiles::GetSanitizedAvatarIndex(
+        GetPrefs()->GetInteger(prefs::kProfileAvatarIndex)));
     entry->SetIsUsingDefaultAvatar(
         GetPrefs()->GetBoolean(prefs::kProfileUsingDefaultAvatar));
     entry->SetIsUsingGAIAPicture(
@@ -1650,6 +1805,21 @@ void ProfileImpl::UpdateIsEphemeralInStorage() {
   if (entry && !entry->IsOmitted()) {
     entry->SetIsEphemeral(
         GetPrefs()->GetBoolean(prefs::kForceEphemeralProfiles));
+  }
+}
+
+void ProfileImpl::UpdateAiSubscriptionTierInStorage() {
+  // Note: The profile must be loaded at least once in memory, in order for
+  // these values to be written in the storage entry.
+  ProfileAttributesEntry* entry = g_browser_process->profile_manager()
+                                      ->GetProfileAttributesStorage()
+                                      .GetProfileAttributesWithPath(GetPath());
+  if (entry) {
+    auto* subscription_service = subscription_eligibility::
+        SubscriptionEligibilityServiceFactory::GetForProfile(this);
+    entry->SetAiSubscriptionTier(
+        subscription_service ? subscription_service->GetAiSubscriptionTier()
+                             : 0);
   }
 }
 

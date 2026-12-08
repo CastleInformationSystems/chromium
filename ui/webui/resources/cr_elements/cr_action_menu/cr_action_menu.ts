@@ -15,7 +15,25 @@ import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import {getCss} from './cr_action_menu.css.js';
 import {getHtml} from './cr_action_menu.html.js';
 
-interface ShowAtConfig {
+/**
+ * @param e The focusout event.
+ * @param element The element that should contain the focus.
+ * @return Whether the focus is moving outside of the element.
+ */
+function hasFocusoutOutside(e: FocusEvent, element: Element|null): boolean {
+  return !element || !element.contains(e.relatedTarget as Node);
+}
+
+/**
+ * @return Whether the Unbounded Element API is available. The API is only
+ *     installed in contexts and on platforms that can host an external OS
+ *     surface, so it must be feature detected before use.
+ */
+function isUnboundedSupported(): boolean {
+  return 'showUnboundedElement' in HTMLElement.prototype;
+}
+
+export interface ShowAtConfig {
   top?: number;
   left?: number;
   width?: number;
@@ -65,7 +83,8 @@ const AFTER_END_OFFSET: number = 10;
  */
 function getStartPointWithAnchor(
     start: number, end: number, menuLength: number,
-    anchorAlignment: AnchorAlignment, min: number, max: number): number {
+    anchorAlignment: AnchorAlignment, min: number, max: number,
+    unbounded: boolean = false): number {
   let startPoint = 0;
   switch (anchorAlignment) {
     case AnchorAlignment.BEFORE_START:
@@ -87,6 +106,46 @@ function getStartPointWithAnchor(
       assertNotReachedCase(anchorAlignment);
   }
 
+  // Unbounded case clamping: Clamps to screen size as well as max/min.
+  if (unbounded) {
+    const isForward =
+        (anchorAlignment === AnchorAlignment.AFTER_END ||
+         anchorAlignment === AnchorAlignment.AFTER_START);
+    const isBackward =
+        (anchorAlignment === AnchorAlignment.BEFORE_START ||
+         anchorAlignment === AnchorAlignment.BEFORE_END);
+
+    const spaceForward = max - end;
+    const spaceBackward = start - min;
+
+    // If opening Forward (DOWN / RIGHT) overflows the screen limit:
+    if (isForward && Number.isFinite(max) && (startPoint + menuLength > max)) {
+      if (spaceBackward >= menuLength || spaceBackward > spaceForward) {
+        // Flip to Backward (UP / LEFT)
+        startPoint = (anchorAlignment === AnchorAlignment.AFTER_END) ?
+            start - menuLength :
+            end - menuLength;
+      }
+    } else if (isBackward && Number.isFinite(min) && (startPoint < min)) {
+      // If opening Backward (UP / LEFT) underflows the screen limit:
+      if (spaceForward >= menuLength || spaceForward > spaceBackward) {
+        // Flip to Forward (DOWN / RIGHT)
+        startPoint =
+            (anchorAlignment === AnchorAlignment.BEFORE_START) ? end : start;
+      }
+    } else if (anchorAlignment === AnchorAlignment.CENTER) {
+      if (Number.isFinite(max) && startPoint + menuLength > max) {
+        startPoint = max - menuLength;
+      }
+      if (Number.isFinite(min) && startPoint < min) {
+        startPoint = min;
+      }
+    }
+
+    return startPoint;
+  }
+
+  // Non-unbounded case clamping.
   if (startPoint + menuLength > max) {
     startPoint = end - menuLength;
   }
@@ -145,6 +204,10 @@ export class CrActionMenuElement extends CrLitElement {
       // and reposition to its anchor accordingly.
       autoReposition: {type: Boolean},
 
+      // Setting this flag will cause the menu to automatically close when
+      // focus moves outside the menu.
+      autoCloseOnFocusout: {type: Boolean},
+
       open: {
         type: Boolean,
         notify: true,
@@ -160,14 +223,47 @@ export class CrActionMenuElement extends CrLitElement {
 
       // Descriptor of the menu. Should be something along the lines of "menu"
       roleDescription: {type: String},
+
+      // Enables Unbounded Element support on the internal <dialog>, allowing
+      // the action menu to render into an external OS surface outside the host
+      // window/WebContents. Position calculations use screen coordinates, and
+      // the menu does not automatically close on host window resize.
+      useUnbounded_: {type: Boolean},
     };
   }
-
   accessor accessibilityLabel: string|undefined;
   accessor autoReposition: boolean = false;
+  accessor autoCloseOnFocusout: boolean = false;
   accessor open: boolean = false;
   accessor roleDescription: string|undefined;
   accessor nonModal: boolean = false;
+  protected accessor useUnbounded_: boolean = false;
+
+  /**
+   * Enables unbounded mode, which renders the menu into an external OS
+   * surface, allowing it to extend outside the host window. Unbounded mode is
+   * only enabled if the Unbounded Element API is supported in this
+   * environment, and cannot be disabled once enabled.
+   *
+   * Note: This awaits the pending rendering update so that the `unbounded`
+   * attribute is applied to the inner <dialog> before it resolves.
+   * showUnboundedElement() rejects if that attribute is not already present,
+   * so this must be awaited before the menu is first opened.
+   *
+   * @return Whether unbounded mode is enabled.
+   */
+  async setUnbounded(): Promise<boolean> {
+    if (!isUnboundedSupported()) {
+      console.warn(
+          'CrActionMenu: Unbounded Element API is not supported in this ' +
+          'environment.');
+      return false;
+    }
+
+    this.useUnbounded_ = true;
+    await this.updateComplete;
+    return true;
+  }
 
   private boundClose_: (() => void)|null = null;
   private resizeObserver_: ResizeObserver|null = null;
@@ -185,6 +281,7 @@ export class CrActionMenuElement extends CrLitElement {
     this.addEventListener('keydown', this.onKeyDown_.bind(this));
     this.addEventListener('mouseover', this.onMouseover_);
     this.addEventListener('click', this.onClick_);
+    this.addEventListener('focusout', this.onFocusout_.bind(this));
   }
 
   /**
@@ -194,6 +291,36 @@ export class CrActionMenuElement extends CrLitElement {
     return this.$.dialog;
   }
 
+  private getUnboundedDialog_(): UnboundedDialogElement {
+    return this.$.dialog as UnboundedDialogElement;
+  }
+
+  private showUnboundedDialog_() {
+    this.getUnboundedDialog_()
+        .showUnboundedElement()
+        .then(() => {
+          this.fire('unbounded-shown');
+        })
+        .catch(err => this.handleUnboundedError_('showUnboundedElement', err));
+  }
+
+  private hideUnboundedDialog_() {
+    this.getUnboundedDialog_().hideUnboundedElement().catch(
+        err => this.handleUnboundedError_('hideUnboundedElement', err));
+  }
+
+  private handleUnboundedError_(operation: string, err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      // AbortError is expected if the unbounded element is dismissed by user
+      // action (e.g. ESC key) before presentation completes.
+      return;
+    }
+    console.error(`${operation} failed:`, err);
+    if (operation === 'showUnboundedElement') {
+      this.fire('unbounded-show-error');
+    }
+  }
+
   private removeListeners_() {
     window.removeEventListener('resize', this.boundClose_!);
     window.removeEventListener('popstate', this.boundClose_!);
@@ -201,6 +328,12 @@ export class CrActionMenuElement extends CrLitElement {
     if (this.resizeObserver_) {
       this.resizeObserver_.disconnect();
       this.resizeObserver_ = null;
+    }
+  }
+
+  protected onFocusout_(e: FocusEvent) {
+    if (this.autoCloseOnFocusout && hasFocusoutOutside(e, this)) {
+      this.close();
     }
   }
 
@@ -216,7 +349,7 @@ export class CrActionMenuElement extends CrLitElement {
   }
 
   private onClick_(e: Event) {
-    if (e.target === this) {
+    if (e.composedPath()[0] === this.$.dialog) {
       this.close();
       e.stopPropagation();
     }
@@ -234,7 +367,8 @@ export class CrActionMenuElement extends CrLitElement {
       return;
     }
 
-    if (e.key !== 'Enter' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') {
+    if ((e.key !== 'Enter' || (isMac && e.ctrlKey)) && e.key !== 'ArrowUp' &&
+        e.key !== 'ArrowDown') {
       return;
     }
 
@@ -273,12 +407,19 @@ export class CrActionMenuElement extends CrLitElement {
     }
   }
 
+  private focusElement_(el: HTMLElement) {
+    // preventScroll is only applied when useUnbounded is true to prevent
+    // scrolling the host document while preserving full keyboard
+    // accessibility and focus outline indicators.
+    el.focus({preventScroll: this.useUnbounded_});
+  }
+
   private onMouseover_(e: Event) {
     const item =
         (e.composedPath() as HTMLElement[])
             .find(
                 el => el.matches && el.matches(SELECTABLE_DROPDOWN_ITEM_QUERY));
-    (item || this.$.wrapper).focus();
+    this.focusElement_(item || this.$.wrapper);
   }
 
   private updateFocus_(
@@ -292,18 +433,26 @@ export class CrActionMenuElement extends CrLitElement {
       const delta = next ? 1 : -1;
       index = (numOptions + focusedIndex + delta) % numOptions;
     }
-    options[index]!.focus();
+    this.focusElement_(options[index]!);
   }
 
-  close() {
+  close(unboundedAlreadyDismissed: boolean = false) {
     if (!this.open) {
       return;
+    }
+    this.open = false;
+
+    if (this.useUnbounded_ && !unboundedAlreadyDismissed) {
+      this.hideUnboundedDialog_();
     }
 
     // Removing 'resize' and 'popstate' listeners when dialog is closed.
     this.removeListeners_();
+
+    // Closing the native <dialog> is required for both standard and unbounded
+    // menus: hideUnboundedElement() only tears down the external platform
+    // surface, leaving the HTML <dialog> open in DOM until close() is called.
     this.$.dialog.close();
-    this.open = false;
     if (this.anchorElement_) {
       assert(this.anchorElement_);
       focusWithoutInk(this.anchorElement_);
@@ -345,7 +494,7 @@ export class CrActionMenuElement extends CrLitElement {
           anchorAlignmentX: AnchorAlignment.BEFORE_END,
         },
         config));
-    this.$.wrapper.focus();
+    this.focusElement_(this.$.wrapper);
   }
 
   /**
@@ -386,17 +535,22 @@ export class CrActionMenuElement extends CrLitElement {
     this.nonModal ? this.$.dialog.show() : this.$.dialog.showModal();
     this.open = true;
 
-    config.top += scrollTop;
-    config.left += scrollLeft;
+    if (this.useUnbounded_) {
+      this.positionDialog_(config);
+      this.showUnboundedDialog_();
+    } else {
+      config.top += scrollTop;
+      config.left += scrollLeft;
 
-    this.positionDialog_(Object.assign(
-        {
-          minX: scrollLeft,
-          minY: scrollTop,
-          maxX: scrollLeft + doc.clientWidth,
-          maxY: scrollTop + doc.clientHeight,
-        },
-        config));
+      this.positionDialog_(Object.assign(
+          {
+            minX: scrollLeft,
+            minY: scrollTop,
+            maxX: scrollLeft + doc.clientWidth,
+            maxY: scrollTop + doc.clientHeight,
+          },
+          config));
+    }
 
     // Restore the scroll position.
     doc.scrollTop = scrollTop;
@@ -411,7 +565,7 @@ export class CrActionMenuElement extends CrLitElement {
       if (firstSelectableItem) {
         requestAnimationFrame(() => {
           // Wait for the next animation frame for the dialog to become visible.
-          firstSelectableItem.focus();
+          this.focusElement_(firstSelectableItem);
         });
       }
     }
@@ -431,6 +585,30 @@ export class CrActionMenuElement extends CrLitElement {
     this.lastConfig_ = config;
     const c = Object.assign(getDefaultShowConfig(), config);
 
+    if (this.useUnbounded_) {
+      // In unbounded mode, the menu can render outside the host window.
+      // Compute boundary coordinates relative to the physical screen origin so
+      // the dialog is clamped to the visible monitor rather than the host
+      // document.
+      const screenLeft = window.screenX;
+      const screenTop = window.screenY;
+      const screenWidth = window.screen.availWidth;
+      const screenHeight = window.screen.availHeight;
+
+      if (config.minX === undefined) {
+        c.minX = -screenLeft;
+      }
+      if (config.minY === undefined) {
+        c.minY = -screenTop;
+      }
+      if (config.maxX === undefined) {
+        c.maxX = screenWidth - screenLeft;
+      }
+      if (config.maxY === undefined) {
+        c.maxY = screenHeight - screenTop;
+      }
+    }
+
     const top = c.top;
     const left = c.left;
     const bottom = top + c.height!;
@@ -444,7 +622,8 @@ export class CrActionMenuElement extends CrLitElement {
 
     const offsetWidth = this.$.dialog.offsetWidth;
     const menuLeft = getStartPointWithAnchor(
-        left, right, offsetWidth, c.anchorAlignmentX!, c.minX!, c.maxX!);
+        left, right, offsetWidth, c.anchorAlignmentX!, c.minX!, c.maxX!,
+        this.useUnbounded_);
 
     if (rtl) {
       const menuRight =
@@ -456,7 +635,7 @@ export class CrActionMenuElement extends CrLitElement {
 
     const menuTop = getStartPointWithAnchor(
         top, bottom, this.$.dialog.offsetHeight, c.anchorAlignmentY!, c.minY!,
-        c.maxY!);
+        c.maxY!, this.useUnbounded_);
     this.$.dialog.style.top = menuTop + 'px';
   }
 
@@ -466,6 +645,23 @@ export class CrActionMenuElement extends CrLitElement {
           !node.getAttribute('role')) {
         node.setAttribute('role', 'menuitem');
       }
+    }
+  }
+
+  /**
+   * In unbounded mode, the native OS popup window can be dismissed directly by
+   * light dismiss (e.g. clicking outside the host document), firing a
+   * Blink 'beforetoggle' ToggleEvent when its presentation state transitions to
+   * 'closed'. We listen for this event to close the dialog when the unbounded
+   * window gets light dismissed.
+   */
+  protected onDialogBeforetoggle_(e: Event) {
+    if (!this.useUnbounded_) {
+      return;
+    }
+    const toggleEvent = e as Event & {newState?: string};
+    if (toggleEvent.newState === 'closed' && this.open) {
+      this.close(/*unboundedAlreadyDismissed=*/ true);
     }
   }
 

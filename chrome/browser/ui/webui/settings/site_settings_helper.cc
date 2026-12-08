@@ -13,10 +13,12 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
-#include "base/containers/adapters.h"
 #include "base/feature_list.h"
 #include "base/json/values_util.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
@@ -27,6 +29,8 @@
 #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
 #include "chrome/browser/file_system_access/file_system_access_features.h"
 #include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
+#include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/glic/selection/inline_cue_blocklist_utils.h"
 #include "chrome/browser/hid/hid_chooser_context.h"
 #include "chrome/browser/hid/hid_chooser_context_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -79,13 +83,14 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
+#include "third_party/blink/public/public_buildflags.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/origin.h"
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
 #include "chrome/browser/smart_card/smart_card_permission_context.h"
 #include "chrome/browser/smart_card/smart_card_permission_context_factory.h"
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(ENABLE_SMART_CARD)
 
 #if BUILDFLAG(ENABLE_VR)
 #include "device/vr/public/cpp/features.h"
@@ -133,6 +138,7 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
     {ContentSettingsType::BACKGROUND_SYNC, "background-sync"},
     {ContentSettingsType::ADS, "ads"},
     {ContentSettingsType::SOUND, "sound"},
+    {ContentSettingsType::INLINE_CUE_MENU, "inline-cue-menu"},
     {ContentSettingsType::CLIPBOARD_READ_WRITE, "clipboard"},
     {ContentSettingsType::SENSORS, "sensors"},
     {ContentSettingsType::PAYMENT_HANDLER, "payment-handler"},
@@ -165,11 +171,9 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
     {ContentSettingsType::SPEAKER_SELECTION, "speaker-selection"},
     {ContentSettingsType::AUTOMATIC_FULLSCREEN, "automatic-fullscreen"},
     {ContentSettingsType::KEYBOARD_LOCK, "keyboard-lock"},
-    {ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS, "top-level-storage-access"},
     {ContentSettingsType::WEB_APP_INSTALLATION, "web-app-installation"},
     {ContentSettingsType::SMART_CARD_GUARD, "smart-card-readers"},
     {ContentSettingsType::SMART_CARD_DATA, kSmartCardChooserDataGroupType},
-    {ContentSettingsType::LOCAL_NETWORK_ACCESS, "local-network-access"},
     {ContentSettingsType::LOCAL_NETWORK, "local-network"},
     {ContentSettingsType::LOOPBACK_NETWORK, "loopback-network"},
     {ContentSettingsType::RAG_INGESTION, "rag-ingestion"},
@@ -192,7 +196,6 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
     {ContentSettingsType::PASSWORD_PROTECTION, nullptr},
     {ContentSettingsType::MEDIA_ENGAGEMENT, nullptr},
     {ContentSettingsType::CLIENT_HINTS, nullptr},
-    {ContentSettingsType::DEPRECATED_ACCESSIBILITY_EVENTS, nullptr},
     {ContentSettingsType::CLIPBOARD_SANITIZED_WRITE, nullptr},
     {ContentSettingsType::BACKGROUND_FETCH, nullptr},
     {ContentSettingsType::INTENT_PICKER_DISPLAY, nullptr},
@@ -211,8 +214,6 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
     {ContentSettingsType::HTTP_ALLOWED, nullptr},
     {ContentSettingsType::HTTPS_ENFORCED, nullptr},
     {ContentSettingsType::FORMFILL_METADATA, nullptr},
-    {ContentSettingsType::DEPRECATED_FEDERATED_IDENTITY_ACTIVE_SESSION,
-     nullptr},
     {ContentSettingsType::AUTO_DARK_WEB_CONTENT, nullptr},
     {ContentSettingsType::REQUEST_DESKTOP_SITE, nullptr},
     {ContentSettingsType::NOTIFICATION_INTERACTIONS, nullptr},
@@ -220,9 +221,6 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
     {ContentSettingsType::NOTIFICATION_PERMISSION_REVIEW, nullptr},
     {ContentSettingsType::FEDERATED_IDENTITY_IDENTITY_PROVIDER_SIGNIN_STATUS,
      nullptr},
-    // PPAPI_BROKER has been deprecated. The content setting is not used or
-    // called from UI, so we don't need a representation JS string.
-    {ContentSettingsType::DEPRECATED_PPAPI_BROKER, nullptr},
     {ContentSettingsType::REVOKED_UNUSED_SITE_PERMISSIONS, nullptr},
     // TODO(crbug.com/40253587): Update JavaScript string representation when
     // desktop UI is implemented.
@@ -231,19 +229,14 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
      nullptr},
     {ContentSettingsType::ALL_SCREEN_CAPTURE, nullptr},
     {ContentSettingsType::COOKIE_CONTROLS_METADATA, nullptr},
-    {ContentSettingsType::TPCD_METADATA_GRANTS, nullptr},
     // TODO(crbug.com/40101962): Update the name once the design is finalized
     // for the integration with Safety Hub.
     {ContentSettingsType::FILE_SYSTEM_ACCESS_EXTENDED_PERMISSION, nullptr},
-    {ContentSettingsType::TPCD_HEURISTICS_GRANTS, nullptr},
     {ContentSettingsType::FILE_SYSTEM_ACCESS_RESTORE_PERMISSION, nullptr},
     {ContentSettingsType::SUB_APP_INSTALLATION_PROMPTS, nullptr},
     {ContentSettingsType::DIRECT_SOCKETS, nullptr},
     {ContentSettingsType::REVOKED_ABUSIVE_NOTIFICATION_PERMISSIONS, nullptr},
     {ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO, nullptr},
-    {ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL, nullptr},
-    // TODO(crbug.com/368266658): Implement the UI for Direct Sockets PNA.
-    {ContentSettingsType::DIRECT_SOCKETS_PRIVATE_NETWORK_ACCESS, nullptr},
     {ContentSettingsType::LEGACY_COOKIE_SCOPE, nullptr},
     {ContentSettingsType::ARE_SUSPICIOUS_NOTIFICATIONS_ALLOWLISTED_BY_USER,
      nullptr},
@@ -260,6 +253,10 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
     {ContentSettingsType::DEVICE_ATTRIBUTES, nullptr},
     {ContentSettingsType::PERMISSION_ACTIONS_HISTORY, nullptr},
     {ContentSettingsType::SUSPICIOUS_NOTIFICATION_SHOW_ORIGINAL, nullptr},
+    {ContentSettingsType::LOCAL_NETWORK_ACCESS, nullptr},
+    {ContentSettingsType::SUB_APPS_WITHOUT_PROMPTS, nullptr},
+    {ContentSettingsType::SUSPICIOUS_SITE_WARNING_DATA, nullptr},
+    {ContentSettingsType::WEBAUTHN_AMBIENT_SIGNIN_DATA, nullptr},
 });
 
 static_assert(
@@ -347,7 +344,7 @@ SiteSettingSource CalculateSiteSettingSource(
     }
   }
 
-  DCHECK_NE(SettingSource::kNone, info.source);
+  CHECK_NE(SettingSource::kNone, info.source, base::NotFatalUntil::M162);
   if (info.source == SettingSource::kUser) {
     if (result.source == content::PermissionStatusSource::MULTIPLE_DISMISSALS ||
         result.source == content::PermissionStatusSource::MULTIPLE_IGNORES) {
@@ -392,8 +389,9 @@ void GetPolicyAllowedUrls(ContentSettingsType type,
                           std::vector<base::DictValue>* exceptions,
                           content::WebUI* web_ui,
                           bool incognito) {
-  DCHECK(type == ContentSettingsType::MEDIASTREAM_MIC ||
-         type == ContentSettingsType::MEDIASTREAM_CAMERA);
+  CHECK(type == ContentSettingsType::MEDIASTREAM_MIC ||
+            type == ContentSettingsType::MEDIASTREAM_CAMERA,
+        base::NotFatalUntil::M162);
 
   Profile* profile = Profile::FromWebUI(web_ui);
   PrefService* prefs = profile->GetPrefs();
@@ -453,8 +451,9 @@ SiteSettingSource GetSourceForChooserException(Profile* profile,
   // is used.
   SiteSettingSource calculated_source = CalculateSiteSettingSource(
       profile, content_type, /*origin=*/GURL(), info, permission_result);
-  DCHECK(calculated_source == SiteSettingSource::kPolicy ||
-         calculated_source == SiteSettingSource::kPreference);
+  CHECK(calculated_source == SiteSettingSource::kPolicy ||
+            calculated_source == SiteSettingSource::kPreference,
+        base::NotFatalUntil::M162);
   return calculated_source;
 }
 
@@ -486,7 +485,7 @@ permissions::ObjectPermissionContextBase* GetBluetoothChooserContext(
   return nullptr;
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
 permissions::ObjectPermissionContextBase* GetSmartCardChooserContext(
     Profile* profile) {
   if (base::FeatureList::IsEnabled(blink::features::kSmartCard)) {
@@ -494,16 +493,16 @@ permissions::ObjectPermissionContextBase* GetSmartCardChooserContext(
   }
   return nullptr;
 }
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(ENABLE_SMART_CARD)
 
 const ChooserTypeNameEntry kChooserTypeGroupNames[] = {
     {&GetUsbChooserContext, kUsbChooserDataGroupType},
     {&GetSerialChooserContext, kSerialChooserDataGroupType},
     {&GetHidChooserContext, kHidChooserDataGroupType},
     {&GetBluetoothChooserContext, kBluetoothChooserDataGroupType},
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
     {&GetSmartCardChooserContext, kSmartCardChooserDataGroupType}
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(ENABLE_SMART_CARD)
 };
 
 // These variables represent different formatting options for default (i.e. not
@@ -599,12 +598,11 @@ std::vector<ContentSettingsType> GetVisiblePermissionCategories(
 #endif
       ContentSettingsType::SENSORS,
       ContentSettingsType::SERIAL_GUARD,
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
       ContentSettingsType::SMART_CARD_GUARD,
 #endif
       ContentSettingsType::SOUND,
       ContentSettingsType::STORAGE_ACCESS,
-      ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS,
       ContentSettingsType::USB_GUARD,
       ContentSettingsType::VR,
       ContentSettingsType::WINDOW_MANAGEMENT,
@@ -662,13 +660,8 @@ std::vector<ContentSettingsType> GetVisiblePermissionCategories(
 
     if (base::FeatureList::IsEnabled(
             network::features::kLocalNetworkAccessChecks)) {
-      if (base::FeatureList::IsEnabled(
-              network::features::kLocalNetworkAccessChecksSplitPermissions)) {
-        base_types->push_back(ContentSettingsType::LOCAL_NETWORK);
-        base_types->push_back(ContentSettingsType::LOOPBACK_NETWORK);
-      } else {
-        base_types->push_back(ContentSettingsType::LOCAL_NETWORK_ACCESS);
-      }
+      base_types->push_back(ContentSettingsType::LOCAL_NETWORK);
+      base_types->push_back(ContentSettingsType::LOOPBACK_NETWORK);
     }
 
     base_types->push_back(ContentSettingsType::RAG_INGESTION);
@@ -731,6 +724,7 @@ SiteSettingSource ProviderTypeToSiteSettingsSource(
     case ProviderType::kSupervisedProvider:
       return SiteSettingSource::kPolicy;
     case ProviderType::kCustomExtensionProvider:
+    case ProviderType::kExtensionInstallTimePermissionProvider:
       return SiteSettingSource::kExtension;
     case ProviderType::kInstalledWebappProvider:
       return SiteSettingSource::kHostedApp;
@@ -757,6 +751,7 @@ std::string_view ProviderToDefaultSettingSourceString(
     case ProviderType::kSupervisedProvider:
       return "supervised_user";
     case ProviderType::kCustomExtensionProvider:
+    case ProviderType::kExtensionInstallTimePermissionProvider:
       return "extension";
     case ProviderType::kOneTimePermissionProvider:
     case ProviderType::kPrefProvider:
@@ -784,7 +779,7 @@ void AddExceptionForHostedApp(const std::string& url_pattern,
 
   std::string setting_string =
       content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW);
-  DCHECK(!setting_string.empty());
+  CHECK(!setting_string.empty(), base::NotFatalUntil::M162);
 
   exception.Set(kSetting, setting_string);
   exception.Set(kOrigin, url_pattern);
@@ -815,7 +810,7 @@ base::DictValue GetFileSystemExceptionForPage(ContentSettingsType content_type,
   exception.Set(kDisplayName, file_path.LossyDisplayName());
   std::string setting_string =
       content_settings::ContentSettingToString(setting);
-  DCHECK(!setting_string.empty());
+  CHECK(!setting_string.empty(), base::NotFatalUntil::M162);
   exception.Set(kSetting, setting_string);
 
   exception.Set(kSource, SiteSettingSourceToString(source));
@@ -864,7 +859,7 @@ base::DictValue GetExceptionForPage(
 
   std::string setting_string =
       content_settings::ContentSettingToString(setting);
-  DCHECK(!setting_string.empty());
+  CHECK(!setting_string.empty(), base::NotFatalUntil::M162);
   exception.Set(kSetting, setting_string);
 
   // Cookie exception types may have an expiration that should be shown.
@@ -927,7 +922,7 @@ base::DictValue GetStorageAccessExceptionForPage(
   exception.Set(kDisplayName, display_name);
   std::string setting_string =
       content_settings::ContentSettingToString(setting);
-  DCHECK(!setting_string.empty());
+  CHECK(!setting_string.empty(), base::NotFatalUntil::M162);
   exception.Set(kSetting, setting_string);
 
   // If there is only one exception and that exception applies everywhere,
@@ -996,8 +991,11 @@ UrlIdentity GetUrlIdentityForGURL(Profile* profile,
             .name = base::UTF8ToUTF16(url.spec())};
   }
 
+  GURL url_to_use =
+      url.SchemeIs(webapps::kIsolatedAppScheme) ? url : origin.GetURL();
+
   return UrlIdentity::CreateFromUrl(
-      profile, origin.GetURL(), kUrlIdentityAllowedTypes,
+      profile, url_to_use, kUrlIdentityAllowedTypes,
       hostname_only ? kUrlIdentityOptionsHostOnly
                     : kUrlIdentityOptionsOmitHttps);
 }
@@ -1047,9 +1045,7 @@ void GetRawExceptionsForContentSettingsType(
     }
 
     // Don't add auto-granted permissions for storage access exceptions.
-    if (setting.metadata.decided_by_related_website_sets() &&
-        !base::FeatureList::IsEnabled(
-            permissions::features::kShowRelatedWebsiteSetsPermissionGrants)) {
+    if (setting.metadata.decided_by_related_website_sets()) {
       continue;
     }
 
@@ -1139,7 +1135,7 @@ void GetExceptionsForContentType(ContentSettingsType type,
       type == ContentSettingsType::MEDIASTREAM_CAMERA) {
     auto& policy_exceptions =
         all_provider_exceptions[ProviderType::kPolicyProvider];
-    DCHECK(policy_exceptions.empty());
+    CHECK(policy_exceptions.empty(), base::NotFatalUntil::M162);
     GetPolicyAllowedUrls(type, &policy_exceptions, web_ui, incognito);
   }
 
@@ -1152,6 +1148,22 @@ void GetExceptionsForContentType(ContentSettingsType type,
     auto& urls_with_granted_entries =
         all_provider_exceptions[ProviderType::kDefaultProvider];
     GetFileSystemGrantedEntries(&urls_with_granted_entries, profile, incognito);
+  }
+
+  // Display default blocked sites for the inline cue in the
+  // settings so users can see and manage those sites.
+  if (type == ContentSettingsType::INLINE_CUE_MENU) {
+    auto& pref_exceptions =
+        all_provider_exceptions[ProviderType::kPrefProvider];
+    std::vector<std::string> blocked_sites =
+        glic::GetActiveDefaultBlockedSitePatternsForInlineCue(profile);
+    for (const std::string& site : blocked_sites) {
+      ContentSettingsPattern pattern = ContentSettingsPattern::FromString(site);
+      pref_exceptions.push_back(GetExceptionForPage(
+          type, profile, pattern, ContentSettingsPattern::Wildcard(),
+          GetDisplayNameForPattern(profile, pattern), CONTENT_SETTING_BLOCK,
+          SiteSettingSource::kPreference, base::Time(), incognito));
+    }
   }
 
   for (auto& one_provider_exceptions : all_provider_exceptions) {
@@ -1218,7 +1230,7 @@ void GetContentCategorySetting(const HostContentSettingsMap* map,
   auto provider = ProviderType::kDefaultProvider;
   std::string setting = content_settings::ContentSettingToString(
       map->GetDefaultContentSetting(content_type, &provider));
-  DCHECK(!setting.empty());
+  CHECK(!setting.empty(), base::NotFatalUntil::M162);
 
   object->Set(kSetting, setting);
   if (provider != ProviderType::kDefaultProvider) {
@@ -1283,8 +1295,10 @@ ContentSetting GetContentSettingForOrigin(Profile* profile,
 
   if (info.metadata.session_model() ==
       content_settings::mojom::SessionModel::ONE_TIME) {
-    DCHECK(
-        permissions::PermissionUtil::DoesSupportTemporaryGrants(content_type));
+    CHECK(permissions::PermissionUtil::DoesSupportTemporaryGrants(content_type),
+          base::NotFatalUntil::M162);
+    // TODO(crbug.com/579245368): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_EQ(result.status, PermissionStatus::GRANTED);
     return CONTENT_SETTING_DEFAULT;
   }
@@ -1357,7 +1371,7 @@ base::DictValue CreateChooserExceptionObject(
 
   std::string setting_string =
       content_settings::ContentSettingToString(CONTENT_SETTING_DEFAULT);
-  DCHECK(!setting_string.empty());
+  CHECK(!setting_string.empty(), base::NotFatalUntil::M162);
 
   exception.Set(kDisplayName, display_name);
   exception.Set(kObject, object.Clone());
@@ -1402,7 +1416,8 @@ base::ListValue GetChooserExceptionListFromProfile(
   base::ListValue exceptions;
   ContentSettingsType content_type =
       ContentSettingsTypeFromGroupName(chooser_type.name);
-  DCHECK(content_type != ContentSettingsType::DEFAULT);
+  CHECK(content_type != ContentSettingsType::DEFAULT,
+        base::NotFatalUntil::M162);
 
   // The BluetoothChooserContext is only available when the
   // WebBluetoothNewPermissionsBackend flag is enabled.
@@ -1441,7 +1456,8 @@ base::ListValue GetChooserExceptionListFromProfile(
       continue;
     }
 
-    std::u16string name = chooser_context->GetObjectDisplayName(object->value);
+    std::u16string name =
+        chooser_context->GetObjectDisplayNameForUI(object->value);
     auto& chooser_exception_details = all_chooser_objects[std::make_pair(
         name, base::Value(object->value.Clone()))];
 

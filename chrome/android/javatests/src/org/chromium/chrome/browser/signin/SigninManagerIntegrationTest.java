@@ -14,6 +14,7 @@ import android.os.Build;
 
 import androidx.test.filters.MediumTest;
 
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -26,10 +27,10 @@ import org.mockito.quality.Strictness;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
-import org.chromium.base.test.util.DoNotBatch;
-import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
@@ -40,9 +41,7 @@ import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestUtil;
 import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
-import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.base.AccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.metrics.SignoutReason;
@@ -59,9 +58,9 @@ import java.util.List;
  * <p>These tests initialize the native part of the service.
  */
 @RunWith(BaseJUnit4ClassRunner.class)
-@DoNotBatch(reason = "Integration test suite that changes the list of accounts")
+@Batch(Batch.PER_CLASS)
 public class SigninManagerIntegrationTest {
-    @Rule public final SigninTestRule mSigninTestRule = new SigninTestRule();
+    @Rule public final SigninTestRule mSigninTestRule = SigninTestRule.createWithCleanups();
 
     @Rule
     public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
@@ -84,6 +83,12 @@ public class SigninManagerIntegrationTest {
                     mSigninManager = IdentityServicesProvider.get().getSigninManager(profile);
                     mSigninManager.addSignInStateObserver(mSignInStateObserverMock);
                 });
+    }
+
+    @After
+    public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mSigninManager.removeSignInStateObserver(mSignInStateObserverMock));
     }
 
     @Test
@@ -168,9 +173,7 @@ public class SigninManagerIntegrationTest {
                             List.of(TestAccounts.ACCOUNT1),
                             mIdentityManager.getExtendedAccountInfoForAccountsWithRefreshToken());
                 });
-        assertNotNull(
-                "primary account shoudld still be set",
-                mSigninTestRule.getPrimaryAccount(ConsentLevel.SIGNIN));
+        assertNotNull("primary account shoudld still be set", mSigninTestRule.getPrimaryAccount());
     }
 
     @Test
@@ -202,6 +205,7 @@ public class SigninManagerIntegrationTest {
 
     @Test
     @MediumTest
+    @DisabledTest(message = "crbug.com/538021346")
     public void testUpdateAccountListTwoAccountsThenRemoveNonSignedInOne() {
         // Add accounts.
         mSigninTestRule.addAccountThenSignin(TestAccounts.ACCOUNT1);
@@ -313,7 +317,6 @@ public class SigninManagerIntegrationTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(SigninFeatures.SIGNIN_MANAGER_SEEDING_FIX)
     public void testPrimaryAccountRemoval_signsOut() {
         mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
         SigninTestUtil.signin(TestAccounts.ACCOUNT1);
@@ -329,7 +332,7 @@ public class SigninManagerIntegrationTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    assertNull(mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN));
+                    assertNull(mIdentityManager.getPrimaryAccountInfo());
                     assertNull(
                             SigninPreferencesManager.getInstance().getLegacyPrimaryAccountEmail());
                     Assert.assertEquals(
@@ -379,7 +382,7 @@ public class SigninManagerIntegrationTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     assertEquals(
-                            mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN).getEmail(),
+                            mIdentityManager.getPrimaryAccountInfo().getEmail(),
                             renamedAccount.getEmail());
                     assertEquals(
                             SigninPreferencesManager.getInstance().getLegacyPrimaryAccountEmail(),
@@ -391,17 +394,17 @@ public class SigninManagerIntegrationTest {
     @MediumTest
     public void testClearPrimaryAccount_signsOut() {
         // Add accounts.
-        mSigninTestRule.addTestAccountThenSignin();
+        mSigninTestRule.addAccountThenSignin(TestAccounts.ACCOUNT1);
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    Assert.assertTrue(mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN));
+                    Assert.assertTrue(mIdentityManager.hasPrimaryAccount());
 
                     // Run test.
                     mSigninManager.signOut(SignoutReason.TEST);
 
                     // Check the account is signed out
-                    Assert.assertFalse(mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN));
+                    Assert.assertFalse(mIdentityManager.hasPrimaryAccount());
                 });
 
         // Wait for the operation to have completed.
@@ -415,7 +418,7 @@ public class SigninManagerIntegrationTest {
         mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
         SigninTestUtil.signinAndWaitForPrefsCommit(TestAccounts.ACCOUNT1);
 
-        Assert.assertTrue(mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN));
+        assertNotNull(mSigninTestRule.getPrimaryAccount());
         verify(mSignInStateObserverMock, timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL).times(1))
                 .onSignedIn();
     }
@@ -432,7 +435,7 @@ public class SigninManagerIntegrationTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    Assert.assertTrue(mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN));
+                    Assert.assertTrue(mIdentityManager.hasPrimaryAccount());
                     Assert.assertFalse(mAccountManagerFacade.getAccounts().isFulfilled());
                     Assert.assertEquals(
                             List.of(TestAccounts.ACCOUNT1),
@@ -442,7 +445,7 @@ public class SigninManagerIntegrationTest {
                     mSigninManager.signOut(SignoutReason.TEST);
 
                     // Check the account is signed out
-                    Assert.assertFalse(mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN));
+                    Assert.assertFalse(mIdentityManager.hasPrimaryAccount());
                 });
 
         // Wait for the operation to have completed.
@@ -453,7 +456,7 @@ public class SigninManagerIntegrationTest {
         blocker.close();
         // Check that the account is still signed out but the account is available in identity
         // manager.
-        Assert.assertFalse(mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN));
+        assertNull(mSigninTestRule.getPrimaryAccount());
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     Assert.assertEquals(

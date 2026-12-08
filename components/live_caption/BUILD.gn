@@ -57,6 +57,7 @@ if (!is_android && !is_ios) {
 
       deps += [
         "//components/language/core/common",
+        "//components/on_device_translation/buildflags",
         "//components/strings",
         "//components/translate/core/browser",
         "//components/vector_icons",
@@ -69,6 +70,10 @@ if (!is_android && !is_ios) {
         "//ui/strings:ui_strings_grit",
         "//ui/views",
       ]
+
+      if (enable_on_device_translation) {
+        deps += [ "//components/on_device_translation:translation_installer" ]
+      }
     }  # toolkit_views
   }
 
@@ -161,6 +166,18 @@ if (!is_android && !is_ios) {
       deps += [
         "//components/on_device_translation",
         "//components/on_device_translation:test_support",
+      ]
+    }
+
+    if (toolkit_views) {
+      sources += [ "views/caption_bubble_unittest.cc" ]
+      deps += [
+        "//ui/compositor",
+        "//ui/events",
+        "//ui/events:test_support",
+        "//ui/gfx",
+        "//ui/views",
+        "//ui/views:test_support",
       ]
     }
 

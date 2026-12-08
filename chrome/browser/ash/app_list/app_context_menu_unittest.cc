@@ -32,8 +32,6 @@
 #include "chrome/browser/ash/app_list/test/fake_app_list_model_updater.h"
 #include "chrome/browser/ash/app_list/test/test_app_list_controller_delegate.h"
 #include "chrome/browser/ash/arc/icon_decode_request.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/extensions/menu_manager_factory.h"
 #include "chrome/common/chrome_paths.h"
@@ -209,7 +207,7 @@ class AppContextMenuTest : public AppListTestBase {
 
   void TearDown() override {
     // Let any in-flight tasks finish, e.g. clear the background thread icon
-    // decode, otherwise the test might flake (crbug.com/1115763).
+    // decode, otherwise the test might flake (crbug.com/40711525).
     base::RunLoop().RunUntilIdle();
     menu_delegate_.reset();
     controller_.reset();

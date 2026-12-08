@@ -29,16 +29,18 @@ source_set("media") {
       "media_transcript_provider_impl.h",
     ]
     deps += [
-      "//chrome/browser:browser_process",
+      "//chrome/browser/accessibility/live_caption",
       "//chrome/browser/glic:mojo_bindings",
       "//chrome/browser/media/webrtc",
       "//chrome/browser/picture_in_picture",
+      "//chrome/browser/speech",
       "//components/live_caption",
       "//components/live_caption:constants",
       "//components/live_caption:utils",
       "//components/optimization_guide/content/browser",
       "//components/optimization_guide/proto:optimization_guide_proto",
       "//services/media_session/public/cpp",
+      "//services/metrics/public/cpp:ukm_builders",
     ]
   }
 }
@@ -56,16 +58,30 @@ if (!is_android) {
     deps = [
       ":media",
       "//base/test:test_support",
+      "//chrome/browser/accessibility/live_caption",
       "//chrome/browser/glic",
       "//chrome/browser/glic/test_support",
+      "//chrome/browser/media/webrtc",
+      "//chrome/browser/picture_in_picture",
       "//chrome/browser/prefs",
+      "//chrome/browser/speech",
       "//chrome/test:test_support",
+      "//chrome/test/base:chrome_render_view_host_test_harness",
+      "//chrome/test/base:testing_browser_process",
       "//components/live_caption",
       "//components/live_caption:constants",
       "//components/optimization_guide/content/browser",
       "//components/optimization_guide/content/browser:test_support",
+      "//components/soda",
+      "//components/ukm:test_support",
+      "//content/public/common",
+      "//content/test:test_support",
+      "//mojo/public/cpp/bindings",
       "//testing/gmock",
       "//testing/gtest",
     ]
+    if (is_chromeos) {
+      deps += [ "//chrome/browser/ash/test:test_support" ]
+    }
   }
 }

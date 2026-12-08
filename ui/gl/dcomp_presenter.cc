@@ -7,15 +7,18 @@
 #include <winerror.h>
 
 #include <memory>
+#include <string_view>
 #include <utility>
 
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "ui/gfx/presentation_feedback.h"
 #include "ui/gfx/swap_result.h"
+#include "ui/gl/dc_commit_error.h"
 #include "ui/gl/dc_layer_tree.h"
 #include "ui/gl/direct_composition_support.h"
 #include "ui/gl/gl_features.h"
@@ -23,8 +26,97 @@
 
 namespace gl {
 
+namespace {
+
+constexpr std::string_view CommitErrorReasonToString(
+    CommitError::Reason reason) {
+  switch (reason) {
+    case CommitError::Reason::kUnknown:
+      return "Unknown";
+    case CommitError::Reason::kIDCompositionDeviceCommit:
+      return "IDCompositionDeviceCommit";
+    case CommitError::Reason::kSolidColorSurfacePoolCreateSurface:
+      return "SolidColorSurfacePoolCreateSurface";
+    case CommitError::Reason::kSolidColorSurfaceBeginDraw:
+      return "SolidColorSurfaceBeginDraw";
+    case CommitError::Reason::kSolidColorSurfaceEndDraw:
+      return "SolidColorSurfaceEndDraw";
+    case CommitError::Reason::kSolidColorSurfaceCreateRenderTargetView:
+      return "SolidColorSurfaceCreateRenderTargetView";
+    case CommitError::Reason::kSolidColorTexturePoolCreateD3D12Resource:
+      return "SolidColorTexturePoolCreateD3D12Resource";
+    case CommitError::Reason::kSolidColorTexturePoolCreateSharedTextureMemory:
+      return "SolidColorTexturePoolCreateSharedTextureMemory";
+    case CommitError::Reason::kSolidColorTexturePoolCreateDawnSharedTexture:
+      return "SolidColorTexturePoolCreateDawnSharedTexture";
+    case CommitError::Reason::kSolidColorTexturePoolBeginAccess:
+      return "SolidColorTexturePoolBeginAccess";
+    case CommitError::Reason::kIDCompositionDevice6PresentCompositionTextures:
+      return "IDCompositionDevice6PresentCompositionTextures";
+    case CommitError::Reason::kInitializeVideoProcessorD3D11DeviceAsVideoDevice:
+      return "InitializeVideoProcessorD3D11DeviceAsVideoDevice";
+    case CommitError::Reason::
+        kInitializeVideoProcessorCreateVideoProcessorEnumerator:
+      return "InitializeVideoProcessorCreateVideoProcessorEnumerator";
+    case CommitError::Reason::kInitializeVideoProcessorCreateVideoProcessor:
+      return "InitializeVideoProcessorCreateVideoProcessor";
+    case CommitError::Reason::kPresentToSwapChainCreateSurfaceFromHandle:
+      return "PresentToSwapChainCreateSurfaceFromHandle";
+    case CommitError::Reason::kPresentToSwapChainCreateVideoProcessorInputView:
+      return "PresentToSwapChainCreateVideoProcessorInputView";
+    case CommitError::Reason::kPresentToSwapChainCreateVideoProcessorOutputView:
+      return "PresentToSwapChainCreateVideoProcessorOutputView";
+    case CommitError::Reason::kPresentToSwapChainVideoProcessorBlt:
+      return "PresentToSwapChainVideoProcessorBlt";
+    case CommitError::Reason::
+        kPresentToSwapChainCreateSwapChainForCompositionSurfaceHandle:
+      return "PresentToSwapChainCreateSwapChainForCompositionSurfaceHandle";
+    case CommitError::Reason::kPresentToSwapChainFirstPresent:
+      return "PresentToSwapChainFirstPresent";
+    case CommitError::Reason::kPresentToSwapChainPresentBuffer:
+      return "PresentToSwapChainPresentBuffer";
+    case CommitError::Reason::kPresentToSwapChainPresent:
+      return "PresentToSwapChainPresent";
+    case CommitError::Reason::kPresentToSwapChainSdrRevertMissingVideoProcessor:
+      return "PresentToSwapChainSdrRevertMissingVideoProcessor";
+    case CommitError::Reason::
+        kPresentToSwapChainSdrRevertCreateVideoProcessorOutputView:
+      return "PresentToSwapChainSdrRevertCreateVideoProcessorOutputView";
+    case CommitError::Reason::kUploadVideoImageInvalidPixmapData:
+      return "UploadVideoImageInvalidPixmapData";
+    case CommitError::Reason::kUploadVideoImageInvalidPixmapSize:
+      return "UploadVideoImageInvalidPixmapSize";
+    case CommitError::Reason::kUploadVideoImageInvalidPixmapStride:
+      return "UploadVideoImageInvalidPixmapStride";
+    case CommitError::Reason::kUploadVideoImageCreateStagingTexture:
+      return "UploadVideoImageCreateStagingTexture";
+    case CommitError::Reason::kUploadVideoImageMapStagingTexture:
+      return "UploadVideoImageMapStagingTexture";
+    case CommitError::Reason::kUploadVideoImageCreateCopyTexture:
+      return "UploadVideoImageCreateCopyTexture";
+  }
+}
+
+constexpr bool CommitErrorReasonStringsFitInCrashKey() {
+  // Leave room for the NUL byte in the crash key value.
+  constexpr size_t kMaxLength =
+      static_cast<size_t>(base::debug::CrashKeySize::Size64) - 1;
+  for (int i = 0; i <= static_cast<int>(CommitError::Reason::kMaxValue); i++) {
+    if (CommitErrorReasonToString(static_cast<CommitError::Reason>(i)).size() >
+        kMaxLength) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static_assert(CommitErrorReasonStringsFitInCrashKey(),
+              "Commit error reason strings must fit in a Size64 crash key.");
+
+}  // namespace
+
 DCompPresenter::PendingFrame::PendingFrame(PresentationCallback callback)
-    : callback(std::move(callback)) {}
+    : callback(std::move(callback)), creation_time(base::TimeTicks::Now()) {}
 DCompPresenter::PendingFrame::PendingFrame(PendingFrame&& other) = default;
 DCompPresenter::PendingFrame::~PendingFrame() = default;
 DCompPresenter::PendingFrame& DCompPresenter::PendingFrame::operator=(
@@ -123,17 +215,29 @@ void DCompPresenter::Present(SwapCompletionCallback completion_callback,
         gl::GetDirectCompositionD3D11Device()->GetDeviceRemovedReason();
     const bool not_device_removed = SUCCEEDED(device_removed_reason);
     if (not_device_removed && result.error().hr != PRESENTATION_ERROR_LOST) {
-      SCOPED_CRASH_KEY_NUMBER("gpu", "DCompPresenter.SWAP_FAILED.reason",
-                              static_cast<int>(result.error().reason));
-      SCOPED_CRASH_KEY_NUMBER(
+      SCOPED_CRASH_KEY_STRING64(
+          "gpu", "DCompPresenter.SWAP_FAILED.reason",
+          CommitErrorReasonToString(result.error().reason));
+      SCOPED_CRASH_KEY_STRING32(
           "gpu", "DCompPresenter.SWAP_FAILED.hr?",
-          static_cast<int>(result.error().hr.value_or(S_OK)));
+          result.error()
+              .hr.transform([](HRESULT hr) { return base::NumberToString(hr); })
+              .value_or("nullopt"));
       base::debug::DumpWithoutCrashing();
     } else {
       // Ignore device removed cases as they don't usually indicate a problem
       // originating from viz. `PRESENTATION_ERROR_LOST` usually happens when
       // device removed is caught internally in DWM when using DComp textures.
     }
+
+    const CommitError& error = result.error();
+    LOG(ERROR) << "DComp commit failed: "
+               << CommitErrorReasonToString(error.reason)
+               << error.hr
+                      .transform([](HRESULT hr) {
+                        return ", " + logging::SystemErrorCodeToString(hr);
+                      })
+                      .value_or("");
 
     std::move(completion_callback)
         .Run(gfx::SwapCompletionResult(gfx::SwapResult::SWAP_FAILED));
@@ -211,15 +315,21 @@ void DCompPresenter::CheckPendingFrames() {
   if (pending_frames_.empty())
     return;
 
-  Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
-  d3d11_device_->GetImmediateContext(&context);
+
   while (!pending_frames_.empty()) {
     auto& frame = pending_frames_.front();
+    // Break from the loop if we encounter a pending frame that was enqueued
+    // after the last vsync since these cannot possibly be completed before
+    // they were enqueued. We will process them on subsequent vsyncs.
+    if (frame.creation_time > last_vsync_time_) {
+      break;
+    }
+    // TODO: crbug.com/513024708 - reintroduce D3D11 query based GPU work
+    // tracking so we mark a frame as presented only after its GPU work is done.
     std::move(frame.callback)
         .Run(
             gfx::PresentationFeedback(last_vsync_time_, last_vsync_interval_,
-                                      gfx::PresentationFeedback::kVSync |
-                                          gfx::PresentationFeedback::kHWClock));
+                                      gfx::PresentationFeedback::kVSync));
     pending_frames_.pop_front();
   }
 

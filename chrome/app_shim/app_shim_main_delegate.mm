@@ -5,10 +5,13 @@
 #include "chrome/app_shim/app_shim_main_delegate.h"
 
 #include "base/apple/bundle_locations.h"
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/files/file_path.h"
-#include "base/metrics/histogram_macros_local.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
+#include "base/logging.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
@@ -190,7 +193,7 @@ void AppShimMainDelegate::InitializeLocale() {
   for (NSString* __strong language in preferred_languages) {
     // We must convert the "-" separator to "_" to be compatible with
     // NSBundle::localizations() e.g. "en-GB" becomes "en_GB".
-    // See https://crbug.com/913345.
+    // See https://crbug.com/40605754.
     language = [language stringByReplacingOccurrencesOfString:@"-"
                                                    withString:@"_"];
     if ([supported_languages containsObject:language]) {
@@ -230,12 +233,15 @@ void AppShimMainDelegate::InitializeLocale() {
       break;
     }
   }
-  std::string locale = l10n_util::NormalizeLocale(
-      l10n_util::GetApplicationLocale(preferred_localization));
+  base::i18n::LanguageTag locale_tag =
+      base::i18n::LanguageTagConverter::GetInstance()
+          .FromString(l10n_util::GetApplicationLocale(preferred_localization))
+          .value_or(base::i18n::GetKnownLanguageTag("und"));
 
   // Load localized strings and mouse cursor images.
   ui::ResourceBundle::InitSharedInstanceWithLocale(
-      locale, nullptr, ui::ResourceBundle::LOAD_COMMON_RESOURCES);
+      locale_tag.ToLegacyICUFormat(), nullptr,
+      ui::ResourceBundle::LOAD_COMMON_RESOURCES);
 }
 
 content::ContentClient* AppShimMainDelegate::CreateContentClient() {

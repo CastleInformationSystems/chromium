@@ -10,15 +10,16 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/ui/autofill/bubble_manager.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/autofill/mock_bubble_manager.h"
 #include "chrome/browser/ui/wallet/walletable_pass_bubble_view_base.h"
-#include "chrome/test/base/browser_with_test_window_test.h"
-#include "components/autofill/core/common/autofill_features.h"
+#include "chrome/test/base/testing_profile.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/wallet/core/browser/metrics/wallet_metrics.h"
+#include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_contents_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/views/layout/layout_provider.h"
 
 using ::testing::NiceMock;
@@ -69,28 +70,6 @@ class TestWalletablePassSaveBubbleController
   raw_ptr<WalletablePassBubbleViewBase> test_bubble_view_ = nullptr;
 };
 
-class MockBubbleManager : public autofill::BubbleManager {
- public:
-  MockBubbleManager() = default;
-  ~MockBubbleManager() override = default;
-
-  MOCK_METHOD(void,
-              RequestShowController,
-              (autofill::BubbleControllerBase&, bool),
-              (override));
-  MOCK_METHOD(void,
-              OnBubbleHiddenByController,
-              (autofill::BubbleControllerBase&, bool),
-              (override));
-  MOCK_METHOD(bool,
-              HasPendingBubbleOfSameType,
-              (autofill::BubbleType),
-              (const, override));
-  MOCK_METHOD(bool,
-              HasConflictingPendingBubble,
-              (autofill::BubbleType),
-              (const, override));
-};
 
 }  // namespace
 
@@ -98,13 +77,19 @@ class WalletablePassSaveBubbleControllerTest : public ::testing::Test {
  public:
   WalletablePassSaveBubbleControllerTest() {
     tab_interface_ = std::make_unique<FakeTabInterface>(&profile_);
-    ON_CALL(*tab_interface_, GetTabFeatures())
-        .WillByDefault(Return(&tab_features_));
     controller_ = std::make_unique<TestWalletablePassSaveBubbleController>(
         tab_interface_.get());
     test_bubble_view_ = std::make_unique<WalletablePassBubbleViewBase>(
-        nullptr, tab_interface_->GetContents(), controller_.get());
+        views::BubbleAnchor(), tab_interface_->GetContents(),
+        controller_.get());
     controller_->SetTestBubbleView(test_bubble_view_.get());
+
+    ON_CALL(mock_bubble_manager_, RequestShowController)
+        .WillByDefault([](autofill::BubbleControllerBase& controller,
+                          bool /*force_show*/) { controller.ShowBubble(); });
+    scoped_bubble_manager_ =
+        std::make_unique<ui::ScopedUnownedUserData<autofill::BubbleManager>>(
+            tab_interface_->GetUnownedUserDataHost(), mock_bubble_manager_);
   }
 
  protected:
@@ -112,7 +97,7 @@ class WalletablePassSaveBubbleControllerTest : public ::testing::Test {
     return controller_.get();
   }
 
-  tabs::TabFeatures& tab_features() { return tab_features_; }
+  autofill::MockBubbleManager& bubble_manager() { return mock_bubble_manager_; }
 
  private:
   content::BrowserTaskEnvironment task_environment_;
@@ -120,8 +105,10 @@ class WalletablePassSaveBubbleControllerTest : public ::testing::Test {
   // constructor.
   views::LayoutProvider layout_provider_;
   TestingProfile profile_;
-  tabs::TabFeatures tab_features_;
   std::unique_ptr<FakeTabInterface> tab_interface_;
+  NiceMock<autofill::MockBubbleManager> mock_bubble_manager_;
+  std::unique_ptr<ui::ScopedUnownedUserData<autofill::BubbleManager>>
+      scoped_bubble_manager_;
   std::unique_ptr<WalletablePassBubbleViewBase> test_bubble_view_;
   std::unique_ptr<TestWalletablePassSaveBubbleController> controller_;
 };
@@ -184,24 +171,12 @@ TEST_F(WalletablePassSaveBubbleControllerTest, Closed) {
 // BubbleManager.
 TEST_F(WalletablePassSaveBubbleControllerTest,
        CallbackNotRunWhenBubblePendingInManager) {
-  base::test::ScopedFeatureList feature_list{
-      autofill::features::kAutofillShowBubblesBasedOnPriorities};
-
-  MockBubbleManager& bubble_manager = *static_cast<MockBubbleManager*>(
-      tab_features().SetBubbleManagerForTesting(
-          std::make_unique<NiceMock<MockBubbleManager>>()));
-
-  ON_CALL(bubble_manager, RequestShowController)
-      .WillByDefault([](autofill::BubbleControllerBase& controller, bool) {
-        controller.ShowBubble();
-      });
-
   base::test::TestFuture<WalletablePassBubbleResult> future;
   controller()->SetUpAndShowSaveBubble({}, future.GetCallback());
   EXPECT_TRUE(controller()->IsShowingBubble());
 
-  EXPECT_CALL(bubble_manager, HasPendingBubbleOfSameType(
-                                  autofill::BubbleType::kWalletablePassSave))
+  EXPECT_CALL(bubble_manager(), HasPendingBubbleOfSameType(
+                                    autofill::BubbleType::kWalletablePassSave))
       .WillOnce(Return(true));
 
   controller()->OnBubbleClosed(WalletablePassBubbleClosedReason::kUnknown);
@@ -213,21 +188,9 @@ TEST_F(WalletablePassSaveBubbleControllerTest,
 // Tests that the callback is run with kDiscarded when the bubble is discarded
 // by the BubbleManager.
 TEST_F(WalletablePassSaveBubbleControllerTest, OnBubbleDiscardedRunsCallback) {
-  base::test::ScopedFeatureList feature_list{
-      autofill::features::kAutofillShowBubblesBasedOnPriorities};
-
-  MockBubbleManager& bubble_manager = *static_cast<MockBubbleManager*>(
-      tab_features().SetBubbleManagerForTesting(
-          std::make_unique<NiceMock<MockBubbleManager>>()));
-
-  ON_CALL(bubble_manager, RequestShowController)
-      .WillByDefault([](autofill::BubbleControllerBase& controller, bool) {
-        controller.ShowBubble();
-      });
-
   base::test::TestFuture<WalletablePassBubbleResult> future;
 
-  EXPECT_CALL(bubble_manager, RequestShowController);
+  EXPECT_CALL(bubble_manager(), RequestShowController);
   controller()->SetUpAndShowSaveBubble({}, future.GetCallback());
   controller()->OnBubbleDiscarded();
   EXPECT_EQ(future.Get(), WalletablePassBubbleResult::kDiscarded);

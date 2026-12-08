@@ -115,7 +115,7 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
 
     @Override
     public void setForceDark(int forceDarkMode) {
-        if (AwDarkMode.isSimplifiedDarkModeEnabled()) {
+        if (!AwDarkMode.isLegacyDarkModeEnabled()) {
             Log.w(TAG, "setForceDark() is a no-op in an app with targetSdkVersion>=T");
             return;
         }
@@ -131,7 +131,7 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.AndroidX.WEB_SETTINGS_GET_FORCE_DARK")) {
             recordApiCall(ApiCall.WEB_SETTINGS_GET_FORCE_DARK);
-            if (AwDarkMode.isSimplifiedDarkModeEnabled()) {
+            if (!AwDarkMode.isLegacyDarkModeEnabled()) {
                 Log.w(TAG, "getForceDark() is a no-op in an app with targetSdkVersion>=T");
                 return WebSettings.FORCE_DARK_AUTO;
             }
@@ -145,7 +145,7 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
                 TraceEvent.scoped(
                         "WebView.APICall.AndroidX.WEB_SETTINGS_SET_FORCE_DARK_BEHAVIOR")) {
             recordApiCall(ApiCall.WEB_SETTINGS_SET_FORCE_DARK_BEHAVIOR);
-            if (AwDarkMode.isSimplifiedDarkModeEnabled()) {
+            if (!AwDarkMode.isLegacyDarkModeEnabled()) {
                 Log.w(TAG, "setForceDarkBehavior() is a no-op in an app with targetSdkVersion>=T");
                 return;
             }
@@ -169,7 +169,7 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
                 TraceEvent.scoped(
                         "WebView.APICall.AndroidX.WEB_SETTINGS_GET_FORCE_DARK_BEHAVIOR")) {
             recordApiCall(ApiCall.WEB_SETTINGS_GET_FORCE_DARK_BEHAVIOR);
-            if (AwDarkMode.isSimplifiedDarkModeEnabled()) {
+            if (!AwDarkMode.isLegacyDarkModeEnabled()) {
                 Log.w(TAG, "getForceDarkBehavior() is a no-op in an app with targetSdkVersion>=T");
                 return ForceDarkBehavior.PREFER_MEDIA_QUERY_OVER_FORCE_DARK;
             }
@@ -191,7 +191,7 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
                 TraceEvent.scoped(
                         "WebView.APICall.AndroidX.WEB_SETTINGS_SET_ALGORITHMIC_DARKENING_ALLOWED")) {
             recordApiCall(ApiCall.WEB_SETTINGS_SET_ALGORITHMIC_DARKENING_ALLOWED);
-            if (!AwDarkMode.isSimplifiedDarkModeEnabled()) {
+            if (AwDarkMode.isLegacyDarkModeEnabled()) {
                 Log.w(
                         TAG,
                         "setAlgorithmicDarkeningAllowed() is a no-op in an app with"
@@ -208,7 +208,7 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
                 TraceEvent.scoped(
                         "WebView.APICall.AndroidX.WEB_SETTINGS_IS_ALGORITHMIC_DARKENING_ALLOWED")) {
             recordApiCall(ApiCall.WEB_SETTINGS_IS_ALGORITHMIC_DARKENING_ALLOWED);
-            if (!AwDarkMode.isSimplifiedDarkModeEnabled()) {
+            if (AwDarkMode.isLegacyDarkModeEnabled()) {
                 Log.w(
                         TAG,
                         "isAlgorithmicDarkeningAllowed() is a no-op in an app with "
@@ -302,47 +302,15 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
     }
 
     @Override
+    @Deprecated
     public void setAttributionBehavior(@AttributionBehavior int behavior) {
-        try (TraceEvent event =
-                TraceEvent.scoped("WebView.APICall.AndroidX.SET_ATTRIBUTION_BEHAVIOR")) {
-            recordApiCall(ApiCall.SET_ATTRIBUTION_BEHAVIOR);
-            switch (behavior) {
-                case AttributionBehavior.DISABLED:
-                    mAwSettings.setAttributionBehavior(AwSettings.ATTRIBUTION_DISABLED);
-                    break;
-                case AttributionBehavior.APP_SOURCE_AND_WEB_TRIGGER:
-                    mAwSettings.setAttributionBehavior(
-                            AwSettings.ATTRIBUTION_APP_SOURCE_AND_WEB_TRIGGER);
-                    break;
-                case AttributionBehavior.WEB_SOURCE_AND_WEB_TRIGGER:
-                    mAwSettings.setAttributionBehavior(
-                            AwSettings.ATTRIBUTION_WEB_SOURCE_AND_WEB_TRIGGER);
-                    break;
-                case AttributionBehavior.APP_SOURCE_AND_APP_TRIGGER:
-                    mAwSettings.setAttributionBehavior(
-                            AwSettings.ATTRIBUTION_APP_SOURCE_AND_APP_TRIGGER);
-                    break;
-            }
-        }
+        throw new UnsupportedOperationException("AttributionBehavior is not supported.");
     }
 
     @Override
+    @Deprecated
     public int getAttributionBehavior() {
-        try (TraceEvent event =
-                TraceEvent.scoped("WebView.APICall.AndroidX.GET_ATTRIBUTION_BEHAVIOR")) {
-            recordApiCall(ApiCall.GET_ATTRIBUTION_BEHAVIOR);
-            switch (mAwSettings.getAttributionBehavior()) {
-                case AwSettings.ATTRIBUTION_DISABLED:
-                    return AttributionBehavior.DISABLED;
-                case AwSettings.ATTRIBUTION_APP_SOURCE_AND_WEB_TRIGGER:
-                    return AttributionBehavior.APP_SOURCE_AND_WEB_TRIGGER;
-                case AwSettings.ATTRIBUTION_WEB_SOURCE_AND_WEB_TRIGGER:
-                    return AttributionBehavior.WEB_SOURCE_AND_WEB_TRIGGER;
-                case AwSettings.ATTRIBUTION_APP_SOURCE_AND_APP_TRIGGER:
-                    return AttributionBehavior.APP_SOURCE_AND_APP_TRIGGER;
-            }
-            return AttributionBehavior.APP_SOURCE_AND_WEB_TRIGGER;
-        }
+        throw new UnsupportedOperationException("AttributionBehavior is not supported.");
     }
 
     @Override
@@ -632,6 +600,24 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
                         "WebView.APICall.AndroidX.BACK_FORWARD_CACHE_SETTINGS_GET_KEEP_FORWARD_ENTRIES")) {
             recordApiCall(ApiCall.BACK_FORWARD_CACHE_SETTINGS_GET_KEEP_FORWARD_ENTRIES);
             return mAwSettings.getBackForwardCacheSettingsKeepForwardEntries();
+        }
+    }
+
+    @Override
+    public void setDownloadFaviconsEnabled(boolean enabled) {
+        try (TraceEvent ignored =
+                TraceEvent.scoped("WebView.APICall.AndroidX.SET_DOWNLOAD_FAVICONS_ENABLED")) {
+            recordApiCall(ApiCall.SET_DOWNLOAD_FAVICONS_ENABLED);
+            mAwSettings.setDownloadFaviconsEnabled(enabled);
+        }
+    }
+
+    @Override
+    public boolean getDownloadFaviconsEnabled() {
+        try (TraceEvent ignored =
+                TraceEvent.scoped("WebView.APICall.AndroidX.GET_DOWNLOAD_FAVICONS_ENABLED")) {
+            recordApiCall(ApiCall.GET_DOWNLOAD_FAVICONS_ENABLED);
+            return mAwSettings.getDownloadFaviconsEnabled();
         }
     }
 }

@@ -8,44 +8,43 @@
 #include <memory>
 
 #include "base/memory/weak_ptr.h"
+#include "base/uuid.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/document_service.h"
 #include "content/public/browser/render_frame_host.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
-#include "mojo/public/cpp/bindings/receiver.h"
-#include "third_party/blink/public/mojom/rtc_logging/rtc_logging.mojom.h"
+#include "third_party/blink/public/mojom/webrtc/rtc_logging.mojom.h"
 
 namespace content {
 
 class CONTENT_EXPORT RTCLoggingDispatcherImpl
     : public DocumentService<blink::mojom::RTCLoggingDispatcher> {
  public:
-  static constexpr size_t kMaxMetadataSize = 5;
-  static constexpr size_t kMaxMetadataLength = 100;
-
-  RTCLoggingDispatcherImpl(const RTCLoggingDispatcherImpl&) = delete;
-  RTCLoggingDispatcherImpl& operator=(const RTCLoggingDispatcherImpl&) = delete;
-
-  ~RTCLoggingDispatcherImpl() override;
-
   static void Create(
       RenderFrameHost* render_frame_host,
       mojo::PendingReceiver<blink::mojom::RTCLoggingDispatcher> receiver);
 
+  RTCLoggingDispatcherImpl(
+      RenderFrameHost& render_frame_host,
+      mojo::PendingReceiver<blink::mojom::RTCLoggingDispatcher> receiver,
+      base::SelfDeletingPassKey key);
+  RTCLoggingDispatcherImpl(const RTCLoggingDispatcherImpl&) = delete;
+  RTCLoggingDispatcherImpl& operator=(const RTCLoggingDispatcherImpl&) = delete;
+
   // blink::mojom::RTCLoggingDispatcher
   void StartDiagnosticLogging(
+      const base::Uuid& session_id,
       bool upload,
       const base::flat_map<std::string, std::string>& metadata,
       StartDiagnosticLoggingCallback callback) override;
   void FinishDiagnosticLogging(
+      const base::flat_map<std::string, std::string>& metadata,
       FinishDiagnosticLoggingCallback callback) override;
   void CancelDiagnosticLogging(
       CancelDiagnosticLoggingCallback callback) override;
 
  private:
-  RTCLoggingDispatcherImpl(
-      RenderFrameHost& render_frame_host,
-      mojo::PendingReceiver<blink::mojom::RTCLoggingDispatcher> receiver);
+  ~RTCLoggingDispatcherImpl() override;
 
   base::WeakPtrFactory<RTCLoggingDispatcherImpl> weak_ptr_factory_{this};
 };

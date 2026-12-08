@@ -61,6 +61,7 @@ void LensOverlayRequestIdGenerator::ResetRequestId() {
   has_chrome_tab_data_ = false;
   is_implicit_upload_ = false;
   routing_info_.reset();
+  drive_id_.reset();
 }
 
 std::unique_ptr<lens::LensOverlayRequestId>
@@ -88,8 +89,10 @@ LensOverlayRequestIdGenerator::GetNextRequestId(
 }
 
 std::unique_ptr<lens::LensOverlayRequestId>
-LensOverlayRequestIdGenerator::GetNextRequestId(RequestIdUpdateMode update_mode,
-                                                std::string mime_type) {
+LensOverlayRequestIdGenerator::GetNextRequestId(
+    RequestIdUpdateMode update_mode,
+    std::string mime_type,
+    lens::LensOverlayRequestId::MediaType media_type) {
   // Verify that the initial request id is only generated once.
   CHECK(update_mode != RequestIdUpdateMode::kInitialRequest ||
         sequence_id_ == 0);
@@ -99,8 +102,7 @@ LensOverlayRequestIdGenerator::GetNextRequestId(RequestIdUpdateMode update_mode,
 
   std::unique_ptr<lens::LensOverlayRequestId> current_request_id =
       GetCurrentRequestId();
-  current_request_id->set_media_type(
-      lens::LensOverlayRequestId::MEDIA_TYPE_RAW_FILE);
+  current_request_id->set_media_type(media_type);
   std::unique_ptr<lens::LensOverlayRequestId> next_request_id =
       CreateNextRequestIdForUpdate(std::move(current_request_id), update_mode);
 
@@ -120,7 +122,7 @@ LensOverlayRequestIdGenerator::CreateNextRequestIdForUpdate(
   request_id->set_image_sequence_id(previous_request_id->image_sequence_id());
   request_id->set_media_type(previous_request_id->media_type());
   request_id->set_time_usec(
-      base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds());
+      (base::Time::Now() - base::Time::UnixEpoch()).InMicroseconds());
   if (previous_request_id->has_routing_info()) {
     request_id->mutable_routing_info()->CopyFrom(
         previous_request_id->routing_info());
@@ -132,6 +134,9 @@ LensOverlayRequestIdGenerator::CreateNextRequestIdForUpdate(
   if (previous_request_id->has_mime_type()) {
     request_id->set_mime_type(previous_request_id->mime_type());
   }
+  if (previous_request_id->has_drive_id()) {
+    request_id->set_drive_id(previous_request_id->drive_id());
+  }
 
   bool create_analytics_id =
       update_mode != RequestIdUpdateMode::kSearchUrl &&
@@ -141,14 +146,20 @@ LensOverlayRequestIdGenerator::CreateNextRequestIdForUpdate(
     // kMultiContextUploadRequest is only used for the initial request in a
     // multi-context upload flow, so reset all ids to their initial values.
     request_id->set_uuid(base::RandUint64());
-    request_id->set_image_sequence_id(1);
-    request_id->set_sequence_id(1);
-    // All media types other than image-only should set long-context-id to 1.
-    request_id->set_long_context_id(
+    // The image sequence should be 1 if the request has an image, and 0
+    // otherwise.
+    bool media_type_is_image = previous_request_id->media_type() ==
+                               LensOverlayRequestId::MEDIA_TYPE_DEFAULT_IMAGE;
+    bool media_type_has_image =
+        media_type_is_image ||
         previous_request_id->media_type() ==
-                LensOverlayRequestId::MEDIA_TYPE_DEFAULT_IMAGE
-            ? 0
-            : 1);
+            LensOverlayRequestId::MEDIA_TYPE_PDF_AND_IMAGE ||
+        previous_request_id->media_type() ==
+            LensOverlayRequestId::MEDIA_TYPE_WEBPAGE_AND_IMAGE;
+    request_id->set_image_sequence_id(media_type_has_image ? 1 : 0);
+    request_id->set_sequence_id(1);
+    // The long context id should be 1 unless the request is image-only.
+    request_id->set_long_context_id(media_type_is_image ? 0 : 1);
   } else {
     bool increment_image_sequence =
         update_mode == RequestIdUpdateMode::kFullImageRequest ||
@@ -204,6 +215,11 @@ void LensOverlayRequestIdGenerator::UpdateInternalStateFromRequestId(
   if (request_id.has_mime_type()) {
     mime_type_ = request_id.mime_type();
   }
+  if (request_id.has_drive_id()) {
+    drive_id_ = request_id.drive_id();
+  } else {
+    drive_id_.reset();
+  }
   if (request_id.has_routing_info()) {
     routing_info_ = request_id.routing_info();
   }
@@ -218,7 +234,7 @@ LensOverlayRequestIdGenerator::GetCurrentRequestId() {
   request_id->set_long_context_id(long_context_id_);
   request_id->set_image_sequence_id(image_sequence_id_);
   request_id->set_time_usec(
-      base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds());
+      (base::Time::Now() - base::Time::UnixEpoch()).InMicroseconds());
   if (routing_info_.has_value()) {
     request_id->mutable_routing_info()->CopyFrom(routing_info_.value());
   }
@@ -227,6 +243,9 @@ LensOverlayRequestIdGenerator::GetCurrentRequestId() {
   request_id->set_is_implicit_upload(is_implicit_upload_);
   if (mime_type_.has_value()) {
     request_id->set_mime_type(mime_type_.value());
+  }
+  if (drive_id_.has_value()) {
+    request_id->set_drive_id(drive_id_.value());
   }
   return request_id;
 }

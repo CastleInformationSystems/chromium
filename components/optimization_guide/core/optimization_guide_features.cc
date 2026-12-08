@@ -5,41 +5,36 @@
 #include "components/optimization_guide/core/optimization_guide_features.h"
 
 #include <algorithm>
-#include <cstring>
 #include <optional>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/command_line.h"
-#include "base/containers/enum_set.h"
 #include "base/feature_list.h"
-#include "base/logging.h"
-#include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
-#include "base/strings/string_util.h"
-#include "base/strings/to_string.h"
 #include "base/system/sys_info.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "components/optimization_guide/core/feature_registry/mqls_feature_registry.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
-#include "components/optimization_guide/core/model_execution/on_device_features.h"
-#include "components/optimization_guide/core/optimization_guide_constants.h"
-#include "components/optimization_guide/core/optimization_guide_enums.h"
-#include "components/optimization_guide/core/optimization_guide_switches.h"
-#include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "components/optimization_guide/proto/common_types.pb.h"
-#include "components/variations/hashing.h"
-#include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/google_api_keys.h"
-#include "net/base/url_util.h"
-#include "ui/base/l10n/l10n_util.h"
+#include "url/url_constants.h"
 
-namespace optimization_guide {
-namespace features {
+#if BUILDFLAG(IS_ANDROID)
+#include "components/version_info/android/channel_getter.h"
+#endif
+
+namespace optimization_guide::features {
 
 namespace {
+
+// Overrides the Optimization Guide Service API Key for remote requests to be
+// made.
+constexpr char kOptimizationGuideServiceAPIKeySwitch[] =
+    "optimization-guide-service-api-key";
 
 constexpr auto enabled_by_default_mobile_only =
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
@@ -63,14 +58,16 @@ BASE_FEATURE(kPageTextExtraction,
              "OptimizationGuidePageContentExtraction",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enables the validation of optimization guide metadata.
-BASE_FEATURE(kOptimizationGuideMetadataValidation,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kPreventLongRunningPredictionModels,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kOverrideNumThreadsForModelExecution,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enables building the TFLite model execution task (memory mapping, FlatBuffer
+// verification, interpreter initialization) on the background loading thread
+// instead of the execution thread.
+BASE_FEATURE(kBuildTFLiteModelExecutionTaskOnLoadingThread,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Killswitch for fetching on search results from a remote Optimization Guide
@@ -93,21 +90,9 @@ BASE_FEATURE(kOptimizationGuidePredictionModelKillswitch,
 BASE_FEATURE(kOptimizationGuideModelExecution,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Whether to use the on device model service in optimization guide.
-BASE_FEATURE(kOptimizationGuideOnDeviceModel,
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
-
 // Whether the on device service is launched after a delay on startup to log
 // metrics.
 BASE_FEATURE(kLogOnDeviceMetricsOnStartup, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Whether to download the text safety classifier model.
-BASE_FEATURE(kTextSafetyClassifier, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Whether to scan the full text when running the language detection in the text
 // safety classifier.
@@ -148,26 +133,6 @@ const base::FeatureParam<std::string> kPerformanceClassListForImageInput{
 BASE_FEATURE(kOnDeviceModelBackgroundDownload,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-const base::FeatureParam<std::string>
-    kOnDeviceModelBackgroundDownloadAllowedFeatures{
-        &kOnDeviceModelBackgroundDownload, "allowed_features",
-        "PromptApi,WritingAssistanceApi,Summarize"};
-
-bool IsOnDeviceModelBackgroundDownloadEnabledForFeature(
-    mojom::OnDeviceFeature feature) {
-  if (!base::FeatureList::IsEnabled(kOnDeviceModelBackgroundDownload)) {
-    return false;
-  }
-  std::string allowed_features_string =
-      kOnDeviceModelBackgroundDownloadAllowedFeatures.Get();
-  std::vector<std::string_view> allowed_features =
-      base::SplitStringPiece(allowed_features_string, ",",
-                             base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-  return std::ranges::contains(allowed_features, GetVariantName(feature));
-}
-
-BASE_FEATURE(kOptimizationGuideIconView, base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kBrokerModelSessionsForUntrustedProcesses,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -200,6 +165,15 @@ const base::FeatureParam<base::TimeDelta>
         &kGetAIPageContentMainFrameTimeoutEnabled, "timeout",
         base::Seconds(30)};
 
+// Controls whether to enforce a timeout for GetImageBytes. If enabled, defaults
+// to 10 seconds.
+BASE_FEATURE(kGetAIPageContentGetImageBytesTimeoutEnabled,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+const base::FeatureParam<base::TimeDelta>
+    kGetAIPageContentGetImageBytesTimeoutParam{
+        &kGetAIPageContentGetImageBytesTimeoutEnabled, "timeout",
+        base::Seconds(10)};
+
 // The default value here is a bit of a guess.
 // TODO(crbug.com/40163041): This should be tuned once metrics are available.
 base::TimeDelta PageTextExtractionOutstandingRequestsGracePeriod() {
@@ -216,24 +190,29 @@ size_t MaxResultsForSRPFetch() {
 std::string GetOptimizationGuideServiceAPIKey() {
   // Command line override takes priority.
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-  if (command_line->HasSwitch(switches::kOptimizationGuideServiceAPIKey)) {
+  if (command_line->HasSwitch(kOptimizationGuideServiceAPIKeySwitch)) {
     return command_line->GetSwitchValueASCII(
-        switches::kOptimizationGuideServiceAPIKey);
+        kOptimizationGuideServiceAPIKeySwitch);
   }
 
+#if BUILDFLAG(IS_ANDROID)
+  return google_apis::GetAPIKey(version_info::android::GetChannel());
+#else
   return google_apis::GetAPIKey();
+#endif
 }
 
 GURL GetOptimizationGuideServiceGetModelsURL() {
   // Command line override takes priority.
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-  if (command_line->HasSwitch(
-          switches::kOptimizationGuideServiceGetModelsURL)) {
+  if (command_line->HasSwitch(kOptimizationGuideServiceGetModelsURLSwitch)) {
     // Assume the command line switch is correct and return it.
     return GURL(command_line->GetSwitchValueASCII(
-        switches::kOptimizationGuideServiceGetModelsURL));
+        kOptimizationGuideServiceGetModelsURLSwitch));
   }
 
+  static const char kOptimizationGuideServiceGetModelsDefaultURL[] =
+      "https://optimizationguide-pa.googleapis.com/v1:GetModels";
   GURL get_models_url(kOptimizationGuideServiceGetModelsDefaultURL);
   CHECK(get_models_url.SchemeIs(url::kHttpsScheme));
   return get_models_url;
@@ -360,12 +339,6 @@ base::TimeDelta ModelExecutionWatchdogDefaultTimeout() {
       ));
 }
 
-bool ShouldMetadataValidationFetchHostKeyed() {
-  DCHECK(base::FeatureList::IsEnabled(kOptimizationGuideMetadataValidation));
-  return GetFieldTrialParamByFeatureAsBool(kOptimizationGuideMetadataValidation,
-                                           "is_host_keyed", true);
-}
-
 bool ShouldDeferStartupActiveTabsHintsFetch() {
   return GetFieldTrialParamByFeatureAsBool(
       kOptimizationHints, "defer_startup_active_tabs_hints_fetch",
@@ -428,51 +401,6 @@ GetPredictionModelVersionsInKillSwitch() {
   return killswitch_model_versions;
 }
 
-bool ShouldLoadOnDeviceModelExecutionConfigWithHigherPriority() {
-  return base::GetFieldTrialParamByFeatureAsBool(
-      kOptimizationGuideOnDeviceModel, "ondevice_config_high_priority", true);
-}
-
-base::TimeDelta GetOnDeviceModelIdleTimeout() {
-  static const base::FeatureParam<base::TimeDelta>
-      kOnDeviceModelServiceIdleTimeout{&kOptimizationGuideOnDeviceModel,
-                                       "on_device_model_service_idle_timeout",
-                                       base::Minutes(1)};
-  return kOnDeviceModelServiceIdleTimeout.Get();
-}
-
-base::TimeDelta GetOnDeviceModelExecutionValidationStartupDelay() {
-  static const base::FeatureParam<base::TimeDelta>
-      kOnDeviceModelExecutionValidationStartupDelay{
-          &kOptimizationGuideOnDeviceModel,
-          "on_device_model_execution_validation_startup_delay",
-          base::Seconds(5)};
-  return kOnDeviceModelExecutionValidationStartupDelay.Get();
-}
-
-int GetOnDeviceModelCrashCountBeforeDisable() {
-  static const base::FeatureParam<int> kOnDeviceModelDisableCrashCount{
-      &kOptimizationGuideOnDeviceModel, "on_device_model_disable_crash_count",
-      3};
-  return kOnDeviceModelDisableCrashCount.Get();
-}
-
-base::TimeDelta GetOnDeviceModelMaxCrashBackoffTime() {
-  static const base::FeatureParam<base::TimeDelta>
-      kOnDeviceModelMaxCrashBackoffTime{
-          &kOptimizationGuideOnDeviceModel,
-          "on_device_model_max_crash_backoff_time", base::Hours(1)};
-  return kOnDeviceModelMaxCrashBackoffTime.Get();
-}
-
-base::TimeDelta GetOnDeviceModelCrashBackoffBaseTime() {
-  static const base::FeatureParam<base::TimeDelta>
-      kOnDeviceModelCrashBackoffBaseTime{
-          &kOptimizationGuideOnDeviceModel,
-          "on_device_model_crash_backoff_base_time", base::Minutes(1)};
-  return kOnDeviceModelCrashBackoffBaseTime.Get();
-}
-
 base::TimeDelta GetOnDeviceStartupMetricDelay() {
   static const base::FeatureParam<base::TimeDelta> kOnDeviceStartupMetricDelay{
       &kLogOnDeviceMetricsOnStartup, "on_device_startup_metric_delay",
@@ -480,147 +408,38 @@ base::TimeDelta GetOnDeviceStartupMetricDelay() {
   return kOnDeviceStartupMetricDelay.Get();
 }
 
-bool CanLaunchOnDeviceModelService() {
-  return base::FeatureList::IsEnabled(kOptimizationGuideOnDeviceModel) ||
-         base::FeatureList::IsEnabled(kLogOnDeviceMetricsOnStartup);
-}
-
 bool IsOnDeviceExecutionEnabled() {
   return base::FeatureList::IsEnabled(
-             features::kOptimizationGuideModelExecution) &&
-         base::FeatureList::IsEnabled(kOptimizationGuideOnDeviceModel);
+      features::kOptimizationGuideModelExecution);
 }
 
-base::TimeDelta GetOnDeviceEligibleModelFeatureRecentUsePeriod() {
-  return base::GetFieldTrialParamByFeatureAsTimeDelta(
-      kOptimizationGuideOnDeviceModel,
-      "on_device_model_feature_recent_use_period", base::Days(30));
+BASE_FEATURE(kOnDeviceModelCachesDiskSpaceCheck,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+bool IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(
+    base::ByteSize free_disk_space_bytes) {
+  if (!base::FeatureList::IsEnabled(kOnDeviceModelCachesDiskSpaceCheck)) {
+    return false;
+  }
+  return base::MiB(base::saturated_cast<uint64_t>(
+             base::GetFieldTrialParamByFeatureAsInt(
+                 kOnDeviceModelCachesDiskSpaceCheck,
+                 "free_space_mb_required_to_build_caches",
+                 base::GiB(10).InMiB()))) >= free_disk_space_bytes;
 }
 
-base::TimeDelta GetOnDeviceModelRetentionTime() {
-  return base::GetFieldTrialParamByFeatureAsTimeDelta(
-      kOptimizationGuideOnDeviceModel, "on_device_model_retention_time",
-      base::Days(30));
-}
-
-base::ByteCount GetDiskSpaceRequiredForOnDeviceModelInstall() {
-  return base::MiB(base::GetFieldTrialParamByFeatureAsInt(
-      kOptimizationGuideOnDeviceModel,
-      "on_device_model_free_space_mb_required_to_install",
-      base::GiB(20).InMiB()));
-}
-
-bool IsFreeDiskSpaceSufficientForOnDeviceModelInstall(
-    base::ByteCount free_disk_space_bytes) {
-  return GetDiskSpaceRequiredForOnDeviceModelInstall() <= free_disk_space_bytes;
-}
-
-bool IsFreeDiskSpaceTooLowForOnDeviceModelInstall(
-    base::ByteCount free_disk_space_bytes) {
-  return base::MiB(base::GetFieldTrialParamByFeatureAsInt(
-             kOptimizationGuideOnDeviceModel,
-             "on_device_model_free_space_mb_required_to_retain",
-             base::GiB(5).InMiB())) >= free_disk_space_bytes;
-}
-
-base::ByteCount GetDiskSpaceRequiredForBackgroundOnDeviceModelInstall() {
-  return base::MiB(base::GetFieldTrialParamByFeatureAsInt(
-      features::kOnDeviceModelBackgroundDownload,
-      "on_device_model_free_space_mb_required_to_background_install",
-      base::GiB(50).InMiB()));
+base::ByteSize GetDiskSpaceRequiredForBackgroundOnDeviceModelInstall() {
+  return base::MiB(
+      base::saturated_cast<uint64_t>(base::GetFieldTrialParamByFeatureAsInt(
+          features::kOnDeviceModelBackgroundDownload,
+          "on_device_model_free_space_mb_required_to_background_install",
+          base::GiB(50).InMiB())));
 }
 
 bool IsFreeDiskSpaceSufficientForBackgroundOnDeviceModelInstall(
-    base::ByteCount free_disk_space_bytes) {
+    base::ByteSize free_disk_space_bytes) {
   return GetDiskSpaceRequiredForBackgroundOnDeviceModelInstall() <=
          free_disk_space_bytes;
-}
-
-bool GetOnDeviceModelRetractUnsafeContent() {
-  static const base::FeatureParam<bool>
-      kOnDeviceModelShouldRetractUnsafeContent{
-          &kTextSafetyClassifier, "on_device_retract_unsafe_content", true};
-  return kOnDeviceModelShouldRetractUnsafeContent.Get();
-}
-
-bool ShouldUseTextSafetyClassifierModel() {
-  return base::FeatureList::IsEnabled(kTextSafetyClassifier);
-}
-
-bool ShouldUseGeneralizedSafetyModel() {
-  static const base::FeatureParam<bool> kUseGeneralizedSafetyModel{
-      &kTextSafetyClassifier, "use_generalized_safety_model", false};
-  return kUseGeneralizedSafetyModel.Get();
-}
-
-double GetOnDeviceModelLanguageDetectionMinimumReliability() {
-  static const base::FeatureParam<double>
-      kOnDeviceModelLanguageDetectionMinimumReliability{
-          &kTextSafetyClassifier,
-          "on_device_language_detection_minimum_reliability", 0.8};
-  return kOnDeviceModelLanguageDetectionMinimumReliability.Get();
-}
-
-int GetOnDeviceModelNumRepeats() {
-  static const base::FeatureParam<int> kOnDeviceModelNumRepeats{
-      &kOptimizationGuideOnDeviceModel, "on_device_model_num_repeats", 2};
-  return kOnDeviceModelNumRepeats.Get();
-}
-
-int GetOnDeviceModelMinRepeatChars() {
-  static const base::FeatureParam<int> kOnDeviceModelMinRepeatChars{
-      &kOptimizationGuideOnDeviceModel, "on_device_model_min_repeat_chars", 16};
-  return kOnDeviceModelMinRepeatChars.Get();
-}
-
-bool GetOnDeviceModelRetractRepeats() {
-  static const base::FeatureParam<bool> kOnDeviceModelRetractRepeats{
-      &kOptimizationGuideOnDeviceModel, "on_device_model_retract_repeats",
-      true};
-  return kOnDeviceModelRetractRepeats.Get();
-}
-
-int GetOnDeviceModelDefaultTopK() {
-  static const base::FeatureParam<int> kTopK{
-      &optimization_guide::features::kOptimizationGuideOnDeviceModel,
-      "on_device_model_topk", 3};
-  return kTopK.Get();
-}
-
-int GetOnDeviceModelMaxTopK() {
-  static const base::FeatureParam<int> kMaxTopK{
-      &optimization_guide::features::kOptimizationGuideOnDeviceModel,
-      "on_device_model_max_topk", 128};
-  return kMaxTopK.Get();
-}
-
-double GetOnDeviceModelDefaultTemperature() {
-  static const base::FeatureParam<double> kTemperature{
-      &kOptimizationGuideOnDeviceModel, "on_device_model_temperature", 0.8};
-  return kTemperature.Get();
-}
-
-std::vector<uint32_t> GetOnDeviceModelAllowedAdaptationRanks() {
-  static const base::FeatureParam<std::string>
-      kOnDeviceModelAllowedAdaptationRanks{&kOptimizationGuideOnDeviceModel,
-                                           "allowed_adaptation_ranks", "32"};
-  std::vector<uint32_t> ranks;
-  const auto ranks_str = kOnDeviceModelAllowedAdaptationRanks.Get();
-  auto rank_strs = base::SplitStringPiece(
-      ranks_str, ",", base::WhitespaceHandling::TRIM_WHITESPACE,
-      base::SplitResult::SPLIT_WANT_NONEMPTY);
-  ranks.reserve(rank_strs.size());
-  for (const auto& rank_str : rank_strs) {
-    uint32_t rank;
-    if (base::StringToUint(rank_str, &rank)) {
-      ranks.push_back(rank);
-    }
-  }
-  return ranks;
-}
-
-bool ShouldEnableOptimizationGuideIconView() {
-  return base::FeatureList::IsEnabled(kOptimizationGuideIconView);
 }
 
 std::optional<base::TimeDelta> GetSubframeGetAIPageContentTimeout() {
@@ -636,6 +455,12 @@ std::optional<base::TimeDelta> GetMainFrameGetAIPageContentTimeout() {
   }
   return kGetAIPageContentMainFrameTimeoutParam.Get();
 }
+std::optional<base::TimeDelta> GetAIPageContentGetImageBytesTimeout() {
+  if (!base::FeatureList::IsEnabled(
+          kGetAIPageContentGetImageBytesTimeoutEnabled)) {
+    return std::nullopt;
+  }
+  return kGetAIPageContentGetImageBytesTimeoutParam.Get();
+}
 
-}  // namespace features
-}  // namespace optimization_guide
+}  // namespace optimization_guide::features

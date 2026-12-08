@@ -7,12 +7,14 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
@@ -26,11 +28,13 @@
 #include "content/common/render_widget_host_ns_view.mojom.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
+#include "third_party/blink/public/common/page/content_to_visible_time_request.h"
 #include "third_party/blink/public/mojom/webshare/webshare.mojom.h"
-#include "third_party/blink/public/mojom/widget/record_content_to_visible_time_request.mojom-forward.h"
 #include "ui/accelerated_widget_mac/accelerated_widget_mac.h"
+#include "ui/accessibility/ax_tree_id.h"
 #include "ui/base/cocoa/accessibility_focus_overrider.h"
 #include "ui/base/cocoa/remote_layer_api.h"
+#include "ui/base/cursor/cursor.h"
 #include "ui/base/mojom/attributed_string.mojom-forward.h"
 #include "ui/display/display_list.h"
 #include "ui/events/gesture_detection/filtered_gesture_provider.h"
@@ -43,6 +47,7 @@ class RenderWidgetHostNSViewBridge;
 }  // namespace remote_cocoa
 
 namespace ui {
+class Compositor;
 enum class DomCode : uint32_t;
 class Layer;
 class ScopedPasswordInputEnabler;
@@ -90,6 +95,21 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
       public ui::AcceleratedWidgetMacNSView,
       public ui::AccessibilityFocusOverrider::Client {
  public:
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(GetCachedFirstRectResult)
+  enum class GetCachedFirstRectResult {
+    kFound = 0,
+    kNoTextInputManager = 1,
+    kNoTextSelection = 2,
+    kNotBoundedBySelection = 3,
+    kNoCompositionBounds = 4,
+    kInvalidCompositionRange = 5,
+    kInvalidSelection = 6,
+    kMaxValue = kInvalidSelection,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/input/enums.xml:GetCachedFirstRectResult)
+
   // The view will associate itself with the given widget. The native view must
   // be hooked up immediately to the view hierarchy, or else when it is
   // deleted it will delete this out from under the caller.
@@ -109,7 +129,8 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   CONTENT_EXPORT void SetDelegate(
     NSObject<RenderWidgetHostViewMacDelegate>* delegate);
 
-  // RenderWidgetHostView implementation.
+  // RenderWidgetHostViewBase implementation.
+  ui::Compositor* GetCompositor() override;
   void InitAsChild(gfx::NativeView parent_view) override;
   void SetSize(const gfx::Size& size) override;
   void SetBounds(const gfx::Rect& rect) override;
@@ -118,7 +139,6 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   bool HasFocus() override;
   void Hide() override;
   bool IsShowing() override;
-  void WasUnOccluded() override;
   void WasOccluded() override;
   gfx::Rect GetViewBounds() override;
   bool IsPointerLocked() override;
@@ -126,9 +146,13 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   void ShowDefinitionForSelection() override;
   void SpeakSelection() override;
   void SetWindowFrameInScreen(const gfx::Rect& rect) override;
+  void SetForceSpecifiedDeadline(
+      std::optional<uint32_t> deadline_in_frames) override;
+  std::optional<uint32_t> GetForceSpecifiedDeadlineForTesting() override;
   void TakeFallbackContentFrom(RenderWidgetHostView* view) override;
   bool IsHTMLFormPopup() const override;
   uint64_t GetNSViewId() const override;
+  void SetShouldUseDefaultDeadlineOnResize(bool enable) override;
 
   // Implementation of RenderWidgetHostViewBase.
   void InitAsPopup(RenderWidgetHostView* parent_host_view,
@@ -145,19 +169,19 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   void SetIsLoading(bool is_loading) override;
   void RenderProcessGone() override;
   void ShowWithVisibility(PageVisibilityState page_visibility) final;
-  void Destroy() override;
+  void DestroyImpl() override;
+  void OnDestroyOrDefer() override;
   void UpdateTooltipUnderCursor(const std::u16string& tooltip_text) override;
   void UpdateTooltip(const std::u16string& tooltip_text) override;
   gfx::Size GetRequestedRendererSize() override;
-  uint32_t GetCaptureSequenceNumber() const override;
   bool IsSurfaceAvailableForCopy() override;
-  void CopyFromSurface(
+  void CopyFromSurfaceImpl(
       const gfx::Rect& src_rect,
       const gfx::Size& output_size,
+      bool is_copy_request_secure,
       base::TimeDelta timeout,
       base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback)
       override;
-  void EnsureSurfaceSynchronizedForWebTest() override;
   ui::FilteredGestureProvider* GetFilteredGestureProviderForTesting() override;
   void FocusedNodeChanged(bool is_editable_node,
                           const gfx::Rect& node_bounds_in_screen) override;
@@ -169,15 +193,22 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   gfx::NativeViewAccessible AccessibilityGetNativeViewAccessible() override;
   gfx::NativeViewAccessible AccessibilityGetNativeViewAccessibleForWindow()
       override;
+  ui::AXTreeID AccessibilityGetParentAXTreeID() override;
   std::optional<SkColor> GetBackgroundColor() override;
   viz::SurfaceId GetFallbackSurfaceIdForTesting() const override;
+  bool HasSavedCompositorFrame() const override;
+  void SetEvictOnHide(bool evict_on_hide) override;
 
   void TransformPointToRootSurface(gfx::PointF* point) override;
-  gfx::Rect GetBoundsInRootWindow() override;
+  gfx::Rect GetBoundsInScreen() override;
   void UpdateScreenInfo() override;
   viz::ScopedSurfaceIdAllocator DidUpdateVisualProperties(
       const cc::RenderFrameMetadata& metadata) override;
   void DidNavigate() override;
+
+  void CreateUnboundedSurface(
+      const gfx::Rect& bounds_in_screen,
+      base::WeakPtr<RenderWidgetHostViewBase> subframe_view) override;
 
   blink::mojom::PointerLockResult LockPointer(bool) override;
   blink::mojom::PointerLockResult ChangePointerLock(bool) override;
@@ -263,10 +294,10 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   // Returns true and stores first rectangle for character range if the
   // requested |range| is already cached, otherwise returns false.
   // Exposed for testing.
-  CONTENT_EXPORT bool GetCachedFirstRectForCharacterRange(
-      const gfx::Range& requested_range,
-      gfx::Rect* rect,
-      gfx::Range* actual_range);
+  CONTENT_EXPORT GetCachedFirstRectResult
+  GetCachedFirstRectForCharacterRange(const gfx::Range& requested_range,
+                                      gfx::Rect* rect,
+                                      gfx::Range* actual_range);
 
   // Returns true if there is line break in |range| and stores line breaking
   // point to |line_breaking_point|. The |line_break_point| is valid only if
@@ -286,7 +317,8 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   // range at the composition end as a heuristic result.
   // If the conversion failed, return gfx::Range::InvalidRange.
   gfx::Range ConvertCharacterRangeToCompositionRange(
-      const gfx::Range& request_range);
+      const gfx::Range& request_range,
+      const TextInputManager::CompositionRangeInfo* composition_info);
 
   WebContents* GetWebContents();
 
@@ -401,6 +433,8 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
                                 gfx::Rect* out_rect,
                                 gfx::Range* out_actual_range,
                                 bool* out_success) override;
+  void GetFirstRectForRange(const gfx::Range& requested_range,
+                            GetFirstRectForRangeCallback callback) override;
   void ExecuteEditCommand(const std::string& command) override;
   void Undo() override;
   void Redo() override;
@@ -429,14 +463,18 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   std::vector<viz::SurfaceId> CollectSurfaceIdsForEviction() override;
   display::ScreenInfo GetCurrentScreenInfo() const override;
   void SetCurrentDeviceScaleFactor(float device_scale_factor) override;
+  bool ShouldUseDefaultDeadlineOnResize() const override;
 
   // AcceleratedWidgetMacNSView implementation.
-  void AcceleratedWidgetCALayerParamsUpdated() override;
+  void AcceleratedWidgetCALayerParamsUpdated(
+      gfx::CALayerParams params) override;
 
   // ui::AccessibilityFocusOverrider::Client:
   id GetAccessibilityFocusedUIElement() override;
 
   void SetShowingContextMenu(bool showing) override;
+
+  void SetSupportsAutoFill(bool supports) override;
 
   // Helper method to obtain ui::TextInputType for the active widget from the
   // TextInputManager.
@@ -518,6 +556,8 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   // Shuts down the render_widget_host_.  This is a separate function so we can
   // invoke it from the message loop.
   void ShutdownHost();
+  void CleanUpHostObservers() override;
+  void ShutdownAndDisconnect();
 
   // Send updated vsync parameters to the top level display.
   void UpdateDisplayVSyncParameters();
@@ -538,16 +578,16 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   // RenderWidgetHostViewBase:
   void UpdateBackgroundColor() override;
   bool HasFallbackSurface() const override;
+  void OptOutFrameEviction() override;
   std::optional<DisplayFeature> GetDisplayFeature() override;
   void DisableDisplayFeatureOverrideForEmulation() override;
   void OverrideDisplayFeatureForEmulation(
       const DisplayFeature* display_feature) override;
   void NotifyHostAndDelegateOnWasShown(
-      blink::mojom::RecordContentToVisibleTimeRequestPtr visible_time_request)
-      final;
+      std::optional<blink::RecordContentToVisibleTimeRequest>
+          visible_time_request) final;
   void RequestSuccessfulPresentationTimeFromHostOrDelegate(
-      blink::mojom::RecordContentToVisibleTimeRequestPtr visible_time_request)
-      final;
+      blink::RecordContentToVisibleTimeRequest visible_time_request) final;
   void CancelSuccessfulPresentationTimeRequestForHostAndDelegate() final;
 
   // Gets a textual view of the page's contents, and passes it to the callback
@@ -571,6 +611,26 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   // Returns true if running with no associated platform window, i.e. has NSView
   // but no NSWindow, like when in headless.
   bool IsHeadless() const;
+
+  // Returns true if this view is the active unbounded widget of the popup
+  // parent host view.
+  bool IsActiveUnboundedPopup() const;
+
+  // If `requested_range` is within the selection region, stores the first rect
+  // of the region in `rect` and the selection range in `actual_range`, and
+  // returns true. Otherwise returns false.
+  GetCachedFirstRectResult GetFirstRectFromSelection(
+      const gfx::Range& requested_range,
+      const TextInputManager::TextSelection* selection,
+      gfx::Rect* rect,
+      gfx::Range* actual_range);
+
+  // Completes GetFirstRectForRange() with `blink_rect`, the renderer's bounds
+  // for `requested_range` in physical pixels.
+  void OnGotFirstRectForRange(const gfx::Range& requested_range,
+                              float device_scale_factor,
+                              GetFirstRectForRangeCallback callback,
+                              gfx::Rect blink_rect);
 
   // Interface through which the NSView is to be manipulated. This points either
   // to |in_process_ns_view_bridge_| or to |remote_ns_view_|.
@@ -614,6 +674,10 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   // Indicates if the page is loading.
   bool is_loading_;
 
+  // The cursor most recently passed to DisplayCursor(). Used to seed a newly
+  // created unbounded surface window, since Blink only reports changes.
+  ui::Cursor last_displayed_cursor_;
+
   // Our parent host view, if this is a popup.  NULL otherwise.
   raw_ptr<RenderWidgetHostViewMac> popup_parent_host_view_;
 
@@ -644,7 +708,7 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
 
   // Provides gesture synthesis given a stream of touch events and touch event
   // acks. This is for generating gesture events from injected touch events.
-  ui::FilteredGestureProvider gesture_provider_;
+  scoped_refptr<ui::FilteredGestureProvider> gesture_provider_;
 
   // Used to ensure that a consistent RenderWidgetHost is targeted throughout
   // the duration of a keyboard event.
@@ -674,14 +738,12 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
   // is locked.
   bool pointer_lock_unadjusted_movement_ = false;
 
-  // Latest capture sequence number which is incremented when the caller
-  // requests surfaces be synchronized via
-  // EnsureSurfaceSynchronizedForWebTest().
-  uint32_t latest_capture_sequence_number_ = 0u;
 
   // Remote accessibility objects corresponding to the NSWindow that this is
   // displayed to the user in.
   NSAccessibilityRemoteUIElement* __strong remote_window_accessible_;
+
+  ui::AXTreeID parent_ax_tree_id_ = ui::AXTreeIDUnknown();
 
   // Used to force the NSApplication's focused accessibility element to be the
   // content::BrowserAccessibilityCocoa accessibility tree when the NSView for
@@ -704,9 +766,13 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
 
   const uint64_t ns_view_id_;
 
+  bool use_default_deadline_on_resize_ = false;
+
   // See description of `kDelayUpdateWindowsAfterTextInputStateChanged` for
   // details.
   base::OneShotTimer update_windows_timer_;
+
+  bool disconnected_ = false;
 
   // Factory used to safely scope delayed calls to ShutdownHost().
   base::WeakPtrFactory<RenderWidgetHostViewMac> weak_factory_;

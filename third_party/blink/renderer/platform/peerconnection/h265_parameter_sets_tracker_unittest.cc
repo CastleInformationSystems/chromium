@@ -2,14 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "third_party/blink/renderer/platform/peerconnection/h265_parameter_sets_tracker.h"
 
-#include <string.h>
-
 #include <array>
+#include <cstdint>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -113,10 +112,9 @@ auto idr_h264 = std::to_array<uint8_t>({
 
 using ::testing::ElementsAreArray;
 
-webrtc::ArrayView<const uint8_t> Bitstream(
+base::span<const uint8_t> Bitstream(
     const H265ParameterSetsTracker::FixedBitstream& fixed) {
-  return webrtc::ArrayView<const uint8_t>(fixed.bitstream->data(),
-                                          fixed.bitstream->size());
+  return *fixed.bitstream;
 }
 
 }  // namespace

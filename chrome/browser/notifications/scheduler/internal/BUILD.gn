@@ -60,21 +60,30 @@ source_set("lib") {
     "webui_client.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
-  # This target should not depend on anything in //chrome/* except the proto library.
+  # This target should not depend on anything in //chrome/* except the proto
+  # library.
   deps = [
     "//base",
     "//chrome/app:generated_resources",
     "//chrome/browser/notifications/proto",
     "//chrome/browser/notifications/scheduler/public",
+    "//chrome/browser/tips/core",
     "//components/keyed_service/core",
     "//components/leveldb_proto",
     "//components/prefs",
     "//skia",
     "//ui/base",
     "//ui/gfx/codec",
+    "//url",
   ]
+
+  if (is_android) {
+    sources += [
+      "clients/finds_client.cc",
+      "clients/finds_client.h",
+    ]
+    deps += [ "//chrome/browser/finds/core" ]
+  }
 }
 
 source_set("unit_tests") {
@@ -104,13 +113,22 @@ source_set("unit_tests") {
     "//chrome/browser/notifications/scheduler/public",
     "//chrome/browser/notifications/scheduler/test:test_lib",
     "//chrome/browser/notifications/scheduler/test:test_support",
+    "//chrome/browser/tips/core",
     "//chrome/common:constants",
     "//components/leveldb_proto:test_support",
+    "//components/optimization_guide/core:features",
+    "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/prefs:test_support",
     "//skia",
     "//testing/gmock",
     "//testing/gtest",
+    "//url",
   ]
+
+  if (is_android) {
+    sources += [ "clients/finds_client_unittest.cc" ]
+    deps += [ "//chrome/browser/finds/core" ]
+  }
 
   # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
   # enable the diagnostic by removing this line.

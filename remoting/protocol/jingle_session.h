@@ -19,12 +19,10 @@
 #include "base/timer/timer.h"
 #include "remoting/base/source_location.h"
 #include "remoting/protocol/authenticator.h"
-#include "remoting/protocol/datagram_channel_factory.h"
 #include "remoting/protocol/errors.h"
 #include "remoting/protocol/session.h"
 #include "remoting/signaling/iq_sender.h"
 #include "remoting/signaling/jingle_data_structures.h"
-#include "remoting/signaling/session_config.h"
 
 namespace remoting::protocol {
 
@@ -45,7 +43,6 @@ class JingleSession : public Session {
   void SetEventHandler(Session::EventHandler* event_handler) override;
   ErrorCode error() const override;
   const std::string& jid() override;
-  const SessionConfig& config() override;
   const Authenticator& authenticator() const override;
   void SetTransport(Transport* transport) override;
   void Close(protocol::ErrorCode error,
@@ -123,6 +120,8 @@ class JingleSession : public Session {
   // Called when authentication is finished.
   void OnAuthenticated();
 
+  void StartTransport();
+
   // Sets |state_| to |new_state| and calls state change callback.
   void SetState(State new_state);
 
@@ -150,11 +149,10 @@ class JingleSession : public Session {
   State state_;
   ErrorCode error_;
 
-  std::unique_ptr<SessionConfig> config_;
-
   std::unique_ptr<Authenticator> authenticator_;
 
   raw_ptr<Transport> transport_ = nullptr;
+  bool transport_started_ = false;
 
   // Pending Iq requests. Used for all messages except transport-info.
   std::vector<std::unique_ptr<IqRequest>> pending_requests_;

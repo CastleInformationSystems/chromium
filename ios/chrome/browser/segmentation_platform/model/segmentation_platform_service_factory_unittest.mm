@@ -16,6 +16,7 @@
 #import "components/optimization_guide/core/optimization_guide_features.h"
 #import "components/prefs/pref_change_registrar.h"
 #import "components/prefs/pref_service.h"
+#import "components/segmentation_platform/embedder/home_modules/app_bundle_promo_ephemeral_module.h"
 #import "components/segmentation_platform/embedder/home_modules/constants.h"
 #import "components/segmentation_platform/embedder/home_modules/home_modules_card_registry.h"
 #import "components/segmentation_platform/embedder/home_modules/tips_manager/signal_constants.h"
@@ -130,10 +131,10 @@ void ConfigureForEnhancedSafeBrowsingModule(
 // Sets signals relevant for the App Bundle ephemeral module.
 void ConfigureForAppBundleModule(scoped_refptr<InputContext> input_context,
                                  bool enable = true) {
-  float count = enable ? features::kMaxAppBundleAppsInstalled.Get()
-                       : features::kMaxAppBundleAppsInstalled.Get() + 1;
+  float count = enable ? home_modules::kMaxAppBundleAppsInstalled
+                       : home_modules::kMaxAppBundleAppsInstalled + 1;
   input_context->metadata_args.emplace(
-      segmentation_platform::kAppBundleAppsInstalledCount,
+      kAppBundleAppsInstalledCount,
       segmentation_platform::processing::ProcessedValue::FromFloat(count));
 }
 
@@ -174,8 +175,7 @@ class SegmentationPlatformServiceFactoryTest : public PlatformTest {
     scoped_feature_list_.InitWithFeaturesAndParameters(
         {{optimization_guide::features::kOptimizationTargetPrediction, {}},
          {features::kSegmentationPlatformFeature, {}},
-         {features::kSegmentationPlatformUkmEngine, {}},
-         {features::kSegmentationPlatformEphemeralCardRanker, {}}},
+         {features::kSegmentationPlatformUkmEngine, {}}},
         {});
     scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
         kSegmentationPlatformRefreshResultsSwitch);
@@ -291,10 +291,10 @@ class SegmentationPlatformServiceFactoryTest : public PlatformTest {
     ProfileData(ProfileData&) = delete;
 
     // Setup environment required to create the SegmentationPlatformService.
-    ProfileIOS* SetUpEnvironment(ProfileIOS* setup_profile) {
-      setup_profile->GetPrefs()->SetString(kSegmentationClientResultPrefs,
-                                           result_pref);
-      test_utils->SetupForProfile(setup_profile);
+    ProfileIOS& SetUpEnvironment(ProfileIOS& setup_profile) {
+      setup_profile.GetPrefs()->SetString(kSegmentationClientResultPrefs,
+                                          result_pref);
+      test_utils->SetupForProfile(&setup_profile);
       return setup_profile;
     }
 
@@ -398,6 +398,7 @@ TEST_F(SegmentationPlatformServiceFactoryTest, TestIosModuleRankerModel) {
   int tab_resumption_freshness_impression_count = -1;
   int parcel_tracking_freshness_impression_count = -1;
   int shop_card_freshness_impression_count = -1;
+  int level_up_freshness_impression_count = -1;
 
   input_context->metadata_args.emplace(
       segmentation_platform::kMostVisitedTilesFreshness,
@@ -423,12 +424,17 @@ TEST_F(SegmentationPlatformServiceFactoryTest, TestIosModuleRankerModel) {
       segmentation_platform::kShopCardFreshness,
       segmentation_platform::processing::ProcessedValue::FromFloat(
           shop_card_freshness_impression_count));
+  input_context->metadata_args.emplace(
+      segmentation_platform::kLevelUpFreshness,
+      segmentation_platform::processing::ProcessedValue::FromFloat(
+          level_up_freshness_impression_count));
 
   ExpectGetClassificationResult(
       segmentation_platform::kIosModuleRankerKey, prediction_options,
       input_context, PredictionStatus::kSucceeded,
       std::vector<std::string>{"MostVisitedTiles", "Shortcuts", "SafetyCheck",
-                               "TabResumption", "ParcelTracking", "ShopCard"});
+                               "TabResumption", "ParcelTracking", "ShopCard",
+                               "LevelUp"});
 }
 
 // Tests that the EphemeralHomeModuleBackend returns the PriceTracking module

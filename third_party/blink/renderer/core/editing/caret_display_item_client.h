@@ -42,6 +42,7 @@ namespace blink {
 
 class GraphicsContext;
 class LayoutBlock;
+class Node;
 class PhysicalBoxFragment;
 struct PaintInvalidatorContext;
 
@@ -81,6 +82,8 @@ class CORE_EXPORT CaretDisplayItemClient final
 
   bool ShouldPaintCaret(const PhysicalBoxFragment& box_fragment) const;
 
+  const LayoutBlock* GetLayoutBlock() const { return layout_block_; }
+
   void PaintCaret(GraphicsContext&,
                   const PhysicalOffset& paint_offset,
                   DisplayItem::Type) const;
@@ -103,6 +106,7 @@ class CORE_EXPORT CaretDisplayItemClient final
     PhysicalRect caret_rect;  // local to |painter_block|
     LayoutBlock* painter_block = nullptr;
     const PhysicalBoxFragment* box_fragment = nullptr;
+    bool transform_compensated = false;
   };
   // Creating VisiblePosition causes synchronous layout so we should use the
   // PositionWithAffinity version if possible.
@@ -117,6 +121,10 @@ class CORE_EXPORT CaretDisplayItemClient final
   // These are updated by UpdateStyleAndLayoutIfNeeded().
   Color color_;
   PhysicalRect local_rect_;
+  // True when the bar caret's local size was rescaled to cancel the element
+  // transform scale (see AdjustBarCaretRectForTransform), which can make
+  // |local_rect_| sub-pixel in local space.
+  bool local_rect_transform_compensated_ = false;
   Member<LayoutBlock> layout_block_;
 
   // This is set to the previous value of layout_block_ during
@@ -126,6 +134,12 @@ class CORE_EXPORT CaretDisplayItemClient final
   Member<const LayoutBlock> previous_layout_block_;
 
   WeakMember<const PhysicalBoxFragment> box_fragment_;
+
+  // The text node at the current block-caret position.
+  // It is used to invalidate its LayoutObject when the caret moves so the
+  // character is repainted with the second value of caret-color if it's
+  // non-auto.
+  WeakMember<Node> block_caret_anchor_;
 
   bool is_active_ = false;
   bool needs_paint_invalidation_ = false;

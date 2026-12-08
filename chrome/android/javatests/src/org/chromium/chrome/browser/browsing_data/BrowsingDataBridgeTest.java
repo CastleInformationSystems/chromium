@@ -25,12 +25,11 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.UserActionTester;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
@@ -50,6 +49,7 @@ import org.chromium.content_public.browser.NavigationEntry;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.net.test.util.TestWebServer;
+import org.chromium.ui.base.DeviceFormFactor;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,8 +59,8 @@ import java.util.List;
 
 /** Integration tests for ClearBrowsingDataPreferences. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
+@DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/563034351
 public class BrowsingDataBridgeTest {
     private static final String TEST_FILE_PATH_1 = "/chrome/test/data/browsing_data/a.html";
     private static final String TEST_FILE_PATH_2 = "/chrome/test/data/browsing_data/b.html";
@@ -208,9 +208,7 @@ public class BrowsingDataBridgeTest {
                                     },
                                     TimePeriod.FOUR_WEEKS,
                                     new String[] {"google.com"},
-                                    new int[] {1},
-                                    new String[0],
-                                    new int[0]);
+                                    new String[0]);
                 });
         mCallbackHelper.waitForCallback(0);
         assertThat(
@@ -230,6 +228,7 @@ public class BrowsingDataBridgeTest {
     /** Test deleting all browsing data. (Except bookmarks, they are deleted in Java code) */
     @Test
     @SmallTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511288695
     public void testClearingAll() throws Exception {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -336,7 +335,7 @@ public class BrowsingDataBridgeTest {
 
     /**
      * Tests that calling getContentsStateAsByteBuffer on a tab that has never committed a
-     * navigation results in a null ByteBuffer. Regression test for https://crbug.com/1240138.
+     * navigation results in a null ByteBuffer. Regression test for https://crbug.com/40194151.
      */
     @Test
     @MediumTest

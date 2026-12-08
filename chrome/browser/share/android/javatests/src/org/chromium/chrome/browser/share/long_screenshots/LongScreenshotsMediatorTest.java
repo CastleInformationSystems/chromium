@@ -4,6 +4,7 @@
 
 package org.chromium.chrome.browser.share.long_screenshots;
 
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -30,8 +31,11 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Manual;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.EntryManager;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.EntryManager.BitmapGeneratorObserver;
@@ -54,6 +58,7 @@ public class LongScreenshotsMediatorTest {
      */
     private static final int MAX_ALLOWABLE_SCREENSHOT_DIMENSION = 4999;
 
+    private View mView;
     private Activity mActivity;
     private Bitmap mBitmap;
     private LongScreenshotsMediator mMediator;
@@ -64,14 +69,11 @@ public class LongScreenshotsMediatorTest {
     public BaseActivityTestRule<BlankUiTestActivity> mActivityTestRule =
             new BaseActivityTestRule<>(BlankUiTestActivity.class);
 
-    @Mock private View mView;
-
     @Mock private EntryManager mManager;
 
     @Mock private LongScreenshotsEntry mLongScreenshotsEntry;
 
     @Captor private ArgumentCaptor<BitmapGeneratorObserver> mBitmapGeneratorObserverCaptor;
-    @Captor private ArgumentCaptor<Bitmap> mBitmapCaptor;
 
     @Captor private ArgumentCaptor<LongScreenshotsEntry.EntryListener> mEntryListenerCaptor;
 
@@ -79,6 +81,7 @@ public class LongScreenshotsMediatorTest {
     public void setUp() {
         mActivityTestRule.launchActivity(null);
         mActivity = mActivityTestRule.getActivity();
+        mView = new View(mActivity);
 
         mBitmap = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888);
 
@@ -163,7 +166,7 @@ public class LongScreenshotsMediatorTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/1275758")
+    @DisabledTest(message = "https://crbug.com/40207207")
     public void testOnCompositorReady_VeryLargeBitmap_Scales() {
         // Very large size should trigger scaling.
         int bitmapDimension = 1 + MAX_ALLOWABLE_SCREENSHOT_DIMENSION;
@@ -234,12 +237,11 @@ public class LongScreenshotsMediatorTest {
         Exception exception =
                 Assert.assertThrows(
                         RuntimeException.class,
-                        () -> {
-                            ThreadUtils.runOnUiThreadBlocking(
-                                    () -> {
-                                        Assert.assertTrue(mMediator.getDialog().isShowing());
-                                    });
-                        });
+                        () ->
+                                ThreadUtils.runOnUiThreadBlocking(
+                                        () -> {
+                                            Assert.assertTrue(mMediator.getDialog().isShowing());
+                                        }));
         String expectedMessage = "trying to draw too large";
         String actualMessage = exception.getMessage();
         Assert.assertTrue(
@@ -247,5 +249,84 @@ public class LongScreenshotsMediatorTest {
                         + "Expected Canvas error: Android limits may have changed "
                         + "on this platform.",
                 actualMessage.contains(expectedMessage));
+    }
+
+    @Test
+    @MediumTest
+    public void testGetScreenshot_NullFullBitmap() {
+        Assert.assertNull(mMediator.getScreenshot());
+    }
+
+    @Test
+    @MediumTest
+    public void testGetScreenshot_RecordsCapturedHeightPercentage() {
+        int displayHeight = mActivity.getResources().getDisplayMetrics().heightPixels;
+        Bitmap tallBitmap = Bitmap.createBitmap(800, displayHeight * 3, Bitmap.Config.ARGB_8888);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mMediator.showAreaSelectionDialog(tallBitmap);
+                    Assert.assertTrue(mMediator.getDialog().isShowing());
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    View imageView = mMediator.getDialog().findViewById(R.id.screenshot_image);
+                    View topMask = mMediator.getDialog().findViewById(R.id.region_selection_top);
+                    View bottomMask =
+                            mMediator.getDialog().findViewById(R.id.region_selection_bottom);
+                    return imageView != null
+                            && topMask != null
+                            && bottomMask != null
+                            && imageView.getWidth() > 0
+                            && bottomMask.getHeight() > topMask.getHeight()
+                            && !bottomMask.isLayoutRequested();
+                });
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    HistogramWatcher watcher =
+                            HistogramWatcher.newBuilder()
+                                    .expectAnyRecord(
+                                            "Sharing.ShareSheetLongScreenshots."
+                                                    + "CapturedHeightPercentageOfViewport")
+                                    .build();
+                    Bitmap cropped = mMediator.getScreenshot();
+                    Assert.assertNotNull(cropped);
+                    watcher.assertExpected();
+                    mMediator.areaSelectionClose(mView);
+                });
+    }
+
+    @Test
+    @MediumTest
+    public void testOnStatusChange_FailureCallsDoneCallback() {
+        Runnable doneCallback = mock(Runnable.class);
+        mMediator.capture(doneCallback);
+
+        verify(mManager).addBitmapGeneratorObserver(mBitmapGeneratorObserverCaptor.capture());
+        BitmapGeneratorObserver generatorObserver = mBitmapGeneratorObserverCaptor.getValue();
+
+        generatorObserver.onStatusChange(EntryStatus.GENERATION_ERROR);
+        verify(doneCallback).run();
+    }
+
+    @Test
+    @MediumTest
+    public void testOnEntry_FailureCallsDoneCallback() {
+        Runnable doneCallback = mock(Runnable.class);
+        mMediator.capture(doneCallback);
+
+        verify(mManager).addBitmapGeneratorObserver(mBitmapGeneratorObserverCaptor.capture());
+        BitmapGeneratorObserver generatorObserver = mBitmapGeneratorObserverCaptor.getValue();
+
+        when(mManager.generateFullpageEntry()).thenReturn(mLongScreenshotsEntry);
+        generatorObserver.onCompositorReady(new Size(100, 100), new Point(0, 0));
+
+        verify(mLongScreenshotsEntry).setListener(mEntryListenerCaptor.capture());
+        EntryListener entryListener = mEntryListenerCaptor.getValue();
+
+        entryListener.onResult(EntryStatus.GENERATION_ERROR);
+        verify(doneCallback).run();
     }
 }

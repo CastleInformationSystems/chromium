@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
-#include "chrome/browser/media/router/data_decoder_util.h"
 #include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/media/router/providers/cast/app_activity.h"
 #include "chrome/browser/media/router/providers/cast/cast_internal_message_util.h"
@@ -159,49 +159,23 @@ void CastSessionClientImpl::OnMessage(
     return;
   }
 
-  GetDataDecoder().ParseJson(
-      message->get_message(),
-      base::BindOnce(&CastSessionClientImpl::HandleParsedClientMessage,
-                     weak_ptr_factory_.GetWeakPtr()));
-}
-
-void CastSessionClientImpl::DidClose(PresentationConnectionCloseReason reason) {
-  activity_->CloseConnectionOnReceiver(client_id(), reason);
-}
-
-void CastSessionClientImpl::SendErrorCodeToClient(
-    int sequence_number,
-    CastInternalMessage::ErrorCode error_code,
-    std::optional<std::string> description) {
-  base::DictValue message;
-  message.Set("code", base::Value(*cast_util::EnumToString(error_code)));
-  message.Set("description",
-              description ? base::Value(*description) : base::Value());
-  message.Set("details", base::Value());
-  SendErrorToClient(sequence_number, std::move(message));
-}
-
-void CastSessionClientImpl::SendErrorToClient(int sequence_number,
-                                              base::DictValue error) {
-  SendMessageToClient(
-      CreateErrorMessage(client_id(), std::move(error), sequence_number));
-}
-
-void CastSessionClientImpl::HandleParsedClientMessage(
-    data_decoder::DataDecoder::ValueOrError result) {
-  if (!result.has_value() || !result.value().is_dict()) {
-    ReportClientMessageParseError(activity_->route().media_route_id(),
-                                  result.error());
+  auto result = base::JSONReader::ReadAndReturnValueWithError(
+      message->get_message(), base::JSON_PARSE_RFC);
+  if (!result.has_value() || !result->is_dict()) {
+    ReportClientMessageParseError(
+        activity_->route().media_route_id(),
+        result.has_value() ? "Not a dictionary" : result.error().message);
     return;
   }
 
   // NOTE(jrw): This step isn't part of the Cast protocol per se, but it's
   // required for backward compatibility.  There is one known case
-  // (crbug.com/1129217) where not doing it breaks the Cast SDK.
+  // (crbug.com/40149302) where not doing it breaks the Cast SDK.
   RemoveNullFields(*result);
 
   std::unique_ptr<CastInternalMessage> cast_message =
-      CastInternalMessage::From(std::move(result.value().GetDict()));
+      CastInternalMessage::From(std::move(result->GetDict()));
+
   if (!cast_message) {
     ReportClientMessageParseError(activity_->route().media_route_id(),
                                   "Not a Cast message");
@@ -231,7 +205,7 @@ void CastSessionClientImpl::HandleParsedClientMessage(
       // Send an ACK message back to SDK client to indicate it is handled.
       if (activity_->SendAppMessageToReceiver(*cast_message) ==
           cast_channel::Result::kOk) {
-        DCHECK(cast_message->sequence_number());
+        CHECK(cast_message->sequence_number(), base::NotFatalUntil::M161);
         SendMessageToClient(CreateAppMessageAck(
             cast_message->client_id(), *cast_message->sequence_number()));
       }
@@ -263,6 +237,28 @@ void CastSessionClientImpl::HandleParsedClientMessage(
   }
 }
 
+void CastSessionClientImpl::DidClose(PresentationConnectionCloseReason reason) {
+  activity_->CloseConnectionOnReceiver(client_id(), reason);
+}
+
+void CastSessionClientImpl::SendErrorCodeToClient(
+    int sequence_number,
+    CastInternalMessage::ErrorCode error_code,
+    std::optional<std::string> description) {
+  base::DictValue message;
+  message.Set("code", base::Value(*cast_util::EnumToString(error_code)));
+  message.Set("description",
+              description ? base::Value(*description) : base::Value());
+  message.Set("details", base::Value());
+  SendErrorToClient(sequence_number, std::move(message));
+}
+
+void CastSessionClientImpl::SendErrorToClient(int sequence_number,
+                                              base::DictValue error) {
+  SendMessageToClient(
+      CreateErrorMessage(client_id(), std::move(error), sequence_number));
+}
+
 void CastSessionClientImpl::HandleV2ProtocolMessage(
     const CastInternalMessage& cast_message) {
   const std::string& type_str = cast_message.v2_message_type();
@@ -273,7 +269,7 @@ void CastSessionClientImpl::HandleV2ProtocolMessage(
     std::optional<int> request_id =
         activity_->SendMediaRequestToReceiver(cast_message);
     if (request_id) {
-      DCHECK(cast_message.sequence_number());
+      CHECK(cast_message.sequence_number(), base::NotFatalUntil::M161);
       if (pending_media_requests_.size() >= kMaxPendingMediaRequests) {
         // Delete old pending requests.  Request IDs are generated sequentially,
         // so this should always delete the oldest requests.  Deleting requests
@@ -288,7 +284,7 @@ void CastSessionClientImpl::HandleV2ProtocolMessage(
     }
   } else if (type == cast_channel::V2MessageType::kSetVolume) {
     DVLOG(2) << "Got volume command from client";
-    DCHECK(cast_message.sequence_number());
+    CHECK(cast_message.sequence_number(), base::NotFatalUntil::M161);
     activity_->SendSetVolumeRequestToReceiver(cast_message,
                                               MakeResultCallback(cast_message));
   } else if (type == cast_channel::V2MessageType::kStop) {
@@ -339,7 +335,7 @@ void CastSessionClientImpl::TearDownPresentationConnection() {
 
 cast_channel::ResultCallback CastSessionClientImpl::MakeResultCallback(
     const CastInternalMessage& cast_message) {
-  DCHECK(cast_message.sequence_number());
+  CHECK(cast_message.sequence_number(), base::NotFatalUntil::M161);
   return base::BindOnce(&CastSessionClientImpl::SendResultResponse,
                         weak_ptr_factory_.GetWeakPtr(),
                         *cast_message.sequence_number());

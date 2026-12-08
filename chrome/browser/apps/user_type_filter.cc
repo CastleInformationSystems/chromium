@@ -7,7 +7,7 @@
 #include "base/logging.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "chrome/browser/policy/profile_policy_connector.h"  // nogncheck crbug.com/1420759
+#include "chrome/browser/policy/profile_policy_connector.h"  // nogncheck crbug.com/40258930
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/browser_thread.h"
 
@@ -28,10 +28,10 @@ const char kUserTypeManagedGuest[] = "managed_guest";
 const char kUserTypeUnmanaged[] = "unmanaged";
 
 std::string DetermineUserType(Profile* profile) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (profile->IsGuestSession())
     return kUserTypeGuest;
-  DCHECK(!profile->IsOffTheRecord());
+  CHECK(!profile->IsOffTheRecord(), base::NotFatalUntil::M161);
   if (profile->IsChild())
     return kUserTypeChild;
   if (profile->GetProfilePolicyConnector()->IsManaged()) {

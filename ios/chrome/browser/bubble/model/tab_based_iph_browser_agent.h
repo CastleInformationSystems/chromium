@@ -15,7 +15,9 @@
 #import "ios/chrome/browser/shared/model/browser/browser_observer.h"
 #import "ios/chrome/browser/shared/model/browser/browser_user_data.h"
 #import "ios/chrome/browser/shared/model/web_state_list/active_web_state_observation_forwarder.h"
+#import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_observer.h"
+#import "url/gurl.h"
 
 namespace bookmarks {
 class BookmarkModel;
@@ -51,6 +53,7 @@ class TabBasedIPHBrowserAgent : public bookmarks::BaseBookmarkModelObserver,
                                 public BrowserObserver,
                                 public ReadingListModelObserver,
                                 public UrlLoadingObserver,
+                                public WebStateListObserver,
                                 public web::WebStateObserver {
  public:
   TabBasedIPHBrowserAgent(const TabBasedIPHBrowserAgent&) = delete;
@@ -93,9 +96,17 @@ class TabBasedIPHBrowserAgent : public bookmarks::BaseBookmarkModelObserver,
                               reading_list::EntrySource source) override;
 
   // UrlLoadingObserver
+  void TabDidPrerenderUrl(const GURL& url,
+                          ui::PageTransition transition_type,
+                          base::WeakPtr<web::WebState> web_state) override;
   void TabDidLoadUrl(const GURL& url,
                      ui::PageTransition transition_type,
                      base::WeakPtr<web::WebState> web_state) override;
+
+  // WebStateListObserver
+  void WebStateListDidChange(WebStateList* web_state_list,
+                             const WebStateListChange& change,
+                             const WebStateListStatus& status) override;
 
   // WebStateObserver
   void DidStartNavigation(web::WebState* web_state,
@@ -106,6 +117,7 @@ class TabBasedIPHBrowserAgent : public bookmarks::BaseBookmarkModelObserver,
   void PageLoaded(
       web::WebState* web_state,
       web::PageLoadCompletionStatus load_completion_status) override;
+  void WasShown(web::WebState* web_state) override;
   void WasHidden(web::WebState* web_state) override;
   void WebStateDestroyed(web::WebState* web_state) override;
 
@@ -126,6 +138,12 @@ class TabBasedIPHBrowserAgent : public bookmarks::BaseBookmarkModelObserver,
   // to reading list modifications are no longer needed, or when the reading
   // list model itself is being destroyed.
   void StopObservingReadingListModel();
+
+  // Attempts to present the Send Tab to Self omnibox IPH if eligible.
+  void AttemptSendTabToSelfIPH();
+
+  // Attempts to present the bottom omnibox IPH if eligible.
+  void AttemptBottomOmniboxIPH();
 
   // For all IPH features managed by this class, resets their tracker variables
   // to `false`, and remove currently displaying IPH views from the view.
@@ -167,6 +185,9 @@ class TabBasedIPHBrowserAgent : public bookmarks::BaseBookmarkModelObserver,
   // destroyed.
   base::ScopedObservation<ReadingListModel, ReadingListModelObserver>
       reading_list_model_observation_{this};
+  // Automatically removes this observer from the web state list when destroyed.
+  base::ScopedObservation<WebStateList, WebStateListObserver>
+      web_state_list_observation_{this};
   // Observer for URL loading.
   raw_ptr<UrlLoadingNotifierBrowserAgent> url_loading_notifier_;
   // Command dispatcher for the browser; used to retrieve help handler.
@@ -184,8 +205,16 @@ class TabBasedIPHBrowserAgent : public bookmarks::BaseBookmarkModelObserver,
   // Whether the user has just tapped an adjacent tab through the tab grid; will
   // be reset to `false` once the active tab is changed.
   bool tapped_adjacent_tab_ = false;
-  // Whether the BVC is covered by another view.
-  bool is_bvc_covered_ = false;
+  // Whether the user has just navigated from the omnibox; will be reset to
+  // `false` after the navigation has completed.
+  bool loaded_from_omnibox_ = false;
+  // Whether the BVC is covered by another view. True until it is first visible.
+  bool is_bvc_covered_ = true;
+  // Whether a user navigation or tab switch requested a Send Tab to Self
+  // omnibox IPH attempt.
+  bool should_attempt_send_tab_to_self_iph_ = false;
+  // Last committed URL when the active `WebState`'s current navigation started.
+  GURL url_before_navigation_;
 };
 
 #endif  // IOS_CHROME_BROWSER_BUBBLE_MODEL_TAB_BASED_IPH_BROWSER_AGENT_H_

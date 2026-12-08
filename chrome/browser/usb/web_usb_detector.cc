@@ -15,14 +15,12 @@
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_features.h"
-#include "chrome/browser/net/referrer.h"
 #include "chrome/browser/notifications/system_notification_helper.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_tab_strip_tracker.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
 #include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -35,8 +33,9 @@
 #include "services/device/public/mojom/usb_device.mojom.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/color_palette.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/paint_vector_icon.h"
@@ -77,12 +76,12 @@ void RecordNotificationClosure(WebUsbNotificationClosed disposition) {
 }
 
 GURL GetActiveTabURL() {
-  Browser* browser = chrome::FindLastActiveWithProfile(
-      ProfileManager::GetLastUsedProfileAllowedByPolicy());
+  BrowserWindowInterface* const browser =
+      GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
   if (!browser)
     return GURL();
 
-  TabStripModel* tab_strip_model = browser->tab_strip_model();
+  TabStripModel* tab_strip_model = browser->GetTabStripModel();
   content::WebContents* web_contents =
       tab_strip_model->GetWebContentsAt(tab_strip_model->active_index());
   if (!web_contents)
@@ -94,11 +93,10 @@ GURL GetActiveTabURL() {
 void OpenURL(const GURL& url) {
   chrome::ScopedTabbedBrowserDisplayer browser_displayer(
       ProfileManager::GetLastUsedProfileAllowedByPolicy());
-  browser_displayer.browser()->OpenURL(
-      content::OpenURLParams(url, content::Referrer(),
-                             WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                             ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
-                             false /* is_renderer_initialized */),
+  browser_displayer.browser_window_interface()->OpenURL(
+      content::OpenURLParams::CreateBrowserInitiated(
+          url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_AUTO_TOPLEVEL),
       /*navigation_handle_callback=*/{});
 }
 
@@ -208,10 +206,10 @@ void WebUsbDetector::Initialize() {
     content::GetDeviceService().BindUsbDeviceManager(
         device_manager_.BindNewPipeAndPassReceiver());
   }
-  DCHECK(device_manager_);
+  CHECK(device_manager_, base::NotFatalUntil::M163);
 
   // Listen for added/removed device events.
-  DCHECK(!client_receiver_.is_bound());
+  CHECK(!client_receiver_.is_bound(), base::NotFatalUntil::M163);
   device_manager_->SetClient(client_receiver_.BindNewEndpointAndPassRemote());
 }
 
@@ -225,9 +223,10 @@ void WebUsbDetector::OnDeviceAdded(
     return;
 
   const GURL& landing_page = *device_info->webusb_landing_page;
-  if (!landing_page.is_valid() ||
-      !network::IsUrlPotentiallyTrustworthy(landing_page))
+  if (!landing_page.is_valid() || !landing_page.SchemeIsHTTPOrHTTPS() ||
+      !network::IsUrlPotentiallyTrustworthy(landing_page)) {
     return;
+  }
 
   if (base::StartsWith(GetActiveTabURL().spec(), landing_page.spec(),
                        base::CompareCase::INSENSITIVE_ASCII)) {
@@ -248,8 +247,10 @@ void WebUsbDetector::OnDeviceAdded(
           IDS_WEBUSB_DEVICE_DETECTED_NOTIFICATION,
           url_formatter::FormatUrlForSecurityDisplay(
               landing_page, url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC)),
-      ui::ImageModel::FromVectorIcon(vector_icons::kUsbIcon, ui::kColorIcon,
-                                     64),
+      ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                         ? vector_icons::kUsbIcon
+                                         : vector_icons::kUsbOldIcon,
+                                     ui::kColorIcon, 64),
       std::u16string(), GURL(),
 #if BUILDFLAG(IS_CHROMEOS)
       message_center::NotifierId(message_center::NotifierType::SYSTEM_COMPONENT,
@@ -288,8 +289,8 @@ void WebUsbDetector::OnDeviceRemoved(
 
 void WebUsbDetector::SetDeviceManagerForTesting(
     mojo::PendingRemote<device::mojom::UsbDeviceManager> fake_device_manager) {
-  DCHECK(!device_manager_);
-  DCHECK(!client_receiver_.is_bound());
-  DCHECK(fake_device_manager);
+  CHECK(!device_manager_, base::NotFatalUntil::M163);
+  CHECK(!client_receiver_.is_bound(), base::NotFatalUntil::M163);
+  CHECK(fake_device_manager, base::NotFatalUntil::M163);
   device_manager_.Bind(std::move(fake_device_manager));
 }

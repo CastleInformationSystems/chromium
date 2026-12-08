@@ -28,7 +28,6 @@
 #include <cmath>
 
 #include "base/compiler_specific.h"
-#include "base/notreached.h"
 #include "build/build_config.h"
 #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
 #include "third_party/blink/renderer/platform/audio/vector_math.h"
@@ -102,22 +101,13 @@ double Delay::DelayTime(float sample_rate) {
 #if !(defined(ARCH_CPU_X86_FAMILY) || defined(CPU_ARM_NEON))
 // Default scalar versions if simd/neon are not available.
 std::tuple<size_t, size_t> Delay::ProcessARateVector(
-    float* destination,
-    uint32_t frames_to_process) const {
+    base::span<float> destination,
+    size_t frames_to_process) const {
   // We don't have a vectorized version, so just do nothing and return the 0 to
   // indicate no frames processed and return the current write_index_.
   return std::make_tuple(0, write_index_);
 }
 
-void Delay::HandleNaN(base::span<float> delay_times,
-                      size_t frames_to_process,
-                      float max_time) {
-  for (size_t k = 0; k < frames_to_process; ++k) {
-    if (std::isnan(delay_times[k])) {
-      delay_times[k] = max_time;
-    }
-  }
-}
 #endif
 
 size_t Delay::ProcessARateScalar(size_t start,
@@ -128,7 +118,7 @@ size_t Delay::ProcessARateScalar(size_t start,
 
   DCHECK_LT(write_index_, buffer_length);
 
-  for (unsigned i = start; i < frames_to_process; ++i) {
+  for (size_t i = start; i < frames_to_process; ++i) {
     double delay_time = std::fmax(delay_times_[i], 0);
     double desired_delay_frames = delay_time * sample_rate_;
 
@@ -168,15 +158,10 @@ void Delay::ProcessARate(base::span<const float> source,
                          size_t frames_to_process) {
   DCHECK_LT(write_index_, buffer_.size());
 
-  // Any NaN's get converted to max time
-  // TODO(crbug.com/1013345): Don't need this if that bug is fixed
-  double max_time = MaxDelayTime();
-  HandleNaN(delay_times_.as_span(), frames_to_process, max_time);
-
   CopyToCircularBuffer(buffer_.as_span(), write_index_, source,
                        frames_to_process);
 
-  unsigned frames_processed;
+  size_t frames_processed = 0;
   std::tie(frames_processed, write_index_) =
       ProcessARateVector(destination, frames_to_process);
 
@@ -246,31 +231,30 @@ void Delay::ProcessKRate(base::span<const float> source,
   // destination contains the desired values.  We can skip the following code.
   if (interpolation_factor != 0) {
     DCHECK_LE(frames_to_process, temp_buffer_.size());
+    base::span<float> temp_span =
+        temp_buffer_.as_span().first(frames_to_process);
     const size_t read_index2 = (read_index1 + 1) % buffer_length;
     remainder = buffer_length - read_index2;
     first_size = std::min(frames_to_process, remainder);
-    temp_buffer_.as_span()
-        .first(first_size)
+    temp_span.first(first_size)
         .copy_from(buffer_.as_span().subspan(read_index2, first_size));
     if (frames_to_process > remainder) {
       const size_t second_size = frames_to_process - remainder;
-      temp_buffer_.as_span()
-          .subspan(remainder, second_size)
+      temp_span.subspan(remainder, second_size)
           .copy_from(buffer_.as_span().first(second_size));
     }
 
     // Interpolate samples, where f = interpolation_factor
-    //   dest[k] = dest[k] + f*(temp_buffer_[k] - dest[k]);
+    //   dest[k] = dest[k] + f*(temp_span[k] - dest[k]);
 
-    // temp_buffer_[k] = temp_buffer_[k] - dest[k]
-    vector_math::Vsub(temp_buffer_.Data(), 1, destination.data(), 1,
-                      temp_buffer_.Data(), 1, frames_to_process);
+    base::span<float> destination_span = destination.first(frames_to_process);
+    // temp_span[k] = temp_span[k] - dest[k]
+    vector_math::Vsub(temp_span, destination_span, temp_span);
 
-    // dest[k] = dest[k] + f*temp_buffer_[k]
-    //         = dest[k] + f*(temp_buffer_[k] - dest[k]);
+    // dest[k] = dest[k] + f*temp_span[k]
+    //         = dest[k] + f*(temp_span[k] - dest[k]);
     //
-    vector_math::Vsma(temp_buffer_.Data(), 1, interpolation_factor,
-                      destination.data(), 1, frames_to_process);
+    vector_math::Vsma(temp_span, interpolation_factor, destination_span);
   }
 }
 

@@ -9,18 +9,21 @@
 #include <utility>
 #include <vector>
 
+#include "base/check_deref.h"
 #include "base/containers/map_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/types/expected.h"
 #include "chrome/browser/ash/printing/local_printer.h"
-#include "chrome/browser/chromeos/printing/cups_wrapper.h"
 #include "chrome/browser/printing/pdf_blob_data_flattener.h"
 #include "chrome/browser/printing/print_job_controller.h"
 #include "chrome/browser/printing/web_api/web_printing_type_converters.h"
 #include "chrome/browser/printing/web_api/web_printing_utils.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chromeos/printing/cups_wrapper.h"
 #include "components/permissions/permission_request_data.h"
-#include "components/user_manager/user_manager.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "content/public/browser/permission_controller.h"
 #include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_result.h"
@@ -187,13 +190,11 @@ void InvokeFetchAttributesCallback(
     WebPrintingServiceChromeOS::FetchAttributesCallback callback,
     blink::mojom::WebPrinterAttributesPtr printer_attributes) {
   if (!printer_attributes) {
-    std::move(callback).Run(blink::mojom::WebPrinterFetchResult::NewError(
+    std::move(callback).Run(base::unexpected(
         blink::mojom::WebPrinterFetchError::kPrinterUnreachable));
     return;
   }
-  std::move(callback).Run(
-      blink::mojom::WebPrinterFetchResult::NewPrinterAttributes(
-          std::move(printer_attributes)));
+  std::move(callback).Run(base::ok(std::move(printer_attributes)));
 }
 
 }  // namespace
@@ -201,8 +202,9 @@ void InvokeFetchAttributesCallback(
 WebPrintingServiceChromeOS::WebPrintingServiceChromeOS(
     content::RenderFrameHost* render_frame_host,
     mojo::PendingReceiver<blink::mojom::WebPrintingService> receiver,
-    const std::string& app_id)
-    : DocumentService(*render_frame_host, std::move(receiver)),
+    const std::string& app_id,
+    base::SelfDeletingPassKey key)
+    : DocumentService(*render_frame_host, std::move(receiver), key),
       app_id_(app_id),
       cups_wrapper_(chromeos::CupsWrapper::Create()),
       pdf_flattener_(std::make_unique<PdfBlobDataFlattener>(
@@ -229,15 +231,16 @@ void WebPrintingServiceChromeOS::GetPrinters(GetPrintersCallback callback) {
 void WebPrintingServiceChromeOS::FetchAttributes(
     FetchAttributesCallback callback) {
   if (!HasPrintingPermission(render_frame_host())) {
-    std::move(callback).Run(blink::mojom::WebPrinterFetchResult::NewError(
+    std::move(callback).Run(base::unexpected(
         blink::mojom::WebPrinterFetchError::kUserPermissionDenied));
     return;
   }
 
   const std::string& printer_id = *printers_.current_context();
   ash::LocalPrinter::Get()->GetCapability(
-      // TODO(crbug.com/354842935): Replace by ash::AnnotatedAccountId.
-      user_manager::UserManager::Get()->GetPrimaryUser()->GetAccountId(),
+      // TODO(crbug.com/479647640): Consider ash::AnnotatedAccountId instead.
+      CHECK_DEREF(session_manager::SessionManager::Get()->GetPrimarySession())
+          .account_id(),
       printer_id,
       base::BindOnce(&ConvertCaps)
           .Then(base::BindOnce(
@@ -250,16 +253,17 @@ void WebPrintingServiceChromeOS::Print(
     std::unique_ptr<PrintSettings> attributes,
     PrintCallback callback) {
   if (!HasPrintingPermission(render_frame_host())) {
-    std::move(callback).Run(blink::mojom::WebPrintResult::NewError(
-        blink::mojom::WebPrintError::kUserPermissionDenied));
+    std::move(callback).Run(
+        base::unexpected(blink::mojom::WebPrintError::kUserPermissionDenied));
     return;
   }
 
   const std::string& printer_id = *printers_.current_context();
   attributes->set_device_name(base::UTF8ToUTF16(printer_id));
   ash::LocalPrinter::Get()->GetCapability(
-      // TODO(crbug.com/354842935): Replace by ash::AnnotatedAccountId.
-      user_manager::UserManager::Get()->GetPrimaryUser()->GetAccountId(),
+      // TODO(crbug.com/479647640): Consider ash::AnnotatedAccountId instead.
+      CHECK_DEREF(session_manager::SessionManager::Get()->GetPrimarySession())
+          .account_id(),
       printer_id,
       base::BindOnce(
           &WebPrintingServiceChromeOS::OnPrinterAttributesRetrievedForPrint,
@@ -271,13 +275,14 @@ void WebPrintingServiceChromeOS::OnPermissionDecidedForGetPrinters(
     GetPrintersCallback callback,
     content::PermissionResult permission_result) {
   if (permission_result.status != blink::mojom::PermissionStatus::GRANTED) {
-    std::move(callback).Run(blink::mojom::GetPrintersResult::NewError(
+    std::move(callback).Run(base::unexpected(
         blink::mojom::GetPrintersError::kUserPermissionDenied));
     return;
   }
   ash::LocalPrinter::Get()->GetPrinters(
-      // TODO(crbug.com/354842935): Replace by ash::AnnotatedAccountId.
-      user_manager::UserManager::Get()->GetPrimaryUser()->GetAccountId(),
+      // TODO(crbug.com/479647640): Consider ash::AnnotatedAccountId instead.
+      CHECK_DEREF(session_manager::SessionManager::Get()->GetPrimarySession())
+          .account_id(),
       base::BindOnce(&WebPrintingServiceChromeOS::OnPrintersRetrieved,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
 }
@@ -300,8 +305,7 @@ void WebPrintingServiceChromeOS::OnPrintersRetrieved(
     printer_info->printer_remote = std::move(printer_remote);
     web_printers.push_back(std::move(printer_info));
   }
-  std::move(callback).Run(
-      blink::mojom::GetPrintersResult::NewPrinters(std::move(web_printers)));
+  std::move(callback).Run(base::ok(std::move(web_printers)));
 }
 
 void WebPrintingServiceChromeOS::OnPrinterAttributesRetrieved(
@@ -328,14 +332,14 @@ void WebPrintingServiceChromeOS::OnPrinterAttributesRetrievedForPrint(
     base::optional_ref<const chromeos::Printer> printer,
     const std::optional<PrinterSemanticCapsAndDefaults>& printer_attributes) {
   if (!printer_attributes) {
-    std::move(callback).Run(blink::mojom::WebPrintResult::NewError(
-        blink::mojom::WebPrintError::kPrinterUnreachable));
+    std::move(callback).Run(
+        base::unexpected(blink::mojom::WebPrintError::kPrinterUnreachable));
     return;
   }
 
   if (!ValidateAttributesAndUpdateIfNecessary(*pjt_attributes,
                                               *printer_attributes)) {
-    std::move(callback).Run(blink::mojom::WebPrintResult::NewError(
+    std::move(callback).Run(base::unexpected(
         blink::mojom::WebPrintError::kPrintJobTemplateAttributesMismatch));
     return;
   }
@@ -352,8 +356,8 @@ void WebPrintingServiceChromeOS::OnPdfReadAndFlattened(
     PrintCallback callback,
     std::unique_ptr<FlattenPdfResult> flatten_pdf_result) {
   if (!flatten_pdf_result) {
-    std::move(callback).Run(blink::mojom::WebPrintResult::NewError(
-        blink::mojom::WebPrintError::kDocumentMalformed));
+    std::move(callback).Run(
+        base::unexpected(blink::mojom::WebPrintError::kDocumentMalformed));
     return;
   }
 
@@ -369,14 +373,13 @@ void WebPrintingServiceChromeOS::OnPdfReadAndFlattened(
   print_job_controller_->CreatePrintJob(
       std::move(flatten_pdf_result->flattened_pdf), std::move(settings),
       flatten_pdf_result->page_count,
-      /*source=*/crosapi::mojom::PrintJob::Source::kIsolatedWebApp,
+      /*source=*/::printing::PrintJob::Source::kIsolatedWebApp,
       /*source_id=*/app_id_,
       base::BindOnce(&WebPrintingServiceChromeOS::OnPrintJobCreated,
                      weak_factory_.GetWeakPtr(), std::move(observer),
                      std::move(controller)));
 
-  std::move(callback).Run(
-      blink::mojom::WebPrintResult::NewPrintJobInfo(std::move(job_info)));
+  std::move(callback).Run(base::ok(std::move(job_info)));
 }
 
 void WebPrintingServiceChromeOS::OnPrintJobCreated(

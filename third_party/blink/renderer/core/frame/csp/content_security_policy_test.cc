@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 
+#include "base/memory/raw_ptr_exclusion.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/with_feature_override.h"
@@ -17,9 +18,12 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_init.h"
 #include "third_party/blink/renderer/core/frame/csp/csp_directive_list.h"
+#include "third_party/blink/renderer/core/frame/csp/csp_hash_report_body.h"
 #include "third_party/blink/renderer/core/frame/csp/test_util.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/report.h"
+#include "third_party/blink/renderer/core/frame/reporting_context.h"
 #include "third_party/blink/renderer/core/html/html_script_element.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
@@ -43,6 +47,25 @@ using network::mojom::ContentSecurityPolicySource;
 using network::mojom::ContentSecurityPolicyType;
 using testing::Contains;
 using testing::SizeIs;
+
+class MockReportingContext : public ReportingContext {
+ public:
+  explicit MockReportingContext(ExecutionContext& ec) : ReportingContext(ec) {}
+
+  void QueueReport(Report* report, const Vector<String>& endpoints) override {
+    reports_.push_back(report);
+  }
+
+  const HeapVector<Member<Report>>& reports() const { return reports_; }
+
+  void Trace(Visitor* visitor) const override {
+    visitor->Trace(reports_);
+    ReportingContext::Trace(visitor);
+  }
+
+ private:
+  HeapVector<Member<Report>> reports_;
+};
 
 }  // namespace
 
@@ -368,7 +391,8 @@ TEST_F(ContentSecurityPolicyTest, NonceInline) {
 
   String context_url;
   String content;
-  OrdinalNumber context_line = OrdinalNumber::First();
+  TextPosition context_position(OrdinalNumber::First(),
+                                OrdinalNumber::BeforeFirst());
 
   // We need document for HTMLScriptElement tests.
   auto dummy = std::make_unique<DummyPageHolder>();
@@ -379,57 +403,72 @@ TEST_F(ContentSecurityPolicyTest, NonceInline) {
     SCOPED_TRACE(testing::Message() << "Policy: `" << test.policy
                                     << "`, Nonce: `" << test.nonce << "`");
 
-    unsigned expected_reports = test.allowed ? 0u : 1u;
-    auto* element = MakeGarbageCollected<HTMLScriptElement>(
-        *window->document(), CreateElementFlags());
+    for (auto reporting_disposition :
+         {ReportingDisposition::kReport,
+          ReportingDisposition::kSuppressReporting}) {
+      unsigned expected_reports =
+          (test.allowed ||
+           reporting_disposition == ReportingDisposition::kSuppressReporting)
+              ? 0u
+              : 1u;
+      auto* element = MakeGarbageCollected<HTMLScriptElement>(
+          *window->document(), CreateElementFlags());
 
-    // Enforce 'script-src'
-    Persistent<ContentSecurityPolicy> policy =
-        MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("script-src ") + test.policy,
-        ContentSecurityPolicyType::kEnforce, ContentSecurityPolicySource::kHTTP,
-        *secure_origin));
-    EXPECT_EQ(test.allowed,
-              policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
-                                  element, content, String(test.nonce),
-                                  context_url, context_line));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Enforce 'script-src'
+      Persistent<ContentSecurityPolicy> policy =
+          MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("script-src ") + test.policy,
+          ContentSecurityPolicyType::kEnforce,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_EQ(
+          test.allowed,
+          policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
+                              element, content, String(test.nonce), context_url,
+                              context_position, reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
 
-    // Enforce 'style-src'
-    policy = MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("style-src ") + test.policy, ContentSecurityPolicyType::kEnforce,
-        ContentSecurityPolicySource::kHTTP, *secure_origin));
-    EXPECT_EQ(test.allowed,
-              policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
-                                  element, content, String(test.nonce),
-                                  context_url, context_line));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Enforce 'style-src'
+      policy = MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("style-src ") + test.policy,
+          ContentSecurityPolicyType::kEnforce,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_EQ(
+          test.allowed,
+          policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
+                              element, content, String(test.nonce), context_url,
+                              context_position, reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
 
-    // Report 'script-src'
-    policy = MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("script-src ") + test.policy, ContentSecurityPolicyType::kReport,
-        ContentSecurityPolicySource::kHTTP, *secure_origin));
-    EXPECT_TRUE(policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
-                                    element, content, String(test.nonce),
-                                    context_url, context_line));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Report 'script-src'
+      policy = MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("script-src ") + test.policy,
+          ContentSecurityPolicyType::kReport,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_TRUE(
+          policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
+                              element, content, String(test.nonce), context_url,
+                              context_position, reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
 
-    // Report 'style-src'
-    policy = MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("style-src ") + test.policy, ContentSecurityPolicyType::kReport,
-        ContentSecurityPolicySource::kHTTP, *secure_origin));
-    EXPECT_TRUE(policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
-                                    element, content, String(test.nonce),
-                                    context_url, context_line));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Report 'style-src'
+      policy = MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("style-src ") + test.policy,
+          ContentSecurityPolicyType::kReport,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_TRUE(policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
+                                      element, content, String(test.nonce),
+                                      context_url, context_position,
+                                      reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+    }
   }
 }
 
@@ -580,7 +619,8 @@ TEST_F(ContentSecurityPolicyTest, NonceMultiplePolicy) {
 TEST_F(ContentSecurityPolicyTest, DirectiveType) {
   struct TestCase {
     CSPDirectiveName type;
-    const String& name;
+    // RAW_PTR_EXCLUSION: Stack-scoped.
+    RAW_PTR_EXCLUSION const String& name;
   } cases[] = {
       {CSPDirectiveName::BaseURI, "base-uri"},
       {CSPDirectiveName::BlockAllMixedContent, "block-all-mixed-content"},
@@ -1198,16 +1238,16 @@ TEST_F(ContentSecurityPolicyTest, EmptyCSPIsNoOp) {
   String source;
   String context_url;
   String nonce;
-  OrdinalNumber ordinal_number = OrdinalNumber::First();
+  TextPosition context_position = TextPosition::MinimumPosition();
   auto* element =
       MakeGarbageCollected<HTMLScriptElement>(*document, CreateElementFlags());
 
   EXPECT_TRUE(csp->AllowInline(ContentSecurityPolicy::InlineType::kNavigation,
                                element, source, String() /* nonce */,
-                               context_url, ordinal_number));
+                               context_url, context_position));
   EXPECT_TRUE(csp->AllowInline(
       ContentSecurityPolicy::InlineType::kScriptAttribute, element, source,
-      String() /* nonce */, context_url, ordinal_number));
+      String() /* nonce */, context_url, context_position));
   EXPECT_TRUE(csp->AllowEval(ReportingDisposition::kReport,
                              ContentSecurityPolicy::kWillNotThrowException,
                              g_empty_string));
@@ -1254,10 +1294,10 @@ TEST_F(ContentSecurityPolicyTest, EmptyCSPIsNoOp) {
             ContentSecurityPolicy::AllowTrustedTypePolicyDetails::kAllowed);
   EXPECT_TRUE(csp->AllowInline(ContentSecurityPolicy::InlineType::kScript,
                                element, source, nonce, context_url,
-                               ordinal_number));
+                               context_position));
   EXPECT_TRUE(csp->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
                                element, source, nonce, context_url,
-                               ordinal_number));
+                               context_position));
   EXPECT_TRUE(csp->AllowRequest(mojom::blink::RequestContextType::SCRIPT,
                                 network::mojom::RequestDestination::kScript,
                                 network::mojom::RequestMode::kCors, example_url,
@@ -1670,9 +1710,10 @@ class SyntheticResponseContentSecurityPolicyTest
     String content;
     auto* element = MakeGarbageCollected<HTMLScriptElement>(
         *window()->document(), CreateElementFlags());
-    OrdinalNumber context_line = OrdinalNumber::First();
+    TextPosition context_position(OrdinalNumber::First(),
+                                  OrdinalNumber::BeforeFirst());
     return csp->AllowInline(type, element, content, nonce, context_url,
-                            context_line);
+                            context_position);
   }
 
   void ExpectBlockedInlineResourceTypeHistogram(InlineType type, int count) {
@@ -1852,4 +1893,166 @@ TEST_F(SyntheticResponseContentSecurityPolicyTest,
                 kSyntheticResponseBlockedResourceCountHistogramName),
             2);
 }
+
+TEST_F(ContentSecurityPolicyTest, IsNonceableElement) {
+  auto dummy = std::make_unique<DummyPageHolder>();
+  auto* window = dummy->GetFrame().DomWindow();
+
+  struct TestCase {
+    const char* tag;
+    const char* attr_name;
+    const char* attr_value;
+    bool expected_nonceable;
+  } cases[] = {
+      {"script", "src", "https://example.com/js", true},
+      {"script", "data-foo", "<script", false},
+      {"script", "<script", "foo", false},
+      {"script", "data-foo", "<style", false},
+      {"script", "<style", "foo", false},
+      {"script", "<link", "foo", false},
+      {"script", "data-foo", "<link", false},
+  };
+
+  for (const auto& test : cases) {
+    auto* element = window->document()->CreateRawElement(QualifiedName(
+        AtomicString(), AtomicString(test.tag), html_names::xhtmlNamespaceURI));
+    element->setAttribute(AtomicString(test.attr_name),
+                          AtomicString(test.attr_value));
+    element->setNonce(AtomicString("abc"));
+
+    EXPECT_EQ(test.expected_nonceable,
+              ContentSecurityPolicy::IsNonceableElement(element))
+        << "Tag: " << test.tag << ", Attr: " << test.attr_name << "=\""
+        << test.attr_value << "\"";
+  }
+}
+
+TEST_F(ContentSecurityPolicyTest, StaticAllowBaseURI) {
+  KURL allowed_base("https://example.test/");
+  KURL blocked_base("https://not-example.test/");
+
+  // Empty policies should allow everything.
+  Vector<network::mojom::blink::ContentSecurityPolicyPtr> empty_policies;
+  EXPECT_TRUE(
+      ContentSecurityPolicy::AllowBaseURI(allowed_base, empty_policies));
+  EXPECT_TRUE(
+      ContentSecurityPolicy::AllowBaseURI(blocked_base, empty_policies));
+
+  // Policy with base-uri 'self'.
+  Vector<network::mojom::blink::ContentSecurityPolicyPtr> policies =
+      ParseContentSecurityPolicies(
+          "base-uri 'self'", ContentSecurityPolicyType::kEnforce,
+          ContentSecurityPolicySource::kHTTP, *secure_origin);
+  EXPECT_TRUE(ContentSecurityPolicy::AllowBaseURI(allowed_base, policies));
+  EXPECT_FALSE(ContentSecurityPolicy::AllowBaseURI(blocked_base, policies));
+}
+
+// Regression test for crbug.com/513824957.
+TEST_F(ContentSecurityPolicyTest, AddHashReportSanitization) {
+  auto dummy = std::make_unique<DummyPageHolder>();
+  auto* window = dummy->GetFrame().DomWindow();
+  window->GetSecurityContext().SetSecurityOriginForTesting(secure_origin);
+
+  auto* mock_reporting_context =
+      MakeGarbageCollected<MockReportingContext>(*window);
+  Supplement<ExecutionContext>::ProvideTo(*window, mock_reporting_context);
+
+  csp = MakeGarbageCollected<ContentSecurityPolicy>();
+  csp->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+  csp->AddPolicies(ParseContentSecurityPolicies(
+      "script-src 'report-sha256'", ContentSecurityPolicyType::kEnforce,
+      ContentSecurityPolicySource::kHTTP, *secure_origin));
+
+  HashMap<HashAlgorithm, String> hashes;
+  hashes.insert(HashAlgorithm::kSha256, "some-hash");
+
+  // An extension URL should be sanitized in the report.
+  KURL extension_url("chrome-extension://abcdefghijklmnop/script.js");
+  csp->AddHashReportIfNeeded(&dummy->GetFrame(), extension_url.GetString(),
+                             hashes);
+
+  EXPECT_EQ(1u, mock_reporting_context->reports().size());
+  Report* report = mock_reporting_context->reports()[0];
+  EXPECT_EQ(ReportType::kCSPHash, report->type());
+
+  CSPHashReportBody* body = static_cast<CSPHashReportBody*>(report->body());
+  // This expectation will FAIL if url is not sanitized.
+  // It should be "chrome-extension" (just the scheme) according to
+  // StripURLForUseInReport.
+  EXPECT_EQ("chrome-extension", body->subresourceURL());
+
+  // A web URL should also be processed (e.g., stripping fragment).
+  KURL web_url("https://example.test/script.js#fragment");
+  csp->AddHashReportIfNeeded(&dummy->GetFrame(), web_url.GetString(), hashes);
+
+  EXPECT_EQ(2u, mock_reporting_context->reports().size());
+  report = mock_reporting_context->reports()[1];
+  body = static_cast<CSPHashReportBody*>(report->body());
+  // This expectation will also FAIL if url is not sanitized (fragment will
+  // remain).
+  EXPECT_EQ("https://example.test/script.js", body->subresourceURL());
+}
+
+TEST_F(ContentSecurityPolicyTest, ReportViolationBypassingScheme) {
+  SchemeRegistry::RegisterURLSchemeAsBypassingContentSecurityPolicy(
+      "chrome-extension");
+
+  auto* policy = MakeGarbageCollected<ContentSecurityPolicy>();
+  policy->BindToDelegate(execution_context->GetContentSecurityPolicyDelegate());
+  policy->AddPolicies(ParseContentSecurityPolicies(
+      "script-src 'none'", ContentSecurityPolicyType::kEnforce,
+      ContentSecurityPolicySource::kHTTP, *secure_origin));
+
+  const KURL chrome_extension_url("chrome-extension://abcdefg/script.js");
+  SourceLocation* source_location = MakeGarbageCollected<SourceLocation>(
+      chrome_extension_url.GetString(), String(), 1, 1, nullptr);
+
+  // Trigger a CSP violation report for a chrome-extension resource in
+  // example.test. The report should be dropped.
+  execution_context->SetURL(KURL("https://example.test"));
+  policy->ReportViolation(
+      CSPDirectiveName::ScriptSrc, /*blocked_url=*/KURL(),
+      /*report_endpoints=*/Vector<String>(), /*use_reporting_api=*/false,
+      /*header=*/"script-src 'none'", ContentSecurityPolicyType::kEnforce,
+      ContentSecurityPolicyViolationType::kInlineViolation, source_location);
+
+  EXPECT_EQ(0u, policy->violation_reports_sent_.size());
+
+  // Trigger a CSP violation report for a chrome-extension resource in
+  // chrome-extension itself. Now the report should be sent.
+  execution_context->SetURL(KURL("chrome-extension://abcdefg"));
+  policy->ReportViolation(
+      CSPDirectiveName::ScriptSrc, /*blocked_url=*/KURL(),
+      /*report_endpoints=*/Vector<String>(), /*use_reporting_api=*/false,
+      /*header=*/"script-src 'none'", ContentSecurityPolicyType::kEnforce,
+      ContentSecurityPolicyViolationType::kInlineViolation, source_location);
+  EXPECT_EQ(1u, policy->violation_reports_sent_.size());
+
+  SchemeRegistry::
+      RemoveURLSchemeRegisteredAsBypassingContentSecurityPolicyForTest(
+          "chrome-extension");
+}
+
+TEST_F(ContentSecurityPolicyTest, HashesToReport) {
+  static_assert(sizeof(HashAlgorithmSet) == 1);
+  EXPECT_TRUE(csp->HashesToReport().empty());
+
+  csp->AddPolicies(ParseContentSecurityPolicies(
+      "script-src 'self'", ContentSecurityPolicyType::kEnforce,
+      ContentSecurityPolicySource::kHTTP, *secure_origin));
+  EXPECT_TRUE(csp->HashesToReport().empty());
+
+  csp->AddPolicies(ParseContentSecurityPolicies(
+      "script-src 'report-sha256'", ContentSecurityPolicyType::kEnforce,
+      ContentSecurityPolicySource::kHTTP, *secure_origin));
+  EXPECT_EQ(HashAlgorithmSet({HashAlgorithm::kSha256}), csp->HashesToReport());
+
+  csp->AddPolicies(ParseContentSecurityPolicies(
+      "default-src 'report-sha384'; script-src 'report-sha512'",
+      ContentSecurityPolicyType::kReport, ContentSecurityPolicySource::kHTTP,
+      *secure_origin));
+  EXPECT_EQ(HashAlgorithmSet({HashAlgorithm::kSha256, HashAlgorithm::kSha512}),
+            csp->HashesToReport());
+}
+
 }  // namespace blink

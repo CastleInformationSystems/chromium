@@ -6,22 +6,30 @@
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_WEBAUDIO_OSCILLATOR_HANDLER_H_
 
 #include "base/containers/span.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/thread_annotations.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_oscillator_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_oscillator_type.h"
+#include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_param.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_scheduled_source_node.h"
 #include "third_party/blink/renderer/platform/audio/audio_bus.h"
-#include "third_party/blink/renderer/platform/heap/cross_thread_persistent.h"
 #include "third_party/blink/renderer/platform/wtf/threading.h"
 
 namespace blink {
 
 class ExceptionState;
-class PeriodicWaveImpl;
+class PeriodicWaveHandler;
 
-class OscillatorHandler final : public AudioScheduledSourceHandler {
+class MODULES_EXPORT OscillatorHandler final
+    : public AudioScheduledSourceHandler {
+  FRIEND_TEST_ALL_PREFIXES(OscillatorHandlerTest, RoundingBug);
+  FRIEND_TEST_ALL_PREFIXES(OscillatorHandlerTest, NegativeIncrementRoundingBug);
+  FRIEND_TEST_ALL_PREFIXES(OscillatorHandlerTest,
+                           PeriodicWaveGarbageCollectedWhilePlaying);
+
  public:
   // The waveform type.
   // These must be defined as in the .idl file.
@@ -38,10 +46,11 @@ class OscillatorHandler final : public AudioScheduledSourceHandler {
   static constexpr float kInterpolate2Point = 0.3f;
   static constexpr float kInterpolate3Point = 0.16f;
 
+  // Note: After calling Create, you must call SetInitialType() or
+  // SetInitialPeriodicWave() to complete initialization and handle potential
+  // allocation failures.
   static scoped_refptr<OscillatorHandler> Create(AudioNode&,
                                                  float sample_rate,
-                                                 const String& oscillator_type,
-                                                 PeriodicWaveImpl* wave_table,
                                                  AudioParamHandler& frequency,
                                                  AudioParamHandler& detune);
   ~OscillatorHandler() override;
@@ -52,53 +61,65 @@ class OscillatorHandler final : public AudioScheduledSourceHandler {
   V8OscillatorType::Enum GetType() const;
   void SetType(V8OscillatorType::Enum, ExceptionState&);
 
-  void SetPeriodicWave(PeriodicWaveImpl*);
+  void SetPeriodicWave(scoped_refptr<const PeriodicWaveHandler>);
 
   void HandleStoppableSourceNode() override;
+
+  // Sets the initial type. Returns false if table allocation fails.
+  bool SetInitialType(const String& oscillator_type);
+
+  // Sets the initial periodic wave.
+  void SetInitialPeriodicWave(scoped_refptr<const PeriodicWaveHandler>);
 
  private:
   OscillatorHandler(AudioNode&,
                     float sample_rate,
-                    const String& oscillator_type,
-                    PeriodicWaveImpl* wave_table,
                     AudioParamHandler& frequency,
                     AudioParamHandler& detune);
 
-  bool SetType(uint8_t);  // Returns true on success.
+  // Returns true on success.
+  bool SetType(uint8_t);
 
   // Returns true if there are sample-accurate timeline parameter changes.
-  bool CalculateSampleAccuratePhaseIncrements(uint32_t frames_to_process);
+  bool CalculateSampleAccuratePhaseIncrements(uint32_t frames_to_process)
+      EXCLUSIVE_LOCKS_REQUIRED(process_lock_);
 
   bool PropagatesSilence() const override;
 
   base::WeakPtr<AudioScheduledSourceHandler> AsWeakPtr() override;
 
   // Compute the output for k-rate AudioParams
-  double ProcessKRate(int n, float* dest_p, double virtual_read_index) const;
+  double ProcessKRate(int n,
+                      base::span<float> destination,
+                      double virtual_read_index) const
+      EXCLUSIVE_LOCKS_REQUIRED(process_lock_);
 
   // Scalar version for the main loop in ProcessKRate().  Returns the updated
   // virtual_read_index.
   double ProcessKRateScalar(int start_index,
                             int n,
-                            float* dest_p,
+                            base::span<float> destination,
                             double virtual_read_index,
                             float frequency,
-                            float rate_scale) const;
+                            float rate_scale) const
+      EXCLUSIVE_LOCKS_REQUIRED(process_lock_);
 
   // Vectorized version (if available) for the main loop in ProcessKRate().
   // Returns the number of elements processed and the updated
   // virtual_read_index.
   std::tuple<int, double> ProcessKRateVector(int n,
-                                             float* dest_p,
+                                             base::span<float> destination,
                                              double virtual_read_index,
                                              float frequency,
-                                             float rate_scale) const;
+                                             float rate_scale) const
+      EXCLUSIVE_LOCKS_REQUIRED(process_lock_);
 
   // Compute the output for a-rate AudioParams
   double ProcessARate(int n,
-                      float* dest_p,
+                      base::span<float> destination,
                       double virtual_read_index,
-                      base::span<float> phase_increments) const;
+                      base::span<float> phase_increments) const
+      EXCLUSIVE_LOCKS_REQUIRED(process_lock_);
 
   // Scalar version of ProcessARate().  Also handles any values not handled by
   // the vector version.
@@ -117,17 +138,19 @@ class OscillatorHandler final : public AudioScheduledSourceHandler {
   // Returns the updated virtual_read_index.
   double ProcessARateScalar(int k,
                             int n,
-                            float* destination,
+                            base::span<float> destination,
                             double virtual_read_index,
-                            base::span<const float> phase_increments) const;
+                            base::span<const float> phase_increments) const
+      EXCLUSIVE_LOCKS_REQUIRED(process_lock_);
 
   // Vector version of ProcessARate().  Returns the number of frames processed
   // and the update virtual_read_index.
   std::tuple<int, double> ProcessARateVector(
       int n,
-      float* destination,
+      base::span<float> destination,
       double virtual_read_index,
-      base::span<const float> phase_increments) const;
+      base::span<const float> phase_increments) const
+      EXCLUSIVE_LOCKS_REQUIRED(process_lock_);
 
   // Handles the linear interpolation in ProcessARateVector().
   //
@@ -149,7 +172,7 @@ class OscillatorHandler final : public AudioScheduledSourceHandler {
   //
   // Returns the updated virtual_read_index
   double ProcessARateVectorKernel(
-      float* destination,
+      base::span<float> destination,
       double virtual_read_index,
       base::span<const float> phase_increments,
       unsigned periodic_wave_size,
@@ -177,9 +200,8 @@ class OscillatorHandler final : public AudioScheduledSourceHandler {
   AudioFloatArray phase_increments_;
   AudioFloatArray detune_values_;
 
-  // PeriodicWaveImpl cannot cause cycles with OscillatorNode as it is not
-  // scriptable.
-  CrossThreadPersistent<PeriodicWaveImpl> periodic_wave_;
+  scoped_refptr<const PeriodicWaveHandler> periodic_wave_
+      GUARDED_BY(process_lock_);
 
   base::WeakPtrFactory<AudioScheduledSourceHandler> weak_ptr_factory_{this};
 };

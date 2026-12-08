@@ -4,15 +4,27 @@
 
 #include "components/autofill/core/browser/payments/multiple_request_payments_network_interface.h"
 
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/check_op.h"
+#include "base/functional/callback.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/strings/utf_string_conversions.h"
-#include "components/autofill/core/browser/metrics/payments/credit_card_save_metrics.h"
+#include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.h"
+#include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_request_details.h"
 #include "components/autofill/core/browser/payments/payments_requests/create_card_request.h"
+#include "components/autofill/core/browser/payments/payments_requests/get_data_for_agent_request.h"
 #include "components/autofill/core/browser/payments/payments_requests/get_details_for_create_card_request.h"
 #include "components/autofill/core/browser/payments/payments_requests/get_details_for_enrollment_request.h"
+#include "components/autofill/core/browser/payments/payments_requests/get_details_for_update_card_request.h"
+#include "components/autofill/core/browser/payments/payments_requests/payments_request.h"
+#include "components/autofill/core/browser/payments/payments_requests/update_card_request.h"
 #include "components/autofill/core/browser/payments/payments_requests/update_virtual_card_enrollment_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
@@ -43,7 +55,7 @@ RequestId MultipleRequestPaymentsNetworkInterface::GetDetailsForCreateCard(
   }
   return IssueRequest(std::make_unique<GetDetailsForCreateCardRequest>(
       unique_country_code, details.client_behavior_signals, details.app_locale,
-      std::move(callback), payments::kUploadPaymentMethodBillableServiceNumber,
+      std::move(callback), kUploadPaymentMethodBillableServiceNumber,
       details.billing_customer_number, details.upload_card_source));
 }
 
@@ -69,6 +81,30 @@ RequestId MultipleRequestPaymentsNetworkInterface::UpdateVirtualCardEnrollment(
     const UpdateVirtualCardEnrollmentRequestDetails& request_details,
     base::OnceCallback<void(PaymentsRpcResult)> callback) {
   return IssueRequest(std::make_unique<UpdateVirtualCardEnrollmentRequest>(
+      request_details, std::move(callback)));
+}
+
+RequestId MultipleRequestPaymentsNetworkInterface::GetDetailsForUpdateCard(
+    const GetDetailsForUpdateCardRequestDetails& request_details,
+    base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult,
+                            const std::string&)> callback) {
+  return IssueRequest(std::make_unique<GetDetailsForUpdateCardRequest>(
+      request_details, std::move(callback)));
+}
+
+RequestId MultipleRequestPaymentsNetworkInterface::UpdateCard(
+    const UpdateCardRequestDetails& request_details,
+    base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult)>
+        callback) {
+  return IssueRequest(std::make_unique<UpdateCardRequest>(request_details,
+                                                          std::move(callback)));
+}
+
+RequestId MultipleRequestPaymentsNetworkInterface::GetDataForAgent(
+    const GetDataForAgentRequestDetails& request_details,
+    base::OnceCallback<void(PaymentsRpcResult,
+                            const GetDataForAgentResponseDetails&)> callback) {
+  return IssueRequest(std::make_unique<GetDataForAgentRequest>(
       request_details, std::move(callback)));
 }
 

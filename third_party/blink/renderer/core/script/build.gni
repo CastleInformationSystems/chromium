@@ -3,6 +3,8 @@
 # found in the LICENSE file.
 
 blink_core_sources_script = [
+  "cache_hint_attribute_value.cc",
+  "cache_hint_attribute_value.h",
   "classic_pending_script.cc",
   "classic_pending_script.h",
   "classic_script.cc",
@@ -72,6 +74,7 @@ blink_core_sources_script = [
 
 blink_core_tests_script = [
   "document_modulator_impl_test.cc",
+  "document_write_intervention_test.cc",
   "dynamic_module_resolver_test.cc",
   "module_map_test.cc",
   "module_record_resolver_impl_test.cc",

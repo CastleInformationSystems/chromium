@@ -17,9 +17,11 @@
 #include "build/build_config.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/accessibility/caption_bubble_context_views.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -28,6 +30,14 @@
 #include "components/live_caption/caption_util.h"
 #include "components/live_caption/live_caption_bubble_settings.h"
 #include "components/live_caption/pref_names.h"
+#include "components/on_device_translation/buildflags/buildflags.h"
+#include "content/public/browser/navigation_controller.h"
+#include "ui/views/controls/scroll_view.h"
+
+#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+#include "components/on_device_translation/public/language_pack.h"
+#endif
+
 #include "components/live_caption/views/caption_bubble.h"
 #include "components/live_caption/views/translation_view_wrapper.h"
 #include "components/soda/soda_installer.h"
@@ -36,27 +46,30 @@
 #include "content/public/test/scoped_accessibility_mode_override.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "media/base/media_switches.h"
-#include "media/mojo/mojom/speech_recognition_service.mojom.h"
 #include "ui/accessibility/ax_mode.h"
 #include "ui/base/buildflags.h"
+#include "ui/base/hit_test.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/compositor/layer.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
 #include "ui/views/accessibility/ax_virtual_view.h"
 #include "ui/views/accessibility/view_accessibility.h"
-#include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/scrollbar/scroll_bar.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/fill_layout.h"
+#include "ui/views/test/ax_event_counter.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/view.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 
 #if defined(USE_AURA)
@@ -96,13 +109,12 @@ class CaptionBubbleControllerViewsTest
       params["live_caption_scrollable_max_lines"] =
           "9";  // Same size as non-scrollable.
       scoped_feature_list_.InitWithFeaturesAndParameters(
-          {{media::kLiveTranslate, {}},
-           {media::kFeatureManagementLiveTranslateCrOS, {}},
+          {{media::kFeatureManagementLiveTranslateCrOS, {}},
            {kLiveCaptionScrollable, params}},
           {});
     } else {
       scoped_feature_list_.InitWithFeatures(
-          {media::kLiveTranslate, media::kFeatureManagementLiveTranslateCrOS},
+          {media::kFeatureManagementLiveTranslateCrOS},
           {captions::kLiveCaptionScrollable});
     }
   }
@@ -123,7 +135,7 @@ class CaptionBubbleControllerViewsTest
   CaptionBubbleControllerViews* GetController() {
     if (!controller_) {
       caption_bubble_settings_ = std::make_unique<LiveCaptionBubbleSettings>(
-          browser()->profile()->GetPrefs());
+          browser()->GetProfile()->GetPrefs());
       controller_ = std::make_unique<CaptionBubbleControllerViews>(
           caption_bubble_settings_.get(), "en-US" /* application_locale */,
           std::make_unique<TranslationViewWrapper>(
@@ -132,10 +144,25 @@ class CaptionBubbleControllerViewsTest
     return controller_.get();
   }
 
+#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+  void SimulateLanguagePackProgress(on_device_translation::LanguagePackKey key,
+                                    int progress) {
+    controller_->OnLanguagePackProgress(key, progress);
+  }
+  void SimulateLanguagePackInstalled(
+      on_device_translation::LanguagePackKey key) {
+    controller_->OnLanguagePackInstalled(key);
+  }
+  void SimulateLanguagePackInstallationChanged(
+      on_device_translation::LanguagePackKey key) {
+    controller_->OnLanguagePackInstallationChanged(key);
+  }
+#endif
+
   CaptionBubbleContext* GetCaptionBubbleContext() {
     if (!caption_bubble_context_) {
       caption_bubble_context_ = CaptionBubbleContextBrowser::Create(
-          browser()->tab_strip_model()->GetActiveWebContents());
+          browser()->GetTabStripModel()->GetActiveWebContents());
     }
     return caption_bubble_context_.get();
   }
@@ -225,10 +252,15 @@ class CaptionBubbleControllerViewsTest
                        : nullptr;
   }
 
-  views::MdTextButton* GetScrollLockButton() {
+  views::MdTextButton* GetJumpToBottomButton() {
     return controller_
-               ? controller_->caption_bubble_->GetScrollLockButtonForTesting()
+               ? controller_->caption_bubble_->GetJumpToBottomButtonForTesting()
                : nullptr;
+  }
+
+  void DisableControlsAnimation() {
+    GetController()->caption_bubble_->controls_animation_.SetSlideDuration(
+        base::TimeDelta());
   }
 
   views::View* GetTranslateIconAndText() {
@@ -404,7 +436,7 @@ class CaptionBubbleControllerViewsTest
   }
 
   void SetWindowBounds(const gfx::Rect& bounds) {
-    browser()->window()->SetBounds(bounds);
+    browser()->GetWindow()->SetBounds(bounds);
     base::RunLoop().RunUntilIdle();
   }
 
@@ -426,9 +458,13 @@ class CaptionBubbleControllerViewsTest
 
   content::RenderFrameHost* GetPrimaryMainFrame() {
     return browser()
-        ->tab_strip_model()
+        ->GetTabStripModel()
         ->GetActiveWebContents()
         ->GetPrimaryMainFrame();
+  }
+
+  bool PressKeyOnBubble(const ui::KeyEvent& event) {
+    return GetBubble()->OnKeyPressed(event);
   }
 
  private:
@@ -468,7 +504,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, ShowsCaptionInBubble) {
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LaysOutCaptionLabel) {
   // A short caption is bottom-aligned with the bubble. The bubble bounds
-  // are inset by 18 dip on the the sides and 24 dip on the bottom. The label
+  // are inset by 18 dip on the sides and 24 dip on the bottom. The label
   // top can change, but the bubble height and width should not change.
   OnPartialTranscription("Cats rock");
   gfx::Rect label_bounds = GetLabel()->GetBoundsInScreen();
@@ -477,7 +513,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LaysOutCaptionLabel) {
   int bubble_width = bubble_bounds.width();
   EXPECT_EQ(label_bounds.x() - 18, bubble_bounds.x());  // left
   EXPECT_EQ(label_bounds.right() + 18, bubble_bounds.right());
-  EXPECT_EQ(label_bounds.bottom() + 24, bubble_bounds.bottom());
+  EXPECT_EQ(label_bounds.bottom() + 24, bubble_bounds.bottom());  // bottom
 
   // Ensure overflow by using a very long caption, should still be aligned
   // with the bottom of the bubble.
@@ -492,7 +528,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LaysOutCaptionLabel) {
   bubble_bounds = GetBubble()->GetBoundsInScreen();
   EXPECT_EQ(label_bounds.x() - 18, bubble_bounds.x());  // left
   EXPECT_EQ(label_bounds.right() + 18, bubble_bounds.right());
-  EXPECT_EQ(label_bounds.bottom() + 24, bubble_bounds.bottom());
+  EXPECT_EQ(label_bounds.bottom() + 24, bubble_bounds.bottom());  // bottom
   EXPECT_EQ(bubble_height, bubble_bounds.height());
   EXPECT_EQ(bubble_width, bubble_bounds.width());
 }
@@ -539,7 +575,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 
   SetWindowBounds(gfx::Rect(10, 10, 800, 600));
   gfx::Rect context_rect = views::Widget::GetWidgetForNativeWindow(
-                               browser()->window()->GetNativeWindow())
+                               browser()->GetWindow()->GetNativeWindow())
                                ->GetClientAreaBoundsInScreen();
 
   OnPartialTranscription("Mantis shrimp have 12-16 photoreceptors");
@@ -584,7 +620,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
                        BubblePositioningSmallBrowserContext) {
-  auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
   SetWindowBounds({{0, 0}, {300, 100}});
 
   OnPartialTranscription("Mantis shrimp have 12-16 photoreceptors");
@@ -607,7 +643,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
                        MAYBE_BubblePositioningSmallNonBrowserContext) {
   auto context_widget =
-      MakeWebViewWidget(browser()->profile(), {{0, 0}, {300, 100}});
+      MakeWebViewWidget(browser()->GetProfile(), {{0, 0}, {300, 100}});
 
   OnPartialTranscription("Mantis shrimp have 12-16 photoreceptors");
   base::RunLoop().RunUntilIdle();
@@ -640,7 +676,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, ShowsAndHidesError) {
 
   // The error should not be visible on a different media stream.
   auto media_1 = CaptionBubbleContextBrowser::Create(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
   OnPartialTranscription("Elephants are vegetarians.", media_1.get());
   EXPECT_TRUE(GetTitle()->GetVisible());
   EXPECT_TRUE(GetLabel()->GetVisible());
@@ -889,23 +925,27 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
                        UpdateCaptionStyleTextColor) {
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               true);
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  true);
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "en");
-  browser()->profile()->GetPrefs()->SetString(prefs::kLiveCaptionLanguageCode,
-                                              "fr");
+  browser()->GetProfile()->GetPrefs()->SetString(
+      prefs::kLiveCaptionLanguageCode, "fr");
 
-  SkColor default_color = browser()->window()->GetColorProvider()->GetColor(
-      ui::kColorLiveCaptionBubbleForegroundDefault);
-  SkColor language_label_color =
-      browser()->window()->GetColorProvider()->GetColor(ui::kColorRefPrimary80);
+  SkColor default_color =
+      BrowserWindow::FromBrowser(browser())->GetColorProvider()->GetColor(
+          ui::kColorLiveCaptionBubbleForegroundDefault);
   ui::CaptionStyle caption_style;
 
   GetController()->UpdateCaptionStyle(std::nullopt);
   OnPartialTranscription(
       "Marsupials first evolved in South America about 100 million years "
       "ago.");
+  // The bubble is hosted in its own widget, so its reference palette colors
+  // may differ from the browser window's (e.g. with the GTK theme, they are
+  // derived from the system accent color).
+  SkColor language_label_color =
+      GetBubble()->GetColorProvider()->GetColor(ui::kColorRefPrimary80);
   EXPECT_EQ(default_color, GetLabel()->GetEnabledColor());
   EXPECT_EQ(default_color, GetTitle()->GetEnabledColor());
   EXPECT_EQ(default_color, GetErrorText()->GetEnabledColor());
@@ -980,17 +1020,18 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
                        UpdateCaptionStyleBackgroundColor) {
-  SkColor default_color = browser()->window()->GetColorProvider()->GetColor(
-      ui::kColorLiveCaptionBubbleBackgroundDefault);
+  SkColor default_color =
+      BrowserWindow::FromBrowser(browser())->GetColorProvider()->GetColor(
+          ui::kColorLiveCaptionBubbleBackgroundDefault);
   ui::CaptionStyle caption_style;
 
   GetController()->UpdateCaptionStyle(std::nullopt);
   OnPartialTranscription("Most marsupials are nocturnal.");
   EXPECT_EQ(default_color, GetBubble()->background_color());
   EXPECT_EQ(ui::kColorLiveCaptionBubbleButtonBackground,
-            GetSourceLanguageButton()->GetBgColorIdOverride());
+            GetSourceLanguageButton()->GetBgColorOverride());
   EXPECT_EQ(ui::kColorLiveCaptionBubbleButtonBackground,
-            GetTargetLanguageButton()->GetBgColorIdOverride());
+            GetTargetLanguageButton()->GetBgColorOverride());
 
   // Set the window color to red with 0.5 opacity.
   caption_style.window_color = "rgba(255,0,0,0.5)";
@@ -1121,7 +1162,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, ChangeMedia) {
   // Media 1 has the text "A snail can sleep for two years".
   CaptionBubbleContext* media_0 = GetCaptionBubbleContext();
   auto media_1 = CaptionBubbleContextBrowser::Create(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
 
   // Send final transcription from media 0.
   OnPartialTranscription("Polar bears are the largest", media_0);
@@ -1185,7 +1226,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, ExpandsAndCollapses) {
   int line_height = 24;
-  EXPECT_FALSE(browser()->profile()->GetPrefs()->GetBoolean(
+  EXPECT_FALSE(browser()->GetProfile()->GetPrefs()->GetBoolean(
       prefs::kLiveCaptionBubbleExpanded));
 
   OnPartialTranscription("Seahorses are monogamous");
@@ -1200,12 +1241,12 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, ExpandsAndCollapses) {
   EXPECT_TRUE(GetCollapseButton()->GetVisible());
   EXPECT_FALSE(GetExpandButton()->GetVisible());
   EXPECT_EQ(7 * line_height, GetLabel()->GetBoundsInScreen().height());
-  EXPECT_TRUE(browser()->profile()->GetPrefs()->GetBoolean(
+  EXPECT_TRUE(browser()->GetProfile()->GetPrefs()->GetBoolean(
       prefs::kLiveCaptionBubbleExpanded));
 
   // Switch media. The bubble should remain expanded.
   auto media_1 = CaptionBubbleContextBrowser::Create(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
   OnPartialTranscription("Nearly all ants are female.", media_1.get());
   EXPECT_TRUE(GetCollapseButton()->GetVisible());
   EXPECT_FALSE(GetExpandButton()->GetVisible());
@@ -1340,7 +1381,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
                        AccessibleTextChangesWhenMediaChanges) {
   CaptionBubbleContext* media_0 = GetCaptionBubbleContext();
   auto media_1 = CaptionBubbleContextBrowser::Create(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
 
   OnPartialTranscription("3 dogs survived the Titanic sinking.", media_0);
   EXPECT_EQ(1u, GetAXLineText().size());
@@ -1414,10 +1455,10 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
                        BackToTabButtonActivatesTab) {
   OnPartialTranscription("Whale sharks are the world's largest fish.");
   chrome::AddTabAt(browser(), GURL(), -1, true);
-  browser()->tab_strip_model()->ActivateTabAt(1);
-  EXPECT_EQ(1, browser()->tab_strip_model()->active_index());
+  browser()->GetTabStripModel()->ActivateTabAt(1);
+  EXPECT_EQ(1, browser()->GetTabStripModel()->active_index());
   ClickButton(GetBackToTabButton());
-  EXPECT_EQ(0, browser()->tab_strip_model()->active_index());
+  EXPECT_EQ(0, browser()->GetTabStripModel()->active_index());
   // TODO(crbug.com/40119836): Test that browser window is active. It works in
   // app but the tests aren't working.
 }
@@ -1425,12 +1466,12 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LiveTranslateLabel) {
   int line_height = 18;
 
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               false);
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  false);
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "en");
-  browser()->profile()->GetPrefs()->SetString(prefs::kLiveCaptionLanguageCode,
-                                              "en");
+  browser()->GetProfile()->GetPrefs()->SetString(
+      prefs::kLiveCaptionLanguageCode, "en");
 
   OnPartialTranscription("Penguins' feet change colors as they get older.");
   EXPECT_TRUE(IsWidgetVisible());
@@ -1439,22 +1480,22 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LiveTranslateLabel) {
   ASSERT_FALSE(GetTranslateArrowIcon()->GetVisible());
   ASSERT_FALSE(GetTargetLanguageButton()->GetVisible());
   if (GetParam()) {
-    ASSERT_FALSE(GetScrollLockButton()->GetVisible());
+    ASSERT_FALSE(GetJumpToBottomButton()->GetVisible());
   }
 
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               true);
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  true);
   ASSERT_FALSE(GetSourceLanguageButton()->GetVisible());
   ASSERT_FALSE(GetTranslateIconAndText()->GetVisible());
   ASSERT_FALSE(GetTranslateArrowIcon()->GetVisible());
   ASSERT_TRUE(GetTargetLanguageButton()->GetVisible());
   EXPECT_EQ("English", base::UTF16ToUTF8(GetTargetLanguageButton()->GetText()));
   if (GetParam()) {
-    ASSERT_FALSE(GetScrollLockButton()->GetVisible());
+    ASSERT_FALSE(GetJumpToBottomButton()->GetVisible());
   }
 
-  browser()->profile()->GetPrefs()->SetString(prefs::kLiveCaptionLanguageCode,
-                                              "fr");
+  browser()->GetProfile()->GetPrefs()->SetString(
+      prefs::kLiveCaptionLanguageCode, "fr");
   OnPartialTranscription(
       "Sea otters can hold their breath for over 5 minutes.");
   ASSERT_TRUE(GetSourceLanguageButton()->GetVisible());
@@ -1462,7 +1503,7 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LiveTranslateLabel) {
   ASSERT_TRUE(GetTranslateArrowIcon()->GetVisible());
   ASSERT_TRUE(GetTargetLanguageButton()->GetVisible());
   if (GetParam()) {
-    ASSERT_FALSE(GetScrollLockButton()->GetVisible());
+    ASSERT_FALSE(GetJumpToBottomButton()->GetVisible());
   }
   EXPECT_EQ("French", base::UTF16ToUTF8(GetSourceLanguageButton()->GetText()));
   EXPECT_EQ("English", base::UTF16ToUTF8(GetTargetLanguageButton()->GetText()));
@@ -1479,10 +1520,133 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LiveTranslateLabel) {
   EXPECT_EQ(line_height / 2, GetSourceLanguageLabel()->GetLineHeight());
   EXPECT_EQ(line_height / 2, GetTargetLanguageLabel()->GetLineHeight());
 
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               false);
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  false);
   ASSERT_TRUE(GetSourceLanguageButton()->GetVisible());
 }
+
+#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
+                       DownloadProgressLabelTranslation) {
+  GetController();
+
+  EXPECT_FALSE(IsWidgetVisible());
+  ASSERT_FALSE(GetDownloadProgressLabel()->GetVisible());
+
+  OnPartialTranscription(
+      "Quokkas, known for their cute smiles, are also skilled tree climbers, "
+      "able to scale up to 2 meters high!");
+  EXPECT_TRUE(IsWidgetVisible());
+  ASSERT_TRUE(GetLabel()->GetVisible());
+  ASSERT_FALSE(GetDownloadProgressLabel()->GetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kEn_Fr,
+                               45);
+  ASSERT_FALSE(GetLabel()->GetVisible());
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+  ASSERT_EQ(u"Downloading French language pack\u2026 45%",
+            GetDownloadProgressLabel()->GetText());
+
+  SimulateLanguagePackInstalled(on_device_translation::LanguagePackKey::kEn_Fr);
+  ASSERT_TRUE(GetLabel()->GetVisible());
+  ASSERT_FALSE(GetDownloadProgressLabel()->GetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kAr_En,
+                               30);
+  ASSERT_FALSE(GetLabel()->GetVisible());
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+  ASSERT_EQ(u"Downloading Arabic language pack\u2026 30%",
+            GetDownloadProgressLabel()->GetText());
+
+  SimulateLanguagePackInstalled(on_device_translation::LanguagePackKey::kAr_En);
+  ASSERT_TRUE(GetLabel()->GetVisible());
+  ASSERT_FALSE(GetDownloadProgressLabel()->GetVisible());
+}
+
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
+                       DownloadProgressLabelTranslationCancellation) {
+  GetController();
+
+  OnPartialTranscription(
+      "Tasmanian devils hold the chomping champ title for mammals.");
+  EXPECT_TRUE(IsWidgetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kEn_Fr,
+                               12);
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+
+  // By default, the pack is not registered or installed in the test
+  // environment. So OnLanguagePackInstallationChanged should detect it as
+  // cancelled/failed and clear progress.
+  SimulateLanguagePackInstallationChanged(
+      on_device_translation::LanguagePackKey::kEn_Fr);
+
+  ASSERT_TRUE(GetLabel()->GetVisible());
+  ASSERT_FALSE(GetDownloadProgressLabel()->GetVisible());
+}
+
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
+                       DownloadProgressLabelMultipleDownloads) {
+  GetController();
+
+  OnPartialTranscription(
+      "Quokkas, known for their cute smiles, are also skilled tree climbers.");
+  EXPECT_TRUE(IsWidgetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kEn_Fr,
+                               40);
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kAr_En,
+                               60);
+
+  ASSERT_EQ(u"Downloading language packages\u2026 50%",
+            GetDownloadProgressLabel()->GetText());
+
+  SimulateLanguagePackInstalled(on_device_translation::LanguagePackKey::kEn_Fr);
+
+  ASSERT_EQ(u"Downloading Arabic language pack\u2026 60%",
+            GetDownloadProgressLabel()->GetText());
+}
+
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
+                       DownloadProgressLabelMultipleInstalling) {
+  GetController();
+
+  OnPartialTranscription(
+      "Quokkas, known for their cute smiles, are also skilled tree climbers.");
+  EXPECT_TRUE(IsWidgetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kEn_Fr,
+                               100);
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kAr_En,
+                               100);
+
+  ASSERT_EQ(u"Installing language packages\u2026",
+            GetDownloadProgressLabel()->GetText());
+}
+
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
+                       DownloadProgressLabelDownloadingAndInstalling) {
+  GetController();
+
+  OnPartialTranscription(
+      "Quokkas, known for their cute smiles, are also skilled tree climbers.");
+  EXPECT_TRUE(IsWidgetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kEn_Fr,
+                               100);
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kAr_En,
+                               50);
+
+  ASSERT_EQ(u"Downloading Arabic language pack\u2026 50%",
+            GetDownloadProgressLabel()->GetText());
+}
+#endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, HeaderView) {
   OnPartialTranscription(
@@ -1495,22 +1659,22 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, HeaderView) {
 
   // The left header container should contain the translate
   // header{{icon, text}, source language button, arrow icon,
-  // target language button and scroll/lock button, if scrolling enabled}.
-  EXPECT_EQ(GetParam() ? 2u : 1u, left_header_container->children().size());
+  // target language button}.
+  EXPECT_EQ(1u, left_header_container->children().size());
   views::View* translate_header_container =
       left_header_container->children()[0];
   EXPECT_EQ(4u, translate_header_container->children().size());
   EXPECT_EQ(2u, GetTranslateIconAndText()->children().size());
 
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               false);
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  false);
   auto* source_language_button = GetSourceLanguageButton();
   ASSERT_TRUE(source_language_button->GetVisible());
   ASSERT_FALSE(GetTranslateIconAndText()->GetVisible());
   ASSERT_FALSE(GetTranslateArrowIcon()->GetVisible());
   ASSERT_FALSE(GetTargetLanguageButton()->GetVisible());
   if (GetParam()) {
-    ASSERT_FALSE(GetScrollLockButton()->GetVisible());
+    ASSERT_FALSE(GetJumpToBottomButton()->GetVisible());
   }
   ASSERT_EQ(4, static_cast<views::BoxLayout*>(
                    left_header_container->GetLayoutManager())
@@ -1527,12 +1691,12 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, HeaderView) {
   EXPECT_EQ(u"English", source_language_button->GetText());
 
   // Enable Live Translate.
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "en");
-  browser()->profile()->GetPrefs()->SetString(prefs::kLiveCaptionLanguageCode,
-                                              "fr");
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               true);
+  browser()->GetProfile()->GetPrefs()->SetString(
+      prefs::kLiveCaptionLanguageCode, "fr");
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  true);
 
   auto* translate_language_button = GetTargetLanguageButton();
   ASSERT_TRUE(source_language_button->GetVisible());
@@ -1564,19 +1728,19 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
       "Whale songs are so low in frequency that they can travel for thousands "
       "of miles underwater.");
   content::WebContents* original_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(original_web_contents);
-  ASSERT_EQ(1, browser()->tab_strip_model()->count());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->count());
 
   ui_test_utils::TabAddedWaiter tab_waiter(browser());
   CaptionSettingsButtonPressed();
   tab_waiter.Wait();
-  ASSERT_EQ(2, browser()->tab_strip_model()->count());
+  ASSERT_EQ(2, browser()->GetTabStripModel()->count());
 
   // Activate the tab that was just launched.
-  browser()->tab_strip_model()->ActivateTabAt(1);
+  browser()->GetTabStripModel()->ActivateTabAt(1);
   content::WebContents* new_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(original_web_contents != new_web_contents);
   content::TestNavigationObserver navigation_observer(new_web_contents, 1);
   navigation_observer.Wait();
@@ -1585,12 +1749,12 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 }
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LabelTextDirection) {
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               true);
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  true);
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "en");
-  browser()->profile()->GetPrefs()->SetString(prefs::kLiveCaptionLanguageCode,
-                                              "fr");
+  browser()->GetProfile()->GetPrefs()->SetString(
+      prefs::kLiveCaptionLanguageCode, "fr");
 
   OnPartialTranscription(
       "Chipmunks are born blind and hairless, and they weigh only about 3 "
@@ -1601,20 +1765,20 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, LabelTextDirection) {
   EXPECT_EQ(gfx::HorizontalAlignment::ALIGN_LEFT,
             GetLabel()->GetHorizontalAlignment());
 
-  browser()->profile()->GetPrefs()->SetString(
-      prefs::kLiveTranslateTargetLanguageCode, "iw");
+  browser()->GetProfile()->GetPrefs()->SetString(
+      prefs::kLiveTranslateTargetLanguageCode, "he");
   OnPartialTranscription("Sloths can sleep for up to 20 hours a day.");
   EXPECT_EQ(gfx::HorizontalAlignment::ALIGN_RIGHT,
             GetLabel()->GetHorizontalAlignment());
 }
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, TranslateSynonyms) {
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
-                                               true);
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kLiveTranslateEnabled,
+                                                  true);
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "en");
-  browser()->profile()->GetPrefs()->SetString(prefs::kLiveCaptionLanguageCode,
-                                              "fr");
+  browser()->GetProfile()->GetPrefs()->SetString(
+      prefs::kLiveCaptionLanguageCode, "fr");
 
   OnPartialTranscription(
       "Chipmunks are born blind and hairless, and they weigh only about 3 "
@@ -1622,36 +1786,36 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, TranslateSynonyms) {
   EXPECT_TRUE(IsWidgetVisible());
   ASSERT_TRUE(GetTargetLanguageButton()->GetVisible());
   if (GetParam()) {
-    ASSERT_FALSE(GetScrollLockButton()->GetVisible());
+    ASSERT_FALSE(GetJumpToBottomButton()->GetVisible());
   }
 
   auto* target_language_label = GetTargetLanguageLabel();
   ASSERT_EQ(u"English", target_language_label->GetText());
 
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "he");
   ASSERT_EQ(u"Hebrew", target_language_label->GetText());
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "kok");
   ASSERT_EQ(u"Konkani", target_language_label->GetText());
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "jv");
   ASSERT_EQ(u"Javanese", target_language_label->GetText());
-  browser()->profile()->GetPrefs()->SetString(
+  browser()->GetProfile()->GetPrefs()->SetString(
       prefs::kLiveTranslateTargetLanguageCode, "fil");
   ASSERT_EQ(u"Filipino", target_language_label->GetText());
 
   SetTargetLanguage("iw");
-  ASSERT_EQ("he", browser()->profile()->GetPrefs()->GetString(
+  ASSERT_EQ("he", browser()->GetProfile()->GetPrefs()->GetString(
                       prefs::kLiveTranslateTargetLanguageCode));
   SetTargetLanguage("gom");
-  ASSERT_EQ("kok", browser()->profile()->GetPrefs()->GetString(
+  ASSERT_EQ("kok", browser()->GetProfile()->GetPrefs()->GetString(
                        prefs::kLiveTranslateTargetLanguageCode));
   SetTargetLanguage("jw");
-  ASSERT_EQ("jv", browser()->profile()->GetPrefs()->GetString(
+  ASSERT_EQ("jv", browser()->GetProfile()->GetPrefs()->GetString(
                       prefs::kLiveTranslateTargetLanguageCode));
   SetTargetLanguage("tl");
-  ASSERT_EQ("fil", browser()->profile()->GetPrefs()->GetString(
+  ASSERT_EQ("fil", browser()->GetProfile()->GetPrefs()->GetString(
                        prefs::kLiveTranslateTargetLanguageCode));
 }
 
@@ -1691,6 +1855,45 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
 }
 
 IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
+                       DownloadProgressLabelSodaInstalling) {
+  speech::SodaInstaller::GetInstance()->NeverDownloadSodaForTesting();
+  GetController();
+
+  OnPartialTranscription(
+      "Quokkas, known for their cute smiles, are also skilled tree climbers.");
+  EXPECT_TRUE(IsWidgetVisible());
+
+  OnSodaProgress(100);
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+  ASSERT_EQ(u"Installing French\u2026", GetDownloadProgressLabel()->GetText());
+}
+
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
+                       DownloadProgressLabelSodaInstalledWhenModelNull) {
+  speech::SodaInstaller::GetInstance()->NeverDownloadSodaForTesting();
+  GetController();
+
+  OnSodaProgress(100);
+  OnSodaInstalled();
+
+  OnPartialTranscription(
+      "Quokkas, known for their cute smiles, are also skilled tree climbers.");
+  EXPECT_TRUE(IsWidgetVisible());
+
+  SimulateLanguagePackProgress(on_device_translation::LanguagePackKey::kEn_Fr,
+                               50);
+  ASSERT_TRUE(GetDownloadProgressLabel()->GetVisible());
+  ASSERT_EQ(u"Downloading French language pack\u2026 50%",
+            GetDownloadProgressLabel()->GetText());
+
+  SimulateLanguagePackInstallationChanged(
+      on_device_translation::LanguagePackKey::kEn_Fr);
+
+  ASSERT_TRUE(GetLabel()->GetVisible());
+  ASSERT_FALSE(GetDownloadProgressLabel()->GetVisible());
+}
+
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
                        AutomaticLanguageDownload) {
   OnLanguageIdentificationEvent("fr-FR");
   OnSodaProgress(12);
@@ -1716,6 +1919,480 @@ IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest,
       "pandas use their bushy tails for balance and as a cozy blanket in cold "
       "weather.",
       GetLabelText());
+}
+
+IN_PROC_BROWSER_TEST_P(CaptionBubbleControllerViewsTest, ScrollableBubble) {
+  if (!GetParam()) {
+    OnPartialTranscription("Short text.");
+    EXPECT_EQ(nullptr, GetScrollView());
+    EXPECT_EQ(nullptr, GetJumpToBottomButton());
+    return;
+  }
+
+  const int line_height = 24;
+  GetController();
+  ASSERT_NE(nullptr, GetJumpToBottomButton());
+  ASSERT_NE(nullptr, GetJumpToBottomButton()->GetProperty(views::kMarginsKey));
+  EXPECT_EQ(0, GetJumpToBottomButton()->GetProperty(views::kMarginsKey)->top());
+  EXPECT_EQ(2,
+            GetJumpToBottomButton()->GetProperty(views::kMarginsKey)->bottom());
+  OnPartialTranscription("Short text.");
+  ASSERT_NE(nullptr, GetScrollView());
+  EXPECT_EQ(gfx::Size(536, 96), GetBubble()->GetPreferredSize({}));
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetExpandButton()->GetVisible());
+  EXPECT_FALSE(GetCollapseButton()->GetVisible());
+  EXPECT_EQ(nullptr, GetScrollView()->layer());
+
+  // Make a 500-char line that wraps nicely.
+  std::string line(497, 'a');
+  auto make_lines = [&](int start, int count) {
+    std::string result;
+    for (int i = start; i < start + count; i++) {
+      result += base::NumberToString(i) + line + " ";
+    }
+    return result;
+  };
+
+  // 1. Overflow in collapsed mode (4 lines > 2-line collapsed viewport), then
+  // expand so content fits in the 8-line expanded viewport without overflowing.
+  // Dispatch touchpad ScrollEvents between line wraps to verify auto-scrolling
+  // continues at the bottom by default, after clicking Jump to bottom, and
+  // after manually scrolling to the bottom, and that Jump to bottom has
+  // non-empty bounds immediately when first shown.
+  if (GetScrollView()->contents()->layer()) {
+    EXPECT_TRUE(
+        GetScrollView()->contents()->layer()->main_side_scrolling_enabled());
+  }
+  OnPartialTranscription(make_lines(10, 2));
+  views::test::RunScheduledLayout(GetBubble());
+  gfx::Point scroll_point = GetScrollView()->GetLocalBounds().CenterPoint();
+  views::View::ConvertPointToTarget(
+      GetScrollView(), GetCaptionWidget()->GetRootView(), &scroll_point);
+  const gfx::PointF scroll_point_f(scroll_point);
+  ui::ScrollEvent fling_cancel(ui::EventType::kScrollFlingCancel,
+                               scroll_point_f, scroll_point_f,
+                               ui::EventTimeForNow(), ui::EF_NONE, 0, 0, 0, 0,
+                               /*finger_count=*/2);
+  GetCaptionWidget()->OnScrollEvent(&fling_cancel);
+  ui::ScrollEvent touchpad_scroll_down(ui::EventType::kScroll, scroll_point_f,
+                                       scroll_point_f, ui::EventTimeForNow(),
+                                       ui::EF_NONE, 0, -2 * line_height, 0,
+                                       -2 * line_height, /*finger_count=*/2);
+  GetCaptionWidget()->OnScrollEvent(&touchpad_scroll_down);
+  EXPECT_TRUE(GetScrollView()->is_scrolling());
+
+  OnPartialTranscription(make_lines(10, 3));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetScrollView()->vertical_scroll_bar()->GetVisible());
+  EXPECT_EQ(line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetExpandButton()->GetVisible());
+
+  // Scroll up via touchpad ScrollEvent before Jump to bottom has ever been
+  // shown -> pauses auto-scroll and lays out Jump to bottom with non-empty
+  // bounds immediately.
+  ui::ScrollEvent touchpad_scroll_up(
+      ui::EventType::kScroll, scroll_point_f, scroll_point_f,
+      ui::EventTimeForNow(), ui::EF_NONE, 0, line_height, 0, line_height,
+      /*finger_count=*/2);
+  GetCaptionWidget()->OnScrollEvent(&touchpad_scroll_up);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(0, GetScrollView()->CurrentOffset().y());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_FALSE(GetJumpToBottomButton()->bounds().IsEmpty());
+  EXPECT_FALSE(GetExpandButton()->GetVisible());
+
+  // Clicking Jump to bottom resumes auto-scrolling when the 4th line arrives.
+  ClickButton(GetJumpToBottomButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+
+  OnPartialTranscription(make_lines(10, 4));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetScrollView()->vertical_scroll_bar()->GetVisible());
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+
+  // Manually scrolling up and then back to the bottom via touchpad ScrollEvent
+  // resumes auto-scrolling when a 5th line arrives.
+  GetCaptionWidget()->OnScrollEvent(&touchpad_scroll_up);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  GetCaptionWidget()->OnScrollEvent(&touchpad_scroll_down);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+
+  OnPartialTranscription(make_lines(10, 5));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(3 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+
+  // When paused and new transcription shrinks to fit within the viewport (2
+  // lines in 2-line collapsed mode), layout unpauses auto-scroll, hides Jump to
+  // bottom, and lays out the Expand button without leaving layout dirty.
+  GetCaptionWidget()->OnScrollEvent(&touchpad_scroll_up);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  OnPartialTranscription(make_lines(10, 2));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_FALSE(GetBubble()->needs_layout());
+  EXPECT_FALSE(GetScrollView()->vertical_scroll_bar()->GetVisible());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetExpandButton()->GetVisible());
+  EXPECT_FALSE(GetExpandButton()->bounds().IsEmpty());
+
+  OnPartialTranscription(make_lines(10, 4));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+
+  // Expanding when 4 lines fit into the 8-line expanded viewport must keep
+  // auto-scroll unpaused and show the collapse chevron (not Jump to bottom).
+  // Clicking Expand with the mouse (without prior focus on Expand) must not
+  // focus Collapse or later transfer focus to Jump to bottom when scrolling up.
+  auto* focus_manager = GetBubble()->GetFocusManager();
+  focus_manager->SetKeyboardAccessible(true);
+  focus_manager->ClearFocus();
+  ClickButton(GetExpandButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_FALSE(GetScrollView()->vertical_scroll_bar()->GetVisible());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
+  EXPECT_FALSE(GetCollapseButton()->HasFocus());
+  EXPECT_NE(GetCollapseButton(), focus_manager->GetStoredFocusView());
+
+  // 2. Overflow in expanded mode (10 lines > 8-line expanded viewport, since
+  // title hides at >= 8 lines). Auto-scrolls to bottom (offset = 2 *
+  // line_height).
+  OnPartialTranscription(make_lines(10, 10));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetScrollView()->vertical_scroll_bar()->GetVisible());
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
+
+  // Verify 6dp scrollbar thumb thickness, minimum thumb length, alignment with
+  // the right edge of CaptionBubble, that the bubble size matches the
+  // non-scrollable bubble (536x240 in expanded mode), that label width matches
+  // non-scrollable (18dp inset), and that the custom scrollbar is ignored/leaf
+  // in the accessibility tree.
+  views::ScrollBar* scroll_bar = GetScrollView()->vertical_scroll_bar();
+  EXPECT_EQ(6, scroll_bar->GetThickness());
+  ASSERT_FALSE(scroll_bar->children().empty());
+  EXPECT_EQ(32, scroll_bar->children()[0]->GetPreferredSize({}).height());
+  EXPECT_GE(scroll_bar->children()[0]->height(), 32);
+  EXPECT_TRUE(scroll_bar->GetViewAccessibility().GetIsIgnored());
+  EXPECT_TRUE(scroll_bar->GetViewAccessibility().IsLeaf());
+  EXPECT_EQ(gfx::Size(536, 240), GetBubble()->GetPreferredSize({}));
+  EXPECT_EQ(GetHeader()->GetBoundsInScreen().bottom(),
+            GetScrollView()->GetBoundsInScreen().y());
+  EXPECT_EQ(GetBubble()->GetBoundsInScreen().right(),
+            scroll_bar->GetBoundsInScreen().right());
+  EXPECT_EQ(GetBubble()->GetBoundsInScreen().right() - 18,
+            GetLabel()->GetBoundsInScreen().right());
+
+  // 3. Scroll up programmatically after mouse-clicking Expand -> pauses
+  // auto-scroll, shows Jump to bottom flush below the viewport with a 24dp
+  // footer (matching the expand/collapse button height), hides Collapse
+  // chevron, and does NOT focus Jump to bottom.
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, line_height));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_FALSE(GetCollapseButton()->GetVisible());
+  EXPECT_FALSE(GetExpandButton()->GetVisible());
+  EXPECT_FALSE(GetJumpToBottomButton()->HasFocus());
+  EXPECT_NE(GetJumpToBottomButton(), focus_manager->GetStoredFocusView());
+  EXPECT_EQ(GetScrollView()->GetBoundsInScreen().bottom(),
+            GetJumpToBottomButton()->GetBoundsInScreen().y());
+  EXPECT_EQ(GetBubble()->GetBoundsInScreen().bottom() - 2,
+            GetJumpToBottomButton()->GetBoundsInScreen().bottom());
+
+  // New transcription while paused (11 lines, max offset = 3 * line_height)
+  // does not snap to bottom.
+  OnPartialTranscription(make_lines(10, 11));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+
+  // 4. Focus transfer (active and stored) & Keyboard / Mouse-wheel scrolling.
+  DisableControlsAnimation();
+  auto is_focused = [&](views::View* view) {
+    return view->HasFocus() || focus_manager->GetStoredFocusView() == view;
+  };
+
+  // When Expand/Collapse has keyboard focus, toggling it preserves focus on the
+  // swapped button and scrolling up transfers focus to Jump to bottom.
+  ClickButton(GetJumpToBottomButton());
+  views::test::RunScheduledLayout(GetBubble());
+  ClickButton(GetCollapseButton());
+  views::test::RunScheduledLayout(GetBubble());
+  GetExpandButton()->RequestFocus();
+  EXPECT_TRUE(is_focused(GetExpandButton()));
+  ClickButton(GetExpandButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(is_focused(GetCollapseButton()));
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, line_height));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(is_focused(GetJumpToBottomButton()));
+
+  // Verify stored-focus handoff when the bubble is inactive does not steal
+  // active focus.
+  focus_manager->ClearFocus();
+  focus_manager->SetStoredFocusView(GetJumpToBottomButton());
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, 3 * line_height));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(GetCollapseButton(), focus_manager->GetStoredFocusView());
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, line_height));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(GetJumpToBottomButton(), focus_manager->GetStoredFocusView());
+
+  GetJumpToBottomButton()->RequestFocus();
+  EXPECT_TRUE(is_focused(GetJumpToBottomButton()));
+
+  // Clicking Jump to bottom scrolls to bottom, hides Jump to bottom, shows
+  // Collapse button, and transfers focus directly to Collapse button.
+  ClickButton(GetJumpToBottomButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(3 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
+  EXPECT_TRUE(is_focused(GetCollapseButton()));
+
+  // Pressing Up arrow scrolls up by 1 line (line_height), pauses auto-scroll,
+  // and transfers focus from Collapse button to Jump to bottom button.
+  GetScrollView()->OnKeyPressed(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_UP, ui::EF_NONE));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_FALSE(GetCollapseButton()->GetVisible());
+  EXPECT_TRUE(is_focused(GetJumpToBottomButton()));
+
+  // Pressing End key scrolls to bottom and transfers focus back to Collapse.
+  GetScrollView()->OnKeyPressed(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_END, ui::EF_NONE));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(3 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
+  EXPECT_TRUE(is_focused(GetCollapseButton()));
+
+  // Pressing Up arrow on CaptionBubble forwards to ScrollView.
+  PressKeyOnBubble(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_UP, ui::EF_NONE));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+
+  // Scroll back to bottom, then scroll up with a MouseWheelEvent.
+  ClickButton(GetJumpToBottomButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(3 * line_height, GetScrollView()->CurrentOffset().y());
+  ui::MouseWheelEvent wheel_up(gfx::Vector2d(0, 120), gfx::Point(10, 10),
+                               gfx::Point(10, 10), ui::EventTimeForNow(),
+                               ui::EF_NONE, ui::EF_NONE);
+  GetScrollView()->OnMouseWheel(wheel_up);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_LT(GetScrollView()->CurrentOffset().y(), 3 * line_height);
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+
+  // 5. Hit-testing: text area is draggable (HTCAPTION), visible Jump to bottom
+  // button and visible scrollbar are interactive (HTCLIENT), and faded-out
+  // scrollbar (opacity 0) falls back to HTCAPTION.
+  views::FrameView* frame_view =
+      GetCaptionWidget()->non_client_view()->frame_view();
+  gfx::Point label_point = GetLabel()->GetBoundsInScreen().CenterPoint();
+  views::View::ConvertPointFromScreen(frame_view, &label_point);
+  EXPECT_EQ(HTCAPTION, frame_view->NonClientHitTest(label_point));
+
+  gfx::Point button_point =
+      GetJumpToBottomButton()->GetBoundsInScreen().CenterPoint();
+  views::View::ConvertPointFromScreen(frame_view, &button_point);
+  EXPECT_EQ(HTCLIENT, frame_view->NonClientHitTest(button_point));
+
+  gfx::Point scrollbar_point =
+      GetScrollView()->vertical_scroll_bar()->GetBoundsInScreen().CenterPoint();
+  views::View::ConvertPointFromScreen(frame_view, &scrollbar_point);
+  GetScrollView()->vertical_scroll_bar()->layer()->SetOpacity(1.0f);
+  EXPECT_EQ(HTCLIENT, frame_view->NonClientHitTest(scrollbar_point));
+  GetScrollView()->vertical_scroll_bar()->layer()->SetOpacity(0.0f);
+  EXPECT_EQ(HTCAPTION, frame_view->NonClientHitTest(scrollbar_point));
+  GetScrollView()->vertical_scroll_bar()->layer()->SetOpacity(1.0f);
+
+  // 6. Resume and collapse: collapsing snaps to bottom of 2-line viewport.
+  ClickButton(GetJumpToBottomButton());
+  views::test::RunScheduledLayout(GetBubble());
+  ASSERT_TRUE(GetCollapseButton()->GetVisible());
+  ClickButton(GetCollapseButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetExpandButton()->GetVisible());
+  EXPECT_EQ(GetScrollView()->vertical_scroll_bar()->GetMaxPosition(),
+            GetScrollView()->CurrentOffset().y());
+
+  // Re-expand for subsequent checks.
+  ClickButton(GetExpandButton());
+  views::test::RunScheduledLayout(GetBubble());
+
+  // 7. Scroll anchoring across top-line truncation (max_lines = 9 in test, so
+  // CommitPartialText retains the last 9 lines).
+  OnFinalTranscription(make_lines(10, 10));
+  OnPartialTranscription(make_lines(20, 2));
+  views::test::RunScheduledLayout(GetBubble());
+  // Total lines = 9 retained + 2 partial = 11 lines (max offset = 3 * 24).
+  ASSERT_EQ(11u, GetNumLinesInLabel());
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, 2 * line_height));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+
+  // Finalize the 2 lines: CommitPartialText truncates 2 lines from the top
+  // (11 -> 9 lines, 2 * line_height = 48px). The scroll offset adjusts upward
+  // by 2 * line_height (from 48 to 0) so the same text remains anchored in the
+  // viewport and auto-scroll stays paused.
+  OnFinalTranscription(make_lines(20, 2));
+  views::test::RunScheduledLayout(GetBubble());
+  ASSERT_EQ(9u, GetNumLinesInLabel());
+  EXPECT_EQ(0, GetScrollView()->CurrentOffset().y());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+
+  // 8. Text scaling (textScaleFactor != 1.0) while paused updates display width
+  // and line height immediately without overflowing the bubble or overlapping
+  // the header, and keeps the scrollbar thumb functional at 50% collapsed.
+  ui::CaptionStyle caption_style;
+  caption_style.text_size = "200%";
+  GetController()->UpdateCaptionStyle(caption_style);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_EQ(line_height * 2, GetLabel()->GetLineHeight());
+  EXPECT_EQ(8 * line_height * 2, GetScrollView()->height());
+  EXPECT_GE(GetScrollView()->GetBoundsInScreen().y(),
+            GetHeader()->GetBoundsInScreen().bottom());
+  EXPECT_LE(GetJumpToBottomButton()->GetBoundsInScreen().bottom(),
+            GetBubble()->GetBoundsInScreen().bottom());
+  const int scroll_view_y_200 = GetScrollView()->GetBoundsInScreen().y();
+  ClickButton(GetJumpToBottomButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(scroll_view_y_200, GetScrollView()->GetBoundsInScreen().y());
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, 0));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+
+  caption_style.text_size = "50%";
+  GetController()->UpdateCaptionStyle(caption_style);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_EQ(line_height / 2, GetLabel()->GetLineHeight());
+  EXPECT_EQ(8 * (line_height / 2), GetScrollView()->height());
+  EXPECT_GE(GetScrollView()->GetBoundsInScreen().y(),
+            GetHeader()->GetBoundsInScreen().bottom());
+  EXPECT_LE(GetJumpToBottomButton()->GetBoundsInScreen().bottom(),
+            GetBubble()->GetBoundsInScreen().bottom());
+  const int scroll_view_y_50 = GetScrollView()->GetBoundsInScreen().y();
+  ClickButton(GetJumpToBottomButton());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(scroll_view_y_50, GetScrollView()->GetBoundsInScreen().y());
+
+  ClickButton(GetCollapseButton());
+  views::test::RunScheduledLayout(GetBubble());
+  ASSERT_FALSE(scroll_bar->children().empty());
+  views::View* thumb = scroll_bar->children()[0];
+  EXPECT_LT(thumb->height(), scroll_bar->GetTrackBounds().height());
+  scroll_bar->ScrollToThumbPosition(0, /*scroll_to_middle=*/false);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(0, GetScrollView()->CurrentOffset().y());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  scroll_bar->ScrollToThumbPosition(
+      scroll_bar->GetTrackBounds().height() - thumb->height(),
+      /*scroll_to_middle=*/false);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(scroll_bar->GetMaxPosition(), GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  ClickButton(GetExpandButton());
+  views::test::RunScheduledLayout(GetBubble());
+
+  caption_style.text_size = "100%";
+  GetController()->UpdateCaptionStyle(caption_style);
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(line_height, GetLabel()->GetLineHeight());
+
+  // 9. Language pack download progress, error state, and model switch while
+  // paused all reset is_scroll_paused_ and hide Jump to bottom.
+#if !BUILDFLAG(IS_CHROMEOS)
+  speech::SodaInstaller::GetInstance()->NeverDownloadSodaForTesting();
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, 0));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  OnSodaProgress(50);
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  OnSodaInstalled();
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
+#endif
+
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, 0));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  OnError();
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  OnPartialTranscription(make_lines(10, 10));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
+
+  // Populate media_1 with overflowing text (10 lines) while media_0 is
+  // overflowing and unpaused with Collapse button focused -> SetModel must not
+  // transiently pause scroll, show Jump to bottom, or fire kFocus AX events.
+  // Then switch back to media_0 and pause scroll, then switch back to
+  // already-populated media_1 -> SetModel resets is_scroll_paused_ and
+  // auto-scrolls media_1 to the bottom.
+  GetCollapseButton()->RequestFocus();
+  EXPECT_TRUE(is_focused(GetCollapseButton()));
+  bool jump_to_bottom_visibility_changed = false;
+  base::CallbackListSubscription visibility_sub =
+      GetJumpToBottomButton()->AddVisibleChangedCallback(
+          base::BindLambdaForTesting(
+              [&]() { jump_to_bottom_visibility_changed = true; }));
+  views::test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
+  CaptionBubbleContext* media_0 = GetCaptionBubbleContext();
+  auto media_1 = CaptionBubbleContextBrowser::Create(
+      browser()->GetTabStripModel()->GetActiveWebContents());
+  OnPartialTranscription(make_lines(10, 10), media_1.get());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_FALSE(jump_to_bottom_visibility_changed);
+  EXPECT_EQ(0, ax_counter.GetCount(ax::mojom::Event::kFocus,
+                                   GetJumpToBottomButton()));
+  EXPECT_TRUE(is_focused(GetCollapseButton()));
+  EXPECT_EQ(2 * line_height, GetScrollView()->CurrentOffset().y());
+
+  OnPartialTranscription(make_lines(10, 10), media_0);
+  views::test::RunScheduledLayout(GetBubble());
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, line_height));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+
+  OnPartialTranscription(make_lines(10, 11), media_1.get());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(3 * line_height, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
+
+  // Pause scroll on media_1, then switch to media_2 with short non-overflowing
+  // text -> SetModel resets is_scroll_paused_ and scrolls to 0.
+  GetScrollView()->ScrollToOffset(gfx::PointF(0, line_height));
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_TRUE(GetJumpToBottomButton()->GetVisible());
+  auto media_2 = CaptionBubbleContextBrowser::Create(
+      browser()->GetTabStripModel()->GetActiveWebContents());
+  OnPartialTranscription("Short text.", media_2.get());
+  views::test::RunScheduledLayout(GetBubble());
+  EXPECT_EQ(0, GetScrollView()->CurrentOffset().y());
+  EXPECT_FALSE(GetJumpToBottomButton()->GetVisible());
+  EXPECT_TRUE(GetCollapseButton()->GetVisible());
 }
 
 INSTANTIATE_TEST_SUITE_P(CaptionBubbleControllerViewsSuite,

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 
+#include "base/memory/raw_ptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/unguessable_token.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -23,6 +24,7 @@
 #include "third_party/blink/public/mojom/frame/reporting_observer.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/loader/code_cache.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/script/script_type.mojom-blink-forward.h"
+#include "third_party/blink/public/mojom/security_context/outside_context_csp_violation_reporter.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/v8_cache_options.mojom-blink.h"
 #include "third_party/blink/public/platform/web_content_settings_client.h"
 #include "third_party/blink/public/platform/web_worker_fetch_context.h"
@@ -56,10 +58,9 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
       scoped_refptr<WebWorkerFetchContext>,
       Vector<network::mojom::blink::ContentSecurityPolicyPtr>
           outside_content_security_policies,
-      Vector<network::mojom::blink::ContentSecurityPolicyPtr>
-          response_content_security_policies,
+      mojo::PendingRemote<mojom::blink::OutsideContextCSPViolationReporter>
+          outside_settings_reporter,
       network::mojom::ReferrerPolicy referrer_policy,
-      DocumentPolicy::DocumentPolicyBundle document_policy,
       const SecurityOrigin*,
       bool starter_secure_context,
       HttpsState starter_https_state,
@@ -84,6 +85,7 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
           std::nullopt,
       bool cross_origin_isolated_capability = false,
       bool parent_is_isolated_context = false,
+      bool direct_sockets_force_enabled_in_parent = false,
       InterfaceRegistry* interface_registry = nullptr,
       scoped_refptr<base::SingleThreadTaskRunner>
           agent_group_scheduler_compositor_task_runner = nullptr,
@@ -101,6 +103,16 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
       delete;
 
   ~GlobalScopeCreationParams() = default;
+
+  static std::unique_ptr<GlobalScopeCreationParams> CreateForWorkerForTesting(
+      const SecurityOrigin* starter_origin,
+      const KURL& script_url,
+      const std::optional<ExecutionContextToken>& parent_context_token,
+      std::unique_ptr<WorkerSettings> worker_settings);
+
+  static std::unique_ptr<GlobalScopeCreationParams> CreateForWorkerForTesting(
+      const SecurityOrigin* starter_origin,
+      const KURL& script_url);
 
   // The URL to be used as the worker global scope's URL.
   // According to the spec, this should be response URL of the top-level
@@ -127,17 +139,20 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
   Vector<network::mojom::blink::ContentSecurityPolicyPtr>
       outside_content_security_policies;
 
-  // This is used only for classic dedicated workers with off-the-main-thread
-  // fetch disabled.
-  //
-  // TODO(https://crbug.com/835717): Remove this after dedicated workers support
-  // off-the-main-thread script fetch by default.
-  Vector<network::mojom::blink::ContentSecurityPolicyPtr>
-      response_content_security_policies;
+  // Reports the violations that the worker or the worklet detects while
+  // fetching with the outside settings object to the context that creates it.
+  // Null if the reporter is not available. See
+  // mojom::blink::OutsideContextCSPViolationReporter.
+  mojo::PendingRemote<mojom::blink::OutsideContextCSPViolationReporter>
+      outside_settings_reporter;
 
+  // The creator's document policy. This is populated only for dedicated
+  // workers, which inherit it for local schemes (about:, blob:, data:,
+  // filesystem:). Other worker and worklet types leave it empty.
+  DocumentPolicy::DocumentPolicyBundle creator_document_policy;
+
+  // Only for worklets.
   network::mojom::ReferrerPolicy referrer_policy;
-
-  DocumentPolicy::DocumentPolicyBundle document_policy;
 
   // Origin trial features to be inherited by worker/worklet from the document
   // loading it.
@@ -225,13 +240,17 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
   // Whether the execution context has access to cross-origin isolated APIs.
   const bool cross_origin_isolated_capability;
 
-  // Governs whether Direct Sockets are available in a worker context, false
-  // when no parent exists.
-  //
-  // TODO(crbug.com/1206150): We need a specification for this capability.
+  // Governs whether Isolated Context APIs are available in a worker context,
+  // false when no parent exists.
+  // https://wicg.github.io/isolated-web-apps/isolated-contexts.html
   const bool parent_is_isolated_context;
 
-  InterfaceRegistry* const interface_registry;
+  // Direct Sockets might be enabled outside of Isolated Context in selected
+  // scenarios.
+  const bool direct_sockets_force_enabled_in_parent;
+
+  const raw_ptr<InterfaceRegistry, UnprotectedInRelease | DanglingUntriaged>
+      interface_registry;
 
   // The compositor task runner associated with the |AgentGroupScheduler| this
   // worker belongs to.
@@ -246,6 +265,10 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
   // Timestamp of the dedicated worker start.
   // i.e. when DedicatedWorkerStart() was called.
   std::optional<base::TimeTicks> dedicated_worker_start_time;
+
+  // Initiator URL for the dedicated worker script's ResourceTiming entry.
+  // Shared and service worker scripts have no ResourceTiming entry.
+  KURL dedicated_worker_script_initiator_url;
 
   // The parent ExecutionContext's Storage Access API status.
   const net::StorageAccessApiStatus parent_storage_access_api_status;

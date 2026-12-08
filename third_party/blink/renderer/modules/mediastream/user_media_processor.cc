@@ -22,6 +22,7 @@
 #include "media/base/audio_parameters.h"
 #include "media/base/media_switches.h"
 #include "media/capture/video_capture_types.h"
+#include "media/media_buildflags.h"
 #include "media/webrtc/constants.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/mediastream/media_stream_controls.h"
@@ -61,8 +62,8 @@
 #include "third_party/blink/renderer/platform/mediastream/media_stream_descriptor.h"
 #include "third_party/blink/renderer/platform/mediastream/webrtc_uma_histograms.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "ui/gfx/geometry/size.h"
@@ -91,32 +92,41 @@ void UpdateRequestResult(UserMediaRequest* request,
     case UserMediaRequestType::kUserMedia: {
       if (request->IsGumExtensionRequest()) {
         base::UmaHistogramEnumeration(
-            "WebRTC.UserMediaRequest.GetUserMedia.Extension.Result2", result);
+            "WebRTC.UserMediaRequest.GetUserMedia.Extension.Result4", result);
         return;
       } else {
         if (request->Audio() && !request->Video()) {
           base::UmaHistogramEnumeration(
-              "WebRTC.UserMediaRequest.GetUserMedia.AudioCapture.Result2",
+              "WebRTC.UserMediaRequest.GetUserMedia.AudioCapture.Result4",
               result);
         }
         if (!request->Audio() && request->Video()) {
           base::UmaHistogramEnumeration(
-              "WebRTC.UserMediaRequest.GetUserMedia.VideoCapture.Result2",
+              "WebRTC.UserMediaRequest.GetUserMedia.VideoCapture.Result4",
               result);
         }
         base::UmaHistogramEnumeration(
-            "WebRTC.UserMediaRequest.GetUserMedia.DeviceCapture.Result2",
+            "WebRTC.UserMediaRequest.GetUserMedia.DeviceCapture.Result4",
             result);
         return;
       }
     }
     case UserMediaRequestType::kDisplayMedia:
       base::UmaHistogramEnumeration(
-          "WebRTC.UserMediaRequest.GetDisplayMedia.Result2", result);
+          "WebRTC.UserMediaRequest.GetDisplayMedia.Result4", result);
+      if (request->Audio()) {
+        base::UmaHistogramEnumeration(
+            "WebRTC.UserMediaRequest.GetDisplayMedia.AudioCapture.Result4",
+            result);
+      } else {
+        base::UmaHistogramEnumeration(
+            "WebRTC.UserMediaRequest.GetDisplayMedia.VideoOnly.Result4",
+            result);
+      }
       return;
     case UserMediaRequestType::kAllScreensMedia:
       base::UmaHistogramEnumeration(
-          "WebRTC.UserMediaRequest.GetAllScreensMedia.Result2", result);
+          "WebRTC.UserMediaRequest.GetAllScreensMedia.Result4", result);
       return;
   }
 }
@@ -140,37 +150,39 @@ void MaybeLogStreamDevice(const int32_t& request_id,
       device->name.c_str()));
 }
 
-std::string GetTrackLogString(MediaStreamComponent* component,
+std::string GetTrackLogString(int32_t request_id,
+                              MediaStreamComponent* component,
                               bool is_pending) {
-  String str = String::Format(
-      "StartAudioTrack({track=[id: %s, enabled: %d]}, "
-      "{is_pending=%d})",
-      component->Id().Utf8().c_str(), component->Enabled(), is_pending);
+  String str = Format(
+      "StartAudioTrack({{track=[request_id = {}, id: {}, enabled: {:d}]}}, "
+      "{{is_pending={:d}}})",
+      request_id, component->Id(), component->Enabled(), is_pending);
   return str.Utf8();
 }
 
 std::string GetTrackSourceLogString(blink::MediaStreamAudioSource* source) {
   const MediaStreamDevice& device = source->device();
   StringBuilder builder;
-  builder.AppendFormat("StartAudioTrack(source: {session_id=%s}, ",
-                       device.session_id().ToString().c_str());
-  builder.AppendFormat("{is_local_source=%d}, ", source->is_local_source());
-  builder.AppendFormat("{device=[id: %s", device.id.c_str());
+  FormatTo(builder,
+           "StartAudioTrack(source: {{session_id={}}}, {{is_local_source={}}}, "
+           "{{device=[id: {}",
+           device.session_id().ToString(), source->is_local_source(),
+           device.id);
   if (device.group_id.has_value()) {
-    builder.AppendFormat(", group_id: %s", device.group_id.value().c_str());
+    FormatTo(builder, ", group_id: {}", device.group_id.value());
   }
-  builder.AppendFormat(", name: %s", device.name.c_str());
-  builder.Append(String("]})"));
-  return builder.ToString().Utf8();
+  FormatTo(builder, ", name: {}]}})", device.name);
+  return StringView(builder).Utf8();
 }
 
 std::string GetOnTrackStartedLogString(
+    int32_t request_id,
     blink::WebPlatformMediaStreamSource* source,
     MediaStreamRequestResult result) {
   const MediaStreamDevice& device = source->device();
-  String str = String::Format("OnTrackStarted({session_id=%s}, {result=%s})",
-                              device.session_id().ToString().c_str(),
-                              base::ToString(result).c_str());
+  String str = Format(
+      "OnTrackStarted({{request_id = {}}}, {{session_id={}}}, {{result={}}})",
+      request_id, device.session_id().ToString(), base::ToString(result));
   return str.Utf8();
 }
 
@@ -198,19 +210,19 @@ void SurfaceAudioProcessingSettings(MediaStreamSource* source) {
   auto* source_impl =
       static_cast<blink::MediaStreamAudioSource*>(source->GetPlatformSource());
 
-  // If the source is a processed source, get the properties from it.
-  if (auto* processed_source = ProcessedLocalAudioSource::From(source_impl)) {
+  // If the source has audio processing properties, get them from it.
+  if (source_impl) {
     std::optional<AudioProcessingProperties> properties =
-        processed_source->GetAudioProcessingProperties();
-    CHECK(properties);
-
-    source->SetAudioProcessingProperties(
-        properties->echo_cancellation_mode, properties->auto_gain_control,
-        properties->noise_suppression,
-        properties->voice_isolation ==
-            AudioProcessingProperties::VoiceIsolationType::
-                kVoiceIsolationEnabled);
-    return;
+        source_impl->GetAudioProcessingProperties();
+    if (properties) {
+      source->SetAudioProcessingProperties(
+          properties->echo_cancellation_mode, properties->auto_gain_control,
+          properties->noise_suppression,
+          properties->voice_isolation ==
+              AudioProcessingProperties::VoiceIsolationType::
+                  kVoiceIsolationEnabled);
+      return;
+    }
   }
 
   if (auto* platform_source = MediaStreamAudioSource::From(source)) {
@@ -303,7 +315,25 @@ String ErrorCodeToString(MediaStreamRequestResult result) {
     case MediaStreamRequestResult::MULTI_CAPTURE_NOT_SUPPORTED:
     case MediaStreamRequestResult::NOT_SUPPORTED:
       return "Not supported";
-    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_OTHER:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_CONTROLLER_DESTRUCTOR:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_REQUEST_REMOVED:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_NO_DELEGATE:
+    case MediaStreamRequestResult::
+        FAILED_DUE_TO_SHUTDOWN_NO_GUEST_PAGE_HOLDER_DELEGATE:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_NO_RFH_IN_DISPATCHER:
+    case MediaStreamRequestResult::
+        FAILED_DUE_TO_SHUTDOWN_NO_RFH_CANCELLED_REQUEST:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_NO_RFH_IN_CONTROLLER:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_NO_RFH_IN_HANDLER:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_NO_WEB_VIEW_DELEGATE:
+    case MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_WEB_VIEW_NOT_ATTACHED:
+    case MediaStreamRequestResult::
+        FAILED_DUE_TO_SHUTDOWN_USER_MEDIA_PROCESSOR_CANCEL_REQUEST:
+    case MediaStreamRequestResult::
+        FAILED_DUE_TO_SHUTDOWN_USER_MEDIA_PROCESSOR_STOP_ALL_PROCESSING:
+    case MediaStreamRequestResult::
+        FAILED_DUE_TO_SHUTDOWN_WEB_CONTENTS_NO_DELEGATE:
       return "Failed due to shutdown";
     case MediaStreamRequestResult::KILL_SWITCH_ON:
       return "Killswitch on";
@@ -311,6 +341,8 @@ String ErrorCodeToString(MediaStreamRequestResult result) {
       return "Permission denied by system";
     case MediaStreamRequestResult::DEVICE_IN_USE:
       return "Device in use";
+    case MediaStreamRequestResult::DEVICE_REMOVED:
+      return "Device was removed";
     case MediaStreamRequestResult::START_TIMEOUT:
       return "Timeout starting video source";
     case MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED:
@@ -472,12 +504,12 @@ class UserMediaProcessor::RequestInfo final
     }
   }
 
-  void StartTrace(const String& event_name) {
-    traces_.insert(event_name,
-                   std::make_unique<ScopedMediaStreamTracer>(event_name));
+  void StartTrace(const char* event_name) {
+    traces_.insert(event_name, std::make_unique<ScopedMediaStreamTracer>(
+                                   perfetto::StaticString(event_name)));
   }
 
-  void EndTrace(const String& event_name) { traces_.erase(event_name); }
+  void EndTrace(const char* event_name) { traces_.erase(event_name); }
 
   bool CanStartTracks() const {
     return video_formats_map_.size() == count_video_devices();
@@ -550,7 +582,7 @@ class UserMediaProcessor::RequestInfo final
   String request_result_name_;
   // Sources used in this request.
   HeapVector<Member<MediaStreamSource>> sources_;
-  HashMap<String, std::unique_ptr<ScopedMediaStreamTracer>> traces_;
+  HashMap<const char*, std::unique_ptr<ScopedMediaStreamTracer>> traces_;
   Vector<blink::WebPlatformMediaStreamSource*> sources_waiting_for_callback_;
   HashMap<String, Vector<media::VideoCaptureFormat>> video_formats_map_;
   mojom::blink::StreamDevicesSet stream_devices_set_;
@@ -572,7 +604,7 @@ void UserMediaProcessor::RequestInfo::StartAudioTrack(
 #if DCHECK_IS_ON()
   DCHECK(audio_capture_settings_.HasValue());
 #endif
-  SendLogMessage(GetTrackLogString(component, is_pending));
+  SendLogMessage(GetTrackLogString(request_id(), component, is_pending));
   auto* native_source = MediaStreamAudioSource::From(component->Source());
   SendLogMessage(GetTrackSourceLogString(native_source));
   // Add the source as pending since OnTrackStarted will expect it to be there.
@@ -626,18 +658,16 @@ void UserMediaProcessor::RequestInfo::OnTrackStarted(
     blink::WebPlatformMediaStreamSource* source,
     MediaStreamRequestResult result,
     const blink::WebString& result_name) {
-  SendLogMessage(GetOnTrackStartedLogString(source, result));
+  SendLogMessage(GetOnTrackStartedLogString(request_id(), source, result));
   auto it = std::ranges::find(sources_waiting_for_callback_, source);
   CHECK(it != sources_waiting_for_callback_.end());
   sources_waiting_for_callback_.erase(it);
   // The request fails unless:
   // 1. All tracks started successfully (result == OK), OR
   // 2. The failure is a system-level permission denial for a display audio
-  //    input, and kGetDisplayMediaIgnoreAudioPermissionFailures is enabled.
+  //    input.
   if (result != MediaStreamRequestResult::OK &&
-      !(base::FeatureList::IsEnabled(
-            features::kGetDisplayMediaIgnoreAudioPermissionFailures) &&
-        result == MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM &&
+      !(result == MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM &&
         source->device().type == MediaStreamType::DISPLAY_AUDIO_CAPTURE)) {
     request_result_ = result;
     request_result_name_ = result_name;
@@ -746,6 +776,8 @@ void UserMediaProcessor::SetupAudioInput() {
       request->suppress_local_audio_playback();
 
   stream_controls->restrict_own_audio = request->restrict_own_audio();
+  stream_controls->audio_selection_preferred =
+      request->audio_selection_preferred();
 
   TrackControls& audio_controls = stream_controls->audio;
   audio_controls.stream_type =
@@ -791,28 +823,39 @@ void UserMediaProcessor::SelectAudioDeviceSettings(
   }
 
   for (const auto& device : audio_input_capabilities) {
-    // Find the first occurrence of blink::ProcessedLocalAudioSource that
-    // matches the same device ID as |device|. If more than one exists, any
-    // such source will contain the same non-reconfigurable settings that limit
-    // the associated capabilities.
+    // Find an active ProcessedLocalAudioSource matching `device->device_id`.
+    // All processed sources on the same device share the same interlocked
+    // settings (AGC, NS, channels, sample rate, latency), while multiple
+    // processed sources with different EchoCancellationModes may be active
+    // concurrently. Collect all EchoCancellationModes that have an active
+    // source, started with voice isolation enabled, with a track reconfigured
+    // to `voiceIsolation: {exact: false}`.
     blink::MediaStreamAudioSource* audio_source = nullptr;
-    auto it = std::ranges::find_if(
-        local_sources_, [&device](MediaStreamSource* source) {
-          DCHECK(source);
-          MediaStreamAudioSource* platform_source =
-              MediaStreamAudioSource::From(source);
-          ProcessedLocalAudioSource* processed_source =
-              ProcessedLocalAudioSource::From(platform_source);
-          return processed_source && source->Id() == device->device_id;
-        });
-    if (it != local_sources_.end()) {
-      WebPlatformMediaStreamSource* const source = (*it)->GetPlatformSource();
-      if (source->device().type == MediaStreamType::DEVICE_AUDIO_CAPTURE) {
-        audio_source = static_cast<MediaStreamAudioSource*>(source);
+    Vector<EchoCancellationMode> ec_modes_disallowing_voice_isolation;
+    for (MediaStreamSource* source : local_sources_) {
+      MediaStreamAudioSource* platform_source =
+          MediaStreamAudioSource::From(source);
+      ProcessedLocalAudioSource* processed_source =
+          ProcessedLocalAudioSource::From(platform_source);
+      if (!processed_source || source->Id() != device->device_id ||
+          platform_source->device().type !=
+              MediaStreamType::DEVICE_AUDIO_CAPTURE) {
+        continue;
       }
+      if (!audio_source) {
+        audio_source = platform_source;
+      }
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+      if (std::optional<EchoCancellationMode> ec_mode =
+              GetEcModeDisallowingVoiceIsolation(platform_source);
+          ec_mode && !ec_modes_disallowing_voice_isolation.Contains(*ec_mode)) {
+        ec_modes_disallowing_voice_isolation.push_back(*ec_mode);
+      }
+#endif
     }
     if (audio_source) {
-      capabilities.emplace_back(audio_source);
+      capabilities.emplace_back(
+          audio_source, std::move(ec_modes_disallowing_voice_isolation));
     } else {
       capabilities.emplace_back(device->device_id, device->group_id,
                                 device->parameters);
@@ -843,7 +886,7 @@ void UserMediaProcessor::SelectAudioSettings(
         eligible_settings = SelectEligibleSettingsAudioCapture(
             capabilities, user_media_request->AudioConstraints(),
             current_request_info_->stream_controls()->audio.stream_type,
-            /*is_reconfiguration_allowed=*/true);
+            /*is_full_reconfiguration_allowed=*/true);
     if (!eligible_settings.has_value()) {
       String failed_constraint_name = String(eligible_settings.error());
       MediaStreamRequestResult result =
@@ -866,7 +909,7 @@ void UserMediaProcessor::SelectAudioSettings(
     auto settings = SelectSettingsAudioCapture(
         capabilities, user_media_request->AudioConstraints(),
         current_request_info_->stream_controls()->audio.stream_type,
-        /*is_reconfiguration_allowed=*/true);
+        /*is_full_reconfiguration_allowed=*/true);
     if (!settings.HasValue()) {
       String failed_constraint_name = String(settings.failed_constraint_name());
       MediaStreamRequestResult result =
@@ -918,13 +961,13 @@ UserMediaProcessor::DetermineExistingAudioSessionId(
     }
   }
 
-  // Return the session ID associated to the source that has the same settings
-  // that have been previously selected, if one exists.
+  // Return the session ID associated to the source that has the same session
+  // identity properties, if one exists.
   if (!matching_sources.empty()) {
     for (auto& matching_source : matching_sources) {
       auto* audio_source = static_cast<MediaStreamAudioSource*>(
           matching_source->GetPlatformSource());
-      if (audio_source->HasSameReconfigurableSettings(
+      if (audio_source->HasSameSessionIdentityProperties(
               settings.audio_processing_properties())) {
         return audio_source->device().session_id();
       }
@@ -1197,6 +1240,11 @@ void UserMediaProcessor::GenerateStreamForCurrentRequestInfo(
   // Capture trace for only non-transferred tracks.
   current_request_info_->StartTrace("GenerateStreams");
 
+  // Ensure the MediaStreamDeviceObserver is initialized and registered in the
+  // frame's InterfaceRegistry before requesting stream generation so that the
+  // browser can bind it eagerly.
+  EnsureMediaStreamDeviceObserverInitialized();
+
   // If SessionId is set, this request is for a transferred MediaStreamTrack and
   // GetOpenDevice() should be called.
   if (current_request_info_->request() &&
@@ -1222,6 +1270,10 @@ void UserMediaProcessor::GenerateStreamForCurrentRequestInfo(
                  WrapWeakPersistent(this),
                  current_request_info_->request_id()));
   }
+}
+
+void UserMediaProcessor::EnsureMediaStreamDeviceObserverInitialized() {
+  GetMediaStreamDeviceObserver();
 }
 
 WebMediaStreamDeviceObserver*
@@ -1559,14 +1611,15 @@ void UserMediaProcessor::OnDeviceStopped(const MediaStreamDevice& device) {
 void UserMediaProcessor::OnDeviceChanged(const MediaStreamDevice& old_device,
                                          const MediaStreamDevice& new_device) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  // TODO(https://crbug.com/1017219): possibly useful in native logs as well.
-  DVLOG(1) << "UserMediaProcessor::OnDeviceChange("
-           << "{old_device_id = " << old_device.id
-           << ", session id = " << old_device.session_id()
-           << ", type = " << old_device.type << "}"
-           << "{new_device_id = " << new_device.id
-           << ", session id = " << new_device.session_id()
-           << ", type = " << new_device.type << "})";
+  std::string log_message = base::StringPrintf(
+      "OnDeviceChange({old_device_id=%s, session_id=%s, type=%d}, "
+      "{new_device_id=%s, session_id=%s, type=%d})",
+      old_device.id.c_str(), old_device.session_id().ToString().c_str(),
+      static_cast<int>(old_device.type), new_device.id.c_str(),
+      new_device.session_id().ToString().c_str(),
+      static_cast<int>(new_device.type));
+  SendLogMessage(log_message);
+  DVLOG(1) << "UserMediaProcessor::" << log_message;
 
   MediaStreamSource* source = FindLocalSource(old_device);
   if (!source) {
@@ -1621,11 +1674,23 @@ void UserMediaProcessor::OnDeviceRequestStateChange(
   WebPlatformMediaStreamSource* const source_impl = source->GetPlatformSource();
   source_impl->SetSourceMuted(new_state ==
                               mojom::blink::MediaStreamStateChange::PAUSE);
-  MediaStreamVideoSource* video_source =
-      static_cast<blink::MediaStreamVideoSource*>(source_impl);
-  if (!video_source) {
+
+  // The browser process dispatches this notification for *every* device in the
+  // request whose id matches the DesktopMediaID that changed state. For tab
+  // capture with tab audio, the audio and video devices share a single
+  // DesktopMediaID, so this is reached once for the audio source and once for
+  // the video source. Only a video source can be stopped and restarted.
+  //
+  // This type check is what makes the downcast below safe -- it must not be
+  // removed. A null check on the cast result cannot substitute for it: a
+  // static_cast of a non-null pointer is never null, so the audio source would
+  // be silently reinterpreted as a video source.
+  if (source->GetType() != MediaStreamSource::kTypeVideo) {
     return;
   }
+  auto* const video_source = static_cast<MediaStreamVideoSource*>(source_impl);
+  CHECK(video_source);
+
   if (new_state == mojom::blink::MediaStreamStateChange::PAUSE) {
     if (video_source->IsRunning()) {
       video_source->StopForRestart(base::DoNothing(),
@@ -1633,8 +1698,13 @@ void UserMediaProcessor::OnDeviceRequestStateChange(
     }
   } else if (new_state == mojom::blink::MediaStreamStateChange::PLAY) {
     if (video_source->IsStoppedForRestart()) {
-      video_source->Restart(*video_source->GetCurrentFormat(),
-                            base::DoNothing());
+      // A source that is stopped for restart may not have a current format, in
+      // which case there is nothing to restart it with.
+      const std::optional<media::VideoCaptureFormat> current_format =
+          video_source->GetCurrentFormat();
+      if (current_format) {
+        video_source->Restart(*current_format, base::DoNothing());
+      }
     }
   } else {
     NOTREACHED();
@@ -1730,7 +1800,7 @@ MediaStreamSource* UserMediaProcessor::InitializeVideoSourceObject(
   source->SetCapabilities(ComputeCapabilitiesForVideoSource(
       // TODO(crbug.com/704136): Change ComputeCapabilitiesForVideoSource to
       // operate over Vector.
-      String::FromUTF8(device.id),
+      String::FromUtf8(device.id),
       ToStdVector(*current_request_info_->GetNativeVideoFormats(device_id)),
       static_cast<mojom::blink::FacingMode>(device.video_facing),
       current_request_info_->is_video_device_capture(), device.group_id));
@@ -1753,9 +1823,10 @@ MediaStreamSource* UserMediaProcessor::InitializeAudioSourceObject(
     bool* is_pending) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   DCHECK(current_request_info_);
-  SendLogMessage(
-      base::StringPrintf("InitializeAudioSourceObject({session_id=%s})",
-                         device.session_id().ToString().c_str()));
+  SendLogMessage(base::StringPrintf(
+      "InitializeAudioSourceObject({request_id=%d, session_id=%s})",
+      current_request_info_->request_id(),
+      device.session_id().ToString().c_str()));
 
   *is_pending = true;
 
@@ -1799,8 +1870,12 @@ MediaStreamSource* UserMediaProcessor::InitializeAudioSourceObject(
       auto* processed_new_source =
           ProcessedLocalAudioSource::From(audio_source.get());
       if (processed_new_source && processed_existing_source) {
-        DCHECK(audio_source->HasSameNonReconfigurableSettings(
-            audio_platform_source));
+        // When different AEC modes require separate processed sources on the
+        // same device, verify that AGC and NS remain interlocked across them.
+        // TODO(crbug.com/558631113): Remove this restriction and DCHECK once
+        // interlocked properties are scoped per session rather than per device.
+        DCHECK(
+            audio_source->HasSameInterlockingProperties(audio_platform_source));
       }
     }
   }
@@ -1812,7 +1887,15 @@ MediaStreamSource* UserMediaProcessor::InitializeAudioSourceObject(
       device_parameters.effects(), device.type);
   capabilities.auto_gain_control = {true, false};
   capabilities.noise_suppression = {true, false};
-  capabilities.voice_isolation = {true, false};
+  capabilities.voice_isolation =
+      GetSupportedVoiceIsolationValues(device_parameters.effects());
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  // Voice isolation cannot be enabled dynamically if the source was not started
+  // with it enabled.
+  if (!IsVoiceIsolationInitiallyEnabled(audio_source.get())) {
+    capabilities.voice_isolation = {false};
+  }
+#endif
 
   if (RuntimeEnabledFeatures::RestrictOwnAudioEnabled()) {
     if (device.type == mojom::blink::MediaStreamType::DISPLAY_AUDIO_CAPTURE) {
@@ -1843,9 +1926,9 @@ MediaStreamSource* UserMediaProcessor::InitializeAudioSourceObject(
                             std::max(fallback_latency, max_latency)};
   }
 
-  capabilities.device_id = String::FromUTF8(device.id);
+  capabilities.device_id = String::FromUtf8(device.id);
   if (device.group_id) {
-    capabilities.group_id = String::FromUTF8(*device.group_id);
+    capabilities.group_id = String::FromUtf8(*device.group_id);
   }
 
   MediaStreamSource* source =
@@ -1892,8 +1975,9 @@ UserMediaProcessor::CreateAudioSource(
   if (processing_layout && processing_layout->NeedWebrtcAudioProcessing()) {
     // The audio device is not associated with screen capture and also requires
     // processing.
-    SendLogMessage(
-        base::StringPrintf("%s => (audiprocessing is required)", __func__));
+    SendLogMessage(base::StringPrintf(
+        "%s => (audioprocessing is required for request_id %d)", __func__,
+        current_request_info_->request_id()));
     return std::make_unique<blink::ProcessedLocalAudioSource>(
         *frame_, device, stream_controls->disable_local_echo,
         *processing_layout, std::move(source_ready), task_runner_);
@@ -1920,7 +2004,8 @@ UserMediaProcessor::CreateAudioSource(
   CHECK(!local_source_processing_layout.NeedWebrtcAudioProcessing());
 
   SendLogMessage(
-      base::StringPrintf("%s => (no audioprocessing is used)", __func__));
+      base::StringPrintf("%s => (no audioprocessing is used for request_id %d)",
+                         __func__, current_request_info_->request_id()));
   return std::make_unique<blink::LocalMediaStreamAudioSource>(
       frame_, device,
       base::OptionalToPtr(current_request_info_->audio_capture_settings()
@@ -2031,9 +2116,9 @@ MediaStreamComponent* UserMediaProcessor::CreateAudioTrack(
       current_request_info_->audio_capture_settings()
           .render_to_associated_sink();
 
-  SendLogMessage(
-      base::StringPrintf("CreateAudioTrack({render_to_associated_sink=%d})",
-                         render_to_associated_sink));
+  SendLogMessage(base::StringPrintf(
+      "CreateAudioTrack({request_id=%d, render_to_associated_sink=%d})",
+      current_request_info_->request_id(), render_to_associated_sink));
 
   if (!render_to_associated_sink) {
     // If the GetUserMedia request did not explicitly set the constraint
@@ -2045,10 +2130,60 @@ MediaStreamComponent* UserMediaProcessor::CreateAudioTrack(
   bool is_pending = false;
   MediaStreamSource* source =
       InitializeAudioSourceObject(overriden_audio_device, &is_pending);
+  auto platform_track =
+      std::make_unique<MediaStreamAudioTrack>(true /* is_local_track */);
+  if (current_request_info_->audio_capture_settings().HasValue()) {
+    std::optional<bool> voice_isolation_exact;
+    const auto& constraints =
+        current_request_info_->request()->AudioConstraints();
+    // According to the W3C Media Capture spec (SelectSettings algorithm),
+    // constraints in `advanced` sets are optional/best-effort and must be
+    // ignored if unsatisfied. Only `Basic` exact constraints are mandatory;
+    // thus, only `Basic` exact constraints are recorded for sibling track
+    // conflict checking.
+    if (IsVoiceIsolationSupported() &&
+        constraints.Basic().voice_isolation.HasExact()) {
+      voice_isolation_exact = constraints.Basic().voice_isolation.Exact();
+    }
+    platform_track->SetVoiceIsolationExactConstraint(voice_isolation_exact);
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+    // When reusing an existing, already-initialized source (`!is_pending`),
+    // `DetermineExistingAudioSessionId()` matches against the source's initial
+    // session-identity properties (e.g., started with voice isolation enabled).
+    // However, an existing track on that source may have dynamically toggled
+    // voice isolation off via a non-`exact` `applyConstraints()` call (e.g.,
+    // `{voiceIsolation: {ideal: false}}`). If the shared source's current
+    // dynamic voice isolation state differs from the new request's resolved
+    // setting and no sibling track on the source holds a conflicting `exact`
+    // constraint, update the source before surfacing settings.
+    if (!is_pending) {
+      if (auto* audio_source = MediaStreamAudioSource::From(source)) {
+        const auto target_voice_isolation =
+            current_request_info_->audio_capture_settings()
+                .audio_processing_properties()
+                .voice_isolation;
+        const bool target_enabled =
+            target_voice_isolation ==
+            AudioProcessingProperties::VoiceIsolationType::
+                kVoiceIsolationEnabled;
+        std::optional<AudioProcessingProperties> current_properties =
+            audio_source->GetAudioProcessingProperties();
+        if (current_properties &&
+            current_properties->voice_isolation != target_voice_isolation) {
+          std::optional<bool> sibling_exact =
+              GetSiblingVoiceIsolationExactConstraint(audio_source);
+          if (!sibling_exact.has_value() || *sibling_exact == target_enabled) {
+            audio_source->SetVoiceIsolation(target_enabled);
+          }
+        }
+      }
+    }
+#endif
+  }
+
   Member<MediaStreamComponent> component =
-      MakeGarbageCollected<MediaStreamComponentImpl>(
-          source,
-          std::make_unique<MediaStreamAudioTrack>(true /* is_local_track */));
+      MakeGarbageCollected<MediaStreamComponentImpl>(source,
+                                                     std::move(platform_track));
   if (current_request_info_->request()->IsTransferredTrackRequest()) {
     current_request_info_->request()->SetTransferredTrackComponent(component);
   }
@@ -2228,11 +2363,11 @@ MediaStreamSource* UserMediaProcessor::InitializeSourceObject(
                                            : MediaStreamSource::kTypeVideo;
 
   auto* source = MakeGarbageCollected<MediaStreamSource>(
-      String::FromUTF8(device.id), device.display_id, type,
-      String::FromUTF8(device.name), false /* remote */,
+      String::FromUtf8(device.id), device.display_id, type,
+      String::FromUtf8(device.name), false /* remote */,
       std::move(platform_source));
   if (device.group_id) {
-    source->SetGroupId(String::FromUTF8(*device.group_id));
+    source->SetGroupId(String::FromUtf8(*device.group_id));
   }
   return source;
 }
@@ -2274,6 +2409,10 @@ bool UserMediaProcessor::RemoveLocalSource(MediaStreamSource* source) {
       case AudioSourceErrorCode::kDeviceInUse:
         result = MediaStreamRequestResult::DEVICE_IN_USE;
         message = "Audio capture device already in use";
+        break;
+      case AudioSourceErrorCode::kDeviceRemoved:
+        result = MediaStreamRequestResult::DEVICE_REMOVED;
+        message = "Audio capture device was removed";
         break;
       case AudioSourceErrorCode::kSocketError:
         result = MediaStreamRequestResult::AUDIO_DEVICE_SOCKET_ERROR;
@@ -2331,8 +2470,10 @@ bool UserMediaProcessor::CancelRequest(UserMediaRequest* user_media_request) {
         // might cause issues.
         break;
     }
-    UpdateRequestResult(user_media_request,
-                        MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN);
+    UpdateRequestResult(
+        user_media_request,
+        MediaStreamRequestResult::
+            FAILED_DUE_TO_SHUTDOWN_USER_MEDIA_PROCESSOR_CANCEL_REQUEST);
     return true;
   }
   return false;
@@ -2351,7 +2492,8 @@ void UserMediaProcessor::DeleteUserMediaRequest(
 void UserMediaProcessor::StopAllProcessing() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   if (current_request_info_) {
-    auto result = MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN;
+    auto result = MediaStreamRequestResult::
+        FAILED_DUE_TO_SHUTDOWN_USER_MEDIA_PROCESSOR_STOP_ALL_PROCESSING;
     UpdateRequestResult(current_request_info_->request(), result);
     switch (current_request_info_->state()) {
       case RequestInfo::State::kSentForGeneration:

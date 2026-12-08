@@ -4,6 +4,10 @@
 
 #include "chrome/browser/ui/webui/management/management_ui_constants.h"
 
+#include "build/android_buildflags.h"
+#include "build/build_config.h"
+#include "extensions/buildflags/buildflags.h"
+
 const char kOnPremReportingExtensionStableId[] =
     "emahakmocgideepebncgnmlmliepgpgb";
 const char kOnPremReportingExtensionBetaId[] =
@@ -58,6 +62,9 @@ const char kManagementOnFileDownloadedVisibleData[] =
 const char kManagementOnBulkDataEntryEvent[] = "managementOnBulkDataEntryEvent";
 const char kManagementOnBulkDataEntryVisibleData[] =
     "managementOnBulkDataEntryVisibleData";
+const char kManagementOnDataCopiedEvent[] = "managementOnDataCopiedEvent";
+const char kManagementOnDataCopiedVisibleData[] =
+    "managementOnDataCopiedVisibleData";
 const char kManagementOnPrintEvent[] = "managementOnPrintEvent";
 const char kManagementOnPrintVisibleData[] = "managementOnPrintVisibleData";
 
@@ -94,10 +101,10 @@ const char kManagementScreenCaptureEvent[] = "managementScreenCaptureEvent";
 const char kManagementScreenCaptureData[] = "managementScreenCaptureData";
 #endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#if !BUILDFLAG(IS_CHROMEOS)
 const char kManagementDeviceSignalsDisclosure[] =
     "managementDeviceSignalsDisclosure";
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_CHROMEOS)
 const char kManagementLogUploadEnabled[] = "managementLogUploadEnabled";

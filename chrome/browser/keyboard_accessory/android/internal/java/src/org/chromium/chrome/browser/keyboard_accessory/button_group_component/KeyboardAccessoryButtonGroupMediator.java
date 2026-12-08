@@ -5,10 +5,11 @@
 package org.chromium.chrome.browser.keyboard_accessory.button_group_component;
 
 import static org.chromium.chrome.browser.keyboard_accessory.button_group_component.KeyboardAccessoryButtonGroupProperties.ACTIVE_TAB;
+import static org.chromium.chrome.browser.keyboard_accessory.button_group_component.KeyboardAccessoryButtonGroupProperties.AT_MEMORY_CALLBACK;
+import static org.chromium.chrome.browser.keyboard_accessory.button_group_component.KeyboardAccessoryButtonGroupProperties.AT_MEMORY_ENABLED;
 import static org.chromium.chrome.browser.keyboard_accessory.button_group_component.KeyboardAccessoryButtonGroupProperties.BUTTON_SELECTION_CALLBACKS;
+import static org.chromium.chrome.browser.keyboard_accessory.button_group_component.KeyboardAccessoryButtonGroupProperties.SELECTED_BUTTON;
 import static org.chromium.chrome.browser.keyboard_accessory.button_group_component.KeyboardAccessoryButtonGroupProperties.TABS;
-
-import androidx.viewpager.widget.ViewPager;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -21,51 +22,23 @@ import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyObservable;
 
-import java.util.HashSet;
-import java.util.Set;
-
 /**
  * This mediator observes and changes a {@link PropertyModel} that contains the visual appearance of
- * a {@link KeyboardAccessoryButtonGroupView}. It manages {@link ViewPager.OnPageChangeListener}s.
+ * a {@link KeyboardAccessoryButtonGroupView}. It manages the visible sheet openers.
  */
 @NullMarked
 class KeyboardAccessoryButtonGroupMediator
         implements KeyboardAccessoryButtonGroupView.KeyboardAccessoryButtonGroupListener,
                 PropertyObservable.PropertyObserver<PropertyKey>,
-                KeyboardAccessoryCoordinator.TabSwitchingDelegate {
+                KeyboardAccessoryCoordinator.TabSwitchingDelegate,
+                KeyboardAccessoryCoordinator.AtMemoryDelegate {
     private final PropertyModel mModel;
     private @Nullable AccessoryTabObserver mAccessoryTabObserver;
-    private final Set<ViewPager.OnPageChangeListener> mPageChangeListeners = new HashSet<>();
 
     KeyboardAccessoryButtonGroupMediator(PropertyModel model) {
         mModel = model;
         mModel.addObserver(this);
         mModel.set(BUTTON_SELECTION_CALLBACKS, this);
-    }
-
-    ViewPager.OnPageChangeListener getStableOnPageChangeListener() {
-        return new ViewPager.OnPageChangeListener() {
-            @Override
-            public void onPageScrolled(int i, float v, int j) {
-                for (ViewPager.OnPageChangeListener listener : mPageChangeListeners) {
-                    listener.onPageScrolled(i, v, j);
-                }
-            }
-
-            @Override
-            public void onPageSelected(int i) {
-                for (ViewPager.OnPageChangeListener listener : mPageChangeListeners) {
-                    listener.onPageSelected(i);
-                }
-            }
-
-            @Override
-            public void onPageScrollStateChanged(int i) {
-                for (ViewPager.OnPageChangeListener listener : mPageChangeListeners) {
-                    listener.onPageScrollStateChanged(i);
-                }
-            }
-        };
     }
 
     @Override
@@ -81,19 +54,18 @@ class KeyboardAccessoryButtonGroupMediator
             closeActiveTab(); // Make sure the active tab is reset for a modified tab list.
             return;
         }
-        if (propertyKey == BUTTON_SELECTION_CALLBACKS) {
+        if (propertyKey == BUTTON_SELECTION_CALLBACKS
+                || propertyKey == AT_MEMORY_CALLBACK
+                || propertyKey == AT_MEMORY_ENABLED
+                || propertyKey == SELECTED_BUTTON) {
             return;
         }
         assert false : "Every property update needs to be handled explicitly!";
     }
 
     @Override
-    public void removeTab(KeyboardAccessoryData.Tab tab) {
-        mModel.get(TABS).remove(tab);
-    }
-
-    @Override
     public void setTabs(KeyboardAccessoryData.Tab[] tabs) {
+        mModel.set(SELECTED_BUTTON, null);
         mModel.get(TABS).set(tabs);
     }
 
@@ -132,19 +104,66 @@ class KeyboardAccessoryButtonGroupMediator
     }
 
     @Override
+    public int getButtonCount() {
+        return mModel.get(TABS).size() + (mModel.get(AT_MEMORY_ENABLED) ? 1 : 0);
+    }
+
+    @Override
+    public @Nullable Integer getSelectedButton() {
+        return mModel.get(SELECTED_BUTTON);
+    }
+
+    @Override
+    public void setSelectedButton(@Nullable Integer buttonIndex) {
+        mModel.set(SELECTED_BUTTON, buttonIndex);
+    }
+
+    @Override
+    public boolean clickSelectedButton() {
+        Integer selectedButtonIndex = mModel.get(SELECTED_BUTTON);
+        if (selectedButtonIndex == null) return false;
+        mModel.set(SELECTED_BUTTON, null);
+        int tabIndex = toTabIndex(selectedButtonIndex);
+        if (tabIndex >= 0) {
+            onButtonClicked(tabIndex);
+        } else if (mModel.get(AT_MEMORY_CALLBACK) != null) {
+            mModel.get(AT_MEMORY_CALLBACK).run();
+        }
+        return true;
+    }
+
+    /**
+     * Maps a button's layout index to a tab index, or returns a negative value for the AtMemory
+     * button. Mirrors the order in KeyboardAccessoryButtonGroupViewBinder#updateAllButtons.
+     */
+    private int toTabIndex(int buttonIndex) {
+        return mModel.get(AT_MEMORY_ENABLED) ? buttonIndex - 1 : buttonIndex;
+    }
+
+    @Override
     public void onButtonClicked(int position) {
+        mModel.set(SELECTED_BUTTON, null);
         mModel.set(ACTIVE_TAB, position >= mModel.get(TABS).size() ? null : position);
+    }
+
+    @Override
+    public void setAtMemoryEnabled(boolean enabled) {
+        if (mModel.get(AT_MEMORY_ENABLED) == enabled) return;
+        mModel.set(SELECTED_BUTTON, null);
+        mModel.set(AT_MEMORY_ENABLED, enabled);
+    }
+
+    @Override
+    public void setAtMemoryCallback(Runnable callback) {
+        mModel.set(
+                AT_MEMORY_CALLBACK,
+                () -> {
+                    mModel.set(SELECTED_BUTTON, null);
+                    callback.run();
+                });
     }
 
     void setTabObserver(AccessoryTabObserver accessoryTabObserver) {
         mAccessoryTabObserver = accessoryTabObserver;
-    }
-
-    void addPageChangeListener(ViewPager.OnPageChangeListener pageChangeListener) {
-        mPageChangeListeners.add(pageChangeListener);
-    }
-
-    void removePageChangeListener(ViewPager.OnPageChangeListener pageChangeListener) {
-        mPageChangeListeners.remove(pageChangeListener);
     }
 }

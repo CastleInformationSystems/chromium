@@ -1,11 +1,15 @@
 // Copyright 2023 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
+//
+// Next MinVersion: 10
 
 module on_device_model.mojom;
 
 import "mojo/public/mojom/base/file.mojom";
 import "mojo/public/mojom/base/file_path.mojom";
+import "mojo/public/mojom/base/time.mojom";
+import "mojo/public/mojom/base/values.mojom";
 import "skia/public/mojom/bitmap.mojom";
 
 // Opened file resources needed to define an adaptation.
@@ -53,6 +57,10 @@ struct ResponseChunk {
   // Optional safety information computed against the full response so far, up
   // to and including `text`.
   SafetyInfo? safety_info;
+
+  // Optional thought/reasoning text for this chunk of the response.
+  [MinVersion=9]
+  string? thought;
 };
 
 // Information pertaining to a complete response that was streamed by a
@@ -66,21 +74,40 @@ struct ResponseSummary {
   uint32 output_token_count;
 };
 
+// Errors yielded by `Generate()`, a `Session` may provide these values as a
+// custom reason when disconnecting the `StreamingResponder` pipe.
+[Stable, Extensible]
+enum GenerateError {
+  [Default] kUnknown = 0,
+  // The constraint is invalid or incompatible with the given assistant prefix.
+  kInvalidConstraint = 1,
+};
+
 // Streams a response from a call to execute a model. Close this pipe to cancel
-// the call to |Generate()|.
+// the call to `Generate()`.
 [Stable]
 interface StreamingResponder {
   // This is called each time a new chunk of text is available.
   OnResponse@0(ResponseChunk chunk);
 
-  // This is called once when all text for the query has been returned. No other
-  // methods on this interface will be called after OnComplete(). `summary`
-  // conveys metadata about the response that was streamed.
+  // This is called once when all text and tool calls for the query have been
+  // returned. No other methods on this interface will be called after
+  // OnComplete(). `summary` conveys metadata about the response that was
+  // streamed.
   OnComplete@1(ResponseSummary summary);
+
+  // Called when the model emits tool calls during generation. The
+  // implementation that owns the Session should pass matching ToolResponse
+  // input pieces in a subsequent Append() call before calling Generate()
+  // again.
+  // TODO(crbug.com/422803232): Consider unifying with OnResponse using an
+  // OutputPiece union to align with the InputPiece pattern.
+  [MinVersion=1]
+  OnToolCalls@2(array<ToolCall> tool_calls);
 };
 
 // Notifies the caller when the model is done processing context. Close this
-// pipe to cancel the call to |AddContext()|.
+// pipe to cancel the call to `AddContext()`.
 [Stable]
 interface ContextClient {
   // Called when the context has finished processing with the number of tokens
@@ -93,6 +120,18 @@ interface ContextClient {
 struct LoadAdaptationParams {
   // Assets for an adaptation.
   AdaptationAssets assets;
+};
+
+// Params to describe a post-processor model to load (currently the ASR
+// polisher model).
+[Stable]
+struct LoadPostProcessorParams {
+  // Opened model weights and cache files for the post-processor model (e.g.
+  // CPU .litertlm for the ASR polisher model).
+  // TODO(b/313919363): This should also be a ReadOnlyFile.
+  mojo_base.mojom.File? weights;
+  mojo_base.mojom.File? cache;
+  uint32 max_tokens = 0;
 };
 
 // A set of capabilities that a model can have.
@@ -141,10 +180,12 @@ enum Token {
   kUser,
   // End a system/model/user section.
   [Default] kEnd,
-  // Prefix for tool call (function invocation by the model).
+  // Prefix for tool call (model requesting tool execution).
   [MinVersion=1] kToolCall,
   // Prefix for tool response (results from tool execution).
   [MinVersion=1] kToolResponse,
+  // Prefix for model thought / reasoning text.
+  [MinVersion=2] kThought,
 };
 
 // Holds the possible input types to the model. Note that if any of these input
@@ -168,6 +209,18 @@ union InputPiece {
   // Audio provided as input.
   [MinVersion=1]
   AudioData audio;
+
+  // Tool declaration provided as input.
+  [MinVersion=2]
+  ToolDeclaration tool_declaration;
+
+  // Tool response provided as input.
+  [MinVersion=2]
+  ToolResponse tool_response;
+
+  // Tool call provided as input.
+  [MinVersion=3]
+  ToolCall tool_call;
 };
 
 [Stable]
@@ -199,6 +252,12 @@ struct AppendOptions {
   InputSource input_source;
 };
 
+[Stable]
+struct HintOptions {
+  // A hint that constrained decoding will be used.
+  bool constrained_decoding_hint = false;
+};
+
 [Stable, Extensible]
 union ResponseConstraint {
   // A JSON schema defining structured output requirements for the response.
@@ -224,6 +283,21 @@ struct GenerateOptions {
   // only one of the JSON schema or regex constraints should be provided.
   [MinVersion=2]
   ResponseConstraint? constraint;
+
+  // Whether or not the tokens output from a successful call to Generate()
+  // should be appended to the session context. If Generate() fails or is
+  // cancelled, no tokens will be added to the session context.
+  [MinVersion=3]
+  bool add_output_tokens_to_context = false;
+
+  // Whether thinking mode is enabled for this generation call.
+  [MinVersion=9]
+  bool enable_thinking = false;
+
+  // The maximum number of thinking tokens allowed before forcing transition to
+  // the final response.
+  [MinVersion=9]
+  uint32 thinking_token_budget = 0;
 };
 
 // Priorities which determine how requests to a session are scheduled.
@@ -242,13 +316,13 @@ enum Priority {
 [Stable]
 interface Session {
   // Appends input to this session. Any input added here will build off of
-  // previous calls to |Append()|. To cancel, close the |client| pipe.
+  // previous calls to `Append()`. To cancel, close the `client` pipe.
   [MinVersion=1]
   Append@6(AppendOptions options, pending_remote<ContextClient>? client);
 
   // Generates output from the model on top of any input added from Append().
-  // The response will be streamed to |response|. To cancel the request, close
-  // the |response| pipe.
+  // The response will be streamed to `responder`. To cancel the request, close
+  // the `responder` pipe.
   [MinVersion=1]
   Generate@7(
       GenerateOptions options, pending_remote<StreamingResponder> responder);
@@ -283,6 +357,10 @@ interface Session {
   AsrStream@10(AsrStreamOptions options,
                pending_receiver<AsrStreamInput> stream,
                pending_remote<AsrStreamResponder> responder);
+
+  // Provides hints about future requests.
+  [MinVersion=6]
+  Hint@11(HintOptions options);
 };
 
 // A loaded model which can be queried. This interface must be controlled by the
@@ -304,6 +382,14 @@ interface OnDeviceModel {
   // adaptation on top of the base model.
   LoadAdaptation@3(
       LoadAdaptationParams params, pending_receiver<OnDeviceModel> model)
+      => (LoadModelResult result);
+
+  // Loads a secondary post-processor model (e.g., ASR polisher) associated
+  // with this base model and binds a new OnDeviceModel receiver representing
+  // the combined pipeline.
+  [MinVersion=9]
+  LoadPostProcessor@4(
+      LoadPostProcessorParams params, pending_receiver<OnDeviceModel> model)
       => (LoadModelResult result);
 };
 
@@ -329,6 +415,63 @@ interface TextSafetySession {
 interface TextSafetyModel {
   // Starts a session with this model.
   StartSession@0(pending_receiver<TextSafetySession> session);
+};
+
+// The type of a decision question.
+enum DecisionQuestionType {
+  kBoolean,
+  kChoice,
+  kScore,
+};
+
+// A candidate option for a decision question.
+struct DecisionOption {
+  // Label for the option (e.g. "true", "bug", "4").
+  string label;
+  // Optional criteria shown to the model next to the label; empty if not
+  // provided.
+  string description;
+};
+
+// A single question in a decision query.
+struct DecisionQuestion {
+  // Unique question identifier.
+  string id;
+  // Question or classification criteria evaluated by the model.
+  string prompt;
+  DecisionQuestionType type;
+  // Candidate options. For `kBoolean`, always "true" then "false".
+  array<DecisionOption> options;
+};
+
+// The query schema used to configure a DecisionSession.
+struct DecisionQuery {
+  // Optional background instructions or task context shared across questions;
+  // empty if not provided.
+  string shared_context;
+  // Ordered list of questions to evaluate in each Decide() call.
+  array<DecisionQuestion> questions;
+};
+
+// Per-question option probabilities returned by `DecisionSession.Decide()`.
+struct DecisionQuestionResult {
+  // Probabilities for each candidate option in `DecisionQuestion`, in the same
+  // order as `DecisionQuestion.options`.
+  array<float> probabilities;
+};
+
+// A session with a loaded decision model configured with a `DecisionQuery`.
+interface DecisionSession {
+  // Evaluates `input` against the session's `DecisionQuery` and returns
+  // per-question results in the same order as `DecisionQuery.questions`, or
+  // null on failure.
+  Decide(string input) => (array<DecisionQuestionResult>? results);
+};
+
+// A loaded decision model that can be shared across sessions.
+interface DecisionModel {
+  // Starts a session with this model for the given `query`.
+  StartSession(DecisionQuery query, pending_receiver<DecisionSession> session);
 };
 
 // Classifies the device based on how fast it is estimated to be able to run a
@@ -359,6 +502,51 @@ enum LoadModelResult {
   [MinVersion=1, EnableIf=is_chromeos] kCrosNeedReboot,
 };
 
+// Represents a tool declaration (function signature) available to the model.
+[Stable]
+struct ToolDeclaration {
+  // Unique name identifying this tool.
+  string name;
+
+  // Human-readable description of what the tool does.
+  string description;
+
+  // JSON Schema defining the tool's input parameters as structured data.
+  mojo_base.mojom.DictionaryValue input_schema;
+};
+
+// Represents a tool call requested by the model during generation.
+[Stable]
+struct ToolCall {
+  // Unique identifier for this tool call within the session.
+  string call_id;
+
+  // Name of the tool to invoke.
+  string name;
+
+  // Arguments as structured data fitting the tool's input schema.
+  mojo_base.mojom.DictionaryValue arguments;
+};
+
+// Represents a tool response (result from tool execution).
+[Stable]
+struct ToolResponse {
+  // Matches the call_id from the corresponding tool call.
+  string call_id;
+
+  // Name of the tool that was executed.
+  string name;
+
+  // Result data as structured value (success case).
+  // Format: array of result values from tool execution.
+  // Mutually exclusive with error_message.
+  mojo_base.mojom.Value? result;
+
+  // Error message (error case).
+  // Mutually exclusive with result.
+  string? error_message;
+};
+
 [Stable]
 struct AudioData {
   // Number of channels.
@@ -378,6 +566,20 @@ struct AudioData {
 struct SpeechRecognitionResult {
   string transcript;
   bool is_final;
+
+  [MinVersion=8]
+  mojo_base.mojom.TimeDelta? audio_start_time;
+  [MinVersion=8]
+  mojo_base.mojom.TimeDelta? audio_end_time;
+};
+
+// Errors yielded by `AsrStream()`, a `Session` may provide these values as a
+// custom reason when disconnecting the `AsrStreamResponder` pipe.
+[Stable, Extensible]
+enum AsrError {
+  [Default] kUnknown = 0,
+  // Initialization failed (e.g. audio encoder unavailable).
+  kInitializationFailed = 1,
 };
 
 // Interface used for listening for ASR transcription results.
@@ -390,6 +592,8 @@ interface AsrStreamResponder {
 [Stable]
 struct AsrStreamOptions {
   uint32 sample_rate_hz = 0;
+  [MinVersion=7]
+  string? language;
 };
 
 // Used to feed audio into an ASR stream.

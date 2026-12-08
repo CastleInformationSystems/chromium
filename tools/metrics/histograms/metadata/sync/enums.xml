@@ -26,42 +26,6 @@ chromium-metrics-reviews@google.com.
 
 <enums>
 
-<enum name="AndroidExplicitPassphrasePlatformApiResponse">
-  <summary>
-    Non-exhaustive set of possible responses for the the API internally called
-    by ExplicitPassphrasePlatformClient (see class docs).
-  </summary>
-  <int value="-1" label="Error: Unknown"/>
-  <int value="0" label="Success or data already decrypted"/>
-  <int value="4" label="Error: SIGN_IN_REQUIRED"/>
-  <int value="5" label="Error: INVALID_ACCOUNT"/>
-  <int value="6" label="Error: RESOLUTION_REQUIRED"/>
-  <int value="7" label="Error: NETWORK_ERROR"/>
-  <int value="8" label="Error: INTERNAL_ERROR"/>
-  <int value="10" label="Error: DEVELOPER_ERROR"/>
-  <int value="17" label="Error: API_NOT_CONNECTED"/>
-  <int value="19" label="Error: REMOTE_EXCEPTION"/>
-  <int value="20" label="Error: CONNECTION_SUSPENDED_DURING_CALL"/>
-  <int value="22" label="Error: RECONNECTION_TIMED_OUT"/>
-  <int value="11000" label="Error: PASSPHRASE_REQUIRED"/>
-  <int value="11001" label="Error: WRONG_PASSPHRASE"/>
-  <int value="11004" label="Error: ACCESS_DENIED"/>
-  <int value="11005" label="Error: AUTH_ERROR_RESOLVABLE"/>
-  <int value="11006" label="Error: AUTH_ERROR_UNRESOLVABLE"/>
-  <int value="11008" label="Error: BAD_REQUEST"/>
-  <int value="11009" label="Error: BACKEND_GENERIC"/>
-  <int value="11010" label="Error: BACKEND_RESOURCE_EXHAUSTED"/>
-  <int value="11011" label="Error: INVALID_DATA"/>
-  <int value="11012" label="Error: UNMAPPED_ERROR_CODE"/>
-  <int value="11013" label="Error: UNEXPECTED_ERROR"/>
-  <int value="11014" label="Error: KEY_RETRIEVAL_REQUIRED"/>
-  <int value="43502" label="Error: CHROME_SYNC_API_CALL_ERROR"/>
-  <int value="43504" label="Error: ERROR_WHILE_DOING_LEAK_CHECK_SERVICE_GRPC"/>
-  <int value="43507" label="Error: REQUIRED_SYNCED_ACCOUNT_MISSING"/>
-  <int value="43508" label="Error: LEAK_CHECK_SERVICE_AUTH_ERROR"/>
-  <int value="43509" label="Error: LEAK_CHECK_SERVICE_RESOURCE_EXHAUSTED"/>
-</enum>
-
 <enum name="BatchUploadDialogCloseReason">
   <int value="0" label="Save in account clicked"/>
   <int value="1" label="Cancel clicked"/>
@@ -175,6 +139,9 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Sync Not Configured + LocalDeviceInfo Missing">
     DeviceInfoTracker available, but both LocalDeviceInfo is missing and Sync is
     not configured.
+  </int>
+  <int value="5" label="Waiting for initial sync">
+    Sync is configured but initial preferences have not been downloaded.
   </int>
 </enum>
 
@@ -301,23 +268,6 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(/components/sync_bookmarks/bookmark_model_merger.cc:RemoteBookmarkUpdateError) -->
 
-<!-- LINT.IfChange(SessionSpecificsInvalidReason) -->
-
-<enum name="SessionSpecificsInvalidReason">
-  <summary>
-    The validity (or reason for non-validity) of a SessionSpecifics.
-  </summary>
-  <int value="0" label="Missing session_tag"/>
-  <int value="1" label="Both header and tab specified"/>
-  <int value="2" label="Neither header nor tab specified"/>
-  <int value="3" label="Tab with invalid tab_node_id"/>
-  <int value="4" label="Tab with invalid tab_id"/>
-  <int value="5" label="Header with duplicate tab IDs"/>
-  <int value="6" label="Header with tab_node_id"/>
-</enum>
-
-<!-- LINT.ThenChange(/components/sync_sessions/session_store.h:SessionSpecificsInvalidReason) -->
-
 <enum name="SyncablePref">
 <!-- LINT.IfChange(CommonSyncablePref) -->
 
@@ -399,8 +349,8 @@ chromium-metrics-reviews@google.com.
   <int value="74" label="AutoPinNewTabGroups"/>
   <int value="75" label="ShowGoogleLensShortcut"/>
   <int value="76" label="(obsolete) SharingVapidKey2"/>
-  <int value="77" label="FirstPlusAddressCreationTime"/>
-  <int value="78" label="LastPlusAddressFillingTime"/>
+  <int value="77" label="(obsolete) FirstPlusAddressCreationTime"/>
+  <int value="78" label="(obsolete) LastPlusAddressFillingTime"/>
   <int value="79" label="SafeBrowsingEnhanced"/>
   <int value="80" label="FacilitatedPaymentsEwallet"/>
   <int value="81" label="AutofillBnplEnabled"/>
@@ -431,9 +381,33 @@ chromium-metrics-reviews@google.com.
   <int value="107" label="CrossDeviceTipsHomeModuleEnabled"/>
   <int value="108" label="CrossDeviceMagicStackHomeModuleEnabled"/>
   <int value="109" label="ShowAiModeOmniboxButton"/>
-  <int value="110" label="AutofillAiSyncedOptInStatus"/>
+  <int value="110" label="(obsolete) AutofillAiSyncedOptInStatus"/>
   <int value="111" label="iOSPromoReminder"/>
   <int value="112" label="AutofillAiReauthBeforeViewingSensitiveData"/>
+  <int value="113" label="(obsolete) DriveDisclaimerAccepted"/>
+  <int value="114" label="AutofillAiShoppingEntitiesEnabled"/>
+  <int value="115" label="PrefTranslateRecentTargets"/>
+  <int value="116" label="BookmarkBarVisibilityState"/>
+  <int value="117" label="SyncableAccountScopedPrefForTesting"/>
+  <int value="118" label="(obsolete) AutofillAtMemoryTriggerInfo"/>
+  <int value="119" label="AutofillGmailOtpFillingEnabled"/>
+  <int value="120" label="AutofillGmailOtpFillingActivationDismissalTimestamp"/>
+  <int value="121" label="DriveConsentState"/>
+  <int value="122" label="AutofillAiPrivateInferenceOptInStatus"/>
+  <int value="123" label="AutofillWalletReminderNoticeShown"/>
+  <int value="124" label="AutofillAtMemoryDoubleCtrlTriggerEnabled"/>
+  <int value="125" label="AutofillAtMemoryShortcut"/>
+  <int value="126" label="SubscriptionEligibilitySubscriptionBenefits"/>
+  <int value="127" label="CustomLinksInitializedMobile"/>
+  <int value="128" label="CustomLinksListMobile"/>
+  <int value="129" label="SiteTokenProviderPref"/>
+  <int value="130" label="ReaderForAccessibility"/>
+  <int value="131" label="SafeBrowsingNoProtectionDisabledTimestamp"/>
+  <int value="132" label="SafeBrowsingPreNoProtectionState"/>
+  <int value="133" label="SafeBrowsingNoProtectionDisabledPermanently"/>
+  <int value="134" label="SafeBrowsingNoProtectionReminderDismissed"/>
+  <int value="135" label="SafeBrowsingNoProtectionReminderLastShown"/>
+  <int value="136" label="SafeBrowsingNoProtectionReminderCount"/>
 <!-- LINT.ThenChange(/components/sync_preferences/common_syncable_prefs_database.cc:CommonSyncablePref)-->
 
 <!-- LINT.IfChange(ChromeSyncablePref) -->
@@ -454,7 +428,7 @@ chromium-metrics-reviews@google.com.
   <int value="100013" label="HatsSurveyMetadata"/>
   <int value="100014" label="HomePage"/>
   <int value="100015" label="HomePageIsNewTabPage"/>
-  <int value="100016" label="NtpCustomBackgroundDict"/>
+  <int value="100016" label="(obsolete) NtpCustomBackgroundDict"/>
   <int value="100017" label="LiveCaptionBubbleExpanded"/>
   <int value="100018" label="(Obsolete) LiveCaptionBubblePinned"/>
   <int value="100019" label="LiveCaptionEnabled"/>
@@ -538,7 +512,7 @@ chromium-metrics-reviews@google.com.
   <int value="100090" label="ProjectorViewerOnboardingShowCount"/>
   <int value="100091" label="ShelfAlignment"/>
   <int value="100092" label="ShelfAutoHideBehavior"/>
-  <int value="100093" label="SuggestedContentEnabled"/>
+  <int value="100093" label="(obsolete) SuggestedContentEnabled"/>
   <int value="100094" label="SyncableWallpaperInfo"/>
   <int value="100095" label="TapDraggingEnabled"/>
   <int value="100096" label="TapToClickEnabled"/>
@@ -647,7 +621,7 @@ chromium-metrics-reviews@google.com.
   <int value="100193" label="ProfileDefaultContentSettingValuesPopups"/>
   <int value="100194"
       label="ProfileDefaultContentSettingValuesWindowPlacement"/>
-  <int value="100195" label="WebauthnCablev2Pairings"/>
+  <int value="100195" label="(obsolete) WebauthnCablev2Pairings"/>
   <int value="100196" label="DynamicColorColorScheme"/>
   <int value="100197" label="DynamicColorSeedColor"/>
   <int value="100198" label="LongPressDiacritics"/>
@@ -672,11 +646,11 @@ chromium-metrics-reviews@google.com.
   <int value="100216" label="SixPackKeyInsertNotificationsRemaining"/>
   <int value="100217" label="LiveCaptionMaskOffensiveWords"/>
   <int value="100218" label="AshSessionTimeOfLastActivation"/>
-  <int value="100219" label="BrowserColorScheme"/>
-  <int value="100220" label="BrowserColorVariant"/>
-  <int value="100221" label="GrayscaleThemeEnabled"/>
-  <int value="100222" label="UserColor"/>
-  <int value="100223" label="BlockAll3pcToggleEnabled"/>
+  <int value="100219" label="(obsolete) BrowserColorScheme"/>
+  <int value="100220" label="(obsolete) BrowserColorVariant"/>
+  <int value="100221" label="(obsolete) GrayscaleThemeEnabled"/>
+  <int value="100222" label="(obsolete) UserColor"/>
+  <int value="100223" label="(Obsolete) BlockAll3pcToggleEnabled"/>
   <int value="100224" label="(Obsolete) TrackingProtectionLevel"/>
   <int value="100225" label="UserSpeakOnMuteDetectionEnabled"/>
   <int value="100226" label="ShouldShowSpeakOnMuteOptInNudge"/>
@@ -739,11 +713,12 @@ chromium-metrics-reviews@google.com.
   <int value="100271" label="AccessibilityFaceGazeGesturesToConfidence"/>
   <int value="100272" label="ShelfGeminiAppPinRolls"/>
   <int value="100273"
-      label="ProfileContentSettingsExceptionsTrackingProtection"/>
+      label="(obsolete) ProfileContentSettingsExceptionsTrackingProtection"/>
   <int value="100274"
-      label="ProfileContentSettingsPartitionedExceptionsTrackingProtection"/>
+      label="(obsolete)
+             ProfileContentSettingsPartitionedExceptionsTrackingProtection"/>
   <int value="100275"
-      label="ProfileDefaultContentSettingValuesTrackingProtection"/>
+      label="(obsolete) ProfileDefaultContentSettingValuesTrackingProtection"/>
   <int value="100276" label="ShowForwardButton"/>
   <int value="100277" label="AccessibilityMagnifierFollowsSts"/>
   <int value="100278" label="AccessibilityReadAnythingLanguagesEnabled"/>
@@ -798,7 +773,7 @@ chromium-metrics-reviews@google.com.
       label="OfficeMoveConfirmationShownForCloudToOneDriveSyncable"/>
   <int value="100323" label="PinnedCastMigrationComplete"/>
   <int value="100324" label="AccessibilityAXTreeFixingEnabled"/>
-  <int value="100325" label="TabSearchMigrationComplete"/>
+  <int value="100325" label="(obsolete) TabSearchMigrationComplete"/>
   <int value="100326" label="ReadAloudPlaybackMode"/>
   <int value="100327" label="PinSplitTabButton"/>
   <int value="100328" label="GlicRolloutEligibility"/>
@@ -845,7 +820,7 @@ chromium-metrics-reviews@google.com.
   <int value="100369" label="PinContextualTaskButton"/>
   <int value="100370" label="AccessibilityReadAnythingOmniboxChipIgnoredCount"/>
   <int value="100371" label="AccessibilityReadAnythingLineFocus"/>
-  <int value="100372" label="ProjectsPanelEntrypointEnabled"/>
+  <int value="100372" label="OrganizerPanelEntrypointEnabled"/>
   <int value="100373" label="iOSTabGroupsPromoLastImpressionTimestamp"/>
   <int value="100374" label="iOSTabGroupsPromoImpressionsCounter"/>
   <int value="100375" label="iOSTabGroupsPromoOptOut"/>
@@ -853,6 +828,16 @@ chromium-metrics-reviews@google.com.
   <int value="100377" label="iOSPriceTrackingPromoImpressionsCounter"/>
   <int value="100378" label="iOSPriceTrackingPromoOptOut"/>
   <int value="100379" label="AccessibilityReadAnythingLineFocusEnabledMode"/>
+  <int value="100380" label="AppRatingPromptShown"/>
+  <int value="100381"
+      label="AccessibilityReadAnythingLastOpenedPresentationState"/>
+  <int value="100382" label="ProfileContentSettingsExceptionsInlineCueMenu"/>
+  <int value="100383"
+      label="ProfileContentSettingsPartitionedExceptionsInlineCueMenu"/>
+  <int value="100384" label="ProfileDefaultContentSettingValuesInlineCueMenu"/>
+  <int value="100385" label="ExtensionsPinnedByDefault"/>
+  <int value="100386" label="AudioFocusEnforcementEnabled"/>
+  <int value="100387" label="TtcAutoPinnedMigration"/>
 <!-- LINT.ThenChange(/chrome/browser/sync/prefs/chrome_syncable_prefs_database.cc:ChromeSyncablePref)-->
 
 <!-- LINT.IfChange(IosSyncablePref) -->
@@ -869,6 +854,17 @@ chromium-metrics-reviews@google.com.
   <int value="200009" label="TrackPricesOnTabsEnabled"/>
   <int value="200010" label="VoiceSearchLocale"/>
   <int value="200011" label="IOSBwgConsent"/>
+  <int value="200012" label="IOSGeminiLiveConsent"/>
+  <int value="200013" label="IOSGeminiLiveIntroPlayed"/>
+  <int value="200014" label="LevelUpCompletedTasks"/>
+  <int value="200015" label="LevelUpHighestLevel"/>
+  <int value="200016" label="LevelUpUIEnabled"/>
+  <int value="200017" label="LevelUpTabsDeclutteredStat"/>
+  <int value="200018" label="LevelUpPasswordsAutofilledStat"/>
+  <int value="200019" label="LevelUpPasswordsVerifiedStat"/>
+  <int value="200020" label="LevelUpPhotoSearchesPerformedStat"/>
+  <int value="200021" label="LevelUpOptIn"/>
+  <int value="200022" label="LevelUpNewTasksNotificationEnabled"/>
 <!-- LINT.ThenChange(/ios/chrome/browser/sync/model/prefs/ios_chrome_syncable_prefs_database.cc:IosSyncablePref)-->
 
 </enum>
@@ -890,6 +886,7 @@ chromium-metrics-reviews@google.com.
   <int value="11" label="Managed bookmark has sync metadata"/>
   <int value="12" label="Entity missing client tag hash"/>
   <int value="13" label="Entity missing favicon hash"/>
+  <int value="14" label="Invalid metadata (failed validation)"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/sync_bookmarks/synced_bookmark_tracker.h:SyncBookmarkModelMetadataCorruptionReason) -->
@@ -1045,7 +1042,7 @@ chromium-metrics-reviews@google.com.
   <int value="46" label="OS Preferences"/>
   <int value="47" label="OS Priority Preferences"/>
   <int value="48" label="Sharing Message"/>
-  <int value="49" label="Autofill Wallet Offer"/>
+  <int value="49" label="(Obsolete) Autofill Wallet Offer"/>
   <int value="50" label="Workspace Desk"/>
   <int value="51" label="History"/>
   <int value="52" label="Printers Authorization Servers"/>
@@ -1058,13 +1055,13 @@ chromium-metrics-reviews@google.com.
   <int value="59" label="Incoming Password Sharing Invitations"/>
   <int value="60" label="Outgoing Password Sharing Invitations"/>
   <int value="61" label="Autofill Wallet Credential"/>
-  <int value="62" label="WebAPKs"/>
+  <int value="62" label="(Obsolete) WebAPKs"/>
   <int value="63" label="Shared Tab Group Data"/>
   <int value="64" label="Collaboration Groups"/>
-  <int value="65" label="Plus Address"/>
+  <int value="65" label="(Obsolete) Plus Address"/>
   <int value="66" label="Product Comparison"/>
   <int value="67" label="Cookies"/>
-  <int value="68" label="Plus Address Settings"/>
+  <int value="68" label="(Obsolete) Plus Address Settings"/>
   <int value="69" label="Autofill Valuable"/>
   <int value="70" label="Shared Tab Group Account Data"/>
   <int value="71" label="SharedComment"/>
@@ -1075,14 +1072,20 @@ chromium-metrics-reviews@google.com.
   <int value="76" label="Skill"/>
   <int value="77" label="Gemini Thread"/>
   <int value="78" label="Themes (iOS)"/>
-  <int value="79" label="Accessibility Annotation"/>
+  <int value="79" label="(Obsolete) Accessibility Annotation"/>
+  <int value="80" label="Themes (Android)"/>
+  <int value="81" label="Encrypted Tab Context Container"/>
+  <int value="82" label="Encrypted Tab Context Item"/>
+  <int value="83" label="Notebook"/>
+  <int value="84" label="Journey"/>
+  <int value="85" label="Autofill Entity Suppression"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/sync/base/data_type.h:SyncDataTypes) -->
 
-<!-- LINT.IfChange(SyncDeviceStatisticsHistoryOptInSummary) -->
+<!-- LINT.IfChange(SyncDeviceStatisticsHistoryOptInDevicesSummary) -->
 
-<enum name="SyncDeviceStatisticsHistoryOptInSummary">
+<enum name="SyncDeviceStatisticsHistoryOptInDevicesSummary">
   <int value="0"
       label="Primary account is opted in to history on this device; no other
              devices exist"/>
@@ -1103,7 +1106,38 @@ chromium-metrics-reviews@google.com.
              on any other devices"/>
 </enum>
 
-<!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsHistoryOptInSummary) -->
+<!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsHistoryOptInDevicesSummary) -->
+
+<!-- LINT.IfChange(SyncDeviceStatisticsHistoryOptInPlatformsSummary) -->
+
+<enum name="SyncDeviceStatisticsHistoryOptInPlatformsSummary">
+  <int value="0"
+      label="Primary account is opted in to history on the current platform
+             (one or more devices, not necessarily including the current
+             one); no devices with other platforms exist"/>
+  <int value="1"
+      label="Primary account is NOT opted in to history on any device
+             matching the current platform; no devices with other platforms
+             exist"/>
+  <int value="2"
+      label="Primary account is opted in to history on both the current
+             platform (one or more devices, not necessarily including the
+             current one) and at least one device with a different platform"/>
+  <int value="3"
+      label="Primary account is opted in to history on the current platform
+             (one or more devices, not necessarily including the current
+             one), but not on any device with a different platform"/>
+  <int value="4"
+      label="Primary account is NOT opted in to history on any device
+             matching the current platform, but it IS opted in on at least
+             one device with a different platform"/>
+  <int value="5"
+      label="Primary account is NOT opted in to history on any device
+             matching the current platform, nor on any device with a
+             different platform"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsHistoryOptInPlatformsSummary) -->
 
 <!-- LINT.IfChange(SyncDeviceStatisticsMultiDeviceReadiness) -->
 
@@ -1121,6 +1155,57 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsMultiDeviceReadiness) -->
+
+<!-- LINT.IfChange(SyncDeviceStatisticsMultiPlatformOutcome) -->
+
+<enum name="SyncDeviceStatisticsMultiPlatformOutcome">
+  <int value="0"
+      label="Primary account has devices with other platforms; no non-primary
+             accounts"/>
+  <int value="1"
+      label="Primary account does not have devices with other platforms; no
+             non-primary accounts"/>
+  <int value="2"
+      label="Primary account has devices with other platforms; at least one
+             non-primary account has devices with other platforms"/>
+  <int value="3"
+      label="Primary account has devices with other platforms; at least one
+             non-primary account exists, but none of them have devices with
+             other platforms"/>
+  <int value="4"
+      label="Primary account does not have devices with other platforms; at
+             least one non-primary account has devices with other platforms"/>
+  <int value="5"
+      label="Primary account does not have devices with other platforms; at
+             least one non-primary account exists, but none of them have
+             devices with other platforms"/>
+  <int value="6"
+      label="Primary account does not exist; at least one non-primary account
+             has devices with other platforms"/>
+  <int value="7"
+      label="Primary account does not exist; at least one non-primary account
+             exists, but none of them have devices with other platforms"/>
+  <int value="8" label="No accounts"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsMultiPlatformOutcome) -->
+
+<!-- LINT.IfChange(SyncDeviceStatisticsMultiPlatformReadiness) -->
+
+<enum name="SyncDeviceStatisticsMultiPlatformReadiness">
+  <int value="0" label="Signed out (no primary account)"/>
+  <int value="1"
+      label="Single-platform (primary account does not have other platforms)"/>
+  <int value="2"
+      label="Multi-platform without history (primary account has devices with
+             other platforms, but is missing history opt-in across platforms)"/>
+  <int value="3"
+      label="Multi-platform with history (primary account has devices with
+             other platforms, and both the current device and at least one
+             device with a different platform have history opt-in)"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsMultiPlatformReadiness) -->
 
 <!-- LINT.IfChange(SyncDeviceStatisticsOutcome) -->
 
@@ -1166,6 +1251,29 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsPlatform) -->
+
+<!-- LINT.IfChange(SyncDeviceStatisticsPlatformAndFormFactor) -->
+
+<enum name="SyncDeviceStatisticsPlatformAndFormFactor">
+  <int value="0" label="Windows Desktop"/>
+  <int value="1" label="Windows Other Form Factor"/>
+  <int value="2" label="Mac Desktop"/>
+  <int value="3" label="Mac Other Form Factor"/>
+  <int value="4" label="Linux Desktop"/>
+  <int value="5" label="Linux Other Form Factor"/>
+  <int value="6" label="ChromeOS Desktop"/>
+  <int value="7" label="ChromeOS Tablet"/>
+  <int value="8" label="ChromeOS Other Form Factor"/>
+  <int value="9" label="Android Phone"/>
+  <int value="10" label="Android Tablet"/>
+  <int value="11" label="Android Desktop"/>
+  <int value="12" label="Android Other Form Factor"/>
+  <int value="13" label="iOS Phone"/>
+  <int value="14" label="iOS Tablet"/>
+  <int value="15" label="iOS Other Form Factor"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/sync/service/device_statistics_tracker.h:SyncDeviceStatisticsPlatformAndFormFactor) -->
 
 <!-- LINT.IfChange(SyncDeviceStatisticsRequestOutcome) -->
 
@@ -1261,6 +1369,7 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="Sync needs trusted vault key"/>
   <int value="7" label="Sync trusted vault recoverability degraded"/>
   <int value="8" label="Bookmarks limit exceeded"/>
+  <int value="9" label="Device management error"/>
 </enum>
 
 <!-- LINT.ThenChange(/ios/chrome/browser/settings/model/sync/utils/sync_util.mm:SyncErrorInfobarTypes) -->
@@ -1303,7 +1412,7 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Button clicked"/>
 </enum>
 
-<!-- LINT.ThenChange(/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SyncSettingsUtils.java:SyncErrorUiAction) -->
+<!-- LINT.ThenChange(/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/SyncSettingsUtils.java:SyncErrorUiAction) -->
 
 <!-- LINT.IfChange(SyncFeatureOrTransport) -->
 
@@ -1525,19 +1634,23 @@ chromium-metrics-reviews@google.com.
   <int value="104" label="kNigoriInvalidPassphraseTransition"/>
   <int value="105" label="kNigoriInvalidSpecifics"/>
   <int value="106" label="kNigoriMissingKeystoreKeysDuringInitialSync"/>
-  <int value="107" label="kNigoriMissingLastTrustedVaultKeyInKeybag"/>
-  <int value="108" label="kNigoriMissingNewDefaultKeyInKeybag"/>
-  <int value="121" label="kPlusAddressAddOrUpdateProfileFailed"/>
-  <int value="122" label="kPlusAddressClearProfilesFailed"/>
-  <int value="123" label="kPlusAddressDatabaseInitFailed"/>
-  <int value="124" label="kPlusAddressMetadataReadFailed"/>
-  <int value="125" label="kPlusAddressRemoveProfileFailed"/>
-  <int value="126" label="kPlusAddressSettingFailedToParseSpecifics"/>
-  <int value="127" label="kPlusAddressTransactionBeginFailedOnDisableSync"/>
-  <int value="128" label="kPlusAddressTransactionBeginFailedOnIncrementalSync"/>
-  <int value="129" label="kPlusAddressTransactionCommitFailedOnDisableSync"/>
+  <int value="107" label="kNigoriMissingLastPrimaryKeyInKeybag"/>
+  <int value="108" label="kNigoriMissingNewPrimaryKeyInKeybag"/>
+  <int value="121" label="(Obsolete) kPlusAddressAddOrUpdateProfileFailed"/>
+  <int value="122" label="(Obsolete) kPlusAddressClearProfilesFailed"/>
+  <int value="123" label="(Obsolete) kPlusAddressDatabaseInitFailed"/>
+  <int value="124" label="(Obsolete) kPlusAddressMetadataReadFailed"/>
+  <int value="125" label="(Obsolete) kPlusAddressRemoveProfileFailed"/>
+  <int value="126"
+      label="(Obsolete) kPlusAddressSettingFailedToParseSpecifics"/>
+  <int value="127"
+      label="(Obsolete) kPlusAddressTransactionBeginFailedOnDisableSync"/>
+  <int value="128"
+      label="(Obsolete) kPlusAddressTransactionBeginFailedOnIncrementalSync"/>
+  <int value="129"
+      label="(Obsolete) kPlusAddressTransactionCommitFailedOnDisableSync"/>
   <int value="130"
-      label="kPlusAddressTransactionCommitFailedOnIncrementalSync"/>
+      label="(Obsolete) kPlusAddressTransactionCommitFailedOnIncrementalSync"/>
   <int value="131" label="(Obsolete) kPowerBookmarkDatabaseCommitFailed"/>
   <int value="132" label="(Obsolete) kPowerBookmarkDatabaseInitFailed"/>
   <int value="133" label="(Obsolete) kPowerBookmarkFailedToBeginTransaction"/>
@@ -1601,6 +1714,10 @@ chromium-metrics-reviews@google.com.
   <int value="190" label="kAutofillValuableMetadataFailedToLoadMetadata"/>
   <int value="191" label="kDataTypeControllerInFailedState"/>
   <int value="192" label="kBookmarksLocalCountExceededLimitAfterInitialMerge"/>
+  <int value="193" label="kTabContextContainerFailedToDeserializeSpecifics"/>
+  <int value="194" label="kJourneysFailedToLoadMetadata"/>
+  <int value="195" label="kJourneysDatabaseError"/>
+  <int value="196" label="kAutofillEntitySuppressionEncryptionUnavailable"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/sync/model/model_error.h:Type) -->
@@ -1719,9 +1836,20 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="Don't undo: already completed or not necessary"/>
   <int value="8" label="Migrate forced"/>
   <int value="9" label="Don't migrate, auth error"/>
+  <int value="10"
+      label="Don't migrate, UndoChromeOsUseConsentLevelSignin enabled"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/browser_sync/sync_to_signin_migration.cc:SyncToSigninMigrationDecision) -->
+
+<!-- LINT.IfChange(SyncToSigninMigrationExecutionMode) -->
+
+<enum name="SyncToSigninMigrationExecutionMode">
+  <int value="0" label="Synchronous"/>
+  <int value="1" label="Asynchronous"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/browser_sync/sync_to_signin_migration.cc:SyncToSigninMigrationExecutionMode) -->
 
 <!-- LINT.IfChange(SyncToSigninMigrationExtensionsStep) -->
 
@@ -1736,6 +1864,25 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(/components/sync/base/data_type_histogram.h:SyncToSigninMigrationExtensionsStep) -->
+
+<!-- LINT.IfChange(SyncToSigninMigrationReadingListPrefMigrationState) -->
+
+<enum name="SyncToSigninMigrationReadingListPrefMigrationState">
+  <summary>
+    The state of the Reading List pref migration for a signed-in, non-syncing
+    user, as determined on startup by the fix-up for users who were migrated
+    from syncing to signed-in before the migration handled Reading List (see
+    crbug.com/568406887).
+  </summary>
+  <int value="0" label="Fix applied: toggle was unset and got enabled"/>
+  <int value="1" label="Handled by the Sync-to-Signin migration"/>
+  <int value="2" label="Toggle already explicitly set"/>
+  <int value="3" label="Fix needed but feature disabled: toggle still unset"/>
+  <int value="4" label="Profile was never migrated"/>
+  <int value="5" label="A different account was migrated"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/browser_sync/sync_to_signin_migration.cc:ReadingListPrefMigrationState) -->
 
 <!-- LINT.IfChange(SyncToSigninMigrationReadingListStep) -->
 
@@ -1819,18 +1966,6 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(/components/sync_user_events/user_event_service_impl.cc:SyncUserEventType) -->
 
-<!-- LINT.IfChange(ThemePrefInMigration) -->
-
-<enum name="ThemePrefInMigration">
-  <int value="0" label="kBrowserColorScheme"/>
-  <int value="1" label="kUserColor"/>
-  <int value="2" label="kBrowserColorVariant"/>
-  <int value="3" label="kGrayscaleThemeEnabled"/>
-  <int value="4" label="kNtpCustomBackgroundDict"/>
-</enum>
-
-<!-- LINT.ThenChange(/chrome/browser/themes/theme_syncable_service.h:ThemePrefInMigration) -->
-
 <!-- LINT.IfChange(TriggerRefreshSource) -->
 
 <enum name="TriggerRefreshSource">
@@ -1845,25 +1980,6 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(/components/sync/service/sync_service.h:TriggerRefreshSource) -->
 
-<!-- LINT.IfChange(TrustedVaultDegradedRecoverabilityValue) -->
-
-<enum name="TrustedVaultDegradedRecoverabilityValue">
-  <int value="0" label="Unknown"/>
-  <int value="1" label="Not degraded"/>
-  <int value="2" label="Degraded"/>
-</enum>
-
-<!-- LINT.ThenChange(/components/trusted_vault/proto/local_trusted_vault.proto:TrustedVaultDegradedRecoverabilityValue) -->
-
-<!-- LINT.IfChange(TrustedVaultHintDegradedRecoverabilityChangedReason) -->
-
-<enum name="TrustedVaultHintDegradedRecoverabilityChangedReason">
-  <int value="0" label="Recovery method added"/>
-  <int value="1" label="Persistent auth error resolved"/>
-</enum>
-
-<!-- LINT.ThenChange(/components/trusted_vault/trusted_vault_histograms.h:TrustedVaultHintDegradedRecoverabilityChangedReason) -->
-
 <!-- LINT.IfChange(TrustedVaultUserActionTrigger) -->
 
 <enum name="TrustedVaultUserActionTrigger">
@@ -1877,6 +1993,8 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="Password Manager keyboard accessory"/>
   <int value="8" label="Passkey Unlock Profile Menu"/>
   <int value="9" label="Passkey Authenticator Window"/>
+  <int value="10" label="Password Save Prompt"/>
+  <int value="11" label="GPM Settings Passkey Promo Card"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/trusted_vault/trusted_vault_client.h:TrustedVaultUserActionTrigger) -->
@@ -1895,6 +2013,8 @@ chromium-metrics-reviews@google.com.
   <int value="9" label="Needs UPM backend upgrade"/>
   <int value="10" label="Needs client upgrade"/>
   <int value="11" label="Bookmarks limit exceeded"/>
+  <int value="12" label="Device Management error"/>
+  <int value="13" label="Passkeys locked"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/sync/service/sync_service.h:UserActionableError) -->

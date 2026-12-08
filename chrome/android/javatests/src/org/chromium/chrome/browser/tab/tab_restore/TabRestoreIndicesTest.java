@@ -18,14 +18,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DoNotBatch;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.KeyUtils;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
@@ -41,9 +37,7 @@ import java.util.List;
 
 /** Tests for tab restoration using keyboard shortcuts. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @DoNotBatch(reason = "This test relies on native initialization")
-@EnableFeatures(ChromeFeatureList.RECENTLY_CLOSED_TABS_AND_WINDOWS)
 public class TabRestoreIndicesTest {
     private static final String PAGE_0 = "/chrome/test/data/android/about.html";
     private static final String PAGE_1 = "/chrome/test/data/android/simple.html";
@@ -125,7 +119,6 @@ public class TabRestoreIndicesTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testRestoreNonUndoableTab_Pinned() {
         List<Tab> tabs = getTabs();
         final Tab tab0 = tabs.get(0);
@@ -165,7 +158,6 @@ public class TabRestoreIndicesTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testRestoreNonUndoableTabs_Multiple_Pinned() {
         List<Tab> tabs = getTabs();
         final Tab tab0 = tabs.get(0);

@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "base/memory/raw_ptr.h"
 #include "content/common/content_export.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
@@ -32,6 +33,12 @@ enum AndroidMovementGranularity {
   ANDROID_ACCESSIBILITY_NODE_INFO_MOVEMENT_GRANULARITY_LINE = 4
 };
 
+// From androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+enum class ExtendedSelectionOffsetType {
+  OFFSET_TYPE_TEXT = 0,
+  OFFSET_TYPE_CHILD = 1,
+};
+
 // From android.view.accessibility.AccessibilityEvent in Java:
 enum {
   ANDROID_ACCESSIBILITY_EVENT_CONTENT_CHANGE_TYPE_UNDEFINED = 0,
@@ -39,6 +46,7 @@ enum {
   ANDROID_ACCESSIBILITY_EVENT_CONTENT_CHANGE_TYPE_PANE_TITLE = 8,
   ANDROID_ACCESSIBILITY_EVENT_TEXT_CHANGED = 16,
   ANDROID_ACCESSIBILITY_EVENT_CONTENT_CHANGE_TYPE_STATE_DESCRIPTION = 64,
+  ANDROID_ACCESSIBILITY_EVENT_CONTENT_CHANGE_TYPE_CONTENT_INVALID = 1024,
   ANDROID_ACCESSIBILITY_EVENT_TEXT_SELECTION_CHANGED = 8192,
   ANDROID_ACCESSIBILITY_EVENT_CONTENT_CHANGE_TYPE_EXPANDED = 16384,
   ANDROID_ACCESSIBILITY_EVENT_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY = 131072
@@ -54,7 +62,7 @@ enum {
 };
 
 class BrowserAccessibilityAndroid;
-class WebContentsAccessibilityAndroid;
+class WebContentsAccessibilityBase;
 
 class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
     : public ui::BrowserAccessibilityManager {
@@ -71,7 +79,7 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
 
   BrowserAccessibilityManagerAndroid(
       const ui::AXTreeUpdate& initial_tree,
-      base::WeakPtr<WebContentsAccessibilityAndroid> web_contents_accessibility,
+      base::WeakPtr<WebContentsAccessibilityBase> web_contents_accessibility,
       ui::AXNodeIdDelegate& node_id_delegate,
       ui::AXPlatformTreeManagerDelegate* delegate);
 
@@ -92,20 +100,8 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
     return nodes_already_cleared_;
   }
 
-  // By default, the tree is pruned for a better screen reading experience,
-  // including:
-  //   * If the node has only static text children
-  //   * If the node is focusable and has no focusable children
-  //   * If the node is a heading
-  // This can be turned off to generate a tree that more accurately reflects
-  // the DOM and includes style changes within these nodes.
-  void set_prune_tree_for_screen_reader(bool prune) {
-    prune_tree_for_screen_reader_ = prune;
-  }
-  bool prune_tree_for_screen_reader() { return prune_tree_for_screen_reader_; }
-
   void set_web_contents_accessibility(
-      base::WeakPtr<WebContentsAccessibilityAndroid> wcax) {
+      base::WeakPtr<WebContentsAccessibilityBase> wcax) {
     web_contents_accessibility_ = std::move(wcax);
   }
   void ResetWebContentsAccessibility();
@@ -132,13 +128,6 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
   void FireGeneratedEvent(ui::AXEventGenerator::Event event_type,
                           const ui::AXNode* node) override;
 
-  void FireAriaNotificationEvent(
-      ui::BrowserAccessibility* node,
-      const std::string& announcement,
-      ax::mojom::AriaNotificationPriority priority_property,
-      ax::mojom::AriaNotificationInterrupt interrupt_property,
-      const std::string& type) override;
-
   void FireLocationChanged(ui::BrowserAccessibility* node);
 
   // Helper functions to compute the next start and end index when moving
@@ -164,7 +153,40 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
 
   std::u16string GenerateAccessibilityNodeInfoString(int32_t unique_id);
 
-  std::optional<std::vector<std::string>> GetMetadataForTree() const;
+  struct AndroidPosition {
+    raw_ptr<BrowserAccessibilityAndroid> node = nullptr;
+    int offset = -1;
+    ExtendedSelectionOffsetType offset_type =
+        ExtendedSelectionOffsetType::OFFSET_TYPE_TEXT;
+  };
+
+  struct SelectionRange {
+    AndroidPosition anchor;
+    AndroidPosition focus;
+  };
+
+  // Returns the selection fitted to Android accessibility tree and Selection
+  // API restrictions. If the output has value, all fields of the
+  // `SelectionRange` are populated.
+  std::optional<SelectionRange> GetSelectionRange() const;
+
+  // Returns the manager of the frame that contains the focused node of the
+  // page that this frame belongs to (see `GetFocus()`), or the manager of the
+  // root frame if there is no focused node.
+  BrowserAccessibilityManagerAndroid* GetManagerForFocusedFrame() const;
+
+
+  // Clears the selection in this frame by sending a kSetSelection action
+  // anchored on the frame root with kNoSelectionOffset.
+  void ClearSelection();
+
+  // Creates an AXPosition for the given `node`, `offset`, and `offset_type`
+  // that are received from Android. Returns Null Position if the offset is not
+  // valid.
+  ui::BrowserAccessibility::AXPosition ConvertAndroidSelectionPositionToChrome(
+      BrowserAccessibilityAndroid* node,
+      int32_t offset,
+      ExtendedSelectionOffsetType offset_type);
 
  protected:
   std::unique_ptr<ui::BrowserAccessibility> CreateBrowserAccessibility(
@@ -183,7 +205,7 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
       bool root_changed,
       const std::vector<ui::AXTreeObserver::Change>& changes) override;
 
-  WebContentsAccessibilityAndroid* GetWebContentsAXFromRootManager() const;
+  WebContentsAccessibilityBase* GetWebContentsAXFromRootManager() const;
 
   // This gives BrowserAccessibilityManager::Create access to the class
   // constructor.
@@ -192,19 +214,31 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
   // Handle a hover event from the renderer process.
   void HandleHoverEvent(ui::BrowserAccessibility* node);
 
-  void FireDocumentSelectionChangedEvent(WebContentsAccessibilityAndroid* wcax);
+  void FireDocumentSelectionChangedEvent(WebContentsAccessibilityBase* wcax);
+
+  // Fires a text selection changed event on the root of the main frame, which
+  // is the node that exposes the selection of the page on Android.
+  void FireSelectionChangedOnMainFrameRoot(WebContentsAccessibilityBase* wcax);
+
+  // Given `node_id`, `offset`, and `affinity` which represent a selection
+  // position in Chrome accessibility tree, creates an appropriate selection
+  // position in Android accessibility tree. This is done by ensuring that the
+  // anchor node exists on Android (if not, moves to the highest leaf node which
+  // is ancestor of the node). Returns empty if conversion is not possible.
+  std::optional<AndroidPosition> ConvertChromeSelectionPositionToAndroid(
+      ui::AXNodeID node_id,
+      int offset,
+      ax::mojom::TextAffinity affinity,
+      bool is_backward) const;
 
   // A weak reference to WebContentsAccessibility for reaching Java layer.
   // Only the root manager has the reference. Should be accessed through
   // |GetWebContentsAXFromRootManager| rather than directly.
-  base::WeakPtr<WebContentsAccessibilityAndroid> web_contents_accessibility_;
-
-  // See docs for set_prune_tree_for_screen_reader, above.
-  bool prune_tree_for_screen_reader_;
+  base::WeakPtr<WebContentsAccessibilityBase> web_contents_accessibility_;
 
   // True if this instance should force enable the image descriptions feature
   // for testing. This allows us to mock generated image descriptions and test
-  // tree dumps for nodes without creating web_contents_accessibility_android.
+  // tree dumps for nodes without creating `WebContentsAccessibilityBase`.
   bool allow_image_descriptions_for_testing_ = false;
 
   // A set of |unique_id| values for nodes cleared from the cache

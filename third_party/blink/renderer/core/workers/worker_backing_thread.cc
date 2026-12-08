@@ -8,7 +8,6 @@
 
 #include "base/location.h"
 #include "base/synchronization/lock.h"
-#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/web/blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
@@ -105,12 +104,15 @@ void MemoryPressureNotificationToAllIsolates(v8::MemoryPressureLevel level) {
 }
 
 void SetBatterySaverModeForAllIsolates(bool battery_saver_mode_enabled) {
-  Thread::MainThread()
-      ->Scheduler()
-      ->ToMainThreadScheduler()
-      ->ForEachMainThreadIsolate([&](v8::Isolate* isolate) {
-        isolate->SetBatterySaverMode(battery_saver_mode_enabled);
-      });
+  MainThreadScheduler* main_thread_scheduler =
+      Thread::MainThread()->Scheduler()->ToMainThreadScheduler();
+  main_thread_scheduler->ForEachMainThreadIsolate([&](v8::Isolate* isolate) {
+    isolate->SetBatterySaverMode(battery_saver_mode_enabled);
+  });
+  // Store the process-global energy saver state on the main thread scheduler so
+  // it can gate energy-saver-only throttling (e.g. fullscreen video
+  // throttling).
+  main_thread_scheduler->SetBatterySaverEnabled(battery_saver_mode_enabled);
   WorkerBackingThread::SetBatterySaverModeForWorkerThreadIsolates(
       battery_saver_mode_enabled);
 }

@@ -35,6 +35,10 @@ static_library("signaling") {
     "iq_sender.h",
     "jingle_data_structures.cc",
     "jingle_data_structures.h",
+    "jingle_message_proto_converter.cc",
+    "jingle_message_proto_converter.h",
+    "jingle_message_struct_converter.cc",
+    "jingle_message_struct_converter.h",
     "jingle_message_xml_converter.cc",
     "jingle_message_xml_converter.h",
     "message_channel.cc",
@@ -43,8 +47,6 @@ static_library("signaling") {
     "message_tracker.cc",
     "message_tracker.h",
     "registration_manager.h",
-    "session_config.cc",
-    "session_config.h",
     "signal_strategy.cc",
     "signal_strategy.h",
     "signaling_address.cc",
@@ -56,10 +58,7 @@ static_library("signaling") {
     "xmpp_constants.h",
   ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//remoting/build/config:version",
-  ]
+  configs += [ "//remoting/build/config:version" ]
 
   public_deps = [
     "//remoting/proto",
@@ -113,14 +112,18 @@ source_set("unit_tests") {
     "corp_message_channel_strategy_unittest.cc",
     "corp_messaging_client_unittest.cc",
     "corp_signal_strategy_unittest.cc",
+    "ftl_device_id_provider_unittest.cc",
     "ftl_message_channel_strategy_unittest.cc",
     "ftl_messaging_client_unittest.cc",
     "ftl_registration_manager_unittest.cc",
+    "ftl_services_context_unittest.cc",
     "ftl_signal_strategy_unittest.cc",
     "iq_sender_unittest.cc",
     "jingle_data_structures_unittest.cc",
+    "jingle_message_proto_converter_unittest.cc",
+    "jingle_message_struct_converter_unittest.cc",
+    "jingle_message_xml_converter_unittest.cc",
     "message_tracker_unittest.cc",
-    "session_config_unittest.cc",
     "signaling_address_unittest.cc",
     "signaling_id_util_unittest.cc",
   ]

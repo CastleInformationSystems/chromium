@@ -10,6 +10,7 @@
 #include <array>
 #include <iosfwd>
 #include <list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,11 +18,13 @@
 
 #include "base/containers/span.h"
 #include "base/time/time.h"
-#include "components/autofill/core/browser/autofill_type.h"
+#include "build/buildflag.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/address.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
-#include "components/autofill/core/browser/data_model/addresses/contact_info.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
+#include "components/autofill/core/browser/data_model/addresses/company_info.h"
+#include "components/autofill/core/browser/data_model/addresses/email_info.h"
+#include "components/autofill/core/browser/data_model/addresses/name_info.h"
 #include "components/autofill/core/browser/data_model/addresses/phone_number.h"
 #include "components/autofill/core/browser/data_model/form_group.h"
 #include "components/autofill/core/browser/data_model/usage_history_information.h"
@@ -60,7 +63,7 @@ class AutofillProfile : public FormGroup {
     // migrate it to a kAccount profile on form submission.
     kLocalOrSyncable = 0,
     // The default type of new profiles for signed-in, account storage eligible
-    // users (most users are eligible, see `ContactInfoPreconditionChecker`).
+    // users (most users are eligible, see `ContactInfoDataTypeController`).
     // Addresses of this type are stored in the signed-in users account and are
     // available across devices through `ContactInfoSyncBridge`.
     kAccount = 1,
@@ -71,7 +74,7 @@ class AutofillProfile : public FormGroup {
     // Like kAccount addresses, kAccountHome and kAccountWork are read through
     // `ContactInfoSyncBridge` (but the latter two are not written, since they
     // are read-only). As a result, the same eligiblity criteria from
-    // `ContactInfoPreconditionChecker` apply.
+    // `ContactInfoDataTypeController` apply.
     // Users need to set a Home/Work addresses from outside of Chrome (e.g. in
     // MyAccount) for them to become available in Chrome. At most one of each
     // type can exist.
@@ -82,7 +85,7 @@ class AutofillProfile : public FormGroup {
     // A profile created from the sign-in user's account name and email address.
     // It it created from data of the `signin::IdentityManager` and not synced
     // through `ContactInfoSyncBridge`, so it isn't restricted by the
-    // `ContactInfoPreconditionChecker`'s eligibility criteria (but it does
+    // `ContactInfoDataTypeController`'s eligibility criteria (but it does
     // respect the "Addresses and more" sync setting).
     // Like kAccountHome and kAccountWork, kAccountNameEmail is read-only in
     // Chrome and at most one kAccountNameEmail can exist.
@@ -93,19 +96,26 @@ class AutofillProfile : public FormGroup {
     kMaxValue = kAccountNameEmail,
   };
 
+  // Result of merging another profile into this profile via `MergeDataFrom()`.
+  enum class ProfileMergeResult {
+    // The merge failed, either because profiles are not mergeable or
+    // because merging one of the sub-components failed. The target profile is
+    // unchanged.
+    kMergeFailed = 0,
+    // The merge succeeded and the target profile was modified.
+    kMergeSucceededWithModification = 1,
+    // The merge succeeded and the target profile was not modified.
+    kMergeSucceededWithoutModification = 2,
+    kMaxValue = kMergeSucceededWithoutModification,
+  };
+
   // These fields are, by default, the only candidates for being added to the
   // list of profile labels. Note that the call to generate labels can specify a
   // custom set of fields, in which case such set would be used instead of this
   // one.
   // TODO(crbug.com/380273791): Change this into a FieldTypeSet once the
   // priority is not decided by the order of these entries anymore.
-  static constexpr auto kDefaultDistinguishingFieldsForLabels =
-      std::to_array<FieldType>(
-          {NAME_FULL, ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2,
-           ADDRESS_HOME_DEPENDENT_LOCALITY, ADDRESS_HOME_CITY,
-           ADDRESS_HOME_STATE, ADDRESS_HOME_ZIP, ADDRESS_HOME_SORTING_CODE,
-           ADDRESS_HOME_COUNTRY, EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER,
-           COMPANY_NAME});
+  static base::span<const FieldType> DefaultDistinguishingFieldsForLabels();
 
   // All FieldTypes stored for an AutofillProfile in the local_addresses or
   // contact_info table (depending on the profile source) in AutofillTable.
@@ -154,8 +164,7 @@ class AutofillProfile : public FormGroup {
   // Android/Java API.
 #if BUILDFLAG(IS_ANDROID)
   // Create a new Java AutofillProfile instance.
-  base::android::ScopedJavaLocalRef<jobject> CreateJavaObject(
-      std::string_view app_locale) const;
+  base::android::ScopedJavaLocalRef<jobject> CreateJavaObject() const;
 
   // Given a Java AutofillProfile object, create an equivalent C++ instance.
   // Java profile can represent either a new or an existing address profile
@@ -175,22 +184,16 @@ class AutofillProfile : public FormGroup {
   void GetMatchingTypes(std::u16string_view text,
                         std::string_view app_locale,
                         FieldTypeSet* matching_types) const override;
-  using FormGroup::GetInfo;
-  std::u16string GetInfo(const AutofillType& type,
+  std::u16string GetInfo(FieldType type,
                          std::string_view app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
   void SetRawInfoWithVerificationStatus(FieldType type,
                                         std::u16string_view value,
                                         VerificationStatus status) override;
-  // TODO(crbug.com/40264633): Change `AutofillType` into `FieldType`.
-  bool SetInfoWithVerificationStatus(const AutofillType& type,
-                                     std::u16string_view value,
-                                     std::string_view app_locale,
-                                     VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(FieldType type,
                                      std::u16string_view value,
                                      std::string_view app_locale,
-                                     VerificationStatus status);
+                                     VerificationStatus status) override;
   VerificationStatus GetVerificationStatus(const FieldType type) const override;
   FieldTypeSet GetSupportedTypes() const override;
 
@@ -216,10 +219,6 @@ class AutofillProfile : public FormGroup {
 
   // Returns true if there are no values (field types) set.
   bool IsEmpty(std::string_view app_locale) const;
-
-  // Returns true if the `type` of data in this profile is present, but invalid.
-  // Otherwise returns false.
-  bool IsPresentButInvalid(FieldType type) const;
 
   // Comparison for Sync.  Returns 0 if the profile is the same as `this`,
   // or < 0, or > 0 if it is different.  The implied ordering can be used for
@@ -266,11 +265,13 @@ class AutofillProfile : public FormGroup {
   // Expects that the profiles have the same guid.
   void OverwriteDataFromForLegacySync(const AutofillProfile& profile);
 
-  // Merges the data from `this` profile and the given `profile` into `this`
-  // profile. Expects that `this` and `profile` have already been deemed
-  // mergeable by an AutofillProfileComparator.
-  bool MergeDataFrom(const AutofillProfile& profile,
-                     std::string_view app_locale);
+  // Merges the data from `profile` into `this` profile if they are mergeable.
+  // Returns a `ProfileMergeResult` indicating whether the merge succeeded and
+  // whether `this` was modified. If mergeable, modifies `this` in-place.
+  // Merging two `kAccountNameEmail` profiles will never happen, since there can
+  // be at most one of them at any given time.
+  [[nodiscard]] ProfileMergeResult MergeDataFrom(const AutofillProfile& profile,
+                                                 std::string_view app_locale);
 
   // Creates a differentiating label for each of the `profiles`.
   // Labels consist of the minimal differentiating combination of:
@@ -382,13 +383,6 @@ class AutofillProfile : public FormGroup {
 
   // Clears all specified `fields` from the profile.
   void ClearFields(const FieldTypeSet& fields);
-
-  // If a regular name is written in phonetic spelling, the contents
-  // of the regular name tree should be moved to the phonetic name tree and the
-  // regular name tree should be cleared. The incorrect assignment happened in
-  // the past when we did not have proper support for phonetic names.
-  // TODO(crbug.com/359768803): Remove this method once the migration is done.
-  void MigrateRegularNameToPhoneticName();
 
   const ProfileTokenQuality& token_quality() const { return token_quality_; }
   ProfileTokenQuality& token_quality() { return token_quality_; }

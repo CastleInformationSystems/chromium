@@ -84,7 +84,6 @@ void BeginRasterCHROMIUMImmediate(GLfloat r,
                                   GLuint msaa_sample_count,
                                   gpu::raster::MsaaMode msaa_mode,
                                   GLboolean can_use_lcd_text,
-                                  GLboolean visible,
                                   GLfloat hdr_headroom,
                                   const GLbyte* mailbox) {
   const uint32_t size =
@@ -94,7 +93,7 @@ void BeginRasterCHROMIUMImmediate(GLfloat r,
           size);
   if (c) {
     c->Init(r, g, b, a, needs_clear, msaa_sample_count, msaa_mode,
-            can_use_lcd_text, visible, hdr_headroom, mailbox);
+            can_use_lcd_text, hdr_headroom, mailbox);
   }
 }
 
@@ -114,6 +113,14 @@ void RasterCHROMIUM(GLuint raster_shm_id,
 void EndRasterCHROMIUM() {
   raster::cmds::EndRasterCHROMIUM* c =
       GetCmdSpace<raster::cmds::EndRasterCHROMIUM>();
+  if (c) {
+    c->Init();
+  }
+}
+
+void FlushTileRasterGraphiteCommandsCHROMIUM() {
+  raster::cmds::FlushTileRasterGraphiteCommandsCHROMIUM* c =
+      GetCmdSpace<raster::cmds::FlushTileRasterGraphiteCommandsCHROMIUM>();
   if (c) {
     c->Init();
   }
@@ -150,7 +157,7 @@ void UnlockTransferCacheEntryINTERNAL(GLuint entry_type, GLuint entry_id) {
   }
 }
 
-void DeletePaintCachePathsINTERNALImmediate(GLsizei n, const GLuint* ids) {
+void DeletePaintCachePathsINTERNALImmediate(GLsizei n, const GLuint64* ids) {
   const uint32_t size =
       raster::cmds::DeletePaintCachePathsINTERNALImmediate::ComputeSize(n);
   raster::cmds::DeletePaintCachePathsINTERNALImmediate* c =
@@ -171,7 +178,7 @@ void DeletePaintCachePathsINTERNAL(GLsizei n,
   }
 }
 
-void DeletePaintCacheEffectsINTERNALImmediate(GLsizei n, const GLuint* ids) {
+void DeletePaintCacheEffectsINTERNALImmediate(GLsizei n, const GLuint64* ids) {
   const uint32_t size =
       raster::cmds::DeletePaintCacheEffectsINTERNALImmediate::ComputeSize(n);
   raster::cmds::DeletePaintCacheEffectsINTERNALImmediate* c =
@@ -296,7 +303,11 @@ void ReadbackARGBImagePixelsINTERNALImmediate(GLint src_x,
   }
 }
 
-void ReadbackYUVImagePixelsINTERNALImmediate(GLuint dst_width,
+void ReadbackYUVImagePixelsINTERNALImmediate(GLuint src_x,
+                                             GLuint src_y,
+                                             GLuint src_width,
+                                             GLuint src_height,
+                                             GLuint dst_width,
                                              GLuint dst_height,
                                              GLint shm_id,
                                              GLuint shm_offset,
@@ -313,8 +324,9 @@ void ReadbackYUVImagePixelsINTERNALImmediate(GLuint dst_width,
       GetImmediateCmdSpaceTotalSize<
           raster::cmds::ReadbackYUVImagePixelsINTERNALImmediate>(size);
   if (c) {
-    c->Init(dst_width, dst_height, shm_id, shm_offset, y_offset, y_stride,
-            u_offset, u_stride, v_offset, v_stride, mailbox);
+    c->Init(src_x, src_y, src_width, src_height, dst_width, dst_height, shm_id,
+            shm_offset, y_offset, y_stride, u_offset, u_stride, v_offset,
+            v_stride, mailbox);
   }
 }
 

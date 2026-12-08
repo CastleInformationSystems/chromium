@@ -5,6 +5,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_TIMING_ANIMATION_FRAME_TIMING_INFO_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_TIMING_ANIMATION_FRAME_TIMING_INFO_H_
 
+#include <utility>
+
 #include "base/time/time.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
@@ -12,6 +14,7 @@
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
 
@@ -92,7 +95,57 @@ class ScriptTimingInfo : public GarbageCollected<ScriptTimingInfo> {
   scoped_refptr<const SecurityOrigin> security_origin_;
 };
 
-class AnimationFrameTimingInfo
+// Base class for the conditional user timing entries recorded during an
+// animation frame.
+class ConditionalUserTimingInfo
+    : public GarbageCollected<ConditionalUserTimingInfo> {
+ public:
+  ConditionalUserTimingInfo(LocalDOMWindow* window,
+                            const AtomicString& name,
+                            base::TimeTicks start_time);
+  virtual ~ConditionalUserTimingInfo() = default;
+
+  virtual void Trace(Visitor*) const;
+
+  const AtomicString& Name() const { return name_; }
+  base::TimeTicks StartTime() const { return start_time_; }
+  // The window that created this entry. Weak, so a buffered entry that outlives
+  // its window reports null rather than keeping a detached window alive.
+  LocalDOMWindow* Window() const { return window_.Get(); }
+  // Origin of the window that created this entry. An observer must be from the
+  // same origin to read it.
+  const SecurityOrigin* GetSecurityOrigin() const {
+    return security_origin_.get();
+  }
+
+ private:
+  AtomicString name_;
+  base::TimeTicks start_time_;
+  WeakMember<LocalDOMWindow> window_;
+  scoped_refptr<const SecurityOrigin> security_origin_;
+};
+
+class ConditionalMarkInfo final : public ConditionalUserTimingInfo {
+ public:
+  using ConditionalUserTimingInfo::ConditionalUserTimingInfo;
+};
+
+class ConditionalMeasureInfo final : public ConditionalUserTimingInfo {
+ public:
+  ConditionalMeasureInfo(LocalDOMWindow* window,
+                         const AtomicString& name,
+                         base::TimeTicks start_time,
+                         base::TimeTicks end_time)
+      : ConditionalUserTimingInfo(window, name, start_time),
+        end_time_(end_time) {}
+
+  base::TimeTicks EndTime() const { return end_time_; }
+
+ private:
+  base::TimeTicks end_time_;
+};
+
+class AnimationFrameTimingInfo final
     : public GarbageCollected<AnimationFrameTimingInfo> {
  public:
   explicit AnimationFrameTimingInfo(base::TimeTicks start_time)
@@ -121,8 +174,27 @@ class AnimationFrameTimingInfo
     return scripts_;
   }
 
-  void SetScripts(const HeapVector<Member<ScriptTimingInfo>>& scripts) {
-    scripts_ = scripts;
+  void SetScripts(HeapVector<Member<ScriptTimingInfo>> scripts) {
+    scripts_ = std::move(scripts);
+  }
+
+  const HeapVector<Member<ConditionalMarkInfo>>& ConditionalMarks() const {
+    return conditional_marks_;
+  }
+
+  void SetConditionalMarks(
+      HeapVector<Member<ConditionalMarkInfo>> conditional_marks) {
+    conditional_marks_ = std::move(conditional_marks);
+  }
+
+  const HeapVector<Member<ConditionalMeasureInfo>>& ConditionalMeasures()
+      const {
+    return conditional_measures_;
+  }
+
+  void SetConditionalMeasures(
+      HeapVector<Member<ConditionalMeasureInfo>> conditional_measures) {
+    conditional_measures_ = std::move(conditional_measures);
   }
 
   const base::TimeDelta& TotalBlockingDuration() const {
@@ -153,9 +225,12 @@ class AnimationFrameTimingInfo
   void SetDidPause() { did_pause_ = true; }
   bool DidPause() const { return did_pause_; }
 
+  uint32_t ScriptCount() const { return script_count_; }
+  void SetScriptCount(uint32_t count) { script_count_ = count; }
+
   uint64_t GetTraceId() const;
 
-  virtual void Trace(Visitor*) const;
+  void Trace(Visitor*) const;
 
  private:
   // Measured at the beginning of the first task that caused a frame update,
@@ -185,12 +260,17 @@ class AnimationFrameTimingInfo
   base::TimeDelta layout_duration_;
 
   HeapVector<Member<ScriptTimingInfo>> scripts_;
+  HeapVector<Member<ConditionalMarkInfo>> conditional_marks_;
+  HeapVector<Member<ConditionalMeasureInfo>> conditional_measures_;
 
   // Id for the BeginFrame, which triggered this animation frame.
   viz::BeginFrameId begin_frame_id_;
 
   // Whether the LoAF included sync XHR or alerts (pause).
   bool did_pause_ = false;
+
+  // Number of JS entry points observed within this entry's interval.
+  uint32_t script_count_ = 0;
 
   // Unique ID used to tie together trace events for this animation frame.
   mutable uint64_t trace_id_ = 0;

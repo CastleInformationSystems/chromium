@@ -45,9 +45,7 @@ struct DowncastTraits<CSSDefaultNonInterpolableValue> {
 class CSSDefaultInterpolationType : public InterpolationType {
  public:
   explicit CSSDefaultInterpolationType(PropertyHandle property)
-      : InterpolationType(property) {
-    DCHECK(property.IsCSSProperty());
-  }
+      : InterpolationType(property) {}
 
   InterpolationValue MaybeConvertSingle(const PropertySpecificKeyframe&,
                                         const CSSInterpolationEnvironment&,
@@ -81,7 +79,8 @@ class CSSDefaultInterpolationType : public InterpolationType {
 
   void Apply(const InterpolableValue&,
              const NonInterpolableValue*,
-             CSSInterpolationEnvironment&) const final;
+             CSSInterpolationEnvironment&,
+             bool is_attr_tainted = false) const final;
 };
 
 }  // namespace blink

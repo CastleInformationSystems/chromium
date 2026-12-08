@@ -20,7 +20,7 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "content/public/browser/web_contents_observer.h"
 
-class Browser;
+class BrowserWindowInterface;
 class PrefService;
 
 // Key-value mapping type for survey's product specific bits data.
@@ -67,6 +67,8 @@ class HatsServiceDesktop : public HatsService {
 
     // Returns a weak pointer to this object.
     virtual base::WeakPtr<DelayedSurveyTask> GetWeakPtr();
+
+    const std::string& trigger() const { return trigger_; }
 
     bool operator<(const HatsServiceDesktop::DelayedSurveyTask& other) const {
       return trigger_ < other.trigger_ ? true
@@ -119,17 +121,25 @@ class HatsServiceDesktop : public HatsService {
 
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
+  // Product Specific Data keys that are attached to every survey by default.
+  // These match the keys used by HaTS on Android, see
+  // HatsNextSurveyController#getProductSpecificData. Surveys should not
+  // declare fields with these keys.
+  static constexpr char kChromeChannelPsdKey[] = "chrome_channel";
+  static constexpr char kChromeVersionPsdKey[] = "chrome_version";
+
   using HatsService::LaunchSurvey;
-  void LaunchSurvey(const std::string& trigger,
-                    base::OnceClosure success_callback,
-                    base::OnceClosure failure_callback,
-                    const SurveyBitsData& product_specific_bits_data,
-                    const SurveyStringData& product_specific_string_data,
-                    const std::optional<std::string>& supplied_trigger_id,
-                    const SurveyOptions& survey_options) override;
+  LaunchError LaunchSurvey(
+      const std::string& trigger,
+      base::OnceClosure success_callback,
+      base::OnceClosure failure_callback,
+      const SurveyBitsData& product_specific_bits_data,
+      const SurveyStringData& product_specific_string_data,
+      const std::optional<std::string>& supplied_trigger_id,
+      const SurveyOptions& survey_options) override;
 
   using HatsService::LaunchSurveyForWebContents;
-  void LaunchSurveyForWebContents(
+  LaunchError LaunchSurveyForWebContents(
       const std::string& trigger,
       content::WebContents* web_contents,
       const SurveyBitsData& product_specific_bits_data,
@@ -140,14 +150,14 @@ class HatsServiceDesktop : public HatsService {
       const SurveyOptions& survey_options) override;
 
   using HatsService::LaunchDelayedSurvey;
-  bool LaunchDelayedSurvey(
+  LaunchError LaunchDelayedSurvey(
       const std::string& trigger,
       int timeout_ms,
       const SurveyBitsData& product_specific_bits_data,
       const SurveyStringData& product_specific_string_data) override;
 
   using HatsService::LaunchDelayedSurveyForWebContents;
-  bool LaunchDelayedSurveyForWebContents(
+  LaunchError LaunchDelayedSurveyForWebContents(
       const std::string& trigger,
       content::WebContents* web_contents,
       int timeout_ms,
@@ -181,38 +191,38 @@ class HatsServiceDesktop : public HatsService {
 
  protected:
  private:
+  friend class HatsServiceDesktopProductSpecificDataTest;
   FRIEND_TEST_ALL_PREFIXES(HatsServiceProbabilityOne, SingleHatsNextDialog);
+
+  // Returns `product_specific_string_data` with the default Product Specific
+  // Data (Chrome channel and version) set. Survey configs can't declare the
+  // default keys (enforced by survey_config_unittest.cc), so the defaults
+  // never collide with survey-provided data.
+  static SurveyStringData AddDefaultProductSpecificData(
+      SurveyStringData product_specific_string_data);
 
   PrefService* GetPrefsForHatsMetadata() const;
 
   // Remove |task| from the set of |pending_tasks_|.
   void RemoveTask(const DelayedSurveyTask& task);
 
-  // Returns true is the survey trigger specified should be shown.
-  bool ShouldShowSurvey(const std::string& trigger) const;
+  // Returns the launch error for the given trigger and browser, performing all
+  // checks.
+  LaunchError RunLaunchChecks(BrowserWindowInterface* browser,
+                              const std::string& trigger) const;
 
-  // Returns true is the requested browser type matches the actual browser type.
+  // Helper for CanShowSurvey, performing browser-independent checks (except
+  // probability).
+  LaunchError RunCommonLaunchChecks(const std::string& trigger) const;
+
+  // Returns true if the requested browser type matches the actual browser type.
   bool IsRightBrowserType(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       hats::SurveyConfig::RequestedBrowserType requested_browser_type) const;
 
-  void LaunchSurveyForBrowser(
-      Browser* browser,
-      const std::string& trigger,
-      base::OnceClosure success_callback,
-      base::OnceClosure failure_callback,
-      const SurveyBitsData& product_specific_bits_data,
-      const SurveyStringData& product_specific_string_data,
-      const std::optional<std::string_view>& supplied_trigger_id =
-          std::nullopt);
-
-  // Check whether the survey is reachable and under capacity and show it.
-  // |success_callback| is called when the survey is shown to the user.
-  // |failure_callback| is called if the survey does not launch for any reason.
-  // The matches of field names with the `SurveyConfig` are CHECK
-  // enforced.
-  void CheckSurveyStatusAndMaybeShow(
-      Browser* browser,
+  // Shows the survey after checking all conditions are met.
+  LaunchError ShowSurvey(
+      BrowserWindowInterface* browser,
       const std::string& trigger,
       base::OnceClosure success_callback,
       base::OnceClosure failure_callback,

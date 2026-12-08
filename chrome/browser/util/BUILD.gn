@@ -16,6 +16,7 @@ android_library("java") {
     "android/java/src/org/chromium/chrome/browser/util/ChromePackageNameVariant.java",
     "android/java/src/org/chromium/chrome/browser/util/DefaultBrowserInfo.java",
     "android/java/src/org/chromium/chrome/browser/util/HashUtil.java",
+    "android/java/src/org/chromium/chrome/browser/util/MultiInstanceUtils.java",
     "android/java/src/org/chromium/chrome/browser/util/PictureInPictureWindowOptions.java",
     "android/java/src/org/chromium/chrome/browser/util/PlatformUtil.java",
     "android/java/src/org/chromium/chrome/browser/util/WindowFeatures.java",
@@ -23,6 +24,7 @@ android_library("java") {
   deps = [
     "//base:base_java",
     "//build/android:build_java",
+    "//chrome/browser/flags:java",
     "//components/browser_ui/util/android:java",
     "//components/embedder_support/android:util_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
@@ -44,6 +46,8 @@ generate_jni("jni_headers") {
 
 robolectric_library("junit_tests") {
   sources = [
+    "android/java/src/org/chromium/chrome/browser/util/AndroidTaskUtilsUnitTest.java",
+    "android/java/src/org/chromium/chrome/browser/util/BrowserUiUtilsUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/util/ChromeFileProviderTest.java",
     "android/java/src/org/chromium/chrome/browser/util/HashUtilTest.java",
     "android/java/src/org/chromium/chrome/browser/util/PlatformUtilTest.java",
@@ -54,10 +58,10 @@ robolectric_library("junit_tests") {
     "//base:base_java_test_support",
     "//base:base_junit_test_support",
     "//base/test:test_support_java",
+    "//chrome/browser/flags:java",
     "//chrome/test/android:chrome_java_unit_test_support",
     "//content/public/test/android:content_java_test_support",
     "//third_party/androidx:androidx_test_core_java",
-    "//third_party/androidx:androidx_test_runner_java",
     "//third_party/google-truth:google_truth_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",

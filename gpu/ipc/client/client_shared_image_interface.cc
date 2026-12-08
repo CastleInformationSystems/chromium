@@ -35,11 +35,10 @@ ClientSharedImageInterface::ClientSharedImageInterface(
 }
 
 ClientSharedImageInterface::~ClientSharedImageInterface() {
-  gpu::SyncToken sync_token;
   for (const auto& [mailbox, ref_count] : mailboxes_) {
     CHECK_GT(ref_count, 0);
     for (int i = 0; i < ref_count; i++) {
-      proxy_->DestroySharedImage(sync_token, mailbox);
+      proxy_->DestroySharedImage(std::vector<SyncToken>{}, mailbox);
     }
   }
 }
@@ -100,8 +99,8 @@ scoped_refptr<ClientSharedImage> ClientSharedImageInterface::CreateSharedImage(
     gpu::SurfaceHandle surface_handle,
     std::optional<SharedImagePoolId> pool_id) {
   DCHECK_EQ(surface_handle, kNullSurfaceHandle);
-  DCHECK(gpu::IsValidClientUsage(si_info.meta.usage))
-      << uint32_t(si_info.meta.usage);
+  DCHECK(gpu::IsValidClientUsage(si_info.usage))
+      << static_cast<uint32_t>(si_info.usage);
   auto mailbox = proxy_->CreateSharedImage(si_info, std::move(pool_id));
   return base::MakeRefCounted<ClientSharedImage>(AddMailbox(mailbox), si_info,
                                                  GenUnverifiedSyncToken(),
@@ -112,15 +111,14 @@ scoped_refptr<ClientSharedImage> ClientSharedImageInterface::CreateSharedImage(
     const SharedImageInfo& si_info,
     base::span<const uint8_t> pixel_data) {
   // Pixel upload path only supports single-planar formats.
-  DCHECK(si_info.meta.format.is_single_plane())
-      << si_info.meta.format.ToString();
-  DCHECK(gpu::IsValidClientUsage(si_info.meta.usage))
-      << uint32_t(si_info.meta.usage);
+  DCHECK(si_info.format.is_single_plane()) << si_info.format.ToString();
+  DCHECK(gpu::IsValidClientUsage(si_info.usage))
+      << static_cast<uint32_t>(si_info.usage);
 
   // EstimatedSizeInBytes() returns the minimum size in bytes needed to store
   // `format` at `size` so if span is smaller there is a problem.
   CHECK_GE(pixel_data.size(),
-           si_info.meta.format.EstimatedSizeInBytes(si_info.meta.size));
+           si_info.format.EstimatedSizeInBytes(si_info.size));
 
   auto mailbox = proxy_->CreateSharedImage(si_info, pixel_data);
   if (mailbox.IsZero()) {
@@ -138,14 +136,14 @@ scoped_refptr<ClientSharedImage> ClientSharedImageInterface::CreateSharedImage(
     gfx::BufferUsage buffer_usage,
     std::optional<SharedImagePoolId> pool_id) {
   DCHECK_EQ(surface_handle, kNullSurfaceHandle);
-  DCHECK(gpu::IsValidClientUsage(si_info.meta.usage))
-      << uint32_t(si_info.meta.usage);
+  DCHECK(gpu::IsValidClientUsage(si_info.usage))
+      << static_cast<uint32_t>(si_info.usage);
   gfx::GpuMemoryBufferHandle buffer_handle;
 
   // Copy which can be modified.
   SharedImageInfo si_info_copy = si_info;
   // Set CPU read/write usage based on buffer usage.
-  si_info_copy.meta.usage |= GetCpuSIUsage(buffer_usage);
+  si_info_copy.usage |= GetCpuSIUsage(buffer_usage);
   auto mailbox = proxy_->CreateSharedImage(si_info_copy, buffer_usage,
                                            std::move(pool_id), &buffer_handle);
   if (mailbox.IsZero()) {
@@ -164,16 +162,25 @@ scoped_refptr<ClientSharedImage> ClientSharedImageInterface::CreateSharedImage(
     gpu::SurfaceHandle surface_handle,
     gfx::BufferUsage buffer_usage,
     gfx::GpuMemoryBufferHandle buffer_handle) {
-  DCHECK(gpu::IsValidClientUsage(si_info.meta.usage))
-      << uint32_t(si_info.meta.usage);
+  DCHECK(gpu::IsValidClientUsage(si_info.usage))
+      << static_cast<uint32_t>(si_info.usage);
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-  CHECK(!si_info.meta.format.PrefersExternalSampler())
-      << si_info.meta.format.ToString();
+  CHECK(!si_info.format.PrefersExternalSampler()) << si_info.format.ToString();
 #endif
+
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+  // Only valid client from renderer on ChromeOS and Linux is VideoCapture, that
+  // uses SCANOUT_VEA_CPU_READ.
+  if (gpu_channel_->client_type() == viz::mojom::GpuClientType::kRenderer) {
+    CHECK_EQ(buffer_usage, gfx::BufferUsage::SCANOUT_VEA_CPU_READ,
+             base::NotFatalUntil::M158);
+  }
+#endif
+
   // Copy which can be modified.
   SharedImageInfo si_info_copy = si_info;
   // Set CPU read/write usage based on buffer usage.
-  si_info_copy.meta.usage |= GetCpuSIUsage(buffer_usage);
+  si_info_copy.usage |= GetCpuSIUsage(buffer_usage);
   auto client_buffer_handle = buffer_handle.Clone();
   auto mailbox =
       proxy_->CreateSharedImage(si_info_copy, std::move(buffer_handle));
@@ -186,12 +193,19 @@ scoped_refptr<ClientSharedImage> ClientSharedImageInterface::CreateSharedImage(
 scoped_refptr<ClientSharedImage> ClientSharedImageInterface::CreateSharedImage(
     const SharedImageInfo& si_info,
     gfx::GpuMemoryBufferHandle buffer_handle) {
-  DCHECK(gpu::IsValidClientUsage(si_info.meta.usage))
-      << uint32_t(si_info.meta.usage);
+  DCHECK(gpu::IsValidClientUsage(si_info.usage))
+      << static_cast<uint32_t>(si_info.usage);
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-  CHECK(!si_info.meta.format.PrefersExternalSampler())
-      << si_info.meta.format.ToString();
+  CHECK(!si_info.format.PrefersExternalSampler()) << si_info.format.ToString();
 #endif
+
+#if !BUILDFLAG(IS_FUCHSIA)
+  // This path of creating SI with buffer_handle inside renderer is used only on
+  // Fuchsia for video decoder.
+  CHECK_NE(gpu_channel_->client_type(), viz::mojom::GpuClientType::kRenderer,
+           base::NotFatalUntil::M158);
+#endif
+
   auto buffer_handle_type = buffer_handle.type;
   auto mailbox = proxy_->CreateSharedImage(si_info, std::move(buffer_handle));
   return base::MakeRefCounted<ClientSharedImage>(AddMailbox(mailbox), si_info,
@@ -205,7 +219,7 @@ ClientSharedImageInterface::CreateSharedImageForMLTensor(
     viz::SharedImageFormat format,
     const gfx::Size& size,
     gpu::SharedImageUsageSet usage) {
-  CHECK(gpu::IsValidClientUsage(usage)) << uint32_t(usage);
+  CHECK(gpu::IsValidClientUsage(usage)) << static_cast<uint32_t>(usage);
   CHECK(usage.Has(SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR));
 
   const SharedImageInfo si_info = {format, std::move(size), gfx::ColorSpace(),
@@ -236,17 +250,18 @@ ClientSharedImageInterface::CreateSharedImageForSoftwareCompositor(
 }
 
 void ClientSharedImageInterface::CopyToGpuMemoryBuffer(
-    const SyncToken& sync_token,
+    std::vector<SyncToken> sync_tokens,
     const Mailbox& mailbox) {
-  proxy_->CopyToGpuMemoryBuffer(sync_token, mailbox);
+  proxy_->CopyToGpuMemoryBuffer(std::move(sync_tokens), mailbox);
 }
 
 #if BUILDFLAG(IS_WIN)
 void ClientSharedImageInterface::CopyToGpuMemoryBufferAsync(
-    const SyncToken& sync_token,
+    std::vector<SyncToken> sync_tokens,
     const Mailbox& mailbox,
     base::OnceCallback<void(bool)> callback) {
-  proxy_->CopyToGpuMemoryBufferAsync(sync_token, mailbox, std::move(callback));
+  proxy_->CopyToGpuMemoryBufferAsync(std::move(sync_tokens), mailbox,
+                                     std::move(callback));
 }
 
 void ClientSharedImageInterface::UpdateSharedImage(
@@ -274,8 +289,9 @@ void ClientSharedImageInterface::CopyNativeGmbToSharedMemoryAsync(
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
 
-void ClientSharedImageInterface::DestroySharedImage(const SyncToken& sync_token,
-                                                    const Mailbox& mailbox) {
+void ClientSharedImageInterface::DestroySharedImage(
+    std::vector<SyncToken> sync_tokens,
+    const Mailbox& mailbox) {
   DCHECK(!mailbox.IsZero());
 
   {
@@ -288,15 +304,7 @@ void ClientSharedImageInterface::DestroySharedImage(const SyncToken& sync_token,
       mailboxes_.erase(it);
     }
   }
-  proxy_->DestroySharedImage(sync_token, mailbox);
-}
-
-void ClientSharedImageInterface::DestroySharedImage(
-    const SyncToken& sync_token,
-    scoped_refptr<ClientSharedImage> client_shared_image) {
-  CHECK(client_shared_image->HasOneRef());
-  CHECK(client_shared_image->HasHolder());
-  client_shared_image->UpdateDestructionSyncToken(sync_token);
+  proxy_->DestroySharedImage(std::move(sync_tokens), mailbox);
 }
 
 scoped_refptr<ClientSharedImage> ClientSharedImageInterface::ImportSharedImage(
@@ -308,8 +316,8 @@ scoped_refptr<ClientSharedImage> ClientSharedImageInterface::ImportSharedImage(
   AddMailbox(mailbox);
   proxy_->AddReferenceToSharedImage(sync_token, mailbox);
 
-  return base::WrapRefCounted<ClientSharedImage>(
-      new ClientSharedImage(std::move(exported_shared_image), holder_));
+  return base::WrapRefCounted<ClientSharedImage>(new ClientSharedImage(
+      std::move(exported_shared_image), holder_, shared_memory_pool_));
 }
 
 scoped_refptr<ClientSharedImage> ClientSharedImageInterface::NotifyMailboxAdded(
@@ -369,6 +377,12 @@ void ClientSharedImageInterface::CreateSharedImagePool(
 void ClientSharedImageInterface::DestroySharedImagePool(
     const SharedImagePoolId& pool_id) {
   proxy_->DestroySharedImagePool(pool_id);
+}
+
+void ClientSharedImageInterface::SignalSyncToken(
+    std::vector<SyncToken> sync_tokens,
+    base::OnceClosure callback) {
+  proxy_->SignalSyncToken(std::move(sync_tokens), std::move(callback));
 }
 
 }  // namespace gpu

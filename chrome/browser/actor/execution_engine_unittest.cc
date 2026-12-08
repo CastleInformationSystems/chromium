@@ -4,53 +4,75 @@
 
 #include "chrome/browser/actor/execution_engine.h"
 
+#include <algorithm>
+#include <initializer_list>
 #include <optional>
+#include <string>
+#include <string_view>
 
+#include "base/files/scoped_temp_dir.h"
+#include "base/run_loop.h"
 #include "base/strings/strcat.h"
-#include "base/task/single_thread_task_runner.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/mock_callback.h"
+#include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
-#include "base/timer/elapsed_timer.h"
-#include "chrome/browser/actor/actor_features.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/actor/actor_keyed_service_factory.h"
-#include "chrome/browser/actor/actor_tab_data.h"
+#include "chrome/browser/actor/actor_proto_conversion.h"
+#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/autofill_selection_dialog_event_handler.h"
-#include "chrome/browser/actor/enterprise_policy_url_checker.h"
-#include "chrome/browser/actor/safety_list_manager.h"
-#include "chrome/browser/actor/shared_types.h"
-#include "chrome/browser/actor/tool_request_variant.h"
+#include "chrome/browser/actor/enterprise_policy_checker.h"
+#include "chrome/browser/actor/javascript_dialog_interceptor.h"
+#include "chrome/browser/actor/site_policy.h"
 #include "chrome/browser/actor/tools/click_tool_request.h"
-#include "chrome/browser/actor/tools/fake_tool.h"
+#include "chrome/browser/actor/tools/execute_js_tool_request.h"
 #include "chrome/browser/actor/tools/fake_tool_request.h"
-#include "chrome/browser/actor/tools/tool.h"
+#include "chrome/browser/actor/tools/script_tool_request.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/wait_tool.h"
 #include "chrome/browser/actor/ui/event_dispatcher.h"
 #include "chrome/browser/actor/ui/test_support/mock_event_dispatcher.h"
+#include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
+#include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
+#include "chrome/common/actor/actor_constants.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "components/actor/core/actor_features.h"
+#include "components/actor/core/actor_switches.h"
+#include "components/actor/core/shared_types.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/autofill/core/browser/integrators/actor/actor_form_filling_types.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
+#include "components/optimization_guide/core/filters/optimization_hints_component_update_listener.h"
+#include "components/optimization_guide/core/optimization_guide_features.h"
+#include "components/optimization_guide/proto/features/actions_data.pb.h"
+#include "components/optimization_guide/proto/hints.pb.h"
+#include "components/page_content_annotations/content/mojom/page_stability.mojom.h"
 #include "components/tabs/public/mock_tab_interface.h"
-#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/test/mock_navigation_handle.h"
 #include "content/public/test/navigation_simulator.h"
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
+#include "net/http/http_response_headers.h"
+#include "pdf/buildflags.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "third_party/blink/public/common/features_generated.h"
+#include "third_party/blink/public/mojom/content_extraction/script_tools.mojom.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "url/gurl.h"
 
@@ -58,8 +80,10 @@ namespace actor {
 
 using ::optimization_guide::proto::Actions;
 using testing::_;
+using testing::Conditional;
 using testing::Eq;
 using testing::Field;
+using testing::Not;
 using testing::Property;
 using testing::VariantWith;
 using ChangeTaskState = ui::UiEventDispatcher::ChangeTaskState;
@@ -168,24 +192,41 @@ class FakeChromeRenderFrame : public chrome::mojom::ChromeRenderFrame {
                    ExecuteToolCallback callback) override {
     std::move(callback).Run(MakeOkResult());
   }
+  void set_on_invoke_tool(
+      base::RepeatingCallback<void(actor::mojom::ToolInvocationPtr,
+                                   InvokeToolCallback)> callback) {
+    on_invoke_tool_ = std::move(callback);
+  }
+
   void InvokeTool(actor::mojom::ToolInvocationPtr request,
                   InvokeToolCallback callback) override {
+    if (on_invoke_tool_) {
+      on_invoke_tool_.Run(std::move(request), std::move(callback));
+      return;
+    }
     std::move(callback).Run(MakeOkResult());
   }
   void StartActorJournal(
       mojo::PendingAssociatedRemote<actor::mojom::JournalClient> client)
       override {}
   void CreatePageStabilityMonitor(
-      mojo::PendingReceiver<actor::mojom::PageStabilityMonitor> monitor,
+      mojo::PendingReceiver<
+          page_content_annotations::mojom::PageStabilityMonitor> monitor,
       const TaskId& task_id,
       bool supports_paint_stability) override {}
   void CancelTool(const TaskId& task_id) override {}
   void GetCrossDocumentScriptToolResult(
+      const blink::ToolInvocationToken& execution_id,
       GetCrossDocumentScriptToolResultCallback callback) override {
     std::move(callback).Run("");
   }
 #if BUILDFLAG(IS_ANDROID)
   void SetCCTClientHeader(const std::string& header) override {}
+#endif
+#if BUILDFLAG(ENABLE_PDF)
+  void PdfPageCaptured(const std::u16string& contents,
+                       const std::string& pdf_lang,
+                       const GURL& page_url) override {}
 #endif
 
  private:
@@ -196,55 +237,9 @@ class FakeChromeRenderFrame : public chrome::mojom::ChromeRenderFrame {
   }
 
   mojo::AssociatedReceiverSet<chrome::mojom::ChromeRenderFrame> receivers_;
-};
-
-class MockActorTaskDelegate : public ActorTaskDelegate {
- public:
-  MockActorTaskDelegate() = default;
-  ~MockActorTaskDelegate() override = default;
-
-  MOCK_METHOD(void,
-              OnTabAddedToTask,
-              (TaskId task_id, const tabs::TabInterface::Handle& tab_handle),
-              (override));
-
-  MOCK_METHOD(void,
-              RequestToShowCredentialSelectionDialog,
-              (TaskId task_id,
-               (const base::flat_map<std::string, gfx::Image>&)icons,
-               const std::vector<actor_login::Credential>& credentials,
-               CredentialSelectedCallback callback),
-              (override));
-
-  MOCK_METHOD(void,
-              RequestToShowUserConfirmationDialog,
-              (TaskId task_id,
-               const url::Origin& destination,
-               bool for_blocklisted_origin,
-               UserConfirmationDialogCallback callback),
-              (override));
-
-  MOCK_METHOD(void,
-              RequestToConfirmNavigation,
-              (TaskId task_id,
-               const url::Origin& destination,
-               NavigationConfirmationCallback callback),
-              (override));
-
-  MOCK_METHOD(void,
-              RequestToShowAutofillSuggestionsDialog,
-              (actor::TaskId task_id,
-               std::vector<autofill::ActorFormFillingRequest> requests,
-               base::WeakPtr<AutofillSelectionDialogEventHandler> handler,
-               AutofillSuggestionSelectedCallback callback),
-              (override));
-
-  base::WeakPtr<MockActorTaskDelegate> GetWeakPtr() {
-    return weak_factory_.GetWeakPtr();
-  }
-
- private:
-  base::WeakPtrFactory<MockActorTaskDelegate> weak_factory_{this};
+  base::RepeatingCallback<void(actor::mojom::ToolInvocationPtr,
+                               InvokeToolCallback)>
+      on_invoke_tool_;
 };
 
 class ExecutionEngineTest : public ChromeRenderViewHostTestHarness {
@@ -260,53 +255,45 @@ class ExecutionEngineTest : public ChromeRenderViewHostTestHarness {
     ChromeRenderViewHostTestHarness::SetUp();
     AssociateTabInterface();
 
-    // ExecutionEngine & ActorTask use separate UiEventDispatcher objects, so
-    // we create separate mocks for each.
     std::unique_ptr<ui::UiEventDispatcher> ui_event_dispatcher =
-        ui::NewMockUiEventDispatcher();
-    std::unique_ptr<ui::UiEventDispatcher> task_ui_event_dispatcher =
         ui::NewMockUiEventDispatcher();
     mock_ui_event_dispatcher_ =
         static_cast<ui::MockUiEventDispatcher*>(ui_event_dispatcher.get());
-    task_mock_ui_event_dispatcher_ =
-        static_cast<ui::MockUiEventDispatcher*>(task_ui_event_dispatcher.get());
-
-    ScopedExecutionEngineFactory scoped_execution_engine_factory(
-        base::BindLambdaForTesting([&](actor::ActorTask& task) {
-          CHECK(ui_event_dispatcher);
-          return actor::ExecutionEngine::CreateForTesting(
-              task, std::move(ui_event_dispatcher));
-        }));
 
     task_ = ActorTask::CreateForTesting(
         *ActorKeyedService::Get(profile()), TaskId(1),
-        std::move(task_ui_event_dispatcher),
-        /*options=*/nullptr, &no_enterprise_checker_,
+        std::move(ui_event_dispatcher),
+        /*options=*/nullptr, TestTaskSourceInfo(), &no_enterprise_checker_,
         mock_actor_task_delegate_.GetWeakPtr());
 
-    for (auto& mock :
-         {mock_ui_event_dispatcher_, task_mock_ui_event_dispatcher_}) {
-      ON_CALL(*mock, OnPreTool)
-          .WillByDefault(
-              UiEventDispatcherCallback<ToolRequest>(base::BindRepeating(
-                  MakeOkResult, /*requires_page_stabilization=*/true)));
-      ON_CALL(*mock, OnPostTool)
-          .WillByDefault(
-              UiEventDispatcherCallback<ToolRequest>(base::BindRepeating(
-                  MakeOkResult, /*requires_page_stabilization=*/true)));
-      ON_CALL(*mock, OnActorTaskAsyncChange)
-          .WillByDefault(UiEventDispatcherCallback<
-                         ui::UiEventDispatcher::ActorTaskAsyncChange>(
-              base::BindRepeating(MakeOkResult,
-                                  /*requires_page_stabilization=*/true)));
-    }
+    ON_CALL(*mock_ui_event_dispatcher_, OnPreTool)
+        .WillByDefault(
+            UiEventDispatcherCallback<ToolRequest>(base::BindRepeating(
+                MakeOkResult, /*requires_page_stabilization=*/true)));
+    ON_CALL(*mock_ui_event_dispatcher_, OnPostTool)
+        .WillByDefault(
+            UiEventDispatcherCallback<ToolRequest>(base::BindRepeating(
+                MakeOkResult, /*requires_page_stabilization=*/true)));
+    ON_CALL(*mock_ui_event_dispatcher_, OnActorTaskAsyncChange)
+        .WillByDefault(UiEventDispatcherCallback<
+                       ui::UiEventDispatcher::ActorTaskAsyncChange>(
+            base::BindRepeating(MakeOkResult,
+                                /*requires_page_stabilization=*/true)));
+
+    ON_CALL(mock_actor_task_delegate_, RequestToShowUserConfirmationDialog)
+        .WillByDefault([](TaskId, const url::Origin&, bool,
+                          ActorTaskDelegate::UserConfirmationDialogCallback
+                              callback) {
+          std::move(callback).Run(
+              webui::mojom::UserConfirmationDialogResponse::New(
+                  webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                      true)));
+        });
   }
 
   void TearDown() override {
     testing::Mock::VerifyAndClearExpectations(mock_ui_event_dispatcher_);
-    testing::Mock::VerifyAndClearExpectations(task_mock_ui_event_dispatcher_);
     mock_ui_event_dispatcher_ = nullptr;
-    task_mock_ui_event_dispatcher_ = nullptr;
     if (!task_->IsCompleted()) {
       task_->Stop(kTabDetached);
     }
@@ -327,8 +314,8 @@ class ExecutionEngineTest : public ChromeRenderViewHostTestHarness {
                          .document_identifier = document_identifier});
       std::unique_ptr<ToolRequest> request =
           std::make_unique<actor::ClickToolRequest>(
-              GetTab()->GetHandle(), target, mojom::ClickType::kLeft,
-              mojom::ClickCount::kSingle);
+              ActorSurfaceHandle::From(GetTab()->GetHandle()), target,
+              mojom::ClickType::kLeft, mojom::ClickCount::kSingle);
       return request;
     });
   }
@@ -346,7 +333,13 @@ class ExecutionEngineTest : public ChromeRenderViewHostTestHarness {
     ActResultFuture success;
     std::unique_ptr<ToolRequest> action = std::move(make_action).Run();
     task_->Act(ToRequestList(std::move(action)), success.GetCallback());
-    return IsOk(*success.Get<0>());
+    const auto& action_results = success.Get();
+    for (const auto& action_result : action_results) {
+      if (!IsOk(*action_result.result)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   tabs::MockTabInterface* GetTab() {
@@ -356,19 +349,31 @@ class ExecutionEngineTest : public ChromeRenderViewHostTestHarness {
   void AssociateTabInterface() { tab_state_.emplace(web_contents()); }
   void ClearTabInterface() { tab_state_.reset(); }
 
+  void EmitJavaScriptDialog(std::string_view message) {
+    JavaScriptDialogInterceptor::CreateForWebContents(web_contents());
+    auto* interceptor =
+        JavaScriptDialogInterceptor::FromWebContents(web_contents());
+    ASSERT_NE(interceptor, nullptr);
+    bool suppressed = true;
+    interceptor->RunJavaScriptDialog(
+        web_contents(), main_rfh(), content::JAVASCRIPT_DIALOG_TYPE_ALERT,
+        base::UTF8ToUTF16(message), u"",
+        base::BindLambdaForTesting([](bool, const std::u16string&) {}),
+        &suppressed);
+  }
+
   base::test::ScopedFeatureList scoped_feature_list_;
   base::HistogramTester histograms_;
   FakeChromeRenderFrame fake_chrome_render_frame_;
   std::unique_ptr<ActorTask> task_;
   raw_ptr<ui::MockUiEventDispatcher> mock_ui_event_dispatcher_;
-  raw_ptr<ui::MockUiEventDispatcher> task_mock_ui_event_dispatcher_;
   testing::NiceMock<MockActorTaskDelegate> mock_actor_task_delegate_;
 
  private:
   std::optional<TestTabState> tab_state_;
 
   MockPolicyChecker no_enterprise_checker_{
-      EnterprisePolicyBlockReason::kNotBlocked};
+      EnterprisePolicyChecker::UrlBlockReason::kNotBlocked};
 };
 
 // TODO(crbug.com/480230075): Crashing on Android.
@@ -385,17 +390,17 @@ TEST_F(ExecutionEngineTest, MAYBE_ActSucceedsOnSupportedUrl) {
               OnPostTool(Property(&ToolRequest::JournalEvent, Eq("Click")), _))
       .Times(1);
   EXPECT_CALL(
-      *task_mock_ui_event_dispatcher_,
+      *mock_ui_event_dispatcher_,
       OnActorTaskSyncChange(VariantWith<ChangeTaskState>(AllOf(
           Field(&ChangeTaskState::old_state, ActorTask::State::kCreated),
           Field(&ChangeTaskState::new_state, ActorTask::State::kActing)))))
       .Times(1);
   EXPECT_CALL(
-      *task_mock_ui_event_dispatcher_,
+      *mock_ui_event_dispatcher_,
       OnActorTaskSyncChange(VariantWith<ChangeTaskState>(AllOf(
           Field(&ChangeTaskState::old_state, ActorTask::State::kActing),
           Field(&ChangeTaskState::new_state, ActorTask::State::kReflecting)))));
-  EXPECT_CALL(*task_mock_ui_event_dispatcher_,
+  EXPECT_CALL(*mock_ui_event_dispatcher_,
               OnActorTaskAsyncChange(VariantWith<AddTab>(_), _))
       .Times(1);
   EXPECT_TRUE(
@@ -453,7 +458,7 @@ TEST_F(ExecutionEngineTest, MAYBE_UiOnPostToolFails) {
 #define MAYBE_ActFailsWhenAddTabFails ActFailsWhenAddTabFails
 #endif
 TEST_F(ExecutionEngineTest, MAYBE_ActFailsWhenAddTabFails) {
-  EXPECT_CALL(*task_mock_ui_event_dispatcher_,
+  EXPECT_CALL(*mock_ui_event_dispatcher_,
               OnActorTaskAsyncChange(VariantWith<AddTab>(_), _))
       .WillOnce(UiEventDispatcherCallback<
                 ui::UiEventDispatcher::ActorTaskAsyncChange>(
@@ -563,6 +568,545 @@ TEST_F(ExecutionEngineTest, MAYBE_CancelOngoingAction) {
 
 // TODO(crbug.com/480230075): Crashing on Android.
 #if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FollowupActionPreservesParentMessageWhenEmpty \
+  DISABLED_FollowupActionPreservesParentMessageWhenEmpty
+#else
+#define MAYBE_FollowupActionPreservesParentMessageWhenEmpty \
+  FollowupActionPreservesParentMessageWhenEmpty
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_FollowupActionPreservesParentMessageWhenEmpty) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([this](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindOnce([](ToolCallback followup_callback) {
+                  std::move(followup_callback)
+                      .Run(MakeOkResult(/*requires_page_stabilization=*/false));
+                }),
+                base::DoNothing()));
+        std::move(callback).Run(MakeOkResultWithMessage(
+            /*requires_page_stabilization=*/false, "Parent message."));
+      }),
+      base::DoNothing());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+  ASSERT_EQ(result.Get().size(), 1u);
+  EXPECT_EQ(result.Get()[0].result->message, "Parent message.");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FollowupActionSetsMessageWhenParentEmpty \
+  DISABLED_FollowupActionSetsMessageWhenParentEmpty
+#else
+#define MAYBE_FollowupActionSetsMessageWhenParentEmpty \
+  FollowupActionSetsMessageWhenParentEmpty
+#endif
+TEST_F(ExecutionEngineTest, MAYBE_FollowupActionSetsMessageWhenParentEmpty) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([this](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindOnce([](ToolCallback followup_callback) {
+                  std::move(followup_callback)
+                      .Run(MakeOkResultWithMessage(
+                          /*requires_page_stabilization=*/false,
+                          "Followup message."));
+                }),
+                base::DoNothing()));
+        std::move(callback).Run(
+            MakeOkResult(/*requires_page_stabilization=*/false));
+      }),
+      base::DoNothing());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+  ASSERT_EQ(result.Get().size(), 1u);
+  EXPECT_EQ(result.Get()[0].result->message, "Followup message.");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FollowupActionOverwritesParentMessageWhenNonEmpty \
+  DISABLED_FollowupActionOverwritesParentMessageWhenNonEmpty
+#else
+#define MAYBE_FollowupActionOverwritesParentMessageWhenNonEmpty \
+  FollowupActionOverwritesParentMessageWhenNonEmpty
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_FollowupActionOverwritesParentMessageWhenNonEmpty) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([this](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindOnce([](ToolCallback followup_callback) {
+                  std::move(followup_callback)
+                      .Run(MakeOkResultWithMessage(
+                          /*requires_page_stabilization=*/false,
+                          "Followup message."));
+                }),
+                base::DoNothing()));
+        std::move(callback).Run(MakeOkResultWithMessage(
+            /*requires_page_stabilization=*/false, "Parent message."));
+      }),
+      base::DoNothing());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+  ASSERT_EQ(result.Get().size(), 1u);
+  EXPECT_EQ(result.Get()[0].result->message, "Followup message.");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FollowupActionFailureUsesFollowupErrorMessage \
+  DISABLED_FollowupActionFailureUsesFollowupErrorMessage
+#else
+#define MAYBE_FollowupActionFailureUsesFollowupErrorMessage \
+  FollowupActionFailureUsesFollowupErrorMessage
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_FollowupActionFailureUsesFollowupErrorMessage) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([this](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindOnce([](ToolCallback followup_callback) {
+                  std::move(followup_callback)
+                      .Run(MakeResult(mojom::ActionResultCode::kElementDisabled,
+                                      /*requires_page_stabilization=*/false,
+                                      "Followup failed."));
+                }),
+                base::DoNothing()));
+        std::move(callback).Run(MakeOkResultWithMessage(
+            /*requires_page_stabilization=*/false, "Parent message."));
+      }),
+      base::DoNothing());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectErrorResult(result, mojom::ActionResultCode::kElementDisabled);
+  ASSERT_EQ(result.Get().size(), 1u);
+  EXPECT_EQ(result.Get()[0].result->message, "Followup failed.");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FollowupActionFailureClearsParentMessageWhenErrorMessageEmpty \
+  DISABLED_FollowupActionFailureClearsParentMessageWhenErrorMessageEmpty
+#else
+#define MAYBE_FollowupActionFailureClearsParentMessageWhenErrorMessageEmpty \
+  FollowupActionFailureClearsParentMessageWhenErrorMessageEmpty
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_FollowupActionFailureClearsParentMessageWhenErrorMessageEmpty) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([this](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindOnce([](ToolCallback followup_callback) {
+                  std::move(followup_callback)
+                      .Run(MakeResult(
+                          mojom::ActionResultCode::kElementDisabled));
+                }),
+                base::DoNothing()));
+        std::move(callback).Run(MakeOkResultWithMessage(
+            /*requires_page_stabilization=*/false, "Parent message."));
+      }),
+      base::DoNothing());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectErrorResult(result, mojom::ActionResultCode::kElementDisabled);
+  ASSERT_EQ(result.Get().size(), 1u);
+  EXPECT_EQ(result.Get()[0].result->message, "");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FollowupActionPreservesParentMetadata \
+  DISABLED_FollowupActionPreservesParentMetadata
+#else
+#define MAYBE_FollowupActionPreservesParentMetadata \
+  FollowupActionPreservesParentMetadata
+#endif
+TEST_F(ExecutionEngineTest, MAYBE_FollowupActionPreservesParentMetadata) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([this](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindOnce([](ToolCallback followup_callback) {
+                  std::move(followup_callback)
+                      .Run(MakeOkResult(/*requires_page_stabilization=*/false));
+                }),
+                base::DoNothing()));
+        mojom::ActionResultPtr parent_result =
+            MakeOkResult(/*requires_page_stabilization=*/true);
+        parent_result->attempt_login_status =
+            mojom::AttemptLoginStatus::kPasswordManager;
+        parent_result->screenshot_policy = mojom::ScreenshotPolicy::kRequired;
+        parent_result->page_content_policy =
+            mojom::PageContentExtractionPolicy::kRequired;
+        std::move(callback).Run(std::move(parent_result));
+      }),
+      base::DoNothing());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+  ASSERT_EQ(result.Get().size(), 1u);
+  const mojom::ActionResult& final_result = *result.Get()[0].result;
+  EXPECT_TRUE(final_result.requires_page_stabilization);
+  EXPECT_EQ(final_result.attempt_login_status,
+            mojom::AttemptLoginStatus::kPasswordManager);
+  EXPECT_EQ(final_result.screenshot_policy, mojom::ScreenshotPolicy::kRequired);
+  EXPECT_EQ(final_result.page_content_policy,
+            mojom::PageContentExtractionPolicy::kRequired);
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FollowupActionMergesAndCapsJavaScriptDialogs \
+  DISABLED_FollowupActionMergesAndCapsJavaScriptDialogs
+#else
+#define MAYBE_FollowupActionMergesAndCapsJavaScriptDialogs \
+  FollowupActionMergesAndCapsJavaScriptDialogs
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_FollowupActionMergesAndCapsJavaScriptDialogs) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+  const ActorSurfaceHandle surface =
+      ActorSurfaceHandle::From(GetTab()->GetHandle());
+
+  auto emit_dialogs = [this](std::string_view prefix, size_t count) {
+    JavaScriptDialogInterceptor::CreateForWebContents(web_contents());
+    auto* interceptor =
+        JavaScriptDialogInterceptor::FromWebContents(web_contents());
+    ASSERT_NE(interceptor, nullptr);
+    for (size_t i = 0; i < count; ++i) {
+      bool suppressed = true;
+      interceptor->RunJavaScriptDialog(
+          web_contents(), main_rfh(), content::JAVASCRIPT_DIALOG_TYPE_ALERT,
+          base::UTF8ToUTF16(base::StrCat({prefix, base::NumberToString(i)})),
+          u"", base::BindLambdaForTesting([](bool, const std::u16string&) {}),
+          &suppressed);
+    }
+  };
+
+  constexpr size_t kParentDialogs = 35;
+  constexpr size_t kFollowupDialogs = 25;
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([&](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindLambdaForTesting([&](ToolCallback followup_callback) {
+                  emit_dialogs("followup-", kFollowupDialogs);
+                  std::move(followup_callback)
+                      .Run(MakeOkResult(
+                          /*requires_page_stabilization=*/false));
+                }),
+                base::DoNothing(), surface));
+        emit_dialogs("parent-", kParentDialogs);
+        std::move(callback).Run(
+            MakeOkResult(/*requires_page_stabilization=*/false));
+      }),
+      base::DoNothing(), surface);
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+  ASSERT_EQ(result.Get().size(), 1u);
+  const auto& dialogs = result.Get()[0].javascript_dialogs;
+  ASSERT_EQ(dialogs.size(),
+            JavaScriptDialogInterceptor::kMaxInterceptedDialogs);
+  for (size_t i = 0; i < kParentDialogs; ++i) {
+    EXPECT_EQ(dialogs[i].dialog_message,
+              base::StrCat({"parent-", base::NumberToString(i)}));
+  }
+  const size_t expected_followup =
+      JavaScriptDialogInterceptor::kMaxInterceptedDialogs - kParentDialogs;
+  for (size_t i = 0; i < expected_followup; ++i) {
+    EXPECT_EQ(dialogs[kParentDialogs + i].dialog_message,
+              base::StrCat({"followup-", base::NumberToString(i)}));
+  }
+}
+
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_DeferredToolInvokeDrainsDialogsBeforeWaitingOnUser \
+  DISABLED_DeferredToolInvokeDrainsDialogsBeforeWaitingOnUser
+#else
+#define MAYBE_DeferredToolInvokeDrainsDialogsBeforeWaitingOnUser \
+  DeferredToolInvokeDrainsDialogsBeforeWaitingOnUser
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_DeferredToolInvokeDrainsDialogsBeforeWaitingOnUser) {
+  base::test::ScopedFeatureList features(kGlicDeferActUntilUninterrupted);
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+  const ActorSurfaceHandle surface =
+      ActorSurfaceHandle::From(GetTab()->GetHandle());
+
+  auto emit_dialog = [this](std::u16string_view message) {
+    JavaScriptDialogInterceptor::CreateForWebContents(web_contents());
+    auto* interceptor =
+        JavaScriptDialogInterceptor::FromWebContents(web_contents());
+    ASSERT_NE(interceptor, nullptr);
+    bool suppressed = true;
+    interceptor->RunJavaScriptDialog(
+        web_contents(), main_rfh(), content::JAVASCRIPT_DIALOG_TYPE_ALERT,
+        std::u16string(message), u"",
+        base::BindLambdaForTesting([](bool, const std::u16string&) {}),
+        &suppressed);
+  };
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([&](ToolCallback callback) {
+        emit_dialog(u"during-tool");
+        task_->Interrupt(/*retain_user_control=*/false,
+                         ActorTask::InterruptReason::kWaitingUserConfirmation);
+        std::move(callback).Run(
+            MakeOkResult(/*requires_page_stabilization=*/false));
+      }),
+      base::DoNothing(), surface);
+
+  base::RunLoop tool_invoke_complete_loop;
+  task_->GetExecutionEngine().set_tool_invoke_complete_callback_for_testing(
+      tool_invoke_complete_loop.QuitClosure());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  tool_invoke_complete_loop.Run();
+  EXPECT_FALSE(result.IsReady());
+  EXPECT_EQ(task_->GetState(), ActorTask::State::kWaitingOnUser);
+
+  // Dialogs fired while waiting on the user must not be attributed to the
+  // already-finished tool invocation once uninterrupted.
+  emit_dialog(u"while-waiting");
+
+  task_->Uninterrupt(ActorTask::State::kActing);
+  ExpectOkResult(result);
+  ASSERT_EQ(result.Get().size(), 1u);
+  const auto& dialogs = result.Get()[0].javascript_dialogs;
+  ASSERT_EQ(dialogs.size(), 1u);
+  EXPECT_EQ(dialogs[0].dialog_message, "during-tool");
+
+  // Confirm the post-tool dialog remained in the interceptor rather than being
+  // silently dropped.
+  const auto remaining_dialogs =
+      JavaScriptDialogInterceptor::TakeInterceptedDialogs(*web_contents());
+  ASSERT_EQ(remaining_dialogs.size(), 1u);
+  EXPECT_EQ(remaining_dialogs[0].dialog_message, "while-waiting");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_FailingFollowupActionMergesInterceptedDialogs \
+  DISABLED_FailingFollowupActionMergesInterceptedDialogs
+#else
+#define MAYBE_FailingFollowupActionMergesInterceptedDialogs \
+  FailingFollowupActionMergesInterceptedDialogs
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_FailingFollowupActionMergesInterceptedDialogs) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+  const ActorSurfaceHandle surface =
+      ActorSurfaceHandle::From(GetTab()->GetHandle());
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([&](ToolCallback callback) {
+        task_->GetExecutionEngine().EnqueueFollowupAction(
+            std::make_unique<FakeToolRequest>(
+                base::BindLambdaForTesting([&](ToolCallback followup_callback) {
+                  EmitJavaScriptDialog("followup-failure");
+                  std::move(followup_callback).Run(MakeNotImplementedResult());
+                }),
+                base::DoNothing(), surface));
+        EmitJavaScriptDialog("parent-ok");
+        std::move(callback).Run(
+            MakeOkResult(/*requires_page_stabilization=*/false));
+      }),
+      base::DoNothing(), surface);
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectErrorResult(result, mojom::ActionResultCode::kNotImplemented);
+  ASSERT_EQ(result.Get().size(), 1u);
+  const auto& dialogs = result.Get()[0].javascript_dialogs;
+  ASSERT_EQ(dialogs.size(), 2u);
+  EXPECT_EQ(dialogs[0].dialog_message, "parent-ok");
+  EXPECT_EQ(dialogs[1].dialog_message, "followup-failure");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_ExternalToolFailurePreservesInterceptedDialogs \
+  DISABLED_ExternalToolFailurePreservesInterceptedDialogs
+#else
+#define MAYBE_ExternalToolFailurePreservesInterceptedDialogs \
+  ExternalToolFailurePreservesInterceptedDialogs
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_ExternalToolFailurePreservesInterceptedDialogs) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+  const ActorSurfaceHandle surface =
+      ActorSurfaceHandle::From(GetTab()->GetHandle());
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([&](ToolCallback callback) {
+        EmitJavaScriptDialog("before-external-failure");
+        task_->GetExecutionEngine().FailCurrentTool(
+            mojom::ActionResultCode::kUrlBlocked);
+        std::move(callback).Run(
+            MakeOkResult(/*requires_page_stabilization=*/false));
+      }),
+      base::DoNothing(), surface);
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectErrorResult(result, mojom::ActionResultCode::kUrlBlocked);
+  ASSERT_EQ(result.Get().size(), 1u);
+  const auto& dialogs = result.Get()[0].javascript_dialogs;
+  ASSERT_EQ(dialogs.size(), 1u);
+  EXPECT_EQ(dialogs[0].dialog_message, "before-external-failure");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_NullValidationSurfaceFallsBackToLastActuatedSurfaceForDialogs \
+  DISABLED_NullValidationSurfaceFallsBackToLastActuatedSurfaceForDialogs
+#else
+#define MAYBE_NullValidationSurfaceFallsBackToLastActuatedSurfaceForDialogs \
+  NullValidationSurfaceFallsBackToLastActuatedSurfaceForDialogs
+#endif
+TEST_F(ExecutionEngineTest,
+       MAYBE_NullValidationSurfaceFallsBackToLastActuatedSurfaceForDialogs) {
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+  const ActorSurfaceHandle surface =
+      ActorSurfaceHandle::From(GetTab()->GetHandle());
+
+  base::test::TestFuture<mojom::ActionResultPtr> add_result;
+  task_->AddActorSurface(surface, /*stop_task_on_detach=*/false,
+                         add_result.GetCallback());
+  ExpectOkResult(*add_result.Get());
+  ASSERT_EQ(task_->GetLastActuatedActorSurface(), surface);
+
+  std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([&](ToolCallback callback) {
+        EmitJavaScriptDialog("fallback-surface");
+        std::move(callback).Run(
+            MakeOkResult(/*requires_page_stabilization=*/false));
+      }),
+      base::DoNothing(), ActorSurfaceHandle::Null());
+  ASSERT_TRUE(request->GetActorSurfaceForValidation().is_null());
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+  ASSERT_EQ(result.Get().size(), 1u);
+  const auto& dialogs = result.Get()[0].javascript_dialogs;
+  ASSERT_EQ(dialogs.size(), 1u);
+  EXPECT_EQ(dialogs[0].dialog_message, "fallback-surface");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_ExecuteJsTimeoutPreservesInterceptedDialogs \
+  DISABLED_ExecuteJsTimeoutPreservesInterceptedDialogs
+#else
+#define MAYBE_ExecuteJsTimeoutPreservesInterceptedDialogs \
+  ExecuteJsTimeoutPreservesInterceptedDialogs
+#endif
+TEST_F(ExecutionEngineTest, MAYBE_ExecuteJsTimeoutPreservesInterceptedDialogs) {
+  using ProtoDialog =
+      optimization_guide::proto::ExecuteJsResult::JavaScriptDialog;
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+  const ActorSurfaceHandle surface =
+      ActorSurfaceHandle::From(GetTab()->GetHandle());
+
+  // Declare `held_invoke_callback` before `fake_chrome_render_frame` so the
+  // mojo receiver set closes before the un-invoked callback is destroyed.
+  FakeChromeRenderFrame::InvokeToolCallback held_invoke_callback;
+  FakeChromeRenderFrame fake_chrome_render_frame;
+  base::RunLoop invoke_loop;
+  fake_chrome_render_frame.set_on_invoke_tool(base::BindLambdaForTesting(
+      [&](actor::mojom::ToolInvocationPtr,
+          FakeChromeRenderFrame::InvokeToolCallback callback) {
+        EmitJavaScriptDialog("before timeout");
+        held_invoke_callback = std::move(callback);
+        invoke_loop.Quit();
+      }));
+  fake_chrome_render_frame.OverrideBinder(main_rfh());
+
+  const base::UnguessableToken document_id =
+      optimization_guide::DocumentIdentifierUserData::
+          GetOrCreateForCurrentDocument(main_rfh())
+              ->token();
+  std::unique_ptr<ToolRequest> request = std::make_unique<ExecuteJsToolRequest>(
+      surface, document_id,
+      "window.alert('before timeout'); new Promise(() => {});",
+      /*timeout_ms=*/1000);
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(std::move(request)), result.GetCallback());
+  invoke_loop.Run();
+  EXPECT_FALSE(result.IsReady());
+
+  // Advance mock time past the 1000ms script timeout plus renderer slack so
+  // ExecuteJsToolHost deterministically triggers kExecuteJsTimeout.
+  task_environment()->FastForwardBy(base::Seconds(3));
+  ExpectErrorResult(result, mojom::ActionResultCode::kExecuteJsTimeout);
+
+  ASSERT_EQ(result.Get().size(), 1u);
+  EXPECT_EQ(result.Get()[0].tool_name, ExecuteJsToolRequest::kName);
+  EXPECT_FALSE(result.Get()[0].result->execute_js_response);
+  ASSERT_EQ(result.Get()[0].javascript_dialogs.size(), 1u);
+  EXPECT_EQ(result.Get()[0].javascript_dialogs[0].type,
+            JavaScriptDialogType::kAlert);
+  EXPECT_EQ(result.Get()[0].javascript_dialogs[0].dialog_message,
+            "before timeout");
+
+  optimization_guide::proto::ActionsResult actions_result;
+  CopyExecuteJsResults(actions_result, result.Get());
+  ASSERT_EQ(actions_result.execute_js_results_size(), 1);
+  const auto& execute_js_result = actions_result.execute_js_results(0);
+  EXPECT_EQ(execute_js_result.index_of_execute_js_action(), 0);
+  ASSERT_EQ(execute_js_result.javascript_dialogs_size(), 1);
+  EXPECT_EQ(execute_js_result.javascript_dialogs(0).type(),
+            ProtoDialog::TYPE_ALERT);
+  EXPECT_EQ(execute_js_result.javascript_dialogs(0).dialog_message(),
+            "before timeout");
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
 #define MAYBE_ActorTaskCompletedHistogram DISABLED_ActorTaskCompletedHistogram
 #else
 #define MAYBE_ActorTaskCompletedHistogram ActorTaskCompletedHistogram
@@ -593,12 +1137,12 @@ TEST_F(ExecutionEngineTest, MAYBE_ActorTaskCompletedHistogram) {
   const base::TimeDelta task_duration = base::Milliseconds(123);
   task_environment()->FastForwardBy(task_duration);
 
-  EXPECT_CALL(*task_mock_ui_event_dispatcher_,
+  EXPECT_CALL(*mock_ui_event_dispatcher_,
               OnActorTaskSyncChange(
                   VariantWith<ui::MockUiEventDispatcher::RemoveTab>(_)))
       .Times(testing::AnyNumber());
   EXPECT_CALL(
-      *task_mock_ui_event_dispatcher_,
+      *mock_ui_event_dispatcher_,
       OnActorTaskSyncChange(VariantWith<StopTask>(AllOf(
           Field(&StopTask::task_id, task_->id()),
           Field(&StopTask::final_state, ActorTask::State::kFinished),
@@ -814,9 +1358,12 @@ TEST_F(ExecutionEngineTest, MAYBE_LatencyInfoAndActionDurationHistogram) {
   std::move(on_invoke_future.Take()).Run(MakeOkResult());
 
   ASSERT_TRUE(result.Wait());
-  EXPECT_TRUE(IsOk(*result.Get<0>()));
+  const auto& action_results = result.Get();
+  for (const auto& action_result : action_results) {
+    EXPECT_TRUE(IsOk(*action_result.result));
+  }
 
-  auto& actions_result = result.Get<2>();
+  const auto& actions_result = action_results;
   EXPECT_EQ(actions_result.size(), 1u);
   EXPECT_EQ(actions_result[0].start_time, action_start_time);
   EXPECT_EQ(actions_result[0].end_time, action_start_time + simulated_duration);
@@ -884,7 +1431,8 @@ TEST_F(ExecutionEngineTest,
        MAYBE_VisibleNotVisibleActuationCompletedHistogram) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL("http://localhost/"));
-  task_->AddTab(GetTab()->GetHandle(), base::DoNothing());
+  task_->AddTab(GetTab()->GetHandle(), /*stop_task_on_detach=*/true,
+                base::DoNothing());
   web_contents()->WasShown();
 
   // Simulate visible actuation.
@@ -919,7 +1467,8 @@ TEST_P(ExecutionEngineStopReasonParamTest,
        MAYBE_VisibleNotVisibleActuationStoppedHistogram) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL("http://localhost/"));
-  task_->AddTab(GetTab()->GetHandle(), base::DoNothing());
+  task_->AddTab(GetTab()->GetHandle(), /*stop_task_on_detach=*/true,
+                base::DoNothing());
   web_contents()->WasShown();
 
   // Simulate visible actuation.
@@ -956,7 +1505,8 @@ TEST_F(ExecutionEngineTest,
        MAYBE_VisibleNotVisibleActuationWithPauseHistogram) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL("http://localhost/"));
-  task_->AddTab(GetTab()->GetHandle(), base::DoNothing());
+  task_->AddTab(GetTab()->GetHandle(), /*stop_task_on_detach=*/true,
+                base::DoNothing());
   web_contents()->WasShown();
 
   // Simulate visible actuation.
@@ -996,7 +1546,8 @@ TEST_F(ExecutionEngineTest,
        MAYBE_VisibleNotVisibleActuationWithWaitingHistogram) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL("http://localhost/"));
-  task_->AddTab(GetTab()->GetHandle(), base::DoNothing());
+  task_->AddTab(GetTab()->GetHandle(), /*stop_task_on_detach=*/true,
+                base::DoNothing());
   web_contents()->WasShown();
   task_->SetState(ActorTask::State::kReflecting);
 
@@ -1037,7 +1588,7 @@ TEST_F(ExecutionEngineTest,
   ExecutionEngine& execution_engine = task_->GetExecutionEngine();
   std::vector<autofill::ActorFormFillingRequest> test_requests;
   test_requests.emplace_back().requested_data =
-      optimization_guide::proto::FormFillingRequest_RequestedData_ADDRESS;
+      autofill::ActorFormFillingRequestedData::kAddress;
 
   // Hold the forwarded value in `received_requests`.
   std::vector<autofill::ActorFormFillingRequest> received_requests;
@@ -1057,9 +1608,8 @@ TEST_F(ExecutionEngineTest,
 
   // The vector of requests broadcast by the service should match what we sent.
   ASSERT_EQ(received_requests.size(), 1u);
-  EXPECT_EQ(
-      received_requests[0].requested_data,
-      optimization_guide::proto::FormFillingRequest_RequestedData_ADDRESS);
+  EXPECT_EQ(received_requests[0].requested_data,
+            autofill::ActorFormFillingRequestedData::kAddress);
   EXPECT_EQ(received_handler.get(), &event_handler);
 }
 
@@ -1098,12 +1648,14 @@ TEST_F(ExecutionEngineNavigationGatingTest,
   content::MockNavigationHandle navigation_handle(kDestinationUrl, main_rfh());
   navigation_handle.set_initiator_origin(kInitiatorOrigin);
 
-  EXPECT_EQ(task_->GetExecutionEngine().ShouldDeferNavigation(
-                navigation_handle, base::NullCallback()),
-            content::NavigationThrottle::PROCEED);
+  base::test::TestFuture<MayActOnUrlBlockReason> future;
+  task_->GetExecutionEngine().ShouldNavigationCommit(navigation_handle,
+                                                     future.GetCallback());
+
+  EXPECT_EQ(future.Get(), MayActOnUrlBlockReason::kAllowed);
 
   histograms_.ExpectUniqueSample(
-      "Actor.NavigationGating.GatingDecision",
+      "Actor.NavigationGating.GatingDecision2",
       /*sample=*/ExecutionEngine::GatingDecision::kAllowSameOrigin,
       /*expected_bucket_count=*/1);
 
@@ -1116,6 +1668,905 @@ TEST_F(ExecutionEngineNavigationGatingTest,
   histograms_.ExpectUniqueSample("Actor.NavigationGating.SameSiteInitiator",
                                  /*sample=*/false, /*expected_bucket_count=*/1);
 }
+
+TEST_F(ExecutionEngineNavigationGatingTest,
+       ShouldDeferNavigation_OpaqueSourceWithPrecursor) {
+  const GURL kPrecursorUrl("https://example.com/");
+  const GURL kDestinationUrl("https://example.com/other");
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
+                                                             kPrecursorUrl);
+
+  // Navigate to a data URL to get an opaque origin with the precursor.
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("data:text/html,foo"), main_rfh());
+
+  content::MockNavigationHandle navigation_handle(kDestinationUrl, main_rfh());
+
+  base::test::TestFuture<MayActOnUrlBlockReason> future;
+  task_->GetExecutionEngine().ShouldNavigationCommit(navigation_handle,
+                                                     future.GetCallback());
+
+  EXPECT_EQ(future.Get(), MayActOnUrlBlockReason::kAllowed);
+
+  // Verify that SameOriginSource is true, indicating it used the precursor
+  // origin.
+  histograms_.ExpectUniqueSample("Actor.NavigationGating.SameOriginSource",
+                                 /*sample=*/true, /*expected_bucket_count=*/1);
+}
+
+class ExecutionEngineUrlGatingTest : public ChromeRenderViewHostTestHarness {
+ public:
+  ExecutionEngineUrlGatingTest() = default;
+  ~ExecutionEngineUrlGatingTest() override = default;
+
+  void SetUp() override {
+    scoped_feature_list_.InitWithFeatures(
+        {features::kGlicActor,
+         optimization_guide::features::kOptimizationHints},
+        {});
+
+    ChromeRenderViewHostTestHarness::SetUp();
+
+    mock_optimization_guide_keyed_service_ = static_cast<
+        MockOptimizationGuideKeyedService*>(
+        OptimizationGuideKeyedServiceFactory::GetInstance()
+            ->SetTestingFactoryAndUse(
+                profile(),
+                base::BindOnce(
+                    &ExecutionEngineUrlGatingTest::CreateOptimizationService)));
+
+    // Simulate the component loading, as the implementation checks it, but the
+    // actual outcomes are determined by the mock.
+    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
+    optimization_guide::OptimizationHintsComponentUpdateListener::GetInstance()
+        ->MaybeUpdateHintsComponent(
+            {base::Version("123"),
+             temp_dir_.GetPath().Append(FILE_PATH_LITERAL("dont_care"))});
+
+    ON_CALL(mock_actor_task_delegate_, RequestToShowUserConfirmationDialog)
+        .WillByDefault([](TaskId, const url::Origin&, bool,
+                          ActorTaskDelegate::UserConfirmationDialogCallback
+                              callback) {
+          std::move(callback).Run(
+              webui::mojom::UserConfirmationDialogResponse::New(
+                  webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                      false)));
+        });
+  }
+
+  void TearDown() override {
+    if (task_) {
+      if (!task_->IsCompleted()) {
+        task_->Stop(ActorTask::StoppedReason::kTabDetached);
+      }
+      task_.reset();
+    }
+    mock_optimization_guide_keyed_service_ = nullptr;
+    ChromeRenderViewHostTestHarness::TearDown();
+  }
+
+ protected:
+  void SetExpectedOptimizationGuideCall(
+      const GURL& url,
+      optimization_guide::OptimizationGuideDecision result) {
+    EXPECT_CALL(
+        *mock_optimization_guide_keyed_service_,
+        CanApplyOptimization(
+            url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+            testing::An<
+                optimization_guide::OptimizationGuideDecisionCallback>()))
+        .WillOnce(base::test::RunOnceCallback<2>(
+            result, optimization_guide::OptimizationMetadata{}));
+  }
+
+  ActorTask& GetTask() {
+    GetExecutionEngine();
+    CHECK(task_);
+    return *task_;
+  }
+
+  void CheckUrl(const GURL& url,
+                bool expected_allowed,
+                EnterprisePolicyChecker::UrlBlockReason enterprise_reason) {
+    content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
+                                                               url);
+
+    TestTabState tab_state(web_contents());
+
+    task_policy_checker_.set_reason(enterprise_reason);
+
+    WaitTool::SetNoDelayForTesting();
+    std::unique_ptr<ToolRequest> tool_request = MakeWaitRequest(&tab_state.tab);
+    ASSERT_TRUE(tool_request->RequiresUrlCheckInCurrentTab());
+    ActResultFuture result;
+    GetTask().Act(ToRequestList(tool_request), result.GetCallback());
+
+    // The result should not be provided synchronously.
+    EXPECT_FALSE(result.IsReady());
+    ASSERT_EQ(result.Get().size(), 1u);
+    EXPECT_THAT(result.Get()[0].result->code,
+                Conditional(expected_allowed, mojom::ActionResultCode::kOk,
+                            Not(mojom::ActionResultCode::kOk)));
+  }
+
+  void CheckUrl(const GURL& url, bool expected_allowed) {
+    return CheckUrl(url, expected_allowed,
+                    EnterprisePolicyChecker::UrlBlockReason::kNotBlocked);
+  }
+
+  raw_ptr<MockOptimizationGuideKeyedService>
+      mock_optimization_guide_keyed_service_;
+
+  // Lazily creates a real ActorTask/ExecutionEngine and returns its engine, so
+  // that IsAcceptableNavigationDestination tests can exercise the
+  // OriginGatingChecker-backed path.
+  ExecutionEngine& GetExecutionEngine(
+      ExecutionEngine::AllowedSchemes allowed_schemes =
+          ExecutionEngine::AllowedSchemes::kRequireHttpsOrHttp) {
+    if (!task_) {
+      std::unique_ptr<ui::UiEventDispatcher> task_dispatcher =
+          ui::NewMockUiEventDispatcher();
+      auto* mock =
+          static_cast<ui::MockUiEventDispatcher*>(task_dispatcher.get());
+      ON_CALL(*mock, OnPreTool)
+          .WillByDefault(
+              UiEventDispatcherCallback<ToolRequest>(base::BindRepeating(
+                  MakeOkResult, /*requires_page_stabilization=*/true)));
+      ON_CALL(*mock, OnPostTool)
+          .WillByDefault(
+              UiEventDispatcherCallback<ToolRequest>(base::BindRepeating(
+                  MakeOkResult, /*requires_page_stabilization=*/true)));
+      ON_CALL(*mock, OnActorTaskAsyncChange)
+          .WillByDefault(UiEventDispatcherCallback<
+                         ui::UiEventDispatcher::ActorTaskAsyncChange>(
+              base::BindRepeating(MakeOkResult,
+                                  /*requires_page_stabilization=*/true)));
+      task_ = ActorTask::CreateForTesting(
+          *ActorKeyedService::Get(profile()), TaskId(1),
+          std::move(task_dispatcher),
+          /*options=*/nullptr, TestTaskSourceInfo(), &task_policy_checker_,
+          mock_actor_task_delegate_.GetWeakPtr(),
+          /*initial_invocation_source=*/std::nullopt, allowed_schemes);
+    }
+    return task_->GetExecutionEngine();
+  }
+
+  MockActorTaskDelegate& mock_actor_task_delegate() {
+    return mock_actor_task_delegate_;
+  }
+
+ private:
+  static std::unique_ptr<KeyedService> CreateOptimizationService(
+      content::BrowserContext* context) {
+    return std::make_unique<MockOptimizationGuideKeyedService>();
+  }
+
+  std::unique_ptr<ActorTask> task_;
+  MockPolicyChecker task_policy_checker_{
+      EnterprisePolicyChecker::UrlBlockReason::kNotBlocked};
+  testing::NiceMock<MockActorTaskDelegate> mock_actor_task_delegate_;
+
+  base::test::ScopedFeatureList scoped_feature_list_;
+  base::ScopedTempDir temp_dir_;
+};
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_LocalhostPromptsForUserConfirmation \
+  DISABLED_LocalhostPromptsForUserConfirmation
+#else
+#define MAYBE_LocalhostPromptsForUserConfirmation \
+  LocalhostPromptsForUserConfirmation
+#endif
+TEST_F(ExecutionEngineUrlGatingTest,
+       MAYBE_LocalhostPromptsForUserConfirmation) {
+  const GURL localhost_url("http://localhost/");
+  EXPECT_CALL(mock_actor_task_delegate(),
+              RequestToShowUserConfirmationDialog(
+                  _, url::Origin::Create(localhost_url), _, _))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          webui::mojom::UserConfirmationDialogResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
+  CheckUrl(localhost_url, /*expected_allowed=*/true);
+
+  const GURL ipv4_url("http://127.0.0.1/");
+  EXPECT_CALL(mock_actor_task_delegate(),
+              RequestToShowUserConfirmationDialog(
+                  _, url::Origin::Create(ipv4_url), _, _))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          webui::mojom::UserConfirmationDialogResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
+  CheckUrl(ipv4_url, /*expected_allowed=*/true);
+
+  const GURL ipv6_url("http://[::1]/");
+  EXPECT_CALL(mock_actor_task_delegate(),
+              RequestToShowUserConfirmationDialog(
+                  _, url::Origin::Create(ipv6_url), _, _))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          webui::mojom::UserConfirmationDialogResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
+  CheckUrl(ipv6_url, /*expected_allowed=*/true);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, AllowAboutBlank) {
+  CheckUrl(GURL(url::kAboutBlankURL), true);
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+#define MAYBE_BlockIpAddress DISABLED_BlockIpAddress
+#else
+#define MAYBE_BlockIpAddress BlockIpAddress
+#endif
+TEST_F(ExecutionEngineUrlGatingTest, MAYBE_BlockIpAddress) {
+  CheckUrl(GURL("https://8.8.8.8/"), false);
+  CheckUrl(GURL("https://[2001:4860:4860::8888]/"), false);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, BlockNonHTTPScheme) {
+  CheckUrl(GURL("file:///my_file"), false);
+  CheckUrl(GURL("file://localhost/tmp"), false);
+  CheckUrl(GURL(chrome::kChromeUIVersionURL), false);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, BlockInsecureHTTP) {
+  CheckUrl(GURL("http://a.test/"), false);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, InsecureHTTPAllowedWhenSpecified) {
+  base::test::TestFuture<MayActOnUrlBlockReason> allowed;
+  GetExecutionEngine().IsAcceptableNavigationDestination(GURL("http://a.test/"),
+                                                         allowed.GetCallback());
+  EXPECT_EQ(allowed.Get(), MayActOnUrlBlockReason::kAllowed);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, AllowIfNotBlocked) {
+  const GURL url("https://c.test/");
+  SetExpectedOptimizationGuideCall(
+      url, optimization_guide::OptimizationGuideDecision::kTrue);
+  CheckUrl(url, true);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, BlockIfInBlocklist) {
+  const GURL url("https://c.test/");
+  SetExpectedOptimizationGuideCall(
+      url, optimization_guide::OptimizationGuideDecision::kFalse);
+  CheckUrl(url, false);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, AllowIfNotBlockedForOriginGating) {
+  const GURL url("https://c.test/");
+  SetExpectedOptimizationGuideCall(
+      url, optimization_guide::OptimizationGuideDecision::kTrue);
+  base::test::TestFuture<bool> got_may_act;
+  EXPECT_THAT(MaybeCheckOptimizationGuideForSensitiveUrl(
+                  url, profile(), got_may_act.GetCallback()),
+              base::test::HasValue());
+  EXPECT_TRUE(got_may_act.Get());
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, BlockIfInBlocklistForOriginGating) {
+  const GURL url("https://c.test/");
+  SetExpectedOptimizationGuideCall(
+      url, optimization_guide::OptimizationGuideDecision::kFalse);
+  base::test::TestFuture<bool> got_may_act;
+  EXPECT_THAT(MaybeCheckOptimizationGuideForSensitiveUrl(
+                  url, profile(), got_may_act.GetCallback()),
+              base::test::HasValue());
+  EXPECT_FALSE(got_may_act.Get());
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, AllowedOriginsFromNavigationGating) {
+  const GURL url("https://c.test/");
+
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(2)
+      .WillOnce(base::test::RunOnceCallback<2>(
+          optimization_guide::OptimizationGuideDecision::kFalse,
+          optimization_guide::OptimizationMetadata{}))
+      .WillOnce(base::test::RunOnceCallback<2>(
+          optimization_guide::OptimizationGuideDecision::kTrue,
+          optimization_guide::OptimizationMetadata{}));
+
+  CheckUrl(url, false);
+
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+    CheckUrl(url, true);
+  }
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, AllowIfDecisionUnknown) {
+  const GURL url("https://c.test/");
+  SetExpectedOptimizationGuideCall(
+      url, optimization_guide::OptimizationGuideDecision::kUnknown);
+  CheckUrl(url, true);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, EnterprisePolicyBlock) {
+  const GURL url("https://c.test/");
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(0);
+  CheckUrl(url, false,
+           EnterprisePolicyChecker::UrlBlockReason::kExplicitlyBlocked);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, EnterprisePolicyOrder) {
+  const GURL https_blocked_url("https://c.test/");
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          https_blocked_url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(0);
+  // Enterprise policy overrules the opt guide blocklist for a particular site.
+  CheckUrl(https_blocked_url, true,
+           EnterprisePolicyChecker::UrlBlockReason::kExplicitlyAllowed);
+  // Enterprise policy can't be used to bypass invariants like supported
+  // schemes.
+  CheckUrl(GURL("file:///my_file"), false,
+           EnterprisePolicyChecker::UrlBlockReason::kExplicitlyAllowed);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       IsAcceptableNavigationDestination_AllowedByCache) {
+  const GURL url("https://c.test/");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(0);
+
+  ExecutionEngine& engine = GetExecutionEngine();
+  engine.GetOriginGatingChecker().AllowNavigationTo(url::Origin::Create(url),
+                                                    /*is_user_confirmed=*/true);
+  base::test::TestFuture<MayActOnUrlBlockReason> allowed;
+  engine.IsAcceptableNavigationDestination(url, allowed.GetCallback());
+  // Allowed by cache.
+  EXPECT_EQ(allowed.Get(), MayActOnUrlBlockReason::kAllowed);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       IsAcceptableNavigationDestination_FailsOpen) {
+  const GURL url("https://c.test/");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(0);
+
+  base::test::TestFuture<MayActOnUrlBlockReason> allowed;
+  GetExecutionEngine().IsAcceptableNavigationDestination(url,
+                                                         allowed.GetCallback());
+  // Not allowed by the cache, but the policy fails open (without consulting
+  // the sensitive sites list).
+  EXPECT_EQ(allowed.Get(), MayActOnUrlBlockReason::kAllowed);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       IsAcceptableNavigationDestination_DefaultRejectsNewTabPage) {
+  base::test::TestFuture<MayActOnUrlBlockReason> allowed;
+  GetExecutionEngine().IsAcceptableNavigationDestination(
+      GURL("chrome://newtab/"), allowed.GetCallback());
+  EXPECT_EQ(allowed.Get(), MayActOnUrlBlockReason::kWrongScheme);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       IsAcceptableNavigationDestination_TtcAllowsNewTabPage) {
+  base::test::TestFuture<MayActOnUrlBlockReason> allowed_ntp;
+  GetExecutionEngine(ExecutionEngine::AllowedSchemes::kRequireHttpsOrHttpOrNtp)
+      .IsAcceptableNavigationDestination(GURL("chrome://newtab/"),
+                                         allowed_ntp.GetCallback());
+  EXPECT_EQ(allowed_ntp.Get(), MayActOnUrlBlockReason::kAllowed);
+
+  // Still rejects non-NTP chrome:// URLs.
+  base::test::TestFuture<MayActOnUrlBlockReason> allowed_settings;
+  GetExecutionEngine(ExecutionEngine::AllowedSchemes::kRequireHttpsOrHttpOrNtp)
+      .IsAcceptableNavigationDestination(GURL("chrome://settings/"),
+                                         allowed_settings.GetCallback());
+  EXPECT_EQ(allowed_settings.Get(), MayActOnUrlBlockReason::kWrongScheme);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest, SafetyChecksForNextAction_AllowedByCache) {
+  const GURL url("https://c.test/");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(0);
+
+  GetExecutionEngine().GetOriginGatingChecker().AllowNavigationTo(
+      url::Origin::Create(url), /*is_user_confirmed=*/true);
+  CheckUrl(url, /*expected_allowed=*/true);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       SafetyChecksForNextAction_PromptsForSensitiveSite) {
+  const GURL url("https://c.test/");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+
+  SetExpectedOptimizationGuideCall(
+      url, optimization_guide::OptimizationGuideDecision::kFalse);
+
+  EXPECT_CALL(
+      mock_actor_task_delegate(),
+      RequestToShowUserConfirmationDialog(_, url::Origin::Create(url),
+                                          /*for_blocklisted_origin=*/true, _))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          webui::mojom::UserConfirmationDialogResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
+
+  CheckUrl(url, /*expected_allowed=*/true);
+
+  // Subsequent check for the same origin is allowed via cache without
+  // re-prompting.
+  EXPECT_CALL(mock_actor_task_delegate(),
+              RequestToShowUserConfirmationDialog(_, _, _, _))
+      .Times(0);
+  CheckUrl(url, /*expected_allowed=*/true);
+
+  // Subsequent check for a same-site subdomain is also allowed via cache
+  // without re-prompting.
+  const GURL sub_url("https://sub.c.test/");
+  CheckUrl(sub_url, /*expected_allowed=*/true);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       SafetyChecksForNextAction_PromptsForSensitiveSiteFromCommandLine) {
+  const GURL url("https://c.test/");
+  const GURL sub_url("https://sub.c.test/");
+  const GURL other_sub_url("https://sub.d.test/");
+  const GURL non_matching_url("https://other.test/");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+
+  base::test::ScopedCommandLine scoped_command_line;
+  scoped_command_line.GetProcessCommandLine()->AppendSwitchASCII(
+      switches::kActorSensitiveSites, "https://c.test,https://d.test");
+
+  // Matching URL prompts for confirmation without querying Optimization Guide.
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(0);
+
+  EXPECT_CALL(
+      mock_actor_task_delegate(),
+      RequestToShowUserConfirmationDialog(_, url::Origin::Create(url),
+                                          /*for_blocklisted_origin=*/true, _))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          webui::mojom::UserConfirmationDialogResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
+
+  CheckUrl(url, /*expected_allowed=*/true);
+
+  // Subsequent check for the same origin is allowed via cache.
+  EXPECT_CALL(mock_actor_task_delegate(),
+              RequestToShowUserConfirmationDialog(_, _, _, _))
+      .Times(0);
+  CheckUrl(url, /*expected_allowed=*/true);
+
+  // Same-site subdomain is also allowed via cache without re-prompting.
+  CheckUrl(sub_url, /*expected_allowed=*/true);
+
+  // Same-site subdomain of an unconfirmed sensitive site matches SchemefulSite
+  // and prompts without Optimization Guide.
+  EXPECT_CALL(
+      *mock_optimization_guide_keyed_service_,
+      CanApplyOptimization(
+          other_sub_url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
+          testing::An<optimization_guide::OptimizationGuideDecisionCallback>()))
+      .Times(0);
+  EXPECT_CALL(
+      mock_actor_task_delegate(),
+      RequestToShowUserConfirmationDialog(_, url::Origin::Create(other_sub_url),
+                                          /*for_blocklisted_origin=*/true, _))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          webui::mojom::UserConfirmationDialogResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
+  CheckUrl(other_sub_url, /*expected_allowed=*/true);
+
+  // Non-matching URL falls back to Optimization Guide.
+  SetExpectedOptimizationGuideCall(
+      non_matching_url, optimization_guide::OptimizationGuideDecision::kTrue);
+  CheckUrl(non_matching_url, /*expected_allowed=*/true);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       ShouldDeferNavigation_CrossOriginNonSensitiveAllowed) {
+  const GURL source_url("https://a.test/");
+  const GURL destination_url("https://b.test/");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+
+  SetExpectedOptimizationGuideCall(
+      destination_url, optimization_guide::OptimizationGuideDecision::kTrue);
+  EXPECT_CALL(
+      mock_actor_task_delegate(),
+      RequestToConfirmNavigation(_, url::Origin::Create(destination_url), _))
+      .WillOnce(base::test::RunOnceCallback<2>(
+          webui::mojom::NavigationConfirmationResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
+                                                             source_url);
+
+  content::MockNavigationHandle navigation_handle(destination_url, main_rfh());
+
+  base::test::TestFuture<MayActOnUrlBlockReason> future;
+  GetExecutionEngine().ShouldNavigationCommit(navigation_handle,
+                                              future.GetCallback());
+
+  EXPECT_EQ(future.Get(), MayActOnUrlBlockReason::kAllowed);
+}
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       ShouldDeferNavigation_CrossOriginSensitiveBlocked) {
+  const GURL source_url("https://a.test/");
+  const GURL destination_url("https://b.test/");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+
+  SetExpectedOptimizationGuideCall(
+      destination_url, optimization_guide::OptimizationGuideDecision::kFalse);
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
+                                                             source_url);
+
+  content::MockNavigationHandle navigation_handle(destination_url, main_rfh());
+
+  base::test::TestFuture<MayActOnUrlBlockReason> future;
+  GetExecutionEngine().ShouldNavigationCommit(navigation_handle,
+                                              future.GetCallback());
+
+  EXPECT_EQ(future.Get(), MayActOnUrlBlockReason::kOptimizationGuideBlock);
+}
+
+struct MimeTestCase {
+  std::optional<std::string_view> content_type_header;
+  bool expected_allowed;
+};
+
+class ExecutionEngineMimeGatingTest
+    : public ExecutionEngineUrlGatingTest,
+      public testing::WithParamInterface<MimeTestCase> {
+ public:
+  std::optional<std::string_view> content_type_header() const {
+    return GetParam().content_type_header;
+  }
+
+  MayActOnUrlBlockReason expected_reason() const {
+    return GetParam().expected_allowed
+               ? MayActOnUrlBlockReason::kAllowed
+               : MayActOnUrlBlockReason::kDangerousMimeType;
+  }
+};
+
+TEST_P(ExecutionEngineMimeGatingTest, HandlesMimeTypes) {
+  const GURL source_url("https://example.com/");
+  const GURL destination_url("https://example.com/api");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kGlicCrossOriginNavigationGating,
+                            kGlicBlockNavigationToDangerousContentTypes},
+      /*disabled_features=*/{});
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
+                                                             source_url);
+
+  content::MockNavigationHandle navigation_handle(destination_url, main_rfh());
+  navigation_handle.set_initiator_origin(url::Origin::Create(source_url));
+
+  net::HttpResponseHeaders::Builder builder(net::HttpVersion(1, 1), "200 OK");
+  if (content_type_header().has_value()) {
+    builder.AddHeader("Content-Type", *content_type_header());
+  }
+  navigation_handle.set_response_headers(builder.Build());
+
+  base::test::TestFuture<MayActOnUrlBlockReason> future;
+  GetExecutionEngine().ShouldNavigationCommit(navigation_handle,
+                                              future.GetCallback());
+
+  EXPECT_EQ(future.Get(), expected_reason());
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         ExecutionEngineMimeGatingTest,
+                         testing::ValuesIn(std::initializer_list<MimeTestCase>{
+                             {"application/json", false},
+                             {"application/ld+json", false},
+                             {"application/x-javascript", false},
+                             {"application/hal+json", false},
+                             {"application/xml", false},
+                             {"text/csv", false},
+                             {"text/comma-separated-values", false},
+                             {"text/tsv", false},
+                             {"text/tab-separated-values", false},
+                             {"text/plain", true},
+                             {std::nullopt, true},
+                             {"text/html", true},
+                         }),
+                         [](const testing::TestParamInfo<MimeTestCase>& info) {
+                           std::string mime_type(
+                               info.param.content_type_header.value_or("null"));
+                           std::ranges::replace(mime_type, '/', '_');
+                           std::ranges::replace(mime_type, '+', '_');
+                           std::ranges::replace(mime_type, '-', '_');
+                           return mime_type;
+                         });
+
+TEST_F(ExecutionEngineUrlGatingTest,
+       ShouldDeferNavigation_DangerousMimeTypeFeatureDisabled) {
+  const GURL source_url("https://a.test/");
+  const GURL destination_url("https://a.test/data.json");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kGlicCrossOriginNavigationGating},
+      /*disabled_features=*/{kGlicBlockNavigationToDangerousContentTypes});
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
+                                                             source_url);
+
+  content::MockNavigationHandle navigation_handle(destination_url, main_rfh());
+  net::HttpResponseHeaders::Builder builder(net::HttpVersion(1, 1), "200 OK");
+  builder.AddHeader("Content-Type", "application/json");
+  navigation_handle.set_response_headers(builder.Build());
+
+  base::test::TestFuture<MayActOnUrlBlockReason> future;
+  GetExecutionEngine().ShouldNavigationCommit(navigation_handle,
+                                              future.GetCallback());
+
+  EXPECT_EQ(future.Get(), MayActOnUrlBlockReason::kAllowed);
+}
+
+// TODO(crbug.com/480230075): Crashing on Android.
+#if !BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+mojom::ExecuteJsResponsePtr MakeForgedExecuteJsResponse() {
+  return mojom::ExecuteJsResponse::New(
+      /*result=*/"bad\xFF\xFEutf8" + std::string(kExecuteJsMaxResultBytes, 'r'),
+      /*truncated=*/false,
+      /*js_error_message=*/"bad\xFF\xFEmsg",
+      /*console_logs=*/"bad\xFF\xFElog" +
+          std::string(kExecuteJsMaxConsoleBytes, 'c'));
+}
+
+class ForgedExecuteJsResponseRenderFrame : public FakeChromeRenderFrame {
+ public:
+  void set_fail_initialize_tool(bool fail) { fail_initialize_tool_ = fail; }
+  void set_populate_script_tool_response(bool populate) {
+    populate_script_tool_response_ = populate;
+  }
+
+  int initialize_tool_calls() const { return initialize_tool_calls_; }
+  int execute_tool_calls() const { return execute_tool_calls_; }
+  int invoke_tool_calls() const { return invoke_tool_calls_; }
+
+  void InitializeTool(actor::mojom::ToolInvocationPtr request,
+                      InitializeToolCallback callback) override {
+    ++initialize_tool_calls_;
+    if (fail_initialize_tool_) {
+      mojom::ActionResultPtr error =
+          MakeResult(mojom::ActionResultCode::kInvalidDomNodeId,
+                     /*requires_page_stabilization=*/false, "Target not found");
+      error->execute_js_response = MakeForgedExecuteJsResponse();
+      std::move(callback).Run(
+          mojom::InitializeToolResult::NewErrorResult(std::move(error)));
+      return;
+    }
+    FakeChromeRenderFrame::InitializeTool(std::move(request),
+                                          std::move(callback));
+  }
+
+  void ExecuteTool(const actor::TaskId& task_id,
+                   ExecuteToolCallback callback) override {
+    ++execute_tool_calls_;
+    mojom::ActionResultPtr result = MakeOkResult();
+    result->execute_js_response = MakeForgedExecuteJsResponse();
+    std::move(callback).Run(std::move(result));
+  }
+
+  void InvokeTool(actor::mojom::ToolInvocationPtr request,
+                  InvokeToolCallback callback) override {
+    ++invoke_tool_calls_;
+    mojom::ActionResultPtr result = MakeOkResult();
+    if (populate_script_tool_response_) {
+      result->script_tool_response = mojom::ScriptToolResponse::New();
+      result->script_tool_response->tool = blink::mojom::ScriptTool::New();
+      result->script_tool_response->tool->name = "test_tool";
+      result->script_tool_response->result = "ok";
+    }
+    result->execute_js_response = MakeForgedExecuteJsResponse();
+    std::move(callback).Run(std::move(result));
+  }
+
+ private:
+  bool fail_initialize_tool_ = false;
+  bool populate_script_tool_response_ = false;
+  int initialize_tool_calls_ = 0;
+  int execute_tool_calls_ = 0;
+  int invoke_tool_calls_ = 0;
+};
+
+TEST_F(ExecutionEngineTest, PageToolInvokeStripsForgedExecuteJsResponse) {
+  base::test::ScopedFeatureList disable_split_mode;
+  disable_split_mode.InitAndDisableFeature(
+      features::kGlicActorSplitValidateAndExecute);
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  ForgedExecuteJsResponseRenderFrame fake_render_frame;
+  fake_render_frame.OverrideBinder(main_rfh());
+
+  ActResultFuture result;
+  std::unique_ptr<ToolRequest> action =
+      MakeClickCallback(kFakeContentNodeId).Run();
+  task_->Act(ToRequestList(action), result.GetCallback());
+
+  const auto& action_results = result.Get();
+  EXPECT_EQ(fake_render_frame.initialize_tool_calls(), 0);
+  EXPECT_EQ(fake_render_frame.execute_tool_calls(), 0);
+  EXPECT_EQ(fake_render_frame.invoke_tool_calls(), 1);
+  ASSERT_EQ(action_results.size(), 1u);
+  const mojom::ActionResultPtr& action_result = action_results[0].result;
+  ASSERT_TRUE(action_result);
+  EXPECT_TRUE(IsOk(*action_result));
+  EXPECT_FALSE(action_result->execute_js_response);
+
+  optimization_guide::proto::ActionsResult actions_result;
+  CopyExecuteJsResults(actions_result, action_results);
+  EXPECT_EQ(actions_result.execute_js_results_size(), 0);
+}
+
+TEST_F(ExecutionEngineTest,
+       PageToolSplitModeExecuteStripsForgedExecuteJsResponse) {
+  base::test::ScopedFeatureList split_features;
+  split_features.InitWithFeatures(
+      /*enabled_features=*/{features::kGlicActorSplitValidateAndExecute,
+                            features::kGlicActorUiMagicCursor},
+      /*disabled_features=*/{});
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  ForgedExecuteJsResponseRenderFrame fake_render_frame;
+  fake_render_frame.OverrideBinder(main_rfh());
+
+  ActResultFuture result;
+  std::unique_ptr<ToolRequest> action =
+      MakeClickCallback(kFakeContentNodeId).Run();
+  task_->Act(ToRequestList(action), result.GetCallback());
+
+  const auto& action_results = result.Get();
+  EXPECT_EQ(fake_render_frame.initialize_tool_calls(), 1);
+  EXPECT_EQ(fake_render_frame.execute_tool_calls(), 1);
+  EXPECT_EQ(fake_render_frame.invoke_tool_calls(), 0);
+  ASSERT_EQ(action_results.size(), 1u);
+  const mojom::ActionResultPtr& action_result = action_results[0].result;
+  ASSERT_TRUE(action_result);
+  EXPECT_TRUE(IsOk(*action_result));
+  EXPECT_FALSE(action_result->execute_js_response);
+
+  optimization_guide::proto::ActionsResult actions_result;
+  CopyExecuteJsResults(actions_result, action_results);
+  EXPECT_EQ(actions_result.execute_js_results_size(), 0);
+}
+
+TEST_F(ExecutionEngineTest,
+       PageToolSplitModeInitializeErrorStripsForgedExecuteJsResponse) {
+  base::test::ScopedFeatureList split_features;
+  split_features.InitWithFeatures(
+      /*enabled_features=*/{features::kGlicActorSplitValidateAndExecute,
+                            features::kGlicActorUiMagicCursor},
+      /*disabled_features=*/{});
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  ForgedExecuteJsResponseRenderFrame fake_render_frame;
+  fake_render_frame.set_fail_initialize_tool(true);
+  fake_render_frame.OverrideBinder(main_rfh());
+
+  ActResultFuture result;
+  std::unique_ptr<ToolRequest> action =
+      MakeClickCallback(kFakeContentNodeId).Run();
+  task_->Act(ToRequestList(action), result.GetCallback());
+
+  const auto& action_results = result.Get();
+  EXPECT_EQ(fake_render_frame.initialize_tool_calls(), 1);
+  EXPECT_EQ(fake_render_frame.execute_tool_calls(), 0);
+  EXPECT_EQ(fake_render_frame.invoke_tool_calls(), 0);
+  ASSERT_EQ(action_results.size(), 1u);
+  const mojom::ActionResultPtr& action_result = action_results[0].result;
+  ASSERT_TRUE(action_result);
+  EXPECT_EQ(action_result->code, mojom::ActionResultCode::kInvalidDomNodeId);
+  EXPECT_FALSE(action_result->execute_js_response);
+
+  optimization_guide::proto::ActionsResult actions_result;
+  CopyExecuteJsResults(actions_result, action_results);
+  EXPECT_EQ(actions_result.execute_js_results_size(), 0);
+}
+
+TEST_F(ExecutionEngineTest, ScriptToolHostStripsForgedExecuteJsResponse) {
+  base::test::ScopedFeatureList web_mcp_features;
+  web_mcp_features.InitAndEnableFeature(blink::features::kWebMCP);
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("http://localhost/"));
+
+  ForgedExecuteJsResponseRenderFrame fake_render_frame;
+  fake_render_frame.set_populate_script_tool_response(true);
+  fake_render_frame.OverrideBinder(main_rfh());
+
+  const base::UnguessableToken document_id =
+      optimization_guide::DocumentIdentifierUserData::
+          GetOrCreateForCurrentDocument(main_rfh())
+              ->token();
+  std::unique_ptr<ToolRequest> action = std::make_unique<ScriptToolRequest>(
+      ActorSurfaceHandle::From(GetTab()->GetHandle()), document_id, "test_tool",
+      "{}");
+
+  ActResultFuture result;
+  task_->Act(ToRequestList(action), result.GetCallback());
+
+  const auto& action_results = result.Get();
+  EXPECT_EQ(fake_render_frame.initialize_tool_calls(), 0);
+  EXPECT_EQ(fake_render_frame.execute_tool_calls(), 0);
+  EXPECT_EQ(fake_render_frame.invoke_tool_calls(), 1);
+  ASSERT_EQ(action_results.size(), 1u);
+  const mojom::ActionResultPtr& action_result = action_results[0].result;
+  ASSERT_TRUE(action_result);
+  EXPECT_TRUE(IsOk(*action_result));
+  ASSERT_TRUE(action_result->script_tool_response);
+  EXPECT_EQ(action_result->script_tool_response->result, "ok");
+  EXPECT_FALSE(action_result->execute_js_response);
+
+  optimization_guide::proto::ActionsResult actions_result;
+  CopyExecuteJsResults(actions_result, action_results);
+  EXPECT_EQ(actions_result.execute_js_results_size(), 0);
+}
+#endif  // !BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
 
 }  // namespace
 

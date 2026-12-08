@@ -138,24 +138,21 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   // The default pref store should hold values that configure default browsing
   // behavior.
   registry->RegisterStringPref(prefs::kSupervisedUserId, std::string());
-  registry->RegisterDictionaryPref(prefs::kSupervisedUserManualHosts);
-  registry->RegisterDictionaryPref(prefs::kSupervisedUserManualURLs);
   registry->RegisterIntegerPref(prefs::kDefaultSupervisedUserFilteringBehavior,
                                 static_cast<int>(FilteringBehavior::kAllow));
-  registry->RegisterBooleanPref(prefs::kSupervisedUserSafeSites, false);
   for (const char* pref : kCustodianInfoPrefs) {
     registry->RegisterStringPref(pref, std::string());
   }
   registry->RegisterBooleanPref(prefs::kChildAccountStatusKnown, false);
   registry->RegisterStringPref(prefs::kFamilyLinkUserMemberRole, std::string());
-#if BUILDFLAG(ENABLE_EXTENSIONS) && \
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE) && \
     (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX))
   registry->RegisterIntegerPref(
       prefs::kLocallyParentApprovedExtensionsMigrationState,
       static_cast<int>(
           supervised_user::LocallyParentApprovedExtensionsMigrationState::
               kNeedToRun));
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS) && (BUILDFLAG(IS_WIN) ||
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) && (BUILDFLAG(IS_WIN) ||
         // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX))
 }
 
@@ -181,10 +178,6 @@ bool IsChildAccountStatusKnown(const PrefService& pref_service) {
   return pref_service.GetBoolean(prefs::kChildAccountStatusKnown);
 }
 #endif
-
-bool IsSafeSitesEnabled(const PrefService& pref_service) {
-  return pref_service.GetBoolean(prefs::kSupervisedUserSafeSites);
-}
 
 bool IsSubjectToParentalControls(const PrefService& pref_service) {
   return pref_service.GetString(prefs::kSupervisedUserId) == kChildAccountSUID;

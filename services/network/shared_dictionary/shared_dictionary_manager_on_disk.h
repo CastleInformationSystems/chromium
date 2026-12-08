@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 
+#include "base/byte_size.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -20,6 +21,7 @@
 #include "services/network/shared_dictionary/shared_dictionary_disk_cache.h"
 #include "services/network/shared_dictionary/shared_dictionary_manager.h"
 #include "services/network/shared_dictionary/shared_dictionary_writer_on_disk.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 class GURL;
 
@@ -45,7 +47,7 @@ class SharedDictionaryManagerOnDisk : public SharedDictionaryManager {
   SharedDictionaryManagerOnDisk(
       const base::FilePath& database_path,
       const base::FilePath& cache_directory_path,
-      uint64_t cache_max_size,
+      std::optional<base::ByteSize> cache_max_size,
       uint64_t cache_max_count,
 #if BUILDFLAG(IS_ANDROID)
       disk_cache::ApplicationStatusListenerGetter app_status_listener_getter,
@@ -63,7 +65,7 @@ class SharedDictionaryManagerOnDisk : public SharedDictionaryManager {
   scoped_refptr<SharedDictionaryStorage> CreateStorage(
       const net::SharedDictionaryIsolationKey& isolation_key,
       SharedDictionaryStorageEvictionReason previous_eviction_reason) override;
-  void SetCacheMaxSize(uint64_t cache_max_size) override;
+  void SetCacheMaxSize(std::optional<base::ByteSize> cache_max_size) override;
   void ClearData(base::Time start_time,
                  base::Time end_time,
                  base::RepeatingCallback<bool(const GURL&)> url_matcher,
@@ -84,8 +86,6 @@ class SharedDictionaryManagerOnDisk : public SharedDictionaryManager {
       base::Time end_time,
       base::OnceCallback<void(const std::vector<url::Origin>&)> callback)
       override;
-  void HandleMemoryPressure(
-      base::MemoryPressureLevel memory_pressure_level) override;
 
   SharedDictionaryDiskCache& disk_cache() { return disk_cache_; }
   net::SQLitePersistentSharedDictionaryStore& metadata_store() {
@@ -117,6 +117,9 @@ class SharedDictionaryManagerOnDisk : public SharedDictionaryManager {
   void MaybePostExpiredDictionaryDeletionTask();
 
  private:
+  // base::MemoryConsumer:
+  void OnReleaseMemory() override;
+
   class SerializedTask {
    public:
     virtual ~SerializedTask() = default;
@@ -169,18 +172,26 @@ class SharedDictionaryManagerOnDisk : public SharedDictionaryManager {
   void MaybePostCacheEvictionTask();
 
   void OnDictionaryDeleted(
-      const std::set<base::UnguessableToken>& disk_cache_key_tokens,
+      const absl::flat_hash_set<base::UnguessableToken>& disk_cache_key_tokens,
       bool need_to_doom_disk_cache_entries);
 
-  const std::set<base::UnguessableToken>& writing_disk_cache_key_tokens()
-      const {
+  const absl::flat_hash_set<base::UnguessableToken>&
+  writing_disk_cache_key_tokens() const {
     return writing_disk_cache_key_tokens_;
   }
 
-  uint64_t cache_max_size() const { return cache_max_size_; }
+  std::optional<base::ByteSize> cache_max_size() const {
+    return cache_max_size_;
+  }
   uint64_t cache_max_count() const { return cache_max_count_; }
 
-  uint64_t cache_max_size_;
+  std::optional<base::ByteSize> cache_max_size_per_site() const {
+    return cache_max_size_.transform(
+        [](base::ByteSize size) { return size / 2; });
+  }
+  uint64_t cache_max_count_per_site() const { return cache_max_count_ / 2; }
+
+  std::optional<base::ByteSize> cache_max_size_;
   const uint64_t cache_max_count_;
   SharedDictionaryDiskCache disk_cache_;
   scoped_refptr<SharedDictionaryCache> dictionary_cache_;
@@ -189,7 +200,7 @@ class SharedDictionaryManagerOnDisk : public SharedDictionaryManager {
   std::unique_ptr<SerializedTask> running_serialized_task_;
   std::deque<std::unique_ptr<SerializedTaskInfo>> pending_serialized_task_info_;
 
-  std::set<base::UnguessableToken> writing_disk_cache_key_tokens_;
+  absl::flat_hash_set<base::UnguessableToken> writing_disk_cache_key_tokens_;
 
   bool mismatching_entry_deletion_task_posted_ = false;
   bool cache_eviction_task_queued_ = false;

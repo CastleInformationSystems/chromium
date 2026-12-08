@@ -25,11 +25,12 @@
 #include "base/test/values_test_util.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "content/browser/in_memory_federated_permission_context.h"
 #include "content/browser/webid/delegation/jwt_signer.h"
 #include "content/browser/webid/delegation/sd_jwt.h"
 #include "content/browser/webid/fake_identity_request_dialog_controller.h"
 #include "content/browser/webid/identity_registry.h"
+#include "content/browser/webid/in_memory_federated_permission_context.h"
+#include "content/browser/webid/request_handler.h"
 #include "content/browser/webid/request_service.h"
 #include "content/browser/webid/test/mock_digital_identity_provider.h"
 #include "content/browser/webid/test/mock_identity_request_dialog_controller.h"
@@ -40,6 +41,8 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/webid/autofill_source.h"
+#include "content/public/browser/webid/federated_embedder_login_request.h"
+#include "content/public/browser/webid/identity_credential_source.h"
 #include "content/public/browser/webid/identity_request_account.h"
 #include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "content/public/common/content_client.h"
@@ -63,25 +66,25 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/webid/login_status_account.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
-using net::EmbeddedTestServer;
-using net::HttpStatusCode;
-using net::test_server::BasicHttpResponse;
-using net::test_server::HttpMethod;
-using net::test_server::HttpRequest;
-using net::test_server::HttpResponse;
-using DigitalCredential = content::DigitalIdentityProvider::DigitalCredential;
+namespace content {
+
 using ::testing::_;
 using ::testing::Eq;
 using ::testing::NiceMock;
 using ::testing::Return;
 using ::testing::WithArg;
 using ::testing::WithArgs;
-
-namespace content {
+using DigitalCredential = DigitalIdentityProvider::DigitalCredential;
+using net::EmbeddedTestServer;
+using net::HttpStatusCode;
+using net::test_server::BasicHttpResponse;
+using net::test_server::HttpMethod;
+using net::test_server::HttpRequest;
+using net::test_server::HttpResponse;
 
 namespace {
 
@@ -263,7 +266,7 @@ class IdpTestServer {
 };
 
 class TestFederatedIdentityModalDialogViewDelegate
-    : public NiceMock<MockModalDialogViewDelegate> {
+    : public NiceMock<webid::MockModalDialogViewDelegate> {
  public:
   base::OnceClosure closure_;
   bool closed_{false};
@@ -308,7 +311,8 @@ class WebIdBrowserTest : public ContentBrowserTest {
     EXPECT_TRUE(NavigateToURL(
         shell(), https_server().GetURL(kRpHostName, "/title1.html")));
 
-    test_browser_client_ = std::make_unique<WebIdTestContentBrowserClient>();
+    test_browser_client_ =
+        std::make_unique<webid::WebIdTestContentBrowserClient>();
     SetTestIdentityRequestDialogController("not_real_account");
     SetTestModalDialogViewDelegate();
   }
@@ -423,7 +427,7 @@ class WebIdBrowserTest : public ContentBrowserTest {
 
  protected:
   base::test::ScopedFeatureList scoped_feature_list_;
-  std::unique_ptr<WebIdTestContentBrowserClient> test_browser_client_;
+  std::unique_ptr<webid::WebIdTestContentBrowserClient> test_browser_client_;
   std::unique_ptr<TestFederatedIdentityModalDialogViewDelegate>
       test_modal_dialog_view_delegate_;
 
@@ -434,9 +438,9 @@ class WebIdBrowserTest : public ContentBrowserTest {
 
 class WebIdIdpSigninStatusBrowserTest : public WebIdBrowserTest {
  public:
-  InMemoryFederatedPermissionContext* sharing_context() {
+  webid::InMemoryFederatedPermissionContext* sharing_context() {
     BrowserContext* context = shell()->web_contents()->GetBrowserContext();
-    return static_cast<InMemoryFederatedPermissionContext*>(
+    return static_cast<webid::InMemoryFederatedPermissionContext*>(
         context->GetFederatedIdentityPermissionContext());
   }
 };
@@ -449,9 +453,9 @@ class WebIdLightweightFedcmBrowserTest : public WebIdBrowserTest {
     scoped_feature_list_.InitWithFeatures(features, {});
   }
 
-  InMemoryFederatedPermissionContext* sharing_context() {
+  webid::InMemoryFederatedPermissionContext* sharing_context() {
     BrowserContext* context = shell()->web_contents()->GetBrowserContext();
-    return static_cast<InMemoryFederatedPermissionContext*>(
+    return static_cast<webid::InMemoryFederatedPermissionContext*>(
         context->GetFederatedIdentityPermissionContext());
   }
 };
@@ -464,9 +468,9 @@ class WebIdIdpSigninStatusForFetchKeepAliveBrowserTest
         {blink::features::kKeepAliveInBrowserMigration}, {});
   }
 
-  InMemoryFederatedPermissionContext* sharing_context() {
+  webid::InMemoryFederatedPermissionContext* sharing_context() {
     BrowserContext* context = shell()->web_contents()->GetBrowserContext();
-    return static_cast<InMemoryFederatedPermissionContext*>(
+    return static_cast<webid::InMemoryFederatedPermissionContext*>(
         context->GetFederatedIdentityPermissionContext());
   }
 };
@@ -483,9 +487,9 @@ class WebIdIdPRegistryBrowserTest : public WebIdBrowserTest {
     scoped_feature_list_.InitWithFeatures(features, {});
   }
 
-  InMemoryFederatedPermissionContext* sharing_context() {
+  webid::InMemoryFederatedPermissionContext* sharing_context() {
     BrowserContext* context = shell()->web_contents()->GetBrowserContext();
-    return static_cast<InMemoryFederatedPermissionContext*>(
+    return static_cast<webid::InMemoryFederatedPermissionContext*>(
         context->GetFederatedIdentityPermissionContext());
   }
 
@@ -579,78 +583,10 @@ IN_PROC_BROWSER_TEST_F(WebIdBrowserTest, FailsOnHTTP) {
   ASSERT_TRUE(console_observer.Wait());
 }
 
-// Verify that passing a non-string token in the ID assertion response results
-// in an error when the flexible token formats feature is disabled.
-IN_PROC_BROWSER_TEST_F(WebIdBrowserTest, NonStringTokenRejected) {
-  IdpTestServer::ConfigDetails config_details = BuildValidConfigDetails();
-
-  config_details.id_assertion_endpoint_url = "/non_string_token_endpoint.php";
-
-  // Add a servlet to serve a response with a non-string token.
-  config_details.servlets["/non_string_token_endpoint.php"] =
-      base::BindRepeating(
-          [](const HttpRequest& request) -> std::unique_ptr<HttpResponse> {
-            auto response = std::make_unique<BasicHttpResponse>();
-            response->set_code(net::HTTP_OK);
-            response->set_content_type(kTestContentType);
-            response->AddCustomHeader("Access-Control-Allow-Origin", "*");
-            response->AddCustomHeader("Access-Control-Allow-Credentials",
-                                      "true");
-
-            // Return a JSON response with a non-string token (object instead of
-            // string)
-            response->set_content(R"({
-                "token": {
-                  "type": "jwt",
-                  "value": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9..."
-                }
-              })");
-            return std::move(response);
-          });
-
-  idp_server()->SetConfigResponseDetails(config_details);
-
-  std::string script = R"(
-        (async () => {
-          var x = (await navigator.credentials.get({
-            identity: {
-              providers: [{
-                configURL: ')" +
-                       BaseIdpUrl() + R"(',
-                clientId: 'client_id_1',
-              }]
-            }
-          }));
-          return x.token;
-        }) ()
-    )";
-
-  // Expect an error when non-string token is returned without flexible formats
-  // enabled
-  std::string expected_error =
-      "IdentityCredentialError: Error retrieving a token.";
-  EXPECT_EQ(expected_error, ExtractJsError(EvalJs(shell(), script)));
-}
-
 // Verify that an IdP can register itself.
 IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, RegisterIdP) {
   GURL configURL = GURL(BaseIdpUrl());
   idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
-
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  MockIdentityRequestDialogController* controller =
-      static_cast<MockIdentityRequestDialogController*>(
-          test_browser_client_->GetIdentityRequestDialogControllerForTests());
-
-  // Expects the account chooser to be opened. Selects the first account.
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillOnce(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
 
   // We navigate to the IdP's configURL so that we can run
   // the script below with the IdP's origin as the top level
@@ -666,7 +602,7 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, RegisterIdP) {
         }) ()
     )";
 
-  EXPECT_EQ(true, EvalJs(shell(), script));
+  EXPECT_EQ(true, EvalJs(shell(), script, EXECUTE_SCRIPT_NO_USER_GESTURE));
 
   EXPECT_EQ(std::vector<GURL>{configURL},
             sharing_context()->GetRegisteredIdPs());
@@ -694,21 +630,6 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, UnregisterIdP) {
   GURL configURL = GURL(BaseIdpUrl());
   idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
 
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  MockIdentityRequestDialogController* controller =
-      static_cast<MockIdentityRequestDialogController*>(
-          test_browser_client_->GetIdentityRequestDialogControllerForTests());
-
-  // Expects the account chooser to be opened. Selects the first account.
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillOnce(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
-
   // We navigate to the IdP's configURL so that we can run
   // the script below with the IdP's origin as the top level
   // first party context.
@@ -735,21 +656,6 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, UnregisterIdP) {
 IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, UseRegistry) {
   GURL configURL = GURL(BaseIdpUrl());
   idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
-
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  MockIdentityRequestDialogController* controller =
-      static_cast<MockIdentityRequestDialogController*>(
-          test_browser_client_->GetIdentityRequestDialogControllerForTests());
-
-  // Expects the account chooser to be opened. Selects the first account.
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillOnce(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
 
   NavigateToIdpToRegisterAndSetLoginStatus(configURL);
 
@@ -786,20 +692,6 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, RegistryWithTypeNoMatch) {
   auto details = BuildValidConfigDetails();
   details.types = {"idp_type"};
   idp_server()->SetConfigResponseDetails(details);
-
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  MockIdentityRequestDialogController* controller =
-      static_cast<MockIdentityRequestDialogController*>(
-          test_browser_client_->GetIdentityRequestDialogControllerForTests());
-
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillOnce(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
 
   // We navigate to the IdP's configURL so that we can run
   // the script below with the IdP's origin as the top level
@@ -861,20 +753,6 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, RegistryWithTypeMatch) {
   details.types = {"type_no_match", "idp_type"};
   idp_server()->SetConfigResponseDetails(details);
 
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  MockIdentityRequestDialogController* controller =
-      static_cast<MockIdentityRequestDialogController*>(
-          test_browser_client_->GetIdentityRequestDialogControllerForTests());
-
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillOnce(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
-
   NavigateToIdpToRegisterAndSetLoginStatus(configURL);
 
   // Navigate to the RP.
@@ -909,34 +787,8 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, MultipleRegisteredIdps) {
   GURL configURL = GURL(BaseIdpUrl());
   idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
 
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  MockIdentityRequestDialogController* controller =
-      static_cast<MockIdentityRequestDialogController*>(
-          test_browser_client_->GetIdentityRequestDialogControllerForTests());
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillRepeatedly(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
-
   // Register the first IdP and push accounts.
   NavigateToIdpToRegisterAndSetLoginStatus(configURL);
-
-  // Register the second IdP.
-  mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  controller = static_cast<MockIdentityRequestDialogController*>(
-      test_browser_client_->GetIdentityRequestDialogControllerForTests());
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillOnce(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
 
   GURL otherConfigURL = https_server().GetURL(kOtherIdpHostname, "/fedcm.json");
   NavigateToIdpToRegisterAndSetLoginStatus(otherConfigURL);
@@ -972,21 +824,6 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, MultipleRegisteredIdps) {
 IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest, RegistryNoPushedAccounts) {
   GURL configURL = GURL(BaseIdpUrl());
   idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
-
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
-
-  MockIdentityRequestDialogController* controller =
-      static_cast<MockIdentityRequestDialogController*>(
-          test_browser_client_->GetIdentityRequestDialogControllerForTests());
-
-  // Expects the account chooser to be opened. Selects the first account.
-  EXPECT_CALL(*controller, RequestIdPRegistrationPermision)
-      .WillOnce(::testing::WithArg<1>(
-          [](base::OnceCallback<void(bool accepted)> callback) {
-            std::move(callback).Run(true);
-          }));
 
   // We navigate to the IdP's configURL so that we can run
   // the script below with the IdP's origin as the top level
@@ -1046,10 +883,6 @@ IN_PROC_BROWSER_TEST_F(WebIdIdPRegistryBrowserTest,
   // Set this as empty so that the login URL is invalid.
   details.login_url = "";
   idp_server()->SetConfigResponseDetails(details);
-
-  auto mock = std::make_unique<
-      ::testing::NiceMock<MockIdentityRequestDialogController>>();
-  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
 
   // We navigate to the IdP's configURL so that we can run
   // the script below with the IdP's origin as the top level
@@ -1341,9 +1174,9 @@ class WebIdDigitalCredentialsBrowserTest : public WebIdBrowserTest {
     scoped_feature_list_.InitWithFeatures(features, {});
   }
 
-  InMemoryFederatedPermissionContext* sharing_context() {
+  webid::InMemoryFederatedPermissionContext* sharing_context() {
     BrowserContext* context = shell()->web_contents()->GetBrowserContext();
-    return static_cast<InMemoryFederatedPermissionContext*>(
+    return static_cast<webid::InMemoryFederatedPermissionContext*>(
         context->GetFederatedIdentityPermissionContext());
   }
 
@@ -1510,7 +1343,7 @@ IN_PROC_BROWSER_TEST_F(WebIdDigitalCredentialsBrowserTest,
                     kErrorUserDeclined));
           }));
 
-  EXPECT_EQ("NetworkError: Error retrieving a token.",
+  EXPECT_EQ("NotAllowedError: Request is cancelled.",
             ExtractJsError(RunDigitalIdentityValidRequest(shell())));
 }
 
@@ -1913,7 +1746,7 @@ IN_PROC_BROWSER_TEST_F(WebIdBrowserTest,
   // The client id `client_id_1` is on the `approved_clients` list defined in
   // content/test/data/fedcm/accounts_endpoint.json so by exempting the IdP from
   // the check, auto re-authn can be triggered and a token can be returned.
-  static_cast<InMemoryFederatedPermissionContext*>(
+  static_cast<webid::InMemoryFederatedPermissionContext*>(
       shell()
           ->web_contents()
           ->GetBrowserContext()
@@ -2225,16 +2058,8 @@ IN_PROC_BROWSER_TEST_F(WebIdDelegationBrowserTest, ConditionalMediation) {
       testing::UnorderedElementsAre("Sam"));
 }
 
-// Flaky on mac, https://crbug.com/415953689
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_ConditionalMediationForMediatedRequest \
-  DISABLED_ConditionalMediationForMediatedRequest
-#else
-#define MAYBE_ConditionalMediationForMediatedRequest \
-  ConditionalMediationForMediatedRequest
-#endif
 IN_PROC_BROWSER_TEST_F(WebIdDelegationBrowserTest,
-                       MAYBE_ConditionalMediationForMediatedRequest) {
+                       ConditionalMediationForMediatedRequest) {
   idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
 
   auto mock = std::make_unique<
@@ -2421,7 +2246,6 @@ IN_PROC_BROWSER_TEST_F(WebIdMetricsBrowserTest, IdpLoginClosed) {
             return modal->web_contents();
           }));
   EXPECT_CALL(*controller, ShowLoadingDialog).WillOnce(Return(true));
-  EXPECT_CALL(*controller, DidShowUi).WillRepeatedly(Return(true));
 
   // Now run the actual test.
   base::RunLoop run_loop;
@@ -2564,9 +2388,9 @@ class WebIdNavigationInterceptionTest : public WebIdBrowserTest {
 IN_PROC_BROWSER_TEST_F(WebIdNavigationInterceptionTest, resolveWithRedirect) {
   // For this test, we just want to test redirects without having to also
   // trigger interception, so override the check.
-  auto* request_service = webid::RequestService::GetOrCreateForCurrentDocument(
-      shell()->web_contents()->GetPrimaryMainFrame());
-  request_service->SetForceAllowRedirectToForTesting(true);
+  webid::RequestService::GetOrCreateForCurrentDocument(
+      shell()->web_contents()->GetPrimaryMainFrame())
+      ->SetForceAllowRedirectToForTesting(true);
 
   IdpTestServer::ConfigDetails config_details = BuildValidConfigDetails();
 
@@ -2693,9 +2517,9 @@ IN_PROC_BROWSER_TEST_F(WebIdNavigationInterceptionTest, resolveWithRedirect) {
 IN_PROC_BROWSER_TEST_F(WebIdNavigationInterceptionTest, redirectPOST) {
   // For this test, we just want to test redirects without having to also
   // trigger interception, so override the check.
-  auto* request_service = webid::RequestService::GetOrCreateForCurrentDocument(
-      shell()->web_contents()->GetPrimaryMainFrame());
-  request_service->SetForceAllowRedirectToForTesting(true);
+  webid::RequestService::GetOrCreateForCurrentDocument(
+      shell()->web_contents()->GetPrimaryMainFrame())
+      ->SetForceAllowRedirectToForTesting(true);
 
   IdpTestServer::ConfigDetails config_details = BuildValidConfigDetails();
 
@@ -2798,6 +2622,200 @@ IN_PROC_BROWSER_TEST_F(WebIdNavigationInterceptionTest, redirectPOST) {
                                         .GetLastCommittedEntry();
   ASSERT_TRUE(entry);
   EXPECT_TRUE(entry->GetHasPostData());
+}
+
+class WebIdEmbedderInitiatedLoginTest : public WebIdBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kFedCmEmbedderInitiatedLogin);
+  }
+};
+
+// Verify that embedder initiated login works correctly, especially in
+// connection with redirects.
+IN_PROC_BROWSER_TEST_F(WebIdEmbedderInitiatedLoginTest,
+                       EmbedderInitiatedLogin) {
+  IdpTestServer::ConfigDetails config_details = BuildValidConfigDetails();
+
+  // Points the id assertion endpoint to a servlet.
+  config_details.id_assertion_endpoint_url = "/authz/id_assertion_endpoint.php";
+
+  const GURL config_url(BaseIdpUrl());
+
+  // Add a servlet to serve a response for the interception.
+  config_details.servlets["/intercept"] = base::BindRepeating(
+      [](const GURL& config_url,
+         const HttpRequest& request) -> std::unique_ptr<HttpResponse> {
+        auto response = std::make_unique<BasicHttpResponse>();
+        response->set_code(net::HTTP_OK);
+        response->set_content_type("text/html");
+        response->set_content("<html><body>Interception</body></html>");
+        response->AddCustomHeader(
+            "FedCM-Intercept-Navigation",
+            base::StringPrintf("config_url=\"%s\", client_id=\"client_id_1\"",
+                               config_url.spec().c_str()));
+        return response;
+      },
+      config_url);
+
+  // Add a servlet to serve a response for the id assertion endpoint.
+  config_details.servlets["/authz/id_assertion_endpoint.php"] =
+      base::BindRepeating(
+          [](const HttpRequest& request) -> std::unique_ptr<HttpResponse> {
+            std::string content;
+            content += "client_id=client_id_1&";
+            content += "account_id=not_real_account&";
+            content += "disclosure_text_shown=false&";
+            content += "is_auto_selected=false&";
+            content += "mode=active&";
+            content += "fields=name,email,picture";
+
+            EXPECT_EQ(request.content, content);
+
+            auto response = std::make_unique<BasicHttpResponse>();
+            response->set_code(net::HTTP_OK);
+            response->set_content_type("text/json");
+            static constexpr char body[] =
+                R"({"redirect_to": {"url": "/title3.html",
+            "method": "POST", "body": "body"}})";
+            response->set_content(body);
+            DCHECK(request.headers.contains("Origin"));
+            response->AddCustomHeader(
+                network::cors::header_names::kAccessControlAllowOrigin,
+                request.headers.at("Origin"));
+            response->AddCustomHeader(
+                network::cors::header_names::kAccessControlAllowCredentials,
+                "true");
+            return response;
+          });
+
+  idp_server()->SetConfigResponseDetails(config_details);
+
+  // Create a WebContents that represents the modal dialog, specifically
+  // the structure that the Identity Registry hangs to.
+  Shell* modal = CreateBrowser();
+
+  modal->LoadURL(config_url);
+  EXPECT_TRUE(WaitForLoadStop(modal->web_contents()));
+
+  auto mock = std::make_unique<NiceMock<MockIdentityRequestDialogController>>();
+  test_browser_client_->SetIdentityRequestDialogController(std::move(mock));
+
+  MockIdentityRequestDialogController* controller =
+      static_cast<MockIdentityRequestDialogController*>(
+          test_browser_client_->GetIdentityRequestDialogControllerForTests());
+
+  ON_CALL(*controller, ShowLoadingDialog).WillByDefault(Return(true));
+
+  // Expects the account chooser to be opened. Selects the first account.
+  EXPECT_CALL(*controller, ShowAccountsDialog)
+      .WillOnce(WithArg<5>([&config_url](auto on_selected) {
+        // In the production code, the account autoselection is done in the
+        // ShowAccountsDialog implementation. Because we can't use that here,
+        // we still need to explicitly select the account.
+        std::move(on_selected)
+            .Run(config_url,
+                 /* account_id=*/"not_real_account",
+                 /* is_sign_in= */ true);
+        return true;
+      }));
+
+  webid::FederatedEmbedderLoginRequest::Set(
+      shell()->web_contents(), url::Origin::Create(config_url),
+      "not_real_account", base::DoNothing());
+
+  // Kick off the identity credential request via a navigation that the RP page
+  // initiates. Navigations without an initiator are not intercepted.
+  LoadStopObserver stop_observer(shell()->web_contents());
+  EXPECT_TRUE(BeginNavigateToURLFromRenderer(shell(),
+                                             config_url.Resolve("/intercept")));
+
+  // Wait for the redirect to load.
+  stop_observer.Wait();
+
+  EXPECT_EQ("/title3.html",
+            shell()->web_contents()->GetLastCommittedURL().GetPath());
+
+  content::NavigationEntry* entry = shell()
+                                        ->web_contents()
+                                        ->GetPrimaryMainFrame()
+                                        ->GetController()
+                                        .GetLastCommittedEntry();
+  ASSERT_TRUE(entry);
+  EXPECT_TRUE(entry->GetHasPostData());
+}
+
+IN_PROC_BROWSER_TEST_F(WebIdEmbedderInitiatedLoginTest,
+                       MismatchedIdPInPopupDoesNotTriggerEmbedderCallback) {
+  idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
+
+  const url::Origin expected_idp =
+      url::Origin::Create(GURL("https://expected-idp.example"));
+  const url::Origin actual_idp = url::Origin::Create(GURL(BaseIdpUrl()));
+  EXPECT_NE(expected_idp, actual_idp);
+
+  std::optional<webid::FederatedLoginResult> received_result;
+  webid::FederatedEmbedderLoginRequest::Set(
+      shell()->web_contents(), expected_idp, "expected_account",
+      base::BindLambdaForTesting([&](webid::FederatedLoginResult result) {
+        received_result = result;
+      }));
+
+  ShellAddedObserver popup_observer;
+  GURL popup_url = https_server().GetURL(kRpHostName, "/title1.html");
+  EXPECT_TRUE(
+      ExecJs(shell(), JsReplace("window.open($1, '_blank');", popup_url)));
+  Shell* popup = popup_observer.GetShell();
+  ASSERT_TRUE(popup);
+  EXPECT_TRUE(WaitForLoadStop(popup->web_contents()));
+
+  RenderFrameHost* opener_rfh = popup->web_contents()->GetOpener();
+  ASSERT_TRUE(opener_rfh);
+  EXPECT_EQ(shell()->web_contents(),
+            WebContents::FromRenderFrameHost(opener_rfh));
+  webid::FederatedEmbedderLoginRequest* req =
+      webid::FederatedEmbedderLoginRequest::Get(popup->web_contents());
+  ASSERT_TRUE(req);
+  EXPECT_EQ(expected_idp, req->idp_origin());
+
+  EXPECT_EQ(std::string(kToken), EvalJs(popup, GetBasicRequestString()));
+
+  EXPECT_FALSE(received_result.has_value());
+  EXPECT_NE(nullptr,
+            webid::FederatedEmbedderLoginRequest::Get(shell()->web_contents()));
+}
+
+IN_PROC_BROWSER_TEST_F(WebIdEmbedderInitiatedLoginTest,
+                       MatchingIdPInPopupTriggersEmbedderCallback) {
+  idp_server()->SetConfigResponseDetails(BuildValidConfigDetails());
+
+  const url::Origin expected_idp = url::Origin::Create(GURL(BaseIdpUrl()));
+
+  std::optional<webid::FederatedLoginResult> received_result;
+  base::RunLoop run_loop;
+  webid::FederatedEmbedderLoginRequest::Set(
+      shell()->web_contents(), expected_idp, "expected_account",
+      base::BindLambdaForTesting([&](webid::FederatedLoginResult result) {
+        received_result = result;
+        run_loop.Quit();
+      }));
+
+  ShellAddedObserver popup_observer;
+  GURL popup_url = https_server().GetURL(kRpHostName, "/title1.html");
+  EXPECT_TRUE(
+      ExecJs(shell(), JsReplace("window.open($1, '_blank');", popup_url)));
+  Shell* popup = popup_observer.GetShell();
+  ASSERT_TRUE(popup);
+  EXPECT_TRUE(WaitForLoadStop(popup->web_contents()));
+
+  EXPECT_EQ(std::string(kToken), EvalJs(popup, GetBasicRequestString()));
+
+  run_loop.Run();
+  ASSERT_TRUE(received_result.has_value());
+  EXPECT_EQ(webid::FederatedLoginResult::kSuccess, *received_result);
+  EXPECT_EQ(nullptr,
+            webid::FederatedEmbedderLoginRequest::Get(shell()->web_contents()));
 }
 
 }  // namespace content

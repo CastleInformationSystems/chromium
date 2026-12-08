@@ -8,6 +8,7 @@ import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.contrib.RecyclerViewActions.scrollTo;
 import static androidx.test.espresso.matcher.ViewMatchers.hasDescendant;
+import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withParent;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
@@ -32,14 +33,12 @@ import org.mockito.junit.MockitoRule;
 import org.mockito.quality.Strictness;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.settings.MainSettings;
-import org.chromium.chrome.browser.settings.SettingsActivityTestRule;
+import org.chromium.chrome.browser.settings.SettingsTestRule;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninMetricsUtils;
@@ -47,33 +46,30 @@ import org.chromium.chrome.browser.signin.services.SigninMetricsUtilsJni;
 import org.chromium.chrome.browser.sync.settings.AccountManagementFragment;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncHelper;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
 import org.chromium.components.externalauth.ExternalAuthUtils;
 import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.ui.test.util.MockitoHelper;
 
 /** Test the lifecycle of sign-in and sign-out. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@DisableFeatures(ChromeFeatureList.SETTINGS_MULTI_COLUMN)
+@Batch(Batch.PER_CLASS)
 public class SigninSignoutIntegrationTest {
     @Rule
-    public final SettingsActivityTestRule<AccountManagementFragment> mSettingsActivityTestRule =
-            new SettingsActivityTestRule<>(AccountManagementFragment.class);
+    public final SettingsTestRule<AccountManagementFragment> mSettingsActivityTestRule =
+            new SettingsTestRule<>(AccountManagementFragment.class);
 
-    private final SettingsActivityTestRule<MainSettings> mMainSettingsActivityTestRule =
-            new SettingsActivityTestRule<>(MainSettings.class);
+    private final SettingsTestRule<MainSettings> mMainSettingsActivityTestRule =
+            new SettingsTestRule<>(MainSettings.class);
 
     private final FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    private final SigninTestRule mSigninTestRule = new SigninTestRule();
+    private final SigninTestRule mSigninTestRule = SigninTestRule.createWithCleanups();
 
     // Mock sign-in environment needs to be destroyed after ChromeActivity in case there are
     // observers registered in the AccountManagerFacade mock.
@@ -127,7 +123,7 @@ public class SigninSignoutIntegrationTest {
         mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
         mMainSettingsActivityTestRule.startSettingsActivity();
 
-        onView(withId(R.id.recycler_view))
+        onView(allOf(withId(R.id.recycler_view), isDescendantOfA(withId(R.id.preferences_header))))
                 .perform(scrollTo(hasDescendant(withText(R.string.signin_settings_title))));
         onView(withText(R.string.signin_settings_title)).perform(click());
         onView(
@@ -135,18 +131,16 @@ public class SigninSignoutIntegrationTest {
                                 withId(R.id.account_picker_continue_as_button),
                                 withParent(withId(R.id.account_picker_state_collapsed))))
                 .perform(click());
+        mSigninTestRule.completeDeviceLockIfOnAutomotive();
 
-        CriteriaHelper.pollUiThread(
-                () -> mSigninManager.getIdentityManager().hasPrimaryAccount(ConsentLevel.SIGNIN));
+        CriteriaHelper.pollUiThread(() -> mSigninManager.getIdentityManager().hasPrimaryAccount());
         verify(mSignInStateObserverMock).onSignedIn();
         verify(mSignInStateObserverMock, never()).onSignedOut();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     Assert.assertEquals(
                             TestAccounts.ACCOUNT1,
-                            mSigninManager
-                                    .getIdentityManager()
-                                    .getPrimaryAccountInfo(ConsentLevel.SIGNIN));
+                            mSigninManager.getIdentityManager().getPrimaryAccountInfo());
                     Assert.assertTrue(
                             mSigninManager.getIdentityManager().isClearPrimaryAccountAllowed());
                 });
@@ -160,8 +154,7 @@ public class SigninSignoutIntegrationTest {
         mSigninTestRule.addAccount(TestAccounts.CHILD_ACCOUNT_NON_DISPLAYABLE_EMAIL);
 
         // The child account will be automatically signed in.
-        CriteriaHelper.pollUiThread(
-                () -> mSigninManager.getIdentityManager().hasPrimaryAccount(ConsentLevel.SIGNIN));
+        CriteriaHelper.pollUiThread(() -> mSigninManager.getIdentityManager().hasPrimaryAccount());
         verify(mSignInStateObserverMock).onSignedIn();
     }
 
@@ -179,8 +172,7 @@ public class SigninSignoutIntegrationTest {
     @LargeTest
     public void testChildAccountSignIn() {
         mSigninTestRule.addChildTestAccountThenWaitForSignin();
-        CriteriaHelper.pollUiThread(
-                () -> mSigninManager.getIdentityManager().hasPrimaryAccount(ConsentLevel.SIGNIN));
+        CriteriaHelper.pollUiThread(() -> mSigninManager.getIdentityManager().hasPrimaryAccount());
 
         verify(mSignInStateObserverMock).onSignedIn();
         verify(mSignInStateObserverMock, never()).onSignedOut();
@@ -191,7 +183,7 @@ public class SigninSignoutIntegrationTest {
     public void testSecondaryAccountRemovedOnChildAccountSignIn() {
         mSigninTestRule.addAccountThenSignin(TestAccounts.ACCOUNT1);
 
-        try (var unused = mSigninTestRule.blockGetAccountsUpdateAndPopulateCache()) {
+        try (var _ = mSigninTestRule.blockGetAccountsUpdateAndPopulateCache()) {
             // Remove TestAccounts.ACCOUNT1 from the device so that its still signed in.
             mSigninTestRule.removeAccount(TestAccounts.ACCOUNT1.getId());
 
@@ -204,8 +196,7 @@ public class SigninSignoutIntegrationTest {
         // SigninChecker should kick in and switch the primary account to the supervised account.
         CriteriaHelper.pollUiThread(
                 () -> {
-                    CoreAccountInfo account =
-                            mSigninTestRule.getPrimaryAccount(ConsentLevel.SIGNIN);
+                    CoreAccountInfo account = mSigninTestRule.getPrimaryAccount();
                     return account != null
                             && TestAccounts.CHILD_ACCOUNT.getId().equals(account.getId());
                 });
@@ -216,9 +207,7 @@ public class SigninSignoutIntegrationTest {
                 () -> {
                     Assert.assertFalse(
                             "Account should be signed out!",
-                            mSigninManager
-                                    .getIdentityManager()
-                                    .hasPrimaryAccount(ConsentLevel.SIGNIN));
+                            mSigninManager.getIdentityManager().hasPrimaryAccount());
                 });
     }
 }

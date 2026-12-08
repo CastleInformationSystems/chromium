@@ -16,22 +16,23 @@
 
 #pragma mark - Feature declarations
 
-BASE_FEATURE(kEnableNTPViewHierarchyRepair,
-             "NTPViewHierarchyRepair",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kOverrideFeedSettings, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kFeedSwipeInProductHelp, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kUseFeedEligibilityService, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kMostVisitedTilesCustomizationIOS,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kEnableNTPBackgroundImageCache, base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kConsistentLogoDoodleHeight, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kNewTabPageRedesign, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kMVTInBottomSheet, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kNewTabPageUICleanup, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kNewTabPageEphemeralTheme, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kAimButtonRefactor, base::FEATURE_DISABLED_BY_DEFAULT);
 
 #pragma mark - Feature parameters
 
@@ -55,10 +56,54 @@ BASE_FEATURE_PARAM(int,
                    kFeedSwipeInProductHelpArmParam,
                    static_cast<int>(FeedSwipeIPHVariation::kStaticAfterFRE));
 
+const char kNewTabPageUICleanupArmParam[] = "new-tab-page-ui-cleanup-arm";
+
+BASE_FEATURE_PARAM(int,
+                   kNewTabPageUICleanupArmParamFeature,
+                   &kNewTabPageUICleanup,
+                   kNewTabPageUICleanupArmParam,
+                   static_cast<int>(NTPUICleanupVariation::kTightPadding));
+
+const char kAimButtonRefactorArmParam[] = "aim-button-refactor-arm";
+
+BASE_FEATURE_PARAM(int,
+                   kAimButtonRefactorArmParamFeature,
+                   &kAimButtonRefactor,
+                   kAimButtonRefactorArmParam,
+                   static_cast<int>(AimButtonRefactorArm::kDisabled));
+
+BASE_FEATURE_PARAM(std::string,
+                   kNewTabPageEphemeralThemeAnimationUrlParam,
+                   &kNewTabPageEphemeralTheme,
+                   "animation-url",
+                   "");
+
+BASE_FEATURE_PARAM(std::string,
+                   kNewTabPageEphemeralThemeAnimationColorMappingParam,
+                   &kNewTabPageEphemeralTheme,
+                   "animation-colormapping",
+                   "");
+
+BASE_FEATURE_PARAM(std::string,
+                   kNewTabPageEphemeralThemeSeedColorParam,
+                   &kNewTabPageEphemeralTheme,
+                   "seed-color",
+                   "");
+
+BASE_FEATURE_PARAM(int,
+                   kNewTabPageEphemeralThemeVersionParam,
+                   &kNewTabPageEphemeralTheme,
+                   "version",
+                   0);
+
 #pragma mark - Helpers
 
-bool IsNTPViewHierarchyRepairEnabled() {
-  return base::FeatureList::IsEnabled(kEnableNTPViewHierarchyRepair);
+bool IsMVTInBottomSheetEnabled() {
+  return base::FeatureList::IsEnabled(kMVTInBottomSheet);
+}
+
+bool IsNTPEphemeralThemeEnabled() {
+  return base::FeatureList::IsEnabled(kNewTabPageEphemeralTheme);
 }
 
 bool IsDiscoverFeedTopSyncPromoEnabled() {
@@ -87,63 +132,51 @@ bool UseFeedEligibilityService() {
   return base::FeatureList::IsEnabled(kUseFeedEligibilityService);
 }
 
-NTPMIAEntrypointVariation GetNTPMIAEntrypointVariation() {
-  std::string feature_param = base::GetFieldTrialParamValueByFeature(
-      kNTPMIAEntrypoint, kNTPMIAEntrypointParam);
-  if (feature_param == kNTPMIAEntrypointParamOmniboxContainedSingleButton) {
-    return NTPMIAEntrypointVariation::kOmniboxContainedSingleButton;
-  } else if (feature_param == kNTPMIAEntrypointParamOmniboxContainedInline) {
-    return NTPMIAEntrypointVariation::kOmniboxContainedInline;
-  } else if (feature_param ==
-             kNTPMIAEntrypointParamOmniboxContainedEnlargedFakebox) {
-    return NTPMIAEntrypointVariation::kOmniboxContainedEnlargedFakebox;
-  } else if (feature_param ==
-             kNTPMIAEntrypointParamEnlargedFakeboxNoIncognito) {
-    return NTPMIAEntrypointVariation::kEnlargedFakeboxNoIncognito;
-  } else if (feature_param == kNTPMIAEntrypointParamAIMInQuickActions) {
-    return NTPMIAEntrypointVariation::kAIMInQuickAction;
-  } else {
-    // Disabled on iPad.
-    if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET &&
-        !base::FeatureList::IsEnabled(kAIMNTPEntrypointTablet)) {
-      return NTPMIAEntrypointVariation::kDisabled;
-    }
-    // Default value.
-    return NTPMIAEntrypointVariation::kAIMInQuickAction;
+bool IsAimEnabledInNtp() {
+  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET &&
+      !base::FeatureList::IsEnabled(kAIMNTPEntrypointTablet)) {
+    return NO;
   }
+
+  return YES;
 }
 
-bool ShowOnlyMIAEntrypointInNTPFakebox() {
-  NTPMIAEntrypointVariation variation = GetNTPMIAEntrypointVariation();
-  return variation ==
-             NTPMIAEntrypointVariation::kOmniboxContainedSingleButton ||
-         variation ==
-             NTPMIAEntrypointVariation::kOmniboxContainedEnlargedFakebox ||
-         variation == NTPMIAEntrypointVariation::kEnlargedFakeboxNoIncognito;
-}
-
-bool ShouldShowQuickActionsRow() {
-  NTPMIAEntrypointVariation variation = GetNTPMIAEntrypointVariation();
-  return ShowOnlyMIAEntrypointInNTPFakebox() ||
-         variation == NTPMIAEntrypointVariation::kAIMInQuickAction;
-}
-
-bool ShouldEnlargeNTPFakeboxForMIA() {
-  NTPMIAEntrypointVariation variation = GetNTPMIAEntrypointVariation();
-  return variation ==
-             NTPMIAEntrypointVariation::kOmniboxContainedEnlargedFakebox ||
-         variation == NTPMIAEntrypointVariation::kEnlargedFakeboxNoIncognito ||
-         variation == NTPMIAEntrypointVariation::kAIMInQuickAction;
-}
-
-bool IsContentSuggestionsCustomizable() {
-  return base::FeatureList::IsEnabled(kMostVisitedTilesCustomizationIOS);
-}
-
-bool IsNTPBackgroundImageCacheEnabled() {
-  return base::FeatureList::IsEnabled(kEnableNTPBackgroundImageCache);
+AimButtonRefactorArm GetAimButtonRefactorArm() {
+  if (!IsAimEnabledInNtp()) {
+    return AimButtonRefactorArm::kDisabled;
+  }
+  if (base::FeatureList::IsEnabled(kAimButtonRefactor)) {
+    return static_cast<AimButtonRefactorArm>(
+        kAimButtonRefactorArmParamFeature.Get());
+  }
+  return AimButtonRefactorArm::kDisabled;
 }
 
 bool IsConsistentLogoDoodleHeightEnabled() {
   return base::FeatureList::IsEnabled(kConsistentLogoDoodleHeight);
+}
+
+bool IsNTPRedesignEnabled() {
+  return base::FeatureList::IsEnabled(kNewTabPageRedesign);
+}
+
+NTPUICleanupVariation GetNewTabPageUICleanupVariation() {
+  if (base::FeatureList::IsEnabled(kNewTabPageUICleanup)) {
+    return static_cast<NTPUICleanupVariation>(
+        kNewTabPageUICleanupArmParamFeature.Get());
+  }
+  return NTPUICleanupVariation::kDisabled;
+}
+
+bool IsNewTabPageUICleanupEnabled() {
+  NTPUICleanupVariation variation = GetNewTabPageUICleanupVariation();
+  return variation == NTPUICleanupVariation::kTightPadding ||
+         variation == NTPUICleanupVariation::kMediumPadding ||
+         variation == NTPUICleanupVariation::kPreferredPadding;
+}
+
+bool ShouldApplyFakeboxBackgroundAndShadow() {
+  return IsNewTabPageUICleanupEnabled() ||
+         GetNewTabPageUICleanupVariation() ==
+             NTPUICleanupVariation::kFakeboxBackgroundAndShadow;
 }

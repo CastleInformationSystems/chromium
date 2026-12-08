@@ -15,7 +15,8 @@
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/extensions/navigation_extension_enabler.h"
 #include "chrome/browser/sync/test/integration/extensions_helper.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
@@ -32,7 +33,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 using testing::NotNull;
 
@@ -88,26 +89,27 @@ class IncognitoNavigationThrottleBrowserTest
     policy_provider_.UpdateChromePolicy(policies);
   }
 
-  bool IsPageWithContentLoaded(Browser* browser, const std::u16string& text) {
+  bool IsPageWithContentLoaded(BrowserWindowInterface* browser,
+                               const std::u16string& text) {
     if (!browser) {
       return false;
     }
     return 1 == ui_test_utils::FindInPage(
-                    browser->tab_strip_model()->GetActiveWebContents(), text,
+                    browser->GetTabStripModel()->GetActiveWebContents(), text,
                     /*forward=*/false,
                     /*case_sensitive=*/false,
                     /*ordinal*/ nullptr,
                     /*selection_rect=*/nullptr);
   }
 
-  void NavigateToSimplePage(Browser* browser) {
+  void NavigateToSimplePage(BrowserWindowInterface* browser) {
     GURL url(embedded_test_server()->GetURL("/simple_page.html"));
     ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-        browser, url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+        browser, url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
   }
 
-  bool IsSimplePageSown(Browser* browser) {
+  bool IsSimplePageSown(BrowserWindowInterface* browser) {
     return IsPageWithContentLoaded(browser, kSimplePageContent);
   }
 
@@ -116,7 +118,7 @@ class IncognitoNavigationThrottleBrowserTest
   // verifies that the correct singular/plural form of the text is shown,
   // depending on  the size of `extensions`.
   bool IsUnallowedExtensionsBlockingPageSown(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       const std::vector<std::string>& extensions) {
     return VerifyContentExistsInPage(browser,
                                      extensions.size() > 1
@@ -130,7 +132,7 @@ class IncognitoNavigationThrottleBrowserTest
   // verifies that the correct singular/plural form of the text is shown,
   // depending on  the size of `extensions`.
   bool IsMissingExtensionsBlockingPageSown(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       const std::vector<std::string>& extensions) {
     return VerifyContentExistsInPage(browser,
                                      extensions.size() > 1
@@ -139,7 +141,7 @@ class IncognitoNavigationThrottleBrowserTest
                                      extensions);
   }
 
-  Browser* incognito_browser() {
+  BrowserWindowInterface* incognito_browser() {
     if (!incognito_browser_) {
       incognito_browser_ = CreateIncognitoBrowser();
     }
@@ -148,7 +150,7 @@ class IncognitoNavigationThrottleBrowserTest
 
  private:
   bool VerifyContentExistsInPage(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       const std::string& page_heading,
       const std::vector<std::string>& extension_names_or_ids) {
     if (!IsPageWithContentLoaded(browser, base::UTF8ToUTF16(page_heading))) {
@@ -166,7 +168,8 @@ class IncognitoNavigationThrottleBrowserTest
   raw_ptr<extensions::ExtensionRegistry, AcrossTasksDanglingUntriaged>
       registry_;
   testing::NiceMock<policy::MockConfigurationPolicyProvider> policy_provider_;
-  raw_ptr<Browser, AcrossTasksDanglingUntriaged> incognito_browser_ = nullptr;
+  raw_ptr<BrowserWindowInterface, AcrossTasksDanglingUntriaged>
+      incognito_browser_ = nullptr;
 };
 
 // TODO(crbug.com/406464640): leaks flakily on LSAN bots.
@@ -203,7 +206,8 @@ IN_PROC_BROWSER_TEST_F(IncognitoNavigationThrottleBrowserTest,
 
   // Disallow the extension to run in Incognito and verify that navigaion is
   // again blocked.
-  extensions::util::SetIsIncognitoEnabled(extension->id(), browser()->profile(),
+  extensions::util::SetIsIncognitoEnabled(extension->id(),
+                                          browser()->GetProfile(),
                                           /*enabled=*/false);
   NavigateToSimplePage(incognito_browser());
   EXPECT_TRUE(IsUnallowedExtensionsBlockingPageSown(incognito_browser(),
@@ -258,7 +262,8 @@ IN_PROC_BROWSER_TEST_F(IncognitoNavigationThrottleBrowserTest,
   // Navigate to a Top Chrome WebUI URL. Content is allowed.
   const GURL top_chrome_url(chrome::kChromeUITabSearchURL);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-      incognito_browser(), top_chrome_url, WindowOpenDisposition::CURRENT_TAB,
+      incognito_browser(), top_chrome_url,
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
 
   content::WebContents* web_contents =

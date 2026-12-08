@@ -25,7 +25,7 @@
 #include "build/chromeos_buildflags.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/signin_promo.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/chrome_constants.h"
@@ -46,6 +46,7 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "url/gurl.h"
 
 using content::HostZoomMap;
@@ -95,13 +96,14 @@ class HostZoomMapBrowserTest : public InProcessBrowserTest {
 
  protected:
   void SetDefaultZoomLevel(double level) {
-    browser()->profile()->GetZoomLevelPrefs()->SetDefaultZoomLevelPref(level);
+    browser()->GetProfile()->GetZoomLevelPrefs()->SetDefaultZoomLevelPref(
+        level);
   }
 
   double GetZoomLevel(const GURL& url) {
     content::HostZoomMap* host_zoom_map = static_cast<content::HostZoomMap*>(
         content::HostZoomMap::GetDefaultForBrowserContext(
-            browser()->profile()));
+            browser()->GetProfile()));
     return host_zoom_map->GetZoomLevelForHostAndScheme(url.GetScheme(),
                                                        url.GetHost());
   }
@@ -110,7 +112,7 @@ class HostZoomMapBrowserTest : public InProcessBrowserTest {
     typedef content::HostZoomMap::ZoomLevelVector ZoomLevelVector;
     content::HostZoomMap* host_zoom_map = static_cast<content::HostZoomMap*>(
         content::HostZoomMap::GetDefaultForBrowserContext(
-            browser()->profile()));
+            browser()->GetProfile()));
     content::HostZoomMap::ZoomLevelVector zoom_levels =
         host_zoom_map->GetAllZoomLevels();
     std::vector<std::string> results;
@@ -121,7 +123,7 @@ class HostZoomMapBrowserTest : public InProcessBrowserTest {
   }
 
   std::vector<std::string> GetHostsWithZoomLevelsFromPrefs() {
-    PrefService* prefs = browser()->profile()->GetPrefs();
+    PrefService* prefs = browser()->GetProfile()->GetPrefs();
     const base::DictValue& dictionaries =
         prefs->GetDict(prefs::kPartitionPerHostZoomLevels);
     std::string partition_key =
@@ -234,11 +236,11 @@ IN_PROC_BROWSER_TEST_F(HostZoomMapBrowserTest, ZoomEventsWorkForOffTheRecord) {
   GURL test_url(url::kAboutBlankURL);
   std::string test_host(test_url.GetHost());
   std::string test_scheme(test_url.GetScheme());
-  Browser* incognito_browser =
-      OpenURLOffTheRecord(browser()->profile(), test_url);
+  BrowserWindowInterface* incognito_browser =
+      OpenURLOffTheRecord(browser()->GetProfile(), test_url);
 
   content::WebContents* web_contents =
-      incognito_browser->tab_strip_model()->GetActiveWebContents();
+      incognito_browser->GetTabStripModel()->GetActiveWebContents();
 
   content::BrowserContext* context = web_contents->GetBrowserContext();
   EXPECT_TRUE(context->IsOffTheRecord());
@@ -262,8 +264,6 @@ IN_PROC_BROWSER_TEST_F(
       signin::GetEmbeddedPromoURL(signin_metrics::AccessPoint::kStartPage,
                                   signin_metrics::Reason::kFetchLstOnly, false);
   GURL test_url = SubstituteTestServerPort(signin_url);
-  std::string test_host(test_url.GetHost());
-  std::string test_scheme(test_url.GetScheme());
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_url));
 
   content::WebContents* web_contents =
@@ -274,7 +274,7 @@ IN_PROC_BROWSER_TEST_F(
   // For the webview based sign-in code, the sign in page uses the default host
   // zoom map.
   HostZoomMap* default_profile_host_zoom_map =
-      HostZoomMap::GetDefaultForBrowserContext(browser()->profile());
+      HostZoomMap::GetDefaultForBrowserContext(browser()->GetProfile());
   EXPECT_EQ(host_zoom_map, default_profile_host_zoom_map);
 }
 #endif
@@ -283,7 +283,7 @@ IN_PROC_BROWSER_TEST_F(
 IN_PROC_BROWSER_TEST_F(HostZoomMapBrowserTest, ToggleDefaultZoomLevel) {
   const double default_zoom_level = blink::ZoomFactorToZoomLevel(1.5);
 
-  ZoomLevelChangeObserver observer(browser()->profile());
+  ZoomLevelChangeObserver observer(browser()->GetProfile());
 
   GURL test_url1 = SubstituteTestServerPort(GURL("http://host1/"));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_url1));
@@ -295,7 +295,7 @@ IN_PROC_BROWSER_TEST_F(HostZoomMapBrowserTest, ToggleDefaultZoomLevel) {
 
   GURL test_url2 = SubstituteTestServerPort(GURL("http://host2/"));
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), test_url2, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), test_url2, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   EXPECT_TRUE(
       blink::ZoomValuesEqual(default_zoom_level, GetZoomLevel(test_url2)));
@@ -337,7 +337,7 @@ IN_PROC_BROWSER_TEST_F(HostZoomMapBrowserTest,
   const double zoom_level_30 = 3.0;
   const double zoom_level_40 = 4.0;
 
-  Profile* parent_profile = browser()->profile();
+  Profile* parent_profile = browser()->GetProfile();
   Profile* child_profile =
       parent_profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
   HostZoomMap* parent_zoom_map =
@@ -382,7 +382,7 @@ IN_PROC_BROWSER_TEST_F(HostZoomMapBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(HostZoomMapBrowserTest,
                        ParentDefaultZoomPropagatesToIncognitoChild) {
-  Profile* parent_profile = browser()->profile();
+  Profile* parent_profile = browser()->GetProfile();
   Profile* child_profile =
       parent_profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
 

@@ -15,9 +15,13 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/threading/thread_restrictions.h"
+#include "build/build_config.h"
+#include "components/bookmarks/common/bookmark_constants.h"
+#include "components/bookmarks/common/bookmark_features.h"
 #include "components/browser_sync/browser_sync_switches.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
+#include "components/signin/public/base/signin_prefs.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/data_type_histogram.h"
@@ -32,8 +36,14 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "components/signin/public/base/signin_switches.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 namespace browser_sync {
 namespace {
+
+#if !BUILDFLAG(IS_IOS)
 
 // Parameter controlling whether to use the synchronous or asynchronous
 // version of MaybeMigrateSyncingUserToSignedIn(...) function.
@@ -86,12 +96,12 @@ class SyncToSigninMigrationTestBase {
   SyncToSigninMigrationTestBase(bool migration_feature_enabled,
                                 bool force_migration_feature_enabled) {
     features_.InitWithFeatureStates(
-        {{syncer::kReplaceSyncPromosWithSignInPromos, true},
-         {switches::kMigrateSyncingUserToSignedIn, migration_feature_enabled},
+        {{switches::kMigrateSyncingUserToSignedIn, migration_feature_enabled},
          {switches::kForceMigrateSyncingUserToSignedIn,
           force_migration_feature_enabled}});
 
     signin::IdentityManager::RegisterProfilePrefs(pref_service_.registry());
+    SigninPrefs::RegisterProfilePrefs(pref_service_.registry());
     syncer::SyncPrefs::RegisterProfilePrefs(pref_service_.registry());
 
     sync_prefs_ = std::make_unique<syncer::SyncPrefs>(&pref_service_);
@@ -120,9 +130,18 @@ class SyncToSigninMigrationTestBase {
     sync_prefs_->SetSelectedTypesForSyncingUser(
         settings->IsSyncEverythingEnabled(),
         settings->GetRegisteredSelectableTypes(), settings->GetSelectedTypes());
-#if !BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS)
+    sync_prefs_->SetSelectedOsTypes(settings->IsSyncAllOsTypesEnabled(),
+                                    settings->GetRegisteredSelectableOsTypes(),
+                                    settings->GetSelectedOsTypes());
+    if (settings->IsSyncFeatureDisabledViaDashboard()) {
+      sync_prefs_->SetSyncFeatureDisabledViaDashboard();
+    } else {
+      sync_prefs_->ClearSyncFeatureDisabledViaDashboard();
+    }
+#else
     sync_prefs_->SetInitialSyncFeatureSetupComplete();
-#endif  // !BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
     if (include_status_recorder) {
       // Populate migration-specific Sync status prefs.
@@ -278,6 +297,224 @@ TEST_P(SyncToSigninMigrationTest, SyncTransport) {
   EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
 }
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+// Regression test for crbug.com/568406887.
+TEST_P(SyncToSigninMigrationTest, SyncTransport_PreviouslyMigrated) {
+  base::test::ScopedFeatureList feature_list(
+      switches::kEnableReadingListForMigratedUsers);
+
+  // The user was migrated from syncing to signed-in in a previous browser run,
+  // and is still signed in with the same account.
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin);
+  RecordStateToPrefs();
+  const GaiaId gaia_id = sync_service_.GetAccountInfo().gaia;
+  pref_service_.SetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn,
+                          gaia_id.ToString());
+  // At the time, the migration didn't carry over the Reading List toggle, so
+  // Reading List is still at its default, i.e. off.
+  sync_prefs_->SetSelectedTypeForAccount(syncer::UserSelectableType::kBookmarks,
+                                         /*is_type_on=*/true, gaia_id);
+  ASSERT_TRUE(sync_prefs_->DoesTypeHaveDefaultValueForAccount(
+      syncer::UserSelectableType::kReadingList, gaia_id));
+  ASSERT_FALSE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).Has(
+      syncer::UserSelectableType::kReadingList));
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // The user should still be signed in and not syncing.
+  EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesAccountId),
+            gaia_id.ToString());
+  EXPECT_FALSE(pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
+  // Reading List should have been explicitly enabled.
+  EXPECT_FALSE(sync_prefs_->DoesTypeHaveDefaultValueForAccount(
+      syncer::UserSelectableType::kReadingList, gaia_id));
+  EXPECT_TRUE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).Has(
+      syncer::UserSelectableType::kReadingList));
+  // The fix-up should not pretend that the migration handled Reading List.
+  EXPECT_FALSE(pref_service_.GetBoolean(
+      syncer::prefs::internal::kReadingListPrefMigratedToAccount));
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigration.ReadingListPrefMigrationState",
+      /*ReadingListPrefMigrationState::kFixApplied*/ 0, 1);
+
+  // On the next startup, the fix-up should not run again.
+  base::HistogramTester histograms2;
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+  EXPECT_TRUE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).Has(
+      syncer::UserSelectableType::kReadingList));
+  histograms2.ExpectUniqueSample(
+      "Sync.SyncToSigninMigration.ReadingListPrefMigrationState",
+      /*ReadingListPrefMigrationState::kExplicitlySet*/ 2, 1);
+}
+
+// Regression test for crbug.com/568406887.
+TEST_P(SyncToSigninMigrationTest,
+       SyncTransport_PreviouslyMigratedIncludingReadingList) {
+  base::test::ScopedFeatureList feature_list(
+      switches::kEnableReadingListForMigratedUsers);
+
+  // The user was migrated in a previous browser run, at a time when the
+  // migration already carried over the Reading List toggle.
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin);
+  RecordStateToPrefs();
+  pref_service_.SetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn,
+                          sync_service_.GetAccountInfo().gaia.ToString());
+  pref_service_.SetBoolean(
+      syncer::prefs::internal::kReadingListPrefMigratedToAccount, true);
+
+  // Take a copy of all current pref values, to verify that nothing modifies
+  // them.
+  const base::DictValue all_prefs =
+      pref_service_.user_prefs_store()->GetValues();
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // No fix-up should have run, but the state should still be recorded.
+  EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigration.ReadingListPrefMigrationState",
+      /*ReadingListPrefMigrationState::kHandledBySyncToSigninMigration*/ 1, 1);
+}
+
+// Regression test for crbug.com/568406887.
+TEST_P(SyncToSigninMigrationTest,
+       SyncTransport_PreviouslyMigratedReadingListDisabled) {
+  base::test::ScopedFeatureList feature_list(
+      switches::kEnableReadingListForMigratedUsers);
+
+  // The user was migrated in a previous browser run, and has explicitly
+  // disabled Reading List since.
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin);
+  RecordStateToPrefs();
+  const GaiaId gaia_id = sync_service_.GetAccountInfo().gaia;
+  pref_service_.SetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn,
+                          gaia_id.ToString());
+  sync_prefs_->SetSelectedTypeForAccount(
+      syncer::UserSelectableType::kReadingList, /*is_type_on=*/false, gaia_id);
+
+  // Take a copy of all current pref values, to verify that nothing modifies
+  // them.
+  const base::DictValue all_prefs =
+      pref_service_.user_prefs_store()->GetValues();
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // The user's choice should be preserved.
+  EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
+  EXPECT_FALSE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).Has(
+      syncer::UserSelectableType::kReadingList));
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigration.ReadingListPrefMigrationState",
+      /*ReadingListPrefMigrationState::kExplicitlySet*/ 2, 1);
+}
+
+TEST_P(SyncToSigninMigrationTest,
+       SyncTransport_PreviouslyMigratedFixUpDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      switches::kEnableReadingListForMigratedUsers);
+
+  // Same situation as in SyncTransport_PreviouslyMigrated: the fix-up would
+  // apply, but the feature is disabled.
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin);
+  RecordStateToPrefs();
+  const GaiaId gaia_id = sync_service_.GetAccountInfo().gaia;
+  pref_service_.SetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn,
+                          gaia_id.ToString());
+  sync_prefs_->SetSelectedTypeForAccount(syncer::UserSelectableType::kBookmarks,
+                                         /*is_type_on=*/true, gaia_id);
+  ASSERT_TRUE(sync_prefs_->DoesTypeHaveDefaultValueForAccount(
+      syncer::UserSelectableType::kReadingList, gaia_id));
+  ASSERT_FALSE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).Has(
+      syncer::UserSelectableType::kReadingList));
+
+  // Take a copy of all current pref values, to verify that nothing modifies
+  // them.
+  const base::DictValue all_prefs =
+      pref_service_.user_prefs_store()->GetValues();
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // No fix-up should have run, but the state should still be recorded, so that
+  // the affected population can be measured before enabling the feature.
+  EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigration.ReadingListPrefMigrationState",
+      /*ReadingListPrefMigrationState::kFeatureDisabled*/ 3, 1);
+}
+
+TEST_P(SyncToSigninMigrationTest, SyncTransport_DifferentAccountMigrated) {
+  base::test::ScopedFeatureList feature_list(
+      switches::kEnableReadingListForMigratedUsers);
+
+  // A different account was migrated in a previous browser run.
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin);
+  RecordStateToPrefs();
+  pref_service_.SetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn,
+                          "other_gaia_id");
+
+  // Take a copy of all current pref values, to verify that nothing modifies
+  // them.
+  const base::DictValue all_prefs =
+      pref_service_.user_prefs_store()->GetValues();
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // Neither the migration nor any fix-ups should have run, but the state should
+  // still be recorded.
+  EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigration.ReadingListPrefMigrationState",
+      /*ReadingListPrefMigrationState::kDifferentAccountMigrated*/ 5, 1);
+}
+
+TEST_P(SyncToSigninMigrationTest, SyncTransport_NeverMigrated) {
+  base::test::ScopedFeatureList feature_list(
+      switches::kEnableReadingListForMigratedUsers);
+
+  // The user is signed in without Sync consent, and was never migrated.
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin);
+  RecordStateToPrefs();
+  ASSERT_TRUE(
+      pref_service_
+          .GetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn)
+          .empty());
+
+  // Take a copy of all current pref values, to verify that nothing modifies
+  // them.
+  const base::DictValue all_prefs =
+      pref_service_.user_prefs_store()->GetValues();
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // Neither the migration nor any fix-ups should have run, but the state should
+  // still be recorded.
+  EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigration.ReadingListPrefMigrationState",
+      /*ReadingListPrefMigrationState::kNotMigrated*/ 4, 1);
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
 TEST_P(SyncToSigninMigrationTest, SyncDisabledByPolicy) {
   // The user is signed in and opted in to Sync, but Sync is disabled via
   // enterprise policy.
@@ -326,6 +563,52 @@ TEST_P(SyncToSigninMigrationTest, SyncDisabledByPolicy) {
       pref_service_.GetDict(syncer::prefs::internal::kSelectedTypesPerAccount)
           .empty());
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+TEST_P(SyncToSigninMigrationTest, SyncActive_KeepsOsTypes) {
+  // Sync is active, with a custom selection of OS data types.
+  ASSERT_EQ(sync_service_.GetTransportState(),
+            syncer::SyncService::TransportState::ACTIVE);
+  ASSERT_TRUE(sync_service_.HasSyncConsent());
+  sync_service_.GetUserSettings()->SetSelectedOsTypes(
+      /*sync_all_os_types=*/false,
+      {syncer::UserSelectableOsType::kOsWifiConfigurations});
+  RecordStateToPrefs();
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // The user should have been migrated, with the OS data types unchanged.
+  EXPECT_FALSE(pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
+  EXPECT_FALSE(sync_prefs_->IsSyncAllOsTypesEnabled());
+  EXPECT_EQ(sync_prefs_->GetSelectedOsTypes(),
+            syncer::UserSelectableOsTypeSet(
+                {syncer::UserSelectableOsType::kOsWifiConfigurations}));
+}
+
+TEST_P(SyncToSigninMigrationTest, SyncDisabledViaDashboard_DisablesOsTypes) {
+  // The user is signed in and opted in to Sync, but Sync-the-feature was reset
+  // via the dashboard (with all browser and OS data types enabled by default).
+  sync_service_.MimicDashboardClear();
+  ASSERT_FALSE(sync_service_.IsSyncFeatureEnabled());
+  ASSERT_TRUE(sync_service_.HasSyncConsent());
+  const GaiaId gaia_id = sync_service_.GetAccountInfo().gaia;
+  RecordStateToPrefs();
+  ASSERT_TRUE(sync_prefs_->IsSyncFeatureDisabledViaDashboard());
+  ASSERT_TRUE(sync_prefs_->IsSyncAllOsTypesEnabled());
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // The user should have been migrated, with all OS data types turned off while
+  // browser data types remain enabled and `disabled_via_dashboard` stays set.
+  EXPECT_FALSE(pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
+  EXPECT_TRUE(sync_prefs_->IsSyncFeatureDisabledViaDashboard());
+  EXPECT_FALSE(sync_prefs_->IsSyncAllOsTypesEnabled());
+  EXPECT_TRUE(sync_prefs_->GetSelectedOsTypes().empty());
+  EXPECT_FALSE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).empty());
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 TEST_P(SyncToSigninMigrationTest, SyncPaused_MinDelayNotPassed) {
   // Sync-the-feature is enabled, but in the "paused" state due to a persistent
@@ -574,6 +857,105 @@ TEST_P(SyncToSigninMigrationTest, UndoFeaturePreventsMigration) {
       /*SyncToSigninMigrationDecision::kUndoNotNecessary*/ 7, 1);
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
+TEST_P(SyncToSigninMigrationTest,
+       UndoChromeOsUseConsentLevelSigninPreventsMigration) {
+  base::test::ScopedFeatureList undo_feature(
+      switches::kUndoChromeOsUseConsentLevelSignin);
+
+  // Everything is active.
+  ASSERT_EQ(sync_service_.GetTransportState(),
+            syncer::SyncService::TransportState::ACTIVE);
+  ASSERT_TRUE(sync_service_.HasSyncConsent());
+
+  // Save the above state to prefs.
+  RecordStateToPrefs();
+
+  // Take a copy of all current pref values, to verify that the migration
+  // doesn't modify any of them.
+  const base::DictValue all_prefs =
+      pref_service_.user_prefs_store()->GetValues();
+
+  base::HistogramTester histograms;
+
+  // Trigger the migration.
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // Even though the user would be eligible,
+  // `kUndoChromeOsUseConsentLevelSignin` should prevent the migration from
+  // happening to avoid an infinite migration/revert loop with Ash.
+  EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
+
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigrationDecision",
+      /*SyncToSigninMigrationDecision::kDontMigrateChromeOsUndoSigninEnabled*/
+      10, 1);
+}
+
+TEST_P(SyncToSigninMigrationTest,
+       UndoChromeOsUseConsentLevelSigninUndoesPreviousMigration) {
+  ASSERT_EQ(sync_service_.GetTransportState(),
+            syncer::SyncService::TransportState::ACTIVE);
+  ASSERT_TRUE(sync_service_.HasSyncConsent());
+  const GaiaId gaia_id = sync_service_.GetAccountInfo().gaia;
+  const std::string email = sync_service_.GetAccountInfo().email;
+  RecordStateToPrefs();
+
+  // First, migrate the user to the signed-in non-syncing state.
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+  ASSERT_FALSE(pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
+  ASSERT_EQ(pref_service_.GetString(
+                prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn),
+            gaia_id.ToString());
+
+  // Enable `kUndoChromeOsUseConsentLevelSignin` on a subsequent startup.
+  base::test::ScopedFeatureList undo_feature(
+      switches::kUndoChromeOsUseConsentLevelSignin);
+
+  // Session 1: The previous migration should be cleanly undone.
+  {
+    base::HistogramTester histograms;
+    MaybeMigrateSyncingUserToSignedInWrapper(
+        IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+    histograms.ExpectUniqueSample(
+        "Sync.SyncToSigninMigrationDecision",
+        /*SyncToSigninMigrationDecision::kUndoMigration*/ 6, 1);
+    EXPECT_TRUE(
+        pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
+    EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesLastSyncingGaiaId),
+              gaia_id.ToString());
+    EXPECT_EQ(
+        pref_service_.GetString(prefs::kGoogleServicesLastSyncingUsername),
+        email);
+    EXPECT_TRUE(
+        pref_service_
+            .GetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn)
+            .empty());
+    EXPECT_FALSE(pref_service_.GetUserPrefValue(
+        prefs::kGoogleServicesSyncingUserMigrationType));
+  }
+
+  // Session 2+: Now that the migration was undone, subsequent startups should
+  // skip re-migrating the user.
+  {
+    const base::DictValue all_prefs =
+        pref_service_.user_prefs_store()->GetValues();
+    base::HistogramTester histograms;
+    MaybeMigrateSyncingUserToSignedInWrapper(
+        IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+    EXPECT_EQ(pref_service_.user_prefs_store()->GetValues(), all_prefs);
+    histograms.ExpectUniqueSample(
+        "Sync.SyncToSigninMigrationDecision",
+        /*SyncToSigninMigrationDecision::kDontMigrateChromeOsUndoSigninEnabled*/
+        10, 1);
+  }
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 INSTANTIATE_TEST_SUITE_P(
     ,
     SyncToSigninMigrationTest,
@@ -668,13 +1050,21 @@ TEST_P(SyncToSigninMigrationMetricsTest, SyncAndAllDataTypesActive) {
   histograms.ExpectUniqueSample(
       "Sync.SyncToSigninMigration.MigrationType",
       IsMigrationEnabled() ? /*kMigrated*/ 1 : /*kNotMigratedYet*/ 3, 1);
+
   if (IsMigrationEnabled()) {
     histograms.ExpectTotalCount("Sync.SyncToSigninMigrationOutcome", 1);
     histograms.ExpectTotalCount("Sync.SyncToSigninMigrationTime", 1);
+    histograms.ExpectUniqueSample(
+        "Sync.SyncToSigninMigrationExecutionMode",
+        IsBlockingAllowed()
+            ? /*SyncToSigninMigrationExecutionMode::kSynchronous*/ 0
+            : /*SyncToSigninMigrationExecutionMode::kAsynchronous*/ 1,
+        1);
 
   } else {
     histograms.ExpectTotalCount("Sync.SyncToSigninMigrationOutcome", 0);
     histograms.ExpectTotalCount("Sync.SyncToSigninMigrationTime", 0);
+    histograms.ExpectTotalCount("Sync.SyncToSigninMigrationExecutionMode", 0);
   }
   // All the data type migrations should run - in "DryRun" mode if the feature
   // flag is disabled.
@@ -1519,10 +1909,21 @@ class SyncToSigninMigrationDataTypesTest
   }
 
   base::FilePath GetBookmarksLocalStorePath() const {
-    return fake_profile_dir_.GetPath().AppendASCII("Bookmarks");
+    return fake_profile_dir_.GetPath().Append(
+        bookmarks::kLocalOrSyncableBookmarksFileName);
   }
   base::FilePath GetBookmarksAccountStorePath() const {
-    return fake_profile_dir_.GetPath().AppendASCII("AccountBookmarks");
+    return fake_profile_dir_.GetPath().Append(
+        bookmarks::kAccountBookmarksFileName);
+  }
+
+  base::FilePath GetEncryptedBookmarksLocalStorePath() const {
+    return fake_profile_dir_.GetPath().Append(
+        bookmarks::kEncryptedLocalOrSyncableBookmarksFileName);
+  }
+  base::FilePath GetEncryptedBookmarksAccountStorePath() const {
+    return fake_profile_dir_.GetPath().Append(
+        bookmarks::kEncryptedAccountBookmarksFileName);
   }
 
   base::FilePath GetPasswordsLocalStorePath() const {
@@ -1670,6 +2071,129 @@ TEST_P(SyncToSigninMigrationDataTypesTest, MoveBookmarks_FolderNotWritable) {
       -base::File::FILE_ERROR_ACCESS_DENIED, 1);
 }
 #endif  // BUILDFLAG(IS_POSIX)
+
+TEST_P(SyncToSigninMigrationDataTypesTest,
+       MoveBookmarks_EncryptionEnabledAndEncryptionFilesExist) {
+  base::test::ScopedFeatureList encrypted_bookmarks_features(
+      bookmarks::kEncryptBookmarks);
+
+  // Both bookmark stores exist on disk for clear text and encrypted cases. The
+  // account store is empty, since it was unused pre-migration. This is the
+  // typical pre-migration state when the encryption feature is enabled.
+  base::WriteFile(GetBookmarksLocalStorePath(), "local bookmarks");
+  base::WriteFile(GetBookmarksAccountStorePath(), "");
+  base::WriteFile(GetEncryptedBookmarksLocalStorePath(),
+                  "encrypted local bookmarks");
+  base::WriteFile(GetEncryptedBookmarksAccountStorePath(), "");
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // The local file should have been moved over the account one.
+  EXPECT_FALSE(base::PathExists(GetBookmarksLocalStorePath()));
+  EXPECT_TRUE(base::PathExists(GetBookmarksAccountStorePath()));
+  EXPECT_FALSE(base::PathExists(GetEncryptedBookmarksLocalStorePath()));
+  EXPECT_TRUE(base::PathExists(GetEncryptedBookmarksAccountStorePath()));
+
+  std::string account_contents;
+  ASSERT_TRUE(base::ReadFileToString(GetBookmarksAccountStorePath(),
+                                     &account_contents));
+  EXPECT_EQ(account_contents, "local bookmarks");
+  std::string encrypted_account_contents;
+  ASSERT_TRUE(base::ReadFileToString(GetEncryptedBookmarksAccountStorePath(),
+                                     &encrypted_account_contents));
+  EXPECT_EQ(encrypted_account_contents, "encrypted local bookmarks");
+
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigrationOutcome.BookmarksFileMove",
+      -base::File::FILE_OK, 1);
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigrationOutcome.EncryptedBookmarksFileMove",
+      -base::File::FILE_OK, 1);
+}
+
+TEST_P(SyncToSigninMigrationDataTypesTest,
+       MoveBookmarks_EncryptionFilesExistButEncryptionDisabled) {
+  base::test::ScopedFeatureList encrypted_bookmarks_features;
+  encrypted_bookmarks_features.InitAndDisableFeature(
+      bookmarks::kEncryptBookmarks);
+
+  // Both bookmark stores exist on disk for clear text and encrypted cases. The
+  // account store is empty, since it was unused pre-migration. This could
+  // happen if the encryption feature was enabled and then disabled.
+  base::WriteFile(GetBookmarksLocalStorePath(), "local bookmarks");
+  base::WriteFile(GetBookmarksAccountStorePath(), "");
+  base::WriteFile(GetEncryptedBookmarksLocalStorePath(),
+                  "encrypted local bookmarks");
+  base::WriteFile(GetEncryptedBookmarksAccountStorePath(), "");
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // Clear text bookmark files should have been moved but not the encrypted
+  // ones.
+  EXPECT_FALSE(base::PathExists(GetBookmarksLocalStorePath()));
+  EXPECT_TRUE(base::PathExists(GetBookmarksAccountStorePath()));
+  EXPECT_TRUE(base::PathExists(GetEncryptedBookmarksLocalStorePath()));
+  EXPECT_TRUE(base::PathExists(GetEncryptedBookmarksAccountStorePath()));
+
+  std::string account_contents;
+  ASSERT_TRUE(base::ReadFileToString(GetBookmarksAccountStorePath(),
+                                     &account_contents));
+  EXPECT_EQ(account_contents, "local bookmarks");
+  std::string encrypted_account_contents;
+  ASSERT_TRUE(base::ReadFileToString(GetEncryptedBookmarksAccountStorePath(),
+                                     &encrypted_account_contents));
+  // Encrypted account store shouldn't have changed.
+  EXPECT_EQ(encrypted_account_contents, "");
+
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigrationOutcome.BookmarksFileMove",
+      -base::File::FILE_OK, 1);
+  histograms.ExpectTotalCount(
+      "Sync.SyncToSigninMigrationOutcome.EncryptedBookmarksFileMove", 0);
+}
+
+TEST_P(SyncToSigninMigrationDataTypesTest,
+       MoveBookmarks_EncryptionEnabledButEncryptionFilesDoNotExist) {
+  base::test::ScopedFeatureList encrypted_bookmarks_features(
+      bookmarks::kEncryptBookmarks);
+
+  // Both clear text bookmark stores exist on disk only but encrypted stores are
+  // missing. This could happen if this is the first time the profile loads
+  // since encryption was enabled or if an error occurs while creating encrypted
+  // files.
+  base::WriteFile(GetBookmarksLocalStorePath(), "local bookmarks");
+  base::WriteFile(GetBookmarksAccountStorePath(), "");
+
+  base::HistogramTester histograms;
+
+  MaybeMigrateSyncingUserToSignedInWrapper(
+      IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
+
+  // The clear text local file should have been moved over the account one.
+  // Encrypted files should still be missing.
+  EXPECT_FALSE(base::PathExists(GetBookmarksLocalStorePath()));
+  EXPECT_TRUE(base::PathExists(GetBookmarksAccountStorePath()));
+  EXPECT_FALSE(base::PathExists(GetEncryptedBookmarksLocalStorePath()));
+  EXPECT_FALSE(base::PathExists(GetEncryptedBookmarksAccountStorePath()));
+
+  std::string account_contents;
+  ASSERT_TRUE(base::ReadFileToString(GetBookmarksAccountStorePath(),
+                                     &account_contents));
+  EXPECT_EQ(account_contents, "local bookmarks");
+
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigrationOutcome.BookmarksFileMove",
+      -base::File::FILE_OK, 1);
+  histograms.ExpectUniqueSample(
+      "Sync.SyncToSigninMigrationOutcome.EncryptedBookmarksFileMove",
+      -base::File::FILE_ERROR_NOT_FOUND, 1);
+}
 
 #if BUILDFLAG(IS_ANDROID)
 TEST_P(SyncToSigninMigrationDataTypesTest, MovePasswords_NoMoveOnAndroid) {
@@ -2349,6 +2873,8 @@ TEST_F(SyncSetupIncompleteMigrationTest, ShouldNotMigrateIfFlagDisabled) {
   }
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+
+#endif  // !BUILDFLAG(IS_IOS)
 
 }  // namespace
 }  // namespace browser_sync

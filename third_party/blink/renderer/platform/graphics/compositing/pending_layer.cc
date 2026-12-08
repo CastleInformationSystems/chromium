@@ -4,7 +4,8 @@
 
 #include "third_party/blink/renderer/platform/graphics/compositing/pending_layer.h"
 
-#include "base/containers/adapters.h"
+#include <ranges>
+
 #include "cc/base/features.h"
 #include "cc/layers/scrollbar_layer_base.h"
 #include "cc/layers/solid_color_layer.h"
@@ -43,6 +44,7 @@ void PreserveNearIntegralBounds(gfx::RectF& bounds) {
 
 PendingLayer::PendingLayer(const PaintArtifact& artifact,
                            const PaintChunk& first_chunk,
+                           DOMNodeId canvas_drawable_id,
                            CompositingType compositing_type)
     : chunks_(artifact, first_chunk),
       property_tree_state_(first_chunk.properties.Unalias()),
@@ -52,6 +54,7 @@ PendingLayer::PendingLayer(const PaintArtifact& artifact,
           first_chunk.background_color.is_solid_color ? 0 : kNotFound),
       compositing_type_(compositing_type),
       hit_test_opaqueness_(first_chunk.hit_test_opaqueness),
+      canvas_drawable_id_(canvas_drawable_id),
       has_text_(first_chunk.has_text),
       draws_content_(first_chunk.DrawsContent()),
       text_known_to_be_on_opaque_background_(
@@ -203,24 +206,44 @@ bool PendingLayer::Matches(const PendingLayer& old_pending_layer) const {
 // merged_area - (home_area + guest_area) <= kMergeSparsityAreaTolerance
 static constexpr float kMergeSparsityAreaTolerance = 10000;
 
-bool PendingLayer::CanMerge(
-    const PendingLayer& guest,
-    LCDTextPreference lcd_text_preference,
-    float device_pixel_ratio,
-    IsCompositedScrollFunction is_composited_scroll,
-    gfx::RectF& merged_bounds,
-    PropertyTreeState& merged_state,
-    gfx::RectF& merged_rect_known_to_be_opaque,
-    bool& merged_text_known_to_be_on_opaque_background,
-    wtf_size_t& merged_solid_color_chunk_index,
-    cc::HitTestOpaqueness& merged_hit_test_opaqueness) const {
-  std::optional<PropertyTreeState> optional_merged_state =
-      CanUpcastWith(guest, guest.GetPropertyTreeState(), is_composited_scroll);
-  if (!optional_merged_state) {
+bool PendingLayer::CanMerge(const PendingLayer& guest,
+                            LCDTextPreference lcd_text_preference,
+                            float device_pixel_ratio,
+                            IsCompositedScrollFunction is_composited_scroll,
+                            gfx::RectF& merged_bounds,
+                            PropertyTreeState& merged_state,
+                            gfx::RectF& merged_rect_known_to_be_opaque,
+                            bool& merged_text_known_to_be_on_opaque_background,
+                            wtf_size_t& merged_solid_color_chunk_index,
+                            cc::HitTestOpaqueness& merged_hit_test_opaqueness,
+                            bool& scroll_range_dependent) const {
+  if (canvas_drawable_id_ != guest.canvas_drawable_id_) {
     return false;
   }
 
-  merged_state = *optional_merged_state;
+  // Force merge all content under canvas so that it can be drawn using
+  // html-in-canvas APIs, and so that it is not drawn as a regular
+  // cc::Layer.
+  bool force_merge = (canvas_drawable_id_ == guest.canvas_drawable_id_ &&
+                      canvas_drawable_id_ != kInvalidDOMNodeId);
+
+  std::optional<PropertyTreeState::UpcastResult> upcast_result =
+      CanUpcastWith(guest, guest.GetPropertyTreeState(), is_composited_scroll);
+  if (!upcast_result) {
+    // TODO(paint-dev): what should we do when the property tree state of the
+    // descendant of a canvas child fails CanUpcastWith with the canvas child's
+    // property state? Our solution here is to force the descendant to paint
+    // into the property state of the canvas child, which will do *something*
+    // but not the right thing.
+    if (force_merge) {
+      upcast_result.emplace(GetPropertyTreeState(), false);
+    } else {
+      return false;
+    }
+  }
+
+  merged_state = upcast_result->upcasted_state;
+  scroll_range_dependent = upcast_result->scroll_range_dependent;
   const std::optional<gfx::RectF>& merged_visibility_limit =
       GeometryMapper::VisibilityLimit(merged_state);
   merged_solid_color_chunk_index = kNotFound;
@@ -269,7 +292,11 @@ bool PendingLayer::CanMerge(
   // - the src and dest layers are unlikely to be far away (sparse),
   // - the blend mode may make the merged layer not opaque,
   // - LCD text will be disabled with exotic blend mode.
-  if (!guest.has_decomposited_blend_mode_) {
+  if (guest.has_decomposited_blend_mode_) {
+    force_merge = true;
+  }
+
+  if (!force_merge) {
     float sum_area = new_home_bounds.Rect().size().GetArea() +
                      new_guest_bounds.Rect().size().GetArea();
     float tolerance =
@@ -307,6 +334,7 @@ bool PendingLayer::CanMerge(
         return false;
       }
     }
+
     if (IsSolidColor() && new_home_bounds.IsTight() && !guest.draws_content_ &&
         new_home_bounds.Rect() == merged_bounds) {
       // Home's solid color fills the merged layer, and is the only drawing.
@@ -318,6 +346,18 @@ bool PendingLayer::CanMerge(
       // obscures all home's drawing.
       merged_solid_color_chunk_index =
           chunks_.size() + guest.solid_color_chunk_index_;
+    }
+
+    if (merged_solid_color_chunk_index == kNotFound &&
+        (IsSolidColor() || guest.IsSolidColor()) &&
+        property_tree_state_.Transform().NearestDirectlyCompositedAncestor() !=
+            guest.property_tree_state_.Transform()
+                .NearestDirectlyCompositedAncestor()) {
+      // Don't merge across compositing boundaries if that would cause a layer
+      // to lose its solid color, to prevent extra raster cost.
+      // TODO(crbug.com/507502290): This might benefit in other cases,
+      // perhaps with more sophisticated heuristics.
+      return false;
     }
   }
 
@@ -343,10 +383,11 @@ bool PendingLayer::CanMerge(
   return true;
 }
 
-bool PendingLayer::Merge(const PendingLayer& guest,
-                         LCDTextPreference lcd_text_preference,
-                         float device_pixel_ratio,
-                         IsCompositedScrollFunction is_composited_scroll) {
+PendingLayer::MergeResult PendingLayer::Merge(
+    const PendingLayer& guest,
+    LCDTextPreference lcd_text_preference,
+    float device_pixel_ratio,
+    IsCompositedScrollFunction is_composited_scroll) {
   gfx::RectF merged_bounds;
   PropertyTreeState merged_state(PropertyTreeState::kUninitialized);
   gfx::RectF merged_rect_known_to_be_opaque;
@@ -354,13 +395,15 @@ bool PendingLayer::Merge(const PendingLayer& guest,
   wtf_size_t merged_solid_color_chunk_index = kNotFound;
   cc::HitTestOpaqueness merged_hit_test_opaqueness =
       cc::HitTestOpaqueness::kMixed;
+  bool scroll_range_dependent = false;
 
   if (!CanMerge(guest, lcd_text_preference, device_pixel_ratio,
                 is_composited_scroll, merged_bounds, merged_state,
                 merged_rect_known_to_be_opaque,
                 merged_text_known_to_be_on_opaque_background,
-                merged_solid_color_chunk_index, merged_hit_test_opaqueness)) {
-    return false;
+                merged_solid_color_chunk_index, merged_hit_test_opaqueness,
+                scroll_range_dependent)) {
+    return {.merged = false};
   }
 
   chunks_.Merge(guest.Chunks());
@@ -379,10 +422,11 @@ bool PendingLayer::Merge(const PendingLayer& guest,
   hit_test_opaqueness_ = merged_hit_test_opaqueness;
   non_composited_scroll_translations_.append_range(
       guest.non_composited_scroll_translations_);
-  return true;
+
+  return {.merged = true, .scroll_range_dependent = scroll_range_dependent};
 }
 
-std::optional<PropertyTreeState> PendingLayer::CanUpcastWith(
+std::optional<PropertyTreeState::UpcastResult> PendingLayer::CanUpcastWith(
     const PendingLayer& guest,
     const PropertyTreeState& guest_state,
     IsCompositedScrollFunction is_composited_scroll) const {
@@ -393,7 +437,7 @@ std::optional<PropertyTreeState> PendingLayer::CanUpcastWith(
   if (&GetPropertyTreeState().Effect() != &guest_state.Effect()) {
     return std::nullopt;
   }
-  std::optional<PropertyTreeState> result =
+  std::optional<PropertyTreeState::UpcastResult> result =
       GetPropertyTreeState().CanUpcastWith(guest_state, is_composited_scroll);
   if (!result) {
     return result;
@@ -410,7 +454,7 @@ std::optional<PropertyTreeState> PendingLayer::CanUpcastWith(
     return result;
   }
   const auto& lca_scroll_translation =
-      result->Transform().NearestScrollTranslationNode();
+      result->upcasted_state.Transform().NearestScrollTranslationNode();
   if ((&guest_scroll_translation == &lca_scroll_translation ||
        non_composited_scroll_translations_.Contains(
            &guest_scroll_translation)) &&
@@ -454,6 +498,9 @@ bool PendingLayer::PropertyTreeStateChanged(
 }
 
 bool PendingLayer::MightOverlap(const PendingLayer& other) const {
+  if (canvas_drawable_id_ != other.canvas_drawable_id_) {
+    return false;
+  }
   return GeometryMapper::MightOverlapForCompositing(
       bounds_, GetPropertyTreeState(), other.bounds_,
       other.GetPropertyTreeState());
@@ -684,8 +731,8 @@ bool PendingLayer::UsesSolidColorLayer() const {
           .RequiresCompositingForBackdropFilterMask()) {
     return false;
   }
-  // We need a PictureLayer to draw canvas children with DrawElementImage.
-  if (property_tree_state_.Effect().RequiresCompositingForCanvasChild()) {
+  // We need a PictureLayer to draw canvas drawables with DrawElementImage.
+  if (property_tree_state_.Effect().RequiresCompositingForCanvasDrawable()) {
     return false;
   }
 #if BUILDFLAG(IS_MAC)
@@ -854,19 +901,11 @@ SkColor4f PendingLayer::ComputeBackgroundColor() const {
   SkColor4f background_color = background_colors.back();
   background_colors.pop_back();
 
-  for (const SkColor4f& color : base::Reversed(background_colors)) {
+  for (const SkColor4f& color : std::views::reverse(background_colors)) {
     background_color = SkColor4f::FromColor(color_utils::GetResultingPaintColor(
         color.toSkColor(), background_color.toSkColor()));
   }
   return background_color;
-}
-
-std::optional<CanvasChildPaintRecord> PendingLayer::GetCanvasChildPaintRecord()
-    const {
-  if (!content_layer_client_) {
-    return std::nullopt;
-  }
-  return content_layer_client_->GetCanvasChildPaintRecord();
 }
 
 bool PendingLayer::HasVideo() const {

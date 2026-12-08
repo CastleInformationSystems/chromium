@@ -4,15 +4,15 @@
 
 #include "components/autofill/core/browser/autofill_type.h"
 
+#include <algorithm>
 #include <string>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
-#include "components/autofill/core/browser/field_type_utils.h"
 #include "components/autofill/core/browser/field_types.h"
-#include "components/autofill/core/browser/proto/api_v1.pb.h"
-#include "components/autofill/core/browser/proto/password_requirements.pb.h"
-#include "components/autofill/core/common/autofill_features.h"
-#include "third_party/abseil-cpp/absl/functional/overload.h"
+#include "components/autofill/core/browser/form_types.h"
+#include "components/autofill/core/common/dense_set.h"
 
 namespace autofill {
 
@@ -77,8 +77,7 @@ constexpr FieldTypeSet kCreditCardFieldTypes =
 // more acute if the set below grows further (e.g., to include USERNAME) and the
 // overlap with PWM types grows (the Autofill server may predict
 // EMAIL_ADDRESS and USERNAME for the same field).
-constexpr FieldTypeSet kIdentityCredentialFieldTypes = {
-    NAME_FIRST, NAME_FULL, EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER, PASSWORD};
+constexpr FieldTypeSet kIdentityCredentialFieldTypes = {PASSWORD};
 
 // TODO(crbug.com/432645177): Remove `EMAIL_OR_LOYALTY_MEMBERSHIP_ID` and
 // represent it as union of the other three types. That means the getter
@@ -121,22 +120,14 @@ bool AutofillType::TestConstraints(const FieldTypeSet& s) {
          Intersection(s, kPasswordManagerFieldTypes).size() <= 1;
 }
 
-AutofillType::AutofillType(FieldTypeSet field_types, bool is_country_code)
-    : types_(Normalize(field_types)),
-      is_country_code_(is_country_code &&
-                       types_.contains(ADDRESS_HOME_COUNTRY)) {
+AutofillType::AutofillType(FieldTypeSet field_types)
+    : types_(Normalize(field_types)) {
   DCHECK(TestConstraints(field_types)) << FieldTypeSetToString(field_types);
   DCHECK(TestConstraints(GetTypes())) << FieldTypeSetToString(GetTypes());
 }
 
-AutofillType::AutofillType(FieldTypeSet field_types)
-    : AutofillType(field_types, false) {}
-
-AutofillType::AutofillType(FieldType field_type, bool is_country_code)
-    : AutofillType(FieldTypeSet{field_type}, is_country_code) {}
-
 AutofillType::AutofillType(FieldType field_type)
-    : AutofillType(field_type, false) {}
+    : AutofillType(FieldTypeSet{field_type}) {}
 
 FieldTypeSet AutofillType::GetTypes() const {
   return types_;
@@ -185,16 +176,19 @@ FieldType AutofillType::GetPasswordManagerType() const {
 }
 
 FieldTypeSet AutofillType::GetAutofillAiTypes() const {
-  static constexpr FieldTypeSet kFieldTypes =
-      Union(FieldTypesOfGroup(FieldTypeGroup::kName),
-            FieldTypesOfGroup(FieldTypeGroup::kAutofillAi));
+  static constexpr FieldTypeSet kFieldTypes = [] {
+    FieldTypeSet field_types;
+    for (AttributeType at : DenseSet<AttributeType>::all()) {
+      field_types.insert_all(at.field_subtypes());
+    }
+    return field_types;
+  }();
   return Intersection(GetTypes(), kFieldTypes);
 }
 
 FieldTypeSet AutofillType::GetStaticAutofillAiTypes() const {
-  static constexpr FieldTypeSet kFieldTypes =
-      FieldTypesOfGroup(FieldTypeGroup::kAutofillAi);
-  return Intersection(GetTypes(), kFieldTypes);
+  return Intersection(GetAutofillAiTypes(),
+                      FieldTypesOfGroup(FieldTypeGroup::kAutofillAi));
 }
 
 std::string AutofillType::ToString() const {

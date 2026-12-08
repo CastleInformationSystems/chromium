@@ -12,6 +12,7 @@
 #include "ash/public/cpp/holding_space/holding_space_item.h"
 #include "ash/public/cpp/holding_space/holding_space_section.h"
 #include "ash/style/ash_color_id.h"
+#include "ash/style/style_util.h"
 #include "ash/system/holding_space/holding_space_ash_test_base.h"
 #include "ash/system/holding_space/holding_space_item_chip_view.h"
 #include "ash/system/holding_space/holding_space_item_view.h"
@@ -36,7 +37,6 @@ class HoldingSpaceTrayChildBubbleTestBase : public HoldingSpaceAshTestBase {
     return child_bubble_;
   }
 
- private:
   // HoldingSpaceAshTestBase:
   void SetUp() override {
     HoldingSpaceAshTestBase::SetUp();
@@ -66,6 +66,7 @@ class HoldingSpaceTrayChildBubbleTestBase : public HoldingSpaceAshTestBase {
     AshTestBase::TearDown();
   }
 
+ private:
   // Invoked from `SetUp()` to create the `child_bubble()`.
   virtual std::unique_ptr<HoldingSpaceTrayChildBubble> CreateChildBubble(
       HoldingSpaceViewDelegate* view_delegate) {
@@ -93,7 +94,7 @@ TEST_F(HoldingSpaceTrayChildBubbleTest, HasExpectedBubbleTreatment) {
   auto* background = child_bubble()->GetBackground();
   ASSERT_TRUE(background);
   EXPECT_EQ(background->color(), cros_tokens::kCrosSysSystemBaseElevated);
-  EXPECT_EQ(layer->background_blur(), ColorProvider::kBackgroundBlurSigma);
+  EXPECT_EQ(layer->background_blur(), StyleUtil::kBackgroundBlurSigma);
 
   // Border.
   EXPECT_TRUE(child_bubble()->GetBorder());
@@ -110,6 +111,12 @@ class HoldingSpaceTrayChildBubblePlaceholderTest
     : public HoldingSpaceTrayChildBubbleTestBase,
       public testing::WithParamInterface</*has_placeholder=*/bool> {
  protected:
+  void TearDown() override {
+    placeholder_ = nullptr;
+    section_ = nullptr;
+    HoldingSpaceTrayChildBubbleTestBase::TearDown();
+  }
+
   void ExpectPlaceholderOrGone() {
     if (has_placeholder()) {
       EXPECT_TRUE(child_bubble()->GetVisible());
@@ -170,8 +177,8 @@ class HoldingSpaceTrayChildBubblePlaceholderTest
   }
 
   // Owned by view hierarchy.
-  raw_ptr<views::View, DanglingUntriaged> placeholder_ = nullptr;
-  raw_ptr<views::View, DanglingUntriaged> section_ = nullptr;
+  raw_ptr<views::View> placeholder_ = nullptr;
+  raw_ptr<views::View> section_ = nullptr;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,

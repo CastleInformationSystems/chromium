@@ -46,16 +46,20 @@ message PrivateAiResponse {
 
 // LINT.IfChange(FeatureName)
 enum FeatureName {
+  reserved 702;
+
   FEATURE_NAME_UNSPECIFIED = 0;
   FEATURE_NAME_DEMO_GEMINI_GENERATE_CONTENT = 3;
   FEATURE_NAME_CHROME_ZERO_STATE_SUGGESTION = 700;
   FEATURE_NAME_CHROME_FORMS_AI = 701;
 
-  // A generic feature name used exclusively for the initial
-  // AnonymousTokenRequest during client attestation.
-  FEATURE_NAME_CHROME_CLIENT_ATTESTATION = 702;
+  FEATURE_NAME_CHROME_CONTEXTUAL_CUEING = 703;
+  FEATURE_NAME_CHROME_AUTOMATED_PASSWORD_CHANGE = 704;
 }
-// LINT.ThenChange(//tools/metrics/histograms/enums.xml:PrivateAiFeatureName)
+// LINT.ThenChange(
+//     //tools/metrics/histograms/enums.xml:PrivateAiFeatureName,
+//     //tools/metrics/histograms/metadata/private_ai/histograms.xml:PrivateAiFeatures
+//)
 
 message PaicMessage {
   FeatureName feature_name = 1;
@@ -66,6 +70,8 @@ message PaicMessage {
   // fields instead which have the same serialized format.
   optimization_guide.proto.ExecuteRequest execute_request_ext = 530000002;
   optimization_guide.proto.ExecuteResponse execute_response_ext = 530000003;
+  optimization_guide.proto.PrivateExecuteRequest private_execute_request_ext =
+      530000016;
 }
 
 message GenerateContentRequest {
@@ -135,6 +141,48 @@ message Candidate {
   FinishReason finish_reason = 3;
 }
 
+// Chrome-specific metadata for traffic segmentation.
+// See go/privateinference-traffic-segmentation for the design.
+message ChromeClientMetadata {
+  // The browser product name (e.g., "Google Chrome", "Chromium").
+  string product_name = 1;
+
+  // The OS platform the client is running on.
+  enum Platform {
+    PLATFORM_UNKNOWN = 0;
+    PLATFORM_WINDOWS = 1;
+    PLATFORM_MAC = 2;
+    PLATFORM_LINUX = 3;
+    PLATFORM_CHROMEOS = 4;
+    PLATFORM_ANDROID = 5;
+    PLATFORM_IOS = 6;
+  }
+  Platform platform = 2;
+
+  // The release channel of the browser.
+  enum Channel {
+    CHANNEL_UNKNOWN = 0;
+    CHANNEL_STABLE = 1;
+    CHANNEL_BETA = 2;
+    CHANNEL_DEV = 3;
+    CHANNEL_CANARY = 4;
+  }
+  Channel channel = 3;
+}
+
+// General client metadata wrapper for traffic segmentation.
+// See go/privateinference-traffic-segmentation for the design.
+message ClientMetadata {
+  // Ensure only one platform's metadata is set at a time.
+  oneof platform_metadata {
+    ChromeClientMetadata chrome_client_metadata = 2;
+  }
+}
+
 message AnonymousTokenRequest {
   bytes anonymous_token = 1;
+
+  // Session-level metadata for traffic segmentation.
+  // Sent inside the encrypted session, visible only within the TCB.
+  ClientMetadata client_metadata = 15;
 }

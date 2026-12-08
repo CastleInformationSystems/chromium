@@ -41,23 +41,21 @@ class ContainerQueryEvaluatorTest : public PageTestBase {
     )HTML");
   }
 
-  Element& ContainerElement() {
-    return *GetDocument().getElementById(AtomicString("container"));
-  }
+  Element& ContainerElement() { return *GetElementById("container"); }
 
-  ContainerQuery* ParseContainer(String query) {
+  const ContainerQuery* ParseContainer(String query) {
     String rule = "@container " + query + " {}";
     auto* style_rule = DynamicTo<StyleRuleContainer>(
         css_test_helpers::ParseRule(GetDocument(), rule));
     if (!style_rule) {
       return nullptr;
     }
-    return &style_rule->GetContainerQuery();
+    return style_rule->GetContainerQuerySet().SingleQuery();
   }
 
   ContainerQueryEvaluator* CreateEvaluatorForType(unsigned container_type) {
     ComputedStyleBuilder builder(
-        *GetDocument().GetStyleResolver().InitialStyleForElement());
+        GetDocument().GetStyleResolver().InitialStyleForElement());
     builder.SetContainerType(container_type);
     ContainerElement().SetComputedStyle(builder.TakeStyle());
     return MakeGarbageCollected<ContainerQueryEvaluator>(ContainerElement());
@@ -68,7 +66,7 @@ class ContainerQueryEvaluatorTest : public PageTestBase {
             double height,
             unsigned container_type,
             PhysicalAxes contained_axes) {
-    ContainerQuery* container_query = ParseContainer(query);
+    const ContainerQuery* container_query = ParseContainer(query);
     DCHECK(container_query);
     ContainerQueryEvaluator* evaluator = CreateEvaluatorForType(container_type);
     evaluator->SizeContainerChanged(
@@ -98,7 +96,7 @@ class ContainerQueryEvaluatorTest : public PageTestBase {
         PhysicalSize(LayoutUnit(100), LayoutUnit(100)),
         PhysicalAxes{kPhysicalAxesNone});
 
-    ContainerQuery* container_query = ParseContainer(query);
+    const ContainerQuery* container_query = ParseContainer(query);
     return evaluator->Eval(*container_query).value;
   }
 
@@ -109,7 +107,7 @@ class ContainerQueryEvaluatorTest : public PageTestBase {
                               unsigned container_type,
                               PhysicalAxes axes) {
     ComputedStyleBuilder builder(
-        *GetDocument().GetStyleResolver().InitialStyleForElement());
+        GetDocument().GetStyleResolver().InitialStyleForElement());
     builder.SetContainerType(container_type);
     ContainerElement().SetComputedStyle(builder.TakeStyle());
     return evaluator->SizeContainerChanged(size, axes);
@@ -120,7 +118,7 @@ class ContainerQueryEvaluatorTest : public PageTestBase {
                                 ContainerStuckPhysical stuck_vertical,
                                 unsigned container_type) {
     ComputedStyleBuilder builder(
-        *GetDocument().GetStyleResolver().InitialStyleForElement());
+        GetDocument().GetStyleResolver().InitialStyleForElement());
     builder.SetContainerType(container_type);
     ContainerElement().SetComputedStyle(builder.TakeStyle());
     return evaluator->StickyContainerChanged(stuck_horizontal, stuck_vertical);
@@ -130,7 +128,7 @@ class ContainerQueryEvaluatorTest : public PageTestBase {
                               ContainerSnappedFlags snapped,
                               unsigned container_type) {
     ComputedStyleBuilder builder(
-        *GetDocument().GetStyleResolver().InitialStyleForElement());
+        GetDocument().GetStyleResolver().InitialStyleForElement());
     builder.SetContainerType(container_type);
     ContainerElement().SetComputedStyle(builder.TakeStyle());
     return evaluator->SnapContainerChanged(snapped);
@@ -222,9 +220,12 @@ TEST_F(ContainerQueryEvaluatorTest, SizeContainerChanged) {
   PhysicalSize size_100(LayoutUnit(100), LayoutUnit(100));
   PhysicalSize size_200(LayoutUnit(200), LayoutUnit(200));
 
-  ContainerQuery* container_query_50 = ParseContainer("(min-width: 50px)");
-  ContainerQuery* container_query_100 = ParseContainer("(min-width: 100px)");
-  ContainerQuery* container_query_200 = ParseContainer("(min-width: 200px)");
+  const ContainerQuery* container_query_50 =
+      ParseContainer("(min-width: 50px)");
+  const ContainerQuery* container_query_100 =
+      ParseContainer("(min-width: 100px)");
+  const ContainerQuery* container_query_200 =
+      ParseContainer("(min-width: 200px)");
   ASSERT_TRUE(container_query_50);
   ASSERT_TRUE(container_query_100);
   ASSERT_TRUE(container_query_200);
@@ -306,7 +307,7 @@ TEST_F(ContainerQueryEvaluatorTest, StyleContainerChanged) {
 
   Element& container_element = ContainerElement();
   ComputedStyleBuilder builder(
-      *GetDocument().GetStyleResolver().InitialStyleForElement());
+      GetDocument().GetStyleResolver().InitialStyleForElement());
   builder.SetContainerType(type_inline_size);
   const ComputedStyle* style = builder.TakeStyle();
   container_element.SetComputedStyle(style);
@@ -315,10 +316,10 @@ TEST_F(ContainerQueryEvaluatorTest, StyleContainerChanged) {
   EXPECT_EQ(Change::kNone,
             evaluator->SizeContainerChanged(size_100, horizontal));
 
-  ContainerQuery* foo_bar_query = ParseContainer("style(--foo: bar)");
-  ContainerQuery* size_bar_foo_query =
+  const ContainerQuery* foo_bar_query = ParseContainer("style(--foo: bar)");
+  const ContainerQuery* size_bar_foo_query =
       ParseContainer("(inline-size = 100px) and style(--bar: foo)");
-  ContainerQuery* no_match_query =
+  const ContainerQuery* no_match_query =
       ParseContainer("(inline-size > 1000px) and style(--no: match)");
   ASSERT_TRUE(foo_bar_query);
   ASSERT_TRUE(size_bar_foo_query);
@@ -373,9 +374,9 @@ TEST_F(ContainerQueryEvaluatorTest, StyleContainerChanged) {
 }
 
 TEST_F(ContainerQueryEvaluatorTest, StickyContainerChanged) {
-  ContainerQuery* container_query_left =
+  const ContainerQuery* container_query_left =
       ParseContainer("scroll-state(stuck: left)");
-  ContainerQuery* container_query_bottom =
+  const ContainerQuery* container_query_bottom =
       ParseContainer("scroll-state(stuck: bottom)");
   ASSERT_TRUE(container_query_left);
   ASSERT_TRUE(container_query_bottom);
@@ -415,9 +416,9 @@ TEST_F(ContainerQueryEvaluatorTest, StickyContainerChanged) {
 }
 
 TEST_F(ContainerQueryEvaluatorTest, SnapContainerChanged) {
-  ContainerQuery* container_query_snap_block =
+  const ContainerQuery* container_query_snap_block =
       ParseContainer("scroll-state(snapped: block)");
-  ContainerQuery* container_query_snap_inline =
+  const ContainerQuery* container_query_snap_inline =
       ParseContainer("scroll-state(snapped: inline)");
   ASSERT_TRUE(container_query_snap_block);
   ASSERT_TRUE(container_query_snap_inline);
@@ -464,12 +465,17 @@ TEST_F(ContainerQueryEvaluatorTest, SnapContainerChanged) {
 TEST_F(ContainerQueryEvaluatorTest, ClearResults) {
   PhysicalSize size_100(LayoutUnit(100), LayoutUnit(100));
 
-  ContainerQuery* container_query_px = ParseContainer("(min-width: 50px)");
-  ContainerQuery* container_query_em = ParseContainer("(min-width: 10em)");
-  ContainerQuery* container_query_vh = ParseContainer("(min-width: 10vh)");
-  ContainerQuery* container_query_cqw = ParseContainer("(min-width: 10cqw)");
-  ContainerQuery* container_query_style = ParseContainer("style(--foo: bar)");
-  ContainerQuery* container_query_size_and_style =
+  const ContainerQuery* container_query_px =
+      ParseContainer("(min-width: 50px)");
+  const ContainerQuery* container_query_em =
+      ParseContainer("(min-width: 10em)");
+  const ContainerQuery* container_query_vh =
+      ParseContainer("(min-width: 10vh)");
+  const ContainerQuery* container_query_cqw =
+      ParseContainer("(min-width: 10cqw)");
+  const ContainerQuery* container_query_style =
+      ParseContainer("style(--foo: bar)");
+  const ContainerQuery* container_query_size_and_style =
       ParseContainer("(width > 0px) and style(--foo: bar)");
   ASSERT_TRUE(container_query_px);
   ASSERT_TRUE(container_query_em);
@@ -612,7 +618,7 @@ TEST_F(ContainerQueryEvaluatorTest, SizeInvalidation) {
     </div>
   )HTML");
 
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* container = GetElementById("container");
   ASSERT_TRUE(container);
   ASSERT_TRUE(container->GetContainerQueryEvaluator());
 
@@ -655,8 +661,8 @@ TEST_F(ContainerQueryEvaluatorTest, DependentQueries) {
   PhysicalSize size_300(LayoutUnit(300), LayoutUnit(300));
   PhysicalSize size_400(LayoutUnit(400), LayoutUnit(400));
 
-  ContainerQuery* query_min_200px = ParseContainer("(min-width: 200px)");
-  ContainerQuery* query_max_300px = ParseContainer("(max-width: 300px)");
+  const ContainerQuery* query_min_200px = ParseContainer("(min-width: 200px)");
+  const ContainerQuery* query_max_300px = ParseContainer("(max-width: 300px)");
   ASSERT_TRUE(query_min_200px);
 
   ContainerQueryEvaluator* evaluator = CreateEvaluatorForType(type_inline_size);
@@ -717,7 +723,7 @@ TEST_F(ContainerQueryEvaluatorTest, EvaluatorDisplayNone) {
   )HTML");
 
   // Inner container
-  Element* inner = GetDocument().getElementById(AtomicString("inner"));
+  Element* inner = GetElementById("inner");
   ASSERT_TRUE(inner);
   EXPECT_TRUE(inner->GetContainerQueryEvaluator());
 
@@ -730,7 +736,7 @@ TEST_F(ContainerQueryEvaluatorTest, EvaluatorDisplayNone) {
   ASSERT_TRUE(inner->GetContainerQueryEvaluator());
 
   // Outer container
-  Element* outer = GetDocument().getElementById(AtomicString("outer"));
+  Element* outer = GetElementById("outer");
   ASSERT_TRUE(outer);
   EXPECT_TRUE(outer->GetContainerQueryEvaluator());
   EXPECT_TRUE(inner->GetContainerQueryEvaluator());
@@ -766,7 +772,7 @@ TEST_F(ContainerQueryEvaluatorTest, Printing) {
   )HTML");
 
   UpdateAllLifecyclePhasesForTest();
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   EXPECT_NE(
       target->ComputedStyleRef().VisitedDependentColor(GetCSSPropertyColor()),
       Color(0, 128, 0));
@@ -816,25 +822,21 @@ TEST_F(ContainerQueryEvaluatorTest, FindContainer) {
   Element* inner = inner_size->firstElementChild();
 
   EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                inner, ParseContainer("style(--foo: bar)")->Selector(),
-                &GetDocument()),
+                inner, ParseContainer("style(--foo: bar)")->Selector()),
             inner);
   EXPECT_EQ(
       ContainerQueryEvaluator::FindContainer(
           inner,
-          ParseContainer("(width > 100px) and style(--foo: bar)")->Selector(),
-          &GetDocument()),
+          ParseContainer("(width > 100px) and style(--foo: bar)")->Selector()),
       inner_size);
   EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                inner, ParseContainer("outer style(--foo: bar)")->Selector(),
-                &GetDocument()),
+                inner, ParseContainer("outer style(--foo: bar)")->Selector()),
             outer);
-  EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                inner,
-                ParseContainer("outer (width > 100px) and style(--foo: bar)")
-                    ->Selector(),
-                &GetDocument()),
-            outer_size);
+  EXPECT_EQ(
+      ContainerQueryEvaluator::FindContainer(
+          inner, ParseContainer("outer (width > 100px) and style(--foo: bar)")
+                     ->Selector()),
+      outer_size);
 }
 
 TEST_F(ContainerQueryEvaluatorTest, FindNamedContainer) {
@@ -855,10 +857,10 @@ TEST_F(ContainerQueryEvaluatorTest, FindNamedContainer) {
   Element* target = inner->firstElementChild()->firstElementChild();
 
   EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                target, ParseContainer("inner")->Selector(), &GetDocument()),
+                target, ParseContainer("inner")->Selector()),
             inner);
   EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                target, ParseContainer("outer")->Selector(), &GetDocument()),
+                target, ParseContainer("outer")->Selector()),
             outer);
 }
 
@@ -888,22 +890,19 @@ TEST_F(ContainerQueryEvaluatorTest, FindStickyContainer) {
   EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
                 inner,
                 ParseContainer("scroll-state(stuck: top) and style(--foo: bar)")
-                    ->Selector(),
-                &GetDocument()),
+                    ->Selector()),
             inner_sticky);
   EXPECT_EQ(
       ContainerQueryEvaluator::FindContainer(
           inner,
           ParseContainer("outer scroll-state(stuck: top) and style(--foo: bar)")
-              ->Selector(),
-          &GetDocument()),
+              ->Selector()),
       outer_sticky);
-  EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                inner,
-                ParseContainer("scroll-state(stuck: top) and (width > 0px)")
-                    ->Selector(),
-                &GetDocument()),
-            sticky_size);
+  EXPECT_EQ(
+      ContainerQueryEvaluator::FindContainer(
+          inner, ParseContainer("scroll-state(stuck: top) and (width > 0px)")
+                     ->Selector()),
+      sticky_size);
 }
 
 TEST_F(ContainerQueryEvaluatorTest, FindSnapContainer) {
@@ -933,26 +932,23 @@ TEST_F(ContainerQueryEvaluatorTest, FindSnapContainer) {
       ContainerQueryEvaluator::FindContainer(
           inner,
           ParseContainer("scroll-state(snapped: inline) and style(--foo: bar)")
-              ->Selector(),
-          &GetDocument()),
+              ->Selector()),
       inner_snap);
-  EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                inner,
-                ParseContainer(
-                    "outer scroll-state(snapped: block) and style(--foo: bar)")
-                    ->Selector(),
-                &GetDocument()),
-            outer_snap);
-  EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
-                inner,
-                ParseContainer("scroll-state((snapped: none) and (stuck: "
-                               "bottom)) and (width > 0px)")
-                    ->Selector(),
-                &GetDocument()),
-            sticky_snap);
+  EXPECT_EQ(
+      ContainerQueryEvaluator::FindContainer(
+          inner, ParseContainer(
+                     "outer scroll-state(snapped: block) and style(--foo: bar)")
+                     ->Selector()),
+      outer_snap);
+  EXPECT_EQ(
+      ContainerQueryEvaluator::FindContainer(
+          inner, ParseContainer("scroll-state((snapped: none) and (stuck: "
+                                "bottom)) and (width > 0px)")
+                     ->Selector()),
+      sticky_snap);
 }
 
-TEST_F(ContainerQueryEvaluatorTest, ScopedCaching) {
+TEST_F(ContainerQueryEvaluatorTest, ContainerSelectorCaching) {
   GetDocument().documentElement()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
     <div id="host" style="container-name: n1">
       <template shadowrootmode=open>
@@ -969,8 +965,8 @@ TEST_F(ContainerQueryEvaluatorTest, ScopedCaching) {
   ContainerSelectorCache cache;
   StyleRecalcContext context;
   MatchResult result;
-  ContainerQuery* query1 = ParseContainer("n1 style(--foo: bar)");
-  ContainerQuery* query2 = ParseContainer("n1 style(--foo: bar)");
+  const ContainerQuery* query1 = ParseContainer("n1 style(--foo: bar)");
+  const ContainerQuery* query2 = ParseContainer("n1 style(--foo: bar)");
 
   ASSERT_TRUE(query1);
   ASSERT_TRUE(query2);
@@ -994,9 +990,9 @@ TEST_F(ContainerQueryEvaluatorTest, ScopedCaching) {
   result.BeginAddingAuthorRulesForTreeScope(GetDocument());
 
   ContainerQueryEvaluator::EvalAndAdd(host, context, *query1, cache, result);
-  EXPECT_EQ(cache.size(), 2u);
+  EXPECT_EQ(cache.size(), 1u);
   ContainerQueryEvaluator::EvalAndAdd(host, context, *query2, cache, result);
-  EXPECT_EQ(cache.size(), 2u);
+  EXPECT_EQ(cache.size(), 1u);
 }
 
 TEST_F(ContainerQueryEvaluatorTest, DisplayContentsStyleQueryInvalidation) {
@@ -1028,7 +1024,7 @@ TEST_F(ContainerQueryEvaluatorTest, DisplayContentsStyleQueryInvalidation) {
     </div>
   )HTML");
 
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* container = GetElementById("container");
   ASSERT_TRUE(container);
   ContainerQueryEvaluator* evaluator = container->GetContainerQueryEvaluator();
   ASSERT_TRUE(evaluator);

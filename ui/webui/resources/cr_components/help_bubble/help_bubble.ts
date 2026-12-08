@@ -18,7 +18,6 @@ import type {CrButtonElement} from '//resources/cr_elements/cr_button/cr_button.
 import type {CrIconButtonElement} from '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import {assert, assertNotReached} from '//resources/js/assert.js';
 import {isWindows} from '//resources/js/platform.js';
-import {debounceEnd} from '//resources/js/util.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {InsetsF} from '//resources/mojo/ui/gfx/geometry/mojom/geometry.mojom-webui.js';
@@ -40,12 +39,14 @@ export const HELP_BUBBLE_SCROLL_ANCHOR_OPTIONS: ScrollIntoViewOptions = {
 
 export type HelpBubbleDismissedEvent = CustomEvent<{
   nativeId: string,
+  secondaryId: string,
   fromActionButton: boolean,
   buttonIndex?: number,
 }>;
 
 export type HelpBubbleTimedOutEvent = CustomEvent<{
   nativeId: string,
+  secondaryId: string,
 }>;
 
 export interface HelpBubbleElement {
@@ -82,6 +83,10 @@ export class HelpBubbleElement extends CrLitElement {
         type: String,
         reflect: true,
       },
+      secondaryId: {
+        type: String,
+        reflect: true,
+      },
       position: {
         type: Number,
         reflect: true,
@@ -104,6 +109,7 @@ export class HelpBubbleElement extends CrLitElement {
   }
 
   accessor nativeId: string = '';
+  accessor secondaryId: string = '';
   accessor bodyText: string = '';
   accessor titleText: string = '';
   accessor closeButtonAltText: string = '';
@@ -123,8 +129,6 @@ export class HelpBubbleElement extends CrLitElement {
   fixed: boolean = false;
   focusAnchor: boolean = false;
 
-  private buttonListObserver_: MutationObserver|null = null;
-
   /**
    * HTMLElement corresponding to |this.nativeId|.
    */
@@ -135,13 +139,6 @@ export class HelpBubbleElement extends CrLitElement {
    * The elements are placeholders only.
    */
   protected accessor progressData_: boolean[] = [];
-
-  /**
-   * Watches the offsetParent for resize events, allowing the bubble to be
-   * repositioned in response. Useful for when the content around a help bubble
-   * target can be filtered/expanded/repositioned.
-   */
-  private resizeObserver_: ResizeObserver|null = null;
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -177,33 +174,16 @@ export class HelpBubbleElement extends CrLitElement {
     this.style.position = this.fixed ? 'fixed' : 'absolute';
     this.style.visibility = 'visible';
     this.removeAttribute('aria-hidden');
-    this.updatePosition_();
-
-    this.debouncedUpdate = debounceEnd(() => {
-      if (this.anchorElement_) {
-        this.updatePosition_();
-      }
-    }, 50);
-
-    this.buttonListObserver_ = new MutationObserver(this.debouncedUpdate);
-    this.buttonListObserver_.observe(this.$.buttons, {childList: true});
-    window.addEventListener('resize', this.debouncedUpdate);
+    this.updatePosition();
 
     if (this.timeoutMs !== null) {
       const timedOutCallback = () => {
         this.fire(HELP_BUBBLE_TIMED_OUT_EVENT, {
           nativeId: this.nativeId,
+          secondaryId: this.secondaryId,
         });
       };
       this.timeoutTimerId = setTimeout(timedOutCallback, this.timeoutMs);
-    }
-
-    if (this.offsetParent && !this.fixed) {
-      this.resizeObserver_ = new ResizeObserver(() => {
-        this.updatePosition_();
-        this.anchorElement_?.scrollIntoView(HELP_BUBBLE_SCROLL_ANCHOR_OPTIONS);
-      });
-      this.resizeObserver_.observe(this.offsetParent);
     }
   }
 
@@ -216,10 +196,6 @@ export class HelpBubbleElement extends CrLitElement {
    * bubble will go away on hide.
    */
   hide() {
-    if (this.resizeObserver_) {
-      this.resizeObserver_.disconnect();
-      this.resizeObserver_ = null;
-    }
     this.style.display = 'none';
     this.style.visibility = 'hidden';
     this.setAttribute('aria-hidden', 'true');
@@ -227,14 +203,6 @@ export class HelpBubbleElement extends CrLitElement {
     if (this.timeoutTimerId !== null) {
       clearInterval(this.timeoutTimerId);
       this.timeoutTimerId = null;
-    }
-    if (this.buttonListObserver_) {
-      this.buttonListObserver_.disconnect();
-      this.buttonListObserver_ = null;
-    }
-    if (this.debouncedUpdate) {
-      window.removeEventListener('resize', this.debouncedUpdate);
-      this.debouncedUpdate = null;
     }
   }
 
@@ -295,6 +263,7 @@ export class HelpBubbleElement extends CrLitElement {
     assert(this.nativeId, 'Dismiss: expected help bubble to have a native id.');
     this.fire(HELP_BUBBLE_DISMISSED_EVENT, {
       nativeId: this.nativeId,
+      secondaryId: this.secondaryId,
       fromActionButton: false,
     });
   }
@@ -343,12 +312,16 @@ export class HelpBubbleElement extends CrLitElement {
     assert(
         this.nativeId,
         'Action button clicked: expected help bubble to have a native ID.');
+    assert(
+        this.secondaryId,
+        'Action button clicked: expected help bubble to have a secondary ID.');
     // There is no access to the model index here due to limitations of
     // dom-repeat. However, the index is stored in the node's identifier.
     const index: number = parseInt(
         (e.target as Element).id.substring(ACTION_BUTTON_ID_PREFIX.length));
     this.fire(HELP_BUBBLE_DISMISSED_EVENT, {
       nativeId: this.nativeId,
+      secondaryId: this.secondaryId,
       fromActionButton: true,
       buttonIndex: index,
     });
@@ -451,7 +424,7 @@ export class HelpBubbleElement extends CrLitElement {
    * Sets the bubble position, as relative to that of the anchor element and
    * |this.position|.
    */
-  private updatePosition_() {
+  updatePosition() {
     assert(
         this.anchorElement_, 'Update position: expected valid anchor element.');
 

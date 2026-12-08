@@ -5,26 +5,34 @@
 #ifndef CHROME_BROWSER_TAB_WEB_CONTENTS_STATE_H_
 #define CHROME_BROWSER_TAB_WEB_CONTENTS_STATE_H_
 
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "base/android/scoped_java_ref.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
-#include "base/memory/raw_span.h"
-#include "content/public/browser/web_contents.h"
+#include "base/pickle.h"
+#include "content/public/common/referrer.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace sessions {
 class SerializedNavigationEntry;
 }
 
 namespace content {
+class BrowserContext;
 class WebContents;
 }  // namespace content
 
 // A struct to store the WebContentsState passed down from the JNI to be
 // potentially used in restoring a frozen tab, as a byte buffer.
 //
-// An instance of this type holds a reference to a java.nio.ByteBuffer, and also
-// stores a cached base::span<> which provides a view of that ByteBuffer's
-// contents.
+// An instance of this type holds a reference to a java.nio.ByteBuffer.
+// Callers can obtain a view of that ByteBuffer's contents via GetBuffer().
 //
 // The saved_state_version parameter is which version of the saved state format
 // the buffer stores; the known versions are:
@@ -65,11 +73,23 @@ class WebContentsStateByteBuffer {
 // Stores state for a WebContents, including its navigation history.
 class WebContentsState {
  public:
+  // LINT.IfChange(WebContentsStateVersion)
+  static constexpr int kInvalidBufferVersion = -1;
+  static constexpr int kMinSupportedVersion = 2;
+  static constexpr int kCurrentVersion = 2;
+  // LINT.ThenChange(//chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/WebContentsState.java:WebContentsStateVersion)
+
   using DeletionPredicate = base::RepeatingCallback<bool(
       const sessions::SerializedNavigationEntry& entry)>;
 
   static base::android::ScopedJavaLocalRef<jobject>
   GetContentsStateAsByteBuffer(JNIEnv* env, content::WebContents* web_contents);
+
+  // Serializes the WebContents navigation history directly into `output`.
+  // Returns true on success, or false if serialization was not possible
+  // (e.g. if `web_contents` is null or on the initial navigation entry).
+  static bool WriteContentsState(content::WebContents* web_contents,
+                                 std::string* output);
 
   // Returns a new buffer without the navigations matching |predicate|.
   // Returns null if no deletions happened.
@@ -79,28 +99,15 @@ class WebContentsState {
                                         int saved_state_version,
                                         const DeletionPredicate& predicate);
 
-  // Extracts display title from serialized tab data on restore.
-  static std::optional<std::u16string> GetDisplayTitleFromByteBuffer(
-      JNIEnv* env,
+  // Restores a WebContents from the passed in state buffer.
+  static std::unique_ptr<content::WebContents> RestoreContentsFromByteBuffer(
+      content::BrowserContext* browser_context,
       base::span<const uint8_t> buffer,
-      int saved_state_version);
+      int saved_state_version,
+      bool initially_hidden,
+      bool no_renderer);
 
-  // Extracts virtual url from serialized tab data on restore.
-  static std::optional<std::string> GetVirtualUrlFromByteBuffer(
-      JNIEnv* env,
-      base::span<const uint8_t> buffer,
-      int saved_state_version);
-
-  // Restores a WebContents from the passed in state using JNI parameters.
-  static base::android::ScopedJavaLocalRef<jobject>
-  RestoreContentsFromByteBuffer(JNIEnv* env,
-                                const base::android::JavaRef<jobject>& state,
-                                content::BrowserContext* browser_context,
-                                int saved_state_version,
-                                bool initially_hidden,
-                                bool no_renderer);
-
-  // Restores a WebContents from the passed in state using native parameters.
+  // Restores a WebContents from the passed in WebContentsStateByteBuffer.
   static std::unique_ptr<content::WebContents> RestoreContentsFromByteBuffer(
       content::BrowserContext* browser_context,
       const WebContentsStateByteBuffer* byte_buffer,
@@ -116,17 +123,25 @@ class WebContentsState {
       int* current_entry_index,
       std::vector<sessions::SerializedNavigationEntry>* navigations);
 
+  // Extracts only the metadata (title, virtual URL, and incognito status)
+  // of the active navigation entry, avoiding full deserialization.
+  static bool ExtractMetadata(base::span<const uint8_t> buffer,
+                              int saved_state_version,
+                              bool* is_off_the_record,
+                              std::u16string* title,
+                              std::string* virtual_url);
+
   // Synthesizes a stub, single-navigation state for a tab that will be loaded
   // lazily.
   static base::android::ScopedJavaLocalRef<jobject>
   CreateSingleNavigationStateAsByteBuffer(
       JNIEnv* env,
       content::BrowserContext* browser_context,
-      const std::optional<std::u16string>& title,
-      const std::string& url,
-      const std::optional<std::string>& referrer_url,
+      std::u16string&& title,
+      GURL&& url,
+      GURL&& referrer_url,
       int referrer_policy,
-      const std::optional<url::Origin>& initiator_origin);
+      std::optional<url::Origin>&& initiator_origin);
 
   // Creates a single navigation entry in a serialized form.
   static base::Pickle CreateSingleNavigationStateAsPickle(
@@ -144,19 +159,11 @@ class WebContentsState {
       base::span<const uint8_t> buffer,
       int saved_state_version,
       bool clobber_current_entry,
-      const std::optional<std::u16string>& title,
-      const std::string& url,
-      const std::optional<std::string>& referrer_url,
+      std::u16string&& title,
+      GURL&& url,
+      GURL&& referrer_url,
       int referrer_policy,
-      const std::optional<url::Origin>& initiator_origin);
-
- private:
-  static std::unique_ptr<content::WebContents>
-  RestoreContentsFromByteBufferImpl(content::BrowserContext* browser_context,
-                                    base::span<const uint8_t> buffer,
-                                    int saved_state_version,
-                                    bool initially_hidden,
-                                    bool no_renderer);
+      std::optional<url::Origin>&& initiator_origin);
 };
 
 #endif  // CHROME_BROWSER_TAB_WEB_CONTENTS_STATE_H_

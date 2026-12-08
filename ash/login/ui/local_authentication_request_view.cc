@@ -15,10 +15,10 @@
 #include "ash/public/cpp/login/local_authentication_request_controller.h"
 #include "ash/public/cpp/login/login_utils.h"
 #include "ash/public/cpp/session/user_info.h"
-#include "ash/public/cpp/style/color_provider.h"
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/style/icon_button.h"
-#include "ash/style/system_shadow.h"
+#include "ash/style/style_util.h"
+#include "ash/style/system_decoration.h"
 #include "ash/wallpaper/wallpaper_controller_impl.h"
 #include "base/functional/bind.h"
 #include "chromeos/ash/components/cryptohome/auth_factor.h"
@@ -31,13 +31,13 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/resources/grit/ui_chromeos_resources.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/compositor/layer.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/label.h"
-#include "ui/views/highlight_border.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/vector_icons.h"
@@ -160,8 +160,8 @@ LocalAuthenticationRequestView::LocalAuthenticationRequestView(
   // Set Background color and shape.
   SetPaintToLayer();
   if (chromeos::features::IsSystemBlurEnabled()) {
-    layer()->SetBackgroundBlur(ColorProvider::kBackgroundBlurSigma);
-    layer()->SetBackdropFilterQuality(ColorProvider::kBackgroundBlurQuality);
+    layer()->SetBackgroundBlur(StyleUtil::kBackgroundBlurSigma);
+    layer()->SetBackdropFilterQuality(StyleUtil::kBackgroundBlurQuality);
   }
 
   const ui::ColorId background_color_id =
@@ -172,14 +172,12 @@ LocalAuthenticationRequestView::LocalAuthenticationRequestView(
       background_color_id,
       kLocalAuthenticationRequestViewRoundedCornerRadiusDp));
 
-  // Set Border and shadow.
-  SetBorder(std::make_unique<views::HighlightBorder>(
-      kLocalAuthenticationRequestViewRoundedCornerRadiusDp,
-      views::HighlightBorder::Type::kHighlightBorder1));
-  shadow_ = SystemShadow::CreateShadowOnNinePatchLayerForView(
-      this, SystemShadow::Type::kElevation12);
-  shadow_->SetRoundedCornerRadius(
-      kLocalAuthenticationRequestViewRoundedCornerRadiusDp);
+  // Set highlight border and shadow decoration.
+  decoration_ = SystemDecoration::CreateForView(
+      this, SystemDecoration::ShadowType::kElevation12,
+      SystemDecoration::HighlightBorderMode::kHighlightBorder);
+  decoration_->SetRoundedCorners(gfx::RoundedCornersF(
+      kLocalAuthenticationRequestViewRoundedCornerRadiusDp));
 
   // Header view which contains the back button that is aligned top right and
   // the lock icon which is in the bottom center.
@@ -236,8 +234,10 @@ LocalAuthenticationRequestView::LocalAuthenticationRequestView(
   const ui::ColorId icon_color_id = cros_tokens::kCrosSysOnSurface;
   close_button_->SetImageModel(
       views::Button::STATE_NORMAL,
-      ui::ImageModel::FromVectorIcon(views::kIcCloseIcon, icon_color_id,
-                                     kCrossSizeDp));
+      ui::ImageModel::FromVectorIcon(::features::IsRoundedIconsEnabled()
+                                         ? views::kCloseIcon
+                                         : views::kIcCloseOldIcon,
+                                     icon_color_id, kCrossSizeDp));
   close_button_->SetImageHorizontalAlignment(views::ImageButton::ALIGN_CENTER);
   close_button_->SetImageVerticalAlignment(views::ImageButton::ALIGN_MIDDLE);
   close_button_->GetViewAccessibility().SetName(l10n_util::GetStringUTF16(

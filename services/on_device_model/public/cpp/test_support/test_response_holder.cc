@@ -13,7 +13,12 @@ TestResponseHolder::TestResponseHolder() = default;
 TestResponseHolder::~TestResponseHolder() = default;
 
 void TestResponseHolder::OnResponse(mojom::ResponseChunkPtr chunk) {
-  responses_.push_back(chunk->text);
+  if (chunk->thought.has_value()) {
+    thoughts_.push_back(*chunk->thought);
+  }
+  if (!chunk->text.empty() || !chunk->thought.has_value()) {
+    responses_.push_back(chunk->text);
+  }
   if (disconnect_on_message_) {
     Disconnect();
   }
@@ -23,6 +28,11 @@ void TestResponseHolder::OnComplete(mojom::ResponseSummaryPtr summary) {
   complete_ = true;
   output_token_count_ = summary->output_token_count;
   OnCompleted();
+}
+
+void TestResponseHolder::OnToolCalls(
+    std::vector<mojom::ToolCallPtr> tool_calls) {
+  tool_calls_ = std::move(tool_calls);
 }
 
 void TestResponseHolder::DisconnectOnMessage() {

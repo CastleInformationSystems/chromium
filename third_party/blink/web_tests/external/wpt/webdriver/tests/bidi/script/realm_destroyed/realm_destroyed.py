@@ -1,7 +1,13 @@
+# META: timeout=long
+
+# Longer timeout required due to a large number of script evaluation and serialization subtests.
+
+import asyncio
 import pytest
+from webdriver.bidi.error import BidiException
+from webdriver.bidi.modules.script import ContextTarget, RealmTarget
 from webdriver.error import TimeoutException
 
-from tests.bidi import wait_for_bidi_events
 from ..realm_created.realm_created import REALM_CREATED_EVENT
 from .. import create_sandbox
 
@@ -81,7 +87,7 @@ async def test_reload_context(
 
 
 @pytest.mark.parametrize("method", ["evaluate", "call_function"])
-async def test_sandbox(bidi_session, subscribe_events, new_tab, method):
+async def test_sandbox(bidi_session, subscribe_events, wait_for_bidi_events, new_tab, method):
     await subscribe_events(events=[REALM_DESTROYED_EVENT])
 
     # Track all received script.realmDestroyed events in the destroyed_realm_ids array
@@ -98,7 +104,7 @@ async def test_sandbox(bidi_session, subscribe_events, new_tab, method):
 
     await bidi_session.browsing_context.close(context=new_tab["context"])
 
-    await wait_for_bidi_events(bidi_session, destroyed_realm_ids, 2)
+    await wait_for_bidi_events(destroyed_realm_ids, 2)
 
     assert sandbox_realm in destroyed_realm_ids
 
@@ -106,7 +112,7 @@ async def test_sandbox(bidi_session, subscribe_events, new_tab, method):
 
 
 async def test_subscribe_after_sandbox_creation(
-    bidi_session, subscribe_events, new_tab, inline
+    bidi_session, subscribe_events, wait_for_bidi_events, new_tab, inline
 ):
     sandbox_realm = await create_sandbox(bidi_session, new_tab["context"])
 
@@ -125,7 +131,7 @@ async def test_subscribe_after_sandbox_creation(
         context=new_tab["context"], url=inline("<div>foo</div>"), wait="complete"
     )
 
-    await wait_for_bidi_events(bidi_session, destroyed_realm_ids, 1)
+    await wait_for_bidi_events(destroyed_realm_ids, 1)
 
     remove_listener()
 
@@ -159,7 +165,7 @@ async def test_iframe(
 
 
 async def test_iframe_destroy_parent(
-    bidi_session, subscribe_events, test_page_same_origin_frame, new_tab
+    bidi_session, subscribe_events, test_page_same_origin_frame, wait_for_bidi_events, new_tab
 ):
     await bidi_session.browsing_context.navigate(
         url=test_page_same_origin_frame, context=new_tab["context"], wait="complete"
@@ -184,7 +190,7 @@ async def test_iframe_destroy_parent(
 
     await bidi_session.browsing_context.close(context=new_tab["context"])
 
-    await wait_for_bidi_events(bidi_session, destroyed_realm_ids, 2)
+    await wait_for_bidi_events(destroyed_realm_ids, 2)
 
     assert realm_for_iframe[0]["realm"] in destroyed_realm_ids
     assert realm_for_parent[0]["realm"] in destroyed_realm_ids
@@ -193,7 +199,7 @@ async def test_iframe_destroy_parent(
 
 
 async def test_subscribe_to_one_context(
-    bidi_session, subscribe_events, new_tab, inline, top_context
+    bidi_session, subscribe_events, wait_for_bidi_events, new_tab, inline, top_context
 ):
     await bidi_session.browsing_context.navigate(
         context=new_tab["context"], url=inline("<div>foo</div>"), wait="complete"
@@ -218,7 +224,7 @@ async def test_subscribe_to_one_context(
 
     # Make sure we didn't receive the event for the top context
     with pytest.raises(TimeoutException):
-        await wait_for_bidi_events(bidi_session, destroyed_realm_ids, 1, timeout=0.5)
+        await wait_for_bidi_events(destroyed_realm_ids, 1, timeout=0.5)
 
     result = await bidi_session.script.get_realms(context=new_tab["context"])
 
@@ -226,7 +232,7 @@ async def test_subscribe_to_one_context(
         context=new_tab["context"], url=inline("<div>foo</div>"), wait="complete"
     )
 
-    await wait_for_bidi_events(bidi_session, destroyed_realm_ids, 1)
+    await wait_for_bidi_events(destroyed_realm_ids, 1)
 
     assert result[0]["realm"] in destroyed_realm_ids
 
@@ -237,6 +243,7 @@ async def test_dedicated_worker(
     bidi_session,
     subscribe_events,
     top_context,
+    wait_for_bidi_events,
     inline,
 ):
     await subscribe_events(events=[REALM_CREATED_EVENT, REALM_DESTROYED_EVENT])
@@ -260,20 +267,22 @@ async def test_dedicated_worker(
     )
 
     worker_url = inline("setInterval(()=>{}, 1)", doctype="js")
-    url = inline(
-        f"""<script>
-        const worker = new Worker('{worker_url}');
-        setTimeout(() => {{
-            worker.terminate();
-        }}, 100);
-    </script>"""
-    )
+    url = inline(f"<script>window.worker = new Worker('{worker_url}');</script>")
     await bidi_session.browsing_context.navigate(
         url=url, context=top_context["context"], wait="complete"
     )
 
-    await wait_for_bidi_events(bidi_session, created_events, 1)
-    await wait_for_bidi_events(bidi_session, destroyed_events, 1)
+    await wait_for_bidi_events(created_events, 1)
+
+    # Terminate the worker only after its realm is created to avoid racing with
+    # worker initialization.
+    await bidi_session.script.evaluate(
+        expression="window.worker.terminate()",
+        target=ContextTarget(top_context["context"]),
+        await_promise=False,
+    )
+
+    await wait_for_bidi_events(destroyed_events, 1)
 
     assert len(created_events) == 1
     assert len(destroyed_events) == 1
@@ -286,7 +295,8 @@ async def test_dedicated_worker(
 async def test_shared_worker(
     bidi_session,
     subscribe_events,
-    top_context,
+    new_tab,
+    wait_for_bidi_events,
     inline,
 ):
     await subscribe_events(events=[REALM_CREATED_EVENT, REALM_DESTROYED_EVENT])
@@ -315,18 +325,19 @@ async def test_shared_worker(
         const worker = new SharedWorker('{worker_url}');
     </script>"""
     )
+    # Create the shared worker in `new_tab` instead of `top_context` so the tab
+    # can be closed to destroy the worker.
     await bidi_session.browsing_context.navigate(
-        url=url, context=top_context["context"], wait="complete"
+        url=url, context=new_tab["context"], wait="complete"
     )
 
-    await wait_for_bidi_events(bidi_session, created_events, 1)
+    await wait_for_bidi_events(created_events, 1)
 
-    url = inline("")
-    await bidi_session.browsing_context.navigate(
-        url=url, context=top_context["context"], wait="complete"
-    )
+    # Close the tab instead of navigating away so BFCache cannot keep the
+    # document and its shared worker alive.
+    await bidi_session.browsing_context.close(context=new_tab["context"])
 
-    await wait_for_bidi_events(bidi_session, destroyed_events, 1)
+    await wait_for_bidi_events(destroyed_events, 1)
 
     assert len(created_events) == 1
     assert len(destroyed_events) == 1
@@ -339,10 +350,14 @@ async def test_shared_worker(
 async def test_dedicated_worker_subscribe_to_one_context(
     bidi_session,
     subscribe_events,
+    wait_for_bidi_events,
     new_tab,
     top_context,
     inline,
 ):
+    # Verify that subscribing to `script.realmDestroyed` for a single context
+    # (`new_tab`) does not emit events when a worker in an unsubscribed context
+    # (`top_context`) is destroyed.
     await bidi_session.browsing_context.navigate(
         context=new_tab["context"], url=inline("<div>foo</div>"), wait="complete"
     )
@@ -350,8 +365,12 @@ async def test_dedicated_worker_subscribe_to_one_context(
         context=top_context["context"], url=inline("<div>bar</div>"), wait="complete"
     )
 
+    # Subscribe to `script.realmCreated` globally so we can wait for workers in
+    # both the unsubscribed and subscribed contexts to initialize before
+    # terminating them.
+    await subscribe_events(events=[REALM_CREATED_EVENT])
     await subscribe_events(
-        events=[REALM_CREATED_EVENT, REALM_DESTROYED_EVENT],
+        events=[REALM_DESTROYED_EVENT],
         contexts=[new_tab["context"]]
     )
 
@@ -362,8 +381,10 @@ async def test_dedicated_worker_subscribe_to_one_context(
         if data["type"] == "dedicated-worker":
             created_events.append(data)
 
+    # Record destruction events for any created worker so an unexpected event
+    # from the unsubscribed context is caught.
     async def on_realm_destroyed_event(method, data):
-        if len(created_events) > 0 and data["realm"] == created_events[0]["realm"]:
+        if data["realm"] in [e["realm"] for e in created_events]:
             destroyed_events.append(data)
 
     remove_realm_created_listener = bidi_session.add_event_listener(
@@ -373,47 +394,60 @@ async def test_dedicated_worker_subscribe_to_one_context(
         REALM_DESTROYED_EVENT, on_realm_destroyed_event
     )
 
-    worker_url = inline("setInterval(()=>{}, 1)", doctype="js")
-    url = inline(
-        f"""<script>
-        const worker = new Worker('{worker_url}');
-        setTimeout(() => {{
-            worker.terminate();
-        }}, 100);
-    </script>"""
+    # First, create and terminate a worker in the unsubscribed context.
+    worker_url_unsubscribed = inline("setInterval(()=>{}, 1)", doctype="js")
+    url_unsubscribed = inline(
+        f"<script>window.worker = new Worker('{worker_url_unsubscribed}');</script>"
     )
+    await bidi_session.browsing_context.navigate(
+        url=url_unsubscribed, context=top_context["context"], wait="complete"
+    )
+    await wait_for_bidi_events(created_events, 1)
+
+    # Start a pending evaluation in the unsubscribed worker realm that will
+    # reject as soon as the worker realm is destroyed.
+    unsubscribed_eval_task = asyncio.create_task(
+        bidi_session.script.evaluate(
+            expression="new Promise(() => {})",
+            target=RealmTarget(created_events[0]["realm"]),
+            await_promise=True,
+        )
+    )
+
+    # Terminate the worker only after its realm is created to avoid racing with
+    # worker initialization.
+    await bidi_session.script.evaluate(
+        expression="window.worker.terminate()",
+        target=ContextTarget(top_context["context"]),
+        await_promise=False,
+    )
+
+    # Wait for the pending evaluation in the unsubscribed worker realm to fail,
+    # guaranteeing that the remote end has processed its realm destruction.
+    with pytest.raises(BidiException):
+        await unsubscribed_eval_task
+
+    # Next, create and terminate a worker in the subscribed context.
+    worker_url = inline("setInterval(()=>{}, 1)", doctype="js")
+    url = inline(f"<script>window.worker = new Worker('{worker_url}');</script>")
     await bidi_session.browsing_context.navigate(
         url=url, context=new_tab["context"], wait="complete"
     )
 
-    await wait_for_bidi_events(bidi_session, created_events, 1)
-    await wait_for_bidi_events(bidi_session, destroyed_events, 1)
+    await wait_for_bidi_events(created_events, 2)
 
-    assert len(created_events) == 1
+    await bidi_session.script.evaluate(
+        expression="window.worker.terminate()",
+        target=ContextTarget(new_tab["context"]),
+        await_promise=False,
+    )
+
+    await wait_for_bidi_events(destroyed_events, 1)
+
+    # Only the second (subscribed) worker's realm destruction should be reported.
+    assert len(created_events) == 2
     assert len(destroyed_events) == 1
-    assert destroyed_events[0]["realm"] == created_events[0]["realm"]
-
-    # Empty the events arrays
-    created_events = []
-    destroyed_events = []
-
-    # Create a worker in the second browsing context
-    worker_url_2 = inline("setInterval(()=>{}, 1)", doctype="js")
-    url_2 = inline(
-        f"""<script>
-        const worker = new Worker('{worker_url_2}');
-        setTimeout(() => {{
-            worker.terminate();
-        }}, 100);
-    </script>"""
-    )
-    await bidi_session.browsing_context.navigate(
-        url=url_2, context=top_context["context"], wait="complete"
-    )
-
-    # Check that no realm created or destroyed event was emitted.
-    with pytest.raises(TimeoutException):
-        await wait_for_bidi_events(bidi_session, created_events, 1, timeout=0.5)
+    assert destroyed_events[0]["realm"] == created_events[1]["realm"]
 
     remove_realm_created_listener()
     remove_realm_destroyed_listener()
@@ -422,9 +456,13 @@ async def test_dedicated_worker_subscribe_to_one_context(
 async def test_dedicated_worker_subscribe_to_user_context(
     bidi_session,
     subscribe_events,
+    wait_for_bidi_events,
     create_user_context,
     inline,
 ):
+    # Verify that subscribing to `script.realmDestroyed` for `user_context_a`
+    # does not emit events when a worker in the default user context is
+    # destroyed.
     user_context_a = await create_user_context()
     context_a = await bidi_session.browsing_context.create(
         type_hint="tab", user_context=user_context_a
@@ -434,8 +472,14 @@ async def test_dedicated_worker_subscribe_to_user_context(
         context=context_a["context"], url=inline("<div>foo</div>"), wait="complete"
     )
 
+    # Create a context in the unsubscribed default user context.
+    context_b = await bidi_session.browsing_context.create(type_hint="tab")
+
+    # Subscribe to `script.realmCreated` globally so we can wait for workers in
+    # both user contexts to initialize before terminating them.
+    await subscribe_events(events=[REALM_CREATED_EVENT])
     await subscribe_events(
-        events=[REALM_CREATED_EVENT, REALM_DESTROYED_EVENT],
+        events=[REALM_DESTROYED_EVENT],
         user_contexts=[user_context_a]
     )
 
@@ -446,8 +490,10 @@ async def test_dedicated_worker_subscribe_to_user_context(
         if data["type"] == "dedicated-worker":
             created_events.append(data)
 
+    # Record destruction events for any created worker so an unexpected event
+    # from the unsubscribed user context is caught.
     async def on_realm_destroyed_event(method, data):
-        if len(created_events) > 0 and data["realm"] == created_events[0]["realm"]:
+        if data["realm"] in [e["realm"] for e in created_events]:
             destroyed_events.append(data)
 
     remove_realm_created_listener = bidi_session.add_event_listener(
@@ -457,50 +503,60 @@ async def test_dedicated_worker_subscribe_to_user_context(
         REALM_DESTROYED_EVENT, on_realm_destroyed_event
     )
 
-    worker_url = inline("setInterval(()=>{}, 1)", doctype="js")
-    url = inline(
-        f"""<script>
-        const worker = new Worker('{worker_url}');
-        setTimeout(() => {{
-            worker.terminate();
-        }}, 100);
-    </script>"""
+    # First, create and terminate a worker in the unsubscribed user context.
+    worker_url_unsubscribed = inline("setInterval(()=>{}, 1)", doctype="js")
+    url_unsubscribed = inline(
+        f"<script>window.worker = new Worker('{worker_url_unsubscribed}');</script>"
     )
+    await bidi_session.browsing_context.navigate(
+        url=url_unsubscribed, context=context_b["context"], wait="complete"
+    )
+    await wait_for_bidi_events(created_events, 1)
+
+    # Start a pending evaluation in the unsubscribed worker realm that will
+    # reject as soon as the worker realm is destroyed.
+    unsubscribed_eval_task = asyncio.create_task(
+        bidi_session.script.evaluate(
+            expression="new Promise(() => {})",
+            target=RealmTarget(created_events[0]["realm"]),
+            await_promise=True,
+        )
+    )
+
+    # Terminate the worker only after its realm is created to avoid racing with
+    # worker initialization.
+    await bidi_session.script.evaluate(
+        expression="window.worker.terminate()",
+        target=ContextTarget(context_b["context"]),
+        await_promise=False,
+    )
+
+    # Wait for the pending evaluation in the unsubscribed worker realm to fail,
+    # guaranteeing that the remote end has processed its realm destruction.
+    with pytest.raises(BidiException):
+        await unsubscribed_eval_task
+
+    # Next, create and terminate a worker in the subscribed user context.
+    worker_url = inline("setInterval(()=>{}, 1)", doctype="js")
+    url = inline(f"<script>window.worker = new Worker('{worker_url}');</script>")
     await bidi_session.browsing_context.navigate(
         url=url, context=context_a["context"], wait="complete"
     )
 
-    await wait_for_bidi_events(bidi_session, created_events, 1)
-    await wait_for_bidi_events(bidi_session, destroyed_events, 1)
+    await wait_for_bidi_events(created_events, 2)
 
-    assert len(created_events) == 1
+    await bidi_session.script.evaluate(
+        expression="window.worker.terminate()",
+        target=ContextTarget(context_a["context"]),
+        await_promise=False,
+    )
+
+    await wait_for_bidi_events(destroyed_events, 1)
+
+    # Only the second (subscribed) worker's realm destruction should be reported.
+    assert len(created_events) == 2
     assert len(destroyed_events) == 1
-    assert destroyed_events[0]["realm"] == created_events[0]["realm"]
-
-    # Empty the events arrays
-    created_events = []
-    destroyed_events = []
-
-    # Create a context in the default user context
-    context_b = await bidi_session.browsing_context.create(type_hint="tab")
-
-    # Create a worker owned by the context in the default user context.
-    worker_url_2 = inline("setInterval(()=>{}, 1)", doctype="js")
-    url_2 = inline(
-        f"""<script>
-        const worker = new Worker('{worker_url_2}');
-        setTimeout(() => {{
-            worker.terminate();
-        }}, 100);
-    </script>"""
-    )
-    await bidi_session.browsing_context.navigate(
-        url=url_2, context=context_b["context"], wait="complete"
-    )
-
-    # Check that no realm created or destroyed event was emitted.
-    with pytest.raises(TimeoutException):
-        await wait_for_bidi_events(bidi_session, created_events, 1, timeout=0.5)
+    assert destroyed_events[0]["realm"] == created_events[1]["realm"]
 
     remove_realm_created_listener()
     remove_realm_destroyed_listener()

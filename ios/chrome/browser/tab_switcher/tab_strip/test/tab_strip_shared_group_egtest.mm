@@ -32,6 +32,7 @@
 using chrome_test_util::ButtonWithAccessibilityLabelId;
 using chrome_test_util::DeleteSharedConfirmationButton;
 using chrome_test_util::DeleteSharedGroupButton;
+using chrome_test_util::GREYAssertErrorNil;
 using chrome_test_util::KeepSharedConfirmationButton;
 using chrome_test_util::LeaveSharedGroupButton;
 using chrome_test_util::LeaveSharedGroupConfirmationButton;
@@ -100,12 +101,13 @@ void AddSharedGroup(BOOL owner,
 
   // Make sure that the MessagingBackendService is fully initialized.
   NSError* error = [ChromeEarlGrey waitForMessagingBackendServiceInitialized];
-  GREYAssertNil(error, @"Failed to initialize MessagingBackendService: %@",
-                error);
+  GREYAssertErrorNil(error, @"Failed to initialize MessagingBackendService");
 }
 
 - (void)tearDownHelper {
   [super tearDownHelper];
+  [ChromeEarlGrey
+      removeUserDefaultsObjectForKey:kSharedTabGroupUserEducationShownOnceKey];
   // Delete all groups.
   [TabGroupAppInterface cleanup];
 }
@@ -235,15 +237,7 @@ void AddSharedGroup(BOOL owner,
 
 // Tests that when closing the last tab of shared group as an member of the
 // group, an alert is displayed and works.
-// TODO(crbug.com/415929742): Test fails on device.
-#if !TARGET_OS_SIMULATOR
-#define MAYBE_testTabStripLastTabCloseInSharedGroupAlertAsMember \
-  DISABLED_testTabStripLastTabCloseInSharedGroupAlertAsMember
-#else
-#define MAYBE_testTabStripLastTabCloseInSharedGroupAlertAsMember \
-  testTabStripLastTabCloseInSharedGroupAlertAsMember
-#endif
-- (void)MAYBE_testTabStripLastTabCloseInSharedGroupAlertAsMember {
+- (void)testTabStripLastTabCloseInSharedGroupAlertAsMember {
   if ([ChromeEarlGrey isCompactWidth]) {
     EARL_GREY_TEST_SKIPPED(@"No tab strip on this device.");
   }
@@ -320,15 +314,7 @@ void AddSharedGroup(BOOL owner,
 
 // Tests that when closing the last tab of shared group as owner of the group,
 // an alert is displayed and works.
-// TODO(crbug.com/415929742): Test fails on device.
-#if !TARGET_OS_SIMULATOR
-#define MAYBE_testTabStripLastTabCloseInSharedGroupAlertAsOwner \
-  DISABLED_testTabStripLastTabCloseInSharedGroupAlertAsOwner
-#else
-#define MAYBE_testTabStripLastTabCloseInSharedGroupAlertAsOwner \
-  testTabStripLastTabCloseInSharedGroupAlertAsOwner
-#endif
-- (void)MAYBE_testTabStripLastTabCloseInSharedGroupAlertAsOwner {
+- (void)testTabStripLastTabCloseInSharedGroupAlertAsOwner {
   if ([ChromeEarlGrey isCompactWidth]) {
     EARL_GREY_TEST_SKIPPED(@"No tab strip on this device.");
   }

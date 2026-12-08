@@ -6,6 +6,7 @@
 #include "base/strings/string_util.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/install_isolated_web_app_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_install_source.h"
@@ -245,7 +246,6 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppGenericPermissionsPolicyBrowserTest,
 
   content::RenderFrameHost* const frame = OpenApp(url_info.app_id());
   ASSERT_TRUE(frame);
-  const std::string origin = url_info.origin().Serialize();
 
   EXPECT_THAT(GetAllowedFeatures(frame), IsEmpty());
 
@@ -412,5 +412,7 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppGenericPermissionsPolicyBrowserTest,
               UnorderedElementsAre(origin_str, "https://www.bad.horse",
                                    "https://raven.nevermore"));
 }
+
+
 
 }  // namespace web_app

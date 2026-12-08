@@ -11,6 +11,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 
+import androidx.annotation.IntDef;
+
 import org.chromium.base.IntentUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
@@ -27,12 +29,14 @@ import org.chromium.components.browser_ui.settings.ManagedPreferencesUtils;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
 import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.widget.Toast;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.Objects;
 
 /**
@@ -41,6 +45,20 @@ import java.util.Objects;
  */
 @NullMarked
 public abstract class SigninAndHistorySyncCoordinator {
+
+    /** Flow for the sign-in routine. */
+    @IntDef({SigninFlow.DEFAULT_SIGNIN, SigninFlow.SWITCH_ACCOUNT})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface SigninFlow {
+        /** Regular sign-in flow, i.e. the user is signed out and wants to sign in. */
+        int DEFAULT_SIGNIN = 0;
+
+        /**
+         * Sign-in flow for switching accounts, i.e. the user is already signed in but wants to sign
+         * in to a different account.
+         */
+        int SWITCH_ACCOUNT = 1;
+    }
 
     /** Indicates the sign-in flow completion status. */
     public static class Result {
@@ -104,7 +122,7 @@ public abstract class SigninAndHistorySyncCoordinator {
     public abstract int handleBackPress();
 
     /**
-     * Called when an Google Play Services "add account" flow started at the activity level has
+     * Called when a Google Play Services "add account" flow started at the activity level has
      * finished with a result.
      */
     public final void onAddAccountResult(int resultCode, @Nullable Intent data) {
@@ -130,13 +148,13 @@ public abstract class SigninAndHistorySyncCoordinator {
     }
 
     /**
-     * Called by {@link onAddAccountResult} when an Google Play Services "add account" flow started
-     * at the activity level has finished without being completed.
+     * Called when a Google Play Services "add account" flow started at the activity level has
+     * finished without being completed.
      */
-    protected abstract void onAddAccountCanceled();
+    public abstract void onAddAccountCanceled();
 
     /**
-     * Called by {@link onAddAccountResult} when an Google Play Services "add account" flow started
+     * Called by {@link onAddAccountResult} when a Google Play Services "add account" flow started
      * at the activity level has finished after being completed.
      *
      * @param accountEmail the email of the added account.
@@ -149,11 +167,34 @@ public abstract class SigninAndHistorySyncCoordinator {
      * <p>The sign-in UI can be skipped if the user is already signed-in, for instance.
      *
      * @param profile The current profile.
+     * @param signinFlow The sign-in flow.
+     * @param selectedEmail The email of the account that should be signed in.
      */
-    public static boolean willShowSigninUi(Profile profile) {
+    public static boolean willShowSigninUi(
+            Profile profile, @SigninFlow int signinFlow, @Nullable String selectedEmail) {
         SigninManager signinManager = IdentityServicesProvider.get().getSigninManager(profile);
         assumeNonNull(signinManager);
-        return signinManager.isSigninAllowed();
+
+        if (signinFlow == SigninFlow.SWITCH_ACCOUNT) {
+            assert selectedEmail != null
+                    : "The SWITCH_ACCOUNT flow should not be triggered without a selected email.";
+            if (!signinManager.isSwitchAccountAllowed()) {
+                return false;
+            }
+
+            IdentityManager identityManager =
+                    IdentityServicesProvider.get().getIdentityManager(profile);
+            AccountInfo primaryAccount = assumeNonNull(identityManager).getPrimaryAccountInfo();
+            AccountInfo targetAccount =
+                    identityManager.findExtendedAccountInfoByEmailAddress(selectedEmail);
+
+            // Should not show the Signin UI if the account being switched to is already signed in.
+            return primaryAccount == null
+                    || targetAccount == null
+                    || !primaryAccount.getId().equals(targetAccount.getId());
+        } else {
+            return signinManager.isSigninAllowed();
+        }
     }
 
     /**
@@ -165,13 +206,20 @@ public abstract class SigninAndHistorySyncCoordinator {
      * @param profile The current profile.
      * @param historyOptInMode Whether the history opt-in should be always, optionally or never
      *     shown.
+     * @param signinFlow The sign-in flow.
+     * @param selectedEmail The email of the account that should be signed in.
      */
     public static boolean willShowHistorySyncUi(
-            Profile profile, @HistorySyncConfig.OptInMode int historyOptInMode) {
+            Profile profile,
+            @HistorySyncConfig.OptInMode int historyOptInMode,
+            @SigninFlow int signinFlow,
+            @Nullable String selectedEmail) {
         IdentityManager identityManager =
                 IdentityServicesProvider.get().getIdentityManager(profile);
         assumeNonNull(identityManager);
-        if (!willShowSigninUi(profile) && !identityManager.hasPrimaryAccount(ConsentLevel.SIGNIN)) {
+
+        if (!willShowSigninUi(profile, signinFlow, selectedEmail)
+                && !identityManager.hasPrimaryAccount()) {
             // Signin is suppressed because of something other than the user being signed in. Since
             // the user cannot sign in, we should not show history sync either.
             return false;
@@ -208,10 +256,11 @@ public abstract class SigninAndHistorySyncCoordinator {
             Context context,
             Profile profile,
             @HistorySyncConfig.OptInMode int historyOptInMode,
-            @SigninAccessPoint int accessPoint) {
-        if (SigninAndHistorySyncCoordinator.willShowSigninUi(profile)
-                || SigninAndHistorySyncCoordinator.willShowHistorySyncUi(
-                        profile, historyOptInMode)) {
+            @SigninAccessPoint int accessPoint,
+            @Nullable String selectedEmail,
+            @SigninFlow int signinFlow) {
+        if (willShowSigninUi(profile, signinFlow, selectedEmail)
+                || willShowHistorySyncUi(profile, historyOptInMode, signinFlow, selectedEmail)) {
             return true;
         }
         // TODO(crbug.com/354912290): Update the UI related to sign-in errors.
@@ -219,7 +268,7 @@ public abstract class SigninAndHistorySyncCoordinator {
             RecordHistogram.recordEnumeratedHistogram(
                     "Signin.SigninDisabledNotificationShown",
                     accessPoint,
-                    SigninAccessPoint.MAX_VALUE);
+                    SigninAccessPoint.MAX_VALUE + 1);
             ManagedPreferencesUtils.showManagedByAdministratorToast(context);
         } else {
             Toast.makeText(

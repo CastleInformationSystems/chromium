@@ -6,6 +6,7 @@
 
 #include "chrome/browser/actor/actor_task_metadata.h"
 #include "chrome/browser/actor/actor_test_util.h"
+#include "chrome/browser/actor/ui/actor_ui_state_manager.h"
 #include "chrome/common/chrome_switches.h"
 
 using actor::ExpectOkResult;
@@ -24,12 +25,18 @@ void ActorUiInteractiveBrowserTest::SetUpCommandLine(
   command_line->AppendSwitch(switches::kGlicAutomation);
 }
 
-void ActorUiInteractiveBrowserTest::StartActingOnTab() {
-  task_id_ =
-      actor_keyed_service()->CreateTask(actor::NoEnterprisePolicyChecker());
+void ActorUiInteractiveBrowserTest::StartActingOnTab(
+    actor::webui::mojom::TaskDuration duration) {
+  auto task_options = actor::webui::mojom::TaskOptions::New();
+  task_options->duration = duration;
+  task_id_ = actor_keyed_service()->CreateTaskWithOptions(
+      actor::TestTaskSourceInfo(), actor::NoEnterprisePolicyChecker(),
+      std::move(task_options), nullptr,
+      actor::ui::ActorUiStateManager::Get(browser()->GetProfile()));
   TestFuture<actor::mojom::ActionResultPtr> future;
   actor_keyed_service()->GetTask(task_id_)->AddTab(
-      browser()->GetActiveTabInterface()->GetHandle(), future.GetCallback());
+      browser()->GetActiveTabInterface()->GetHandle(),
+      /*stop_task_on_detach=*/true, future.GetCallback());
   ASSERT_TRUE(future.Wait());
   ExpectOkResult(future);
   actor::PerformActionsFuture result_future;

@@ -100,16 +100,17 @@ class WebFrameSerializerSanitizationTest : public testing::Test {
       ShadowRootMode shadow_type,
       const char* shadow_content,
       FocusDelegation focus_delegation = FocusDelegation::kNone) {
-    Element* host_element = scope.getElementById(AtomicString::FromUTF8(host));
+    Element* host_element = scope.getElementById(AtomicString::FromUtf8(host));
     ShadowRoot* shadow_root;
     shadow_root = &host_element->AttachShadowRootInternal(
         shadow_type, focus_delegation, SlotAssignmentMode::kNamed,
-        /*registry*/ nullptr, /*serializable*/ false, /*clonable*/ false,
-        /*reference_target*/ g_null_atom, /* markers */ Vector<AtomicString>());
+        CustomElementRegistryAssignment::Inherit(),
+        /*serializable*/ false, /*clonable*/ false,
+        /*reference_target*/ g_null_atom);
     shadow_root->SetDelegatesFocus(focus_delegation ==
                                    FocusDelegation::kDelegateFocus);
     shadow_root->SetInnerHTMLWithoutTrustedTypes(
-        String::FromUTF8(shadow_content));
+        String::FromUtf8(shadow_content));
     scope.GetDocument().View()->UpdateAllLifecyclePhasesForTest();
     return shadow_root;
   }
@@ -220,7 +221,7 @@ TEST_F(WebFrameSerializerSanitizationTest, ImageLoadedFromSrcsetForHiDPI) {
                             "frameserialization/2x.png");
 
   // Set high DPR in order to load image from srcset, instead of src.
-  WebView()->SetZoomFactorForDeviceScaleFactor(2.0f);
+  WebView()->SetZoomFactorForDeviceScaleFactor(2.0f, 1.0f);
 
   String mhtml =
       GenerateMHTMLFromHtml("http://www.test.com", "img_srcset.html");

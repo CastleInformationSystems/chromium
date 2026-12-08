@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/callback_list.h"
@@ -35,6 +36,7 @@
 #include "net/ssl/ssl_info.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+#include "services/network/public/cpp/http_request_headers_update_params.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
@@ -78,8 +80,9 @@ class WebRequestProxyingURLLoaderFactory
     // For usual requests
     InProgressRequest(
         WebRequestProxyingURLLoaderFactory* factory,
-        uint64_t request_id,
-        int32_t network_service_request_id,
+        uint64_t profile_request_id,
+        int32_t request_id_for_network_service,
+        int32_t request_id_from_client,
         int32_t view_routing_id,
         int32_t frame_routing_id,
         uint32_t options,
@@ -92,7 +95,7 @@ class WebRequestProxyingURLLoaderFactory
             navigation_response_task_runner);
     // For CORS preflights
     InProgressRequest(WebRequestProxyingURLLoaderFactory* factory,
-                      uint64_t request_id,
+                      uint64_t profile_request_id,
                       int32_t frame_routing_id,
                       const network::ResourceRequest& request);
 
@@ -102,12 +105,11 @@ class WebRequestProxyingURLLoaderFactory
     ~InProgressRequest() override;
 
     void Restart();
+    void AuthorizeBypassRedirectChecks();
 
     // network::mojom::URLLoader:
     void FollowRedirect(
-        const std::vector<std::string>& removed_headers,
-        const net::HttpRequestHeaders& modified_headers,
-        const net::HttpRequestHeaders& modified_cors_exempt_headers,
+        network::HttpRequestHeadersUpdateParams headers_update_params,
         const std::optional<GURL>& new_url) override;
     void SetPriority(net::RequestPriority priority,
                      int32_t intra_priority_value) override;
@@ -134,9 +136,12 @@ class WebRequestProxyingURLLoaderFactory
 
     void OnLoaderCreated(
         mojo::PendingReceiver<network::mojom::TrustedHeaderClient> receiver);
+    void OnLoaderFailedWithRemoteEndpoint(
+        const net::IPEndPoint& remote_endpoint);
 
     // network::mojom::TrustedHeaderClient:
-    void OnBeforeSendHeaders(const net::HttpRequestHeaders& headers,
+    void OnBeforeSendHeaders(const GURL& request_url,
+                             const net::HttpRequestHeaders& headers,
                              OnBeforeSendHeadersCallback callback) override;
     void OnHeadersReceived(const std::string& headers,
                            const net::IPEndPoint& endpoint,
@@ -166,7 +171,9 @@ class WebRequestProxyingURLLoaderFactory
       kRejectedByOnHeadersReceivedForAuth,
       kRejectedByOnAuthRequired,
       kCompleted,
-      kMaxValue = kCompleted,
+      // The client's FollowRedirect() violated the URLLoader contract.
+      kRejectedByUnexpectedFollowRedirect,
+      kMaxValue = kRejectedByUnexpectedFollowRedirect,
     };
     // These two methods combined form the implementation of Restart().
     void UpdateRequestInfo();
@@ -200,6 +207,14 @@ class WebRequestProxyingURLLoaderFactory
         net::CompletionOnceCallback continuation);
     void OnRequestError(const network::URLLoaderCompletionStatus& status,
                         State state);
+
+    // Terminates a request whose client violated the URLLoader contract for
+    // FollowRedirect(), and reports `reason` as a bad message if the client is
+    // a renderer process. Deletes `this`.
+    void RejectFollowRedirect(
+        std::string_view reason,
+        net::Error error_code = net::ERR_INVALID_ARGUMENT);
+
     void OnNetworkError(const network::URLLoaderCompletionStatus& status);
     void OnClientDisconnected();
     void OnLoaderDisconnected(uint32_t custom_reason,
@@ -216,8 +231,17 @@ class WebRequestProxyingURLLoaderFactory
     const raw_ptr<WebRequestProxyingURLLoaderFactory> factory_;
     network::ResourceRequest request_;
     const std::optional<url::Origin> original_initiator_;
-    const uint64_t request_id_ = 0;
-    const int32_t network_service_request_id_ = 0;
+    // The request ID unique per BrowserContext. Used by the WebRequest API and
+    // extensions to identify this request across event callbacks.
+    const uint64_t profile_request_id_ = 0;
+    // The request ID forwarded to `target_factory_`. Used to correlate
+    // network-stack callbacks (such as `TrustedHeaderClient` and auth events)
+    // with this request.
+    const int32_t request_id_for_network_service_ = 0;
+    // The request ID supplied by the caller of `CreateLoaderAndStart()`. Used
+    // solely to preserve the extension-visible WebRequest ID across a request
+    // restart (e.g., via `ThrottlingURLLoader`).
+    const int32_t request_id_from_client_ = 0;
     const int32_t view_routing_id_ = IPC::mojom::kRoutingIdNone;
     const int32_t frame_routing_id_ = IPC::mojom::kRoutingIdNone;
     const uint32_t options_ = 0;
@@ -241,7 +265,16 @@ class WebRequestProxyingURLLoaderFactory
     mojo::ScopedDataPipeConsumerHandle current_body_;
     std::optional<mojo_base::BigBuffer> current_cached_metadata_;
     scoped_refptr<net::HttpResponseHeaders> override_headers_;
+
+    // A redirect *requested by an extension*, which this class then
+    // synthesizes. Empty if no extension asked to redirect the current hop.
+    // Not to be confused with `deferred_redirect_url_` below.
     GURL redirect_url_;
+
+    // The target of a redirect already forwarded to the `target_client_` via
+    // OnReceiveRedirect(), but not yet followed. Must be set for a legitimate
+    // call to `FollowRedirect()`.
+    std::optional<GURL> deferred_redirect_url_;
 
     // Holds any provided auth credentials through the extent of the request's
     // lifetime.
@@ -280,9 +313,7 @@ class WebRequestProxyingURLLoaderFactory
       FollowRedirectParams(const FollowRedirectParams&) = delete;
       FollowRedirectParams& operator=(const FollowRedirectParams&) = delete;
       ~FollowRedirectParams();
-      std::vector<std::string> removed_headers;
-      net::HttpRequestHeaders modified_headers;
-      net::HttpRequestHeaders modified_cors_exempt_headers;
+      network::HttpRequestHeadersUpdateParams headers_update_params;
       std::optional<GURL> new_url;
     };
     std::unique_ptr<FollowRedirectParams> pending_follow_redirect_params_;
@@ -292,8 +323,15 @@ class WebRequestProxyingURLLoaderFactory
     // called at most once. It is added to debug crbug.com/463388771.
     bool has_forwarded_response_ = false;
 
-    // A task runner that should be used for the request when non-null. Non-null
-    // when this was created for a navigation request.
+    // A task runner that should be used for the request's Mojo receivers when
+    // non-null. Non-null for non-CORS-preflight requests created on navigation
+    // factories or on document subresource factories whose creator opted in to
+    // running this proxy off the UI thread's default task queue (see content's
+    // `kSubresourceLoaderProxyTaskQueue`).
+    // TODO(crbug.com/578355574): Rename `navigation_response_task_runner_` (and
+    // `WillCreateURLLoaderFactory`'s `navigation_response_task_runner`
+    // parameter) to reflect that it is also used for `kDocumentSubResource`
+    // proxies.
     scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner_;
 
     base::WeakPtrFactory<InProgressRequest> weak_factory_{this};
@@ -359,6 +397,9 @@ class WebRequestProxyingURLLoaderFactory
       const network::ResourceRequest& request,
       mojo::PendingReceiver<network::mojom::TrustedHeaderClient> receiver)
       override;
+  void OnLoaderFailedWithRemoteEndpoint(
+      int32_t request_id,
+      const net::IPEndPoint& remote_endpoint) override;
 
   // WebRequestAPI::Proxy:
   void HandleAuthRequest(
@@ -382,8 +423,20 @@ class WebRequestProxyingURLLoaderFactory
  private:
   void OnTargetFactoryError();
   void OnProxyBindingError();
-  void RemoveRequest(int32_t network_service_request_id, uint64_t request_id);
+  void RemoveRequest(int32_t request_id_for_network_service,
+                     uint64_t profile_request_id);
   void MaybeRemoveProxy();
+
+  // Returns `navigation_response_task_runner_` for receivers that historically
+  // fell back to the UI thread's default task queue (`Clone()`d factory
+  // receivers and per-request `TrustedHeaderClient` receivers): enabled for
+  // `kDocumentSubResource` factories (when `navigation_response_task_runner_`
+  // is populated under `features::kSubresourceLoaderProxyTaskQueue`) and for
+  // `kNavigation` factories when
+  // `extensions_features::kWebRequestProxyNavigationResponseTaskRunner` is
+  // enabled.
+  scoped_refptr<base::SequencedTaskRunner> GetTaskRunnerForSecondaryReceivers()
+      const;
 
   const raw_ptr<content::BrowserContext> browser_context_;
   const int render_process_id_;
@@ -415,8 +468,21 @@ class WebRequestProxyingURLLoaderFactory
   // Notifies the proxy that the browser context has been shutdown.
   base::CallbackListSubscription shutdown_notifier_subscription_;
 
-  // A task runner that should be used for requests when non-null. Non-null when
-  // this was created for a navigation request.
+  // Task runner used to bind Mojo receivers for this factory and its
+  // `InProgressRequest`s when non-null:
+  // - For `kNavigation` factories, carries the `kNavigationNetworkResponse`
+  //   task runner. Secondary receivers (`Clone()` and per-request
+  //   `TrustedHeaderClient`) also bind to it when
+  //   `extensions_features::kWebRequestProxyNavigationResponseTaskRunner` is
+  //   enabled.
+  // - For `kDocumentSubResource` factories, carries the main frame's
+  //   `kSubresourceLoaderProxy` task runner when
+  //   `features::kSubresourceLoaderProxyTaskQueue` is enabled; all factory and
+  //   per-request receivers (including `Clone()` and `TrustedHeaderClient`)
+  //   bind to it.
+  // TODO(crbug.com/578355574): Rename `navigation_response_task_runner_` (and
+  // `WillCreateURLLoaderFactory`'s `navigation_response_task_runner` parameter)
+  // to reflect that it is also used for `kDocumentSubResource` proxies.
   scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner_;
 
   base::WeakPtrFactory<WebRequestProxyingURLLoaderFactory> weak_factory_{this};

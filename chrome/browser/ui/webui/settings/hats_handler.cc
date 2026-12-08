@@ -21,15 +21,12 @@
 #include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "components/privacy_sandbox/privacy_sandbox_settings.h"
-#include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
-#include "services/metrics/public/cpp/metrics_utils.h"
 
 using safe_browsing::SafeBrowsingState;
-using safe_browsing::SecuritySettingsBundleSetting;
 
 namespace {
 
@@ -42,20 +39,6 @@ SurveyBitsData GetPrivacySettingsProductSpecificBitsData(Profile* profile) {
       content_settings::CookieControlsMode::kBlockThirdParty;
 
   return {{"3P cookies blocked", third_party_cookies_blocked}};
-}
-
-// Rounds down the time on page to the nearest power of 2 in seconds, with a
-// max of 16 mins. This is to bucketize the time on page to be sent with the
-// HaTS survey.
-int64_t BucketizeTimeOnPage(double time_on_page_ms) {
-  constexpr int64_t kMaxTimeOnPageMinutes = 16;
-  constexpr int64_t kMaxTimeBucketSeconds = kMaxTimeOnPageMinutes * 60;
-
-  int64_t time_on_page_s = time_on_page_ms / 1000;
-  if (time_on_page_s >= kMaxTimeBucketSeconds) {
-    return kMaxTimeBucketSeconds;
-  }
-  return ukm::GetExponentialBucketMinForUserTiming(time_on_page_s);
 }
 
 }  // namespace
@@ -78,19 +61,18 @@ void HatsHandler::RegisterMessages() {
 }
 
 /**
- * There are 4 arguments in the input list.
- * First arg is a set of SecurityPageV2Interactions.
- * Second arg indicates the SafeBrowsingState when the settings page was
- * opened.
- * Third arg indicates the total amount of time the user spent on the
- * security page.
- * Fourth arg indicates the SecuritySettingsBundleSetting when the settings page
- * was opened.
+ * First arg in the list indicates the SecurityPageInteraction.
+ * Second arg in the list indicates the SafeBrowsingState.
  */
 void HatsHandler::HandleSecurityPageHatsRequest(const base::ListValue& args) {
   AllowJavascript();
 
-  CHECK_EQ(4U, args.size());
+  // There are 3 argument in the input list.
+  // The first one is the SecurityPageInteraction that triggered the survey.
+  // The second one is the safe browsing setting the user was on.
+  // The third one is the total amount of time a user spent on the security page
+  // in focus.
+  CHECK_EQ(3U, args.size());
 
   Profile* profile = Profile::FromWebUI(web_ui());
 
@@ -116,6 +98,14 @@ void HatsHandler::HandleSecurityPageHatsRequest(const base::ListValue& args) {
           .InMilliseconds()) {
     return;
   }
+
+  auto interaction = static_cast<SecurityPageInteraction>(args[0].GetInt());
+  if (features::kHappinessTrackingSurveysForSecurityPageRequireInteraction
+          .Get() &&
+      interaction == SecurityPageInteraction::NO_INTERACTION) {
+    return;
+  }
+
   // Generate the Product Specific bits data from |profile| and |args|.
   SurveyStringData product_specific_string_data =
       GetSecurityPageProductSpecificStringData(profile, args);
@@ -130,191 +120,88 @@ void HatsHandler::HandleSecurityPageHatsRequest(const base::ListValue& args) {
 
 /**
  * Generate the Product Specific string data from |profile| and |args|.
- * - First arg in the list is a set of SecurityPageV2Interactions.
+ * - First arg in the list indicates the SecurityPageInteraction.
  * - Second arg in the list indicates the SafeBrowsingState.
  * - Third arg in the list indicates the amount of time user spent on the
  * security page in focus.
- * - Fourth arg in the list indicates the SecuritySettingsBundleSetting.
  */
 SurveyStringData HatsHandler::GetSecurityPageProductSpecificStringData(
     Profile* profile,
     const base::ListValue& args) {
-  const base::ListValue& interactions = args[0].GetList();
+  auto interaction = static_cast<SecurityPageInteraction>(args[0].GetInt());
   auto safe_browsing_state = static_cast<SafeBrowsingState>(args[1].GetInt());
 
-  auto security_settings_bundle_setting =
-      static_cast<SecuritySettingsBundleSetting>(args[3].GetInt());
+  std::string security_page_interaction_type = "";
+  std::string safe_browsing_setting_before = "";
+  std::string safe_browsing_setting_current = "";
 
-  std::string security_page_interactions = "";
-  std::set<SecurityPageV2Interaction> interaction_set;
-  // cast the int values to SecurityPageV2Interactions.
-  for (const auto& interaction_value : interactions) {
-    interaction_set.insert(
-        static_cast<SecurityPageV2Interaction>(interaction_value.GetInt()));
-  }
-
-  // Generate the string representation of the interactions.
-  std::vector<std::string> interaction_strings;
-  for (const auto& interaction : interaction_set) {
-    switch (interaction) {
-      case SecurityPageV2Interaction::ENHANCED_BUNDLE_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back("enhanced_bundle_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::STANDARD_BUNDLE_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back("standard_bundle_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::SAFE_BROWSING_ROW_EXPANDED: {
-        interaction_strings.push_back("safe_browsing_row_expanded");
-        break;
-      }
-      case SecurityPageV2Interaction::
-          STANDARD_SAFE_BROWSING_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back(
-            "standard_safe_browsing_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::
-          ENHANCED_SAFE_BROWSING_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back(
-            "enhanced_safe_browsing_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::SAFE_BROWSING_TOGGLE_CLICK: {
-        interaction_strings.push_back("safe_browsing_toggle_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::SECURE_DNS_V2_ROW_EXPANDED: {
-        interaction_strings.push_back("secure_dns_v2_row_expanded");
-        break;
-      }
-      case SecurityPageV2Interaction::
-          SECURE_DNS_V2_AUTOMATIC_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back(
-            "secure_dns_v2_automatic_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::
-          SECURE_DNS_V2_FALLBACK_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back(
-            "secure_dns_v2_fallback_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::SECURE_DNS_V2_CUSTOM_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back(
-            "secure_dns_v2_custom_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::SECURE_DNS_V2_TOGGLE_CLICK: {
-        interaction_strings.push_back("secure_dns_v2_toggle_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::HTTPS_FIRST_MODE_TOGGLE_CLICK: {
-        interaction_strings.push_back("https_first_mode_toggle_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::
-          BALANCED_HTTPS_FIRST_MODE_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back(
-            "balanced_https_first_mode_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::
-          STRICT_HTTPS_FIRST_MODE_RADIO_BUTTON_CLICK: {
-        interaction_strings.push_back(
-            "strict_https_first_mode_radio_button_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::PASSWORD_LEAK_DETECTION_TOGGLE_CLICK: {
-        interaction_strings.push_back("password_leak_detection_toggle_clicked");
-        break;
-      }
-      case SecurityPageV2Interaction::SECURE_DNS_TOGGLE_CLICK: {
-        interaction_strings.push_back("secure_dns_toggle_clicked");
-        break;
-      }
+  switch (interaction) {
+    case SecurityPageInteraction::RADIO_BUTTON_ENHANCED_CLICK: {
+      security_page_interaction_type =
+          "enhanced_protection_radio_button_clicked";
+      break;
+    }
+    case SecurityPageInteraction::RADIO_BUTTON_STANDARD_CLICK: {
+      security_page_interaction_type =
+          "standard_protection_radio_button_clicked";
+      break;
+    }
+    case SecurityPageInteraction::RADIO_BUTTON_DISABLE_CLICK: {
+      security_page_interaction_type = "no_protection_radio_button_clicked";
+      break;
+    }
+    case SecurityPageInteraction::EXPAND_BUTTON_ENHANCED_CLICK: {
+      security_page_interaction_type =
+          "enhanced_protection_expand_button_clicked";
+      break;
+    }
+    case SecurityPageInteraction::EXPAND_BUTTON_STANDARD_CLICK: {
+      security_page_interaction_type =
+          "standard_protection_expand_button_clicked";
+      break;
+    }
+    case SecurityPageInteraction::NO_INTERACTION: {
+      security_page_interaction_type = "no_interaction";
+      break;
     }
   }
-  if (interaction_strings.empty()) {
-    interaction_strings.push_back("no_interaction");
-  }
-  security_page_interactions = base::JoinString(interaction_strings, ", ");
 
-  std::string safe_browsing_state_before = "";
   switch (safe_browsing_state) {
     case SafeBrowsingState::ENHANCED_PROTECTION: {
-      safe_browsing_state_before = "enhanced_protection";
+      safe_browsing_setting_before = "enhanced_protection";
       break;
     }
     case SafeBrowsingState::STANDARD_PROTECTION: {
-      safe_browsing_state_before = "standard_protection";
+      safe_browsing_setting_before = "standard_protection";
       break;
     }
     case SafeBrowsingState::NO_SAFE_BROWSING: {
-      safe_browsing_state_before = "no_protection";
+      safe_browsing_setting_before = "no_protection";
       break;
     }
   }
 
-  std::string security_settings_bundle_setting_before = "";
-  switch (security_settings_bundle_setting) {
-    case SecuritySettingsBundleSetting::ENHANCED: {
-      security_settings_bundle_setting_before = "enhanced_protection";
-      break;
-    }
-    case SecuritySettingsBundleSetting::STANDARD: {
-      security_settings_bundle_setting_before = "standard_protection";
-      break;
-    }
-  }
-
-  std::string safe_browsing_state_current = "";
   bool safe_browsing_enabled =
       profile->GetPrefs()->GetBoolean(prefs::kSafeBrowsingEnabled);
   bool safe_browsing_enhanced_enabled =
       profile->GetPrefs()->GetBoolean(prefs::kSafeBrowsingEnhanced);
   if (safe_browsing_enhanced_enabled) {
-    safe_browsing_state_current = "enhanced_protection";
+    safe_browsing_setting_current = "enhanced_protection";
   } else if (safe_browsing_enabled) {
-    safe_browsing_state_current = "standard_protection";
+    safe_browsing_setting_current = "standard_protection";
   } else {
-    safe_browsing_state_current = "no_protection";
-  }
-
-  std::string security_settings_bundle_setting_current = "";
-  int security_settings_bundle_pref =
-      profile->GetPrefs()->GetInteger(prefs::kSecuritySettingsBundle);
-  auto current_bundle_setting =
-      static_cast<SecuritySettingsBundleSetting>(security_settings_bundle_pref);
-
-  switch (current_bundle_setting) {
-    case SecuritySettingsBundleSetting::ENHANCED: {
-      security_settings_bundle_setting_current = "enhanced_protection";
-      break;
-    }
-    case SecuritySettingsBundleSetting::STANDARD: {
-      security_settings_bundle_setting_current = "standard_protection";
-      break;
-    }
+    safe_browsing_setting_current = "no_protection";
   }
 
   std::string client_channel =
       std::string(version_info::GetChannelString(chrome::GetChannel()));
 
   return {
-      {"Security page user actions", security_page_interactions},
-      {"Safe browsing setting when security page opened",
-       safe_browsing_state_before},
-      {"Security settings bundle setting when security page opened",
-       security_settings_bundle_setting_before},
-      {"Safe browsing setting when security page closed",
-       safe_browsing_state_current},
-      {"Security settings bundle setting when security page closed",
-       security_settings_bundle_setting_current},
-      {"Client channel", client_channel},
-      {"Time on page (bucketed seconds)",
-       base::NumberToString(BucketizeTimeOnPage(args[2].GetDouble()))},
+      {"Security Page User Action", security_page_interaction_type},
+      {"Safe Browsing Setting Before Trigger", safe_browsing_setting_before},
+      {"Safe Browsing Setting After Trigger", safe_browsing_setting_current},
+      {"Client Channel", client_channel},
+      {"Time On Page", base::NumberToString(args[2].GetDouble())},
   };
 }
 

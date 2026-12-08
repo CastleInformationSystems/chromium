@@ -13,16 +13,21 @@
 #include <variant>
 
 #include "base/command_line.h"
+#include "base/containers/flat_set.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/features.h"
+#include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/permissions/features.h"
 #include "components/permissions/permission_decision.h"
 #include "components/permissions/permission_request.h"
@@ -43,14 +48,20 @@
 #include "components/ukm/test_ukm_recorder.h"
 #include "components/unified_consent/pref_names.h"
 #include "components/user_prefs/user_prefs.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/test/test_render_frame_host.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/mojom/devtools/inspector_issue.mojom.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "components/permissions/android/android_permission_util.h"
+#endif
 
 namespace permissions {
 
@@ -62,6 +73,12 @@ using Decision = PermissionUiSelector::Decision;
 using testing::SizeIs;
 
 constexpr int kPermissionTypeGeolocationWithOptions = 139;
+
+MATCHER_P(MatchesGenericIssue, expected_error_type, "") {
+  return arg->code == blink::mojom::InspectorIssueCode::kGenericIssue &&
+         arg->details->generic_issue_details &&
+         arg->details->generic_issue_details->error_type == expected_error_type;
+}
 
 }  // namespace
 
@@ -143,7 +160,7 @@ class PermissionRequestManagerTest : public content::RenderViewHostTestHarness {
     task_environment()->RunUntilIdle();
   }
 
-  void Closing() {
+  void Dismiss() {
     manager_->Dismiss(/*prompt_options=*/std::monostate());
     task_environment()->RunUntilIdle();
   }
@@ -271,6 +288,13 @@ class PermissionRequestManagerTest : public content::RenderViewHostTestHarness {
 TEST_F(PermissionRequestManagerTest, NoRequests) {
   WaitForBubbleToBeShown();
   EXPECT_FALSE(prompt_factory_->is_visible());
+  EXPECT_FALSE(manager_->ShouldCurrentRequestUseQuietUI());
+  EXPECT_FALSE(
+      PermissionUtil::ShouldCurrentRequestUsePermissionElementSecondaryUI(
+          manager_, web_contents()));
+  EXPECT_FALSE(
+      PermissionUtil::ShouldCurrentRequestUsePermissionElementSecondaryUI(
+          manager_));
 }
 
 TEST_F(PermissionRequestManagerTest, SingleRequest) {
@@ -284,6 +308,33 @@ TEST_F(PermissionRequestManagerTest, SingleRequest) {
 
   Accept();
   EXPECT_TRUE(request1_state.granted);
+}
+
+TEST_F(PermissionRequestManagerTest, EmptyOptionsForGeolocation) {
+  base::test::ScopedFeatureList enable_approximate_location{
+      content_settings::features::kApproximateGeolocationPermission};
+
+  MockPermissionRequest::MockPermissionRequestState request_state;
+  std::unique_ptr<MockPermissionRequest> request =
+      std::make_unique<MockPermissionRequest>(
+          RequestType::kGeolocation, PermissionRequestGestureType::GESTURE,
+          request_state.GetWeakPtr());
+
+  base::RunLoop run_loop;
+  request->RegisterOnPermissionDecidedCallback(run_loop.QuitClosure());
+
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  ASSERT_EQ(prompt_factory_->request_count(), 1);
+
+  manager_->Accept(std::monostate());
+  run_loop.Run();
+
+  EXPECT_TRUE(request_state.granted);
+  EXPECT_FALSE(request_state.selected_accuracy.has_value());
 }
 
 TEST_F(PermissionRequestManagerTest, SequentialRequests) {
@@ -363,6 +414,35 @@ TEST_F(PermissionRequestManagerTest, RequestsNotSupported) {
   manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
                        CreateRequest(request2_, request2_state.GetWeakPtr()));
   EXPECT_TRUE(request2_state.cancelled);
+}
+
+TEST_F(PermissionRequestManagerTest, AllowlistForPermissionRequests) {
+  manager_->set_allowlist_for_permission_requests(
+      base::flat_set<RequestType>{RequestType::kCameraStream});
+
+  MockPermissionRequest::MockPermissionRequestState disallowed_state;
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request1_, disallowed_state.GetWeakPtr()));
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(disallowed_state.cancelled);
+  EXPECT_FALSE(prompt_factory_->is_visible());
+
+  MockPermissionRequest::MockPermissionRequestState allowed_state;
+  manager_->AddRequest(
+      web_contents()->GetPrimaryMainFrame(),
+      CreateRequest(request_camera_, allowed_state.GetWeakPtr()));
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  Accept();
+  EXPECT_TRUE(allowed_state.granted);
+
+  manager_->set_allowlist_for_permission_requests(std::nullopt);
+  MockPermissionRequest::MockPermissionRequestState reset_state;
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request2_, reset_state.GetWeakPtr()));
+  WaitForBubbleToBeShown();
+  Accept();
+  EXPECT_TRUE(reset_state.granted);
 }
 
 TEST_F(PermissionRequestManagerTest, UkmSourceIdIsCorrectlyPopulated) {
@@ -727,8 +807,7 @@ class QuicklyDeletedRequest : public PermissionRequest {
                         PermissionRequestGestureType gesture_type)
       : PermissionRequest(
             std::make_unique<PermissionRequestData>(
-                std::make_unique<ContentSettingPermissionResolver>(
-                    request_type),
+                request_type,
                 /*user_gesture=*/gesture_type ==
                     PermissionRequestGestureType::GESTURE,
                 requesting_origin),
@@ -798,6 +877,96 @@ TEST_F(PermissionRequestManagerTest, DuplicateRequest) {
   }
 }
 
+TEST_F(PermissionRequestManagerTest,
+       GeolocationDifferentPromptTypeNotCoalesced) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      content_settings::features::kApproximateGeolocationPermission);
+
+  MockPermissionRequest::MockPermissionRequestState request_approximate_state;
+  MockPermissionRequest::MockPermissionRequestState request_upgrade_state;
+
+  auto request_approximate = std::make_unique<MockPermissionRequest>(
+      GURL(MockPermissionRequest::kDefaultOrigin), RequestType::kGeolocation,
+      PermissionRequestGestureType::GESTURE,
+      GeolocationPromptType::kApproximateOnly,
+      request_approximate_state.GetWeakPtr());
+  auto request_upgrade = std::make_unique<MockPermissionRequest>(
+      GURL(MockPermissionRequest::kDefaultOrigin), RequestType::kGeolocation,
+      PermissionRequestGestureType::GESTURE,
+      GeolocationPromptType::kUpgradeToPrecise,
+      request_upgrade_state.GetWeakPtr());
+
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request_approximate));
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  EXPECT_EQ(prompt_factory_->request_count(), 1);
+
+  // A precise/upgrade request must not be coalesced into duplicate_requests_
+  // of an approximate-only request
+  // (https://issues.chromium.org/issues/569012366).
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request_upgrade));
+  EXPECT_FALSE(request_approximate_state.finished);
+  EXPECT_FALSE(request_upgrade_state.finished);
+
+  // Accept the approximate prompt. Only the approximate request should finish.
+  Accept();
+  EXPECT_TRUE(request_approximate_state.finished);
+  EXPECT_TRUE(request_approximate_state.granted);
+  EXPECT_FALSE(request_upgrade_state.finished);
+
+  // The upgrade request must be shown as its own separate prompt.
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  EXPECT_EQ(prompt_factory_->request_count(), 1);
+
+  // Accept the upgrade prompt.
+  Accept();
+  EXPECT_TRUE(request_upgrade_state.finished);
+  EXPECT_TRUE(request_upgrade_state.granted);
+  EXPECT_FALSE(prompt_factory_->is_visible());
+}
+
+TEST_F(PermissionRequestManagerTest, GeolocationSamePromptTypeCoalesced) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      content_settings::features::kApproximateGeolocationPermission);
+
+  MockPermissionRequest::MockPermissionRequestState request1_state;
+  MockPermissionRequest::MockPermissionRequestState request2_state;
+
+  auto request1 = std::make_unique<MockPermissionRequest>(
+      GURL(MockPermissionRequest::kDefaultOrigin), RequestType::kGeolocation,
+      PermissionRequestGestureType::GESTURE,
+      GeolocationPromptType::kApproximateOnly, request1_state.GetWeakPtr());
+  auto request2 = std::make_unique<MockPermissionRequest>(
+      GURL(MockPermissionRequest::kDefaultOrigin), RequestType::kGeolocation,
+      PermissionRequestGestureType::GESTURE,
+      GeolocationPromptType::kApproximateOnly, request2_state.GetWeakPtr());
+
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request1));
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  EXPECT_EQ(prompt_factory_->request_count(), 1);
+
+  // A request with the same prompt type should be coalesced as a duplicate.
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request2));
+  EXPECT_FALSE(request1_state.finished);
+  EXPECT_FALSE(request2_state.finished);
+
+  // Accepting the visible prompt resolves both requests simultaneously.
+  Accept();
+  EXPECT_TRUE(request1_state.finished);
+  EXPECT_TRUE(request1_state.granted);
+  EXPECT_TRUE(request2_state.finished);
+  EXPECT_TRUE(request2_state.granted);
+  EXPECT_FALSE(prompt_factory_->is_visible());
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Requests from iframes
 ////////////////////////////////////////////////////////////////////////////////
@@ -814,7 +983,7 @@ TEST_F(PermissionRequestManagerTest, MainFrameNoRequestIFrameRequest) {
   WaitForFrameLoad();
 
   EXPECT_TRUE(prompt_factory_->is_visible());
-  Closing();
+  Dismiss();
   EXPECT_TRUE(iframe_request_same_domain_state.finished);
 }
 
@@ -834,7 +1003,7 @@ TEST_F(PermissionRequestManagerTest, MainFrameAndIFrameRequestSameDomain) {
 
   EXPECT_TRUE(prompt_factory_->is_visible());
   ASSERT_EQ(1, prompt_factory_->request_count());
-  Closing();
+  Dismiss();
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(iframe_request_same_domain_state.finished);
     EXPECT_FALSE(request1_state.finished);
@@ -847,7 +1016,7 @@ TEST_F(PermissionRequestManagerTest, MainFrameAndIFrameRequestSameDomain) {
   EXPECT_TRUE(prompt_factory_->is_visible());
   ASSERT_EQ(1, prompt_factory_->request_count());
 
-  Closing();
+  Dismiss();
   EXPECT_FALSE(prompt_factory_->is_visible());
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(request1_state.finished);
@@ -871,7 +1040,7 @@ TEST_F(PermissionRequestManagerTest, MainFrameAndIFrameRequestOtherDomain) {
   WaitForBubbleToBeShown();
 
   EXPECT_TRUE(prompt_factory_->is_visible());
-  Closing();
+  Dismiss();
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(iframe_request_other_domain_state.finished);
     EXPECT_FALSE(request1_state.finished);
@@ -881,7 +1050,7 @@ TEST_F(PermissionRequestManagerTest, MainFrameAndIFrameRequestOtherDomain) {
   }
 
   EXPECT_TRUE(prompt_factory_->is_visible());
-  Closing();
+  Dismiss();
   EXPECT_TRUE(iframe_request_other_domain_state.finished);
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(request1_state.finished);
@@ -906,7 +1075,7 @@ TEST_F(PermissionRequestManagerTest, IFrameRequestWhenMainRequestVisible) {
                     iframe_request_other_domain_state.GetWeakPtr()));
   WaitForFrameLoad();
   ASSERT_EQ(prompt_factory_->request_count(), 1);
-  Closing();
+  Dismiss();
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(iframe_request_other_domain_state.finished);
     EXPECT_FALSE(request1_state.finished);
@@ -917,7 +1086,7 @@ TEST_F(PermissionRequestManagerTest, IFrameRequestWhenMainRequestVisible) {
 
   EXPECT_TRUE(prompt_factory_->is_visible());
   ASSERT_EQ(prompt_factory_->request_count(), 1);
-  Closing();
+  Dismiss();
   EXPECT_TRUE(iframe_request_other_domain_state.finished);
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(request1_state.finished);
@@ -942,7 +1111,7 @@ TEST_F(PermissionRequestManagerTest,
       CreateRequest(iframe_request_other_domain_,
                     iframe_request_other_domain_state.GetWeakPtr()));
   WaitForFrameLoad();
-  Closing();
+  Dismiss();
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(iframe_request_other_domain_state.finished);
     EXPECT_FALSE(request1_state.finished);
@@ -952,7 +1121,7 @@ TEST_F(PermissionRequestManagerTest,
   }
 
   EXPECT_TRUE(prompt_factory_->is_visible());
-  Closing();
+  Dismiss();
   if (PermissionUtil::DoesPlatformSupportChip()) {
     EXPECT_TRUE(request1_state.finished);
   } else {
@@ -977,29 +1146,37 @@ TEST_F(PermissionRequestManagerTest, UMAForSimpleDeniedBubbleAlternatePath) {
   // UMAForSimpleAcceptedBubble.
 
   Deny();
-  histograms.ExpectUniqueSample(PermissionUmaUtil::kPermissionsPromptDenied,
-                                static_cast<base::HistogramBase::Sample32>(
-                                    RequestTypeForUma::PERMISSION_GEOLOCATION),
-                                1);
+  histograms.ExpectUniqueSample(
+      PermissionUmaUtil::kPermissionsPromptDenied,
+      static_cast<base::HistogramBase::Sample32>(
+          base::FeatureList::IsEnabled(
+              content_settings::features::kApproximateGeolocationPermission)
+              ? RequestTypeForUma::PERMISSION_GEOLOCATION_APPROXIMATE_OR_PRECISE
+              : RequestTypeForUma::PERMISSION_GEOLOCATION),
+      1);
 }
 
 TEST_F(PermissionRequestManagerTest, UMAForTabSwitching) {
   base::HistogramTester histograms;
 
+  RequestTypeForUma geolocation_request_type =
+      base::FeatureList::IsEnabled(
+          content_settings::features::kApproximateGeolocationPermission)
+          ? RequestTypeForUma::PERMISSION_GEOLOCATION_APPROXIMATE_OR_PRECISE
+          : RequestTypeForUma::PERMISSION_GEOLOCATION;
+
   manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
                        CreateRequest(request1_));
   WaitForBubbleToBeShown();
-  histograms.ExpectUniqueSample(PermissionUmaUtil::kPermissionsPromptShown,
-                                static_cast<base::HistogramBase::Sample32>(
-                                    RequestTypeForUma::PERMISSION_GEOLOCATION),
-                                1);
+  histograms.ExpectUniqueSample(
+      PermissionUmaUtil::kPermissionsPromptShown,
+      static_cast<base::HistogramBase::Sample32>(geolocation_request_type), 1);
 
   MockTabSwitchAway();
   MockTabSwitchBack();
-  histograms.ExpectUniqueSample(PermissionUmaUtil::kPermissionsPromptShown,
-                                static_cast<base::HistogramBase::Sample32>(
-                                    RequestTypeForUma::PERMISSION_GEOLOCATION),
-                                1);
+  histograms.ExpectUniqueSample(
+      PermissionUmaUtil::kPermissionsPromptShown,
+      static_cast<base::HistogramBase::Sample32>(geolocation_request_type), 1);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1244,6 +1421,49 @@ TEST_F(PermissionRequestManagerTest, UiSelectorUsedForGeolocation) {
                   entry, "InitialGeolocationAccuracySelection"),
               static_cast<int64_t>(test.expected_accuracy));
   }
+}
+
+// Regression test for crbug.com/548056474.
+TEST_F(PermissionRequestManagerTest,
+       WebContentsDestroyedWithInFlightGeolocationAccuracySelector) {
+  base::test::ScopedFeatureList enable_approximate_location;
+  enable_approximate_location.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kPermissionPredictionsGeolocationAccuracy,
+       content_settings::features::kApproximateGeolocationPermission},
+      /*disabled_features=*/{});
+
+  ukm::InitializeSourceUrlRecorderForWebContents(web_contents());
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  manager_->clear_permission_ui_selector_for_testing();
+  MockNotificationGeolocationPermissionUiSelector::CreateForManager(
+      manager_, Decision::UseNormalUiAndShowNoWarning(),
+      /*async_delay=*/base::Days(1));
+
+  MockPermissionRequest::MockPermissionRequestState request_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      RequestType::kGeolocation, PermissionRequestGestureType::GESTURE,
+      request_state.GetWeakPtr());
+
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+
+  EXPECT_FALSE(prompt_factory_->is_visible());
+  EXPECT_TRUE(manager_->IsRequestInProgress());
+
+  prompt_factory_.reset();
+  manager_ = nullptr;
+  DeleteContents();
+
+  EXPECT_TRUE(request_state.cancelled);
+
+  const auto entries = ukm_recorder.GetEntriesByName("Permission");
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ(*ukm_recorder.GetEntryMetric(entries.back().get(),
+                                         "InitialGeolocationAccuracySelection"),
+            static_cast<int64_t>(GeolocationAccuracy::kPrecise));
 }
 
 TEST_F(PermissionRequestManagerTest,
@@ -1638,6 +1858,152 @@ TEST_F(PermissionRequestManagerTest, SelectorRequestTypes) {
   WaitForBubbleToBeShown();
   EXPECT_TRUE(manager_->ShouldCurrentRequestUseQuietUI());
   Accept();
+}
+
+namespace {
+
+class TestFullscreenWebContentsDelegate : public content::WebContentsDelegate {
+ public:
+  bool IsFullscreenForTabOrPending(
+      const content::WebContents* web_contents) override {
+    return is_fullscreen_;
+  }
+
+  void ExitFullscreenModeForTab(content::WebContents* web_contents) override {
+    is_fullscreen_ = false;
+    if (exit_fullscreen_callback_) {
+      std::move(exit_fullscreen_callback_).Run();
+    }
+  }
+
+  void SetFullscreen(bool is_fullscreen) { is_fullscreen_ = is_fullscreen; }
+
+  void set_exit_fullscreen_callback(base::OnceClosure callback) {
+    exit_fullscreen_callback_ = std::move(callback);
+  }
+
+ private:
+  bool is_fullscreen_ = false;
+  base::OnceClosure exit_fullscreen_callback_;
+};
+
+}  // namespace
+
+TEST_F(PermissionRequestManagerTest,
+       DidToggleFullscreenModeForTabDismissesPrompt) {
+  MockPermissionRequest::MockPermissionRequestState request_camera_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      RequestType::kCameraStream, PermissionRequestGestureType::GESTURE,
+      request_camera_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  EXPECT_TRUE(manager_->IsRequestInProgress());
+
+  // Exiting fullscreen should not dismiss the prompt.
+  manager_->DidToggleFullscreenModeForTab(/*entered_fullscreen=*/false,
+                                          /*will_cause_resize=*/false);
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  EXPECT_TRUE(manager_->IsRequestInProgress());
+
+  // Entering fullscreen should ignore the displaying prompt.
+  manager_->DidToggleFullscreenModeForTab(/*entered_fullscreen=*/true,
+                                          /*will_cause_resize=*/false);
+  EXPECT_FALSE(prompt_factory_->is_visible());
+  EXPECT_FALSE(manager_->IsRequestInProgress());
+  EXPECT_FALSE(request_camera_state.granted);
+  EXPECT_TRUE(request_camera_state.cancelled);
+}
+
+TEST_F(PermissionRequestManagerTest,
+       DidToggleFullscreenModeForTabDismissesQuietPrompt) {
+  MockNotificationGeolocationPermissionUiSelector::CreateForManager(
+      manager_,
+      Decision::UseQuietUi(PermissionUiSelector::QuietUiReason::kEnabledInPrefs,
+                           Decision::ShowNoWarning()),
+      /*async_delay=*/std::nullopt);
+
+  MockPermissionRequest::MockPermissionRequestState request_notification_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      RequestType::kNotifications, PermissionRequestGestureType::GESTURE,
+      request_notification_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  EXPECT_TRUE(manager_->IsRequestInProgress());
+
+  // Entering fullscreen should ignore the displaying quiet prompt.
+  manager_->DidToggleFullscreenModeForTab(/*entered_fullscreen=*/true,
+                                          /*will_cause_resize=*/false);
+  EXPECT_FALSE(prompt_factory_->is_visible());
+  EXPECT_FALSE(manager_->IsRequestInProgress());
+  EXPECT_FALSE(request_notification_state.granted);
+  EXPECT_TRUE(request_notification_state.cancelled);
+}
+
+TEST_F(PermissionRequestManagerTest,
+       QuietPromptInFullscreenIsIgnoredRightAway) {
+  TestFullscreenWebContentsDelegate delegate;
+  web_contents()->SetDelegate(&delegate);
+  delegate.SetFullscreen(true);
+  ASSERT_TRUE(web_contents()->IsFullscreen());
+
+  MockNotificationGeolocationPermissionUiSelector::CreateForManager(
+      manager_,
+      Decision::UseQuietUi(PermissionUiSelector::QuietUiReason::kEnabledInPrefs,
+                           Decision::ShowNoWarning()),
+      /*async_delay=*/std::nullopt);
+
+  MockPermissionRequest::MockPermissionRequestState request_notification_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      RequestType::kNotifications, PermissionRequestGestureType::GESTURE,
+      request_notification_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+
+  EXPECT_FALSE(prompt_factory_->is_visible());
+  EXPECT_FALSE(manager_->IsRequestInProgress());
+  EXPECT_FALSE(request_notification_state.granted);
+  EXPECT_TRUE(request_notification_state.cancelled);
+
+  web_contents()->SetDelegate(nullptr);
+}
+
+TEST_F(PermissionRequestManagerTest, RequestCancelledWhileExitingFullscreen) {
+  TestFullscreenWebContentsDelegate delegate;
+  web_contents()->SetDelegate(&delegate);
+  delegate.SetFullscreen(true);
+  ASSERT_TRUE(web_contents()->IsFullscreen());
+
+  bool exit_fullscreen_called = false;
+  delegate.set_exit_fullscreen_callback(base::BindLambdaForTesting([&]() {
+    exit_fullscreen_called = true;
+    // Simulate the request being cancelled (e.g. due to navigation) while
+    // dropping fullscreen.
+    manager_->Ignore(/*prompt_options=*/std::monostate());
+  }));
+
+  MockPermissionRequest::MockPermissionRequestState request_camera_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      RequestType::kCameraStream, PermissionRequestGestureType::GESTURE,
+      request_camera_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+
+  EXPECT_TRUE(exit_fullscreen_called);
+  EXPECT_FALSE(web_contents()->IsFullscreen());
+  EXPECT_FALSE(prompt_factory_->is_visible());
+  EXPECT_FALSE(manager_->IsRequestInProgress());
+  EXPECT_FALSE(request_camera_state.granted);
+  EXPECT_TRUE(request_camera_state.cancelled);
+
+  web_contents()->SetDelegate(nullptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2215,7 +2581,7 @@ TEST_F(PermissionRequestManagerTest, ReentrantPermissionRequestCancelled) {
 
   EXPECT_TRUE(prompt_factory_->is_visible());
   EXPECT_EQ(prompt_factory_->request_count(), 1);
-  Closing();
+  Dismiss();
   EXPECT_TRUE(request1_state.cancelled);
   EXPECT_FALSE(request_mic_state.cancelled);
   WaitForBubbleToBeShown();
@@ -2569,6 +2935,37 @@ TEST_F(PermissionRequestManagerTest, PEPCRequestNeverQuiet) {
   Accept();
 }
 
+TEST_F(PermissionRequestManagerTest,
+       AllowlistedSurfaceRequestNeverQuietAndInitializesFlowModel) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      omnibox_feature_configs::kEmbeddedPermissionEnabled);
+  client_.SetIsPrivilegedInternalWebUI(true);
+
+  manager_->clear_permission_ui_selector_for_testing();
+  MockNotificationGeolocationPermissionUiSelector::CreateForManager(
+      manager_,
+      Decision::UseQuietUi(PermissionUiSelector::QuietUiReason::kEnabledInPrefs,
+                           Decision::ShowNoWarning()),
+      std::nullopt /* async_delay */);
+
+  // Allowlisted surface request is not quieted by selector and initializes flow
+  // model.
+  MockPermissionRequest::MockPermissionRequestState request_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      RequestType::kNotifications, PermissionRequestGestureType::GESTURE,
+      request_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  ASSERT_TRUE(prompt_factory_->RequestTypeSeen(request_state.request_type));
+  EXPECT_FALSE(manager_->ShouldCurrentRequestUseQuietUI());
+  EXPECT_NE(nullptr, manager_->GetEmbeddedPromptFlowModel());
+  Accept();
+}
+
 #endif  // BUILDFLAG(IS_ANDROID)
 
 class PermissionRequestManagerApproximateGeolocationTest
@@ -2579,9 +2976,10 @@ class PermissionRequestManagerApproximateGeolocationTest
       content_settings::features::kApproximateGeolocationPermission};
 };
 
-// Match UkmPromptOptions in permission_uma_util.cc.
-constexpr int64_t kPromptOptionsApproximate = 1;
-constexpr int64_t kPromptOptionsPrecise = 2;
+constexpr int64_t kPromptOptionsApproximate = static_cast<int64_t>(
+    permissions::UkmPermissionPromptOptions::APPROXIMATE_LOCATION);
+constexpr int64_t kPromptOptionsPrecise = static_cast<int64_t>(
+    permissions::UkmPermissionPromptOptions::PRECISE_LOCATION);
 
 TEST_P(PermissionRequestManagerApproximateGeolocationTest,
        ReportAccuracyInUmaAOnAccept) {
@@ -2749,6 +3147,351 @@ struct GestureGatedTestcase {
   bool mute_geolocation;
   std::optional<std::string> warning_message;
 };
+
+class PermissionRequestManagerSameOriginGestureTest
+    : public PermissionRequestManagerTest {
+ public:
+  void SetUp() override {
+    PermissionRequestManagerTest::SetUp();
+    manager_->clear_permission_ui_selector_for_testing();
+    manager_->add_permission_ui_selector_for_testing(
+        std::make_unique<MockNotificationGeolocationPermissionUiSelector>(
+            Decision::UseNormalUiAndShowNoWarning(),
+            /*prediction_likelihood=*/std::nullopt,
+            /*async_delay=*/std::nullopt));
+  }
+};
+
+TEST_F(PermissionRequestManagerSameOriginGestureTest,
+       ExcludeSameOriginNavigationsEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      features::kPermissionsGestureGatedPrompts,
+      {{"mute_geolocation", "true"},
+       {"exclude_same_origin_navigations", "true"}});
+
+  // 1. Initial navigation (not same-origin): gestureless prompt is muted.
+  {
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                         std::move(request));
+    WaitForBubbleToBeShown();
+
+    EXPECT_TRUE(manager_->ShouldCurrentRequestUseQuietUI());
+    EXPECT_EQ(manager_->ReasonForUsingQuietUi(),
+              QuietUiReason::kTriggeredDueToLackOfGesture);
+
+    Accept();
+    EXPECT_TRUE(request_state.granted);
+  }
+
+  // 2. Same-origin navigation: gestureless prompt is NOT muted when exclude
+  // param is true.
+  NavigateAndCommit(GURL("https://www.google.com/foo"));
+  {
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                         std::move(request));
+    WaitForBubbleToBeShown();
+
+    EXPECT_FALSE(manager_->ShouldCurrentRequestUseQuietUI());
+    EXPECT_EQ(manager_->ReasonForUsingQuietUi(), std::nullopt);
+
+    Accept();
+    EXPECT_TRUE(request_state.granted);
+  }
+
+  // 3. Cross-origin navigation: gestureless prompt is muted again.
+  NavigateAndCommit(GURL("https://www.youtube.com/foo"));
+  {
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                         std::move(request));
+    WaitForBubbleToBeShown();
+
+    EXPECT_TRUE(manager_->ShouldCurrentRequestUseQuietUI());
+    EXPECT_EQ(manager_->ReasonForUsingQuietUi(),
+              QuietUiReason::kTriggeredDueToLackOfGesture);
+
+    Accept();
+    EXPECT_TRUE(request_state.granted);
+  }
+}
+
+TEST_F(PermissionRequestManagerSameOriginGestureTest,
+       ExcludeSameOriginNavigationsDisabledByDefault) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      features::kPermissionsGestureGatedPrompts,
+      {{"mute_geolocation", "true"},
+       {"exclude_same_origin_navigations", "false"}});
+
+  // Same-origin navigation still mutes gestureless prompt when exclude param is
+  // false.
+  NavigateAndCommit(GURL("https://www.google.com/foo"));
+  {
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                         std::move(request));
+    WaitForBubbleToBeShown();
+
+    EXPECT_TRUE(manager_->ShouldCurrentRequestUseQuietUI());
+    EXPECT_EQ(manager_->ReasonForUsingQuietUi(),
+              QuietUiReason::kTriggeredDueToLackOfGesture);
+
+    Accept();
+    EXPECT_TRUE(request_state.granted);
+  }
+}
+
+TEST_F(PermissionRequestManagerTest, CancelPendingRequest) {
+  MockPermissionRequest::MockPermissionRequestState request1_state;
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request1_, request1_state.GetWeakPtr()));
+  manager_->CancelAllRequestsWithType(request1_.first);
+
+  EXPECT_TRUE(request1_state.cancelled);
+  EXPECT_TRUE(request1_state.finished);
+
+  WaitForBubbleToBeShown();
+
+  EXPECT_FALSE(prompt_factory_->is_visible());
+  EXPECT_EQ(prompt_factory_->show_count(), 0);
+}
+
+TEST_F(PermissionRequestManagerTest,
+       CancelPendingRequestWhileAnotherRequestIsActive) {
+  MockPermissionRequest::MockPermissionRequestState request_mic_state;
+  MockPermissionRequest::MockPermissionRequestState request1_state;
+
+  manager_->AddRequest(
+      web_contents()->GetPrimaryMainFrame(),
+      CreateRequest(request_mic_, request_mic_state.GetWeakPtr()));
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(prompt_factory_->is_visible());
+
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request1_, request1_state.GetWeakPtr()));
+  EXPECT_FALSE(request1_state.finished);
+
+  // Cancelling a queued request finalizes and destroys it immediately without
+  // waiting for the currently active request to be resolved.
+  manager_->CancelAllRequestsWithType(request1_.first);
+  EXPECT_TRUE(request1_state.cancelled);
+  EXPECT_TRUE(request1_state.finished);
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  EXPECT_FALSE(request_mic_state.finished);
+
+  Accept();
+  EXPECT_TRUE(request_mic_state.granted);
+
+  WaitForBubbleToBeShown();
+  EXPECT_FALSE(prompt_factory_->is_visible());
+}
+
+TEST_F(PermissionRequestManagerTest, CancelActiveRequest) {
+  MockPermissionRequest::MockPermissionRequestState request_mic_state;
+  MockPermissionRequest::MockPermissionRequestState request1_state;
+
+  manager_->AddRequest(
+      web_contents()->GetPrimaryMainFrame(),
+      CreateRequest(request_mic_, request_mic_state.GetWeakPtr()));
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(prompt_factory_->is_visible());
+
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request1_, request1_state.GetWeakPtr()));
+
+  manager_->CancelAllRequestsWithType(request_mic_.first);
+  EXPECT_TRUE(request_mic_state.cancelled);
+  EXPECT_TRUE(request_mic_state.finished);
+  EXPECT_FALSE(request1_state.finished);
+
+  WaitForBubbleToBeShown();
+  EXPECT_TRUE(prompt_factory_->is_visible());
+  Accept();
+  EXPECT_TRUE(request1_state.granted);
+}
+
+TEST_F(PermissionRequestManagerTest,
+       GeolocationPromptWithoutUserGestureReportDevtoolsIssue) {
+  content::TestRenderFrameHost* test_rfh =
+      static_cast<content::TestRenderFrameHost*>(
+          web_contents()->GetPrimaryMainFrame());
+
+  base::MockRepeatingCallback<void(const blink::mojom::InspectorIssueInfoPtr&)>
+      issue_callback;
+  test_rfh->set_report_inspector_issue_callback(issue_callback.Get());
+
+  // 1. Geolocation request without user gesture reports an issue.
+  {
+    EXPECT_CALL(issue_callback, Run(MatchesGenericIssue(
+                                    blink::mojom::GenericIssueErrorType::
+                                        kGeolocationPromptWithoutUserGesture)));
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(test_rfh, std::move(request));
+    WaitForBubbleToBeShown();
+    Accept();
+    testing::Mock::VerifyAndClearExpectations(&issue_callback);
+  }
+
+  // 2. Geolocation request with user gesture does not report an issue.
+  {
+    EXPECT_CALL(issue_callback, Run).Times(0);
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(test_rfh, std::move(request));
+    WaitForBubbleToBeShown();
+    Accept();
+    testing::Mock::VerifyAndClearExpectations(&issue_callback);
+  }
+
+  // 3. Other permission request (e.g. camera) without user gesture does not
+  // report this issue.
+  {
+    EXPECT_CALL(issue_callback, Run).Times(0);
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kCameraStream, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(test_rfh, std::move(request));
+    WaitForBubbleToBeShown();
+    Accept();
+    testing::Mock::VerifyAndClearExpectations(&issue_callback);
+  }
+
+  // 4. Embedded permission element initiated request does not report an issue.
+  {
+#if BUILDFLAG(IS_ANDROID)
+    base::AutoReset<bool> enable_system_location =
+        EnableSystemLocationSettingForTesting();
+#endif
+    EXPECT_CALL(issue_callback, Run).Times(0);
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        GURL(MockPermissionRequest::kDefaultOrigin), RequestType::kGeolocation,
+        /*embedded_permission_element_initiated=*/true,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(test_rfh, std::move(request));
+    WaitForBubbleToBeShown();
+    Accept();
+    testing::Mock::VerifyAndClearExpectations(&issue_callback);
+  }
+
+  // 5. Geolocation request without user gesture after a same-origin navigation
+  // does not report an issue.
+  NavigateAndCommit(GURL("https://www.google.com/foo"));
+  test_rfh = static_cast<content::TestRenderFrameHost*>(
+      web_contents()->GetPrimaryMainFrame());
+  test_rfh->set_report_inspector_issue_callback(issue_callback.Get());
+  {
+    EXPECT_CALL(issue_callback, Run).Times(0);
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(test_rfh, std::move(request));
+    WaitForBubbleToBeShown();
+    Accept();
+    testing::Mock::VerifyAndClearExpectations(&issue_callback);
+  }
+
+  // 6. Cross-origin navigation resets same-origin navigation state, so issue is
+  // reported again.
+  NavigateAndCommit(GURL("https://www.youtube.com/foo"));
+  test_rfh = static_cast<content::TestRenderFrameHost*>(
+      web_contents()->GetPrimaryMainFrame());
+  test_rfh->set_report_inspector_issue_callback(issue_callback.Get());
+  {
+    EXPECT_CALL(issue_callback, Run(MatchesGenericIssue(
+                                    blink::mojom::GenericIssueErrorType::
+                                        kGeolocationPromptWithoutUserGesture)));
+    MockPermissionRequest::MockPermissionRequestState request_state;
+    auto request = std::make_unique<MockPermissionRequest>(
+        RequestType::kGeolocation, PermissionRequestGestureType::NO_GESTURE,
+        request_state.GetWeakPtr());
+    manager_->AddRequest(test_rfh, std::move(request));
+    WaitForBubbleToBeShown();
+    Accept();
+    testing::Mock::VerifyAndClearExpectations(&issue_callback);
+  }
+}
+
+#if defined(ADDRESS_SANITIZER)
+namespace {
+
+class SyncDestroyUiSelector : public PermissionUiSelector {
+ public:
+  explicit SyncDestroyUiSelector(content::RenderViewHostTestHarness* harness)
+      : harness_(harness) {}
+
+  void SelectUiToUse(content::WebContents* web_contents,
+                     PermissionRequest* request,
+                     DecisionMadeCallback callback) override {
+    harness_->DeleteContents();
+    std::move(callback).Run(
+        PermissionUiSelector::Decision::UseNormalUiAndShowNoWarning());
+  }
+
+  bool IsPermissionRequestSupported(RequestType request_type) override {
+    return true;
+  }
+  void Cancel() override {}
+
+ private:
+  raw_ptr<content::RenderViewHostTestHarness> harness_;
+};
+
+}  // namespace
+
+// This test reproduces a Use-After-Free (UAF) scenario where a permission UI
+// selector synchronously destroys the WebContents during SelectUiToUse().
+// Destroying the WebContents triggers the destruction of
+// PermissionRequestManager. We register two selectors: the first triggers
+// destruction, and the second forces the permission_ui_selectors_ loop to
+// evaluate the next index. Without the weak_this guard, evaluating
+// permission_ui_selectors_.size() on the destroyed manager constitutes a UAF,
+// which is caught deterministically by AddressSanitizer (ASan).
+TEST_F(PermissionRequestManagerTest, UAFOnWebContentsDestroyedInFullscreen) {
+  manager_->add_permission_ui_selector_for_testing(
+      std::make_unique<SyncDestroyUiSelector>(this));
+  MockNotificationGeolocationPermissionUiSelector::CreateForManager(
+      manager_, PermissionUiSelector::Decision::UseNormalUiAndShowNoWarning(),
+      /*async_delay=*/std::nullopt);
+
+  MockPermissionRequest::MockPermissionRequestState request_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      RequestType::kNotifications, PermissionRequestGestureType::NO_GESTURE,
+      request_state.GetWeakPtr());
+  auto* manager = manager_.get();
+  // Reset the test's raw_ptr<PermissionRequestManager> to avoid a dangling
+  // pointer warning when the WebContents and its attached manager are
+  // synchronously destroyed during the test.
+  manager_ = nullptr;
+  manager->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                      std::move(request));
+
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return web_contents() == nullptr; }));
+}
+#endif  // defined(ADDRESS_SANITIZER)
 
 class PermissionRequestManagerEnforceGestureTest
     : public PermissionRequestManagerTest,

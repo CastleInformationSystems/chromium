@@ -6,7 +6,6 @@
  * #type=style-lit
  * #import=chrome://resources/cr_elements/cr_shared_style_lit.css.js
  * #import=chrome://resources/cr_elements/cr_icons_lit.css.js
- * #scheme=relative
  * #include=cr-shared-style-lit cr-icons-lit
  * #css_wrapper_metadata_end */
 
@@ -20,7 +19,6 @@
   --cr-searchbox-icon-left-position: 12px;
   --cr-searchbox-icon-size-in-searchbox: 20px;
   --cr-searchbox-icon-top-position: 0;
-  --cr-searchbox-min-width: var(--ntp-search-box-width);
   --cr-searchbox-results-search-icon-size: 20px;
   --ntp-theme-text-shadow: none;
   --ntp-one-google-bar-height: 56px;
@@ -35,55 +33,53 @@
   --ntp-protected-icon-background-color: transparent;
   --ntp-protected-icon-background-color-hovered: rgba(255, 255, 255, 0.1);
   --ntp-scrim-opacity_: 1;
-  --threads-rail-width: 76px;
-  --threads-rail-focus-outline-color: var(--color-new-tab-page-focus-ring);
+
+<if expr="is_android">
+  /* Use Google Sans Text for the NTP realbox on Android. The @font-face
+   * rules in text_defaults_md.css register the font names, and
+   * AndroidFontLookupImpl downloads them from GMSCore. */
+  font-family: 'Google Sans Text', 'Google Sans', Arial, sans-serif;
+</if>
 }
 
 /**
- * Hide everything that should not display when the composebox is open
- * so they are not tabbable.
+ * Hide everything that should not display while the composebox blocks the
+ * page so they are not tabbable.
  */
-:host([show-composebox_]:not([ntp-realbox-next-enabled_])) cr-most-visited,
-:host([show-composebox_]:not([ntp-realbox-next-enabled_]))
-  ntp-middle-slot-promo,
-:host([show-composebox_]:not([ntp-realbox-next-enabled_])) ntp-modules,
-:host([show-composebox_]:not([ntp-realbox-next-enabled_]))
-  #backgroundImageAttribution,
-:host([show-composebox_]:not([ntp-realbox-next-enabled_]))
-  ntp-customize-buttons,
-:host([show-composebox_]:not([ntp-realbox-next-enabled_]))
-  setup-list-module-wrapper {
+:host([page-content-hidden_]) cr-most-visited,
+:host([page-content-hidden_]) ntp-modules,
+:host([page-content-hidden_]) #backgroundImageAttribution,
+:host([page-content-hidden_]) ntp-customize-buttons,
+:host([page-content-hidden_]) setup-list-module-wrapper {
   display: none;
 }
 
 :host([ntp-realbox-next-enabled_]) {
+  --cr-searchbox-height: 56px;
   --ntp-scrim-opacity_: 0.5;
 }
 
-/**
- * Maintain a larger width if the secondary side can be shown and was at any
- * point available to be shown.
- */
-:host([realbox-can-show-secondary-side][realbox-had-secondary-side]),
-:host([realbox-can-show-secondary-side]) {
-  --ntp-search-box-width: 746px;
-}
-
-@media (min-width: 560px) {
-  :host {
+@container rhsWrapper (min-width: 560px) {
+  #rhsContent {
     --ntp-search-box-width: 449px;
   }
 }
 
-@media (min-width: 672px) {
-  :host {
+@container rhsWrapper (min-width: 672px) {
+  #rhsContent {
     --ntp-search-box-width: 561px;
   }
 }
 
+@container rhsWrapper (min-width: 900px) {
+  #rhsContent {
+    --ntp-search-box-width: 746px;
+  }
+}
+
 /*A module width of 768px with 18px gaps on each side. */
-@media (min-width: 804px) {
-  :host {
+@container rhsWrapper (min-width: 804px) {
+  #rhsContent {
     --ntp-module-layout-width: 768px;
     --ntp-module-width: 768px;
   }
@@ -95,6 +91,9 @@ cr-most-visited {
   );
   --add-shortcut-foreground-color: var(
     --color-new-tab-page-add-shortcut-foreground
+  );
+  --tile-hover-color: var(
+    --color-new-tab-page-add-shortcut-background-hovered
   );
   --cr-menu-shadow: var(--ntp-menu-shadow);
   --most-visited-focus-shadow: var(--ntp-focus-shadow);
@@ -152,39 +151,32 @@ cr-most-visited {
   width: 100%;
 }
 
+/* With the LHS present, #rhsContent changes width on every frame of the LHS
+ * transition. Keep the OGB iframe at a constant width anchored to the far
+ * edge, so it is not re-laid out (and painted blank) while the LHS animates.
+ * The surplus width overflows under the LHS, where #rhsContent clips it. */
+:host([enable-threads-rail_]) #oneGoogleBar {
+  inset-inline-end: 0;
+  width: max(100%, 100vw);
+}
+
 #content {
-  align-items: center;
   display: flex;
-  flex-direction: column;
-  height: calc(100vh - var(--ntp-one-google-bar-height));
-  min-width: fit-content; /* Prevents OneGoogleBar cutoff at 500% zoom. */
-  padding-top: var(--ntp-one-google-bar-height);
-  position: relative;
-  z-index: 1;
+  flex-direction: row;
+  height: 100vh;
 }
 
-/*
- * Below 900px, the threads rail will shift the main content aside.
- * This happens in conjunction with the realbox width change as well,
- * when the total width reaches 824px + 76px (realbox + rail).
- */
-@media (max-width: 900px) {
-  #content[ntp-threads-rail-open] {
-    margin-inline-start: var(--threads-rail-width);
-    width: calc(100% - var(--threads-rail-width));
-  }
-}
-
-:host([show-composebox_]) #content {
+:host([show-composebox_]) #rhsContent,
+:host([show-voice-search-scrim_]) #rhsContent {
   z-index: unset;
 }
 
 #logo {
-  margin-bottom: 38px;
-  z-index: 1; /* Needed so it layers on top of OneGoogleBar. */
+  margin-bottom: var(--ntp-logo-margin-bottom, 38px);
 }
 
 :host([show-composebox_]) #logo,
+:host([show-voice-search-scrim_]) #logo,
 :host([ntp-realbox-next-enabled_][show-scrim_]) #logo {
   z-index: 2;
 }
@@ -212,22 +204,12 @@ cr-most-visited {
   }
 }
 
-ntp-middle-slot-promo {
-  max-width: var(--ntp-search-box-width);
-}
-
-cr-searchbox {
+ntp-searchbox {
   visibility: hidden;
 }
 
-cr-searchbox[shown] {
+ntp-searchbox[shown] {
   visibility: visible;
-}
-
-/* ~ because the dom-if results in a template between the middle-slot-promo
-   and ntp-modules. */
-ntp-middle-slot-promo:not([hidden]) ~ #modules {
-  margin-top: 16px;
 }
 
 #themeAttribution {
@@ -242,8 +224,10 @@ ntp-middle-slot-promo:not([hidden]) ~ #modules {
   border-radius: 8px;
   bottom: 16px;
   color: var(--color-new-tab-page-attribution-foreground);
+  /* 100cqw = width of the rhsWrapper (query container). */
+  inset-inline-start: calc(100% - 100cqw + 16px);
   line-height: 20px;
-  max-width: 50vw;
+  max-width: 50cqw;
   padding: 8px;
   position: fixed;
   z-index: -1;
@@ -255,14 +239,6 @@ ntp-middle-slot-promo:not([hidden]) ~ #modules {
   background-color: var(--ntp-protected-icon-background-color-hovered);
 }
 
-:host-context([dir='ltr']) #backgroundImageAttribution {
-  left: 16px;
-}
-
-:host-context([dir='rtl']) #backgroundImageAttribution {
-  right: 16px;
-}
-
 #backgroundImageAttribution1Container {
   align-items: center;
   display: flex;
@@ -270,7 +246,7 @@ ntp-middle-slot-promo:not([hidden]) ~ #modules {
 }
 
 #linkIcon {
-  -webkit-mask-image: url(icons/link.svg);
+  -webkit-mask-image: url(icons/link_old.svg);
   -webkit-mask-repeat: no-repeat;
   -webkit-mask-size: 100%;
   background-color: var(--color-new-tab-page-attribution-foreground);
@@ -317,13 +293,33 @@ svg {
   position: fixed;
 }
 
-cr-composebox {
-  --cr-composebox-width: var(--ntp-search-box-width);
+#composebox {
+  --color-composebox-submit-button-background: var(
+    --color-new-tab-page-composebox-submit-button-background);
+
   --cr-composebox-background-color: var(--color-composebox-background);
+  --cr-composebox-expanded-border-radius: 28px;
+  --cr-composebox-submit-border-radius: 100px;
+  --cr-composebox-submit-height: 36px;
+  --cr-composebox-submit-icon-size: 24px;
+  --cr-composebox-submit-icon-offset: 0;
+  --cr-composebox-submit-width: 48px;
+  --cr-composebox-width: var(--ntp-search-box-width);
+
   --text-input-inline-end-spacing: 90px;
 }
 
-cr-composebox,
+#composebox::part(cancel-icon) {
+  inset-inline-end: 16px;
+}
+
+/* Adjust voice-icon to maintain 12px gap from cancel-icon (which is 24px wide
+   with inset-inline-end of 16px). 16px + 24px + 12px = 52px). */
+#composebox::part(voice-icon) {
+  inset-inline-end: 52px;
+}
+
+#composebox,
 ntp-lens-upload-dialog {
   left: 0;
   position: absolute;
@@ -336,7 +332,7 @@ ntp-lens-upload-dialog {
   background: var(--color-composebox-scrim-background);
   inset: 0;
   opacity: var(--ntp-scrim-opacity_);
-  position: fixed;
+  position: absolute;
   transition: all 250ms ease;
   z-index: 1;
 }
@@ -369,10 +365,7 @@ ntp-lens-upload-dialog {
   position: absolute;
   position-anchor: --dialog-anchor;
   top: anchor(top);
-}
-
-#composeboxDialog::backdrop {
-  display: none;
+  z-index: 100;
 }
 
 #undoToast {
@@ -386,4 +379,232 @@ ntp-lens-upload-dialog {
   #scrim {
     transition: none;
   }
+}
+
+#voiceSearchDialog {
+  --color-composebox-submit-button-background: var(
+      --color-new-tab-page-composebox-submit-button-background);
+  --color-composebox-submit-button-icon: white;
+  --cr-composebox-submit-border-radius: 100px;
+  --cr-composebox-submit-height: 36px;
+  --cr-composebox-submit-icon-offset: 0;
+  --cr-composebox-submit-icon-size: 24px;
+  --cr-composebox-submit-width: 48px;
+  --voice-search-wave-top: 49px;
+  background: var(--color-composebox-background);
+  border: none;
+  border-radius: 28px;
+  bottom: auto;
+  box-shadow: var(--cr-searchbox-shadow);
+  font-family: inherit;
+  height: 128px;
+  inset-inline-start: anchor(start);
+  margin: 0;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  position-anchor: --dialog-anchor;
+  top: anchor(top);
+  transition: height 200ms ease-in-out, min-height 200ms ease-in-out;
+  width: var(--ntp-search-box-width);
+}
+
+#voiceSearchDialog:has(
+    #voiceSearch[live-transcript-enabled]:not([audio-wave-enabled])) {
+  height: auto;
+  max-height: 254px;
+  min-height: 128px;
+}
+
+#voiceSearchDialog:has(#voiceSearch[audio-wave-enabled]) {
+  --voice-search-wave-top: 49px;
+  height: 168px;
+  min-height: 168px;
+}
+
+#voiceSearchDialog:has(#voiceSearch[transcript-lines='2']) {
+  --transcript-lines: 2;
+}
+
+#voiceSearchDialog:has(#voiceSearch[transcript-lines='3']) {
+  --transcript-lines: 3;
+}
+
+#voiceSearchDialog:has(#voiceSearch[transcript-lines='4']) {
+  --transcript-lines: 4;
+}
+
+#voiceSearchDialog:has(#voiceSearch[transcript-lines='5']) {
+  --transcript-lines: 5;
+}
+
+#voiceSearchDialog:has(#voiceSearch[transcript-lines='6']) {
+  --transcript-lines: 6;
+}
+
+#voiceSearchDialog:has(#voiceSearch[transcript-lines='7']) {
+  --transcript-lines: 7;
+}
+
+#voiceSearchDialog:has(#voiceSearch[has-multiline-transcript]) {
+  --voice-search-wave-top: min(
+      198px, calc(30px + var(--transcript-lines, 2) * 24px));
+  height: min(310px, calc(142px + var(--transcript-lines, 2) * 24px));
+  min-height: min(310px, calc(142px + var(--transcript-lines, 2) * 24px));
+}
+
+/* Disable default scrim and use custom scrim instead. */
+#voiceSearchDialog::backdrop {
+  display: none;
+}
+
+#voiceSearchCardContainer {
+  height: 100%;
+  position: relative;
+  width: 100%;
+}
+
+#voiceSearchDialog:has(
+    #voiceSearch[live-transcript-enabled]:not([audio-wave-enabled]))
+    #voiceSearchCardContainer {
+  height: auto;
+}
+
+#voiceSearchDialog:has(#voiceSearch[audio-wave-enabled])
+    #voiceSearchCardContainer {
+  height: 100%;
+}
+
+#voiceSearch {
+  height: 100%;
+  width: 100%;
+  --composebox-voice-search-top-padding: 9px;
+  --composebox-cancel-button-top: 10px;
+  --voice-bottom-actions-bottom: 12px;
+  --voice-bottom-actions-inset-inline-end: 12px;
+  /* Minimum height used for error modes, etc., where 'composebox_voice_search'
+   * determines the composebox height. In normal voice search mode, 'search-animated-glow'
+   * determines the composebox height and min-height is ignored.
+   */
+  --voice-search-minimum-height: 128px;
+}
+
+#voiceSearch[live-transcript-enabled]:not([audio-wave-enabled]) {
+  height: auto;
+  inset: auto;
+  position: static;
+}
+
+/* In audio-wave mode, overlay #voiceSearch directly over #voiceSearchGlow. */
+#voiceSearch[audio-wave-enabled] {
+  --voice-bottom-actions-bottom: 16px;
+  --voice-bottom-actions-inset-inline-end: 16px;
+  --voice-search-minimum-height: 168px;
+  height: 100%;
+  inset: 0;
+  position: absolute;
+}
+
+#voiceSearch::part(voice-stop-button) {
+  position: relative;
+}
+
+#voiceSearch::part(submit) {
+  position: relative;
+}
+
+#voiceSearchGlow {
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+}
+
+#voiceSearchGlow::part(full-container-overlay) {
+  min-block-size: 0;
+  position: absolute;
+}
+
+#voiceSearchDialog:has(#voiceSearch[audio-wave-enabled])
+    #voiceSearchGlow::part(full-container-overlay) {
+  height: 48px;
+  inset-inline: 0;
+  padding: 0;
+  top: var(--voice-search-wave-top);
+  transition: top 200ms ease-in-out;
+}
+
+:host-context([webui-rounded-icons]) {
+  #linkIcon {
+    -webkit-mask-image: url(icons/link.svg);
+  }
+}
+
+#lhsWrapper {
+  flex-shrink: 0;
+}
+
+/* The query container for the @container rules above. This can't be
+ * #rhsContent itself: a size container ignores its content when sizing,
+ * which would break the min-width: fit-content on #rhsContent. */
+#rhsWrapper {
+  container: rhsWrapper / inline-size;
+  flex-grow: 1;
+  /* #rhsContent scrolls vertically. This scrolls horizontally when
+   * #rhsContent is wider, e.g. at 500% zoom. */
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* With the LHS present, #rhsWrapper changes width on every frame of the LHS
+ * transition. Keep the slotted #backgroundImage iframe at a constant viewport
+ * width centered (or edge-aligned for 3P themes) inside this RHS clip box so
+ * the out-of-process iframe translates smoothly with the RHS content without
+ * re-laying out on every animation frame. */
+#backgroundImageContainer {
+  display: flex;
+  height: 100%;
+  /* 100cqw = width of the rhsWrapper (query container). */
+  inset-inline-start: calc(100% - 100cqw);
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+  position: fixed;
+  top: 0;
+  width: 100cqw;
+  z-index: -2;
+}
+
+#backgroundImageContainer[data-position-x='left'] {
+  justify-content: left;
+}
+
+#backgroundImageContainer[data-position-x='right'] {
+  justify-content: right;
+}
+
+#backgroundImageContainer ::slotted(#backgroundImage) {
+  border: none;
+  display: block;
+  flex-shrink: 0;
+  height: 100%;
+  width: max(100%, 100vw);
+}
+
+#rhsContent {
+  /* safe: children wider than this column are start-aligned instead of
+   * centered, so they can't spill over #lhsWrapper. */
+  align-items: safe center;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: fit-content; /* Prevents OneGoogleBar cutoff at 500% zoom. */
+  overflow: auto;
+  padding-top: var(--ntp-one-google-bar-height);
+  position: relative;
+  z-index: 1;
+}
+
+:host(:not([show-background-image_])) #rhsContent {
+  background-color: var(--color-new-tab-page-background);
 }

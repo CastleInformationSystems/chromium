@@ -62,7 +62,7 @@ bool ShouldShowRow(const AutocompleteInput& input,
 
   // The text belongs to a keyword: keyword mode, "@" while picking a starter
   // pack, or a typed keyword followed by text ("@history tea", "@jatter hi").
-  if (input.InKeywordMode() ||
+  if (input.in_keyword_mode() ||
       input.GetFeaturedKeywordMode() !=
           AutocompleteInput::FeaturedKeywordMode::kFalse) {
     return false;
@@ -75,14 +75,14 @@ bool ShouldShowRow(const AutocompleteInput& input,
 }  // namespace
 
 JatterProvider::JatterProvider(AutocompleteProviderClient* client)
-    : AutocompleteProvider(AutocompleteProvider::TYPE_JATTER), client_(client) {}
+    : AutocompleteProvider(AutocompleteProvider::Type::kJatter), client_(client) {}
 
 JatterProvider::~JatterProvider() = default;
 
 // static
 bool JatterProvider::IsAskJatterMatch(const AutocompleteMatch& match) {
   return match.provider &&
-         match.provider->type() == AutocompleteProvider::TYPE_JATTER;
+         match.provider->type() == AutocompleteProvider::Type::kJatter;
 }
 
 // static
@@ -112,7 +112,7 @@ std::optional<AutocompleteMatch> JatterProvider::CreateAskJatterMatch(
   }
 
   AutocompleteMatch match(provider, kUnplacedRelevance, /*deletable=*/false,
-                          AutocompleteMatchType::SEARCH_OTHER_ENGINE);
+                          omnibox::AutocompleteMatchType::kSearchOtherEngine);
   match.keyword = engine->keyword();
   match.contents = AutocompleteMatch::SanitizeString(prompt);
   match.contents_class = {

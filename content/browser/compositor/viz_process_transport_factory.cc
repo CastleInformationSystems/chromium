@@ -9,6 +9,7 @@
 
 #include "base/command_line.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -32,13 +33,16 @@
 #include "content/browser/gpu/compositor_util.h"
 #include "content/browser/gpu/gpu_data_manager_impl.h"
 #include "content/browser/gpu/gpu_process_host.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/content_browser_client.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/gpu_stream_constants.h"
 #include "gpu/command_buffer/client/raster_interface.h"
+#include "gpu/ipc/client/command_buffer_proxy_impl.h"
 #include "gpu/ipc/client/gpu_channel_host.h"
 #include "media/base/media_switches.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
@@ -47,6 +51,7 @@
 #include "services/viz/privileged/mojom/compositing/display_private.mojom.h"
 #include "services/viz/privileged/mojom/compositing/external_begin_frame_controller.mojom.h"
 #include "services/viz/public/cpp/gpu/context_provider_command_buffer.h"
+#include "ui/base/device_form_factor.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/ui_base_features.h"
 
@@ -59,12 +64,22 @@
 #include "ui/display/mac/display_link_mac.h"
 #endif
 
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
+#endif  // BUILDFLAG(IS_OZONE)
+
 namespace content {
 namespace {
 
 // The client id for the browser process. It must not conflict with any
 // child process client id.
 constexpr uint32_t kBrowserClientId = 0u;
+
+#if BUILDFLAG(IS_OZONE)
+// TODO(b/581771255): Kill switch, remove once M159 hits Stable.
+BASE_FEATURE(kSkipWaitForRootCompositorFrameSinkDestruction,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_OZONE)
 
 scoped_refptr<viz::ContextProviderCommandBuffer> CreateContextProvider(
     scoped_refptr<gpu::GpuChannelHost> gpu_channel_host,
@@ -78,8 +93,7 @@ scoped_refptr<viz::ContextProviderCommandBuffer> CreateContextProvider(
   GURL url("chrome://gpu/VizProcessTransportFactory::CreateContextProvider");
   return viz::ContextProviderCommandBuffer::CreateForRaster(
       std::move(gpu_channel_host), kGpuStreamIdDefault, kGpuStreamPriorityUI,
-      std::move(url), kAutomaticFlushes, supports_locking, memory_limits, type,
-      /*lose_context_when_out_of_memory=*/true);
+      std::move(url), kAutomaticFlushes, supports_locking, memory_limits, type);
 }
 
 bool IsContextLost(viz::RasterContextProvider* context_provider) {
@@ -141,7 +155,7 @@ VizProcessTransportFactory::VizProcessTransportFactory(
       host_frame_sink_manager_(
           BrowserMainLoop::GetInstance()->host_frame_sink_manager()),
       resize_task_runner_(resize_task_runner) {
-  DCHECK(gpu_channel_establish_factory_);
+  CHECK(gpu_channel_establish_factory_, base::NotFatalUntil::M159);
   task_graph_runner_->Start("CompositorTileWorker1",
                             base::SimpleThread::Options());
   GetHostFrameSinkManager()->SetConnectionLostCallback(
@@ -155,6 +169,14 @@ VizProcessTransportFactory::VizProcessTransportFactory(
 
 VizProcessTransportFactory::~VizProcessTransportFactory() {
   task_graph_runner_->Shutdown();
+  if (main_context_provider_ &&
+      main_context_provider_->GetCommandBufferProxy()) {
+    main_context_provider_->GetCommandBufferProxy()->SetChannelShuttingDown();
+  }
+  if (worker_context_provider_ &&
+      worker_context_provider_->GetCommandBufferProxy()) {
+    worker_context_provider_->GetCommandBufferProxy()->SetChannelShuttingDown();
+  }
 }
 
 void VizProcessTransportFactory::ConnectHostFrameSinkManager() {
@@ -194,19 +216,7 @@ void VizProcessTransportFactory::CreateLayerTreeFrameSink(
 #endif
 
 #if BUILDFLAG(IS_MAC)
-  // Create DisplayLinkMacMojo only after FrameSinkManager and display::Screen
-  // are available. FrameSinkManager is established in
-  // ConnectHostFrameSinkManager(), but display::Screen is not available in that
-  // function in Content Shell. (Note: display::Screen is available and not an
-  // issue there when running on Chrome.)
-  // CADisplayLink is not used in headless mode
-  // (use_external_begin_frame_control()).
-  if (!compositor->use_external_begin_frame_control() &&
-      !display_link_mac_mojo_ &&
-      ui::DisplayLinkMac::SupportsDisplayLinkMacInBrowser()) {
-    display_link_mac_mojo_ =
-        std::make_unique<ui::DisplayLinkMacMojo>(GetHostFrameSinkManager());
-  }
+  CreateDisplayLinkMacMojoIfNeeded(compositor);
 #endif
 
   gpu_channel_establish_factory_->EstablishGpuChannel(
@@ -266,6 +276,19 @@ VizProcessTransportFactory::GetHostFrameSinkManager() {
   return host_frame_sink_manager_;
 }
 
+scoped_refptr<base::SingleThreadTaskRunner>
+VizProcessTransportFactory::GetCompositorTaskRunner() {
+  if (!base::FeatureList::IsEnabled(
+          features::kPrioritizeCompositorTaskRunnerOnStartup) ||
+      GetContentClient()->browser()->IsBrowserStartupComplete()) {
+    return base::SingleThreadTaskRunner::GetCurrentDefault();
+  }
+  // Compositors created during startup keep `resize_task_runner_` (`kStartup`)
+  // for their lifetime; `BrowserTaskQueues::OnStartupComplete()` resets
+  // `kStartup` back to `kNormalPriority` once startup completes.
+  return resize_task_runner_;
+}
+
 void VizProcessTransportFactory::DisableGpuCompositing() {
   if (!is_gpu_compositing_disabled_)
     DisableGpuCompositing(nullptr);
@@ -317,11 +340,9 @@ void VizProcessTransportFactory::DisableGpuCompositing(
     // The |guilty_compositor| is in the process of setting up its FrameSink
     // so removing it from |compositor_data_map_| would be both pointless and
     // the cause of a crash.
-    // Compositors with force_software_compositor() do not follow the global
-    // compositing mode, so they do not need to be changed.
-    if (compositor == guilty_compositor ||
-        compositor->force_software_compositor())
+    if (compositor == guilty_compositor) {
       continue;
+    }
 
     // Compositor expects to be not visible when releasing its FrameSink.
     bool visible = compositor->IsVisible();
@@ -352,8 +373,13 @@ void VizProcessTransportFactory::OnEstablishedGpuChannel(
   if (!compositor)
     return;
 
-  bool gpu_compositing =
-      !is_gpu_compositing_disabled_ && !compositor->force_software_compositor();
+  // Windows refuses to launch new processes while ending the user session.
+  // Do not treat the resulting null channel as an unexpected GPU failure.
+  if (!gpu_channel_host && GpuProcessHost::IsSessionEnding()) {
+    return;
+  }
+
+  bool gpu_compositing = !is_gpu_compositing_disabled_;
 
   if (gpu_compositing) {
     auto context_result = TryCreateContextsForGpuCompositing(gpu_channel_host);
@@ -416,10 +442,12 @@ void VizProcessTransportFactory::OnEstablishedGpuChannel(
     root_params->external_begin_frame_controller =
         external_begin_frame_controller.BindNewEndpointAndPassReceiver();
     if (auto* factory =
-            compositor->external_begin_frame_controler_client_factory()) {
+            compositor->external_begin_frame_controller_client_factory()) {
       root_params->external_begin_frame_controller_client =
           factory->CreateExternalBeginFrameControllerClient();
     }
+    root_params->wait_for_all_frame_sinks =
+        compositor->wait_for_all_frame_sinks();
   }
 
   root_params->frame_sink_id = compositor->frame_sink_id();
@@ -430,10 +458,14 @@ void VizProcessTransportFactory::OnEstablishedGpuChannel(
   root_params->renderer_settings = viz::CreateRendererSettings();
 #if BUILDFLAG(IS_MAC)
   root_params->renderer_settings.display_id = compositor->display_id();
+  root_params->refresh_rate = compositor->refresh_rate();
 #endif
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   if (command_line->HasSwitch(switches::kDisableFrameRateLimit))
     root_params->disable_frame_rate_limit = true;
+
+  // Enable VideoConferenceMatcher on desktop platforms.
+  root_params->enable_video_conference_matcher = true;
 
 #if BUILDFLAG(IS_WIN)
   const bool using_direct_composition = GpuDataManagerImpl::GetInstance()
@@ -460,6 +492,15 @@ void VizProcessTransportFactory::OnEstablishedGpuChannel(
   // CompositorFrameSink.
   GetHostFrameSinkManager()->CreateRootCompositorFrameSink(
       std::move(root_params), !using_direct_composition);
+#elif BUILDFLAG(IS_OZONE)
+  const bool wait_on_destruction =
+      ui::OzonePlatform::GetInstance()
+          ->GetPlatformProperties()
+          .wait_for_root_compositor_frame_sink_destruction ||
+      !base::FeatureList::IsEnabled(
+          kSkipWaitForRootCompositorFrameSinkDestruction);
+  GetHostFrameSinkManager()->CreateRootCompositorFrameSink(
+      std::move(root_params), wait_on_destruction);
 #else
   GetHostFrameSinkManager()->CreateRootCompositorFrameSink(
       std::move(root_params));
@@ -484,21 +525,12 @@ void VizProcessTransportFactory::OnEstablishedGpuChannel(
     compositor->SetExternalBeginFrameController(
         std::move(external_begin_frame_controller));
   }
-
-#if BUILDFLAG(IS_WIN)
-  // Windows using the ANGLE D3D backend for compositing needs to disable swap
-  // on resize to avoid D3D scaling the framebuffer texture. This isn't a
-  // problem with software compositing or ANGLE D3D with direct composition.
-  const bool using_angle_d3d_compositing =
-      gpu_compositing && !using_direct_composition;
-  compositor->SetShouldDisableSwapUntilResize(using_angle_d3d_compositing);
-#endif
 }
 
 gpu::ContextResult
 VizProcessTransportFactory::TryCreateContextsForGpuCompositing(
     scoped_refptr<gpu::GpuChannelHost> gpu_channel_host) {
-  DCHECK(!is_gpu_compositing_disabled_);
+  CHECK(!is_gpu_compositing_disabled_, base::NotFatalUntil::M159);
 
   if (!gpu_channel_host && base::FeatureList::IsEnabled(
                                features::kShutdownForFailedChannelCreation)) {
@@ -575,6 +607,31 @@ VizProcessTransportFactory::TryCreateContextsForGpuCompositing(
 
   return gpu::ContextResult::kSuccess;
 }
+
+#if BUILDFLAG(IS_MAC)
+void VizProcessTransportFactory::CreateDisplayLinkMacMojoIfNeeded(
+    base::WeakPtr<ui::Compositor> compositor) {
+  // Headless mode (use_external_begin_frame_control()) does not use
+  // CADisplayLink.
+  if (compositor->use_external_begin_frame_control() ||
+      !ui::DisplayLinkMac::SupportsDisplayLinkMacInBrowser()) {
+    return;
+  }
+
+  // Create only one CADisplayLinkMojo/VSyncThread.
+  if (display_link_mac_mojo_) {
+    return;
+  }
+
+  // Create DisplayLinkMacMojo only after FrameSinkManager and display::Screen
+  // are available. FrameSinkManager is established in
+  // ConnectHostFrameSinkManager(), but display::Screen is not available in that
+  // function in Content Shell. (Note: display::Screen is available and not an
+  // issue there when running on Chrome.)
+  display_link_mac_mojo_ =
+      std::make_unique<ui::DisplayLinkMacMojo>(GetHostFrameSinkManager());
+}
+#endif
 
 VizProcessTransportFactory::CompositorData::CompositorData() = default;
 VizProcessTransportFactory::CompositorData::CompositorData(

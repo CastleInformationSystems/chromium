@@ -5,7 +5,6 @@
 #include "content/common/skia_utils.h"
 
 #include "base/command_line.h"
-#include "base/feature_list.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/task/single_thread_task_runner.h"
@@ -26,9 +25,20 @@ namespace {
 // allocation that exceeds this limit.
 constexpr size_t kImageCacheSingleAllocationByteLimit = 64 * 1024 * 1024;
 
+bool g_skia_initialized = false;
+
 }  // namespace
 
+void InitializeSkiaLite() {
+  g_skia_initialized = true;
+  InitSkiaEventTracer();
+  base::trace_event::MemoryDumpManager::GetInstance()->RegisterDumpProvider(
+      skia::SkiaMemoryDumpProvider::GetInstance(), "Skia", nullptr);
+}
+
 void InitializeSkia() {
+  g_skia_initialized = true;
+
   // Make sure that any switches used here are propagated to the renderer and
   // GPU processes.
   const base::CommandLine& cmd = *base::CommandLine::ForCurrentProcess();
@@ -69,6 +79,10 @@ void InitializeSkia() {
 
   SkGraphics::SetResourceCacheSingleAllocationByteLimit(
       kImageCacheSingleAllocationByteLimit);
+}
+
+bool IsSkiaInitializedForTesting() {
+  return g_skia_initialized;
 }
 
 }  // namespace content

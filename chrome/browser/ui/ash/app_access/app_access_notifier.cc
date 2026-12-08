@@ -9,11 +9,11 @@
 #include <string>
 #include <vector>
 
-#include "app_access_notifier.h"
 #include "ash/constants/ash_features.h"
 #include "ash/system/privacy/privacy_indicators_controller.h"
 #include "ash/system/privacy_hub/camera_privacy_switch_controller.h"
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
@@ -22,7 +22,8 @@
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/chrome_pages.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "components/account_id/account_id.h"
 #include "components/services/app_service/public/cpp/app_capability_access_cache.h"
 #include "components/services/app_service/public/cpp/app_capability_access_cache_wrapper.h"
@@ -30,6 +31,7 @@
 #include "components/services/app_service/public/cpp/app_types.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/session_manager_types.h"
+#include "components/user_manager/user.h"
 
 namespace {
 
@@ -44,8 +46,8 @@ std::optional<std::u16string> MapAppIdToShortName(
     apps::AppCapabilityAccessCache* capability_cache,
     apps::AppRegistryCache* registry_cache,
     const std::set<std::string>& apps_accessing_sensor) {
-  DCHECK(capability_cache);
-  DCHECK(registry_cache);
+  CHECK(capability_cache, base::NotFatalUntil::M162);
+  CHECK(registry_cache, base::NotFatalUntil::M162);
 
   for (const std::string& app : apps_accessing_sensor) {
     std::optional<std::u16string> name;
@@ -275,12 +277,18 @@ void AppAccessNotifier::LaunchAppSettings(const std::string& app_id) {
 
   // We don't have the capability to launch privacy settings for system web
   // app, so settings button is disabled for this type of app.
-  DCHECK(app_type != apps::AppType::kSystemWeb);
+  CHECK(app_type != apps::AppType::kSystemWeb, base::NotFatalUntil::M162);
 
   if (app_type == apps::AppType::kWeb) {
-    chrome::ShowAppManagementPage(profile, app_id,
-                                  ash::settings::AppManagementEntryPoint::
-                                      kPrivacyIndicatorsNotificationSettings);
+    const user_manager::User* user =
+        ash::BrowserContextHelper::Get()->GetUserByBrowserContext(profile);
+    ash::SettingsAppManager::Get()->Open(
+        CHECK_DEREF(user),
+        ash::SettingsAppManager::OpenParams{
+            .sub_page =
+                ash::SettingsAppManager::CreateAppManagementPagePath(app_id),
+            .entry_point = ash::SettingsAppManager::EntryPoint::
+                kPrivacyIndicatorsNotificationSettings});
   } else {
     apps::AppServiceProxyFactory::GetForProfile(profile)->OpenNativeSettings(
         app_id);

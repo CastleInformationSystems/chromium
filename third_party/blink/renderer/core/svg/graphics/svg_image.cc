@@ -27,11 +27,14 @@
 
 #include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
 
+#include "base/check.h"
 #include "base/memory/scoped_refptr.h"
 #include "third_party/blink/renderer/core/animation/document_animations.h"
 #include "third_party/blink/renderer/core/animation/document_timeline.h"
+#include "third_party/blink/renderer/core/css/document_style_environment_variables.h"
+#include "third_party/blink/renderer/core/css/style_engine.h"
+#include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
-#include "third_party/blink/renderer/core/dom/node_traversal.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
@@ -60,8 +63,10 @@
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_shader.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/main_thread.h"
 #include "third_party/blink/renderer/platform/scheduler/public/main_thread_scheduler.h"
+#include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -82,10 +87,13 @@ bool HasSmilAnimations(const Document& document) {
 void SVGImageViewInfo::Trace(Visitor* visitor) const {
   visitor->Trace(view_spec_);
   visitor->Trace(target_);
+  visitor->Trace(link_parameters_);
 }
 
-SVGImage::SVGImage(ImageObserver* observer, bool is_multipart)
-    : Image(observer, is_multipart),
+SVGImage::SVGImage(ImageObserver* observer,
+                   bool is_multipart,
+                   bool is_cors_same_origin)
+    : Image(observer, is_multipart, is_cors_same_origin),
       // TODO(chikamune): use an existing AgentGroupScheduler
       // SVG will be shared via MemoryCache (which is renderer process
       // global cache) across multiple AgentSchedulingGroups. That's
@@ -103,14 +111,25 @@ SVGImage::SVGImage(ImageObserver* observer, bool is_multipart)
       has_pending_timeline_rewind_(false) {}
 
 SVGImage::~SVGImage() {
+  if (chrome_client_) {
+    chrome_client_->DetachImage();
+  }
   if (document_host_) {
-    // Store `document_host_` in a local variable and clear it so that
-    // SVGImageChromeClient knows we're destructed.
+    // Clear `document_host_` before shutdown so re-entrant queries observe
+    // that teardown has started.
     auto* document_host = document_host_.Release();
-    document_host->Shutdown();
+    // Avoid synchronous page/frame teardown in ~SVGImage(), as cancelling
+    // inner loads or detaching frames can re-enter image/resource code or
+    // allocate on the Oilpan heap mid-sweep.
+    if (!RuntimeEnabledFeatures::SvgImageDeferShutdownEnabled() ||
+        !ThreadScheduler::Current()->CleanupTaskRunner()->PostTask(
+            FROM_HERE, BindOnce(&IsolatedSVGDocumentHost::Shutdown,
+                                WrapPersistent(document_host)))) {
+      document_host->Shutdown();
+    }
   }
 
-  // Verify that page teardown destroyed the Chrome
+  // Verify that `chrome_client_` does not retain a dangling pointer to `this`.
   DCHECK(!chrome_client_ || !chrome_client_->GetImage());
 }
 
@@ -196,6 +215,21 @@ const SVGImageViewInfo* SVGImage::CreateViewInfo(const String& fragment) const {
   if (!root_element) {
     return nullptr;
   }
+
+  // TODO(dmangal): Consider supporting media fragments to regular SVG documents
+  // (not just SVG images).
+  if (RuntimeEnabledFeatures::SvgSupportMediaFragmentsEnabled()) {
+    std::optional<NaturalSizingInfo> sizing_info =
+        GetNaturalDimensions(/*override_viewspec=*/nullptr);
+    if (const SVGViewSpec* spatial_view_spec =
+            SVGViewSpec::CreateFromSpatialFragment(
+                fragment, sizing_info.value_or(NaturalSizingInfo::None()))) {
+      return MakeGarbageCollected<SVGImageViewInfo>(spatial_view_spec,
+                                                    /*target=*/nullptr);
+    }
+  }
+
+  // Otherwise, process as a standard SVG fragment (svgView(...) or anchor).
   String decoded_fragment =
       DecodeUrlEscapeSequences(fragment, DecodeUrlMode::kUtf8);
   Element* target = DynamicTo<Element>(
@@ -217,6 +251,15 @@ void SVGImage::ApplyViewInfo(const SVGImageViewInfo* viewinfo) {
   root_element->GetDocument().SetCSSTarget(target);
   const SVGViewSpec* viewspec = viewinfo ? viewinfo->ViewSpec() : nullptr;
   root_element->SetViewSpec(viewspec);
+
+  if (RuntimeEnabledFeatures::CSSLinkParametersPropertyEnabled()) {
+    DocumentStyleEnvironmentVariables& env_vars =
+        root_element->GetDocument()
+            .GetStyleEngine()
+            .EnsureEnvironmentVariables();
+    env_vars.ApplyLinkParameters(viewinfo ? viewinfo->GetLinkParameters()
+                                          : nullptr);
+  }
 }
 
 std::optional<NaturalSizingInfo> SVGImage::GetNaturalDimensions(
@@ -368,9 +411,17 @@ bool SVGImage::ApplyShaderInternal(const DrawInfo& draw_info,
                                    const SkMatrix& local_matrix) {
   if (draw_info.ContainerSize().IsEmpty())
     return false;
+  gfx::Vector2dF container_scale(1.f, 1.f);
+  if (RuntimeEnabledFeatures::SvgImageNonUniformScalingFixEnabled()) {
+    container_scale =
+        gfx::Vector2dF(local_matrix.getScaleX(), local_matrix.getScaleY());
+    // We assume that `local_matrix` contains zoom, so we need to remove it
+    // from the computed scale factors.
+    container_scale.InvScale(draw_info.Zoom());
+  }
   const gfx::Rect cull_rect(gfx::ToEnclosingRect(unzoomed_src_rect));
   std::optional<PaintRecord> record =
-      PaintRecordForCurrentFrame(draw_info, &cull_rect);
+      PaintRecordForCurrentFrame(draw_info, container_scale, &cull_rect);
   if (!record)
     return false;
 
@@ -429,6 +480,7 @@ void SVGImage::Draw(cc::PaintCanvas* canvas,
 
 std::optional<PaintRecord> SVGImage::PaintRecordForCurrentFrame(
     const DrawInfo& draw_info,
+    const gfx::Vector2dF& container_scale,
     const gfx::Rect* cull_rect) {
   if (!document_host_) {
     return std::nullopt;
@@ -440,6 +492,9 @@ std::optional<PaintRecord> SVGImage::PaintRecordForCurrentFrame(
   if (LayoutSVGRoot* layout_root = LayoutRoot()) {
     layout_root->SetContainerSize(
         PhysicalSize::FromSizeFFloor(draw_info.ContainerSize()));
+    if (RuntimeEnabledFeatures::SvgImageNonUniformScalingFixEnabled()) {
+      layout_root->SetContainerScale(container_scale);
+    }
   }
   LocalFrame* frame = GetFrame();
   LocalFrameView* view = frame->View();
@@ -463,7 +518,15 @@ std::optional<PaintRecord> SVGImage::PaintRecordForCurrentFrame(
 
   view->UpdateAllLifecyclePhases(DocumentUpdateReason::kSVGImage);
 
-  return view->GetPaintRecord(cull_rect);
+  if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+    UpdateCachedAnimationState();
+  }
+
+  PaintRecord record = view->GetPaintRecord(cull_rect);
+  if (!IsCorsSameOrigin()) {
+    record.SetIsReadBackDisallowed();
+  }
+  return record;
 }
 
 static bool DrawNeedsLayer(const cc::PaintFlags& flags) {
@@ -483,9 +546,30 @@ void SVGImage::DrawInternal(const DrawInfo& draw_info,
                             const cc::PaintFlags& flags,
                             const gfx::RectF& dst_rect,
                             const gfx::RectF& unzoomed_src_rect) {
+  // Compute the source-to-destination transform up front so we can reuse the
+  // scale factors for container scale computation and the canvas concat below.
+  const SkM44 src_to_dst = SkM44::RectToRect(
+      gfx::RectFToSkRect(unzoomed_src_rect), gfx::RectFToSkRect(dst_rect));
+
+  gfx::Vector2dF container_scale(1.f, 1.f);
+  if (RuntimeEnabledFeatures::SvgImageNonUniformScalingFixEnabled()) {
+    // src_to_dst is a pure scale+translate; rc(0,0) and rc(1,1) are sx, sy.
+    // Multiply by `residual_scale` to undo the rounding adjustment that was
+    // applied to `unzoomed_src_rect` in `DrawForContainer`. This recovers the
+    // scale relative to the original unzoomed source, which is what
+    // non-scaling-stroke needs.
+    const gfx::SizeF residual_scale = draw_info.CalculateResidualScale();
+    container_scale =
+        gfx::Vector2dF(src_to_dst.rc(0, 0) * residual_scale.width(),
+                       src_to_dst.rc(1, 1) * residual_scale.height());
+    // `dst_rect` is in zoomed coordinates, so we need to remove zoom from the
+    // computed scale factors.
+    container_scale.InvScale(draw_info.Zoom());
+  }
+
   const gfx::Rect cull_rect(gfx::ToEnclosingRect(unzoomed_src_rect));
   std::optional<PaintRecord> record =
-      PaintRecordForCurrentFrame(draw_info, &cull_rect);
+      PaintRecordForCurrentFrame(draw_info, container_scale, &cull_rect);
   if (!record)
     return;
 
@@ -500,8 +584,7 @@ void SVGImage::DrawInternal(const DrawInfo& draw_info,
     // without clipping, and translate accordingly.
     canvas->save();
     canvas->clipRect(gfx::RectToSkRect(gfx::ToEnclosingRect(dst_rect)));
-    canvas->concat(SkM44::RectToRect(gfx::RectFToSkRect(unzoomed_src_rect),
-                                     gfx::RectFToSkRect(dst_rect)));
+    canvas->concat(src_to_dst);
     canvas->drawPicture(std::move(*record));
     canvas->restore();
   }
@@ -513,21 +596,74 @@ void SVGImage::DrawInternal(const DrawInfo& draw_info,
 }
 
 void SVGImage::ScheduleTimelineRewind() {
-  has_pending_timeline_rewind_ = true;
+  if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+    switch (animation_state_) {
+      case AnimationState::kAnimated:
+        animation_state_ = AnimationState::kAnimatedRewindPending;
+        break;
+      case AnimationState::kAnimatedRewindPending:
+        break;
+      case AnimationState::kUnknown:
+        animation_state_ = AnimationState::kUnknownRewindPending;
+        break;
+      case AnimationState::kUnknownRewindPending:
+      case AnimationState::kNotAnimated:
+        break;
+    }
+  } else {
+    has_pending_timeline_rewind_ = true;
+  }
 }
 
 void SVGImage::FlushPendingTimelineRewind() {
-  if (!has_pending_timeline_rewind_)
-    return;
-  if (SVGSVGElement* root_element = RootElement())
-    root_element->setCurrentTime(0);
-  has_pending_timeline_rewind_ = false;
+  if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+    if (!HasPendingTimelineRewind()) {
+      return;
+    }
+    if (SVGSVGElement* root_element = RootElement()) {
+      if (!css_animations_to_reset_) {
+        css_animations_to_reset_ =
+            MakeGarbageCollected<SVGImageAnimationsToReset>();
+      }
+      // Rewinding the SVG timeline alone is not enough for CSS animations: this
+      // draw's lifecycle update can advance running CSS animations before the
+      // reset frame is sampled, so pause and resume them around the reset.
+      root_element->setCurrentTime(0);
+      root_element->GetDocument()
+          .GetDocumentAnimations()
+          .PrepareAnimationsForSVGImageReset(*css_animations_to_reset_);
+    }
+    switch (animation_state_) {
+      case AnimationState::kUnknownRewindPending:
+        animation_state_ = AnimationState::kUnknown;
+        break;
+      case AnimationState::kAnimatedRewindPending:
+        animation_state_ = AnimationState::kAnimated;
+        break;
+      case AnimationState::kUnknown:
+      case AnimationState::kNotAnimated:
+      case AnimationState::kAnimated:
+        NOTREACHED();
+    }
+  } else {
+    if (!has_pending_timeline_rewind_) {
+      return;
+    }
+    if (SVGSVGElement* root_element = RootElement()) {
+      root_element->setCurrentTime(0);
+    }
+    has_pending_timeline_rewind_ = false;
+  }
 }
 
 void SVGImage::StartAnimation() {
   SVGSVGElement* root_element = RootElement();
   if (!root_element)
     return;
+  if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled() &&
+      css_animations_to_reset_) {
+    css_animations_to_reset_.Release()->Resume();
+  }
   chrome_client_->ResumeAnimation();
   if (root_element->animationsPaused())
     root_element->unpauseAnimations();
@@ -543,11 +679,23 @@ void SVGImage::StopAnimation() {
 
 void SVGImage::ResetAnimation() {
   SVGSVGElement* root_element = RootElement();
-  if (!root_element)
+  if (!root_element) {
     return;
+  }
+
+  if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+    ScheduleTimelineRewind();
+    if (!HasPendingTimelineRewind()) {
+      return;
+    }
+  }
+
   chrome_client_->SuspendAnimation();
   root_element->pauseAnimations();
-  ScheduleTimelineRewind();
+
+  if (!RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+    ScheduleTimelineRewind();
+  }
 }
 
 void SVGImage::RestoreAnimation() {
@@ -561,12 +709,55 @@ void SVGImage::RestoreAnimation() {
   StartAnimation();
 }
 
-bool SVGImage::MaybeAnimated() {
+bool SVGImage::DetectAnimatedContent() const {
+  CHECK(RuntimeEnabledFeatures::SvgImageAnimationResetEnabled());
   SVGSVGElement* root_element = RootElement();
-  if (!root_element)
+  if (root_element) {
+    const Document& document = root_element->GetDocument();
+    if (HasSmilAnimations(document) || root_element->HasAnimations()) {
+      return true;
+    }
+    for (Element& element : ElementTraversal::DescendantsOf(*root_element)) {
+      if (element.HasAnimations()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool SVGImage::MaybeAnimated() {
+  if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+    switch (animation_state_) {
+      case AnimationState::kAnimated:
+      case AnimationState::kAnimatedRewindPending:
+        return true;
+      case AnimationState::kNotAnimated:
+        return false;
+      case AnimationState::kUnknown:
+      case AnimationState::kUnknownRewindPending:
+        break;
+    }
+
+    return DetectAnimatedContent();
+  } else {
+    SVGSVGElement* root_element = RootElement();
+    if (!root_element) {
+      return false;
+    }
+    const Document& document = root_element->GetDocument();
+    return HasSmilAnimations(document) ||
+           document.Timeline().HasPendingUpdates();
+  }
+}
+
+bool SVGImage::HasSVGForeignObject() const {
+  SVGSVGElement* root_element = RootElement();
+  if (!root_element) {
     return false;
-  const Document& document = root_element->GetDocument();
-  return HasSmilAnimations(document) || document.Timeline().HasPendingUpdates();
+  }
+  return root_element->GetDocument().IsUseCounted(
+      WebFeature::kSVGForeignObjectElement);
 }
 
 void SVGImage::ServiceAnimations(
@@ -611,6 +802,9 @@ void SVGImage::ServiceAnimations(
   // analysis of whether animations should be composited.
   frame->GetDocument()->GetDocumentAnimations().UpdateAnimations(
       DocumentLifecycle::kLayoutClean, nullptr, false);
+  if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+    UpdateCachedAnimationState();
+  }
 }
 
 void SVGImage::AdvanceAnimationForTesting() {
@@ -645,6 +839,10 @@ void SVGImage::UpdateUseCountersAfterLoad(const Document& document) const {
     if (HasSmilAnimations(root_element->GetDocument())) {
       document.CountUse(WebFeature::kSVGSMILAnimationInImageRegardlessOfCache);
     }
+    if (root_element->GetDocument().IsUseCounted(
+            WebFeature::kSVGForeignObjectElement)) {
+      document.CountUse(WebFeature::kSVGForeignObjectInImage);
+    }
   }
 
   if (did_encounter_xsl_) {
@@ -652,25 +850,58 @@ void SVGImage::UpdateUseCountersAfterLoad(const Document& document) const {
   }
 }
 
-void SVGImage::MaybeRecordSvgImageProcessingTime(const Document& document) {
-  if (data_change_count_ > 0) {
-    document.MaybeRecordSvgImageProcessingTime(data_change_count_,
-                                               data_change_elapsed_time_);
-    data_change_count_ = 0;
-    data_change_elapsed_time_ = base::TimeDelta();
-  }
-}
-
-Element* SVGImage::GetResourceElement(const AtomicString& id) const {
+Element* SVGImage::GetResourceElement(
+    base::PassKey<ExternalSVGResourceImageContent>,
+    const AtomicString& id) const {
   if (!document_host_) {
     return nullptr;
   }
   return GetFrame()->GetDocument()->getElementById(id);
 }
 
+void SVGImage::UpdateLifecycleForUse(
+    base::PassKey<ExternalSVGResourceImageContent>) {
+  if (!document_host_) {
+    return;
+  }
+  // Temporarily disable change notifications triggered by the lifecycle
+  // update.
+  ImageObserverDisabler disable_image_observer(this);
+  GetFrame()->View()->UpdateAllLifecyclePhasesExceptPaint(
+      DocumentUpdateReason::kSVGImage);
+}
+
 void SVGImage::NotifyAsyncLoadCompleted() {
   if (GetImageObserver())
     GetImageObserver()->AsyncLoadCompleted(this);
+}
+
+bool SVGImage::HasPendingTimelineRewind() const {
+  CHECK(RuntimeEnabledFeatures::SvgImageAnimationResetEnabled());
+  return animation_state_ == AnimationState::kUnknownRewindPending ||
+         animation_state_ == AnimationState::kAnimatedRewindPending;
+}
+
+void SVGImage::UpdateCachedAnimationState() {
+  CHECK(RuntimeEnabledFeatures::SvgImageAnimationResetEnabled());
+  switch (animation_state_) {
+    case AnimationState::kAnimated:
+    case AnimationState::kAnimatedRewindPending:
+    case AnimationState::kNotAnimated:
+      return;
+    case AnimationState::kUnknown:
+    case AnimationState::kUnknownRewindPending:
+      break;
+  }
+
+  if (DetectAnimatedContent()) {
+    animation_state_ = animation_state_ == AnimationState::kUnknownRewindPending
+                           ? AnimationState::kAnimatedRewindPending
+                           : AnimationState::kAnimated;
+    return;
+  }
+
+  animation_state_ = AnimationState::kNotAnimated;
 }
 
 Image::SizeAvailability SVGImage::DataChanged(bool all_data_received) {
@@ -684,7 +915,6 @@ Image::SizeAvailability SVGImage::DataChanged(bool all_data_received) {
     return document_host_ ? kSizeAvailable : kSizeUnavailable;
 
   SCOPED_BLINK_UMA_HISTOGRAM_TIMER_HIGHRES("Blink.SVGImage.DataChanged");
-  base::ElapsedTimer elapsed_timer;
 
   CHECK(!document_host_);
   chrome_client_ = MakeGarbageCollected<SVGImageChromeClient>(this);
@@ -708,7 +938,7 @@ Image::SizeAvailability SVGImage::DataChanged(bool all_data_received) {
   // SVGImage objects, but we're safe now, because SVGImage can only be
   // loaded by a top-level document.
   document_host_ = MakeGarbageCollected<IsolatedSVGDocumentHost>(
-      *chrome_client_, *agent_group_scheduler_, Data(),
+      *chrome_client_, *agent_group_scheduler_, Data(), NullUrl(),
       blink::BindOnce(&SVGImage::NotifyAsyncLoadCompleted,
                       weak_ptr_factory_.GetWeakPtr()),
       settings_to_use, color_maps,
@@ -722,9 +952,6 @@ Image::SizeAvailability SVGImage::DataChanged(bool all_data_received) {
   intrinsic_size_ = PhysicalSize::FromSizeFFloor(
       gfx::SizeF(root_element->IntrinsicWidth().value_or(0),
                  root_element->IntrinsicHeight().value_or(0)));
-
-  ++data_change_count_;
-  data_change_elapsed_time_ += elapsed_timer.Elapsed();
 
   if (!document_host_->IsLoaded()) {
     return kSizeAvailableAndLoadingAsynchronously;
@@ -741,7 +968,8 @@ String SVGImage::FilenameExtension() const {
 }
 
 const AtomicString& SVGImage::MimeType() const {
-  DEFINE_STATIC_LOCAL(const AtomicString, svg_mime_type, ("image/svg+xml"));
+  DEFINE_STATIC_LOCAL(const AtomicString, svg_mime_type,
+                      (AtomicString::FromLiteral<"image/svg+xml">()));
   return svg_mime_type;
 }
 

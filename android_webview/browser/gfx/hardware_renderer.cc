@@ -23,6 +23,7 @@
 #include "android_webview/browser/gfx/viz_compositor_thread_runner_webview.h"
 #include "android_webview/common/aw_features.h"
 #include "android_webview/common/aw_switches.h"
+#include "android_webview/common/crash_reporter/crash_keys.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/feature_list.h"
@@ -31,8 +32,10 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/trace_event/trace_event.h"
+#include "components/crash/core/common/crash_key.h"
 #include "components/viz/common/display/renderer_settings.h"
 #include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
@@ -173,20 +176,23 @@ class HardwareRenderer::OnViz : public viz::DisplayClient {
                      std::vector<pid_t>* rendering_thread_ids,
                      base::TimeDelta* preferred_frame_interval);
   void RemoveOverlaysOnViz();
-  void MarkAllowContextLossOnViz();
 
   OverlayProcessorWebView* overlay_processor() {
     return overlay_processor_webview_;
   }
 
   // viz::DisplayClient overrides.
-  void DisplayOutputSurfaceLost() override;
+  void DisplayOutputSurfaceLost() override {
+    // Context loss is already handled deterministically on RenderThread via
+    // HardwareRenderer::CrashOnContextLoss(). So there is no need to handle it
+    // on Viz thread.
+  }
   void DisplayWillDrawAndSwap(
       bool will_draw_and_swap,
       viz::AggregatedRenderPassList* render_passes) override;
   void DisplayDidDrawAndSwap() override {}
   void DisplayDidReceiveCALayerParams(
-      const gfx::CALayerParams& ca_layer_params) override {}
+      gfx::CALayerParams ca_layer_params) override {}
   void DisplayDidCompleteSwapWithSize(const gfx::Size& pixel_size) override {}
   void DisplayAddChildWindowToBrowser(
       gpu::SurfaceHandle child_window) override {}
@@ -205,8 +211,6 @@ class HardwareRenderer::OnViz : public viz::DisplayClient {
   std::unique_ptr<viz::HitTestAggregator> hit_test_aggregator_;
   viz::SurfaceId child_surface_id_;
   const bool viz_frame_submission_;
-  const bool use_new_invalidate_heuristic_;
-  bool expect_context_loss_ = false;
 
   // Initialized in ctor and never changes, so it's safe to access from both
   // threads. Can be null, if overlays are disabled.
@@ -224,9 +228,7 @@ HardwareRenderer::OnViz::OnViz(
     const scoped_refptr<RootFrameSink>& root_frame_sink)
     : without_gpu_(root_frame_sink),
       frame_sink_id_(without_gpu_->root_frame_sink_id()),
-      viz_frame_submission_(::features::IsUsingVizFrameSubmissionForWebView()),
-      use_new_invalidate_heuristic_(
-          ::features::UseWebViewNewInvalidateHeuristic()) {
+      viz_frame_submission_(::features::IsUsingVizFrameSubmissionForWebView()) {
   DCHECK_CALLED_ON_VALID_THREAD(viz_thread_checker_);
 
   std::unique_ptr<viz::DisplayCompositorMemoryAndTaskController>
@@ -388,72 +390,69 @@ void HardwareRenderer::OnViz::DrawAndSwapOnViz(
   const auto& local_surface_id =
       without_gpu_->SubmitRootCompositorFrame(std::move(frame));
 
-  if (use_new_invalidate_heuristic_) {
-    auto root_surface_id =
-        viz::SurfaceId(without_gpu_->root_frame_sink_id(), local_surface_id);
+  auto root_surface_id =
+      viz::SurfaceId(without_gpu_->root_frame_sink_id(), local_surface_id);
 
-    const auto& current_frame_id = child_frame->begin_frame_args.frame_id;
-    const auto& root_frame_sink_id = root_surface_id.frame_sink_id();
-    const auto& child_frame_sink_id = child_surface_id_.frame_sink_id();
+  const auto& current_frame_id = child_frame->begin_frame_args.frame_id;
+  const auto& root_frame_sink_id = root_surface_id.frame_sink_id();
+  const auto& child_frame_sink_id = child_surface_id_.frame_sink_id();
 
-    // Each OnDraw on UI we get new ChildFrame. Without OnDraw we can't modify
-    // contents of the webview or it will break HWUI damage tracking, so only
-    // commit if the frame is new.
-    const bool commit_child_frames = !child_frame->rendered;
+  // Each OnDraw on UI we get new ChildFrame. Without OnDraw we can't modify
+  // contents of the webview or it will break HWUI damage tracking, so only
+  // commit if the frame is new.
+  const bool commit_child_frames = !child_frame->rendered;
 
-    base::flat_set<viz::SurfaceId> manual_surfaces;
-    auto commit_predicate = [&](const viz::SurfaceId& surface_id,
-                                const viz::BeginFrameId& frame_id) {
-      const bool is_root_surface =
-          surface_id.frame_sink_id() == root_frame_sink_id;
-      const bool is_main_renderer_surface =
-          surface_id.frame_sink_id() == child_frame_sink_id;
+  base::flat_set<viz::SurfaceId> manual_surfaces;
+  auto commit_predicate = [&](const viz::SurfaceId& surface_id,
+                              const viz::BeginFrameId& frame_id) {
+    const bool is_root_surface =
+        surface_id.frame_sink_id() == root_frame_sink_id;
+    const bool is_main_renderer_surface =
+        surface_id.frame_sink_id() == child_frame_sink_id;
 
-      // If we have uncommitted main renderer frame, `commit_child_frames`
-      // must be true.
-      CHECK(!is_main_renderer_surface || commit_child_frames);
+    // If we have uncommitted main renderer frame, `commit_child_frames`
+    // must be true.
+    CHECK(!is_main_renderer_surface || commit_child_frames);
 
-      if (!commit_child_frames) {
-        // Commit only root frame, all child surfaces can be committed only
-        // if we did have Draw on UI thread.
-        return is_root_surface;
-      }
+    if (!commit_child_frames) {
+      // Commit only root frame, all child surfaces can be committed only
+      // if we did have Draw on UI thread.
+      return is_root_surface;
+    }
 
-      // Always commit frame from different begin frame sources, because we
-      // can't order with them.
-      if (frame_id.source_id != current_frame_id.source_id) {
-        // We always should have single source_id except for the manual
-        // acks.
-        DCHECK_EQ(frame_id.source_id, viz::BeginFrameArgs::kManualSourceId);
+    // Always commit frame from different begin frame sources, because we
+    // can't order with them.
+    if (frame_id.source_id != current_frame_id.source_id) {
+      // We always should have single source_id except for the manual
+      // acks.
+      DCHECK_EQ(frame_id.source_id, viz::BeginFrameArgs::kManualSourceId);
 
-        // For manual acks commit only one frame at time to avoid excessive
-        // frame drops.
-        auto [_, inserted] = manual_surfaces.insert(surface_id);
-        return inserted;
-      }
+      // For manual acks commit only one frame at time to avoid excessive
+      // frame drops.
+      auto [_, inserted] = manual_surfaces.insert(surface_id);
+      return inserted;
+    }
 
-      // Commit all frames that are older than current one.
-      if (frame_id.sequence_number < current_frame_id.sequence_number) {
-        return true;
-      }
+    // Commit all frames that are older than current one.
+    if (frame_id.sequence_number < current_frame_id.sequence_number) {
+      return true;
+    }
 
-      // All clients except main renderer and root surface are frame behind.
-      const bool is_frame_behind =
-          !is_main_renderer_surface && !is_root_surface;
+    // All clients except main renderer and root surface are frame behind.
+    const bool is_frame_behind = !is_main_renderer_surface && !is_root_surface;
 
-      // If this surface is not frame behind, commit it for current frame
-      // too.
-      if (!is_frame_behind &&
-          frame_id.sequence_number == current_frame_id.sequence_number) {
-        return true;
-      }
+    // If this surface is not frame behind, commit it for current frame
+    // too.
+    if (!is_frame_behind &&
+        frame_id.sequence_number == current_frame_id.sequence_number) {
+      return true;
+    }
 
-      return false;
-    };
+    return false;
+  };
 
-    GetFrameSinkManager()->surface_manager()->CommitFramesInRangeRecursively(
-        viz::SurfaceRange(root_surface_id), commit_predicate);
-  }
+  GetFrameSinkManager()->surface_manager()->CommitFramesInRangeRecursively(
+      viz::SurfaceRange(root_surface_id), commit_predicate);
 
   if (root_local_surface_id_ != local_surface_id) {
     root_local_surface_id_ = local_surface_id;
@@ -505,23 +504,11 @@ void HardwareRenderer::OnViz::RemoveOverlaysOnViz() {
   }
 }
 
-void HardwareRenderer::OnViz::MarkAllowContextLossOnViz() {
-  DCHECK_CALLED_ON_VALID_THREAD(viz_thread_checker_);
-  expect_context_loss_ = true;
-}
-
 viz::FrameSinkManagerImpl* HardwareRenderer::OnViz::GetFrameSinkManager() {
   DCHECK_CALLED_ON_VALID_THREAD(viz_thread_checker_);
   return VizCompositorThreadRunnerWebView::GetInstance()->GetFrameSinkManager();
 }
 
-void HardwareRenderer::OnViz::DisplayOutputSurfaceLost() {
-  DCHECK_CALLED_ON_VALID_THREAD(viz_thread_checker_);
-  if (!expect_context_loss_) {
-    // Android WebView does not handle real context loss.
-    LOG(FATAL) << "Render thread context loss";
-  }
-}
 
 void HardwareRenderer::OnViz::DisplayWillDrawAndSwap(
     bool will_draw_and_swap,
@@ -589,19 +576,6 @@ ChildFrameQueue HardwareRenderer::WaitAndPruneFrameQueue(
   return pruned_frames;
 }
 
-bool HardwareRendererDrawParams::operator==(
-    const HardwareRendererDrawParams& other) const {
-  return clip_left == other.clip_left && clip_top == other.clip_top &&
-         clip_right == other.clip_right && clip_bottom == other.clip_bottom &&
-         width == other.width && height == other.height &&
-         color_space == other.color_space &&
-         UNSAFE_TODO(!memcmp(transform, other.transform, sizeof(transform)));
-}
-
-bool HardwareRendererDrawParams::operator!=(
-    const HardwareRendererDrawParams& other) const {
-  return !(*this == other);
-}
 
 HardwareRenderer::HardwareRenderer(RenderThreadManager* state,
                                    RootFrameSinkGetter root_frame_sink_getter,
@@ -636,9 +610,6 @@ void HardwareRenderer::InitializeOnViz(
 
 HardwareRenderer::~HardwareRenderer() {
   DCHECK_CALLED_ON_VALID_THREAD(render_thread_checker_);
-  // Do not crash for context loss during destruction. It's possible functor is
-  // being destroyed due to an already-detected lost context.
-  MarkAllowContextLoss();
   output_surface_provider_.shared_context_state()->MakeCurrent(nullptr);
   VizCompositorThreadRunnerWebView::GetInstance()->ScheduleOnVizAndBlock(
       base::DoNothingWithBoundArgs(std::move(on_viz_)));
@@ -647,7 +618,7 @@ HardwareRenderer::~HardwareRenderer() {
   if (child_frame_) {
     render_thread_manager_->PostParentDrawDataToChildCompositorOnRT(
         ParentCompositorDrawConstraints(), child_frame_->frame_sink_id,
-        viz::FrameTimingDetailsMap(), 0u, preferred_frame_interval_);
+        viz::FrameTimingDetailsMap(), preferred_frame_interval_);
   }
   for (auto& child_frame : child_frame_queue_) {
     child_frame->WaitOnFutureIfNeeded();
@@ -682,9 +653,12 @@ void HardwareRenderer::DrawAndSwap(
   // Ensure that the context is synced from external and synced back before
   // returning. This is only necessary when using ANGLE to keep its internals
   // synced with the external context
-  ScopedAcquireExternalContext scoped_acquire(
-      output_surface_provider_.shared_context_state().get(),
-      output_surface_provider_.gl_surface().get(), IsUsingANGLEOverGL());
+  std::optional<ScopedAcquireExternalContext> scoped_acquire;
+  if (output_surface_provider_.gl_surface()) {
+    scoped_acquire.emplace(
+        output_surface_provider_.shared_context_state().get(),
+        output_surface_provider_.gl_surface().get(), IsUsingANGLEOverGL());
+  }
 
   viz::FrameTimingDetailsMap timing_details;
 
@@ -715,7 +689,7 @@ void HardwareRenderer::DrawAndSwap(
       // TODO(vasilyt): Move frame timing details delivery over to
       // RootFrameSink.
       render_thread_manager_->PostParentDrawDataToChildCompositorOnRT(
-          draw_constraints, viz::FrameSinkId(), viz::FrameTimingDetailsMap(), 0,
+          draw_constraints, viz::FrameSinkId(), viz::FrameTimingDetailsMap(),
           preferred_frame_interval_);
     }
     return;
@@ -725,8 +699,10 @@ void HardwareRenderer::DrawAndSwap(
                  params.clip_right - params.clip_left,
                  params.clip_bottom - params.clip_top);
 
-  output_surface_provider_.gl_surface()->RecalculateClipAndTransform(
-      &viewport, &clip, &transform);
+  if (output_surface_provider_.gl_surface()) {
+    output_surface_provider_.gl_surface()->RecalculateClipAndTransform(
+        &viewport, &clip, &transform);
+  }
 
   // Reset Skia's state if not using ANGLE. For ANGLE, it is in general not
   // necessary as ANGLE will restore GL context state for us as long as Chrome
@@ -749,6 +725,7 @@ void HardwareRenderer::DrawAndSwap(
   auto* overlay_processor = on_viz_->overlay_processor();
   const bool can_use_overlays =
       overlays_params.overlays_mode == OverlaysParams::Mode::Enabled &&
+      output_surface_provider_.gl_surface() &&
       !output_surface_provider_.gl_surface()->IsDrawingToFBO();
   if (can_use_overlays && overlay_processor) {
     DCHECK(overlays_params.get_surface_control);
@@ -764,9 +741,11 @@ void HardwareRenderer::DrawAndSwap(
 
   MergeTransactionIfNeeded(overlays_params.merge_transaction);
 
-  output_surface_provider_.gl_surface()->MaybeDidPresent(
-      gfx::PresentationFeedback(base::TimeTicks::Now(), base::TimeDelta(),
-                                0 /* flags */));
+  if (output_surface_provider_.gl_surface()) {
+    output_surface_provider_.gl_surface()->MaybeDidPresent(
+        gfx::PresentationFeedback(base::TimeTicks::Now(), base::TimeDelta(),
+                                  0 /* flags */));
+  }
 
   // Implement proper damage tracking, then deliver FrameTimingDetails
   // through the common begin frame path.
@@ -791,7 +770,7 @@ void HardwareRenderer::DrawAndSwap(
     // here.
     render_thread_manager_->PostParentDrawDataToChildCompositorOnRT(
         draw_constraints, child_frame_->frame_sink_id,
-        std::move(timing_details), 0, preferred_frame_interval_);
+        std::move(timing_details), preferred_frame_interval_);
   }
 
   // If using ANGLE we have not reset Skia's state at the beginning of the draw,
@@ -804,6 +783,7 @@ void HardwareRenderer::DrawAndSwap(
   // doing it here would be redundant).
   if (gl::GLSurfaceEGL::GetGLDisplayEGL()
           ->IsANGLEExternalContextAndSurfaceSupported() &&
+      output_surface_provider_.gl_surface() &&
       output_surface_provider_.gl_surface()->IsDrawingToFBO()) {
     DCHECK(output_surface_provider_.shared_context_state());
     output_surface_provider_.shared_context_state()
@@ -832,20 +812,21 @@ void HardwareRenderer::MergeTransactionIfNeeded(
   }
 }
 
-void HardwareRenderer::AbandonContext() {
-  MarkAllowContextLoss();
-  output_surface_provider_.shared_context_state()->MarkContextLost(
-      gpu::error::ContextLostReason::kUnknown);
-}
+void HardwareRenderer::CrashOnContextLoss() {
+  DCHECK_CALLED_ON_VALID_THREAD(render_thread_checker_);
 
-void HardwareRenderer::MarkAllowContextLoss() {
-  if (on_viz_) {
-    VizCompositorThreadRunnerWebView::GetInstance()->task_runner()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&HardwareRenderer::OnViz::MarkAllowContextLossOnViz,
-                       base::Unretained(on_viz_.get())));
+  auto* context_state = output_surface_provider_.shared_context_state().get();
+  if (context_state && context_state->context_lost()) {
+    if (auto reason = context_state->context_lost_reason()) {
+      static ::crash_reporter::CrashKeyString<10> reason_key(
+          crash_keys::kContextLossReason);
+      reason_key.Set(base::NumberToString(static_cast<int>(*reason)));
+    }
+
+    // TODO(crbug.com/40143203): Debugging contexts loss crash on RenderThread
+    // to understand the reason of context lost.
+    LOG(FATAL) << "Non owned context lost!";
   }
-  output_surface_provider_.MarkAllowContextLoss();
 }
 
 void HardwareRenderer::CommitFrame() {

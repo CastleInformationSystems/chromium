@@ -12,7 +12,6 @@ import 'chrome://resources/ash/common/cr_elements/cr_dialog/cr_dialog.js';
 import 'chrome://resources/ash/common/cr_elements/cr_link_row/cr_link_row.js';
 import '../settings_shared.css.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import type {CrDialogElement} from 'chrome://resources/ash/common/cr_elements/cr_dialog/cr_dialog.js';
 import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
 import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
@@ -22,7 +21,8 @@ import {castExists} from '../assert_extras.js';
 import {DeepLinkingMixin} from '../common/deep_linking_mixin.js';
 import {RouteOriginMixin} from '../common/route_origin_mixin.js';
 import {Setting} from '../mojom-webui/setting.mojom-webui.js';
-import type {Route} from '../router.js';
+import type {Route} from '../os_settings_routes.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 import {Router, routes} from '../router.js';
 
 import type {AndroidAppsInfo} from './android_apps_browser_proxy.js';
@@ -76,8 +76,8 @@ export class SettingsAndroidAppsSubpageElement extends
     };
   }
 
-  androidAppsInfo: AndroidAppsInfo;
-  isArcVmManageUsbAvailable: boolean;
+  declare androidAppsInfo: AndroidAppsInfo;
+  declare isArcVmManageUsbAvailable: boolean;
 
   // DeepLinkingMixin override
   override supportedSettingIds = new Set<Setting>([
@@ -85,8 +85,8 @@ export class SettingsAndroidAppsSubpageElement extends
     Setting.kRemovePlayStore,
   ]);
 
-  private dialogBody_: string;
-  private playStoreEnabled_: boolean;
+  declare private dialogBody_: string;
+  declare private playStoreEnabled_: boolean;
 
   constructor() {
     super();
@@ -126,7 +126,7 @@ export class SettingsAndroidAppsSubpageElement extends
   }
 
   private allowRemove_(): boolean {
-    return this.prefs.arc.enabled.enforcement !==
+    return this.getPref<boolean>('arc.enabled').enforcement !==
         chrome.settingsPrivate.Enforcement.ENFORCED;
   }
 

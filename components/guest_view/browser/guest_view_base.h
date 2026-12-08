@@ -30,11 +30,18 @@
 #include "content/public/common/child_process_id.h"
 #include "third_party/blink/public/common/page/drag_operation.h"
 #include "third_party/blink/public/mojom/page/draggable_region.mojom-forward.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/size_f.h"
 
 namespace content {
 struct DropData;
 class NavigationHandle;
 class RenderFrameHost;
+}
+
+namespace url {
+class Origin;
 }
 
 namespace guest_view {
@@ -239,8 +246,10 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
   // Returns the URL of the owner RenderFrameHost's last committed URL.
   const GURL& GetOwnerLastCommittedURL() const;
 
-  // Returns the URL of the owner RenderFrameHost's SiteInstance.
-  const GURL& GetOwnerSiteURL() const;
+  // Returns a URL representing the owner RenderFrameHost's origin, derived from
+  // its last committed origin. For opaque origins (e.g., sandboxed frames),
+  // uses the precursor tuple origin.
+  GURL GetOwnerSiteURL() const;
 
   // Returns the host of the owner WebContents. If the owner RenderFrameHost is
   // for an extension, returns the host of its URL, which is an extension ID. If
@@ -283,10 +292,11 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
   // permission requests of the given `type`.
   virtual bool IsPermissionRequestable(ContentSettingsType type) const;
 
-  // If the GuestView overrides |type|, returns the permission result of |type|.
-  // Otherwise, returns nullopt.
+  // If the GuestView overrides the permission result for `type` and
+  // `requesting_origin`, returns that result. Otherwise, returns nullopt.
   virtual std::optional<content::PermissionResult> OverridePermissionResult(
-      ContentSettingsType type) const;
+      ContentSettingsType type,
+      const url::Origin& requesting_origin) const;
 
   content::RenderFrameHost* GetGuestMainFrame() const;
 
@@ -305,6 +315,10 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
   GetCreateParams() const;
 
   zoom::ZoomController* GetZoomController() const;
+
+  // Gets the zoom controller corresponding to the owner's web contents and
+  // the outermost main frame of the owner RFH.
+  zoom::ZoomController* GetEmbedderZoomController();
 
   // Convenience method for `CreateInnerPage` implementations when not creating
   // a guest.
@@ -335,6 +349,9 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
   content::RenderFrameHost* GetProspectiveOuterDocument() override;
 
   // WebContentsDelegate implementation.
+  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+      content::WebContents* source,
+      const input::NativeWebKeyboardEvent& event) override;
   bool HandleKeyboardEvent(content::WebContents* source,
                            const input::NativeWebKeyboardEvent& event) override;
 
@@ -430,6 +447,18 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
   // is represented as an int).
   double PhysicalPixelsToLogicalPixels(int physical_pixels) const;
 
+  // Whether autosize constraints, and the sizes reported due to autosize, are
+  // in the embedder's logical (CSS) pixels rather than physical pixels. True
+  // iff `kGuestViewAutoSizeInLogicalPixels` is enabled. If so, sizes reported
+  // due to autosize should be converted with AutoSizeToLogicalPixels().
+  static bool AutoSizeUsesLogicalPixels();
+
+  // Converts a size passed to GuestSizeChangedDueToAutoSize() from physical to
+  // logical pixels. Sizes within the physical constraints (which include all
+  // autosize results) are clamped to the logical constraints, so rounding can't
+  // push them outside.
+  gfx::SizeF AutoSizeToLogicalPixels(const gfx::Size& physical_size) const;
+
   void SetGuestZoomLevelToMatchEmbedder();
 
   // Returns true if the given navigation occurs within this guest.
@@ -466,7 +495,7 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
   void GuestResizeDueToAutoResize(const gfx::Size& new_size) final;
   void GuestUpdateWindowPreferredSize(const gfx::Size& pref_size) final;
   content::GuestPageHolder* GuestCreateNewWindow(
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const GURL& url,
       const std::string& main_frame_name,
       content::RenderFrameHost* opener,
@@ -482,6 +511,8 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
       content::RenderFrameHost* render_frame_host,
       const url::Origin& security_origin,
       blink::mojom::MediaStreamType type) override;
+  bool GuestShouldAllowRendererInitiatedCrossProcessNavigation(
+      bool is_outermost_main_frame_navigation) override;
 
   // WebContentsDelegate implementation.
   void ActivateContents(content::WebContents* contents) final;
@@ -632,6 +663,12 @@ class GuestViewBase : public content::BrowserPluginGuestDelegate,
 
   // The minimum size constraints of the container element in autosize mode.
   gfx::Size min_auto_size_;
+
+  // If AutoSizeUsesLogicalPixels(), the autosize constraints as given, in
+  // logical pixels. `min_auto_size_` and `max_auto_size_` then hold them
+  // converted to physical pixels at the embedder's current zoom.
+  gfx::Size logical_min_auto_size_;
+  gfx::Size logical_max_auto_size_;
 
   // The size that will be used when autosize mode is disabled.
   gfx::Size normal_size_;

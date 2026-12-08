@@ -58,16 +58,6 @@ export class ModuleHeaderElement extends CrLitElement {
   accessor moreActionsText: string = '';
   accessor hideCustomize: boolean = false;
 
-  private hideDismissAction_: boolean =
-      loadTimeData.getBoolean('hideDismissModules');
-
-  protected get visibleMenuItems_(): MenuItem[] {
-    if (this.hideDismissAction_) {
-      return this.menuItems.filter(item => item.action !== 'dismiss');
-    }
-    return this.menuItems;
-  }
-
   protected onButtonClick_(e: Event) {
     const action = (e.currentTarget as HTMLElement).dataset['action'];
     assert(action);
@@ -88,6 +78,12 @@ export class ModuleHeaderElement extends CrLitElement {
 
   protected showDivider_(): boolean {
     return this.menuItems?.length > 0;
+  }
+
+  protected getTuneIcon_(): string {
+    return loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'modules:tune' :
+        'modules:tune-old';
   }
 }
 

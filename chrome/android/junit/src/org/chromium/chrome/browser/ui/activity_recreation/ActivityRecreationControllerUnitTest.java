@@ -5,6 +5,7 @@
 package org.chromium.chrome.browser.ui.activity_recreation;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.any;
@@ -13,6 +14,7 @@ import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import static org.chromium.chrome.browser.ui.activity_recreation.ActivityRecreationController.ACTIVITY_RECREATION_UI_STATE;
@@ -22,26 +24,32 @@ import static org.chromium.chrome.browser.ui.activity_recreation.ActivityRecreat
 import android.content.Context;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Parcel;
 import android.os.PersistableBundle;
+import android.view.View;
 
 import androidx.test.core.app.ApplicationProvider;
 
-import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ActivityTabProvider;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider.LayoutStateObserver;
 import org.chromium.chrome.browser.layouts.LayoutType;
@@ -49,7 +57,9 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.ui.ExclusiveAccessManager;
 import org.chromium.components.embedder_support.view.ContentView;
+import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.OmniboxFocusReason;
+import org.chromium.components.omnibox.TextSelection;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.base.ViewAndroidDelegate;
@@ -63,23 +73,32 @@ public class ActivityRecreationControllerUnitTest {
     @Mock private Handler mHandler;
     @Mock private Tab mActivityTab;
     @Mock private WebContents mWebContents;
-    @Mock private ContentView mContentView;
     @Mock private KeyboardVisibilityDelegate mKeyboardVisibilityDelegate;
     @Mock private Bundle mSavedInstanceState;
     @Mock private ExclusiveAccessManager mExclusiveAccessManager;
+    @Captor private ArgumentCaptor<LayoutStateObserver> mLayoutStateObserverCaptor;
+    @Captor private ArgumentCaptor<Runnable> mRunnableCaptor;
+    @Captor private ArgumentCaptor<AutocompleteInput> mAutocompleteInputCaptor;
 
+    private ContentView mContentView;
+    private View mSidePanelView;
     private final ActivityTabProvider mActivityTabProvider = new ActivityTabProvider();
     private ActivityRecreationController mActivityRecreationController;
+    private @Nullable View mSidePanelContentView;
 
     @Before
     public void setUp() {
         Context context = ApplicationProvider.getApplicationContext();
+        mContentView = ContentView.createContentView(context, /* webContents= */ null);
+        mSidePanelView = new View(context);
+        // A detached view is in touch mode on newer SDKs.
+        mSidePanelView.setFocusableInTouchMode(true);
         ViewAndroidDelegate viewAndroidDelegate =
                 ViewAndroidDelegate.createBasicDelegate(mContentView);
-        KeyboardVisibilityDelegate.setInstance(mKeyboardVisibilityDelegate);
+        KeyboardVisibilityDelegate.setInstanceForTesting(mKeyboardVisibilityDelegate);
         mActivityTabProvider.setForTesting(mActivityTab);
 
-        doNothing().when(mToolbarManager).setUrlBarFocusAndText(anyBoolean(), anyInt(), any());
+        doNothing().when(mToolbarManager).beginFuseboxInput(any());
         doNothing().when(mLayoutManager).addObserver(any());
         doReturn(true).when(mLayoutManager).isLayoutStartingToShow(LayoutType.BROWSING);
         doReturn(context).when(mActivityTab).getContext();
@@ -93,11 +112,6 @@ public class ActivityRecreationControllerUnitTest {
         doReturn("").when(mToolbarManager).getUrlBarTextWithoutAutocomplete();
 
         initializeController();
-    }
-
-    @After
-    public void tearDown() {
-        KeyboardVisibilityDelegate.setInstance(null);
     }
 
     @Test
@@ -138,7 +152,7 @@ public class ActivityRecreationControllerUnitTest {
     public void testSaveUiState_keyboardVisibleOnWebContentsFocus() {
         Bundle bundle = new Bundle();
         doReturn(true).when(mWebContents).isFocusedElementEditable();
-        doReturn(true).when(mKeyboardVisibilityDelegate).isKeyboardShowing(any());
+        doReturn(true).when(mKeyboardVisibilityDelegate).isKeyboardObscuring(any());
         mActivityRecreationController.prepareUiState();
         mActivityRecreationController.saveUiState(bundle);
 
@@ -146,7 +160,7 @@ public class ActivityRecreationControllerUnitTest {
         Assert.assertNotNull("UI state should be saved", uiState);
         assertTrue("Soft keyboard should be shown", uiState.mIsKeyboardShown);
         verify(mWebContents).isFocusedElementEditable();
-        verify(mKeyboardVisibilityDelegate).isKeyboardShowing(mContentView);
+        verify(mKeyboardVisibilityDelegate).isKeyboardObscuring(mContentView);
     }
 
     @Test
@@ -154,7 +168,7 @@ public class ActivityRecreationControllerUnitTest {
         Bundle bundle1 = new Bundle();
         Bundle bundle2 = new Bundle();
         doReturn(true).when(mWebContents).isFocusedElementEditable();
-        doReturn(true).when(mKeyboardVisibilityDelegate).isKeyboardShowing(any());
+        doReturn(true).when(mKeyboardVisibilityDelegate).isKeyboardObscuring(any());
         mActivityRecreationController.prepareUiState();
         mActivityRecreationController.saveUiState(bundle1);
 
@@ -164,7 +178,7 @@ public class ActivityRecreationControllerUnitTest {
 
         // Simulate a second invocation of Activity#onSaveInstanceState.
         doReturn(true).when(mWebContents).isFocusedElementEditable();
-        doReturn(false).when(mKeyboardVisibilityDelegate).isKeyboardShowing(any());
+        doReturn(false).when(mKeyboardVisibilityDelegate).isKeyboardObscuring(any());
         mActivityRecreationController.saveUiState(bundle2);
 
         uiState = bundle2.getParcelable(ACTIVITY_RECREATION_UI_STATE);
@@ -172,13 +186,13 @@ public class ActivityRecreationControllerUnitTest {
         assertTrue("Soft keyboard should be shown", uiState.mIsKeyboardShown);
 
         verify(mWebContents).isFocusedElementEditable();
-        verify(mKeyboardVisibilityDelegate).isKeyboardShowing(mContentView);
+        verify(mKeyboardVisibilityDelegate).isKeyboardObscuring(mContentView);
     }
 
     @Test
     public void testSaveUiState_tabSwitcherVisible() {
         Bundle bundle = new Bundle();
-        doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.TAB_SWITCHER);
+        doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.HUB);
         mActivityRecreationController.prepareUiState();
         mActivityRecreationController.saveUiState(bundle);
         ActivityRecreationUiState uiState = bundle.getParcelable(ACTIVITY_RECREATION_UI_STATE);
@@ -191,12 +205,92 @@ public class ActivityRecreationControllerUnitTest {
         Bundle bundle = new Bundle();
         doReturn(false).when(mToolbarManager).isUrlBarFocused();
         doReturn(false).when(mWebContents).isFocusedElementEditable();
-        doReturn(false).when(mKeyboardVisibilityDelegate).isKeyboardShowing(any());
-        doReturn(false).when(mLayoutManager).isLayoutVisible(LayoutType.TAB_SWITCHER);
+        doReturn(false).when(mKeyboardVisibilityDelegate).isKeyboardObscuring(any());
+        doReturn(false).when(mLayoutManager).isLayoutVisible(LayoutType.HUB);
         mActivityRecreationController.prepareUiState();
         mActivityRecreationController.saveUiState(bundle);
         ActivityRecreationUiState uiState = bundle.getParcelable(ACTIVITY_RECREATION_UI_STATE);
         Assert.assertNull("UI state should not be saved", uiState);
+    }
+
+    @Test
+    public void testSaveUiState_sidePanelFocused() {
+        Bundle bundle = new Bundle();
+        mSidePanelContentView = mSidePanelView;
+        assertTrue(mSidePanelView.requestFocus());
+        mActivityRecreationController.prepareUiState();
+        mActivityRecreationController.saveUiState(bundle);
+        ActivityRecreationUiState uiState = bundle.getParcelable(ACTIVITY_RECREATION_UI_STATE);
+        Assert.assertNotNull("UI state should be saved", uiState);
+        assertTrue("Side panel should be focused", uiState.mIsSidePanelFocused);
+    }
+
+    @Test
+    public void testSaveUiState_sidePanelNotFocused() {
+        Bundle bundle = new Bundle();
+        mSidePanelContentView = mSidePanelView;
+        assertFalse(mSidePanelView.hasFocus());
+        mActivityRecreationController.prepareUiState();
+        mActivityRecreationController.saveUiState(bundle);
+        ActivityRecreationUiState uiState = bundle.getParcelable(ACTIVITY_RECREATION_UI_STATE);
+        Assert.assertNull("UI state should not be saved", uiState);
+    }
+
+    @Test
+    public void testUiState_sidePanelFocused_parcelRoundTrip() {
+        ActivityRecreationUiState uiState = new ActivityRecreationUiState();
+        uiState.mIsSidePanelFocused = true;
+        Parcel parcel = Parcel.obtain();
+        uiState.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        ActivityRecreationUiState restored =
+                ActivityRecreationUiState.CREATOR.createFromParcel(parcel);
+        parcel.recycle();
+        assertTrue("Side panel focus should be restored", restored.mIsSidePanelFocused);
+    }
+
+    @Test
+    public void testRestoreUiState_sidePanelFocused_layoutPendingShow() {
+        ActivityRecreationUiState uiState = new ActivityRecreationUiState();
+        uiState.mIsSidePanelFocused = true;
+        doReturn(uiState).when(mSavedInstanceState).getParcelable(ACTIVITY_RECREATION_UI_STATE);
+        mActivityRecreationController.restoreUiState(mSavedInstanceState);
+        verify(mLayoutManager).addObserver(mLayoutStateObserverCaptor.capture());
+
+        // The side panel is shown by the time the layout is done showing.
+        mSidePanelContentView = mSidePanelView;
+        doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.BROWSING);
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.BROWSING);
+        verify(mHandler).post(mRunnableCaptor.capture());
+        assertFalse(mSidePanelView.hasFocus());
+        mRunnableCaptor.getValue().run();
+        assertTrue(mSidePanelView.hasFocus());
+    }
+
+    @Test
+    public void testRestoreUiState_sidePanelFocused_nonBrowsingLayoutDoneShowing() {
+        ActivityRecreationUiState uiState = new ActivityRecreationUiState();
+        uiState.mIsSidePanelFocused = true;
+        doReturn(uiState).when(mSavedInstanceState).getParcelable(ACTIVITY_RECREATION_UI_STATE);
+        mActivityRecreationController.restoreUiState(mSavedInstanceState);
+        verify(mLayoutManager).addObserver(mLayoutStateObserverCaptor.capture());
+
+        mSidePanelContentView = mSidePanelView;
+        // A non-browsing layout (e.g. HUB) finishes showing.
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.HUB);
+        verify(mLayoutManager, never()).removeObserver(any());
+        verify(mHandler, never()).removeCallbacksAndMessages(any());
+        verify(mHandler, never()).post(any());
+
+        // Then BROWSING layout finishes showing.
+        doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.BROWSING);
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.BROWSING);
+
+        verify(mHandler).post(mRunnableCaptor.capture());
+        assertFalse(mSidePanelView.hasFocus());
+        mRunnableCaptor.getValue().run();
+        verify(mLayoutManager).removeObserver(mLayoutStateObserverCaptor.getValue());
+        assertTrue(mSidePanelView.hasFocus());
     }
 
     @Test
@@ -210,19 +304,18 @@ public class ActivityRecreationControllerUnitTest {
                 /* isPointerLock= */ false,
                 /* isKeyboardLock= */ false);
         mActivityRecreationController.restoreUiState(mSavedInstanceState);
-        ArgumentCaptor<LayoutStateObserver> layoutStateObserverCaptor =
-                ArgumentCaptor.forClass(LayoutStateObserver.class);
-        verify(mLayoutManager).addObserver(layoutStateObserverCaptor.capture());
+        verify(mLayoutManager).addObserver(mLayoutStateObserverCaptor.capture());
 
         // Simulate invocation of Layout#doneShowing after invocation of #restoreUiState.
         doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.BROWSING);
-        layoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.BROWSING);
-        ArgumentCaptor<Runnable> postRunnableCaptor = ArgumentCaptor.forClass(Runnable.class);
-        verify(mHandler).post(postRunnableCaptor.capture());
-        postRunnableCaptor.getValue().run();
-        verify(mToolbarManager)
-                .setUrlBarFocusAndText(
-                        true, OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, text);
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.BROWSING);
+        verify(mHandler).post(mRunnableCaptor.capture());
+        mRunnableCaptor.getValue().run();
+        verify(mToolbarManager).beginFuseboxInput(mAutocompleteInputCaptor.capture());
+        AutocompleteInput input = mAutocompleteInputCaptor.getValue();
+        assertEquals(text, input.getUserText());
+        assertEquals(OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, input.getFocusReason());
+        assertEquals(TextSelection.SELECT_ALL, input.getSelection());
     }
 
     @Test
@@ -239,9 +332,11 @@ public class ActivityRecreationControllerUnitTest {
                 /* isPointerLock= */ false,
                 /* isKeyboardLock= */ false);
         mActivityRecreationController.restoreUiState(mSavedInstanceState);
-        verify(mToolbarManager)
-                .setUrlBarFocusAndText(
-                        true, OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, text);
+        verify(mToolbarManager).beginFuseboxInput(mAutocompleteInputCaptor.capture());
+        AutocompleteInput input = mAutocompleteInputCaptor.getValue();
+        assertEquals(text, input.getUserText());
+        assertEquals(OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, input.getFocusReason());
+        assertEquals(TextSelection.SELECT_ALL, input.getSelection());
         // Omnibox code should restore keyboard.
         verify(mKeyboardVisibilityDelegate, never()).showKeyboard(mContentView);
     }
@@ -274,7 +369,23 @@ public class ActivityRecreationControllerUnitTest {
                 /* isPointerLock= */ false,
                 /* isKeyboardLock= */ false);
         mActivityRecreationController.restoreUiState(mSavedInstanceState);
-        verify(mLayoutManager).showLayout(LayoutType.TAB_SWITCHER, false);
+        verify(mLayoutManager).showLayout(LayoutType.HUB, false);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.DISABLE_GRID_TAB_SWITCHER)
+    public void testRestoreUiState_tabSwitcherVisible_disabledOnDesktop_doesNotShowHub() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        initializeSavedInstanceState(
+                /* urlBarFocused= */ false,
+                null,
+                /* keyboardVisible= */ false,
+                /* tabSwitcherVisible= */ true,
+                /* isPointerLock= */ false,
+                /* isKeyboardLock= */ false);
+        mActivityRecreationController.restoreUiState(mSavedInstanceState);
+        verify(mLayoutManager, never()).showLayout(eq(LayoutType.HUB), anyBoolean());
+        DeviceInfo.resetIsDesktopForTesting();
     }
 
     @Test
@@ -288,7 +399,7 @@ public class ActivityRecreationControllerUnitTest {
                 /* isKeyboardLock= */ false);
         mActivityRecreationController.restoreUiState(mSavedInstanceState);
         verify(mLayoutManager, never()).addObserver(any());
-        verify(mToolbarManager, never()).setUrlBarFocusAndText(anyBoolean(), anyInt(), any());
+        verify(mToolbarManager, never()).beginFuseboxInput(any());
     }
 
     @Test
@@ -302,7 +413,7 @@ public class ActivityRecreationControllerUnitTest {
                 /* isKeyboardLock= */ false);
         mActivityRecreationController.restoreUiState(mSavedInstanceState);
         verify(mLayoutManager, never()).addObserver(any());
-        verify(mToolbarManager, never()).setUrlBarFocusAndText(anyBoolean(), anyInt(), any());
+        verify(mToolbarManager, never()).beginFuseboxInput(any());
         verify(mExclusiveAccessManager, never()).enterFullscreenModeForTab(any(), any());
         verify(mExclusiveAccessManager, never())
                 .requestPointerLock(any(), anyBoolean(), anyBoolean());
@@ -327,23 +438,22 @@ public class ActivityRecreationControllerUnitTest {
     @Test
     public void testRestoreOmniboxState_layoutPendingShow() {
         String text = "editText";
-        ArgumentCaptor<LayoutStateObserver> layoutStateObserverCaptor =
-                ArgumentCaptor.forClass(LayoutStateObserver.class);
         PersistableBundle persistableBundle = new PersistableBundle();
         persistableBundle.putString(URL_BAR_EDIT_TEXT, text);
 
         mActivityRecreationController.restorePersistentState(persistableBundle);
 
-        verify(mLayoutManager).addObserver(layoutStateObserverCaptor.capture());
+        verify(mLayoutManager).addObserver(mLayoutStateObserverCaptor.capture());
         // Simulate invocation of Layout#doneShowing after invocation of #restoreOmniboxState.
         doReturn(true).when(mLayoutManager).isLayoutVisible(LayoutType.BROWSING);
-        layoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.BROWSING);
-        ArgumentCaptor<Runnable> postRunnableCaptor = ArgumentCaptor.forClass(Runnable.class);
-        verify(mHandler).post(postRunnableCaptor.capture());
-        postRunnableCaptor.getValue().run();
-        verify(mToolbarManager)
-                .setUrlBarFocusAndText(
-                        true, OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, text);
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.BROWSING);
+        verify(mHandler).post(mRunnableCaptor.capture());
+        mRunnableCaptor.getValue().run();
+        verify(mToolbarManager).beginFuseboxInput(mAutocompleteInputCaptor.capture());
+        AutocompleteInput input = mAutocompleteInputCaptor.getValue();
+        assertEquals(text, input.getUserText());
+        assertEquals(OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, input.getFocusReason());
+        assertEquals(TextSelection.SELECT_ALL, input.getSelection());
     }
 
     @Test
@@ -357,16 +467,22 @@ public class ActivityRecreationControllerUnitTest {
         persistableBundle.putString(URL_BAR_EDIT_TEXT, text);
 
         mActivityRecreationController.restorePersistentState(persistableBundle);
-        verify(mToolbarManager)
-                .setUrlBarFocusAndText(
-                        true, OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, text);
+        verify(mToolbarManager).beginFuseboxInput(mAutocompleteInputCaptor.capture());
+        assertEquals(text, mAutocompleteInputCaptor.getValue().getUserText());
+        assertEquals(
+                OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION,
+                mAutocompleteInputCaptor.getValue().getFocusReason());
+        assertEquals(TextSelection.SELECT_ALL, mAutocompleteInputCaptor.getValue().getSelection());
 
         String newText = "newEditText";
         persistableBundle.putString(URL_BAR_EDIT_TEXT, newText);
         mActivityRecreationController.restorePersistentState(persistableBundle);
-        verify(mToolbarManager)
-                .setUrlBarFocusAndText(
-                        true, OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, newText);
+        verify(mToolbarManager, times(2)).beginFuseboxInput(mAutocompleteInputCaptor.capture());
+        assertEquals(newText, mAutocompleteInputCaptor.getValue().getUserText());
+        assertEquals(
+                OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION,
+                mAutocompleteInputCaptor.getValue().getFocusReason());
+        assertEquals(TextSelection.SELECT_ALL, mAutocompleteInputCaptor.getValue().getSelection());
 
         // Omnibox code should restore keyboard.
         verify(mKeyboardVisibilityDelegate, never()).showKeyboard(mContentView);
@@ -378,7 +494,19 @@ public class ActivityRecreationControllerUnitTest {
         persistableBundle.putBoolean(IS_TAB_SWITCHER_SHOWN, true);
 
         mActivityRecreationController.restorePersistentState(persistableBundle);
-        verify(mLayoutManager).showLayout(LayoutType.TAB_SWITCHER, false);
+        verify(mLayoutManager).showLayout(LayoutType.HUB, false);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.DISABLE_GRID_TAB_SWITCHER)
+    public void testRestorePersistentState_tabSwitcherShown_disabledOnDesktop_doesNotShowHub() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        PersistableBundle persistableBundle = new PersistableBundle();
+        persistableBundle.putBoolean(IS_TAB_SWITCHER_SHOWN, true);
+
+        mActivityRecreationController.restorePersistentState(persistableBundle);
+        verify(mLayoutManager, never()).showLayout(eq(LayoutType.HUB), anyBoolean());
+        DeviceInfo.resetIsDesktopForTesting();
     }
 
     @Test
@@ -392,19 +520,18 @@ public class ActivityRecreationControllerUnitTest {
 
     private void initializeSavedInstanceState(
             boolean urlBarFocused,
-            String urlBarText,
+            @Nullable String urlBarText,
             boolean keyboardVisible,
             boolean tabSwitcherVisible,
             boolean isPointerLock,
             boolean isKeyboardLock) {
-        ActivityRecreationUiState uiState =
-                new ActivityRecreationUiState(
-                        urlBarFocused,
-                        urlBarText,
-                        keyboardVisible,
-                        tabSwitcherVisible,
-                        isPointerLock,
-                        isKeyboardLock);
+        ActivityRecreationUiState uiState = new ActivityRecreationUiState();
+        uiState.mIsUrlBarFocused = urlBarFocused;
+        uiState.mUrlBarEditText = urlBarText;
+        uiState.mIsKeyboardShown = keyboardVisible;
+        uiState.mIsTabSwitcherShown = tabSwitcherVisible;
+        uiState.mIsPointerLocked = isPointerLock;
+        uiState.mIsKeyboardLocked = isKeyboardLock;
         doReturn(uiState).when(mSavedInstanceState).getParcelable(ACTIVITY_RECREATION_UI_STATE);
     }
 
@@ -420,6 +547,7 @@ public class ActivityRecreationControllerUnitTest {
                         layoutManagerSupplier,
                         mActivityTabProvider,
                         mHandler,
-                        mExclusiveAccessManager);
+                        mExclusiveAccessManager,
+                        () -> mSidePanelContentView);
     }
 }

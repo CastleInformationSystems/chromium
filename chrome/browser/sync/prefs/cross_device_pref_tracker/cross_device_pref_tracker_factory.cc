@@ -6,6 +6,7 @@
 
 #include "base/check.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -14,6 +15,7 @@
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "components/sync_preferences/cross_device_pref_tracker/cross_device_pref_tracker_impl.h"
 #include "components/sync_preferences/features.h"
+#include "components/sync_preferences/pref_service_syncable.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/scoped_java_ref.h"
@@ -35,6 +37,17 @@ ProfileSelections BuildCrossDevicePrefTrackerProfileSelections() {
       .WithRegular(ProfileSelection::kOriginalOnly)
       .WithAshInternals(ProfileSelection::kNone)
       .Build();
+}
+
+std::unique_ptr<KeyedService> BuildCrossDevicePrefTracker(
+    content::BrowserContext* context) {
+  Profile* profile = Profile::FromBrowserContext(context);
+  auto pref_provider = std::make_unique<ChromeCrossDevicePrefProvider>();
+  return std::make_unique<sync_preferences::CrossDevicePrefTrackerImpl>(
+      static_cast<sync_preferences::PrefServiceSyncable*>(profile->GetPrefs()),
+      g_browser_process->local_state(),
+      DeviceInfoSyncServiceFactory::GetForProfile(profile),
+      SyncServiceFactory::GetForProfile(profile), std::move(pref_provider));
 }
 
 }  // namespace
@@ -62,21 +75,30 @@ CrossDevicePrefTrackerFactory* CrossDevicePrefTrackerFactory::GetInstance() {
   return instance.get();
 }
 
+// static
+BrowserContextKeyedServiceFactory::TestingFactory
+CrossDevicePrefTrackerFactory::GetDefaultFactory() {
+  return base::BindRepeating(&BuildCrossDevicePrefTracker);
+}
+
 std::unique_ptr<KeyedService>
 CrossDevicePrefTrackerFactory::BuildServiceInstanceForBrowserContext(
     content::BrowserContext* context) const {
-  Profile* profile = Profile::FromBrowserContext(context);
-  auto pref_provider = std::make_unique<ChromeCrossDevicePrefProvider>();
-  return std::make_unique<sync_preferences::CrossDevicePrefTrackerImpl>(
-      profile->GetPrefs(), g_browser_process->local_state(),
-      DeviceInfoSyncServiceFactory::GetForProfile(profile),
-      SyncServiceFactory::GetForProfile(profile), std::move(pref_provider));
+  return BuildCrossDevicePrefTracker(context);
+}
+
+bool CrossDevicePrefTrackerFactory::ServiceIsCreatedWithBrowserContext() const {
+  return true;
+}
+
+bool CrossDevicePrefTrackerFactory::ServiceIsNULLWhileTesting() const {
+  return true;
 }
 
 #if BUILDFLAG(IS_ANDROID)
 static base::android::ScopedJavaLocalRef<jobject>
 JNI_CrossDevicePrefTrackerFactory_GetForProfile(JNIEnv* env, Profile* profile) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M163);
 
   sync_preferences::CrossDevicePrefTracker* pref_tracker =
       CrossDevicePrefTrackerFactory::GetForProfile(profile);

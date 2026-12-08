@@ -12,17 +12,27 @@
 #include "base/android/jni_string.h"
 #include "base/android/jni_weak_ref.h"
 #include "base/android/scoped_java_ref.h"
+#include "base/check.h"
+#include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/observer_list.h"
 #include "base/trace_event/trace_event.h"
 #include "ui/android/color_utils_android.h"
 #include "ui/android/display_android_manager.h"
+#include "ui/android/modal_dialog_manager_bridge.h"
+#include "ui/android/ui_android_features.h"
 #include "ui/android/view_android.h"
 #include "ui/android/window_android_compositor.h"
 #include "ui/android/window_android_observer.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/color/android/color_provider_bridge.h"
+#include "ui/color/color_provider.h"
+#include "ui/color/color_provider_manager.h"
+#include "ui/color/color_provider_utils.h"
 #include "ui/events/keycodes/keyboard_code_conversion_android.h"
 #include "ui/gfx/display_color_spaces.h"
+#include "ui/native_theme/native_theme.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "ui/android/ui_android_jni_headers/WindowAndroid_jni.h"
@@ -46,7 +56,8 @@ WindowAndroid::ScopedSelectionHandles::ScopedSelectionHandles(
 }
 
 WindowAndroid::ScopedSelectionHandles::~ScopedSelectionHandles() {
-  DCHECK_GT(window_->selection_handles_active_count_, 0);
+  CHECK_GT(window_->selection_handles_active_count_, 0,
+           base::NotFatalUntil::M163);
 
   if (--window_->selection_handles_active_count_ == 0) {
     JNIEnv* env = AttachCurrentThread();
@@ -101,6 +112,7 @@ WindowAndroid::WindowAndroid(JNIEnv* env,
   mouse_wheel_scroll_factor_ =
       scroll_factor > 0 ? scroll_factor
                         : kDefaultMouseWheelTickMultiplier * GetDipScale();
+  native_theme_observation_.Observe(ui::NativeTheme::GetInstanceForWeb());
 }
 
 void WindowAndroid::Destroy(JNIEnv* env) {
@@ -113,16 +125,16 @@ ScopedJavaLocalRef<JWindowAndroid> WindowAndroid::GetJavaObject() {
 
 WindowAndroid::~WindowAndroid() {
   DCHECK(parent_ == nullptr) << "WindowAndroid must be a root view.";
-  DCHECK(!compositor_);
+  CHECK(!compositor_, base::NotFatalUntil::M163);
   RemoveAllChildren(true);
-  DCHECK(!pointer_locking_view_);
+  CHECK(!pointer_locking_view_, base::NotFatalUntil::M163);
   java_window_->clearNativePointer(AttachCurrentThread());
 }
 
 std::unique_ptr<WindowAndroid::ScopedWindowAndroidForTesting>
 WindowAndroid::CreateForTesting() {
   JNIEnv* env = AttachCurrentThread();
-  long native_pointer = JWindowAndroidClass::createForTesting(env);
+  long native_pointer = WindowAndroidJni::createForTesting(env);
   return std::make_unique<ScopedWindowAndroidForTesting>(
       reinterpret_cast<WindowAndroid*>(native_pointer));
 }
@@ -137,14 +149,22 @@ void WindowAndroid::RemoveObserver(WindowAndroidObserver* observer) {
 }
 
 void WindowAndroid::AttachCompositor(WindowAndroidCompositor* compositor) {
-  if (compositor_ && compositor != compositor_)
+  if (compositor_ && compositor != compositor_) {
     DetachCompositor();
+  }
 
   compositor_ = compositor;
-  observer_list_.Notify(&WindowAndroidObserver::OnAttachCompositor);
+  if (compositor_) {
+    JNIEnv* env = AttachCurrentThread();
+    compositor_->SetWindowOccluded(java_window_->isOccluded(env));
+    observer_list_.Notify(&WindowAndroidObserver::OnAttachCompositor);
+  }
 }
 
 void WindowAndroid::DetachCompositor() {
+  if (compositor_) {
+    compositor_->SetWindowOccluded(false);
+  }
   observer_list_.Notify(&WindowAndroidObserver::OnDetachCompositor);
   observer_list_.Clear();
   compositor_ = nullptr;
@@ -200,6 +220,13 @@ void WindowAndroid::OnVisibilityChanged(JNIEnv* env, bool visible) {
                         visible);
 }
 
+void WindowAndroid::OnOcclusionChanged(JNIEnv* env, bool occluded) {
+  TRACE_EVENT("ui", "WindowAndroid::OnOcclusionChanged", "occluded", occluded);
+  if (compositor_) {
+    compositor_->SetWindowOccluded(occluded);
+  }
+}
+
 void WindowAndroid::OnActivityStopped(JNIEnv* env) {
   observer_list_.Notify(&WindowAndroidObserver::OnActivityStopped);
 }
@@ -211,6 +238,10 @@ void WindowAndroid::OnActivityStarted(JNIEnv* env) {
 void WindowAndroid::OnUpdateRefreshRate(JNIEnv* env, float refresh_rate) {
   if (compositor_)
     compositor_->OnUpdateRefreshRate(refresh_rate);
+}
+
+void WindowAndroid::OnUpdateDisplayId(JNIEnv* env, int display_id) {
+  display_id_ = display_id;
 }
 
 void WindowAndroid::OnSupportedRefreshRatesUpdated(
@@ -279,9 +310,7 @@ ProgressBarConfig WindowAndroid::GetProgressBarConfig() {
 }
 
 ModalDialogManagerBridge* WindowAndroid::GetModalDialogManagerBridge() {
-  JNIEnv* env = AttachCurrentThread();
-  return reinterpret_cast<ModalDialogManagerBridge*>(
-      java_window_->getNativeModalDialogManagerBridge(env));
+  return java_window_->getNativeModalDialogManagerBridge(AttachCurrentThread());
 }
 
 void WindowAndroid::SetModalDialogManagerForTesting(
@@ -329,7 +358,7 @@ bool WindowAndroid::CanRequestPermission(const std::string& permission) {
 }
 
 WindowAndroid* WindowAndroid::GetWindowAndroid() const {
-  DCHECK(parent_ == nullptr);
+  CHECK(parent_ == nullptr, base::NotFatalUntil::M163);
   return const_cast<WindowAndroid*>(this);
 }
 
@@ -348,9 +377,9 @@ display::Display WindowAndroid::GetDisplayWithWindowColorSpace() {
 }
 
 bool WindowAndroid::RequestPointerLock(ViewAndroid& view_android) {
-  DCHECK(view_android.GetWindowAndroid() == this);
-  DCHECK(view_android.GetContainerView());
-  DCHECK(pointer_locking_view_ == nullptr);
+  CHECK(view_android.GetWindowAndroid() == this, base::NotFatalUntil::M163);
+  CHECK(view_android.GetContainerView(), base::NotFatalUntil::M163);
+  CHECK(pointer_locking_view_ == nullptr, base::NotFatalUntil::M163);
 
   JNIEnv* env = AttachCurrentThread();
   bool has_lock = Java_WindowAndroid_requestPointerLock(
@@ -368,7 +397,7 @@ bool WindowAndroid::HasPointerLock(ViewAndroid& view_android) {
 }
 
 void WindowAndroid::ReleasePointerLock(ViewAndroid& view_android) {
-  DCHECK(&view_android == pointer_locking_view_);
+  CHECK(&view_android == pointer_locking_view_, base::NotFatalUntil::M163);
   pointer_locking_view_ = nullptr;
 
   JNIEnv* env = AttachCurrentThread();
@@ -377,9 +406,8 @@ void WindowAndroid::ReleasePointerLock(ViewAndroid& view_android) {
 }
 
 void WindowAndroid::OnWindowPointerLockRelease(JNIEnv* env) {
-  DCHECK(pointer_locking_view_);
-  pointer_locking_view_->OnPointerLockRelease();
-  pointer_locking_view_ = nullptr;
+  CHECK(pointer_locking_view_);
+  std::exchange(pointer_locking_view_, nullptr)->OnPointerLockRelease();
 }
 
 void WindowAndroid::OnWindowPositionChanged(JNIEnv* env) {
@@ -425,6 +453,67 @@ void WindowAndroid::SetTestHooks(TestHooks* hooks) {
     compositor_->OnUpdateSupportedRefreshRates(
         test_hooks_->GetSupportedRates());
   }
+}
+
+const ui::ColorProvider* WindowAndroid::GetColorProvider() const {
+  return ui::ColorProviderManager::Get().GetColorProviderFor(
+      GetColorProviderKey());
+}
+
+ui::RendererColorMap WindowAndroid::GetRendererColorMap(
+    ui::ColorProviderKey::ColorMode color_mode,
+    ui::ColorProviderKey::ForcedColors forced_colors) const {
+  auto key = GetColorProviderKey();
+  key.color_mode = color_mode;
+  key.forced_colors = forced_colors;
+  const ui::ColorProvider* color_provider =
+      ui::ColorProviderManager::Get().GetColorProviderFor(key);
+  CHECK(color_provider);
+  return ui::CreateRendererColorMap(*color_provider);
+}
+
+ui::ColorProviderKey WindowAndroid::GetColorProviderKey() const {
+  return GetColorProviderKeyImpl(ColorProviderBridge::HasInstance());
+}
+
+void WindowAndroid::OnNativeThemeUpdated(ui::NativeTheme* observed_theme) {
+  NotifyColorProviderChanged();
+}
+
+ui::ColorProviderKey WindowAndroid::GetColorProviderKeyForTesting(
+    bool has_color_provider_bridge) const {
+  return GetColorProviderKeyImpl(has_color_provider_bridge);
+}
+
+ui::ColorProviderKey WindowAndroid::GetColorProviderKeyImpl(
+    bool has_color_provider_bridge) const {
+  auto key = ui::NativeTheme::GetInstanceForWeb()->GetColorProviderKey(nullptr);
+  // Keying ColorProviders by Context is only useful when Java can actually
+  // resolve per-Context theme colors.
+  if (base::FeatureList::IsEnabled(kAvoidPerContextColorProviders) &&
+      !has_color_provider_bridge) {
+    return key;
+  }
+  key.context_hash = GetContextHash();
+  JNIEnv* env = AttachCurrentThread();
+  key.context = JavaObjectWeakGlobalRef(env, GetContext());
+  return key;
+}
+
+base::android::ScopedJavaLocalRef<jobject> WindowAndroid::GetContext() const {
+  if (java_window_.is_null()) {
+    return nullptr;
+  }
+  JNIEnv* env = AttachCurrentThread();
+  return Java_WindowAndroid_getContextForNative(env, java_window_);
+}
+
+int64_t WindowAndroid::GetContextHash() const {
+  if (java_window_.is_null()) {
+    return 0;
+  }
+  JNIEnv* env = AttachCurrentThread();
+  return Java_WindowAndroid_getContextHashId(env, java_window_);
 }
 
 // ----------------------------------------------------------------------------

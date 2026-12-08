@@ -8,10 +8,13 @@ import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -28,20 +31,28 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeatures;
+import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeaturesJni;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
+import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
@@ -61,11 +72,15 @@ public class HistoricalTabModelObserverUnitTest {
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
     @Mock private TabModel mTabModel;
     @Mock private Profile mProfile;
     @Mock private HistoricalTabSaver mHistoricalTabSaver;
     @Mock private TabGroupSyncService mTabGroupSyncService;
+    @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJniMock;
+    @Mock private Callback<UndoClosureSnapshot> mUndoClosureCallback;
+
+    @Captor private ArgumentCaptor<List<HistoricalEntry>> mEntriesCaptor;
+    @Captor private ArgumentCaptor<UndoClosureSnapshot> mSnapshotCaptor;
 
     private Context mContext;
     private HistoricalTabModelObserver mObserver;
@@ -74,16 +89,17 @@ public class HistoricalTabModelObserverUnitTest {
     @Before
     public void setUp() {
         TabGroupSyncServiceFactory.setForTesting(mTabGroupSyncService);
+        TabGroupSyncFeaturesJni.setInstanceForTesting(mTabGroupSyncFeaturesJniMock);
 
-        when(mTabGroupModelFilter.isTabGroupHiding(any())).thenReturn(false);
-        when(mTabGroupModelFilter.isTabInTabGroup(any())).thenReturn(false);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
+        when(mTabModel.isTabGroupHiding(any())).thenReturn(false);
+        when(mTabModel.isTabInTabGroup(any())).thenReturn(false);
         when(mTabModel.getComprehensiveModel()).thenReturn(mTabModel);
         when(mTabModel.getProfile()).thenReturn(mProfile);
         when(mTabModel.iterator()).thenAnswer(inv -> Collections.emptyList().iterator());
 
-        mObserver = new HistoricalTabModelObserver(mTabGroupModelFilter, mHistoricalTabSaver);
-        verify(mTabGroupModelFilter).addObserver(mObserver);
+        mObserver = new HistoricalTabModelObserver(mTabModel, mHistoricalTabSaver);
+        mObserver.setUndoClosureCallback(mUndoClosureCallback);
+        verify(mTabModel).addObserver(mObserver);
 
         mContext = spy(ContextUtils.getApplicationContext());
         ContextUtils.initApplicationContextForTests(mContext);
@@ -95,7 +111,7 @@ public class HistoricalTabModelObserverUnitTest {
     @After
     public void tearDown() {
         mObserver.destroy();
-        verify(mTabGroupModelFilter).removeObserver(mObserver);
+        verify(mTabModel).removeObserver(mObserver);
     }
 
     @Test
@@ -136,9 +152,8 @@ public class HistoricalTabModelObserverUnitTest {
         mObserver.onFinishingMultipleTabClosure(
                 Collections.singletonList(mockTab), /* canRestore= */ true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
 
         assertEquals(1, entries.size());
         HistoricalEntry group = entries.get(0);
@@ -157,16 +172,15 @@ public class HistoricalTabModelObserverUnitTest {
         String title = "bar";
         @TabGroupColorId int color = TabGroupColorId.GREY;
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab});
-        when(mTabGroupModelFilter.getTabCountForGroup(tabGroupId)).thenReturn(1);
-        when(mTabGroupModelFilter.tabGroupExists(tabGroupId)).thenReturn(false);
-        when(mTabGroupModelFilter.isTabInTabGroup(mockTab)).thenReturn(false);
+        when(mTabModel.getTabCountForGroup(tabGroupId)).thenReturn(1);
+        when(mTabModel.containsTabGroup(tabGroupId)).thenReturn(false);
+        when(mTabModel.isTabInTabGroup(mockTab)).thenReturn(false);
 
         mObserver.onFinishingMultipleTabClosure(
                 Collections.singletonList(mockTab), /* canRestore= */ true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
 
         assertEquals(1, entries.size());
         HistoricalEntry group = entries.get(0);
@@ -187,9 +201,8 @@ public class HistoricalTabModelObserverUnitTest {
         Tab[] tabList = new Tab[] {mockTab0, mockTab1, mockTab2};
         mObserver.onFinishingMultipleTabClosure(Arrays.asList(tabList), /* canRestore= */ true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(tabList.length, entries.size());
         for (int i = 0; i < tabList.length; i++) {
             HistoricalEntry entry = entries.get(i);
@@ -213,9 +226,8 @@ public class HistoricalTabModelObserverUnitTest {
         List<Tab> closingTabList = List.of(mockTab1, mockTab2);
         mObserver.onFinishingMultipleTabClosure(closingTabList, /* canRestore= */ true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
 
         assertEquals(2, entries.size());
         HistoricalEntry entryTab1 = entries.get(0);
@@ -242,9 +254,8 @@ public class HistoricalTabModelObserverUnitTest {
 
         // HistoricalTabModelObserver relies on HistoricalTabSaver to simplify to a single group
         // entry.
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
 
         assertEquals(1, entries.size());
         HistoricalEntry group = entries.get(0);
@@ -267,7 +278,7 @@ public class HistoricalTabModelObserverUnitTest {
         @TabGroupColorId int color = TabGroupColorId.GREY;
         Token tabGroupId = new Token(3L, 4L);
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab0, mockTab1});
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(new HashSet<>()));
 
         mSavedTabGroup.collaborationId = COLLABORATION_ID;
@@ -275,9 +286,8 @@ public class HistoricalTabModelObserverUnitTest {
         MockTab[] tabList = new MockTab[] {mockTab0, mockTab1};
         mObserver.onFinishingMultipleTabClosure(Arrays.asList(tabList), /* canRestore= */ true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(0, entries.size());
     }
 
@@ -291,7 +301,7 @@ public class HistoricalTabModelObserverUnitTest {
         @TabGroupColorId int color = TabGroupColorId.GREY;
         Token tabGroupId = new Token(3L, 4L);
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab0, mockTab1, mockTab2});
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(Set.of(tabGroupId)));
 
         mSavedTabGroup.collaborationId = COLLABORATION_ID;
@@ -299,9 +309,8 @@ public class HistoricalTabModelObserverUnitTest {
         MockTab[] tabList = new MockTab[] {mockTab0, mockTab1};
         mObserver.onFinishingMultipleTabClosure(Arrays.asList(tabList), /* canRestore= */ true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(2, entries.size());
         HistoricalEntry entryTab1 = entries.get(0);
         HistoricalEntry entryTab2 = entries.get(1);
@@ -320,7 +329,7 @@ public class HistoricalTabModelObserverUnitTest {
         @TabGroupColorId int color = TabGroupColorId.GREY;
         Token tabGroupId = new Token(3L, 4L);
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab0, mockTab1});
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(Set.of(tabGroupId)));
 
         mSavedTabGroup.collaborationId = COLLABORATION_ID;
@@ -340,7 +349,7 @@ public class HistoricalTabModelObserverUnitTest {
         @TabGroupColorId int color = TabGroupColorId.GREY;
         Token tabGroupId = new Token(3L, 4L);
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab0});
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(new HashSet<>()));
 
         mSavedTabGroup.collaborationId = COLLABORATION_ID;
@@ -349,9 +358,8 @@ public class HistoricalTabModelObserverUnitTest {
         mObserver.onFinishingMultipleTabClosure(Arrays.asList(tabList), /* canRestore= */ true);
 
         verify(mHistoricalTabSaver, never()).createHistoricalTab(any());
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(0, entries.size());
     }
 
@@ -370,9 +378,8 @@ public class HistoricalTabModelObserverUnitTest {
 
         // HistoricalTabModelObserver relies on HistoricalTabSaver to simplify to a single tab
         // entry.
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(2, entries.size());
 
         HistoricalEntry tab0 = entries.get(0);
@@ -393,8 +400,8 @@ public class HistoricalTabModelObserverUnitTest {
         @TabGroupColorId int color = TabGroupColorId.GREY;
         Token tabGroupId = new Token(3L, 4L);
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab0});
-        when(mTabGroupModelFilter.isTabGroupHiding(tabGroupId)).thenReturn(true);
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.isTabGroupHiding(tabGroupId)).thenReturn(true);
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(new HashSet<>()));
 
         MockTab[] tabList = new MockTab[] {mockTab0};
@@ -402,9 +409,8 @@ public class HistoricalTabModelObserverUnitTest {
 
         // HistoricalTabModelObserver relies on HistoricalTabSaver to simplify to a single tab
         // entry.
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(0, entries.size());
     }
 
@@ -417,8 +423,8 @@ public class HistoricalTabModelObserverUnitTest {
         @TabGroupColorId int color = TabGroupColorId.GREY;
         Token tabGroupId = new Token(3L, 4L);
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab0, mockTab1});
-        when(mTabGroupModelFilter.isTabGroupHiding(tabGroupId)).thenReturn(true);
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.isTabGroupHiding(tabGroupId)).thenReturn(true);
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(Set.of(tabGroupId)));
 
         MockTab[] tabList = new MockTab[] {mockTab0};
@@ -432,13 +438,12 @@ public class HistoricalTabModelObserverUnitTest {
         // the group so no entry should be created.
         tabList = new MockTab[] {mockTab1};
         createGroup(tabGroupId, title, color, tabList);
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(new HashSet<>()));
         mObserver.onFinishingMultipleTabClosure(Arrays.asList(tabList), true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(0, entries.size());
     }
 
@@ -452,8 +457,8 @@ public class HistoricalTabModelObserverUnitTest {
         @TabGroupColorId int color = TabGroupColorId.GREY;
         Token tabGroupId = new Token(3L, 4L);
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab0, mockTab1, mockTab2});
-        when(mTabGroupModelFilter.isTabGroupHiding(tabGroupId)).thenReturn(true);
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.isTabGroupHiding(tabGroupId)).thenReturn(true);
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(Set.of(tabGroupId)));
 
         MockTab[] tabList = new MockTab[] {mockTab0};
@@ -467,13 +472,12 @@ public class HistoricalTabModelObserverUnitTest {
         // is hiding the group so no entry should be created.
         tabList = new MockTab[] {mockTab1, mockTab2};
         createGroup(tabGroupId, title, color, new MockTab[] {mockTab1, mockTab2});
-        when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
+        when(mTabModel.getLazyAllTabGroupIds(any(), anyBoolean()))
                 .thenReturn(LazyOneshotSupplier.fromValue(new HashSet<>()));
         mObserver.onFinishingMultipleTabClosure(Arrays.asList(tabList), true);
 
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(0, entries.size());
     }
 
@@ -503,9 +507,8 @@ public class HistoricalTabModelObserverUnitTest {
 
         // HistoricalTabModelObserver relies on HistoricalTabSaver to simplify to a single group
         // entry.
-        ArgumentCaptor<List<HistoricalEntry>> arg = ArgumentCaptor.forClass((Class) List.class);
-        verify(mHistoricalTabSaver).createHistoricalBulkClosure(arg.capture());
-        List<HistoricalEntry> entries = arg.getValue();
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(mEntriesCaptor.capture());
+        List<HistoricalEntry> entries = mEntriesCaptor.getValue();
         assertEquals(4, entries.size());
 
         // First tab in list is ungrouped mockTab0.
@@ -539,6 +542,149 @@ public class HistoricalTabModelObserverUnitTest {
         assertEquals(mockTab4, historicalTab4.getTabs().get(0));
     }
 
+    @Test
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUndoableSingleTab_BuildsSnapshotAndInvokesCallback() {
+        MockTab mockTab = createMockTab(10);
+        mockTab.setIsPinned(true);
+        when(mHistoricalTabSaver.createHistoricalTab(mockTab)).thenReturn(42);
+        when(mTabModel.index()).thenReturn(2);
+        when(mTabModel.indexOf(mockTab)).thenReturn(2);
+        when(mTabGroupSyncFeaturesJniMock.isTabGroupSyncEnabled(mProfile)).thenReturn(true);
+        Runnable undoRunnable = mock(Runnable.class);
+
+        mObserver.onFinishingMultipleTabClosure(
+                List.of(mockTab),
+                /* canRestore= */ true,
+                TabClosingSource.TABLET_TAB_STRIP,
+                undoRunnable,
+                /* isAllTabs= */ true,
+                /* isUndoable= */ true);
+
+        verify(mHistoricalTabSaver).createHistoricalTab(mockTab);
+        verify(mUndoClosureCallback).onResult(mSnapshotCaptor.capture());
+        UndoClosureSnapshot snapshot = mSnapshotCaptor.getValue();
+        assertEquals(42, snapshot.entryId);
+        assertTrue(snapshot.isAllTabs);
+        assertTrue(snapshot.isTabGroupSyncEnabled);
+        assertEquals(TabClosingSource.TABLET_TAB_STRIP, snapshot.closingSource);
+        assertSame(undoRunnable, snapshot.undoRunnable);
+        assertEquals(1, snapshot.tabs.size());
+        assertEquals(10, snapshot.tabs.get(0).id);
+        assertEquals(2, snapshot.tabs.get(0).modelIndex);
+        assertTrue(snapshot.tabs.get(0).pinned);
+        assertTrue(snapshot.tabs.get(0).wasSelected);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUndoableBulkClosure_BuildsSnapshotWithGroupDataAndEntryId() {
+        MockTab mockTab0 = createMockTab(10);
+        MockTab mockTab1 = createMockTab(20);
+        Token tabGroupId = new Token(3L, 4L);
+        createGroup(
+                tabGroupId,
+                /* title= */ "Group",
+                TabGroupColorId.BLUE,
+                new MockTab[] {mockTab0, mockTab1});
+        when(mHistoricalTabSaver.createHistoricalBulkClosure(any())).thenReturn(99);
+        when(mTabModel.index()).thenReturn(1);
+        when(mTabModel.indexOf(mockTab0)).thenReturn(0);
+        when(mTabModel.indexOf(mockTab1)).thenReturn(1);
+        when(mTabModel.getIndexOfTabInGroup(mockTab0)).thenReturn(0);
+        when(mTabModel.getIndexOfTabInGroup(mockTab1)).thenReturn(1);
+        when(mTabModel.getLazyAllTabGroupIds(any(), eq(true)))
+                .thenReturn(LazyOneshotSupplier.fromValue(Collections.emptySet()));
+
+        mObserver.onFinishingMultipleTabClosure(
+                List.of(mockTab0, mockTab1),
+                /* canRestore= */ true,
+                TabClosingSource.UNKNOWN,
+                /* undoRunnable= */ null,
+                /* isAllTabs= */ false,
+                /* isUndoable= */ true);
+
+        verify(mHistoricalTabSaver).createHistoricalBulkClosure(any());
+        verify(mUndoClosureCallback).onResult(mSnapshotCaptor.capture());
+        UndoClosureSnapshot snapshot = mSnapshotCaptor.getValue();
+        assertEquals(99, snapshot.entryId);
+        assertEquals(2, snapshot.tabs.size());
+        assertEquals(0, snapshot.tabs.get(0).indexInGroup);
+        assertFalse(snapshot.tabs.get(0).wasSelected);
+        assertEquals(1, snapshot.tabs.get(1).indexInGroup);
+        assertTrue(snapshot.tabs.get(1).wasSelected);
+        assertNotNull(snapshot.groups.get(tabGroupId));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUndoableClosure_SkipsCallbackOnGuardConditions() {
+        MockTab mockTab = createMockTab(10);
+
+        // 1. Not undoable -> saves to TabRestoreService, skips undo callback.
+        when(mHistoricalTabSaver.createHistoricalTab(mockTab)).thenReturn(42);
+        mObserver.onFinishingMultipleTabClosure(
+                List.of(mockTab),
+                /* canRestore= */ true,
+                TabClosingSource.UNKNOWN,
+                /* undoRunnable= */ null,
+                /* isAllTabs= */ false,
+                /* isUndoable= */ false);
+
+        // 2. Invalid entryId -> skips undo callback.
+        when(mHistoricalTabSaver.createHistoricalTab(mockTab))
+                .thenReturn(HistoricalTabSaver.INVALID_TAB_RESTORE_ENTRY_ID);
+        mObserver.onFinishingMultipleTabClosure(
+                List.of(mockTab),
+                /* canRestore= */ true,
+                TabClosingSource.UNKNOWN,
+                /* undoRunnable= */ null,
+                /* isAllTabs= */ false,
+                /* isUndoable= */ true);
+
+        // 3. Incognito-branded model -> skips undo callback.
+        when(mHistoricalTabSaver.createHistoricalTab(mockTab)).thenReturn(42);
+        when(mTabModel.isIncognitoBranded()).thenReturn(true);
+        mObserver.onFinishingMultipleTabClosure(
+                List.of(mockTab),
+                /* canRestore= */ true,
+                TabClosingSource.UNKNOWN,
+                /* undoRunnable= */ null,
+                /* isAllTabs= */ false,
+                /* isUndoable= */ true);
+
+        // 4. Null callback -> skips cleanly without error.
+        when(mTabModel.isIncognitoBranded()).thenReturn(false);
+        mObserver.setUndoClosureCallback(null);
+        mObserver.onFinishingMultipleTabClosure(
+                List.of(mockTab),
+                /* canRestore= */ true,
+                TabClosingSource.UNKNOWN,
+                /* undoRunnable= */ null,
+                /* isAllTabs= */ false,
+                /* isUndoable= */ true);
+
+        verify(mUndoClosureCallback, never()).onResult(any());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUndoableClosure_FlagDisabled_SkipsCallback() {
+        MockTab mockTab = createMockTab(10);
+        when(mHistoricalTabSaver.createHistoricalTab(mockTab)).thenReturn(42);
+
+        mObserver.onFinishingMultipleTabClosure(
+                List.of(mockTab),
+                /* canRestore= */ true,
+                TabClosingSource.UNKNOWN,
+                /* undoRunnable= */ null,
+                /* isAllTabs= */ false,
+                /* isUndoable= */ true);
+
+        verify(mHistoricalTabSaver).createHistoricalTab(mockTab);
+        verify(mUndoClosureCallback, never()).onResult(any());
+    }
+
     private MockTab createMockTab(int id) {
         MockTab mockTab = new MockTab(id, mProfile);
         return mockTab;
@@ -559,14 +705,14 @@ public class HistoricalTabModelObserverUnitTest {
             MockTab[] tabList) {
         assertThat(tabList).isNotEmpty();
 
-        when(mTabGroupModelFilter.getTabsInGroup(tabGroupId)).thenReturn(Arrays.asList(tabList));
-        when(mTabGroupModelFilter.getTabCountForGroup(tabGroupId)).thenReturn(tabList.length);
-        when(mTabGroupModelFilter.tabGroupExists(tabGroupId)).thenReturn(true);
+        when(mTabModel.getTabsInGroup(tabGroupId)).thenReturn(Arrays.asList(tabList));
+        when(mTabModel.getTabCountForGroup(tabGroupId)).thenReturn(tabList.length);
+        when(mTabModel.containsTabGroup(tabGroupId)).thenReturn(true);
+        when(mTabModel.getTabGroupTitle(tabGroupId)).thenReturn(title);
+        when(mTabModel.getTabGroupColorWithFallback(tabGroupId)).thenReturn(color);
         for (MockTab tab : tabList) {
             tab.setTabGroupId(tabGroupId);
-            when(mTabGroupModelFilter.getTabGroupTitle(tab)).thenReturn(title);
-            when(mTabGroupModelFilter.getTabGroupColorWithFallback(tab)).thenReturn(color);
-            when(mTabGroupModelFilter.isTabInTabGroup(tab)).thenReturn(true);
+            when(mTabModel.isTabInTabGroup(tab)).thenReturn(true);
         }
     }
 }

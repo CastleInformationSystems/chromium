@@ -17,7 +17,6 @@
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/web/modules/mediastream/media_stream_video_source.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 
 namespace blink {
@@ -98,7 +97,7 @@ void LocalVideoCapturerSource::StopCapture() {
 
 void LocalVideoCapturerSource::OnLog(const std::string& message) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  manager_->OnLog(session_id_, WebString::FromUTF8(message));
+  manager_->OnLog(session_id_, WebString::FromUtf8(message));
 }
 
 void LocalVideoCapturerSource::OnStateUpdate(blink::VideoCaptureState state) {

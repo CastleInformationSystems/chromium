@@ -14,6 +14,7 @@
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
+#include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
@@ -135,6 +136,24 @@ class Arrow : public Button {
 BEGIN_METADATA(Arrow)
 END_METADATA
 
+class ControlElementsContainer final : public BoxLayoutView {
+  METADATA_HEADER(ControlElementsContainer, BoxLayoutView)
+
+ public:
+  ControlElementsContainer() = default;
+  ControlElementsContainer(ControlElementsContainer&) = delete;
+  ControlElementsContainer& operator=(ControlElementsContainer&) = delete;
+  ~ControlElementsContainer() override = default;
+
+ protected:
+  void ChildPreferredSizeChanged(View* child) override {
+    PreferredSizeChanged();
+  }
+};
+
+BEGIN_METADATA(ControlElementsContainer)
+END_METADATA
+
 }  // namespace
 
 std::u16string EditableCombobox::MenuDecorationStrategy::DecorateItemText(
@@ -188,7 +207,7 @@ class EditableCombobox::EditableComboboxMenuModel final
 
   void SetDecorationStrategy(
       std::unique_ptr<EditableCombobox::MenuDecorationStrategy> strategy) {
-    DCHECK(strategy);
+    CHECK(strategy, base::NotFatalUntil::M163);
     decoration_strategy_ = std::move(strategy);
     UpdateItemsShown();
   }
@@ -385,13 +404,15 @@ EditableCombobox::EditableCombobox(
   textfield_->SetFontList(GetFontList());
   views::FocusRing::Get(textfield_)->SetOutsetFocusRingDisabled(true);
 
-  control_elements_container_ = AddChildView(std::make_unique<BoxLayoutView>());
+  control_elements_container_ =
+      AddChildView(std::make_unique<ControlElementsContainer>());
   control_elements_container_->SetInsideBorderInsets(
       gfx::Insets::TLBR(kEditableComboboxControlsContainerInsets, 0,
                         kEditableComboboxControlsContainerInsets,
                         kEditableComboboxControlsContainerInsets));
   control_elements_container_->SetBetweenChildSpacing(
       kComboboxArrowPaddingWidth);
+  control_elements_container_observation_.Observe(control_elements_container_);
   if (display_arrow) {
     arrow_ = AddControlElement(std::make_unique<Arrow>(base::BindRepeating(
         &EditableCombobox::ArrowButtonPressed, base::Unretained(this))));
@@ -457,7 +478,7 @@ void EditableCombobox::OnAccessibleNameChanged(const std::u16string& new_name) {
 
 void EditableCombobox::SetMenuDecorationStrategy(
     std::unique_ptr<MenuDecorationStrategy> strategy) {
-  DCHECK(menu_model_);
+  CHECK(menu_model_, base::NotFatalUntil::M163);
   menu_model_->SetDecorationStrategy(std::move(strategy));
 }
 
@@ -503,6 +524,15 @@ bool EditableCombobox::HandleKeyEvent(Textfield* sender,
 
 void EditableCombobox::OnViewBlurred(View* observed_view) {
   CloseMenu();
+}
+
+void EditableCombobox::OnViewPreferredSizeChanged(View* observed_view) {
+  // TODO(crbug.com/498077504): Watch for potential layout loops. Calling
+  // UpdateTextfieldInsets() during preferred size changes may trigger
+  // re-entrant or unnecessary second layouts.
+  if (observed_view == control_elements_container_) {
+    UpdateTextfieldInsets();
+  }
 }
 
 void EditableCombobox::OnLayoutIsAnimatingChanged(
@@ -555,7 +585,7 @@ void EditableCombobox::OnItemSelected(size_t index) {
 }
 
 void EditableCombobox::HandleNewContent(std::u16string_view new_content) {
-  DCHECK_EQ(GetText(), new_content);
+  CHECK_EQ(GetText(), new_content, base::NotFatalUntil::M163);
   // We notify |callback_| before updating |menu_model_|'s items shown. This
   // gives the user a chance to modify the ComboboxModel beforehand if they wish
   // to do so.
@@ -646,13 +676,13 @@ std::u16string EditableCombobox::GetItemTextForTesting(size_t index) const {
 }
 
 const ui::ComboboxModel* EditableCombobox::GetComboboxModel() const {
-  DCHECK(menu_model_);
+  CHECK(menu_model_, base::NotFatalUntil::M163);
   return menu_model_->GetComboboxModel();
 }
 
 BEGIN_METADATA(EditableCombobox)
-ADD_PROPERTY_METADATA(std::u16string_view, Text)
-ADD_PROPERTY_METADATA(std::u16string_view, PlaceholderText)
+ADD_PROPERTY_METADATA(std::u16string, Text)
+ADD_PROPERTY_METADATA(std::u16string, PlaceholderText)
 END_METADATA
 
 }  // namespace views

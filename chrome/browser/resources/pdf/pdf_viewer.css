@@ -9,7 +9,8 @@
  * #import=chrome://resources/cr_elements/cr_spinner_style_lit.css.js
  * #import=./elements/shared_vars.css.js
  * #import=./pdf_viewer_shared_style.css.js
- * #include=pdf-viewer-shared-style cr-hidden-style-lit cr-spinner-style-lit
+ * #import=./elements/scrollbar.css.js
+ * #include=pdf-viewer-shared-style cr-hidden-style-lit cr-spinner-style-lit scrollbar
  * #css_wrapper_metadata_end */
 
 :host {
@@ -93,12 +94,6 @@ viewer-toolbar {
   width: 100%;
 }
 
-viewer-ink-host {
-  height: 100%;
-  position: absolute;
-  width: 100%;
-}
-
 #container {
   display: flex;
   flex: 1;
@@ -173,12 +168,8 @@ viewer-ink-host {
 }
 
 <if expr="enable_pdf_ink2">
-.text-box-container {
-  height: calc(100% - var(--horizontal-scrollbar-width, 0px));
-  left: 0;
-  overflow: hidden;
-  position: absolute;
-  top: 0;
-  width: calc(100% - var(--vertical-scrollbar-width, 0px));
-}
+  ink-text-annotations {
+    height: calc(100% - var(--horizontal-scrollbar-width, 0px));
+    width: calc(100% - var(--vertical-scrollbar-width, 0px));
+  }
 </if>

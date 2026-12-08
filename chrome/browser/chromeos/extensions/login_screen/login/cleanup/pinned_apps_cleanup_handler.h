@@ -17,9 +17,10 @@ class PinnedAppsCleanupHandler : public CleanupHandler {
   ~PinnedAppsCleanupHandler() override;
 
   // CleanupHandler:
-  void Cleanup(CleanupHandlerCallback callback) override;
+  void Cleanup(const AccountId& account_id,
+               CleanupHandlerCallback callback) override;
 };
 
 }  // namespace chromeos
 
-#endif  //  CHROME_BROWSER_CHROMEOS_EXTENSIONS_LOGIN_SCREEN_LOGIN_CLEANUP_PINNED_APPS_CLEANUP_HANDLER_H_
+#endif  // CHROME_BROWSER_CHROMEOS_EXTENSIONS_LOGIN_SCREEN_LOGIN_CLEANUP_PINNED_APPS_CLEANUP_HANDLER_H_

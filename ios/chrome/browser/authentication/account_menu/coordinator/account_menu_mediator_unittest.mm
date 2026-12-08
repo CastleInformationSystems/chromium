@@ -4,12 +4,14 @@
 
 #import "ios/chrome/browser/authentication/account_menu/coordinator/account_menu_mediator.h"
 
-#import "base/containers/flat_map.h"
 #import "base/memory/raw_ptr.h"
 #import "base/test/metrics/user_action_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_pref_names.h"
+#import "components/subscription_eligibility/ai_subscription_tier_names.h"
+#import "components/subscription_eligibility/subscription_eligibility_prefs.h"
 #import "components/sync/test/test_sync_service.h"
 #import "components/test/ios/test_utils.h"
 #import "ios/chrome/browser/authentication/account_menu/coordinator/account_menu_mediator_delegate.h"
@@ -17,13 +19,14 @@
 #import "ios/chrome/browser/authentication/account_menu/ui/account_menu_consumer.h"
 #import "ios/chrome/browser/authentication/account_menu/ui/account_menu_view_controller.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow.h"
-#import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_account_item.h"
+#import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
+#import "ios/chrome/browser/settings/manage_sync/public/sync_error_settings_command_handler.h"
 #import "ios/chrome/browser/settings/model/sync/utils/account_error_ui_info.h"
 #import "ios/chrome/browser/settings/model/sync/utils/identity_error_util.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/sync_error_settings_command_handler.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
@@ -31,12 +34,13 @@
 #import "ios/chrome/browser/signin/model/avatar/avatar_provider.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
+#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
-#import "ios/chrome/browser/signin/model/identity_test_environment_browser_state_adaptor.h"
+#import "ios/chrome/browser/subscription_eligibility/model/subscription_eligibility_service_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/gmock/include/gmock/gmock.h"
@@ -68,29 +72,25 @@ class AccountMenuMediatorTest : public PlatformTest {
 
     // Set the profile.
     TestProfileIOS::Builder builder;
-    builder.AddTestingFactory(
-        SyncServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<syncer::TestSyncService>();
-            }));
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
-    profile_ = std::move(builder).Build();
+        AuthenticationServiceFactory::GetDefaultFactory());
+    profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
+    avatar_provider_ = std::make_unique<signin::AvatarProvider>();
 
     // Set the manager and services variables.
     fake_system_identity_manager_ =
         FakeSystemIdentityManager::FromSystemIdentityManager(
             GetApplicationContext()->GetSystemIdentityManager());
     authentication_service_ =
-        AuthenticationServiceFactory::GetForProfile(profile_.get());
+        AuthenticationServiceFactory::GetForProfile(profile_);
     account_manager_service_ =
-        ChromeAccountManagerServiceFactory::GetForProfile(profile_.get());
+        ChromeAccountManagerServiceFactory::GetForProfile(profile_);
     test_sync_service_ = static_cast<syncer::TestSyncService*>(
-        SyncServiceFactory::GetForProfile(profile_.get()));
-    identity_manager_ = IdentityManagerFactory::GetForProfile(profile_.get());
+        SyncServiceFactory::GetForProfile(profile_));
+    identity_manager_ = IdentityManagerFactory::GetForProfile(profile_);
 
     AddPrimaryIdentity();
     AddSecondaryIdentity();
@@ -102,14 +102,17 @@ class AccountMenuMediatorTest : public PlatformTest {
         OCMStrictProtocolMock(@protocol(SyncErrorSettingsCommandHandler));
     consumer_mock_ = OCMStrictProtocolMock(@protocol(AccountMenuConsumer));
     mediator_ = [[AccountMenuMediator alloc]
-          initWithSyncService:test_sync_service_
-        accountManagerService:account_manager_service_
-                  authService:authentication_service_
-              identityManager:identity_manager_
-                        prefs:profile_->GetPrefs()
-                  accessPoint:AccountMenuAccessPoint::kNewTabPage
-                          URL:GURL()
-         prepareChangeProfile:nil];
+                   initWithSyncService:test_sync_service_
+                 accountManagerService:account_manager_service_
+                           authService:authentication_service_
+                       identityManager:identity_manager_
+                                 prefs:profile_->GetPrefs()
+        subscriptionEligibilityService:SubscriptionEligibilityServiceFactory::
+                                           GetForProfile(profile_)
+                           accessPoint:AccountMenuAccessPoint::kNewTabPage
+                                   URL:GURL()
+                  prepareChangeProfile:nil
+                        avatarProvider:avatar_provider_.get()];
     mediator_.delegate = delegate_mock_;
     mediator_.syncErrorSettingsCommandHandler = sync_error_settings_mock_;
     mediator_.consumer = consumer_mock_;
@@ -123,8 +126,11 @@ class AccountMenuMediatorTest : public PlatformTest {
     account_manager_service_ = nullptr;
     test_sync_service_ = nullptr;
     identity_manager_ = nullptr;
+    profile_ = nullptr;
 
     [mediator_ disconnect];
+    mediator_ = nil;
+    avatar_provider_.reset();
     VerifyMock();
     PlatformTest::TearDown();
   }
@@ -168,16 +174,11 @@ class AccountMenuMediatorTest : public PlatformTest {
         GetApplicationContext()->GetSystemIdentityManager());
   }
 
-  void SignOut() {
-    base::RunLoop run_loop;
-    base::RepeatingClosure closure = run_loop.QuitClosure();
-    authentication_service_->SignOut(signin_metrics::ProfileSignout::kTest,
-                                     ^() {
-                                       closure.Run();
-                                     });
-    run_loop.Run();
-  }
-
+ protected:
+  web::WebTaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
+  TestProfileManagerIOS profile_manager_;
   id<AccountMenuMediatorDelegate> delegate_mock_;
   id<SyncErrorSettingsCommandHandler> sync_error_settings_mock_;
   id<AccountMenuConsumer> consumer_mock_;
@@ -189,6 +190,8 @@ class AccountMenuMediatorTest : public PlatformTest {
   raw_ptr<FakeSystemIdentityManager> fake_system_identity_manager_;
   raw_ptr<signin::IdentityManager> identity_manager_;
   base::UserActionTester user_actions_;
+  std::unique_ptr<signin::AvatarProvider> avatar_provider_;
+  raw_ptr<TestProfileIOS> profile_;
 
  private:
   // Signs in kPrimaryIdentity as primary identity.
@@ -202,11 +205,6 @@ class AccountMenuMediatorTest : public PlatformTest {
   void AddSecondaryIdentity() {
     fake_system_identity_manager_->AddIdentity(kSecondaryIdentity);
   }
-
-  web::WebTaskEnvironment task_environment_{
-      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
-  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
-  std::unique_ptr<TestProfileIOS> profile_;
 };
 
 #pragma mark - Test for ChromeAccountManagerServiceObserver
@@ -219,12 +217,21 @@ TEST_F(AccountMenuMediatorTest, TestAddSecondaryIdentity) {
   thirdIdentity.userFullName = nil;
   thirdIdentity.userGivenName = nil;
 
+  NSArray<NSString*>* gaiaIDsToKeep = @[
+    kSecondaryIdentity.gaiaId.ToNSString(), thirdIdentity.gaiaId.ToNSString()
+  ];
+  // Adding an identity triggers notifications from both
+  // -[<IdentityManagerObserving> accountsOnDeviceDidChange] and
+  // -[<IdentityManagerObserving> extendedAccountInfoDidUpdate:] .
   OCMExpect([consumer_mock_
       updateAccountListWithGaiaIDsToAdd:@[ thirdIdentity.gaiaId.ToNSString() ]
                         gaiaIDsToRemove:@[]
                           gaiaIDsToKeep:@[
                             kSecondaryIdentity.gaiaId.ToNSString()
                           ]]);
+  OCMExpect([consumer_mock_ updateAccountListWithGaiaIDsToAdd:@[]
+                                              gaiaIDsToRemove:@[]
+                                                gaiaIDsToKeep:gaiaIDsToKeep]);
   fake_system_identity_manager_->AddIdentity(thirdIdentity);
 
   // Simulate that the identity gets updated (e.g. the username became known).
@@ -232,9 +239,6 @@ TEST_F(AccountMenuMediatorTest, TestAddSecondaryIdentity) {
   // identities is unchanged.
   thirdIdentity.userFullName = @"First Last";
   thirdIdentity.userGivenName = @"First";
-  NSArray<NSString*>* gaiaIDsToKeep = @[
-    kSecondaryIdentity.gaiaId.ToNSString(), thirdIdentity.gaiaId.ToNSString()
-  ];
   OCMExpect([consumer_mock_ updateAccountListWithGaiaIDsToAdd:@[]
                                               gaiaIDsToRemove:@[]
                                                 gaiaIDsToKeep:gaiaIDsToKeep]);
@@ -264,7 +268,7 @@ TEST_F(AccountMenuMediatorTest, TestRemoveSecondaryIdentity) {
   }
 }
 
-#pragma mark - IdentityManagerObserverBridgeDelegate
+#pragma mark - IdentityManagerObserving
 
 // Checks that removing the primary identity lead to updating the
 // consumer.
@@ -275,8 +279,7 @@ TEST_F(AccountMenuMediatorTest, TestRemovePrimaryIdentity) {
                   signedIdentity:nil
                  userTappedClose:NO]);
   OCMExpect([consumer_mock_ setUserInteractionsEnabled:NO]);
-  authentication_service_->SignOut(signin_metrics::ProfileSignout::kTest, ^(){
-                                   });
+  authentication_service_->SignOut(signin_metrics::ProfileSignout::kTest);
 }
 
 #pragma mark - AccountMenuDataSource
@@ -303,12 +306,9 @@ TEST_F(AccountMenuMediatorTest, emailForGaiaID) {
 
 // Tests the result of imageForGaiaID.
 TEST_F(AccountMenuMediatorTest, imageForGaiaID) {
-  EXPECT_NSEQ(
-      [mediator_ imageForGaiaID:kSecondaryIdentity.gaiaId],
-      GetApplicationContext() -> GetIdentityAvatarProvider()
-                                  -> GetIdentityAvatar(
-                                      kSecondaryIdentity,
-                                      IdentityAvatarSize::TableViewIcon));
+  EXPECT_NSEQ([mediator_ imageForGaiaID:kSecondaryIdentity.gaiaId],
+              avatar_provider_->GetIdentityAvatar(
+                  kSecondaryIdentity, IdentityAvatarSize::TableViewIcon));
 }
 
 // Tests the result of primaryAccountEmail.
@@ -324,11 +324,73 @@ TEST_F(AccountMenuMediatorTest, TestPrimaryAccountUserFullName) {
 
 // Tests the result of primaryAccountAvatar.
 TEST_F(AccountMenuMediatorTest, TestPrimaryAccountAvatar) {
-  EXPECT_NSEQ([mediator_ primaryAccountAvatar],
-              GetApplicationContext() -> GetIdentityAvatarProvider()
-                                          -> GetIdentityAvatar(
-                                              kPrimaryIdentity,
-                                              IdentityAvatarSize::Large));
+  EXPECT_NE([mediator_ primaryAccountAvatar], nil);
+}
+
+// Tests the result of primaryAccountAITier.
+TEST_F(AccountMenuMediatorTest, TestPrimaryAccountAITier) {
+  OCMStub([consumer_mock_ updatePrimaryAccount]);
+
+  // Feature disabled, even if tier is positive.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndDisableFeature(kAiSubscriptionAvatarRingIOS);
+    profile_->GetPrefs()->SetInteger(
+        subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+    EXPECT_EQ([mediator_ primaryAccountAITier], 0);
+  }
+
+  // Feature enabled, but tier is negative.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(kAiSubscriptionAvatarRingIOS);
+    profile_->GetPrefs()->SetInteger(
+        subscription_eligibility::prefs::kAiSubscriptionTier, -1);
+    EXPECT_EQ([mediator_ primaryAccountAITier], 0);
+  }
+
+  // Feature enabled, and tier is 0 (not positive).
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(kAiSubscriptionAvatarRingIOS);
+    profile_->GetPrefs()->SetInteger(
+        subscription_eligibility::prefs::kAiSubscriptionTier, 0);
+    EXPECT_EQ([mediator_ primaryAccountAITier], 0);
+  }
+
+  // Feature enabled, and tier is positive (1).
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(kAiSubscriptionAvatarRingIOS);
+    profile_->GetPrefs()->SetInteger(
+        subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+    EXPECT_EQ([mediator_ primaryAccountAITier], 1);
+  }
+}
+
+// Tests that primaryAccountAITier is 0 for a tier excluded by
+// `kAiSubscriptionTierOverrides`.
+TEST_F(AccountMenuMediatorTest, TestPrimaryAccountAITierExcluded) {
+  OCMStub([consumer_mock_ updatePrimaryAccount]);
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kAiSubscriptionAvatarRingIOS, {}},
+       {subscription_eligibility::kAiSubscriptionTierOverrides,
+        {{subscription_eligibility::kAiTierOverrides.name,
+          R"({"excluded_tiers": [2]})"}}}},
+      {});
+  subscription_eligibility::ResetAiTierOverridesForTesting();
+
+  profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 2);
+  EXPECT_EQ([mediator_ primaryAccountAITier], 0);
+
+  profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+  EXPECT_EQ([mediator_ primaryAccountAITier], 1);
+
+  scoped_feature_list.Reset();
+  subscription_eligibility::ResetAiTierOverridesForTesting();
 }
 
 // Tests the result of TestError when there is no error.
@@ -381,10 +443,11 @@ TEST_F(AccountMenuMediatorTest, TestAccountTapedSignoutFailed) {
         return mediator_ == value;
       }]]);
   OCMExpect([authentication_flow_mock_ startSignIn]);
-  auto gaiaId2 = kSecondaryIdentity.gaiaId;
-  [mediator_ accountTappedWithGaiaID:&gaiaId2 targetRect:target];
+  [mediator_ accountTappedWithGaiaID:kSecondaryIdentity.gaiaId
+                          targetRect:target];
   // Simulate a double tap. The second tap should be ignored.
-  [mediator_ accountTappedWithGaiaID:&gaiaId2 targetRect:target];
+  [mediator_ accountTappedWithGaiaID:kSecondaryIdentity.gaiaId
+                          targetRect:target];
   VerifyMock();
 
   OCMExpect([consumer_mock_ switchingStopped]);
@@ -392,9 +455,12 @@ TEST_F(AccountMenuMediatorTest, TestAccountTapedSignoutFailed) {
   OCMExpect([delegate_mock_ signinFinished]);
   // Simulate AuthenticationFlow failure.
   [authentication_flow_request_helper
-      authenticationFlowDidSignInInSameProfileWithCancelationReason:
-          signin_ui::CancelationReason::kUserCanceled
-                                                           identity:nil];
+      authenticationFlowDidSignInInSameProfileWithIdentity:nil
+                                         cancelationReason:
+                                             signin_ui::CancelationReason::
+                                                 kUserCanceled
+                                                completion:^{
+                                                }];
 }
 
 // Tests the result of accountTappedWithGaiaID:targetRect:
@@ -424,23 +490,26 @@ TEST_F(AccountMenuMediatorTest, TestAccountTapedSignInFailed) {
       }]]);
   // Simulate account switching.
   OCMExpect([authentication_flow_mock_ startSignIn]);
-  auto gaiaId2 = kSecondaryIdentity.gaiaId;
-  [mediator_ accountTappedWithGaiaID:&gaiaId2 targetRect:target];
+  [mediator_ accountTappedWithGaiaID:kSecondaryIdentity.gaiaId
+                          targetRect:target];
   // Simulate a double tap. The second tap should be ignored.
-  [mediator_ accountTappedWithGaiaID:&gaiaId2 targetRect:target];
+  [mediator_ accountTappedWithGaiaID:kSecondaryIdentity.gaiaId
+                          targetRect:target];
 
   // Expect that the consumer unlocks the UI.
   OCMExpect([consumer_mock_ switchingStopped]);
   OCMExpect([consumer_mock_ setUserInteractionsEnabled:YES]);
   OCMExpect([delegate_mock_ signinFinished]);
   [authentication_flow_request_helper
-      authenticationFlowDidSignInInSameProfileWithCancelationReason:
-          signin_ui::CancelationReason::kFailed
-                                                           identity:nil];
+      authenticationFlowDidSignInInSameProfileWithIdentity:nil
+                                         cancelationReason:
+                                             signin_ui::CancelationReason::
+                                                 kFailed
+                                                completion:^{
+                                                }];
 
   // Checks the user is signed-back in.
-  ASSERT_EQ(kPrimaryIdentity, authentication_service_->GetPrimaryIdentity(
-                                  signin::ConsentLevel::kSignin));
+  ASSERT_EQ(kPrimaryIdentity, authentication_service_->GetPrimaryIdentity());
 }
 
 // Tests the result of accountTappedWithGaiaID:targetRect:
@@ -466,10 +535,11 @@ TEST_F(AccountMenuMediatorTest, TestAccountTapedWithSuccessfulSwitch) {
         return mediator_ == value;
       }]]);
   OCMExpect([authentication_flow_mock_ startSignIn]);
-  auto gaiaId2 = kSecondaryIdentity.gaiaId;
-  [mediator_ accountTappedWithGaiaID:&gaiaId2 targetRect:target];
+  [mediator_ accountTappedWithGaiaID:kSecondaryIdentity.gaiaId
+                          targetRect:target];
   // Simulate a double tap. The second tap should be ignored.
-  [mediator_ accountTappedWithGaiaID:&gaiaId2 targetRect:target];
+  [mediator_ accountTappedWithGaiaID:kSecondaryIdentity.gaiaId
+                          targetRect:target];
   VerifyMock();
   OCMExpect([delegate_mock_
       mediatorWantsToBeDismissed:mediator_
@@ -478,10 +548,12 @@ TEST_F(AccountMenuMediatorTest, TestAccountTapedWithSuccessfulSwitch) {
                  userTappedClose:NO]);
   OCMExpect([delegate_mock_ signinFinished]);
   [authentication_flow_request_helper
-      authenticationFlowDidSignInInSameProfileWithCancelationReason:
-          signin_ui::CancelationReason::kNotCanceled
-                                                           identity:
-                                                               kSecondaryIdentity];
+      authenticationFlowDidSignInInSameProfileWithIdentity:kSecondaryIdentity
+                                         cancelationReason:
+                                             signin_ui::CancelationReason::
+                                                 kNotCanceled
+                                                completion:^{
+                                                }];
 }
 
 // Tests the result of didTapErrorButton when a passphrase is required.
@@ -564,7 +636,7 @@ TEST_F(AccountMenuMediatorTest, TestDidTapAddAccount) {
   OCMExpect([delegate_mock_ didTapAddAccount]);
   [mediator_ didTapAddAccount];
   // Simulate a double tap. The second tap should be transmitted because the add
-  // account view may have disapperead.
+  // account view may have disappeared.
   [mediator_ didTapAddAccount];
   OCMExpect([consumer_mock_ switchingStopped]);
   OCMExpect([consumer_mock_ setUserInteractionsEnabled:YES]);

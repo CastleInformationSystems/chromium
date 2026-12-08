@@ -8,6 +8,8 @@
 #include <memory>
 #include <string>
 
+#include "base/run_loop.h"
+#include "base/test/bind.h"
 #include "chrome/browser/ash/printing/enterprise/print_servers_provider_factory.h"
 #include "chrome/browser/ash/printing/print_server.h"
 #include "chrome/test/base/testing_profile.h"
@@ -15,6 +17,7 @@
 #include "components/user_manager/scoped_user_manager.h"
 #include "content/public/test/browser_task_environment.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -32,20 +35,6 @@ using ::testing::AllOf;
 using ::testing::Property;
 using ::testing::ResultOf;
 using ::testing::UnorderedElementsAre;
-
-class TestingProfileWithURLLoaderFactory : public TestingProfile {
- public:
-  explicit TestingProfileWithURLLoaderFactory(
-      scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
-      : url_loader_factory_(url_loader_factory) {}
-  scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory()
-      override {
-    return url_loader_factory_;
-  }
-
- private:
-  scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
-};
 
 PrintServer PrintServer1() {
   GURL url("http://192.168.1.5/printer");
@@ -97,8 +86,10 @@ auto PrinterMatcher(Printer printer) {
 class ServerPrintersProviderTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    test_profile_ = std::make_unique<TestingProfileWithURLLoaderFactory>(
-        test_url_loader_factory_.GetSafeWeakWrapper());
+    test_profile_ = TestingProfile::Builder()
+                        .SetSharedURLLoaderFactory(
+                            test_url_loader_factory_.GetSafeWeakWrapper())
+                        .Build();
     ASSERT_TRUE(test_server_.Start());
     server_printers_provider_ =
         ServerPrintersProvider::Create(test_profile_.get());
@@ -106,6 +97,8 @@ class ServerPrintersProviderTest : public ::testing::Test {
 
   void TearDown() override {
     PrintServersProviderFactory::Get()->ShutdownForTesting();
+    server_printers_provider_.reset();
+    test_profile_.reset();
   }
 
   std::string CreateResponse(const std::string& name,
@@ -136,7 +129,7 @@ class ServerPrintersProviderTest : public ::testing::Test {
 
   network::TestURLLoaderFactory test_url_loader_factory_;
 
-  std::unique_ptr<TestingProfileWithURLLoaderFactory> test_profile_;
+  std::unique_ptr<TestingProfile> test_profile_;
 
   net::test_server::EmbeddedTestServer test_server_;
 
@@ -156,8 +149,16 @@ TEST_F(ServerPrintersProviderTest, GetPrinters) {
   std::vector<PrintServer> print_servers;
   print_servers.push_back(PrintServer1());
   print_servers.push_back(PrintServer2());
+  base::RunLoop run_loop;
+  server_printers_provider_->RegisterPrintersFoundCallback(
+      base::BindLambdaForTesting(
+          [quit = run_loop.QuitClosure()](bool complete) {
+            if (complete) {
+              quit.Run();
+            }
+          }));
   OnServersChanged(true, print_servers);
-  task_environment_.RunUntilIdle();
+  run_loop.Run();
 
   EXPECT_THAT(server_printers_provider_->GetPrinters(),
               UnorderedElementsAre(PrinterMatcher(Printer1()),

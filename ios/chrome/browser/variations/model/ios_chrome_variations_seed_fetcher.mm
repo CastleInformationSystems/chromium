@@ -4,9 +4,15 @@
 
 #import "ios/chrome/browser/variations/model/ios_chrome_variations_seed_fetcher.h"
 
+#import <string>
+#import <string_view>
+
+#import "base/containers/fixed_flat_set.h"
 #import "base/feature_list.h"
+#import "base/logging.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/notreached.h"
+#import "base/numerics/safe_conversions.h"
 #import "base/strings/escape.h"
 #import "base/strings/strcat.h"
 #import "base/strings/string_util.h"
@@ -39,8 +45,24 @@ const char kSeedFetchTimeHistogram[] = "IOS.Variations.FirstRun.SeedFetchTime";
 // global seed at one time. It is access in the static serial queue
 // "*.first_run_variations_seed_manager" at the start of each task in the queue.
 // If the value is NO, it's set to YES and keep executing the task; otherwise,
-// it aborts the task to make sure the fetch result won't be overriden.
+// it aborts the task to make sure the fetch result won't be overridden.
 static BOOL g_seed_fetching_in_progress = NO;
+
+// Returns the platform for which a variations seed should be fetched. Considers
+// the --fake-variations-platform switch.
+std::string GetOsName(const std::string& forced_platform) {
+  if (!forced_platform.empty()) {
+    static constexpr auto kPlatforms = base::MakeFixedFlatSet<std::string_view>(
+        {"android", "android_desktop", "android_webview", "chromeos", "fuchsia",
+         "ios", "linux", "mac", "win"});
+    if (kPlatforms.contains(forced_platform)) {
+      return forced_platform;
+    } else {
+      DVLOG(1) << "Invalid platform provided: " << forced_platform;
+    }
+  }
+  return "ios";
+}
 
 // Returns the trimmed and URL-escaped value of the given string.
 std::string GetEscapedValue(std::string_view value) {
@@ -62,9 +84,10 @@ BASE_FEATURE(kVariationsRestrictDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
   // The variations server domain name. Accessed on the main thread.
   std::string _variationsDomain;
 
-  // The forced channel string retrieved from the command line. Accessed on the
-  // main thread.
+  // The forced channel and platform strings retrieved from the command line.
+  // Accessed on the main thread.
   std::string _forcedChannel;
+  std::string _forcedPlatform;
 
   // The timestamp when the current seed request starts. This is used for metric
   // reporting, and will be reset to null value when the request finishes.
@@ -84,11 +107,14 @@ BASE_FEATURE(kVariationsRestrictDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
     _variationsDomain = variations::kDefaultServerUrl;
     _forcedChannel = std::string();
+    _forcedPlatform = std::string();
 
     std::string url_switch =
         base::StrCat({"--", variations::switches::kVariationsServerURL, "="});
     std::string channel_switch =
         base::StrCat({"--", variations::switches::kFakeVariationsChannel, "="});
+    std::string platform_switch = base::StrCat(
+        {"--", variations::switches::kFakeVariationsPlatform, "="});
     for (NSString* a in arguments) {
       std::string arg_string = base::SysNSStringToUTF8(a);
 
@@ -102,6 +128,8 @@ BASE_FEATURE(kVariationsRestrictDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
         }
       } else if (base::StartsWith(arg, channel_switch)) {
         _forcedChannel = GetEscapedValue(arg.substr(channel_switch.size()));
+      } else if (base::StartsWith(arg, platform_switch)) {
+        _forcedPlatform = GetEscapedValue(arg.substr(platform_switch.size()));
       }
     }
   }
@@ -156,8 +184,9 @@ BASE_FEATURE(kVariationsRestrictDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
           ? (GetChannel() != version_info::Channel::UNKNOWN ? GetChannelString()
                                                             : "")
           : _forcedChannel;
-  std::string url = base::StrCat({_variationsDomain, "?osname=ios&milestone=",
-                                  version_info::GetMajorVersionNumber()});
+  std::string url =
+      base::StrCat({_variationsDomain, "?osname=", GetOsName(_forcedPlatform),
+                    "&milestone=", version_info::GetMajorVersionNumber()});
   if (!channel.empty()) {
     base::StrAppend(&url, {"&channel=", channel});
   }
@@ -187,6 +216,13 @@ BASE_FEATURE(kVariationsRestrictDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
   // ("x-bm"), as it is not applicable on first run (since there is no
   // existing seed).
   [request setValue:@"gzip" forHTTPHeaderField:@"A-IM"];
+  // Advertise the pinned verification key IDs supported by this client
+  // (1, 2, 3 = hybrid ECDSA P-256 + ML-DSA-44 PQ keys; 0 = legacy ECDSA P-256
+  // fallback) so the server can return a post-quantum seed signature.
+  [request setValue:base::SysUTF8ToNSString(
+                        variations::kSupportedSeedKeyIdsWithLegacy)
+      forHTTPHeaderField:base::SysUTF8ToNSString(
+                             variations::kSeedKeyIdsHeaderName)];
   NSURLSessionDataTask* task = [[NSURLSession sharedSession]
       dataTaskWithRequest:request
         completionHandler:^(NSData* data, NSURLResponse* response,
@@ -252,10 +288,19 @@ BASE_FEATURE(kVariationsRestrictDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
   NSString* signature =
       [httpResponse valueForHTTPHeaderField:@"X-Seed-Signature"];
   NSString* country = [httpResponse valueForHTTPHeaderField:@"X-Country"];
+  NSString* geoLevel1 = [httpResponse valueForHTTPHeaderField:@"X-Geo-Level-1"];
   NSString* dateString = [httpResponse valueForHTTPHeaderField:@"Date"];
   base::Time date;
   BOOL dateParsed = base::Time::FromUTCString(
       base::SysNSStringToUTF8(dateString).c_str(), &date);
+  base::UmaHistogramBoolean("Variations.SeedDateMissing", !dateParsed);
+  if (dateParsed) {
+    base::UmaHistogramCustomCounts(
+        "Variations.SeedDateClockSkew",
+        base::saturated_cast<int>(
+            (base::Time::Now() - date).magnitude().InSeconds()),
+        1, base::checked_cast<int>(base::Days(30).InSeconds()), 50);
+  }
 
   // Returned seed should have been gzip compressed.
   NSCharacterSet* whitespace = [NSCharacterSet whitespaceCharacterSet];
@@ -282,6 +327,7 @@ BASE_FEATURE(kVariationsRestrictDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
     }
     seed->signature = base::SysNSStringToUTF8(signature);
     seed->country = base::SysNSStringToUTF8(country);
+    seed->geo_level1 = base::SysNSStringToUTF8(geoLevel1);
     seed->is_gzip_compressed = YES;
     return seed;
   }

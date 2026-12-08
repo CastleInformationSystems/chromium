@@ -47,6 +47,7 @@
 #include "base/unguessable_token.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/request_mode.h"
+#include "services/network/public/mojom/link_header.mojom-blink.h"
 #include "services/network/public/mojom/url_loader_factory.mojom-blink.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/blink/public/common/features.h"
@@ -104,9 +105,11 @@
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 #include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 
@@ -115,6 +118,22 @@ namespace blink {
 constexpr uint32_t ResourceFetcher::kKeepaliveInflightBytesQuota;
 
 namespace {
+
+String LinkAsAttributeToString(network::mojom::LinkAsAttribute as) {
+  switch (as) {
+    case network::mojom::LinkAsAttribute::kImage:
+      return "image";
+    case network::mojom::LinkAsAttribute::kScript:
+      return "script";
+    case network::mojom::LinkAsAttribute::kStyleSheet:
+      return "style";
+    case network::mojom::LinkAsAttribute::kFont:
+      return "font";
+    case network::mojom::LinkAsAttribute::kFetch:
+    case network::mojom::LinkAsAttribute::kUnspecified:
+      return "fetch";
+  }
+}
 
 constexpr base::TimeDelta kKeepaliveLoadersTimeout = base::Seconds(30);
 
@@ -194,14 +213,7 @@ bool ShouldResourceBeAddedToMemoryCache(const FetchParameters& params,
   return IsMainThread() &&
          params.GetResourceRequest().HttpMethod() == http_names::kGET &&
          params.Options().data_buffering_policy != kDoNotBufferData &&
-         !IsRawResource(*resource) &&
-         // Always create a new resource for SVG resource documents since they
-         // are tied to the requesting document. There's a document-scoped cache
-         // in-front of the ResourceFetcher that will handle reuse (see
-         // SVGResourceDocumentContent::Fetch()).
-         (resource->GetType() != ResourceType::kSVGDocument ||
-          RuntimeEnabledFeatures::
-              SvgPartitionSVGDocumentResourcesInMemoryCacheEnabled());
+         !IsRawResource(*resource);
 }
 
 bool ShouldResourceBeKeptStrongReferenceByType(
@@ -523,10 +535,13 @@ network::mojom::RequestDestination ResourceFetcher::DetermineRequestDestination(
       return network::mojom::RequestDestination::kVideo;
     case ResourceType::kManifest:
       return network::mojom::RequestDestination::kManifest;
+    case ResourceType::kDictionary:
+      return RuntimeEnabledFeatures::CDTNewDestinationEnabled()
+                 ? network::mojom::RequestDestination::kCompressionDictionary
+                 : network::mojom::RequestDestination::kEmpty;
     case ResourceType::kRaw:
     case ResourceType::kLinkPrefetch:
     case ResourceType::kMock:
-    case ResourceType::kDictionary:
       return network::mojom::RequestDestination::kEmpty;
   }
   NOTREACHED();
@@ -950,6 +965,7 @@ void ResourceFetcher::DidLoadResourceFromMemoryCache(
     }
     resource_load_observer_->DidFinishLoading(
         request.InspectorId(), base::TimeTicks(), 0,
+        resource->GetResponse().EncodedBodyLength(),
         resource->GetResponse().DecodedBodyLength());
   }
 
@@ -1021,8 +1037,9 @@ Resource* ResourceFetcher::CreateResourceForStaticData(
   // Most off-main-thread resource fetches use Resource::kRaw and don't reach
   // this point, but off-main-thread module fetches might.
   if (IsMainThread()) {
-    if (Resource* old_resource =
-            MemoryCache::Get()->ResourceForURL(url, cache_identifier)) {
+    Resource* old_resource =
+        MemoryCache::Get()->ResourceForURL(url, cache_identifier);
+    if (old_resource) {
       // There's no reason to re-parse if we saved the data from the previous
       // parse.
       if (params.Options().data_buffering_policy != kDoNotBufferData) {
@@ -1256,6 +1273,16 @@ void ResourceFetcher::RemovePreload(Resource* resource) {
   }
 }
 
+void ResourceFetcher::DidLoadResourceFromFontCache(
+    const AtomicString& font_name) {
+  if (font_name.empty() ||
+      !loaded_local_fonts_.insert(font_name).is_new_entry) {
+    return;
+  }
+  ++subresource_load_metrics_.number_of_subresource_loads_from_local_font_cache;
+  context_->UpdateSubresourceLoadMetrics(subresource_load_metrics_);
+}
+
 std::optional<ResourceRequestBlockedReason>
 ResourceFetcher::UpdateRequestForTransparentPlaceholderImage(
     FetchParameters& params) {
@@ -1361,8 +1388,13 @@ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
   resource_request.SetInspectorId(identifier);
   resource_request.SetFromOriginDirtyStyleSheet(
       params.IsFromOriginDirtyStyleSheet());
+
+  // TODO(crbug.com/563000235): Centralize `SetSkipServiceWorker()` call here
+  // for Isolated World Resources.
+
   TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("network"), "ResourceLoad",
-                    perfetto::Track(identifier), "url", resource_request.Url());
+                    perfetto::NamedTrack("BlinkResourceID", identifier), "url",
+                    resource_request.Url());
   absl::Cleanup record_times = [start = base::TimeTicks::Now(), &params] {
     base::TimeDelta elapsed = base::TimeTicks::Now() - start;
     base::UmaHistogramMicrosecondsTimes("Blink.Fetch.RequestResourceTime2",
@@ -1634,7 +1666,8 @@ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
   if (resource->InspectorId() != identifier ||
       (!resource->StillNeedsLoad() && !resource->IsLoading())) {
     TRACE_EVENT_END(TRACE_DISABLED_BY_DEFAULT("network"),
-                    perfetto::Track(identifier), "outcome", "Fail");
+                    perfetto::NamedTrack("BlinkResourceID", identifier),
+                    "outcome", "Fail");
   }
   return resource;
 }
@@ -1673,16 +1706,27 @@ void ResourceFetcher::InitializeRevalidation(
               revalidating_request.GetCacheMode());
     if (revalidating_request.GetCacheMode() ==
         mojom::blink::FetchCacheMode::kValidateCache) {
-      revalidating_request.SetHttpHeaderField(http_names::kCacheControl,
-                                              AtomicString("max-age=0"));
+      if (!base::FeatureList::IsEnabled(network::features::kSafeRevalidation)) {
+        revalidating_request.SetHttpHeaderField(http_names::kCacheControl,
+                                                AtomicString("max-age=0"));
+      }
     }
   }
-  if (!last_modified.empty()) {
-    revalidating_request.SetHttpHeaderField(http_names::kIfModifiedSince,
-                                            last_modified);
-  }
-  if (!e_tag.empty()) {
-    revalidating_request.SetHttpHeaderField(http_names::kIfNoneMatch, e_tag);
+  if (base::FeatureList::IsEnabled(network::features::kSafeRevalidation)) {
+    if (!last_modified.empty()) {
+      revalidating_request.SetRevalidationLastModified(last_modified);
+    }
+    if (!e_tag.empty()) {
+      revalidating_request.SetRevalidationEtag(e_tag);
+    }
+  } else {
+    if (!last_modified.empty()) {
+      revalidating_request.SetHttpHeaderField(http_names::kIfModifiedSince,
+                                              last_modified);
+    }
+    if (!e_tag.empty()) {
+      revalidating_request.SetHttpHeaderField(http_names::kIfNoneMatch, e_tag);
+    }
   }
 
   resource->SetRevalidatingRequest(revalidating_request);
@@ -1883,13 +1927,27 @@ Resource* ResourceFetcher::MatchPreload(
   }
 
   const Resource::MatchStatus match_status = resource->CanReuse(params);
-  if (match_status != Resource::MatchStatus::kOk) {
+  if (match_status != Resource::MatchStatus::kOk &&
+      match_status != Resource::MatchStatus::k304NotModified) {
     PrintPreloadMismatch(resource, match_status);
     return nullptr;
   }
 
   resource->MatchPreload(params);
   preloads_.erase(it);
+
+  if (RuntimeEnabledFeatures::SpeculationMeasurementEnabled(
+          context_->GetFeatureContext())) {
+    auto record_it = preload_records_.find(resource->Url());
+    if (record_it != preload_records_.end()) {
+      record_it->value.used_time = base::TimeTicks::Now();
+    }
+  }
+
+  if (match_status == Resource::MatchStatus::k304NotModified) {
+    return nullptr;
+  }
+
   matched_preloads_.push_back(resource);
   return resource;
 }
@@ -1907,6 +1965,7 @@ void ResourceFetcher::PrintPreloadMismatch(Resource* resource,
 
   switch (status) {
     case Resource::MatchStatus::kOk:
+    case Resource::MatchStatus::k304NotModified:
       NOTREACHED();
     case Resource::MatchStatus::kUnknownFailure:
       builder.Append("due to an unknown reason.");
@@ -1939,6 +1998,23 @@ void ResourceFetcher::PrintPreloadMismatch(Resource* resource,
       break;
     case Resource::MatchStatus::kScriptTypeDoesNotMatch:
       builder.Append("because the script type does not match.");
+      break;
+    case Resource::MatchStatus::kCrossWorldExtensionResourceMismatch:
+      builder.Append(
+          "because it is a cross-world extension resource mismatch.");
+      break;
+    case Resource::MatchStatus::kCrossWorldServiceWorkerResourceMismatch:
+      builder.Append(
+          "because it is a cross-world service worker resource mismatch.");
+      break;
+    case Resource::MatchStatus::kSkipServiceWorkerDoesNotMatch:
+      builder.Append("because the Service Worker skip policy does not match.");
+      break;
+    case Resource::MatchStatus::kPreventAllCrossWorldForCspReuse:
+      builder.Append("because it is a cross-world-for-csp resource mismatch.");
+      break;
+    case Resource::MatchStatus::kPreventAllCrossTargetWorldReuse:
+      builder.Append("because it is a cross-target-world resource mismatch.");
       break;
   }
   console_logger_->AddConsoleMessage(mojom::ConsoleMessageSource::kOther,
@@ -1975,6 +2051,19 @@ void ResourceFetcher::InsertAsPreloadIfNecessary(Resource* resource,
   resource->MarkAsPreload();
   if (preloaded_urls_for_test_) {
     preloaded_urls_for_test_->insert(resource->Url().GetString());
+  }
+
+  // Only track <link rel=preload> in `preload_records_` for the
+  // SpeculationMeasurement API. Speculative preloads from the HTML parser
+  // are not developer-initiated and should not be reported.
+  if (params.IsLinkPreload()) {
+    const KURL& url = resource->Url();
+    if (!preload_records_.Contains(url)) {
+      PreloadInfo info;
+      info.as = GetAsAttributeFromResourceType(resource->GetType());
+      info.crossorigin = params.GetCrossOriginAttributeValue();
+      preload_records_.insert(url, std::move(info));
+    }
   }
 }
 
@@ -2015,9 +2104,8 @@ ResourceFetcher::DetermineRevalidationPolicy(
       << "url = " << fetch_params.Url() << ", policy = " << GetNameFor(policy)
       << ", reason = \"" << reason << "\"";
 
-  TRACE_EVENT_INSTANT2("blink", "ResourceFetcher::DetermineRevalidationPolicy",
-                       TRACE_EVENT_SCOPE_THREAD, "policy", GetNameFor(policy),
-                       "reason", reason);
+  TRACE_EVENT_INSTANT("blink", "ResourceFetcher::DetermineRevalidationPolicy",
+                      "policy", GetNameFor(policy), "reason", reason);
   return policy;
 }
 
@@ -2255,12 +2343,16 @@ bool ResourceFetcher::ShouldDeferImageLoad(const KURL& url) const {
 }
 
 void ResourceFetcher::ReloadImagesIfNotDeferred() {
-  for (Resource* resource : not_loaded_image_resources_) {
+  // Copy to a vector so that the iteration stays valid even if `StartLoad()`
+  // re-entrantly modifies `not_loaded_image_resources_`.
+  HeapVector<Member<Resource>> not_loaded_snapshot(not_loaded_image_resources_);
+  for (Resource* resource : not_loaded_snapshot) {
     DCHECK_EQ(resource->GetType(), ResourceType::kImage);
     if (resource->StillNeedsLoad() && !ShouldDeferImageLoad(resource->Url())) {
       StartLoad(resource);
     }
   }
+  not_loaded_snapshot.clear();
 }
 
 void ResourceFetcher::PopulateResourceRequestPermissionsPolicy(
@@ -2380,6 +2472,48 @@ void ResourceFetcher::ClearPreloads(ClearPreloadsPolicy policy) {
   matched_preloads_.clear();
 }
 
+void ResourceFetcher::SetEarlyHintsPreloadedResources(
+    HashMap<KURL, EarlyHintsPreloadEntry> resources) {
+  for (const auto& [url, entry] : resources) {
+    if (!preload_records_.Contains(url)) {
+      PreloadInfo info;
+      info.as = LinkAsAttributeToString(entry.as);
+      info.crossorigin = CrossOriginAttributeToBlink(entry.cross_origin);
+      info.early_hints = true;
+      preload_records_.insert(url, std::move(info));
+    }
+  }
+  unused_early_hints_preloaded_resources_ = std::move(resources);
+}
+
+void ResourceFetcher::RecordPreconnect(const KURL& url,
+                                       CrossOriginAttributeValue crossorigin,
+                                       bool early_hints) {
+  if (!RuntimeEnabledFeatures::SpeculationMeasurementEnabled(
+          context_->GetFeatureContext())) {
+    return;
+  }
+  if (!url.IsValid()) {
+    return;
+  }
+  // Preconnect acts at origin granularity; collapse the URL to its origin.
+  const String origin = SecurityOrigin::Create(url)->ToString();
+  // Preconnects with distinct crossorigin values to the same origin are
+  // reported separately.
+  const String key = Format("{}|{}", origin, static_cast<int>(crossorigin));
+  auto it = preconnect_records_.find(key);
+  if (it == preconnect_records_.end()) {
+    PreconnectInfo info;
+    info.origin = origin;
+    info.crossorigin = crossorigin;
+    info.early_hints = early_hints;
+    preconnect_records_.insert(key, std::move(info));
+  } else if (early_hints) {
+    // A duplicate that arrived via Early Hints upgrades the existing entry.
+    it->value.early_hints = true;
+  }
+}
+
 void ResourceFetcher::ScheduleWarnUnusedPreloads(
     base::OnceCallback<void(Vector<KURL> unused_preloads)> callback) {
   // If preloads_ is not empty here, it's full of link
@@ -2452,10 +2586,23 @@ void ResourceFetcher::WarnUnusedPreloads(
     // resource wouldn't be harmful. We need to plumb information from the
     // browser process to check whether the resource was already in the HTTP
     // cache.
-    String message =
-        StrCat({"The resource ", pair.key.GetString(),
-                " was preloaded using link preload in Early Hints but not "
-                "used within a few seconds from the window's load event."});
+    String as_value = LinkAsAttributeToString(pair.value.as);
+    String crossorigin_info;
+    if (pair.value.cross_origin !=
+        network::mojom::CrossOriginAttribute::kUnspecified) {
+      crossorigin_info =
+          pair.value.cross_origin ==
+                  network::mojom::CrossOriginAttribute::kUseCredentials
+              ? " crossorigin=use-credentials"
+              : " crossorigin=anonymous";
+    }
+    String message = StrCat(
+        {"The resource ", pair.key.GetString(), " (as=", as_value,
+         crossorigin_info,
+         ") was preloaded using link preload in Early Hints but not "
+         "used within a few seconds from the window's load event. Please "
+         "make sure it has an appropriate `as` value, a correct "
+         "`crossorigin` value and it is preloaded intentionally."});
     console_logger_->AddConsoleMessage(
         mojom::blink::ConsoleMessageSource::kJavaScript,
         mojom::blink::ConsoleMessageLevel::kWarning, message);
@@ -2565,6 +2712,7 @@ void ResourceFetcher::HandleLoaderFinish(Resource* resource,
     DCHECK(!IsDetached());
     resource_load_observer_->DidFinishLoading(
         resource->InspectorId(), response_end, encoded_data_length,
+        resource->GetResponse().EncodedBodyLength(),
         resource->GetResponse().DecodedBodyLength());
   }
   MaybeSaveResourceToStrongReference(resource);
@@ -2835,9 +2983,15 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
                "UpdateImagePrioritiesAndSpeculativeDecodes");
 
   // Update ResourcePriority for all resources.
-  for (Resource* resource : speculative_decode_candidate_images_) {
+  // Copy to a vector since UpdateResourceInfoFromObservers() may trigger
+  // additional resource loads and modify
+  // `speculative_decode_candidate_images_`.
+  HeapVector<Member<Resource>> candidate_snapshot(
+      speculative_decode_candidate_images_);
+  for (Resource* resource : candidate_snapshot) {
     resource->UpdateResourceInfoFromObservers();
   }
+  candidate_snapshot.clear();
   speculative_decode_candidate_images_.erase_if(
       [](const WeakMember<Resource>& resource) -> bool {
         return resource->PriorityFromObservers()
@@ -2846,10 +3000,12 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
       });
   StartSpeculativeImageDecodes();
 
-  HeapVector<Member<Resource>> to_be_removed;
-  for (Resource* resource : not_loaded_image_resources_) {
+  // Copy to a vector since UpdateResourceInfoFromObservers() may trigger
+  // additional resource loads and modify `not_loaded_image_resources_`.
+  HeapVector<Member<Resource>> not_loaded_snapshot(not_loaded_image_resources_);
+  for (Resource* resource : not_loaded_snapshot) {
     if (resource->IsLoaded()) {
-      to_be_removed.push_back(resource);
+      not_loaded_image_resources_.erase(resource);
       continue;
     }
 
@@ -2919,20 +3075,19 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
               resource->GetResourceRequest().Priority());
     resource->DidChangePriority(computed_load_priority,
                                 resource_priority.intra_priority_value);
-    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("network"),
-                        "ResourcePrioritySet",
-                        perfetto::Track(resource->InspectorId()), "data",
-                        CreateTracedValueWithPriority(computed_load_priority));
+    TRACE_EVENT_INSTANT(
+        TRACE_DISABLED_BY_DEFAULT("network"), "ResourcePrioritySet",
+        perfetto::NamedTrack("BlinkResourceID", resource->InspectorId()),
+        "data", CreateTracedValueWithPriority(computed_load_priority));
     DCHECK(!IsDetached());
     resource_load_observer_->DidChangePriority(
         resource->InspectorId(), computed_load_priority,
         resource_priority.intra_priority_value);
   }
 
-  not_loaded_image_resources_.RemoveAll(to_be_removed);
   // Explicitly free the backing store to not regress memory.
   // TODO(bikineev): Revisit when young generation is done.
-  to_be_removed.clear();
+  not_loaded_snapshot.clear();
 }
 
 String ResourceFetcher::GetCacheIdentifier(const KURL& url,
@@ -2961,12 +3116,9 @@ String ResourceFetcher::GetCacheIdentifier(const KURL& url,
 String ResourceFetcher::GetCacheIdentifier(ResourceType type,
                                            const KURL& url,
                                            bool skip_service_worker) const {
-  // For SVG resource documents, use the SVG-specific cache identifier when the
-  // feature is enabled and a cache identifier is available from the fetch
-  // context.
-  if (RuntimeEnabledFeatures::
-          SvgPartitionSVGDocumentResourcesInMemoryCacheEnabled() &&
-      type == ResourceType::kSVGDocument) {
+  // For SVG resource documents, use the SVG-specific cache identifier from
+  // the fetch context.
+  if (type == ResourceType::kSVGDocument) {
     String svg_cache_identifier = context_->GetSVGCacheIdentifier();
     DCHECK(!svg_cache_identifier.empty());
     return svg_cache_identifier;
@@ -2983,15 +3135,6 @@ ResourceFetcher::GetSubresourceBundleToken(const KURL& url) const {
     return std::nullopt;
   }
   return bundle->WebBundleToken();
-}
-
-std::optional<KURL> ResourceFetcher::GetSubresourceBundleSourceUrl(
-    const KURL& url) const {
-  SubresourceWebBundle* bundle = GetMatchingBundle(url);
-  if (!bundle) {
-    return std::nullopt;
-  }
-  return bundle->GetBundleUrl();
 }
 
 void ResourceFetcher::EmulateLoadStartedForInspector(
@@ -3113,10 +3256,15 @@ void ResourceFetcher::RevalidateStaleResource(Resource* stale_resource) {
   // requests.
   ResourceRequest request;
   request.CopyHeadFrom(stale_resource->GetResourceRequest());
-  // TODO(https://crbug.com/1405800): investigate whether it's correct to use a
-  // null `world` in the ResourceLoaderOptions below.
-  FetchParameters params(std::move(request),
-                         ResourceLoaderOptions(/*world=*/nullptr));
+  if (stale_resource->Options().TargetWorld()) {
+    // Do not revalidate Isolated World Resources, to limit the triggering
+    // points of Isolated World Resources to simplify security considerations.
+    // Perhaps such revalidation is safe, but prioritizing the safety for now.
+    return;
+  }
+  FetchParameters params(
+      std::move(request),
+      ResourceLoaderOptions(stale_resource->Options().WorldForCsp()));
   params.SetStaleRevalidation(true);
   params.MutableResourceRequest().SetSkipServiceWorker(true);
   // Stale revalidation resource requests should be very low regardless of
@@ -3150,8 +3298,8 @@ void ResourceFetcher::PopulateAndAddResourceTimingInfo(
 
   // Resource timing entries that correspond to resources fetched by extensions
   // are precluded.
-  if (resource->Options().world_for_csp &&
-      resource->Options().world_for_csp->IsIsolatedWorld()) {
+  if (resource->Options().WorldForCsp() &&
+      resource->Options().WorldForCsp()->IsIsolatedWorld()) {
     return;
   }
 
@@ -3290,6 +3438,11 @@ void ResourceFetcher::MarkEarlyHintConsumedIfNeeded(
   auto iter = unused_early_hints_preloaded_resources_.find(initial_url);
   if (iter != unused_early_hints_preloaded_resources_.end()) {
     unused_early_hints_preloaded_resources_.erase(iter);
+    // Mark as used in preload_records_ for the SpeculationMeasurement API.
+    auto record_it = preload_records_.find(initial_url);
+    if (record_it != preload_records_.end()) {
+      record_it->value.used_time = base::TimeTicks::Now();
+    }
     // The network service may not reuse the response fetched by the early hints
     // due to cache control policies.
     if (!response.NetworkAccessed() &&
@@ -3635,10 +3788,10 @@ ResourceFetcher::ResourcePrepareHelper::ComputeLoadPriority(
 
 void ResourceFetcher::ResourcePrepareHelper::RecordTrace() {
   const ResourceRequest& resource_request = params_.GetResourceRequest();
-  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("network"),
-                      "ResourcePrioritySet",
-                      perfetto::Track(resource_request.InspectorId()),
-                      "priority", resource_request.Priority());
+  TRACE_EVENT_INSTANT(
+      TRACE_DISABLED_BY_DEFAULT("network"), "ResourcePrioritySet",
+      perfetto::NamedTrack("BlinkResourceID", resource_request.InspectorId()),
+      "priority", resource_request.Priority());
 }
 
 }  // namespace blink

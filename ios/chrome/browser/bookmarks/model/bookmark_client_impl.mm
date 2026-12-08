@@ -79,8 +79,7 @@ bool BookmarkClientImpl::SupportsTypedCountForUrls() {
 void BookmarkClientImpl::GetTypedCountForUrls(
     UrlTypedCountMap* url_typed_count_map) {
   history::HistoryService* history_service =
-      ios::HistoryServiceFactory::GetForProfile(
-          profile_, ServiceAccessType::EXPLICIT_ACCESS);
+      ios::HistoryServiceFactory::GetForProfile(profile_);
   history::URLDatabase* url_db =
       history_service ? history_service->InMemoryDatabase() : nullptr;
   for (auto& url_typed_count_pair : *url_typed_count_map) {
@@ -124,6 +123,10 @@ bool BookmarkClientImpl::IsNodeManaged(const bookmarks::BookmarkNode* node) {
     return managed_bookmark_service_->IsNodeManaged(node);
   }
   return false;
+}
+
+bookmarks::BookmarkFormFactor BookmarkClientImpl::GetBookmarkFormFactor() {
+  return bookmarks::BookmarkFormFactor::kMobile;
 }
 
 std::string BookmarkClientImpl::EncodeLocalOrSyncableBookmarkSyncMetadata() {
@@ -171,7 +174,8 @@ void BookmarkClientImpl::SchedulePersistentTimerForDailyMetrics(
 }
 
 void BookmarkClientImpl::GetEncryptor(
-    base::OnceCallback<void(os_crypt_async::Encryptor encryptor)> callback) {
+    base::OnceCallback<void(scoped_refptr<os_crypt_async::Encryptor> encryptor)>
+        callback) {
   CHECK(GetApplicationContext());
   CHECK(GetApplicationContext()->GetOSCryptAsync());
   GetApplicationContext()->GetOSCryptAsync()->GetInstance(std::move(callback));

@@ -15,14 +15,15 @@ import androidx.test.filters.MediumTest;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
-import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.CallbackUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
@@ -31,26 +32,27 @@ import org.chromium.base.test.params.ParameterProvider;
 import org.chromium.base.test.params.ParameterSet;
 import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataBridge;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataType;
 import org.chromium.chrome.browser.browsing_data.TimePeriod;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider;
-import org.chromium.chrome.browser.omnibox.UrlBarEditingTextStateProvider;
+import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxLayoutMode;
+import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxState;
 import org.chromium.chrome.browser.omnibox.status.PageInfoIphController;
 import org.chromium.chrome.browser.omnibox.status.PermissionStatusHandler;
 import org.chromium.chrome.browser.omnibox.status.StatusMediator;
 import org.chromium.chrome.browser.omnibox.status.StatusProperties;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.permissions.PermissionTestRule;
 import org.chromium.chrome.browser.permissions.RuntimePermissionTestUtils;
-import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
+import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
-import org.chromium.chrome.test.batch.BlankCTATabInitialStateRule;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.location.LocationUtils;
@@ -67,20 +69,20 @@ import java.util.List;
 /** Testing the interactions with permissions on a site and how it affects page info. */
 @RunWith(ParameterizedRunner.class)
 @ParameterAnnotations.UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 // TODO(crbug.com/344672094): Failing when batched, batch this again.
 public class PageInfoDiscoverabilityTest {
-    @ClassRule
-    public static final PermissionTestRule sPermissionTestRule = new PermissionTestRule();
+    public final AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+
+    public final PermissionTestRule mPermissionTestRule = new PermissionTestRule(mActivityTestRule);
+
+    @Rule
+    public final RuleChain mRuleChain =
+            RuleChain.outerRule(mActivityTestRule).around(mPermissionTestRule);
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Rule
-    public final BlankCTATabInitialStateRule mInitialStateRule =
-            new BlankCTATabInitialStateRule(sPermissionTestRule, false);
-
-    private static final String GEOLOCATION_TEST =
-            "/chrome/test/data/geolocation/geolocation_on_load.html";
+    private static final String GEOLOCATION_TEST = "/chrome/test/data/geolocation/geolocation.html";
 
     /**
      * Parameter provider for testing the different |RequestType|s that affect discoverability. The
@@ -140,10 +142,6 @@ public class PageInfoDiscoverabilityTest {
                                     false));
             parameters.add(
                     new ParameterSet()
-                            .name("RequestType.kLocalNetworkAccess")
-                            .value(ContentSettingsType.LOCAL_NETWORK_ACCESS, true));
-            parameters.add(
-                    new ParameterSet()
                             .name("RequestType.kLocalNetwork")
                             .value(ContentSettingsType.LOCAL_NETWORK, true));
             parameters.add(
@@ -189,10 +187,6 @@ public class PageInfoDiscoverabilityTest {
                             .value(ContentSettingsType.VR, true));
             parameters.add(
                     new ParameterSet()
-                            .name("RequestType.kTopLevelStorageAccess")
-                            .value(ContentSettingsType.TOP_LEVEL_STORAGE_ACCESS, false));
-            parameters.add(
-                    new ParameterSet()
                             .name("RequestType.kWindowManagement")
                             .value(ContentSettingsType.WINDOW_MANAGEMENT, true));
 
@@ -224,8 +218,6 @@ public class PageInfoDiscoverabilityTest {
     }
 
     @Mock LocationBarDataProvider mLocationBarDataProvider;
-    @Mock UrlBarEditingTextStateProvider mUrlBarEditingTextStateProvider;
-    @Mock Profile mProfile;
     @Mock TemplateUrlService mTemplateUrlService;
     @Mock PageInfoIphController mPageInfoIphController;
 
@@ -238,7 +230,8 @@ public class PageInfoDiscoverabilityTest {
 
     @Before
     public void setUp() throws Exception {
-        mContext = sPermissionTestRule.getActivity();
+        mActivityTestRule.startOnBlankPage();
+        mContext = mActivityTestRule.getActivity();
         mPermissionDialogController = PermissionDialogController.getInstance();
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -249,18 +242,22 @@ public class PageInfoDiscoverabilityTest {
                     TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
                     mMediator =
                             new StatusMediator(
+                                    new OmniboxResourceProvider(
+                                            mContext, BrandedColorScheme.APP_DEFAULT),
                                     mModel,
                                     mContext,
-                                    mUrlBarEditingTextStateProvider,
-                                    /* isTablet= */ false,
                                     mLocationBarDataProvider,
                                     mPermissionDialogController,
                                     mTemplateUrlServiceSupplier,
-                                    ObservableSuppliers.createNonNull(mProfile),
+                                    ObservableSuppliers.createNonNull(
+                                            ProfileManager.getLastUsedRegularProfile()),
                                     mPageInfoIphController,
-                                    sPermissionTestRule.getActivity().getWindowAndroid(),
-                                    null);
-                    mPermissionStatusHandler = mMediator.getPermissionStatusHandler();
+                                    mActivityTestRule.getActivity().getWindowAndroid(),
+                                    /* pageInfoAction= */ null,
+                                    ObservableSuppliers.createNonNull(FuseboxState.DISABLED),
+                                    ObservableSuppliers.createNonNull(FuseboxLayoutMode.TOOLBAR),
+                                    CallbackUtils.emptyRunnable());
+                    mPermissionStatusHandler = mMediator.getPermissionStatusHandlerForTesting();
                 });
     }
 
@@ -268,6 +265,16 @@ public class PageInfoDiscoverabilityTest {
     public void tearDown() throws Exception {
         LocationUtils.setFactory(null);
         LocationProviderOverrider.setLocationProviderImpl(null);
+
+        // Tear down the StatusMediator created in setUp so it removes its observers and
+        // cancels any pending Handler callbacks posted by PermissionStatusHandler (which
+        // would otherwise retain the destroyed Activity via mContext).
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    if (mMediator != null) {
+                        mMediator.destroy();
+                    }
+                });
 
         // Reset content settings.
         CallbackHelper helper = new CallbackHelper();
@@ -300,15 +307,16 @@ public class PageInfoDiscoverabilityTest {
                 new RuntimePermissionTestUtils.TestAndroidPermissionDelegate(
                         requestablePermission,
                         RuntimePermissionTestUtils.RuntimePromptResponse.GRANT);
-        RuntimePermissionTestUtils.runTest(
-                sPermissionTestRule,
+        RuntimePermissionTestUtils.runTestForgiving(
+                mActivityTestRule.getActivity(),
+                mPermissionTestRule,
                 testAndroidPermissionDelegate,
                 GEOLOCATION_TEST,
                 /* expectPermissionAllowed= */ true,
                 /* promptDecision= */ PermissionTestRule.PromptDecision.ALLOW,
                 /* waitForMissingPermissionPrompt= */ false,
                 /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
+                "initiate_geolocation()",
                 /* missingPermissionPromptTextId= */ 0);
 
         Assert.assertEquals(
@@ -335,15 +343,16 @@ public class PageInfoDiscoverabilityTest {
                 new RuntimePermissionTestUtils.TestAndroidPermissionDelegate(
                         requestablePermission,
                         RuntimePermissionTestUtils.RuntimePromptResponse.DENY);
-        RuntimePermissionTestUtils.runTest(
-                sPermissionTestRule,
+        RuntimePermissionTestUtils.runTestForgiving(
+                mActivityTestRule.getActivity(),
+                mPermissionTestRule,
                 testAndroidPermissionDelegate,
                 GEOLOCATION_TEST,
                 /* expectPermissionAllowed= */ false,
                 /* promptDecision= */ PermissionTestRule.PromptDecision.DENY,
                 /* waitForMissingPermissionPrompt= */ false,
                 /* waitForUpdater= */ true,
-                /* javascriptToExecute= */ null,
+                "initiate_geolocation()",
                 /* missingPermissionPromptTextId= */ 0);
 
         Assert.assertEquals(
@@ -377,7 +386,7 @@ public class PageInfoDiscoverabilityTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mPermissionStatusHandler.onDialogResult(
-                            sPermissionTestRule.getActivity().getWindowAndroid(),
+                            mActivityTestRule.getActivity().getWindowAndroid(),
                             permissions,
                             ContentSetting.ALLOW);
                 });

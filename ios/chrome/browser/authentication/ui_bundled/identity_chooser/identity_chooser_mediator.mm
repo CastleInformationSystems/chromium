@@ -6,7 +6,6 @@
 
 #import <algorithm>
 
-#import "base/strings/sys_string_conversions.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_identity_item.h"
@@ -14,12 +13,12 @@
 #import "ios/chrome/browser/authentication/ui_bundled/identity_chooser/identity_chooser_consumer.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/avatar/avatar_provider.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
+#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 
-@interface IdentityChooserMediator () <IdentityManagerObserverBridgeDelegate> {
+@interface IdentityChooserMediator () <IdentityManagerObserving> {
   std::unique_ptr<signin::IdentityManagerObserverBridge>
       _identityManagerObserver;
 }
@@ -66,7 +65,6 @@
   _identityManager = nullptr;
 }
 
-
 #pragma mark - Private
 
 - (bool)defaultIdentityIsValid {
@@ -74,7 +72,7 @@
     GaiaId gaia(_defaultIdentity.gaiaId);
     return std::ranges::contains(
         _identityManager->GetAccountsOnDevice(), gaia,
-        [](const AccountInfo& info) { return info.gaia; });
+        [](const AccountInfo& info) { return info.GetGaiaId(); });
   }
   return false;
 }
@@ -104,7 +102,7 @@
 // Updates an TableViewIdentityItem based on a SystemIdentity.
 - (void)updateTableViewIdentityItem:(TableViewIdentityItem*)item
                        withIdentity:(id<SystemIdentity>)identity {
-  CHECK(identity, base::NotFatalUntil::M147);
+  CHECK(identity);
   item.gaiaID = identity.gaiaId;
   item.name = identity.userFullName;
   item.email = identity.userEmail;
@@ -121,7 +119,7 @@
     FetchManagedStatusForIdentity(
         identity, base::BindOnce(^(bool managed) {
           if (managed) {
-            CHECK(identity, base::NotFatalUntil::M147);
+            CHECK(identity);
             [weakSelf updateTableViewIdentityItem:item withIdentity:identity];
           }
         }));
@@ -130,18 +128,23 @@
   [self.consumer itemHasChanged:item];
 }
 
-#pragma mark - IdentityManagerObserverBridgeDelegate
+#pragma mark - IdentityManagerObserving
 
-- (void)onExtendedAccountInfoUpdated:(const AccountInfo&)info {
+- (void)extendedAccountInfoDidUpdate:(const AccountInfo&)info {
+  // TODO(crbug.com/576575308): `extendedAccountInfoDidUpdate:` can be called
+  // for accounts on the device that are filtered by
+  // `prefs::kRestrictAccountsToPatterns` via
+  // `ChromeAccountManagerService::OnIdentityOnDeviceUpdated`, for which
+  // `GetIdentityOnDeviceWithGaiaID` returns `nil`.
   id<SystemIdentity> identity =
-      _accountManagerService->GetIdentityOnDeviceWithGaiaID(info.gaia);
-  CHECK(identity, base::NotFatalUntil::M147);
+      _accountManagerService->GetIdentityOnDeviceWithGaiaID(info.GetGaiaId());
+  CHECK(identity);
   TableViewIdentityItem* item =
       [self.consumer tableViewIdentityItemWithGaiaID:identity.gaiaId];
   [self updateTableViewIdentityItem:item withIdentity:identity];
 }
 
-- (void)onAccountsOnDeviceChanged {
+- (void)accountsOnDeviceDidChange {
   if (!_accountManagerService || !_identityManager) {
     return;
   }

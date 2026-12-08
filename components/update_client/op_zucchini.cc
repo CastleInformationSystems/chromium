@@ -30,6 +30,7 @@ base::OnceClosure ZucchiniOperation(
     base::RepeatingCallback<void(ComponentState)> state_tracker,
     const std::string& previous_hash,
     const std::string& output_hash,
+    bool is_foreground,
     const base::FilePath& patch_file,
     base::OnceCallback<void(base::expected<base::FilePath, CategorizedError>)>
         callback) {
@@ -38,10 +39,11 @@ base::OnceClosure ZucchiniOperation(
       base::File::FLAG_CREATE | base::File::FLAG_READ | base::File::FLAG_WRITE |
           base::File::FLAG_WIN_EXCLUSIVE_WRITE |
           base::File::FLAG_WIN_SHARE_DELETE |
-          base::File::FLAG_CAN_DELETE_ON_CLOSE,
+          base::File::FLAG_CAN_DELETE_ON_CLOSE | base::File::FLAG_NO_FOLLOW,
       output_hash, 0, patch_file, protocol_request::kEventZucchini,
-      std::move(callback))
-      ->Operation(base::BindOnce(&Patcher::PatchZucchini, patcher));
+      is_foreground, std::move(callback))
+      ->Operation(
+          base::BindOnce(&Patcher::PatchZucchini, patcher, is_foreground));
   return base::DoNothing();
 }
 

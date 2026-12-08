@@ -21,7 +21,7 @@ class Label;
 class ToggleButton;
 }  // namespace views
 
-class Browser;
+class BrowserWindowInterface;
 class ExtensionsMenuHandler;
 class ExtensionActionViewModel;
 
@@ -30,7 +30,7 @@ class ExtensionsMenuMainPageView : public views::View {
   METADATA_HEADER(ExtensionsMenuMainPageView, views::View)
 
  public:
-  explicit ExtensionsMenuMainPageView(Browser* browser,
+  explicit ExtensionsMenuMainPageView(BrowserWindowInterface* browser,
                                       ExtensionsMenuHandler* menu_handler);
   ~ExtensionsMenuMainPageView() override;
   ExtensionsMenuMainPageView(const ExtensionsMenuMainPageView&) = delete;
@@ -83,6 +83,9 @@ class ExtensionsMenuMainPageView : public views::View {
 
   // Accessors used by tests:
   std::u16string_view GetSiteSettingLabelForTesting() const;
+  views::Label* GetSiteSettingsLabelForTesting() {
+    return site_settings_label_;
+  }
   const views::View* site_settings_tooltip() const;
   views::ToggleButton* GetSiteSettingsToggleForTesting() {
     return site_settings_toggle_;
@@ -122,7 +125,7 @@ class ExtensionsMenuMainPageView : public views::View {
   // Returns the manage extensions button builder.
   [[nodiscard]] views::Builder<HoverButton> CreateManageButtonBuilder();
 
-  const raw_ptr<Browser> browser_;
+  const raw_ptr<BrowserWindowInterface> browser_;
   const raw_ptr<ExtensionsMenuHandler> menu_handler_;
 
   // Site settings section.

@@ -14,11 +14,13 @@
 #include "base/strings/string_number_conversions.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
+#include "gpu/command_buffer/common/shared_image_info.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/context_state.h"
+#include "gpu/command_buffer/service/gl_utils.h"
 #include "gpu/command_buffer/service/gles2_cmd_decoder.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
-#include "gpu/command_buffer/service/shared_image/shared_image_backing.h"
+#include "gpu/command_buffer/service/shared_image/compound_image_backing.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
@@ -45,10 +47,6 @@
 #include "gpu/command_buffer/service/shared_image/skia_graphite_dawn_image_representation.h"
 #endif
 
-#if BUILDFLAG(IS_WIN)
-#include "gpu/command_buffer/service/shared_image/d3d_image_representation.h"
-#endif
-
 namespace gpu {
 
 namespace {
@@ -70,7 +68,7 @@ class GLTextureImageRepresentationImpl : public GLTextureImageRepresentation {
 
  private:
   // GLTextureImageRepresentation:
-  gles2::Texture* GetTexture(int plane_index) override {
+  gles2::Texture* GetTexture(size_t plane_index) override {
     DCHECK(format().IsValidPlaneIndex(plane_index));
     return textures_[plane_index];
   }
@@ -99,7 +97,7 @@ class GLTexturePassthroughImageRepresentationImpl
  private:
   // GLTexturePassthroughImageRepresentation:
   const scoped_refptr<gles2::TexturePassthrough>& GetTexturePassthrough(
-      int plane_index) override {
+      size_t plane_index) override {
     DCHECK(format().IsValidPlaneIndex(plane_index));
     return textures_[plane_index];
   }
@@ -236,7 +234,6 @@ bool GLTextureImageBacking::SupportsPixelReadbackWithFormat(
           format == viz::SinglePlaneFormat::kRGBA_8888 ||
           format == viz::SinglePlaneFormat::kBGRA_8888 ||
           format == viz::SinglePlaneFormat::kR_8 ||
-          format == viz::SinglePlaneFormat::kRG_88 ||
           format == viz::SinglePlaneFormat::kRGBX_8888 ||
           format == viz::SinglePlaneFormat::kBGRX_8888);
 }
@@ -252,10 +249,7 @@ bool GLTextureImageBacking::SupportsPixelUploadWithFormat(
           format == viz::SinglePlaneFormat::kRGBA_4444 ||
           format == viz::SinglePlaneFormat::kBGRA_8888 ||
           format == viz::SinglePlaneFormat::kR_8 ||
-          format == viz::SinglePlaneFormat::kRG_88 ||
           format == viz::SinglePlaneFormat::kRGBA_F16 ||
-          format == viz::SinglePlaneFormat::kR_16 ||
-          format == viz::SinglePlaneFormat::kRG_1616 ||
           format == viz::SinglePlaneFormat::kRGBX_8888 ||
           format == viz::SinglePlaneFormat::kBGRX_8888 ||
           format == viz::SinglePlaneFormat::kRGBA_1010102 ||
@@ -263,40 +257,34 @@ bool GLTextureImageBacking::SupportsPixelUploadWithFormat(
 }
 
 GLTextureImageBacking::GLTextureImageBacking(const Mailbox& mailbox,
-                                             viz::SharedImageFormat format,
-                                             const gfx::Size& size,
-                                             const gfx::ColorSpace& color_space,
-                                             GrSurfaceOrigin surface_origin,
-                                             SkAlphaType alpha_type,
-                                             SharedImageUsageSet usage,
-                                             std::string debug_label,
+                                             const SharedImageInfo& si_info,
                                              bool is_passthrough)
-    : ClearTrackingSharedImageBacking(mailbox,
-                                      format,
-                                      size,
-                                      color_space,
-                                      surface_origin,
-                                      alpha_type,
-                                      usage,
-                                      std::move(debug_label),
-                                      format.EstimatedSizeInBytes(size),
-                                      /*is_thread_safe=*/false),
+    : ClearTrackingSharedImageBacking(
+          mailbox,
+          si_info,
+          si_info.format.EstimatedSizeInBytes(si_info.size),
+          /*is_thread_safe=*/false),
       is_passthrough_(is_passthrough) {
   // With validating command decoder the clear rect tracking doesn't work with
   // multi-planar textures.
-  DCHECK(is_passthrough_ || format.is_single_plane());
+  DCHECK(is_passthrough_ || si_info.format.is_single_plane());
 }
 
 GLTextureImageBacking::~GLTextureImageBacking() {
   if (!have_context()) {
     for (auto& texture : textures_) {
-      texture.SetContextLost();
+      texture->SetContextLost();
     }
   }
 }
 
-bool GLTextureImageBacking::SupportsAccess(SharedImageAccessStream stream,
-                                           const AccessParams& params) const {
+bool GLTextureImageBacking::CheckSupportForAccessStream(
+    SharedImageAccessStream stream,
+    const AccessParams& params) {
+  if (stream == SharedImageAccessStream::kVaapi) {
+    return false;
+  }
+
   // `params.context_state` is not always available for all access streams. In
   // such cases, we default to allowing access, assuming the context is
   // compatible. When a context is provided, we explicitly check if it's a GL
@@ -317,13 +305,18 @@ bool GLTextureImageBacking::SupportsAccess(SharedImageAccessStream stream,
   return true;
 }
 
+bool GLTextureImageBacking::SupportsAccess(SharedImageAccessStream stream,
+                                           const AccessParams& params) const {
+  return CheckSupportForAccessStream(stream, params);
+}
+
 SharedImageBackingType GLTextureImageBacking::GetType() const {
   return SharedImageBackingType::kGLTexture;
 }
 
 gfx::Rect GLTextureImageBacking::ClearedRect() const {
   if (!IsPassthrough()) {
-    return textures_[0].GetClearedRect();
+    return textures_[0]->GetClearedRect();
   }
 
   // Use shared image based tracking for passthrough, because we don't always
@@ -333,7 +326,7 @@ gfx::Rect GLTextureImageBacking::ClearedRect() const {
 
 void GLTextureImageBacking::SetClearedRect(const gfx::Rect& cleared_rect) {
   if (!IsPassthrough()) {
-    textures_[0].SetClearedRect(cleared_rect);
+    textures_[0]->SetClearedRect(cleared_rect);
     return;
   }
 
@@ -342,16 +335,15 @@ void GLTextureImageBacking::SetClearedRect(const gfx::Rect& cleared_rect) {
   ClearTrackingSharedImageBacking::SetClearedRect(cleared_rect);
 }
 
-void GLTextureImageBacking::Update(std::unique_ptr<gfx::GpuFence> in_fence) {}
+void GLTextureImageBacking::Update(gfx::GpuFenceHandle in_fence) {}
 
 bool GLTextureImageBacking::UploadFromMemory(
     const std::vector<SkPixmap>& pixmaps) {
   DCHECK_EQ(pixmaps.size(), textures_.size());
   DCHECK(SupportsPixelUploadWithFormat(format()));
-  DCHECK(gl::GLContext::GetCurrent());
 
   for (size_t i = 0; i < textures_.size(); ++i) {
-    if (!textures_[i].UploadFromMemory(pixmaps[i])) {
+    if (!textures_[i]->UploadFromMemory(pixmaps[i])) {
       return false;
     }
   }
@@ -361,7 +353,6 @@ bool GLTextureImageBacking::UploadFromMemory(
 bool GLTextureImageBacking::ReadbackToMemory(
     const std::vector<SkPixmap>& pixmaps) {
   DCHECK_EQ(pixmaps.size(), textures_.size());
-  DCHECK(gl::GLContext::GetCurrent());
 
   // TODO(kylechar): Ideally there would be a usage that stated readback was
   // required so support could be verified at creation time and then asserted
@@ -371,7 +362,7 @@ bool GLTextureImageBacking::ReadbackToMemory(
   }
 
   for (size_t i = 0; i < textures_.size(); ++i) {
-    if (!textures_[i].ReadbackToMemory(pixmaps[i])) {
+    if (!textures_[i]->ReadbackToMemory(pixmaps[i])) {
       return false;
     }
   }
@@ -383,8 +374,9 @@ GLTextureImageBacking::ProduceGLTexture(SharedImageManager* manager,
                                         MemoryTypeTracker* tracker) {
   std::vector<raw_ptr<gles2::Texture>> gl_textures;
   for (auto& texture : textures_) {
-    DCHECK(texture.texture());
-    gl_textures.push_back(texture.texture());
+    CHECK(texture);
+    CHECK(texture->texture());
+    gl_textures.push_back(texture->texture());
   }
 
   return std::make_unique<GLTextureImageRepresentationImpl>(
@@ -396,8 +388,9 @@ GLTextureImageBacking::ProduceGLTexturePassthrough(SharedImageManager* manager,
                                                    MemoryTypeTracker* tracker) {
   std::vector<scoped_refptr<gles2::TexturePassthrough>> gl_textures;
   for (auto& texture : textures_) {
-    DCHECK(texture.passthrough_texture());
-    gl_textures.push_back(texture.passthrough_texture());
+    CHECK(texture);
+    CHECK(texture->passthrough_texture());
+    gl_textures.push_back(texture->passthrough_texture());
   }
 
   return std::make_unique<GLTexturePassthroughImageRepresentationImpl>(
@@ -451,7 +444,7 @@ GLTextureImageBacking::ProduceSkiaGanesh(
   if (cached_promise_textures_.empty()) {
     for (auto& texture : textures_) {
       cached_promise_textures_.push_back(
-          texture.GetPromiseImage(context_state.get()));
+          texture->GetPromiseImage(context_state.get()));
     }
   }
 
@@ -483,42 +476,47 @@ GLTextureImageBacking::ProduceSkiaGraphite(
 #endif
 }
 
-std::unique_ptr<VideoImageRepresentation> GLTextureImageBacking::ProduceVideo(
-    SharedImageManager* manager,
-    MemoryTypeTracker* tracker,
-    VideoDevice device) {
-#if BUILDFLAG(IS_WIN)
-  DCHECK_EQ(textures_.size(), 1u);
-  DCHECK(device);
-
-  return D3D11VideoImageCopyRepresentation::CreateFromGL(
-      textures_[0].GetServiceId(), debug_label(), device.Get(), manager, this,
-      tracker);
-#else
-  return nullptr;
-#endif
-}
-
 void GLTextureImageBacking::InitializeGLTexture(
     const std::vector<GLCommonImageBackingFactory::FormatInfo>& format_info,
     base::span<const uint8_t> pixel_data,
     gl::ProgressReporter* progress_reporter,
     bool framebuffer_attachment_angle) {
+  // Drain any pre-existing GL errors so the post-allocation check below is
+  // attributable to the storage call. Silently squelching these errors is
+  // unfortunate, but is done in order to mirror other allocation checks done in
+  // the command decoder.
+  gl::GLApi* const api = gl::g_current_gl_context;
+  DrainGLErrors(api);
+
   const std::string debug_label =
       "GLSharedImage_" + SharedImageBacking::debug_label();
   int num_planes = format().NumberOfPlanes();
   textures_.reserve(num_planes);
   for (int plane = 0; plane < num_planes; ++plane) {
-    auto plane_format = GLTextureHolder::GetPlaneFormat(format(), plane);
-    textures_.emplace_back(plane_format, format().GetPlaneSize(plane, size()),
-                           is_passthrough_, progress_reporter);
-    textures_[plane].Initialize(format_info[plane],
-                                framebuffer_attachment_angle, pixel_data,
-                                debug_label);
+    textures_.push_back(base::MakeRefCounted<GLTextureHolder>(
+        format(), plane, size(), is_passthrough_, progress_reporter));
+    textures_[plane]->Initialize(format_info[plane],
+                                 framebuffer_attachment_angle, pixel_data,
+                                 debug_label);
   }
 
-  if (!pixel_data.empty()) {
-    SetCleared();
+  // Update the cleared state for passthrough textures if the pixel data upload
+  // was successful. We don't need to update the cleared state for validating
+  // decoder textures because we track the cleared state in the decoder texture
+  // objects whose cleared state is set in TextureHolder::Initialize above.
+  if (is_passthrough_ && !pixel_data.empty()) {
+    // The storage allocation allocates undefined-content storage on a context
+    // without robust-resource-init. If the subsequent upload failed (e.g.
+    // GL_OUT_OF_MEMORY) the storage is still uninitialised; only mark the
+    // backing cleared if no GL error was raised.
+    GLenum error = api->glGetErrorFn();
+    if (error == GL_NO_ERROR) {
+      SetCleared();
+    } else {
+      LOG(ERROR)
+          << "GLTextureImageBacking: initial pixel upload failed (GL error 0x"
+          << std::hex << error << ")";
+    }
   }
 }
 

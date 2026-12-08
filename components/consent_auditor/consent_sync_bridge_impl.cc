@@ -72,16 +72,6 @@ ConsentSyncBridgeImpl::~ConsentSyncBridgeImpl() {
   if (!deferred_consents_while_initializing_.empty()) {
     LOG(ERROR) << "Non-empty event queue at shutdown!";
   }
-  // TODO(crbug.com/362428820): Remove logging once investigation is complete.
-  if (store_) {
-    VLOG(1) << "UserConsents during destruction: "
-            << store_->in_memory_data().size();
-  }
-}
-
-std::unique_ptr<MetadataChangeList>
-ConsentSyncBridgeImpl::CreateMetadataChangeList() {
-  return DataTypeStore::WriteBatch::CreateMetadataChangeList();
 }
 
 std::optional<ModelError> ConsentSyncBridgeImpl::MergeFullSyncData(
@@ -151,6 +141,14 @@ std::string ConsentSyncBridgeImpl::GetClientTag(
 std::string ConsentSyncBridgeImpl::GetStorageKey(
     const EntityData& entity_data) const {
   return GetStorageKeyFromSpecifics(entity_data.specifics.user_consent());
+}
+
+sync_pb::EntitySpecifics
+ConsentSyncBridgeImpl::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics& entity_specifics) const {
+  // Clears all fields by default to avoid the memory and I/O overhead of an
+  // additional copy of the data.
+  return sync_pb::EntitySpecifics();
 }
 
 bool ConsentSyncBridgeImpl::IsEntityDataValid(

@@ -21,12 +21,12 @@
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/find_bar/find_bar_state.h"
 #include "chrome/browser/ui/find_bar/find_bar_state_factory.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/view_ids.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/find_bar_host.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/user_education/user_education_service.h"
-#include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/find_in_page/find_notification_details.h"
 #include "components/find_in_page/find_tab_helper.h"
@@ -42,6 +42,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/theme_provider.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
 #include "ui/events/event.h"
@@ -57,6 +58,7 @@
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/separator.h"
 #include "ui/views/layout/box_layout.h"
+#include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/painter.h"
@@ -65,9 +67,16 @@
 #include "ui/views/widget/widget.h"
 
 namespace {
-void SetCommonButtonAttributes(views::ImageButton* button) {
+void SetCommonButtonAttributes(views::ImageButton* button,
+                               const gfx::VectorIcon& icon) {
   views::ConfigureVectorImageButton(button);
   views::InstallCircleHighlightPathGenerator(button);
+  views::SetImageFromVectorIconWithColor(
+      button, icon, {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
+  const ui::ImageModel hovered_image =
+      ui::ImageModel::FromVectorIcon(icon, kColorFindBarButtonIconHovered);
+  button->SetImageModel(views::Button::STATE_HOVERED, hovered_image);
+  button->SetImageModel(views::Button::STATE_PRESSED, hovered_image);
 }
 }  // namespace
 
@@ -75,6 +84,11 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView, kElementId);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView, kTextField);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView, kPreviousButtonElementId);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView, kNextButtonElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView,
+                                      kPreviousOutsideViewportButtonElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView,
+                                      kNextOutsideViewportButtonElementId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView, kMatchCaseButtonElementId);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(FindBarView, kCloseButtonElementId);
 
 class FindBarMatchCountLabel : public views::Label {
@@ -244,7 +258,8 @@ FindBarView::FindBarView(FindBarHost* host) {
                   .SetTooltipText(l10n_util::GetStringUTF16(
                       IDS_FIND_IN_PAGE_PREVIOUS_TOOLTIP))
                   .SetCallback(base::BindRepeating(
-                      &FindBarView::FindNext, base::Unretained(this), true))
+                      &FindBarView::FindNext, base::Unretained(this),
+                      /*reverse=*/true, /*skip_viewport=*/false))
                   .SetProperty(views::kMarginsKey, image_button_margins),
               views::Builder<views::ImageButton>()
                   .CopyAddressTo(&find_next_button_)
@@ -256,7 +271,57 @@ FindBarView::FindBarView(FindBarHost* host) {
                   .SetTooltipText(
                       l10n_util::GetStringUTF16(IDS_FIND_IN_PAGE_NEXT_TOOLTIP))
                   .SetCallback(base::BindRepeating(
-                      &FindBarView::FindNext, base::Unretained(this), false))
+                      &FindBarView::FindNext, base::Unretained(this),
+                      /*reverse=*/false, /*skip_viewport=*/false))
+                  .SetProperty(views::kMarginsKey, image_button_margins),
+              views::Builder<views::ImageButton>()
+                  .CopyAddressTo(&find_previous_outside_viewport_button_)
+                  .SetAccessibleName(l10n_util::GetStringUTF16(
+                      IDS_FIND_IN_PAGE_PREVIOUS_OUTSIDE_VIEWPORT_TOOLTIP))
+                  .SetID(VIEW_ID_FIND_IN_PAGE_PREVIOUS_OUTSIDE_VIEWPORT_BUTTON)
+                  .SetProperty(views::kElementIdentifierKey,
+                               kPreviousOutsideViewportButtonElementId)
+                  .SetTooltipText(l10n_util::GetStringUTF16(
+                      IDS_FIND_IN_PAGE_PREVIOUS_OUTSIDE_VIEWPORT_TOOLTIP))
+                  .SetVisible(base::FeatureList::IsEnabled(
+                      features::kFindInPageSkipViewport))
+                  .SetCallback(base::BindRepeating(
+                      &FindBarView::FindNext, base::Unretained(this),
+                      /*reverse=*/true, /*skip_viewport=*/true))
+                  .SetProperty(views::kMarginsKey, image_button_margins),
+              views::Builder<views::ImageButton>()
+                  .CopyAddressTo(&find_next_outside_viewport_button_)
+                  .SetAccessibleName(l10n_util::GetStringUTF16(
+                      IDS_FIND_IN_PAGE_NEXT_OUTSIDE_VIEWPORT_TOOLTIP))
+                  .SetID(VIEW_ID_FIND_IN_PAGE_NEXT_OUTSIDE_VIEWPORT_BUTTON)
+                  .SetProperty(views::kElementIdentifierKey,
+                               kNextOutsideViewportButtonElementId)
+                  .SetTooltipText(l10n_util::GetStringUTF16(
+                      IDS_FIND_IN_PAGE_NEXT_OUTSIDE_VIEWPORT_TOOLTIP))
+                  .SetVisible(base::FeatureList::IsEnabled(
+                      features::kFindInPageSkipViewport))
+                  .SetCallback(base::BindRepeating(
+                      &FindBarView::FindNext, base::Unretained(this),
+                      /*reverse=*/false, /*skip_viewport=*/true))
+                  .SetProperty(views::kMarginsKey, image_button_margins),
+              views::Builder<views::ToggleImageButton>()
+                  .CopyAddressTo(&match_case_button_)
+                  .SetAccessibleName(l10n_util::GetStringUTF16(
+                      IDS_FIND_IN_PAGE_MATCH_CASE_TOOLTIP))
+                  .SetID(VIEW_ID_FIND_IN_PAGE_MATCH_CASE_BUTTON)
+                  .SetProperty(views::kElementIdentifierKey,
+                               kMatchCaseButtonElementId)
+                  .SetTooltipText(l10n_util::GetStringUTF16(
+                      IDS_FIND_IN_PAGE_MATCH_CASE_TOOLTIP))
+                  .SetToggledTooltipText(l10n_util::GetStringUTF16(
+                      IDS_FIND_IN_PAGE_MATCH_CASE_TOOLTIP))
+                  .SetVisible(base::FeatureList::IsEnabled(
+                      features::kFindInPageMatchCase))
+                  .SetCallback(base::BindRepeating(
+                      [](FindBarView* view) {
+                        view->SetMatchCase(!view->IsMatchCase());
+                      },
+                      base::Unretained(this)))
                   .SetProperty(views::kMarginsKey, image_button_margins),
               views::Builder<views::ImageButton>()
                   .CopyAddressTo(&close_button_)
@@ -273,43 +338,6 @@ FindBarView::FindBarView(FindBarHost* host) {
 
   main_container->SetFlexForView(find_text_, 1, true);
 
-  // Theme-aware image models.
-  views::SetImageFromVectorIconWithColor(
-      find_previous_button_, kKeyboardArrowUpChromeRefreshIcon,
-      {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
-  find_previous_button_->SetImageModel(
-      views::Button::STATE_HOVERED,
-      ui::ImageModel::FromVectorIcon(kKeyboardArrowUpChromeRefreshIcon,
-                                     kColorFindBarButtonIconHovered));
-  find_previous_button_->SetImageModel(
-      views::Button::STATE_PRESSED,
-      ui::ImageModel::FromVectorIcon(kKeyboardArrowUpChromeRefreshIcon,
-                                     kColorFindBarButtonIconHovered));
-
-  views::SetImageFromVectorIconWithColor(
-      find_next_button_, kKeyboardArrowDownChromeRefreshIcon,
-      {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
-  find_next_button_->SetImageModel(
-      views::Button::STATE_HOVERED,
-      ui::ImageModel::FromVectorIcon(kKeyboardArrowDownChromeRefreshIcon,
-                                     kColorFindBarButtonIconHovered));
-  find_next_button_->SetImageModel(
-      views::Button::STATE_PRESSED,
-      ui::ImageModel::FromVectorIcon(kKeyboardArrowDownChromeRefreshIcon,
-                                     kColorFindBarButtonIconHovered));
-
-  views::SetImageFromVectorIconWithColor(
-      close_button_, kCloseChromeRefreshIcon,
-      {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
-  close_button_->SetImageModel(
-      views::Button::STATE_HOVERED,
-      ui::ImageModel::FromVectorIcon(kCloseChromeRefreshIcon,
-                                     kColorFindBarButtonIconHovered));
-  close_button_->SetImageModel(
-      views::Button::STATE_PRESSED,
-      ui::ImageModel::FromVectorIcon(kCloseChromeRefreshIcon,
-                                     kColorFindBarButtonIconHovered));
-
   SetOrientation(views::BoxLayout::Orientation::kVertical);
   SetHost(host);
   SetFlipCanvasOnPaintForRTLUI(true);
@@ -317,11 +345,11 @@ FindBarView::FindBarView(FindBarHost* host) {
   AddChildView(std::move(main_container));
 
   const float corner_radius = layout_provider->GetCornerRadiusMetric(
-      views::ShapeContextTokens::kFindBarViewRadius);
+      ChromeShapeContextTokens::kFindBarViewRadius);
   {
     auto border = std::make_unique<views::BubbleBorder>(
         views::BubbleBorder::NONE, views::BubbleBorder::STANDARD_SHADOW);
-    border->SetColor(kColorFindBarBackground);
+    border->set_background_color(kColorFindBarBackground);
     border->set_md_shadow_elevation(
         layout_provider->GetCornerRadiusMetric(views::Emphasis::kHigh));
     border->set_rounded_corners(gfx::RoundedCornersF(corner_radius));
@@ -333,9 +361,35 @@ FindBarView::FindBarView(FindBarHost* host) {
   find_text_->SetFontList(
       views::Textfield::GetDefaultFontList().DeriveWithWeight(
           gfx::Font::Weight::MEDIUM));
-  SetCommonButtonAttributes(find_previous_button_);
-  SetCommonButtonAttributes(find_next_button_);
-  SetCommonButtonAttributes(close_button_);
+  SetCommonButtonAttributes(find_previous_button_,
+                            features::IsRoundedIconsEnabled()
+                                ? vector_icons::kKeyboardArrowUpIcon
+                                : kKeyboardArrowUpChromeRefreshOldIcon);
+  SetCommonButtonAttributes(find_next_button_,
+                            features::IsRoundedIconsEnabled()
+                                ? kKeyboardArrowDownIcon
+                                : kKeyboardArrowDownChromeRefreshOldIcon);
+  SetCommonButtonAttributes(find_previous_outside_viewport_button_,
+                            kKeyboardDoubleArrowUpIcon);
+  SetCommonButtonAttributes(find_next_outside_viewport_button_,
+                            kKeyboardDoubleArrowDownIcon);
+  SetCommonButtonAttributes(match_case_button_, kMatchCaseIcon);
+  views::SetToggledImageFromVectorIconWithColor(
+      match_case_button_, kMatchCaseIcon,
+      {ui::kColorSysOnTonalContainer, kColorFindBarButtonIconDisabled});
+  const ui::ImageModel toggled_hovered_image =
+      ui::ImageModel::FromVectorIcon(kMatchCaseIcon,
+                                     ui::kColorSysOnTonalContainer);
+  match_case_button_->SetToggledImageModel(views::Button::STATE_HOVERED,
+                                           toggled_hovered_image);
+  match_case_button_->SetToggledImageModel(views::Button::STATE_PRESSED,
+                                           toggled_hovered_image);
+  match_case_button_->SetToggledBackground(views::CreateRoundedRectBackground(
+      ui::kColorSysTonalContainer,
+      layout_provider->GetCornerRadiusMetric(views::Emphasis::kMaximum)));
+  SetCommonButtonAttributes(close_button_, features::IsRoundedIconsEnabled()
+                                               ? kCloseSmallIcon
+                                               : kCloseChromeRefreshOldIcon);
 }
 
 FindBarView::~FindBarView() = default;
@@ -370,13 +424,38 @@ std::u16string_view FindBarView::GetMatchCountText() const {
   return match_count_text_->GetText();
 }
 
+bool FindBarView::IsMatchCase() const {
+  return match_case_button_->GetToggled();
+}
+
+void FindBarView::SetMatchCase(bool match_case) {
+  if (match_case_button_->GetToggled() == match_case) {
+    return;
+  }
+  match_case_button_->SetToggled(match_case);
+  if (!find_bar_host_ || find_text_->GetText().empty()) {
+    return;
+  }
+  content::WebContents* web_contents =
+      find_bar_host_->GetFindBarController()->web_contents();
+  if (!web_contents) {
+    return;
+  }
+  find_in_page::FindTabHelper* find_tab_helper =
+      find_in_page::FindTabHelper::FromWebContents(web_contents);
+  if (find_tab_helper && find_tab_helper->find_ui_active() &&
+      find_tab_helper->last_search_case_sensitive() != match_case) {
+    Find(find_text_->GetText());
+  }
+}
+
 void FindBarView::UpdateForResult(
     const find_in_page::FindNotificationDetails& result,
     const std::u16string& find_text) {
   bool have_valid_range =
       result.number_of_matches() != -1 && result.active_match_ordinal() != -1;
 
-  // http://crbug.com/34970: some IMEs get confused if we change the text
+  // http://crbug.com/41093231: some IMEs get confused if we change the text
   // composed by them. To avoid this problem, we should check the IME status and
   // update the text only when the IME is not composing text.
   //
@@ -418,7 +497,10 @@ void FindBarView::ClearMatchCount() {
 
 bool FindBarView::ContainsFocus() const {
   return find_text_->HasFocus() || find_previous_button_->HasFocus() ||
-         find_next_button_->HasFocus() || close_button_->HasFocus();
+         find_next_button_->HasFocus() ||
+         find_previous_outside_viewport_button_->HasFocus() ||
+         find_next_outside_viewport_button_->HasFocus() ||
+         match_case_button_->HasFocus() || close_button_->HasFocus();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -485,18 +567,13 @@ bool FindBarView::HandleKeyEvent(views::Textfield* sender,
 
   if (key_event.key_code() == ui::VKEY_RETURN &&
       key_event.type() == ui::EventType::kKeyPressed) {
-    // Pressing Return/Enter starts the search (unless text box is empty).
-    std::u16string find_string(find_text_->GetText());
-    if (!find_string.empty()) {
-      FindBarController* controller = find_bar_host_->GetFindBarController();
-      find_in_page::FindTabHelper* find_tab_helper =
-          find_in_page::FindTabHelper::FromWebContents(
-              controller->web_contents());
-      // Search forwards for enter, backwards for shift-enter.
-      find_tab_helper->StartFinding(
-          find_string, !key_event.IsShiftDown() /* forward_direction */,
-          false /* case_sensitive */, true /* find_match */);
-    }
+    // Pressing Return/Enter searches forwards, or backwards for Shift+Enter.
+    // Holding Alt jumps to the first match outside of the viewport instead.
+    // (Ctrl+Enter is an accelerator of FindBarHost that activates the match.)
+    const bool skip_viewport =
+        key_event.IsAltDown() &&
+        base::FeatureList::IsEnabled(features::kFindInPageSkipViewport);
+    FindNext(/*reverse=*/key_event.IsShiftDown(), skip_viewport);
     return true;
   }
 
@@ -510,7 +587,7 @@ bool FindBarView::HandleMouseEvent(views::Textfield* sender,
     // On macOS, clicking on the find text field should also activate the owner
     // widget (if it isn't already), so that the user can interact with the text
     // field.
-    DCHECK(find_bar_host_);
+    CHECK(find_bar_host_, base::NotFatalUntil::M162);
     find_bar_host_->ActivateOwnerWidgetIfNecessary();
   }
 #endif  // BUILDFLAG(IS_MAC)
@@ -529,7 +606,7 @@ void FindBarView::OnAfterUserAction(views::Textfield* sender) {
 void FindBarView::OnAfterPaste() {
   // Clear the last search text so we always search for the user input after
   // a paste operation, even if the pasted text is the same as before.
-  // See http://crbug.com/79002
+  // See http://crbug.com/40552385
   last_searched_text_.clear();
 }
 
@@ -573,9 +650,9 @@ FindBarView::CreateClipboardWriter() {
 }
 
 void FindBarView::Find(std::u16string_view search_text) {
-  DCHECK(find_bar_host_);
+  CHECK(find_bar_host_, base::NotFatalUntil::M162);
   FindBarController* controller = find_bar_host_->GetFindBarController();
-  DCHECK(controller);
+  CHECK(controller, base::NotFatalUntil::M162);
   content::WebContents* web_contents = controller->web_contents();
   // We must guard against a NULL web_contents, which can happen if the text
   // in the Find box is changed right after the tab is destroyed. Otherwise, it
@@ -593,11 +670,11 @@ void FindBarView::Find(std::u16string_view search_text) {
 
   // Initiate a search (even though old searches might be in progress).
   find_tab_helper->StartFinding(
-      last_searched_text_, true /* forward_direction */,
-      false /* case_sensitive */, true /* find_match */);
+      last_searched_text_, /*forward_direction=*/true,
+      IsMatchCase(), /*find_match=*/true);
 }
 
-void FindBarView::FindNext(bool reverse) {
+void FindBarView::FindNext(bool reverse, bool skip_viewport) {
   if (!find_bar_host_) {
     return;
   }
@@ -605,10 +682,10 @@ void FindBarView::FindNext(bool reverse) {
     find_in_page::FindTabHelper* find_tab_helper =
         find_in_page::FindTabHelper::FromWebContents(
             find_bar_host_->GetFindBarController()->web_contents());
-    find_tab_helper->StartFinding(std::u16string(find_text_->GetText()),
-                                  !reverse, /* forward_direction */
-                                  false,    /* case_sensitive */
-                                  true /* find_match */);
+    find_tab_helper->StartFinding(
+        std::u16string(find_text_->GetText()), /*forward_direction=*/!reverse,
+        IsMatchCase(), /*find_match=*/true, /*scroll_to_match=*/true,
+        /*run_synchronously_for_testing=*/false, skip_viewport);
   }
 }
 
@@ -624,6 +701,8 @@ void FindBarView::UpdateMatchCountAppearance(bool no_match) {
   bool enable_buttons = !find_text_->GetText().empty() && !no_match;
   find_previous_button_->SetEnabled(enable_buttons);
   find_next_button_->SetEnabled(enable_buttons);
+  find_previous_outside_viewport_button_->SetEnabled(enable_buttons);
+  find_next_outside_viewport_button_->SetEnabled(enable_buttons);
 }
 
 BEGIN_METADATA(FindBarView)

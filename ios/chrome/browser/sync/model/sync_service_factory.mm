@@ -9,16 +9,16 @@
 #import "base/feature_list.h"
 #import "base/functional/bind.h"
 #import "base/functional/callback_helpers.h"
-#import "base/no_destructor.h"
+#import "base/memory/weak_ptr.h"
 #import "base/time/time.h"
 #import "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #import "components/browser_sync/common_controller_builder.h"
 #import "components/collaboration/public/collaboration_service.h"
 #import "components/keyed_service/core/service_access_type.h"
 #import "components/network_time/network_time_tracker.h"
+#import "components/password_manager/core/browser/features/password_features.h"
 #import "components/password_manager/core/browser/password_store/password_store_interface.h"
 #import "components/password_manager/core/browser/sharing/password_receiver_service.h"
-#import "components/plus_addresses/core/browser/webdata/plus_address_webdata_service.h"
 #import "components/prefs/pref_service.h"
 #import "components/send_tab_to_self/features.h"
 #import "components/send_tab_to_self/send_tab_to_self_sync_service.h"
@@ -31,9 +31,13 @@
 #import "components/sync/service/syncable_service_based_data_type_controller.h"
 #import "components/sync_preferences/pref_service_syncable.h"
 #import "components/variations/service/google_groups_manager.h"
+#import "ios/chrome/browser/account_settings/model/ios_account_setting_service_factory.h"
+#import "ios/chrome/browser/aim/model/ios_chrome_aim_eligibility_service_factory.h"
+#import "ios/chrome/browser/autofill/model/ios_autofill_personal_context_entity_metadata_manager_factory.h"
 #import "ios/chrome/browser/bookmarks/model/account_bookmark_sync_service_factory.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_model_factory.h"
 #import "ios/chrome/browser/bookmarks/model/local_or_syncable_bookmark_sync_service_factory.h"
+#import "ios/chrome/browser/cobrowse/model/ios_contextual_tasks_service_factory.h"
 #import "ios/chrome/browser/collaboration/model/collaboration_service_factory.h"
 #import "ios/chrome/browser/consent_auditor/model/consent_auditor_factory.h"
 #import "ios/chrome/browser/data_sharing/model/data_sharing_service_factory.h"
@@ -48,13 +52,13 @@
 #import "ios/chrome/browser/passwords/model/ios_chrome_password_receiver_service_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_password_sender_service_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
-#import "ios/chrome/browser/plus_addresses/model/plus_address_setting_service_factory.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_sync_service_factory.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/profile_manager_ios.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/sharing_message/model/ios_sharing_message_bridge_factory.h"
 #import "ios/chrome/browser/signin/model/about_signin_internals_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
@@ -67,6 +71,7 @@
 #import "ios/chrome/browser/sync/model/send_tab_to_self_sync_service_factory.h"
 #import "ios/chrome/browser/sync/model/session_sync_service_factory.h"
 #import "ios/chrome/browser/sync/model/sync_invalidations_service_factory.h"
+#import "ios/chrome/browser/sync/model/tab_context_sync_service_factory.h"
 #import "ios/chrome/browser/trusted_vault/model/ios_trusted_vault_service_factory.h"
 #import "ios/chrome/browser/webauthn/model/ios_passkey_model_factory.h"
 #import "ios/chrome/browser/webdata_services/model/web_data_service_factory.h"
@@ -78,14 +83,23 @@
 
 namespace {
 
+contextual_tasks::ContextualTasksService* GetContextualTasksService(
+    base::WeakPtr<ProfileIOS> profile) {
+  return profile
+             ? IOSContextualTasksServiceFactory::GetForProfile(profile.get())
+             : nullptr;
+}
+
 syncer::DataTypeController::TypeVector CreateControllers(
-    ProfileIOS* profile,
+    ProfileIOS& profile,
     syncer::SyncService* sync_service) {
   scoped_refptr<autofill::AutofillWebDataService> profile_web_data_service =
       ios::WebDataServiceFactory::GetAutofillWebDataForProfile(
           profile, ServiceAccessType::IMPLICIT_ACCESS);
 
   browser_sync::CommonControllerBuilder builder;
+  builder.SetAccountSettingService(
+      IOSAccountSettingServiceFactory::GetForProfile(profile));
   builder.SetAutofillWebDataService(
       web::GetUIThreadTaskRunner({}), profile_web_data_service,
       ios::WebDataServiceFactory::GetAutofillWebDataForAccount(
@@ -97,6 +111,12 @@ syncer::DataTypeController::TypeVector CreateControllers(
   builder.SetConsentAuditor(ConsentAuditorFactory::GetForProfile(profile));
   builder.SetCollaborationService(
       collaboration::CollaborationServiceFactory::GetForProfile(profile));
+  builder.SetAimEligibilityService(
+      IOSChromeAimEligibilityServiceFactory::GetForProfile(profile));
+  // A callback is needed here to decouple `SyncServiceFactory` from
+  // `IOSContextualTasksServiceFactory` and prevent dependency cycles.
+  builder.SetContextualTasksServiceGetter(
+      base::BindRepeating(&GetContextualTasksService, profile.AsWeakPtr()));
   builder.SetDataSharingService(
       data_sharing::DataSharingServiceFactory::GetForProfile(profile));
   builder.SetPersonalCollaborationDataService(
@@ -110,8 +130,7 @@ syncer::DataTypeController::TypeVector CreateControllers(
       profile, ServiceAccessType::IMPLICIT_ACCESS));
   builder.SetGoogleGroupsManager(
       GoogleGroupsManagerFactory::GetForProfile(profile));
-  builder.SetHistoryService(ios::HistoryServiceFactory::GetForProfile(
-      profile, ServiceAccessType::EXPLICIT_ACCESS));
+  builder.SetHistoryService(ios::HistoryServiceFactory::GetForProfile(profile));
   builder.SetIdentityManager(IdentityManagerFactory::GetForProfile(profile));
   builder.SetDataTypeStoreService(
       DataTypeStoreServiceFactory::GetForProfile(profile));
@@ -124,16 +143,14 @@ syncer::DataTypeController::TypeVector CreateControllers(
                                profile, ServiceAccessType::IMPLICIT_ACCESS),
                            IOSChromeAccountPasswordStoreFactory::GetForProfile(
                                profile, ServiceAccessType::IMPLICIT_ACCESS));
-  builder.SetPlusAddressServices(
-      PlusAddressSettingServiceFactory::GetForProfile(profile),
-      ios::WebDataServiceFactory::GetPlusAddressWebDataForProfile(
-          profile, ServiceAccessType::IMPLICIT_ACCESS));
-  builder.SetPrefService(profile->GetPrefs());
-  builder.SetPrefServiceSyncable(profile->GetSyncablePrefs());
+  builder.SetPrefService(profile.GetPrefs());
+  builder.SetPrefServiceSyncable(profile.GetSyncablePrefs());
   builder.SetSendTabToSelfSyncService(
       SendTabToSelfSyncServiceFactory::GetForProfile(profile));
   builder.SetSessionSyncService(
       SessionSyncServiceFactory::GetForProfile(profile));
+  builder.SetTabContextSyncService(
+      TabContextSyncServiceFactory::GetForProfile(profile));
   builder.SetSharingMessageBridge(
       IOSSharingMessageBridgeFactory::GetForProfile(profile));
 #if BUILDFLAG(ENABLE_SUPERVISED_USERS)
@@ -146,6 +163,10 @@ syncer::DataTypeController::TypeVector CreateControllers(
   builder.SetTemplateURLService(nullptr);
   builder.SetUserEventService(
       IOSUserEventServiceFactory::GetForProfile(profile));
+  builder.SetNotebooksService(nullptr);
+  builder.SetPersonalContextEntityMetadataManager(
+      IOSAutofillPersonalContextEntityMetadataManagerFactory::GetForProfile(
+          profile));
 
   syncer::DataTypeController::TypeVector controllers = builder.Build(
       /*disabled_types=*/{}, sync_service, ::GetChannel());
@@ -175,11 +196,9 @@ syncer::DataTypeController::TypeVector CreateControllers(
   return controllers;
 }
 
-std::unique_ptr<syncer::SyncClient> BuildSyncClient(ProfileIOS* profile) {
-  CHECK(profile);
-
+std::unique_ptr<syncer::SyncClient> BuildSyncClient(ProfileIOS& profile) {
   return std::make_unique<IOSChromeSyncClient>(
-      profile->GetPrefs(), IdentityManagerFactory::GetForProfile(profile),
+      profile.GetPrefs(), IdentityManagerFactory::GetForProfile(profile),
       IOSTrustedVaultServiceFactory::GetForProfile(profile),
       SyncInvalidationsServiceFactory::GetForProfile(profile),
       DeviceInfoSyncServiceFactory::GetForProfile(profile),
@@ -188,9 +207,11 @@ std::unique_ptr<syncer::SyncClient> BuildSyncClient(ProfileIOS* profile) {
           profile));
 }
 
-std::unique_ptr<KeyedService> BuildSyncService(ProfileIOS* profile) {
-  CHECK(profile);
-  CHECK(!profile->IsOffTheRecord());
+std::unique_ptr<KeyedService> BuildSyncService(ProfileIOS& profile) {
+  CHECK(!profile.IsOffTheRecord());
+  if (!syncer::IsSyncAllowedByFlag()) {
+    return nullptr;
+  }
 
   // Always create the GCMProfileService instance such that we can listen to
   // the profile notifications and purge the GCM store when the profile is
@@ -203,7 +224,7 @@ std::unique_ptr<KeyedService> BuildSyncService(ProfileIOS* profile) {
 
   syncer::SyncServiceImpl::InitParams init_params;
   init_params.sync_client = BuildSyncClient(profile);
-  init_params.url_loader_factory = profile->GetSharedURLLoaderFactory();
+  init_params.url_loader_factory = profile.GetSharedURLLoaderFactory();
   init_params.create_http_post_provider_factory = base::BindRepeating(
       [](const std::string& user_agent,
          std::unique_ptr<network::PendingSharedURLLoaderFactory>
@@ -215,7 +236,7 @@ std::unique_ptr<KeyedService> BuildSyncService(ProfileIOS* profile) {
   init_params.network_connection_tracker =
       GetApplicationContext()->GetNetworkConnectionTracker();
   init_params.channel = ::GetChannel();
-  init_params.debug_identifier = profile->GetProfileName();
+  init_params.debug_identifier = profile.GetProfileName();
   init_params.os_crypt_async = GetApplicationContext()->GetOSCryptAsync();
   auto sync_service =
       std::make_unique<syncer::SyncServiceImpl>(std::move(init_params));
@@ -229,7 +250,7 @@ std::unique_ptr<KeyedService> BuildSyncService(ProfileIOS* profile) {
 
   // Allow sync_preferences/ components to use SyncService.
   sync_preferences::PrefServiceSyncable* pref_service =
-      profile->GetSyncablePrefs();
+      profile.GetSyncablePrefs();
   pref_service->OnSyncServiceInitialized(sync_service.get());
 
   SendTabToSelfSyncServiceFactory::GetForProfile(profile)
@@ -242,46 +263,44 @@ std::unique_ptr<KeyedService> BuildSyncService(ProfileIOS* profile) {
     groups_updater_service->OnSyncServiceInitialized(sync_service.get());
   }
 
+  if (base::FeatureList::IsEnabled(
+          password_manager::features::kPasswordSaveInContextErrorResolution)) {
+    scoped_refptr<password_manager::PasswordStoreInterface>
+        profile_password_store =
+            IOSChromeProfilePasswordStoreFactory::GetForProfile(
+                profile, ServiceAccessType::EXPLICIT_ACCESS);
+    if (profile_password_store) {
+      profile_password_store->OnSyncServiceInitialized(sync_service.get());
+    }
+
+    scoped_refptr<password_manager::PasswordStoreInterface>
+        account_password_store =
+            IOSChromeAccountPasswordStoreFactory::GetForProfile(
+                profile, ServiceAccessType::EXPLICIT_ACCESS);
+    if (account_password_store) {
+      account_password_store->OnSyncServiceInitialized(sync_service.get());
+    }
+  }
+
   return sync_service;
 }
 
 }  // namespace
 
 // static
-SyncServiceFactory* SyncServiceFactory::GetInstance() {
-  static base::NoDestructor<SyncServiceFactory> instance;
-  return instance.get();
-}
-
-// static
-syncer::SyncService* SyncServiceFactory::GetForProfile(ProfileIOS* profile) {
-  if (!syncer::IsSyncAllowedByFlag()) {
-    return nullptr;
-  }
-
-  return GetInstance()->GetServiceForProfileAs<syncer::SyncService>(
-      profile, /*create*/ true);
-}
-
-// static
-syncer::SyncService* SyncServiceFactory::GetForProfileIfExists(
+syncer::SyncServiceImpl*
+SyncServiceFactory::GetForProfileAsSyncServiceImplForTesting(
     ProfileIOS* profile) {
-  if (!syncer::IsSyncAllowedByFlag()) {
+  if (!profile) {
     return nullptr;
   }
-
-  return GetInstance()->GetServiceForProfileAs<syncer::SyncService>(
-      profile, /*create*/ false);
+  return GetForProfileAsSyncServiceImplForTesting(*profile);  // IN-TEST
 }
 
 // static
 syncer::SyncServiceImpl*
 SyncServiceFactory::GetForProfileAsSyncServiceImplForTesting(
-    ProfileIOS* profile) {
-  if (!syncer::IsSyncAllowedByFlag()) {
-    return nullptr;
-  }
-
+    ProfileIOS& profile) {
   return GetInstance()->GetServiceForProfileAs<syncer::SyncServiceImpl>(
       profile, /*create*/ true);
 }
@@ -300,8 +319,15 @@ SyncServiceFactory::GetAllSyncServices() {
   return sync_services;
 }
 
-SyncServiceFactory::SyncServiceFactory()
-    : ProfileKeyedServiceFactoryIOS("SyncService") {
+// static
+SyncServiceFactory::TestingFactory SyncServiceFactory::GetDefaultFactory() {
+  return base::BindOnce(&BuildSyncService);
+}
+
+SyncServiceFactory::SyncServiceFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(std::move(key),
+                                         "SyncService",
+                                         TestingCreation::kNoServiceForTests) {
   // The SyncServiceImpl depends on various KeyedServices being around
   // when it is shut down.  Specify those dependencies here to build the proper
   // destruction order. Note that some of the dependencies are listed here but
@@ -315,6 +341,9 @@ SyncServiceFactory::SyncServiceFactory()
   DependsOn(DeviceInfoSyncServiceFactory::GetInstance());
   DependsOn(GoogleGroupsManagerFactory::GetInstance());
   DependsOn(IdentityManagerFactory::GetInstance());
+  DependsOn(
+      IOSAutofillPersonalContextEntityMetadataManagerFactory::GetInstance());
+  DependsOn(IOSChromeAimEligibilityServiceFactory::GetInstance());
   DependsOn(ios::AboutSigninInternalsFactory::GetInstance());
   DependsOn(ios::AccountBookmarkSyncServiceFactory::GetInstance());
   DependsOn(ios::BookmarkModelFactory::GetInstance());
@@ -331,19 +360,17 @@ SyncServiceFactory::SyncServiceFactory()
   DependsOn(IOSSharingMessageBridgeFactory::GetInstance());
   DependsOn(IOSTrustedVaultServiceFactory::GetInstance());
   DependsOn(IOSUserEventServiceFactory::GetInstance());
-  DependsOn(PlusAddressSettingServiceFactory::GetInstance());
   DependsOn(ReadingListModelFactory::GetInstance());
   DependsOn(SendTabToSelfSyncServiceFactory::GetInstance());
   DependsOn(SessionSyncServiceFactory::GetInstance());
+  DependsOn(TabContextSyncServiceFactory::GetInstance());
   DependsOn(supervised_user::FamilyLinkSettingsServiceFactory::GetInstance());
   DependsOn(SyncInvalidationsServiceFactory::GetInstance());
   DependsOn(tab_groups::TabGroupSyncServiceFactory::GetInstance());
   DependsOn(HomeBackgroundCustomizationServiceFactory::GetInstance());
 }
 
-SyncServiceFactory::~SyncServiceFactory() {}
-
 std::unique_ptr<KeyedService> SyncServiceFactory::BuildServiceInstanceFor(
-    ProfileIOS* profile) const {
+    ProfileIOS& profile) const {
   return BuildSyncService(profile);
 }

@@ -8,12 +8,15 @@
 #include <optional>
 #include <utility>
 
+#include "base/check.h"
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/not_fatal_until.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
+#include "components/sync/base/data_type.h"
 #include "components/sync/model/blocking_data_type_store_impl.h"
 #include "components/sync/model/metadata_batch.h"
 #include "components/sync/model/model_error.h"
@@ -50,6 +53,7 @@ DataTypeStoreImpl::DataTypeStoreImpl(
       storage_type_(storage_type),
       backend_task_runner_(std::move(backend_task_runner)),
       backend_store_(std::move(backend_store)) {
+  CHECK(IsRealDataType(data_type_), base::NotFatalUntil::M162);
   DCHECK(backend_store_);
   DCHECK(backend_task_runner_);
 }
@@ -215,9 +219,17 @@ void DataTypeStoreImpl::ReadAllDataAndPreprocessDone(
   std::move(callback).Run(error);
 }
 
-void DataTypeStoreImpl::DeleteAllDataAndMetadata(CallbackWithResult callback) {
+void DataTypeStoreImpl::DeleteAllDataAndMetadata(
+    std::unique_ptr<MetadataChangeList> metadata_change_list,
+    CallbackWithResult callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!callback.is_null());
+  if (metadata_change_list) {
+    // The metadata changes are not needed anymore, as all data and metadata
+    // are being deleted. Drop all changes from the metadata change list so it's
+    // empty on destroy.
+    metadata_change_list->DropAllChanges();
+  }
   auto task = base::BindOnce(&BlockingDataTypeStore::DeleteAllDataAndMetadata,
                              base::Unretained(backend_store_.get()));
   auto reply =
@@ -231,6 +243,17 @@ std::unique_ptr<DataTypeStore::WriteBatch>
 DataTypeStoreImpl::CreateWriteBatch() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return BlockingDataTypeStoreImpl::CreateWriteBatch(data_type_, storage_type_);
+}
+
+std::unique_ptr<DataTypeStore::WriteBatch> DataTypeStoreImpl::CreateWriteBatch(
+    std::unique_ptr<MetadataChangeList> metadata_change_list) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::unique_ptr<DataTypeStore::WriteBatch> write_batch =
+      BlockingDataTypeStoreImpl::CreateWriteBatch(data_type_, storage_type_);
+  if (metadata_change_list) {
+    write_batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
+  }
+  return write_batch;
 }
 
 void DataTypeStoreImpl::CommitWriteBatch(

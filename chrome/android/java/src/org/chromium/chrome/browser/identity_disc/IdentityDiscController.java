@@ -9,23 +9,21 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
 
 import androidx.annotation.VisibleForTesting;
-import androidx.appcompat.content.res.AppCompatResources;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ObserverList;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.build.annotations.EnsuresNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.ntp.NewTabPage;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -35,8 +33,10 @@ import org.chromium.chrome.browser.signin.services.BadgeConfig;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.ProfileDataCache;
+import org.chromium.chrome.browser.subscription_eligibility.SubscriptionEligibilityService;
+import org.chromium.chrome.browser.subscription_eligibility.SubscriptionEligibilityServiceFactory;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
-import org.chromium.chrome.browser.sync.settings.SyncSettingsUtils;
+import org.chromium.chrome.browser.sync.SyncSettingsUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.toolbar.optional_button.ButtonData;
@@ -57,19 +57,20 @@ import org.chromium.chrome.browser.util.BrowserUiUtils;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserActionableError;
 import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.google_apis.gaia.CoreAccountId;
 import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
@@ -97,6 +98,7 @@ public class IdentityDiscController
     private final SnackbarManager mSnackbarManager;
     private final MonotonicObservableSupplier<Profile> mProfileSupplier;
     private final Callback<Profile> mProfileSupplierObserver = this::setProfile;
+    private final Runnable mOnSigninTapped;
     private @Nullable Profile mProfile;
 
     // We observe IdentityManager to receive primary account state change notifications.
@@ -129,6 +131,7 @@ public class IdentityDiscController
      *     sheet.
      * @param modalDialogManager The {@link ModalDialogManager}.
      * @param snackbarManager The {@link SnackbarManager} to show sign-in/sign-out snackbars.
+     * @param onSigninTapped Runnable to be called when the identity disc is tapped.
      */
     public IdentityDiscController(
             Activity activity,
@@ -138,7 +141,8 @@ public class IdentityDiscController
             MonotonicObservableSupplier<Profile> profileSupplier,
             BottomSheetController bottomSheetController,
             ModalDialogManager modalDialogManager,
-            SnackbarManager snackbarManager) {
+            SnackbarManager snackbarManager,
+            Runnable onSigninTapped) {
         mContext = activity;
         mActivity = activity;
         mWindowAndroid = windowAndroid;
@@ -148,24 +152,30 @@ public class IdentityDiscController
         mBottomSheetController = bottomSheetController;
         mModalDialogManager = modalDialogManager;
         mSnackbarManager = snackbarManager;
+        mOnSigninTapped = onSigninTapped;
 
         mProfileSupplier.addSyncObserverAndPostIfNonNull(mProfileSupplierObserver);
 
         mButtonData =
                 new ButtonDataImpl(
                         /* canShow= */ false,
-                        /* drawable= */ null,
-                        /* onClickListener= */ view -> onClick(),
-                        mContext.getString(R.string.accessibility_toolbar_btn_identity_disc),
-                        /* supportsTinting= */ false,
-                        new IphCommandBuilder(
-                                mContext.getResources(),
-                                FeatureConstants.IDENTITY_DISC_FEATURE,
-                                R.string.iph_identity_disc_text,
-                                R.string.iph_identity_disc_accessibility_text),
                         /* isEnabled= */ true,
-                        AdaptiveToolbarButtonVariant.UNKNOWN,
-                        /* tooltipTextResId= */ Resources.ID_NULL);
+                        new ButtonSpec.Builder(
+                                        /* drawable= */ null,
+                                        /* contentDescription= */ SigninUtils
+                                                .getContentDescriptionForIdentityDisc(
+                                                        mContext, null, UserActionableError.NONE),
+                                        /* supportsTinting= */ false)
+                                .setOnClickListener(_ -> onClick())
+                                .setIphCommandBuilder(
+                                        new IphCommandBuilder(
+                                                mContext.getResources(),
+                                                FeatureConstants.IDENTITY_DISC_FEATURE,
+                                                R.string.iph_identity_disc_text,
+                                                R.string.iph_identity_disc_accessibility_text))
+                                .setIdentityDiscConfig(
+                                        /* isIdentityDisc= */ true, /* hasAiTierRing= */ false)
+                                .build());
     }
 
     @Override
@@ -180,7 +190,11 @@ public class IdentityDiscController
 
     @Override
     public ButtonData get(@Nullable Tab tab) {
-        mIsTabNtp = tab != null && tab.getNativePage() instanceof NewTabPage;
+        mIsTabNtp =
+                tab != null
+                        && !tab.isOffTheRecord()
+                        && (tab.getNativePage() instanceof NewTabPage
+                                || UrlUtilities.isNtpUrl(tab.getUrl()));
         if (!mIsTabNtp) {
             mButtonData.setCanShow(false);
             return mButtonData;
@@ -196,41 +210,41 @@ public class IdentityDiscController
             return;
         }
 
-        String email = CoreAccountInfo.getEmailFrom(getSignedInAccountInfo());
         ensureProfileDataCache(mProfile);
+        final @Nullable CoreAccountId accountId = AccountInfo.getIdFrom(getSignedInAccountInfo());
+        final @Nullable DisplayableProfileData profileData =
+                accountId != null ? mProfileDataCache.getById(accountId) : null;
 
         mButtonData.setButtonSpec(
-                buttonSpecWithDrawableAndDescription(mButtonData.getButtonSpec(), email));
+                buttonSpecWithDrawableAndDescription(mButtonData.getButtonSpec(), profileData));
         mButtonData.setCanShow(false);
     }
 
     private ButtonSpec buttonSpecWithDrawableAndDescription(
-            ButtonSpec buttonSpec, @Nullable String email) {
-        Drawable drawable = getProfileImage(email);
+            ButtonSpec buttonSpec, @Nullable DisplayableProfileData profileData) {
+        Drawable drawable = getProfileImage(profileData);
         if (buttonSpec.getDrawable() == drawable) {
             return buttonSpec;
         }
 
         // `supportsTinting` must be false when showing the user's profile image or its placeholder,
         // to not alter the images colors in those cases.
-        boolean shouldSupportTinting = email == null;
-        assumeNonNull(mProfileDataCache);
-        DisplayableProfileData profileData =
-                email == null ? null : mProfileDataCache.getProfileDataOrDefault(email);
+        boolean shouldSupportTinting = profileData == null;
         String contentDescription =
                 SigninUtils.getContentDescriptionForIdentityDisc(
                         mContext, profileData, mIdentityError);
-        return new ButtonSpec(
-                drawable,
-                buttonSpec.getOnClickListener(),
-                /* onLongClickListener= */ null,
-                contentDescription,
-                shouldSupportTinting,
-                buttonSpec.getIphCommandBuilder(),
-                AdaptiveToolbarButtonVariant.UNKNOWN,
-                buttonSpec.getActionChipLabelResId(),
-                buttonSpec.getHoverTooltipTextId(),
-                /* hasErrorBadge= */ mIdentityError != UserActionableError.NONE);
+        return new ButtonSpec.Builder(buttonSpec)
+                .setDrawable(drawable)
+                .setContentDescription(contentDescription)
+                .setSupportsTinting(shouldSupportTinting)
+                .setHasErrorBadge(mIdentityError != UserActionableError.NONE)
+                .setIdentityDiscConfig(
+                        /* isIdentityDisc= */ true,
+                        /* hasAiTierRing= */ SigninFeatureMap.isEnabled(
+                                SigninFeatures.ENABLE_AI_SUBSCRIPTION_AVATAR_RING))
+                .setButtonVariant(AdaptiveToolbarButtonVariant.UNKNOWN)
+                .setOnLongClickListener(null)
+                .build();
     }
 
     /**
@@ -244,20 +258,47 @@ public class IdentityDiscController
         IdentityManager identityManager =
                 IdentityServicesProvider.get().getIdentityManager(profile);
         assert identityManager != null;
-        mProfileDataCache =
-                ProfileDataCache.createWithoutBadge(
-                        mContext, identityManager, R.dimen.toolbar_identity_disc_size);
+
+        if (SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_AI_SUBSCRIPTION_AVATAR_RING)) {
+            SubscriptionEligibilityService subscriptionEligibilityService =
+                    SubscriptionEligibilityServiceFactory.getForProfile(profile);
+
+            int aiTierRingThicknessPx =
+                    mContext.getResources()
+                            .getDimensionPixelSize(R.dimen.ai_tier_ring_thickness_small);
+            int aiTierImageSizePx =
+                    mContext.getResources()
+                            .getDimensionPixelSize(R.dimen.toolbar_identity_disc_size_with_ring);
+            mProfileDataCache =
+                    ProfileDataCache.createWithAiTierRing(
+                            mContext,
+                            identityManager,
+                            subscriptionEligibilityService,
+                            // TODO(crbug.com/578866423): Pass the SyncService and let the
+                            // cache handle the error badge too.
+                            // No SyncService: on an identity error,
+                            // maybeUpdateIdentityErrorAndBadge() sets a badge on the avatar,
+                            // and the cache never draws the ring on a badged avatar.
+                            /* syncService= */ null,
+                            aiTierImageSizePx,
+                            aiTierRingThicknessPx);
+        } else {
+            mProfileDataCache =
+                    ProfileDataCache.create(
+                            mContext, identityManager, R.dimen.toolbar_identity_disc_size);
+        }
         mProfileDataCache.addObserver(this);
     }
 
     /**
-     * Returns Profile picture Drawable. The size of the image corresponds to current visual state.
+     * Returns profile picture {@link Drawable}. The profile picture is determined by the given
+     * {@link DisplayableProfileData}. If null, a default placeholder image is returned.
      */
-    private Drawable getProfileImage(@Nullable String email) {
-        assumeNonNull(mProfileDataCache);
-        return email == null
-                ? AppCompatResources.getDrawable(mContext, R.drawable.account_circle)
-                : mProfileDataCache.getProfileDataOrDefault(email).getImage();
+    private Drawable getProfileImage(@Nullable DisplayableProfileData profileData) {
+        if (profileData == null) {
+            return assumeNonNull(mProfileDataCache).getPlaceholderImage();
+        }
+        return profileData.getImage();
     }
 
     /** Resets ProfileDataCache. Used for flushing cached image when sign-in state changes. */
@@ -281,7 +322,7 @@ public class IdentityDiscController
 
         if (profileData
                 .getAccountEmail()
-                .equals(CoreAccountInfo.getEmailFrom(getSignedInAccountInfo()))) {
+                .equals(AccountInfo.getEmailFrom(getSignedInAccountInfo()))) {
             /*
              * We need to call {@link notifyObservers(false)} before calling
              * {@link notifyObservers(true)}. This is because {@link notifyObservers(true)} has been
@@ -301,11 +342,12 @@ public class IdentityDiscController
      */
     @Override
     public void onPrimaryAccountChanged(PrimaryAccountChangeEvent eventDetails) {
-        switch (eventDetails.getEventTypeFor(ConsentLevel.SIGNIN)) {
+        switch (eventDetails.getEventTypeFor()) {
             case PrimaryAccountChangeEvent.Type.SET:
                 notifyObservers(true);
                 break;
             case PrimaryAccountChangeEvent.Type.CLEARED:
+                mIdentityError = UserActionableError.NONE;
                 resetIdentityDiscCache();
                 notifyObservers(false);
                 break;
@@ -359,18 +401,17 @@ public class IdentityDiscController
         }
 
         @UserActionableError int error = SyncSettingsUtils.getSyncError(mProfile);
-        if (error == mIdentityError
-                || !ChromeFeatureList.isEnabled(ChromeFeatureList.UNO_PHASE_2_FOLLOW_UP)) {
+        if (error == mIdentityError) {
             // Nothing changed.
             return;
         }
         mIdentityError = error;
 
-        CoreAccountInfo coreAccountInfo = getSignedInAccountInfo();
-        if (coreAccountInfo != null) {
+        AccountInfo accountInfo = getSignedInAccountInfo();
+        if (accountInfo != null) {
             ensureProfileDataCache(mProfile);
             mProfileDataCache.setBadge(
-                    coreAccountInfo.getId(),
+                    accountInfo.getId(),
                     mIdentityError == UserActionableError.NONE
                             ? null
                             : BadgeConfig.create(R.drawable.ic_error_badge_16dp)
@@ -399,10 +440,8 @@ public class IdentityDiscController
      *
      * @return account info for the current profile. Returns null for OTR profile.
      */
-    private @Nullable CoreAccountInfo getSignedInAccountInfo() {
-        return mIdentityManager != null
-                ? mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN)
-                : null;
+    private @Nullable AccountInfo getSignedInAccountInfo() {
+        return mIdentityManager != null ? mIdentityManager.getPrimaryAccountInfo() : null;
     }
 
     /**
@@ -450,6 +489,8 @@ public class IdentityDiscController
         if (mProfile == null) {
             return;
         }
+
+        mOnSigninTapped.run();
         recordIdentityDiscUsed();
 
         Profile originalProfile = mProfile.getOriginalProfile();
@@ -475,8 +516,8 @@ public class IdentityDiscController
                             .signinSurveyType(
                                     SigninSurveyController.SigninSurveyType.NTP_SIGNIN_BUTTON)
                             .build();
-            if (mSigninCoordinator != null) {
-                mSigninCoordinator.startSigninFlow(config);
+            if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
+                assumeNonNull(mSigninCoordinator).startSigninFlow(config);
             } else {
                 @Nullable Intent intent =
                         SigninAndHistorySyncActivityLauncherImpl.get()
@@ -509,9 +550,7 @@ public class IdentityDiscController
         assert !mProfile.isOffTheRecord();
 
         if (mSigninCoordinator == null
-                && SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)
-                && SigninFeatureMap.isEnabled(
-                        SigninFeatures.ENABLE_ACTIVITYLESS_SIGNIN_ALL_ENTRY_POINT)) {
+                && SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
             OneshotSupplierImpl<Profile> profileSupplier = new OneshotSupplierImpl<>();
             profileSupplier.set(mProfile);
 
@@ -525,8 +564,8 @@ public class IdentityDiscController
                                     mDeviceLockActivityLauncher,
                                     profileSupplier,
                                     () -> mBottomSheetController,
-                                    mModalDialogManager,
-                                    mSnackbarManager,
+                                    SupplierUtils.of(mModalDialogManager),
+                                    SupplierUtils.of(mSnackbarManager),
                                     SigninAccessPoint.NTP_SIGNED_OUT_ICON);
         }
     }

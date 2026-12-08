@@ -4,10 +4,10 @@
 
 #include "components/origin_matcher/origin_matcher.h"
 
-#include "base/containers/adapters.h"
+#include <ranges>
+
 #include "base/feature_list.h"
 #include "base/strings/string_util.h"
-#include "components/origin_matcher/features.h"
 #include "components/origin_matcher/origin_matcher_internal.h"
 #include "net/base/ip_address.h"
 #include "net/base/ip_endpoint.h"
@@ -56,15 +56,9 @@ OriginMatcher::OriginMatcher(const OriginMatcher& rhs) {
 OriginMatcher& OriginMatcher::operator=(const OriginMatcher& rhs) {
   rules_.clear();
 
-  if (base::FeatureList::IsEnabled(kOriginMatcherNewCopyAssignment)) {
-    rules_.reserve(rhs.rules_.size());
-    for (const auto& rule : rhs.rules_) {
-      rules_.push_back(rule->Clone());
-    }
-  } else {
-    for (const auto& rule : rhs.Serialize()) {
-      AddRuleFromString(rule);
-    }
+  rules_.reserve(rhs.rules_.size());
+  for (const auto& rule : rhs.rules_) {
+    rules_.push_back(rule->Clone());
   }
 
   return *this;
@@ -138,7 +132,7 @@ bool OriginMatcher::Matches(const url::Origin& origin) const {
   GURL origin_url = origin.GetURL();
   // Since we only do kInclude vs kNoMatch, the order doesn't actually matter.
   for (const std::unique_ptr<OriginMatcherRule>& rule :
-       base::Reversed(rules_)) {
+       std::views::reverse(rules_)) {
     net::SchemeHostPortMatcherResult result = rule->Evaluate(origin_url);
     if (result == net::SchemeHostPortMatcherResult::kInclude) {
       return true;

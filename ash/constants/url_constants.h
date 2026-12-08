@@ -37,6 +37,10 @@ inline constexpr char16_t kApnSettingsLearnMoreUrl[] =
 inline constexpr char16_t kAppParentalControlsLearnMoreUrl[] =
     u"https://support.google.com/chromebook?p=local_app_controls";
 
+// Help center URL for ARC ADB sideloading.
+inline constexpr char16_t kArcAdbSideloadingLearnMoreURL[] =
+    u"https://support.google.com/chromebook?p=develop_android_apps";
+
 // The URL for the "Learn more" link in the External storage preferences
 // settings.
 inline constexpr char16_t kArcExternalStorageLearnMoreURL[] =
@@ -144,7 +148,7 @@ inline constexpr char kHelpMeReadWriteLearnMoreURL[] =
 // The URL for "Learn more" page for Isolated Web Apps.
 // TODO(crbug.com/40281470): Update this URL with proper user-facing explainer.
 inline constexpr char16_t kIsolatedWebAppsLearnMoreUrl[] =
-    u"https://github.com/WICG/isolated-web-apps/blob/main/README.md";
+    u"https://developer.chrome.com/docs/iwa";
 
 // The URL for the "learn more" link for Instant Tethering.
 inline constexpr char kInstantTetheringLearnMoreURL[] =
@@ -175,13 +179,21 @@ inline constexpr char kLinuxExportImportHelpURL[] =
 inline constexpr char kLobsterLearnMoreURL[] =
     "https://support.google.com/chromebook?p=dugong2";
 
+// The URL for the "Learn more" link in the connected devices.
+inline constexpr char kMultiDeviceLearnMoreURL[] =
+    "https://support.google.com/chromebook/?p=multi_device";
+
 // The URL for the "Learn more" link for natural scrolling on ChromeOS.
 inline constexpr char kNaturalScrollHelpURL[] =
     "https://support.google.com/chromebook?p=simple_scrolling";
 
-// The URL for the "Learn more" link in the connected devices.
-inline constexpr char kMultiDeviceLearnMoreURL[] =
-    "https://support.google.com/chromebook/?p=multi_device";
+// The URL for the "Learn more" link for nearby share.
+inline constexpr char16_t kNearbyShareLearnMoreURL[] =
+    u"https://support.google.com/chromebook?p=nearby_share";
+
+// The URL for contacts management in Nearby Share feature.
+inline constexpr char16_t kNearbyShareManageContactsURL[] =
+    u"https://contacts.google.com";
 
 // Palette help link for Chrome.
 inline constexpr char kPaletteHelpURL[] =
@@ -208,6 +220,10 @@ inline constexpr char16_t kPrivacyHubGeolocationAccuracyLearnMoreURL[] =
 // hub page.
 inline constexpr char kPrivacyHubGeolocationLearnMoreURL[] =
     "https://support.google.com/chromebook/?p=manage_your_location";
+
+// The URL path to Google's Embedded Privacy Policy page.
+inline constexpr char kPrivacyPolicyOnlineURLPath[] =
+    "https://policies.google.com/privacy/embedded";
 
 // The URL for the help center article about local data recovery on Chrome OS
 // devices.
@@ -238,10 +254,6 @@ inline constexpr char kSmbSharesLearnMoreURL[] =
 // hub page.
 inline constexpr char kSpeakOnMuteDetectionLearnMoreURL[] =
     "https://support.google.com/chromebook?p=mic-mute";
-
-// The URL for the "Learn more" page for Suggested Content in the privacy page.
-inline constexpr char kSuggestedContentLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=explorecontent";
 
 // The URL to a support article with more information about gestures available
 // in tablet mode on Chrome OS (gesture to go to home screen, overview, or to go

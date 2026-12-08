@@ -6,8 +6,10 @@
 #define SERVICES_WEBNN_ORT_GRAPH_BUILDER_ORT_H_
 
 #include <memory>
+#include <string>
 #include <string_view>
 
+#include "base/component_export.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/memory/raw_ref.h"
@@ -17,6 +19,7 @@
 #include "base/types/expected.h"
 #include "services/webnn/ort/model_editor.h"
 #include "services/webnn/public/cpp/context_properties.h"
+#include "services/webnn/public/cpp/execution_providers_info.h"
 #include "services/webnn/public/cpp/webnn_types.h"
 #include "services/webnn/public/mojom/webnn_error.mojom-forward.h"
 #include "services/webnn/public/mojom/webnn_graph.mojom-forward.h"
@@ -58,14 +61,17 @@ class GraphBuilderOrt {
   // Factory method that creates a `GraphBuilderOrt`, builds the graph and
   // returns `ModelEditor::ModelInfo` which contains the model itself and the
   // external data (weights).
+  //
+  // Returns unexpected if it fails.
+  COMPONENT_EXPORT(WEBNN_SERVICE)
   static base::expected<std::unique_ptr<ModelEditor::ModelInfo>,
                         mojom::ErrorPtr>
   CreateAndBuild(
       const mojom::GraphInfo& graph_info,
       ContextProperties context_properties,
+      EpWorkarounds ep_workarounds,
       base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
-          constant_operands,
-      std::optional<uint32_t> batched_matmul_k_dimension_limit);
+          constant_operands);
 
   GraphBuilderOrt(const GraphBuilderOrt&) = delete;
   GraphBuilderOrt& operator=(const GraphBuilderOrt&) = delete;
@@ -76,14 +82,27 @@ class GraphBuilderOrt {
   GraphBuilderOrt(
       const mojom::GraphInfo& graph_info,
       ContextProperties context_properties,
+      EpWorkarounds ep_workarounds,
       base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
-          constant_operands,
-      std::optional<uint32_t> batched_matmul_k_dimension_limit);
+          constant_operands);
 
   const mojom::Operand& GetOperand(OperandId operand_id) const;
 
-  // Get the name of an existing operand by its id.
-  std::string GetOperandNameById(OperandId operand_id) const;
+  // Gets the name without materializing a deferred uint8 cast.
+  std::string GetRawOperandName(OperandId operand_id) const;
+
+  // Get the name of an existing operand by its id. Requesting the name emits
+  // any deferred uint8 cast that produces it, so this is not const.
+  std::string GetOperandNameById(OperandId operand_id);
+
+  // Returns a bool tensor for `operand_id`, reusing one that already exists
+  // and otherwise emitting the uint8 -> bool cast.
+  std::string GetOperandNameAsBool(OperandId operand_id);
+
+  // Emits the deferred uint8 cast for `operand_id`, if one is pending.
+  void FlushPendingUint8Cast(OperandId operand_id);
+
+  void RegisterLogicalOutput(OperandId output_id, std::string bool_name);
 
   // Generate the unique name of a newly created operand by combining a prefix
   // "inserted" and `next_operand_id_`, and then increase `next_operand_id_`.
@@ -213,18 +232,42 @@ class GraphBuilderOrt {
   std::string CreateTransposeNode(base::cstring_view input,
                                   base::span<const uint32_t> perm_value);
 
-  // Clamp the indices to the range [-dim_size, dim_size), the given data type
-  // should be indices's data type.
-  std::string ClampIndices(base::cstring_view indices,
-                           OperandDataType data_type,
-                           uint32_t dim_size);
+  // Validates the byte length of a tensor inserted by this builder against
+  // `ContextProperties::tensor_byte_length_limit`.
+  base::expected<void, mojom::ErrorPtr> ValidateInsertedTensorByteLength(
+      OperandDataType data_type,
+      base::span<const uint32_t> shape,
+      std::string_view label) const;
 
-  // Clamp the indices to ensure that all values in indices are within bounds
-  // [-s, s) along axis of size s, i.e. -input_shape[i] <= indices[..., i] <=
-  // input_shape[i] - 1. The data type of indices is assumed to be int64.
-  std::string ClampGatherNDIndices(base::cstring_view indices,
-                                   base::span<const uint32_t> input_shape,
-                                   base::span<const uint32_t> indices_shape);
+  void EmulateWithIdentityNode(base::cstring_view label,
+                               base::cstring_view input,
+                               base::cstring_view output);
+
+  // Shifts negative indices to their equivalent non-negative value:
+  // where(indices < zero, indices + dim_sizes, indices). Both `zero` and
+  // `dim_sizes` must have the same data type as `indices` and be broadcastable
+  // to `indices`.
+  std::string ShiftNegativeIndices(base::cstring_view indices,
+                                   base::cstring_view zero,
+                                   base::cstring_view dim_sizes);
+
+  // Clamps `indices` to the range [-dim_size, dim_size). Then, if
+  // `ep_workarounds_` requires it, shifts negative indices to their equivalent
+  // non-negative value. The given data type should be int32 or int64, matching
+  // `indices`'s data type.
+  std::string NormalizeGatherScatterIndices(base::cstring_view indices,
+                                            OperandDataType data_type,
+                                            uint32_t dim_size);
+
+  // Clamps `indices` so that all values are within bounds [-s, s) along axis
+  // of size s, i.e. -input_shape[i] <= indices[..., i] <= input_shape[i] - 1.
+  // Then, if `ep_workarounds_` requires it, shifts negative indices to their
+  // equivalent non-negative value. The data type of indices is assumed to be
+  // int64.
+  std::string NormalizeGatherScatterNDIndices(
+      base::cstring_view indices,
+      base::span<const uint32_t> input_shape,
+      base::span<const uint32_t> indices_shape);
 
   template <typename T>
   void AddBinaryOperation(const T& operation, base::cstring_view op_type);
@@ -233,7 +276,8 @@ class GraphBuilderOrt {
   template <typename T>
   void AddGatherOperation(const T& operation, base::cstring_view op_type);
 
-  void AddArgMinMaxOperation(const mojom::ArgMinMax& arg_min_max);
+  base::expected<void, mojom::ErrorPtr> AddArgMinMaxOperation(
+      const mojom::ArgMinMax& arg_min_max);
   void AddBatchNormalizationOperation(
       const mojom::BatchNormalization& batch_normalization);
   void AddCastOperation(const mojom::ElementWiseUnary& cast);
@@ -257,7 +301,8 @@ class GraphBuilderOrt {
   void AddElementWiseUnaryOperation(
       const mojom::ElementWiseUnary& element_wise_unary);
   void AddExpandOperation(const mojom::Expand& expand);
-  void AddGatherNDOperation(const mojom::GatherND& gather_nd);
+  base::expected<void, mojom::ErrorPtr> AddGatherNDOperation(
+      const mojom::GatherND& gather_nd);
   void AddGemmOperation(const mojom::Gemm& gemm);
   template <typename GruType>
     requires(std::is_same_v<GruType, mojom::Gru> ||
@@ -274,8 +319,7 @@ class GraphBuilderOrt {
     requires(std::is_same_v<LstmType, mojom::Lstm> ||
              std::is_same_v<LstmType, mojom::LstmCell>)
   void AddLstmOperation(const LstmType& lstm);
-  base::expected<void, mojom::ErrorPtr> AddMatMulOperation(
-      const mojom::Matmul& matmul);
+  void AddMatMulOperation(const mojom::Matmul& matmul);
   void AddPadOperation(const mojom::Pad& pad);
   void AddPool2dOperation(const mojom::Pool2d& pool2d);
   void AddPreluOperation(const mojom::Prelu& prelu);
@@ -285,7 +329,8 @@ class GraphBuilderOrt {
   void AddReverseOperation(const mojom::Reverse& reverse);
   void AddScatterElementsOperation(
       const mojom::ScatterElements& scatter_elements);
-  void AddScatterNDOperation(const mojom::ScatterND& scatter_nd);
+  base::expected<void, mojom::ErrorPtr> AddScatterNDOperation(
+      const mojom::ScatterND& scatter_nd);
   void AddSliceOperation(const mojom::Slice& slice);
   void AddSoftmaxOperation(const mojom::Softmax& softmax);
   void AddSplitOperation(const mojom::Split& split);
@@ -297,9 +342,8 @@ class GraphBuilderOrt {
   base::expected<std::unique_ptr<ModelEditor::ModelInfo>, mojom::ErrorPtr>
   BuildModel();
 
-  // An increasing id starting from 0, used for generating unique names for each
-  // operand.
-  base::CheckedNumeric<uint32_t> next_operand_id_ = 0;
+  // An increasing id used for generating unique names for inserted operand.
+  base::CheckedNumeric<uint32_t> next_operand_id_;
 
   // An increasing id starting from 0, used for generating unique names for each
   // operation.
@@ -313,9 +357,15 @@ class GraphBuilderOrt {
   base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
       constant_operands_;
 
-  const ContextProperties context_properties_;
+  struct BoolTensor {
+    std::string name;
+    // False while a logical output's uint8 cast is pending.
+    bool uint8_materialized;
+  };
+  base::flat_map<OperandId, BoolTensor> bool_tensors_;
 
-  std::optional<uint32_t> batched_matmul_k_dimension_limit_;
+  const ContextProperties context_properties_;
+  const EpWorkarounds ep_workarounds_;
 
   ModelEditor model_editor_;
 };

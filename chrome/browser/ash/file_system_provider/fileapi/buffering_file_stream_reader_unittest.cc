@@ -54,7 +54,7 @@ class FakeFileStreamReader : public storage::FileStreamReader {
   ~FakeFileStreamReader() override = default;
 
   // storage::FileStreamReader overrides.
-  int Read(net::IOBuffer* buf,
+  int Read(scoped_refptr<net::IOBuffer> buf,
            int buf_len,
            net::CompletionOnceCallback callback) override {
     DCHECK(log_);
@@ -108,7 +108,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read) {
   {
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), kChunkSize,
+    const int result = reader.Read(buffer, kChunkSize,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -125,7 +125,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read) {
     inner_read_log.clear();
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), kChunkSize,
+    const int result = reader.Read(buffer, kChunkSize,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -141,7 +141,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read) {
     inner_read_log.clear();
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), kChunkSize,
+    const int result = reader.Read(buffer, kChunkSize,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -157,7 +157,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read) {
     inner_read_log.clear();
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), kChunkSize,
+    const int result = reader.Read(buffer, kChunkSize,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -180,7 +180,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read_Directly) {
   {
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), kChunkSize,
+    const int result = reader.Read(buffer, kChunkSize,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -200,7 +200,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read_Directly) {
     inner_read_log.clear();
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(read_bytes);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), read_bytes,
+    const int result = reader.Read(buffer, read_bytes,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -216,7 +216,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read_Directly) {
     inner_read_log.clear();
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(read_bytes);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), read_bytes,
+    const int result = reader.Read(buffer, read_bytes,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -239,7 +239,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest,
   {
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), kChunkSize,
+    const int result = reader.Read(buffer, kChunkSize,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -258,7 +258,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest,
     ASSERT_LT(kPreloadingBufferLength, chunk_size);
     auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(chunk_size);
     std::vector<int> read_log;
-    const int result = reader.Read(buffer.get(), chunk_size,
+    const int result = reader.Read(buffer, chunk_size,
                                    base::BindOnce(&LogValue<int>, &read_log));
     base::RunLoop().RunUntilIdle();
 
@@ -286,7 +286,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest,
 
   auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(read_bytes);
   std::vector<int> read_log;
-  const int result = reader.Read(buffer.get(), read_bytes,
+  const int result = reader.Read(buffer, read_bytes,
                                  base::BindOnce(&LogValue<int>, &read_log));
   base::RunLoop().RunUntilIdle();
 
@@ -312,7 +312,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest,
 
   auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(read_bytes);
   std::vector<int> read_log;
-  const int result = reader.Read(buffer.get(), read_bytes,
+  const int result = reader.Read(buffer, read_bytes,
                                  base::BindOnce(&LogValue<int>, &read_log));
   base::RunLoop().RunUntilIdle();
 
@@ -321,6 +321,24 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest,
   EXPECT_EQ(kPreloadingBufferLength, inner_read_log[0]);
   ASSERT_EQ(1u, read_log.size());
   EXPECT_EQ(read_bytes, read_log[0]);
+}
+
+TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read_NegativeLength) {
+  std::vector<int> inner_read_log;
+  BufferingFileStreamReader reader(
+      std::unique_ptr<storage::FileStreamReader>(
+          new FakeFileStreamReader(&inner_read_log, net::ERR_ACCESS_DENIED)),
+      kPreloadingBufferLength, kFileSize);
+
+  auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
+  std::vector<int> read_log;
+  const int result =
+      reader.Read(buffer, -123456, base::BindOnce(&LogValue<int>, &read_log));
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_EQ(net::ERR_INVALID_ARGUMENT, result);
+  ASSERT_EQ(0u, inner_read_log.size());
+  ASSERT_EQ(0u, read_log.size());
 }
 
 TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read_WithError) {
@@ -332,7 +350,7 @@ TEST_F(FileSystemProviderBufferingFileStreamReaderTest, Read_WithError) {
 
   auto buffer = base::MakeRefCounted<net::IOBufferWithSize>(kChunkSize);
   std::vector<int> read_log;
-  const int result = reader.Read(buffer.get(), kChunkSize,
+  const int result = reader.Read(buffer, kChunkSize,
                                  base::BindOnce(&LogValue<int>, &read_log));
   base::RunLoop().RunUntilIdle();
 

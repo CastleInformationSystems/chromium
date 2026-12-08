@@ -2,31 +2,35 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "ash/webui/recorder_app_ui/recorder_app_ui.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/devicetype.h"
 #include "ash/webui/common/trusted_types_util.h"
-#include "ash/webui/metrics/structured_metrics_service_wrapper.h"
 #include "ash/webui/recorder_app_ui/model_constants.h"
 #include "ash/webui/recorder_app_ui/recorder_app_ui_delegate.h"
 #include "ash/webui/recorder_app_ui/resources.h"
 #include "ash/webui/recorder_app_ui/resources/grit/recorder_app_resources.h"
 #include "ash/webui/recorder_app_ui/resources/grit/recorder_app_resources_map.h"
 #include "ash/webui/recorder_app_ui/url_constants.h"
+#include "base/check_deref.h"
+#include "base/check_is_test.h"
 #include "base/feature_list.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/system/sys_info.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
 #include "chromeos/ash/components/mojo_service_manager/connection.h"
 #include "chromeos/constants/devicetype.h"
 #include "chromeos/services/machine_learning/public/cpp/service_connection.h"
 #include "components/media_device_salt/media_device_salt_service.h"
+#include "components/metrics/structured/event.h"
+#include "components/metrics/structured/structured_metrics_client.h"
 #include "components/soda/constants.h"
 #include "components/soda/soda_features.h"
 #include "components/soda/soda_installer.h"
@@ -112,21 +116,28 @@ void GotSalt(
       FROM_HERE, std::move(callback_on_io_thread));
 }
 
+// Where the salt for translating media device IDs comes from: either the
+// browser context's salt service, or, when the context has none, the ephemeral
+// salt the renderer-visible IDs were produced with. See the comment on the
+// RecorderAppUI constructor parameter.
+using SaltSource =
+    std::variant<media_device_salt::MediaDeviceSaltService*, std::string>;
+
 void TranslateAudioDeviceId(
-    content::BrowserContext* browser_context,
-    media_device_salt::MediaDeviceSaltService* salt_service,
+    const SaltSource& salt_source,
     const url::Origin& origin,
     const std::string& source_id,
     base::OnceCallback<void(const std::optional<std::string>&)> callback) {
-  if (salt_service) {
-    salt_service->GetSalt(
-        blink::StorageKey::CreateFirstParty(origin),
-        base::BindOnce(&GotSalt, origin, source_id, std::move(callback)));
+  if (const auto* salt_service =
+          std::get_if<media_device_salt::MediaDeviceSaltService*>(
+              &salt_source)) {
+    (*salt_service)
+        ->GetSalt(
+            blink::StorageKey::CreateFirstParty(origin),
+            base::BindOnce(&GotSalt, origin, source_id, std::move(callback)));
   } else {
-    // If the embedder does not provide a salt service, use the browser
-    // context's unique ID as salt.
     GotSalt(origin, source_id, std::move(callback),
-            browser_context->UniqueId());
+            std::get<std::string>(salt_source));
   }
 }
 
@@ -143,18 +154,80 @@ std::string GetDeviceTypeString() {
   return device_type.empty() ? kDefaultDeviceTypeName : device_type;
 }
 
-}  // namespace
+void DoInstallSoda(PrefService& local_state,
+                   speech::LanguageCode language_code) {
+  CHECK(speech::IsOnDeviceSpeechRecognitionSupported());
 
-bool RecorderAppUIConfig::IsWebUIEnabled(
-    content::BrowserContext* browser_context) {
-  return base::FeatureList::IsEnabled(ash::features::kConch) ||
-         base::FeatureList::IsEnabled(
-             speech::kFeatureManagementCrosSodaConchLanguages);
+  auto* soda_installer = speech::SodaInstaller::GetInstance();
+  // InstallSoda and InstallLanguage calls DLC download, which will ignore
+  // duplicate request, so this is safe without checking if an ongoing install
+  // is in progress.
+  // TODO: b/369730074 - Ideally we should also remember whether user enabled
+  // transcription in a user pref, and ask SODA to preload on ash launch (in
+  // `IsAnyFeatureUsingSodaEnabled`) if it's enabled so the app can get
+  // transcription faster.
+  soda_installer->InstallSoda(&local_state);
+  soda_installer->InstallLanguage(speech::GetLanguageName(language_code),
+                                  &local_state);
 }
 
-RecorderAppUI::RecorderAppUI(content::WebUI* web_ui,
-                             std::unique_ptr<RecorderAppUIDelegate> delegate)
-    : ui::MojoWebUIController(web_ui), delegate_(std::move(delegate)) {
+}  // namespace
+
+// static
+base::TimeDelta RecorderAppUI::ComputeEventUptimeForTesting(
+    base::TimeDelta system_uptime,
+    base::TimeDelta system_timestamp,
+    base::TimeDelta event_timestamp) {
+  CHECK_IS_TEST();
+  return ComputeEventUptime(system_uptime, system_timestamp, event_timestamp);
+}
+
+// static
+base::TimeDelta RecorderAppUI::ComputeEventUptime(
+    base::TimeDelta system_uptime,
+    base::TimeDelta system_timestamp,
+    base::TimeDelta event_timestamp) {
+  base::TimeDelta result =
+      system_uptime -
+      std::max(system_timestamp - event_timestamp, base::Seconds(0));
+  if (result.is_negative()) {
+    CHECK_IS_TEST();
+  }
+  return result;
+}
+
+// static
+void RecorderAppUI::RecordStructuredMetricsForTesting(
+    std::vector<::metrics::structured::Event> events) {
+  CHECK_IS_TEST();
+  RecordStructuredMetricsImpl(std::move(events));
+}
+
+// static
+void RecorderAppUI::RecordStructuredMetricsImpl(
+    std::vector<::metrics::structured::Event> events) {
+  for (auto& event : events) {
+    if (event.IsEventSequenceType()) {
+      event.SetRecordedTimeSinceBoot(ComputeEventUptime(
+          base::SysInfo::Uptime(),
+          base::Time::NowFromSystemTime() - base::Time::UnixEpoch(),
+          // if event does not have system uptime field populated, set it as the
+          // current system timestamp.
+          event.recorded_time_since_boot()));
+    }
+    ::metrics::structured::StructuredMetricsClient::Get()->Record(
+        std::move(event));
+  }
+}
+
+RecorderAppUI::RecorderAppUI(
+    PrefService* local_state,
+    content::WebUI* web_ui,
+    std::unique_ptr<RecorderAppUIDelegate> delegate,
+    media_device_salt::MediaDeviceSaltService* media_device_salt_service)
+    : ui::MojoWebUIController(web_ui),
+      local_state_(CHECK_DEREF(local_state)),
+      delegate_(std::move(delegate)) {
   content::BrowserContext* browser_context =
       web_ui->GetWebContents()->GetBrowserContext();
 
@@ -220,11 +293,15 @@ RecorderAppUI::RecorderAppUI(content::WebUI* web_ui,
     }
   }
 
-  // Add salt translator
-  device_id_mapping_callback_ =
-      base::BindRepeating(&TranslateAudioDeviceId, browser_context,
-                          delegate_->GetMediaDeviceSaltService(browser_context),
-                          url::Origin::Create(GURL(kChromeUIRecorderAppURL)));
+  // Add salt translator. Without a salt service the renderer-side IDs are
+  // salted with the browser context's unique ID, so the translation back has
+  // to use the same value; see
+  // ChromeContentBrowserClient::GetMediaDeviceIDSalt().
+  device_id_mapping_callback_ = base::BindRepeating(
+      &TranslateAudioDeviceId,
+      media_device_salt_service ? SaltSource(media_device_salt_service)
+                                : SaltSource(browser_context->UniqueId()),
+      url::Origin::Create(GURL(kChromeUIRecorderAppURL)));
 
   auto* message_center = message_center::MessageCenter::Get();
   message_center->AddObserver(this);
@@ -244,13 +321,6 @@ void RecorderAppUI::BindInterface(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   page_receivers_.Add(this, std::move(receiver));
-}
-
-void RecorderAppUI::BindInterface(
-    mojo::PendingReceiver<crosapi::mojom::StructuredMetricsService> receiver) {
-  structured_metrics_service_wrapper_ =
-      std::make_unique<ash::StructuredMetricsServiceWrapper>();
-  structured_metrics_service_wrapper_->BindReceiver(std::move(receiver));
 }
 
 void RecorderAppUI::EnsureOnDeviceModelService() {
@@ -645,7 +715,7 @@ void RecorderAppUI::InstallSoda(const std::string& language,
     // immediately, since the DLC download might start later.
     UpdateSodaState(language_code,
                     {recorder_app::mojom::ModelStateType::kInstalling, 0});
-    delegate_->InstallSoda(language_code);
+    DoInstallSoda(local_state_.get(), language_code);
   } else if (soda_state != GetCachedSodaState(language_code)) {
     // Update cached state when it's outdated.
     UpdateSodaState(language_code, soda_state);
@@ -864,6 +934,11 @@ void RecorderAppUI::CanCaptureSystemAudioWithLoopback(
   // Disallow audio loopback when capture system audio from microphone.
   std::move(callback).Run(
       !base::FeatureList::IsEnabled(ash::features::kConchSystemAudioFromMic));
+}
+
+void RecorderAppUI::RecordStructuredMetrics(
+    std::vector<::metrics::structured::Event> events) {
+  RecorderAppUI::RecordStructuredMetricsImpl(std::move(events));
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(RecorderAppUI)

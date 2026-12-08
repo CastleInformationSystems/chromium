@@ -1,7 +1,6 @@
 <?xml version="1.0" ?>
 <!DOCTYPE translationbundle>
 <translationbundle lang="en-GB">
-<translation id="1028699632127661925">Sending to <ph name="DEVICE_NAME" />...</translation>
 <translation id="111910763555783249">Notification settings</translation>
 <translation id="1127811143501539442">{DAYS,plural, =1{1 day ago}other{# days ago}}</translation>
 <translation id="1156623771253174079">{SECONDS,plural, =1{1 minute ago}other{# minutes ago}}</translation>
@@ -12,7 +11,6 @@
 <translation id="1253734725326687145">Touch target moved to top right. Tap here.</translation>
 <translation id="1266864766717917324">Couldn't share <ph name="CONTENT_TYPE" /></translation>
 <translation id="1269641567813814718">Win</translation>
-<translation id="1291104554099683393">Try sharing the text in smaller chunks.</translation>
 <translation id="1293699935367580298">Esc</translation>
 <translation id="1368832886055348810">Left to Right</translation>
 <translation id="1383876407941801731">Search</translation>
@@ -32,20 +30,18 @@
 <translation id="1809410197924942083"><ph name="QUANTITY" /> MB/s</translation>
 <translation id="1830179671306812954">{HOURS,plural, =1{1 hour and }other{# hours and }}</translation>
 <translation id="185013357618350178">&amp;Select</translation>
-<translation id="1859234291848436338">Writing Direction</translation>
+<translation id="1859234291848436338">Writing direction</translation>
 <translation id="1860796786778352021">Notification close</translation>
 <translation id="186476001994626254">Web smart paste content</translation>
 <translation id="1871244248791675517">Ins</translation>
 <translation id="1901303067676059328">Select &amp;all</translation>
 <translation id="19085484004813472">This is a new feature</translation>
 <translation id="2006524834898217237">Make sure that this device is connected to the Internet.</translation>
-<translation id="208586643495776849">Please try again</translation>
 <translation id="2111134541987263231">Turn on <ph name="BEGIN_BOLD" />Allow in Incognito<ph name="END_BOLD" />.</translation>
 <translation id="2141853158323869627">{DAYS,plural, =1{1d}other{#d}}</translation>
 <translation id="2148716181193084225">Today</translation>
 <translation id="2168039046890040389">Page Up</translation>
 <translation id="2190355936436201913">(empty)</translation>
-<translation id="2192232475740621500">Use low density</translation>
 <translation id="2267918077332197517">Block all notifications from this site</translation>
 <translation id="2283117145434822734">F6</translation>
 <translation id="2289052229480071835">Tap the touch targets on your screen.</translation>
@@ -57,7 +53,6 @@
 <translation id="2388990488038464401">Call this number from your phone?</translation>
 <translation id="2435457462613246316">Show password</translation>
 <translation id="24452542372838207">Expand notification</translation>
-<translation id="2445449901874883781">Use high density</translation>
 <translation id="2448407890032181691">Touch target moved to bottom right. Tap here.</translation>
 <translation id="2482878487686419369">Notifications</translation>
 <translation id="2497284189126895209">All Files</translation>
@@ -70,7 +65,6 @@
 <translation id="2586657967955657006">Clipboard</translation>
 <translation id="2653844658857826081">NEW</translation>
 <translation id="2666092431469916601">Top</translation>
-<translation id="2701330563083355633">Shared from <ph name="DEVICE_NAME" /></translation>
 <translation id="2824719307700604149">{YEARS,plural, =1{1 year ago}other{# years ago}}</translation>
 <translation id="2878511608894704031">Delete all</translation>
 <translation id="2907671656515444832">{DAYS,plural, =1{in 1 d}other{in # d}}</translation>
@@ -89,12 +83,11 @@
 <translation id="3306688585798492231">Built-in display</translation>
 <translation id="335581015389089642">Speech</translation>
 <translation id="3372635229069101468">Click <ph name="BEGIN_BOLD" />Details<ph name="END_BOLD" />.</translation>
-<translation id="3389286852084373014">Text is too large</translation>
 <translation id="3406306243914553062">HTML content</translation>
 <translation id="3600566671520689681">{DAYS,plural, =1{1 day left}other{# days left}}</translation>
 <translation id="3600969208114796418"><ph name="SAVEAS_EXTENSION_TYPE" /> File</translation>
 <translation id="3608915363409716668"><ph name="MAXIMUM_VALUE" />+</translation>
-<translation id="3618849550573277856">Look Up “<ph name="LOOKUP_STRING" />”</translation>
+<translation id="3618849550573277856">Look up '<ph name="LOOKUP_STRING" />'</translation>
 <translation id="3622035490309591977">Clipboard history</translation>
 <translation id="364720409959344976">Select Folder to Upload</translation>
 <translation id="3660179305079774227">Up Arrow</translation>
@@ -110,6 +103,7 @@
 <translation id="4031910098617850788">F5</translation>
 <translation id="40579289237549812">{UNREAD_NOTIFICATIONS,plural, =1{1 unread notification}other{# unread notifications}}</translation>
 <translation id="41501027364808384">{COUNT,plural, =1{Turn on the following extension in Incognito:}other{Turn on the following extensions in Incognito:}}</translation>
+<translation id="4230098358142093034">Home</translation>
 <translation id="4266252015790371705">{MONTHS,plural, =1{1 month ago}other{# months ago}}</translation>
 <translation id="4277033906326892359">Column <ph name="COLUMN_NAME" /> sorted in ascending order</translation>
 <translation id="4289300219472526559">Start Speaking</translation>
@@ -131,12 +125,11 @@
 <translation id="5046499563572181734">Tap here</translation>
 <translation id="5076340679995252485">&amp;Paste</translation>
 <translation id="520299402983819650"><ph name="QUANTITY" /> PB</translation>
-<translation id="5278860589123563674">Failed to send</translation>
 <translation id="5283101102242354279">Turn on an extension in Incognito:</translation>
 <translation id="528468243742722775">End</translation>
 <translation id="5329858601952122676">&amp;Delete</translation>
 <translation id="5361107212971249203">text</translation>
-<translation id="5463830097259460683">Emoji &amp;&amp; Symbols</translation>
+<translation id="5463830097259460683">Emoji and symbols</translation>
 <translation id="5505748296268090374">Remove <ph name="ITEM_TEXT" />.</translation>
 <translation id="5528053674512161860">Page load failed because the developer UI module (dev_ui) is not installed</translation>
 <translation id="5574202486608032840"><ph name="IDS_SHORT_PRODUCT_OS_NAME" /> system</translation>
@@ -150,7 +143,6 @@
 <translation id="5768079895599174203">{DAYS,plural, =1{1 day and }other{# days and }}</translation>
 <translation id="5789643057113097023">.</translation>
 <translation id="5843690142429128814">Image.</translation>
-<translation id="5860491529813859533">Turn on</translation>
 <translation id="5866104238061687188">{YEARS,plural, =1{in 1 y}other{in # y}}</translation>
 <translation id="588258955323874662">Full screen</translation>
 <translation id="5906667377645263094">{SECONDS,plural, =1{1 second left}other{# seconds left}}</translation>
@@ -191,7 +183,6 @@
 <translation id="6965382102122355670">OK</translation>
 <translation id="6974053822202609517">Right to Left</translation>
 <translation id="7052633198403197513">F1</translation>
-<translation id="7170202025028120564">Your application's display settings will take effect when it is next restarted.</translation>
 <translation id="7222373446505536781">F11</translation>
 <translation id="7238427729722629793">{MINUTES,plural, =1{1 min left}other{# mins left}}</translation>
 <translation id="7252604552361840748">Find the extension above</translation>
@@ -201,6 +192,7 @@
 <translation id="7410957453383678442">{MINUTES,plural, =1{1 minute left}other{# minutes left}}</translation>
 <translation id="7437971918971306061">Column <ph name="COLUMN_NAME" /> unsorted.</translation>
 <translation id="7460907917090416791"><ph name="QUANTITY" /> TB</translation>
+<translation id="7485236722522518129">F4</translation>
 <translation id="7507604095951736240">Emoji</translation>
 <translation id="7620655452534002301">Removed.</translation>
 <translation id="7658239707568436148">Cancel</translation>
@@ -247,7 +239,6 @@
 <translation id="9170848237812810038">&amp;Undo</translation>
 <translation id="9195990613383871904">Tomorrow</translation>
 <translation id="928628199082367701">Super</translation>
-<translation id="932327136139879170">Home</translation>
 <translation id="944069440740578670">Unread notifications</translation>
 <translation id="966963601246348639">{SECONDS,plural, =1{1 Second Ago}other{# Seconds Ago}}</translation>
 </translationbundle>

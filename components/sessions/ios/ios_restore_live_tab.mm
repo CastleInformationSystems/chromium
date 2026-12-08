@@ -13,6 +13,10 @@ RestoreIOSLiveTab::RestoreIOSLiveTab(web::proto::NavigationStorage storage)
 
 RestoreIOSLiveTab::~RestoreIOSLiveTab() = default;
 
+SessionID RestoreIOSLiveTab::GetSessionID() const {
+  return SessionID::InvalidValue();
+}
+
 bool RestoreIOSLiveTab::IsInitialBlankNavigation() {
   return false;
 }
@@ -47,6 +51,10 @@ int RestoreIOSLiveTab::GetEntryCount() {
 sessions::SerializedUserAgentOverride
 RestoreIOSLiveTab::GetUserAgentOverride() {
   return sessions::SerializedUserAgentOverride();
+}
+
+base::WeakPtr<LiveTab> RestoreIOSLiveTab::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
 }
 
 const web::WebState* RestoreIOSLiveTab::GetWebState() const {

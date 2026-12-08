@@ -13,8 +13,10 @@
 #include "ash/test/pixel/ash_pixel_test_init_params.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/rtl.h"
+#include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/vector_icons/vector_icons.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
@@ -102,7 +104,9 @@ class FeatureTilePixelTest : public AshTestBase {
 
 TEST_F(FeatureTilePixelTest, PrimaryTile) {
   auto* tile = CreateQSFeatureTileBase(widget_.get());
-  tile->SetVectorIcon(vector_icons::kDogfoodIcon);
+  tile->SetVectorIcon(::features::IsRoundedIconsEnabled()
+                          ? vector_icons::kPetsIcon
+                          : vector_icons::kDogfoodOldIcon);
   tile->SetLabel(u"Label");
   tile->SetSubLabel(u"Sub-label");
   // Needed for accessibility paint checks.
@@ -133,7 +137,9 @@ TEST_F(FeatureTilePixelTest, PrimaryTile) {
 
 TEST_F(FeatureTilePixelTest, PrimaryTileWithoutDiveInButton) {
   auto* tile = CreateQSFeatureTileBase(widget_.get());
-  tile->SetVectorIcon(vector_icons::kDogfoodIcon);
+  tile->SetVectorIcon(::features::IsRoundedIconsEnabled()
+                          ? vector_icons::kPetsIcon
+                          : vector_icons::kDogfoodOldIcon);
   tile->SetLabel(u"Label");
   tile->SetSubLabel(u"Sub-label");
   // Needed for accessibility paint checks.
@@ -163,12 +169,13 @@ TEST_F(FeatureTilePixelTest, PrimaryTileWithoutDiveInButton) {
 
 TEST_F(FeatureTilePixelTest, PrimaryTile_RTL) {
   // Turn on RTL mode.
-  base::i18n::SetRTLForTesting(true);
-  base::RunLoop().RunUntilIdle();
+  base::i18n::ScopedRTLForTesting scoped_rtl(true);
   EXPECT_TRUE(base::i18n::IsRTL());
 
   auto* tile = CreateQSFeatureTileBase(widget_.get());
-  tile->SetVectorIcon(vector_icons::kDogfoodIcon);
+  tile->SetVectorIcon(::features::IsRoundedIconsEnabled()
+                          ? vector_icons::kPetsIcon
+                          : vector_icons::kDogfoodOldIcon);
   tile->SetLabel(u"Label");
   tile->SetSubLabel(u"Sub-label");
   tile->CreateDecorativeDrillInArrow();
@@ -183,7 +190,9 @@ TEST_F(FeatureTilePixelTest, PrimaryTile_RTL) {
 
 TEST_F(FeatureTilePixelTest, CompactTile) {
   auto* tile = CreateQSFeatureTileBase(widget_.get(), /*is_compact=*/true);
-  tile->SetVectorIcon(vector_icons::kDogfoodIcon);
+  tile->SetVectorIcon(::features::IsRoundedIconsEnabled()
+                          ? vector_icons::kPetsIcon
+                          : vector_icons::kDogfoodOldIcon);
   tile->SetLabel(u"Multi-line label");
   // Needed for accessibility paint checks.
   tile->SetTooltipText(u"Tooltip");
@@ -248,17 +257,6 @@ class FeatureTileVcDlcUiEnabledPixelTest : public FeatureTilePixelTest {
 
   // AshTestBase:
   void SetUp() override {
-    scoped_feature_list_
-        .InitWithFeatures(/*enabled_features=*/
-                          {features::kFeatureManagementVideoConference,
-                           features::kVcDlcUi},
-                          /*disabled_features=*/{});
-    // Need to create a fake VC tray controller if VcDlcUi is enabled because
-    // this implies `features::IsVideoConferenceEnabled()` is true, and when
-    // that is true the VC tray is created (and the VC tray depends on the
-    // VC tray controller being available).
-    tray_controller_ = std::make_unique<FakeVideoConferenceTrayController>();
-
     FeatureTilePixelTest::SetUp();
 
     // Shrink the container's contents bounds slightly to give even padding
@@ -278,12 +276,10 @@ class FeatureTileVcDlcUiEnabledPixelTest : public FeatureTilePixelTest {
     tile_->SetProperty(views::kBoxLayoutFlexKey,
                        views::BoxLayoutFlexSpecification());
     tile_->SetTooltipText(u"Tooltip");
-    tile_->SetVectorIcon(vector_icons::kDogfoodIcon);
+    tile_->SetVectorIcon(::features::IsRoundedIconsEnabled()
+                             ? vector_icons::kPetsIcon
+                             : vector_icons::kDogfoodOldIcon);
     tile_->SetLabel(u"One-line label");
-  }
-  void TearDown() override {
-    FeatureTilePixelTest::TearDown();
-    tray_controller_.reset();
   }
 
   void SetDownloadProgress(FeatureTile* tile, int progress) {
@@ -293,9 +289,7 @@ class FeatureTileVcDlcUiEnabledPixelTest : public FeatureTilePixelTest {
   FeatureTile* tile() { return tile_.get(); }
 
  private:
-  std::unique_ptr<FakeVideoConferenceTrayController> tray_controller_ = nullptr;
   base::WeakPtr<FeatureTile> tile_ = nullptr;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // Tests the UI of a compact tile that is allowed to fill the size of its

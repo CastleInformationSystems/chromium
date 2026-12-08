@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -48,6 +49,11 @@ namespace nqe::internal {
 //     observation, that window is discarded.
 class NET_EXPORT_PRIVATE ThroughputAnalyzer {
  public:
+  struct AsyncNotifyStartTransactionInfo {
+    base::TimeTicks time;
+    int64_t bits_received;
+  };
+
   // `throughput_observation_callback` is called on the `task_runner` when
   // `this` has a new throughput observation.
   // `use_local_host_requests_for_tests` should only be true when testing
@@ -71,22 +77,20 @@ class NET_EXPORT_PRIVATE ThroughputAnalyzer {
 
   virtual ~ThroughputAnalyzer();
 
+  // Captures the current `tick_clock_` time and the active `GetBitsReceived()`
+  // count synchronously. This info will be used by
+  // NotifyStartTransaction() later.
+  AsyncNotifyStartTransactionInfo CreateAsyncNotifyStartTransactionInfo() const;
+
   // Notifies `this` that the headers of `request` are about to be sent.
   void NotifyStartTransaction(const URLRequest& request,
-                              const base::TimeTicks& time);
+                              const AsyncNotifyStartTransactionInfo& info);
 
   // Notifies `this` that unfiltered bytes have been read for `request`.
   void NotifyBytesRead(const URLRequest& request, const base::TimeTicks& time);
 
   // Notifies `this` that `request` has completed.
   void NotifyRequestCompleted(const URLRequest& request);
-
-  // Notifies `this` that `request` has an expected response body size in octets
-  // (8-bit bytes). `expected_content_size` is an estimate of total body length
-  // based on the Content-Length header field when available or a general size
-  // estimate when the Content-Length is not provided.
-  void NotifyExpectedResponseContentSize(const URLRequest& request,
-                                         int64_t expected_content_size);
 
   // Notifies `this` of a change in connection type.
   void OnConnectionTypeChanged();
@@ -113,15 +117,6 @@ class NET_EXPORT_PRIVATE ThroughputAnalyzer {
   // Returns the number of in-flight requests that can be used for computing
   // throughput.
   size_t CountActiveInFlightRequests() const;
-
-  // Returns the total number of in-flight requests. This also includes hanging
-  // requests.
-  size_t CountTotalInFlightRequests() const;
-
-  // Returns the sum of expected response content size in bytes for all inflight
-  // requests. Request with an unknown response content size have the default
-  // response content size.
-  int64_t CountTotalContentSizeBytes() const;
 
  protected:
   // Exposed for testing.
@@ -156,29 +151,24 @@ class NET_EXPORT_PRIVATE ThroughputAnalyzer {
   typedef std::unordered_set<raw_ptr<const URLRequest, CtnExperimental>>
       AccuracyDegradingRequests;
 
-  // Updates the response content size map for `request`. Also keeps the total
-  // response content size counter updated. Adds an new entry if there is no
-  // matching record in the map.
-  void UpdateResponseContentSize(const URLRequest* request,
-                                 int64_t response_size);
-
-  // Returns true if downstream throughput can be recorded. In that case,
-  // `downstream_kbps` is set to the computed downstream throughput (in
-  // kilobits per second). If a downstream throughput observation is taken,
-  // then the throughput observation window is reset so as to continue
-  // tracking throughput. A throughput observation can be taken only if the
-  // time-window is currently active, and enough bytes have accumulated in
-  // that window. `downstream_kbps` should not be null.
-  bool MaybeGetThroughputObservation(int32_t* downstream_kbps);
+  // Returns the computed downstream throughput in kilobits per second if it
+  // can be recorded.
+  // A throughput observation can be taken only if the time-window is currently
+  // active, and enough bytes have accumulated in that window.
+  // If a downstream throughput observation is taken, then the throughput
+  // observation window is reset so as to continue tracking throughput.
+  std::optional<int32_t> ComputeThroughput();
 
   // Starts the throughput observation window that keeps track of network
   // bytes if the following conditions are true:
   // (i) All active requests are non-local;
   // (ii) There is at least one active, non-local request; and,
   // (iii) The throughput observation window is not already tracking
-  // throughput. The window is started by setting the `start_` and
-  // `bits_received_`.
-  void MaybeStartThroughputObservationWindow();
+  // throughput. The window is started by setting `window_start_time_` and
+  // `bits_received_at_window_start_`. If `info` is provided, those variables
+  // are set with the ones in 'info'.
+  void MaybeStartThroughputObservationWindow(
+      std::optional<AsyncNotifyStartTransactionInfo> info = std::nullopt);
 
   // EndThroughputObservationWindow ends the throughput observation window.
   void EndThroughputObservationWindow();
@@ -226,13 +216,6 @@ class NET_EXPORT_PRIVATE ThroughputAnalyzer {
   // Container that holds active requests that do not reduce the accuracy of
   // throughput computation. These requests are used in throughput computation.
   Requests requests_;
-
-  // Container that holds inflight request sizes. These requests are used in
-  // computing the total of response content size for all inflight requests.
-  ResponseContentSizes response_content_sizes_;
-
-  // The running total of response content size for all inflight requests.
-  int64_t total_response_content_size_ = 0;
 
   // Last time when the check for hanging requests was run.
   base::TimeTicks last_hanging_request_check_;

@@ -28,6 +28,10 @@
 #include "content/public/browser/global_routing_id.h"
 #include "google_apis/gaia/gaia_id.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/webauthn/icloud_recovery.h"
+#endif  // BUILDFLAG(IS_MAC)
+
 namespace base {
 class TickClock;
 class SequencedTaskRunner;
@@ -58,6 +62,7 @@ class ICloudRecoveryKey;
 enum class EnclaveEnabledStatus;
 enum class EnclaveChangePinEvent;
 class Profile;
+class CmtgKeyFetcher;
 
 // Provides a TrustedVaultConnection for a given RenderFrameHost.
 // This allows tests to override the connection used by GPMEnclaveController.
@@ -131,6 +136,7 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
                              public GPMEnclaveTransaction::Delegate {
  public:
   static constexpr base::TimeDelta kLoadingTimeout = base::Milliseconds(500);
+  static constexpr base::TimeDelta kFetchDeviceKeysTimeout = base::Seconds(5);
 
   enum class AccountState {
     // There isn't a primary account, or enclave support is disabled.
@@ -160,7 +166,8 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
       AuthenticatorRequestDialogModel* model,
       const std::string& rp_id,
       device::FidoRequestType request_type,
-      device::UserVerificationRequirement user_verification_requirement);
+      device::UserVerificationRequirement user_verification_requirement,
+      bool cmtg_key_requested);
   GPMEnclaveController(const GPMEnclaveController&) = delete;
   GPMEnclaveController& operator=(const GPMEnclaveController&) = delete;
   GPMEnclaveController(GPMEnclaveController&&) = delete;
@@ -190,6 +197,9 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
   const std::vector<sync_pb::WebauthnCredentialSpecifics>& creds() const;
 
   AccountState account_state_for_testing() const;
+
+  // Returns true if a transaction is blocked waiting for CMTG device keys.
+  bool is_waiting_for_cmtg_keys_for_testing() const;
 
   // Returns the ready state of the account.
   AccountReadyState account_ready_state() const;
@@ -221,13 +231,12 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
 
   void OnUVCapabilityKnown(bool can_create_uv_keys);
 
+  // Returns the level of support for user verification on this system.
+  EnclaveManager::PlatformUvSupport GetPlatformUvSupport();
+
   // Called when the EnclaveManager has finished loading its state from the
   // disk.
   void OnEnclaveLoaded();
-
-  // Starts downloading the state of the account from the security domain
-  // service.
-  void DownloadAccountState();
 
   // Called when the account state has finished downloading.
   void OnAccountStateDownloaded(
@@ -236,12 +245,15 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
       trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult
           result);
 
+  // Called when CMTG device keys are ready.
+  void OnCmtgKeysReady();
+
   // Called when enough state has been loaded that the initial UI can be shown.
   // If `kEnabled` then the enclave will be a valid mechanism.
   void SetActive(EnclaveEnabledStatus enclave_enabled_status);
 
   // EnclaveManager::Observer:
-  void OnKeysStored() override;
+  void OnKeysStored(const GaiaId& gaia_id) override;
   void OnOutOfContextRecoveryCompletion(
       EnclaveManager::OutOfContextRecoveryOutcome outcome) override;
 
@@ -267,11 +279,9 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
   void EnrollICloudRecoveryKey(
       std::unique_ptr<trusted_vault::ICloudRecoveryKey> key);
 
-  // Called when Chrome has retrieved the iCloud recovery keys present in the
-  // current device.
-  void OnICloudKeysRetrievedForRecovery(
-      std::vector<std::unique_ptr<trusted_vault::ICloudRecoveryKey>>
-          local_icloud_keys);
+  // Called when Chrome has attempted recovery using the iCloud recovery keys
+  // present in the current device.
+  void OnICloudKeychainRecoveryComplete(webauthn::ICloudRecoveryResult result);
 #endif  // BUILDFLAG(IS_MAC)
 
   // Called when the enclave enrollment is complete.
@@ -301,7 +311,6 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
   void OnGPMTrustThisComputer() override;
   void OnGPMPinOptionChanged(bool is_arbitrary) override;
   void OnGPMCreationConfirmed() override;
-  void OnGPMConfirmOffTheRecordCreate() override;
   void OnGPMPinEntered(const std::u16string& pin) override;
   void OnGPMTouchIDComplete(bool success) override;
   void OnGPMForgotPinPressed() override;
@@ -319,8 +328,8 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
   int GetFailedPINAttemptCount();
   void SetFailedPINAttemptCount(int count);
 
-  // BrowserIsApp returns true if the current `Browser` is `TYPE_APP`. (I.e. a
-  // PWA.)
+  // BrowserIsApp returns true if the current `BrowserWindowInterface` is
+  // `TYPE_APP`. (I.e. a PWA.)
   bool BrowserIsApp() const;
 
   // Configures the user-visible method of authenticating for security domain
@@ -361,8 +370,9 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
 
   std::optional<bool> is_active_;
 
-  // Whether the system can make UV keys.
-  std::optional<bool> can_make_uv_keys_;
+  // Whether the system can make UV keys. Assumed to be false until set shortly
+  // after construction.
+  bool can_make_uv_keys_ = false;
 
   // have_added_device_ is set to true if the local device was added to the
   // security domain during this transaction. In this case, the security domain
@@ -379,6 +389,10 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
   // The list of iCloud recovery key members known to the security domain
   // service.
   std::vector<trusted_vault::VaultMember> security_domain_icloud_recovery_keys_;
+
+#if BUILDFLAG(IS_MAC)
+  std::unique_ptr<webauthn::ICloudRecovery> icloud_recovery_;
+#endif  // BUILDFLAG(IS_MAC)
 
   // |recovered_with_icloud_keychain_| is true if this controller performed a
   // successful recovery from iCloud keychain. This is reset on OnKeysStored().
@@ -408,7 +422,7 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
 
   // If changing a GPM PIN, this holds a ReAuthentication Proof Token (RAPT), if
   // the user is authenticating the request via doing a GAIA reauth.
-  std::optional<std::string> rapt_ = std::nullopt;
+  std::optional<std::string> rapt_;
 
   // A timeout to prevent waiting for the enclave to load forever. If triggered
   // while still loading, the user is sent to the mechanism selection screen.
@@ -421,10 +435,6 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
   // Set to true when the a new PIN is being set up to satisfy a UV requirement.
   bool setting_new_pin_for_uv_ = false;
 
-  // Records when the user has confirmed credential creation in an Incognito
-  // context.
-  bool off_the_record_confirmed_ = false;
-
   // Whether the user confirmed GPM PIN creation in the flow.
   bool gpm_pin_creation_confirmed_ = false;
 
@@ -432,6 +442,9 @@ class GPMEnclaveController : public AuthenticatorRequestDialogModel::Observer,
 
   // The gaia id of the user at the time the account state was downloaded.
   GaiaId user_gaia_id_;
+
+  // Handles fetching CMTG device keys.
+  std::unique_ptr<CmtgKeyFetcher> cmtg_key_fetcher_;
 
   base::WeakPtrFactory<GPMEnclaveController> weak_ptr_factory_{this};
 };

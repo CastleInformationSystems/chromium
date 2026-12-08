@@ -36,7 +36,6 @@
 #include "ash/user_education/welcome_tour/welcome_tour_dialog.h"
 #include "ash/user_education/welcome_tour/welcome_tour_metrics.h"
 #include "ash/user_education/welcome_tour/welcome_tour_test_util.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "base/functional/callback.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
@@ -46,6 +45,7 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/constants/devicetype.h"
 #include "components/account_id/account_id.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
@@ -70,6 +70,8 @@
 #include "ui/views/view.h"
 
 namespace ash {
+
+using chromeos::AppType;
 namespace {
 
 // Aliases.
@@ -336,14 +338,6 @@ void ExpectNotificationCounts(size_t total_notifications,
 
 // Base class for tests of the `WelcomeTourController`.
 class WelcomeTourControllerTest : public UserEducationAshTestBase {
- public:
-  WelcomeTourControllerTest() {
-    // NOTE: The `WelcomeTourController` exists only when the Welcome Tour
-    // feature is enabled. Controller existence is verified in test coverage
-    // for the controller's owner.
-    scoped_feature_list_.InitAndEnableFeature(features::kWelcomeTour);
-  }
-
  protected:
   // UserEducationAshTestBase:
   void SetUp() override {
@@ -356,9 +350,6 @@ class WelcomeTourControllerTest : public UserEducationAshTestBase {
     ON_CALL(*user_education_delegate(), IsNewUser)
         .WillByDefault(ReturnRefOfCopy(std::make_optional(true)));
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // Tests -----------------------------------------------------------------------
@@ -389,8 +380,8 @@ TEST_F(WelcomeTourControllerTest, StartsTourAndPropagatesEvents) {
   // Add a primary and secondary user session for the first time. This should
   // *not* trigger the Welcome Tour to start.
   auto* const session_controller_client = GetSessionControllerClient();
-  SimulateUserLogin({.is_new_profile = true, .activate_session = false},
-                    primary_account_id);
+  SimulateUserLogin({.account_id = primary_account_id, .is_new_profile = true},
+                    /*activate_session=*/false);
 
   // Activate the primary user session. This *should* trigger the Welcome Tour
   // to be registered and started as well as notify observers. Note that
@@ -423,7 +414,8 @@ TEST_F(WelcomeTourControllerTest, StartsTourAndPropagatesEvents) {
 
   // Switch to the secondary user session and back again. This should *not*
   // trigger the Welcome Tour to start.
-  SimulateUserLogin({.is_new_profile = true}, secondary_account_id);
+  SimulateUserLogin(
+      {.account_id = secondary_account_id, .is_new_profile = true});
   SwitchActiveUser(primary_account_id);
 
   // Deactivate and then reactivate the primary user session. This should *not*
@@ -766,9 +758,10 @@ TEST_P(WelcomeTourControllerChromeVoxTest,
 TEST_P(WelcomeTourControllerChromeVoxTest,
        MaybePreventTourFromStartingIfChromeVoxEnabled) {
   base::HistogramTester histogram_tester;
-  auto primary_account_id = SimulateUserLogin({.display_email = "primary@test",
-                                               .is_new_profile = true,
-                                               .activate_session = false});
+  auto primary_account_id =
+      SimulateUserLogin({.account_id = AccountId::FromUserEmail("primary@test"),
+                         .is_new_profile = true},
+                        /*activate_session=*/false);
 
   // Enable the spoken feedback after the pref service is ready and before the
   // session becomes active.
@@ -999,7 +992,7 @@ TEST_P(WelcomeTourControllerUserEligibilityTest, EnforcesUserEligibility) {
       .WillByDefault(ReturnRefOfCopy(IsNewUserCrossDevice()));
 
   // Login into the user session and verify expectations.
-  SimulateUserLogin({.display_email = "primary@test",
+  SimulateUserLogin({.account_id = AccountId::FromUserEmail("primary@test"),
                      .user_type = GetUserType(),
                      .is_new_profile = IsNewUserLocally(),
                      .is_account_managed = IsManagedUser()});
@@ -1364,7 +1357,7 @@ TEST_F(WelcomeTourControllerRunTest, ToastPause) {
 
 // Verifies that windows are minimized iff the Welcome Tour is in progress.
 TEST_F(WelcomeTourControllerRunTest, WindowMinimizer) {
-  auto window_1 = CreateAppWindow();
+  auto window_1 = CreateWindowWithAppType(AppType::SYSTEM_APP);
 
   // Case: Before Welcome Tour.
   EXPECT_THAT(window_1, Minimized(Eq(false)));
@@ -1373,13 +1366,13 @@ TEST_F(WelcomeTourControllerRunTest, WindowMinimizer) {
   ASSERT_NO_FATAL_FAILURE(
       Run(/*in_progress_callback=*/base::BindLambdaForTesting([&]() {
         EXPECT_TRUE(WaitUntilMinimized(window_1.get()));
-        auto window_2 = CreateAppWindow();
+        auto window_2 = CreateWindowWithAppType(AppType::SYSTEM_APP);
         EXPECT_TRUE(WaitUntilMinimized(window_2.get()));
       })));
 
   // Case: After Welcome Tour.
   EXPECT_THAT(window_1, Minimized(Eq(true)));
-  auto window_3 = CreateAppWindow();
+  auto window_3 = CreateWindowWithAppType(AppType::SYSTEM_APP);
   EXPECT_THAT(window_3, Minimized(Eq(false)));
 }
 

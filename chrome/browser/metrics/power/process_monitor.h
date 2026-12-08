@@ -12,17 +12,17 @@
 
 #include "base/observer_list.h"
 #include "base/process/process_handle.h"
+#include "base/process/process_metrics.h"
 #include "base/scoped_multi_source_observation.h"
+#include "base/time/time.h"
+#include "base/types/expected.h"
 #include "build/build_config.h"
 #include "content/public/browser/browser_child_process_observer.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_process_host_creation_observer.h"
 #include "content/public/browser/render_process_host_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/process_type.h"
-
-namespace base {
-class ProcessMetrics;
-}
 
 enum MonitoredProcessType {
   kBrowser,
@@ -34,6 +34,27 @@ enum MonitoredProcessType {
   kNetwork,
   kOther,  // Contains all other process types that are not explicitly tracked.
   kCount,
+};
+
+// A wrapper around base::ProcessMetrics that can be overridden in tests.
+class ProcessMetricsDelegate {
+ public:
+  virtual ~ProcessMetricsDelegate() = default;
+
+  virtual double GetPlatformIndependentCPUUsage(
+      base::TimeDelta cumulative_cpu) = 0;
+
+  virtual base::expected<double, base::ProcessCPUUsageError>
+  GetPlatformIndependentCPUUsage() = 0;
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_AIX)
+  virtual int GetIdleWakeupsPerSecond() = 0;
+#endif
+
+#if BUILDFLAG(IS_MAC)
+  virtual int GetPackageIdleWakeupsPerSecond() = 0;
+#endif
 };
 
 struct ProcessInfo {
@@ -49,12 +70,13 @@ struct ProcessInfo {
     std::optional<std::string> subtype;
   };
 
-  ProcessInfo(Key key, std::unique_ptr<base::ProcessMetrics> process_metrics);
+  ProcessInfo(Key key, std::unique_ptr<ProcessMetricsDelegate> process_metrics);
   ~ProcessInfo();
 
   Key key;
-  std::unique_ptr<base::ProcessMetrics> process_metrics;
-  // The time at which the first process sample was taken (i.e. When the
+  std::unique_ptr<ProcessMetricsDelegate> process_metrics;
+
+  // The time at which the first process sample was taken (i.e. when the
   // constructor is called). Used to distribute the calculated resource usage of
   // the first interval over the full kLongIntervalDuration. Set to nullopt
   // after the metrics for the first interval is calculated because the
@@ -126,11 +148,13 @@ class ProcessMonitor : public content::BrowserChildProcessObserver,
   virtual void SampleAllProcesses(Observer* observer);
 
   void AddChildProcessInfoForTesting(
-      int id,
+      content::ChildProcessId id,
       ProcessInfo::Key key,
-      std::unique_ptr<base::ProcessMetrics> process_metrics);
+      std::unique_ptr<ProcessMetricsDelegate> process_metrics);
 
  private:
+  friend class ProcessMonitorIntervalTest;
+
   // content::RenderProcessHostCreationObserver:
   void OnRenderProcessHostCreated(
       content::RenderProcessHost* render_process_host) override;
@@ -146,7 +170,8 @@ class ProcessMonitor : public content::BrowserChildProcessObserver,
 
   // content::BrowserChildProcessObserver:
   void BrowserChildProcessLaunchedAndConnected(
-      const content::ChildProcessData& data) override;
+      const content::ChildProcessData& data,
+      const base::Process& process) override;
   void BrowserChildProcessHostDisconnected(
       const content::ChildProcessData& data) override;
   void BrowserChildProcessCrashed(
@@ -171,11 +196,16 @@ class ProcessMonitor : public content::BrowserChildProcessObserver,
 
   std::map<content::RenderProcessHost*, ProcessInfo> render_process_infos_;
 
-  std::map<int /*ChildProcessId*/, ProcessInfo> browser_child_process_infos_;
+  std::map<content::ChildProcessId, ProcessInfo> browser_child_process_infos_;
 
   // The metrics for the processes that exited during the last interval. Added
   // to the current interval's sample and then reset to zero.
   std::map<ProcessInfo::Key, Metrics> exited_processes_metrics_;
+
+  // The time at which the last interval sampling was completed. Used to
+  // calculate the duration of time an exited process lived during the current
+  // interval.
+  base::TimeTicks last_sample_time_ = base::TimeTicks::Now();
 };
 
 ProcessInfo::Key GetMonitoredProcessInfoKeyForNonRendererChildProcessForTesting(

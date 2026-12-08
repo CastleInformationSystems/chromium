@@ -5,11 +5,12 @@
 import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import 'chrome://resources/cr_elements/cr_page_selector/cr_page_selector.js';
 
+import {VoiceSearchQuerySource} from 'chrome://resources/cr_components/composebox/composebox_voice_search.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import {loadTimeData} from './i18n_setup.js';
-import {recordEnumeration} from './metrics_utils.js';
+import {recordEnumeration, recordVoiceAction, VoiceAction as Action, VoiceError as Error} from './metrics_utils.js';
 import {getCss} from './voice_search_overlay.css.js';
 import {getHtml} from './voice_search_overlay.html.js';
 import {WindowProxy} from './window_proxy.js';
@@ -77,45 +78,6 @@ enum State {
   // Indicates speech recognition has received a final search query but the UI
   // has not yet redirected. The UI is displaying the final query.
   RESULT_FINAL = 5,
-}
-
-/**
- * Action the user can perform while using voice search. This enum must match
- * the numbering for NewTabPageVoiceAction in enums.xml. These values are
- * persisted to logs. Entries should not be renumbered, removed or reused.
- */
-export enum Action {
-  ACTIVATE = 0,
-  ACTIVATE_KEYBOARD = 1,
-  CLOSE_OVERLAY = 2,
-  QUERY_SUBMITTED = 3,
-  SUPPORT_LINK_CLICKED = 4,
-  TRY_AGAIN_LINK = 5,
-  TRY_AGAIN_MIC_BUTTON = 6,  // Deprecated.
-  MAX_VALUE = TRY_AGAIN_MIC_BUTTON,
-}
-
-/**
- * Errors than can occur while using voice search. This enum must match the
- * numbering for NewTabPageVoiceError in enums.xml. These values are persisted
- * to logs. Entries should not be renumbered, removed or reused.
- */
-export enum Error {
-  ABORTED = 0,
-  AUDIO_CAPTURE = 1,
-  BAD_GRAMMAR = 2,
-  LANGUAGE_NOT_SUPPORTED = 3,
-  NETWORK = 4,
-  NO_MATCH = 5,
-  NO_SPEECH = 6,
-  NOT_ALLOWED = 7,
-  OTHER = 8,
-  SERVICE_NOT_ALLOWED = 9,
-  MAX_VALUE = SERVICE_NOT_ALLOWED,
-}
-
-export function recordVoiceAction(action: Action) {
-  recordEnumeration('NewTabPage.VoiceActions', action, Action.MAX_VALUE + 1);
 }
 
 /**
@@ -208,13 +170,13 @@ export class VoiceSearchOverlayElement extends CrLitElement {
 
   protected accessor interimResult_: string = '';
   protected accessor finalResult_: string = '';
-  private accessor state_: State = State.UNINITIALIZED;
   protected accessor helpUrl_: string =
       `https://support.google.com/chrome/?p=ui_voice_search&hl=${
           window.navigator.language}`;
   protected accessor micVolumeLevel_: number = 0;
   protected accessor micVolumeDuration_: number =
       VOLUME_ANIMATION_DURATION_MIN_MS;
+  private accessor state_: State = State.UNINITIALIZED;
 
   private voiceRecognition_: SpeechRecognition;
   private error_: Error|null = null;
@@ -402,11 +364,16 @@ export class VoiceSearchOverlayElement extends CrLitElement {
     searchParams.append('q', this.finalResult_);
     // Add a parameter to indicate that this request is a voice search.
     searchParams.append('gs_ivs', '1');
+    searchParams.append('sourceid', 'chrome');
     // Build the query URL.
     const queryUrl =
         new URL('/search', loadTimeData.getString('googleBaseUrl'));
     queryUrl.search = searchParams.toString();
     recordVoiceAction(Action.QUERY_SUBMITTED);
+    recordEnumeration(
+        'VoiceSearch.QuerySubmission.Source',
+        VoiceSearchQuerySource.NTP_REALBOX,
+        VoiceSearchQuerySource.MAX_VALUE + 1);
     WindowProxy.getInstance().navigate(queryUrl.href);
   }
 
@@ -433,6 +400,8 @@ export class VoiceSearchOverlayElement extends CrLitElement {
 
   private onError_(error: Error) {
     recordEnumeration('NewTabPage.VoiceErrors', error, Error.MAX_VALUE + 1);
+    recordEnumeration(
+        'VoiceSearch.Errors.NTP_REALBOX', error, Error.MAX_VALUE + 1);
     if (error === Error.ABORTED) {
       // We are in the process of closing voice search.
       return;

@@ -10,11 +10,10 @@
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "chrome/browser/sync/test/integration/wallet_helper.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager_test_utils.h"
+#include "components/autofill/core/browser/data_manager/payments/payments_data_manager_test_util.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/base/features.h"
 #include "components/sync/engine/loopback_server/persistent_tombstone_entity.h"
 #include "content/public/test/browser_test.h"
 
@@ -23,7 +22,6 @@ namespace {
 using autofill::PaymentsDataChangedWaiter;
 using autofill::PaymentsDataManager;
 using autofill::ServerCvc;
-using syncer::kSyncAutofillWalletCredentialData;
 using wallet_helper::CreateDefaultSyncWalletCard;
 using wallet_helper::CreateDefaultSyncWalletCredential;
 using wallet_helper::CreateSyncPaymentsCustomerData;
@@ -57,9 +55,13 @@ ServerCvcChecker::ServerCvcChecker(const size_t expected_count)
 ServerCvcChecker::~ServerCvcChecker() = default;
 
 bool ServerCvcChecker::IsExitConditionSatisfied(std::ostream* os) {
-  return fake_server()
-             ->GetSyncEntitiesByDataType(syncer::AUTOFILL_WALLET_CREDENTIAL)
-             .size() == expected_count_;
+  const size_t actual_count =
+      fake_server()
+          ->GetSyncEntitiesByDataType(syncer::AUTOFILL_WALLET_CREDENTIAL)
+          .size();
+  *os << "Waiting for " << expected_count_
+      << " wallet credentials on server, actual: " << actual_count;
+  return actual_count == expected_count_;
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -82,15 +84,7 @@ class SingleClientWalletCredentialSyncTest
     : public SyncTest,
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientWalletCredentialSyncTest() : SyncTest(SINGLE_CLIENT) {
-    std::vector<base::test::FeatureRef> enabled_features = {
-        kSyncAutofillWalletCredentialData,
-        autofill::features::kAutofillEnableCvcStorageAndFilling};
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      enabled_features.push_back(syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-    features_.InitWithFeatures(enabled_features, /*disabled_features=*/{});
-  }
+  SingleClientWalletCredentialSyncTest() : SyncTest(SINGLE_CLIENT) {}
 
   ~SingleClientWalletCredentialSyncTest() override = default;
 
@@ -157,9 +151,6 @@ class SingleClientWalletCredentialSyncTest
             entity_specifics, /*creation_time=*/1000,
             /*last_modified_time=*/1000));
   }
-
- private:
-  base::test::ScopedFeatureList features_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
@@ -183,11 +174,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest, EnabledByDefault) {
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        DownloadCardCredential) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData({CreateDefaultSyncWalletCard()});
+  wallet_helper::SetWalletData(GetFakeServer(),
+                               {CreateDefaultSyncWalletCard()});
 
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   WaitForCvcOnCard(GetPaymentsDataManager(0));
 
   ASSERT_EQ(syncer::SyncService::TransportState::ACTIVE,
@@ -223,11 +213,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        ClearOnSignOutAndDownstreamOnSignIn) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData({CreateDefaultSyncWalletCard()});
+  wallet_helper::SetWalletData(GetFakeServer(),
+                               {CreateDefaultSyncWalletCard()});
 
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   WaitForCvcOnCard(GetPaymentsDataManager(0));
 
   ASSERT_EQ(syncer::SyncService::TransportState::ACTIVE,
@@ -280,7 +269,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
            .mutable_specifics()
            ->mutable_autofill_wallet_credential();
 
-  GetFakeServer()->SetWalletData(
+  wallet_helper::SetWalletData(
+      GetFakeServer(),
       {CreateSyncWalletCard(
            /*name=*/"new-card", /*last_four=*/"0002", kDefaultBillingAddressID,
            /*nickname=*/"", /*instrument_id=*/9),
@@ -294,8 +284,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
           entity_specifics_2, /*creation_time=*/1000,
           /*last_modified_time=*/0));
 
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   WaitForCvcOnCard(GetPaymentsDataManager(0));
 
   ASSERT_EQ(syncer::SyncService::TransportState::ACTIVE,
@@ -330,7 +319,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        CorrectCvcSyncAttachedToCardEntity) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData(
+  wallet_helper::SetWalletData(
+      GetFakeServer(),
       {CreateDefaultSyncWalletCard(),
        CreateSyncWalletCard(
            /*name=*/"new-card", /*last_four=*/"0002", kDefaultBillingAddressID,
@@ -338,9 +328,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
        CreateSyncPaymentsCustomerData(
            /*customer_id=*/"different")});
 
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   WaitForCvcOnCard(GetPaymentsDataManager(0));
 
   ASSERT_EQ(syncer::SyncService::TransportState::ACTIVE,
@@ -381,7 +369,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 // user signs out.
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest, ClearOnSignOut) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData({CreateDefaultSyncWalletCard()});
+  wallet_helper::SetWalletData(GetFakeServer(),
+                               {CreateDefaultSyncWalletCard()});
   ASSERT_TRUE(SetupSync());
 
   PaymentsDataManager* paydm = GetPaymentsDataManager(0);
@@ -404,11 +393,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest, ClearOnSignOut) {
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        ClearOnSignOutFromTransportMode) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData({CreateDefaultSyncWalletCard()});
+  wallet_helper::SetWalletData(GetFakeServer(),
+                               {CreateDefaultSyncWalletCard()});
 
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   WaitForCvcOnCard(GetPaymentsDataManager(0));
 
   ASSERT_EQ(syncer::SyncService::TransportState::ACTIVE,
@@ -438,7 +426,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        ClearOnDisablePaymentsSync) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData({CreateDefaultSyncWalletCard()});
+  wallet_helper::SetWalletData(GetFakeServer(),
+                               {CreateDefaultSyncWalletCard()});
   ASSERT_TRUE(SetupSync());
 
   PaymentsDataManager* paydm = GetPaymentsDataManager(0);
@@ -473,7 +462,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        ClearOnSyncPaused) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData({CreateDefaultSyncWalletCard()});
+  wallet_helper::SetWalletData(GetFakeServer(),
+                               {CreateDefaultSyncWalletCard()});
   ASSERT_TRUE(SetupSync());
 
   PaymentsDataManager* paydm = GetPaymentsDataManager(0);
@@ -513,7 +503,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        NewSyncDataShouldBeIncremental) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData(
+  wallet_helper::SetWalletData(
+      GetFakeServer(),
       {CreateDefaultSyncWalletCard(),
        CreateSyncWalletCard(/*name=*/"card-2", /*last_four=*/"0001",
                             kDefaultBillingAddressID,
@@ -572,7 +563,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        ClearOnDisableWalletSync) {
   SetDefaultWalletCredentialOnFakeServer();
-  GetFakeServer()->SetWalletData({CreateDefaultSyncWalletCard()});
+  wallet_helper::SetWalletData(GetFakeServer(),
+                               {CreateDefaultSyncWalletCard()});
   ASSERT_TRUE(SetupSync());
 
   PaymentsDataManager* paydm = GetPaymentsDataManager(0);
@@ -599,7 +591,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
                        ReconcileServerCvcForWalletCards) {
   // Set a wallet card on the fake server. This card will be synced first to the
   // client.
-  GetFakeServer()->SetWalletData(
+  wallet_helper::SetWalletData(
+      GetFakeServer(),
       {CreateSyncWalletCard(/*name=*/"card-1", /*last_four=*/"0001",
                             kDefaultBillingAddressID, /*nickname=*/"",
                             /*instrument_id=*/1)});
@@ -628,7 +621,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWalletCredentialSyncTest,
 
   // Creating an update for the card to force a sync of the new data and trigger
   // the reconcile flow on the wallet sync bridge.
-  GetFakeServer()->SetWalletData(
+  wallet_helper::SetWalletData(
+      GetFakeServer(),
       {CreateSyncWalletCard(/*name=*/"card-1-updated", /*last_four=*/"0001",
                             kDefaultBillingAddressID, /*nickname=*/"nickname",
                             /*instrument_id=*/1),

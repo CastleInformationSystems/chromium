@@ -18,12 +18,13 @@ class Font;
 namespace test {
 
 // Reads a font from a specified path, for use in unit tests only.
-Font* CreateTestFont(const AtomicString& family_name,
-                     const String& font_path,
-                     float size,
-                     const FontDescription::VariantLigatures* = nullptr,
-                     const FontVariantEmoji variant_emoji = kNormalVariantEmoji,
-                     void (*init_font_description)(FontDescription*) = nullptr);
+Font* CreateTestFont(
+    const AtomicString& family_name,
+    const String& font_path,
+    float size,
+    const FontDescription::VariantLigatures* = nullptr,
+    const FontVariantEmoji variant_emoji = FontVariantEmoji::kNormal,
+    void (*init_font_description)(FontDescription*) = nullptr);
 
 // Reads a font from raw font data, for use in fuzzing test only.
 Font* CreateTestFont(const AtomicString& family_name,
@@ -33,7 +34,7 @@ Font* CreateTestFont(const AtomicString& family_name,
 
 Font* CreateAhemFont(float size);
 
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
 class TestFontPrewarmer : public WebFontPrewarmer {
  public:
   void PrewarmFamily(const WebString& family_name) override;

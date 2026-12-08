@@ -52,7 +52,10 @@ static_library("service") {
     "variations_service_utils.h",
   ]
 
-  public_deps = [ "//base" ]
+  public_deps = [
+    "//base",
+    "//components/metrics",
+  ]
   deps = [
     ":buildflags",
     "//base:build_time",
@@ -60,9 +63,9 @@ static_library("service") {
     "//build/config/chromebox_for_meetings:buildflags",
     "//components/country_codes",
     "//components/encrypted_messages",
+    "//components/enterprise/browser/groups:prefs",
     "//components/keyed_service/core",
     "//components/language/core/browser",
-    "//components/metrics",
     "//components/network_time",
     "//components/network_time/time_tracker",
     "//components/pref_registry",
@@ -98,6 +101,7 @@ source_set("unit_tests") {
     "//base:build_time",
     "//base/test:test_support",
     "//build:branding_buildflags",
+    "//components/enterprise/browser/groups:prefs",
     "//components/metrics",
     "//components/metrics:test_support",
     "//components/network_time",

@@ -131,13 +131,13 @@ ExtensionsAPIClient::CreateUsbDevicePermissionsPrompt(
 bool ExtensionsAPIClient::ShouldAllowDetachingUsb(int vid, int pid) const {
   return false;
 }
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
 std::unique_ptr<VirtualKeyboardDelegate>
 ExtensionsAPIClient::CreateVirtualKeyboardDelegate(
     content::BrowserContext* context) const {
   return nullptr;
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 ManagementAPIDelegate* ExtensionsAPIClient::CreateManagementAPIDelegate()
     const {
@@ -160,6 +160,10 @@ MetricsPrivateDelegate* ExtensionsAPIClient::GetMetricsPrivateDelegate() {
 }
 
 MessagingDelegate* ExtensionsAPIClient::GetMessagingDelegate() {
+  return nullptr;
+}
+
+CookiesApiDelegate* ExtensionsAPIClient::GetCookiesApiDelegate() {
   return nullptr;
 }
 
@@ -208,6 +212,11 @@ ExtensionsAPIClient::CreateNativeMessagePortDispatcher(
 std::vector<KeyedServiceBaseFactory*>
 ExtensionsAPIClient::GetFactoryDependencies() {
   return {};
+}
+
+WebstorePrivateAPIDelegate*
+ExtensionsAPIClient::GetWebstorePrivateAPIDelegate() {
+  return nullptr;
 }
 
 }  // namespace extensions

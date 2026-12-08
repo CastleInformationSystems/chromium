@@ -4,8 +4,9 @@
 
 #include "content/browser/storage_access/storage_access_handle.h"
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/functional/callback_helpers.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/types/pass_key.h"
 #include "content/browser/broadcast_channel/broadcast_channel_provider.h"
 #include "content/browser/broadcast_channel/broadcast_channel_service.h"
@@ -33,11 +34,14 @@ void EstimateImplAfterGetBucketUsageAndQuota(
     int64_t usage,
     int64_t quota) {
   if (code != blink::mojom::QuotaStatusCode::kOk) {
-    std::move(callback).Run(/*usage=*/base::ByteCount(0),
-                            /*quota=*/base::ByteCount(0), /*success=*/false);
+    std::move(callback).Run(/*usage=*/base::ByteSize(0),
+                            /*quota=*/base::ByteSize(0), /*success=*/false);
     return;
   }
-  std::move(callback).Run(base::ByteCount(usage), base::ByteCount(quota),
+  // CHECKs in QuotaManagerImpl ensure that if code is `kOk`, usage and quota
+  // are non-negative. If that ever changes this will CHECK as a fallback.
+  std::move(callback).Run(base::ByteSize(base::checked_cast<uint64_t>(usage)),
+                          base::ByteSize(base::checked_cast<uint64_t>(quota)),
                           /*success=*/true);
 }
 
@@ -48,14 +52,13 @@ void StorageAccessHandle::Create(
     RenderFrameHost* host,
     mojo::PendingReceiver<blink::mojom::StorageAccessHandle> receiver) {
   CHECK(host);
-  if (!host->IsFullCookieAccessAllowed()) {
-#if DCHECK_IS_ON()
+  if (host->IsStorageAccessRestricted() || !host->IsFullCookieAccessAllowed()) {
     mojo::ReportBadMessage(
-        "Binding a StorageAccessHandle requires third-party cookie access.");
-#endif
+        "Binding a StorageAccessHandle requires third-party cookie access and "
+        "an unrestricted frame context.");
     return;
   }
-  new StorageAccessHandle(*host, std::move(receiver));
+  base::MakeSelfDeleting<StorageAccessHandle>(*host, std::move(receiver));
 }
 
 void StorageAccessHandle::BindIndexedDB(
@@ -122,7 +125,6 @@ void StorageAccessHandle::Estimate(EstimateCallback callback) {
           blink::StorageKey::CreateFirstParty(
               render_frame_host().GetStorageKey().origin()),
           /*delete_expired=*/false,
-          base::SequencedTaskRunner::GetCurrentDefault(),
           base::BindOnce(&StorageAccessHandle::EstimateImpl,
                          weak_factory_.GetWeakPtr(), std::move(callback)));
 }
@@ -132,8 +134,8 @@ void StorageAccessHandle::EstimateImpl(
     storage::QuotaErrorOr<std::set<storage::BucketInfo>> bucket_set) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!bucket_set.has_value()) {
-    std::move(callback).Run(/*usage=*/base::ByteCount(0),
-                            /*quota=*/base::ByteCount(0), /*success=*/false);
+    std::move(callback).Run(/*usage=*/base::ByteSize(0),
+                            /*quota=*/base::ByteSize(0), /*success=*/false);
     return;
   }
   storage::BucketInfo bucket_info;
@@ -144,15 +146,15 @@ void StorageAccessHandle::EstimateImpl(
     }
   }
   if (bucket_info.is_null()) {
-    std::move(callback).Run(/*usage=*/base::ByteCount(0),
-                            /*quota=*/base::ByteCount(0), /*success=*/true);
+    std::move(callback).Run(/*usage=*/base::ByteSize(0),
+                            /*quota=*/base::ByteSize(0), /*success=*/true);
     return;
   }
   static_cast<RenderFrameHostImpl&>(render_frame_host())
       .GetStoragePartition()
       ->GetQuotaManagerProxy()
       ->GetBucketUsageAndReportedQuota(
-          bucket_info.id, base::SequencedTaskRunner::GetCurrentDefault(),
+          bucket_info.id,
           base::BindOnce(&EstimateImplAfterGetBucketUsageAndQuota,
                          std::move(callback)));
 }
@@ -218,8 +220,9 @@ void StorageAccessHandle::BindSharedWorker(
 
 StorageAccessHandle::StorageAccessHandle(
     RenderFrameHost& host,
-    mojo::PendingReceiver<blink::mojom::StorageAccessHandle> receiver)
-    : DocumentService(host, std::move(receiver)) {}
+    mojo::PendingReceiver<blink::mojom::StorageAccessHandle> receiver,
+    base::SelfDeletingPassKey key)
+    : DocumentService(host, std::move(receiver), key) {}
 
 StorageAccessHandle::~StorageAccessHandle() = default;
 

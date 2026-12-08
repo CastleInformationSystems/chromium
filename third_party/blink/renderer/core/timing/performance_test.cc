@@ -8,6 +8,7 @@
 
 #include "base/test/metrics/histogram_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_performance_observer_callback.h"
@@ -23,6 +24,7 @@
 #include "third_party/blink/renderer/core/timing/performance_observer.h"
 #include "third_party/blink/renderer/core/timing/window_performance.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 
 namespace blink {
 namespace {
@@ -44,7 +46,8 @@ class TestPerformance : public Performance {
                     ExecutionContext::From(script_state)
                         ->CrossOriginIsolatedCapability(),
                     ExecutionContext::From(script_state)
-                        ->GetTaskRunner(TaskType::kPerformanceTimeline)),
+                        ->GetTaskRunner(TaskType::kPerformanceTimeline),
+                    ExecutionContext::From(script_state)),
         execution_context_(ExecutionContext::From(script_state)) {}
   ~TestPerformance() override = default;
 
@@ -78,6 +81,10 @@ class TestPerformance : public Performance {
 };
 
 class PerformanceTest : public PageTestBase {
+ public:
+  PerformanceTest()
+      : PageTestBase(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+
  protected:
   ~PerformanceTest() override { execution_context_->NotifyContextDestroyed(); }
 
@@ -246,19 +253,20 @@ TEST_F(PerformanceTest, InsertEntryOnEmptyBuffer) {
   PerformanceEventTiming::EventTimingReportingInfo info{
       .creation_time = base_->MsAfterTimeOrigin(0),
       .processing_start_time = base_->MsAfterTimeOrigin(0),
-      .processing_end_time = base_->MsAfterTimeOrigin(0)};
+      .processing_end_time = base_->MsAfterTimeOrigin(0),
+      .fallback_time = base_->MsAfterTimeOrigin(0)};
 
   auto* window = LocalDOMWindow::From(scope.GetScriptState());
   ASSERT_TRUE(window);
   auto* performance = DOMWindowPerformance::performance(*window);
   ASSERT_TRUE(performance);
 
-  PerformanceEventTiming* test_entry = PerformanceEventTiming::Create(
-      AtomicString("event"), info, false, nullptr, window,
-      performance->NavigationId());
+  PerformanceEventTiming* test_entry =
+      PerformanceEventTiming::Create(AtomicString("event"), info, false, window,
+                                     performance->NavigationId().web_exposed_id,
+                                     PerformanceTimelineEntryIdInfo::kNone);
 
-  base_->InsertEntryIntoSortedBuffer(test_buffer_, *test_entry,
-                                     Performance::kDoNotRecordSwaps);
+  base_->InsertEntryIntoSortedBuffer(test_buffer_, *test_entry);
 
   PerformanceEntryVector sorted_buffer_;
   sorted_buffer_.push_back(*test_entry);
@@ -283,28 +291,31 @@ TEST_F(PerformanceTest, InsertEntryOnExistingBuffer) {
     PerformanceEventTiming::EventTimingReportingInfo info{
         .creation_time = base_->MsAfterTimeOrigin(tmp * i),
         .processing_start_time = base_->MsAfterTimeOrigin(0),
-        .processing_end_time = base_->MsAfterTimeOrigin(0)};
+        .processing_end_time = base_->MsAfterTimeOrigin(0),
+        .fallback_time = base_->MsAfterTimeOrigin(0)};
 
     PerformanceEventTiming* entry = PerformanceEventTiming::Create(
-        AtomicString("event"), info, false, nullptr, window,
-        performance->NavigationId());
+        AtomicString("event"), info, false, window,
+        performance->NavigationId().web_exposed_id,
+        PerformanceTimelineEntryIdInfo::kNone);
     test_buffer_.push_back(*entry);
   }
 
   PerformanceEventTiming::EventTimingReportingInfo info{
       .creation_time = base_->MsAfterTimeOrigin(1),
       .processing_start_time = base_->MsAfterTimeOrigin(0),
-      .processing_end_time = base_->MsAfterTimeOrigin(0)};
+      .processing_end_time = base_->MsAfterTimeOrigin(0),
+      .fallback_time = base_->MsAfterTimeOrigin(0)};
 
-  PerformanceEventTiming* test_entry = PerformanceEventTiming::Create(
-      AtomicString("event"), info, false, nullptr, window,
-      performance->NavigationId());
+  PerformanceEventTiming* test_entry =
+      PerformanceEventTiming::Create(AtomicString("event"), info, false, window,
+                                     performance->NavigationId().web_exposed_id,
+                                     PerformanceTimelineEntryIdInfo::kNone);
 
   // Create copy of the test_buffer_.
   PerformanceEntryVector sorted_buffer_ = test_buffer_;
 
-  base_->InsertEntryIntoSortedBuffer(test_buffer_, *test_entry,
-                                     Performance::kDoNotRecordSwaps);
+  base_->InsertEntryIntoSortedBuffer(test_buffer_, *test_entry);
 
   sorted_buffer_.push_back(*test_entry);
   std::sort(sorted_buffer_.begin(), sorted_buffer_.end(),
@@ -331,28 +342,31 @@ TEST_F(PerformanceTest, InsertEntryToFrontOfBuffer) {
     PerformanceEventTiming::EventTimingReportingInfo info{
         .creation_time = base_->MsAfterTimeOrigin(tmp * i),
         .processing_start_time = base_->MsAfterTimeOrigin(0),
-        .processing_end_time = base_->MsAfterTimeOrigin(0)};
+        .processing_end_time = base_->MsAfterTimeOrigin(0),
+        .fallback_time = base_->MsAfterTimeOrigin(0)};
 
     PerformanceEventTiming* entry = PerformanceEventTiming::Create(
-        AtomicString("event"), info, false, nullptr, window,
-        performance->NavigationId());
+        AtomicString("event"), info, false, window,
+        performance->NavigationId().web_exposed_id,
+        PerformanceTimelineEntryIdInfo::kNone);
     test_buffer_.push_back(*entry);
   }
 
   PerformanceEventTiming::EventTimingReportingInfo info{
       .creation_time = base_->MsAfterTimeOrigin(0),
       .processing_start_time = base_->MsAfterTimeOrigin(0),
-      .processing_end_time = base_->MsAfterTimeOrigin(0)};
+      .processing_end_time = base_->MsAfterTimeOrigin(0),
+      .fallback_time = base_->MsAfterTimeOrigin(0)};
 
-  PerformanceEventTiming* test_entry = PerformanceEventTiming::Create(
-      AtomicString("event"), info, false, nullptr, window,
-      performance->NavigationId());
+  PerformanceEventTiming* test_entry =
+      PerformanceEventTiming::Create(AtomicString("event"), info, false, window,
+                                     performance->NavigationId().web_exposed_id,
+                                     PerformanceTimelineEntryIdInfo::kNone);
 
   // Create copy of the test_buffer_.
   PerformanceEntryVector sorted_buffer_ = test_buffer_;
 
-  base_->InsertEntryIntoSortedBuffer(test_buffer_, *test_entry,
-                                     Performance::kDoNotRecordSwaps);
+  base_->InsertEntryIntoSortedBuffer(test_buffer_, *test_entry);
 
   sorted_buffer_.push_back(*test_entry);
   std::sort(sorted_buffer_.begin(), sorted_buffer_.end(),
@@ -383,8 +397,8 @@ TEST_F(PerformanceTest, MergePerformanceEntryVectorsTest) {
         .processing_end_time = base_->MsAfterTimeOrigin(0)};
 
     PerformanceEventTiming* entry = PerformanceEventTiming::Create(
-        AtomicString("event"), info, false, nullptr, window,
-        performance->NavigationId());
+        AtomicString("event"), info, false, window,
+        performance->NavigationId().web_exposed_id);
     first_vector.push_back(*entry);
     test_vector.push_back(*entry);
   }
@@ -398,8 +412,8 @@ TEST_F(PerformanceTest, MergePerformanceEntryVectorsTest) {
         .processing_end_time = base_->MsAfterTimeOrigin(0)};
 
     PerformanceEventTiming* entry = PerformanceEventTiming::Create(
-        AtomicString("event"), info, false, nullptr, window,
-        performance->NavigationId());
+        AtomicString("event"), info, false, window,
+        performance->NavigationId().web_exposed_id);
     second_vector.push_back(*entry);
     test_vector.push_back(*entry);
   }
@@ -414,6 +428,119 @@ TEST_F(PerformanceTest, MergePerformanceEntryVectorsTest) {
             PerformanceEntry::StartTimeCompareLessThan);
 
   EXPECT_EQ(all_entries, test_vector);
+}
+
+TEST_F(PerformanceTest, DeclarativePerformanceObserverOptimization) {
+  ScopedDeclarativePerformanceObserverForTest
+      enable_declarative_performance_observer(true);
+
+  V8TestingScope scope;
+  Initialize(scope.GetScriptState());
+
+  int bind_count = 0;
+  scope.GetFrame().GetBrowserInterfaceBroker().SetBinderForTesting(
+      mojom::blink::DeclarativePerformanceObserverHost::Name_,
+      BindRepeating(
+          [](int* count, mojo::ScopedMessagePipeHandle pipe) {
+            (*count)++;
+            // Drop pipe immediately (simulating non-opt-in page)
+          },
+          Unretained(&bind_count)));
+
+  // 1. Call performance.mark()
+  base_->mark(scope.GetScriptState(), AtomicString("mark_1"), nullptr,
+              scope.GetExceptionState());
+  EXPECT_FALSE(scope.GetExceptionState().HadException());
+
+  // Fast-forward to trigger FlushPerformanceEntries and cause the pipe to drop
+  FastForwardBy(Performance::kBufferTimerDelay);
+
+  // The binding attempt should have been made once
+  EXPECT_EQ(bind_count, 1);
+
+  // 2. Call performance.mark() a second time.
+  // Because it was disconnected, it should skip detail conversion & binding,
+  // so bind_count should NOT increase!
+  base_->mark(scope.GetScriptState(), AtomicString("mark_2"), nullptr,
+              scope.GetExceptionState());
+  EXPECT_FALSE(scope.GetExceptionState().HadException());
+
+  FastForwardBy(Performance::kBufferTimerDelay);
+
+  EXPECT_EQ(bind_count, 1);  // Remains 1!
+
+  // Clean up binder
+  scope.GetFrame().GetBrowserInterfaceBroker().SetBinderForTesting(
+      mojom::blink::DeclarativePerformanceObserverHost::Name_, {});
+}
+
+TEST_F(PerformanceTest, GetEntriesByTypeUseCounters) {
+  struct TestCase {
+    const char* entry_type;
+    std::vector<WebFeature> expected_features;
+  };
+
+  const TestCase kTestCases[] = {
+      {"resource", {WebFeature::kResourceTiming}},
+      {"navigation", {WebFeature::kNavigationTimingL2}},
+      {"paint", {WebFeature::kPaintTimingRequested}},
+      {"long-animation-frame", {WebFeature::kLongAnimationFrameRequested}},
+      {"first-input",
+       {WebFeature::kEventTimingExplicitlyRequested,
+        WebFeature::kEventTimingFirstInputExplicitlyRequested}},
+      {"soft-navigation",
+       {WebFeature::kSoftNavigationHeuristics,
+        WebFeature::kSoftNavigationExplicitlyRequested}},
+  };
+
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.entry_type);
+    V8TestingScope scope;
+    auto* window = LocalDOMWindow::From(scope.GetScriptState());
+    auto* performance = DOMWindowPerformance::performance(*window);
+
+    for (WebFeature feature : test_case.expected_features) {
+      EXPECT_FALSE(scope.GetDocument().IsUseCounted(feature));
+    }
+
+    performance->getEntriesByType(AtomicString(test_case.entry_type));
+
+    for (WebFeature feature : test_case.expected_features) {
+      EXPECT_TRUE(scope.GetDocument().IsUseCounted(feature));
+    }
+  }
+}
+
+TEST_F(PerformanceTest, CanExposeNodeRequiresMatchingSourceWindow) {
+  V8TestingScope main_scope;
+  V8TestingScope other_scope;
+
+  LocalDOMWindow* main_window = main_scope.GetFrame().DomWindow();
+  LocalDOMWindow* other_window = other_scope.GetFrame().DomWindow();
+  ASSERT_TRUE(main_window);
+  ASSERT_TRUE(other_window);
+
+  Node* main_node = main_scope.GetDocument().documentElement();
+  Node* other_node = other_scope.GetDocument().documentElement();
+  ASSERT_TRUE(main_node);
+  ASSERT_TRUE(other_node);
+
+  EXPECT_TRUE(Performance::CanExposeNode(main_node, main_window));
+  EXPECT_TRUE(Performance::CanExposeNode(other_node, other_window));
+  EXPECT_FALSE(Performance::CanExposeNode(other_node, main_window));
+  EXPECT_FALSE(Performance::CanExposeNode(main_node, other_window));
+  EXPECT_FALSE(Performance::CanExposeNode(main_node, nullptr));
+
+  auto* main_performance = DOMWindowPerformance::performance(*main_window);
+  PerformanceEventTiming* entry = PerformanceEventTiming::Create(
+      AtomicString("pointerdown"),
+      PerformanceEventTiming::EventTimingReportingInfo{}, false, main_window,
+      main_performance->NavigationId().web_exposed_id);
+  entry->SetTarget(other_node);
+  EXPECT_EQ(nullptr, entry->target());
+
+  entry->SetTarget(main_node);
+  EXPECT_EQ(main_node, entry->target());
 }
 
 }  // namespace blink

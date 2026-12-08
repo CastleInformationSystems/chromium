@@ -42,11 +42,13 @@ source_set("inttests") {
     "//base/test:run_all_unittests",
     "//base/test:test_support",
     "//components/autofill/core/common",
+    "//components/autofill/ios/form_util",
     "//components/url_formatter",
     "//components/variations",
     "//components/variations:test_support",
     "//ios/third_party/webkit",
     "//ios/web/common:uikit",
+    "//ios/web/public/test",
     "//ios/web_view/framework:web_view+link",
     "//net",
     "//net:test_support",
@@ -78,6 +80,7 @@ source_set("unittests") {
     "../internal/cwv_omnibox_input_unittest.mm",
     "../internal/cwv_preferences_unittest.mm",
     "../internal/cwv_preview_element_info_unittest.mm",
+    "../internal/cwv_profile_scoped_configuration_unittest.mm",
     "../internal/cwv_ssl_error_handler_unittest.mm",
     "../internal/cwv_ssl_status_unittest.mm",
     "../internal/cwv_web_view_configuration_internal_unittest.mm",
@@ -92,6 +95,8 @@ source_set("unittests") {
     "../internal/passwords/cwv_weak_check_utils_unittest.mm",
     "../internal/passwords/web_view_password_manager_client_unittest.mm",
     "../internal/safe_browsing/cwv_unsafe_url_handler_unittest.mm",
+    "../internal/safe_browsing/web_view_v5_get_hash_protocol_manager_factory_unittest.mm",
+    "../internal/safe_browsing/web_view_v5_search_hashes_cache_factory_unittest.mm",
     "../internal/signin/account_capabilities_fetcher_ios_web_view_unittest.mm",
     "../internal/signin/cwv_identity_unittest.mm",
     "../internal/signin/web_view_device_accounts_provider_impl_unittest.mm",
@@ -111,7 +116,9 @@ source_set("unittests") {
     "//base/test:test_support",
     "//components/affiliations/core/browser:test_support",
     "//components/autofill/core/browser:test_support",
+    "//components/autofill/ios/browser",
     "//components/autofill/ios/browser:test_support",
+    "//components/autofill/ios/form_util",
     "//components/autofill/ios/form_util:test_support",
     "//components/language_detection/core",
     "//components/password_manager/core/browser:test_support",
@@ -147,6 +154,8 @@ source_set("test_support") {
     "//ios/web_view/public/cwv_navigation_type.h",
     "//ios/web_view/public/cwv_web_view.h",
     "//ios/web_view/public/cwv_web_view_configuration.h",
+    "fake_cwv_navigation_delegate.h",
+    "fake_cwv_navigation_delegate.mm",
     "observer.h",
     "observer.mm",
     "test_with_locale_and_resources.cc",
@@ -159,6 +168,7 @@ source_set("test_support") {
     "//base",
     "//base/test:test_support",
     "//ios/third_party/webkit",
+    "//ios/web/common:uikit",
     "//testing/gtest",
     "//ui/base",
   ]
@@ -189,9 +199,7 @@ test("ios_web_view_inttests") {
 
   deps = [ ":inttests" ]
 
-  bundle_deps = [
-    "//ios/web_view/framework:web_view+bundle",
-  ]
+  bundle_deps = [ "//ios/web_view/framework:web_view+bundle" ]
 
   assert_no_deps = ios_assert_no_deps
 }

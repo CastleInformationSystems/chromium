@@ -2,27 +2,29 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "chrome/browser/chromeos/extensions/login_screen/login/login_api.h"
-
 #include <memory>
+#include <optional>
 #include <string>
 
+#include "ash/constants/ash_pref_names.h"
+#include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/values.h"
 #include "chrome/browser/ash/login/existing_user_controller.h"
-#include "chrome/browser/ash/login/lock/screen_locker.h"
 #include "chrome/browser/ash/login/lock/screen_locker_tester.h"
 #include "chrome/browser/ash/login/test/logged_in_user_mixin.h"
 #include "chrome/browser/ash/login/test/session_manager_state_waiter.h"
 #include "chrome/browser/ash/policy/test_support/embedded_policy_test_server_mixin.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/chromeos/extensions/login_screen/login/login_api.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login_screen_apitest_base.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/policy/extension_force_install_mixin.h"
-#include "chrome/common/pref_names.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/cryptohome/rpc.pb.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
@@ -33,7 +35,11 @@
 #include "components/policy/core/common/policy_types.h"
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/session_manager_types.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_type.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_main_parts.h"
@@ -111,6 +117,18 @@ class LoginApitest : public LoginScreenApitestBase {
 
   ~LoginApitest() override = default;
 
+  void SetUpOnMainThread() override {
+    LoginScreenApitestBase::SetUpOnMainThread();
+
+    scoped_request_lock_screen_override_.emplace();
+  }
+
+  void TearDownOnMainThread() override {
+    scoped_request_lock_screen_override_.reset();
+
+    LoginScreenApitestBase::TearDownOnMainThread();
+  }
+
   void SetUpDeviceLocalAccountPolicy() {
     enterprise_management::ChromeDeviceSettingsProto& proto(
         device_policy()->payload());
@@ -142,9 +160,12 @@ class LoginApitest : public LoginScreenApitestBase {
 
   std::unique_ptr<extensions::TestExtensionRegistryObserver>
   GetTestExtensionRegistryObserver(const std::string& extension_id) {
-    const user_manager::User* active_user =
-        user_manager::UserManager::Get()->GetActiveUser();
-    Profile* profile = ash::ProfileHelper::Get()->GetProfileByUser(active_user);
+    const session_manager::Session* active_session =
+        session_manager::SessionManager::Get()->GetActiveSession();
+    CHECK(active_session);
+    Profile* profile = Profile::FromBrowserContext(
+        ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+            active_session->account_id()));
     return std::make_unique<extensions::TestExtensionRegistryObserver>(
         extensions::ExtensionRegistry::Get(profile), extension_id);
   }
@@ -152,9 +173,12 @@ class LoginApitest : public LoginScreenApitestBase {
   virtual void SetUpInSessionExtension() {
     SetUpSessionExtensionUserPolicyBuilder();
 
-    const user_manager::User* active_user =
-        user_manager::UserManager::Get()->GetActiveUser();
-    Profile* profile = ash::ProfileHelper::Get()->GetProfileByUser(active_user);
+    const session_manager::Session* active_session =
+        session_manager::SessionManager::Get()->GetActiveSession();
+    CHECK(active_session);
+    Profile* profile = Profile::FromBrowserContext(
+        ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+            active_session->account_id()));
 
     extension_force_install_mixin_.InitWithEmbeddedPolicyMixin(
         profile, &policy_test_server_mixin_, user_policy_builder_.get(),
@@ -195,6 +219,8 @@ class LoginApitest : public LoginScreenApitestBase {
   std::unique_ptr<policy::UserPolicyBuilder> user_policy_builder_;
 
  private:
+  std::optional<ash::ScreenLockerTester::ScopedRequestLockScreenOverride>
+      scoped_request_lock_screen_override_;
   ash::EmbeddedPolicyTestServerMixin policy_test_server_mixin_{&mixin_host_};
   ExtensionForceInstallMixin extension_force_install_mixin_{&mixin_host_};
   base::DictValue config_;
@@ -209,8 +235,11 @@ IN_PROC_BROWSER_TEST_F(LoginApitest, LaunchManagedGuestSession) {
   // Check that the active user is of type |USER_TYPE_PUBLIC_ACCOUNT|.
   // We cannot use the email as an identifier as a different email is generated
   // for managed guest sessions.
-  user_manager::UserManager* user_manager = user_manager::UserManager::Get();
-  auto* active_user = user_manager->GetActiveUser();
+  const session_manager::Session* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  ASSERT_TRUE(active_session);
+  const user_manager::User* active_user =
+      user_manager::UserManager::Get()->FindUser(active_session->account_id());
   ASSERT_TRUE(active_user);
   EXPECT_EQ(user_manager::UserType::kPublicAccount, active_user->GetType());
   EXPECT_FALSE(active_user->CanLock());
@@ -220,8 +249,13 @@ IN_PROC_BROWSER_TEST_F(LoginApitest, LaunchManagedGuestSessionWithPassword) {
   SetUpDeviceLocalAccountPolicy();
   LogInWithPassword();
 
-  user_manager::UserManager* user_manager = user_manager::UserManager::Get();
-  EXPECT_TRUE(user_manager->GetActiveUser()->CanLock());
+  const session_manager::Session* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  ASSERT_TRUE(active_session);
+  const user_manager::User* active_user =
+      user_manager::UserManager::Get()->FindUser(active_session->account_id());
+  ASSERT_TRUE(active_user);
+  EXPECT_TRUE(active_user->CanLock());
 }
 
 IN_PROC_BROWSER_TEST_F(LoginApitest, LaunchManagedGuestSessionNoAccounts) {
@@ -241,18 +275,18 @@ IN_PROC_BROWSER_TEST_F(LoginApitest, ExitCurrentSession) {
 
   PrefService* local_state = g_browser_process->local_state();
   EXPECT_EQ(kData, local_state->GetString(
-                       prefs::kLoginExtensionApiDataForNextLoginAttempt));
+                       ash::prefs::kLoginExtensionApiDataForNextLoginAttempt));
 }
 
 IN_PROC_BROWSER_TEST_F(LoginApitest, FetchDataForNextLoginAttempt) {
   SetTestCustomArg(kData);
   PrefService* local_state = g_browser_process->local_state();
-  local_state->SetString(prefs::kLoginExtensionApiDataForNextLoginAttempt,
+  local_state->SetString(ash::prefs::kLoginExtensionApiDataForNextLoginAttempt,
                          kData);
   SetUpLoginScreenExtensionAndRunTest(kFetchDataForNextLoginAttempt);
 
   EXPECT_EQ("", local_state->GetString(
-                    prefs::kLoginExtensionApiDataForNextLoginAttempt));
+                    ash::prefs::kLoginExtensionApiDataForNextLoginAttempt));
 }
 
 IN_PROC_BROWSER_TEST_F(LoginApitest, LockManagedGuestSession) {
@@ -461,7 +495,7 @@ class LoginApitestWithEnterpriseUser : public LoginApitest {
         user_policy_builder_->payload(), account_id.GetUserEmail());
     session_manager_client()->set_user_policy(
         cryptohome::CreateAccountIdentifierFromAccountId(account_id),
-        user_policy_builder_->GetBlob());
+        login_manager::POLICY_DOMAIN_CHROME, user_policy_builder_->GetBlob());
     RefreshPolicies();
 
     registry_observer->WaitForExtensionReady();

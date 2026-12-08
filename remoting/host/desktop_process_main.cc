@@ -5,10 +5,13 @@
 // This file implements the Windows service controlling Me2Me host processes
 // running within user sessions.
 
+#include <cstdlib>
 #include <memory>
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/run_loop.h"
@@ -31,6 +34,7 @@
 #if BUILDFLAG(IS_LINUX) && defined(REMOTING_USE_X11)
 #include <gtk/gtk.h>
 
+#include "remoting/host/linux/thread_bound_x11_event_source.h"
 #include "ui/gfx/x/xlib_support.h"
 #endif
 
@@ -38,8 +42,11 @@
 #include "base/files/file_descriptor_watcher_posix.h"
 #endif
 
+#if BUILDFLAG(IS_LINUX)
+#include "remoting/host/linux/systemd_user_env_setter.h"
+#endif
+
 #if BUILDFLAG(IS_WIN)
-#include "base/functional/bind.h"
 #include "remoting/host/win/session_interaction_strategy.h"
 #else
 #include "remoting/host/create_desktop_interaction_strategy_factory.h"
@@ -49,6 +56,14 @@
 namespace remoting {
 
 int DesktopProcessMain() {
+#if BUILDFLAG(IS_LINUX)
+  auto result = SetSystemdUserEnvironment();
+  if (!result.has_value()) {
+    LOG(ERROR) << "Failed to set systemd user environment: " << result.error();
+    return kInitializationFailed;
+  }
+#endif
+
   const base::CommandLine* command_line =
       base::CommandLine::ForCurrentProcess();
 
@@ -70,7 +85,8 @@ int DesktopProcessMain() {
 
   base::ThreadPoolInstance::CreateAndStartWithDefaultParams("Me2Me");
 
-  base::SingleThreadTaskExecutor main_task_executor(base::MessagePumpType::UI);
+  base::SingleThreadTaskExecutor main_task_executor(base::MessagePumpType::UI,
+                                                    /*is_main_thread=*/true);
   base::RunLoop run_loop;
   scoped_refptr<AutoThreadTaskRunner> ui_task_runner = new AutoThreadTaskRunner(
       main_task_executor.task_runner(), run_loop.QuitClosure());
@@ -82,12 +98,26 @@ int DesktopProcessMain() {
   // Launch the input thread.
   scoped_refptr<AutoThreadTaskRunner> input_task_runner =
       AutoThread::CreateWithType("Input thread", ui_task_runner,
+#if BUILDFLAG(IS_LINUX) && defined(REMOTING_USE_X11)
+                                 // X11EventSource requires a UI message pump.
+                                 base::MessagePumpType::UI);
+#else
                                  base::MessagePumpType::IO);
+#endif
 
   // Launch the I/O thread.
   scoped_refptr<AutoThreadTaskRunner> io_task_runner =
       AutoThread::CreateWithType("I/O thread", ui_task_runner,
                                  base::MessagePumpType::IO);
+
+#if BUILDFLAG(IS_LINUX) && defined(REMOTING_USE_X11)
+  // Create an X11EventSource on the main and input threads, so X events on
+  // their x11::Connection instances are dispatched.
+  ThreadBoundX11EventSource::CreateForCurrentThread();
+  input_task_runner->PostTask(
+      FROM_HERE,
+      base::BindOnce(&ThreadBoundX11EventSource::CreateForCurrentThread));
+#endif
 
 #if BUILDFLAG(IS_POSIX)
   // Allow the main thread (which is not an I/O thread) to use
@@ -143,6 +173,9 @@ int DesktopProcessMain() {
 
   // Run the UI message loop.
   ui_task_runner = nullptr;
+  video_capture_task_runner = nullptr;
+  input_task_runner = nullptr;
+  io_task_runner = nullptr;
   run_loop.Run();
 
   return kSuccessExitCode;

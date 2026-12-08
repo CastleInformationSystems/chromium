@@ -58,10 +58,6 @@ enum class MediaLogProperty {
   kFrameUrl,
   kFrameTitle,
 
-  // Whether the media content coming from the same origin as the frame in which
-  // the player is loaded.
-  kIsSingleOrigin,
-
   // Can the url loading the data support the range http header, allowing chunks
   // to be sent rather than entire file.
   kIsRangeHeaderSupported,
@@ -99,9 +95,11 @@ enum class MediaLogProperty {
   // A playback quality metric calculated by VideoPlaybackRoughnessReporter
   kVideoPlaybackRoughness,
 
-  // A playback quality metric that tries to account for large pauses and/or
-  // discontinuities during playback.
-  kVideoPlaybackFreezing,
+  // A playback quality metric measuring the ratio of excess on-screen duration
+  // to intended frame duration (e.g., 0.0 is normal display time / no freeze,
+  // 1.0 means a frame was displayed twice as long as intended / 1 dropped
+  // frame).
+  kVideoPlaybackFreezingRatio,
 
   // Triggered when buffered ranges are changed.
   kHlsBufferedRanges,
@@ -117,7 +115,6 @@ MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kIsCdmAttached, bool);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kIsStreaming, bool);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kFrameUrl, std::string);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kFrameTitle, std::string);
-MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kIsSingleOrigin, bool);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kRendererName, RendererType);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kVideoDecoderName, VideoDecoderType);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kIsPlatformVideoDecoder, bool);
@@ -132,7 +129,7 @@ MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kAudioTracks, std::vector<AudioDecoderConfig>);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kVideoTracks, std::vector<VideoDecoderConfig>);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kFramerate, double);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kVideoPlaybackRoughness, double);
-MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kVideoPlaybackFreezing, base::TimeDelta);
+MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kVideoPlaybackFreezingRatio, double);
 MEDIA_LOG_PROPERTY_SUPPORTS_TYPE(kHlsBufferedRanges, Ranges<base::TimeDelta>);
 
 // Convert the enum to a string (used for the front-end enum matching).

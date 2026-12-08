@@ -22,6 +22,7 @@ import android.text.format.DateUtils;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ContextUtils;
@@ -58,31 +59,10 @@ public class DownloadCollectionBridge {
 
     private static DownloadDelegate sDownloadDelegate = new DownloadDelegate();
 
-    /**  Class representing the Uri and display name pair for downloads. */
-    protected static class DisplayNameInfo {
-        private final String mUri;
-        private final String mDisplayName;
-
-        public DisplayNameInfo(String uri, String displayName) {
-            mUri = uri;
-            mDisplayName = displayName;
-        }
-
-        @CalledByNative("DisplayNameInfo")
-        private String getDownloadUri() {
-            return mUri;
-        }
-
-        @CalledByNative("DisplayNameInfo")
-        private String getDisplayName() {
-            return mDisplayName;
-        }
-    }
-
     /**
-     * Sets the DownloadDelegate to be used for utility methods.
-     * TODO(qinmin): remove this method once we moved all the utility methods into
-     * components/.
+     * Sets the DownloadDelegate to be used for utility methods. TODO(qinmin): remove this method
+     * once we moved all the utility methods into components/.
+     *
      * @param downloadDelegate The new delegate to be used.
      */
     public static void setDownloadDelegate(DownloadDelegate downloadDelegate) {
@@ -104,11 +84,11 @@ public class DownloadCollectionBridge {
      * @param referrer Referrer of the download.
      */
     @CalledByNative
-    public static @Nullable String createIntermediateUriForPublish(
-            final String fileName,
-            final String mimeType,
-            final String originalUrl,
-            final String referrer) {
+    public static @Nullable @JniType("std::string") String createIntermediateUriForPublish(
+            @JniType("std::string") String fileName,
+            @JniType("std::string") String mimeType,
+            @JniType("std::string") String originalUrl,
+            @JniType("std::string") String referrer) {
         Uri uri = createPendingSessionInternal(fileName, mimeType, originalUrl, referrer);
         if (uri != null) return uri.toString();
 
@@ -133,7 +113,7 @@ public class DownloadCollectionBridge {
      * @return True if the download needs to be published, or false otherwise.
      */
     @CalledByNative
-    public static boolean shouldPublishDownload(final String filePath) {
+    public static boolean shouldPublishDownload(@JniType("std::string") String filePath) {
         if (filePath == null) return false;
         // Only need to publish downloads that are on primary storage.
         return !sDownloadDelegate.isDownloadOnSDCard(filePath);
@@ -148,7 +128,8 @@ public class DownloadCollectionBridge {
      */
     @CalledByNative
     public static boolean copyFileToIntermediateUri(
-            final String sourcePath, final String destinationUri) {
+            @JniType("std::string") String sourcePath,
+            @JniType("std::string") String destinationUri) {
         try {
             PendingSession session = openPendingUri(destinationUri);
             OutputStream out = session.openOutputStream();
@@ -166,21 +147,24 @@ public class DownloadCollectionBridge {
 
     /**
      * Deletes the intermediate Uri.
+     *
      * @param uri Intermediate Uri that is going to be deleted.
      */
     @CalledByNative
-    public static void deleteIntermediateUri(final String uri) {
+    public static void deleteIntermediateUri(@JniType("std::string") String uri) {
         PendingSession session = openPendingUri(uri);
         session.abandon();
     }
 
     /**
      * Publishes the completed download to public download collection.
+     *
      * @param intermediateUri Intermediate Uri that is going to be published.
      * @return Uri of the published file.
      */
     @CalledByNative
-    public static String publishDownload(final String intermediateUri) {
+    public static @JniType("std::string") String publishDownload(
+            @JniType("std::string") String intermediateUri) {
         // Android Q's MediaStore.Downloads has an issue that the custom mime type which is not
         // supported by MimeTypeMap is overridden to "application/octet-stream" when publishing.
         // To deal with this issue we set the mime type again after publishing.
@@ -227,7 +211,7 @@ public class DownloadCollectionBridge {
      */
     @CalledByNative
     @SuppressWarnings("NullAway") // NPE caught by broad catch handler.
-    private static int openIntermediateUri(final String intermediateUri) {
+    private static int openIntermediateUri(@JniType("std::string") String intermediateUri) {
         try {
             ContentResolver resolver = ContextUtils.getApplicationContext().getContentResolver();
             ParcelFileDescriptor pfd =
@@ -246,22 +230,26 @@ public class DownloadCollectionBridge {
 
     /**
      * Check if a download with the same name already exists.
+     *
      * @param fileName The name of the file to check.
      * @return whether a download with the file name exists.
      */
     @CalledByNative
-    private static boolean fileNameExists(final String fileName) {
+    private static boolean fileNameExists(@JniType("std::string") String fileName) {
         return getDownloadUriForFileName(fileName) != null;
     }
 
     /**
      * Renames a download Uri with a display name.
+     *
      * @param downloadUri Uri of the download.
      * @param displayName New display name for the download.
      * @return whether rename was successful.
      */
     @CalledByNative
-    private static boolean renameDownloadUri(final String downloadUri, final String displayName) {
+    private static boolean renameDownloadUri(
+            @JniType("std::string") String downloadUri,
+            @JniType("std::string") String displayName) {
         final ContentValues updateValues = new ContentValues();
         Uri uri = Uri.parse(downloadUri);
         updateValues.put(MediaColumns.DISPLAY_NAME, displayName);
@@ -269,43 +257,6 @@ public class DownloadCollectionBridge {
                         .getContentResolver()
                         .update(uri, updateValues, null, null)
                 == 1;
-    }
-
-    /**
-     * Gets the display names for all downloads
-     *
-     * @return an array of download Uri and display name pair.
-     */
-    @CalledByNative
-    private static DisplayNameInfo @Nullable [] getDisplayNamesForDownloads() {
-        ContentResolver resolver = ContextUtils.getApplicationContext().getContentResolver();
-        Cursor cursor = null;
-        try {
-            Uri uri = Downloads.EXTERNAL_CONTENT_URI;
-            cursor =
-                    resolver.query(
-                            MediaStore.setIncludePending(uri),
-                            new String[] {BaseColumns._ID, MediaColumns.DISPLAY_NAME},
-                            null,
-                            null,
-                            null);
-            if (cursor == null || cursor.getCount() == 0) return null;
-            List<DisplayNameInfo> infos = new ArrayList<DisplayNameInfo>();
-            while (cursor.moveToNext()) {
-                String displayName =
-                        cursor.getString(cursor.getColumnIndexOrThrow(MediaColumns.DISPLAY_NAME));
-                Uri downloadUri =
-                        ContentUris.withAppendedId(
-                                uri, cursor.getInt(cursor.getColumnIndexOrThrow(BaseColumns._ID)));
-                infos.add(new DisplayNameInfo(downloadUri.toString(), displayName));
-            }
-            return infos.toArray(new DisplayNameInfo[0]);
-        } catch (Exception e) {
-            Log.e(TAG, "Unable to get display names for downloads.", e);
-        } finally {
-            if (cursor != null) cursor.close();
-        }
-        return null;
     }
 
     /**
@@ -442,20 +393,22 @@ public class DownloadCollectionBridge {
      * @return the display name of the download.
      */
     @CalledByNative
-    private static @Nullable String getDisplayName(final String downloadUri) {
+    private static @Nullable @JniType("std::string") String getDisplayName(
+            @JniType("std::string") String downloadUri) {
         ContentResolver resolver = ContextUtils.getApplicationContext().getContentResolver();
         Cursor cursor = null;
         try {
+            Uri uri = Uri.parse(downloadUri);
+            if (MediaStore.AUTHORITY.equals(uri.getAuthority())) {
+                uri = MediaStore.setIncludePending(uri);
+            }
             cursor =
-                    resolver.query(
-                            Uri.parse(downloadUri),
-                            new String[] {MediaColumns.DISPLAY_NAME},
-                            null,
-                            null,
-                            null);
-            if (cursor == null || cursor.getCount() == 0) return null;
-            if (cursor.moveToNext()) {
-                return cursor.getString(cursor.getColumnIndexOrThrow(MediaColumns.DISPLAY_NAME));
+                    resolver.query(uri, new String[] {MediaColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToNext()) {
+                int index = cursor.getColumnIndex(MediaColumns.DISPLAY_NAME);
+                if (index != -1) {
+                    return cursor.getString(index);
+                }
             }
         } catch (Exception e) {
             Log.e(TAG, "Unable to get display name for download.", e);

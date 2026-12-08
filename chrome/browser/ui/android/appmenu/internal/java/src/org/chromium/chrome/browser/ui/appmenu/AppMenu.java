@@ -15,6 +15,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -23,17 +24,19 @@ import android.view.View;
 import android.view.View.MeasureSpec;
 import android.view.View.OnKeyListener;
 import android.view.ViewGroup;
-import android.view.ViewParent;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageButton;
 import android.widget.ListAdapter;
 import android.widget.ListView;
 import android.widget.PopupWindow;
+import android.widget.RadioGroup;
 
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.content.res.AppCompatResources;
 
 import org.chromium.base.Callback;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.SysUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.task.PostTask;
@@ -51,15 +54,17 @@ import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter;
 import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter.HighlightParams;
 import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter.HighlightShape;
 import org.chromium.ui.UiUtils;
-import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.hierarchicalmenu.FlyoutController;
 import org.chromium.ui.hierarchicalmenu.FlyoutController.FlyoutHandler;
 import org.chromium.ui.hierarchicalmenu.HierarchicalMenuController;
 import org.chromium.ui.interpolators.Interpolators;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
+import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.widget.AnchoredPopupWindow;
 import org.chromium.ui.widget.FlyoutPopupSpecCalculator;
 import org.chromium.ui.widget.RectProvider;
+
+import java.util.List;
 
 /**
  * Shows a popup of menu items anchored to a host view.
@@ -126,19 +131,28 @@ class AppMenu implements OnKeyListener {
         /** Unusable space either above or below the anchor. */
         public final int anchorViewOffset;
 
+        /**
+         * Height from the top of {@link #visibleDisplayFrame} that the menu list must not cover,
+         * e.g. the top browser controls when the menu is anchored to the bottom bar. 0 means no
+         * constraint.
+         */
+        public final int reservedTopSpace;
+
         MenuSpec(
                 Rect visibleDisplayFrame,
                 Rect padding,
                 int footerHeight,
                 int headerHeight,
                 View anchorView,
-                int anchorViewOffset) {
+                int anchorViewOffset,
+                int reservedTopSpace) {
             this.visibleDisplayFrame = visibleDisplayFrame;
             this.padding = padding;
             this.footerHeight = footerHeight;
             this.headerHeight = headerHeight;
             this.anchorView = anchorView;
             this.anchorViewOffset = anchorViewOffset;
+            this.reservedTopSpace = reservedTopSpace;
         }
     }
 
@@ -240,6 +254,22 @@ class AppMenu implements OnKeyListener {
 
             return null;
         }
+
+        /**
+         * Sets focusability on the popup window.
+         *
+         * @param focusable Whether the popup should be focusable.
+         */
+        public void setFocusable(boolean focusable) {
+            if (mMainPopup != null) {
+                mMainPopup.setFocusable(focusable);
+                if (mMainPopup.isShowing()) {
+                    mMainPopup.update();
+                }
+            } else if (mFlyoutPopup != null) {
+                mFlyoutPopup.setFocusable(focusable);
+            }
+        }
     }
 
     private static final float LAST_ITEM_SHOW_FRACTION = 0.5f;
@@ -251,9 +281,10 @@ class AppMenu implements OnKeyListener {
     private final int mVerticalFadeDistance;
     private final int mNegativeSoftwareVerticalOffset;
     private final int mChipHighlightExtension;
+    private final int mBottomBarMenuTopMargin;
     private final int[] mTempLocation;
     private final AppMenuVisibilityDelegate mVisibilityDelegate;
-    private final boolean mDisableVerticalScrollbar;
+    private boolean mPositionBelowAnchor;
 
     private @Nullable Context mContext;
     private @Nullable ListView mListView;
@@ -266,8 +297,9 @@ class AppMenu implements OnKeyListener {
     private boolean mSelectedItemBeforeDismiss;
     private InitialSizingHelper mInitialSizingHelper;
     private @Nullable MenuSpec mMenuSpec;
-    private final HierarchicalMenuController mHierarchicalMenuController;
+    private final HierarchicalMenuController<AppMenuPopup> mHierarchicalMenuController;
     private @Nullable ValueAnimator mHeightAnimator;
+    private boolean mShouldHideShortcutHints;
 
     /**
      * Creates and sets up the App Menu.
@@ -278,19 +310,19 @@ class AppMenu implements OnKeyListener {
     AppMenu(
             AppMenuVisibilityDelegate visibilityDelegate,
             Resources res,
-            HierarchicalMenuController hierarchicalMenuController,
-            boolean disableVerticalScrollbar) {
+            HierarchicalMenuController<AppMenuPopup> hierarchicalMenuController) {
         mVisibilityDelegate = visibilityDelegate;
-        mDisableVerticalScrollbar = disableVerticalScrollbar;
 
         mNegativeSoftwareVerticalOffset =
                 res.getDimensionPixelSize(R.dimen.menu_negative_software_vertical_offset);
         mVerticalFadeDistance = res.getDimensionPixelSize(R.dimen.menu_vertical_fade_distance);
         mChipHighlightExtension =
                 res.getDimensionPixelOffset(R.dimen.menu_chip_highlight_extension);
+        mBottomBarMenuTopMargin = res.getDimensionPixelSize(R.dimen.bottom_bar_app_menu_top_margin);
 
         mTempLocation = new int[2];
         mHierarchicalMenuController = hierarchicalMenuController;
+        mPositionBelowAnchor = DeviceInfo.isDesktop();
     }
 
     /**
@@ -313,6 +345,11 @@ class AppMenu implements OnKeyListener {
      * @param isMenuIconAtStart Whether the menu is being shown from a menu icon positioned at the
      *     start.
      * @param addTopPaddingBeforeFirstRow Whether top padding is needed above the first row.
+     * @param isFromBottomBar Whether the menu is anchored to the bottom bar.
+     * @param reservedTopSpace Height from the top of {@code visibleDisplayFrame} that the menu list
+     *     must not cover (plus {@code R.dimen.bottom_bar_app_menu_top_margin}). 0 for no
+     *     constraint. Only honored when {@code isFromBottomBar} is true and the menu is not opened
+     *     by a permanent hardware button.
      */
     void show(
             Context context,
@@ -326,7 +363,9 @@ class AppMenu implements OnKeyListener {
             boolean isMenuIconAtStart,
             @ControlsPosition int controlsPosition,
             boolean addTopPaddingBeforeFirstRow,
-            FlyoutHandler flyoutHandler) {
+            boolean isFromBottomBar,
+            int reservedTopSpace,
+            FlyoutHandler<AppMenuPopup> flyoutHandler) {
         mContext = context;
         PopupWindow popup = new PopupWindow(context);
         popup.setFocusable(true);
@@ -377,9 +416,9 @@ class AppMenu implements OnKeyListener {
             popup.setAnimationStyle(
                     isMenuIconAtStart
                             ? R.style.StartIconMenuAnim
-                            : (controlsPosition == ControlsPosition.TOP
-                                    ? R.style.EndIconMenuAnim
-                                    : R.style.EndIconMenuAnimBottom));
+                            : (isFromBottomBar || controlsPosition == ControlsPosition.BOTTOM
+                                    ? R.style.EndIconMenuAnimBottom
+                                    : R.style.EndIconMenuAnim));
         }
 
         // Turn off window animations for low end devices.
@@ -389,6 +428,7 @@ class AppMenu implements OnKeyListener {
         mIsByPermanentButton = isByPermanentButton;
 
         View contentView = createAppMenuContentView(context, addTopPaddingBeforeFirstRow);
+        mListView = contentView.findViewById(R.id.app_menu_list);
 
         if (SysUtils.isLowEndDevice()) {
             var sharedDrawable = AppCompatResources.getDrawable(context, R.drawable.popup_bg_8dp);
@@ -403,12 +443,35 @@ class AppMenu implements OnKeyListener {
         Rect bgPadding = new Rect();
         contentView.getBackground().getPadding(bgPadding);
 
-        int menuWidth;
-        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(context)) {
-            menuWidth = context.getResources().getDimensionPixelSize(R.dimen.menu_width_lff);
-        } else {
-            menuWidth = context.getResources().getDimensionPixelSize(R.dimen.menu_width);
+        int contentWidth =
+                mAdapter == null
+                        ? 0
+                        : UiUtils.computeListAdapterContentDimensions(mAdapter, mListView)[0];
+        int minWidth = context.getResources().getDimensionPixelSize(R.dimen.menu_width_min);
+        int menuMaxWidth = context.getResources().getDimensionPixelSize(R.dimen.menu_width_max);
+        int margin = context.getResources().getDimensionPixelSize(R.dimen.menu_horizontal_margin);
+        int menuWidth =
+                UiUtils.computeMenuWidth(
+                        contentWidth, minWidth, menuMaxWidth, margin, visibleDisplayFrame.width());
+        // Hide keyboard shortcuts when the menu is too narrow to fit all content without
+        // truncation.
+        mShouldHideShortcutHints = contentWidth > menuWidth;
+        if (mShouldHideShortcutHints && mAdapter != null) {
+            // Narrow menus need to hide shortcuts, but only recompute width if there were any
+            // keyboard shortcuts hidden to save cycles.
+            boolean didHideShortcuts = clearShortcutHints(mAdapter);
+            if (didHideShortcuts) {
+                contentWidth = UiUtils.computeListAdapterContentDimensions(mAdapter, mListView)[0];
+                menuWidth =
+                        UiUtils.computeMenuWidth(
+                                contentWidth,
+                                minWidth,
+                                menuMaxWidth,
+                                margin,
+                                visibleDisplayFrame.width());
+            }
         }
+
         int popupWidth = menuWidth + bgPadding.left + bgPadding.right;
 
         popup.setWidth(popupWidth);
@@ -421,12 +484,16 @@ class AppMenu implements OnKeyListener {
             padding.bottom = originalPadding.bottom;
         }
 
-        mListView = contentView.findViewById(R.id.app_menu_list);
-        if (mDisableVerticalScrollbar) {
-            // TODO(crbug.com/465107697) Move code to xml file once the feature is launched.
-            // Cleanup AppMenuDelegate too.
-            mListView.setVerticalScrollBarEnabled(false);
+        View innerContainer = contentView.findViewById(R.id.app_menu_content_container);
+        if (footer != null) {
+            innerContainer.setPadding(
+                    innerContainer.getPaddingLeft(),
+                    innerContainer.getPaddingTop(),
+                    innerContainer.getPaddingRight(),
+                    0);
         }
+        padding.top += innerContainer.getPaddingTop();
+        padding.bottom += innerContainer.getPaddingBottom();
 
         int footerHeight = attachFooter(footer, (ViewGroup) contentView, menuWidth);
         int headerHeight = attachHeader(header, menuWidth);
@@ -434,15 +501,12 @@ class AppMenu implements OnKeyListener {
         if (highlightedItemId != null) {
             View viewToHighlight = contentView.findViewById(highlightedItemId);
             HighlightParams highlightParams = new HighlightParams(HighlightShape.RECTANGLE);
-            if (viewToHighlight instanceof ChipView) {
-                ChipView chipViewToHighlight = (ChipView) viewToHighlight;
+            if (viewToHighlight instanceof ChipView chipViewToHighlight) {
                 highlightParams.setCornerRadius(chipViewToHighlight.getCornerRadius());
                 highlightParams.setHighlightExtension(mChipHighlightExtension);
                 // Set clip children and padding should be false to prevent the highlight from
                 // getting clipped.
-                ViewParent chipViewParent = chipViewToHighlight.getParent();
-                if (chipViewParent instanceof ViewGroup) {
-                    ViewGroup parentViewGroup = (ViewGroup) chipViewParent;
+                if (chipViewToHighlight.getParent() instanceof ViewGroup parentViewGroup) {
                     parentViewGroup.setClipToPadding(false);
                     parentViewGroup.setClipChildren(false);
                 }
@@ -451,7 +515,7 @@ class AppMenu implements OnKeyListener {
         }
 
         // Set the adapter after the header is added to avoid crashes on JellyBean.
-        // See crbug.com/761726.
+        // See crbug.com/41342640.
         assert mAdapter != null;
         mListView.setAdapter(mAdapter);
 
@@ -466,6 +530,11 @@ class AppMenu implements OnKeyListener {
                         Math.abs(mTempLocation[1] - visibleDisplayFrame.top),
                         Math.abs(mTempLocation[1] - visibleDisplayFrame.bottom));
 
+        mPositionBelowAnchor = DeviceInfo.isDesktop();
+
+        // The cap's padding math assumes the bottom-bar branch of getPopupPosition(), which the
+        // permanent-button branch takes precedence over.
+        boolean usesBottomBarPositioning = isFromBottomBar && !isByPermanentButton;
         mMenuSpec =
                 new MenuSpec(
                         visibleDisplayFrame,
@@ -473,27 +542,52 @@ class AppMenu implements OnKeyListener {
                         footerHeight,
                         headerHeight,
                         anchorView,
-                        anchorViewOffset);
+                        anchorViewOffset,
+                        usesBottomBarPositioning ? reservedTopSpace : 0);
 
-        popup.setHeight(calculateMenuHeight());
+        if (mPositionBelowAnchor) {
+            int spaceBelow =
+                    visibleDisplayFrame.height()
+                            - anchorViewOffset
+                            - anchorView.getHeight()
+                            - footerHeight
+                            - headerHeight
+                            - padding.bottom;
+            if (spaceBelow <= 0) {
+                mPositionBelowAnchor = false;
+            }
+        }
+
+        int popupHeight = calculateMenuHeight();
+        popup.setHeight(popupHeight);
 
         int[] popupPosition =
                 getPopupPosition(
                         mTempLocation,
                         mIsByPermanentButton,
+                        isFromBottomBar,
                         mNegativeSoftwareVerticalOffset,
                         mCurrentScreenRotation,
                         visibleDisplayFrame,
                         padding,
                         anchorView,
                         popupWidth,
-                        anchorView.getRootView().getLayoutDirection());
+                        popupHeight,
+                        anchorView.getRootView().getLayoutDirection(),
+                        mPositionBelowAnchor);
         popup.setContentView(contentView);
 
         mHierarchicalMenuController.setupFlyoutController(
                 /* flyoutHandler= */ flyoutHandler,
                 new AppMenuPopup(popup),
+                (listener) -> {
+                    assert mListView != null;
+                    mListView.setOnScrollChangeListener(listener);
+                },
                 /* drillDownOverrideValue= */ null);
+
+        mHierarchicalMenuController.setupBackPressBehaviorForPopupWindow(
+                contentView, this::dismiss);
 
         showPopup(anchorView, popupPosition);
 
@@ -544,12 +638,14 @@ class AppMenu implements OnKeyListener {
      *
      * @param adapter The {@link ListAdapter} containing the items to display in the new flyout.
      * @param view The menu item {@link View} that is triggering this flyout (used as the anchor).
-     * @param item The {@link ListItem} model associated with the anchor {@code view}, used for
-     *     tracking.
      * @param dismissRunnable The runnable to run after the window is dismissed.
+     * @param scrollListener The scroll listener to attach to the flyout popup.
      */
     public AppMenuPopup createAndShowFlyoutPopup(
-            ListAdapter adapter, View view, ListItem item, Runnable dismissRunnable) {
+            ListAdapter adapter,
+            View view,
+            Runnable dismissRunnable,
+            View.OnScrollChangeListener scrollListener) {
         assert mContext != null;
         View contentView =
                 createAppMenuContentView(mContext, /* addTopPaddingBeforeFirstRow= */ true);
@@ -557,10 +653,13 @@ class AppMenu implements OnKeyListener {
         ListView listView = contentView.findViewById(R.id.app_menu_list);
         listView.setAdapter(adapter);
         listView.setItemsCanFocus(true);
+        listView.setOnScrollChangeListener(scrollListener);
+        setRadioGroupAccessibilityDelegate(listView, adapter.getCount());
 
         final int lateralPadding = contentView.getPaddingLeft() + contentView.getPaddingRight();
         int maxWidth =
-                mContext.getResources().getDimensionPixelSize(R.dimen.menu_width) + lateralPadding;
+                mContext.getResources().getDimensionPixelSize(R.dimen.flyout_menu_max_width)
+                        + lateralPadding;
         int menuWidth =
                 UiUtils.computeListAdapterContentDimensions(adapter, listView)[0] + lateralPadding;
 
@@ -582,7 +681,11 @@ class AppMenu implements OnKeyListener {
                         .setTouchModal(false)
                         .setAnimateFromAnchor(false)
                         .setAnimationStyle(R.style.PopupWindowAnimFade)
-                        .setSpecCalculator(new FlyoutPopupSpecCalculator())
+                        .setSpecCalculator(
+                                new FlyoutPopupSpecCalculator(
+                                        contentView
+                                                .findViewById(R.id.app_menu_content_container)
+                                                .getPaddingTop()))
                         .setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL)
                         .addOnDismissListener(
                                 () -> {
@@ -612,13 +715,16 @@ class AppMenu implements OnKeyListener {
     static int[] getPopupPosition(
             int[] tempLocation,
             boolean isByPermanentButton,
+            boolean isFromBottomBar,
             int negativeSoftwareVerticalOffset,
             int screenRotation,
             Rect appRect,
             Rect padding,
             View anchorView,
             int popupWidth,
-            int viewLayoutDirection) {
+            int popupHeight,
+            int viewLayoutDirection,
+            boolean positionBelowAnchor) {
         anchorView.getLocationInWindow(tempLocation);
         int anchorViewX = tempLocation[0];
         int anchorViewY = tempLocation[1];
@@ -646,17 +752,36 @@ class AppMenu implements OnKeyListener {
             // The menu is displayed above the anchored view, so shift the menu up by the bottom
             // padding of the background.
             offsets[1] = -padding.bottom;
+            int xPos = anchorViewX + offsets[0];
+            int yPos = anchorViewY + offsets[1];
+            return new int[] {xPos, yPos};
+        } else if (isFromBottomBar) {
+            int margin =
+                    anchorView
+                            .getContext()
+                            .getResources()
+                            .getDimensionPixelSize(R.dimen.bottom_bar_app_menu_lateral_margin);
+            // Adjust xPos by lateral padding so the visible menu boundary aligns with the margin.
+            int xPos =
+                    (viewLayoutDirection == View.LAYOUT_DIRECTION_RTL)
+                            ? appRect.left + margin - padding.left
+                            : appRect.right - margin - popupWidth + padding.right;
+            // Shift yPos down by bottom padding to align the visible menu with the anchor view.
+            int yPos = anchorViewY - popupHeight + padding.bottom;
+            return new int[] {xPos, yPos};
         } else {
-            offsets[1] = -negativeSoftwareVerticalOffset;
+            if (positionBelowAnchor) {
+                offsets[1] = anchorView.getHeight() - padding.top;
+            } else {
+                offsets[1] = -negativeSoftwareVerticalOffset;
+            }
             if (viewLayoutDirection != View.LAYOUT_DIRECTION_RTL) {
                 offsets[0] = anchorView.getWidth() - popupWidth;
             }
+            int xPos = anchorViewX + offsets[0];
+            int yPos = anchorViewY + offsets[1];
+            return new int[] {xPos, yPos};
         }
-
-        int xPos = anchorViewX + offsets[0];
-        int yPos = anchorViewY + offsets[1];
-        int[] position = {xPos, yPos};
-        return position;
     }
 
     /** Marks whether an item was selected prior to dismissal. */
@@ -667,20 +792,34 @@ class AppMenu implements OnKeyListener {
     @Override
     public boolean onKey(View v, int keyCode, KeyEvent event) {
         if (mListView == null) return false;
-        if (event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                event.startTracking();
-                v.getKeyDispatcherState().startTracking(event, this);
-                return true;
-            } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                v.getKeyDispatcherState().handleUpEvent(event);
-                if (event.isTracking() && !event.isCanceled()) {
-                    dismiss();
-                    return true;
-                }
-            }
+        if (event.getKeyCode() != KeyEvent.KEYCODE_MENU
+                && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            return false;
         }
-        return false;
+
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            event.startTracking();
+            v.getKeyDispatcherState().startTracking(event, this);
+            return true;
+        }
+
+        if (event.getAction() != KeyEvent.ACTION_UP) {
+            return false;
+        }
+
+        v.getKeyDispatcherState().handleUpEvent(event);
+
+        // TODO(crbug.com/530498012): Investigate if {@code isCanceled()} is really necessary.
+        if (!event.isTracking() || event.isCanceled()) {
+            return false;
+        }
+
+        if (event.getKeyCode() == KeyEvent.KEYCODE_MENU
+                || !mHierarchicalMenuController.handleBackPress()) {
+            dismiss();
+        }
+
+        return true;
     }
 
     /**
@@ -731,6 +870,39 @@ class AppMenu implements OnKeyListener {
     }
 
     /**
+     * @return Whether shortcut hints should be hidden for the currently showing menu due to narrow
+     *     window width.
+     */
+    boolean shouldHideShortcutHints() {
+        return mShouldHideShortcutHints;
+    }
+
+    private static boolean clearShortcutHints(ListAdapter adapter) {
+        boolean cleared = false;
+        for (int i = 0; i < adapter.getCount(); i++) {
+            if (adapter.getItem(i) instanceof ListItem listItem) {
+                cleared |= clearShortcutHint(listItem.model);
+            }
+        }
+        return cleared;
+    }
+
+    static void clearShortcutHints(List<ListItem> items) {
+        for (ListItem item : items) {
+            clearShortcutHint(item.model);
+        }
+    }
+
+    private static boolean clearShortcutHint(PropertyModel model) {
+        if (model.containsKey(AppMenuItemProperties.SHORTCUT_TEXT)
+                && !TextUtils.isEmpty(model.get(AppMenuItemProperties.SHORTCUT_TEXT))) {
+            model.set(AppMenuItemProperties.SHORTCUT_TEXT, null);
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Recalculates and updates the height of the popup window while it is showing with an
      * animation.
      */
@@ -763,7 +935,10 @@ class AppMenu implements OnKeyListener {
             return 0;
         }
 
-        int anchorViewImpactHeight = mIsByPermanentButton ? mMenuSpec.anchorView.getHeight() : 0;
+        int anchorViewImpactHeight =
+                (mIsByPermanentButton || mPositionBelowAnchor)
+                        ? mMenuSpec.anchorView.getHeight()
+                        : 0;
 
         int availableScreenSpace =
                 mMenuSpec.visibleDisplayFrame.height()
@@ -774,7 +949,17 @@ class AppMenu implements OnKeyListener {
                         - anchorViewImpactHeight;
 
         if (mIsByPermanentButton) availableScreenSpace -= mMenuSpec.padding.top;
-        if (availableScreenSpace <= 0 && sExceptionReporter != null) {
+        int uncappedScreenSpace = availableScreenSpace;
+        if (mMenuSpec.reservedTopSpace > 0) {
+            // availableScreenSpace already subtracts padding.bottom, but getPopupPosition() shifts
+            // the bottom-bar popup down by padding.bottom. Add it back so the list top sits at
+            // least reservedTopSpace + mBottomBarMenuTopMargin below visibleDisplayFrame.top.
+            availableScreenSpace -=
+                    mMenuSpec.reservedTopSpace + mBottomBarMenuTopMargin - mMenuSpec.padding.bottom;
+        }
+        // Report on the uncapped space: the cap can legitimately leave no room, in which case
+        // calculateHeightForItems() falls back to showing ~1.5 items past the cap.
+        if (uncappedScreenSpace <= 0 && sExceptionReporter != null) {
             String logMessage =
                     "there is no screen space for app menu, mIsByPermanentButton = "
                             + mIsByPermanentButton
@@ -791,7 +976,9 @@ class AppMenu implements OnKeyListener {
                             + ", footerHeight = "
                             + mMenuSpec.footerHeight
                             + ", headerHeight = "
-                            + mMenuSpec.headerHeight;
+                            + mMenuSpec.headerHeight
+                            + ", reservedTopSpace = "
+                            + mMenuSpec.reservedTopSpace;
             PostTask.postTask(
                     TaskTraits.BEST_EFFORT_MAY_BLOCK,
                     () -> sExceptionReporter.onResult(new Throwable(logMessage)));
@@ -888,11 +1075,15 @@ class AppMenu implements OnKeyListener {
     private View createAppMenuContentView(Context context, boolean addTopPaddingBeforeFirstRow) {
         ViewGroup contentView =
                 (ViewGroup) LayoutInflater.from(context).inflate(R.layout.app_menu_layout, null);
-        if (addTopPaddingBeforeFirstRow) {
-            contentView.setBackgroundResource(R.drawable.default_popup_menu_bg);
-        } else {
-            contentView.setBackgroundResource(R.drawable.app_menu_bottom_padding_bg);
-        }
+
+        ViewGroup innerContainer = contentView.findViewById(R.id.app_menu_content_container);
+
+        // Ensure the inner shape has standard padding, and conditionally add visual menu top
+        // padding.
+        int padding = context.getResources().getDimensionPixelSize(R.dimen.app_menu_padding);
+        int topPadding = addTopPaddingBeforeFirstRow ? padding : 0;
+        innerContainer.setPadding(0, topPadding, 0, padding);
+
         return contentView;
     }
 
@@ -904,8 +1095,10 @@ class AppMenu implements OnKeyListener {
 
         mFooterView = footer;
         mFooterView.setId(R.id.app_menu_footer);
-        contentView.addView(
-                footer, contentView.indexOfChild(contentView.findViewById(R.id.app_menu_list)) + 1);
+        ViewGroup innerContainer = contentView.findViewById(R.id.app_menu_content_container);
+        innerContainer.addView(
+                footer,
+                innerContainer.indexOfChild(innerContainer.findViewById(R.id.app_menu_list)) + 1);
 
         int widthMeasureSpec = MeasureSpec.makeMeasureSpec(menuWidth, MeasureSpec.EXACTLY);
         int heightMeasureSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
@@ -960,8 +1153,27 @@ class AppMenu implements OnKeyListener {
         } catch (WindowManager.BadTokenException e) {
             // Intentionally ignore BadTokenException. This can happen in a real
             // edge case where parent.getWindowToken is not valid. See
-            // http://crbug.com/826052 & https://crbug.com/1105831.
+            // http://crbug.com/41379062 & https://crbug.com/40706027.
             return;
         }
+    }
+
+    private void setRadioGroupAccessibilityDelegate(ListView listView, int itemCount) {
+        listView.setAccessibilityDelegate(
+                new View.AccessibilityDelegate() {
+                    @Override
+                    public void onInitializeAccessibilityNodeInfo(
+                            View host, AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        info.setClassName(RadioGroup.class.getName());
+                        info.setCollectionInfo(
+                                AccessibilityNodeInfo.CollectionInfo.obtain(
+                                        /* rowCount= */ itemCount,
+                                        /* columnCount= */ 1,
+                                        /* hierarchical= */ false,
+                                        AccessibilityNodeInfo.CollectionInfo
+                                                .SELECTION_MODE_SINGLE));
+                    }
+                });
     }
 }

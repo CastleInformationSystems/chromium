@@ -8,6 +8,7 @@
 
 #include "base/compiler_specific.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/numerics/angle_conversions.h"
 #include "base/synchronization/lock.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_listener.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_node_input.h"
@@ -28,10 +29,8 @@ namespace {
 constexpr unsigned kMinimumOutputChannels = 1;
 constexpr unsigned kMaximumOutputChannels = 2;
 
-void FixNANs(double& x) {
-  if (!std::isfinite(x)) {
-    x = 0.0;
-  }
+double EnsureFinite(double x) {
+  return std::isfinite(x) ? x : 0.0;
 }
 
 }  // namespace
@@ -51,16 +50,7 @@ PannerHandler::PannerHandler(AudioNode& node,
       orientation_x_(&orientation_x),
       orientation_y_(&orientation_y),
       orientation_z_(&orientation_z),
-      listener_handler_(&node.context()->listener()->Handler()),
-      panner_x_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      panner_y_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      panner_z_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      orientation_x_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      orientation_y_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      orientation_z_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      azimuth_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      elevation_values_(GetDeferredTaskHandler().RenderQuantumFrames()),
-      total_gain_values_(GetDeferredTaskHandler().RenderQuantumFrames()) {
+      listener_handler_(&node.context()->listener()->Handler()) {
   AddInput();
   AddOutput(kMaximumOutputChannels);
 
@@ -74,6 +64,20 @@ PannerHandler::PannerHandler(AudioNode& node,
   SetPanningModel(V8PanningModelType::Enum::kEqualpower);
 
   Initialize();
+}
+
+bool PannerHandler::InitializeSampleAccurateArrays() {
+  const unsigned render_quantum_frames =
+      GetDeferredTaskHandler().RenderQuantumFrames();
+  return panner_x_values_.TryAllocate(render_quantum_frames) &&
+         panner_y_values_.TryAllocate(render_quantum_frames) &&
+         panner_z_values_.TryAllocate(render_quantum_frames) &&
+         orientation_x_values_.TryAllocate(render_quantum_frames) &&
+         orientation_y_values_.TryAllocate(render_quantum_frames) &&
+         orientation_z_values_.TryAllocate(render_quantum_frames) &&
+         azimuth_values_.TryAllocate(render_quantum_frames) &&
+         elevation_values_.TryAllocate(render_quantum_frames) &&
+         total_gain_values_.TryAllocate(render_quantum_frames);
 }
 
 scoped_refptr<PannerHandler> PannerHandler::Create(
@@ -169,7 +173,7 @@ void PannerHandler::Process(uint32_t frames_to_process) {
 
   AudioBus* destination = Output(0).Bus();
 
-  if (!IsInitialized() || !panner_.get()) {
+  if (!IsInitialized() || !panner_) {
     destination->Zero();
     return;
   }
@@ -196,24 +200,33 @@ void PannerHandler::Process(uint32_t frames_to_process) {
          listener_handler_->HasSampleAccurateValues()) &&
         (IsAudioRate() || listener_handler_->IsAudioRate())) {
       // It's tempting to skip sample-accurate processing if
-      // isAzimuthElevationDirty() and isDistanceConeGain() both return false.
-      // But in general we can't because something may scheduled to start in the
-      // middle of the rendering quantum.  On the other hand, the audible effect
-      // may be small enough that we can afford to do this optimization.
+      // `is_azimuth_elevation_dirty_` and `is_distance_cone_gain_dirty_` both
+      // are false.  But in general we can't because something may scheduled to
+      // start in the middle of the rendering quantum.  On the other hand, the
+      // audible effect may be small enough that we can afford to do this
+      // optimization.
       ProcessSampleAccurateValues(destination, source.get(), frames_to_process);
     } else {
       // Apply the panning effect.
-      double azimuth;
-      double elevation;
 
       // Update dirty state in case something has moved; this can happen if the
       // AudioParam for the position or orientation component is set directly.
       UpdateDirtyState();
 
-      AzimuthElevation(&azimuth, &elevation);
+      // Calculate new azimuth and elevation if the panner or the listener
+      // changed position or orientation in any way.
+      if (is_azimuth_elevation_dirty_ || listener_handler_->IsListenerDirty()) {
+        CalculateAzimuthElevation(&cached_azimuth_, &cached_elevation_,
+                                  GetPosition(),
+                                  listener_handler_->GetPosition(),
+                                  listener_handler_->GetOrientation(),
+                                  listener_handler_->GetUpVector());
+        is_azimuth_elevation_dirty_ = false;
+      }
 
-      panner_->Pan(azimuth, elevation, source.get(), destination,
-                   frames_to_process, InternalChannelInterpretation());
+      panner_->Pan(cached_azimuth_, cached_elevation_, source.get(),
+                   destination, frames_to_process,
+                   InternalChannelInterpretation());
 
       // Get the distance and cone gain.
       const float total_gain = DistanceConeGain();
@@ -248,55 +261,56 @@ void PannerHandler::ProcessSampleAccurateValues(AudioBus* destination,
   orientation_z_->CalculateSampleAccurateValues(
       orientation_z_values_.as_span().first(frames_to_process));
 
-  const float* listener_x =
+  base::span<const float> listener_x =
       listener_handler_->GetPositionXValues(render_quantum_frames);
-  const float* listener_y =
+  base::span<const float> listener_y =
       listener_handler_->GetPositionYValues(render_quantum_frames);
-  const float* listener_z =
+  base::span<const float> listener_z =
       listener_handler_->GetPositionZValues(render_quantum_frames);
-  const float* forward_x =
+  base::span<const float> forward_x =
       listener_handler_->GetForwardXValues(render_quantum_frames);
-  const float* forward_y =
+  base::span<const float> forward_y =
       listener_handler_->GetForwardYValues(render_quantum_frames);
-  const float* forward_z =
+  base::span<const float> forward_z =
       listener_handler_->GetForwardZValues(render_quantum_frames);
-  const float* up_x = listener_handler_->GetUpXValues(render_quantum_frames);
-  const float* up_y = listener_handler_->GetUpYValues(render_quantum_frames);
-  const float* up_z = listener_handler_->GetUpZValues(render_quantum_frames);
+  base::span<const float> up_x =
+      listener_handler_->GetUpXValues(render_quantum_frames);
+  base::span<const float> up_y =
+      listener_handler_->GetUpYValues(render_quantum_frames);
+  base::span<const float> up_z =
+      listener_handler_->GetUpZValues(render_quantum_frames);
 
-  UNSAFE_TODO({
-    // Compute the azimuth, elevation, and total gains for each position.
-    for (unsigned k = 0; k < frames_to_process; ++k) {
-      gfx::Point3F panner_position(panner_x_values_[k], panner_y_values_[k],
-                                   panner_z_values_[k]);
-      gfx::Vector3dF orientation(orientation_x_values_[k],
-                                 orientation_y_values_[k],
-                                 orientation_z_values_[k]);
-      gfx::Point3F listener_position(listener_x[k], listener_y[k],
-                                     listener_z[k]);
-      gfx::Vector3dF listener_forward(forward_x[k], forward_y[k], forward_z[k]);
-      gfx::Vector3dF listener_up(up_x[k], up_y[k], up_z[k]);
+  // Compute the azimuth, elevation, and total gains for each position.
+  for (unsigned k = 0; k < frames_to_process; ++k) {
+    gfx::Point3F panner_position(panner_x_values_[k], panner_y_values_[k],
+                                 panner_z_values_[k]);
+    gfx::Vector3dF orientation(orientation_x_values_[k],
+                               orientation_y_values_[k],
+                               orientation_z_values_[k]);
+    gfx::Point3F listener_position(listener_x[k], listener_y[k], listener_z[k]);
+    gfx::Vector3dF listener_forward(forward_x[k], forward_y[k], forward_z[k]);
+    gfx::Vector3dF listener_up(up_x[k], up_y[k], up_z[k]);
 
-      CalculateAzimuthElevation(&azimuth_values_[k], &elevation_values_[k],
-                                panner_position, listener_position,
-                                listener_forward, listener_up);
+    CalculateAzimuthElevation(&azimuth_values_[k], &elevation_values_[k],
+                              panner_position, listener_position,
+                              listener_forward, listener_up);
 
-      total_gain_values_[k] = CalculateDistanceConeGain(
-          panner_position, orientation, listener_position);
-    }
-    // Update cached values in case automations end.
-    if (frames_to_process > 0) {
-      cached_azimuth_ = azimuth_values_[frames_to_process - 1];
-      cached_elevation_ = elevation_values_[frames_to_process - 1];
-      cached_distance_cone_gain_ = total_gain_values_[frames_to_process - 1];
-    }
-  });
+    total_gain_values_[k] = CalculateDistanceConeGain(
+        panner_position, orientation, listener_position);
+  }
+  // Update cached values in case automations end.
+  if (frames_to_process > 0) {
+    cached_azimuth_ = azimuth_values_[frames_to_process - 1];
+    cached_elevation_ = elevation_values_[frames_to_process - 1];
+    cached_distance_cone_gain_ = total_gain_values_[frames_to_process - 1];
+  }
+
   panner_->PanWithSampleAccurateValues(
       azimuth_values_.as_span().first(frames_to_process),
       elevation_values_.as_span().first(frames_to_process), source, destination,
       frames_to_process, InternalChannelInterpretation());
   destination->CopyWithSampleAccurateGainValuesFrom(
-      *destination, total_gain_values_.Data(), frames_to_process);
+      *destination, total_gain_values_.as_span().first(frames_to_process));
 }
 
 void PannerHandler::ProcessOnlyAudioParams(uint32_t frames_to_process) {
@@ -385,11 +399,12 @@ bool PannerHandler::SetPanningModel(Panner::PanningModel model) {
     listener_handler_->CreateAndLoadHRTFDatabaseLoader(Context()->sampleRate());
   }
 
-  if (!panner_.get() || model != panning_model_) {
+  if (!panner_ || model != panning_model_) {
     // We need the graph lock to secure the panner backend because
     // BaseAudioContext::Handle{Pre,Post}RenderTasks() from the audio thread
     // can touch it.
-    DeferredTaskHandler::GraphAutoLocker context_locker(Context());
+    DeferredTaskHandler::GraphAutoLocker context_locker(
+        Context()->GetDeferredTaskHandler());
 
     // This synchronizes with process().
     base::AutoLock process_locker(process_lock_);
@@ -402,7 +417,7 @@ bool PannerHandler::SetPanningModel(Panner::PanningModel model) {
 }
 
 V8DistanceModelType::Enum PannerHandler::DistanceModel() const {
-  switch (const_cast<PannerHandler*>(this)->distance_effect_.Model()) {
+  switch (distance_effect_.Model()) {
     case DistanceEffect::kModelLinear:
       return V8DistanceModelType::Enum::kLinear;
     case DistanceEffect::kModelInverse:
@@ -584,9 +599,9 @@ void PannerHandler::CalculateAzimuthElevation(
   // value when one of the vectors has zero length.  We know here that
   // `projected_source` and `listener_right` are "normalized", so the dot
   // product is good enough.
-  double azimuth = Rad2deg(acos(
+  double azimuth = base::RadToDeg(acos(
       ClampTo(gfx::DotProduct(projected_source, listener_right), -1.0f, 1.0f)));
-  FixNANs(azimuth);  // avoid illegal values
+  azimuth = EnsureFinite(azimuth);  // avoid illegal values
 
   // Source  in front or behind the listener
   double front_back = gfx::DotProduct(projected_source, listener_forward_norm);
@@ -604,7 +619,7 @@ void PannerHandler::CalculateAzimuthElevation(
   // Elevation
   double elevation =
       90 - gfx::AngleBetweenVectorsInDegrees(source_listener, up);
-  FixNANs(elevation);  // avoid illegal values
+  elevation = EnsureFinite(elevation);  // avoid illegal values
 
   if (elevation > 90.0) {
     elevation = 180.0 - elevation;
@@ -632,31 +647,12 @@ float PannerHandler::CalculateDistanceConeGain(
   return static_cast<float>(distance_gain * cone_gain);
 }
 
-void PannerHandler::AzimuthElevation(double* out_azimuth,
-                                     double* out_elevation) {
-  DCHECK(Context()->IsAudioThread());
-
-  // Calculate new azimuth and elevation if the panner or the listener changed
-  // position or orientation in any way.
-  if (IsAzimuthElevationDirty() || listener_handler_->IsListenerDirty()) {
-    CalculateAzimuthElevation(
-        &cached_azimuth_, &cached_elevation_, GetPosition(),
-        listener_handler_->GetPosition(),
-        listener_handler_->GetOrientation(),
-        listener_handler_->GetUpVector());
-    is_azimuth_elevation_dirty_ = false;
-  }
-
-  *out_azimuth = cached_azimuth_;
-  *out_elevation = cached_elevation_;
-}
-
 float PannerHandler::DistanceConeGain() {
   DCHECK(Context()->IsAudioThread());
 
   // Calculate new distance and cone gain if the panner or the listener
   // changed position or orientation in any way.
-  if (IsDistanceConeGainDirty() || listener_handler_->IsListenerDirty()) {
+  if (is_distance_cone_gain_dirty_ || listener_handler_->IsListenerDirty()) {
     cached_distance_cone_gain_ = CalculateDistanceConeGain(
         GetPosition(), Orientation(), listener_handler_->GetPosition());
     is_distance_cone_gain_dirty_ = false;
@@ -678,7 +674,8 @@ void PannerHandler::MarkPannerAsDirty(unsigned dirty) {
 void PannerHandler::SetChannelCount(unsigned channel_count,
                                     ExceptionState& exception_state) {
   DCHECK(IsMainThread());
-  DeferredTaskHandler::GraphAutoLocker locker(Context());
+  DeferredTaskHandler::GraphAutoLocker locker(
+      Context()->GetDeferredTaskHandler());
 
   if (channel_count >= kMinimumOutputChannels &&
       channel_count <= kMaximumOutputChannels) {
@@ -701,7 +698,8 @@ void PannerHandler::SetChannelCount(unsigned channel_count,
 void PannerHandler::SetChannelCountMode(V8ChannelCountMode::Enum mode,
                                         ExceptionState& exception_state) {
   DCHECK(IsMainThread());
-  DeferredTaskHandler::GraphAutoLocker locker(Context());
+  DeferredTaskHandler::GraphAutoLocker locker(
+      Context()->GetDeferredTaskHandler());
 
   V8ChannelCountMode::Enum old_mode = InternalChannelCountMode();
 
@@ -725,25 +723,22 @@ void PannerHandler::SetChannelCountMode(V8ChannelCountMode::Enum mode,
 }
 
 gfx::Point3F PannerHandler::GetPosition() const {
-  auto x = position_x_->IsAudioRate() ? position_x_->FinalValue()
-                                      : position_x_->Value();
-  auto y = position_y_->IsAudioRate() ? position_y_->FinalValue()
-                                      : position_y_->Value();
-  auto z = position_z_->IsAudioRate() ? position_z_->FinalValue()
-                                      : position_z_->Value();
-
-  return gfx::Point3F(x, y, z);
+  return gfx::Point3F(position_x_->IsAudioRate() ? position_x_->FinalValue()
+                                                 : position_x_->Value(),
+                      position_y_->IsAudioRate() ? position_y_->FinalValue()
+                                                 : position_y_->Value(),
+                      position_z_->IsAudioRate() ? position_z_->FinalValue()
+                                                 : position_z_->Value());
 }
 
 gfx::Vector3dF PannerHandler::Orientation() const {
-  auto x = orientation_x_->IsAudioRate() ? orientation_x_->FinalValue()
-                                         : orientation_x_->Value();
-  auto y = orientation_y_->IsAudioRate() ? orientation_y_->FinalValue()
-                                         : orientation_y_->Value();
-  auto z = orientation_z_->IsAudioRate() ? orientation_z_->FinalValue()
-                                         : orientation_z_->Value();
-
-  return gfx::Vector3dF(x, y, z);
+  return gfx::Vector3dF(
+      orientation_x_->IsAudioRate() ? orientation_x_->FinalValue()
+                                    : orientation_x_->Value(),
+      orientation_y_->IsAudioRate() ? orientation_y_->FinalValue()
+                                    : orientation_y_->Value(),
+      orientation_z_->IsAudioRate() ? orientation_z_->FinalValue()
+                                    : orientation_z_->Value());
 }
 
 bool PannerHandler::HasSampleAccurateValues() const {
@@ -764,13 +759,11 @@ bool PannerHandler::IsAudioRate() const {
 void PannerHandler::UpdateDirtyState() {
   DCHECK(Context()->IsAudioThread());
 
-  gfx::Point3F current_position = GetPosition();
-  gfx::Vector3dF current_orientation = Orientation();
+  const gfx::Point3F current_position = GetPosition();
+  const gfx::Vector3dF current_orientation = Orientation();
 
-  bool has_moved = current_position != last_position_ ||
-                   current_orientation != last_orientation_;
-
-  if (has_moved) {
+  if (current_position != last_position_ ||
+      current_orientation != last_orientation_) {
     last_position_ = current_position;
     last_orientation_ = current_orientation;
 

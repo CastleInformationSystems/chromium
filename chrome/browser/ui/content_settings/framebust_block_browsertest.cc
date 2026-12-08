@@ -16,13 +16,17 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/blocked_content/framebust_block_tab_helper.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_content_setting_bubble_model_delegate.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
+#include "chrome/browser/ui/content_settings/content_setting_image_model.h"
 #include "chrome/browser/ui/content_settings/fake_owner.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/content_setting_bubble_contents.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -30,12 +34,12 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
@@ -43,6 +47,11 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
+#include "ui/events/test/test_event.h"
+#include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/test/widget_test.h"
+#include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -67,9 +76,7 @@ class FramebustBlockBrowserTest
     host_resolver()->AddRule("*", "127.0.0.1");
     ASSERT_TRUE(embedded_test_server()->Start());
     current_browser_ = InProcessBrowserTest::browser();
-    FramebustBlockTabHelper::FromWebContents(GetWebContents())
-        ->manager()
-        ->AddObserver(this);
+    GetFramebustTabHelper()->manager()->AddObserver(this);
   }
 
   // UrlListManager::Observer:
@@ -80,11 +87,12 @@ class FramebustBlockBrowserTest
   }
 
   content::WebContents* GetWebContents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   FramebustBlockTabHelper* GetFramebustTabHelper() {
-    return FramebustBlockTabHelper::FromWebContents(GetWebContents());
+    return FramebustBlockTabHelper::From(
+        tabs::TabInterface::GetFromContents(GetWebContents()));
   }
 
   void OnClick(const GURL& url, size_t index, size_t total_size) {
@@ -92,10 +100,10 @@ class FramebustBlockBrowserTest
     clicked_index_ = index;
   }
 
-  Browser* browser() { return current_browser_; }
+  BrowserWindowInterface* browser() { return current_browser_; }
 
   void CreateAndSetBrowser() {
-    current_browser_ = CreateBrowser(browser()->profile());
+    current_browser_ = CreateBrowser(browser()->GetProfile());
   }
 
   bool NavigateIframeToUrlWithoutGesture(content::WebContents* contents,
@@ -157,7 +165,8 @@ class FramebustBlockBrowserTest
   std::optional<size_t> clicked_index_;
 
   base::OnceClosure blocked_url_added_closure_;
-  raw_ptr<Browser, AcrossTasksDanglingUntriaged> current_browser_;
+  raw_ptr<BrowserWindowInterface, AcrossTasksDanglingUntriaged>
+      current_browser_;
 };
 
 // Tests that clicking an item in the list of blocked URLs trigger a navigation
@@ -172,26 +181,51 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, ModelAllowsRedirection) {
   // Signal that a blocked redirection happened.
   auto* helper = GetFramebustTabHelper();
   for (const GURL& url : blocked_urls) {
-    helper->AddBlockedUrl(url,
+    helper->AddBlockedUrl(url, url::Origin::Create(url),
+                          GetWebContents()
+                              ->GetPrimaryMainFrame()
+                              ->GetCurrentInitiatorNavigationState(),
                           base::BindOnce(&FramebustBlockBrowserTest::OnClick,
                                          base::Unretained(this)));
   }
   EXPECT_TRUE(helper->HasBlockedUrls());
 
-  // Simulate clicking on the second blocked URL.
-  ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->GetFeatures().content_setting_bubble_model_delegate(),
-      GetWebContents());
+  LocationBarTesting* location_bar_testing =
+      BrowserWindow::FromBrowser(browser())
+          ->GetLocationBar()
+          ->GetLocationBarForTesting();
+  ASSERT_TRUE(location_bar_testing);
+
+  const size_t framebust_index =
+      ContentSettingImageModel::GetContentSettingImageModelIndexForTesting(
+          ContentSettingImageModel::ImageType::kFramebust);
+
+  EXPECT_TRUE(
+      location_bar_testing->IsContentSettingImageVisible(framebust_index));
+  EXPECT_FALSE(
+      location_bar_testing->IsContentSettingBubbleShowing(framebust_index));
+
+  EXPECT_TRUE(
+      location_bar_testing->TestContentSettingImagePressed(framebust_index));
+  EXPECT_TRUE(
+      location_bar_testing->IsContentSettingBubbleShowing(framebust_index));
 
   EXPECT_FALSE(clicked_index_.has_value());
   EXPECT_FALSE(clicked_url_.has_value());
 
+  auto* bubble_view = views::AsViewClass<ContentSettingBubbleContents>(
+      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+          ContentSettingBubbleContents::kMainElementId,
+          BrowserElements::From(browser())->GetContext()));
+  ASSERT_TRUE(bubble_view);
+
+  // Simulate clicking on the second blocked URL.
   content::TestNavigationObserver observer(GetWebContents());
   ui::MouseEvent click_event(ui::EventType::kMousePressed, gfx::Point(),
                              gfx::Point(), ui::EventTimeForNow(),
                              ui::EF_LEFT_MOUSE_BUTTON,
                              ui::EF_LEFT_MOUSE_BUTTON);
-  framebust_block_bubble_model.OnListItemClicked(/* index = */ 1, click_event);
+  bubble_view->LinkClicked(/*row=*/1, click_event);
   observer.Wait();
 
   EXPECT_TRUE(clicked_index_.has_value());
@@ -203,18 +237,64 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, ModelAllowsRedirection) {
   EXPECT_EQ(blocked_urls[1], GetWebContents()->GetLastCommittedURL());
 }
 
+IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
+                       EndToEndInitiatorVerification) {
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("b.com", "/title1.html");
+  EXPECT_TRUE(ExecuteAndCheckBlockedRedirection(redirect_url));
+
+  auto* helper = GetFramebustTabHelper();
+  EXPECT_TRUE(helper->HasBlockedUrls());
+  EXPECT_EQ(1u, helper->blocked_urls().size());
+
+  ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
+      BrowserContentSettingBubbleModelDelegate::From(browser()),
+      GetWebContents()->GetPrimaryPage());
+
+  class InitiatorObserver : public content::WebContentsObserver {
+   public:
+    explicit InitiatorObserver(content::WebContents* web_contents)
+        : content::WebContentsObserver(web_contents) {}
+
+    void DidStartNavigation(
+        content::NavigationHandle* navigation_handle) override {
+      initiator_origin_ = navigation_handle->GetInitiatorOrigin();
+    }
+
+    std::optional<url::Origin> initiator_origin_;
+  };
+
+  InitiatorObserver init_observer(GetWebContents());
+  content::TestNavigationObserver observer(GetWebContents());
+
+  ui::MouseEvent click_event(ui::EventType::kMousePressed, gfx::Point(),
+                             gfx::Point(), ui::EventTimeForNow(),
+                             ui::EF_LEFT_MOUSE_BUTTON,
+                             ui::EF_LEFT_MOUSE_BUTTON);
+  framebust_block_bubble_model.OnListItemClicked(/* index = */ 0, click_event);
+  observer.Wait();
+
+  EXPECT_EQ(redirect_url, GetWebContents()->GetLastCommittedURL());
+  EXPECT_TRUE(init_observer.initiator_origin_.has_value());
+  EXPECT_EQ(url::Origin::Create(
+                embedded_test_server()->GetURL("a.com", "/title1.html")),
+            init_observer.initiator_origin_.value());
+}
+
 IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, AllowRadioButtonSelected) {
   const GURL url = embedded_test_server()->GetURL("/iframe.html");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   // Signal that a blocked redirection happened.
   auto* helper = GetFramebustTabHelper();
-  helper->AddBlockedUrl(url, base::BindOnce(&FramebustBlockBrowserTest::OnClick,
-                                            base::Unretained(this)));
+  helper->AddBlockedUrl(url, url::Origin::Create(url),
+                        /*initiator_navigation_state=*/nullptr,
+                        base::BindOnce(&FramebustBlockBrowserTest::OnClick,
+                                       base::Unretained(this)));
   EXPECT_TRUE(helper->HasBlockedUrls());
 
   HostContentSettingsMap* settings_map =
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
   EXPECT_EQ(CONTENT_SETTING_BLOCK,
             settings_map->GetContentSetting(url, GURL(),
                                             ContentSettingsType::POPUPS));
@@ -222,8 +302,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, AllowRadioButtonSelected) {
   // Create a content bubble and simulate clicking on the first radio button
   // before closing it.
   ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->GetFeatures().content_setting_bubble_model_delegate(),
-      GetWebContents());
+      BrowserContentSettingBubbleModelDelegate::From(browser()),
+      GetWebContents()->GetPrimaryPage());
   std::unique_ptr<FakeOwner> owner = FakeOwner::Create(
       framebust_block_bubble_model, kDisallowRadioButtonIndex);
 
@@ -240,12 +320,14 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, DisallowRadioButtonSelected) {
 
   // Signal that a blocked redirection happened.
   auto* helper = GetFramebustTabHelper();
-  helper->AddBlockedUrl(url, base::BindOnce(&FramebustBlockBrowserTest::OnClick,
-                                            base::Unretained(this)));
+  helper->AddBlockedUrl(url, url::Origin::Create(url),
+                        /*initiator_navigation_state=*/nullptr,
+                        base::BindOnce(&FramebustBlockBrowserTest::OnClick,
+                                       base::Unretained(this)));
   EXPECT_TRUE(helper->HasBlockedUrls());
 
   HostContentSettingsMap* settings_map =
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
   EXPECT_EQ(CONTENT_SETTING_BLOCK,
             settings_map->GetContentSetting(url, GURL(),
                                             ContentSettingsType::POPUPS));
@@ -253,8 +335,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, DisallowRadioButtonSelected) {
   // Create a content bubble and simulate clicking on the second radio button
   // before closing it.
   ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->GetFeatures().content_setting_bubble_model_delegate(),
-      GetWebContents());
+      BrowserContentSettingBubbleModelDelegate::From(browser()),
+      GetWebContents()->GetPrimaryPage());
 
   std::unique_ptr<FakeOwner> owner =
       FakeOwner::Create(framebust_block_bubble_model, kAllowRadioButtonIndex);
@@ -273,7 +355,7 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, DisallowRadioButtonSelected) {
 #endif
 IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, MAYBE_ManageButtonClicked) {
 #if BUILDFLAG(IS_CHROMEOS)
-  ash::SystemWebAppManager::GetForTest(browser()->profile())
+  ash::SystemWebAppManager::GetForTest(browser()->GetProfile())
       ->InstallSystemAppsForTesting();
 #endif
 
@@ -282,15 +364,17 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, MAYBE_ManageButtonClicked) {
 
   // Signal that a blocked redirection happened.
   auto* helper = GetFramebustTabHelper();
-  helper->AddBlockedUrl(url, base::BindOnce(&FramebustBlockBrowserTest::OnClick,
-                                            base::Unretained(this)));
+  helper->AddBlockedUrl(url, url::Origin::Create(url),
+                        /*initiator_navigation_state=*/nullptr,
+                        base::BindOnce(&FramebustBlockBrowserTest::OnClick,
+                                       base::Unretained(this)));
   EXPECT_TRUE(helper->HasBlockedUrls());
 
   // Create a content bubble and simulate clicking on the second radio button
   // before closing it.
   ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->GetFeatures().content_setting_bubble_model_delegate(),
-      GetWebContents());
+      BrowserContentSettingBubbleModelDelegate::From(browser()),
+      GetWebContents()->GetPrimaryPage());
 
   content::TestNavigationObserver navigation_observer(nullptr);
   navigation_observer.StartWatchingNewWebContents();
@@ -304,6 +388,49 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, MAYBE_ManageButtonClicked) {
 
 IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, SimpleFramebust_Blocked) {
   EXPECT_TRUE(ExecuteAndCheckBlockedRedirection());
+}
+
+// Tests closing a tab while its "Redirect blocked" bubble is open. The tab's
+// FramebustBlockTabHelper (owned by TabFeatures) is destroyed before the bubble
+// model, so the model must stop observing the helper's UrlListManager when the
+// manager goes away.
+IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, CloseTabWithBubbleOpen) {
+  // Use a second tab so that closing it does not close the browser.
+  const GURL url = embedded_test_server()->GetURL("/iframe.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      browser(), url, WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  TabStripModel* tab_strip = browser()->GetTabStripModel();
+  ASSERT_EQ(2, tab_strip->count());
+
+  auto* helper = GetFramebustTabHelper();
+  helper->AddBlockedUrl(url, url::Origin::Create(url),
+                        /*initiator_navigation_state=*/nullptr,
+                        base::NullCallback());
+  ASSERT_TRUE(helper->HasBlockedUrls());
+
+  LocationBarTesting* location_bar_testing =
+      BrowserWindow::FromBrowser(browser())
+          ->GetLocationBar()
+          ->GetLocationBarForTesting();
+  ASSERT_TRUE(location_bar_testing);
+  const size_t framebust_index =
+      ContentSettingImageModel::GetContentSettingImageModelIndexForTesting(
+          ContentSettingImageModel::ImageType::kFramebust);
+  ASSERT_TRUE(
+      location_bar_testing->TestContentSettingImagePressed(framebust_index));
+  ASSERT_TRUE(
+      location_bar_testing->IsContentSettingBubbleShowing(framebust_index));
+  views::Widget* bubble_widget =
+      location_bar_testing->GetContentSettingBubbleWidget(framebust_index);
+  ASSERT_TRUE(bubble_widget);
+  views::test::WidgetDestroyedWaiter bubble_destroyed(bubble_widget);
+
+  tab_strip->CloseWebContentsAt(tab_strip->active_index(),
+                                TabCloseTypes::CLOSE_NONE);
+  bubble_destroyed.Wait();
+
+  EXPECT_EQ(1, tab_strip->count());
 }
 
 // Attempts to navigate to chrome:// URLs should be blocked without allowing the
@@ -333,7 +460,7 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
 IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
                        FramebustAllowedByGlobalSetting) {
   HostContentSettingsMap* settings_map =
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
   settings_map->SetDefaultContentSetting(ContentSettingsType::POPUPS,
                                          CONTENT_SETTING_ALLOW);
 
@@ -365,7 +492,7 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
                        FramebustAllowedBySiteSetting) {
   GURL top_level_url = embedded_test_server()->GetURL("/iframe.html");
   HostContentSettingsMap* settings_map =
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
   settings_map->SetContentSettingDefaultScope(top_level_url, GURL(),
                                               ContentSettingsType::POPUPS,
                                               CONTENT_SETTING_ALLOW);
@@ -393,7 +520,7 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
   EXPECT_TRUE(GetFramebustTabHelper()->blocked_urls().empty());
 }
 
-// Regression test for https://crbug.com/894955, where the framebust UI would
+// Regression test for https://crbug.com/40597964, where the framebust UI would
 // persist on subsequent navigations.
 IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
                        FramebustBlocked_SubsequentNavigation_NoUI) {
@@ -439,33 +566,4 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockPrerenderTest,
   // Activate a prerendered page.
   prerender_helper_.NavigatePrimaryPage(prerender_url);
   EXPECT_FALSE(GetFramebustTabHelper()->HasBlockedUrls());
-}
-
-class FramebustBlockFencedFrameTest : public FramebustBlockBrowserTest {
- public:
-  FramebustBlockFencedFrameTest() = default;
-  ~FramebustBlockFencedFrameTest() override = default;
-
-  content::RenderFrameHost* primary_main_frame_host() {
-    return GetWebContents()->GetPrimaryMainFrame();
-  }
-
- protected:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
-};
-
-IN_PROC_BROWSER_TEST_F(FramebustBlockFencedFrameTest,
-                       FramebustBlocked_FencedFrameNavigation) {
-  EXPECT_TRUE(ExecuteAndCheckBlockedRedirection());
-
-  // Create a fenced frame in the primary main page and ensure that the
-  // framebust UI persists on fenced frame navigation.
-  const GURL fenced_frame_url =
-      embedded_test_server()->GetURL("/fenced_frames/title1.html");
-  content::RenderFrameHost* fenced_frame_rfh =
-      fenced_frame_helper_.CreateFencedFrame(primary_main_frame_host(),
-                                             fenced_frame_url);
-  ASSERT_NE(nullptr, fenced_frame_rfh);
-
-  EXPECT_TRUE(GetFramebustTabHelper()->HasBlockedUrls());
 }

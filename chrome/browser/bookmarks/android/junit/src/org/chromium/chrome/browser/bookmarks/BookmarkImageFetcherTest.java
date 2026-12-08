@@ -11,7 +11,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -33,11 +32,9 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.chrome.browser.page_image_service.ImageServiceBridge;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
@@ -52,15 +49,12 @@ import org.chromium.components.power_bookmarks.PowerBookmarkMeta;
 import org.chromium.components.power_bookmarks.PowerBookmarkMeta.Image;
 import org.chromium.components.power_bookmarks.ShoppingSpecifics;
 import org.chromium.ui.base.TestActivity;
-import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.util.Arrays;
 
 /** Unit tests for {@link BookmarkImageFetcher}. */
-@Batch(Batch.UNIT_TESTS)
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class BookmarkImageFetcherTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -80,20 +74,19 @@ public class BookmarkImageFetcherTest {
 
     @Captor private ArgumentCaptor<Drawable> mDrawableCaptor;
     @Captor private ArgumentCaptor<Pair<Drawable, Drawable>> mFolderDrawablesCaptor;
-    @Captor private ArgumentCaptor<Callback<GURL>> mGURLCallbackCaptor;
-    @Captor private ArgumentCaptor<Callback<Bitmap>> mBitmapCallbackCaptor;
 
     private final BookmarkId mFolderId = new BookmarkId(/* id= */ 1, BookmarkType.NORMAL);
     private final BookmarkId mBookmarkId1 = new BookmarkId(/* id= */ 2, BookmarkType.NORMAL);
     private final BookmarkId mBookmarkId2 = new BookmarkId(/* id= */ 3, BookmarkType.NORMAL);
+    private final BookmarkId mBookmarkId3 = new BookmarkId(/* id= */ 4, BookmarkType.NORMAL);
 
     private final BookmarkItem mFolderItem =
             new BookmarkItem(
                     mFolderId, "Folder", null, true, null, true, false, 0, false, 0, false);
-    private final BookmarkItem mBookmarkItem1 =
+    private final BookmarkItem mAccountBookmark1 =
             new BookmarkItem(
                     mBookmarkId1,
-                    "Bookmark1",
+                    "AccountBookmark1",
                     JUnitTestGURLs.EXAMPLE_URL,
                     false,
                     mFolderId,
@@ -102,11 +95,24 @@ public class BookmarkImageFetcherTest {
                     0,
                     false,
                     0,
-                    false);
-    private final BookmarkItem mBookmarkItem2 =
+                    true);
+    private final BookmarkItem mAccountBookmark2 =
             new BookmarkItem(
                     mBookmarkId2,
-                    "Bookmark1",
+                    "AccountBookmark2",
+                    JUnitTestGURLs.EXAMPLE_URL,
+                    false,
+                    mFolderId,
+                    true,
+                    false,
+                    0,
+                    false,
+                    0,
+                    true);
+    private final BookmarkItem mLocalBookmark =
+            new BookmarkItem(
+                    mBookmarkId3,
+                    "LocalBookmark",
                     JUnitTestGURLs.EXAMPLE_URL,
                     false,
                     mFolderId,
@@ -127,7 +133,7 @@ public class BookmarkImageFetcherTest {
                 .getScenario()
                 .onActivity(
                         (activity) -> {
-                            mActivity = spy(activity);
+                            mActivity = activity;
 
                             // Setup BookmarkModel.
                             doReturn(true).when(mBookmarkModel).doesBookmarkExist(any());
@@ -135,10 +141,10 @@ public class BookmarkImageFetcherTest {
                                     .when(mBookmarkModel)
                                     .getChildIds(mFolderId);
                             doReturn(mFolderItem).when(mBookmarkModel).getBookmarkById(mFolderId);
-                            doReturn(mBookmarkItem1)
+                            doReturn(mAccountBookmark1)
                                     .when(mBookmarkModel)
                                     .getBookmarkById(mBookmarkId1);
-                            doReturn(mBookmarkItem2)
+                            doReturn(mAccountBookmark2)
                                     .when(mBookmarkModel)
                                     .getBookmarkById(mBookmarkId2);
 
@@ -158,20 +164,19 @@ public class BookmarkImageFetcherTest {
                                     .when(mImageServiceBridge)
                                     .fetchImageFor(anyBoolean(), any(), anyInt(), any());
                             doCallback(
-                                            3,
+                                            4,
                                             (FaviconImageCallback callback) ->
                                                     callback.onFaviconAvailable(mBitmap, null))
                                     .when(mFaviconHelper)
-                                    .getForeignFaviconImageForURL(any(), any(), anyInt(), any());
+                                    .getForeignFaviconImageForURL(
+                                            any(), any(), anyInt(), anyBoolean(), any());
                             doCallback(
-                                            3,
+                                            4,
                                             (FaviconImageCallback callback) ->
                                                     callback.onFaviconAvailable(mBitmap, null))
                                     .when(mFaviconHelper)
-                                    .getLocalFaviconImageForURL(any(), any(), anyInt(), any());
-                            doReturn(true)
-                                    .when(mImageServiceBridge)
-                                    .hasConsentToFetchImages(anyBoolean());
+                                    .getLocalFaviconImageForURL(
+                                            any(), any(), anyInt(), anyBoolean(), any());
 
                             mBookmarkImageFetcher =
                                     new BookmarkImageFetcher(
@@ -213,11 +218,11 @@ public class BookmarkImageFetcherTest {
     @Test
     public void testFetchImageForBookmarkWithFaviconFallback() {
         mBookmarkImageFetcher.fetchImageForBookmarkWithFaviconFallback(
-                mBookmarkItem1, 100, mDrawableCallback);
+                mAccountBookmark1, 100, mDrawableCallback);
         verify(mDrawableCallback).onResult(mDrawableCaptor.capture());
         // There shouldn't be any interaction with favicon helper since an image was found.
         verify(mFaviconHelper, times(0))
-                .getForeignFaviconImageForURL(any(), any(), anyInt(), any());
+                .getForeignFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
 
         assertNotNull(mDrawableCaptor.getValue());
     }
@@ -234,7 +239,7 @@ public class BookmarkImageFetcherTest {
 
         doReturn(meta).when(mBookmarkModel).getPowerBookmarkMeta(mBookmarkId1);
         mBookmarkImageFetcher.fetchImageForBookmarkWithFaviconFallback(
-                mBookmarkItem1, 100, mDrawableCallback);
+                mAccountBookmark1, 100, mDrawableCallback);
 
         ArgumentCaptor<ImageFetcher.Params> paramsArgumentCaptor =
                 ArgumentCaptor.forClass(ImageFetcher.Params.class);
@@ -244,8 +249,40 @@ public class BookmarkImageFetcherTest {
         verify(mDrawableCallback).onResult(mDrawableCaptor.capture());
         // There shouldn't be any interaction with favicon helper since an image was found.
         verify(mFaviconHelper, times(0))
-                .getForeignFaviconImageForURL(any(), any(), anyInt(), any());
+                .getForeignFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
 
+        assertNotNull(mDrawableCaptor.getValue());
+    }
+
+    @Test
+    public void testFetchImageForBookmarkWithFaviconFallback_withShoppingSpecifics_nonHttpsUrl() {
+        doReturn(createShoppingMeta("http://shoppingmeta.com/"))
+                .when(mBookmarkModel)
+                .getPowerBookmarkMeta(mBookmarkId1);
+        mBookmarkImageFetcher.fetchImageForBookmarkWithFaviconFallback(
+                mAccountBookmark1, 100, mDrawableCallback);
+
+        // The lead image should be ignored and the image service used instead.
+        verify(mImageFetcher, times(0)).fetchImage(any(), any());
+        verify(mImageServiceBridge).fetchImageFor(anyBoolean(), any(), anyInt(), any());
+
+        verify(mDrawableCallback).onResult(mDrawableCaptor.capture());
+        assertNotNull(mDrawableCaptor.getValue());
+    }
+
+    @Test
+    public void testFetchImageForBookmarkWithFaviconFallback_withShoppingSpecifics_invalidUrl() {
+        doReturn(createShoppingMeta("not a url"))
+                .when(mBookmarkModel)
+                .getPowerBookmarkMeta(mBookmarkId1);
+        mBookmarkImageFetcher.fetchImageForBookmarkWithFaviconFallback(
+                mAccountBookmark1, 100, mDrawableCallback);
+
+        // The lead image should be ignored and the image service used instead.
+        verify(mImageFetcher, times(0)).fetchImage(any(), any());
+        verify(mImageServiceBridge).fetchImageFor(anyBoolean(), any(), anyInt(), any());
+
+        verify(mDrawableCallback).onResult(mDrawableCaptor.capture());
         assertNotNull(mDrawableCaptor.getValue());
     }
 
@@ -260,32 +297,39 @@ public class BookmarkImageFetcherTest {
                 .fetchImageFor(anyBoolean(), any(), anyInt(), any());
 
         mBookmarkImageFetcher.fetchImageForBookmarkWithFaviconFallback(
-                mBookmarkItem1, 100, mDrawableCallback);
+                mAccountBookmark1, 100, mDrawableCallback);
         verify(mDrawableCallback).onResult(mDrawableCaptor.capture());
-        verify(mFaviconHelper).getForeignFaviconImageForURL(any(), any(), anyInt(), any());
+        verify(mFaviconHelper)
+                .getForeignFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
 
         assertNotNull(mDrawableCaptor.getValue());
     }
 
     @Test
     public void testFetchFaviconForBookmark_Foreign() {
-        doReturn(true).when(mImageServiceBridge).hasConsentToFetchImages(anyBoolean());
-
-        mBookmarkImageFetcher.fetchFaviconForBookmark(mBookmarkItem1, mDrawableCallback);
+        mBookmarkImageFetcher.fetchFaviconForBookmark(mAccountBookmark1, mDrawableCallback);
         verify(mDrawableCallback).onResult(mDrawableCaptor.capture());
-        verify(mFaviconHelper).getForeignFaviconImageForURL(any(), any(), anyInt(), any());
+        verify(mFaviconHelper)
+                .getForeignFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
 
         assertNotNull(mDrawableCaptor.getValue());
     }
 
     @Test
     public void testFetchFaviconForBookmark_Local() {
-        doReturn(false).when(mImageServiceBridge).hasConsentToFetchImages(anyBoolean());
-
-        mBookmarkImageFetcher.fetchFaviconForBookmark(mBookmarkItem1, mDrawableCallback);
+        mBookmarkImageFetcher.fetchFaviconForBookmark(mLocalBookmark, mDrawableCallback);
         verify(mDrawableCallback).onResult(mDrawableCaptor.capture());
-        verify(mFaviconHelper).getLocalFaviconImageForURL(any(), any(), anyInt(), any());
+        verify(mFaviconHelper)
+                .getLocalFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
 
         assertNotNull(mDrawableCaptor.getValue());
+    }
+
+    private PowerBookmarkMeta createShoppingMeta(String leadImageUrl) {
+        return PowerBookmarkMeta.newBuilder()
+                .setShoppingSpecifics(
+                        ShoppingSpecifics.newBuilder().setProductClusterId(1234L).build())
+                .setLeadImage(Image.newBuilder().setUrl(leadImageUrl).build())
+                .build();
     }
 }

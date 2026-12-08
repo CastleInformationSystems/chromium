@@ -17,7 +17,9 @@
 #include "components/prefs/testing_pref_store.h"
 #include "components/sync/base/features.h"
 #include "components/sync/test/test_sync_service.h"
+#include "components/sync_preferences/features.h"
 #include "components/sync_preferences/pref_model_associator_client.h"
+#include "components/sync_preferences/syncable_prefs_database.h"
 #include "components/sync_preferences/test_syncable_prefs_database.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -40,6 +42,7 @@ constexpr char kMergeableDictPref2[] = "mergeable.dict.pref2";
 constexpr char kCustomMergePref[] = "custom.merge.pref";
 constexpr char kAlwaysSyncingPriorityPrefName[] =
     "always.syncing.priority.pref";
+constexpr char kAccountScopedPref[] = "account_scoped.pref";
 #if BUILDFLAG(IS_CHROMEOS)
 constexpr char kOsPrefName[] = "os.pref";
 constexpr char kOsPriorityPrefName[] = "os.priority.pref";
@@ -48,40 +51,50 @@ constexpr char kOsPriorityPrefName[] = "os.priority.pref";
 // Assigning an id of 0 to all the test prefs.
 const TestSyncablePrefsDatabase::PrefsMap kSyncablePrefsDatabase = {
     {kPref1,
-     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone}},
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kPref2,
-     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone}},
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kPref3,
-     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone}},
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kPrefName,
-     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone}},
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kPriorityPrefName,
      {0, syncer::PRIORITY_PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kNone}},
+      MergeBehavior::kNone, WriteBehavior::kWriteToBoth}},
     {kHistorySensitivePrefName,
      {0, syncer::PREFERENCES, PrefSensitivity::kSensitiveRequiresHistory,
-      MergeBehavior::kNone}},
+      MergeBehavior::kNone, WriteBehavior::kWriteToBoth}},
     {kMergeableListPref,
      {0, syncer::PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kMergeableListWithRewriteOnUpdate}},
+      MergeBehavior::kMergeableListWithRewriteOnUpdate,
+      WriteBehavior::kWriteToBoth}},
     {kMergeableDictPref1,
      {0, syncer::PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kMergeableDict}},
+      MergeBehavior::kMergeableDict, WriteBehavior::kWriteToBoth}},
     {kMergeableDictPref2,
      {0, syncer::PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kMergeableDict}},
+      MergeBehavior::kMergeableDict, WriteBehavior::kWriteToBoth}},
     {kCustomMergePref,
-     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kCustom}},
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kCustom,
+      WriteBehavior::kWriteToBoth}},
     {kAlwaysSyncingPriorityPrefName,
      {0, syncer::PRIORITY_PREFERENCES,
       PrefSensitivity::kExemptFromUserControlWhileSignedIn,
-      MergeBehavior::kNone}},
+      MergeBehavior::kNone, WriteBehavior::kWriteToBoth}},
+    {kAccountScopedPref,
+     {0, syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToAccountOnly}},
 #if BUILDFLAG(IS_CHROMEOS)
     {kOsPrefName,
-     {0, syncer::OS_PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone}},
+     {0, syncer::OS_PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
+      WriteBehavior::kWriteToBoth}},
     {kOsPriorityPrefName,
      {0, syncer::OS_PRIORITY_PREFERENCES, PrefSensitivity::kNone,
-      MergeBehavior::kNone}},
+      MergeBehavior::kNone, WriteBehavior::kWriteToBoth}},
 #endif  // BUILDFLAG(IS_CHROMEOS)
 };
 
@@ -214,8 +227,6 @@ class DualLayerUserPrefStoreTestBase : public testing::Test {
 class DualLayerUserPrefStoreTest : public DualLayerUserPrefStoreTestBase {
  public:
   DualLayerUserPrefStoreTest() : DualLayerUserPrefStoreTestBase(true) {
-    // TODO(crbug.com/40256875): Add proper test setup to enable and disable
-    // data types appropriately.
     dual_layer_store_->EnableType(syncer::PREFERENCES);
     dual_layer_store_->EnableType(syncer::PRIORITY_PREFERENCES);
 #if BUILDFLAG(IS_CHROMEOS)
@@ -1171,92 +1182,7 @@ TEST_F(DualLayerUserPrefStoreTestForTypes,
   }
 }
 
-class DualLayerUserPrefStoreTestWithoutUseSelectedTypes
-    : public DualLayerUserPrefStoreTestForTypes {
- public:
-  DualLayerUserPrefStoreTestWithoutUseSelectedTypes() {
-    feature_list_.InitAndDisableFeature(
-        syncer::kSyncPreferencesUseSelectedTypes);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-TEST_F(DualLayerUserPrefStoreTestWithoutUseSelectedTypes,
-       ShouldAddOnlyEnabledTypePrefsToAccountStore) {
-  // Enable only PRIORITY_PREFERENCES
-  store()->EnableType(syncer::PRIORITY_PREFERENCES);
-
-  store()->SetValue(kPriorityPrefName, base::Value("priority-value"), 0);
-  store()->SetValue(kPrefName, base::Value("pref-value"), 0);
-
-  ASSERT_TRUE(ValueInStoreIs(*store()->GetAccountPrefStore(), kPriorityPrefName,
-                             "priority-value"));
-  // Regular pref is only added to the local pref store.
-  EXPECT_TRUE(ValueInStoreIsAbsent(*store()->GetAccountPrefStore(), kPrefName));
-  EXPECT_TRUE(
-      ValueInStoreIs(*store()->GetLocalPrefStore(), kPrefName, "pref-value"));
-}
-
-TEST_F(DualLayerUserPrefStoreTestWithoutUseSelectedTypes,
-       ShouldAddPrefsToAccountStoreOnlyAfterEnabled) {
-  store()->SetValue(kPrefName, base::Value("pref-value"), 0);
-
-  // Pref is only added to the local pref store.
-  EXPECT_TRUE(ValueInStoreIsAbsent(*store()->GetAccountPrefStore(), kPrefName));
-  EXPECT_TRUE(
-      ValueInStoreIs(*store()->GetLocalPrefStore(), kPrefName, "pref-value"));
-
-  store()->EnableType(syncer::PREFERENCES);
-  // The pref is not copied to the account store on enable.
-  EXPECT_TRUE(ValueInStoreIsAbsent(*store()->GetAccountPrefStore(), kPrefName));
-
-  store()->SetValue(kPrefName, base::Value("new_value"), 0);
-  // Both stores are updated now.
-  EXPECT_TRUE(
-      ValueInStoreIs(*store()->GetAccountPrefStore(), kPrefName, "new_value"));
-  EXPECT_TRUE(
-      ValueInStoreIs(*store()->GetLocalPrefStore(), kPrefName, "new_value"));
-}
-
-TEST_F(DualLayerUserPrefStoreTestWithoutUseSelectedTypes,
-       ShouldNotSetAccountValueForNotActiveTypesIfNotAlreadyExists) {
-  ASSERT_TRUE(ValueInStoreIsAbsent(*account_store(), kPrefName));
-
-  // Preferences sync is toggled on.
-  store()->SetUserSelectedTypesForTest(
-      {syncer::UserSelectableType::kPreferences});
-  // PREFERENCES type is not active.
-  ASSERT_EQ(0u, store()->GetActiveTypesForTest().count(syncer::PREFERENCES));
-
-  // `kPrefName` is not set to the account store since PREFERENCES type is not
-  // active and the pref does not already exist in the account store.
-  {
-    store()->SetValue(kPrefName, base::Value("new_value1"), 0);
-    EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kPrefName));
-  }
-  {
-    store()->SetValueSilently(kPrefName, base::Value("new_value2"), 0);
-    EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kPrefName));
-  }
-  {
-    base::Value* value = nullptr;
-    ASSERT_TRUE(store()->GetMutableValue(kPrefName, &value));
-    *value = base::Value("new_value3");
-    store()->ReportValueChanged(kPrefName, 0);
-    EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kPrefName));
-  }
-}
-
-class DualLayerUserPrefStoreTestWithUseSelectedTypes
-    : public DualLayerUserPrefStoreTestForTypes {
- private:
-  base::test::ScopedFeatureList feature_list_{
-      syncer::kSyncPreferencesUseSelectedTypes};
-};
-
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldAddPrefsToAccountStoreIfPrefsIsToggledOn) {
   // Preferences sync is toggled on.
   store()->SetUserSelectedTypesForTest(
@@ -1278,7 +1204,7 @@ TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
       ValueInStoreIs(*store()->GetAccountPrefStore(), kPrefName, "pref-value"));
 }
 
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldAddPrefsToAccountStoreOnlyAfterSelected) {
   // Preferences sync is toggled off.
   store()->SetUserSelectedTypesForTest({});
@@ -1304,7 +1230,7 @@ TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
       ValueInStoreIs(*store()->GetLocalPrefStore(), kPrefName, "new_value"));
 }
 
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldSetAccountValueForNotActiveTypesIfNotAlreadyExists) {
   ASSERT_TRUE(ValueInStoreIsAbsent(*account_store(), kPrefName));
 
@@ -1333,7 +1259,7 @@ TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
   }
 }
 
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldSetAccountValueForToggledOffTypesIfAlreadyExists) {
   // Preferences sync is off.
   store()->SetUserSelectedTypesForTest({});
@@ -1357,7 +1283,7 @@ TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
 #if BUILDFLAG(IS_CHROMEOS)
 // Test to verify that the user selected OS types are loaded from a pref in the
 // local store.
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldGetUserSelectedOsTypesFromLocalStore) {
   // Multiple types.
   local_store()->SetValueSilently(kUserSelectedOsTypesPrefName,
@@ -1379,7 +1305,7 @@ TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
 
 // Test to verify that the user selected OS types are stored in a pref in the
 // local store.
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldSetUserSelectedOsTypesToLocalStore) {
   // Multiple types.
   store()->SetUserSelectedOsTypesForTest(syncer::UserSelectableOsTypeSet(
@@ -1398,7 +1324,7 @@ TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
 
 // Test to verify that OS prefs are added to the account store only if the OS
 // preferences type is enabled.
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldAddOsPrefsToAccountStoreIfOsPrefsIsToggledOn) {
   // OS Preferences sync is toggled on.
   store()->SetUserSelectedOsTypesForTest(
@@ -1420,7 +1346,7 @@ TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
                              "pref-value"));
 }
 
-TEST_F(DualLayerUserPrefStoreTestWithUseSelectedTypes,
+TEST_F(DualLayerUserPrefStoreTestForTypes,
        ShouldNotAddOsPrefsToAccountStoreIfOsPrefsIsToggledOff) {
   // OS Preferences sync is toggled off.
   store()->SetUserSelectedOsTypesForTest({});
@@ -1936,65 +1862,6 @@ TEST_F(DualLayerUserPrefStoreMergeTest,
                                      .Set("common_key", "account_value"))));
 }
 
-TEST_F(DualLayerUserPrefStoreMergeTest,
-       ShouldUpdateMergedPrefOnWriteToUnderlyingStoresUsingSetValueSilently) {
-  store()->GetAccountPrefStore()->SetValueSilently(
-      kMergeableDictPref1,
-      base::Value(base::DictValue()
-                      .Set("account_key", "account_value")
-                      .Set("common_key", "account_value")),
-      0);
-  store()->GetLocalPrefStore()->SetValueSilently(
-      kMergeableDictPref1,
-      base::Value(base::DictValue()
-                      .Set("local_key", "local_value")
-                      .Set("common_key", "local_value")),
-      0);
-
-  ASSERT_TRUE(
-      ValueInStoreIs(*store(), kMergeableDictPref1,
-                     base::Value(base::DictValue()
-                                     .Set("account_key", "account_value")
-                                     .Set("local_key", "local_value")
-                                     .Set("common_key", "account_value"))));
-
-  // Update account value.
-  store()->GetAccountPrefStore()->SetValueSilently(
-      kMergeableDictPref1,
-      base::Value(base::DictValue()
-                      // Updated value.
-                      .Set("account_key", "new_account_value")
-                      .Set("common_key", "account_value")),
-      0);
-
-  // Updated account value should reflect in the merged view.
-  EXPECT_TRUE(
-      ValueInStoreIs(*store(), kMergeableDictPref1,
-                     base::Value(base::DictValue()
-                                     // Updated value.
-                                     .Set("account_key", "new_account_value")
-                                     .Set("local_key", "local_value")
-                                     .Set("common_key", "account_value"))));
-
-  // Add new key to local value.
-  store()->GetLocalPrefStore()->SetValueSilently(
-      kMergeableDictPref1,
-      base::Value(base::DictValue()
-                      .Set("local_key", "local_value")
-                      .Set("new_local_key", "local_value")
-                      .Set("common_key", "local_value")),
-      0);
-
-  // Updated local value should reflect in the merged view.
-  EXPECT_TRUE(
-      ValueInStoreIs(*store(), kMergeableDictPref1,
-                     base::Value(base::DictValue()
-                                     .Set("account_key", "new_account_value")
-                                     .Set("local_key", "local_value")
-                                     // New entry.
-                                     .Set("new_local_key", "local_value")
-                                     .Set("common_key", "account_value"))));
-}
 
 TEST_F(DualLayerUserPrefStoreMergeTest,
        ShouldUpdateMergedPrefOnWriteToUnderlyingStoresUsingMutableValue) {
@@ -2084,9 +1951,10 @@ TEST_F(DualLayerUserPrefStoreMergeTest,
                                      .Set("local_key", "local_value")
                                      .Set("common_key", "account_value"))));
 
-  // Remove pref from the account store.
-  store()->GetAccountPrefStore()->RemoveValuesByPrefixSilently(
-      kMergeableDictPref1);
+  // Remove pref from the account store. This is non-silent so it notifies.
+  EXPECT_CALL(observer_, OnPrefValueChanged(kMergeableDictPref1));
+  store()->GetAccountPrefStore()->RemoveValue(kMergeableDictPref1, 0);
+
   EXPECT_TRUE(
       ValueInStoreIs(*store(), kMergeableDictPref1,
                      base::Value(base::DictValue()
@@ -2510,6 +2378,36 @@ TEST_F(DualLayerUserPrefStoreMergeTest,
                              kMergeableDictPref1, new_value));
 }
 
+// Regression test for crbug.com/496990174.
+TEST_F(DualLayerUserPrefStoreTest,
+       UnmergeValueHandlesIncorrectTypeInLocalStore) {
+  store()->GetLocalPrefStore()->SetValueSilently(kMergeableDictPref1,
+                                                 base::Value("not_a_dict"), 0);
+
+  store()->GetAccountPrefStore()->SetValueSilently(
+      kMergeableDictPref1, MakeDict({{"account_key", "account_value"}}), 0);
+
+  base::Value new_dict = MakeDict({{"new_key", "new_value"}});
+  store()->SetValue(kMergeableDictPref1, new_dict.Clone(), 0);
+
+  EXPECT_TRUE(ValueInStoreIs(*store(), kMergeableDictPref1, new_dict));
+}
+
+// Regression test for crbug.com/496990174.
+TEST_F(DualLayerUserPrefStoreTest,
+       UnmergeValueHandlesIncorrectTypeInAccountStore) {
+  store()->GetLocalPrefStore()->SetValueSilently(
+      kMergeableDictPref1, MakeDict({{"local_key", "local_value"}}), 0);
+
+  store()->GetAccountPrefStore()->SetValueSilently(
+      kMergeableDictPref1, base::Value("not_a_dict"), 0);
+
+  base::Value new_dict = MakeDict({{"new_key", "new_value"}});
+  store()->SetValue(kMergeableDictPref1, new_dict.Clone(), 0);
+
+  EXPECT_TRUE(ValueInStoreIs(*store(), kMergeableDictPref1, new_dict));
+}
+
 TEST_F(
     DualLayerUserPrefStoreMergeTest,
     ShouldClearAccountPrefsOnDisableAndNotifyObserversIfEffectiveValueChanges) {
@@ -2563,6 +2461,110 @@ TEST_F(
   EXPECT_TRUE(ValueInStoreIs(*store(), kMergeableDictPref1, dict));
 
   // `observer_` was not notified of any pref change.
+}
+
+// Verifies that the cached merged preference pointer remains stable when
+// underlying stores are updated, both when the effective merged value is
+// unchanged and when it is updated in-place.
+TEST_F(DualLayerUserPrefStoreMergeTest,
+       MergedPrefPointerStabilityOnUnderlyingWrites) {
+  // Initial setup.
+  store()->GetAccountPrefStore()->SetValueSilently(
+      kMergeableDictPref1,
+      base::Value(base::DictValue()
+                      .Set("account_key", "account_value")
+                      .Set("common_key", "account_value")),
+      0);
+  store()->GetLocalPrefStore()->SetValueSilently(
+      kMergeableDictPref1,
+      base::Value(base::DictValue()
+                      .Set("local_key", "local_value")
+                      .Set("common_key", "local_value")),
+      0);
+
+  // Get the merged value.
+  const base::Value* merged_value1 = nullptr;
+  ASSERT_TRUE(store()->GetValue(kMergeableDictPref1, &merged_value1));
+  ASSERT_TRUE(merged_value1);
+
+  // 1. Edge Case: Update local store's conflicting key.
+  // Since account store wins on conflicts, the merged value should NOT change.
+  // Use `SetValue()` (non-silent) so it triggers the observer and cache update.
+  store()->GetLocalPrefStore()->SetValue(
+      kMergeableDictPref1,
+      base::Value(
+          base::DictValue()
+              .Set("local_key", "local_value")
+              .Set("common_key",
+                   "new_local_value")),  // Changed, but overridden by account
+      0);
+
+  const base::Value* merged_value2 = nullptr;
+  ASSERT_TRUE(store()->GetValue(kMergeableDictPref1, &merged_value2));
+
+  // The value should be physically the same object (pointer equality) because
+  // the merged value did not change.
+  EXPECT_EQ(merged_value1, merged_value2);
+
+  // 2. Edge Case: Update account store's key.
+  // This changes the merged value.
+  // Clone the old value to verify it actually changes.
+  base::Value old_value = merged_value2->Clone();
+
+  EXPECT_CALL(observer_, OnPrefValueChanged(kMergeableDictPref1));
+  store()->GetAccountPrefStore()->SetValue(
+      kMergeableDictPref1,
+      base::Value(base::DictValue()
+                      .Set("account_key", "new_account_value")
+                      .Set("common_key", "account_value")),
+      0);
+
+  const base::Value* merged_value3 = nullptr;
+  ASSERT_TRUE(store()->GetValue(kMergeableDictPref1, &merged_value3));
+
+  // The pointer must be EQUAL because the value is updated in-place!
+  EXPECT_EQ(merged_value2, merged_value3);
+  // But the content it points to has changed.
+  EXPECT_NE(old_value, *merged_value3);
+  // The value should be updated.
+  EXPECT_TRUE(
+      ValueInStoreIs(*store(), kMergeableDictPref1,
+                     base::Value(base::DictValue()
+                                     .Set("account_key", "new_account_value")
+                                     .Set("local_key", "local_value")
+                                     .Set("common_key", "account_value"))));
+}
+
+// Verifies that setting the exact same merged preference value via `SetValue()`
+// preserves the cached merged value pointer.
+TEST_F(DualLayerUserPrefStoreMergeTest,
+       MergedPrefPointerStabilityOnSetValueSameValue) {
+  // Initial setup via `SetValueSilently()`.
+  store()->SetValueSilently(
+      kMergeableDictPref1,
+      base::Value(base::DictValue()
+                      .Set("account_key", "account_value")
+                      .Set("local_key", "local_value")
+                      .Set("common_key", "account_value")),
+      0);
+
+  const base::Value* merged_value1 = nullptr;
+  ASSERT_TRUE(store()->GetValue(kMergeableDictPref1, &merged_value1));
+  ASSERT_TRUE(merged_value1);
+
+  // Set the exact same value again.
+  store()->SetValue(kMergeableDictPref1,
+                    base::Value(base::DictValue()
+                                    .Set("account_key", "account_value")
+                                    .Set("local_key", "local_value")
+                                    .Set("common_key", "account_value")),
+                    0);
+
+  const base::Value* merged_value2 = nullptr;
+  ASSERT_TRUE(store()->GetValue(kMergeableDictPref1, &merged_value2));
+
+  // The pointer should be stable.
+  EXPECT_EQ(merged_value1, merged_value2);
 }
 
 using DualLayerUserPrefStoreHistoryOptInTest = DualLayerUserPrefStoreTest;
@@ -3028,13 +3030,7 @@ TEST_F(DualLayerUserPrefStoreHistoryOptInTest,
   store()->RemoveObserver(&observer);
 }
 
-class DualLayerUserPrefStorePriorityPrefDecoupleTest
-    : public DualLayerUserPrefStoreTest {
-  base::test::ScopedFeatureList scoped_feature_list_{
-      syncer::kSyncSupportAlwaysSyncingPriorityPreferences};
-};
-
-TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
+TEST_F(DualLayerUserPrefStoreTest,
        ShouldGetAllowlistedPrefFromAccountStoreIfUserToggleIsOff) {
   store()->SetUserSelectedTypesForTest(syncer::UserSelectableTypeSet());
   account_store()->SetValueSilently(kPriorityPrefName,
@@ -3061,7 +3057,7 @@ TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
               testing::Pointee(testing::Eq("account value")));
 }
 
-TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
+TEST_F(DualLayerUserPrefStoreTest,
        ShouldGetRegularPrefFromAccountStoreIfUserToggleIsOn) {
   store()->SetUserSelectedTypesForTest(syncer::UserSelectableTypeSet(
       {syncer::UserSelectableType::kPreferences}));
@@ -3091,8 +3087,7 @@ TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
               testing::Pointee(testing::Eq("account value")));
 }
 
-TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
-       ShouldObserverUserToggleChange) {
+TEST_F(DualLayerUserPrefStoreTest, ShouldObserverUserToggleChange) {
   syncer::TestSyncService sync_service;
   sync_service.GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false, syncer::UserSelectableTypeSet());
@@ -3130,8 +3125,7 @@ TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
 
 // Test to verify that the user selected types are loaded from a pref in the
 // local store.
-TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
-       ShouldGetUserSelectedTypesFromLocalStore) {
+TEST_F(DualLayerUserPrefStoreTest, ShouldGetUserSelectedTypesFromLocalStore) {
   // Multiple types.
   local_store()->SetValueSilently(kUserSelectedTypesPrefName,
                                   base::Value(base::ListValue()
@@ -3153,8 +3147,7 @@ TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
 
 // Test to verify that the user selected types are stored in a pref in the local
 // store.
-TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
-       ShouldSetUserSelectedTypesToLocalStore) {
+TEST_F(DualLayerUserPrefStoreTest, ShouldSetUserSelectedTypesToLocalStore) {
   // Multiple types.
   store()->SetUserSelectedTypesForTest(
       syncer::UserSelectableTypeSet({syncer::UserSelectableType::kPreferences,
@@ -3174,7 +3167,7 @@ TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
 
 // Test to verify that the user selected types pref is cleared from the local
 // store upon sync stop.
-TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
+TEST_F(DualLayerUserPrefStoreTest,
        ShouldClearUserSelectedTypesIfLocalStoreUponSyncStop) {
   store()->SetUserSelectedTypesForTest(
       syncer::UserSelectableTypeSet({syncer::UserSelectableType::kPreferences,
@@ -3195,6 +3188,166 @@ TEST_F(DualLayerUserPrefStorePriorityPrefDecoupleTest,
 #endif
   EXPECT_TRUE(ValueInStoreIs(*local_store(), kUserSelectedTypesPrefName,
                              base::Value(base::ListValue())));
+}
+
+TEST_F(DualLayerUserPrefStoreTest, ShouldWriteOnlyToAccountStoreWhenSyncing) {
+  store()->SetUserSelectedTypesForTest(
+      {syncer::UserSelectableType::kPreferences});
+
+  // Check SetValue().
+  store()->SetValue(kAccountScopedPref, base::Value("value1"), 0);
+  ASSERT_TRUE(
+      ValueInStoreIs(*store(), kAccountScopedPref, base::Value("value1")));
+  // Should be in account store.
+  EXPECT_TRUE(ValueInStoreIs(*account_store(), kAccountScopedPref,
+                             base::Value("value1")));
+  // Should NOT be in local store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+
+  // Check SetValueSilently().
+  store()->SetValueSilently(kAccountScopedPref, base::Value("value2"), 0);
+  ASSERT_TRUE(
+      ValueInStoreIs(*store(), kAccountScopedPref, base::Value("value2")));
+  // Should be in account store.
+  EXPECT_TRUE(ValueInStoreIs(*account_store(), kAccountScopedPref,
+                             base::Value("value2")));
+  // Should NOT be in local store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+
+  // Check ReportValueChanged().
+  base::Value* value = nullptr;
+  ASSERT_TRUE(store()->GetMutableValue(kAccountScopedPref, &value));
+  *value = base::Value("value3");
+  store()->ReportValueChanged(kAccountScopedPref, 0);
+  // Should be in account store.
+  EXPECT_TRUE(ValueInStoreIs(*account_store(), kAccountScopedPref,
+                             base::Value("value3")));
+  // Should NOT be in local store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+
+  // Check RemoveValue().
+  // Set a value in the local store to verify that it is not removed - note that
+  // can only happen in a buggy scenario since account-scoped prefs should not
+  // be in the local store.
+  local_store()->SetValueSilently(kAccountScopedPref, base::Value("value4"), 0);
+  store()->RemoveValue(kAccountScopedPref, 0);
+  // Should NOT be in account store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kAccountScopedPref));
+  // Should still be in local store.
+  EXPECT_TRUE(ValueInStoreIs(*local_store(), kAccountScopedPref,
+                             base::Value("value4")));
+}
+
+TEST_F(DualLayerUserPrefStoreTest, ShouldNotReadFromLocalStore) {
+  store()->SetUserSelectedTypesForTest(
+      {syncer::UserSelectableType::kPreferences});
+
+  // Set a value in the local store.
+  local_store()->SetValueSilently(kAccountScopedPref,
+                                  base::Value("local_value"), 0);
+
+  // Check GetValue().
+  EXPECT_TRUE(ValueInStoreIsAbsent(*store(), kAccountScopedPref));
+
+  // Check GetMutableValue().
+  EXPECT_FALSE(store()->GetMutableValue(kAccountScopedPref, nullptr));
+
+  // Check GetValues().
+  base::DictValue values = store()->GetValues();
+  EXPECT_FALSE(values.FindByDottedPath(kAccountScopedPref));
+
+  // Now set a value in the account store as well.
+  account_store()->SetValueSilently(kAccountScopedPref,
+                                    base::Value("account_value"), 0);
+
+  // Check GetValue().
+  EXPECT_TRUE(ValueInStoreIs(*store(), kAccountScopedPref, "account_value"));
+
+  // Check GetMutableValue().
+  base::Value* value = nullptr;
+  ASSERT_TRUE(store()->GetMutableValue(kAccountScopedPref, &value));
+  EXPECT_EQ(*value, base::Value("account_value"));
+
+  // Check GetValues().
+  values = store()->GetValues();
+  base::Value* dict_value = values.FindByDottedPath(kAccountScopedPref);
+  ASSERT_TRUE(dict_value);
+  EXPECT_EQ(*dict_value, base::Value("account_value"));
+}
+
+TEST_F(DualLayerUserPrefStoreTest, ShouldNotWriteWhenNotSyncing) {
+  // No types are selected.
+  store()->SetUserSelectedTypesForTest(syncer::UserSelectableTypeSet());
+
+  // Check SetValue().
+  store()->SetValue(kAccountScopedPref, base::Value("value"), 0);
+  // Should not be in any store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*store(), kAccountScopedPref));
+  EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kAccountScopedPref));
+  EXPECT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+
+  // Check SetValueSilently().
+  store()->SetValueSilently(kAccountScopedPref, base::Value("value"), 0);
+  // Should not be in any store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*store(), kAccountScopedPref));
+  EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kAccountScopedPref));
+  EXPECT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+
+  // Check ReportValueChanged().
+  store()->ReportValueChanged(kAccountScopedPref, 0);
+  // Should not be in any store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*store(), kAccountScopedPref));
+  EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kAccountScopedPref));
+  EXPECT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+}
+
+TEST_F(DualLayerUserPrefStoreTest, ShouldClearAccountScopedPrefWhenSyncStops) {
+  store()->SetUserSelectedTypesForTest(
+      {syncer::UserSelectableType::kPreferences});
+
+  store()->SetValue(kAccountScopedPref, base::Value("value"), 0);
+  // Should only be in account store.
+  ASSERT_TRUE(ValueInStoreIs(*account_store(), kAccountScopedPref,
+                             base::Value("value")));
+  ASSERT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+
+  store()->DisableTypeAndClearAccountStore(syncer::PREFERENCES);
+  // Value should be cleared from the account store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*account_store(), kAccountScopedPref));
+  EXPECT_TRUE(ValueInStoreIsAbsent(*store(), kAccountScopedPref));
+}
+
+TEST_F(DualLayerUserPrefStoreTest, ClearAccountScopedPrefsFromLocalStore) {
+  // Directly write account-scoped pref to the local store (simulating a bug or
+  // old state).
+  local_store()->SetValueSilently(kAccountScopedPref,
+                                  base::Value("account_scoped_value"), 0);
+
+  // Directly write a regular pref to the local store to ensure it's NOT
+  // cleared.
+  local_store()->SetValueSilently(kPrefName, base::Value("local_value"), 0);
+
+  EXPECT_TRUE(ValueInStoreIs(*local_store(), kAccountScopedPref,
+                             "account_scoped_value"));
+  EXPECT_TRUE(ValueInStoreIs(*local_store(), kPrefName, "local_value"));
+
+  store()->DisableTypeAndClearAccountStore(syncer::PREFERENCES);
+
+  // The account-scoped pref is cleared only after all data types are disabled.
+  EXPECT_TRUE(ValueInStoreIs(*local_store(), kAccountScopedPref,
+                             "account_scoped_value"));
+
+  store()->DisableTypeAndClearAccountStore(syncer::PRIORITY_PREFERENCES);
+#if BUILDFLAG(IS_CHROMEOS)
+  store()->DisableTypeAndClearAccountStore(syncer::OS_PREFERENCES);
+  store()->DisableTypeAndClearAccountStore(syncer::OS_PRIORITY_PREFERENCES);
+#endif
+
+  // The account-scoped pref should have been cleared from the local store.
+  EXPECT_TRUE(ValueInStoreIsAbsent(*local_store(), kAccountScopedPref));
+
+  // The regular pref should still be there.
+  EXPECT_TRUE(ValueInStoreIs(*local_store(), kPrefName, "local_value"));
 }
 
 }  // namespace

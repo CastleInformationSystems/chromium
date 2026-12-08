@@ -15,7 +15,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS) && BUILDFLAG(USE_CUPS)
 #include "chrome/browser/printing/web_api/web_printing_service_chromeos.h"
-#include "chrome/browser/web_applications/web_app_tab_helper.h"
+#include "chrome/browser/web_applications/web_app_tab_helper.h"  // nogncheck crbug.com/40147906
 #include "content/public/browser/web_contents.h"
 #endif
 
@@ -67,8 +67,8 @@ void CreateWebPrintingServiceForFrame(
   }
   // This class inherits from content::DocumentService<> -- its lifetime is
   // bound to the associated `render_frame_host`.
-  new WebPrintingServiceChromeOS(render_frame_host, std::move(receiver),
-                                 *app_id);
+  base::MakeSelfDeleting<WebPrintingServiceChromeOS>(
+      render_frame_host, std::move(receiver), *app_id);
 #else
   mojo::ReportBadMessage(
       "WebPrinting API is currently supported only on ChromeOS with CUPS "

@@ -114,8 +114,7 @@ TEST_F(NativeMessagingReaderTest, ReaderDestroyedByClosingPipe) {
 #if BUILDFLAG(IS_WIN)
 // This scenario is only a problem on Windows as closing the write pipe there
 // does not trigger the parent process to close the read pipe.
-// TODO(crbug.com/40221037) Disabled because it's flaky.
-TEST_F(NativeMessagingReaderTest, DISABLED_ReaderDestroyedByOwner) {
+TEST_F(NativeMessagingReaderTest, ReaderDestroyedByOwner) {
   WriteMessage("{\"foo\": 42}");
   RunAndWaitForOperationComplete();
   ASSERT_FALSE(on_error_signaled_);
@@ -135,7 +134,7 @@ TEST_F(NativeMessagingReaderTest, SingleGoodMessage) {
   ASSERT_TRUE(message_->is_dict());
   std::optional<int> result = message_->GetDict().FindInt("foo");
   ASSERT_TRUE(result.has_value());
-  ASSERT_EQ(42, result);
+  ASSERT_EQ(result, 42);
 }
 
 TEST_F(NativeMessagingReaderTest, MultipleGoodMessages) {
@@ -156,7 +155,7 @@ TEST_F(NativeMessagingReaderTest, MultipleGoodMessages) {
     ASSERT_TRUE(message_->is_dict());
     std::optional<int> result = message_->GetDict().FindInt("foo");
     ASSERT_TRUE(result.has_value());
-    ASSERT_EQ(42, result);
+    ASSERT_EQ(result, 42);
   }
 
   {
@@ -167,7 +166,7 @@ TEST_F(NativeMessagingReaderTest, MultipleGoodMessages) {
     ASSERT_TRUE(message_->is_dict());
     std::optional<int> result = message_->GetDict().FindInt("bar");
     ASSERT_TRUE(result.has_value());
-    ASSERT_EQ(43, result);
+    ASSERT_EQ(result, 43);
   }
 
   {
@@ -178,7 +177,7 @@ TEST_F(NativeMessagingReaderTest, MultipleGoodMessages) {
     ASSERT_TRUE(message_->is_dict());
     std::optional<int> result = message_->GetDict().FindInt("baz");
     ASSERT_TRUE(result.has_value());
-    ASSERT_EQ(44, result);
+    ASSERT_EQ(result, 44);
   }
 }
 

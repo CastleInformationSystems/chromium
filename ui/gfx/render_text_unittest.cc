@@ -9,8 +9,10 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -22,6 +24,10 @@
 #include "base/i18n/base_i18n_switches.h"
 #include "base/i18n/break_iterator.h"
 #include "base/i18n/char_iterator.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
+#include "base/i18n/test/scoped_icu_locale.h"
+#include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/not_fatal_until.h"
@@ -42,6 +48,7 @@
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkFontStyle.h"
+#include "third_party/skia/include/core/SkString.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/core/SkTextBlob.h"
 #include "third_party/skia/include/core/SkTypeface.h"
@@ -121,13 +128,6 @@ bool IndexInRange(const Range& range, size_t index) {
 std::u16string_view GetSelectedText(RenderText* render_text) {
   return render_text->text().substr(render_text->selection().GetMin(),
                                     render_text->selection().length());
-}
-
-// A test utility function to set the application default text direction.
-void SetRTL(bool rtl) {
-  // Override the current locale/direction.
-  base::i18n::SetICUDefaultLocale(rtl ? "he" : "en");
-  EXPECT_EQ(rtl, base::i18n::IsRTL());
 }
 
 // Execute MoveCursor on the given |render_text| instance for the given
@@ -1398,11 +1398,9 @@ TEST_F(RenderTextTest, ObscuredText) {
       u"hop on pop",  // Check LTR word boundaries.
       u"אב אג בג",    // Check RTL word boundaries.
   });
-  for (size_t i = 0; i < std::size(texts); ++i) {
-    TestVisualCursorMotionInObscuredField(render_text, texts[i],
-                                          SELECTION_NONE);
-    TestVisualCursorMotionInObscuredField(render_text, texts[i],
-                                          SELECTION_RETAIN);
+  for (auto* text : texts) {
+    TestVisualCursorMotionInObscuredField(render_text, text, SELECTION_NONE);
+    TestVisualCursorMotionInObscuredField(render_text, text, SELECTION_RETAIN);
   }
 }
 
@@ -3465,7 +3463,6 @@ TEST_F(RenderTextTest, MoveCursor_UpDown_Cache) {
   render_text->SetMultiline(true);
   EXPECT_EQ(3U, render_text->GetNumLines());
 
-  std::vector<size_t> expected_lines;
   std::vector<Range> expected_range;
 
   // SELECTION_NONE.
@@ -3677,14 +3674,13 @@ TEST_F(RenderTextTest, GetDisplayTextDirection) {
 
   for (size_t i = 0; i < 2; ++i) {
     // Toggle the application default text direction (to try each direction).
-    SetRTL(!base::i18n::IsRTL());
+    base::i18n::ScopedRTLForTesting scoped_rtl(!base::i18n::IsRTL());
 
     // Ensure that directionality modes yield the correct text directions.
-    for (size_t j = 0; j < std::size(cases); j++) {
-      render_text->SetText(cases[j].text);
+    for (auto c : cases) {
+      render_text->SetText(c.text);
       render_text->SetDirectionalityMode(DIRECTIONALITY_FROM_TEXT);
-      EXPECT_EQ(render_text->GetDisplayTextDirection(),
-                cases[j].text_direction);
+      EXPECT_EQ(render_text->GetDisplayTextDirection(), c.text_direction);
       render_text->SetDirectionalityMode(DIRECTIONALITY_FORCE_LTR);
       EXPECT_EQ(render_text->GetDisplayTextDirection(),
                 base::i18n::LEFT_TO_RIGHT);
@@ -3710,7 +3706,7 @@ TEST_F(RenderTextTest, GetDisplayTextDirection) {
 struct GetTextIndexOfLineCase {
   const char* test_name;
   const char16_t* const text;
-  const std::vector<size_t> line_breaks;
+  const std::array<std::optional<size_t>, 5> line_breaks;
   const bool set_word_wrap = false;
   const bool set_obscured = false;
 };
@@ -3736,12 +3732,13 @@ TEST_P(RenderTextTestWithGetTextIndexOfLineCase, GetTextIndexOfLine) {
   }
   render_text->SetObscured(param.set_obscured);
   render_text->SetText(param.text);
-  for (size_t i = 0; i < param.line_breaks.size(); ++i) {
-    EXPECT_EQ(param.line_breaks[i], render_text->GetTextIndexOfLine(i));
+  for (size_t i = 0; i < param.line_breaks.size() && param.line_breaks[i];
+       ++i) {
+    EXPECT_EQ(*param.line_breaks[i], render_text->GetTextIndexOfLine(i));
   }
 }
 
-const GetTextIndexOfLineCase kGetTextIndexOfLineCases[] = {
+constexpr GetTextIndexOfLineCase kGetTextIndexOfLineCases[] = {
     {"emptyString", u"", {0}},
     // The following test strings are three character strings.
     // The word wrap makes each character fall on a new line.
@@ -4458,9 +4455,9 @@ TEST_F(RenderTextTest, EdgeSelectionModels) {
   });
 
   RenderText* render_text = GetRenderText();
-  for (size_t i = 0; i < std::size(cases); i++) {
-    render_text->SetText(cases[i].text);
-    bool ltr = (cases[i].expected_text_direction == base::i18n::LEFT_TO_RIGHT);
+  for (const auto& c : cases) {
+    render_text->SetText(c.text);
+    bool ltr = (c.expected_text_direction == base::i18n::LEFT_TO_RIGHT);
 
     SelectionModel start_edge =
         test_api()->EdgeSelectionModel(ltr ? CURSOR_LEFT : CURSOR_RIGHT);
@@ -4468,7 +4465,7 @@ TEST_F(RenderTextTest, EdgeSelectionModels) {
 
     SelectionModel end_edge =
         test_api()->EdgeSelectionModel(ltr ? CURSOR_RIGHT : CURSOR_LEFT);
-    EXPECT_EQ(end_edge, SelectionModel(cases[i].text.length(), CURSOR_FORWARD));
+    EXPECT_EQ(end_edge, SelectionModel(c.text.length(), CURSOR_FORWARD));
   }
 }
 
@@ -4484,14 +4481,14 @@ TEST_F(RenderTextTest, SelectAll) {
   const bool was_rtl = base::i18n::IsRTL();
 
   for (size_t i = 0; i < 2; ++i) {
-    SetRTL(!base::i18n::IsRTL());
+    base::i18n::ScopedRTLForTesting scoped_rtl(!base::i18n::IsRTL());
     // Test that an empty string produces an empty selection model.
     render_text->SetText(std::u16string());
     EXPECT_EQ(render_text->selection_model(), SelectionModel());
 
     // Test the weak, LTR, RTL, and Bidi string cases.
-    for (size_t j = 0; j < std::size(cases); j++) {
-      render_text->SetText(cases[j]);
+    for (auto* c : cases) {
+      render_text->SetText(c);
       render_text->SelectAll(false);
       EXPECT_EQ(render_text->selection_model(), expected_forwards);
       render_text->SelectAll(true);
@@ -4774,8 +4771,9 @@ TEST_F(RenderTextTest, MAYBE_MoveLeftRightByWordInBidiText) {
       u" abc def hij \u05E1\u05E2\u05E3 \u05E4\u05E5\u05E6"
       u" \u05E7\u05E8\u05E9");
 
-  for (size_t i = 0; i < test.size(); ++i)
-    MoveLeftRightByWordVerifier(render_text, test[i]);
+  for (auto& i : test) {
+    MoveLeftRightByWordVerifier(render_text, i);
+  }
 }
 
 TEST_F(RenderTextTest, MoveLeftRightByWordInBidiText_TestEndOfText) {
@@ -5435,11 +5433,11 @@ TEST_F(RenderTextTest, StringSizeHeight) {
   const FontList& larger_font_list = default_font_list.DeriveWithSizeDelta(24);
   EXPECT_GT(larger_font_list.GetHeight(), default_font_list.GetHeight());
 
-  for (size_t i = 0; i < std::size(cases); i++) {
+  for (const auto& i : cases) {
     ResetRenderTextInstance();
     RenderText* render_text = GetRenderText();
     render_text->SetFontList(default_font_list);
-    render_text->SetText(cases[i]);
+    render_text->SetText(i);
 
     const int height1 = render_text->GetStringSize().height();
     EXPECT_GT(height1, 0);
@@ -5506,8 +5504,7 @@ TEST_F(RenderTextTest, GetTextOffset) {
   // The default horizontal text offset differs for LTR and RTL, and is only set
   // when the RenderText object is created.  This test will check the default in
   // LTR mode, and the next test will check the RTL default.
-  const bool was_rtl = base::i18n::IsRTL();
-  SetRTL(false);
+  base::i18n::ScopedRTLForTesting scoped_rtl(false);
 
   // Reset the render text instance since the locale was changed.
   ResetRenderTextInstance();
@@ -5553,15 +5550,12 @@ TEST_F(RenderTextTest, GetTextOffset) {
   render_text->SetDisplayRect(display_rect);
   offset = render_text->GetLineOffset(0);
   EXPECT_EQ(prev_offset.y() + kEnlargementY, offset.y());
-
-  SetRTL(was_rtl);
 }
 
 TEST_F(RenderTextTest, GetTextOffsetHorizontalDefaultInRTL) {
   // This only checks the default horizontal alignment in RTL mode; all other
   // GetLineOffset(0) attributes are checked by the test above.
-  const bool was_rtl = base::i18n::IsRTL();
-  SetRTL(true);
+  base::i18n::ScopedRTLForTesting scoped_rtl(true);
 
   // Reset the render text instance since the locale was changed.
   ResetRenderTextInstance();
@@ -5576,7 +5570,6 @@ TEST_F(RenderTextTest, GetTextOffsetHorizontalDefaultInRTL) {
   render_text->SetDisplayRect(display_rect);
   Vector2d offset = render_text->GetLineOffset(0);
   EXPECT_EQ(kEnlargement, offset.x());
-  SetRTL(was_rtl);
 }
 
 TEST_F(RenderTextTest, GetTextOffsetVerticalAlignment) {
@@ -5685,9 +5678,9 @@ TEST_F(RenderTextTest, SetDisplayOffset) {
       {ALIGN_CENTER, kEnlargement},
   });
 
-  for (size_t i = 0; i < std::size(small_content_cases); i++) {
-    render_text->SetHorizontalAlignment(small_content_cases[i].alignment);
-    render_text->SetDisplayOffset(small_content_cases[i].offset);
+  for (auto small_content_case : small_content_cases) {
+    render_text->SetHorizontalAlignment(small_content_case.alignment);
+    render_text->SetDisplayOffset(small_content_case.offset);
     EXPECT_EQ(0, render_text->GetUpdatedDisplayOffset().x());
   }
 
@@ -5721,10 +5714,10 @@ TEST_F(RenderTextTest, SetDisplayOffset) {
       {ALIGN_CENTER, kEnlargement, (kEnlargement - 1) / 2},
   });
 
-  for (size_t i = 0; i < std::size(large_content_cases); i++) {
-    render_text->SetHorizontalAlignment(large_content_cases[i].alignment);
-    render_text->SetDisplayOffset(large_content_cases[i].offset);
-    EXPECT_EQ(large_content_cases[i].expected_offset,
+  for (auto large_content_case : large_content_cases) {
+    render_text->SetHorizontalAlignment(large_content_case.alignment);
+    render_text->SetDisplayOffset(large_content_case.offset);
+    EXPECT_EQ(large_content_case.expected_offset,
               render_text->GetUpdatedDisplayOffset().x());
   }
 }
@@ -5769,16 +5762,16 @@ TEST_F(RenderTextTest, SameFontForParentheses) {
   });
 
   RenderText* render_text = GetRenderText();
-  for (size_t i = 0; i < std::size(cases); ++i) {
-    const size_t start_paren_char_index = cases[i].find('(');
+  for (const auto& i : cases) {
+    const size_t start_paren_char_index = i.find('(');
     ASSERT_NE(std::u16string::npos, start_paren_char_index);
-    const size_t end_paren_char_index = cases[i].find(')');
+    const size_t end_paren_char_index = i.find(')');
     ASSERT_NE(std::u16string::npos, end_paren_char_index);
 
-    for (size_t j = 0; j < std::size(punctuation_pairs); ++j) {
-      std::u16string text = cases[i];
-      text[start_paren_char_index] = punctuation_pairs[j].left_char;
-      text[end_paren_char_index] = punctuation_pairs[j].right_char;
+    for (auto punctuation_pair : punctuation_pairs) {
+      std::u16string text = i;
+      text[start_paren_char_index] = punctuation_pair.left_char;
+      text[end_paren_char_index] = punctuation_pair.right_char;
       render_text->SetText(text);
 
       const std::vector<FontSpan> spans = GetFontSpans();
@@ -5840,10 +5833,10 @@ TEST_F(RenderTextTest, SelectWord) {
       {16, 13, 16},
   });
 
-  for (size_t i = 0; i < std::size(cases); ++i) {
-    render_text->SetCursorPosition(cases[i].cursor);
+  for (const auto& i : cases) {
+    render_text->SetCursorPosition(i.cursor);
     render_text->SelectWord();
-    EXPECT_EQ(Range(cases[i].selection_start, cases[i].selection_end),
+    EXPECT_EQ(Range(i.selection_start, i.selection_end),
               render_text->selection());
   }
 }
@@ -5890,7 +5883,6 @@ TEST_F(RenderTextTest, SelectMultipleWords) {
 
 TEST_F(RenderTextTest, DisplayRectShowsCursorLTR) {
   ASSERT_FALSE(base::i18n::IsRTL());
-  ASSERT_FALSE(base::i18n::ICUIsRTL());
 
   RenderText* render_text = GetRenderText();
   render_text->SetText(u"abcdefghijklmnopqrstuvwxzyabcdefg");
@@ -5943,8 +5935,7 @@ TEST_F(RenderTextTest, DisplayRectShowsCursorLTR) {
 
 TEST_F(RenderTextTest, DisplayRectShowsCursorRTL) {
   // Set the application default text direction to RTL.
-  const bool was_rtl = base::i18n::IsRTL();
-  SetRTL(true);
+  base::i18n::ScopedRTLForTesting scoped_rtl(true);
 
   // Reset the render text instance since the locale was changed.
   ResetRenderTextInstance();
@@ -5996,9 +5987,6 @@ TEST_F(RenderTextTest, DisplayRectShowsCursorRTL) {
   EXPECT_EQ(render_text->display_rect().width() - width - 1,
             render_text->GetUpdatedCursorBounds().x());
 
-  // Reset the application default text direction to LTR.
-  SetRTL(was_rtl);
-  EXPECT_EQ(was_rtl, base::i18n::IsRTL());
 }
 
 // Changing colors between or inside ligated glyphs should not break shaping.
@@ -6008,8 +5996,8 @@ TEST_F(RenderTextTest, SelectionKeepsLigatures) {
   RenderText* render_text = GetRenderText();
   render_text->set_selection_color(SK_ColorGREEN);
 
-  for (size_t i = 0; i < std::size(kTestStrings); ++i) {
-    render_text->SetText(kTestStrings[i]);
+  for (auto* test_string : kTestStrings) {
+    render_text->SetText(test_string);
     const int expected_width = render_text->GetStringSize().width();
     render_text->SelectRange({0, 1});
     EXPECT_EQ(expected_width, render_text->GetStringSize().width());
@@ -6478,7 +6466,6 @@ TEST_F(RenderTextTest, Multiline_SurrogatePairsOrCombiningChars) {
   // Below is a Devanagari two-character combining sequence U+0921 U+093F. The
   // sequence forms a single display character and should not be separated.
   const char16_t kCombiningChars[] = {0x921, 0x93F, 0};
-  const std::u16string text_combining(kCombiningChars);
   const int kCombiningCharsWidth =
       GetStringWidth(kCombiningChars, render_text->font_list());
 
@@ -7046,6 +7033,173 @@ TEST_F(RenderTextTest, HarfBuzz_BreakRunsByEmojiVariationSelectors) {
 #endif
 }
 
+// Verifies that text-default emoji (codepoints with the `Emoji` property but
+// not `Emoji_Presentation`) followed by VS-16 still produce a well-formed
+// run with non-zero glyphs. The native gfx::RenderText path explicitly tries
+// the platform color emoji font for these sequences (see ShapeRuns), but if
+// that font is unavailable shaping must fall through to the system text font
+// rather than producing an empty/zero-width run.
+TEST_F(RenderTextTest, HarfBuzz_TextDefaultEmojiVS16ProducesGlyphs) {
+  RenderTextHarfBuzz* render_text = GetRenderText();
+
+  // U+2666 (BLACK DIAMOND SUIT) + U+FE0F: text-default emoji + VS-16.
+  // U+00A9 (COPYRIGHT SIGN) + U+FE0F: same pattern with a BMP symbol.
+  // U+260E (BLACK TELEPHONE) + U+FE0F: covered by another test for run breaks,
+  // here we just assert glyph presence for completeness.
+  for (const char16_t* sequence :
+       {u"\u2666\uFE0F", u"\u00A9\uFE0F", u"\u260E\uFE0F"}) {
+    SCOPED_TRACE(sequence);
+    render_text->SetText(sequence);
+    render_text->SetDisplayRect(Rect(1000, 50));
+    const internal::TextRunList* run_list = GetHarfBuzzRunList();
+    ASSERT_GE(run_list->size(), 1U);
+    size_t total_glyphs = 0;
+    for (const auto& run : run_list->runs()) {
+      total_glyphs += run->shape.glyph_count;
+      EXPECT_EQ(0U, run->CountMissingGlyphs());
+    }
+    EXPECT_GT(total_glyphs, 0U);
+  }
+}
+
+// Returns true when `typeface` is one of the platform color-emoji typefaces
+// the emoji pre-pass in render_text_harfbuzz.cc may route runs through.
+// Mirrors the checks performed by gfx::TypefaceMayRenderColorEmoji.
+bool TypefaceMayRenderColorEmojiForTest(SkTypeface* typeface) {
+  if (!typeface) {
+    return false;
+  }
+
+  if (typeface->getTableSize(SkSetFourByteTag('C', 'O', 'L', 'R')) > 0 ||
+      typeface->getTableSize(SkSetFourByteTag('C', 'B', 'D', 'T')) > 0 ||
+      typeface->getTableSize(SkSetFourByteTag('s', 'b', 'i', 'x')) > 0) {
+    return true;
+  }
+
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
+  // No platform color-emoji font to match by name on these platforms.
+  return false;
+#else
+  // Some color-emoji typefaces (notably Segoe UI Emoji via DirectWrite) don't
+  // expose a color table to Skia, so fall back to matching the known platform
+  // family names. Checking all of them regardless of platform keeps this
+  // simple and is harmless.
+  SkString family_name;
+  typeface->getFamilyName(&family_name);
+  return base::EqualsCaseInsensitiveASCII(family_name.c_str(),
+                                          "Segoe UI Emoji") ||
+         base::EqualsCaseInsensitiveASCII(family_name.c_str(),
+                                          "Apple Color Emoji") ||
+         base::EqualsCaseInsensitiveASCII(family_name.c_str(),
+                                          "Noto Color Emoji");
+#endif
+}
+
+// The emoji pre-pass in RenderTextHarfBuzz::ShapeRuns must route bare
+// default-emoji codepoints (Unicode `Emoji_Presentation=Yes`, no trailing
+// VS-16) through the platform color-emoji typeface so they render in color
+// on native UI surfaces (tab titles, etc.). Without the pre-pass these
+// codepoints can render monochrome on Windows because GetFallbackFont
+// returns Segoe UI Symbol (which has a B&W glyph) instead of Segoe UI Emoji.
+// See crbug.com/519440127.
+TEST_F(RenderTextTest, HarfBuzz_DefaultEmojiCodepointProducesGlyphs) {
+  RenderTextHarfBuzz* render_text = GetRenderText();
+
+  // U+1F004 MAHJONG TILE RED DRAGON: canonical default-emoji codepoint in
+  //   the U+1F000-U+1F02F Mahjong/Domino/Playing-Card block that Windows
+  //   text-font fallback historically mishandled.
+  // U+1F0CF PLAYING CARD BLACK JOKER: same block.
+  // U+1F3B2 GAME DIE: outside the Mahjong block; also Emoji_Presentation=Yes.
+  for (const char16_t* sequence :
+       {u"\xD83C\xDC04", u"\xD83C\xDCCF", u"\xD83C\xDFB2"}) {
+    SCOPED_TRACE(sequence);
+    render_text->SetText(sequence);
+    render_text->SetDisplayRect(Rect(1000, 50));
+    const internal::TextRunList* run_list = GetHarfBuzzRunList();
+    ASSERT_GE(run_list->size(), 1U);
+    size_t total_glyphs = 0;
+    for (const auto& run : run_list->runs()) {
+      total_glyphs += run->shape.glyph_count;
+#if !BUILDFLAG(IS_FUCHSIA)
+      // Fuchsia does not bundle a suitable font to resolve all glyphs.
+      EXPECT_EQ(0U, run->CountMissingGlyphs());
+#endif
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE)
+      // The pre-pass must have routed the run through the platform color
+      // emoji typeface. On Linux/CrOS we can't reliably assert this in tests
+      // because the bot image may not have Noto Color Emoji installed.
+      EXPECT_TRUE(
+          TypefaceMayRenderColorEmojiForTest(run->font_params.skia_face.get()))
+          << "Default-emoji codepoint was not routed through the platform "
+             "color emoji font";
+#endif
+    }
+    EXPECT_GT(total_glyphs, 0U);
+  }
+}
+
+// Locks in the current run-level behavior of the emoji pre-pass: an
+// emoji-default codepoint adjacent to a text-default codepoint in the same
+// Unicode block forms a single run that is shaped entirely with the platform
+// color emoji font. This mirrors the run-level trade-off already accepted for
+// VS-16 sequences (e.g. "\u00A9\uFE0F\u2600" colors the trailing \u2600 too)
+// and Blink's segment-level FontFallbackPriority::kEmojiEmoji. Splitting runs
+// by effective emoji presentation and forcing text-default runs through a text
+// font is left as a possible follow-up; see crbug.com/520656242.
+TEST_F(RenderTextTest,
+       HarfBuzz_MixedDefaultAndTextEmojiInSameRunUsesEmojiPrePass) {
+  RenderTextHarfBuzz* render_text = GetRenderText();
+
+  // U+2614 UMBRELLA WITH RAIN DROPS (Emoji_Presentation=Yes) followed by
+  // U+2600 BLACK SUN WITH RAYS (Emoji_Presentation=No, text-default). Both
+  // live in the Miscellaneous Symbols block (U+2600-U+26FF) and end up in a
+  // single run.
+  render_text->SetText(u"\u2614\u2600");
+  render_text->SetDisplayRect(Rect(1000, 50));
+  const internal::TextRunList* run_list = GetHarfBuzzRunList();
+  ASSERT_EQ(1U, run_list->size())
+      << "Expected a single run; if FindRunBreakingCharacter starts splitting "
+         "on emoji presentation, update this test and the mixed-run guard.";
+  const auto& run = run_list->runs()[0];
+  EXPECT_GT(run->shape.glyph_count, 0U);
+#if !BUILDFLAG(IS_FUCHSIA)
+  // Fuchsia does not bundle a suitable font to resolve all glyphs.
+  EXPECT_EQ(0U, run->CountMissingGlyphs());
+#endif
+}
+
+// Verifies that emoji-default codepoints followed by VS-15 (U+FE0E) route
+// through a non-color-emoji typeface. This is the dual of the VS-16
+// pre-pass: VS-15 explicitly requests text presentation, so the native
+// gfx::RenderText path must refuse to shape such runs with a color-emoji
+// typeface even when one of the system fallback fonts happens to be one.
+TEST_F(RenderTextTest, HarfBuzz_EmojiDefaultVS15PrefersTextPresentation) {
+  RenderTextHarfBuzz* render_text = GetRenderText();
+
+  // U+1F310 GLOBE WITH MERIDIANS: emoji-default; the canonical case from
+  //   https://crbug.com/40800376 / crbug.com/1263737.
+  // U+2600 BLACK SUN WITH RAYS: BMP, text-default in Unicode but routinely
+  //   colored by platform font fallback; VS-15 must still steer away from
+  //   color.
+  // U+2764 HEAVY BLACK HEART: BMP, common in UI strings.
+  for (const char16_t* sequence :
+       {u"\xD83C\xDF10\uFE0E", u"\u2600\uFE0E", u"\u2764\uFE0E"}) {
+    SCOPED_TRACE(sequence);
+    render_text->SetText(sequence);
+    render_text->SetDisplayRect(Rect(1000, 50));
+    const internal::TextRunList* run_list = GetHarfBuzzRunList();
+    ASSERT_GE(run_list->size(), 1U);
+    for (const auto& run : run_list->runs()) {
+#if BUILDFLAG(IS_WIN)
+      EXPECT_EQ(0U, run->CountMissingGlyphs()) << "VS-15 run rendered as tofu";
+#endif
+      EXPECT_FALSE(
+          TypefaceMayRenderColorEmojiForTest(run->font_params.skia_face.get()))
+          << "VS-15 run was shaped with a color-emoji typeface";
+    }
+  }
+}
+
 TEST_F(RenderTextTest, HarfBuzz_OrphanedVariationSelector) {
   RenderTextHarfBuzz* render_text = GetRenderText();
 
@@ -7331,8 +7485,8 @@ TEST_F(RenderTextTest, GlyphBounds) {
       {u"asdf 1234 qwer", u"\u0647\u0654", u"\u0645\u0631\u062D\u0628\u0627"});
   RenderText* render_text = GetRenderText();
 
-  for (size_t i = 0; i < std::size(kTestStrings); ++i) {
-    render_text->SetText(kTestStrings[i]);
+  for (auto* test_string : kTestStrings) {
+    render_text->SetText(test_string);
 
     for (size_t j = 0; j < render_text->text().length(); ++j)
       EXPECT_FALSE(render_text->GetCursorSpan(Range(j, j + 1)).is_empty());
@@ -7751,7 +7905,8 @@ TEST_F(RenderTextTest, CJKFontWithLocale) {
 
   std::set<std::string> tested_font_names;
   for (const auto* locale : kLocaleTests) {
-    base::i18n::SetICUDefaultLocale(locale);
+    base::i18n::ScopedDefaultIcuLocale scoped_locale(
+        base::i18n::GetLanguageTagFromString(locale).value());
     ResetRenderTextInstance();
 
     RenderTextHarfBuzz* render_text = GetRenderText();
@@ -9219,6 +9374,54 @@ TEST_F(RenderTextTest, Clusterfuzz_Issue_1193815) {
   render_text->Draw(canvas());
 }
 
+class SkiaTextRendererTest : public testing::Test, public SkCanvas {
+ protected:
+  SkiaTextRendererTest()
+      : SkCanvas(100, 100),
+        canvas_(recorder_.beginRecording(), 1.0f),
+        renderer_(&canvas_) {}
+
+  void onDrawRect(const SkRect& rect, const SkPaint& paint) override {
+    rects_.push_back(rect);
+  }
+
+  internal::SkiaTextRenderer* renderer() { return &renderer_; }
+
+  const std::vector<SkRect>& GetDrawnRects() {
+    recorder_.finishRecordingAsPicture().Playback(this);
+    return rects_;
+  }
+
+ private:
+  cc::PaintRecorder recorder_;
+  Canvas canvas_;
+  internal::SkiaTextRenderer renderer_;
+  std::vector<SkRect> rects_;
+};
+
+// Ensure underline thickness is clamped to at least 1.0f on small fonts to
+// prevent faint subpixel lines. See crbug.com/553093012.
+TEST_F(SkiaTextRendererTest, DrawUnderlineMinimumThickness) {
+  // Font size 11px: 11 * (1/18) = 0.61px, clamps to 1.0f.
+  renderer()->SetTextSize(11);
+  renderer()->DrawUnderline(0, 0, 100);
+
+  // Font size 36px: 36 * (1/18) = 2.0px, not clamped.
+  renderer()->SetTextSize(36);
+  renderer()->DrawUnderline(0, 0, 100);
+
+  // Font size 11px with thickness_factor = 2.0: 1.22px, not clamped.
+  renderer()->SetTextSize(11);
+  renderer()->DrawUnderline(0, 0, 100, 2.0f);
+
+  const auto& rects = GetDrawnRects();
+  ASSERT_EQ(rects.size(), 3u);
+  EXPECT_FLOAT_EQ(rects[0].height(), 1.0f);
+  EXPECT_FLOAT_EQ(rects[1].height(), 2.0f);
+  EXPECT_FLOAT_EQ(rects[2].height(),
+                  11.0f * 2.0f * RenderText::kLineThicknessFactor);
+}
+
 class RenderTextDirectionTest
     : public testing::Test,
       public testing::WithParamInterface<std::string> {
@@ -9237,7 +9440,7 @@ class RenderTextDirectionTest
  private:
   void SetUp() override {
     // Set default locale to a LTR language.
-    base::i18n::SetICUDefaultLocale("en");
+    locale_override_.emplace(base::i18n::GetKnownLanguageTag("en"));
 
     if (!GetParam().empty()) {
       base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
@@ -9248,6 +9451,7 @@ class RenderTextDirectionTest
     test_api_ = std::make_unique<test::RenderTextTestApi>(render_text_.get());
   }
 
+  std::optional<base::i18n::ScopedDefaultIcuLocale> locale_override_;
   std::unique_ptr<RenderTextHarfBuzz> render_text_;
   std::unique_ptr<test::RenderTextTestApi> test_api_;
 };

@@ -79,6 +79,7 @@ void WorkerIdSet::Add(const WorkerId& worker_id,
                       content::BrowserContext* context) {
   // We should not try to register the same WorkerId multiple times.
   CHECK(!Contains(worker_id));
+  CHECK(worker_id.start_token.has_value());
 
   std::vector<WorkerId> previous_worker_ids =
       GetAllForExtension(worker_id.extension_id);
@@ -159,7 +160,7 @@ std::vector<WorkerId> WorkerIdSet::GetAllForExtension(
 }
 
 bool WorkerIdSet::Contains(const WorkerId& worker_id) const {
-  return workers_.count(worker_id) != 0;
+  return workers_.contains(worker_id);
 }
 
 std::vector<WorkerId> WorkerIdSet::GetAllForExtension(

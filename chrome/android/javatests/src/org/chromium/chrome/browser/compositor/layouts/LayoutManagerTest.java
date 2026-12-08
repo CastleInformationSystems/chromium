@@ -4,12 +4,15 @@
 
 package org.chromium.chrome.browser.compositor.layouts;
 
+import static org.mockito.Mockito.when;
+
 import static org.chromium.base.test.util.Batch.PER_CLASS;
-import static org.chromium.base.test.util.Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE;
 import static org.chromium.ui.test.util.ViewUtils.createMotionEvent;
 
 import android.content.Context;
+import android.os.SystemClock;
 import android.view.ContextThemeWrapper;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.MotionEvent.PointerCoords;
 import android.view.MotionEvent.PointerProperties;
@@ -41,13 +44,12 @@ import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.hub.HubLayoutDependencyHolder;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
@@ -60,23 +62,24 @@ import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tab_ui.TabSwitcher;
+import org.chromium.chrome.browser.tabmodel.OverridableTabCount;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
-import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
+import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.ui.edge_to_edge.NoOpTopInsetProvider;
-import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel.MockTabModelDelegate;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModelSelector;
+import org.chromium.components.browser_ui.util.motion.MotionEventTestUtils;
 import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.ScrollDirection;
 import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.SwipeHandler;
+import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.base.DeviceFormFactor;
 
 import java.util.concurrent.TimeoutException;
@@ -94,19 +97,20 @@ public class LayoutManagerTest implements MockTabModelDelegate {
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    @Mock private TopUiThemeColorProvider mTopUiThemeColorProvider;
+    @Mock private ToolbarThemeColorProvider mToolbarThemeColorProvider;
     @Mock private HubLayoutDependencyHolder mHubLayoutDependencyHolder;
     @Mock private TabWindowManager mTabWindowManager;
     @Mock private ToolbarManager mToolbarManager;
-    @Mock private ViewGroup mContentView;
-    @Mock private CompositorViewHolder mCompositorViewHolder;
+    @Mock private OverridableTabCount mOverridableTabCount;
 
+    private ViewGroup mContentView;
     private NonNullObservableSupplier<CompositorViewHolder> mCompositorViewHolderSupplier;
     private TabModelSelector mTabModelSelector;
     private OneshotSupplierImpl<TabSwitcher> mTabSwitcherSupplier;
     private Supplier<TabModelSelector> mTabModelSelectorSupplier;
     private LayoutManagerChrome mManager;
     private LayoutManagerChromePhone mManagerPhone;
+    private TabContentManager mTabContentManager;
 
     private final PointerProperties[] mProperties = new PointerProperties[2];
     private final PointerCoords[] mPointerCoords = new PointerCoords[2];
@@ -136,11 +140,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
         mPointerCoords[1].y = 0;
         mPointerCoords[1].pressure = 1;
         mPointerCoords[1].size = 1;
-    }
-
-    private void setAccessibilityEnabledForTesting(Boolean value) {
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> ChromeAccessibilityUtil.get().setAccessibilityEnabledForTesting(value));
     }
 
     /**
@@ -179,11 +178,13 @@ public class LayoutManagerTest implements MockTabModelDelegate {
             int standardIndexSelected,
             int incognitoIndexSelected,
             boolean incognitoSelected) {
-        mCompositorViewHolderSupplier = ObservableSuppliers.createNonNull(mCompositorViewHolder);
         Context context =
                 new ContextThemeWrapper(
                         ApplicationProvider.getApplicationContext(),
                         R.style.Theme_BrowserUI_DayNight);
+        mCompositorViewHolderSupplier =
+                ObservableSuppliers.createNonNull(
+                        new CompositorViewHolder(context, /* attrs= */ null));
 
         mDpToPx = context.getResources().getDisplayMetrics().density;
 
@@ -201,12 +202,13 @@ public class LayoutManagerTest implements MockTabModelDelegate {
             TabModelUtils.setIndex(mTabModelSelector.getModel(true), incognitoIndexSelected);
         }
         mTabModelSelector.selectModel(incognitoSelected);
-        Assert.assertNotNull(mTabModelSelector.getCurrentTabGroupModelFilter());
 
         LayoutManagerHost layoutManagerHost = new MockLayoutHost(context);
-        TabContentManager tabContentManager =
-                new TabContentManager(context, null, false, null, mTabWindowManager);
-        tabContentManager.initWithNative();
+        if (mTabContentManager != null) {
+            mTabContentManager.destroy();
+        }
+        mTabContentManager = new TabContentManager(context, null, false, null, mTabWindowManager);
+        mTabContentManager.initWithNative();
 
         // Build a fake content container
         FrameLayout parentContainer = new FrameLayout(context);
@@ -216,7 +218,11 @@ public class LayoutManagerTest implements MockTabModelDelegate {
         SettableMonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier =
                 ObservableSuppliers.createMonotonic();
 
-        mTabSwitcherSupplier = new OneshotSupplierImpl();
+        mTabSwitcherSupplier = new OneshotSupplierImpl<>();
+        mContentView = new FrameLayout(context);
+        when(mToolbarManager.getNtpSearchBoxTransitionPercentageSupplier())
+                .thenReturn(ObservableSuppliers.createNonNull(0f));
+        when(mToolbarManager.getOverridableTabCount()).thenReturn(mOverridableTabCount);
         mManagerPhone =
                 new LayoutManagerChromePhone(
                         layoutManagerHost,
@@ -224,15 +230,16 @@ public class LayoutManagerTest implements MockTabModelDelegate {
                         mTabSwitcherSupplier,
                         mTabModelSelectorSupplier,
                         tabContentManagerSupplier,
-                        () -> mTopUiThemeColorProvider,
+                        () -> mToolbarThemeColorProvider,
                         mHubLayoutDependencyHolder,
                         mCompositorViewHolderSupplier,
                         mContentView,
                         mToolbarManager,
                         mScrimVisibilitySupplier,
-                        new NoOpTopInsetProvider());
+                        new NoOpTopInsetProvider(),
+                        ObservableSuppliers.alwaysNull());
 
-        tabContentManagerSupplier.set(tabContentManager);
+        tabContentManagerSupplier.set(mTabContentManager);
         mManager = mManagerPhone;
         CompositorAnimationHandler.setTestingMode(true);
         mManager.init(
@@ -240,7 +247,7 @@ public class LayoutManagerTest implements MockTabModelDelegate {
                 null,
                 null,
                 null,
-                mTopUiThemeColorProvider,
+                mToolbarThemeColorProvider,
                 ObservableSuppliers.alwaysZero());
         initializeMotionEvent();
     }
@@ -272,12 +279,13 @@ public class LayoutManagerTest implements MockTabModelDelegate {
             TabModelUtils.setIndex(mTabModelSelector.getModel(true), incognitoIndexSelected);
         }
         mTabModelSelector.selectModel(incognitoSelected);
-        Assert.assertNotNull(mTabModelSelector.getCurrentTabGroupModelFilter());
 
         LayoutManagerHost layoutManagerHost = new MockLayoutHost(context);
-        TabContentManager tabContentManager =
-                new TabContentManager(context, null, false, null, mTabWindowManager);
-        tabContentManager.initWithNative();
+        if (mTabContentManager != null) {
+            mTabContentManager.destroy();
+        }
+        mTabContentManager = new TabContentManager(context, null, false, null, mTabWindowManager);
+        mTabContentManager.initWithNative();
 
         // Build a fake content container
         FrameLayout parentContainer = new FrameLayout(context);
@@ -287,7 +295,7 @@ public class LayoutManagerTest implements MockTabModelDelegate {
         SettableMonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier =
                 ObservableSuppliers.createMonotonic();
 
-        mTabSwitcherSupplier = new OneshotSupplierImpl();
+        mTabSwitcherSupplier = new OneshotSupplierImpl<>();
         mManager =
                 new LayoutManagerChrome(
                         layoutManagerHost,
@@ -295,10 +303,10 @@ public class LayoutManagerTest implements MockTabModelDelegate {
                         mTabSwitcherSupplier,
                         mTabModelSelectorSupplier,
                         tabContentManagerSupplier,
-                        () -> mTopUiThemeColorProvider,
+                        () -> mToolbarThemeColorProvider,
                         mHubLayoutDependencyHolder);
 
-        tabContentManagerSupplier.set(tabContentManager);
+        tabContentManagerSupplier.set(mTabContentManager);
         mManagerPhone = null;
         CompositorAnimationHandler.setTestingMode(true);
         mManager.init(
@@ -306,7 +314,7 @@ public class LayoutManagerTest implements MockTabModelDelegate {
                 null,
                 null,
                 null,
-                mTopUiThemeColorProvider,
+                mToolbarThemeColorProvider,
                 ObservableSuppliers.alwaysZero());
         initializeMotionEvent();
     }
@@ -315,7 +323,7 @@ public class LayoutManagerTest implements MockTabModelDelegate {
     @SmallTest
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
+    @Restriction(DeviceFormFactor.PHONE)
     public void testCreation() {
         // Initialize with 1 tab to avoid hub initialization with 0 tabs.
         initializeLayoutManagerPhone(1, 0);
@@ -323,7 +331,45 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
+    @Feature({"Android-TabSwitcher"})
+    @UiThreadTest
+    public void testIsSwipeEnabled() {
+        initializeLayoutManagerPhone(1, 0);
+        SwipeHandler eventHandler = mManager.getToolbarSwipeHandler();
+        Assert.assertNotNull("LayoutManager#getToolbarSwipeHandler() returned null", eventHandler);
+
+        // Test touch event.
+        long time = SystemClock.uptimeMillis();
+        MotionEvent touchEvent =
+                MotionEventTestUtils.createMotionEvent(
+                        time,
+                        time,
+                        MotionEvent.ACTION_DOWN,
+                        0.f,
+                        0.f,
+                        InputDevice.SOURCE_TOUCHSCREEN,
+                        MotionEvent.TOOL_TYPE_FINGER);
+        Assert.assertTrue(
+                "Swipe should be enabled for touch events",
+                eventHandler.isSwipeEnabled(ScrollDirection.LEFT, touchEvent));
+
+        // Test mouse event.
+        MotionEvent mouseEvent =
+                MotionEventTestUtils.createMotionEvent(
+                        time,
+                        time,
+                        MotionEvent.ACTION_DOWN,
+                        0.f,
+                        0.f,
+                        InputDevice.SOURCE_MOUSE,
+                        MotionEvent.TOOL_TYPE_MOUSE);
+        Assert.assertFalse(
+                "Swipe should be disabled for mouse events",
+                eventHandler.isSwipeEnabled(ScrollDirection.LEFT, mouseEvent));
+    }
+
+    @Test
+    @SmallTest
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipeOnlyTab() {
@@ -335,7 +381,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipeOnlyTabIncognito() {
@@ -347,7 +392,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipeNextTab() {
@@ -358,7 +402,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipePrevTab() {
@@ -369,7 +412,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipeNextTabNone() {
@@ -380,7 +422,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipePrevTabNone() {
@@ -391,7 +432,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipeNextTabIncognito() {
@@ -402,7 +442,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipePrevTabIncognito() {
@@ -413,7 +452,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipeNextTabNoneIncognito() {
@@ -424,7 +462,6 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @SmallTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
     @Feature({"Android-TabSwitcher"})
     @UiThreadTest
     public void testToolbarSideSwipePrevTabNoneIncognito() {
@@ -504,24 +541,22 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @MediumTest
-    @Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
+    @Restriction(DeviceFormFactor.PHONE)
     @Feature({"Android-TabSwitcher"})
-    @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
     public void testHubTabSwitcherLayout_Enabled() throws Exception {
         launchedChromeAndEnterTabSwitcher();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    Assert.assertEquals(LayoutType.TAB_SWITCHER, getActiveLayout().getLayoutType());
+                    Assert.assertEquals(LayoutType.HUB, getActiveLayout().getLayoutType());
                 });
 
-        // See https://crbug.com/1522983 this shouldn't crash.
+        // See https://crbug.com/41495937 this shouldn't crash.
         showTabSwitcherLayout();
     }
 
     // TODO(crbug.com/40141330): Update the test to use assertThat for better failure message.
     @Test
     @MediumTest
-    @Restriction(DeviceFormFactor.PHONE)
     public void testLayoutObserverNotification_ShowAndHide_ToolbarSwipe() throws TimeoutException {
         LayoutObserverCallbackHelper startedShowingCallback = new LayoutObserverCallbackHelper();
         LayoutObserverCallbackHelper finishedShowingCallback = new LayoutObserverCallbackHelper();
@@ -571,7 +606,7 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "crbug.com/1216438, crbug.com/1139943")
+    @DisabledTest(message = "crbug.com/40770485, crbug.com/40726298")
     public void testLayoutObserverNotification_ShowAndHide_TabSwitcher() throws TimeoutException {
         LayoutObserverCallbackHelper startedShowingCallback = new LayoutObserverCallbackHelper();
         LayoutObserverCallbackHelper finishedShowingCallback = new LayoutObserverCallbackHelper();
@@ -586,14 +621,13 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mManager.showLayout(LayoutType.TAB_SWITCHER, true);
+                    mManager.showLayout(LayoutType.HUB, true);
 
                     Assert.assertTrue(
                             "layoutManager is way too long to end motion",
                             simulateTime(mManager, 1000));
-                    Assert.assertEquals(
-                            LayoutType.TAB_SWITCHER, mManager.getActiveLayout().getLayoutType());
-                    Assert.assertTrue(mManager.isLayoutVisible(LayoutType.TAB_SWITCHER));
+                    Assert.assertEquals(LayoutType.HUB, mManager.getActiveLayout().getLayoutType());
+                    Assert.assertTrue(mManager.isLayoutVisible(LayoutType.HUB));
                 });
 
         // The |startedShowingCallback| callCount 0 is reserved for the default layout during
@@ -603,10 +637,10 @@ public class LayoutManagerTest implements MockTabModelDelegate {
         // TODO(crbug.com/40141330): update the callCount when LayoutManager explicitly hide the old
         // layout.
         startedShowingCallback.waitForCallback(1);
-        Assert.assertEquals(LayoutType.TAB_SWITCHER, startedShowingCallback.layoutType);
+        Assert.assertEquals(LayoutType.HUB, startedShowingCallback.layoutType);
 
         finishedShowingCallback.waitForCallback(0);
-        Assert.assertEquals(LayoutType.TAB_SWITCHER, finishedShowingCallback.layoutType);
+        Assert.assertEquals(LayoutType.HUB, finishedShowingCallback.layoutType);
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -619,10 +653,10 @@ public class LayoutManagerTest implements MockTabModelDelegate {
                 });
 
         startedHidingCallback.waitForCallback(0);
-        Assert.assertEquals(LayoutType.TAB_SWITCHER, startedHidingCallback.layoutType);
+        Assert.assertEquals(LayoutType.HUB, startedHidingCallback.layoutType);
 
         finishedHidingCallback.waitForCallback(0);
-        Assert.assertEquals(LayoutType.TAB_SWITCHER, finishedHidingCallback.layoutType);
+        Assert.assertEquals(LayoutType.HUB, finishedHidingCallback.layoutType);
 
         startedShowingCallback.waitForCallback(2);
         Assert.assertEquals(LayoutType.BROWSING, startedShowingCallback.layoutType);
@@ -644,28 +678,28 @@ public class LayoutManagerTest implements MockTabModelDelegate {
                             new LayoutStateProvider.LayoutStateObserver() {
                                 @Override
                                 public void onStartedShowing(int layoutType) {
-                                    Log.d(TAG, "Started to show: " + layoutType);
+                                    Log.d(TAG, "Started to show: %d", layoutType);
                                     startedShowingCallback.layoutType = layoutType;
                                     startedShowingCallback.notifyCalled();
                                 }
 
                                 @Override
                                 public void onFinishedShowing(int layoutType) {
-                                    Log.d(TAG, "Finished showing: " + layoutType);
+                                    Log.d(TAG, "Finished showing: %d", layoutType);
                                     finishedShowingCallback.layoutType = layoutType;
                                     finishedShowingCallback.notifyCalled();
                                 }
 
                                 @Override
                                 public void onStartedHiding(int layoutType) {
-                                    Log.d(TAG, "Started to hide: " + layoutType);
+                                    Log.d(TAG, "Started to hide: %d", layoutType);
                                     startedHidingCallback.layoutType = layoutType;
                                     startedHidingCallback.notifyCalled();
                                 }
 
                                 @Override
                                 public void onFinishedHiding(int layoutType) {
-                                    Log.d(TAG, "Finished hiding: " + layoutType);
+                                    Log.d(TAG, "Finished hiding: %d", layoutType);
                                     finishedHidingCallback.layoutType = layoutType;
                                     finishedHidingCallback.notifyCalled();
                                 }
@@ -698,7 +732,14 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     @After
     public void tearDown() {
-        setAccessibilityEnabledForTesting(null);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    if (mTabContentManager != null) {
+                        mTabContentManager.destroy();
+                        mTabContentManager = null;
+                    }
+                    AccessibilityStateTestHelper.uninitializeForTesting();
+                });
     }
 
     private void launchedChromeAndEnterTabSwitcher() {
@@ -714,7 +755,7 @@ public class LayoutManagerTest implements MockTabModelDelegate {
 
     private void showTabSwitcherLayout() {
         LayoutTestUtils.startShowingAndWaitForLayout(
-                getLayoutManagerChrome(), LayoutType.TAB_SWITCHER, false);
+                getLayoutManagerChrome(), LayoutType.HUB, false);
     }
 
     private Layout getActiveLayout() {

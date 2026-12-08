@@ -8,8 +8,6 @@ import android.app.Activity;
 import android.view.View;
 import android.widget.FrameLayout;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -25,9 +23,7 @@ import org.chromium.base.test.util.CallbackHelper;
 
 /** Tests for {@link LoadingView}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowView.class})
+@Config(shadows = {ShadowView.class})
 public class LoadingViewTest {
     static class TestObserver implements LoadingView.Observer {
         public final CallbackHelper showLoadingCallback = new CallbackHelper();
@@ -71,7 +67,6 @@ public class LoadingViewTest {
     }
 
     @Test
-    @SmallTest
     public void testLoadingFast() {
         mLoadingView.showLoadingUi();
         Assert.assertEquals(
@@ -111,7 +106,6 @@ public class LoadingViewTest {
     }
 
     @Test
-    @SmallTest
     public void testLoadingSlow() {
         mLoadingView.showLoadingUi();
         Assert.assertEquals(
@@ -168,7 +162,6 @@ public class LoadingViewTest {
     }
 
     @Test
-    @SmallTest
     public void testLoadingSkipDelay() {
         mLoadingView.showLoadingUi(/* skipDelay= */ true);
         Assert.assertEquals(
@@ -179,5 +172,26 @@ public class LoadingViewTest {
                 "showLoadingCallback2 should be executed as soon as showLoadingUi is called.",
                 1,
                 mTestObserver2.showLoadingCallback.getCallCount());
+    }
+
+    @Test
+    public void testHideLoadingSkipDelay() {
+        mLoadingView.showLoadingUi();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+        Assert.assertEquals(View.VISIBLE, mLoadingView.getVisibility());
+
+        mLoadingView.hideLoadingUi(/* skipDelay= */ true);
+        Assert.assertEquals(
+                "Progress bar should be hidden immediately.",
+                View.GONE,
+                mLoadingView.getVisibility());
+        Assert.assertEquals(
+                "hideLoadingCallback1 should be executed immediately.",
+                1,
+                mTestObserver1.hideLoadingCallback.getCallCount());
+        Assert.assertEquals(
+                "hideLoadingCallback2 should be executed immediately.",
+                1,
+                mTestObserver2.hideLoadingCallback.getCallCount());
     }
 }

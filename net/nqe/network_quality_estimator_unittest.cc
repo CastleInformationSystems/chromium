@@ -13,24 +13,28 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/check_op.h"
-#include "base/containers/adapters.h"
 #include "base/metrics/histogram_samples.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "net/base/load_flags.h"
+#include "net/base/network_activity_monitor.h"
 #include "net/base/network_change_notifier.h"
+#include "net/dns/mock_host_resolver.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_response_info.h"
 #include "net/http/http_status_code.h"
@@ -165,7 +169,7 @@ class TestRTTObserver : public NetworkQualityEstimator::RTTObserver {
 
   // Returns the last received RTT observation that has source set to `source`.
   base::TimeDelta last_rtt(NetworkQualityObservationSource source) {
-    for (const auto& observation : base::Reversed(observations_)) {
+    for (const auto& observation : std::views::reverse(observations_)) {
       if (observation.source == source)
         return base::Milliseconds(observation.rtt_ms);
     }
@@ -231,10 +235,11 @@ TEST_F(NetworkQualityEstimatorTest, TestKbpsRTTUpdates) {
   context_builder->SuppressSettingSocketPerformanceWatcherFactoryForTesting();
   auto context = context_builder->Build();
 
-  std::unique_ptr<URLRequest> request(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                        net::LOAD_DISABLE_CACHE);
   request->Start();
   test_delegate.RunUntilComplete();
 
@@ -275,10 +280,11 @@ TEST_F(NetworkQualityEstimatorTest, TestKbpsRTTUpdates) {
   histogram_tester.ExpectBucketCount(
       "NQE.RTT.ObservationSource", NETWORK_QUALITY_OBSERVATION_SOURCE_HTTP, 1);
 
-  std::unique_ptr<URLRequest> request2(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request2->SetLoadFlags(request2->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request2(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request2->SetLoadFlags(request2->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                         net::LOAD_DISABLE_CACHE);
   request2->Start();
   test_delegate.RunUntilComplete();
 
@@ -299,10 +305,11 @@ TEST_F(NetworkQualityEstimatorTest, TestKbpsRTTUpdates) {
   EXPECT_FALSE(
       estimator.GetRecentDownlinkThroughputKbps(base::TimeTicks(), &kbps));
 
-  std::unique_ptr<URLRequest> request3(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request3->SetLoadFlags(request2->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request3(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request3->SetLoadFlags(request3->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                         net::LOAD_DISABLE_CACHE);
   request3->Start();
   test_delegate.RunUntilComplete();
 
@@ -348,10 +355,11 @@ TEST_F(NetworkQualityEstimatorTest, Caching) {
     // the beginning of the second request from the network traffic observed
     // from the first request.
     for (size_t i = 0; i < 2; ++i) {
-      std::unique_ptr<URLRequest> request(
-          context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                                 &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-      request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+      std::unique_ptr<URLRequest> request(context->CreateRequest(
+          estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+          TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+      request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                            net::LOAD_DISABLE_CACHE);
       request->Start();
       test_delegate.RunUntilComplete();
     }
@@ -462,10 +470,11 @@ TEST_F(NetworkQualityEstimatorTest, CachingDisabled) {
   // the beginning of the second request from the network traffic observed from
   // the first request.
   for (size_t i = 0; i < 2; ++i) {
-    std::unique_ptr<URLRequest> request(
-        context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                               &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+    std::unique_ptr<URLRequest> request(context->CreateRequest(
+        estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                          net::LOAD_DISABLE_CACHE);
     request->Start();
     test_delegate.RunUntilComplete();
   }
@@ -586,9 +595,9 @@ TEST_F(NetworkQualityEstimatorTest, StoreObservations) {
 
   const size_t kMaxObservations = 10;
   for (size_t i = 0; i < kMaxObservations; ++i) {
-    std::unique_ptr<URLRequest> request(
-        context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                               &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
+    std::unique_ptr<URLRequest> request(context->CreateRequest(
+        estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
     request->Start();
     test_delegate.RunUntilComplete();
 
@@ -633,9 +642,9 @@ TEST_F(NetworkQualityEstimatorTest, ComputedPercentiles) {
   auto context = context_builder->Build();
 
   for (size_t i = 0; i < 10U; ++i) {
-    std::unique_ptr<URLRequest> request(
-        context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                               &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
+    std::unique_ptr<URLRequest> request(context->CreateRequest(
+        estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
     request->Start();
     test_delegate.RunUntilComplete();
   }
@@ -1217,16 +1226,9 @@ TEST_F(NetworkQualityEstimatorTest, TestGetMetricsSince) {
   }
 }
 
-#if BUILDFLAG(IS_IOS)
-// Flaky on iOS: crbug.com/672917.
-#define MAYBE_TestThroughputNoRequestOverlap \
-  DISABLED_TestThroughputNoRequestOverlap
-#else
-#define MAYBE_TestThroughputNoRequestOverlap TestThroughputNoRequestOverlap
-#endif
 // Tests if the throughput observation is taken correctly when local and network
 // requests do not overlap.
-TEST_F(NetworkQualityEstimatorTest, MAYBE_TestThroughputNoRequestOverlap) {
+TEST_F(NetworkQualityEstimatorTest, TestThroughputNoRequestOverlap) {
   base::HistogramTester histogram_tester;
   std::map<std::string, std::string> variation_params;
   variation_params["throughput_min_requests_in_flight"] = "1";
@@ -1261,10 +1263,11 @@ TEST_F(NetworkQualityEstimatorTest, MAYBE_TestThroughputNoRequestOverlap) {
     context_builder->set_network_quality_estimator(&estimator);
     auto context = context_builder->Build();
 
-    std::unique_ptr<URLRequest> request(
-        context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                               &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+    std::unique_ptr<URLRequest> request(context->CreateRequest(
+        estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                          net::LOAD_DISABLE_CACHE);
     request->Start();
     test_delegate.RunUntilComplete();
 
@@ -1280,18 +1283,9 @@ TEST_F(NetworkQualityEstimatorTest, MAYBE_TestThroughputNoRequestOverlap) {
   }
 }
 
-#if BUILDFLAG(IS_IOS)
-// Flaky on iOS: crbug.com/672917.
-#define MAYBE_TestEffectiveConnectionTypeObserver \
-  DISABLED_TestEffectiveConnectionTypeObserver
-#else
-#define MAYBE_TestEffectiveConnectionTypeObserver \
-  TestEffectiveConnectionTypeObserver
-#endif
-
 // Tests that the effective connection type is computed at the specified
 // interval, and that the observers are notified of any change.
-TEST_F(NetworkQualityEstimatorTest, MAYBE_TestEffectiveConnectionTypeObserver) {
+TEST_F(NetworkQualityEstimatorTest, TestEffectiveConnectionTypeObserver) {
   base::HistogramTester histogram_tester;
   base::SimpleTestTickClock tick_clock;
 
@@ -1318,10 +1312,11 @@ TEST_F(NetworkQualityEstimatorTest, MAYBE_TestEffectiveConnectionTypeObserver) {
 
   tick_clock.Advance(base::Minutes(60));
 
-  std::unique_ptr<URLRequest> request(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                        net::LOAD_DISABLE_CACHE);
   request->Start();
   test_delegate.RunUntilComplete();
   EXPECT_EQ(1U, observer.effective_connection_types().size());
@@ -1344,10 +1339,11 @@ TEST_F(NetworkQualityEstimatorTest, MAYBE_TestEffectiveConnectionTypeObserver) {
 
   // Next request should not trigger recomputation of effective connection type
   // since there has been no change in the clock.
-  std::unique_ptr<URLRequest> request2(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request2->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request2(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request2->SetLoadFlags(request2->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                         net::LOAD_DISABLE_CACHE);
   request2->Start();
   test_delegate.RunUntilComplete();
   EXPECT_EQ(1U, observer.effective_connection_types().size());
@@ -1563,9 +1559,9 @@ TEST_F(NetworkQualityEstimatorTest, TestRTTAndThroughputEstimatesObserver) {
       downstream_throughput_kbps);
   tick_clock.Advance(base::Minutes(60));
 
-  std::unique_ptr<URLRequest> request(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
   request->Start();
   test_delegate.RunUntilComplete();
   EXPECT_EQ(http_rtt, observer.http_rtt());
@@ -1576,9 +1572,9 @@ TEST_F(NetworkQualityEstimatorTest, TestRTTAndThroughputEstimatesObserver) {
 
   // The next request should not trigger recomputation of RTT or throughput
   // since there has been no change in the clock.
-  std::unique_ptr<URLRequest> request2(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
+  std::unique_ptr<URLRequest> request2(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
   request2->Start();
   test_delegate.RunUntilComplete();
   EXPECT_LE(1, observer.notifications_received() - notifications_received);
@@ -1703,10 +1699,11 @@ TEST_F(NetworkQualityEstimatorTest,
   estimator.set_recent_effective_connection_type(EFFECTIVE_CONNECTION_TYPE_2G);
   tick_clock.Advance(base::Minutes(60));
 
-  std::unique_ptr<URLRequest> request(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                        net::LOAD_DISABLE_CACHE);
   request->Start();
   test_delegate.RunUntilComplete();
   EXPECT_EQ(1U, observer.effective_connection_types().size());
@@ -1788,17 +1785,19 @@ TEST_F(NetworkQualityEstimatorTest, TestRttThroughputObservers) {
   EXPECT_EQ(0U, throughput_observer.observations().size());
   base::TimeTicks then = base::TimeTicks::Now();
 
-  std::unique_ptr<URLRequest> request(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                        net::LOAD_DISABLE_CACHE);
   request->Start();
   test_delegate.RunUntilComplete();
 
-  std::unique_ptr<URLRequest> request2(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request2->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request2(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request2->SetLoadFlags(request2->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                         net::LOAD_DISABLE_CACHE);
   request2->Start();
   test_delegate.RunUntilComplete();
 
@@ -1903,10 +1902,11 @@ TEST_F(NetworkQualityEstimatorTest, TestGlobalSocketWatcherThrottle) {
 
   EXPECT_EQ(0U, rtt_observer.observations().size());
   EXPECT_TRUE(tcp_watcher->ShouldNotifyUpdatedRTT());
-  std::unique_ptr<URLRequest> request(
-      context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                             &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                        net::LOAD_DISABLE_CACHE);
   request->Start();
   test_delegate.RunUntilComplete();
   EXPECT_EQ(1U, rtt_observer.observations().size());
@@ -1985,10 +1985,11 @@ TEST_F(NetworkQualityEstimatorTest, MAYBE_TestTCPSocketRTT) {
         ++before_count_tcp_rtt_observations;
     }
 
-    std::unique_ptr<URLRequest> request(
-        context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                               &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+    std::unique_ptr<URLRequest> request(context->CreateRequest(
+        estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                          net::LOAD_DISABLE_CACHE);
     request->Start();
     tick_clock.Advance(
         estimator.params()->socket_watchers_min_notification_interval());
@@ -2149,10 +2150,11 @@ TEST_F(NetworkQualityEstimatorTest,
       EXPECT_EQ(1U, ect_observer.effective_connection_types().size());
     }
 
-    std::unique_ptr<URLRequest> request(
-        context->CreateRequest(estimator.GetEchoURL(), DEFAULT_PRIORITY,
-                               &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
-    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED);
+    std::unique_ptr<URLRequest> request(context->CreateRequest(
+        estimator.GetEchoURL(), DEFAULT_PRIORITY, &test_delegate,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+    request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                          net::LOAD_DISABLE_CACHE);
     request->Start();
     test_delegate.RunUntilComplete();
 
@@ -2835,5 +2837,162 @@ TEST_F(NetworkQualityEstimatorTest, AdjustHttpRttBasedOnRttCounts) {
               estimator.GetHttpRTT().value());
   }
 }
+
+// Tests that when `kNetworkQualityEstimatorAsyncNotifyStartTransaction` is
+// enabled (the default), short/small responses completely bypass throughput
+// detection because the observation window's timestamp is asynchronously
+// captured *after* the fast response transferred its entire byte payload.
+TEST_F(NetworkQualityEstimatorTest,
+       TestThroughputNoRequestOverlapSmallResponse) {
+  base::HistogramTester histogram_tester;
+  std::map<std::string, std::string> variation_params;
+  variation_params["throughput_min_requests_in_flight"] = "1";
+  variation_params["add_default_platform_observations"] = "false";
+
+  TestNetworkQualityEstimator estimator(
+      variation_params,
+      /*allow_local_host_requests_for_tests=*/true,
+      /*allow_smaller_responses_for_tests=*/true);
+
+  TestThroughputObserver throughput_observer;
+  estimator.AddThroughputObserver(&throughput_observer);
+
+  TestDelegate test_delegate;
+  auto context_builder = CreateTestURLRequestContextBuilder();
+  context_builder->set_network_quality_estimator(&estimator);
+  auto context = context_builder->Build();
+
+  uint64_t bytes_start = activity_monitor::GetBytesReceived();
+
+  // Resolve to a tiny fast payload.
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      estimator.GetEchoURL().Resolve("/echo.html"), DEFAULT_PRIORITY,
+      &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS,
+      net::handles::kInvalidNetworkHandle));
+  request->SetLoadFlags(request->load_flags() | LOAD_MAIN_FRAME_DEPRECATED |
+                        net::LOAD_DISABLE_CACHE);
+  request->Start();
+  test_delegate.RunUntilComplete();
+
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return throughput_observer.observations().size() == 1u; }));
+
+  uint64_t bytes_end = activity_monitor::GetBytesReceived();
+  // Ensure if the data is sent completely.
+  EXPECT_GT(bytes_end, bytes_start);
+
+  // Check if the throughput is successfully measured.
+  EXPECT_EQ(1u, throughput_observer.observations().size());
+  EXPECT_GT(throughput_observer.observations().front().throughput_kbps, 0);
+  estimator.RemoveThroughputObserver(&throughput_observer);
+}
+
+// Helper class to count the number of DNS resolution requests. Used to verify
+// that the IsPrivateHost cache effectively suppresses redundant lookups.
+class CountingHostResolver : public MockHostResolver {
+ public:
+  CountingHostResolver() = default;
+  ~CountingHostResolver() override = default;
+
+  int num_resolve_calls() const { return num_resolve_calls_; }
+
+  std::unique_ptr<ResolveHostRequest> CreateRequest(
+      url::SchemeHostPort host,
+      NetworkAnonymizationKey network_anonymization_key,
+      handles::NetworkHandle target_network,
+      NetLogWithSource net_log,
+      std::optional<ResolveHostParameters> optional_parameters) override {
+    num_resolve_calls_++;
+    return MockHostResolver::CreateRequest(
+        std::move(host), std::move(network_anonymization_key), target_network,
+        std::move(net_log), std::move(optional_parameters));
+  }
+
+ private:
+  int num_resolve_calls_ = 0;
+};
+
+class NetworkQualityEstimatorIsPrivateHostCacheTest
+    : public NetworkQualityEstimatorTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  NetworkQualityEstimatorIsPrivateHostCacheTest() {
+    if (IsCacheEnabled()) {
+      AddScopedFeatureList().InitAndEnableFeature(
+          features::kNetworkQualityEstimatorIsPrivateHostCache);
+    } else {
+      AddScopedFeatureList().InitAndDisableFeature(
+          features::kNetworkQualityEstimatorIsPrivateHostCache);
+    }
+  }
+
+  bool IsCacheEnabled() const { return GetParam(); }
+};
+
+TEST_P(NetworkQualityEstimatorIsPrivateHostCacheTest, IsPrivateHostCaching) {
+  base::HistogramTester histogram_tester;
+
+  TestNetworkQualityEstimator estimator;
+  TestDelegate test_delegate;
+  auto host_resolver = std::make_unique<CountingHostResolver>();
+  CountingHostResolver* host_resolver_ptr = host_resolver.get();
+
+  // Set up the context with our counting host resolver.
+  auto context_builder = CreateTestURLRequestContextBuilder();
+  context_builder->set_network_quality_estimator(&estimator);
+  context_builder->set_host_resolver(std::move(host_resolver));
+  auto context = context_builder->Build();
+
+  GURL url("http://www.google.com");
+  std::unique_ptr<URLRequest> request(context->CreateRequest(
+      url, DEFAULT_PRIORITY, &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS,
+      net::handles::kInvalidNetworkHandle));
+
+  // 1. First call: Should always trigger a physical resolution.
+  estimator.IsPrivateHost(*request);
+  EXPECT_EQ(1, host_resolver_ptr->num_resolve_calls());
+  if (IsCacheEnabled()) {
+    histogram_tester.ExpectBucketCount("NQE.IsPrivateHost.CacheHit", false, 1);
+    histogram_tester.ExpectBucketCount("NQE.IsPrivateHost.CacheHit", true, 0);
+  }
+  histogram_tester.ExpectTotalCount("NQE.IsPrivateHost.Duration", 1);
+
+  // 2. Second call for the same host: Should be cached if the feature is ON.
+  estimator.IsPrivateHost(*request);
+  if (IsCacheEnabled()) {
+    histogram_tester.ExpectBucketCount("NQE.IsPrivateHost.CacheHit", false, 1);
+    histogram_tester.ExpectBucketCount("NQE.IsPrivateHost.CacheHit", true, 1);
+    EXPECT_EQ(1, host_resolver_ptr->num_resolve_calls());
+  } else {
+    EXPECT_EQ(2, host_resolver_ptr->num_resolve_calls());
+  }
+
+  // 3. Network change: Should clear the cache if it exists.
+  estimator.SimulateNetworkChange(
+      NetworkChangeNotifier::ConnectionType::CONNECTION_WIFI, "wifi");
+
+  // 4. Third call after network change: Should resolve again because host
+  // "private-ness" might have changed on the new network.
+  estimator.IsPrivateHost(*request);
+  if (IsCacheEnabled()) {
+    // Resolved once more (Total 2)
+    EXPECT_EQ(2, host_resolver_ptr->num_resolve_calls());
+  } else {
+    // Just continues to resolve (Total 3)
+    EXPECT_EQ(3, host_resolver_ptr->num_resolve_calls());
+  }
+
+  // 5. Fourth call: Should be cached again if the feature is ON.
+  estimator.IsPrivateHost(*request);
+  if (IsCacheEnabled()) {
+    EXPECT_EQ(2, host_resolver_ptr->num_resolve_calls());
+  } else {
+    EXPECT_EQ(4, host_resolver_ptr->num_resolve_calls());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         NetworkQualityEstimatorIsPrivateHostCacheTest,
+                         testing::Bool());
 
 }  // namespace net

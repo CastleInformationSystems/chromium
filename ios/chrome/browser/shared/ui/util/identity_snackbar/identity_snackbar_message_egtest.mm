@@ -4,15 +4,14 @@
 
 #import <UIKit/UIKit.h>
 
-#import "base/ios/ios_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
-#import "ios/chrome/browser/settings/google_services/manage_accounts/public/manage_accounts_table_view_controller_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/google_services_settings_constants.h"
+#import "ios/chrome/browser/settings/google_services/public/google_services_settings_constants.h"
+#import "ios/chrome/browser/settings/manage_accounts/public/manage_accounts_table_view_controller_constants.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
@@ -24,9 +23,8 @@
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers_app_interface.h"
+#import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/chrome/test/earl_grey/test_switches.h"
-#import "ios/chrome/test/earl_grey/web_http_server_chrome_test_case.h"
-#import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -54,7 +52,7 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
 }  // namespace
 
 // Integration tests using the Account Menu.
-@interface IdentitySnackbarMessageTestCase : WebHttpServerChromeTestCase
+@interface IdentitySnackbarMessageTestCase : ChromeTestCase
 @end
 
 @implementation IdentitySnackbarMessageTestCase
@@ -110,20 +108,7 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
 
 // Verifies identity confirmation snackbar shows on startup with multiple
 // identities on device after 1 day.
-// TODO(crbug.com/443199219): Test disabled on simulator.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testMultipleIdentities_IdentityConfirmationToast \
-  DISABLED_testMultipleIdentities_IdentityConfirmationToast
-#else
-#define MAYBE_testMultipleIdentities_IdentityConfirmationToast \
-  testMultipleIdentities_IdentityConfirmationToast
-#endif
-- (void)MAYBE_testMultipleIdentities_IdentityConfirmationToast {
-  // TODO(crbug.com/433726717): Test disabled on iPhones.
-  if (![ChromeEarlGrey isIPadIdiom]) {
-    EARL_GREY_TEST_DISABLED(@"Fails on iPhones.");
-  }
-
+- (void)testMultipleIdentities_IdentityConfirmationToast {
   [self prepareStartSurface];
   // Add multiple identities and sign in with one of them.
   [SigninEarlGrey signinWithFakeIdentity:kPrimaryIdentity];
@@ -131,7 +116,7 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
   [self prepareSnackbarParamsForNextDisplayWithLastCount:0];
 
   // Background then foreground the app.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   // Confirm the snackbar shows after 1 day of signing in with multi identities
   // on device.
@@ -142,35 +127,21 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
 
 // Verifies no identity confirmation snackbar shows on startup with only one
 // identity on device.
-// TODO(crbug.com/443199219): Test disabled on simulator.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testSingleIdentity_IdentityConfirmationToast \
-  DISABLED_testSingleIdentity_IdentityConfirmationToast
-#else
-#define MAYBE_testSingleIdentity_IdentityConfirmationToast \
-  testSingleIdentity_IdentityConfirmationToast
-#endif
-- (void)MAYBE_testSingleIdentity_IdentityConfirmationToast {
+- (void)testSingleIdentity_IdentityConfirmationToast {
   [self prepareStartSurface];
   // Add multiple identities and sign in with one of them.
   [SigninEarlGrey signinWithFakeIdentity:kPrimaryIdentity];
   [self prepareSnackbarParamsForNextDisplayWithLastCount:0];
 
   // Background then foreground the app.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 }
 
 // Verifies no identity confirmation snackbar shows on startup when there is an
 // identity on the device but the user is signed-out.
-// TODO(crbug.com/443199219): Flaky on iPad.
-- (void)DISABLED_testNoIdentity_IdentityConfirmationToast {
-  // TODO(crbug.com/441260415): Re-enable the test on iOS26.
-  if (base::ios::IsRunningOnIOS26OrLater()) {
-    EARL_GREY_TEST_DISABLED(@"Test disabled on iOS 26.");
-  }
-
+- (void)testNoIdentity_IdentityConfirmationToast {
   [self prepareStartSurface];
   [SigninEarlGrey signinWithFakeIdentity:kPrimaryIdentity];
 
@@ -179,40 +150,26 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
   [self prepareSnackbarParamsForNextDisplayWithLastCount:0];
 
   // Background then foreground the app.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 }
 
 // Verifies identity confirmation snackbar on startup does not show after a
 // recent sign-in.
-// TODO(crbug.com/443199219): Test disabled on simulator.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testRecentSignin_IdentityConfirmationToast \
-  DISABLED_testRecentSignin_IdentityConfirmationToast
-#else
-#define MAYBE_testRecentSignin_IdentityConfirmationToast \
-  testRecentSignin_IdentityConfirmationToast
-#endif
-- (void)MAYBE_testRecentSignin_IdentityConfirmationToast {
+- (void)testRecentSignin_IdentityConfirmationToast {
   [self prepareStartSurface];
   // Add multiple identities and sign in with one of them.
   [SigninEarlGrey signinWithFakeIdentity:kPrimaryIdentity];
   [SigninEarlGrey addFakeIdentity:kSecondaryIdentity];
 
   // Background then foreground the app.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 }
 
 // Verifies identity confirmation snackbar shows on startup with multiple
 // identities on device with frequency limitations.
-// TODO(crbug.com/443199219): Flaky on iPad.
-- (void)DISABLED_testFrequencyLimitation_IdentityConfirmationToast {
-  // TODO(crbug.com/433726717): Test disabled on iPhones.
-  if (![ChromeEarlGrey isIPadIdiom]) {
-    EARL_GREY_TEST_DISABLED(@"Fails on iPhones.");
-  }
-
+- (void)testFrequencyLimitation_IdentityConfirmationToast {
   [self prepareStartSurface];
   // Add multiple identities and sign in with one of them.
   [SigninEarlGrey signinWithFakeIdentity:kPrimaryIdentity];
@@ -220,29 +177,29 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
 
   // Snackbar shows after 1 day of signing in.
   [self prepareSnackbarParamsForNextDisplayWithLastCount:0];
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   [SigninEarlGreyUI
       dismissSigninConfirmationSnackbarForIdentity:kPrimaryIdentity
                                      assertVisible:YES];
 
   // Background then foreground the app again.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 
   // Update params to be ready for a second display after 7 days.
   [self prepareSnackbarParamsForNextDisplayWithLastCount:1];
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   [SigninEarlGreyUI
       dismissSigninConfirmationSnackbarForIdentity:kPrimaryIdentity
                                      assertVisible:YES];
 
   // Background then foreground the app again.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 
   // Update params to be ready for a third display after 30 days.
   [self prepareSnackbarParamsForNextDisplayWithLastCount:2];
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   [SigninEarlGreyUI
       dismissSigninConfirmationSnackbarForIdentity:kPrimaryIdentity
                                      assertVisible:YES];
@@ -252,7 +209,7 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
 
   // Background then foreground the app again, the snackbar does not show after
   // third display.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 }
 
@@ -267,7 +224,7 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
   [self prepareSnackbarParamsForNextDisplayWithLastCount:0];
 
   // Background then foreground the app.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 }
@@ -277,7 +234,7 @@ void AssertSnackbarNotShownForIdentity(FakeSystemIdentity* identity) {
   [ChromeEarlGrey openNewIncognitoTab];
 
   // Background then foreground the app.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   AssertSnackbarNotShownForIdentity(kPrimaryIdentity);
 }

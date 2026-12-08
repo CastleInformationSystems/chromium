@@ -4,7 +4,6 @@
 
 #include "third_party/blink/renderer/core/input/touch_event_manager.h"
 
-#include <algorithm>
 #include <array>
 #include <memory>
 
@@ -12,6 +11,7 @@
 #include "third_party/blink/public/common/input/web_touch_event.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/events/touch_event.h"
 #include "third_party/blink/renderer/core/frame/event_handler_registry.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -20,7 +20,6 @@
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/input/event_handling_util.h"
 #include "third_party/blink/renderer/core/input/touch_action_util.h"
-#include "third_party/blink/renderer/core/layout/hit_test_canvas_result.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
@@ -538,6 +537,7 @@ void TouchEventManager::UpdateTouchAttributeMapsForPointerDown(
     TouchAction effective_touch_action) {
   DCHECK(event.GetType() == WebInputEvent::Type::kPointerDown);
   DCHECK(touch_node);
+  DCHECK(TouchAttributeMap::IsValidKey(event.id));
 
   // Ideally we'd DCHECK(!touch_attribute_map_.Contains(event.id))
   // since we shouldn't get a touchstart for a touch that's already
@@ -584,6 +584,7 @@ void TouchEventManager::HandleTouchPoint(
   DCHECK_GE(event.GetType(), WebInputEvent::Type::kPointerTypeFirst);
   DCHECK_LE(event.GetType(), WebInputEvent::Type::kPointerTypeLast);
   DCHECK_NE(event.GetType(), WebInputEvent::Type::kPointerCausedUaAction);
+  DCHECK(TouchAttributeMap::IsValidKey(event.id));
 
   if (touch_attribute_map_.empty()) {
     // Ideally we'd DCHECK(!m_touchSequenceDocument) here since we should
@@ -601,9 +602,9 @@ void TouchEventManager::HandleTouchPoint(
     // If the active touch document has no frame or view, it's probably being
     // destroyed so we can't dispatch events.
     // Update the points so they get removed in flush when they are released.
-    if (touch_attribute_map_.Contains(event.id)) {
-      TouchPointAttributes* attributes = touch_attribute_map_.at(event.id);
-      attributes->event_ = event;
+    const auto it = touch_attribute_map_.find(event.id);
+    if (it != touch_attribute_map_.end()) {
+      it->value->event_ = event;
     }
     return;
   }
@@ -612,12 +613,14 @@ void TouchEventManager::HandleTouchPoint(
   // would have never added them to |touch_attribute_map_| or hit-tested
   // them. For those just keep them in the map with a null target. Later they
   // will be targeted at the |touch_sequence_document_|.
-  if (!touch_attribute_map_.Contains(event.id)) {
-    touch_attribute_map_.insert(
-        event.id, MakeGarbageCollected<TouchPointAttributes>(event));
+  const auto it = touch_attribute_map_.find(event.id);
+  TouchPointAttributes* attributes;
+  if (it != touch_attribute_map_.end()) {
+    attributes = it->value;
+  } else {
+    attributes = MakeGarbageCollected<TouchPointAttributes>(event);
+    touch_attribute_map_.insert(event.id, attributes);
   }
-
-  TouchPointAttributes* attributes = touch_attribute_map_.at(event.id);
   attributes->event_ = event;
   attributes->coalesced_events_ = coalesced_events;
   attributes->stale_ = false;
@@ -671,6 +674,16 @@ void TouchEventManager::AllTouchesReleasedCleanup() {
   // (https://crbug.com/345372).
   delayed_effective_touch_action_ = std::nullopt;
   should_enforce_vertical_scroll_ = false;
+}
+
+void TouchEventManager::HandlePseudoElementRemoval(PseudoElement& pseudo) {
+  Element* parent = pseudo.ParentOrShadowHostElement();
+  for (auto& entry : touch_attribute_map_) {
+    if (entry.value->target_ && entry.value->target_->IsPseudoElement() &&
+        pseudo.IsShadowIncludingInclusiveAncestorOf(*entry.value->target_)) {
+      entry.value->target_ = parent;
+    }
+  }
 }
 
 bool TouchEventManager::IsAnyTouchActive() const {

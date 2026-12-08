@@ -4,18 +4,17 @@
 
 #include "build/build_config.h"
 #include "chrome/browser/printing/print_preview_dialog_controller.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/permissions/permission_request_manager.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/browser/web_contents_observer.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/display/screen_base.h"
-#include "ui/display/test/test_screen.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/shell.h"
@@ -66,7 +65,7 @@ class WindowManagementTest : public InProcessBrowserTest {
 #endif
 // Test that screen change events occurring while an event handler is running
 // a nested event loop (i.e. via window.print()) do not cause a crash.
-// Regression test for crbug.com/1273841
+// Regression test for crbug.com/40058028
 IN_PROC_BROWSER_TEST_F(WindowManagementTest,
                        MAYBE_NoCrashOnEventsDuringHandlerPrint) {
   // Update the display configuration to mock display changes.
@@ -79,7 +78,7 @@ IN_PROC_BROWSER_TEST_F(WindowManagementTest,
   // Navigate in a new tab to observe the test screen instance as needed.
   const GURL url(https_test_server_->GetURL("/simple.html"));
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB |
           ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 

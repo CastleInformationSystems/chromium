@@ -4,9 +4,14 @@
 
 #include "components/autofill/core/browser/metrics/payments/better_auth_metrics.h"
 
+#include <string>
+
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
+#include "base/time/time.h"
+#include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
+#include "components/autofill/core/browser/payments/payments_autofill_client.h"
 
 namespace autofill::autofill_metrics {
 
@@ -55,6 +60,12 @@ void LogPreflightCallResponseReceivedOnCardSelection(
   base::UmaHistogramEnumeration(histogram_name, event);
 }
 
+void LogServerControlledReauthCardVerificationStatus(
+    CardVerificationStatus status) {
+  base::UmaHistogramEnumeration(
+      "Autofill.ServerControlledReauth.CardVerificationStatus", status);
+}
+
 void LogUserPerceivedLatencyOnCardSelection(PreflightCallEvent event,
                                             bool fido_auth_enabled) {
   std::string histogram_name =
@@ -71,10 +82,19 @@ void LogUserPerceivedLatencyOnCardSelectionDuration(
       duration);
 }
 
-void LogUserPerceivedLatencyOnCardSelectionTimedOut(bool did_time_out) {
+void LogUserPerceivedLatencyOnCardSelectionTimedOutCvcFallback(
+    bool did_time_out) {
   base::UmaHistogramBoolean(
       "Autofill.BetterAuth.UserPerceivedLatencyOnCardSelection.OptedIn."
       "TimedOutCvcFallback",
+      did_time_out);
+}
+
+void LogUserPerceivedLatencyOnCardSelectionRiskBasedTimedOut(
+    bool did_time_out) {
+  base::UmaHistogramBoolean(
+      "Autofill.BetterAuth.UserPerceivedLatencyOnCardSelection.RiskBased."
+      "TimedOut",
       did_time_out);
 }
 

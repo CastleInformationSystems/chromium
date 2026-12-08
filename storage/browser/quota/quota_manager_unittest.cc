@@ -27,12 +27,11 @@
 #include "base/test/bind.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
-#include "base/test/simple_test_clock.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "components/services/storage/public/cpp/buckets/bucket_info.h"
 #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
 #include "components/services/storage/public/cpp/buckets/constants.h"
@@ -64,10 +63,10 @@ namespace storage {
 namespace {
 
 // Values in bytes.
-const int64_t kAvailableSpaceForApp = 13377331U;
-const int64_t kMustRemainAvailableForSystem = kAvailableSpaceForApp / 2;
-const int64_t kDefaultPoolSize = 1000;
-const int64_t kDefaultPerStorageKeyQuota = 200 * 1024 * 1024;
+constexpr int64_t kAvailableSpaceForApp = 13377331U;
+constexpr int64_t kMustRemainAvailableForSystem = kAvailableSpaceForApp / 2;
+constexpr int64_t kDefaultPoolSize = 1000;
+constexpr int64_t kDefaultPerStorageKeyQuota = 200 * 1024 * 1024;
 
 struct UsageAndQuotaResult {
   QuotaStatusCode status;
@@ -78,11 +77,6 @@ struct UsageAndQuotaResult {
 struct GlobalUsageResult {
   int64_t usage;
   int64_t unlimited_usage;
-};
-
-struct StorageCapacityResult {
-  int64_t total_space;
-  int64_t available_space;
 };
 
 struct ClientBucketData {
@@ -105,14 +99,15 @@ struct UsageAndQuotaWithBreakdown {
 };
 
 // Returns a deterministic value for the amount of available disk space.
-int64_t GetAvailableDiskSpaceForTest() {
+constexpr int64_t GetAvailableDiskSpaceForTest() {
   return kAvailableSpaceForApp + kMustRemainAvailableForSystem;
 }
 
-QuotaAvailability GetVolumeInfoForTests(const base::FilePath& unused) {
-  int64_t available = static_cast<uint64_t>(GetAvailableDiskSpaceForTest());
-  int64_t total = available * 2;
-  return QuotaAvailability(total, available);
+std::optional<base::SysInfo::DiskSpaceInfo> GetVolumeInfoForTests(
+    const base::FilePath& unused) {
+  constexpr base::ByteSize available(GetAvailableDiskSpaceForTest());
+  constexpr base::ByteSize total(GetAvailableDiskSpaceForTest() * 2);
+  return base::SysInfo::DiskSpaceInfo{.total = total, .available = available};
 }
 
 StorageKey ToStorageKey(const std::string& url) {
@@ -333,7 +328,8 @@ class QuotaManagerImplTest : public testing::Test {
     quota_manager_impl_->SetQuotaSettings(settings);
   }
 
-  using GetVolumeInfoFn = QuotaAvailability (*)(const base::FilePath&);
+  using GetVolumeInfoFn =
+      std::optional<base::SysInfo::DiskSpaceInfo> (*)(const base::FilePath&);
 
   void SetGetVolumeInfoFn(GetVolumeInfoFn fn) {
     quota_manager_impl_->SetGetVolumeInfoFnForTesting(fn);
@@ -389,10 +385,10 @@ class QuotaManagerImplTest : public testing::Test {
     return future.Get();
   }
 
-  StorageCapacityResult GetStorageCapacity() {
-    base::test::TestFuture<int64_t, int64_t> future;
+  base::SysInfo::DiskSpaceInfo GetStorageCapacity() {
+    base::test::TestFuture<base::SysInfo::DiskSpaceInfo> future;
     quota_manager_impl_->GetStorageCapacity(future.GetCallback());
-    return {future.Get<0>(), future.Get<1>()};
+    return future.Get();
   }
 
   void GetEvictionRoundInfo() {
@@ -486,11 +482,11 @@ class QuotaManagerImplTest : public testing::Test {
     quota_manager_impl_->SetStoragePressureCallback(callback);
   }
 
-  void MaybeRunStoragePressureCallback(const StorageKey& storage_key,
-                                       int64_t total,
-                                       int64_t available) {
-    quota_manager_impl_->MaybeRunStoragePressureCallback(storage_key, total,
-                                                         available);
+  void MaybeRunStoragePressureCallback(
+      const StorageKey& storage_key,
+      base::SysInfo::DiskSpaceInfo disk_space) {
+    quota_manager_impl_->MaybeRunStoragePressureCallback(storage_key,
+                                                         disk_space);
   }
 
   void set_additional_callback_count(int c) { additional_callback_count_ = c; }
@@ -649,6 +645,20 @@ class QuotaManagerImplTest : public testing::Test {
   int mock_time_counter_;
 
   base::WeakPtrFactory<QuotaManagerImplTest> weak_factory_{this};
+};
+
+struct ReportedQuotaParams {
+  bool is_incognito;
+  bool report_static_storage_quota;
+  int64_t expected_quota;
+  std::string test_name;
+};
+
+class QuotaManagerImplParamTest
+    : public QuotaManagerImplTest,
+      public ::testing::WithParamInterface<ReportedQuotaParams> {
+ public:
+  void SetUp() override { QuotaManagerImplTest::SetUp(); }
 };
 
 TEST_F(QuotaManagerImplTest, QuotaDatabaseBootstrap) {
@@ -856,24 +866,20 @@ TEST_F(QuotaManagerImplTest, UpdateOrCreateBucket) {
 }
 
 TEST_F(QuotaManagerImplTest, UpdateOrCreateBucket_Expiration) {
-  auto clock = std::make_unique<base::SimpleTestClock>();
-  QuotaDatabase::SetClockForTesting(clock.get());
-  clock->SetNow(base::Time::Now());
-
   BucketInitParams params(ToStorageKey("http://a.com/"), "bucket_a");
-  params.expiration = clock->Now() - base::Days(1);
+  params.expiration = base::Time::Now() - base::Days(1);
 
   ASSERT_FALSE(UpdateOrCreateBucket(params).has_value());
 
   // Create a new bucket.
-  params.expiration = clock->Now() + base::Days(1);
+  params.expiration = base::Time::Now() + base::Days(1);
   params.quota = 1000;
   ASSERT_OK_AND_ASSIGN(auto bucket, UpdateOrCreateBucket(params));
   EXPECT_EQ(bucket.expiration, params.expiration);
   EXPECT_EQ(bucket.quota, 1000);
 
   // Get/Update the same bucket. Verify expiration is updated, but quota is not.
-  params.expiration = clock->Now() + base::Days(5);
+  params.expiration = base::Time::Now() + base::Days(5);
   params.quota = 500;
   ASSERT_OK_AND_ASSIGN(bucket, UpdateOrCreateBucket(params));
   EXPECT_EQ(bucket.expiration, params.expiration);
@@ -881,13 +887,11 @@ TEST_F(QuotaManagerImplTest, UpdateOrCreateBucket_Expiration) {
 
   // Verify that the bucket is clobbered due to being expired. In this case, the
   // new quota is respected.
-  clock->Advance(base::Days(20));
+  task_environment_.AdvanceClock(base::Days(20));
   params.expiration = base::Time();
   ASSERT_OK_AND_ASSIGN(bucket, UpdateOrCreateBucket(params));
   EXPECT_EQ(bucket.expiration, params.expiration);
   EXPECT_EQ(bucket.quota, 500);
-
-  QuotaDatabase::SetClockForTesting(nullptr);
 }
 
 TEST_F(QuotaManagerImplTest, UpdateOrCreateBucket_Overflow) {
@@ -911,23 +915,19 @@ TEST_F(QuotaManagerImplTest, UpdateOrCreateBucket_Overflow) {
 
 // Make sure `EvictExpiredBuckets` deletes expired buckets.
 TEST_F(QuotaManagerImplTest, EvictExpiredBuckets) {
-  auto clock = std::make_unique<base::SimpleTestClock>();
-  QuotaDatabase::SetClockForTesting(clock.get());
-  clock->SetNow(base::Time::Now());
-
   BucketInitParams params(ToStorageKey("http://a.com/"), "bucket_a");
-  params.expiration = clock->Now() + base::Days(1);
+  params.expiration = base::Time::Now() + base::Days(1);
   ASSERT_OK_AND_ASSIGN(auto bucket, UpdateOrCreateBucket(params));
 
   BucketInitParams params_b(ToStorageKey("http://b.com/"), "bucket_b");
-  params_b.expiration = clock->Now() + base::Days(10);
+  params_b.expiration = base::Time::Now() + base::Days(10);
   ASSERT_OK_AND_ASSIGN(auto bucket_b, UpdateOrCreateBucket(params_b));
 
   // No specified expiration.
   BucketInitParams params_c(ToStorageKey("http://c.com/"), "bucket_c");
   ASSERT_OK_AND_ASSIGN(auto bucket_c, UpdateOrCreateBucket(params_c));
 
-  clock->Advance(base::Days(5));
+  task_environment_.AdvanceClock(base::Days(5));
 
   // Evict expired buckets.
   base::test::TestFuture<QuotaStatusCode> future;
@@ -937,8 +937,6 @@ TEST_F(QuotaManagerImplTest, EvictExpiredBuckets) {
   EXPECT_FALSE(GetBucketById(bucket.id).has_value());
   EXPECT_TRUE(GetBucketById(bucket_b.id).has_value());
   EXPECT_TRUE(GetBucketById(bucket_c.id).has_value());
-
-  QuotaDatabase::SetClockForTesting(nullptr);
 }
 
 TEST_F(QuotaManagerImplTest, GetOrCreateBucketSync) {
@@ -1035,7 +1033,7 @@ TEST_F(QuotaManagerImplTest, QuotaDatabaseResultHistogram) {
   ASSERT_TRUE(GetBucket(ToStorageKey("http://foo.com/"), kDefaultBucketName)
                   .has_value());
 
-  histograms.ExpectTotalCount("Quota.QuotaDatabaseError",
+  histograms.ExpectTotalCount("Sql.Database.Statement.Error.Quota",
                               /*expected_count=*/0);
 
   // Corrupt QuotaDatabase so any future request returns a QuotaError.
@@ -1050,7 +1048,7 @@ TEST_F(QuotaManagerImplTest, QuotaDatabaseResultHistogram) {
   EXPECT_THAT(GetBucket(ToStorageKey("http://foo.com/"), kDefaultBucketName),
               base::test::ErrorIs(QuotaError::kDatabaseError));
 
-  histograms.ExpectTotalCount("Quota.QuotaDatabaseError",
+  histograms.ExpectTotalCount("Sql.Database.Statement.Error.Quota",
                               /*expected_count=*/1);
 }
 
@@ -1121,29 +1119,23 @@ TEST_F(QuotaManagerImplTest, GetBucketsForStorageKey) {
 TEST_F(QuotaManagerImplTest, GetBucketsForStorageKey_Expiration) {
   StorageKey storage_key = ToStorageKey("http://a.com/");
 
-  auto clock = std::make_unique<base::SimpleTestClock>();
-  QuotaDatabase::SetClockForTesting(clock.get());
-  clock->SetNow(base::Time::Now());
-
   BucketInitParams params(storage_key, "bucket_1");
   ASSERT_OK_AND_ASSIGN(BucketInfo bucket_1, UpdateOrCreateBucket(params));
 
   params.name = "bucket_2";
-  params.expiration = clock->Now() + base::Days(1);
+  params.expiration = base::Time::Now() + base::Days(1);
   ASSERT_OK_AND_ASSIGN(BucketInfo bucket_2, UpdateOrCreateBucket(params));
 
   params.name = "bucket_3";
   ASSERT_OK_AND_ASSIGN(BucketInfo bucket_3, UpdateOrCreateBucket(params));
 
-  clock->Advance(base::Days(2));
+  task_environment_.AdvanceClock(base::Days(2));
 
   ASSERT_OK_AND_ASSIGN(
       std::set<BucketInfo> buckets,
       GetBucketsForStorageKey(storage_key, /*delete_expired=*/true));
   ASSERT_EQ(1U, buckets.size());
   EXPECT_EQ(*buckets.begin(), bucket_1);
-
-  QuotaDatabase::SetClockForTesting(nullptr);
 }
 
 TEST_F(QuotaManagerImplTest, EnforceQuota) {
@@ -1342,7 +1334,9 @@ TEST_F(QuotaManagerImplTest, GetUsage_MultipleClients) {
   result = GetUsageAndQuotaForWebApps(ToStorageKey("http://unlimited/"));
   EXPECT_EQ(result.status, QuotaStatusCode::kOk);
   EXPECT_EQ(result.usage, 512);
-  EXPECT_EQ(result.quota, storage_capacity.available_space + result.usage);
+  EXPECT_EQ(result.quota,
+            static_cast<int64_t>(storage_capacity.available.InBytes()) +
+                result.usage);
 
   auto global_usage_result = GetGlobalUsage();
   EXPECT_EQ(global_usage_result.usage, 1 + 2 + 128 + 512);
@@ -1616,7 +1610,8 @@ TEST_F(QuotaManagerImplTest, GetUsageAndQuota_Overbudget) {
   // quota calculations for an individual storage key, so despite global usage
   // in excess of our poolsize, we still get the nominal quota value.
   auto storage_capacity = GetStorageCapacity();
-  EXPECT_LE(kMustRemainAvailableForSystem, storage_capacity.available_space);
+  EXPECT_LE(kMustRemainAvailableForSystem,
+            static_cast<int64_t>(storage_capacity.available.InBytes()));
 
   auto result = GetUsageAndQuotaForWebApps(ToStorageKey("http://usage1/"));
   EXPECT_EQ(result.status, QuotaStatusCode::kOk);
@@ -1668,7 +1663,9 @@ TEST_F(QuotaManagerImplTest, GetUsageAndQuota_Unlimited) {
   result = GetUsageAndQuotaForWebApps(ToStorageKey("http://unlimited/"));
   EXPECT_EQ(result.status, QuotaStatusCode::kOk);
   EXPECT_EQ(result.usage, 4000);
-  EXPECT_EQ(result.quota, storage_capacity.available_space + result.usage);
+  EXPECT_EQ(result.quota,
+            static_cast<int64_t>(storage_capacity.available.InBytes()) +
+                result.usage);
 
   auto client_result =
       GetUsageAndQuotaForStorageClient(ToStorageKey("http://unlimited/"));
@@ -1694,7 +1691,9 @@ TEST_F(QuotaManagerImplTest, GetUsageAndQuota_Unlimited) {
   result = GetUsageAndQuotaForWebApps(ToStorageKey("http://unlimited/"));
   EXPECT_EQ(result.status, QuotaStatusCode::kOk);
   EXPECT_EQ(result.usage, 4000);
-  EXPECT_EQ(result.quota, storage_capacity.available_space + result.usage);
+  EXPECT_EQ(result.quota,
+            static_cast<int64_t>(storage_capacity.available.InBytes()) +
+                result.usage);
 
   client_result =
       GetUsageAndQuotaForStorageClient(ToStorageKey("http://unlimited/"));
@@ -1888,8 +1887,8 @@ TEST_F(QuotaManagerImplTest, GetUsage_WithDeleteBucket) {
 
 TEST_F(QuotaManagerImplTest, GetStorageCapacity) {
   auto storage_capacity = GetStorageCapacity();
-  EXPECT_GE(storage_capacity.total_space, 0);
-  EXPECT_GE(storage_capacity.available_space, 0);
+  EXPECT_TRUE(storage_capacity.total.is_positive());
+  EXPECT_GE(storage_capacity.available, base::ByteSize());
 }
 
 TEST_F(QuotaManagerImplTest, EvictBucketData) {
@@ -1957,52 +1956,6 @@ TEST_F(QuotaManagerImplTest, EvictBucketData) {
   EXPECT_EQ(
       predelete_storage_key_tmp - (1 + 20 + 50000),
       GetStorageKeyUsageWithBreakdown(ToStorageKey("http://foo.com/")).usage);
-}
-
-TEST_F(QuotaManagerImplTest, EvictBucketDataHistogram) {
-  base::HistogramTester histograms;
-  static const ClientBucketData kData[] = {
-      {"http://foo.com/", kDefaultBucketName, 1},
-      {"http://bar.com/", kDefaultBucketName, 1},
-  };
-  MockQuotaClient* client =
-      CreateAndRegisterClient(QuotaClientType::kFileSystem);
-  RegisterClientBucketData(client, kData);
-
-  GetGlobalUsage();
-
-  ASSERT_OK_AND_ASSIGN(auto bucket, GetBucket(ToStorageKey("http://foo.com"),
-                                              kDefaultBucketName));
-
-  EvictBucketData(bucket.ToBucketLocator());
-
-  // Ensure use count and time since access are recorded.
-  histograms.ExpectTotalCount(
-      QuotaManagerImpl::kEvictedBucketAccessedCountHistogram, 1);
-  histograms.ExpectBucketCount(
-      QuotaManagerImpl::kEvictedBucketAccessedCountHistogram, 0, 1);
-  histograms.ExpectTotalCount(
-      QuotaManagerImpl::kEvictedBucketDaysSinceAccessHistogram, 1);
-
-  // Change the use count.
-  NotifyDefaultBucketAccessed(ToStorageKey("http://bar.com/"),
-                              base::Time::Now());
-  task_environment_.RunUntilIdle();
-
-  GetGlobalUsage();
-
-  ASSERT_OK_AND_ASSIGN(
-      bucket, GetBucket(ToStorageKey("http://bar.com"), kDefaultBucketName));
-
-  EvictBucketData(bucket.ToBucketLocator());
-
-  // The new use count should be logged.
-  histograms.ExpectTotalCount(
-      QuotaManagerImpl::kEvictedBucketAccessedCountHistogram, 2);
-  histograms.ExpectBucketCount(
-      QuotaManagerImpl::kEvictedBucketAccessedCountHistogram, 1, 1);
-  histograms.ExpectTotalCount(
-      QuotaManagerImpl::kEvictedBucketDaysSinceAccessHistogram, 2);
 }
 
 TEST_F(QuotaManagerImplTest, EvictBucketDataWithDeletionError) {
@@ -2395,9 +2348,8 @@ TEST_F(QuotaManagerImplTest, GetDiskAvailabilityAndTempPoolSize) {
       quota_internals_future.GetCallback());
   std::tuple quota_internals_result = quota_internals_future.Take();
 
-  int64_t available_space =
-      static_cast<uint64_t>(GetAvailableDiskSpaceForTest());
-  int64_t total_space = available_space * 2;
+  constexpr int64_t available_space = GetAvailableDiskSpaceForTest();
+  constexpr int64_t total_space = available_space * 2;
 
   EXPECT_EQ(total_space, std::get<0>(quota_internals_result));
   EXPECT_EQ(available_space, std::get<1>(quota_internals_result));
@@ -2419,22 +2371,49 @@ TEST_F(QuotaManagerImplTest, GetDiskAvailabilityAndTempPoolSize_Incognito) {
   EXPECT_EQ(kDefaultPoolSize, std::get<2>(quota_internals_result));
 }
 
+#if BUILDFLAG(IS_ANDROID)
+// Regression test for crbug.com/520534362. The clamping workaround only
+// applies on Android; other platforms CHECK that `available <= total`.
+TEST_F(QuotaManagerImplTest,
+       GetDiskAvailabilityAndTempPoolSize_AvailableExceedsTotal) {
+  ResetQuotaManagerImpl(/*is_incognito=*/false);
+
+  constexpr int kDiskSize = 1024;
+  SetGetVolumeInfoFn(
+      [](const base::FilePath&) -> std::optional<base::SysInfo::DiskSpaceInfo> {
+        // Intentionally inconsistent: simulate Android `statvfs()` returning
+        // `f_bavail > f_blocks`.
+        constexpr base::ByteSize kSmallTotal(uint64_t{kDiskSize});
+        constexpr base::ByteSize kLargeAvailable(uint64_t{4096});
+        return base::SysInfo::DiskSpaceInfo{.total = kSmallTotal,
+                                            .available = kLargeAvailable};
+      });
+
+  base::test::TestFuture<int64_t, int64_t, int64_t> quota_internals_future;
+  quota_manager_impl()->GetDiskAvailabilityAndTempPoolSize(
+      quota_internals_future.GetCallback());
+  std::tuple quota_internals_result = quota_internals_future.Take();
+
+  // The available space must be clamped to the total space.
+  EXPECT_EQ(kDiskSize, std::get<0>(quota_internals_result));
+  EXPECT_EQ(kDiskSize, std::get<1>(quota_internals_result));
+  EXPECT_EQ(kDefaultPoolSize, std::get<2>(quota_internals_result));
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
 TEST_F(QuotaManagerImplTest, NotifyAndLRUBucket) {
   static const ClientBucketData kData[] = {
       {"http://a.com/", kDefaultBucketName, 0},
       {"http://a.com:1/", kDefaultBucketName, 0},
       {"http://c.com/", kDefaultBucketName, 0},
   };
-  QuotaDatabase::SetClockForTesting(task_environment_.GetMockClock());
   MockQuotaClient* fs_client =
       CreateAndRegisterClient(QuotaClientType::kFileSystem);
   RegisterClientBucketData(fs_client, kData);
 
   task_environment_.FastForwardBy(base::Minutes(1));
-  NotifyDefaultBucketAccessed(ToStorageKey("http://a.com/"),
-                              task_environment_.GetMockClock()->Now());
-  NotifyDefaultBucketAccessed(ToStorageKey("http://c.com/"),
-                              task_environment_.GetMockClock()->Now());
+  NotifyDefaultBucketAccessed(ToStorageKey("http://a.com/"), base::Time::Now());
+  NotifyDefaultBucketAccessed(ToStorageKey("http://c.com/"), base::Time::Now());
 
   std::optional<BucketLocator> eviction_bucket = GetEvictionBucket();
   EXPECT_EQ("http://a.com:1/",
@@ -2449,7 +2428,6 @@ TEST_F(QuotaManagerImplTest, NotifyAndLRUBucket) {
   eviction_bucket = GetEvictionBucket();
   EXPECT_EQ("http://c.com/",
             eviction_bucket->storage_key.origin().GetURL().spec());
-  QuotaDatabase::SetClockForTesting(nullptr);
 }
 
 TEST_F(QuotaManagerImplTest, GetBucketsForEviction) {
@@ -2458,21 +2436,17 @@ TEST_F(QuotaManagerImplTest, GetBucketsForEviction) {
       {"http://b.com/", kDefaultBucketName, 300},
       {"http://c.com/", kDefaultBucketName, 713},
   };
-  QuotaDatabase::SetClockForTesting(task_environment_.GetMockClock());
   MockQuotaClient* client =
       CreateAndRegisterClient(QuotaClientType::kFileSystem);
   RegisterClientBucketData(client, kData);
   GetGlobalUsage();
 
   task_environment_.FastForwardBy(base::Minutes(1));
-  NotifyDefaultBucketAccessed(ToStorageKey("http://a.com/"),
-                              task_environment_.GetMockClock()->Now());
+  NotifyDefaultBucketAccessed(ToStorageKey("http://a.com/"), base::Time::Now());
   task_environment_.FastForwardBy(base::Minutes(1));
-  NotifyDefaultBucketAccessed(ToStorageKey("http://b.com/"),
-                              task_environment_.GetMockClock()->Now());
+  NotifyDefaultBucketAccessed(ToStorageKey("http://b.com/"), base::Time::Now());
   task_environment_.FastForwardBy(base::Minutes(1));
-  NotifyDefaultBucketAccessed(ToStorageKey("http://c.com/"),
-                              task_environment_.GetMockClock()->Now());
+  NotifyDefaultBucketAccessed(ToStorageKey("http://c.com/"), base::Time::Now());
 
   auto buckets = GetEvictionBuckets(110);
   EXPECT_THAT(buckets, testing::UnorderedElementsAre(
@@ -2483,13 +2457,11 @@ TEST_F(QuotaManagerImplTest, GetBucketsForEviction) {
 
   // Notify that the `bucket_a` is accessed. Now b is the LRU (and also happens
   // to satisfy the desire to evict 110b of data).
-  NotifyDefaultBucketAccessed(ToStorageKey("http://a.com/"),
-                              task_environment_.GetMockClock()->Now());
+  NotifyDefaultBucketAccessed(ToStorageKey("http://a.com/"), base::Time::Now());
   buckets = GetEvictionBuckets(110);
   EXPECT_THAT(buckets,
               testing::UnorderedElementsAre(testing::Field(
                   &BucketLocator::storage_key, ToStorageKey("http://b.com"))));
-  QuotaDatabase::SetClockForTesting(nullptr);
 }
 
 TEST_F(QuotaManagerImplTest, GetBucketsModifiedBetween) {
@@ -2751,8 +2723,8 @@ TEST_F(QuotaManagerImplTest, GetUsageAndQuota_Incognito) {
   SetQuotaSettings(kPoolSize, kPerStorageKeyQuota, INT64_C(0));
 
   auto storage_capacity = GetStorageCapacity();
-  EXPECT_EQ(storage_capacity.total_space, kPoolSize);
-  EXPECT_EQ(storage_capacity.available_space, kPoolSize - 10);
+  EXPECT_EQ(storage_capacity.total, base::ByteSize(kPoolSize));
+  EXPECT_EQ(storage_capacity.available, base::ByteSize(kPoolSize - 10));
 
   auto result = GetUsageAndQuotaForWebApps(ToStorageKey("http://foo.com/"));
   EXPECT_EQ(result.status, QuotaStatusCode::kOk);
@@ -2780,12 +2752,16 @@ TEST_F(QuotaManagerImplTest, MaybeRunStoragePressureCallback) {
 
   SetStoragePressureCallback(cb);
 
-  int64_t kGBytes = QuotaManagerImpl::kMBytes * 1024;
-  MaybeRunStoragePressureCallback(StorageKey(), 100 * kGBytes, 2 * kGBytes);
+  uint64_t kGBytes = QuotaManagerImpl::kMBytes * 1024;
+  MaybeRunStoragePressureCallback(StorageKey(),
+                                  {.total = base::ByteSize(100 * kGBytes),
+                                   .available = base::ByteSize(2 * kGBytes)});
   task_environment_.RunUntilIdle();
   EXPECT_FALSE(callback_ran);
 
-  MaybeRunStoragePressureCallback(StorageKey(), 100 * kGBytes, kGBytes);
+  MaybeRunStoragePressureCallback(StorageKey(),
+                                  {.total = base::ByteSize(100 * kGBytes),
+                                   .available = base::ByteSize(kGBytes)});
   task_environment_.RunUntilIdle();
   EXPECT_TRUE(callback_ran);
 }
@@ -2976,10 +2952,6 @@ TEST_F(QuotaManagerImplTest, SimulateStoragePressure_Incognito) {
 
 TEST_F(QuotaManagerImplTest,
        QuotaManagerObserver_NotifiedOnAddedChangedAndDeleted) {
-  auto clock = std::make_unique<base::SimpleTestClock>();
-  QuotaDatabase::SetClockForTesting(clock.get());
-  clock->SetNow(base::Time::Now());
-
   SetupQuotaManagerObserver();
 
   BucketInitParams params(ToStorageKey("http://a.com/"), "bucket_a");
@@ -2995,7 +2967,7 @@ TEST_F(QuotaManagerImplTest,
   observer_notifications_.clear();
 
   params.persistent = true;
-  params.expiration = clock->Now() + base::Days(1);
+  params.expiration = base::Time::Now() + base::Days(1);
 
   // Update bucket.
   ASSERT_OK_AND_ASSIGN(auto updated_bucket, UpdateOrCreateBucket(params));
@@ -3019,19 +2991,13 @@ TEST_F(QuotaManagerImplTest,
   notification = observer_notifications_[0];
   ASSERT_EQ(notification.type, kDelete);
   EXPECT_EQ(notification.bucket_locator, updated_bucket.ToBucketLocator());
-
-  QuotaDatabase::SetClockForTesting(nullptr);
 }
 
 TEST_F(QuotaManagerImplTest, QuotaManagerObserver_NotifiedOnExpired) {
-  auto clock = std::make_unique<base::SimpleTestClock>();
-  QuotaDatabase::SetClockForTesting(clock.get());
-  clock->SetNow(base::Time::Now());
-
   SetupQuotaManagerObserver();
 
   BucketInitParams params(ToStorageKey("http://a.com/"), "bucket_a");
-  params.expiration = clock->Now() + base::Days(5);
+  params.expiration = base::Time::Now() + base::Days(5);
 
   ASSERT_OK_AND_ASSIGN(auto bucket, UpdateOrCreateBucket(params));
   RunUntilObserverNotifies();
@@ -3042,7 +3008,7 @@ TEST_F(QuotaManagerImplTest, QuotaManagerObserver_NotifiedOnExpired) {
   ASSERT_EQ(notification.bucket_info, bucket);
   observer_notifications_.clear();
 
-  clock->Advance(base::Days(20));
+  task_environment_.AdvanceClock(base::Days(20));
   base::test::TestFuture<QuotaStatusCode> future;
   quota_manager_impl_->EvictExpiredBuckets(future.GetCallback());
   EXPECT_EQ(QuotaStatusCode::kOk, future.Get());
@@ -3052,8 +3018,6 @@ TEST_F(QuotaManagerImplTest, QuotaManagerObserver_NotifiedOnExpired) {
   notification = observer_notifications_[0];
   ASSERT_EQ(notification.type, kDelete);
   EXPECT_EQ(notification.bucket_locator, bucket.ToBucketLocator());
-
-  QuotaDatabase::SetClockForTesting(nullptr);
 }
 
 TEST_F(QuotaManagerImplTest, StaticReportedQuota_NonBucket) {
@@ -3097,7 +3061,9 @@ TEST_F(QuotaManagerImplTest, StaticReportedQuota_NonBucket) {
   result = GetUsageAndQuotaWithBreakdown(ToStorageKey("http://unlimited/"));
   EXPECT_EQ(result.status, QuotaStatusCode::kOk);
   EXPECT_EQ(result.usage, 10);
-  EXPECT_EQ(result.quota, GetStorageCapacity().available_space + result.usage);
+  EXPECT_EQ(result.quota,
+            static_cast<int64_t>(GetStorageCapacity().available.InBytes()) +
+                result.usage);
 }
 
 TEST_F(QuotaManagerImplTest, StaticReportedQuota_NonBucket_LowDisk) {
@@ -3228,7 +3194,8 @@ TEST_F(QuotaManagerImplTest, StaticReportedQuota_Bucket) {
     auto result = GetUsageAndQuotaForBucket(bucket);
     EXPECT_EQ(result.status, QuotaStatusCode::kOk);
     EXPECT_EQ(result.usage, 0);
-    EXPECT_EQ(result.quota, storage_capacity.available_space);
+    EXPECT_EQ(result.quota,
+              static_cast<int64_t>(storage_capacity.available.InBytes()));
   }
 }
 
@@ -3271,41 +3238,48 @@ TEST_F(QuotaManagerImplTest, StaticReportedQuota_Bucket_BucketNotFound) {
 
 // Tests that the quota is correctly reported with a static or dynamic value for
 // the combinations of override settings and incognito mode.
-TEST_F(QuotaManagerImplTest, ReportedQuotaConfigurability) {
-  for (bool is_incognito : {true, false}) {
-    for (bool report_static_storage_quota : {true, false}) {
-      ResetQuotaManagerImpl(
-          /*is_incognito=*/is_incognito,
-          /*report_static_storage_quota=*/report_static_storage_quota);
+TEST_P(QuotaManagerImplParamTest, ReportedQuotaConfigurability) {
+  const auto& params = GetParam();
 
-      static const ClientBucketData kData[] = {
-          {"http://foo.com/", kDefaultBucketName, 80},
-      };
-      MockQuotaClient* fs_client =
-          CreateAndRegisterClient(QuotaClientType::kFileSystem);
-      RegisterClientBucketData(fs_client, kData);
+  ResetQuotaManagerImpl(params.is_incognito,
+                        params.report_static_storage_quota);
 
-      const int64_t kPoolSize =
-          QuotaManagerImpl::kGBytes - 1;  // Just under 1 GiB.
-      const int64_t kPerStorageKeyQuota = kPoolSize / 5;
-      SetQuotaSettings(kPoolSize, kPerStorageKeyQuota,
-                       kMustRemainAvailableForSystem);
+  static const ClientBucketData kData[] = {
+      {"http://foo.com/", kDefaultBucketName, 80},
+  };
+  MockQuotaClient* fs_client =
+      CreateAndRegisterClient(QuotaClientType::kFileSystem);
+  RegisterClientBucketData(fs_client, kData);
 
-      auto result =
-          GetUsageAndQuotaWithBreakdown(ToStorageKey("http://foo.com/"));
-      EXPECT_EQ(result.status, QuotaStatusCode::kOk);
-      EXPECT_EQ(result.usage, 80);
+  const int64_t kPoolSize = QuotaManagerImpl::kGBytes - 1;  // Just under 1 GiB.
+  const int64_t kPerStorageKeyQuota = kPoolSize / 5;
+  SetQuotaSettings(kPoolSize, kPerStorageKeyQuota,
+                   kMustRemainAvailableForSystem);
 
-      const int64_t kExpectedStaticQuota = QuotaManagerImpl::kGBytes + 80;
-      const int64_t kExpectedDynamicQuota = kPerStorageKeyQuota;
-
-      if (report_static_storage_quota) {
-        EXPECT_EQ(result.quota, kExpectedStaticQuota);
-      } else {
-        EXPECT_EQ(result.quota, kExpectedDynamicQuota);
-      }
-    }
-  }
+  auto result = GetUsageAndQuotaWithBreakdown(ToStorageKey("http://foo.com/"));
+  EXPECT_EQ(result.status, QuotaStatusCode::kOk);
+  EXPECT_EQ(result.usage, 80);
+  EXPECT_EQ(result.quota, params.expected_quota);
 }
+
+const int64_t kStaticQuota = QuotaManagerImpl::kGBytes + 80;
+const int64_t kIncognitoStaticQuota = QuotaManagerImpl::kGBytes * 10 + 80;
+const int64_t kDynamicQuota = (QuotaManagerImpl::kGBytes - 1) / 5;
+
+INSTANTIATE_TEST_SUITE_P(
+    QuotaConfigs,
+    QuotaManagerImplParamTest,
+    ::testing::Values(
+        // report_static_storage_quota = true
+        ReportedQuotaParams{true, true, kIncognitoStaticQuota,
+                            "Incognito_Static"},
+        ReportedQuotaParams{false, true, kStaticQuota, "NotIncognito_Static"},
+
+        // report_static_storage_quota = false (Dynamic Quota)
+        ReportedQuotaParams{true, false, kDynamicQuota, "Incognito_Dynamic"},
+        ReportedQuotaParams{false, false, kDynamicQuota,
+                            "NotIncognito_Dynamic"}),
+    [](const ::testing::TestParamInfo<QuotaManagerImplParamTest::ParamType>&
+           info) { return info.param.test_name; });
 
 }  // namespace storage

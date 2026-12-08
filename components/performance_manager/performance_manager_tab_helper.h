@@ -13,6 +13,9 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
+#include "base/time/default_tick_clock.h"
+#include "base/time/tick_clock.h"
+#include "base/time/time.h"
 #include "components/performance_manager/graph/page_node_impl.h"
 #include "components/performance_manager/public/mojom/coordination_unit.mojom-forward.h"
 #include "content/public/browser/permission_controller.h"
@@ -89,6 +92,8 @@ class PerformanceManagerTabHelper
   void OnFrameIsCapturingMediaStreamChanged(
       content::RenderFrameHost* render_frame_host,
       bool is_capturing_media_stream) override;
+  void DidStartNavigation(
+      content::NavigationHandle* navigation_handle) override;
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
   void FrameReceivedUserActivation(
@@ -97,10 +102,16 @@ class PerformanceManagerTabHelper
   void InnerWebContentsAttached(
       content::WebContents* inner_web_contents,
       content::RenderFrameHost* render_frame_host) override;
+  void SurfaceEmbedChildWebContentsAttached(
+      content::WebContents* inner_web_contents,
+      content::RenderFrameHost* embedder_render_frame_host) override;
+  void SurfaceEmbedChildWebContentsDetached(
+      content::WebContents* inner_web_contents) override;
   void WebContentsDestroyed() override;
   void DidUpdateFaviconURL(
       content::RenderFrameHost* render_frame_host,
-      const std::vector<blink::mojom::FaviconURLPtr>& candidates) override;
+      const std::vector<blink::mojom::FaviconURLPtr>& candidates,
+      blink::mojom::FaviconUpdateReason reason) override;
   void MediaPictureInPictureChanged(bool is_picture_in_picture) override;
   void OnWebContentsFocused(
       content::RenderWidgetHost* render_widget_host) override;
@@ -129,6 +140,10 @@ class PerformanceManagerTabHelper
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
 
+  // Overrides the clock used to detect client redirects. Passing nullptr
+  // restores the default clock.
+  void SetTickClockForTesting(const base::TickClock* tick_clock);
+
  private:
   friend class content::WebContentsUserData<PerformanceManagerTabHelper>;
   friend class PerformanceManagerRegistryImpl;
@@ -143,6 +158,16 @@ class PerformanceManagerTabHelper
 
   void OnMainFrameNavigation(int64_t navigation_id);
 
+  // Returns true if a navigation that isn't user- or browser-initiated,
+  // starting now, is a client redirect of a current document that was user- or
+  // browser-initiated, i.e. it starts shortly after that document committed.
+  bool IsClientRedirectOfUserOrBrowserInitiatedDocument() const;
+
+  // Sets the page node's IsUserOrBrowserInitiatedLoad() property to the value
+  // of the most recently started pending navigation, or of the current
+  // document if no navigation is pending.
+  void UpdateIsUserOrBrowserInitiatedLoad();
+
   // Returns the notification permission status for the current main frame and
   // subscribes to changes.
   std::optional<blink::mojom::PermissionStatus>
@@ -152,11 +177,6 @@ class PerformanceManagerTabHelper
   // status changes.
   void OnNotificationPermissionResultChange(
       content::PermissionResult permission_result);
-
-  // Unsubscribe from changes to the current main frame's notification
-  // permission status, or no-op if there is no subscription.
-  void MaybeUnsubscribeFromNotificationPermissionStatusChange(
-      content::PermissionController* permission_controller);
 
   // Returns the FrameNodeImpl* associated with `render_frame_host`. This
   // CHECKs that it exists.
@@ -169,10 +189,36 @@ class PerformanceManagerTabHelper
   // The UKM source ID for this page.
   ukm::SourceId ukm_source_id_ = ukm::kInvalidSourceId;
 
-  // Favicon and title are set when a page is loaded, we only want to send
-  // signals to the page node about title and favicon update from the previous
-  // title and favicon, thus we want to ignore the very first update since it is
-  // always supposed to happen.
+  // Whether the navigation that committed the current document of the primary
+  // main frame was user- or browser-initiated. Reflected on the page node while
+  // no navigation is pending. Defaults to true to match the PageNode default.
+  bool is_current_document_user_or_browser_initiated_ = true;
+
+  // When the current document of the primary main frame committed. Used to
+  // detect client redirects. Unset until the first commit.
+  std::optional<base::TimeTicks> current_document_commit_time_;
+
+  struct PendingNavigation {
+    int64_t navigation_id;
+    // Computed when the navigation started, including client redirect
+    // inheritance.
+    bool is_user_or_browser_initiated;
+  };
+
+  // Pending primary main frame cross-document navigations, in the order they
+  // started. The page node reflects the most recently started one.
+  std::vector<PendingNavigation> pending_navigations_;
+
+  raw_ptr<const base::TickClock> tick_clock_ =
+      base::DefaultTickClock::GetInstance();
+
+  // When the feature
+  // `kUseLoadingStateToDetectBackgroundTitleOrFaviconUpdate` is disabled,
+  // PerformanceManagerTabHelper ignores the first title/favicon update after a
+  // navigation to avoid treating initial-load churn as background activity.
+  //
+  // TODO(crbug.com/497577319): Remove these fields when
+  // `kUseLoadingStateToDetectBackgroundTitleOrFaviconUpdate` is removed.
   bool first_time_favicon_set_ = false;
   bool first_time_title_set_ = false;
 
@@ -182,8 +228,8 @@ class PerformanceManagerTabHelper
 
   // Subscription to current main frame's notification permission status. May be
   // null.
-  content::PermissionController::SubscriptionId
-      permission_controller_subscription_id_;
+  std::unique_ptr<content::PermissionController::PermissionSubscription>
+      permission_controller_subscription_;
 
   raw_ptr<DestructionObserver> destruction_observer_ = nullptr;
   base::ObserverList<Observer,

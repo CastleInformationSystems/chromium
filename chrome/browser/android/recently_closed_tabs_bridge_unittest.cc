@@ -10,7 +10,10 @@
 #include "chrome/browser/sessions/chrome_tab_restore_service_client.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/os_crypt/async/browser/test_utils.h"
 #include "components/sessions/content/content_live_tab.h"
+#include "components/sessions/core/session_id.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_service_impl.h"
 #include "content/public/browser/navigation_controller.h"
@@ -203,7 +206,8 @@ TEST(RecentlyClosedTabsBridge_TabIterator, EmptyWindow) {
 class RecentlyClosedTabsBridgeTest : public ChromeRenderViewHostTestHarness {
  protected:
   raw_ptr<sessions::TabRestoreService> tab_restore_service_ = nullptr;
-  raw_ptr<recent_tabs::RecentlyClosedTabsBridge> bridge_ = nullptr;
+  std::unique_ptr<recent_tabs::RecentlyClosedTabsBridge> bridge_;
+  std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_async_;
 
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
@@ -212,28 +216,31 @@ class RecentlyClosedTabsBridgeTest : public ChromeRenderViewHostTestHarness {
     CreateService();
     ASSERT_TRUE(tab_restore_service_);
 
-    bridge_ = new RecentlyClosedTabsBridge(nullptr, profile());
+    bridge_ = std::make_unique<RecentlyClosedTabsBridge>(nullptr, profile());
   }
 
   void TearDown() override {
-    if (bridge_) {
-      bridge_->Destroy(nullptr);
-      bridge_ = nullptr;
-    }
+    bridge_.reset();
     ChromeRenderViewHostTestHarness::TearDown();
   }
 
   void CreateService() {
+    os_crypt_async_ = os_crypt_async::GetTestOSCryptAsyncForTesting(
+        /*is_sync_for_unittests=*/true);
     // Override the TabRestoreServiceFactory to use a custom testing instance.
     TabRestoreServiceFactory::GetInstance()->SetTestingFactory(
-        profile(), base::BindRepeating([](content::BrowserContext* context) {
-          Profile* profile = Profile::FromBrowserContext(context);
-          auto service = std::make_unique<sessions::TabRestoreServiceImpl>(
-              std::make_unique<ChromeTabRestoreServiceClient>(profile),
-              profile->GetPrefs(), nullptr);
+        profile(),
+        base::BindRepeating(
+            [](os_crypt_async::OSCryptAsync* os_crypt_async,
+               content::BrowserContext* context) {
+              Profile* profile = Profile::FromBrowserContext(context);
+              auto service = std::make_unique<sessions::TabRestoreServiceImpl>(
+                  std::make_unique<ChromeTabRestoreServiceClient>(profile),
+                  profile->GetPrefs(), nullptr, os_crypt_async);
 
-          return std::unique_ptr<KeyedService>(std::move(service));
-        }));
+              return std::unique_ptr<KeyedService>(std::move(service));
+            },
+            os_crypt_async_.get()));
 
     // Retrieve and cache the raw pointer for use in the test class.
     tab_restore_service_ = TabRestoreServiceFactory::GetForProfile(profile());
@@ -269,7 +276,7 @@ TEST_F(RecentlyClosedTabsBridgeTest, ClearAllRecentlyUsedClosedEntries) {
   EXPECT_EQ(tab_restore_service_->entries().size(), 3U);
 
   // Trigger clear all entries.
-  bridge_->ClearRecentlyClosedEntries(nullptr);
+  bridge_->ClearRecentlyClosedEntries();
 
   // Verify the entries in the TabRestoreService are cleared.
   EXPECT_EQ(tab_restore_service_->entries().size(), 0U);
@@ -289,7 +296,7 @@ TEST_F(RecentlyClosedTabsBridgeTest, ClearLeastRecentlyUsedClosedEntries) {
   EXPECT_EQ(tab_restore_service_->entries().size(), 3U);
 
   // Trigger clear 2 least recently used entries.
-  bridge_->ClearLeastRecentlyUsedClosedEntries(nullptr, 2);
+  bridge_->ClearLeastRecentlyUsedClosedEntries(2);
 
   // Verify only 1 entry remaining in the TabRestoreService.
   EXPECT_EQ(tab_restore_service_->entries().size(), 1U);
@@ -313,7 +320,7 @@ TEST_F(RecentlyClosedTabsBridgeTest,
   EXPECT_EQ(tab_restore_service_->entries().size(), 3U);
 
   // Trigger clear 4 least recently used entries.
-  bridge_->ClearLeastRecentlyUsedClosedEntries(nullptr, 4);
+  bridge_->ClearLeastRecentlyUsedClosedEntries(4);
 
   // Verify the entries in the TabRestoreService are cleared.
   EXPECT_EQ(tab_restore_service_->entries().size(), 0U);

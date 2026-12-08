@@ -19,10 +19,7 @@
 #include "chrome/browser/new_tab_page/microsoft_auth/microsoft_auth_service.h"
 #include "chrome/browser/new_tab_page/microsoft_auth/microsoft_auth_service_observer.h"
 #include "chrome/browser/new_tab_page/modules/new_tab_page_modules.h"
-#include "chrome/browser/new_tab_page/promos/promo_service.h"
-#include "chrome/browser/new_tab_page/promos/promo_service_observer.h"
 #include "chrome/browser/search/background/ntp_custom_background_service.h"
-#include "chrome/browser/search/background/ntp_custom_background_service_observer.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_observer.h"
 #include "chrome/browser/ui/search/ntp_user_data_logger.h"
@@ -35,6 +32,7 @@
 #include "components/search_provider_logos/logo_common.h"
 #include "components/segmentation_platform/public/result.h"
 #include "components/themes/ntp_background_service_observer.h"
+#include "components/themes/ntp_custom_background_service_observer.h"
 #include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "components/user_education/common/feature_promo/feature_promo_result.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -42,6 +40,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "ui/base/interaction/element_identifier.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/native_theme/native_theme_observer.h"
 
@@ -81,7 +80,6 @@ class NewTabPageHandler
       public ui::NativeThemeObserver,
       public ThemeServiceObserver,
       public NtpCustomBackgroundServiceObserver,
-      public PromoServiceObserver,
       public optimization_guide::SettingsEnabledObserver,
       public MicrosoftAuthServiceObserver,
       public new_tab_footer::NewTabFooterControllerObserver {
@@ -97,7 +95,6 @@ class NewTabPageHandler
                     segmentation_platform::SegmentationPlatformService*
                         segmentation_platform_service,
                     content::WebContents* web_contents,
-                    const base::Time& ntp_navigation_start_time,
                     const std::vector<ntp::ModuleIdDetail>* module_id_details);
 
   NewTabPageHandler(const NewTabPageHandler&) = delete;
@@ -105,9 +102,15 @@ class NewTabPageHandler
 
   ~NewTabPageHandler() override;
 
-  // Histograms being recorded when a module is dismissed or restored.
+  // Returns the element identifiers that New Tab Page help bubbles can anchor
+  // to. Hosts register these with the page's TrackedElementHandler.
+  static std::vector<ui::ElementIdentifier> GetTrackedElementIds();
+
+  // Returns whether `profile`'s primary account is managed.
+  static bool IsManagedProfile(Profile* profile);
+
+  // Histograms being recorded when a module is dismissed.
   static const char kModuleDismissedHistogram[];
-  static const char kModuleRestoredHistogram[];
   // Histograms being recorded when auto removal/undo event is triggered.
   static const char kModuleAutoRemovalHistogram[];
   static const char kModuleAutoRemovalUndoneHistogram[];
@@ -130,11 +133,7 @@ class NewTabPageHandler
   void SetMostVisitedSettings(ntp_tiles::TileType type, bool visible) override;
   void GetMostVisitedSettings(GetMostVisitedSettingsCallback callback) override;
   void GetDoodle(GetDoodleCallback callback) override;
-  void UpdatePromoData() override;
-  void BlocklistPromo(const std::string& promo_id) override;
-  void UndoBlocklistPromo(const std::string& promo_id) override;
   void OnDismissModule(const std::string& module_id) override;
-  void OnRestoreModule(const std::string& module_id) override;
   void SetModulesVisible(bool visible) override;
   void SetModulesDisabled(const std::vector<std::string>& module_ids,
                           bool disabled,
@@ -153,8 +152,6 @@ class NewTabPageHandler
   void UpdateActionChipsVisibility() override;
   void OnAppRendered(double time) override;
   void OnOneGoogleBarRendered(double time) override;
-  void OnPromoRendered(double time,
-                       const std::optional<GURL>& log_url) override;
   void OnCustomizeDialogAction(
       new_tab_page::mojom::CustomizeDialogAction action) override;
   void OnDoodleImageClicked(new_tab_page::mojom::DoodleImageType type,
@@ -166,10 +163,12 @@ class NewTabPageHandler
   void OnDoodleShared(new_tab_page::mojom::DoodleShareChannel channel,
                       const std::string& doodle_id,
                       const std::optional<std::string>& share_id) override;
-  void OnPromoLinkClicked() override;
   void IncrementComposeButtonShownCount() override;
   void MaybeTriggerAutomaticCustomizeChromePromo() override;
-  void RecordContextMenuClick() override;
+  void CanShowRealboxContextMenuAnimation(
+      CanShowRealboxContextMenuAnimationCallback callback) override;
+  void RecordRealboxContextMenuAnimationImpression(bool shown) override;
+  void OnContextualSearchIPHEngaged() override;
 
  private:
   // ui::NativeThemeObserver:
@@ -180,10 +179,6 @@ class NewTabPageHandler
 
   // NtpCustomBackgroundServiceObserver:
   void OnCustomBackgroundImageUpdated() override;
-
-  // PromoServiceObserver:
-  void OnPromoDataUpdated() override;
-  void OnPromoServiceShuttingDown() override;
 
   // SettingsEnabledObserver:
   void OnChangeInFeatureCurrentlyEnabledState(bool is_now_enabled) override;
@@ -203,6 +198,7 @@ class NewTabPageHandler
   void OnBrowserWindowInterfaceChanged();
 
   void LogEvent(NTPLoggingEventType event);
+  void LogEvent(NTPLoggingEventType event, base::TimeDelta delta);
 
   typedef base::OnceCallback<void(bool success,
                                   std::optional<std::string> body)>
@@ -221,13 +217,17 @@ class NewTabPageHandler
   void MaybeLaunchInteractionSurvey(std::string_view interaction,
                                     const std::string& module_id,
                                     int delay_time_ms = 0);
+#if !BUILDFLAG(IS_ANDROID)
   void MaybeShowWebstoreToast();
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   void RecordModuleInteraction(const std::string& module_id);
 
   void IncrementDictPrefKeyCount(const std::string& pref_name,
                                  const std::string& key);
 
+// TODO(b/502297163): Implement for Android.
+#if !BUILDFLAG(IS_ANDROID)
   // Returns a HaTS trigger id associated with the given combination of user
   // interaction and module id if one exists, or nullptr otherwise to indicate
   // that there is no configured survey trigger id for such combination. The
@@ -236,6 +236,7 @@ class NewTabPageHandler
   const std::string& GetSurveyTriggerIdForModuleAndInteraction(
       std::string_view interaction,
       const std::string& module_id);
+#endif
 
   void SetModuleHidden(const std::string& module_id, bool hidden);
 
@@ -245,12 +246,26 @@ class NewTabPageHandler
   void SetStaleModulesDisabled(const std::vector<std::string>& module_ids,
                                bool disabled);
 
+// TODO(b/502297163): Implement for Android.
+#if !BUILDFLAG(IS_ANDROID)
   void TryShowRealboxContextualMenuIPH(ui::TrackedElement* element);
+#endif
 
   // Synchronizes Microsoft module enablement with their current authentication
   // state. The return value indicates whether the modules should be considered
   // loadable.
   bool SyncMicrosoftModulesWithAuth();
+
+  NTPUserDataLogger logger_;
+  base::ScopedObservation<ThemeService, ThemeServiceObserver>
+      theme_service_observation_{this};
+  base::ScopedObservation<MicrosoftAuthService, MicrosoftAuthServiceObserver>
+      microsoft_auth_service_observation_{this};
+#if !BUILDFLAG(IS_ANDROID)
+  base::ScopedObservation<new_tab_footer::NewTabFooterController,
+                          new_tab_footer::NewTabFooterControllerObserver>
+      footer_controller_observation_{this};
+#endif
 
   raw_ptr<NtpCustomBackgroundService> const ntp_custom_background_service_;
   raw_ptr<search_provider_logos::LogoService> const logo_service_;
@@ -264,34 +279,24 @@ class NewTabPageHandler
   raw_ptr<Profile> const profile_;
   raw_ptr<content::WebContents> const web_contents_;
   std::unique_ptr<NewTabPageFeaturePromoHelper> feature_promo_helper_;
-  base::Time ntp_navigation_start_time_;
   raw_ptr<const std::vector<ntp::ModuleIdDetail>> const module_id_details_;
-  NTPUserDataLogger logger_;
   std::unordered_map<const network::SimpleURLLoader*,
                      std::unique_ptr<network::SimpleURLLoader>>
       loader_map_;
   PrefChangeRegistrar pref_change_registrar_;
   PrefChangeRegistrar local_state_pref_change_registrar_;
-  raw_ptr<PromoService> promo_service_;
   raw_ptr<MicrosoftAuthService> const microsoft_auth_service_;
   raw_ptr<OptimizationGuideKeyedService> optimization_guide_keyed_service_ =
       nullptr;
   base::ScopedObservation<ui::NativeTheme, ui::NativeThemeObserver>
       native_theme_observation_{this};
-  base::ScopedObservation<ThemeService, ThemeServiceObserver>
-      theme_service_observation_{this};
   base::ScopedObservation<NtpCustomBackgroundService,
                           NtpCustomBackgroundServiceObserver>
       ntp_custom_background_service_observation_{this};
-  base::ScopedObservation<PromoService, PromoServiceObserver>
-      promo_service_observation_{this};
-  base::ScopedObservation<MicrosoftAuthService, MicrosoftAuthServiceObserver>
-      microsoft_auth_service_observation_{this};
-  base::ScopedObservation<new_tab_footer::NewTabFooterController,
-                          new_tab_footer::NewTabFooterControllerObserver>
-      footer_controller_observation_{this};
-  std::optional<base::TimeTicks> promo_load_start_time_;
+// TODO(b/502297163): Implement for Android.
+#if !BUILDFLAG(IS_ANDROID)
   base::DictValue interaction_module_id_trigger_dict_;
+#endif
   // Notifies this when the browser window context changes.
   base::CallbackListSubscription browser_window_changed_subscription_;
   // Triggered when the searchbox's contextual menu entrypoint is displayed.

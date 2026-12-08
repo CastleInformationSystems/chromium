@@ -7,9 +7,6 @@
 #import <ostream>
 
 #import "base/notreached.h"
-#import "build/build_config.h"
-#import "components/autofill/core/browser/form_import/addresses/autofill_save_update_address_profile_delegate_ios.h"
-#import "ios/chrome/browser/badges/model/features.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_button.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_constants.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_delegate.h"
@@ -42,114 +39,33 @@ const CGFloat kInfobarSymbolPointSizeModifier = 4;
 
 - (BadgeButton*)badgeButtonForBadgeType:(BadgeType)badgeType
                            usingInfoBar:(InfoBarIOS*)infoBar {
-  if (base::FeatureList::IsEnabled(kAutofillBadgeRemoval)) {
-    switch (badgeType) {
-      case kBadgeTypeTranslate:
-        return [self translateBadgeButton];
-      case kBadgeTypeIncognito:
-        return [self incognitoBadgeButton];
-      case kBadgeTypeOverflow:
-        return [self overflowBadgeButton];
-      case kBadgeTypePermissionsCamera:
-        return [self permissionsCameraBadgeButton];
-      case kBadgeTypePermissionsMicrophone:
-        return [self permissionsMicrophoneBadgeButton];
-      case kBadgeTypeReaderMode:
-        return [self readerModeBadgeButton];
-      case kBadgeTypeNone:
-      case kBadgeTypePasswordSave:
-      case kBadgeTypePasswordUpdate:
-      case kBadgeTypeSaveCard:
-      case kBadgeTypeSaveAddressProfile:
-        NOTREACHED() << "Badge of type " << badgeType << " should not be used.";
-    }
-  } else {
-    switch (badgeType) {
-      case kBadgeTypePasswordSave:
-        return [self passwordsSaveBadgeButton];
-      case kBadgeTypePasswordUpdate:
-        return [self passwordsUpdateBadgeButton];
-      case kBadgeTypeSaveCard:
-        return [self saveCardBadgeButton];
-      case kBadgeTypeTranslate:
-        return [self translateBadgeButton];
-      case kBadgeTypeIncognito:
-        return [self incognitoBadgeButton];
-      case kBadgeTypeOverflow:
-        return [self overflowBadgeButton];
-      case kBadgeTypeSaveAddressProfile:
-        return [self saveAddressProfileBadgeButton:infoBar];
-      case kBadgeTypePermissionsCamera:
-        return [self permissionsCameraBadgeButton];
-      case kBadgeTypePermissionsMicrophone:
-        return [self permissionsMicrophoneBadgeButton];
-      case kBadgeTypeReaderMode:
-        return [self readerModeBadgeButton];
-      case kBadgeTypeNone:
-        NOTREACHED() << "A badge should not have kBadgeTypeNone";
-    }
+  switch (badgeType) {
+    case kBadgeTypeTranslate:
+      return [self translateBadgeButton];
+    case kBadgeTypeIncognito:
+      return [self incognitoBadgeButton];
+    case kBadgeTypeOverflow:
+      return [self overflowBadgeButton];
+    case kBadgeTypePermissionsCamera:
+      return [self permissionsCameraBadgeButton];
+    case kBadgeTypePermissionsMicrophone:
+      return [self permissionsMicrophoneBadgeButton];
+    case kBadgeTypeReaderMode:
+      return [self readerModeBadgeButton];
+    case kBadgeTypeNone:
+    case kBadgeTypePasswordSave:
+    case kBadgeTypePasswordUpdate:
+    case kBadgeTypeSaveCard:
+    case kBadgeTypeSaveAddressProfile:
+      NOTREACHED() << "Badge of type " << badgeType << " should not be used.";
   }
 }
 
 #pragma mark - Private
 
-- (BadgeButton*)passwordsSaveBadgeButton {
-  UIImage* image =
-#if BUILDFLAG(IS_IOS_MACCATALYST)
-      CustomSymbolWithPointSize(kPasswordSymbol, [self infoBarSymbolPointSize]);
-#else
-      CustomSymbolWithPointSize(kMulticolorPasswordSymbol,
-                                [self infoBarSymbolPointSize]);
-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
-  BadgeButton* button = [self createButtonForType:kBadgeTypePasswordSave
-                                            image:image];
-  [button addTarget:self.delegate
-                action:@selector(passwordsBadgeButtonTapped:)
-      forControlEvents:UIControlEventTouchUpInside];
-  button.accessibilityIdentifier =
-      kBadgeButtonSavePasswordAccessibilityIdentifier;
-  button.accessibilityLabel =
-      l10n_util::GetNSString(IDS_IOS_INFOBAR_BADGES_PASSWORD_HINT);
-  return button;
-}
-
-- (BadgeButton*)passwordsUpdateBadgeButton {
-  UIImage* image =
-#if BUILDFLAG(IS_IOS_MACCATALYST)
-      CustomSymbolWithPointSize(kPasswordSymbol, [self infoBarSymbolPointSize]);
-#else
-      CustomSymbolWithPointSize(kMulticolorPasswordSymbol,
-                                [self infoBarSymbolPointSize]);
-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
-  BadgeButton* button = [self createButtonForType:kBadgeTypePasswordUpdate
-                                            image:image];
-  [button addTarget:self.delegate
-                action:@selector(passwordsBadgeButtonTapped:)
-      forControlEvents:UIControlEventTouchUpInside];
-  button.accessibilityIdentifier =
-      kBadgeButtonUpdatePasswordAccessibilityIdentifier;
-  button.accessibilityLabel =
-      l10n_util::GetNSString(IDS_IOS_INFOBAR_BADGES_PASSWORD_HINT);
-  return button;
-}
-
-- (BadgeButton*)saveCardBadgeButton {
-  UIImage* image = DefaultSymbolWithPointSize(kCreditCardSymbol,
-                                              [self infoBarSymbolPointSize]);
-  BadgeButton* button = [self createButtonForType:kBadgeTypeSaveCard
-                                            image:image];
-  [button addTarget:self.delegate
-                action:@selector(saveCardBadgeButtonTapped:)
-      forControlEvents:UIControlEventTouchUpInside];
-  button.accessibilityIdentifier = kBadgeButtonSaveCardAccessibilityIdentifier;
-  button.accessibilityLabel =
-      l10n_util::GetNSString(IDS_IOS_AUTOFILL_SAVE_CARD_BADGE_HINT);
-  return button;
-}
-
 - (BadgeButton*)translateBadgeButton {
-  UIImage* image = CustomSymbolWithPointSize(kTranslateSymbol,
-                                             [self infoBarSymbolPointSize]);
+  UIImage* image =
+      SymbolWithPointSize(SymbolTranslate, [self infoBarSymbolPointSize]);
   BadgeButton* button = [self createButtonForType:kBadgeTypeTranslate
                                             image:image];
   [button addTarget:self.delegate
@@ -165,13 +81,12 @@ const CGFloat kInfobarSymbolPointSizeModifier = 4;
   BadgeButton* button;
   UIImage* image;
 
-  image =
-      SymbolWithPalette(CustomSymbolWithPointSize(kIncognitoCircleFillSymbol,
-                                                  kSymbolIncognitoPointSize),
-                        SmallIncognitoPalette());
+  image = SymbolWithPalette(
+      SymbolWithPointSize(SymbolIncognitoCircleFill, kSymbolIncognitoPointSize),
+      SmallIncognitoPalette());
   button = [self createButtonForType:kBadgeTypeIncognito image:image];
-  button.fullScreenImage = CustomSymbolTemplateWithPointSize(
-      kIncognitoSymbol, kSymbolIncognitoFullScreenPointSize);
+  button.fullScreenImage = SymbolTemplateWithPointSize(
+      SymbolIncognito, kSymbolIncognitoFullScreenPointSize);
 
   button.tintColor = [UIColor colorNamed:kTextPrimaryColor];
   button.accessibilityTraits &= ~UIAccessibilityTraitButton;
@@ -183,12 +98,11 @@ const CGFloat kInfobarSymbolPointSizeModifier = 4;
 }
 
 - (BadgeButton*)overflowBadgeButton {
-  NSString* symbolName = IsProactiveSuggestionsFrameworkEnabled()
-                             ? kEllipsisSymbol
-                             : kEllipsisCircleFillSymbol;
+  Symbol symbol = IsProactiveSuggestionsFrameworkEnabled()
+                      ? SymbolEllipsis
+                      : SymbolEllipsisCircleFill;
 
-  UIImage* image =
-      DefaultSymbolWithPointSize(symbolName, [self infoBarSymbolPointSize]);
+  UIImage* image = SymbolWithPointSize(symbol, [self infoBarSymbolPointSize]);
 
   if (IsProactiveSuggestionsFrameworkEnabled()) {
     image = [image imageWithTintColor:[UIColor whiteColor]
@@ -232,38 +146,11 @@ const CGFloat kInfobarSymbolPointSizeModifier = 4;
   return button;
 }
 
-- (BadgeButton*)saveAddressProfileBadgeButton:(InfoBarIOS*)infoBar {
-  UIImage* image =
-      CustomSymbolWithPointSize(kLocationSymbol, [self infoBarSymbolPointSize]);
-
-  if (infoBar) {
-    autofill::AutofillSaveUpdateAddressProfileDelegateIOS* delegate =
-        static_cast<autofill::AutofillSaveUpdateAddressProfileDelegateIOS*>(
-            infoBar->delegate());
-    CHECK(delegate);
-    if (delegate->IsMigrationToAccount()) {
-      image = CustomSymbolWithPointSize(kCloudAndArrowUpSymbol,
-                                        [self infoBarSymbolPointSize]);
-    }
-  }
-
-  BadgeButton* button = [self createButtonForType:kBadgeTypeSaveAddressProfile
-                                            image:image];
-  [button addTarget:self.delegate
-                action:@selector(saveAddressProfileBadgeButtonTapped:)
-      forControlEvents:UIControlEventTouchUpInside];
-  button.accessibilityIdentifier =
-      kBadgeButtonSaveAddressProfileAccessibilityIdentifier;
-  // TODO(crbug.com/40103383): Create a11y label hint.
-  return button;
-}
-
 - (BadgeButton*)permissionsCameraBadgeButton {
-  BadgeButton* button =
-      [self createButtonForType:kBadgeTypePermissionsCamera
-                          image:CustomSymbolTemplateWithPointSize(
-                                    kCameraFillSymbol,
-                                    [self infoBarSymbolPointSize])];
+  BadgeButton* button = [self
+      createButtonForType:kBadgeTypePermissionsCamera
+                    image:SymbolTemplateWithPointSize(
+                              SymbolCameraFill, [self infoBarSymbolPointSize])];
   [button addTarget:self.delegate
                 action:@selector(permissionsBadgeButtonTapped:)
       forControlEvents:UIControlEventTouchUpInside];
@@ -277,8 +164,8 @@ const CGFloat kInfobarSymbolPointSizeModifier = 4;
 - (BadgeButton*)permissionsMicrophoneBadgeButton {
   BadgeButton* button =
       [self createButtonForType:kBadgeTypePermissionsMicrophone
-                          image:DefaultSymbolTemplateWithPointSize(
-                                    kMicrophoneFillSymbol,
+                          image:SymbolTemplateWithPointSize(
+                                    SymbolMicrophoneFill,
                                     [self infoBarSymbolPointSize])];
   [button addTarget:self.delegate
                 action:@selector(permissionsBadgeButtonTapped:)
@@ -291,16 +178,14 @@ const CGFloat kInfobarSymbolPointSizeModifier = 4;
 }
 
 - (BadgeButton*)readerModeBadgeButton {
-  BadgeButton* button =
-      [self createButtonForType:kBadgeTypeReaderMode
-                          image:DefaultSymbolTemplateWithPointSize(
-                                    GetReaderModeSymbolName(),
-                                    [self infoBarSymbolPointSize])];
+  BadgeButton* button = [self
+      createButtonForType:kBadgeTypeReaderMode
+                    image:SymbolTemplateWithPointSize(
+                              SymbolReaderMode, [self infoBarSymbolPointSize])];
   button.accessibilityIdentifier =
       kBadgeButtonReaderModeAccessibilityIdentifier;
   button.accessibilityLabel =
       l10n_util::GetNSString(IDS_IOS_READER_MODE_CHIP_ACCESSIBILITY_LABEL);
-  ;
   return button;
 }
 
@@ -323,7 +208,7 @@ const CGFloat kInfobarSymbolPointSizeModifier = 4;
 
 // Returns the size of the infobar symbol image.
 - (CGFloat)infoBarSymbolPointSize {
-  if (IsProactiveSuggestionsFrameworkEnabled() && !self.incognito) {
+  if (IsProactiveSuggestionsFrameworkEnabled()) {
     return kInfobarSymbolPointSize - kInfobarSymbolPointSizeModifier;
   }
 

@@ -91,6 +91,9 @@ interface RenderWidgetHostNSView {
   // Indicate if the WebContext is showing a context menu or not.
   SetShowingContextMenu(bool showing);
 
+  // Indicate if the native context menu should display "AutoFill" items.
+  SetSupportsAutoFill(bool supports);
+
   // Set the cursor type to display.
   DisplayCursor(ui.mojom.Cursor cursor);
 
@@ -253,6 +256,13 @@ interface RenderWidgetHostNSViewHost {
           (gfx.mojom.Rect out_rect,
            gfx.mojom.Range out_actual_range,
            bool success);
+
+  // Asynchronously query the first rectangle of the text in |requested_range|
+  // from the renderer, and return it as |rect| in the same coordinates as the
+  // |out_rect| of SyncGetFirstRectForRange. Return null if there was no focused
+  // RenderWidgetHost to query.
+  GetFirstRectForRange(gfx.mojom.Range requested_range) =>
+      (gfx.mojom.Rect? rect);
 
   // Forward the corresponding edit menu command to the RenderWidgetHost's
   // delegate.

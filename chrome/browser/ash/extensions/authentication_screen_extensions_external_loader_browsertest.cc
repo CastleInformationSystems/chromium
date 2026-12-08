@@ -6,7 +6,6 @@
 
 #include "ash/constants/ash_switches.h"
 #include "base/path_service.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/ash/login/lock/screen_locker_tester.h"
 #include "chrome/browser/ash/login/test/device_state_mixin.h"
@@ -16,12 +15,10 @@
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/policy/extension_force_install_mixin.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "content/public/test/browser_test.h"
 #include "extensions/browser/test_extension_registry_observer.h"
 #include "extensions/common/switches.h"
@@ -111,16 +108,6 @@ class AuthenticationScreenExtensionsExternalLoaderBrowserTest
 
   void LockSession() { ash::ScreenLockerTester().Lock(); }
 
-  void UnlockSession() {
-    const std::string kPassword = "pass";
-    const AccountId account_id =
-        user_manager::UserManager::Get()->GetPrimaryUser()->GetAccountId();
-    ash::ScreenLockerTester screen_locker_tester;
-    screen_locker_tester.SetUnlockPassword(account_id, kPassword);
-    screen_locker_tester.UnlockWithPassword(account_id, kPassword);
-    screen_locker_tester.WaitForUnlock();
-  }
-
   ExtensionForceInstallMixin* extension_force_install_mixin() {
     return &extension_force_install_mixin_;
   }
@@ -181,8 +168,6 @@ class AuthenticationScreenExtensionsExternalLoaderBrowserTest
     ASSERT_TRUE(IsExtensionEnabledOnSigninScreen(kOtherExtensionId));
   }
 
-  base::test::ScopedFeatureList scoped_feature_list_{
-      chromeos::features::kLockScreenBadgeAuth};
   ash::DeviceStateMixin device_state_mixin_{
       &mixin_host_,
       ash::DeviceStateMixin::State::OOBE_COMPLETED_CLOUD_ENROLLED};
@@ -271,6 +256,53 @@ IN_PROC_BROWSER_TEST_F(AuthenticationScreenExtensionsExternalLoaderBrowserTest,
   EXPECT_TRUE(IsExtensionEnabledOnLockScreen(kBadgeAuthExtensionId));
   EXPECT_TRUE(IsExtensionInstalledOnLockScreen(kOtherExtensionId));
   EXPECT_TRUE(IsExtensionEnabledOnLockScreen(kOtherExtensionId));
+}
+
+// Tests that a force-installed app not in the login screen allowlist is
+// correctly blocked on the lock screen profile.
+IN_PROC_BROWSER_TEST_F(AuthenticationScreenExtensionsExternalLoaderBrowserTest,
+                       LockScreenAllowlistBypass_NotAllowlistedAppInstalled) {
+  constexpr char kNotAllowlistedAppId[] = "mockapnacjbcdncmpkjngjalkhphojek";
+  constexpr char kNotAllowlistedAppDirPath[] =
+      "extensions/trivial_platform_app/app/";
+  constexpr char kNotAllowlistedAppPemPath[] =
+      "extensions/trivial_platform_app/app.pem";
+
+  // First install the badge auth extension so lock screen takeover is active.
+  InstallTestExtensions(/*enable_badge_auth=*/true);
+
+  // Attempt to force-install the non-allowlisted app. Use `kPrefSet` since
+  // `kLoad` would block indefinitely (the app is blocked from loading), and
+  // `kNone` introduces race conditions during policy propagation.
+  ASSERT_TRUE(extension_force_install_mixin()->ForceInstallFromSourceDir(
+      base::PathService::CheckedGet(chrome::DIR_TEST_DATA)
+          .AppendASCII(kNotAllowlistedAppDirPath),
+      base::PathService::CheckedGet(chrome::DIR_TEST_DATA)
+          .AppendASCII(kNotAllowlistedAppPemPath),
+      ExtensionForceInstallMixin::WaitMode::kPrefSet));
+
+  LogIn();
+  EnsureLockProfileExists();
+
+  extensions::TestExtensionRegistryObserver lock_observer_badge_load(
+      extensions::ExtensionRegistry::Get(GetOriginalLockScreenProfile()),
+      kBadgeAuthExtensionId);
+
+  LockSession();
+
+  if (!IsExtensionInstalledOnLockScreen(kBadgeAuthExtensionId)) {
+    lock_observer_badge_load.WaitForExtensionLoaded();
+  }
+
+  // On the lock screen profile, the badge auth extension should be installed
+  // and enabled.
+  EXPECT_TRUE(IsExtensionInstalledOnLockScreen(kBadgeAuthExtensionId));
+  EXPECT_TRUE(IsExtensionEnabledOnLockScreen(kBadgeAuthExtensionId));
+
+  // The non-allowlisted app should not be installed or enabled on the lock
+  // screen profile.
+  EXPECT_FALSE(IsExtensionInstalledOnLockScreen(kNotAllowlistedAppId));
+  EXPECT_FALSE(IsExtensionEnabledOnLockScreen(kNotAllowlistedAppId));
 }
 
 }  // namespace chromeos

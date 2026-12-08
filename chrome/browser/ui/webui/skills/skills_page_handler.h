@@ -6,9 +6,12 @@
 #define CHROME_BROWSER_UI_WEBUI_SKILLS_SKILLS_PAGE_HANDLER_H_
 
 #include "base/scoped_observation.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/skills/skills_ui_tab_controller_interface.h"
 #include "chrome/browser/ui/webui/skills/skills.mojom.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/skills/public/skills_service.h"
+#include "components/skills/public/skills_types.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 
@@ -60,11 +63,13 @@ class SkillsPageHandler : public skills::mojom::PageHandler,
                       SkillsService::UpdateSource update_source,
                       bool is_position_changed) override;
   void OnDiscoverySkillsUpdated(
-      const SkillsService::SkillsMap* skills_map) override;
+      const FirstPartySkillData* first_party_skill_data) override;
+  void OnProvidedSkillsChanged(skills::SkillsProvider* provider) override;
   void OnSkillsServiceShuttingDown() override;
   void OnTemporarySkillDisplay(
       std::string_view skill_id,
       SkillsService::DisplayState display_state) override;
+  bool Require1PSkillRefresh() override;
 
   bool Is1PDownloadTimerRunning() const {
     return first_party_download_timer_.IsRunning();
@@ -78,8 +83,14 @@ class SkillsPageHandler : public skills::mojom::PageHandler,
   // Triggered if a first party skills download was requested but didn't
   // complete within kMax1PDownloadTimeout seconds.
   void On1PDownloadTimeout();
+  void OnSkillsEnabledPrefChanged();
+  mojom::BrowseSkillsInitialStatePtr GetDiscoverySkills(
+      const std::vector<skills::proto::TopicInfo>& topics_info_list,
+      const skills::SkillProtoList& skills_list);
+  void AppendProvidedSkills(mojom::BrowseSkillsInitialState* state);
   mojo::Receiver<skills::mojom::PageHandler> receiver_;
   mojo::Remote<skills::mojom::SkillsPage> page_;
+  PrefChangeRegistrar pref_registrar_;
   // Used to timeout if the first party skills download doesn't complete within
   // kMax1PDownloadTimeout seconds.
   base::OneShotTimer first_party_download_timer_;

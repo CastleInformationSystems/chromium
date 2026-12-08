@@ -5,10 +5,14 @@
 #include "components/autofill/content/renderer/form_autofill_util.h"
 
 #include <algorithm>
+#include <array>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -21,11 +25,13 @@
 #include "base/command_line.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
+#include "base/containers/map_util.h"
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
+#include "base/functional/function_ref.h"
 #include "base/i18n/case_conversion.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
@@ -38,14 +44,14 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/types/zip.h"
 #include "build/build_config.h"
-#include "components/autofill/content/renderer/synchronous_form_cache.h"
+#include "components/autofill/content/renderer/custom_form_control_util.h"
 #include "components/autofill/content/renderer/timing.h"
 #include "components/autofill/core/common/autocomplete_parsing_util.h"
 #include "components/autofill/core/common/autofill_constants.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_util.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/field_data_manager.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
@@ -53,6 +59,7 @@
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/password_manager/core/common/password_manager_features.h"
+#include "content/public/common/content_features.h"
 #include "content/public/renderer/render_frame.h"
 #include "third_party/blink/public/platform/url_conversion.h"
 #include "third_party/blink/public/platform/web_string.h"
@@ -71,6 +78,9 @@
 #include "third_party/blink/public/web/web_remote_frame.h"
 #include "third_party/blink/public/web/web_select_element.h"
 #include "third_party/re2/src/re2/re2.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
+#include "url/gurl.h"
 
 using blink::WebAutofillState;
 using blink::WebDocument;
@@ -89,20 +99,6 @@ using blink::WebString;
 
 namespace autofill::form_util {
 
-struct ShadowFieldData {
-  ShadowFieldData() = default;
-  ShadowFieldData(ShadowFieldData&& other) = default;
-  ShadowFieldData& operator=(ShadowFieldData&& other) = default;
-  ShadowFieldData(const ShadowFieldData& other) = delete;
-  ShadowFieldData& operator=(const ShadowFieldData& other) = delete;
-  ~ShadowFieldData() = default;
-
-  // If the form control is inside shadow DOM, then these lists will contain
-  // id and name attributes of the parent shadow host elements. There may be
-  // more than one if the form control is in nested shadow DOM.
-  std::vector<std::u16string> shadow_host_id_attributes;
-  std::vector<std::u16string> shadow_host_name_attributes;
-};
 
 namespace {
 
@@ -121,8 +117,8 @@ constexpr size_t kMaxShadowLevelsUp = 2;
 // on analysis of real forms and their buttons.
 // TODO(crbug.com/41429204): Consider to add more features (e.g. non-English
 // features).
-const char* const kButtonFeatures[] = {"button", "btn", "submit",
-                                       "boton" /* "button" in Spanish */};
+constexpr auto kButtonFeatures = std::to_array<std::string_view>(
+    {"button", "btn", "submit", "boton" /* "button" in Spanish */});
 
 // Number of form neighbor nodes to traverse in search of four digit
 // combinations on the webpage.
@@ -164,7 +160,6 @@ constexpr std::string_view kListItem = "li";
 constexpr std::string_view kMeta = "meta";
 constexpr std::string_view kName = "name";
 constexpr std::string_view kNoScript = "noscript";
-constexpr std::string_view kNonce = "nonce";
 constexpr std::string_view kOption = "option";
 constexpr std::string_view kParagraph = "p";
 constexpr std::string_view kPattern = "pattern";
@@ -190,7 +185,7 @@ constexpr std::string_view kValue = "value";
 template <const std::string_view& string>
 const WebString& GetWebString() {
   static const base::NoDestructor<WebString> web_string(
-      WebString::FromUTF8(string));
+      WebString::FromUtf8(string));
   return *web_string;
 }
 
@@ -220,8 +215,11 @@ bool IsAdmissibleUrl(const blink::WebURL& url) {
       url.ProtocolIs("data")) {
     return true;
   }
-  if (url.ProtocolIs("about") && GURL(url).IsAboutSrcdoc()) {
-    return true;
+  if (url.ProtocolIs("about")) {
+    GURL gurl(url);
+    if (gurl.IsAboutBlank() || gurl.IsAboutSrcdoc()) {
+      return true;
+    }
   }
   return false;
 }
@@ -276,11 +274,10 @@ bool IsTextInput(const WebFormControlElement& element) {
   }
   switch (*type) {
     case FormControlType::kContentEditable:
-    case FormControlType::kInputCheckbox:
     case FormControlType::kInputMonth:
     case FormControlType::kInputDate:
-    case FormControlType::kInputRadio:
     case FormControlType::kSelectOne:
+    case FormControlType::kSyntheticSelectOne:
     case FormControlType::kTextArea:
       return false;
     case FormControlType::kInputEmail:
@@ -297,20 +294,6 @@ bool IsTextInput(const WebFormControlElement& element) {
 
 bool IsSelectElement(const WebFormControlElement& element) {
   return GetAutofillFormControlType(element) == FormControlType::kSelectOne;
-}
-
-// TODO(crbug.com/402071086): Remove when AutofillIgnoreCheckableElements is
-// removed.
-bool IsCheckableElement(const WebFormControlElement& element) {
-  using enum blink::mojom::FormControlType;
-  return element && (element.FormControlTypeForAutofill() == kInputCheckbox ||
-                     element.FormControlTypeForAutofill() == kInputRadio);
-}
-
-// TODO(crbug.com/402071086): Remove when AutofillIgnoreCheckableElements is
-// removed.
-bool IsCheckableElement(const WebElement& element) {
-  return IsCheckableElement(element.DynamicTo<WebInputElement>());
 }
 
 // Returns true if |node| is an element and it is a container type that
@@ -566,15 +549,17 @@ void AddButtonTitleToList(std::u16string title,
 
 // Returns true iff |attribute| contains one of |kButtonFeatures|.
 bool AttributeHasButtonFeature(const WebString& attribute) {
-  if (attribute.IsNull())
+  if (attribute.IsNull()) {
     return false;
+  }
   std::string value = attribute.Utf8();
   for (char& c : value) {
-    c = ::tolower(c);
+    c = base::ToLowerASCII(c);
   }
-  for (const char* const button_feature : kButtonFeatures) {
-    if (value.find(button_feature, 0) != std::string::npos)
+  for (const std::string_view button_feature : kButtonFeatures) {
+    if (value.contains(button_feature)) {
       return true;
+    }
   }
   return false;
 }
@@ -661,37 +646,6 @@ std::u16string CoalesceTextByIdList(const WebDocument& document,
   return text;
 }
 
-// Returns the ARIA label text of the elements denoted by the aria-labelledby
-// attribute of `element` or the value of the aria-label attribute of
-// `element`, with priority given to the aria-labelledby attribute.
-std::u16string GetAriaLabel(const WebDocument& document,
-                            const WebElement& element) {
-  if (HasAttribute<kAriaLabelledBy>(element)) {
-    std::u16string text =
-        CoalesceTextByIdList(document, GetAttribute<kAriaLabelledBy>(element));
-    if (!text.empty()) {
-      return text;
-    }
-  }
-  return GetAttribute<kAriaLabel>(element).Utf16();
-}
-
-// Returns the ARIA description text of the elements denoted by the
-// aria-describedby attribute of `element` or the value of the aria-description
-// attribute of `element`, with priority given to the aria-describedby
-// attribute.
-std::u16string GetAriaDescription(const WebDocument& document,
-                                  const WebElement& element) {
-  if (HasAttribute<kAriaDescribedBy>(element)) {
-    std::u16string text =
-        CoalesceTextByIdList(document, GetAttribute<kAriaDescribedBy>(element));
-    if (!text.empty()) {
-      return text;
-    }
-  }
-  return GetAttribute<kAriaDescription>(element).Utf16();
-}
-
 // Helper for |InferLabelForElement()| that infers a label, if possible, from
 // a previous sibling of |element|,
 // e.g. Some Text <input ...>
@@ -741,7 +695,7 @@ std::optional<InferredLabel> InferLabelFromAriaLabel(
 // input element (they need to overlap a bit). We want to disregard elements
 // that are primarily below the input element (even if they overlap) because
 // that place is often used to indicate incorrect inputs.
-std::optional<InferredLabel> InferLabelFromOverlayingSuccessor(
+std::optional<InferredLabel> InferPlaceholderFromOverlayingSuccessor(
     const WebFormControlElement& element) {
   WebNode next = element.NextSibling();
   while (next && !next.IsElementNode()) {
@@ -1023,34 +977,42 @@ std::optional<InferredLabel> InferLabelFromDefinitionList(const WebNode& dd) {
 // the different tags.
 std::optional<InferredLabel> InferLabelFromAncestors(
     const WebFormControlElement& element) {
-  std::set<std::string> seen_tag_names;
+  enum class AncestorTag { kLabel, kDiv, kTd, kDd, kLi, kMaxValue = kLi };
+  DenseSet<AncestorTag> seen_tags;
   WebNode parent = element;
   while ((parent = parent.ParentNode())) {
-    if (!parent.IsElementNode())
+    const WebElement parent_element = parent.DynamicTo<WebElement>();
+    if (!parent_element) {
       continue;
-
-    std::string tag_name = parent.To<WebElement>().TagName().Utf8();
-    if (seen_tag_names.contains(tag_name))
-      continue;
-    seen_tag_names.insert(tag_name);
+    }
 
     std::optional<InferredLabel> r;
-    if (tag_name == "LABEL") {
-      r = InferredLabel::BuildIfValid(FindChildText(parent),
-                                      LabelSource::kLabelTag);
-    } else if (tag_name == "DIV") {
-      r = InferLabelFromDivTable(element);
-    } else if (tag_name == "TD") {
-      r = InferLabelFromTableColumn(parent);
-      if (!r) {
-        r = InferLabelFromTableRow(parent);
+    if (HasTagName<kLabel>(parent_element)) {
+      if (seen_tags.insert(AncestorTag::kLabel).second) {
+        r = InferredLabel::BuildIfValid(FindChildText(parent),
+                                        LabelSource::kLabelTag);
       }
-    } else if (tag_name == "DD") {
-      r = InferLabelFromDefinitionList(parent);
-    } else if (tag_name == "LI") {
-      r = InferredLabel::BuildIfValid(FindChildText(parent),
-                                      LabelSource::kLiTag);
-    } else if (tag_name == "FIELDSET") {
+    } else if (HasTagName<kDiv>(parent_element)) {
+      if (seen_tags.insert(AncestorTag::kDiv).second) {
+        r = InferLabelFromDivTable(element);
+      }
+    } else if (HasTagName<kTableCell>(parent_element)) {
+      if (seen_tags.insert(AncestorTag::kTd).second) {
+        r = InferLabelFromTableColumn(parent);
+        if (!r) {
+          r = InferLabelFromTableRow(parent);
+        }
+      }
+    } else if (HasTagName<kDefinitionDescriptionTag>(parent_element)) {
+      if (seen_tags.insert(AncestorTag::kDd).second) {
+        r = InferLabelFromDefinitionList(parent);
+      }
+    } else if (HasTagName<kListItem>(parent_element)) {
+      if (seen_tags.insert(AncestorTag::kLi).second) {
+        r = InferredLabel::BuildIfValid(FindChildText(parent),
+                                        LabelSource::kLiTag);
+      }
+    } else if (HasTagName<kFieldset>(parent_element)) {
       break;
     }
     if (r) {
@@ -1065,11 +1027,6 @@ std::optional<InferredLabel> InferLabelFromAncestors(
 // string if it could not find a label for `element`.
 std::optional<InferredLabel> InferLabelForElement(
     const WebFormControlElement& element) {
-  if (IsCheckableElement(element)) {
-    if (auto r = InferLabelFromNext(element)) {
-      return r;
-    }
-  }
   if (auto r = InferLabelFromPrevious(element)) {
     return r;
   }
@@ -1078,9 +1035,9 @@ std::optional<InferredLabel> InferLabelForElement(
     if (auto r = InferLabelFromPlaceholder(element)) {
       return r;
     }
-  }
-  if (auto r = InferLabelFromOverlayingSuccessor(element)) {
-    return r;
+    if (auto r = InferPlaceholderFromOverlayingSuccessor(element)) {
+      return r;
+    }
   }
   // If we didn't find a placeholder, check for aria-label text.
   if (auto r = InferLabelFromAriaLabel(element)) {
@@ -1097,21 +1054,25 @@ std::optional<InferredLabel> InferLabelForElement(
   return std::nullopt;
 }
 
-void InferLabelForElements(
-    base::span<const WebFormControlElement> control_elements,
-    std::vector<FormFieldData>& fields) {
+void InferLabelForElements(base::span<FormFieldData> fields) {
+  if (fields.empty()) {
+    return;
+  }
   SCOPED_UMA_HISTOGRAM_TIMER_MICROS(
       "Autofill.TimingPrecise.InferLabelForElement");
-  CHECK_EQ(control_elements.size(), fields.size());
-  for (size_t i = 0; i < control_elements.size(); ++i) {
-    if (fields[i].label().empty()) {
-      if (auto label = InferLabelForElement(control_elements[i])) {
-        fields[i].set_label(std::move(label->label));
-        fields[i].set_label_source(label->source);
+  for (FormFieldData& field : fields) {
+    if (field.label().empty()) {
+      WebFormControlElement control =
+          GetFormControlByRendererId(field.renderer_id());
+      if (!control) {
+        continue;
+      }
+      if (std::optional<InferredLabel> label = InferLabelForElement(control)) {
+        field.set_label(std::move(label->label));
+        field.set_label_source(label->source);
       }
     }
-    fields[i].set_label(
-        std::move(fields[i].label()).substr(0, kMaxStringLength));
+    field.set_label(std::move(field.label()).substr(0, kMaxStringLength));
   }
 }
 
@@ -1124,9 +1085,9 @@ void RemoveDuplicatesAndLimitTotalLength(ButtonTitleList* result) {
   int total_length = 0;
   for (const auto& immutable_title : *result) {
     auto title = immutable_title;
-    if (already_added.find(title) != already_added.end())
+    if (!already_added.insert(title).second) {
       continue;
-    already_added.insert(title);
+    }
 
     total_length += title.first.length();
     if (total_length > kMaxLengthForAllButtonTitles) {
@@ -1248,7 +1209,7 @@ WebOptionElement FindOptionToSelect(const WebSelectElement& select,
   std::vector<WebOptionElement> select_options = GetOptionElements(select);
 
   WebString value_to_select(data.value);
-  WebString text_to_select = WebString::FromUTF16(data.selected_option_text);
+  WebString text_to_select = WebString::FromUtf16(data.selected_option_text);
 
   WebOptionElement option_to_select;
   for (const WebOptionElement& option : select_options) {
@@ -1281,7 +1242,6 @@ bool ShouldSkipFillField(const FormFieldData::FillData& field,
   // some synthetic select element use a hidden select element.
   if (!IsAccessible(element) || !IsAutofillableElement(element) ||
       !element.IsEnabled() || element.IsReadOnly() ||
-      IsCheckableElement(element) ||
       (!element.IsFocusable() && !IsSelectElement(element))) {
     base::UmaHistogramEnumeration(kSkipReasonHistogram,
                                   SkipReason::kUnfillable);
@@ -1349,10 +1309,8 @@ void FillFormField(const FormFieldData::FillData& data,
     return;
   }
   switch (*type) {
-    case FormControlType::kInputCheckbox:
-    case FormControlType::kInputRadio:
-      return;
     case FormControlType::kContentEditable:
+    case FormControlType::kSyntheticSelectOne:
       NOTREACHED();
     case FormControlType::kInputDate:
     case FormControlType::kInputEmail:
@@ -1385,11 +1343,11 @@ void FillFormField(const FormFieldData::FillData& data,
             FindOptionToSelect(select_element, data)) {
       select_element.SetAutofillOption(&new_option, new_autofill_state);
     } else {
-      select_element.SetAutofillValue(WebString::FromUTF16(data.value),
+      select_element.SetAutofillValue(WebString::FromUtf16(data.value),
                                       new_autofill_state);
     }
   } else {
-    form_control.SetAutofillValue(WebString::FromUTF16(data.value),
+    form_control.SetAutofillValue(WebString::FromUtf16(data.value),
                                   new_autofill_state);
   }
   // Changing the field's value might trigger JavaScript, which is capable
@@ -1422,10 +1380,8 @@ void PreviewFormField(const FormFieldData::FillData& data,
     return;
   }
   switch (*type) {
-    case FormControlType::kInputCheckbox:
-    case FormControlType::kInputRadio:
-      return;
     case FormControlType::kContentEditable:
+    case FormControlType::kSyntheticSelectOne:
       NOTREACHED();
     case FormControlType::kInputDate:
     case FormControlType::kInputEmail:
@@ -1447,10 +1403,10 @@ void PreviewFormField(const FormFieldData::FillData& data,
             FindOptionToSelect(select_element, data)) {
       select_element.SetSuggestedOption(&new_option);
     } else {
-      select_element.SetSuggestedValue(WebString::FromUTF16(data.value));
+      select_element.SetSuggestedValue(WebString::FromUtf16(data.value));
     }
   } else {
-    form_control.SetSuggestedValue(WebString::FromUTF16(data.value));
+    form_control.SetSuggestedValue(WebString::FromUtf16(data.value));
   }
   WebAutofillState new_autofill_state = data.is_autofilled
                                             ? WebAutofillState::kPreviewed
@@ -1463,56 +1419,40 @@ void PreviewFormField(const FormFieldData::FillData& data,
 // pointer.
 struct CompareByRendererId {
   using is_transparent = void;
-  bool operator()(const std::pair<FormFieldData*, ShadowFieldData>& f,
-                  const std::pair<FormFieldData*, ShadowFieldData>& g) const {
-    DCHECK(f.first && g.first);
-    return f.first->renderer_id() < g.first->renderer_id();
+  bool operator()(const FormFieldData* f, const FormFieldData* g) const {
+    DCHECK(f && g);
+    return f->renderer_id() < g->renderer_id();
   }
-  bool operator()(const FieldRendererId f,
-                  const std::pair<FormFieldData*, ShadowFieldData>& g) const {
-    DCHECK(g.first);
-    return f < g.first->renderer_id();
+  bool operator()(FieldRendererId f, const FormFieldData* g) const {
+    DCHECK(g);
+    return f < g->renderer_id();
   }
-  bool operator()(const std::pair<FormFieldData*, ShadowFieldData>& f,
-                  FieldRendererId g) const {
-    DCHECK(f.first);
-    return f.first->renderer_id() < g;
+  bool operator()(const FormFieldData* f, FieldRendererId g) const {
+    DCHECK(f);
+    return f->renderer_id() < g;
   }
 };
 
-// Searches |fields| for a unique field with name |field_name|. If there is
-// none or more than one field with that name, the fields' shadow hosts' name
-// and id attributes are tested, and the first match is returned. Returns
-// nullptr if no match was found.
+// Searches `fields` for a unique field with name `field_name`. Returns
+// nullptr if no match was found or when there were multiple matches.
 FormFieldData* SearchForFormControlByName(
     const std::u16string& field_name,
-    base::span<const std::pair<FormFieldData*, ShadowFieldData>> fields,
+    base::span<FormFieldData* const> fields,
     LabelSource& label_source) {
   if (field_name.empty())
     return nullptr;
 
-  auto get_field_name = [](const auto& p) { return p.first->name(); };
+  auto get_field_name = [](const FormFieldData* field) {
+    return field->name();
+  };
   auto it = std::ranges::find(fields, field_name, get_field_name);
-  auto end = fields.end();
-  if (it == end ||
-      std::ranges::find(it + 1, end, field_name, get_field_name) != end) {
-    auto ShadowHostHasTargetName = [&](const auto& p) {
-      return std::ranges::contains(p.second.shadow_host_name_attributes,
-                                   field_name) ||
-             std::ranges::contains(p.second.shadow_host_id_attributes,
-                                   field_name);
-    };
-    it = std::ranges::find_if(fields, ShadowHostHasTargetName);
-    if (it != end) {
-      label_source = std::ranges::contains(
-                         it->second.shadow_host_name_attributes, field_name)
-                         ? LabelSource::kForShadowHostName
-                         : LabelSource::kForShadowHostId;
-    }
-  } else {
-    label_source = LabelSource::kForName;
+  if (it == fields.end() ||
+      std::ranges::contains(it + 1, fields.end(), field_name, get_field_name)) {
+    return nullptr;
   }
-  return it != end ? it->first : nullptr;
+
+  label_source = LabelSource::kForName;
+  return *it;
 }
 
 // Considers all <label> descendents of `root`, looks at their corresponding
@@ -1520,27 +1460,18 @@ FormFieldData* SearchForFormControlByName(
 // control is either a descendent of the label or an input specified by id in
 // the label's for-attribute.
 // In case no corresponding control exists, but a for-attribute is specified,
-// we look for fields with matching name as a fallback. Moreover, the ids and
-// names of shadow root ancestors of the fields are considered as a fallback.
+// we look for fields with matching name as a fallback.
 void MatchLabelsAndFields(const WebDocument& root,
-                          base::span<FormFieldData> fields,
-                          std::vector<ShadowFieldData> shadow_fields) {
-  CHECK_EQ(fields.size(), shadow_fields.size());
-
+                          base::span<FormFieldData> fields) {
   if (fields.empty()) {
     // Performance optimization: If there are no fields, the below is a no-op.
     return;
   }
 
-  base::flat_set<std::pair<FormFieldData*, ShadowFieldData>,
-                 CompareByRendererId>
-      field_set = [&] {
-        std::vector<std::pair<FormFieldData*, ShadowFieldData>> items;
-        for (size_t i = 0; i < fields.size(); ++i) {
-          items.emplace_back(&fields[i], std::move(shadow_fields[i]));
-        }
-        return items;
-      }();
+  auto field_set =
+      base::MakeFlatSet<FormFieldData*, CompareByRendererId>(
+          fields, CompareByRendererId(),
+          [](FormFieldData& field) { return &field; });
 
   WebElementCollection labels =
       root.GetElementsByHTMLTagName(GetWebString<kLabel>());
@@ -1567,7 +1498,7 @@ void MatchLabelsAndFields(const WebDocument& root,
       auto iter = field_set.find(GetFieldRendererId(form_control));
       if (iter == field_set.end())
         continue;
-      field_data = iter->first;
+      field_data = *iter;
     }
 
     // Skip `label` if we could not find an associated form control.
@@ -1620,7 +1551,8 @@ bool IsAdIframe(const WebElement& element) {
 //
 // Note that WebElement::BoundsInWidget(), WebElement::GetClientSize(),
 // and WebElement::GetScrollSize() include the padding but do not include the
-// border and margin. BoundsInWidget() additionally scales the
+// border and margin. For text fields, GetClientSize() and GetScrollSize()
+// also leave out the inline padding. BoundsInWidget() additionally scales the
 // dimensions according to the zoom factor.
 //
 // It seems that invisible fields on websites typically have dimensions between
@@ -1640,31 +1572,8 @@ bool IsWebElementVisible(const WebElement& element) {
     return size.width() >= kMinPixelSize && size.height() >= kMinPixelSize;
   };
   return element && element.IsFocusable() &&
-         (IsCheckableElement(element) || HasMinSize(element.GetClientSize()) ||
+         (HasMinSize(element.GetClientSize()) ||
           HasMinSize(element.GetScrollSize()));
-}
-
-// Returns the topmost <form> ancestor of |node|, or an IsNull() pointer.
-//
-// Generally, WebFormElements must not be nested [1]. When parsing HTML, Blink
-// ignores nested form tags; the inner forms therefore never make it into the
-// DOM. However, nested forms can be created and added to the DOM dynamically,
-// in which case Blink associates each field with its closest ancestor.
-//
-// For some elements, Autofill determines the associated form without Blink's
-// help (currently, these are only iframe elements). For consistency with
-// Blink's behaviour, we associate them with their closest form element
-// ancestor.
-//
-// [1] https://html.spec.whatwg.org/multipage/forms.html#the-form-element
-WebFormElement GetClosestAncestorFormElement(WebNode n) {
-  while (n) {
-    if (HasTagName<kForm>(n)) {
-      return n.To<WebFormElement>();
-    }
-    n = n.ParentNode();
-  }
-  return WebFormElement();
 }
 
 // Returns true if a DOM traversal (pre-order, depth-first) visits `x` before
@@ -1680,20 +1589,27 @@ bool IsDOMPredecessor(const WebNode& x,
   DCHECK(x.GetDocument() == y.GetDocument());
   DCHECK(!ancestor_hint || x.GetDocument() == ancestor_hint.GetDocument());
   // Extends the `path` up to `end` (exclusive) or the document root.
-  // Paths are backwards: the last element is the top-most node.
+  // Paths are backwards: the last element is the outermost node.
   auto BuildPath = [](std::vector<WebNode> path, const WebNode& end) {
     DCHECK(!path.empty());
     path.reserve(path.size() + 16);
     WebNode parent;
-    while ((parent = path.back().ParentNode()) && parent != end) {
+    while ((parent = path.back().ParentOrShadowHostNode()) && parent != end) {
       path.push_back(parent);
     }
     return path;
   };
   // Returns true iff `lhs` is strictly to the left of `rhs`, provided both
-  // nodes are siblings.
+  // nodes have the same `ParentOrShadowHostNode()`.
   auto IsLeftSiblingOf = [](const WebNode& lhs, const WebNode& rhs) {
-    DCHECK(lhs.ParentNode() == rhs.ParentNode());
+    DCHECK_NE(lhs, rhs);
+    DCHECK_EQ(lhs.ParentOrShadowHostNode(), rhs.ParentOrShadowHostNode());
+    // In shadow-including tree order, a host's ShadowRoot (whose ParentNode()
+    // is null) precedes the host's light-DOM children.
+    if (!lhs.ParentNode() || !rhs.ParentNode()) {
+      return !!rhs.ParentNode();
+    }
+    DCHECK_EQ(lhs.ParentNode(), rhs.ParentNode());
     for (WebNode n = rhs; n; n = n.NextSibling()) {
       if (n == lhs) {
         return false;
@@ -1705,7 +1621,8 @@ bool IsDOMPredecessor(const WebNode& x,
   // If their parents aren't the same, we extend the paths to the document root.
   std::vector<WebNode> x_path = BuildPath({x}, ancestor_hint);
   std::vector<WebNode> y_path = BuildPath({y}, ancestor_hint);
-  if (x_path.back().ParentNode() != y_path.back().ParentNode()) {
+  if (x_path.back().ParentOrShadowHostNode() !=
+      y_path.back().ParentOrShadowHostNode()) {
     x_path = BuildPath(std::move(x_path), WebNode());
     y_path = BuildPath(std::move(y_path), WebNode());
   }
@@ -1781,23 +1698,68 @@ bool IsRelevantChildFrame(const WebElement& element) {
           IsVisibleIframe(element));
 }
 
-// Returns the <iframe> elements that are associated with `form_element`.
-// An iframe is associated with `form_element` iff
-// - if `form_element` is non-null:
-//   `form_element` is the iframe's closest <form> ancestor
-// - if `form_element` is null:
-//   the iframe has no <form> ancestor.
+// Returns the relevant <iframe> elements that are owned by `form_element` in
+// DOM order.
+// Returns an empty list if there are more than kMaxExtractableFields such
+// elements.
+//
+// See README.md for the definition of "ownership".
 std::vector<WebElement> GetIframeElements(const WebDocument& document,
                                           const WebFormElement& form_element) {
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillExtractShadowDomIframes)) {
+    std::vector<WebElement> iframes;
+    WebLocalFrame* frame = document.GetFrame();
+    if (!frame) {
+      return {};
+    }
+    for (WebFrame* child = frame->FirstChild(); child;
+         child = child->NextSibling()) {
+      WebElement iframe = child->FrameOwnerElement();
+      if (HasTagName<kIframe>(iframe) && IsAccessible(iframe) &&
+          GetOutermostAncestorFormElement(iframe) == form_element) {
+        iframes.push_back(std::move(iframe));
+      }
+    }
+    // IsRelevantChildFrame() may trigger a layout and thus detach frames.
+    // We therefore need to keep it out of the loop to avoid a CHECK in
+    // NextSibling().
+    std::erase_if(iframes, std::not_fn(IsRelevantChildFrame));
+    // This must happen after IsRelevantChildFrame() because
+    // IsRelevantChildFrame() may detach frames
+    // and thus make WebFrame::FromFrameOwnerElement() nullptr.
+    std::erase_if(iframes, [](const WebElement& iframe_element) {
+      WebFrame* iframe = WebFrame::FromFrameOwnerElement(iframe_element);
+      return !iframe ||
+             (!iframe->IsWebLocalFrame() && !iframe->IsWebRemoteFrame());
+    });
+    if (iframes.size() > kMaxExtractableChildFrames) {
+      iframes.clear();
+    }
+    std::ranges::sort(iframes, [&](const WebElement& x, const WebElement& y) {
+      return IsDOMPredecessor(x, y, form_element);
+    });
+    return iframes;
+  }
+
   std::vector<WebElement> relevant_iframes;
   WebElementCollection iframes =
       document.GetElementsByHTMLTagName(GetWebString<kIframe>());
   for (WebElement iframe = iframes.FirstItem(); iframe;
        iframe = iframes.NextItem()) {
-    if (GetClosestAncestorFormElement(iframe) == form_element &&
+    if (IsAccessible(iframe) &&
+        GetOutermostAncestorFormElement(iframe) == form_element &&
         IsRelevantChildFrame(iframe)) {
       relevant_iframes.push_back(iframe);
     }
+  }
+  std::erase_if(relevant_iframes, [](const WebElement& iframe_element) {
+    WebFrame* iframe = WebFrame::FromFrameOwnerElement(iframe_element);
+    return !iframe ||
+           (!iframe->IsWebLocalFrame() && !iframe->IsWebRemoteFrame());
+  });
+  if (relevant_iframes.size() > kMaxExtractableChildFrames) {
+    relevant_iframes.clear();
   }
   return relevant_iframes;
 }
@@ -1903,10 +1865,9 @@ std::vector<SelectOption> GetDataListOptions(const WebInputElement& element) {
   return options;
 }
 
-// Returns whether `node` has a shadow-tree-including ancestor that is a
-// `<form>`.
-bool HasFormAncestor(WebNode node) {
-  node = node.ParentOrShadowHostNode();
+// Returns whether `node` is a `<form>` itself or has a shadow-tree-including
+// ancestor that is a `<form>`.
+bool HasFormInclusiveAncestor(WebNode node) {
   while (node) {
     if (HasTagName<kForm>(node)) {
       return true;
@@ -1916,28 +1877,7 @@ bool HasFormAncestor(WebNode node) {
   return false;
 }
 
-// Returns all connected form control elements
-// - owned by `form_element` if `!form_element.IsNull()`;
-// - owned by no form otherwise.
-std::vector<WebFormControlElement> GetOwnedFormControls(
-    const WebDocument& document,
-    const WebFormElement& form_element) {
-  std::vector<WebFormControlElement> form_controls;
-  if (form_element) {
-    form_controls = form_element.GetFormControlElements();  // nocheck
-  } else {
-    form_controls = document.UnassociatedFormControls();  // nocheck
-    // A form control element may be unassociated inside its Shadow DOM, but
-    // owned (in the Autofill sense) by a <form> containing the shadow host.
-    std::erase_if(form_controls, [](const WebFormControlElement& e) {
-      return e.OwnerShadowHost() && HasFormAncestor(e);
-    });
-  }
-  std::erase_if(form_controls, std::not_fn(&IsAccessible));
-  return form_controls;
-}
-
-// Populates out a FormField object from a given autofillable
+// Populates a FormFieldData object from a given autofillable
 // WebFormControlElement. Field properties are copied from |field_data_manager|,
 // if the argument is not null and has entry for |element| (see properties in
 // FieldPropertiesFlags).
@@ -1945,11 +1885,9 @@ void WebFormControlElementToFormField(
     const WebFormElement& form_element,
     const WebFormControlElement& element,
     const FieldDataManager* field_data_manager,
-    FormFieldData* field,
-    ShadowFieldData* shadow_data) {
+    FormFieldData* field) {
   DCHECK(field);
   DCHECK(element);
-  DCHECK(element.GetDocument().GetFrame());
   DCHECK(IsAccessible(element));
   DCHECK(IsAutofillableElement(element));
 
@@ -1978,6 +1916,24 @@ void WebFormControlElementToFormField(
   }
 
   field->set_placeholder(GetAttribute<kPlaceholder>(element).Utf16());
+  // With `AutofillBetterLocalHeuristicPlaceholderSupport` enabled, field
+  // placeholder (and "poor man's placeholder") gets promoted to become
+  // a first class citizen for local heuristics. Since "poor man's placeholder"
+  // (extracted through `InferPlaceholderFromOverlayingSuccessor`) is a kind of
+  // placeholder, it is treated as a fallback for the placeholder rather
+  // than for the label.
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillBetterLocalHeuristicPlaceholderSupport) &&
+      !InferredLabel::BuildIfValid(field->placeholder(),
+                                   LabelSource::kPlaceHolder)) {
+    std::optional<InferredLabel> inferred_placeholder =
+        InferPlaceholderFromOverlayingSuccessor(element);
+    if (inferred_placeholder) {
+      field->set_placeholder(inferred_placeholder->label);
+    }
+  }
+  field->set_placeholder_attribute(GetAttribute<kPlaceholder>(element).Utf16());
+
   if (HasAttribute<kClass>(element)) {
     field->set_css_classes(GetAttribute<kClass>(element).Utf16());
   }
@@ -1991,8 +1947,13 @@ void WebFormControlElementToFormField(
   field->set_aria_description(
       GetAriaDescription(element.GetDocument(), element));
 
-  if (HasAttribute<kNonce>(element)) {
-    field->set_nonce(GetAttribute<kNonce>(element).Utf16());
+  // We can't use getAttribute for the nonce because the nonce attribute gets
+  // cleared when a content security policy is used.
+  // See
+  // https://html.spec.whatwg.org/dev/urls-and-fetching.html#nonce-attributes
+  WebString nonce = element.Nonce();
+  if (!nonce.IsEmpty()) {
+    field->set_nonce(nonce.Utf16());
   }
 
   // Traverse up through shadow hosts to see if we can gather missing
@@ -2006,15 +1967,6 @@ void WebFormControlElementToFormField(
        host && levels_up > 0 && form_element &&
        form_element.OwnerShadowHost() != host;
        host = host.OwnerShadowHost(), --levels_up) {
-    std::u16string shadow_host_id = host.GetIdAttribute().Utf16();
-    if (shadow_data && !shadow_host_id.empty()) {
-      shadow_data->shadow_host_id_attributes.push_back(shadow_host_id);
-    }
-    std::u16string shadow_host_name = GetAttribute<kName>(host).Utf16();
-    if (shadow_data && !shadow_host_name.empty()) {
-      shadow_data->shadow_host_name_attributes.push_back(shadow_host_name);
-    }
-
     if (field->id_attribute().empty()) {
       field->set_id_attribute(host.GetIdAttribute().Utf16());
     }
@@ -2056,8 +2008,6 @@ void WebFormControlElementToFormField(
   field->set_is_readonly(element.IsReadOnly());
 
   if (auto input_element = element.DynamicTo<WebInputElement>()) {
-    SetCheckStatus(field, IsCheckableElement(input_element),
-                   input_element.IsChecked());
     // TODO(crbug.com/316143236): Remove this metric once debugging is complete.
     base::UmaHistogramEnumeration(
         "Autofill.DataList.Events",
@@ -2075,7 +2025,7 @@ void WebFormControlElementToFormField(
 
     CHECK_EQ(field->options().size(), select_option_elements.size());
     for (const auto [option, option_element] :
-         base::zip(field->options(), select_option_elements)) {
+         std::views::zip(field->options(), select_option_elements)) {
       if (option_element.IsSelected()) {
         field->set_selected_option_text(option.text);
         break;
@@ -2083,13 +2033,7 @@ void WebFormControlElementToFormField(
     }
   }
 
-  if (auto* local_frame = element.GetDocument().GetFrame()) {
-    if (auto* render_frame = content::RenderFrame::FromWebFrame(local_frame)) {
-      field->set_bounds(gfx::RectF(
-          render_frame->ConvertViewportToWindow(element.BoundsInWidget())));
-    }
-  }
-
+  field->set_bounds(GetBoundsInWindow(element));
   field->set_value(element.Value().Utf16().substr(0, kMaxStringLength));
   field->set_selected_text(
       element.SelectedText().Utf16().substr(0, kMaxSelectedTextLength));
@@ -2118,17 +2062,97 @@ bool IsLikelyCaptchaIframe(const WebElement& element) {
 }
 #endif
 
+// Converts `custom_controls` to `FormFieldData` and merges them in DOM order
+// with `fields`. `fields` is assumed to be in DOM order already.
+// `form_element` represents the form that the `fields` and `custom_controls`
+// are associated with - or null for the unowned form.
+std::vector<FormFieldData> MergeFieldsWithCustomFormControls(
+    const WebFormElement& form_element,
+    std::vector<FormFieldData> fields,
+    base::span<const CustomFormControl> custom_controls) {
+  if (custom_controls.empty()) {
+    return fields;
+  }
+  std::vector<FormFieldData> custom_fields =
+      base::ToVector(custom_controls, &CustomFormControlToFormField);
+  auto to_web_node = [](const FormFieldData& field) {
+    return WebNode::FromDomNodeId(*field.renderer_id());
+  };
+  auto is_dom_predecessor = [&](const WebNode& x, const WebNode& y) {
+    return IsDOMPredecessor(x, y, form_element);
+  };
+  // While extraction of `custom_controls` tries to find them in DOM order, it
+  // cannot always be guaranteed.
+  std::ranges::sort(custom_fields, is_dom_predecessor, to_web_node);
+  std::vector<FormFieldData> merged_fields;
+  merged_fields.reserve(fields.size() + custom_fields.size());
+  std::ranges::merge(std::views::as_rvalue(fields),
+                     std::views::as_rvalue(custom_fields),
+                     std::back_inserter(merged_fields), is_dom_predecessor,
+                     to_web_node, to_web_node);
+  return merged_fields;
+}
+
+// Extracts the `FrameTokenWithPredecessor`s of `iframe_elements` and sets
+// `child_frames[i].predecessor` to the field index of the last field in
+// `fields` that precedes the `i`th child frame.
+std::vector<FrameTokenWithPredecessor> ExtractChildFrames(
+    const WebFormElement& form_element,
+    base::span<const WebElement> iframe_elements,
+    base::span<const FormFieldData> fields) {
+  std::vector<FrameTokenWithPredecessor> child_frames(iframe_elements.size());
+  // After each iteration, `iframe_elements[next_iframe]` is the first iframe
+  // that comes after `fields[i]`.
+  size_t next_iframe = 0;
+  for (size_t i = 0; i < fields.size() && next_iframe < iframe_elements.size();
+       ++i) {
+    // Finds the first frame that succeeds `fields[i]`.
+    WebNode field = WebNode::FromDomNodeId(*fields[i].renderer_id());
+    while (
+        next_iframe < iframe_elements.size() &&
+        !IsDOMPredecessor(field, iframe_elements[next_iframe], form_element)) {
+      ++next_iframe;
+    }
+    // The `i`th field is the last field that precedes the `next_iframe`th
+    // frame. It may also be the last field that precedes the `k`th frames for
+    // `k > next_iframe`; otherwise, if there are more fields before the `k`th
+    // frame, `child_frames[k].predecessor` will be updated in a later
+    // iteration.
+    for (size_t k = next_iframe; k < iframe_elements.size(); ++k) {
+      child_frames[k].predecessor = i;
+    }
+  }
+
+  // Extracts the frame tokens of `iframe_elements`.
+  for (auto [iframe_element, child_frame] :
+       std::views::zip(iframe_elements, child_frames)) {
+    WebFrame* iframe = WebFrame::FromFrameOwnerElement(iframe_element);
+    CHECK(iframe);
+    if (iframe->IsWebLocalFrame()) {
+      child_frame.token = LocalFrameToken(
+          iframe->ToWebLocalFrame()->GetLocalFrameToken().value());
+    } else {
+      CHECK(iframe->IsWebRemoteFrame());
+      child_frame.token = RemoteFrameToken(
+          iframe->ToWebRemoteFrame()->GetRemoteFrameToken().value());
+    }
+  }
+  return child_frames;
+}
+
 std::optional<FormData> ExtractFormDataWithFieldsAndFrames(
     const WebDocument& document,
-    const WebFormElement& form_element,
+    FormRendererId form_id,
     const FieldDataManager& field_data_manager,
-    ButtonTitlesCache* button_titles_cache) {
-  LOG_IF(ERROR, form_element && form_element.GetDocument() != document)
-      << "<form> belongs to a different document";
-
-  if (form_element && !IsAccessible(form_element)) {
+    ButtonTitlesCache* button_titles_cache,
+    base::span<const CustomFormControl> custom_controls) {
+  WebFormElement form_element = GetFormByRendererId(form_id);
+  if (form_id.is_null() != form_element.IsNull()) {
     return std::nullopt;
   }
+
+  LOG_IF(ERROR, form_element && form_element.GetDocument() != document)
+      << "<form> belongs to a different document";
 
   if (!IsAdmissibleUrl(document.Url())) {
     return std::nullopt;
@@ -2136,70 +2160,20 @@ std::optional<FormData> ExtractFormDataWithFieldsAndFrames(
 
   std::vector<WebFormControlElement> control_elements =
       GetOwnedAutofillableFormControls(document, form_element);
-  if (control_elements.size() > kMaxExtractableFields) {
-    return std::nullopt;
-  }
-  std::vector<WebElement> iframe_elements =
-      GetIframeElements(document, form_element);
-
-  std::erase_if(iframe_elements, [](const WebElement& iframe_element) {
-    WebFrame* iframe = WebFrame::FromFrameOwnerElement(iframe_element);
-    return !iframe ||
-           (!iframe->IsWebLocalFrame() && !iframe->IsWebRemoteFrame());
-  });
-  if (iframe_elements.size() > kMaxExtractableChildFrames) {
-    iframe_elements.clear();
-  }
-  if (control_elements.empty() && iframe_elements.empty()) {
+  if (control_elements.size() + custom_controls.size() >
+      kMaxExtractableFields) {
     return std::nullopt;
   }
 
-  // Extracts fields from `control_elements` into `fields` and sets
-  // `child_frames[i].predecessor` to the field index of the last field that
-  // precedes the `i`th child frame.
-  //
-  // After each iteration, `iframe_elements[next_iframe]` is the first iframe
-  // that comes after `control_elements[i]`.
-  //
-  // After the loop,
-  // - `fields` is completely populated;
-  // - `child_frames` has the correct size and `child_frames[i].predecessor` is
-  //   set to the correct value, but `child_frames[i].token` is not initialized
-  //   yet.
+  // Extracts fields from `control_elements` into `fields`.
   std::vector<FormFieldData> fields;
-  std::vector<ShadowFieldData> shadow_fields;
-  std::vector<FrameTokenWithPredecessor> child_frames;
   fields.reserve(control_elements.size());
-  shadow_fields.reserve(control_elements.size());
-  child_frames.resize(iframe_elements.size());
-  size_t next_iframe = 0;
   for (const WebFormControlElement& control_element : control_elements) {
     DCHECK(IsAccessible(control_element));
     DCHECK(IsAutofillableElement(control_element));
-
     fields.emplace_back();
-    shadow_fields.emplace_back();
     WebFormControlElementToFormField(form_element, control_element,
-                                     &field_data_manager, &fields.back(),
-                                     &shadow_fields.back());
-
-    // Finds the last frame that precedes |control_element|.
-    while (next_iframe < iframe_elements.size() &&
-           !IsDOMPredecessor(control_element, iframe_elements[next_iframe],
-                             form_element)) {
-      ++next_iframe;
-    }
-    // The `next_frame`th frame precedes `control_element` and thus `fields[i]`,
-    // where `i` is the index of `control_element`. The frames after that, i.e.,
-    // the `k`th frames for `k > next_frame`, may also precede `fields[i]`; in
-    // case they do not, `child_frames[k].predecessor` will be updated in a
-    // later iteration.
-    for (size_t k = next_iframe; k < iframe_elements.size(); ++k) {
-      child_frames[k].predecessor = fields.size() - 1;
-    }
-    if (fields.size() > kMaxExtractableFields) {
-      return std::nullopt;
-    }
+                                     &field_data_manager, &fields.back());
   }
 
   // Extracts field labels from the <label for="..."> tags.
@@ -2207,25 +2181,26 @@ std::optional<FormData> ExtractFormDataWithFieldsAndFrames(
   // `field_set` built below.
   // Iterating through the fields and looking at their `WebElement::Labels()`
   // unfortunately doesn't scale, as each call corresponds to a DOM traversal.
-  MatchLabelsAndFields(document, fields, std::move(shadow_fields));
+  MatchLabelsAndFields(document, fields);
 
   // Infers field labels from other tags or <labels> without for="...".
-  InferLabelForElements(control_elements, fields);
+  InferLabelForElements(fields);
 
-  // Extracts the frame tokens of |iframe_elements|.
-  DCHECK_EQ(child_frames.size(), iframe_elements.size());
-  for (auto [iframe_element, child_frame] :
-       base::zip(iframe_elements, child_frames)) {
-    WebFrame* iframe = WebFrame::FromFrameOwnerElement(iframe_element);
-    if (iframe && iframe->IsWebLocalFrame()) {
-      child_frame.token = LocalFrameToken(
-          iframe->ToWebLocalFrame()->GetLocalFrameToken().value());
-    } else if (iframe && iframe->IsWebRemoteFrame()) {
-      child_frame.token = RemoteFrameToken(
-          iframe->ToWebRemoteFrame()->GetRemoteFrameToken().value());
-    } else {
-      NOTREACHED();
-    }
+  // TODO(crbug.com/582617845): Label inference only works for standard form
+  // controls. Consider generalising it and calling
+  // `MergeFieldsWithCustomFormControls()` earlier.
+  fields = MergeFieldsWithCustomFormControls(form_element, std::move(fields),
+                                             custom_controls);
+
+  // Extracts child frames of `form_element` (or `document` if unowned) and
+  // computes their field predecessors in `fields`.
+  std::vector<WebElement> iframe_elements =
+      GetIframeElements(document, form_element);
+  std::vector<FrameTokenWithPredecessor> child_frames =
+      ExtractChildFrames(form_element, iframe_elements, fields);
+
+  if (fields.empty() && iframe_elements.empty()) {
+    return std::nullopt;
   }
 
   FormData form;
@@ -2237,7 +2212,7 @@ std::optional<FormData> ExtractFormDataWithFieldsAndFrames(
     form.set_name(GetFormIdentifier(form_element));
     form.set_id_attribute(form_element.GetIdAttribute().Utf16());
     form.set_name_attribute(GetAttribute<kName>(form_element).Utf16());
-    form.set_renderer_id(GetFormRendererId(form_element));
+    form.set_renderer_id(form_id);
     form.set_action(GetCanonicalActionForForm(form_element));
     if (!form.action().is_valid()) {
       form.set_action(blink::WebStringToGURL(form_element.Action()));
@@ -2303,15 +2278,54 @@ std::string GetAutocompleteAttribute(const WebElement& element) {
   return autocomplete_attribute;
 }
 
+std::u16string GetAriaLabel(const WebDocument& document,
+                            const WebElement& element) {
+  if (HasAttribute<kAriaLabelledBy>(element)) {
+    std::u16string text =
+        CoalesceTextByIdList(document, GetAttribute<kAriaLabelledBy>(element));
+    if (!text.empty()) {
+      return text;
+    }
+  }
+  return GetAttribute<kAriaLabel>(element).Utf16();
+}
+
+std::u16string GetAriaDescription(const WebDocument& document,
+                                  const WebElement& element) {
+  if (HasAttribute<kAriaDescribedBy>(element)) {
+    std::u16string text =
+        CoalesceTextByIdList(document, GetAttribute<kAriaDescribedBy>(element));
+    if (!text.empty()) {
+      return text;
+    }
+  }
+  return GetAttribute<kAriaDescription>(element).Utf16();
+}
+
+gfx::RectF GetBoundsInWindow(const WebElement& element) {
+  // `BoundsInWidget()` triggers style and layout updates, which may
+  // synchronously detach the frame and destroy the `content::RenderFrame`.
+  // Evaluate it before retrieving the frame.
+  gfx::Rect bounds = element.BoundsInWidget();
+  if (auto* local_frame = element.GetDocument().GetFrame()) {
+    if (auto* render_frame = content::RenderFrame::FromWebFrame(local_frame)) {
+      return gfx::RectF(render_frame->ConvertViewportToWindow(bounds));
+    }
+  }
+  return gfx::RectF();
+}
+
 std::optional<FormData> ExtractFormData(
     const WebDocument& document,
-    const WebFormElement& form_element,
+    FormRendererId form_id,
     const FieldDataManager& field_data_manager,
     const CallTimerState& timer_state,
-    ButtonTitlesCache* button_titles_cache) {
+    ButtonTitlesCache* button_titles_cache,
+    base::span<const CustomFormControl> custom_controls) {
   ScopedCallTimer timer("ExtractFormData", timer_state);
   return ExtractFormDataWithFieldsAndFrames(
-      document, form_element, field_data_manager, button_titles_cache);
+      document, form_id, field_data_manager, button_titles_cache,
+      custom_controls);
 }
 
 GURL GetCanonicalActionForForm(const WebFormElement& form) {
@@ -2339,24 +2353,19 @@ bool IsAutofillableElement(const WebFormControlElement& element) {
   return GetAutofillFormControlType(element).has_value();
 }
 
-std::optional<FormControlType> ToAutofillFormControlType(
-    blink::mojom::FormControlType type) {
-  // We cache this for performance reasons (crbug.com/428506178). This should
-  // not affect tests because the only tests that explicitly set the feature are
-  // two browser tests (form_autofill_util_browsertest.cc and
-  // form_structure_browsertest.cc) whose renderer processes are hopefully never
-  // shared with other tests.
-  const static bool g_autofill_ignore_checkable_elements_enabled =
-      base::FeatureList::IsEnabled(features::kAutofillIgnoreCheckableElements);
+std::optional<FormControlType> GetAutofillFormControlType(
+    const WebFormControlElement& element) {
+  if (!element) {
+    return std::nullopt;
+  }
+  return GetAutofillFormControlType(element.FormControlTypeForAutofill());
+}
 
+std::optional<FormControlType> GetAutofillFormControlType(
+    blink::mojom::FormControlType type) {
   // Note that adding a new field type here automatically makes
   // IsAutofillableElement() return true.
   switch (type) {
-    case blink::mojom::FormControlType::kInputCheckbox:
-      if (!g_autofill_ignore_checkable_elements_enabled) {
-        return FormControlType::kInputCheckbox;
-      }
-      break;
     case blink::mojom::FormControlType::kInputEmail:
       return FormControlType::kInputEmail;
     case blink::mojom::FormControlType::kInputMonth:
@@ -2365,11 +2374,6 @@ std::optional<FormControlType> ToAutofillFormControlType(
       return FormControlType::kInputNumber;
     case blink::mojom::FormControlType::kInputPassword:
       return FormControlType::kInputPassword;
-    case blink::mojom::FormControlType::kInputRadio:
-      if (!g_autofill_ignore_checkable_elements_enabled) {
-        return FormControlType::kInputRadio;
-      }
-      break;
     case blink::mojom::FormControlType::kInputSearch:
       return FormControlType::kInputSearch;
     case blink::mojom::FormControlType::kInputTelephone:
@@ -2390,11 +2394,13 @@ std::optional<FormControlType> ToAutofillFormControlType(
     case blink::mojom::FormControlType::kButtonPopover:
     case blink::mojom::FormControlType::kFieldset:
     case blink::mojom::FormControlType::kInputButton:
+    case blink::mojom::FormControlType::kInputCheckbox:
     case blink::mojom::FormControlType::kInputColor:
     case blink::mojom::FormControlType::kInputDatetimeLocal:
     case blink::mojom::FormControlType::kInputFile:
     case blink::mojom::FormControlType::kInputHidden:
     case blink::mojom::FormControlType::kInputImage:
+    case blink::mojom::FormControlType::kInputRadio:
     case blink::mojom::FormControlType::kInputRange:
     case blink::mojom::FormControlType::kInputReset:
     case blink::mojom::FormControlType::kInputSubmit:
@@ -2405,13 +2411,6 @@ std::optional<FormControlType> ToAutofillFormControlType(
       break;
   }
   return std::nullopt;
-}
-
-std::optional<FormControlType> GetAutofillFormControlType(
-    const WebFormControlElement& element) {
-  return element
-             ? ToAutofillFormControlType(element.FormControlTypeForAutofill())
-             : std::nullopt;
 }
 
 bool IsWebauthnTaggedElement(const WebFormControlElement& element) {
@@ -2440,12 +2439,13 @@ FormRendererId GetFormRendererId(const WebElement& e) {
 }
 
 FieldRendererId GetFieldRendererId(const WebElement& e) {
-  // This function is intended only for WebFormControlElements and for
-  // contenteditables that aren't WebFormElement. However, an element that used
-  // to be contenteditable may dynamically change to a non-contenteditable.
-  // Therefore, instead of checking that `e` is a WebFormControlElement or
-  // contenteditable, we just that `e` is not a WebFormElement to protect
-  // against confusions between Get{Form,Field}RendererId().
+  // This function is intended only for WebFormControlElements, and for
+  // contenteditables and custom form controls that aren't WebFormElements.
+  // However, an element that used to be contenteditable may dynamically change
+  // to a non-contenteditable, and custom form controls can be implemented using
+  // any kind of element. Therefore, instead of checking that `e` is one of the
+  // above, we just check that `e` is not a WebFormElement to protect against
+  // confusions between Get{Form,Field}RendererId().
   CHECK(!e.DynamicTo<WebFormElement>());
   return FieldRendererId(e.GetDomNodeId());
 }
@@ -2464,6 +2464,27 @@ base::i18n::TextDirection GetTextDirectionForElement(
   }
 }
 
+// Returns all connected form control elements
+// - owned by `form_element` if `!form_element.IsNull()`;
+// - owned by no form otherwise.
+std::vector<WebFormControlElement> GetOwnedFormControls(
+    const WebDocument& document,
+    const WebFormElement& form_element) {
+  std::vector<WebFormControlElement> form_controls;
+  if (form_element) {
+    form_controls = form_element.GetFormControlElements();  // nocheck
+  } else {
+    form_controls = document.UnassociatedFormControls();  // nocheck
+    // A form control element may be unassociated inside its Shadow DOM, but
+    // owned (in the Autofill sense) by a <form> containing the shadow host.
+    std::erase_if(form_controls, [](const WebFormControlElement& e) {
+      return HasFormInclusiveAncestor(e.OwnerShadowHost());
+    });
+  }
+  std::erase_if(form_controls, std::not_fn(&IsAccessible));
+  return form_controls;
+}
+
 std::vector<WebFormControlElement> GetOwnedAutofillableFormControls(
     const WebDocument& document,
     const WebFormElement& form_element) {
@@ -2473,13 +2494,27 @@ std::vector<WebFormControlElement> GetOwnedAutofillableFormControls(
   return elements;
 }
 
-std::optional<std::pair<FormData, raw_ref<const FormFieldData>>>
-FindFormAndFieldForFormControlElement(
+WebFormElement GetOutermostAncestorFormElement(WebNode n) {
+  const bool should_return_closest_ancestor =
+      !base::FeatureList::IsEnabled(features::kAutofillFixIframeOwnership);
+  WebFormElement form;
+  while (n) {
+    if (HasTagName<kForm>(n)) {
+      form = n.To<WebFormElement>();
+      if (should_return_closest_ancestor) {
+        return form;
+      }
+    }
+    n = n.ParentOrShadowHostNode();
+  }
+  return form;
+}
+
+std::optional<FormAndField> FindFormAndFieldForFormControlElement(
     const WebFormControlElement& element,
-    const FieldDataManager& field_data_manager,
-    const CallTimerState& timer_state,
-    form_util::ButtonTitlesCache* button_titles_cache,
-    const SynchronousFormCache& form_cache) {
+    base::FunctionRef<std::optional<FormData>(const WebDocument&,
+                                              FormRendererId)>
+        extract_form_fn) {
   DCHECK(element);
 
   if (!IsAccessible(element) || !IsAutofillableElement(element)) {
@@ -2487,26 +2522,30 @@ FindFormAndFieldForFormControlElement(
   }
 
   WebDocument document = element.GetDocument();
+  if (!IsAdmissibleUrl(document.Url())) {
+    return std::nullopt;
+  }
+
   WebFormElement owning_form = element.GetOwningFormForAutofill();
-  std::optional<FormData> form =
-      form_cache.GetOrExtractForm(document, owning_form, field_data_manager,
-                                  timer_state, button_titles_cache);
+  FormRendererId owning_form_id = GetFormRendererId(owning_form);
+  std::optional<FormData> form = extract_form_fn(document, owning_form_id);
   const bool extract_form_data_succeeded = form.has_value();
 
   if (!form) {
     // If we couldn't extract the form, ignore the fields other than `element`.
     // This gives Autocomplete and other handlers the chance to handle it.
     FormFieldData field;
-    WebFormControlElementToFormField(owning_form, element, nullptr, &field,
-                                     /*shadow_data=*/nullptr);
+    WebFormControlElementToFormField(owning_form, element,
+                                     /*field_data_manager=*/nullptr, &field);
     form.emplace();
+    form->set_renderer_id(owning_form_id);
     form->set_fields({std::move(field)});
   }
 
   if (auto it = std::ranges::find(form->fields(), GetFieldRendererId(element),
                                   &FormFieldData::renderer_id);
       it != form->fields().end()) {
-    return std::make_optional(std::make_pair(std::move(*form), raw_ref(*it)));
+    return FormAndField{std::move(*form), *it};
   }
 
   // This is not reachable if the following holds:
@@ -2523,7 +2562,7 @@ FindFormAndFieldForFormControlElement(
   auto get_id = [](const WebElement& e) {
     return e ? e.GetIdAttribute().Utf8() : "";
   };
-  auto is_top_level = [](const WebFormElement form) {
+  auto is_outermost = [](const WebFormElement form) {
     WebNode n = form;
     while (n && (n = n.ParentOrShadowHostNode())) {
       if (n.DynamicTo<WebFormElement>()) {
@@ -2576,7 +2615,7 @@ FindFormAndFieldForFormControlElement(
   SCOPED_CRASH_KEY_BOOL("Autofill", #prefix "_form_owns_element", f && std::ranges::contains(get_form_control_elements(f), element)); \
   SCOPED_CRASH_KEY_BOOL("Autofill", #prefix "_form_in_shadow_dom", f && !!f.OwnerShadowHost());                                \
   SCOPED_CRASH_KEY_BOOL("Autofill", #prefix "_form_in_same_dom", f && element.OwnerShadowHost() == f.OwnerShadowHost());       \
-  SCOPED_CRASH_KEY_BOOL("Autofill", #prefix "_form_is_top_level", is_top_level(f));                                            \
+  SCOPED_CRASH_KEY_BOOL("Autofill", #prefix "_form_is_outermost", is_outermost(f));                                            \
   SCOPED_CRASH_KEY_BOOL("Autofill", #prefix "_form_has_nested_form", has_nested_form(f, element));                             \
   SCOPED_CRASH_KEY_NUMBER("Autofill", #prefix "_form_size", get_form_size(f));                                                 \
   SCOPED_CRASH_KEY_STRING64("Autofill", #prefix "_form_id", get_id(f));
@@ -2612,12 +2651,7 @@ std::optional<FormData> FindFormForContentEditable(
   field.set_autocomplete_attribute(GetAutocompleteAttribute(content_editable));
   field.set_parsed_autocomplete(
       ParseAutocompleteAttribute(field.autocomplete_attribute()));
-  if (auto* local_frame = document.GetFrame()) {
-    if (auto* render_frame = content::RenderFrame::FromWebFrame(local_frame)) {
-      field.set_bounds(gfx::RectF(render_frame->ConvertViewportToWindow(
-          content_editable.BoundsInWidget())));
-    }
-  }
+  field.set_bounds(GetBoundsInWindow(content_editable));
   if (base::EqualsCaseInsensitiveASCII(
           GetAttribute<kRole>(content_editable).Utf16(), "presentation")) {
     field.set_role(FormFieldData::RoleAttribute::kPresentation);
@@ -2773,7 +2807,7 @@ void DispatchAutofillEvent(blink::WebDocument document,
     }
 
     autofill_values.emplace_back(control_element,
-                                 WebString::FromUTF16(field.value));
+                                 WebString::FromUtf16(field.value));
   }
 
   if (autofill_values.empty()) {
@@ -2843,13 +2877,15 @@ ButtonTitleList GetButtonTitles(const WebFormElement& web_form,
     return InferButtonTitlesForForm(web_form);
   }
 
-  auto [form_position, cache_miss] = button_titles_cache->emplace(
-      GetFormRendererId(web_form), ButtonTitleList());
-  if (!cache_miss)
-    return form_position->second;
+  FormRendererId form_id = GetFormRendererId(web_form);
+  if (const ButtonTitleList* titles =
+          base::FindOrNull(*button_titles_cache, form_id)) {
+    return *titles;
+  }
 
-  form_position->second = InferButtonTitlesForForm(web_form);
-  return form_position->second;
+  ButtonTitleList button_titles = InferButtonTitlesForForm(web_form);
+  button_titles_cache->insert_or_assign(form_id, button_titles);
+  return button_titles;
 }
 
 WebFormElement GetFormByRendererId(FormRendererId form_renderer_id) {
@@ -2892,7 +2928,7 @@ void TraverseDomForFourDigitCombinations(
   // elements nearby in search of four digit combinations.
   std::vector<WebFormControlElement> form_control_elements;
 
-  for (const WebFormElement& form : document.GetTopLevelForms()) {
+  for (const WebFormElement& form : document.GetOutermostForms()) {
     std::ranges::move(GetOwnedFormControls(document, form),
                       std::back_inserter(form_control_elements));
   }
@@ -2982,14 +3018,14 @@ std::string ExtractFinalCheckoutAmountFromDom(
     std::string_view label_regex,
     size_t number_of_ancestor_levels_to_search) {
   std::vector<WebNode> price_nodes =
-      document.FindAllTextNodesMatchingRegex(WebString::FromUTF8(price_regex));
+      document.FindAllTextNodesMatchingRegex(WebString::FromUtf8(price_regex));
 
   if (price_nodes.empty()) {
     return "";
   }
 
   std::vector<WebNode> label_nodes =
-      document.FindAllTextNodesMatchingRegex(WebString::FromUTF8(label_regex));
+      document.FindAllTextNodesMatchingRegex(WebString::FromUtf8(label_regex));
 
   if (label_nodes.empty()) {
     return "";
@@ -3107,9 +3143,8 @@ std::u16string GetAriaDescriptionForTesting(  // IN-TEST
 }
 
 void InferLabelForElementsForTesting(  // IN-TEST
-    base::span<const WebFormControlElement> control_elements,
-    std::vector<FormFieldData>& fields) {
-  InferLabelForElements(control_elements, fields);
+    base::span<FormFieldData> fields) {
+  InferLabelForElements(fields);
 }
 
 std::vector<WebFormControlElement> GetOwnedFormControlsForTesting(  // IN-TEST
@@ -3139,10 +3174,6 @@ bool IsVisibleIframeForTesting(  // IN-TEST
   return IsVisibleIframe(iframe_element);
 }
 
-WebFormElement GetClosestAncestorFormElementForTesting(WebNode n) {  // IN-TEST
-  return GetClosestAncestorFormElement(n);
-}
-
 bool IsDOMPredecessorForTesting(const WebNode& x,  // IN-TEST
                                 const WebNode& y,
                                 const WebNode& ancestor_hint) {
@@ -3160,8 +3191,7 @@ void WebFormControlElementToFormFieldForTesting(  // IN-TEST
     const FieldDataManager* field_data_manager,
     FormFieldData* field) {
   WebFormControlElementToFormField(form_element, element, field_data_manager,
-                                   field,
-                                   /*shadow_data=*/nullptr);
+                                   field);
 }
 
 std::vector<SelectOption> GetDataListOptionsForTesting(  // IN-TEST

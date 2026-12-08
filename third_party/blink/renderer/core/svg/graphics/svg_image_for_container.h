@@ -26,6 +26,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_SVG_GRAPHICS_SVG_IMAGE_FOR_CONTAINER_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_SVG_GRAPHICS_SVG_IMAGE_FOR_CONTAINER_H_
 
+#include "base/memory/raw_ref.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-blink-forward.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
@@ -37,6 +38,7 @@ namespace blink {
 
 class Element;
 class KURL;
+class LinkParameterList;
 class Node;
 
 // SVGImageForContainer contains a reference to an SVGImage and includes context
@@ -93,6 +95,10 @@ class CORE_EXPORT SVGImageForContainer final : public Image {
   // Create view info for an SVGImage with a URL. The same as calling the above
   // with the URL's fragment identifier.
   static const SVGImageViewInfo* CreateViewInfo(SVGImage&, const KURL&);
+  // Same as above, but also includes link parameters in the view info.
+  static const SVGImageViewInfo* CreateViewInfo(SVGImage&,
+                                                const KURL&,
+                                                const LinkParameterList*);
 
   // Create view info for an SVGImage with an Element as the context. Will use
   // `Element::ImageSourceURL()` resolved against the Element's Document.
@@ -101,6 +107,11 @@ class CORE_EXPORT SVGImageForContainer final : public Image {
   // Create view info for an SVGImage with a Node as the context. Essentially a
   // convenience wrapper for `MakeWithElement()`.
   static const SVGImageViewInfo* CreateViewInfo(SVGImage&, const Node*);
+  // Same as above, but also includes link parameters in the view info.
+  static const SVGImageViewInfo* CreateViewInfo(
+      SVGImage&,
+      const Node*,
+      const LinkParameterList* link_parameter_list);
 
   // Get the natural dimensions for the SVGImage with the view info
   // applied. Returns false if the SVGImage lacks a document element, otherwise
@@ -157,7 +168,7 @@ class CORE_EXPORT SVGImageForContainer final : public Image {
 
   void DestroyDecodedData() override {}
 
-  SVGImage& image_;
+  const scoped_refptr<SVGImage> image_;
   Persistent<const SVGImageViewInfo> viewinfo_;
   const gfx::SizeF container_size_;
   const float zoom_;

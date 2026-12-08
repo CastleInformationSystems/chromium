@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Dokumento ng Word</translation>
 <translation id="1056775291175587022">Walang network</translation>
 <translation id="1056898198331236512">Babala</translation>
-<translation id="1060368002126861100">Para makapagbukas ng mga file gamit ang <ph name="APP_NAME" />, ilipat muna ang mga ito sa folder ng mga Windows file.</translation>
 <translation id="1062407476771304334">Palitan</translation>
 <translation id="1119383441774809183">Ipakita ang mga text message</translation>
 <translation id="1119447706177454957">Panloob na error</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Mga awtomatikong server ng pangalan</translation>
 <translation id="1210831758834677569">Lao</translation>
 <translation id="1221555006497674479">Paubos na ang storage, <ph name="REMAINING_PERCENTAGE" />% na lang ang natitira sa <ph name="TOTAL_SPACE" /> na storage ng iyong shared drive.</translation>
+<translation id="1239594683407221485">I-explore ang content ng device sa app na Mga File.</translation>
 <translation id="1243314992276662751">I-upload</translation>
 <translation id="1249250836236328755">Genre</translation>
 <translation id="1254593899333212300">Direktang koneksyon ng Internet</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Hindi ma-delete. Ginagamit ang item.</translation>
 <translation id="1307931752636661898">Hindi matingnan ang mga Linux file</translation>
 <translation id="1313405956111467313">Awtomatikong proxy configuration</translation>
+<translation id="1340527397989195812">Mag-back up ng media mula sa device gamit ang Files app.</translation>
 <translation id="134645005685694099">Walang sapat na storage space ang iyong device para mapanatiling naka-on ang pag-sync ng file. Hindi na awtomatikong masi-sync ang mga bagong file.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Hindi nagagamit ang file o ang direktoryo.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Walang certificate ng user</translation>
 <translation id="1403008701842173542">Sa lahat ng lugar</translation>
 <translation id="1404323374378969387">Norwegian</translation>
-<translation id="1433628812591023318">Para makapag-drop ng mga file sa Parallels Desktop, dapat ilipat ang file sa mga Windows file.</translation>
-<translation id="1435838927755162558">Ibahagi ang folder sa Parallels Desktop</translation>
+<translation id="1408504635543854729">I-explore ang content ng device sa Files app. Pinaghihigpitan ng isang admin ang content at hindi maaaring baguhin.</translation>
+<translation id="1412476183660741812">Signed Web Bundle</translation>
 <translation id="1439919885608649279">Taong may mga bulaklak</translation>
 <translation id="1458457385801829801">I-eject ang <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">Para sa mga kagustuhan sa device, pumunta sa Mga Setting.</translation>
 <translation id="146691674290220697">Hindi makopya ang <ph name="NUMBER_OF_FILES" /> (na) file dahil naka-encrypt ang mga ito.</translation>
 <translation id="1471718551822868769">Slovak</translation>
 <translation id="1482884275703521657">Finnish</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Suriin ang patakaran ng administrator</translation>
 <translation id="158849752021629804">Kailangan ng home network</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Nagpo-format...</translation>
 <translation id="1601786938618212857">Zip</translation>
 <translation id="1620510694547887537">Camera</translation>
 <translation id="162175252992296058">Portuguese na may US International keyboard</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Pamahalaan sa Drive</translation>
 <translation id="2004942826429452291">Iso-store ang mga file sa cloud at sa Chromebook na ito.</translation>
 <translation id="2009067268969781306">Kapag nag-format ng drive, made-delete ang lahat ng data na naka-store doon. Hindi puwedeng i-undo ang pagkilos na ito.</translation>
+<translation id="2018352199541442911">Paumanhin, hindi sinusuportahan ang iyong panlabas na device sa storage sa oras na ito.</translation>
 <translation id="2025955442973426285">Tigrinya</translation>
 <translation id="2029385776150020336">US extended</translation>
 <translation id="2037845485764049925">Russian</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Russian na may Phonetic YaZHert keyboard</translation>
 <translation id="2143778271340628265">Manu-manong configuration ng proxy</translation>
 <translation id="2148716181193084225">Ngayong Araw</translation>
+<translation id="2148756636027685713">Tapos na ang pag-format</translation>
 <translation id="2161573825856688200">Proyekto sa Google</translation>
 <translation id="2163152940313951844">Invalid na character: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagotchi</translation>
 <translation id="2468470447085858632">I-access ang iyong mga file sa Google Drive offline gamit ang pag-sync ng file</translation>
 <translation id="2470939964922472929">Napakaraming beses nang naglagay ng maling PIN. Para mag-set up ng bagong PIN, ilagay ang 8 digit na Personal Unblocking Key (PUK) na ibinigay ng iyong carrier.</translation>
+<translation id="249113932447298600">Paumanhin, hindi sinusuportahan ang device na <ph name="DEVICE_LABEL" /> sa oras na ito.</translation>
 <translation id="2500392669976258912">Gujarati Phonetic</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">I-scan</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Mayroon ka na lang <ph name="RETRIES" /> (na) natitirang pagsubok.</translation>
 <translation id="2663066752008346276">Burmese/Myanmar na may Myansan keyboard</translation>
 <translation id="2664412712123763093">Lokasyon ng file</translation>
+<translation id="2665919335226618153">Naku! Nagkaroon ng error habang nagpo-format.</translation>
 <translation id="2672394942808662069">Canadian Multilingual</translation>
 <translation id="2707357721402813583">Irish</translation>
 <translation id="2708477391501452176">French BÉPO</translation>
 <translation id="2719020180254996569">Network <ph name="NETWORK_INDEX" /> sa <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, Mga Detalye</translation>
 <translation id="2724954091494693138">Turkish na may F-keyboard</translation>
+<translation id="2727633948226935816">Huwag akong paalalahanang muli</translation>
 <translation id="2728450421877450246">French</translation>
 <translation id="2732288874651063549">Pamahalaan ang pag-share sa <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">Vietnamese VNI</translation>
-<translation id="2735623501230989521">Bigyan ng pahintulot ang Parallels Desktop na ma-access ang mga file sa folder na <ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Nagamit mo na ang lahat ng iyong indibidwal na storage sa Google Workspace.</translation>
 <translation id="2771816809568414714">Keso</translation>
+<translation id="2783909841122647548">Hindi na sinusuportahan ang mga pag-install ng Debian package. <ph name="BEGIN_LINK" />Matuto pa<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Matuto pa tungkol sa mga paghihigpit na ito</translation>
 <translation id="2803375539583399270">Ilagay ang PIN</translation>
 <translation id="2817444452774702982">Georgian</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Heograpiya</translation>
 <translation id="3044404008258011032">Para i-restore ang mga item na ito, i-drag ang mga ito sa bagong folder sa labas ng trash. Na-delete na ang orihinal na folder na "<ph name="PARENT_FOLDER_NAME" />" para sa mga item na ito.</translation>
 <translation id="3047197340186497470">Chinese Dayi</translation>
-<translation id="3067790092342515856">Mga Windows file</translation>
 <translation id="3083975830683400843">Mga Chromebit</translation>
 <translation id="3085752524577180175">SOCKS Host</translation>
 <translation id="3091469289665833668">Romanian</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">Hindi sinusuportahan ang mga WEP network</translation>
 <translation id="3295006446256079333">Volume na ito</translation>
 <translation id="3295357220137379386">Busy ang device</translation>
+<translation id="3305389145870741612">Maaaring tumagal nang ilang segundo ang proseso ng pag-format. Mangyaring maghintay.</translation>
 <translation id="3307875152560779385">Ukrainian</translation>
 <translation id="3326821416087822643">Sini-zip ang <ph name="FILE_NAME" />...</translation>
 <translation id="3335337277364016868">Taon kung kailan na-record</translation>
+<translation id="3348038390189153836">Natuklasan ang natatanggal na device</translation>
 <translation id="3353984535370177728">Pumili ng folder na i-a-upload</translation>
 <translation id="3356580349448036450">Kumpleto na</translation>
 <translation id="3358452157379365236">Gitara</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Makipag-ugnayan sa iyong administrator para sa mga detalye.</translation>
 <translation id="3548125359243647069">Napakaraming beses nang naglagay ng maling PIN.</translation>
 <translation id="3549797760399244642">Pumunta sa drive.google.com...</translation>
-<translation id="3553048479571901246">Para makapagbukas ng mga file gamit ang <ph name="APP_NAME" />, kopyahin muna ang mga ito sa folder ng mga Windows file.</translation>
 <translation id="3556731189587832921">English (US) na may International PC keyboard</translation>
 <translation id="3557414470514932909">Inililipat ang <ph name="FILE_NAME" /> sa trash</translation>
 <translation id="3560848236447534728">Armenian Phonetic</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">I-download ang mobile profile, Network <ph name="NETWORK_INDEX" /> ng <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">English (UK)</translation>
 <translation id="3975895378829046965">Bangla Phonetic</translation>
+<translation id="3983764759749072418">May access sa device na ito ang mga application sa Play Store.</translation>
 <translation id="3999574733850440202">Inilipat sa OneDrive ang mga kakabukas lang na Microsoft file</translation>
 <translation id="4002066346123236978">Pamagat</translation>
 <translation id="4017788180641807848">English (US) na may Workman keyboard</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Kailangan kang mag-online upang ma-access ang file na ito.</translation>
 <translation id="4212740939091998969">Mayroon nang folder na may pangalang "<ph name="FOLDER_NAME" />." Pumili ng ibang pangalan.</translation>
 <translation id="4218274196133425560">Alisin ang exception para sa <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Buksan ang mga setting</translation>
 <translation id="4261901459838235729">Presentation ng Google</translation>
 <translation id="4277536868133419688">Naka-on ang filter na <ph name="FILTER_NAME" />.</translation>
 <translation id="4290535918735525311">1 folder ang naibahagi sa Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Romanian</translation>
 <translation id="4508265954913339219">Nabigo ang pag-activate</translation>
 <translation id="4509667233588080747">English (US) na may Workman International keyboard</translation>
-<translation id="4527800702232535228">Nakabahagi ang folder sa Parallels Desktop</translation>
 <translation id="4552678318981539154">Bumili ng higit pang storage</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" /> network, lakas ng signal na <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">Presentation ng PowerPoint</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Bigyan ng pahintulot ang Parallels Desktop na ma-access ang mga file sa iyong Google Drive. Masi-sync sa iba mo pang device ang mga pagbabago.</translation>
 <translation id="4790766916287588578">Hindi na may InScript keyboard</translation>
+<translation id="4798645114741131062">Malapit nang huminto sa pagtanggap ng mga update ang iyong ChromeOS Flex device. Pag-isipang mag-upgrade sa isang ChromeOS device.</translation>
 <translation id="4801956050125744859">Panatilihin pareho</translation>
 <translation id="4802185962157240723">Hungarian</translation>
 <translation id="4804827417948292437">Abukado</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Slider ng volume</translation>
 <translation id="4881695831933465202">Buksan</translation>
 <translation id="4891091358278567964">Para i-restore ang mga item na ito, i-drag ang mga ito sa bagong folder sa labas ng trash. Na-delete na ang mga orihinal na folder para sa mga item na ito.</translation>
-<translation id="4900532980794411603">Ibahagi sa Parallels Desktop</translation>
 <translation id="4902546322522096650">Network <ph name="NETWORK_INDEX" /> sa <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, Lakas ng Signal <ph name="SIGNAL_STRENGTH" />%, Kumonekta</translation>
 <translation id="4906580650526544301">Network <ph name="NETWORK_INDEX" /> sa <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, Lakas ng Signal <ph name="SIGNAL_STRENGTH" />%, Baterya ng Telepono <ph name="BATTERY_STATUS" />%, Mga Detalye</translation>
 <translation id="4935975195727477204">Bulaklak</translation>
 <translation id="4943368462779413526">Football</translation>
-<translation id="4961158930123534723">1 folder ang ibinahagi sa Parallels Desktop</translation>
 <translation id="4965874878399872778">Sinusuri ang mga file para sa mga patakaran sa seguridad ng iyong organisasyon...</translation>
 <translation id="496656650103537022">Naibalik ang <ph name="FILE_NAME" /></translation>
 <translation id="4969785127455456148">Album</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Mas matagal kaysa sa inaasahan ang isang pagpapatakbo. Gusto mo ba itong i-abort?</translation>
 <translation id="5036141350290856713">Russian phonetic</translation>
-<translation id="5036159836254554629">Pamahalaan ang pagbabahagi sa Parallels Desktop</translation>
 <translation id="5038625366300922036">Tingnan ang higit pa...</translation>
 <translation id="5044852990838351217">Armenian</translation>
 <translation id="5045550434625856497">Hindi wastong password</translation>
 <translation id="5059127710849015030">Nepali Transliteration</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691">Nagtakda ang <ph name="EXTENSION_NAME" /> ng mga panuntunan sa pag-override ng proxy</translation>
 <translation id="5081517858322016911">Ide-delete ang <ph name="TOTAL_FILE_SIZE" /> ng mga file</translation>
 <translation id="508423945471810158">Inililipat ang <ph name="NUMBER_OF_ITEMS" /> (na) item sa <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">May naganap na error.</translation>
-<translation id="5102922915594634436">Pamahalaan ang mga naka-sync na folder</translation>
 <translation id="5109254780565519649">Nagka-error. Posibleng hindi na-restore ang ilang item.</translation>
 <translation id="5110329002213341433">English (Canada)</translation>
 <translation id="5119780910075847424">Naka-pause ang pag-sync</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Mga nabawing file mula sa Google Drive</translation>
 <translation id="5278111733643988471">Para i-restore ang item na ito, i-drag ito sa bagong folder sa labas ng trash. Na-delete na ang orihinal na folder na "<ph name="PARENT_FOLDER_NAME" />" para sa item na ito.</translation>
 <translation id="5288441970121584418">Burger</translation>
+<translation id="529175790091471945">I-format ang device na ito</translation>
 <translation id="5293615890992542006">Na-block ng patakaran ng administrator ang paglipat ng file na ito</translation>
 <translation id="5305688511332277257">Walang naka-install</translation>
 <translation id="5317780077021120954">I-save</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Huwag gumamit ng mga setting ng proxy para sa mga host at domain na ito:</translation>
 <translation id="541890217011173530">Sorani Kurdish na may English-based keyboard</translation>
 <translation id="5422221874247253874">Access Point</translation>
+<translation id="5422781158178868512">Paumanhin, hindi makilala ang iyong panlabas na device sa storage.</translation>
 <translation id="5438282218546237410">Walang resulta para sa <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Hindi sapat ang storage.</translation>
 <translation id="5449551289610225147">Di-wastong password</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">virtual machine</translation>
 <translation id="5583640892426849032">Backspace</translation>
 <translation id="5583664733673201137">Puno na ang lapad ng bantas</translation>
+<translation id="5585912436068747822">Nabigo ang pag-format</translation>
 <translation id="5596627076506792578">Higit pang opsyon</translation>
 <translation id="5602622065581044566">Bulgarian na may Phonetic keyboard</translation>
 <translation id="5604409170937514933">Swedish</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> (na) item ang napili</translation>
 <translation id="5763377084591234761">German (Switzerland)</translation>
 <translation id="5769519078756170258">Host o domain na hindi isasama</translation>
+<translation id="5774295353725270860">App na Buksan ang Mga File</translation>
 <translation id="5775750595919327203">Urdu</translation>
 <translation id="5776325638577448643">Burahin at I-format</translation>
 <translation id="57838592816432529">I-mute</translation>
 <translation id="5788127256798019331">Mga Play file</translation>
+<translation id="5788367137662787332">Paumanhin, hindi mai-mount ang hindi bababa sa isang bahagi ng device na <ph name="DEVICE_LABEL" />.</translation>
 <translation id="5804245609861364054">Kannada Transliteration</translation>
 <translation id="5814126672212206791">Uri ng koneksyon</translation>
 <translation id="5817397429773072584">Traditional Chinese</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Hangul 3 Set (Panghuli)</translation>
 <translation id="5832976493438355584">Naka-lock</translation>
 <translation id="5833610766403489739">Nawala ang file na ito. Pakitingnan ang iyong setting ng lokasyon ng pag-download at subukan ulit.</translation>
+<translation id="5833859326857395309">Panghuling update</translation>
 <translation id="5838451609423551646">Inalis ang lahat ng entry sa pagpipilian.</translation>
 <translation id="5845721951356578987">Nurse</translation>
 <translation id="5858478190805449225">Naka-on ang battery saver mode. Subukan ulit kapag naka-off ang battery saver mode.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Punjabi</translation>
 <translation id="6224240818060029162">Danish</translation>
 <translation id="6224253798271602650">I-format ang <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Matagumpay na natapos ang pag-format!</translation>
 <translation id="6241349547798190358">Dutch (Belgium)</translation>
 <translation id="6267547857941397424">Network <ph name="NETWORK_INDEX" /> sa <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, Lakas ng Signal <ph name="SIGNAL_STRENGTH" />%, Baterya ng Telepono <ph name="BATTERY_STATUS" />%, Kumonekta</translation>
 <translation id="6269630227984243955">Malay</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Tinatanggal ang "<ph name="FILENAME" />"...</translation>
 <translation id="6581162200855843583">link ng Google Drive</translation>
 <translation id="6588648400954570689">Mga setting ng pag-sync ng file</translation>
-<translation id="6594855146910089723">Nakabahagi sa Linux at Parallels Desktop ang folder na ito</translation>
 <translation id="6607272825297743757">Impormasyon ng file</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> (na) folder ang ibinahagi sa Parallels Desktop</translation>
 <translation id="6629518321609546825">Maglagay ng kahit 4 na numero lang</translation>
 <translation id="6643016212128521049">I-clear</translation>
 <translation id="6650726141019353908">Pink na paru-paro</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Icelandic</translation>
 <translation id="7229570126336867161">Kailangan ng EVDO</translation>
 <translation id="7230898482850090046">Hiniling sa iyo ng administrator mo na i-off ang setting na "I-lock ang SIM"</translation>
+<translation id="7232750842195536390">Hindi napalitan ang pangalan</translation>
 <translation id="7238097264433196391">Pangalan ng drive</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, Mga Detalye</translation>
 <translation id="7246947237293279874">FTP Proxy</translation>
+<translation id="725109152065019550">Paumanhin, hindi pinagana ng iyong administrator ang panlabas na storage sa iyong account.</translation>
 <translation id="7256405249507348194">Hindi nakikilalang error: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Mga available na serbisyo</translation>
 <translation id="7291818353625820805">Gustong maulit ang mga key? I-off ang mga accent mark sa Mga Setting ng Keyboard</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google map</translation>
 <translation id="7419668828140929293">Nire-restore ang "<ph name="FILENAME" />"</translation>
 <translation id="7435577899926900307">US Dvorak</translation>
+<translation id="7436921188514130341">Naku! Nagka-error habang pinapalitan ang pangalan.</translation>
 <translation id="7458955835361612701">Walang kamakailang larawan</translation>
 <translation id="7469894403370665791">Awtomatikong kumonekta sa network na ito</translation>
-<translation id="7486315294984620427">Para makapag-drop ng mga file sa Parallels Desktop, dapat kopyahin ang file sa mga Windows file.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">Malayalam Phonetic</translation>
 <translation id="7505167922889582512">Magpakita ng mga natatagong file</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">I-pin sa shelf</translation>
 <translation id="7553492409867692754">Bigyan ng pahintulot ang mga Linux app na ma-access ang mga file sa folder na <ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">Kasalukuyan kang offline. Magpapatuloy ang pag-sync ng file kapag nakakonekta ka sa internet</translation>
+<translation id="7589461650300748890">Naku. Mag-ingat.</translation>
 <translation id="7589661784326793847">Maghintay lamang ng isang segundo</translation>
 <translation id="7600126690270271294">Serbian</translation>
 <translation id="7603724359189955920">Mga Grid</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hindi</translation>
 <translation id="7665680517722058469">Sumubok ng ibang paghahanap</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> (na) item ang inilipat sa trash</translation>
-<translation id="7693909743393669729">Kapag nag-format ng drive, mabubura ang lahat ng data na naka-store dito at maaalis ang lahat ng kasalukuyang partition, kasama ang mga partition na posibleng hindi nakikita. Hindi maa-undo ang pagkilos na ito.</translation>
 <translation id="7695430100978772476">Hindi ma-format ang <ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">Hindi naalis ang laman ng trash.</translation>
 <translation id="7705251383879779343">Nakopya ang <ph name="FILE_NAME" />.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Nagkaroon ng error sa pag-configure sa network</translation>
+<translation id="7839051173341654115">Tingnan/I-backup ang media</translation>
 <translation id="7839804798877833423">Ang pagkuha sa mga file na ito ay gagamit ng humigit-kumulang <ph name="FILE_SIZE" /> (na) mobile data.</translation>
 <translation id="7846076177841592234">Kanselahin ang pinili</translation>
 <translation id="7857117644404132472">Magdagdag ng exception</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Polish</translation>
 <translation id="7874321682039004450">Filipino</translation>
 <translation id="78946041517601018">Mga shared drive</translation>
+<translation id="7897900149154324287">Sa hinaharap, tiyaking i-eject ang iyong naaalis na device sa Files app bago ito i-unplug. Kung hindi, maaari kang mawalan ng data.</translation>
 <translation id="7901567919203965902">US Workman international</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">Kapag nag-format ng partition, mabubura ang lahat ng data na naka-store dito. Hindi maa-undo ang pagkilos na ito.</translation>
+<translation id="7908378463497120834">Paumanhin, hindi mai-mount ang hindi bababa sa isang bahagi ng iyong device sa storage.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Awtomatikong masi-sync sa iyong Chromebook ang mga file mo sa Aking Drive para ma-access mo ang mga ito nang walang koneksyon sa internet.</translation>
 <translation id="7925247922861151263">Nabigo ang pagsusuri sa AAA</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Para i-restore ang mga item na ito, i-drag ang mga ito sa bagong folder. Na-delete na ang mga orihinal na folder para sa ilan sa mga item na ito.</translation>
 <translation id="8874184842967597500">Hindi konekta</translation>
 <translation id="8876368061475701452">Naka-queue</translation>
+<translation id="8893928184421379330">Paumanhin, hindi makilala ang device na <ph name="DEVICE_LABEL" />.</translation>
 <translation id="8902208737522818687">US international (PC)</translation>
 <translation id="8903931173357132290">Nagtapos</translation>
 <translation id="8912078710089354287">Asong kumakawag-kawag ang buntot</translation>

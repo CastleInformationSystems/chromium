@@ -2,6 +2,7 @@ Tests property access on a cached DOMWindow after the associated frame is no lon
 
 On success, you will see a series of "PASS" messages, followed by "TEST COMPLETE".
 
+PASS childWindow.alwaysOnTopPopup is false
 FAIL childWindow.closed should be false. Was true.
 PASS childWindow.credentialless is false
 PASS childWindow.crossOriginEmbedderPolicy is 'unsafe-none'
@@ -9,7 +10,6 @@ PASS childWindow.crossOriginIsolated is false
 PASS childWindow.devicePixelRatio is 0
 PASS childWindow.documentPictureInPicture.onenter is null
 PASS childWindow.documentPictureInPicture.window is null
-PASS childWindow.fence is null
 PASS childWindow.innerHeight is 0
 PASS childWindow.innerWidth is 0
 PASS childWindow.isSecureContext is true
@@ -41,10 +41,12 @@ PASS childWindow.navigator.appName is window.navigator.appName
 PASS childWindow.navigator.appVersion is ''
 PASS childWindow.navigator.cookieEnabled is false
 PASS childWindow.navigator.doNotTrack is null
+PASS childWindow.navigator.globalPrivacyControl is false
 PASS childWindow.navigator.hardwareConcurrency is window.navigator.hardwareConcurrency
 PASS childWindow.navigator.language is window.navigator.language
 PASS childWindow.navigator.maxTouchPoints is 0
-PASS childWindow.navigator.modelContextTesting.ontoolchange is null
+PASS childWindow.navigator.mediaSession.metadata is null
+PASS childWindow.navigator.mediaSession.playbackState is 'none'
 PASS childWindow.navigator.onLine is window.navigator.onLine
 PASS childWindow.navigator.pdfViewerEnabled is false
 PASS childWindow.navigator.platform is window.navigator.platform
@@ -66,6 +68,7 @@ PASS childWindow.onanimationiteration is null
 PASS childWindow.onanimationstart is null
 PASS childWindow.onappinstalled is null
 PASS childWindow.onauxclick is null
+PASS childWindow.onbeforefilter is null
 PASS childWindow.onbeforeinput is null
 PASS childWindow.onbeforeinstallprompt is null
 PASS childWindow.onbeforematch is null
@@ -110,6 +113,7 @@ PASS childWindow.ongamepadrawinputchanged is null
 PASS childWindow.ongotpointercapture is null
 PASS childWindow.onhashchange is null
 PASS childWindow.oninput is null
+PASS childWindow.oninstallresult is null
 PASS childWindow.oninvalid is null
 PASS childWindow.onkeydown is null
 PASS childWindow.onkeypress is null
@@ -133,7 +137,10 @@ PASS childWindow.onmousewheel is null
 PASS childWindow.onmove is null
 PASS childWindow.onoffline is null
 PASS childWindow.ononline is null
-PASS childWindow.onoverscroll is null
+PASS childWindow.onoverscrollcancel is null
+PASS childWindow.onoverscrollchanging is null
+PASS childWindow.onoverscrollend is null
+PASS childWindow.onoverscrollstart is null
 PASS childWindow.onpagehide is null
 PASS childWindow.onpagereveal is null
 PASS childWindow.onpageshow is null

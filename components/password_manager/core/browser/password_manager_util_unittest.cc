@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
@@ -18,15 +19,19 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/affiliations/core/browser/affiliation_utils.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
+#include "components/autofill/core/browser/ui/mock_autofill_suggestion_delegate.h"
 #include "components/autofill/core/browser/ui/payments/card_unmask_prompt_options.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/password_generation_util.h"
+#include "components/device_reauth/mock_device_auth_availability_checker.h"
 #include "components/device_reauth/mock_device_authenticator.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/mock_password_feature_manager.h"
@@ -34,6 +39,8 @@
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/mock_password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -44,6 +51,10 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
+#include "base/strings/string_number_conversions.h"
+#endif
 
 namespace password_manager_util {
 namespace {
@@ -53,8 +64,16 @@ using ::affiliations::FacetURI;
 using ::affiliations::GroupedFacets;
 using ::autofill::password_generation::PasswordGenerationType;
 using ::device_reauth::MockDeviceAuthenticator;
+using ::password_manager::ActionableError;
 using ::password_manager::PasswordForm;
+using ::password_manager::PasswordString;
+using ::password_manager::StoredCredential;
+using ::password_manager::UnorderedPasswordFormElementsAre;
+using ::testing::_;
+using ::testing::ByMove;
+using ::testing::DoAll;
 using ::testing::Not;
+using ::testing::Return;
 
 constexpr char kTestAndroidRealm[] = "android://hash@com.example.beta.android";
 constexpr char kTestFederationURL[] = "https://google.com/";
@@ -77,6 +96,10 @@ class MockPasswordManagerClient
               GetDeviceAuthenticator,
               (),
               (override));
+  MOCK_METHOD(std::unique_ptr<device_reauth::DeviceAuthAvailabilityChecker>,
+              GetDeviceAuthAvailabilityChecker,
+              (),
+              (override));
   MOCK_METHOD(password_manager::PasswordStoreInterface*,
               GetProfilePasswordStore,
               (),
@@ -94,7 +117,7 @@ PasswordForm GetTestAndroidCredential() {
   form.url = GURL(kTestAndroidRealm);
   form.signon_realm = kTestAndroidRealm;
   form.username_value = kTestUsername;
-  form.password_value = kTestPassword;
+  form.password_value = PasswordString(kTestPassword);
   return form;
 }
 
@@ -104,7 +127,8 @@ PasswordForm GetTestCredential() {
   form.url = GURL(kTestURL);
   form.signon_realm = form.url.DeprecatedGetOriginAsURL().spec();
   form.username_value = kTestUsername;
-  form.password_value = kTestPassword;
+  form.password_value = PasswordString(kTestPassword);
+  form.match_type = affiliations::MatchType::kExact;
   return form;
 }
 
@@ -114,16 +138,11 @@ PasswordForm GetTestProxyCredential() {
   form.url = GURL(kTestProxyOrigin);
   form.signon_realm = kTestProxySignonRealm;
   form.username_value = kTestUsername;
-  form.password_value = kTestPassword;
+  form.password_value = PasswordString(kTestPassword);
   return form;
 }
 
 }  // namespace
-
-using password_manager::UnorderedPasswordFormElementsAre;
-using testing::_;
-using testing::DoAll;
-using testing::Return;
 
 class PasswordManagerUtilTest : public testing::Test {
  public:
@@ -201,7 +220,7 @@ TEST(PasswordManagerUtil, GetSignonRealmWithProtocolExcluded) {
 
 TEST(PasswordManagerUtil, GetMatchType_Android) {
   PasswordForm form = GetTestAndroidCredential();
-  form.match_type = PasswordForm::MatchType::kAffiliated;
+  form.match_type = affiliations::MatchType::kAffiliated;
 
   EXPECT_EQ(GetLoginMatchType::kAffiliated, GetMatchType(form));
 }
@@ -209,20 +228,20 @@ TEST(PasswordManagerUtil, GetMatchType_Android) {
 TEST(PasswordManagerUtil, GetMatchType_Web) {
   PasswordForm form = GetTestCredential();
 
-  form.match_type = PasswordForm::MatchType::kExact;
+  form.match_type = affiliations::MatchType::kExact;
   EXPECT_EQ(GetLoginMatchType::kExact, GetMatchType(form));
 
   form.match_type =
-      PasswordForm::MatchType::kPSL | PasswordForm::MatchType::kAffiliated;
+      affiliations::MatchType::kPSL | affiliations::MatchType::kAffiliated;
   EXPECT_EQ(GetLoginMatchType::kAffiliated, GetMatchType(form));
 
-  form.match_type = PasswordForm::MatchType::kAffiliated;
+  form.match_type = affiliations::MatchType::kAffiliated;
   EXPECT_EQ(GetLoginMatchType::kAffiliated, GetMatchType(form));
 
-  form.match_type = PasswordForm::MatchType::kPSL;
+  form.match_type = affiliations::MatchType::kPSL;
   EXPECT_EQ(GetLoginMatchType::kPSL, GetMatchType(form));
 
-  form.match_type = PasswordForm::MatchType::kGrouped;
+  form.match_type = affiliations::MatchType::kGrouped;
   EXPECT_EQ(GetLoginMatchType::kGrouped, GetMatchType(form));
 }
 
@@ -232,7 +251,7 @@ TEST(PasswordManagerUtil, FindBestMatches) {
   const base::Time k2DaysAgo = kNow - base::Days(2);
   const int kNotFound = -1;
   struct TestMatch {
-    PasswordForm::MatchType match_type;
+    affiliations::MatchType match_type;
     base::Time date_last_used;
     std::u16string username;
     std::string signon_realm = kTestURL;
@@ -245,88 +264,88 @@ TEST(PasswordManagerUtil, FindBestMatches) {
   } test_cases[] = {
       {"Empty matches", {}, kNotFound, {}},
       {"1 exact match",
-       {{.match_type = PasswordForm::MatchType::kExact,
+       {{.match_type = affiliations::MatchType::kExact,
          .date_last_used = kNow,
          .username = u"u"}},
        /*expected_preferred_match_index=*/0,
        {{"u", 0}}},
       {"1 psl match",
-       {{.match_type = PasswordForm::MatchType::kPSL,
+       {{.match_type = affiliations::MatchType::kPSL,
          .date_last_used = kNow,
          .username = u"u"}},
        /*expected_preferred_match_index=*/0,
        {{"u", 0}}},
       {"2 matches with the same username",
-       {{.match_type = PasswordForm::MatchType::kExact,
+       {{.match_type = affiliations::MatchType::kExact,
          .date_last_used = kNow,
          .username = u"u"},
-        {.match_type = PasswordForm::MatchType::kExact,
+        {.match_type = affiliations::MatchType::kExact,
          .date_last_used = kYesterday,
          .username = u"u"}},
        /*expected_preferred_match_index=*/0,
        {{"u", 0}}},
       {"2 matches with different usernames, most recently used taken",
-       {{.match_type = PasswordForm::MatchType::kExact,
+       {{.match_type = affiliations::MatchType::kExact,
          .date_last_used = kNow,
          .username = u"u1"},
-        {.match_type = PasswordForm::MatchType::kExact,
+        {.match_type = affiliations::MatchType::kExact,
          .date_last_used = kYesterday,
          .username = u"u2"}},
        /*expected_preferred_match_index=*/0,
        {{"u1", 0}, {"u2", 1}}},
       {"2 matches with different usernames, exact match taken",
-       {{.match_type = PasswordForm::MatchType::kExact,
+       {{.match_type = affiliations::MatchType::kExact,
          .date_last_used = kYesterday,
          .username = u"u1"},
-        {.match_type = PasswordForm::MatchType::kPSL,
+        {.match_type = affiliations::MatchType::kPSL,
          .date_last_used = kNow,
          .username = u"u2"}},
        /*expected_preferred_match_index=*/0,
        {{"u1", 0}, {"u2", 1}}},
       {"8 matches, 3 usernames",
-       {{.match_type = PasswordForm::MatchType::kExact,
+       {{.match_type = affiliations::MatchType::kExact,
          .date_last_used = kYesterday,
          .username = u"u2"},
-        {.match_type = PasswordForm::MatchType::kPSL,
+        {.match_type = affiliations::MatchType::kPSL,
          .date_last_used = kYesterday,
          .username = u"u3"},
-        {.match_type = PasswordForm::MatchType::kPSL,
+        {.match_type = affiliations::MatchType::kPSL,
          .date_last_used = kYesterday,
          .username = u"u1"},
-        {.match_type = PasswordForm::MatchType::kExact,
+        {.match_type = affiliations::MatchType::kExact,
          .date_last_used = k2DaysAgo,
          .username = u"u3"},
-        {.match_type = PasswordForm::MatchType::kPSL,
+        {.match_type = affiliations::MatchType::kPSL,
          .date_last_used = kNow,
          .username = u"u1"},
-        {.match_type = PasswordForm::MatchType::kExact,
+        {.match_type = affiliations::MatchType::kExact,
          .date_last_used = kNow,
          .username = u"u2"},
-        {.match_type = PasswordForm::MatchType::kPSL,
+        {.match_type = affiliations::MatchType::kPSL,
          .date_last_used = kYesterday,
          .username = u"u3"},
-        {.match_type = PasswordForm::MatchType::kExact,
+        {.match_type = affiliations::MatchType::kExact,
          .date_last_used = k2DaysAgo,
          .username = u"u1"}},
        /*expected_preferred_match_index=*/5,
        {{"u1", 7}, {"u2", 5}, {"u3", 3}}},
       {"Affiliated Android app and exact matches, exact match taken",
-       {{.match_type = PasswordForm::MatchType::kAffiliated,
+       {{.match_type = affiliations::MatchType::kAffiliated,
          .date_last_used = kNow,
          .username = u"uAndroid",
          .signon_realm = kTestAndroidRealm},
-        {.match_type = PasswordForm::MatchType::kExact,
+        {.match_type = affiliations::MatchType::kExact,
          .date_last_used = kYesterday,
          .username = u"uExact"}},
        /*expected_preferred_match_index=*/1,
        {{"uExact", 1}, {"uAndroid", 0}}},
       {"Affiliated Android app and affiliated website matches, most recently "
        "used taken",
-       {{.match_type = PasswordForm::MatchType::kAffiliated,
+       {{.match_type = affiliations::MatchType::kAffiliated,
          .date_last_used = kYesterday,
          .username = u"uAffiliatedAndroid",
          .signon_realm = kTestAndroidRealm},
-        {.match_type = PasswordForm::MatchType::kAffiliated,
+        {.match_type = affiliations::MatchType::kAffiliated,
          .date_last_used = kNow,
          .username = u"uAffiliatedWebsite"}},
        /*expected_preferred_match_index=*/1,
@@ -336,26 +355,27 @@ TEST(PasswordManagerUtil, FindBestMatches) {
   for (const TestCase& test_case : test_cases) {
     SCOPED_TRACE(testing::Message("Test description: ")
                  << test_case.description);
-    // Convert TestMatch to PasswordForm.
-    std::vector<PasswordForm> matches;
+    // Convert TestMatch to StoredCredential.
+    std::vector<StoredCredential> matches;
     for (const TestMatch& match : test_case.matches) {
-      PasswordForm form;
-      form.match_type = match.match_type;
-      form.signon_realm = match.signon_realm;
-      form.date_last_used = match.date_last_used;
-      form.username_value = match.username;
-      matches.push_back(form);
+      StoredCredential cred;
+      cred.match_type = match.match_type;
+      cred.signon_realm = match.signon_realm;
+      cred.date_last_used = match.date_last_used;
+      cred.username_value = match.username;
+      matches.push_back(std::move(cred));
     }
 
     // TODO(crbug.com/343879843) Copy is needed as FindBestMatches mutates its
     // parameter. This is okay for FormFetcher logic, but not good for a
     // standalone function. To be fixed with moving FindBestMatches into
     // FormFetcher.
-    auto copy_matches = matches;
+    auto copy_matches =
+        base::ToVector(matches, &password_manager::CloneStoredCredential);
 
-    std::vector<PasswordForm> best_matches = FindBestMatches(copy_matches);
+    std::vector<StoredCredential> best_matches = FindBestMatches(copy_matches);
 
-    const PasswordForm* preferred_match = nullptr;
+    const StoredCredential* preferred_match = nullptr;
     if (!best_matches.empty()) {
       preferred_match = &best_matches[0];
     }
@@ -372,7 +392,7 @@ TEST(PasswordManagerUtil, FindBestMatches) {
       ASSERT_EQ(test_case.expected_best_matches_indices.size(),
                 best_matches.size());
 
-      for (const PasswordForm& match : best_matches) {
+      for (const StoredCredential& match : best_matches) {
         std::string username = base::UTF16ToUTF8(match.username_value);
         ASSERT_NE(test_case.expected_best_matches_indices.end(),
                   test_case.expected_best_matches_indices.find(username));
@@ -395,57 +415,81 @@ TEST(PasswordManagerUtil, FindBestMatchesInProfileAndAccountStores) {
   const std::u16string kUsername2 = u"Username2";
   const std::u16string kPassword2 = u"Password2";
 
-  PasswordForm form;
-  form.match_type = PasswordForm::MatchType::kExact;
+  StoredCredential form;
+  form.match_type = affiliations::MatchType::kExact;
   form.date_last_used = base::Time::Now();
 
   // Add the same credentials in account and profile stores.
-  PasswordForm account_form1(form);
+  StoredCredential account_form1(password_manager::CloneStoredCredential(form));
   account_form1.username_value = kUsername1;
-  account_form1.password_value = kPassword1;
+  account_form1.password_value = PasswordString(std::u16string(kPassword1));
   account_form1.in_store = PasswordForm::Store::kAccountStore;
 
-  PasswordForm profile_form1(account_form1);
+  StoredCredential profile_form1(
+      password_manager::CloneStoredCredential(account_form1));
   profile_form1.in_store = PasswordForm::Store::kProfileStore;
 
   // Add the credentials for the same username in account and profile stores but
   // with different passwords.
-  PasswordForm account_form2(form);
+  StoredCredential account_form2(password_manager::CloneStoredCredential(form));
   account_form2.username_value = kUsername2;
-  account_form2.password_value = kPassword1;
+  account_form2.password_value = PasswordString(std::u16string(kPassword1));
   account_form2.in_store = PasswordForm::Store::kAccountStore;
 
-  PasswordForm profile_form2(account_form2);
-  profile_form2.password_value = kPassword2;
+  StoredCredential profile_form2(
+      password_manager::CloneStoredCredential(account_form2));
+  profile_form2.password_value = PasswordString(std::u16string(kPassword2));
   profile_form2.in_store = PasswordForm::Store::kProfileStore;
 
-  std::vector<PasswordForm> matches{account_form1, profile_form1, account_form2,
-                                    profile_form2};
-
-  std::vector<PasswordForm> best_matches = FindBestMatches(matches);
-  EXPECT_EQ(best_matches.size(), 3U);
-  account_form1.in_store =
+  PasswordForm expected_account_form1 =
+      password_manager::ToPasswordForm(account_form1);
+  expected_account_form1.in_store =
       password_manager::PasswordForm::Store::kProfileStore |
       password_manager::PasswordForm::Store::kAccountStore;
-  EXPECT_THAT(best_matches, testing::Contains(account_form1));
-  EXPECT_THAT(best_matches, testing::Contains(account_form2));
-  // |profile_form1| is filtered out because it's the same as |account_form1|.
-  EXPECT_THAT(best_matches, Not(testing::Contains(profile_form1)));
-  EXPECT_THAT(best_matches, testing::Contains(profile_form2));
+
+  PasswordForm expected_account_form2 =
+      password_manager::ToPasswordForm(account_form2);
+  PasswordForm expected_profile_form1 =
+      password_manager::ToPasswordForm(profile_form1);
+  PasswordForm expected_profile_form2 =
+      password_manager::ToPasswordForm(profile_form2);
+
+  std::vector<StoredCredential> matches;
+  matches.push_back(std::move(account_form1));
+  matches.push_back(std::move(profile_form1));
+  matches.push_back(std::move(account_form2));
+  matches.push_back(std::move(profile_form2));
+
+  std::vector<StoredCredential> best_matches = FindBestMatches(matches);
+  EXPECT_EQ(best_matches.size(), 3U);
+  EXPECT_THAT(best_matches,
+              testing::Contains(password_manager::EqStoredCredential(
+                  expected_account_form1)));
+  EXPECT_THAT(best_matches,
+              testing::Contains(password_manager::EqStoredCredential(
+                  expected_account_form2)));
+  EXPECT_THAT(best_matches,
+              Not(testing::Contains(password_manager::EqStoredCredential(
+                  expected_profile_form1))));
+  EXPECT_THAT(best_matches,
+              testing::Contains(password_manager::EqStoredCredential(
+                  expected_profile_form2)));
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_MatchUsername) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kExact;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kExact;
   PasswordForm parsed = GetTestCredential();
-  parsed.password_value = u"new_password";
+  parsed.password_value = PasswordString(u"new_password");
 
   EXPECT_EQ(&stored, GetMatchForUpdating(parsed, {&stored}));
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_RejectUnknownUsername) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kExact;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kExact;
   PasswordForm parsed = GetTestCredential();
   parsed.username_value = u"other_username";
 
@@ -453,38 +497,42 @@ TEST(PasswordManagerUtil, GetMatchForUpdating_RejectUnknownUsername) {
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_FederatedCredential) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kExact;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kExact;
   PasswordForm parsed = GetTestCredential();
-  parsed.password_value.clear();
+  parsed.password_value = PasswordString(std::u16string());
   parsed.federation_origin = url::SchemeHostPort(GURL(kTestFederationURL));
 
   EXPECT_EQ(nullptr, GetMatchForUpdating(parsed, {&stored}));
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_MatchUsernamePSL) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kPSL;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kPSL;
   PasswordForm parsed = GetTestCredential();
 
   EXPECT_EQ(&stored, GetMatchForUpdating(parsed, {&stored}));
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_MatchUsernamePSLAnotherPassword) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kPSL;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kPSL;
   PasswordForm parsed = GetTestCredential();
-  parsed.password_value = u"new_password";
+  parsed.password_value = PasswordString(u"new_password");
 
   EXPECT_EQ(nullptr, GetMatchForUpdating(parsed, {&stored}));
 }
 
 TEST(PasswordManagerUtil,
      GetMatchForUpdating_PasswordChangeCredentialPSLAnotherPassword) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kPSL;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kPSL;
   PasswordForm parsed = GetTestCredential();
-  parsed.password_value = u"new_password";
+  parsed.password_value = PasswordString(u"new_password");
   parsed.type = PasswordForm::Type::kChangeSubmission;
 
   EXPECT_EQ(&stored, GetMatchForUpdating(parsed, {&stored}));
@@ -492,10 +540,11 @@ TEST(PasswordManagerUtil,
 
 TEST(PasswordManagerUtil,
      GetMatchForUpdating_PasswordChangeCredentialGroupedAnotherPassword) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kGrouped;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kGrouped;
   PasswordForm parsed = GetTestCredential();
-  parsed.password_value = u"new_password";
+  parsed.password_value = PasswordString(u"new_password");
   parsed.type = PasswordForm::Type::kChangeSubmission;
 
   EXPECT_EQ(nullptr, GetMatchForUpdating(parsed, {&stored}));
@@ -503,8 +552,9 @@ TEST(PasswordManagerUtil,
 
 TEST(PasswordManagerUtil,
      GetMatchForUpdating_MatchUsernamePSLNewPasswordKnown) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kPSL;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kPSL;
   PasswordForm parsed = GetTestCredential();
   parsed.new_password_value = parsed.password_value;
   parsed.password_value.clear();
@@ -514,17 +564,19 @@ TEST(PasswordManagerUtil,
 
 TEST(PasswordManagerUtil,
      GetMatchForUpdating_MatchUsernamePSLNewPasswordUnknown) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kPSL;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kPSL;
   PasswordForm parsed = GetTestCredential();
-  parsed.new_password_value = u"new_password";
+  parsed.new_password_value = PasswordString(u"new_password");
   parsed.password_value.clear();
 
   EXPECT_EQ(nullptr, GetMatchForUpdating(parsed, {&stored}));
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernameFindByPassword) {
-  PasswordForm stored = GetTestCredential();
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
   PasswordForm parsed = GetTestCredential();
   parsed.username_value.clear();
 
@@ -532,8 +584,9 @@ TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernameFindByPassword) {
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernameFindByPasswordPSL) {
-  PasswordForm stored = GetTestCredential();
-  stored.match_type = PasswordForm::MatchType::kPSL;
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored.match_type = affiliations::MatchType::kPSL;
   PasswordForm parsed = GetTestCredential();
   parsed.username_value.clear();
 
@@ -541,7 +594,8 @@ TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernameFindByPasswordPSL) {
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernameCMAPI) {
-  PasswordForm stored = GetTestCredential();
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
   PasswordForm parsed = GetTestCredential();
   parsed.username_value.clear();
   parsed.type = PasswordForm::Type::kApi;
@@ -552,15 +606,18 @@ TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernameCMAPI) {
 }
 
 TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernamePickFirst) {
-  PasswordForm stored1 = GetTestCredential();
+  StoredCredential stored1 =
+      password_manager::FromPasswordForm(GetTestCredential());
   stored1.username_value = u"Adam";
-  stored1.password_value = u"Adam_password";
-  PasswordForm stored2 = GetTestCredential();
+  stored1.password_value = PasswordString(u"Adam_password");
+  StoredCredential stored2 =
+      password_manager::FromPasswordForm(GetTestCredential());
   stored2.username_value = u"Ben";
-  stored2.password_value = u"Ben_password";
-  PasswordForm stored3 = GetTestCredential();
+  stored2.password_value = PasswordString(u"Ben_password");
+  StoredCredential stored3 =
+      password_manager::FromPasswordForm(GetTestCredential());
   stored3.username_value = u"Cindy";
-  stored3.password_value = u"Cindy_password";
+  stored3.password_value = PasswordString(u"Cindy_password");
 
   PasswordForm parsed = GetTestCredential();
   parsed.username_value.clear();
@@ -571,10 +628,54 @@ TEST(PasswordManagerUtil, GetMatchForUpdating_EmptyUsernamePickFirst) {
 }
 
 TEST(PasswordManagerUtil,
+     GetMatchForUpdating_EmptyUsernamePreferMatchingPasswordAndRank) {
+  const base::Time kNow = base::Time::Now();
+  const base::Time kYesterday = kNow - base::Days(1);
+
+  StoredCredential stored1 =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored1.username_value = u"MyUsername";
+  stored1.password_value = PasswordString(u"MyPassword2");
+  stored1.date_last_used = kYesterday;
+  stored1.match_type = affiliations::MatchType::kExact;
+
+  StoredCredential stored2 =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored2.username_value = u"";
+  stored2.password_value = PasswordString(u"MyPassword1");
+  stored2.date_last_used = kYesterday;
+  stored2.match_type = affiliations::MatchType::kExact;
+
+  StoredCredential stored3 =
+      password_manager::FromPasswordForm(GetTestCredential());
+  stored3.username_value = u"OtherUsername";
+  stored3.password_value = PasswordString(u"MyPassword2");
+  stored3.date_last_used = kNow;
+  stored3.match_type = affiliations::MatchType::kExact;
+
+  PasswordForm parsed = GetTestCredential();
+  parsed.username_value.clear();
+  parsed.password_value = PasswordString(u"MyPassword2");
+
+  // stored3 has same match type as stored1 but is newer.
+  EXPECT_EQ(&stored3,
+            GetMatchForUpdating(parsed, {&stored1, &stored2, &stored3}));
+
+  // Now, let's test MatchType ranking.
+  // stored1: MatchType::kExact, DateLastUsed: Yesterday
+  // stored3: MatchType::kPSL, DateLastUsed: Now
+  // Even though stored3 is newer, stored1 is exact and should be preferred.
+  stored3.match_type = affiliations::MatchType::kPSL;
+  EXPECT_EQ(&stored1,
+            GetMatchForUpdating(parsed, {&stored1, &stored2, &stored3}));
+}
+
+TEST(PasswordManagerUtil,
      GetMatchForUpdating_EmptyUsernameManualInputNewPassword) {
-  PasswordForm stored = GetTestCredential();
+  StoredCredential stored =
+      password_manager::FromPasswordForm(GetTestCredential());
   stored.username_value = u"Adam";
-  stored.password_value = u"Adam_password";
+  stored.password_value = PasswordString(u"Adam_password");
 
   PasswordForm parsed = GetTestCredential();
   parsed.username_value.clear();
@@ -625,9 +726,12 @@ TEST(PasswordManagerUtil, AvoidOverlappingAutofillMenuAndManualGeneration) {
   base::test::TaskEnvironment task_environment;
   password_manager::StubPasswordManagerClient stub_password_client;
   autofill::TestAutofillClient test_autofill_client;
+  testing::NiceMock<autofill::MockAutofillSuggestionDelegate> mock_delegate;
+  ON_CALL(mock_delegate, GetMainFillingProduct)
+      .WillByDefault(testing::Return(autofill::FillingProduct::kPassword));
 
   test_autofill_client.ShowAutofillSuggestions(
-      autofill::AutofillClient::PopupOpenArgs(), /*delegate=*/nullptr);
+      autofill::AutofillClient::PopupOpenArgs(), mock_delegate.GetWeakPtr());
   test_autofill_client.ShowAutofillFieldIphForFeature(
       autofill::FormFieldData(),
       autofill::AutofillClient::IphFeature::kAutofillAi);
@@ -674,7 +778,7 @@ TEST(PasswordManagerUtil, GetSignonRealm) {
 TEST(PasswordManagerUtil, FindLoginWithChangedPassword) {
   PasswordForm submitted_form;
   submitted_form.username_value = u"username";
-  submitted_form.password_value = u"password";
+  submitted_form.password_value = PasswordString(u"password");
   PasswordForm backup_password_match(submitted_form);
   backup_password_match.SetPasswordBackupNote(u"backup_password");
   backup_password_match.type =
@@ -682,8 +786,8 @@ TEST(PasswordManagerUtil, FindLoginWithChangedPassword) {
   auto form_manager = std::make_unique<
       testing::StrictMock<password_manager::MockPasswordFormManagerForUI>>();
   EXPECT_CALL(*form_manager, GetBestMatches())
-      .WillOnce(
-          testing::Return(std::vector<PasswordForm>{backup_password_match}));
+      .WillOnce(testing::Return(password_manager::FromPasswordForms(
+          std::vector<PasswordForm>{backup_password_match})));
   EXPECT_CALL(*form_manager, GetPendingCredentials())
       .WillOnce(testing::ReturnRef(submitted_form));
 
@@ -748,5 +852,337 @@ TEST_F(PasswordManagerUtilTest, IsAbleToSavePasswords_NotSyncing) {
 
   EXPECT_FALSE(IsAbleToSavePasswords(&mock_client_));
 }
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+struct TrustedVaultErrorPreventsFromSavingTestCase {
+  std::string name;
+  // It might be that the credential is updated in both stores. In this case
+  // `password_store_for_saving` will be the enum value with both bits set (the
+  // account and the profile store bits). This approach replicates the
+  // behavior of `GetPasswordStoreForSaving`.
+  PasswordForm::Store password_store_for_saving;
+  password_manager::ActionableError profile_store_error;
+  password_manager::ActionableError account_store_error;
+  bool expected_result;
+};
+
+class PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest
+    : public testing::TestWithParam<
+          TrustedVaultErrorPreventsFromSavingTestCase> {
+ protected:
+  PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest() {
+    feature_list_.InitAndEnableFeature(
+        password_manager::features::kPasswordSaveInContextErrorResolution);
+    ON_CALL(client_, GetSyncService())
+        .WillByDefault(testing::Return(&sync_service_));
+    EnableSyncForTestAccount();
+  }
+  ~PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest() override =
+      default;
+
+  void EnableSyncForTestAccount() {
+    sync_service_.GetUserSettings()->SetSelectedTypes(
+        /*sync_everything=*/false,
+        /*types=*/{syncer::UserSelectableType::kPasswords});
+  }
+
+  base::test::ScopedFeatureList feature_list_;
+  syncer::TestSyncService sync_service_;
+  MockPasswordManagerClient client_;
+};
+
+TEST_P(PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
+       IsSavingBlockedByTrustedVaultError) {
+  const auto& test_case = GetParam();
+
+  auto mock_profile_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+  auto mock_account_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+
+  EXPECT_CALL(client_, GetProfilePasswordStore())
+      .WillRepeatedly(Return(mock_profile_store.get()));
+  EXPECT_CALL(client_, GetAccountPasswordStore())
+      .WillRepeatedly(Return(mock_account_store.get()));
+
+  testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
+      form_manager;
+  EXPECT_CALL(form_manager, GetPasswordStoreForSaving)
+      .WillRepeatedly(Return(test_case.password_store_for_saving));
+
+  PasswordForm dummy_form;
+  EXPECT_CALL(form_manager, GetPendingCredentials())
+      .WillRepeatedly(testing::ReturnRef(dummy_form));
+
+  EXPECT_CALL(*mock_profile_store, GetError())
+      .WillRepeatedly(Return(test_case.profile_store_error));
+  EXPECT_CALL(*mock_account_store, GetError())
+      .WillRepeatedly(Return(test_case.account_store_error));
+
+  EXPECT_EQ(IsSavingBlockedByTrustedVaultError(&client_, &form_manager),
+            test_case.expected_result);
+}
+
+const TrustedVaultErrorPreventsFromSavingTestCase
+    kTrustedVaultErrorPreventsFromSavingTestCases[] = {
+        {"NoError", PasswordForm::Store::kProfileStore,
+         password_manager::ActionableError::kNoError,
+         password_manager::ActionableError::kNoError, false},
+        {"ProfileStoreBlocked", PasswordForm::Store::kProfileStore,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded,
+         password_manager::ActionableError::kNoError, true},
+        {"AccountStoreBlocked", PasswordForm::Store::kAccountStore,
+         password_manager::ActionableError::kNoError,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded, true},
+        {"BothStoresBlocked",
+         PasswordForm::Store::kProfileStore |
+             PasswordForm::Store::kAccountStore,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded, true},
+        {"OneStoreBlockedOtherStoreHasInactionableError",
+         PasswordForm::Store::kProfileStore |
+             PasswordForm::Store::kAccountStore,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded,
+         password_manager::ActionableError::kInactionable, false},
+    };
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
+    testing::ValuesIn(kTrustedVaultErrorPreventsFromSavingTestCases),
+    [](const testing::TestParamInfo<
+        TrustedVaultErrorPreventsFromSavingTestCase>& info) {
+      return info.param.name;
+    });
+
+TEST_F(PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
+       IsSavingBlockedByTrustedVaultError_PasswordSyncDisabled) {
+  // Disable password sync.
+  sync_service_.GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false, /*types=*/{});
+
+  auto mock_profile_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+  EXPECT_CALL(client_, GetProfilePasswordStore())
+      .WillRepeatedly(Return(mock_profile_store.get()));
+
+  testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
+      form_manager;
+  EXPECT_CALL(form_manager, GetPasswordStoreForSaving)
+      .WillRepeatedly(Return(PasswordForm::Store::kProfileStore));
+
+  PasswordForm dummy_form;
+  EXPECT_CALL(form_manager, GetPendingCredentials())
+      .WillRepeatedly(testing::ReturnRef(dummy_form));
+
+  EXPECT_CALL(*mock_profile_store, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+
+  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&client_, &form_manager));
+}
+
+TEST_F(PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
+       IsSavingBlockedByTrustedVaultError_LocalPasswordUpdate) {
+  testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
+      form_manager;
+  EXPECT_CALL(form_manager, IsPasswordUpdate()).WillRepeatedly(Return(true));
+  EXPECT_CALL(form_manager,
+              IsUpdateAffectingPasswordsStoredInTheGoogleAccount())
+      .WillRepeatedly(Return(false));
+
+  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&client_, &form_manager));
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+class PasswordManagerUtilTrustedVaultErrorTest
+    : public PasswordManagerUtilTest {
+ protected:
+  PasswordManagerUtilTrustedVaultErrorTest() {
+    feature_list_.InitAndEnableFeature(
+        password_manager::features::kPasswordSaveInContextErrorResolution);
+#if BUILDFLAG(IS_ANDROID)
+    base::android::device_info::set_gms_version_code_for_test(
+        base::NumberToString(
+            password_manager::features::
+                kPasswordSaveInContextErrorResolutionMinGmsVersion.Get()));
+#endif
+  }
+
+  ~PasswordManagerUtilTrustedVaultErrorTest() override {
+#if BUILDFLAG(IS_ANDROID)
+    base::android::device_info::set_gms_version_code_for_test(
+        base::NumberToString(
+            password_manager::features::kMinGmsVersionForInFlowZuulRecovery));
+#endif
+  }
+
+  base::test::ScopedFeatureList feature_list_;
+};
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
+       IsSavingBlockedByTrustedVaultError_GmsCoreVersionCheck) {
+  EnableSyncForTestAccount();
+
+  auto account_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+  EXPECT_CALL(mock_client_, GetAccountPasswordStore)
+      .WillRepeatedly(Return(account_store.get()));
+  EXPECT_CALL(*account_store, GetError)
+      .WillRepeatedly(Return(ActionableError::kTrustedVaultKeyNeeded));
+
+  // Minimum supported version should succeed.
+  base::android::device_info::set_gms_version_code_for_test(
+      base::NumberToString(
+          password_manager::features::
+              kPasswordSaveInContextErrorResolutionMinGmsVersion.Get()));
+  EXPECT_TRUE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+
+  // Higher version should succeed.
+  base::android::device_info::set_gms_version_code_for_test(
+      base::NumberToString(
+          password_manager::features::
+              kPasswordSaveInContextErrorResolutionMinGmsVersion.Get() +
+          1000));
+  EXPECT_TRUE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+
+  // Lower version should fail.
+  base::android::device_info::set_gms_version_code_for_test(
+      base::NumberToString(
+          password_manager::features::
+              kPasswordSaveInContextErrorResolutionMinGmsVersion.Get() -
+          1));
+  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+
+  // Invalid / non-integer version should fail.
+  base::android::device_info::set_gms_version_code_for_test("invalid");
+  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
+       IsSavingBlockedByTrustedVaultError) {
+  EnableSyncForTestAccount();
+
+  auto account_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+  EXPECT_CALL(mock_client_, GetAccountPasswordStore)
+      .WillRepeatedly(Return(account_store.get()));
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_TRUE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kSignInNeeded));
+  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+}
+
+TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
+       IsSavingBlockedByTrustedVaultErrorForLocalPasswordUpdate) {
+  password_manager::MockPasswordFormManagerForUI form_manager;
+  EXPECT_CALL(form_manager, IsPasswordUpdate()).WillOnce(Return(true));
+  EXPECT_CALL(form_manager,
+              IsUpdateAffectingPasswordsStoredInTheGoogleAccount())
+      .WillOnce(Return(false));
+
+  EXPECT_FALSE(
+      IsSavingBlockedByTrustedVaultError(&mock_client_, &form_manager));
+}
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(IS_IOS)
+class PasswordManagerUtilRecoverableErrorTest : public PasswordManagerUtilTest {
+ private:
+  base::test::ScopedFeatureList feature_list_{
+      password_manager::features::kPasswordSaveInContextErrorResolution};
+};
+
+TEST_F(PasswordManagerUtilRecoverableErrorTest,
+       IsSavingBlockedByRecoverableError) {
+  EnableSyncForTestAccount();
+
+  auto account_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+  EXPECT_CALL(mock_client_, GetAccountPasswordStore)
+      .WillRepeatedly(Return(account_store.get()));
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_TRUE(IsSavingBlockedByRecoverableError(&mock_client_, nullptr));
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kSignInNeeded));
+  EXPECT_TRUE(IsSavingBlockedByRecoverableError(&mock_client_, nullptr));
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kNeedsPassphrase));
+  EXPECT_TRUE(IsSavingBlockedByRecoverableError(&mock_client_, nullptr));
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kKeychainError));
+  EXPECT_FALSE(IsSavingBlockedByRecoverableError(&mock_client_, nullptr));
+}
+
+TEST_F(PasswordManagerUtilRecoverableErrorTest,
+       IsSavingBlockedByRecoverableErrorForLocalPasswordUpdate) {
+  password_manager::MockPasswordFormManagerForUI form_manager;
+  EXPECT_CALL(form_manager, IsPasswordUpdate()).WillOnce(Return(true));
+  EXPECT_CALL(form_manager,
+              IsUpdateAffectingPasswordsStoredInTheGoogleAccount())
+      .WillOnce(Return(false));
+
+  EXPECT_FALSE(IsSavingBlockedByRecoverableError(&mock_client_, &form_manager));
+}
+#endif  // BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+TEST(PasswordManagerUtilBiometricPromoTest,
+     ShouldShowPromoWithKillswitchEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      password_manager::features::kDeviceReauthRefactor);
+
+  TestingPrefServiceSimple prefs;
+  prefs.registry()->RegisterBooleanPref(
+      password_manager::prefs::kBiometricAuthenticationBeforeFilling, false);
+
+  MockPasswordManagerClient client;
+  EXPECT_CALL(client, GetPrefs).WillOnce(Return(&prefs));
+
+  auto checker =
+      std::make_unique<device_reauth::MockDeviceAuthAvailabilityChecker>();
+  EXPECT_CALL(*checker, CanAuthenticateWithBiometrics).WillOnce(Return(true));
+  EXPECT_CALL(client, GetDeviceAuthAvailabilityChecker)
+      .WillOnce(Return(ByMove(std::move(checker))));
+
+  EXPECT_TRUE(ShouldShowBiometricAuthenticationBeforeFillingPromo(&client));
+}
+
+TEST(PasswordManagerUtilBiometricPromoTest,
+     ShouldShowPromoWithKillswitchDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      password_manager::features::kDeviceReauthRefactor);
+
+  TestingPrefServiceSimple prefs;
+  prefs.registry()->RegisterBooleanPref(
+      password_manager::prefs::kBiometricAuthenticationBeforeFilling, false);
+
+  MockPasswordManagerClient client;
+  EXPECT_CALL(client, GetPrefs).WillOnce(Return(&prefs));
+
+  auto authenticator =
+      std::make_unique<device_reauth::MockDeviceAuthenticator>();
+  EXPECT_CALL(*authenticator, CanAuthenticateWithBiometrics)
+      .WillOnce(Return(true));
+  EXPECT_CALL(client, GetDeviceAuthenticator)
+      .WillOnce(Return(ByMove(std::move(authenticator))));
+
+  EXPECT_TRUE(ShouldShowBiometricAuthenticationBeforeFillingPromo(&client));
+}
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace password_manager_util

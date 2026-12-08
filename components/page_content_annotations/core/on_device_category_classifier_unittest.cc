@@ -8,18 +8,14 @@
 #include <optional>
 
 #include "base/files/file_path.h"
-#include "base/functional/callback.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
-#include "components/optimization_guide/core/delivery/test_model_info_builder.h"
+#include "components/optimization_guide/core/delivery/model_info.h"
 #include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
-#include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
-#include "components/optimization_guide/proto/edu_classifier_metadata.pb.h"
-#include "components/page_content_annotations/core/edu_classifier_model_handler.h"
+#include "components/optimization_guide/proto/category_classifier_metadata.pb.h"
 #include "components/page_content_annotations/core/page_content_annotation_type.h"
-#include "components/page_content_annotations/core/page_content_annotations_common.h"
 #include "components/passage_embeddings/core/passage_embeddings_types.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -122,9 +118,11 @@ TEST_F(OnDeviceCategoryClassifierTest, SkipsIfEmbedderVersionMissing) {
   TestObserver observer;
   classifier_->AddObserver(&observer);
 
-  passage_embeddings::Embedding embedding(std::vector<float>(768, 0.1f));
+  std::vector<float> data(768, 0.0f);
+  data[0] = 1.0f;
+  passage_embeddings::Embedding embedding(std::move(data));
   classifier_->OnPageEmbeddingAvailable(GURL("https://example.com"),
-                                        /*source_id=*/0, embedding);
+                                        /*source_id=*/0, embedding, {});
 
   observer.Wait();
   EXPECT_TRUE(observer.last_categories().empty());
@@ -137,34 +135,87 @@ TEST_F(OnDeviceCategoryClassifierTest, ExecutesIfVersionsMatch) {
       /*model_version=*/1, /*output_size=*/768));
 
   // Update model with metadata.
-  optimization_guide::proto::EduClassifierMetadata metadata;
+  optimization_guide::proto::CategoryClassifierMetadata metadata;
   metadata.set_required_embedder_version(1);
   optimization_guide::proto::Any any;
   any.set_type_url(
-      "type.googleapis.com/optimization_guide.proto.EduClassifierMetadata");
+      "type.googleapis.com/"
+      "optimization_guide.proto.CategoryClassifierMetadata");
   metadata.SerializeToString(any.mutable_value());
 
-  auto model_info =
-      optimization_guide::TestModelInfoBuilder()
-          .SetModelFilePath(base::FilePath(FILE_PATH_LITERAL("model.tflite")))
-          .SetModelMetadata(any)
-          .Build();
+  optimization_guide::ModelInfo model_info = {
+      .model_file_path = base::FilePath(FILE_PATH_LITERAL("model.tflite")),
+      .model_metadata = any,
+  };
 
   model_provider_->PushModel(
       optimization_guide::proto::OPTIMIZATION_TARGET_EDU_CLASSIFIER,
-      *model_info);
+      model_info);
+
+  model_provider_->PushModel(
+      optimization_guide::proto::OPTIMIZATION_TARGET_SHOPPING_CLASSIFIER,
+      model_info);
 
   TestObserver observer;
   classifier_->AddObserver(&observer);
 
-  passage_embeddings::Embedding embedding(std::vector<float>(768, 0.1f));
+  std::vector<float> data(768, 0.0f);
+  data[0] = 1.0f;
+  passage_embeddings::Embedding embedding(std::move(data));
   classifier_->OnPageEmbeddingAvailable(GURL("https://example.com"),
-                                        /*source_id=*/0, embedding);
+                                        /*source_id=*/0, embedding, {});
 
   observer.Wait();
 
   histogram_tester.ExpectTotalCount(
       "OptimizationGuide.ModelExecutor.TaskExecutionLatency.EduClassifier", 1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.ModelExecutor.TaskExecutionLatency.ShoppingClassifier",
+      1);
+
+  classifier_->RemoveObserver(&observer);
+}
+
+TEST_F(OnDeviceCategoryClassifierTest, NoTitleUrlEmbedding) {
+  base::HistogramTester histogram_tester;
+  classifier_->EmbedderMetadataUpdated(passage_embeddings::EmbedderMetadata(
+      /*model_version=*/1, /*output_size=*/768));
+
+  // Update model with metadata.
+  optimization_guide::proto::CategoryClassifierMetadata metadata;
+  metadata.set_required_embedder_version(1);
+  optimization_guide::proto::Any any;
+  any.set_type_url(
+      "type.googleapis.com/"
+      "optimization_guide.proto.CategoryClassifierMetadata");
+  metadata.SerializeToString(any.mutable_value());
+
+  optimization_guide::ModelInfo model_info = {
+      .model_file_path = base::FilePath(FILE_PATH_LITERAL("model.tflite")),
+      .model_metadata = any,
+  };
+
+  model_provider_->PushModel(
+      optimization_guide::proto::OPTIMIZATION_TARGET_EDU_CLASSIFIER,
+      model_info);
+
+  model_provider_->PushModel(
+      optimization_guide::proto::OPTIMIZATION_TARGET_SHOPPING_CLASSIFIER,
+      model_info);
+
+  TestObserver observer;
+  classifier_->AddObserver(&observer);
+
+  classifier_->OnPageEmbeddingAvailable(GURL("https://example.com"),
+                                        /*source_id=*/0, std::nullopt, {});
+
+  observer.Wait();
+
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.ModelExecutor.TaskExecutionLatency.EduClassifier", 0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.ModelExecutor.TaskExecutionLatency.ShoppingClassifier",
+      0);
 
   classifier_->RemoveObserver(&observer);
 }
@@ -174,29 +225,31 @@ TEST_F(OnDeviceCategoryClassifierTest, SkipsIfVersionsMismatch) {
       /*model_version=*/2, /*output_size=*/768));
 
   // Update model with metadata for version 1.
-  optimization_guide::proto::EduClassifierMetadata metadata;
+  optimization_guide::proto::CategoryClassifierMetadata metadata;
   metadata.set_required_embedder_version(1);
   optimization_guide::proto::Any any;
   any.set_type_url(
-      "type.googleapis.com/optimization_guide.proto.EduClassifierMetadata");
+      "type.googleapis.com/"
+      "optimization_guide.proto.CategoryClassifierMetadata");
   metadata.SerializeToString(any.mutable_value());
 
-  auto model_info =
-      optimization_guide::TestModelInfoBuilder()
-          .SetModelFilePath(base::FilePath(FILE_PATH_LITERAL("model.tflite")))
-          .SetModelMetadata(any)
-          .Build();
+  optimization_guide::ModelInfo model_info = {
+      .model_file_path = base::FilePath(FILE_PATH_LITERAL("model.tflite")),
+      .model_metadata = any,
+  };
 
   model_provider_->PushModel(
       optimization_guide::proto::OPTIMIZATION_TARGET_EDU_CLASSIFIER,
-      *model_info);
+      model_info);
 
   TestObserver observer;
   classifier_->AddObserver(&observer);
 
-  passage_embeddings::Embedding embedding(std::vector<float>(768, 0.1f));
+  std::vector<float> data(768, 0.0f);
+  data[0] = 1.0f;
+  passage_embeddings::Embedding embedding(std::move(data));
   classifier_->OnPageEmbeddingAvailable(GURL("https://example.com"),
-                                        /*source_id=*/0, embedding);
+                                        /*source_id=*/0, embedding, {});
 
   observer.Wait();
   EXPECT_TRUE(observer.last_categories().empty());
@@ -208,21 +261,22 @@ TEST_F(OnDeviceCategoryClassifierTest, SkipsIfModelMetadataMissing) {
       /*model_version=*/1, /*output_size=*/768));
 
   // Update model without metadata.
-  auto model_info =
-      optimization_guide::TestModelInfoBuilder()
-          .SetModelFilePath(base::FilePath(FILE_PATH_LITERAL("model.tflite")))
-          .Build();
+  optimization_guide::ModelInfo model_info = {
+      .model_file_path = base::FilePath(FILE_PATH_LITERAL("model.tflite")),
+  };
 
   model_provider_->PushModel(
       optimization_guide::proto::OPTIMIZATION_TARGET_EDU_CLASSIFIER,
-      *model_info);
+      model_info);
 
   TestObserver observer;
   classifier_->AddObserver(&observer);
 
-  passage_embeddings::Embedding embedding(std::vector<float>(768, 0.1f));
+  std::vector<float> data(768, 0.0f);
+  data[0] = 1.0f;
+  passage_embeddings::Embedding embedding(std::move(data));
   classifier_->OnPageEmbeddingAvailable(GURL("https://example.com"),
-                                        /*source_id=*/0, embedding);
+                                        /*source_id=*/0, embedding, {});
 
   observer.Wait();
   EXPECT_TRUE(observer.last_categories().empty());

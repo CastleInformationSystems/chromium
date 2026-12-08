@@ -19,9 +19,8 @@ import '/strings.m.js';
 
 import {loadTimeData} from 'chrome-untrusted://resources/js/load_time_data.js';
 
-import type {BrowserProxy} from './browser_proxy.js';
-import {BrowserProxyImpl} from './browser_proxy.js';
-import type {ReadGroupsParams as MojomReadGroupsParams, ReadGroupWithTokenParam} from './data_sharing.mojom-webui.js';
+import type {BrowserProxy} from './data_sharing.mojom-webui.js';
+import {browserProxyFactory} from './data_sharing.mojom-webui.js';
 import type {DataSharingSdk, ReadGroupParams} from './data_sharing_sdk_types.js';
 import type {GroupData} from './group_data.mojom-webui.js';
 import {toMojomGroupData} from './mojom_conversion_utils.js';
@@ -30,7 +29,7 @@ let initialized: boolean = false;
 const dataSharingSdk: DataSharingSdk =
     window.data_sharing_sdk.buildDataSharingSdk();
 
-const browserProxy: BrowserProxy = BrowserProxyImpl.getInstance();
+const browserProxy: BrowserProxy = browserProxyFactory.getInstance();
 
 dataSharingSdk.setClientVersionAndResetPeopleStore(
     loadTimeData.getStringF('currentClientVersion'),
@@ -38,17 +37,17 @@ dataSharingSdk.setClientVersionAndResetPeopleStore(
 dataSharingSdk.updateClearcut(
     {enabled: loadTimeData.getBoolean('metricsReportingEnabled')});
 browserProxy.callbackRouter.onAccessTokenFetched.addListener(
-    (accessToken: string) => {
+    accessToken => {
       dataSharingSdk.setOauthAccessToken({accessToken});
       if (!initialized) {
-        browserProxy.handler!.apiInitComplete();
+        browserProxy.handler.apiInitComplete();
         initialized = true;
       }
     },
 );
 
 browserProxy.callbackRouter.readGroupWithToken.addListener(
-    (mojomParam: ReadGroupWithTokenParam) => {
+    mojomParam => {
       const groupId = mojomParam.groupId;
       const accessToken = mojomParam.accessToken;
       return new Promise((resolve) => {
@@ -62,7 +61,7 @@ browserProxy.callbackRouter.readGroupWithToken.addListener(
     });
 
 browserProxy.callbackRouter.readGroups.addListener(
-    (mojomParams: MojomReadGroupsParams) => {
+    mojomParams => {
       const params: ReadGroupParams[] = [];
       for (const mojomParam of mojomParams.params) {
         params.push({
@@ -79,7 +78,7 @@ browserProxy.callbackRouter.readGroups.addListener(
       });
     });
 
-browserProxy.callbackRouter.leaveGroup.addListener((groupId: string) => {
+browserProxy.callbackRouter.leaveGroup.addListener(groupId => {
   return new Promise((resolve) => {
     dataSharingSdk.leaveGroup({groupId}).then(({status}) => {
       resolve({statusCode: status});
@@ -87,7 +86,7 @@ browserProxy.callbackRouter.leaveGroup.addListener((groupId: string) => {
   });
 });
 
-browserProxy.callbackRouter.deleteGroup.addListener((groupId: string) => {
+browserProxy.callbackRouter.deleteGroup.addListener(groupId => {
   return new Promise((resolve) => {
     dataSharingSdk.deleteGroup({groupId}).then(({status}) => {
       resolve({statusCode: status});

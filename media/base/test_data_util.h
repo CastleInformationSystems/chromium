@@ -5,7 +5,10 @@
 #ifndef MEDIA_BASE_TEST_DATA_UTIL_H_
 #define MEDIA_BASE_TEST_DATA_UTIL_H_
 
+#include <stdint.h>
+
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -25,15 +28,7 @@ extern const char kErrorEventTitle[];
 extern const char kErrorTitle[];
 
 // A simple external memory wrapper around base::span for testing purposes.
-struct ExternalMemoryAdapterForTesting : public DecoderBuffer::ExternalMemory {
- public:
-  explicit ExternalMemoryAdapterForTesting(base::span<const uint8_t> span)
-      : span_(std::move(span)) {}
-  const base::span<const uint8_t> Span() const override;
-
- private:
-  const base::raw_span<const uint8_t> span_;
-};
+using ExternalMemoryAdapterForTesting = DecoderBuffer::UnownedExternalMemory;
 
 // Returns a file path for a file in the media/test/data directory.
 base::FilePath GetTestDataFilePath(std::string_view name);
@@ -42,7 +37,7 @@ base::FilePath GetTestDataFilePath(std::string_view name);
 base::FilePath GetTestDataPath();
 
 // Returns the mime type for media/test/data/<file_name>.
-std::string GetMimeTypeForFile(std::string_view file_name);
+std::string_view GetMimeTypeForFile(std::string_view file_name);
 
 // Returns a string containing key value query params in the form of:
 // "key_1=value_1&key_2=value2"
@@ -60,6 +55,14 @@ scoped_refptr<DecoderBuffer> ReadTestDataFile(std::string_view name);
 // timestamp on it.
 scoped_refptr<DecoderBuffer> ReadTestDataFile(std::string_view name,
                                               base::TimeDelta pts);
+
+// Rewrites the Sequence Header OBU in `buffer` so that it has a single
+// operating point (`operating_points_cnt_minus_1 = 0`) with the specified
+// `operating_point_idc` and `seq_level_idx`.
+scoped_refptr<DecoderBuffer> RewriteAv1SequenceHeaderOperatingPoint(
+    const DecoderBuffer& buffer,
+    uint16_t operating_point_idc,
+    uint8_t seq_level_idx);
 
 // If the provided |key_id| is that of a test key, returns true and fills the
 // |key|, otherwise returns false. If |allowRotation| is true, then other valid

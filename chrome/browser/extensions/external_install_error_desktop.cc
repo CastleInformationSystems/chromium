@@ -15,7 +15,6 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
@@ -29,10 +28,9 @@
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/external_install_manager.h"
-#include "chrome/browser/extensions/webstore_data_fetcher.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/global_error/global_error.h"
 #include "chrome/browser/ui/global_error/global_error_service.h"
 #include "chrome/browser/ui/global_error/global_error_service_factory.h"
@@ -46,6 +44,7 @@
 #include "extensions/browser/pref_names.h"
 #include "extensions/browser/ui_util.h"
 #include "extensions/browser/uninstall_reason.h"
+#include "extensions/browser/webstore_data_fetcher.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -92,10 +91,10 @@ class ExternalInstallMenuAlert : public GlobalError {
   bool HasMenuItem() override;
   int MenuItemCommandID() override;
   std::u16string MenuItemLabel() override;
-  void ExecuteMenuItem(Browser* browser) override;
+  void ExecuteMenuItem(BrowserWindowInterface* browser) override;
   bool HasBubbleView() override;
   bool HasShownBubbleView() override;
-  void ShowBubbleView(Browser* browser) override;
+  void ShowBubbleView(BrowserWindowInterface* browser) override;
   GlobalErrorBubbleViewBase* GetBubbleView() override;
 
   // The owning ExternalInstallErrorDesktop.
@@ -109,7 +108,7 @@ class ExternalInstallMenuAlert : public GlobalError {
 class ExternalInstallBubbleAlert final : public GlobalErrorWithStandardBubble {
  public:
   ExternalInstallBubbleAlert(ExternalInstallError* error,
-                             ExtensionInstallPrompt::Prompt* prompt);
+                             InstallPromptData* prompt);
 
   ExternalInstallBubbleAlert(const ExternalInstallBubbleAlert&) = delete;
   ExternalInstallBubbleAlert& operator=(const ExternalInstallBubbleAlert&) =
@@ -123,16 +122,16 @@ class ExternalInstallBubbleAlert final : public GlobalErrorWithStandardBubble {
   bool HasMenuItem() override;
   int MenuItemCommandID() override;
   std::u16string MenuItemLabel() override;
-  void ExecuteMenuItem(Browser* browser) override;
+  void ExecuteMenuItem(BrowserWindowInterface* browser) override;
 
   // GlobalErrorWithStandardBubble implementation.
   std::u16string GetBubbleViewTitle() override;
   std::vector<std::u16string> GetBubbleViewMessages() override;
   std::u16string GetBubbleViewAcceptButtonLabel() override;
   std::u16string GetBubbleViewCancelButtonLabel() override;
-  void OnBubbleViewDidClose(Browser* browser) override;
-  void BubbleViewAcceptButtonPressed(Browser* browser) override;
-  void BubbleViewCancelButtonPressed(Browser* browser) override;
+  void OnBubbleViewDidClose(BrowserWindowInterface* browser) override;
+  void BubbleViewAcceptButtonPressed(BrowserWindowInterface* browser) override;
+  void BubbleViewCancelButtonPressed(BrowserWindowInterface* browser) override;
   base::WeakPtr<GlobalErrorWithStandardBubble> AsWeakPtr() override;
 
   // The owning ExternalInstallErrorDesktop.
@@ -141,7 +140,7 @@ class ExternalInstallBubbleAlert final : public GlobalErrorWithStandardBubble {
 
   // The Prompt with all information, which we then use to populate the bubble.
   // Owned by |error|.
-  raw_ptr<ExtensionInstallPrompt::Prompt> prompt_;
+  raw_ptr<InstallPromptData> prompt_;
 
   base::WeakPtrFactory<ExternalInstallBubbleAlert> weak_ptr_factory_{this};
 };
@@ -171,7 +170,8 @@ std::u16string ExternalInstallMenuAlert::MenuItemLabel() {
   return GetMenuItemLabel(error_->GetExtension());
 }
 
-void ExternalInstallMenuAlert::ExecuteMenuItem(Browser* browser) {
+void ExternalInstallMenuAlert::ExecuteMenuItem(
+    BrowserWindowInterface* browser) {
   error_->ShowDialog(browser);
 }
 
@@ -183,7 +183,7 @@ bool ExternalInstallMenuAlert::HasShownBubbleView() {
   NOTREACHED();
 }
 
-void ExternalInstallMenuAlert::ShowBubbleView(Browser* browser) {
+void ExternalInstallMenuAlert::ShowBubbleView(BrowserWindowInterface* browser) {
   NOTREACHED();
 }
 
@@ -196,10 +196,10 @@ GlobalErrorBubbleViewBase* ExternalInstallMenuAlert::GetBubbleView() {
 
 ExternalInstallBubbleAlert::ExternalInstallBubbleAlert(
     ExternalInstallError* error,
-    ExtensionInstallPrompt::Prompt* prompt)
+    InstallPromptData* prompt)
     : error_(error), prompt_(prompt) {
-  DCHECK(error_);
-  DCHECK(prompt_);
+  CHECK(error_, base::NotFatalUntil::M161);
+  CHECK(prompt_, base::NotFatalUntil::M161);
 }
 
 ExternalInstallBubbleAlert::~ExternalInstallBubbleAlert() = default;
@@ -220,7 +220,8 @@ std::u16string ExternalInstallBubbleAlert::MenuItemLabel() {
   return GetMenuItemLabel(error_->GetExtension());
 }
 
-void ExternalInstallBubbleAlert::ExecuteMenuItem(Browser* browser) {
+void ExternalInstallBubbleAlert::ExecuteMenuItem(
+    BrowserWindowInterface* browser) {
   // |browser| is nullptr in unit test.
   if (browser) {
     ShowBubbleView(browser);
@@ -265,18 +266,19 @@ std::u16string ExternalInstallBubbleAlert::GetBubbleViewCancelButtonLabel() {
   return prompt_->GetAbortButtonLabel();
 }
 
-void ExternalInstallBubbleAlert::OnBubbleViewDidClose(Browser* browser) {
+void ExternalInstallBubbleAlert::OnBubbleViewDidClose(
+    BrowserWindowInterface* browser) {
   error_->DidCloseBubbleView();
 }
 
 void ExternalInstallBubbleAlert::BubbleViewAcceptButtonPressed(
-    Browser* browser) {
+    BrowserWindowInterface* browser) {
   error_->OnInstallPromptDone(ExtensionInstallPrompt::DoneCallbackPayload(
       ExtensionInstallPrompt::Result::ACCEPTED));
 }
 
 void ExternalInstallBubbleAlert::BubbleViewCancelButtonPressed(
-    Browser* browser) {
+    BrowserWindowInterface* browser) {
   error_->OnInstallPromptDone(ExtensionInstallPrompt::DoneCallbackPayload(
       ExtensionInstallPrompt::Result::USER_CANCELED));
 }
@@ -302,8 +304,8 @@ ExternalInstallErrorDesktop::ExternalInstallErrorDesktop(
       manager_(manager),
       error_service_(GlobalErrorServiceFactory::GetForProfile(
           Profile::FromBrowserContext(browser_context_))) {
-  prompt_ = std::make_unique<ExtensionInstallPrompt::Prompt>(
-      ExtensionInstallPrompt::EXTERNAL_INSTALL_PROMPT);
+  prompt_ = std::make_unique<InstallPromptData>(
+      InstallPromptData::EXTERNAL_INSTALL_PROMPT);
 
   const Extension* extension = GetExtension();
 
@@ -396,12 +398,12 @@ void ExternalInstallErrorDesktop::DidCloseBubbleView() {
   manager_->DidChangeInstallAlertVisibility(this, false);
 }
 
-void ExternalInstallErrorDesktop::ShowDialog(Browser* browser) {
-  DCHECK(install_ui_.get());
-  DCHECK(prompt_.get());
-  DCHECK(browser);
+void ExternalInstallErrorDesktop::ShowDialog(BrowserWindowInterface* browser) {
+  CHECK(install_ui_.get(), base::NotFatalUntil::M161);
+  CHECK(prompt_.get(), base::NotFatalUntil::M161);
+  CHECK(browser, base::NotFatalUntil::M161);
   content::WebContents* web_contents = nullptr;
-  web_contents = browser->tab_strip_model()->GetActiveWebContents();
+  web_contents = browser->GetTabStripModel()->GetActiveWebContents();
   manager_->DidChangeInstallAlertVisibility(this, true);
   ExtensionInstallPrompt::GetDefaultShowDialogCallback().Run(
       std::make_unique<ExtensionInstallPromptShowParams>(web_contents),
@@ -424,8 +426,7 @@ ExternalInstallError::AlertType ExternalInstallErrorDesktop::alert_type()
   return alert_type_;
 }
 
-ExtensionInstallPrompt::Prompt*
-ExternalInstallErrorDesktop::GetPromptForTesting() const {
+InstallPromptData* ExternalInstallErrorDesktop::GetPromptForTesting() const {
   return prompt_.get();
 }
 
@@ -455,16 +456,15 @@ void ExternalInstallErrorDesktop::OnFetchComplete() {
   // Create a new ExtensionInstallPrompt. We pass in NULL for the UI
   // components because we display at a later point, and don't want
   // to pass ones which may be invalidated.
-  install_ui_ = base::WrapUnique(
-      new ExtensionInstallPrompt(Profile::FromBrowserContext(browser_context_),
-                                 /*native_window=*/gfx::NativeWindow()));
+  install_ui_ = base::WrapUnique(new ExtensionInstallPrompt(
+      Profile::FromBrowserContext(browser_context_),
+      /*native_window=*/gfx::NativeWindow(), std::move(prompt_)));
 
   install_ui_->ShowDialog(
       base::BindOnce(&ExternalInstallErrorDesktop::OnInstallPromptDone,
                      weak_factory_.GetWeakPtr()),
       GetExtension(),
       nullptr,  // Force a fetch of the icon.
-      std::move(prompt_),
       base::BindRepeating(&ExternalInstallErrorDesktop::OnDialogReady,
                           weak_factory_.GetWeakPtr()));
 }
@@ -472,7 +472,7 @@ void ExternalInstallErrorDesktop::OnFetchComplete() {
 void ExternalInstallErrorDesktop::OnDialogReady(
     std::unique_ptr<ExtensionInstallPromptShowParams> show_params,
     ExtensionInstallPrompt::DoneCallback callback,
-    std::unique_ptr<ExtensionInstallPrompt::Prompt> prompt) {
+    std::unique_ptr<InstallPromptData> prompt) {
   prompt_ = std::move(prompt);
 
   if (alert_type_ == BUBBLE_ALERT) {
@@ -485,14 +485,16 @@ void ExternalInstallErrorDesktop::OnDialogReady(
       // DidChangeInstallAlertVisibility() regardless because we depend on this
       // in unit tests.
       manager_->DidChangeInstallAlertVisibility(this, true);
-      Browser* browser = chrome::FindTabbedBrowser(
-          Profile::FromBrowserContext(browser_context_), true);
+      BrowserWindowInterface* browser =
+          ProfileBrowserCollection::GetForProfile(
+              Profile::FromBrowserContext(browser_context_))
+              ->FindTabbedBrowser(/*match_original_profiles=*/true);
       if (browser) {
         global_error_->ShowBubbleView(browser);
       }
     }
   } else {
-    DCHECK(alert_type_ == MENU_ALERT);
+    CHECK(alert_type_ == MENU_ALERT, base::NotFatalUntil::M161);
     global_error_ = std::make_unique<ExternalInstallMenuAlert>(this);
     error_service_->AddUnownedGlobalError(global_error_.get());
   }

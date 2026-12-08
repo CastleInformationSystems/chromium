@@ -40,7 +40,7 @@ class ProcessorEntityTracker {
   ~ProcessorEntityTracker();
 
   // Returns true if all processor entities have non-empty storage keys.
-  // This may happen during initial merge and for some data types during any
+  // This may be false during initial merge and for some data types during any
   // remote creation.
   bool AllStorageKeysPopulated() const;
 
@@ -54,7 +54,7 @@ class ProcessorEntityTracker {
   // Starts tracking new locally-created entity (must not be deleted outside
   // current object). The entity will be created unsynced with pending commit
   // data.
-  ProcessorEntity* AddUnsyncedLocal(
+  ProcessorEntity* AddLocalCreation(
       const std::string& storage_key,
       std::unique_ptr<EntityData> data,
       sync_pb::EntitySpecifics trimmed_specifics,
@@ -86,9 +86,10 @@ class ProcessorEntityTracker {
   size_t EstimateMemoryUsage() const;
 
   // Gets the entity for the given tag hash, or null if there isn't one.
-  ProcessorEntity* GetEntityForTagHash(const ClientTagHash& tag_hash);
-  const ProcessorEntity* GetEntityForTagHash(
-      const ClientTagHash& tag_hash) const;
+  ProcessorEntity* GetEntityForClientTagHash(
+      const ClientTagHash& client_tag_hash);
+  const ProcessorEntity* GetEntityForClientTagHash(
+      const ClientTagHash& client_tag_hash) const;
 
   // Gets the entity for the given storage key, or null if there isn't one.
   ProcessorEntity* GetEntityForStorageKey(const std::string& storage_key);
@@ -105,6 +106,9 @@ class ProcessorEntityTracker {
   // TODO(rushans): make it const, at this moment returned entities must be
   // initialized to commit.
   std::vector<ProcessorEntity*> GetEntitiesWithLocalChanges(size_t max_entries);
+
+  // Returns all entities with pending attachment uploads.
+  std::vector<ProcessorEntity*> GetEntitiesWithPendingAttachmentUploads();
 
   // Returns true if there are any local entities to be committed.
   // TODO(crbug.com/401470426): Investigate if this method can be replaced with

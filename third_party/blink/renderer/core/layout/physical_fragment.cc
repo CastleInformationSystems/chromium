@@ -211,7 +211,7 @@ class FragmentTreeDumper {
       const PhysicalFragment* box = current.BoxFragment();
       if (box && !box->IsInlineBox()) {
         Vector<String> attributes;
-        if (current->IsHiddenForPaint()) {
+        if (current->IsHiddenDueToLayout()) {
           attributes.push_back("hidden");
         }
         Append(box, current.OffsetInContainerFragment(), attributes, indent);
@@ -328,7 +328,7 @@ PhysicalFragment::PhysicalFragment(FragmentBuilder* builder,
       type_(type),
       sub_type_(sub_type),
       style_variant_((unsigned)builder->style_variant_),
-      is_hidden_for_paint_(builder->is_hidden_for_paint_),
+      is_hidden_due_to_layout_(builder->is_hidden_due_to_layout_),
       has_floating_descendants_for_paint_(false),
       has_running_anchor_transform_animation_(
           builder->has_running_anchor_transform_animation_),
@@ -389,7 +389,7 @@ PhysicalFragment::PhysicalFragment(const PhysicalFragment& other)
       type_(other.type_),
       sub_type_(other.sub_type_),
       style_variant_(other.style_variant_),
-      is_hidden_for_paint_(other.is_hidden_for_paint_),
+      is_hidden_due_to_layout_(other.is_hidden_due_to_layout_),
       has_floating_descendants_for_paint_(
           other.has_floating_descendants_for_paint_),
       has_adjoining_object_descendants_(
@@ -489,14 +489,8 @@ PhysicalFragment::OofData* PhysicalFragment::OofDataFromBuilder(
         builder->oof_positioned_descendants_.size());
     for (const LogicalOofPositionedNode& descendant :
          builder->oof_positioned_descendants_) {
-      OofInlineContainer<PhysicalOffset> inline_container(
-          descendant.inline_container.container,
-          converter.ToPhysical(descendant.inline_container.relative_offset,
-                               PhysicalSize()));
-      oof_data->OofPositionedDescendants().emplace_back(
-          descendant.Node(), descendant.break_token,
-          descendant.static_position.ConvertToPhysical(converter),
-          descendant.requires_content_before_breaking, inline_container);
+      oof_data->OofPositionedDescendants().push_back(
+          LogicalOofPositionedNodeToPhysical(descendant, converter));
     }
   }
 
@@ -525,14 +519,13 @@ PhysicalFragment::OofData* PhysicalFragment::FragmentedOofDataFromBuilder(
   for (const auto& descendant :
        builder->oof_positioned_fragmentainer_descendants_) {
     OofInlineContainer<PhysicalOffset> inline_container(
-        descendant.inline_container.container,
-        converter.ToPhysical(descendant.inline_container.relative_offset,
-                             PhysicalSize()));
+        descendant.InlineContainer(),
+        converter.ToPhysical(descendant.InlineContainerInfo().RelativeOffset(),
+                             size));
     OofInlineContainer<PhysicalOffset> fixedpos_inline_container(
-        descendant.fixedpos_inline_container.container,
+        descendant.fixedpos_inline_container.Container(),
         converter.ToPhysical(
-            descendant.fixedpos_inline_container.relative_offset,
-            PhysicalSize()));
+            descendant.fixedpos_inline_container.RelativeOffset(), size));
 
     // The static position should remain relative to the containing block.
     PhysicalSize containing_block_size =
@@ -544,9 +537,9 @@ PhysicalFragment::OofData* PhysicalFragment::FragmentedOofDataFromBuilder(
 
     fragmented_data->oof_positioned_fragmentainer_descendants.emplace_back(
         descendant.Node(),
-        descendant.static_position.ConvertToPhysical(
+        descendant.StaticPosition().ConvertToPhysical(
             containing_block_converter),
-        descendant.requires_content_before_breaking, inline_container,
+        descendant.RequiresContentBeforeBreaking(), inline_container,
         PhysicalContainingBlock(builder, size, containing_block_size,
                                 descendant.containing_block),
         PhysicalContainingBlock(builder, size,
@@ -556,8 +549,8 @@ PhysicalFragment::OofData* PhysicalFragment::FragmentedOofDataFromBuilder(
   for (const auto& multicol : builder->multicols_with_pending_oofs_) {
     auto& value = multicol.value;
     OofInlineContainer<PhysicalOffset> fixedpos_inline_container(
-        value->fixedpos_inline_container.container,
-        converter.ToPhysical(value->fixedpos_inline_container.relative_offset,
+        value->fixedpos_inline_container.Container(),
+        converter.ToPhysical(value->fixedpos_inline_container.RelativeOffset(),
                              PhysicalSize()));
     fragmented_data->multicols_with_pending_oofs.insert(
         multicol.key,
@@ -679,17 +672,15 @@ LogicalRect PhysicalFragment::ConvertChildToLogical(
 
 String PhysicalFragment::ToString() const {
   StringBuilder output;
-  output.AppendFormat("Type: '%d' Size: '%s'", Type(),
-                      Size().ToString().Ascii().c_str());
+  FormatTo(output, "Type: '{}' Size: '{}'", Type(), Size().ToString());
   switch (Type()) {
     case kFragmentBox:
-      output.AppendFormat(", BoxType: '%s'",
-                          StringForBoxType(*this).Ascii().c_str());
+      FormatTo(output, ", BoxType: '{}'", StringForBoxType(*this));
       break;
     case kFragmentLineBox:
       break;
   }
-  return output.ToString();
+  return output.ReleaseString();
 }
 
 String PhysicalFragment::DumpFragmentTree(
@@ -745,6 +736,15 @@ PhysicalFragment::StickyDescendants() const {
   return *empty;
 }
 
+const GCedHeapVector<SnapArea>& PhysicalFragment::SnapAreas() const {
+  if (propagated_data_ && propagated_data_->snap_areas) {
+    return *propagated_data_->snap_areas;
+  }
+  DEFINE_STATIC_LOCAL(Persistent<GCedHeapVector<SnapArea>>, empty,
+                      (MakeGarbageCollected<GCedHeapVector<SnapArea>>()));
+  return *empty;
+}
+
 bool PhysicalFragment::DependsOnPercentageBlockSize(
     const FragmentBuilder& builder) {
   if (!builder.node_ || builder.node_.IsInline()) {
@@ -762,24 +762,11 @@ bool PhysicalFragment::DependsOnPercentageBlockSize(
   // element if it has a percentage block-size however, but this will return
   // the correct result from below.
 
-  // There are two conditions where we need to know about an (arbitrary)
-  // descendant which depends on a %-block-size.
-  //  - In quirks mode, the arbitrary descendant may depend the percentage
-  //    resolution block-size given (to this node), and need to relayout if
-  //    this size changes.
-  //  - A flex-item may have its "definiteness" change, (e.g. if itself is a
-  //    flex item which is being stretched). This definiteness change will
-  //    affect any %-block-size children.
-  //
-  // NOTE(ikilpatrick): For the flex-item case this is potentially too general.
-  // We only need to know about if this flex-item has a %-block-size child if
-  // the "definiteness" changes, not if the percentage resolution size changes.
+  // In quirks mode, we may need to know about an (arbitrary) descendant which
+  // depends on a %-block-size, to relayout if this size changes.
   const BlockNode node = To<BlockNode>(builder.node_);
-  const bool is_flex_item =
-      !RuntimeEnabledFeatures::LayoutFlexCacheFixEnabled() && node.IsFlexItem();
   if (builder.has_descendant_that_depends_on_percentage_block_size_ &&
-      (node.UseParentPercentageResolutionBlockSizeForChildren() ||
-       is_flex_item)) {
+      node.UseParentPercentageResolutionBlockSizeForChildren()) {
     return true;
   }
 

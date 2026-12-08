@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/containers/lru_cache.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -23,10 +24,37 @@
 #include "remoting/signaling/ftl_device_id_provider.h"
 #include "remoting/signaling/ftl_messaging_client.h"
 #include "remoting/signaling/ftl_registration_manager.h"
+#include "remoting/signaling/jingle_message_proto_converter.h"
 #include "remoting/signaling/signaling_address.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace remoting {
+
+namespace {
+
+scoped_refptr<const ProtobufHttpRequestConfig::RetryPolicy>
+GetNotFoundRetryPolicy() {
+  auto simple_policy = ProtobufHttpRequestConfig::GetSimpleRetryPolicy();
+  auto policy = base::MakeRefCounted<ProtobufHttpRequestConfig::RetryPolicy>();
+  policy->backoff_policy = simple_policy->backoff_policy;
+  policy->retry_timeout = simple_policy->retry_timeout;
+  policy->retriable_error_codes = {HttpStatus::Code::NOT_FOUND};
+  return policy;
+}
+
+enum class SignalingFormat { XML, PROTOBUF, BOTH };
+
+void SetIqStanza(ftl::ChromotingXmppMessage* xmpp,
+                 const JingleMessage& message) {
+  *xmpp->mutable_iq_stanza() = JingleMessageToProto(message);
+}
+
+void SetIqStanza(ftl::ChromotingXmppMessage* xmpp,
+                 const JingleMessageReply& reply) {
+  *xmpp->mutable_iq_stanza() = JingleMessageReplyToProto(reply);
+}
+
+}  // namespace
 
 class FtlSignalStrategy::Core {
  public:
@@ -50,6 +78,7 @@ class FtlSignalStrategy::Core {
   bool SendReply(JingleMessageReply&& message);
   void AddFtlListener(FtlListener* listener);
   void RemoveFtlListener(FtlListener* listener);
+  void SetSendProtobufInInitiate(bool send);
   bool SendFtlMessage(const SignalingAddress& destination_address,
                       ftl::ChromotingMessage&& message);
   void OnMessageReceived(const SignalingAddress& sender_address,
@@ -58,7 +87,10 @@ class FtlSignalStrategy::Core {
 
  private:
   template <typename T>
-  bool Send(T&& message, const char* message_type);
+  bool Send(T&& message,
+            const char* message_type,
+            scoped_refptr<const ProtobufHttpRequestConfig::RetryPolicy>
+                retry_policy = nullptr);
   // Methods are called in the order below when Connect() is called.
   void OnGetOAuthTokenResponse(OAuthTokenGetter::Status status,
                                const OAuthTokenInfo& token_info);
@@ -67,9 +99,12 @@ class FtlSignalStrategy::Core {
   void OnReceiveMessagesStreamStarted();
   void OnReceiveMessagesStreamClosed(const HttpStatus& status);
 
-  void SendMessageImpl(const SignalingAddress& receiver,
-                       ftl::ChromotingMessage&& message,
-                       FtlMessagingClient::DoneCallback callback);
+  void SendMessageImpl(
+      const SignalingAddress& receiver,
+      ftl::ChromotingMessage&& message,
+      FtlMessagingClient::DoneCallback callback,
+      scoped_refptr<const ProtobufHttpRequestConfig::RetryPolicy> retry_policy =
+          nullptr);
   void OnSendMessageResponse(const SignalingAddress& receiver,
                              const std::string& stanza_id,
                              const HttpStatus& status);
@@ -90,9 +125,28 @@ class FtlSignalStrategy::Core {
 
   Error error_ = OK;
   bool is_sign_in_error_ = false;
+  bool send_protobuf_in_initiate_ = false;
 
   base::ObserverList<Listener, true> listeners_;
   base::ObserverList<FtlListener, true> ftl_listeners_;
+
+  SignalingFormat GetFormatForMessage(const JingleMessage& message);
+  SignalingFormat GetFormatForMessage(const JingleMessageReply& reply);
+  bool IsSessionPending(const std::string& sid) const;
+
+  // Tracks the format (XML or Proto) of incoming requests by their message ID,
+  // so we can reply using the same format. Uses LRUCache to prevent leaks.
+  base::LRUCache<std::string, SignalingFormat> incoming_request_formats_{
+      /*max_size=*/1000};
+  // Tracks the negotiated format for active sessions by their session ID (sid).
+  // Uses LRUCache to prevent leaks.
+  base::LRUCache<std::string, SignalingFormat> session_formats_{
+      /*max_size=*/100};
+  // Maps outbound session-initiate message IDs to their session IDs (sid),
+  // so we can determine the session format when the reply arrives.
+  // Uses LRUCache to prevent leaks.
+  base::LRUCache<std::string, std::string> outbound_request_to_sid_{
+      /*max_size=*/100};
 
   SEQUENCE_CHECKER(sequence_checker_);
 
@@ -149,6 +203,11 @@ void FtlSignalStrategy::Core::Disconnect() {
     receive_message_subscription_ = {};
     messaging_client_->StopReceivingMessages();
 
+    // Clear negotiation state on disconnect as all sessions are terminated.
+    session_formats_.Clear();
+    incoming_request_formats_.Clear();
+    outbound_request_to_sid_.Clear();
+
     for (auto& observer : listeners_) {
       observer.OnSignalingStateChanged(DISCONNECTED);
     }
@@ -198,16 +257,53 @@ void FtlSignalStrategy::Core::RemoveFtlListener(FtlListener* listener) {
   ftl_listeners_.RemoveObserver(listener);
 }
 
+void FtlSignalStrategy::Core::SetSendProtobufInInitiate(bool send) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  send_protobuf_in_initiate_ = send;
+}
+
 bool FtlSignalStrategy::Core::SendMessage(JingleMessage&& message) {
-  return Send(std::move(message), "message");
+  if (message.action() == JingleMessage::ActionType::kSessionInitiate) {
+    // Track outbound initiate to correlate the reply's format to the session.
+    outbound_request_to_sid_.Put(message.message_id, message.sid);
+  }
+
+  JingleMessage::ActionType action = message.action();
+  std::string sid = message.sid;
+
+  // Note that duplicate messages may be sent, but the client and host are
+  // responsible for filtering out duplicates.
+  scoped_refptr<const ProtobufHttpRequestConfig::RetryPolicy> policy;
+  if (action == JingleMessage::ActionType::kSessionAccept) {
+    policy = GetNotFoundRetryPolicy();
+  }
+
+  bool result = Send(std::move(message), "message", std::move(policy));
+
+  if (result && action == JingleMessage::ActionType::kSessionTerminate) {
+    // Clean up session format when the session is terminated.
+    auto it = session_formats_.Peek(sid);
+    if (it != session_formats_.end()) {
+      session_formats_.Erase(it);
+    }
+  }
+
+  return result;
 }
 
 bool FtlSignalStrategy::Core::SendReply(JingleMessageReply&& message) {
-  return Send(std::move(message), "reply");
+  // Generally we don't want to retry replies either, but session-initiate
+  // replies have been observed to be rejected with NOT_FOUND, possible due to
+  // replicate delays in the back-end. Since we don't know here what message
+  // we are replying to, we consider NOT_FOUND to be retriable here.
+  return Send(std::move(message), "reply", GetNotFoundRetryPolicy());
 }
 
 template <typename T>
-bool FtlSignalStrategy::Core::Send(T&& message, const char* message_type) {
+bool FtlSignalStrategy::Core::Send(
+    T&& message,
+    const char* message_type,
+    scoped_refptr<const ProtobufHttpRequestConfig::RetryPolicy> retry_policy) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (GetState() != CONNECTED) {
@@ -221,12 +317,31 @@ bool FtlSignalStrategy::Core::Send(T&& message, const char* message_type) {
   std::string message_id = message.message_id;
   SignalingAddress destination_address = message.to;
   ftl::ChromotingMessage crd_message;
-  crd_message.mutable_xmpp()->set_stanza(message.ToSerializedXml());
+  auto* xmpp = crd_message.mutable_xmpp();
+  SignalingFormat format = GetFormatForMessage(message);
 
-  SendMessageImpl(
-      destination_address, std::move(crd_message),
+  switch (format) {
+    case SignalingFormat::BOTH:
+      xmpp->set_stanza(message.ToSerializedXml());
+      SetIqStanza(xmpp, message);
+      VLOG(1) << "Sending signaling message in BOTH format (XML + Protobuf).";
+      break;
+    case SignalingFormat::PROTOBUF:
+      SetIqStanza(xmpp, message);
+      VLOG(1) << "Sending signaling message in PROTOBUF-only format.";
+      break;
+    case SignalingFormat::XML:
+      xmpp->set_stanza(message.ToSerializedXml());
+      VLOG(1) << "Sending signaling message in XML-only format.";
+      break;
+  }
+
+  auto done_callback =
       base::BindOnce(&Core::OnSendMessageResponse, weak_factory_.GetWeakPtr(),
-                     destination_address, message_id));
+                     destination_address, message_id);
+
+  SendMessageImpl(destination_address, std::move(crd_message),
+                  std::move(done_callback), std::move(retry_policy));
   return GetState() == CONNECTED;
 }
 
@@ -243,7 +358,8 @@ bool FtlSignalStrategy::Core::SendFtlMessage(
   SendMessageImpl(
       destination_address, std::move(message),
       base::BindOnce(&Core::OnSendMessageResponse, weak_factory_.GetWeakPtr(),
-                     destination_address, std::string()));
+                     destination_address, std::string()),
+      /*retry_policy=*/nullptr);
 
   return true;
 }
@@ -350,12 +466,60 @@ void FtlSignalStrategy::Core::OnMessageReceived(
     }
   }
 
-  if (!message.has_xmpp() || !message.xmpp().has_stanza()) {
+  if (!message.has_xmpp()) {
+    LOG(WARNING) << "Received FTL message without XMPP payload: "
+                 << message.DebugString();
     return;
   }
 
-  auto parsed_message = SignalStrategy::ParseStanzaXml(message.xmpp().stanza());
+  std::optional<SignalStrategy::Message> parsed_message;
+  SignalingFormat incoming_format = SignalingFormat::XML;
+
+  if (message.xmpp().has_iq_stanza()) {
+    JingleMessage jingle_message;
+    std::string error;
+    if (JingleMessageFromProto(message.xmpp().iq_stanza(), &jingle_message,
+                               &error)) {
+      parsed_message = SignalStrategy::Message(std::move(jingle_message));
+      incoming_format = message.xmpp().has_stanza() ? SignalingFormat::BOTH
+                                                    : SignalingFormat::PROTOBUF;
+      VLOG(1) << "Successfully parsed JingleMessage from iq_stanza."
+              << " (has_stanza=" << message.xmpp().has_stanza() << ")";
+    } else {
+      JingleMessageReply jingle_reply;
+      if (JingleMessageReplyFromProto(message.xmpp().iq_stanza(),
+                                      &jingle_reply)) {
+        parsed_message = SignalStrategy::Message(std::move(jingle_reply));
+        incoming_format = message.xmpp().has_stanza()
+                              ? SignalingFormat::BOTH
+                              : SignalingFormat::PROTOBUF;
+        VLOG(1) << "Successfully parsed JingleMessageReply from iq_stanza."
+                << " (has_stanza=" << message.xmpp().has_stanza() << ")";
+      } else {
+        LOG(WARNING) << "Failed to parse iq_stanza: " << error
+                     << "\nRaw iq_stanza:\n"
+                     << message.xmpp().iq_stanza().DebugString();
+      }
+    }
+  }
+
+  if (!parsed_message && message.xmpp().has_stanza()) {
+    parsed_message = SignalStrategy::ParseStanzaXml(message.xmpp().stanza());
+    if (parsed_message) {
+      incoming_format = SignalingFormat::XML;
+      VLOG(1) << "Successfully parsed message from XML stanza.";
+    } else {
+      LOG(WARNING) << "Failed to parse XML stanza: " << message.xmpp().stanza();
+    }
+  }
+
   if (!parsed_message) {
+    LOG(WARNING)
+        << "Message could not be parsed as XML or Protobuf. Dropping message."
+        << "\nhas_xmpp=" << message.has_xmpp() << ", has_iq_stanza="
+        << (message.has_xmpp() && message.xmpp().has_iq_stanza())
+        << ", has_stanza="
+        << (message.has_xmpp() && message.xmpp().has_stanza());
     return;
   }
 
@@ -375,14 +539,52 @@ void FtlSignalStrategy::Core::OnMessageReceived(
   }
 
   if (from != sender_address) {
-    LOG(WARNING) << "Expected sender: " << sender_address.id()
-                 << ", but received: " << from.id();
+    LOG(WARNING) << "Sender address mismatch! Expected sender: '"
+                 << sender_address.id() << "', but received: '" << from.id()
+                 << "'";
     return;
   }
   if (to != local_address_) {
-    LOG(WARNING) << "Expected receiver: " << local_address_.id()
-                 << ", but received: " << to.id();
+    LOG(WARNING) << "Receiver address mismatch! Expected receiver: '"
+                 << local_address_.id() << "', but received: '" << to.id()
+                 << "'";
     return;
+  }
+
+  if (const auto* jm = std::get_if<JingleMessage>(&*parsed_message)) {
+    if (jm->action() == JingleMessage::ActionType::kSessionInitiate) {
+      // Record format chosen by the initiator. If the initiator sent BOTH,
+      // and we support Protobuf, we lock into PROTOBUF for the session.
+      SignalingFormat chosen_format = (incoming_format == SignalingFormat::BOTH)
+                                          ? SignalingFormat::PROTOBUF
+                                          : incoming_format;
+      session_formats_.Put(jm->sid, chosen_format);
+    } else if (jm->action() == JingleMessage::ActionType::kSessionTerminate) {
+      // Clean up session format on terminate.
+      auto it = session_formats_.Peek(jm->sid);
+      if (it != session_formats_.end()) {
+        session_formats_.Erase(it);
+      }
+    }
+    // Track the format of the incoming request so we can match it in the reply.
+    // If request was BOTH, respond with PROTOBUF to lock the session into
+    // Proto.
+    SignalingFormat reply_format = (incoming_format == SignalingFormat::BOTH)
+                                       ? SignalingFormat::PROTOBUF
+                                       : incoming_format;
+    incoming_request_formats_.Put(jm->message_id, reply_format);
+  } else if (const auto* jmr =
+                 std::get_if<JingleMessageReply>(&*parsed_message)) {
+    // Correlate the reply to the outbound initiate request to set session
+    // format.
+    auto it = outbound_request_to_sid_.Peek(jmr->message_id);
+    if (it != outbound_request_to_sid_.end()) {
+      SignalingFormat chosen_format = (incoming_format == SignalingFormat::BOTH)
+                                          ? SignalingFormat::PROTOBUF
+                                          : incoming_format;
+      session_formats_.Put(it->second, chosen_format);
+      outbound_request_to_sid_.Erase(it);
+    }
   }
 
   for (auto& listener : listeners_) {
@@ -402,7 +604,8 @@ void FtlSignalStrategy::Core::OnMessageReceived(
 void FtlSignalStrategy::Core::SendMessageImpl(
     const SignalingAddress& receiver,
     ftl::ChromotingMessage&& message,
-    FtlMessagingClient::DoneCallback callback) {
+    FtlMessagingClient::DoneCallback callback,
+    scoped_refptr<const ProtobufHttpRequestConfig::RetryPolicy> retry_policy) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   std::string receiver_username;
@@ -416,7 +619,27 @@ void FtlSignalStrategy::Core::SendMessageImpl(
 
   std::string message_payload;
   if (message.has_xmpp()) {
-    message_payload = message.xmpp().stanza();
+    if (message.xmpp().has_iq_stanza()) {
+      const ftl::IqStanza& iq_stanza = message.xmpp().iq_stanza();
+      JingleMessage jingle_message;
+      std::string error;
+      if (JingleMessageFromProto(iq_stanza, &jingle_message, &error)) {
+        message_payload = jingle_message.ToSerializedXml();
+      } else {
+        JingleMessageReply jingle_reply;
+        if (JingleMessageReplyFromProto(iq_stanza, &jingle_reply)) {
+          message_payload = jingle_reply.ToSerializedXml();
+        } else {
+          message_payload =
+              "Failed to convert IqStanza to JingleMessage (error: " + error +
+              ") or JingleMessageReply. Raw fields: id=" + iq_stanza.id() +
+              ", sender=" + iq_stanza.sender().local_part() +
+              ", receiver=" + iq_stanza.receiver().local_part();
+        }
+      }
+    } else {
+      message_payload = message.xmpp().stanza();
+    }
   } else if (message.has_echo()) {
     message_payload = message.echo().message();
   } else {
@@ -430,7 +653,7 @@ void FtlSignalStrategy::Core::SendMessageImpl(
            << "\n=========================================================";
 
   messaging_client_->SendMessage(receiver, std::move(message),
-                                 std::move(callback));
+                                 std::move(callback), std::move(retry_policy));
 }
 
 void FtlSignalStrategy::Core::OnSendMessageResponse(
@@ -463,7 +686,9 @@ void FtlSignalStrategy::Core::OnSendMessageResponse(
   error_reply.message_id = stanza_id;
 
   ftl::ChromotingMessage crd_message;
-  crd_message.mutable_xmpp()->set_stanza(error_reply.ToSerializedXml());
+  auto* xmpp = crd_message.mutable_xmpp();
+  xmpp->set_stanza(error_reply.ToSerializedXml());
+  *xmpp->mutable_iq_stanza() = JingleMessageReplyToProto(error_reply);
   OnMessageReceived(receiver, crd_message);
 }
 
@@ -489,6 +714,60 @@ void FtlSignalStrategy::Core::HandleHttpStatusError(
     registration_manager_->SignOut();
   }
   Disconnect();
+}
+
+bool FtlSignalStrategy::Core::IsSessionPending(const std::string& sid) const {
+  for (const auto& pair : outbound_request_to_sid_) {
+    if (pair.second == sid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+SignalingFormat FtlSignalStrategy::Core::GetFormatForMessage(
+    const JingleMessage& message) {
+  // For outbound session-initiate, we determine if we want to start
+  // negotiation. Gated by send_protobuf_in_initiate_.
+  if (message.action() == JingleMessage::ActionType::kSessionInitiate) {
+    return send_protobuf_in_initiate_ ? SignalingFormat::BOTH
+                                      : SignalingFormat::XML;
+  }
+  // For other messages, use the negotiated format for the session.
+  auto it = session_formats_.Get(message.sid);
+  if (it != session_formats_.end()) {
+    return it->second;
+  }
+
+  if (IsSessionPending(message.sid)) {
+    // If the session is pending negotiation, we don't know the format yet.
+    // Subsequent non-initiate messages must never be sent in BOTH format;
+    // default to PROTOBUF if we initiated with PROTOBUF/BOTH, otherwise XML.
+    VLOG(1) << "Session " << message.sid
+            << " is pending negotiation. Defaulting to "
+            << (send_protobuf_in_initiate_ ? "PROTOBUF" : "XML");
+    return send_protobuf_in_initiate_ ? SignalingFormat::PROTOBUF
+                                      : SignalingFormat::XML;
+  }
+
+  LOG(WARNING) << "No signaling format negotiated for session " << message.sid
+               << ". Defaulting to XML.";
+  return SignalingFormat::XML;
+}
+
+SignalingFormat FtlSignalStrategy::Core::GetFormatForMessage(
+    const JingleMessageReply& reply) {
+  // Use the same format as the incoming request we are replying to, and
+  // erase the entry to prevent leaks.
+  auto it = incoming_request_formats_.Peek(reply.message_id);
+  if (it != incoming_request_formats_.end()) {
+    SignalingFormat format = it->second;
+    incoming_request_formats_.Erase(it);
+    return format;
+  }
+  LOG(WARNING) << "No signaling format recorded for incoming request "
+               << reply.message_id << ". Defaulting to XML.";
+  return SignalingFormat::XML;
 }
 
 FtlSignalStrategy::FtlSignalStrategy(
@@ -557,6 +836,10 @@ void FtlSignalStrategy::AddFtlListener(FtlListener* listener) {
 
 void FtlSignalStrategy::RemoveFtlListener(FtlListener* listener) {
   core_->RemoveFtlListener(listener);
+}
+
+void FtlSignalStrategy::SetSendProtobufInInitiate(bool send) {
+  core_->SetSendProtobufInInitiate(send);
 }
 
 bool FtlSignalStrategy::SendMessage(JingleMessage&& message) {

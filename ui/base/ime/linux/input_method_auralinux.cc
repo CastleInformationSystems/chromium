@@ -64,8 +64,9 @@ LinuxInputMethodContext* InputMethodAuraLinux::GetContextForTesting() {
 
 ui::EventDispatchDetails InputMethodAuraLinux::DispatchKeyEvent(
     ui::KeyEvent* event) {
-  DCHECK(event->type() == EventType::kKeyPressed ||
-         event->type() == EventType::kKeyReleased);
+  CHECK(event->type() == EventType::kKeyPressed ||
+            event->type() == EventType::kKeyReleased,
+        base::NotFatalUntil::M163);
   // If there's pending deadkey event, i.e. a key event which is expected to
   // trigger input method actions (like OnCommit, OnPreedit* invocation)
   // and to be dispatched from there, but not yet, dispatch the pending event
@@ -135,7 +136,7 @@ ui::EventDispatchDetails InputMethodAuraLinux::DispatchKeyEvent(
   // Forward key event to IME.
   bool filtered = false;
   {
-    suppress_non_key_input_until_ = base::TimeTicks::UnixEpoch();
+    suppress_non_key_input_until_ = base::TimeTicks();
     composition_changed_ = false;
     last_commit_result_.reset();
     result_text_ = std::nullopt;

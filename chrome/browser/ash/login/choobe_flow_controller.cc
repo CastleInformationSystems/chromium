@@ -6,11 +6,11 @@
 
 #include <vector>
 
+#include "ash/constants/ash_login_pref_names.h"
 #include "base/containers/flat_set.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/oobe_screen.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -19,7 +19,6 @@
 #include "chrome/browser/ui/webui/ash/login/drive_pinning_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/theme_selection_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/touchpad_scroll_screen_handler.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/prefs/pref_service.h"
 
 namespace ash {
@@ -159,7 +158,7 @@ void ChoobeFlowController::OnScreensSelected(PrefService& prefs,
   selected_screens_ids_.clear();
   for (const auto& screen_id : screens_ids) {
     const auto id = OobeScreenId(screen_id.GetString());
-    DCHECK(IsOptionalScreen(id));
+    CHECK(IsOptionalScreen(id), base::NotFatalUntil::M160);
     selected_screens_ids_.insert(id);
   }
 
@@ -218,7 +217,7 @@ void ChoobeFlowController::OnChoobeFlowExit() {
 }
 
 bool ChoobeFlowController::ShouldShowReturnButton(OobeScreenId screen_id) {
-  DCHECK(!selected_screens_ids_.empty());
+  CHECK(!selected_screens_ids_.empty(), base::NotFatalUntil::M160);
 
   // The return button should only be shown in the last selected screen.
   OobeScreenId last_selected_screen =
@@ -234,7 +233,8 @@ bool ChoobeFlowController::ShouldShowReturnButton(OobeScreenId screen_id) {
     return false;
   }
 
-  DCHECK(eligible_screens_ids_.find(screen_id) != eligible_screens_ids_.end());
+  CHECK(eligible_screens_ids_.find(screen_id) != eligible_screens_ids_.end(),
+        base::NotFatalUntil::M160);
 
   return true;
 }

@@ -28,15 +28,11 @@ import {TileSource} from '//resources/mojo/components/ntp_tiles/tile_source.mojo
 import {TextDirection} from '//resources/mojo/mojo/public/mojom/base/text_direction.mojom-webui.js';
 import type {Url} from '//resources/mojo/url/mojom/url.mojom-webui.js';
 
-import {MostVisitedBrowserProxy} from './browser_proxy.js';
 import {getCss} from './most_visited.css.js';
 import {getHtml} from './most_visited.html.js';
-import type {MostVisitedInfo, MostVisitedPageCallbackRouter, MostVisitedPageHandlerRemote, MostVisitedTheme, MostVisitedTile} from './most_visited.mojom-webui.js';
+import {browserProxyFactory} from './most_visited.mojom-webui.js';
+import type {BrowserProxy, MostVisitedInfo, MostVisitedTheme, MostVisitedTile} from './most_visited.mojom-webui.js';
 import {MostVisitedWindowProxy} from './window_proxy.js';
-
-export const MAX_TILES_DEFAULT = 8;
-export const MAX_TILES_FOR_CUSTOM_LINKS = 10;
-const MAX_TILES_FOR_ENTERPRISE_SHORTCUTS = 10;
 
 function resetTilePosition(tile: HTMLElement) {
   tile.style.position = '';
@@ -70,6 +66,21 @@ function normalizeUrl(urlString: string): URL|null {
   return null;
 }
 
+// LINT.IfChange(MostVisitedMenuAction)
+export enum MostVisitedMenuAction {
+  EDIT = 0,
+  VIEW = 1,
+  REORDER = 2,
+  REMOVE = 3,
+  MAX_VALUE = REMOVE,
+}
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:MostVisitedMenuAction)
+
+export interface AutoRemovedEventDetail {
+  message: string;
+  undo: () => void;
+}
+
 const MostVisitedElementBase = I18nMixinLit(CrLitElement);
 
 export interface MostVisitedElement {
@@ -100,6 +111,19 @@ export class MostVisitedElement extends MostVisitedElementBase {
   static override get properties() {
     return {
       theme: {type: Object},
+      /**
+       * If true, disables editing/removing shortcuts, hides action buttons and
+       * the add shortcut button, and prevents tile dragging.
+       */
+      nonEditable: {
+        type: Boolean,
+        reflect: true,
+      },
+      /** If true, hides the text title under each tile/button. */
+      hideTitle: {
+        type: Boolean,
+        reflect: true,
+      },
       /**
        * If true, renders MV tiles in a single row up to 10 columns wide.
        * If false, renders MV tiles in up to 2 rows up to 5 columns wide.
@@ -162,14 +186,20 @@ export class MostVisitedElement extends MostVisitedElementBase {
       maxTiles_: {type: Number, state: true},
       maxVisibleTiles_: {type: Number, state: true},
       showAdd_: {type: Boolean, state: true},
-      showToastButtons_: {type: Boolean, state: true},
       maxVisibleColumnCount_: {type: Number, state: true},
       tiles_: {type: Array, state: true},
-      toastContent_: {type: String, state: true},
       toastSource_: {type: Number, state: true},
 
       expandableTilesEnabled: {type: Boolean, reflect: true},
-      maxTilesBeforeShowMore: {type: Number, reflect: true},
+      shortcutsReorderEnabled: {type: Boolean, reflect: true},
+      maxTilesInCollapsedState: {type: Number, reflect: true},
+      maxShortcutsInExpandedState: {type: Number, reflect: true},
+      maxMostVisitedTilesInExpandedState: {type: Number, reflect: true},
+      maxEnterpriseShortcuts: {type: Number, reflect: true},
+      /**
+       * If greater than 0, caps the total number of tiles to this value.
+       */
+      maxTiles: {type: Number, reflect: true},
       showAll_: {type: Boolean, state: true},
       showShowMore_: {type: Boolean, state: true},
       showShowLess_: {type: Boolean, state: true},
@@ -178,17 +208,34 @@ export class MostVisitedElement extends MostVisitedElementBase {
         type: Boolean,
         reflect: true,
       },
+      inReorderMode_: {type: Boolean, reflect: true},
+      /**
+       * The width of the element's container. If null, the window's width is
+       * used for calculating the number of MVTs per row.
+       */
+      containerWidth: {type: Number},
+
+      reorderAnnouncement_: {type: String, state: true},
     };
   }
 
   accessor theme: MostVisitedTheme|null = null;
+  accessor nonEditable: boolean = false;
+  accessor hideTitle: boolean = false;
   accessor reflowOnOverflow: boolean = false;
   accessor singleRow: boolean = false;
   accessor expandableTilesEnabled: boolean = false;
-  accessor maxTilesBeforeShowMore: number = 0;
+  accessor shortcutsReorderEnabled: boolean = false;
+  accessor maxTilesInCollapsedState: number = 6;
+  accessor maxShortcutsInExpandedState: number = 10;
+  accessor maxMostVisitedTilesInExpandedState: number = 8;
+  accessor maxEnterpriseShortcuts: number = 10;
+  accessor maxTiles: number = 0;
+  accessor containerWidth: number|null = null;
   private accessor showAll_: boolean = false;
   protected accessor showShowMore_: boolean = false;
   protected accessor showShowLess_: boolean = false;
+  protected accessor inReorderMode_: boolean = false;
   protected accessor useWhiteTileIcon_: boolean = false;
   protected accessor columnCount_: number = 3;
   protected accessor rowCount_: number = 1;
@@ -212,11 +259,12 @@ export class MostVisitedElement extends MostVisitedElementBase {
   protected accessor showAdd_: boolean = false;
   private accessor maxVisibleColumnCount_: number = 0;
   protected accessor tiles_: MostVisitedTile[] = [];
-  protected accessor toastSource_: TileSource = TileSource.CUSTOM_LINKS;
+  private accessor toastSource_: TileSource = TileSource.CUSTOM_LINKS;
   protected accessor visible_: boolean = false;
+  protected accessor reorderAnnouncement_: string = '';
   private adding_: boolean = false;
-  private callbackRouter_: MostVisitedPageCallbackRouter;
-  private pageHandler_: MostVisitedPageHandlerRemote;
+  private isTileMoveInProgress_: boolean = false;
+  private browserProxy_: BrowserProxy;
   private windowProxy_: MostVisitedWindowProxy;
   private actionMenuTargetIndex_: number = -1;
   private dragOffset_: {x: number, y: number}|null;
@@ -228,6 +276,9 @@ export class MostVisitedElement extends MostVisitedElementBase {
   private prefetchTimer_: null|ReturnType<typeof setTimeout> = null;
   private preconnectTimer_: null|ReturnType<typeof setTimeout> = null;
   private dragImage_: HTMLImageElement;
+  private mostVisitedHighDpiFaviconsEnabled_: boolean =
+      loadTimeData.getBoolean('mostVisitedHighDpiFaviconsEnabled');
+  private reorderAnnouncementTimeout_: number|null = null;
 
   private accessor info_: MostVisitedInfo|null = null;
 
@@ -240,9 +291,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
     performance.mark('most-visited-creation-start');
     super();
 
-    this.callbackRouter_ = MostVisitedBrowserProxy.getInstance().callbackRouter;
-
-    this.pageHandler_ = MostVisitedBrowserProxy.getInstance().handler;
+    this.browserProxy_ = browserProxyFactory.getInstance();
 
     this.windowProxy_ = MostVisitedWindowProxy.getInstance();
 
@@ -269,28 +318,31 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
     this.onSingleRowChange_();
 
-    this.callbackRouter_.setMostVisitedInfo.addListener(
-        (info: MostVisitedInfo) => {
-          performance.measure('most-visited-mojo', 'most-visited-mojo-start');
-          this.info_ = info;
+    this.browserProxy_.callbackRouter.setMostVisitedInfo.addListener(info => {
+      performance.measure('most-visited-mojo', 'most-visited-mojo-start');
+      this.info_ = info;
+    });
+
+    this.browserProxy_.callbackRouter.onMostVisitedTilesAutoRemoval.addListener(
+        () => {
+          this.autoRemovalToast_();
         });
 
-    this.callbackRouter_.onMostVisitedTilesAutoRemoval.addListener(() => {
-      this.autoRemovalToast_();
-    });
-
-    this.pageHandler_.getMostVisitedExpandedState().then(({isExpanded}) => {
-      this.showAll_ = isExpanded;
-    });
+    this.browserProxy_.handler.getMostVisitedExpandedState().then(
+        ({isExpanded}) => {
+          this.showAll_ = isExpanded;
+        });
     performance.mark('most-visited-mojo-start');
     this.eventTracker_.add(document, 'visibilitychange', () => {
       // This updates the most visited tiles every time the NTP tab gets
       // activated.
       if (document.visibilityState === 'visible') {
-        this.pageHandler_.updateMostVisitedInfo();
+        this.browserProxy_.handler.updateMostVisitedInfo();
       }
     });
-    this.pageHandler_.updateMostVisitedInfo();
+    this.eventTracker_.add(
+        document, 'click', (e: MouseEvent) => this.onDocumentClick_(e));
+    this.browserProxy_.handler.updateMostVisitedInfo();
     FocusOutlineManager.forDocument(document);
   }
 
@@ -300,6 +352,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
     this.eventTracker_.removeAll();
     this.ownerDocument.removeEventListener(
         'keydown', this.boundOnDocumentKeyDown_);
+    this.clearReorderAnnouncementTimeout_();
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
@@ -313,15 +366,19 @@ export class MostVisitedElement extends MostVisitedElementBase {
       this.isDark_ = this.computeIsDark_();
     }
 
-    if (changedPrivateProperties.has('info_') && this.info_ !== null) {
+    // Re-slice `tiles_` when `maxTiles` updates dynamically.
+    if ((changedPrivateProperties.has('info_') ||
+         changedProperties.has('maxTiles')) &&
+        this.info_ !== null) {
       this.visible_ = this.info_.visible;
       this.customLinksEnabled_ = this.info_.customLinksEnabled;
       this.enterpriseShortcutsEnabled_ = this.info_.enterpriseShortcutsEnabled;
-      this.maxTiles_ = (this.customLinksEnabled_ ? MAX_TILES_FOR_CUSTOM_LINKS :
-                                                   MAX_TILES_DEFAULT) +
-          (this.enterpriseShortcutsEnabled_ ?
-               MAX_TILES_FOR_ENTERPRISE_SHORTCUTS :
-               0);
+      const totalMax =
+          (this.customLinksEnabled_ ? this.maxShortcutsInExpandedState :
+                                      this.maxMostVisitedTilesInExpandedState) +
+          (this.enterpriseShortcutsEnabled_ ? this.maxEnterpriseShortcuts : 0);
+      this.maxTiles_ =
+          this.maxTiles > 0 ? Math.min(this.maxTiles, totalMax) : totalMax;
       this.tiles_ = this.info_.tiles.slice(0, this.maxTiles_);
     }
 
@@ -363,7 +420,8 @@ export class MostVisitedElement extends MostVisitedElementBase {
     const changedPrivateProperties =
         changedProperties as Map<PropertyKey, unknown>;
 
-    if (changedProperties.has('singleRow')) {
+    if (changedProperties.has('singleRow') ||
+        changedProperties.has('containerWidth')) {
       this.onSingleRowChange_();
     }
 
@@ -381,7 +439,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
   // Adds "force-hover" class to the tile element positioned at `index`.
   private enableForceHover_(index: number) {
-    this.tileElements_[index]!.classList.add('force-hover');
+    this.tileElements_[index]?.classList.add('force-hover');
   }
 
   private clearForceHover_() {
@@ -395,11 +453,11 @@ export class MostVisitedElement extends MostVisitedElementBase {
     const shortcutCount = this.tiles_ ? this.tiles_.length : 0;
     const canShowAdd = this.expandableTilesEnabled ?
         this.showAdd_ :
-        this.maxTiles_ > shortcutCount;
+        !this.nonEditable && this.maxTiles_ > shortcutCount;
     const canShowShowMore = this.expandableTilesEnabled && this.showShowMore_;
     const canShowShowLess = this.expandableTilesEnabled && this.showShowLess_;
     const visibleShortcutCount =
-        canShowShowMore ? this.maxTilesBeforeShowMore + 1 : shortcutCount;
+        canShowShowMore ? this.maxTilesInCollapsedState : shortcutCount;
     const totalTileCount = visibleShortcutCount + (canShowAdd ? 1 : 0) +
         (canShowShowMore || canShowShowLess ? 1 : 0);
     const columnCount = totalTileCount <= this.maxVisibleColumnCount_ ?
@@ -418,7 +476,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
     if (this.reflowOnOverflow && this.tiles_) {
       const visibleShortcutCount =
           this.expandableTilesEnabled && this.showShowMore_ ?
-          this.maxTilesBeforeShowMore + 1 :
+          this.maxTilesInCollapsedState :
           this.tiles_.length;
       return Math.ceil(
           (visibleShortcutCount + (this.showAdd_ ? 1 : 0) +
@@ -436,7 +494,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
   private computeMaxVisibleTiles_(): number {
     if (this.expandableTilesEnabled && this.showShowMore_) {
-      return this.maxTilesBeforeShowMore + 1;
+      return this.maxTilesInCollapsedState;
     }
 
     if (this.reflowOnOverflow) {
@@ -447,7 +505,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
   }
 
   private computeShowAdd_(): boolean {
-    if (this.showShowMore_) {
+    if (this.nonEditable || this.showShowMore_) {
       return false;
     }
     if (!this.customLinksEnabled_) {
@@ -461,29 +519,29 @@ export class MostVisitedElement extends MostVisitedElementBase {
     return this.tiles_.length < (this.expandableTilesEnabled && this.showAll_ ?
                                      this.maxTiles_ :
                                      this.maxVisibleTiles_) &&
-        customLinkTilesCount < MAX_TILES_FOR_CUSTOM_LINKS;
+        customLinkTilesCount < this.maxShortcutsInExpandedState;
   }
 
   private computeShowShowMore_(): boolean {
     return this.expandableTilesEnabled && !this.showAll_ && this.tiles_ &&
-        this.tiles_.length > this.maxTilesBeforeShowMore;
+        this.tiles_.length >= this.maxTilesInCollapsedState;
   }
 
   private computeShowShowLess_(): boolean {
     return this.expandableTilesEnabled && this.showAll_ && this.tiles_ &&
-        this.tiles_.length > this.maxTilesBeforeShowMore;
+        this.tiles_.length >= this.maxTilesInCollapsedState;
   }
 
   protected async onShowMoreClick_() {
     this.showAll_ = true;
-    this.pageHandler_.setMostVisitedExpandedState(this.showAll_);
+    this.browserProxy_.handler.setMostVisitedExpandedState(this.showAll_);
     await this.updateComplete;
-    this.tileFocus_(this.maxTilesBeforeShowMore + 1);
+    this.tileFocus_(this.maxTilesInCollapsedState);
   }
 
   protected async onShowLessClick_() {
     this.showAll_ = false;
-    this.pageHandler_.setMostVisitedExpandedState(this.showAll_);
+    this.browserProxy_.handler.setMostVisitedExpandedState(this.showAll_);
     await this.updateComplete;
     this.$.showMore.focus();
   }
@@ -617,7 +675,8 @@ export class MostVisitedElement extends MostVisitedElementBase {
             this.tiles_.filter(t => this.isFromEnterpriseShortcut_(t.source))
                 .length;
       }
-      this.pageHandler_.reorderMostVisitedTile(draggingTile, newDropIndex);
+      this.browserProxy_.handler.reorderMostVisitedTile(
+          draggingTile, newDropIndex);
 
       // Remove the "dragging" class here to prevent flickering.
       dragElement.classList.remove('dragging');
@@ -723,7 +782,10 @@ export class MostVisitedElement extends MostVisitedElementBase {
   protected getFaviconUrl_(url: Url): string {
     const faviconUrl = new URL('chrome://favicon2/');
     faviconUrl.searchParams.set('size', '24');
-    faviconUrl.searchParams.set('scaleFactor', '1x');
+    const scaleFactor = this.mostVisitedHighDpiFaviconsEnabled_ ?
+        `${window.devicePixelRatio || 1}x` :
+        '1x';
+    faviconUrl.searchParams.set('scaleFactor', scaleFactor);
     faviconUrl.searchParams.set('showFallbackMonogram', '');
     faviconUrl.searchParams.set('pageUrl', url);
     return faviconUrl.href;
@@ -755,20 +817,33 @@ export class MostVisitedElement extends MostVisitedElementBase {
       return;
     }
     this.mediaEventTracker_.removeAll();
-    const queryLists: MediaQueryList[] = [];
-    const updateCount = () => {
-      const index = queryLists.findIndex(listener => listener.matches);
-      this.maxVisibleColumnCount_ =
-          3 + (index > -1 ? queryLists.length - index : 0);
-    };
+    const tileSize =
+        parseInt(
+            getComputedStyle(this).getPropertyValue('--most-visited-tile-size'),
+            10) ||
+        112;
     const maxColumnCount = this.singleRow ? 10 : 5;
-    for (let i = maxColumnCount; i >= 4; i--) {
-      const query = `(min-width: ${112 * (i + 1)}px)`;
-      const queryList = this.windowProxy_.matchMedia(query);
-      this.mediaEventTracker_.add(queryList, 'change', updateCount);
-      queryLists.push(queryList);
+    if (this.containerWidth !== null) {
+      // Same breakpoints as the media queries below: N columns need a width of
+      // at least N + 1 tiles.
+      this.maxVisibleColumnCount_ = Math.min(
+          maxColumnCount,
+          Math.max(3, Math.floor(this.containerWidth / tileSize) - 1));
+    } else {
+      const queryLists: MediaQueryList[] = [];
+      const updateCount = () => {
+        const index = queryLists.findIndex(listener => listener.matches);
+        this.maxVisibleColumnCount_ =
+            3 + (index > -1 ? queryLists.length - index : 0);
+      };
+      for (let i = maxColumnCount; i >= 4; i--) {
+        const query = `(min-width: ${tileSize * (i + 1)}px)`;
+        const queryList = this.windowProxy_.matchMedia(query);
+        this.mediaEventTracker_.add(queryList, 'change', updateCount);
+        queryLists.push(queryList);
+      }
+      updateCount();
     }
-    updateCount();
   }
 
   protected onAddClick_() {
@@ -810,7 +885,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
     const backKey = this.isRtl_ ? 'ArrowRight' : 'ArrowLeft';
     if (e.key === backKey || e.key === 'ArrowUp') {
-      this.tileFocus_(this.maxTilesBeforeShowMore);
+      this.tileFocus_(this.maxTilesInCollapsedState - 1);
     }
   }
 
@@ -842,6 +917,31 @@ export class MostVisitedElement extends MostVisitedElementBase {
     this.adding_ = false;
   }
 
+  protected onDialogKeydown_(e: KeyboardEvent) {
+    if (e.key !== 'Tab') {
+      return;
+    }
+
+    const focusable = Array.from(this.$.dialog.querySelectorAll<HTMLElement>(
+        'cr-input, cr-button:not([disabled]):not([hidden])'));
+
+    if (focusable.length === 0) {
+      return;
+    }
+
+    const firstEl = focusable[0]!;
+    const lastEl = focusable[focusable.length - 1]!;
+    const path = e.composedPath();
+
+    if (e.shiftKey && path.includes(firstEl)) {
+      e.preventDefault();
+      lastEl.focus();
+    } else if (!e.shiftKey && path.includes(lastEl)) {
+      e.preventDefault();
+      firstEl.focus();
+    }
+  }
+
   protected onDialogTileUrlBlur_() {
     if (this.dialogTileUrl_.length > 0 &&
         (normalizeUrl(this.dialogTileUrl_) === null ||
@@ -860,7 +960,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
   }
 
   protected onDocumentKeyDown_(e: KeyboardEvent) {
-    if (e.altKey || e.shiftKey) {
+    if (this.nonEditable || e.altKey || e.shiftKey) {
       return;
     }
 
@@ -873,6 +973,9 @@ export class MostVisitedElement extends MostVisitedElementBase {
   }
 
   protected onDragstart_(e: DragEvent) {
+    if (this.nonEditable) {
+      return;
+    }
     const item = this.tiles_[this.getCurrentTargetIndex_(e)]!;
     assert(item);
     if (!this.customLinksEnabled_ &&
@@ -894,12 +997,15 @@ export class MostVisitedElement extends MostVisitedElementBase {
       this.dragOver_(e.x, e.y);
     };
 
-    const drop = (e: DragEvent) => {
+    const drop = async (e: DragEvent) => {
       this.drop_(e.x, e.y);
 
       const dropIndex = getHitIndex(this.tileRects_, e.x, e.y);
       if (dropIndex !== -1) {
-        this.enableForceHover_(dropIndex);
+        await this.updateComplete;
+        if (this.reordering_) {
+          this.enableForceHover_(dropIndex);
+        }
       }
     };
 
@@ -932,6 +1038,19 @@ export class MostVisitedElement extends MostVisitedElementBase {
     this.dialogTileUrl_ = tile.url;
     this.dialogTileUrlInvalid_ = false;
     this.$.dialog.showModal();
+    this.recordMenuAction_(
+        isReadonly ? MostVisitedMenuAction.VIEW : MostVisitedMenuAction.EDIT);
+  }
+
+  protected async onReorderClick_() {
+    this.$.actionMenu.close();
+    this.inReorderMode_ = true;
+    await this.updateComplete;
+    await new Promise(requestAnimationFrame);
+    if (this.inReorderMode_) {
+      this.tileFocus_(this.actionMenuTargetIndex_);
+    }
+    this.recordMenuAction_(MostVisitedMenuAction.REORDER);
   }
 
   protected onRestoreDefaultsClick_() {
@@ -939,13 +1058,14 @@ export class MostVisitedElement extends MostVisitedElementBase {
       return;
     }
     this.$.toastManager.hide();
-    this.pageHandler_.restoreMostVisitedDefaults(this.toastSource_);
+    this.browserProxy_.handler.restoreMostVisitedDefaults(this.toastSource_);
   }
 
   protected async onRemoveClick_() {
     this.$.actionMenu.close();
     await this.tileRemove_(this.actionMenuTargetIndex_);
     this.actionMenuTargetIndex_ = -1;
+    this.recordMenuAction_(MostVisitedMenuAction.REMOVE);
   }
 
   protected async onSaveClick_() {
@@ -961,15 +1081,16 @@ export class MostVisitedElement extends MostVisitedElementBase {
     }
     if (this.adding_) {
       const {success} =
-          await this.pageHandler_.addMostVisitedTile(newUrl, newTitle);
+          await this.browserProxy_.handler.addMostVisitedTile(newUrl, newTitle);
       this.toast_(
           success ? 'linkAddedMsg' : 'linkCantCreate', success,
           TileSource.TOP_SITES);
     } else {
       const oldTile = this.tiles_[this.actionMenuTargetIndex_]!;
       if (oldTile.url !== newUrl || oldTile.title !== newTitle) {
-        const {success} = await this.pageHandler_.updateMostVisitedTile(
-            oldTile, newUrl, newTitle);
+        const {success} =
+            await this.browserProxy_.handler.updateMostVisitedTile(
+                oldTile, newUrl, newTitle);
         this.toast_(
             success ? 'linkEditedMsg' : 'linkCantEdit', success,
             oldTile.source);
@@ -1007,15 +1128,73 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
     e.preventDefault();  // Prevents default browser action (navigation).
 
+    if (this.inReorderMode_) {
+      return;
+    }
+
     const index = this.getCurrentTargetIndex_(e);
     const item = this.tiles_[index]!;
-    this.pageHandler_.onMostVisitedTileNavigation(
+    this.browserProxy_.handler.onMostVisitedTileNavigation(
         item, index, e.button || 0, e.altKey, e.ctrlKey, e.metaKey, e.shiftKey);
   }
 
-  protected onTileKeydown_(e: KeyboardEvent) {
+  protected async onTileKeydown_(e: KeyboardEvent) {
     if (hasKeyModifiers(e)) {
       return;
+    }
+
+    if (this.shortcutsReorderEnabled && this.inReorderMode_) {
+      if (!this.isReorderModeKey_(e.key)) {
+        return;
+      }
+
+      if (e.key === 'Escape' || e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const targetIndex = this.actionMenuTargetIndex_;
+        await this.exitReorderMode_();
+        this.tileElements_[targetIndex]
+            ?.querySelector<HTMLElement>('#actionMenuButton')
+            ?.focus();
+        return;
+      }
+
+      if (this.isTileMoveInProgress_) {
+        return;
+      }
+
+      // Handle reordering key events.
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const visibleTileCount = this.tileElements_.length;
+        if (visibleTileCount <= 1) {
+          return;
+        }
+        this.isTileMoveInProgress_ = true;
+        const currentIndex = this.actionMenuTargetIndex_;
+        const isForward = e.key === (this.isRtl_ ? 'ArrowLeft' : 'ArrowRight');
+        const direction = isForward ? 1 : -1;
+        const newIndex =
+            (currentIndex + direction + visibleTileCount) % visibleTileCount;
+
+        const [selectedTile] = this.tiles_.splice(currentIndex, 1);
+        assert(selectedTile);
+        this.tiles_.splice(newIndex, 0, selectedTile);
+        this.requestUpdate();
+
+        this.browserProxy_.handler.reorderMostVisitedTile(
+            selectedTile, newIndex);
+
+        this.actionMenuTargetIndex_ = newIndex;
+        await this.updateComplete;
+        if (this.inReorderMode_) {
+          this.tileFocus_(newIndex);
+          this.announceReorder_(this.i18n(
+              'shortcutMovedA11y', htmlEscape(selectedTile.title), newIndex + 1,
+              visibleTileCount));
+        }
+        this.isTileMoveInProgress_ = false;
+        return;
+      }
     }
 
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' &&
@@ -1025,14 +1204,16 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
     const index = this.getCurrentTargetIndex_(e);
     if (e.key === 'Delete') {
-      this.tileRemove_(index);
+      if (!this.nonEditable) {
+        this.tileRemove_(index);
+      }
       return;
     }
 
     const advanceKey = this.isRtl_ ? 'ArrowLeft' : 'ArrowRight';
     const delta = (e.key === advanceKey || e.key === 'ArrowDown') ? 1 : -1;
     const newIndex = Math.max(0, index + delta);
-    if (this.showShowMore_ && newIndex === this.maxTilesBeforeShowMore + 1) {
+    if (this.showShowMore_ && newIndex === this.maxTilesInCollapsedState) {
       this.$.showMore.focus();
     } else {
       this.tileFocus_(newIndex);
@@ -1053,14 +1234,14 @@ export class MostVisitedElement extends MostVisitedElementBase {
     if (loadTimeData.getBoolean('prerenderOnPressEnabled') &&
         loadTimeData.getInteger('preconnectStartTimeThreshold') >= 0) {
       this.preconnectTimer_ = setTimeout(() => {
-        this.pageHandler_.preconnectMostVisitedTile(item);
+        this.browserProxy_.handler.preconnectMostVisitedTile(item);
       }, loadTimeData.getInteger('preconnectStartTimeThreshold'));
     }
 
     if (loadTimeData.getBoolean('prefetchTriggerEnabled') &&
         loadTimeData.getInteger('prefetchStartTimeThreshold') >= 0) {
       this.prefetchTimer_ = setTimeout(() => {
-        this.pageHandler_.prefetchMostVisitedTile(item);
+        this.browserProxy_.handler.prefetchMostVisitedTile(item);
       }, loadTimeData.getInteger('prefetchStartTimeThreshold'));
     }
   }
@@ -1077,9 +1258,9 @@ export class MostVisitedElement extends MostVisitedElementBase {
       // ahead of prerender, and the duplicate prefetch requests will be
       // prevented at `StartPrefetch`.
       if (loadTimeData.getBoolean('prefetchTriggerEnabled')) {
-        this.pageHandler_.prefetchMostVisitedTile(item);
+        this.browserProxy_.handler.prefetchMostVisitedTile(item);
       }
-      this.pageHandler_.prerenderMostVisitedTile(item);
+      this.browserProxy_.handler.prerenderMostVisitedTile(item);
     }
   }
 
@@ -1098,7 +1279,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
     }
 
     if (loadTimeData.getBoolean('prerenderOnPressEnabled')) {
-      this.pageHandler_.cancelPrerender();
+      this.browserProxy_.handler.cancelPrerender();
     }
   }
 
@@ -1107,12 +1288,12 @@ export class MostVisitedElement extends MostVisitedElementBase {
       return false;
     }
     this.$.toastManager.hide();
-    this.pageHandler_.undoMostVisitedTileAction(this.toastSource_);
+    this.browserProxy_.handler.undoMostVisitedTileAction(this.toastSource_);
     return true;
   }
 
   protected onTouchstart_(e: TouchEvent) {
-    if (this.reordering_) {
+    if (this.nonEditable || this.reordering_) {
       return;
     }
     const item = this.tiles_[this.getCurrentTargetIndex_(e)]!;
@@ -1162,10 +1343,10 @@ export class MostVisitedElement extends MostVisitedElementBase {
   }
 
   private autoRemovalToast_() {
-    this.fire('most-visited-auto-removed', {
+    this.fire<AutoRemovedEventDetail>('most-visited-auto-removed', {
       message: loadTimeData.getString('shortcutsInactivityRemovalMsg'),
       undo: () => {
-        this.pageHandler_.undoMostVisitedAutoRemoval();
+        this.browserProxy_.handler.undoMostVisitedAutoRemoval();
       },
     });
   }
@@ -1177,7 +1358,7 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
   private async tileRemove_(index: number) {
     const tile = this.tiles_[index]!;
-    this.pageHandler_.deleteMostVisitedTile(tile);
+    this.browserProxy_.handler.deleteMostVisitedTile(tile);
     // Do not show the toast buttons when a query tile is removed unless it is
     // a custom link. Removal is not reversible for non custom link query tiles.
     this.toast_(
@@ -1191,10 +1372,63 @@ export class MostVisitedElement extends MostVisitedElementBase {
     this.tileFocus_(index);
   }
 
+  private async exitReorderMode_() {
+    this.inReorderMode_ = false;
+    this.reordering_ = false;
+    this.actionMenuTargetIndex_ = -1;
+    this.clearReorderAnnouncement_();
+    await this.updateComplete;
+  }
+
+  private isReorderModeKey_(key: string): boolean {
+    return key === 'Escape' || key === 'Enter' || key === 'ArrowLeft' ||
+        key === 'ArrowRight' || key === 'Tab';
+  }
+
+  private async onDocumentClick_(e: MouseEvent) {
+    if (!this.inReorderMode_) {
+      return;
+    }
+
+    if (!e.composedPath().includes(this.$.container)) {
+      await this.exitReorderMode_();
+    }
+  }
+
+  private clearReorderAnnouncementTimeout_() {
+    if (this.reorderAnnouncementTimeout_ !== null) {
+      clearTimeout(this.reorderAnnouncementTimeout_);
+      this.reorderAnnouncementTimeout_ = null;
+    }
+  }
+
+  private clearReorderAnnouncement_() {
+    this.clearReorderAnnouncementTimeout_();
+    // Clear to guarantee a DOM mutation if consecutive messages are similar.
+    this.reorderAnnouncement_ = '';
+  }
+
+  private announceReorder_(message: string) {
+    this.clearReorderAnnouncement_();
+
+    this.reorderAnnouncementTimeout_ = setTimeout(() => {
+      this.reorderAnnouncement_ = message;
+      this.reorderAnnouncementTimeout_ = null;
+    }, 100);
+  }
+
+  private recordMenuAction_(action: MostVisitedMenuAction) {
+    if (chrome.metricsPrivate) {
+      chrome.metricsPrivate.recordEnumerationValue(
+          'NewTabPage.MostVisited.MenuAction', action,
+          MostVisitedMenuAction.MAX_VALUE + 1);
+    }
+  }
+
   protected onTilesRendered_() {
     performance.measure('most-visited-rendered');
     assert(this.maxVisibleTiles_ > 0);
-    this.pageHandler_.onMostVisitedTilesRendered(
+    this.browserProxy_.handler.onMostVisitedTilesRendered(
         this.tiles_.slice(0, this.maxVisibleTiles_), this.windowProxy_.now());
   }
 
@@ -1208,6 +1442,13 @@ export class MostVisitedElement extends MostVisitedElementBase {
 
   protected getRemoveButtonText_(title: string): string {
     return this.i18n('linkRemoveA11y', htmlEscape(title));
+  }
+
+  protected getTileAriaLabel_(title: string): string {
+    if (this.shortcutsReorderEnabled && this.inReorderMode_) {
+      return this.i18n('shortcutReorderA11y', htmlEscape(title));
+    }
+    return title;
   }
 
   protected isFromEnterpriseShortcut_(source: number) {

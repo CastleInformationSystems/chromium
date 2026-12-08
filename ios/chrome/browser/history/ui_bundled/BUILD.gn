@@ -13,8 +13,8 @@ if (enable_swift_cxx_interop) {
     swift_cxx_import("cxx_imports") {
       # TODO(crbug.com/451945291): Use a shim layer instead of the direct
       # dependency to C++ files.
-      sources = [ "//ios/chrome/browser/menu/ui_bundled/menu_histograms.h" ]
-      public_deps = [ "//ios/chrome/browser/menu/ui_bundled:menu_action_type" ]
+      sources = [ "//ios/chrome/browser/menu/public/menu_histograms.h" ]
+      public_deps = [ "//ios/chrome/browser/menu/public" ]
     }
 
     swift_source_set("swift_coordinator") {
@@ -52,16 +52,16 @@ source_set("coordinator_factory") {
         "//ios/chrome/common/swift:features",
       ]
 
-      # TODO(crbug.com/456806155): Find a better solution to suppress errors from
-      # chromium clang on headers that come from the iOS SDK. Ideally, we'd want
-      # a suppression that is inherited implicitly from swift_source_set
-      # dependencies. Unfortunately, the gn language does not allow child targets
-      # to do things like `invoker.configs -= [...]`. Also, we'd ideally want a
-      # suppression that is scoped to just the SDK headers rather than the entire
-      # target that includes the headers. We can't use the
+      # TODO(crbug.com/456806155): Find a better solution to suppress errors
+      # from chromium clang on headers that come from the iOS SDK. Ideally, we'd
+      # want a suppression that is inherited implicitly from swift_source_set
+      # dependencies. Unfortunately, the gn language does not allow child
+      # targets to do things like `invoker.configs -= [...]`. Also, we'd ideally
+      # want a suppression that is scoped to just the SDK headers rather than
+      # the entire target that includes the headers. We can't use the
       # "build/config/compiler:no_chromium_code" config to solve this problem
-      # because we don't have any build targets that have the SDK headers as direct
-      # sources.
+      # because we don't have any build targets that have the SDK headers as
+      # direct sources.
       if (is_clang) {
         configs -= [ "//build/config/clang:find_bad_constructs" ]
       }
@@ -88,6 +88,7 @@ source_set("coordinator") {
     "//base",
     "//components/browser_sync",
     "//components/history/core/browser",
+    "//components/sync_device_info",
     "//ios/chrome/browser/favicon/model",
     "//ios/chrome/browser/history/model",
     "//ios/chrome/browser/history/ui_bundled/public",
@@ -102,6 +103,7 @@ source_set("coordinator") {
     "//ios/chrome/browser/shared/ui/table_view",
     "//ios/chrome/browser/sharing/ui_bundled",
     "//ios/chrome/browser/sync/model",
+    "//ios/chrome/browser/sync/model:device_info_sync_service_factory",
     "//ios/chrome/common/ui/favicon:favicon_constants",
   ]
   frameworks = [
@@ -162,7 +164,6 @@ source_set("ui") {
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/browser/shared/ui/list_model",
     "//ios/chrome/browser/shared/ui/table_view",
-    "//ios/chrome/browser/shared/ui/table_view:styler",
     "//ios/chrome/browser/shared/ui/table_view:utils",
     "//ios/chrome/browser/shared/ui/table_view/cells",
     "//ios/chrome/browser/shared/ui/table_view/content_configuration",
@@ -170,6 +171,7 @@ source_set("ui") {
     "//ios/chrome/browser/sync/model",
     "//ios/chrome/browser/url_loading/model",
     "//ios/chrome/browser/window_activities/model",
+    "//ios/chrome/common/ui/colors",
     "//ios/chrome/common/ui/favicon",
     "//ios/chrome/common/ui/table_view:cells_constants",
     "//ios/chrome/common/ui/util",
@@ -247,7 +249,7 @@ source_set("eg2_tests") {
     "//components/url_formatter",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/authentication/test:eg_test_support+eg2",
-    "//ios/chrome/browser/menu/ui_bundled:menu_action_type",
+    "//ios/chrome/browser/menu/public",
     "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
     "//ios/chrome/browser/popup_menu/public",
     "//ios/chrome/browser/shared/public/features",
@@ -255,6 +257,7 @@ source_set("eg2_tests") {
     "//ios/chrome/browser/signin/model:fake_system_identity",
     "//ios/chrome/common:string_util",
     "//ios/chrome/test/earl_grey:eg_test_support+eg2",
+    "//ios/testing:test_tag_registry",
     "//ios/testing/earl_grey:eg_test_support+eg2",
     "//net:test_support",
   ]

@@ -10,7 +10,6 @@
 <translation id="1022628058306505708">Moviment de la Terra</translation>
 <translation id="102432830749687801">Assegura't d'utilitzar l'aplicació Transferència de contingut de Google per moure les dades del teu compte de centre educatiu al teu compte personal abans no perdis l'accés.</translation>
 <translation id="1026212596705997935">S'està utilitzant la drecera per a <ph name="CONFLICT_ACCEL_NAME" />. Prem una drecera nova. Per substituir la drecera existent, torna a prémer aquesta.</translation>
-<translation id="1030856839388844477">Restableix l'ús de dades</translation>
 <translation id="1047095725494118091">No es pot baixar. Torna-ho a provar o reinicia el <ph name="DEVICE_TYPE" />.</translation>
 <translation id="1047458377670401304"><ph name="CPU_NAME" /> (<ph name="THREAD_COUNT" /> fils, <ph name="CPU_MAX_CLOCK_SPEED" /> GHz)</translation>
 <translation id="1047773237499189053">Hi ha una nova funció disponible. Fes servir la tecla de fletxa amunt per obtenir més informació.</translation>
@@ -44,7 +43,6 @@
 <translation id="1155154308031262006">Introdueix una indicació</translation>
 <translation id="115705039208660697">pinyes</translation>
 <translation id="1164939766849482256">Estalvi de pantalla De l'alba a la foscor</translation>
-<translation id="1167755866710282443">Obre el menú per personalitzar les claus. Arrossega el menú per moure'l.</translation>
 <translation id="1171349345463658120">llacuna de sorra</translation>
 <translation id="1174073918202301297">La drecera s'ha afegit</translation>
 <translation id="11743817593307477">Utilitza les tecles de fletxa per moure aquest control a l'acció del joc que vulguis. Utilitza la tecla Retorn per col·locar el control. Utilitza la tecla Esc per cancel·lar.</translation>
@@ -82,7 +80,6 @@
 <translation id="1308754910631152188">S'està actualitzant (<ph name="PERCENTAGE_VALUE" />% completat)</translation>
 <translation id="1309341072016605398"><ph name="MINUTES" /> minuts</translation>
 <translation id="1310380015393971138">No hi ha cap xarxa <ph name="NETWORK_NAME" /> disponible</translation>
-<translation id="131421566576084655">La data del darrer restabliment de dades no està disponible</translation>
 <translation id="1314565355471455267">VPN d'Android</translation>
 <translation id="131461803491198646">Xarxa domèstica, no itinerància</translation>
 <translation id="1327977588028644528">Passarel·la</translation>
@@ -104,7 +101,7 @@
 <translation id="1394661041439318933">La funda del dispositiu té un <ph name="BATTERY_PERCENTAGE" />% de bateria.</translation>
 <translation id="1397738625398125236">Es pot fer ping a la passarel·la</translation>
 <translation id="1398634363027580500">La latència d'HTTPS és molt alta</translation>
-<translation id="1406389211945506521">Gràcies per compartir la teva experiència. Els teus suggeriments ens ajuden a crear contingut més precís i útil.</translation>
+<translation id="1406389211945506521">Gràcies per compartir la teva experiència. Els teus comentaris ens ajuden a crear contingut més precís i útil.</translation>
 <translation id="1407069428457324124">Tema fosc</translation>
 <translation id="1413240736185167732">Error: error en el filtre</translation>
 <translation id="1416836038590872660">EAP-MD5</translation>
@@ -114,10 +111,8 @@
 <translation id="1422912431241997307">El títol s'ha editat</translation>
 <translation id="1423591390236870726">No s'ha premut la tecla <ph name="KEY_NAME" /></translation>
 <translation id="1432110487435300883">Per obtenir un resultat aproximat, divideix el valor de <ph name="CATEGORY_TEXT" /> per <ph name="CONVERSION_RATE" /></translation>
-<translation id="1435763214710588005">Restableix l'ús de dades automàticament cada mes en un dia seleccionat</translation>
 <translation id="1442433966118452622">Font de la imatge</translation>
 <translation id="1446954767133808402">safir</translation>
-<translation id="1449035143498573192">Obre a la Cerca de Google</translation>
 <translation id="1451536289672181509">El dispositiu és un teclat.</translation>
 <translation id="1452939186874918380">paraigües</translation>
 <translation id="145402479967797468">Controls de reproducció</translation>
@@ -162,7 +157,6 @@
 <translation id="1604959087182679653">Amaga la transcripció</translation>
 <translation id="160633243685262989">Previsualitza la imatge</translation>
 <translation id="1611649489706141841">avança</translation>
-<translation id="1615335640928990664">Ús de dades des de <ph name="FRIENDLY_DATE" /></translation>
 <translation id="1618566998877964907">Utilitza un tema</translation>
 <translation id="1621067168122174824">Executa la prova de càrrega</translation>
 <translation id="1622402072367425417">bombolles brillants</translation>
@@ -181,7 +175,6 @@
 <translation id="1664796644829245314">Previsualitza <ph name="PREVIEW_OBJECT" /></translation>
 <translation id="1668469839109562275">VPN integrada</translation>
 <translation id="1669047024429367828">Visibilitat</translation>
-<translation id="1670478569471758522">Més informació relacionada amb la teva selecció</translation>
 <translation id="1672499492233627739">Feed de vídeo de la càmera web</translation>
 <translation id="1676557873873341166">S'està gravant un vídeo</translation>
 <translation id="1684279041537802716">Color d'èmfasi</translation>
@@ -207,14 +200,12 @@
 <translation id="175763766237925754">Bo (<ph name="SIGNAL_STRENGTH" />)</translation>
 <translation id="1758018619400202187">EAP-TLS</translation>
 <translation id="1758459542619182298"><ph name="CONTROL_TYPE" /> <ph name="KEY_LIST" /></translation>
-<translation id="1759842336958782510">Chrome</translation>
 <translation id="1762353673362288306">Ara només pots utilitzar Eines de classe</translation>
 <translation id="1762483337755424125">Transcripció</translation>
 <translation id="1765169783255151332">Canvia de tecles ràpidament</translation>
 <translation id="1768959921651994223">Tipus d'autenticació</translation>
 <translation id="1776228893584526149">To del fons de pantalla</translation>
 <translation id="1777913922912475695">pont</translation>
-<translation id="1782199038061388045">traducció</translation>
 <translation id="1788485524395674731">El teu administrador gestiona aquesta aplicació</translation>
 <translation id="1792647875738159689">S'està cancel·lant l'escaneig</translation>
 <translation id="1801418420130173017">Desactiva el tema fosc</translation>
@@ -222,7 +213,7 @@
 <translation id="1808803439260407870">Art clàssic</translation>
 <translation id="181434555916624618">De moment, no es mostraran resultats amb persones. Prova-ho amb una altra indicació.</translation>
 <translation id="1815850098929213707">La tecla seleccionada és <ph name="KEYS" />. Toca el botó per editar el control.</translation>
-<translation id="1818174214124933000">Quan seleccionis Envia, els teus suggeriments i contingut (que es mostren més avall) s'enviaran a Google, els revisarà un equip de persones i s'utilitzaran per entrenar o millorar els nostres productes i serveis d'acord amb la <ph name="LINK_POLICY_BEGIN" />política de privadesa<ph name="LINK_POLICY_END" /> i les <ph name="LINK_TERMS_OF_SERVICE_BEGIN" />condicions del servei<ph name="LINK_TERMS_OF_SERVICE_END" /> de Google.</translation>
+<translation id="1818174214124933000">Quan seleccionis Envia, els teus comentaris i contingut (que es mostren més avall) s'enviaran a Google, els revisarà un equip de persones i s'utilitzaran per entrenar o millorar els nostres productes i serveis d'acord amb la <ph name="LINK_POLICY_BEGIN" />política de privadesa<ph name="LINK_POLICY_END" /> i les <ph name="LINK_TERMS_OF_SERVICE_BEGIN" />condicions del servei de Google<ph name="LINK_TERMS_OF_SERVICE_END" />.</translation>
 <translation id="1823120442877418684">Temes</translation>
 <translation id="1827738518074806965">Galeria d'art</translation>
 <translation id="183287940576828840">Ofensiu / No segur</translation>
@@ -253,7 +244,7 @@
 <translation id="1908234395526491708">Errors en la sol·licitud d'UDP</translation>
 <translation id="1908394185991500139">fletxa esquerra</translation>
 <translation id="1914144885717544695">divendres</translation>
-<translation id="1915960750806557358">Comparteix els teus suggeriments o descriu el problema. Assegura't de no incloure-hi informació personal, sensible ni confidencial.</translation>
+<translation id="1915960750806557358">Comparteix els teus comentaris o descriu el problema. Assegura't de no incloure-hi informació personal, sensible ni confidencial.</translation>
 <translation id="1923388006036088459">Colors d'èmfasi</translation>
 <translation id="1926611810597212636">unicorn</translation>
 <translation id="1944321879609775960">Per crear un resum, reinicia el dispositiu <ph name="DEVICE_TYPE" /></translation>
@@ -273,7 +264,6 @@
 <translation id="200669432486043882">Substitueix el fitxer</translation>
 <translation id="2006864819935886708">Connectivitat</translation>
 <translation id="2008685064673031089">Cerca principal</translation>
-<translation id="2011174342667534258">Versió de l'SDK:</translation>
 <translation id="2016697457005847575">Prova els passos de resolució de problemes</translation>
 <translation id="202500043506723828">EID</translation>
 <translation id="2045814230297767491">coberteria</translation>
@@ -315,7 +305,6 @@
 <translation id="2203272733515928691">aigües termals</translation>
 <translation id="2203642483788377106">un penya-segat</translation>
 <translation id="2208388655216963643">impressionista</translation>
-<translation id="2209788852729124853">Restableix els comptadors de trànsit</translation>
 <translation id="2212733584906323460">Resolució del nom</translation>
 <translation id="2215920961700443347">No hi ha connexió a Internet. Connecta-t'hi i torna-ho a provar.</translation>
 <translation id="2217935453350629363">Velocitat actual</translation>
@@ -354,7 +343,7 @@
 <translation id="2364498172489649528">Comprovació superada</translation>
 <translation id="2367335866686097760">Clau del mapatge de teclat</translation>
 <translation id="2380886658946992094">Legal</translation>
-<translation id="2391082728065870591">Envia un informe de suggeriments</translation>
+<translation id="2391082728065870591">Envia un informe de comentaris</translation>
 <translation id="2407209115954268704">Estat de bloqueig de la SIM</translation>
 <translation id="240798792848608143">Per obtenir la transcripció en <ph name="LANGUAGE_NAME" />, reinicia el dispositiu <ph name="DEVICE_TYPE" /></translation>
 <translation id="241419523391571119">Torna a obrir la tapa per fer la prova</translation>
@@ -368,7 +357,6 @@
 <translation id="2448312741937722512">Tipus</translation>
 <translation id="2448857983905133469">Eines de classe</translation>
 <translation id="2468124392950503650">Selecciona una indicació per crear o veure la <ph name="BEGIN_LINK_PROMPTING_GUIDE" />guia d'indicacions<ph name="END_LINK_PROMPTING_GUIDE" /></translation>
-<translation id="2472215337771558851">Utilitza Ajuda'm a escriure per crear un esborrany o polir el treball existent amb la tecnologia de la IA de Google</translation>
 <translation id="2475982808118771221">S'ha produït un error</translation>
 <translation id="2480572840229215612">crancs</translation>
 <translation id="248546197012830854">El dispositiu no té connexió. Connecta'l a la xarxa Wi-Fi per veure el contingut d'ajuda.</translation>
@@ -405,6 +393,7 @@
 <translation id="2618015542787108131">una duna de sorra</translation>
 <translation id="2619761439309613843">Actualització diària</translation>
 <translation id="2620436844016719705">Sistema</translation>
+<translation id="2626848494898563581">No es pot accedir als serveis de Google</translation>
 <translation id="2637303424821734920">DESACTIVAT: per mostrar el temps local, <ph name="BEGIN_LINK" />activa l'accés a la ubicació del sistema<ph name="END_LINK" /></translation>
 <translation id="2638662041295312666">Imatge d'inici de sessió</translation>
 <translation id="2640549051766135490">S'ha seleccionat l'àlbum <ph name="TITLE" /> <ph name="DESC" /></translation>
@@ -508,7 +497,6 @@
 <translation id="3211671540163313381">Creu direccional del mapatge de teclat</translation>
 <translation id="3217462202230355157">Comprova que el micròfon estigui connectat o prova de reiniciar el <ph name="DEVICE_TYPE" /></translation>
 <translation id="3226405216343213872">S'estan cercant escàners</translation>
-<translation id="3226657629376379887">Menú d'accions de disseny</translation>
 <translation id="3227186760713762082">Divideix el valor de <ph name="CATEGORY_TEXT" /> per <ph name="CONVERSION_RATE" /></translation>
 <translation id="3242622575335502454">art digital</translation>
 <translation id="3246869037381808805">Se suprimiran les tasques d'impressió amb una antiguitat superior a 1 dia</translation>
@@ -523,7 +511,6 @@
 <translation id="3291996639387199448">Direcció de la clau</translation>
 <translation id="3294437725009624529">Convidat</translation>
 <translation id="3303855915957856445">No s'ha trobat cap resultat de la cerca</translation>
-<translation id="3305294846493618482">més</translation>
 <translation id="3310640316857623290">La latència DNS supera significativament el llindar permès</translation>
 <translation id="3316495615885967552">S'ha completat la baixada del model de creació de títols i resums</translation>
 <translation id="3321030238473337787">Velocitat de reproducció</translation>
@@ -561,11 +548,9 @@
 <translation id="346539236881580388">Repeteix</translation>
 <translation id="3479552764303398839">Ara no</translation>
 <translation id="3484914941826596830">Mentre el microprogramari s'actualitza, no desconnectis el dispositiu extern ni apaguis l'ordinador. Pots minimitzar aquesta finestra. Aquesta actualització pot tardar uns quants minuts i és possible que, durant aquest temps, el dispositiu extern no funcioni.</translation>
-<translation id="3486220673238053218">definició</translation>
 <translation id="3487866404496702283">Comentaris sobre la funció Mahi</translation>
 <translation id="3488065109653206955">Activat parcialment</translation>
 <translation id="3492882532495507361">Oficina <ph name="OFFICE_STYLE" /> amb tons <ph name="OFFICE_COLOR" /></translation>
-<translation id="3493187369049186498">El Chromebook mesura les dades. És possible que no coincideixin amb les dades del proveïdor.</translation>
 <translation id="3502426834823382181">mostra totes les aplicacions</translation>
 <translation id="3510890413042482857">Envia <ph name="BEGIN_LINK1" />dades de traça del rendiment<ph name="END_LINK1" /></translation>
 <translation id="3517001332549868749">Actualitz. ChromeOS</translation>
@@ -573,7 +558,6 @@
 <translation id="353214771040290298">Edició finalitzada</translation>
 <translation id="3532980081107202182">Queden aproximadament <ph name="MIN_REMAINING" /> minuts</translation>
 <translation id="3533790840489634638">piscina</translation>
-<translation id="3547264467365135390">Fórmula</translation>
 <translation id="3552832331940389362">una il·lustració d'animació japonesa d'un gat assegut a la finestra mirant la pluja a la tarda</translation>
 <translation id="3557205324756024651">Identitat local (opcional)</translation>
 <translation id="3565064564551103223">IP permeses</translation>
@@ -582,6 +566,7 @@
 <translation id="3577473026931028326">S'ha produït un error. Torna-ho a provar.</translation>
 <translation id="357889014807611375">Wi‑Fi d'ús mesurat</translation>
 <translation id="3583278742022654445">Intensitat del senyal fluixa. Prova d'apropar-te a la font de senyal de la Wi-Fi.</translation>
+<translation id="3586931643579894722">Oculta els detalls</translation>
 <translation id="3588034708467091142">Comprova que tinguis connexió a Internet i torna-ho a provar.</translation>
 <translation id="3594280220611906414"><ph name="USER_FRIENDLY_APN_NAME" /> és el nom fàcil d'utilitzar de <ph name="APN_NAME" />.</translation>
 <translation id="3595596368722241419">Bateria carregada.</translation>
@@ -592,7 +577,7 @@
 <translation id="360565022852130722">La xarxa Wi-Fi està protegida amb el protocol dèbil WEP 802.1x</translation>
 <translation id="3606583719724308068">Latència alta als llocs web HTTPS</translation>
 <translation id="3614639364827854748">Mou aquest menú cap a l'esquerra</translation>
-<translation id="361575905210396100">Gràcies pels teus suggeriments</translation>
+<translation id="361575905210396100">Gràcies pels teus comentaris</translation>
 <translation id="3621072146987826699">elefants</translation>
 <translation id="3628462041319107639">S'està baixant el model de transcripció…</translation>
 <translation id="3632040286124154621">El suggeriment és bo</translation>
@@ -600,7 +585,6 @@
 <translation id="3634941468757842845">Tria un tema</translation>
 <translation id="3644695927181369554">El suggeriment és dolent</translation>
 <translation id="3651050199673793219">Selecciona una unitat de temperatura</translation>
-<translation id="3661106764436337772">Escriu més ràpidament i amb més confiança</translation>
 <translation id="3662461537616691585">bordeus i granat</translation>
 <translation id="3664755900672940272">Les indicacions de mostra s'han barrejat</translation>
 <translation id="3668449597372804501">Fons de pantalla Moviment de núvols</translation>
@@ -636,7 +620,6 @@
 <translation id="3848280697030027394">enfosquiment del teclat</translation>
 <translation id="385051799172605136">Enrere</translation>
 <translation id="3852931845120288955">Títol (de la A a la Z)</translation>
-<translation id="3858860766373142691">Nom</translation>
 <translation id="3862598938296403232">La descripció és obligatòria</translation>
 <translation id="386280020966669610">Inspira'm</translation>
 <translation id="3864554910039562428">escull de corall</translation>
@@ -645,18 +628,15 @@
 <translation id="3866249974567520381">Descripció</translation>
 <translation id="3869314628814282185">tul</translation>
 <translation id="387301095347517405">El nombre de vegades que la bateria s'ha carregat completament</translation>
-<translation id="3877066159641251281">Escolta la traducció</translation>
 <translation id="3880601782712134623">Detectar automàticament cadascuna de les veus i assignar a cada interlocutor una etiqueta genèrica, com ara Interlocutor 1 i Interlocutor 2</translation>
 <translation id="38811596981744338">Problema legal</translation>
 <translation id="3885327323343477505">Canvia l'estalvi de pantalla</translation>
-<translation id="3889914174935857450">Data de restabliment</translation>
 <translation id="3889954687526985291">una moto futurista feta de paper negre amb llums de neó sobre un fons fosc</translation>
 <translation id="3897092660631435901">Menú</translation>
 <translation id="3902271751020176019">Idioma de transcripció</translation>
 <translation id="390890062090528082">cel ple d'estrelles</translation>
 <translation id="391412459402535266">No es pot provar el dispositiu. Canvia al mode de portàtil per fer la prova.</translation>
 <translation id="3916998944874125962">fes una captura de pantalla</translation>
-<translation id="3923184630988645767">Ús de dades</translation>
 <translation id="392943705803418306">La sessió d'Eines de classe ha finalitzat</translation>
 <translation id="3932043219784172185">No hi ha cap dispositiu connectat</translation>
 <translation id="3934185438132762746"><ph name="CONTROL_TYPE" /> sense assignar</translation>
@@ -702,7 +682,6 @@
 <translation id="4126551873361000548">Retrocedeix 10 segons</translation>
 <translation id="4128271910628504223">Introdueix una indicació, com ara "dibuixa un bosc cobert per la boira"</translation>
 <translation id="4130035430755296270">Mantén el cursor a sobre per veure més opcions de disseny</translation>
-<translation id="4130750466177569591">Accepto</translation>
 <translation id="4131410914670010031">Blanc i negre</translation>
 <translation id="4137700675046373159">dissabte</translation>
 <translation id="4139326893730851150">Actualitzacions de microprogramari</translation>
@@ -861,7 +840,6 @@
 <translation id="4773299976671772492">En pausa</translation>
 <translation id="4777310452073659583">Per obtenir la transcripció, reinicia el dispositiu <ph name="DEVICE_TYPE" /></translation>
 <translation id="4778082030331381943">ametista</translation>
-<translation id="4782311465517282004">Obtén definicions, traduccions o conversions d'unitats quan mantinguis premut el text o quan hi facis clic amb el botó dret</translation>
 <translation id="4791000909649665275"><ph name="NUMBER" /> foto</translation>
 <translation id="4793710386569335688">Per obtenir més ajuda, ves al <ph name="BEGIN_LINK" />Centre d'ajuda<ph name="END_LINK" />.</translation>
 <translation id="4793756956024303490">Algoritme de compressió</translation>
@@ -898,7 +876,7 @@
 <translation id="4910858703033903787">Tipus d'APN</translation>
 <translation id="4917385247580444890">Forta</translation>
 <translation id="4917889632206600977">S'ha aturat: no hi ha paper</translation>
-<translation id="491791267030419270">Consells per escriure suggeriments</translation>
+<translation id="491791267030419270">Consells per escriure comentaris</translation>
 <translation id="4921665434385737356">S'ha carregat un <ph name="RATE" /> en <ph name="NUM_SECONDS" /> segons.</translation>
 <translation id="4930320165497208503">Per configurar o actualitzar una connexió, ves a <ph name="BEGIN_LINK" />Configuració<ph name="END_LINK" />.</translation>
 <translation id="4932733599132424254">Data</translation>
@@ -942,14 +920,12 @@
 <translation id="5095761549884461003">Desconnecta el cable USB del <ph name="DEVICE_NAME" /> i torna'l a connectar per continuar el procés d'actualització</translation>
 <translation id="5099354524039520280">amunt</translation>
 <translation id="5107243100836678918">La drecera sense tecla de <ph name="META_KEY" /> pot entrar en conflicte amb la drecera d'alguna aplicació. Torna a prémer aquesta drecera per continuar utilitzant-la o prem-ne una altra mitjançant la tecla de <ph name="KEY" />. <ph name="LINK_BEGIN" />Més informació<ph name="LINK_END" /></translation>
-<translation id="5108781503443873320">Similars:</translation>
 <translation id="5130848777448318809">ponis</translation>
 <translation id="5137451382116112100">Complet</translation>
 <translation id="5139813694804168398">No molestis</translation>
 <translation id="5140788690559353412">Si perds l'accés al teu compte de centre educatiu, ja no tindràs accés al correu electrònic ni als fitxers de Google Drive associats, com ara Gmail, Documents, Presentacions i més.</translation>
 <translation id="5142961317498132443">Autenticació</translation>
 <translation id="5144311987923128508">El botó Confirma ara està desactivat</translation>
-<translation id="5144887194300568405">Copia la traducció</translation>
 <translation id="5145081769226915336">Vols activar el mode fosc automàticament?</translation>
 <translation id="5145331109270917438">Data de modificació</translation>
 <translation id="5154917547274118687">Memòria</translation>
@@ -1016,7 +992,7 @@
 <translation id="5423849171846380976">Activat</translation>
 <translation id="5430931332414098647">Compartició de xarxa instantània</translation>
 <translation id="5431318178759467895">Color</translation>
-<translation id="5457599981699367932">Navega com a convidat</translation>
+<translation id="5457599981699367932">Navega en mode de convidat</translation>
 <translation id="54609108002486618">Gestionat</translation>
 <translation id="5461608756903394951">S'està baixant el model de transcripció de <ph name="LANGUAGE_NAME" /></translation>
 <translation id="5470776029649730099">xarpellera</translation>
@@ -1051,7 +1027,6 @@
 <translation id="5606865426897221650">Tab</translation>
 <translation id="5612205513582918357">Eines de classe està compartint la pantalla amb <ph name="RECEIVER_NAME" /></translation>
 <translation id="5613201299517339763">S'ha tancat la teva sessió</translation>
-<translation id="5620281292257375798">Només intern</translation>
 <translation id="5628106863521633649">Idiomes disponibles</translation>
 <translation id="5630438231335788050">Bauhaus</translation>
 <translation id="5631759159893697722">resum</translation>
@@ -1072,7 +1047,6 @@
 <translation id="5703716265115423771">abaixa el volum</translation>
 <translation id="5707900041990977207"><ph name="CURRENT_PAGE" /> de <ph name="TOTAL_PAGES" /></translation>
 <translation id="572854785834323605">Botó d'edició per a <ph name="SHORTCUT_DESCRIPTION" />.</translation>
-<translation id="5736820754189340309">S'ha restablert l'ús de dades</translation>
 <translation id="574392208103952083">Mitja</translation>
 <translation id="5744175046705638478">Tradueix "<ph name="QUERY" />"</translation>
 <translation id="5757187557809630523">pista següent</translation>
@@ -1121,11 +1095,9 @@
 <translation id="5942727615796467094">L'administrador de <ph name="MANAGER" /> ha definit quan es pot utilitzar aquest <ph name="DEVICE_TYPE" /></translation>
 <translation id="594552776027197022">Genera un parell de claus aleatori</translation>
 <translation id="5946538341867151940">Encara no t'has connectat. Si el teu operador de telefonia mòbil et recomana un APN personalitzat, introdueix la informació de l'APN seleccionant l'opció + APN nou.</translation>
-<translation id="5947266287934282605">Si l'últim dia del mes és anterior a aquest dia, les dades es restabliran l'últim dia del mes en qüestió</translation>
 <translation id="5948460390109837040">gossos</translation>
 <translation id="594989847980441553">Per crear una imatge amb IA, selecciona Crea.
         Totes les imatges creades es mostraran automàticament aquí.</translation>
-<translation id="5972388717451707488">Update Engine</translation>
 <translation id="5972801171078377748">No m'ho tornis a mostrar</translation>
 <translation id="5975130252842127517">corall</translation>
 <translation id="5982621672636444458">Ordena les opcions</translation>
@@ -1134,7 +1106,6 @@
 <translation id="6016750809509395299">Títols generats:</translation>
 <translation id="6017514345406065928">Verd</translation>
 <translation id="6019566113895157499">Tecles de drecera</translation>
-<translation id="6034694447310538551">Activa el restabliment mensual automàtic</translation>
 <translation id="6037291330010597344">L'alimentador de documents de l'escàner està buit. Afegeix documents i torna-ho a provar.</translation>
 <translation id="6040143037577758943">Tanca</translation>
 <translation id="6040852767465482106">Identitat anònima</translation>
@@ -1167,6 +1138,7 @@
 <translation id="6136285399872347291">retrocés</translation>
 <translation id="6137614725462089991">ciberpunk</translation>
 <translation id="6137767437444130246">Certificat d'usuari</translation>
+<translation id="6140948187512243695">Mostra els detalls</translation>
 <translation id="6146993107019042706">Per acabar, introdueix la contrasenya nova</translation>
 <translation id="6147514244879357420">PNG</translation>
 <translation id="6149015141270619212">No es pot connectar a Internet</translation>
@@ -1187,10 +1159,10 @@
 <translation id="6234024205316847054">Mostra els esquemes</translation>
 <translation id="6243280677745499710">Establert actualment</translation>
 <translation id="6250316632541035980">cansalada i ous</translation>
+<translation id="6262413940100821797">un destinatari desconegut</translation>
 <translation id="6265268291107409527">La tecla seleccionada és <ph name="KEYS" />. <ph name="ASSIGN_INSTRUCTION" /></translation>
 <translation id="6275224645089671689">Fletxa dreta</translation>
 <translation id="6278428485366576908">Tema</translation>
-<translation id="6280912520669706465">ARC</translation>
 <translation id="6281936070694347328">Defineix "<ph name="QUERY" />"</translation>
 <translation id="6283581480003247988">blau i lila</translation>
 <translation id="6284632978374966585">Activa el tema fosc</translation>
@@ -1257,7 +1229,7 @@
 <translation id="6526200165918397681">Fes coincidir el fons de pantalla</translation>
 <translation id="6527081081771465939">Protocol de seguretat Wi-Fi desconegut</translation>
 <translation id="6531528791584205545">inserció ràpida</translation>
-<translation id="6535178685492749208">No tens connexió. Els suggeriments s'enviaran més tard.</translation>
+<translation id="6535178685492749208">No tens connexió. Els comentaris s'enviaran més tard.</translation>
 <translation id="6543412779435705598">tacos</translation>
 <translation id="6550369542114086980">dijous</translation>
 <translation id="6551839203326557324">pomes</translation>
@@ -1274,7 +1246,7 @@
 <translation id="6587870930887634392">suculenta</translation>
 <translation id="6595046262780525922">Vols activar la transcripció i baixar el model de transcripció?</translation>
 <translation id="6596816719288285829">Adreça IP</translation>
-<translation id="6599673642868607614">Gràcies per la teva opinió. Els suggeriments ens ajuden a millorar l'experiència de Chromebook i el nostre equip els revisarà. Com que hi ha un gran nombre d'informes, no podrem respondre.</translation>
+<translation id="6599673642868607614">Gràcies per la teva opinió. Els comentaris ens ajuden a millorar l'experiència de Chromebook i el nostre equip els revisarà. Com que hi ha un gran nombre d'informes, no podrem respondre.</translation>
 <translation id="6608043585557830684">La transcripció està desactivada. Activa-la a Configuració o al menú <ph name="THREE_DOTS_MENU_ICON" />.</translation>
 <translation id="660846213831377756">Tecles del ratolí</translation>
 <translation id="6618744767048954150">Comprovació en curs</translation>
@@ -1326,7 +1298,7 @@
 <translation id="6846843854964504403">Restabliment de seguretat</translation>
 <translation id="6853312040151791195">Percentatge de descàrrega</translation>
 <translation id="6862228900689076919">El teu administrador gestiona aquesta funció</translation>
-<translation id="6862416241246624313">S'han enviat els suggeriments</translation>
+<translation id="6862416241246624313">S'han enviat els comentaris</translation>
 <translation id="6866732840889595464">margarida</translation>
 <translation id="6871256179359663621">porpra clar</translation>
 <translation id="6887967050249348172">S'han desactivat les extensions per evitar canvis en la configuració. Activa només les extensions en què confiïs.</translation>
@@ -1346,7 +1318,7 @@
 <translation id="6931666215260956151">galàxia</translation>
 <translation id="6939766318048400022">Cafeteria</translation>
 <translation id="6940212863873359282">un tros de tela organza blanca flotant al centre, sobre un arc de marbre blanc amb un fons de color crema</translation>
-<translation id="6942253772720771875">Comparteix els teus suggeriments o descriu el problema</translation>
+<translation id="6942253772720771875">Comparteix els teus comentaris o descriu el problema</translation>
 <translation id="6943893908656559156">Identitat remota (opcional)</translation>
 <translation id="694981048020558038">Cerca el títol de la gravació</translation>
 <translation id="6953137545147683679">or</translation>
@@ -1392,7 +1364,6 @@
 <translation id="7117228822971127758">Torna-ho a provar més tard</translation>
 <translation id="7118522231018231199">Assegura't de seleccionar els APN que hagi proporcionat el teu administrador o proveïdor de serveis per a mòbils. Si selecciones un APN, es desactivaran tots els APN personalitzats. Els APN no vàlids poden interrompre la connexió mòbil.</translation>
 <translation id="7119389851461848805">engegada</translation>
-<translation id="7129287270910503851">L'ús de dades es restablirà aquest dia de cada mes</translation>
 <translation id="7130438335435247835">Nom del punt d'accés Wi-Fi (APN)</translation>
 <translation id="7134436342991564651">{0,plural, =1{Servidor de noms}other{Servidors de noms}}</translation>
 <translation id="7135814714616751706">Cerca dreceres</translation>
@@ -1403,19 +1374,17 @@
 <translation id="7144954474087165241">pagoda</translation>
 <translation id="7147557737960578492">Torna a assignar seleccionant una clau nova</translation>
 <translation id="714876143603641390">Connectivitat de la LAN</translation>
-<translation id="7154020516215182599">Comparteix els teus suggeriments o descriu el problema. Si és possible, inclou els passos per reproduir el problema.</translation>
+<translation id="7154020516215182599">Comparteix els teus comentaris o descriu el problema. Si és possible, inclou els passos per reproduir el problema.</translation>
 <translation id="7155171745945906037">Foto existent de la càmera o d'un fitxer</translation>
 <translation id="7162487448488904999">Galeria</translation>
 <translation id="7170236477717446850">Foto del perfil</translation>
-<translation id="7171919371520438592">Ancora la finestra a la part <ph name="DIRECTION" /> més petita de la pantalla</translation>
+<translation id="7171919371520438592">Acobla la finestra a la part <ph name="DIRECTION" /> més petita de la pantalla</translation>
 <translation id="7172721935181587524">1 imatge</translation>
 <translation id="7177485034254901881">Aquest dispositiu <ph name="DEVICE_TYPE" /> està gestionat per <ph name="MANAGER" />. És possible que els administradors el configurin de manera remota.</translation>
 <translation id="7180611975245234373">Actualitza</translation>
 <translation id="7180865173735832675">Personalitza</translation>
-<translation id="7184043045742675738">Fes clic en qualsevol tecla per personalitzar el teu botó. Canvia la posició de la tecla amb el ratolí o les tecles de fletxa.</translation>
 <translation id="7187669805838282391">dimecres</translation>
 <translation id="7205318498545665455">Tria el micròfon</translation>
-<translation id="7206979415662233817">Condicions del servei</translation>
 <translation id="7210635925306941239">cian</translation>
 <translation id="7212547870105584639">Gestiona la configuració de l'APN de la xarxa. Els APN estableixen una connexió entre una xarxa mòbil i Internet. <ph name="BEGIN_LINK_LEARN_MORE" />Més informació<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="7212734716605298123">Actualitzacions de microprogramari per a dispositius externs</translation>
@@ -1446,11 +1415,6 @@
 <translation id="7319430975418800333">A3</translation>
 <translation id="7321055305895875150">verd i verd blavós</translation>
 <translation id="7328475450575141167">flor d'ocell</translation>
-<translation id="7331297744262591636">Has de tenir com a mínim 18 anys i has d'acceptar que l'ús que fas dels fons de pantalla IA està subjecte a les <ph name="GOOGLE_TERMS_OF_SERVICE_LINK" />condicions del servei de Google<ph name="END_LINK_GOOGLE_TERMS_OF_SERVICE" /> i a les <ph name="BEGIN_LINK_GEN_AI_TERMS_OF_SERVICE" />condicions del servei addicionals de la IA generativa<ph name="END_LINK_GEN_AI_TERMS_OF_SERVICE" />.
-          <ph name="LINE_BREAK" />
-          <ph name="LINE_BREAK" />
-          Només pots crear fons de pantalla amb IA per a un ús personal i no comercial. Quan reps ajuda sobre fons de pantalla, el text s'envia als servidors de la IA de Google per generar suggeriments de fons de pantalla, de conformitat amb la <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />política de privadesa de Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />. <ph name="BEGIN_LINK_LEARN_MORE" />Més informació<ph name="END_LINK_LEARN_MORE" /></translation>
-<translation id="7343581795491695942"><ph name="QUERY_TEXT" />; <ph name="RESULT_TEXT" />; Prem Cerca+Espai per veure el resultat a la Cerca de Google.</translation>
 <translation id="7343649194310845056">Dispositius de xarxa</translation>
 <translation id="7344788170842919262">terrossos</translation>
 <translation id="7346768383111016081">Col·loca el control sobre l'acció del joc per jugar amb el teclat</translation>
@@ -1468,7 +1432,6 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="7397270852490618635">Desactiva el tema clar</translation>
 <translation id="7401543881546089382">Suprimeix la drecera</translation>
 <translation id="7405493795721832710"><ph name="DEVICE_NAME" /> està a punt per actualitzar-se</translation>
-<translation id="741244894080940828">conversió</translation>
 <translation id="7415801143053185905">La latència d'HTTP és molt alta</translation>
 <translation id="7418738250896500352">Hi ha massa paraules per simplificar-les</translation>
 <translation id="7425037327577270384">Ajuda'm a escriure</translation>
@@ -1507,12 +1470,10 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="7590883480672980941">Configuració d'introducció de text</translation>
 <translation id="7595982850646262331">Temps restant: <ph name="TIME_VALUE" /></translation>
 <translation id="7600430297804876776">L'administrador de <ph name="MANAGER" /> ha definit quan es pot utilitzar aquest <ph name="DEVICE_TYPE" />.</translation>
-<translation id="7613724632293948900">Canvia la posició amb el ratolí o les tecles de fletxa.</translation>
 <translation id="7618216277886673749">Selecciona <ph name="LANGUAGE_NAME" /></translation>
 <translation id="7618774594543487847">Neutre</translation>
 <translation id="7620771111601174153">Més informació al Centre d'ajuda</translation>
 <translation id="7623327321610992184">OnTask Pod</translation>
-<translation id="763165478673169849">Hora del darrer restabliment</translation>
 <translation id="7633068090678117093">Imatge de fons</translation>
 <translation id="763873111564339966">anyil</translation>
 <translation id="7648838807254605802">La latència d'HTTPS és alta</translation>
@@ -1539,7 +1500,7 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="7764171263909999400">llum volumètrica</translation>
 <translation id="7769672763586021400">Identificador del model</translation>
 <translation id="7774759755755950354">Enrere</translation>
-<translation id="7778717409420828014">Els suggeriments ens ajuden a millorar l'experiència de Chromebook i el nostre equip els revisarà. Com que hi ha un gran nombre d'informes, no podrem respondre.</translation>
+<translation id="7778717409420828014">Els comentaris ens ajuden a millorar l'experiència de Chromebook i el nostre equip els revisarà. Com que hi ha un gran nombre d'informes, no podrem respondre.</translation>
 <translation id="7781829728241885113">Ahir</translation>
 <translation id="7784116172884276937">No hi ha cap servidor DNS configurat</translation>
 <translation id="7791543448312431591">Afegeix</translation>
@@ -1548,7 +1509,6 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="7802764839223122985">Falta la tecla. <ph name="REASSIGN_INSTRUCTION" /></translation>
 <translation id="780301667611848630">No, gràcies</translation>
 <translation id="7805768142964895445">Estat</translation>
-<translation id="7811024689617730980">Selecciona un dia de restabliment automàtic entre l'1 i el 31, ambdós inclosos</translation>
 <translation id="7813073042185856802">una muntanya</translation>
 <translation id="7819857487979277519">PSK (WPA o RSN)</translation>
 <translation id="7824219488248240180">postimpressionista</translation>
@@ -1602,7 +1562,7 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="8028993641010258682">Mida</translation>
 <translation id="8031884997696620457">HSPAPlus</translation>
 <translation id="80398733265834479">Activa el mode de color automàtic</translation>
-<translation id="8041089156583427627">Envia suggeriments</translation>
+<translation id="8041089156583427627">Envia comentaris</translation>
 <translation id="8045012663542226664">Silenci del micròfon</translation>
 <translation id="8054112564438735763">beix</translation>
 <translation id="8062968459344882447"><ph name="CHARACTERS_SUBJECTS" /> <ph name="CHARACTERS_COLOR" /> sobre un fons <ph name="CHARACTERS_BACKGROUND" /></translation>
@@ -1624,7 +1584,6 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="811820734797650957">(Android) Es pot fer ping a la passarel·la</translation>
 <translation id="8129620843620772246"><ph name="TEMPERATURE_C" /> °C</translation>
 <translation id="8131740175452115882">Confirma</translation>
-<translation id="8132480444149501833">Sol·licita els comptadors de trànsit</translation>
 <translation id="8135609423982943441">El Chromebook s'ha restablert als valors predeterminats segurs. Pots ajustar aquests canvis en qualsevol moment a Configuració.</translation>
 <translation id="8138405288920084977">LTEAdvanced</translation>
 <translation id="8140591278915222789">Crea el teu</translation>
@@ -1641,6 +1600,7 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="819278132617411009">Utilitza la IA de Google per augmentar la productivitat</translation>
 <translation id="8200772114523450471">Reprèn</translation>
 <translation id="8206859287963243715">Cel·lular</translation>
+<translation id="8208043093301544621">Inici</translation>
 <translation id="8208861521865154048">Avantatges</translation>
 <translation id="8226628635270268143">Tria les teves fotos i els teus àlbums preferits</translation>
 <translation id="8227119283605456246">Adjunta un fitxer</translation>
@@ -1677,7 +1637,7 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="8372477600026034341">Amfitrions addicionals</translation>
 <translation id="8372667721254470022">oliva</translation>
 <translation id="8373046809163484087">Utilitza conjunts de colors que encaixin amb el teu fons de pantalla</translation>
-<translation id="8380114448424469341">Ancora la finestra a la meitat <ph name="DIRECTION" /> de la pantalla</translation>
+<translation id="8380114448424469341">Acobla la finestra a la meitat <ph name="DIRECTION" /> de la pantalla</translation>
 <translation id="8391349326751432483">Necessites com a mínim 500 MB lliures per executar una prova de memòria. Per alliberar memòria, tanca pestanyes i aplicacions.</translation>
 <translation id="8395584934117017006">Aquest <ph name="DEVICE_TYPE" /> està gestionat per una empresa</translation>
 <translation id="8398927464629426868">El percentatge al qual s'està carregant o descarregant el dispositiu actualment</translation>
@@ -1706,7 +1666,6 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="8483248364096924578">Adreça IP</translation>
 <translation id="8491311378305535241">No es pot establir la connexió amb llocs web HTTPS a través del tallafoc des d'aplicacions d'Android</translation>
 <translation id="8495070016475833911">feltre</translation>
-<translation id="8498220429738806196">Comptadors de trànsit</translation>
 <translation id="8503813439785031346">Nom d'usuari</translation>
 <translation id="8503836310948963452">Només queden uns quants minuts...</translation>
 <translation id="8505011850330200833">El model de Gemini requereix 2 GB d'emmagatzematge per processar les transcripcions i crear resums</translation>
@@ -1714,7 +1673,6 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="8506394543220680287">cobert de neu</translation>
 <translation id="8508640263392900755">Detalls de l'APN</translation>
 <translation id="8522687886059337719">Ara tens accés als nous <ph name="BEGIN_LINK_WALLPAPER_SUBPAGE" />fons de pantalla<ph name="END_LINK_WALLPAPER_SUBPAGE" /> i <ph name="BEGIN_LINK_SCREENSAVER_SUBPAGE" />estalvis de pantalla<ph name="END_LINK_SCREENSAVER_SUBPAGE" /></translation>
-<translation id="8528615187455571738">Crosvm</translation>
 <translation id="852896705346853285">saló de te</translation>
 <translation id="8531692079895415839">boira</translation>
 <translation id="8538236298648811558">Amb la tecnologia de la IA de Google</translation>
@@ -1778,9 +1736,7 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="885701979325669005">Emmagatzematge</translation>
 <translation id="885704831271383379">teclat més fosc</translation>
 <translation id="8863170912498892583">Activa el tema fosc</translation>
-<translation id="8863888432376731307">Obtén la <ph name="INTENT" /> per a "<ph name="QUERY" />" i més</translation>
 <translation id="8864415976656252616">No hi ha contingut suggerit. Consulta el contingut d'ajuda principal.</translation>
-<translation id="8868741746785112895">GUID</translation>
 <translation id="8876270629542503161">El dispositiu és una tauleta.</translation>
 <translation id="8881098542468797602">La prova s'ha superat</translation>
 <translation id="8882789155418924367">mussols</translation>
@@ -1838,11 +1794,8 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="9073281213608662541">PAP</translation>
 <translation id="9074739597929991885">Bluetooth</translation>
 <translation id="9082718469794970195">Utilitza aquest vídeo</translation>
-<translation id="9087578468327036362">Informa d'aquesta consulta</translation>
 <translation id="9088306295921699330">Ús actual</translation>
 <translation id="9088994563996376283">Simplifica</translation>
-<translation id="9095775724867566971">Pluginvm</translation>
-<translation id="909856219855259344">Més informació sobre l'opció Data de restabliment</translation>
 <translation id="9100765901046053179">Configuració avançada</translation>
 <translation id="910415269708673980">Actualitza el tiquet de: <ph name="PRINCIPAL_NAME" /></translation>
 <translation id="9106415115617144481">S'està cercant la pàgina <ph name="PAGE_NUMBER" /></translation>
@@ -1871,9 +1824,8 @@ Baixa el model de transcripció (fins a 100 MB) per obtenir aquestes transcripci
 <translation id="921080052717160800">S'ha definit la imatge com a fons de la càmera</translation>
 <translation id="9211490828691860325">Tots els escriptoris</translation>
 <translation id="9218016617214286986">Mostra els APN coneguts</translation>
-<translation id="932327136139879170">Inici</translation>
 <translation id="939519157834106403">SSID</translation>
-<translation id="945522503751344254">Envia suggeriments</translation>
+<translation id="945522503751344254">Envia comentaris</translation>
 <translation id="950520315903467048">Falta la tecla per a <ph name="DIRECTION" />. <ph name="ASSIGN_INSTRUCTION" /></translation>
 <translation id="951780398843003443">Comparar les veus al llarg de la gravació perquè la transcripció reflecteixi què ha dit cada interlocutor i en quin moment</translation>
 <translation id="952992212772159698">No activat</translation>

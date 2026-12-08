@@ -10,9 +10,6 @@
  * Read the mojom files to get more documentation on these.
  */
 
-// TODO(crbug.com/473741676): Port the aria role definitions from
-// ui/accessibility/ax_enums.mojom.
-
 // Definitions from mojo/public/mojom/base/unguessable_token.mojom
 
 // TODO(crbug.com/473752555): Serialize the UnguessableToken as a 2 numbers
@@ -122,6 +119,18 @@ export enum PageContentAttributeType {
   SVG_ROOT = 25,
   CANVAS = 26,
   VIDEO = 27,
+  DIALOG_MODAL = 28,
+  DIALOG_MODELESS = 29,
+}
+
+// The numbers are aligned with the CssPosition enum in
+// components/optimization_guide/proto/features/common_quality_data.proto.
+export enum PageContentCssPosition {
+  STATIC = 0,
+  RELATIVE = 1,
+  ABSOLUTE = 2,
+  FIXED = 3,
+  STICKY = 4,
 }
 
 // The numbers are aligned with the AnnotatedRole enum in
@@ -141,8 +150,9 @@ export enum PageContentAnnotatedRole {
 
 export interface PageContentGeometry {
   outerBoundingBox: Rect;
-  visibleBoundingBox: Rect;
-  fragmentVisibleBoundingBoxes: Rect[];
+  visibleBoundingBox?: Rect;
+  fragmentVisibleBoundingBoxes?: Rect[];
+  cssPosition?: PageContentCssPosition;
 }
 
 export interface PageContentSelection {
@@ -160,6 +170,7 @@ export interface PageContentPageInteractionInfo {
 }
 
 export interface PageContentFrameInteractionInfo {
+  focusedDomNodeId?: number;
   selection?: PageContentSelection;
 }
 
@@ -170,7 +181,9 @@ export enum PageContentClickabilityReason {
   CLICK_EVENTS = 1,
   MOUSE_EVENTS = 2,  // Deprecated in proto
   MOUSE_CLICK = 12,
-  MOUSE_HOVER = 13,
+  // TODO(crbug.com/576774954): Remove once legacy extractions are no longer
+  // supported.
+  MOUSE_HOVER = 13,  // Deprecated in proto
   KEY_EVENTS = 3,
   EDITABLE = 4,
   CURSOR_POINTER = 5,
@@ -181,6 +194,10 @@ export enum PageContentClickabilityReason {
   TAB_INDEX = 10,
   AUTOCOMPLETE = 11,
   HOVER_PSEUDO_CLASS = 14,
+  ARIA_TOGGLE = 15,
+  ARIA_SELECTABLE = 16,
+  MOUSE_ENTER = 17,
+  MOUSE_OVER = 18,
 }
 
 // The numbers are aligned with the InteractionDisabledReason enum in
@@ -189,6 +206,10 @@ export enum PageContentInteractionDisabledReason {
   DISABLED = 1,
   ARIA_DISABLED = 2,
   CURSOR_NOT_ALLOWED = 3,
+  ARIA_HIDDEN = 4,
+  ARIA_ROLE_PRESENTATIONAL = 5,
+  POINTER_EVENTS_NONE = 6,
+  VISUALLY_UNREACHABLE = 7,
 }
 
 export interface PageContentNodeInteractionInfo {
@@ -220,7 +241,9 @@ export enum PageContentTextSize {
 export interface PageContentTextStyle {
   textSize: PageContentTextSize;
   hasEmphasis: boolean;
-  color?: number;
+  // Color is passed as a string to avoid 32-bit signed integer overflow
+  // during bridge conversion (values can exceed INT_MAX).
+  color?: string;
 }
 
 export interface PageContentTextInfo {
@@ -297,6 +320,7 @@ export interface PageContentFrameData {
   // during iframe registration. Just populated for PageContentIframeContent.
   documentId?: string;
   mediaData?: PageContentMediaData;
+  isFocusedDocument?: boolean;
 }
 
 // The numbers are aligned with the RedactedFrameMetadata enum in
@@ -318,7 +342,11 @@ export interface PageContentIframeContent {
 }
 
 export interface PageContentIframeData {
-  frameToken: FrameToken;
+  // The token used by the browser to identify and graft this child frame.
+  remoteFrameToken: FrameToken;
+  // The frame's local and private token in the renderer context.
+  localFrameToken?: FrameToken;
+  // The grafted iframe content if same-origin.
   content?: PageContentIframeContent;
 }
 
@@ -356,6 +384,9 @@ export enum PageContentRedactionDecision {
   NO_REDACTION_NECESSARY = 0,
   UNREDACTED_EMPTY_PASSWORD = 1,
   REDACTED_HAS_BEEN_PASSWORD = 2,
+  UNREDACTED_EMPTY_CUSTOM_PASSWORD = 5,
+  REDACTED_CUSTOM_PASSWORD_CSS = 6,
+  REDACTED_CUSTOM_PASSWORD_JS = 7,
 }
 
 export interface PageContentFormControlData {
@@ -370,10 +401,9 @@ export interface PageContentFormControlData {
   redactionDecision: PageContentRedactionDecision;
 }
 
-// TODO(crbug.com/473741676): Support the aria role.
-// ariaRole?: Role;
 export interface PageContentAttributes {
   domNodeId?: number;
+  ariaRole?: AxRole;
   attributeType: PageContentAttributeType;
   geometry?: PageContentGeometry;
   nodeInteractionInfo?: PageContentNodeInteractionInfo;
@@ -409,6 +439,7 @@ export interface PageContent {
   rootNode: PageContentNode;
   pageInteractionInfo?: PageContentPageInteractionInfo;
   frameData: PageContentFrameData;
+  viewportGeometry: Rect;
   visibleBoundingBoxesForPasswordRedaction: Rect[];
 }
 
@@ -426,4 +457,33 @@ export interface PageContentOptions {
   includeSameSiteOnly: boolean;
   mainFrameViewRectInDips: Rect;
   includePasswordsForRedaction: boolean;
+}
+
+/**
+ * Enum representing accessibility roles.
+ * The numbers are aligned with the AxRole enum in
+ * ui/accessibility/ax_enums.mojom.
+ */
+
+export enum AxRole {
+  AX_ROLE_NONE = 0,
+  AX_ROLE_UNKNOWN = 181, // The role has not been set.
+  AX_ROLE_BANNER = 7,
+  AX_ROLE_BUTTON = 9,
+  AX_ROLE_CHECK_BOX = 14,
+  AX_ROLE_LINK = 110,
+  AX_ROLE_MENU_ITEM = 124,
+  AX_ROLE_MENU_ITEM_CHECK_BOX = 125,
+  AX_ROLE_MENU_ITEM_RADIO = 126,
+  AX_ROLE_LIST_BOX_OPTION = 113,
+  AX_ROLE_RADIO_BUTTON = 141,
+  AX_ROLE_SWITCH = 163,
+  AX_ROLE_TAB = 164,
+  AX_ROLE_NAVIGATION = 130,
+  AX_ROLE_SEARCH = 152,
+  AX_ROLE_MAIN = 118,
+  AX_ROLE_ARTICLE = 5,
+  AX_ROLE_REGION = 143,
+  AX_ROLE_COMPLEMENTARY = 22,
+  AX_ROLE_CONTENT_INFO = 26,
 }

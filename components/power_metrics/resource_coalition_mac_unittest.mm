@@ -2,15 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/power_metrics/resource_coalition_mac.h"
 
+#include <array>
 #include <optional>
 
+#include "base/compiler_specific.h"
 #include "base/rand_util.h"
 #include "components/power_metrics/energy_impact_mac.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -142,8 +139,9 @@ TEST(ResourceCoalitionMacTest, Difference) {
   EXPECT_EQ(diff.cpu_time_eqos_len,
             static_cast<uint64_t>(COALITION_NUM_THREAD_QOS_TYPES));
 
-  for (int i = 0; i < COALITION_NUM_THREAD_QOS_TYPES; ++i)
+  for (int i = 0; i < COALITION_NUM_THREAD_QOS_TYPES; ++i) {
     EXPECT_EQ(diff.cpu_time_eqos[i], 1U);
+  }
 
   EXPECT_EQ(diff.cpu_instructions, 1U);
   EXPECT_EQ(diff.cpu_cycles, 1U);
@@ -332,8 +330,8 @@ bool DataOverflowInvalidatesDiffImpl(
     std::unique_ptr<coalition_resource_usage> t1,
     uint64_t* field_to_overflow) {
   // Initialize all fields to a non zero value.
-  ::memset(t0.get(), 1000, sizeof(coalition_resource_usage));
-  ::memset(t1.get(), 1000, sizeof(coalition_resource_usage));
+  UNSAFE_TODO(::memset(t0.get(), 1000, sizeof(coalition_resource_usage)));
+  UNSAFE_TODO(::memset(t1.get(), 1000, sizeof(coalition_resource_usage)));
   *field_to_overflow = 0;
   t1->cpu_time_eqos_len = COALITION_NUM_THREAD_QOS_TYPES;
   return !GetCoalitionResourceUsageRate(*t0, *t1, kIntervalDuration,
@@ -353,8 +351,8 @@ bool DataOverflowInvalidatesDiff(
 }
 
 bool DataOverflowInvalidatesDiff(
-    uint64_t (
-        coalition_resource_usage::*member_ptr)[COALITION_NUM_THREAD_QOS_TYPES],
+    std::array<uint64_t, COALITION_NUM_THREAD_QOS_TYPES>
+        coalition_resource_usage::* member_ptr,
     int index_to_check) {
   std::unique_ptr<coalition_resource_usage> t0_data =
       std::make_unique<coalition_resource_usage>();

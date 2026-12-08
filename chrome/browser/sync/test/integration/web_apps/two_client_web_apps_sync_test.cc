@@ -13,8 +13,8 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/sync/test/integration/apps_helper.h"
 #include "chrome/browser/sync/test/integration/web_apps/web_apps_sync_test_base.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_dialogs.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
@@ -31,6 +31,7 @@
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_utils.h"
@@ -70,12 +71,7 @@ class TwoClientWebAppsSyncTest
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
   TwoClientWebAppsSyncTest() : WebAppsSyncTestBase(TWO_CLIENT) {
-    std::vector<base::test::FeatureRef> enabled_features;
-    std::vector<base::test::FeatureRef> disabled_features;
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      enabled_features.push_back(syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-    feature_overrides_.InitWithFeatures(enabled_features, disabled_features);
+    feature_overrides_.InitAndEnableFeature(features::kWebAppInstallDialog);
   }
 
   TwoClientWebAppsSyncTest(const TwoClientWebAppsSyncTest&) = delete;
@@ -335,7 +331,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsSyncTest,
 }
 
 // Tests that we don't crash when syncing an icon info with no size.
-// Context: https://crbug.com/1058283
+// Context: https://crbug.com/40121073
 IN_PROC_BROWSER_TEST_P(TwoClientWebAppsSyncTest, SyncFaviconOnly) {
   Profile* sourceProfile = GetProfile(0);
   Profile* destProfile = GetProfile(1);
@@ -346,25 +342,30 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsSyncTest, SyncFaviconOnly) {
   // Install favicon only page as web app.
   webapps::AppId app_id;
   {
-    Browser* browser = CreateBrowser(sourceProfile);
+    BrowserWindowInterface* browser = CreateBrowser(sourceProfile);
     ASSERT_TRUE(ui_test_utils::NavigateToURL(
         browser,
         embedded_test_server()->GetURL("/web_apps/favicon_only.html")));
 #if BUILDFLAG(IS_CHROMEOS)
-    SetAutoAcceptWebAppDialogForTesting(true, true);
+    base::AutoReset<web_app::InstallDialogTestResponse> auto_accept =
+        web_app::SetPwaInstallationAutoRespondForTesting(
+            web_app::InstallDialogTestResponse::kAcceptAndLaunch);
+    base::AutoReset<web_app::CreateShortcutDialogCheckState> auto_check =
+        web_app::SetCreateShortcutDialogCheckStateForTesting(
+            web_app::CreateShortcutDialogCheckState::kChecked);
     WebAppTestInstallObserver installObserver(sourceProfile);
     installObserver.BeginListening();
     chrome::ExecuteCommand(browser, IDC_CREATE_SHORTCUT);
     app_id = installObserver.Wait();
-    SetAutoAcceptWebAppDialogForTesting(false, false);
 #else
     // Install as DIY App.
-    SetAutoAcceptDiyAppsInstallDialogForTesting(/*auto_accept=*/true);
+    base::AutoReset<web_app::InstallDialogTestResponse> auto_accept_diy =
+        web_app::SetPwaInstallationAutoRespondForTesting(
+            web_app::InstallDialogTestResponse::kAcceptAndLaunch);
     WebAppTestInstallObserver installObserver(sourceProfile);
     installObserver.BeginListening();
     CHECK(chrome::ExecuteCommand(browser, IDC_INSTALL_PWA));
     app_id = installObserver.Wait();
-    SetAutoAcceptDiyAppsInstallDialogForTesting(/*auto_accept=*/false);
 #endif  // BUILDFLAG(IS_CHROMEOS)
     chrome::CloseWindow(browser);
   }
@@ -411,7 +412,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsSyncTest, SyncUsingStartUrlFallback) {
 // Tests that we don't use the page title if there's no manifest.
 // Pages without a manifest are usually not the correct page to draw information
 // from e.g. login redirects or loading pages.
-// Context: https://crbug.com/1078286
+// Context: https://crbug.com/40689254
 IN_PROC_BROWSER_TEST_P(TwoClientWebAppsSyncTest, SyncUsingNameFallback) {
   Profile* source_profile = GetProfile(0);
   Profile* dest_profile = GetProfile(1);

@@ -43,7 +43,8 @@ class PLATFORM_EXPORT ScrollPredictor {
       std::unique_ptr<EventWithCallback> event_with_callback,
       base::TimeTicks frame_time,
       base::TimeDelta frame_interval,
-      const WebInputEvent* next_event);
+      const WebInputEvent* next_event,
+      const cc::EventMetrics* next_event_metrics);
 
   // Resamples the current GestureScrollUpdate events at the given `frame_time`.
   std::unique_ptr<EventWithCallback> GenerateSyntheticScrollUpdate(
@@ -55,9 +56,14 @@ class PLATFORM_EXPORT ScrollPredictor {
   bool HasPrediction(base::TimeTicks frame_time,
                      base::TimeDelta frame_interval) const;
 
-  void UpdatePredictionForEventAfterSampleTime(const WebInputEvent& event);
+  void UpdatePredictionForEventAfterSampleTime(const WebInputEvent& event,
+                                               const cc::EventMetrics* metrics);
 
   base::TimeDelta ResampleLatency(base::TimeDelta frame_interval) const;
+
+  bool ShouldResampleScrollEvents() const {
+    return should_resample_scroll_events_;
+  }
 
  private:
   friend class test::InputHandlerProxyEventQueueTest;
@@ -68,7 +74,9 @@ class PLATFORM_EXPORT ScrollPredictor {
   void Reset();
 
   // Update the prediction with GestureScrollUpdate deltaX and deltaY
-  void UpdatePrediction(const WebInputEvent& event, base::TimeTicks frame_time);
+  void UpdatePrediction(const WebInputEvent& event,
+                        const cc::EventMetrics* metrics,
+                        base::TimeTicks frame_time);
 
   // Apply resampled deltaX/deltaY to gesture events.
   void ResampleEvent(base::TimeTicks frame_time,
@@ -80,6 +88,9 @@ class PLATFORM_EXPORT ScrollPredictor {
   // Reports metrics scores UMA histogram based on the metrics defined
   // in |PredictionMetricsHandler|
   void EvaluatePrediction();
+
+  ui::PredictionMetricsHandler& GetMetricsHandler(
+      WebGestureEvent::InertialPhaseState phase);
 
   std::unique_ptr<ui::InputPredictor> predictor_;
   // Predictor used specifically for generating synthetic scroll events to fill
@@ -124,8 +135,23 @@ class PLATFORM_EXPORT ScrollPredictor {
   // Whether current scroll event should be resampled.
   bool should_resample_scroll_events_ = false;
 
-  // Handler used for evaluating the prediction
+  // Handlers used for evaluating the prediction
   ui::PredictionMetricsHandler metrics_handler_;
+  ui::PredictionMetricsHandler fling_metrics_handler_;
+
+  // Track the inertial phase of the last scroll update for synthetic
+  // generation.
+  WebGestureEvent::InertialPhaseState last_inertial_phase_ =
+      WebGestureEvent::InertialPhaseState::kUnknownMomentum;
+
+  // The original input timestamp of the scroll begin event which started the
+  // last scroll update's scroll. See
+  // `cc::ScrollEventMetrics::scroll_begin_generated_timestamp()`.
+  base::TimeTicks last_scroll_begin_generated_timestamp_;
+
+  // The timestamp of when the scroll begin event which started the last scroll
+  // update's scroll arrived in the renderer compositor.
+  base::TimeTicks last_scroll_begin_arrival_timestamp_;
 };
 
 }  // namespace blink

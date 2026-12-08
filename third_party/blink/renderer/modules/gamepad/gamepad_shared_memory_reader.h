@@ -18,9 +18,7 @@ class ReadOnlySharedMemoryRegion;
 }
 
 namespace device {
-template <class T>
-class GamepadImpl;
-using Gamepad = GamepadImpl<void>;
+class Gamepad;
 class Gamepads;
 }  // namespace device
 
@@ -69,7 +67,7 @@ class GamepadSharedMemoryReader
                    GamepadSharedMemoryReader>
       receiver_;
   HeapMojoRemote<device::mojom::blink::GamepadMonitor> gamepad_monitor_remote_;
-  raw_ptr<blink::GamepadListener> listener_ = nullptr;
+  Member<GamepadListener> listener_;
 };
 
 }  // namespace blink

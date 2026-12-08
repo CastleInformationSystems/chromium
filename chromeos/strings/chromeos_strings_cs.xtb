@@ -10,7 +10,6 @@
 <translation id="1022628058306505708">Plynoucí Země</translation>
 <translation id="102432830749687801">Než ztratíte přístup, pomocí aplikace Přenos obsahu od Googlu přeneste data ze svého školního účtu na osobní.</translation>
 <translation id="1026212596705997935">Zkratka se používá pro „<ph name="CONFLICT_ACCEL_NAME" />“. Stiskněte novou zkratku. Pokud existující zkratku chcete nahradit, stiskněte tuto zkratku znovu.</translation>
-<translation id="1030856839388844477">Resetovat využití dat</translation>
 <translation id="1047095725494118091">Stažení se nezdařilo. Zkuste to znovu nebo zařízení <ph name="DEVICE_TYPE" /> restartujte.</translation>
 <translation id="1047458377670401304"><ph name="CPU_NAME" /> (počet vláken: <ph name="THREAD_COUNT" />, <ph name="CPU_MAX_CLOCK_SPEED" /> GHz)</translation>
 <translation id="1047773237499189053">K dispozici je nová funkce, další informace zobrazíte šipkou nahoru.</translation>
@@ -41,10 +40,9 @@
 <translation id="1145018782460575098">Okno aktualizace firmwaru externích zařízení je otevřené. Dostupné aktualizace: <ph name="NUM_UPDATES" />.</translation>
 <translation id="1145516343487477149">Články nápovědy a odpovědi na časté dotazy ohledně Chromebooků</translation>
 <translation id="1154390310959620237">Můžete si přizpůsobit pouze pět zkratek. Pokud chcete přidat novou, nějakou smažte.</translation>
-<translation id="1155154308031262006">Zadejte pokyn</translation>
+<translation id="1155154308031262006">Zadejte prompt</translation>
 <translation id="115705039208660697">ananasy</translation>
 <translation id="1164939766849482256">Spořič obrazovky Od úsvitu do setmění</translation>
-<translation id="1167755866710282443">Otevřete nabídku pro přizpůsobení kláves. Nabídku přesunete přetažením.</translation>
 <translation id="1171349345463658120">písečná laguna</translation>
 <translation id="1174073918202301297">Zkratka byla přidána</translation>
 <translation id="11743817593307477">Pomocí kláves se šipkami přesuňte tento ovládací prvek na požadovanou herní akci. Stisknutím klávesy Enter ovládací prvek přiřaďte. Ke zrušení použijte klávesu Escape.</translation>
@@ -82,7 +80,6 @@
 <translation id="1308754910631152188">Aktualizace (dokončeno <ph name="PERCENTAGE_VALUE" /> %)</translation>
 <translation id="1309341072016605398"><ph name="MINUTES" /> min</translation>
 <translation id="1310380015393971138">Není dostupná žádná síť <ph name="NETWORK_NAME" /></translation>
-<translation id="131421566576084655">Datum posledního resetování dat není k dispozici</translation>
 <translation id="1314565355471455267">Android VPN</translation>
 <translation id="131461803491198646">Domácí síť, bez roamingu</translation>
 <translation id="1327977588028644528">Brána</translation>
@@ -114,10 +111,8 @@
 <translation id="1422912431241997307">Název byl upraven</translation>
 <translation id="1423591390236870726">Klávesa <ph name="KEY_NAME" /> nebyla stisknuta</translation>
 <translation id="1432110487435300883">Přibližný výsledek získáte vydělením hodnoty <ph name="CATEGORY_TEXT" /> číslem <ph name="CONVERSION_RATE" /></translation>
-<translation id="1435763214710588005">Automaticky resetovat využití dat každý měsíc ve vybraný den</translation>
 <translation id="1442433966118452622">Zdroj obrázku</translation>
 <translation id="1446954767133808402">safír</translation>
-<translation id="1449035143498573192">Otevřít ve Vyhledávání Google</translation>
 <translation id="1451536289672181509">Zařízení je klávesnice.</translation>
 <translation id="1452939186874918380">deštníky</translation>
 <translation id="145402479967797468">Ovládací prvky přehrávání</translation>
@@ -143,7 +138,7 @@
           Pokud chcete získat další jedinečné a rozmanité možnosti obrázků AI, vyberte Inspiruj mě.
           <ph name="LINE_BREAK" />
           <ph name="LINE_BREAK" />
-          Při vytváření pomocí AI se pokyn odesílá na servery Google AI, aby vygenerovaly obrázky a aby tuhle službu bylo možné vylepšovat. Platí <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />zásady ochrany soukromí společnosti Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />.
+          Při vytváření pomocí AI se prompt odesílá na servery Google AI, aby vygenerovaly obrázky a aby tuhle službu bylo možné vylepšovat. Platí <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />zásady ochrany soukromí společnosti Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />.
           <ph name="LINE_BREAK" />
           <ph name="LINE_BREAK" />
           Generativní umělá inteligence je experimentální, na počátku vývoje a v současnosti má omezenou dostupnost.</translation>
@@ -162,7 +157,6 @@
 <translation id="1604959087182679653">Skrýt přepis</translation>
 <translation id="160633243685262989">Náhled obrázku</translation>
 <translation id="1611649489706141841">vpřed</translation>
-<translation id="1615335640928990664">Využití dat od <ph name="FRIENDLY_DATE" /></translation>
 <translation id="1618566998877964907">Použijte motiv</translation>
 <translation id="1621067168122174824">Spustit test nabití</translation>
 <translation id="1622402072367425417">zářící bubliny</translation>
@@ -181,7 +175,6 @@
 <translation id="1664796644829245314">Náhled <ph name="PREVIEW_OBJECT" /></translation>
 <translation id="1668469839109562275">Vestavěná VPN</translation>
 <translation id="1669047024429367828">Viditelnost</translation>
-<translation id="1670478569471758522">Další informace související s vaším výběrem</translation>
 <translation id="1672499492233627739">Zdroj videa z webkamery</translation>
 <translation id="1676557873873341166">Pořizování videa</translation>
 <translation id="1684279041537802716">Barva zvýraznění</translation>
@@ -207,20 +200,18 @@
 <translation id="175763766237925754">Dobrý (<ph name="SIGNAL_STRENGTH" />)</translation>
 <translation id="1758018619400202187">EAP-TLS</translation>
 <translation id="1758459542619182298"><ph name="CONTROL_TYPE" /> <ph name="KEY_LIST" /></translation>
-<translation id="1759842336958782510">Chrome</translation>
 <translation id="1762353673362288306">Teď můžete používat jen Nástroje pro výuku</translation>
 <translation id="1762483337755424125">Přepis</translation>
 <translation id="1765169783255151332">Rychle přepněte klávesy</translation>
 <translation id="1768959921651994223">Typ ověření</translation>
 <translation id="1776228893584526149">Tón tapety</translation>
 <translation id="1777913922912475695">most</translation>
-<translation id="1782199038061388045">překlad</translation>
 <translation id="1788485524395674731">Tuto aplikaci spravuje administrátor</translation>
 <translation id="1792647875738159689">Rušení skenování</translation>
 <translation id="1801418420130173017">Deaktivovat tmavý motiv</translation>
 <translation id="1807246157184219062">Světlé</translation>
 <translation id="1808803439260407870">Klasické umění</translation>
-<translation id="181434555916624618">Výsledky s lidmi se zatím nezobrazují. Zkuste jiný pokyn.</translation>
+<translation id="181434555916624618">Výsledky s lidmi se zatím nezobrazují. Zkuste jiný prompt.</translation>
 <translation id="1815850098929213707">Vybraná klávesa je <ph name="KEYS" />. Klepnutím na tlačítko ovládací prvek upravíte</translation>
 <translation id="1818174214124933000">Když vyberete Odeslat, vaše zpětná vazba a obsah (zobrazené níže) budou odeslány do Googlu, zkontrolovány lidmi a použity k trénování nebo vylepšování našich produktů a služeb v souladu se <ph name="LINK_POLICY_BEGIN" />zásadami ochrany soukromí<ph name="LINK_POLICY_END" /> a <ph name="LINK_TERMS_OF_SERVICE_BEGIN" />smluvními podmínkami společnosti Google<ph name="LINK_TERMS_OF_SERVICE_END" />.</translation>
 <translation id="1823120442877418684">Objekty</translation>
@@ -273,7 +264,6 @@
 <translation id="200669432486043882">Nahradit soubor</translation>
 <translation id="2006864819935886708">Připojení</translation>
 <translation id="2008685064673031089">Vyhledávání prvočísel</translation>
-<translation id="2011174342667534258">Verze sady SDK:</translation>
 <translation id="2016697457005847575">Vyzkoušet postup odstraňování problémů</translation>
 <translation id="202500043506723828">EID</translation>
 <translation id="2045814230297767491">příbory</translation>
@@ -315,7 +305,6 @@
 <translation id="2203272733515928691">termální pramen</translation>
 <translation id="2203642483788377106">útes</translation>
 <translation id="2208388655216963643">impresionismus</translation>
-<translation id="2209788852729124853">Resetovat počítadla návštěvnosti</translation>
 <translation id="2212733584906323460">Rozlišení názvu</translation>
 <translation id="2215920961700443347">Nejste připojeni k internetu. Připojte se k internetu a zkuste to znovu.</translation>
 <translation id="2217935453350629363">Aktuální rychlost</translation>
@@ -367,8 +356,7 @@
 <translation id="2446553403094072641">Přesnost pohyblivé řádové čárky</translation>
 <translation id="2448312741937722512">Typ</translation>
 <translation id="2448857983905133469">Nástroje pro výuku</translation>
-<translation id="2468124392950503650">Vyberte pokyn nebo si projděte <ph name="BEGIN_LINK_PROMPTING_GUIDE" />průvodce pokyny<ph name="END_LINK_PROMPTING_GUIDE" /></translation>
-<translation id="2472215337771558851">Pomocí funkce Pomozte mi s psaním založené na Google AI můžete vytvořit koncept nebo vylepšit stávající text</translation>
+<translation id="2468124392950503650">Vyberte prompt nebo si projděte <ph name="BEGIN_LINK_PROMPTING_GUIDE" />průvodce prompty<ph name="END_LINK_PROMPTING_GUIDE" /></translation>
 <translation id="2475982808118771221">Došlo k chybě</translation>
 <translation id="2480572840229215612">krabi</translation>
 <translation id="248546197012830854">Zařízení je offline. Pokud chcete zobrazit obsah nápovědy, připojte se k síti Wi-Fi.</translation>
@@ -405,6 +393,7 @@
 <translation id="2618015542787108131">písečná duna</translation>
 <translation id="2619761439309613843">Denní obnovení</translation>
 <translation id="2620436844016719705">Systém</translation>
+<translation id="2626848494898563581">Služby Google momentálně nejsou dostupné</translation>
 <translation id="2637303424821734920">VYPNUTO – Pokud chcete zobrazovat místní počasí, <ph name="BEGIN_LINK" />zapněte v systému přístup k poloze<ph name="END_LINK" /></translation>
 <translation id="2638662041295312666">Přihlašovací obrázek</translation>
 <translation id="2640549051766135490">Je vybráno album <ph name="TITLE" /> <ph name="DESC" /></translation>
@@ -448,7 +437,7 @@
 <translation id="2878126681324394319">Stáhnout model k vytváření souhrnů a názvů</translation>
 <translation id="2878387241690264070">Vybilo se <ph name="RATE" /> kapacity během <ph name="NUM_SECONDS" /> sekund.</translation>
 <translation id="2880569433548999039">Spořič obrazovky s plynoucími oblaky</translation>
-<translation id="2882230315487799269">Upravit pokyn pro AI</translation>
+<translation id="2882230315487799269">Upravit prompt pro AI</translation>
 <translation id="2888298276507578975">Zadejte výzvu jako například „napiš poděkování“</translation>
 <translation id="2890557891229184386">tropický ostrov</translation>
 <translation id="2895772081848316509">tmavé</translation>
@@ -499,7 +488,7 @@
 <translation id="3170673040743561620">Položte dokument na skener</translation>
 <translation id="3174321110679064523">Tapeta od úsvitu do setmění</translation>
 <translation id="3178532070248519384">avantgarda</translation>
-<translation id="3182676044300231689">Zadejte pokyn, například „uprav text, aby zněl jistěji“</translation>
+<translation id="3182676044300231689">Zadejte prompt, například „uprav text, aby zněl jistěji“</translation>
 <translation id="3188257591659621405">Moje soubory</translation>
 <translation id="319101249942218879">Obrázek avatara se změnil</translation>
 <translation id="3192947282887913208">Zvukové soubory</translation>
@@ -508,7 +497,6 @@
 <translation id="3211671540163313381">Křížový ovladač mapování kláves</translation>
 <translation id="3217462202230355157">Zkontrolujte, jestli je připojený mikrofon, nebo zkuste zařízení <ph name="DEVICE_TYPE" /> restartovat</translation>
 <translation id="3226405216343213872">Vyhledávání skenerů</translation>
-<translation id="3226657629376379887">Nabídka akcí s rozvržením</translation>
 <translation id="3227186760713762082">Vydělte hodnotu <ph name="CATEGORY_TEXT" /> číslem <ph name="CONVERSION_RATE" /></translation>
 <translation id="3242622575335502454">digitální umění</translation>
 <translation id="3246869037381808805">Tiskové úlohy starší než 1 den budou odstraněny</translation>
@@ -523,7 +511,6 @@
 <translation id="3291996639387199448">Směr klíče</translation>
 <translation id="3294437725009624529">Host</translation>
 <translation id="3303855915957856445">Nebyly nalezeny žádné výsledky</translation>
-<translation id="3305294846493618482">více</translation>
 <translation id="3310640316857623290">DNS má latenci výrazně nad prahovou hodnotou</translation>
 <translation id="3316495615885967552">Stažení modelu k vytváření souhrnů a názvů bylo dokončeno</translation>
 <translation id="3321030238473337787">Rychlost přehrávání</translation>
@@ -561,11 +548,9 @@
 <translation id="346539236881580388">Pořídit další</translation>
 <translation id="3479552764303398839">Teď ne</translation>
 <translation id="3484914941826596830">Během aktualizace firmwaru neodpojujte externí zařízení ani nevypínejte počítač. Toto okno můžete minimalizovat. Aktualizace může trvat několik minut a externí zařízení po tuto dobu nemusí fungovat.</translation>
-<translation id="3486220673238053218">definice</translation>
 <translation id="3487866404496702283">Zpětná vazba k funkci mahi</translation>
 <translation id="3488065109653206955">Částečně aktivováno</translation>
 <translation id="3492882532495507361">Kancelář ve stylu <ph name="OFFICE_STYLE" /> s tóny v barvě <ph name="OFFICE_COLOR" /></translation>
-<translation id="3493187369049186498">Data měří Chromebook. Údaje se od údajů poskytovatele mohou lišit.</translation>
 <translation id="3502426834823382181">zobrazit všechny aplikace</translation>
 <translation id="3510890413042482857">Odesílat <ph name="BEGIN_LINK1" />údaje sledování výkonu<ph name="END_LINK1" /></translation>
 <translation id="3517001332549868749">Aktualizace ChromeOS</translation>
@@ -573,7 +558,6 @@
 <translation id="353214771040290298">Úpravy dokončeny</translation>
 <translation id="3532980081107202182">Zbývající minuty: <ph name="MIN_REMAINING" /></translation>
 <translation id="3533790840489634638">bazén</translation>
-<translation id="3547264467365135390">Vzorec</translation>
 <translation id="3552832331940389362">ilustrace kočky sedící na okenním parapetu a pozorující odpolední déšť ve stylu japonských animací</translation>
 <translation id="3557205324756024651">Místní identita (volitelné)</translation>
 <translation id="3565064564551103223">Povolené IP adresy</translation>
@@ -582,6 +566,7 @@
 <translation id="3577473026931028326">Došlo k chybě. Zkuste to znovu.</translation>
 <translation id="357889014807611375">měřená Wi-Fi</translation>
 <translation id="3583278742022654445">Signál je slabý. Zkuste se přesunout blíže ke zdroji signálu Wi-Fi.</translation>
+<translation id="3586931643579894722">Skrýt podrobnosti</translation>
 <translation id="3588034708467091142">Zkontrolujte připojení k internetu a zkuste to znovu.</translation>
 <translation id="3594280220611906414"><ph name="USER_FRIENDLY_APN_NAME" /> je uživatelsky přívětivý název pro <ph name="APN_NAME" />.</translation>
 <translation id="3595596368722241419">Baterie je nabitá</translation>
@@ -600,7 +585,6 @@
 <translation id="3634941468757842845">Vybrat motiv</translation>
 <translation id="3644695927181369554">Špatný návrh</translation>
 <translation id="3651050199673793219">Vyberte jednotku teploty</translation>
-<translation id="3661106764436337772">Pište rychleji a s větší jistotou</translation>
 <translation id="3662461537616691585">vínová a kaštanová</translation>
 <translation id="3664755900672940272">Ukázky pokynů byly zamíchány</translation>
 <translation id="3668449597372804501">Tapeta s plynoucími oblaky</translation>
@@ -636,7 +620,6 @@
 <translation id="3848280697030027394">ztmavení klávesnice</translation>
 <translation id="385051799172605136">Zpět</translation>
 <translation id="3852931845120288955">Název (A až Z)</translation>
-<translation id="3858860766373142691">Název</translation>
 <translation id="3862598938296403232">Je nutné zadat popis</translation>
 <translation id="386280020966669610">Inspiruj mě</translation>
 <translation id="3864554910039562428">korálový útes</translation>
@@ -645,18 +628,15 @@
 <translation id="3866249974567520381">Popis</translation>
 <translation id="3869314628814282185">tyl</translation>
 <translation id="387301095347517405">Údaj, kolikrát baterie prošla celým cyklem nabíjení</translation>
-<translation id="3877066159641251281">Poslechnout si překlad</translation>
 <translation id="3880601782712134623">Automaticky rozpozná jednotlivé hlasy a každému přidělí obecný štítek, například Mluvčí 1 a Mluvčí 2</translation>
 <translation id="38811596981744338">Právní problém</translation>
 <translation id="3885327323343477505">Změnit spořič obrazovky</translation>
-<translation id="3889914174935857450">Datum resetování</translation>
 <translation id="3889954687526985291">futuristický motocykl vyrobený z černého papíru s tmavým pozadím s neonovými světly</translation>
 <translation id="3897092660631435901">Nabídka</translation>
 <translation id="3902271751020176019">Jazyk přepisu</translation>
 <translation id="390890062090528082">hvězdná obloha</translation>
 <translation id="391412459402535266">Zařízení nelze otestovat. Přepněte na režim notebooku.</translation>
 <translation id="3916998944874125962">pořídit snímek obrazovky</translation>
-<translation id="3923184630988645767">Využití dat</translation>
 <translation id="392943705803418306">Vaše relace Nástrojů pro výuku skončila</translation>
 <translation id="3932043219784172185">Není připojeno žádné zařízení</translation>
 <translation id="3934185438132762746">Nepřiřazeno <ph name="CONTROL_TYPE" /></translation>
@@ -700,9 +680,8 @@
 <translation id="4113067922640381334">Máte přístup k novým <ph name="BEGIN_LINK_WALLPAPER_SUBPAGE" />tapetám<ph name="END_LINK_WALLPAPER_SUBPAGE" /></translation>
 <translation id="4117637339509843559">Tmavý režim</translation>
 <translation id="4126551873361000548">O 10 sekund zpět</translation>
-<translation id="4128271910628504223">Zadejte pokyn jako „nakresli mlžný les“</translation>
+<translation id="4128271910628504223">Zadejte prompt jako „nakresli mlžný les“</translation>
 <translation id="4130035430755296270">Umístěním kurzoru zobrazíte další možnosti rozvržení.</translation>
-<translation id="4130750466177569591">Souhlasím</translation>
 <translation id="4131410914670010031">Černobíle</translation>
 <translation id="4137700675046373159">v sobotu</translation>
 <translation id="4139326893730851150">Aktualizace firmwaru</translation>
@@ -735,16 +714,16 @@
 <translation id="4249717042534905822">v neděli</translation>
 <translation id="4250229828105606438">Snímek obrazovky</translation>
 <translation id="4251839292699800785">Stylová kancelář</translation>
-<translation id="4252261480746798874">Když vyberete Vytvořit vlastní, můžete napsat vlastní pokyn. Můžete také zvolit Vybrat motiv a pak vybrat podtržená slova k přizpůsobení AI tapety.
+<translation id="4252261480746798874">Když vyberete Vytvořit vlastní, můžete napsat vlastní prompt. Můžete také zvolit Vybrat motiv a pak vybrat podtržená slova k přizpůsobení AI tapety.
           <ph name="LINE_BREAK" />
           <ph name="LINE_BREAK" />
           Pokud chcete získat další jedinečné a rozmanité možnosti obrázků AI, vyberte Inspiruj mě.
           <ph name="LINE_BREAK" />
           <ph name="LINE_BREAK" />
-          Když vytvoříte vlastní tapetu, odešle se pokyn na servery Google, aby vygenerovaly obrázky a aby tuhle službu bylo možné vylepšovat. Platí <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />smluvní podmínky a zásady ochrany soukromí společnosti Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />. Neuvádějte žádné osobní, citlivé ani důvěrné informace.
+          Když vytvoříte vlastní tapetu, odešle se prompt na servery Google, aby vygenerovaly obrázky a aby tuhle službu bylo možné vylepšovat. Platí <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />smluvní podmínky a zásady ochrany soukromí společnosti Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />. Neuvádějte žádné osobní, citlivé ani důvěrné informace.
           <ph name="LINE_BREAK" />
           <ph name="LINE_BREAK" />
-          Generativní umělá inteligence může dělat chyby, a to i v případě lidí, proto si odpovědi kontrolujte. <ph name="BEGIN_LINK_CREATE_YOUR_OWN_WALLPAPER" />Další informace<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" /></translation>
+          Generativní umělá inteligence může dělat chyby, včetně chyb týkajících se lidí, proto si informace raději ověřte. <ph name="BEGIN_LINK_CREATE_YOUR_OWN_WALLPAPER" />Další informace<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" /></translation>
 <translation id="4253971074682120908">negativní prostor</translation>
 <translation id="4258281355379922695">Latence požadavků HTTP</translation>
 <translation id="4266143281602681663">příze</translation>
@@ -764,7 +743,7 @@
 <translation id="4320904097188876154">neonově růžová</translation>
 <translation id="432961742358282111">Kliknutím pravým tlačítkem nebo podržením získáte definice, překlady nebo převody jednotek. Tuto funkci můžete spravovat šipkami vlevo nebo vpravo.</translation>
 <translation id="4333390807948134856">Klávesa <ph name="KEY_NAME" /> byla stisknuta</translation>
-<translation id="4334293042716981313">Můžete taky <ph name="BEGIN_LINK_FREEFORM_SUBPAGE" />napsat svůj vlastní pokyn<ph name="END_LINK_FREEFORM_SUBPAGE" /></translation>
+<translation id="4334293042716981313">Můžete taky <ph name="BEGIN_LINK_FREEFORM_SUBPAGE" />napsat svůj vlastní prompt<ph name="END_LINK_FREEFORM_SUBPAGE" /></translation>
 <translation id="4354430579665871434">klávesa</translation>
 <translation id="4356100841225547054">Vypnout zvuk</translation>
 <translation id="4361257691546579041">APN je typu výchozí.</translation>
@@ -779,7 +758,7 @@
 <translation id="4394049700291259645">Deaktivovat</translation>
 <translation id="439429847087949098"><ph name="DEVICE_NAME" /> se restartuje</translation>
 <translation id="4395835743215824109">přizpůsobit klávesnici</translation>
-<translation id="439946595190720558">Toto pozadí bylo vytvořeno umělou inteligencí s použitím následujícího pokynu: „<ph name="PROMPT" />“.</translation>
+<translation id="439946595190720558">Toto pozadí bylo vytvořeno umělou inteligencí s použitím následujícího promptu: „<ph name="PROMPT" />“.</translation>
 <translation id="4415951057168511744">Aktuální avatar</translation>
 <translation id="4417830657741848074">Váš administrátor nastavil automatické spouštění některých aplikací. Některé z těchto aplikací není dovoleno zavřít.</translation>
 <translation id="4422041425070339732">šipka dolů</translation>
@@ -836,7 +815,7 @@
 <translation id="4650608062294027130">Pravý Shift</translation>
 <translation id="4654549501020883054">Měnit denně</translation>
 <translation id="4655868084888499342">Obrázek nastaven jako tapeta</translation>
-<translation id="4660989616054030633">Generativní umělá inteligence může dělat chyby, a to i v případě lidí, proto si odpovědi kontrolujte</translation>
+<translation id="4660989616054030633">Generativní umělá inteligence může dělat chyby, včetně chyb týkajících se lidí, proto si informace raději ověřte</translation>
 <translation id="4661249927038176904">Fantaskní</translation>
 <translation id="4661392828086261436">Tuto aktualizaci poskytuje výrobce zařízení a nebyla ověřena společností Google</translation>
 <translation id="4664651912255946953">kožešina</translation>
@@ -861,7 +840,6 @@
 <translation id="4773299976671772492">Zastaveno</translation>
 <translation id="4777310452073659583">Pokud chcete získat přepis, restartujte zařízení <ph name="DEVICE_TYPE" /></translation>
 <translation id="4778082030331381943">ametyst</translation>
-<translation id="4782311465517282004">Když podržíte text nebo na něj kliknete pravým tlačítkem, mohou se zobrazit definice, překlad nebo převod jednotek</translation>
 <translation id="4791000909649665275"><ph name="NUMBER" /> fotka</translation>
 <translation id="4793710386569335688">Další informace naleznete v <ph name="BEGIN_LINK" />centru nápovědy<ph name="END_LINK" />.</translation>
 <translation id="4793756956024303490">Kompresní algoritmus</translation>
@@ -942,14 +920,12 @@
 <translation id="5095761549884461003">Pokud chcete v procesu aktualizace pokračovat, odpojte od zařízení <ph name="DEVICE_NAME" /> kabel USB a znovu ho připojte</translation>
 <translation id="5099354524039520280">nahoru</translation>
 <translation id="5107243100836678918">Zkratka bez klávesy <ph name="META_KEY" /> může být v konfliktu se zkratkou některé aplikace. Pokud tuto zkratku chcete nadále používat, stiskněte ji znovu, nebo stiskněte novou klávesovou zkratku s klávesou <ph name="KEY" />. <ph name="LINK_BEGIN" />Další informace<ph name="LINK_END" /></translation>
-<translation id="5108781503443873320">Podobný význam:</translation>
 <translation id="5130848777448318809">poníci</translation>
 <translation id="5137451382116112100">Maximalizovat</translation>
 <translation id="5139813694804168398">nerušit</translation>
 <translation id="5140788690559353412">Když ztratíte přístup ke školnímu účtu, nebudete už mít přístup k přidruženým e‑mailům a souborům na Disku Google, jako jsou Gmail, Dokumenty, Prezentace a další.</translation>
 <translation id="5142961317498132443">Ověření</translation>
 <translation id="5144311987923128508">Tlačítko Potvrdit teď není aktivní</translation>
-<translation id="5144887194300568405">Kopírovat překlad</translation>
 <translation id="5145081769226915336">Zapínat tmavý režim automaticky?</translation>
 <translation id="5145331109270917438">Datum úpravy</translation>
 <translation id="5154917547274118687">Paměť</translation>
@@ -1051,7 +1027,6 @@
 <translation id="5606865426897221650">Karta</translation>
 <translation id="5612205513582918357">Nástroje pro výuku sdílejí vaši obrazovku se zařízením <ph name="RECEIVER_NAME" /></translation>
 <translation id="5613201299517339763">Byli jste odhlášeni</translation>
-<translation id="5620281292257375798">Pouze pro interní použití</translation>
 <translation id="5628106863521633649">Dostupné jazyky</translation>
 <translation id="5630438231335788050">bauhaus</translation>
 <translation id="5631759159893697722">abstrakt</translation>
@@ -1072,7 +1047,6 @@
 <translation id="5703716265115423771">snížit hlasitost</translation>
 <translation id="5707900041990977207"><ph name="CURRENT_PAGE" /> z <ph name="TOTAL_PAGES" /></translation>
 <translation id="572854785834323605">Tlačítko Upravit pro <ph name="SHORTCUT_DESCRIPTION" />.</translation>
-<translation id="5736820754189340309">Využití dat bylo resetováno</translation>
 <translation id="574392208103952083">Střední</translation>
 <translation id="5744175046705638478">Přeložit „<ph name="QUERY" />“</translation>
 <translation id="5757187557809630523">další skladba</translation>
@@ -1121,11 +1095,9 @@
 <translation id="5942727615796467094">Administrátor domény <ph name="MANAGER" /> nastavil, kdy se tohle zařízení <ph name="DEVICE_TYPE" /> může používat</translation>
 <translation id="594552776027197022">Vygenerovat náhodnou dvojici klíčů</translation>
 <translation id="5946538341867151940">Ještě nejste připojeni. Pokud váš mobilní operátor doporučuje vlastní APN, zadejte informace o APN výběrem možnost „+ Nový přístupový bod (APN)“</translation>
-<translation id="5947266287934282605">V měsících, které mají méně než tento počet dní, se data resetují poslední den v měsíci</translation>
 <translation id="5948460390109837040">psi</translation>
 <translation id="594989847980441553">Výběrem možnosti Vytvořit můžete vytvořit obrázek pomocí AI.
         Všechny vytvořené obrázky se automaticky zobrazí tady.</translation>
-<translation id="5972388717451707488">Modul aktualizací</translation>
 <translation id="5972801171078377748">Tuto zprávu příště nezobrazovat</translation>
 <translation id="5975130252842127517">korálová</translation>
 <translation id="5982621672636444458">Možnosti řazení</translation>
@@ -1134,7 +1106,6 @@
 <translation id="6016750809509395299">Vygenerované názvy:</translation>
 <translation id="6017514345406065928">Zelená</translation>
 <translation id="6019566113895157499">Klávesové zkratky</translation>
-<translation id="6034694447310538551">Povolit automatické resetování každý měsíc</translation>
 <translation id="6037291330010597344">Podavač dokumentů skeneru je prázdný. Vložte do něj dokumenty a zkuste to znovu.</translation>
 <translation id="6040143037577758943">Zavřít</translation>
 <translation id="6040852767465482106">Anonymní identita</translation>
@@ -1167,6 +1138,7 @@
 <translation id="6136285399872347291">backspace</translation>
 <translation id="6137614725462089991">cyberpunk</translation>
 <translation id="6137767437444130246">Certifikát uživatele</translation>
+<translation id="6140948187512243695">Zobrazit podrobnosti</translation>
 <translation id="6146993107019042706">Chcete-li akci dokončit, zadejte své nové heslo</translation>
 <translation id="6147514244879357420">PNG</translation>
 <translation id="6149015141270619212">Nelze se připojit k internetu</translation>
@@ -1187,10 +1159,10 @@
 <translation id="6234024205316847054">Zobrazit osnovu</translation>
 <translation id="6243280677745499710">Aktuálně nastaveno</translation>
 <translation id="6250316632541035980">slanina s vejci</translation>
+<translation id="6262413940100821797">neznámý příjemce</translation>
 <translation id="6265268291107409527">Vybraná klávesa je <ph name="KEYS" />. <ph name="ASSIGN_INSTRUCTION" /></translation>
 <translation id="6275224645089671689">Šipka vpravo</translation>
 <translation id="6278428485366576908">Motiv</translation>
-<translation id="6280912520669706465">ARC</translation>
 <translation id="6281936070694347328">Definovat „<ph name="QUERY" />“</translation>
 <translation id="6283581480003247988">modrá a fialová</translation>
 <translation id="6284632978374966585">Zapnout tmavý motiv</translation>
@@ -1392,7 +1364,6 @@
 <translation id="7117228822971127758">Zkuste to znovu později</translation>
 <translation id="7118522231018231199">Vyberte APN, které vám poskytl mobilní operátor nebo administrátor. Výběrem APN deaktivujete všechny vlastní APN. Neplatné APN mohou narušit vaše mobilní připojení.</translation>
 <translation id="7119389851461848805">napájení</translation>
-<translation id="7129287270910503851">V tento den se využití dat každý měsíc resetuje</translation>
 <translation id="7130438335435247835">Název přístupového bodu</translation>
 <translation id="7134436342991564651">{0,plural, =1{Názvový server}few{Názvové servery}many{Názvové servery}other{Názvové servery}}</translation>
 <translation id="7135814714616751706">Vyhledat zkratky</translation>
@@ -1412,10 +1383,8 @@
 <translation id="7177485034254901881">Toto zařízení <ph name="DEVICE_TYPE" /> spravuje doména <ph name="MANAGER" />. Administrátoři mohou zařízení vzdáleně konfigurovat.</translation>
 <translation id="7180611975245234373">Obnovit</translation>
 <translation id="7180865173735832675">Personalizovat</translation>
-<translation id="7184043045742675738">Pokud své tlačítko chcete přizpůsobit, klikněte na libovolnou klávesu. Přemístěte klávesu pomocí myši nebo kláves se šipkami.</translation>
 <translation id="7187669805838282391">ve středu</translation>
 <translation id="7205318498545665455">Vyberte mikrofon</translation>
-<translation id="7206979415662233817">Smluvní podmínky</translation>
 <translation id="7210635925306941239">azurová</translation>
 <translation id="7212547870105584639">Spravovat nastavení názvů přístupových bodů (APN) sítě. Názvy přístupových bodů umožňují navázat spojení mezi mobilní sítí a internetem. <ph name="BEGIN_LINK_LEARN_MORE" />Další informace<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="7212734716605298123">Aktualizace firmwaru pro externí zařízení</translation>
@@ -1446,11 +1415,6 @@
 <translation id="7319430975418800333">A3</translation>
 <translation id="7321055305895875150">zelená a šedozelená</translation>
 <translation id="7328475450575141167">rajka</translation>
-<translation id="7331297744262591636">Musíte být starší 18 let a musíte souhlasit s tím, že se používání AI tapet podléhá <ph name="GOOGLE_TERMS_OF_SERVICE_LINK" />smluvním podmínkám společnosti Google<ph name="END_LINK_GOOGLE_TERMS_OF_SERVICE" /> a <ph name="BEGIN_LINK_GEN_AI_TERMS_OF_SERVICE" />doplňujícím smluvním podmínkám generativní umělé inteligence<ph name="END_LINK_GEN_AI_TERMS_OF_SERVICE" />.
-          <ph name="LINE_BREAK" />
-          <ph name="LINE_BREAK" />
-          Tapety můžete pomocí umělé inteligence vytvářet pouze pro osobní a nekomerční použití. Když požádáte o pomoc s tapetou, text se odešle na servery Google AI, aby vygenerovaly návrhy tapet. Platí <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />zásady ochrany soukromí společnosti Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />. <ph name="BEGIN_LINK_LEARN_MORE" />Další informace<ph name="END_LINK_LEARN_MORE" /></translation>
-<translation id="7343581795491695942"><ph name="QUERY_TEXT" />; <ph name="RESULT_TEXT" />; Ve Vyhledávání Google výsledek zobrazíte stisknutím tlačítka Hledat a mezerníku.</translation>
 <translation id="7343649194310845056">Síťová zařízení</translation>
 <translation id="7344788170842919262">zemité</translation>
 <translation id="7346768383111016081">Přiřaďte k herní akci způsob ovládání, abyste mohli hrát pomocí klávesnice</translation>
@@ -1468,7 +1432,6 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="7397270852490618635">Vypnout světlý motiv</translation>
 <translation id="7401543881546089382">Smazat zkratku</translation>
 <translation id="7405493795721832710">Zařízení <ph name="DEVICE_NAME" /> je připraveno k aktualizaci</translation>
-<translation id="741244894080940828">převod</translation>
 <translation id="7415801143053185905">Velmi vysoká latence požadavků HTTP</translation>
 <translation id="7418738250896500352">Příliš mnoho slov na zjednodušení</translation>
 <translation id="7425037327577270384">Pomozte mi s psaním</translation>
@@ -1507,12 +1470,10 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="7590883480672980941">Nastavení zadávání</translation>
 <translation id="7595982850646262331">Zbývá <ph name="TIME_VALUE" /></translation>
 <translation id="7600430297804876776">Administrátor domény <ph name="MANAGER" /> nastavil, kdy se tohle zařízení <ph name="DEVICE_TYPE" /> může používat.</translation>
-<translation id="7613724632293948900">Přemístěte pomocí myši nebo kláves se šipkami.</translation>
 <translation id="7618216277886673749">Vybrat jazyk <ph name="LANGUAGE_NAME" /></translation>
 <translation id="7618774594543487847">Neutrální</translation>
 <translation id="7620771111601174153">Další informace v centru nápovědy</translation>
 <translation id="7623327321610992184">Pod OnTask</translation>
-<translation id="763165478673169849">Čas posledního resetování</translation>
 <translation id="7633068090678117093">Obrázek na pozadí</translation>
 <translation id="763873111564339966">indigová</translation>
 <translation id="7648838807254605802">Vysoká latence HTTPS</translation>
@@ -1548,7 +1509,6 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="7802764839223122985">Klávesa chybí. <ph name="REASSIGN_INSTRUCTION" /></translation>
 <translation id="780301667611848630">Ne, děkuji</translation>
 <translation id="7805768142964895445">Stav</translation>
-<translation id="7811024689617730980">Vyberte den automatického resetování v rozsahu od 1 do 31 (včetně)</translation>
 <translation id="7813073042185856802">hora</translation>
 <translation id="7819857487979277519">PSK (WPA nebo RSN)</translation>
 <translation id="7824219488248240180">postimpresionismus</translation>
@@ -1624,7 +1584,6 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="811820734797650957">(Android) Pingnutí brány</translation>
 <translation id="8129620843620772246"><ph name="TEMPERATURE_C" /> °C</translation>
 <translation id="8131740175452115882">Potvrdit</translation>
-<translation id="8132480444149501833">Požadovat počítadla návštěvnosti</translation>
 <translation id="8135609423982943441">Chromebook byl resetován na bezpečná výchozí nastavení. Tyto změny můžete kdykoli upravit v Nastavení.</translation>
 <translation id="8138405288920084977">LTEAdvanced</translation>
 <translation id="8140591278915222789">Vytvořit vlastní</translation>
@@ -1641,6 +1600,7 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="819278132617411009">Buďte s Google AI produktivnější</translation>
 <translation id="8200772114523450471">Pokračovat</translation>
 <translation id="8206859287963243715">Mobil</translation>
+<translation id="8208043093301544621">Domů</translation>
 <translation id="8208861521865154048">Výhody</translation>
 <translation id="8226628635270268143">Vyberte své oblíbené fotky a alba</translation>
 <translation id="8227119283605456246">Přiložit soubor</translation>
@@ -1706,7 +1666,6 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="8483248364096924578">IP adresa</translation>
 <translation id="8491311378305535241">Z aplikací pro Android se přes firewall nelze připojit k webům HTTPS</translation>
 <translation id="8495070016475833911">plsť</translation>
-<translation id="8498220429738806196">Počítadla návštěvnosti</translation>
 <translation id="8503813439785031346">Uživatelské jméno</translation>
 <translation id="8503836310948963452">Ještě pár minut…</translation>
 <translation id="8505011850330200833">Model Gemini vyžaduje ke zpracování přepisů a vytváření souhrnů 2 GB úložiště</translation>
@@ -1714,13 +1673,12 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="8506394543220680287">zasněžené</translation>
 <translation id="8508640263392900755">Podrobnosti o APN</translation>
 <translation id="8522687886059337719">Nyní máte přístup k novým <ph name="BEGIN_LINK_WALLPAPER_SUBPAGE" />tapetám<ph name="END_LINK_WALLPAPER_SUBPAGE" /> a <ph name="BEGIN_LINK_SCREENSAVER_SUBPAGE" />spořiči obrazovky<ph name="END_LINK_SCREENSAVER_SUBPAGE" /></translation>
-<translation id="8528615187455571738">Crosvm</translation>
 <translation id="852896705346853285">čajovna</translation>
 <translation id="8531692079895415839">mlhavo</translation>
 <translation id="8538236298648811558">Používá Google AI</translation>
 <translation id="8550364285433943656">Přiřaďte herním akcím ovládání, abyste mohli hrát pomocí klávesnice</translation>
 <translation id="8557447961879934694">WPA2</translation>
-<translation id="8558521694042102707">Generativní umělá inteligence může dělat chyby, a to i v případě lidí, proto si odpověď zkontrolujte.</translation>
+<translation id="8558521694042102707">Generativní umělá inteligence může dělat chyby, včetně chyb týkajících se lidí, proto si informace raději ověřte.</translation>
 <translation id="8575298406870537639">Někteří operátoři k připojení k síti vyžadují tuto možnost. Na podrobnosti se zeptejte mobilního operátora.</translation>
 <translation id="8576249514688522074">Neinicializováno</translation>
 <translation id="8584654835905316966">K dokončení aktualizace firmwaru zařízení <ph name="DEVICE_NAME" /> na verzi <ph name="VERSION" /> je potřeba restart. Počítač se může restartovat několikrát. Jedná se o očekávané chování.</translation>
@@ -1778,9 +1736,7 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="885701979325669005">Úložiště</translation>
 <translation id="885704831271383379">klávesnice tmavší</translation>
 <translation id="8863170912498892583">Aktivovat tmavý motiv</translation>
-<translation id="8863888432376731307">Získejte <ph name="INTENT" /> na dotaz „<ph name="QUERY" />“ a mnohem víc</translation>
 <translation id="8864415976656252616">Žádný navrhovaný obsah. Podívejte se na nejnavštěvovanější obsah nápovědy.</translation>
-<translation id="8868741746785112895">GUID</translation>
 <translation id="8876270629542503161">Zařízení je tablet.</translation>
 <translation id="8881098542468797602">Test byl úspěšný</translation>
 <translation id="8882789155418924367">sovy</translation>
@@ -1838,11 +1794,8 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="9073281213608662541">PAP</translation>
 <translation id="9074739597929991885">Bluetooth</translation>
 <translation id="9082718469794970195">Použít toto video</translation>
-<translation id="9087578468327036362">Nahlaste tento dotaz</translation>
 <translation id="9088306295921699330">Současné využití</translation>
 <translation id="9088994563996376283">Zjednodušit</translation>
-<translation id="9095775724867566971">Pluginvm</translation>
-<translation id="909856219855259344">Další informace o datu resetování</translation>
 <translation id="9100765901046053179">Rozšířená nastavení</translation>
 <translation id="910415269708673980">Obnovte lístek pro <ph name="PRINCIPAL_NAME" /></translation>
 <translation id="9106415115617144481">Skenování stránky <ph name="PAGE_NUMBER" /></translation>
@@ -1871,7 +1824,6 @@ Pokud přepisy chcete získat, stáhněte si pro ně model (až 100 MB).</trans
 <translation id="921080052717160800">Obrázek nastaven jako pozadí kamery</translation>
 <translation id="9211490828691860325">Všechny plochy</translation>
 <translation id="9218016617214286986">Zobrazit známé APN</translation>
-<translation id="932327136139879170">Domovská stránka</translation>
 <translation id="939519157834106403">Identifikátor SSID</translation>
 <translation id="945522503751344254">Odeslat zpětnou vazbu</translation>
 <translation id="950520315903467048">Chybí klávesa pro <ph name="DIRECTION" />. <ph name="ASSIGN_INSTRUCTION" /></translation>

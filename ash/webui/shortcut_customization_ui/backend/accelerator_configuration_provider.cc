@@ -453,13 +453,14 @@ bool ShouldExcludeItem(const AcceleratorLayoutDetails& details) {
     case kToggleDoNotDisturb:
       return !features::IsDoNotDisturbShortcutEnabled();
     case kToggleMouseKeys:
-      return !::features::IsAccessibilityMouseKeysEnabled();
+      return false;
     case kToggleGeminiApp:
-      return !features::IsAppLaunchShortcutEnabled();
+      // The Gemini app shortcut is permanently enabled.
+      return false;
     case kToggleSnapGroupWindowsMinimizeAndRestore:
       return true;
     case kToggleCameraAllowed:
-      return !features::IsToggleCameraShortcutEnabled();
+      return false;
     case kStartSunfishSession:
       return !CanShowSunfishOrScannerUi();
   }
@@ -553,9 +554,7 @@ namespace shortcut_ui {
 
 AcceleratorConfigurationProvider::AcceleratorConfigurationProvider(
     PrefService* pref_service)
-    : ash_accelerator_configuration_(
-          Shell::Get()->ash_accelerator_configuration()),
-      sequenced_task_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {
+    : sequenced_task_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {
   // Observe keyboard input method changes.
   input_method::InputMethodManager::Get()->AddObserver(this);
 
@@ -572,7 +571,7 @@ AcceleratorConfigurationProvider::AcceleratorConfigurationProvider(
   // which happens before this class is destroyed.
   Shell::Get()->input_device_settings_controller()->AddObserver(this);
 
-  ash_accelerator_configuration_->AddAcceleratorsUpdatedCallback(
+  Shell::Get()->ash_accelerator_configuration()->AddAcceleratorsUpdatedCallback(
       base::BindRepeating(
           &AcceleratorConfigurationProvider::OnAcceleratorsUpdated,
           weak_ptr_factory_.GetWeakPtr()));
@@ -627,7 +626,7 @@ void AcceleratorConfigurationProvider::IsMutable(
   bool is_mutable = false;
   switch (source) {
     case ash::mojom::AcceleratorSource::kAsh:
-      is_mutable = ash_accelerator_configuration_->IsMutable();
+      is_mutable = Shell::Get()->ash_accelerator_configuration()->IsMutable();
       break;
     case ash::mojom::AcceleratorSource::kBrowser:
     case ash::mojom::AcceleratorSource::kAmbient:
@@ -666,7 +665,7 @@ void AcceleratorConfigurationProvider::GetConflictAccelerator(
 
   // Validate the source and action.
   std::optional<AcceleratorConfigResult> error_result = ValidateSourceAndAction(
-      source, action_id, ash_accelerator_configuration_);
+      source, action_id, Shell::Get()->ash_accelerator_configuration());
   // `kActionLocked` from `ValidateSourceAndAction` indicates a non-ash source.
   // We still want to check the conflict in the case its from a non-ash source.
   if (error_result.has_value() &&
@@ -713,7 +712,8 @@ void AcceleratorConfigurationProvider::GetConflictAccelerator(
 
   // Check if the accelerator conflicts with an existing ash accelerator.
   const AcceleratorAction* found_ash_action =
-      ash_accelerator_configuration_->FindAcceleratorAction(accelerator);
+      Shell::Get()->ash_accelerator_configuration()->FindAcceleratorAction(
+          accelerator);
 
   // Conflict detected, return the conflict with an error.
   if (found_ash_action) {
@@ -848,7 +848,7 @@ void AcceleratorConfigurationProvider::AddAccelerator(
 
   // Validate the source and action, if no errors then validate the accelerator.
   std::optional<AcceleratorConfigResult> error_result = ValidateSourceAndAction(
-      source, action_id, ash_accelerator_configuration_);
+      source, action_id, Shell::Get()->ash_accelerator_configuration());
   if (!error_result.has_value() &&
       !std::ranges::contains(GetDefaultAcceleratorsForId(action_id),
                              accelerator)) {
@@ -905,8 +905,9 @@ void AcceleratorConfigurationProvider::AddAccelerator(
 
   // Continue with adding the accelerator.
   pending_accelerator_.reset();
-  result_data->result = ash_accelerator_configuration_->AddUserAccelerator(
-      action_id, accelerator);
+  result_data->result =
+      Shell::Get()->ash_accelerator_configuration()->AddUserAccelerator(
+          action_id, accelerator);
   LogAddAccelerator(source, accelerator, result_data->result);
   base::UmaHistogramEnumeration(kShortcutCustomizationHistogramName,
                                 ShortcutCustomizationAction::kAddAccelerator);
@@ -932,7 +933,7 @@ void AcceleratorConfigurationProvider::RemoveAccelerator(
 
   std::optional<AcceleratorConfigResult> validated_source_action_result =
       ValidateSourceAndAction(source, action_id,
-                              ash_accelerator_configuration_);
+                              Shell::Get()->ash_accelerator_configuration());
   if (validated_source_action_result.has_value()) {
     result_data->result = *validated_source_action_result;
     LogRemoveAccelerator(source, accelerator_to_remove, result_data->result);
@@ -941,8 +942,8 @@ void AcceleratorConfigurationProvider::RemoveAccelerator(
   }
 
   AcceleratorConfigResult result =
-      ash_accelerator_configuration_->RemoveAccelerator(action_id,
-                                                        accelerator_to_remove);
+      Shell::Get()->ash_accelerator_configuration()->RemoveAccelerator(
+          action_id, accelerator_to_remove);
   result_data->result = result;
   LogRemoveAccelerator(source, accelerator_to_remove, result_data->result);
   base::UmaHistogramEnumeration(
@@ -957,7 +958,8 @@ void AcceleratorConfigurationProvider::RemoveAccelerator(
   // Only record this metric if the removed accelerator is a default accelerator
   // for `action_id`.
   std::optional<AcceleratorAction> default_id =
-      ash_accelerator_configuration_->GetIdForDefaultAccelerator(accelerator);
+      Shell::Get()->ash_accelerator_configuration()->GetIdForDefaultAccelerator(
+          accelerator);
   if (default_id == action_id) {
     RecordEncodedAcceleratorHistogram(kRemoveDefaultAcceleratorHistogramName,
                                       action_id, accelerator);
@@ -979,7 +981,7 @@ void AcceleratorConfigurationProvider::ReplaceAccelerator(
   AcceleratorResultDataPtr result_data = AcceleratorResultData::New();
 
   std::optional<AcceleratorConfigResult> error_result = ValidateSourceAndAction(
-      source, action_id, ash_accelerator_configuration_);
+      source, action_id, Shell::Get()->ash_accelerator_configuration());
   if (!error_result.has_value() &&
       !std::ranges::contains(GetDefaultAcceleratorsForId(action_id),
                              new_accelerator)) {
@@ -996,7 +998,7 @@ void AcceleratorConfigurationProvider::ReplaceAccelerator(
 
   // Verify old accelerator exists.
   const AcceleratorAction* old_accelerator_id =
-      ash_accelerator_configuration_->FindAcceleratorAction(
+      Shell::Get()->ash_accelerator_configuration()->FindAcceleratorAction(
           accelerator_to_replace);
   if (!old_accelerator_id || *old_accelerator_id != action_id) {
     result_data->result = AcceleratorConfigResult::kNotFound;
@@ -1029,8 +1031,9 @@ void AcceleratorConfigurationProvider::ReplaceAccelerator(
 
   // Continue with replacing the accelerator.
   pending_accelerator_.reset();
-  result_data->result = ash_accelerator_configuration_->ReplaceAccelerator(
-      action_id, accelerator_to_replace, new_accelerator);
+  result_data->result =
+      Shell::Get()->ash_accelerator_configuration()->ReplaceAccelerator(
+          action_id, accelerator_to_replace, new_accelerator);
   LogReplaceAccelerator(source, accelerator_to_replace, new_accelerator,
                         result_data->result);
 
@@ -1055,7 +1058,7 @@ void AcceleratorConfigurationProvider::RestoreDefault(
 
   std::optional<AcceleratorConfigResult> validated_source_action_result =
       ValidateSourceAndAction(source, action_id,
-                              ash_accelerator_configuration_);
+                              Shell::Get()->ash_accelerator_configuration());
   if (validated_source_action_result.has_value()) {
     result_data->result = *validated_source_action_result;
     LogRestoreDefault(action_id, result_data->result);
@@ -1064,7 +1067,7 @@ void AcceleratorConfigurationProvider::RestoreDefault(
   }
 
   AcceleratorConfigResult result =
-      ash_accelerator_configuration_->RestoreDefault(action_id);
+      Shell::Get()->ash_accelerator_configuration()->RestoreDefault(action_id);
   result_data->result = result;
   base::UmaHistogramEnumeration(kShortcutCustomizationHistogramName,
                                 ShortcutCustomizationAction::kResetAction);
@@ -1082,7 +1085,7 @@ void AcceleratorConfigurationProvider::RestoreAllDefaults(
   CHECK(Shell::Get()->accelerator_prefs()->IsCustomizationAllowed());
   AcceleratorResultDataPtr result_data = AcceleratorResultData::New();
   AcceleratorConfigResult result =
-      ash_accelerator_configuration_->RestoreAllDefaults();
+      Shell::Get()->ash_accelerator_configuration()->RestoreAllDefaults();
   result_data->result = result;
   VLOG(1) << "RestoreAllDefaults completed with error code: "
           << result_data->result;
@@ -1142,7 +1145,7 @@ void AcceleratorConfigurationProvider::RecordEditDialogCompletedActions(
 void AcceleratorConfigurationProvider::HasCustomAccelerators(
     HasCustomAcceleratorsCallback callback) {
   std::move(callback).Run(
-      ash_accelerator_configuration_->HasCustomAccelerators());
+      Shell::Get()->ash_accelerator_configuration()->HasCustomAccelerators());
 }
 
 void AcceleratorConfigurationProvider::RecordAddOrEditSubactions(
@@ -1317,7 +1320,8 @@ AcceleratorConfigurationProvider::PreprocessAddAccelerator(
 
   // Check if the accelerator conflicts with an existing ash accelerator.
   const AcceleratorAction* found_ash_action =
-      ash_accelerator_configuration_->FindAcceleratorAction(accelerator);
+      Shell::Get()->ash_accelerator_configuration()->FindAcceleratorAction(
+          accelerator);
 
   // Accelerator does not exist, can add this accelerator.
   if (!found_ash_action) {
@@ -1325,7 +1329,8 @@ AcceleratorConfigurationProvider::PreprocessAddAccelerator(
   }
 
   // Always allow using deprecated accelerators.
-  if (ash_accelerator_configuration_->IsDeprecated(accelerator)) {
+  if (Shell::Get()->ash_accelerator_configuration()->IsDeprecated(
+          accelerator)) {
     return std::nullopt;
   }
 
@@ -1457,7 +1462,9 @@ std::vector<ui::Accelerator>
 AcceleratorConfigurationProvider::GetDefaultAcceleratorsForId(
     uint32_t action_id) const {
   const std::vector<ui::Accelerator>& raw_default_accelerators =
-      ash_accelerator_configuration_->GetDefaultAcceleratorsForId(action_id);
+      Shell::Get()
+          ->ash_accelerator_configuration()
+          ->GetDefaultAcceleratorsForId(action_id);
 
   std::vector<ui::Accelerator> default_accelerators;
   for (const auto& accelerator : raw_default_accelerators) {
@@ -1592,14 +1599,15 @@ void AcceleratorConfigurationProvider::PopulateAshAcceleratorConfig(
     // Check if the default accelerators are available, if not re-add them but
     // mark them as disabled.
     const std::vector<ui::Accelerator>& default_accelerators =
-        ash_accelerator_configuration_->GetDefaultAcceleratorsForId(
-            layout->action_id);
+        Shell::Get()
+            ->ash_accelerator_configuration()
+            ->GetDefaultAcceleratorsForId(layout->action_id);
     for (const auto& default_accelerator : default_accelerators) {
       if (std::ranges::contains(accelerators, default_accelerator)) {
         continue;
       }
       const bool is_accelerator_locked =
-          ash_accelerator_configuration_->IsAcceleratorLocked(
+          Shell::Get()->ash_accelerator_configuration()->IsAcceleratorLocked(
               default_accelerator);
 
       // Append the missing default accelerators but marked as disabled by user.
@@ -1615,7 +1623,8 @@ void AcceleratorConfigurationProvider::PopulateAshAcceleratorConfig(
         continue;
       }
       const bool is_accelerator_locked =
-          ash_accelerator_configuration_->IsAcceleratorLocked(accelerator);
+          Shell::Get()->ash_accelerator_configuration()->IsAcceleratorLocked(
+              accelerator);
       CreateAndAppendAliasedAccelerators(
           accelerator, layout->locked, mojom::AcceleratorType::kDefault,
           mojom::AcceleratorState::kEnabled,

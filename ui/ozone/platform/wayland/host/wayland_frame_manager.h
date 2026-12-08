@@ -24,6 +24,7 @@
 
 namespace ui {
 
+class BeginFrameSourceWayland;
 class WaylandBufferHandle;
 class WaylandConnection;
 class WaylandWindow;
@@ -144,8 +145,18 @@ class WaylandFrameManager {
 
   static base::TimeDelta GetPresentationFlushTimerDurationForTesting();
 
+  // Whether a frame is waiting to be committed, typically for the previous
+  // frame's wl_frame_callback.
+  bool HasFrameWaitingToCommit() const;
+
+  // Root surface identifier, used for tracing in the begin frame source.
+  uint32_t GetRootSurfaceId() const;
+
  private:
   friend class WaylandFrameManagerTest;
+  friend class BeginFrameSourceWaylandTest;
+
+  void CreateBeginFrameSource();
 
   void PlayBackFrame(std::unique_ptr<WaylandFrame> frame);
   void DiscardFrame(std::unique_ptr<WaylandFrame> frame);
@@ -273,7 +284,7 @@ class WaylandFrameManager {
   // This is set when that is detected and a fallback rendering can be used
   // during tab capture without relying on frame callbacks. See
   // |should_skip_frame_callbacks_| below.
-  int frame_callback_freeze_detected_ = false;
+  bool frame_callback_freeze_detected_ = false;
 
   // Indicates if fallback rendering should be used by not relying on frame
   // callbacks to drive playback when |frame_callback_freeze_detected_| is true
@@ -289,6 +300,8 @@ class WaylandFrameManager {
   // suspended state which may be sent a few seconds after the window gets
   // occluded, as is the case in mutter.
   bool should_ack_swap_without_commit_ = false;
+
+  std::unique_ptr<BeginFrameSourceWayland> begin_frame_source_;
 
   base::WeakPtrFactory<WaylandFrameManager> weak_factory_;
 };

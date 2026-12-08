@@ -76,6 +76,9 @@ CONTENT_EXPORT
 // Confirm ongoing composition.
 - (void)finishComposingText;
 - (void)updateCursor:(NSCursor*)cursor;
+// Returns YES when the key-tracking window is key and neither cursor
+// autohide nor a context menu suppresses cursor updates.
+- (BOOL)canChangeCurrentCursor;
 - (void)tabletEvent:(NSEvent*)theEvent;
 - (void)quickLookWithEvent:(NSEvent*)event;
 - (void)showLookUpDictionaryOverlayFromRange:(NSRange)range;
@@ -85,6 +88,8 @@ CONTENT_EXPORT
 - (void)updateScreenProperties;
 // Indicate if the embedding WebContents is showing a web content context menu.
 - (void)setShowingContextMenu:(BOOL)showing;
+// Indicate if the native context menu should display "AutoFill" items.
+- (void)setSupportsAutoFill:(BOOL)supports;
 // Set the current TextInputManager::TextSelection from the renderer.
 - (void)setTextSelectionText:(std::u16string)text
                       offset:(size_t)offset

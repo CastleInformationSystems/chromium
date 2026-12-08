@@ -5,13 +5,13 @@
 #include "chrome/browser/ui/tabs/existing_window_sub_menu_model_chromeos.h"
 
 #include "base/strings/string_number_conversions.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/tabs/tab_menu_model_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ui/wm/desks/desks_helper.h"
+#include "components/tabs/public/tab_interface.h"
 #include "ui/aura/window.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/menu_model.h"
@@ -22,14 +22,13 @@ namespace {
 
 int GetDeskIndexForBrowser(BrowserWindowInterface* browser, int num_desks) {
   const std::string& workspace =
-      browser->GetBrowserForMigrationOnly()->window()->GetWorkspace();
+      BrowserWindow::FromBrowser(browser)->GetWorkspace();
   int desk_index;
   // If the window is visible on all workspaces or unassigned
   // (aura::client::kWindowWorkspaceUnassignedWorkspace),
   // we should get the active desk index.
-  if (workspace.empty() || browser->GetBrowserForMigrationOnly()
-                               ->window()
-                               ->IsVisibleOnAllWorkspaces()) {
+  if (workspace.empty() ||
+      BrowserWindow::FromBrowser(browser)->IsVisibleOnAllWorkspaces()) {
     desk_index = DesksHelper::Get()->GetActiveDeskIndex();
   } else {
     CHECK(base::StringToInt(workspace, &desk_index));
@@ -51,12 +50,12 @@ ExistingWindowSubMenuModelChromeOS::ExistingWindowSubMenuModelChromeOS(
     ui::SimpleMenuModel::Delegate* parent_delegate,
     TabMenuModelDelegate* tab_menu_model_delegate,
     TabStripModel* model,
-    int context_index)
+    tabs::TabHandle context_tab)
     : ExistingWindowSubMenuModel(ExistingWindowSubMenuModel::GetPassKey(),
                                  parent_delegate,
                                  tab_menu_model_delegate,
                                  model,
-                                 context_index) {
+                                 context_tab) {
   // If we shouldn't group by desk, ExistingWindowSubMenuModel's ctor has
   // already built the menu.
   std::vector<BrowserWindowInterface*> tabbed_browser_windows =
@@ -70,12 +69,27 @@ ExistingWindowSubMenuModelChromeOS::ExistingWindowSubMenuModelChromeOS(
   BuildMenuGroupedByDesk(tabbed_browser_windows);
 }
 
+ExistingWindowSubMenuModelChromeOS::ExistingWindowSubMenuModelChromeOS(
+    base::PassKey<ExistingWindowSubMenuModel> passkey,
+    ui::SimpleMenuModel::Delegate* parent_delegate,
+    TabMenuModelDelegate* tab_menu_model_delegate,
+    TabStripModel* model,
+    int context_index)
+    : ExistingWindowSubMenuModelChromeOS(
+          passkey,
+          parent_delegate,
+          tab_menu_model_delegate,
+          model,
+          model->ContainsIndex(context_index)
+              ? model->GetTabAtIndex(context_index)->GetHandle()
+              : tabs::TabHandle::Null()) {}
+
 ExistingWindowSubMenuModelChromeOS::~ExistingWindowSubMenuModelChromeOS() =
     default;
 
 void ExistingWindowSubMenuModelChromeOS::BuildMenuGroupedByDesk(
     const std::vector<BrowserWindowInterface*>& existing_browsers) {
-  // Get the vector of MenuItemInfo for |existing_browsers| and then group them
+  // Get the vector of MenuItemInfo for `existing_browsers` and then group them
   // by desk.
   const DesksHelper* desks_helper = DesksHelper::Get();
   const int num_desks = desks_helper->GetNumberOfDesks();

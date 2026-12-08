@@ -14,17 +14,20 @@
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
@@ -35,10 +38,12 @@
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_map.h"
+#include "extensions/common/extension_features.h"
 #include "extensions/common/manifest_handlers/web_accessible_resources_info.h"
 #include "extensions/common/switches.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 using content::NavigationController;
 using content::WebContents;
@@ -53,8 +58,19 @@ class ProcessManagementTest : public ExtensionBrowserTest {
     // TODO(crbug.com/40142347): Remove this once Extensions are
     // supported with BackForwardCache.
     disabled_feature_list_.InitWithFeatures(
-        {}, {features::kBackForwardCache,
-             features::kProcessPerSiteUpToMainFrameThreshold});
+        {}, {
+                features::kBackForwardCache,
+                features::kProcessPerSiteUpToMainFrameThreshold,
+#if !BUILDFLAG(IS_ANDROID)
+                // TODO(crbug.com/531575122): Remove this once the organizer
+                // panel is also created in TopChromeWebUIProfile. With
+                // kTopChromeWebUISharedRenderer, only the WebUI toolbar is,
+                // so the organizer panel no longer shares its renderer
+                // process, which adds a renderer process at startup that
+                // ExtensionAndWebProcessOverflow uses to set the process limit.
+                features::kTopChromeWebUISharedRenderer,
+#endif  // !BUILDFLAG(IS_ANDROID)
+            });
   }
 
  private:
@@ -162,11 +178,11 @@ class ChromeWebStoreInIsolatedOriginTest : public ChromeWebStoreProcessTest {
   }
 };
 
-std::set<int> GetCurrentProcessIds() {
-  std::set<int> process_ids;
+std::set<content::ChildProcessId> GetCurrentProcessIds() {
+  std::set<content::ChildProcessId> process_ids;
   for (auto* web_contents : content::GetAllWebContents()) {
     process_ids.insert(
-        web_contents->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID());
+        web_contents->GetPrimaryMainFrame()->GetProcess()->GetID());
   }
   return process_ids;
 }
@@ -204,13 +220,13 @@ IN_PROC_BROWSER_TEST_F(ProcessManagementTest, ProcessOverflow) {
   // Create multiple tabs for each type of renderer that might exist.
   // Tab 0: NTP 1.
   ASSERT_TRUE(
-      NavigateToURL(GetActiveWebContents(), GURL(chrome::kChromeUINewTabURL)));
+      NavigateToURL(GetActiveWebContents(), chrome::ChromeUINewTabURLAsGURL()));
   // Tab 1: Hosted app 1.
   NavigateToURLInNewTab(base_url.Resolve("hosted_app/main.html"));
   // Tab 2: Web page 1.
   NavigateToURLInNewTab(base_url.Resolve("test_file.html"));
   // Tab 3: NTP 2.
-  NavigateToURLInNewTab(GURL(chrome::kChromeUINewTabURL));
+  NavigateToURLInNewTab(chrome::ChromeUINewTabURLAsGURL());
   // Tab 4: Hosted app 2.
   NavigateToURLInNewTab(
       base_url.Resolve("api_test/app_process/path1/empty.html"));
@@ -226,40 +242,40 @@ IN_PROC_BROWSER_TEST_F(ProcessManagementTest, ProcessOverflow) {
   GURL extension2_url = extension2->url();
 
   // Get tab processes.
-  ASSERT_EQ(7, browser()->tab_strip_model()->count());
+  ASSERT_EQ(7, browser()->GetTabStripModel()->count());
   content::RenderProcessHost* ntp1_host = browser()
-                                              ->tab_strip_model()
+                                              ->GetTabStripModel()
                                               ->GetWebContentsAt(0)
                                               ->GetPrimaryMainFrame()
                                               ->GetProcess();
   content::RenderProcessHost* hosted1_host = browser()
-                                                 ->tab_strip_model()
+                                                 ->GetTabStripModel()
                                                  ->GetWebContentsAt(1)
                                                  ->GetPrimaryMainFrame()
                                                  ->GetProcess();
   content::RenderProcessHost* web1_host = browser()
-                                              ->tab_strip_model()
+                                              ->GetTabStripModel()
                                               ->GetWebContentsAt(2)
                                               ->GetPrimaryMainFrame()
                                               ->GetProcess();
 
   content::RenderProcessHost* ntp2_host = browser()
-                                              ->tab_strip_model()
+                                              ->GetTabStripModel()
                                               ->GetWebContentsAt(3)
                                               ->GetPrimaryMainFrame()
                                               ->GetProcess();
   content::RenderProcessHost* hosted2_host = browser()
-                                                 ->tab_strip_model()
+                                                 ->GetTabStripModel()
                                                  ->GetWebContentsAt(4)
                                                  ->GetPrimaryMainFrame()
                                                  ->GetProcess();
   content::RenderProcessHost* web2_host = browser()
-                                              ->tab_strip_model()
+                                              ->GetTabStripModel()
                                               ->GetWebContentsAt(5)
                                               ->GetPrimaryMainFrame()
                                               ->GetProcess();
   content::RenderProcessHost* hosted1_second_host = browser()
-                                                        ->tab_strip_model()
+                                                        ->GetTabStripModel()
                                                         ->GetWebContentsAt(6)
                                                         ->GetPrimaryMainFrame()
                                                         ->GetProcess();
@@ -335,7 +351,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagementTest, ExtensionAndWebProcessOverflow) {
       test_data_dir_.AppendASCII("api_test/browser_action/add_popup")));
 
   // Identify all current renderer processes after loading extensions.
-  std::set<int> process_ids = GetCurrentProcessIds();
+  std::set<content::ChildProcessId> process_ids = GetCurrentProcessIds();
   size_t base_process_count = process_ids.size();
 
   // Verify that each extension got its own process, pushing us to infra + 3.
@@ -359,24 +375,24 @@ IN_PROC_BROWSER_TEST_F(ProcessManagementTest, ExtensionAndWebProcessOverflow) {
   GURL web_url2(embedded_test_server()->GetURL("foo.com", "/title2.html"));
   GURL web_url3(embedded_test_server()->GetURL("foo.com", "/title3.html"));
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), web_url1, WindowOpenDisposition::CURRENT_TAB,
+      browser(), web_url1, ui::mojom::WindowOpenDisposition::kCurrentTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   WebContents* web_contents1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   NavigateToURLInNewTab(web_url2);
   WebContents* web_contents2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   NavigateToURLInNewTab(web_url3);
   WebContents* web_contents3 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
 
   // Verify the number of processes across extensions and tabs.
   process_ids.insert(
-      web_contents1->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID());
+      web_contents1->GetPrimaryMainFrame()->GetProcess()->GetID());
   process_ids.insert(
-      web_contents2->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID());
+      web_contents2->GetPrimaryMainFrame()->GetProcess()->GetID());
   process_ids.insert(
-      web_contents3->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID());
+      web_contents3->GetPrimaryMainFrame()->GetProcess()->GetID());
 
   // The web processes still share 2 processes as if there were a single
   // extension process (making a total of base_process_count + 2 processes
@@ -395,7 +411,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagementTest, ExtensionAndWebProcessOverflow) {
   NavigateToURLInNewTab(cross_site_url);
   WebContents* web_contents4 = GetActiveWebContents();
   process_ids.insert(
-      web_contents4->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID());
+      web_contents4->GetPrimaryMainFrame()->GetProcess()->GetID());
   // The cross-site process adds 1 more process to the total, to avoid sharing
   // with the existing web renderer processes (due to Site Isolation).
   EXPECT_EQ(base_process_count + 3, process_ids.size());
@@ -550,8 +566,12 @@ IN_PROC_BROWSER_TEST_P(ChromeWebStoreProcessTest,
   content::RenderProcessHost* new_process_host =
       web_contents->GetPrimaryMainFrame()->GetProcess();
   if (GetParam() == kWebstoreURL) {
-    EXPECT_TRUE(extensions::ProcessMap::Get(profile())->Contains(
-        extensions::kWebStoreAppId, new_process_host->GetDeprecatedID()));
+    // The webstore should be in the process map if and only if the hosted app
+    // is loaded.
+    EXPECT_EQ(
+        base::FeatureList::IsEnabled(extensions_features::kWebstoreHostedApp),
+        extensions::ProcessMap::Get(profile())->Contains(
+            extensions::kWebStoreAppId, new_process_host->GetID()));
   }
 
   // Verify that Webstore is isolated in a separate renderer process.
@@ -585,8 +605,16 @@ IN_PROC_BROWSER_TEST_P(ChromeWebStoreInIsolatedOriginTest,
 
   // Double-check that the page has access to the restricted APIs we expect to
   // be available to the Webstore.
-  EXPECT_EQ(true, content::EvalJs(web_contents,
-                                  "!!chrome && !!chrome.webstorePrivate"));
+
+  // We only expect the API to be available to the new (or overridden) URLs.
+  // The old URL was granted access via the component hosted app, which is no
+  // longer supported.
+  bool expect_private_api =
+      GetParam() == kNewWebstoreURL || GetParam() == kWebstoreURLOverride;
+
+  EXPECT_EQ(
+      expect_private_api,
+      content::EvalJs(web_contents, "!!chrome && !!chrome.webstorePrivate"));
 
   // Verify that we have the Webstore hosted app loaded into the Web Contents if
   // this is for the old Webstore URL. Note: The new Webstore and the Webstore
@@ -595,8 +623,12 @@ IN_PROC_BROWSER_TEST_P(ChromeWebStoreInIsolatedOriginTest,
   if (GetParam() == kWebstoreURL) {
     content::RenderProcessHost* render_process_host =
         web_contents->GetPrimaryMainFrame()->GetProcess();
-    EXPECT_TRUE(extensions::ProcessMap::Get(profile())->Contains(
-        extensions::kWebStoreAppId, render_process_host->GetDeprecatedID()));
+    // The webstore should be in the process map if and only if the hosted app
+    // is loaded.
+    EXPECT_EQ(
+        base::FeatureList::IsEnabled(extensions_features::kWebstoreHostedApp),
+        extensions::ProcessMap::Get(profile())->Contains(
+            extensions::kWebStoreAppId, render_process_host->GetID()));
   }
 }
 

@@ -21,6 +21,26 @@ using SqlPersistentStoreResId =
 using SqlPersistentStoreShardId =
     base::StrongAlias<class SqlPersistentStoreShardIdTag, uint8_t>;
 
+// The unique identifier for a shared cache in the SqlSharedCacheIndexDatabase.
+using SqlSharedCacheDbId =
+    base::StrongAlias<class SqlSharedCacheDbIdTag, int64_t>;
+
+// The rowid of a record within the SqlSharedCache isolated database.
+using SqlSharedCacheRowId =
+    base::StrongAlias<class SqlSharedCacheRowIdTag, int64_t>;
+
+// Uniquely identifies a resource entry stored within the SqlSharedCache
+// isolated database.
+struct SqlSharedCacheResourceId {
+  SqlSharedCacheDbId db_id;
+  SqlSharedCacheRowId row_id;
+};
+
+// The 32-bit hash of a resource URL, used for fast indexing and lookups within
+// the SqlSharedCache databases.
+using SqlSharedCacheUrlHash =
+    base::StrongAlias<class SqlSharedCacheUrlHashTag, int32_t>;
+
 // The hash value used in the CacheEntryKey.
 using CacheEntryKeyHash =
     base::StrongAlias<class CacheEntryKeyHashTag, int32_t>;

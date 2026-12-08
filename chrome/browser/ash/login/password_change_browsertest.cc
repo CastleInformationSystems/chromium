@@ -7,55 +7,55 @@
 #include <string>
 #include <utility>
 
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/public/cpp/login_screen_test_api.h"
+#include "ash/public/cpp/notification_utils.h"
 #include "ash/public/cpp/reauth_reason.h"
 #include "ash/shell.h"
 #include "base/auto_reset.h"
+#include "base/check_deref.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/json/values_util.h"
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ash/login/login_manager_test.h"
 #include "chrome/browser/ash/login/reauth_stats.h"
 #include "chrome/browser/ash/login/session/user_session_manager.h"
 #include "chrome/browser/ash/login/signin/signin_error_notifier.h"
 #include "chrome/browser/ash/login/signin/token_handle_store_factory.h"
-#include "chrome/browser/ash/login/signin/token_handle_util.h"
 #include "chrome/browser/ash/login/test/auth_ui_utils.h"
 #include "chrome/browser/ash/login/test/cryptohome_mixin.h"
-#include "chrome/browser/ash/login/test/local_state_mixin.h"
 #include "chrome/browser/ash/login/test/login_manager_mixin.h"
 #include "chrome/browser/ash/login/test/oobe_screen_waiter.h"
 #include "chrome/browser/ash/login/test/oobe_window_visibility_waiter.h"
 #include "chrome/browser/ash/login/test/user_auth_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/termination_notification.h"
-#include "chrome/browser/notifications/notification_display_service_tester.h"
-#include "chrome/browser/notifications/notification_handler.h"
-#include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/profiles/profile_manager_observer.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/oobe_ui.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
-#include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/userdataauth/fake_userdataauth_client.h"
 #include "chromeos/ash/components/login/auth/public/user_context.h"
 #include "chromeos/ash/components/login/auth/stub_authenticator.h"
 #include "components/account_id/account_id.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/user_manager/known_user.h"
+#include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_launcher.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "ui/events/keycodes/keyboard_codes_posix.h"
 #include "ui/events/test/event_generator.h"
+#include "ui/message_center/message_center.h"
 
 namespace ash {
 
@@ -63,14 +63,10 @@ namespace {
 
 constexpr char kUserEmail[] = "test-user@gmail.com";
 constexpr GaiaId::Literal kGaiaID("111111");
+constexpr char kProfileSigninNotificationId[] = "chrome://settings/signin/";
 constexpr char kTokenHandle[] = "test_token_handle";
 constexpr char kTestingFileName[] = "testing-file.txt";
 constexpr char kTokenHandleLastCheckedPref[] = "TokenHandleLastChecked";
-constexpr char kTokenHandlePref[] = "PasswordTokenHandle";
-constexpr char kTokenHandleStatusPref[] = "TokenHandleStatus";
-constexpr char kTokenHandleStatusStale[] = "stale";
-
-constexpr char kTestTokenHandle[] = "test-token-handle";
 
 using AuthOp = FakeUserDataAuthClient::Operation;
 
@@ -339,6 +335,104 @@ IN_PROC_BROWSER_TEST_F(PasswordChangeTest, ClosePasswordChangedDialog) {
   test::CreateOldPasswordEnterPageWaiter()->Wait();
 }
 
+// Verifies that AutoWipe is triggered when the
+// `kDeviceOnlinePasswordMismatchBehavior` pref is set to 1.
+IN_PROC_BROWSER_TEST_F(PasswordChangeTest,
+                       DeviceOnlinePasswordMismatchBehavior_AutoWipe) {
+  CreateTestingFile();
+  OpenGaiaDialog(test_account_id_);
+
+  // Set the AutoWipe behavior in Local State.
+  g_browser_process->local_state()->SetInteger(
+      ash::prefs::kDeviceOnlinePasswordMismatchBehavior,
+      static_cast<int>(DeviceOnlinePasswordMismatchBehavior::kAutoWipe));
+
+  // Mark the test user as enterprise managed so the AutoWipe policy triggers.
+  user_manager::KnownUser known_user(g_browser_process->local_state());
+  known_user.SetIsEnterpriseManaged(test_account_id_, true);
+
+  // Skip post-login screens to reach ACTIVE session state immediately after
+  // wipe.
+  login_mixin_.SkipPostLoginScreens();
+
+  SetGaiaScreenCredentials(test_account_id_, test::kNewPassword);
+
+  // Wait for the cryptohome removal to be triggered asynchronously.
+  {
+    base::RunLoop run_loop;
+    base::RepeatingTimer timer;
+    timer.Start(
+        FROM_HERE, base::Milliseconds(100),
+        base::BindRepeating(
+            [](base::RunLoop* run_loop) {
+              if (FakeUserDataAuthClient::Get()->WasCalled<AuthOp::kRemove>()) {
+                run_loop->Quit();
+              }
+            },
+            &run_loop));
+    // Fail the test if wipe doesn't happen within 10 seconds.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, run_loop.QuitClosure(), base::Seconds(10));
+    run_loop.Run();
+  }
+
+  // Verify that the cryptohome was actually removed.
+  EXPECT_TRUE(FakeUserDataAuthClient::Get()->WasCalled<AuthOp::kRemove>());
+  EXPECT_FALSE(TestingFileExists());
+
+  // Wait for active session to fully stabilize before concluding the test to
+  // avoid dangling profile pointers during teardown.
+  login_mixin_.WaitForActiveSession();
+}
+
+// Verifies that recovery/enter-old-password screen is shown when the
+// `kDeviceOnlinePasswordMismatchBehavior` pref is set to 0 (default).
+IN_PROC_BROWSER_TEST_F(PasswordChangeTest,
+                       DeviceOnlinePasswordMismatchBehavior_Default) {
+  CreateTestingFile();
+  OpenGaiaDialog(test_account_id_);
+
+  // Set the default behavior in Local State.
+  g_browser_process->local_state()->SetInteger(
+      ash::prefs::kDeviceOnlinePasswordMismatchBehavior,
+      static_cast<int>(DeviceOnlinePasswordMismatchBehavior::kDefault));
+
+  SetGaiaScreenCredentials(test_account_id_, test::kNewPassword);
+
+  // Verify that we land on the Enter Old Password screen.
+  test::CreateOldPasswordEnterPageWaiter()->Wait();
+
+  // Verify that the cryptohome was NOT removed.
+  EXPECT_FALSE(FakeUserDataAuthClient::Get()->WasCalled<AuthOp::kRemove>());
+  EXPECT_TRUE(TestingFileExists());
+}
+
+// Verifies that AutoWipe is NOT triggered when the user is a consumer,
+// even if the `kDeviceOnlinePasswordMismatchBehavior` pref is set to 1.
+IN_PROC_BROWSER_TEST_F(PasswordChangeTest,
+                       DeviceOnlinePasswordMismatchBehavior_AutoWipe_Consumer) {
+  CreateTestingFile();
+  OpenGaiaDialog(test_account_id_);
+
+  // Set the AutoWipe behavior in Local State.
+  g_browser_process->local_state()->SetInteger(
+      ash::prefs::kDeviceOnlinePasswordMismatchBehavior,
+      static_cast<int>(DeviceOnlinePasswordMismatchBehavior::kAutoWipe));
+
+  // Explicitly ensure the test user is marked as a consumer.
+  user_manager::KnownUser known_user(g_browser_process->local_state());
+  known_user.SetIsEnterpriseManaged(test_account_id_, false);
+
+  SetGaiaScreenCredentials(test_account_id_, test::kNewPassword);
+
+  // Verify that we land on the Enter Old Password screen instead of wiping.
+  test::CreateOldPasswordEnterPageWaiter()->Wait();
+
+  // Verify that the cryptohome was NOT removed.
+  EXPECT_FALSE(FakeUserDataAuthClient::Get()->WasCalled<AuthOp::kRemove>());
+  EXPECT_TRUE(TestingFileExists());
+}
+
 class PasswordChangeTokenCheck : public PasswordChangeTest {
  public:
   PasswordChangeTokenCheck() {
@@ -361,6 +455,17 @@ class PasswordChangeTokenCheck : public PasswordChangeTest {
     token_handle_store_->SetInvalidTokenForTesting(nullptr);
     token_handle_store_ = nullptr;
     LoginManagerTest::TearDownOnMainThread();
+  }
+
+  const message_center::Notification* FindProfileSigninNotification() {
+    const AccountId& account_id =
+        CHECK_DEREF(session_manager::SessionManager::Get()->GetActiveSession())
+            .account_id();
+    const user_manager::User& active_user =
+        CHECK_DEREF(user_manager::UserManager::Get()->FindUser(account_id));
+    return message_center::MessageCenter::Get()->FindVisibleNotificationById(
+        CreateUserScopedNotificationId(kProfileSigninNotificationId,
+                                       active_user.username_hash()));
   }
 
   AccountId user_with_invalid_token_;
@@ -390,59 +495,6 @@ IN_PROC_BROWSER_TEST_F(PasswordChangeTokenCheck, LoginScreenPasswordChange) {
                                      ReauthReason::kInvalidTokenHandle, 1);
 }
 
-class PasswordChangeTokenCheckStaleToken : public PasswordChangeTest {
- public:
-  PasswordChangeTokenCheckStaleToken() {
-    // Disable feature to trigger old code path.
-    scoped_feature_list_.InitAndDisableFeature(features::kUseTokenHandleStore);
-    login_mixin_.AppendRegularUsers(1);
-    user_with_stale_token_ = login_mixin_.users().back().account_id;
-    ignore_sync_errors_for_test_ =
-        SigninErrorNotifier::IgnoreSyncErrorsForTesting();
-    UserDataAuthClient::InitializeFake();
-  }
-
- protected:
-  // PasswordChangeTest:
-  void SetUpOnMainThread() override {
-    PasswordChangeTest::SetUpOnMainThread();
-    user_manager::KnownUser known_user(g_browser_process->local_state());
-
-    known_user.SetStringPref(user_with_stale_token_, kTokenHandlePref,
-                             kTestTokenHandle);
-    known_user.SetStringPref(user_with_stale_token_, kTokenHandleStatusPref,
-                             kTokenHandleStatusStale);
-  }
-
-  void TearDownOnMainThread() override {
-    LoginManagerTest::TearDownOnMainThread();
-  }
-
-  AccountId user_with_stale_token_;
-  std::unique_ptr<base::AutoReset<bool>> ignore_sync_errors_for_test_;
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(PasswordChangeTokenCheckStaleToken,
-                       LoginScreenPasswordChange) {
-  EXPECT_FALSE(
-      LoginScreenTestApi::IsForcedOnlineSignin(user_with_stale_token_));
-  // Focus triggers token check.
-  LoginScreenTestApi::FocusUser(user_with_stale_token_);
-  EXPECT_TRUE(LoginScreenTestApi::IsForcedOnlineSignin(user_with_stale_token_));
-
-  OpenGaiaDialog(user_with_stale_token_);
-
-  base::HistogramTester histogram_tester;
-
-  SetGaiaScreenCredentials(user_with_stale_token_, test::kNewPassword);
-
-  test::CreateOldPasswordEnterPageWaiter()->Wait();
-
-  histogram_tester.ExpectBucketCount("Login.PasswordChanged.ReauthReason",
-                                     ReauthReason::kInvalidTokenHandle, 1);
-}
-
 IN_PROC_BROWSER_TEST_F(PasswordChangeTokenCheck, LoginScreenNoPasswordChange) {
   token_handle_store_->StoreTokenHandle(user_with_invalid_token_, kTokenHandle);
   // Focus triggers token check.
@@ -456,29 +508,6 @@ IN_PROC_BROWSER_TEST_F(PasswordChangeTokenCheck, LoginScreenNoPasswordChange) {
   histogram_tester.ExpectBucketCount("Login.PasswordNotChanged.ReauthReason",
                                      ReauthReason::kInvalidTokenHandle, 1);
 }
-
-// Helper class to create NotificationDisplayServiceTester before notification
-// in the session shown.
-class ProfileWaiter : public ProfileManagerObserver {
- public:
-  ProfileWaiter() { g_browser_process->profile_manager()->AddObserver(this); }
-  // ProfileManagerObserver:
-  void OnProfileAdded(Profile* profile) override {
-    g_browser_process->profile_manager()->RemoveObserver(this);
-    display_service_ =
-        std::make_unique<NotificationDisplayServiceTester>(profile);
-    run_loop_.Quit();
-  }
-
-  std::unique_ptr<NotificationDisplayServiceTester> Wait() {
-    run_loop_.Run();
-    return std::move(display_service_);
-  }
-
- private:
-  std::unique_ptr<NotificationDisplayServiceTester> display_service_;
-  base::RunLoop run_loop_;
-};
 
 // Tests token handle check on the session start.
 IN_PROC_BROWSER_TEST_F(PasswordChangeTokenCheck, PRE_Session) {
@@ -495,27 +524,20 @@ IN_PROC_BROWSER_TEST_F(PasswordChangeTokenCheck, PRE_Session) {
   known_user.SetPath(user_with_invalid_token_, kTokenHandleLastCheckedPref,
                      base::TimeToValue(base::Time()));
 
-  ProfileWaiter waiter;
   login_mixin_.LoginWithDefaultContext(login_mixin_.users().back());
-  // We need to replace notification service very early to intercept reauth
-  // notification.
-  auto display_service_tester = waiter.Wait();
 
   login_mixin_.WaitForActiveSession();
 
-  std::vector<message_center::Notification> notifications =
-      display_service_tester->GetDisplayedNotificationsForType(
-          NotificationHandler::Type::TRANSIENT);
-  ASSERT_EQ(notifications.size(), 1u);
+  const message_center::Notification* notification =
+      FindProfileSigninNotification();
+  ASSERT_TRUE(notification);
 
   // Click on notification should trigger Chrome restart.
   base::RunLoop exit_waiter;
   auto subscription =
       browser_shutdown::AddAppTerminatingCallback(exit_waiter.QuitClosure());
 
-  display_service_tester->SimulateClick(NotificationHandler::Type::TRANSIENT,
-                                        notifications[0].id(), std::nullopt,
-                                        std::nullopt);
+  message_center::MessageCenter::Get()->ClickOnNotification(notification->id());
   exit_waiter.Run();
 }
 
@@ -543,18 +565,11 @@ IN_PROC_BROWSER_TEST_F(PasswordChangeTokenCheck, TokenRecentlyChecked) {
   LoginScreenTestApi::FocusUser(user_with_invalid_token_);
   OpenGaiaDialog(user_with_invalid_token_);
 
-  ProfileWaiter waiter;
   login_mixin_.LoginWithDefaultContext(login_mixin_.users().back());
-  // We need to replace notification service very early to intercept reauth
-  // notification.
-  auto display_service_tester = waiter.Wait();
 
   login_mixin_.WaitForActiveSession();
 
-  std::vector<message_center::Notification> notifications =
-      display_service_tester->GetDisplayedNotificationsForType(
-          NotificationHandler::Type::TRANSIENT);
-  ASSERT_EQ(notifications.size(), 0u);
+  ASSERT_FALSE(FindProfileSigninNotification());
 }
 
 class TokenAfterCrash : public MixinBasedInProcessBrowserTest {
@@ -626,7 +641,6 @@ IN_PROC_BROWSER_TEST_F(TokenAfterCrash, ValidToken) {
 
 class IgnoreOldTokenTest
     : public LoginManagerTest,
-      public LocalStateMixin::Delegate,
       public ::testing::WithParamInterface<bool> /* isManagedUser */ {
  public:
   IgnoreOldTokenTest() {
@@ -639,17 +653,14 @@ class IgnoreOldTokenTest
     UserDataAuthClient::InitializeFake();
   }
 
-  // LocalStateMixin::Delegate:
-  void SetUpLocalState() override {
+  void PreRunTestOnMainThread() override {
+    // Token is used in some set up done in PreRunTestOnMainThread(),
+    // so set it up earlier than the timing.
     token_handle_store_ = TokenHandleStoreFactory::Get()->GetTokenHandleStore();
     token_handle_store_->StoreTokenHandle(account_id_, kTokenHandle);
     token_handle_store_->SetInvalidTokenForTesting(kTokenHandle);
 
-    if (content::IsPreTest()) {
-      // Keep `TokenHandleRotated` flag to disable logic of neglecting not
-      // rotated token.
-      return;
-    }
+    LoginManagerTest::PreRunTestOnMainThread();
   }
 
   void TearDownOnMainThread() override {
@@ -665,7 +676,6 @@ class IgnoreOldTokenTest
   AccountId account_id_;
 
   raw_ptr<TokenHandleStore> token_handle_store_;
-  LocalStateMixin local_state_mixin_{&mixin_host_, this};
 };
 
 // Verify case when a user got token invalidated on a pre-rotated version and

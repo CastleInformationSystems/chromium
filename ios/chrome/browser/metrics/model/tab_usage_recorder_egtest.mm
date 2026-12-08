@@ -5,6 +5,7 @@
 #import <memory>
 
 #import "base/functional/bind.h"
+#import "base/path_service.h"
 #import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
@@ -17,21 +18,18 @@
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
-#import "ios/chrome/test/earl_grey/web_http_server_chrome_test_case.h"
+#import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/chrome/test/scoped_eg_synchronization_disabler.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ios/web/public/test/element_selector.h"
-#import "ios/web/public/test/http_server/delayed_response_provider.h"
-#import "ios/web/public/test/http_server/html_response_provider.h"
-#import "ios/web/public/test/http_server/http_server.h"
-#import "ios/web/public/test/http_server/http_server_util.h"
+#import "net/test/embedded_test_server/embedded_test_server.h"
+#import "net/test/embedded_test_server/http_response.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 
 using chrome_test_util::OpenLinkInNewTabButton;
 using chrome_test_util::SettingsDestinationButton;
 using chrome_test_util::SettingsDoneButton;
 using chrome_test_util::SettingsMenuPrivacyButton;
-using chrome_test_util::TabGridCellAtIndex;
 using chrome_test_util::WebViewMatcher;
 
 namespace {
@@ -81,10 +79,12 @@ void NewMainTabWithURL(const GURL& url, const std::string& word) {
 }
 
 // Opens 2 new tabs with different URLs.
-void OpenTwoTabs() {
+void OpenTwoTabs(net::test_server::EmbeddedTestServer* testServer) {
   [ChromeEarlGrey closeAllTabsInCurrentMode];
-  const GURL url1 = web::test::HttpServer::MakeUrl(kTestUrl1);
-  const GURL url2 = web::test::HttpServer::MakeUrl(kTestUrl2);
+
+  const GURL url1 = testServer->GetURL(GURL(kTestUrl1).path());
+  const GURL url2 = testServer->GetURL(GURL(kTestUrl2).path());
+
   NewMainTabWithURL(url1, kURL1FirstWord);
   NewMainTabWithURL(url2, kURL2FirstWord);
 }
@@ -108,44 +108,83 @@ void SwitchToNormalMode() {
   // Enter the tab grid to switch modes.
   [ChromeEarlGrey showTabSwitcher];
 
-  // Switch modes and exit the tab grid.
-  const int tab_index = [ChromeEarlGrey indexOfActiveNormalTab];
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::TabGridOpenTabsPanelButton()]
-      performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:TabGridCellAtIndex(tab_index)]
-      performAction:grey_tap()];
+  // Switch to the regular tabs panel and wait for it to become visible.
+  [ChromeEarlGrey
+      waitForAndTapButton:chrome_test_util::TabGridOpenTabsPanelButton()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::RegularTabGrid()];
 
-  BOOL success = NO;
-  // Turn off synchronization of GREYAssert to test the pending states.
-  {
-    ScopedSynchronizationDisabler disabler;
-    success =
-        base::test::ios::WaitUntilConditionOrTimeout(kWaitElementTimeout, ^{
-          return ![ChromeEarlGrey isIncognitoMode];
-        });
-  }
-
-  if (!success) {
-    // TODO(crbug.com/40622599): Avoid asserting directly unless the test fails,
-    // due to timing issues.
-    GREYFail(@"Failed to switch to normal mode.");
-  }
+  // Exit the tab grid.
+  [ChromeEarlGrey hideTabSwitcher];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::ToolsMenuButton()];
+  GREYAssertFalse([ChromeEarlGrey isIncognitoMode],
+                  @"Failed to switch to normal mode.");
 }
 
 }  // namespace
 
 // Test for the TabUsageRecorder class.
-@interface TabUsageRecorderTestCase : WebHttpServerChromeTestCase
+@interface TabUsageRecorderTestCase : ChromeTestCase
+@end
+
+@interface TabUsageRecorderTestCase () {
+  std::map<std::string, std::string> _responses;
+  base::TimeDelta _slowResponseDelay;
+}
 @end
 
 @implementation TabUsageRecorderTestCase
 
 - (void)setUp {
   [super setUp];
+
+  self.testServer->ServeFilesFromDirectory(
+      base::PathService::CheckedGet(base::DIR_ASSETS).AppendASCII("ios"));
+
   chrome_test_util::GREYAssertErrorNil(
       [MetricsAppInterface setupHistogramTester]);
-  [ChromeEarlGrey removeBrowsingCache];
+
+  _slowResponseDelay = base::TimeDelta();
+
+  auto* responses = &_responses;
+  auto* slowResponseDelay = &_slowResponseDelay;
+  self.testServer->RegisterRequestHandler(base::BindRepeating(
+      [](std::map<std::string, std::string>* responses,
+         base::TimeDelta* slowResponseDelay,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/slow") {
+          std::unique_ptr<net::test_server::BasicHttpResponse> response;
+          if (slowResponseDelay->is_zero()) {
+            response = std::make_unique<net::test_server::BasicHttpResponse>();
+          } else {
+            response = std::make_unique<net::test_server::DelayedHttpResponse>(
+                *slowResponseDelay);
+          }
+          response->set_code(net::HTTP_OK);
+          response->set_content_type("text/html");
+          response->set_content("Slow Page");
+          response->AddCustomHeader("Cache-Control",
+                                    "no-cache, no-store, must-revalidate");
+          return response;
+        }
+        auto it = responses->find(request.relative_url);
+        if (it != responses->end()) {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_OK);
+          response->set_content_type("text/html");
+          response->set_content(it->second);
+          response->AddCustomHeader("Cache-Control",
+                                    "no-cache, no-store, must-revalidate");
+          return response;
+        }
+        return nullptr;
+      },
+      responses, slowResponseDelay));
+
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
 }
 
 - (void)tearDownHelper {
@@ -160,7 +199,7 @@ void SwitchToNormalMode() {
   [ChromeEarlGrey resetTabUsageRecorder];
 
   // Open two tabs with urls.
-  OpenTwoTabs();
+  OpenTwoTabs(self.testServer);
   [ChromeEarlGrey waitForMainTabCount:2];
   // Switch between the two tabs.  Both are currently in memory.
   [ChromeEarlGrey selectTabAtIndex:0];
@@ -214,7 +253,11 @@ void SwitchToNormalMode() {
 // some tabs, forcing a tab eviction, then checking the histogram.
 - (void)testPageLoadCountBeforeEvictedTab {
   [ChromeEarlGrey resetTabUsageRecorder];
-  const GURL url1 = web::test::HttpServer::MakeUrl(kTestUrl1);
+  const std::string testUrl1Path(GURL(kTestUrl1).path());
+  _responses[testUrl1Path] =
+      "<html><body><p>Page with some text and the Chromium logo.</p></body>"
+      "</html>";
+  const GURL url1 = self.testServer->GetURL(testUrl1Path);
   // This test opens three tabs.
   const int numberOfTabs = 3;
   [ChromeEarlGrey closeAllTabsInCurrentMode];
@@ -261,6 +304,7 @@ void SwitchToNormalMode() {
   SwitchToNormalMode();
 
   [ChromeEarlGrey selectTabAtIndex:0];
+  [ChromeEarlGrey waitForPageToFinishLoading];
   [ChromeEarlGrey waitForWebStateContainingText:kURL1FirstWord];
 
   // Verify that one page-load count has been recorded. It should contain two
@@ -289,7 +333,7 @@ void SwitchToNormalMode() {
   [ChromeEarlGrey resetTabUsageRecorder];
 
   // Open two tabs with urls.
-  OpenTwoTabs();
+  OpenTwoTabs(self.testServer);
   [ChromeEarlGrey waitForMainTabCount:2];
 
   // Set the normal tabs as 'cold start' tabs.
@@ -359,7 +403,7 @@ void SwitchToNormalMode() {
   [ChromeEarlGrey resetTabUsageRecorder];
 
   // Open two tabs with urls.
-  OpenTwoTabs();
+  OpenTwoTabs(self.testServer);
   [ChromeEarlGrey waitForMainTabCount:2];
 
   // Simulate going into the background.
@@ -382,12 +426,12 @@ void SwitchToNormalMode() {
       });
   (void)unused;
 
-  const GURL url2 = web::test::HttpServer::MakeUrl(kTestUrl2);
+  const GURL url2 = self.testServer->GetURL("/fullscreen.html");
   [ChromeEarlGrey waitForWebStateContainingText:kURL2FirstWord];
   [ChromeEarlGrey waitForWebStateVisibleURL:url2];
 
   [ChromeEarlGrey selectTabAtIndex:0];
-  const GURL url1 = web::test::HttpServer::MakeUrl(kTestUrl1);
+  const GURL url1 = self.testServer->GetURL("/memory_usage.html");
   [ChromeEarlGrey waitForWebStateContainingText:kURL1FirstWord];
   [ChromeEarlGrey waitForWebStateVisibleURL:url1];
 }
@@ -396,10 +440,9 @@ void SwitchToNormalMode() {
 // reload to be complete after eviction.
 - (void)testEvictedTabSlowReload {
   std::map<GURL, std::string> responses;
-  const GURL slowURL = web::test::HttpServer::MakeUrl("http://slow");
+  const GURL slowURL = self.testServer->GetURL("/slow");
   responses[slowURL] = "Slow Page";
-  web::test::SetUpHttpServer(std::make_unique<web::DelayedResponseProvider>(
-      std::make_unique<HtmlResponseProvider>(responses), kSlowURLDelay));
+  _slowResponseDelay = kSlowURLDelay;
 
   // A blank tab needed to switch to it after reloading.
   [ChromeEarlGrey openNewTab];
@@ -416,7 +459,6 @@ void SwitchToNormalMode() {
 
   [ChromeEarlGrey openNewIncognitoTab];
   [ChromeEarlGrey evictOtherBrowserTabs];
-  [ChromeEarlGrey removeBrowsingCache];
 
   SwitchToNormalMode();
   // TODO(crbug.com/41271925): EarlGrey synchronize on some animations when a
@@ -441,11 +483,9 @@ void SwitchToNormalMode() {
 // while the evicted tab is still reloading.
 - (void)testEvictedTabReloadSwitchToNTP {
   std::map<GURL, std::string> responses;
-  const GURL slowURL = web::test::HttpServer::MakeUrl("http://slow");
+  const GURL slowURL = self.testServer->GetURL("/slow");
   responses[slowURL] = "Slow Page";
-
-  web::test::SetUpHttpServer(std::make_unique<web::DelayedResponseProvider>(
-      std::make_unique<HtmlResponseProvider>(responses), kSlowURLDelay));
+  _slowResponseDelay = kSlowURLDelay;
 
   NewMainTabWithURL(slowURL, "Slow");
   // Wait for the page starting to load. It is possible that the page finish
@@ -460,7 +500,6 @@ void SwitchToNormalMode() {
   [ChromeEarlGrey openNewIncognitoTab];
   [ChromeEarlGrey evictOtherBrowserTabs];
 
-  [ChromeEarlGrey removeBrowsingCache];
 
   SwitchToNormalMode();
   // Wait for the page starting to load. It is possible that the page finish
@@ -485,11 +524,9 @@ void SwitchToNormalMode() {
 // and closes the settings UI while the evicted tab is still reloading.
 - (void)testEvictedTabReloadSettingsAndBack {
   std::map<GURL, std::string> responses;
-  const GURL slowURL = web::test::HttpServer::MakeUrl("http://slow");
+  const GURL slowURL = self.testServer->GetURL("/slow");
   responses[slowURL] = "Slow Page";
-
-  web::test::SetUpHttpServer(std::make_unique<web::DelayedResponseProvider>(
-      std::make_unique<HtmlResponseProvider>(responses), kSlowURLDelay));
+  _slowResponseDelay = kSlowURLDelay;
   NewMainTabWithURL(slowURL, responses[slowURL]);
   // Wait for the page starting to load. It is possible that the page finish
   // loading before this test. In that case the wait will timeout. Ignore the
@@ -503,7 +540,7 @@ void SwitchToNormalMode() {
   [ChromeEarlGrey openNewIncognitoTab];
   [ChromeEarlGrey evictOtherBrowserTabs];
 
-  [ChromeEarlGrey removeBrowsingCache];
+
   SwitchToNormalMode();
   // Wait for the page starting to load. It is possible that the page finish
   // loading before this test. In that case the wait will timeout. Ignore the
@@ -518,17 +555,16 @@ void SwitchToNormalMode() {
   [ChromeEarlGreyUI tapSettingsMenuButton:SettingsMenuPrivacyButton()];
   [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
       performAction:grey_tap()];
-  [ChromeEarlGrey waitForWebStateContainingText:responses[slowURL]];
+  [ChromeEarlGrey waitForWebStateContainingText:"Slow Page"];
 }
 
 // Tests that leaving Chrome while an evicted tab is reloading triggers the
 // recording of the USER_LEFT_CHROME metric.
 - (void)testEvictedTabReloadBackgrounded {
   std::map<GURL, std::string> responses;
-  const GURL slowURL = web::test::HttpServer::MakeUrl("http://slow");
+  const GURL slowURL = self.testServer->GetURL("/slow");
   responses[slowURL] = "Slow Page";
-
-  web::test::SetUpHttpServer(std::make_unique<HtmlResponseProvider>(responses));
+  _responses["/slow"] = "Slow Page";
 
   [ChromeEarlGrey openNewTab];
   [ChromeEarlGrey loadURL:slowURL waitForCompletion:YES];
@@ -553,8 +589,7 @@ void SwitchToNormalMode() {
                  }),
              @"Fail to switch to incognito mode.");
 
-  web::test::SetUpHttpServer(std::make_unique<web::DelayedResponseProvider>(
-      std::make_unique<HtmlResponseProvider>(responses), kVerySlowURLDelay));
+  _slowResponseDelay = kVerySlowURLDelay;
 
   [ChromeEarlGrey removeBrowsingCache];
 
@@ -578,10 +613,8 @@ void SwitchToNormalMode() {
 
 // Tests that redirecting pages are not reloaded after eviction.
 - (void)testPageRedirect {
-  GURL redirectURL = web::test::HttpServer::MakeUrl(
-      "http://ios/testing/data/http_server_files/redirect_refresh.html");
-  GURL destinationURL = web::test::HttpServer::MakeUrl(
-      "http://ios/testing/data/http_server_files/destination.html");
+  GURL redirectURL = self.testServer->GetURL("/redirect_refresh.html");
+  GURL destinationURL = self.testServer->GetURL("/destination.html");
   [ChromeEarlGrey resetTabUsageRecorder];
 
   NewMainTabWithURL(redirectURL, "arrived");
@@ -622,14 +655,16 @@ void SwitchToNormalMode() {
   // Create map of canned responses and set up the test HTML server.
   std::map<GURL, std::string> responses;
   const GURL initialURL =
-      web::test::HttpServer::MakeUrl("http://scenarioTestLinkClickNavigation");
-  const GURL destinationURL =
-      web::test::HttpServer::MakeUrl("http://destination");
+      self.testServer->GetURL("/scenarioTestLinkClickNavigation");
+  const GURL destinationURL = self.testServer->GetURL("/destination");
   responses[initialURL] = base::StringPrintf(
       "<body><a style='margin-left:50px' href='%s' id='link'>link</a></body>",
       destinationURL.spec().c_str());
   responses[destinationURL] = "Whee!";
-  web::test::SetUpHttpServer(std::make_unique<HtmlResponseProvider>(responses));
+
+  _responses["/scenarioTestLinkClickNavigation"] = responses[initialURL];
+  _responses["/destination"] = responses[destinationURL];
+
   [ChromeEarlGrey resetTabUsageRecorder];
 
   // Open a tab with a link to click.
@@ -681,9 +716,8 @@ void SwitchToNormalMode() {
   // Create map of canned responses and set up the test HTML server.
   std::map<GURL, std::string> responses;
   const GURL initialURL =
-      web::test::HttpServer::MakeUrl("http://scenarioTestOpenLinkInNewTab");
-  const GURL destinationURL =
-      web::test::HttpServer::MakeUrl("http://destination");
+      self.testServer->GetURL("/scenarioTestOpenLinkInNewTab");
+  const GURL destinationURL = self.testServer->GetURL("/destination");
   // Make the link that cover the whole page so that long pressing the web view
   // will trigger the link context menu.
   responses[initialURL] =
@@ -692,7 +726,10 @@ void SwitchToNormalMode() {
                          "height:100%%;'>link</div></a></body>",
                          destinationURL.spec().c_str());
   responses[destinationURL] = "Whee!";
-  web::test::SetUpHttpServer(std::make_unique<HtmlResponseProvider>(responses));
+
+  _responses["/scenarioTestOpenLinkInNewTab"] = responses[initialURL];
+  _responses["/destination"] = responses[destinationURL];
+
   [ChromeEarlGrey resetTabUsageRecorder];
 
   // Open a tab with a link to click.
@@ -733,7 +770,7 @@ void SwitchToNormalMode() {
   [ChromeEarlGrey resetTabUsageRecorder];
 
   [ChromeEarlGrey openNewTab];
-  GURL url(kTestUrl1);
+  GURL url = self.testServer->GetURL(GURL(kTestUrl1).path());
 
   [ChromeEarlGrey simulateExternalAppURLOpeningAndWaitUntilOpenedWithGURL:url];
 
@@ -762,11 +799,11 @@ void SwitchToNormalMode() {
   // test.
   @autoreleasepool {
     // Open two tabs with urls.
-    OpenTwoTabs();
+    OpenTwoTabs(self.testServer);
     // Set the normal tabs as 'cold start' tabs.
     [ChromeEarlGrey setCurrentTabsToBeColdStartTabs];
     // One more tab.
-    const GURL url1 = web::test::HttpServer::MakeUrl(kTestUrl1);
+    const GURL url1 = self.testServer->GetURL(GURL(kTestUrl1).path());
     NewMainTabWithURL(url1, kURL1FirstWord);
 
     GREYAssertEqual([ChromeEarlGrey mainTabCount], 3UL,

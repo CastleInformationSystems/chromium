@@ -311,9 +311,11 @@ void ReadingListModelImpl::RemoveEntryByURLImpl(const GURL& url,
   }
 }
 
-void ReadingListModelImpl::SyncDeleteAllEntriesAndSyncMetadata() {
+void ReadingListModelImpl::SyncDeleteAllEntriesAndSyncMetadata(
+    std::unique_ptr<syncer::MetadataChangeList> metadata_change_list) {
   DeleteAllEntries(FROM_HERE);
-  storage_layer_->DeleteAllEntriesAndSyncMetadata();
+  storage_layer_->DeleteAllEntriesAndSyncMetadata(
+      std::move(metadata_change_list));
 }
 
 bool ReadingListModelImpl::IsUrlSupported(const GURL& url) {
@@ -477,7 +479,6 @@ void ReadingListModelImpl::SetEntryDistilledInfoIfExists(
     const GURL& url,
     const base::FilePath& distilled_path,
     const GURL& distilled_url,
-    int64_t distillation_size,
     base::Time distillation_date) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(loaded());
@@ -494,8 +495,7 @@ void ReadingListModelImpl::SetEntryDistilledInfoIfExists(
   for (ReadingListModelObserver& observer : observers_) {
     observer.ReadingListWillUpdateEntry(this, url);
   }
-  entry.SetDistilledInfo(distilled_path, distilled_url, distillation_size,
-                         distillation_date);
+  entry.SetDistilledInfo(distilled_path, distilled_url, distillation_date);
 
   std::unique_ptr<ReadingListModelStorage::ScopedBatchUpdate> batch =
       storage_layer_->EnsureBatchCreated();

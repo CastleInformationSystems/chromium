@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "ash/constants/ash_pref_names.h"
 #include "base/containers/queue.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -26,7 +27,6 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/chromeos/platform_keys/extension_key_permissions_service.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/kcer/key_permissions.pb.h"
 #include "chromeos/ash/components/platform_keys/platform_keys.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -95,7 +95,7 @@ KeyPermissionsManagerImpl::KeyPermissionsInChapsUpdater::
         Mode mode,
         KeyPermissionsManagerImpl* key_permissions_manager)
     : mode_(mode), key_permissions_manager_(key_permissions_manager) {
-  DCHECK(key_permissions_manager_);
+  CHECK(key_permissions_manager_, base::NotFatalUntil::M161);
 }
 
 KeyPermissionsManagerImpl::KeyPermissionsInChapsUpdater::
@@ -118,7 +118,7 @@ void KeyPermissionsManagerImpl::KeyPermissionsInChapsUpdater::Update(
 void KeyPermissionsManagerImpl::KeyPermissionsInChapsUpdater::UpdateWithAllKeys(
     std::vector<std::vector<uint8_t>> public_key_spki_der_list,
     Status keys_retrieval_status) {
-  DCHECK(public_key_spki_der_queue_.empty());
+  CHECK(public_key_spki_der_queue_.empty(), base::NotFatalUntil::M161);
 
   if (!public_key_spki_der_list.empty() &&
       mode_ == Mode::kMigratePermissionsFromPrefs) {
@@ -182,7 +182,7 @@ void KeyPermissionsManagerImpl::KeyPermissionsInChapsUpdater::
     return;
   }
 
-  DCHECK(corporate_usage_allowed.has_value());
+  CHECK(corporate_usage_allowed.has_value(), base::NotFatalUntil::M161);
 
   bool arc_usage_allowed =
       corporate_usage_allowed.value() &&
@@ -205,7 +205,7 @@ void KeyPermissionsManagerImpl::KeyPermissionsInChapsUpdater::
     // Some public keys are not removed from chaps although their corresponding
     // private keys are removed. We continue the migration process if we
     // received kKeyNotFound as a workaround until the keys-clean-up problem is
-    // solved (crbug.com/1096051).
+    // solved (crbug.com/40700534).
     LOG(WARNING) << "Corresponding private key not found. Continuing the "
                     "migration process...";
   } else if (permissions_update_status != Status::kSuccess) {
@@ -239,7 +239,7 @@ KeyPermissionsManagerImpl::GetUserPrivateTokenKeyPermissionsManager(
           ->GetForBrowserContext(profile);
 
   if (!user_private_token_kpm_service) {
-    DCHECK(!ProfileHelper::IsUserProfile(profile));
+    CHECK(!ProfileHelper::IsUserProfile(profile), base::NotFatalUntil::M161);
     return nullptr;
   }
 
@@ -256,7 +256,7 @@ void KeyPermissionsManagerImpl::SetSystemTokenKeyPermissionsManagerForTesting(
 std::unique_ptr<KeyPermissionsManager>
 KeyPermissionsManagerImpl::CreateSystemTokenKeyPermissionsManager(
     PrefService* local_state) {
-  DCHECK(!g_system_token_key_permissions_manager);
+  CHECK(!g_system_token_key_permissions_manager, base::NotFatalUntil::M161);
 
   auto system_token_key_permissions_manager =
       std::make_unique<KeyPermissionsManagerImpl>(
@@ -271,7 +271,7 @@ KeyPermissionsManagerImpl::CreateSystemTokenKeyPermissionsManager(
 // static
 void KeyPermissionsManagerImpl::RegisterLocalStatePrefs(
     PrefRegistrySimple* registry) {
-  registry->RegisterBooleanPref(prefs::kKeyPermissionsOneTimeMigrationDone,
+  registry->RegisterBooleanPref(ash::prefs::kKeyPermissionsOneTimeMigrationDone,
                                 /*default_value=*/false);
 }
 
@@ -290,9 +290,9 @@ KeyPermissionsManagerImpl::KeyPermissionsManagerImpl(
       arc_usage_manager_delegate_(std::move(arc_usage_manager_delegate)),
       platform_keys_service_(platform_keys_service),
       pref_service_(pref_service) {
-  DCHECK(arc_usage_manager_delegate_);
-  DCHECK(platform_keys_service_);
-  DCHECK(pref_service_);
+  CHECK(arc_usage_manager_delegate_, base::NotFatalUntil::M161);
+  CHECK(platform_keys_service_, base::NotFatalUntil::M161);
+  CHECK(pref_service_, base::NotFatalUntil::M161);
 
   arc_usage_manager_delegate_observation_.Observe(
       arc_usage_manager_delegate_.get());
@@ -456,7 +456,7 @@ void KeyPermissionsManagerImpl::UpdateArcKeyPermissionsInChaps() {
 }
 
 void KeyPermissionsManagerImpl::StartOneTimeMigration() {
-  DCHECK(!IsOneTimeMigrationDone());
+  CHECK(!IsOneTimeMigrationDone(), base::NotFatalUntil::M161);
 
   if (!g_one_time_migration_enabled_for_testing) {
     return;
@@ -467,7 +467,7 @@ void KeyPermissionsManagerImpl::StartOneTimeMigration() {
   base::UmaHistogramEnumeration(kMigrationStatusHistogramName,
                                 MigrationStatus::kStarted);
 
-  DCHECK(!key_permissions_in_chaps_updater_);
+  CHECK(!key_permissions_in_chaps_updater_, base::NotFatalUntil::M161);
   key_permissions_in_chaps_updater_ =
       std::make_unique<KeyPermissionsInChapsUpdater>(
           KeyPermissionsInChapsUpdater::Mode::kMigratePermissionsFromPrefs,
@@ -494,7 +494,8 @@ void KeyPermissionsManagerImpl::OnOneTimeMigrationDone(
   base::UmaHistogramEnumeration(kMigrationStatusHistogramName,
                                 MigrationStatus::kSucceeded);
 
-  pref_service_->SetBoolean(prefs::kKeyPermissionsOneTimeMigrationDone, true);
+  pref_service_->SetBoolean(ash::prefs::kKeyPermissionsOneTimeMigrationDone,
+                            true);
 
   OnReadyForQueries();
 
@@ -504,7 +505,8 @@ void KeyPermissionsManagerImpl::OnOneTimeMigrationDone(
 }
 
 bool KeyPermissionsManagerImpl::IsOneTimeMigrationDone() const {
-  return pref_service_->GetBoolean(prefs::kKeyPermissionsOneTimeMigrationDone);
+  return pref_service_->GetBoolean(
+      ash::prefs::kKeyPermissionsOneTimeMigrationDone);
 }
 
 void KeyPermissionsManagerImpl::OnArcUsageAllowanceForCorporateKeysChanged(

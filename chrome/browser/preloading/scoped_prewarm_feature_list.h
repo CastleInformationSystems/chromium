@@ -6,10 +6,12 @@
 #define CHROME_BROWSER_PRELOADING_SCOPED_PREWARM_FEATURE_LIST_H_
 
 #include "base/test/scoped_feature_list.h"
-#include "url/gurl.h"
 
 namespace test {
 
+// TODO(crbug.com/533212496): Rename this file to include a test_ or testing_
+// affix as it is only used for testing.
+//
 // Enables or disables appropriate features for DSE Prewarm.
 class ScopedPrewarmFeatureList {
  public:
@@ -18,6 +20,7 @@ class ScopedPrewarmFeatureList {
     kEnabledWithNoTrigger,
     kEnabledWithDefaultTrigger,
     kEnabledWithInterationTrigger,
+    kEnabledWithPageLoadAndTabSwitchAfterPaintTrigger,
   };
   explicit ScopedPrewarmFeatureList(PrewarmState state);
   ScopedPrewarmFeatureList(const ScopedPrewarmFeatureList&) = delete;

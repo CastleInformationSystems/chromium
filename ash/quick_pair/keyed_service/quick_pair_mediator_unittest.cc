@@ -4,8 +4,11 @@
 
 #include "ash/quick_pair/keyed_service/quick_pair_mediator.h"
 
+#include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
@@ -73,9 +76,13 @@ constexpr base::TimeDelta kShortBanDiscoveryNotificationBanTime =
 constexpr base::TimeDelta kLongBanDiscoveryNotificationBanTime =
     base::Minutes(15);
 
-const std::vector<uint8_t> kAccountKey1{0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
-                                        0x77, 0x88, 0x99, 0x00, 0xAA, 0xBB,
-                                        0xCC, 0xDD, 0xEE, 0xFF};
+constexpr auto kAccountKey1 =
+    std::to_array<uint8_t>({0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                            0x99, 0x00, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF});
+
+std::vector<uint8_t> GetAccountKey1() {
+  return std::vector<uint8_t>(kAccountKey1.begin(), kAccountKey1.end());
+}
 
 }  // namespace
 
@@ -87,9 +94,12 @@ class MediatorTest : public AshTestBase {
   MediatorTest()
       : AshTestBase(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
 
-  void SetUp() override {
-    set_create_quick_pair_mediator(false);
+  void SetUpInitParams(AshTestHelper::InitParams& init_params) override {
+    AshTestBase::SetUpInitParams(init_params);
+    init_params.create_quick_pair_mediator = false;
+  }
 
+  void SetUp() override {
     AshTestBase::SetUp();
 
     adapter_ =
@@ -170,6 +180,18 @@ class MediatorTest : public AshTestBase {
     base::RunLoop().RunUntilIdle();
   }
 
+  void TearDown() override {
+    mock_fast_pair_repository_ = nullptr;
+    mock_companion_app_broker_ = nullptr;
+    mock_ui_broker_ = nullptr;
+    mock_pairer_broker_ = nullptr;
+    fake_retroactive_pairing_detector_ = nullptr;
+    mock_scanner_broker_ = nullptr;
+    feature_status_tracker_ = nullptr;
+    adapter_.reset();
+    AshTestBase::TearDown();
+  }
+
   void SetHasAtLeastOneDiscoverySessionChanged(
       bool has_at_least_one_discovery_session) {
     fake_discovery_session_manager()->SetIsDiscoverySessionActive(
@@ -199,14 +221,13 @@ class MediatorTest : public AshTestBase {
   scoped_refptr<Device> subsequent_device_;
   scoped_refptr<Device> retroactive_device_;
   scoped_refptr<testing::NiceMock<device::MockBluetoothAdapter>> adapter_;
-  raw_ptr<FakeFeatureStatusTracker, DanglingUntriaged> feature_status_tracker_;
-  raw_ptr<MockScannerBroker, DanglingUntriaged> mock_scanner_broker_;
-  raw_ptr<FakeRetroactivePairingDetector, DanglingUntriaged>
-      fake_retroactive_pairing_detector_;
-  raw_ptr<MockPairerBroker, DanglingUntriaged> mock_pairer_broker_;
-  raw_ptr<MockUIBroker, DanglingUntriaged> mock_ui_broker_;
-  raw_ptr<MockCompanionAppBroker, DanglingUntriaged> mock_companion_app_broker_;
-  raw_ptr<MockFastPairRepository, DanglingUntriaged> mock_fast_pair_repository_;
+  raw_ptr<FakeFeatureStatusTracker> feature_status_tracker_;
+  raw_ptr<MockScannerBroker> mock_scanner_broker_;
+  raw_ptr<FakeRetroactivePairingDetector> fake_retroactive_pairing_detector_;
+  raw_ptr<MockPairerBroker> mock_pairer_broker_;
+  raw_ptr<MockUIBroker> mock_ui_broker_;
+  raw_ptr<MockCompanionAppBroker> mock_companion_app_broker_;
+  raw_ptr<MockFastPairRepository> mock_fast_pair_repository_;
   bluetooth_config::FakeAdapterStateController fake_adapter_state_controller_;
   std::unique_ptr<Mediator> mediator_;
 };
@@ -547,7 +568,7 @@ TEST_F(MediatorTest, InvokesShowAssociateAccount) {
   feature_status_tracker_->SetIsFastPairEnabled(true);
   EXPECT_CALL(*mock_pairer_broker_, PairDevice);
   EXPECT_CALL(*mock_ui_broker_, ShowAssociateAccount);
-  retroactive_device_->set_account_key(kAccountKey1);
+  retroactive_device_->set_account_key(GetAccountKey1());
   fake_retroactive_pairing_detector_->NotifyRetroactivePairFound(
       retroactive_device_);
   ASSERT_TRUE(retroactive_device_->version().value() ==
@@ -605,7 +626,7 @@ TEST_F(MediatorTest, AssociateAccountKeyAction_AssociateAccount) {
   EXPECT_CALL(*mock_fast_pair_repository_, WriteAccountAssociationToFootprints);
   EXPECT_CALL(*mock_ui_broker_, RemoveNotifications);
   retroactive_device_->set_version(DeviceFastPairVersion::kHigherThanV1);
-  retroactive_device_->set_account_key(kAccountKey1);
+  retroactive_device_->set_account_key(GetAccountKey1());
   mock_ui_broker_->NotifyAssociateAccountAction(
       retroactive_device_, AssociateAccountAction::kAssociateAccount);
 }
@@ -1014,7 +1035,7 @@ TEST_F(MediatorTest, PersistsDeviceImages_AfterDeviceSubsequentPaired) {
 TEST_F(MediatorTest,
        ShowAssociateAccount_OnRetroactivePairSilentAccountKeyWrite) {
   feature_status_tracker_->SetIsFastPairEnabled(true);
-  retroactive_device_->set_account_key(kAccountKey1);
+  retroactive_device_->set_account_key(GetAccountKey1());
   EXPECT_CALL(*mock_ui_broker_, ShowAssociateAccount);
   mock_pairer_broker_->NotifyAccountKeyWrite(retroactive_device_,
                                              /*error=*/std::nullopt);
@@ -1022,7 +1043,7 @@ TEST_F(MediatorTest,
 
 TEST_F(MediatorTest, NoShowAssociateAccount_OnInitialPairAccountKeyWrite) {
   feature_status_tracker_->SetIsFastPairEnabled(true);
-  initial_device_->set_account_key(kAccountKey1);
+  initial_device_->set_account_key(GetAccountKey1());
   EXPECT_CALL(*mock_ui_broker_, ShowAssociateAccount).Times(0);
   mock_pairer_broker_->NotifyAccountKeyWrite(initial_device_,
                                              /*error=*/std::nullopt);

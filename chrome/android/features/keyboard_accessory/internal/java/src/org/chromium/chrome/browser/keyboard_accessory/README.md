@@ -141,10 +141,10 @@ keeping them in mind until they are fixed simplifies working with it:
     * the `ManualFillingState` is a cache object that keeps the contents and
       wiring for accessory sheets per tab.
   It's unclear how to resolve this yet but preferably, the `ManualFillingState`
-  could receive a less generic name once it it's not used to store sheet content
+  could receive a less generic name once it's not used to store sheet content
   anymore.
 
 * Despite the name, the manual filling component is not fully modularized since
   it still requires a dependency to `chrome_java`. Ideally, the entire component
   would follow the folder structure of a typical component as well. All of this
-  is a WiP, see https://crbug.com/945314.
+  is a WiP, see https://crbug.com/41448708.

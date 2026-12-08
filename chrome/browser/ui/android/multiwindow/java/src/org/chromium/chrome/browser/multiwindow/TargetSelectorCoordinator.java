@@ -20,6 +20,7 @@ import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.util.TimeTextResolver;
+import org.chromium.components.browser_ui.widget.DialogListItemDecoration;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
@@ -43,10 +44,10 @@ public class TargetSelectorCoordinator {
     static @Nullable TargetSelectorCoordinator sPrevInstance;
 
     private final Context mContext;
-    private final Callback<InstanceInfo> mMoveCallback;
+    private final Callback<@Nullable InstanceInfo> mMoveCallback;
 
     private final ModelList mModelList = new ModelList();
-    private final UiUtils mUiUtils;
+    private final InstanceSwitcherFaviconHelper mFaviconHelper;
     private final View mDialogView;
     private final ModalDialogManager mModalDialogManager;
 
@@ -60,14 +61,15 @@ public class TargetSelectorCoordinator {
      * @param context Context to use to build the dialog.
      * @param modalDialogManager {@link ModalDialogManager} object.
      * @param iconBridge An object that fetches favicons from local DB.
-     * @param moveCallback Action to take when asked to open a chosen instance.
+     * @param moveCallback Action to take when asked to open a chosen instance, or invoked with null
+     *     if dismissed without selecting an instance.
      * @param instanceInfo List of {@link InstanceInfo} for available Chrome instances.
      */
     public static void showDialog(
             Context context,
             ModalDialogManager modalDialogManager,
             LargeIconBridge iconBridge,
-            Callback<InstanceInfo> moveCallback,
+            Callback<@Nullable InstanceInfo> moveCallback,
             List<InstanceInfo> instanceInfo,
             @StringRes int titleId) {
         new TargetSelectorCoordinator(context, modalDialogManager, iconBridge, moveCallback)
@@ -78,18 +80,21 @@ public class TargetSelectorCoordinator {
             Context context,
             ModalDialogManager modalDialogManager,
             LargeIconBridge iconBridge,
-            Callback<InstanceInfo> moveCallback) {
+            Callback<@Nullable InstanceInfo> moveCallback) {
         mContext = context;
         mModalDialogManager = modalDialogManager;
         mMoveCallback = moveCallback;
-        mUiUtils = new UiUtils(mContext, iconBridge);
+        mFaviconHelper = new InstanceSwitcherFaviconHelper(mContext, iconBridge);
 
         var adapter = new SimpleRecyclerViewAdapter(mModelList);
         adapter.registerType(
                 TYPE_ENTRY,
                 parentView ->
                         LayoutInflater.from(mContext)
-                                .inflate(R.layout.instance_switcher_item, null),
+                                .inflate(
+                                        R.layout.instance_switcher_item,
+                                        parentView,
+                                        /* attachToRoot= */ false),
                 TargetSelectorItemViewBinder::bind);
 
         mDialogView = LayoutInflater.from(context).inflate(R.layout.target_selector_dialog, null);
@@ -117,7 +122,6 @@ public class TargetSelectorCoordinator {
         items.sort((info1, info2) -> Long.compare(info2.lastAccessedTime, info1.lastAccessedTime));
         for (InstanceInfo info : items) {
             if (info.type == InstanceInfo.Type.CURRENT) {
-                mSelectedItem = info;
                 mCurrentId = info.instanceId;
             }
             if (info.type != InstanceInfo.Type.CURRENT) {
@@ -131,6 +135,9 @@ public class TargetSelectorCoordinator {
                     public void onDismiss(
                             PropertyModel model, @DialogDismissalCause int dismissalCause) {
                         sPrevInstance = null;
+                        if (dismissalCause != DialogDismissalCause.POSITIVE_BUTTON_CLICKED) {
+                            mMoveCallback.onResult(null);
+                        }
                     }
 
                     @Override
@@ -173,7 +180,7 @@ public class TargetSelectorCoordinator {
 
     private PropertyModel generateListItem(InstanceInfo item) {
         String title = UiUtils.getItemTitle(mContext, item);
-        String desc = mUiUtils.getItemDesc(item);
+        String desc = UiUtils.getItemDesc(mContext, item);
         PropertyModel.Builder builder =
                 new PropertyModel.Builder(TargetSelectorItemProperties.ALL_KEYS)
                         .with(TargetSelectorItemProperties.TITLE, title)
@@ -189,14 +196,13 @@ public class TargetSelectorCoordinator {
         builder.with(TargetSelectorItemProperties.IS_SELECTED, false);
 
         PropertyModel model = builder.build();
-        mUiUtils.setFavicon(model, TargetSelectorItemProperties.FAVICON, item);
+        mFaviconHelper.setFavicon(model, TargetSelectorItemProperties.FAVICON, item);
         return model;
     }
 
     private void selectInstance(InstanceInfo clickedItem) {
         int instanceId = clickedItem.instanceId;
-        assumeNonNull(mSelectedItem);
-        if (mSelectedItem.instanceId == instanceId) return;
+        if (mSelectedItem != null && mSelectedItem.instanceId == instanceId) return;
         // Do not allow the target to be the current one.
         assumeNonNull(mDialog);
         mDialog.set(ModalDialogProperties.POSITIVE_BUTTON_DISABLED, mCurrentId == instanceId);

@@ -4,7 +4,12 @@
 
 #include "gpu/command_buffer/service/dawn_context_provider.h"
 
+#include <algorithm>
+#include <atomic>
 #include <memory>
+#include <optional>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 #include "base/check_op.h"
@@ -30,7 +35,6 @@
 #include "base/trace_event/memory_dump_manager.h"
 #include "base/trace_event/memory_dump_provider.h"
 #include "base/trace_event/process_memory_dump.h"
-#include "base/trace_event/trace_arguments.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "components/crash/core/common/crash_key.h"
@@ -42,23 +46,28 @@
 #include "gpu/config/gpu_preferences.h"
 #include "gpu/config/gpu_switches.h"
 #include "gpu/config/gpu_util.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/dawn/include/dawn/webgpu_cpp_print.h"
 #include "third_party/skia/include/gpu/graphite/Context.h"
 #include "third_party/skia/include/gpu/graphite/dawn/DawnBackendContext.h"
 #include "third_party/skia/include/gpu/graphite/dawn/DawnUtils.h"
+#include "ui/gl/gl_features.h"
 #include "ui/gl/gl_implementation.h"
-#include "ui/gl/gl_switches.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <d3d11_4.h>
+#include <d3d11on12.h>
 
 #include "third_party/dawn/include/dawn/native/D3D11Backend.h"
+#include "third_party/dawn/include/dawn/native/D3D12Backend.h"
 #include "ui/gl/direct_composition_support.h"
 #include "ui/gl/gl_angle_util_win.h"
 #endif
 
 #if BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
 #include "third_party/dawn/include/dawn/native/OpenGLBackend.h"
+#include "ui/gl/gl_bindings.h"
+#include "ui/gl/gl_context.h"
 #include "ui/gl/gl_surface_egl.h"
 #endif
 
@@ -67,6 +76,9 @@ namespace {
 
 // Used as a flag to test dawn initialization failure.
 BASE_FEATURE(kForceDawnInitializeFailure, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Controls if ShaderF16 Dawn feature is enabled for Graphite.
+BASE_FEATURE(kSkiaGraphiteF16, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Sets crash key in thread safe manner. This should be used for any crash keys
 // set from dawn error or device lost callbacks that may run on multiple
@@ -79,9 +91,17 @@ void SetCrashKeyThreadSafe(crash_reporter::CrashKeyString<KeySize>& crash_key,
   crash_key.Set(message);
 }
 
-void SetDawnErrorCrashKey(std::string_view message) {
+void AppendDawnErrorCrashKey(std::string_view message) {
+  static base::NoDestructor<base::Lock> lock;
+  static base::NoDestructor<std::string> error_msg;
   static crash_reporter::CrashKeyString<1024> error_key("dawn-error");
-  SetCrashKeyThreadSafe(error_key, message);
+
+  base::AutoLock auto_lock(*lock.get());
+  if (!error_msg->empty()) {
+    error_msg->append("\n");
+  }
+  error_msg->append(message);
+  error_key.Set(*error_msg);
 }
 
 // Different versions of DumpWithoutCrashing for different reasons.
@@ -92,7 +112,7 @@ NOINLINE NOOPT void DumpWithoutCrashingOnDXGIError(wgpu::ErrorType error_type,
                                                    std::string_view message) {
   LOG(ERROR) << "DXGI Error: " << message;
 
-  if (features::kSkiaGraphiteDawnDumpWCOnD3DError.Get()) {
+  if (features::SkiaGraphiteDawnDumpWCOnD3DError()) {
     base::debug::DumpWithoutCrashing();
   }
 }
@@ -101,7 +121,7 @@ NOINLINE NOOPT void DumpWithoutCrashingOnD3D11DebugLayerError(
     wgpu::ErrorType error_type,
     std::string_view message) {
   LOG(ERROR) << message;
-  if (features::kSkiaGraphiteDawnDumpWCOnD3DError.Get()) {
+  if (features::SkiaGraphiteDawnDumpWCOnD3DError()) {
     base::debug::DumpWithoutCrashing();
   }
 }
@@ -114,29 +134,94 @@ NOINLINE NOOPT void DumpWithoutCrashingOnGenericError(
   base::debug::DumpWithoutCrashing();
 }
 
-void DumpWithoutCrashingOnError(wgpu::ErrorType error_type,
-                                std::string_view message) {
-  SetDawnErrorCrashKey(message);
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(GraphiteDawnError)
+enum class GraphiteDawnError {
+  kOther = 0,
+  kDXGIError = 1,
+  kOutOfMemory = 2,
+  kValidation = 3,
+  kMaxValue = kValidation,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/gpu/enums.xml:GraphiteDawnError)
+
+void EmitErrorReport(wgpu::ErrorType error_type, std::string_view message) {
+  AppendDawnErrorCrashKey(message);
+  std::optional<GraphiteDawnError> uma_error;
 #if BUILDFLAG(IS_WIN)
+  // Errors reported after a DXGI error are generally fallout from device
+  // removal and should not generate additional crash reports.
+  static std::atomic_flag dxgi_error_received = ATOMIC_FLAG_INIT;
   if (message.find("DXGI_ERROR") != std::string_view::npos) {
-    DumpWithoutCrashingOnDXGIError(error_type, message);
-  } else if (message.find("The D3D11 debug layer") != std::string_view::npos) {
-    DumpWithoutCrashingOnD3D11DebugLayerError(error_type, message);
-  } else
-#endif
-  {
-    DumpWithoutCrashingOnGenericError(error_type, message);
+    uma_error = GraphiteDawnError::kDXGIError;
+    if (!dxgi_error_received.test_and_set()) {
+      DumpWithoutCrashingOnDXGIError(error_type, message);
+    }
+  } else if (!dxgi_error_received.test()) {
+    if (message.find("The D3D11 debug layer") != std::string_view::npos) {
+      DumpWithoutCrashingOnD3D11DebugLayerError(error_type, message);
+    } else {
+      DumpWithoutCrashingOnGenericError(error_type, message);
+    }
   }
+#else
+  DumpWithoutCrashingOnGenericError(error_type, message);
+#endif
+
+  // Emit only the 1st error to UMA.
+  static std::atomic_flag uma_error_emitted = ATOMIC_FLAG_INIT;
+  if (uma_error_emitted.test_and_set()) {
+    return;
+  }
+
+  if (!uma_error.has_value()) {
+    switch (error_type) {
+      case wgpu::ErrorType::OutOfMemory:
+        uma_error = GraphiteDawnError::kOutOfMemory;
+        break;
+      case wgpu::ErrorType::Validation:
+        uma_error = GraphiteDawnError::kValidation;
+        break;
+      default:
+        uma_error = GraphiteDawnError::kOther;
+        break;
+    }
+  }
+  base::UmaHistogramEnumeration("GPU.GraphiteDawn.Error", *uma_error);
 }
 
 // NOTE: Update the toggles in GpuInfoCollector whenever a toggle is disabled
 // here.
 std::vector<const char*> GetDisabledToggles(
-    const GpuPreferences& gpu_preferences) {
+    const GpuPreferences& gpu_preferences,
+    const GpuDriverBugWorkarounds& workarounds) {
   std::vector<const char*> disabled_toggles;
   for (const auto& toggle : gpu_preferences.disabled_dawn_features_list) {
     disabled_toggles.push_back(toggle.c_str());
   }
+
+  if (!features::SkiaGraphiteDawnBackendDebugLabels()) {
+    // Note: This toggle needs to be explicitly enabled or disabled.
+    disabled_toggles.push_back("use_user_defined_labels_in_backend");
+  }
+
+  // TODO(crbug.com/486866985): Remove this once dynamic rendering perf
+  // regressions are investigated.
+  disabled_toggles.push_back("vulkan_use_dynamic_rendering");
+
+  if (features::SkiaGraphiteDawnSkipValidation()) {
+    disabled_toggles.push_back("enable_spirv_validation");
+  }
+
+#if BUILDFLAG(IS_WIN)
+  if (!features::SkiaGraphiteDawnD3D11DelayFlush() ||
+      workarounds.disable_graphite_d3d11_delay_flush) {
+    disabled_toggles.push_back("d3d11_delay_flush_to_gpu");
+  }
+#endif
+
   return disabled_toggles;
 }
 
@@ -155,15 +240,16 @@ std::vector<const char*> GetEnabledToggles(
 
   // The following toggles are all device-scoped toggles so it's not necessary
   // to pass them when creating the Instance above.
-  if (features::kSkiaGraphiteDawnBackendDebugLabels.Get()) {
+  if (features::SkiaGraphiteDawnBackendDebugLabels()) {
+    // Note: This toggle needs to be explicitly enabled or disabled.
     enabled_toggles.push_back("use_user_defined_labels_in_backend");
   }
 
-  if (features::kSkiaGraphiteDawnSkipValidation.Get()) {
+  if (features::SkiaGraphiteDawnSkipValidation()) {
     enabled_toggles.push_back("skip_validation");
   }
 
-  if (features::kSkiaGraphiteDawnEnableAutoMap.Get()) {
+  if (features::SkiaGraphiteDawnEnableAutoMap()) {
     // Tell Dawn to automatically map buffers when they are not in use by the
     // GPU. This allows Skia to access buffer contents on the CPU without
     // blocking, making operations faster.
@@ -180,7 +266,7 @@ std::vector<const char*> GetEnabledToggles(
     // format.
     enabled_toggles.push_back("use_packed_depth24_unorm_stencil8_format");
 
-    if (features::kSkiaGraphiteDawnD3D11DelayFlush.Get()) {
+    if (features::SkiaGraphiteDawnD3D11DelayFlush()) {
       // Tell Dawn to defer sending commands to GPU until swapchain's Present.
       // This will batch the commands better.
       enabled_toggles.push_back("d3d11_delay_flush_to_gpu");
@@ -189,7 +275,7 @@ std::vector<const char*> GetEnabledToggles(
 
   if (backend_type == wgpu::BackendType::D3D11 ||
       backend_type == wgpu::BackendType::D3D12) {
-    if (features::kSkiaGraphiteDawnDisableD3DShaderOptimizations.Get()) {
+    if (features::SkiaGraphiteDawnDisableD3DShaderOptimizations()) {
       enabled_toggles.push_back("d3d_skip_shader_optimizations");
     }
   }
@@ -252,9 +338,15 @@ std::vector<wgpu::FeatureName> GetRequiredFeatures(
     features.push_back(wgpu::FeatureName::ANGLETextureSharing);
   }
 
+  if (base::FeatureList::IsEnabled(kSkiaGraphiteF16) &&
+      adapter.HasFeature(wgpu::FeatureName::ShaderF16)) {
+    features.push_back(wgpu::FeatureName::ShaderF16);
+  }
+
   constexpr wgpu::FeatureName kOptionalFeatures[] = {
       wgpu::FeatureName::BGRA8UnormStorage,
       wgpu::FeatureName::BufferMapExtendedUsages,
+      wgpu::FeatureName::DawnAllowUndefinedLoadStoreOp,
       wgpu::FeatureName::DawnMultiPlanarFormats,
       wgpu::FeatureName::DualSourceBlending,
       wgpu::FeatureName::FramebufferFetch,
@@ -277,19 +369,19 @@ std::vector<wgpu::FeatureName> GetRequiredFeatures(
       // backend on Android.
       wgpu::FeatureName::SharedTextureMemoryAHardwareBuffer,
       wgpu::FeatureName::SharedFenceSyncFD,
+      wgpu::FeatureName::RenderPassRenderArea,
+      wgpu::FeatureName::OpaqueYCbCrAndroidForExternalTexture,
 
       // The following features are always supported by the the D3D backends.
       wgpu::FeatureName::SharedTextureMemoryD3D11Texture2D,
       wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle,
       wgpu::FeatureName::SharedFenceDXGISharedHandle,
+      wgpu::FeatureName::SharedTextureMemoryD3D12Resource,
 
       // The following feature is always supported by the the D3D12 backend.
       wgpu::FeatureName::SharedBufferMemoryD3D12Resource,
 
       wgpu::FeatureName::TransientAttachments,
-
-      wgpu::FeatureName::DawnLoadResolveTexture,
-      wgpu::FeatureName::DawnPartialLoadResolveTexture,
       wgpu::FeatureName::DawnTexelCopyBufferRowAlignment,
       wgpu::FeatureName::FlexibleTextureViews,
   };
@@ -299,30 +391,22 @@ std::vector<wgpu::FeatureName> GetRequiredFeatures(
       continue;
     }
     features.push_back(feature);
+  }
 
-    // Enabling MSAARenderToSingleSampled causes performance regression without
-    // TransientAttachments support.
-    if (feature == wgpu::FeatureName::TransientAttachments &&
-        adapter.HasFeature(wgpu::FeatureName::MSAARenderToSingleSampled)) {
-      features.push_back(wgpu::FeatureName::MSAARenderToSingleSampled);
+  // Both MSAARenderToSingleSampled and DawnLoadResolveTexture are used to
+  // unresolve a single-sampled texture for multi-sampled rendering.
+  // We prefer the former if it's available,
+  if (adapter.HasFeature(wgpu::FeatureName::MSAARenderToSingleSampled)) {
+    features.push_back(wgpu::FeatureName::MSAARenderToSingleSampled);
+  } else if (adapter.HasFeature(wgpu::FeatureName::DawnLoadResolveTexture)) {
+    features.push_back(wgpu::FeatureName::DawnLoadResolveTexture);
+    if (adapter.HasFeature(wgpu::FeatureName::DawnPartialLoadResolveTexture)) {
+      features.push_back(wgpu::FeatureName::DawnPartialLoadResolveTexture);
     }
   }
 
   return features;
 }
-
-class Platform : public webgpu::DawnPlatform {
- public:
-  using webgpu::DawnPlatform::DawnPlatform;
-
-  ~Platform() override = default;
-
-  const unsigned char* GetTraceCategoryEnabledFlag(
-      dawn::platform::TraceCategory category) override {
-    return TRACE_EVENT_API_GET_CATEGORY_GROUP_ENABLED(
-        TRACE_DISABLED_BY_DEFAULT("gpu.graphite.dawn"));
-  }
-};
 
 #if BUILDFLAG(IS_WIN)
 bool GetANGLED3D11DeviceLUID(LUID* luid) {
@@ -419,9 +503,7 @@ wgpu::BackendType DawnContextProvider::GetDefaultBackendType() {
     return wgpu::BackendType::Vulkan;
   }
 #if BUILDFLAG(IS_WIN)
-  return base::FeatureList::IsEnabled(features::kSkiaGraphiteDawnUseD3D12)
-             ? wgpu::BackendType::D3D12
-             : wgpu::BackendType::D3D11;
+  return wgpu::BackendType::D3D11;
 #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
   return wgpu::BackendType::Vulkan;
 #elif BUILDFLAG(IS_APPLE)
@@ -448,18 +530,19 @@ bool DawnContextProvider::DefaultValidateAdapterFn(wgpu::BackendType,
 // Owns the dawn instance/adapter/device so that it's lifetime is not linked to
 // a specific DawnContextProvider.
 class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
-                          public base::trace_event::MemoryDumpProvider {
+                          public base::trace_event::MemoryDumpProvider,
+                          public GraphiteSharedContext::Delegate {
  public:
-  DawnSharedContext(gl::ProgressReporter* progress_reporter,
-                    bool thread_safe_graphite_context);
+  explicit DawnSharedContext(bool thread_safe_graphite_context);
 
   bool Initialize(wgpu::BackendType backend_type,
                   bool force_fallback_adapter,
                   const GpuPreferences& gpu_preferences,
                   const GpuDriverBugWorkarounds& workarounds,
+                  gl::ProgressReporter* progress_reporter,
                   DawnContextProvider::ValidateAdapterFn validate_adapter_fn);
   void SetCachingInterface(
-      std::unique_ptr<webgpu::DawnCachingInterface> dawn_caching_interface);
+      std::unique_ptr<webgpu::DawnInMemoryCache> dawn_caching_interface);
   void SetCachingInterface(scoped_refptr<GpuPersistentCache> persistent_cache);
 
   wgpu::Device GetDevice() const { return device_; }
@@ -470,12 +553,47 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
   wgpu::Adapter GetAdapter() const { return adapter_; }
   wgpu::Instance GetInstance() const { return instance_->Get(); }
 
-  webgpu::DawnPlatform* GetDawnPlatform() { return &platform_; }
+  // Must only be called after Initialize().
+  webgpu::DawnPlatform& GetDawnPlatform() const {
+    CHECK(instance_);
+    return instance_->platform();
+  }
 
 #if BUILDFLAG(IS_WIN)
   Microsoft::WRL::ComPtr<ID3D11Device> GetD3D11Device() const {
     if (backend_type() == wgpu::BackendType::D3D11) {
       return dawn::native::d3d11::GetD3D11Device(device_.Get());
+    }
+
+    // Even if the backend is D3D12, use D3D11On12 to get a D3D11 device. This
+    // will bridge the gap in places where SharedImage code uses D3D11 for
+    // internal operations like copying to staging textures.
+    // TODO(crbug.com/425864542) Transition shared image copy code to D3D12.
+    if (backend_type() == wgpu::BackendType::D3D12 &&
+        base::FeatureList::IsEnabled(features::kDCompOnD3D12)) {
+      // If the backend is D3D12, we can use D3D11On12 device.
+      Microsoft::WRL::ComPtr<ID3D11On12Device> d3d11on12_device =
+          dawn::native::d3d12::GetOrCreateD3D11On12Device(device_.Get());
+
+      // If the user's platform version does not support ID3D11On12Device2,
+      // return nullptr. This will prevent Chromium from using
+      // D3D11On12 APIs.
+      Microsoft::WRL::ComPtr<ID3D11On12Device2> d3d11on12_device_2;
+      if (FAILED(d3d11on12_device.As(&d3d11on12_device_2))) {
+        return nullptr;
+      }
+
+      Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device;
+      HRESULT hr = d3d11on12_device.As(&d3d11_device);
+      CHECK_EQ(hr, S_OK);
+      return d3d11_device;
+    }
+    return nullptr;
+  }
+
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> GetD3D12CommandQueue() const {
+    if (backend_type() == wgpu::BackendType::D3D12) {
+      return dawn::native::d3d12::GetD3D12CommandQueue(device_.Get());
     }
     return nullptr;
   }
@@ -486,7 +604,7 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
     }
 
     // This function is meant for delayed flush option.
-    if (!features::kSkiaGraphiteDawnD3D11DelayFlush.Get()) {
+    if (!use_d3d11_delay_flush_) {
       return;
     }
 
@@ -504,8 +622,13 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
   }
 #endif
 
+  // GraphiteSharedContext::Delegate implementation:
+  void MarkContextLost(error::ContextLostReason reason) override;
+  bool IsContextLost() const override;
+  void FlushBackend() override;
+  void ReportProgress() override;
+
   std::optional<error::ContextLostReason> GetResetStatus() const;
-  void MarkContextLost(error::ContextLostReason reason);
 
   std::unique_ptr<GraphiteSharedContext> CreateGraphiteSharedContext(
       const skgpu::graphite::ContextOptions& options,
@@ -528,11 +651,10 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
 
     return std::make_unique<GraphiteSharedContext>(
         std::move(graphite_context), use_shader_cache_shm_count, is_thread_safe,
-        features::kSkiaGraphiteMaxPendingRecordings.Get(),
-        GetBackendFlushCallback(),
+        features::SkiaGraphiteMaxPendingRecordings(),
+        features::SkiaGraphiteMaxTimeBetweenSubmits(),
         // DawnSharedContext is guaranteed to outlive GraphiteSharedContext.
-        base::BindRepeating(&DawnSharedContext::MarkContextLost,
-                            base::Unretained(this)));
+        this);
   }
 
   bool use_thread_safe_graphite_context() const {
@@ -608,7 +730,7 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
           // errors reported via instance callback is related to Surface
           // creation. In that case, instead of triggering context loss, we
           // should let the call sites handle them gracefully.
-          SetDawnErrorCrashKey(view);
+          AppendDawnErrorCrashKey(view);
           base::debug::DumpWithoutCrashing();
         }
         break;
@@ -618,15 +740,6 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
   }
 
   ~DawnSharedContext() override;
-
-  GraphiteSharedContext::FlushCallback GetBackendFlushCallback() {
-#if BUILDFLAG(IS_WIN)
-    return base::BindRepeating(&DawnSharedContext::FlushD3D11CommandsIfDelayed,
-                               base::Unretained(this));
-#else
-    return {};
-#endif
-  }
 
   void OnError(wgpu::ErrorType error_type, wgpu::StringView message);
 
@@ -661,14 +774,21 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
   bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
                     base::trace_event::ProcessMemoryDump* pmd) override;
 
-  // caching_interface_ is null or set to either dawn_caching_interface_ or
-  // persistent_cache_
-  std::unique_ptr<webgpu::DawnCachingInterface> dawn_caching_interface_;
-  scoped_refptr<GpuPersistentCache> persistent_cache_;
-  raw_ptr<dawn::platform::CachingInterface> caching_interface_ = nullptr;
+  webgpu::DawnCachingInterface* GetCache() const {
+    return std::visit<webgpu::DawnCachingInterface*>(
+        absl::Overload{
+            [](std::monostate) { return nullptr; },
+            [](const auto& cache) { return cache.get(); },
+        },
+        cache_);
+  }
 
-  Platform platform_;
-  std::unique_ptr<webgpu::DawnInstance> instance_;
+  std::variant<std::monostate,
+               std::unique_ptr<webgpu::DawnInMemoryCache>,
+               scoped_refptr<GpuPersistentCache>>
+      cache_;
+
+  scoped_refptr<webgpu::DawnInstance> instance_;
   wgpu::Adapter adapter_;
   wgpu::Device device_;
   wgpu::BackendType backend_type_;
@@ -676,6 +796,9 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
   std::string init_logging_msgs_;
   bool is_vulkan_swiftshader_adapter_ = false;
   bool registered_memory_dump_provider_ = false;
+#if BUILDFLAG(IS_WIN)
+  bool use_d3d11_delay_flush_ = false;
+#endif
 
   // If true, both GpuMain and CompositorGpuThread share the same
   // GraphiteSharedContext which is created lazily. If false,
@@ -691,13 +814,8 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
   THREAD_CHECKER(main_thread_checker_);
 };
 
-DawnSharedContext::DawnSharedContext(gl::ProgressReporter* progress_reporter,
-                                     bool use_thread_safe_graphite_context)
-    : platform_(/*dawn_caching_interface=*/nullptr,
-                progress_reporter,
-                /*uma_prefix=*/"GPU.GraphiteDawn.",
-                /*record_cache_count_uma=*/true),
-      use_thread_safe_graphite_context_(use_thread_safe_graphite_context) {
+DawnSharedContext::DawnSharedContext(bool use_thread_safe_graphite_context)
+    : use_thread_safe_graphite_context_(use_thread_safe_graphite_context) {
   DCHECK_CALLED_ON_VALID_THREAD(main_thread_checker_);
 }
 
@@ -717,9 +835,6 @@ DawnSharedContext::~DawnSharedContext() {
     // Destroy the device now so that the lost callback, which references this
     // class, is fired now before we clean up the rest of this class.
     device_.Destroy();
-  }
-  if (instance_) {
-    instance_->DisconnectDawnPlatform();
   }
 }
 
@@ -758,6 +873,7 @@ bool DawnSharedContext::Initialize(
     bool force_fallback_adapter,
     const GpuPreferences& gpu_preferences,
     const GpuDriverBugWorkarounds& workarounds,
+    gl::ProgressReporter* progress_reporter,
     DawnContextProvider::ValidateAdapterFn validate_adapter_fn) {
   // Make Dawn experimental API and WGSL features available since access to this
   // instance doesn't exit the GPU process.
@@ -766,14 +882,13 @@ bool DawnSharedContext::Initialize(
   dawn::native::DawnInstanceDescriptor dawn_instance_desc;
   dawn_instance_desc.SetLoggingCallback(&DawnSharedContext::InstanceLogInfo,
                                         this);
-  instance_ = webgpu::DawnInstance::Create(&platform_, gpu_preferences,
-                                           webgpu::SafetyLevel::kUnsafe,
-                                           &dawn_instance_desc);
+  instance_ = webgpu::DawnInstance::CreateForGraphite(
+      gpu_preferences, progress_reporter, &dawn_instance_desc);
 
   std::vector<const char*> enabled_toggles =
       GetEnabledToggles(backend_type, force_fallback_adapter, gpu_preferences);
   std::vector<const char*> disabled_toggles =
-      GetDisabledToggles(gpu_preferences);
+      GetDisabledToggles(gpu_preferences, workarounds);
 
   wgpu::DawnTogglesDescriptor toggles_desc;
   toggles_desc.enabledToggles = enabled_toggles.data();
@@ -834,6 +949,8 @@ bool DawnSharedContext::Initialize(
 #if BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
   dawn::native::opengl::RequestAdapterOptionsGetGLProc
       adapter_options_get_gl_proc = {};
+  dawn::native::opengl::RequestAdapterOptionsAngleVirtualizationGroup group =
+      {};
   if (adapter_options.backendType == wgpu::BackendType::OpenGLES) {
     adapter_options_get_gl_proc.getProc = gl::GetGLProcAddress;
     gl::GLDisplayEGL* gl_display = gl::GLSurfaceEGL::GetGLDisplayEGL();
@@ -844,6 +961,12 @@ bool DawnSharedContext::Initialize(
     }
     adapter_options_get_gl_proc.nextInChain = adapter_options.nextInChain;
     adapter_options.nextInChain = &adapter_options_get_gl_proc;
+    if (gl_display->ext->b_EGL_ANGLE_context_virtualization) {
+      group.angleVirtualizationGroup = static_cast<GLuint>(
+          gl::AngleContextVirtualizationGroup::kGraphiteDawnSharedContext);
+      group.nextInChain = adapter_options.nextInChain;
+      adapter_options.nextInChain = &group;
+    }
   }
 #endif
 
@@ -876,25 +999,26 @@ bool DawnSharedContext::Initialize(
 
   // Start initializing dawn device here.
   wgpu::DawnCacheDeviceDescriptor cache_desc;
-  cache_desc.loadDataFunction = [](const void* key, size_t key_size,
-                                   void* value, size_t value_size,
-                                   void* userdata) -> size_t {
-    if (auto caching_interface =
-            static_cast<DawnSharedContext*>(userdata)->caching_interface_) {
-      return caching_interface->LoadData(key, key_size, value, value_size);
-    }
-    return 0;
-  };
-  cache_desc.storeDataFunction = [](const void* key, size_t key_size,
-                                    const void* value, size_t value_size,
-                                    void* userdata) {
-    if (auto caching_interface =
-            static_cast<DawnSharedContext*>(userdata)->caching_interface_) {
-      caching_interface->StoreData(key, key_size, value, value_size);
-    }
-  };
-  // The dawn device is owned by this so a pointer back here is safe.
-  cache_desc.functionUserdata = this;
+  cache_desc.SetDawnLoadCacheDataCallback(
+      [](std::string_view key, base::span<uint8_t> value,
+         DawnSharedContext* context) -> size_t {
+        if (auto* cache = context->GetCache()) {
+          if (value.empty()) {
+            return cache->FindKey(key);
+          }
+          return cache->LoadData(key, value);
+        }
+        return 0;
+      },
+      this);
+  cache_desc.SetDawnStoreCacheDataCallback(
+      [](std::string_view key, base::span<const uint8_t> value,
+         DawnSharedContext* context) {
+        if (auto* cache = context->GetCache()) {
+          cache->StoreData(key, value);
+        }
+      },
+      this);
   cache_desc.nextInChain = &toggles_desc;
 
   wgpu::DawnDeviceAllocatorControl allocator_desc;
@@ -949,7 +1073,7 @@ bool DawnSharedContext::Initialize(
 
   std::vector<dawn::native::BackendValidationLevel> backend_validation_levels =
       {dawn::native::BackendValidationLevel::Disabled};
-  if (features::kSkiaGraphiteDawnBackendValidation.Get() ||
+  if (features::SkiaGraphiteDawnBackendValidation() ||
       enable_backend_validation) {
     backend_validation_levels.push_back(
         dawn::native::BackendValidationLevel::Partial);
@@ -986,6 +1110,9 @@ bool DawnSharedContext::Initialize(
       backend_type == wgpu::BackendType::Vulkan && force_fallback_adapter;
 
 #if BUILDFLAG(IS_WIN)
+  use_d3d11_delay_flush_ =
+      std::ranges::contains(dawn::native::GetTogglesUsed(device_.Get()),
+                            std::string_view("d3d11_delay_flush_to_gpu"));
   if (auto d3d11_device = GetD3D11Device()) {
     static auto* crash_key = base::debug::AllocateCrashKeyString(
         "d3d11-debug-layer", base::debug::CrashKeySize::Size32);
@@ -1008,17 +1135,15 @@ bool DawnSharedContext::Initialize(
 }
 
 void DawnSharedContext::SetCachingInterface(
-    std::unique_ptr<webgpu::DawnCachingInterface> dawn_caching_interface) {
-  CHECK(!caching_interface_);
-  dawn_caching_interface_ = std::move(dawn_caching_interface);
-  caching_interface_ = dawn_caching_interface_.get();
+    std::unique_ptr<webgpu::DawnInMemoryCache> dawn_caching_interface) {
+  CHECK(std::holds_alternative<std::monostate>(cache_));
+  cache_ = std::move(dawn_caching_interface);
 }
 
 void DawnSharedContext::SetCachingInterface(
     scoped_refptr<GpuPersistentCache> persistent_cache) {
-  CHECK(!caching_interface_);
-  persistent_cache_ = std::move(persistent_cache);
-  caching_interface_ = persistent_cache_.get();
+  CHECK(std::holds_alternative<std::monostate>(cache_));
+  cache_ = std::move(persistent_cache);
 }
 
 std::optional<error::ContextLostReason> DawnSharedContext::GetResetStatus()
@@ -1032,6 +1157,20 @@ void DawnSharedContext::MarkContextLost(error::ContextLostReason reason) {
   if (!context_lost_reason_.has_value()) {
     context_lost_reason_ = reason;
   }
+}
+
+bool DawnSharedContext::IsContextLost() const {
+  return GetResetStatus().has_value();
+}
+
+void DawnSharedContext::FlushBackend() {
+#if BUILDFLAG(IS_WIN)
+  FlushD3D11CommandsIfDelayed();
+#endif
+}
+
+void DawnSharedContext::ReportProgress() {
+  GetDawnPlatform().ReportProgress();
 }
 
 void DawnSharedContext::OnError(wgpu::ErrorType error_type,
@@ -1053,17 +1192,7 @@ void DawnSharedContext::OnError(wgpu::ErrorType error_type,
   }
 #endif
 
-  DumpWithoutCrashingOnError(error_type,
-                             static_cast<std::string_view>(message));
-
-#if !DCHECK_IS_ON()
-  // Do not provoke context loss on validation failures for non-DCHECK builds.
-  // We want to capture the above dump on validation errors, but not necessarily
-  // restart the GPU process unless we also have a device loss.
-  if (error_type == wgpu::ErrorType::Validation) {
-    return;
-  }
-#endif
+  EmitErrorReport(error_type, static_cast<std::string_view>(message));
 
   error::ContextLostReason reason = error::kUnknown;
   switch (error_type) {
@@ -1204,13 +1333,13 @@ std::unique_ptr<DawnContextProvider> DawnContextProvider::CreateWithBackend(
   bool use_thread_safe_graphite_context =
       features::IsDrDcEnabled(gpu_feature_info) &&
       features::IsGraphiteContextThreadSafe();
-  auto dawn_shared_context = base::MakeRefCounted<DawnSharedContext>(
-      progress_reporter, use_thread_safe_graphite_context);
+  auto dawn_shared_context =
+      base::MakeRefCounted<DawnSharedContext>(use_thread_safe_graphite_context);
   GpuDriverBugWorkarounds workarounds(
       gpu_feature_info.enabled_gpu_driver_bug_workarounds);
-  if (!dawn_shared_context->Initialize(backend_type, force_fallback_adapter,
-                                       gpu_preferences, workarounds,
-                                       validate_adapter_fn)) {
+  if (!dawn_shared_context->Initialize(
+          backend_type, force_fallback_adapter, gpu_preferences, workarounds,
+          progress_reporter, validate_adapter_fn)) {
     return nullptr;
   }
   return base::WrapUnique(
@@ -1277,7 +1406,7 @@ bool DawnContextProvider::InitializeGraphiteContext(
 }
 
 void DawnContextProvider::SetCachingInterface(
-    std::unique_ptr<webgpu::DawnCachingInterface> dawn_caching_interface) {
+    std::unique_ptr<webgpu::DawnInMemoryCache> dawn_caching_interface) {
   CHECK(dawn_shared_context_->HasOneRef());
   CHECK(!graphite_shared_context_);
   dawn_shared_context_->SetCachingInterface(std::move(dawn_caching_interface));
@@ -1294,6 +1423,11 @@ void DawnContextProvider::SetCachingInterface(
 Microsoft::WRL::ComPtr<ID3D11Device> DawnContextProvider::GetD3D11Device()
     const {
   return dawn_shared_context_->GetD3D11Device();
+}
+
+Microsoft::WRL::ComPtr<ID3D12CommandQueue>
+DawnContextProvider::GetD3D12CommandQueue() const {
+  return dawn_shared_context_->GetD3D12CommandQueue();
 }
 #endif
 
@@ -1319,7 +1453,7 @@ GraphiteSharedContext* DawnContextProvider::GetGraphiteSharedContext() const {
 }
 
 webgpu::DawnPlatform* DawnContextProvider::GetDawnPlatform() {
-  return dawn_shared_context_->GetDawnPlatform();
+  return &dawn_shared_context_->GetDawnPlatform();
 }
 
 }  // namespace gpu

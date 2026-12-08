@@ -14,6 +14,8 @@ class UploadTaskObserver;
 
 // Provides API for a single browser upload task. This is the model class that
 // stores all the state for an upload.
+// This class respects the `kRestrictAccountsToPatterns` policy and only deals
+// with identities on the device matching `kRestrictAccountsToPatterns`.
 class UploadTask {
  public:
   // Possible states of the upload task.
@@ -28,6 +30,8 @@ class UploadTask {
     kComplete,
     // Upload has failed but can be retried.
     kFailed,
+    // Upload has failed and cannot be retried.
+    kFailedNotResumable,
   };
 
   UploadTask();
@@ -42,6 +46,8 @@ class UploadTask {
   virtual void Start() = 0;
   // Cancels the upload.
   virtual void Cancel() = 0;
+  // Fails the upload with an error.
+  virtual void Fail(NSError* error, bool resumable) = 0;
 
   // Returns the identity used to upload the file, if any.
   virtual id<SystemIdentity> GetIdentity() const = 0;

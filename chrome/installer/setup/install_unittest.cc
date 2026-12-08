@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -25,6 +26,7 @@
 #include "base/win/scoped_com_initializer.h"
 #include "base/win/shortcut.h"
 #include "build/branding_buildflags.h"
+#include "chrome/common/chrome_switches.h"
 #include "chrome/installer/setup/install_worker.h"
 #include "chrome/installer/setup/installer_state.h"
 #include "chrome/installer/setup/setup_constants.h"
@@ -54,7 +56,15 @@ class InstallShortcutTest : public testing::Test {
                                   chrome_properties.icon_index);
     expected_properties_.set_app_id(chrome_properties.app_id);
     expected_properties_.set_description(chrome_properties.description);
+    expected_properties_.set_arguments(std::wstring());
+    expected_desktop_properties_ = expected_properties_;
+    expected_desktop_properties_.set_arguments(base::StrCat(
+        {L"--", base::ASCIIToWide(::switches::kSourceShortcutLocation), L"=",
+         base::ASCIIToWide(::switches::kSourceShortcutLocationDesktop)}));
     expected_start_menu_properties_ = expected_properties_;
+    expected_start_menu_properties_.set_arguments(base::StrCat(
+        {L"--", base::ASCIIToWide(::switches::kSourceShortcutLocation), L"=",
+         base::ASCIIToWide(::switches::kSourceShortcutLocationStartMenu)}));
 
     prefs_.reset(GetFakeInitialPrefs(false, false));
 
@@ -98,22 +108,23 @@ class InstallShortcutTest : public testing::Test {
   installer::InitialPreferences* GetFakeInitialPrefs(
       bool do_not_create_desktop_shortcut,
       bool do_not_create_quick_launch_shortcut) {
-    const struct {
+    struct DesiredPref {
       const char* pref_name;
       bool is_desired;
-    } desired_prefs[] = {
+    };
+    const auto desired_prefs = std::to_array<DesiredPref>({
         {installer::initial_preferences::kDoNotCreateDesktopShortcut,
          do_not_create_desktop_shortcut},
         {installer::initial_preferences::kDoNotCreateQuickLaunchShortcut,
          do_not_create_quick_launch_shortcut},
-    };
+    });
 
     std::string initial_prefs("{\"distribution\":{");
-    for (size_t i = 0; i < std::size(desired_prefs); ++i) {
+    for (size_t i = 0; i < desired_prefs.size(); ++i) {
       initial_prefs += (i == 0 ? "\"" : ",\"");
-      initial_prefs += UNSAFE_TODO(desired_prefs[i]).pref_name;
+      initial_prefs += desired_prefs[i].pref_name;
       initial_prefs += "\":";
-      initial_prefs += base::ToString(UNSAFE_TODO(desired_prefs[i]).is_desired);
+      initial_prefs += base::ToString(desired_prefs[i].is_desired);
     }
     initial_prefs += "}}";
 
@@ -123,6 +134,7 @@ class InstallShortcutTest : public testing::Test {
   base::win::ScopedCOMInitializer com_initializer_;
 
   base::win::ShortcutProperties expected_properties_;
+  base::win::ShortcutProperties expected_desktop_properties_;
   base::win::ShortcutProperties expected_start_menu_properties_;
 
   base::FilePath chrome_exe_;
@@ -150,50 +162,12 @@ class InstallShortcutTest : public testing::Test {
 
 }  // namespace
 
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-TEST(OsUpdateHandlerCmdTest, OsUpdated) {
-  constexpr wchar_t kInstalledVersion[] = L"128.0.0.0";
-  constexpr wchar_t kLastWindowsVersion[] = L"1.1.1.1";
-  constexpr wchar_t kCurWindowsVersion[] = L"1.1.1.2";
-  base::CommandLine setup_command_line(base::CommandLine::NO_PROGRAM);
-  base::FilePath path(L"c:\\tmp");
-  installer::InstallerState system_level_installer_state(
-      installer::InstallerState::SYSTEM_LEVEL);
-  system_level_installer_state.set_target_path_for_testing(path);
-  setup_command_line.ParseFromString(base::StrCat(
-      {L"c:\\tmp\\setup.exe ", kLastWindowsVersion, L"-", kCurWindowsVersion}));
-
-  // Test system-level install command line.
-  auto cmd_line = installer::GetOsUpdateHandlerCommand(
-      system_level_installer_state, kInstalledVersion, setup_command_line);
-  EXPECT_TRUE(cmd_line.has_value());
-  std::wstring expected_cmd_line =
-      base::StrCat({L"\"", path.value(), L"\\", kInstalledVersion, L"\\",
-                    installer::kOsUpdateHandlerExe, L"\" --",
-                    base::ASCIIToWide(installer::switches::kSystemLevel), L" ",
-                    kLastWindowsVersion, L"-", kCurWindowsVersion});
-  EXPECT_EQ(expected_cmd_line, cmd_line->GetCommandLineString());
-
-  // Test user-level install command line.
-  installer::InstallerState user_level_installer_state(
-      installer::InstallerState::USER_LEVEL);
-  user_level_installer_state.set_target_path_for_testing(path);
-  cmd_line = installer::GetOsUpdateHandlerCommand(
-      user_level_installer_state, kInstalledVersion, setup_command_line);
-  EXPECT_TRUE(cmd_line.has_value());
-  expected_cmd_line =
-      base::StrCat({L"\"", path.value(), L"\\", kInstalledVersion, L"\\",
-                    installer::kOsUpdateHandlerExe, L"\" ", kLastWindowsVersion,
-                    L"-", kCurWindowsVersion});
-  EXPECT_EQ(expected_cmd_line, cmd_line->GetCommandLineString());
-}
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
-
 TEST_F(InstallShortcutTest, CreateAllShortcuts) {
   installer::CreateOrUpdateShortcuts(chrome_exe_, *prefs_,
                                      installer::CURRENT_USER,
                                      installer::INSTALL_SHORTCUT_CREATE_ALL);
-  base::win::ValidateShortcut(user_desktop_shortcut_, expected_properties_);
+  base::win::ValidateShortcut(user_desktop_shortcut_,
+                              expected_desktop_properties_);
   base::win::ValidateShortcut(user_quick_launch_shortcut_,
                               expected_properties_);
   base::win::ValidateShortcut(user_start_menu_shortcut_,
@@ -203,7 +177,8 @@ TEST_F(InstallShortcutTest, CreateAllShortcuts) {
 TEST_F(InstallShortcutTest, CreateAllShortcutsSystemLevel) {
   installer::CreateOrUpdateShortcuts(chrome_exe_, *prefs_, installer::ALL_USERS,
                                      installer::INSTALL_SHORTCUT_CREATE_ALL);
-  base::win::ValidateShortcut(system_desktop_shortcut_, expected_properties_);
+  base::win::ValidateShortcut(system_desktop_shortcut_,
+                              expected_desktop_properties_);
   base::win::ValidateShortcut(system_start_menu_shortcut_,
                               expected_start_menu_properties_);
   // The quick launch shortcut is always created per-user for the admin running
@@ -231,7 +206,8 @@ TEST_F(InstallShortcutTest, CreateAllShortcutsButQuickLaunchShortcut) {
   installer::CreateOrUpdateShortcuts(chrome_exe_, *prefs_no_ql,
                                      installer::CURRENT_USER,
                                      installer::INSTALL_SHORTCUT_CREATE_ALL);
-  base::win::ValidateShortcut(user_desktop_shortcut_, expected_properties_);
+  base::win::ValidateShortcut(user_desktop_shortcut_,
+                              expected_desktop_properties_);
   ASSERT_FALSE(base::PathExists(user_quick_launch_shortcut_));
   base::win::ValidateShortcut(user_start_menu_shortcut_,
                               expected_start_menu_properties_);
@@ -261,11 +237,50 @@ TEST_F(InstallShortcutTest, ReplaceAll) {
   installer::CreateOrUpdateShortcuts(
       chrome_exe_, *prefs_, installer::CURRENT_USER,
       installer::INSTALL_SHORTCUT_REPLACE_EXISTING);
-  base::win::ValidateShortcut(user_desktop_shortcut_, expected_properties_);
+  base::win::ShortcutProperties expected_replaced_desktop_properties(
+      expected_properties_);
+  expected_replaced_desktop_properties.set_arguments(base::StrCat(
+      {L"--dummy --args --",
+       base::ASCIIToWide(::switches::kSourceShortcutLocation), L"=",
+       base::ASCIIToWide(::switches::kSourceShortcutLocationDesktop)}));
+  base::win::ValidateShortcut(user_desktop_shortcut_,
+                              expected_replaced_desktop_properties);
+  base::win::ShortcutProperties expected_replaced_quick_launch_properties(
+      expected_properties_);
+  expected_replaced_quick_launch_properties.set_arguments(L"--dummy --args");
   base::win::ValidateShortcut(user_quick_launch_shortcut_,
-                              expected_properties_);
+                              expected_replaced_quick_launch_properties);
+  base::win::ShortcutProperties expected_replaced_start_menu_properties(
+      expected_properties_);
+  expected_replaced_start_menu_properties.set_arguments(base::StrCat(
+      {L"--dummy --args --",
+       base::ASCIIToWide(::switches::kSourceShortcutLocation), L"=",
+       base::ASCIIToWide(::switches::kSourceShortcutLocationStartMenu)}));
   base::win::ValidateShortcut(user_start_menu_shortcut_,
-                              expected_start_menu_properties_);
+                              expected_replaced_start_menu_properties);
+
+  // Also verify replacing shortcuts that already have
+  // --source-shortcut-location=... updates the switch rather than duplicating
+  // it.
+  dummy_properties.set_arguments(base::StrCat(
+      {L"--dummy --", base::ASCIIToWide(::switches::kSourceShortcutLocation),
+       L"=other --args"}));
+  ASSERT_TRUE(base::win::CreateOrUpdateShortcutLink(
+      user_desktop_shortcut_, dummy_properties,
+      base::win::ShortcutOperation::kCreateAlways));
+  ASSERT_TRUE(base::win::CreateOrUpdateShortcutLink(
+      user_start_menu_shortcut_, dummy_properties,
+      base::win::ShortcutOperation::kCreateAlways));
+
+  installer::CreateOrUpdateShortcuts(
+      chrome_exe_, *prefs_, installer::CURRENT_USER,
+      installer::INSTALL_SHORTCUT_REPLACE_EXISTING);
+  base::win::ValidateShortcut(user_desktop_shortcut_,
+                              expected_replaced_desktop_properties);
+  base::win::ValidateShortcut(user_quick_launch_shortcut_,
+                              expected_replaced_quick_launch_properties);
+  base::win::ValidateShortcut(user_start_menu_shortcut_,
+                              expected_replaced_start_menu_properties);
 }
 
 TEST_F(InstallShortcutTest, ReplaceExisting) {
@@ -286,7 +301,32 @@ TEST_F(InstallShortcutTest, ReplaceExisting) {
   installer::CreateOrUpdateShortcuts(
       chrome_exe_, *prefs_, installer::CURRENT_USER,
       installer::INSTALL_SHORTCUT_REPLACE_EXISTING);
-  base::win::ValidateShortcut(user_desktop_shortcut_, expected_properties_);
+  base::win::ShortcutProperties expected_replaced_desktop_properties(
+      expected_properties_);
+  expected_replaced_desktop_properties.set_arguments(base::StrCat(
+      {L"--dummy --args --",
+       base::ASCIIToWide(::switches::kSourceShortcutLocation), L"=",
+       base::ASCIIToWide(::switches::kSourceShortcutLocationDesktop)}));
+  base::win::ValidateShortcut(user_desktop_shortcut_,
+                              expected_replaced_desktop_properties);
+  ASSERT_FALSE(base::PathExists(user_quick_launch_shortcut_));
+  ASSERT_FALSE(base::PathExists(user_start_menu_shortcut_));
+
+  // Also verify replacing an existing shortcut that already has
+  // --source-shortcut-location=... updates the switch rather than duplicating
+  // it.
+  dummy_properties.set_arguments(base::StrCat(
+      {L"--dummy --", base::ASCIIToWide(::switches::kSourceShortcutLocation),
+       L"=other --args"}));
+  ASSERT_TRUE(base::win::CreateOrUpdateShortcutLink(
+      user_desktop_shortcut_, dummy_properties,
+      base::win::ShortcutOperation::kCreateAlways));
+
+  installer::CreateOrUpdateShortcuts(
+      chrome_exe_, *prefs_, installer::CURRENT_USER,
+      installer::INSTALL_SHORTCUT_REPLACE_EXISTING);
+  base::win::ValidateShortcut(user_desktop_shortcut_,
+                              expected_replaced_desktop_properties);
   ASSERT_FALSE(base::PathExists(user_quick_launch_shortcut_));
   ASSERT_FALSE(base::PathExists(user_start_menu_shortcut_));
 }
@@ -320,7 +360,8 @@ TEST_F(InstallShortcutTest, CreateIfNoSystemLevelNoSystemShortcutsExist) {
   installer::CreateOrUpdateShortcuts(
       chrome_exe_, *prefs_, installer::CURRENT_USER,
       installer::INSTALL_SHORTCUT_CREATE_EACH_IF_NO_SYSTEM_LEVEL);
-  base::win::ValidateShortcut(user_desktop_shortcut_, expected_properties_);
+  base::win::ValidateShortcut(user_desktop_shortcut_,
+                              expected_desktop_properties_);
   base::win::ValidateShortcut(user_quick_launch_shortcut_,
                               expected_properties_);
   base::win::ValidateShortcut(user_start_menu_shortcut_,

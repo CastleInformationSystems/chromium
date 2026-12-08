@@ -5,9 +5,11 @@
 #import "ios/chrome/browser/search_engines/model/search_engine_choice_service_factory.h"
 
 #import <memory>
+#import <utility>
 
 #import "base/check_deref.h"
 #import "components/search_engines/search_engine_choice/search_engine_choice_service.h"
+#import "ios/chrome/browser/metrics/model/ios_profile_metrics_service_factory.h"
 #import "ios/chrome/browser/policy/model/browser_management_service.h"
 #import "ios/chrome/browser/policy/model/browser_management_service_factory.h"
 #import "ios/chrome/browser/regional_capabilities/model/regional_capabilities_service_factory.h"
@@ -19,43 +21,29 @@
 
 namespace ios {
 
-SearchEngineChoiceServiceFactory::SearchEngineChoiceServiceFactory()
-    : ProfileKeyedServiceFactoryIOS("SearchEngineChoiceService",
-                                    ProfileSelection::kRedirectedInIncognito) {
+SearchEngineChoiceServiceFactory::SearchEngineChoiceServiceFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(
+          std::move(key),
+          "SearchEngineChoiceService",
+          ProfileSelection::kRedirectedInIncognito) {
   DependsOn(ios::RegionalCapabilitiesServiceFactory::GetInstance());
   DependsOn(ios::TemplateURLPrepopulateDataResolverFactory::GetInstance());
-}
-
-SearchEngineChoiceServiceFactory::~SearchEngineChoiceServiceFactory() = default;
-
-// static
-SearchEngineChoiceServiceFactory*
-SearchEngineChoiceServiceFactory::GetInstance() {
-  static base::NoDestructor<SearchEngineChoiceServiceFactory> factory;
-  return factory.get();
-}
-
-// static
-search_engines::SearchEngineChoiceService*
-SearchEngineChoiceServiceFactory::GetForProfile(ProfileIOS* profile) {
-  return GetInstance()
-      ->GetServiceForProfileAs<search_engines::SearchEngineChoiceService>(
-          profile, /*create=*/true);
+  DependsOn(IOSProfileMetricsServiceFactory::GetInstance());
 }
 
 std::unique_ptr<KeyedService>
 SearchEngineChoiceServiceFactory::BuildServiceInstanceFor(
-    ProfileIOS* profile) const {
+    ProfileIOS& profile) const {
   auto service = std::make_unique<search_engines::SearchEngineChoiceService>(
       std::make_unique<IOSSearchEngineChoiceServiceClient>(),
-      CHECK_DEREF(profile->GetPrefs()),
-      GetApplicationContext()->GetLocalState(),
+      CHECK_DEREF(profile.GetPrefs()), GetApplicationContext()->GetLocalState(),
       CHECK_DEREF(
           ios::RegionalCapabilitiesServiceFactory::GetForProfile(profile)),
       CHECK_DEREF(ios::TemplateURLPrepopulateDataResolverFactory::GetForProfile(
           profile)),
       CHECK_DEREF(IdentityManagerFactory::GetForProfile(profile)),
-      CHECK_DEREF(policy::BrowserManagementServiceFactory::GetForPlatform()));
+      CHECK_DEREF(policy::BrowserManagementServiceFactory::GetForPlatform()),
+      CHECK_DEREF(IOSProfileMetricsServiceFactory::GetForProfile(profile)));
 
   service->Init();
   return service;

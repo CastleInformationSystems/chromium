@@ -27,7 +27,6 @@
 #include "chrome/browser/ui/views/autofill/popup/popup_view_utils.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_view_views.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
@@ -35,7 +34,6 @@
 #include "components/strings/grit/components_strings.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "ui/accessibility/ax_enums.mojom.h"
-#include "ui/accessibility/ax_node_data.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/base_type_conversion.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -49,15 +47,36 @@
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
+#include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/image_view.h"
+#include "ui/views/controls/link.h"
+#include "ui/views/controls/styled_label.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/view_utils.h"
 
 namespace autofill {
 
 namespace {
+
+bool ShouldIgnoreMouseObservedOutsideItemBoundsCheck(
+    const AutofillPopupController& controller,
+    const Suggestion& suggestion) {
+  // Keep the controller-owned policy for popup-level exemptions, such as
+  // explicitly opened manual fallback popups and autocomplete rows regenerated
+  // after deletion.
+  if (controller.ShouldIgnoreMouseObservedOutsideItemBoundsCheck()) {
+    return true;
+  }
+
+  // Datalist entries are page-provided choices for the current field. The
+  // initial-hover suppression protects against accidental acceptance of
+  // non-page-provided suggestions and should not make datalist clicks depend on
+  // pointer movement.
+  return suggestion.type == SuggestionType::kDatalistEntry;
+}
 
 // Utility event handler for mouse enter/exit and tap events.
 class EnterExitHandler : public ui::EventHandler {
@@ -178,8 +197,10 @@ PopupRowView::PopupRowView(
       controller_(controller),
       line_number_(line_number),
       should_ignore_mouse_observed_outside_item_bounds_check_(
-          controller &&
-          controller->ShouldIgnoreMouseObservedOutsideItemBoundsCheck()),
+          controller && line_number < controller->GetLineCount() &&
+          ShouldIgnoreMouseObservedOutsideItemBoundsCheck(
+              *controller,
+              controller->GetSuggestionAt(line_number))),
       suggestion_is_acceptable_(
           controller && line_number < controller->GetLineCount() &&
           controller->GetSuggestionAt(line_number).IsAcceptable()) {
@@ -248,6 +269,7 @@ PopupRowView::PopupRowView(
                               /*add_call_to_action_if_expandable=*/false));
   GetViewAccessibility().SetPosInSet(position);
   GetViewAccessibility().SetSetSize(set_size);
+  GetViewAccessibility().SetIsSelected(false);
 
   content_event_handler_ =
       set_exit_enter_callbacks(CellType::kContent, *content_view_);
@@ -276,6 +298,29 @@ PopupRowView::PopupRowView(
 
 PopupRowView::~PopupRowView() = default;
 
+void PopupRowView::ViewHierarchyChanged(
+    const views::ViewHierarchyChangedDetails& details) {
+  PopupInteractiveRowView::ViewHierarchyChanged(details);
+  // Citation badges are `views::Link`s that the `views::StyledLabel` inside
+  // `content_view_` creates lazily during its layout. Configure their focus
+  // rings once they are inserted.
+  views::Link* link = views::AsViewClass<views::Link>(details.child);
+  if (!details.is_add || !link) {
+    return;
+  }
+  views::FocusRing* focus_ring = views::FocusRing::Get(link);
+  focus_ring->SetOutsetFocusRingDisabled(true);
+  focus_ring->SetHaloInset(0);
+  // `Unretained` is safe: the focus ring is owned by the link, the link by the
+  // StyledLabel inside `content_view_`, which this row owns. The predicate is
+  // therefore destroyed strictly before `this`.
+  focus_ring->SetHasFocusPredicate(base::BindRepeating(
+      [](const PopupRowView* row_view, const views::View* view) {
+        return row_view->GetFocusedLink() == view;
+      },
+      base::Unretained(this)));
+}
+
 bool PopupRowView::OnMouseDragged(const ui::MouseEvent& event) {
   // Return `true` to be informed about subsequent `OnMouseReleased` events.
   return true;
@@ -290,7 +335,7 @@ void PopupRowView::OnMouseExited(const ui::MouseEvent& event) {
   // `OnMouseExited()` does not imply that the mouse has left the item's screen
   // bounds: `OnMouseExited()` fires (on Windows, at least) when another popup
   // overlays this item and the mouse is above the new popup
-  // (crbug.com/1287364).
+  // (crbug.com/40058496).
   mouse_observed_outside_item_bounds_ |= !IsMouseHovered();
 }
 
@@ -305,20 +350,16 @@ void PopupRowView::OnMouseReleased(const ui::MouseEvent& event) {
   }
 
   if (event.IsOnlyLeftMouseButton() &&
-      content_view_->HitTestPoint(event.location()) && controller_ &&
-      IsViewVisibleEnough()) {
-    controller_->AcceptSuggestion(
-        line_number_, AutofillMetrics::SuggestionAcceptedMethod::kMouse);
+      content_view_->HitTestPoint(event.location())) {
+    Accept(AutofillMetrics::SuggestionAcceptedMethod::kMouse);
   }
 }
 
 void PopupRowView::OnGestureEvent(ui::GestureEvent* event) {
   switch (event->type()) {
     case ui::EventType::kGestureTap:
-      if (content_view_->HitTestPoint(event->location()) && controller_ &&
-          IsViewVisibleEnough()) {
-        controller_->AcceptSuggestion(
-            line_number_, AutofillMetrics::SuggestionAcceptedMethod::kTap);
+      if (content_view_->HitTestPoint(event->location())) {
+        Accept(AutofillMetrics::SuggestionAcceptedMethod::kTap);
       }
       break;
     default:
@@ -337,12 +378,15 @@ bool PopupRowView::GetNeedsNotificationWhenVisibleBoundsChange() const {
 }
 
 void PopupRowView::OnVisibleBoundsChanged() {
-  if (GetVisibleBounds().size().GetArea() >=
+  if (GetVisibleBounds().size().GetArea() <
       size().GetArea() * kAcceptingGuardVisibleAreaPortion) {
+    // Row is not visible enough, do not allow user to accept the suggestion.
+    barrier_for_accepting_.reset();
+  } else if (!barrier_for_accepting_) {
+    // If the row was out of sight before, start timer to only accept
+    // suggestions after predefined delay has passed.
     barrier_for_accepting_ = NextIdleBarrier::CreateNextIdleBarrierWithDelay(
         AutofillSuggestionController::kIgnoreEarlyClicksOnSuggestionsDuration);
-  } else {
-    barrier_for_accepting_.reset();
   }
 }
 
@@ -357,19 +401,32 @@ void PopupRowView::OnViewFocused(views::View* view) {
   OnCellSelected(type, PopupCellSelectionSource::kKeyboard);
 }
 
+std::optional<PopupRowView::CellType> PopupRowView::GetSelectedCell() const {
+  return selected_cell_;
+}
+
 void PopupRowView::SetSelectedCell(std::optional<CellType> new_cell) {
   if (!controller_) {
     return;
   }
 
-  if (new_cell == selected_cell_) {
+  if (focused_link_index_) {
+    focused_link_index_ = std::nullopt;
+    RefreshLinkFocusRings();
+  }
+
+  if (new_cell == selected_cell_ || (new_cell && !IsSelectable())) {
     return;
   }
 
   // If the previous cell was content, set it as unselected.
   if (selected_cell_ == CellType::kContent) {
     content_view_->UpdateStyle(/*selected=*/false);
-    content_view_->GetViewAccessibility().SetIsSelected(false);
+    if (!TrackAndRun(this, [this]() {
+          content_view_->GetViewAccessibility().SetIsSelected(false);
+        })) {
+      return;
+    }
     controller_->UnselectSuggestion();
   }
 
@@ -380,18 +437,34 @@ void PopupRowView::SetSelectedCell(std::optional<CellType> new_cell) {
     // is required for a11y focus working on a non-activatable popup.  Consider
     // moving `SetIsSelected()` into `NotifyAXSelection()` (and rename it) to
     // hide this API complexity from clients.
-    GetA11ySelectionDelegate().NotifyAXSelection(*this);
-    GetViewAccessibility().SetIsSelected(true);
-    NotifyAccessibilityEventDeprecated(
-        ax::mojom::Event::kSelectedChildrenChanged, true);
+    if (!TrackAndRun(
+            this,
+            [this]() { GetA11ySelectionDelegate().NotifyAXSelection(*this); },
+            [this]() { GetViewAccessibility().SetIsSelected(true); },
+            [this]() {
+              NotifyAccessibilityEventDeprecated(
+                  ax::mojom::Event::kSelectedChildrenChanged, true);
+            })) {
+      return;
+    }
     selected_cell_ = new_cell;
   } else if (new_cell == CellType::kContent) {
     controller_->SelectSuggestion(line_number_);
     content_view_->UpdateStyle(/*selected=*/true);
-    GetA11ySelectionDelegate().NotifyAXSelection(*content_view_);
-    content_view_->GetViewAccessibility().SetIsSelected(true);
-    NotifyAccessibilityEventDeprecated(
-        ax::mojom::Event::kSelectedChildrenChanged, true);
+    if (!TrackAndRun(
+            this,
+            [this]() {
+              GetA11ySelectionDelegate().NotifyAXSelection(*content_view_);
+            },
+            [this]() {
+              content_view_->GetViewAccessibility().SetIsSelected(true);
+            },
+            [this]() {
+              NotifyAccessibilityEventDeprecated(
+                  ax::mojom::Event::kSelectedChildrenChanged, true);
+            })) {
+      return;
+    }
     selected_cell_ = new_cell;
   } else {
     // Set the selected cell to none in case an invalid choice was made (e.g.
@@ -399,8 +472,13 @@ void PopupRowView::SetSelectedCell(std::optional<CellType> new_cell) {
     // explicitly with `std::nullopt`.
     selected_cell_ = std::nullopt;
 
-    GetViewAccessibility().SetIsSelected(false);
-    content_view_->GetViewAccessibility().SetIsSelected(false);
+    if (!TrackAndRun(
+            this, [this]() { GetViewAccessibility().SetIsSelected(false); },
+            [this]() {
+              content_view_->GetViewAccessibility().SetIsSelected(false);
+            })) {
+      return;
+    }
   }
 
   UpdateBackground();
@@ -436,14 +514,23 @@ bool PopupRowView::HandleKeyPressEvent(
   CHECK(GetSelectedCell());
 
   switch (event.windows_key_code) {
+    case ui::VKEY_LEFT:
+    case ui::VKEY_RIGHT: {
+      const bool is_forward =
+          (event.windows_key_code == ui::VKEY_RIGHT) != base::i18n::IsRTL();
+      return is_forward ? FocusNextLink() : FocusPreviousLink();
+    }
     case ui::VKEY_RETURN: {
       const bool kHasKeyModifierPressed =
           event.GetModifiers() & blink::WebInputEvent::kKeyModifiers;
-      if (*GetSelectedCell() == CellType::kContent && controller_ &&
-          !kHasKeyModifierPressed && IsViewVisibleEnough()) {
-        controller_->AcceptSuggestion(
-            line_number_, AutofillMetrics::SuggestionAcceptedMethod::kKeyboard);
-        return true;
+      if (*GetSelectedCell() == CellType::kContent && !kHasKeyModifierPressed) {
+        if (views::Link* focused_link = GetFocusedLink()) {
+          // Synthesize Space because Return does not activate links on macOS
+          // (`PlatformStyle::kReturnClicksFocusedControl` is false).
+          return focused_link->OnKeyPressed(ui::KeyEvent(
+              ui::EventType::kKeyPressed, ui::VKEY_SPACE, ui::EF_NONE));
+        }
+        return Accept(AutofillMetrics::SuggestionAcceptedMethod::kKeyboard);
       }
       return false;
     }
@@ -454,7 +541,18 @@ bool PopupRowView::HandleKeyPressEvent(
 
 bool PopupRowView::IsSelectable() const {
   return controller_ && line_number_ < controller_->GetLineCount() &&
-         !controller_->GetSuggestionAt(line_number_).HasDeactivatedStyle();
+         controller_->GetSuggestionAt(line_number_).IsSelectable();
+}
+
+bool PopupRowView::Accept(
+    AutofillMetrics::SuggestionAcceptedMethod method) const {
+  if (controller_ && IsViewVisibleEnough()) {
+    // The Desktop popup doesn't track if the application window is obscured at
+    // the moment.
+    controller_->AcceptSuggestion(line_number_, method, /*was_obscured=*/false);
+    return true;
+  }
+  return false;
 }
 
 void PopupRowView::OnCellSelected(std::optional<CellType> type,
@@ -504,6 +602,86 @@ bool PopupRowView::IsViewVisibleEnough() const {
       "Autofill.AcceptedSuggestionDesktopRowViewVisibleEnough", visible_enough);
 
   return visible_enough;
+}
+
+views::Link* PopupRowView::GetFocusedLink() const {
+  if (!focused_link_index_) {
+    return nullptr;
+  }
+  std::vector<views::Link*> links = GetLinks();
+  return *focused_link_index_ < links.size() ? links[*focused_link_index_]
+                                             : nullptr;
+}
+
+std::vector<views::Link*> PopupRowView::GetLinks() const {
+  std::vector<views::Link*> links;
+  for (views::View* child : content_view_->children()) {
+    if (views::StyledLabel* styled_label =
+            views::AsViewClass<views::StyledLabel>(child)) {
+      for (views::View* label_child : styled_label->children()) {
+        if (views::Link* link = views::AsViewClass<views::Link>(label_child);
+            link && !link->GetViewAccessibility().GetIsIgnored()) {
+          links.push_back(link);
+        }
+      }
+    }
+  }
+  return links;
+}
+
+bool PopupRowView::FocusNextLink() {
+  if (selected_cell_ != CellType::kContent) {
+    return false;
+  }
+  const size_t next_index = focused_link_index_ ? *focused_link_index_ + 1 : 0u;
+  if (next_index >= GetLinks().size()) {
+    return false;
+  }
+  SetFocusedLink(next_index);
+  return true;
+}
+
+bool PopupRowView::FocusPreviousLink() {
+  if (selected_cell_ != CellType::kContent || !focused_link_index_) {
+    return false;
+  }
+  SetFocusedLink(*focused_link_index_ > 0u
+                     ? std::optional<size_t>(*focused_link_index_ - 1)
+                     : std::nullopt);
+  return true;
+}
+
+void PopupRowView::SetFocusedLink(std::optional<size_t> link_index) {
+  if (focused_link_index_ == link_index) {
+    return;
+  }
+  focused_link_index_ = link_index;
+  views::Link* current_link = GetFocusedLink();
+
+  RefreshLinkFocusRings();
+
+  views::View& row_a11y_view = suggestion_is_acceptable_
+                                   ? static_cast<views::View&>(*content_view_)
+                                   : static_cast<views::View&>(*this);
+  if (current_link) {
+    row_a11y_view.GetViewAccessibility().SetIsSelected(false);
+    GetA11ySelectionDelegate().NotifyAXSelection(*current_link);
+    current_link->GetViewAccessibility().NotifyEvent(ax::mojom::Event::kFocus,
+                                                     true);
+    NotifyAccessibilityEventDeprecated(
+        ax::mojom::Event::kSelectedChildrenChanged, true);
+  } else if (selected_cell_ == CellType::kContent) {
+    GetA11ySelectionDelegate().NotifyAXSelection(row_a11y_view);
+    row_a11y_view.GetViewAccessibility().SetIsSelected(true);
+    NotifyAccessibilityEventDeprecated(
+        ax::mojom::Event::kSelectedChildrenChanged, true);
+  }
+}
+
+void PopupRowView::RefreshLinkFocusRings() {
+  for (views::Link* link : GetLinks()) {
+    views::FocusRing::Get(link)->Refresh();
+  }
 }
 
 BEGIN_METADATA(PopupRowView)

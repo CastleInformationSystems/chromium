@@ -3,24 +3,20 @@
 // found in the LICENSE file.
 
 import type {BitmapMappedFromTrustedProcess} from '//resources/mojo/skia/public/mojom/bitmap.mojom-webui.js';
-import type {RectF} from '//resources/mojo/ui/gfx/geometry/mojom/geometry.mojom-webui.js';
+import type {PointF, RectF} from '//resources/mojo/ui/gfx/geometry/mojom/geometry.mojom-webui.js';
 
 import {CenterRotatedBox_CoordinateType} from './geometry.mojom-webui.js';
 import type {CenterRotatedBox} from './geometry.mojom-webui.js';
-import type {LensPageHandlerInterface} from './lens.mojom-webui.js';
-import {LensPageCallbackRouter, LensPageHandlerFactory, LensPageHandlerRemote, UserAction} from './lens.mojom-webui.js';
+import type {BrowserProxy} from './lens.mojom-webui.js';
+import {browserProxyFactory, UserAction} from './lens.mojom-webui.js';
 import {INVOCATION_SOURCE} from './lens_overlay_app.js';
 import {recordLensOverlayInteraction} from './metrics_utils.js';
+import type {SelectedRegion} from './selection_overlay_base_handler.js';
 import {RegionSource, SelectionOverlayBaseHandler} from './selection_overlay_base_handler.js';
 
-let instance: BrowserProxy|null = null;
+let initialized = false;
 
-export interface BrowserProxy {
-  callbackRouter: LensPageCallbackRouter;
-  handler: LensPageHandlerInterface;
-}
-
-class SelectionOverlayBaseHandlerImpl implements SelectionOverlayBaseHandler {
+class SelectionOverlayBaseHandlerImpl extends SelectionOverlayBaseHandler {
   addNotifyOverlayClosingListener(callback: () => void): number {
     return BrowserProxyImpl.getInstance()
         .callbackRouter.notifyOverlayClosing.addListener(callback);
@@ -43,6 +39,9 @@ class SelectionOverlayBaseHandlerImpl implements SelectionOverlayBaseHandler {
   }
 
   removeListener(id: number): boolean {
+    if (id === -1) {
+      return true;
+    }
     return BrowserProxyImpl.getInstance().callbackRouter.removeListener(id);
   }
 
@@ -83,12 +82,21 @@ class SelectionOverlayBaseHandlerImpl implements SelectionOverlayBaseHandler {
             this.postRegionSelectionCallback.bind(this, callback));
   }
 
+  addMultiRegionSelectionListener(
+      _callback: (regions: SelectedRegion[]) => void): number {
+    return -1;
+  }
+
+  deleteRegion(_id: string, _source: RegionSource): void {
+    // Lens doesn't support deleting a specific region.
+  }
+
   postRegionSelectionCallback(
       callback: (region: RectF) => void, region: CenterRotatedBox): void {
     callback(region.box);
   }
 
-  adjustRegionSelected(rect: RectF, source: RegionSource): void {
+  adjustRegionSelected(rect: RectF, source: RegionSource, _id?: string): void {
     let interaction = UserAction.kRegionSelection;
     let isClick = false;
     switch (source) {
@@ -117,27 +125,26 @@ class SelectionOverlayBaseHandlerImpl implements SelectionOverlayBaseHandler {
         },
         isClick);
   }
+
+  adjustPolylineSelected(
+      _points: PointF[], _source: RegionSource, _id?: string): void {
+    // Lens doesn't support polylines.
+  }
 }
 
-export class BrowserProxyImpl implements BrowserProxy {
-  callbackRouter: LensPageCallbackRouter = new LensPageCallbackRouter();
-  handler: LensPageHandlerRemote = new LensPageHandlerRemote();
-
-  constructor() {
-    const factory = LensPageHandlerFactory.getRemote();
-    factory.createPageHandler(
-        this.handler.$.bindNewPipeAndPassReceiver(),
-        this.callbackRouter.$.bindNewPipeAndPassRemote());
-    SelectionOverlayBaseHandler.setInstance(
-        new SelectionOverlayBaseHandlerImpl());
-  }
-
+export class BrowserProxyImpl {
   static getInstance(): BrowserProxy {
-    return instance || (instance = new BrowserProxyImpl());
+    if (!initialized) {
+      initialized = true;
+      SelectionOverlayBaseHandler.setInstance(
+          new SelectionOverlayBaseHandlerImpl());
+    }
+    return browserProxyFactory.getInstance();
   }
 
   static setInstance(obj: BrowserProxy) {
-    instance = obj;
+    initialized = true;
+    browserProxyFactory.setInstance(obj);
     SelectionOverlayBaseHandler.setInstance(
         new SelectionOverlayBaseHandlerImpl());
   }

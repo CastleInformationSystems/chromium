@@ -90,11 +90,33 @@ class URLPatternSet;
 //       maintains as the underlying extensions change.
 class ExtensionPrefs : public KeyedService {
  public:
-  using ExtensionsInfo = std::vector<ExtensionInfo>;
+  // Handy struct to pass around info about an installed extension.
+  struct InstallRecord {
+    InstallRecord(const base::DictValue* manifest,
+                  const ExtensionId& id,
+                  const base::FilePath& path,
+                  mojom::ManifestLocation location);
+    InstallRecord(InstallRecord&&) noexcept;
+    InstallRecord(const InstallRecord&) = delete;
+    InstallRecord& operator=(const InstallRecord&) = delete;
+    InstallRecord& operator=(InstallRecord&&);
+    ~InstallRecord();
+
+    // Note: This may be null (e.g. for unpacked extensions retrieved from the
+    // Preferences file).
+    std::unique_ptr<base::DictValue> extension_manifest;
+
+    ExtensionId extension_id;
+    base::FilePath extension_path;
+    mojom::ManifestLocation extension_location;
+  };
+
+  using InstallRecords = std::vector<InstallRecord>;
+  using ExtensionsInfo = std::vector<InstallRecord>;
   using ChromeSettingScope = extensions::api::types::ChromeSettingScope;
 
   // Vector containing identifiers for preferences.
-  typedef std::set<std::string> PrefKeySet;
+  using PrefKeySet = std::set<std::string>;
 
   // This enum is used to store the reason an extension's install has been
   // delayed.  Do not remove items or re-order this enum as it is used in
@@ -498,6 +520,12 @@ class ExtensionPrefs : public KeyedService {
   bool IsExternalInstallFirstRun(const ExtensionId& extension_id) const;
   void SetExternalInstallFirstRun(const ExtensionId& extension_id);
 
+  // Whether the extension was pinned by default upon installation.
+  // Returns std::nullopt if the extension was installed before this preference
+  // was introduced.
+  std::optional<bool> WasPinnedByDefault(const ExtensionId& extension_id) const;
+  void SetWasPinnedByDefault(const ExtensionId& extension_id, bool was_pinned);
+
   // Returns true if the extension notification code has already run for the
   // first time for this profile. Currently we use this flag to mean that any
   // extensions that would trigger notifications should get silently
@@ -617,12 +645,22 @@ class ExtensionPrefs : public KeyedService {
   bool IsActive(const ExtensionId& extension_id) const;
 
   // Returns true if the user enabled this extension to be loaded in incognito
-  // mode.
+  // mode. This always reads the incognito pref, regardless of whether
+  // Enterprise Isolated Mode replaces Incognito.
   //
   // IMPORTANT: you probably want to use extensions::util::IsIncognitoEnabled
   // instead of this method.
   bool IsIncognitoEnabled(const ExtensionId& extension_id) const;
   void SetIsIncognitoEnabled(const ExtensionId& extension_id, bool enabled);
+
+  // Returns true if the user enabled this extension to be loaded in Enterprise
+  // Isolated Mode. This always reads the isolated_mode pref, regardless of
+  // whether Enterprise Isolated Mode replaces Incognito.
+  //
+  // IMPORTANT: you probably want to use extensions::util::IsIncognitoEnabled
+  // instead of this method.
+  bool IsIsolatedModeEnabled(const ExtensionId& extension_id) const;
+  void SetIsIsolatedModeEnabled(const ExtensionId& extension_id, bool enabled);
 #if BUILDFLAG(IS_CHROMEOS)
   void SetIsIncognitoEnabledDelayed(const ExtensionId& extension_id,
                                     bool enabled);
@@ -641,15 +679,15 @@ class ExtensionPrefs : public KeyedService {
   bool HasAllowFileAccessPendingUpdate(const ExtensionId& extension_id) const;
 #endif
 
-  // Saves ExtensionInfo for each installed extension with the path to the
+  // Saves InstallRecord for each installed extension with the path to the
   // version directory and the location. Blocklisted extensions won't be saved
   // and neither will external extensions the user has explicitly uninstalled.
-  ExtensionsInfo GetInstalledExtensionsInfo(
+  InstallRecords GetInstalledExtensionsInfo(
       bool include_component_extensions = false) const;
 
-  // Returns the ExtensionInfo from the prefs for the given extension. If the
+  // Returns the InstallRecord from the prefs for the given extension. If the
   // extension is not present, std::nullopt is returned.
-  std::optional<ExtensionInfo> GetInstalledExtensionInfo(
+  std::optional<InstallRecord> GetInstalledExtensionInfo(
       const ExtensionId& extension_id,
       bool include_component_extensions = false) const;
 
@@ -678,9 +716,9 @@ class ExtensionPrefs : public KeyedService {
   void SetDelayedInstallInfo(const Extension* extension,
                              DelayedInstallInfo install_info);
 
-  // Returns the ExtensionInfo from the prefs for delayed install information
+  // Returns the InstallRecord from the prefs for delayed install information
   // for `extension_id`, if we have any. Otherwise returns std::nullopt.
-  std::optional<ExtensionInfo> GetDelayedInstallExtensionInfo(
+  std::optional<InstallRecord> GetDelayedInstallExtensionInfo(
       const ExtensionId& extension_id) const;
 
   // Returns the delayed install info for `extension_id`. Returns a
@@ -692,7 +730,7 @@ class ExtensionPrefs : public KeyedService {
 
   // Returns information about all the extensions that have delayed install
   // information.
-  ExtensionsInfo GetAllDelayedInstallInfo() const;
+  InstallRecords GetAllDelayedInstallInfo() const;
 
   // Returns true if there is an extension which controls the preference value
   //  for `pref_key` *and* it is specific to incognito mode.
@@ -716,7 +754,7 @@ class ExtensionPrefs : public KeyedService {
   // history is cleared.
   void ClearLastLaunchTimes();
 
-  static void RegisterBrowserPrefs(PrefRegistrySimple* registry);
+  static void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
   bool extensions_disabled() const { return extensions_disabled_; }
@@ -744,15 +782,30 @@ class ExtensionPrefs : public KeyedService {
   bool NeedsSync(const ExtensionId& extension_id) const;
   void SetNeedsSync(const ExtensionId& extension_id, bool needs_sync);
 
-  // Backfills the first_install_time pref for currently installed extensions
-  // that did not have the pref recorded when they were installed.
-  // TODO(anunoy): Remove this in M113.
-  void BackfillAndMigrateInstallTimePrefs();
-
   // Migrates the disable reasons extension pref for extensions that were
   // disabled due to a deprecated reason.
   // TODO(archanasimha): Remove this around M89.
   void MigrateDeprecatedDisableReasons();
+
+  // Cleans up the preferences for extensions installed via CDP.
+  void CleanUpCdpInstalledExtensions();
+
+  // Cleans up duplicate sub-event filters (e.g. webRequest.onBeforeRequest/s0)
+  // that may have accumulated in persisted preferences before the overwrite
+  // logic in EventRouter::AddFilterToEvent was added. Each sub-event key should
+  // hold at most one filter; if duplicates are found, only the most recent
+  // (last) entry is kept. See crbug.com/502402731.
+  // TODO(andreaorru): remove this after M156, once non-duplicating webRequest
+  // behavior has been stable for a while.
+  void CleanUpDuplicateSubEventFilters();
+
+  // Removes empty filter lists (e.g. "webRequest.onBeforeRequest/s3": []) and
+  // malformed non-list values from kFilteredEvents and
+  // kFilteredServiceWorkerEvents, and removes the preference dictionary
+  // entirely if no entries remain. See crbug.com/526929792.
+  // TODO(andreaorru): Remove this after M157 once existing profiles have been
+  // cleaned up.
+  void CleanUpEmptyFilteredEventLists();
 
   // Iterates over the extension pref entries and removes any obsolete keys. We
   // need to do this here specially (rather than in
@@ -798,7 +851,6 @@ class ExtensionPrefs : public KeyedService {
   friend class ExtensionPrefsUninstallExtension;     // Unit test.
   friend class ExtensionPrefsDisableReasonsBitflagToListMigration;  // Unit
                                                                     // test.
-  friend class ExtensionPrefsMigratesToLastUpdateTime;  // Unit test.
   friend class
       ExtensionPrefsBitMapPrefValueClearedIfEqualsDefaultValue;  // Unit test.
 
@@ -812,9 +864,9 @@ class ExtensionPrefs : public KeyedService {
   void MakePathsRelative();
 
   // Helper function used by GetInstalledExtensionInfo() and
-  // GetDelayedInstallExtensionInfo() to construct an ExtensionInfo from the
+  // GetDelayedInstallExtensionInfo() to construct an InstallRecord from the
   // provided `extension` dictionary.
-  std::optional<ExtensionInfo> GetInstalledInfoHelper(
+  std::optional<InstallRecord> GetInstalledInfoHelper(
       const ExtensionId& extension_id,
       const base::DictValue& extension,
       bool include_component_extensions) const;
@@ -911,7 +963,7 @@ class ExtensionPrefs : public KeyedService {
                                   prefs::DictionaryValueUpdate* extension_dict,
                                   base::ListValue& removed_prefs);
 
-  void InitExtensionControlledPrefs(const ExtensionsInfo& extensions_info);
+  void InitExtensionControlledPrefs(const InstallRecords& extensions_info);
 
   // Loads preferences for the given `extension_id` into the pref value map.
   void LoadExtensionControlledPrefs(const ExtensionId& extension_id,
@@ -930,6 +982,10 @@ class ExtensionPrefs : public KeyedService {
   // Returns true if the prefs have any permission withholding setting stored
   // for a given extension.
   bool HasWithholdingPermissionsSetting(const ExtensionId& extension_id) const;
+
+  // Returns whether Enterprise Isolated Mode replaces Incognito mode for
+  // `browser_context_`, caching the result on first evaluation.
+  bool IsolatedModeReplacesIncognito();
 
   raw_ptr<content::BrowserContext> browser_context_;
 
@@ -950,6 +1006,10 @@ class ExtensionPrefs : public KeyedService {
   raw_ptr<base::Clock> clock_;
 
   bool extensions_disabled_;
+
+  // TODO(crbug.com/576933996): Initialize eagerly in constructor once tests set
+  // up Isolated Mode before ExtensionPrefs creation.
+  std::optional<bool> isolated_mode_;
 
   // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
   base::ObserverList<

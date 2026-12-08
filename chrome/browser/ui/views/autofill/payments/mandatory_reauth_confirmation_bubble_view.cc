@@ -5,26 +5,22 @@
 #include "chrome/browser/ui/views/autofill/payments/mandatory_reauth_confirmation_bubble_view.h"
 
 #include "chrome/browser/ui/autofill/payments/mandatory_reauth_bubble_controller.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/views/accessibility/theme_tracking_non_accessible_image_view.h"
 #include "chrome/browser/ui/views/autofill/payments/dialog_view_ids.h"
 #include "chrome/browser/ui/views/autofill/payments/payments_view_util.h"
-#include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
 #include "components/autofill/core/browser/metrics/payments/mandatory_reauth_metrics.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/resource/resource_bundle.h"
-#include "ui/gfx/color_palette.h"
-#include "ui/gfx/vector_icon_utils.h"
-#include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/styled_label.h"
 #include "ui/views/layout/box_layout.h"
-#include "ui/views/layout/flex_layout_types.h"
+#include "ui/views/layout/layout_provider.h"
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/view_class_properties.h"
 
@@ -58,8 +54,7 @@ void MandatoryReauthConfirmationBubbleView::AddedToWidget() {
   GetBubbleFrameView()->SetHeaderView(
       std::make_unique<ThemeTrackingNonAccessibleImageView>(
           *mandatory_reauth_opt_in_banner, *mandatory_reauth_opt_in_banner,
-          base::BindRepeating(&views::BubbleDialogDelegate::background_color,
-                              base::Unretained(this))));
+          background_color()));
 }
 
 std::u16string MandatoryReauthConfirmationBubbleView::GetWindowTitle() const {
@@ -81,7 +76,9 @@ void MandatoryReauthConfirmationBubbleView::OnSettingsLinkClicked() {
   autofill_metrics::LogMandatoryReauthOptInConfirmationBubbleMetric(
       autofill_metrics::MandatoryReauthOptInConfirmationBubbleMetric::
           kSettingsLinkClicked);
-  Browser* browser = chrome::FindBrowserWithTab(web_contents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_contents());
   chrome::ShowSettingsSubPage(browser, chrome::kPaymentsSubPage);
 }
 

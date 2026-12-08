@@ -19,7 +19,6 @@
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
-#import "ios/chrome/test/earl_grey/web_http_server_chrome_test_case.h"
 #import "ios/components/security_interstitials/https_only_mode/feature.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ios/testing/embedded_test_server_handlers.h"
@@ -414,9 +413,8 @@ std::string GetURLWithoutScheme(const GURL& url) {
 // 2. Navigation upgrade times out while on the HTTP URL. This initiates a
 //    fallback navigation using the HTTP version of the URL in step 1.
 // 3. The fallback HTTP URL immediately responds without redirecting, even
-//    though it has a ?redirect parameter.
-// Disabled due to crbug.com/1469971
-- (void)DISABLED_test_HTTPSRedirectsToSlowHTTP_ShouldFallback {
+//    though it has a `?redirect` parameter.
+- (void)test_HTTPSRedirectsToSlowHTTP_ShouldFallback {
   // Use the faux good HTTPS server and standard HTTP server for the test.
   [HttpsUpgradeAppInterface setHTTPSPortForTesting:self.goodHTTPSServer->port()
                                       useFakeHTTPS:true];

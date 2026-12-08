@@ -8,10 +8,9 @@ import {isGlicVersion} from './profile_picker_flags.js';
 import type {ProfilePickerMainViewElement} from './profile_picker_main_view.js';
 
 export function getHtml(this: ProfilePickerMainViewElement) {
-  // clang-format off
   return html`<!--_html_template_start_-->
 ${isGlicVersion() ? html`
-  <link href="glic_profile_branding.css" rel="stylesheet" />
+  <link href="glic_profile_branding.css" rel="stylesheet">
 ` : ''}
 <div class="flex-container">
   <div class="title-container">
@@ -25,8 +24,11 @@ ${isGlicVersion() ? html`
       ${this.profilesList_.map((item, index) => html`
         <profile-card class="profile-item" data-index="${index}"
             .profileState="${item}" .disabled="${this.pickerButtonsDisabled_}"
+            .profileIndex="${index}"
+            .profilesCount="${this.profilesList_.length}"
             @toggle-drag="${this.onToggleDrag_}"
-            @disable-all-picker-buttons="${this.onDisableAllPickerButtons_}">
+            @disable-all-picker-buttons="${this.onDisableAllPickerButtons_}"
+            @move-profile="${this.onMoveProfile_}">
         </profile-card>
       `)}
       <cr-button id="addProfile" class="profile-item"
@@ -38,7 +40,7 @@ ${isGlicVersion() ? html`
             class="profile-card-info prominent-text">
           $i18n{addSpaceButton}
         </div>
-        <cr-icon icon="profiles:add"></cr-icon>
+        <cr-icon icon="profiles:add-custom"></cr-icon>
       </cr-button>
     </div>
   </div>
@@ -48,30 +50,24 @@ ${isGlicVersion() ? html`
   </div>
 </div>
 <div class="footer">
-  <div class="footer-buttons-container">
-    <cr-button id="browseAsGuestButton"
-        @click="${this.onLaunchGuestProfileClick_}"
-        ?hidden="${!this.guestModeEnabled_}"
-        ?disabled="${this.pickerButtonsDisabled_}">
-      <cr-icon icon="profiles:account-box" slot="prefix-icon"></cr-icon>
-      $i18n{browseAsGuestButton}
-    </cr-button>
-    <cr-button id="openAllProfilesButton"
-        class="action-button"
-        @click="${this.onOpenAllProfilesClick_}"
-        ?hidden="${!this.shouldShowOpenAllProfilesButton_}"
-        ?disabled="${this.pickerButtonsDisabled_}">
-      $i18n{openAllProfilesButtonText}
-    </cr-button>
-  </div>
+  <cr-button id="browseAsGuestButton"
+      @click="${this.onLaunchGuestProfileClick_}"
+      ?hidden="${!this.guestModeEnabled_}"
+      ?disabled="${this.pickerButtonsDisabled_}">
+    <cr-icon
+        icon="${this.webuiRoundedIconsEnabled_ ? 'profiles:account-box' :
+                                                 'profiles:account-box-old'}"
+        slot="prefix-icon">
+    </cr-icon>
+    $i18n{browseAsGuestButton}
+  </cr-button>
 
   ${this.isRefreshedUI_ ? html`
     <div id="ask-on-startup-container" ?hidden="${this.hideAskOnStartup_}">
       <span id="ask-on-startup-label" aria-hidden="true">
         $i18n{askOnStartupText}
       </span>
-      <cr-toggle id="askOnStartup"
-          aria-labelledby="ask-on-startup-label"
+      <cr-toggle id="askOnStartup" aria-labelledby="ask-on-startup-label"
           ?checked="${this.askOnStartup_}"
           @checked-changed="${this.onAskOnStartupCheckedChanged_}">
       </cr-toggle>
@@ -85,8 +81,6 @@ ${isGlicVersion() ? html`
   `}
 </div>
 
-<signin-error-dialog id="signinErrorDialog">
-</signin-error-dialog>
+<signin-error-dialog id="signinErrorDialog"></signin-error-dialog>
 <!--_html_template_end_-->`;
-  // clang-format on
 }

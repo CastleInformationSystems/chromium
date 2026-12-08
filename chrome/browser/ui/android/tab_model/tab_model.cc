@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 
+#include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notimplemented.h"
 #include "build/android_buildflags.h"
@@ -17,7 +18,6 @@
 #include "chrome/browser/sync/sessions/sync_sessions_web_contents_router_factory.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "components/omnibox/browser/location_bar_model_impl.h"
 #include "components/sessions/core/session_id.h"
 #include "components/sync_sessions/open_tabs_ui_delegate.h"
 #include "components/sync_sessions/session_sync_service.h"
@@ -33,14 +33,6 @@ sync_sessions::OpenTabsUIDelegate* GetOpenTabsUIDelegate(Profile* profile) {
   return service->GetOpenTabsUIDelegate();
 }
 
-// Returns the initial |SessionID| for |TabModel|. Currently behind a runtime
-// flag until support stabilizes on other platforms.
-SessionID GetInitialSessionId() {
-  if (!TabModel::EnableBrowserWindowInterfaceMobile()) {
-    return SessionID::NewUnique();
-  }
-  return SessionID::InvalidValue();
-}
 }  // namespace
 
 TabModel::TabModel(Profile* profile,
@@ -48,19 +40,27 @@ TabModel::TabModel(Profile* profile,
                    std::optional<chrome::android::CustomTabProfileType>
                        custom_tab_profile_type,
                    TabModelType tab_model_type)
-    : profile_(profile),
-      activity_type_(activity_type),
-      custom_tab_profile_type_(custom_tab_profile_type),
-      tab_model_type_(tab_model_type),
-      live_tab_context_(new AndroidLiveTabContext(this)),
-      synced_window_delegate_(new browser_sync::SyncedWindowDelegateAndroid(
+    : live_tab_context_(new AndroidLiveTabContext(this)),
+      synced_window_delegate_(new SyncedWindowDelegateAndroid(
           this,
           activity_type == ActivityType::kTabbed)),
-      session_id_(GetInitialSessionId()) {}
+      profile_(profile),
+      session_id_(SessionID::InvalidValue()),
+      activity_type_(activity_type),
+      tab_model_type_(tab_model_type) {
+  if (custom_tab_profile_type) {
+    custom_tab_profile_type_value_ = *custom_tab_profile_type;
+    has_custom_tab_profile_type_ = true;
+  }
+}
 
 TabModel::~TabModel() = default;
 
-Profile* TabModel::GetProfile() const {
+Profile* TabModel::GetProfile() {
+  return profile_;
+}
+
+const Profile* TabModel::GetProfile() const {
   return profile_;
 }
 
@@ -119,7 +119,8 @@ void TabModel::RecordActualSyncedTabsHistogram() {
   }
 
   // This check will early exit if there are no tabs in the local model.
-  if (GetTabCount() == 0) {
+  const int tab_count = GetTabCount();
+  if (tab_count == 0) {
     return;
   }
 
@@ -129,9 +130,8 @@ void TabModel::RecordActualSyncedTabsHistogram() {
   }
 
   int eligible_tabs_count = 0;
-  for (int i = 0; i < GetTabCount(); i++) {
-    if (SessionSyncServiceFactory::ShouldSyncURLForTestingAndMetrics(
-            GetTabAt(i)->GetURL())) {
+  for (int i = 0; i < tab_count; ++i) {
+    if (SessionSyncServiceFactory::ShouldSyncURL(GetTabAt(i)->GetURL())) {
       eligible_tabs_count++;
     }
   }
@@ -147,36 +147,31 @@ void TabModel::RecordActualSyncedTabsHistogram() {
 }
 
 void TabModel::SetSessionId(SessionID session_id) {
-  if (!TabModel::EnableBrowserWindowInterfaceMobile()) {
-    LOG(ERROR) << "Setting session ID is not supported yet.";
-    return;
-  }
   session_id_ = session_id;
+}
+
+bool TabModel::IsEmptyRegularModelForEphemeralOrIncognitoCct() const {
+  return !IsOffTheRecord() && has_custom_tab_profile_type_ &&
+         (custom_tab_profile_type_value_ ==
+              chrome::android::CustomTabProfileType::kEphemeral ||
+          custom_tab_profile_type_value_ ==
+              chrome::android::CustomTabProfileType::kIncognito);
 }
 
 // static
 // From //chrome/browser/tab_list/tab_list_interface.h
 bool TabListInterface::CanEditTabList(Profile& profile) {
-  for (TabModel* model : TabModelList::models()) {
-    if (model->GetProfile() != &profile ||
-        model->GetTabModelType() != TabModel::TabModelType::kStandard) {
-      continue;
+  bool can_edit = true;
+  TabModelList::ForEach(&profile, [&](TabModel* model) {
+    if (model->GetTabModelType() != TabModel::TabModelType::kStandard ||
+        model->IsEmptyRegularModelForEphemeralOrIncognitoCct()) {
+      return true;
     }
-
     if (!model->IsThisTabListEditable()) {
+      can_edit = false;
       return false;
     }
-  }
-
-  return true;
-}
-
-// static
-bool TabModel::EnableBrowserWindowInterfaceMobile() {
-#if BUILDFLAG(IS_DESKTOP_ANDROID)
-  return true;
-#else   // !BUILDFLAG(IS_DESKTOP_ANDROID)
-  return base::FeatureList::IsEnabled(
-      chrome::android::kBrowserWindowInterfaceMobile);
-#endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
+    return true;
+  });
+  return can_edit;
 }

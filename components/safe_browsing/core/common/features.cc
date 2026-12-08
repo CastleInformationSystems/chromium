@@ -9,10 +9,12 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/feature.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/user_metrics_action.h"
 #include "base/system/sys_info.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
@@ -24,13 +26,13 @@ namespace safe_browsing {
 // them to the ExperimentalFeaturesList below to start displaying their status
 // on the chrome://safe-browsing page.
 //
-// These keep-sorted instructions group blocks without newlines, and then sort
-// those blocks by their BASE_FEATURE. It's strongly recommended to keep a
-// FeatureParam associated with the Feature by removing and newlines between
-// them.
+// These options group together non-empty lines, then sorts by the name
+// of the feature in each block. It's recommended to keep all
+// FeatureParams for a given Feature in the same group as as the Feature
+// declaration.
 //
 // clang-format off
-// keep-sorted start allow_yaml_lists=yes sticky_prefixes=[""] group_prefixes=["#if", "#else", "#endif", "constexpr base::FeatureParam", "//", "BASE_FEATURE", "BASE_FEATURE_PARAM", ");"] by_regex=["BASE_FEATURE\\(.*,"] skip_lines=2
+// keep-sorted start group_end_regex=^$ allow_yaml_lists=yes by_regex=["BASE_FEATURE\\(.*,"] skip_lines=2 newline_separated=true sticky_comments=false
 // clang-format on
 
 BASE_FEATURE(kAdSamplerTriggerFeature,
@@ -39,6 +41,9 @@ BASE_FEATURE(kAdSamplerTriggerFeature,
 
 BASE_FEATURE(kAddWarningShownTSToClientSafeBrowsingReport,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kAntivirusTelemetryForDownloads,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kAutoRevokeSuspiciousNotification,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -57,43 +62,64 @@ constexpr base::FeatureParam<int>
 
 BASE_FEATURE(kBundledSecuritySettings, base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kBundledSecuritySettingsAskBeforeHttp,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kBundledSecuritySettingsSecureDnsV2,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kClientSideDetectionClipboardCopyApi,
+BASE_FEATURE(kClientSideDetectionBypassTiers,
              base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<std::string> kClientSideDetectionBypassTiersList{
+    &kClientSideDetectionBypassTiers, "ClientSideDetectionBypassTiersList",
+    /*default_value=*/""};
+
+BASE_FEATURE(kClientSideDetectionClipboardCopyApi,
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
 constexpr base::FeatureParam<double> kCsdClipboardCopyApiHCAcceptanceRate{
     &kClientSideDetectionClipboardCopyApi, "HCAcceptanceRate",
-    /*default_value=*/0.0};
+    /*default_value=*/1.0};
 constexpr base::FeatureParam<double> kCsdClipboardCopyApiSampleRate{
     &kClientSideDetectionClipboardCopyApi, "SampleRate",
-    /*default_value=*/0.0};
+    /*default_value=*/1.0};
 constexpr base::FeatureParam<int> kCsdClipboardCopyApiMaxLength{
     &kClientSideDetectionClipboardCopyApi, "MaxLength",
     /*default_value=*/1000};
 constexpr base::FeatureParam<int> kCsdClipboardCopyApiMinLength{
     &kClientSideDetectionClipboardCopyApi, "MinLength",
-    /*default_value=*/0};
+    /*default_value=*/10};
 const base::FeatureParam<bool> kCSDClipboardCopyApiProcessPayload{
     &kClientSideDetectionClipboardCopyApi, "ProcessPayload",
-    /*default_value=*/false};
-
+    /*default_value=*/true};
 const base::FeatureParam<bool> kCSDClipboardCopyApiIncludeFullPayload{
     &kClientSideDetectionClipboardCopyApi, "IncludeFullPayload",
-    /*default_value=*/false};
+    /*default_value=*/true};
 const base::FeatureParam<std::string> kCsdClipboardCopyApiLoaders{
     &kClientSideDetectionClipboardCopyApi, "Loaders",
-    /*default_value=*/"curl,wget,invoke-webrequest,iwr"};
+    /*default_value=*/
+    "curl,wget,invoke-webrequest,iwr,invoke-restmethod,irm,certutil,"
+    "bitsadmin,echo,cat,finger,gc"};
 const base::FeatureParam<std::string> kCsdClipboardCopyApiRunners{
     &kClientSideDetectionClipboardCopyApi, "Runners",
     /*default_value=*/
-    "bash,cmd,conhost,iex,invoke-expression,zsh"};
+    "powershell,cmd,invoke-expression,iex,bash,python,python3,perl,php,"
+    "conhost,ssh,sftp,wt,zsh,%comspec%,[scriptblock]"};
 const base::FeatureParam<std::string> kCsdClipboardCopyApiRemoteRunners{
     &kClientSideDetectionClipboardCopyApi, "RemoteRunners",
-    /*default_value=*/"mshta"};
+    /*default_value=*/"mshta,[scriptblock]"};
 const base::FeatureParam<std::string> kCsdClipboardCopyApiDecoders{
     &kClientSideDetectionClipboardCopyApi, "Decoders",
-    /*default_value=*/"base32,base64"};
+    /*default_value=*/"base64,base32,[convert]"};
+const base::FeatureParam<bool> kCSDClipboardCopyApiSuspiciousTokenFilter{
+    &kClientSideDetectionClipboardCopyApi, "SuspiciousTokenFilter",
+    /*default_value=*/true};
+
+BASE_FEATURE(kClientSideDetectionCopyFromSurface,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kClientSideDetectionCreditCardForm,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -106,6 +132,9 @@ const base::FeatureParam<double> kCsdCreditCardFormSampleRate{
 const base::FeatureParam<int> kCsdCreditCardFormMaxUserVisit{
     &kClientSideDetectionCreditCardForm, "MaxUserVisit",
     /*default_value=*/1};
+const base::FeatureParam<int> kCsdCreditCardFormUserVisitLookback{
+    &kClientSideDetectionCreditCardForm, "UserVisitLookback",
+    /*default_value=*/10};
 const base::FeatureParam<bool> kCsdCreditCardFormEnableNewSiteFilter{
     &kClientSideDetectionCreditCardForm, "EnableNewSiteFilter",
     /*default_value=*/false};
@@ -115,33 +144,68 @@ const base::FeatureParam<bool> kCsdCreditCardFormEnableHeuristicFilter{
 const base::FeatureParam<bool> kCsdCreditCardFormEnableReferringAppFilter{
     &kClientSideDetectionCreditCardForm, "EnableReferringAppFilter",
     /*default_value=*/false};
+const base::FeatureParam<bool> kCsdCreditCardFormEnableInteractionTrigger{
+    &kClientSideDetectionCreditCardForm, "EnableInteractionTrigger",
+    /*default_value=*/false};
+const base::FeatureParam<bool> kCsdCreditCardFormEnableDetectionTrigger{
+    &kClientSideDetectionCreditCardForm, "EnableDetectionTrigger",
+    /*default_value=*/false};
 
-BASE_FEATURE(kClientSideDetectionDeprecateDOMModel,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kClientSideDetectionEnabledIos, base::FEATURE_DISABLED_BY_DEFAULT);
+const base::FeatureParam<bool> kCsdEnforceIos{&kClientSideDetectionEnabledIos,
+                                              "CsdEnforceIos",
+                                              /*default_value=*/false};
 
 BASE_FEATURE(kClientSideDetectionForcedLlamaRedirectChainKillswitch,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kClientSideDetectionImageEmbeddingMatch,
+BASE_FEATURE(kClientSideDetectionIframeInnerText,
              base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int> kClientSideDetectionMaxIframesToExtract{
+    &kClientSideDetectionIframeInnerText, "MaxIframesToExtract",
+    /*default_value=*/10};
+constexpr base::FeatureParam<base::TimeDelta>
+    kClientSideDetectionIframeInnerTextTimeout{
+        &kClientSideDetectionIframeInnerText, "Timeout",
+        /*default_value=*/base::Milliseconds(100)};
+
+BASE_FEATURE(kClientSideDetectionImageEmbeddingMatch,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
 const base::FeatureParam<bool> kCsdImageEmbeddingMatchWithIntelligentScan{
     &kClientSideDetectionImageEmbeddingMatch,
-    "CsdImageEmbeddingMatchWithIntelligentScan", /*default_value=*/false};
+    "CsdImageEmbeddingMatchWithIntelligentScan", /*default_value=*/true};
+
+BASE_FEATURE(kClientSideDetectionIncludeTitleInInnerText,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kClientSideDetectionKeyboardLockUniformPageDelay,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int> kCsdKeyboardLockUniformPageDelayDurationMs{
+    &kClientSideDetectionKeyboardLockUniformPageDelay, "DelayDurationMs",
+    /*default_value=*/500};
+constexpr base::FeatureParam<int> kCsdKeyboardLockUniformPageMaxRetries{
+    &kClientSideDetectionKeyboardLockUniformPageDelay, "MaxRetries",
+    /*default_value=*/3};
+constexpr base::FeatureParam<int> kCsdKeyboardLockUniformPageMaxColorRange{
+    &kClientSideDetectionKeyboardLockUniformPageDelay, "MaxColorRange",
+    /*default_value=*/10};
 
 BASE_FEATURE(kClientSideDetectionKillswitch, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kClientSideDetectionLlamaForcedTriggerInfoForScamDetection,
+BASE_FEATURE(kClientSideDetectionLocalResourceCheckFix,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kClientSideDetectionNewObservers,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 constexpr base::FeatureParam<double> kCsdClassificationDelay{
     &kClientSideDetectionNewObservers, "ClassificationDelay", 0.0};
 
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kClientSideDetectionOnDeviceModelLazyDownloadAndroid,
+BASE_FEATURE(kClientSideDetectionOnlyESBClassification,
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
 
 BASE_FEATURE(kClientSideDetectionRedirectChainKillswitch,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -151,34 +215,84 @@ constexpr base::FeatureParam<int> kClientSideDetectionRetryLimitTime{
     &kClientSideDetectionRetryLimit, /*name=*/"RetryTimeMax",
     /*default_value=*/15};
 
-BASE_FEATURE(kClientSideDetectionSamplePing, base::FEATURE_ENABLED_BY_DEFAULT);
-
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kClientSideDetectionSendIntelligentScanInfoAndroid,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
-
-BASE_FEATURE(kClientSideDetectionSendLlamaForcedTriggerInfo,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kClientSideDetectionServerModelForScamDetectionAndroid,
+BASE_FEATURE(kClientSideDetectionScamDetectionRequestWithUrl,
              base::FEATURE_DISABLED_BY_DEFAULT);
-constexpr base::FeatureParam<int> kClientSideDetectionServerModelMaxScansPerDay{
-    &kClientSideDetectionServerModelForScamDetectionAndroid,
-    "MaxIntelligentScansPerDay",
-    /*default_value=*/5};
+
+BASE_FEATURE(kClientSideDetectionScamScore, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kClientSideDetectionSecondForceRequestWithDelay,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int> kCsdForceRequestDelayMs{
+    &kClientSideDetectionSecondForceRequestWithDelay, "RequestDelayMs", 2000};
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+BASE_FEATURE(kClientSideDetectionServerModelForScamDetectionDesktop,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int>
+    kClientSideDetectionServerModelMaxScansPerDayDesktop{
+        &kClientSideDetectionServerModelForScamDetectionDesktop,
+        "MaxIntelligentScansPerDayDesktop",
+        /*default_value=*/5};
 #endif
 
-BASE_FEATURE(kClientSideDetectionShowLlamaScamVerdictWarning,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+#if BUILDFLAG(IS_IOS)
+BASE_FEATURE(kClientSideDetectionServerModelForScamDetectionIos,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int>
+    kClientSideDetectionServerModelMaxScansPerDayIos{
+        &kClientSideDetectionServerModelForScamDetectionIos,
+        "MaxIntelligentScansPerDayIos",
+        /*default_value=*/5};
+#endif
+
+BASE_FEATURE(kClientSideDetectionServerModelMultimodal,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<bool>
+    kClientSideDetectionServerModelMultimodalExcludeLowEndDevices{
+        &kClientSideDetectionServerModelMultimodal, "ExcludeLowEndDevices",
+        /*default_value=*/true};
+constexpr base::FeatureParam<int>
+    kClientSideDetectionServerModelMultimodalMaxScreenshotBytes{
+        &kClientSideDetectionServerModelMultimodal, "MaxScreenshotBytes",
+        /*default_value=*/2 * 1024 * 1024};
+constexpr base::FeatureParam<base::TimeDelta>
+    kClientSideDetectionServerModelMultimodalCopyFromSurfaceTimeout{
+        &kClientSideDetectionServerModelMultimodal, "CopyFromSurfaceTimeout",
+        /*default_value=*/base::Seconds(1)};
 
 #if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kClientSideDetectionShowScamVerdictWarningAndroid,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kClientSideDetectionServerModelRolloutAndroid,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int>
+    kClientSideDetectionServerModelRolloutVersionAndroid{
+        &kClientSideDetectionServerModelRolloutAndroid, "ModelVersion",
+        /*default_value=*/1000};
+#endif
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+BASE_FEATURE(kClientSideDetectionServerModelRolloutDesktop,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int>
+    kClientSideDetectionServerModelRolloutVersionDesktop{
+        &kClientSideDetectionServerModelRolloutDesktop, "ModelVersion",
+        /*default_value=*/1000};
+#endif
+
+#if BUILDFLAG(IS_IOS)
+BASE_FEATURE(kClientSideDetectionServerModelRolloutIos,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int>
+    kClientSideDetectionServerModelRolloutVersionIos{
+        &kClientSideDetectionServerModelRolloutIos, "ModelVersion",
+        /*default_value=*/1000};
 #endif
 
 BASE_FEATURE(kClientSideDetectionSkipErrorPage,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kClientSideDetectionTierSystem, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kClientSideDetectionTrickToBill,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kConditionalImageResize, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -208,6 +322,21 @@ constexpr base::FeatureParam<int> kDownloadWarningSurveyType{
 constexpr base::FeatureParam<int> kDownloadWarningSurveyIgnoreDelaySeconds{
     &kDownloadWarningSurvey, "ignore_delay_seconds", 300};
 
+BASE_FEATURE(kEnableBlockV8OptimizerOnUnfamiliarSitesForEsbClients,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE_PARAM(bool,
+                   kEsbDryRun,
+                   &kEnableBlockV8OptimizerOnUnfamiliarSitesForEsbClients,
+                   false);
+BASE_FEATURE_PARAM(int,
+                   kEsbMinSiteEngagementScore,
+                   &kEnableBlockV8OptimizerOnUnfamiliarSitesForEsbClients,
+                   10);
+BASE_FEATURE_PARAM(base::TimeDelta,
+                   kEsbMinAgeOfInitialVisit,
+                   &kEnableBlockV8OptimizerOnUnfamiliarSitesForEsbClients,
+                   base::Hours(24));
+
 BASE_FEATURE(kEnhancedFieldsForSecOps,
 #if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -230,6 +359,9 @@ BASE_FEATURE(kEnterprisePasswordReuseUiRefresh,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kEnterpriseRealTimeUrlCheckNewUrl,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kEnterpriseRealTimeUrlCheckUrlSkiplist,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kEsbAsASyncedSetting, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -237,8 +369,14 @@ BASE_FEATURE(kEsbAsASyncedSetting, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kExtendedReportingRemovePrefDependency,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kExtensionBlocklistSkipNetworkQuery,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 BASE_FEATURE(kExtensionTelemetryConfiguration,
              "SafeBrowsingExtensionTelemetryConfiguration",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kExtensionTelemetryEnterpriseShortReportingInterval,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kExtensionTelemetrySearchHijackingSignal,
@@ -251,12 +389,6 @@ constexpr base::FeatureParam<int>
 constexpr base::FeatureParam<int>
     kExtensionTelemetrySearchHijackingSignalHeuristicThreshold{
         &kExtensionTelemetrySearchHijackingSignal, "HeuristicThreshold", 2};
-
-BASE_FEATURE(kExternalAppRedirectTelemetry,
-             "SafeBrowsingExternalAppRedirectTelemetry",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kForceSecureDnsDohFallback, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGeminiAntiscamProtectionForMetricsCollection,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -287,12 +419,29 @@ constexpr base::FeatureParam<std::string> kHashPrefixRealTimeLookupsRelayUrl{
     &kHashPrefixRealTimeLookups,
     "SafeBrowsingHashPrefixRealTimeLookupsRelayUrl",
     /*default_value=*/
-    "https://google-ohttp-relay-safebrowsing.fastly-edge.com/"};
+    "https://ohttp-relay-safebrowsing-chrome.google.fastly-edge.com/"};
 constexpr base::FeatureParam<std::string> kHashPrefixRealTimeLookupsKeyFetchUrl{
     &kHashPrefixRealTimeLookups,
     "SafeBrowsingHashPrefixRealTimeLookupsKeyFetchUrl",
     /*default_value=*/
-    "https://safebrowsingohttpgateway.googleapis.com/v1/ohttp/hpkekeyconfig"};
+    "https://www.gstatic.com/ohttp_gateway/hpke_public_keys/v1/sbc_prod"};
+constexpr base::FeatureParam<std::string>
+    kHashPrefixRealTimeLookupsKeyFetchKeyTypeHeader{
+        &kHashPrefixRealTimeLookups,
+        "SafeBrowsingHashPrefixRealTimeLookupsKeyFetchKeyTypeHeader",
+        /*default_value=*/
+        "X-OhttpPublickey-Fst"};
+constexpr base::FeatureParam<std::string>
+    kHashPrefixRealTimeLookupsKeyFetchCustomHeader{
+        &kHashPrefixRealTimeLookups,
+        "SafeBrowsingHashPrefixRealTimeLookupsKeyFetchCustomHeader",
+        /*default_value=*/""};
+
+BASE_FEATURE(kHashPrefixRealTimeLookupsOhttpKeyServiceForEsb,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kHashPrefixRealTimeLookupsOnIncognitoAndGuest,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kHashPrefixRealTimeLookupsSamplePing,
              "SafeBrowsingHashPrefixRealTimeLookupsSamplePing",
@@ -323,32 +472,35 @@ constexpr base::FeatureParam<std::string>
                                                  /*default_value=*/""};
 #endif
 
-BASE_FEATURE(kMigrateEnhancedSbUserToEnhancedBundle,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kMigrateToBlockV8OptimizerOnUnfamiliarSites,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kModifiedESBFetchErrorHandling, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kMovePasswordLeakDetectionToggleIos,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE_PARAM(
+    int,
+    kMigrateToBlockV8OptimizerOnUnfamiliarSitesMinSiteEngagementScore,
+    &kMigrateToBlockV8OptimizerOnUnfamiliarSites,
+    10);
+BASE_FEATURE_PARAM(
+    base::TimeDelta,
+    kMigrateToBlockV8OptimizerOnUnfamiliarSitesMinAgeOfInitialVisit,
+    &kMigrateToBlockV8OptimizerOnUnfamiliarSites,
+    base::Hours(24));
+BASE_FEATURE_PARAM(bool,
+                   kMigrateToBlockV8OptimizerOnUnfamiliarSitesDryRun,
+                   &kMigrateToBlockV8OptimizerOnUnfamiliarSites,
+                   false);
 
 BASE_FEATURE(kNoticeQueueForEsb, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kNotificationTelemetry, base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kNotificationTelemetrySwb, base::FEATURE_DISABLED_BY_DEFAULT);
-constexpr base::FeatureParam<double>
-    kNotificationTelemetrySwbReportingProbability{
-        &kNotificationTelemetrySwb,
-        "NotificationTelemetrySwbReportingProbability", /*default_value=*/1.0};
-constexpr base::FeatureParam<bool> kNotificationTelemetrySwbSendReports{
-    &kNotificationTelemetrySwb, "NotificationTelemetrySwbSendReports",
-    /*default_value=*/true};
-constexpr base::FeatureParam<int> kNotificationTelemetrySwbPollingInterval{
-    &kNotificationTelemetrySwb, "NotificationTelemetrySwbPollingInterval",
-    /*default_value=*/60};
+BASE_FEATURE(kPrioritizeSafeBrowsingNavigationCallbacks,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kProactivePasswordProtection, base::FEATURE_DISABLED_BY_DEFAULT);
+const base::FeatureParam<double> kCsdProactivePasswordProtectionSampleRate{
+    &kProactivePasswordProtection, "CsdProactivePasswordProtectionSampleRate",
+    0.0};
 
 BASE_FEATURE(kRedWarningSurvey, base::FEATURE_DISABLED_BY_DEFAULT);
 constexpr base::FeatureParam<std::string> kRedWarningSurveyTriggerId{
@@ -361,6 +513,18 @@ constexpr base::FeatureParam<std::string> kRedWarningSurveyDidProceedFilter{
     &kRedWarningSurvey, "RedWarningSurveyDidProceedFilter",
     /*default_value=*/"TRUE,FALSE"};
 
+BASE_FEATURE(kRedWarningSurveyAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<std::string> kRedWarningSurveyAndroidTriggerId{
+    &kRedWarningSurveyAndroid, "RedWarningSurveyAndroidTriggerId",
+    /*default_value=*/""};
+constexpr base::FeatureParam<std::string>
+    kRedWarningSurveyAndroidProceedTriggerId{
+        &kRedWarningSurveyAndroid, "RedWarningSurveyAndroidProceedTriggerId",
+        /*default_value=*/""};
+constexpr base::FeatureParam<std::string> kRedWarningSurveyAndroidHeedTriggerId{
+    &kRedWarningSurveyAndroid, "RedWarningSurveyAndroidHeedTriggerId",
+    /*default_value=*/""};
+
 BASE_FEATURE(kRelaunchNotificationForAdvancedProtection,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -371,22 +535,42 @@ constexpr base::FeatureParam<int> kReportNotificationContentDetectionDataRate{
     "ReportNotificationContentDetectionDataRate",
     /*default_value=*/100};
 
+BASE_FEATURE(kRustPhishingModelSetter, base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kSafeBrowsingDailyPhishingReportsLimit,
              base::FEATURE_ENABLED_BY_DEFAULT);
 constexpr base::FeatureParam<int> kSafeBrowsingDailyPhishingReportsLimitESB{
     &kSafeBrowsingDailyPhishingReportsLimit,
     /*name=*/"kMaxReportsPerIntervalESB", /*default_value=*/10};
 
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kSafeBrowsingSyncCheckerCheckAllowlist,
+BASE_FEATURE(kSafeBrowsingDeleteUnusedStores, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kSafeBrowsingNoProtectionSuppressWarnings,
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
+
+BASE_FEATURE(kSafeBrowsingNoProtectionTemporary,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<int>
+    kSafeBrowsingNoProtectionTemporaryDurationInSeconds{
+        &kSafeBrowsingNoProtectionTemporary, "duration_seconds",
+        /*default_value=*/0};
+
+BASE_FEATURE(kSafeBrowsingRustDmgParser, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kSafeBrowsingSkipRealTimeLookupIfOffline,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kSafeBrowsingWaitForDnsForRealTimeLookup,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSavePasswordHashFromProfilePicker,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kShowManualNotificationRevocationsSafetyHub,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kShowUrlsInV5GetHashLookupsWebUI,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kShowWarningsForSuspiciousNotifications,
 #if BUILDFLAG(IS_ANDROID)
@@ -413,6 +597,33 @@ BASE_FEATURE(kSuspiciousSiteTriggerQuotaFeature,
              "SafeBrowsingSuspiciousSiteTriggerQuota",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kSuspiciousSiteWarningSurvey, base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<std::string> kSuspiciousSiteWarningSurveyTriggerId{
+    &kSuspiciousSiteWarningSurvey, "SuspiciousSiteWarningSurveyTriggerId",
+    /*default_value=*/""};
+constexpr base::FeatureParam<std::string>
+    kSuspiciousSiteWarningSurveyProceedTriggerId{
+        &kSuspiciousSiteWarningSurvey,
+        "SuspiciousSiteWarningSurveyProceedTriggerId",
+#if BUILDFLAG(IS_ANDROID)
+        /*default_value=*/"HguD8vrc50tK1KeaPYj0R37AzmWa"
+#else
+        /*default_value=*/"qKoRRzn180ugnJ3q1cK0WX7PXscX"
+#endif
+    };
+constexpr base::FeatureParam<std::string>
+    kSuspiciousSiteWarningSurveyHeedTriggerId{
+        &kSuspiciousSiteWarningSurvey,
+        "SuspiciousSiteWarningSurveyHeedTriggerId",
+#if BUILDFLAG(IS_ANDROID)
+        /*default_value=*/"LZD24fmuf0tK1KeaPYj0Z79hw2qC"
+#else
+        /*default_value=*/"BjcqKTVFY0ugnJ3q1cK0VD1dNzUU"
+#endif
+    };
+
+BASE_FEATURE(kSuspiciousSiteWarnings, base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kTailoredSecurityIntegration, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kThreatDomDetailsTagAndAttributeFeature,
@@ -432,26 +643,43 @@ base::ListValue GetFeatureStatusList() {
       // keep-sorted start
       &kAutoRevokeSuspiciousNotification,
       &kBundledSecuritySettings,
+      &kBundledSecuritySettingsAskBeforeHttp,
       &kClientSideDetectionClipboardCopyApi,
+      &kClientSideDetectionCopyFromSurface,
+      &kClientSideDetectionEnabledIos,
       &kClientSideDetectionForcedLlamaRedirectChainKillswitch,
+      &kClientSideDetectionIframeInnerText,
       &kClientSideDetectionImageEmbeddingMatch,
+      &kClientSideDetectionIncludeTitleInInnerText,
+      &kClientSideDetectionKeyboardLockUniformPageDelay,
       &kClientSideDetectionKillswitch,
+      &kClientSideDetectionLocalResourceCheckFix,
       &kClientSideDetectionRedirectChainKillswitch,
+      &kClientSideDetectionSecondForceRequestWithDelay,
       &kCreateNotificationsAcceptedClientSafeBrowsingReports,
       &kDelayedWarnings,
       &kDlpRegionalizedEndpoints,
       &kEnhancedFieldsForSecOps,
       &kEnhancedSafeBrowsingPromo,
       &kEnterprisePasswordReuseUiRefresh,
+      &kEnterpriseRealTimeUrlCheckUrlSkiplist,
       &kEsbAsASyncedSetting,
-      &kExternalAppRedirectTelemetry,
-      &kForceSecureDnsDohFallback,
+      &kExtensionBlocklistSkipNetworkQuery,
       &kHashPrefixRealTimeLookups,
+      &kHashPrefixRealTimeLookupsOhttpKeyServiceForEsb,
+      &kHashPrefixRealTimeLookupsOnIncognitoAndGuest,
       &kLocalListsUseSBv5,
-      &kMigrateEnhancedSbUserToEnhancedBundle,
-      &kNotificationTelemetrySwb,
+      &kProactivePasswordProtection,
       &kReportNotificationContentDetectionData,
+      &kRustPhishingModelSetter,
+      &kSafeBrowsingDeleteUnusedStores,
+      &kSafeBrowsingNoProtectionSuppressWarnings,
+      &kSafeBrowsingNoProtectionTemporary,
+      &kSafeBrowsingRustDmgParser,
+      &kSafeBrowsingSkipRealTimeLookupIfOffline,
+      &kSafeBrowsingWaitForDnsForRealTimeLookup,
       &kShowManualNotificationRevocationsSafetyHub,
+      &kShowUrlsInV5GetHashLookupsWebUI,
       &kShowWarningsForSuspiciousNotifications,
       &kSuspiciousSiteTriggerQuotaFeature,
       &kTailoredSecurityIntegration,
@@ -470,6 +698,10 @@ base::ListValue GetFeatureStatusList() {
   }
 
   // Manually add experimental features that we want param values for.
+  param_list.Append(kCsdEnforceIos.Get());
+  param_list.Append(kCsdEnforceIos.name);
+  param_list.Append(kCsdProactivePasswordProtectionSampleRate.Get());
+  param_list.Append(kCsdProactivePasswordProtectionSampleRate.name);
   param_list.Append(kHashPrefixRealTimeLookupsRelayUrl.Get());
   param_list.Append(kHashPrefixRealTimeLookupsRelayUrl.name);
   param_list.Append(kHashPrefixRealTimeLookupsKeyFetchUrl.Get());

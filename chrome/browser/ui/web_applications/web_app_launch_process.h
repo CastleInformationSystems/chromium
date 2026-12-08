@@ -10,10 +10,9 @@
 #include "base/memory/raw_ref.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "third_party/blink/public/common/manifest/manifest.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 
-class Browser;
 class BrowserWindowInterface;
-enum class WindowOpenDisposition;
 class GURL;
 class Profile;
 
@@ -67,28 +66,15 @@ class WebAppLaunchProcess {
   const apps::ShareTarget* MaybeGetShareTarget() const;
   std::tuple<GURL, bool /*is_file_handling*/> GetLaunchUrl(
       const apps::ShareTarget* share_target) const;
-  WindowOpenDisposition GetNavigationDisposition(bool is_new_browser) const;
+  ui::mojom::WindowOpenDisposition GetNavigationDisposition(
+      bool is_new_browser) const;
   std::tuple<BrowserWindowInterface*, bool /*is_new_browser*/> EnsureBrowser();
   LaunchHandler GetLaunchHandler() const;
   LaunchHandler::ClientMode GetLaunchClientMode() const;
 
   // Returns nullptr if these is no existing browser to be used for the launch.
   BrowserWindowInterface* MaybeFindBrowserForLaunch() const;
-  Browser* CreateBrowserForLaunch();
-
-  struct NavigateResult {
-    raw_ptr<content::WebContents> web_contents = nullptr;
-    bool did_navigate;
-  };
-  NavigateResult MaybeNavigateBrowser(BrowserWindowInterface* browser,
-                                      bool is_new_browser,
-                                      const GURL& launch_url,
-                                      const apps::ShareTarget* share_target);
-
-  void MaybeEnqueueWebLaunchParams(const GURL& launch_url,
-                                   bool is_file_handling,
-                                   content::WebContents* web_contents,
-                                   bool started_new_navigation);
+  BrowserWindowInterface* CreateBrowserForLaunch();
 
   const raw_ref<Profile> profile_;
   const raw_ref<WebAppRegistrar> registrar_;

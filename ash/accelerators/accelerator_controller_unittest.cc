@@ -97,6 +97,7 @@
 #include "ui/base/accelerators/test_accelerator_target.h"
 #include "ui/base/ime/ash/fake_ime_keyboard.h"
 #include "ui/base/ime/ash/mock_input_method_manager.h"
+#include "ui/base/ime/ash/scoped_input_method_manager_for_testing.h"
 #include "ui/base/ime/init/input_method_factory.h"
 #include "ui/base/ime/mock_input_method.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -124,6 +125,8 @@
 #include "ui/wm/core/accelerator_filter.h"
 
 namespace ash {
+
+using chromeos::AppType;
 
 namespace {
 
@@ -798,7 +801,7 @@ TEST_F(AcceleratorControllerTest, WindowSnapUpsideDown) {
   ASSERT_FALSE(chromeos::IsDisplayLayoutPrimary(current_display));
 
   // Snap the window. Test that it goes to the physical left/right as expected.
-  auto window = CreateAppWindow(gfx::Rect(300, 300));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {300, 300});
   controller_->PerformActionIfEnabled(AcceleratorAction::kWindowCycleSnapLeft,
                                       {});
   EXPECT_EQ(gfx::Point(0, 0), window->GetBoundsInScreen().origin());
@@ -818,7 +821,7 @@ TEST_F(AcceleratorControllerTest, WindowSnapUpsideDown) {
   ASSERT_FALSE(current_display.is_landscape());
   ASSERT_FALSE(chromeos::IsDisplayLayoutPrimary(current_display));
 
-  window = CreateAppWindow(gfx::Rect(300, 300));
+  window = CreateWindowWithAppType(AppType::SYSTEM_APP, {300, 300});
   work_area_bounds = current_display.work_area();
 
   // Snap the window. Test that it goes to the physical top/bottom as expected.
@@ -1193,8 +1196,8 @@ TEST_F(AcceleratorControllerTest, RotateScreenWithWindowLockingOrientation) {
       Shell::Get()->screen_orientation_controller();
   EXPECT_TRUE(tablet_mode_controller->is_in_tablet_physical_state());
   EXPECT_FALSE(screen_orientation_controller->user_rotation_locked());
-  auto win0 = CreateAppWindow(gfx::Rect{100, 300});
-  auto win1 = CreateAppWindow(gfx::Rect{200, 200});
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 300});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {200, 200});
   screen_orientation_controller->LockOrientationForWindow(
       win0.get(), chromeos::OrientationType::kPortraitPrimary);
   screen_orientation_controller->LockOrientationForWindow(
@@ -1615,7 +1618,7 @@ TEST_F(AcceleratorControllerTest, GlobalAcceleratorsToggleQuickSettings) {
 
 TEST_F(AcceleratorControllerTest, ToggleMultitaskMenu) {
   // Simulate fake user login to ensure pref registration is done correctly.
-  SimulateUserLogin({"fakeuser"});
+  SimulateUserLogin(AccountId::FromUserEmail("fakeuser"));
   // Enabling `kShortcutCustomization` will start letting
   // `AcceleratorControllerImpl` to observe changes to the accelerator list.
   // This includes accelerators added by enabling flags.
@@ -1625,7 +1628,8 @@ TEST_F(AcceleratorControllerTest, ToggleMultitaskMenu) {
   // targeting.
   Shell::Get()->ash_accelerator_configuration()->Initialize();
 
-  std::unique_ptr<aura::Window> window = CreateAppWindow();
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
   ui::Accelerator accelerator(ui::VKEY_Z, ui::EF_COMMAND_DOWN);
   // Pressing accelerator once should show the multitask menu.
   EXPECT_TRUE(ProcessInController(accelerator));
@@ -1901,8 +1905,8 @@ TEST_P(SideVolumeButtonAcceleratorTest, FlipSideVolumeButtonAction) {
   user_action_tester.ResetCounts();
 
   ui::KeyEvent event(ui::EventType::kKeyPressed, ui::VKEY_VOLUME_DOWN,
-                     ui::DomCode::VOLUME_DOWN, /*flags=*/0, /*dom_key=*/2099727,
-                     base::TimeTicks::Now());
+                     ui::DomCode::VOLUME_DOWN, /*flags=*/0,
+                     ui::DomKey::AUDIO_VOLUME_DOWN, base::TimeTicks::Now());
   event.set_source_device_id(kSideVolumeButtonId);
   const ui::Accelerator volume_down_from_side_volume_button(event);
   ProcessInController(volume_down_from_side_volume_button);
@@ -1978,10 +1982,6 @@ INSTANTIATE_TEST_SUITE_P(
                                              kVolumeButtonSideBottom)}));
 
 TEST_F(AcceleratorControllerTest, PressAndReleasePowerButtonWithFunctionKey) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {features::kModifierSplit, features::kPeripheralCustomization}, {});
-
   const int kKeyboardDeviceIdWithFunction = 123;
   const int kKeyboardDeviceId = 456;
   const ui::KeyboardDevice keyboard_with_function(
@@ -2045,10 +2045,6 @@ TEST_F(AcceleratorControllerTest, PressAndReleasePowerButtonWithFunctionKey) {
 }
 
 TEST_F(AcceleratorControllerTest, ToggleCapsLockAcceleratorsWithFunctionKey) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {features::kModifierSplit, features::kPeripheralCustomization}, {});
-
   AnchoredNudgeManagerImpl* nudge_manager =
       Shell::Get()->anchored_nudge_manager();
   ASSERT_TRUE(nudge_manager);
@@ -2093,7 +2089,6 @@ TEST_F(AcceleratorControllerTest, ToggleCapsLockAcceleratorsWithFunctionKey) {
   // Notification showing caps lock blocked by function key should show up.
   EXPECT_TRUE(nudge_manager->GetNudgeIfShown(kCapsLockNoMatchNudgeId));
   nudge_manager->Cancel(kCapsLockNoMatchNudgeId);
-  feature_list.Reset();
 }
 
 // Tests the AcceleratorAction::kToggleCapsLock accelerator.
@@ -2187,8 +2182,8 @@ class PreferredReservedAcceleratorsTest : public AshTestBase {
 };
 
 TEST_F(PreferredReservedAcceleratorsTest, AcceleratorsWithFullscreen) {
-  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0});
-  aura::Window* w2 = CreateTestWindowInShell({.window_id = 1});
+  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0}).release();
+  aura::Window* w2 = CreateTestWindowInShell({.window_id = 1}).release();
   wm::ActivateWindow(w1);
 
   WMEvent fullscreen(WM_EVENT_FULLSCREEN);
@@ -2235,8 +2230,8 @@ TEST_F(PreferredReservedAcceleratorsTest, AcceleratorsWithFullscreen) {
 }
 
 TEST_F(PreferredReservedAcceleratorsTest, AcceleratorsWithPinned) {
-  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0});
-  aura::Window* w2 = CreateTestWindowInShell({.window_id = 1});
+  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0}).release();
+  aura::Window* w2 = CreateTestWindowInShell({.window_id = 1}).release();
   wm::ActivateWindow(w1);
 
   {
@@ -2419,8 +2414,8 @@ TEST_F(AcceleratorControllerTest, DisallowedWithNoWindow) {
   // Make sure we don't alert if we do have a window.
   std::unique_ptr<aura::Window> window;
   for (const auto& iter : accelerators_needing_window) {
-    window.reset(
-        CreateTestWindowInShell({.bounds = {5, 5, 20, 20}, .window_id = 0}));
+    window =
+        CreateTestWindowInShell({.bounds = {5, 5, 20, 20}, .window_id = 0});
     wm::ActivateWindow(window.get());
     accessibility_controller->TriggerAccessibilityAlert(
         AccessibilityAlert::NONE);
@@ -2430,8 +2425,8 @@ TEST_F(AcceleratorControllerTest, DisallowedWithNoWindow) {
 
   // Don't alert if we have a minimized window either.
   for (const auto& iter : accelerators_needing_window) {
-    window.reset(
-        CreateTestWindowInShell({.bounds = {5, 5, 20, 20}, .window_id = 0}));
+    window =
+        CreateTestWindowInShell({.bounds = {5, 5, 20, 20}, .window_id = 0});
     wm::ActivateWindow(window.get());
     controller_->PerformActionIfEnabled(AcceleratorAction::kWindowMinimize, {});
     accessibility_controller->TriggerAccessibilityAlert(
@@ -2614,11 +2609,10 @@ class SystemShortcutBehaviorTest : public AcceleratorControllerTest {
   void SetUp() override {
     AcceleratorControllerTest::SetUp();
 
-    auto user_prefs = std::make_unique<TestingPrefServiceSimple>();
-    user_prefs_ = user_prefs.get();
-    RegisterUserProfilePrefs(user_prefs->registry(), /*country=*/"",
-                             /*for_test=*/true);
-    SimulateUserLogin({kUserEmail}, std::nullopt, std::move(user_prefs));
+    AccountId account_id =
+        SimulateUserLogin({.account_id = AccountId::FromUserEmail(kUserEmail)});
+    user_prefs_ = static_cast<TestingPrefServiceSimple*>(
+        GetSessionControllerClient()->GetUserPrefService(account_id));
   }
 
   void TearDown() override {
@@ -2632,7 +2626,7 @@ class SystemShortcutBehaviorTest : public AcceleratorControllerTest {
 
 TEST_F(SystemShortcutBehaviorTest, StandardSearchBasedAcceleratorProcessing) {
   VoidEventHandler event_handler;
-  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0});
+  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0}).release();
   w1->AddPostTargetHandler(&event_handler);
   wm::ActivateWindow(w1);
 
@@ -2661,7 +2655,7 @@ TEST_F(SystemShortcutBehaviorTest, IgnoreCommonVdiShortcuts) {
 
 TEST_F(SystemShortcutBehaviorTest, IgnoreCommonVdiShortcutsFullscreenOnly) {
   VoidEventHandler event_handler;
-  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0});
+  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0}).release();
   w1->AddPostTargetHandler(&event_handler);
   wm::ActivateWindow(w1);
 
@@ -2714,7 +2708,7 @@ TEST_F(SystemShortcutBehaviorTest, IgnoreCommonVdiShortcutsFullscreenOnly) {
 
 TEST_F(SystemShortcutBehaviorTest, AllowSearchBasedPassthrough) {
   VoidEventHandler event_handler;
-  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0});
+  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0}).release();
   w1->AddPostTargetHandler(&event_handler);
   wm::ActivateWindow(w1);
 
@@ -2750,7 +2744,7 @@ TEST_F(SystemShortcutBehaviorTest, AllowSearchBasedPassthrough) {
 
 TEST_F(SystemShortcutBehaviorTest, AllowSearchBasedPassthroughFullscreenOnly) {
   VoidEventHandler event_handler;
-  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0});
+  aura::Window* w1 = CreateTestWindowInShell({.window_id = 0}).release();
   w1->AddPostTargetHandler(&event_handler);
   wm::ActivateWindow(w1);
 
@@ -2840,12 +2834,6 @@ class AcceleratorControllerImprovedKeyboardShortcutsTest
   };
 
   void SetUp() override {
-    // Setup our own |InputMethodManager| to test that the accelerator
-    // controller respects ArePositionalShortcutsUsedByCurrentInputMethod value
-    // from the |InputMethodManager|.
-    input_method_manager_ = new TestInputMethodManager();
-    input_method::InputMethodManager::Initialize(input_method_manager_);
-
     AcceleratorControllerTest::SetUp();
     EXPECT_TRUE(
         input_method_manager_->observers_.HasObserver(controller_.get()));
@@ -2855,14 +2843,13 @@ class AcceleratorControllerImprovedKeyboardShortcutsTest
     AcceleratorControllerTest::TearDown();
     EXPECT_FALSE(
         input_method_manager_->observers_.HasObserver(controller_.get()));
-
-    input_method_manager_ = nullptr;
-    input_method::InputMethodManager::Shutdown();
   }
 
  protected:
-  raw_ptr<TestInputMethodManager> input_method_manager_ =
-      nullptr;  // Not owned.
+  // Used to test that `AcceleratorController` respects the
+  // `ArePositionalShortcutsUsedByCurrentInputMethod` value.
+  input_method::ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager_;
 };
 
 TEST_F(AcceleratorControllerImprovedKeyboardShortcutsTest, InputMethodChanged) {
@@ -3114,7 +3101,7 @@ class MagnifiersAcceleratorsTester : public AcceleratorControllerTest {
   void SetUp() override {
     AcceleratorControllerTest::SetUp();
     // Create user session and simulate its login.
-    SimulateUserLogin({kUserEmail});
+    SimulateUserLogin(AccountId::FromUserEmail(kUserEmail));
   }
 };
 
@@ -3758,7 +3745,7 @@ TEST_F(AcceleratorControllerTest, ToggleGameDashboardAccelerator) {
 
   // Create an ARC app window.
   std::unique_ptr<aura::Window> window =
-      CreateAppWindow(gfx::Rect(5, 5, 20, 20), chromeos::AppType::ARC_APP);
+      CreateWindowWithAppType(AppType::ARC_APP, {5, 5, 20, 20});
   window->SetProperty(kAppIDKey,
                       std::string(TestGameDashboardDelegate::kGameAppId));
   // Verify the accelerator is not processed until the game controls status is
@@ -3774,7 +3761,7 @@ TEST_F(AcceleratorControllerTest, ToggleGameDashboardAccelerator) {
   EXPECT_FALSE(ProcessInController(accelerator));
 
   // Create a non-ARC app window.
-  window = CreateAppWindow(gfx::Rect(5, 5, 20, 20), chromeos::AppType::BROWSER);
+  window = CreateWindowWithAppType(AppType::BROWSER, {5, 5, 20, 20});
   window->SetProperty(
       kAppIDKey, std::string(TestGameDashboardDelegate::kAllowlistedAppId));
   EXPECT_TRUE(ProcessInController(accelerator));

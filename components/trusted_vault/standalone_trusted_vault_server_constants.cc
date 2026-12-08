@@ -8,6 +8,7 @@
 
 #include "base/base64url.h"
 #include "base/containers/fixed_flat_map.h"
+#include "base/containers/span.h"
 #include "base/strings/string_number_conversions.h"
 #include "net/base/url_util.h"
 
@@ -17,14 +18,24 @@ std::vector<uint8_t> GetConstantTrustedVaultKey() {
   return std::vector<uint8_t>(16, 0);
 }
 
-GURL GetGetSecurityDomainMembersURL(
+GURL GetListSecurityDomainMembersURL(
     const GURL& server_url,
     const std::set<SecurityDomainId>& security_domain_filter,
     const std::set<trusted_vault_pb::SecurityDomainMember_MemberType>&
-        member_filter) {
+        member_filter,
+    std::optional<std::string_view> next_page_token,
+    bool force_strong_read) {
   // View three is `SECURITY_DOMAIN_MEMBER_METADATA`.
   GURL request_url =
       GURL(server_url.spec() + kSecurityDomainMemberNamePrefix + "?view=3");
+
+  if (force_strong_read) {
+    // Requests a strong (consistent) read from the backend database to ensure
+    // the returned membership list is up-to-date, bypassing potential read
+    // replicas or stale caches.
+    request_url = net::AppendQueryParameter(
+        request_url, "request_header.force_master_read", "true");
+  }
 
   for (const auto& security_domain : security_domain_filter) {
     request_url =
@@ -34,6 +45,10 @@ GURL GetGetSecurityDomainMembersURL(
   for (const auto& member_type : member_filter) {
     request_url = net::AppendQueryParameter(request_url, "include_member_types",
                                             base::NumberToString(member_type));
+  }
+  if (next_page_token) {
+    request_url =
+        net::AppendQueryParameter(request_url, "page_token", *next_page_token);
   }
 
   return request_url;
@@ -62,19 +77,32 @@ GURL GetJoinSecurityDomainURL(const GURL& server_url,
               ":join");
 }
 
-GURL GetGetSecurityDomainMembersURLForTesting(
-    const std::optional<std::string>& next_page_token,
+GURL GetDownloadGaiaPasswordPublicKeyURL(const GURL& server_url) {
+  std::string service_url_spec = server_url.spec();
+  CHECK(service_url_spec.back() == '/');
+  service_url_spec.pop_back();
+  CHECK(!service_url_spec.empty());
+  return GURL(service_url_spec + ":getCurrentGaiaPasswordEncryptionKeyData");
+}
+
+GURL GetRotateSharedKeyURL(const GURL& server_url,
+                           SecurityDomainId security_domain) {
+  return GURL(server_url.spec() + GetSecurityDomainPath(security_domain) +
+              ":rotateSharedKey");
+}
+
+GURL GetFullListSecurityDomainMembersURLForTesting(
     const GURL& server_url,
     const std::set<SecurityDomainId>& security_domain_filter,
     const std::set<trusted_vault_pb::SecurityDomainMember_MemberType>&
-        member_filter) {
-  GURL url = GetGetSecurityDomainMembersURL(server_url, security_domain_filter,
-                                            member_filter);
-  if (next_page_token) {
-    url = net::AppendQueryParameter(url, "page_token", *next_page_token);
-  }
-  return net::AppendQueryParameter(url, kQueryParameterAlternateOutputKey,
-                                   kQueryParameterAlternateOutputProto);
+        member_filter,
+    std::optional<std::string_view> next_page_token,
+    bool force_strong_read) {
+  return net::AppendQueryParameter(
+      GetListSecurityDomainMembersURL(server_url, security_domain_filter,
+                                      member_filter, next_page_token,
+                                      force_strong_read),
+      kQueryParameterAlternateOutputKey, kQueryParameterAlternateOutputProto);
 }
 
 GURL GetFullJoinSecurityDomainsURLForTesting(const GURL& server_url,
@@ -96,6 +124,19 @@ GURL GetFullGetSecurityDomainURLForTesting(const GURL& server_url,
                                            SecurityDomainId security_domain) {
   return net::AppendQueryParameter(
       GetGetSecurityDomainURL(server_url, security_domain),
+      kQueryParameterAlternateOutputKey, kQueryParameterAlternateOutputProto);
+}
+
+GURL GetFullDownloadGaiaPasswordPublicKeyURLForTesting(const GURL& server_url) {
+  return net::AppendQueryParameter(
+      GetDownloadGaiaPasswordPublicKeyURL(server_url),
+      kQueryParameterAlternateOutputKey, kQueryParameterAlternateOutputProto);
+}
+
+GURL GetFullRotateSharedKeyURLForTesting(const GURL& server_url,
+                                         SecurityDomainId security_domain) {
+  return net::AppendQueryParameter(
+      GetRotateSharedKeyURL(server_url, security_domain),
       kQueryParameterAlternateOutputKey, kQueryParameterAlternateOutputProto);
 }
 

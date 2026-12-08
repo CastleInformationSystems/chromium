@@ -16,8 +16,8 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/task_environment.h"
-#include "base/test/trace_event_analyzer.h"
-#include "base/test/trace_test_utils.h"
+#include "base/test/tracing/trace_event_analyzer.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "base/time/time.h"
 #include "base/types/optional_ref.h"
 #include "build/build_config.h"
@@ -44,6 +44,7 @@
 #include "third_party/blink/renderer/platform/widget/input/event_with_callback.h"
 #include "third_party/blink/renderer/platform/widget/input/input_handler_proxy.h"
 #include "third_party/blink/renderer/platform/widget/input/input_handler_proxy_client.h"
+#include "third_party/blink/renderer/platform/widget/input/input_metrics.h"
 #include "third_party/blink/renderer/platform/widget/input/mock_input_handler_proxy_client.h"
 #include "third_party/blink/renderer/platform/widget/input/scroll_predictor.h"
 #include "ui/base/ui_base_features.h"
@@ -123,10 +124,10 @@ const cc::InputHandler::ScrollStatus kImplThreadScrollState{
 const cc::InputHandler::ScrollStatus kRequiresMainThreadHitTestState{
     cc::InputHandler::ScrollThread::kScrollOnImplThread,
     /*main_thread_hit_test_reasons*/
-    cc::MainThreadScrollingReason::kMainThreadScrollHitTestRegion};
+    {cc::MainThreadHitTestReason::kMainThreadScrollHitTestRegion}};
 
 constexpr auto kSampleMainThreadScrollingReason =
-    cc::MainThreadScrollingReason::kHasBackgroundAttachmentFixedObjects;
+    cc::MainThreadRepaintReason::kHasBackgroundAttachmentFixedObjects;
 
 const cc::InputHandler::ScrollStatus kScrollIgnoredScrollState{
     cc::InputHandler::ScrollThread::kScrollIgnored};
@@ -138,20 +139,17 @@ class TestInputHandlerProxy : public InputHandlerProxy {
   TestInputHandlerProxy(cc::InputHandler& input_handler,
                         InputHandlerProxyClient* client)
       : InputHandlerProxy(input_handler, client) {}
-  void RecordScrollBeginForTest(WebGestureDevice device, uint32_t reasons) {
-    RecordScrollBegin(device,
-                      reasons & cc::MainThreadScrollingReason::kHitTestReasons,
-                      reasons & cc::MainThreadScrollingReason::kRepaintReasons);
+  void RecordScrollBeginForTest(WebGestureDevice device,
+                                cc::MainThreadRepaintReasons repaint_reasons) {
+    RecordScrollBegin(device, {}, repaint_reasons);
   }
 
-  MOCK_METHOD0(SetNeedsAnimateInput, void());
+  using InputHandlerProxy::HitTestTouchEventResult;
 
-  EventDisposition HitTestTouchEventForTest(
+  HitTestTouchEventResult HitTestTouchEventForTest(
       const WebTouchEvent& touch_event,
-      bool* is_touching_scrolling_layer,
-      cc::TouchAction* allowed_touch_action) {
-    return HitTestTouchEvent(touch_event, is_touching_scrolling_layer,
-                             allowed_touch_action);
+      bool* is_touching_scrolling_layer) {
+    return HitTestTouchEvent(touch_event, is_touching_scrolling_layer);
   }
 
   EventDisposition HandleMouseWheelForTest(
@@ -343,6 +341,18 @@ class InputHandlerProxyEventQueueTest
                                        delta_y_or_scale, x, y);
   }
 
+  void HandleGestureScrollUpdate(
+      float delta_y,
+      WebGestureEvent::InertialPhaseState inertial_phase) {
+    auto gesture = CreateGestureScrollPinch(
+        WebInputEvent::Type::kGestureScrollUpdate,
+        WebGestureDevice::kTouchscreen,
+        input_handler_proxy_->tick_clock_->NowTicks(), delta_y);
+    static_cast<WebGestureEvent*>(gesture.get())
+        ->data.scroll_update.inertial_phase = inertial_phase;
+    InjectInputEvent(std::move(gesture));
+  }
+
   void HandleGestureEventWithSourceDevice(WebInputEvent::Type type,
                                           WebGestureDevice source_device,
                                           float delta_y_or_scale = 0,
@@ -384,6 +394,10 @@ class InputHandlerProxyEventQueueTest
 
   base::circular_deque<std::unique_ptr<EventWithCallback>>& event_queue() {
     return input_handler_proxy_->compositor_event_queue_->queue_;
+  }
+
+  size_t backlog_count() const {
+    return input_handler_proxy_->compositor_event_queue_->backlog_count_;
   }
 
   void SetInputHandlerProxyTickClockForTesting(
@@ -430,8 +444,12 @@ class InputHandlerProxyEventQueueTest
     return input_handler_proxy_.get();
   }
 
+  void RunFrameAlignedSynchronousBacklogTest(
+      WebGestureEvent::InertialPhaseState inertial_phase);
+
  protected:
-  base::test::SingleThreadTaskEnvironment task_environment_{
+  base::test::ScopedFeatureList scoped_feature_list_;
+  base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   testing::StrictMock<cc::MockInputHandler> mock_input_handler_;
   testing::StrictMock<MockInputHandlerProxyClient> mock_client_;
@@ -440,7 +458,6 @@ class InputHandlerProxyEventQueueTest
   std::vector<ui::LatencyInfo> latency_info_recorder_;
 
   uint64_t next_begin_frame_number_ = viz::BeginFrameArgs::kStartingFrameNumber;
-  base::test::ScopedFeatureList scoped_feature_list_;
 
   base::WeakPtrFactory<InputHandlerProxyEventQueueTest> weak_ptr_factory_{this};
 };
@@ -471,7 +488,7 @@ TEST_P(InputHandlerProxyTest, NestedGestureBasedScrollsDifferentSourceDevice) {
   // expected to immediately end the touchpad scroll.
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(ui::ScrollInputType::kWheel))
       .Times(1);
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true)).Times(1);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(1);
   EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
       .WillOnce(testing::Return(kImplThreadScrollState));
   EXPECT_CALL(
@@ -517,7 +534,7 @@ TEST_P(InputHandlerProxyTest, NestedGestureBasedScrollsDifferentSourceDevice) {
   EXPECT_CALL(mock_input_handler_,
               RecordScrollEnd(ui::ScrollInputType::kScrollbar))
       .Times(1);
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true)).Times(1);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(1);
   cc::InputHandlerPointerResult pointer_up_result;
   pointer_up_result.type = cc::PointerResultType::kScrollbarScroll;
   EXPECT_CALL(mock_input_handler_, MouseUp(_))
@@ -645,8 +662,11 @@ TEST_P(InputHandlerProxyTest, MouseWheelEventMayBeginPhaseNoListener) {
               GetEventListenerProperties(cc::EventListenerClass::kMouseWheel))
       .WillRepeatedly(testing::Return(cc::EventListenerProperties::kNone));
 
-  bool fade_in_scrollbar_enabled = base::FeatureList::IsEnabled(
+  const bool fade_in_scrollbar_enabled = base::FeatureList::IsEnabled(
       blink::features::kFadeInScrollbarWhenMouseWheelMayBegin);
+  const bool defer_fade_out_enabled =
+      fade_in_scrollbar_enabled &&
+      blink::features::kDeferFadeOutScrollbarUntilMouseWheelEnded.Get();
 
   {
     WebMouseWheelEvent wheel(WebInputEvent::Type::kMouseWheel,
@@ -666,7 +686,7 @@ TEST_P(InputHandlerProxyTest, MouseWheelEventMayBeginPhaseNoListener) {
                              WebInputEvent::GetStaticTimeStampForTests());
     wheel.phase = WebMouseWheelEvent::kPhaseBegan;
     wheel.dispatch_type = WebInputEvent::DispatchType::kBlocking;
-    EXPECT_EQ(fade_in_scrollbar_enabled
+    EXPECT_EQ(defer_fade_out_enabled
                   ? InputHandlerProxy::DID_NOT_HANDLE_NON_BLOCKING
                   : InputHandlerProxy::DROP_EVENT,
               HandleInputEventWithLatencyInfo(input_handler_.get(), wheel));
@@ -700,7 +720,7 @@ TEST_P(InputHandlerProxyTest, MouseWheelEventMayBeginPhaseNoListener) {
                              WebInputEvent::GetStaticTimeStampForTests());
     wheel.phase = WebMouseWheelEvent::kPhaseCancelled;
     wheel.dispatch_type = WebInputEvent::DispatchType::kEventNonBlocking;
-    EXPECT_EQ(fade_in_scrollbar_enabled
+    EXPECT_EQ(defer_fade_out_enabled
                   ? InputHandlerProxy::DID_NOT_HANDLE_NON_BLOCKING
                   : InputHandlerProxy::DROP_EVENT,
               HandleInputEventWithLatencyInfo(input_handler_.get(), wheel));
@@ -746,7 +766,7 @@ TEST_P(InputHandlerProxyTest, ScrollbarScrollEndOnDeviceChange) {
   EXPECT_CALL(mock_input_handler_,
               RecordScrollEnd(ui::ScrollInputType::kScrollbar))
       .Times(1);
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true)).Times(1);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(1);
   EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
       .WillOnce(testing::Return(kImplThreadScrollState));
   EXPECT_CALL(
@@ -769,7 +789,7 @@ TEST_P(InputHandlerProxyTest, ScrollbarScrollEndOnDeviceChange) {
   // Mousewheel GSE is then fired and the mousewheel scroll ends.
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(ui::ScrollInputType::kWheel))
       .Times(1);
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true)).Times(1);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(1);
 
   gesture_.SetType(WebInputEvent::Type::kGestureScrollEnd);
   gesture_.SetSourceDevice(WebGestureDevice::kTouchpad);
@@ -848,7 +868,7 @@ void InputHandlerProxyTest::GestureScrollStarted() {
 
   gesture_.SetType(WebInputEvent::Type::kGestureScrollEnd);
   gesture_.data.scroll_update.delta_y = 0;
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   EXPECT_EQ(expected_disposition_,
             HandleInputEventAndFlushEventQueue(mock_input_handler_,
@@ -890,6 +910,64 @@ TEST_P(InputHandlerProxyTest, GestureScrollIgnored) {
   VERIFY_AND_RESET_MOCKS();
 }
 
+TEST_P(InputHandlerProxyTest, UnconstrainedScrollDeltasPlumbed) {
+  expected_disposition_ = InputHandlerProxy::DID_HANDLE;
+  VERIFY_AND_RESET_MOCKS();
+
+  // 1. GestureScrollBegin
+  EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
+      .WillOnce([](cc::ScrollState* scroll_state, ui::ScrollInputType type) {
+        EXPECT_EQ(-10.f, scroll_state->delta_x_hint());
+        EXPECT_EQ(-20.f, scroll_state->delta_y_hint());
+        return kImplThreadScrollState;
+      });
+  EXPECT_CALL(
+      mock_input_handler_,
+      RecordScrollBegin(_, cc::ScrollBeginThreadState::kScrollingOnCompositor))
+      .Times(1);
+
+  gesture_.SetType(WebInputEvent::Type::kGestureScrollBegin);
+  gesture_.SetSourceDevice(WebGestureDevice::kTouchscreen);
+  gesture_.data.scroll_begin.delta_x_hint = 10;
+  gesture_.data.scroll_begin.delta_y_hint = 20;
+
+  EXPECT_EQ(expected_disposition_,
+            HandleInputEventAndFlushEventQueue(mock_input_handler_,
+                                               input_handler_.get(), gesture_));
+
+  VERIFY_AND_RESET_MOCKS();
+
+  // 2. GestureScrollUpdate
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .WillOnce([this](const cc::ScrollState& scroll_state, base::TimeDelta) {
+        EXPECT_EQ(-10.f, scroll_state.delta_x());
+        EXPECT_EQ(-20.f, scroll_state.delta_y());
+        EXPECT_EQ(-15.f, scroll_state.delta_x_unconstrained());
+        EXPECT_EQ(-25.f, scroll_state.delta_y_unconstrained());
+        return scroll_result_did_scroll_;
+      });
+
+  gesture_.SetType(WebInputEvent::Type::kGestureScrollUpdate);
+  gesture_.data.scroll_update.delta_x = 10;
+  gesture_.data.scroll_update.delta_y = 20;
+  gesture_.data.scroll_update.delta_x_unconstrained = 15;
+  gesture_.data.scroll_update.delta_y_unconstrained = 25;
+
+  EXPECT_EQ(expected_disposition_,
+            HandleInputEventAndFlushEventQueue(mock_input_handler_,
+                                               input_handler_.get(), gesture_));
+
+  VERIFY_AND_RESET_MOCKS();
+
+  // 3. GestureScrollEnd
+  EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(1);
+  gesture_.SetType(WebInputEvent::Type::kGestureScrollEnd);
+  EXPECT_EQ(expected_disposition_,
+            HandleInputEventAndFlushEventQueue(mock_input_handler_,
+                                               input_handler_.get(), gesture_));
+}
+
 TEST_P(InputHandlerProxyTest, GestureScrollByPage) {
   expected_disposition_ = InputHandlerProxy::DID_HANDLE;
   VERIFY_AND_RESET_MOCKS();
@@ -921,7 +999,7 @@ TEST_P(InputHandlerProxyTest, GestureScrollByPage) {
 
   VERIFY_AND_RESET_MOCKS();
 
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(1);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(1);
   gesture_.SetType(WebInputEvent::Type::kGestureScrollEnd);
   gesture_.data.scroll_update.delta_y = 0;
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
@@ -966,24 +1044,73 @@ void InputHandlerProxyTest::FlingAndSnap() {
   EXPECT_EQ(expected_disposition_,
             HandleInputEventWithLatencyInfo(input_handler_.get(), gesture_));
 
-  // The event should be dropped if InputHandler decides to snap.
-  expected_disposition_ = InputHandlerProxy::DROP_EVENT;
+  // 1st GSU (momentum) - should not snap yet.
+  expected_disposition_ = InputHandlerProxy::DID_HANDLE;
   VERIFY_AND_RESET_MOCKS();
 
   gesture_.SetType(WebInputEvent::Type::kGestureScrollUpdate);
-  gesture_.data.scroll_update.delta_y =
-      -40;  // -Y means scroll down - i.e. in the +Y direction.
+  gesture_.data.scroll_update.delta_y = -40;
   gesture_.data.scroll_update.inertial_phase =
       WebGestureEvent::InertialPhaseState::kMomentum;
+
+  cc::InputHandlerScrollResult scroll_result_did_scroll;
+  scroll_result_did_scroll.did_scroll = true;
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .WillOnce(Return(scroll_result_did_scroll));
+  EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput()).Times(0);
+  if (!::features::IsCCSlimmingEnabled()) {
+    EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
+        .Times(1)
+        .WillOnce(testing::Return(cc::ElementId()));
+  }
+  EXPECT_CALL(mock_input_handler_,
+              GetSnapFlingInfoAndSetAnimatingSnapTarget(_, _, _, _))
+      .Times(0);
+
+  EXPECT_EQ(expected_disposition_,
+            HandleInputEventWithLatencyInfo(input_handler_.get(), gesture_));
+  VERIFY_AND_RESET_MOCKS();
+
+  // 2nd GSU (momentum, decaying) - should snap.
+  expected_disposition_ = InputHandlerProxy::DROP_EVENT;
+
+  gesture_.data.scroll_update.delta_y = -32;  // Decaying (32 < 40)
+
   EXPECT_CALL(mock_input_handler_,
               GetSnapFlingInfoAndSetAnimatingSnapTarget(_, _, _, _))
       .WillOnce(DoAll(testing::SetArgPointee<2>(gfx::PointF(0, 0)),
                       testing::SetArgPointee<3>(gfx::PointF(0, 100)),
                       testing::Return(true)));
   EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _)).Times(1);
-  EXPECT_SET_NEEDS_ANIMATE_INPUT(1);
-  EXPECT_EQ(expected_disposition_,
-            HandleInputEventWithLatencyInfo(input_handler_.get(), gesture_));
+
+  int expected_animate_calls =
+      (GetHandlerType() == HandlerType::kSynchronous) ? 1 : 2;
+  EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput())
+      .Times(expected_animate_calls);
+
+  if (!::features::IsCCSlimmingEnabled()) {
+    EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
+        .Times(1)
+        .WillOnce(testing::Return(cc::ElementId()));
+  }
+
+  input_handler_->HandleInputEventWithLatencyInfo(
+      std::make_unique<WebCoalescedInputEvent>(gesture_.Clone(),
+                                               ui::LatencyInfo()),
+      nullptr,
+      base::BindLambdaForTesting(
+          [this](
+              InputHandlerProxy::EventDisposition disposition,
+              std::unique_ptr<blink::WebCoalescedInputEvent> event,
+              std::unique_ptr<InputHandlerProxy::DidOverscrollParams> callback,
+              const WebInputEventAttribution& attribution,
+              std::unique_ptr<cc::EventMetrics> metrics) {
+            EXPECT_EQ(expected_disposition_, disposition);
+          }));
+
+  if (GetHandlerType() == HandlerType::kNormal) {
+    input_handler_->DispatchQueuedInputEventsHelper();
+  }
   VERIFY_AND_RESET_MOCKS();
 }
 
@@ -1008,10 +1135,59 @@ TEST_P(InputHandlerProxyTest, SnapFlingIgnoresFollowingGSUAndGSE) {
   gesture_.data.scroll_end.inertial_phase =
       WebGestureEvent::InertialPhaseState::kMomentum;
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(0);
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(0);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(0);
   EXPECT_EQ(expected_disposition_,
             HandleInputEventAndFlushEventQueue(mock_input_handler_,
                                                input_handler_.get(), gesture_));
+  VERIFY_AND_RESET_MOCKS();
+}
+
+TEST_P(InputHandlerProxyTest,
+       ScrollByForSnapFlingPopulatesUnconstrainedDeltas) {
+  gfx::Vector2dF fling_delta(10.f, 20.f);
+
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .WillOnce(
+          [fling_delta](const cc::ScrollState& scroll_state, base::TimeDelta) {
+            EXPECT_EQ(scroll_state.delta_x(), fling_delta.x());
+            EXPECT_EQ(scroll_state.delta_y(), fling_delta.y());
+            EXPECT_EQ(scroll_state.delta_x_unconstrained(), fling_delta.x());
+            EXPECT_EQ(scroll_state.delta_y_unconstrained(), fling_delta.y());
+            EXPECT_TRUE(scroll_state.is_in_inertial_phase());
+            return cc::InputHandlerScrollResult();
+          });
+
+  input_handler_->ScrollByForSnapFling(fling_delta);
+}
+
+TEST_P(InputHandlerProxyTest, FlingHitsConstraintCompletesEarly) {
+  EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
+      .WillOnce(testing::Return(kImplThreadScrollState));
+  EXPECT_CALL(mock_input_handler_, RecordScrollBegin(_, _)).Times(1);
+
+  gesture_.SetType(WebInputEvent::Type::kGestureScrollBegin);
+  EXPECT_EQ(InputHandlerProxy::DID_HANDLE,
+            HandleInputEventWithLatencyInfo(input_handler_.get(), gesture_));
+
+  gesture_.SetType(WebInputEvent::Type::kGestureScrollUpdate);
+  gesture_.data.scroll_update.delta_y = -40;
+  gesture_.data.scroll_update.inertial_phase =
+      WebGestureEvent::InertialPhaseState::kMomentum;
+
+  EXPECT_CALL(mock_input_handler_,
+              GetSnapFlingInfoAndSetAnimatingSnapTarget(_, _, _, _))
+      .Times(0);
+
+  cc::InputHandlerScrollResult scroll_result;
+  scroll_result.did_scroll = false;
+  scroll_result.hit_snap_constraint = true;
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .WillOnce(testing::Return(scroll_result));
+
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(1);
+
+  EXPECT_EQ(InputHandlerProxy::DROP_EVENT,
+            HandleInputEventWithLatencyInfo(input_handler_.get(), gesture_));
   VERIFY_AND_RESET_MOCKS();
 }
 
@@ -1080,7 +1256,7 @@ TEST_P(InputHandlerProxyTest,
 
   VERIFY_AND_RESET_MOCKS();
 
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   gesture_.SetType(WebInputEvent::Type::kGestureScrollEnd);
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   EXPECT_EQ(expected_disposition_,
@@ -1158,12 +1334,12 @@ TEST_P(InputHandlerProxyTest, HitTestTouchEventNonNullTouchAction) {
       CreateWebTouchPoint(WebTouchPoint::State::kStatePressed, -10, 10);
 
   bool is_touching_scrolling_layer;
-  cc::TouchAction allowed_touch_action = cc::TouchAction::kAuto;
-  EXPECT_EQ(expected_disposition_,
-            input_handler_->HitTestTouchEventForTest(
-                touch, &is_touching_scrolling_layer, &allowed_touch_action));
+  TestInputHandlerProxy::HitTestTouchEventResult result =
+      input_handler_->HitTestTouchEventForTest(touch,
+                                               &is_touching_scrolling_layer);
+  EXPECT_EQ(expected_disposition_, result.disposition);
   EXPECT_TRUE(is_touching_scrolling_layer);
-  EXPECT_EQ(allowed_touch_action, cc::TouchAction::kPanUp);
+  EXPECT_EQ(result.allowed_touch_action, cc::TouchAction::kPanUp);
   VERIFY_AND_RESET_MOCKS();
 }
 
@@ -1261,7 +1437,7 @@ TEST_P(InputHandlerProxyEventQueueTest,
       .Times(2)
       .WillRepeatedly(testing::Return(pointer_up_result));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(2);
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true)).Times(2);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(2);
 
   // --- Event Queuing ---
   HandleMouseEvent(WebInputEvent::Type::kMouseDown);
@@ -1321,19 +1497,23 @@ TEST_P(InputHandlerProxyEventQueueTest, AckTouchActionNonBlockingForFling) {
       Mock::VerifyAndClearExpectations(&mock_input_handler_);
     }
 
-    // Start a fling - ScrollUpdate with momentum
+    // Start a fling - 1st ScrollUpdate with momentum
     {
       cc::InputHandlerScrollResult scroll_result_did_scroll;
       scroll_result_did_scroll.did_scroll = true;
       EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
           .WillOnce(Return(scroll_result_did_scroll));
       EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput()).Times(1);
-      EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
-          .Times(::features::IsCCSlimmingEnabled() ? 1 : 2)
-          .WillRepeatedly(testing::Return(cc::ElementId()));
+      if (!::features::IsCCSlimmingEnabled()) {
+        EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
+            .Times(1)
+            .WillOnce(testing::Return(cc::ElementId()));
+      }
+      // GetSnapFlingInfoAndSetAnimatingSnapTarget should NOT be called on 1st
+      // GSU.
       EXPECT_CALL(mock_input_handler_,
                   GetSnapFlingInfoAndSetAnimatingSnapTarget(_, _, _, _))
-          .WillOnce(Return(false));
+          .Times(0);
 
       auto gsu_fling = CreateGestureScrollPinch(
           WebInputEvent::Type::kGestureScrollUpdate,
@@ -1344,9 +1524,44 @@ TEST_P(InputHandlerProxyEventQueueTest, AckTouchActionNonBlockingForFling) {
           WebGestureEvent::InertialPhaseState::kMomentum;
       InjectInputEvent(std::move(gsu_fling));
       // Advance time and provide it to DeliverInputForBeginFrame
+      tick_clock.Advance(base::Milliseconds(8));
+      DeliverInputForBeginFrame(tick_clock.NowTicks());
+      Mock::VerifyAndClearExpectations(&mock_input_handler_);
+    }
+
+    // 2nd ScrollUpdate with momentum (decaying)
+    {
+      float decaying_delta = 8;  // 8 < 10
+      cc::InputHandlerScrollResult scroll_result_did_scroll;
+      scroll_result_did_scroll.did_scroll = true;
+      EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+          .WillOnce(Return(scroll_result_did_scroll));
+      EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput()).Times(1);
+      if (!::features::IsCCSlimmingEnabled()) {
+        EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
+            .Times(1)
+            .WillOnce(testing::Return(cc::ElementId()));
+      }
+      // GetSnapFlingInfoAndSetAnimatingSnapTarget should be called on 2nd
+      // decaying GSU.
+      EXPECT_CALL(mock_input_handler_,
+                  GetSnapFlingInfoAndSetAnimatingSnapTarget(_, _, _, _))
+          .WillOnce(Return(false));
+
+      auto gsu_fling =
+          CreateGestureScrollPinch(WebInputEvent::Type::kGestureScrollUpdate,
+                                   WebGestureDevice::kTouchscreen,
+                                   NowTimestampForEvents(), decaying_delta,
+                                   /*x=*/0, /*y=*/0);
+      static_cast<WebGestureEvent*>(gsu_fling.get())
+          ->data.scroll_update.inertial_phase =
+          WebGestureEvent::InertialPhaseState::kMomentum;
+      InjectInputEvent(std::move(gsu_fling));
+      // Advance time and provide it to DeliverInputForBeginFrame
       // to ensure the fling state is set before the next event.
       tick_clock.Advance(base::Milliseconds(8));
       DeliverInputForBeginFrame(tick_clock.NowTicks());
+      Mock::VerifyAndClearExpectations(&mock_input_handler_);
     }
   }
 
@@ -1381,6 +1596,9 @@ TEST_P(InputHandlerProxyEventQueueTest, AckTouchActionNonBlockingForFling) {
     EXPECT_CALL(mock_client_, SetAllowedTouchAction(TouchAction::kAuto))
         .WillOnce(Return());
     EXPECT_CALL(mock_input_handler_, SetIsHandlingTouchSequence(true));
+    EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
+        .Times(1)
+        .WillOnce(testing::Return(cc::ElementId()));
 
     InjectInputEvent(std::move(touch_start));
   }
@@ -1627,12 +1845,12 @@ TEST_P(InputHandlerProxyTest, HitTestTouchEventNullTouchAction) {
       CreateWebTouchPoint(WebTouchPoint::State::kStatePressed, -10, 10);
 
   bool is_touching_scrolling_layer;
-  cc::TouchAction* allowed_touch_action = nullptr;
-  EXPECT_EQ(expected_disposition_,
-            input_handler_->HitTestTouchEventForTest(
-                touch, &is_touching_scrolling_layer, allowed_touch_action));
+  TestInputHandlerProxy::HitTestTouchEventResult result =
+      input_handler_->HitTestTouchEventForTest(touch,
+                                               &is_touching_scrolling_layer);
+  EXPECT_EQ(expected_disposition_, result.disposition);
   EXPECT_TRUE(is_touching_scrolling_layer);
-  EXPECT_TRUE(!allowed_touch_action);
+  EXPECT_FALSE(result.allowed_touch_action.has_value());
   VERIFY_AND_RESET_MOCKS();
 }
 
@@ -1950,8 +2168,7 @@ class UnifiedScrollingInputHandlerProxyTest : public testing::Test {
         WebInputEvent::Type::kGestureScrollBegin, WebInputEvent::kNoModifiers,
         TimeForInputEvents(), WebGestureDevice::kTouchpad);
     gsb->data.scroll_begin.scrollable_area_element_id = 0;
-    gsb->data.scroll_begin.main_thread_hit_tested_reasons =
-        cc::MainThreadScrollingReason::kNotScrollingOnMain;
+    gsb->data.scroll_begin.main_thread_hit_tested_reasons = 0;
     gsb->data.scroll_begin.delta_x_hint = 0;
     gsb->data.scroll_begin.delta_y_hint = 10;
     gsb->data.scroll_begin.pointer_count = 0;
@@ -1996,8 +2213,8 @@ class UnifiedScrollingInputHandlerProxyTest : public testing::Test {
   }
 
   bool MainThreadHitTestInProgress() const {
-    return input_handler_proxy_.scroll_begin_main_thread_hit_test_reasons_ !=
-           cc::MainThreadScrollingReason::kNotScrollingOnMain;
+    return !input_handler_proxy_.scroll_begin_main_thread_hit_test_reasons_
+                .empty();
   }
 
   void BeginFrame() {
@@ -2122,7 +2339,7 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest, MainThreadHitTestRequired) {
 
     // Ensure we don't spurriously call ScrollEnd (because we think we're
     // already in a scroll from the first GSB).
-    EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(0);
+    EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(0);
 
     ReturnedDisposition disposition;
     constexpr ElementId kHitTestResult(12345);
@@ -2156,7 +2373,7 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest, MainThreadHitTestRequired) {
 
   // Finish the scroll.
   {
-    EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(1);
+    EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(1);
     ReturnedDisposition disposition;
     DispatchEvent(ScrollEnd(), &disposition);
     EXPECT_EQ(InputHandlerProxy::DID_HANDLE, *disposition);
@@ -2177,9 +2394,8 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest, MainThreadHitTestEvent) {
         mock_input_handler_,
         ScrollBegin(
             AllOf(Property(&ScrollState::target_element_id, Eq(ElementId())),
-                  Property(
-                      &ScrollState::main_thread_hit_tested_reasons,
-                      Eq(cc::MainThreadScrollingReason::kNotScrollingOnMain))),
+                  Property(&ScrollState::main_thread_hit_tested_reasons,
+                           Eq(cc::MainThreadHitTestReasons{}))),
             _))
         .WillOnce(Return(kRequiresMainThreadHitTestState));
     DispatchEvent(ScrollBegin());
@@ -2197,8 +2413,9 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest, MainThreadHitTestEvent) {
         ScrollBegin(
             AllOf(Property(&ScrollState::target_element_id, Eq(kHitTestResult)),
                   Property(&ScrollState::main_thread_hit_tested_reasons,
-                           Eq(cc::MainThreadScrollingReason::
-                                  kMainThreadScrollHitTestRegion))),
+                           Eq(cc::MainThreadHitTestReasons{
+                               cc::MainThreadHitTestReason::
+                                   kMainThreadScrollHitTestRegion}))),
             _))
         .Times(1);
 
@@ -2217,7 +2434,7 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest, MainThreadHitTestMetrics) {
         .WillOnce(Return(kRequiresMainThreadHitTestState))
         .WillOnce(Return(kImplThreadScrollState));
     EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _)).Times(1);
-    EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(1);
+    EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(1);
 
     // The record begin/end should be called exactly once.
     EXPECT_CALL(mock_input_handler_, RecordScrollBegin(_, _)).Times(1);
@@ -2239,7 +2456,7 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest, MainThreadHitTestMetrics) {
     EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
         .WillOnce(Return(kRequiresMainThreadHitTestState));
     EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _)).Times(0);
-    EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(0);
+    EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(0);
 
     EXPECT_CALL(mock_input_handler_, RecordScrollBegin(_, _)).Times(0);
     EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(0);
@@ -2314,7 +2531,7 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest,
     EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
         .Times(2)
         .WillRepeatedly(Return(DidScrollResult()));
-    EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(2);
+    EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(2);
 
     ReturnedDisposition disposition;
     constexpr ElementId kHitTestResult(12345);
@@ -2356,7 +2573,7 @@ TEST_F(UnifiedScrollingInputHandlerProxyTest, MainThreadHitTestFailed) {
   {
     EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _)).Times(0);
     EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _)).Times(0);
-    EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(0);
+    EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(0);
 
     constexpr ElementId kHitTestResult;
     ASSERT_FALSE(kHitTestResult);
@@ -2563,7 +2780,7 @@ TEST_P(InputHandlerProxyEventQueueTest, VSyncAlignedGestureScroll) {
       ScrollUpdate(
           testing::Property(&cc::ScrollState::delta_y, testing::Eq(60)), _))
       .WillOnce(testing::Return(scroll_result_did_scroll_));
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   if (!::features::IsCCSlimmingEnabled()) {
     EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
         .Times(2)
@@ -2647,7 +2864,7 @@ TEST_P(InputHandlerProxyEventQueueTest,
       ScrollUpdate(
           testing::Property(&cc::ScrollState::delta_y, testing::Eq(75)), _))
       .WillOnce(testing::Return(scroll_result_did_scroll_));
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true)).Times(2);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(2);
   EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput()).Times(1);
   if (!::features::IsCCSlimmingEnabled()) {
     EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
@@ -2708,7 +2925,7 @@ TEST_P(InputHandlerProxyEventQueueTest, VSyncAlignedQueueingTime) {
       ScrollUpdate(testing::Property(&cc::ScrollState::delta_y, testing::Gt(0)),
                    _))
       .WillOnce(testing::Return(scroll_result_did_scroll_));
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
 
   HandleGestureEvent(WebInputEvent::Type::kGestureScrollBegin);
@@ -2744,6 +2961,7 @@ TEST_P(InputHandlerProxyEventQueueTest, VSyncAlignedCoalesceScrollAndPinch) {
   // Since we queue two complete gestures, we expect two of each of these calls.
   EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
       .Times(2)
+      .WillOnce(testing::Return(kImplThreadScrollState))
       .WillOnce(testing::Return(kImplThreadScrollState));
   EXPECT_CALL(
       mock_input_handler_,
@@ -2774,7 +2992,7 @@ TEST_P(InputHandlerProxyEventQueueTest, VSyncAlignedCoalesceScrollAndPinch) {
   EXPECT_CALL(mock_input_handler_, PinchGestureEnd(gfx::Point())).Times(2);
 
   // Expect a scroll end for each gesture.
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true)).Times(2);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _)).Times(2);
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(2);
 
   // GSUs and GPUs in one sequence should be coalesced into 1 GSU and 1 GPU.
@@ -2864,7 +3082,7 @@ TEST_P(InputHandlerProxyEventQueueTest, OriginalEventsTracing) {
       ScrollUpdate(testing::Property(&cc::ScrollState::delta_y, testing::Gt(0)),
                    _))
       .WillRepeatedly(testing::Return(scroll_result_did_scroll_));
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true))
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _))
       .Times(::testing::AtLeast(1));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(2);
 
@@ -2965,7 +3183,7 @@ TEST_P(InputHandlerProxyEventQueueTest, TouchpadGestureScrollEndFlushQueue) {
       ScrollUpdate(testing::Property(&cc::ScrollState::delta_y, testing::Gt(0)),
                    _))
       .WillRepeatedly(testing::Return(scroll_result_did_scroll_));
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true))
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _))
       .Times(::testing::AtLeast(1));
   if (!::features::IsCCSlimmingEnabled()) {
     EXPECT_CALL(mock_input_handler_, FindFrameElementIdAtPoint(_))
@@ -3047,7 +3265,7 @@ TEST_P(InputHandlerProxyEventQueueTest, CoalescedLatencyInfo) {
                    _))
       .WillOnce(testing::Return(scroll_result_did_scroll_));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
 
   HandleGestureEvent(WebInputEvent::Type::kGestureScrollBegin);
   HandleGestureEvent(WebInputEvent::Type::kGestureScrollUpdate, -20);
@@ -3123,7 +3341,7 @@ TEST_P(InputHandlerProxyEventQueueTest, ScrollPredictorTest) {
   }
   EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
       .WillOnce(testing::Return(kImplThreadScrollState));
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(_)).Times(1);
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).Times(1);
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   EXPECT_CALL(
       mock_input_handler_,
@@ -3180,69 +3398,6 @@ TEST_P(InputHandlerProxyEventQueueTest, DeliverInputWithHighLatencyMode) {
   EXPECT_EQ(InputHandlerProxy::DID_HANDLE, event_disposition_recorder_.back());
 
   testing::Mock::VerifyAndClearExpectations(&mock_input_handler_);
-}
-
-TEST_P(InputHandlerProxyEventQueueTest, MomentumScrollEventsTracking) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(::features::kFlingSchedulingImprovements);
-
-  base::SimpleTestTickClock tick_clock;
-  tick_clock.SetNowTicks(base::TimeTicks::Now());
-
-  // Re-create the proxy so it picks up the enabled feature.
-  input_handler_proxy_ = std::make_unique<TestInputHandlerProxy>(
-      mock_input_handler_, &mock_client_);
-  constexpr base::TimeDelta kInterval = base::Milliseconds(16);
-
-  SetInputHandlerProxyTickClockForTesting(&tick_clock);
-  SetScrollPredictionEnabled(true);
-
-  // Setup expectations for the scroll sequence.
-  cc::InputHandlerScrollResult did_scroll_result;
-  did_scroll_result.did_scroll = true;
-
-  EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
-      .WillRepeatedly(testing::Return(kImplThreadScrollState));
-  EXPECT_CALL(mock_input_handler_, RecordScrollBegin(_, _))
-      .Times(testing::AnyNumber());
-  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
-      .WillRepeatedly(testing::Return(did_scroll_result));
-  EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput())
-      .Times(testing::AnyNumber());
-  EXPECT_CALL(mock_input_handler_,
-              GetSnapFlingInfoAndSetAnimatingSnapTarget(_, _, _, _))
-      .Times(testing::AnyNumber())
-      .WillRepeatedly(testing::Return(false));
-
-  HandleGestureEvent(WebInputEvent::Type::kGestureScrollBegin);
-  DeliverInputForBeginFrame(tick_clock.NowTicks());
-  tick_clock.Advance(kInterval);
-
-  // 1. Enqueue a normal GSU. handling_fling_ should be false.
-  HandleGestureEvent(WebInputEvent::Type::kGestureScrollUpdate, -10);
-  EXPECT_FALSE(input_handler_proxy_->HandlingFlingForTesting());
-
-  // 2. Enqueue a Fling GSU. handling_fling_ should be true.
-  auto fling_gsu = CreateGestureScrollPinch(
-      WebInputEvent::Type::kGestureScrollUpdate, WebGestureDevice::kTouchscreen,
-      NowTimestampForEvents(), -10);
-  static_cast<WebGestureEvent*>(fling_gsu.get())
-      ->data.scroll_update.inertial_phase =
-      WebGestureEvent::InertialPhaseState::kMomentum;
-  InjectInputEvent(std::move(fling_gsu));
-
-  EXPECT_TRUE(input_handler_proxy_->HandlingFlingForTesting());
-
-  // 3. Process the events.
-  // The `handling_fling_` latch remains true during dispatch..
-  DeliverInputForBeginFrame(tick_clock.NowTicks());
-
-  // If the queue is now empty, the latch should be reset.
-  if (event_queue().empty()) {
-    EXPECT_FALSE(input_handler_proxy_->HandlingFlingForTesting());
-  }
-  testing::Mock::VerifyAndClearExpectations(&mock_input_handler_);
-  input_handler_proxy_.reset();
 }
 
 TEST_P(InputHandlerProxyEventQueueTest, KeyEventAttribution) {
@@ -3459,14 +3614,6 @@ class InputHandlerProxyMainThreadScrollingReasonTest
     touch_end_.touches_length = 1;
   }
 
-  base::HistogramBase::Sample32 GetBucketSample(uint32_t reason) {
-    uint32_t bucket = 0;
-    while (reason >>= 1)
-      bucket++;
-    DCHECK_NE(bucket, 0u);
-    return bucket;
-  }
-
  protected:
   WebTouchEvent touch_start_;
   WebTouchEvent touch_end_;
@@ -3477,37 +3624,43 @@ class InputHandlerProxyMainThreadScrollingReasonTest
 
 // Bucket 0: non-main-thread scrolls
 // Bucket 1: main-thread scrolls for any reason.
-#define EXPECT_NON_MAIN_THREAD_GESTURE_SCROLL_SAMPLE()         \
-  EXPECT_THAT(histogram_tester().GetAllSamples(                \
-                  "Renderer4.MainThreadGestureScrollReason2"), \
-              testing::ElementsAre(base::Bucket(0, 1)))
-#define EXPECT_NON_MAIN_THREAD_WHEEL_SCROLL_SAMPLE()         \
-  EXPECT_THAT(histogram_tester().GetAllSamples(              \
-                  "Renderer4.MainThreadWheelScrollReason2"), \
-              testing::ElementsAre(base::Bucket(0, 1)))
-#define EXPECT_MAIN_THREAD_GESTURE_SCROLL_SAMPLE(reason)       \
-  EXPECT_THAT(histogram_tester().GetAllSamples(                \
-                  "Renderer4.MainThreadGestureScrollReason2"), \
-              testing::ElementsAre(base::Bucket(1, 1),         \
-                                   base::Bucket(GetBucketSample(reason), 1)))
-#define EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE(reason)       \
-  EXPECT_THAT(histogram_tester().GetAllSamples(              \
-                  "Renderer4.MainThreadWheelScrollReason2"), \
-              testing::ElementsAre(base::Bucket(1, 1),       \
-                                   base::Bucket(GetBucketSample(reason), 1)))
-#define EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE_2(reason1, reason2)            \
-  EXPECT_THAT(histogram_tester().GetAllSamples(                               \
-                  "Renderer4.MainThreadWheelScrollReason2"),                  \
-              testing::ElementsAre(base::Bucket(1, 1),                        \
-                                   base::Bucket(GetBucketSample(reason1), 1), \
-                                   base::Bucket(GetBucketSample(reason2), 1)))
+#define EXPECT_NON_MAIN_THREAD_GESTURE_SCROLL_SAMPLE() \
+  EXPECT_THAT(                                         \
+      histogram_tester().GetAllSamples(                \
+          "Renderer4.MainThreadGestureScrollReason2"), \
+      testing::ElementsAre(base::Bucket(kNotScrollingOnMainBucket, 1)))
+#define EXPECT_NON_MAIN_THREAD_WHEEL_SCROLL_SAMPLE() \
+  EXPECT_THAT(                                       \
+      histogram_tester().GetAllSamples(              \
+          "Renderer4.MainThreadWheelScrollReason2"), \
+      testing::ElementsAre(base::Bucket(kNotScrollingOnMainBucket, 1)))
+#define EXPECT_MAIN_THREAD_GESTURE_SCROLL_SAMPLE(reason)               \
+  EXPECT_THAT(histogram_tester().GetAllSamples(                        \
+                  "Renderer4.MainThreadGestureScrollReason2"),         \
+              testing::ElementsAre(                                    \
+                  base::Bucket(kScrollingOnMainForAnyReasonBucket, 1), \
+                  base::Bucket(ToHistogramBucketForTesting(reason), 1)))
+#define EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE(reason)                 \
+  EXPECT_THAT(histogram_tester().GetAllSamples(                        \
+                  "Renderer4.MainThreadWheelScrollReason2"),           \
+              testing::ElementsAre(                                    \
+                  base::Bucket(kScrollingOnMainForAnyReasonBucket, 1), \
+                  base::Bucket(ToHistogramBucketForTesting(reason), 1)))
+#define EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE_2(reason1, reason2)       \
+  EXPECT_THAT(histogram_tester().GetAllSamples(                          \
+                  "Renderer4.MainThreadWheelScrollReason2"),             \
+              testing::ElementsAre(                                      \
+                  base::Bucket(kScrollingOnMainForAnyReasonBucket, 1),   \
+                  base::Bucket(ToHistogramBucketForTesting(reason1), 1), \
+                  base::Bucket(ToHistogramBucketForTesting(reason2), 1)))
 
-// Tests GetBucketSample() returns the corresponding values defined in
+// Tests the bucket helper returns the corresponding values defined in
 // enums.xml, to ensure correctness of the tests using the function.
 TEST_P(InputHandlerProxyMainThreadScrollingReasonTest, ReasonToBucket) {
-  EXPECT_EQ(2, GetBucketSample(kSampleMainThreadScrollingReason));
-  EXPECT_EQ(14, GetBucketSample(
-                    cc::MainThreadScrollingReason::kTouchEventHandlerRegion));
+  EXPECT_EQ(2, ToHistogramBucketForTesting(kSampleMainThreadScrollingReason));
+  EXPECT_EQ(14,
+            ToHistogramBucketForTesting(
+                cc::MainThreadScrollingOtherReason::kTouchEventHandlerRegion));
 }
 
 TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
@@ -3549,7 +3702,7 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
 
   EXPECT_NON_MAIN_THREAD_GESTURE_SCROLL_SAMPLE();
 
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   expected_disposition_ = InputHandlerProxy::DID_HANDLE;
   EXPECT_EQ(
@@ -3595,7 +3748,7 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
 
   EXPECT_NON_MAIN_THREAD_GESTURE_SCROLL_SAMPLE();
 
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   expected_disposition_ = InputHandlerProxy::DID_HANDLE;
   EXPECT_EQ(
@@ -3611,7 +3764,9 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
 
   gesture_.data.scroll_begin.scrollable_area_element_id = 1;
   gesture_.data.scroll_begin.main_thread_hit_tested_reasons =
-      cc::MainThreadScrollingReason::kMainThreadScrollHitTestRegion;
+      cc::MainThreadHitTestReasons{
+          cc::MainThreadHitTestReason::kMainThreadScrollHitTestRegion}
+          .ToEnumBitmask();
 
   EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
       .WillOnce(testing::Return(kImplThreadScrollState));
@@ -3628,7 +3783,7 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
   VERIFY_AND_RESET_MOCKS();
 
   EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE(
-      cc::MainThreadScrollingReason::kMainThreadScrollHitTestRegion);
+      cc::MainThreadHitTestReason::kMainThreadScrollHitTestRegion);
 }
 
 TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
@@ -3637,8 +3792,8 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
   VERIFY_AND_RESET_MOCKS();
 
   cc::InputHandler::ScrollStatus scroll_status = kImplThreadScrollState;
-  scroll_status.main_thread_repaint_reasons =
-      cc::MainThreadScrollingReason::kPreferNonCompositedScrolling;
+  scroll_status.main_thread_repaint_reasons = {
+      cc::MainThreadRepaintReason::kPreferNonCompositedScrolling};
 
   EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
       .WillOnce(testing::Return(scroll_status));
@@ -3654,7 +3809,7 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
   VERIFY_AND_RESET_MOCKS();
 
   EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE(
-      cc::MainThreadScrollingReason::kPreferNonCompositedScrolling);
+      cc::MainThreadRepaintReason::kPreferNonCompositedScrolling);
 }
 
 TEST_P(InputHandlerProxyMainThreadScrollingReasonTest, WheelScrollHistogram) {
@@ -3666,12 +3821,12 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest, WheelScrollHistogram) {
       .Times(1);
   input_handler_->RecordScrollBeginForTest(
       WebGestureDevice::kTouchpad,
-      kSampleMainThreadScrollingReason |
-          cc::MainThreadScrollingReason::kPreferNonCompositedScrolling);
+      {kSampleMainThreadScrollingReason,
+       cc::MainThreadRepaintReason::kPreferNonCompositedScrolling});
 
   EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE_2(
       kSampleMainThreadScrollingReason,
-      cc::MainThreadScrollingReason::kPreferNonCompositedScrolling);
+      cc::MainThreadRepaintReason::kPreferNonCompositedScrolling);
 }
 
 TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
@@ -3703,7 +3858,7 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
 
   EXPECT_NON_MAIN_THREAD_WHEEL_SCROLL_SAMPLE();
 
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   expected_disposition_ = InputHandlerProxy::DID_HANDLE;
   EXPECT_EQ(expected_disposition_,
@@ -3736,9 +3891,9 @@ TEST_P(InputHandlerProxyMainThreadScrollingReasonTest,
                                             gesture_scroll_begin_));
 
   EXPECT_MAIN_THREAD_WHEEL_SCROLL_SAMPLE(
-      cc::MainThreadScrollingReason::kWheelEventHandlerRegion);
+      cc::MainThreadScrollingOtherReason::kWheelEventHandlerRegion);
 
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   expected_disposition_ = InputHandlerProxy::DID_HANDLE;
   EXPECT_EQ(expected_disposition_,
@@ -3819,7 +3974,7 @@ TEST_P(InputHandlerProxyTouchScrollbarTest,
             HandleInputEventAndFlushEventQueue(
                 mock_input_handler_, input_handler_.get(), touch_start_));
 
-  EXPECT_CALL(mock_input_handler_, ScrollEnd(true));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(true, _));
   EXPECT_CALL(mock_input_handler_, RecordScrollEnd(_)).Times(1);
   expected_disposition_ = InputHandlerProxy::DID_HANDLE;
   EXPECT_EQ(expected_disposition_,
@@ -3827,6 +3982,133 @@ TEST_P(InputHandlerProxyTouchScrollbarTest,
                 mock_input_handler_, input_handler_.get(), touch_end_));
 }
 
+TEST_P(InputHandlerProxyTest, GestureScrollBeginRailsMode) {
+  base::test::ScopedFeatureList feature_list(
+      ::features::kApplyScrollRailingInRenderer);
+
+  EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
+      .WillOnce([](cc::ScrollState* scroll_state, ui::ScrollInputType type) {
+        EXPECT_EQ(scroll_state->delta_x_hint(), -20);
+        EXPECT_EQ(scroll_state->delta_y_hint(), 0);  // Locked to 0
+        return kImplThreadScrollState;
+      });
+  EXPECT_CALL(
+      mock_input_handler_,
+      RecordScrollBegin(ui::ScrollInputType::kTouchscreen,
+                        cc::ScrollBeginThreadState::kScrollingOnCompositor));
+
+  gesture_.SetType(WebInputEvent::Type::kGestureScrollBegin);
+  gesture_.SetSourceDevice(WebGestureDevice::kTouchscreen);
+  gesture_.data.scroll_begin.rails_mode =
+      ui::GestureScrollRailsMode::kHorizontal;
+  gesture_.data.scroll_begin.delta_x_hint = 20;
+  gesture_.data.scroll_begin.delta_y_hint = 5;
+
+  EXPECT_EQ(InputHandlerProxy::DID_HANDLE,
+            HandleInputEventAndFlushEventQueue(mock_input_handler_,
+                                               input_handler_.get(), gesture_));
+  // Verify that WebGestureEvent is untouched (railing applied to
+  // ScrollStateData only).
+  EXPECT_EQ(gesture_.data.scroll_begin.delta_x_hint, 20);
+  EXPECT_EQ(gesture_.data.scroll_begin.delta_y_hint, 5);
+
+  EXPECT_CALL(mock_input_handler_,
+              RecordScrollEnd(ui::ScrollInputType::kTouchscreen));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _))
+      .WillOnce(testing::Return(cc::InputHandlerScrollEndResult()));
+  WebGestureEvent end_event(WebInputEvent::Type::kGestureScrollEnd,
+                            WebInputEvent::kNoModifiers,
+                            WebInputEvent::GetStaticTimeStampForTests(),
+                            WebGestureDevice::kTouchscreen);
+  EXPECT_EQ(InputHandlerProxy::DID_HANDLE,
+            HandleInputEventAndFlushEventQueue(
+                mock_input_handler_, input_handler_.get(), end_event));
+}
+
+TEST_P(InputHandlerProxyTest, GestureScrollUpdateRailsMode) {
+  VERIFY_AND_RESET_MOCKS();
+
+  base::test::ScopedFeatureList feature_list(
+      ::features::kApplyScrollRailingInRenderer);
+
+  WebGestureEvent begin_event(WebInputEvent::Type::kGestureScrollBegin,
+                              WebInputEvent::kNoModifiers,
+                              WebInputEvent::GetStaticTimeStampForTests(),
+                              WebGestureDevice::kTouchscreen);
+  begin_event.data.scroll_begin.delta_x_hint = 10;
+  begin_event.data.scroll_begin.delta_y_hint = 20;
+  begin_event.data.scroll_begin.target_viewport = false;
+  begin_event.data.scroll_begin.rails_mode =
+      ui::GestureScrollRailsMode::kVertical;
+
+  // Start scroll.
+  EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
+      .WillOnce(testing::Return(kImplThreadScrollState));
+  EXPECT_CALL(
+      mock_input_handler_,
+      RecordScrollBegin(ui::ScrollInputType::kTouchscreen,
+                        cc::ScrollBeginThreadState::kScrollingOnCompositor));
+  EXPECT_EQ(InputHandlerProxy::DID_HANDLE,
+            HandleInputEventAndFlushEventQueue(
+                mock_input_handler_, input_handler_.get(), begin_event));
+
+  // 1. When axis locking is allowed, vertical rails mode zeroes delta_x.
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .WillOnce([](cc::ScrollState scroll_state, base::TimeDelta delayed_by) {
+        EXPECT_EQ(scroll_state.delta_x(), 0);    // Locked to 0
+        EXPECT_EQ(scroll_state.delta_y(), -20);  // Negated
+        cc::InputHandlerScrollResult result;
+        result.did_scroll = true;
+        return result;
+      });
+
+  WebGestureEvent update_event(WebInputEvent::Type::kGestureScrollUpdate,
+                               WebInputEvent::kNoModifiers,
+                               WebInputEvent::GetStaticTimeStampForTests(),
+                               WebGestureDevice::kTouchscreen);
+  update_event.data.scroll_update.rails_mode =
+      ui::GestureScrollRailsMode::kVertical;
+  update_event.data.scroll_update.delta_x = 10;
+  update_event.data.scroll_update.delta_y = 20;
+
+  EXPECT_EQ(InputHandlerProxy::DID_HANDLE,
+            HandleInputEventAndFlushEventQueue(
+                mock_input_handler_, input_handler_.get(), update_event));
+
+  // 2. When scroll node prevents axis locking, delta_x is NOT zeroed.
+  mock_input_handler_.set_prevent_scroll_axis_locking(true);
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .WillOnce([](cc::ScrollState scroll_state, base::TimeDelta delayed_by) {
+        EXPECT_EQ(scroll_state.delta_x(), -10);  // NOT locked
+        EXPECT_EQ(scroll_state.delta_y(), -20);
+        cc::InputHandlerScrollResult result;
+        result.did_scroll = true;
+        return result;
+      });
+
+  EXPECT_EQ(InputHandlerProxy::DID_HANDLE,
+            HandleInputEventAndFlushEventQueue(
+                mock_input_handler_, input_handler_.get(), update_event));
+  // Verify that WebGestureEvent is untouched (railing applied to
+  // ScrollStateData only).
+  EXPECT_EQ(update_event.data.scroll_update.delta_x, 10);
+  EXPECT_EQ(update_event.data.scroll_update.delta_y, 20);
+
+  // End scroll.
+  EXPECT_CALL(mock_input_handler_,
+              RecordScrollEnd(ui::ScrollInputType::kTouchscreen));
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _))
+      .WillOnce(testing::Return(cc::InputHandlerScrollEndResult()));
+  WebGestureEvent end_event(WebInputEvent::Type::kGestureScrollEnd,
+                            WebInputEvent::kNoModifiers,
+                            WebInputEvent::GetStaticTimeStampForTests(),
+                            WebGestureDevice::kTouchscreen);
+  EXPECT_EQ(InputHandlerProxy::DID_HANDLE,
+            HandleInputEventAndFlushEventQueue(
+                mock_input_handler_, input_handler_.get(), end_event));
+
+  mock_input_handler_.set_prevent_scroll_axis_locking(false);
+}
 const auto kTestCombinations = testing::Combine(
     testing::Values(ScrollerType::kRoot, ScrollerType::kChild),
     testing::Values(HandlerType::kNormal, HandlerType::kSynchronous));
@@ -3917,6 +4199,88 @@ TEST_P(InputHandlerProxyEventQueueTest, FutureEventDispatch) {
   Mock::VerifyAndClearExpectations(&mock_input_handler_);
 }
 
+void InputHandlerProxyEventQueueTest::RunFrameAlignedSynchronousBacklogTest(
+    WebGestureEvent::InertialPhaseState inertial_phase) {
+  const bool update_scroll_predictor =
+      IsUpdateScrollPredictorInputMappingEnabled();
+  const bool is_momentum =
+      inertial_phase == WebGestureEvent::InertialPhaseState::kMomentum;
+
+  base::SimpleTestTickClock tick_clock;
+  tick_clock.SetNowTicks(base::TimeTicks::Now());
+  SetInputHandlerProxyTickClockForTesting(&tick_clock);
+  constexpr base::TimeDelta kInterval = base::Milliseconds(16);
+
+  testing::NiceMock<MockSynchronousInputHandler> synchronous_handler;
+  EXPECT_CALL(mock_input_handler_, RequestUpdateForSynchronousInputHandler());
+  input_handler_proxy_->SetSynchronousInputHandler(&synchronous_handler);
+  mock_input_handler_.set_needs_frame_alignment(true);
+
+  // 1. Start a scroll and deliver the initial BeginFrame.
+  EXPECT_CALL(mock_input_handler_, ScrollBegin(_, _))
+      .WillOnce(Return(kImplThreadScrollState));
+  EXPECT_CALL(
+      mock_input_handler_,
+      RecordScrollBegin(_, cc::ScrollBeginThreadState::kScrollingOnCompositor));
+  HandleGestureEvent(WebInputEvent::Type::kGestureScrollBegin);
+  DeliverInputForBeginFrame(tick_clock.NowTicks());
+  Mock::VerifyAndClearExpectations(&mock_input_handler_);
+
+  // 2. Frame 1: update arrives after sample_time (deferred into backlog).
+  tick_clock.Advance(kInterval);
+  EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput())
+      .Times(testing::AnyNumber());
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .Times(update_scroll_predictor ? 0 : 1);
+  HandleGestureScrollUpdate(-10, inertial_phase);
+  DeliverInputForBeginFrame(tick_clock.NowTicks());
+  EXPECT_EQ(update_scroll_predictor ? 1ul : 0ul, event_queue().size());
+  Mock::VerifyAndClearExpectations(&mock_input_handler_);
+
+  // 3. Frame 2: a new update arrives without wiping the backlog; the 1st
+  // update dispatches on BeginFrame (and disables resampling for kMomentum).
+  tick_clock.Advance(kInterval);
+  EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput())
+      .Times(testing::AnyNumber());
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _)).Times(1);
+  HandleGestureScrollUpdate(-10, inertial_phase);
+  DeliverInputForBeginFrame(tick_clock.NowTicks());
+  EXPECT_EQ(update_scroll_predictor ? 1ul : 0ul, event_queue().size());
+  Mock::VerifyAndClearExpectations(&mock_input_handler_);
+
+  // 4. Frame 3: verify the queue drains on BeginFrame. For kMomentum,
+  // resampling is off so a 3rd update dispatches on this frame without
+  // backlog deferral; for kNonMomentum, this frame drains the 2nd update.
+  tick_clock.Advance(kInterval);
+  EXPECT_CALL(mock_input_handler_, SetNeedsAnimateInput())
+      .Times(testing::AnyNumber());
+  EXPECT_CALL(mock_input_handler_, ScrollUpdate(_, _))
+      .Times((update_scroll_predictor || is_momentum) ? 1 : 0);
+  if (is_momentum) {
+    HandleGestureScrollUpdate(-10, inertial_phase);
+  }
+  DeliverInputForBeginFrame(tick_clock.NowTicks());
+  EXPECT_EQ(0ul, event_queue().size());
+  EXPECT_EQ(0ul, backlog_count());
+  Mock::VerifyAndClearExpectations(&mock_input_handler_);
+
+  input_handler_proxy_->SetSynchronousInputHandler(nullptr);
+  SetInputHandlerProxyTickClockForTesting(
+      base::DefaultTickClock::GetInstance());
+}
+
+TEST_P(InputHandlerProxyEventQueueTest,
+       FrameAlignedSynchronousScrollDispatchesFromBacklog) {
+  RunFrameAlignedSynchronousBacklogTest(
+      WebGestureEvent::InertialPhaseState::kNonMomentum);
+}
+
+TEST_P(InputHandlerProxyEventQueueTest,
+       FrameAlignedSynchronousFlingDispatchesFromBacklog) {
+  RunFrameAlignedSynchronousBacklogTest(
+      WebGestureEvent::InertialPhaseState::kMomentum);
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          InputHandlerProxyEventQueueTest,
                          testing::Bool(),
@@ -3954,7 +4318,8 @@ class InputHandlerProxyEventMetricsTest : public testing::Test {
  public:
   InputHandlerProxyEventMetricsTest()
       : input_handler_proxy_(mock_input_handler_, &mock_client_) {
-    tick_clock_.SetNowTicks(base::TimeTicks::Now());
+    tick_clock_.SetNowTicks(WebInputEvent::GetStaticTimeStampForTests() +
+                            base::Seconds(1));
     input_handler_proxy_.SetTickClockForTesting(&tick_clock_);
   }
 
@@ -4006,6 +4371,10 @@ TEST_P(InputHandlerProxyScrollEventMetricsTest, SavesScrollEndMetrics) {
 
   // Inject the gesture scroll update. `InputHandlerProxy` will enqueue it.
   tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks begin_frame_generated_timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks begin_frame_arrival_timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
   base::TimeTicks timestamp = tick_clock_.NowTicks();
   tick_clock_.Advance(base::Microseconds(10));
   base::TimeTicks arrived_in_browser_main_timestamp = tick_clock_.NowTicks();
@@ -4020,7 +4389,8 @@ TEST_P(InputHandlerProxyScrollEventMetricsTest, SavesScrollEndMetrics) {
       cc::ScrollEventMetrics::CreateForTesting(
           ui::EventType::kGestureScrollEnd, ui::ScrollInputType::kTouchscreen,
           param.is_inertial, timestamp, arrived_in_browser_main_timestamp,
-          &tick_clock_);
+          &tick_clock_, begin_frame_generated_timestamp,
+          begin_frame_arrival_timestamp);
   input_handler_proxy_.HandleInputEventWithLatencyInfo(
       std::make_unique<WebCoalescedInputEvent>(std::move(gesture_event),
                                                ui::LatencyInfo()),
@@ -4037,7 +4407,7 @@ TEST_P(InputHandlerProxyScrollEventMetricsTest, SavesScrollEndMetrics) {
 
   cc::EventMetrics::List saved_metrics =
       mock_input_handler_.events_metrics_manager.TakeSavedEventsMetrics();
-  EXPECT_THAT(saved_metrics, SizeIs(1u));
+  ASSERT_THAT(saved_metrics, SizeIs(1u));
   EXPECT_EQ(saved_metrics[0]->type(), param.expected_event_type);
   EXPECT_EQ(
       saved_metrics[0]->AsScroll()->begin_frame_args().frame_id.sequence_number,
@@ -4105,6 +4475,10 @@ TEST_P(InputHandlerProxyScrollUpdateEventMetricsTest,
 
   // Inject the gesture scroll update. `InputHandlerProxy` will enqueue it.
   tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks begin_frame_generated_timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks begin_frame_arrival_timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
   base::TimeTicks timestamp = tick_clock_.NowTicks();
   tick_clock_.Advance(base::Microseconds(10));
   base::TimeTicks arrived_in_browser_main_timestamp = tick_clock_.NowTicks();
@@ -4122,7 +4496,8 @@ TEST_P(InputHandlerProxyScrollUpdateEventMetricsTest,
           ui::ScrollInputType::kTouchscreen, param.is_inertial,
           param.scroll_update_type,
           /* delta= */ 1.0f, timestamp, arrived_in_browser_main_timestamp,
-          &tick_clock_, /* trace_id= */ std::nullopt);
+          &tick_clock_, /* trace_id= */ std::nullopt,
+          begin_frame_generated_timestamp, begin_frame_arrival_timestamp);
   input_handler_proxy_.HandleInputEventWithLatencyInfo(
       std::make_unique<WebCoalescedInputEvent>(std::move(gesture_event),
                                                ui::LatencyInfo()),
@@ -4139,7 +4514,7 @@ TEST_P(InputHandlerProxyScrollUpdateEventMetricsTest,
 
   cc::EventMetrics::List saved_metrics =
       mock_input_handler_.events_metrics_manager.TakeSavedEventsMetrics();
-  EXPECT_THAT(saved_metrics, SizeIs(1u));
+  ASSERT_THAT(saved_metrics, SizeIs(1u));
   EXPECT_EQ(saved_metrics[0]->type(), param.expected_event_type);
   EXPECT_EQ(
       saved_metrics[0]->AsScroll()->begin_frame_args().frame_id.sequence_number,
@@ -4178,6 +4553,67 @@ INSTANTIATE_TEST_SUITE_P(
         InputHandlerProxyScrollUpdateEventMetricsTest::ParamType>& info) {
       return info.param.test_name;
     });
+
+TEST_F(InputHandlerProxyEventMetricsTest, ScrollEndRequiresMainThreadRepaint) {
+  // Inject a gesture scroll begin first.
+  input_handler_proxy_.HandleInputEventWithLatencyInfo(
+      std::make_unique<WebCoalescedInputEvent>(
+          std::make_unique<WebGestureEvent>(
+              WebInputEvent::Type::kGestureScrollBegin,
+              WebInputEvent::kNoModifiers,
+              WebInputEvent::GetStaticTimeStampForTests(),
+              WebGestureDevice::kTouchscreen),
+          ui::LatencyInfo()),
+      /* metrics= */ nullptr, /* callback= */ base::DoNothing());
+
+  // Pretend that the current scroll is slow-path (i.e. on main).
+  cc::InputHandlerScrollEndResult result;
+  result.updates_need_main_thread_repaint = true;
+  EXPECT_CALL(mock_input_handler_, ScrollEnd(_, _)).WillOnce(Return(result));
+
+  // The metrics on which we expect `input_handler_proxy_` to set
+  // `cc::EventMetrics::requires_main_thread_update()`.
+  tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks begin_frame_generated_timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks begin_frame_arrival_timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
+  base::TimeTicks arrived_in_browser_main_timestamp = tick_clock_.NowTicks();
+  tick_clock_.Advance(base::Microseconds(10));
+  std::unique_ptr<cc::EventMetrics> metrics =
+      cc::ScrollEventMetrics::CreateForTesting(
+          ui::EventType::kGestureScrollEnd, ui::ScrollInputType::kTouchscreen,
+          /*is_inertial=*/false, timestamp, arrived_in_browser_main_timestamp,
+          &tick_clock_, begin_frame_generated_timestamp,
+          begin_frame_arrival_timestamp);
+
+  input_handler_proxy_.HandleInputEventWithLatencyInfo(
+      std::make_unique<WebCoalescedInputEvent>(
+          std::make_unique<WebGestureEvent>(
+              WebInputEvent::Type::kGestureScrollEnd,
+              WebInputEvent::kNoModifiers,
+              WebInputEvent::GetStaticTimeStampForTests(),
+              WebGestureDevice::kTouchscreen),
+          ui::LatencyInfo()),
+      std::move(metrics),
+      /* callback= */ base::DoNothing());
+
+  // Send a begin frame to dispatch the enqueued scroll end event.
+  constexpr base::TimeDelta kInterval = base::Milliseconds(16);
+  base::TimeTicks frame_ts = tick_clock_.NowTicks();
+  input_handler_proxy_.DeliverInputForBeginFrame(viz::BeginFrameArgs::Create(
+      BEGINFRAME_FROM_HERE, /* source_id= */ 0, /* sequence_number= */ 42,
+      frame_ts, frame_ts + kInterval, kInterval, viz::BeginFrameArgs::NORMAL));
+
+  cc::EventMetrics::List saved_metrics =
+      mock_input_handler_.events_metrics_manager.TakeSavedEventsMetrics();
+  ASSERT_THAT(saved_metrics, SizeIs(1u));
+  EXPECT_EQ(saved_metrics[0]->type(),
+            cc::EventMetrics::EventType::kGestureScrollEnd);
+  EXPECT_TRUE(saved_metrics[0]->requires_main_thread_update());
+}
 
 }  // namespace test
 }  // namespace blink

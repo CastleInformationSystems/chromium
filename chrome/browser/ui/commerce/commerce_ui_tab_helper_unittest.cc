@@ -15,12 +15,11 @@
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/call_to_action/call_to_action_lock.h"
 #include "chrome/browser/ui/commerce/discounts_page_action_controller.h"
+#include "chrome/browser/ui/page_action/test_support/mock_page_action_controller.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/views/commerce/discounts_page_action_view_controller.h"
 #include "chrome/browser/ui/views/commerce/price_insights_page_action_view_controller.h"
-#include "chrome/browser/ui/views/page_action/test_support/mock_page_action_controller.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_util.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/test/test_bookmark_client.h"
@@ -32,8 +31,8 @@
 #include "components/commerce/core/subscriptions/commerce_subscription.h"
 #include "components/commerce/core/test_utils.h"
 #include "components/image_fetcher/core/mock_image_fetcher.h"
+#include "components/image_fetcher/core/request_metadata.h"
 #include "components/signin/public/base/signin_switches.h"
-#include "components/sync/base/features.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/navigation_details.h"
@@ -108,14 +107,12 @@ class CommerceUiTabHelperTest : public testing::TestWithParam<TestSyncConfig> {
         IsSyncFeatureEnabledIncludingBookmarks());
     if (IsTransportModeFeatureEnabled()) {
       sync_features_.InitWithFeatures(
-          /*enabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos,
-                                switches::kSyncEnableBookmarksInTransportMode},
+          /*enabled_features=*/{switches::kSyncEnableBookmarksInTransportMode},
           /*disabled_features=*/{});
     } else {
       sync_features_.InitWithFeatures(
           /*enabled_features=*/{},
           /*disabled_features=*/{
-              syncer::kReplaceSyncPromosWithSignInPromos,
               switches::kSyncEnableBookmarksInTransportMode});
     }
     bookmark_model_ =
@@ -163,7 +160,7 @@ class CommerceUiTabHelperTest : public testing::TestWithParam<TestSyncConfig> {
     ON_CALL(tab_interface_, GetBrowserWindowInterface())
         .WillByDefault(testing::Return(&browser_window_interface_));
     ON_CALL(browser_window_interface_, GetUnownedUserDataHost())
-        .WillByDefault(testing::ReturnRef(data_host_));
+        .WillByDefault(testing::ReturnRef(window_data_host_));
     // Register the call to action controller.
     call_to_action_ =
         std::make_unique<CallToActionLock>(&browser_window_interface_);
@@ -237,6 +234,7 @@ class CommerceUiTabHelperTest : public testing::TestWithParam<TestSyncConfig> {
   content::TestWebContentsFactory test_web_contents_factory_;
   raw_ptr<content::WebContents> web_contents_;
   ui::UnownedUserDataHost data_host_;
+  ui::UnownedUserDataHost window_data_host_;
   std::unique_ptr<CallToActionLock> call_to_action_;
   MockBrowserWindowInterface browser_window_interface_;
   tabs::MockTabInterface tab_interface_;
@@ -256,53 +254,20 @@ class CommerceUiTabHelperTest : public testing::TestWithParam<TestSyncConfig> {
   base::test::ScopedFeatureList features_;
 };
 
-// The price tracking icon shouldn't be available if no image URL was provided
-// by the shopping service.
-TEST_P(CommerceUiTabHelperTest, TestPriceTrackingIconAvailabilityIfNoImage) {
-  ASSERT_FALSE(tab_helper_->IsPriceTracking());
+TEST_P(CommerceUiTabHelperTest, FromTabInterface) {
+  EXPECT_EQ(CommerceUiTabHelper::From(nullptr), nullptr);
+  EXPECT_EQ(CommerceUiTabHelper::From(&tab_interface_), tab_helper_.get());
 
-  AddProductBookmark(bookmark_model_.get(), u"title", GURL(kProductUrl),
-                     kClusterId, true);
+  ui::UnownedUserDataHost other_tab_data_host;
+  tabs::MockTabInterface other_tab;
+  ON_CALL(other_tab, GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(other_tab_data_host));
+  EXPECT_EQ(CommerceUiTabHelper::From(&other_tab), nullptr);
 
-  // Intentionally exclude the image here.
-  std::optional<ProductInfo> info = CreateProductInfo(kClusterId);
-  // We do the setup for the image fetcher, but it won't be used since the
-  // shopping service doesn't return an image URL.
-  SetupImageFetcherForSimpleImage();
-
-  shopping_service_->SetIsShoppingListEligible(true);
-  shopping_service_->SetResponseForGetProductInfoForUrl(info);
-
-  SimulateNavigationCommitted(GURL(kProductUrl));
-
-  base::RunLoop().RunUntilIdle();
-
-  ASSERT_FALSE(tab_helper_->ShouldShowPriceTrackingIconView());
-  ASSERT_TRUE(tab_helper_->GetProductImageURL().is_empty());
-}
-
-// The price tracking state should not update in the helper if there is no image
-// returbed by the shopping service.
-TEST_P(CommerceUiTabHelperTest, TestPriceTrackingIconAvailabilityWithImage) {
-  ASSERT_FALSE(tab_helper_->IsPriceTracking());
-
-  AddProductBookmark(bookmark_model_.get(), u"title", GURL(kProductUrl),
-                     kClusterId, true);
-
-  std::optional<ProductInfo> info =
-      CreateProductInfo(kClusterId, GURL(kProductImageUrl));
-  SetupImageFetcherForSimpleImage();
-
-  shopping_service_->SetIsShoppingListEligible(true);
-  shopping_service_->SetResponseForGetProductInfoForUrl(info);
-  shopping_service_->SetIsSubscribedCallbackValue(true);
-
-  SimulateNavigationCommitted(GURL(kProductUrl));
-
-  base::RunLoop().RunUntilIdle();
-
-  ASSERT_TRUE(tab_helper_->ShouldShowPriceTrackingIconView());
-  ASSERT_EQ(GURL(kProductImageUrl), tab_helper_->GetProductImageURL());
+  // Holds a raw_ref to `tab_helper_`, so reset it before `tab_helper_`.
+  discounts_page_action_controller_.reset();
+  tab_helper_.reset();
+  EXPECT_EQ(CommerceUiTabHelper::From(&tab_interface_), nullptr);
 }
 
 // Make sure unsubscribe without a bookmark for the current page is functional.

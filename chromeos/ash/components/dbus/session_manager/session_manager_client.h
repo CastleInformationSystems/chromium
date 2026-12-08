@@ -5,6 +5,7 @@
 #ifndef CHROMEOS_ASH_COMPONENTS_DBUS_SESSION_MANAGER_SESSION_MANAGER_CLIENT_H_
 #define CHROMEOS_ASH_COMPONENTS_DBUS_SESSION_MANAGER_SESSION_MANAGER_CLIENT_H_
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -16,14 +17,9 @@
 #include "base/observer_list_types.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "chromeos/ash/components/dbus/login_manager/policy_descriptor.pb.h"
 #include "chromeos/dbus/common/dbus_callback.h"
-#include "components/policy/proto/device_management_backend.pb.h"
 #include "third_party/cros_system_api/dbus/login_manager/dbus-constants.h"
-
-namespace arc {
-class StartArcMiniInstanceRequest;
-class UpgradeArcContainerRequest;
-}  // namespace arc
 
 namespace cryptohome {
 class AccountIdentifier;
@@ -114,10 +110,6 @@ class COMPONENT_EXPORT(SESSION_MANAGER) SessionManagerClient {
     // Called after StartSessionEx is called.
     virtual void StartSessionExCalled() {}
 
-    // Called when the ARC instance is stopped after it had already started.
-    virtual void ArcInstanceStopped(
-        login_manager::ArcContainerStopReason reason) {}
-
     // Called when screen lock state is updated.
     virtual void ScreenLockedStateUpdated() {}
 
@@ -129,18 +121,6 @@ class COMPONENT_EXPORT(SESSION_MANAGER) SessionManagerClient {
 
    protected:
     ~Observer() override = default;
-  };
-
-  // Interface for performing actions on behalf of the stub implementation.
-  class StubDelegate {
-   public:
-    virtual ~StubDelegate() {}
-
-    // Locks the screen. Invoked by the stub when RequestLockScreen() is called.
-    // In the real implementation of SessionManagerClient::RequestLockScreen(),
-    // a lock request is forwarded to the session manager; in the stub, this is
-    // short-circuited and the screen is locked immediately.
-    virtual void LockScreenForStub() = 0;
   };
 
   // Creates and initializes the global instance. |bus| must not be null.
@@ -160,10 +140,6 @@ class COMPONENT_EXPORT(SESSION_MANAGER) SessionManagerClient {
 
   SessionManagerClient(const SessionManagerClient&) = delete;
   SessionManagerClient& operator=(const SessionManagerClient&) = delete;
-
-  // Sets the delegate used by the stub implementation. Ownership of |delegate|
-  // remains with the caller.
-  virtual void SetStubDelegate(StubDelegate* delegate) = 0;
 
   // Adds or removes an observer.
   virtual void AddObserver(Observer* observer) = 0;
@@ -348,6 +324,7 @@ class COMPONENT_EXPORT(SESSION_MANAGER) SessionManagerClient {
   // callback.
   virtual void StorePolicyForUser(
       const cryptohome::AccountIdentifier& cryptohome_id,
+      login_manager::PolicyDomain domain,
       const std::string& policy_blob,
       chromeos::VoidDBusMethodCallback callback) = 0;
 
@@ -384,19 +361,35 @@ class COMPONENT_EXPORT(SESSION_MANAGER) SessionManagerClient {
       const std::vector<std::string>& feature_flags,
       const std::map<std::string, std::string>& origin_list_flags) = 0;
 
-  using StateKeysCallback = base::OnceCallback<void(
-      const base::expected<std::vector<std::string>, StateKeyErrorType>&
-          state_keys)>;
+  // Container for computed state keys and the corresponding time quantum index.
+  struct StateKeysData {
+    StateKeysData();
+    StateKeysData(std::vector<std::string> keys, int64_t index);
+    StateKeysData(StateKeysData&& other);
+    StateKeysData& operator=(StateKeysData&& other);
+    StateKeysData(const StateKeysData&) = delete;
+    StateKeysData& operator=(const StateKeysData&) = delete;
+    ~StateKeysData();
 
-  // Get the currently valid server-backed state keys for the device.
-  // Server-backed state keys are opaque, device-unique, time-dependent,
-  // client-determined identifiers that are used for keying state in the cloud
-  // for the device to retrieve after a device factory reset.
+    bool operator==(const StateKeysData& other) const = default;
+
+    std::vector<std::string> state_keys;
+    int64_t current_time_quantum_index = 0;
+  };
+
+  using StateKeysCallback = base::OnceCallback<void(
+      base::expected<StateKeysData, StateKeyErrorType> state_keys)>;
+
+  // Get the currently valid state keys for the device along with the current
+  // time quantum index (seconds since epoch / 2^23).
+  // State keys are opaque, device-unique, time-dependent, client-determined
+  // identifiers that are used for keying state in the cloud for the device to
+  // retrieve after a device factory reset.
   //
-  // The state keys are returned asynchronously via |callback|. The callback
-  // is invoked with an empty state key vector in case of errors. If the time
-  // sync fails or there's no network, the callback is never invoked.
-  virtual void GetServerBackedStateKeys(StateKeysCallback callback) = 0;
+  // The state keys and time quantum index are returned asynchronously via
+  // |callback|. If the time sync fails or there's no network, the callback is
+  // never invoked.
+  virtual void GetStateKeysWithTimeQuantumIndex(StateKeysCallback callback) = 0;
 
   using PsmDeviceActiveSecretCallback =
       base::OnceCallback<void(const std::string& psm_device_active_secret)>;
@@ -409,30 +402,6 @@ class COMPONENT_EXPORT(SESSION_MANAGER) SessionManagerClient {
   // invoked with an empty string in case of errors.
   virtual void GetPsmDeviceActiveSecret(
       PsmDeviceActiveSecretCallback callback) = 0;
-
-  // StartArcMiniContainer starts a container with only a handful of ARC
-  // processes for Chrome OS login screen.
-  virtual void StartArcMiniContainer(
-      const arc::StartArcMiniInstanceRequest& request,
-      chromeos::VoidDBusMethodCallback callback) = 0;
-
-  // UpgradeArcContainer upgrades a mini-container to a full ARC container. On
-  // upgrade failure, the container will be shutdown. The container shutdown
-  // will trigger the ArcInstanceStopped signal (as usual). There are no
-  // guarantees over whether this |callback| is invoked or the
-  // ArcInstanceStopped signal is received first.
-  virtual void UpgradeArcContainer(
-      const arc::UpgradeArcContainerRequest& request,
-      chromeos::VoidDBusMethodCallback callback) = 0;
-
-  // Asynchronously stops the ARC instance. When |should_backup_log| is set to
-  // true it also initiates ARC log back up operation on debugd for the given
-  // |account_id|. Upon completion, invokes |callback| with the result;
-  // true on success, false on failure (either session manager failed to
-  // stop an instance or session manager can not be reached).
-  virtual void StopArcInstance(const std::string& account_id,
-                               bool should_backup_log,
-                               chromeos::VoidDBusMethodCallback callback) = 0;
 
   // Adjusts the amount of CPU the ARC instance is allowed to use. When
   // |restriction_state| is CONTAINER_CPU_RESTRICTION_FOREGROUND the limit is

@@ -5,8 +5,10 @@
 #ifndef ASH_SHELL_H_
 #define ASH_SHELL_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -20,13 +22,13 @@
 #include "ash/public/cpp/session/session_observer.h"
 #include "ash/public/cpp/shelf_types.h"
 #include "ash/public/cpp/tab_strip_delegate.h"
-#include "ash/quick_pair/keyed_service/quick_pair_mediator.h"
 #include "ash/system/input_device_settings/touchscreen_metrics_recorder.h"
 #include "ash/system/toast/system_nudge_pause_manager_impl.h"
 #include "ash/wm/system_modal_container_event_filter_delegate.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation_traits.h"
@@ -46,7 +48,6 @@ class Window;
 }  // namespace aura
 
 namespace chromeos {
-class ImmersiveContext;
 class SnapController;
 }  // namespace chromeos
 
@@ -67,12 +68,7 @@ class ImageSkia;
 class Point;
 }  // namespace gfx
 
-namespace keyboard {
-class KeyboardUIFactory;
-}
-
 namespace ui {
-class ContextFactory;
 class KeyboardCapability;
 class UserActivityPowerManagerNotifier;
 }  // namespace ui
@@ -89,8 +85,8 @@ namespace wm {
 class AcceleratorFilter;
 class ActivationClient;
 class CompoundEventFilter;
+class DecorationController;
 class FocusController;
-class ShadowController;
 class VisibilityController;
 class WindowModalityController;
 }  // namespace wm
@@ -113,7 +109,6 @@ class AnnotatorController;
 class AppListControllerImpl;
 class AppListFeatureUsageMetrics;
 class AshAcceleratorConfiguration;
-class AshColorProvider;
 class AshDBusServices;
 class AshFocusRules;
 class AshTouchTransformController;
@@ -137,12 +132,11 @@ class ColorPaletteController;
 class ControlVHistogramRecorder;
 class CoralController;
 class CoralDelegate;
-class CrosDisplayConfig;
+class CrosDisplayConfigImpl;
 class DarkLightModeControllerImpl;
 class DesksController;
 class DetachableBaseHandler;
 class DetachableBaseNotificationController;
-class DisplayAlignmentController;
 class DisplayColorManager;
 class NativeCursorManagerAsh;
 class DisplayConfigurationController;
@@ -200,6 +194,7 @@ class MessageCenterAshImpl;
 class MessageCenterController;
 class MouseCursorEventFilter;
 class MouseKeysController;
+class MouseShakeToLocateController;
 class MruWindowTracker;
 class MultiDeviceNotificationPresenter;
 class MultiDisplayMetricsController;
@@ -217,7 +212,6 @@ class PeripheralBatteryNotifier;
 class PersistentWindowController;
 class PipController;
 class PolicyRecommendationRestorer;
-class PostLoginGlanceablesMetricsRecorder;
 class PowerButtonController;
 class PowerEventObserver;
 class PowerPrefs;
@@ -280,7 +274,6 @@ class WindowCycleController;
 class WindowRestoreController;
 class WindowTilingController;
 class WindowTreeHostManager;
-class WmModeController;
 class ArcInputMethodBoundsTracker;
 
 enum class LoginStatus;
@@ -495,7 +488,7 @@ class ASH_EXPORT Shell : public SessionObserver,
   ColorPaletteController* color_palette_controller() {
     return color_palette_controller_.get();
   }
-  CrosDisplayConfig* cros_display_config() {
+  CrosDisplayConfigImpl* cros_display_config() {
     return cros_display_config_.get();
   }
   ::wm::CursorManager* cursor_manager() { return cursor_manager_.get(); }
@@ -504,6 +497,9 @@ class ASH_EXPORT Shell : public SessionObserver,
   }
   DarkLightModeControllerImpl* dark_light_mode_controller() {
     return dark_light_mode_controller_.get();
+  }
+  ::wm::DecorationController* decoration_controller() {
+    return decoration_controller_.get();
   }
   DesksController* desks_controller() { return desks_controller_.get(); }
   SavedDeskController* saved_desk_controller() {
@@ -520,10 +516,6 @@ class ASH_EXPORT Shell : public SessionObserver,
   DisplayPrefs* display_prefs() { return display_prefs_.get(); }
   DisplayConfigurationController* display_configuration_controller() {
     return display_configuration_controller_.get();
-  }
-
-  DisplayAlignmentController* display_alignment_controller() {
-    return display_alignment_controller_.get();
   }
 
   display::DisplayConfigurator* display_configurator();
@@ -600,10 +592,6 @@ class ASH_EXPORT Shell : public SessionObserver,
   GlanceablesController* glanceables_controller() {
     return glanceables_controller_.get();
   }
-  PostLoginGlanceablesMetricsRecorder*
-  post_login_glanceables_metrics_reporter() {
-    return post_login_glanceables_metrics_reporter_.get();
-  }
   ColorEnhancementController* color_enhancement_controller() {
     return color_enhancement_controller_.get();
   }
@@ -672,6 +660,9 @@ class ASH_EXPORT Shell : public SessionObserver,
   }
   MouseKeysController* mouse_keys_controller() {
     return mouse_keys_controller_.get();
+  }
+  MouseShakeToLocateController* mouse_shake_to_locate_controller() {
+    return mouse_shake_to_locate_controller_.get();
   }
   MruWindowTracker* mru_window_tracker() { return mru_window_tracker_.get(); }
   MultiDeviceNotificationPresenter* multidevice_notification_presenter() {
@@ -760,9 +751,6 @@ class ASH_EXPORT Shell : public SessionObserver,
   FeatureDiscoveryDurationReporterImpl* feature_discover_reporter() {
     return feature_discover_reporter_.get();
   }
-  ::wm::ShadowController* shadow_controller() {
-    return shadow_controller_.get();
-  }
   ShelfConfig* shelf_config() { return shelf_config_.get(); }
   ShelfController* shelf_controller() { return shelf_controller_.get(); }
   ShellDelegate* shell_delegate() { return shell_delegate_.get(); }
@@ -847,7 +835,6 @@ class ASH_EXPORT Shell : public SessionObserver,
   ToplevelWindowEventHandler* toplevel_window_event_handler() {
     return toplevel_window_event_handler_.get();
   }
-  AshColorProvider* ash_color_provider() { return ash_color_provider_.get(); }
 
   PrefService* local_state() { return local_state_; }
 
@@ -894,6 +881,9 @@ class ASH_EXPORT Shell : public SessionObserver,
 
   // Sets a custom color for the cursor.
   void SetCursorColor(SkColor cursor_color);
+
+  // Sets whether the cursor should be inverted.
+  void SetCursorInverted(bool inverted);
 
   // Updates cursor compositing on/off. Native cursor is disabled when cursor
   // compositing is enabled, and vice versa.
@@ -988,14 +978,7 @@ class ASH_EXPORT Shell : public SessionObserver,
   explicit Shell(std::unique_ptr<ShellDelegate> shell_delegate);
   ~Shell() override;
 
-  void Init(
-      ui::ContextFactory* context_factory,
-      PrefService* local_state,
-      std::unique_ptr<keyboard::KeyboardUIFactory> keyboard_ui_factory,
-      std::unique_ptr<ash::quick_pair::Mediator::Factory>
-          quick_pair_mediator_factory,
-      scoped_refptr<dbus::Bus> dbus_bus,
-      std::unique_ptr<display::NativeDisplayDelegate> native_display_delegate);
+  void Init(ShellInitParams init_params);
 
   // Initializes the display manager and related components.
   void InitializeDisplayManager();
@@ -1078,7 +1061,7 @@ class ASH_EXPORT Shell : public SessionObserver,
   std::unique_ptr<CalendarController> calendar_controller_;
   std::unique_ptr<CameraEffectsController> camera_effects_controller_;
   std::unique_ptr<ColorPaletteController> color_palette_controller_;
-  std::unique_ptr<CrosDisplayConfig> cros_display_config_;
+  std::unique_ptr<CrosDisplayConfigImpl> cros_display_config_;
   std::unique_ptr<curtain::SecurityCurtainController>
       security_curtain_controller_;
   std::unique_ptr<DarkLightModeControllerImpl> dark_light_mode_controller_;
@@ -1101,8 +1084,6 @@ class ASH_EXPORT Shell : public SessionObserver,
   std::unique_ptr<GeolocationController> geolocation_controller_;
   std::unique_ptr<BootingAnimationController> booting_animation_controller_;
   std::unique_ptr<GlanceablesController> glanceables_controller_;
-  std::unique_ptr<PostLoginGlanceablesMetricsRecorder>
-      post_login_glanceables_metrics_reporter_;
   std::unique_ptr<HoldingSpaceController> holding_space_controller_;
   std::unique_ptr<PowerPrefs> power_prefs_;
   std::unique_ptr<SnapGroupController> snap_group_controller_;
@@ -1110,7 +1091,6 @@ class ASH_EXPORT Shell : public SessionObserver,
   std::unique_ptr<HumanPresenceOrientationController>
       human_presence_orientation_controller_;
   std::unique_ptr<ImeControllerImpl> ime_controller_;
-  std::unique_ptr<chromeos::ImmersiveContext> immersive_context_;
   std::unique_ptr<WebAuthNDialogControllerImpl> webauthn_dialog_controller_;
   std::unique_ptr<KeyboardBacklightColorController>
       keyboard_backlight_color_controller_;
@@ -1155,7 +1135,6 @@ class ASH_EXPORT Shell : public SessionObserver,
       sunfish_scanner_feature_watcher_;
   std::unique_ptr<FeatureDiscoveryDurationReporterImpl>
       feature_discover_reporter_;
-  std::unique_ptr<AshColorProvider> ash_color_provider_;
   std::unique_ptr<NightLightControllerImpl> night_light_controller_;
   std::unique_ptr<InformedRestoreController> informed_restore_controller_;
   std::unique_ptr<PipController> pip_controller_;
@@ -1193,7 +1172,7 @@ class ASH_EXPORT Shell : public SessionObserver,
   std::unique_ptr<GameDashboardController> game_dashboard_controller_;
   // Owned by |focus_controller_|.
   raw_ptr<AshFocusRules> focus_rules_ = nullptr;
-  std::unique_ptr<::wm::ShadowController> shadow_controller_;
+  std::unique_ptr<::wm::DecorationController> decoration_controller_;
   std::unique_ptr<::wm::VisibilityController> visibility_controller_;
   std::unique_ptr<::wm::WindowModalityController> window_modality_controller_;
   raw_ptr<PrefService> local_state_ = nullptr;
@@ -1208,6 +1187,8 @@ class ASH_EXPORT Shell : public SessionObserver,
       fullscreen_magnifier_controller_;
   std::unique_ptr<AutoclickController> autoclick_controller_;
   std::unique_ptr<MouseKeysController> mouse_keys_controller_;
+  std::unique_ptr<MouseShakeToLocateController>
+      mouse_shake_to_locate_controller_;
   std::unique_ptr<::wm::FocusController> focus_controller_;
 
   std::unique_ptr<MouseCursorEventFilter> mouse_cursor_filter_;
@@ -1256,7 +1237,6 @@ class ASH_EXPORT Shell : public SessionObserver,
   std::unique_ptr<BluetoothDeviceStatusUiHandler>
       bluetooth_device_status_ui_handler_;
   std::unique_ptr<KeyboardControllerImpl> keyboard_controller_;
-  std::unique_ptr<DisplayAlignmentController> display_alignment_controller_;
   std::unique_ptr<ui::KeyboardCapability> keyboard_capability_;
   std::unique_ptr<DisplayColorManager> display_color_manager_;
   std::unique_ptr<DisplayErrorObserver> display_error_observer_;
@@ -1290,11 +1270,9 @@ class ASH_EXPORT Shell : public SessionObserver,
 
   std::unique_ptr<chromeos::SnapController> snap_controller_;
 
-  std::unique_ptr<WmModeController> wm_mode_controller_;
-
   // |native_cursor_manager_| is owned by |cursor_manager_|, but we keep a
   // pointer to vend to test code.
-  raw_ptr<NativeCursorManagerAsh, DanglingUntriaged> native_cursor_manager_;
+  raw_ptr<NativeCursorManagerAsh> native_cursor_manager_;
 
   // Cursor may be hidden on certain key events in Chrome OS, whereas we never
   // hide the cursor on Windows.

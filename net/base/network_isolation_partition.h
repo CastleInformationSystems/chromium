@@ -7,7 +7,10 @@
 
 #include <stdint.h>
 
+#include <optional>
 #include <string>
+
+#include "net/base/net_export.h"
 
 namespace net {
 
@@ -23,16 +26,41 @@ enum class NetworkIsolationPartition : int32_t {
   // General use case. This is the default and should be used for most
   // requests.
   kGeneral = 0,
-  // This use case isolates network state for Protected Audience seller
-  // worklets.
-  kProtectedAudienceSellerWorklet = 1,
+
+  // Protected Audience has been removed, so kProtectedAudienceSellerWorklet is
+  // no longer used. However, it
+  // may still appear in persisted data, and should not be reused.
+  // kProtectedAudienceSellerWorklet = 1,
+
   // This use case isolates network state for FedCM-related requests.
   kFedCmUncredentialedRequests = 2,
+  // This use case isolates network state for DNS over HTTPS requests.
+  kDnsOverHttps = 3,
+  // This use case isolates network state and V8 code cache for SharedWorkers
+  // with SameSite=None cookie access restrictions (e.g. StorageAccessHandle).
+  //
+  // SharedWorkers that were created via the Storage Access API use a
+  // first-party NetworkIsolationKey, but do not have access to
+  // SameSite=Strict/Lax cookies.
+  kSharedWorkerSameSiteCookiesNone = 4,
 
-  kMaxValue = kFedCmUncredentialedRequests
+  kMaxValue = kSharedWorkerSameSiteCookiesNone,
 };
 
 std::string NetworkIsolationPartitionToDebugString(
+    NetworkIsolationPartition network_isolation_partition);
+
+// Converts `value` to a NetworkIsolationPartition, returning std::nullopt if
+// it does not correspond to a current NetworkIsolationPartition value. Use this
+// when deserializing persisted values, which may contain values that have since
+// been removed.
+NET_EXPORT_PRIVATE std::optional<NetworkIsolationPartition>
+NetworkIsolationPartitionFromInt(int32_t value);
+
+// Returns true if requests in this partition are allowed to have an empty
+// IsolationInfo, even when
+// `URLRequestContext::require_network_anonymization_key()` is true.
+NET_EXPORT_PRIVATE bool NetworkIsolationPartitionAlwaysAllowEmptyPartition(
     NetworkIsolationPartition network_isolation_partition);
 
 }  // namespace net

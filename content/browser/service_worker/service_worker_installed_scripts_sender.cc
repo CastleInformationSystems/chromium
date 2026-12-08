@@ -14,7 +14,9 @@
 #include "content/browser/service_worker/service_worker_consts.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_script_cache_map.h"
+#include "content/common/features.h"
 #include "net/base/hash_value.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace content {
 
@@ -28,7 +30,11 @@ ServiceWorkerInstalledScriptsSender::ServiceWorkerInstalledScriptsSender(
       state_(State::kNotStarted),
       last_finished_reason_(
           ServiceWorkerInstalledScriptReader::FinishedReason::kNotFinished) {
+  // TODO(crbug.com/562096942): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(ServiceWorkerVersion::IsInstalled(owner_->status()));
+  // TODO(crbug.com/562096942): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_NE(blink::mojom::kInvalidServiceWorkerResourceId, main_script_id_);
 }
 
@@ -36,7 +42,14 @@ ServiceWorkerInstalledScriptsSender::~ServiceWorkerInstalledScriptsSender() {}
 
 blink::mojom::ServiceWorkerInstalledScriptsInfoPtr
 ServiceWorkerInstalledScriptsSender::CreateInfoAndBind() {
-  DCHECK_EQ(State::kNotStarted, state_);
+  if (base::FeatureList::IsEnabled(
+          features::kServiceWorkerStaticRouterConsolidateMainScriptResponse)) {
+    // TODO(crbug.com/560260501): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK(!manager_.is_bound());
+  } else {
+    CHECK_EQ(State::kNotStarted, state_, base::NotFatalUntil::M159);
+  }
 
   std::vector<storage::mojom::ServiceWorkerResourceRecordPtr> resources =
       owner_->script_cache_map()->GetResources();
@@ -54,23 +67,44 @@ ServiceWorkerInstalledScriptsSender::CreateInfoAndBind() {
   info->manager_receiver = manager_.BindNewPipeAndPassReceiver();
   info->installed_urls = std::move(installed_urls);
   receiver_.Bind(info->manager_host_remote.InitWithNewPipeAndPassReceiver());
+
+  for (auto& script_info : queued_script_infos_) {
+    manager_->TransferInstalledScript(std::move(script_info));
+  }
+  queued_script_infos_.clear();
+
+  // If Start() was called before CreateInfoAndBind(), the sender might
+  // have already finished sending the main script and become idle.
+  // If there are newly found pending scripts (e.g., imported scripts
+  // populated in CreateInfoAndBind()), we must start sending them now.
+  // Otherwise, they will never be sent and the renderer will hang
+  // waiting for them.
+  if (state_ == State::kIdle && !pending_scripts_.empty()) {
+    int64_t next_id = pending_scripts_.front().first;
+    GURL next_url = pending_scripts_.front().second;
+    pending_scripts_.pop();
+    StartSendingScript(next_id, next_url);
+  }
+
   return info;
 }
 
 void ServiceWorkerInstalledScriptsSender::Start() {
-  DCHECK_EQ(State::kNotStarted, state_);
-  DCHECK_NE(blink::mojom::kInvalidServiceWorkerResourceId, main_script_id_);
-  TRACE_EVENT_BEGIN("ServiceWorker", "ServiceWorkerInstalledScriptsSender",
-                    perfetto::Track::FromPointer(this), "main_script_url",
-                    main_script_url_.spec());
+  CHECK_EQ(State::kNotStarted, state_, base::NotFatalUntil::M159);
+  CHECK_NE(blink::mojom::kInvalidServiceWorkerResourceId, main_script_id_,
+           base::NotFatalUntil::M159);
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerInstalledScriptsSender::Start",
+      perfetto::Flow::FromPointer(this, "ServiceWorkerInstalledScriptsSender"),
+      "main_script_url", main_script_url_.spec());
   StartSendingScript(main_script_id_, main_script_url_);
 }
 
 void ServiceWorkerInstalledScriptsSender::StartSendingScript(
     int64_t resource_id,
     const GURL& script_url) {
-  DCHECK(!reader_);
-  DCHECK(current_sending_url_.is_empty());
+  CHECK(!reader_, base::NotFatalUntil::M159);
+  CHECK(current_sending_url_.is_empty(), base::NotFatalUntil::M159);
   state_ = State::kSendingScripts;
 
   // (crbug.com/352578800) Override the state and bypass reading the scripts as
@@ -101,9 +135,11 @@ void ServiceWorkerInstalledScriptsSender::StartSendingScript(
   owner_->context()->registry().GetRemoteStorageControl()->CreateResourceReader(
       resource_id, sha256_hash_value,
       resource_reader.BindNewPipeAndPassReceiver());
-  TRACE_EVENT_BEGIN("ServiceWorker", "SendingScript",
-                    perfetto::Track::FromPointer(this), "script_url",
-                    current_sending_url_.spec());
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker",
+      "ServiceWorkerInstalledScriptsSender::StartSendingScript",
+      perfetto::Flow::FromPointer(this, "ServiceWorkerInstalledScriptsSender"),
+      "script_url", current_sending_url_.spec());
   reader_ = std::make_unique<ServiceWorkerInstalledScriptReader>(
       std::move(resource_reader), this);
   reader_->Start();
@@ -114,18 +150,19 @@ void ServiceWorkerInstalledScriptsSender::OnStarted(
     std::optional<mojo_base::BigBuffer> metadata,
     mojo::ScopedDataPipeConsumerHandle body_handle,
     mojo::ScopedDataPipeConsumerHandle meta_data_handle) {
-  DCHECK(response_head);
-  DCHECK(reader_);
-  DCHECK_EQ(State::kSendingScripts, state_);
+  CHECK(response_head, base::NotFatalUntil::M159);
+  CHECK(reader_, base::NotFatalUntil::M159);
+  CHECK_EQ(State::kSendingScripts, state_, base::NotFatalUntil::M159);
   uint64_t meta_data_size = metadata ? metadata->size() : 0;
-  TRACE_EVENT_INSTANT("ServiceWorker", "OnStarted",
-                      perfetto::Track::FromPointer(this), "body_size",
-                      response_head->content_length, "meta_data_size",
-                      meta_data_size);
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerInstalledScriptsSender::OnStarted",
+      perfetto::Flow::FromPointer(this, "ServiceWorkerInstalledScriptsSender"),
+      "body_size", response_head->content_length, "meta_data_size",
+      meta_data_size);
 
   // Create a map of response headers.
   scoped_refptr<net::HttpResponseHeaders> headers = response_head->headers;
-  DCHECK(headers);
+  CHECK(headers, base::NotFatalUntil::M159);
   base::flat_map<std::string, std::string> header_strings;
   size_t iter = 0;
   std::string key;
@@ -139,18 +176,23 @@ void ServiceWorkerInstalledScriptsSender::OnStarted(
     }
   }
 
-  // If `CreateInfoAndBind()` is not called, manager_ won't be set up.
+  auto script_info = blink::mojom::ServiceWorkerScriptInfo::New();
+  script_info->script_url = current_sending_url_;
+  script_info->headers = std::move(header_strings);
+  headers->GetCharset(&script_info->encoding);
+  script_info->body = std::move(body_handle);
+  script_info->body_size = response_head->content_length;
+  script_info->meta_data = std::move(meta_data_handle);
+  script_info->meta_data_size = meta_data_size;
+  // If `CreateInfoAndBind()` is not yet called, `manager_` is not bound.
+  // In that case, queue the script info to transfer it later when the
+  // connection is established.
   if (manager_.is_bound()) {
-    auto script_info = blink::mojom::ServiceWorkerScriptInfo::New();
-    script_info->script_url = current_sending_url_;
-    script_info->headers = std::move(header_strings);
-    headers->GetCharset(&script_info->encoding);
-    script_info->body = std::move(body_handle);
-    script_info->body_size = response_head->content_length;
-    script_info->meta_data = std::move(meta_data_handle);
-    script_info->meta_data_size = meta_data_size;
     manager_->TransferInstalledScript(std::move(script_info));
+  } else {
+    queued_script_infos_.push_back(std::move(script_info));
   }
+
   if (IsSendingMainScript()) {
     owner_->SetMainScriptResponse(
         std::make_unique<ServiceWorkerVersion::MainScriptResponse>(
@@ -160,10 +202,9 @@ void ServiceWorkerInstalledScriptsSender::OnStarted(
 
 void ServiceWorkerInstalledScriptsSender::OnFinished(
     ServiceWorkerInstalledScriptReader::FinishedReason reason) {
-  DCHECK(reader_);
-  DCHECK_EQ(State::kSendingScripts, state_);
-  // SendingScript
-  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this));
+  CHECK(reader_, base::NotFatalUntil::M159);
+  CHECK_EQ(State::kSendingScripts, state_, base::NotFatalUntil::M159);
+
   reader_.reset();
   current_sending_url_ = GURL();
 
@@ -178,10 +219,18 @@ void ServiceWorkerInstalledScriptsSender::OnFinished(
   if (pending_scripts_.empty()) {
     UpdateFinishedReasonAndBecomeIdle(
         ServiceWorkerInstalledScriptReader::FinishedReason::kSuccess);
-    // ServiceWorkerInstalledScriptsSender
-    TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this));
+    TRACE_EVENT_INSTANT("ServiceWorker",
+                        "ServiceWorkerInstalledScriptsSender::OnFinished",
+                        perfetto::TerminatingFlow::FromPointer(
+                            this, "ServiceWorkerInstalledScriptsSender"),
+                        "Status", "Success");
     return;
   }
+
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerInstalledScriptsSender::OnFinished",
+      perfetto::Flow::FromPointer(this, "ServiceWorkerInstalledScriptsSender"),
+      "Status", "ScriptFinished");
 
   // Start sending the next script.
   int64_t next_id = pending_scripts_.front().first;
@@ -192,18 +241,23 @@ void ServiceWorkerInstalledScriptsSender::OnFinished(
 
 void ServiceWorkerInstalledScriptsSender::Abort(
     ServiceWorkerInstalledScriptReader::FinishedReason reason) {
-  DCHECK_EQ(State::kSendingScripts, state_);
-  DCHECK_NE(ServiceWorkerInstalledScriptReader::FinishedReason::kSuccess,
-            reason);
-  // ServiceWorkerInstalledScriptsSender
-  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
-                  "FinishedReason", static_cast<int>(reason));
+  CHECK_EQ(State::kSendingScripts, state_, base::NotFatalUntil::M159);
+  CHECK_NE(ServiceWorkerInstalledScriptReader::FinishedReason::kSuccess, reason,
+           base::NotFatalUntil::M159);
+  TRACE_EVENT_INSTANT("ServiceWorker",
+                      "ServiceWorkerInstalledScriptsSender::Abort",
+                      perfetto::TerminatingFlow::FromPointer(
+                          this, "ServiceWorkerInstalledScriptsSender"),
+                      "FinishedReason", static_cast<int>(reason));
 
   // Remove all pending scripts.
   // Note that base::queue doesn't have clear(), and also base::STLClearObject
   // is not applicable for base::queue since it doesn't have reserve().
   base::queue<std::pair<int64_t, GURL>> empty;
   pending_scripts_.swap(empty);
+
+  // Discard the queued script infos as the installation failed.
+  queued_script_infos_.clear();
 
   UpdateFinishedReasonAndBecomeIdle(reason);
 
@@ -230,6 +284,8 @@ void ServiceWorkerInstalledScriptsSender::Abort(
       if (owner_->context()) {
         scoped_refptr<ServiceWorkerRegistration> registration =
             owner_->context()->GetLiveRegistration(owner_->registration_id());
+        // TODO(crbug.com/565911382): CHECK-exclusion: Convert to a CHECK once
+        // we are confident it won't be triggered.
         DCHECK(registration);
         // Check if the registation is still alive. The registration may have
         // already been deleted while this service worker was running.
@@ -256,12 +312,24 @@ void ServiceWorkerInstalledScriptsSender::Abort(
 
 void ServiceWorkerInstalledScriptsSender::UpdateFinishedReasonAndBecomeIdle(
     ServiceWorkerInstalledScriptReader::FinishedReason reason) {
-  DCHECK_EQ(State::kSendingScripts, state_);
-  DCHECK_NE(ServiceWorkerInstalledScriptReader::FinishedReason::kNotFinished,
-            reason);
-  DCHECK(current_sending_url_.is_empty());
+  CHECK_EQ(State::kSendingScripts, state_, base::NotFatalUntil::M159);
+  CHECK_NE(ServiceWorkerInstalledScriptReader::FinishedReason::kNotFinished,
+           reason, base::NotFatalUntil::M159);
+  CHECK(current_sending_url_.is_empty(), base::NotFatalUntil::M159);
   state_ = State::kIdle;
   last_finished_reason_ = reason;
+
+  // Inform the owner that we are done with the main script. If the reason is
+  // not Success, we may still need to notify listeners that no metadata will
+  // be forthcoming.
+  if (base::FeatureList::IsEnabled(
+          features::kServiceWorkerStaticRouterConsolidateMainScriptResponse)) {
+    if (reason !=
+        ServiceWorkerInstalledScriptReader::FinishedReason::kSuccess) {
+      owner_->SetMainScriptResponse(nullptr);
+    }
+  }
+
   if (finish_callback_) {
     std::move(finish_callback_).Run();
   }
@@ -287,10 +355,12 @@ void ServiceWorkerInstalledScriptsSender::RequestInstalledScript(
     return;
   }
 
-  DCHECK_EQ(State::kIdle, state_);
-  TRACE_EVENT_BEGIN("ServiceWorker", "ServiceWorkerInstalledScriptsSender",
-                    perfetto::Track::FromPointer(this), "main_script_url",
-                    main_script_url_.spec());
+  CHECK_EQ(State::kIdle, state_, base::NotFatalUntil::M159);
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker",
+      "ServiceWorkerInstalledScriptsSender::RequestInstalledScript",
+      perfetto::Flow::FromPointer(this, "ServiceWorkerInstalledScriptsSender"),
+      "main_script_url", main_script_url_.spec());
   StartSendingScript(resource_id, script_url);
 }
 

@@ -1,7 +1,6 @@
 include_rules = [
   "+chromeos/ash/components/dbus/session_manager",
   "+chromeos/ash/components/multidevice",
-  "+chromeos/ash/services/device_sync/proto",
   "+chromeos/ash/services/multidevice_setup/public/cpp",
   "+chromeos/ash/services/secure_channel/public",
   "+device/bluetooth",
@@ -12,7 +11,7 @@ include_rules = [
 ]
 
 specific_include_rules = {
-  ".*unittest\.cc": [
+  ".*unittest\\.cc": [
     "+chromeos/ash/services/secure_channel",
     "+components/sync_preferences/testing_pref_service_syncable.h",
   ]

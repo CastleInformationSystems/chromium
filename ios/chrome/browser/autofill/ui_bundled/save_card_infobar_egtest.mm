@@ -3,34 +3,37 @@
 // found in the LICENSE file.
 
 #import <memory>
+#import <optional>
 
-#import "base/i18n/time_formatting.h"
+#import "base/base_paths.h"
 #import "base/ios/ios_util.h"
+#import "base/path_service.h"
+#import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/time/time.h"
 #import "build/branding_buildflags.h"
-#import "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#import "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #import "components/autofill/core/common/autofill_features.h"
 #import "components/autofill/core/common/autofill_payments_features.h"
 #import "components/autofill/ios/common/features.h"
 #import "components/strings/grit/components_strings.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
 #import "ios/chrome/browser/autofill/ui_bundled/bottom_sheet/bottom_sheet_constants.h"
-#import "ios/chrome/browser/badges/model/features.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_constants.h"
 #import "ios/chrome/browser/infobars/ui_bundled/banners/infobar_banner_constants.h"
 #import "ios/chrome/browser/infobars/ui_bundled/modals/infobar_save_card_modal_constants.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
+#import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
-#import "ios/chrome/test/earl_grey/web_http_server_chrome_test_case.h"
+#import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/chrome/test/scoped_eg_synchronization_disabler.h"
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
-#import "ios/web/public/test/http_server/http_server.h"
 #import "net/test/embedded_test_server/default_handlers.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "testing/gtest/include/gtest/gtest.h"
@@ -45,8 +48,7 @@ using base::test::ios::WaitUntilConditionOrTimeout;
 
 // URLs of the test pages.
 const char kCreditCardUploadForm[] =
-    "https://components/test/data/autofill/"
-    "credit_card_upload_form_address_and_cc.html";
+    "/credit_card_upload_form_address_and_cc.html";
 
 // Google Payments server requests and responses.
 NSString* const kURLGetUploadDetailsRequest =
@@ -216,9 +218,10 @@ void FillAndSubmitXframeCreditCardForm() {
 
   // Fill the credit card fields that are hosting in iframes.
   // Set the year to fill as 4 years from now.
+  base::Time::Exploded exploded;
+  (base::Time::Now() + base::Days(366 * 4)).LocalExplode(&exploded);
   NSString* year_to_fill =
-      base::SysUTF8ToNSString(base::UnlocalizedTimeFormatWithPattern(
-          base::Time::Now() + base::Days(366 * 4), "yyyy"));
+      base::SysUTF8ToNSString(base::StringPrintf("%04d", exploded.year));
   std::vector<std::tuple<NSString*, NSString*, NSString*>> typingInstructions =
       {std::make_tuple(@"cc-number-frame", @"CCNo", @"5454545454545454"),
        std::make_tuple(@"cc-exp-frame", @"CCExpiresMonth", @"12"),
@@ -241,7 +244,7 @@ void FillAndSubmitXframeCreditCardForm() {
 
 }  // namespace
 
-@interface SaveCardInfobarEGTest : WebHttpServerChromeTestCase
+@interface SaveCardInfobarEGTest : ChromeTestCase
 
 @end
 
@@ -252,31 +255,44 @@ void FillAndSubmitXframeCreditCardForm() {
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
 
-  if ([self isRunningTest:@selector(testOfferLocalSave_WithInfobar)]) {
-    // This test needs the badge.
-    config.features_disabled.push_back(kAutofillBadgeRemoval);
-  }
-
   if ([self isRunningTest:@selector(testStickySavePromptJourney)]) {
     config.features_enabled.push_back(kAutofillStickyInfobarIos);
   }
-  if ([self isRunningTest:@selector
-            (DISABLED_testOfferUpstream_FullData_PaymentsAccepts_Xframe)] ||
-      [self isRunningTest:@selector
-            (DISABLED_testUserData_LocalSave_UserAccepts_Xframe)]) {
+  if ([self isRunningTest:@selector(
+                              testLocalSaveBottomSheetStrikeLimitExperiment)]) {
     config.features_enabled.push_back(
-        autofill::features::kAutofillAcrossIframesIos);
+        autofill::features::kAutofillSaveCardBottomSheetStrikeLimitIos);
+  } else {
+    // The field trial testing config enables this experiment, which raises the
+    // number of times the bottom sheet is shown before falling back to the
+    // infobar from 1 to 3. All other tests verify the default flow, where the
+    // infobar is offered after the first strike.
+    config.features_disabled.push_back(
+        autofill::features::kAutofillSaveCardBottomSheetStrikeLimitIos);
   }
-  // DISABLED_testUserData_LocalSave_UserAccepts_Xframe
 
-  config.features_enabled.push_back(
-      autofill::features::kAutofillEnableCvcStorageAndFilling);
+  // The field trial testing config also enables the strike delay, which would
+  // suppress save offers for a day after a strike. Disable it so multi-strike
+  // flows can be tested without waiting for the strike delay to pass.
+  config.features_disabled.push_back(
+      autofill::features::kAutofillUpstreamEnforceStrikeDelay);
 
   return config;
 }
 
 - (void)setUp {
   [super setUp];
+
+  [SigninEarlGrey
+      signinWithFakeIdentity:[FakeSystemIdentity fakeIdentityWithMissingNames]];
+
+  net::test_server::RegisterDefaultHandlers(self.testServer);
+
+  self.testServer->ServeFilesFromDirectory(
+      base::PathService::CheckedGet(base::DIR_SRC_TEST_DATA_ROOT)
+          .AppendASCII("components/test/data/autofill"));
+
+  GREYAssertTrue(self.testServer->Start(), @"Server did not start.");
   // Observe histograms in tests.
   chrome_test_util::GREYAssertErrorNil(
       [MetricsAppInterface setupHistogramTester]);
@@ -300,6 +316,16 @@ void FillAndSubmitXframeCreditCardForm() {
 }
 
 #pragma mark - Page interaction helper methods
+
+// Loads the credit card upload form and waits for Autofill to parse it.
+// `BrowserAutofillManager::ValidateSubmittedForm()` drops submissions of forms
+// that are not yet in the Autofill form cache, so filling and submitting right
+// after the page load is racy.
+- (void)loadCreditCardUploadForm {
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kCreditCardUploadForm)];
+  GREYAssertTrue([AutofillAppInterface waitForFormToBeCachedInMainFrame],
+                 @"Forms were not parsed and cached.");
+}
 
 - (void)fillAndSubmitFormWithID:(NSString*)formID {
   [ChromeEarlGrey tapWebStateElementWithID:formID];
@@ -341,13 +367,27 @@ void FillAndSubmitXframeCreditCardForm() {
 }
 
 // Sets up the Google Payments server response to offer upload or local save on
-// submitting the credit card form.
+// submitting the credit card form. The strike count of the card is left
+// untouched.
 - (void)fillAndSubmitFormWithID:(NSString*)formID
                paymentsResponse:(NSString*)fakeResponse
                       errorCode:(int)errorCode
                    forLocalSave:(BOOL)localSave {
-  [ChromeEarlGrey
-      loadURL:web::test::HttpServer::MakeUrl(kCreditCardUploadForm)];
+  [self fillAndSubmitFormWithID:formID
+               paymentsResponse:fakeResponse
+                      errorCode:errorCode
+                   forLocalSave:localSave
+                     numStrikes:std::nullopt];
+}
+
+// Same as above, but sets the strike count of the card to `numStrikes` before
+// submitting the form when `numStrikes` has a value.
+- (void)fillAndSubmitFormWithID:(NSString*)formID
+               paymentsResponse:(NSString*)fakeResponse
+                      errorCode:(int)errorCode
+                   forLocalSave:(BOOL)localSave
+                     numStrikes:(std::optional<int>)numStrikes {
+  [self loadCreditCardUploadForm];
 
   // Set up the Google Payments server response.
   [AutofillAppInterface setPaymentsResponse:fakeResponse
@@ -368,7 +408,18 @@ void FillAndSubmitXframeCreditCardForm() {
   [AutofillAppInterface resetEventWaiterForEvents:events
                                           timeout:kWaitForDownloadTimeout];
 
-  [self fillAndSubmitFormWithID:formID];
+  // Fill the form first to ensure the Autofill manager is active and bound to
+  // the page.
+  [ChromeEarlGrey tapWebStateElementWithID:formID];
+
+  // Set strike count on the active page if specified.
+  if (numStrikes.has_value()) {
+    [AutofillAppInterface setFormFillMaxStrikes:*numStrikes
+                                        forCard:@"CreditCardSave__5454"];
+  }
+
+  // Submit the form.
+  [self submitForm];
 
   GREYAssertTrue(
       [AutofillAppInterface waitForEvents],
@@ -549,7 +600,7 @@ void FillAndSubmitXframeCreditCardForm() {
 
 // Test upstream card upload is offered when submitting xframe credit card form
 // and Google Payments server is queried to request card upload.
-- (void)DISABLED_testOfferUpstream_FullData_PaymentsAccepts_Xframe {
+- (void)testOfferUpstream_FullData_PaymentsAccepts_Xframe {
   // Serve ios http files.
   net::test_server::RegisterDefaultHandlers(self.testServer);
   GREYAssertTrue(self.testServer->Start(), @"Server did not start.");
@@ -774,11 +825,6 @@ void FillAndSubmitXframeCreditCardForm() {
 }
 
 - (void)testSaveCardBottomSheetShowsLoadingAndConfirmationAfterAcceptPushed {
-  // TODO(crbug.com/439735103): Re-enable the test on iOS26.
-  if (base::ios::IsRunningOnIOS26OrLater()) {
-    EARL_GREY_TEST_DISABLED(@"Test disabled on iOS 26.");
-  }
-
   [self fillAndSubmitFormWithID:kFillFullFormId
                paymentsResponse:kResponseGetUploadDetailsSuccess
                       errorCode:net::HTTP_OK
@@ -793,7 +839,7 @@ void FillAndSubmitXframeCreditCardForm() {
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   [[EarlGrey selectElementWithMatcher:
                  grey_accessibilityLabel(l10n_util::GetNSString(
-                     IDS_AUTOFILL_GOOGLE_PAY_LOGO_ACCESSIBLE_NAME))]
+                     IDS_AUTOFILL_GOOGLE_WALLET_LOGO_ACCESSIBLE_NAME))]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   [[EarlGrey
@@ -812,78 +858,83 @@ void FillAndSubmitXframeCreditCardForm() {
   [[EarlGrey selectElementWithMatcher:UploadBottomSheetCancelButtonMatcher()]
       assertWithMatcher:grey_userInteractionEnabled()];
 
-  // Push the accept button on the save card bottomsheet.
-  [[EarlGrey selectElementWithMatcher:BottomSheetAcceptButtonMatcher()]
-      performAction:grey_tap()];
+  {
+    // Synchronization off due to an infinite spinner and button animations.
+    ScopedSynchronizationDisabler disabler;
 
-  // Assert an activity indicator view is being shown in the loading state.
-  GREYAssertTrue(
-      [self waitForUIElementToAppearWithMatcher:ActivityIndicatorMatcher()],
-      @"Save card bottomsheet failed to show activity indicator in loading "
-      @"state.");
-  [[EarlGrey selectElementWithMatcher:ActivityIndicatorMatcher()]
-      assertWithMatcher:grey_sufficientlyVisible()];
+    // Push the accept button on the save card bottomsheet.
+    [[EarlGrey selectElementWithMatcher:BottomSheetAcceptButtonMatcher()]
+        performAction:grey_tap()];
 
-  // Assert the accept button is disabled and has accessibility label for
-  // loading state.
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::ButtonStackPrimaryButton()]
-      assertWithMatcher:
-          grey_allOf(
-              grey_not(grey_enabled()),
-              grey_accessibilityLabel(l10n_util::GetNSString(
-                  IDS_AUTOFILL_SAVE_CARD_PROMPT_LOADING_THROBBER_ACCESSIBLE_NAME)),
-              nil)];
+    // Assert an activity indicator view is being shown in the loading state.
+    GREYAssertTrue(
+        [self waitForUIElementToAppearWithMatcher:ActivityIndicatorMatcher()],
+        @"Save card bottomsheet failed to show activity indicator in loading "
+        @"state.");
+    [[EarlGrey selectElementWithMatcher:ActivityIndicatorMatcher()]
+        assertWithMatcher:grey_sufficientlyVisible()];
 
-  // Assert the cancel button is disabled.
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::ButtonStackSecondaryButton()]
-      assertWithMatcher:grey_not(grey_enabled())];
+    // Assert the accept button is disabled and has accessibility label for
+    // loading state.
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ButtonStackPrimaryButton()]
+        assertWithMatcher:
+            grey_allOf(
+                grey_not(grey_enabled()),
+                grey_accessibilityLabel(l10n_util::GetNSString(
+                    IDS_AUTOFILL_SAVE_CARD_PROMPT_LOADING_THROBBER_ACCESSIBLE_NAME)),
+                nil)];
 
-  // Inject a response from the payments server when saving the card.
-  [AutofillAppInterface setPaymentsResponse:kSaveCardResponse
-                                 forRequest:kSaveCardUrl
-                              withErrorCode:net::HTTP_OK];
+    // Assert the cancel button is disabled.
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ButtonStackSecondaryButton()]
+        assertWithMatcher:grey_not(grey_enabled())];
 
-  [AutofillAppInterface resetEventWaiterForEvents:@[
-    @(CreditCardSaveManagerObserverEvent::kOnSentUploadCardRequestCalled)
-  ]
-                                          timeout:kWaitForDownloadTimeout];
+    // Inject a response from the payments server when saving the card.
+    [AutofillAppInterface setPaymentsResponse:kSaveCardResponse
+                                   forRequest:kSaveCardUrl
+                                withErrorCode:net::HTTP_OK];
 
-  // Inject risk data required for the card upload request to be initiated.
-  [AutofillAppInterface setPaymentsRiskData:@"Fake risk data for tests"];
+    [AutofillAppInterface resetEventWaiterForEvents:@[
+      @(CreditCardSaveManagerObserverEvent::kOnSentUploadCardRequestCalled)
+    ]
+                                            timeout:kWaitForDownloadTimeout];
 
-  GREYAssertTrue([AutofillAppInterface waitForEvents],
-                 @"Upload card request was not called.");
+    // Inject risk data required for the card upload request to be initiated.
+    [AutofillAppInterface setPaymentsRiskData:@"Fake risk data for tests"];
 
-  // Assert the accept button is still disabled and has accessibility label for
-  // confirmation state.
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::ButtonStackPrimaryButton()]
-      assertWithMatcher:
-          grey_allOf(
-              grey_not(grey_enabled()),
-              grey_accessibilityLabel(l10n_util::GetNSString(
-                  IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_SUCCESS_ACCESSIBLE_NAME)),
-              nil)];
+    GREYAssertTrue([AutofillAppInterface waitForEvents],
+                   @"Upload card request was not called.");
 
-  // Assert a checkmark symbol is being shown in the confirmation state.
-  [[[EarlGrey
-      selectElementWithMatcher:chrome_test_util::ButtonStackCheckmarkSymbol()]
-      inRoot:chrome_test_util::ButtonStackPrimaryButton()]
-      assertWithMatcher:grey_sufficientlyVisible()];
+    // Assert the accept button is still disabled and has accessibility label
+    // for confirmation state.
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ButtonStackPrimaryButton()]
+        assertWithMatcher:
+            grey_allOf(
+                grey_not(grey_enabled()),
+                grey_accessibilityLabel(l10n_util::GetNSString(
+                    IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_SUCCESS_ACCESSIBLE_NAME)),
+                nil)];
 
-  // Assert the cancel button is disabled.
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::ButtonStackSecondaryButton()]
-      assertWithMatcher:grey_not(grey_enabled())];
+    // Assert a checkmark symbol is being shown in the confirmation state.
+    [[[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ButtonStackCheckmarkSymbol()]
+        inRoot:chrome_test_util::ButtonStackPrimaryButton()]
+        assertWithMatcher:grey_sufficientlyVisible()];
 
-  // Wait for bottomsheet to auto-dismiss.
-  GREYAssertTrue(
-      [self
-          waitForUIElementToDisappearWithMatcher:UploadBottomSheetTitleMatcher()
-                             showingConfirmation:YES],
-      @"Save card bottomsheet failed to auto-dismiss in confirmation state.");
+    // Assert the cancel button is disabled.
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ButtonStackSecondaryButton()]
+        assertWithMatcher:grey_not(grey_enabled())];
+
+    // Wait for bottomsheet to auto-dismiss.
+    GREYAssertTrue(
+        [self waitForUIElementToDisappearWithMatcher:
+                  UploadBottomSheetTitleMatcher()
+                                 showingConfirmation:YES],
+        @"Save card bottomsheet failed to auto-dismiss in confirmation state.");
+  }
 }
 
 // Ensures that the bottomsheet goes away and no credit card is saved to Chrome
@@ -941,7 +992,7 @@ void FillAndSubmitXframeCreditCardForm() {
 }
 
 // Test saving credit card locally as fallback with a xframe credit card form.
-- (void)DISABLED_testUserData_LocalSave_UserAccepts_Xframe {
+- (void)testUserData_LocalSave_UserAccepts_Xframe {
   // Serve ios http files.
   net::test_server::RegisterDefaultHandlers(self.testServer);
   GREYAssertTrue(self.testServer->Start(), @"Server did not start.");
@@ -1056,10 +1107,9 @@ void FillAndSubmitXframeCreditCardForm() {
 // dismissed when navigating with a user gesture. Test with the credit card save
 // prompt but the type of credit card prompt doesn't matter in this test case.
 - (void)testStickySavePromptJourney {
-  const GURL testPageURL =
-      web::test::HttpServer::MakeUrl(kCreditCardUploadForm);
+  const GURL testPageURL = self.testServer->GetURL(kCreditCardUploadForm);
 
-  [ChromeEarlGrey loadURL:testPageURL];
+  [self loadCreditCardUploadForm];
 
   // Set up the Google Payments server response.
   [AutofillAppInterface setPaymentsResponse:kResponseGetUploadDetailsFailure
@@ -1209,6 +1259,62 @@ void FillAndSubmitXframeCreditCardForm() {
       @"state.");
 }
 
+// Tests that the local save bottom sheet is shown up to 2 strikes when the
+// strike limit experiment is enabled.
+- (void)testLocalSaveBottomSheetStrikeLimitExperiment {
+  // Scenario A: 1 strike.
+  // Set strike count as 1. With the experiment enabled, the bottom sheet
+  // should still show instead of falling back to the banner.
+  [self fillAndSubmitFormWithID:kFillFullFormId
+               paymentsResponse:kResponseGetUploadDetailsFailure
+                      errorCode:net::HTTP_OK
+                   forLocalSave:YES
+                     numStrikes:1];
+
+  // Wait until the save card bottomsheet becomes visible.
+  GREYAssert(
+      [self waitForUIElementToAppearWithMatcher:LocalBottomSheetTitleMatcher()],
+      @"Local save card bottomsheet failed to show with 1 strike.");
+
+  // Dismiss bottomsheet.
+  [self dismissLocalSaveCardBottomSheetWithoutAccepting];
+
+  // Scenario B: 2 strikes.
+  // Set strike count as 2. With the experiment enabled, the bottom sheet
+  // should still show.
+  [self fillAndSubmitFormWithID:kFillFullFormId
+               paymentsResponse:kResponseGetUploadDetailsFailure
+                      errorCode:net::HTTP_OK
+                   forLocalSave:YES
+                     numStrikes:2];
+
+  GREYAssert(
+      [self waitForUIElementToAppearWithMatcher:LocalBottomSheetTitleMatcher()],
+      @"Local save card bottomsheet failed to show with 2 strikes.");
+
+  // Dismiss bottomsheet.
+  [self dismissLocalSaveCardBottomSheetWithoutAccepting];
+
+  // Scenario C: 3 strikes (max strikes limit reached).
+  // Set strike count as 3. With the experiment enabled, neither the bottom
+  // sheet nor the banner should show.
+  [self fillAndSubmitFormWithID:kFillFullFormId
+               paymentsResponse:kResponseGetUploadDetailsFailure
+                      errorCode:net::HTTP_OK
+                   forLocalSave:NO
+                     numStrikes:3];
+
+  // The bottom sheet should not appear.
+  GREYAssertFalse(
+      [self waitForUIElementToAppearWithMatcher:LocalBottomSheetTitleMatcher()],
+      @"Local save card bottomsheet should not show with 3 strikes.");
+
+  // The infobar banner should also not appear.
+  GREYAssertFalse(
+      [self waitForUIElementToAppearWithMatcher:LocalBannerLabelsMatcher()],
+      @"Local save card infobar banner should not show with 3 strikes.");
+}
+
 // Test local save bottomsheet doesn't show loading state after being accepted.
 - (void)testLocalSaveBottomSheetDoesNotShowLoading {
   [self fillAndSubmitFormWithID:kFillFullFormId
@@ -1245,8 +1351,7 @@ void FillAndSubmitXframeCreditCardForm() {
   GREYAssertEqual(0U, [AutofillAppInterface localCreditCount],
                   @"There should be no saved credit card.");
 
-  [ChromeEarlGrey
-      loadURL:web::test::HttpServer::MakeUrl(kCreditCardUploadForm)];
+  [self loadCreditCardUploadForm];
 
   // Set up the Google Payments server response.
   [AutofillAppInterface setPaymentsResponse:kResponseGetUploadDetailsFailure
@@ -1276,11 +1381,11 @@ void FillAndSubmitXframeCreditCardForm() {
       [self waitForUIElementToAppearWithMatcher:LocalBannerLabelsMatcher()],
       @"Local save card infobar failed to show.");
 
-  // Verify that the badge is displayed.
+  // Verify that the badge is not displayed.
   [[EarlGrey
       selectElementWithMatcher:grey_accessibilityID(
                                    kBadgeButtonSaveCardAccessibilityIdentifier)]
-      assertWithMatcher:grey_notNil()];
+      assertWithMatcher:grey_nil()];
 
   // Tap the save button.
   [[EarlGrey selectElementWithMatcher:LocalSaveButtonMatcher()]
@@ -1297,16 +1402,14 @@ void FillAndSubmitXframeCreditCardForm() {
                   @"Credit card should have been saved.");
 }
 
-// TODO(crbug.com/440644620): Find a solution to page loading flakes.
 // Tests that the save card flow via the infobar still works correctly when the
 // badge is removed.
-- (void)FLAKY_testInfobarWithoutBadge {
+- (void)testInfobarWithoutBadge {
   // Ensure there are no saved credit cards.
   GREYAssertEqual(0U, [AutofillAppInterface localCreditCount],
                   @"There should be no saved credit card.");
 
-  [ChromeEarlGrey
-      loadURL:web::test::HttpServer::MakeUrl(kCreditCardUploadForm)];
+  [self loadCreditCardUploadForm];
 
   // Set up the Google Payments server response.
   [AutofillAppInterface setPaymentsResponse:kResponseGetUploadDetailsFailure

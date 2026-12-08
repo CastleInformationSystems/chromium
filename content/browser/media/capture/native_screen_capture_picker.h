@@ -8,8 +8,10 @@
 #include <memory>
 
 #include "base/functional/callback.h"
-#include "base/memory/weak_ptr.h"
+#include "build/build_config.h"
+#include "content/public/browser/desktop_capture.h"
 #include "content/public/browser/desktop_media_id.h"
+
 #include "third_party/webrtc/modules/desktop_capture/desktop_capturer.h"
 
 namespace media {
@@ -21,6 +23,11 @@ namespace content {
 class NativeScreenCapturePicker {
  public:
   virtual ~NativeScreenCapturePicker() = default;
+
+#if BUILDFLAG(IS_MAC)
+  using GetApplicationAudioCaptureIdCallback = base::OnceCallback<void(
+      const std::optional<desktop_capture::ApplicationAudioCaptureId>&)>;
+#endif
 
   // Opens the picker dialog.
   // `type` is the type of the content capture (window/screen).
@@ -36,17 +43,24 @@ class NativeScreenCapturePicker {
       base::OnceCallback<void(DesktopMediaID::Id)> created_callback,
       base::OnceCallback<void(webrtc::DesktopCapturer::Source)> picker_callback,
       base::OnceClosure cancel_callback,
-      base::OnceClosure error_callback) = 0;
+      base::OnceClosure error_callback,
+      base::OnceCallback<void(DesktopMediaID::Id)> stop_audio_callback) = 0;
 
   // Closes the picker.
   virtual void Close(DesktopMediaID device_id) = 0;
+
+#if BUILDFLAG(IS_MAC)
+  // Resolves a picker session handle into its corresponding
+  // ApplicationAudioCaptureId.
+  virtual void GetApplicationAudioCaptureId(
+      DesktopMediaID::Id session_id,
+      GetApplicationAudioCaptureIdCallback callback) = 0;
+#endif
 
   // Creates a video capture device for a surface selected during a previous
   // call to Open.
   virtual std::unique_ptr<media::VideoCaptureDevice> CreateDevice(
       const DesktopMediaID& source) = 0;
-
-  virtual base::WeakPtr<NativeScreenCapturePicker> GetWeakPtr() = 0;
 };
 
 std::unique_ptr<NativeScreenCapturePicker>

@@ -17,9 +17,9 @@
 #include <vector>
 
 #include "base/base64url.h"
-#include "base/byte_count.h"
 #include "base/containers/circular_deque.h"
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -33,6 +33,7 @@
 #include "base/numerics/byte_conversions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/rand_util.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
@@ -45,17 +46,20 @@
 #include "net/base/backoff_entry.h"
 #include "net/base/completion_once_callback.h"
 #include "net/base/elements_upload_data_stream.h"
+#include "net/base/features.h"
 #include "net/base/idempotency.h"
 #include "net/base/io_buffer.h"
 #include "net/base/ip_address.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
 #include "net/base/upload_bytes_element_reader.h"
 #include "net/dns/dns_attempt.h"
 #include "net/dns/dns_config.h"
 #include "net/dns/dns_http_attempt.h"
 #include "net/dns/dns_names_util.h"
+#include "net/dns/dns_platform_attempt_factory.h"
 #include "net/dns/dns_query.h"
 #include "net/dns/dns_response.h"
 #include "net/dns/dns_response_result_extractor.h"
@@ -66,6 +70,7 @@
 #include "net/dns/dns_udp_tracker.h"
 #include "net/dns/dns_util.h"
 #include "net/dns/host_cache.h"
+#include "net/dns/host_resolver.h"
 #include "net/dns/host_resolver_internal_result.h"
 #include "net/dns/public/dns_over_https_config.h"
 #include "net/dns/public/dns_over_https_server_config.h"
@@ -122,7 +127,6 @@ void ConstructDnsHTTPAttempt(base::WeakPtr<ResolveContext> resolve_context,
                              const OptRecordRdata* opt_rdata,
                              std::vector<std::unique_ptr<DnsAttempt>>* attempts,
                              URLRequestContext* url_request_context,
-                             const IsolationInfo& isolation_info,
                              RequestPriority request_priority,
                              bool is_probe) {
   DCHECK(url_request_context);
@@ -144,8 +148,7 @@ void ConstructDnsHTTPAttempt(base::WeakPtr<ResolveContext> resolve_context,
   attempts->push_back(std::make_unique<DnsHTTPAttempt>(
       std::move(resolve_context), session, doh_server_index, std::move(query),
       doh_server.server_template(), gurl_without_parameters,
-      doh_server.use_post(), url_request_context, isolation_info,
-      request_priority, is_probe));
+      doh_server.use_post(), url_request_context, request_priority, is_probe));
 }
 
 // ----------------------------------------------------------------------------
@@ -276,8 +279,7 @@ class DnsOverHttpsProbeRunner : public DnsProbeRunner {
         context_->GetWeakPtr(), session_.get(), doh_server_index,
         formatted_probe_qname_, dns_protocol::kTypeA, /*opt_rdata=*/nullptr,
         &probe_stats->probe_attempts, context_->url_request_context(),
-        context_->isolation_info(), RequestPriority::DEFAULT_PRIORITY,
-        /*is_probe=*/true);
+        RequestPriority::DEFAULT_PRIORITY, /*is_probe=*/true);
 
     DnsAttempt* probe_attempt = probe_stats->probe_attempts.back().get();
     probe_attempt->Start(base::BindOnce(
@@ -299,7 +301,8 @@ class DnsOverHttpsProbeRunner : public DnsProbeRunner {
       if (rv != OK) {
         // The DoH probe queries don't go through the standard DnsAttempt path,
         // so the ServerStats have not been updated yet.
-        context_->RecordServerFailure(doh_server_index, /*is_doh_server=*/true,
+        context_->RecordServerFailure(doh_server_index,
+                                      DnsTransactionFactory::AttemptMode::kHttp,
                                       rv, session_.get());
         break;
       }
@@ -322,8 +325,10 @@ class DnsOverHttpsProbeRunner : public DnsProbeRunner {
             if (result->type() == HostResolverInternalResult::Type::kData &&
                 !result->AsData().endpoints().empty()) {
               context_->RecordServerSuccess(
-                  doh_server_index, /*is_doh_server=*/true, session_.get());
-              context_->RecordRtt(doh_server_index, /*is_doh_server=*/true,
+                  doh_server_index, DnsTransactionFactory::AttemptMode::kHttp,
+                  session_.get());
+              context_->RecordRtt(doh_server_index,
+                                  DnsTransactionFactory::AttemptMode::kHttp,
                                   base::TimeTicks::Now() - query_start_time, rv,
                                   session_.get());
               success = true;
@@ -340,7 +345,7 @@ class DnsOverHttpsProbeRunner : public DnsProbeRunner {
       }
       if (!success) {
         context_->RecordServerFailure(
-            doh_server_index, /*is_doh_server=*/true,
+            doh_server_index, DnsTransactionFactory::AttemptMode::kHttp,
             /*rv=*/ERR_DNS_SECURE_PROBE_RECORD_INVALID, session_.get());
       }
       break;
@@ -386,6 +391,7 @@ class DnsTransactionImpl final : public DnsTransaction {
       const OptRecordRdata* opt_rdata,
       DnsTransactionFactory::AttemptMode attempt_mode,
       SecureDnsMode secure_dns_mode,
+      handles::NetworkHandle target_network,
       ResolveContext* resolve_context,
       bool fast_timeout)
       : session_(session),
@@ -394,6 +400,7 @@ class DnsTransactionImpl final : public DnsTransaction {
         opt_rdata_(opt_rdata),
         attempt_mode_(attempt_mode),
         secure_dns_mode_(secure_dns_mode),
+        target_network_(target_network),
         fast_timeout_(fast_timeout),
         net_log_(NetLogWithSource::Make(NetLog::Get(),
                                         NetLogSourceType::DNS_TRANSACTION)),
@@ -413,6 +420,7 @@ class DnsTransactionImpl final : public DnsTransaction {
     if (!callback_.is_null()) {
       net_log_.EndEventWithNetErrorCode(NetLogEventType::DNS_TRANSACTION,
                                         ERR_ABORTED);
+      RecordLookupResult(ERR_ABORTED);
     }  // otherwise logged in DoCallback or Start
   }
 
@@ -433,6 +441,12 @@ class DnsTransactionImpl final : public DnsTransaction {
 
     callback_ = std::move(callback);
 
+    // Configure the timer to run on the prioritized task runner corresponding
+    // to this transaction's request priority. All subsequent fallback and
+    // timeout delay tasks scheduled by `timer_` will inherit this priority.
+    CHECK(!timer_.IsRunning());
+    timer_.SetTaskRunner(HostResolver::GetTaskRunner(request_priority_));
+
     net_log_.BeginEvent(NetLogEventType::DNS_TRANSACTION,
                         [&] { return NetLogStartParams(hostname_, qtype_); });
     time_from_start_ = std::make_unique<base::ElapsedTimer>();
@@ -447,14 +461,19 @@ class DnsTransactionImpl final : public DnsTransaction {
       // Clear all other non-completed attempts. They are no longer needed and
       // they may interfere with this posted result.
       ClearAttempts(result.attempt);
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&DnsTransactionImpl::DoCallback,
+      HostResolver::GetTaskRunner(request_priority_)
+          ->PostTask(FROM_HERE,
+                     base::BindOnce(&DnsTransactionImpl::DoCallback,
                                     weak_ptr_factory_.GetWeakPtr(), result));
     }
   }
 
   void SetRequestPriority(RequestPriority priority) override {
     request_priority_ = priority;
+  }
+
+  std::optional<DohResolutionDetails> GetDohResolutionDetails() const override {
+    return doh_details_;
   }
 
  private:
@@ -474,7 +493,8 @@ class DnsTransactionImpl final : public DnsTransaction {
     kTcpLowEntropy = 1,
     kTcpTruncationRetry = 2,
     kHttp = 3,
-    kMaxValue = kHttp,
+    kPlatform = 4,
+    kMaxValue = kPlatform,
   };
 
   // Prepares |qnames_| according to the DnsConfig.
@@ -512,7 +532,7 @@ class DnsTransactionImpl final : public DnsTransaction {
     for (const auto& suffix : config.search) {
       std::optional<std::vector<uint8_t>> qname =
           dns_names_util::DottedNameToNetwork(
-              hostname_ + "." + suffix,
+              base::StrCat({hostname_, ".", suffix}),
               /*require_valid_internet_hostname=*/true);
       // Ignore invalid (too long) combinations.
       if (!qname.has_value())
@@ -545,8 +565,14 @@ class DnsTransactionImpl final : public DnsTransaction {
 
     timer_.Stop();
 
+    if (result.rv == OK && result.attempt) {
+      doh_details_ = result.attempt->GetDohResolutionDetails();
+    }
+
     net_log_.EndEventWithNetErrorCode(NetLogEventType::DNS_TRANSACTION,
                                       result.rv);
+
+    RecordLookupResult(result.rv);
 
     std::move(callback_).Run(result.rv, response);
   }
@@ -554,6 +580,46 @@ class DnsTransactionImpl final : public DnsTransaction {
   void RecordAttemptUma(DnsAttemptType attempt_type) {
     UMA_HISTOGRAM_ENUMERATION("Net.DNS.DnsTransaction.AttemptType",
                               attempt_type);
+  }
+
+  void RecordLookupResult(int net_error) {
+    CHECK_NE(ERR_IO_PENDING, net_error);
+    std::string_view histogram_base;
+    switch (qtype_) {
+      case dns_protocol::kTypeA:
+        histogram_base = "Net.DNS.DnsTransaction.A.LookupResult";
+        break;
+      case dns_protocol::kTypeAAAA:
+        histogram_base = "Net.DNS.DnsTransaction.AAAA.LookupResult";
+        break;
+      case dns_protocol::kTypeHttps:
+        histogram_base = "Net.DNS.DnsTransaction.HTTPS.LookupResult";
+        break;
+      default:
+        // We currently only record results for A, AAAA, and HTTPS queries.
+        return;
+    }
+    net_error = -net_error;
+    base::UmaHistogramSparse(histogram_base, net_error);
+    switch (attempt_mode_) {
+      case DnsTransactionFactory::AttemptMode::kClassic:
+        base::UmaHistogramSparse(base::StrCat({histogram_base, ".Classic"}),
+                                 net_error);
+        if (had_tcp_retry_) {
+          base::UmaHistogramSparse(
+              base::StrCat({histogram_base, ".ClassicTruncatedAndTcpRetried"}),
+              net_error);
+        }
+        break;
+      case DnsTransactionFactory::AttemptMode::kHttp:
+        base::UmaHistogramSparse(base::StrCat({histogram_base, ".DoH"}),
+                                 net_error);
+        break;
+      case DnsTransactionFactory::AttemptMode::kPlatform:
+        base::UmaHistogramSparse(base::StrCat({histogram_base, ".Platform"}),
+                                 net_error);
+        break;
+    }
   }
 
   AttemptResult MakeAttempt() {
@@ -568,12 +634,21 @@ class DnsTransactionImpl final : public DnsTransaction {
       case DnsTransactionFactory::AttemptMode::kClassic:
         DCHECK_GT(config.nameservers.size(), 0u);
         return MakeClassicDnsAttempt();
+      case DnsTransactionFactory::AttemptMode::kPlatform:
+        return MakePlatformAttempt();
       default:
         NOTREACHED();
     }
   }
 
   AttemptResult MakeClassicDnsAttempt() {
+    // Currently only system resolvers support targeting a specific network.
+    // TODO(crbug.com/517832375): Reconsider this restriction, and support
+    // targeting a specific network for all values of
+    // DnsTransactionFactory::AttemptMode.
+    if (target_network_ != handles::kInvalidNetworkHandle) {
+      return AttemptResult(ERR_INVALID_ARGUMENT, nullptr);
+    }
     uint16_t id = session_->NextQueryId();
     std::unique_ptr<DnsQuery> query;
     if (attempts_.empty()) {
@@ -621,13 +696,13 @@ class DnsTransactionImpl final : public DnsTransaction {
         resolve_context_->url_request_context()
             ->GetNetworkSessionContext()
             ->client_socket_factory->CreateDatagramClientSocket(
-                DatagramSocket::RANDOM_BIND, net_log_.net_log(),
-                net_log_.source());
+                DatagramSocket::RANDOM_BIND, target_network_,
+                net_log_.net_log(), net_log_.source());
 
     attempts_.push_back(std::make_unique<DnsUDPAttempt>(
         server_index, std::move(socket), config.nameservers[server_index],
         std::move(query), session_->udp_tracker()));
-    ++attempts_count_;
+    ++attempts_count_for_current_name_;
 
     DnsAttempt* attempt = attempts_.back().get();
     net_log_.AddEventReferencingSource(NetLogEventType::DNS_TRANSACTION_ATTEMPT,
@@ -640,6 +715,13 @@ class DnsTransactionImpl final : public DnsTransaction {
   }
 
   AttemptResult MakeHTTPAttempt() {
+    // Currently only system resolvers support targeting a specific network.
+    // TODO(crbug.com/517832375): Reconsider this restriction, and support
+    // targeting a specific network for all values of
+    // DnsTransactionFactory::AttemptMode.
+    if (target_network_ != handles::kInvalidNetworkHandle) {
+      return AttemptResult(ERR_INVALID_ARGUMENT, nullptr);
+    }
     DCHECK_EQ(attempt_mode_, DnsTransactionFactory::AttemptMode::kHttp);
 
     size_t doh_server_index = dns_server_iterator_->GetNextAttemptIndex();
@@ -649,9 +731,8 @@ class DnsTransactionImpl final : public DnsTransaction {
                             doh_server_index, qnames_.front(), qtype_,
                             opt_rdata_, &attempts_,
                             resolve_context_->url_request_context(),
-                            resolve_context_->isolation_info(),
                             request_priority_, /*is_probe=*/false);
-    ++attempts_count_;
+    ++attempts_count_for_current_name_;
     DnsAttempt* attempt = attempts_.back().get();
     // Associate this attempt with the DoH request in NetLog.
     net_log_.AddEventReferencingSource(
@@ -715,15 +796,15 @@ class DnsTransactionImpl final : public DnsTransaction {
         resolve_context_->url_request_context()
             ->GetNetworkSessionContext()
             ->client_socket_factory->CreateTransportClientSocket(
-                AddressList(config.nameservers[server_index]), nullptr,
-                network_quality_estimator, net_log_.net_log(),
+                AddressList(config.nameservers[server_index]), target_network_,
+                nullptr, network_quality_estimator, net_log_.net_log(),
                 net_log_.source());
 
     uint32_t attempt_number = attempts_.size();
 
     attempts_.push_back(std::make_unique<DnsTCPAttempt>(
         server_index, std::move(socket), std::move(query)));
-    ++attempts_count_;
+    ++attempts_count_for_current_name_;
 
     DnsAttempt* attempt = attempts_.back().get();
     net_log_.AddEventReferencingSource(
@@ -745,6 +826,7 @@ class DnsTransactionImpl final : public DnsTransaction {
         dotted_qname.value_or("???MALFORMED_NAME???"));
 
     attempts_.clear();
+    attempts_count_for_current_name_ = 0;
     had_tcp_retry_ = false;
     switch (attempt_mode_) {
       case DnsTransactionFactory::AttemptMode::kHttp:
@@ -754,6 +836,12 @@ class DnsTransactionImpl final : public DnsTransaction {
       case DnsTransactionFactory::AttemptMode::kClassic:
         dns_server_iterator_ = resolve_context_->GetClassicDnsIterator(
             session_->config(), session_.get());
+        break;
+      case DnsTransactionFactory::AttemptMode::kPlatform:
+        dns_server_iterator_ = std::make_unique<PlatformDnsServerIterator>(
+            base::FeatureList::IsEnabled(features::kDnsPlatformFailFastAndRetry)
+                ? session_->config().attempts
+                : 1);
         break;
       default:
         NOTREACHED();
@@ -774,11 +862,9 @@ class DnsTransactionImpl final : public DnsTransaction {
     DCHECK_LT(attempt_number, attempts_.size());
     const DnsAttempt* attempt = attempts_[attempt_number].get();
     if (record_rtt && attempt->GetResponse()) {
-      resolve_context_->RecordRtt(
-          attempt->server_index(),
-          attempt_mode_ ==
-              DnsTransactionFactory::AttemptMode::kHttp /* is_doh_server */,
-          base::TimeTicks::Now() - start, rv, session_.get());
+      resolve_context_->RecordRtt(attempt->server_index(), attempt_mode_,
+                                  base::TimeTicks::Now() - start, rv,
+                                  session_.get());
     }
     if (callback_.is_null())
       return;
@@ -811,22 +897,16 @@ class DnsTransactionImpl final : public DnsTransaction {
 
       switch (result.rv) {
         case OK:
-          resolve_context_->RecordServerSuccess(
-              result.attempt->server_index(),
-              attempt_mode_ ==
-                  DnsTransactionFactory::AttemptMode::kHttp /* is_doh_server */,
-              session_.get());
+          resolve_context_->RecordServerSuccess(result.attempt->server_index(),
+                                                attempt_mode_, session_.get());
           net_log_.EndEventWithNetErrorCode(
               NetLogEventType::DNS_TRANSACTION_QUERY, result.rv);
           DCHECK(result.attempt);
           DCHECK(result.attempt->GetResponse());
           return result;
         case ERR_NAME_NOT_RESOLVED:
-          resolve_context_->RecordServerSuccess(
-              result.attempt->server_index(),
-              attempt_mode_ ==
-                  DnsTransactionFactory::AttemptMode::kHttp /* is_doh_server */,
-              session_.get());
+          resolve_context_->RecordServerSuccess(result.attempt->server_index(),
+                                                attempt_mode_, session_.get());
           net_log_.EndEventWithNetErrorCode(
               NetLogEventType::DNS_TRANSACTION_QUERY, result.rv);
           // Try next suffix. Check that qnames_ isn't already empty first,
@@ -847,10 +927,8 @@ class DnsTransactionImpl final : public DnsTransaction {
           if (result.attempt) {
             DCHECK(result.attempt == attempts_.back().get());
             resolve_context_->RecordServerFailure(
-                result.attempt->server_index(),
-                attempt_mode_ ==
-                    DnsTransactionFactory::AttemptMode::kHttp /* is_doh_server */,
-                result.rv, session_.get());
+                result.attempt->server_index(), attempt_mode_, result.rv,
+                session_.get());
           }
           if (MoreAttemptsAllowed()) {
             result = MakeAttempt();
@@ -866,6 +944,7 @@ class DnsTransactionImpl final : public DnsTransaction {
         case ERR_DNS_SERVER_REQUIRES_TCP:
           result = RetryUdpAttemptAsTcp(result.attempt);
           break;
+        case ERR_INVALID_ARGUMENT:
         case ERR_BLOCKED_BY_CLIENT:
           net_log_.EndEventWithNetErrorCode(
               NetLogEventType::DNS_TRANSACTION_QUERY, result.rv);
@@ -883,10 +962,8 @@ class DnsTransactionImpl final : public DnsTransaction {
           if (result.attempt == attempts_.back().get()) {
             timer_.Stop();
             resolve_context_->RecordServerFailure(
-                result.attempt->server_index(),
-                attempt_mode_ ==
-                    DnsTransactionFactory::AttemptMode::kHttp /* is_doh_server */,
-                result.rv, session_.get());
+                result.attempt->server_index(), attempt_mode_, result.rv,
+                session_.get());
 
             if (MoreAttemptsAllowed()) {
               result = MakeAttempt();
@@ -957,6 +1034,9 @@ class DnsTransactionImpl final : public DnsTransaction {
       case DnsTransactionFactory::AttemptMode::kClassic:
         timeout = resolve_context_->ClassicTransactionTimeout(session_.get());
         break;
+      case DnsTransactionFactory::AttemptMode::kPlatform:
+        timeout = resolve_context_->PlatformTransactionTimeout(session_.get());
+        break;
       default:
         NOTREACHED();
     }
@@ -971,12 +1051,46 @@ class DnsTransactionImpl final : public DnsTransaction {
     DoCallback(AttemptResult(ERR_DNS_TIMED_OUT, nullptr));
   }
 
+  AttemptResult MakePlatformAttempt() {
+    RecordAttemptUma(DnsAttemptType::kPlatform);
+    const size_t fallback_attempt_number = attempts_count_for_current_name_;
+    if (features::kDnsPlatformCancelPreviousAttemptOnRetry.Get()) {
+      ClearAttempts(/*leave_attempt=*/nullptr);
+    }
+    const size_t attempt_number = attempts_.size();
+    const size_t server_index = dns_server_iterator_->GetNextAttemptIndex();
+
+    attempts_.push_back(
+        resolve_context_->url_request_context()
+            ->dns_platform_attempt_factory()
+            ->CreateDnsPlatformAttempt(server_index, qnames_.front(), qtype_,
+                                       target_network_, net_log_));
+
+    ++attempts_count_for_current_name_;
+
+    DnsAttempt* attempt = attempts_.back().get();
+    const bool record_rtt =
+        base::FeatureList::IsEnabled(features::kDnsPlatformFailFastAndRetry);
+    int rv = attempt->Start(base::BindOnce(
+        &DnsTransactionImpl::OnAttemptComplete, base::Unretained(this),
+        attempt_number, record_rtt, base::TimeTicks::Now()));
+    if (rv == ERR_IO_PENDING) {
+      base::TimeDelta fallback_period =
+          resolve_context_->NextPlatformFallbackPeriod(
+              server_index, fallback_attempt_number, session_.get());
+      timer_.Start(FROM_HERE, fallback_period, this,
+                   &DnsTransactionImpl::OnFallbackPeriodExpired);
+    }
+    return AttemptResult(rv, attempt);
+  }
+
   scoped_refptr<DnsSession> session_;
   std::string hostname_;
   uint16_t qtype_;
   raw_ptr<const OptRecordRdata, DanglingUntriaged> opt_rdata_;
   const DnsTransactionFactory::AttemptMode attempt_mode_;
   const SecureDnsMode secure_dns_mode_;
+  const handles::NetworkHandle target_network_ = handles::kInvalidNetworkHandle;
   // Cleared in DoCallback.
   ResponseCallback callback_;
 
@@ -991,24 +1105,30 @@ class DnsTransactionImpl final : public DnsTransaction {
   base::circular_deque<std::vector<uint8_t>> qnames_;
   size_t qnames_initial_size_ = 0;
 
-  // List of attempts for the current name.
+  // List of attempts for the current name. Reset in StartQuery(). Note:
+  // if kDnsPlatformCancelPreviousAttemptOnRetry is enabled, kPlatform clears
+  // pending attempts in this list every time it makes a new attempt.
   std::vector<std::unique_ptr<DnsAttempt>> attempts_;
-  // Count of attempts, not reset when |attempts_| vector is cleared.
-  int attempts_count_ = 0;
+  // Count of attempts for the current name. Reset in StartQuery().
+  int attempts_count_for_current_name_ = 0;
 
   // Records when an attempt was retried via TCP due to a truncation error.
   bool had_tcp_retry_ = false;
-
-  // Iterator to get the index of the DNS server for each search query.
-  std::unique_ptr<DnsServerIterator> dns_server_iterator_;
 
   base::OneShotTimer timer_;
   std::unique_ptr<base::ElapsedTimer> time_from_start_;
 
   base::SafeRef<ResolveContext> resolve_context_;
+
+  // Iterator to get the index of the DNS server for each search query.
+  // Declared after `resolve_context_` so `resolve_context_` outlives the iterator.
+  std::unique_ptr<DnsServerIterator> dns_server_iterator_;
+
   RequestPriority request_priority_ = DEFAULT_PRIORITY;
 
   THREAD_CHECKER(thread_checker_);
+
+  std::optional<DohResolutionDetails> doh_details_;
 
   base::WeakPtrFactory<DnsTransactionImpl> weak_ptr_factory_{this};
 };
@@ -1029,14 +1149,15 @@ class DnsTransactionFactoryImpl : public DnsTransactionFactory {
       const NetLogWithSource& net_log,
       AttemptMode attempt_mode,
       SecureDnsMode secure_dns_mode,
+      handles::NetworkHandle target_network,
       ResolveContext* resolve_context,
       bool fast_timeout) override {
     return std::make_unique<DnsTransactionImpl>(
         session_.get(), std::move(hostname), qtype, net_log,
         // No factory-level EDNS option injection; per-transaction options are
         // passed through other call sites when needed.
-        /*opt_rdata=*/nullptr, attempt_mode, secure_dns_mode, resolve_context,
-        fast_timeout);
+        /*opt_rdata=*/nullptr, attempt_mode, secure_dns_mode, target_network,
+        resolve_context, fast_timeout);
   }
 
   std::unique_ptr<DnsProbeRunner> CreateDohProbeRunner(

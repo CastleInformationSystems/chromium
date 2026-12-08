@@ -12,16 +12,19 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/browser_features.h"
+#include "chrome/browser/infobars/infobar_features.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/contents_capture_border_view.h"
+#include "chrome/browser/ui/views/frame/contents_container_view.h"
+#include "chrome/browser/ui/views/infobars/confirm_infobar.h"
 #include "chrome/browser/ui/views/tab_sharing/tab_sharing_infobar.h"
 #include "chrome/browser/ui/views/tab_sharing/tab_sharing_test_utils.h"
 #include "chrome/common/chrome_features.h"
@@ -30,6 +33,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/infobars/content/content_infobar_manager.h"
+#include "components/infobars/core/confirm_infobar_delegate.h"
 #include "components/infobars/core/infobar.h"
 #include "components/url_formatter/elide_url.h"
 #include "components/vector_icons/vector_icons.h"
@@ -47,13 +51,25 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/image/image_unittest_util.h"
 #include "ui/views/controls/button/button_controller.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/chromeos/policy/dlp/dlp_content_tab_helper.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+#include "components/enterprise/buildflags/buildflags.h"
+
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+#include "base/strings/stringprintf.h"
+#include "chrome/browser/enterprise/data_protection/data_protection_features.h"
+#include "chrome/browser/profiles/profile.h"
+#include "components/enterprise/data_controls/core/browser/test_utils.h"
+#endif
 
 namespace {
 using ::testing::_;
@@ -61,45 +77,59 @@ using ::testing::Not;
 using TabSharingInfoBarButton =
     ::TabSharingInfoBarDelegate::TabSharingInfoBarButton;
 
-content::WebContents* GetWebContents(Browser* browser, int tab) {
-  return browser->tab_strip_model()->GetWebContentsAt(tab);
+constexpr int kNullTabIndex = -1;
+
+content::WebContents* GetWebContents(BrowserWindowInterface* browser, int tab) {
+  return browser->GetTabStripModel()->GetWebContentsAt(tab);
 }
 
-content::GlobalRenderFrameHostId GetGlobalId(Browser* browser, int tab) {
+content::GlobalRenderFrameHostId GetGlobalId(BrowserWindowInterface* browser,
+                                             int tab) {
   auto* const main_frame = GetWebContents(browser, tab)->GetPrimaryMainFrame();
   return main_frame ? main_frame->GetGlobalId()
                     : content::GlobalRenderFrameHostId();
 }
 
-infobars::ContentInfoBarManager* GetInfoBarManager(Browser* browser, int tab) {
+infobars::ContentInfoBarManager* GetInfoBarManager(
+    BrowserWindowInterface* browser,
+    int tab) {
   return infobars::ContentInfoBarManager::FromWebContents(
       GetWebContents(browser, tab));
 }
 
-TabSharingInfoBar* GetInfoBar(Browser* browser, int tab) {
-  return static_cast<TabSharingInfoBar*>(
-      GetInfoBarManager(browser, tab)->infobars()[0]);
+infobars::InfoBar* GetInfoBar(BrowserWindowInterface* browser, int tab) {
+  return GetInfoBarManager(browser, tab)->infobars()[0];
 }
 
-TabSharingInfoBarDelegate* GetDelegate(Browser* browser, int tab) {
+TabSharingInfoBarDelegate* GetDelegate(BrowserWindowInterface* browser,
+                                       int tab) {
   return static_cast<TabSharingInfoBarDelegate*>(
       GetInfoBar(browser, tab)->delegate());
+}
+
+const views::View* GetStatusMessageView(BrowserWindowInterface* browser,
+                                        int tab) {
+  infobars::InfoBar* infobar = GetInfoBar(browser, tab);
+  if (infobar->delegate()->AsConfirmInfoBarDelegate()) {
+    return static_cast<ConfirmInfoBar*>(infobar)->message_view_for_testing();
+  }
+  return static_cast<TabSharingInfoBar*>(infobar)
+      ->GetStatusMessageViewForTesting();
 }
 
 std::u16string GetInfoText(const TabSharingStatusMessageView& info_view) {
   std::u16string text;
   for (views::View* view : info_view.children()) {
     if (std::optional<std::u16string_view> button_or_label_text =
-            GetButtonOrLabelText(*view)) {
+            GetTabSharingButtonOrLabelText(*view)) {
       text += *button_or_label_text;
     }
   }
   return text;
 }
 
-std::u16string GetInfobarMessageText(Browser* browser, int tab) {
-  const views::View& view =
-      *GetInfoBar(browser, tab)->GetStatusMessageViewForTesting();
+std::u16string GetInfobarMessageText(BrowserWindowInterface* browser, int tab) {
+  const views::View& view = *GetStatusMessageView(browser, tab);
   if (view.GetClassName() == "Label") {
     return std::u16string(static_cast<const views::Label&>(view).GetText());
   } else if (view.GetClassName() == "TabSharingStatusMessageView") {
@@ -108,9 +138,10 @@ std::u16string GetInfobarMessageText(Browser* browser, int tab) {
   NOTREACHED();
 }
 
-std::vector<views::MdTextButton*> GetMessageLinks(Browser* browser, int tab) {
-  const views::View& status_message_view =
-      *GetInfoBar(browser, tab)->GetStatusMessageViewForTesting();
+std::vector<views::MdTextButton*> GetMessageLinks(
+    BrowserWindowInterface* browser,
+    int tab) {
+  const views::View& status_message_view = *GetStatusMessageView(browser, tab);
   CHECK_EQ(status_message_view.GetClassName(), "TabSharingStatusMessageView");
 
   std::vector<views::MdTextButton*> buttons;
@@ -122,70 +153,106 @@ std::vector<views::MdTextButton*> GetMessageLinks(Browser* browser, int tab) {
   return buttons;
 }
 
-bool HasShareThisTabInsteadButton(Browser* browser, int tab) {
+bool HasShareThisTabInsteadButton(BrowserWindowInterface* browser, int tab) {
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    return confirm_delegate->GetButtons() &
+           ConfirmInfoBarDelegate::BUTTON_CANCEL;
+  }
   return GetDelegate(browser, tab)->GetButtons() &
          TabSharingInfoBarButton::kShareThisTabInstead;
 }
 
-std::u16string GetShareThisTabInsteadButtonLabel(Browser* browser, int tab) {
+std::u16string GetShareThisTabInsteadButtonLabel(
+    BrowserWindowInterface* browser,
+    int tab) {
   DCHECK(HasShareThisTabInsteadButton(browser, tab));  // Test error otherwise.
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    return confirm_delegate->GetButtonLabel(
+        ConfirmInfoBarDelegate::BUTTON_CANCEL);
+  }
   return GetDelegate(browser, tab)
       ->GetButtonLabel(TabSharingInfoBarButton::kShareThisTabInstead);
 }
 
-ui::ImageModel GetShareThisTabInsteadButtonImage(Browser* browser, int tab) {
+ui::ImageModel GetShareThisTabInsteadButtonImage(
+    BrowserWindowInterface* browser,
+    int tab) {
   DCHECK(HasShareThisTabInsteadButton(browser, tab));  // Test error otherwise.
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    return confirm_delegate->GetButtonImage(
+        ConfirmInfoBarDelegate::BUTTON_CANCEL);
+  }
   return GetDelegate(browser, tab)
       ->GetButtonImage(TabSharingInfoBarButton::kShareThisTabInstead);
 }
 
-bool ShareThisTabInsteadButtonIsEnabled(Browser* browser, int tab) {
+bool ShareThisTabInsteadButtonIsEnabled(BrowserWindowInterface* browser,
+                                        int tab) {
   DCHECK(HasShareThisTabInsteadButton(browser, tab));  // Test error otherwise.
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    return confirm_delegate->GetButtonEnabled(
+        ConfirmInfoBarDelegate::BUTTON_CANCEL);
+  }
   return GetDelegate(browser, tab)
       ->IsButtonEnabled(TabSharingInfoBarButton::kShareThisTabInstead);
 }
 
-bool HasQuickNavButton(Browser* browser, int tab) {
-  return GetDelegate(browser, tab)->GetButtons() &
-         TabSharingInfoBarButton::kQuickNav;
+void ClickShareThisTabInsteadButton(BrowserWindowInterface* browser, int tab) {
+  DCHECK(HasShareThisTabInsteadButton(browser, tab));
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    confirm_delegate->Cancel();
+    return;
+  }
+  GetDelegate(browser, tab)->ShareThisTabInstead();
 }
 
-std::u16string GetQuickNavButtonLabel(Browser* browser, int tab) {
-  DCHECK(HasQuickNavButton(browser, tab));  // Test error otherwise.
-  return GetDelegate(browser, tab)
-      ->GetButtonLabel(TabSharingInfoBarButton::kQuickNav);
-}
-
-bool HasCscIndicatorButton(Browser* browser, int tab) {
+bool HasCscIndicatorButton(BrowserWindowInterface* browser, int tab) {
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    return confirm_delegate->GetButtons() &
+           ConfirmInfoBarDelegate::BUTTON_EXTRA;
+  }
   return GetDelegate(browser, tab)->GetButtons() &
          TabSharingInfoBarButton::kCapturedSurfaceControlIndicator;
 }
 
-std::u16string GetCscIndicatorButtonLabel(Browser* browser, int tab) {
+std::u16string GetCscIndicatorButtonLabel(BrowserWindowInterface* browser,
+                                          int tab) {
   DCHECK(HasCscIndicatorButton(browser, tab));  // Test error otherwise.
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    return confirm_delegate->GetButtonLabel(
+        ConfirmInfoBarDelegate::BUTTON_EXTRA);
+  }
   return GetDelegate(browser, tab)
       ->GetButtonLabel(
           TabSharingInfoBarButton::kCapturedSurfaceControlIndicator);
 }
 
-ui::ImageModel GetCscIndicatorButtonImage(Browser* browser, int tab) {
+ui::ImageModel GetCscIndicatorButtonImage(BrowserWindowInterface* browser,
+                                          int tab) {
   DCHECK(HasCscIndicatorButton(browser, tab));  // Test error otherwise.
+  if (auto* confirm_delegate =
+          GetInfoBar(browser, tab)->delegate()->AsConfirmInfoBarDelegate()) {
+    EXPECT_FALSE(confirm_delegate->ShouldUseTextColorForButtonIcon(
+        ConfirmInfoBarDelegate::BUTTON_EXTRA));
+    return static_cast<ConfirmInfoBar*>(GetInfoBar(browser, tab))
+        ->extra_button_for_testing()
+        ->GetImageModel(views::Button::STATE_NORMAL)
+        .value_or(ui::ImageModel());
+  }
   return GetDelegate(browser, tab)
       ->GetButtonImage(
           TabSharingInfoBarButton::kCapturedSurfaceControlIndicator);
 }
 
-std::u16string GetExpectedSwitchToMessage(Browser* browser, int tab) {
-  content::RenderFrameHost* const rfh =
-      GetWebContents(browser, tab)->GetPrimaryMainFrame();
-  return l10n_util::GetStringFUTF16(
-      IDS_TAB_SHARING_INFOBAR_SWITCH_TO_BUTTON,
-      url_formatter::FormatOriginForSecurityDisplay(
-          rfh->GetLastCommittedOrigin(),
-          url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS));
-}
-
-content::DesktopMediaID GetDesktopMediaID(Browser* browser, int tab) {
+content::DesktopMediaID GetDesktopMediaID(BrowserWindowInterface* browser,
+                                          int tab) {
   content::RenderFrameHost* main_frame =
       GetWebContents(browser, tab)->GetPrimaryMainFrame();
   return content::DesktopMediaID(
@@ -196,10 +263,17 @@ content::DesktopMediaID GetDesktopMediaID(Browser* browser, int tab) {
           main_frame->GetRoutingID()));
 }
 
-views::Widget* GetContentsBorder(Browser* browser) {
-  return BrowserView::GetBrowserViewForBrowser(browser)
-      ->GetActiveContentsContainerView()
-      ->capture_contents_border_widget();
+ContentsCaptureBorderView* GetContentsBorder(BrowserWindowInterface* browser,
+                                             int tab_index = kNullTabIndex) {
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+  if (tab_index == kNullTabIndex) {
+    return browser_view->GetActiveContentsContainerView()
+        ->capture_contents_border_view();
+  }
+  return browser_view
+      ->GetContentsContainerViewFor(
+          browser->GetTabStripModel()->GetWebContentsAt(tab_index))
+      ->capture_contents_border_view();
 }
 
 scoped_refptr<MediaStreamCaptureIndicator> GetCaptureIndicator() {
@@ -207,21 +281,19 @@ scoped_refptr<MediaStreamCaptureIndicator> GetCaptureIndicator() {
       ->GetMediaStreamCaptureIndicator();
 }
 
-void ActivateTab(Browser* browser, int tab) {
-  browser->tab_strip_model()->ActivateTabAt(
+void ActivateTab(BrowserWindowInterface* browser, int tab) {
+  browser->GetTabStripModel()->ActivateTabAt(
       tab, TabStripUserGestureDetails(
                TabStripUserGestureDetails::GestureType::kMouse));
   base::RunLoop().RunUntilIdle();
 }
 
-bool IsActive(Browser* browser, int tab) {
-  return browser->tab_strip_model()->GetActiveWebContents() ==
+bool IsActive(BrowserWindowInterface* browser, int tab) {
+  return browser->GetTabStripModel()->GetActiveWebContents() ==
          GetWebContents(browser, tab);
 }
 
-constexpr int kNullTabIndex = -1;
 const std::u16string kShareThisTabInsteadMessage = u"Share this tab instead";
-const std::u16string kViewTabMessage = u"View tab:";
 
 #if BUILDFLAG(IS_CHROMEOS)
 const policy::DlpContentRestrictionSet kEmptyRestrictionSet;
@@ -234,35 +306,37 @@ const policy::DlpContentRestrictionSet kScreenshareRestrictionSet(
 
 class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
  public:
-  struct Features {
-    bool enable_tab_capture_infobar_links;
-  };
-
-  explicit TabSharingUIViewsBrowserTestBase(Features features)
-      : enable_tab_capture_infobar_links_(
-            features.enable_tab_capture_infobar_links) {
+  explicit TabSharingUIViewsBrowserTestBase(
+      bool use_centralized_infobar = false) {
     // TODO(crbug.com/40248833): Use HTTPS URLs in tests to avoid having to
     // disable kHttpsUpgrades feature.
-    features_.InitWithFeatureStates({{features::kHttpsUpgrades, false},
-                                     {features::kTabCaptureInfobarLinks,
-                                      enable_tab_capture_infobar_links_}});
+    if (use_centralized_infobar) {
+      features_.InitWithFeaturesAndParameters(
+          {{infobars::kCentralizedInfoBarFramework,
+            {{"MigratedTabSharing", "true"}}}},
+          {features::kHttpsUpgrades});
+    } else {
+      features_.InitWithFeatures({}, {features::kHttpsUpgrades,
+                                      infobars::kCentralizedInfoBarFramework});
+    }
   }
 
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
-    DCHECK_EQ(browser()->tab_strip_model()->count(), 1);
+    DCHECK_EQ(browser()->GetTabStripModel()->count(), 1);
     embedded_test_server()->ServeFilesFromSourceDirectory("chrome/test/data");
     host_resolver()->AddRule("*", "127.0.0.1");
   }
 
-  Browser* CreateBrowser(Profile* profile) {
-    Browser* const browser = InProcessBrowserTest::CreateBrowser(profile);
-    TabStripModel* const tab_strip_model = browser->tab_strip_model();
+  BrowserWindowInterface* CreateBrowser(Profile* profile) {
+    BrowserWindowInterface* const browser =
+        InProcessBrowserTest::CreateBrowser(profile);
+    TabStripModel* const tab_strip_model = browser->GetTabStripModel();
     EXPECT_EQ(tab_strip_model->count(), 1);  // Treat as an assertion.
     return browser;
   }
 
-  void CreateUiAndStartSharing(Browser* browser,
+  void CreateUiAndStartSharing(BrowserWindowInterface* browser,
                                int capturing_tab,
                                int captured_tab) {
     // Explicitly activate the shared tab in testing.
@@ -286,7 +360,7 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
   }
 
   struct UiExpectations {
-    raw_ptr<Browser> browser;
+    raw_ptr<BrowserWindowInterface> browser;
     int capturing_tab;
     int captured_tab;
     size_t infobar_count = 1;
@@ -302,7 +376,7 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
   // |kNullTabIndex| for |captured_tab| to indicate the shared tab is
   // not in |browser|.
   void VerifyUi(const UiExpectations& expectations) {
-    Browser* const browser = expectations.browser;
+    BrowserWindowInterface* const browser = expectations.browser;
     const int capturing_tab = expectations.capturing_tab;
     const int captured_tab = expectations.captured_tab;
     const size_t infobar_count = expectations.infobar_count;
@@ -318,10 +392,8 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
     DCHECK((capturing_tab != kNullTabIndex && captured_tab != kNullTabIndex) ||
            (capturing_tab == kNullTabIndex && captured_tab == kNullTabIndex));
 
-    views::Widget* contents_border = GetContentsBorder(browser);
-    EXPECT_EQ(has_border, contents_border != nullptr);
     auto capture_indicator = GetCaptureIndicator();
-    for (int i = 0; i < browser->tab_strip_model()->count(); ++i) {
+    for (int i = 0; i < browser->GetTabStripModel()->count(); ++i) {
       // All tabs have |infobar_count| tab sharing infobars.
       infobars::ContentInfoBarManager* infobar_manager =
           GetInfoBarManager(browser, i);
@@ -334,14 +406,18 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
       // Content border is only visible on the shared tab.
       if (has_border) {
         ActivateTab(browser, i);
-        EXPECT_EQ(i == captured_tab, contents_border->IsVisible());
+        ContentsCaptureBorderView* contents_border =
+            GetContentsBorder(browser, i);
+        EXPECT_TRUE(base::test::RunUntil([&]() {
+          return (i == captured_tab) == contents_border->GetVisible();
+        }));
 
         // The contents border should surround the contents container view
         BrowserView* const browser_view =
             BrowserView::GetBrowserViewForBrowser(browser);
         content::WebContents* const web_contents =
-            browser->tab_strip_model()->GetWebContentsAt(i);
-        EXPECT_EQ(contents_border->GetWindowBoundsInScreen(),
+            browser->GetTabStripModel()->GetWebContentsAt(i);
+        EXPECT_EQ(contents_border->GetBoundsInScreen(),
                   browser_view->GetContentsContainerViewFor(web_contents)
                       ->GetBoundsInScreen());
       }
@@ -356,9 +432,6 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
         EXPECT_FALSE(HasCscIndicatorButton(browser, i));
       } else if (i == capturing_tab) {
         // Capturing-tab's infobar.
-        ASSERT_TRUE(HasQuickNavButton(browser, i));
-        EXPECT_EQ(GetQuickNavButtonLabel(browser, i),
-                  GetExpectedSwitchToMessage(browser, captured_tab));
         EXPECT_EQ(HasCscIndicatorButton(browser, i),
                   has_captured_surface_control_indicator);
         if (HasCscIndicatorButton(browser, i)) {
@@ -368,14 +441,14 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
                   IDS_TAB_SHARING_INFOBAR_CAPTURED_SURFACE_CONTROL_PERMISSION_BUTTON));
           EXPECT_EQ(GetCscIndicatorButtonImage(browser, i),
                     ui::ImageModel::FromVectorIcon(
-                        vector_icons::kTouchpadMouseIcon, ui::kColorSysPrimary,
+                        features::IsRoundedIconsEnabled()
+                            ? vector_icons::kTouchpadMouseIcon
+                            : vector_icons::kTouchpadMouseOldIcon,
+                        ui::kColorSysPrimary,
                         /*icon_size=*/16));
         }
       } else if (i == captured_tab) {
         // Captured-tab's infobar.
-        ASSERT_TRUE(HasQuickNavButton(browser, i));
-        EXPECT_EQ(GetQuickNavButtonLabel(browser, i),
-                  GetExpectedSwitchToMessage(browser, capturing_tab));
         EXPECT_FALSE(HasCscIndicatorButton(browser, i));
       } else if (infobar_manager->infobars().size() > 0) {
         // Any other infobar.
@@ -392,15 +465,15 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
     }
   }
 
-  void AddTab(Browser* browser, const GURL& url) {
-    const int next_index = browser->tab_strip_model()->count();
+  void AddTab(BrowserWindowInterface* browser, const GURL& url) {
+    const int next_index = browser->GetTabStripModel()->count();
     ASSERT_TRUE(AddTabAtIndexToBrowser(browser, next_index, url,
                                        ui::PAGE_TRANSITION_LINK, true));
   }
 
-  void AddTabs(Browser* browser, int tab_count) {
+  void AddTabs(BrowserWindowInterface* browser, int tab_count) {
     for (int i = 0; i < tab_count; ++i) {
-      AddTab(browser, GURL(chrome::kChromeUINewTabURL));
+      AddTab(browser, chrome::ChromeUINewTabURLAsGURL());
     }
 
     base::RunLoop().RunUntilIdle();
@@ -425,24 +498,27 @@ class TabSharingUIViewsBrowserTestBase : public InProcessBrowserTest {
 
  private:
   base::test::ScopedFeatureList features_;
-  const bool enable_tab_capture_infobar_links_;
   std::unique_ptr<TabSharingUI> tab_sharing_ui_;
 };
 
-class TabSharingUIViewsBrowserTest
-    : public TabSharingUIViewsBrowserTestBase,
-      public ::testing::WithParamInterface<bool> {
+class TabSharingUIViewsBrowserTest : public TabSharingUIViewsBrowserTestBase,
+                                     public testing::WithParamInterface<bool> {
  public:
   TabSharingUIViewsBrowserTest()
-      : TabSharingUIViewsBrowserTestBase(
-            {.enable_tab_capture_infobar_links = GetParam()}) {}
+      : TabSharingUIViewsBrowserTestBase(GetParam()) {}
 };
 
-INSTANTIATE_TEST_SUITE_P(All, TabSharingUIViewsBrowserTest, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(All,
+                         TabSharingUIViewsBrowserTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "MigratedInfobar"
+                                             : "LegacyInfobar";
+                         });
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, StartSharing) {
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
 
   // Test that before sharing there are no infobars, content border or tab
   // capture indicator.
@@ -467,7 +543,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, StartSharing) {
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, SwitchSharedTab) {
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
   CreateUiAndStartSharing(browser(), /*capturing_tab=*/0, /*captured_tab=*/1);
 
   // Share a different tab.
@@ -482,7 +558,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, SwitchSharedTab) {
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, StopSharing) {
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
   CreateUiAndStartSharing(browser(), /*capturing_tab=*/0, /*captured_tab=*/1);
 
   tab_sharing_ui_views()->StopSharing("reason");
@@ -497,12 +573,12 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, StopSharing) {
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, CloseTab) {
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
   CreateUiAndStartSharing(browser(), /*capturing_tab=*/0, /*captured_tab=*/1);
 
   // Close a tab different than the shared one and wait until it's actually
   // closed, then test that the UI has not changed.
-  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  TabStripModel* tab_strip_model = browser()->GetTabStripModel();
   content::WebContentsDestroyedWatcher tab_2_destroyed_watcher(
       tab_strip_model->GetWebContentsAt(2));
   tab_strip_model->CloseWebContentsAt(2, TabCloseTypes::CLOSE_NONE);
@@ -524,9 +600,9 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, CloseTab) {
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
                        BorderWidgetShouldCloseWhenBrowserCloses) {
-  Browser* new_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* new_browser = CreateBrowser(browser()->GetProfile());
   AddTabs(new_browser, 2);
-  ASSERT_EQ(new_browser->tab_strip_model()->count(), 3);
+  ASSERT_EQ(new_browser->GetTabStripModel()->count(), 3);
   CreateUiAndStartSharing(new_browser, /*capturing_tab=*/0, /*captured_tab=*/1);
 
   // Share a different tab.
@@ -539,23 +615,29 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
       .browser = new_browser, .capturing_tab = 0, .captured_tab = 2});
 
 #if !BUILDFLAG(IS_CHROMEOS)
-  auto contents_border_weakptr = GetContentsBorder(new_browser)->GetWeakPtr();
+  views::ViewTracker contents_border_tracker(GetContentsBorder(new_browser, 2));
   CloseBrowserSynchronously(new_browser);
-  EXPECT_FALSE(contents_border_weakptr);
+  EXPECT_EQ(contents_border_tracker.view(), nullptr);
 #endif
 }
 
+// TODO(b/564471336): Test is flaky on Mac.
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_CloseTabInIncognitoBrowser DISABLED_CloseTabInIncognitoBrowser
+#else
+#define MAYBE_CloseTabInIncognitoBrowser CloseTabInIncognitoBrowser
+#endif
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
-                       CloseTabInIncognitoBrowser) {
+                       MAYBE_CloseTabInIncognitoBrowser) {
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
 
   // Start sharing a tab in an incognito browser.
-  Browser* incognito_browser = CreateIncognitoBrowser();
-  DCHECK_EQ(incognito_browser->tab_strip_model()->count(), 1);
+  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
+  DCHECK_EQ(incognito_browser->GetTabStripModel()->count(), 1);
 
   AddTabs(incognito_browser, 3);
-  ASSERT_EQ(incognito_browser->tab_strip_model()->count(), 4);
+  ASSERT_EQ(incognito_browser->GetTabStripModel()->count(), 4);
   CreateUiAndStartSharing(incognito_browser, /*capturing_tab=*/0,
                           /*captured_tab=*/1);
   VerifyUi(UiExpectations{
@@ -571,7 +653,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   // Close a tab different than the shared one and test that the UI has not
   // changed.
-  TabStripModel* tab_strip_model = incognito_browser->tab_strip_model();
+  TabStripModel* tab_strip_model = incognito_browser->GetTabStripModel();
   tab_strip_model->CloseWebContentsAt(2, TabCloseTypes::CLOSE_NONE);
   VerifyUi(UiExpectations{
       .browser = incognito_browser, .capturing_tab = 0, .captured_tab = 1});
@@ -586,7 +668,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   // Close the shared tab in the incognito browser and test that the UI is
   // removed.
-  incognito_browser->tab_strip_model()->CloseWebContentsAt(
+  incognito_browser->GetTabStripModel()->CloseWebContentsAt(
       1, TabCloseTypes::CLOSE_NONE);
   VerifyUi(UiExpectations{.browser = incognito_browser,
                           .capturing_tab = kNullTabIndex,
@@ -604,7 +686,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, KillTab) {
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
   CreateUiAndStartSharing(browser(), /*capturing_tab=*/1, /*captured_tab=*/2);
 
   // Kill a tab different than the shared one.
@@ -627,7 +709,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, KillTab) {
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, KillSharedTab) {
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
   CreateUiAndStartSharing(browser(), /*capturing_tab=*/0, /*captured_tab=*/1);
 
   // Kill the shared tab.
@@ -650,7 +732,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest, KillSharedTab) {
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
                        InfobarLabelUpdatedOnNavigation) {
   AddTabs(browser(), 1);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 2);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 2);
 
   constexpr int kCapturingTab = 0;
   constexpr int kCapturedTab = 1;
@@ -679,7 +761,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   // Set up a tab-capture session.
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
 
   CreateUiAndStartSharing(browser(), kCapturingTab, kCapturedTab);
 
@@ -706,7 +788,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   // Set up a tab-capture session.
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
 
   CreateUiAndStartSharing(browser(), kCapturingTab, kCapturedTab);
 
@@ -714,7 +796,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
   // the source-change.
   EXPECT_CALL(*this,
               OnSourceChange(_, /*captured_surface_control_active=*/false));
-  GetDelegate(browser(), kOtherTab)->ShareThisTabInstead();
+  ClickShareThisTabInsteadButton(browser(), kOtherTab);
 }
 
 IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
@@ -725,7 +807,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   // Set up a tab-capture session.
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
 
   CreateUiAndStartSharing(browser(), kCapturingTab, kCapturedTab);
 
@@ -734,7 +816,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   EXPECT_CALL(*this,
               OnSourceChange(_, /*captured_surface_control_active=*/true));
-  GetDelegate(browser(), kOtherTab)->ShareThisTabInstead();
+  ClickShareThisTabInsteadButton(browser(), kOtherTab);
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -760,7 +842,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   // Start actual test
   AddTabs(browser(), 2);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
 
   // Create UI and start sharing the tab at index 1.
   CreateUiAndStartSharing(browser(), /*capturing_tab=*/0, /*captured_tab=*/1);
@@ -778,7 +860,7 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
   constexpr int kRestrictedTab = 2;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(kRestrictedTab);
+      browser()->GetTabStripModel()->GetWebContentsAt(kRestrictedTab);
   // Navigate to restricted URL.
   ASSERT_TRUE(content::NavigateToURL(web_contents, kUrlRestricted));
 
@@ -809,11 +891,10 @@ IN_PROC_BROWSER_TEST_P(TabSharingUIViewsBrowserTest,
 
 class TabSharingMessageLinksBrowserTest
     : public TabSharingUIViewsBrowserTestBase,
-      public ::testing::WithParamInterface<bool> {
+      public testing::WithParamInterface<bool> {
  public:
   TabSharingMessageLinksBrowserTest()
-      : TabSharingUIViewsBrowserTestBase(
-            {.enable_tab_capture_infobar_links = true}) {}
+      : TabSharingUIViewsBrowserTestBase(GetParam()) {}
 
   void SetUpOnMainThread() override {
     TabSharingUIViewsBrowserTestBase::SetUpOnMainThread();
@@ -821,22 +902,26 @@ class TabSharingMessageLinksBrowserTest
     // for the capturee and a third-party tab.
     AddTab(browser(), kCapturedTabUrl);
     AddTab(browser(), kOtherTabUrl);
-    ASSERT_EQ(browser()->tab_strip_model()->count(), 3);
+    ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
   }
 
  protected:
   const int kCapturingTab = 0;
   const int kCapturedTab = 1;
   const int kOtherTab = 2;
-  const GURL kCapturedTabUrl = GURL(chrome::kChromeUINewTabURL);
+  const GURL kCapturedTabUrl = chrome::ChromeUINewTabURLAsGURL();
   const GURL kOtherTabUrl = GURL(chrome::kChromeUIAboutURL);
   const std::string kCapturingTabLinkText = "capturer.com";
   const std::string kCapturedTabLinkText = "chrome://new-tab-page";
 };
 
-INSTANTIATE_TEST_SUITE_P(,
+INSTANTIATE_TEST_SUITE_P(All,
                          TabSharingMessageLinksBrowserTest,
-                         ::testing::Bool());
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "MigratedInfobar"
+                                             : "LegacyInfobar";
+                         });
 
 IN_PROC_BROWSER_TEST_P(TabSharingMessageLinksBrowserTest,
                        ClickingOnLinkInCapturingTabActivatesCapturedTab) {
@@ -900,9 +985,21 @@ IN_PROC_BROWSER_TEST_P(TabSharingMessageLinksBrowserTest,
   EXPECT_TRUE(IsActive(browser(), kCapturingTab));
 }
 
-class MultipleTabSharingUIViewsBrowserTest : public InProcessBrowserTest {
+class MultipleTabSharingUIViewsBrowserTest
+    : public InProcessBrowserTest,
+      public testing::WithParamInterface<bool> {
  public:
-  void CreateUIsAndStartSharing(Browser* browser,
+  MultipleTabSharingUIViewsBrowserTest() {
+    if (GetParam()) {
+      features_.InitAndEnableFeatureWithParameters(
+          infobars::kCentralizedInfoBarFramework,
+          {{"MigratedTabSharing", "true"}});
+    } else {
+      features_.InitAndDisableFeature(infobars::kCentralizedInfoBarFramework);
+    }
+  }
+
+  void CreateUIsAndStartSharing(BrowserWindowInterface* browser,
                                 int capturing_tab,
                                 int captured_tab_first,
                                 int captured_tab_last = -1) {
@@ -929,25 +1026,34 @@ class MultipleTabSharingUIViewsBrowserTest : public InProcessBrowserTest {
     return static_cast<TabSharingUIViews*>(tab_sharing_ui_views_[i].get());
   }
 
-  void AddTabs(Browser* browser, int tab_count) {
+  void AddTabs(BrowserWindowInterface* browser, int tab_count) {
     for (int i = 0; i < tab_count; ++i) {
       AddBlankTabAndShow(browser);
     }
   }
 
  private:
+  base::test::ScopedFeatureList features_;
   std::vector<std::unique_ptr<TabSharingUI>> tab_sharing_ui_views_;
 };
 
-IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest, VerifyUi) {
+INSTANTIATE_TEST_SUITE_P(All,
+                         MultipleTabSharingUIViewsBrowserTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "MigratedInfobar"
+                                             : "LegacyInfobar";
+                         });
+
+IN_PROC_BROWSER_TEST_P(MultipleTabSharingUIViewsBrowserTest, VerifyUi) {
   AddTabs(browser(), 3);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 4);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 4);
   CreateUIsAndStartSharing(browser(), /*capturing_tab=*/0,
                            /*captured_tab_first=*/1, /*captured_tab_last=*/3);
 
   // Check that all tabs have 3 infobars corresponding to the 3 sharing
   // sessions.
-  int tab_count = browser()->tab_strip_model()->count();
+  int tab_count = browser()->GetTabStripModel()->count();
   for (int i = 0; i < tab_count; ++i) {
     EXPECT_EQ(3u, GetInfoBarManager(browser(), i)->infobars().size());
   }
@@ -960,23 +1066,23 @@ IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest, VerifyUi) {
   }
 
 #if !BUILDFLAG(IS_CHROMEOS)
-  views::Widget* contents_border = GetContentsBorder(browser());
+  ContentsCaptureBorderView* contents_border = GetContentsBorder(browser());
   // The capturing tab, which is not itself being captured, does not have
   // the contents-border.
   ActivateTab(browser(), 0);
-  EXPECT_FALSE(contents_border->IsVisible());
+  EXPECT_FALSE(contents_border->GetVisible());
   // All other tabs are being captured, and therefore have a visible
   // contents-borders whenever they themselves (the tabs) are visible.
   for (int i = 1; i < tab_count; ++i) {
     ActivateTab(browser(), i);
-    ASSERT_TRUE(contents_border->IsVisible());
+    ASSERT_TRUE(contents_border->GetVisible());
   }
 #endif
 }
 
-IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest, StopSharing) {
+IN_PROC_BROWSER_TEST_P(MultipleTabSharingUIViewsBrowserTest, StopSharing) {
   AddTabs(browser(), 3);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 4);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 4);
   CreateUIsAndStartSharing(browser(), /*capturing_tab=*/0,
                            /*captured_tab_first=*/1, /*captured_tab_last=*/3);
 
@@ -984,21 +1090,21 @@ IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest, StopSharing) {
   size_t shared_tab_count = 3;
   while (shared_tab_count) {
     tab_sharing_ui_views(--shared_tab_count)->StopSharing("reason");
-    for (int j = 0; j < browser()->tab_strip_model()->count(); ++j) {
+    for (int j = 0; j < browser()->GetTabStripModel()->count(); ++j) {
       ASSERT_EQ(shared_tab_count,
                 GetInfoBarManager(browser(), j)->infobars().size());
     }
   }
 }
 
-IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest, CloseTabs) {
+IN_PROC_BROWSER_TEST_P(MultipleTabSharingUIViewsBrowserTest, CloseTabs) {
   AddTabs(browser(), 3);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 4);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 4);
   CreateUIsAndStartSharing(browser(), /*capturing_tab=*/0,
                            /*captured_tab_first=*/1, /*captured_tab_last=*/3);
 
   // Close shared tabs one by one and check that infobars are removed as well.
-  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  TabStripModel* tab_strip_model = browser()->GetTabStripModel();
   while (tab_strip_model->count() > 1) {
     tab_strip_model->CloseWebContentsAt(1, TabCloseTypes::CLOSE_NONE);
     for (int i = 0; i < tab_strip_model->count(); ++i) {
@@ -1010,18 +1116,19 @@ IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest, CloseTabs) {
 
 // TODO(crbug.com/40267838): Enable on CrOS.
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     MultipleTabSharingUIViewsBrowserTest,
     NormalModeCapturerDoesNotProduceInfobarInGuestModeTabOpenedBeforeCapture) {
   // Create a guest-mode browser.
-  Browser* const guest_browser = CreateGuestBrowser();
+  BrowserWindowInterface* const guest_browser = CreateGuestBrowser();
   AddTabs(guest_browser, 1);
-  ASSERT_EQ(guest_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(guest_browser->GetTabStripModel()->count(), 2);
 
   // Create a normal-mode browser.
-  Browser* const main_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* const main_browser =
+      CreateBrowser(browser()->GetProfile());
   AddTabs(main_browser, 1);
-  ASSERT_EQ(main_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(main_browser->GetTabStripModel()->count(), 2);
 
   // Start a capture in the normal-mode capture.
   CreateUIsAndStartSharing(main_browser, /*capturing_tab=*/0,
@@ -1038,22 +1145,23 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(GetInfoBarManager(guest_browser, /*tab=*/1)->infobars().size(), 0u);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     MultipleTabSharingUIViewsBrowserTest,
     NormalModeCapturerDoesNotProduceInfobarInGuestModeTabOpenedAfterCapture) {
   // Create a normal-mode browser.
-  Browser* const main_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* const main_browser =
+      CreateBrowser(browser()->GetProfile());
   AddTabs(main_browser, 1);
-  ASSERT_EQ(main_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(main_browser->GetTabStripModel()->count(), 2);
 
   // Start a capture in the normal-mode capture.
   CreateUIsAndStartSharing(main_browser, /*capturing_tab=*/0,
                            /*captured_tab_first=*/1);
 
   // Create a guest-mode browser.
-  Browser* const guest_browser = CreateGuestBrowser();
+  BrowserWindowInterface* const guest_browser = CreateGuestBrowser();
   AddTabs(guest_browser, 1);
-  ASSERT_EQ(guest_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(guest_browser->GetTabStripModel()->count(), 2);
 
   // Expectation #1: The capture infobar is created in the profile
   // where capture is happening.
@@ -1066,18 +1174,19 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(GetInfoBarManager(guest_browser, /*tab=*/1)->infobars().size(), 0u);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     MultipleTabSharingUIViewsBrowserTest,
     GuestModeCapturerDoesNotProduceInfobarInNormalModeTabOpenedBeforeCapture) {
   // Create a normal-mode browser.
-  Browser* const main_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* const main_browser =
+      CreateBrowser(browser()->GetProfile());
   AddTabs(main_browser, 1);
-  ASSERT_EQ(main_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(main_browser->GetTabStripModel()->count(), 2);
 
   // Create a guest-mode browser.
-  Browser* const guest_browser = CreateGuestBrowser();
+  BrowserWindowInterface* const guest_browser = CreateGuestBrowser();
   AddTabs(guest_browser, 1);
-  ASSERT_EQ(guest_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(guest_browser->GetTabStripModel()->count(), 2);
 
   // Start a capture in the guest-mode browser.
   CreateUIsAndStartSharing(guest_browser, /*capturing_tab=*/0,
@@ -1094,22 +1203,23 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(GetInfoBarManager(main_browser, /*tab=*/1)->infobars().size(), 0u);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     MultipleTabSharingUIViewsBrowserTest,
     GuestModeCapturerDoesNotProduceInfobarInNormalModeTabOpenedAfterCapture) {
   // Create a guest-mode browser.
-  Browser* const guest_browser = CreateGuestBrowser();
+  BrowserWindowInterface* const guest_browser = CreateGuestBrowser();
   AddTabs(guest_browser, 1);
-  ASSERT_EQ(guest_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(guest_browser->GetTabStripModel()->count(), 2);
 
   // Start a capture in the guest-mode browser.
   CreateUIsAndStartSharing(guest_browser, /*capturing_tab=*/0,
                            /*captured_tab_first=*/1);
 
   // Create a normal-mode browser.
-  Browser* const main_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* const main_browser =
+      CreateBrowser(browser()->GetProfile());
   AddTabs(main_browser, 1);
-  ASSERT_EQ(main_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(main_browser->GetTabStripModel()->count(), 2);
 
   // Expectation #1: The capture infobar is created in the profile
   // where capture is happening.
@@ -1122,12 +1232,12 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(GetInfoBarManager(main_browser, /*tab=*/1)->infobars().size(), 0u);
 }
 
-IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest,
+IN_PROC_BROWSER_TEST_P(MultipleTabSharingUIViewsBrowserTest,
                        TabsAddedInGuestModeHaveInfobarIfGuestModeCapture) {
   // Create a guest-mode browser.
-  Browser* const guest_browser = CreateGuestBrowser();
+  BrowserWindowInterface* const guest_browser = CreateGuestBrowser();
   AddTabs(guest_browser, 1);
-  ASSERT_EQ(guest_browser->tab_strip_model()->count(), 2);
+  ASSERT_EQ(guest_browser->GetTabStripModel()->count(), 2);
 
   // Start a capture in the guest-mode browser.
   CreateUIsAndStartSharing(guest_browser, /*capturing_tab=*/0,
@@ -1139,14 +1249,24 @@ IN_PROC_BROWSER_TEST_F(MultipleTabSharingUIViewsBrowserTest,
 
   // Test focus - when adding a tab in guest mode, that tab has an infobar.
   AddTabs(guest_browser, 1);
-  ASSERT_EQ(guest_browser->tab_strip_model()->count(), 3);
+  ASSERT_EQ(guest_browser->GetTabStripModel()->count(), 3);
   EXPECT_EQ(GetInfoBarManager(guest_browser, /*tab=*/2)->infobars().size(), 1u);
 }
 #endif
 
 class TabSharingUIViewsPreferCurrentTabBrowserTest
-    : public InProcessBrowserTest {
+    : public InProcessBrowserTest,
+      public testing::WithParamInterface<bool> {
  public:
+  TabSharingUIViewsPreferCurrentTabBrowserTest() {
+    if (GetParam()) {
+      features_.InitAndEnableFeatureWithParameters(
+          infobars::kCentralizedInfoBarFramework,
+          {{"MigratedTabSharing", "true"}});
+    } else {
+      features_.InitAndDisableFeature(infobars::kCentralizedInfoBarFramework);
+    }
+  }
   ~TabSharingUIViewsPreferCurrentTabBrowserTest() override = default;
 
   void ManualSetUp(int captured_tab) {
@@ -1167,7 +1287,7 @@ class TabSharingUIViewsPreferCurrentTabBrowserTest
                                      std::vector<content::DesktopMediaID>{});
   }
 
-  void AddTabs(Browser* browser, int tab_count) {
+  void AddTabs(BrowserWindowInterface* browser, int tab_count) {
     for (int i = 0; i < tab_count; ++i) {
       AddBlankTabAndShow(browser);
     }
@@ -1180,39 +1300,170 @@ class TabSharingUIViewsPreferCurrentTabBrowserTest
   const int kTab0 = 0;
   const int kTab1 = 1;
 
+  base::test::ScopedFeatureList features_;
   std::unique_ptr<TabSharingUI> tab_sharing_ui_views_;
 };
 
-IN_PROC_BROWSER_TEST_F(TabSharingUIViewsPreferCurrentTabBrowserTest,
+INSTANTIATE_TEST_SUITE_P(All,
+                         TabSharingUIViewsPreferCurrentTabBrowserTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "MigratedInfobar"
+                                             : "LegacyInfobar";
+                         });
+
+IN_PROC_BROWSER_TEST_P(TabSharingUIViewsPreferCurrentTabBrowserTest,
                        VerifyUiWhenSelfCapturing) {
   ManualSetUp(/*captured_tab=*/kTab0);
 
   // The tab which is capturing itself: [Stop]
   EXPECT_FALSE(HasShareThisTabInsteadButton(browser(), kTab0));
-  EXPECT_FALSE(HasQuickNavButton(browser(), kTab0));
 
   // Any other tab: [Stop] [Share this tab instead]
   EXPECT_TRUE(HasShareThisTabInsteadButton(browser(), kTab1));
   EXPECT_EQ(GetShareThisTabInsteadButtonLabel(browser(), kTab1),
             kShareThisTabInsteadMessage);
-  EXPECT_FALSE(HasQuickNavButton(browser(), kTab1));
 }
 
-IN_PROC_BROWSER_TEST_F(TabSharingUIViewsPreferCurrentTabBrowserTest,
+IN_PROC_BROWSER_TEST_P(TabSharingUIViewsPreferCurrentTabBrowserTest,
                        VerifyUiWhenCapturingAnotherTab) {
   ManualSetUp(/*captured_tab=*/kTab1);
 
-  // The capturing tab: [Stop] [Share this tab instead] [View tab: ...]
+  // The capturing tab: [Stop] [Share this tab instead]
   EXPECT_TRUE(HasShareThisTabInsteadButton(browser(), kTab0));
   EXPECT_EQ(GetShareThisTabInsteadButtonLabel(browser(), kTab0),
             kShareThisTabInsteadMessage);
-  EXPECT_TRUE(HasQuickNavButton(browser(), kTab0));
-  EXPECT_TRUE(base::StartsWith(GetQuickNavButtonLabel(browser(), kTab0),
-                               kViewTabMessage));
 
-  // The capturing tab: [Stop] [View tab: ...]
-  EXPECT_TRUE(HasQuickNavButton(browser(), kTab1));
-  EXPECT_TRUE(base::StartsWith(GetQuickNavButtonLabel(browser(), kTab1),
-                               kViewTabMessage));
+  // The captured tab: [Stop]
   EXPECT_FALSE(HasShareThisTabInsteadButton(browser(), kTab1));
 }
+
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+class TabSharingUIViewsDataProtectionBrowserTest
+    : public TabSharingUIViewsBrowserTestBase,
+      public testing::WithParamInterface<bool> {
+ public:
+  TabSharingUIViewsDataProtectionBrowserTest()
+      : TabSharingUIViewsBrowserTestBase(GetParam()) {
+    scoped_feature_list_.InitAndEnableFeature(
+        enterprise_data_protection::kEnableTabSharingProtection);
+  }
+
+  void SetScreenshotBlockedForHost(const std::string& host) {
+    data_controls::SetDataControls(browser()->GetProfile()->GetPrefs(),
+                                   {base::StringPrintf(R"(
+          {
+            "name":"block_screenshots",
+            "rule_id":"1234",
+            "sources":{"urls":["%s"]},
+            "restrictions":[{"class": "SCREENSHOT", "level": "BLOCK"}]
+          }
+        )",
+                                                       host.c_str())});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         TabSharingUIViewsDataProtectionBrowserTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "MigratedInfobar"
+                                             : "LegacyInfobar";
+                         });
+
+IN_PROC_BROWSER_TEST_P(TabSharingUIViewsDataProtectionBrowserTest,
+                       SharingWithTabSharingProtection) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL kUrlAllowed =
+      embedded_test_server()->GetURL("allowed.com", "/title1.html");
+  GURL kUrlBlocked =
+      embedded_test_server()->GetURL("blocked.com", "/title1.html");
+
+  SetScreenshotBlockedForHost("blocked.com");
+
+  // Open 3 tabs:
+  // Tab 0: capturing tab
+  // Tab 1: captured tab
+  // Tab 2: other tab
+  AddTabs(browser(), 2);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 3);
+
+  constexpr int kCapturingTab = 0;
+  constexpr int kCapturedTab = 1;
+  constexpr int kOtherTab = 2;
+
+  ASSERT_TRUE(content::NavigateToURL(
+      browser()->GetTabStripModel()->GetWebContentsAt(kCapturingTab),
+      kUrlAllowed));
+  ASSERT_TRUE(content::NavigateToURL(
+      browser()->GetTabStripModel()->GetWebContentsAt(kCapturedTab),
+      kUrlAllowed));
+  ASSERT_TRUE(content::NavigateToURL(
+      browser()->GetTabStripModel()->GetWebContentsAt(kOtherTab), kUrlAllowed));
+
+  const std::u16string allowed_origin =
+      url_formatter::FormatOriginForSecurityDisplay(
+          url::Origin::Create(kUrlAllowed),
+          url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS);
+  const std::u16string blocked_origin =
+      url_formatter::FormatOriginForSecurityDisplay(
+          url::Origin::Create(kUrlBlocked),
+          url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS);
+
+  CreateUiAndStartSharing(browser(), kCapturingTab, kCapturedTab);
+
+  // Initially all tabs are allowed.
+  EXPECT_EQ(GetInfobarMessageText(browser(), kCapturingTab),
+            u"Sharing " + allowed_origin + u" to this tab");
+  EXPECT_EQ(GetInfobarMessageText(browser(), kCapturedTab),
+            u"Sharing this tab to capturer.com");
+  EXPECT_EQ(GetInfobarMessageText(browser(), kOtherTab),
+            u"Sharing " + allowed_origin + u" to capturer.com");
+  EXPECT_TRUE(ShareThisTabInsteadButtonIsEnabled(browser(), kOtherTab));
+
+  // Navigate captured tab to a blocked URL.
+  ASSERT_TRUE(content::NavigateToURL(
+      browser()->GetTabStripModel()->GetWebContentsAt(kCapturedTab),
+      kUrlBlocked));
+
+  // Verify infobar text updates on all tabs to blocked message.
+  EXPECT_EQ(
+      GetInfobarMessageText(browser(), kCapturingTab),
+      u"Your organization blocks the screen sharing of " + blocked_origin);
+  EXPECT_EQ(GetInfobarMessageText(browser(), kCapturedTab),
+            u"Your organization blocks the screen sharing of this tab");
+  EXPECT_EQ(
+      GetInfobarMessageText(browser(), kOtherTab),
+      u"Your organization blocks the screen sharing of " + blocked_origin);
+
+  // Navigate captured tab back to allowed URL.
+  ASSERT_TRUE(content::NavigateToURL(
+      browser()->GetTabStripModel()->GetWebContentsAt(kCapturedTab),
+      kUrlAllowed));
+
+  // Verify infobar text returns to normal sharing message.
+  EXPECT_EQ(GetInfobarMessageText(browser(), kCapturingTab),
+            u"Sharing " + allowed_origin + u" to this tab");
+  EXPECT_EQ(GetInfobarMessageText(browser(), kCapturedTab),
+            u"Sharing this tab to capturer.com");
+  EXPECT_EQ(GetInfobarMessageText(browser(), kOtherTab),
+            u"Sharing " + allowed_origin + u" to capturer.com");
+
+  // Navigate other tab to a blocked URL.
+  ASSERT_TRUE(content::NavigateToURL(
+      browser()->GetTabStripModel()->GetWebContentsAt(kOtherTab), kUrlBlocked));
+
+  // On the other tab, "Share this tab instead" button should now be disabled.
+  EXPECT_FALSE(ShareThisTabInsteadButtonIsEnabled(browser(), kOtherTab));
+
+  // Navigate other tab back to allowed URL.
+  ASSERT_TRUE(content::NavigateToURL(
+      browser()->GetTabStripModel()->GetWebContentsAt(kOtherTab), kUrlAllowed));
+
+  // "Share this tab instead" button should be re-enabled.
+  EXPECT_TRUE(ShareThisTabInsteadButtonIsEnabled(browser(), kOtherTab));
+}
+#endif  // BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)

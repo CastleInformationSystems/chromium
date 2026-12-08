@@ -28,6 +28,8 @@
 #include <optional>
 #include <utility>
 
+#include "base/check_deref.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/metrics/document_update_reason.h"
 #include "third_party/blink/renderer/core/animation/animation_utils.h"
 #include "third_party/blink/renderer/core/animation/css/css_animation.h"
@@ -41,6 +43,7 @@
 #include "third_party/blink/renderer/core/css/css_color.h"
 #include "third_party/blink/renderer/core/css/css_computed_style_declaration.h"
 #include "third_party/blink/renderer/core/css/css_container_rule.h"
+#include "third_party/blink/renderer/core/css/css_counter_style_rule.h"
 #include "third_party/blink/renderer/core/css/css_default_style_sheets.h"
 #include "third_party/blink/renderer/core/css/css_font_face.h"
 #include "third_party/blink/renderer/core/css/css_font_face_source.h"
@@ -139,6 +142,7 @@
 #include "third_party/blink/renderer/core/layout/constraint_space.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
+#include "third_party/blink/renderer/core/layout/layout_invalidation_reason.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_result.h"
@@ -147,6 +151,7 @@
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+#include "third_party/blink/renderer/core/style/list_style_type_data.h"
 #include "third_party/blink/renderer/core/style/scoped_css_name.h"
 #include "third_party/blink/renderer/core/style/style_generated_image.h"
 #include "third_party/blink/renderer/core/style/style_image.h"
@@ -166,6 +171,7 @@
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_concatenate.h"
 
@@ -366,95 +372,73 @@ enum ForcePseudoClassFlags {
   kPseudoLink = 1 << 23,
   kPseudoOpen = 1 << 24,
   kPseudoTargetCurrent = 1 << 25,
+  kPseudoBuffering = 1 << 26,
+  kPseudoStalled = 1 << 27,
 };
 
 static unsigned ComputePseudoClassMask(
     std::unique_ptr<protocol::Array<String>> pseudo_class_array) {
-  DEFINE_STATIC_LOCAL(String, active, ("active"));
-  DEFINE_STATIC_LOCAL(String, hover, ("hover"));
-  DEFINE_STATIC_LOCAL(String, focus, ("focus"));
-  DEFINE_STATIC_LOCAL(String, focusVisible, ("focus-visible"));
-  DEFINE_STATIC_LOCAL(String, focusWithin, ("focus-within"));
-  DEFINE_STATIC_LOCAL(String, target, ("target"));
-  DEFINE_STATIC_LOCAL(String, targetCurrent, ("target-current"));
-  // Specific pseudo states
-  DEFINE_STATIC_LOCAL(String, enabled, ("enabled"));
-  DEFINE_STATIC_LOCAL(String, disabled, ("disabled"));
-  DEFINE_STATIC_LOCAL(String, valid, ("valid"));
-  DEFINE_STATIC_LOCAL(String, invalid, ("invalid"));
-  DEFINE_STATIC_LOCAL(String, userValid, ("user-valid"));
-  DEFINE_STATIC_LOCAL(String, userInvalid, ("user-invalid"));
-  DEFINE_STATIC_LOCAL(String, required, ("required"));
-  DEFINE_STATIC_LOCAL(String, optional, ("optional"));
-  DEFINE_STATIC_LOCAL(String, readOnly, ("read-only"));
-  DEFINE_STATIC_LOCAL(String, readWrite, ("read-write"));
-  DEFINE_STATIC_LOCAL(String, inRange, ("in-range"));
-  DEFINE_STATIC_LOCAL(String, outOfRange, ("out-of-range"));
-  DEFINE_STATIC_LOCAL(String, visited, ("visited"));
-  DEFINE_STATIC_LOCAL(String, checked, ("checked"));
-  DEFINE_STATIC_LOCAL(String, indeterminate, ("indeterminate"));
-  DEFINE_STATIC_LOCAL(String, placeholderShown, ("placeholder-shown"));
-  DEFINE_STATIC_LOCAL(String, autofill, ("autofill"));
-  DEFINE_STATIC_LOCAL(String, link, ("link"));
-  DEFINE_STATIC_LOCAL(String, open, ("open"));
-
   if (!pseudo_class_array || pseudo_class_array->empty())
     return kPseudoNone;
 
   unsigned result = kPseudoNone;
   for (const String& pseudo_class : *pseudo_class_array) {
-    if (pseudo_class == active) {
+    if (pseudo_class == String::FromLiteral<"active">()) {
       result |= kPseudoActive;
-    } else if (pseudo_class == hover) {
+    } else if (pseudo_class == String::FromLiteral<"hover">()) {
       result |= kPseudoHover;
-    } else if (pseudo_class == focus) {
+    } else if (pseudo_class == String::FromLiteral<"focus">()) {
       result |= kPseudoFocus;
-    } else if (pseudo_class == focusVisible) {
+    } else if (pseudo_class == String::FromLiteral<"focus-visible">()) {
       result |= kPseudoFocusVisible;
-    } else if (pseudo_class == focusWithin) {
+    } else if (pseudo_class == String::FromLiteral<"focus-within">()) {
       result |= kPseudoFocusWithin;
-    } else if (pseudo_class == target) {
+    } else if (pseudo_class == String::FromLiteral<"target">()) {
       result |= kPseudoTarget;
-    } else if (pseudo_class == targetCurrent) {
+    } else if (pseudo_class == String::FromLiteral<"target-current">()) {
       result |= kPseudoTargetCurrent;
-    } else if (pseudo_class == enabled) {
+    } else if (pseudo_class == String::FromLiteral<"enabled">()) {
       result |= kPseudoEnabled;
-    } else if (pseudo_class == disabled) {
+    } else if (pseudo_class == String::FromLiteral<"disabled">()) {
       result |= kPseudoDisabled;
-    } else if (pseudo_class == valid) {
+    } else if (pseudo_class == String::FromLiteral<"valid">()) {
       result |= kPseudoValid;
-    } else if (pseudo_class == invalid) {
+    } else if (pseudo_class == String::FromLiteral<"invalid">()) {
       result |= kPseudoInvalid;
-    } else if (pseudo_class == userValid) {
+    } else if (pseudo_class == String::FromLiteral<"user-valid">()) {
       result |= kPseudoUserValid;
-    } else if (pseudo_class == userInvalid) {
+    } else if (pseudo_class == String::FromLiteral<"user-invalid">()) {
       result |= kPseudoUserInvalid;
-    } else if (pseudo_class == required) {
+    } else if (pseudo_class == String::FromLiteral<"required">()) {
       result |= kPseudoRequired;
-    } else if (pseudo_class == optional) {
+    } else if (pseudo_class == String::FromLiteral<"optional">()) {
       result |= kPseudoOptional;
-    } else if (pseudo_class == readOnly) {
+    } else if (pseudo_class == String::FromLiteral<"read-only">()) {
       result |= kPseudoReadOnly;
-    } else if (pseudo_class == readWrite) {
+    } else if (pseudo_class == String::FromLiteral<"read-write">()) {
       result |= kPseudoReadWrite;
-    } else if (pseudo_class == inRange) {
+    } else if (pseudo_class == String::FromLiteral<"in-range">()) {
       result |= kPseudoInRange;
-    } else if (pseudo_class == outOfRange) {
+    } else if (pseudo_class == String::FromLiteral<"out-of-range">()) {
       result |= kPseudoOutOfRange;
-    } else if (pseudo_class == visited) {
+    } else if (pseudo_class == String::FromLiteral<"visited">()) {
       result |= kPseudoVisited;
-    } else if (pseudo_class == checked) {
+    } else if (pseudo_class == String::FromLiteral<"checked">()) {
       result |= kPseudoChecked;
-    } else if (pseudo_class == indeterminate) {
+    } else if (pseudo_class == String::FromLiteral<"indeterminate">()) {
       result |= kPseudoIndeterminate;
-    } else if (pseudo_class == placeholderShown) {
+    } else if (pseudo_class == String::FromLiteral<"placeholder-shown">()) {
       result |= kPseudoPlaceholderShown;
-    } else if (pseudo_class == autofill) {
+    } else if (pseudo_class == String::FromLiteral<"autofill">()) {
       result |= kPseudoAutofill;
-    } else if (pseudo_class == link) {
+    } else if (pseudo_class == String::FromLiteral<"link">()) {
       result |= kPseudoLink;
-    } else if (pseudo_class == open) {
+    } else if (pseudo_class == String::FromLiteral<"open">()) {
       result |= kPseudoOpen;
+    } else if (pseudo_class == String::FromLiteral<"buffering">()) {
+      result |= kPseudoBuffering;
+    } else if (pseudo_class == String::FromLiteral<"stalled">()) {
+      result |= kPseudoStalled;
     }
   }
   return result;
@@ -528,6 +512,7 @@ class InspectorCSSAgent::ModifyRuleAction final
     kSetStyleText,
     kSetMediaRuleText,
     kSetContainerRuleText,
+    kSetContainerRuleConditionText,
     kSetSupportsRuleText,
     kSetKeyframeKey,
     kSetPropertyName,
@@ -566,6 +551,9 @@ class InspectorCSSAgent::ModifyRuleAction final
       case kSetContainerRuleText:
         return style_sheet_->SetContainerRuleText(
             new_range_, old_text_, nullptr, nullptr, exception_state);
+      case kSetContainerRuleConditionText:
+        return style_sheet_->SetContainerRuleConditionText(
+            new_range_, old_text_, nullptr, nullptr, exception_state);
       case kSetSupportsRuleText:
         return style_sheet_->SetSupportsRuleText(new_range_, old_text_, nullptr,
                                                  nullptr, exception_state);
@@ -603,6 +591,10 @@ class InspectorCSSAgent::ModifyRuleAction final
         break;
       case kSetContainerRuleText:
         css_rule_ = style_sheet_->SetContainerRuleText(
+            old_range_, new_text_, &new_range_, &old_text_, exception_state);
+        break;
+      case kSetContainerRuleConditionText:
+        css_rule_ = style_sheet_->SetContainerRuleConditionText(
             old_range_, new_text_, &new_range_, &old_text_, exception_state);
         break;
       case kSetSupportsRuleText:
@@ -667,6 +659,15 @@ class InspectorCSSAgent::ModifyRuleAction final
       return style_sheet_->BuildStyleObjectForFontFeatureRule(
           font_feature_values_rule, font_feature_type_);
     }
+    if (auto* counter_style_rule = DynamicTo<CSSCounterStyleRule>(rule)) {
+      return style_sheet_->BuildObjectForStyle(counter_style_rule->Style(),
+                                               nullptr);
+    }
+    if (auto* function_declarations_rule =
+            DynamicTo<CSSFunctionDeclarationsRule>(rule)) {
+      return style_sheet_->BuildObjectForStyle(
+          function_declarations_rule->style(), nullptr);
+    }
     return nullptr;
   }
 
@@ -677,8 +678,8 @@ class InspectorCSSAgent::ModifyRuleAction final
   }
 
   String MergeId() override {
-    return String::Format("ModifyRuleAction:%d %s:%d", type_,
-                          style_sheet_->Id().Utf8().c_str(), old_range_.start);
+    return Format("ModifyRuleAction:{} {}:{}", type_, style_sheet_->Id(),
+                  old_range_.start);
   }
 
   bool IsNoop() override { return old_text_ == new_text_; }
@@ -890,6 +891,7 @@ void InspectorCSSAgent::Reset() {
 void InspectorCSSAgent::ResetNonPersistentData() {
   ResetPseudoStates();
   ResetStartingStyles();
+  ResetPositionTryOptions();
 }
 
 void InspectorCSSAgent::enable(std::unique_ptr<EnableCallback> prp_callback) {
@@ -1196,6 +1198,12 @@ void InspectorCSSAgent::ForcePseudoState(Element* element,
     case CSSSelector::kPseudoOpen:
       force = forced_pseudo_state & kPseudoOpen;
       break;
+    case CSSSelector::kPseudoBuffering:
+      force = forced_pseudo_state & kPseudoBuffering;
+      break;
+    case CSSSelector::kPseudoStalled:
+      force = forced_pseudo_state & kPseudoStalled;
+      break;
     default:
       break;
   }
@@ -1218,6 +1226,43 @@ void InspectorCSSAgent::ForceStartingStyle(Element* element, bool* result) {
   }
 
   *result = true;
+}
+
+// Sets `*forced_index` to 0 to force the base position (without fallbacks), or
+// to 1..N to force the 1-based index into `position-try-fallbacks`. Leaves
+// `*forced_index` unchanged if no option is forced for `element`.
+void InspectorCSSAgent::ForcePositionTryOption(
+    Element* element,
+    std::optional<wtf_size_t>* forced_index) {
+  if (node_id_to_forced_position_try_option_.empty() || !element) {
+    return;
+  }
+
+  int node_id = dom_agent_->BoundNodeId(element);
+  if (!node_id) {
+    return;
+  }
+
+  auto it = node_id_to_forced_position_try_option_.find(node_id);
+  if (it == node_id_to_forced_position_try_option_.end()) {
+    return;
+  }
+
+  wtf_size_t index = it->value;
+  if (index > 0) {
+    const ComputedStyle* style = element->GetComputedStyle();
+    const PositionTryFallbacks* fallbacks =
+        style ? style->GetPositionTryFallbacks() : nullptr;
+    if (!fallbacks || index - 1 >= fallbacks->GetFallbacks().size() ||
+        !element->GetDocument()
+             .GetStyleEngine()
+             .TrySetFromFallback(fallbacks->GetFallbacks()[index - 1])
+             .has_value()) {
+      index = 0;
+    }
+  }
+
+  *forced_index = index;
 }
 
 protocol::Response InspectorCSSAgent::getMediaQueries(
@@ -1645,6 +1690,16 @@ protocol::Response InspectorCSSAgent::getMatchedStylesForNode(
     *css_at_rules = std::move(rules);
   }
 
+  if (auto rules = CounterAtRulesForElement(element)) {
+    if (!*css_at_rules) {
+      *css_at_rules = std::move(rules);
+    } else {
+      for (auto& rule : *rules) {
+        (*css_at_rules)->emplace_back(std::move(rule));
+      }
+    }
+  }
+
   auto* parent_layout_node = LayoutTreeBuilderTraversal::LayoutParent(*element);
   if (parent_layout_node) {
     if (int bound_node_id = dom_agent_->BoundNodeId(parent_layout_node)) {
@@ -1657,6 +1712,33 @@ protocol::Response InspectorCSSAgent::getMatchedStylesForNode(
         function_hash_map;
     CollectReferencedFunctionRules(function_to_css_rule_map,
                                    *resolver.MatchedRules(), function_hash_map);
+
+    // Pseudos
+    for (InspectorCSSMatchedRules* match : resolver.PseudoElementRules()) {
+      if (match->matched_rules) {
+        CollectReferencedFunctionRules(
+            function_to_css_rule_map, *match->matched_rules, function_hash_map);
+      }
+    }
+    // Inherited
+    for (InspectorCSSMatchedRules* match : resolver.ParentRules()) {
+      if (match->matched_rules) {
+        CollectReferencedFunctionRules(
+            function_to_css_rule_map, *match->matched_rules, function_hash_map);
+      }
+    }
+    for (InspectorCSSMatchedPseudoElements* match :
+         resolver.ParentPseudoElementRules()) {
+      for (InspectorCSSMatchedRules* pseudo_match :
+           match->pseudo_element_rules) {
+        if (pseudo_match->matched_rules) {
+          CollectReferencedFunctionRules(function_to_css_rule_map,
+                                         *pseudo_match->matched_rules,
+                                         function_hash_map);
+        }
+      }
+    }
+
     if (!function_hash_map.empty()) {
       *css_function_rules =
           std::make_unique<protocol::Array<protocol::CSS::CSSFunctionRule>>();
@@ -2117,6 +2199,66 @@ InspectorCSSAgent::FontAtRulesForNodes(HeapVector<Member<Element>>& elements) {
   return result;
 }
 
+std::unique_ptr<protocol::Array<protocol::CSS::CSSAtRule>>
+InspectorCSSAgent::CounterAtRulesForElement(Element* element) {
+  const ComputedStyle* style = element->EnsureComputedStyle();
+  if (!style) {
+    return nullptr;
+  }
+
+  const ListStyleTypeData* list_style_type_data = style->ListStyleType();
+  if (!list_style_type_data || !list_style_type_data->IsCounterStyle() ||
+      list_style_type_data->IsSymbolsFunction()) {
+    // A symbols() counter style is anonymous, so it has no @counter-style
+    // at-rule to report.
+    return nullptr;
+  }
+
+  AtomicString counter_style_name = list_style_type_data->GetCounterStyleName();
+
+  Document& document = element->GetDocument();
+  auto style_sheets = document_to_css_style_sheets_.find(&document);
+  if (style_sheets == document_to_css_style_sheets_.end()) {
+    return nullptr;
+  }
+
+  auto result = std::make_unique<protocol::Array<protocol::CSS::CSSAtRule>>();
+  HashSet<AtomicString> seen_names;
+
+  while (!counter_style_name.IsNull()) {
+    if (seen_names.Contains(counter_style_name)) {
+      break;
+    }
+    seen_names.insert(counter_style_name);
+
+    CSSCounterStyleRule* counter_style_rule =
+        FindCSSRuleInSet<CSSCounterStyleRule>(
+            *style_sheets->value,
+            [&counter_style_name](CSSCounterStyleRule& css_rule) {
+              return css_rule.name() == counter_style_name;
+            });
+
+    if (!counter_style_rule) {
+      break;
+    }
+
+    InspectorStyleSheet* inspector_style_sheet =
+        BindStyleSheet(counter_style_rule->parentStyleSheet());
+    result->emplace_back(
+        inspector_style_sheet->BuildAtRuleObjectForCounterStyleRule(
+            counter_style_rule));
+
+    String fallback_value = counter_style_rule->fallback();
+    if (!fallback_value.IsNull()) {
+      counter_style_name = AtomicString(fallback_value);
+    } else {
+      counter_style_name = g_null_atom;
+    }
+  }
+
+  return result->size() > 0 ? std::move(result) : nullptr;
+}
+
 CSSKeyframesRule*
 InspectorCSSAgent::FindKeyframesRuleFromUAViewTransitionStylesheet(
     Element* element,
@@ -2204,13 +2346,16 @@ InspectorCSSAgent::AnimationsForNode(Element* element,
   StyleResolver& style_resolver = document.GetStyleResolver();
   for (wtf_size_t i = 0;
        animation_data && i < animation_data->NameList().size(); ++i) {
-    AtomicString animation_name(animation_data->NameList()[i]);
-    if (animation_name == CSSAnimationData::InitialName())
+    const ScopedCSSName* scoped_name = animation_data->NameList()[i];
+    if (!scoped_name) {
       continue;
+    }
+    AtomicString animation_name(scoped_name->GetName());
 
     StyleRuleKeyframes* keyframes_rule =
         style_resolver
-            .FindKeyframesRule(element, animating_element, animation_name)
+            .FindKeyframesRule(element, animating_element, animation_name,
+                               scoped_name->GetTreeScope())
             .rule;
     if (!keyframes_rule) {
       continue;
@@ -2455,7 +2600,7 @@ protocol::Response InspectorCSSAgent::resolveValues(
   }
 
   const AtomicString temp_custom_property_name(
-      ("--" + base::UnguessableToken::Create().ToString()).c_str());
+      String("--" + base::UnguessableToken::Create().ToString()));
   std::optional<AutoRegistration> auto_registration;
   CSSSyntaxDefinition syntax_definition = CreateCombinedSyntax();
   PropertyRegistration* property_registration =
@@ -2465,7 +2610,8 @@ protocol::Response InspectorCSSAgent::resolveValues(
   // Temporary register property with combined syntax.
   auto_registration.emplace(document, temp_custom_property_name,
                             *property_registration);
-  CustomProperty temporary_custom_property(temp_custom_property_name, document);
+  CustomProperty temporary_custom_property(&temp_custom_property_name,
+                                           document);
 
   std::optional<CSSPropertyName> property_name;
   if (property_name_str.has_value()) {
@@ -2527,7 +2673,7 @@ protocol::Response InspectorCSSAgent::resolveValues(
     const CSSValue* parsed_value = nullptr;
     if (property_name.has_value()) {
       if (property_name->IsCustomProperty()) {
-        CustomProperty custom_property(property_name->ToAtomicString(),
+        CustomProperty custom_property(&property_name->ToAtomicString(),
                                        element->GetDocument());
         // Unregistered custom properties should always be parsed against
         // combined syntax.
@@ -2928,8 +3074,7 @@ protocol::Response InspectorCSSAgent::MultipleStyleTextsActions(
         AssertStyleSheetForId(edit->getStyleSheetId(), inspector_style_sheet);
     if (!response.IsSuccess()) {
       return protocol::Response::ServerError(
-          String::Format("StyleSheet not found for edit #%zu of %zu", i + 1, n)
-              .Utf8());
+          Format("StyleSheet not found for edit #{} of {}", i + 1, n).Utf8());
     }
 
     SourceRange range;
@@ -2992,7 +3137,7 @@ protocol::Response InspectorCSSAgent::setStyleTexts(
         DCHECK(!undo_exception_state.HadException());
       }
       return protocol::Response::ServerError(
-          String::Format("Failed applying edit #%d: ", i).Utf8() +
+          Format("Failed applying edit #{}: ", i).Utf8() +
           InspectorDOMAgent::ToResponse(exception_state).Message());
     }
   }
@@ -3115,6 +3260,38 @@ protocol::Response InspectorCSSAgent::setContainerQueryText(
   return InspectorDOMAgent::ToResponse(exception_state);
 }
 
+protocol::Response InspectorCSSAgent::setContainerQueryConditionText(
+    const String& style_sheet_id,
+    std::unique_ptr<protocol::CSS::SourceRange> range,
+    const String& text,
+    std::unique_ptr<protocol::CSS::CSSContainerQuery>* result) {
+  FrontendOperationScope scope;
+  InspectorStyleSheet* inspector_style_sheet = nullptr;
+  protocol::Response response =
+      AssertInspectorStyleSheetForId(style_sheet_id, inspector_style_sheet);
+  if (!response.IsSuccess()) {
+    return response;
+  }
+  SourceRange text_range;
+  response =
+      JsonRangeToSourceRange(inspector_style_sheet, range.get(), &text_range);
+  if (!response.IsSuccess()) {
+    return response;
+  }
+
+  DummyExceptionStateForTesting exception_state;
+  ModifyRuleAction* action = MakeGarbageCollected<ModifyRuleAction>(
+      ModifyRuleAction::kSetContainerRuleConditionText, inspector_style_sheet,
+      text_range, text);
+  bool success = dom_agent_->History()->Perform(action, exception_state);
+  if (success) {
+    CSSContainerRule* rule =
+        InspectorCSSAgent::AsCSSContainerRule(action->TakeRule());
+    *result = BuildContainerQueryObject(rule);
+  }
+  return InspectorDOMAgent::ToResponse(exception_state);
+}
+
 protocol::Response InspectorCSSAgent::setScopeText(
     const String& style_sheet_id,
     std::unique_ptr<protocol::CSS::SourceRange> range,
@@ -3193,8 +3370,8 @@ protocol::Response InspectorCSSAgent::setNavigationText(
 
   DummyExceptionStateForTesting exception_state;
   ModifyRuleAction* action = MakeGarbageCollected<ModifyRuleAction>(
-      ModifyRuleAction::kSetNavigationRuleText, inspector_style_sheet, text_range,
-      text);
+      ModifyRuleAction::kSetNavigationRuleText, inspector_style_sheet,
+      text_range, text);
   bool success = dom_agent_->History()->Perform(action, exception_state);
   if (success) {
     CSSNavigationRule* rule =
@@ -3355,6 +3532,51 @@ protocol::Response InspectorCSSAgent::forceStartingStyle(int node_id,
   return protocol::Response::Success();
 }
 
+protocol::Response InspectorCSSAgent::forcePositionTryOption(
+    int node_id,
+    std::optional<int> index) {
+  protocol::Response response = AssertEnabled();
+  if (!response.IsSuccess()) {
+    return response;
+  }
+  Element* element = nullptr;
+  response = dom_agent_->AssertElement(node_id, element);
+  if (!response.IsSuccess()) {
+    return response;
+  }
+  if (index.has_value() && *index < 0) {
+    return protocol::Response::InvalidParams("Index must be non-negative");
+  }
+
+  auto it = node_id_to_forced_position_try_option_.find(node_id);
+  std::optional<wtf_size_t> current_index =
+      it != node_id_to_forced_position_try_option_.end()
+          ? std::optional<wtf_size_t>(it->value)
+          : std::nullopt;
+
+  if (current_index == index) {
+    return protocol::Response::Success();
+  }
+
+  if (index.has_value()) {
+    node_id_to_forced_position_try_option_.Set(node_id, *index);
+  } else {
+    node_id_to_forced_position_try_option_.erase(node_id);
+  }
+
+  if (OutOfFlowData* out_of_flow_data = element->GetOutOfFlowData()) {
+    out_of_flow_data->ClearLastSuccessfulPositionFallback();
+  }
+  element->GetDocument()
+      .GetStyleEngine()
+      .MarkLastSuccessfulPositionFallbackDirtyForElement(*element);
+  if (LayoutObject* layout_object = element->GetLayoutObject()) {
+    layout_object->SetNeedsLayoutAndFullPaintInvalidation(
+        layout_invalidation_reason::kDevtools);
+  }
+  return protocol::Response::Success();
+}
+
 void InspectorCSSAgent::IncrementFocusedCountForAncestors(Element* element) {
   for (Node& ancestor : FlatTreeTraversal::AncestorsOf(*element)) {
     if (!IsA<Element>(ancestor))
@@ -3480,7 +3702,7 @@ std::unique_ptr<protocol::CSS::CSSMedia> InspectorCSSAgent::BuildMediaObject(
       continue;
     std::unique_ptr<protocol::CSS::MediaQuery> media_query =
         protocol::CSS::MediaQuery::create()
-            .setActive(media_evaluator->Eval(query))
+            .setActive(media_evaluator->Eval(query) == KleeneValue::kTrue)
             .setExpressions(std::move(expression_array))
             .build();
     media_list_array->emplace_back(std::move(media_query));
@@ -3515,6 +3737,12 @@ void InspectorCSSAgent::CollectMediaQueriesFromStyleSheet(
     CSSStyleSheet* style_sheet,
     protocol::Array<protocol::CSS::CSSMedia>* media_array,
     protocol::Array<protocol::CSS::CSSRuleType>* rule_types) {
+  // A sheet loaded via @import shares its MediaList with the CSSImportRule.
+  // That media is reported from the import rule itself, with the import
+  // rule's source range, by CollectMediaQueriesFromRule().
+  if (style_sheet->ownerRule()) {
+    return;
+  }
   MediaList* media_list = style_sheet->media();
   String source_url;
   if (media_list && media_list->length()) {
@@ -3581,6 +3809,7 @@ InspectorCSSAgent::BuildContainerQueryObject(CSSContainerRule* rule) {
   std::unique_ptr<protocol::CSS::CSSContainerQuery> container_query_object =
       protocol::CSS::CSSContainerQuery::create()
           .setText(rule->containerQuery())
+          .setConditionText(rule->conditionText())
           .build();
 
   auto it =
@@ -3595,10 +3824,13 @@ InspectorCSSAgent::BuildContainerQueryObject(CSSContainerRule* rule) {
   container_query_object->setRange(
       inspector_style_sheet->RuleHeaderSourceRange(rule));
 
-  if (!rule->Name().empty())
-    container_query_object->setName(rule->Name());
+  const ContainerSelector& selector = rule->SelectorForInspector();
+  const AtomicString& name = selector.Name();
+  if (!name.empty()) {
+    container_query_object->setName(name);
+  }
 
-  PhysicalAxes physical = rule->Selector().GetPhysicalAxes();
+  PhysicalAxes physical = selector.GetPhysicalAxes();
   if (physical != kPhysicalAxesNone) {
     protocol::DOM::PhysicalAxes physical_proto =
         protocol::DOM::PhysicalAxesEnum::Horizontal;
@@ -3611,7 +3843,7 @@ InspectorCSSAgent::BuildContainerQueryObject(CSSContainerRule* rule) {
     }
     container_query_object->setPhysicalAxes(physical_proto);
   }
-  LogicalAxes logical = rule->Selector().GetLogicalAxes();
+  LogicalAxes logical = selector.GetLogicalAxes();
   if (logical != kLogicalAxesNone) {
     protocol::DOM::LogicalAxes logical_proto =
         protocol::DOM::LogicalAxesEnum::Inline;
@@ -3624,10 +3856,10 @@ InspectorCSSAgent::BuildContainerQueryObject(CSSContainerRule* rule) {
     }
     container_query_object->setLogicalAxes(logical_proto);
   }
-  if (rule->Selector().SelectsScrollStateContainers()) {
+  if (selector.SelectsScrollStateContainers()) {
     container_query_object->setQueriesScrollState(true);
   }
-  if (rule->Selector().SelectsAnchoredContainers()) {
+  if (selector.SelectsAnchoredContainers()) {
     container_query_object->setQueriesAnchored(true);
   }
   return container_query_object;
@@ -4008,6 +4240,23 @@ InspectorCSSAgent::BuildObjectForFunctionRule(CSSFunctionRule* function_rule) {
       !inspector_style_sheet->Id().empty()) {
     result->setStyleSheetId(inspector_style_sheet->Id());
   }
+  const TreeScope* tree_scope = nullptr;
+  CSSStyleSheet* style_sheet = function_rule->parentStyleSheet();
+  while (style_sheet && style_sheet->parentStyleSheet()) {
+    style_sheet = style_sheet->parentStyleSheet();
+  }
+  if (style_sheet) {
+    if (Node* owner_node = style_sheet->ownerNode()) {
+      tree_scope = &owner_node->GetTreeScope();
+    } else if (Document* constructor_document =
+                   style_sheet->ConstructorDocument()) {
+      tree_scope = constructor_document;
+    }
+  }
+  if (tree_scope) {
+    result->setOriginTreeScopeNodeId(tree_scope->RootNode().GetDomNodeId());
+  }
+
   return result;
 }
 
@@ -4447,6 +4696,7 @@ void InspectorCSSAgent::WillRemoveDOMNode(Node* node) {
   DCHECK(node_id);
   node_id_to_forced_pseudo_state_.erase(node_id);
   node_id_to_forced_starting_style_.erase(node_id);
+  node_id_to_forced_position_try_option_.erase(node_id);
   computed_style_updated_node_ids_.erase(node_id);
 
   NodeToInspectorStyleSheet::iterator it =
@@ -4458,16 +4708,16 @@ void InspectorCSSAgent::WillRemoveDOMNode(Node* node) {
   node_to_inspector_style_sheet_.erase(node);
 }
 
-void InspectorCSSAgent::DidModifyDOMAttr(Element* element) {
-  if (!element)
-    return;
-
-  NodeToInspectorStyleSheet::iterator it =
-      node_to_inspector_style_sheet_.find(element);
+void InspectorCSSAgent::InvalidateInlineStyleCacheForElement(Element& element) {
+  auto it = node_to_inspector_style_sheet_.find(&element);
   if (it == node_to_inspector_style_sheet_.end())
     return;
 
   it->value->DidModifyElementAttribute();
+}
+
+void InspectorCSSAgent::DidModifyDOMAttr(Element* element) {
+  InvalidateInlineStyleCacheForElement(CHECK_DEREF(element));
 }
 
 void InspectorCSSAgent::DidMutateStyleSheet(CSSStyleSheet* css_style_sheet) {
@@ -4477,6 +4727,15 @@ void InspectorCSSAgent::DidMutateStyleSheet(CSSStyleSheet* css_style_sheet) {
   InspectorStyleSheet* style_sheet = it->value;
   style_sheet->MarkForSync();
   StyleSheetChanged(style_sheet);
+}
+
+void InspectorCSSAgent::DidInvalidateStyleAttr(Element* element) {
+  // Inline style mutations via CSSOM (e.g. element.style.X = Y) only fire
+  // DidInvalidateStyleAttr — not DidModifyDOMAttr — so the cached inline
+  // InspectorStyle's source data would otherwise stay stale and its property
+  // ranges could exceed the now re-serialized attribute text on the next
+  // query. Drop the cache so the next query reparses against the current text.
+  InvalidateInlineStyleCacheForElement(CHECK_DEREF(element));
 }
 
 void InspectorCSSAgent::GetTextPosition(wtf_size_t offset,
@@ -4532,6 +4791,24 @@ void InspectorCSSAgent::ResetStartingStyles() {
     document->GetStyleEngine().MarkAllElementsForStyleRecalc(
         StyleChangeReasonForTracing::Create(style_change_reason::kInspector));
   }
+}
+
+void InspectorCSSAgent::ResetPositionTryOptions() {
+  for (auto& entry : node_id_to_forced_position_try_option_) {
+    if (auto* element = To<Element>(dom_agent_->NodeForId(entry.key))) {
+      if (OutOfFlowData* out_of_flow_data = element->GetOutOfFlowData()) {
+        out_of_flow_data->ClearLastSuccessfulPositionFallback();
+      }
+      element->GetDocument()
+          .GetStyleEngine()
+          .MarkLastSuccessfulPositionFallbackDirtyForElement(*element);
+      if (LayoutObject* layout_object = element->GetLayoutObject()) {
+        layout_object->SetNeedsLayoutAndFullPaintInvalidation(
+            layout_invalidation_reason::kDevtools);
+      }
+    }
+  }
+  node_id_to_forced_position_try_option_.clear();
 }
 
 HeapVector<Member<CSSStyleDeclaration>> InspectorCSSAgent::MatchingStyles(
@@ -4671,8 +4948,8 @@ protocol::Response InspectorCSSAgent::setEffectivePropertyValueForNode(
   SourceRange body_range = source_data->rule_body_range;
   String style_sheet_text;
   inspector_style_sheet->GetText(&style_sheet_text);
-  String style_text =
-      style_sheet_text.Substring(body_range.start, body_range.length());
+  String style_text = style_sheet_text.DeprecatedSubstring(body_range.start,
+                                                           body_range.length());
   SourceRange change_range;
   if (found_index == -1) {
     String new_property_text =
@@ -4936,7 +5213,8 @@ void InspectorCSSAgent::SetCoverageEnabled(bool enabled) {
 }
 
 void InspectorCSSAgent::WillChangeStyleElement(Element* element) {
-  resource_container_->EraseStyleElementContent(element->GetDomNodeId());
+  resource_container_->EraseStyleElementContent(
+      DOMNodeIdType(element->GetDomNodeId()));
 }
 
 protocol::Response InspectorCSSAgent::startRuleUsageTracking() {
@@ -5024,6 +5302,7 @@ protocol::Response InspectorCSSAgent::takeCoverageDelta(
     HeapHashMap<Member<const StyleRule>, Member<CSSStyleRule>> rule_to_css_rule;
     BuildRulesMap(style_sheet, &rule_to_css_rule);
 
+    HeapHashSet<Member<CSSRule>> used_rules;
     for (const auto& used_rule : *entry.value) {
       auto rule_to_css_rule_it = rule_to_css_rule.find(used_rule);
       if (rule_to_css_rule_it == rule_to_css_rule.end())
@@ -5036,13 +5315,13 @@ protocol::Response InspectorCSSAgent::takeCoverageDelta(
       // If the rule comes from an @import'ed file, the `rule_style_sheet` is
       // different from `style_sheet`.
       InspectorStyleSheet* rule_style_sheet = it->value;
-      CSSRule* rule = css_style_rule;
-      while (rule) {
+      for (CSSRule* rule = css_style_rule;
+           rule && used_rules.insert(rule).is_new_entry;
+           rule = rule->parentRule()) {
         if (std::unique_ptr<protocol::CSS::RuleUsage> rule_usage_object =
                 rule_style_sheet->BuildObjectForRuleUsage(rule, true)) {
           (*result)->emplace_back(std::move(rule_usage_object));
         }
-        rule = rule->parentRule();
       }
     }
   }
@@ -5157,7 +5436,8 @@ void InspectorCSSAgent::DidUpdateComputedStyle(Element* element,
   // included
   for (const auto& tracked_computed_style : tracked_computed_styles_) {
     const HashSet<String>& tracked_values = tracked_computed_style.value;
-    CSSPropertyRef ref(tracked_computed_style.key, element->GetDocument());
+    AtomicString property_name(tracked_computed_style.key);
+    CSSPropertyRef ref(&property_name, element->GetDocument());
     if (!ref.IsValid())
       continue;
     const CSSProperty& tracked_property = ref.GetProperty();
@@ -5224,6 +5504,7 @@ void InspectorCSSAgent::Trace(Visitor* visitor) const {
   visitor->Trace(weak_factory_);
   visitor->Trace(default_inspector_stylesheets_);
   InspectorBaseAgent::Trace(visitor);
+  InspectorStyleSheetBase::Listener::Trace(visitor);
 }
 
 void InspectorCSSAgent::LocalFontsEnabled(bool* result) {

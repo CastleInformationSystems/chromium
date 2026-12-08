@@ -17,14 +17,19 @@
 
 namespace {
 
-constexpr SkColor kColorSysSurface3_Light = SkColorSetRGB(0xEF, 0xF3, 0xFA);
 constexpr SkColor kColorSysSurface_Light = SkColorSetRGB(0xFF, 0xFF, 0xFF);
-constexpr SkColor kColorSysStateHoverOnSubtle_Light = SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F);
+constexpr SkColor kColorSysSurface1_Light = SkColorSetRGB(0xF8, 0xFA, 0xFD);
+constexpr SkColor kColorSysSurface3_Light = SkColorSetRGB(0xEF, 0xF3, 0xFA);
+constexpr SkColor kColorSysStateHoverOnSubtle_Light =
+    SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F);
+constexpr SkColor kColorSysStateRippleNeutralOnSubtle_Light =
+    SkColorSetARGB(0x14, 0x1F, 0x1F, 0x1F);
 constexpr SkColor kColorGemSysColorPrimary_Light =
     SkColorSetRGB(0x0B, 0x57, 0xD0);
 constexpr SkColor kColorSysTonalOutline_Light = SkColorSetRGB(0xA8, 0xC7, 0xFA);
 constexpr SkColor kColorSysPrimary_Light = SkColorSetRGB(0x0B, 0x57, 0xD0);
 
+constexpr SkColor kColorSysOnSurface_Light = SkColorSetRGB(0x1F, 0x1F, 0x1F);
 constexpr SkColor kColorSysOnSurfaceSubtle_Light =
     SkColorSetRGB(0x5E, 0x5E, 0x5E);
 }  // namespace
@@ -46,13 +51,14 @@ void AddMaterialNewTabPageColorMixer(ui::ColorProvider* provider,
   mixer[kColorNewTabPageAddShortcutBackground] = {ui::kColorSysTonalContainer};
   mixer[kColorNewTabPageAddShortcutForeground] = {
       ui::kColorSysOnTonalContainer};
+  mixer[kColorNewTabPageAddShortcutBackgroundHovered] = {
+      ui::SetAlpha({ui::kColorSysOnSurface}, 0x14)};
   mixer[kColorNewTabPageBackground] = {ui::kColorSysBase};
   mixer[kColorNewTabPageBorder] = {ui::kColorSysBaseContainer};
   mixer[kColorNewTabPageButtonBackground] = {ui::kColorSysTonalContainer};
   mixer[kColorNewTabPageButtonBackgroundHovered] = {
       ui::kColorSysStateHoverOnSubtle};
   mixer[kColorNewTabPageButtonForeground] = {ui::kColorSysOnTonalContainer};
-
 
   mixer[kColorNewTabPageControlBackgroundHovered] = {
       ui::kColorSysStateHoverOnSubtle};
@@ -82,15 +88,64 @@ void AddMaterialNewTabPageColorMixer(ui::ColorProvider* provider,
   mixer[kColorNewTabPageActionChipDeepSearchIcon] = {
       ui::kColorSysOnSurfaceSubtle};
 
+  // Isolated Tab colors.
+  // The Isolated Tab Page is designed to always remain in light mode.
+  mixer[kColorIsolatedTabPageBackground] = {kColorSysSurface_Light};
+  mixer[kColorIsolatedTabPageCardBackground] = {kColorSysSurface1_Light};
+  mixer[kColorIsolatedTabPageLink] = {kColorSysPrimary_Light};
+  mixer[kColorIsolatedTabPageNoticeBorder] = {kColorSysTonalOutline_Light};
+  mixer[kColorIsolatedTabPageNoticeIcon] = {SK_ColorBLACK};
+
   // Threads rail colors.
-  mixer[kColorNewTabPageThreadsRailBackground] = {ui::kColorSysSurface2};
-  mixer[kColorNewTabPageThreadsRailIconButton] = {ui::kColorSysOnSurfaceSubtle};
+  mixer[kColorNewTabPageThreadsRailPrimaryFont] = {ui::kColorSysOnSurface};
+  mixer[kColorNewTabPageThreadsRailSecondaryFont] = {
+      ui::kColorSysOnSurfaceSubtle};
+  mixer[kColorNewTabPageThreadsRailBrandPrimaryFont] = {
+      kColorNewTabPageThreadsRailPrimaryFont};
+  mixer[kColorNewTabPageThreadsRailBrandSecondaryFont] = {
+      kColorNewTabPageThreadsRailSecondaryFont};
+  mixer[kColorNewTabPageThreadsRailBackground] = {ui::kColorSysBaseContainer};
+  mixer[kColorNewTabPageThreadsRailFlyoutMenuBackground] = {
+      ui::kColorMenuBackground};
+  mixer[kColorNewTabPageThreadsRailContainerBackground] = {
+      ui::kColorSysBaseContainerElevated};
+  mixer[kColorNewTabPageThreadsRailSurfaceContainer] = {
+      ui::kColorSysBaseContainerElevated};
+  mixer[kColorNewTabPageThreadsRailSurfaceContainerHigh] = {
+      ui::kColorSysSurface2};
+  mixer[kColorNewTabPageThreadsRailSurfaceContainerHighest] = {
+      ui::kColorSysStateHoverBrightBlendProtection};
+  mixer[kColorNewTabPageThreadsRailPrimary] = {
+      ui::kColorButtonBackgroundProminent};
+  // Use `kColorPrimaryBackground` (`kColorSysSurface` in GM3) rather than
+  // `kColorTooltipBackground` because Ash/GTK invert `kColorTooltipBackground`
+  // while rail and Search tooltips pair this surface with `PrimaryFont`.
+  mixer[kColorNewTabPageThreadsRailTooltipContainer] = {
+      ui::kColorPrimaryBackground};
+  mixer[kColorNewTabPageThreadsRailHoverBackground] = {
+      ui::kColorSysStateHoverOnSubtle};
+  mixer[kColorNewTabPageThreadsRailMenuOpenBackground] = {
+      kColorNewTabPageThreadsRailHoverBackground};
+  mixer[kColorNewTabPageThreadsRailSelectedBackground] = {
+      kColorNewTabPageThreadsRailHoverBackground};
+  mixer[kColorNewTabPageThreadsRailDivider] = {ui::kColorSysNeutralOutline};
+  mixer[kColorNewTabPageThreadsRailScrim] = {ui::kColorSysStateScrim};
+  // In light mode, swap SurfaceVariant (base) and Surface2 (highlight) so the
+  // shimmer sweeps a lighter band across a darker bar, matching dark mode and
+  // Search's default loader direction.
+  mixer[kColorNewTabPageThreadsRailLoaderBase] = {
+      dark_mode ? ui::kColorSysSurface2 : ui::kColorSysSurfaceVariant};
+  mixer[kColorNewTabPageThreadsRailLoaderHighlight] = {
+      dark_mode ? ui::kColorSysSurfaceVariant : ui::kColorSysSurface2};
+  mixer[kColorNewTabPageThreadsRailScrollbarThumb] = {
+      ui::kColorOverlayScrollbarFill};
+  mixer[kColorNewTabPageThreadsRailUpdateDot] = {ui::kColorSysPrimary};
 
   mixer[kColorNewTabPageModuleBackground] = {ui::kColorSysBaseContainer};
   mixer[kColorNewTabPageModuleIconBackground] = {ui::kColorSysNeutralContainer};
   // Styling for Doodle Share Button.
   mixer[kColorNewTabPageDoodleShareButtonBackground] = {
-      ui::kColorSysNeutralContainer};
+      ui::kColorSysBaseContainer};
   mixer[kColorNewTabPageDoodleShareButtonIcon] = {ui::kColorSysOnSurface};
 
   mixer[kColorNewTabPageModuleItemBackground] = {
@@ -145,63 +200,70 @@ void AddMaterialNewTabPageColorMixer(ui::ColorProvider* provider,
 
   // Realbox is at this time always themed light, so we use custom color values
   // defined instead of using GM3 color variables.
-  mixer[kColorNewTabPageCommonInputPlaceholder] = {SkColorSetARGB(0x60, 0x1F, 0x1F, 0x1F)};
-  mixer[kColorNewTabPageRealboxNextIconHover] = {kColorSysStateHoverOnSubtle_Light};
+  mixer[kColorNewTabPageCommonInputPlaceholder] = {
+      SkColorSetARGB(0x60, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorNewTabPageRealboxNextIconHover] = {
+      kColorSysStateHoverOnSubtle_Light};
+#if BUILDFLAG(IS_ANDROID)
+  mixer[kColorNewTabPageComposeboxSubmitButtonBackground] = {
+      SkColorSetRGB(0x0B, 0x57, 0xD0)};
+#else
+  if (base::FeatureList::IsEnabled(ntp_features::kEnergyEffect)) {
+    mixer[kColorNewTabPageComposeboxSubmitButtonBackground] = {
+        SkColorSetRGB(0x33, 0x6E, 0xF3)};
+  } else {
+    mixer[kColorNewTabPageComposeboxSubmitButtonBackground] = {
+        SkColorSetRGB(0x34, 0x6B, 0xF1)};
+  }
+#endif
   mixer[kColorComposeboxBackground] = {SK_ColorWHITE};
   mixer[kColorComposeboxFileChipSpinner] = {kColorSysPrimary_Light};
-  mixer[kColorComposeboxFont] = {
-      dark_mode ? SkColorSetRGB(0xE6, 0xE8, 0xF0)
-                : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
-  mixer[kColorComposeboxFontLight] = {
-      SkColorSetRGB(0x1F, 0x1F, 0x1F)};
-  mixer[kColorComposeboxCancelButton] = {
-      dark_mode ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
-                : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
+  mixer[kColorComposeboxFont] = {dark_mode ? SkColorSetRGB(0xE6, 0xE8, 0xF0)
+                                           : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
+  mixer[kColorComposeboxFontLight] = {SkColorSetRGB(0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxGhostCardBackground] = {
+      kColorSysStateRippleNeutralOnSubtle_Light};
+  mixer[kColorComposeboxCancelButton] = {dark_mode
+                                             ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
+                                             : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
   mixer[kColorComposeboxCancelButtonLight] = {ui::kColorRefNeutral30};
   mixer[kColorComposeboxErrorScrimBackground] = {
       dark_mode ? ui::SetAlpha({ui::kColorRefNeutral0}, 0xE6)
                 : ui::SetAlpha({SkColorSetRGB(0xFF, 0xFF, 0xFF)}, 0xE6)};
-  mixer[kColorComposeboxErrorScrimButtonBackground] = {
-      ui::kColorSysPrimary};
+  mixer[kColorComposeboxErrorScrimButtonBackground] = {ui::kColorSysPrimary};
   mixer[kColorComposeboxErrorScrimButtonBackgroundHover] = {
       ui::kColorSysStateHoverOnProminent};
-  mixer[kColorComposeboxErrorScrimButtonText] = {
-      ui::kColorSysOnPrimary};
-  mixer[kColorComposeboxErrorScrimForeground] = {
-      ui::kColorSysInverseSurface};
-  mixer[kColorComposeboxHover] = {
-      dark_mode ? SkColorSetRGB(0x25, 0x26, 0x2E)
-                : SkColorSetRGB(0xE9, 0xEB, 0xF0)};
+  mixer[kColorComposeboxErrorScrimButtonText] = {ui::kColorSysOnPrimary};
+  mixer[kColorComposeboxErrorScrimForeground] = {ui::kColorSysInverseSurface};
+  mixer[kColorComposeboxHover] = {dark_mode ? SkColorSetRGB(0x25, 0x26, 0x2E)
+                                            : SkColorSetRGB(0xE9, 0xEB, 0xF0)};
   mixer[kColorComposeboxInputIcon] = {ui::kColorRefNeutral30};
-  mixer[kColorComposeboxLensButton] = {
-      dark_mode ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
-                : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
-  mixer[kColorComposeboxOutlineHcm] = {
-      dark_mode ? SkColorSetRGB(0xFF, 0xFF, 0xFF)
-                : SkColorSetRGB(0x00, 0x00, 0x00)};
+  mixer[kColorComposeboxLensButton] = {dark_mode
+                                           ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
+                                           : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
+  mixer[kColorComposeboxOutlineHcm] = {dark_mode
+                                           ? SkColorSetRGB(0xFF, 0xFF, 0xFF)
+                                           : SkColorSetRGB(0x00, 0x00, 0x00)};
   mixer[kColorComposeboxRecentTabChipOutline] = {kColorSysTonalOutline_Light};
   mixer[kColorComposeboxScrimBackground] = {ui::kColorSysBase};
   mixer[kColorComposeboxSubmitButtonBackground] = {
       SkColorSetRGB(0x0B, 0x50, 0xD0)};
-  mixer[kColorComposeboxSuggestionActivity] = {
-      ui::kColorSysOnSurfaceSubtle};
+  mixer[kColorComposeboxSuggestionActivity] = {ui::kColorSysOnSurfaceSubtle};
   mixer[kColorComposeboxTabSelectorButtonSelected] = {
       kColorGemSysColorPrimary_Light};
-  mixer[kColorComposeboxTypeAhead] = {
-      ui::SetAlpha({ui::kColorRefNeutral10}, 0x60)};
+  mixer[kColorComposeboxTypeAhead] = {dark_mode
+                                          ? SkColorSetRGB(0xA0, 0xA2, 0xAB)
+                                          : SkColorSetRGB(0x56, 0x59, 0x5E)};
   mixer[kColorComposeboxTypeAheadChip] = {
-      ui::SetAlpha({ui::kColorRefNeutral10}, 0x1E)};
+      dark_mode ? SkColorSetRGB(0x4E, 0x50, 0x59)
+                : SkColorSetRGB(0xF0, 0xF2, 0xF5)};
   mixer[kColorComposeboxUploadButton] = {ui::kColorRefNeutral10};
-  mixer[kColorComposeboxUploadButtonDisabled] = {
-      dark_mode ? SkColorSetRGB(0x56, 0x59, 0x5E)
-                : SkColorSetRGB(0xAD, 0xAF, 0xB8)};
   mixer[kColorComposeboxFileChipBackground] = {kColorSysSurface3_Light};
   mixer[kColorComposeboxFileChipFaviconBackground] = {kColorSysSurface_Light};
-  mixer[kColorComposeboxFileChipText] = {
-      SkColorSetRGB(0x1F, 0x1F, 0x1F)};
-  mixer[kColorComposeboxPdfChipIcon] = {
-      dark_mode ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
-                : SkColorSetRGB(0x56, 0x59, 0x5E)};
+  mixer[kColorComposeboxFileChipText] = {SkColorSetRGB(0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxPdfChipIcon] = {dark_mode
+                                            ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
+                                            : SkColorSetRGB(0x56, 0x59, 0x5E)};
   mixer[kColorComposeboxFileImageOverlay] = {
       SkColorSetARGB(0x99, 0x00, 0x00, 0x00)};
   mixer[kColorComposeboxFileCarouselDivider] = {
@@ -216,7 +278,18 @@ void AddMaterialNewTabPageColorMixer(ui::ColorProvider* provider,
       SkColorSetARGB(0x60, 0x1F, 0x1F, 0x1F)};
   mixer[kColorComposeboxContextEntrypointHoverBackground] = {
       SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxContextEntrypointBackground] = {
+      SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxToolChipBackground] = {
+      SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxVoiceButtonHoverBackground] = {
+      SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxLensButtonHoverBackground] = {
+      SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F)};
   mixer[kColorComposeboxLink] = {gfx::kGoogleBlue700};
+  mixer[kColorComposeboxAimChipHoverBackground] = {
+      kColorSysStateHoverOnSubtle_Light};
+  mixer[kColorComposeboxAimChipHoverText] = {kColorSysOnSurface_Light};
 
   mixer[kColorNewTabPageWallpaperSearchButtonBackground] = {
       ui::kColorSysPrimary};
@@ -242,6 +315,7 @@ void AddMaterialNewTabPageColorMixer(ui::ColorProvider* provider,
         kColorOmniboxAnswerIconGM3Background};
     mixer[kColorSearchboxAnswerIconForeground] = {
         kColorOmniboxAnswerIconGM3Foreground};
+    mixer[kColorSearchboxBorder] = {SkColorSetRGB(0xDA, 0xDC, 0xE0)};
     mixer[kColorSearchboxForeground] = {kColorOmniboxText};
     mixer[kColorSearchboxResultsActionChip] = {ui::kColorSysTonalOutline};
     mixer[kColorSearchboxResultsActionChipIcon] = {ui::kColorSysPrimary};

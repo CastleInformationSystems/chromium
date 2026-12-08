@@ -18,7 +18,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/system/sys_info.h"
 #include "base/task/thread_pool.h"
@@ -28,6 +28,8 @@
 #include "components/services/storage/dom_storage/db_status.h"
 #include "components/services/storage/dom_storage/dom_storage_constants.h"
 #include "components/services/storage/dom_storage/dom_storage_database.h"
+#include "components/services/storage/dom_storage/dom_storage_histogram_helper.h"
+#include "components/services/storage/dom_storage/features.h"
 #include "components/services/storage/dom_storage/leveldb_status_helper.h"
 #include "components/services/storage/dom_storage/storage_area_impl.h"
 #include "storage/common/database/database_identifier.h"
@@ -35,20 +37,6 @@
 
 namespace storage {
 namespace {
-
-// After this many consecutive commit errors we'll throw away the entire
-// database.
-const int kCommitErrorThreshold = 8;
-
-// Limits on the cache size and number of areas in memory, over which the areas
-// are purged.
-#if BUILDFLAG(IS_ANDROID)
-const unsigned kMaxLocalStorageAreaCount = 10;
-const size_t kMaxLocalStorageCacheSize = 2 * 1024 * 1024;
-#else
-const unsigned kMaxLocalStorageAreaCount = 50;
-const size_t kMaxLocalStorageCacheSize = 20 * 1024 * 1024;
-#endif
 
 void IgnoreStatus(base::OnceClosure callback, DbStatus status) {
   std::move(callback).Run();
@@ -231,12 +219,12 @@ void LocalStorageImpl::DeleteStorage(const blink::StorageKey& storage_key,
 
   auto found = areas_.find(storage_key);
   if (found != areas_.end()) {
-    // Renderer process expects |source| to always be two newline separated
-    // strings. We don't bother passing an observer because this is a one-shot
-    // event and we only care about observing its completion, for which the
-    // reply alone is sufficient.
+    // We don't bother passing an observer because this is a one-shot event and
+    // we only care about observing its completion, for which the reply alone is
+    // sufficient.
     found->second->storage_area()->DeleteAll(
-        "\n", /*new_observer=*/mojo::NullRemote(), std::move(callback));
+        /*source=*/nullptr,
+        /*new_observer=*/mojo::NullRemote(), std::move(callback));
     found->second->storage_area()->ScheduleImmediateCommit();
   } else if (database_) {
     std::vector<DomStorageDatabase::MapLocator> maps_to_delete;
@@ -284,19 +272,25 @@ void LocalStorageImpl::Flush() {
     it.second->storage_area()->ScheduleImmediateCommit();
 }
 
-void LocalStorageImpl::FlushStorageKeyForTesting(
+StorageAreaImpl* LocalStorageImpl::GetStorageAreaForTesting(
     const blink::StorageKey& storage_key) {
-  if (connection_state_ != CONNECTION_FINISHED)
-    return;
+  if (connection_state_ != CONNECTION_FINISHED) {
+    return nullptr;
+  }
   const auto& it = areas_.find(storage_key);
-  if (it == areas_.end())
-    return;
-  it->second->storage_area()->ScheduleImmediateCommit();
+  if (it == areas_.end()) {
+    return nullptr;
+  }
+  return it->second->storage_area();
 }
 
-base::FilePath LocalStorageImpl::GetDatabasePath() const {
-  return DomStorageDatabase::GetPath(StorageType::kLocalStorage,
-                                     storage_partition_directory_);
+void LocalStorageImpl::FlushStorageKeyForTesting(
+    const blink::StorageKey& storage_key) {
+  StorageAreaImpl* storage_area = GetStorageAreaForTesting(storage_key);
+  if (!storage_area) {
+    return;
+  }
+  storage_area->ScheduleImmediateCommit();
 }
 
 void LocalStorageImpl::ShutDown() {
@@ -305,15 +299,8 @@ void LocalStorageImpl::ShutDown() {
   // Nothing to do if no connection to the database was ever finished.
   if (connection_state_ == CONNECTION_FINISHED) {
     // Flush any uncommitted data.
-    for (const auto& it : areas_) {
-      auto* area = it.second->storage_area();
-      LOCAL_HISTOGRAM_BOOLEAN(
-          "LocalStorageContext.ShutDown.MaybeDroppedChanges",
-          area->has_pending_load_tasks());
-      area->ScheduleImmediateCommit();
-      // TODO(dmurph): Monitor the above histogram, and if dropping changes is
-      // common then handle that here.
-      area->CancelAllPendingRequests();
+    for (const auto& [storage_key, storage_area_holder] : areas_) {
+      storage_area_holder->storage_area()->ScheduleImmediateCommit();
     }
 
     if (database_ && !force_keep_session_state_ &&
@@ -323,13 +310,37 @@ void LocalStorageImpl::ShutDown() {
     }
   }
 
-  PurgeAllStorageAreas();
+  for (const auto& [storage_key, storage_area_holder] : areas_) {
+    StorageAreaImpl* area = storage_area_holder->storage_area();
+    // Record data loss, which happens when this storage area destructs before
+    // persisting changes to `database_`.
+    //
+    // TODO(crbug.com/503422295): Monitor these histograms and if dropping
+    // changes is common then handle that here.
+    const bool data_loss_during_migration =
+        area->HasPendingCommit() && database_ && database_->is_migrating();
+
+    base::UmaHistogramBoolean("Storage.LocalStorage.MigrationDroppedChanges",
+                              data_loss_during_migration);
+
+    base::UmaHistogramBoolean("Storage.LocalStorage.ShutdownDroppedChanges",
+                              area->has_pending_load_read_write_tasks());
+  }
 }
 
 void LocalStorageImpl::PurgeMemory() {
+  const bool database_migration_in_progress =
+      database_ && database_->is_migrating();
+
   for (auto it = areas_.begin(); it != areas_.end();) {
-    if (it->second->has_bindings()) {
+    StorageAreaHolder& storage_area_holder = *it->second;
+    if (storage_area_holder.has_bindings()) {
       it->second->storage_area()->PurgeMemory();
+      ++it;
+    } else if (storage_area_holder.storage_area()->HasPendingCommit() &&
+               database_migration_in_progress) {
+      // To avoid losing the pending commit, don't purge the storage area during
+      // migration.
       ++it;
     } else {
       it = areas_.erase(it);
@@ -363,11 +374,21 @@ void LocalStorageImpl::PurgeUnusedAreasIfNeeded() {
     return;
   }
 
+  const bool database_migration_in_progress =
+      database_ && database_->is_migrating();
+
   for (auto it = areas_.begin(); it != areas_.end();) {
-    if (it->second->has_bindings())
+    StorageAreaHolder& storage_area_holder = *it->second;
+    if (storage_area_holder.has_bindings()) {
       ++it;
-    else
+    } else if (storage_area_holder.storage_area()->HasPendingCommit() &&
+               database_migration_in_progress) {
+      // To avoid losing the pending commit, don't purge the storage area during
+      // migration.
+      ++it;
+    } else {
       it = areas_.erase(it);
+    }
   }
 }
 
@@ -385,13 +406,18 @@ bool LocalStorageImpl::OnMemoryDump(
       base::StringPrintf("site_storage/localstorage/0x%" PRIXPTR,
                          reinterpret_cast<uintptr_t>(this));
 
-  // Account for leveldb memory usage, which actually lives in the file service.
-  auto* global_dump = pmd->CreateSharedGlobalAllocatorDump(memory_dump_id_);
-  // The size of the leveldb dump will be added by the leveldb service.
-  auto* leveldb_mad = pmd->CreateAllocatorDump(context_name + "/leveldb");
-  // Specifies that the current context is responsible for keeping memory alive.
-  int kImportance = 2;
-  pmd->AddOwnershipEdge(leveldb_mad->guid(), global_dump->guid(), kImportance);
+  if (database_) {
+    // Account for database memory usage, which actually lives in the file
+    // service.
+    auto* global_dump = pmd->CreateSharedGlobalAllocatorDump(memory_dump_id_);
+    // The size of the database dump will be added by the database service.
+    auto* db_mad = pmd->CreateAllocatorDump(
+        context_name + (database_->is_sqlite() ? "/sqlite" : "/leveldb"));
+    // Specifies that the current context is responsible for keeping memory
+    // alive.
+    int kImportance = 2;
+    pmd->AddOwnershipEdge(db_mad->guid(), global_dump->guid(), kImportance);
+  }
 
   if (args.level_of_detail ==
       base::trace_event::MemoryDumpLevelOfDetail::kBackground) {
@@ -458,40 +484,45 @@ void LocalStorageImpl::RunWhenConnected(base::OnceClosure callback) {
   std::move(callback).Run();
 }
 
-void LocalStorageImpl::PurgeAllStorageAreas() {
-  for (const auto& it : areas_)
-    it.second->storage_area()->CancelAllPendingRequests();
-  areas_.clear();
-}
-
-void LocalStorageImpl::InitiateConnection(bool in_memory_only) {
+void LocalStorageImpl::InitiateConnection(
+    bool in_memory_only,
+    bool destroy_existing_db_for_recovery) {
   CHECK_EQ(connection_state_, CONNECTION_IN_PROGRESS);
 
-  if (!storage_partition_directory_.empty() &&
-      storage_partition_directory_.IsAbsolute() && !in_memory_only) {
-    // We were given a subdirectory to write to, so use a disk-backed database.
-    in_memory_ = false;
-    database_ = AsyncDomStorageDatabase::Open(
-        StorageType::kLocalStorage, GetDatabasePath(), memory_dump_id_,
-        base::BindOnce(&LocalStorageImpl::OnDatabaseOpened,
-                       weak_ptr_factory_.GetWeakPtr()));
-    return;
-  }
-
-  // We were not given a subdirectory. Use a memory backed database.
-  in_memory_ = true;
+  // Use an in-memory database unless we were given a usable (absolute)
+  // subdirectory and weren't asked to stay in memory.
+  in_memory_ = in_memory_only || storage_partition_directory_.empty() ||
+               !storage_partition_directory_.IsAbsolute();
+  const base::FilePath dir_to_open =
+      in_memory_ ? base::FilePath() : storage_partition_directory_;
+  // Recovery destroys the pre-existing on-disk database before reopening (which
+  // may itself be in-memory). An empty `dir_to_destroy` means no destroy.
+  const base::FilePath dir_to_destroy = destroy_existing_db_for_recovery
+                                            ? storage_partition_directory_
+                                            : base::FilePath();
   database_ = AsyncDomStorageDatabase::Open(
-      StorageType::kLocalStorage,
-      /*database_path=*/base::FilePath(), memory_dump_id_,
+      StorageType::kLocalStorage, dir_to_open, memory_dump_id_, dir_to_destroy,
       base::BindOnce(&LocalStorageImpl::OnDatabaseOpened,
                      weak_ptr_factory_.GetWeakPtr()));
 }
 
-void LocalStorageImpl::OnDatabaseOpened(DbStatus status) {
-  if (!status.ok()) {
+void LocalStorageImpl::OnDatabaseOpened(
+    AsyncDomStorageDatabase::OpenOutcome outcome) {
+  // If this open destroyed a pre-existing database, log the destroy status and
+  // feed its outcome into the recovery histogram. In LocalStorage destroys only
+  // happen during recovery, so `recovery_state_` is always set here.
+  if (outcome.destroy_outcome) {
+    CHECK(recovery_state_);
+    outcome.destroy_outcome->status.Log(
+        "Storage.LocalStorage.DestroyDatabase",
+        outcome.destroy_outcome->destroyed_db_metrics_type);
+    recovery_state_->AddDestroyResult(outcome.destroy_outcome->status.ok());
+  }
+
+  if (!outcome.open_status.ok()) {
     // If we failed to open the database, try to delete and recreate the
     // database, or ultimately fallback to an in-memory database.
-    DeleteAndRecreateDatabase();
+    DeleteAndRecreateDatabase(DomStorageRecoveryReason::kOpenFailure);
     return;
   }
 
@@ -504,6 +535,14 @@ void LocalStorageImpl::OnConnectionFinished() {
   // to enable recreating the database on future errors.
   if (database_)
     tried_to_recreate_during_open_ = false;
+
+  // Emit recovery histogram if we just completed a recovery cycle.
+  if (recovery_state_) {
+    LogDomStorageRecoveryOutcome("LocalStorage", *recovery_state_,
+                                 /*has_database=*/database_ != nullptr,
+                                 in_memory_);
+    recovery_state_.reset();
+  }
 
   // Clear stale storage areas after a delay to prevent blocking session
   // restoration.
@@ -523,14 +562,29 @@ void LocalStorageImpl::OnConnectionFinished() {
   on_database_opened_callbacks_.clear();
 }
 
-void LocalStorageImpl::DeleteAndRecreateDatabase() {
+void LocalStorageImpl::DeleteAndRecreateDatabase(
+    DomStorageRecoveryReason reason) {
+  CHECK(database_);
+  const DatabaseMetricsType metrics_type = database_->metrics_type();
+
+  // Record the reason that initiated this recovery cycle. The first reason
+  // wins: subsequent calls during the same recovery cycle (e.g. an open
+  // failure after a destroy triggered by kCommitErrorThresholdExceeded) do not
+  // overwrite it. So, the histogram correctly attributes the outcome to the
+  // original reason.
+  if (!recovery_state_) {
+    recovery_state_.emplace(reason, metrics_type);
+  }
+
   // We're about to set database_ to null, so delete the StorageAreaImpls
   // that might still be using the old database.
-  PurgeAllStorageAreas();
+  areas_.clear();
 
   // Reset state to be in process of connecting. This will cause requests for
   // StorageAreas to be queued until the connection is complete.
   connection_state_ = CONNECTION_IN_PROGRESS;
+  RecordCommitErrorCountAtReset("LocalStorage", commit_error_count_,
+                                metrics_type);
   commit_error_count_ = 0;
   database_.reset();
 
@@ -549,23 +603,10 @@ void LocalStorageImpl::DeleteAndRecreateDatabase() {
 
   tried_to_recreate_during_open_ = true;
 
-  // Destroy database, and try again.
-  if (!in_memory_) {
-    DomStorageDatabaseFactory::Destroy(
-        GetDatabasePath(),
-        base::BindOnce(&LocalStorageImpl::OnDBDestroyed,
-                       weak_ptr_factory_.GetWeakPtr(), recreate_in_memory));
-  } else {
-    // No directory, so nothing to destroy. Retrying to recreate will probably
-    // fail, but try anyway.
-    InitiateConnection(recreate_in_memory);
-  }
-}
-
-void LocalStorageImpl::OnDBDestroyed(bool recreate_in_memory, DbStatus status) {
-  // We're essentially ignoring the status here. Even if destroying failed we
-  // still want to go ahead and try to recreate.
-  InitiateConnection(recreate_in_memory);
+  // `!in_memory_` means the old database was on-disk and must be destroyed
+  // before reopening.
+  InitiateConnection(recreate_in_memory,
+                     /*destroy_existing_db_for_recovery=*/!in_memory_);
 }
 
 LocalStorageImpl::StorageAreaHolder* LocalStorageImpl::GetOrCreateStorageArea(
@@ -654,15 +695,26 @@ void LocalStorageImpl::GetStatistics(size_t* total_cache_size,
 }
 
 void LocalStorageImpl::OnCommitResult(DbStatus status) {
+  CHECK_EQ(connection_state_, CONNECTION_FINISHED);
+  CHECK(database_);
   if (status.ok()) {
+    const DatabaseMetricsType metrics_type = database_->metrics_type();
+    if (commit_error_count_ > 0 && tried_to_recover_from_commit_errors_) {
+      base::UmaHistogramEnumeration(
+          base::StrCat(
+              {"Storage.LocalStorage.Recovery.CommitErrorThresholdExceeded",
+               MaybeGetOnDiskExperimentalSuffix(metrics_type)}),
+          DomStorageDatabaseRecoveryOutcome::
+              kTransientErrorsAfterAttemptedRecovery);
+    }
+    RecordCommitErrorCountAtReset("LocalStorage", commit_error_count_,
+                                  metrics_type);
     commit_error_count_ = 0;
     return;
   }
 
-  if (connection_state_ != CONNECTION_FINISHED) {
-    // Previous commit errors deleted and recreated the database below.  Ignore
-    // additional errors from the old database while waiting for the new
-    // database to open.
+  if (database_ && database_->is_migrating()) {
+    // Don't delete the source database while a migration is in progress.
     return;
   }
 
@@ -672,6 +724,12 @@ void LocalStorageImpl::OnCommitResult(DbStatus status) {
       // We already tried to recover from a high commit error rate before, but
       // are still having problems: there isn't really anything left to try, so
       // just ignore errors.
+      base::UmaHistogramEnumeration(
+          base::StrCat(
+              {"Storage.LocalStorage.Recovery.CommitErrorThresholdExceeded",
+               MaybeGetOnDiskExperimentalSuffix(database_->metrics_type())}),
+          DomStorageDatabaseRecoveryOutcome::
+              kOngoingErrorsAfterAttemptedRecovery);
       return;
     }
     tried_to_recover_from_commit_errors_ = true;
@@ -679,7 +737,8 @@ void LocalStorageImpl::OnCommitResult(DbStatus status) {
     // Deleting StorageAreas in here could cause more commits (and commit
     // errors), but those commits won't reach OnCommitResult because the area
     // will have been deleted before the commit finishes.
-    DeleteAndRecreateDatabase();
+    DeleteAndRecreateDatabase(
+        DomStorageRecoveryReason::kCommitErrorThresholdExceeded);
   }
 }
 

@@ -13,6 +13,7 @@
 #include "base/memory/raw_ptr.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/features/feature.h"
 #include "extensions/common/mojom/context_type.mojom-forward.h"
@@ -94,12 +95,14 @@ class ProcessMap : public KeyedService {
 
   size_t size() const { return items_.size(); }
 
-  bool Insert(const ExtensionId& extension_id, int process_id);
+  bool Insert(const ExtensionId& extension_id,
+              content::ChildProcessId process_id);
 
-  int Remove(int process_id);
+  int Remove(content::ChildProcessId process_id);
 
-  bool Contains(const ExtensionId& extension_id, int process_id) const;
-  bool Contains(int process_id) const;
+  bool Contains(const ExtensionId& extension_id,
+                content::ChildProcessId process_id) const;
+  bool Contains(content::ChildProcessId process_id) const;
 
   // Returns true if an extension with the given `extension_id` has any
   // associated tracked process.
@@ -107,9 +110,11 @@ class ProcessMap : public KeyedService {
 
   // Returns a pointer to an enabled extension running in `process_id` or
   // nullptr.
-  const Extension* GetEnabledExtensionByProcessID(int process_id) const;
+  const Extension* GetEnabledExtensionByProcessID(
+      content::ChildProcessId process_id) const;
 
-  std::optional<ExtensionId> GetExtensionIdForProcess(int process_id) const;
+  std::optional<ExtensionId> GetExtensionIdForProcess(
+      content::ChildProcessId process_id) const;
 
   // Returns true if the given `process_id` is considered a privileged context
   // for the given `extension`. That is, if it would *probably* correspond to a
@@ -124,7 +129,15 @@ class ProcessMap : public KeyedService {
   // boundary between an extension's offscreen document and other frames, and
   // extension sandboxed frames behave slightly differently than sandboxed pages
   // on the web.
-  bool IsPrivilegedExtensionProcess(const Extension& extension, int process_id);
+  bool IsPrivilegedExtensionProcess(const Extension& extension,
+                                    content::ChildProcessId process_id);
+
+  // Returns true if the given `process_id` is associated with a webview guest
+  // owned by the extension with the specified `extension_id`. Note that this
+  // only checks ownership of the webview guest process, not whether the guest
+  // is currently hosting an origin for `extension_id`.
+  bool IsWebViewProcessForExtension(const ExtensionId& extension_id,
+                                    content::ChildProcessId process_id) const;
 
   // Returns true if the given `context_type` - associated with the given
   // `extension`, if provided - is valid for the given `process`.
@@ -200,13 +213,11 @@ class ProcessMap : public KeyedService {
   //   - For anything else, `kWebPage`.
   virtual mojom::ContextType GetMostLikelyContextType(
       const Extension* extension,
-      int process_id,
+      content::ChildProcessId process_id,
       const GURL* url) const;
 
  private:
-  using ProcessId = int;
-
-  base::flat_map<ProcessId, ExtensionId> items_;
+  base::flat_map<content::ChildProcessId, ExtensionId> items_;
 
   raw_ptr<content::BrowserContext> browser_context_;
 };

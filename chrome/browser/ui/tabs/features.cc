@@ -4,7 +4,9 @@
 
 #include "chrome/browser/ui/tabs/features.h"
 
+#include "base/feature.h"
 #include "base/feature_list.h"
+#include "base/time/time.h"
 #include "chrome/browser/ui/ui_features.h"
 
 namespace tabs {
@@ -14,26 +16,21 @@ BASE_FEATURE(kTabGroupHome, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kSessionRestoreShowThrobberOnVisible,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kVerticalTabs, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kTabSearchPerformanceImprovements,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kVerticalTabsNewBadge, base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kVerticalTabsLaunch, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kTabStripUnification, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kVerticalTabsPreviewBadge, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kVerticalTabsNewBadge, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kTabSelectionByPointer, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kHorizontalTabStripComboButton, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kNewHorizontalPinnedTabStyling, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables Back-to-Opener behavior, allowing users to press the back button in a
 // newly opened tab to close that tab and return focus to the opener tab.
 BASE_FEATURE(kBackToOpener, base::FEATURE_DISABLED_BY_DEFAULT);
 
-bool IsVerticalTabsFeatureEnabled() {
-  return base::FeatureList::IsEnabled(kVerticalTabs) ||
-         base::FeatureList::IsEnabled(kVerticalTabsLaunch);
-  ;
+bool IsNewHorizontalPinnedTabStylingEnabled() {
+  return base::FeatureList::IsEnabled(kTabStripUnification) &&
+         base::FeatureList::IsEnabled(kNewHorizontalPinnedTabStyling);
 }
 
 }  // namespace tabs

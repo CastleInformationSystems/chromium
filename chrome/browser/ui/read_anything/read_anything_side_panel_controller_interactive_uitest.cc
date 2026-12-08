@@ -2,127 +2,76 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <atomic>
 #include <optional>
 
-#include "base/metrics/histogram_base.h"
-#include "base/test/metrics/histogram_tester.h"
-#include "chrome/browser/ui/browser.h"
+#include "base/test/scoped_feature_list.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/read_anything/read_anything_controller.h"
 #include "chrome/browser/ui/read_anything/read_anything_entry_point_controller.h"
 #include "chrome/browser/ui/read_anything/read_anything_enums.h"
-#include "chrome/browser/ui/read_anything/read_anything_side_panel_controller.h"
-#include "chrome/browser/ui/read_anything/read_anything_side_panel_controller_utils.h"
+#include "chrome/browser/ui/read_anything/read_anything_prefs.h"
 #include "chrome/browser/ui/side_panel/side_panel_action_callback.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/page_action/test_support/page_action_interactive_test_mixin.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/user_education/interactive_feature_promo_test.h"
-#include "components/accessibility/reading/distillable_pages.h"
-#include "components/feature_engagement/public/feature_constants.h"
+#include "chrome/test/interaction/interactive_browser_test.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
-#include "components/user_education/views/help_bubble_view.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/accessibility/accessibility_features.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/base/interaction/element_identifier.h"
+
+using read_anything::mojom::ReadAnythingOpenTrigger;
 
 namespace {
 constexpr char kDocumentWithNamedElement[] = "/select.html";
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kReadAnythingWebContentsId);
 }  // namespace
 
 class MockReadAnythingLifecycleObserver : public ReadAnythingLifecycleObserver {
  public:
   MOCK_METHOD(void,
               Activate,
-              (bool active, std::optional<ReadAnythingOpenTrigger>),
+              (bool active,
+               ReadAnythingOpenTrigger,
+               std::optional<base::TimeDelta>),
               (override));
   MOCK_METHOD(void, OnDestroyed, (), (override));
-  MOCK_METHOD(void, OnTabWillDetach, ());
 };
 
-class ReadAnythingSidePanelControllerTest
-    : public InProcessBrowserTest,
-      public testing::WithParamInterface<bool> {
+class ReadAnythingSidePanelControllerTest : public InProcessBrowserTest {
  public:
-  ReadAnythingSidePanelControllerTest() {
-    feature_list_.InitWithFeatureState(features::kImmersiveReadAnything,
-                                       IsImmersiveEnabled());
-  }
-
-  // Wrapper methods around the ReadAnythingSidePanelController. These do
-  // nothing more than keep the below tests less verbose (simple pass-throughs).
-  ReadAnythingSidePanelController* side_panel_controller() {
-    return browser()
-        ->GetActiveTabInterface()
-        ->GetTabFeatures()
-        ->read_anything_side_panel_controller();
+  void TearDownOnMainThread() override {
+    RemoveObserver(&read_anything_observer_);
+    InProcessBrowserTest::TearDownOnMainThread();
   }
 
   void AddObserver(ReadAnythingLifecycleObserver* observer) {
-    if (IsImmersiveEnabled()) {
-      ReadAnythingController::From(browser()->GetActiveTabInterface())
-          ->AddObserver(observer);
-    } else {
-      side_panel_controller()->AddObserver(observer);
-    }
+    ReadAnythingController::From(browser()->GetActiveTabInterface())
+        ->AddObserver(observer);
   }
   void RemoveObserver(ReadAnythingLifecycleObserver* observer) {
-    if (IsImmersiveEnabled()) {
-      ReadAnythingController::From(browser()->GetActiveTabInterface())
-          ->RemoveObserver(observer);
-    } else {
-      side_panel_controller()->RemoveObserver(observer);
-    }
-  }
-
-  std::optional<ReadAnythingOpenTrigger> empty_trigger() {
-    return std::optional<ReadAnythingOpenTrigger>();
-  }
-
-  void OnEntryShown(SidePanelEntry* entry) {
-    if (IsImmersiveEnabled()) {
-      std::optional<ReadAnythingOpenTrigger> read_anything_trigger;
-      if (entry->last_open_trigger().has_value()) {
-        read_anything_trigger =
-            read_anything::SidePanelToReadAnythingOpenTrigger(
-                entry->last_open_trigger().value());
-      }
-      ReadAnythingController::From(browser()->GetActiveTabInterface())
-          ->OnEntryShown(read_anything_trigger);
-    } else {
-      side_panel_controller()->OnEntryShown(entry);
-    }
-  }
-
-  void OnEntryHidden(SidePanelEntry* entry) {
-    if (IsImmersiveEnabled()) {
-      ReadAnythingController::From(browser()->GetActiveTabInterface())
-          ->OnEntryHidden();
-    } else {
-      side_panel_controller()->OnEntryHidden(entry);
-    }
+    ReadAnythingController::From(browser()->GetActiveTabInterface())
+        ->RemoveObserver(observer);
   }
 
  protected:
-  bool IsImmersiveEnabled() const { return GetParam(); }
   MockReadAnythingLifecycleObserver read_anything_observer_;
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_P(ReadAnythingSidePanelControllerTest,
+IN_PROC_BROWSER_TEST_F(ReadAnythingSidePanelControllerTest,
                        RegisterReadAnythingEntry) {
   // The tab should have a read anything entry in its side panel.
-  EXPECT_EQ(browser()
-                ->GetActiveTabInterface()
-                ->GetTabFeatures()
-                ->side_panel_registry()
+  EXPECT_EQ(SidePanelRegistry::From(browser()->GetActiveTabInterface())
                 ->GetEntryForKey(
                     SidePanelEntry::Key(SidePanelEntry::Id::kReadAnything))
                 ->key()
@@ -130,116 +79,176 @@ IN_PROC_BROWSER_TEST_P(ReadAnythingSidePanelControllerTest,
             SidePanelEntry::Id::kReadAnything);
 }
 
-IN_PROC_BROWSER_TEST_P(ReadAnythingSidePanelControllerTest,
+IN_PROC_BROWSER_TEST_F(ReadAnythingSidePanelControllerTest,
                        OnEntryShown_ActivateObservers) {
   AddObserver(&read_anything_observer_);
-  SidePanelEntry* entry = browser()
-                              ->GetActiveTabInterface()
-                              ->GetTabFeatures()
-                              ->side_panel_registry()
-                              ->GetEntryForKey(SidePanelEntry::Key(
-                                  SidePanelEntry::Id::kReadAnything));
+  SidePanelEntry* entry =
+      SidePanelRegistry::From(browser()->GetActiveTabInterface())
+          ->GetEntryForKey(
+              SidePanelEntry::Key(SidePanelEntry::Id::kReadAnything));
   entry->set_last_open_trigger(SidePanelOpenTrigger::kReadAnythingOmniboxChip);
 
   EXPECT_CALL(read_anything_observer_,
-              Activate(true, std::optional<ReadAnythingOpenTrigger>(
-                                 ReadAnythingOpenTrigger::kOmniboxChip)))
+              Activate(true, ReadAnythingOpenTrigger::kOmniboxChip, testing::_))
       .Times(1);
-  OnEntryShown(entry);
+  entry->OnEntryShown();
 }
 
-IN_PROC_BROWSER_TEST_P(ReadAnythingSidePanelControllerTest,
+IN_PROC_BROWSER_TEST_F(ReadAnythingSidePanelControllerTest,
                        OnEntryHidden_ActivateObservers) {
   AddObserver(&read_anything_observer_);
-  SidePanelEntry* entry = browser()
-                              ->GetActiveTabInterface()
-                              ->GetTabFeatures()
-                              ->side_panel_registry()
-                              ->GetEntryForKey(SidePanelEntry::Key(
-                                  SidePanelEntry::Id::kReadAnything));
+  SidePanelEntry* entry =
+      SidePanelRegistry::From(browser()->GetActiveTabInterface())
+          ->GetEntryForKey(
+              SidePanelEntry::Key(SidePanelEntry::Id::kReadAnything));
 
-  EXPECT_CALL(read_anything_observer_, Activate(false, empty_trigger()))
+  EXPECT_CALL(read_anything_observer_,
+              Activate(false, ReadAnythingOpenTrigger::kUnknown, testing::_))
       .Times(1);
-  OnEntryHidden(entry);
+  entry->OnEntryHidden();
 }
 
-IN_PROC_BROWSER_TEST_P(ReadAnythingSidePanelControllerTest,
-                       TabWillDetach_NotfiyObservers) {
-  AddObserver(&read_anything_observer_);
-
-  EXPECT_CALL(read_anything_observer_, OnTabWillDetach()).Times(1);
-  browser()->GetActiveTabInterface()->Close();
-}
-
-IN_PROC_BROWSER_TEST_P(ReadAnythingSidePanelControllerTest,
-                       TabWillDetach_MarkOmniboxIgnoredIfGoodCandidate) {
-  browser()->GetActiveTabInterface()->Close();
-}
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         ReadAnythingSidePanelControllerTest,
-                         testing::Bool());
-
-class ReadAnythingCUJTest : public InteractiveFeaturePromoTest {
+class ReadAnythingSidePanelControllerInteractiveTest
+    : public InteractiveBrowserTest {
  public:
-  template <typename... Args>
-  explicit ReadAnythingCUJTest(Args&&... args)
-      : InteractiveFeaturePromoTest(
-            UseDefaultTrackerAllowingPromos({std::forward<Args>(args)...})) {}
   void SetUp() override {
     ASSERT_TRUE(embedded_test_server()->InitializeAndListen());
-    distillable_url_ =
-        embedded_test_server()->GetURL(kDocumentWithNamedElement);
-    non_distillable_url_ = GURL("chrome://blank");
-    a11y::SetDistillableDomainsForTesting({distillable_url_.GetHost()});
-    feature_list_.InitWithExistingFeatures(
-        {feature_engagement::kIPHReadingModeSidePanelFeature});
-
-    InteractiveFeaturePromoTest::SetUp();
+    InteractiveBrowserTest::SetUp();
   }
   void SetUpOnMainThread() override {
-    InteractiveFeaturePromoTest::SetUpOnMainThread();
+    InteractiveBrowserTest::SetUpOnMainThread();
     embedded_test_server()->StartAcceptingConnections();
   }
   void TearDownOnMainThread() override {
     EXPECT_TRUE(embedded_test_server()->ShutdownAndWaitUntilComplete());
-    InteractiveFeaturePromoTest::TearDownOnMainThread();
+    InteractiveBrowserTest::TearDownOnMainThread();
   }
-  GURL distillable_url_;
-  GURL non_distillable_url_;
-  feature_engagement::test::ScopedIphFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(ReadAnythingCUJTest, ShowAndHideIphAfterTabSwitch) {
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTab);
-  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTab);
-  RunTestSequence(
-      // First tab is non-distillable, second tab is distillable.
-      InstrumentTab(kFirstTab),
-      NavigateWebContents(kFirstTab, non_distillable_url_),
-      AddInstrumentedTab(kSecondTab, distillable_url_),
+IN_PROC_BROWSER_TEST_F(
+    ReadAnythingSidePanelControllerInteractiveTest,
+    OpenImmersiveChangeToSidePanelAndCloseWithKeyboardShortcut) {
+  ui::Accelerator reading_mode_accelerator;
+  ASSERT_TRUE(BrowserView::GetBrowserViewForBrowser(browser())->GetAccelerator(
+      IDC_SHOW_READING_MODE_KEYBOARD, &reading_mode_accelerator));
 
-      // Select the second tab, wait for promo to show.
-      SelectTab(kTabStripElementId, 1),
-      WaitForPromo(feature_engagement::kIPHReadingModeSidePanelFeature),
-
-      // Select the first tab, wait for promo to hide.
-      SelectTab(kTabStripElementId, 0),
-      WaitForHide(
-          user_education::HelpBubbleView::kHelpBubbleElementIdForTesting));
-}
-
-IN_PROC_BROWSER_TEST_F(ReadAnythingCUJTest, ShowAndHideIphAfterNavigation) {
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kReadingModeWebContentsId);
   RunTestSequence(
       InstrumentTab(kActiveTab),
-      NavigateWebContents(kActiveTab, distillable_url_),
+      // Use a page with content. On an empty page, Reading Mode switches from
+      // the immersive overlay to the side panel on its own.
+      NavigateWebContents(
+          kActiveTab, embedded_test_server()->GetURL("/long_text_page.html")),
 
-      // Show the Iph after navigating to a distillable domain.
-      WaitForPromo(feature_engagement::kIPHReadingModeSidePanelFeature),
+      // Use the keyboard shortcut command to open the immersive overlay
+      SendAccelerator(kBrowserViewElementId, reading_mode_accelerator),
 
-      // Hide the Iph after navigating to a non-distillable domain.
-      NavigateWebContents(kActiveTab, non_distillable_url_),
-      WaitForHide(
-          user_education::HelpBubbleView::kHelpBubbleElementIdForTesting));
+      // Verify that presentation state is Immersive
+      CheckResult(
+          [this]() {
+            return ReadAnythingController::From(
+                       browser()->GetTabStripModel()->GetActiveTab())
+                ->GetPresentationState();
+          },
+          ReadAnythingController::PresentationState::kInImmersiveOverlay),
+
+      // Change presentation to Side Panel the same way Reading Mode's
+      // presentation menu does.
+      InAnyContext(WaitForShow(kReadAnythingSettingsButtonElementId)),
+      InSameContext(InstrumentWebContentsContaining(
+          kReadingModeWebContentsId, kReadAnythingSettingsButtonElementId)),
+      InAnyContext(ExecuteJs(kReadingModeWebContentsId,
+                             "() => chrome.readingMode.togglePresentation()")
+                       .SetMustRemainVisible(false)),
+      WaitForShow(kSidePanelElementId),
+
+      // Verify that presentation state is Side Panel
+      CheckResult(
+          [this]() {
+            return ReadAnythingController::From(
+                       browser()->GetTabStripModel()->GetActiveTab())
+                ->GetPresentationState();
+          },
+          ReadAnythingController::PresentationState::kInSidePanel),
+
+      // Use the keyboard shortcut command again to close the side panel
+      SendAccelerator(kBrowserViewElementId, reading_mode_accelerator),
+      WaitForHide(kSidePanelElementId),
+
+      // Verify that presentation state is Inactive
+      CheckResult(
+          [this]() {
+            return ReadAnythingController::From(
+                       browser()->GetTabStripModel()->GetActiveTab())
+                ->GetPresentationState();
+          },
+          ReadAnythingController::PresentationState::kInactive));
+}
+
+class ReadAnythingSidePanelInteractiveTest
+    : public ReadAnythingSidePanelControllerInteractiveTest {
+ public:
+  ReadAnythingSidePanelInteractiveTest() {
+    feature_list_.InitAndEnableFeature(features::kReadAnythingImprovedUi);
+  }
+  ~ReadAnythingSidePanelInteractiveTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Regression test for https://crbug.com/557055820.
+// Verifies that the "toggle images" menu button toggles the value in prefs.
+IN_PROC_BROWSER_TEST_F(ReadAnythingSidePanelInteractiveTest, ToggleImages) {
+  ui::Accelerator reading_mode_accelerator;
+  ASSERT_TRUE(BrowserView::GetBrowserViewForBrowser(browser())->GetAccelerator(
+      IDC_SHOW_READING_MODE_KEYBOARD, &reading_mode_accelerator));
+
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
+
+  auto* const prefs = browser()->GetProfile()->GetPrefs();
+  const bool old_setting =
+      prefs->GetBoolean(prefs::kAccessibilityReadAnythingImagesEnabled);
+
+  const DeepQuery kSettingsButtonQuery{"read-anything-app",
+                                       "read-anything-toolbar", "#more"};
+  const DeepQuery kMediaMenuQuery{"read-anything-app", "read-anything-toolbar",
+                                  "settings-menu", "#media"};
+  const DeepQuery kToggleImagesQuery{"read-anything-app",
+                                     "read-anything-toolbar", "media-menu",
+                                     "#images-toggle-button"};
+
+  RunTestSequence(
+      InstrumentTab(kActiveTab),
+      NavigateWebContents(kActiveTab, embedded_test_server()->GetURL(
+                                          kDocumentWithNamedElement)),
+
+      // Show Read Anything side panel.
+      Do([this]() {
+        read_anything::ReadAnythingEntryPointController::ShowUI(
+            browser(), ReadAnythingOpenTrigger::kOmniboxChip,
+            read_anything::ReadAnythingEntryPointController::Presentation::
+                kSidePanel);
+      }),
+      WaitForShow(kSidePanelElementId),
+      // This is an element in the page.
+      InAnyContext(WaitForShow(kReadAnythingSettingsButtonElementId)),
+      InSameContext(InstrumentWebContentsContaining(
+          kReadAnythingWebContentsId, kReadAnythingSettingsButtonElementId)),
+      InAnyContext(
+          WaitForElementVisible(kReadAnythingWebContentsId,
+                                kSettingsButtonQuery),
+          ClickElement(kReadAnythingWebContentsId, kSettingsButtonQuery),
+          WaitForElementVisible(kReadAnythingWebContentsId, kMediaMenuQuery),
+          ClickElement(kReadAnythingWebContentsId, kMediaMenuQuery),
+          WaitForElementVisible(kReadAnythingWebContentsId, kToggleImagesQuery),
+          ClickElement(kReadAnythingWebContentsId, kToggleImagesQuery),
+          PollUntil(
+              [prefs, old_setting]() {
+                return prefs->GetBoolean(
+                           prefs::kAccessibilityReadAnythingImagesEnabled) !=
+                       old_setting;
+              },
+              "Wait for setting to change.")));
 }

@@ -148,7 +148,19 @@ enum class LensOverlayDismissalSource {
   // the overlay was showing. Only used on Desktop.
   kContextualTasksComposeboxLensButtonClick = 37,
 
-  kMaxValue = kContextualTasksComposeboxLensButtonClick,
+  // The input state in the Contextual Tasks composebox changed to disable
+  // image uploads. Only used on Desktop.
+  kContextualTasksImageUploadsDisabled = 38,
+
+  // The Lens region chip was removed in the Contextual Tasks composebox. Only
+  // used on Desktop.
+  kContextualTasksLensChipRemoved = 39,
+
+  // The Contextual Tasks side panel transitioned from a Search Results Page
+  // (SRP) to an AI Mode (AIM) page. Only used on Desktop.
+  kContextualTasksSrpToAimTransition = 40,
+
+  kMaxValue = kContextualTasksSrpToAimTransition,
 
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/lens/enums.xml:LensOverlayDismissalSource)

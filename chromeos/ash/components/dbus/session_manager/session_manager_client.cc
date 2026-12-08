@@ -31,7 +31,6 @@
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/unguessable_token.h"
-#include "chromeos/ash/components/dbus/arc/arc.pb.h"
 #include "chromeos/ash/components/dbus/cryptohome/rpc.pb.h"
 #include "chromeos/ash/components/dbus/login_manager/login_screen_storage.pb.h"
 #include "chromeos/ash/components/dbus/login_manager/policy_descriptor.pb.h"
@@ -57,13 +56,6 @@ using RetrievePolicyResponseType =
     SessionManagerClient::RetrievePolicyResponseType;
 
 constexpr char kEmptyAccountId[] = "";
-// The timeout used when starting the android container is 90 seconds
-constexpr int kStartArcTimeout = 90 * 1000;
-
-// TODO(b/205032502): Because upgrading the container from mini to full often
-// takes more than 25 seconds, increasing it to 1 minute for now. Once we have
-// the update metrics, update the timeout to a tighter value.
-constexpr int kUpgradeTimeoutMs = 60 * 1000;  // 60 seconds
 
 // 10MB. It's the current restriction enforced by session manager.
 const size_t kSharedMemoryDataSizeLimit = 10 * 1024 * 1024;
@@ -165,6 +157,18 @@ bool ReadSecretFromSharedMemory(base::ScopedFD fd,
 
 }  // namespace
 
+SessionManagerClient::StateKeysData::StateKeysData() = default;
+SessionManagerClient::StateKeysData::StateKeysData(
+    std::vector<std::string> keys,
+    int64_t index)
+    : state_keys{std::move(keys)}, current_time_quantum_index{index} {}
+
+SessionManagerClient::StateKeysData::StateKeysData(StateKeysData&& other) =
+    default;
+SessionManagerClient::StateKeysData&
+SessionManagerClient::StateKeysData::operator=(StateKeysData&& other) = default;
+SessionManagerClient::StateKeysData::~StateKeysData() = default;
+
 // The SessionManagerClient implementation used in production.
 class SessionManagerClientImpl : public SessionManagerClient {
  public:
@@ -176,10 +180,6 @@ class SessionManagerClientImpl : public SessionManagerClient {
   ~SessionManagerClientImpl() override = default;
 
   // SessionManagerClient overrides:
-  void SetStubDelegate(StubDelegate* delegate) override {
-    // Do nothing; this isn't a stub implementation.
-  }
-
   void AddObserver(Observer* observer) override {
     observers_.AddObserver(observer);
   }
@@ -465,18 +465,18 @@ class SessionManagerClientImpl : public SessionManagerClient {
 
   void StoreDevicePolicy(const std::string& policy_blob,
                          chromeos::VoidDBusMethodCallback callback) override {
-    login_manager::PolicyDescriptor descriptor =
-        ash::MakeChromePolicyDescriptor(login_manager::ACCOUNT_TYPE_DEVICE,
-                                        kEmptyAccountId);
+    login_manager::PolicyDescriptor descriptor = ash::MakePolicyDescriptor(
+        login_manager::ACCOUNT_TYPE_DEVICE, login_manager::POLICY_DOMAIN_CHROME,
+        kEmptyAccountId);
     CallStorePolicy(descriptor, policy_blob, std::move(callback));
   }
 
   void StorePolicyForUser(const cryptohome::AccountIdentifier& cryptohome_id,
+                          login_manager::PolicyDomain domain,
                           const std::string& policy_blob,
                           chromeos::VoidDBusMethodCallback callback) override {
-    login_manager::PolicyDescriptor descriptor =
-        ash::MakeChromePolicyDescriptor(login_manager::ACCOUNT_TYPE_USER,
-                                        cryptohome_id.account_id());
+    login_manager::PolicyDescriptor descriptor = ash::MakePolicyDescriptor(
+        login_manager::ACCOUNT_TYPE_USER, domain, cryptohome_id.account_id());
     CallStorePolicy(descriptor, policy_blob, std::move(callback));
   }
 
@@ -484,9 +484,9 @@ class SessionManagerClientImpl : public SessionManagerClient {
       const std::string& account_name,
       const std::string& policy_blob,
       chromeos::VoidDBusMethodCallback callback) override {
-    login_manager::PolicyDescriptor descriptor =
-        ash::MakeChromePolicyDescriptor(
-            login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT, account_name);
+    login_manager::PolicyDescriptor descriptor = ash::MakePolicyDescriptor(
+        login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT,
+        login_manager::POLICY_DOMAIN_CHROME, account_name);
     CallStorePolicy(descriptor, policy_blob, std::move(callback));
   }
 
@@ -537,17 +537,18 @@ class SessionManagerClientImpl : public SessionManagerClient {
                                        base::DoNothing());
   }
 
-  void GetServerBackedStateKeys(StateKeysCallback callback) override {
+  void GetStateKeysWithTimeQuantumIndex(StateKeysCallback callback) override {
     dbus::MethodCall method_call(
         login_manager::kSessionManagerInterface,
-        login_manager::kSessionManagerGetServerBackedStateKeys);
+        login_manager::kSessionManagerGetStateKeysWithTimeQuantumIndex);
 
     // Long timeout needed because the state keys are not generated as long
     // as the time sync hasn't been done (which requires network).
     session_manager_proxy_->CallMethodWithErrorResponse(
         &method_call, dbus::ObjectProxy::TIMEOUT_MAX,
-        base::BindOnce(&SessionManagerClientImpl::OnGetServerBackedStateKeys,
-                       weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+        base::BindOnce(
+            &SessionManagerClientImpl::OnGetStateKeysWithTimeQuantumIndex,
+            weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
   }
 
   void GetPsmDeviceActiveSecret(
@@ -559,55 +560,6 @@ class SessionManagerClientImpl : public SessionManagerClient {
     session_manager_proxy_->CallMethod(
         &method_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
         base::BindOnce(&SessionManagerClientImpl::OnGetPsmDeviceActiveSecret,
-                       weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
-  }
-
-  void StartArcMiniContainer(
-      const arc::StartArcMiniInstanceRequest& request,
-      chromeos::VoidDBusMethodCallback callback) override {
-    DCHECK(!callback.is_null());
-    dbus::MethodCall method_call(
-        login_manager::kSessionManagerInterface,
-        login_manager::kSessionManagerStartArcMiniContainer);
-    dbus::MessageWriter writer(&method_call);
-
-    writer.AppendProtoAsArrayOfBytes(request);
-
-    session_manager_proxy_->CallMethod(
-        &method_call, kStartArcTimeout,
-        base::BindOnce(&SessionManagerClientImpl::OnVoidMethod,
-                       weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
-  }
-
-  void UpgradeArcContainer(const arc::UpgradeArcContainerRequest& request,
-                           chromeos::VoidDBusMethodCallback callback) override {
-    DCHECK(!callback.is_null());
-    dbus::MethodCall method_call(
-        login_manager::kSessionManagerInterface,
-        login_manager::kSessionManagerUpgradeArcContainer);
-    dbus::MessageWriter writer(&method_call);
-
-    writer.AppendProtoAsArrayOfBytes(request);
-
-    session_manager_proxy_->CallMethod(
-        &method_call, kUpgradeTimeoutMs,
-        base::BindOnce(&SessionManagerClientImpl::OnVoidMethod,
-                       weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
-  }
-
-  void StopArcInstance(const std::string& account_id,
-                       bool should_backup_log,
-                       chromeos::VoidDBusMethodCallback callback) override {
-    dbus::MethodCall method_call(login_manager::kSessionManagerInterface,
-                                 login_manager::kSessionManagerStopArcInstance);
-
-    dbus::MessageWriter writer(&method_call);
-    writer.AppendString(account_id);
-    writer.AppendBool(should_backup_log);
-
-    session_manager_proxy_->CallMethod(
-        &method_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
-        base::BindOnce(&SessionManagerClientImpl::OnVoidMethod,
                        weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
   }
 
@@ -706,14 +658,6 @@ class SessionManagerClientImpl : public SessionManagerClient {
         login_manager::kScreenIsUnlockedSignal,
         base::BindRepeating(&SessionManagerClientImpl::ScreenIsUnlockedReceived,
                             weak_ptr_factory_.GetWeakPtr()),
-        base::BindOnce(&SessionManagerClientImpl::SignalConnected,
-                       weak_ptr_factory_.GetWeakPtr()));
-    session_manager_proxy_->ConnectToSignal(
-        login_manager::kSessionManagerInterface,
-        login_manager::kArcInstanceStopped,
-        base::BindRepeating(
-            &SessionManagerClientImpl::ArcInstanceStoppedReceived,
-            weak_ptr_factory_.GetWeakPtr()),
         base::BindOnce(&SessionManagerClientImpl::SignalConnected,
                        weak_ptr_factory_.GetWeakPtr()));
 
@@ -973,19 +917,6 @@ class SessionManagerClientImpl : public SessionManagerClient {
       observer.ScreenLockedStateUpdated();
   }
 
-  void ArcInstanceStoppedReceived(dbus::Signal* signal) {
-    dbus::MessageReader reader(signal);
-    uint32_t reason = 0;
-    if (!reader.PopUint32(&reason)) {
-      LOG(ERROR) << "Invalid signal: " << signal->ToString();
-      return;
-    }
-    for (auto& observer : observers_) {
-      observer.ArcInstanceStopped(
-          static_cast<login_manager::ArcContainerStopReason>(reason));
-    }
-  }
-
   void SessionStateChanged(dbus::Signal* signal) {
     dbus::MessageReader reader(signal);
     std::string result_string;
@@ -1007,10 +938,11 @@ class SessionManagerClientImpl : public SessionManagerClient {
     LOG_IF(ERROR, !success) << "Failed to connect to " << signal_name;
   }
 
-  // Called when kSessionManagerGetServerBackedStateKeys method is complete.
-  void OnGetServerBackedStateKeys(StateKeysCallback callback,
-                                  dbus::Response* response,
-                                  dbus::ErrorResponse* error_response) {
+  // Called when kSessionManagerGetStateKeysWithTimeQuantumIndex method is
+  // complete.
+  void OnGetStateKeysWithTimeQuantumIndex(StateKeysCallback callback,
+                                          dbus::Response* response,
+                                          dbus::ErrorResponse* error_response) {
     if (error_response &&
         error_response->GetErrorName() ==
             login_manager::dbus_error::kStateKeysRequestFail) {
@@ -1056,6 +988,16 @@ class SessionManagerClientImpl : public SessionManagerClient {
       state_keys.emplace_back(base::as_string_view(data));
     }
 
+    int64_t current_time_quantum_index = 0;
+    if (!reader.PopInt64(&current_time_quantum_index)) {
+      LOG(ERROR)
+          << "Bad response (not an int64 for current_time_quantum_index): "
+          << response->ToString();
+      std::move(callback).Run(
+          base::unexpected(StateKeyErrorType::kInvalidResponse));
+      return;
+    }
+
     if (state_keys.empty()) {
       // TODO(b/318708647): Session manager did not report an error but still
       // responded with empty state keys. Report something else than missing
@@ -1064,7 +1006,8 @@ class SessionManagerClientImpl : public SessionManagerClient {
           base::unexpected(StateKeyErrorType::kMissingIdentifiers));
       return;
     }
-    std::move(callback).Run(base::ok(std::move(state_keys)));
+    std::move(callback).Run(
+        StateKeysData{std::move(state_keys), current_time_quantum_index});
   }
 
   // Called when kSessionManagerGetPsmDeviceActiveSecret method is complete.

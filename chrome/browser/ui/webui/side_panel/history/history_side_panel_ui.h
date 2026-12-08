@@ -16,17 +16,15 @@
 #include "components/page_image_service/mojom/page_image_service.mojom.h"
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "ui/webui/resources/cr_components/history/history.mojom-forward.h"
-#include "ui/webui/resources/cr_components/history_clusters/history_clusters.mojom-forward.h"
-#include "ui/webui/resources/cr_components/history_embeddings/history_embeddings.mojom.h"
+#include "ui/webui/resources/cr_components/history_clusters/history_clusters.mojom.h"
 
 class BrowsingHistoryHandler;
 
 namespace history_clusters {
 class HistoryClustersHandler;
 }
-
-class HistoryEmbeddingsHandler;
 
 namespace page_image_service {
 class ImageServiceHandler;
@@ -50,7 +48,8 @@ class HistorySidePanelUIConfig
   std::optional<int> GetCommandIdForTesting() override;
 };
 
-class HistorySidePanelUI : public TopChromeWebUIController {
+class HistorySidePanelUI : public TopChromeWebUIController,
+                           public history_clusters::mojom::PageHandlerFactory {
  public:
   explicit HistorySidePanelUI(content::WebUI* web_ui);
   HistorySidePanelUI(const HistorySidePanelUI&) = delete;
@@ -61,13 +60,11 @@ class HistorySidePanelUI : public TopChromeWebUIController {
   // interface passing the pending receiver that will be internally bound.
   void BindInterface(
       mojo::PendingReceiver<history::mojom::PageHandler> pending_page_handler);
-  void BindInterface(mojo::PendingReceiver<history_clusters::mojom::PageHandler>
-                         pending_page_handler);
+  void BindInterface(
+      mojo::PendingReceiver<history_clusters::mojom::PageHandlerFactory>
+          pending_page_handler_factory);
   void BindInterface(
       mojo::PendingReceiver<page_image_service::mojom::PageImageServiceHandler>
-          pending_page_handler);
-  void BindInterface(
-      mojo::PendingReceiver<history_embeddings::mojom::PageHandler>
           pending_page_handler);
 
   // Gets a weak pointer to this object.
@@ -90,9 +87,16 @@ class HistorySidePanelUI : public TopChromeWebUIController {
       history_clusters_handler_;
   std::unique_ptr<page_image_service::ImageServiceHandler>
       image_service_handler_;
-  std::unique_ptr<HistoryEmbeddingsHandler> history_embeddings_handler_;
+  // history_clusters::mojom::PageHandlerFactory:
+  void CreatePageHandler(
+      mojo::PendingRemote<history_clusters::mojom::Page> page,
+      mojo::PendingReceiver<history_clusters::mojom::PageHandler> receiver)
+      override;
 
   raw_ptr<BrowserWindowInterface> browser_window_interface_;
+
+  mojo::Receiver<history_clusters::mojom::PageHandlerFactory>
+      history_clusters_handler_factory_receiver_{this};
 
   // Used for `GetWeakPtr()`.
   base::WeakPtrFactory<HistorySidePanelUI> weak_ptr_factory_{this};

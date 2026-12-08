@@ -6,6 +6,7 @@
 #define COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_PASSWORD_STORE_PASSWORD_STORE_H_
 
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -19,23 +20,23 @@
 #include "base/observer_list.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "base/types/strong_alias.h"
 #include "build/build_config.h"
-#include "components/password_manager/core/browser/affiliation/affiliated_match_helper.h"
 #include "components/password_manager/core/browser/password_form_digest.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend.h"
+#include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_change.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/smart_bubble_stats_store.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 
 namespace syncer {
 class DataTypeControllerDelegate;
 }  // namespace syncer
 
 namespace password_manager {
-
-struct PasswordForm;
 
 using metrics_util::GaiaPasswordHashChange;
 
@@ -55,34 +56,32 @@ class PasswordStore : public PasswordStoreInterface {
 
   // Always call this too on the UI thread.
   // TODO(crbug.com/40185648): Move initialization into the core interface, too.
-  void Init(std::unique_ptr<AffiliatedMatchHelper> affiliated_match_helper);
+  void Init();
 
   // RefcountedKeyedService:
   void ShutdownOnUIThread() override;
 
   // PasswordStoreInterface:
   ActionableError GetError() const override;
-  void AddLogin(const PasswordForm& form,
+  void AddLogin(StoredCredential form,
                 base::OnceClosure completion = base::DoNothing()) override;
-  void AddLogins(const std::vector<PasswordForm>& forms,
+  void AddLogins(std::vector<StoredCredential> forms,
                  base::OnceClosure completion = base::DoNothing()) override;
-  void UpdateLogin(const PasswordForm& form,
+  void UpdateLogin(StoredCredential form,
                    base::OnceClosure completion = base::DoNothing()) override;
-  void UpdateLogins(const std::vector<PasswordForm>& forms,
+  void UpdateLogins(std::vector<StoredCredential> forms,
                     base::OnceClosure completion = base::DoNothing()) override;
   void UpdateLoginWithPrimaryKey(
-      const PasswordForm& new_form,
-      const PasswordForm& old_primary_key,
+      StoredCredential new_form,
+      const StoredCredential& old_primary_key,
       base::OnceClosure completion = base::DoNothing()) override;
   void RemoveLogin(const base::Location& location,
-                   const PasswordForm& form) override;
-  void RemoveLoginsCreatedBetween(
-      const base::Location& location,
-      base::Time delete_begin,
-      base::Time delete_end,
-      base::OnceCallback<void(bool)> completion = base::NullCallback(),
-      base::OnceCallback<void(bool)> sync_completion =
-          base::NullCallback()) override;
+                   const StoredCredential& form) override;
+  void RemoveLoginsCreatedBetween(const base::Location& location,
+                                  base::Time delete_begin,
+                                  base::Time delete_end,
+                                  base::OnceCallback<void(bool)> completion =
+                                      base::NullCallback()) override;
   void DisableAutoSignInForOrigins(
       const base::RepeatingCallback<bool(const GURL&)>& origin_filter,
       base::OnceClosure completion = base::NullCallback()) override;
@@ -135,20 +134,36 @@ class PasswordStore : public PasswordStoreInterface {
   // Notifies observers that password store data may have been changed. If
   // available, it forwards the changes to observers. Otherwise, all logins are
   // requested and forwarded to `NotifyLoginsRetainedOnMainSequence`.
-  void NotifyLoginsChangedOnMainSequence(LoginsChangedTrigger change_event,
-                                         PasswordChangesOrError);
+  void NotifyLoginsChangedOnMainSequence(
+      LoginsChangedTrigger change_event,
+      base::expected<std::optional<PasswordStoreChangeList>,
+                     PasswordStoreBackendError>);
 
   // Notifies observers with all logins remaining after a modifying operation.
-  void NotifyLoginsRetainedOnMainSequence(LoginsResultOrError result);
+  void NotifyLoginsRetainedOnMainSequence(
+      base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+          result);
 
   // Called when the backend reports that sync has been enabled or disabled.
   void NotifySyncEnabledOrDisabledOnMainSequence();
+
+  // Helper to notify observers via OnErrorStateChanged if the actionable error
+  // differs from `last_reported_actionable_error_`.
+  void NotifyObserversIfErrorStateChanged(ActionableError error);
+
+  // Helper to forward the backend logins result or error to the consumer,
+  // notifying observers via OnErrorStateChanged if the result is an error.
+  void ForwardLoginsResultOrError(
+      base::WeakPtr<PasswordStoreConsumer> consumer,
+      base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+          result);
 
   // The following methods notify observers that the password store may have
   // been modified via NotifyLoginsChangedOnMainSequence(). Note that there is
   // no guarantee that the called method will actually modify the password store
   // data.
-  void UnblocklistInternal(base::OnceClosure completion, LoginsResult forms);
+  void UnblocklistInternal(base::OnceClosure completion,
+                           std::vector<StoredCredential> forms);
 
   // This member is called to perform the actual interaction with the storage.
   // The backend is injected via the public constructor, this member owns the
@@ -168,14 +183,16 @@ class PasswordStore : public PasswordStoreInterface {
   // The observers.
   base::ObserverList<Observer, /*check_empty=*/true> observers_;
 
-  std::unique_ptr<AffiliatedMatchHelper> affiliated_match_helper_;
-
   base::Time construction_time_;
 
   // Any call to |this| before backend initialization is complete is preserved
   // here to be executed afterwards by chaining in FIFO order. Callback is
   // invoked inside OnInitCompleted().
   base::OnceClosure post_init_callback_ = base::DoNothing();
+
+  // Caches the most recent reported actionable error so duplicate reports
+  // with the exact same error are skipped.
+  std::optional<ActionableError> last_reported_actionable_error_;
 };
 
 }  // namespace password_manager

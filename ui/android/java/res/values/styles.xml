@@ -66,6 +66,7 @@ found in the LICENSE file.
     <!-- Used by Chrome and Content -->
     <style name="TextAppearance" parent="android:TextAppearance" tools:ignore="UnusedResources">
         <item name="android:fontFamily">sans-serif</item>
+        <item name="android:fontFeatureSettings">@string/default_font_feature_settings</item>
     </style>
     <style name="TextAppearance.MediumStyle" tools:ignore="UnusedResources">
         <item name="android:fontFamily">sans-serif-medium</item>
@@ -89,6 +90,11 @@ found in the LICENSE file.
         <item name="android:textSize">@dimen/headline2_size</item>
         <item name="leading">@dimen/headline2_size_leading</item>
     </style>
+    <style name="TextAppearance.HeadlineLargeThick"
+        parent="TextAppearance.AccentMediumStyle">
+        <item name="android:textSize">@dimen/headline_size_large</item>
+        <item name="leading">@dimen/headline_size_large_leading</item>
+    </style>
     <style name="TextAppearance.HeadlineThick" parent="TextAppearance.AccentMediumStyle">
         <item name="android:textSize">@dimen/headline_size</item>
         <item name="leading">@dimen/headline_size_leading</item>
@@ -96,6 +102,10 @@ found in the LICENSE file.
     <style name="TextAppearance.Headline2Thick" parent="TextAppearance.AccentMediumStyle">
         <item name="android:textSize">@dimen/headline2_size</item>
         <item name="leading">@dimen/headline2_size_leading</item>
+    </style>
+     <style name="TextAppearance.TextLargeThick" parent="TextAppearance.MediumStyle">
+        <item name="android:textSize">@dimen/text_size_large</item>
+        <item name="leading">@dimen/text_size_large_leading</item>
     </style>
     <style name="TextAppearance.TextLarge">
         <item name="android:textSize">@dimen/text_size_large</item>
@@ -118,6 +128,11 @@ found in the LICENSE file.
         <item name="leading">@dimen/text_size_medium_leading</item>
     </style>
 
+    <style name="TextAppearance.TextSmallThick" parent="TextAppearance.MediumStyle">
+        <item name="android:textSize">@dimen/text_size_small</item>
+        <item name="leading">@dimen/text_size_small_leading</item>
+    </style>
+
     <style name="TextAppearance.TextSmall">
         <item name="android:textSize">@dimen/text_size_small</item>
         <item name="leading">@dimen/text_size_small_leading</item>
@@ -131,6 +146,9 @@ found in the LICENSE file.
     <!-- Non Adaptive Text Styles -->
     <!--  Light version  -->
     <style name="TextAppearance.Headline.Primary.Baseline.Light" tools:ignore="UnusedResources">
+        <item name="android:textColor">@color/default_text_color_light_list</item>
+    </style>
+    <style name="TextAppearance.Headline2Thick.Primary.Baseline.Light" parent="TextAppearance.Headline2Thick" tools:ignore="UnusedResources">
         <item name="android:textColor">@color/default_text_color_light_list</item>
     </style>
     <style name="TextAppearance.HeadlineThick.Primary.Baseline.Light" tools:ignore="UnusedResources">
@@ -350,6 +368,11 @@ found in the LICENSE file.
     </style>
 
     <style name="TextAppearance.ListMenuItem.Subtitle" parent="TextAppearance.TextSmall">
+        <item name="android:textColor">?android:attr/textColorSecondary</item>
+    </style>
+
+    <style name="TextAppearance.ListMenuItem.Shortcut"
+        parent="TextAppearance.TextMedium">
         <item name="android:textColor">?android:attr/textColorSecondary</item>
     </style>
 

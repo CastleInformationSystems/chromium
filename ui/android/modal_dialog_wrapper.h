@@ -5,6 +5,7 @@
 #ifndef UI_ANDROID_MODAL_DIALOG_WRAPPER_H_
 #define UI_ANDROID_MODAL_DIALOG_WRAPPER_H_
 
+#include <optional>
 #include <vector>
 
 #include "base/android/jni_string.h"
@@ -55,18 +56,51 @@ class UI_ANDROID_EXPORT ModalDialogWrapper : public DialogModelHost,
   virtual ~ModalDialogWrapper();
 
   // JNI methods.
-  void PositiveButtonClicked(JNIEnv* env);
-  void NegativeButtonClicked(JNIEnv* env);
-  void CheckboxToggled(JNIEnv* env, bool is_checked);
-  void MenuItemClicked(JNIEnv* env, int32_t index);
-  void ParagraphLinkClicked(JNIEnv* env, int32_t index);
-  void Dismissed(JNIEnv* env);
-  void Destroy(JNIEnv* env);
+  void PositiveButtonClicked();
+  void NegativeButtonClicked();
+  void CheckboxToggled(bool is_checked);
+  void MenuItemClicked(int32_t index);
+  void Dismissed(int32_t dismissal_cause);
+  void Destroy();
+
+  // LINT.IfChange(DismissalCause)
+  // Corresponds to the DialogDismissalCause in DialogDismissalCause.java.
+  enum class DismissalCause {
+    UNKNOWN = 0,
+    POSITIVE_BUTTON_CLICKED = 1,
+    NEGATIVE_BUTTON_CLICKED = 2,
+    ACTION_ON_CONTENT = 3,
+    DISMISSED_BY_NATIVE = 4,
+    NAVIGATE_BACK = 5,
+    TOUCH_OUTSIDE = 6,
+    NAVIGATE_BACK_OR_TOUCH_OUTSIDE = 7,
+    TAB_SWITCHED = 8,
+    TAB_DESTROYED = 9,
+    ACTIVITY_DESTROYED = 10,
+    NOT_ATTACHED_TO_WINDOW = 11,
+    NAVIGATE = 12,
+    WEB_CONTENTS_DESTROYED = 13,
+    DIALOG_INTERACTION_DEFERRED = 14,
+    ACTION_ON_DIALOG_COMPLETED = 15,
+    ACTION_ON_DIALOG_NOT_POSSIBLE = 16,
+    CLIENT_TIMEOUT = 17,
+  };
+  // LINT.ThenChange(//ui/android/java/src/org/chromium/ui/modaldialog/DialogDismissalCause.java)
+
+  std::optional<DismissalCause> GetDismissalCause() const {
+    if (!dismissal_cause_) {
+      return std::nullopt;
+    }
+    return static_cast<DismissalCause>(*dismissal_cause_);
+  }
 
  private:
   FRIEND_TEST_ALL_PREFIXES(ModalDialogWrapperTest, CloseDialogFromNative);
+  FRIEND_TEST_ALL_PREFIXES(ModalDialogWrapperTest, DismissalCause_NativeClose);
   FRIEND_TEST_ALL_PREFIXES(ModalDialogWrapperTest,
                            MenuItem_CallbackDismissesDialog);
+  FRIEND_TEST_ALL_PREFIXES(ModalDialogWrapperTest,
+                           NoCrashOnJavaDismissAfterNativeDestroy);
 
   ModalDialogWrapper(std::unique_ptr<ui::DialogModel> dialog_model,
                      ui::WindowAndroid* window_android);
@@ -83,8 +117,10 @@ class UI_ANDROID_EXPORT ModalDialogWrapper : public DialogModelHost,
 
   const std::unique_ptr<ui::DialogModel> dialog_model_;
 
+  std::optional<int> dismissal_cause_;
+
   ElementIdentifier checkbox_id_;
-  std::vector<DialogModelMenuItem*> menu_items_;
+  std::vector<raw_ptr<DialogModelMenuItem>> menu_items_;
 
   const raw_ptr<WindowAndroid> window_android_;
 

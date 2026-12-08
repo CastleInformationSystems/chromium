@@ -158,7 +158,7 @@ void SSLClientCertificateSelector::OnCancel() {
 }
 
 base::OnceClosure SSLClientCertificateSelector::GetCancellationCallback() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   return base::BindOnce(&SSLClientCertificateSelector::OnCancel,
                         weak_factory_.GetWeakPtr());
 }
@@ -168,7 +168,7 @@ base::OnceClosure ShowSSLClientCertificateSelector(
     net::SSLCertRequestInfo* cert_request_info,
     net::ClientCertIdentityList client_certs,
     std::unique_ptr<content::ClientCertificateDelegate> delegate) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   if (!GetShowSSLClientCertificateSelectorTestingHook().is_null()) {
     return GetShowSSLClientCertificateSelectorTestingHook().Run(
@@ -186,7 +186,7 @@ base::OnceClosure ShowSSLClientCertificateSelector(
   // Not all WebContentses can show modal dialogs.
   //
   // TODO(davidben): Move this hook to the WebContentsDelegate and only try to
-  // show a dialog in Browser's implementation. https://crbug.com/456255
+  // show a dialog in Browser's implementation. https://crbug.com/40404657
   if (!SSLClientCertificateSelector::CanShow(contents)) {
     return base::OnceClosure();
   }
@@ -201,6 +201,6 @@ base::OnceClosure ShowSSLClientCertificateSelector(
 
 void SetShowSSLClientCertificateSelectorHookForTest(
     ShowSSLClientCertificateSelectorTestingHook hook) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   GetShowSSLClientCertificateSelectorTestingHook() = std::move(hook);
 }

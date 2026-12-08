@@ -251,7 +251,7 @@ void TestProgressiveDecodingContinuesAfterFullData(
   const ImageFrame* const frame_upfront =
       decoder_upfront->DecodeFrameBufferAtIndex(0);
   ASSERT_EQ(ImageFrame::kFrameComplete, frame_upfront->GetStatus());
-  const unsigned hash_upfront = HashBitmap(frame_upfront->Bitmap());
+  const uint32_t hash_upfront = HashBitmap(frame_upfront->Bitmap());
 
   auto decoder = CreatePNGDecoder();
   scoped_refptr<SharedBuffer> partial_data =
@@ -261,12 +261,12 @@ void TestProgressiveDecodingContinuesAfterFullData(
   EXPECT_EQ(1u, decoder->FrameCount());
   const ImageFrame* frame = decoder->DecodeFrameBufferAtIndex(0);
   EXPECT_EQ(frame->GetStatus(), ImageFrame::kFramePartial);
-  const unsigned hash_partial = HashBitmap(frame->Bitmap());
+  const uint32_t hash_partial = HashBitmap(frame->Bitmap());
 
   decoder->SetData(SharedBuffer::Create(full_data), true);
   frame = decoder->DecodeFrameBufferAtIndex(0);
   EXPECT_EQ(frame->GetStatus(), ImageFrame::kFrameComplete);
-  const unsigned hash_full = HashBitmap(frame->Bitmap());
+  const uint32_t hash_full = HashBitmap(frame->Bitmap());
 
   EXPECT_FALSE(decoder->Failed());
   EXPECT_NE(hash_full, hash_partial);
@@ -871,6 +871,53 @@ TEST(AnimatedPNGTests, IncrementalDecodeOfDifferentFrame) {
   EXPECT_EQ(frame1->GetStatus(), ImageFrame::kFrameComplete);
 }
 
+// This is a regression test for https://crbug.com/496282147.
+//
+// This test uses `blink::ImageDecoder` and `blink::ImageFrame` APIs in a way
+// that doesn't necessarily reflect how they would actually be used in the
+// product (e.g. calling `ClearPixelData` and/or calling `Append` instead of
+// `SetData`).  This nevertheless seems like a valid test, because:
+//
+// * Supporting all usage patterns allowed by the public APIs (and the type
+//   system) seems more robust then 1) adding extra requirements on the caller
+//   of these APIs (such as never clearing a partially decoded frame), and/or 2)
+//   discovering the callers that may violate such requirements.
+// * A separate `ImageFrameGeneratorTest.ClearingPartiallyDecodedFrame` test
+//   shows how a similr usage pattern is indeed reachable via web-exposed APIs.
+TEST(AnimatedPNGTests, ClearingPartiallyDecodedFrame) {
+  Vector<char> full_data = ReadFile(
+      "/images/resources/"
+      "png-animated-idat-part-of-animation.png");
+  ASSERT_FALSE(full_data.empty());
+  auto decoder = CreatePNGDecoder();
+
+  // Provide only enough data for the first frame to be partial.
+  const size_t kPartialDataSize = 160;
+  scoped_refptr<SharedBuffer> data =
+      SharedBuffer::Create(base::span(full_data).first(kPartialDataSize));
+  decoder->SetData(data.get(), false);
+
+  // Partially decode frame 0.
+  ImageFrame* frame0 = decoder->DecodeFrameBufferAtIndex(0);
+  ASSERT_TRUE(frame0);
+  EXPECT_EQ(frame0->GetStatus(), ImageFrame::kFramePartial);
+
+  // Manually clear frame 0 pixel data.
+  frame0->ClearPixelData();
+
+  // Provide more data by appending to the same `SharedBuffer`.
+  // This avoids clobbering the decoder state with a new `SetData` call.
+  data->Append(base::span(full_data).subspan(kPartialDataSize));
+
+  // Try to decode frame 0 again.  This verifies that
+  // `SkCodec::startIncrementalDecode` has been called to reinitialize decoding
+  // state - avoiding writing to the memory buffer that has been freed by
+  // `ClearPixelData` above.
+  frame0 = decoder->DecodeFrameBufferAtIndex(0);
+  ASSERT_TRUE(frame0);
+  EXPECT_EQ(frame0->GetStatus(), ImageFrame::kFrameComplete);
+}
+
 // Verify that a malformatted PNG, where the IEND appears before any frame data
 // (IDAT), invalidates the decoder.
 TEST(AnimatedPNGTests, VerifyIENDBeforeIDATInvalidatesDecoder) {
@@ -1112,7 +1159,7 @@ TEST(AnimatedPNGTests, Offset) {
   Vector<char> original_data = ReadFile(png_file);
   ASSERT_FALSE(original_data.empty());
 
-  Vector<unsigned> baseline_hashes;
+  Vector<uint32_t> baseline_hashes;
   scoped_refptr<SharedBuffer> original_data_buffer =
       SharedBuffer::Create(original_data);
   CreateDecodingBaseline(CreatePNGDecoder, original_data_buffer.get(),
@@ -1145,7 +1192,7 @@ TEST(AnimatedPNGTests, ExtraChunksBeforeIHDR) {
   Vector<char> original_data = ReadFile(png_file);
   ASSERT_FALSE(original_data.empty());
 
-  Vector<unsigned> baseline_hashes;
+  Vector<uint32_t> baseline_hashes;
   scoped_refptr<SharedBuffer> original_data_buffer =
       SharedBuffer::Create(original_data);
   CreateDecodingBaseline(CreatePNGDecoder, original_data_buffer.get(),
@@ -1646,18 +1693,19 @@ TEST(PNGTests, cicp) {
   scoped_refptr<SharedBuffer> data = ReadFileToSharedBuffer(png_file);
   ASSERT_TRUE(data);
 
-  auto decoder = CreatePNGDecoder();
+  auto decoder = CreatePNGDecoder(ImageDecoder::kAlphaNotPremultiplied,
+                                  ColorBehavior::kTag);
   decoder->SetData(data.get(), true);
   auto* frame = decoder->DecodeFrameBufferAtIndex(0);
   ASSERT_TRUE(frame);
   ASSERT_FALSE(decoder->Failed());
   ASSERT_TRUE(decoder->HasEmbeddedColorProfile());
-  ColorProfileTransform* transform = decoder->ColorTransform();
-  ASSERT_TRUE(transform);  // Guaranteed by `HasEmbeddedColorProfile`.
-  const skcms_ICCProfile* png_profile = transform->SrcProfile();
-  ASSERT_TRUE(png_profile);
-  EXPECT_TRUE(skcms_TransferFunction_isPQ(&png_profile->trc[0].parametric) ||
-              skcms_TransferFunction_isPQish(&png_profile->trc[0].parametric));
+  sk_sp<SkColorSpace> color_space = decoder->ColorSpaceForSkImages();
+  ASSERT_TRUE(color_space);
+  skcms_TransferFunction tf;
+  color_space->transferFn(&tf);
+  EXPECT_TRUE(skcms_TransferFunction_isPQ(&tf) ||
+              skcms_TransferFunction_isPQish(&tf));
 }
 
 TEST(PNGTests, IgnoringColorProfile) {
@@ -1686,21 +1734,39 @@ TEST(PNGTests, HDRMetadata) {
   ASSERT_FALSE(decoder->Failed());
   const gfx::HDRMetadata& hdr_metadata = decoder->GetHDRMetadata();
 
-  ASSERT_TRUE(hdr_metadata.cta_861_3);
-  EXPECT_EQ(hdr_metadata.cta_861_3->max_content_light_level, 4000u);
-  EXPECT_EQ(hdr_metadata.cta_861_3->max_frame_average_light_level, 2627u);
+  ASSERT_TRUE(hdr_metadata.HasCLLI());
+  EXPECT_EQ(hdr_metadata.GetCLLI().fMaxCLL, 4000u);
+  EXPECT_EQ(hdr_metadata.GetCLLI().fMaxFALL, 2627u);
 
-  ASSERT_TRUE(hdr_metadata.smpte_st_2086);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fRX, .680f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fRY, .320f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fGX, .265f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fGY, .690f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fBX, .150f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fBY, .060f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fWX, .3127f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->primaries.fWY, .3290f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->luminance_max, 5000.f);
-  EXPECT_FLOAT_EQ(hdr_metadata.smpte_st_2086->luminance_min, .01f);
+  ASSERT_TRUE(hdr_metadata.HasMDCV());
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fRX, .680f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fRY, .320f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fGX, .265f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fGY, .690f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fBX, .150f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fBY, .060f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fWX, .3127f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fDisplayPrimaries.fWY, .3290f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fMaximumDisplayMasteringLuminance,
+                  5000.f);
+  EXPECT_FLOAT_EQ(hdr_metadata.GetMDCV().fMinimumDisplayMasteringLuminance,
+                  .01f);
+}
+
+TEST(PNGTests, ParseSmpte209450FromICC) {
+  const char* png_file = "/images/resources/smpte209450.png";
+  scoped_refptr<SharedBuffer> data = ReadFileToSharedBuffer(png_file);
+  ASSERT_TRUE(data);
+
+  auto decoder = CreatePNGDecoder(ImageDecoder::kAlphaNotPremultiplied,
+                                  ColorBehavior::kTag);
+  decoder->SetData(data.get(), true);
+  auto* frame = decoder->DecodeFrameBufferAtIndex(0);
+  ASSERT_TRUE(frame);
+  ASSERT_FALSE(decoder->Failed());
+
+  const gfx::HDRMetadata& hdr_metadata = decoder->GetHDRMetadata();
+  ASSERT_TRUE(hdr_metadata.HasAgtm());
 }
 
 TEST(AnimatedPNGTests, TrnsMeansAlpha) {
@@ -1748,17 +1814,17 @@ TEST(AnimatedPNGTests, ApngTestSuiteDisposeOpNoneBasic) {
     auto* frame = decoder->DecodeFrameBufferAtIndex(i);
     ASSERT_TRUE(frame);
     ASSERT_FALSE(decoder->Failed());
-    SkColor actualColor = frame->Bitmap().getColor(0, 0);
+    SkColor actual_color = frame->Bitmap().getColor(0, 0);
     if (i == 0) {
-      EXPECT_EQ(SkColorGetA(actualColor), 0xFFu);
-      EXPECT_GE(SkColorGetR(actualColor), 0xFEu);
-      EXPECT_EQ(SkColorGetG(actualColor), 0x00u);
-      EXPECT_EQ(SkColorGetB(actualColor), 0x00u);
+      EXPECT_EQ(SkColorGetA(actual_color), 0xFFu);
+      EXPECT_GE(SkColorGetR(actual_color), 0xFEu);
+      EXPECT_EQ(SkColorGetG(actual_color), 0x00u);
+      EXPECT_EQ(SkColorGetB(actual_color), 0x00u);
     } else if ((i == 1) || (i == 2)) {
-      EXPECT_EQ(SkColorGetA(actualColor), 0xFFu);
-      EXPECT_EQ(SkColorGetR(actualColor), 0x00u);
-      EXPECT_GE(SkColorGetG(actualColor), 0xFEu);
-      EXPECT_EQ(SkColorGetB(actualColor), 0x00u);
+      EXPECT_EQ(SkColorGetA(actual_color), 0xFFu);
+      EXPECT_EQ(SkColorGetR(actual_color), 0x00u);
+      EXPECT_GE(SkColorGetG(actual_color), 0xFEu);
+      EXPECT_EQ(SkColorGetB(actual_color), 0x00u);
     }
   }
   EXPECT_FALSE(decoder->Failed());
@@ -1948,6 +2014,73 @@ TEST(PNGTests, PlteAfterInitialImageData) {
   // Not crashing when decoding the 1st frame is the main verification in this
   // test.
   std::ignore = decoder->DecodeFrameBufferAtIndex(0);
+}
+
+// An Adam7-interlaced PNG that has only been partially received should still
+// paint every pixel of the image - the pixels that have not been decoded yet
+// are approximated from the closest already-decoded Adam7 sample.  Otherwise
+// the partially decoded image is mostly transparent and therefore invisible.
+TEST(PNGTests, InterlacedPartialDecodeHasNoTransparentGaps) {
+  Vector<char> full_data =
+      ReadFile(kDecodersTestingDir, "interlaced-progressive.png");
+  ASSERT_FALSE(full_data.empty());
+
+  // Enough bytes to cover the first Adam7 pass (which samples every 8th pixel
+  // of every 8th row), but far from the whole image.
+  constexpr size_t kPartialSize = 3000u;
+  ASSERT_LT(kPartialSize, full_data.size());
+
+  auto decoder = CreatePNGDecoder();
+  decoder->SetData(
+      SharedBuffer::Create(base::span(full_data).first(kPartialSize)).get(),
+      /*all_data_received=*/false);
+
+  ImageFrame* frame = decoder->DecodeFrameBufferAtIndex(0);
+  ASSERT_TRUE(frame);
+  EXPECT_FALSE(decoder->Failed());
+  EXPECT_EQ(frame->GetStatus(), ImageFrame::kFramePartial);
+
+  const SkBitmap& bitmap = frame->Bitmap();
+  ASSERT_EQ(bitmap.width(), 128);
+  ASSERT_EQ(bitmap.height(), 128);
+
+  int transparent_pixels = 0;
+  for (int y = 0; y < bitmap.height(); ++y) {
+    for (int x = 0; x < bitmap.width(); ++x) {
+      if (SkColorGetA(bitmap.getColor(x, y)) == 0) {
+        ++transparent_pixels;
+      }
+    }
+  }
+  EXPECT_EQ(transparent_pixels, 0);
+}
+
+// Once all data is available an interlaced image has to decode to exactly the
+// same pixels as its non-interlaced counterpart, regardless of how the
+// intermediate passes are painted.
+TEST(PNGTests, InterlacedFullDecodeMatchesNonInterlaced) {
+  auto interlaced = CreatePNGDecoder();
+  interlaced->SetData(
+      ReadFileToSharedBuffer(kDecodersTestingDir, "interlaced-progressive.png")
+          .get(),
+      /*all_data_received=*/true);
+  ImageFrame* interlaced_frame = interlaced->DecodeFrameBufferAtIndex(0);
+  ASSERT_TRUE(interlaced_frame);
+  ASSERT_EQ(interlaced_frame->GetStatus(), ImageFrame::kFrameComplete);
+
+  auto non_interlaced = CreatePNGDecoder();
+  non_interlaced->SetData(
+      ReadFileToSharedBuffer(kDecodersTestingDir,
+                             "non-interlaced-progressive.png")
+          .get(),
+      /*all_data_received=*/true);
+  ImageFrame* non_interlaced_frame =
+      non_interlaced->DecodeFrameBufferAtIndex(0);
+  ASSERT_TRUE(non_interlaced_frame);
+  ASSERT_EQ(non_interlaced_frame->GetStatus(), ImageFrame::kFrameComplete);
+
+  EXPECT_EQ(HashBitmap(interlaced_frame->Bitmap()),
+            HashBitmap(non_interlaced_frame->Bitmap()));
 }
 
 }  // namespace

@@ -20,6 +20,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "build/build_config.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/browser_window_util.h"
 #include "chrome/browser/extensions/chrome_extension_function_details.h"
@@ -28,15 +29,17 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"
 #include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/data_sharing/public/features.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/session_id.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tab_groups/tab_group_id.h"  // nogncheck
@@ -61,6 +64,7 @@
 #include "extensions/common/mojom/context_type.mojom.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
@@ -70,11 +74,9 @@
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #else
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
-#include "chrome/browser/ui/browser.h"                             // nogncheck
-#include "chrome/browser/ui/browser_finder.h"                      // nogncheck
-#include "chrome/browser/ui/browser_navigator_params.h"            // nogncheck
+// nogncheck
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"  // nogncheck
 #include "chrome/browser/ui/recently_audible_helper.h"             // nogncheck
-#include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"  // nogncheck
 #include "chrome/browser/ui/tabs/tab_enums.h"                      // nogncheck
 #include "chrome/browser/ui/tabs/tab_group_model.h"                // nogncheck
 #include "chrome/browser/ui/tabs/tab_strip_model.h"                // nogncheck
@@ -83,6 +85,10 @@
 #include "chrome/common/url_constants.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "extensions/common/manifest_handlers/incognito_info.h"
+#endif
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "ash/webui/os_feedback_ui/url_constants.h"
 #endif
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -99,6 +105,8 @@ namespace {
 bool g_disable_tab_list_editing_for_testing = false;
 
 constexpr char kGroupNotFoundError[] = "No group with id: *.";
+constexpr char kSplitNotFoundError[] = "No split view with id: *.";
+constexpr char kInvalidSplitIdError[] = "Invalid split view id: *.";
 constexpr char kInvalidUrlError[] = "Invalid url: \"*\".";
 
 // This enum is used for counting schemes used via a navigation triggered by
@@ -158,19 +166,24 @@ ExtensionTabUtil::ScrubTabBehaviorType GetScrubTabBehaviorImpl(
   bool has_permission = false;
 
   if (extension) {
-    bool api_permission = false;
-    if (tab_id == api::tabs::TAB_ID_NONE) {
-      api_permission = extension->permissions_data()->HasAPIPermission(
-          APIPermissionID::kTab);
-    } else {
-      api_permission = extension->permissions_data()->HasAPIPermissionForTab(
-          tab_id, APIPermissionID::kTab);
+    const PermissionsData* permissions = extension->permissions_data();
+    if (extension->origin().IsSameOriginWith(url)) {
+      // Extensions always have permission to access their own origin URLs.
+      has_permission = true;
+    } else if (permissions->HasAPIPermission(APIPermissionID::kTab)) {
+      // Global "tabs" permission allows access to any URL.
+      has_permission = true;
+    } else if (tab_id != api::tabs::TAB_ID_NONE &&
+               permissions->HasAPIPermissionForTab(tab_id,
+                                                   APIPermissionID::kTab) &&
+               permissions->HasTabPermissionsForSecurityOrigin(tab_id, url)) {
+      // Tab-specific permission (e.g. activeTab) allowed, and the origin
+      // matches.
+      has_permission = true;
+    } else if (permissions->HasHostPermission(url)) {
+      // Explicit host permission allows access.
+      has_permission = true;
     }
-
-    bool host_permission = extension->permissions_data()
-                               ->active_permissions()
-                               .HasExplicitAccessToOrigin(url);
-    has_permission = api_permission || host_permission;
   }
 
   if (!has_permission) {
@@ -360,7 +373,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
   tabs::TabInterface* tab_interface =
       tab_list ? tab_list->GetTab(tab_index) : nullptr;
 
-  bool is_active = tab_interface && tab_interface->IsActivated();
+  bool is_active = tab_interface ? tab_interface->IsActivated() : true;
   tab_object.active = is_active;
   tab_object.selected = is_active;
   tab_object.highlighted = tab_interface && tab_interface->IsSelected();
@@ -400,7 +413,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
 
 #if BUILDFLAG(IS_ANDROID)
   tab_object.discarded = contents->WasDiscarded();
-  // TODO(crbug.com/371432155): Determine auto-discardable and frozen states on
+  // TODO(crbug.com/505306735): Determine auto-discardable and frozen states on
   // desktop Android where the TabLifecycleUnit is not available.
 #else
   auto* tab_lifecycle_unit_external =
@@ -442,18 +455,15 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
     tab_object.fav_icon_url = visible_entry->GetFavicon().url.spec();
   }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  TabStripModel* tab_strip = nullptr;
-  GetTabStripModel(contents, &tab_strip, &tab_index);
-  if (tab_strip) {
-    tabs::TabInterface* opener = tab_strip->GetOpenerOfTabAt(tab_index);
+  if (tab_list && tab_interface) {
+    tabs::TabInterface* opener =
+        tab_list->GetOpenerForTab(tab_interface->GetHandle());
     if (opener) {
       content::WebContents* opener_contents = opener->GetContents();
       CHECK(opener_contents);
       tab_object.opener_tab_id = GetTabIdForExtensions(*opener_contents);
     }
   }
-#endif
 
   ScrubTabForExtension(extension, contents, &tab_object, scrub_tab_behavior);
   return tab_object;
@@ -511,9 +521,6 @@ void ExtensionTabUtil::ScrubTabForExtension(
       tab->title.reset();
       tab->fav_icon_url.reset();
       break;
-    case kScrubTabUrlToOrigin:
-      tab->url = GURL(*tab->url).DeprecatedGetOriginAsURL().spec();
-      break;
     case kDontScrubTab:
       break;
   }
@@ -523,10 +530,6 @@ void ExtensionTabUtil::ScrubTabForExtension(
     switch (scrub_tab_behavior.pending_info) {
       case kScrubTabFully:
         tab->pending_url.reset();
-        break;
-      case kScrubTabUrlToOrigin:
-        tab->pending_url =
-            GURL(*tab->pending_url).DeprecatedGetOriginAsURL().spec();
         break;
       case kDontScrubTab:
         break;
@@ -644,8 +647,11 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
           : nullptr;
 
   for (WindowController* window : *WindowControllerList::GetInstance()) {
-    if (window->profile() != profile &&
-        window->profile() != incognito_profile) {
+    bool is_alive = !window->GetBrowserWindowInterface() ||
+                    !window->GetBrowserWindowInterface()->IsDeleteScheduled();
+    bool profile_matches =
+        window->profile() == profile || window->profile() == incognito_profile;
+    if (!is_alive || !profile_matches) {
       continue;
     }
     for (int i = 0; i < window->GetTabCount(); ++i) {
@@ -665,35 +671,7 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
       }
     }
   }
-#if BUILDFLAG(IS_ANDROID)
-  // Some Android test code can create a tab model without a corresponding
-  // browser window (e.g. ExtensionBrowserTest::PlatformOpenURLOffTheRecord) so
-  // search those tab models as well.
-  // TODO(crbug.com/424860292): Delete this code when CreateBrowserWindow()
-  // works on desktop Android, including for incognito windows.
-  for (const TabModel* const tab_model : TabModelList::models()) {
-    if (tab_model->GetProfile() != profile &&
-        tab_model->GetProfile() != incognito_profile) {
-      continue;
-    }
-    for (int i = 0; i < tab_model->GetTabCount(); ++i) {
-      WebContents* contents = tab_model->GetWebContentsAt(i);
-      if (!contents) {
-        continue;
-      }
-      if (sessions::SessionTabHelper::IdForTab(contents).id() != tab_id) {
-        continue;
-      }
-      if (out_contents) {
-        *out_contents = contents;
-      }
-      if (out_tab_index) {
-        *out_tab_index = i;
-      }
-      return true;
-    }
-  }
-#endif  // BUILDFLAG(IS_ANDROID)
+
   // Prerendering tab is not visible and it cannot be in `TabStripModel`, if the
   // tab id exists as a prerendering tab, and the API will returns
   // `api::tabs::TAB_INDEX_NONE` for `out_tab_index` and a valid `WebContents`.
@@ -765,7 +743,9 @@ int ExtensionTabUtil::GetSplitId(const split_tabs::SplitTabId& id) {
 
 // static
 bool ExtensionTabUtil::SupportsTabGroups(BrowserWindowInterface* browser) {
-  CHECK(browser);
+  if (!browser) {
+    return false;
+  }
 #if BUILDFLAG(IS_ANDROID)
   // Android only supports tab groups for normal browser windows.
   return browser->GetType() == BrowserWindowInterface::TYPE_NORMAL;
@@ -840,6 +820,73 @@ bool ExtensionTabUtil::GetGroupById(
 
   *error = ErrorUtils::FormatErrorMessage(kGroupNotFoundError,
                                           base::NumberToString(group_id));
+
+  return false;
+}
+
+// static
+bool ExtensionTabUtil::GetSplitById(int split_id,
+                                    content::BrowserContext* browser_context,
+                                    bool include_incognito,
+                                    WindowController** out_window,
+                                    split_tabs::SplitTabId* out_id,
+                                    std::string* error) {
+  // Zero output parameters for the error cases.
+  if (out_window) {
+    *out_window = nullptr;
+  }
+  if (out_id) {
+    *out_id = split_tabs::SplitTabId::CreateEmpty();
+  }
+
+  if (split_id == api::tabs::SPLIT_VIEW_ID_NONE) {
+    if (error) {
+      *error = ErrorUtils::FormatErrorMessage(kInvalidSplitIdError,
+                                              base::NumberToString(split_id));
+    }
+    return false;
+  }
+
+  // `browser_context` can be null during shutdown.
+  if (!browser_context) {
+    return false;
+  }
+
+  Profile* profile = Profile::FromBrowserContext(browser_context);
+  Profile* incognito_profile =
+      include_incognito && profile->HasPrimaryOTRProfile()
+          ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/false)
+          : nullptr;
+  for (WindowController* target_window : *WindowControllerList::GetInstance()) {
+    if (target_window->profile() != profile &&
+        target_window->profile() != incognito_profile) {
+      continue;
+    }
+    BrowserWindowInterface* target_browser =
+        target_window->GetBrowserWindowInterface();
+    if (!target_browser || target_browser->IsDeleteScheduled()) {
+      continue;
+    }
+    TabListInterface* tab_list = TabListInterface::From(target_browser);
+    if (!tab_list) {
+      continue;
+    }
+    for (split_tabs::SplitTabId target_split : tab_list->ListSplits()) {
+      if (ExtensionTabUtil::GetSplitId(target_split) == split_id) {
+        if (out_window) {
+          *out_window = target_window;
+        }
+        if (out_id) {
+          *out_id = target_split;
+        }
+        return true;
+      }
+    }
+  }
+  if (error) {
+    *error = ErrorUtils::FormatErrorMessage(kSplitNotFoundError,
+                                            base::NumberToString(split_id));
+  }
 
   return false;
 }
@@ -980,50 +1027,24 @@ ExtensionTabUtil::GetAllActiveWebContentsForContext(
       include_incognito
           ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/false)
           : nullptr;
-#if BUILDFLAG(IS_ANDROID)
-  for (TabModel* tab_model : TabModelList::models()) {
-    if (tab_model->GetProfile() == profile ||
-        tab_model->GetProfile() == incognito_profile) {
-      // On Android, not every tab has a WebContents, so check for null.
-      auto* web_contents = tab_model->GetActiveWebContents();
-      if (web_contents) {
-        active_contents.push_back(web_contents);
-      }
-    }
-  }
-#else
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [profile, incognito_profile,
-       &active_contents](BrowserWindowInterface* browser_window_interface) {
-        const Profile* browser_profile = browser_window_interface->GetProfile();
+       &active_contents](BrowserWindowInterface* browser) {
+        const Profile* browser_profile = browser->GetProfile();
         if (browser_profile == profile ||
             browser_profile == incognito_profile) {
-          active_contents.push_back(browser_window_interface->GetTabStripModel()
-                                        ->GetActiveWebContents());
+          TabListInterface* tab_list = TabListInterface::From(browser);
+          if (tab_list) {
+            content::WebContents* tab_contents =
+                tab_list->GetActiveTab()->GetContents();
+            CHECK(tab_contents);
+            active_contents.push_back(tab_contents);
+          }
         }
         return true;
       });
-#endif  // BUILDFLAG(IS_ANDROID)
 
   return active_contents;
-}
-
-// static
-bool ExtensionTabUtil::IsWebContentsInContext(
-    content::WebContents* web_contents,
-    content::BrowserContext* browser_context,
-    bool include_incognito) {
-  // Look at the WebContents BrowserContext and see if it is the same.
-  content::BrowserContext* web_contents_browser_context =
-      web_contents->GetBrowserContext();
-  if (web_contents_browser_context == browser_context)
-    return true;
-
-  // If not it might be to include the incognito mode, so we if the profiles
-  // are the same or the parent.
-  return include_incognito && Profile::FromBrowserContext(browser_context)
-                                  ->IsSameOrParent(Profile::FromBrowserContext(
-                                      web_contents_browser_context));
 }
 
 GURL ExtensionTabUtil::ResolvePossiblyRelativeURL(const std::string& url_string,
@@ -1036,20 +1057,34 @@ GURL ExtensionTabUtil::ResolvePossiblyRelativeURL(const std::string& url_string,
   return url;
 }
 
-void ExtensionTabUtil::NavigateToURL(WindowOpenDisposition disposition,
-                                     content::WebContents* web_contents,
-                                     const GURL& url) {
+void ExtensionTabUtil::NavigateToURL(
+    ui::mojom::WindowOpenDisposition disposition,
+    content::WebContents* source_contents,
+    const GURL& url,
+    base::OnceClosure done_callback) {
   BrowserWindowInterface* browser =
-      web_contents
-          ? browser_window_util::GetBrowserForTabContents(*web_contents)
+      source_contents
+          ? browser_window_util::GetBrowserForTabContents(*source_contents)
           : nullptr;
-  NavigateParams params(browser, url, ui::PAGE_TRANSITION_FROM_API);
-  params.disposition = disposition;
-  params.window_action = NavigateParams::WindowAction::kShowWindow;
-  if (web_contents) {
-    params.source_contents = web_contents;
+  auto params = std::make_unique<NavigateParams>(browser, url,
+                                                 ui::PAGE_TRANSITION_FROM_API);
+  params->disposition = disposition;
+  params->window_action = NavigateParams::WindowAction::kShowWindow;
+  if (source_contents) {
+    params->source_contents = source_contents;
   }
-  Navigate(&params);
+  // Navigation on desktop Android can be asynchronous, in particular if it
+  // creates a new window. Ensure `params` stays alive by transferring
+  // ownership to the navigate callback below. Cache the pointer first, as the
+  // call to release() will set `params` to null.
+  NavigateParams* raw_params = params.get();
+  auto callback = base::BindOnce(
+      [](NavigateParams* params, base::OnceClosure done_callback,
+         base::WeakPtr<content::NavigationHandle> handle) {
+        std::move(done_callback).Run();
+      },
+      base::Owned(params.release()), std::move(done_callback));
+  Navigate(raw_params, std::move(callback));
 }
 
 bool ExtensionTabUtil::IsKillURL(const GURL& url) {
@@ -1101,7 +1136,7 @@ base::expected<GURL, std::string> ExtensionTabUtil::PrepareURLForNavigation(
   // Ideally, the URL would only be "fixed" for user input (e.g. for URLs
   // entered into the Omnibox), but some extensions rely on the legacy behavior
   // where all navigations were subject to the "fixing".  See also
-  // https://crbug.com/1145381.
+  // https://crbug.com/40155847.
   url = url_formatter::FixupURL(url.spec());
 
   // Reject invalid URLs.
@@ -1130,11 +1165,27 @@ base::expected<GURL, std::string> ExtensionTabUtil::PrepareURLForNavigation(
     return base::unexpected(kCannotNavigateToChromeUntrusted);
   }
 
+  // Note: `extension` can be null if the call is made from non-extension
+  // contexts (e.g. WebUI pages). In that case, we allow the navigation as such
+  // contexts are trusted and do not have a concept of file access. Arguably,
+  // we should apply the same logic to the cases above, but it's been this way
+  // long enough that we can keep this as fail-closed until there's a reason to
+  // change it.
+
+  // Don't let the extension navigate directly to chrome://feedback. Feedback is
+  // more of a native surface that shouldn't be accessible to (or triggerable
+  // by) extensions.
+  if (extension && url.SchemeIs(content::kChromeUIScheme) &&
+      (url.host() == chrome::kChromeUIFeedbackHost
+#if BUILDFLAG(IS_CHROMEOS)
+       || url.host() == ash::kChromeUIOSFeedbackHost
+#endif
+       )) {
+    return base::unexpected(kCannotNavigateToInternalPage);
+  }
+
   // Don't let the extension navigate directly to file scheme pages, unless
-  // they have file access. `extension` can be null if the call is made from
-  // non-extension contexts (e.g. WebUI pages). In that case, we allow the
-  // navigation as such contexts are trusted and do not have a concept of file
-  // access.
+  // they have file access.
   if (extension && IsFileUrl(url) &&
       // PDF viewer extension can navigate to file URLs.
       extension->id() != extension_misc::kPdfExtensionId &&
@@ -1155,24 +1206,10 @@ base::expected<GURL, std::string> ExtensionTabUtil::PrepareURLForNavigation(
 // static
 void ExtensionTabUtil::ForEachTab(
     base::RepeatingCallback<void(WebContents*)> callback) {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
   tabs::ForEachTabInterface([&callback](tabs::TabInterface* tab) {
     callback.Run(tab->GetContents());
     return true;
   });
-#else
-  // Android has its own notion of the tab strip and cannot use the code above.
-  for (TabModel* tab_model : TabModelList::models()) {
-    int tab_count = tab_model->GetTabCount();
-    for (int i = 0; i < tab_count; ++i) {
-      auto* web_contents = tab_model->GetWebContentsAt(i);
-      // On Android, not every tab is guaranteed to have a WebContents.
-      if (web_contents) {
-        callback.Run(web_contents);
-      }
-    }
-  }
-#endif
 }
 
 // static
@@ -1184,22 +1221,13 @@ bool ExtensionTabUtil::OpenOptionsPageFromWebContents(
     return false;
   }
   const bool open_in_tab = ShouldOpenInTab(extension);
-// Opens the url as instructed by `open_in_tab`. On android we take a different
-// path because the `Browser` object is not available.
-// TODO(crbug.com/441209530): Unify the path on android after browser
-// abstraction is introduced.
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  return WindowControllerFromBrowser(chrome::FindBrowserWithTab(web_contents))
-      ->OpenOptionsPage(extension, *url, open_in_tab);
-#else
-  content::OpenURLParams params(
-      *url, content::Referrer(),
-      open_in_tab ? WindowOpenDisposition::NEW_FOREGROUND_TAB
-                  : WindowOpenDisposition::CURRENT_TAB,
-      ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
-  web_contents->OpenURL(params, {});
-  return true;
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+  BrowserWindowInterface* browser =
+      browser_window_util::GetBrowserForTabContents(*web_contents);
+  if (!browser) {
+    return false;
+  }
+  return WindowControllerFromBrowser(browser)->OpenOptionsPage(extension, *url,
+                                                               open_in_tab);
 }
 
 // static
@@ -1209,6 +1237,20 @@ WindowController* ExtensionTabUtil::GetWindowControllerOfTab(
       browser_window_util::GetBrowserForTabContents(*web_contents);
   if (browser) {
     return BrowserExtensionWindowController::From(browser);
+  }
+  // For non-Browser window controllers (which do not have a
+  // BrowserWindowInterface), IdForWindowContainingTab() consistently returns
+  // the owning window's SessionID. Note that this fallback also matches
+  // transiently detached browser tabs (e.g. tabs mid-drag between windows), for
+  // which IdForWindowContainingTab() returns the SessionID of the window the
+  // tab was previously attached to rather than returning nullptr.
+  SessionID window_id =
+      sessions::SessionTabHelper::IdForWindowContainingTab(web_contents);
+  if (window_id.is_valid()) {
+    const auto& controllers = *WindowControllerList::GetInstance();
+    auto it = std::ranges::find(controllers, window_id.id(),
+                                &WindowController::GetWindowId);
+    return it != controllers.end() ? *it : nullptr;
   }
   return nullptr;
 }
@@ -1277,7 +1319,7 @@ bool ExtensionTabUtil::IsTabStripEditable(Profile& profile) {
 // static
 TabListInterface* ExtensionTabUtil::GetEditableTabList(
     BrowserWindowInterface& browser) {
-  if (!TabListInterface::CanEditTabList(*browser.GetProfile())) {
+  if (!IsTabStripEditable(*browser.GetProfile())) {
     return nullptr;
   }
   return TabListInterface::From(&browser);

@@ -29,11 +29,12 @@ import org.chromium.ui.base.DeviceFormFactor;
 @NullMarked
 public class MostVisitedTilesLayout extends TilesLinearLayout {
 
-    private final boolean mIsTablet;
+    private final boolean mIsLff;
     private final @Px int mTileViewWidth;
     private final @Px int mIntervalPaddingsTablet;
     private final @Px int mEdgePaddingsTablet;
     private final @Px int mTileViewDividerWidth;
+    private boolean mForceWrapTiles;
     private @Nullable Integer mTileToMoveInViewIdx;
     private @Nullable Runnable mTriggerIphTask;
     private @Nullable SuggestionsTileVerticalDivider mDivider;
@@ -42,10 +43,12 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
     /** Constructor for inflating from XML. */
     public MostVisitedTilesLayout(Context context, AttributeSet attrs) {
         super(context, attrs);
-        mIsTablet = DeviceFormFactor.isNonMultiDisplayContextOnTablet(context);
+        mIsLff = DeviceFormFactor.isNonMultiDisplayContextOnTablet(context);
 
         Resources resources = getResources();
-        mTileViewWidth = resources.getDimensionPixelSize(R.dimen.tile_view_width);
+        mTileViewWidth =
+                resources.getDimensionPixelSize(
+                        mIsLff ? R.dimen.tile_view_width_condensed : R.dimen.tile_view_width);
         mIntervalPaddingsTablet =
                 resources.getDimensionPixelSize(R.dimen.tile_view_padding_interval_tablet);
         mEdgePaddingsTablet =
@@ -104,9 +107,10 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
 
     /**
      * Returns whether all the tiles and non-tiles, with a small margin would fit within a container
-     * with the given {@param totalWidth} without the need to scroll. For tablets only.
+     * with the given {@code totalWidth} without the need to scroll. For large form factors (LFF)
+     * only.
      */
-    public boolean contentFitsOnTablet(int totalWidth) {
+    public boolean contentFitsOnLff(int totalWidth) {
         return totalWidth >= 2 * mEdgePaddingsTablet + getTabletContentWidth();
     }
 
@@ -120,23 +124,34 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
     }
 
     /**
+     * Sets whether this layout is forced to wrap its tiles on large form factor (LFF) devices,
+     * keeping the fixed tablet edge padding even when the tiles would fit with room to spare.
+     * Defaults to {@code false}. Bound from {@link
+     * MostVisitedTilesProperties#CONTAINER_WRAPS_TILES}.
+     */
+    void setForceWrapTiles(boolean forceWrapTiles) {
+        mForceWrapTiles = forceWrapTiles;
+    }
+
+    /**
      * Adjusts the edge margin of the tile elements when they are displayed in the center of the NTP
-     * on the tablet.
+     * on large form factor (LFF) devices.
      *
      * @param totalWidth The width of the mv tiles container.
      */
-    void updateEdgeMarginTablet(int totalWidth) {
-        // If content fits within `totalWidth`, then return the required margin to center it. Else
-        // scrolling would be needed, so return a fixed margin for the scrolled content.
+    void updateEdgeMarginLff(int totalWidth) {
+        // Use the fixed padding if we're forced to wrap the tiles, or if there are too many tiles
+        // to fit (so scrolling is needed). Else there is free space to expand into, so expand the
+        // margin to center the content.
         int edgeMargin =
-                contentFitsOnTablet(totalWidth)
-                        ? (totalWidth - getTabletContentWidth()) / 2
-                        : mEdgePaddingsTablet;
+                mForceWrapTiles || !contentFitsOnLff(totalWidth)
+                        ? mEdgePaddingsTablet
+                        : (totalWidth - getTabletContentWidth()) / 2;
         setEdgeMargins(edgeMargin);
     }
 
     /**
-     * Tags the {@link TileView} at {@param tileIdx} so that on next Layout, minimal scroll is
+     * Tags the {@link TileView} at {@code tileIdx} so that on next Layout, minimal scroll is
      * performed to ensure it's in-view.
      */
     void ensureTileIsInViewOnNextLayout(int tileIdx) {
@@ -172,8 +187,8 @@ public class MostVisitedTilesLayout extends TilesLinearLayout {
     @Override
     @Initializer
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        if (mIsTablet) {
-            updateEdgeMarginTablet(MeasureSpec.getSize(widthMeasureSpec));
+        if (mIsLff) {
+            updateEdgeMarginLff(MeasureSpec.getSize(widthMeasureSpec));
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }

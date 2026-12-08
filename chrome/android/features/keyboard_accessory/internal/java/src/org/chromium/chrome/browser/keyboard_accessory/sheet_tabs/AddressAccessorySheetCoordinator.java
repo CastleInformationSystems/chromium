@@ -10,7 +10,9 @@ import android.content.Context;
 import android.view.ViewGroup;
 
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.RecyclerView.OnScrollListener;
 
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.autofill.helpers.FaviconHelper;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryAction;
@@ -26,6 +28,7 @@ import org.chromium.ui.modelutil.SimpleRecyclerViewMcp;
  * This component is a tab that can be added to the ManualFillingCoordinator which shows it as
  * bottom sheet below the keyboard accessory.
  */
+@NullMarked
 public class AddressAccessorySheetCoordinator extends AccessorySheetTabCoordinator {
     private final AccessorySheetTabMediator mMediator;
     private final Profile mProfile;
@@ -37,9 +40,7 @@ public class AddressAccessorySheetCoordinator extends AccessorySheetTabCoordinat
      * @param scrollListener An optional listener that will be bound to the inflated recycler view.
      */
     public AddressAccessorySheetCoordinator(
-            Context context,
-            Profile profile,
-            RecyclerView.@Nullable OnScrollListener scrollListener) {
+            Context context, Profile profile, @Nullable OnScrollListener scrollListener) {
         super(
                 context.getString(R.string.address_accessory_sheet_title),
                 R.drawable.ic_location_on_fill_24dp,

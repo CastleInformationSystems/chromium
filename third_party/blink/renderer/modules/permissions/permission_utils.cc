@@ -8,6 +8,8 @@
 
 #include "build/build_config.h"
 #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
+#include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink-forward.h"
+#include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
@@ -19,13 +21,13 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_permission_descriptor.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_permission_name.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_push_permission_descriptor.h"
-#include "third_party/blink/renderer/bindings/modules/v8/v8_top_level_storage_access_permission_descriptor.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
 #include "third_party/blink/renderer/core/workers/worker_thread.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
 namespace blink {
@@ -69,6 +71,17 @@ void ConnectToPermissionService(
 
 V8PermissionState ToV8PermissionState(mojom::blink::PermissionStatus status) {
   return V8PermissionState(ToPermissionStateEnum(status));
+}
+
+V8AccuracyMode ToV8AccuracyMode(
+    mojom::blink::GeolocationAccuracy accuracy_mode) {
+  switch (accuracy_mode) {
+    case mojom::blink::GeolocationAccuracy::kPrecise:
+      return V8AccuracyMode(V8AccuracyMode::Enum::kPrecise);
+    case mojom::blink::GeolocationAccuracy::kApproximate:
+      return V8AccuracyMode(V8AccuracyMode::Enum::kApproximate);
+  }
+  NOTREACHED();
 }
 
 String PermissionNameToString(PermissionName name) {
@@ -121,8 +134,6 @@ String PermissionNameToString(PermissionName name) {
       return "local_fonts";
     case PermissionName::DISPLAY_CAPTURE:
       return "display_capture";
-    case PermissionName::TOP_LEVEL_STORAGE_ACCESS:
-      return "top-level-storage-access";
     case PermissionName::CAPTURED_SURFACE_CONTROL:
       return "captured-surface-control";
     case PermissionName::SPEAKER_SELECTION:
@@ -193,21 +204,6 @@ PermissionDescriptorPtr CreateVideoCapturePermissionDescriptor(
   return descriptor;
 }
 
-PermissionDescriptorPtr CreateTopLevelStorageAccessPermissionDescriptor(
-    const KURL& origin_as_kurl) {
-  auto descriptor =
-      CreatePermissionDescriptor(PermissionName::TOP_LEVEL_STORAGE_ACCESS);
-  scoped_refptr<SecurityOrigin> supplied_origin =
-      SecurityOrigin::Create(origin_as_kurl);
-  auto top_level_storage_access_extension =
-      mojom::blink::TopLevelStorageAccessPermissionDescriptor::New();
-  top_level_storage_access_extension->requestedOrigin = supplied_origin;
-  descriptor->extension =
-      mojom::blink::PermissionDescriptorExtension::NewTopLevelStorageAccess(
-          std::move(top_level_storage_access_extension));
-  return descriptor;
-}
-
 PermissionDescriptorPtr CreateFullscreenPermissionDescriptor(
     bool allow_without_user_gesture) {
   auto descriptor = CreatePermissionDescriptor(PermissionName::FULLSCREEN);
@@ -236,7 +232,35 @@ PermissionDescriptorPtr ParsePermissionDescriptor(
 
   switch (name.AsEnum()) {
     case V8PermissionName::Enum::kGeolocation:
-      return CreatePermissionDescriptor(PermissionName::GEOLOCATION);
+      if (RuntimeEnabledFeatures::ApproximateGeolocationPermissionEnabled(
+              ExecutionContext::From(script_state)) &&
+          !RuntimeEnabledFeatures::ApproximateGeolocationPermissionAPIEnabled(
+              ExecutionContext::From(script_state))) {
+        // The internal permission model of chromium stores two separate values
+        // for precise and approximate geolocation. However, only one permission
+        // ("geolocation") is exposed through the Permissions API, and the spec
+        // mandates that permissions.query() should return "granted" even if the
+        // internal states are approximate: granted, precise: prompt. So we just
+        // return the approximate permission state here. Note that the state of
+        // approximate location is always laxer than the state of precise
+        // location, and querying approximate location exactly answers the
+        // question "is any location access granted or prompt".
+        return CreatePermissionDescriptor(
+            PermissionName::GEOLOCATION_APPROXIMATE);
+      } else {
+        return CreatePermissionDescriptor(PermissionName::GEOLOCATION);
+      }
+
+    case V8PermissionName::Enum::kGeolocationApproximate:
+      if (!RuntimeEnabledFeatures::ApproximateGeolocationPermissionAPIEnabled(
+              ExecutionContext::From(script_state))) {
+        exception_state.ThrowTypeError(
+            "Permission API support for approximate geolocation is not "
+            "enabled.");
+        return nullptr;
+      }
+      return CreatePermissionDescriptor(
+          PermissionName::GEOLOCATION_APPROXIMATE);
 
     case V8PermissionName::Enum::kNotifications:
       return CreatePermissionDescriptor(PermissionName::NOTIFICATIONS);
@@ -381,25 +405,6 @@ PermissionDescriptorPtr ParsePermissionDescriptor(
       return CreatePermissionDescriptor(PermissionName::LOCAL_FONTS);
     }
 
-    case V8PermissionName::Enum::kTopLevelStorageAccess: {
-      TopLevelStorageAccessPermissionDescriptor*
-          top_level_storage_access_permission =
-              NativeValueTraits<TopLevelStorageAccessPermissionDescriptor>::
-                  NativeValue(script_state->GetIsolate(),
-                              raw_descriptor.V8Value(), exception_state);
-      if (exception_state.HadException()) {
-        return nullptr;
-      }
-      KURL origin_as_kurl{
-          top_level_storage_access_permission->requestedOrigin()};
-      if (!origin_as_kurl.IsValid()) {
-        exception_state.ThrowTypeError("The requested origin is invalid.");
-        return nullptr;
-      }
-
-      return CreateTopLevelStorageAccessPermissionDescriptor(origin_as_kurl);
-    }
-
     case V8PermissionName::Enum::kCapturedSurfaceControl: {
       if (!RuntimeEnabledFeatures::CapturedSurfaceControlEnabled(
               ExecutionContext::From(script_state))) {
@@ -422,23 +427,23 @@ PermissionDescriptorPtr ParsePermissionDescriptor(
     }
 
     case V8PermissionName::Enum::kKeyboardLock: {
-#if !BUILDFLAG(IS_ANDROID)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
       return CreatePermissionDescriptor(PermissionName::KEYBOARD_LOCK);
 #else
       exception_state.ThrowTypeError(
-          "The Keyboard Lock permission isn't available on Android.");
+          "The Keyboard Lock permission isn't available on this platform.");
       return nullptr;
-#endif
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
     }
 
     case V8PermissionName::Enum::kPointerLock: {
-#if !BUILDFLAG(IS_ANDROID)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
       return CreatePermissionDescriptor(PermissionName::POINTER_LOCK);
 #else
       exception_state.ThrowTypeError(
-          "The Pointer Lock permission isn't available on Android.");
+          "The Pointer Lock permission isn't available on this platform.");
       return nullptr;
-#endif
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
     }
 
     case V8PermissionName::Enum::kFullscreen: {
@@ -472,25 +477,11 @@ PermissionDescriptorPtr ParsePermissionDescriptor(
     case V8PermissionName::Enum::kLocalNetworkAccess:
       return CreatePermissionDescriptor(PermissionName::LOCAL_NETWORK_ACCESS);
 
-    case V8PermissionName::Enum::kLocalNetwork: {
-      if (!RuntimeEnabledFeatures::
-              LocalNetworkAccessSplitPermissionsEnabled()) {
-        exception_state.ThrowTypeError(
-            "Local Network Access Split permissions are not enabled.");
-        return nullptr;
-      }
+    case V8PermissionName::Enum::kLocalNetwork:
       return CreatePermissionDescriptor(PermissionName::LOCAL_NETWORK);
-    }
 
-    case V8PermissionName::Enum::kLoopbackNetwork: {
-      if (!RuntimeEnabledFeatures::
-              LocalNetworkAccessSplitPermissionsEnabled()) {
-        exception_state.ThrowTypeError(
-            "Local Network Access Split permissions are not enabled.");
-        return nullptr;
-      }
+    case V8PermissionName::Enum::kLoopbackNetwork:
       return CreatePermissionDescriptor(PermissionName::LOOPBACK_NETWORK);
-    }
   }
 
   return nullptr;

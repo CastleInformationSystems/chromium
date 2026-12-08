@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "base/component_export.h"
+#include "base/containers/span.h"
 #include "base/strings/string_split.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_clipping_behavior.h"
@@ -47,6 +48,7 @@ namespace ui {
 struct AXActionData;
 struct AXNodeData;
 struct AXTreeData;
+class BrowserAccessibility;
 class ChildIterator;
 
 using TextAttribute = std::pair<std::string, std::string>;
@@ -100,10 +102,10 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   // Virtually all of the information could be obtained from this structure
   // (role, state, name, cursor position, etc.) However, please prefer using
   // specific accessor methods, such as `GetStringAttribute` or
-  // `GetTableCellRowIndex`, instead of directly accessing this structure,
-  // because any attributes that could automatically be computed in the browser
-  // process would also be returned. The browser process would try to correct
-  // missing or erroneous information too.
+  // `GetTableCellDomRowIndex`, instead of directly accessing this
+  // structure, because any attributes that could automatically be computed in
+  // the browser process would also be returned. The browser process would try
+  // to correct missing or erroneous information too.
   virtual const AXNodeData& GetData() const;
 
   // Get some extra data about the accessibility tree that contains this node.
@@ -157,12 +159,12 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
       ax::mojom::StringAttribute attribute) const;
   const AXIntListAttributes& GetIntListAttributes() const;
   bool HasIntListAttribute(ax::mojom::IntListAttribute attribute) const;
-  const std::vector<int32_t>& GetIntListAttribute(
+  base::span<const int32_t> GetIntListAttribute(
       ax::mojom::IntListAttribute attribute) const;
   bool GetIntListAttribute(ax::mojom::IntListAttribute attribute,
                            std::vector<int32_t>* value) const;
   bool HasStringListAttribute(ax::mojom::StringListAttribute attribute) const;
-  const std::vector<std::string>& GetStringListAttribute(
+  base::span<const std::string> GetStringListAttribute(
       ax::mojom::StringListAttribute attribute) const;
   // TODO(accessibility): Deprecate this method in favor of separate calls to
   // Has and Get. This version forces a copy of the list, which is inefficient
@@ -195,6 +197,10 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   // compute the value from the control's inner text in the case of a text
   // field.
   virtual std::u16string GetValueForControl() const;
+
+  // Returns kAriaValueText if present/non-empty, otherwise falls back to
+  // kValue. Returns std::nullopt if neither attribute is present or non-empty.
+  std::optional<std::string> GetAriaValueTextOrValue() const;
 
   // See `AXNode::GetUnignoredSelection`.
   virtual const AXSelection GetUnignoredSelection() const;
@@ -461,6 +467,9 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   // Get whether this node is in the web content vs. the Views layer.
   virtual bool IsWebContent() const;
 
+  // Get whether this node is the root of the top-level web content.
+  virtual bool IsTopLevelWebContentRoot() const;
+
   // Get whether this node can be marked as read-only.
   virtual bool IsReadOnlySupported() const;
 
@@ -555,8 +564,8 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   // Please note that aria has 1-based rows and columns.
   //
   bool IsTable() const;
-  virtual std::optional<int> GetTableColCount() const;
-  virtual std::optional<int> GetTableRowCount() const;
+  virtual std::optional<int> GetTableDomColCount() const;
+  virtual std::optional<int> GetTableDomRowCount() const;
   virtual std::optional<int> GetTableAriaColCount() const;
   virtual std::optional<int> GetTableAriaRowCount() const;
   virtual std::optional<int> GetTableCellCount() const;
@@ -579,10 +588,10 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   //
   virtual bool IsTableCellOrHeader() const;
   virtual std::optional<int> GetTableCellIndex() const;
-  virtual std::optional<int> GetTableCellColIndex() const;
-  virtual std::optional<int> GetTableCellRowIndex() const;
-  virtual std::optional<int> GetTableCellColSpan() const;
-  virtual std::optional<int> GetTableCellRowSpan() const;
+  virtual std::optional<int> GetTableCellDomColIndex() const;
+  virtual std::optional<int> GetTableCellDomRowIndex() const;
+  virtual std::optional<int> GetTableCellDomColSpan() const;
+  virtual std::optional<int> GetTableCellDomRowSpan() const;
   virtual std::optional<int> GetTableCellAriaColIndex() const;
   virtual std::optional<int> GetTableCellAriaRowIndex() const;
   virtual std::optional<int32_t> GetCellId(int row_index, int col_index) const;
@@ -651,8 +660,11 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   std::string ToString() const { return GetData().ToString(); }
 
   // Returns a string representation of the subtree of delegates rooted at this
-  // delegate.
-  std::string SubtreeToString() { return SubtreeToStringHelper(0u); }
+  // delegate. If `stop_at_document` is true, include document nodes but omit
+  // their descendants.
+  std::string SubtreeToString(bool stop_at_document = false) {
+    return SubtreeToStringHelper(0u, stop_at_document);
+  }
 
   friend std::ostream& operator<<(std::ostream& stream,
                                   const AXPlatformNodeDelegate& delegate) {
@@ -660,11 +672,16 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   }
 
  protected:
+  friend class BrowserAccessibility;
+
   explicit AXPlatformNodeDelegate(AXNode* node);
 
-  virtual std::string SubtreeToStringHelper(size_t level);
+  virtual std::string SubtreeToStringHelper(size_t level,
+                                            bool stop_at_document);
 
   virtual void NotifyAccessibilityApiUsage() const {}
+
+  virtual BrowserAccessibility* ToBrowserAccessibility();
 
   AXPlatformNodeDelegate* GetParentDelegate() const;
 

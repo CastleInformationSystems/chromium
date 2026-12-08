@@ -9,12 +9,19 @@
 #include <optional>
 #include <string>
 
+#include "base/memory/raw_ptr.h"
 #include "base/values.h"
-#include "chrome/browser/ash/login/enrollment/timebound_user_context_holder.h"
 #include "chrome/browser/ash/login/oobe_screen.h"
 #include "chromeos/ash/components/login/auth/public/user_context.h"
 #include "chromeos/ash/components/osauth/public/common_types.h"
 #include "chromeos/ash/services/nearby/public/mojom/quick_start_decoder_types.mojom.h"
+#include "components/account_id/account_id.h"
+
+class PrefService;
+
+namespace user_manager {
+class User;
+}  // namespace user_manager
 
 namespace ash {
 
@@ -29,6 +36,11 @@ class WizardContext {
 
   WizardContext(const WizardContext&) = delete;
   WizardContext& operator=(const WizardContext&) = delete;
+
+  // Returns true if the device is configured to automatically wipe the
+  // cryptohome on password mismatch, and the current user is an
+  // enterprise-managed account.
+  bool ShouldTriggerAutoWipe(PrefService& local_state) const;
 
   // Should be tweaked by the tests only in case we need this early in the init
   // process. Otherwise tweak context from `GetWizardContextForTesting`.
@@ -262,6 +274,10 @@ class WizardContext {
   std::optional<ash::quick_start::mojom::WifiCredentials>
       quick_start_wifi_credentials;
 
+  // Whether we are showing the sign-in fatal error screen due to a SAML
+  // password verification failure.
+  std::optional<bool> is_scraped_password_verification_failure;
+
   // If this is a first login after update from CloudReady to a new version.
   // During such an update show users license agreement and data collection
   // consent.
@@ -278,6 +294,12 @@ class WizardContext {
   // True when user is inside the "Add Person" flow.
   bool is_add_person_flow = false;
 
+  // Whether the password selection screen should be shown during the
+  // recovery flow. This is used to ensure the screen is shown only when
+  // intended, as some recovery-like flows (e.g., manual GAIA password change)
+  // should bypass it.
+  bool allow_factor_change_during_recovery = false;
+
   // True if user clicked "Select more fatures" button on the last CHOOBE
   // selected screen.
   bool return_to_choobe_screen = false;
@@ -285,18 +307,25 @@ class WizardContext {
   // Information that is used during Cryptohome recovery or password changed.
   std::unique_ptr<UserContext> user_context;
 
-  // Holds the UserContext for the flow which allows to skip the gaia
-  // screen. The wrapper manages the lifetime of the UserContext inside.
-  std::unique_ptr<TimeboundUserContextHolder> timebound_user_context_holder;
-
   // Configuration for GAIA screen. If the configs needs to be updated, it
   // should be updated before showing the GAIA screen. If the GAIA screen is
   // already shown, a call to reload GAIA webview may be necessary.
   GaiaConfig gaia_config;
+
+  // User going through onboarding or post-login OOBE screens. Set by
+  // UserSessionManager when the user session is initialized. `user_context`
+  // can't be used here: it is only set for pre-login recovery and password
+  // change flows, and is cleared before login completes.
+  raw_ptr<user_manager::User> onboarding_user = nullptr;
 };
 
 // Returns |true| if this is an OOBE flow after enterprise enrollment.
 bool IsRollbackFlow(const WizardContext& context);
+
+// Sets the `UserContext` in the wizard context while making sure that no other
+// `UserContext` is already set.
+void SetUserContext(WizardContext& wizard_context,
+                    std::unique_ptr<UserContext> user_context);
 
 }  // namespace ash
 

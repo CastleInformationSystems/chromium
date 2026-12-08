@@ -26,6 +26,7 @@
 #include "ui/events/devices/input_device.h"
 #include "ui/events/devices/keyboard_device.h"
 #include "ui/events/devices/touchscreen_device.h"
+#include "ui/events/platform/wayland/wayland_event_watcher.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/linux/scoped_gbm_device.h"
 #include "ui/ozone/common/features.h"
@@ -48,6 +49,7 @@
 #include "ui/ozone/platform/wayland/host/wayland_data_drag_controller.h"
 #include "ui/ozone/platform/wayland/host/wayland_drm.h"
 #include "ui/ozone/platform/wayland/host/wayland_event_source.h"
+#include "ui/ozone/platform/wayland/host/wayland_idle_notify.h"
 #include "ui/ozone/platform/wayland/host/wayland_input_method_context.h"
 #include "ui/ozone/platform/wayland/host/wayland_keyboard.h"
 #include "ui/ozone/platform/wayland/host/wayland_output_manager.h"
@@ -94,6 +96,7 @@ constexpr uint32_t kMaxXdgToplevelDragVersion = 1;
 constexpr uint32_t kMaxXdgOutputManagerVersion = 3;
 constexpr uint32_t kMaxKeyboardShortcutsInhibitManagerVersion = 1;
 constexpr uint32_t kMaxWpContentTypeVersion = 1;
+constexpr uint32_t kMaxFixesVersion = 2;
 
 int64_t ConvertTimespecToMicros(const struct timespec& ts) {
   // On 32-bit systems, the calculation cannot overflow int64_t.
@@ -138,6 +141,9 @@ bool MinSupportedKernelForLinuxDrmSyncobj() {
 WaylandConnection::WaylandConnection() = default;
 
 WaylandConnection::~WaylandConnection() {
+  if (fixes_ && registry_) {
+    wl_fixes_destroy_registry(fixes_.get(), registry_.get());
+  }
   if (wayland_output_manager() && wayland_output_manager()->wayland_screen()) {
     wayland_output_manager()->wayland_screen()->ResetConnection();
   }
@@ -146,6 +152,8 @@ WaylandConnection::~WaylandConnection() {
 bool WaylandConnection::Initialize(bool use_threaded_polling) {
   // Register factories for classes that implement wl::GlobalObjectRegistrar<T>.
   // Keep alphabetical order for convenience.
+  RegisterGlobalObjectFactory(ExtIdleNotifier::kInterfaceName,
+                              &ExtIdleNotifier::Instantiate);
   RegisterGlobalObjectFactory(FractionalScaleManager::kInterfaceName,
                               &FractionalScaleManager::Instantiate);
   RegisterGlobalObjectFactory(GtkPrimarySelectionDeviceManager::kInterfaceName,
@@ -223,7 +231,7 @@ bool WaylandConnection::Initialize(bool use_threaded_polling) {
 
   // Now that the connection with the display server has been properly
   // estabilished, initialize the event source and input objects.
-  DCHECK(!event_source_);
+  CHECK(!event_source_, base::NotFatalUntil::M163);
   event_source_ = std::make_unique<WaylandEventSource>(
       display(), event_queue_.get(), window_manager(), this,
       use_threaded_polling);
@@ -249,6 +257,12 @@ bool WaylandConnection::Initialize(bool use_threaded_polling) {
   // blocks until wl_display.sync is done. Use it to ensure the required globals
   // are emitted.
   while (!WlGlobalsReady()) {
+    if (int err = wl_display_get_error(display())) {
+      LOG(ERROR) << "Wayland connection error during initialization: "
+                 << WaylandEventWatcher::GetWaylandProtocolError(err,
+                                                                 display());
+      return false;
+    }
     RoundTripQueue();
   }
 
@@ -278,8 +292,8 @@ bool WaylandConnection::Initialize(bool use_threaded_polling) {
 }
 
 void WaylandConnection::RoundTripQueue() {
-  DCHECK(event_source_);
-  DCHECK(event_queue_.get());
+  CHECK(event_source_, base::NotFatalUntil::M163);
+  CHECK(event_queue_.get(), base::NotFatalUntil::M163);
   event_source_->RoundTripQueue();
 }
 
@@ -330,7 +344,7 @@ bool WaylandConnection::IsKeyboardAvailable() const {
 }
 
 wl::Object<wl_surface> WaylandConnection::CreateSurface() {
-  DCHECK(compositor_);
+  CHECK(compositor_, base::NotFatalUntil::M163);
   return wl::Object<wl_surface>(
       wl_compositor_create_surface(compositor_.get()));
 }
@@ -426,7 +440,8 @@ std::vector<TouchscreenDevice> WaylandConnection::CreateTouchscreenDevices()
 }
 
 void WaylandConnection::UpdateCursor() {
-  if (auto* pointer = seat_->pointer()) {
+  // The compositor may not have announced a wl_seat (see Initialize()).
+  if (auto* pointer = seat_ ? seat_->pointer() : nullptr) {
     cursor_ = std::make_unique<WaylandCursor>(pointer, this);
     cursor_->set_listener(listener_);
     cursor_position_ = std::make_unique<WaylandCursorPosition>();
@@ -442,16 +457,16 @@ void WaylandConnection::UpdateCursor() {
 
 void WaylandConnection::CreateDataObjectsIfReady() {
   if (data_device_manager_ && seat_) {
-    DCHECK(!data_drag_controller_);
+    CHECK(!data_drag_controller_, base::NotFatalUntil::M163);
     data_drag_controller_ = std::make_unique<WaylandDataDragController>(
         this, data_device_manager_.get(), event_source(), event_source());
 
-    DCHECK(!window_drag_controller_);
+    CHECK(!window_drag_controller_, base::NotFatalUntil::M163);
     window_drag_controller_ = std::make_unique<WaylandWindowDragController>(
         this, data_device_manager_.get(), event_source(), event_source(),
         event_source());
 
-    DCHECK(!clipboard_);
+    CHECK(!clipboard_, base::NotFatalUntil::M163);
     clipboard_ =
         std::make_unique<WaylandClipboard>(this, data_device_manager_.get());
   }
@@ -460,7 +475,7 @@ void WaylandConnection::CreateDataObjectsIfReady() {
 base::TimeTicks WaylandConnection::ConvertPresentationTime(uint32_t tv_sec_hi,
                                                            uint32_t tv_sec_lo,
                                                            uint32_t tv_nsec) {
-  DCHECK(presentation());
+  CHECK(presentation(), base::NotFatalUntil::M163);
   // base::TimeTicks::Now() uses CLOCK_MONOTONIC, no need to convert clock
   // domain if wp_presentation also uses it.
   if (presentation_clk_id_ == CLOCK_MONOTONIC) {
@@ -566,7 +581,7 @@ void WaylandConnection::OnGlobal(void* data,
                                  const char* interface,
                                  uint32_t version) {
   auto* self = static_cast<WaylandConnection*>(data);
-  DCHECK(self);
+  CHECK(self, base::NotFatalUntil::M163);
   self->HandleGlobal(registry, name, interface, version);
 }
 
@@ -584,6 +599,15 @@ void WaylandConnection::OnGlobalRemove(void* data,
   if (self->output_manager_) {
     self->output_manager_->RemoveWaylandOutput(name);
   }
+
+  if (self->SupportsAckGlobalRemove()) {
+    wl_fixes_ack_global_remove(self->fixes_.get(), registry, name);
+  }
+}
+
+bool WaylandConnection::SupportsAckGlobalRemove() const {
+  return fixes_ && wl::get_version_of_object(fixes_.get()) >=
+                       WL_FIXES_ACK_GLOBAL_REMOVE_SINCE_VERSION;
 }
 
 // static
@@ -599,8 +623,9 @@ void WaylandConnection::OnPing(void* data,
 void WaylandConnection::OnClockId(void* data,
                                   wp_presentation* presentation,
                                   uint32_t clk_id) {
-  DCHECK_EQ(base::TimeTicks::GetClock(),
-            base::TimeTicks::Clock::LINUX_CLOCK_MONOTONIC);
+  CHECK_EQ(base::TimeTicks::GetClock(),
+           base::TimeTicks::Clock::LINUX_CLOCK_MONOTONIC,
+           base::NotFatalUntil::M163);
   auto* connection = static_cast<WaylandConnection*>(data);
   connection->presentation_clk_id_ = clk_id;
 }
@@ -768,6 +793,13 @@ void WaylandConnection::HandleGlobal(wl_registry* registry,
     }
     if (output_manager_) {
       output_manager_->InitializeAllXdgOutputs();
+    }
+  } else if (!fixes_ && UNSAFE_TODO(strcmp(interface, "wl_fixes")) == 0) {
+    fixes_ =
+        wl::Bind<wl_fixes>(registry, name, std::min(version, kMaxFixesVersion));
+    if (!fixes_) {
+      LOG(ERROR) << "Failed to bind to wl_fixes global";
+      return;
     }
   }
 

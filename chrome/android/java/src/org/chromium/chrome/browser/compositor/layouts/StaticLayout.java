@@ -20,9 +20,9 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.cc.input.BrowserControlsState;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsOffsetTagsInfo;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.compositor.layouts.components.LayoutTab;
 import org.chromium.chrome.browser.compositor.scene_layer.StaticTabSceneLayer;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.CompositorModelChangeProcessor;
 import org.chromium.chrome.browser.layouts.EventFilter;
 import org.chromium.chrome.browser.layouts.LayoutType;
@@ -35,7 +35,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabObserver;
 import org.chromium.chrome.browser.theme.ThemeUtils;
-import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
+import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.DeviceFormFactor;
@@ -80,7 +80,7 @@ public class StaticLayout extends Layout {
     private final BrowserControlsStateProvider mBrowserControlsStateProvider;
     private final BrowserControlsStateProvider.Observer mBrowserControlsStateProviderObserver;
 
-    private final Supplier<TopUiThemeColorProvider> mTopUiThemeColorProvider;
+    private final Supplier<ToolbarThemeColorProvider> mToolbarThemeColorProvider;
 
     private boolean mIsShowing;
     private @Nullable BrowserControlsOffsetTagsInfo mOffsetTagsInfo;
@@ -101,7 +101,7 @@ public class StaticLayout extends Layout {
      * @param tabModelSelector {@link TabModelSelector} instance.
      * @param tabContentManager {@link TabContentsManager} instance.
      * @param browserControlsStateProvider A {@link BrowserControlsStateProvider}.
-     * @param topUiThemeColorProvider {@link ThemeColorProvider} for top UI.
+     * @param toolbarThemeColorProvider {@link ThemeColorProvider} for the toolbar.
      * @param needsOffsetTag Whether or not this layout needs an OffsetTag.
      */
     public StaticLayout(
@@ -114,7 +114,7 @@ public class StaticLayout extends Layout {
             TabModelSelector tabModelSelector,
             TabContentManager tabContentManager,
             BrowserControlsStateProvider browserControlsStateProvider,
-            Supplier<TopUiThemeColorProvider> topUiThemeColorProvider,
+            Supplier<ToolbarThemeColorProvider> toolbarThemeColorProvider,
             NonNullObservableSupplier<Boolean> needsOffsetTag) {
         this(
                 context,
@@ -126,7 +126,7 @@ public class StaticLayout extends Layout {
                 tabModelSelector,
                 tabContentManager,
                 browserControlsStateProvider,
-                topUiThemeColorProvider,
+                toolbarThemeColorProvider,
                 null,
                 needsOffsetTag);
     }
@@ -143,7 +143,7 @@ public class StaticLayout extends Layout {
             TabModelSelector tabModelSelector,
             TabContentManager tabContentManager,
             BrowserControlsStateProvider browserControlsStateProvider,
-            Supplier<TopUiThemeColorProvider> topUiThemeColorProvider,
+            Supplier<ToolbarThemeColorProvider> toolbarThemeColorProvider,
             @Nullable StaticTabSceneLayer testSceneLayer,
             NonNullObservableSupplier<Boolean> needsOffsetTag) {
         super(context, updateHost, renderHost);
@@ -175,7 +175,7 @@ public class StaticLayout extends Layout {
                         .with(LayoutTab.IS_ACTIVE_LAYOUT, false)
                         .build();
 
-        mTopUiThemeColorProvider = topUiThemeColorProvider;
+        mToolbarThemeColorProvider = toolbarThemeColorProvider;
 
         Resources res = context.getResources();
         float dpToPx = res.getDisplayMetrics().density;
@@ -226,6 +226,26 @@ public class StaticLayout extends Layout {
                             mModel.set(LayoutTab.CONTENT_OFFSET_Y, height);
                         }
                     }
+
+                    @Override
+                    public void onControlsPositionChanged(@ControlsPosition int controlsPosition) {
+                        // An animated position change doesn't notify offsets until the renderer
+                        // submits a frame at the new heights, but the browser frame carrying the
+                        // new heights already embeds that renderer frame. Set the content offset
+                        // to the new top height now, so the content offset tag is applied
+                        // relative to the right base on that first frame.
+                        // BrowserControlsManager#setControlsPosition only skips the synchronous
+                        // offset notify for animated swaps on renderer-animated tabs. Native pages
+                        // lock the controls to SHOWN (visibility forced), so the guard below
+                        // leaves them to the offsets notified synchronously.
+                        if (mBrowserControlsStateProvider
+                                        .shouldAnimateBrowserControlsHeightChanges()
+                                && !mBrowserControlsStateProvider.isVisibilityForced()) {
+                            mModel.set(
+                                    LayoutTab.CONTENT_OFFSET_Y,
+                                    mBrowserControlsStateProvider.getTopControlsHeight());
+                        }
+                    }
                 };
         mBrowserControlsStateProvider.addObserver(mBrowserControlsStateProviderObserver);
 
@@ -260,7 +280,6 @@ public class StaticLayout extends Layout {
                         if (!mIsShowing) return;
 
                         setStaticTab(tab);
-                        requestFocus(tab);
                     }
                 };
 
@@ -341,37 +360,14 @@ public class StaticLayout extends Layout {
     }
 
     @Override
-    public void doneShowing() {
-        super.doneShowing();
-        assumeNonNull(mTabModelSelector);
-        Tab tab = mTabModelSelector.getCurrentTab();
-        if (tab == null) return;
-        requestFocus(tab);
-    }
-
-    @Override
     public void doneHiding() {
         mIsShowing = false;
         mModel.set(LayoutTab.TAB_ID, Tab.INVALID_TAB_ID);
 
         // Call super last because it might re-show this layout. If we do any work after
         // super.doneHiding() the layout might become unexpectedly inactive or have an
-        // incorrect tab id. See crbug/1468214.
+        // incorrect tab id. See crbug.com/40068199.
         super.doneHiding();
-    }
-
-    private void requestFocus(Tab tab) {
-        // We will restrict avoidance of tab focus request only on tablet devices, since this is
-        // known to cause regressions on phones - see https://crbug.com/40069240 for details.
-        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)) {
-            return;
-        }
-
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.REMOVE_TAB_FOCUS_ON_SHOWING_AND_SELECT)) {
-            return;
-        }
-
-        if (mIsShowing && tab.getView() != null) tab.getView().requestFocus();
     }
 
     private void updateVisibleIdsCheckingLiveLayer(int tabId, boolean useLiveTexture) {
@@ -410,9 +406,9 @@ public class StaticLayout extends Layout {
             updateVisibleIdsCheckingLiveLayer(tab.getId(), useLiveTexture);
         }
 
-        TopUiThemeColorProvider topUiTheme = mTopUiThemeColorProvider.get();
-        mModel.set(LayoutTab.BACKGROUND_COLOR, topUiTheme.getBackgroundColor(tab));
-        mModel.set(LayoutTab.TOOLBAR_BACKGROUND_COLOR, topUiTheme.getSceneLayerBackground(tab));
+        ToolbarThemeColorProvider toolbarTheme = mToolbarThemeColorProvider.get();
+        mModel.set(LayoutTab.BACKGROUND_COLOR, ThemeUtils.getBackgroundColor(tab));
+        mModel.set(LayoutTab.TOOLBAR_BACKGROUND_COLOR, toolbarTheme.getToolbarBackgroundColor(tab));
         mModel.set(LayoutTab.TEXT_BOX_BACKGROUND_COLOR, getToolbarTextBoxBackgroundColor(tab));
         mModel.set(LayoutTab.CAN_USE_LIVE_TEXTURE, useLiveTexture);
     }
@@ -423,9 +419,7 @@ public class StaticLayout extends Layout {
         }
 
         return ThemeUtils.getTextBoxColorForToolbarBackground(
-                mContext,
-                tab,
-                mTopUiThemeColorProvider.get().calculateColor(tab, tab.getThemeColor()));
+                mContext, tab, mToolbarThemeColorProvider.get().getToolbarBackgroundColor(tab));
     }
 
     void setTextBoxBackgroundColorForTesting(Integer color) {

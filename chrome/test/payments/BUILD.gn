@@ -20,8 +20,10 @@ static_library("test_support") {
   deps = [
     "//chrome/browser",
     "//chrome/browser/autofill",
+    "//chrome/browser/payments",
     "//chrome/browser/ui/browser_window",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_test_utils",
     "//components/autofill/core/browser:test_support",
     "//components/payments/content",
     "//components/payments/content:test_support",
@@ -39,6 +41,7 @@ static_library("test_support") {
     ]
 
     deps += [
+      "//chrome/browser/android",
       "//chrome/test:payment_test_support_jni_headers",
       "//chrome/test:test_support_ui_android",
     ]
@@ -48,7 +51,7 @@ static_library("test_support") {
     sources += [ "payment_request_test_controller_desktop.cc" ]
 
     deps += [
-      "//chrome/test:test_support_ui",
+      "//chrome/browser/ui/views/payments:test_support",
       "//components/webauthn/content/browser",
     ]
   }

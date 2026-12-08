@@ -10,7 +10,6 @@
 #include "base/test/scoped_feature_list.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
-#include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/blocked_content/safe_browsing_triggered_popup_blocker.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/content_settings/browser/test_page_specific_content_settings_delegate.h"
@@ -53,6 +52,10 @@ class FramebustBlockedMessageDelegateTest
     return framebust_blocked_message_delegate_;
   }
 
+  messages::MockMessageDispatcherBridge& message_dispatcher_bridge() {
+    return message_dispatcher_bridge_;
+  }
+
  private:
   base::test::ScopedFeatureList feature_list_;
   sync_preferences::TestingPrefServiceSyncable pref_service_;
@@ -82,8 +85,6 @@ void FramebustBlockedMessageDelegateTest::SetUp() {
           content_settings::TestPageSpecificContentSettingsDelegate>(
           /*prefs=*/nullptr, settings_map_.get()));
 
-  PopupBlockerTabHelper::CreateForWebContents(web_contents());
-
   FramebustBlockedMessageDelegate::CreateForWebContents(web_contents());
   framebust_blocked_message_delegate_ =
       FramebustBlockedMessageDelegate::FromWebContents(web_contents());
@@ -108,8 +109,10 @@ bool FramebustBlockedMessageDelegateTest::EnqueueMessage(GURL url) {
       .WillOnce(testing::Return(true));
   auto intervention_outcome =
       [](FramebustBlockedMessageDelegate::InterventionOutcome outcome) {};
-  return GetDelegate()->ShowMessage(url, settings_map(),
-                                    base::BindOnce(intervention_outcome));
+  return GetDelegate()->ShowMessage(
+      url, url::Origin::Create(url),
+      main_rfh()->GetCurrentInitiatorNavigationState(), settings_map(),
+      base::BindOnce(intervention_outcome));
 }
 
 void FramebustBlockedMessageDelegateTest::TriggerActionClick() {
@@ -144,8 +147,10 @@ TEST_F(FramebustBlockedMessageDelegateTest, MessagePropertyValues) {
   // The description should be updated after ShowMessage is called with a
   // new blocked URL.
   // #EnqueueMessage ensure message is enqueued only once.
-  GetDelegate()->ShowMessage(GURL("b.test"), settings_map(),
-                             base::NullCallback());
+  GetDelegate()->ShowMessage(GURL("b.test"),
+                             url::Origin::Create(GURL("b.test")),
+                             main_rfh()->GetCurrentInitiatorNavigationState(),
+                             settings_map(), base::NullCallback());
   EXPECT_EQ(
       url_formatter::FormatUrlForSecurityDisplay(
           GURL("b.test"), url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC),
@@ -193,6 +198,32 @@ TEST_F(FramebustBlockedMessageDelegateTest, AllowOnce) {
   EXPECT_EQ(settings_map()->GetContentSetting(GURL(kPageUrl), GURL(kPageUrl),
                                               ContentSettingsType::POPUPS),
             CONTENT_SETTING_BLOCK);
+}
+
+// Tests that the message is dismissed when a navigation happens.
+TEST_F(FramebustBlockedMessageDelegateTest, ClearOnNavigation) {
+  EnqueueMessage(GURL("a.test"));
+  EXPECT_NE(nullptr, GetMessageWrapper());
+
+  // This will be called when the navigation happens.
+  EXPECT_CALL(message_dispatcher_bridge(), DismissMessage)
+      .WillOnce(testing::Return());
+
+  // Same-site cross-document navigation.
+  NavigateAndCommit(GURL(kPageUrl).Resolve("/new_path"));
+}
+
+// Tests that the message is dismissed when a reload happens.
+TEST_F(FramebustBlockedMessageDelegateTest, ClearOnReload) {
+  EnqueueMessage(GURL("a.test"));
+  EXPECT_NE(nullptr, GetMessageWrapper());
+
+  // This will be called when the reload happens.
+  EXPECT_CALL(message_dispatcher_bridge(), DismissMessage)
+      .WillOnce(testing::Return());
+
+  // Simulate reload by navigating to the same URL.
+  NavigateAndCommit(GURL(kPageUrl));
 }
 
 }  // namespace blocked_content

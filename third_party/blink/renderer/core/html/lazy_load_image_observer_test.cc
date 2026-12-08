@@ -14,7 +14,10 @@
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/media/lazy_load_media_observer.h"
 #include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/inspector/inspector_issue_storage.h"
+#include "third_party/blink/renderer/core/inspector/protocol/audits.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource.h"
+#include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/style/style_image.h"
@@ -27,6 +30,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
 #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -138,13 +142,13 @@ TEST_P(LazyLoadImagesParamsTest, NearViewport) {
   unset_resource.emplace("https://example.com/unset.png", "image/png");
   LoadURL("https://example.com/");
 
-  main_resource.Complete(String::Format(
+  main_resource.Complete(Format(
       R"HTML(
         <head>
           <link rel='stylesheet' href='https://example.com/style.css' />
         </head>
         <body onload='console.log("main body onload");'>
-        <div style='height: %dpx;'></div>
+        <div style='height: {}px;'></div>
         <img src='https://example.com/eager.png' loading='eager'
              onload='console.log("eager onload");' />
         <img src='https://example.com/lazy.png' loading='lazy'
@@ -223,13 +227,13 @@ TEST_P(LazyLoadImagesParamsTest, FarFromViewport) {
 
   LoadURL("https://example.com/");
 
-  main_resource.Complete(String::Format(
+  main_resource.Complete(Format(
       R"HTML(
         <head>
           <link rel='stylesheet' href='https://example.com/style.css' />
         </head>
         <body onload='console.log("main body onload");'>
-        <div style='height: %dpx;'></div>
+        <div style='height: {}px;'></div>
         <img src='https://example.com/eager.png' loading='eager'
              onload='console.log("eager onload");' />
         <img src='https://example.com/lazy.png' loading='lazy'
@@ -325,14 +329,14 @@ class LazyLoadImagesTest : public SimTest {
   }
 
   String MakeMainResourceString(const char* image_attributes) {
-    return UNSAFE_TODO(String::Format(
+    return Format(
         R"HTML(
         <body onload='console.log("main body onload");'>
-        <div style='height: %dpx;'></div>
-        <img src='https://example.com/image.png' %s
+        <div style='height: {}px;'></div>
+        <img src='https://example.com/image.png' {}
              onload='console.log("image onload");' />
         </body>)HTML",
-        kViewportHeight + kLoadingDistanceThreshold + 100, image_attributes));
+        kViewportHeight + kLoadingDistanceThreshold + 100, image_attributes);
   }
 
   void LoadMainResourceWithImageFarFromViewport(
@@ -387,7 +391,7 @@ TEST_F(LazyLoadImagesTest, LoadAllImagesIfPrinting) {
   EXPECT_TRUE(ConsoleMessages().Contains("main body onload"));
   EXPECT_FALSE(ConsoleMessages().Contains("child frame element onload"));
 
-  Element* img = GetDocument().getElementById(AtomicString("my_image"));
+  Element* img = GetElementById("my_image");
   ASSERT_TRUE(img);
 
   test::RunPendingTasks();
@@ -415,14 +419,14 @@ TEST_F(LazyLoadImagesTest, LoadAllImagesIfPrintingIFrame) {
   SimRequest iframe_resource("https://example.com/iframe.html", "text/html");
 
   const String main_resource =
-      String::Format(R"HTML(
+      Format(R"HTML(
     <body onload='console.log("main body onload");'>
-    <div style='height: %dpx;'></div>
+    <div style='height: {}px;'></div>
     <iframe id='iframe' src='iframe.html'></iframe>
     <img src='https://example.com/top-image.png' loading='lazy'
          onload='console.log("main body image onload");'>
     </body>)HTML",
-                     kViewportHeight + kLoadingDistanceThreshold + 100);
+             kViewportHeight + kLoadingDistanceThreshold + 100);
   LoadMainResourceWithImageFarFromViewport(main_resource);
 
   iframe_resource.Complete(R"HTML(
@@ -438,8 +442,7 @@ TEST_F(LazyLoadImagesTest, LoadAllImagesIfPrintingIFrame) {
   EXPECT_FALSE(ConsoleMessages().Contains("main body image onload"));
   EXPECT_FALSE(ConsoleMessages().Contains("iframe image onload"));
 
-  auto* iframe = To<HTMLIFrameElement>(
-      GetDocument().getElementById(AtomicString("iframe")));
+  auto* iframe = To<HTMLIFrameElement>(GetElementById("iframe"));
   ASSERT_TRUE(iframe);
   ASSERT_TRUE(iframe->ContentFrame());
 
@@ -476,11 +479,9 @@ TEST_F(LazyLoadImagesTest, AttributeChangedFromLazyToEager) {
 
   SimSubresourceRequest full_resource("https://example.com/image.png",
                                       "image/png");
-  GetDocument()
-      .getElementById(AtomicString("my_image"))
+  GetElementById("my_image")
       ->setAttribute(html_names::kLoadingAttr, AtomicString("eager"));
 
-  Compositor().BeginFrame();
   test::RunPendingTasks();
 
   full_resource.Complete(TestImage());
@@ -501,8 +502,7 @@ TEST_F(LazyLoadImagesTest, AttributeChangedFromAutoToEager) {
 
   SimSubresourceRequest full_resource("https://example.com/image.png",
                                       "image/png");
-  GetDocument()
-      .getElementById(AtomicString("my_image"))
+  GetElementById("my_image")
       ->setAttribute(html_names::kLoadingAttr, AtomicString("eager"));
 
   EXPECT_TRUE(ConsoleMessages().Contains("main body onload"));
@@ -518,8 +518,7 @@ TEST_F(LazyLoadImagesTest, AttributeChangedFromUnsetToEager) {
 
   SimSubresourceRequest full_resource("https://example.com/image.png",
                                       "image/png");
-  GetDocument()
-      .getElementById(AtomicString("my_image"))
+  GetElementById("my_image")
       ->setAttribute(html_names::kLoadingAttr, AtomicString("eager"));
 
   EXPECT_TRUE(ConsoleMessages().Contains("main body onload"));
@@ -533,10 +532,10 @@ TEST_F(LazyLoadImagesTest, AttributeChangedFromUnsetToEager) {
 TEST_F(LazyLoadImagesTest, ImageInsideLazyLoadedFrame) {
   SimRequest main_resource("https://example.com/", "text/html");
   LoadURL("https://example.com/");
-  main_resource.Complete(String::Format(
+  main_resource.Complete(Format(
       R"HTML(
         <body onload='console.log("main body onload");'>
-        <div style='height: %dpx;'></div>
+        <div style='height: {}px;'></div>
         <iframe src='https://example.com/child_frame.html' loading='lazy'
                 id='child_frame' width='300px' height='300px'
                 onload='console.log("child frame onload");'></iframe>
@@ -644,9 +643,9 @@ TEST_F(LazyLoadImagesTest, LazyLoadFileUrls) {
   SimSubresourceRequest image_resource("file:///image.png", "image/png");
 
   LoadURL("file:///test.html");
-  main_resource.Complete(String::Format(
+  main_resource.Complete(Format(
       R"HTML(
-        <div style='height: %dpx;'></div>
+        <div style='height: {}px;'></div>
         <img id='lazy' src='file:///image.png' loading='lazy'/>
       )HTML",
       kViewportHeight + kLoadingDistanceThreshold + 100));
@@ -654,8 +653,7 @@ TEST_F(LazyLoadImagesTest, LazyLoadFileUrls) {
   Compositor().BeginFrame();
   test::RunPendingTasks();
 
-  auto* lazy =
-      To<HTMLImageElement>(GetDocument().getElementById(AtomicString("lazy")));
+  auto* lazy = To<HTMLImageElement>(GetElementById("lazy"));
   EXPECT_FALSE(lazy->CachedImage()->IsLoading());
 
   // Scroll down such that the image is visible.
@@ -675,10 +673,10 @@ TEST_F(LazyLoadImagesTest, LazyLoadFileUrls) {
 TEST_F(LazyLoadImagesTest, GarbageCollectDeferredLazyLoadImages) {
   SimRequest main_resource("https://example.com/", "text/html");
   LoadURL("https://example.com/");
-  main_resource.Complete(String::Format(
+  main_resource.Complete(Format(
       R"HTML(
         <body>
-        <div style='height: %dpx;'></div>
+        <div style='height: {}px;'></div>
         <img src='https://example.com/image.png' loading='lazy'>
         </body>)HTML",
       kViewportHeight + kLoadingDistanceThreshold + 100));
@@ -701,6 +699,26 @@ TEST_F(LazyLoadImagesTest, GarbageCollectDeferredLazyLoadImages) {
   EXPECT_EQ(nullptr, image);
 }
 
+TEST_F(LazyLoadImagesTest, CollectedObserverTargetDoesNotCrashOnPrint) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete("<body></body>");
+
+  WeakPersistent<HTMLImageElement> image =
+      MakeGarbageCollected<HTMLImageElement>(GetDocument());
+  GetDocument().body()->AppendChild(image);
+  LazyLoadMediaObserver& observer = GetDocument().EnsureLazyLoadMediaObserver();
+  observer.StartMonitoringNearViewport(&GetDocument(), image);
+  EXPECT_EQ(observer.GetObservationCountForTesting(), 1u);
+
+  image->remove();
+  ThreadState::Current()->CollectAllGarbageForTesting();
+
+  EXPECT_EQ(nullptr, image);
+  EXPECT_EQ(observer.GetObservationCountForTesting(), 1u);
+  observer.LoadAllImagesAndBlockLoadEvent(GetDocument());
+}
+
 // This is a regression test added for https://crbug.com/40071424, which was
 // filed as a result of outstanding decode promises *not* keeping an underlying
 // lazyload-deferred image alive, even after removal from the DOM. Images of
@@ -708,10 +726,10 @@ TEST_F(LazyLoadImagesTest, GarbageCollectDeferredLazyLoadImages) {
 TEST_F(LazyLoadImagesTest, DeferredLazyLoadImagesKeptAliveForDecodeRequest) {
   SimRequest main_resource("https://example.com/", "text/html");
   LoadURL("https://example.com/");
-  main_resource.Complete(String::Format(
+  main_resource.Complete(Format(
       R"HTML(
         <body>
-        <div style='height: %dpx;'></div>
+        <div style='height: {}px;'></div>
         <img src='https://example.com/image.png' loading='lazy'>
         </body>)HTML",
       kViewportHeight + kLoadingDistanceThreshold + 100));
@@ -742,6 +760,60 @@ TEST_F(LazyLoadImagesTest, DeferredLazyLoadImagesKeptAliveForDecodeRequest) {
   // After GC, the image is still non-null, since it is kept alive due to the
   // outstanding decode request.
   EXPECT_NE(image, nullptr);
+}
+
+TEST_F(LazyLoadImagesTest, ReportLazyLoadImageIssueForUnsizedImage) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <body>
+    <img src='data:image/png,' loading='lazy'>
+    </body>)HTML");
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  auto& storage = GetDocument().GetPage()->GetInspectorIssueStorage();
+  bool found_issue = false;
+  for (wtf_size_t i = 0; i < storage.size(); ++i) {
+    auto* issue = storage.at(i);
+    if (issue->getCode() ==
+            protocol::Audits::InspectorIssueCodeEnum::LazyLoadImageIssue &&
+        issue->getDetails()->hasLazyLoadImageIssueDetails()) {
+      found_issue = true;
+      const auto& details = issue->getDetails()->getLazyLoadImageIssueDetails();
+      EXPECT_EQ("data:image/png,", details->getUrl());
+    }
+  }
+  EXPECT_TRUE(found_issue);
+}
+
+TEST_F(LazyLoadImagesTest, NoLazyLoadImageIssueForSizedImage) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <body>
+    <!-- Case A: Explicit width/height attributes without inline style -->
+    <img src='data:image/png;caseA' loading='lazy' width='100' height='100'>
+    <!-- Case B: Explicit width/height attributes with style="height:auto" -->
+    <img src='data:image/png;caseB' loading='lazy' width='100' height='100' style='height:auto'>
+    <!-- Case C: Explicit width/height attributes with style="max-width:100%;height:auto" -->
+    <img src='data:image/png;caseC' loading='lazy' width='100' height='100' style='max-width:100%;height:auto'>
+    <!-- Case D: Explicit width/height attributes with style="height:auto;aspect-ratio:1" -->
+    <img src='data:image/png;caseD' loading='lazy' width='100' height='100' style='height:auto;aspect-ratio:1'>
+    <!-- Report 1/2: Responsive image with width:100%;height:auto -->
+    <img src='data:image/png;report12' loading='lazy' width='4000' height='1367' style='width:100%;height:auto'>
+    </body>)HTML");
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  auto& storage = GetDocument().GetPage()->GetInspectorIssueStorage();
+  for (wtf_size_t i = 0; i < storage.size(); ++i) {
+    auto* issue = storage.at(i);
+    EXPECT_NE(protocol::Audits::InspectorIssueCodeEnum::LazyLoadImageIssue,
+              issue->getCode());
+  }
 }
 
 }  // namespace

@@ -6,23 +6,24 @@
 #import <XCTest/XCTest.h>
 
 #import "base/json/json_reader.h"
-#import "base/strings/strcat.h"
 #import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
-#import "base/strings/utf_string_conversions.cc"
+#import "base/strings/utf_string_conversions.h"
 #import "base/system/sys_info.h"
 #import "base/test/ios/wait_util.h"
 #import "base/version_info/version_info.h"
-#import "components/enterprise/browser/enterprise_switches.h"
 #import "components/grit/policy_resources.h"
 #import "components/grit/policy_resources_map.h"
+#import "components/policy/core/common/features.h"
 #import "components/policy/test_support/embedded_policy_test_server.h"
 #import "components/strings/grit/components_branded_strings.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/policy/model/policy_app_interface.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
@@ -32,23 +33,25 @@
 #import "ios/chrome/test/earl_grey/test_switches.h"
 #import "ios/testing/earl_grey/app_launch_configuration.h"
 #import "ios/testing/earl_grey/app_launch_manager.h"
+#import "ios/testing/earl_grey/disabled_test_macros.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ios/web/public/test/element_selector.h"
 #import "ui/base/l10n/l10n_util.h"
 
+// TODO(crbug.com/561971708): Enable kAssertOnJavaScriptErrors for these tests.
+
 namespace {
 // Ids of elements in chrome://policy
-NSString* const kReloadPoliciesButton = @"reload-policies";
-NSString* const kExportPoliciesButton = @"export-policies";
-NSString* const kViewLogsButton = @"view-logs";
-NSString* const kMoreActionsButton = @"more-actions-button";
+const char kReloadPoliciesButton[] = "reload-policies";
+const char kViewLogsButton[] = "view-logs";
+const char kMoreActionsButton[] = "more-actions-button";
 
 // Ids of elements in chrome://policy/logs
-NSString* const kRefreshLogsButton = @"logs-refresh";
-NSString* const kExportLogsButton = @"logs-dump";
+const char kRefreshLogsButton[] = "logs-refresh";
+const char kExportLogsButton[] = "logs-dump";
 
 // Ids of elements in chrome://policy/test
-NSString* const kApplyPoliciesButton = @"apply-policies";
+const char kApplyPoliciesButton[] = "apply-policies";
 
 std::vector<std::string> PopulateExpectedPolicy(const std::string& name,
                                                 const std::string& value) {
@@ -61,6 +64,22 @@ std::vector<std::string> PopulateExpectedPolicy(const std::string& name,
   expected_policy.push_back("Machine");
   expected_policy.push_back("Mandatory");
   expected_policy.push_back("OK");
+
+  return expected_policy;
+}
+
+std::vector<std::string> PopulateExpectedRestartPolicy(
+    const std::string& name,
+    const std::string& value) {
+  std::vector<std::string> expected_policy;
+
+  // Populate expected policy column and row fields.
+  expected_policy.push_back(name);
+  expected_policy.push_back(value);
+  expected_policy.push_back("Platform");
+  expected_policy.push_back("Machine");
+  expected_policy.push_back("Mandatory");
+  expected_policy.push_back("Restart required");
 
   return expected_policy;
 }
@@ -110,17 +129,41 @@ void VerifyPolicies(
 
 ElementSelector* ReloadPoliciesButton() {
   return [ElementSelector
-      selectorWithElementID:base::SysNSStringToUTF8(kReloadPoliciesButton)];
+      selectorWithCSSSelector:base::StringPrintf(
+          "policy-app%s#%s", kElementSelectorShadowDelimiter,
+          kReloadPoliciesButton)];
+}
+
+ElementSelector* MoreActionsButton() {
+  return [ElementSelector
+      selectorWithCSSSelector:base::StringPrintf(
+          "policy-app%s#%s", kElementSelectorShadowDelimiter,
+          kMoreActionsButton)];
+}
+
+ElementSelector* ViewLogsButton() {
+  return [ElementSelector
+      selectorWithCSSSelector:base::StringPrintf(
+          "policy-app%s#%s", kElementSelectorShadowDelimiter,
+          kViewLogsButton)];
 }
 
 ElementSelector* RefreshLogsButton() {
   return [ElementSelector
-      selectorWithElementID:base::SysNSStringToUTF8(kRefreshLogsButton)];
+      selectorWithCSSSelector:base::StringPrintf(
+          "policy-logs-app%s#%s", kElementSelectorShadowDelimiter,
+          kRefreshLogsButton)];
+}
+
+ElementSelector* ExportLogsButton() {
+  return [ElementSelector
+      selectorWithCSSSelector:base::StringPrintf(
+          "policy-logs-app%s#%s", kElementSelectorShadowDelimiter,
+          kExportLogsButton)];
 }
 
 ElementSelector* ApplyPoliciesButton() {
-  return [ElementSelector
-      selectorWithElementID:base::SysNSStringToUTF8(kApplyPoliciesButton)];
+  return [ElementSelector selectorWithElementID:kApplyPoliciesButton];
 }
 
 // Matcher for "Download" button on Download Manager UI.
@@ -156,11 +199,23 @@ id<GREYMatcher> DownloadButton() {
 
 }  // namespace
 
-// Test case for chrome://policy WebUI pages.
-@interface PolicyUITestCase : ChromeTestCase
+// Base test case for chrome://policy WebUI pages.
+@interface PolicyUITestCaseBase : ChromeTestCase
 @end
 
-@implementation PolicyUITestCase
+@implementation PolicyUITestCaseBase {
+  // Fake DM server used by CBCM tests so that the app never contacts the
+  // production DM server, whose latency would otherwise delay app startup.
+  std::unique_ptr<policy::EmbeddedPolicyTestServer> _policyServer;
+}
+
+// Prevents this base class from being executed directly by the XCTest runner.
+- (void)invokeTest {
+  if ([self isMemberOfClass:[PolicyUITestCaseBase class]]) {
+    return;
+  }
+  [super invokeTest];
+}
 
 - (void)setUp {
   [super setUp];
@@ -175,6 +230,7 @@ id<GREYMatcher> DownloadButton() {
     // can only be accessed in non-stable channels.
     config.additional_args = {"--fake-variations-channel=canary"};
   }
+  config.features_disabled.push_back(kIOSSaveToDriveSignedOut);
   return config;
 }
 
@@ -186,7 +242,8 @@ id<GREYMatcher> DownloadButton() {
 - (void)testPolicyPageLoadsCorrectly {
   [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyURL)];
   [ChromeEarlGrey waitForWebStateContainingElement:ReloadPoliciesButton()];
-  [ChromeEarlGrey tapWebStateElementWithID:kReloadPoliciesButton];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElement(ReloadPoliciesButton())];
 
   // Open in new incognito tab.
   [ChromeEarlGrey openNewIncognitoTab];
@@ -199,7 +256,8 @@ id<GREYMatcher> DownloadButton() {
 - (void)testPolicyLogsPageLoadsCorrectly {
   [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyLogsURL)];
   [ChromeEarlGrey waitForWebStateContainingElement:RefreshLogsButton()];
-  [ChromeEarlGrey tapWebStateElementWithID:kRefreshLogsButton];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElement(RefreshLogsButton())];
 
   // Open in new incognito tab.
   [ChromeEarlGrey openNewIncognitoTab];
@@ -212,7 +270,8 @@ id<GREYMatcher> DownloadButton() {
 - (void)testPolicyTestPageLoadsCorrectly {
   [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyTestURL)];
   [ChromeEarlGrey waitForWebStateContainingElement:ApplyPoliciesButton()];
-  [ChromeEarlGrey tapWebStateElementWithID:kApplyPoliciesButton];
+  [ChromeEarlGrey
+      tapWebStateElementWithID:base::SysUTF8ToNSString(kApplyPoliciesButton)];
 
   // Open in new incognito tab.
   [ChromeEarlGrey openNewIncognitoTab];
@@ -236,16 +295,14 @@ id<GREYMatcher> DownloadButton() {
 
 // Tests the chrome://policy page when there are machine level policies.
 - (void)testPolicyPageManagedWithCBCM {
+  _policyServer = std::make_unique<policy::EmbeddedPolicyTestServer>();
+  GREYAssertTrue(_policyServer->Start(), @"Policy server did not start.");
+
   // Fake browser enrollment with an enrollment token that will start chrome
   // browser cloud management without making network calls.
-  AppLaunchConfiguration config;
-  config.additional_args.push_back(
-      base::StrCat({"--", switches::kEnableChromeBrowserCloudManagement}));
-  config.additional_args.push_back("-com.apple.configuration.managed");
-
-  config.additional_args.push_back(
-      base::StrCat({"<dict><key>CloudManagementEnrollmentToken</key><string>",
-                    policy::kInvalidEnrollmentToken, "</string></dict>"}));
+  AppLaunchConfiguration config = [self appConfigurationForTestCase];
+  policy_test_utils::AddCBCMEnrollmentArguments(
+      config, policy::kInvalidEnrollmentToken, _policyServer->GetServiceURL());
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 
   // Open the policy page and check that the enrollment token is shown.
@@ -260,7 +317,7 @@ id<GREYMatcher> DownloadButton() {
 // Tests the chrome://policy page when there are policies set.
 - (void)testPoliciesShowOnPage {
   // Set policies
-  policy_test_utils::MergePolicy(false, "AutofillCreditCardEnabled");
+  policy_test_utils::MergePolicy(false, "DefaultSearchProviderEnabled");
   policy_test_utils::MergePolicy(1, "IncognitoModeAvailability");
 
   // Navigate to chrome://policy.
@@ -269,10 +326,46 @@ id<GREYMatcher> DownloadButton() {
   // Verify that the policy set is shown on the page.
   std::vector<std::vector<std::string>> expected_policies;
   expected_policies.push_back(
-      PopulateExpectedPolicy("AutofillCreditCardEnabled", "false"));
+      PopulateExpectedPolicy("DefaultSearchProviderEnabled", "false"));
   expected_policies.push_back(
-      PopulateExpectedPolicy("IncognitoModeAvailability", "1"));
+      PopulateExpectedRestartPolicy("IncognitoModeAvailability", "1"));
   VerifyPolicies(expected_policies);
+}
+
+// Tests that a policy with a complex value (list of dictionaries) is displayed
+// without escape characters.
+- (void)testComplexPolicyShowsWithoutEscaping {
+  // Set a complex policy.
+  base::DictValue bookmark;
+  bookmark.Set("name", "Google");
+  bookmark.Set("url", "https://google.com");
+
+  base::ListValue bookmarkList;
+  bookmarkList.Append(std::move(bookmark));
+
+  policy_test_utils::SetPolicy(base::Value(std::move(bookmarkList)),
+                               "ManagedBookmarks");
+
+  // Navigate to chrome://policy.
+  [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyURL)];
+
+  // Verify that the policy set is shown on the page with the correct value.
+  std::vector<std::vector<std::string>> expected_policies;
+  expected_policies.push_back(PopulateExpectedPolicy(
+      "ManagedBookmarks", R"([{"name":"Google","url":"https://google.com"}])"));
+  VerifyPolicies(expected_policies);
+}
+
+// Tests that the "Chrome Policies" table is visible on the page.
+- (void)testChromePoliciesTableIsVisible {
+  [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyURL)];
+  [ChromeEarlGrey waitForWebStateContainingText:"Chrome Policies"];
+}
+
+// Tests that the "Policy Precedence" table is visible on the page.
+- (void)testPolicyPrecedenceTableIsVisible {
+  [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyURL)];
+  [ChromeEarlGrey waitForWebStateContainingText:"Policy Precedence"];
 }
 
 // Tests that the "View Logs" button successfully redirects to
@@ -280,11 +373,65 @@ id<GREYMatcher> DownloadButton() {
 - (void)testViewLogsRedirectsToLogsPage {
   [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyURL)];
   // Click the dropdown and wait until the button shows.
-  [ChromeEarlGrey tapWebStateElementWithID:kMoreActionsButton];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElement(MoreActionsButton())];
   // Click "View Logs"
-  [ChromeEarlGrey tapWebStateElementWithID:kViewLogsButton];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElement(ViewLogsButton())];
   // Verify that the logs page is opened.
   [ChromeEarlGrey waitForWebStateContainingElement:RefreshLogsButton()];
+}
+
+// Tests that status is updated when policies are updated.
+- (void)testStatusUpdatedOnPolicyUpdate {
+  [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyURL)];
+  [ChromeEarlGrey waitForWebStateContainingElement:ReloadPoliciesButton()];
+
+  NSString* script =
+      @"(async () => {"
+       "  const {BrowserProxy} = await import('./browser_proxy.js');"
+       "  window.statusUpdatedData = null;"
+       "  BrowserProxy.listenForStatusUpdated((status) => {"
+       "    window.statusUpdatedData = status;"
+       "  });"
+       "  window.listenerReady = true;"
+       "})();"
+       "void 0;";
+  [ChromeEarlGrey evaluateJavaScriptForSideEffect:script];
+
+  bool listenerReady = base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForPageLoadTimeout, ^{
+        base::Value res = [ChromeEarlGrey
+            evaluateJavaScript:@"window.listenerReady === true"];
+        return res.is_bool() && res.GetBool();
+      });
+  GREYAssertTrue(listenerReady, @"Failed to set up status updated listener.");
+
+  base::Value initialReceived =
+      [ChromeEarlGrey evaluateJavaScript:@"window.statusUpdatedData === null"];
+  GREYAssertTrue(initialReceived.is_bool() && initialReceived.GetBool(),
+                 @"Status update received prematurely.");
+
+  // Update a policy to trigger OnPolicyUpdated and SendStatus.
+  policy_test_utils::SetPolicy(false, "DefaultSearchProviderEnabled");
+
+  bool statusUpdated = base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForPageLoadTimeout, ^{
+        base::Value res = [ChromeEarlGrey
+            evaluateJavaScript:@"window.statusUpdatedData !== null"];
+        return res.is_bool() && res.GetBool();
+      });
+  GREYAssertTrue(statusUpdated,
+                 @"BrowserProxy failed to receive StatusUpdated event.");
+
+  // Verify that the received status is a valid dictionary/object.
+  base::Value verifyResult = [ChromeEarlGrey
+      evaluateJavaScript:@"typeof window.statusUpdatedData === 'object' && "
+                         @"window.statusUpdatedData !== null"];
+  GREYAssertTrue(verifyResult.is_bool() && verifyResult.GetBool(),
+                 @"Status updated event did not provide a valid object.");
+
+  policy_test_utils::ClearPolicies();
 }
 
 // -----------------------------------------------------------------------------
@@ -293,9 +440,15 @@ id<GREYMatcher> DownloadButton() {
 
 // Tests that the export button successfully downloads a file.
 - (void)testExportLogsToJson {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    // TODO(crbug.com/520106708): Failing on ipad device.
+    EARL_GREY_TEST_SKIPPED(@"Disabled on iPad");
+  }
   [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyLogsURL)];
+  [ChromeEarlGrey waitForWebStateContainingElement:ExportLogsButton()];
   // Click "Export Logs to JSON" button
-  [ChromeEarlGrey tapWebStateElementWithID:kExportLogsButton];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElement(ExportLogsButton())];
   // Verify the download button at the bottom shows.
   GREYAssert(WaitForDownloadButton(), @"Download button did not show up");
   [[EarlGrey selectElementWithMatcher:DownloadButton()]
@@ -315,9 +468,120 @@ id<GREYMatcher> DownloadButton() {
   [ChromeEarlGrey waitForWebStateContainingText:"iOS"];
 }
 
+// Tests that policy logs emitted from C++ are visible in the logs page.
+- (void)testPolicyLogsVisibleOnPage {
+  [PolicyAppInterface clearPolicyLogs];
+
+  NSString* testMessage = @"Test policy log message from C++";
+  [PolicyAppInterface logErrorPolicy:testMessage];
+
+  [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyLogsURL)];
+  [ChromeEarlGrey waitForWebStateContainingElement:RefreshLogsButton()];
+  [ChromeEarlGrey
+      waitForWebStateContainingText:base::SysNSStringToUTF8(testMessage)];
+}
+
+// Tests that clicking the refresh button updates logs fetched by the logs page.
+- (void)testPolicyLogsRefresh {
+  [PolicyAppInterface clearPolicyLogs];
+
+  [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyLogsURL)];
+  [ChromeEarlGrey waitForWebStateContainingElement:RefreshLogsButton()];
+
+  NSString* testMessage = @"Test policy log message after refresh";
+  [PolicyAppInterface logErrorPolicy:testMessage];
+
+  // Click refresh button in WebUI.
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElement(RefreshLogsButton())];
+
+  [ChromeEarlGrey
+      waitForWebStateContainingText:base::SysNSStringToUTF8(testMessage)];
+}
+
 // -----------------------------------------------------------------------------
 // Tests for chrome://policy/test
 // -----------------------------------------------------------------------------
-// TODO(crbug.com/346527212: Test chrome://policy/test buttons.
+// TODO(crbug.com/346527212): Test chrome://policy/test buttons.
+
+@end
+
+// -----------------------------------------------------------------------------
+// Parameterized test cases
+// -----------------------------------------------------------------------------
+
+// MACRO to force Xcode's Test Navigator to see the inherited tests.
+#define MULTIPLEX_TESTS                            \
+  -(void)testPolicyPageLoadsCorrectly {            \
+    [super testPolicyPageLoadsCorrectly];          \
+  }                                                \
+  -(void)testPolicyLogsPageLoadsCorrectly {        \
+    [super testPolicyLogsPageLoadsCorrectly];      \
+  }                                                \
+  -(void)testPolicyTestPageLoadsCorrectly {        \
+    [super testPolicyTestPageLoadsCorrectly];      \
+  }                                                \
+  -(void)testPolicyPageUnmanaged {                 \
+    [super testPolicyPageUnmanaged];               \
+  }                                                \
+  -(void)testPoliciesShowOnPage {                  \
+    [super testPoliciesShowOnPage];                \
+  }                                                \
+  -(void)testComplexPolicyShowsWithoutEscaping {   \
+    [super testComplexPolicyShowsWithoutEscaping]; \
+  }                                                \
+  -(void)testChromePoliciesTableIsVisible {        \
+    [super testChromePoliciesTableIsVisible];      \
+  }                                                \
+  -(void)testPolicyPrecedenceTableIsVisible {      \
+    [super testPolicyPrecedenceTableIsVisible];    \
+  }                                                \
+  -(void)testViewLogsRedirectsToLogsPage {         \
+    [super testViewLogsRedirectsToLogsPage];       \
+  }                                                \
+  -(void)testExportLogsToJson {                    \
+    [super testExportLogsToJson];                  \
+  }                                                \
+  -(void)testVersionInformationIsCorrect {         \
+    [super testVersionInformationIsCorrect];       \
+  }                                                \
+  -(void)testPolicyLogsVisibleOnPage {             \
+    [super testPolicyLogsVisibleOnPage];           \
+  }                                                \
+  -(void)testPolicyLogsRefresh {                   \
+    [super testPolicyLogsRefresh];                 \
+  }                                                \
+  -(void)testStatusUpdatedOnPolicyUpdate {         \
+    [super testStatusUpdatedOnPolicyUpdate];       \
+  }
+
+@interface PolicyUIMojoDisabledTestCase : PolicyUITestCaseBase
+@end
+
+@implementation PolicyUIMojoDisabledTestCase
+
+- (AppLaunchConfiguration)appConfigurationForTestCase {
+  AppLaunchConfiguration config = [super appConfigurationForTestCase];
+  config.features_disabled.push_back(
+      policy::features::kPolicyPageMojoMigration);
+  return config;
+}
+
+MULTIPLEX_TESTS
+
+@end
+
+@interface PolicyUIMojoEnabledTestCase : PolicyUITestCaseBase
+@end
+
+@implementation PolicyUIMojoEnabledTestCase
+
+- (AppLaunchConfiguration)appConfigurationForTestCase {
+  AppLaunchConfiguration config = [super appConfigurationForTestCase];
+  config.features_enabled.push_back(policy::features::kPolicyPageMojoMigration);
+  return config;
+}
+
+MULTIPLEX_TESTS
 
 @end

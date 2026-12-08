@@ -106,6 +106,14 @@ public final class BadgeConfig {
                     .withYPosition(R.dimen.badge_position_y);
         }
 
+        /** Sets the full config for a large child account badge. */
+        public Builder withLargeChildAccountConfig() {
+            return withBadgeSize(R.dimen.large_badge_size)
+                    .withBorderSize(R.dimen.large_badge_border_size)
+                    .withXPosition(R.dimen.large_badge_position_x)
+                    .withYPosition(R.dimen.large_badge_position_y);
+        }
+
         /* Set full config for toolbar identity disc. */
         public Builder withToolbarIdentityDiscConfig() {
             return withBadgeSize(R.dimen.toolbar_identity_disc_badge_size)
@@ -115,28 +123,28 @@ public final class BadgeConfig {
         }
 
         /** Sets the badge size to the given dimension resource ID. */
-        Builder withBadgeSize(@DimenRes int badgeSizeDimResId) {
+        public Builder withBadgeSize(@DimenRes int badgeSizeDimResId) {
             assert badgeSizeDimResId != 0;
             mBadgeSizeResId = badgeSizeDimResId;
             return this;
         }
 
         /** Sets the border size to the given dimension resource ID. */
-        Builder withBorderSize(@DimenRes int borderSizeDimResId) {
+        public Builder withBorderSize(@DimenRes int borderSizeDimResId) {
             assert borderSizeDimResId != 0;
             mBorderSizeResId = borderSizeDimResId;
             return this;
         }
 
         /** Sets the X position to the given dimension resource ID. */
-        Builder withXPosition(@DimenRes int positionXResId) {
+        public Builder withXPosition(@DimenRes int positionXResId) {
             assert positionXResId != 0;
             mPositionXResId = positionXResId;
             return this;
         }
 
         /** Sets the Y position to the given dimension resource ID. */
-        Builder withYPosition(@DimenRes int positionYResId) {
+        public Builder withYPosition(@DimenRes int positionYResId) {
             assert positionYResId != 0;
             mPositionYResId = positionYResId;
             return this;

@@ -6,6 +6,7 @@
 
 #include "base/android/feature_map.h"
 #include "base/no_destructor.h"
+#include "base/time/time.h"
 #include "components/content_settings/core/common/features.h"
 #include "components/permissions/features.h"
 #include "media/base/media_switches.h"
@@ -25,7 +26,6 @@ namespace {
 const base::Feature* const kFeaturesExposedToJava[] = {
     &kAndroidCancelPermissionPromptOnTouchOutside,
     &kPermissionsAndroidClapperLoud,
-    &kPermissionsAndroidClapperQuiet,
     &features::kPermissionsGestureGatedPrompts,
     &features::kPermissionPromiseLifetimeModulationAndroid,
     &features::kAndroidItemChooserCancelButton,
@@ -33,6 +33,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
     &content_settings::features::kApproximateGeolocationPermission,
     &media::kAutoPictureInPictureAndroid,
     &blink::features::kBypassPepcSecurityForTesting,
+    &blink::features::kCameraAndMicrophoneElements,
     &blink::features::kUserMediaElement,
     &blink::features::kGeolocationElement,
 };
@@ -52,11 +53,11 @@ BASE_FEATURE(kAndroidCancelPermissionPromptOnTouchOutside,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables the loud version of the Clapper permission prompt.
-BASE_FEATURE(kPermissionsAndroidClapperLoud, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kPermissionsAndroidClapperLoud, base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enables the quiet version of the Clapper permission prompt.
-BASE_FEATURE(kPermissionsAndroidClapperQuiet,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+// Timeout for the Clapper Loud permission prompt.
+const base::FeatureParam<base::TimeDelta> kClapperLoudTimeout{
+    &kPermissionsAndroidClapperLoud, "message_timeout", base::Seconds(10)};
 
 static int64_t JNI_PermissionsAndroidFeatureMap_GetNativeMap(JNIEnv* env) {
   return reinterpret_cast<int64_t>(GetFeatureMap());

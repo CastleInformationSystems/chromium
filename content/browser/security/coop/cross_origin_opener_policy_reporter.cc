@@ -69,10 +69,13 @@ FrameTreeNode* TopLevelOpener(FrameTreeNode* frame) {
 // Remove sensitive data from URL used in reports.
 std::string SanitizedURL(const GURL& url) {
   // Strip username, password and ref fragment from the URL.
-  // Keep only the valid http/https ones.
   //
-  // Note: This is the exact same operation used in
-  // ReportingServiceImpl::QueueReport() for the |url|.
+  // Note: This uses GURL::GetAsReferrer() which restricts the URL to
+  // http/https schemes. This is inconsistent with the COOP specification's
+  // "sanitize a URL for a report" algorithm
+  // (https://html.spec.whatwg.org/multipage/browsers.html#sanitize-url-report),
+  // which has no scheme restrictions, but it matches the operation used in
+  // ReportingServiceImpl::QueueReport().
   return url.GetAsReferrer().spec();
 }
 
@@ -115,7 +118,7 @@ CrossOriginOpenerPolicyReporter::CrossOriginOpenerPolicyReporter(
       context_referrer_url_(SanitizedURL(context_referrer_url)),
       coop_(coop),
       network_anonymization_key_(network_anonymization_key) {
-  DCHECK(!reporting_source_.is_empty());
+  CHECK(!reporting_source_.is_empty(), base::NotFatalUntil::M152);
 }
 
 CrossOriginOpenerPolicyReporter::~CrossOriginOpenerPolicyReporter() = default;
@@ -125,9 +128,6 @@ CrossOriginOpenerPolicyReporter::CreateReporterParams(
     bool access_from_coop_page,
     FrameTreeNode* accessing_node,
     FrameTreeNode* accessed_node) {
-  bool endpoint_defined =
-      coop_.report_only_reporting_endpoint || coop_.reporting_endpoint;
-
   using network::mojom::CoopAccessReportType;
   CoopAccessReportType report_type;
   if (access_from_coop_page) {
@@ -180,8 +180,7 @@ CrossOriginOpenerPolicyReporter::CreateReporterParams(
       remote_reporter.InitWithNewPipeAndPassReceiver());
 
   return network::mojom::CrossOriginOpenerPolicyReporterParams::New(
-      report_type, std::move(remote_reporter), endpoint_defined,
-      reported_window_url);
+      report_type, std::move(remote_reporter), reported_window_url);
 }
 
 void CrossOriginOpenerPolicyReporter::QueueNavigationToCOOPReport(
@@ -237,8 +236,9 @@ void CrossOriginOpenerPolicyReporter::QueueAccessReport(
 
   const std::string& endpoint = coop_.report_only_reporting_endpoint.value();
 
-  DCHECK(base::FeatureList::IsEnabled(
-      network::features::kCrossOriginOpenerPolicy));
+  CHECK(
+      base::FeatureList::IsEnabled(network::features::kCrossOriginOpenerPolicy),
+      base::NotFatalUntil::M152);
 
   base::DictValue body;
   body.Set(kType, network::CoopAccessReportTypeToString(report_type));

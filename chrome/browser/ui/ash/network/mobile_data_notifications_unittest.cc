@@ -8,31 +8,31 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
-#include "base/memory/ptr_util.h"
-#include "base/memory/raw_ptr.h"
+#include "ash/constants/ash_pref_names.h"
+#include "base/check_deref.h"
 #include "base/run_loop.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/notifications/notification_display_service_tester.h"
-#include "chrome/browser/notifications/system_notification_helper.h"
-#include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/common/pref_names.h"
+#include "chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h"
 #include "chrome/test/base/testing_browser_process.h"
-#include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/dbus/shill/shill_device_client.h"
 #include "chromeos/ash/components/dbus/shill/shill_service_client.h"
 #include "chromeos/ash/components/login/login_state/login_state.h"
 #include "chromeos/ash/components/network/network_connect.h"
 #include "chromeos/ash/components/network/network_handler_test_helper.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
+#include "components/account_id/account_id.h"
+#include "components/account_id/account_id_literal.h"
 #include "components/prefs/pref_service.h"
-#include "components/session_manager/core/fake_session_manager_delegate.h"
-#include "components/session_manager/core/session_manager.h"
-#include "components/session_manager/session_manager_types.h"
-#include "components/user_manager/scoped_user_manager.h"
+#include "components/session_manager/test/user_session_test_environment.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "content/public/test/browser_task_environment.h"
+#include "google_apis/gaia/gaia_id.h"
 #include "third_party/cros_system_api/dbus/service_constants.h"
+#include "ui/message_center/message_center.h"
 
 namespace {
 
@@ -41,7 +41,12 @@ const char kCellularServicePath[] = "/service/cellular1";
 const char kCellularGuid[] = "cellular1_guid";
 
 const char kNotificationId[] = "chrome://settings/internet/mobile_data";
-const char kTestUserName[] = "test-user@example.com";
+constexpr AccountId::Literal kTestAccountId =
+    AccountId::Literal::FromUserEmailGaiaId("test-user@example.com",
+                                            GaiaId::Literal("1111111111"));
+constexpr AccountId::Literal kOtherAccountId =
+    AccountId::Literal::FromUserEmailGaiaId("other-user@example.com",
+                                            GaiaId::Literal("2222222222"));
 
 class NetworkConnectTestDelegate : public ash::NetworkConnect::Delegate {
  public:
@@ -79,12 +84,20 @@ class MobileDataNotificationsTest : public testing::Test {
   ~MobileDataNotificationsTest() override = default;
 
   void SetUp() override {
-    session_manager_.SetSessionState(session_manager::SessionState::ACTIVE);
     testing::Test::SetUp();
     ash::LoginState::Initialize();
-    SetupUserManagerAndProfileManager();
-    SetupSystemNotifications();
-    AddUserAndSetActive(kTestUserName);
+    auto* browser_process = TestingBrowserProcess::GetGlobal();
+    user_session_test_environment_ = std::make_unique<
+        ash::test::UserSessionTestEnvironment>(
+        browser_process->local_state(),
+        std::make_unique<ash::test::ChromeUserSessionTestEnvironmentDelegate>(
+            browser_process));
+    // Every user has to be registered before the first session is created.
+    ASSERT_TRUE(user_session_test_environment_->AddRegularUser(kTestAccountId));
+    ASSERT_TRUE(
+        user_session_test_environment_->AddRegularUser(kOtherAccountId));
+    message_center::MessageCenter::Initialize();
+    LogIn(kTestAccountId);
     SetupNetworkShillState();
     base::RunLoop().RunUntilIdle();
     network_connect_delegate_ = std::make_unique<NetworkConnectTestDelegate>();
@@ -96,29 +109,13 @@ class MobileDataNotificationsTest : public testing::Test {
     mobile_data_notifications_.reset();
     ash::NetworkConnect::Shutdown();
     network_connect_delegate_.reset();
-    profile_manager_.reset();
-    user_manager_enabler_.reset();
+    message_center::MessageCenter::Shutdown();
+    user_session_test_environment_.reset();
     ash::LoginState::Shutdown();
     testing::Test::TearDown();
   }
 
  protected:
-  void SetupSystemNotifications() {
-    TestingBrowserProcess::GetGlobal()->SetSystemNotificationHelper(
-        std::make_unique<SystemNotificationHelper>());
-    // Passing nullptr sets up |display_service_| with system notifications.
-    display_service_ = std::make_unique<NotificationDisplayServiceTester>(
-        nullptr /* profile */);
-  }
-  void SetupUserManagerAndProfileManager() {
-    user_manager_ = new ash::FakeChromeUserManager;
-    user_manager_enabler_ = std::make_unique<user_manager::ScopedUserManager>(
-        base::WrapUnique(user_manager_.get()));
-
-    profile_manager_ = std::make_unique<TestingProfileManager>(
-        TestingBrowserProcess::GetGlobal());
-    ASSERT_TRUE(profile_manager_->SetUp());
-  }
 
   void SetupNetworkShillState() {
     base::RunLoop().RunUntilIdle();
@@ -151,71 +148,75 @@ class MobileDataNotificationsTest : public testing::Test {
         kCellularServicePath, shill::kConnectableProperty, base::Value(true));
   }
 
-  PrefService* pref_service() {
-    return ProfileManager::GetActiveUserProfile()->GetPrefs();
+  // The prefs of `account_id`, read the way the code under test reads them.
+  PrefService& GetPrefService(const AccountId& account_id) {
+    user_manager::User& user = CHECK_DEREF(
+        user_manager::UserManager::Get()->FindUserAndModify(account_id));
+    return CHECK_DEREF(user.GetProfilePrefs());
   }
 
-  void AddUserAndSetActive(std::string email) {
-    const AccountId test_account_id(AccountId::FromUserEmail(email));
-    TestingProfile* profile =
-        profile_manager_->CreateTestingProfile(test_account_id.GetUserEmail());
-    user_manager_->AddUser(test_account_id);
-    user_manager_->LoginUser(test_account_id);
-    user_manager_->SwitchActiveUser(test_account_id);
-    ASSERT_TRUE(ProfileManager::GetActiveUserProfile() == profile);
+  // Starts a session for `account_id` and makes it the active one. The profile
+  // is created along the way, which is what attaches the prefs to the User.
+  void LogIn(const AccountId& account_id) {
+    user_session_test_environment_->LogIn(account_id);
+  }
+
+  const message_center::Notification* GetNotification() {
+    return message_center::MessageCenter::Get()->FindVisibleNotificationById(
+        kNotificationId);
   }
 
   content::BrowserTaskEnvironment task_environment_;
   ash::NetworkHandlerTestHelper network_handler_test_helper_;
-  session_manager::SessionManager session_manager_{
-      std::make_unique<session_manager::FakeSessionManagerDelegate>()};
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
   std::unique_ptr<MobileDataNotifications> mobile_data_notifications_;
   std::unique_ptr<NetworkConnectTestDelegate> network_connect_delegate_;
-  std::unique_ptr<user_manager::ScopedUserManager> user_manager_enabler_;
-
-  raw_ptr<ash::FakeChromeUserManager, DanglingUntriaged> user_manager_;
-  std::unique_ptr<TestingProfileManager> profile_manager_;
-  std::unique_ptr<NotificationDisplayServiceTester> display_service_;
 };
 
 // Verify that basic network setup does not trigger notification.
 TEST_F(MobileDataNotificationsTest, SimpleSetup) {
-  pref_service()->SetBoolean(prefs::kShowMobileDataNotification, true);
-  EXPECT_FALSE(display_service_->GetNotification(kNotificationId));
+  GetPrefService(kTestAccountId)
+      .SetBoolean(ash::prefs::kShowMobileDataNotification, true);
+  EXPECT_FALSE(GetNotification());
 }
 
 // Verify that switching to cellular whiile pref is false does not display a
 // notification.
 TEST_F(MobileDataNotificationsTest, NotificationAlreadyShown) {
-  pref_service()->SetBoolean(prefs::kShowMobileDataNotification, false);
+  GetPrefService(kTestAccountId)
+      .SetBoolean(ash::prefs::kShowMobileDataNotification, false);
 
   ash::NetworkConnect::Get()->ConnectToNetworkId(kCellularGuid);
   // Wait for async ConnectToNetworkId to take effect.
   base::RunLoop().RunUntilIdle();
 
-  EXPECT_FALSE(display_service_->GetNotification(kNotificationId));
+  EXPECT_FALSE(GetNotification());
 }
 
 // Verify that switching to cellular while pref is true displays notification.
 TEST_F(MobileDataNotificationsTest, DisplayNotification) {
-  pref_service()->SetBoolean(prefs::kShowMobileDataNotification, true);
+  GetPrefService(kTestAccountId)
+      .SetBoolean(ash::prefs::kShowMobileDataNotification, true);
 
   ash::NetworkConnect::Get()->ConnectToNetworkId(kCellularGuid);
   // Wait for async ConnectToNetworkId to take effect.
   base::RunLoop().RunUntilIdle();
 
-  EXPECT_TRUE(display_service_->GetNotification(kNotificationId));
+  EXPECT_TRUE(GetNotification());
 }
 
 // Verify that displaying the notification toggles the profile pref.
 TEST_F(MobileDataNotificationsTest, TogglesPref) {
-  pref_service()->SetBoolean(prefs::kShowMobileDataNotification, true);
+  GetPrefService(kTestAccountId)
+      .SetBoolean(ash::prefs::kShowMobileDataNotification, true);
 
   ash::NetworkConnect::Get()->ConnectToNetworkId(kCellularGuid);
   // Wait for async ConnectToNetworkId to take effect.
   base::RunLoop().RunUntilIdle();
 
-  EXPECT_FALSE(pref_service()->GetBoolean(prefs::kShowMobileDataNotification));
+  EXPECT_FALSE(GetPrefService(kTestAccountId)
+                   .GetBoolean(ash::prefs::kShowMobileDataNotification));
 }
 
 // Verify that session changes display the notification if cellular is
@@ -223,25 +224,28 @@ TEST_F(MobileDataNotificationsTest, TogglesPref) {
 TEST_F(MobileDataNotificationsTest, SessionUpdateDisplayNotification) {
   // Set up cellular network, don't trigger notification.
   ash::NetworkConnect::Get()->ConnectToNetworkId(kCellularGuid);
-  pref_service()->SetBoolean(prefs::kShowMobileDataNotification, false);
+  GetPrefService(kTestAccountId)
+      .SetBoolean(ash::prefs::kShowMobileDataNotification, false);
   // Process network observer update.
   base::RunLoop().RunUntilIdle();
   // Make sure notification hasn't been triggered.
-  EXPECT_FALSE(pref_service()->GetBoolean(prefs::kShowMobileDataNotification));
+  EXPECT_FALSE(GetPrefService(kTestAccountId)
+                   .GetBoolean(ash::prefs::kShowMobileDataNotification));
 
-  AddUserAndSetActive("other-user@example.com");
+  LogIn(kOtherAccountId);
 
-  EXPECT_TRUE(display_service_->GetNotification(kNotificationId));
+  EXPECT_TRUE(GetNotification());
 }
 
 // Verify that session changes does not dispalay the notification if celluar is
 // not connected.
 TEST_F(MobileDataNotificationsTest, SessionUpdateNoNotification) {
-  pref_service()->SetBoolean(prefs::kShowMobileDataNotification, true);
+  GetPrefService(kTestAccountId)
+      .SetBoolean(ash::prefs::kShowMobileDataNotification, true);
 
-  AddUserAndSetActive("other-user@example.com");
+  LogIn(kOtherAccountId);
 
-  EXPECT_FALSE(display_service_->GetNotification(kNotificationId));
+  EXPECT_FALSE(GetNotification());
 }
 
 }  // namespace

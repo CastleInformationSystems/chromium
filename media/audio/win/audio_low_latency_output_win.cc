@@ -24,6 +24,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/time/time.h"
+#include "base/trace_event/trace_event.h"
 #include "base/trace_event/typed_macros.h"
 #include "media/audio/audio_device_description.h"
 #include "media/audio/win/audio_manager_win.h"
@@ -45,11 +46,12 @@ namespace media {
 
 namespace {
 
-constexpr char kOpenFailureHistogram[] = "Media.Audio.Output.Win.OpenError";
-constexpr char kStartFailureHistogram[] = "Media.Audio.Output.Win.StartError";
-constexpr char kStopFailureHistogram[] = "Media.Audio.Output.Win.StopError";
-constexpr char kRunFailureHistogram[] = "Media.Audio.Output.Win.RunError";
-constexpr char kRenderFailureHistogram[] = "Media.Audio.Output.Win.RenderError";
+constexpr char kOpenFailureHistogram[] = "Media.Audio.Output.Win.OpenError2";
+constexpr char kStartFailureHistogram[] = "Media.Audio.Output.Win.StartError2";
+constexpr char kStopFailureHistogram[] = "Media.Audio.Output.Win.StopError2";
+constexpr char kRunFailureHistogram[] = "Media.Audio.Output.Win.RunError2";
+constexpr char kRenderFailureHistogram[] =
+    "Media.Audio.Output.Win.RenderError2";
 
 void RecordAudioFailure(const char* histogram, HRESULT hr) {
   base::UmaHistogramSparse(histogram, hr);
@@ -84,15 +86,220 @@ WASAPIAudioOutputStream::GetShareMode() {
   return AUDCLNT_SHAREMODE_SHARED;
 }
 
+// Encapsulates glitch detection, buffer underrun checks, recovery window
+// tracking, and metric reporting for WASAPIAudioOutputStream.
+//
+// Playout Glitch Detection Architecture:
+// 1. Dual Condition Verification:
+//    In shared mode, a glitch is reported only when:
+//    a) The render callback was delayed (hardware clock fell behind real time
+//       by more than half a buffer duration, e.g. > 5ms for 10ms packets), AND
+//    b) The hardware endpoint buffer ran dry (queued padding dropped below
+//       one packet). This avoids false alarms during harmless OS scheduler
+//       jitter (e.g. common Bluetooth 15-7-8ms cadences) when the buffer still
+//       has audio playing.
+//    In exclusive mode, there is no intermediate OS audio engine buffer, so
+//    any timing gap (a) directly triggers a glitch without checking padding.
+// 2. Measuring Full Glitch Duration During Refill (Recovery Window):
+//    Why it is needed:
+//    When a physical stall occurs, the audio buffer empties. Once rendering
+//    resumes, the client refills the buffer across several callbacks while the
+//    hardware playout position catches up. Checking "buffer empty" on each
+//    callback alone cuts off measurement too early: writing just one refill
+//    packet raises padding above zero immediately, which would cause subsequent
+//    refill delays to be ignored and under-report the true lost audio.
+//
+//    Start condition:
+//    Opened when playout falls behind (gap > threshold) accompanied or
+//    immediately preceded by an empty buffer (padding < 1 packet).
+//
+//    Stop condition:
+//    Closed when the playout clock catches back up to real time (gap <= 0),
+//    or when the countdown expires (kRecoveryWindowCallbacks). When closed,
+//    the full cumulative lost duration is reported as a single glitch.
+WASAPIAudioOutputStream::GlitchDetector::GlitchDetector(
+    base::TimeDelta buffer_duration)
+    : glitch_threshold_(buffer_duration / 2),
+      glitch_reporter_(SystemGlitchReporter::StreamType::kRender) {}
+
+WASAPIAudioOutputStream::GlitchDetector::~GlitchDetector() = default;
+
+void WASAPIAudioOutputStream::GlitchDetector::Reset() {
+  initialized_ = false;
+  last_device_position_ = 0;
+  last_qpc_position_ = 0;
+  recovery_window_countdown_ = 0;
+  recent_empty_buffer_countdown_ = 0;
+  accumulated_glitch_duration_ = base::TimeDelta();
+  glitch_info_accumulator_.GetAndReset();
+  glitch_reporter_.GetLongTermStatsAndReset();
+}
+
+void WASAPIAudioOutputStream::GlitchDetector::ProcessRenderCallback(
+    uint64_t device_position,
+    uint64_t qpc_position,
+    uint64_t device_frequency,
+    uint32_t current_padding_frames,
+    size_t packet_size_frames,
+    bool is_shared_mode) {
+  if (device_frequency == 0) {
+    return;
+  }
+
+  if (!initialized_) {
+    // First callback: seed baseline positions without checking for glitches.
+    initialized_ = true;
+    last_device_position_ = device_position;
+    last_qpc_position_ = qpc_position;
+    return;
+  }
+
+  if (device_position < last_device_position_) {
+    // Audio clock position should be monotonic, but buggy drivers can jump
+    // back.
+    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("audio"),
+                        "position decrease");
+  }
+
+  // Measure how much audio the hardware played out since the last callback.
+  // Guard against position underflow if a driver clock jumped backward.
+  base::TimeDelta position_time_increase =
+      device_position < last_device_position_
+          ? base::TimeDelta()
+          : media::AudioTimestampHelper::FramesToTime(
+                device_position - last_device_position_, device_frequency);
+
+  // Measure how much real wall-clock time passed (QPC in 100ns units).
+  base::TimeDelta qpc_position_time_increase =
+      qpc_position < last_qpc_position_
+          ? base::TimeDelta()
+          : base::Microseconds((qpc_position - last_qpc_position_) / 10);
+
+  TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("audio"), "gap estimation",
+              [&](perfetto::EventContext ctx) {
+                auto* event =
+                    ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
+                auto* data = event->set_win_render_audio_from_source();
+                data->set_iaudioclock_stream_position_increase_ms(
+                    position_time_increase.InMilliseconds());
+                data->set_iaudioclock_qpc_position_increase_ms(
+                    qpc_position_time_increase.InMilliseconds());
+              });
+
+  // Timing gap: positive if real time advanced faster than audio played.
+  base::TimeDelta gap_duration =
+      qpc_position_time_increase - position_time_increase;
+
+  const bool playout_fell_behind = gap_duration > glitch_threshold_;
+  base::TimeDelta glitch_duration_to_report;
+
+  if (base::FeatureList::IsEnabled(media::kWasapiImproveGlitchDetection)) {
+    const bool in_recovery_window = recovery_window_countdown_ > 0;
+
+    if (!in_recovery_window) {
+      // Heuristic 1 (Empty buffer check):
+      // Each render callback is scheduled one packet duration (e.g. 10ms)
+      // apart. In shared mode, if the unread audio remaining in the endpoint
+      // buffer (`current_padding_frames`) is less than one packet
+      // (`packet_size_frames`), the hardware will exhaust all buffered audio
+      // before the next callback arrives. In exclusive mode, there is no
+      // intermediate OS buffer padding, so any timing gap is treated as a
+      // potential underrun.
+      const bool buffer_is_empty =
+          !is_shared_mode || (current_padding_frames < packet_size_frames);
+
+      if (buffer_is_empty) {
+        // Heuristic 2 (Recent empty buffer carryover):
+        // When the buffer runs empty on callback N,
+        // `IAudioClock::GetPosition()` may not reflect the stall immediately on
+        // callback N. Because the client writes a refill packet during callback
+        // N, `current_padding_frames` will no longer be zero on callback N+1
+        // when the resulting playout position gap actually registers. Setting a
+        // 2-callback countdown ensures that an empty buffer on callback N is
+        // remembered on callback N+1.
+        recent_empty_buffer_countdown_ = kRecentEmptyBufferCallbacks;
+      }
+
+      const bool has_recent_empty_buffer = recent_empty_buffer_countdown_ > 0;
+
+      if (playout_fell_behind && has_recent_empty_buffer) {
+        // Delayed callback accompanied or immediately preceded by an empty
+        // buffer: an underrun has occurred.
+        // Open recovery window to track the buffer refill phase and
+        // accumulate any additional lost audio until playout resynchronizes.
+        recovery_window_countdown_ = kRecoveryWindowCallbacks;
+        recent_empty_buffer_countdown_ = 0;
+        accumulated_glitch_duration_ = gap_duration;
+        TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("audio"), "glitch");
+      } else if (recent_empty_buffer_countdown_ > 0) {
+        recent_empty_buffer_countdown_--;
+      }
+    } else {
+      // Recovery phase: the client is refilling the buffer, but the hardware
+      // playout clock may still be lagging behind real time.
+      recovery_window_countdown_--;
+
+      if (gap_duration > base::TimeDelta()) {
+        accumulated_glitch_duration_ += gap_duration;
+      }
+
+      if (recovery_window_countdown_ <= 0 ||
+          gap_duration <= base::TimeDelta()) {
+        // Playout has recovered (or the recovery window timed out).
+        // Commit the single unified glitch with the full accumulated lost
+        // duration, and ensure empty-buffer state does not leak.
+        recovery_window_countdown_ = 0;
+        recent_empty_buffer_countdown_ = 0;
+        glitch_duration_to_report = accumulated_glitch_duration_;
+        accumulated_glitch_duration_ = base::TimeDelta();
+      }
+    }
+  } else if (playout_fell_behind) {
+    // Legacy behavior: trigger on timing gap alone regardless of buffer state.
+    glitch_duration_to_report = gap_duration;
+    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("audio"), "glitch");
+  }
+
+  glitch_reporter_.UpdateStats(glitch_duration_to_report);
+  if (glitch_duration_to_report.is_positive()) {
+    glitch_info_accumulator_.Add(AudioGlitchInfo::SingleBoundedSystemGlitch(
+        glitch_duration_to_report, AudioGlitchInfo::Direction::kRender));
+  }
+
+  last_device_position_ = device_position;
+  last_qpc_position_ = qpc_position;
+}
+
+AudioGlitchInfo
+WASAPIAudioOutputStream::GlitchDetector::GetGlitchInfoAndReset() {
+  return glitch_info_accumulator_.GetAndReset();
+}
+
+SystemGlitchReporter::Stats
+WASAPIAudioOutputStream::GlitchDetector::GetLongTermStatsAndReset() {
+  // If a stream ends while still in a recovery window, flush whatever was
+  // accumulated to UMA before returning stats:
+  if (recovery_window_countdown_ > 0 &&
+      accumulated_glitch_duration_.is_positive()) {
+    recovery_window_countdown_ = 0;
+    recent_empty_buffer_countdown_ = 0;
+    glitch_reporter_.UpdateStats(accumulated_glitch_duration_);
+    accumulated_glitch_duration_ = base::TimeDelta();
+  }
+  return glitch_reporter_.GetLongTermStatsAndReset();
+}
+
 WASAPIAudioOutputStream::WASAPIAudioOutputStream(
     AudioManagerWin* manager,
     const std::string& device_id,
     const AudioParameters& params,
     ERole device_role,
     AudioManager::LogCallback log_callback)
-    : creating_thread_id_(base::PlatformThread::CurrentId()),
+    : id_(base::UnguessableToken::Create()),
+      creating_thread_id_(base::PlatformThread::CurrentId()),
       manager_(manager),
-      glitch_reporter_(SystemGlitchReporter::StreamType::kRender),
+      glitch_detector_(
+          std::make_unique<GlitchDetector>(params.GetBufferDuration())),
       format_(),
       params_(params),
       opened_(false),
@@ -119,7 +326,9 @@ WASAPIAudioOutputStream::WASAPIAudioOutputStream(
   DCHECK_NE(device_id_, AudioDeviceDescription::kDefaultDeviceId);
   DCHECK_NE(device_id_, AudioDeviceDescription::kCommunicationsDeviceId);
 
-  SendLogMessage(base::StrCat({__func__, "({device_id=", device_id,
+  std::string device_name =
+      manager_->GetDeviceNameFromCache(device_id_, /*is_input=*/false);
+  SendLogMessage(base::StrCat({__func__, "({device_name=", device_name,
                                "}, {params=[", params.AsHumanReadableString(),
                                "]}, {role=", RoleToString(device_role), "})"}));
 
@@ -167,6 +376,7 @@ WASAPIAudioOutputStream::~WASAPIAudioOutputStream() {
 }
 
 bool WASAPIAudioOutputStream::Open() {
+  TRACE_EVENT0("audio", "WASAPIAudioOutputStream::Open");
   DCHECK_EQ(GetCurrentThreadId(), creating_thread_id_.raw());
   SendLogMessage(
       base::StrCat({__func__, "([opened=", opened_ ? "true" : "false", "])"}));
@@ -195,16 +405,15 @@ bool WASAPIAudioOutputStream::Open() {
   const bool communications_device =
       device_id_.empty() ? (device_role_ == eCommunications) : false;
 
+  HRESULT hr = S_OK;
   Microsoft::WRL::ComPtr<IAudioClient> audio_client(
-      CoreAudioUtil::CreateClient(device_id_, eRender, device_role_));
+      CoreAudioUtil::CreateClient(device_id_, eRender, device_role_, hr));
   if (!audio_client.Get()) {
-    RecordAudioFailure(kOpenFailureHistogram, GetLastError());
-    SendLogMessage(
-        base::StrCat({__func__, " => (ERROR: CAU::CreateClient failed)"}));
+    RecordAudioFailure(kOpenFailureHistogram, hr);
+    SendLogMessage(base::StrCat({__func__, " => (ERROR: CAU::CreateClient=[",
+                                 ErrorToString(hr), "])"}));
     return false;
   }
-
-  HRESULT hr = S_FALSE;
 
   if (share_mode_ == AUDCLNT_SHAREMODE_SHARED && enable_audio_offload_) {
     enable_audio_offload_ =
@@ -222,10 +431,11 @@ bool WASAPIAudioOutputStream::Open() {
 
   // Extra sanity to ensure that the provided device format is still valid.
   if (!CoreAudioUtil::IsFormatSupported(audio_client.Get(), share_mode_,
-                                        &format_)) {
-    RecordAudioFailure(kOpenFailureHistogram, GetLastError());
+                                        &format_, hr)) {
+    RecordAudioFailure(kOpenFailureHistogram, hr);
     SendLogMessage(
-        base::StrCat({__func__, " => (ERROR: CAU::IsFormatSupported failed)"}));
+        base::StrCat({__func__, " => (ERROR: CAU::IsFormatSupported=[",
+                      ErrorToString(hr), "])"}));
     return false;
   }
 
@@ -250,15 +460,19 @@ bool WASAPIAudioOutputStream::Open() {
     }
 
     REFERENCE_TIME device_period = 0;
-    if (FAILED(CoreAudioUtil::GetDevicePeriod(
-            audio_client.Get(), AUDCLNT_SHAREMODE_SHARED, &device_period))) {
-      RecordAudioFailure(kOpenFailureHistogram, GetLastError());
+    hr = CoreAudioUtil::GetDevicePeriod(
+        audio_client.Get(), AUDCLNT_SHAREMODE_SHARED, &device_period);
+    if (FAILED(hr)) {
+      RecordAudioFailure(kOpenFailureHistogram, hr);
+      SendLogMessage(
+          base::StrCat({__func__, " => (ERROR: CAU::GetDevicePeriod=[",
+                        ErrorToString(hr), "])"}));
       return false;
     }
 
     UINT32 preferred_frames_per_buffer = 0;
     if (enable_audio_offload_) {
-      audio_client->GetBufferSize(&preferred_frames_per_buffer);
+      hr = audio_client->GetBufferSize(&preferred_frames_per_buffer);
 
       // TODO(crbug.com/348468130) : Consider reinitializing `audio_bus_` and
       // handling mismatch of `packet_size_frames_` and
@@ -316,27 +530,37 @@ bool WASAPIAudioOutputStream::Open() {
     hr = ExclusiveModeInitialization(audio_client.Get(),
                                      audio_samples_render_event_.Get(),
                                      &endpoint_buffer_size_frames_);
-    if (FAILED(hr))
+    if (FAILED(hr)) {
+      SendLogMessage(
+          base::StrCat({__func__, " => (ERROR: ExclusiveModeInitialization=[",
+                        ErrorToString(hr), "])"}));
       return false;
+    }
 
     // The buffer scheme for exclusive mode streams is not designed for max
     // flexibility. We only allow a "perfect match" between the packet size set
     // by the user and the actual endpoint buffer size.
     if (endpoint_buffer_size_frames_ != packet_size_frames_) {
-      LOG(ERROR) << "Bailing out due to non-perfect timing.";
+      SendLogMessage(base::StringPrintf(
+          "%s => (ERROR: non-perfect timing: %u vs %zu)", __func__,
+          endpoint_buffer_size_frames_, packet_size_frames_));
       return false;
     }
+    SendLogMessage(base::StringPrintf(
+        "%s => (exclusive mode: endpoint_buffer_size_frames=%u)", __func__,
+        endpoint_buffer_size_frames_));
   }
 
   // Create an IAudioRenderClient client for an initialized IAudioClient.
   // The IAudioRenderClient interface enables us to write output data to
   // a rendering endpoint buffer.
   Microsoft::WRL::ComPtr<IAudioRenderClient> audio_render_client =
-      CoreAudioUtil::CreateRenderClient(audio_client.Get());
+      CoreAudioUtil::CreateRenderClient(audio_client.Get(), hr);
   if (!audio_render_client.Get()) {
-    RecordAudioFailure(kOpenFailureHistogram, GetLastError());
-    SendLogMessage(base::StrCat(
-        {__func__, " => (ERROR: CAU::CreateRenderClient failed)"}));
+    RecordAudioFailure(kOpenFailureHistogram, hr);
+    SendLogMessage(
+        base::StrCat({__func__, " => (ERROR: CAU::CreateRenderClient=[",
+                      ErrorToString(hr), "])"}));
     return false;
   }
 
@@ -344,7 +568,10 @@ bool WASAPIAudioOutputStream::Open() {
   audio_client_ = audio_client;
   audio_render_client_ = audio_render_client;
 
-  hr = audio_client_->GetService(IID_PPV_ARGS(&audio_clock_));
+  {
+    TRACE_EVENT0("audio", "WASAPIAudioOutputStream::GetService");
+    hr = audio_client_->GetService(IID_PPV_ARGS(&audio_clock_));
+  }
   if (FAILED(hr)) {
     RecordAudioFailure(kOpenFailureHistogram, hr);
     SendLogMessage(base::StrCat(
@@ -360,6 +587,7 @@ bool WASAPIAudioOutputStream::Open() {
 }
 
 void WASAPIAudioOutputStream::Start(AudioSourceCallback* callback) {
+  TRACE_EVENT0("audio", "WASAPIAudioOutputStream::Start");
   DVLOG(1) << "WASAPIAudioOutputStream::Start()";
   DCHECK_EQ(GetCurrentThreadId(), creating_thread_id_.raw());
   CHECK(callback);
@@ -392,8 +620,9 @@ void WASAPIAudioOutputStream::Start(AudioSourceCallback* callback) {
   // for simplicity and due to large sites like YouTube reporting high success
   // rates with a simple retry upon detection of an audio output error.
   if (share_mode_ == AUDCLNT_SHAREMODE_SHARED) {
-    if (!CoreAudioUtil::FillRenderEndpointBufferWithSilence(
-            audio_client_.Get(), audio_render_client_.Get())) {
+    HRESULT hr = CoreAudioUtil::FillRenderEndpointBufferWithSilence(
+        audio_client_.Get(), audio_render_client_.Get());
+    if (FAILED(hr)) {
       // Failed to prepare endpoint buffers with silence. Attempting recovery
       // with a new IAudioClient and IAudioRenderClient."
       SendLogMessage(base::StrCat(
@@ -402,11 +631,13 @@ void WASAPIAudioOutputStream::Start(AudioSourceCallback* callback) {
       opened_ = false;
       audio_client_.Reset();
       audio_render_client_.Reset();
-      if (!Open() || !CoreAudioUtil::FillRenderEndpointBufferWithSilence(
-                         audio_client_.Get(), audio_render_client_.Get())) {
-        RecordAudioFailure(kStartFailureHistogram, GetLastError());
+      if (!Open() ||
+          FAILED(hr = CoreAudioUtil::FillRenderEndpointBufferWithSilence(
+                     audio_client_.Get(), audio_render_client_.Get()))) {
+        RecordAudioFailure(kStartFailureHistogram, hr);
         SendLogMessage(
-            base::StrCat({__func__, " => (ERROR: Recovery attempt failed)"}));
+            base::StrCat({__func__, " => (ERROR: Recovery attempt failed=[",
+                          ErrorToString(hr), "])"}));
         callback->OnError(AudioSourceCallback::ErrorType::kUnknown);
         return;
       }
@@ -415,8 +646,7 @@ void WASAPIAudioOutputStream::Start(AudioSourceCallback* callback) {
 
   source_ = callback;
   num_written_frames_ = endpoint_buffer_size_frames_;
-  last_position_ = 0;
-  last_qpc_position_ = 0;
+  glitch_detector_->Reset();
 
   // Recreate `peak_detector_` every time we create a new `render_thread_`, to
   // avoid ThreadChecker DCHECKs.
@@ -431,9 +661,14 @@ void WASAPIAudioOutputStream::Start(AudioSourceCallback* callback) {
       base::SimpleThread::Options(base::ThreadType::kRealtimeAudio));
   render_thread_->Start();
   if (!render_thread_->HasBeenStarted()) {
-    RecordAudioFailure(kStartFailureHistogram, GetLastError());
+    // Thread creation is a native Win32 operation, not a COM operation, so it
+    // does not return an HRESULT. We must explicitly convert the Win32 error
+    // retrieved via GetLastError() to an HRESULT to keep the metrics uniform.
+    HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+    RecordAudioFailure(kStartFailureHistogram, hr);
     SendLogMessage(base::StrCat(
-        {__func__, " => (ERROR: Failed to start \"wasapi_render_thread\")"}));
+        {__func__, " => (ERROR: Failed to start \"wasapi_render_thread\"=[",
+         ErrorToString(hr), "])"}));
     StopThread();
     callback->OnError(AudioSourceCallback::ErrorType::kUnknown);
     return;
@@ -451,6 +686,7 @@ void WASAPIAudioOutputStream::Start(AudioSourceCallback* callback) {
 }
 
 void WASAPIAudioOutputStream::Stop() {
+  TRACE_EVENT0("audio", "WASAPIAudioOutputStream::Stop");
   DVLOG(1) << "WASAPIAudioOutputStream::Stop()";
   DCHECK_EQ(GetCurrentThreadId(), creating_thread_id_.raw());
   SendLogMessage(base::StrCat(
@@ -499,6 +735,7 @@ void WASAPIAudioOutputStream::Stop() {
 }
 
 void WASAPIAudioOutputStream::Close() {
+  TRACE_EVENT0("audio", "WASAPIAudioOutputStream::Close");
   DVLOG(1) << "WASAPIAudioOutputStream::Close()";
   DCHECK_EQ(GetCurrentThreadId(), creating_thread_id_.raw());
   SendLogMessage(base::StrCat({__func__, "()"}));
@@ -537,7 +774,8 @@ void WASAPIAudioOutputStream::GetVolume(double* volume) {
 
 void WASAPIAudioOutputStream::SendLogMessage(std::string message) {
   if (log_callback_) {
-    log_callback_.Run(absl::StrFormat("WAOS[%p]: %s", this, message));
+    log_callback_.Run(base::StringPrintf(
+        "WAOS[id=%s]: %s", id_.ToString().c_str(), message.c_str()));
   }
 }
 
@@ -569,14 +807,22 @@ void WASAPIAudioOutputStream::Run() {
   UINT64 device_frequency = 0;
 
   // The device frequency is the frequency generated by the hardware clock in
-  // the audio device. The GetFrequency() method reports a constant frequency.
+  // the audio device. Per Microsoft documentation for
+  // IAudioClock::GetFrequency: "The GetFrequency method ignores such variations
+  // [drift/jitter relative to QPC] and simply reports a constant frequency.
+  // However, the position reported by the IAudioClock::GetPosition method takes
+  // all such variations into account". Hence, querying this once prior to the
+  // render loop is both sufficient and correct.
   hr = audio_clock_->GetFrequency(&device_frequency);
+  if (SUCCEEDED(hr) && device_frequency == 0) {
+    hr = E_FAIL;
+  }
   error = FAILED(hr);
   if (error) {
-    RecordAudioFailure(kRunFailureHistogram, hr);
     LOG(ERROR) << "WAOS::" << __func__
                << " => (ERROR: IAudioClock::GetFrequency=["
-               << ErrorToString(hr).c_str() << "])";
+               << ErrorToString(hr).c_str()
+               << "], device_frequency=" << device_frequency << ")";
   }
 
   // Keep rendering audio until the stop event or the stream-switch event
@@ -593,18 +839,21 @@ void WASAPIAudioOutputStream::Run() {
         break;
       case WAIT_OBJECT_0 + 1:
         // |audio_samples_render_event_| has been set.
-        error = !RenderAudioFromSource(device_frequency);
+        hr = RenderAudioFromSource(device_frequency);
+        error = FAILED(hr);
         break;
       default:
+        hr = HRESULT_FROM_WIN32(GetLastError());
         error = true;
         break;
     }
   }
 
   if (playing && error) {
-    RecordAudioFailure(kRunFailureHistogram, GetLastError());
+    RecordAudioFailure(kRunFailureHistogram, hr);
     LOG(ERROR) << "WAOS::" << __func__
-               << " => (ERROR: WASAPI rendering failed)";
+               << " => (ERROR: WASAPI rendering failed=["
+               << ErrorToString(hr).c_str() << "])";
 
     // Stop audio rendering since something has gone wrong in our main thread
     // loop. Note that, we are still in a "started" state, hence a Stop() call
@@ -623,7 +872,8 @@ void WASAPIAudioOutputStream::Run() {
   }
 }
 
-bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
+HRESULT WASAPIAudioOutputStream::RenderAudioFromSource(
+    UINT64 device_frequency) {
   TRACE_EVENT(
       "audio", "RenderAudioFromSource", [&](perfetto::EventContext ctx) {
         auto* event = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
@@ -632,10 +882,6 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
         data->set_iaudioclient_buffer_size_frames(endpoint_buffer_size_frames_);
       });
 
-  const base::TimeDelta buffer_duration =
-      media::AudioTimestampHelper::FramesToTime(packet_size_frames_,
-                                                format_.Format.nSamplesPerSec);
-  HRESULT hr = S_FALSE;
   UINT32 num_queued_frames = 0;
   uint8_t* audio_data = nullptr;
 
@@ -647,19 +893,18 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
   if (share_mode_ == AUDCLNT_SHAREMODE_SHARED) {
     // Get the padding value which represents the amount of rendering
     // data that is queued up to play in the endpoint buffer.
-    hr = audio_client_->GetCurrentPadding(&num_queued_frames);
+    const HRESULT hr = audio_client_->GetCurrentPadding(&num_queued_frames);
     if (FAILED(hr)) {
       RecordAudioFailure(kRenderFailureHistogram, hr);
       LOG(ERROR) << "WAOS::" << __func__
                  << " => (ERROR: IAudioClient::GetCurrentPadding=["
                  << ErrorToString(hr).c_str() << "])";
-      return false;
+      return hr;
     }
     TRACE_COUNTER_ID1(TRACE_DISABLED_BY_DEFAULT("audio"),
                       "IAudioClient_queued_frames", this, num_queued_frames);
     if (!num_queued_frames) {
-      TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("audio"), "buffer empty",
-                           TRACE_EVENT_SCOPE_THREAD);
+      TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("audio"), "buffer empty");
     }
     num_available_frames = endpoint_buffer_size_frames_ - num_queued_frames;
   } else {
@@ -685,8 +930,9 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
 
   // Check if there is enough available space to fit the packet size
   // specified by the client.  If not, wait until a future callback.
-  if (num_available_frames < packet_size_frames_)
-    return true;
+  if (num_available_frames < packet_size_frames_) {
+    return S_OK;
+  }
 
   // Derive the number of packets we need to get from the client to fill up the
   // available area in the endpoint buffer.  Well-behaved (> Vista) clients and
@@ -704,6 +950,42 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
   //
   // See http://crbug.com/524947.
   const size_t num_packets = num_available_frames / packet_size_frames_;
+
+  UINT64 device_position = 0;
+  UINT64 qpc_position = 0;
+  uint64_t played_out_frames = 0;
+  base::TimeTicks delay_timestamp;
+  // TODO(crbug.com/40271959): avoid using IAudioClock::GetPosition() on
+  // a RT thread.
+  const HRESULT position_hr =
+      audio_clock_->GetPosition(&device_position, &qpc_position);
+  if (SUCCEEDED(position_hr)) {
+    // Delegate glitch detection, buffer underrun checks, and recovery
+    // event grouping to GlitchDetector once per render callback (before writing
+    // packets). Note that `num_queued_frames` is always 0 in exclusive mode
+    // (`share_mode_ != AUDCLNT_SHAREMODE_SHARED`), where buffer padding is not
+    // used.
+    glitch_detector_->ProcessRenderCallback(
+        device_position, qpc_position, device_frequency, num_queued_frames,
+        packet_size_frames_, share_mode_ == AUDCLNT_SHAREMODE_SHARED);
+
+    // Number of frames already played out through the speaker (estimation).
+    played_out_frames =
+        format_.Format.nSamplesPerSec * device_position / device_frequency;
+
+    // Note: the obtained |qpc_position| value is in 100ns intervals and from
+    // the same time origin as QPC. We can simply convert it into us dividing
+    // by 10.0 since 10x100ns = 1us.
+    delay_timestamp += base::Microseconds(qpc_position * 0.1);
+  } else {
+    RecordAudioFailure(kRenderFailureHistogram, position_hr);
+    LOG(ERROR) << "WAOS::" << __func__
+               << " => (ERROR: IAudioClock::GetPosition=["
+               << ErrorToString(position_hr).c_str() << "])";
+    // Use a delay of zero.
+    delay_timestamp = base::TimeTicks::Now();
+  }
+
   for (size_t n = 0; n < num_packets; ++n) {
     TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("audio"), "Write packet",
                 [&](perfetto::EventContext ctx) {
@@ -714,124 +996,28 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
                 });
     // Grab all available space in the rendering endpoint buffer
     // into which the client can write a data packet.
-    hr = audio_render_client_->GetBuffer(packet_size_frames_, &audio_data);
+    HRESULT hr =
+        audio_render_client_->GetBuffer(packet_size_frames_, &audio_data);
     if (FAILED(hr)) {
       RecordAudioFailure(kRenderFailureHistogram, hr);
       LOG(ERROR) << "WAOS::" << __func__
                  << " => (ERROR: IAudioRenderClient::GetBuffer=["
                  << ErrorToString(hr).c_str() << "])";
-      return false;
+      return hr;
     }
 
-    // Stores glitch info to be passed on to OnMoreData().
-    AudioGlitchInfo::Accumulator glitch_info_accumulator;
     base::TimeDelta delay;
-    base::TimeTicks delay_timestamp;
-    UINT64 position = 0;
-    UINT64 qpc_position = 0;
-    // TODO(http://crbug.com/1453566): avoid using IAudioClock::GetPosition() on
-    // a RT thread.
-    hr = audio_clock_->GetPosition(&position, &qpc_position);
-    if (SUCCEEDED(hr)) {
+    if (SUCCEEDED(position_hr)) {
       TRACE_EVENT_BEGIN(
           TRACE_DISABLED_BY_DEFAULT("audio"), "IAudioClock position",
           [&](perfetto::EventContext ctx) {
             auto* event =
                 ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
             auto* data = event->set_win_render_audio_from_source();
-            data->set_iaudioclock_stream_position(position);
+            data->set_iaudioclock_stream_position(device_position);
             data->set_iaudioclock_qpc_position(qpc_position);
             data->set_num_written_frames(num_written_frames_);
           });
-      // Check for glitches. Records a glitch whenever the stream's position has
-      // moved forward significantly less than the performance counter has. The
-      // threshold is set to half the buffer size, to limit false positives.
-      // When a stream begins running, its device position might remain 0
-      // until the audio data has propagated from the endpoint buffer to the
-      // rendering device. The device position changes to a nonzero value when
-      // the data begins playing through the device.
-      if (last_position_ != 0) {
-        CHECK(last_qpc_position_);
-
-        // The device position is the offset from the start of the stream to the
-        // current position in the stream. The units in which this offset is
-        // expressed are undefined, the value has meaning only in relation to
-        // the frequency reported by the IAudioClock::GetFrequency() method,
-        // passed  as |device_frequency| here. It's expected to monotonically
-        // non-decrease. It won't advance if we make the render client starve by
-        // not providing frames to render. Note: WASAPIAudioOutputStream::Run()
-        // assumes that the frequency is constant throughout the stream
-        // lifetime. CoreAudio documentation is not exactly clear on that: it
-        // only says that the device frequency reported by successive calls to
-        // GetFrequency never changes during the lifetime of a stream "in
-        // Windows Vista".
-        if (position < last_position_) {
-          // http://crbug.com/1473580: according to MS documentation |position|
-          // is monotonic, but in practice it's not always so.
-          TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("audio"),
-                               "position decrease", TRACE_EVENT_SCOPE_THREAD);
-        }
-        // If |position_time_increase| is negative, it means we are likely to
-        // have a larger |gap_duration| and to register a glitch. In reality,
-        // it's unclear if there's a glitch in such "it should never happen"
-        // case or not.
-        base::TimeDelta position_time_increase =
-            media::AudioTimestampHelper::FramesToTime(position - last_position_,
-                                                      device_frequency);
-
-        // The QPC values are in 100 ns units, according to
-        // IAudioClock::GetPosition() documentation. Presumably monotonically
-        // increasing, but there are known cases when it can jump backward due
-        // to driver bugs, etc.
-        base::TimeDelta qpc_position_time_increase =
-            qpc_position < last_qpc_position_
-                ? base::TimeDelta()
-                : base::Microseconds((qpc_position - last_qpc_position_) / 10);
-
-        TRACE_EVENT(
-            TRACE_DISABLED_BY_DEFAULT("audio"), "gap estimation",
-            [&](perfetto::EventContext ctx) {
-              auto* event =
-                  ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
-              auto* data = event->set_win_render_audio_from_source();
-              data->set_iaudioclock_stream_position_increase_ms(
-                  position_time_increase.InMilliseconds());
-              data->set_iaudioclock_qpc_position_increase_ms(
-                  qpc_position_time_increase.InMilliseconds());
-            });
-        // We probably should not trust qpc_position being reported in 100 ns
-        // intervals in some cases, in a remote desktop situation, for example.
-        // Let's see how qpc-based time compares to base::TimeTicks. Even if we
-        // are using a low resolution timers (~15 ms precision), the difference
-        // between the two should be well under 40 ms. But let's be
-        // concervative.
-        // |gap_duration| can be positive or negative. Negative means a bigger
-        // chunk of the buffer was consumed. Too big (how big?) positive means
-        // no audio was played for a while, which potentially resulted in a
-        // glitch.
-        base::TimeDelta gap_duration =
-            qpc_position_time_increase - position_time_increase;
-
-        // TODO(crbug.com/40257462): Investigate precisely what gap duration
-        // should be counted as a glitch.
-        bool is_glitch = gap_duration > buffer_duration / 2;
-        glitch_reporter_.UpdateStats(is_glitch ? gap_duration
-                                               : base::TimeDelta());
-        if (is_glitch) {
-          TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("audio"), "glitch",
-                               TRACE_EVENT_SCOPE_THREAD);
-          glitch_info_accumulator.Add(
-              AudioGlitchInfo::SingleBoundedSystemGlitch(
-                  gap_duration, AudioGlitchInfo::Direction::kRender));
-        }
-      }
-
-      last_position_ = position;
-      last_qpc_position_ = qpc_position;
-
-      // Number of frames already played out through the speaker (estimation).
-      const uint64_t played_out_frames =
-          format_.Format.nSamplesPerSec * position / device_frequency;
 
       // Number of frames that have been written to the buffer but not yet
       // played out. Should theoretically be non-negative, but since
@@ -846,10 +1032,6 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
       delay = media::AudioTimestampHelper::FramesToTime(
           delay_frames, format_.Format.nSamplesPerSec);
 
-      // Note: the obtained |qpc_position| value is in 100ns intervals and from
-      // the same time origin as QPC. We can simply convert it into us dividing
-      // by 10.0 since 10x100ns = 1us.
-      delay_timestamp += base::Microseconds(qpc_position * 0.1);
       TRACE_EVENT_END(
           TRACE_DISABLED_BY_DEFAULT("audio"),
           //  "IAudioClock position",
@@ -860,13 +1042,6 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
             data->set_num_played_out_frames(played_out_frames);
             data->set_playout_delay_ms(delay.InMilliseconds());
           });
-    } else {
-      RecordAudioFailure(kRenderFailureHistogram, hr);
-      LOG(ERROR) << "WAOS::" << __func__
-                 << " => (ERROR: IAudioClock::GetPosition=["
-                 << ErrorToString(hr).c_str() << "])";
-      // Use a delay of zero.
-      delay_timestamp = base::TimeTicks::Now();
     }
 
     UMA_HISTOGRAM_COUNTS_1000("Media.Audio.Render.SystemDelay",
@@ -874,6 +1049,9 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
 
     // Read a data packet from the registered client source and
     // deliver a delay estimate in the same callback to the client.
+    const AudioGlitchInfo glitch_info =
+        (n == 0) ? glitch_detector_->GetGlitchInfoAndReset()
+                 : AudioGlitchInfo();
 
 #if BUILDFLAG(ENABLE_PASSTHROUGH_AUDIO_CODECS) && \
     BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
@@ -886,8 +1064,7 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
           UNSAFE_BUFFERS(base::span<uint8_t>(audio_data, packet_size_bytes_))));
       audio_bus_->set_is_bitstream_format(true);
       int frames_filled = source_->OnMoreData(
-          BoundedDelay(delay), delay_timestamp,
-          glitch_info_accumulator.GetAndReset(), audio_bus.get());
+          BoundedDelay(delay), delay_timestamp, glitch_info, audio_bus.get());
 
       // During pause/seek, keep the pipeline filled with zero'ed frames.
       if (!frames_filled) {
@@ -904,24 +1081,29 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
       // Render silence if we were not able to fill up the buffer totally.
       audio_render_client_->ReleaseBuffer(packet_size_frames_, 0);
       num_written_frames_ += packet_size_frames_;
-      return true;
+      return S_OK;
     }
 #endif  // BUILDFLAG(ENABLE_PASSTHROUGH_AUDIO_CODECS) &&
         // BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
     int frames_filled = source_->OnMoreData(
-        BoundedDelay(delay), delay_timestamp,
-        glitch_info_accumulator.GetAndReset(), audio_bus_.get());
+        BoundedDelay(delay), delay_timestamp, glitch_info, audio_bus_.get());
     uint32_t num_filled_bytes = frames_filled * format_.Format.nBlockAlign;
-    DCHECK_LE(num_filled_bytes, packet_size_bytes_);
+    CHECK_LE(num_filled_bytes, packet_size_bytes_);
     audio_bus_->Scale(volume_);
 
+    // SAFETY: `audio_data` points to a WASAPI-allocated buffer of
+    // `packet_size_bytes_` bytes. `num_filled_bytes` is guaranteed to be <=
+    // `packet_size_bytes_` by the check above.
+    auto dest_span = UNSAFE_BUFFERS(
+        base::span<uint8_t>(audio_data, static_cast<size_t>(num_filled_bytes)));
+
     if (enable_audio_offload_) {
-      audio_bus_->ToInterleaved<SignedInt16SampleTypeTraits>(
-          frames_filled, reinterpret_cast<short*>(audio_data));
+      audio_bus_->ToInterleavedBytesPartial<SignedInt16SampleTypeTraits>(
+          0, dest_span);
     } else {
       // We skip clipping since that occurs at the shared memory boundary.
-      audio_bus_->ToInterleaved<Float32SampleTypeTraitsNoClip>(
-          frames_filled, reinterpret_cast<float*>(audio_data));
+      audio_bus_->ToInterleavedBytesPartial<Float32SampleTypeTraitsNoClip>(
+          0, dest_span);
     }
 
     peak_detector_->FindPeak(audio_bus_.get());
@@ -936,7 +1118,7 @@ bool WASAPIAudioOutputStream::RenderAudioFromSource(UINT64 device_frequency) {
     num_written_frames_ += packet_size_frames_;
   }
 
-  return true;
+  return S_OK;
 }
 
 HRESULT WASAPIAudioOutputStream::ExclusiveModeInitialization(
@@ -1038,7 +1220,7 @@ void WASAPIAudioOutputStream::StopThread() {
 
 void WASAPIAudioOutputStream::ReportAndResetStats() {
   SystemGlitchReporter::Stats stats =
-      glitch_reporter_.GetLongTermStatsAndReset();
+      glitch_detector_->GetLongTermStatsAndReset();
   SendLogMessage(base::StringPrintf(
       "%s => (num_glitches_detected=[%d], cumulative_audio_lost=[%llu ms], "
       "largest_glitch=[%llu ms])",
@@ -1057,8 +1239,10 @@ void WASAPIAudioOutputStream::StartAudioSessionEventListener() {
 
   HRESULT hr = audio_client_->GetService(IID_PPV_ARGS(&audio_session_control_));
   if (FAILED(hr)) {
-    DLOG(ERROR) << "Failed to get IAudioSessionControl service: " << std::hex
-                << hr;
+    SendLogMessage(base::StrCat(
+        {__func__,
+         " => (ERROR: IAudioClient::GetService(IAudioSessionControl)=[",
+         ErrorToString(hr), "])"}));
     return;
   }
 
@@ -1069,10 +1253,13 @@ void WASAPIAudioOutputStream::StartAudioSessionEventListener() {
 
   hr = audio_session_control_->RegisterAudioSessionNotification(
       session_listener_.Get());
-
-  DLOG_IF(ERROR, FAILED(hr))
-      << "IAudioSessionControl::RegisterAudioSessionNotification() failed: "
-      << std::hex << hr;
+  if (FAILED(hr)) {
+    SendLogMessage(base::StrCat(
+        {__func__,
+         " => (ERROR: "
+         "IAudioSessionControl::RegisterAudioSessionNotification=[",
+         ErrorToString(hr), "])"}));
+  }
 }
 
 void WASAPIAudioOutputStream::StopAudioSessionEventListener() {
@@ -1085,10 +1272,13 @@ void WASAPIAudioOutputStream::StopAudioSessionEventListener() {
 
   HRESULT hr = audio_session_control_->UnregisterAudioSessionNotification(
       session_listener_.Get());
-
-  DLOG_IF(ERROR, FAILED(hr))
-      << "IAudioSessionControl::UnregisterAudioSessionNotification() failed: "
-      << std::hex << hr;
+  if (FAILED(hr)) {
+    SendLogMessage(base::StrCat(
+        {__func__,
+         " => (ERROR: "
+         "IAudioSessionControl::UnregisterAudioSessionNotification=[",
+         ErrorToString(hr), "])"}));
+  }
 
   audio_session_control_.Reset();
   session_listener_.Reset();
@@ -1096,6 +1286,8 @@ void WASAPIAudioOutputStream::StopAudioSessionEventListener() {
 
 void WASAPIAudioOutputStream::OnDeviceChanged() {
   DCHECK_EQ(GetCurrentThreadId(), creating_thread_id_.raw());
+  SendLogMessage(base::StrCat(
+      {__func__, "([has_source=", source_ ? "true" : "false", "])"}));
 
   device_changed_ = true;
   if (source_)

@@ -7,7 +7,6 @@ package org.chromium.chromecast.shell;
 import static org.chromium.chromecast.base.Observable.any;
 import static org.chromium.chromecast.base.Observable.not;
 
-import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.PictureInPictureParams;
 import android.content.Context;
@@ -21,17 +20,22 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
+import androidx.activity.ComponentActivity;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.FileUtils;
 import org.chromium.base.Log;
 import org.chromium.chromecast.base.Both;
 import org.chromium.chromecast.base.CastSwitches;
@@ -44,9 +48,9 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
-import java.util.Scanner;
 
 /**
  * Activity for displaying a WebContents in CastShell.
@@ -56,7 +60,7 @@ import java.util.Scanner;
  * activity. If the CastContentWindowAndroid is destroyed, CastWebContentsActivity should finish().
  * Similarily, if this activity is destroyed, CastContentWindowAndroid should be notified by intent.
  */
-public class CastWebContentsActivity extends Activity {
+public class CastWebContentsActivity extends ComponentActivity {
     private static final String TAG = "CastWebActivity";
 
     @VisibleForTesting
@@ -150,7 +154,7 @@ public class CastWebContentsActivity extends Activity {
                             // process before the teardown timer in CastWebContentsSurfaceHelper
                             // fires.
                             if (!CastBrowserHelper.isBrowserInitialized()) {
-                                finishAndRemoveTask();
+                                mIsFinishingState.set("Browser process not initialized");
                                 return;
                             }
 
@@ -204,15 +208,36 @@ public class CastWebContentsActivity extends Activity {
                     return new BroadcastReceiverScope(
                             filter,
                             (Intent intent) -> {
+                                boolean canUsePip = canUsePictureInPicture();
                                 Log.d(
                                         TAG,
-                                        "ACTION_USER_PRESENT received. canUsePictureInPicture: "
-                                                + canUsePictureInPicture()
-                                                + " mVideoIsPlaying: "
-                                                + mVideoIsPlaying);
-                                if (canUsePictureInPicture() && mVideoIsPlaying) {
+                                        "ACTION_USER_PRESENT: canUsePip=%b, isPlaying=%b",
+                                        canUsePip,
+                                        mVideoIsPlaying);
+                                if (canUsePip && mVideoIsPlaying) {
                                     enterPictureInPictureMode(
                                             new PictureInPictureParams.Builder().build());
+                                }
+                            });
+                });
+
+        mCreatedState.subscribe(
+                x -> {
+                    IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+                    return new BroadcastReceiverScope(
+                            filter,
+                            (Intent intent) -> {
+                                Log.i(
+                                        TAG,
+                                        "ACTION_SCREEN_OFF received. Removing turn screen on"
+                                                + " flags.");
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                    setTurnScreenOn(false);
+                                    setShowWhenLocked(false);
+                                } else {
+                                    getWindow()
+                                            .clearFlags(
+                                                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
                                 }
                             });
                 });
@@ -222,7 +247,8 @@ public class CastWebContentsActivity extends Activity {
                         .filter(
                                 intent ->
                                         CastWebContentsIntentUtils.shouldKeepScreenOn(intent)
-                                                || isInLockTaskMode(this))
+                                                || (isInLockTaskMode(this)
+                                                        && !canPlayBackgroundAudio()))
                         .opaque();
 
         isDocked.subscribe(
@@ -277,14 +303,12 @@ public class CastWebContentsActivity extends Activity {
                         Observer.onOpen(
                                 Both.adapt(CastWebContentsSurfaceHelper::onNewStartParams)));
 
+        final Observable<WebContents> webContentsState =
+                mCreatedState.ignoreAnd(startParamsState).map(params -> params.webContents);
         final Observable<MediaPlaying> mediaPlaying =
-                mCreatedState.ignoreAnd(startParamsState)
-                        .map(params -> params.webContents)
-                        .flatMap(MediaPlaying::observeFromWebContents)
-                        .share();
+                webContentsState.flatMap(MediaPlaying::observeFromWebContents).share();
         final var audioPlaying = any(mediaPlaying.filter(x -> x.hasAudio));
         final var videoPlaying = any(mediaPlaying.filter(x -> x.hasVideo));
-        final var anyMediaPlaying = any(audioPlaying.or(videoPlaying));
 
         videoPlaying.subscribe(
                 x -> {
@@ -306,7 +330,7 @@ public class CastWebContentsActivity extends Activity {
                 });
 
         any(shouldKeepScreenOn
-                        .or(anyMediaPlaying.and(isDocked).opaque())
+                        .or(videoPlaying.and(isDocked).opaque())
                         .or(audioPlaying.filter(x -> !canPlayBackgroundAudio()).opaque()))
                 .subscribe(
                         (x) -> {
@@ -327,12 +351,13 @@ public class CastWebContentsActivity extends Activity {
                         });
 
         mIsFinishingState.subscribe(
-                Observer.onOpen(
-                        (String reason) -> {
-                            Log.d(TAG, "Finishing activity: " + reason);
-                            mSurfaceHelperState.reset();
-                            finishAndRemoveTask();
-                        }));
+                Observer.once(
+                        Observer.onOpen(
+                                (String reason) -> {
+                                    Log.d(TAG, "Finishing activity: %s", reason);
+                                    mSurfaceHelperState.reset();
+                                    finishAndRemoveTask();
+                                })));
 
         // If a new Intent arrives after finishing, start a new Activity instead of recycling this.
         gotIntentAfterFinishingState.subscribe(
@@ -347,18 +372,30 @@ public class CastWebContentsActivity extends Activity {
                             intent.setFlags(flags);
                             startActivity(intent);
                         }));
+
+        var backPressAdapter = BackPressCallbackAdapter.create(this, getOnBackPressedDispatcher());
+        webContentsState
+                .andIgnore(backPressAdapter.observeBackPressedEvents())
+                .flatMap(this::handleBackPressedEvent)
+                // handleBackPressedEvent() emits a signal only if the handler didn't consume the
+                // event; if this happens, we need to re-dispatch the back press event to the
+                // fallback callback.
+                .subscribe(
+                        Observer.onOpen(x -> backPressAdapter.fallbackToDefaultBackPressHandler()));
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
     @Override
     protected void onCreate(final Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        mRootSessionId = CastWebContentsIntentUtils.getSessionId(getIntent());
-
-        Log.d(TAG, "Activity created: rootSessionId=%s", mRootSessionId);
-
         mCreatedState.set(Unit.unit());
-        mGotIntentState.set(getIntent());
+        Intent intent = getIntent();
+        if (intent != null) {
+            mRootSessionId = CastWebContentsIntentUtils.getSessionId(intent);
+            Log.d(TAG, "Activity created: rootSessionId=%s", mRootSessionId);
+        }
+        // This is a no-op if `intent` is null.
+        mGotIntentState.set(intent);
 
         // Whenever our app is visible, volume controls should modify the music stream.
         // For more information read:
@@ -378,12 +415,31 @@ public class CastWebContentsActivity extends Activity {
         notifyIfActivityStartedByCastCore(getIntent());
     }
 
+    private static final String EXTRA_IS_DELAYED_EXPANSION =
+            "com.google.android.apps.castshell.extra.IS_DELAYED_EXPANSION";
+
     @Override
     protected void onNewIntent(Intent intent) {
         Log.d(TAG, "onNewIntent");
+        super.onNewIntent(intent);
         setIntent(intent);
         mGotIntentState.set(intent);
         notifyIfActivityStartedByCastCore(intent);
+
+        boolean isDelayedExpansion = intent.getBooleanExtra(EXTRA_IS_DELAYED_EXPANSION, false);
+        if (mIsInPictureInPictureMode && !isDelayedExpansion) {
+            Log.i(TAG, "onNewIntent received while in PiP mode. Posting delayed expansion.");
+            Intent expandIntent = new Intent(intent);
+            expandIntent.putExtra(EXTRA_IS_DELAYED_EXPANSION, true);
+            expandIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(
+                            () -> {
+                                Log.i(TAG, "Executing delayed expansion from PiP.");
+                                startActivity(expandIntent);
+                            },
+                            300);
+        }
     }
 
     @Override
@@ -398,6 +454,9 @@ public class CastWebContentsActivity extends Activity {
         Log.d(TAG, "onStop");
         mStartedState.reset();
 
+        PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        boolean isScreenOn = powerManager != null && powerManager.isInteractive();
+
         // If this device is in "lock task mode," then leaving the Activity will not return to the
         // Home screen and there will be no affordance for the user to return to this Activity.
         // When in this mode, leaving the Activity should tear down the Cast app.
@@ -405,6 +464,14 @@ public class CastWebContentsActivity extends Activity {
             CastWebContentsComponent.onComponentClosed(
                     CastWebContentsIntentUtils.getSessionId(getIntent()));
             mIsFinishingState.set("User exit while in lock task mode");
+        } else if (isFinishing()) {
+            CastWebContentsComponent.onComponentClosed(
+                    CastWebContentsIntentUtils.getSessionId(getIntent()));
+            mIsFinishingState.set("User exit");
+        } else if (mIsInPictureInPictureMode && isScreenOn) {
+            CastWebContentsComponent.onComponentClosed(
+                    CastWebContentsIntentUtils.getSessionId(getIntent()));
+            mIsFinishingState.set("User exit from picture-in-picture mode");
         }
         super.onStop();
     }
@@ -417,40 +484,35 @@ public class CastWebContentsActivity extends Activity {
         super.onDestroy();
     }
 
-    @Override
-    @SuppressWarnings("GestureBackNavigation")
-    public void onBackPressed() {
-        WebContents webContents = CastWebContentsIntentUtils.getWebContents(getIntent());
-        if (webContents == null) {
-            super.onBackPressed();
-            return;
+    private static String loadBackPressedJavaScript(Context context)
+            throws IOException, Resources.NotFoundException {
+        try (InputStream inputStream = context.getResources().openRawResource(R.raw.back_pressed)) {
+            return new String(FileUtils.readStream(inputStream), StandardCharsets.UTF_8);
         }
+    }
+
+    /**
+     * Returns an Observable that activates if the back press event is NOT consumed by JavaScript.
+     */
+    private Observable<Unit> handleBackPressedEvent(WebContents webContents) {
         String backPressedJs;
         try {
             backPressedJs = loadBackPressedJavaScript(this);
         } catch (IOException | Resources.NotFoundException e) {
             Log.e(TAG, "Failed to find JS resource for handling back press key events", e);
-            super.onBackPressed();
-            return;
+            // Activate the observer synchronously to indicate that the event is not consumed.
+            return Observable.just(Unit.unit());
         }
+
+        Controller<Unit> defaultPreventedEvent = new Controller<>();
         webContents.evaluateJavaScript(
                 backPressedJs,
                 defaultPrevented -> {
                     if (!"true".equals(defaultPrevented)) {
-                        super.onBackPressed();
+                        defaultPreventedEvent.set(Unit.unit());
                     }
                 });
-    }
-
-    @SuppressWarnings("ScannerUseDelimiter")
-    private static String loadBackPressedJavaScript(Context context)
-            throws IOException, Resources.NotFoundException {
-        try (Scanner scanner =
-                new Scanner(
-                        context.getResources().openRawResource(R.raw.back_pressed),
-                        StandardCharsets.UTF_8.name())) {
-            return scanner.useDelimiter("\\A").next();
-        }
+        return defaultPreventedEvent;
     }
 
     private static boolean isInLockTaskMode(Context context) {
@@ -462,11 +524,12 @@ public class CastWebContentsActivity extends Activity {
     @Override
     public void onUserLeaveHint() {
         Log.d(TAG, "onUserLeaveHint");
+        super.onUserLeaveHint();
         if (canUsePictureInPicture() && mVideoIsPlaying) {
             Log.i(TAG, "entering picture-in-picture mode");
             enterPictureInPictureMode(new PictureInPictureParams.Builder().build());
-        } else if (canPlayBackgroundAudio() && mAudioIsPlaying) {
-            Log.i(TAG, "entering background audio mode");
+        } else if (canPlayBackgroundAudio()) {
+            Log.i(TAG, "entering background mode");
         } else {
             mSurfaceAvailable.reset();
             CastWebContentsComponent.onComponentClosed(
@@ -478,6 +541,9 @@ public class CastWebContentsActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(
             boolean isInPictureInPictureMode, Configuration newConfig) {
+        if (newConfig != null) {
+            super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        }
         mIsInPictureInPictureMode = isInPictureInPictureMode;
     }
 

@@ -5,18 +5,31 @@
 #ifndef NET_BASE_RECONNECT_NOTIFIER_H_
 #define NET_BASE_RECONNECT_NOTIFIER_H_
 
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
+#include "base/time/time.h"
 #include "net/base/net_export.h"
+#include "net/socket/next_proto.h"
 
 namespace net {
+
+// LINT.IfChange(ConnectionEstablishmentInitiator)
+enum class ConnectionEstablishmentInitiator {
+  // The session was established for a preconnect request.
+  kPreconnect,
+  // The session was established for a normal request.
+  kRequest,
+  kMaxValue = kRequest
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/navigation/enums.xml:ConnectionEstablishmentInitiator)
+
 // TODO(crbug.com/406022435): Refactor the components to elsewhere to avoid
 // exposing un-necessary data structures to the browser.
 
@@ -38,6 +51,21 @@ enum class NetworkChangeEvent {
 // implemented when attempting to notify the observer of the reconnect event.
 class NET_EXPORT ConnectionChangeNotifier {
  public:
+  // Aggregates core connection-establishment statistics (connection protocol,
+  // setup latency, and request initiator) to pass onto connection change
+  // observers.
+  struct NET_EXPORT EstablishedConnectionInfo {
+    EstablishedConnectionInfo();
+    ~EstablishedConnectionInfo();
+    EstablishedConnectionInfo(const EstablishedConnectionInfo& other);
+    EstablishedConnectionInfo& operator=(
+        const EstablishedConnectionInfo& other);
+
+    NextProto connection_info = NextProto::kProtoUnknown;
+    base::TimeDelta connection_setup_time;
+    ConnectionEstablishmentInitiator initiator =
+        ConnectionEstablishmentInitiator::kRequest;
+  };
   // An observer class for the `ConnectionChangeNotifier`. This class will
   // unregister itself from the ObserverList of the notifier when destructing
   // to avoid dangling pointers.
@@ -49,8 +77,12 @@ class NET_EXPORT ConnectionChangeNotifier {
     Observer();
     ~Observer() override;
 
+    // Notify that the underlying network connection has been established.
+    virtual void OnConnectionEstablished(
+        const EstablishedConnectionInfo& info) = 0;
+
     // Notify that the underlying network session has been closed.
-    virtual void OnSessionClosed() = 0;
+    virtual void OnSessionClosed(bool was_ever_used_to_create_streams) = 0;
 
     // Notify that the network connection could not be established.
     virtual void OnConnectionFailed() = 0;
@@ -76,8 +108,11 @@ class NET_EXPORT ConnectionChangeNotifier {
   ConnectionChangeNotifier();
   ~ConnectionChangeNotifier();
 
+  // Notify that the underlying network connection has been established.
+  void OnConnectionEstablished(const EstablishedConnectionInfo& info);
+
   // Notify that the underlying network session has been closed.
-  void OnSessionClosed();
+  void OnSessionClosed(bool was_ever_used_to_create_streams);
 
   // Notify that the network connection could not be established.
   void OnConnectionFailed();
@@ -94,7 +129,8 @@ class NET_EXPORT ConnectionChangeNotifier {
   base::WeakPtrFactory<ConnectionChangeNotifier> weak_factory_{this};
 };
 
-// Keeps track of the relevant information to conduct connection keep-alive.
+// Per-session QUIC keep-alive, handshake initial-RTT, and connection-option
+// tuning passed to `NetworkContext::PreconnectSockets()`.
 struct NET_EXPORT ConnectionKeepAliveConfig {
   ConnectionKeepAliveConfig() = default;
   ~ConnectionKeepAliveConfig() = default;
@@ -106,21 +142,40 @@ struct NET_EXPORT ConnectionKeepAliveConfig {
   ConnectionKeepAliveConfig& operator=(ConnectionKeepAliveConfig&& other) =
       default;
 
-  // Timeout for the session to be closed. Counted from the last successful
-  // PING. This is kept as signed integer since it will be later passed as
-  // a time offset of the underlying time representation such as `QuicTime`.
-  int32_t idle_timeout_in_seconds = 0;
+  bool operator==(const ConnectionKeepAliveConfig& other) const = default;
 
-  // Interval between two pings. Counted from the last ping. This should be
-  // reasonably shorter than `idle_timeout` so that a PING frame can be
-  // exchanged before the idle timeout. This is kept as signed integer since it
-  // will be later passed as a time offset of the underlying time representation
-  // such as `QuicTime`.
-  int32_t ping_interval_in_seconds = 0;
+  // Returns true iff all timeout and RTT fields are non-negative, finite, and
+  // mutually consistent with QUIC's idle-timeout and keep-alive contracts.
+  bool IsValid() const;
+
+  // Timeout for the session to be closed, counted from the last successful
+  // packet/PING. Must be zero or in `(2s, UINT32_MAX s]` so that
+  // `QuicConfig` storage and `QuicTime` deadline arithmetic remain
+  // overflow-safe and `QuicConnection::SetNetworkTimeouts()`'s 1s local client
+  // deduction leaves room for a >= 1s keep-alive interval. If zero, the default
+  // QUIC idle network timeout is preserved (`ping_interval` must also be zero).
+  base::TimeDelta idle_timeout;
+
+  // Interval between keep-alive PINGs, counted from the last ping. Must be zero
+  // or `>= 1s` and finite (`QuicPingManager` schedules keep-alive alarms at 1s
+  // granularity). When `idle_timeout` is positive, the effective ping interval
+  // (`ping_interval` if positive, or QUIC's default `kPingTimeoutSecs` when
+  // zero) must be strictly less than `idle_timeout - 1s` so the ping alarm
+  // fires before the client's local idle detector alarm.
+  base::TimeDelta ping_interval;
 
   // Enables the connection keep alive mechanism to periodically send PING
   // to the server when there are no active requests.
   bool enable_connection_keep_alive = false;
+
+  // Client-side initial RTT to configure locally on the QUIC connection before
+  // any RTT samples are received, used only when no cached SRTT, 2G/3G
+  // estimate, or explicit handshake RTT is already configured (and not sent in
+  // the `IRTT` transport parameter to the server). This controls the client's
+  // initial Probe Timeout (PTO) delay during the QUIC handshake
+  // (`3 * initial_rtt`). Must be non-negative and finite. If zero, the default
+  // initial RTT is used unchanged.
+  base::TimeDelta initial_rtt;
 
   // The QUIC connection options which will be sent to the server in order to
   // enable certain QUIC features. This should be set using `QuicTag`s (32-bit

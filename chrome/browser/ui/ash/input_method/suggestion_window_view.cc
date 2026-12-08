@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "ash/strings/grit/ash_strings.h"
 #include "base/functional/bind.h"
 #include "base/i18n/number_formatting.h"
 #include "base/strings/utf_string_conversions.h"
@@ -16,12 +17,12 @@
 #include "chrome/browser/ui/ash/input_method/colors.h"
 #include "chrome/browser/ui/ash/input_method/completion_suggestion_view.h"
 #include "chrome/browser/ui/ash/input_method/suggestion_details.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -180,15 +181,18 @@ void SuggestionWindowView::OnThemeChanged() {
   // TODO(crbug.com/1099044): Update and use cros colors.
   learn_more_button_->SetImageModel(
       views::Button::ButtonState::STATE_NORMAL,
-      ui::ImageModel::FromVectorIcon(vector_icons::kSettingsOutlineIcon,
-                                     ui::kColorIconSecondary));
+      ui::ImageModel::FromVectorIcon(
+          features::IsRoundedIconsEnabled()
+              ? vector_icons::kSettingsIcon
+              : vector_icons::kSettingsOutlineOldIcon,
+          ui::kColorIconSecondary));
 }
 
 SuggestionWindowView::SuggestionWindowView(gfx::NativeView parent,
                                            AssistiveDelegate* delegate,
                                            Orientation orientation)
-    : delegate_(delegate) {
-  DCHECK(parent);
+    : delegate_(delegate->GetWeakPtr()) {
+  CHECK(parent, base::NotFatalUntil::M162);
   // AccessibleRole determines whether the content is announced on pop-up.
   // Inner content should not be announced when the window appears since this
   // is handled by AssistiveAccessibilityView to announce a custom string.
@@ -197,12 +201,10 @@ SuggestionWindowView::SuggestionWindowView(gfx::NativeView parent,
   SetCanActivate(false);
   set_parent_window(parent);
   set_margins(gfx::Insets());
-  set_adjust_if_offscreen(true);
 
   completion_view_ = AddChildView(
       std::make_unique<CompletionSuggestionView>(base::BindRepeating(
-          &AssistiveDelegate::AssistiveWindowButtonClicked,
-          base::Unretained(delegate_),
+          &AssistiveDelegate::AssistiveWindowButtonClicked, delegate_,
           AssistiveWindowButton{.id = ui::ime::ButtonId::kSuggestion,
                                 .suggestion_index = 0})));
   completion_view_->SetVisible(false);
@@ -220,10 +222,13 @@ SuggestionWindowView::SuggestionWindowView(gfx::NativeView parent,
   setting_link_->SetFontList(gfx::FontList({kFontStyle}, gfx::Font::ITALIC,
                                            kSettingLinkFontSize,
                                            gfx::Font::Weight::NORMAL));
-  const auto on_setting_link_clicked = [](AssistiveDelegate* delegate) {
-    delegate->AssistiveWindowButtonClicked(
-        {.id = ButtonId::kSmartInputsSettingLink});
-  };
+  const auto on_setting_link_clicked =
+      [](const base::WeakPtr<AssistiveDelegate>& delegate) {
+        if (delegate) {
+          delegate->AssistiveWindowButtonClicked(
+              {.id = ButtonId::kSmartInputsSettingLink});
+        }
+      };
   setting_link_->SetCallback(
       base::BindRepeating(on_setting_link_clicked, delegate_));
   setting_link_->SetVisible(false);
@@ -249,8 +254,10 @@ SuggestionWindowView::SuggestionWindowView(gfx::NativeView parent,
 SuggestionWindowView::~SuggestionWindowView() = default;
 
 void SuggestionWindowView::LearnMoreClicked() {
-  delegate_->AssistiveWindowButtonClicked(AssistiveWindowButton{
-      .id = ui::ime::ButtonId::kLearnMore, .window_type = type_});
+  if (delegate_) {
+    delegate_->AssistiveWindowButtonClicked(AssistiveWindowButton{
+        .id = ui::ime::ButtonId::kLearnMore, .window_type = type_});
+  }
 }
 
 raw_ptr<views::ImageButton> SuggestionWindowView::getLearnMoreButton() {
@@ -269,8 +276,7 @@ void SuggestionWindowView::ResizeCandidateArea(
     auto* const candidate = multiple_candidate_area_->AddChildView(
         std::make_unique<IndexedSuggestionCandidateButton>(
             base::BindRepeating(
-                &AssistiveDelegate::AssistiveWindowButtonClicked,
-                base::Unretained(delegate_),
+                &AssistiveDelegate::AssistiveWindowButtonClicked, delegate_,
                 AssistiveWindowButton{.id = ui::ime::ButtonId::kSuggestion,
                                       .suggestion_index = index}),
             /* candidate_text=*/new_candidates[index],
@@ -321,8 +327,6 @@ void SuggestionWindowView::Reorient(Orientation orientation,
 void SuggestionWindowView::MakeVisible() {
   multiple_candidate_area_->SetVisible(true);
   SizeToContents();
-  // Docs can put the cursor offscreen - force it onscreen.
-  GetWidget()->SetBoundsConstrained(GetBubbleBounds());
 }
 
 void SuggestionWindowView::SetCandidateHighlighted(

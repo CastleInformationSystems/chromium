@@ -9,6 +9,7 @@ import android.content.Intent;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.MediumTest;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -20,7 +21,6 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.incognito.IncognitoDataTestUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.net.test.EmbeddedTestServerRule;
 
@@ -49,7 +49,12 @@ public class CustomTabActivityIncognitoMetricTest {
     @Before
     public void setUp() throws TimeoutException {
         mTestPage = mEmbeddedTestServerRule.getServer().getURL(TEST_PAGE);
-        IncognitoDataTestUtils.fireAndWaitForCctWarmup();
+        CustomTabsTestUtils.warmUpAndWait();
+    }
+
+    @After
+    public void tearDown() {
+        CustomTabsTestUtils.cleanupSessions();
     }
 
     private Intent createMinimalIncognitoCustomTabIntent() {
@@ -68,25 +73,6 @@ public class CustomTabActivityIncognitoMetricTest {
                         .expectBooleanRecord(IS_TRUSTED_UMA_KEY, true)
                         .build()) {
             Intent intent = createMinimalIncognitoCustomTabIntent();
-            mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
-        }
-    }
-
-    @Test
-    @MediumTest
-    public void recordsHistogram_ReaderMode_WithExtra() {
-        try (var ignored =
-                HistogramWatcher.newBuilder()
-                        .expectIntRecord(
-                                UMA_KEY,
-                                BrowserServicesIntentDataProvider.IncognitoCctCallerId.READER_MODE)
-                        .expectBooleanRecord(IS_TRUSTED_UMA_KEY, true)
-                        .build()) {
-            Intent intent = createMinimalIncognitoCustomTabIntent();
-            CustomTabIntentDataProvider.addReaderModeUiExtras(intent);
-            IncognitoCustomTabIntentDataProvider.addIncognitoExtrasForChromeFeatures(
-                    intent, BrowserServicesIntentDataProvider.IncognitoCctCallerId.READER_MODE);
-
             mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
         }
     }

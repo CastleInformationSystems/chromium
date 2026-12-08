@@ -23,6 +23,8 @@
 
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 
+#include "base/functional/bind.h"
+#include "base/task/single_thread_task_runner.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/loader/lcp_critical_path_predictor_util.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_image_bitmap_options.h"
@@ -34,18 +36,22 @@
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/dom/attribute.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
+#include "third_party/blink/renderer/core/dom/element_traversal.h"
+#include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
-#include "third_party/blink/renderer/core/frame/attribution_src_loader.h"
+#include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/cross_origin_attribute.h"
 #include "third_party/blink/renderer/core/html/forms/form_associated.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 #include "third_party/blink/renderer/core/html/html_dimension.h"
+#include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/html/html_image_fallback_helper.h"
 #include "third_party/blink/renderer/core/html/html_picture_element.h"
 #include "third_party/blink/renderer/core/html/html_source_element.h"
@@ -53,11 +59,15 @@
 #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
 #include "third_party/blink/renderer/core/html/parser/html_srcset_parser.h"
 #include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/image_replacement/document_image_replacements.h"
+#include "third_party/blink/renderer/core/image_replacement/image_replacement.h"
 #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
+#include "third_party/blink/renderer/core/inspector/inspector_audits_issue.h"
 #include "third_party/blink/renderer/core/layout/adjust_for_absolute_zoom.h"
 #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
 #include "third_party/blink/renderer/core/layout/layout_image.h"
+#include "third_party/blink/renderer/core/layout/layout_image_replacement.h"
 #include "third_party/blink/renderer/core/lcp_critical_path_predictor/element_locator.h"
 #include "third_party/blink/renderer/core/lcp_critical_path_predictor/lcp_critical_path_predictor.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource.h"
@@ -111,10 +121,10 @@ HTMLImageElement::HTMLImageElement(Document& document, bool created_by_parser)
       form_was_set_by_parser_(false),
       element_created_by_parser_(created_by_parser),
       is_fallback_image_(false),
-      is_legacy_format_or_unoptimized_image_(false),
       is_lcp_element_(false),
       is_auto_sized_(false),
-      is_predicted_lcp_element_(false) {
+      is_predicted_lcp_element_(false),
+      is_lazy_load_issue_reported_(false) {
   if (blink::LcppScriptObserverEnabled()) {
     if (LocalFrame* frame = document.GetFrame()) {
       if (LCPScriptObserver* script_observer = frame->GetScriptObserver()) {
@@ -139,7 +149,7 @@ void HTMLImageElement::Trace(Visitor* visitor) const {
 void HTMLImageElement::NotifyViewportChanged() {
   // Re-selecting the source URL in order to pick a more fitting resource
   // And update the image's intrinsic dimensions when the viewport changes.
-  // Picking of a better fitting resource is UA dependant, not spec required.
+  // Picking of a better fitting resource is UA dependent, not spec required.
   SelectSourceURL(ImageLoader::kUpdateSizeChanged);
 }
 
@@ -283,12 +293,22 @@ void HTMLImageElement::SetBestFitURLAndDPRFromImageCandidate(
   if (candidate_density >= 0)
     image_device_pixel_ratio_ = 1.0 / candidate_density;
 
-  bool intrinsic_sizing_viewport_dependant = false;
+  bool intrinsic_sizing_viewport_dependent = false;
   if (candidate.GetResourceWidth() > 0) {
-    intrinsic_sizing_viewport_dependant = true;
+    intrinsic_sizing_viewport_dependent = true;
     UseCounter::Count(GetDocument(), WebFeature::kSrcsetWDescriptor);
   } else if (!candidate.SrcOrigin()) {
+    if (RuntimeEnabledFeatures::ImageSrcsetReselectionEnabled()) {
+      intrinsic_sizing_viewport_dependent = true;
+    }
     UseCounter::Count(GetDocument(), WebFeature::kSrcsetXDescriptor);
+  } else if (RuntimeEnabledFeatures::
+                 ImageSrcsetReselectionForSrcCandidateEnabled() &&
+             !FastGetAttribute(html_names::kSrcsetAttr).empty()) {
+    // The src attribute won as the implicit 1x candidate among the srcset
+    // candidates. A device pixel ratio change (e.g. page zoom) can make one of
+    // the srcset candidates a better fit, so keep listening for changes.
+    intrinsic_sizing_viewport_dependent = true;
   }
 
   if (auto* layout_image = DynamicTo<LayoutImage>(GetLayoutObject())) {
@@ -298,7 +318,7 @@ void HTMLImageElement::SetBestFitURLAndDPRFromImageCandidate(
       layout_image->NaturalSizeChanged();
   }
 
-  if (intrinsic_sizing_viewport_dependant) {
+  if (intrinsic_sizing_viewport_dependent) {
     if (!listener_)
       listener_ = MakeGarbageCollected<ViewportChangeListener>(this);
 
@@ -363,6 +383,13 @@ void HTMLImageElement::ParseAttribute(
         (loading == LoadingAttributeValue::kAuto)) {
       GetDocument().UnobserveForLazyLoadedAutoSizedImg(this);
       GetImageLoader().LoadDeferredImage();
+      if (!base::FeatureList::IsEnabled(features::kSpeculativeImageDecodes) &&
+          GetDocument().View()) {
+        GetDocument().View()->UnregisterFromLifecycleNotifications(this);
+      }
+    } else if (loading == LoadingAttributeValue::kLazy && GetLayoutObject() &&
+               GetDocument().View()) {
+      GetDocument().View()->RegisterForLifecycleNotifications(this);
     }
   } else if (name == html_names::kFetchpriorityAttr) {
     // We only need to keep track of usage here, as the communication of the
@@ -387,38 +414,18 @@ void HTMLImageElement::ParseAttribute(
       GetImageLoader().UpdateFromElement(
           ImageLoader::kUpdateIgnorePreviousError);
     }
-  } else if (name == html_names::kAttributionsrcAttr) {
-    LocalDOMWindow* window = GetDocument().domWindow();
-    if (window && window->GetFrame()) {
-      // Copied from `ImageLoader::DoUpdateFromElement()`.
-      network::mojom::ReferrerPolicy referrer_policy =
-          network::mojom::ReferrerPolicy::kDefault;
-      AtomicString referrer_policy_attribute =
-          FastGetAttribute(html_names::kReferrerpolicyAttr);
-      if (!referrer_policy_attribute.IsNull()) {
-        SecurityPolicy::ReferrerPolicyFromString(
-            referrer_policy_attribute, kSupportReferrerPolicyLegacyKeywords,
-            &referrer_policy);
-      }
-      window->GetFrame()->GetAttributionSrcLoader()->Register(params.new_value,
-                                                              /*element=*/this,
-                                                              referrer_policy);
-    }
-  } else if (name == html_names::kSharedstoragewritableAttr &&
-             RuntimeEnabledFeatures::SharedStorageAPIEnabled(
-                 GetExecutionContext())) {
-    auto* execution_context = GetExecutionContext();
-    if (!execution_context || !execution_context->IsSecureContext()) {
-      GetDocument().AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
-          mojom::blink::ConsoleMessageSource::kOther,
-          mojom::blink::ConsoleMessageLevel::kError,
-          "sharedStorageWritable: sharedStorage operations are only available "
-          "in secure contexts."));
-    } else if (!params.new_value.IsNull()) {
-      UseCounter::Count(GetDocument(),
-                        WebFeature::kSharedStorageAPI_Image_Attribute);
-      Deprecation::CountDeprecation(
-          execution_context, mojom::blink::WebFeature::kSharedStorageAPIAll);
+  } else if ((name == html_names::kWidthAttr ||
+              name == html_names::kHeightAttr) &&
+             RuntimeEnabledFeatures::SrcsetTwoDimensionalSizesEnabled()) {
+    HTMLElement::ParseAttribute(params);
+    // The width and height attributes determine the dimension attribute aspect
+    // ratio used for source selection, so changing them is a relevant
+    // mutation: https://html.spec.whatwg.org/#relevant-mutations
+    if (params.reason != AttributeModificationReason::kByParser &&
+        !best_fit_image_url_.empty() &&
+        (FastHasAttribute(html_names::kSrcsetAttr) ||
+         IsA<HTMLPictureElement>(parentNode()))) {
+      SelectSourceURL(ImageLoader::kUpdateSizeChanged);
     }
   } else {
     HTMLElement::ParseAttribute(params);
@@ -465,6 +472,79 @@ bool HTMLImageElement::HasSizesAttribute() const {
   return FastHasAttribute(html_names::kSizesAttr);
 }
 
+bool HTMLImageElement::IsUrlInCandidateSet(const AtomicString& url) const {
+  if (url.empty()) {
+    return false;
+  }
+
+  const KURL target_kurl =
+      GetDocument().CompleteURL(StripLeadingAndTrailingHtmlSpaces(url));
+  if (!target_kurl.IsValid() || target_kurl.IsEmpty()) {
+    return false;
+  }
+
+  const AtomicString& src_attr = FastGetAttribute(html_names::kSrcAttr);
+  if (!src_attr.empty() &&
+      GetDocument().CompleteURL(StripLeadingAndTrailingHtmlSpaces(src_attr)) ==
+          target_kurl) {
+    return true;
+  }
+
+  Vector<ImageCandidate> candidates;
+  String img_srcset = FastGetAttribute(html_names::kSrcsetAttr);
+  if (!img_srcset.empty()) {
+    ParseImageCandidatesFromSrcsetAttribute(img_srcset, candidates,
+                                            &GetDocument());
+    for (const auto& candidate : candidates) {
+      if (GetDocument().CompleteURL(StripLeadingAndTrailingHtmlSpaces(
+              candidate.ToString())) == target_kurl) {
+        return true;
+      }
+    }
+  }
+
+  if (auto* picture_parent = DynamicTo<HTMLPictureElement>(parentNode())) {
+    for (HTMLSourceElement& source :
+         Traversal<HTMLSourceElement>::ChildrenOf(*picture_parent)) {
+      String source_srcset = source.FastGetAttribute(html_names::kSrcsetAttr);
+      if (source_srcset.empty()) {
+        continue;
+      }
+      candidates.clear();
+      ParseImageCandidatesFromSrcsetAttribute(source_srcset, candidates,
+                                              &GetDocument());
+      for (const auto& candidate : candidates) {
+        if (GetDocument().CompleteURL(StripLeadingAndTrailingHtmlSpaces(
+                candidate.ToString())) == target_kurl) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+// https://html.spec.whatwg.org/#dimension-attribute-aspect-ratio
+static std::optional<float> DimensionAttributeAspectRatio(
+    const Element& element) {
+  const AtomicString& width_attr =
+      element.FastGetAttribute(html_names::kWidthAttr);
+  const AtomicString& height_attr =
+      element.FastGetAttribute(html_names::kHeightAttr);
+  if (width_attr.IsNull() || height_attr.IsNull()) {
+    return std::nullopt;
+  }
+  HTMLDimension width;
+  HTMLDimension height;
+  if (!ParseDimensionValue(width_attr, width) || !width.IsAbsolute() ||
+      !ParseDimensionValue(height_attr, height) || !height.IsAbsolute() ||
+      width.Value() == 0 || height.Value() == 0) {
+    return std::nullopt;
+  }
+  return static_cast<float>(width.Value() / height.Value());
+}
+
 // http://picture.responsiveimages.org/#update-source-set
 ImageCandidate HTMLImageElement::FindBestFitImageFromPictureParent() {
   DCHECK(IsMainThread());
@@ -497,9 +577,20 @@ ImageCandidate HTMLImageElement::FindBestFitImageFromPictureParent() {
     if (!source->MediaQueryMatches())
       continue;
 
+    std::optional<float> default_aspect_ratio;
+    if (RuntimeEnabledFeatures::SrcsetTwoDimensionalSizesEnabled()) {
+      // Use the source's dimension attribute aspect ratio if it has a width or
+      // height attribute, and the img's otherwise.
+      bool source_has_dimension_attribute =
+          source->FastHasAttribute(html_names::kWidthAttr) ||
+          source->FastHasAttribute(html_names::kHeightAttr);
+      default_aspect_ratio = DimensionAttributeAspectRatio(
+          source_has_dimension_attribute ? static_cast<Element&>(*source)
+                                         : static_cast<Element&>(*this));
+    }
     ImageCandidate candidate = BestFitSourceForSrcsetAttribute(
-        GetDocument().DevicePixelRatio(), SourceSize(*source), srcset,
-        &GetDocument());
+        GetDocument().DevicePixelRatio(), SourceSize(*source),
+        default_aspect_ratio, srcset, &GetDocument());
     if (candidate.IsEmpty())
       continue;
     source_ = source;
@@ -518,11 +609,16 @@ LayoutObject* HTMLImageElement::CreateLayoutObject(const ComputedStyle& style) {
   switch (layout_disposition_) {
     case LayoutDisposition::kFallbackContent:
       return LayoutObject::CreateBlockFlowOrListItem(this, style);
+    case LayoutDisposition::kImageReplacement:
     case LayoutDisposition::kPrimaryContent: {
-      LayoutImage* image = MakeGarbageCollected<LayoutImage>(this);
+      LayoutImage* image =
+          layout_disposition_ == LayoutDisposition::kImageReplacement
+              ? MakeGarbageCollected<LayoutImageReplacement>(this)
+              : MakeGarbageCollected<LayoutImage>(this);
       image->SetImageResource(MakeGarbageCollected<LayoutImageResource>());
       image->SetImageDevicePixelRatio(image_device_pixel_ratio_);
-      if (base::FeatureList::IsEnabled(features::kSpeculativeImageDecodes)) {
+      if (base::FeatureList::IsEnabled(features::kSpeculativeImageDecodes) ||
+          HasLazyLoadingAttribute()) {
         GetDocument().View()->RegisterForLifecycleNotifications(this);
       }
       return image;
@@ -545,10 +641,22 @@ void HTMLImageElement::AttachLayoutTree(AttachContext& context) {
 
 Node::InsertionNotificationRequest HTMLImageElement::InsertedInto(
     ContainerNode& insertion_point) {
-  if (!form_was_set_by_parser_ ||
-      NodeTraversal::HighestAncestorOrSelf(insertion_point) !=
-          NodeTraversal::HighestAncestorOrSelf(*form_.Get()))
+  DCHECK(!form_was_set_by_parser_ || form_);
+  if (!form_was_set_by_parser_) {
     ResetFormOwner();
+  } else {
+    const Node& form_or_highest_ancestor =
+        NodeTraversal::HighestAncestorOrSelf(*this, /*limit=*/form_);
+    if (form_or_highest_ancestor != *form_) [[unlikely]] {
+      if (form_or_highest_ancestor ==
+          NodeTraversal::HighestAncestorOrSelf(*form_)) {
+        form_->DidAssociateNonDescendantByParser();
+      } else {
+        ResetFormOwner();
+      }
+    }
+  }
+
   if (listener_)
     GetDocument().GetMediaQueryMatcher().AddViewportListener(listener_);
   bool was_added_to_picture_parent = false;
@@ -609,10 +717,23 @@ void HTMLImageElement::RemovedFrom(ContainerNode& insertion_point) {
       was_removed_from_parent ? &insertion_point : parentNode());
   if (picture_parent) {
     picture_parent->RemoveListenerFromSourceChildren();
-    if (was_removed_from_parent)
+    if (was_removed_from_parent) {
       SelectSourceURL(ImageLoader::kUpdateIgnorePreviousError);
+    }
+  }
+  if (insertion_point.isConnected() &&
+      !GetDocument().StatePreservingAtomicMoveInProgress()) {
+    ResetImageReplacement();
+  }
+  if (GetDocument().View()) {
+    GetDocument().View()->UnregisterFromLifecycleNotifications(this);
   }
   HTMLElement::RemovedFrom(insertion_point);
+  // https://html.spec.whatwg.org/#last-auto-sizes-size is reset by the
+  // removing steps, which a state-preserving atomic move does not run.
+  if (!GetDocument().StatePreservingAtomicMoveInProgress()) {
+    last_auto_sizes_size_.reset();
+  }
 }
 
 unsigned HTMLImageElement::width() {
@@ -630,7 +751,7 @@ unsigned HTMLImageElement::width() {
       return width;
 
     // if the image is available, use its width
-    return GetImageLoader().AccessNaturalSize().width();
+    return GetImageLoader().DensityCorrectedNaturalSize(1).width();
   }
 
   return LayoutBoxWidth();
@@ -651,47 +772,45 @@ unsigned HTMLImageElement::height() {
       return height;
 
     // if the image is available, use its height
-    return GetImageLoader().AccessNaturalSize().height();
+    return GetImageLoader().DensityCorrectedNaturalSize(1).height();
   }
 
   return LayoutBoxHeight();
 }
 
-PhysicalSize HTMLImageElement::DensityCorrectedIntrinsicDimensions() const {
+gfx::Size HTMLImageElement::DensityCorrectedIntrinsicDimensions() const {
   ImageResourceContent* image_content = GetImageLoader().GetContent();
   if (!image_content || !image_content->HasImage())
-    return PhysicalSize();
+    return gfx::Size();
 
-  float pixel_density = image_device_pixel_ratio_;
+  float inverse_pixel_density = image_device_pixel_ratio_;
   if (image_content->HasDevicePixelRatioHeaderValue() &&
-      image_content->DevicePixelRatioHeaderValue() > 0)
-    pixel_density = 1 / image_content->DevicePixelRatioHeaderValue();
-
-  PhysicalSize natural_size(GetImageLoader().AccessNaturalSize());
-  natural_size.Scale(pixel_density);
-  return natural_size;
+      image_content->DevicePixelRatioHeaderValue() > 0) {
+    inverse_pixel_density = 1 / image_content->DevicePixelRatioHeaderValue();
+  }
+  return GetImageLoader().DensityCorrectedNaturalSize(inverse_pixel_density);
 }
 
 unsigned HTMLImageElement::naturalWidth() const {
-  return DensityCorrectedIntrinsicDimensions().width.ToUnsigned();
+  return DensityCorrectedIntrinsicDimensions().width();
 }
 
 unsigned HTMLImageElement::naturalHeight() const {
-  return DensityCorrectedIntrinsicDimensions().height.ToUnsigned();
+  return DensityCorrectedIntrinsicDimensions().height();
 }
 
 unsigned HTMLImageElement::LayoutBoxWidth() const {
   LayoutBox* box = GetLayoutBox();
-  return box ? AdjustForAbsoluteZoom::AdjustLayoutUnit(box->ContentWidth(),
-                                                       *box)
+  return box ? AdjustForAbsoluteZoom::AdjustLayoutUnit(
+                   box->PhysicalContentBoxRect().Width(), *box)
                    .Round()
              : 0;
 }
 
 unsigned HTMLImageElement::LayoutBoxHeight() const {
   LayoutBox* box = GetLayoutBox();
-  return box ? AdjustForAbsoluteZoom::AdjustLayoutUnit(box->ContentHeight(),
-                                                       *box)
+  return box ? AdjustForAbsoluteZoom::AdjustLayoutUnit(
+                   box->PhysicalContentBoxRect().Height(), *box)
                    .Round()
              : 0;
 }
@@ -712,9 +831,10 @@ bool HTMLImageElement::AllowAutoSizes() const {
   // its sizes attribute's value is "auto" (ASCII case-insensitive),
   // or starts with "auto," (ASCII case-insensitive).
   //
-  // Since this is only used by SizesAttributeParser when sizes starts with
-  // "auto" is already, it's unnecessary to check it again here.
-  return HasLazyLoadingAttribute();
+  const AtomicString& sizes = FastGetAttribute(html_names::kSizesAttr);
+  return HasLazyLoadingAttribute() &&
+         (EqualIgnoringAsciiCase(sizes, "auto") ||
+          sizes.StartsWithIgnoringAsciiCase("auto,"));
 }
 
 const String& HTMLImageElement::currentSrc() const {
@@ -780,6 +900,22 @@ void HTMLImageElement::DidFinishLayout() {
       }
     }
   }
+  if (!is_lazy_load_issue_reported_ && HasLazyLoadingAttribute()) {
+    if (LayoutImage* layout_image = DynamicTo<LayoutImage>(GetLayoutObject())) {
+      if (layout_image->IsUnsizedImage() || LayoutBoxWidth() == 0 ||
+          LayoutBoxHeight() == 0) {
+        String url = currentSrc();
+        if (url.empty()) {
+          url = ImageSourceURL();
+        }
+        is_lazy_load_issue_reported_ = true;
+        AuditsIssue::ReportLazyLoadImageIssue(GetExecutionContext(), this, url);
+      }
+      if (!base::FeatureList::IsEnabled(features::kSpeculativeImageDecodes)) {
+        GetDocument().View()->UnregisterFromLifecycleNotifications(this);
+      }
+    }
+  }
 }
 
 bool HTMLImageElement::draggable() const {
@@ -803,8 +939,8 @@ int HTMLImageElement::x() const {
   if (!r)
     return 0;
 
-  PhysicalOffset abs_pos =
-      r->LocalToAbsolutePoint(PhysicalOffset(), kIgnoreTransforms);
+  PhysicalOffset abs_pos = r->LocalToAbsolutePoint(
+      PhysicalOffset(), {MapCoordinatesMode::kIgnoreTransforms});
   return abs_pos.left.ToInt();
 }
 
@@ -815,8 +951,8 @@ int HTMLImageElement::y() const {
   if (!r)
     return 0;
 
-  PhysicalOffset abs_pos =
-      r->LocalToAbsolutePoint(PhysicalOffset(), kIgnoreTransforms);
+  PhysicalOffset abs_pos = r->LocalToAbsolutePoint(
+      PhysicalOffset(), {MapCoordinatesMode::kIgnoreTransforms});
   return abs_pos.top.ToInt();
 }
 
@@ -831,15 +967,23 @@ bool HTMLImageElement::complete() const {
 }
 
 void HTMLImageElement::OnResize() {
-  if (is_auto_sized_ && HasLazyLoadingAttribute()) {
+  // Stopping being rendered (the observed size dropping to zero because the
+  // layout box went away) is not a relevant mutation:
+  // https://html.spec.whatwg.org/#relevant-mutations
+  if (is_auto_sized_ && HasLazyLoadingAttribute() && IsBeingRendered()) {
     SelectSourceURL(ImageLoader::kUpdateSizeChanged);
   }
 }
 
 void HTMLImageElement::DidMoveToNewDocument(Document& old_document) {
   GetImageLoader().ElementDidMoveToNewDocument();
+  ResetImageReplacement(&old_document);
   HTMLElement::DidMoveToNewDocument(old_document);
   SelectSourceURL(ImageLoader::kUpdateIgnorePreviousError);
+}
+
+HTMLMapElement* HTMLImageElement::GetImageMap() const {
+  return GetTreeScope().GetImageMap(FastGetAttribute(html_names::kUsemapAttr));
 }
 
 bool HTMLImageElement::IsServerMap() const {
@@ -876,8 +1020,8 @@ gfx::SizeF HTMLImageElement::DefaultDestinationSize(
   if (!image_content || !image_content->HasImage())
     return gfx::SizeF();
 
-  Image* image = image_content->GetImage();
-  if (auto* svg_image = DynamicTo<SVGImage>(image)) {
+  scoped_refptr<Image> image = image_content->GetImage();
+  if (auto* svg_image = DynamicTo<SVGImage>(image.get())) {
     const SVGImageViewInfo* view_info =
         SVGImageForContainer::CreateViewInfo(*svg_image, *this);
     return SVGImageForContainer::ConcreteObjectSize(*svg_image, view_info,
@@ -893,7 +1037,7 @@ gfx::SizeF HTMLImageElement::DefaultDestinationSize(
 
 struct SourceSizeValueResult {
   bool has_attribute{};
-  float value{};
+  TargetBoxSize value;
   bool is_auto{};
 };
 
@@ -955,13 +1099,13 @@ std::optional<float> HTMLImageElement::GetResourceWidth() const {
   const SourceSizeValueResult source_size_val_res =
       SourceSizeValue(element ? element : this, GetDocument());
   if (source_size_val_res.has_attribute) {
-    resource_width = source_size_val_res.value;
+    resource_width = source_size_val_res.value.width;
   }
 
   return resource_width;
 }
 
-float HTMLImageElement::SourceSize(Element& element) {
+TargetBoxSize HTMLImageElement::SourceSize(Element& element) {
   const SourceSizeValueResult source_size_val_res =
       SourceSizeValue(&element, GetDocument());
 
@@ -976,6 +1120,34 @@ float HTMLImageElement::SourceSize(Element& element) {
   return source_size_val_res.value;
 }
 
+TargetBoxSize HTMLImageElement::AutoSizesSize() const {
+  if (!RuntimeEnabledFeatures::SrcsetTwoDimensionalSizesEnabled()) {
+    return {static_cast<float>(LayoutBoxWidth())};
+  }
+  // https://html.spec.whatwg.org/#parsing-a-sizes-attribute
+  // Source selection maps the computed 'object-fit' to how the image is fit
+  // into the box; see SourceConcreteWidth().
+  const LayoutBox* box = GetLayoutBox();
+  return {static_cast<float>(LayoutBoxWidth()),
+          static_cast<float>(LayoutBoxHeight()),
+          box ? box->Style().GetObjectFit() : EObjectFit::kFill};
+}
+
+void HTMLImageElement::ObjectFitChanged() {
+  // A change in the computed 'object-fit' of an image that allows auto-sizes
+  // is a relevant mutation: https://html.spec.whatwg.org/#relevant-mutations
+  // This is called during style recalc, so re-run source selection in a task
+  // rather than synchronously.
+  if (!RuntimeEnabledFeatures::SrcsetTwoDimensionalSizesEnabled() ||
+      !is_auto_sized_ || !HasLazyLoadingAttribute()) {
+    return;
+  }
+  GetDocument()
+      .GetTaskRunner(TaskType::kDOMManipulation)
+      ->PostTask(FROM_HERE, BindOnce(&HTMLImageElement::OnResize,
+                                     WrapWeakPersistent(this)));
+}
+
 void HTMLImageElement::ForceReload() const {
   GetImageLoader().UpdateFromElement(ImageLoader::kUpdateForcedReload);
 }
@@ -988,11 +1160,14 @@ void HTMLImageElement::SelectSourceURL(
   HTMLSourceElement* old_source = source_;
   ImageCandidate candidate = FindBestFitImageFromPictureParent();
   if (candidate.IsEmpty()) {
-    const float source_size{SourceSize(*this)};
+    std::optional<float> default_aspect_ratio;
+    if (RuntimeEnabledFeatures::SrcsetTwoDimensionalSizesEnabled()) {
+      default_aspect_ratio = DimensionAttributeAspectRatio(*this);
+    }
 
     candidate = BestFitSourceForImageAttributes(
-        GetDocument().DevicePixelRatio(), source_size,
-        FastGetAttribute(html_names::kSrcAttr),
+        GetDocument().DevicePixelRatio(), SourceSize(*this),
+        default_aspect_ratio, FastGetAttribute(html_names::kSrcAttr),
         FastGetAttribute(html_names::kSrcsetAttr), &GetDocument());
   }
   if (old_source != source_)
@@ -1007,12 +1182,8 @@ void HTMLImageElement::SelectSourceURL(
   if (behavior != HTMLImageLoader::kUpdateSizeChanged ||
       best_fit_image_url_ != old_url) {
     GetImageLoader().UpdateFromElement(behavior);
+    ResetLayoutDisposition();
   }
-
-  if (GetImageLoader().ImageIsPotentiallyAvailable())
-    EnsurePrimaryContent();
-  else
-    EnsureCollapsedOrFallbackContent();
 }
 
 void HTMLImageElement::StartLoadingImageDocument(
@@ -1024,10 +1195,6 @@ void HTMLImageElement::StartLoadingImageDocument(
   // ImageLoader's PoV.
   GetImageLoader().SetImageDocumentContent(image_content);
   setAttribute(html_names::kSrcAttr, AtomicString(image_content->Url()));
-}
-
-void HTMLImageElement::DidAddUserAgentShadowRoot(ShadowRoot&) {
-  HTMLImageFallbackHelper::CreateAltTextShadowTree(*this);
 }
 
 void HTMLImageElement::EnsureFallbackForGeneratedContent() {
@@ -1055,19 +1222,54 @@ void HTMLImageElement::EnsurePrimaryContent() {
   SetLayoutDisposition(LayoutDisposition::kPrimaryContent);
 }
 
+void HTMLImageElement::ResetLayoutDisposition() {
+  // If the element has an image replacement, and the source URL hasn't changed
+  // since the image replacement was created, or the original source is still
+  // part of the picture's candidate set, then we don't need to reset the layout
+  // disposition.
+  if (HasImageReplacement()) {
+    if (DocumentImageReplacements* replacements =
+            DocumentImageReplacements::FromIfExists(GetDocument())) {
+      if (ImageReplacement* replacement =
+              replacements->GetImageReplacement(this)) {
+        if (replacement->OriginalImageSourceURL() == ImageSourceURL() ||
+            IsUrlInCandidateSet(replacement->OriginalImageSourceURL())) {
+          return;
+        }
+      }
+    }
+  }
+
+  if (GetImageLoader().ImageIsPotentiallyAvailable()) {
+    EnsurePrimaryContent();
+  } else {
+    EnsureCollapsedOrFallbackContent();
+  }
+}
+
+void HTMLImageElement::OnImageLoadComplete() {
+  if (DocumentImageReplacements* replacements =
+          DocumentImageReplacements::FromIfExists(GetDocument())) {
+    if (ImageReplacement* replacement =
+            replacements->GetImageReplacement(this)) {
+      if (replacement->ResumeReplacementAfterImageLoad()) {
+        // Replacement is now complete and the layout disposition is now
+        // kImageReplacement. We don't need to reset it, so we skip the call
+        // to ResetLayoutDisposition() below.
+        return;
+      }
+    }
+  }
+
+  ResetLayoutDisposition();
+}
+
 bool HTMLImageElement::IsCollapsed() const {
   return layout_disposition_ == LayoutDisposition::kCollapsed;
 }
 
-void HTMLImageElement::SetAutoSizesUsecounter() {
-  if (listener_ && HasLazyLoadingAttribute()) {
-    UseCounter::Count(
-        GetDocument(),
-        HasSizesAttribute()
-            ? WebFeature::kViewportDependentLazyLoadedImageWithSizesAttribute
-            : WebFeature::
-                  kViewportDependentLazyLoadedImageWithoutSizesAttribute);
-  }
+bool HTMLImageElement::IsPrimaryContent() const {
+  return layout_disposition_ == LayoutDisposition::kPrimaryContent;
 }
 
 void HTMLImageElement::SetLayoutDisposition(
@@ -1078,6 +1280,22 @@ void HTMLImageElement::SetLayoutDisposition(
 
   DCHECK(!GetDocument().InStyleRecalc());
 
+  if (HasImageReplacement()) {
+    CHECK_NE(layout_disposition, LayoutDisposition::kImageReplacement);
+    ImageReplacement::ResetImageReplacement(base::PassKey<HTMLImageElement>(),
+                                            *this, GetDocument());
+    if (RuntimeEnabledFeatures::UAImageReplacementAPIEnabled(
+            GetExecutionContext())) {
+      EnqueueEvent(*Event::Create(event_type_names::kUareplaceend),
+                   TaskType::kDOMManipulation);
+    }
+  }
+
+  if (ShadowRoot* shadow_root = UserAgentShadowRoot()) {
+    EventDispatchForbiddenScope::AllowUserAgentEvents allow_events;
+    shadow_root->RemoveChildren();
+  }
+
   layout_disposition_ = layout_disposition;
   if (layout_disposition == LayoutDisposition::kFallbackContent) {
     SetHasCustomStyleCallbacks();
@@ -1085,9 +1303,16 @@ void HTMLImageElement::SetLayoutDisposition(
     UnsetHasCustomStyleCallbacks();
   }
 
-  if (layout_disposition_ == LayoutDisposition::kFallbackContent) {
+  if (layout_disposition_ == LayoutDisposition::kFallbackContent ||
+      layout_disposition_ == LayoutDisposition::kImageReplacement) {
     EventDispatchForbiddenScope::AllowUserAgentEvents allow_events;
     EnsureUserAgentShadowRoot();
+    if (layout_disposition_ == LayoutDisposition::kImageReplacement) {
+      ImageReplacement::CreateImageReplacementShadowTree(
+          base::PassKey<HTMLImageElement>(), *this);
+    } else {
+      HTMLImageFallbackHelper::CreateAltTextShadowTree(*this);
+    }
   }
 
   // ComputedStyle depends on layout_disposition_. Trigger recalc.
@@ -1104,11 +1329,61 @@ void HTMLImageElement::AdjustStyle(ComputedStyleBuilder& builder) {
 }
 
 void HTMLImageElement::AssociateWith(HTMLFormElement* form) {
+  // InsertedInto() detects non-descendant parser associations, so this must
+  // happen before the element is inserted into any tree.
+  DCHECK(!parentNode());
+  DCHECK(!form_);
   if (form && form->isConnected()) {
     form_ = form;
     form_was_set_by_parser_ = true;
     form_->Associate(*this);
-    form_->DidAssociateByParser();
+  }
+}
+
+bool HTMLImageElement::replacedByUserAgent() const {
+  return HasImageReplacement();
+}
+
+bool HTMLImageElement::HasImageReplacement() const {
+  return layout_disposition_ == LayoutDisposition::kImageReplacement;
+}
+
+std::optional<FrameToken> HTMLImageElement::ReplacementFrameToken() const {
+  if (!HasImageReplacement()) {
+    return std::nullopt;
+  }
+  if (ShadowRoot* shadow_root = UserAgentShadowRoot()) {
+    if (auto* iframe = Traversal<HTMLIFrameElement>::FirstChild(*shadow_root)) {
+      if (Frame* frame = iframe->ContentFrame()) {
+        return frame->GetFrameToken();
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+void HTMLImageElement::ResetImageReplacement(Document* document) {
+  if (!document) {
+    document = &GetDocument();
+  }
+  if (!HasImageReplacement()) {
+    ImageReplacement::ResetImageReplacement(base::PassKey<HTMLImageElement>(),
+                                            *this, *document);
+  } else {
+    // We go back to displaying the primary content. There should be a valid
+    // image resource available (we wouldn't have started image replacement
+    // if the image had not loaded/if there was an error). This will also
+    // unregister the image replacement.
+    EnsurePrimaryContent();
+  }
+}
+
+void HTMLImageElement::StartImageReplacement() {
+  SetLayoutDisposition(LayoutDisposition::kImageReplacement);
+  if (RuntimeEnabledFeatures::UAImageReplacementAPIEnabled(
+          GetExecutionContext())) {
+    EnqueueEvent(*Event::Create(event_type_names::kUareplacestart),
+                 TaskType::kDOMManipulation);
   }
 }
 

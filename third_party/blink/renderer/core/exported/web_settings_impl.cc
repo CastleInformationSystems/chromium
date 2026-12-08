@@ -37,6 +37,7 @@
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/inspector/dev_tools_emulator.h"
 #include "third_party/blink/renderer/platform/graphics/deferred_image_decoder.h"
+#include "third_party/blink/renderer/platform/weborigin/kurl.h"
 
 namespace blink {
 
@@ -52,21 +53,10 @@ WebSettingsImpl::WebSettingsImpl(Settings* settings,
   DCHECK(settings);
 }
 
-void WebSettingsImpl::SetFromStrings(const WebString& name,
-                                     const WebString& value) {
-  settings_->SetFromStrings(name, value);
-}
-
-void WebSettingsImpl::SetStandardFontFamily(const WebString& font,
-                                            UScriptCode script) {
-  if (settings_->GetGenericFontFamilySettings().UpdateStandard(font, script))
-    settings_->NotifyGenericFontFamilyChange();
-}
-
-void WebSettingsImpl::SetFixedFontFamily(const WebString& font,
-                                         UScriptCode script) {
-  if (settings_->GetGenericFontFamilySettings().UpdateFixed(font, script))
-    settings_->NotifyGenericFontFamilyChange();
+void WebSettingsImpl::SetGenericFontFamily(GenericFontFamily family,
+                                           const WebString& font,
+                                           UScriptCode script) {
+  dev_tools_emulator_->SetGenericFontFamily(family, font, script);
 }
 
 void WebSettingsImpl::SetNetworkQuietTimeout(double timeout) {
@@ -85,42 +75,12 @@ void WebSettingsImpl::SetFullscreenSupported(bool enabled) {
   settings_->SetFullscreenSupported(enabled);
 }
 
-void WebSettingsImpl::SetSerifFontFamily(const WebString& font,
-                                         UScriptCode script) {
-  if (settings_->GetGenericFontFamilySettings().UpdateSerif(font, script))
-    settings_->NotifyGenericFontFamilyChange();
-}
-
-void WebSettingsImpl::SetSansSerifFontFamily(const WebString& font,
-                                             UScriptCode script) {
-  if (settings_->GetGenericFontFamilySettings().UpdateSansSerif(font, script))
-    settings_->NotifyGenericFontFamilyChange();
-}
-
-void WebSettingsImpl::SetCursiveFontFamily(const WebString& font,
-                                           UScriptCode script) {
-  if (settings_->GetGenericFontFamilySettings().UpdateCursive(font, script))
-    settings_->NotifyGenericFontFamilyChange();
-}
-
-void WebSettingsImpl::SetFantasyFontFamily(const WebString& font,
-                                           UScriptCode script) {
-  if (settings_->GetGenericFontFamilySettings().UpdateFantasy(font, script))
-    settings_->NotifyGenericFontFamilyChange();
-}
-
-void WebSettingsImpl::SetMathFontFamily(const WebString& font,
-                                        UScriptCode script) {
-  if (settings_->GetGenericFontFamilySettings().UpdateMath(font, script))
-    settings_->NotifyGenericFontFamilyChange();
-}
-
 void WebSettingsImpl::SetDefaultFontSize(int size) {
-  settings_->SetDefaultFontSize(size);
+  dev_tools_emulator_->SetDefaultFontSize(size);
 }
 
 void WebSettingsImpl::SetDefaultFixedFontSize(int size) {
-  settings_->SetDefaultFixedFontSize(size);
+  dev_tools_emulator_->SetDefaultFixedFontSize(size);
 }
 
 void WebSettingsImpl::SetDefaultVideoPosterURL(const WebString& url) {
@@ -136,8 +96,11 @@ void WebSettingsImpl::SetMinimumLogicalFontSize(int size) {
 }
 
 void WebSettingsImpl::SetAutoplayPolicy(mojom::blink::AutoplayPolicy policy) {
-  settings_->SetAutoplayPolicy(
-      static_cast<blink::AutoplayPolicy::Type>(policy));
+  SetAutoplayPolicy(static_cast<blink::AutoplayPolicy::Type>(policy));
+}
+
+void WebSettingsImpl::SetAutoplayPolicy(AutoplayPolicy::Type policy) {
+  settings_->SetAutoplayPolicy(policy);
 }
 
 void WebSettingsImpl::SetRequireTransientActivationForGetDisplayMedia(
@@ -157,8 +120,8 @@ void WebSettingsImpl::SetAutoZoomFocusedEditableToLegibleScale(
       auto_zoom_focused_editable_to_legible_scale;
 }
 
-void WebSettingsImpl::SetTextAutosizingEnabled(bool enabled) {
-  dev_tools_emulator_->SetTextAutosizingEnabled(enabled);
+void WebSettingsImpl::SetTextSizeAdjustEnabled(bool enabled) {
+  dev_tools_emulator_->SetTextSizeAdjustEnabled(enabled);
 }
 
 // TODO(pdr): Rename this OSTextScaleFactor.
@@ -183,15 +146,15 @@ void WebSettingsImpl::SetAccessibilityFontWeightAdjustment(int size) {
   settings_->SetAccessibilityFontWeightAdjustment(size);
 }
 
-void WebSettingsImpl::SetDeviceScaleAdjustment(float device_scale_adjustment) {
-  dev_tools_emulator_->SetDeviceScaleAdjustment(device_scale_adjustment);
-}
-
 void WebSettingsImpl::SetDefaultTextEncodingName(const WebString& encoding) {
   settings_->SetDefaultTextEncodingName((String)encoding);
 }
 
 void WebSettingsImpl::SetJavaScriptEnabled(bool enabled) {
+  SetScriptEnabled(enabled);
+}
+
+void WebSettingsImpl::SetScriptEnabled(bool enabled) {
   dev_tools_emulator_->SetScriptEnabled(enabled);
 }
 
@@ -328,8 +291,12 @@ void WebSettingsImpl::SetAllowScriptsToCloseWindows(bool allow) {
   settings_->SetAllowScriptsToCloseWindows(allow);
 }
 
-void WebSettingsImpl::SetAllowWindowFocusWithoutUserGesture(bool allow) {
-  settings_->SetAllowWindowFocusWithoutUserGesture(allow);
+void WebSettingsImpl::SetAllowUnrestrictedWindowFocus(bool allow) {
+  settings_->SetAllowUnrestrictedWindowFocus(allow);
+}
+
+void WebSettingsImpl::SetClipboardFocusExempt(bool exempt) {
+  settings_->SetClipboardFocusExempt(exempt);
 }
 
 void WebSettingsImpl::SetWideViewportQuirkEnabled(
@@ -429,7 +396,7 @@ void WebSettingsImpl::SetMainFrameClipsContent(bool enabled) {
 }
 
 void WebSettingsImpl::SetMaxTouchPoints(int max_touch_points) {
-  settings_->SetMaxTouchPoints(max_touch_points);
+  dev_tools_emulator_->SetMaxTouchPoints(max_touch_points);
 }
 
 void WebSettingsImpl::SetAllowUniversalAccessFromFileURLs(bool allow) {
@@ -486,6 +453,11 @@ void WebSettingsImpl::SetShowContextMenuOnMouseUp(bool enabled) {
 
 void WebSettingsImpl::SetEditingBehavior(
     mojom::blink::EditingBehavior behavior) {
+  SetEditingBehaviorType(behavior);
+}
+
+void WebSettingsImpl::SetEditingBehaviorType(
+    mojom::blink::EditingBehavior behavior) {
   settings_->SetEditingBehaviorType(behavior);
 }
 
@@ -527,6 +499,10 @@ void WebSettingsImpl::SetPresentationReceiver(bool enabled) {
 
 void WebSettingsImpl::SetHighlightAds(bool enabled) {
   settings_->SetHighlightAds(enabled);
+}
+
+void WebSettingsImpl::SetInspectorHighlightAds(bool enabled) {
+  settings_->SetInspectorHighlightAds(enabled);
 }
 
 void WebSettingsImpl::SetHyperlinkAuditingEnabled(bool enabled) {
@@ -579,6 +555,10 @@ void WebSettingsImpl::SetShouldClearDocumentBackground(bool enabled) {
 }
 
 void WebSettingsImpl::SetEnableScrollAnimator(bool enabled) {
+  SetScrollAnimatorEnabled(enabled);
+}
+
+void WebSettingsImpl::SetScrollAnimatorEnabled(bool enabled) {
   settings_->SetScrollAnimatorEnabled(enabled);
 }
 
@@ -622,6 +602,18 @@ void WebSettingsImpl::SetWebAppScope(const WebString& scope) {
   settings_->SetWebAppScope(scope);
 }
 
+void WebSettingsImpl::SetWebAppCustomManifestUrl(const WebURL& url) {
+  SetWebAppCustomManifestUrl(KURL(url).GetString());
+}
+
+void WebSettingsImpl::SetWebAppCustomManifestUrl(const String& url) {
+  settings_->SetWebAppCustomManifestUrl(url);
+}
+
+void WebSettingsImpl::SetIsInitialProfile(bool is_initial_profile) {
+  settings_->SetIsInitialProfile(is_initial_profile);
+}
+
 void WebSettingsImpl::SetPresentationRequiresUserGesture(bool required) {
   settings_->SetPresentationRequiresUserGesture(required);
 }
@@ -632,6 +624,10 @@ void WebSettingsImpl::SetEmbeddedMediaExperienceEnabled(bool enabled) {
 
 void WebSettingsImpl::SetImmersiveModeEnabled(bool enabled) {
   settings_->SetImmersiveModeEnabled(enabled);
+}
+
+void WebSettingsImpl::SetImmersiveVideoPlaybackEnabled(bool enabled) {
+  settings_->SetImmersiveVideoPlaybackEnabled(enabled);
 }
 
 void WebSettingsImpl::SetViewportEnabled(bool enabled) {
@@ -676,7 +672,11 @@ void WebSettingsImpl::SetSelectionIncludesAltImageText(bool enabled) {
 }
 
 void WebSettingsImpl::SetSelectionStrategy(SelectionStrategyType strategy) {
-  settings_->SetSelectionStrategy(static_cast<SelectionStrategy>(strategy));
+  SetSelectionStrategy(static_cast<SelectionStrategy>(strategy));
+}
+
+void WebSettingsImpl::SetSelectionStrategy(SelectionStrategy strategy) {
+  settings_->SetSelectionStrategy(strategy);
 }
 
 void WebSettingsImpl::SetSmartInsertDeleteEnabled(bool enabled) {
@@ -762,7 +762,7 @@ void WebSettingsImpl::SetLazyLoadingImageMarginPx4G(int distance_px) {
 }
 
 void WebSettingsImpl::SetForceDarkModeEnabled(bool enabled) {
-  settings_->SetForceDarkModeEnabled(enabled);
+  dev_tools_emulator_->SetForceDarkModeEnabled(enabled);
 }
 
 void WebSettingsImpl::SetInForcedColors(bool in_forced_colors) {
@@ -819,16 +819,127 @@ void WebSettingsImpl::SetModalContextMenu(bool is_available) {
   settings_->SetModalContextMenu(is_available);
 }
 
-void WebSettingsImpl::
-    SetRequireTransientActivationAndAuthorizationForSubAppsAPIs(
-        bool is_required) {
-  settings_->SetRequireTransientActivationAndAuthorizationForSubAppsAPI(
-      is_required);
-}
-
 void WebSettingsImpl::SetRootScrollbarThemeColor(
     std::optional<SkColor> theme_color) {
   settings_->SetRootScrollbarThemeColor(theme_color);
+}
+
+void WebSettingsImpl::SetBatterySaverEnabled(bool enabled) {
+  settings_->SetBatterySaverEnabled(enabled);
+}
+
+void WebSettingsImpl::SetPreloadingDisabled(bool disabled) {
+  settings_->SetPreloadingDisabled(disabled);
+}
+
+void WebSettingsImpl::SetXSLTDeprecationBannerSuppressed(bool suppressed) {
+  settings_->SetXSLTDeprecationBannerSuppressed(suppressed);
+}
+
+void WebSettingsImpl::SetAcceleratedCompositingEnabled(bool enabled) {
+  settings_->SetAcceleratedCompositingEnabled(enabled);
+}
+
+void WebSettingsImpl::SetAcceptLanguages(const String& accept_languages) {
+  settings_->SetAcceptLanguages(accept_languages);
+}
+
+void WebSettingsImpl::SetBypassCSP(bool bypass) {
+  settings_->SetBypassCSP(bypass);
+}
+
+void WebSettingsImpl::SetDisallowFetchForDocWrittenScriptsInMainFrame(
+    bool disallow) {
+  settings_->SetDisallowFetchForDocWrittenScriptsInMainFrame(disallow);
+}
+
+void WebSettingsImpl::
+    SetDisallowFetchForDocWrittenScriptsInMainFrameIfEffectively2G(
+        bool disallow) {
+  settings_->SetDisallowFetchForDocWrittenScriptsInMainFrameIfEffectively2G(
+      disallow);
+}
+
+void WebSettingsImpl::
+    SetDisallowFetchForDocWrittenScriptsInMainFrameOnSlowConnections(
+        bool disallow) {
+  settings_->SetDisallowFetchForDocWrittenScriptsInMainFrameOnSlowConnections(
+      disallow);
+}
+
+void WebSettingsImpl::SetDisplayModeOverride(mojom::blink::DisplayMode mode) {
+  settings_->SetDisplayModeOverride(mode);
+}
+
+void WebSettingsImpl::SetDoHtmlPreloadScanning(bool enabled) {
+  settings_->SetDoHtmlPreloadScanning(enabled);
+}
+
+void WebSettingsImpl::SetForceAndroidOverlayScrollbar(bool force) {
+  settings_->SetForceAndroidOverlayScrollbar(force);
+}
+
+void WebSettingsImpl::SetForceTouchEventFeatureDetectionForInspector(
+    bool force) {
+  settings_->SetForceTouchEventFeatureDetectionForInspector(force);
+}
+
+void WebSettingsImpl::SetLogDnsPrefetchAndPreconnect(bool enabled) {
+  settings_->SetLogDnsPrefetchAndPreconnect(enabled);
+}
+
+void WebSettingsImpl::SetLogPreload(bool enabled) {
+  settings_->SetLogPreload(enabled);
+}
+
+void WebSettingsImpl::SetMediaTypeOverride(const String& media_type) {
+  settings_->SetMediaTypeOverride(media_type);
+}
+
+void WebSettingsImpl::SetMultiTargetTapNotificationEnabled(bool enabled) {
+  settings_->SetMultiTargetTapNotificationEnabled(enabled);
+}
+
+void WebSettingsImpl::SetNavigateOnDragDrop(bool enabled) {
+  settings_->SetNavigateOnDragDrop(enabled);
+}
+
+void WebSettingsImpl::SetNavigatorPlatformOverride(const String& platform) {
+  settings_->SetNavigatorPlatformOverride(platform);
+}
+
+void WebSettingsImpl::SetParserScriptingFlagPolicy(
+    ParserScriptingFlagPolicy policy) {
+  settings_->SetParserScriptingFlagPolicy(policy);
+}
+
+void WebSettingsImpl::SetPlaceRTLScrollbarsOnLeftSideInMainFrame(bool enabled) {
+  settings_->SetPlaceRTLScrollbarsOnLeftSideInMainFrame(enabled);
+}
+
+void WebSettingsImpl::SetPrintingMaximumShrinkFactor(float factor) {
+  settings_->SetPrintingMaximumShrinkFactor(factor);
+}
+
+void WebSettingsImpl::SetResizable(bool resizable) {
+  settings_->SetResizable(resizable);
+}
+
+void WebSettingsImpl::SetStrictPowerfulFeatureRestrictions(bool enabled) {
+  settings_->SetStrictPowerfulFeatureRestrictions(enabled);
+}
+
+void WebSettingsImpl::SetTouchEditingEnabled(bool enabled) {
+  settings_->SetTouchEditingEnabled(enabled);
+}
+
+void WebSettingsImpl::SetUseAXMenuList(bool enabled) {
+  settings_->SetUseAXMenuList(enabled);
+}
+
+void WebSettingsImpl::SetWindowShowState(
+    ui::mojom::blink::WindowShowState state) {
+  settings_->SetWindowShowState(state);
 }
 
 }  // namespace blink

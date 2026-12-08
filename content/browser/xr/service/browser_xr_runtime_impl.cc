@@ -45,6 +45,8 @@ bool IsValidTransform(const gfx::Transform& transform) {
     // If testing with unexpectedly high values, catch on debug builds rather
     // than silently change data.  On release builds its better to be safe and
     // validate.
+    // CHECK-exclusion: See the above comment. Intentionally leveraging the
+    // nature of DCHECK.
     DCHECK(false);
     return false;
   }
@@ -102,6 +104,8 @@ device::mojom::XRViewPtr ValidateXRView(const device::mojom::XRView* view) {
   int kMinSize = 2;
   // DCHECK on debug builds to catch legitimate large sizes, but clamp on
   // release builds to ensure valid state.
+  // TODO(crbug.com/573926226): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_LT(view->viewport.width() + view->viewport.x(), kMaxSize);
   DCHECK_LT(view->viewport.height() + view->viewport.y(), kMaxSize);
   DCHECK_GT(view->viewport.width() + view->viewport.x(), kMinSize);
@@ -127,8 +131,6 @@ BrowserXRRuntimeImpl::BrowserXRRuntimeImpl(
 
   runtime_->ListenToDeviceChanges(receiver_.BindNewEndpointAndPassRemote());
 
-  // TODO(crbug.com/40662458): Convert this to a query for the client off of
-  // ContentBrowserClient once BrowserXRRuntimeImpl moves to content.
   auto* integration_client = GetXrIntegrationClient();
 
   if (integration_client) {
@@ -149,7 +151,7 @@ BrowserXRRuntimeImpl::~BrowserXRRuntimeImpl() {
   }
 
   if (install_finished_callback_) {
-    std::move(install_finished_callback_).Run(false);
+    std::move(install_finished_callback_).Run(XrInstallResult::kFailed);
   }
 }
 
@@ -270,7 +272,7 @@ void BrowserXRRuntimeImpl::OnServiceAdded(VRServiceImpl* service) {
 
 void BrowserXRRuntimeImpl::OnServiceRemoved(VRServiceImpl* service) {
   DVLOG(2) << __func__ << ": id=" << id_;
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M159);
   services_.erase(service);
   if (service == presenting_service_) {
     // Our presenting service is no longer valid, so we need to clear it before
@@ -300,9 +302,30 @@ void BrowserXRRuntimeImpl::ShutdownRuntime() {
   // session where the pending `StopImmersiveSession` callback happens after a
   // new session was granted and then kills the new session.
   immersive_session_controller_.set_disconnect_handler(base::DoNothing());
+  is_shutting_down_session_ = true;
   runtime_->ShutdownSession(
-      base::BindOnce(&BrowserXRRuntimeImpl::StopImmersiveSession,
+      base::BindOnce(&BrowserXRRuntimeImpl::OnShutdownSessionComplete,
                      weak_ptr_factory_.GetWeakPtr()));
+}
+
+void BrowserXRRuntimeImpl::OnShutdownSessionComplete() {
+  StopImmersiveSession();
+  is_shutting_down_session_ = false;
+  if (deferred_immersive_session_request_) {
+    std::move(deferred_immersive_session_request_).Run();
+  }
+}
+
+void BrowserXRRuntimeImpl::RunDeferredImmersiveSessionRequest(
+    base::WeakPtr<VRServiceImpl> service,
+    device::mojom::XRRuntimeSessionOptionsPtr options,
+    RequestSessionCallback callback) {
+  if (!service) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+  RequestImmersiveSession(service.get(), std::move(options),
+                          std::move(callback));
 }
 
 void BrowserXRRuntimeImpl::SetFramesThrottled(const VRServiceImpl* service,
@@ -323,6 +346,25 @@ void BrowserXRRuntimeImpl::RequestImmersiveSession(
     device::mojom::XRRuntimeSessionOptionsPtr options,
     RequestSessionCallback callback) {
   DVLOG(2) << __func__ << ": id=" << id_;
+  // The runtime can't start a session until it has shut down the previous one,
+  // e.g. when a page requests a session right after navigating away from a
+  // page that was presenting. Wait for the shutdown to finish.
+  if (is_shutting_down_session_) {
+    // VRServiceImpl rejects requests while another one is pending, but a
+    // request that passed that check before this one was deferred can still
+    // arrive.
+    if (deferred_immersive_session_request_) {
+      std::move(callback).Run(nullptr);
+      return;
+    }
+    // base::Unretained is safe because `this` owns the callback.
+    deferred_immersive_session_request_ = base::BindOnce(
+        &BrowserXRRuntimeImpl::RunDeferredImmersiveSessionRequest,
+        base::Unretained(this), service->GetWeakPtr(), std::move(options),
+        std::move(callback));
+    return;
+  }
+
   // base::Unretained is safe because we won't be called back after runtime_ is
   // destroyed.
   has_pending_immersive_session_request_ = true;
@@ -404,12 +446,12 @@ void BrowserXRRuntimeImpl::OnRequestSessionResult(
 
 void BrowserXRRuntimeImpl::EnsureInstalled(
     const content::GlobalRenderFrameHostId& frame_id,
-    base::OnceCallback<void(bool)> install_callback) {
+    base::OnceCallback<void(XrInstallResult)> install_callback) {
   DVLOG(2) << __func__;
 
   // If there's no install helper, then we can assume no install is needed.
   if (!install_helper_) {
-    std::move(install_callback).Run(true);
+    std::move(install_callback).Run(XrInstallResult::kSuccessAlreadyInstalled);
     return;
   }
 
@@ -417,7 +459,7 @@ void BrowserXRRuntimeImpl::EnsureInstalled(
   bool had_outstanding_callback = false;
   if (install_finished_callback_) {
     had_outstanding_callback = true;
-    std::move(install_finished_callback_).Run(false);
+    std::move(install_finished_callback_).Run(XrInstallResult::kFailed);
   }
 
   install_finished_callback_ = std::move(install_callback);
@@ -432,10 +474,10 @@ void BrowserXRRuntimeImpl::EnsureInstalled(
                                weak_ptr_factory_.GetWeakPtr()));
 }
 
-void BrowserXRRuntimeImpl::OnInstallFinished(bool succeeded) {
-  DCHECK(install_finished_callback_);
+void BrowserXRRuntimeImpl::OnInstallFinished(XrInstallResult result) {
+  CHECK(install_finished_callback_, base::NotFatalUntil::M159);
 
-  std::move(install_finished_callback_).Run(succeeded);
+  std::move(install_finished_callback_).Run(result);
 }
 
 void BrowserXRRuntimeImpl::OnImmersiveSessionError() {

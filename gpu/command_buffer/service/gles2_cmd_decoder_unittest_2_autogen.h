@@ -8,11 +8,6 @@
 //    clang-format -i -style=chromium filename
 // DO NOT EDIT!
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 // It is included by gles2_cmd_decoder_unittest_2.cc
 #ifndef GPU_COMMAND_BUFFER_SERVICE_GLES2_CMD_DECODER_UNITTEST_2_AUTOGEN_H_
 #define GPU_COMMAND_BUFFER_SERVICE_GLES2_CMD_DECODER_UNITTEST_2_AUTOGEN_H_
@@ -27,9 +22,10 @@ TEST_P(GLES2DecoderTest2, GetProgramInfoLogValidArgs) {
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   CommonDecoder::Bucket* bucket = decoder_->GetBucket(kBucketId);
   ASSERT_TRUE(bucket != nullptr);
-  EXPECT_EQ(strlen(kInfo) + 1, bucket->size());
-  EXPECT_EQ(0,
-            memcmp(bucket->GetData(0, bucket->size()), kInfo, bucket->size()));
+  const std::string_view info(kInfo);
+  ASSERT_EQ(info.size() + 1u, bucket->size());
+  EXPECT_EQ(base::as_string_view(bucket->GetDataAsByteSpan(0, info.size())),
+            info);
   EXPECT_EQ(GL_NO_ERROR, GetGLError());
 }
 
@@ -703,14 +699,14 @@ TEST_P(GLES2DecoderTest2, ShaderSourceBucketInvalidHeader) {
   const char* kSource[] = {kSource0};
   const char kValidStrEnd = 0;
   const GLsizei kCount = static_cast<GLsizei>(std::size(kSource));
-  const GLsizei kTests[] = {
+  const auto kTests = std::to_array<GLsizei>({
       kCount + 1,
       0,
       std::numeric_limits<GLsizei>::max(),
       -1,
-  };
-  for (size_t ii = 0; ii < std::size(kTests); ++ii) {
-    SetBucketAsCStrings(kBucketId, 1, kSource, kTests[ii], kValidStrEnd);
+  });
+  for (GLsizei test : kTests) {
+    SetBucketAsCStrings(kBucketId, 1, kSource, test, kValidStrEnd);
     cmds::ShaderSourceBucket cmd;
     cmd.Init(client_shader_id_, kBucketId);
     EXPECT_EQ(error::kInvalidArguments, ExecuteCmd(cmd));
@@ -909,14 +905,14 @@ TEST_P(GLES3DecoderTest2, TransformFeedbackVaryingsBucketInvalidHeader) {
   const char* kSource[] = {kSource0};
   const char kValidStrEnd = 0;
   const GLsizei kCount = static_cast<GLsizei>(std::size(kSource));
-  const GLsizei kTests[] = {
+  const auto kTests = std::to_array<GLsizei>({
       kCount + 1,
       0,
       std::numeric_limits<GLsizei>::max(),
       -1,
-  };
-  for (size_t ii = 0; ii < std::size(kTests); ++ii) {
-    SetBucketAsCStrings(kBucketId, 1, kSource, kTests[ii], kValidStrEnd);
+  });
+  for (GLsizei test : kTests) {
+    SetBucketAsCStrings(kBucketId, 1, kSource, test, kValidStrEnd);
     cmds::TransformFeedbackVaryingsBucket cmd;
     cmd.Init(client_program_id_, kBucketId, GL_INTERLEAVED_ATTRIBS);
     EXPECT_EQ(error::kInvalidArguments, ExecuteCmd(cmd));

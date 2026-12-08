@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "mojo/core/ipcz_driver/transport.h"
 
 #include <optional>
@@ -14,6 +9,7 @@
 #include <vector>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
@@ -36,6 +32,9 @@
 #include "third_party/ipcz/include/ipcz/ipcz.h"
 
 #if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
+#include "base/win/security_util.h"
 #include "base/win/win_util.h"
 #include "mojo/public/cpp/platform/platform_handle_security_util_win.h"
 #endif
@@ -57,10 +56,10 @@ namespace {
 // values from the sender's own process; or as valid values in the recipient's
 // process, already duplicated there by the sender.
 //
-// In general senders always send handles owned by the recipient if capable of
-// doing so. If sent handles are owned by the sender, they can only be decoded
-// if the recipient itself is sufficiently privileged and capable to duplicate
-// handles from the sending process.
+// Senders pre-duplicate handles into the recipient's process when they hold a
+// handle to that process and the recipient will accept them; otherwise handles
+// are sent as the sender's own, and can only be decoded if the recipient is
+// able to duplicate them out of the sending process. See SerializeObject().
 //
 // This enumeration indicates whether handle values encoded by a serialized
 // object belong to the sender or the recipient.
@@ -71,8 +70,8 @@ enum HandleOwner : uint8_t {
   kSender,
 
   // Encoded HANDLEs belong to the recipient's process. The recipient can use
-  // these handles as-is. Only brokers should be trusted to send handles that
-  // already belong to the recipient.
+  // these handles as-is, so it only accepts them from a peer at least as
+  // privileged as itself. See Transport::CanAcceptReceiverOwnedHandles().
   kRecipient,
 
   // For ValidateEnum().
@@ -191,7 +190,6 @@ bool EncodeHandle(PlatformHandle& handle,
 // INVALID_HANDLE_VALUE is one of the problematic handle values that a caller
 // might misinterpret.
 std::optional<PlatformHandle> DecodeHandle(HandleData data,
-                                           const base::Process& remote_process,
                                            HandleOwner handle_owner,
                                            Transport& from_transport) {
   const HANDLE handle = DataToHandle(data);
@@ -205,11 +203,10 @@ std::optional<PlatformHandle> DecodeHandle(HandleData data,
   }
 
   if (handle_owner == HandleOwner::kRecipient) {
-    if (from_transport.destination_type() != Transport::kBroker &&
-        !from_transport.is_peer_trusted() && !remote_process.is_current()) {
-      // Do not trust non-broker endpoints to send handles which already belong
-      // to us, unless the transport is explicitly marked as trustworthy (e.g.
-      // is connected to a known elevated process.)
+    // Senders can only duplicate handles into this (receiving) process if the
+    // sender is at least as privileged as this process; see
+    // Transport::CanAcceptReceiverOwnedHandles().
+    if (!from_transport.CanAcceptReceiverOwnedHandles()) {
       return std::nullopt;
     }
     // Verify that this is a handle to a valid object. We do not yet know the
@@ -221,6 +218,7 @@ std::optional<PlatformHandle> DecodeHandle(HandleData data,
     return PlatformHandle(base::win::ScopedHandle(handle));
   }
 
+  const base::Process& remote_process = from_transport.remote_process();
   if (!remote_process.IsValid()) {
     return std::nullopt;
   }
@@ -232,6 +230,26 @@ std::optional<PlatformHandle> DecodeHandle(HandleData data,
     return std::nullopt;
   }
   return PlatformHandle(base::win::ScopedHandle(local_dupe));
+}
+
+// Returns true if `handle` is a named pipe end and is the only open handle to
+// its underlying kernel file object, in any process.
+//
+// On Windows, I/O completion port association is a property of the file
+// object rather than of any one handle to it. A Channel registers its handle
+// with this process's I/O completion port, so it must only adopt pipe ends on
+// which nothing outside this process can start I/O. Once ours is the only
+// handle, no less privileged process can obtain another: opening a pipe by
+// name creates a new file object, and duplicating a handle out of this process
+// requires PROCESS_DUP_HANDLE access to it.
+//
+// I/O which was already pending on the pipe end when it was handed over is not
+// covered: it can still complete later, even after the Channel is destroyed.
+// ChannelWin ignores such completions; see ChannelWinIOHandler in
+// channel_win.cc.
+bool IsExclusivelyOwnedPipe(HANDLE handle) {
+  return base::win::GetObjectHandleCount(handle) == 1u &&
+         ::GetNamedPipeInfo(handle, nullptr, nullptr, nullptr, nullptr);
 }
 #endif  // BUILDFLAG(IS_WIN)
 
@@ -478,21 +496,29 @@ IpczResult Transport::SerializeObject(ObjectBase& object,
   header.reserved[1] = 0;
   header.reserved[2] = 0;
 
+  // Windows has no built-in mechanism to carry handles over IPC, so one side
+  // must explicitly duplicate them into the other's process. That should be the
+  // more privileged side, which may be the sender or the receiver depending on
+  // topology. A broker, or a sender trusted by its peer, duplicates handles
+  // into the receiver before sending (kRecipient). Otherwise, including when
+  // the peer is elevated, handles are sent as-is for the receiver to duplicate
+  // out of this process (kSender).
   const HandleOwner handle_owner =
-      remote_process_.IsValid() &&
+      remote_process_.IsValid() && !is_peer_elevated() &&
               (source_type() == kBroker || is_trusted_by_peer())
           ? HandleOwner::kRecipient
           : HandleOwner::kSender;
   header.handle_owner = handle_owner;
 
-  auto handle_data = base::span(reinterpret_cast<HandleData*>(&header + 1),
-                                object_num_handles);
-  auto object_data = base::span(reinterpret_cast<uint8_t*>(&header + 1) +
-                                    object_num_handles * sizeof(HandleData),
-                                object_num_bytes);
-#else
+  auto handle_data = UNSAFE_TODO(base::span(
+      reinterpret_cast<HandleData*>(&header + 1), object_num_handles));
   auto object_data =
-      base::span(reinterpret_cast<uint8_t*>(&header + 1), object_num_bytes);
+      UNSAFE_TODO(base::span(reinterpret_cast<uint8_t*>(&header + 1) +
+                                 object_num_handles * sizeof(HandleData),
+                             object_num_bytes));
+#else
+  auto object_data = UNSAFE_TODO(
+      base::span(reinterpret_cast<uint8_t*>(&header + 1), object_num_bytes));
 #endif
 
   // A small amount of stack storage is reserved to avoid heap allocation in the
@@ -509,7 +535,7 @@ IpczResult Transport::SerializeObject(ObjectBase& object,
     ok &= EncodeHandle(platform_handles[i], remote_process_, handle_owner,
                        handle_data[i], remote_process_trust());
 #else
-    handles[i] = TransmissiblePlatformHandle::ReleaseAsHandle(
+    UNSAFE_TODO(handles[i]) = TransmissiblePlatformHandle::ReleaseAsHandle(
         base::MakeRefCounted<TransmissiblePlatformHandle>(
             std::move(platform_handles[i])));
 #endif
@@ -528,7 +554,8 @@ IpczResult Transport::DeserializeObject(
   const auto& header = *reinterpret_cast<const ObjectHeader*>(bytes.data());
   // Validate header fields.
   const uint32_t header_size = header.size;
-  if (header_size < sizeof(ObjectHeader) || header_size > bytes.size()) {
+  if (header_size < sizeof(ObjectHeader) || header_size > bytes.size() ||
+      header_size % 8 != 0) {
     return IPCZ_RESULT_INVALID_ARGUMENT;
   }
 #if BUILDFLAG(IS_WIN)
@@ -559,9 +586,9 @@ IpczResult Transport::DeserializeObject(
   }
 
   const size_t handle_data_size = num_handles * sizeof(HandleData);
-  auto handle_data = base::span(
+  auto handle_data = UNSAFE_TODO(base::span(
       reinterpret_cast<const HandleData*>(bytes.data() + header_size),
-      num_handles);
+      num_handles));
   auto object_data = bytes.subspan(header_size + handle_data_size);
 #else
   auto object_data = bytes.subspan(header_size);
@@ -574,7 +601,7 @@ IpczResult Transport::DeserializeObject(
   platform_handles.resize(num_handles);
   for (size_t i = 0; i < num_handles; ++i) {
 #if BUILDFLAG(IS_WIN)
-    auto h = DecodeHandle(handle_data[i], remote_process_, handle_owner, *this);
+    auto h = DecodeHandle(handle_data[i], handle_owner, *this);
     if (!h.has_value()) {
       return IPCZ_RESULT_INVALID_ARGUMENT;
     }
@@ -660,6 +687,13 @@ bool Transport::Serialize(Transport& transmitter,
   }
 
   CHECK(inactive_endpoint_.is_valid());
+#if BUILDFLAG(IS_MAC)
+  // A peer process requirement is enforced only when the endpoint is activated
+  // locally. Serializing (relaying) the endpoint to another process would drop
+  // the requirement and silently disable peer authentication, so refuse to
+  // relay a requirement-bearing endpoint instead of weakening it.
+  CHECK(!inactive_endpoint_.has_peer_process_requirement());
+#endif
   handles[0] = inactive_endpoint_.TakePlatformHandle();
   return true;
 }
@@ -673,37 +707,58 @@ scoped_refptr<Transport> Transport::Deserialize(
     return nullptr;
   }
 
-  base::Process process;
   const auto& header = *reinterpret_cast<const TransportHeader*>(data.data());
-#if BUILDFLAG(IS_WIN)
-  if (handles.size() >= 2) {
-    process = base::Process(handles[1].ReleaseHandle());
-  }
-#endif
   // Reject transports with out of range enum value in destination_type.
   if (!ValidateEnum(header.destination_type)) {
     return nullptr;
   }
 
-  const bool is_source_trusted = from_transport.is_peer_trusted() ||
-                                 from_transport.destination_type() == kBroker;
+  // A non-broker implicitly trusts its broker; otherwise the peer must be
+  // explicitly trusted. When both endpoints are brokers, the peer being a
+  // broker does not by itself confer any trust on this end. Additionally, an
+  // elevated endpoint does not trust a less-privileged peer (e.g. the broker
+  // which invited it) to vouch for other transports.
+  const bool is_source_at_least_as_privileged =
+      from_transport.is_source_trusted() && !from_transport.is_elevated();
 
   const bool is_new_peer_trusted = header.is_peer_trusted;
   const bool is_trusted_by_peer = header.is_trusted_by_peer;
 
-  if (is_new_peer_trusted && !is_source_trusted) {
+  if (is_new_peer_trusted && !is_source_at_least_as_privileged) {
     // Untrusted transports cannot send us trusted transports.
     return nullptr;
   }
 
-  if (header.destination_type == kBroker && !is_source_trusted) {
+  if (header.destination_type == kBroker && !is_source_at_least_as_privileged) {
     // Do not accept broker connections from untrusted transports.
     return nullptr;
   }
 
-  if (header.is_same_remote_process &&
-      from_transport.remote_process().IsValid()) {
-    process = from_transport.remote_process().Duplicate();
+#if BUILDFLAG(IS_WIN)
+  // A less privileged peer must hand over its pipe end outright. If it kept
+  // another handle to the same pipe end, it could keep generating completion
+  // packets for the Channel which adopts it. Transferring a handle closes the
+  // sender's copy, so the handle we now hold must be the only one.
+  if (!is_source_at_least_as_privileged &&
+      !IsExclusivelyOwnedPipe(handles[0].GetHandle().get())) {
+    return nullptr;
+  }
+#endif
+
+  // A peer may choose the new transport's remote process, by attaching a
+  // process handle or by claiming the process is its own. Honor either only if
+  // allowed; otherwise an attached handle is closed along with `handles`.
+  base::Process process;
+  if (from_transport.CanAcceptRemoteProcessFromPeer()) {
+#if BUILDFLAG(IS_WIN)
+    if (handles.size() >= 2) {
+      process = base::Process(handles[1].ReleaseHandle());
+    }
+#endif
+    if (header.is_same_remote_process &&
+        from_transport.remote_process().IsValid()) {
+      process = from_transport.remote_process().Duplicate();
+    }
   }
   auto transport =
       Create({.source = from_transport.source_type(),
@@ -712,6 +767,10 @@ scoped_refptr<Transport> Transport::Deserialize(
              from_transport.remote_process_trust());
   transport->set_is_peer_trusted(is_new_peer_trusted);
   transport->set_is_trusted_by_peer(is_trusted_by_peer);
+
+  // A transport adopted by an elevated endpoint is likewise elevated relative
+  // to its peer, which was introduced by a less-privileged node.
+  transport->set_is_elevated(from_transport.is_elevated());
 
   // Inherit the IO task used by the receiving Transport. Deserialized
   // transports are always adopted by the receiving node, and we want any given
@@ -730,7 +789,7 @@ void Transport::OnChannelMessage(
     size_t payload_size,
     std::vector<PlatformHandle> handles,
     scoped_refptr<ipcz_driver::Envelope> envelope) {
-  std::vector<IpczDriverHandle> driver_handles(handles.size());
+  absl::InlinedVector<IpczDriverHandle, 2> driver_handles(handles.size());
   for (size_t i = 0; i < handles.size(); ++i) {
     driver_handles[i] = TransmissiblePlatformHandle::ReleaseAsHandle(
         base::MakeRefCounted<TransmissiblePlatformHandle>(
@@ -768,11 +827,10 @@ void Transport::OnChannelDestroyed() {
 bool Transport::CanTransmitHandles() const {
 #if BUILDFLAG(IS_WIN)
   // On Windows, we can transmit handles only if at least one endpoint is a
-  // broker, or if we have a handle to the remote process, or if the both ends
-  // of the transport are held by the same process.
+  // broker, or if we have a handle to the remote process and are trusted by the
+  // peer.
   return destination_type() == kBroker || source_type() == kBroker ||
-         (remote_process_.IsValid() && is_trusted_by_peer()) ||
-         remote_process_.is_current();
+         (remote_process_.IsValid() && is_trusted_by_peer());
 #else
   return true;
 #endif

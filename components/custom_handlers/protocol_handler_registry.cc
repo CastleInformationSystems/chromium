@@ -64,9 +64,10 @@ GURL TranslateUrl(
 
 std::unique_ptr<ProtocolHandlerRegistry> ProtocolHandlerRegistry::Create(
     PrefService* prefs,
-    std::unique_ptr<Delegate> delegate) {
-  auto registry =
-      std::make_unique<ProtocolHandlerRegistry>(prefs, std::move(delegate));
+    std::unique_ptr<Delegate> delegate,
+    bool is_off_the_record) {
+  auto registry = std::make_unique<ProtocolHandlerRegistry>(
+      prefs, std::move(delegate), is_off_the_record);
 
   // If installing defaults, they must be installed prior calling
   // InitProtocolSettings.
@@ -79,33 +80,52 @@ std::unique_ptr<ProtocolHandlerRegistry> ProtocolHandlerRegistry::Create(
 
 ProtocolHandlerRegistry::ProtocolHandlerRegistry(
     PrefService* prefs,
-    std::unique_ptr<Delegate> delegate)
+    std::unique_ptr<Delegate> delegate,
+    bool is_off_the_record)
     : prefs_(prefs),
       delegate_(std::move(delegate)),
       enabled_(true),
       is_loading_(false),
-      is_loaded_(false) {}
+      is_loaded_(false),
+      is_off_the_record_(is_off_the_record) {}
+
+bool ProtocolHandlerRegistry::IsHandlerAccessible(
+    const ProtocolHandler& handler) const {
+  return !is_off_the_record_ || handler.is_allowed_in_incognito();
+}
+
+bool ProtocolHandlerRegistry::IsNoOpRegisterHandlerRequest(
+    const ProtocolHandler& handler) const {
+  if (handler.IsEmpty() || !CanSchemeBeOverridden(handler.protocol())) {
+    return true;
+  }
+
+  return !enabled() || IsRegistered(handler) || HasIgnoredEquivalent(handler);
+}
 
 bool ProtocolHandlerRegistry::SilentlyHandleRegisterHandlerRequest(
     const ProtocolHandler& handler) {
-  if (handler.IsEmpty() || !CanSchemeBeOverridden(handler.protocol()))
+  if (IsNoOpRegisterHandlerRequest(handler)) {
     return true;
+  }
 
-  if (!enabled() || IsRegistered(handler) || HasIgnoredEquivalent(handler))
-    return true;
-
-  if (AttemptReplace(handler))
-    return true;
-
-  return false;
+  return AttemptReplace(handler);
 }
 
 void ProtocolHandlerRegistry::OnAcceptRegisterProtocolHandler(
     const ProtocolHandler& handler) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  if (!RegisterProtocolHandler(handler, USER))
+  // A handler explicitly accepted in an incognito session is usable there.
+  // Extension handlers are exempt: their incognito access is governed by the
+  // extension's incognito permission toggle, not by where they're accepted.
+  ProtocolHandler effective_handler = handler;
+  if (is_off_the_record_ && !handler.IsExtensionHandler()) {
+    effective_handler.set_is_allowed_in_incognito(true);
+  }
+  if (!RegisterProtocolHandler(effective_handler, USER)) {
     return;
-  SetDefault(handler);
+  }
+  SetDefault(effective_handler);
   Save();
   NotifyChanged();
 }
@@ -121,32 +141,62 @@ void ProtocolHandlerRegistry::OnDenyRegisterProtocolHandler(
 void ProtocolHandlerRegistry::OnIgnoreRegisterProtocolHandler(
     const ProtocolHandler& handler) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  // The registered handlers are the ones allowed to handle the protocol, so a
+  // handler the user just refused must not stay among them: it would be
+  // offered in chrome://settings/handlers and be eligible for the promotion
+  // RemoveHandler() performs when the default handler goes away. The user may
+  // have accepted it first in the same bubble; removing it then hands the
+  // default back to the previous one.
+  //
+  // Remove before ignoring: RemoveHandler() short-circuits to
+  // RemoveIgnoredHandler() for handlers that are already ignored.
+  if (IsRegistered(handler)) {
+    RemoveHandler(handler, /*save=*/false);
+  }
   IgnoreProtocolHandler(handler, USER);
   Save();
   NotifyChanged();
 }
 
-static bool CanReplaceHandler(const ProtocolHandler& handler1,
-                              const ProtocolHandler& handler2) {
-  if (!handler1.IsSameOrigin(handler2)) {
+// Returns true if |new_handler|, which isn't registered yet, can silently
+// replace |registered_handler|.
+static bool CanReplaceHandler(const ProtocolHandler& new_handler,
+                              const ProtocolHandler& registered_handler) {
+  if (!new_handler.IsSameOrigin(registered_handler)) {
     return false;
   }
 
-  // Extension handlers must not override WebAPI or PWAs registrations.
-  if (handler1.IsExtensionHandler()) {
-    return handler2.IsExtensionHandler();
+  // A handler the user hasn't confirmed yet is waiting for their decision;
+  // replacing it silently would make that decision for them.
+  if (!registered_handler.is_confirmed()) {
+    return false;
   }
 
-  return true;
+  // Handlers belong to whoever registered them: the web origin, or the
+  // extension. Extension handlers must not override WebAPI or PWAs
+  // registrations, a web page must not take over an extension's handler (the
+  // replacement would outlive the extension), and an extension must not take
+  // over another extension's handler.
+  return new_handler.extension_id() == registered_handler.extension_id();
 }
 
 bool ProtocolHandlerRegistry::AttemptReplace(const ProtocolHandler& handler) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  ProtocolHandler old_default = GetHandlerFor(handler.protocol());
-  bool make_new_handler_default = CanReplaceHandler(handler, old_default);
+  // Callers treat a handler that is already registered as a no-op, see
+  // IsNoOpRegisterHandlerRequest().
+  CHECK(!IsRegistered(handler));
+  // Refuse destructive removals if the new handler isn't accessible. Only
+  // OnAcceptRegisterProtocolHandler auto-promotes the OTR flag; the silent
+  // path here must not.
+  if (!IsHandlerAccessible(handler)) {
+    return false;
+  }
   ProtocolHandlerList to_replace(GetReplacedHandlers(handler));
   if (to_replace.empty())
     return false;
+  // The new handler only becomes the default if it replaces the default.
+  bool make_new_handler_default = std::ranges::contains(
+      to_replace, GetHandlerForInternal(handler.protocol()));
   for (const auto& replaced_handler : to_replace) {
     RemoveHandler(replaced_handler);
   }
@@ -186,13 +236,15 @@ void ProtocolHandlerRegistry::ClearDefault(const std::string& scheme) {
 
 bool ProtocolHandlerRegistry::IsDefault(const ProtocolHandler& handler) const {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  return GetHandlerFor(handler.protocol()) == handler;
+  return GetHandlerForInternal(handler.protocol()) == handler;
 }
 
 void ProtocolHandlerRegistry::InstallPredefinedHandlers() {
   for (const auto& [scheme, handler] : url::GetPredefinedHandlerSchemes()) {
-    AddPredefinedHandler(
-        ProtocolHandler::CreateProtocolHandler(scheme, GURL(handler)));
+    ProtocolHandler ph =
+        ProtocolHandler::CreateProtocolHandler(scheme, GURL(handler));
+    ph.set_is_allowed_in_incognito(true);
+    AddPredefinedHandler(ph);
   }
 }
 
@@ -236,7 +288,7 @@ void ProtocolHandlerRegistry::InitProtocolSettings() {
 
 int ProtocolHandlerRegistry::GetHandlerIndex(std::string_view scheme) const {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  const ProtocolHandler& candidate = GetHandlerFor(scheme);
+  const ProtocolHandler& candidate = GetHandlerForInternal(scheme);
   if (candidate.IsEmpty())
     return -1;
   const ProtocolHandlerList* handlers = GetHandlerList(scheme);
@@ -417,15 +469,21 @@ void ProtocolHandlerRegistry::RemoveIgnoredHandler(
     NotifyChanged();
 }
 
+bool ProtocolHandlerRegistry::HasDefaultHandler(std::string_view scheme) const {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  return enabled_ && !GetHandlerForInternal(scheme).IsEmpty();
+}
+
 bool ProtocolHandlerRegistry::IsHandledProtocol(std::string_view scheme) const {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  return enabled_ && !GetHandlerFor(scheme).IsEmpty();
+  const ProtocolHandler& handler = GetHandlerFor(scheme);
+  return !handler.IsEmpty() && handler.is_confirmed();
 }
 
 void ProtocolHandlerRegistry::ConfirmProtocolHandler(std::string_view scheme,
                                                      bool save) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  ProtocolHandler handler = GetHandlerFor(scheme);
+  ProtocolHandler handler = GetHandlerForInternal(scheme);
   CHECK(handler.IsValid());
   if (handler.is_confirmed()) {
     return;
@@ -442,11 +500,15 @@ void ProtocolHandlerRegistry::ConfirmProtocolHandler(std::string_view scheme,
 
 bool ProtocolHandlerRegistry::IsProtocolHandlerConfirmed(
     std::string_view scheme) const {
-  DCHECK(IsHandledProtocol(scheme));
+  DCHECK(HasDefaultHandler(scheme));
+  return GetHandlerForInternal(scheme).is_confirmed();
+}
 
-  ProtocolHandler handler = GetHandlerFor(scheme);
-  DCHECK(handler.is_confirmed() || handler.IsExtensionHandler());
-  return handler.is_confirmed();
+bool ProtocolHandlerRegistry::ProtocolHandlerNeedsConfirmation(
+    std::string_view scheme) const {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  const ProtocolHandler& handler = GetHandlerFor(scheme);
+  return !handler.IsEmpty() && !handler.is_confirmed();
 }
 
 void ProtocolHandlerRegistry::RemoveHandler(const ProtocolHandler& handler,
@@ -476,7 +538,7 @@ void ProtocolHandlerRegistry::RemoveHandler(const ProtocolHandler& handler,
     }
   }
 
-  if (erase_success && !IsHandledProtocol(handler.protocol())) {
+  if (erase_success && !HasDefaultHandler(handler.protocol())) {
     delegate_->DeregisterExternalHandler(handler.protocol());
   }
   if (save) {
@@ -488,19 +550,33 @@ void ProtocolHandlerRegistry::RemoveHandler(const ProtocolHandler& handler,
 
 void ProtocolHandlerRegistry::RemoveDefaultHandler(std::string_view scheme) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  ProtocolHandler current_default = GetHandlerFor(scheme);
+  ProtocolHandler current_default = GetHandlerForInternal(scheme);
   if (!current_default.IsEmpty())
     RemoveHandler(current_default);
+}
+
+const ProtocolHandler& ProtocolHandlerRegistry::GetHandlerForInternal(
+    std::string_view scheme) const {
+  return LookupHandler(default_handlers_, scheme);
 }
 
 const ProtocolHandler& ProtocolHandlerRegistry::GetHandlerFor(
     std::string_view scheme) const {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  return LookupHandler(default_handlers_, scheme);
+  const ProtocolHandler& handler =
+      enabled_ ? GetHandlerForInternal(scheme)
+               : ProtocolHandler::EmptyProtocolHandler();
+  CHECK(handler.IsEmpty() || handler.is_confirmed() ||
+        handler.IsExtensionHandler());
+  CHECK(handler.IsEmpty() || IsHandlerAccessible(handler))
+      << "OTR registry storage invariant violated: insertion guard let a "
+         "disallowed handler through.";
+  return handler;
 }
 
 GURL ProtocolHandlerRegistry::Translate(const GURL& url) const {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK(IsHandledProtocol(url.scheme()));
   return TranslateUrl(default_handlers_, url);
 }
 
@@ -584,11 +660,9 @@ void ProtocolHandlerRegistry::Save() {
   if (!prefs_)
     return;
 
-  base::Value registered_protocol_handlers(EncodeRegisteredHandlers());
-  base::Value ignored_protocol_handlers(EncodeIgnoredHandlers());
-
-  prefs_->Set(prefs::kRegisteredProtocolHandlers, registered_protocol_handlers);
-  prefs_->Set(prefs::kIgnoredProtocolHandlers, ignored_protocol_handlers);
+  prefs_->SetList(prefs::kRegisteredProtocolHandlers,
+                  EncodeRegisteredHandlers());
+  prefs_->SetList(prefs::kIgnoredProtocolHandlers, EncodeIgnoredHandlers());
   prefs_->SetBoolean(prefs::kCustomHandlersEnabled, enabled_);
 }
 
@@ -697,6 +771,23 @@ bool ProtocolHandlerRegistry::RegisterProtocolHandler(
   // Ignore invalid handlers.
   if (!handler.IsValid())
     return false;
+
+  // Reject extension-privileged handlers that are not associated with an
+  // extension. All addition paths funnel through here (including handlers
+  // loaded from prefs), so enforcing it once drops orphaned handlers persisted
+  // by builds that predate recording the extension id, whose elevated
+  // privileges would otherwise survive the registering extension's removal.
+  if (!handler.IsAllowedExtensionHandler()) {
+    return false;
+  }
+
+  // OTR invariant: this registry only stores handlers usable in incognito.
+  // All addition paths funnel through here (including those loaded from prefs
+  // via the OverlayUserPrefStore), so enforcing the invariant once here lets
+  // read methods iterate storage without per-call filtering.
+  if (!IsHandlerAccessible(handler)) {
+    return false;
+  }
 
   ProtocolHandlerMultiMap& map =
       (source == POLICY) ? policy_protocol_handlers_ : user_protocol_handlers_;

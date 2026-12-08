@@ -9,6 +9,7 @@ import("//build/config/cast.gni")
 import("//build/config/features.gni")
 import("//build/config/linux/pkg_config.gni")
 import("//build/config/ui.gni")
+import("//media/gpu/args.gni")
 import("//media/media_options.gni")
 import("//testing/libfuzzer/fuzzer_test.gni")
 import("//testing/test.gni")
@@ -26,15 +27,14 @@ buildflag_header("media_buildflags") {
   header = "media_buildflags.h"
 
   flags = [
-    "ALLOW_OOP_VIDEO_DECODER=$allow_oop_video_decoder",
-    "ALLOW_HOSTING_OOP_VIDEO_DECODER=$allow_hosting_oop_video_decoder",
+    "ENABLE_OOP_VIDEO_DECODER=$enable_oop_video_decoder",
     "ALTERNATE_CDM_STORAGE_ID_KEY=\"$alternate_cdm_storage_id_key\"",
     "CHROME_WIDE_ECHO_CANCELLATION=$chrome_wide_echo_cancellation_supported",
     "SYSTEM_LOOPBACK_AS_AEC_REFERENCE=$system_loopback_as_aec_reference_supported",
     "ENABLE_PLATFORM_AC3_EAC3_AUDIO=$enable_platform_ac3_eac3_audio",
     "ENABLE_PLATFORM_AC4_AUDIO=$enable_platform_ac4_audio",
-    "ENABLE_CAST_AUDIO_RENDERER=$enable_cast_audio_renderer",
     "ENABLE_DAV1D_DECODER=$enable_dav1d_decoder",
+    "ENABLE_DAV2D_DECODER=$enable_dav2d_decoder",
     "ENABLE_AV1_DECODER=$enable_av1_decoder",
     "ENABLE_PLATFORM_DOLBY_VISION=$enable_platform_dolby_vision",
     "ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION=$enable_platform_encrypted_dolby_vision",
@@ -47,16 +47,22 @@ buildflag_header("media_buildflags") {
     "ENABLE_LIBRARY_CDMS=$enable_library_cdms",
     "ENABLE_LIBVPX=$media_use_libvpx",
     "ENABLE_LOGGING_OVERRIDE=$enable_logging_override",
+    "ENABLE_CDM_PROVISION_FETCHER=$enable_cdm_provision_fetcher",
     "ENABLE_MEDIA_DRM_STORAGE=$enable_media_drm_storage",
     "ENABLE_MEDIA_REMOTING=$enable_media_remoting",
     "ENABLE_MEDIA_REMOTING_RPC=$enable_media_remoting_rpc",
+    "ENABLE_MEDIA_REMOTING_REDIRECTION=$enable_media_remoting_redirection",
     "ENABLE_OPENH264=$media_use_openh264",
+    "ENABLE_RUST_OPENH264=$media_use_rust_openh264",
     "ENABLE_PASSTHROUGH_AUDIO_CODECS=$enable_passthrough_audio_codecs",
     "ENABLE_PLATFORM_DTS_AUDIO=$enable_platform_dts_audio",
+    "ENABLE_IAMF_TOOLS=$media_use_iamf_tools",
     "ENABLE_PLATFORM_IAMF_AUDIO=$enable_platform_iamf_audio",
     "ENABLE_PLATFORM_MPEG_H_AUDIO=$enable_platform_mpeg_h_audio",
     "ENABLE_MSE_MPEG2TS_STREAM_PARSER=$enable_mse_mpeg2ts_stream_parser",
-    "ENABLE_SYMPHONIA=$media_use_symphonia",
+    "ENABLE_SYMPHONIA_AUDIO_DECODER=$media_use_symphonia_decoder",
+    "ENABLE_SYMPHONIA_DEMUXER=$media_use_symphonia_demuxer",
+    "ENABLE_SYMPHONIA=$media_use_symphonia_decoder",
     "PLATFORM_HAS_OPTIONAL_HEVC_DECODE_SUPPORT=$platform_has_optional_hevc_decode_support",
     "PLATFORM_HAS_OPTIONAL_HEVC_ENCODE_SUPPORT=$platform_has_optional_hevc_encode_support",
     "USE_ARC_PROTECTED_MEDIA=$use_arc_protected_media",
@@ -120,10 +126,7 @@ config("subcomponent_config") {
     visibility += [ "//media/base/mac" ]
   }
   defines = [ "IS_MEDIA_IMPL" ]
-  configs = [
-    ":media_config",
-    "//build/config/compiler:wexit_time_destructors",
-  ]
+  configs = [ ":media_config" ]
 }
 
 component("media") {
@@ -167,14 +170,18 @@ source_set("test_support") {
     ":media",
     "//media/audio:test_support",
     "//media/base:test_support",
-    "//media/base/android:test_support",
     "//media/filters:test_support",
     "//media/formats:test_support",
+    "//media/gfx:test_support",
     "//media/mojo/services:test_support",
     "//media/parsers:test_support",
-    "//media/renderers:test_support",
     "//media/video:test_support",
   ]
+
+  if (is_android) {
+    # TODO(crbug.com/41237623): These files should not be in //media/base.
+    public_deps += [ "//media/base/android:test_support" ]
+  }
 }
 
 if (is_ios) {
@@ -189,6 +196,11 @@ if (is_ios) {
 test("media_unittests") {
   use_xvfb = use_xvfb_in_this_config
 
+  fuzztests = [ "ContainerNamesTest.DetermineContainerDoesNotCrash" ]
+  if (use_av1_hw_decoder && media_use_ffmpeg) {
+    fuzztests += [ "AV1DecoderFuzz.DecodeDoesNotCrash" ]
+  }
+
   deps = [
     "//media/audio:unit_tests",
     "//media/base:unit_tests",
@@ -197,6 +209,7 @@ test("media_unittests") {
     "//media/device_monitors:unit_tests",
     "//media/filters:unit_tests",
     "//media/formats:unit_tests",
+    "//media/gfx:unit_tests",
     "//media/gpu:unit_tests",
     "//media/mojo:unit_tests",
     "//media/muxers:unit_tests",
@@ -277,6 +290,7 @@ test("media_perftests") {
     "//media/base:perftests",
     "//media/filters:perftests",
     "//media/test:pipeline_integration_perftests",
+    "//media/webrtc:perftests",
     "//testing/gmock",
     "//testing/gtest",
     "//testing/perf",
@@ -327,7 +341,10 @@ if (media_use_ffmpeg && !is_android) {
 if (proprietary_codecs) {
   fuzzer_test("media_cenc_utils_fuzzer") {
     sources = [ "cdm/cenc_utils_fuzzertest.cc" ]
-    deps = [ ":media" ]
+    deps = [
+      ":media",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
+    ]
   }
 }
 
@@ -347,6 +364,7 @@ fuzzer_test("media_webm_muxer_fuzzer") {
   deps = [
     ":media",
     "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
     "//third_party/libwebm",
   ]
 }
@@ -357,6 +375,7 @@ fuzzer_test("cbcs_decryptor_fuzzer") {
     ":media",
     "//base",
     "//crypto",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
 }
 
@@ -366,6 +385,7 @@ fuzzer_test("cenc_decryptor_fuzzer") {
     ":media",
     "//base",
     "//crypto",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
 }
 
@@ -374,6 +394,7 @@ fuzzer_test("json_web_key_fuzzer") {
   deps = [
     ":media",
     "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
 }
 
@@ -383,6 +404,7 @@ if (proprietary_codecs) {
     deps = [
       ":media",
       "//base",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
     ]
   }
 
@@ -391,6 +413,7 @@ if (proprietary_codecs) {
     deps = [
       ":media",
       "//base",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
     ]
     libfuzzer_options = [ "max_len=500" ]
     dict = "test/mp4.dict"
@@ -403,6 +426,7 @@ if (enable_mse_mpeg2ts_stream_parser) {
     deps = [
       ":media",
       "//base",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
     ]
   }
 
@@ -411,6 +435,7 @@ if (enable_mse_mpeg2ts_stream_parser) {
     deps = [
       ":media",
       "//base",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
     ]
   }
 
@@ -419,6 +444,7 @@ if (enable_mse_mpeg2ts_stream_parser) {
     deps = [
       ":media",
       "//base",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
     ]
   }
 }

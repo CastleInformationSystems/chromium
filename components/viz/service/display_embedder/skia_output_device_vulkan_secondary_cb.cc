@@ -6,8 +6,8 @@
 
 #include <utility>
 
-#include "components/viz/common/gpu/vulkan_context_provider.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
+#include "gpu/command_buffer/service/vulkan_context_provider.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
 #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
@@ -21,7 +21,7 @@
 namespace viz {
 
 SkiaOutputDeviceVulkanSecondaryCB::SkiaOutputDeviceVulkanSecondaryCB(
-    VulkanContextProvider* context_provider,
+    gpu::VulkanContextProvider* context_provider,
     gpu::MemoryTracker* memory_tracker,
     DidSwapBufferCompleteCallback did_swap_buffer_complete_callback)
     : SkiaOutputDevice(context_provider->GetGrContext(),
@@ -98,27 +98,27 @@ SkCanvas* SkiaOutputDeviceVulkanSecondaryCB::GetCanvas(SkSurface* sk_surface) {
   return context_provider_->GetGrSecondaryCBDrawContext()->getCanvas();
 }
 
-GrSemaphoresSubmitted SkiaOutputDeviceVulkanSecondaryCB::Flush(
+bool SkiaOutputDeviceVulkanSecondaryCB::Flush(
     SkSurface* sk_surface,
-    VulkanContextProvider* vulkan_context_provider,
+    gpu::VulkanContextProvider* vk_context_provider,
     std::vector<GrBackendSemaphore> end_semaphores,
     base::OnceClosure on_finished) {
   DCHECK(!sk_surface);
-  DCHECK_EQ(context_provider_, vulkan_context_provider);
+  DCHECK_EQ(context_provider_, vk_context_provider);
 
   std::vector<VkSemaphore> vk_end_semaphores;
   for (const GrBackendSemaphore& gr_semaphore : end_semaphores) {
     vk_end_semaphores.push_back(
         GrBackendSemaphores::GetVkSemaphore(gr_semaphore));
   }
-  vulkan_context_provider->EnqueueSecondaryCBSemaphores(
+  vk_context_provider->EnqueueSecondaryCBSemaphores(
       std::move(vk_end_semaphores));
   if (on_finished) {
-    vulkan_context_provider->EnqueueSecondaryCBPostSubmitTask(
+    vk_context_provider->EnqueueSecondaryCBPostSubmitTask(
         std::move(on_finished));
   }
-  vulkan_context_provider->GetGrSecondaryCBDrawContext()->flush();
-  return GrSemaphoresSubmitted::kYes;
+
+  return vk_context_provider->GetGrSecondaryCBDrawContext()->flush().fSuccess;
 }
 
 bool SkiaOutputDeviceVulkanSecondaryCB::Wait(

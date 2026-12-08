@@ -13,10 +13,13 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/test/gtest_util.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "components/performance_manager/graph/graph_impl.h"
 #include "components/performance_manager/graph/page_node_impl.h"
+#include "components/performance_manager/public/features.h"
 #include "components/performance_manager/public/performance_manager.h"
 #include "components/performance_manager/test_support/decorators_utils.h"
 #include "components/performance_manager/test_support/performance_manager_test_harness.h"
@@ -55,10 +58,12 @@ class TestPageLiveStateObserver : public PageLiveStateObserver {
     kOnIsBeingMirroredChanged,
     kOnIsCapturingWindowChanged,
     kOnIsCapturingDisplayChanged,
+    kOnIsDiscardedChanged,
     kOnIsAutoDiscardableChanged,
     kOnIsActiveTabChanged,
     kOnIsPinnedTabChanged,
     kOnIsDevToolsOpenChanged,
+    kOnIsWithheldFromViewChanged,
     kOnUpdatedTitleOrFaviconInBackgroundChanged,
   };
 
@@ -103,6 +108,10 @@ class TestPageLiveStateObserver : public PageLiveStateObserver {
     latest_function_called_ = ObserverFunction::kOnIsCapturingDisplayChanged;
     page_node_passed_ = page_node;
   }
+  void OnIsDiscardedChanged(const PageNode* page_node) override {
+    latest_function_called_ = ObserverFunction::kOnIsDiscardedChanged;
+    page_node_passed_ = page_node;
+  }
   void OnIsAutoDiscardableChanged(const PageNode* page_node) override {
     latest_function_called_ = ObserverFunction::kOnIsAutoDiscardableChanged;
     page_node_passed_ = page_node;
@@ -119,6 +128,10 @@ class TestPageLiveStateObserver : public PageLiveStateObserver {
     latest_function_called_ = ObserverFunction::kOnIsDevToolsOpenChanged;
     page_node_passed_ = page_node;
   }
+  void OnIsWithheldFromViewChanged(const PageNode* page_node) override {
+    latest_function_called_ = ObserverFunction::kOnIsWithheldFromViewChanged;
+    page_node_passed_ = page_node;
+  }
   void OnUpdatedTitleOrFaviconInBackgroundChanged(
       const PageNode* page_node) override {
     latest_function_called_ =
@@ -131,6 +144,13 @@ class TestPageLiveStateObserver : public PageLiveStateObserver {
   }
 
   const PageNode* page_node_passed() const { return page_node_passed_; }
+
+  // Clears the recorded call so that a subsequent absence of notifications can
+  // be asserted.
+  void Reset() {
+    latest_function_called_ = ObserverFunction::kNone;
+    page_node_passed_ = nullptr;
+  }
 
  private:
   ObserverFunction latest_function_called_ = ObserverFunction::kNone;
@@ -187,6 +207,11 @@ class PageLiveStateDecoratorTest : public PerformanceManagerTestHarness {
     ASSERT_TRUE(observer_);
     EXPECT_EQ(expected_call, observer_->latest_function_called());
     EXPECT_EQ(page_node.get(), observer_->page_node_passed());
+  }
+
+  void ResetObserverExpectation() {
+    ASSERT_TRUE(observer_);
+    observer_->Reset();
   }
 
   void DeleteObservedWebContents() {
@@ -343,6 +368,8 @@ TEST_F(PageLiveStateDecoratorTest, SetIsDiscarded) {
       web_contents(), &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
       &PageLiveStateDecorator::Data::IsDiscarded, setter,
       /*default_state=*/false);
+  VerifyObserverExpectation(
+      TestPageLiveStateObserver::ObserverFunction::kOnIsDiscardedChanged);
 }
 
 TEST_F(PageLiveStateDecoratorTest, SetIsAutoDiscardable) {
@@ -425,6 +452,72 @@ TEST_F(PageLiveStateDecoratorTest, OnIsDevToolsOpenChanged) {
 
 #endif  // !BUILDFLAG(IS_ANDROID)
 
+TEST_F(PageLiveStateDecoratorTest, WithheldFromView) {
+  EXPECT_FALSE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+  testing::TestPageNodeProperty(
+      web_contents(), &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
+      &PageLiveStateDecorator::Data::IsWithheldFromView, false);
+
+  {
+    auto token = PageLiveStateDecorator::MarkWithheldFromView(web_contents());
+    EXPECT_TRUE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+    testing::TestPageNodeProperty(
+        web_contents(), &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
+        &PageLiveStateDecorator::Data::IsWithheldFromView, true);
+    VerifyObserverExpectation(TestPageLiveStateObserver::ObserverFunction::
+                                  kOnIsWithheldFromViewChanged);
+    ResetObserverExpectation();
+  }
+
+  EXPECT_FALSE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+  testing::TestPageNodeProperty(
+      web_contents(), &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
+      &PageLiveStateDecorator::Data::IsWithheldFromView, false);
+  VerifyObserverExpectation(TestPageLiveStateObserver::ObserverFunction::
+                                kOnIsWithheldFromViewChanged);
+}
+
+// A page is withheld by the single UI surface waiting to show it, so a second
+// overlapping token means two surfaces believe they own the same page.
+TEST_F(PageLiveStateDecoratorTest, OverlappingWithheldFromViewTokensCheck) {
+  auto token = PageLiveStateDecorator::MarkWithheldFromView(web_contents());
+  EXPECT_CHECK_DEATH(
+      { PageLiveStateDecorator::MarkWithheldFromView(web_contents()); });
+}
+
+// The token is independent of page visibility: a visible page can be withheld
+// from view, and becoming visible does not release the token.
+TEST_F(PageLiveStateDecoratorTest, WithheldFromViewIgnoresVisibility) {
+  base::WeakPtr<PageNode> node =
+      PerformanceManager::GetPrimaryPageNodeForWebContents(web_contents());
+  ASSERT_TRUE(node);
+  auto* node_impl = PageNodeImpl::FromNode(node.get());
+
+  node_impl->SetIsVisible(true);
+  auto token = PageLiveStateDecorator::MarkWithheldFromView(web_contents());
+  EXPECT_TRUE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+
+  node_impl->SetIsVisible(false);
+  EXPECT_TRUE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+
+  node_impl->SetIsVisible(true);
+  EXPECT_TRUE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+
+  token.reset();
+  EXPECT_FALSE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+}
+
+// A token that outlives the page it was taken on must be inert.
+TEST_F(PageLiveStateDecoratorTest, WithheldFromViewTokenOutlivingPageIsInert) {
+  auto token = PageLiveStateDecorator::MarkWithheldFromView(web_contents());
+  ASSERT_TRUE(PageLiveStateDecorator::IsWithheldFromView(web_contents()));
+
+  DeleteObservedWebContents();
+
+  // Must not crash.
+  token.reset();
+}
+
 TEST_F(PageLiveStateDecoratorTest, OnUpdatedTitleOrFaviconInBackgroundChanged) {
   EXPECT_FALSE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
       web_contents()));
@@ -444,6 +537,10 @@ TEST_F(PageLiveStateDecoratorTest, OnUpdatedTitleOrFaviconInBackgroundChanged) {
 }
 
 TEST_F(PageLiveStateDecoratorTest, UpdateTitleInBackground) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kUseLoadingStateToDetectBackgroundTitleOrFaviconUpdate);
+
   base::WeakPtr<PageNode> node =
       PerformanceManager::GetPrimaryPageNodeForWebContents(web_contents());
   ASSERT_TRUE(node);
@@ -460,7 +557,14 @@ TEST_F(PageLiveStateDecoratorTest, UpdateTitleInBackground) {
   EXPECT_FALSE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
       web_contents()));
 
+  // Updating the title while backgrounded does nothing until the page is fully
+  // loaded and quiescent.
   node_impl->SetIsVisible(false);
+  node_impl->SetLoadingState(PageNode::LoadingState::kLoadingNotStarted);
+  node_impl->OnTitleUpdated();
+  EXPECT_FALSE(data->UpdatedTitleOrFaviconInBackground());
+
+  node_impl->SetLoadingState(PageNode::LoadingState::kLoadedIdle);
   node_impl->OnTitleUpdated();
   EXPECT_TRUE(data->UpdatedTitleOrFaviconInBackground());
   EXPECT_TRUE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
@@ -468,6 +572,12 @@ TEST_F(PageLiveStateDecoratorTest, UpdateTitleInBackground) {
 }
 
 TEST_F(PageLiveStateDecoratorTest, UpdateFaviconInBackground) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {features::kUseLoadingStateToDetectBackgroundTitleOrFaviconUpdate,
+       features::kIgnoreMediaQueryFaviconUpdates},
+      {});
+
   base::WeakPtr<PageNode> node =
       PerformanceManager::GetPrimaryPageNodeForWebContents(web_contents());
   ASSERT_TRUE(node);
@@ -477,15 +587,66 @@ TEST_F(PageLiveStateDecoratorTest, UpdateFaviconInBackground) {
   EXPECT_FALSE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
       web_contents()));
 
+  using FaviconUpdateReason = blink::mojom::FaviconUpdateReason;
+
   // Updating the favicon while the node is visible does nothing.
   node_impl->SetIsVisible(true);
-  node_impl->OnFaviconUpdated();
+  node_impl->OnFaviconUpdated(FaviconUpdateReason::kLinkElementChange);
   EXPECT_FALSE(data->UpdatedTitleOrFaviconInBackground());
   EXPECT_FALSE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
       web_contents()));
 
+  // Updating the favicon while backgrounded does nothing until the page is
+  // fully loaded and quiescent.
   node_impl->SetIsVisible(false);
-  node_impl->OnFaviconUpdated();
+  node_impl->SetLoadingState(PageNode::LoadingState::kLoadingNotStarted);
+  node_impl->OnFaviconUpdated(FaviconUpdateReason::kLinkElementChange);
+  EXPECT_FALSE(data->UpdatedTitleOrFaviconInBackground());
+
+  // Media query changes (e.g. dark mode toggle) should never set the flag.
+  node_impl->SetLoadingState(PageNode::LoadingState::kLoadedIdle);
+  node_impl->OnFaviconUpdated(FaviconUpdateReason::kMediaQueryChange);
+  EXPECT_FALSE(data->UpdatedTitleOrFaviconInBackground());
+  EXPECT_FALSE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
+      web_contents()));
+
+  // Page load favicon updates set the flag.
+  node_impl->OnFaviconUpdated(FaviconUpdateReason::kPageLoad);
+  EXPECT_TRUE(data->UpdatedTitleOrFaviconInBackground());
+  EXPECT_TRUE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
+      web_contents()));
+
+  // Link element changes also set the flag.
+  data->SetUpdatedTitleOrFaviconInBackgroundForTesting(false);
+  node_impl->OnFaviconUpdated(FaviconUpdateReason::kLinkElementChange);
+  EXPECT_TRUE(data->UpdatedTitleOrFaviconInBackground());
+  EXPECT_TRUE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
+      web_contents()));
+
+  // The flag is not cleared when the page becomes visible again.
+  node_impl->SetIsVisible(true);
+  EXPECT_TRUE(data->UpdatedTitleOrFaviconInBackground());
+  EXPECT_TRUE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
+      web_contents()));
+}
+
+TEST_F(PageLiveStateDecoratorTest,
+       MediaQueryFaviconUpdatesRecordedWhenFeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kIgnoreMediaQueryFaviconUpdates);
+
+  base::WeakPtr<PageNode> node =
+      PerformanceManager::GetPrimaryPageNodeForWebContents(web_contents());
+  ASSERT_TRUE(node);
+  auto* node_impl = PageNodeImpl::FromNode(node.get());
+  auto* data = PageLiveStateDecorator::Data::GetOrCreateForPageNode(node.get());
+
+  node_impl->SetIsVisible(false);
+  node_impl->SetLoadingState(PageNode::LoadingState::kLoadedIdle);
+
+  node_impl->OnFaviconUpdated(
+      blink::mojom::FaviconUpdateReason::kMediaQueryChange);
   EXPECT_TRUE(data->UpdatedTitleOrFaviconInBackground());
   EXPECT_TRUE(PageLiveStateDecorator::UpdatedTitleOrFaviconInBackground(
       web_contents()));

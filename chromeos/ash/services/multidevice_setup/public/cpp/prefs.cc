@@ -123,7 +123,6 @@ bool IsFeatureAllowed(mojom::Feature feature, const PrefService* pref_service) {
 
     case mojom::Feature::kPhoneHubCameraRoll:
       return features::IsPhoneHubEnabled() &&
-             features::IsPhoneHubCameraRollEnabled() &&
              pref_service->GetBoolean(kPhoneHubCameraRollAllowedPrefName);
 
     case mojom::Feature::kPhoneHubNotifications:
@@ -139,8 +138,7 @@ bool IsFeatureAllowed(mojom::Feature feature, const PrefService* pref_service) {
              pref_service->GetBoolean(kWifiSyncAllowedPrefName);
 
     case mojom::Feature::kEche:
-      return features::IsEcheSWAEnabled() &&
-             pref_service->GetBoolean(kEcheAllowedPrefName);
+      return pref_service->GetBoolean(kEcheAllowedPrefName);
 
     default:
       NOTREACHED();

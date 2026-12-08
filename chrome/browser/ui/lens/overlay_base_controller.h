@@ -6,6 +6,7 @@
 #define CHROME_BROWSER_UI_LENS_OVERLAY_BASE_CONTROLLER_H_
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,15 +15,18 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "chrome/browser/ui/immersive/immersive_mode_controller.h"
 #include "chrome/browser/ui/lens/lens_overlay_blur_layer_delegate.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
-#include "chrome/browser/ui/views/frame/immersive_mode_controller.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_process_host_observer.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/color/color_id.h"
+#include "ui/gfx/geometry/insets.h"
+#include "ui/views/controls/webview/web_contents_delegate_views.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
@@ -32,17 +36,22 @@ namespace views {
 class WebView;
 }  // namespace views
 
+namespace gfx {
+struct VectorIcon;
+}  // namespace gfx
+
 class PrefService;
 
 // Manages all state associated with the overlay.
 // This class is not thread safe. It should only be used from the browser
 // thread.
-class OverlayBaseController : public content::WebContentsDelegate,
-                              public views::ViewObserver,
-                              public views::WidgetObserver,
-                              public content::RenderProcessHostObserver,
-                              public ImmersiveModeController::Observer,
-                              public content::WebContentsObserver {
+class OverlayBaseController
+    : public views::WebContentsDelegateViews<OverlayBaseController>,
+      public views::ViewObserver,
+      public views::WidgetObserver,
+      public content::RenderProcessHostObserver,
+      public ImmersiveModeController::Observer,
+      public content::WebContentsObserver {
  public:
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
 
@@ -120,9 +129,6 @@ class OverlayBaseController : public content::WebContentsDelegate,
   // this overlay controller.
   tabs::TabInterface* GetTabInterface();
 
-  // Called when the associated tab enters the foreground.
-  void TabForegrounded(tabs::TabInterface* tab);
-
   // Called when the associated tab will enter the background.
   void TabWillEnterBackground(tabs::TabInterface* tab);
 
@@ -156,6 +162,7 @@ class OverlayBaseController : public content::WebContentsDelegate,
   void RenderProcessExited(
       content::RenderProcessHost* host,
       const content::ChildProcessTerminationInfo& info) override;
+  void RenderProcessHostDestroyed(content::RenderProcessHost* host) override;
 
   // Called when the UI needs to create the view to show in the overlay.
   raw_ptr<views::View> CreateViewForOverlay();
@@ -175,7 +182,25 @@ class OverlayBaseController : public content::WebContentsDelegate,
   // exist.
   void SetOverlayWebViewOpacity(float opacity);
 
+  // Wraps `contents` in the overlay WebView.
+  std::unique_ptr<views::WebView> CreateOverlayWebView(
+      std::unique_ptr<content::WebContents> contents);
+
  protected:
+  // Creates the overlay WebContents and starts loading the WebUI.
+  std::unique_ptr<content::WebContents> CreateOverlayWebContents();
+
+  // Returns the subclass's prewarmed overlay WebContents, if it has one whose
+  // renderer has not crashed; otherwise nullptr. The overlay shows it in place
+  // of a newly created one.
+  virtual std::unique_ptr<content::WebContents>
+  TakePrewarmedOverlayWebContents();
+
+  // Shows the overlay and moves to `State::kStartingWebUI` if the screenshot is
+  // still being captured. Called once the screenshot is ready, or earlier by a
+  // subclass whose prewarmed WebUI can bind in parallel with the capture.
+  void MaybeStartOverlayWebUI();
+
   // Whether the side panel is showing.
   virtual bool IsResultsSidePanelShowing() = 0;
 
@@ -203,10 +228,10 @@ class OverlayBaseController : public content::WebContentsDelegate,
   virtual int GetToolResourceId() = 0;
 
   // Return the ID of the view we attach this overlay to.
-  virtual ui::ElementIdentifier GetViewContainerId() = 0;
+  virtual ui::ElementIdentifier GetViewContainerId() const = 0;
 
   // The side panel type.
-  virtual SidePanelEntry::PanelType GetSidePanelType() = 0;
+  virtual SidePanelType GetSidePanelType() = 0;
 
   // Whether the side panel should be closed if it doesn't match
   // the desired type.
@@ -234,6 +259,25 @@ class OverlayBaseController : public content::WebContentsDelegate,
   // Notification that the tab was foregrounded.
   virtual void NotifyTabWillEnterBackground() = 0;
 
+ public:
+  // Public as used by LensPreselectionBubble.
+  struct CancelButtonConfig {
+    ui::ColorId color;
+    gfx::Insets padding;
+    gfx::Insets bubble_margins;
+  };
+
+  struct PreselectionUIConfig {
+    int message_string_id = -1;
+    ui::ColorId bubble_background_color = ui::kUiColorsLast;
+    raw_ptr<const gfx::VectorIcon> icon = nullptr;
+    std::optional<CancelButtonConfig> cancel_button_config;
+  };
+
+ protected:
+  // Returns the resources for the preselection bubble.
+  virtual PreselectionUIConfig GetPreselectionBubbleConfig() = 0;
+
   // Returns if the overlay view can be shared between multiple tabs.
   virtual bool IsOverlayViewShared() const = 0;
 
@@ -251,6 +295,13 @@ class OverlayBaseController : public content::WebContentsDelegate,
   // on the live page. The callee should call `ReshowScreenshot` when the
   // screenshot is ready.
   virtual void ReshowOverlay();
+
+  // Show preselection toast bubble. Creates a preselection bubble if it does
+  // not exist.
+  virtual void ShowPreselectionBubble();
+
+  // Called when the associated tab enters the foreground.
+  virtual void TabForegrounded(tabs::TabInterface* tab);
 
   // This is callwed when the webUI acknowledges the intent to reshow the
   // overlay. Since it already is showing an old screenshot the opacity is set
@@ -306,8 +357,10 @@ class OverlayBaseController : public content::WebContentsDelegate,
   void ShowOverlay();
 
   // Hides the overlay view and restores input to the tab contents web view.
-  // This does not change any overlay state.
-  void HideOverlay();
+  // This does not change any overlay state. `entering_background` is true when
+  // the overlay is only being hidden because its tab is entering the
+  // background, in which case it is re-shown when the tab is foregrounded.
+  virtual void HideOverlay(bool entering_background);
 
   // Hides the overlay, but also sets the state to kHidden.
   void HideOverlayAndSetHiddenState();
@@ -316,10 +369,6 @@ class OverlayBaseController : public content::WebContentsDelegate,
   // is determined by checking if any of the children of the overlay view are
   // visible.
   void MaybeHideSharedOverlayView();
-
-  // Show preselection toast bubble. Creates a preselection bubble if it does
-  // not exist.
-  void ShowPreselectionBubble();
 
   // Closes the preselection bubble and reopens it. Used to prevent UI conflicts
   // between the preselection bubble and top chrome in fullscreen.
@@ -331,6 +380,15 @@ class OverlayBaseController : public content::WebContentsDelegate,
 
   // Close the preselection bubble.
   void ClosePreselectionBubbleImpl();
+
+  // Returns the web view hosting the overlay WebUI if it exists.
+  views::WebView* GetOverlayWebView() const;
+
+  // Returns the host view that the overlay should be attached to. Can be null.
+  views::View* GetHostView() const;
+
+  // Detaches the overlay views and takes ownership to preserve state.
+  void PreserveOverlayViews();
 
   // content::WebContentsObserver:
   void PrimaryMainFrameRenderProcessGone(
@@ -378,6 +436,11 @@ class OverlayBaseController : public content::WebContentsDelegate,
                           ImmersiveModeController::Observer>
       immersive_mode_observer_{this};
 
+  // Observer to get notifications when the overlay's renderer process exits.
+  base::ScopedObservation<content::RenderProcessHost,
+                          content::RenderProcessHostObserver>
+      render_process_host_observation_{this};
+
   // Layer delegate that handles blurring the background behind the WebUI.
   std::unique_ptr<lens::LensOverlayBlurLayerDelegate>
       overlay_blur_layer_delegate_;
@@ -399,7 +462,7 @@ class OverlayBaseController : public content::WebContentsDelegate,
 
  private:
   // The anchor view to the preselection bubble. This anchor is an invisible
-  // sibling of the the `overlay_view_`, user to always keep the preselection
+  // sibling of the `overlay_view_`, user to always keep the preselection
   // bubble anchored to the top of the screen, while also maintaining focus
   // order.
   raw_ptr<views::View> preselection_widget_anchor_;
@@ -408,6 +471,12 @@ class OverlayBaseController : public content::WebContentsDelegate,
   // Used to observe the immersive mode pref on Mac, and the side panel
   // horizontal alignment pref.
   PrefChangeRegistrar pref_change_registrar_;
+
+  // Only used for the tab-scoped overlays. Holds the raw_ptr counterparts when
+  // the tab is backgrounded or hidden, preserving state.
+  std::unique_ptr<views::View> owned_preselection_widget_anchor_;
+  std::unique_ptr<views::View> owned_promo_anchor_;
+  std::unique_ptr<views::WebView> owned_overlay_web_view_;
 
   // --------------------Browser window scoped state: END---------------------
   // Must be the last member.

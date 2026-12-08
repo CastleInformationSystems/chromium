@@ -17,16 +17,13 @@ from .. import (
     any_list,
     any_string,
     any_string_or_null,
+    assert_bytes_value,
+    assert_cookie,
     assert_cookies,
     int_interval,
     number_interval,
     recursive_compare,
 )
-
-
-def assert_bytes_value(bytes_value):
-    assert bytes_value["type"] in ["string", "base64"]
-    any_string(bytes_value["value"])
 
 
 def assert_headers(event_headers, expected_headers):
@@ -92,8 +89,6 @@ def assert_request_data(request_data, expected_request, expected_time_range):
         request_data,
     )
 
-    for cookie in request_data["cookies"]:
-        assert_bytes_value(cookie["value"])
 
     if "cookies" in expected_request:
         assert_cookies(request_data["cookies"], expected_request["cookies"])
@@ -102,6 +97,10 @@ def assert_request_data(request_data, expected_request, expected_time_range):
         # We don't want to assert all headers and cookies, so we do a custom
         # assert for each and then delete it before using recursive_compare.
         del expected_request["cookies"]
+    else:
+        # Otherwise still check the cookies have the expected shape.
+        for cookie in request_data["cookies"]:
+            assert_cookie(cookie)
 
     for header in request_data["headers"]:
         assert_bytes_value(header["value"])
@@ -125,6 +124,7 @@ def assert_base_parameters(event, expected_event):
             "redirectCount": any_int,
             "request": any_dict,
             "timestamp": any_int,
+            **({"userContext": any_string_or_null} if "userContext" in event else {}),
         },
         event,
     )
@@ -159,6 +159,9 @@ def assert_base_parameters(event, expected_event):
             expected_event["request"],
             expected_event.get("timestamp"),
         )
+
+    if "userContext" in expected_event and "userContext" in event:
+        assert event["userContext"] == expected_event["userContext"]
 
 
 def assert_before_request_sent_event(event, expected_event):
@@ -308,9 +311,11 @@ def get_next_event_for_url(network_events, url):
     )
 
 
-# Array of status and status text expected to be available in network events
+# Array of status and status text expected to be available in network events.
+# 101 is an interim response for non-WebSocket requests and 407 triggers proxy
+# authentication, so fetch() cannot receive either of them as a final response
+# from an origin server: https://fetch.spec.whatwg.org/#http-network-fetch
 HTTP_STATUS_AND_STATUS_TEXT = [
-    (101, "Switching Protocols"),
     (200, "OK"),
     (201, "Created"),
     (202, "Accepted"),
@@ -331,7 +336,6 @@ HTTP_STATUS_AND_STATUS_TEXT = [
     (404, "Not Found"),
     (405, "Method Not Allowed"),
     (406, "Not Acceptable"),
-    (407, "Proxy Authentication Required"),
     (408, "Request Timeout"),
     (409, "Conflict"),
     (410, "Gone"),
@@ -396,12 +400,9 @@ PHASE_TO_EVENT_MAP = {
 
 expires_a_day_from_now = datetime.now(timezone.utc) + timedelta(days=1)
 expires_a_day_from_now_timestamp = int(expires_a_day_from_now.timestamp())
-# Bug 1916221, the parsed expiry can have a slightly different value than the
-# computed timestamp as Firefox tries to accommodate for the difference between
-# the server clock and the system clock.
 expires_interval = int_interval(
-    expires_a_day_from_now_timestamp - 1,
-    expires_a_day_from_now_timestamp + 1,
+    expires_a_day_from_now_timestamp - 5,
+    expires_a_day_from_now_timestamp + 5,
 )
 
 # Common parameters for Set-Cookie headers tests used for network interception

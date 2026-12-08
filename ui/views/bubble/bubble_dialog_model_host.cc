@@ -19,6 +19,7 @@
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
 #include "ui/base/ui_base_types.h"
+#include "ui/events/event.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/strings/grit/ui_strings.h"
@@ -32,6 +33,7 @@
 #include "ui/views/controls/combobox/combobox.h"
 #include "ui/views/controls/editable_combobox/editable_password_combobox.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/link.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/controls/separator.h"
 #include "ui/views/controls/styled_label.h"
@@ -44,6 +46,7 @@
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/window/dialog_client_view.h"
 
 namespace views {
 namespace {
@@ -53,7 +56,7 @@ constexpr int kScrollViewVerticalMargin = 2;
 
 BubbleDialogModelHost::FieldType GetFieldTypeForField(
     ui::DialogModelField* field) {
-  DCHECK(field);
+  CHECK(field, base::NotFatalUntil::M163);
   switch (field->type()) {
     case ui::DialogModelField::kParagraph:
       return BubbleDialogModelHost::FieldType::kText;
@@ -223,7 +226,7 @@ class LayoutConsensusGroup {
   gfx::Size GetMaxPreferredSize(const SizeBounds& available_size) const {
     gfx::Size size;
     for (View* child : children_) {
-      DCHECK_EQ(1u, child->children().size());
+      CHECK_EQ(1u, child->children().size(), base::NotFatalUntil::M163);
       size.SetToMax(
           child->children().front()->GetPreferredSize(available_size));
     }
@@ -234,7 +237,7 @@ class LayoutConsensusGroup {
   gfx::Size GetMaxMinimumSize() const {
     gfx::Size size;
     for (View* child : children_) {
-      DCHECK_EQ(1u, child->children().size());
+      CHECK_EQ(1u, child->children().size(), base::NotFatalUntil::M163);
       size.SetToMax(child->children().front()->GetMinimumSize());
     }
     return size;
@@ -261,7 +264,7 @@ class LayoutConsensusView : public View {
       const SizeBounds& available_size) const override {
     const gfx::Size group_preferred_size =
         group_->GetMaxPreferredSize(available_size);
-    DCHECK_EQ(1u, children().size());
+    CHECK_EQ(1u, children().size(), base::NotFatalUntil::M163);
     const gfx::Size child_preferred_size =
         children()[0]->GetPreferredSize(available_size);
     // TODO(pbos): This uses the max width, but could be configurable to use
@@ -272,7 +275,7 @@ class LayoutConsensusView : public View {
 
   gfx::Size GetMinimumSize() const override {
     const gfx::Size group_minimum_size = group_->GetMaxMinimumSize();
-    DCHECK_EQ(1u, children().size());
+    CHECK_EQ(1u, children().size(), base::NotFatalUntil::M163);
     const gfx::Size child_minimum_size = children()[0]->GetMinimumSize();
     // TODO(pbos): This uses the max width, but could be configurable to use
     // either direction.
@@ -298,7 +301,7 @@ BubbleDialogModelHost::CustomView::CustomView(std::unique_ptr<View> view,
 BubbleDialogModelHost::CustomView::~CustomView() = default;
 
 std::unique_ptr<View> BubbleDialogModelHost::CustomView::TransferView() {
-  DCHECK(view_);
+  CHECK(view_, base::NotFatalUntil::M163);
   return std::move(view_);
 }
 
@@ -386,6 +389,8 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
     on_contents_changed_.Notify();
   }
 
+  ~BubbleDialogModelHostContentsView() override { Detach(); }
+
   // TODO(pbos): Remove the need for this method by making sure the host always
   // outlives us. Currently we do outlive them. Widget, WidgetDelegate and
   // RootView lifetimes are complicated.
@@ -433,8 +438,18 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
         },
         model_field, GetPassKey(), checkbox.get()));
 
-    DialogModelHostField info{model_field, checkbox.get(), nullptr};
-    AddDialogModelHostField(std::move(checkbox), info);
+    // Checkbox is wrapped in a horizontal BoxLayoutView so the checkbox's
+    // clickable area is limited to the width of the label text.
+    auto container = std::make_unique<BoxLayoutView>();
+    container->SetOrientation(BoxLayout::Orientation::kHorizontal);
+    container->SetCrossAxisAlignment(BoxLayout::CrossAxisAlignment::kStart);
+    auto checkbox_ptr = checkbox.get();
+    container->AddChildView(std::move(checkbox));
+
+    // Container will be field_view and the checkbox is
+    // the focusable_view that can be interact.
+    DialogModelHostField info{model_field, container.get(), checkbox_ptr};
+    AddDialogModelHostField(std::move(container), info);
   }
   void AddOrUpdateCombobox(ui::DialogModelCombobox* model_field) {
     // TODO(pbos): Handle updating existing field.
@@ -468,7 +483,7 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
     // TODO(pbos): Handle updating existing field.
 
     // TODO(crbug.com/40224983): Implement this for enabled items. Sorry!
-    DCHECK(!model_field->is_enabled());
+    CHECK(!model_field->is_enabled(), base::NotFatalUntil::M163);
 
     auto item = std::make_unique<LabelButton>(
         base::BindRepeating(
@@ -608,7 +623,8 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
   }
 
   void AddOrUpdateSeparator(ui::DialogModelField* model_field) {
-    DCHECK_EQ(ui::DialogModelField::Type::kSeparator, model_field->type());
+    CHECK_EQ(ui::DialogModelField::Type::kSeparator, model_field->type(),
+             base::NotFatalUntil::M163);
     // TODO(pbos): Support updates to the existing model.
 
     auto separator = std::make_unique<Separator>();
@@ -655,12 +671,14 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
 
   static std::unique_ptr<StyledLabel> CreateStyledLabelForDialogModelLabel(
       const ui::DialogModelLabel& dialog_label) {
-    DCHECK(DialogModelLabelRequiresStyledLabel(dialog_label));
+    CHECK(DialogModelLabelRequiresStyledLabel(dialog_label),
+          base::NotFatalUntil::M163);
     const std::vector<ui::DialogModelLabel::TextReplacement>& replacements =
         dialog_label.replacements();
 
     // Retrieve the replacements strings to create the text.
     std::vector<std::u16string> string_replacements;
+    string_replacements.reserve(replacements.size());
     for (auto replacement : replacements) {
       string_replacements.push_back(replacement.text());
     }
@@ -675,7 +693,8 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
                                           : style::STYLE_PRIMARY);
 
     // Style the replacements as needed.
-    DCHECK_EQ(string_replacements.size(), offsets.size());
+    CHECK_EQ(string_replacements.size(), offsets.size(),
+             base::NotFatalUntil::M163);
     for (size_t i = 0; i < replacements.size(); ++i) {
       auto replacement = replacements[i];
       // No styling needed if replacement is neither a link nor emphasized text.
@@ -702,7 +721,8 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
 
   static std::unique_ptr<Label> CreateLabelForDialogModelLabel(
       const ui::DialogModelLabel& dialog_label) {
-    DCHECK(!DialogModelLabelRequiresStyledLabel(dialog_label));
+    CHECK(!DialogModelLabelRequiresStyledLabel(dialog_label),
+          base::NotFatalUntil::M163);
 
     auto text_label = std::make_unique<Label>(
         dialog_label.GetString(), style::CONTEXT_DIALOG_BODY_TEXT,
@@ -722,6 +742,8 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
     auto* header_label = view->AddChildView(std::make_unique<Label>(
         header, style::CONTEXT_DIALOG_BODY_TEXT, style::STYLE_PRIMARY));
     header_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    header_label->GetViewAccessibility().SetRole(ax::mojom::Role::kHeading);
+    header_label->GetViewAccessibility().SetHierarchicalLevel(2);
 
     view->AddChildView(CreateViewForLabel(dialog_label));
     return view;
@@ -729,19 +751,22 @@ class BubbleDialogModelHostContentsView final : public DialogModelSectionHost {
 
   void AddDialogModelHostField(std::unique_ptr<View> view,
                                const DialogModelHostField& field_view_info) {
-    DCHECK_EQ(view.get(), field_view_info.field_view);
+    CHECK_EQ(view.get(), field_view_info.field_view, base::NotFatalUntil::M163);
 
     AddChildView(std::move(view));
 
-    DCHECK(field_view_info.dialog_model_field);
-    DCHECK(field_view_info.field_view);
+    CHECK(field_view_info.dialog_model_field, base::NotFatalUntil::M163);
+    CHECK(field_view_info.field_view, base::NotFatalUntil::M163);
 #if DCHECK_IS_ON()
     // Make sure none of the info is already in use.
     for (const auto& info : fields_) {
-      DCHECK_NE(info.field_view, field_view_info.field_view);
-      DCHECK_NE(info.dialog_model_field, field_view_info.dialog_model_field);
+      CHECK_NE(info.field_view, field_view_info.field_view,
+               base::NotFatalUntil::M163);
+      CHECK_NE(info.dialog_model_field, field_view_info.dialog_model_field,
+               base::NotFatalUntil::M163);
       if (info.focusable_view) {
-        DCHECK_NE(info.focusable_view, field_view_info.focusable_view);
+        CHECK_NE(info.focusable_view, field_view_info.focusable_view,
+                 base::NotFatalUntil::M163);
       }
     }
 #endif  // DCHECK_IS_ON()
@@ -810,30 +835,50 @@ std::unique_ptr<DialogModelSectionHost> DialogModelSectionHost::Create(
 BEGIN_METADATA(DialogModelSectionHost)
 END_METADATA
 
-BubbleDialogModelHost::ThemeChangedObserver::ThemeChangedObserver(
+BubbleDialogModelHost::ContentsViewObserver::ContentsViewObserver(
     BubbleDialogModelHost* parent,
     BubbleDialogModelHostContentsView* contents_view)
     : parent_(parent) {
   observation_.Observe(contents_view);
 }
-BubbleDialogModelHost::ThemeChangedObserver::~ThemeChangedObserver() = default;
+BubbleDialogModelHost::ContentsViewObserver::~ContentsViewObserver() = default;
 
-void BubbleDialogModelHost::ThemeChangedObserver::OnViewThemeChanged(
+void BubbleDialogModelHost::ContentsViewObserver::OnViewThemeChanged(
     View* view) {
   parent_->UpdateWindowIcon(view->GetColorProvider());
+}
+
+void BubbleDialogModelHost::ContentsViewObserver::OnViewIsDeleting(View* view) {
+  observation_.Reset();
+  parent_->on_contents_changed_subscription_ = {};
+  parent_->contents_view_ = nullptr;
 }
 
 BubbleDialogModelHost::BubbleDialogModelHost(
     std::unique_ptr<ui::DialogModel> model,
     views::BubbleAnchor anchor,
     BubbleBorder::Arrow arrow,
-    bool autosize)
+    bool autosize,
+    bool owned_by_widget)
     : BubbleDialogModelHost(base::PassKey<BubbleDialogModelHost>(),
                             std::move(model),
                             anchor,
                             arrow,
                             ui::mojom::ModalType::kNone,
-                            autosize) {}
+                            autosize,
+                            owned_by_widget) {}
+
+BubbleDialogModelHost::BubbleDialogModelHost(
+    std::unique_ptr<ui::DialogModel> model,
+    views::View* anchor_view,
+    BubbleBorder::Arrow arrow,
+    bool autosize,
+    bool owned_by_widget)
+    : BubbleDialogModelHost(std::move(model),
+                            BubbleAnchor(anchor_view),
+                            arrow,
+                            autosize,
+                            owned_by_widget) {}
 
 BubbleDialogModelHost::BubbleDialogModelHost(
     base::PassKey<BubbleDialogModelHost>,
@@ -841,7 +886,8 @@ BubbleDialogModelHost::BubbleDialogModelHost(
     views::BubbleAnchor anchor,
     BubbleBorder::Arrow arrow,
     ui::mojom::ModalType modal_type,
-    bool autosize)
+    bool autosize,
+    bool owned_by_widget)
     : BubbleDialogDelegate(anchor,
                            arrow,
                            views::BubbleBorder::DIALOG_SHADOW,
@@ -855,8 +901,10 @@ BubbleDialogModelHost::BubbleDialogModelHost(
           contents_view_->AddOnContentsChangedCallback(
               base::BindRepeating(&BubbleDialogModelHost::OnContentsViewChanged,
                                   base::Unretained(this)))),
-      theme_observer_(this, contents_view_) {
-  SetOwnedByWidget(OwnedByWidgetPassKey());
+      contents_view_observer_(this, contents_view_) {
+  if (owned_by_widget) {
+    SetOwnedByWidget(OwnedByWidgetPassKey());
+  }
   model_->set_host(DialogModelHost::GetPassKey(), this);
 
   // Dialog callbacks can safely refer to |model_|, they can't be called after
@@ -877,7 +925,7 @@ BubbleDialogModelHost::BubbleDialogModelHost(
   // only forward the call to DialogModel::OnWindowClosing if we haven't
   // already been closed.
   RegisterWindowClosingCallback(base::BindOnce(
-      &BubbleDialogModelHost::OnWindowClosing, base::Unretained(this)));
+      &BubbleDialogModelHost::OnWindowClosing, weak_ptr_factory_.GetWeakPtr()));
 
   int button_mask = static_cast<int>(ui::mojom::DialogButton::kNone);
   auto* ok_button = model_->ok_button(DialogModelHost::GetPassKey());
@@ -900,13 +948,13 @@ BubbleDialogModelHost::BubbleDialogModelHost(
   // OnWidgetInitialized() will not work until then.
   if (ui::DialogModel::Button* extra_button =
           model_->extra_button(DialogModelHost::GetPassKey())) {
-    DCHECK(!model_->extra_link(DialogModelHost::GetPassKey()));
-    auto builder =
-        views::Builder<MdTextButton>()
-            .SetCallback(base::BindRepeating(
-                &ui::DialogModel::Button::OnPressed,
-                base::Unretained(extra_button), DialogModelHost::GetPassKey()))
-            .SetText(extra_button->label());
+    CHECK(!model_->extra_link(DialogModelHost::GetPassKey()),
+          base::NotFatalUntil::M163);
+    auto builder = views::Builder<MdTextButton>()
+                       .SetCallback(base::BindRepeating(
+                           &BubbleDialogModelHost::OnExtraButtonPressed,
+                           base::Unretained(this)))
+                       .SetText(extra_button->label());
     if (extra_button->style()) {
       builder.SetStyle(extra_button->style().value());
     }
@@ -914,9 +962,10 @@ BubbleDialogModelHost::BubbleDialogModelHost(
     SetExtraView(std::move(builder).Build());
   } else if (ui::DialogModelLabel::TextReplacement* extra_link =
                  model_->extra_link(DialogModelHost::GetPassKey())) {
-    DCHECK(extra_link->callback().has_value());
+    CHECK(extra_link->callback().has_value(), base::NotFatalUntil::M163);
     auto link = std::make_unique<views::Link>(extra_link->text());
-    link->SetCallback(extra_link->callback().value());
+    link->SetCallback(base::BindRepeating(
+        &BubbleDialogModelHost::OnExtraLinkClicked, base::Unretained(this)));
     SetExtraView(std::move(link));
   }
 
@@ -980,9 +1029,8 @@ BubbleDialogModelHost::BubbleDialogModelHost(
   // menus). This is probably too wide for the TabGroupEditorBubbleView which is
   // currently being converted.
   set_fixed_width(LayoutProvider::Get()->GetDistanceMetric(
-      !std::holds_alternative<std::nullptr_t>(anchor)
-          ? DISTANCE_BUBBLE_PREFERRED_WIDTH
-          : DISTANCE_MODAL_DIALOG_PREFERRED_WIDTH));
+      !anchor.IsNull() ? DISTANCE_BUBBLE_PREFERRED_WIDTH
+                       : DISTANCE_MODAL_DIALOG_PREFERRED_WIDTH));
 
   if (model_->footnote_label()) {
     SetFootnoteView(BubbleDialogModelHostContentsView::CreateViewForLabel(
@@ -1006,20 +1054,51 @@ bool BubbleDialogModelHost::OnCloseRequested(
   return BubbleDialogDelegate::OnCloseRequested(close_reason);
 }
 
+bool BubbleDialogModelHost::ShouldAllowKeyEventsDuringInputProtection() const {
+  return model_
+             ? !model_->enable_input_protection(DialogModelHost::GetPassKey())
+             : true;
+}
+
+void BubbleDialogModelHost::OnExtraButtonPressed(const ui::Event& event) {
+  if (!model_ || IsPossiblyUnintendedInteraction(event)) {
+    return;
+  }
+  model_->extra_button(DialogModelHost::GetPassKey())
+      ->OnPressed(DialogModelHost::GetPassKey(), event);
+}
+
+void BubbleDialogModelHost::OnExtraLinkClicked(const ui::Event& event) {
+  if (!model_ || IsPossiblyUnintendedInteraction(event)) {
+    return;
+  }
+  model_->extra_link(DialogModelHost::GetPassKey())->callback()->Run(event);
+}
+
+bool BubbleDialogModelHost::IsPossiblyUnintendedInteraction(
+    const ui::Event& event) {
+  DialogClientView* const client_view = GetDialogClientView();
+  return client_view && client_view->IsPossiblyUnintendedInteraction(
+                            event, ShouldAllowKeyEventsDuringInputProtection());
+}
+
 BubbleDialogModelHost::~BubbleDialogModelHost() {
   // Detach ContentsView as it's referring to state that's about to be
   // destroyed.
-  contents_view_->Detach();
+  if (contents_view_) {
+    contents_view_->Detach();
+  }
 }
 
 std::unique_ptr<BubbleDialogModelHost> BubbleDialogModelHost::CreateModal(
     std::unique_ptr<ui::DialogModel> model,
     ui::mojom::ModalType modal_type,
-    bool autosize) {
-  DCHECK_NE(modal_type, ui::mojom::ModalType::kNone);
+    bool autosize,
+    bool owned_by_widget) {
+  CHECK_NE(modal_type, ui::mojom::ModalType::kNone, base::NotFatalUntil::M163);
   return std::make_unique<BubbleDialogModelHost>(
-      base::PassKey<BubbleDialogModelHost>(), std::move(model), nullptr,
-      BubbleBorder::Arrow::NONE, modal_type, autosize);
+      base::PassKey<BubbleDialogModelHost>(), std::move(model), BubbleAnchor(),
+      BubbleBorder::Arrow::NONE, modal_type, autosize, owned_by_widget);
 }
 
 View* BubbleDialogModelHost::GetInitiallyFocusedView() {
@@ -1076,8 +1155,7 @@ void BubbleDialogModelHost::OnWidgetInitialized() {
         banner.Rasterize(contents_view_->GetColorProvider()),
         (dark_mode_banner.IsEmpty() ? banner : dark_mode_banner)
             .Rasterize(contents_view_->GetColorProvider()),
-        base::BindRepeating(&views::BubbleDialogDelegate::background_color,
-                            base::Unretained(this)));
+        background_color());
     // The banner is supposed to be purely decorative.
     banner_view->GetViewAccessibility().SetIsIgnored(true);
     GetBubbleFrameView()->SetHeaderView(std::move(banner_view));
@@ -1085,8 +1163,8 @@ void BubbleDialogModelHost::OnWidgetInitialized() {
 }
 
 void BubbleDialogModelHost::Close() {
-  DCHECK(model_);
-  DCHECK(GetWidget());
+  CHECK(model_, base::NotFatalUntil::M163);
+  CHECK(GetWidget(), base::NotFatalUntil::M163);
   GetWidget()->Close();
 
   // Synchronously destroy |model_|. Widget::Close() being asynchronous should
@@ -1098,7 +1176,9 @@ void BubbleDialogModelHost::Close() {
 
   // Detach ContentsView as it's referring to state that's about to be
   // destroyed.
-  contents_view_->Detach();
+  if (contents_view_) {
+    contents_view_->Detach();
+  }
   model_.reset();
 }
 
@@ -1155,7 +1235,7 @@ void BubbleDialogModelHost::OnDialogButtonChanged() {
 
 void BubbleDialogModelHost::UpdateWindowIcon(
     const ui::ColorProvider* color_provider) {
-  if (!ShouldShowWindowIcon()) {
+  if (!ShouldShowWindowIcon() || !model_) {
     return;
   }
   const ui::ImageModel dark_mode_icon =
@@ -1214,7 +1294,7 @@ void BubbleDialogModelHost::UpdateSpacingAndMargins() {
       first_field = field;
       view->SetProperty(kMarginsKey, side_insets);
     } else {
-      DCHECK(last_field);
+      CHECK(last_field, base::NotFatalUntil::M163);
 
       const FieldType last_field_type = GetFieldTypeForField(last_field);
       side_insets.set_top(

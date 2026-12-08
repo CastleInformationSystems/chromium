@@ -7,20 +7,46 @@
 #include <cmath>
 
 #include "base/containers/adapters.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "third_party/blink/renderer/platform/fonts/character_range.h"
 #include "third_party/blink/renderer/platform/fonts/plain_text_node.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/frame_shape_cache.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_bloberizer.h"
 #include "third_party/blink/renderer/platform/instrumentation/memory_pressure_listener.h"
 #include "third_party/blink/renderer/platform/text/text_run.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 
 namespace blink {
+
+namespace {
+
+constexpr base::MemoryConsumerTraits kPlainTextPainterTraits{
+    // Shape caches are capped; complex pages up to tens of MBs.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kMedium,
+    // Clearing the maps reads the nested entries being freed.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    // Shape results can be recalculated.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Map clearing is synchronous.
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous,
+    // Either it keeps or clears everything.
+    base::MemoryConsumerTraits::SupportsMemoryLimit::kNo,
+    // Shaping is relatively cheap.
+    base::MemoryConsumerTraits::RecreateMemoryCost::kCheap,
+    // Holds references managed by Blink Oilpan GC.
+    base::MemoryConsumerTraits::ReleaseGCReferences::kYes,
+    // Performs a one-shot clear on memory pressure.
+    base::MemoryConsumerTraits::IsStateful::kNo};
+
+}  // namespace
 
 PlainTextPainter::PlainTextPainter(PlainTextPainter::Mode mode) : mode_(mode) {
   // We don't use FrameShapeCache in the kShared mode. See GetCacheFor().
   if (mode_ == kCanvas) {
-    memory_pressure_listener_registration_.emplace(
-        FROM_HERE, base::MemoryPressureListenerTag::kPlainTextPainter, this);
+    memory_consumer_registration_.emplace(
+        "PlainTextPainter", kPlainTextPainterTraits, this,
+        MemoryConsumerRegistration::CheckUnregister::kDisabled);
   }
 }
 
@@ -29,8 +55,8 @@ void PlainTextPainter::Trace(Visitor* visitor) const {
 }
 
 void PlainTextPainter::Dispose() {
-  if (memory_pressure_listener_registration_) {
-    memory_pressure_listener_registration_->Dispose();
+  if (memory_consumer_registration_) {
+    memory_consumer_registration_->Dispose();
   }
 }
 
@@ -64,7 +90,7 @@ void PlainTextPainter::DrawWithoutBidi(const TextRun& run,
   const PlainTextNode& node = CreateNode(run, font, /* supports_bidi */ false);
   gfx::PointF point = location;
   for (const auto& item : node.ItemList()) {
-    ShapeResultBloberizer::FillGlyphsNG bloberizer(
+    ShapeResultBloberizer bloberizer = ShapeResultBloberizer::FillGlyphs(
         font.GetFontDescription(), item.Text(), 0, item.Length(),
         item.EnsureView(),
         draw_type == Font::DrawType::kGlyphsOnly
@@ -77,8 +103,8 @@ void PlainTextPainter::DrawWithoutBidi(const TextRun& run,
 
 bool PlainTextPainter::DrawWithBidiReorder(
     const TextRun& run,
-    unsigned from_index,
-    unsigned to_index,
+    wtf_size_t from_index,
+    wtf_size_t to_index,
     const Font& font,
     Font::CustomFontNotReadyAction action,
     cc::PaintCanvas& canvas,
@@ -107,8 +133,8 @@ bool PlainTextPainter::DrawWithBidiReorder(
   const FontDescription& font_desc = font.GetFontDescription();
 
   if (!is_sub_run && !node.ContainsRtlItems()) [[likely]] {
-    STACK_UNINITIALIZED ShapeResultBloberizer::FillGlyphs bloberizer(
-        font_desc, node, blob_type);
+    STACK_UNINITIALIZED ShapeResultBloberizer bloberizer =
+        ShapeResultBloberizer::FillGlyphs(font_desc, node, blob_type);
     DrawTextBlobs(bloberizer.Blobs(), canvas, curr_point, flags);
     return true;
   }
@@ -122,7 +148,8 @@ bool PlainTextPainter::DrawWithBidiReorder(
     CharacterRange range(0, 0, 0, 0);
     if (is_sub_run) [[unlikely]] {
       // Calculate the required indexes for this specific run.
-      subrun_from = std::max(0u, from_index - item.StartOffset());
+      subrun_from =
+          from_index > item.StartOffset() ? from_index - item.StartOffset() : 0;
       subrun_to = std::min(item.Length(), to_index - item.StartOffset());
       TextRun subrun(item.Text(), item.Direction());
       const PlainTextNode& sub_node =
@@ -133,20 +160,20 @@ bool PlainTextPainter::DrawWithBidiReorder(
 
     // STACK_UNINITIALIZED fixes regression with
     // -ftrivial-auto-var-init=pattern. See crbug.com/1055652.
-    STACK_UNINITIALIZED ShapeResultBloberizer::FillGlyphsNG bloberizer(
-        font_desc, item.Text(), subrun_from, subrun_to, item.EnsureView(),
-        blob_type);
+    STACK_UNINITIALIZED ShapeResultBloberizer bloberizer =
+        ShapeResultBloberizer::FillGlyphs(font_desc, item.Text(), subrun_from,
+                                          subrun_to, item.EnsureView(),
+                                          blob_type);
+
+    gfx::PointF draw_pos = curr_point;
     if (is_sub_run) [[unlikely]] {
       // Align the subrun with the point given.
-      curr_point.Offset(-range.start, 0);
-    }
-    DrawTextBlobs(bloberizer.Blobs(), canvas, curr_point, flags);
-
-    if (is_sub_run) [[unlikely]] {
+      draw_pos.Offset(-range.start, 0);
       curr_point.Offset(range.Width(), 0);
     } else {
       curr_point.Offset(bloberizer.Advance(), 0);
     }
+    DrawTextBlobs(bloberizer.Blobs(), canvas, draw_pos, flags);
   }
   return true;
 }
@@ -158,8 +185,8 @@ float PlainTextPainter::ComputeInlineSize(const TextRun& run,
 }
 
 float PlainTextPainter::ComputeSubInlineSize(const TextRun& run,
-                                             unsigned from_index,
-                                             unsigned to_index,
+                                             wtf_size_t from_index,
+                                             wtf_size_t to_index,
                                              const Font& font,
                                              gfx::RectF* glyph_bounds) {
   if (run.length() == 0) {
@@ -174,8 +201,9 @@ float PlainTextPainter::ComputeSubInlineSize(const TextRun& run,
       continue;
     }
     // Calculate the required indexes for this specific run.
-    unsigned run_from = std::max(0u, from_index - start_offset);
-    unsigned run_to = std::min(item.Length(), to_index - start_offset);
+    wtf_size_t run_from =
+        from_index > start_offset ? from_index - start_offset : 0;
+    wtf_size_t run_to = std::min(item.Length(), to_index - start_offset);
     // Measure the subrun.
     StringView sub_text(node.TextContent(), start_offset, item.Length());
     TextRun text_run(sub_text, item.Direction());
@@ -254,9 +282,10 @@ FrameShapeCache* PlainTextPainter::GetCacheFor(const Font& font) {
   return cache;
 }
 
-void PlainTextPainter::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  if (memory_pressure_level == base::MEMORY_PRESSURE_LEVEL_CRITICAL) {
+void PlainTextPainter::OnUpdateMemoryLimit() {}
+
+void PlainTextPainter::OnReleaseMemory() {
+  if (memory_limit() <= base::kCriticalMemoryPressureThreshold) {
     cache_map_.clear();
   }
 }

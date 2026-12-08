@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "base/android/jni_android.h"
+#include "base/memory/ptr_util.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/android/window_android.h"
 #include "ui/gfx/android/java_bitmap.h"
@@ -21,14 +22,17 @@ std::unique_ptr<FakeModalDialogManagerBridge>
 FakeModalDialogManagerBridge::CreateForTab(WindowAndroid* window,
                                            bool use_empty_java_presenter) {
   JNIEnv* env = base::android::AttachCurrentThread();
-  auto fake_manager = base::WrapUnique(new FakeModalDialogManagerBridge(
-      Java_FakeModalDialogManager_createForTab(env, use_empty_java_presenter),
-      window));
-  window->SetModalDialogManagerForTesting(fake_manager->j_fake_manager_);
+  base::android::ScopedJavaLocalRef<jobject> j_fake_manager =
+      Java_FakeModalDialogManager_createForTab(env, use_empty_java_presenter);
+  auto fake_manager = base::WrapUnique(
+      new FakeModalDialogManagerBridge(j_fake_manager, window));
+  window->SetModalDialogManagerForTesting(std::move(j_fake_manager));
   return fake_manager;
 }
 
 FakeModalDialogManagerBridge::~FakeModalDialogManagerBridge() {
+  Java_FakeModalDialogManager_destroy(base::android::AttachCurrentThread(),
+                                      j_fake_manager_);
   window_->SetModalDialogManagerForTesting(
       base::android::ScopedJavaLocalRef<jobject>());
 }
@@ -97,12 +101,12 @@ std::vector<SkBitmap> FakeModalDialogManagerBridge::GetMenuItemIcons() {
 
   std::vector<SkBitmap> icons;
   if (java_icons) {
-    size_t len = base::android::SafeGetArrayLength(env, java_icons);
-    icons.reserve(len);
-    for (size_t i = 0; i < len; ++i) {
+    int32_t len = java_icons.GetLength(env);
+    icons.reserve(static_cast<size_t>(len));
+    for (int32_t i = 0; i < len; ++i) {
       base::android::ScopedJavaLocalRef<jobject> java_bitmap =
-          base::android::ScopedJavaLocalRef<jobject>::Adopt(
-              env, env->GetObjectArrayElement(java_icons.obj(), i));
+          jni_zero::AdoptRef(env,
+                             env->GetObjectArrayElement(java_icons.obj(), i));
       if (java_bitmap) {
         icons.push_back(
             gfx::CreateSkBitmapFromJavaBitmap(gfx::JavaBitmap(java_bitmap)));
@@ -131,9 +135,15 @@ bool FakeModalDialogManagerBridge::IsSuspend(
       env, j_fake_manager_, static_cast<int>(dialog_type)));
 }
 
+void FakeModalDialogManagerBridge::DismissAllDialogs(int dismissal_cause) {
+  JNIEnv* env = base::android::AttachCurrentThread();
+  Java_FakeModalDialogManager_dismissAllDialogs(env, j_fake_manager_,
+                                                dismissal_cause);
+}
+
 // private.
 FakeModalDialogManagerBridge::FakeModalDialogManagerBridge(
-    base::android::ScopedJavaLocalRef<jobject> j_fake_manager,
+    const base::android::JavaRef<jobject>& j_fake_manager,
     WindowAndroid* window)
     : j_fake_manager_(j_fake_manager), window_(window) {}
 

@@ -4,29 +4,27 @@
 
 #import "ios/chrome/browser/authentication/ui_bundled/signin/instant_signin/instant_signin_coordinator.h"
 
+#import <utility>
+
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow.h"
-#import "ios/chrome/browser/authentication/ui_bundled/authentication_ui_util.h"
 #import "ios/chrome/browser/authentication/ui_bundled/identity_chooser/identity_chooser_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/identity_chooser/identity_chooser_coordinator_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/instant_signin/instant_signin_mediator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/logging/user_signin_logger.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator+protected.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
-#import "ios/chrome/browser/shared/coordinator/alert/alert_coordinator.h"
-#import "ios/chrome/browser/shared/coordinator/chrome_coordinator/animated_coordinator.h"
+#import "ios/chrome/browser/metrics/model/ios_profile_metrics_service_factory.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/elements/activity_overlay_coordinator.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
+#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 
 @interface InstantSigninCoordinator () <IdentityChooserCoordinatorDelegate,
@@ -70,7 +68,7 @@
                               contextStyle:contextStyle
                                accessPoint:accessPoint];
   if (self) {
-    CHECK(viewController, base::NotFatalUntil::M142);
+    CHECK(viewController);
     CHECK(continuationProvider);
     _identity = identity;
     _promoAction = promoAction;
@@ -92,10 +90,14 @@
   [super start];
   signin::IdentityManager* identityManager =
       IdentityManagerFactory::GetForProfile(self.profile->GetOriginalProfile());
-  CHECK(!identityManager->HasPrimaryAccount(signin::ConsentLevel::kSignin),
-        base::NotFatalUntil::M148);
-  _signinLogger = [[UserSigninLogger alloc] initWithAccessPoint:self.accessPoint
-                                                    promoAction:_promoAction];
+  CHECK(!identityManager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  metrics::ProfileMetricsService* profileMetricsService =
+      IOSProfileMetricsServiceFactory::GetForProfile(
+          self.profile->GetOriginalProfile());
+  _signinLogger =
+      [[UserSigninLogger alloc] initWithAccessPoint:self.accessPoint
+                                        promoAction:_promoAction
+                              profileMetricsService:profileMetricsService];
   [_signinLogger logSigninStarted];
   AuthenticationService* authenticationService =
       AuthenticationServiceFactory::GetForProfile(
@@ -162,9 +164,9 @@
   } else {
     [self stopActivityOverlay];
   }
-  CHECK(!_addAccountSigninCoordinator, base::NotFatalUntil::M145);
-  CHECK(!_activityOverlayCoordinator, base::NotFatalUntil::M145);
-  CHECK(!_identityChooserCoordinator, base::NotFatalUntil::M145);
+  CHECK(!_addAccountSigninCoordinator);
+  CHECK(!_activityOverlayCoordinator);
+  CHECK(!_identityChooserCoordinator);
   _signinLogger = nil;
   // Methods on mediator's delegate should not be called anymore. If the sign-in
   // is progress, when calling the mediator disconnect method, it will call
@@ -193,7 +195,6 @@
 
 #pragma mark - IdentityChooserCoordinatorDelegate
 
-
 - (void)identityChooserCoordinatorDidTapOnAddAccount:
     (IdentityChooserCoordinator*)coordinator {
   CHECK_EQ(coordinator, _identityChooserCoordinator)
@@ -211,8 +212,8 @@
   [self stopIdentityChooserCoordinator];
   if (!identity) {
     // If no identity was selected, the coordinator can be closed.
-    [self runCompletionWithSigninResult:SigninCoordinatorResultCanceledByUser
-                     completionIdentity:nil];
+    [self runCompletionWithSigninResult:
+              base::unexpected(SigninCoordinatorResultCanceledByUser)];
     return;
   }
   _identity = identity;
@@ -230,17 +231,22 @@
     case signin_ui::CancelationReason::kNotCanceled: {
       signin_metrics::RecordConsistencyPromoUserAction(_actionToRecordOnSuccess,
                                                        self.accessPoint);
-      [self runCompletionWithSigninResult:SigninCoordinatorResultSuccess
-                       completionIdentity:_identity];
+      [self runCompletionWithSigninResult:_identity];
       break;
     }
     case signin_ui::CancelationReason::kUserCanceled:
-      [self runCompletionWithSigninResult:SigninCoordinatorResultCanceledByUser
-                       completionIdentity:nil];
+    case signin_ui::CancelationReason::kAgeMismatchCanceled:
+    case signin_ui::CancelationReason::kAgeMismatchCanceledStaySignedOut:
+      [self runCompletionWithSigninResult:
+                base::unexpected(SigninCoordinatorResultCanceledByUser)];
       break;
     case signin_ui::CancelationReason::kFailed:
-      [self runCompletionWithSigninResult:SigninCoordinatorResultInterrupted
-                       completionIdentity:nil];
+      [self runCompletionWithSigninResult:
+                base::unexpected(SigninCoordinatorResultInterrupted)];
+      break;
+    case signin_ui::CancelationReason::kSignInNotAllowed:
+      [self runCompletionWithSigninResult:base::unexpected(
+                                              SigninCoordinatorResultDisabled)];
       break;
   }
 }
@@ -252,15 +258,15 @@
   _mediator.delegate = nil;
   _mediator = nil;
   [self removeActivityOverlay];
-  [self runCompletionWithSigninResult:SigninCoordinatorProfileSwitch
-                   completionIdentity:_identity];
+  [self runCompletionWithSigninResult:base::unexpected(
+                                          SigninCoordinatorProfileSwitch)];
 }
 
 - (void)instantSigninMediatorSigninIsImpossible:
     (InstantSigninMediator*)mediator {
-  CHECK_EQ(mediator, _mediator, base::NotFatalUntil::M144);
-  [self runCompletionWithSigninResult:SigninCoordinatorResultInterrupted
-                   completionIdentity:nil];
+  CHECK_EQ(mediator, _mediator);
+  [self runCompletionWithSigninResult:base::unexpected(
+                                          SigninCoordinatorResultInterrupted)];
 }
 
 #pragma mark - Private
@@ -268,7 +274,9 @@
 // Starts the sign-in flow.
 - (void)startSignInOnlyFlow {
   [self showActivityOverlay];
-  signin_metrics::RecordSigninUserActionForAccessPoint(self.accessPoint);
+  if (self.accessPoint != signin_metrics::AccessPoint::kDeepLinkDefault) {
+    signin_metrics::RecordSigninUserActionForAccessPoint(self.accessPoint);
+  }
   // If this was triggered by the user tapping the default button in the sign-in
   // promo, give the user a chance to see the full email, by showing a snackbar.
   PostSignInActionSet postSigninActions;
@@ -309,11 +317,10 @@
                              continuationProvider:_continuationProvider];
   __weak __typeof(self) weakSelf = self;
   _addAccountSigninCoordinator.signinCompletion =
-      ^(SigninCoordinator* coordinator, SigninCoordinatorResult result,
-        id<SystemIdentity> resultIdentity) {
+      ^(SigninCoordinator* coordinator,
+        SigninCoordinatorResultOrIdentity result) {
         [weakSelf addAccountDoneWithCoordinator:coordinator
-                                         result:result
-                                 resultIdentity:resultIdentity];
+                                         result:std::move(result)];
       };
   [_addAccountSigninCoordinator start];
 }
@@ -321,23 +328,23 @@
 // Starts the sign-in flow if the identity has been selected, otherwise, it
 // ends this coordinator.
 - (void)addAccountDoneWithCoordinator:(SigninCoordinator*)coordinator
-                               result:(SigninCoordinatorResult)result
-                       resultIdentity:(id<SystemIdentity>)resultIdentity {
-  CHECK_EQ(_addAccountSigninCoordinator, coordinator,
-           base::NotFatalUntil::M151);
+                               result:
+                                   (SigninCoordinatorResultOrIdentity)result {
+  CHECK_EQ(_addAccountSigninCoordinator, coordinator);
   CHECK(_addAccountSigninCoordinator)
       << base::SysNSStringToUTF8([self description]);
   [self stopAddAccountSigninCoordinator];
-  switch (result) {
-    case SigninCoordinatorResultSuccess:
-      _identity = resultIdentity;
-      [self startSignInOnlyFlow];
-      break;
+  if (result.has_value()) {
+    _identity = result.value();
+    [self startSignInOnlyFlow];
+    return;
+  }
+  switch (result.error()) {
     case SigninCoordinatorResultDisabled:
     case SigninCoordinatorResultInterrupted:
     case SigninCoordinatorResultCanceledByUser:
     case SigninCoordinatorProfileSwitch:
-      [self runCompletionWithSigninResult:result completionIdentity:nil];
+      [self runCompletionWithSigninResult:std::move(result)];
       break;
     case SigninCoordinatorUINotAvailable:
       // InstantSigninCoordinator presents its child coordinators directly and

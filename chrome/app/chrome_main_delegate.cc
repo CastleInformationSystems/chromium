@@ -19,7 +19,9 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
-#include "base/i18n/rtl.h"
+#include "base/i18n/icubridge/default_icu_locale.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/immediate_crash.h"
 #include "base/lazy_instance.h"
 #include "base/metrics/histogram_macros.h"
@@ -38,14 +40,6 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
-#include "chrome/browser/buildflags.h"
-#include "chrome/browser/chrome_content_browser_client.h"
-#include "chrome/browser/chrome_resource_bundle_helper.h"
-#include "chrome/browser/defaults.h"
-#include "chrome/browser/headless/headless_mode_util.h"
-#include "chrome/browser/lifetime/browser_shutdown.h"
-#include "chrome/browser/metrics/chrome_feature_list_creator.h"
-#include "chrome/browser/startup_data.h"
 #include "chrome/common/buildflags.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_constants.h"
@@ -55,6 +49,7 @@
 #include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/chrome_result_codes.h"
 #include "chrome/common/chrome_switches.h"
+#include "chrome/common/chrome_version.h"
 #include "chrome/common/crash_keys.h"
 #include "chrome/common/logging_chrome.h"
 #include "chrome/common/profiler/chrome_thread_group_profiler_client.h"
@@ -63,16 +58,13 @@
 #include "chrome/common/profiler/main_thread_stack_sampling_profiler.h"
 #include "chrome/common/profiler/process_type.h"
 #include "chrome/common/url_constants.h"
-#include "chrome/gpu/chrome_content_gpu_client.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/renderer/chrome_content_renderer_client.h"
-#include "chrome/utility/chrome_content_utility_client.h"
 #include "components/component_updater/component_updater_paths.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/crash/core/app/crash_reporter_client.h"
 #include "components/crash/core/common/crash_key.h"
 #include "components/crash/core/common/crash_keys.h"
-#include "components/devtools/devtools_pipe/devtools_pipe.h"
 #include "components/memory_system/initializer.h"
 #include "components/memory_system/parameters.h"
 #include "components/metrics/persistent_histograms.h"
@@ -81,7 +73,6 @@
 #include "components/variations/service/variations_network_clock.h"
 #include "components/variations/variations_ids_provider.h"
 #include "components/version_info/channel.h"
-#include "components/version_info/version_info.h"
 #include "content/public/app/initialize_mojo_core.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_constants.h"
@@ -101,6 +92,7 @@
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/resource/scoped_startup_resource_bundle.h"
 #include "ui/base/ui_base_switches.h"
+#include "ui/webui/buildflags.h"
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
     BUILDFLAG(IS_MAC)
@@ -114,70 +106,57 @@
 
 #include "base/base_switches.h"
 #include "base/files/important_file_writer_cleaner.h"
+#include "base/process/launch.h"
 #include "base/process/process_handle.h"
-#include "base/win/atl.h"
+#include "base/win/current_module.h"
 #include "base/win/dark_mode_support.h"
+#include "base/win/elevation_util.h"
 #include "base/win/resource_exhaustion.h"
-#include "chrome/browser/chrome_browser_main_win.h"
-#include "chrome/browser/win/browser_util.h"
-#include "chrome/browser/win/isolated_browser_support.h"
+#include "base/win/win_util.h"
 #include "chrome/child/v8_crashpad_support_win.h"
-#include "chrome/chrome_elf/chrome_elf_main.h"
-#include "chrome/common/chrome_version.h"
 #include "sandbox/win/src/sandbox.h"
 #include "sandbox/win/src/sandbox_factory.h"
 #include "ui/base/resource/resource_bundle_win.h"
-#endif
+#endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_MAC)
 #include "base/apple/foundation_util.h"
 #include "chrome/app/chrome_main_mac.h"
-#include "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/mac/code_sign_clone_manager.h"
 #include "chrome/browser/mac/relauncher.h"
-#include "chrome/browser/shell_integration.h"
 #include "components/crash/core/common/objc_zombie.h"
 #include "ui/base/l10n/l10n_util_mac.h"
-#endif
+#endif  // BUILDFLAG(IS_MAC)
 
 #if BUILDFLAG(IS_POSIX)
 #include <locale.h>
 #include <signal.h>
 
 #include "chrome/app/chrome_crash_reporter_client.h"
-#include "components/webui/about/credit_utils.h"
-#endif
+#endif  // BUILDFLAG(IS_POSIX)
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_paths.h"
 #include "ash/constants/ash_switches.h"
 #include "base/system/sys_info.h"
-#include "chrome/browser/ash/boot_times_recorder/boot_times_recorder.h"
-#include "chrome/browser/ash/dbus/ash_dbus_helper.h"
-#include "chrome/browser/ash/locale/startup_settings_cache.h"
-#include "chrome/browser/ash/schedqos/dbus_schedqos_state_handler.h"
 #include "chromeos/ash/components/memory/memory.h"
 #include "chromeos/ash/components/memory/mglru.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
 #include "chromeos/dbus/constants/dbus_paths.h"
 #include "content/public/common/content_features.h"
-#endif
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/java_exception_reporter.h"
 #include "base/android/library_loader/library_loader_hooks.h"
-#include "chrome/browser/android/flags/chrome_cached_flags.h"
 #include "chrome/browser/android/initialize_feature_list_android.h"
 #include "chrome/browser/android/metrics/uma_session_stats.h"
 #include "chrome/browser/flags/android/chrome_feature_list.h"
 #include "chrome/common/chrome_descriptors_android.h"
 #include "components/crash/android/pure_java_exception_handler.h"
+#include "components/metrics/android_unconditional_persistent_histograms_field_trial.h"
 #include "net/android/network_change_notifier_factory_android.h"
-#else  // BUILDFLAG(IS_ANDROID)
-// Diagnostics is only available on non-android platforms.
-#include "chrome/browser/diagnostics/diagnostics_controller.h"
-#include "chrome/browser/diagnostics/diagnostics_writer.h"
-#endif
+#endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_ANDROID)
 #include "v8/include/v8-wasm-trap-handler-posix.h"
@@ -190,17 +169,14 @@
 
 #if BUILDFLAG(IS_LINUX)
 #include "base/nix/scoped_xdg_activation_token_injector.h"
-#include "ui/linux/display_server_utils.h"
 #endif
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) || \
     BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/policy/policy_path_parser.h"
 #include "components/crash/core/app/crashpad.h"
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "chrome/browser/extensions/startup_helper.h"  // nogncheck
 #include "extensions/common/constants.h"
 #endif
 
@@ -208,38 +184,107 @@
 #include "chrome/child/pdf_child_init.h"
 #endif
 
+#if !defined(BUILDING_CHROME_RENDERER)
+#include "chrome/browser/buildflags.h"  // nogncheck
+#include "chrome/browser/chrome_content_browser_client.h"  // nogncheck
+#include "chrome/browser/chrome_resource_bundle_helper.h"  // nogncheck
+#include "chrome/browser/defaults.h"  // nogncheck
+#include "chrome/browser/headless/headless_mode_util.h"  // nogncheck
+#include "chrome/browser/lifetime/browser_shutdown.h"  // nogncheck
+#include "chrome/browser/metrics/chrome_feature_list_creator.h"  // nogncheck
+#include "chrome/browser/startup_data.h"  // nogncheck
+#include "chrome/gpu/chrome_content_gpu_client.h"  // nogncheck
+#include "chrome/utility/chrome_content_utility_client.h"  // nogncheck
+#include "components/devtools/devtools_pipe/devtools_pipe.h"  // nogncheck
+
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/chrome_browser_main_win.h"  // nogncheck
+#include "chrome/browser/first_run/upgrade_util.h"   // nogncheck
+#include "chrome/browser/win/browser_util.h"  // nogncheck
+#include "chrome/browser/win/isolated_browser/isolated_browser_support.h"  // nogncheck
+#include "chrome/chrome_elf/chrome_elf_main.h"
+#endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/chrome_browser_application_mac.h"  // nogncheck
+#include "chrome/browser/shell_integration.h"  // nogncheck
+#endif  // BUILDFLAG(IS_MAC)
+
+#if BUILDFLAG(IS_POSIX)
+#include "components/webui/about/credit_utils.h"  // nogncheck
+#endif  // BUILDFLAG(IS_POSIX)
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/ash/boot_times_recorder/boot_times_recorder.h"  // nogncheck
+#include "chrome/browser/ash/dbus/ash_dbus_helper.h"  // nogncheck
+#include "chrome/browser/ash/locale/startup_settings_cache.h"  // nogncheck
+#include "chrome/browser/ash/schedqos/dbus_schedqos_state_handler.h"  // nogncheck
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+#if !BUILDFLAG(IS_ANDROID)
+// Diagnostics is only available on non-android platforms.
+#include "chrome/browser/diagnostics/diagnostics_controller.h"  // nogncheck
+#include "chrome/browser/diagnostics/diagnostics_writer.h"  // nogncheck
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_LINUX)
+#include "ui/linux/display_server_utils.h"  // nogncheck
+#endif  // BUILDFLAG(IS_LINUX)
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) || \
+    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/policy/policy_path_parser.h"  // nogncheck
+#endif
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "chrome/browser/extensions/startup_helper.h"  // nogncheck
+#include "chrome/common/scoped_chrome_extensions_client.h"
+#endif
+
 #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
-#include "chrome/browser/chrome_process_singleton.h"
-#include "chrome/browser/process_singleton.h"
+#include "chrome/browser/chrome_process_singleton.h"  // nogncheck
+#include "chrome/browser/process_singleton.h"  // nogncheck
 #endif  // BUILDFLAG(ENABLE_PROCESS_SINGLETON)
 
 #if BUILDFLAG(IS_OZONE)
-#include "ui/ozone/public/ozone_platform.h"
+#include "ui/ozone/public/ozone_platform.h"  // nogncheck
 #endif  // BUILDFLAG(IS_OZONE)
 
+#if BUILDFLAG(CHROME_FOR_TESTING)
+#include "chrome/browser/chrome_for_testing/config.h"  // nogncheck
+#endif  // BUILDFLAG(CHROME_FOR_TESTING)
+#endif  // !defined(BUILDING_CHROME_RENDERER)
+
+
+#if !defined(BUILDING_CHROME_RENDERER)
 base::LazyInstance<ChromeContentGpuClient>::DestructorAtExit
     g_chrome_content_gpu_client = LAZY_INSTANCE_INITIALIZER;
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 base::LazyInstance<ChromeContentRendererClient>::DestructorAtExit
     g_chrome_content_renderer_client = LAZY_INSTANCE_INITIALIZER;
 
-const char* const ChromeMainDelegate::kNonWildcardDomainNonPortSchemes[] = {
+// static
+base::span<const char* const>
+ChromeMainDelegate::GetNonWildcardDomainNonPortSchemes() {
+  static const char* const kNonWildcardDomainNonPortSchemes[] = {
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-    extensions::kExtensionScheme,
+      extensions::kExtensionScheme,
 #endif
-    chrome::kChromeSearchScheme,
+      chrome::kChromeSearchScheme,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
     BUILDFLAG(IS_MAC)
-    webapps::kIsolatedAppScheme,
+      webapps::kIsolatedAppScheme,
 #endif
-    content::kChromeDevToolsScheme,    content::kChromeUIScheme,
-    content::kChromeUIUntrustedScheme,
-};
-const size_t ChromeMainDelegate::kNonWildcardDomainNonPortSchemesSize =
-    std::size(kNonWildcardDomainNonPortSchemes);
+      content::kChromeDevToolsScheme,    content::kChromeUIScheme,
+      content::kChromeUIUntrustedScheme,
+  };
+  return kNonWildcardDomainNonPortSchemes;
+}
 
 namespace {
 
 #if BUILDFLAG(IS_WIN)
+#if !defined(BUILDING_CHROME_RENDERER)
 // Early versions of Chrome incorrectly registered a chromehtml: URL handler,
 // which gives us nothing but trouble. Avoid launching chrome this way since
 // some apps fail to properly escape arguments.
@@ -249,6 +294,57 @@ bool HasDeprecatedArguments(const std::wstring& command_line) {
   // We are only searching for ASCII characters so this is OK.
   return (command_line_lower.find(kChromeHtml) != std::wstring::npos);
 }
+
+// Check if the browser process is launching elevated, and attempt to
+// automatically de-elevate before process isolation or browser startup.
+std::optional<int> MaybeAutoDeElevate(const base::CommandLine& command_line) {
+  const char* const kNoRestartSwitches[] = {
+      // Do not interfere with automation scenarios, which might want to launch
+      // Chrome elevated.
+      switches::kEnableAutomation,
+      // Never attempt to de-elevate a second time.
+      switches::kDoNotDeElevateOnLaunch,
+      // Do not de-elevate in an isolated child browser process. If de-elevation
+      // failed in the stub process, the isolated child must not attempt to
+      // de-elevate.
+      switches::kIsolated,
+      // Do not de-elevate in a test.
+      switches::kTestType,
+  };
+  for (const char* no_restart_switch : kNoRestartSwitches) {
+    if (command_line.HasSwitch(no_restart_switch)) {
+      return std::nullopt;
+    }
+  }
+
+  // Do not attempt to de-elevate when UAC is disabled because it will not work.
+  if (!base::win::UserAccountIsUnnecessarilyElevated()) {
+    return std::nullopt;
+  }
+
+  base::CommandLine new_command_line(command_line);
+  // Give a fully qualified .exe name.
+  base::FilePath full_exe_name;
+  if (base::PathService::Get(base::FILE_EXE, &full_exe_name)) {
+    new_command_line.SetProgram(full_exe_name);
+  }
+  new_command_line.AppendSwitch(switches::kDoNotDeElevateOnLaunch);
+
+  auto process_or_error = base::win::RunDeElevated(new_command_line);
+
+  // The currently running browser can terminate safely if the new de-elevated
+  // one has launched to replace it. Note, the
+  // CHROME_RESULT_CODE_NORMAL_EXIT_AUTO_DE_ELEVATED error code ends up being
+  // re-written to RESULT_CODE_NORMAL_EXIT in ChromeMain.
+  if (process_or_error.has_value()) {
+    return CHROME_RESULT_CODE_NORMAL_EXIT_AUTO_DE_ELEVATED;
+  }
+
+  // If re-launch fails, then proceed with the normal launch of the current
+  // browser.
+  return std::nullopt;
+}
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
 // If we try to access a path that is not currently available, we want the call
 // to fail rather than show an error dialog.
@@ -294,8 +390,9 @@ void AdjustLinuxOOMScore(const std::string& process_type) {
   // In the case of a 0 score, still try to adjust it. Most likely the score is
   // 0 already, but it may not be if this process inherited a higher score from
   // its parent process.
-  if (score > -1)
+  if (score > -1) {
     base::AdjustOOMScore(base::GetCurrentProcId(), score);
+  }
 }
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
@@ -308,18 +405,51 @@ bool SubprocessNeedsResourceBundle(const std::string& process_type) {
       process_type == switches::kZygoteProcess ||
 #endif
 #if BUILDFLAG(IS_MAC)
-  // Mac needs them too for scrollbar related images and for sandbox
-  // profiles.
+      // Mac needs them too for scrollbar related images and for sandbox
+      // profiles.
       process_type == switches::kGpuProcess ||
 #endif
       process_type == switches::kRendererProcess ||
       process_type == switches::kUtilityProcess;
 }
 
+#if !defined(BUILDING_CHROME_RENDERER)
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
+// Check for --version and --product-version; return true if we encountered
+// one of these switches and should exit now.
+bool HandleVersionSwitches(const base::CommandLine& command_line) {
+#if BUILDFLAG(IS_MAC)
+  const bool print_product_version = false;
+#else
+  const bool print_product_version =
+      command_line.HasSwitch(switches::kProductVersion);
+#endif
+  if (!print_product_version && !command_line.HasSwitch(switches::kVersion)) {
+    return false;
+  }
+
+#if BUILDFLAG(IS_WIN)
+  // chrome.exe is a GUI-subsystem binary, so its stdout is not connected to
+  // the launching console unless the caller redirected it (e.g., to a pipe).
+  base::RouteStdioToConsole(/*create_console_if_not_found=*/false);
+#endif
+
+  if (print_product_version) {
+    printf("%s\n", CHROME_VERSION_STRING);
+  } else {
+    printf("%s %s %s\n", PRODUCT_FULLNAME_STRING, CHROME_VERSION_STRING,
+           chrome::GetChannelName(chrome::WithExtendedStable(true)).c_str());
+  }
+  fflush(stdout);
+  return true;
+}
+#endif  // BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
+
 #if BUILDFLAG(IS_POSIX)
 bool HandleCreditsSwitch(const base::CommandLine& command_line) {
-  if (!command_line.HasSwitch(switches::kCredits))
+  if (!command_line.HasSwitch(switches::kCredits)) {
     return false;
+  }
 
   // Load resources: about_credits.html is in component_resources.pak that is
   // re-packed into resources.pak.
@@ -354,33 +484,13 @@ bool HandleCreditsSwitch(const base::CommandLine& command_line) {
   // We use a threshold of 100 characters to see if the resources
   // were loaded successfully.
   size_t resource_loading_threshold = 100;
-  if (credits.size() < resource_loading_threshold)
+  if (credits.size() < resource_loading_threshold) {
     printf("%s\n", "Failed to load credits.");
-  else
+  } else {
     printf("%s\n", credits.c_str());
+  }
 
   return true;
-}
-
-// Check for --version and --product-version; return true if we encountered
-// one of these switches and should exit now.
-bool HandleVersionSwitches(const base::CommandLine& command_line) {
-#if !BUILDFLAG(IS_MAC)
-  if (command_line.HasSwitch(switches::kProductVersion)) {
-    UNSAFE_TODO(printf("%s\n", version_info::GetVersionNumber().data()));
-    return true;
-  }
-#endif
-
-  if (command_line.HasSwitch(switches::kVersion)) {
-    UNSAFE_TODO(printf(
-        "%s %s %s\n", version_info::GetProductName().data(),
-        version_info::GetVersionNumber().data(),
-        chrome::GetChannelName(chrome::WithExtendedStable(true)).c_str()));
-    return true;
-  }
-
-  return false;
 }
 
 #if BUILDFLAG(IS_LINUX)
@@ -415,6 +525,7 @@ void SetUpProfilingShutdownHandler() {
 #endif  // !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_ANDROID)
 
 #endif  // BUILDFLAG(IS_POSIX)
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
 // Returns true if the browser will exit before feature list initialization
 // happens in the browser process.
@@ -436,18 +547,19 @@ bool WillExitBeforeBrowserFeatureListInitialization() {
   return false;
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS) && !defined(BUILDING_CHROME_RENDERER)
 std::optional<int> HandlePackExtensionSwitches(
     const base::CommandLine& command_line) {
   // If the command line specifies --pack-extension, attempt the pack extension
   // startup action and exit.
-  if (!command_line.HasSwitch(switches::kPackExtension))
+  if (!command_line.HasSwitch(switches::kPackExtension)) {
     return std::nullopt;
+  }
 
   // This happens before the default flow for FeatureList initialization, but
   // packing an extension can depend on different base::Features. Thus, we
   // should have always created a stub FeatureList by this point.
-  // See https://crbug.com/1506254.
+  // See https://crbug.com/40946904.
   CHECK(WillExitBeforeBrowserFeatureListInitialization());
   CHECK(base::FeatureList::GetInstance());
 
@@ -455,6 +567,12 @@ std::optional<int> HandlePackExtensionSwitches(
   // localized string resource accesses.
   ui::ScopedStartupResourceBundle ensure_startup_resource_bundle;
 
+  // Packing an extension requires an ExtensionsClient to validate and parse
+  // extension manifests. In production, --pack-extension runs as a standalone
+  // command-line action that exits immediately afterwards, so this
+  // ScopedChromeExtensionsClient is scoped to this function and will not
+  // coexist with or be recreated before BrowserProcessImpl.
+  extensions::ScopedChromeExtensionsClient scoped_extensions_client;
   extensions::StartupHelper extension_startup_helper;
   std::u16string error_message;
   if (!extension_startup_helper.PackExtension(command_line, &error_message)) {
@@ -466,8 +584,9 @@ std::optional<int> HandlePackExtensionSwitches(
 
   return CHROME_RESULT_CODE_NORMAL_EXIT_PACK_EXTENSION_SUCCESS;
 }
-#endif  // !BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS) && !defined(BUILDING_CHROME_RENDERER)
 
+#if !defined(BUILDING_CHROME_RENDERER)
 #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
 std::optional<int> AcquireProcessSingleton(
     const base::FilePath& user_data_dir) {
@@ -522,29 +641,35 @@ std::optional<int> AcquireProcessSingleton(
 
   return std::nullopt;
 }
-#endif
+#endif  // BUILDFLAG(ENABLE_PROCESS_SINGLETON)
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
 struct MainFunction {
   const char* name;
   int (*function)(content::MainFunctionParams);
 };
 
+#if !defined(BUILDING_CHROME_RENDERER)
 // Initializes the user data dir. Must be called before InitializeLocalState().
 void InitializeUserDataDir(base::CommandLine* command_line) {
 #if BUILDFLAG(IS_WIN)
   // Reach out to chrome_elf for the truth on the user data directory.
   // Note that in tests, this links to chrome_elf_test_stubs.
   wchar_t user_data_dir_buf[MAX_PATH], invalid_user_data_dir_buf[MAX_PATH];
+  bool policy_set = false;
 
   // In tests this may return false, implying the user data dir should be unset.
   if (GetUserDataDirectoryThunk(user_data_dir_buf, std::size(user_data_dir_buf),
                                 invalid_user_data_dir_buf,
-                                std::size(invalid_user_data_dir_buf))) {
+                                std::size(invalid_user_data_dir_buf),
+                                &policy_set)) {
     base::FilePath user_data_dir(user_data_dir_buf);
     if (invalid_user_data_dir_buf[0] != 0) {
       chrome::SetInvalidSpecifiedUserDataDir(
           base::FilePath(invalid_user_data_dir_buf));
       command_line->AppendSwitchPath(switches::kUserDataDir, user_data_dir);
+    } else if (policy_set) {
+      chrome::SetUserDataDirSetByPolicy();
     }
     CHECK(base::PathService::OverrideAndCreateIfNeeded(
         chrome::DIR_USER_DATA, user_data_dir, false, true));
@@ -571,7 +696,8 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
   }
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #if BUILDFLAG(IS_MAC)
-  policy::path_parser::CheckUserDataDirPolicy(&user_data_dir);
+  const bool policy_set =
+      policy::path_parser::CheckUserDataDirPolicy(&user_data_dir);
 #endif  // BUILDFLAG(IS_MAC)
 
   const bool specified_directory_was_invalid =
@@ -579,8 +705,14 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
       !base::PathService::OverrideAndCreateIfNeeded(chrome::DIR_USER_DATA,
                                                     user_data_dir, false, true);
   // Save inaccessible or invalid paths so the user may be prompted later.
-  if (specified_directory_was_invalid)
+  if (specified_directory_was_invalid) {
     chrome::SetInvalidSpecifiedUserDataDir(user_data_dir);
+  }
+#if BUILDFLAG(IS_MAC)
+  if (policy_set && !specified_directory_was_invalid) {
+    chrome::SetUserDataDirSetByPolicy();
+  }
+#endif  // BUILDFLAG(IS_MAC)
 
   // Warn and fail early if the process fails to get a user data directory.
   if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
@@ -591,8 +723,9 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
       // base::PathService::Get() returns false and yields an empty path if it
       // fails to create DIR_USER_DATA. Retrieve the default value manually to
       // display a more meaningful error to the user in that case.
-      if (user_data_dir.empty())
+      if (user_data_dir.empty()) {
         chrome::GetDefaultUserDataDirectory(&user_data_dir);
+      }
       chrome::SetInvalidSpecifiedUserDataDir(user_data_dir);
     }
 
@@ -604,8 +737,9 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
 
   // Append the fallback user data directory to the commandline. Otherwise,
   // child or service processes will attempt to use the invalid directory.
-  if (specified_directory_was_invalid)
+  if (specified_directory_was_invalid) {
     command_line->AppendSwitchPath(switches::kUserDataDir, user_data_dir);
+  }
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Set the same value to ash::DIR_USER_DATA. The directory should be already
@@ -616,6 +750,7 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
 
 #endif  // BUILDFLAG(IS_WIN)
 }
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
 #if !BUILDFLAG(IS_ANDROID)
 void InitLogging(const std::string& process_type) {
@@ -671,7 +806,7 @@ void RecordMainStartupMetrics(const StartupTimestamps& timestamps) {
   startup_metric_utils::GetCommon().RecordChromeMainEntryTime(now);
 }
 
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) && !defined(BUILDING_CHROME_RENDERER)
 constexpr wchar_t kOnResourceExhaustedMessage[] =
     L"Your computer has run out of resources and cannot start "
     PRODUCT_SHORTNAME_STRING
@@ -681,7 +816,7 @@ void OnResourceExhausted() {
   // RegisterClassEx will fail if the session's pool of ATOMs is exhausted. This
   // appears to happen most often when the browser is being driven by automation
   // tools, though the underlying reason for this remains a mystery
-  // (https://crbug.com/1470483). There is nothing that Chrome can do to
+  // (https://crbug.com/40925772). There is nothing that Chrome can do to
   // meaningfully run until the user restarts their session by signing out of
   // Windows or restarting their computer.
   if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
@@ -699,7 +834,7 @@ void OnResourceExhaustedForHeadless() {
   LOG(ERROR) << kOnResourceExhaustedMessage;
   base::Process::TerminateCurrentProcessImmediately(EXIT_FAILURE);
 }
-#endif  // !BUILDFLAG(IS_WIN)
+#endif  // BUILDFLAG(IS_WIN) && !defined(BUILDING_CHROME_RENDERER)
 
 bool IsCanaryDev() {
   const auto channel = chrome::GetChannel();
@@ -720,6 +855,8 @@ bool IsHangWatcherCrashReportingEnabled() {
 #if BUILDFLAG(IS_ANDROID)
 ChromeMainDelegate::ChromeMainDelegate()
     : ChromeMainDelegate(StartupTimestamps{}) {}
+#else
+ChromeMainDelegate::ChromeMainDelegate() = default;
 #endif
 
 ChromeMainDelegate::ChromeMainDelegate(const StartupTimestamps& timestamps) {
@@ -728,18 +865,28 @@ ChromeMainDelegate::ChromeMainDelegate(const StartupTimestamps& timestamps) {
   // initialized), so the function below will also be called in renderers.
   // This doesn't matter as it simply sets global variables.
   RecordMainStartupMetrics(timestamps);
+#if BUILDFLAG(IS_WIN)
+  if (IsCanaryDev()) {
+    // Enroll this client into an arm of the
+    // PinUser32AndGdi32InAvailabilityCheck study; see crbug.com/577860802.
+    base::win::InitPinUser32AndGdi32Trial();
+  }
+#endif
 }
 
 #if !BUILDFLAG(IS_ANDROID)
 ChromeMainDelegate::~ChromeMainDelegate() {
+#if !defined(BUILDING_CHROME_RENDERER)
   std::string process_type =
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
           switches::kProcessType);
   const bool is_browser_process = process_type.empty();
-  if (is_browser_process)
+  if (is_browser_process) {
     browser_shutdown::RecordShutdownMetrics();
+  }
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 }
-#else
+#else   // !BUILDFLAG(IS_ANDROID)
 ChromeMainDelegate::~ChromeMainDelegate() = default;
 #endif  // !BUILDFLAG(IS_ANDROID)
 
@@ -753,6 +900,7 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
     return std::nullopt;
   }
 
+#if !defined(BUILDING_CHROME_RENDERER)
 #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
   // The User Data dir is guaranteed to be valid as per InitializeUserDataDir.
   base::FilePath user_data_dir =
@@ -787,7 +935,7 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
 
 #if BUILDFLAG(IS_WIN)
   // Initialize the cleaner of left-behind tmp files now that the main thread
-  // has its SequencedTaskRunner; see https://crbug.com/1075917.
+  // has its SequencedTaskRunner; see https://crbug.com/40687964.
   base::ImportantFileWriterCleaner::GetInstance().Initialize();
 
   // Make sure the 'uxtheme.dll' is pinned.
@@ -828,14 +976,11 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
     chrome_feature_list_creator->CreateFeatureList();
   }
 
-#if BUILDFLAG(IS_OZONE)
-  // Initialize Ozone platform and add required feature flags as per platform's
-  // properties.
-#if BUILDFLAG(IS_LINUX)
-  ui::SetOzonePlatformForLinuxIfNeeded(*base::CommandLine::ForCurrentProcess());
+#if BUILDFLAG(IS_WIN)
+  // This runs before content::StartBrowserThreadPool().
+  MaybeLoadAllImportsForCoreDlls(
+      features::EagerlyResolveCoreDllsImportsTiming::kBeforeThreadPoolStart);
 #endif
-  ui::OzonePlatform::PreEarlyInitialization();
-#endif  // BUILDFLAG(IS_OZONE)
 
   content::InitializeMojoCore();
 
@@ -858,6 +1003,15 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
   std::string actual_locale = LoadLocalState(
       chrome_feature_list_creator, invoked_in_browser->is_running_test);
   chrome_feature_list_creator->SetApplicationLocale(actual_locale);
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  // Exit early if Chrome for Testing configuration is specified but cannot be
+  // loaded. The error info will be sent to stderr.
+  if (!chrome_for_testing::LoadConfig(
+          chrome_feature_list_creator->local_state())) {
+    return CHROME_RESULT_CODE_UNSUPPORTED_PARAM;
+  }
+#endif
 
   // On Chrome OS, initialize D-Bus clients that depend on feature list.
 #if BUILDFLAG(IS_CHROMEOS)
@@ -890,6 +1044,7 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
   // TODO(crbug.com/40237627): Consider deferring this to run after
   // startup.
   RequestUnwindPrerequisitesInstallation(chrome::GetChannel());
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
   return std::nullopt;
 }
@@ -914,6 +1069,9 @@ bool ChromeMainDelegate::ShouldInitializeMojo(InvokedIn invoked_in) {
 
 ::variations::VariationsIdsProvider*
 ChromeMainDelegate::CreateVariationsIdsProvider() {
+#if defined(BUILDING_CHROME_RENDERER)
+  NOTREACHED();
+#else   // defined(BUILDING_CHROME_RENDERER)
   // At the time this method is called, the global browser instance is not yet
   // created. This means the `NetworkTimeTracker` is still owned by the
   // 'ChromeFeatureListCreator', which is within the `startup_data` held by the
@@ -926,6 +1084,7 @@ ChromeMainDelegate::CreateVariationsIdsProvider() {
           chrome_content_browser_client_->startup_data()
               ->chrome_feature_list_creator()
               ->network_time_tracker()));
+#endif  // defined(BUILDING_CHROME_RENDERER)
 }
 
 void ChromeMainDelegate::CreateThreadPool(std::string_view name) {
@@ -933,7 +1092,8 @@ void ChromeMainDelegate::CreateThreadPool(std::string_view name) {
     // The ThreadGroupProfiler client must be set before thread pool is created.
     base::ThreadGroupProfiler::SetClient(
         std::make_unique<ChromeThreadGroupProfilerClient>());
-    base::ThreadPoolInstance::Create(name);
+    base::ThreadPoolInstance::Create(
+        name, base::ThreadPoolInstance::RecordLockContention::kEnabled);
   }
 
   // The ThreadProfiler client must be set before main thread profiling is
@@ -1036,9 +1196,7 @@ void ChromeMainDelegate::SetupTracing() {
   // If we are the browser process (missing process type), then use the
   // experimental libunwindstack unwinder.
   if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
-          switches::kProcessType) &&
-      chrome::android::IsJavaDrivenFeatureEnabled(
-          chrome::android::kUseLibunwindstackNativeUnwinderAndroid)) {
+          switches::kProcessType)) {
     tracing_factory = base::BindRepeating(&CreateLibunwindstackUnwinderFactory);
     unwinder_type = tracing::TracingSamplerProfiler::UnwinderType::
         kLibunwindstackUnwinderAndroid;
@@ -1050,12 +1208,16 @@ void ChromeMainDelegate::SetupTracing() {
 }
 
 std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+  crash_reporter::InitializeCrashKeys();
+
 #if BUILDFLAG(IS_CHROMEOS)
   ash::BootTimesRecorder::Get()->SaveChromeMainStats();
 #endif
 
+#if !defined(BUILDING_CHROME_RENDERER)
   const base::CommandLine& command_line =
       *base::CommandLine::ForCurrentProcess();
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
   // Only allow disabling web security via the command-line flag if the user has
   // specified a distinct profile directory. This still enables tests to disable
@@ -1065,6 +1227,7 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
   // because this is the earliest callback. Many places in Chromium gate
   // security features around kDisableWebSecurity, and it is unreasonable to
   // expect them all to properly also check for kUserDataDir.
+#if !defined(BUILDING_CHROME_RENDERER)
   if (command_line.HasSwitch(switches::kDisableWebSecurity)) {
     base::FilePath default_user_data_dir;
     chrome::GetDefaultUserDataDirectory(&default_user_data_dir);
@@ -1079,10 +1242,19 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
           switches::kDisableWebSecurity);
     }
   }
+#endif  // !defined(BUILDING_CHROME_RENDERER)
+
+#if !defined(BUILDING_CHROME_RENDERER)
+  const bool is_browser = !command_line.HasSwitch(switches::kProcessType);
+#if BUILDFLAG(IS_WIN)
+  if (is_browser) {
+    CHECK(!command_line.HasSwitch(switches::kChildModuleVersion));
+    CHECK(!command_line.HasSwitch(switches::kChildModuleUserPathComponent));
+  }
+#endif
 
   // The DevTools remote debugging pipe file descriptors need to be checked
-  // before any other files are opened, see https://crbug.com/1423048.
-  const bool is_browser = !command_line.HasSwitch(switches::kProcessType);
+  // before any other files are opened, see https://crbug.com/40259890.
 #if BUILDFLAG(IS_WIN)
   const bool pipes_are_specified_explicitly =
       command_line.HasSwitch(::switches::kRemoteDebuggingIoPipes);
@@ -1096,6 +1268,9 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
     LOG(ERROR) << "Remote debugging pipe file descriptors are not open.";
     return CHROME_RESULT_CODE_UNSUPPORTED_PARAM;
   }
+#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  const bool is_browser = false;
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
 #if BUILDFLAG(IS_WIN)
   // Browser should not be sandboxed.
@@ -1119,10 +1294,14 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
   v8_crashpad_support::SetUp();
 #endif
 
-#if BUILDFLAG(IS_POSIX)
+#if !defined(BUILDING_CHROME_RENDERER)
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
   if (HandleVersionSwitches(command_line)) {
     return 0;  // Got a --version switch; exit with a success error code.
   }
+#endif  // BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_POSIX)
   if (HandleCreditsSwitch(command_line)) {
     return 0;  // Got a --credits switch; exit with a success error code.
   }
@@ -1145,21 +1324,92 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
   base::win::DisableHandleVerifier();
 #endif
 
+  // Check if the browser process is launching elevated, and attempt to
+  // automatically de-elevate before process isolation or browser startup.
+  if (is_browser) {
+    if (auto deelevate_result = MaybeAutoDeElevate(command_line)) {
+      return *deelevate_result;
+    }
+  }
+
   // Attempt to launch an isolated browser. If this is successful, this browser
   // process becomes the stub, and will terminate after the main browser has
   // terminated, with the exit code from the main browser.
   if (is_browser && chrome::IsIsolationEnabled(&command_line)) {
-    const auto isolated_process = chrome::LaunchIsolatedBrowser(command_line);
+    const auto isolated_process =
+        chrome::IsolatedBrowserProcess::Launch(command_line);
+    // Record the launch result HRESULT so that it can be reported to UMA once
+    // metrics reporting has been initialized. If the launch fails, this process
+    // falls through to run unisolated and reports the failure HRESULT. If the
+    // launch succeeds, this process acts as a stub and exits after WaitForExit
+    // without initializing metrics; the isolated child process will report
+    // S_OK.
+    chrome::SetIsolatedBrowserLaunchResult(isolated_process.error_or(S_OK));
     if (isolated_process.has_value()) {
-      int exit_code = 0;
-      if (isolated_process->WaitForExit(&exit_code)) {
-        return exit_code;
+      // Set the stub process's shutdown priority to a lower value than the
+      // default value. The default priority is 0x280, so 0x27E is picked, which
+      // is below the 0x27F picked by child processes in `CommonSubprocessInit`.
+      // Assigning a lower priority instructs Windows to delay terminating this
+      // stub process until all higher priority processes (the isolated browser,
+      // and its child processes) have fully completed their shutdown sequence.
+      // This ensures the Job Object remains open and the isolated browser is
+      // not killed abruptly during OS shutdown.
+      ::SetProcessShutdownParameters(0x27E, SHUTDOWN_NORETRY);
+
+      auto exit_code = isolated_process->WaitForExit();
+      if (!exit_code.has_value()) {
+        return CHROME_RESULT_CODE_INVALID_ISOLATED_BROWSER_PROCESS;
       }
-      return CHROME_RESULT_CODE_INVALID_ISOLATED_BROWSER_PROCESS;
+
+      // A negative exit code indicates the browser crashed, however
+      // `content::RunContentProcess` treats negative return code from
+      // `BasicStartupComplete` as indicating that startup should continue, so
+      // in this case it is best to simply pass the exit code straight back to
+      // the shell by terminating immediately.
+      if (*exit_code < 0) {
+        base::Process::TerminateCurrentProcessImmediately(*exit_code);
+      }
+
+      // If the isolated browser requested a relaunch on exit (for instance via
+      // chrome://restart or chrome://flags relaunch button), the stub process
+      // must launch a new stub process to initiate the restart sequence.
+      // Reuses the shared upgrade_util relaunch logic to normalize the
+      // executable path (handling in-use updates and old_chrome vs new_chrome),
+      // strip transient switches and autostart arguments according to the
+      // restart mode, and launch the new stub with force_breakaway_from_job_
+      // enabled so it can break away from the current stub's Job Object.
+      if (IsRelaunchResultCode(*exit_code)) {
+        browser_shutdown::RestartMode restart_mode =
+            browser_shutdown::RestartMode::kRestartLastSession;
+        if (*exit_code == CHROME_RESULT_CODE_NORMAL_EXIT_RELAUNCH_BACKGROUND) {
+          restart_mode = browser_shutdown::RestartMode::kRestartInBackground;
+        } else if (*exit_code == CHROME_RESULT_CODE_DOWNGRADE_AND_RELAUNCH ||
+                   *exit_code ==
+                       CHROME_RESULT_CODE_NORMAL_EXIT_UPGRADE_RELAUNCHED) {
+          restart_mode = browser_shutdown::RestartMode::kRestartThisSession;
+        }
+        base::CommandLine new_cl =
+            upgrade_util::GetRelaunchCommandLine(command_line, restart_mode);
+        // Feature state cannot be queried this early in browser startup, so
+        // hard-code `wait_for_parent` to false. Because the stub already waits
+        // until the isolated browser process has fully terminated before
+        // reaching this code (via `WaitForExit`), and the stub process itself
+        // never opens the user data directory, waiting for the stub's process
+        // handle is not strictly necessary here.
+        // TODO(crbug.com/526636718): Enable `wait_for_parent` by default once
+        // the feature is fully launched.
+        upgrade_util::RelaunchChromeBrowser(new_cl,
+                                            /*force_breakaway_from_job=*/true,
+                                            /*wait_for_parent=*/false);
+        return content::RESULT_CODE_NORMAL_EXIT;
+      }
+
+      return *exit_code;
     }
   }
 
 #endif  // BUILDFLAG(IS_WIN)
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
   if (!IsInitFeatureListEarly()) {
     chrome::RegisterPathProvider();
@@ -1171,14 +1421,14 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
 #endif
 
   ContentSettingsPattern::SetNonWildcardDomainNonPortSchemes(
-      kNonWildcardDomainNonPortSchemes, kNonWildcardDomainNonPortSchemesSize);
+      GetNonWildcardDomainNonPortSchemes());
 
 // No support for ANDROID yet as DiagnosticsController needs wchar support.
 // TODO(gspencer): That's not true anymore, or at least there are no w-string
 // references anymore. Not sure if that means this can be enabled on Android or
 // not though.  As there is no easily accessible command line on Android, I'm
 // not sure this is a big deal.
-#if !BUILDFLAG(IS_ANDROID)
+#if !BUILDFLAG(IS_ANDROID) && !defined(BUILDING_CHROME_RENDERER)
   // If we are in diagnostics mode this is the end of the line: after the
   // diagnostics are run the process will invariably exit.
   if (command_line.HasSwitch(switches::kDiagnostics)) {
@@ -1273,9 +1523,10 @@ void ChromeMainDelegate::InitMacCrashReporter(
     const base::CommandLine& command_line,
     const std::string& process_type) {
   // TODO(mark): Right now, InitializeCrashpad() needs to be called after
-  // CommandLine::Init() and chrome::RegisterPathProvider().  Ideally, Crashpad
-  // initialization could occur sooner, preferably even before the framework
-  // dylib is even loaded, to catch potential early crashes.
+  // CommandLine::Init(), chrome::RegisterPathProvider(), and
+  // InitializeUserDataDir().  Ideally, Crashpad initialization could occur
+  // sooner, preferably even before the framework dylib is even loaded, to
+  // catch potential early crashes.
 
   const bool browser_process = process_type.empty();
   const bool install_from_dmg_relauncher_process =
@@ -1320,10 +1571,12 @@ void ChromeMainDelegate::SetUpInstallerPreferences(
   const bool default_browser_setting =
       command_line.HasSwitch(switches::kMakeChromeDefault);
 
-  if (uma_setting)
+  if (uma_setting) {
     crash_reporter::SetUploadConsent(uma_setting);
-  if (default_browser_setting)
+  }
+  if (default_browser_setting) {
     shell_integration::SetAsDefaultBrowser();
+  }
 }
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -1333,17 +1586,11 @@ void ChromeMainDelegate::PreSandboxStartup() {
   std::string process_type =
       command_line.GetSwitchValueASCII(switches::kProcessType);
 
-  crash_reporter::InitializeCrashKeys();
-
 #if BUILDFLAG(IS_POSIX)
   ChromeCrashReporterClient::Create();
 #endif
 
-#if BUILDFLAG(IS_MAC)
-  InitMacCrashReporter(command_line, process_type);
-  SetUpInstallerPreferences(command_line);
-#endif
-
+#if !defined(BUILDING_CHROME_RENDERER)
   // Initialize the user data dir for any process type that needs it.
   if (chrome::ProcessNeedsProfileDir(process_type)) {
     InitializeUserDataDir(base::CommandLine::ForCurrentProcess());
@@ -1352,8 +1599,20 @@ void ChromeMainDelegate::PreSandboxStartup() {
   // Register component_updater PathProvider after DIR_USER_DATA overridden by
   // command line flags. Maybe move the chrome PathProvider down here also?
   component_updater::RegisterPathProvider(chrome::DIR_COMPONENTS,
-                                          chrome::DIR_INTERNAL_PLUGINS,
                                           chrome::DIR_USER_DATA);
+#else   // !defined(BUILDING_CHROME_RENDERER)
+  // Renderers on Windows never require a profile directory.
+  CHECK(!chrome::ProcessNeedsProfileDir(process_type));
+#endif  // !defined(BUILDING_CHROME_RENDERER)
+
+#if BUILDFLAG(IS_MAC)
+  // Must run after InitializeUserDataDir() because InitializeCrashpad()
+  // resolves chrome::DIR_USER_DATA via GetCrashMetricsLocation() and
+  // GetCollectStatsConsent(), and SetUpInstallerPreferences() may also update
+  // upload consent in chrome::DIR_USER_DATA.
+  InitMacCrashReporter(command_line, process_type);
+  SetUpInstallerPreferences(command_line);
+#endif
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_WIN)
   // Android does InitLogging when library is loaded. Skip here.
@@ -1365,8 +1624,8 @@ void ChromeMainDelegate::PreSandboxStartup() {
   // TODO(zturner): Throbber icons and cursors are still stored in chrome.dll,
   // this can be killed once those are merged into resources.pak. See
   // BrowserFrameViewWin::InitThrobberIcons(), https://crbug.com/41104393 and
-  // https://crbug.com/1178117.
-  ui::SetResourcesDataDLL(_AtlBaseModule.GetResourceInstance());
+  // https://crbug.com/40748911.
+  ui::SetResourcesDataDLL(CURRENT_MODULE());
 #endif
 
   if (SubprocessNeedsResourceBundle(process_type)) {
@@ -1442,7 +1701,10 @@ void ChromeMainDelegate::PreSandboxStartup() {
     // process. Their file descriptors and memory mapped file region are not
     // passed to child processes, and are therefore not loaded here.
 
-    base::i18n::SetICUDefaultLocale(locale);
+    base::i18n::SetDefaultIcuLocale(
+        base::i18n::DefaultIcuLocaleSetterKey(),
+        base::i18n::GetLanguageTagFromString(locale).value_or(
+            base::i18n::GetKnownLanguageTag("en-US")));
     const std::string loaded_locale = locale;
 #else
     const std::string loaded_locale =
@@ -1453,6 +1715,18 @@ void ChromeMainDelegate::PreSandboxStartup() {
     base::PathService::Get(chrome::FILE_RESOURCES_PACK, &resources_pack_path);
     ui::ResourceBundle::GetSharedInstance().AddDataPackFromPath(
         resources_pack_path, ui::kScaleFactorNone);
+#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
+    // Only renderers read the bundled WebUI code cache. The browser maps URLs
+    // to resource IDs and never reads the bytes. See
+    // tools/code_cache_generator/README.md.
+    base::FilePath code_cache_pack_path;
+    if (process_type == switches::kRendererProcess &&
+        base::PathService::Get(chrome::FILE_WEBUI_CODE_CACHE_PACK,
+                               &code_cache_pack_path)) {
+      ui::ResourceBundle::GetSharedInstance().AddOptionalDataPackFromPath(
+          code_cache_pack_path, ui::kScaleFactorNone);
+    }
+#endif  // BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
 #endif  // BUILDFLAG(IS_ANDROID)
     CHECK(!loaded_locale.empty()) << "Locale could not be found for " << locale;
   }
@@ -1494,9 +1768,21 @@ void ChromeMainDelegate::PreSandboxStartup() {
   // line for crash reporting.
   crash_keys::SetCrashKeysFromCommandLine(command_line);
 
-#if BUILDFLAG(ENABLE_PDF)
+#if BUILDFLAG(ENABLE_PDF) && !defined(BUILDING_CHROME_RENDERER)
   MaybePatchGdiGetFontData();
+#endif  // BUILDFLAG(ENABLE_PDF) && !defined(BUILDING_CHROME_RENDERER)
+
+#if BUILDFLAG(IS_OZONE) && !defined(BUILDING_CHROME_RENDERER)
+  if (process_type.empty()) {
+    // Initialize Ozone platform and add required feature flags as per
+    // platform's properties.
+#if BUILDFLAG(IS_LINUX)
+    ui::SetOzonePlatformForLinuxIfNeeded(
+        *base::CommandLine::ForCurrentProcess());
 #endif
+    ui::OzonePlatform::PreSandboxStartup();
+  }
+#endif  // BUILDFLAG(IS_OZONE) && !defined(BUILDING_CHROME_RENDERER)
 }
 
 void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
@@ -1512,15 +1798,21 @@ void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
 
   // If this is a browser process, initialize the persistent histograms system
   // unless headless mode is in effect. This is done as soon as possible to
-  // ensure metrics collection coverage. For Fuchsia, persistent histogram
-  // initialization is done after field trial initialization (so that it can be
-  // controlled from the serverside and experimented with). Note: this is done
-  // before field trial initialization, so the values of
-  // `kPersistentHistogramsFeature` and `kPersistentHistogramsStorage` will
-  // not be used. Persist histograms to a memory-mapped file.
+  // ensure metrics collection coverage. Note: this is done before field trial
+  // initialization, so the values of `kPersistentHistogramsFeature` and
+  // `kPersistentHistogramsStorage` will not be used. Persist histograms to a
+  // memory-mapped file.
+#if !defined(BUILDING_CHROME_RENDERER)
   if (process_type.empty() && !headless::IsHeadlessMode()) {
     base::FilePath metrics_dir;
     if (base::PathService::Get(chrome::DIR_USER_DATA, &metrics_dir)) {
+#if BUILDFLAG(IS_ANDROID)
+      // Enroll Chrome in the client-side field trial for unconditional
+      // persistent histograms. This is done here to explicitly exclude WebView.
+      metrics::android_unconditional_persistent_histograms_field_trial::
+          EnrollClient();
+#endif
+
       InstantiatePersistentHistograms(
           metrics_dir,
           /*persistent_histograms_enabled=*/true,
@@ -1529,7 +1821,14 @@ void ChromeMainDelegate::SandboxInitialized(const std::string& process_type) {
       DUMP_WILL_BE_NOTREACHED();
     }
   }
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 }
+
+#if BUILDFLAG(IS_MAC)
+int NoOpMain(content::MainFunctionParams main_parameters) {
+  return 0;
+}
+#endif
 
 std::variant<int, content::MainFunctionParams> ChromeMainDelegate::RunProcess(
     const std::string& process_type,
@@ -1543,12 +1842,12 @@ std::variant<int, content::MainFunctionParams> ChromeMainDelegate::RunProcess(
       {switches::kRelauncherProcess, mac_relauncher::internal::RelauncherMain},
       {switches::kCodeSignCloneCleanupProcess,
        code_sign_clone_manager::internal::ChromeCodeSignCloneCleanupMain},
+      {switches::kNoOpForTestingProcess, NoOpMain},
   };
 
-  for (size_t i = 0; i < std::size(kMainFunctions); ++i) {
-    if (process_type == UNSAFE_TODO(kMainFunctions[i]).name) {
-      return UNSAFE_TODO(kMainFunctions[i])
-          .function(std::move(main_function_params));
+  for (const MainFunction& main_function : kMainFunctions) {
+    if (process_type == main_function.name) {
+      return main_function.function(std::move(main_function_params));
     }
   }
 #endif  // BUILDFLAG(IS_MAC)
@@ -1558,6 +1857,7 @@ std::variant<int, content::MainFunctionParams> ChromeMainDelegate::RunProcess(
 }
 
 void ChromeMainDelegate::ProcessExiting(const std::string& process_type) {
+#if !defined(BUILDING_CHROME_RENDERER)
   // If not already set, set the shutdown type to be a clean process exit
   // |kProcessExit|. These browser process shutdowns are clean shutdowns and
   // their shutdown type must differ from |kNotValid|. If the shutdown type was
@@ -1570,9 +1870,11 @@ void ChromeMainDelegate::ProcessExiting(const std::string& process_type) {
 #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
   ChromeProcessSingleton::DeleteInstance();
 #endif  // BUILDFLAG(ENABLE_PROCESS_SINGLETON)
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
-  if (SubprocessNeedsResourceBundle(process_type))
+  if (SubprocessNeedsResourceBundle(process_type)) {
     ui::ResourceBundle::CleanupSharedInstance();
+  }
 #if !BUILDFLAG(IS_ANDROID)
   logging::CleanupChromeLogging();
 #else
@@ -1583,18 +1885,19 @@ void ChromeMainDelegate::ProcessExiting(const std::string& process_type) {
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 void ChromeMainDelegate::ZygoteStarting(
-    std::vector<std::unique_ptr<content::ZygoteForkDelegate>>* delegates) {
-}
+    std::vector<std::unique_ptr<content::ZygoteForkDelegate>>* delegates) {}
 
 void ChromeMainDelegate::ZygoteForked() {
   // Set up tracing for processes forked off a zygote.
   SetupTracing();
 
+#if !defined(BUILDING_CHROME_RENDERER)
   content::Profiling::ProcessStarted();
   if (content::Profiling::BeingProfiled()) {
     base::debug::RestartProfilingAfterFork();
     SetUpProfilingShutdownHandler();
   }
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
   // Needs to be called after we have chrome::DIR_USER_DATA.  BrowserMain sets
   // this up for the browser process in a different manner.
@@ -1618,6 +1921,7 @@ content::ContentClient* ChromeMainDelegate::CreateContentClient() {
 
 content::ContentBrowserClient*
 ChromeMainDelegate::CreateContentBrowserClient() {
+#if !defined(BUILDING_CHROME_RENDERER)
   chrome_content_browser_client_ =
       std::make_unique<ChromeContentBrowserClient>();
 #if !BUILDFLAG(IS_ANDROID)
@@ -1625,12 +1929,21 @@ ChromeMainDelegate::CreateContentBrowserClient() {
   CHECK(sampling_profiler_);
   chrome_content_browser_client_->SetSamplingProfiler(
       std::move(sampling_profiler_));
-#endif
+#endif  // !BUILDFLAG(IS_ANDROID)
   return chrome_content_browser_client_.get();
+#else   // !defined(BUILDING_CHROME_RENDERER)
+  // Renderers do not create a ContentBrowserClient.
+  NOTREACHED();
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 }
 
 content::ContentGpuClient* ChromeMainDelegate::CreateContentGpuClient() {
+#if !defined(BUILDING_CHROME_RENDERER)
   return g_chrome_content_gpu_client.Pointer();
+#else   // !defined(BUILDING_CHROME_RENDERER)
+  // Renderers do not create a ContentGpuClient.
+  NOTREACHED();
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 }
 
 content::ContentRendererClient*
@@ -1640,23 +1953,31 @@ ChromeMainDelegate::CreateContentRendererClient() {
 
 content::ContentUtilityClient*
 ChromeMainDelegate::CreateContentUtilityClient() {
+#if !defined(BUILDING_CHROME_RENDERER)
   chrome_content_utility_client_ =
       std::make_unique<ChromeContentUtilityClient>();
   return chrome_content_utility_client_.get();
+#else   // !defined(BUILDING_CHROME_RENDERER)
+  // Renderers do not create a ContentUtilityClient.
+  NOTREACHED();
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 }
 
 std::optional<int> ChromeMainDelegate::PreBrowserMain() {
+#if !defined(BUILDING_CHROME_RENDERER)
   std::optional<int> exit_code = content::ContentMainDelegate::PreBrowserMain();
-  if (exit_code.has_value())
+  if (exit_code.has_value()) {
     return exit_code;
+  }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   const base::CommandLine& command_line =
       *base::CommandLine::ForCurrentProcess();
   std::optional<int> pack_extension_exit_code =
       HandlePackExtensionSwitches(command_line);
-  if (pack_extension_exit_code.has_value())
+  if (pack_extension_exit_code.has_value()) {
     return pack_extension_exit_code;  // Got a --pack-extension switch; exit.
+  }
 #endif
 
 #if BUILDFLAG(IS_MAC)
@@ -1696,6 +2017,10 @@ std::optional<int> ChromeMainDelegate::PreBrowserMain() {
 
   // Do not interrupt startup.
   return std::nullopt;
+#else   // !defined(BUILDING_CHROME_RENDERER)
+  // Renderers do not run PreBrowserMain.
+  NOTREACHED();
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 }
 
 void ChromeMainDelegate::InitializeMemorySystem() {
@@ -1712,8 +2037,12 @@ void ChromeMainDelegate::InitializeMemorySystem() {
                              : memory_system::DispatcherParameters::
                                    AllocationTraceRecorderInclusion::kIgnore;
 
-  memory_system::Initializer()
-      .SetGwpAsanParameters(gwp_asan_boost_sampling, process_type)
+  memory_system::Initializer initializer;
+  if (EXPENSIVE_TEST_LOGIC_IS_ON() ||
+      !command_line->HasSwitch(switches::kTestType)) {
+    initializer.SetGwpAsanParameters(gwp_asan_boost_sampling, process_type);
+  }
+  initializer
       .SetProfilingClientParameters(chrome::GetChannel(),
                                     GetProfilerProcessType(*command_line))
       .SetDispatcherParameters(memory_system::DispatcherParameters::

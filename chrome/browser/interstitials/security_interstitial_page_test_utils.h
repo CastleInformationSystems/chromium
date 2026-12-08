@@ -22,6 +22,8 @@ enum class HFMInterstitialType {
   kStandard,
   // The incognito interstitial is being displayed.
   kIncognito,
+  // The Enterprise Isolated Mode interstitial is being displayed.
+  kIsolatedMode,
   // The interstitial is being displayed due to the Typically Secure User
   // heuristic.
   kTypicallySecure,
@@ -74,6 +76,12 @@ bool IsShowingHttpsFirstModeInterstitial(content::WebContents* tab);
 // Returns the type of the HTTPS-First Mode interstitial being displayed in
 // `tab`. If no HFM interstitial is being displayed, returns kNone.
 HFMInterstitialType GetHFMInterstitialType(content::WebContents* tab);
+
+// Simulates the user proceeding through an HFM interstitial.
+void ProceedThroughHttpsFirstModeInterstitial(content::WebContents* tab);
+
+// Simulates the user not proceeding through an HFM interstitial.
+void DontProceedThroughHttpsFirstModeInterstitial(content::WebContents* tab);
 
 }  // namespace chrome_browser_interstitials
 

@@ -10,12 +10,16 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "base/atomic_sequence_num.h"
 #include "base/auto_reset.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/containers/adapters.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -46,17 +50,18 @@
 #include "cc/layers/heads_up_display_layer_impl.h"
 #include "cc/layers/layer.h"
 #include "cc/layers/painted_scrollbar_layer.h"
+#include "cc/metrics/scroll_timing_buffer.h"
 #include "cc/metrics/ukm_dropped_frames_data.h"
-#include "cc/metrics/ukm_manager.h"
 #include "cc/paint/paint_worklet_layer_painter.h"
 #include "cc/resources/ui_resource_manager.h"
 #include "cc/tiles/raster_dark_mode_filter.h"
+#include "cc/trees/client_layer_tree_host_impl.h"
 #include "cc/trees/clip_node.h"
 #include "cc/trees/commit_state.h"
 #include "cc/trees/compositor_commit_data.h"
 #include "cc/trees/draw_property_utils.h"
 #include "cc/trees/effect_node.h"
-#include "cc/trees/layer_tree_host_client.h"
+#include "cc/trees/layer_tree_host_delegate.h"
 #include "cc/trees/layer_tree_host_impl.h"
 #include "cc/trees/layer_tree_impl.h"
 #include "cc/trees/mobile_optimized_viewport_util.h"
@@ -75,7 +80,6 @@
 #include "cc/view_transition/view_transition_request.h"
 #include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
-#include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/tracing/public/cpp/perfetto/macros.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
@@ -129,14 +133,14 @@ std::unique_ptr<LayerTreeHost> LayerTreeHost::CreateThreaded(
 }
 
 std::unique_ptr<LayerTreeHost> LayerTreeHost::CreateSingleThreaded(
-    LayerTreeHostSingleThreadClient* single_thread_client,
+    LayerTreeHostSingleThreadDelegate* single_thread_delegate,
     InitParams params) {
   DCHECK(params.settings);
   scoped_refptr<base::SingleThreadTaskRunner> main_task_runner =
       params.main_task_runner;
   auto layer_tree_host = base::WrapUnique(
       new LayerTreeHost(std::move(params), CompositorMode::SINGLE_THREADED));
-  layer_tree_host->InitializeSingleThreaded(single_thread_client,
+  layer_tree_host->InitializeSingleThreaded(single_thread_delegate,
                                             std::move(main_task_runner));
   return layer_tree_host;
 }
@@ -144,15 +148,15 @@ std::unique_ptr<LayerTreeHost> LayerTreeHost::CreateSingleThreaded(
 LayerTreeHost::LayerTreeHost(InitParams params, CompositorMode mode)
     : micro_benchmark_controller_(this),
       image_worker_task_runner_(std::move(params.image_worker_task_runner)),
-      ukm_recorder_factory_(std::move(params.ukm_recorder_factory)),
       compositor_mode_(mode),
       ui_resource_manager_(std::make_unique<UIResourceManager>()),
       client_(params.client),
-      scheduling_client_(params.scheduling_client),
+      scheduling_delegate_(params.scheduling_delegate),
       rendering_stats_instrumentation_(RenderingStatsInstrumentation::Create()),
       pending_commit_state_(std::make_unique<CommitState>()),
-      thread_unsafe_commit_state_(params.mutator_host, *this),
+      thread_unsafe_commit_state_(params.mutator_host),
       settings_(*params.settings),
+      memory_policy_(settings_.memory_policy),
       id_(s_layer_tree_host_sequence_number.GetNext() + 1),
       task_graph_runner_(params.task_graph_runner),
       mutator_host_(params.mutator_host),
@@ -185,26 +189,30 @@ LayerTreeHost::LayerTreeHost(InitParams params, CompositorMode mode)
 
 bool LayerTreeHost::IsMobileOptimized() const {
   gfx::SizeF scrollable_viewport_size;
-  const auto* inner_node = property_trees()->scroll_tree().Node(
-      pending_commit_state()->viewport_property_ids.inner_scroll);
-  if (!inner_node)
+  int inner_scroll_id =
+      pending_commit_state()->viewport_property_ids.inner_scroll;
+  if (inner_scroll_id == kInvalidPropertyNodeId) {
     scrollable_viewport_size = gfx::SizeF();
-  else
+  } else {
     scrollable_viewport_size = gfx::ScaleSize(
-        gfx::SizeF(inner_node->container_bounds),
+        gfx::SizeF(property_trees()
+                       ->scroll_tree()
+                       .Node(inner_scroll_id)
+                       .container_bounds),
         1.0f / (pending_commit_state()->external_page_scale_factor *
                 page_scale_factor()));
+  }
 
   gfx::SizeF scrollable_size;
-  const auto* scroll_node = property_trees()->scroll_tree().Node(
-      pending_commit_state()->viewport_property_ids.outer_scroll);
-  if (!scroll_node) {
-    DCHECK(!inner_node);
+  int outer_scroll_id =
+      pending_commit_state()->viewport_property_ids.outer_scroll;
+  if (outer_scroll_id == kInvalidPropertyNodeId) {
+    DCHECK(inner_scroll_id == kInvalidPropertyNodeId);
     scrollable_size = gfx::SizeF();
   } else {
     const auto& scroll_tree = property_trees()->scroll_tree();
-    auto size = scroll_tree.scroll_bounds(scroll_node->id);
-    size.SetToMax(gfx::SizeF(scroll_tree.container_bounds(scroll_node->id)));
+    auto size = scroll_tree.scroll_bounds(outer_scroll_id);
+    size.SetToMax(gfx::SizeF(scroll_tree.container_bounds(outer_scroll_id)));
     scrollable_size = size;
   }
 
@@ -225,10 +233,10 @@ void LayerTreeHost::InitializeThreaded(
 }
 
 void LayerTreeHost::InitializeSingleThreaded(
-    LayerTreeHostSingleThreadClient* single_thread_client,
+    LayerTreeHostSingleThreadDelegate* single_thread_delegate,
     scoped_refptr<base::SingleThreadTaskRunner> main_task_runner) {
   task_runner_provider_ = TaskRunnerProvider::Create(main_task_runner, nullptr);
-  InitializeProxy(SingleThreadProxy::Create(this, single_thread_client,
+  InitializeProxy(SingleThreadProxy::Create(this, single_thread_delegate,
                                             task_runner_provider_.get()));
 }
 
@@ -244,7 +252,7 @@ void LayerTreeHost::SetTaskRunnerProviderForTesting(
   DCHECK(!task_runner_provider_);
   task_runner_provider_ = std::move(task_runner_provider);
   // This is done in InitializeProxy(), but not all tests call it.
-  mutator_host_->SetMutatorHostClient(this);
+  mutator_host_->SetMutatorHostDelegate(this);
 }
 
 void LayerTreeHost::SetUIResourceManagerForTesting(
@@ -252,12 +260,21 @@ void LayerTreeHost::SetUIResourceManagerForTesting(
   ui_resource_manager_ = std::move(ui_resource_manager);
 }
 
+void LayerTreeHost::InitializeScrollTimingBufferConsumer(
+    base::ReadOnlySharedMemoryRegion region) {
+  DCHECK(IsMainThread());
+  CHECK(region.IsValid());
+  CHECK(!scroll_timing_buffer_consumer_);
+  scroll_timing_buffer_consumer_ =
+      ScrollTimingBufferConsumer::Create(std::move(region));
+}
+
 void LayerTreeHost::InitializeProxy(std::unique_ptr<Proxy> proxy) {
   TRACE_EVENT0("cc", "LayerTreeHost::InitializeForReal");
   DCHECK(task_runner_provider_);
   DCHECK(IsMainThread());
 
-  mutator_host_->SetMutatorHostClient(this);
+  mutator_host_->SetMutatorHostDelegate(this);
 
   proxy_ = std::move(proxy);
   proxy_->Start();
@@ -273,8 +290,9 @@ LayerTreeHost::~LayerTreeHost() {
   TRACE_EVENT0("cc", "LayerTreeHost::~LayerTreeHost");
 
   // Clear any references into the LayerTreeHost.
-  mutator_host()->SetMutatorHostClient(nullptr);
+  mutator_host()->SetMutatorHostDelegate(nullptr);
 
+  layers_to_dispose_.clear();
   if (root_layer()) {
     root_layer()->SetLayerTreeHost(nullptr);
 
@@ -287,8 +305,9 @@ LayerTreeHost::~LayerTreeHost() {
   property_tree_delegate_->SetLayerTreeHost(nullptr);
 
   // Fail any pending image decodes.
-  for (auto& entry : pending_image_decodes_) {
-    std::move(entry.second.first).Run(false);
+  auto pending_image_decodes = std::exchange(pending_image_decodes_, {});
+  for (auto& entry : pending_image_decodes) {
+    std::move(entry.second).Run(false);
   }
 
   if (proxy_) {
@@ -372,14 +391,6 @@ void LayerTreeHost::WillBeginMainFrame() {
   client_->WillBeginMainFrame();
 }
 
-void LayerTreeHost::WillBeginImplCommit() {
-  if (client_) {
-    base::AutoReset<bool> in_will_begin_impl_commit(
-        &inside_will_begin_impl_commit_, true);
-    client_->WillBeginImplCommit();
-  }
-}
-
 void LayerTreeHost::DidBeginMainFrame() {
   DCHECK(IsMainThread());
   inside_main_frame_ = false;
@@ -432,43 +443,97 @@ std::unique_ptr<CommitState> LayerTreeHost::WillCommit(
     bool has_updates) {
   DCHECK(IsMainThread());
   DCHECK(!commit_completion_event_);
-  std::unique_ptr<CommitState> result;
-  if (has_updates)
-    result = ActivateCommitState();
-  thread_unsafe_commit_state().num_layers = layer_id_map_.size();
+
+  std::vector<std::pair<int, gfx::Rect>> layer_update_rects;
+  for (auto* layer : *this) {
+    if (!layer->update_rect().IsEmpty()) {
+      layer->SetNeedsPushProperties();
+      layer_update_rects.emplace_back(layer->id(), layer->update_rect());
+      layer->ResetUpdateRect();
+    }
+  }
+  std::sort(layer_update_rects.begin(), layer_update_rects.end());
+  pending_commit_state()->layer_update_rects = base::flat_map<int, gfx::Rect>(
+      base::sorted_unique_t(), std::move(layer_update_rects));
+
   swap_promise_manager_.WillCommit();
   mutator_host()->RemoveStaleTimelines();
   mutator_host()->RemoveStaleTriggers();
-  client_->WillCommit(has_updates ? *result : *pending_commit_state());
+
+  client_->WillSnapshotCommitState();
+
+  // TODO(paint-dev): We can avoid the churn of this call when (!has_updates) if
+  // we know there are no paint event handlers registered.
+  std::unique_ptr<CommitState> activated_commit_state = ActivateCommitState();
+
+  {
+    base::AutoReset<bool> in_will_commit(&inside_will_commit_, true);
+    client_->WillCommit(*activated_commit_state.get());
+  }
+
+  // We need activated_commit_state to absorb any effects of
+  // UpdateAfterPaintEvent() and applying layer invalidation rects, so we swap
+  // it into pending_commit_state_ for this sequence.
+  std::swap(pending_commit_state_, activated_commit_state);
+  for (auto* layer : *this) {
+    if (layer->MayUpdateAfterPaintEvent()) {
+      has_updates |= layer->UpdateAfterPaintEvent();
+      if (!layer->update_rect().IsEmpty()) {
+        DCHECK(has_updates);
+        layer->SetNeedsPushProperties();
+        pending_commit_state()->layer_update_rects[layer->id()].Union(
+            layer->update_rect());
+        layer->ResetUpdateRect();
+      }
+    }
+  }
+  std::swap(pending_commit_state_, activated_commit_state);
+
+  if (!has_updates) {
+    // Even after paint event handlers there is no update. Unwind the effects of
+    // ActiveCommitState() and return.
+    pending_commit_state_ = std::move(activated_commit_state);
+    pending_commit_state()->source_frame_number++;
+    property_trees()->ApplyChangeStateFrom(
+        pending_commit_state()->property_trees);
+    pending_commit_state()->property_trees.clear();
+    // The completion event will be handled appropriately by the caller that
+    // provided it.
+    commit_completion_event_ = std::move(completion);
+    return nullptr;
+  }
+
   pending_commit_state()->source_frame_number++;
+
+  // Pull state not stored directly on LayerTreeHost
+  activated_commit_state->event_metrics =
+      events_metrics_manager_.TakeSavedEventsMetrics();
+  activated_commit_state->swap_promises =
+      GetSwapPromiseManager()->TakeSwapPromises();
+  activated_commit_state->ui_resource_request_queue =
+      ui_resource_manager_->TakeUIResourcesRequests();
+  activated_commit_state->ui_resource_sizes =
+      ui_resource_manager_->GetUIResourceSizes();
+  activated_commit_state->benchmarks =
+      micro_benchmark_controller_.CreateImplBenchmarks();
+
   commit_completion_event_ = std::move(completion);
-  return result;
+  return activated_commit_state;
 }
 
 std::unique_ptr<CommitState> LayerTreeHost::ActivateCommitState() {
   DCHECK(IsMainThread());
   DCHECK(pending_commit_state());
 
-  // Pull state not stored directly on LayerTreeHost
-  pending_commit_state()->event_metrics =
-      events_metrics_manager_.TakeSavedEventsMetrics();
-  pending_commit_state()->swap_promises =
-      GetSwapPromiseManager()->TakeSwapPromises();
-  pending_commit_state()->ui_resource_request_queue =
-      ui_resource_manager_->TakeUIResourcesRequests();
-  pending_commit_state()->ui_resource_sizes =
-      ui_resource_manager_->GetUIResourceSizes();
-  pending_commit_state()->benchmarks =
-      micro_benchmark_controller_.CreateImplBenchmarks();
-
-  // Snapshot PropertyTrees change tracking state prior to resetting it.
-  property_trees()->GetChangeState(
-      pending_commit_state()->property_trees_change_state);
+  // Snapshot property trees now to lock in the commit state while paint event
+  // handlers run.
+  pending_commit_state()->property_trees = *property_trees();
+  pending_commit_state()->property_trees.TakeChangeStateFrom(*property_trees());
   property_trees()->ResetAllChangeTracking();
 
-  auto active_commit_state = std::move(pending_commit_state_);
-  pending_commit_state_ = std::make_unique<CommitState>(*active_commit_state);
-  return active_commit_state;
+  std::unique_ptr<CommitState> result = std::move(pending_commit_state_);
+  pending_commit_state_ = std::make_unique<CommitState>(*result.get());
+  return result;
 }
 
 void LayerTreeHost::WaitForProtectedSequenceCompletion() const {
@@ -481,7 +546,7 @@ void LayerTreeHost::WaitForCommitCompletion(bool for_protected_sequence) const {
   DCHECK(IsMainThread());
   // We should not be running code that modifies commit state just prior to the
   // impl commit.
-  CHECK(!inside_will_begin_impl_commit_);
+  CHECK(!inside_will_commit_);
   if (commit_completion_event_) {
     TRACE_EVENT0("cc", "LayerTreeHost::WaitForCommitCompletion");
     commit_completion_event_->Wait();
@@ -519,6 +584,7 @@ void LayerTreeHost::CommitComplete(int source_frame_number,
   if (!in_commit()) {
     mutator_host()->RemoveStaleTimelines();
     mutator_host()->RemoveStaleTriggers();
+    DisposeLayersAfterCommit();
   }
   if (commit_completion_event_ && commit_completion_event_->IsSignaled())
     WaitForCommitCompletion(/* for_protected_sequence */ false);
@@ -530,14 +596,37 @@ void LayerTreeHost::CommitComplete(int source_frame_number,
   }
 }
 
+void LayerTreeHost::ScheduleLayerForPostCommitDisposal(
+    scoped_refptr<Layer> layer) {
+  DCHECK(IsMainThread());
+  CHECK(inside_will_commit_);
+  DCHECK(layer);
+  DCHECK_EQ(layer->layer_tree_host(), this);
+  layers_to_dispose_.push_back(std::move(layer));
+}
+
+void LayerTreeHost::DisposeLayersAfterCommit() {
+  DCHECK(IsMainThread());
+  CHECK(!inside_will_commit_);
+  if (layers_to_dispose_.empty()) {
+    return;
+  }
+  LayerList layers = std::move(layers_to_dispose_);
+  for (auto& layer : layers) {
+    layer->RemoveFromParent();
+  }
+}
+
 void LayerTreeHost::NotifyImageDecodeFinished(int request_id,
                                               bool decode_succeeded) {
   DCHECK(IsMainThread());
   auto it = pending_image_decodes_.find(request_id);
   CHECK(it != pending_image_decodes_.end());
-  // Issue stored callback and remove them from the pending list.
-  std::move(it->second.first).Run(decode_succeeded);
+  // Remove from the pending map before running the callback in case the
+  // callback queues additional decodes or destroys `this`.
+  base::OnceCallback<void(bool)> callback = std::move(it->second);
   pending_image_decodes_.erase(it);
+  std::move(callback).Run(decode_succeeded);
 }
 
 void LayerTreeHost::NotifyTransitionRequestsFinished(
@@ -619,8 +708,8 @@ void LayerTreeHost::DidFailToInitializeLayerTreeFrameSink() {
   client_->DidFailToInitializeLayerTreeFrameSink();
 }
 
-std::unique_ptr<LayerTreeHostImpl> LayerTreeHost::CreateLayerTreeHostImpl(
-    LayerTreeHostImplClient* client) {
+std::unique_ptr<ClientLayerTreeHostImpl> LayerTreeHost::CreateLayerTreeHostImpl(
+    LayerTreeHostImplDelegate* delegate) {
   // This method is special: it should be the only LayerTreeHost method that
   // runs on the impl thread. As such, it cannot use LayerTreeHost getter
   // methods that enforce DCHECK(IsMainThread()). Because it only ever runs when
@@ -628,16 +717,15 @@ std::unique_ptr<LayerTreeHostImpl> LayerTreeHost::CreateLayerTreeHostImpl(
   DCHECK(IsImplThread());
   DCHECK(task_runner_provider_->IsMainThreadBlocked());
   return CreateLayerTreeHostImplInternal(
-      client, thread_unsafe_commit_state_.mutator_host, settings_,
+      delegate, thread_unsafe_commit_state_.mutator_host, settings_,
       task_runner_provider_.get(), dark_mode_filter_, id_, task_graph_runner_,
-      image_worker_task_runner_, scheduling_client_,
-      rendering_stats_instrumentation_.get(), ukm_recorder_factory_,
-      compositor_delegate_weak_ptr_);
+      image_worker_task_runner_, scheduling_delegate_,
+      rendering_stats_instrumentation_.get(), compositor_delegate_weak_ptr_);
 }
 
-std::unique_ptr<LayerTreeHostImpl>
+std::unique_ptr<ClientLayerTreeHostImpl>
 LayerTreeHost::CreateLayerTreeHostImplInternal(
-    LayerTreeHostImplClient* client,
+    LayerTreeHostImplDelegate* delegate,
     MutatorHost* mutator_host,
     const LayerTreeSettings& settings,
     TaskRunnerProvider* task_runner_provider,
@@ -645,9 +733,8 @@ LayerTreeHost::CreateLayerTreeHostImplInternal(
     int id,
     raw_ptr<TaskGraphRunner>& task_graph_runner,
     scoped_refptr<base::SequencedTaskRunner> image_worker_task_runner,
-    LayerTreeHostSchedulingClient* scheduling_client,
+    LayerTreeHostSchedulingDelegate* scheduling_delegate,
     RenderingStatsInstrumentation* rendering_stats_instrumentation,
-    std::unique_ptr<UkmRecorderFactory>& ukm_recorder_factory,
     base::WeakPtr<CompositorDelegateForInput>& compositor_delegate_weak_ptr) {
   std::unique_ptr<MutatorHost> mutator_host_impl =
       mutator_host->CreateImplInstance();
@@ -657,14 +744,12 @@ LayerTreeHost::CreateLayerTreeHostImplInternal(
         settings.scroll_animation_duration_for_testing);
   }
 
-  std::unique_ptr<LayerTreeHostImpl> host_impl = LayerTreeHostImpl::Create(
-      settings, client, task_runner_provider, rendering_stats_instrumentation,
-      task_graph_runner, std::move(mutator_host_impl), dark_mode_filter, id,
-      std::move(image_worker_task_runner), scheduling_client);
-  if (ukm_recorder_factory) {
-    host_impl->InitializeUkm(ukm_recorder_factory->CreateRecorder());
-    ukm_recorder_factory.reset();
-  }
+  std::unique_ptr<ClientLayerTreeHostImpl> host_impl =
+      ClientLayerTreeHostImpl::Create(
+          settings, delegate, task_runner_provider,
+          rendering_stats_instrumentation, task_graph_runner,
+          std::move(mutator_host_impl), dark_mode_filter, id,
+          std::move(image_worker_task_runner), scheduling_delegate);
 
   task_graph_runner = nullptr;
   dark_mode_filter = nullptr;
@@ -702,7 +787,7 @@ LayerTreeHost::DeferMainFrameUpdate() {
 ScopedPauseRendering::ScopedPauseRendering(LayerTreeHost* host)
     : host_(host->weak_ptr_factory_.GetWeakPtr()) {
   host->pause_rendering_count_++;
-  host->proxy_->SetPauseRendering(true);
+  host->proxy_->SetPauseRendering(true, false);
 }
 
 ScopedPauseRendering::~ScopedPauseRendering() {
@@ -711,7 +796,7 @@ ScopedPauseRendering::~ScopedPauseRendering() {
     DCHECK_GT(host->pause_rendering_count_, 0u);
     if (--host->pause_rendering_count_ == 0) {
       host->SetNeedsCommit();
-      host->proxy_->SetPauseRendering(false);
+      host->proxy_->SetPauseRendering(false, delay_until_visibility_change_);
     }
   }
 }
@@ -732,9 +817,9 @@ bool LayerTreeHost::StartDeferringCommits(base::TimeDelta timeout,
   return proxy_->StartDeferringCommits(timeout, reason);
 }
 
-void LayerTreeHost::StopDeferringCommits(PaintHoldingCommitTrigger trigger) {
+void LayerTreeHost::StopDeferringCommits() {
   DCHECK(IsMainThread());
-  proxy_->StopDeferringCommits(trigger);
+  proxy_->StopDeferringCommits();
 }
 
 bool LayerTreeHost::IsDeferringCommits() const {
@@ -746,17 +831,12 @@ bool LayerTreeHost::IsRenderingPaused() const {
   return pause_rendering_count_ > 0;
 }
 
-void LayerTreeHost::OnDeferCommitsChanged(
-    bool defer_status,
-    PaintHoldingReason reason,
-    std::optional<PaintHoldingCommitTrigger> trigger) {
+void LayerTreeHost::OnDeferCommitsChanged(bool defer_status,
+                                          PaintHoldingReason reason) {
   DCHECK(IsMainThread());
-  client_->OnDeferCommitsChanged(defer_status, reason, trigger);
+  client_->OnDeferCommitsChanged(defer_status, reason);
 }
 
-void LayerTreeHost::SetShouldThrottleFrameRate(bool flag) {
-  proxy_->SetShouldThrottleFrameRate(flag);
-}
 
 ScopedRequestHighFramerate::ScopedRequestHighFramerate(LayerTreeHost* host)
     : host_(host->weak_ptr_factory_.GetWeakPtr()) {
@@ -781,9 +861,9 @@ void LayerTreeHost::SetRequestHighFramerate(bool flag) {
 }
 
 DISABLE_CFI_PERF
-void LayerTreeHost::SetNeedsAnimate(bool urgent) {
+void LayerTreeHost::SetNeedsAnimate(BeginMainFrameReason reason, bool urgent) {
   DCHECK(IsMainThread());
-  proxy_->SetNeedsAnimate(urgent);
+  proxy_->SetNeedsAnimate(reason, urgent);
   swap_promise_manager_.NotifyLatencyInfoSwapPromiseMonitors();
   events_metrics_manager_.SaveActiveEventMetrics();
 }
@@ -794,6 +874,12 @@ void LayerTreeHost::SetNeedsAnimateIfNotInsideMainFrame() {
     SetNeedsAnimate();
 }
 
+void LayerTreeHost::NotifyOutOfBandFrame() {
+  DCHECK(IsMainThread());
+  has_out_of_band_frame_for_testing_ = true;
+  proxy_->NotifyOutOfBandFrame();
+}
+
 DISABLE_CFI_PERF
 void LayerTreeHost::SetNeedsUpdateLayers() {
   DCHECK(IsMainThread());
@@ -802,9 +888,10 @@ void LayerTreeHost::SetNeedsUpdateLayers() {
   events_metrics_manager_.SaveActiveEventMetrics();
 }
 
-void LayerTreeHost::SetNeedsCommit() {
+void LayerTreeHost::SetNeedsCommit(bool urgent) {
+  TRACE_EVENT("cc", __PRETTY_FUNCTION__, "urgent", urgent);
   DCHECK(IsMainThread());
-  proxy_->SetNeedsCommit();
+  proxy_->SetNeedsCommit(urgent);
   swap_promise_manager_.NotifyLatencyInfoSwapPromiseMonitors();
   events_metrics_manager_.SaveActiveEventMetrics();
 }
@@ -816,7 +903,9 @@ void LayerTreeHost::OnCommitRequested() {
 void LayerTreeHost::SetTargetLocalSurfaceId(
     const viz::LocalSurfaceId& target_local_surface_id) {
   DCHECK(IsMainThread());
-  proxy_->SetTargetLocalSurfaceId(target_local_surface_id);
+  if (target_local_surface_id.is_valid()) {
+    proxy_->SetTargetLocalSurfaceId(target_local_surface_id);
+  }
 }
 
 bool LayerTreeHost::RequestedMainFramePending() const {
@@ -843,7 +932,7 @@ void LayerTreeHost::SetNeedsCommitWithForcedRedraw() {
   pending_commit_state()->next_commit_forces_redraw = true;
   // This method is used by tests to ensure a commit before grabbing a screen
   // shot or processing input, so do not defer the commit.
-  StopDeferringCommits(PaintHoldingCommitTrigger::kFeatureDisabled);
+  StopDeferringCommits();
   proxy_->SetNeedsCommit();
 }
 
@@ -1009,8 +1098,7 @@ void LayerTreeHost::AddViewTransitionRequest(
   if (auto callback = request->TakeFinishedCallback()) {
     view_transition_callbacks_[request->sequence_id()] = std::move(callback);
   }
-  if (request->maybe_cross_frame_sink() &&
-      features::ShouldAckCOREarlyForViewTransition()) {
+  if (request->maybe_cross_frame_sink()) {
     auto request_token = request->token();
     auto request_type = request->type();
     if (request_type == viz::CompositorFrameTransitionDirective::Type::kSave &&
@@ -1067,26 +1155,23 @@ bool LayerTreeHost::DoUpdateLayers() {
   // |PropertyTreeBuilder::BuildPropertyTrees| fails to create property tree
   // nodes.
   for (auto* layer : *this) {
-    DCHECK(property_trees()->effect_tree().Node(layer->effect_tree_index()));
-    DCHECK(
-        property_trees()->transform_tree().Node(layer->transform_tree_index()));
-    DCHECK(property_trees()->clip_tree().Node(layer->clip_tree_index()));
-    DCHECK(property_trees()->scroll_tree().Node(layer->scroll_tree_index()));
+    property_trees()->effect_tree().Node(layer->effect_tree_index());
+    property_trees()->transform_tree().Node(layer->transform_tree_index());
+    property_trees()->clip_tree().Node(layer->clip_tree_index());
+    property_trees()->scroll_tree().Node(layer->scroll_tree_index());
   }
 #else
   // This is a quick sanity check for readiness of paint properties.
   // TODO(crbug.com/40605801): This is to help analysis of crashes of the bug.
-  // Remove this CHECK when we close the bug.
-  CHECK(
-      property_trees()->effect_tree().Node(root_layer()->effect_tree_index()));
+  // Remove this check when we close the bug.
+  property_trees()->effect_tree().Node(root_layer()->effect_tree_index());
 #endif
 
   draw_property_utils::UpdatePropertyTrees(this);
 
   LayerList update_layer_list;
   draw_property_utils::FindLayersThatNeedUpdates(this, &update_layer_list);
-  bool did_paint_content = PaintContent(update_layer_list);
-  return did_paint_content;
+  return PaintContent(update_layer_list);
 }
 
 void LayerTreeHost::ApplyViewportChanges(
@@ -1135,10 +1220,12 @@ void LayerTreeHost::ApplyViewportChanges(
   // const_cast to ensure the compiler chooses to the const version of
   // property_trees(), to avoid blocking on commit.
   const auto* pt = const_cast<const LayerTreeHost*>(this)->property_trees();
-  if (const auto* inner_scroll = pt->scroll_tree().Node(
-          pending_commit_state()->viewport_property_ids.inner_scroll)) {
+  int inner_scroll_id =
+      pending_commit_state()->viewport_property_ids.inner_scroll;
+  if (inner_scroll_id != kInvalidPropertyNodeId) {
+    const ScrollNode& inner_scroll = pt->scroll_tree().Node(inner_scroll_id);
     UpdateScrollOffsetFromImpl(
-        inner_scroll->element_id, inner_viewport_scroll_delta,
+        inner_scroll.element_id, inner_viewport_scroll_delta,
         ScrollSourceType::kNone,
         commit_data.inner_viewport_scroll.snap_target_element_ids);
   }
@@ -1205,6 +1292,7 @@ void LayerTreeHost::ApplyCompositorChanges(CompositorCommitData* commit_data) {
   }
 
   client_->UpdateCompositorScrollState(*commit_data);
+  client_->UpdateAnimatedImageState(*commit_data);
 
   // This needs to happen after scroll deltas have been sent to prevent top
   // controls from clamping the layout viewport both on the compositor and
@@ -1261,11 +1349,15 @@ void LayerTreeHost::UpdateBrowserControlsState(
 }
 
 void LayerTreeHost::AnimateLayers(base::TimeTicks monotonic_time) {
+  mutator_host()->RemoveStaleTimelines();
+  mutator_host()->RemoveStaleTriggers();
+  DisposeLayersAfterCommit();
+
   std::unique_ptr<MutatorEvents> events = mutator_host()->CreateEvents();
 
-  if (mutator_host()->TickAnimations(monotonic_time,
-                                     property_trees()->scroll_tree(), true,
-                                     events.get())) {
+  AnimationTickResult tick_result = mutator_host()->TickAnimations(
+      monotonic_time, property_trees()->scroll_tree(), true, events.get());
+  if (tick_result.animated) {
     mutator_host()->UpdateAnimationState(true, events.get());
   }
 
@@ -1388,9 +1480,13 @@ void LayerTreeHost::SetViewportPropertyIds(const ViewportPropertyIds& ids) {
 }
 
 Layer* LayerTreeHost::InnerViewportScrollLayerForTesting() {
-  auto* scroll_node = property_trees()->scroll_tree_mutable().Node(
-      pending_commit_state()->viewport_property_ids.inner_scroll);
-  return scroll_node ? LayerByElementId(scroll_node->element_id) : nullptr;
+  int scroll_id = pending_commit_state()->viewport_property_ids.inner_scroll;
+  if (scroll_id == kInvalidPropertyNodeId) {
+    return nullptr;
+  }
+  auto& scroll_node =
+      property_trees()->scroll_tree_mutable().MutableNode(scroll_id);
+  return LayerByElementId(scroll_node.element_id);
 }
 
 Layer* LayerTreeHost::OuterViewportScrollLayerForTesting() {
@@ -1398,9 +1494,11 @@ Layer* LayerTreeHost::OuterViewportScrollLayerForTesting() {
 }
 
 ElementId LayerTreeHost::OuterViewportScrollElementId() const {
-  const auto* scroll_node = property_trees()->scroll_tree().Node(
-      pending_commit_state()->viewport_property_ids.outer_scroll);
-  return scroll_node ? scroll_node->element_id : ElementId();
+  int outer_scroll_id =
+      pending_commit_state()->viewport_property_ids.outer_scroll;
+  return outer_scroll_id != kInvalidPropertyNodeId
+             ? property_trees()->scroll_tree().Node(outer_scroll_id).element_id
+             : ElementId();
 }
 
 void LayerTreeHost::RegisterSelection(const LayerSelection& selection) {
@@ -1433,14 +1531,13 @@ void LayerTreeHost::SetViewportRectAndScale(
     const gfx::Rect& device_viewport_rect,
     float device_scale_factor,
     const viz::LocalSurfaceId& local_surface_id_from_parent) {
-  const viz::LocalSurfaceId previous_local_surface_id =
-      pending_commit_state()->local_surface_id_from_parent;
-  SetLocalSurfaceIdFromParent(local_surface_id_from_parent);
+  TRACE_EVENT("cc", __PRETTY_FUNCTION__);
 
+  const auto size_track =
+      perfetto::NamedTrack::FromPointer("LayerTreeHostSize", this);
   TRACE_EVENT_END("cc", /*"LayerTreeHostSize"*/
-                  perfetto::Track::FromPointer(this), "id", id_);
-  TRACE_EVENT_BEGIN("cc", "LayerTreeHostSize",
-                    perfetto::Track::FromPointer(this), "size",
+                  size_track, "id", id_);
+  TRACE_EVENT_BEGIN("cc", "LayerTreeHostSize", size_track, "size",
                     device_viewport_rect.ToString(), "lsid",
                     local_surface_id_from_parent.ToString());
 
@@ -1468,16 +1565,25 @@ void LayerTreeHost::SetViewportRectAndScale(
 
   // If a new viz::LocalSurfaceId has been provided, and the viewport has
   // changed, we need not begin new frames until it has activated.
-  if (previous_local_surface_id != local_surface_id_from_parent &&
+  if (local_surface_id_from_parent.is_valid() &&
+      pending_commit_state()->local_surface_id_from_parent !=
+          local_surface_id_from_parent &&
       device_viewport_rect_changed) {
     SetTargetLocalSurfaceId(local_surface_id_from_parent);
   }
 
   if (device_viewport_rect_changed || painted_device_scale_factor_changed ||
       device_scale_factor_changed) {
+    // Urgent because we want resize to be reflected immediately. For instance
+    // if a side panel is expanding / contracting, we want the content to reflow
+    // as quickly as possible. Request the urgent commit before
+    // SetPropertyTreesNeedRebuild() and SetLocalSurfaceIdFromParent() so their
+    // non-urgent commit/layer-update requests coalesce into this urgent request
+    // rather than dispatching a non-urgent request first.
+    SetNeedsCommit(/*urgent=*/true);
     SetPropertyTreesNeedRebuild();
-    SetNeedsCommit();
   }
+  SetLocalSurfaceIdFromParent(local_surface_id_from_parent);
 }
 
 void LayerTreeHost::SetVisualDeviceViewportIntersectionRect(
@@ -1498,6 +1604,16 @@ void LayerTreeHost::SetVisualDeviceViewportSize(
   pending_commit_state()->visual_device_viewport_size =
       visual_device_viewport_size;
   SetNeedsCommit();
+}
+
+void LayerTreeHost::SetMemoryPolicy(const ManagedMemoryPolicy& policy) {
+  DCHECK(IsMainThread());
+  if (memory_policy_ == policy) {
+    return;
+  }
+
+  memory_policy_ = policy;
+  proxy_->SetMemoryPolicy(policy);
 }
 
 void LayerTreeHost::SetMaxSafeAreaInsets(
@@ -1541,10 +1657,19 @@ void LayerTreeHost::SetOverscrollBehavior(const OverscrollBehavior& behavior) {
 void LayerTreeHost::SetPageScaleFactorAndLimits(float page_scale_factor,
                                                 float min_page_scale_factor,
                                                 float max_page_scale_factor) {
-  if (pending_commit_state()->page_scale_factor == page_scale_factor &&
+  if (pending_commit_state()->page_scale_factor_limits_set &&
+      pending_commit_state()->page_scale_factor == page_scale_factor &&
       pending_commit_state()->min_page_scale_factor == min_page_scale_factor &&
-      pending_commit_state()->max_page_scale_factor == max_page_scale_factor)
+      pending_commit_state()->max_page_scale_factor == max_page_scale_factor) {
     return;
+  }
+  if (page_scale_factor <= 0) {
+    page_scale_factor = 1;
+  }
+  if (min_page_scale_factor <= 0) {
+    min_page_scale_factor = page_scale_factor;
+  }
+  DCHECK_GE(max_page_scale_factor, min_page_scale_factor);
   DCHECK_GE(page_scale_factor, min_page_scale_factor);
   DCHECK_LE(page_scale_factor, max_page_scale_factor);
   // We should never process non-unit page_scale_delta for an OOPIF subframe.
@@ -1556,6 +1681,7 @@ void LayerTreeHost::SetPageScaleFactorAndLimits(float page_scale_factor,
       << pending_commit_state()->page_scale_factor
       << ", new psf = " << page_scale_factor;
 
+  pending_commit_state()->page_scale_factor_limits_set = true;
   pending_commit_state()->page_scale_factor = page_scale_factor;
   pending_commit_state()->min_page_scale_factor = min_page_scale_factor;
   pending_commit_state()->max_page_scale_factor = max_page_scale_factor;
@@ -1649,7 +1775,12 @@ void LayerTreeHost::SetExternalPageScaleFactor(
     return;
   }
 
-  pending_commit_state()->external_page_scale_factor = page_scale_factor;
+  if (pending_commit_state()->external_page_scale_factor != page_scale_factor) {
+    // External scale affects surface contents scale, but not transform
+    // geometry.
+    property_trees()->effect_tree_mutable().set_needs_update(true);
+    pending_commit_state()->external_page_scale_factor = page_scale_factor;
+  }
   pending_commit_state()->is_external_pinch_gesture_active =
       is_external_pinch_gesture_active;
   SetNeedsCommit();
@@ -1657,11 +1788,11 @@ void LayerTreeHost::SetExternalPageScaleFactor(
 
 void LayerTreeHost::SetLocalSurfaceIdFromParent(
     const viz::LocalSurfaceId& local_surface_id_from_parent) {
-  // If the viz::LocalSurfaceId is invalid we will be hitting the early exit.
-  // However creating a hash for tracing of an invalid id throw an error. So
-  // exit here. This is either from unit testing where no ids are being setup,
-  // or from a disconnect in Renderer and Browser startup, in which Renderers
-  // have a partial state before the Browser sends the full visual properties.
+  // The viz::LocalSurfaceId can be invalid. This is either from unit testing
+  // where no ids are being setup, or from a disconnect in Renderer and Browser
+  // startup, in which Renderers have a partial state before the Browser sends
+  // the full visual properties. A hidden view that is resized before it has a
+  // surface also sends an invalid id.
   //
   // TODO(jonross): Untangle startup so that we don't have this invalid partial
   // state. (https://crbug.com/1185286) (https://crbug.com/419087)
@@ -1671,22 +1802,27 @@ void LayerTreeHost::SetLocalSurfaceIdFromParent(
   const viz::LocalSurfaceId current_local_surface_id_from_parent =
       pending_commit_state()->local_surface_id_from_parent;
 
+  // Creating a trace id hashes the viz::LocalSurfaceId, which is not allowed
+  // for an invalid id, so only trace valid ids.
+  //
   // These traces are split into two due to the usage of TRACE_ID_GLOBAL for the
   // incoming flow (it comes from a different process), and TRACE_ID_LOCAL for
   // the outgoing flow. The outgoing flow uses local to ensure that it doesn't
   // flow into the wrong trace in different process.
-  TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
-              "LocalSurfaceId.Submission.Flow",
-              perfetto::TerminatingFlow::Global(
-                  local_surface_id_from_parent.submission_trace_id()),
-              "step", "SetLocalSurfaceIdFromParent", "local_surface_id",
-              local_surface_id_from_parent.ToString());
-  TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
-              "LocalSurfaceId.Submission.Flow",
-              perfetto::Flow::ProcessScoped(
-                  local_surface_id_from_parent.submission_trace_id()),
-              "step", "SetLocalSurfaceIdFromParent", "local_surface_id",
-              local_surface_id_from_parent.ToString());
+  if (local_surface_id_from_parent.is_valid()) {
+    TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
+                "LocalSurfaceId.Submission.Flow",
+                perfetto::TerminatingFlow::Global(
+                    local_surface_id_from_parent.submission_trace_id()),
+                "step", "SetLocalSurfaceIdFromParent", "local_surface_id",
+                local_surface_id_from_parent.ToString());
+    TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
+                "LocalSurfaceId.Submission.Flow",
+                perfetto::Flow::ProcessScoped(
+                    local_surface_id_from_parent.submission_trace_id()),
+                "step", "SetLocalSurfaceIdFromParent", "local_surface_id",
+                local_surface_id_from_parent.ToString());
+  }
   // Always update the cached state of the viz::LocalSurfaceId to reflect the
   // latest value received from our parent.
   pending_commit_state()->local_surface_id_from_parent =
@@ -1747,33 +1883,36 @@ void LayerTreeHost::RequestNewLocalSurfaceId() {
 
 void LayerTreeHost::RegisterLayer(Layer* layer) {
   DCHECK(IsMainThread());
-  DCHECK(!LayerById(layer->id()));
   DCHECK(!in_paint_layer_contents_);
-  layer_id_map_[layer->id()] = layer;
+  const bool inserted = thread_unsafe_commit_state()
+                            .layer_id_map.try_emplace(layer->id(), layer)
+                            .second;
+  DCHECK(inserted);
 }
 
 void LayerTreeHost::UnregisterLayer(Layer* layer) {
   DCHECK(IsMainThread());
-  DCHECK(LayerById(layer->id()));
   DCHECK(!in_paint_layer_contents_);
-  pending_commit_state()->layers_that_should_push_properties.erase(layer);
-  layer_id_map_.erase(layer->id());
+  pending_commit_state()->layer_ids_that_should_push_properties.erase(
+      layer->id());
+  const size_t erased =
+      thread_unsafe_commit_state().layer_id_map.erase(layer->id());
+  DCHECK_EQ(erased, 1u);
 }
 
 Layer* LayerTreeHost::LayerById(int id) {
   DCHECK(IsMainThread());
-  auto iter = layer_id_map_.find(id);
-  return iter != layer_id_map_.end() ? iter->second : nullptr;
+  return thread_unsafe_commit_state().LayerById(id);
 }
 
 bool LayerTreeHost::PaintContent(const LayerList& update_layer_list) {
   DCHECK(IsMainThread());
+  bool result = false;
   base::AutoReset<bool> painting(&in_paint_layer_contents_, true);
-  bool did_paint_content = false;
   for (const auto& layer : update_layer_list) {
-    did_paint_content |= layer->Update();
+    result |= layer->Update();
   }
-  return did_paint_content;
+  return result;
 }
 
 void LayerTreeHost::AddSurfaceRange(const viz::SurfaceRange& surface_range) {
@@ -1797,7 +1936,8 @@ void LayerTreeHost::RemoveSurfaceRange(const viz::SurfaceRange& surface_range) {
 }
 
 void LayerTreeHost::AddLayerShouldPushProperties(Layer* layer) {
-  pending_commit_state()->layers_that_should_push_properties.insert(layer);
+  pending_commit_state()->layer_ids_that_should_push_properties.insert(
+      layer->id());
 }
 
 void LayerTreeHost::SetPageScaleFromImplSide(float page_scale) {
@@ -1874,30 +2014,26 @@ const Layer* LayerTreeHost::LayerByElementId(ElementId element_id) const {
 void LayerTreeHost::RegisterElement(ElementId element_id, Layer* layer) {
   DCHECK(IsMainThread());
   DCHECK(layer);
-  const Layer* existing_layer = LayerByElementId(element_id);
-  if (existing_layer) {
-    if (existing_layer == layer) {
-      return;
-    } else {
-      UnregisterElement(element_id, existing_layer);
-    }
+  auto [it, inserted] = element_layers_map_.try_emplace(element_id, layer);
+  if (!inserted && it->second != layer) {
+    property_tree_delegate_->OnUnregisterElement(element_id);
+    it->second = layer;
   }
-  element_layers_map_[element_id] = layer;
 }
 
 void LayerTreeHost::UnregisterElement(ElementId element_id,
                                       const Layer* layer) {
   DCHECK(IsMainThread());
   DCHECK(layer);
-  const Layer* existing_layer = LayerByElementId(element_id);
-  if (existing_layer != layer) {
+  auto it = element_layers_map_.find(element_id);
+  if (it == element_layers_map_.end() || it->second != layer) {
     // Nothing to do; the element_id is already associated with another layer.
     // This can happen if a scrollbar is lost and restored in the same frame,
     // as we register the new scrollbar layer before cleaning up the old one.
     return;
   }
   property_tree_delegate_->OnUnregisterElement(element_id);
-  element_layers_map_.erase(element_id);
+  element_layers_map_.erase(it);
 }
 
 void LayerTreeHost::SetElementIdsForTesting() {
@@ -1907,6 +2043,7 @@ void LayerTreeHost::SetElementIdsForTesting() {
 
 void LayerTreeHost::BuildPropertyTreesForTesting() {
   PropertyTreeBuilder::BuildPropertyTrees(this);
+  pending_commit_state()->property_trees = *property_trees();
 }
 
 bool LayerTreeHost::IsElementInPropertyTrees(ElementId element_id,
@@ -2014,8 +2151,9 @@ void LayerTreeHost::QueueImageDecode(const DrawImage& image,
     pending_commit_state()->queued_image_decodes.emplace_back(std::make_tuple(
         next_id, std::make_unique<DrawImage>(image), speculative));
   }
-  pending_image_decodes_.emplace(
-      next_id, std::make_pair(std::move(callback), speculative));
+  const bool inserted =
+      pending_image_decodes_.try_emplace(next_id, std::move(callback)).second;
+  DCHECK(inserted);
   SetNeedsCommit();
 }
 
@@ -2058,7 +2196,7 @@ LayerListReverseConstIterator LayerTreeHost::rend() const {
 
 void LayerTreeHost::SetPropertyTreesForTesting(
     const PropertyTrees* property_trees) {
-  thread_unsafe_commit_state().property_trees = *property_trees;
+  property_trees_ = *property_trees;
 }
 
 void LayerTreeHost::SetNeedsDisplayOnAllLayers() {
@@ -2069,6 +2207,12 @@ void LayerTreeHost::SetNeedsDisplayOnAllLayers() {
 void LayerTreeHost::SetHasCopyRequest(bool has_copy_request) {
   DCHECK(IsMainThread());
   has_copy_request_ = has_copy_request;
+}
+
+void LayerTreeHost::RequestImmediateBeginMainFrame() {
+  if (features::SendEarlyFinalBeginMainFrameIsEnabled()) {
+    proxy_->SendImmediateBeginMainFrame();
+  }
 }
 
 void LayerTreeHost::RequestBeginMainFrameNotExpected(bool new_state) {
@@ -2085,20 +2229,6 @@ void LayerTreeHost::SetSourceURL(ukm::SourceId source_id, const GURL& url) {
   // If this is not used as a common web page, don't show HUD.
   if (!url.SchemeIsHTTPOrHTTPS())
     pending_commit_state()->debug_state.TurnOffHudInfoDisplay();
-}
-
-base::ReadOnlySharedMemoryRegion
-LayerTreeHost::CreateSharedMemoryForDroppedFramesUkm() {
-  DCHECK(IsMainThread());
-  const auto size = sizeof(UkmDroppedFramesDataShared);
-  auto ukm_dropped_frames_mapping =
-      base::ReadOnlySharedMemoryRegion::Create(size);
-  if (!ukm_dropped_frames_mapping.IsValid()) {
-    return {};
-  }
-  proxy_->SetUkmDroppedFramesDestination(
-      std::move(ukm_dropped_frames_mapping.mapping));
-  return std::move(ukm_dropped_frames_mapping.region);
 }
 
 void LayerTreeHost::SetRenderFrameObserver(
@@ -2132,6 +2262,37 @@ void LayerTreeHost::DropActiveScrollDeltaNextCommit(ElementId scroll_element) {
   pending_commit_state()->scrollers_clobbering_active_value.insert(
       scroll_element);
   SetNeedsCommit();
+}
+
+void LayerTreeHost::SetUnboundedFrameSink(
+    std::unique_ptr<LayerTreeFrameSink> unbounded_frame_sink,
+    const viz::LocalSurfaceId& local_surface_id) {
+  DCHECK(settings_.enable_unbounded_element);
+  DCHECK(IsMainThread());
+  proxy_->SetUnboundedFrameSink(std::move(unbounded_frame_sink),
+                                local_surface_id);
+}
+
+void LayerTreeHost::SetUnboundedFrameSinkId(
+    const viz::FrameSinkId& frame_sink_id,
+    const viz::LocalSurfaceId& local_surface_id) {
+  DCHECK(settings_.enable_unbounded_element);
+  DCHECK(IsMainThread());
+  CHECK(base::FeatureList::IsEnabled(features::kTreesInViz));
+  proxy_->SetUnboundedFrameSinkId(frame_sink_id, local_surface_id);
+}
+
+void LayerTreeHost::DismissUnboundedFrameSink() {
+  DCHECK(settings_.enable_unbounded_element);
+  DCHECK(IsMainThread());
+  proxy_->DismissUnboundedFrameSink();
+}
+
+void LayerTreeHost::SetUnboundedLocalSurfaceId(
+    const viz::LocalSurfaceId& local_surface_id) {
+  DCHECK(settings_.enable_unbounded_element);
+  DCHECK(IsMainThread());
+  proxy_->SetUnboundedLocalSurfaceId(local_surface_id);
 }
 
 }  // namespace cc

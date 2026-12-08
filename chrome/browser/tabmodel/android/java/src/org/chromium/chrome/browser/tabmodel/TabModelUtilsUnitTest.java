@@ -7,14 +7,18 @@ package org.chromium.chrome.browser.tabmodel;
 import static android.os.Looper.getMainLooper;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -38,6 +42,8 @@ import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModelSelector;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.test.util.MockitoHelper;
+
+import java.util.List;
 
 /** Tests for {@link TabModelUtils}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -100,6 +106,13 @@ public class TabModelUtilsUnitTest {
                 TabList.INVALID_TAB_INDEX,
                 TabLaunchType.FROM_LINK,
                 TabCreationState.LIVE_IN_BACKGROUND);
+    }
+
+    @Test
+    public void testGetTabIndexById() {
+        assertEquals(0, TabModelUtils.getTabIndexById(mTabModel, TAB_ID));
+        assertEquals(
+                TabList.INVALID_TAB_INDEX, TabModelUtils.getTabIndexById(mTabModel, UNUSED_TAB_ID));
     }
 
     @Test
@@ -203,18 +216,62 @@ public class TabModelUtilsUnitTest {
         verify(mTabModelSelectorCallback).onResult(any());
     }
 
-    @Test
-    public void testGetTabGroupModelFilterByTab() {
-        assertEquals(TabList.INVALID_TAB_INDEX, mTabModel.index());
-        TabGroupModelFilter filter = TabModelUtils.getTabGroupModelFilterByTab(mTab);
-        assertEquals(mTabModelSelector.getCurrentTabGroupModelFilter(), filter);
+    @After
+    public void tearDown() {
+        ArchivedTabModelSelectorHolder.setInstanceFn(/* archivedTabModelSelectorFn= */ null);
     }
 
     @Test
-    public void testGetTabGroupModelFilterByTab_Archived() {
+    public void testGetTabModelByTab() {
+        assertEquals(TabList.INVALID_TAB_INDEX, mTabModel.index());
+        TabModel tabModel = TabModelUtils.getTabModelByTab(mTab);
+        assertEquals(mTabModelSelector.getCurrentModel(), tabModel);
+    }
+
+    @Test
+    public void testGetTabModelByTab_Archived() {
         ArchivedTabModelSelectorHolder.setInstanceFn((profile) -> mArchivedTabModelSelector);
         assertEquals(TabList.INVALID_TAB_INDEX, mTabModel.index());
-        TabGroupModelFilter filter = TabModelUtils.getTabGroupModelFilterByTab(mArchivedTab);
-        assertEquals(mArchivedTabModelSelector.getCurrentTabGroupModelFilter(), filter);
+        TabModel tabModel = TabModelUtils.getTabModelByTab(mArchivedTab);
+        assertEquals(mArchivedTabModelSelector.getCurrentModel(), tabModel);
+    }
+
+    @Test
+    public void testGetTabModelByTab_ArchivedNullFn() {
+        ArchivedTabModelSelectorHolder.setInstanceFn(/* archivedTabModelSelectorFn= */ null);
+        assertEquals(TabList.INVALID_TAB_INDEX, mTabModel.index());
+        TabModel tabModel = TabModelUtils.getTabModelByTab(mArchivedTab);
+        assertEquals(mTabModelSelector.getCurrentModel(), tabModel);
+    }
+
+    @Test
+    public void testGetTabModelByTab_ArchivedFnReturnsNull() {
+        ArchivedTabModelSelectorHolder.setInstanceFn((profile) -> null);
+        assertEquals(TabList.INVALID_TAB_INDEX, mTabModel.index());
+        TabModel tabModel = TabModelUtils.getTabModelByTab(mArchivedTab);
+        assertEquals(mTabModelSelector.getCurrentModel(), tabModel);
+    }
+
+    @Test
+    public void testHasUnpinnedTabs() {
+        assertTrue(TabModelUtils.hasUnpinnedTabs(mTabModel));
+        when(mTab.getIsPinned()).thenReturn(true);
+        assertFalse(TabModelUtils.hasUnpinnedTabs(mTabModel));
+    }
+
+    @Test
+    public void testGetUnpinnedTabs() {
+        Tab unpinnedTab = mock(Tab.class);
+        when(unpinnedTab.getId()).thenReturn(10);
+        when(unpinnedTab.getIsPinned()).thenReturn(false);
+        when(mTab.getIsPinned()).thenReturn(true);
+        mTabModel.addTab(
+                unpinnedTab,
+                TabList.INVALID_TAB_INDEX,
+                TabLaunchType.FROM_LINK,
+                TabCreationState.LIVE_IN_BACKGROUND);
+
+        List<Tab> unpinnedOnly = TabModelUtils.getUnpinnedTabs(mTabModel);
+        assertEquals(List.of(unpinnedTab), unpinnedOnly);
     }
 }

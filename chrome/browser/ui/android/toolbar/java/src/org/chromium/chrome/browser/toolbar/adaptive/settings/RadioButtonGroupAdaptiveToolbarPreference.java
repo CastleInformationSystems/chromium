@@ -42,13 +42,15 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
     private @Nullable RadioButtonWithDescription mTranslateButton;
     private @Nullable RadioButtonWithDescription mAddToBookmarksButton;
     private @Nullable RadioButtonWithDescription mReadAloudButton;
-    private @Nullable RadioButtonWithDescription mPageSummaryButton;
+    private @Nullable RadioButtonWithDescription mGlicButton;
     private @AdaptiveToolbarButtonVariant int mSelected;
     private @AdaptiveToolbarButtonVariant int mAutoButtonCaption;
     private @Nullable AdaptiveToolbarStatePredictor mStatePredictor;
+    private boolean mCanUseNewTab = true;
     private boolean mCanUseVoiceSearch = true;
     private boolean mCanUseReadAloud;
-    private boolean mCanUsePageSummary;
+    private boolean mCanUseTranslate = true;
+    private boolean mCanUseGlic;
     private @Nullable Runnable mOnComponentUpdated;
     private Runnable mInitRadioButtonRunnable = this::initializeRadioButtonSelection;
     private boolean mIsBound;
@@ -89,8 +91,7 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
                         holder.findViewById(R.id.adaptive_option_add_to_bookmarks);
         mReadAloudButton =
                 (RadioButtonWithDescription) holder.findViewById(R.id.adaptive_option_read_aloud);
-        mPageSummaryButton =
-                (RadioButtonWithDescription) holder.findViewById(R.id.adaptive_option_page_summary);
+        mGlicButton = (RadioButtonWithDescription) holder.findViewById(R.id.adaptive_option_glic);
 
         mIsBound = true;
 
@@ -107,7 +108,8 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
         "mTranslateButton",
         "mAddToBookmarksButton",
         "mReadAloudButton",
-        "mPageSummaryButton"
+        "mPageSummaryButton",
+        "mGlicButton"
     })
     @SuppressWarnings("NullAway")
     private boolean isBound() {
@@ -175,9 +177,11 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
         mNewTabButton.setDescriptionText(basedOnWindowDesc);
         mAddToBookmarksButton.setDescriptionText(basedOnWindowDesc);
 
+        updateNewTabButtonVisibility();
         updateVoiceButtonVisibility();
         updateReadAloudButtonVisibility();
-        updatePageSummaryButtonVisibility();
+        updateTranslateButtonVisibility();
+        updateGlicButtonVisibility();
 
         if (mOnComponentUpdated != null) mOnComponentUpdated.run();
     }
@@ -201,8 +205,8 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
             mSelected = AdaptiveToolbarButtonVariant.ADD_TO_BOOKMARKS;
         } else if (mReadAloudButton.isChecked()) {
             mSelected = AdaptiveToolbarButtonVariant.READ_ALOUD;
-        } else if (mPageSummaryButton.isChecked()) {
-            mSelected = AdaptiveToolbarButtonVariant.PAGE_SUMMARY;
+        } else if (mGlicButton.isChecked()) {
+            mSelected = AdaptiveToolbarButtonVariant.GLIC;
         } else {
             assert false : "No matching setting found.";
         }
@@ -214,7 +218,7 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
     }
 
     /**
-     * Returns the {@link AdaptiveToolbarButtonVariant} assosicated with the currently selected
+     * Returns the {@link AdaptiveToolbarButtonVariant} associated with the currently selected
      * option.
      */
     @VisibleForTesting
@@ -240,8 +244,8 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
                 return mAddToBookmarksButton;
             case AdaptiveToolbarButtonVariant.READ_ALOUD:
                 return mReadAloudButton;
-            case AdaptiveToolbarButtonVariant.PAGE_SUMMARY:
-                return mPageSummaryButton;
+            case AdaptiveToolbarButtonVariant.GLIC:
+                return mGlicButton;
         }
         return null;
     }
@@ -267,8 +271,8 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
             case AdaptiveToolbarButtonVariant.READ_ALOUD:
                 stringRes = R.string.adaptive_toolbar_button_preference_read_aloud;
                 break;
-            case AdaptiveToolbarButtonVariant.PAGE_SUMMARY:
-                stringRes = R.string.adaptive_toolbar_button_preference_page_summary;
+            case AdaptiveToolbarButtonVariant.GLIC:
+                stringRes = R.string.glic_button_entrypoint_ask_gemini_label;
                 break;
             case AdaptiveToolbarButtonVariant.OPEN_IN_BROWSER:
                 stringRes = R.string.menu_open_in_product_default;
@@ -277,6 +281,11 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
                 assert false : "Unknown variant " + variant;
         }
         return stringRes == -1 ? "" : getContext().getString(stringRes);
+    }
+
+    void setCanUseNewTab(boolean canUseNewTab) {
+        mCanUseNewTab = canUseNewTab;
+        updateNewTabButtonVisibility();
     }
 
     /*package*/ void setCanUseVoiceSearch(boolean canUseVoiceSearch) {
@@ -289,9 +298,18 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
         updateReadAloudButtonVisibility();
     }
 
-    void setCanUsePageSummary(boolean canUsePageSummary) {
-        mCanUsePageSummary = canUsePageSummary;
-        updatePageSummaryButtonVisibility();
+    void setCanUseTranslate(boolean canUseTranslate) {
+        mCanUseTranslate = canUseTranslate;
+        updateTranslateButtonVisibility();
+    }
+
+    void setCanUseGlic(boolean canUseGlic) {
+        mCanUseGlic = canUseGlic;
+        updateGlicButtonVisibility();
+    }
+
+    private void updateNewTabButtonVisibility() {
+        updateButtonVisibility(mNewTabButton, mCanUseNewTab);
     }
 
     private void updateVoiceButtonVisibility() {
@@ -302,8 +320,12 @@ public class RadioButtonGroupAdaptiveToolbarPreference extends ContainedRadioBut
         updateButtonVisibility(mReadAloudButton, mCanUseReadAloud);
     }
 
-    private void updatePageSummaryButtonVisibility() {
-        updateButtonVisibility(mPageSummaryButton, mCanUsePageSummary);
+    private void updateTranslateButtonVisibility() {
+        updateButtonVisibility(mTranslateButton, mCanUseTranslate);
+    }
+
+    private void updateGlicButtonVisibility() {
+        updateButtonVisibility(mGlicButton, mCanUseGlic);
     }
 
     /**

@@ -12,6 +12,7 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/groups/enterprise_groups_handler_factory.h"
 #include "chrome/browser/enterprise/remote_commands/user_remote_commands_service.h"
 #include "chrome/browser/enterprise/remote_commands/user_remote_commands_service_factory.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
@@ -26,6 +27,7 @@
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/common/chrome_content_client.h"
 #include "chrome/common/pref_names.h"
+#include "components/enterprise/browser/groups/enterprise_groups_handler.h"
 #include "components/policy/core/browser/cloud/user_policy_signin_service_util.h"
 #include "components/policy/core/common/cloud/user_cloud_policy_manager.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -75,7 +77,8 @@ UserPolicySigninService::UserPolicySigninService(
   // IdentityManager should not yet have loaded its tokens since this
   // happens in the background after PKS initialization - so this service
   // should always be created before the oauth token is available.
-  DCHECK(!CanApplyPolicies(/*check_for_refresh_token=*/true));
+  CHECK(!CanApplyPolicies(/*check_for_refresh_token=*/true),
+        base::NotFatalUntil::M162);
   // Some tests don't have a profile manager.
   if (g_browser_process->profile_manager()) {
     observed_profile_.Observe(
@@ -99,7 +102,8 @@ void UserPolicySigninService::OnPrimaryAccountChanged(
   if (!IsAnySigninEvent(event))
     return;
 
-  DCHECK(identity_manager()->HasPrimaryAccount(consent_level()));
+  CHECK(identity_manager()->HasPrimaryAccount(consent_level()),
+        base::NotFatalUntil::M162);
   if (!CanApplyPolicies(/*check_for_refresh_token=*/true))
     return;
 
@@ -123,7 +127,8 @@ void UserPolicySigninService::OnRefreshTokenUpdatedForAccount(
 }
 
 void UserPolicySigninService::TryInitializeForSignedInUser() {
-  DCHECK(CanApplyPolicies(/*check_for_refresh_token=*/true));
+  CHECK(CanApplyPolicies(/*check_for_refresh_token=*/true),
+        base::NotFatalUntil::M162);
 
   // If using a TestingProfile with no CloudPolicyManager, skip
   // initialization.
@@ -156,6 +161,12 @@ void UserPolicySigninService::InitializeCloudPolicyManager(
   if (remote_command_service) {
     remote_command_service->Init();
   }
+  auto* enterprise_groups_handler =
+      enterprise_groups::EnterpriseGroupsProfileHandlerFactory::GetForProfile(
+          profile_);
+  if (enterprise_groups_handler) {
+    enterprise_groups_handler->Init();
+  }
 }
 
 void UserPolicySigninService::Shutdown() {
@@ -172,11 +183,20 @@ void UserPolicySigninService::ShutdownCloudPolicyManager() {
   if (remote_command_service) {
     remote_command_service->Shutdown();
   }
+  auto* enterprise_groups_handler =
+      enterprise_groups::EnterpriseGroupsProfileHandlerFactory::GetForProfile(
+          profile_);
+  if (enterprise_groups_handler) {
+    enterprise_groups_handler->ResetAndClearGroups();
+  }
   UserPolicySigninServiceBase::ShutdownCloudPolicyManager();
 }
 
 void UserPolicySigninService::OnProfileUserManagementAcceptanceChanged(
     const base::FilePath& profile_path) {
+  if (!profile_ || profile_path != profile_->GetPath()) {
+    return;
+  }
   if (CanApplyPolicies(/*check_for_refresh_token=*/true))
     TryInitializeForSignedInUser();
 }
@@ -191,7 +211,7 @@ void UserPolicySigninService::OnProfileAttributesStorageDestroying() {
 }
 
 void UserPolicySigninService::InitializeOnProfileReady(Profile* profile) {
-  DCHECK_EQ(profile, profile_);
+  CHECK_EQ(profile, profile_, base::NotFatalUntil::M162);
 
   // If using a TestingProfile with no IdentityManager or
   // CloudPolicyManager, skip initialization.

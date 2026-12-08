@@ -63,6 +63,7 @@
 #include "third_party/skia/include/gpu/graphite/Context.h"
 #include "third_party/skia/include/gpu/graphite/GraphiteTypes.h"
 #include "third_party/skia/include/gpu/graphite/Surface.h"
+#include "third_party/skia/include/private/SkHdrMetadata.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gl/gl_implementation.h"
@@ -222,13 +223,13 @@ class GpuRasterPixelTest : public testing::Test,
                                           : gpu::raster::kNoMSAA;
 
     if (options.preclear) {
-      ri->BeginRasterCHROMIUM(
-          options.preclear_color,
-          /*needs_clear=*/options.preclear, options.msaa_sample_count,
-          msaa_mode, options.use_lcd_text,
-          /*visible=*/true, options.target_color_params.color_space,
-          options.target_color_params.GetHdrHeadroom(),
-          client_shared_image->mailbox().name);
+      ri->BeginRasterCHROMIUM(options.preclear_color,
+                              /*needs_clear=*/options.preclear,
+                              options.msaa_sample_count, msaa_mode,
+                              options.use_lcd_text,
+                              options.target_color_params.color_space,
+                              options.target_color_params.GetHdrHeadroom(),
+                              client_shared_image->mailbox().name);
       ri->EndRasterCHROMIUM();
     }
 
@@ -239,26 +240,26 @@ class GpuRasterPixelTest : public testing::Test,
     ri->BeginRasterCHROMIUM(
         options.background_color,
         /*needs_clear=*/!options.preclear, options.msaa_sample_count, msaa_mode,
-        options.use_lcd_text,
-        /*visible=*/true, options.target_color_params.color_space,
+        options.use_lcd_text, options.target_color_params.color_space,
         options.target_color_params.GetHdrHeadroom(),
         client_shared_image->mailbox().name);
     size_t max_op_size_limit =
         gpu::raster::RasterInterface::kDefaultMaxOpSizeHint;
-    ri->RasterCHROMIUM(
-        display_item_list.get(), &image_provider, options.content_size,
-        options.full_raster_rect, options.playback_rect, options.post_translate,
-        gfx::Vector2dF(options.post_scale, options.post_scale),
-        options.requires_clear, /*raster_inducing_scroll_offsets=*/nullptr,
-        &max_op_size_limit);
+    ri->RasterCHROMIUM(display_item_list.get(), &image_provider,
+                       options.content_size, options.full_raster_rect,
+                       options.playback_rect, options.post_translate,
+                       gfx::Vector2dF(options.post_scale, options.post_scale),
+                       options.requires_clear,
+                       /*raster_inducing_values=*/nullptr, &max_op_size_limit,
+                       base::RepeatingCallback<void(SkCanvas*, uint32_t)>());
     for (const auto& list : options.additional_lists) {
       ri->RasterCHROMIUM(list.get(), &image_provider, options.content_size,
                          options.full_raster_rect, options.playback_rect,
                          options.post_translate,
                          gfx::Vector2dF(options.post_scale, options.post_scale),
                          options.requires_clear,
-                         /*raster_inducing_scroll_offsets=*/nullptr,
-                         &max_op_size_limit);
+                         /*raster_inducing_values=*/nullptr, &max_op_size_limit,
+                         base::RepeatingCallback<void(SkCanvas*, uint32_t)>());
     }
     ri->EndRasterCHROMIUM();
 
@@ -280,7 +281,8 @@ class GpuRasterPixelTest : public testing::Test,
         image_size.width(), image_size.height(), color_space);
     SkBitmap result;
     result.allocPixels(image_info);
-    ri->ReadbackImagePixels(mailbox, image_info, image_info.minRowBytes(), 0, 0,
+    ri->ReadbackImagePixels(mailbox, image_size, image_info,
+                            image_info.minRowBytes(), 0, 0,
                             /*plane_index=*/0, result.getPixels());
     return result;
   }
@@ -824,7 +826,7 @@ TEST_F(GpuRasterPixelTest, DrawGainmapImage) {
   {
     RasterOptions options(kSize);
     options.target_color_params.color_space =
-        gfx::ColorSpace(*dest_color_space);
+        gfx::ColorSpace(dest_color_space.get());
     options.target_color_params.hdr_headroom = 0.f;
     auto result = Raster(display_item_list, options);
     auto out_color = result.getColor4f(0, 0);
@@ -838,7 +840,7 @@ TEST_F(GpuRasterPixelTest, DrawGainmapImage) {
   {
     RasterOptions options(kSize);
     options.target_color_params.color_space =
-        gfx::ColorSpace(*dest_color_space);
+        gfx::ColorSpace(dest_color_space.get());
     options.target_color_params.hdr_headroom = std::log2(kDestScale);
     auto result = Raster(display_item_list, options);
     auto out_color = result.getColor4f(0, 0);
@@ -912,7 +914,7 @@ TEST_F(GpuRasterPixelTest, DrawGainmapImageCubic) {
   {
     auto dest_color_space = SkColorSpace::MakeSRGBLinear();
     options.target_color_params.color_space =
-        gfx::ColorSpace(*dest_color_space);
+        gfx::ColorSpace(dest_color_space.get());
     options.target_color_params.hdr_headroom = std::log2(kRatioMax);
   }
   auto result = Raster(display_item_list, options);
@@ -1015,7 +1017,7 @@ TEST_F(GpuRasterPixelTest, DrawGainmapImageFiltering) {
   {
     auto dest_color_space = SkColorSpace::MakeSRGBLinear();
     options.target_color_params.color_space =
-        gfx::ColorSpace(*dest_color_space);
+        gfx::ColorSpace(dest_color_space.get());
     options.target_color_params.hdr_headroom = std::log2(kRatioMax);
   }
   auto result = Raster(display_item_list, options);
@@ -1061,26 +1063,26 @@ TEST_F(GpuRasterPixelTest, DrawHdrImageWithMetadata) {
   };
   sk_sp<SkImage> image_500_nits = make_image(0.6765848107833876f);
   sk_sp<SkImage> image_250_nits = make_image(0.6025591549907524f);
+  sk_sp<SkImage> image_100_nits = make_image(0.508078421517399f);
 
   const auto make_display_item_list =
       [&](sk_sp<SkImage> image,
           std::optional<float> peak_luminance = std::nullopt,
           std::optional<float> white_luminance = std::nullopt,
           PaintFlags* paint_flags = nullptr) {
-        auto image_generator =
-            sk_make_sp<FakePaintImageGenerator>(image->imageInfo());
-        {
-          ImageHeaderMetadata image_metadata;
-          if (peak_luminance.has_value()) {
-            image_metadata.hdr_metadata.cta_861_3.emplace(
-                peak_luminance.value(), kContentAvgNits);
-          }
-          if (white_luminance.has_value()) {
-            image_metadata.hdr_metadata.ndwl.emplace(white_luminance.value());
-          }
-          image_generator->SetImageHeaderMetadata(image_metadata);
-          EXPECT_TRUE(image->peekPixels(&image_generator->GetPixmap()));
+        gfx::HDRMetadata hdr_metadata;
+        if (peak_luminance.has_value()) {
+          hdr_metadata.SetCLLI(skhdr::ContentLightLevelInformation{
+              peak_luminance.value(), kContentAvgNits});
         }
+        if (white_luminance.has_value()) {
+          hdr_metadata.SetHdrReferenceWhite(white_luminance.value());
+        }
+
+        auto image_generator = sk_make_sp<FakePaintImageGenerator>(
+            image->imageInfo(), std::vector<FrameMetadata>{FrameMetadata()},
+            true, std::vector<SkISize>{}, hdr_metadata);
+        EXPECT_TRUE(image->peekPixels(&image_generator->GetPixmap()));
 
         static int id_counter = 0;
         const PaintImage::Id kSomeId = 32 + id_counter++;
@@ -1172,6 +1174,21 @@ TEST_F(GpuRasterPixelTest, DrawHdrImageWithMetadata) {
     EXPECT_NEAR(color.fG, kExpected10kToSdr, kEpsilon);
     EXPECT_NEAR(color.fB, kExpected10kToSdr, kEpsilon);
   }
+
+  // Draw with PaintFlags ignoring all HDR metadata.
+  {
+    constexpr float kExpected = 100.f / 203.f;
+    PaintFlags flags;
+    flags.setTargetedHdrHeadroom(
+        PaintFlags::TargetedHdrHeadroom::kDisableEverything);
+    scoped_refptr<DisplayItemList> display_item_list_10k_nits_sdr =
+        make_display_item_list(image_100_nits, 1000.f, 50.f, &flags);
+    auto actual = Raster(display_item_list_10k_nits_sdr, options);
+    auto color = actual.getColor4f(0, 0);
+    EXPECT_NEAR(color.fR, kExpected, kEpsilon);
+    EXPECT_NEAR(color.fG, kExpected, kEpsilon);
+    EXPECT_NEAR(color.fB, kExpected, kEpsilon);
+  }
 }
 
 TEST_F(GpuRasterPixelTest, DrawImageWithSourceColorSpace) {
@@ -1252,8 +1269,8 @@ TEST_F(GpuRasterPixelTest, DrawImageWithSourceAndTargetColorSpace) {
                comparator);
 }
 
-#if BUILDFLAG(IS_FUCHSIA) && defined(ARCH_CPU_ARM64)
-// SwiftShader crashes when running this test on ARM64 on Fuchsia,
+#if BUILDFLAG(IS_FUCHSIA) && defined(ARCH_CPU_ARM64) && !defined(NDEBUG)
+// SwiftShader crashes when running this test on ARM64 debug builds on Fuchsia,
 // see b/369849405.
 #define MAYBE_DrawImageReinterpretedAsSRGB DISABLED_DrawImageReinterpretedAsSRGB
 #else
@@ -1329,6 +1346,9 @@ class TestMailboxBacking : public TextureBacking {
 
   const SkImageInfo& GetSkImageInfo() override { return info_; }
   gpu::Mailbox GetMailbox() const override { return mailbox_; }
+  void set_mailbox(const gpu::Mailbox& mailbox) { mailbox_ = mailbox; }
+  void Bind(scoped_refptr<TextureBackingContext>) override {}
+  void Unbind() override {}
   sk_sp<SkImage> GetSkImageViaReadback() override { return nullptr; }
   bool readPixels(const SkImageInfo& dstInfo,
                   void* dstPixels,
@@ -1382,6 +1402,79 @@ TEST_F(GpuRasterPixelTest, DrawMailboxBackedImage) {
 
   auto actual_bitmap = Raster(display_item_list, options);
   ExpectEquals(actual_bitmap, expected_bitmap);
+}
+
+// A record shader that draws a SharedImage must not be reused from the GPU
+// process's transfer cache by a later raster, since the client can destroy the
+// SharedImage once the raster that used it ends.
+TEST_F(GpuRasterPixelTest, RecordShaderDoesNotReuseDestroyedSharedImage) {
+  RasterOptions options(gfx::Size(16, 16));
+  options.image_provider_raster_mode = PlaybackImageProvider::RasterMode::kGpu;
+  SkImageInfo info = SkImageInfo::MakeN32Premul(options.resource_size.width(),
+                                                options.resource_size.height());
+
+  auto* ri = raster_context_provider_->RasterInterface();
+  auto* sii = raster_context_provider_->SharedImageInterface();
+  auto create_image = [&](const SkColor4f& color) {
+    SkBitmap bitmap;
+    bitmap.allocPixels(info);
+    bitmap.eraseColor(color);
+    scoped_refptr<gpu::ClientSharedImage> shared_image =
+        CreateClientSharedImage(ri, sii, options,
+                                viz::SinglePlaneFormat::kRGBA_8888);
+    shared_image->UpdateDestructionSyncToken(
+        UploadPixels(ri, shared_image, info, bitmap));
+    return shared_image;
+  };
+  scoped_refptr<gpu::ClientSharedImage> red_image =
+      create_image(SkColors::kRed);
+  scoped_refptr<gpu::ClientSharedImage> green_image =
+      create_image(SkColors::kGreen);
+
+  // The record shader draws a texture-backed image, which is serialized as its
+  // SharedImage mailbox. Both rasters use the same shader, so they send the
+  // same shader id and tile, and only the mailbox changes.
+  auto backing = sk_make_sp<TestMailboxBacking>(red_image->mailbox(), info);
+  auto paint_image =
+      PaintImageBuilder::WithDefault()
+          .set_id(PaintImage::GetNextId())
+          .set_texture_backing(backing, PaintImage::GetNextContentId())
+          .TakePaintImage();
+  PaintOpBuffer shader_buffer;
+  shader_buffer.push<DrawImageOp>(paint_image, 0.f, 0.f);
+  auto shader = PaintShader::MakePaintRecord(
+      shader_buffer.ReleaseAsRecord(), gfx::RectToSkRect(gfx::Rect(16, 16)),
+      SkTileMode::kClamp, SkTileMode::kClamp, nullptr,
+      PaintShader::ScalingBehavior::kFixedScale);
+
+  auto display_item_list = base::MakeRefCounted<DisplayItemList>();
+  display_item_list->StartPaint();
+  PaintFlags flags;
+  flags.setShader(shader);
+  display_item_list->push<DrawRectOp>(gfx::RectToSkRect(gfx::Rect(16, 16)),
+                                      flags);
+  display_item_list->EndPaintOfUnpaired(gfx::Rect(options.resource_size));
+  display_item_list->Finalize();
+
+  SkBitmap first_result = Raster(display_item_list, options);
+  EXPECT_EQ(SK_ColorRED, first_result.getColor(8, 8));
+
+  // The client destroys the red image after the first raster. New images may
+  // reuse its texture. Finishing lets backends that defer texture deletion
+  // until the GPU is done (e.g. Vulkan) actually delete it.
+  gpu::SyncToken post_raster_token;
+  ri->GenUnverifiedSyncTokenCHROMIUM(post_raster_token.GetData());
+  red_image->UpdateDestructionSyncToken(post_raster_token);
+  red_image.reset();
+  std::vector<scoped_refptr<gpu::ClientSharedImage>> other_images;
+  for (int i = 0; i < 4; ++i) {
+    other_images.push_back(create_image(SkColors::kBlue));
+    ri->Finish();
+  }
+
+  backing->set_mailbox(green_image->mailbox());
+  SkBitmap second_result = Raster(display_item_list, options);
+  EXPECT_EQ(SK_ColorGREEN, second_result.getColor(8, 8));
 }
 
 TEST_F(GpuRasterPixelTest, Preclear) {
@@ -2754,9 +2847,10 @@ TEST_F(GpuRasterPixelTest, CopySharedImage) {
     readback_bitmap.allocPixels(SkImageInfo::MakeN32Premul(
         size.width(), size.height(), dest_color_space.ToSkColorSpace()));
 
-    ri->ReadbackImagePixels(dest_client_si->mailbox(), readback_bitmap.info(),
-                            readback_bitmap.rowBytes(), 0, 0,
-                            /*plane_index=*/0, readback_bitmap.getPixels());
+    ri->ReadbackImagePixels(dest_client_si->mailbox(), size,
+                            readback_bitmap.info(), readback_bitmap.rowBytes(),
+                            0, 0, /*plane_index=*/0,
+                            readback_bitmap.getPixels());
   }
 
   // The pixel value should be unchanged, even though the source and dest are

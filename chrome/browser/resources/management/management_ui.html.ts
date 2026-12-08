@@ -7,20 +7,23 @@ import {html} from '//resources/lit/v3_0/lit.rollup.js';
 import type {ManagementUiElement} from './management_ui.js';
 
 export function getHtml(this: ManagementUiElement) {
-  // clang-format off
   return html`<!--_html_template_start_-->
+<if expr="not is_android">
 <cr-toolbar page-name="$i18n{toolbarTitle}" role="banner" autofocus
     @search-changed="${this.onSearchChanged_}" clear-label="$i18n{clearSearch}"
     search-prompt="$i18n{searchPrompt}">
 </cr-toolbar>
+</if>
 <main id="mainContent" class="cr-scrollable">
   <div class="cr-scrollable-top-shadow"></div>
   <div class="cr-centered-card-container">
     <div class="card">
       <section ?hidden="${!this.managed_}" class="page-subtitle">
+<if expr="not is_android">
         <cr-icon-button class="icon-arrow-back" id="closeButton"
             @click="${this.onBackClick_}" aria-label="$i18n{backButton}">
         </cr-icon-button>
+</if>
         <h2 class="cr-title-text">${this.subtitle_}</h2>
       </section>
       ${this.shouldShowPromotion_ ? html`
@@ -30,7 +33,7 @@ export function getHtml(this: ManagementUiElement) {
 <if expr="is_chromeos">
       <section class="eol-section" ?hidden="${!this.eolMessage_}">
         <div class="eol-warning-icon">
-          <cr-icon icon="cr20:banner-warning"></cr-icon>
+          <cr-icon icon="cr20:warning"></cr-icon>
         </div>
         <div class="eol-message">
           <div>${this.eolMessage_}</div>
@@ -64,7 +67,19 @@ export function getHtml(this: ManagementUiElement) {
         <section>
           <h3 class="cr-title-text">$i18n{threatProtectionTitle}</h3>
           <div class="subtitle">${this.threatProtectionInfo_!.description}</div>
-          <table class="content-indented">
+          ${this.threatProtectionInfo_!.showSecureGatewayDisclosure ? html`
+            <div class="subtitle">
+              <div class="secure-gateway-title">
+                $i18n{secureGatewayTitle}
+              </div>
+              <div class="secure-gateway-description">
+                $i18n{secureGatewayDisclosure}
+              </div>
+            </div>
+          ` : ''}
+          <!-- Wide Screen View: Semantic Table -->
+          <table class="content-indented wide-screen-only"
+              ?hidden="${!this.threatProtectionInfo_!.info.length}">
             <tr>
               <th class="protection-name">$i18n{connectorEvent}</th>
               <th class="protection-permissions">
@@ -80,6 +95,23 @@ export function getHtml(this: ManagementUiElement) {
               </tr>
             `)}
           </table>
+
+          <!-- Small Screen View: Semantic Stacked List -->
+          <ul class="content-indented small-screen-only" role="list"
+              ?hidden="${!this.threatProtectionInfo_!.info.length}">
+            ${this.threatProtectionInfo_!.info.map(item => html`
+              <li class="connector-item" role="listitem">
+                <div class="connector-item-title">
+                  <strong>$i18n{connectorEvent}:</strong>
+                  ${this.i18n(item.title)}
+                </div>
+                <div class="connector-item-value">
+                  <strong>$i18n{connectorVisibleData}:</strong>
+                  ${this.i18n(item.permission)}
+                </div>
+              </li>
+            `)}
+          </ul>
         </section>
       ` : ''}
 
@@ -88,16 +120,17 @@ export function getHtml(this: ManagementUiElement) {
         <section>
           <h3 class="cr-title-text">$i18n{localTrustRoots}</h3>
           <div class="subtitle" id="trust-roots-configuration">
-            ${this.localTrustRoots_}</div>
+            ${this.localTrustRoots_}
+          </div>
         </section>
       </div>
       <div ?hidden="${!this.filesUploadToCloud_}">
-         <section>
-           <h3 class="cr-title-text">$i18n{filesCloudUpload}</h3>
-           <div class="subtitle" id="files-upload-to-cloud-configuration">
-             ${this.filesUploadToCloud_}
-           </div>
-         </section>
+        <section>
+          <h3 class="cr-title-text">$i18n{filesCloudUpload}</h3>
+          <div class="subtitle" id="files-upload-to-cloud-configuration">
+            ${this.filesUploadToCloud_}
+          </div>
+        </section>
       </div>
       ${this.showDeskSyncSection_() ? html`
         <section class="desk-sync">
@@ -114,10 +147,10 @@ export function getHtml(this: ManagementUiElement) {
             </li>
           </ul>
           <div class="subtitle"
-          .innerHTML="${this.i18nAdvanced('deskSyncOptOut')}">
+              .innerHTML="${this.i18nAdvanced('deskSyncOptOut')}">
           </div>
           <div class="subtitle"
-          .innerHTML="${this.i18nAdvanced('deskSyncLearnMore')}">
+              .innerHTML="${this.i18nAdvanced('deskSyncLearnMore')}">
           </div>
         </section>
       ` : ''}
@@ -133,16 +166,13 @@ export function getHtml(this: ManagementUiElement) {
             ${this.deviceReportingInfo_!.map(item => html`
               <div class="report">
                 <cr-icon
-                    icon="${this.getIconForDeviceReportingType_(item.reportingType)}">
+                    icon="${this.getIconForDeviceReportingType_(
+                        item.reportingType)}">
                 </cr-icon>
                 <div .innerHTML="${this.getDeviceReportingHtmlContent_(item)}">
                 </div>
               </div>
             `)}
-          </div>
-          <div class="subtitle"
-              ?hidden="${!this.pluginVmDataCollectionEnabled_}">
-            $i18nRaw{pluginVmDataCollection}
           </div>
         </section>
       ` : ''}
@@ -188,7 +218,9 @@ export function getHtml(this: ManagementUiElement) {
         <section class="extension-reporting">
           <h3 class="cr-title-text">$i18n{extensionReporting}</h3>
           <div class="subtitle">${this.extensionReportingSubtitle_}</div>
-          <table class="content-indented">
+
+          <!-- Wide Screen View: Semantic Table -->
+          <table class="content-indented wide-screen-only">
             <tr>
               <th class="extension-name">$i18n{extensionName}</th>
               <th class="extension-permissions">
@@ -199,7 +231,7 @@ export function getHtml(this: ManagementUiElement) {
               <tr>
                 <td class="extension-name">
                   <div .title="${item.name}" role="presentation">
-                    <img .src="${item.icon}" alt="" aria-hidden="true">
+                    <img .src="${item.icon || ''}" alt="" aria-hidden="true">
                     <span>${item.name}</span>
                   </div>
                 </td>
@@ -213,6 +245,30 @@ export function getHtml(this: ManagementUiElement) {
               </tr>
             `)}
           </table>
+
+          <!-- Small Screen View: Semantic Stacked List -->
+          <ul class="content-indented small-screen-only" role="list">
+            ${this.extensions_!.map(item => html`
+              <li class="connector-item" role="listitem">
+                <div class="connector-item-title">
+                  <strong>$i18n{extensionName}:</strong>
+                  <div .title="${item.name}" role="presentation"
+                      class="extension-title-container">
+                    <img .src="${item.icon || ''}" alt="" aria-hidden="true">
+                    <span>${item.name}</span>
+                  </div>
+                </div>
+                <div class="connector-item-value">
+                  <strong>$i18n{extensionPermissions}:</strong>
+                  <ul>
+                    ${item.permissions.map(permission => html`
+                      <li>${permission}</li>
+                    `)}
+                  </ul>
+                </div>
+              </li>
+            `)}
+          </ul>
         </section>
       ` : ''}
 
@@ -232,7 +288,9 @@ export function getHtml(this: ManagementUiElement) {
         <section class="application-reporting">
           <h3 class="cr-title-text">$i18n{applicationReporting}</h3>
           <div class="subtitle">${this.applicationReportingSubtitle_}</div>
-          <table class="content-indented">
+
+          <!-- Wide Screen View: Semantic Table -->
+          <table class="content-indented wide-screen-only">
             <tr>
               <th class="application-name">$i18n{applicationName}</th>
               <th class="extension-permissions">
@@ -243,7 +301,7 @@ export function getHtml(this: ManagementUiElement) {
               <tr>
                 <td class="application-name">
                   <div .title="${item.name}" role="presentation">
-                    <img .src="${item.icon}" alt="" aria-hidden="true">
+                    <img .src="${item.icon || ''}" alt="" aria-hidden="true">
                     <span>${item.name}</span>
                   </div>
                 </td>
@@ -257,11 +315,34 @@ export function getHtml(this: ManagementUiElement) {
               </tr>
             `)}
           </table>
+
+          <!-- Small Screen View: Semantic Stacked List -->
+          <ul class="content-indented small-screen-only" role="list">
+            ${this.applications_!.map(item => html`
+              <li class="connector-item" role="listitem">
+                <div class="connector-item-title">
+                  <strong>$i18n{applicationName}:</strong>
+                  <div .title="${item.name}" role="presentation"
+                      class="extension-title-container">
+                    <img .src="${item.icon || ''}" alt="" aria-hidden="true">
+                    <span>${item.name}</span>
+                  </div>
+                </div>
+                <div class="connector-item-value">
+                  <strong>$i18n{applicationPermissions}:</strong>
+                  <ul>
+                    ${item.permissions.map(permission => html`
+                      <li>${permission}</li>
+                    `)}
+                  </ul>
+                </div>
+              </li>
+            `)}
+          </ul>
         </section>
       ` : ''}
     </div>
   </div>
 </main>
 <!--_html_template_end_-->`;
-  // clang-format on
 }

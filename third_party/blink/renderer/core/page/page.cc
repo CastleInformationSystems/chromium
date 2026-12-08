@@ -32,13 +32,14 @@
 #include "third_party/blink/public/web/blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
 #include "third_party/blink/renderer/core/core_export.h"
+#include "third_party/blink/renderer/core/css/css_default_style_sheets.h"
 #include "third_party/blink/renderer/core/css/document_style_environment_variables.h"
 #include "third_party/blink/renderer/core/css/media_feature_overrides.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/css/vision_deficiency.h"
-#include "third_party/blink/renderer/core/dom/element_rare_data_vector.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/dom/node_rare_data.h"
 #include "third_party/blink/renderer/core/dom/visited_link_state.h"
 #include "third_party/blink/renderer/core/editing/drag_caret.h"
 #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
@@ -59,14 +60,12 @@
 #include "third_party/blink/renderer/core/frame/viewport_data.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
 #include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
-#include "third_party/blink/renderer/core/html/fenced_frame/document_fenced_frames.h"
 #include "third_party/blink/renderer/core/html/media/html_media_element.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/inspector/console_message_storage.h"
 #include "third_party/blink/renderer/core/inspector/inspector_issue_storage.h"
 #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
-#include "third_party/blink/renderer/core/layout/text_autosizer.h"
 #include "third_party/blink/renderer/core/loader/idleness_detector.h"
 #include "third_party/blink/renderer/core/page/autoscroll_controller.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
@@ -104,6 +103,7 @@
 #include "third_party/blink/renderer/platform/scheduler/public/frame_scheduler.h"
 #include "third_party/blink/renderer/platform/web_test_support.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_provider.h"
 #include "ui/color/color_provider_utils.h"
 #include "ui/gfx/geometry/insets_conversions.h"
@@ -162,6 +162,14 @@ void SetSafeAreaMaxEnvVariables(
   vars.SetVariable(
       UADefinedVariable::kSafeAreaMaxInsetRight,
       StyleEnvironmentVariables::FormatFloatPx(safe_area_max.right()));
+}
+
+float ComputeDynamicSafeAreaInset(float max_inset,
+                                  float controls_height,
+                                  float shown_ratio) {
+  // As `shown_ratio` decreases, the safe area inset is added to the web page to
+  // keep the element out of the display cutout area.
+  return std::max(0.f, max_inset - shown_ratio * controls_height);
 }
 
 }  // namespace
@@ -281,7 +289,6 @@ Page::Page(base::PassKey<Page>,
       next_related_page_(this),
       prev_related_page_(this),
       autoplay_flags_(0),
-      web_text_autosizer_page_info_({0, 0, 1.f}),
       v8_compile_hints_producer_(
           MakeGarbageCollected<
               v8_compile_hints::V8CrowdsourcedCompileHintsProducer>(this)),
@@ -439,8 +446,6 @@ void Page::SetMainFrame(Frame* main_frame) {
   // initialization or swaps between local and remote frames.
   main_frame_ = main_frame;
 
-  page_scheduler_->SetIsMainFrameLocal(main_frame->IsLocalFrame());
-
   // Now that the page has a main frame, connect it to related pages if needed.
   // However, if the main frame is a fake RemoteFrame used for a new Page to
   // host a provisional main LocalFrame, don't connect it just yet, as this Page
@@ -508,6 +513,12 @@ void Page::TakePropertiesForLocalMainFrameSwap(Page* old_page) {
   // renderer-side opener is only set during construction and might be stale.
   // When we create the new page, we get the latest opener frame token, so the
   // new page's opener should be the most up-to-date opener.
+
+  // Transfer user agent page scale constraints (such as initial scale set by
+  // the embedder) to the new Page so that scale settings persist across main
+  // frame swaps.
+  SetUserAgentPageScaleConstraints(
+      old_page->GetPageScaleConstraintsSet().UserAgentConstraints());
 }
 
 LocalFrame* Page::DeprecatedLocalMainFrame() const {
@@ -541,18 +552,8 @@ SpatialNavigationController& Page::GetSpatialNavigationController() {
 
 SVGDocumentResourceTracker& Page::GetSVGDocumentResourceTracker() {
   if (!svg_document_resource_tracker_) {
-    if (RuntimeEnabledFeatures::
-            SvgPartitionSVGDocumentResourcesInMemoryCacheEnabled()) {
-      svg_document_resource_tracker_ =
-          SVGResourceSchedulerRegistry::GetTracker(GetAgentGroupScheduler());
-
-    } else {
-      svg_document_resource_tracker_ =
-          MakeGarbageCollected<SVGDocumentResourceTracker>(
-              GetPageScheduler()->GetAgentGroupScheduler().DefaultTaskRunner(),
-              SVGDocumentResourceTracker::MakeCacheIdentifier(
-                  String(BrowsingContextGroupToken().ToString())));
-    }
+    svg_document_resource_tracker_ =
+        SVGResourceSchedulerRegistry::GetTracker(GetAgentGroupScheduler());
   }
   return *svg_document_resource_tracker_;
 }
@@ -576,17 +577,8 @@ void Page::ForcedColorsChanged() {
 }
 
 void Page::PlatformColorsChanged() {
-  for (const Page* page : AllPages()) {
-    for (Frame* frame = page->MainFrame(); frame;
-         frame = frame->Tree().TraverseNext()) {
-      if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-        if (Document* document = local_frame->GetDocument()) {
-          document->PlatformColorsChanged();
-        }
-        if (LayoutView* view = local_frame->ContentLayoutObject())
-          view->InvalidatePaintForViewAndDescendants();
-      }
-    }
+  for (Page* page : AllPages()) {
+    page->InvalidatePlatformColors();
   }
 }
 
@@ -687,6 +679,15 @@ void Page::InitialStyleChanged() {
     if (!local_frame)
       continue;
     local_frame->GetDocument()->GetStyleEngine().InitialStyleChanged();
+  }
+}
+
+void Page::UAStyleChanged() {
+  for (Frame* frame = MainFrame(); frame;
+       frame = frame->Tree().TraverseNext()) {
+    if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
+      local_frame->GetDocument()->GetStyleEngine().UAStyleChanged();
+    }
   }
 }
 
@@ -829,8 +830,12 @@ void Page::SetVisibilityState(
   if (is_initial_state)
     return;
 
-  for (auto& observer : page_visibility_observer_set_) {
-    observer->PageVisibilityChanged();
+  HeapVector<Member<PageVisibilityObserver>> observers(
+      page_visibility_observer_set_);
+  for (auto& observer : observers) {
+    if (page_visibility_observer_set_.Contains(observer)) {
+      observer->PageVisibilityChanged();
+    }
   }
 
   if (main_frame_) {
@@ -921,16 +926,6 @@ void CheckFrameCountConsistency(int expected_frame_count, Frame* frame) {
   for (; frame; frame = frame->Tree().TraverseNext()) {
     ++actual_frame_count;
 
-    // Check the ``DocumentFencedFrames`` on every local frame beneath
-    // the ``frame`` to get an accurate count (i.e. if an iframe embeds
-    // a fenced frame and creates a new ``DocumentFencedFrames`` object).
-    if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-      if (auto* fenced_frames =
-              DocumentFencedFrames::Get(*local_frame->GetDocument())) {
-        actual_frame_count +=
-            static_cast<int>(fenced_frames->GetFencedFrames().size());
-      }
-    }
   }
 
   DCHECK_EQ(expected_frame_count, actual_frame_count);
@@ -961,19 +956,18 @@ void Page::UpdateSafeAreaInsetWithBrowserControls(
   gfx::InsetsF new_scaled_safe_area(scaled_max_safe_area_insets_);
 
   // The calculation is done in the unit of physical pixel.
+  // Adjusting left / right is not needed, since they are set when display
+  // insets were received at `SetSafeArea()`.
+  if (scaled_max_safe_area_insets_.top() > 0) {
+    new_scaled_safe_area.set_top(ComputeDynamicSafeAreaInset(
+        scaled_max_safe_area_insets_.top(), browser_controls.TopHeight(),
+        browser_controls.TopShownRatio()));
+  }
+
   if (scaled_max_safe_area_insets_.bottom() > 0) {
-    // Adjust the top / left / right is not needed, since they are set when
-    // display insets was received at |SetSafeArea()|.
-    float inset_bottom = scaled_max_safe_area_insets_.bottom();
-    int bottom_controls_full_height = browser_controls.BottomHeight();
-    float control_ratio = browser_controls.BottomShownRatio();
-
-    // As control_ratio decrease, safe_area_inset_bottom will be added to the
-    // web page to keep the bottom element out from the display cutout area.
-    float safe_area_inset_bottom = std::max(
-        0.f, inset_bottom - control_ratio * bottom_controls_full_height);
-
-    new_scaled_safe_area.set_bottom(safe_area_inset_bottom);
+    new_scaled_safe_area.set_bottom(ComputeDynamicSafeAreaInset(
+        scaled_max_safe_area_insets_.bottom(), browser_controls.BottomHeight(),
+        browser_controls.BottomShownRatio()));
   }
 
   if (new_scaled_safe_area != applied_safe_area_insets_ || force_update) {
@@ -1020,11 +1014,6 @@ void Page::SettingsChanged(ChangeType change_type) {
             ->GetDocument()
             ->GetViewportData()
             .UpdateViewportDescription();
-        // The text autosizer has dependencies on the viewport. Viewport
-        // description only applies to the main frame. On a viewport description
-        // change; any changes will be calculated starting from the local main
-        // frame renderer and propagated to the OOPIF renderers.
-        TextAutosizer::UpdatePageInfoInAllFrames(MainFrame());
       }
       break;
     case ChangeType::kViewportPaintProperties:
@@ -1075,16 +1064,6 @@ void Page::SettingsChanged(ChangeType change_type) {
           document->GetStyleEngine().InitialStyleChanged();
         }
       }
-      break;
-    case ChangeType::kTextAutosizing:
-      if (!MainFrame())
-        break;
-      // We need to update even for remote main frames since this setting
-      // could be changed via InternalSettings.
-      TextAutosizer::UpdatePageInfoInAllFrames(MainFrame());
-      // The text-size-adjust adjustment in style depends on the text autosizing
-      // setting, so we need to invalidate style.
-      InitialStyleChanged();
       break;
     case ChangeType::kFontFamily:
       for (Frame* frame = MainFrame(); frame;
@@ -1226,11 +1205,16 @@ void Page::SettingsChanged(ChangeType change_type) {
       break;
     }
     case ChangeType::kForcedColors: {
-      ForcedColorsChanged();
+      InvalidatePlatformColors();
+      InvalidateColorScheme();
       break;
     }
     case ChangeType::kAcceptLanguages:
       AcceptLanguagesChanged();
+      break;
+    case ChangeType::kTextTrackStyle:
+      CSSDefaultStyleSheets::Instance().ResetTextTrackStyleSheet();
+      UAStyleChanged();
       break;
   }
 }
@@ -1244,6 +1228,20 @@ void Page::InvalidateColorScheme() {
         auto* navigator = local_frame->DomWindow()->navigator();
         if (auto* preferences = NavigatorPreferences::preferences(*navigator)) {
           preferences->PreferenceMaybeChanged();
+        }
+      }
+    }
+  }
+}
+
+void Page::InvalidatePlatformColors() {
+  for (Frame* frame = MainFrame(); frame;
+       frame = frame->Tree().TraverseNext()) {
+    if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
+      local_frame->GetDocument()->PlatformColorsChanged();
+      if (!::features::IsThemeChangeOptimizationV2Enabled()) {
+        if (LayoutView* view = local_frame->ContentLayoutObject()) {
+          view->InvalidatePaintForViewAndDescendants();
         }
       }
     }
@@ -1296,13 +1294,13 @@ void Page::DidCommitLoad(LocalFrame* frame) {
         ScrollOffset(), mojom::blink::ScrollType::kProgrammatic,
         cc::ScrollSourceType::kNone, mojom::blink::ScrollBehavior::kInstant);
   }
-  // crbug/1312107: If DevTools has "Highlight ad frames" checked when the
-  // main frame is refreshed or the ad frame is navigated to a different
-  // process, DevTools calls `Settings::SetHighlightAds` so early that the
-  // local frame is still in provisional state (not swapped in). Explicitly
-  // invalidate the settings here as `Page::DidCommitLoad` is only fired after
-  // the navigation is committed, at which point the local frame must already
-  // be swapped-in.
+  // crbug.com/1312107: If DevTools has "Highlight ads" checked when the main
+  // frame is refreshed or the ad frame is navigated to a different process,
+  // DevTools calls `Settings::SetInspectorHighlightAds` so early that the local
+  // frame is still in provisional state (not swapped in). Explicitly invalidate
+  // the settings here as `Page::DidCommitLoad` is only fired after the
+  // navigation is committed, at which point the local frame must already be
+  // swapped-in.
   //
   // This explicit update is placed outside the above if-block to accommodate
   // iframes. The iframes share the same Page (frame tree) as the main frame,
@@ -1406,10 +1404,6 @@ void Page::WillBeDestroyed() {
     next_related_page_ = nullptr;
   }
 
-  if (svg_document_resource_tracker_) {
-    svg_document_resource_tracker_->WillBeDestroyed();
-  }
-
   if (scrolling_coordinator_)
     scrolling_coordinator_->WillBeDestroyed();
 
@@ -1465,12 +1459,10 @@ int32_t Page::AutoplayFlags() const {
   return autoplay_flags_;
 }
 
-void Page::SetIsMainFrameFencedFrameRoot() {
-  is_fenced_frame_tree_ = true;
-}
+void Page::SetIsMainFrameFencedFrameRoot() {}
 
 bool Page::IsMainFrameFencedFrameRoot() const {
-  return is_fenced_frame_tree_;
+  return false;
 }
 
 void Page::SetMediaFeatureOverride(const AtomicString& media_feature,
@@ -1588,11 +1580,6 @@ void Page::UpdateBrowsingContextGroup(
   }
 }
 
-void Page::SetAttributionSupport(
-    network::mojom::AttributionSupport attribution_support) {
-  attribution_support_ = attribution_support;
-}
-
 template class CORE_TEMPLATE_EXPORT Supplement<Page>;
 
 const char InternalSettingsPageSupplementBase::kSupplementName[] =
@@ -1613,10 +1600,35 @@ void Page::PrepareForLeakDetection() {
   }
 }
 
+void Page::UpgradePrerenderUntilScriptToFullPrerender() {
+  CHECK(IsPrerendering());
+  CHECK(ShouldPauseJavaScriptExecutionOnPrerender());
+  should_pause_javascript_execution_on_prerender_ = false;
+
+  // Collect local documents first. Unblocking script execution can
+  // synchronously run parser scripts, which may mutate the frame tree
+  // (e.g. inserting or removing iframes). Snapshotting avoids issues with
+  // iterating a tree that changes under us. This mirrors the pattern used
+  // by WebViewImpl::ActivatePrerenderedPage().
+  HeapVector<Member<Document>> documents;
+  for (Frame* frame = MainFrame(); frame;
+       frame = frame->Tree().TraverseNext()) {
+    if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
+      if (Document* document = local_frame->GetDocument()) {
+        documents.push_back(document);
+      }
+    }
+  }
+
+  for (auto& document : documents) {
+    document->UnblockScriptExecutionForPrerenderUpgrade();
+  }
+}
+
 // Ensure the 10 bits reserved for connected frame count in NodeRareData are
 // sufficient.
 static_assert(kMaxNumberOfFrames <
-                  (1 << ElementRareDataVector::kConnectedFrameCountBits),
+                  (1 << NodeRareData::kConnectedFrameCountBits),
               "Frame limit should fit in rare data count");
 static_assert(kTenFrames < kMaxNumberOfFrames,
               "Reduced frame limit for testing should actually be lower");

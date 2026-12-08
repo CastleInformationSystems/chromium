@@ -11,12 +11,12 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include "base/containers/adapters.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/lru_cache.h"
@@ -78,7 +78,7 @@ enum class DocumentProviderAllowedReason : int {
   kDriveSettingDisabledObsolete = 4,
   kOffTheRecord = 5,
   kNotLoggedIn = 6,
-  kNotSyncing = 7,
+  kNotSyncing_DEPRECATED = 7,
   kBackoff = 8,
   kDSENotGoogle = 9,
   kInputOnFocusOrEmpty = 10,
@@ -235,7 +235,7 @@ bool IsCompletelyMatchedInTitleOrOwner(const std::u16string& input,
 
 // Derived from google3/apps/share/util/docs_url_extractor.cc.
 std::string ExtractDocIdFromUrl(const std::string& url) {
-  static const base::NoDestructor<RE2> docs_url_pattern(
+  static constexpr re2::LazyRE2 docs_url_pattern = {
       "\\b("  // The first groups matches the whole URL.
       // Domain.
       "(?:https?://)?(?:"
@@ -270,7 +270,7 @@ std::string ExtractDocIdFromUrl(const std::string& url) {
       // Other valid chars.
       "(?:[0-9a-zA-Z$\\-\\_\\.\\+\\!\\*\'\\,;:@&=/\\?]*)"
       "(?:(#[0-9a-zA-Z$\\-\\_\\.\\+\\!\\*\'\\,;:@&=/\\?]+)?)"  // Fragment
-      ")");
+      ")"};
 
   std::vector<std::string_view> matched_doc_ids(
       docs_url_pattern->NumberOfCapturingGroups() + 1);
@@ -390,15 +390,6 @@ bool DocumentProvider::IsDocumentProviderAllowed(
     base::UmaHistogramEnumeration(
         "Omnibox.DocumentSuggest.ProviderAllowed",
         DocumentProviderAllowedReason::kNotEnterpriseEligible);
-    return false;
-  }
-
-  // Sync must be enabled and active.
-  if (!base::FeatureList::IsEnabled(
-          omnibox::kDocumentProviderNoSyncRequirement) &&
-      !client_->IsSyncActive()) {
-    base::UmaHistogramEnumeration("Omnibox.DocumentSuggest.ProviderAllowed",
-                                  DocumentProviderAllowedReason::kNotSyncing);
     return false;
   }
 
@@ -563,9 +554,11 @@ void DocumentProvider::AddProviderInfo(ProvidersInfo* provider_info) const {
 
 DocumentProvider::DocumentProvider(AutocompleteProviderClient* client,
                                    AutocompleteProviderListener* listener)
-    : AutocompleteProvider(AutocompleteProvider::TYPE_DOCUMENT),
+    : AutocompleteProvider(AutocompleteProvider::Type::kDocument),
       client_(client),
-      debouncer_(std::make_unique<AutocompleteProviderDebouncer>(true, 300)),
+      debouncer_(std::make_unique<AutocompleteProviderDebouncer>(
+          true,
+          omnibox_feature_configs::DocumentProvider::Get().debounce_delay_ms)),
       matches_cache_(20),
       task_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {
   AddListener(listener);
@@ -599,7 +592,9 @@ void DocumentProvider::OnURLLoadComplete(
   // expected to be semi-persistent, it does not make sense to continue to issue
   // requests during the current session after receiving one.
   if (response_code == 400 || response_code == 401 || response_code == 403 ||
-      response_code == 499) {
+      response_code == 499 ||
+      (response_code == 429 &&
+       omnibox_feature_configs::DocumentProvider::Get().backoff_on_429)) {
     bool scope_backoff_to_profile =
         omnibox_feature_configs::DocumentProvider::Get()
             .scope_backoff_to_profile;
@@ -654,8 +649,9 @@ bool DocumentProvider::UpdateResults(const std::string& json_data) {
   CopyCachedMatchesToMatches();
   // 5) Push the new matches to the cache. Keep their scores so that later
   // inputs continue showing them until the new doc response returns.
-  for (const AutocompleteMatch& match : base::Reversed(matches_))
+  for (const AutocompleteMatch& match : std::views::reverse(matches_)) {
     matches_cache_.Put(match.stripped_destination_url, match);
+  }
 
   return !matches_.empty();
 }
@@ -781,14 +777,23 @@ ACMatches DocumentProvider::ParseDocumentSearchResults(
       score = 0;
     }
 
-    AutocompleteMatch match(this, score, false,
-                            AutocompleteMatchType::DOCUMENT_SUGGESTION);
+    AutocompleteMatch match(
+        this, score, false,
+        omnibox::AutocompleteMatchType::kDocumentSuggestion);
+    // Only allow valid HTTP or HTTPS URLs.
+    GURL destination_url = GURL(url);
+    if (!destination_url.is_valid() ||
+        !destination_url.SchemeIsHTTPOrHTTPS()) {
+      continue;
+    }
+    match.destination_url = destination_url;
+
     // Use full URL for navigation. If present, use "originalUrl" for display &
     // deduping, as it's shorter.
     const std::string short_url =
         FindStringKeyOrFallback(result, "originalUrl", url);
     match.fill_into_edit = base::UTF8ToUTF16(short_url);
-    match.destination_url = GURL(url);
+
     // `AutocompleteMatch::GURLToStrippedGURL()` will try to use
     // `GetURLForDeduping()` to extract a doc ID and generate a canonical doc
     // URL; this is ideal as it handles different URL formats pointing to the

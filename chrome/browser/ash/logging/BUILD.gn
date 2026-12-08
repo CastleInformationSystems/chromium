@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("logging") {
@@ -13,8 +11,9 @@ static_library("logging") {
   ]
 
   deps = [
+    "//ash/constants",
     "//base",
-    "//chrome/common",
+    "//chromeos/ash/components/logging",
     "//content/public/browser",
   ]
 }
@@ -32,7 +31,7 @@ source_set("browser_tests") {
     "//base",
     "//chrome/browser/ash/login:test_support",
     "//chrome/browser/ash/login/test:test_support",
-    "//chrome/common",
+    "//chromeos/ash/components/logging",
     "//components/account_id",
     "//components/session_manager/core",
     "//content/public/browser",

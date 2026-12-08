@@ -7,6 +7,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
+#include "gpu/command_buffer/service/shared_image/d3d_access_object.h"
 #include "gpu/command_buffer/service/shared_image/d3d_image_backing.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "gpu/command_buffer/service/shared_image/skia_graphite_dawn_image_representation.h"
@@ -31,7 +32,7 @@ class GLTexturePassthroughD3DImageRepresentation
   bool NeedsSuspendAccessForDXGIKeyedMutex() const override;
 
   const scoped_refptr<gles2::TexturePassthrough>& GetTexturePassthrough(
-      int plane_index) override;
+      size_t plane_index) override;
 
   void* GetEGLImage();
 
@@ -99,6 +100,7 @@ class WebNND3DTensorRepresentation : public WebNNTensorRepresentation {
   void EndAccess() override;
 
   Microsoft::WRL::ComPtr<ID3D12Resource> GetD3D12Buffer() const override;
+  base::win::ScopedHandle GetD3D12HeapHandle() const override;
   scoped_refptr<gfx::D3DSharedFence> GetAcquireFence() const override;
   void SetReleaseFence(
       scoped_refptr<gfx::D3DSharedFence> release_fence) override;
@@ -126,38 +128,30 @@ class OverlayD3DImageRepresentation : public OverlayImageRepresentation {
   Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
 };
 
-class D3D11VideoImageRepresentation : public VideoImageRepresentation {
+class D3DVideoImageRepresentation : public VideoImageRepresentation {
  public:
-  D3D11VideoImageRepresentation(
-      SharedImageManager* manager,
-      SharedImageBacking* backing,
-      MemoryTypeTracker* tracker,
-      Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device,
-      D3D11TextureAndArrayIndex d3d11_texture);
-  ~D3D11VideoImageRepresentation() override;
+  D3DVideoImageRepresentation(SharedImageManager* manager,
+                              SharedImageBacking* backing,
+                              MemoryTypeTracker* tracker,
+                              D3DAccessObject access_object,
+                              D3D11TextureAndArrayIndex d3d11_texture);
+  ~D3DVideoImageRepresentation() override;
 
  private:
   bool BeginWriteAccess() override;
   void EndWriteAccess() override;
+  void EndWriteAccessVideo(
+      scoped_refptr<gfx::D3DSharedFence> end_access_fence) override;
   bool BeginReadAccess() override;
   void EndReadAccess() override;
   D3D11TextureAndArrayIndex GetD3D11Texture() const override;
 
-  Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
+  D3DAccessObject access_object_;
   D3D11TextureAndArrayIndex d3d11_texture_;
 };
 
 class D3D11VideoImageCopyRepresentation : public VideoImageRepresentation {
  public:
-  // Creates a copy of a (D3D-backed) GL texture for use in video encode.
-  // This avoids expensive readback.
-  static std::unique_ptr<D3D11VideoImageCopyRepresentation> CreateFromGL(
-      GLuint gl_texture_id,
-      std::string_view debug_label,
-      ID3D11Device* d3d_device,
-      SharedImageManager* manager,
-      SharedImageBacking* backing,
-      MemoryTypeTracker* tracker);
   static std::unique_ptr<D3D11VideoImageCopyRepresentation> CreateFromD3D(
       SharedImageManager* manager,
       SharedImageBacking* backing,
@@ -165,13 +159,15 @@ class D3D11VideoImageCopyRepresentation : public VideoImageRepresentation {
       ID3D11Device* d3d_device,
       D3D11TextureAndArrayIndex src_texture,
       std::string_view debug_label,
-      ID3D11Device* texture_device);
+      ID3D11Device* src_texture_device);
 
   D3D11VideoImageCopyRepresentation(
       SharedImageManager* manager,
       SharedImageBacking* backing,
       MemoryTypeTracker* tracker,
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture);
+      D3D11TextureAndArrayIndex src_texture,
+      Microsoft::WRL::ComPtr<ID3D11Device> src_texture_device,
+      Microsoft::WRL::ComPtr<ID3D11Texture2D> dest_texture);
   ~D3D11VideoImageCopyRepresentation() override;
 
  private:
@@ -181,7 +177,9 @@ class D3D11VideoImageCopyRepresentation : public VideoImageRepresentation {
   void EndReadAccess() override;
   D3D11TextureAndArrayIndex GetD3D11Texture() const override;
 
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture_;
+  D3D11TextureAndArrayIndex src_texture_;
+  Microsoft::WRL::ComPtr<ID3D11Device> src_texture_device_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> dest_texture_;
 };
 
 class D3DSkiaGraphiteDawnImageRepresentation

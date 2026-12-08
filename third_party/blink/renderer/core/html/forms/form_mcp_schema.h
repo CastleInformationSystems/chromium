@@ -19,8 +19,9 @@
 
 namespace blink {
 
-class HTMLFormElement;
+class HTMLFieldSetElement;
 class HTMLFormControlElement;
+class HTMLFormElement;
 
 // Represents the JSON Schema for some <form> element.
 //
@@ -53,8 +54,12 @@ class CORE_EXPORT FormMCPSchema {
   HTMLFormControlElement* SubmitButton() const { return submit_button_; }
 
  private:
-  std::unique_ptr<JSONObject> ComputeParameterSchema(const String& name,
-                                                     bool& required);
+  std::unique_ptr<JSONObject> ComputeParameterSchemaForName(const String& name,
+                                                            bool& required);
+  std::unique_ptr<JSONObject> ComputeParameterSchemaForControls(
+      const ControlVector&,
+      bool& required);
+
   std::unique_ptr<JSONObject> ComputeTextParameterSchema(
       const ControlVector& controls_for_name,
       bool& required);
@@ -98,7 +103,7 @@ class CORE_EXPORT FormMCPSchema {
       bool& required);
 
   // Compute an array representing the values (as HTMLInputElement::Value()
-  // of the specified controls, suitable for assignment to a 'oneOf' field.
+  // of the specified controls, suitable for assignment to a 'anyOf' field.
   //
   // The return value of this function will be an array of objects
   // on the form { "const": "X", "title": "..." }. In addition to that,
@@ -110,7 +115,7 @@ class CORE_EXPORT FormMCPSchema {
   //
   // The argument to 'required' will be set if at least one of the controls
   // are required.
-  std::unique_ptr<JSONArray> ComputeOneOfArray(
+  std::unique_ptr<JSONArray> ComputeAnyOfArray(
       const ControlVector& controls_for_name,
       std::unique_ptr<JSONArray>& enum_array,
       bool& required);
@@ -140,31 +145,19 @@ class CORE_EXPORT FormMCPSchema {
                              const JSONValue&);
   void FillFileData(const ControlVector& controls_for_name, const JSONValue&);
 
-  void AddTitle(ListedElement&, JSONObject&);
-  void AddDescription(ListedElement&, JSONObject&, String = String());
+  void AddDescription(const ControlVector&, JSONObject&, String = String());
+  void AddPattern(HTMLFormControlElement&, JSONObject&);
 
-  // It's not clear yet where to host the toolparamtitle/description
-  // attributes for <input type=radio>, or other parameters that are
-  // associated with more than one element. For now, we use the attributes
-  // set on the first control within a group.
-  //
-  // Note that unlike AddTitle()/AddDescription(), this does not try
-  // to find "fallback" values (from <label>, etc) when tool-* attributes
-  // are missing.
-  //
-  // See also: https://github.com/webmachinelearning/webmcp/issues/71
-  void AddTitleAndDescriptionFromToolAttributesOnly(ListedElement&,
-                                                    JSONObject&);
-
-  String ToolParamTitleAttribute(ListedElement&) const;
-  String ToolParamDescriptionAttribute(ListedElement&) const;
-  String ComputeDescription(ListedElement&);
+  String ComputeDescription(const ControlVector&);
+  const HTMLFieldSetElement* ComputeCommonAncestorFieldSet(
+      const ControlVector&);
+  String ToolParamDescriptionAttribute(const ListedElement&) const;
   String LabelText(ListedElement&);
 
   void ProcessForm(HTMLFormElement&);
   ControlVector& EnsureControlVector(const String& name);
 
-  // AuditsIssues.
+  void ReportMissingParamNameIssuesIfNeeded();
   void ReportParameterIssueIfNeeded(const String& name, const JSONObject&);
 
   bool IsText(ListedElement&) const;

@@ -5,9 +5,7 @@
 package org.chromium.components.browser_ui.util;
 
 import static org.junit.Assert.assertEquals;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.when;
+import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.content.res.Resources;
@@ -21,8 +19,6 @@ import android.view.WindowMetrics;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
@@ -43,7 +39,6 @@ public class DimensionCompatUnitTest {
 
     private static final int TEST_STATUS_BAR_HEIGHT = 30;
     private static WindowInsets sTestSysBarInsets;
-    @Mock private Resources mResources;
 
     @Implements(WindowMetrics.class)
     public static class ShadowWindowMetrics {
@@ -55,8 +50,7 @@ public class DimensionCompatUnitTest {
 
     @Before
     public void beforeTest() {
-        MockitoAnnotations.initMocks(this);
-        mActivity = Robolectric.setupActivity(Activity.class);
+        mActivity = Robolectric.buildActivity(Activity.class).setup().get();
         if (VERSION.SDK_INT >= VERSION_CODES.R) {
             sTestSysBarInsets =
                     new WindowInsets.Builder()
@@ -107,16 +101,16 @@ public class DimensionCompatUnitTest {
 
     @Test
     @Config(
-            sdk = Build.VERSION_CODES.Q,
+            sdk = BaseRobolectricTestRunner.MIN_SDK,
             shadows = {ShadowWindowMetrics.class},
             qualifiers = "w" + TEST_SCREEN_WIDTH + "dp-h" + TEST_SCREEN_HEIGHT + "dp")
     public void getDimensionsLegacy() {
-        Activity mockActivity = spy(mActivity);
-        int statusBarHeight = 25;
-        when(mockActivity.getResources()).thenReturn(mResources);
-        when(mResources.getIdentifier("status_bar_height", "dimen", "android")).thenReturn(1);
-        when(mResources.getDimensionPixelSize(anyInt())).thenReturn(statusBarHeight);
-        DimensionCompat dimensionCompat = DimensionCompat.create(mockActivity, null);
+        Resources resources = mActivity.getResources();
+        int statusBarHeight =
+                resources.getDimensionPixelSize(
+                        resources.getIdentifier("status_bar_height", "dimen", "android"));
+        assertTrue("Framework status_bar_height should be non-zero.", statusBarHeight > 0);
+        DimensionCompat dimensionCompat = DimensionCompat.create(mActivity, null);
         assertEquals(
                 "Window height is not as expected.",
                 TEST_SCREEN_HEIGHT,

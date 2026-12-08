@@ -9,10 +9,12 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/numerics/clamped_math.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/uuid.h"
 #include "content/browser/indexed_db/file_stream_reader_to_data_pipe.h"
@@ -30,29 +32,30 @@ void BlobReader::AsDataPipeGetter(
   data_pipe_getter_receivers_.Add(this, std::move(receiver));
 }
 
+uint64_t BlobReader::ClampReadLength(uint64_t offset, uint64_t length) const {
+  return base::ClampMin(length, base::ClampSub(blob_length_, offset));
+}
+
 void BlobReader::ReadRange(
     uint64_t offset,
     uint64_t length,
     mojo::ScopedDataPipeProducerHandle handle,
     mojo::PendingRemote<blink::mojom::BlobReaderClient> pending_client) {
-  uint64_t read_length = std::min(blob_length_, length);
+  uint64_t read_length = ClampReadLength(offset, length);
   mojo::Remote<blink::mojom::BlobReaderClient> client;
   if (pending_client) {
     client.Bind(std::move(pending_client));
     client->OnCalculatedSize(blob_length_, read_length);
   }
-  OpenFileAndReadIntoPipe(
-      file_path_, offset, read_length, std::move(handle),
-      base::BindOnce(
-          [](base::OnceCallback<void(net::Error)> on_read_complete,
-             mojo::Remote<blink::mojom::BlobReaderClient> client,
-             net::Error result, uint64_t transferred_bytes) {
-            std::move(on_read_complete).Run(result);
-            if (client) {
-              client->OnComplete(result, transferred_bytes);
-            }
-          },
-          on_read_complete_, std::move(client)));
+  ReadFile(offset, read_length, std::move(handle),
+           base::BindOnce(
+               [](mojo::Remote<blink::mojom::BlobReaderClient> client,
+                  net::Error result, uint64_t transferred_bytes) {
+                 if (client) {
+                   client->OnComplete(result, transferred_bytes);
+                 }
+               },
+               std::move(client)));
 }
 
 void BlobReader::ReadAll(
@@ -102,7 +105,7 @@ void BlobReader::Clone(
 
 void BlobReader::Read(mojo::ScopedDataPipeProducerHandle pipe,
                       network::mojom::DataPipeGetter::ReadCallback callback) {
-  std::move(callback).Run(net::OK, blob_length_);
+  std::move(callback).Run(base::ByteSize(blob_length_));
   Read(0, std::numeric_limits<uint64_t>::max(), std::move(pipe),
        base::DoNothing());
 }
@@ -112,16 +115,36 @@ void BlobReader::Read(
     uint64_t length,
     mojo::ScopedDataPipeProducerHandle pipe,
     storage::mojom::BlobDataItemReader::ReadCallback callback) {
-  OpenFileAndReadIntoPipe(
-      file_path_, offset, length, std::move(pipe),
-      base::BindOnce(
-          [](base::OnceCallback<void(net::Error)> on_read_complete,
-             storage::mojom::BlobDataItemReader::ReadCallback callback,
-             net::Error result, uint64_t /*transferred_bytes*/) {
-            std::move(on_read_complete).Run(result);
-            std::move(callback).Run(result);
-          },
-          on_read_complete_, std::move(callback)));
+  ReadFile(offset, ClampReadLength(offset, length), std::move(pipe),
+           base::BindOnce(
+               [](storage::mojom::BlobDataItemReader::ReadCallback callback,
+                  net::Error result, uint64_t /*transferred_bytes*/) {
+                 std::move(callback).Run(result);
+               },
+               std::move(callback)));
+}
+
+void BlobReader::ReadFile(
+    uint64_t offset,
+    uint64_t length,
+    mojo::ScopedDataPipeProducerHandle pipe,
+    base::OnceCallback<void(net::Error, uint64_t)> callback) {
+  const auto reader = active_reads_
+                          .insert(std::make_unique<FileStreamReaderToDataPipe>(
+                              file_path_, offset, length, std::move(pipe)))
+                          .first;
+  (*reader)->Start(base::BindOnce(
+      [](base::WeakPtr<BlobReader> blob_reader,
+         std::set<std::unique_ptr<FileStreamReaderToDataPipe>>::iterator reader,
+         base::OnceCallback<void(net::Error, uint64_t)> callback,
+         net::Error result, uint64_t transferred_bytes) {
+        if (blob_reader) {
+          blob_reader->active_reads_.erase(reader);
+          blob_reader->on_read_complete_.Run(result);
+        }
+        std::move(callback).Run(result, transferred_bytes);
+      },
+      weak_factory_.GetWeakPtr(), reader, std::move(callback)));
 }
 
 void BlobReader::ReadSideData(

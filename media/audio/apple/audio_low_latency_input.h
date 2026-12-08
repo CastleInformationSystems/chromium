@@ -39,13 +39,16 @@
 
 #include <atomic>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "base/cancelable_callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/synchronization/lock.h"
 #include "base/threading/thread_checker.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/unguessable_token.h"
 #include "media/audio/agc_audio_stream.h"
 #include "media/audio/apple/glitch_helper.h"
 #include "media/audio/audio_io.h"
@@ -63,15 +66,19 @@
 
 namespace media {
 class AudioManagerApple;
+class AUCallbackProxy;
 
 class MEDIA_EXPORT AUAudioInputStream
     : public AgcAudioStream<AudioInputStream> {
  public:
+  using Error = AudioInputStream::AudioInputCallback::Error;
+
   // The ctor takes all the usual parameters, plus |manager| which is the
   // the audio manager who is creating this object.
   AUAudioInputStream(AudioManagerApple* manager,
                      const AudioParameters& input_params,
                      AudioDeviceID audio_device_id,
+                     const std::string& device_unique_id,
                      const AudioManager::LogCallback& log_callback);
 
   AUAudioInputStream(const AUAudioInputStream&) = delete;
@@ -101,7 +108,6 @@ class MEDIA_EXPORT AUAudioInputStream
   size_t requested_buffer_size() const {
     return input_params_.frames_per_buffer();
   }
-  AudioUnit audio_unit() const { return audio_unit_; }
 
   static bool IsEchoCancellationSupported(AudioDeviceID audio_device_id,
                                           const AudioParameters& params);
@@ -111,9 +117,19 @@ class MEDIA_EXPORT AUAudioInputStream
   static void UpmixMonoToStereoInPlace(AudioBuffer* audio_buffer,
                                        int bytes_per_sample);
 
+  // Called by `data_callback_proxy_` on the real-time priority I/O thread from
+  // the audio unit.
+  OSStatus OnDataIsAvailable(AudioUnitRenderActionFlags* flags,
+                             const AudioTimeStamp* time_stamp,
+                             UInt32 bus_number,
+                             UInt32 number_of_frames);
+
  private:
   bool OpenAUHAL();
   bool OpenVoiceProcessingAU();
+  // Attempts to set the IO buffer size of `audio_unit_` to the requested
+  // frames per buffer. Logs the error and returns false on failure.
+  bool ChangeBufferSize();
   void SetSystemAGC(bool enable);
 
   // Callback functions called on a real-time priority I/O thread from the audio
@@ -124,10 +140,6 @@ class MEDIA_EXPORT AUAudioInputStream
                                   UInt32 bus_number,
                                   UInt32 number_of_frames,
                                   AudioBufferList* io_data);
-  OSStatus OnDataIsAvailable(AudioUnitRenderActionFlags* flags,
-                             const AudioTimeStamp* time_stamp,
-                             UInt32 bus_number,
-                             UInt32 number_of_frames);
 
   // Pushes recorded data to consumer of the input audio stream.
   OSStatus Provide(UInt32 number_of_frames,
@@ -157,7 +169,14 @@ class MEDIA_EXPORT AUAudioInputStream
   base::TimeTicks GetCaptureTime(const AudioTimeStamp* input_time_stamp);
 
   // Issues the OnError() callback to the |sink_|.
-  void HandleError(OSStatus err, const base::Location& location = FROM_HERE);
+  void HandleError(OSStatus err,
+                   const char* message,
+                   const base::Location& location = FROM_HERE);
+  void HandleErrorAndNotify_Locked(Error error_code,
+                                   OSStatus err,
+                                   const char* message,
+                                   const base::Location& location = FROM_HERE)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Helper methods to set and get atomic |input_callback_is_active_|.
   void SetInputCallbackIsActive(bool active);
@@ -174,19 +193,17 @@ class MEDIA_EXPORT AUAudioInputStream
   // Reinitializes the AudioUnit to use a new output device.
   void ReinitializeVoiceProcessingAudioUnit();
 
-  // Adds extra UMA stats when it has been detected that startup failed.
-  void AddHistogramsForFailedStartup();
-
   // Called from the dtor and when the stream is reset.
   void ReportAndResetStats();
 
   // Logs a message both to the log callback and to the console.
-  void LogMessageEverywhere(const char* function_name,
-                            const std::string& message);
+  void SendLog(const std::string& message, OSStatus result = noErr);
 
   // Verifies that Open(), Start(), Stop() and Close() are all called on the
   // creating thread which is the main browser thread (CrBrowserMain) on Mac.
   THREAD_CHECKER(thread_checker_);
+
+  const base::UnguessableToken id_;
 
   // Our creator, the audio manager needs to be notified when we close.
   const raw_ptr<AudioManagerApple> manager_;
@@ -197,10 +214,10 @@ class MEDIA_EXPORT AUAudioInputStream
   // Stores the number of frames that we actually get callbacks for.
   // This may be different from what we ask for, so we use this for stats in
   // order to understand how often this happens and what are the typical values.
-  size_t number_of_frames_provided_ = 0;
+  size_t number_of_frames_provided_ GUARDED_BY(lock_) = 0;
 
   // Pointer to the object that will receive the recorded audio samples.
-  raw_ptr<AudioInputCallback> sink_ = nullptr;
+  raw_ptr<AudioInputCallback> sink_ GUARDED_BY(lock_) = nullptr;
 
   // Structure that holds the desired output format of the stream.
   // Note that, this format can differ from the device(=input) format.
@@ -213,6 +230,9 @@ class MEDIA_EXPORT AUAudioInputStream
 
   // The UID refers to the current input audio device.
   const AudioDeviceID input_device_id_;
+
+  // Unique ID string of the audio input device (e.g. GUID or "default").
+  const std::string device_unique_id_;
 
   // Provides a mechanism for encapsulating one or more buffers of audio data.
   AudioBufferList audio_buffer_list_;
@@ -229,7 +249,7 @@ class MEDIA_EXPORT AUAudioInputStream
   base::TimeDelta hardware_latency_;
 
   // FIFO used to accumulates recorded data.
-  media::AudioBlockFifo fifo_;
+  media::AudioBlockFifo fifo_ GUARDED_BY(lock_);
 
   // Used to defer Start() to workaround http://crbug.com/160920.
   base::CancelableOnceClosure deferred_start_cb_;
@@ -268,12 +288,22 @@ class MEDIA_EXPORT AUAudioInputStream
   AudioDeviceID output_device_id_for_aec_ = kAudioObjectUnknown;
 
   // Used to detect and report glitches.
-  GlitchHelper glitch_helper_;
+  GlitchHelper glitch_helper_ GUARDED_BY(lock_);
 
   AmplitudePeakDetector peak_detector_;
 
   // Callback to send statistics info.
   AudioManager::LogCallback log_callback_;
+
+  // Guards members accessed on the helper / audio thread.
+  base::Lock lock_;
+
+  // Set to true if stopping the AudioUnit fails. Used to leak
+  // `data_callback_proxy_`.
+  bool stop_failed_ = false;
+
+  // Proxy to intercept callbacks and allow safe leak on teardown failure.
+  std::unique_ptr<AUCallbackProxy> data_callback_proxy_;
 };
 
 }  // namespace media

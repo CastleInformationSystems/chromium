@@ -11,7 +11,6 @@ import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
-import org.chromium.url.GURL;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -60,6 +59,7 @@ public class AccumulatingTabCreator implements TabCreator {
 
     public final List<CreateNewTabArguments> createNewTabArgumentsList = new ArrayList<>();
     public final List<CreateFrozenTabArguments> createFrozenTabArgumentsList = new ArrayList<>();
+    private boolean mIsRecording = true;
 
     @Override
     public @Nullable Tab createNewTab(
@@ -83,14 +83,18 @@ public class AccumulatingTabCreator implements TabCreator {
             @TabLaunchType int type,
             @Nullable Tab parent,
             int position) {
-        createNewTabArgumentsList.add(
-                new CreateNewTabArguments(loadUrlParams, title, type, parent, position));
+        if (mIsRecording) {
+            createNewTabArgumentsList.add(
+                    new CreateNewTabArguments(loadUrlParams, title, type, parent, position));
+        }
         return null;
     }
 
     @Override
     public @Nullable Tab createFrozenTab(TabState state, int id, int index) {
-        createFrozenTabArgumentsList.add(new CreateFrozenTabArguments(state, id, index));
+        if (mIsRecording) {
+            createFrozenTabArgumentsList.add(new CreateFrozenTabArguments(state, id, index));
+        }
         return null;
     }
 
@@ -107,7 +111,6 @@ public class AccumulatingTabCreator implements TabCreator {
             boolean shouldPin,
             WebContents webContents,
             @TabLaunchType int type,
-            GURL url,
             int index,
             CompletableFuture<Boolean> addTabToModel) {
         // Should never be called.
@@ -126,5 +129,10 @@ public class AccumulatingTabCreator implements TabCreator {
     public void launchNtp(@TabLaunchType int type) {
         // Should never be called.
         assert false;
+    }
+
+    /** Stops the tab creator from recording any more data. */
+    public void stopRecording() {
+        mIsRecording = false;
     }
 }

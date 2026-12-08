@@ -6,14 +6,18 @@ import '/strings.m.js';
 import '../tab_search_item.js';
 import '../selectable_lazy_list.js';
 import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+import 'chrome://resources/cr_elements/cr_tooltip/cr_tooltip.js';
 
 import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
+import type {CrTooltipElement} from 'chrome://resources/cr_elements/cr_tooltip/cr_tooltip.js';
+import {assert} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import type {SelectableLazyListElement} from '../selectable_lazy_list.js';
 import {getDisplayHostnameForUrl, normalizeURL, TabData, TabItemType} from '../tab_data.js';
-import type {ProfileData, Tab, TabsRemovedInfo, TabUpdateInfo} from '../tab_search.mojom-webui.js';
+import type {BrowserProxy, ProfileData, Tab, TabsRemovedInfo, TabUpdateInfo} from '../tab_search.mojom-webui.js';
+import {browserProxyFactory} from '../tab_search.mojom-webui.js';
 import type {TabSearchApiProxy} from '../tab_search_api_proxy.js';
 import {TabSearchApiProxyImpl} from '../tab_search_api_proxy.js';
 import type {TabSearchItemElement} from '../tab_search_item.js';
@@ -25,7 +29,7 @@ import {getHtml} from './app.html.js';
 export interface SplitNewTabPageAppElement {
   $: {
     header: HTMLElement,
-    splitTabsList: SelectableLazyListElement,
+    splitTabsList: SelectableLazyListElement<TabData>,
   };
 }
 
@@ -46,15 +50,24 @@ export class SplitNewTabPageAppElement extends CrLitElement {
     return {
       allEligibleTabs_: {type: Array},
       minViewportHeight_: {type: Number},
+      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
   protected accessor allEligibleTabs_: TabData[] = [];
   protected accessor minViewportHeight_: number = 0;
-  protected title_: string = '';
-  private apiProxy_: TabSearchApiProxy = TabSearchApiProxyImpl.getInstance();
+  protected accessor webuiRoundedIconsEnabled_: boolean =
+      loadTimeData.getBoolean('webuiRoundedIconsEnabled');
+  private apiProxy_: BrowserProxy = browserProxyFactory.getInstance();
+  private tabSearchApiProxy_: TabSearchApiProxy =
+      TabSearchApiProxyImpl.getInstance();
+  private initialFocusPromise_: Promise<void>|null = null;
   private listenerIds_: number[] = [];
   private visibilityChangedListener_: () => void;
+
+  get initialFocusPromiseForTesting(): Promise<void>|null {
+    return this.initialFocusPromise_;
+  }
 
   constructor() {
     super();
@@ -62,7 +75,7 @@ export class SplitNewTabPageAppElement extends CrLitElement {
 
     this.visibilityChangedListener_ = () => {
       if (document.visibilityState === 'visible') {
-        this.apiProxy_.getProfileData().then(({profileData}) => {
+        this.apiProxy_.handler.getProfileData().then(({profileData}) => {
           this.onTabsChanged_(profileData);
         });
       }
@@ -72,13 +85,13 @@ export class SplitNewTabPageAppElement extends CrLitElement {
   override connectedCallback() {
     super.connectedCallback();
 
-    this.apiProxy_.getIsSplit().then(({isSplit}) => {
+    this.apiProxy_.handler.getIsSplit().then(({isSplit}) => {
       if (!isSplit) {
         this.redirectToNtp_();
       }
     });
 
-    const callbackRouter = this.apiProxy_.getCallbackRouter();
+    const callbackRouter = this.apiProxy_.callbackRouter;
     this.listenerIds_.push(
         callbackRouter.tabsChanged.addListener(this.onTabsChanged_.bind(this)),
         callbackRouter.tabUpdated.addListener(this.onTabUpdated_.bind(this)),
@@ -87,7 +100,7 @@ export class SplitNewTabPageAppElement extends CrLitElement {
         callbackRouter.hostWindowChanged.addListener(
             this.hostWindowChanged_.bind(this)));
 
-    this.apiProxy_.getProfileData().then(({profileData}) => {
+    this.apiProxy_.handler.getProfileData().then(({profileData}) => {
       this.onTabsChanged_(profileData);
     });
 
@@ -99,7 +112,7 @@ export class SplitNewTabPageAppElement extends CrLitElement {
     super.disconnectedCallback();
 
     this.listenerIds_.forEach(
-        id => this.apiProxy_.getCallbackRouter().removeListener(id));
+        id => this.apiProxy_.callbackRouter.removeListener(id));
     this.listenerIds_ = [];
 
     document.removeEventListener(
@@ -107,12 +120,27 @@ export class SplitNewTabPageAppElement extends CrLitElement {
   }
 
   protected onCloseClick_() {
-    this.apiProxy_.closeWebUiTab();
+    this.apiProxy_.handler.closeWebUiTab();
+  }
+
+  protected onCloseButtonFocus_() {
+    const tooltip =
+        this.shadowRoot.querySelector<CrTooltipElement>('cr-tooltip');
+    assert(tooltip);
+    tooltip.show();
+  }
+
+  protected onCloseButtonBlur_() {
+    const tooltip =
+        this.shadowRoot.querySelector<CrTooltipElement>('cr-tooltip');
+    assert(tooltip);
+    tooltip.hide();
   }
 
   protected onTabClick_(e: Event) {
     const target = e.currentTarget as TabSearchItemElement;
-    this.apiProxy_.replaceActiveSplitTab((target.data.tab as Tab).tabId);
+    this.apiProxy_.handler.replaceActiveSplitTab(
+        (target.data.tab as Tab).tabId);
   }
 
   protected onTabFocus_(e: Event) {
@@ -145,9 +173,28 @@ export class SplitNewTabPageAppElement extends CrLitElement {
             .map(tab => this.getTabData_(tab, true, TabItemType.OPEN_TAB)) ||
         [];
     this.sortTabs_();
+    if (!this.initialFocusPromise_) {
+      this.initialFocusPromise_ = this.focusFirstTab_();
+    }
     this.updateComplete.then(() => {
       this.updateViewportHeight_(profileData);
     });
+  }
+
+  private async focusFirstTab_() {
+    await this.updateComplete;
+    await this.$.splitTabsList.updateComplete;
+    if (!this.isConnected || this.allEligibleTabs_.length === 0) {
+      return;
+    }
+    // setSelected(0) ensures the first item is rendered by the underlying
+    // cr-lazy-list before we attempt to query and focus it.
+    await this.$.splitTabsList.setSelected(0);
+    const firstItem =
+        this.shadowRoot.querySelector<HTMLElement>('tab-search-item');
+    if (firstItem) {
+      firstItem.focus();
+    }
   }
 
   private onTabUpdated_(tabUpdateInfo: TabUpdateInfo) {
@@ -200,10 +247,6 @@ export class SplitNewTabPageAppElement extends CrLitElement {
               tabA.lastActiveTimeTicks.internalValue) :
           0;
     });
-
-    this.title_ = this.allEligibleTabs_.length === 0 ?
-        loadTimeData.getString('splitViewEmptyTitle') :
-        loadTimeData.getString('splitViewTitle');
   }
 
   private getTabData_(tab: Tab, inActiveWindow: boolean, type: TabItemType):
@@ -221,11 +264,11 @@ export class SplitNewTabPageAppElement extends CrLitElement {
   }
 
   private redirectToNtp_() {
-    window.location.replace(loadTimeData.getString('newTabPageUrl'));
+    this.tabSearchApiProxy_.redirectToNtp();
   }
 
   private hostWindowChanged_() {
-    this.apiProxy_.getProfileData().then(({profileData}) => {
+    this.apiProxy_.handler.getProfileData().then(({profileData}) => {
       this.onTabsChanged_(profileData);
     });
   }

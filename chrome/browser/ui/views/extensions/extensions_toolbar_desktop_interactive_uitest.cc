@@ -2,14 +2,21 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
+
+#include <optional>
 #include <string>
 
+#include "base/auto_reset.h"
+#include "base/command_line.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/metrics/user_action_tester.h"
+#include "base/test/run_until.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "chrome/browser/extensions/blocked_action_waiter.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
@@ -21,27 +28,38 @@
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/extensions/extension_install_ui.h"
 #include "chrome/browser/ui/extensions/extension_post_install_dialog.h"
-#include "chrome/browser/ui/test/test_browser_dialog.h"
+#include "chrome/browser/ui/extensions/extensions_container.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/extensions/extensions_menu_coordinator.h"
 #include "chrome/browser/ui/views/extensions/extensions_request_access_button.h"
 #include "chrome/browser/ui/views/extensions/extensions_toolbar_button.h"
-#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
 #include "chrome/browser/ui/views/extensions/extensions_toolbar_interactive_uitest.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/browser/ui/views/toolbar/webui_toolbar_web_view.h"
+#include "chrome/browser/ui/webui/webui_toolbar/webui_toolbar_extensions_container.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "chrome/test/user_education/interactive_feature_promo_test.h"
+#include "components/feature_engagement/public/feature_constants.h"
+#include "components/user_education/views/help_bubble_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -51,6 +69,7 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
+#include "extensions/browser/host_access_request_helper.h"
 #include "extensions/browser/permissions/scripting_permissions_modifier.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/process_manager.h"
@@ -63,10 +82,14 @@
 #include "net/dns/mock_host_resolver.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
+#include "ui/views/bubble/bubble_frame_view.h"
 #include "ui/views/layout/animating_layout_manager_test_util.h"
 #include "ui/views/test/widget_test.h"
+#include "ui/views/views_switches.h"
 #include "ui/views/widget/widget.h"
+#include "ui/webui/tracked_element/tracked_element_web_ui.h"
 
 namespace {
 
@@ -81,7 +104,8 @@ views::Widget* CreateBubble(views::View* anchor_point) {
   auto bubble = std::make_unique<views::BubbleDialogModelHost>(
       std::move(dialog_model), anchor_point, views::BubbleBorder::TOP_RIGHT);
 
-  return views::BubbleDialogDelegate::CreateBubble(std::move(bubble));
+  return views::BubbleDialogDelegate::CreateBubbleDeprecated(
+      std::move(bubble), views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
 }
 
 }  // namespace
@@ -98,7 +122,16 @@ class ExtensionsToolbarDesktopUITest : public ExtensionsToolbarUITest {
     kTerminate,
   };
 
-  ExtensionsToolbarDesktopUITest() = default;
+  ExtensionsToolbarDesktopUITest()
+      : ExtensionsToolbarDesktopUITest(std::vector<base::test::FeatureRef>{},
+                                       std::vector<base::test::FeatureRef>{}) {}
+  ExtensionsToolbarDesktopUITest(
+      std::vector<base::test::FeatureRef> enabled_features,
+      std::vector<base::test::FeatureRef> disabled_features) {
+    disabled_features.push_back(features::kExtensionsPinnedByDefault);
+    disabled_features.push_back(features::kWebUIExtensionsContainer);
+    feature_list_.InitWithFeatures(enabled_features, disabled_features);
+  }
   ExtensionsToolbarDesktopUITest(const ExtensionsToolbarDesktopUITest&) =
       delete;
   ExtensionsToolbarDesktopUITest& operator=(
@@ -107,12 +140,14 @@ class ExtensionsToolbarDesktopUITest : public ExtensionsToolbarUITest {
 
   void SetUpOnMainThread() override {
     ExtensionsToolbarUITest::SetUpOnMainThread();
+    base::CommandLine::ForCurrentProcess()->AppendSwitch(
+        views::switches::kDisableInputEventActivationProtectionForTesting);
     // InProcessBrowserTest will create the browser and request the hosting
     // NativeWidget's window activate. However, the NativeWidget's window can
     // resolve this activation request asynchronously. Showing the extension
     // popup is also done asynchronously.
     // Extension popups will close their bubble Widget if the hosting window
-    // recieves activation. If we do not wait for the activation first this
+    // receives activation. If we do not wait for the activation first this
     // results in a race condition whereby if the bubble is created first it is
     // immediately closed when the activation event is propagated. Thus ensure
     // we first wait for the browser window activation here.
@@ -135,10 +170,10 @@ class ExtensionsToolbarDesktopUITest : public ExtensionsToolbarUITest {
   void RemoveExtension(ExtensionRemovalMethod method,
                        const std::string& extension_id) {
     extensions::ExtensionService* const extension_service =
-        extensions::ExtensionSystem::Get(browser()->profile())
+        extensions::ExtensionSystem::Get(browser()->GetProfile())
             ->extension_service();
     extensions::ExtensionRegistrar* const registrar =
-        extensions::ExtensionRegistrar::Get(browser()->profile());
+        extensions::ExtensionRegistrar::Get(browser()->GetProfile());
     switch (method) {
       case ExtensionRemovalMethod::kDisable:
         registrar->DisableExtension(
@@ -187,6 +222,9 @@ class ExtensionsToolbarDesktopUITest : public ExtensionsToolbarUITest {
     views::test::WaitForAnimatingLayoutManager(GetExtensionsToolbarDesktop());
     EXPECT_EQ(expected_visibility, GetExtensionsToolbarDesktop()->IsDrawn());
   }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
 };
 
 // TODO(devlin): There are probably some tests from
@@ -274,7 +312,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopUITest,
     test_dir.WriteFile(FILE_PATH_LITERAL("popup.js"),
                        base::StringPrintf(kPopupJsTemplate, extension_name));
     scoped_refptr<const extensions::Extension> extension =
-        extensions::ChromeTestExtensionLoader(browser()->profile())
+        extensions::ChromeTestExtensionLoader(browser()->GetProfile())
             .LoadExtension(test_dir.UnpackedPath());
     test_dirs.push_back(std::move(test_dir));
     return extension;
@@ -530,7 +568,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopUITest,
 }
 
 // Verifies that dragging extension icons is disabled in incognito windows.
-// https://crbug.com/1203833.
+// https://crbug.com/40763731.
 IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopUITest,
                        IncognitoDraggingIsDisabled) {
   // Load an extension, pin it, and enable it in incognito.
@@ -549,7 +587,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopUITest,
     ASSERT_TRUE(observer.WaitForExtensionLoaded());
   }
 
-  Browser* incognito_browser = CreateIncognitoBrowser();
+  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
 
   views::test::WaitForAnimatingLayoutManager(GetExtensionsToolbarDesktop());
   views::test::WaitForAnimatingLayoutManager(
@@ -584,7 +622,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopUITest,
 }
 
 // Tests unloading an extension while the action is being slid out prior to the
-// popup being shown. Regression test for https://crbug.com/1345477.
+// popup being shown. Regression test for https://crbug.com/40853587.
 IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopUITest,
                        UnloadingExtensionWhileAboutToShowPopup) {
   // Load an extension.
@@ -631,14 +669,15 @@ class IncognitoExtensionsToolbarDesktopUITest
 // Regression test for crbug.com/40085916.
 IN_PROC_BROWSER_TEST_F(IncognitoExtensionsToolbarDesktopUITest,
                        TestExtensionFirstLoadedInIncognitoMode) {
-  EXPECT_TRUE(browser()->profile()->IsOffTheRecord());
+  EXPECT_TRUE(browser()->GetProfile()->IsOffTheRecord());
 
   scoped_refptr<const extensions::Extension> extension =
       LoadTestExtension("extensions/api_test/browser_action_with_icon",
                         /*allow_incognito=*/true);
   ASSERT_TRUE(extension);
-  Browser* second_browser = CreateBrowser(profile()->GetOriginalProfile());
-  EXPECT_FALSE(second_browser->profile()->IsOffTheRecord());
+  BrowserWindowInterface* second_browser =
+      CreateBrowser(profile()->GetOriginalProfile());
+  EXPECT_FALSE(second_browser->GetProfile()->IsOffTheRecord());
 
   CloseBrowserSynchronously(browser());
 
@@ -775,7 +814,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionsToolbarRuntimeHostPermissionsBrowserTest,
   injection_listener.set_extension_id(extension()->id());
 
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   extensions::ExtensionActionRunner* runner =
       extensions::ExtensionActionRunner::GetForWebContents(web_contents);
   extensions::PermissionsManager* permissions_manager =
@@ -895,7 +934,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionsToolbarRuntimeHostPermissionsBrowserTest,
 
   GURL url = embedded_test_server()->GetURL("example.com", "/title1.html");
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   extensions::ExtensionActionRunner* runner =
       extensions::ExtensionActionRunner::GetForWebContents(web_contents);
   extensions::BlockedActionWaiter blocked_action_waiter(runner);
@@ -939,10 +978,11 @@ IN_PROC_BROWSER_TEST_P(ExtensionsToolbarRuntimeHostPermissionsBrowserTest,
 class ExtensionsToolbarDesktopFeatureUITest
     : public ExtensionsToolbarDesktopUITest {
  public:
-  ExtensionsToolbarDesktopFeatureUITest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        extensions_features::kExtensionsMenuAccessControl);
-  }
+  ExtensionsToolbarDesktopFeatureUITest()
+      : ExtensionsToolbarDesktopUITest(
+            std::vector<base::test::FeatureRef>{
+                extensions_features::kExtensionsMenuAccessControl},
+            std::vector<base::test::FeatureRef>{}) {}
   ExtensionsToolbarDesktopFeatureUITest(
       const ExtensionsToolbarDesktopFeatureUITest&) = delete;
   const ExtensionsToolbarDesktopFeatureUITest& operator=(
@@ -952,7 +992,7 @@ class ExtensionsToolbarDesktopFeatureUITest
   void SetUpOnMainThread() override {
     ExtensionsToolbarDesktopUITest::SetUpOnMainThread();
     ASSERT_TRUE(embedded_test_server()->Start());
-    web_contents_ = browser()->tab_strip_model()->GetActiveWebContents();
+    web_contents_ = browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   void NavigateToUrl(const GURL& url) {
@@ -999,7 +1039,6 @@ class ExtensionsToolbarDesktopFeatureUITest
   content::WebContents* web_contents() { return web_contents_; }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 
   raw_ptr<content::WebContents, AcrossTasksDanglingUntriaged> web_contents_ =
       nullptr;
@@ -1045,16 +1084,16 @@ IN_PROC_BROWSER_TEST_P(
   NavigateToUrl(url);
 
   // Add site access requests for extensions A and B.
-  auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
   AddHostAccessRequest(*extensionA, web_contents);
   AddHostAccessRequest(*extensionB, web_contents);
   WaitForAnimation();
 
   // Verify request access button is visible because extensions A and B have
   // site access requests.
-  extensions::SitePermissionsHelper permissions_helper(browser()->profile());
+  extensions::SitePermissionsHelper permissions_helper(browser()->GetProfile());
   auto* permissions_manager =
-      extensions::PermissionsManager::Get(browser()->profile());
+      extensions::PermissionsManager::Get(browser()->GetProfile());
   EXPECT_TRUE(request_access_button()->GetVisible());
   EXPECT_THAT(
       request_access_button()->GetExtensionIdsForTesting(),
@@ -1171,7 +1210,7 @@ IN_PROC_BROWSER_TEST_F(
   NavigateToUrl(url);
 
   // Add site access requests for extensions A and B.
-  auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
   AddHostAccessRequest(*extensionA, web_contents);
   AddHostAccessRequest(*extensionB, web_contents);
   WaitForAnimation();
@@ -1182,9 +1221,9 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_THAT(
       request_access_button()->GetExtensionIdsForTesting(),
       testing::UnorderedElementsAre(extensionA->id(), extensionB->id()));
-  extensions::SitePermissionsHelper permissions_helper(browser()->profile());
+  extensions::SitePermissionsHelper permissions_helper(browser()->GetProfile());
   auto* permissions_manager =
-      extensions::PermissionsManager::Get(browser()->profile());
+      extensions::PermissionsManager::Get(browser()->GetProfile());
   EXPECT_EQ(permissions_helper.GetSiteInteraction(*extensionA, web_contents),
             SiteInteraction::kWithheld);
   EXPECT_EQ(permissions_helper.GetSiteInteraction(*extensionB, web_contents),
@@ -1228,6 +1267,81 @@ IN_PROC_BROWSER_TEST_F(
             UserSiteAccess::kOnAllSites);
 }
 
+// Tests that the request access button does not grant site access if the
+// button's expected origin does not match the tab's current committed origin.
+IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopFeatureUITest,
+                       RequestAccessButton_DoesNotGrantIfOriginChanges) {
+  auto extension =
+      InstallExtensionWithHostPermissions("Test Extension", "<all_urls>");
+  extensions::ScriptingPermissionsModifier(profile(), extension)
+      .SetWithholdHostPermissions(true);
+
+  auto* permissions_manager = extensions::PermissionsManager::Get(profile());
+  auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+
+  const GURL site_a_url =
+      embedded_test_server()->GetURL("example.com", "/title1.html");
+  NavigateToUrl(site_a_url);
+  AddHostAccessRequest(*extension, web_contents);
+  WaitForAnimation();
+
+  EXPECT_TRUE(request_access_button()->GetVisible());
+  EXPECT_THAT(request_access_button()->GetExtensionIdsForTesting(),
+              testing::ElementsAre(extension->id()));
+  const auto site_a_params = GetExtensionsToolbarDesktop()
+                                 ->GetToolbarViewModel()
+                                 ->GetRequestAccessButtonParams(web_contents);
+  EXPECT_EQ(site_a_params.origin, url::Origin::Create(site_a_url));
+
+  const GURL site_b_url =
+      embedded_test_server()->GetURL("other.com", "/title1.html");
+  NavigateToUrl(site_b_url);
+  WaitForAnimation();
+
+  // Navigation to site B reset the request access button. Manually update the
+  // button with site A's info to simulate the race condition where the button
+  // was displaying requests for site A when the click action was dispatched.
+  request_access_button()->Update(site_a_params);
+
+  EXPECT_TRUE(request_access_button()->GetVisible());
+  EXPECT_THAT(request_access_button()->GetExtensionIdsForTesting(),
+              testing::ElementsAre(extension->id()));
+
+  // Don't show the timed confirmation overlay.
+  request_access_button()->remove_confirmation_for_testing(true);
+
+  EXPECT_FALSE(
+      permissions_manager->HasGrantedHostPermission(*extension, site_a_url));
+  EXPECT_FALSE(
+      permissions_manager->HasGrantedHostPermission(*extension, site_b_url));
+
+  // User action is processed when the button has site A details, but the tab
+  // has already navigated to site B.
+  ClickButton(request_access_button());
+  WaitForAnimation();
+
+  // Verify site access was not granted to either site and no confirmation was
+  // shown.
+  EXPECT_FALSE(request_access_button()->IsShowingConfirmation());
+  EXPECT_FALSE(
+      permissions_manager->HasGrantedHostPermission(*extension, site_b_url));
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(*extension, site_b_url),
+            UserSiteAccess::kOnClick);
+  EXPECT_FALSE(
+      permissions_manager->HasGrantedHostPermission(*extension, site_a_url));
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(*extension, site_a_url),
+            UserSiteAccess::kOnClick);
+
+  // Also verify that direct view model calls with a mismatched expected origin
+  // do not grant access.
+  GetExtensionsToolbarDesktop()->GetToolbarViewModel()->GrantSiteAccess(
+      web_contents, {extension->id()}, url::Origin::Create(site_a_url));
+  EXPECT_FALSE(
+      permissions_manager->HasGrantedHostPermission(*extension, site_b_url));
+  EXPECT_EQ(permissions_manager->GetUserSiteAccess(*extension, site_b_url),
+            UserSiteAccess::kOnClick);
+}
+
 // Tests that when the user clicks on the request access button and immediately
 // navigates to a different site, the confirmation text is collapsed and the
 // button displays the extensions requesting access to the new site (if any).
@@ -1245,7 +1359,7 @@ IN_PROC_BROWSER_TEST_F(
   GURL url = embedded_test_server()->GetURL("example.com", "/title1.html");
   NavigateToUrl(url);
   AddHostAccessRequest(*extension,
-                       browser()->tab_strip_model()->GetActiveWebContents());
+                       browser()->GetTabStripModel()->GetActiveWebContents());
   WaitForAnimation();
 
   // Verify request access button is visible because extension added a site
@@ -1289,7 +1403,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopFeatureUITest,
 
   // Add site access request for extension A. This should make the request
   // access button visible.
-  auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
   AddHostAccessRequest(*extensionA, web_contents);
 
   // Verify order of visible items in container:
@@ -1324,7 +1438,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopFeatureUITest,
   test_dir.WriteFile(FILE_PATH_LITERAL("popup.html"), kPopupHtml);
   test_dir.WriteFile(FILE_PATH_LITERAL("popup.js"), kPopupJsTemplate);
   scoped_refptr<const extensions::Extension> extensionB =
-      extensions::ChromeTestExtensionLoader(browser()->profile())
+      extensions::ChromeTestExtensionLoader(browser()->GetProfile())
           .LoadExtension(test_dir.UnpackedPath());
 
   // Trigger the extension B action.
@@ -1474,11 +1588,18 @@ class ExtensionsToolbarDesktopFeatureRolloutInteractiveTest
  public:
   ExtensionsToolbarDesktopFeatureRolloutInteractiveTest() {
     if (GetParam()) {
-      feature_list_.InitAndEnableFeature(
-          extensions_features::kExtensionsMenuAccessControl);
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/{extensions_features::
+                                    kExtensionsMenuAccessControl},
+          /*disabled_features=*/{features::kExtensionsPinnedByDefault,
+                                 features::kWebUIExtensionsContainer});
     } else {
-      feature_list_.InitAndDisableFeature(
-          extensions_features::kExtensionsMenuAccessControl);
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/{},
+          /*disabled_features=*/{
+              extensions_features::kExtensionsMenuAccessControl,
+              features::kExtensionsPinnedByDefault,
+              features::kWebUIExtensionsContainer});
     }
   }
   ExtensionsToolbarDesktopFeatureRolloutInteractiveTest(
@@ -1491,7 +1612,7 @@ class ExtensionsToolbarDesktopFeatureRolloutInteractiveTest
                                bool is_installed) {
     return CheckResult(
         [&]() {
-          return extensions::ExtensionRegistry::Get(browser()->profile())
+          return extensions::ExtensionRegistry::Get(browser()->GetProfile())
                      ->GetInstalledExtension(extension_id) != nullptr;
         },
         is_installed);
@@ -1522,10 +1643,10 @@ IN_PROC_BROWSER_TEST_P(ExtensionsToolbarDesktopFeatureRolloutInteractiveTest,
       // extension in the test doesn't go through the full install flow.
       Do([&]() {
         extensions::TriggerPostInstallDialog(
-            browser()->profile(), extension, SkBitmap(),
+            browser()->GetProfile(), extension, SkBitmap(),
             base::BindOnce(
-                [](Browser* b) {
-                  return b->tab_strip_model()->GetActiveWebContents();
+                [](BrowserWindowInterface* b) {
+                  return b->GetTabStripModel()->GetActiveWebContents();
                 },
                 browser()));
       }),
@@ -1609,8 +1730,11 @@ class ExtensionsToolbarDesktopFeatureInteractiveTest
     : public InteractiveBrowserTest {
  public:
   ExtensionsToolbarDesktopFeatureInteractiveTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        extensions_features::kExtensionsMenuAccessControl);
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{extensions_features::
+                                  kExtensionsMenuAccessControl},
+        /*disabled_features=*/{features::kExtensionsPinnedByDefault,
+                               features::kWebUIExtensionsContainer});
   }
   ExtensionsToolbarDesktopFeatureInteractiveTest(
       const ExtensionsToolbarDesktopFeatureInteractiveTest&) = delete;
@@ -1621,7 +1745,11 @@ class ExtensionsToolbarDesktopFeatureInteractiveTest
     InteractiveBrowserTest::SetUpOnMainThread();
     ASSERT_TRUE(embedded_test_server()->Start());
 
-    permissions_manager_ = PermissionsManager::Get(browser()->profile());
+    cooldown_reset_.emplace(
+        extensions::HostAccessRequestsHelper::SetCooldownForTesting(
+            base::TimeDelta()));
+
+    permissions_manager_ = PermissionsManager::Get(browser()->GetProfile());
   }
 
   void TearDownOnMainThread() override {
@@ -1643,7 +1771,7 @@ class ExtensionsToolbarDesktopFeatureInteractiveTest
             })",
         name.c_str(), host_permission.c_str()));
     scoped_refptr<const extensions::Extension> extension =
-        extensions::ChromeTestExtensionLoader(browser()->profile())
+        extensions::ChromeTestExtensionLoader(browser()->GetProfile())
             .LoadExtension(extension_dir.UnpackedPath());
     return extension;
   }
@@ -1652,7 +1780,7 @@ class ExtensionsToolbarDesktopFeatureInteractiveTest
   void AddHostAccessRequest(int tab_index,
                             const extensions::Extension& extension) {
     content::WebContents* web_contents =
-        browser()->tab_strip_model()->GetWebContentsAt(tab_index);
+        browser()->GetTabStripModel()->GetWebContentsAt(tab_index);
     CHECK(web_contents);
     int tab_id = extensions::ExtensionTabUtil::GetTabId(web_contents);
     permissions_manager_->AddHostAccessRequest(web_contents, tab_id, extension);
@@ -1662,7 +1790,7 @@ class ExtensionsToolbarDesktopFeatureInteractiveTest
   void RemoveHostAccessRequest(int tab_index,
                                const extensions::Extension& extension) {
     content::WebContents* web_contents =
-        browser()->tab_strip_model()->GetWebContentsAt(tab_index);
+        browser()->GetTabStripModel()->GetWebContentsAt(tab_index);
     CHECK(web_contents);
     int tab_id = extensions::ExtensionTabUtil::GetTabId(web_contents);
     permissions_manager_->RemoveHostAccessRequest(tab_id, extension.id());
@@ -1686,6 +1814,7 @@ class ExtensionsToolbarDesktopFeatureInteractiveTest
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
   raw_ptr<PermissionsManager> permissions_manager_;
+  std::optional<base::AutoReset<base::TimeDelta>> cooldown_reset_;
 };
 
 // Verifies extensions can add site access requests on active and inactive tabs,
@@ -1706,9 +1835,9 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopFeatureInteractiveTest,
       InstallExtensionWithHostPermissions("Extension A", "<all_urls>");
   auto extensionB =
       InstallExtensionWithHostPermissions("Extension B", "<all_urls>");
-  extensions::ScriptingPermissionsModifier(browser()->profile(), extensionA)
+  extensions::ScriptingPermissionsModifier(browser()->GetProfile(), extensionA)
       .SetWithholdHostPermissions(true);
-  extensions::ScriptingPermissionsModifier(browser()->profile(), extensionB)
+  extensions::ScriptingPermissionsModifier(browser()->GetProfile(), extensionB)
       .SetWithholdHostPermissions(true);
 
   RunTestSequence(
@@ -1754,4 +1883,442 @@ IN_PROC_BROWSER_TEST_F(ExtensionsToolbarDesktopFeatureInteractiveTest,
       WaitForShow(kExtensionsRequestAccessButtonElementId),
       CheckView(kExtensionsRequestAccessButtonElementId,
                 CheckExtensionsInRequestAccessButton({extensionA->id()})));
+}
+
+class ExtensionsPinnedByDefaultInteractiveTest
+    : public InteractiveFeaturePromoTest {
+ public:
+  ExtensionsPinnedByDefaultInteractiveTest()
+      : InteractiveFeaturePromoTest(UseDefaultTrackerAllowingPromos(
+            {feature_engagement::kIPHExtensionsPinnedByDefaultFeature})) {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{features::kExtensionsPinnedByDefault},
+        /*disabled_features=*/{features::kWebUIExtensionsContainer});
+  }
+
+  void SetUpOnMainThread() override {
+    InteractiveFeaturePromoTest::SetUpOnMainThread();
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
+        prefs::kExtensionsPinnedByDefault, true);
+  }
+
+  scoped_refptr<const extensions::Extension>
+  InstallExtensionWithHostPermissions(const std::string& name,
+                                      const std::string& host_permission) {
+    extensions::TestExtensionDir extension_dir;
+    extension_dir.WriteManifest(base::StringPrintf(
+        R"({
+              "name": "%s",
+              "manifest_version": 3,
+              "host_permissions": ["%s"],
+              "version": "0.1"
+            })",
+        name.c_str(), host_permission.c_str()));
+    scoped_refptr<const extensions::Extension> extension =
+        extensions::ChromeTestExtensionLoader(browser()->GetProfile())
+            .LoadExtension(extension_dir.UnpackedPath());
+    return extension;
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultInteractiveTest,
+                       PromoShowsOnInstall) {
+  RunTestSequence(
+      Do([this]() {
+        scoped_refptr<const extensions::Extension> extension =
+            InstallExtensionWithHostPermissions("Extension", "<all_urls>");
+        auto install_ui = ExtensionInstallUI::Create(browser()->GetProfile());
+        install_ui->OnInstallSuccess(extension, nullptr);
+      }),
+      // The extension install dialog pops up. Wait for it and close it.
+      WaitForShow(views::BubbleFrameView::kCloseButtonElementId),
+      PressButton(views::BubbleFrameView::kCloseButtonElementId),
+      WaitForHide(views::BubbleFrameView::kCloseButtonElementId),
+      // Once closed, the native IPH is triggered.
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      PressClosePromoButton());
+}
+
+// Hiding the anchor closes the promo, which must not re-enter ElementTracker
+// while it's notifying that the anchor was hidden.
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultInteractiveTest,
+                       PromoClosesWhenAnchorHidden) {
+  RunTestSequence(
+      Do([this]() {
+        scoped_refptr<const extensions::Extension> extension =
+            InstallExtensionWithHostPermissions("Extension", "<all_urls>");
+        auto install_ui = ExtensionInstallUI::Create(browser()->GetProfile());
+        install_ui->OnInstallSuccess(extension, nullptr);
+      }),
+      WaitForShow(views::BubbleFrameView::kCloseButtonElementId),
+      PressButton(views::BubbleFrameView::kCloseButtonElementId),
+      WaitForHide(views::BubbleFrameView::kCloseButtonElementId),
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      WithView(kExtensionsPinnedByDefaultElementId,
+               [](views::View* view) { view->SetVisible(false); }),
+      WaitForHide(
+          user_education::HelpBubbleView::kHelpBubbleElementIdForTesting));
+}
+
+// Same as ExtensionsPinnedByDefaultInteractiveTest, but with the WebUI
+// extensions container in place of the views ExtensionsToolbarDesktop.
+class ExtensionsPinnedByDefaultWebUIInteractiveTest
+    : public ExtensionsPinnedByDefaultInteractiveTest {
+ public:
+  ExtensionsPinnedByDefaultWebUIInteractiveTest() {
+    webui_feature_list_.InitWithFeatures(
+        {features::kInitialWebUI, features::kWebUIToolbar}, {});
+  }
+
+  WebUIToolbarExtensionsContainer* GetContainer() {
+    return static_cast<WebUIToolbarExtensionsContainer*>(
+        ExtensionsContainer::From(*browser()));
+  }
+
+  // Returns whether the IPH system has the promo queued or showing.
+  bool IsFeaturePromoQueuedOrActive() {
+    BrowserUserEducationInterface* user_education =
+        BrowserUserEducationInterface::From(browser());
+    return user_education->IsFeaturePromoActive(
+               feature_engagement::kIPHExtensionsPinnedByDefaultFeature) ||
+           user_education->IsFeaturePromoQueued(
+               feature_engagement::kIPHExtensionsPinnedByDefaultFeature);
+  }
+
+  // Returns whether the IPH has been requested and not yet cancelled or
+  // closed. This includes the container waiting for the IPH anchor to be shown
+  // before requesting the promo, as well as the promo being queued or shown.
+  bool IsIphPendingOrShowing() {
+    return GetContainer()
+               ->pinned_by_default_iph_extension_id_for_testing()
+               .has_value() ||
+           IsFeaturePromoQueuedOrActive();
+  }
+
+  // Installs an extension (which pins it, since pinned-by-default is enabled),
+  // then unpins it and waits for its button to be removed.
+  scoped_refptr<const extensions::Extension> InstallUnpinnedExtension(
+      const std::string& name) {
+    scoped_refptr<const extensions::Extension> extension =
+        InstallExtensionWithHostPermissions(name, "<all_urls>");
+    if (!extension) {
+      return nullptr;
+    }
+    ToolbarActionsModel::Get(browser()->GetProfile())
+        ->SetActionVisibility(extension->id(), false);
+    if (!base::test::RunUntil([&]() {
+          return !GetContainer()->GetExtensionAnchor(extension->id());
+        })) {
+      return nullptr;
+    }
+    return extension;
+  }
+
+  content::WebContents* GetWebUIWebContents() {
+    // GetWebContents() is private in ToolbarView, but public in
+    // WebUIToolbarControlDelegate.
+    WebUIToolbarControlDelegate* toolbar =
+        BrowserView::GetBrowserViewForBrowser(browser())
+            ->toolbar()
+            ->GetWebUIToolbarViewForTesting();
+    return toolbar->GetWebContents();
+  }
+
+  // Adds a fixed-width spacer to the WebUI toolbar, and lays out the toolbar
+  // again.
+  [[nodiscard]] testing::AssertionResult SetSpacerWidth(int width) {
+    return content::ExecJs(GetWebUIWebContents(), content::JsReplace(R"(
+          const app = document.querySelector('toolbar-app');
+          let spacer = app.shadowRoot.querySelector('#test-spacer');
+          if (!spacer) {
+            spacer = document.createElement('div');
+            spacer.id = 'test-spacer';
+            spacer.style.flexShrink = '0';
+            app.shadowRoot.appendChild(spacer);
+          }
+          spacer.style.width = $1 + 'px';
+          app.layoutResponsiveControls();
+        )",
+                                                                     width));
+  }
+
+  // Returns whether the WebUI button for `extension_id` exists and is visible,
+  // according to the renderer.
+  bool IsExtensionButtonVisibleInRenderer(const std::string& extension_id) {
+    // Use ExtractBool() so that script errors cause test failures, rather than
+    // being treated as the button not being visible.
+    return content::EvalJs(GetWebUIWebContents(),
+                           content::JsReplace(R"(
+          (() => {
+            const app = document.querySelector('toolbar-app');
+            const extensions = app.shadowRoot.querySelector('#extensions');
+            const button = Array.from(
+                extensions.shadowRoot.querySelectorAll(
+                    'webui-toolbar-extension'))
+                .find(el => el.dataset.key === $1);
+            return !!button && button.checkVisibility();
+          })()
+        )",
+                                              extension_id))
+        .ExtractBool();
+  }
+
+ private:
+  base::test::ScopedFeatureList webui_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultWebUIInteractiveTest,
+                       PromoShowsOnInstall) {
+  ASSERT_TRUE(features::IsWebUIExtensionsContainerEnabled());
+  RunTestSequence(
+      Do([this]() {
+        scoped_refptr<const extensions::Extension> extension =
+            InstallExtensionWithHostPermissions("Extension", "<all_urls>");
+        auto install_ui = ExtensionInstallUI::Create(browser()->GetProfile());
+        install_ui->OnInstallSuccess(extension, nullptr);
+      }),
+      // The extension install dialog pops up. Wait for it and close it.
+      WaitForShow(views::BubbleFrameView::kCloseButtonElementId),
+      PressButton(views::BubbleFrameView::kCloseButtonElementId),
+      WaitForHide(views::BubbleFrameView::kCloseButtonElementId),
+      // Once closed, the IPH is triggered, anchored to the WebUI extension
+      // button.
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      CheckElement(
+          kExtensionsPinnedByDefaultElementId,
+          [](ui::TrackedElement* el) {
+            return el->IsA<ui::TrackedElementWebUI>();
+          },
+          true),
+      PressClosePromoButton(),
+      // Closing the promo removes the temporary anchor.
+      WaitForHide(kExtensionsPinnedByDefaultElementId));
+}
+
+// Tests that requesting the IPH for an extension while a previous IPH request
+// is still waiting for its anchor is ignored, and the bubble for the first
+// request is shown.
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultWebUIInteractiveTest,
+                       PromoIgnoredWhilePromoPending) {
+  scoped_refptr<const extensions::Extension> extension1 =
+      InstallExtensionWithHostPermissions("Extension 1", "<all_urls>");
+  ASSERT_TRUE(extension1);
+  scoped_refptr<const extensions::Extension> extension2 =
+      InstallExtensionWithHostPermissions("Extension 2", "<all_urls>");
+  ASSERT_TRUE(extension2);
+  WebUIToolbarExtensionsContainer* container = GetContainer();
+  ASSERT_TRUE(container);
+
+  RunTestSequence(
+      Do([&]() {
+        // The IPH anchor is registered asynchronously by the WebUI renderer,
+        // so the first request is still pending when the second is made.
+        container->ShowPinnedByDefaultIPH(extension1->id());
+        EXPECT_EQ(container->pinned_by_default_iph_extension_id_for_testing(),
+                  extension1->id());
+        EXPECT_FALSE(IsFeaturePromoQueuedOrActive());
+        container->ShowPinnedByDefaultIPH(extension2->id());
+        EXPECT_EQ(container->pinned_by_default_iph_extension_id_for_testing(),
+                  extension1->id());
+      }),
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      // The IPH anchor should be on the first extension's button.
+      Check([&]() {
+        return container->GetExtensionElement(
+                   kExtensionsPinnedByDefaultElementId, extension1->id()) !=
+               nullptr;
+      }),
+      Check([&]() {
+        return container->GetExtensionElement(
+                   kExtensionsPinnedByDefaultElementId, extension2->id()) ==
+               nullptr;
+      }),
+      PressClosePromoButton(),
+      WaitForHide(kExtensionsPinnedByDefaultElementId));
+}
+
+// Tests that requesting the IPH for an extension while the IPH is showing for
+// another extension is ignored.
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultWebUIInteractiveTest,
+                       PromoIgnoredWhilePromoShowing) {
+  scoped_refptr<const extensions::Extension> extension1 =
+      InstallExtensionWithHostPermissions("Extension 1", "<all_urls>");
+  ASSERT_TRUE(extension1);
+  scoped_refptr<const extensions::Extension> extension2 =
+      InstallExtensionWithHostPermissions("Extension 2", "<all_urls>");
+  ASSERT_TRUE(extension2);
+  WebUIToolbarExtensionsContainer* container = GetContainer();
+  ASSERT_TRUE(container);
+
+  RunTestSequence(
+      Do([&]() { container->ShowPinnedByDefaultIPH(extension1->id()); }),
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      Do([&]() {
+        container->ShowPinnedByDefaultIPH(extension2->id());
+        // The anchor is still the first extension, and the promo is still
+        // showing.
+        EXPECT_EQ(container->pinned_by_default_iph_extension_id_for_testing(),
+                  extension1->id());
+        EXPECT_TRUE(IsFeaturePromoQueuedOrActive());
+      }),
+      Check([&]() {
+        return container->GetExtensionElement(
+                   kExtensionsPinnedByDefaultElementId, extension1->id()) !=
+               nullptr;
+      }),
+      PressClosePromoButton(),
+      WaitForHide(kExtensionsPinnedByDefaultElementId));
+}
+
+// Tests that the IPH is not shown if requested while an action is popped out.
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultWebUIInteractiveTest,
+                       PromoIgnoredWhileActionPoppedOut) {
+  // The IPH is only shown for extensions that are visible on the toolbar, so
+  // it's requested for a pinned extension. The pop out is for an unpinned
+  // extension, so that it waits for that extension's button to be shown,
+  // rather than completing immediately.
+  scoped_refptr<const extensions::Extension> pinned_extension =
+      InstallExtensionWithHostPermissions("Pinned Extension", "<all_urls>");
+  ASSERT_TRUE(pinned_extension);
+  scoped_refptr<const extensions::Extension> unpinned_extension =
+      InstallUnpinnedExtension("Unpinned Extension");
+  ASSERT_TRUE(unpinned_extension);
+  WebUIToolbarExtensionsContainer* container = GetContainer();
+  ASSERT_TRUE(container);
+
+  base::test::TestFuture<void> pop_out_future;
+  container->PopOutAction(unpinned_extension->id(),
+                          pop_out_future.GetCallback());
+  // The popped out extension's button is shown asynchronously by the WebUI
+  // renderer, so the callback shouldn't have been run yet.
+  EXPECT_FALSE(pop_out_future.IsReady());
+
+  // This should be ignored, rather than cancelling the pending pop out. If it
+  // weren't, either the wrapper would CHECK on receiving a second pending pop
+  // out, or the pending pop out's callback would be run early.
+  container->ShowPinnedByDefaultIPH(pinned_extension->id());
+  EXPECT_FALSE(IsIphPendingOrShowing());
+  EXPECT_FALSE(pop_out_future.IsReady());
+
+  EXPECT_TRUE(pop_out_future.Wait());
+  EXPECT_FALSE(IsIphPendingOrShowing());
+
+  container->UndoPopOut();
+}
+
+// Tests that popping out an action while an IPH request is waiting for its
+// anchor cancels the IPH request, and that the IPH can be shown afterwards.
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultWebUIInteractiveTest,
+                       PromoCancelledByPopOut) {
+  scoped_refptr<const extensions::Extension> extension =
+      InstallExtensionWithHostPermissions("Extension", "<all_urls>");
+  ASSERT_TRUE(extension);
+  WebUIToolbarExtensionsContainer* container = GetContainer();
+  ASSERT_TRUE(container);
+
+  // The IPH anchor is registered asynchronously by the WebUI renderer, so the
+  // IPH request does not complete immediately.
+  container->ShowPinnedByDefaultIPH(extension->id());
+  EXPECT_TRUE(IsIphPendingOrShowing());
+  // Calling PopOutAction() should cancel the pending IPH callback silently.
+  base::test::TestFuture<void> pop_out_future;
+  container->PopOutAction(extension->id(), pop_out_future.GetCallback());
+  EXPECT_FALSE(IsIphPendingOrShowing());
+  // Wait until `pop_out_future` has completed. Whether this completes
+  // synchronously doesn't matter for this test.
+  EXPECT_TRUE(pop_out_future.Wait());
+  EXPECT_FALSE(IsIphPendingOrShowing());
+
+  // The IPH should work once nothing is popped out.
+  container->UndoPopOut();
+  RunTestSequence(
+      Do([&]() { container->ShowPinnedByDefaultIPH(extension->id()); }),
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      PressClosePromoButton(),
+      WaitForHide(kExtensionsPinnedByDefaultElementId));
+}
+
+// Tests that the IPH is shown for an extension whose button has been hidden due
+// to overflow, since the WebUI container forces the IPH anchor to be visible.
+// This differs from Views, where the IPH fails to show in this case.
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultWebUIInteractiveTest,
+                       PromoShowsWhenOverflowed) {
+  scoped_refptr<const extensions::Extension> extension =
+      InstallExtensionWithHostPermissions("Extension", "<all_urls>");
+  ASSERT_TRUE(extension);
+  const std::string extension_id = extension->id();
+  WebUIToolbarExtensionsContainer* container = GetContainer();
+  ASSERT_TRUE(container);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return container->GetExtensionAnchor(extension_id) != nullptr;
+  }));
+
+  // Make the spacer as wide as the window, which should overflow everything
+  // that can be overflowed, including the extension's button.
+  ASSERT_TRUE(SetSpacerWidth(browser()->GetWindow()->GetBounds().width()));
+
+  // Wait for both the renderer and ElementTracker to consider the button
+  // hidden before requesting the IPH. Otherwise, the IPH could be anchored to
+  // the button before it's overflowed, and the test could pass even if the
+  // button weren't forced to be visible. Nothing will make the button visible
+  // again after this, other than the IPH request.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !IsExtensionButtonVisibleInRenderer(extension_id) &&
+           !container->GetExtensionAnchor(extension_id);
+  }));
+
+  RunTestSequence(
+      Do([&]() { container->ShowPinnedByDefaultIPH(extension_id); }),
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      // The extension's button should have been made visible to anchor the
+      // IPH.
+      Check([&]() {
+        return IsExtensionButtonVisibleInRenderer(extension_id) &&
+               container->GetExtensionAnchor(extension_id) != nullptr &&
+               container->GetExtensionElement(
+                   kExtensionsPinnedByDefaultElementId, extension_id) !=
+                   nullptr;
+      }),
+      PressClosePromoButton(),
+      WaitForHide(kExtensionsPinnedByDefaultElementId));
+
+  // Once the promo is closed, the button should be hidden due to overflow
+  // again.
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return !IsExtensionButtonVisibleInRenderer(extension_id) &&
+           !container->GetExtensionAnchor(extension_id);
+  }));
+}
+
+// Tests that popping out an action while the IPH is showing closes the IPH.
+IN_PROC_BROWSER_TEST_F(ExtensionsPinnedByDefaultWebUIInteractiveTest,
+                       ShowingPromoClosedByPopOut) {
+  scoped_refptr<const extensions::Extension> pinned_extension =
+      InstallExtensionWithHostPermissions("Pinned Extension", "<all_urls>");
+  ASSERT_TRUE(pinned_extension);
+  scoped_refptr<const extensions::Extension> unpinned_extension =
+      InstallUnpinnedExtension("Unpinned Extension");
+  ASSERT_TRUE(unpinned_extension);
+  WebUIToolbarExtensionsContainer* container = GetContainer();
+  ASSERT_TRUE(container);
+
+  base::test::TestFuture<void> pop_out_future;
+  RunTestSequence(
+      Do([&]() { container->ShowPinnedByDefaultIPH(pinned_extension->id()); }),
+      WaitForPromo(feature_engagement::kIPHExtensionsPinnedByDefaultFeature),
+      Do([&]() {
+        container->PopOutAction(unpinned_extension->id(),
+                                pop_out_future.GetCallback());
+        // The promo should be aborted synchronously, rather than waiting for
+        // its anchor to be hidden by the renderer.
+        EXPECT_FALSE(IsIphPendingOrShowing());
+      }),
+      WaitForHide(
+          user_education::HelpBubbleView::kHelpBubbleElementIdForTesting),
+      WaitForHide(kExtensionsPinnedByDefaultElementId));
+  EXPECT_TRUE(pop_out_future.Wait());
+  container->UndoPopOut();
 }

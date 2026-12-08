@@ -4,12 +4,16 @@
 
 #include "components/autofill/core/browser/metrics/payments/virtual_card_enrollment_metrics.h"
 
+#include <string>
+#include <string_view>
+
+#include "base/check_op.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
+#include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/virtual_card_enrollment_flow.h"
 
 namespace autofill {
@@ -174,33 +178,10 @@ void LogVirtualCardEnrollmentLoadingViewShown(bool is_shown) {
                             is_shown);
 }
 
-void LogVirtualCardEnrollmentConfirmationViewShown(bool is_shown,
-                                                   bool is_card_enrolled) {
-  std::string_view base_histogram_name =
-      "Autofill.VirtualCardEnrollBubble.ConfirmationShown";
-  std::string_view is_card_enrolled_name =
-      is_card_enrolled ? ".CardEnrolled" : ".CardNotEnrolled";
-
-  base::UmaHistogramBoolean(
-      base::StrCat({base_histogram_name, is_card_enrolled_name}), is_shown);
-}
-
 void LogVirtualCardEnrollmentLoadingViewResult(
     VirtualCardEnrollmentBubbleResult result) {
   base::UmaHistogramEnumeration(
       "Autofill.VirtualCardEnrollBubble.LoadingResult", result);
-}
-
-void LogVirtualCardEnrollmentConfirmationViewResult(
-    VirtualCardEnrollmentBubbleResult result,
-    bool is_card_enrolled) {
-  std::string_view base_histogram_name =
-      "Autofill.VirtualCardEnrollBubble.ConfirmationResult";
-  std::string_view is_card_enrolled_name =
-      is_card_enrolled ? ".CardEnrolled" : ".CardNotEnrolled";
-
-  base::UmaHistogramEnumeration(
-      base::StrCat({base_histogram_name, is_card_enrolled_name}), result);
 }
 
 std::string_view VirtualCardEnrollmentBubbleSourceToMetricSuffix(

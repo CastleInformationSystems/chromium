@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
 #include "ui/compositor/layer.h"
@@ -69,6 +70,13 @@ void NotificationInputContainer::Init() {
 
   textfield_->set_controller(this);
   textfield_->SetBorder(views::CreateEmptyBorder(GetTextfieldPadding()));
+  textfield_->SetTextColorId(ui::kColorNotificationInputForeground);
+  textfield_->SetPlaceholderTextColorId(
+      ui::kColorNotificationInputPlaceholderForeground);
+  if (ink_drop_container_) {
+    textfield_->SetBackgroundColor(SK_ColorTRANSPARENT);
+  }
+
   StyleTextfield();
   AddChildViewRaw(textfield_.get());
   box_layout->SetFlexForView(textfield_, 1);
@@ -111,7 +119,7 @@ void NotificationInputContainer::AnimateBackground(const ui::Event& event) {
   std::unique_ptr<ui::Event> located_event =
       notification_view_util::ConvertToBoundedLocatedEvent(event, this);
   auto* ink_drop = views::InkDrop::Get(this);
-  DCHECK(ink_drop);
+  CHECK(ink_drop, base::NotFatalUntil::M163);
   ink_drop->AnimateToState(views::InkDropState::ACTION_PENDING,
                            ui::LocatedEvent::FromIfValid(located_event.get()));
 }
@@ -141,24 +149,10 @@ void NotificationInputContainer::RemoveLayerFromRegions(ui::Layer* layer) {
   button_->DestroyLayer();
 }
 
-void NotificationInputContainer::OnThemeChanged() {
-  View::OnThemeChanged();
-
-  const auto* color_provider = GetColorProvider();
-  textfield_->SetTextColor(
-      color_provider->GetColor(ui::kColorNotificationInputForeground));
-  StyleTextfield();
-  if (ink_drop_container_)
-    textfield_->SetBackgroundColor(SK_ColorTRANSPARENT);
-  textfield_->set_placeholder_text_color(color_provider->GetColor(
-      ui::kColorNotificationInputPlaceholderForeground));
-  UpdateButtonImage();
-}
-
 views::ProposedLayout NotificationInputContainer::CalculateProposedLayout(
     const views::SizeBounds& size_bounds) const {
   views::ProposedLayout layout;
-  DCHECK(size_bounds.is_fully_bounded());
+  CHECK(size_bounds.is_fully_bounded(), base::NotFatalUntil::M163);
   layout.host_size =
       gfx::Size(size_bounds.width().value(), size_bounds.height().value());
   if (!ink_drop_container_) {
@@ -186,7 +180,7 @@ bool NotificationInputContainer::HandleKeyEvent(views::Textfield* sender,
 }
 
 void NotificationInputContainer::OnAfterUserAction(views::Textfield* sender) {
-  DCHECK_EQ(sender, textfield_);
+  CHECK_EQ(sender, textfield_, base::NotFatalUntil::M163);
   UpdateButtonImage();
 }
 
@@ -235,17 +229,15 @@ void NotificationInputContainer::StyleTextfield() {
 }
 
 void NotificationInputContainer::UpdateButtonImage() {
-  if (!GetWidget())
-    return;
-
   auto icon_color_id = textfield_->GetText().empty()
                            ? ui::kColorNotificationInputPlaceholderForeground
                            : ui::kColorNotificationInputForeground;
   button_->SetImageModel(
       views::Button::STATE_NORMAL,
-      ui::ImageModel::FromVectorIcon(
-          kNotificationInlineReplyIcon,
-          GetColorProvider()->GetColor(icon_color_id), kInputReplyButtonSize));
+      ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                         ? kSendFilledIcon
+                                         : kNotificationInlineReplyOldIcon,
+                                     icon_color_id, kInputReplyButtonSize));
 }
 
 BEGIN_METADATA(NotificationInputContainer)

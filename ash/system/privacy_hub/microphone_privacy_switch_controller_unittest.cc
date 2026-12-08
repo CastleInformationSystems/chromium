@@ -254,7 +254,8 @@ INSTANTIATE_TEST_SUITE_P(All,
 TEST_P(PrivacyHubMicrophoneControllerTest, SetSystemMuteOnSwitchUser) {
   const AccountId user1_account_id =
       Shell::Get()->session_controller()->GetActiveAccountId();
-  auto user2_account_id = SimulateUserLogin({"other@user.test"});
+  auto user2_account_id = SimulateUserLogin(
+      {.account_id = AccountId::FromUserEmail("other@user.test")});
   SwitchActiveUser(user1_account_id);
 
   for (bool microphone_allowed : {false, true, false}) {
@@ -869,6 +870,41 @@ TEST_P(PrivacyHubMicrophoneControllerTest, NotificationUpdatedWhenAppClosed) {
             IDS_MICROPHONE_MUTED_NOTIFICATION_MESSAGE_WITH_ONE_APP_NAME, app1),
         notification_ptr->message());
   }
+}
+
+using PrivacyHubMicrophoneEarlyQueryTest = AshTestBase;
+
+// Tests that querying the microphone switch state early before the active user
+// pref service is registered does not crash, and successfully falls back to
+// retrieving the PrefService directly from the SessionController.
+TEST_F(PrivacyHubMicrophoneEarlyQueryTest,
+       QueryAllowedBeforeActiveUserPrefServiceChangedFallbackToDirectBlocked) {
+  PrefService* active_prefs =
+      Shell::Get()->session_controller()->GetActivePrefService();
+  ASSERT_TRUE(active_prefs);
+
+  // Set the microphone preference to FALSE.
+  active_prefs->SetBoolean(prefs::kUserMicrophoneAllowed, false);
+
+  MicrophonePrivacySwitchController controller;
+
+  // It should safely read the false (blocked) value.
+  EXPECT_FALSE(controller.IsMicrophoneUsageAllowed());
+}
+
+TEST_F(PrivacyHubMicrophoneEarlyQueryTest,
+       QueryAllowedBeforeActiveUserPrefServiceChangedFallbackToDirectAllowed) {
+  PrefService* active_prefs =
+      Shell::Get()->session_controller()->GetActivePrefService();
+  ASSERT_TRUE(active_prefs);
+
+  // Set the microphone preference to TRUE.
+  active_prefs->SetBoolean(prefs::kUserMicrophoneAllowed, true);
+
+  MicrophonePrivacySwitchController controller;
+
+  // It should safely read the true (allowed) value.
+  EXPECT_TRUE(controller.IsMicrophoneUsageAllowed());
 }
 
 }  // namespace ash

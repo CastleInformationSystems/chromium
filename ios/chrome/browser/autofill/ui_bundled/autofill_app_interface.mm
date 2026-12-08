@@ -4,31 +4,47 @@
 
 #import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
 
+#import <algorithm>
+#import <vector>
+
 #import "base/apple/foundation_util.h"
 #import "base/check.h"
+#import "base/containers/span.h"
 #import "base/functional/callback_helpers.h"
-#import "base/memory/singleton.h"
+#import "base/no_destructor.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/ios/wait_util.h"
+#import "base/time/time.h"
 #import "base/uuid.h"
 #import "components/application_locale_storage/application_locale_storage.h"
 #import "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
+#import "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #import "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #import "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #import "components/autofill/core/browser/data_model/addresses/autofill_profile_test_api.h"
 #import "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
+#import "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
+#import "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
+#import "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
 #import "components/autofill/core/browser/field_types.h"
+#import "components/autofill/core/browser/filling/field_filling_util.h"
 #import "components/autofill/core/browser/form_import/form_data_importer.h"
 #import "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
+#import "components/autofill/core/browser/form_structure.h"
 #import "components/autofill/core/browser/foundations/autofill_client.h"
+#import "components/autofill/core/browser/foundations/autofill_manager_test_api.h"
 #import "components/autofill/core/browser/foundations/browser_autofill_manager_test_api.h"
+#import "components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager.h"
+#import "components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.h"
+#import "components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl_test_api.h"
 #import "components/autofill/core/browser/payments/credit_card_save_manager.h"
+#import "components/autofill/core/browser/payments/multiple_request_payments_network_interface.h"
 #import "components/autofill/core/browser/payments/payments_autofill_client.h"
 #import "components/autofill/core/browser/payments/payments_network_interface.h"
 #import "components/autofill/core/browser/payments/virtual_card_enrollment_manager.h"
-#import "components/autofill/core/browser/test_utils/autofill_test_utils.h"
-#import "components/autofill/core/browser/test_utils/entity_data_test_utils.h"
+#import "components/autofill/core/browser/test_utils/autofill_test_util.h"
+#import "components/autofill/core/browser/test_utils/entity_data_test_util.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/ios/browser/autofill_driver_ios.h"
 #import "components/autofill/ios/browser/autofill_java_script_feature.h"
@@ -37,20 +53,25 @@
 #import "components/autofill/ios/browser/ios_test_event_waiter.h"
 #import "components/keyed_service/core/service_access_type.h"
 #import "components/password_manager/core/browser/password_manager_util.h"
+#import "components/password_manager/core/browser/password_store/password_form_converters.h"
 #import "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #import "components/password_manager/core/browser/password_store/password_store_interface.h"
+#import "components/password_manager/core/browser/password_string.h"
+#import "ios/chrome/browser/autofill/model/ios_autofill_ai_personal_context_access_manager_factory.h"
 #import "ios/chrome/browser/autofill/model/personal_data_manager_factory.h"
 #import "ios/chrome/browser/autofill/ui_bundled/chrome_autofill_client_ios.h"
-#import "ios/chrome/browser/autofill/ui_bundled/scoped_autofill_payment_reauth_module_override.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
+#import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/common/ui/reauthentication/mock_reauthentication_module.h"
+#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/form_input_accessory_commands.h"
 #import "ios/chrome/test/app/chrome_test_util.h"
 #import "ios/chrome/test/app/tab_test_util.h"
 #import "ios/public/provider/chrome/browser/risk_data/risk_data_api.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
 #import "ios/web/public/web_state.h"
+#import "net/base/mock_network_change_notifier.h"
 #import "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #import "services/network/test/test_url_loader_factory.h"
 
@@ -78,47 +99,36 @@ GetPasswordProfileStore() {
 // processing.
 class TestStoreConsumer : public password_manager::PasswordStoreConsumer {
  public:
-  void OnGetPasswordStoreResults(
-      std::vector<std::unique_ptr<password_manager::PasswordForm>> obtained)
-      override {
-    obtained_ = std::move(obtained);
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      password_manager::PasswordStoreInterface* store,
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>
+          results_or_error) override {
+    obtained_ = password_manager::ToPasswordForms(
+        std::move(results_or_error).value_or({}));
   }
 
   const std::vector<password_manager::PasswordForm>& GetStoreResults() {
     results_.clear();
-    ResetObtained();
+    obtained_.reset();
     GetPasswordProfileStore()->GetAllLogins(weak_ptr_factory_.GetWeakPtr());
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-result"
     base::test::ios::WaitUntilConditionOrTimeout(
         base::test::ios::kWaitForFileOperationTimeout, ^bool {
-          return !AreObtainedReset();
+          return obtained_.has_value();
         });
 #pragma clang diagnostic pop
-    AppendObtainedToResults();
+    if (obtained_.has_value()) {
+      results_ = std::move(obtained_.value());
+      obtained_.reset();
+    }
     return results_;
   }
 
  private:
-  // Puts `obtained_` in a known state not corresponding to any PasswordStore
-  // state.
-  void ResetObtained() {
-    obtained_.clear();
-    obtained_.emplace_back(nullptr);
-  }
-
-  // Returns true if `obtained_` are in the reset state.
-  bool AreObtainedReset() { return obtained_.size() == 1 && !obtained_[0]; }
-
-  void AppendObtainedToResults() {
-    for (const auto& source : obtained_) {
-      results_.emplace_back(*source);
-    }
-    ResetObtained();
-  }
-
   // Temporary cache of obtained store results.
-  std::vector<std::unique_ptr<password_manager::PasswordForm>> obtained_;
+  std::optional<std::vector<password_manager::PasswordForm>> obtained_;
 
   // Combination of fillable and blocked credentials from the store.
   std::vector<password_manager::PasswordForm> results_;
@@ -129,7 +139,7 @@ class TestStoreConsumer : public password_manager::PasswordStoreConsumer {
 // Saves `form` to the profile password store and waits until the async
 // processing is done.
 void SaveToPasswordProfileStore(const password_manager::PasswordForm& form) {
-  GetPasswordProfileStore()->AddLogin(form);
+  GetPasswordProfileStore()->AddLogin(password_manager::FromPasswordForm(form));
   // When we retrieve the form from the store, `in_store` should be set.
   password_manager::PasswordForm expected_form = form;
   expected_form.in_store = password_manager::PasswordForm::Store::kProfileStore;
@@ -147,7 +157,8 @@ password_manager::PasswordForm CreateExamplePasswordForm(
     const GURL& url = GURL("https://example.com/")) {
   password_manager::PasswordForm password_form;
   password_form.username_value = kExampleUsername;
-  password_form.password_value = kExamplePassword;
+  password_form.password_value =
+      password_manager::PasswordString(kExamplePassword);
   password_form.url = url;
   password_form.signon_realm =
       password_manager_util::GetSignonRealm(password_form.url);
@@ -222,7 +233,8 @@ class VirtualCardEnrollmentManager;
 class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
  public:
   static FakeCreditCardServer* SharedInstance() {
-    return base::Singleton<FakeCreditCardServer>::get();
+    static base::NoDestructor<FakeCreditCardServer> kInstance;
+    return kInstance.get();
   }
 
   FakeCreditCardServer() {}
@@ -252,16 +264,19 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
         ->GetPaymentsNetworkInterface();
   }
 
+  // Access the `MultipleRequestPaymentsNetworkInterface`.
+  static payments::MultipleRequestPaymentsNetworkInterface*
+  GetMultipleRequestPaymentsNetworkInterface() {
+    return GetAutofillClient()
+        .GetPaymentsAutofillClient()
+        ->GetMultipleRequestPaymentsNetworkInterface();
+  }
+
+  // Access the `AutofillClient` for the current `WebState`.
   static AutofillClient& GetAutofillClient() {
     web::WebState* web_state = chrome_test_util::GetCurrentWebState();
-    web::WebFramesManager* frames_manager =
-        autofill::AutofillJavaScriptFeature::GetInstance()->GetWebFramesManager(
-            web_state);
-    web::WebFrame* main_frame = frames_manager->GetMainWebFrame();
     DCHECK(web_state);
-    return AutofillDriverIOS::FromWebStateAndWebFrame(web_state, main_frame)
-        ->GetAutofillManager()
-        .client();
+    return *autofill::AutofillClientIOS::FromWebState(web_state);
   }
 
   // Delete all failed attempds registered on every cards.
@@ -368,6 +383,14 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
     payments_network_interface->set_access_token_for_testing(
         "fake_access_token");
 
+    payments::MultipleRequestPaymentsNetworkInterface*
+        multiple_request_payments_network_interface =
+            FakeCreditCardServer::GetMultipleRequestPaymentsNetworkInterface();
+    multiple_request_payments_network_interface
+        ->set_url_loader_factory_for_testing(shared_url_loader_factory_);
+    multiple_request_payments_network_interface->set_access_token_for_testing(
+        "fake_access_token");
+
     // Observe actions in CreditCardSaveManager.
     CreditCardSaveManager* credit_card_save_manager =
         FakeCreditCardServer::GetCreditCardSaveManager();
@@ -392,15 +415,7 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
 };
 }  // namespace autofill
 
-@implementation AutofillAppInterface {
-  std::unique_ptr<ScopedAutofillPaymentReauthModuleOverride>
-      _scopedReauthModuleOverride;
-}
-
-+ (instancetype)sharedInstance {
-  static AutofillAppInterface* instance = [[AutofillAppInterface alloc] init];
-  return instance;
-}
+@implementation AutofillAppInterface
 
 + (void)clearProfilePasswordStore {
   ClearProfilePasswordStore();
@@ -474,10 +489,52 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
 
 + (NSString*)exampleProfileName {
   autofill::AutofillProfile profile = autofill::test::GetFullProfile();
-  std::u16string name = profile.GetInfo(
-      autofill::AutofillType(autofill::NAME_FULL),
-      GetApplicationContext()->GetApplicationLocaleStorage()->Get());
+  std::u16string name =
+      profile.GetInfo(autofill::NAME_FULL, GetApplicationContext()
+                                               ->GetApplicationLocaleStorage()
+                                               ->GetTag()
+                                               .tag_string());
   return base::SysUTF16ToNSString(name);
+}
+
++ (NSString*)exampleProfileAddress {
+  autofill::AutofillProfile profile = autofill::test::GetFullProfile();
+  std::u16string address = profile.GetInfo(autofill::ADDRESS_HOME_LINE1,
+                                           GetApplicationContext()
+                                               ->GetApplicationLocaleStorage()
+                                               ->GetTag()
+                                               .tag_string());
+  return base::SysUTF16ToNSString(address);
+}
+
++ (NSString*)exampleProfileCity {
+  autofill::AutofillProfile profile = autofill::test::GetFullProfile();
+  std::u16string city = profile.GetInfo(autofill::ADDRESS_HOME_CITY,
+                                        GetApplicationContext()
+                                            ->GetApplicationLocaleStorage()
+                                            ->GetTag()
+                                            .tag_string());
+  return base::SysUTF16ToNSString(city);
+}
+
++ (NSString*)exampleProfileState {
+  autofill::AutofillProfile profile = autofill::test::GetFullProfile();
+  std::u16string state = profile.GetInfo(autofill::ADDRESS_HOME_STATE,
+                                         GetApplicationContext()
+                                             ->GetApplicationLocaleStorage()
+                                             ->GetTag()
+                                             .tag_string());
+  return base::SysUTF16ToNSString(state);
+}
+
++ (NSString*)exampleProfileZip {
+  autofill::AutofillProfile profile = autofill::test::GetFullProfile();
+  std::u16string zip = profile.GetInfo(autofill::ADDRESS_HOME_ZIP,
+                                       GetApplicationContext()
+                                           ->GetApplicationLocaleStorage()
+                                           ->GetTag()
+                                           .tag_string());
+  return base::SysUTF16ToNSString(zip);
 }
 
 + (void)clearCreditCardStore {
@@ -542,15 +599,16 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
       .size();
 }
 
-+ (NSString*)firstLocalCreditCardCvc {
-  autofill::PaymentsDataManager& paymentsDataManager =
-      [self personalDataManager]->payments_data_manager();
-  const std::vector<const autofill::CreditCard*>& cards =
-      paymentsDataManager.GetLocalCreditCards();
-  if (cards.empty()) {
-    return nil;
-  }
-  return autofill::GetCreditCardCvcString(*cards[0]);
++ (NSString*)exampleCreditCardName {
+  autofill::CreditCard card = autofill::test::GetCreditCard();
+  return base::SysUTF16ToNSString(
+      card.GetRawInfo(autofill::CREDIT_CARD_NAME_FULL));
+}
+
++ (NSString*)exampleCreditCardNumber {
+  autofill::CreditCard card = autofill::test::GetCreditCard();
+  return base::SysUTF16ToNSString(
+      card.GetRawInfo(autofill::CREDIT_CARD_NUMBER));
 }
 
 + (NSString*)saveMaskedCreditCard {
@@ -646,6 +704,14 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
     payments_network_interface->set_access_token_for_testing(
         "fake_access_token");
   }
+  if (autofill::payments::
+          MultipleRequestPaymentsNetworkInterface* multiple_request_interface =
+              autofill::FakeCreditCardServer::
+                  GetMultipleRequestPaymentsNetworkInterface()) {
+    // Set a fake access token to avoid fetch requests.
+    multiple_request_interface->set_access_token_for_testing(
+        "fake_access_token");
+  }
 }
 
 + (void)setFormFillMaxStrikes:(int)max forCard:(NSString*)card {
@@ -669,39 +735,6 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
   return ios::provider::GetRiskData();
 }
 
-+ (void)setUpMockReauthenticationModule {
-  AutofillAppInterface* shared = [AutofillAppInterface sharedInstance];
-  MockReauthenticationModule* mock_reauthentication_module =
-      [[MockReauthenticationModule alloc] init];
-  shared->_scopedReauthModuleOverride =
-      ScopedAutofillPaymentReauthModuleOverride::MakeAndArmForTesting(
-          mock_reauthentication_module);
-}
-
-+ (void)clearMockReauthenticationModule {
-  AutofillAppInterface* shared = [AutofillAppInterface sharedInstance];
-  shared->_scopedReauthModuleOverride = nullptr;
-}
-
-+ (void)mockReauthenticationModuleCanAttempt:(BOOL)canAttempt {
-  AutofillAppInterface* shared = [AutofillAppInterface sharedInstance];
-  CHECK(shared->_scopedReauthModuleOverride);
-  MockReauthenticationModule* mockModule =
-      base::apple::ObjCCastStrict<MockReauthenticationModule>(
-          shared->_scopedReauthModuleOverride->module);
-  mockModule.canAttempt = canAttempt;
-}
-
-+ (void)mockReauthenticationModuleExpectedResult:
-    (ReauthenticationResult)expectedResult {
-  AutofillAppInterface* shared = [AutofillAppInterface sharedInstance];
-  CHECK(shared->_scopedReauthModuleOverride);
-  MockReauthenticationModule* mockModule =
-      base::apple::ObjCCastStrict<MockReauthenticationModule>(
-          shared->_scopedReauthModuleOverride->module);
-  mockModule.expectedResult = expectedResult;
-}
-
 + (void)setMandatoryReauthEnabled:(BOOL)enabled {
   autofill::PersonalDataManager* personalDataManager =
       [self personalDataManager];
@@ -714,6 +747,191 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
       [self personalDataManager];
   personalDataManager->payments_data_manager().SetPaymentsCvcStorageEnabled(
       enabled);
+}
+
++ (NSString*)saveRedressNumberEntityWithName:(NSString*)name
+                                      number:(NSString*)number {
+  if (!name || !number) {
+    return nil;
+  }
+
+  autofill::EntityDataManager* entityDataManager = [self entityDataManager];
+  if (!entityDataManager) {
+    return nil;
+  }
+
+  autofill::test::RedressNumberOptions options = {};
+  std::u16string name_u16;
+  std::u16string number_u16;
+  base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  name_u16 = base::SysNSStringToUTF16(name);
+  options.name = name_u16.c_str();
+  number_u16 = base::SysNSStringToUTF16(number);
+  options.number = number_u16.c_str();
+  std::string guid_str = uuid.AsLowercaseString();
+  options.guid = guid_str;
+  autofill::EntityInstance entity =
+      autofill::test::GetRedressNumberEntityInstance(options);
+  entityDataManager->AddOrUpdateEntityInstance(entity);
+  return base::SysUTF8ToNSString(guid_str);
+}
+
++ (void)removeEntityWithUUID:(NSString*)uuid {
+  autofill::EntityDataManager* entityDataManager = [self entityDataManager];
+  if (!entityDataManager) {
+    return;
+  }
+  entityDataManager->RemoveEntityInstance(
+      autofill::EntityInstance::EntityId(base::SysNSStringToUTF8(uuid)));
+}
+
++ (void)removeEntityModifiedSince:(NSDate*)time {
+  autofill::EntityDataManager* entityDataManager = [self entityDataManager];
+  if (!entityDataManager) {
+    return;
+  }
+  entityDataManager->RemoveEntityInstancesModifiedBetween(
+      base::Time::FromNSDate(time), base::Time::Max());
+}
+
++ (BOOL)savePassportEntity {
+  autofill::EntityDataManager* entityDataManager = [self entityDataManager];
+  if (!entityDataManager) {
+    return NO;
+  }
+
+  autofill::EntityInstance entity = autofill::test::GetPassportEntityInstance();
+  entityDataManager->AddOrUpdateEntityInstance(entity);
+  return YES;
+}
+
++ (NSString*)saveServerWalletPassportEntity {
+  autofill::EntityDataManager* entityDataManager = [self entityDataManager];
+  if (!entityDataManager) {
+    return nil;
+  }
+
+  autofill::test::PassportEntityOptions options = {};
+  base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  std::string guid_str = uuid.AsLowercaseString();
+  options.guid = guid_str;
+  options.record_type = autofill::EntityInstance::RecordType::kServerWallet;
+
+  autofill::EntityInstance entity =
+      autofill::test::GetPassportEntityInstance(options);
+  autofill::EntityInstance masked_entity =
+      autofill::test::MaskEntityInstance(entity);
+  entityDataManager->AddOrUpdateEntityInstance(masked_entity);
+  return base::SysUTF8ToNSString(guid_str);
+}
+
++ (void)startPersonalContextPassportPrefetch {
+  autofill::AutofillAiPersonalContextAccessManagerImpl* accessManager =
+      [self personalContextAccessManager];
+  CHECK(accessManager);
+  autofill::EntityType passportType(autofill::EntityTypeName::kPassport);
+  autofill::test_api(*accessManager)
+      .SetTypeStatus(passportType,
+                     autofill::AutofillAiPersonalContextAccessManager::
+                         RequestStatus::kPending);
+  autofill::test_api(*accessManager).CachePresenceSignal(passportType);
+}
+
++ (BOOL)savePersonalContextPassportEntity {
+  autofill::EntityDataManager* entityDataManager = [self entityDataManager];
+  autofill::AutofillAiPersonalContextAccessManagerImpl* accessManager =
+      [self personalContextAccessManager];
+  if (!entityDataManager || !accessManager) {
+    return NO;
+  }
+
+  CHECK(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForFileOperationTimeout, ^bool {
+        return !entityDataManager->HasPendingQueries();
+      }));
+
+  autofill::test::PassportEntityOptions options = {};
+  base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  std::string guidString = uuid.AsLowercaseString();
+  options.guid = guidString;
+  options
+      .record_type = autofill::EntityInstance::PersonalContextRecordTypePayload{
+      .sources = {
+          autofill::EntityInstance::PersonalContextRecordTypePayload::Source{
+              .url = GURL("https://mail.google.com/mail/u/0/#inbox/1"),
+              .metadata =
+                  autofill::EntityInstance::PersonalContextRecordTypePayload::
+                      GmailSourceMetadata{
+                          .title = "Passport confirmation",
+                      },
+          },
+      }};
+
+  autofill::EntityInstance entity =
+      autofill::test::GetPassportEntityInstance(options);
+
+  autofill::EntityInstance maskedEntity =
+      autofill::test::MaskEntityInstance(entity);
+  entityDataManager->SetPersonalContextEntitiesForTesting({maskedEntity});
+
+  autofill::EntityType passportType(autofill::EntityTypeName::kPassport);
+  autofill::test_api(*accessManager)
+      .SetTypeStatus(passportType,
+                     autofill::AutofillAiPersonalContextAccessManager::
+                         RequestStatus::kSuccess);
+  autofill::test_api(*accessManager).CacheUnmaskedSpiiEntity(std::move(entity));
+  autofill::test_api(*accessManager)
+      .NotifyPrefetchStatusObservers(base::span_from_ref(maskedEntity));
+
+  if (web::WebState* webState = chrome_test_util::GetCurrentWebState()) {
+    if (auto* client = static_cast<autofill::ChromeAutofillClientIOS*>(
+            autofill::AutofillClientIOS::FromWebState(webState))) {
+      // Calling resetAutofillSuggestionsLoadingStates eventually causes
+      // suggestions to be re-fetched. So, the loading indicator can be replaced
+      // with actual suggestions.
+      [client->form_input_accessory_commands_handler()
+          resetAutofillSuggestionsLoadingStates];
+    }
+  }
+  return YES;
+}
+
++ (void)clearPersonalContextPassportEntity {
+  if (autofill::EntityDataManager* entityDataManager =
+          [self entityDataManager]) {
+    entityDataManager->SetPersonalContextEntitiesForTesting({});
+  }
+  if (autofill::AutofillAiPersonalContextAccessManagerImpl* accessManager =
+          [self personalContextAccessManager]) {
+    autofill::test_api(*accessManager)
+        .ResetStateForType(
+            autofill::EntityType(autofill::EntityTypeName::kPassport));
+  }
+}
+
++ (NSString*)obfuscatedValue:(NSString*)value
+         visibleSuffixLength:(NSUInteger)visibleSuffixLength {
+  return base::SysUTF16ToNSString(autofill::GetObfuscatedValue(
+      base::SysNSStringToUTF16(value), visibleSuffixLength));
+}
+
++ (BOOL)saveVehicleEntity {
+  autofill::EntityDataManager* entityDataManager = [self entityDataManager];
+  if (!entityDataManager) {
+    return NO;
+  }
+
+  autofill::EntityInstance entity = autofill::test::GetVehicleEntityInstance();
+  size_t entity_count = entityDataManager->GetEntityInstances().size();
+  entityDataManager->AddOrUpdateEntityInstance(entity);
+
+  ConditionBlock conditionBlock = ^bool {
+    return entity_count < entityDataManager->GetEntityInstances().size();
+  };
+
+  CHECK(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForFileOperationTimeout, conditionBlock));
+  return YES;
 }
 
 #pragma mark - Private
@@ -736,8 +954,135 @@ class FakeCreditCardServer : public CreditCardSaveManager::ObserverForTest {
   if (client) {
     client->ShowEntityImportBubble(std::move(entity), std::nullopt,
                                    /*save_is_synchronous=*/true,
+                                   /*public_passes_notice=*/{},
                                    base::DoNothing());
   }
+}
+
+
++ (autofill::EntityDataManager*)entityDataManager {
+  return autofill::FakeCreditCardServer::GetAutofillClient()
+      .GetEntityDataManager();
+}
+
++ (autofill::AutofillAiPersonalContextAccessManagerImpl*)
+    personalContextAccessManager {
+  ProfileIOS* profile = chrome_test_util::GetOriginalProfile();
+  return static_cast<autofill::AutofillAiPersonalContextAccessManagerImpl*>(
+      IOSAutofillAiPersonalContextAccessManagerFactory::GetForProfile(profile));
+}
+
+namespace {
+
+autofill::AutofillDriverIOS* GetMainFrameAutofillDriver() {
+  web::WebState* web_state = chrome_test_util::GetCurrentWebState();
+  if (!web_state) {
+    return nullptr;
+  }
+  web::WebFramesManager* frames_manager =
+      autofill::AutofillJavaScriptFeature::GetInstance()->GetWebFramesManager(
+          web_state);
+  if (!frames_manager) {
+    return nullptr;
+  }
+  web::WebFrame* main_frame = frames_manager->GetMainWebFrame();
+  if (!main_frame) {
+    return nullptr;
+  }
+  return autofill::AutofillDriverIOS::FromWebStateAndWebFrame(web_state,
+                                                              main_frame);
+}
+
+std::unique_ptr<net::test::ScopedMockNetworkChangeNotifier>&
+GetScopedMockNetworkChangeNotifier() {
+  static base::NoDestructor<
+      std::unique_ptr<net::test::ScopedMockNetworkChangeNotifier>>
+      notifier;
+  return *notifier;
+}
+
+}  // namespace
+
++ (BOOL)isFormCachedInMainFrame {
+  autofill::AutofillDriverIOS* driver = GetMainFrameAutofillDriver();
+  if (!driver) {
+    return NO;
+  }
+  return !autofill::test_api(driver->GetAutofillManager())
+              .form_structures()
+              .empty();
+}
+
++ (BOOL)waitForFormToBeCachedInMainFrame {
+  if (![self isFormCachedInMainFrame]) {
+    if (autofill::AutofillDriverIOS* driver = GetMainFrameAutofillDriver()) {
+      driver->ScanForms(/*immediately=*/true);
+    }
+  }
+
+  ConditionBlock condition = ^BOOL {
+    return [self isFormCachedInMainFrame];
+  };
+  return base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForPageLoadTimeout, condition);
+}
+
+// Returns `YES` if the main frame has at least one cached `FormStructure` and
+// all cached forms have received server (or `kAutofillOverridePredictions`)
+// predictions via `AutofillManager::OnLoadedServerPredictions`.
++ (BOOL)areServerPredictionsCachedInMainFrame {
+  autofill::AutofillDriverIOS* driver = GetMainFrameAutofillDriver();
+  if (!driver) {
+    // The main `WebFrame` may not be registered yet right after navigation.
+    return NO;
+  }
+  std::vector<const autofill::FormStructure*> form_structures =
+      autofill::test_api(driver->GetAutofillManager()).form_structures();
+  if (form_structures.empty()) {
+    return NO;
+  }
+  return std::ranges::all_of(
+      form_structures, [](const autofill::FormStructure* form_structure) {
+        return !form_structure->server_predictions_received_timestamp()
+                    .is_null();
+      });
+}
+
++ (BOOL)waitForServerPredictionsInMainFrame {
+  __block BOOL did_trigger_scan = NO;
+  ConditionBlock condition = ^BOOL {
+    if ([self areServerPredictionsCachedInMainFrame]) {
+      return YES;
+    }
+    // Trigger `ScanForms` at most once if the initial page-load scan missed the
+    // form (for example, before the main `WebFrame` became available), without
+    // re-scanning on every poll tick and resetting in-flight prediction
+    // queries.
+    if (!did_trigger_scan && ![self isFormCachedInMainFrame]) {
+      if (autofill::AutofillDriverIOS* driver = GetMainFrameAutofillDriver()) {
+        driver->ScanForms(/*immediately=*/true);
+        did_trigger_scan = YES;
+      }
+    }
+    return NO;
+  };
+  return base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForPageLoadTimeout, condition);
+}
+
++ (void)setNetworkConnectionOffline:(BOOL)offline {
+  std::unique_ptr<net::test::ScopedMockNetworkChangeNotifier>& notifier =
+      GetScopedMockNetworkChangeNotifier();
+  if (!offline) {
+    notifier.reset();
+    return;
+  }
+
+  if (!notifier) {
+    notifier = std::make_unique<net::test::ScopedMockNetworkChangeNotifier>();
+  }
+  notifier->mock_network_change_notifier()->SetConnectionType(
+      net::NetworkChangeNotifier::CONNECTION_NONE);
 }
 
 @end

@@ -6,10 +6,10 @@
 #define NET_WEBSOCKETS_WEBSOCKET_HANDSHAKE_STREAM_CREATE_HELPER_H_
 
 #include <memory>
-#include <set>
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "net/base/net_export.h"
@@ -29,8 +29,9 @@ class ClientSocketHandle;
 // used in the implementation of WebSocketStream::CreateAndConnectStream() and
 // is not intended to be used by itself.
 //
-// Holds the information needed to construct a
-// WebSocketBasicHandshakeStreamBase.
+// Holds the information needed to construct a WebSocketHandshakeStreamBase
+// subclass (such as WebSocketBasicHandshakeStream,
+// WebSocketHttp2HandshakeStream, or WebSocketHttp3HandshakeStream).
 class NET_EXPORT_PRIVATE WebSocketHandshakeStreamCreateHelper
     : public WebSocketHandshakeStreamBase::CreateHelper {
  public:
@@ -58,11 +59,11 @@ class NET_EXPORT_PRIVATE WebSocketHandshakeStreamCreateHelper
   // Creates a WebSocketHttp2HandshakeStream over an HTTP/2 connection.
   std::unique_ptr<WebSocketHandshakeStreamBase> CreateHttp2Stream(
       base::WeakPtr<SpdySession> session,
-      std::set<std::string> dns_aliases) override;
+      base::flat_set<std::string> dns_aliases) override;
 
   std::unique_ptr<WebSocketHandshakeStreamBase> CreateHttp3Stream(
       std::unique_ptr<QuicChromiumClientSession::Handle> session,
-      std::set<std::string> dns_aliases) override;
+      base::flat_set<std::string> dns_aliases) override;
 
  private:
   const raw_ptr<WebSocketStream::ConnectDelegate> connect_delegate_;

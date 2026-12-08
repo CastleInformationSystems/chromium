@@ -1,6 +1,8 @@
 # Primary OWNERS
-xiangdongkong@google.com
-jimmyxgong@chromium.org
+richui@chromium.org
+skau@chromium.org
+khorimoto@chromium.org
 
 # Backup OWNERS
-afakhry@chromium.org  #{LAST_RESORT_SUGGESTION}
+jimmyxgong@chromium.org
+afakhry@chromium.org

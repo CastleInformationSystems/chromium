@@ -16,7 +16,6 @@
 #include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
 #include "chrome/browser/pdf/pdf_extension_test_util.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -24,6 +23,7 @@
 #include "content/public/browser/browser_plugin_guest_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/content_paths.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
@@ -35,6 +35,7 @@
 #include "pdf/loader/document_loader_impl.h"
 #include "pdf/pdf_features.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 namespace content {
 
@@ -47,12 +48,14 @@ class PdfFindRequestManagerTest : public InProcessBrowserTest {
     // Swap the WebContents's delegate for our test delegate.
     normal_delegate_ = contents()->GetDelegate();
     contents()->SetDelegate(&test_delegate_);
+    test_delegate_.Observe(contents());
   }
 
   void TearDownOnMainThread() override {
     // Swap the WebContents's delegate back to its usual delegate.
     contents()->SetDelegate(normal_delegate_);
     normal_delegate_ = nullptr;
+    test_delegate_.Observe(nullptr);
   }
 
  protected:
@@ -66,9 +69,11 @@ class PdfFindRequestManagerTest : public InProcessBrowserTest {
 
   void Find(const std::string& search_text,
             blink::mojom::FindOptionsPtr options) {
-    delegate()->UpdateLastRequest(++last_request_id_);
-    contents()->Find(last_request_id_, base::UTF8ToUTF16(search_text),
-                     std::move(options), /*skip_delay=*/false);
+    contents()->Find(base::UTF8ToUTF16(search_text), std::move(options),
+                     /*skip_delay=*/false, [this](int request_id) {
+                       last_request_id_ = request_id;
+                       delegate()->UpdateLastRequest(request_id);
+                     });
   }
 
   WebContents* contents() const {
@@ -93,10 +98,13 @@ class PdfFindRequestManagerTestWithPdfPartialLoading
     : public PdfFindRequestManagerTest {
  public:
   PdfFindRequestManagerTestWithPdfPartialLoading() {
+    // TODO(crbug.com/40123601): Partial loading doesn't work with
+    // `features::kPdfOpaqueOrigin` yet, so disable it here to keep testing
+    // partial loading. See PDFExtensionTestWithPartialLoading for details.
     feature_list_.InitWithFeatures(
         {chrome_pdf::features::kPdfIncrementalLoading,
          chrome_pdf::features::kPdfPartialLoading},
-        {});
+        {::features::kPdfOpaqueOrigin});
   }
 
  private:
@@ -104,7 +112,7 @@ class PdfFindRequestManagerTestWithPdfPartialLoading
 };
 
 // Tests searching in a full-page PDF.
-// Flaky on Windows ASAN: crbug.com/1030368.
+// Flaky on Windows ASAN: crbug.com/40109961.
 #if BUILDFLAG(IS_WIN) && defined(ADDRESS_SANITIZER)
 #define MAYBE_FindInPDF DISABLED_FindInPDF
 #else
@@ -169,7 +177,7 @@ void SendRangeResponse(net::test_server::ControllableHttpResponse* response,
 }
 
 // Tests searching in a PDF received in chunks via range-requests.  See also
-// https://crbug.com/1027173.
+// https://crbug.com/40108622.
 // TODO(crbug.com/40926030): flaky on Linux debug.
 #if BUILDFLAG(IS_LINUX) && !defined(NDEBUG)
 #define MAYBE_FindInChunkedPDF DISABLED_FindInChunkedPDF
@@ -362,7 +370,7 @@ IN_PROC_BROWSER_TEST_F(PdfFindRequestManagerTest, DoesNotSearchPdfViewerUi) {
   EXPECT_EQ(1, results.number_of_matches);
 }
 
-// Regression test for crbug.com/1352097.
+// Regression test for crbug.com/40857563.
 IN_PROC_BROWSER_TEST_F(PdfFindRequestManagerTest, SingleResultFindNext) {
   ASSERT_TRUE(embedded_test_server()->Start());
   LoadAndWait("/find_in_pdf_page.pdf");

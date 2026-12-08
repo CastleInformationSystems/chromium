@@ -8,20 +8,28 @@
 #import <UIKit/UIKit.h>
 
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_element.h"
+#import "ios/chrome/browser/location_bar/ui_bundled/location_bar_content_size_delegate.h"
+#import "ios/chrome/browser/popup_menu/public/popup_menu_ui_updating.h"
 #import "ios/chrome/browser/toolbar/ui/toolbar_consumer.h"
 
 @protocol ActivityServiceCommands;
+@protocol BannerPromoViewDelegate;
 @protocol BrowserCoordinatorCommands;
 @class LayoutGuideCenter;
 @protocol PopupMenuCommands;
+@class SceneLayoutState;
 @protocol SceneCommands;
+@class TabGroupIndicatorView;
 @class ToolbarButtonFactory;
 @protocol ToolbarHeightDelegate;
 @protocol ToolbarMutator;
 
 // View controller for the toolbar.
 @interface ToolbarViewController
-    : UIViewController <FullscreenUIElement, ToolbarConsumer>
+    : UIViewController <FullscreenUIElement,
+                        LocationBarContentSizeDelegate,
+                        PopupMenuUIUpdating,
+                        ToolbarConsumer>
 
 // Handler for the browser coordinator commands.
 @property(nonatomic, weak) id<BrowserCoordinatorCommands>
@@ -48,26 +56,53 @@
 // Layout Guide Center.
 @property(nonatomic, strong) LayoutGuideCenter* layoutGuideCenter;
 
-// Whether this toolbar is currently visible or not.
-@property(nonatomic, assign) BOOL visible;
+// The layout state.
+@property(nonatomic, weak) SceneLayoutState* layoutState;
 
-// The location bar in this toolbar.
-@property(nonatomic, strong) UIViewController* locationBarViewController;
+// Whether this toolbar contains the omnibox.
+@property(nonatomic, readonly) BOOL hasOmnibox;
 
-// Initializer for the toolbar, in `incognito` or not.
-- (instancetype)initInIncognito:(BOOL)incognito NS_DESIGNATED_INITIALIZER;
+// Whether this toolbar is currently showing a promo banner.
+@property(nonatomic, readonly) BOOL bannerPromoVisible;
+
+// Delegate for banner promo interactions.
+@property(nonatomic, weak) id<BannerPromoViewDelegate> bannerPromoDelegate;
+
+// Initializer for the toolbar, in `incognito` and `topPosition` or not.
+- (instancetype)initInIncognito:(BOOL)incognito
+                    topPosition:(BOOL)topPosition NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithCoder:(NSCoder*)coder NS_UNAVAILABLE;
 - (instancetype)initWithNibName:(NSString*)nibNameOrNil
                          bundle:(NSBundle*)nibBundleOrNil NS_UNAVAILABLE;
 
+// Triggers the animation for the slide in of the toolbar.
+- (void)triggerToolbarSlideInAnimation;
+
 // Shows/Hides the location bar.
 - (void)setLocationBarHidden:(BOOL)hidden;
+
+// Sets the alpha of the toolbar or location bar on the NTP based on `progress`.
+- (void)setNTPScrollProgress:(CGFloat)progress;
 
 // Returns a copy of the location bar container, with its frame in the same
 // coordinates as the real in window coordinates.
 - (UIView*)locationBarContainerCopy;
+
+// Sets the tab group indicator view.
+- (void)setTabGroupIndicatorView:(TabGroupIndicatorView*)view;
+
+// Sets the location bar in this toolbar and the layout guide on its steady
+// view.
+- (void)setLocationBarViewController:
+            (UIViewController*)locationBarViewController
+            andSteadyViewLayoutGuide:(UILayoutGuide*)steadyViewLayoutGuide;
+
+// Sets the text-only location bar in this toolbar (used for fullscreen
+// animation).
+- (void)setTextOnlyLocationBarViewController:
+    (UIViewController*)textOnlyLocationBarViewController;
 
 @end
 

@@ -54,16 +54,16 @@ AudioSocketService::AudioSocketService(const std::string& endpoint,
       use_socket_descriptor_(use_socket_descriptor),
       delegate_(delegate),
       task_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {
-  DCHECK_GT(max_accept_loop_, 0);
-  DCHECK(delegate_);
+  CHECK_GT(max_accept_loop_, 0, base::NotFatalUntil::M163);
+  CHECK(delegate_, base::NotFatalUntil::M163);
 
-  DCHECK(!endpoint.empty());
+  CHECK(!endpoint.empty(), base::NotFatalUntil::M163);
   LOG(INFO) << "Using endpoint " << endpoint;
   auto unix_socket = std::make_unique<net::UnixDomainServerSocket>(
-      base::BindRepeating([](const net::UnixDomainServerSocket::Credentials&) {
-        // Always accept the connection.
-        return true;
-      }),
+      base::BindRepeating(
+          [](const net::UnixDomainServerSocket::Credentials& credentials) {
+            return credentials.user_id == getuid() || credentials.user_id == 0;
+          }),
       true /* use_abstract_namespace */);
   int result = unix_socket->BindAndListen(endpoint, kListenBacklog);
   listen_socket_ = std::move(unix_socket);
@@ -75,7 +75,7 @@ AudioSocketService::AudioSocketService(const std::string& endpoint,
 }
 
 int AudioSocketService::AcceptOne() {
-  DCHECK(listen_socket_);
+  CHECK(listen_socket_, base::NotFatalUntil::M163);
 
   if (use_socket_descriptor_) {
     return static_cast<net::UnixDomainServerSocket*>(listen_socket_.get())
@@ -92,7 +92,7 @@ int AudioSocketService::AcceptOne() {
 
 void AudioSocketService::OnAcceptSuccess() {
   if (!use_socket_descriptor_) {
-    delegate_->HandleAcceptedSocket(std::move(accepted_socket_));
+    delegate_->HandleAcceptedSocket(std::move(accepted_socket_), "");
     return;
   }
 
@@ -112,24 +112,26 @@ void AudioSocketService::OnAcceptSuccess() {
 void AudioSocketService::ReceiveFdFromSocket(int socket_fd) {
   fd_watcher_controllers_.erase(socket_fd);
 
-  uint8_t buffer[sizeof(kSocketMsg)];
+  uint8_t buffer[256];
   std::vector<base::ScopedFD> fds;
   ssize_t res = base::UnixDomainSocket::RecvMsg(socket_fd, buffer, &fds);
   CloseSocket(socket_fd);
-  if (res != sizeof(kSocketMsg)) {
+  if (res <= 0) {
     LOG(ERROR) << "Failed to receive message from the descriptor " << socket_fd;
     return;
   }
-  if (UNSAFE_TODO(memcmp(buffer, kSocketMsg, sizeof(kSocketMsg))) != 0) {
-    LOG(ERROR) << "Received invalid message.";
-    return;
+  std::string session_id(reinterpret_cast<char*>(buffer), res);
+  if (session_id == kSocketMsg) {
+    session_id = "";
   }
+
   if (fds.empty()) {
     LOG(ERROR) << "No socket descriptors received.";
     return;
   }
   for (auto& fd : fds) {
-    delegate_->HandleAcceptedSocket(AdoptUnnamedSocketHandle(std::move(fd)));
+    delegate_->HandleAcceptedSocket(AdoptUnnamedSocketHandle(std::move(fd)),
+                                    session_id);
   }
 }
 

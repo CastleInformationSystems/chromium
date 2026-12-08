@@ -4,8 +4,6 @@
 
 #include "content/browser/renderer_host/input/touch_selection_controller_client_aura.h"
 
-#include <set>
-
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
@@ -23,6 +21,7 @@
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/events/event_observer.h"
+#include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/size_conversions.h"
@@ -50,7 +49,7 @@ class TouchSelectionControllerClientAura::EnvEventObserver
       : selection_controller_(selection_controller), window_(window) {
     // Observe certain event types sent to any event target, to hide this ui.
     aura::Env* env = aura::Env::GetInstance();
-    std::set<ui::EventType> types = {
+    ui::EventTypeSet types = {
         ui::EventType::kMousePressed, ui::EventType::kMouseMoved,
         ui::EventType::kKeyPressed, ui::EventType::kMousewheel};
     env->AddEventObserver(this, env, types);
@@ -66,6 +65,8 @@ class TouchSelectionControllerClientAura::EnvEventObserver
  private:
   // ui::EventObserver:
   void OnEvent(const ui::Event& event) override {
+    // TODO(crbug.com/546298678): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_NE(ui::TouchSelectionController::ActiveStatus::kInactive,
               selection_controller_->active_status());
 
@@ -109,12 +110,20 @@ TouchSelectionControllerClientAura::TouchSelectionControllerClientAura(
       scroll_in_progress_(false),
       handle_drag_in_progress_(false),
       show_quick_menu_immediately_for_test_(false) {
-  DCHECK(rwhva_);
+  CHECK(rwhva_, base::NotFatalUntil::M152);
 }
 
 TouchSelectionControllerClientAura::~TouchSelectionControllerClientAura() {
   for (auto& observer : observers_)
     observer.OnManagerWillDestroy(this);
+}
+
+void TouchSelectionControllerClientAura::Detach() {
+  rwhva_ = nullptr;
+  internal_client_.Detach();
+  env_event_observer_.reset();
+  menu_request_weak_ptr_factory_.InvalidateWeakPtrs();
+  quick_menu_requested_ = false;
 }
 
 void TouchSelectionControllerClientAura::OnWindowMoved() {
@@ -132,12 +141,18 @@ void TouchSelectionControllerClientAura::OnTouchUp() {
 }
 
 void TouchSelectionControllerClientAura::OnScrollStarted() {
+  if (!rwhva_) {
+    return;
+  }
   scroll_in_progress_ = true;
   rwhva_->selection_controller()->SetTemporarilyHidden(true);
   UpdateQuickMenu();
 }
 
 void TouchSelectionControllerClientAura::OnScrollCompleted() {
+  if (!rwhva_) {
+    return;
+  }
   scroll_in_progress_ = false;
   active_client_->DidScroll();
   rwhva_->selection_controller()->SetTemporarilyHidden(false);
@@ -145,45 +160,48 @@ void TouchSelectionControllerClientAura::OnScrollCompleted() {
 }
 
 bool TouchSelectionControllerClientAura::HandleContextMenu(
-    const ContextMenuParams& params) {
-  if ((params.source_type == ui::mojom::MenuSourceType::kLongPress ||
-       params.source_type == ui::mojom::MenuSourceType::kLongTap) &&
-      params.is_editable && params.selection_text.empty() &&
-      IsQuickMenuAvailable()) {
-    quick_menu_requested_ = true;
-    UpdateQuickMenu();
-    return true;
+    const ContextMenuParams& params,
+    bool can_paste) {
+  if (!rwhva_) {
+    return false;
   }
-
-  if (::features::IsTouchTextEditingRedesignEnabled() &&
-      params.source_type == ui::mojom::MenuSourceType::kTouch &&
-      params.is_editable && params.selection_text.empty()) {
-    if (IsQuickMenuAvailable()) {
-      // The selection controller might have been reset between the last
-      // selection bound update and the current context menu event (e.g. if
-      // handles were hidden because the mouse moved). In this case, re-notify
-      // the selection controller of the most recently used selection bounds and
-      // show the handles and menu at these bounds.
-      if (rwhva_->selection_controller()->active_status() ==
-          ui::TouchSelectionController::ActiveStatus::kInactive) {
-        rwhva_->selection_controller()->OnSelectionBoundsChanged(
-            manager_selection_start_, manager_selection_end_);
+  if (params.is_editable && params.selection_text.empty() &&
+      (params.source_type == ui::mojom::MenuSourceType::kLongPress ||
+       params.source_type == ui::mojom::MenuSourceType::kLongTap ||
+       (::features::IsTouchTextEditingRedesignEnabled() &&
+        params.source_type == ui::mojom::MenuSourceType::kTouch))) {
+    if (IsQuickMenuAvailable(can_paste)) {
+      if (::features::IsTouchTextEditingRedesignEnabled() &&
+          params.source_type == ui::mojom::MenuSourceType::kTouch) {
+        if (rwhva_->selection_controller()->active_status() ==
+            ui::TouchSelectionController::ActiveStatus::kInactive) {
+          rwhva_->selection_controller()->OnSelectionBoundsChanged(
+              manager_selection_start_, manager_selection_end_);
+        }
+        quick_menu_requested_ = !quick_menu_requested_;
+      } else {
+        quick_menu_requested_ = true;
       }
-      quick_menu_requested_ = !quick_menu_requested_;
+      UpdateQuickMenu();
+      return true;
     } else {
-      rwhva_->selection_controller()->HideAndDisallowShowingAutomatically();
-      quick_menu_requested_ = false;
+      if (::features::IsTouchTextEditingRedesignEnabled() &&
+          params.source_type == ui::mojom::MenuSourceType::kTouch) {
+        rwhva_->selection_controller()->HideAndDisallowShowingAutomatically();
+        quick_menu_requested_ = false;
+        UpdateQuickMenu();
+        return true;
+      }
     }
-    UpdateQuickMenu();
-    return true;
   }
 
   const bool from_touch =
       params.source_type == ui::mojom::MenuSourceType::kLongPress ||
       params.source_type == ui::mojom::MenuSourceType::kLongTap ||
       params.source_type == ui::mojom::MenuSourceType::kTouch;
-  if (from_touch && !params.selection_text.empty())
+  if (from_touch && !params.selection_text.empty()) {
     return true;
+  }
 
   rwhva_->selection_controller()->HideAndDisallowShowingAutomatically();
   return false;
@@ -244,9 +262,11 @@ void TouchSelectionControllerClientAura::UpdateClientSelectionBounds(
 
 void TouchSelectionControllerClientAura::InvalidateClient(
     ui::TouchSelectionControllerClient* client) {
-  DCHECK(client != &internal_client_);
+  CHECK(client != &internal_client_, base::NotFatalUntil::M152);
   if (client == active_client_) {
-    GetTouchSelectionController()->HideAndDisallowShowingAutomatically();
+    if (GetTouchSelectionController()) {
+      GetTouchSelectionController()->HideAndDisallowShowingAutomatically();
+    }
     active_client_ = &internal_client_;
     active_menu_client_ = this;
   }
@@ -254,6 +274,9 @@ void TouchSelectionControllerClientAura::InvalidateClient(
 
 ui::TouchSelectionController*
 TouchSelectionControllerClientAura::GetTouchSelectionController() {
+  if (!rwhva_) {
+    return nullptr;
+  }
   return rwhva_->selection_controller();
 }
 
@@ -267,45 +290,74 @@ void TouchSelectionControllerClientAura::RemoveObserver(
   observers_.RemoveObserver(observer);
 }
 
-bool TouchSelectionControllerClientAura::IsQuickMenuAvailable() const {
+bool TouchSelectionControllerClientAura::IsQuickMenuAvailable(
+    bool can_paste) const {
   return ui::TouchSelectionMenuRunner::GetInstance() &&
          ui::TouchSelectionMenuRunner::GetInstance()->IsMenuAvailable(
-             active_menu_client_);
+             active_menu_client_, can_paste);
 }
 
 void TouchSelectionControllerClientAura::ShowQuickMenu() {
-  if (!ui::TouchSelectionMenuRunner::GetInstance())
-    return;
-
-  // Don't show the menu if the selection bounds are zero, since this usually
-  // means that touch selection is not active or that there is no cursor or
-  // selection.
-  if (::features::IsTouchTextEditingRedesignEnabled() &&
-      rwhva_->selection_controller()->GetRectBetweenBounds() == gfx::RectF()) {
+  if (!rwhva_ || !ui::TouchSelectionMenuRunner::GetInstance()) {
     return;
   }
 
-  gfx::Rect anchor_rect = gfx::ToRoundedRect(
-      rwhva_->selection_controller()->GetVisibleRectBetweenBounds());
+  ui::DataTransferEndpoint data_dst = ui::DataTransferEndpoint(
+      ui::EndpointType::kDefault, {.notify_if_restricted = false});
+  ui::Clipboard::GetForCurrentThread()->GetAllAvailableFormats(
+      ui::ClipboardBuffer::kCopyPaste, data_dst,
+      base::BindOnce(
+          [](base::WeakPtr<TouchSelectionControllerClientAura> weak_this,
+             base::flat_set<ui::ClipboardFormatType> formats) {
+            if (!weak_this || !weak_this->rwhva_) {
+              return;
+            }
+            bool can_paste =
+                formats.contains(ui::ClipboardFormatType::PlainTextType());
 
-  // Clip the anchor rect to the rwhva bounds and only show the menu if there is
-  // at least some (possibly zero-area) overlap. We use `InclusiveIntersect`
-  // rather than checking `IsEmpty` here, since we might want to show the menu
-  // even if the anchor rect is empty (e.g. zero-width caret).
-  if (!anchor_rect.InclusiveIntersect(rwhva_->GetNativeView()->bounds())) {
-    return;
-  }
+            if (!weak_this->ShouldShowQuickMenu(can_paste)) {
+              return;
+            }
 
-  gfx::SizeF max_handle_size =
-      rwhva_->selection_controller()->GetStartHandleRect().size();
-  max_handle_size.SetToMax(
-      rwhva_->selection_controller()->GetEndHandleRect().size());
+            // Don't show the menu if the selection bounds are zero, since this
+            // usually means that touch selection is not active or that there
+            // is no cursor or selection.
+            if (::features::IsTouchTextEditingRedesignEnabled() &&
+                weak_this->rwhva_->selection_controller()
+                        ->GetRectBetweenBounds() == gfx::RectF()) {
+              return;
+            }
 
-  ui::TouchSelectionMenuRunner::GetInstance()->OpenMenu(
-      active_menu_client_->GetWeakPtr(),
-      rwhva_->ConvertRectToScreen(anchor_rect),
-      gfx::ToRoundedSize(max_handle_size),
-      rwhva_->GetNativeView()->GetToplevelWindow());
+            gfx::Rect anchor_rect =
+                gfx::ToRoundedRect(weak_this->rwhva_->selection_controller()
+                                       ->GetVisibleRectBetweenBounds());
+
+            // Clip the anchor rect to the rwhva bounds and only show the menu
+            // if there is at least some (possibly zero-area) overlap. We use
+            // `InclusiveIntersect` rather than checking `IsEmpty` here, since
+            // we might want to show the menu even if the anchor rect is empty
+            // (e.g. zero-width caret).
+            if (!anchor_rect.InclusiveIntersect(
+                    weak_this->rwhva_->GetNativeView()->bounds())) {
+              return;
+            }
+
+            gfx::SizeF max_handle_size =
+                weak_this->rwhva_->selection_controller()
+                    ->GetStartHandleRect()
+                    .size();
+            max_handle_size.SetToMax(weak_this->rwhva_->selection_controller()
+                                         ->GetEndHandleRect()
+                                         .size());
+
+            ui::TouchSelectionMenuRunner::GetInstance()->OpenMenu(
+                weak_this->active_menu_client_->GetWeakPtr(),
+                weak_this->rwhva_->ConvertRectToScreen(anchor_rect),
+                gfx::ToRoundedSize(max_handle_size),
+                weak_this->rwhva_->GetNativeView()->GetToplevelWindow(),
+                can_paste);
+          },
+          menu_request_weak_ptr_factory_.GetWeakPtr()));
 }
 
 void TouchSelectionControllerClientAura::UpdateQuickMenu() {
@@ -315,36 +367,41 @@ void TouchSelectionControllerClientAura::UpdateQuickMenu() {
 
   // Hide the quick menu if there is any. This should happen even if the menu
   // should be shown again, in order to update its location or content.
-  if (menu_is_showing)
+  if (menu_is_showing) {
     ui::TouchSelectionMenuRunner::GetInstance()->CloseMenu();
-  else
+  } else {
     quick_menu_timer_.Stop();
+  }
 
-  // Start timer to show quick menu if necessary.
-  if (ShouldShowQuickMenu()) {
-    if (show_quick_menu_immediately_for_test_)
+  // Invalidate any in-flight OpenMenu async clipboard callbacks.
+  menu_request_weak_ptr_factory_.InvalidateWeakPtrs();
+
+  if (ShouldShowQuickMenu(/*can_paste=*/true)) {
+    if (show_quick_menu_immediately_for_test_) {
       ShowQuickMenu();
-    else
+    } else {
       quick_menu_timer_.Reset();
+    }
   }
 }
 
 void TouchSelectionControllerClientAura::ShowMagnifier() {
-  if (!::features::IsTouchTextEditingRedesignEnabled()) {
+  if (!rwhva_ || !::features::IsTouchTextEditingRedesignEnabled()) {
     return;
   }
 
   aura::Window* context = rwhva_->GetNativeView();
   aura::Window* root_window = context->GetRootWindow();
-  DCHECK(root_window);
+  CHECK(root_window, base::NotFatalUntil::M152);
 
   if (!touch_selection_magnifier_) {
     touch_selection_magnifier_ =
         std::make_unique<ui::TouchSelectionMagnifierAura>();
   }
 
-  DCHECK_NE(GetTouchSelectionController()->active_status(),
-            ui::TouchSelectionController::ActiveStatus::kInactive);
+  CHECK_NE(GetTouchSelectionController()->active_status(),
+           ui::TouchSelectionController::ActiveStatus::kInactive,
+           base::NotFatalUntil::M152);
   const gfx::SelectionBound& focus_bound_in_context =
       GetTouchSelectionController()->GetFocusBound();
 
@@ -387,6 +444,9 @@ void TouchSelectionControllerClientAura::MoveCaret(
 
 void TouchSelectionControllerClientAura::InternalClient::MoveCaret(
     const gfx::PointF& position) {
+  if (!rwhva_) {
+    return;
+  }
   RenderWidgetHostDelegate* host_delegate = rwhva_->host()->delegate();
   if (host_delegate)
     host_delegate->MoveCaret(gfx::ToRoundedPoint(position));
@@ -399,6 +459,9 @@ void TouchSelectionControllerClientAura::MoveRangeSelectionExtent(
 
 void TouchSelectionControllerClientAura::InternalClient::
     MoveRangeSelectionExtent(const gfx::PointF& extent) {
+  if (!rwhva_) {
+    return;
+  }
   RenderWidgetHostDelegate* host_delegate = rwhva_->host()->delegate();
   if (host_delegate)
     host_delegate->MoveRangeSelectionExtent(gfx::ToRoundedPoint(extent));
@@ -413,6 +476,9 @@ void TouchSelectionControllerClientAura::SelectBetweenCoordinates(
 void TouchSelectionControllerClientAura::InternalClient::
     SelectBetweenCoordinates(const gfx::PointF& base,
                              const gfx::PointF& extent) {
+  if (!rwhva_) {
+    return;
+  }
   RenderWidgetHostDelegate* host_delegate = rwhva_->host()->delegate();
   if (host_delegate) {
     host_delegate->SelectRange(gfx::ToRoundedPoint(base),
@@ -422,6 +488,9 @@ void TouchSelectionControllerClientAura::InternalClient::
 
 void TouchSelectionControllerClientAura::OnSelectionEvent(
     ui::SelectionEventType event) {
+  if (!rwhva_) {
+    return;
+  }
   // This function (implicitly) uses active_menu_client_, so we don't go to the
   // active view for this.
   switch (event) {
@@ -481,6 +550,9 @@ void TouchSelectionControllerClientAura::InternalClient::OnDragUpdate(
 
 std::unique_ptr<ui::TouchHandleDrawable>
 TouchSelectionControllerClientAura::CreateDrawable() {
+  if (!rwhva_) {
+    return nullptr;
+  }
   // This function is purely related to the top-level view's window, so it
   // is always handled here and never in
   // TouchSelectionControllerClientChildFrame.
@@ -502,7 +574,11 @@ TouchSelectionControllerClientAura::InternalClient::CreateDrawable() {
 void TouchSelectionControllerClientAura::InternalClient::DidScroll() {}
 
 bool TouchSelectionControllerClientAura::IsCommandIdEnabled(
-    int command_id) const {
+    int command_id,
+    bool can_paste) const {
+  if (!rwhva_) {
+    return false;
+  }
   bool editable = rwhva_->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
   bool readable = rwhva_->GetTextInputType() != ui::TEXT_INPUT_TYPE_PASSWORD;
   bool has_selection = !rwhva_->GetSelectedText().empty();
@@ -512,12 +588,7 @@ bool TouchSelectionControllerClientAura::IsCommandIdEnabled(
     case std::to_underlying(ui::TouchEditable::MenuCommands::kCopy):
       return readable && has_selection;
     case std::to_underlying(ui::TouchEditable::MenuCommands::kPaste): {
-      ui::DataTransferEndpoint data_dst = ui::DataTransferEndpoint(
-          ui::EndpointType::kDefault, {.notify_if_restricted = false});
-      return editable &&
-             ui::Clipboard::GetForCurrentThread()->IsFormatAvailable(
-                 ui::ClipboardFormatType::PlainTextType(),
-                 ui::ClipboardBuffer::kCopyPaste, &data_dst);
+      return editable && can_paste;
     }
     case std::to_underlying(ui::TouchEditable::MenuCommands::kSelectAll): {
       gfx::Range text_range;
@@ -540,15 +611,20 @@ bool TouchSelectionControllerClientAura::IsCommandIdEnabled(
 
 void TouchSelectionControllerClientAura::ExecuteCommand(int command_id,
                                                         int event_flags) {
+  if (!rwhva_) {
+    return;
+  }
   if (command_id !=
           std::to_underlying(ui::TouchEditable::MenuCommands::kSelectAll) &&
       command_id !=
           std::to_underlying(ui::TouchEditable::MenuCommands::kSelectWord)) {
     rwhva_->selection_controller()->HideAndDisallowShowingAutomatically();
   }
-  RenderWidgetHostDelegate* host_delegate = rwhva_->host()->delegate();
-  if (!host_delegate)
+  RenderWidgetHostDelegate* host_delegate =
+      rwhva_->host() ? rwhva_->host()->delegate() : nullptr;
+  if (!host_delegate) {
     return;
+  }
 
   switch (command_id) {
     case std::to_underlying(ui::TouchEditable::MenuCommands::kCut):
@@ -575,6 +651,9 @@ void TouchSelectionControllerClientAura::ExecuteCommand(int command_id,
 }
 
 void TouchSelectionControllerClientAura::RunContextMenu() {
+  if (!rwhva_ || !rwhva_->host()) {
+    return;
+  }
   gfx::RectF anchor_rect =
       rwhva_->selection_controller()->GetVisibleRectBetweenBounds();
   gfx::PointF anchor_point =
@@ -589,12 +668,18 @@ void TouchSelectionControllerClientAura::RunContextMenu() {
   rwhva_->selection_controller()->HideAndDisallowShowingAutomatically();
 }
 
-bool TouchSelectionControllerClientAura::ShouldShowQuickMenu() {
+bool TouchSelectionControllerClientAura::ShouldShowQuickMenu(bool can_paste) {
+  if (!rwhva_) {
+    return false;
+  }
   return quick_menu_requested_ && !touch_down_ && !scroll_in_progress_ &&
-         !handle_drag_in_progress_ && IsQuickMenuAvailable();
+         !handle_drag_in_progress_ && IsQuickMenuAvailable(can_paste);
 }
 
 std::u16string TouchSelectionControllerClientAura::GetSelectedText() {
+  if (!rwhva_) {
+    return std::u16string();
+  }
   return rwhva_->GetSelectedText();
 }
 

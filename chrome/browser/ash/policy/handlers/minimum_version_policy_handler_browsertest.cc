@@ -8,10 +8,12 @@
 #include <string>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_policy_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/public/cpp/login_screen_test_api.h"
 #include "ash/public/cpp/system_tray_test_api.h"
 #include "base/auto_reset.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
@@ -41,17 +43,16 @@
 #include "chrome/browser/ash/policy/handlers/minimum_version_policy_test_helpers.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/ash/login/app_launch_splash_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/update_required_screen_handler.h"
 #include "chrome/browser/upgrade_detector/upgrade_detector.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/ash/components/dbus/shill/shill_service_client.h"
@@ -63,6 +64,10 @@
 #include "chromeos/dbus/constants/dbus_switches.h"
 #include "components/policy/proto/chrome_device_policy.pb.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_type.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
@@ -124,6 +129,11 @@ class MinimumVersionPolicyTestBase : public ash::LoginManagerTest {
     version_info_.emplace(lsb_release, base::Time::Now());
   }
 
+  void TearDownOnMainThread() override {
+    fake_update_engine_client_ = nullptr;
+    LoginManagerTest::TearDownOnMainThread();
+  }
+
   // Set new value for policy and wait till setting is changed.
   void SetDevicePolicyAndWaitForSettingChange(const base::DictValue& value);
 
@@ -137,8 +147,7 @@ class MinimumVersionPolicyTestBase : public ash::LoginManagerTest {
 
   DevicePolicyCrosTestHelper helper_;
   base::test::ScopedFeatureList feature_list_;
-  raw_ptr<ash::FakeUpdateEngineClient, DanglingUntriaged>
-      fake_update_engine_client_ = nullptr;
+  raw_ptr<ash::FakeUpdateEngineClient> fake_update_engine_client_ = nullptr;
   ash::DeviceStateMixin device_state_{
       &mixin_host_,
       ash::DeviceStateMixin::State::OOBE_COMPLETED_CLOUD_ENROLLED};
@@ -335,7 +344,7 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionPolicyTest, NonCriticalUpdateGoodNetwork) {
   // Check deadline timer is not running and local state is not set.
   PrefService* prefs = g_browser_process->local_state();
   base::Time timer_start_time =
-      prefs->GetTime(prefs::kUpdateRequiredTimerStartTime);
+      prefs->GetTime(ash::prefs::kUpdateRequiredTimerStartTime);
   EXPECT_TRUE(timer_start_time.is_null());
   EXPECT_FALSE(
       GetMinimumVersionPolicyHandler()->IsDeadlineTimerRunningForTesting());
@@ -346,9 +355,9 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionPolicyTest, NonCriticalUpdateGoodNetwork) {
           kNewVersion, kShortWarningInDays, kShortWarningInDays,
           false /* unmanaged_user_restricted */));
   // Policy handler sets the local state and starts the deadline timer.
-  timer_start_time = prefs->GetTime(prefs::kUpdateRequiredTimerStartTime);
+  timer_start_time = prefs->GetTime(ash::prefs::kUpdateRequiredTimerStartTime);
   EXPECT_FALSE(timer_start_time.is_null());
-  EXPECT_EQ(prefs->GetTimeDelta(prefs::kUpdateRequiredWarningPeriod),
+  EXPECT_EQ(prefs->GetTimeDelta(ash::prefs::kUpdateRequiredWarningPeriod),
             kShortWarning);
   EXPECT_TRUE(
       GetMinimumVersionPolicyHandler()->IsDeadlineTimerRunningForTesting());
@@ -362,9 +371,9 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionPolicyTest, NonCriticalUpdateGoodNetwork) {
           kNewVersion, kLongWarningInDays, kLongWarningInDays,
           false /* unmanaged_user_restricted */));
   // Warning time is increased but timer start time does not change.
-  EXPECT_EQ(prefs->GetTime(prefs::kUpdateRequiredTimerStartTime),
+  EXPECT_EQ(prefs->GetTime(ash::prefs::kUpdateRequiredTimerStartTime),
             timer_start_time);
-  EXPECT_EQ(prefs->GetTimeDelta(prefs::kUpdateRequiredWarningPeriod),
+  EXPECT_EQ(prefs->GetTimeDelta(ash::prefs::kUpdateRequiredWarningPeriod),
             kLongWarning);
   EXPECT_FALSE(
       message_center::MessageCenter::Get()->FindVisibleNotificationById(
@@ -376,9 +385,9 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionPolicyTest, NonCriticalUpdateGoodNetwork) {
           kNewVersion, kNoWarning, kNoWarning,
           false /* unmanaged_user_restricted */));
   // Warning time is not reduced as policy does not allow to reduce deadline.
-  EXPECT_EQ(prefs->GetTime(prefs::kUpdateRequiredTimerStartTime),
+  EXPECT_EQ(prefs->GetTime(ash::prefs::kUpdateRequiredTimerStartTime),
             timer_start_time);
-  EXPECT_EQ(prefs->GetTimeDelta(prefs::kUpdateRequiredWarningPeriod),
+  EXPECT_EQ(prefs->GetTimeDelta(ash::prefs::kUpdateRequiredWarningPeriod),
             kLongWarning);
   EXPECT_FALSE(
       message_center::MessageCenter::Get()->FindVisibleNotificationById(
@@ -393,7 +402,8 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionPolicyTest, NonCriticalUpdateGoodNetwork) {
   EXPECT_FALSE(
       GetMinimumVersionPolicyHandler()->IsDeadlineTimerRunningForTesting());
   EXPECT_TRUE(GetMinimumVersionPolicyHandler()->GetState());
-  EXPECT_FALSE(prefs->GetTime(prefs::kUpdateRequiredTimerStartTime).is_null());
+  EXPECT_FALSE(
+      prefs->GetTime(ash::prefs::kUpdateRequiredTimerStartTime).is_null());
 
   // New policy after update is downloaded does not restart the timer but just
   // updates the local state with longer warning period.
@@ -401,9 +411,9 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionPolicyTest, NonCriticalUpdateGoodNetwork) {
       CreateMinimumVersionSingleRequirementPolicyValue(
           kNewVersion, kVeryLongWarningInDays, kNoWarning,
           false /* unmanaged_user_restricted */));
-  EXPECT_EQ(prefs->GetTime(prefs::kUpdateRequiredTimerStartTime),
+  EXPECT_EQ(prefs->GetTime(ash::prefs::kUpdateRequiredTimerStartTime),
             timer_start_time);
-  EXPECT_EQ(prefs->GetTimeDelta(prefs::kUpdateRequiredWarningPeriod),
+  EXPECT_EQ(prefs->GetTimeDelta(ash::prefs::kUpdateRequiredWarningPeriod),
             kVeryLongWarning);
   EXPECT_FALSE(
       GetMinimumVersionPolicyHandler()->IsDeadlineTimerRunningForTesting());
@@ -747,10 +757,10 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionPolicyTest, EolNotificationClick) {
           kUpdateRequiredNotificationId));
 
   // 4. Wait for the new browser window to be created and get a handle to it.
-  Browser* settings_browser = browser_observer.Wait();
+  BrowserWindowInterface* settings_browser = browser_observer.Wait();
   ASSERT_TRUE(settings_browser);
   content::WebContents* web_contents =
-      settings_browser->tab_strip_model()->GetActiveWebContents();
+      settings_browser->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(web_contents->GetVisibleURL(), "chrome://management/");
 }
 
@@ -879,7 +889,18 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionBeforeLoginHost, DeadlineReached) {
   EXPECT_EQ(ash::LoginDisplayHost::default_host(), nullptr);
   EXPECT_TRUE(GetMinimumVersionPolicyHandler());
   EXPECT_TRUE(GetMinimumVersionPolicyHandler()->DeadlineReached());
-  ShowLoginWizard(ash::OOBE_SCREEN_UNKNOWN);
+  ShowLoginWizard(
+      g_browser_process->local_state(), g_browser_process->metrics_service(),
+      g_browser_process->GetFeatures()->application_locale_storage(),
+      g_browser_process->shared_url_loader_factory(),
+      g_browser_process->platform_part()->browser_policy_connector_ash(),
+      g_browser_process->platform_part()->component_manager_ash(),
+      g_browser_process->platform_part()
+          ->device_restriction_schedule_controller(),
+      g_browser_process->platform_part()
+          ->multi_user_sign_in_policy_controller(),
+      g_browser_process->platform_part()->GetSystemClock(),
+      ash::OOBE_SCREEN_UNKNOWN);
   EXPECT_EQ(session_manager::SessionManager::Get()->session_state(),
             session_manager::SessionState::LOGIN_PRIMARY);
   ash::OobeScreenWaiter(ash::UpdateRequiredView::kScreenId).Wait();
@@ -953,33 +974,32 @@ IN_PROC_BROWSER_TEST_F(MinimumVersionKioskAutoLoginTest, AllowAutoLaunch) {
   // mode.
   PrefService* prefs = g_browser_process->local_state();
   const base::Time timer_start_time =
-      prefs->GetTime(prefs::kUpdateRequiredTimerStartTime);
+      prefs->GetTime(ash::prefs::kUpdateRequiredTimerStartTime);
   const base::TimeDelta warning_time =
-      prefs->GetTimeDelta(prefs::kUpdateRequiredWarningPeriod);
+      prefs->GetTimeDelta(ash::prefs::kUpdateRequiredWarningPeriod);
   EXPECT_TRUE(timer_start_time.is_null());
   EXPECT_TRUE(warning_time.is_zero());
   EXPECT_FALSE(GetMinimumVersionPolicyHandler()->DeadlineReached());
 }
 
-class MinimumVersionTimerExpiredOnLogin
-    : public MinimumVersionPolicyTestBase,
-      public ash::LocalStateMixin::Delegate {
+class MinimumVersionTimerExpiredOnLogin : public MinimumVersionPolicyTestBase {
  public:
   MinimumVersionTimerExpiredOnLogin() = default;
   ~MinimumVersionTimerExpiredOnLogin() override = default;
 
-  // ash::LocalStateMixin::Delegate:
-  void SetUpLocalState() override {
+  // MinimumVersionPolicyTestBase:
+  void SetUpLocalStatePrefService(PrefService* local_state) override {
+    MinimumVersionPolicyTestBase::SetUpLocalStatePrefService(local_state);
+
     // Set up local state to reflect that update required deadline has passed
     // when device is rebooted.
     const base::TimeDelta delta = base::Days(5);
-    PrefService* prefs = g_browser_process->local_state();
-    prefs->SetTime(prefs::kUpdateRequiredTimerStartTime,
-                   base::Time::Now() - delta);
-    prefs->SetTimeDelta(prefs::kUpdateRequiredWarningPeriod, kShortWarning);
+    local_state->SetTime(ash::prefs::kUpdateRequiredTimerStartTime,
+                         base::Time::Now() - delta);
+    local_state->SetTimeDelta(ash::prefs::kUpdateRequiredWarningPeriod,
+                              kShortWarning);
   }
 
-  // MinimumVersionPolicyTestBase:
   void SetUpInProcessBrowserTestFixture() override {
     MinimumVersionPolicyTestBase::SetUpInProcessBrowserTestFixture();
     SetAndRefreshMinimumChromeVersionPolicy(
@@ -987,9 +1007,6 @@ class MinimumVersionTimerExpiredOnLogin
             kNewVersion, kShortWarningInDays, kShortWarningInDays,
             false /* unmanaged_user_restricted */));
   }
-
- private:
-  ash::LocalStateMixin local_state_mixin_{&mixin_host_, this};
 };
 
 IN_PROC_BROWSER_TEST_F(MinimumVersionTimerExpiredOnLogin, DeadlinePassed) {
@@ -1011,7 +1028,13 @@ class MinimumVersionPolicyChildUser : public MinimumVersionPolicyTestBase {
     login_manager_.LoginAsNewChildUser();
     login_manager_.WaitForActiveSession();
     EXPECT_EQ(user_manager::UserManager::Get()->GetLoggedInUsers().size(), 1u);
-    EXPECT_EQ(user_manager::UserManager::Get()->GetActiveUser()->GetType(),
+    const session_manager::Session* active_session =
+        session_manager::SessionManager::Get()->GetActiveSession();
+    CHECK(active_session);
+    EXPECT_EQ(active_session->account_id(), child_user.account_id);
+    EXPECT_EQ(CHECK_DEREF(user_manager::UserManager::Get()->FindUser(
+                              child_user.account_id))
+                  .GetType(),
               user_manager::UserType::kChild);
     EXPECT_EQ(session_manager::SessionManager::Get()->session_state(),
               session_manager::SessionState::ACTIVE);

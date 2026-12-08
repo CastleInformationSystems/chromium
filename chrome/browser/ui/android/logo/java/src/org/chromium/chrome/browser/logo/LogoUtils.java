@@ -15,6 +15,8 @@ import androidx.annotation.VisibleForTesting;
 import androidx.core.content.ContextCompat;
 
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.chrome.browser.ntp.NewTabPageUtils;
+import org.chromium.chrome.browser.ntp.NewTabPageUtils.PaddingStyle;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -33,9 +35,46 @@ public class LogoUtils {
         int REGULAR = 1;
     }
 
-    /** Returns the top margin of the LogoView when the current logo is a google doodle. */
+    /**
+     * Returns the top margin of the LogoView when the current logo is a google doodle, including
+     * the extra space redistributed from the composeplate row in NTP Aurora V2.
+     */
     public static int getTopMarginForDoodle(Resources resources) {
-        return resources.getDimensionPixelSize(R.dimen.doodle_margin_top);
+        return getBaseTopMarginForDoodle(resources)
+                + NewTabPageUtils.getLogoTopMarginDeltaPx(resources);
+    }
+
+    private static int getBaseTopMarginForDoodle(Resources resources) {
+        switch (NewTabPageUtils.getPaddingStyleForAurora()) {
+            case PaddingStyle.SMALL, PaddingStyle.MEDIUM:
+                return resources.getDimensionPixelSize(R.dimen.doodle_margin_top_small);
+            case PaddingStyle.LARGE:
+                return resources.getDimensionPixelSize(R.dimen.doodle_margin_top_large);
+            default:
+                return resources.getDimensionPixelSize(R.dimen.doodle_margin_top);
+        }
+    }
+
+    /**
+     * Returns the top margin of the default Google logo, including the extra space redistributed
+     * from the composeplate row in NTP Aurora V2.
+     */
+    public static int getTopMarginForLogo(Resources resources) {
+        return getBaseTopMarginForLogo(resources)
+                + NewTabPageUtils.getLogoTopMarginDeltaPx(resources);
+    }
+
+    private static int getBaseTopMarginForLogo(Resources resources) {
+        switch (NewTabPageUtils.getPaddingStyleForAurora()) {
+            case PaddingStyle.SMALL:
+                return resources.getDimensionPixelSize(R.dimen.ntp_logo_margin_top_small);
+            case PaddingStyle.MEDIUM:
+                return resources.getDimensionPixelSize(R.dimen.ntp_logo_margin_top_medium);
+            case PaddingStyle.LARGE:
+                return resources.getDimensionPixelSize(R.dimen.ntp_logo_margin_top_large);
+            default:
+                return resources.getDimensionPixelSize(R.dimen.ntp_logo_margin_top);
+        }
     }
 
     /** Returns the height of the LogoView when the current logo is a google doodle. */
@@ -84,7 +123,7 @@ public class LogoUtils {
         } else {
             return new int[] {
                 resources.getDimensionPixelSize(R.dimen.ntp_logo_height),
-                resources.getDimensionPixelSize(R.dimen.ntp_logo_margin_top),
+                getTopMarginForLogo(resources),
             };
         }
         return new int[] {0, 0};
@@ -122,5 +161,16 @@ public class LogoUtils {
         layoutParams.height = logoHeight;
         layoutParams.topMargin = logoTopMargin;
         logoView.setLayoutParams(layoutParams);
+    }
+
+    /**
+     * Returns the total height of the logo view, including its top and bottom margins.
+     *
+     * @param logoView The view representing the logo.
+     * @return The total height of the logo view.
+     */
+    public static int getTotalLogoHeight(View logoView) {
+        MarginLayoutParams layoutParams = (MarginLayoutParams) logoView.getLayoutParams();
+        return layoutParams.height + layoutParams.topMargin + layoutParams.bottomMargin;
     }
 }

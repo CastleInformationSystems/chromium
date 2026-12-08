@@ -5,7 +5,8 @@
 #ifndef COMPONENTS_UPDATE_CLIENT_OP_INSTALL_H_
 #define COMPONENTS_UPDATE_CLIENT_OP_INSTALL_H_
 
-#include <cstdint>
+#include <stdint.h>
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@ base::OnceClosure InstallOperation(
     const std::vector<uint8_t>& pk_hash,
     scoped_refptr<CrxInstaller> installer,
     std::unique_ptr<CrxInstaller::InstallParams> install_params,
+    bool is_foreground,
     base::RepeatingCallback<void(base::DictValue)> event_adder,
     base::RepeatingCallback<void(ComponentState)> state_tracker,
     CrxInstaller::ProgressCallback progress_callback,

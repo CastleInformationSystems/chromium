@@ -8,6 +8,7 @@
 #include <map>
 
 #include "base/task/sequenced_task_runner.h"
+#include "base/timer/timer.h"
 #include "build/build_config.h"
 #include "media/capture/video/video_capture_device_client.h"
 #include "media/capture/video/video_capture_system.h"
@@ -45,7 +46,9 @@ class DeviceFactoryImpl : public DeviceFactory {
   ~DeviceFactoryImpl() override;
 
   // DeviceFactory implementation.
-  void GetDeviceInfos(GetDeviceInfosCallback callback) override;
+  void GetDeviceInfos(
+      media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
+      GetDeviceInfosCallback callback) override;
   void CreateDevice(const std::string& device_id,
                     CreateDeviceCallback callback) override;
   void StopDevice(const std::string device_id) override;
@@ -91,7 +94,6 @@ class DeviceFactoryImpl : public DeviceFactory {
   base::DelayTimer collision_delay_timer_;
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-  bool has_called_get_device_infos_;
   base::WeakPtrFactory<DeviceFactoryImpl> weak_factory_{this};
 };
 

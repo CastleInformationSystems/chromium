@@ -4,12 +4,14 @@
 
 #include "third_party/blink/renderer/platform/fonts/script_run_iterator.h"
 
+#include <array>
 #include <utility>
 
 #include "base/compiler_specific.h"
 #include "base/logging.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/threading.h"
@@ -22,10 +24,10 @@ struct ScriptTestRun {
 };
 
 struct ScriptExpectedRun {
-  unsigned limit;
+  wtf_size_t limit;
   UScriptCode code;
 
-  ScriptExpectedRun(unsigned the_limit, UScriptCode the_code)
+  ScriptExpectedRun(wtf_size_t the_limit, UScriptCode the_code)
       : limit(the_limit), code(the_code) {}
 
   bool operator==(const ScriptExpectedRun& other) const {
@@ -34,8 +36,8 @@ struct ScriptExpectedRun {
 };
 
 std::ostream& operator<<(std::ostream& output, const ScriptExpectedRun& run) {
-  return output << UNSAFE_TODO(String::Format("%d:%d (%s)", run.limit, run.code,
-                                              uscript_getName(run.code)));
+  return output << Format("{}:{} ({})", run.limit, run.code,
+                          uscript_getName(run.code));
 }
 
 class MockScriptData : public ScriptData {
@@ -110,9 +112,14 @@ class MockScriptData : public ScriptData {
     return PairedBracketType::kBracketTypeOpen;
   }
 
+  RunExtensionLookups GetSafeToExtendExistingRun(
+      UScriptCode script) const override {
+    return {nullptr, nullptr};
+  }
+
   static int TableLookup(int value) {
     for (int i = 0; i < 16; ++i) {
-      if (UNSAFE_TODO(kTable[i]) == value) {
+      if (kTable[i] == value) {
         return i;
       }
     }
@@ -239,7 +246,7 @@ class MockScriptData : public ScriptData {
         result.Append(static_cast<UChar>(kMockCharMin + code));
       }
     }
-    return result.ToString();
+    return result.ReleaseString();
   }
 
   // We determine properties based on the offset from kMockCharMin:
@@ -264,7 +271,7 @@ class MockScriptData : public ScriptData {
   static const int kListShift = 2;
   static const int kListMask = 0x3;
   static const int kBracketDelta = kCodeBracketCloseBit;
-  static const int kTable[16];
+  static const std::array<int, 16> kTable;
 
   static const int kSawBracket = 0x1;
   static const int kSawSpecial = 0x2;
@@ -279,7 +286,7 @@ static const int kGreek2 = MockScriptData::kGreek << 2;
 static const int kLatin3 = MockScriptData::kLatin << 4;
 static const int kHan3 = MockScriptData::kHan << 4;
 static const int kGreek3 = MockScriptData::kGreek << 4;
-const int MockScriptData::kTable[] = {
+const std::array<int, 16> MockScriptData::kTable = {{
     0,
     kLatin,
     kHan,
@@ -296,7 +303,7 @@ const int MockScriptData::kTable[] = {
     kHan3 + kGreek2 + kLatin,
     kGreek3 + kLatin2 + kHan,
     kGreek3 + kHan2 + kLatin,
-};
+}};
 
 class ScriptRunIteratorTest : public testing::Test {
  protected:
@@ -305,7 +312,7 @@ class ScriptRunIteratorTest : public testing::Test {
     text.Ensure16Bit();
     Vector<ScriptExpectedRun> expect;
     for (auto& run : runs) {
-      text.Append(String::FromUTF8(run.text));
+      text.Append(String::FromUtf8(run.text));
       expect.push_back(ScriptExpectedRun(text.length(), run.code));
     }
     ScriptRunIterator script_run_iterator(text.Span16());
@@ -331,7 +338,7 @@ class ScriptRunIteratorTest : public testing::Test {
   void VerifyRuns(ScriptRunIterator* script_run_iterator,
                   const Vector<ScriptExpectedRun>& expect) {
     Vector<ScriptExpectedRun> actual;
-    unsigned limit;
+    wtf_size_t limit;
     UScriptCode code;
     while (script_run_iterator->Consume(&limit, &code))
       actual.emplace_back(limit, code);
@@ -342,7 +349,7 @@ class ScriptRunIteratorTest : public testing::Test {
 TEST_F(ScriptRunIteratorTest, Empty) {
   String empty(g_empty_string16_bit);
   ScriptRunIterator script_run_iterator(empty.Span16());
-  unsigned limit = 0;
+  wtf_size_t limit = 0;
   UScriptCode code = USCRIPT_INVALID_CODE;
   DCHECK(!script_run_iterator.Consume(&limit, &code));
   ASSERT_EQ(limit, 0u);
@@ -481,19 +488,19 @@ TEST_F(ScriptRunIteratorTest, QuoteParenChineseParenLatinQuote) {
       {{"\"(萬國碼) ", USCRIPT_HAN}, {"Unicode\"", USCRIPT_LATIN}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens1) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens1) {
   CHECK_SCRIPT_RUNS({{"「あ", USCRIPT_HIRAGANA},
                      // The consecutive punctuation should not be split.
                      {"国。」", USCRIPT_HAN}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens2) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens2) {
   CHECK_SCRIPT_RUNS({{"あ「あ", USCRIPT_HIRAGANA},
                      // The consecutive punctuation should not be split.
                      {"国（国）」", USCRIPT_HAN}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens3) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens3) {
   CHECK_SCRIPT_RUNS({{"国「国", USCRIPT_HAN},
                      {"ア（", USCRIPT_HIRAGANA},
                      {"A", USCRIPT_LATIN},
@@ -501,7 +508,7 @@ TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens3) {
                      {"）」", USCRIPT_HIRAGANA}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens4) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens4) {
   CHECK_SCRIPT_RUNS({{"A", USCRIPT_LATIN},
                      // CJK puncutuation after non-CJK resolves to Bopomofo,
                      // because it's the first script extension in the Unicode
@@ -516,16 +523,16 @@ TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens4) {
                      {"国）」", USCRIPT_HAN}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens5) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens5) {
   CHECK_SCRIPT_RUNS({{"「あ", USCRIPT_HIRAGANA},
                      {"国", USCRIPT_HAN},
                      {"A", USCRIPT_LATIN},
                      {"」", USCRIPT_HIRAGANA}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens6) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens6) {
   CHECK_SCRIPT_RUNS({{"A", USCRIPT_LATIN},
-                     {"「", USCRIPT_BOPOMOFO},  // See CJKConsecutiveParens4
+                     {"「", USCRIPT_BOPOMOFO},  // See CjkConsecutiveParens4
                      {"A", USCRIPT_LATIN},
                      {"あ（", USCRIPT_HIRAGANA},
                      {"国）", USCRIPT_HAN},
@@ -533,33 +540,33 @@ TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens6) {
                      {"」", USCRIPT_BOPOMOFO}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens7) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens7) {
   CHECK_SCRIPT_RUNS({
       {"「あ", USCRIPT_HIRAGANA},
       {"国1」", USCRIPT_HAN},
   });
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens8) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens8) {
   CHECK_SCRIPT_RUNS({
       {"A", USCRIPT_LATIN},
-      {"「", USCRIPT_BOPOMOFO},  // See CJKConsecutiveParens4
+      {"「", USCRIPT_BOPOMOFO},  // See CjkConsecutiveParens4
       {"A", USCRIPT_LATIN},
       {"あ（", USCRIPT_HIRAGANA},
       {"国）1」", USCRIPT_HAN},
   });
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens9) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens9) {
   CHECK_SCRIPT_RUNS({{"「あ", USCRIPT_HIRAGANA},
                      {"国", USCRIPT_HAN},
                      {"A1", USCRIPT_LATIN},
                      {"」", USCRIPT_HIRAGANA}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens10) {
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParens10) {
   CHECK_SCRIPT_RUNS({{"A", USCRIPT_LATIN},
-                     {"「", USCRIPT_BOPOMOFO},  // See CJKConsecutiveParens4
+                     {"「", USCRIPT_BOPOMOFO},  // See CjkConsecutiveParens4
                      {"A", USCRIPT_LATIN},
                      {"あ（", USCRIPT_HIRAGANA},
                      {"国）", USCRIPT_HAN},
@@ -567,24 +574,24 @@ TEST_F(ScriptRunIteratorTest, CJKConsecutiveParens10) {
                      {"」", USCRIPT_BOPOMOFO}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParensLatin1) {
-  CHECK_SCRIPT_RUNS({{"「", USCRIPT_BOPOMOFO},  // See CJKConsecutiveParens4
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParensLatin1) {
+  CHECK_SCRIPT_RUNS({{"「", USCRIPT_BOPOMOFO},  // See CjkConsecutiveParens4
                      {"A", USCRIPT_LATIN},
                      {"「", USCRIPT_BOPOMOFO},
                      {"A", USCRIPT_LATIN},
                      {"」」", USCRIPT_BOPOMOFO}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParensLatin2) {
-  CHECK_SCRIPT_RUNS({{"「", USCRIPT_BOPOMOFO},  // See CJKConsecutiveParens4
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParensLatin2) {
+  CHECK_SCRIPT_RUNS({{"「", USCRIPT_BOPOMOFO},  // See CjkConsecutiveParens4
                      {"A", USCRIPT_LATIN},
                      {"（", USCRIPT_BOPOMOFO},
                      {"A", USCRIPT_LATIN},
                      {"）」", USCRIPT_BOPOMOFO}});
 }
 
-TEST_F(ScriptRunIteratorTest, CJKConsecutiveParensLatin3) {
-  CHECK_SCRIPT_RUNS({{"「", USCRIPT_BOPOMOFO},  // See CJKConsecutiveParens4
+TEST_F(ScriptRunIteratorTest, CjkConsecutiveParensLatin3) {
+  CHECK_SCRIPT_RUNS({{"「", USCRIPT_BOPOMOFO},  // See CjkConsecutiveParens4
                      {"A", USCRIPT_LATIN},
                      {"（国）」", USCRIPT_HAN}});
 }
@@ -781,6 +788,13 @@ TEST_F(ScriptRunIteratorTest, CommonMalayalam) {
   CHECK_SCRIPT_RUNS({{"100-ാം", USCRIPT_MALAYALAM}});
 }
 
+TEST_F(ScriptRunIteratorTest, IdeographicCommaDoesNotCountAsLatin) {
+  CHECK_SCRIPT_RUNS({{"也：", USCRIPT_HAN},
+                     {"ABC", USCRIPT_LATIN},
+                     {"、", USCRIPT_BOPOMOFO},
+                     {"DEF", USCRIPT_LATIN}});
+}
+
 std::pair<int, UChar32> MaximumScriptExtensions() {
   int max_extensions = 0;
   UChar32 max_extensionscp = 0;
@@ -804,9 +818,9 @@ TEST_F(ScriptRunIteratorTest, MaxUnicodeScriptExtensions) {
   EXPECT_LE(max_extensions, ScriptRunIterator::kMaxUnicodeScriptExtensions);
 }
 
-class ScriptRunIteratorICUDataTest : public testing::Test {
+class ScriptRunIteratorIcuDataTest : public testing::Test {
  public:
-  ScriptRunIteratorICUDataTest() {
+  ScriptRunIteratorIcuDataTest() {
     std::tie(max_extensions_, max_extensions_codepoint_) =
         MaximumScriptExtensions();
   }
@@ -826,20 +840,20 @@ class ScriptRunIteratorICUDataTest : public testing::Test {
 
 // Validate that ICU never returns more than our maximum expected number of
 // script extensions.
-TEST_F(ScriptRunIteratorICUDataTest, ValidateICUMaxScriptExtensions) {
+TEST_F(ScriptRunIteratorIcuDataTest, ValidateIcuMaxScriptExtensions) {
   int max_extensions;
   UChar32 cp = GetACharWithMaxExtensions(&max_extensions);
   ASSERT_LT(max_extensions, ScriptData::kMaxScriptCount)
       << "char " << std::hex << cp << std::dec;
 }
 
-// Check that ICUScriptData returns all of a character's scripts.
+// Check that IcuScriptData returns all of a character's scripts.
 // This only checks one likely character, but doesn't check all cases.
-TEST_F(ScriptRunIteratorICUDataTest, ICUDataGetScriptsReturnsAllExtensions) {
+TEST_F(ScriptRunIteratorIcuDataTest, IcuDataGetScriptsReturnsAllExtensions) {
   int max_extensions;
   UChar32 cp = GetACharWithMaxExtensions(&max_extensions);
   ScriptData::UScriptCodeList extensions;
-  ICUScriptData::Instance()->GetScripts(cp, extensions);
+  IcuScriptData::Instance()->GetScripts(cp, extensions);
 
   // It's possible that GetScripts adds the primary script to the list of
   // extensions, resulting in one more script than the raw extension count.
@@ -847,10 +861,10 @@ TEST_F(ScriptRunIteratorICUDataTest, ICUDataGetScriptsReturnsAllExtensions) {
       << "char " << std::hex << cp << std::dec;
 }
 
-TEST_F(ScriptRunIteratorICUDataTest, CommonHaveNoMoreThanOneExtension) {
+TEST_F(ScriptRunIteratorIcuDataTest, CommonHaveNoMoreThanOneExtension) {
   ScriptData::UScriptCodeList extensions;
   for (UChar32 cp = 0; cp < 0x110000; ++cp) {
-    ICUScriptData::Instance()->GetScripts(cp, extensions);
+    IcuScriptData::Instance()->GetScripts(cp, extensions);
     UScriptCode primary = extensions.at(0);
     if (primary == USCRIPT_COMMON) {
       ASSERT_LE(extensions.size(), 2ul) << "cp: " << std::hex << cp << std::dec;

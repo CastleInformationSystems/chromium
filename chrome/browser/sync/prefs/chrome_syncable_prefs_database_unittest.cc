@@ -7,8 +7,6 @@
 #include <string_view>
 
 #include "base/test/metrics/histogram_enum_reader.h"
-#include "base/test/scoped_feature_list.h"
-#include "components/sync/base/features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
@@ -21,7 +19,7 @@ TEST(ChromeSyncablePrefsDatabaseTest, CheckMetricsEnum) {
       << "Failed to read SyncablePref enum from "
          "tools/metrics/histograms/metadata/sync/enums.xml.";
 
-  browser_sync::ChromeSyncablePrefsDatabase db;
+  ChromeSyncablePrefsDatabase db;
   std::map<std::string_view, sync_preferences::SyncablePrefMetadata>
       syncable_prefs = db.GetAllSyncablePrefsForTest();
   for (const auto& [pref_name, metadata] : syncable_prefs) {
@@ -33,9 +31,7 @@ TEST(ChromeSyncablePrefsDatabaseTest, CheckMetricsEnum) {
 }
 
 TEST(ChromeSyncablePrefsDatabaseTest, IsPreferenceAlwaysSyncing) {
-  base::test::ScopedFeatureList scoped_feature_list(
-      syncer::kSyncSupportAlwaysSyncingPriorityPreferences);
-  browser_sync::ChromeSyncablePrefsDatabase db;
+  ChromeSyncablePrefsDatabase db;
   EXPECT_TRUE(db.IsPreferenceAlwaysSyncing(
       sync_preferences::kSyncableAlwaysSyncingPriorityPrefForTesting));
   EXPECT_FALSE(db.IsPreferenceAlwaysSyncing(

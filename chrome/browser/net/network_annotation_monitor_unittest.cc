@@ -6,28 +6,42 @@
 
 #include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
+#include "chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
-#include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/dbus/regmon/regmon_client.h"
+#include "components/account_id/account_id.h"
+#include "components/account_id/account_id_literal.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/testing_pref_service.h"
+#include "components/session_manager/test/user_session_test_environment.h"
+#include "components/user_manager/user_manager.h"
 #include "content/public/test/browser_task_environment.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+constexpr auto kAccountId =
+    AccountId::Literal::FromUserEmailGaiaId("user@email.com",
+                                            GaiaId::Literal("1234567890"));
 
 TEST(NetworkAnnotationMonitorTest, ReportTest) {
   constexpr int32_t kTestDisabledHashCode = 123;
   constexpr int32_t kTestAllowedHashCode = 456;
   content::BrowserTaskEnvironment task_environment;
 
+  ash::test::UserSessionTestEnvironment user_session_test_environment(
+      TestingBrowserProcess::GetGlobal()->GetTestingLocalState(),
+      std::make_unique<ash::test::ChromeUserSessionTestEnvironmentDelegate>(
+          TestingBrowserProcess::GetGlobal()));
+
+  auto* user = user_session_test_environment.AddRegularUser(kAccountId);
+  ASSERT_TRUE(user);
+  user_session_test_environment.LogIn(kAccountId);
+
   // Setup profile with the disabled hash code in blocklist pref.
-  TestingProfileManager profile_manager_(TestingBrowserProcess::GetGlobal());
-  ASSERT_TRUE(profile_manager_.SetUp());
-  profile_manager_.CreateTestingProfile("testing_profile");
-  ProfileManager::GetActiveUserProfile()->GetPrefs()->SetDict(
+  user->GetProfilePrefs()->SetDict(
       prefs::kNetworkAnnotationBlocklist,
       base::DictValue().Set(base::NumberToString(kTestDisabledHashCode), true));
 

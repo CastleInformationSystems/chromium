@@ -10,16 +10,12 @@
 #include "base/strings/strcat.h"
 #include "base/trace_event/named_trigger.h"
 #include "base/trace_event/trace_event.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/layout_constants.h"
-#include "chrome/browser/ui/tabs/organization/tab_organization_service.h"
-#include "chrome/browser/ui/tabs/organization/tab_organization_service_factory.h"
-#include "chrome/browser/ui/tabs/organization/tab_organization_utils.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -36,6 +32,8 @@
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/feature_engagement/public/tracker.h"
 #include "components/prefs/pref_service.h"
+#include "components/saved_tab_groups/public/features.h"
+#include "content/public/browser/navigation_controller.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/compositor.h"
 #include "ui/gfx/paint_vector_icon.h"
@@ -70,7 +68,6 @@ TabSearchBubbleHost::TabSearchBubbleHost(
       profile_(browser_window_interface->GetProfile()),
       browser_window_interface_(browser_window_interface),
       webui_bubble_manager_(WebUIBubbleManager::Create<TabSearchUI>(
-          button,
           browser_window_interface,
           GURL(chrome::kChromeUITabSearchURL),
           IDS_ACCNAME_TAB_SEARCH)),
@@ -78,12 +75,6 @@ TabSearchBubbleHost::TabSearchBubbleHost(
         base::UmaHistogramMediumTimes("Tabs.TabSearch.WindowDisplayedDuration3",
                                       time_elapsed);
       })) {
-  auto* const tab_organization_service =
-      TabOrganizationServiceFactory::GetForProfile(profile_.get());
-  if (tab_organization_service) {
-    tab_organization_observation_.Observe(tab_organization_service);
-  }
-
   // LINT.IfChange(menu_button_controller)
   auto menu_button_controller = std::make_unique<views::MenuButtonController>(
       button,
@@ -128,13 +119,6 @@ void TabSearchBubbleHost::OnWidgetVisibilityChanged(views::Widget* widget,
             *bubble_created_time_,
             webui_bubble_manager_->bubble_using_cached_web_contents(),
             webui_bubble_manager_->contents_warmup_level()));
-
-    const PrefService* prefs = profile_->GetPrefs();
-    const auto section = tab_search_prefs::GetTabSearchSectionFromInt(
-        prefs->GetInteger(tab_search_prefs::kTabSearchTabIndex));
-    if (section == tab_search::mojom::TabSearchSection::kSearch) {
-      return;
-    }
   } else if (!visible && bubble_created_time_.has_value()) {
     const base::TimeDelta time_to_close =
         base::TimeTicks::Now() - bubble_created_time_.value();
@@ -144,9 +128,11 @@ void TabSearchBubbleHost::OnWidgetVisibilityChanged(views::Widget* widget,
 }
 
 void TabSearchBubbleHost::OnWidgetDestroying(views::Widget* widget) {
-  DCHECK_EQ(webui_bubble_manager_->GetBubbleWidget(), widget);
-  DCHECK(bubble_widget_observation_.IsObservingSource(
-      webui_bubble_manager_->GetBubbleWidget()));
+  CHECK_EQ(webui_bubble_manager_->GetBubbleWidget(), widget,
+           base::NotFatalUntil::M162);
+  CHECK(bubble_widget_observation_.IsObservingSource(
+            webui_bubble_manager_->GetBubbleWidget()),
+        base::NotFatalUntil::M162);
   bubble_widget_observation_.Reset();
   pressed_lock_.reset();
 
@@ -155,29 +141,11 @@ void TabSearchBubbleHost::OnWidgetDestroying(views::Widget* widget) {
   }
 }
 
-void TabSearchBubbleHost::OnOrganizationAccepted(Browser* browser) {
-  if (browser != GetBrowser()) {
-    return;
-  }
-  // Don't show IPH if the user already has other tab groups.
-  if (browser->tab_strip_model()->group_model()->ListTabGroups().size() > 1) {
-    return;
-  }
-  BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
-      feature_engagement::kIPHTabOrganizationSuccessFeature);
-}
-
-void TabSearchBubbleHost::OnUserInvokedFeature(const Browser* browser) {
-  if (browser == GetBrowser()) {
-    ShowTabSearchBubble(false, tab_search::mojom::TabSearchSection::kOrganize);
-  }
-}
-
 void TabSearchBubbleHost::BeforeBubbleWidgetShowed(views::Widget* widget) {
   CHECK_EQ(widget, webui_bubble_manager_->GetBubbleWidget());
   // There should only ever be a single bubble widget active for the
   // TabSearchBubbleHost.
-  DCHECK(!bubble_widget_observation_.IsObserving());
+  CHECK(!bubble_widget_observation_.IsObserving(), base::NotFatalUntil::M162);
   bubble_widget_observation_.Observe(widget);
   widget_open_timer_.Reset(widget);
 
@@ -212,15 +180,9 @@ void TabSearchBubbleHost::RemoveObserver(
 }
 
 bool TabSearchBubbleHost::ShowTabSearchBubble(
-    bool triggered_by_keyboard_shortcut,
-    tab_search::mojom::TabSearchSection section) {
+    bool triggered_by_keyboard_shortcut) {
   TRACE_EVENT0("ui", "TabSearchBubbleHost::ShowTabSearchBubble");
   base::trace_event::EmitNamedTrigger("show-tab-search-bubble");
-  if (section != tab_search::mojom::TabSearchSection::kNone) {
-    profile_->GetPrefs()->SetInteger(
-        tab_search_prefs::kTabSearchTabIndex,
-        tab_search_prefs::GetIntFromTabSearchSection(section));
-  }
 
   if (webui_bubble_manager_->GetBubbleWidget()) {
     return false;
@@ -242,7 +204,7 @@ bool TabSearchBubbleHost::ShowTabSearchBubble(
   const tabs::TabSearchPosition position =
       tabs::GetTabSearchPosition(browser_window_interface_);
   webui_bubble_manager_->ShowBubble(
-      std::nullopt,
+      button_,
       (position == tabs::TabSearchPosition::kLeadingHorizontalTabstrip ||
        position == tabs::TabSearchPosition::kVerticalTabstrip)
           ? views::BubbleBorder::TOP_LEFT
@@ -273,14 +235,19 @@ void TabSearchBubbleHost::CloseTabSearchBubble() {
   webui_bubble_manager_->CloseBubble();
 }
 
-Browser* TabSearchBubbleHost::GetBrowser() {
-  for (Browser* browser : chrome::FindAllBrowsersWithProfile(profile_)) {
-    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-    if (browser_view->GetTabSearchBubbleHost() == this) {
-      return browser;
-    }
-  }
-  return nullptr;
+BrowserWindowInterface* TabSearchBubbleHost::GetBrowser() {
+  BrowserWindowInterface* result = nullptr;
+  ProfileBrowserCollection::GetForProfile(profile_)
+      ->ForEach([&](BrowserWindowInterface* browser) {
+        BrowserView* browser_view =
+            BrowserView::GetBrowserViewForBrowser(browser);
+        if (browser_view->GetTabSearchBubbleHost() == this) {
+          result = browser;
+          return false;  // Stop iterating.
+        }
+        return true;  // Continue iterating.
+      });
+  return result;
 }
 
 void TabSearchBubbleHost::ButtonPressed(const ui::Event& event) {

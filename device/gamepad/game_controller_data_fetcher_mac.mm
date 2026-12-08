@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "device/gamepad/game_controller_data_fetcher_mac.h"
 
 #import <GameController/GameController.h>
@@ -15,6 +10,7 @@
 #include <memory>
 #include <string>
 
+#include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -27,6 +23,7 @@
 #include "device/gamepad/game_controller_gamepad.h"
 #include "device/gamepad/gamepad_pad_state_provider.h"
 #include "device/gamepad/gamepad_standard_mappings.h"
+#include "device/gamepad/gamepad_uma.h"
 #include "device/gamepad/public/cpp/gamepad.h"
 #include "device/gamepad/public/cpp/gamepad_features.h"
 #include "device/gamepad/public/mojom/gamepad.mojom.h"
@@ -120,13 +117,18 @@ namespace device {
 
 namespace {
 
+// GCControllerPlayerIndex defines four assignable indices. The legacy polling
+// path below uses them as Chromium gamepad slot indices, so it can expose at
+// most four controllers even when Gamepads::kItemsLengthCap is larger.
 const int kGCControllerPlayerIndexCount = 4;
 
-// Returns true if |controller| should be enumerated by this data fetcher.
-bool IsSupported(GCController* controller) {
+// Returns GameControllerMacOutcome::kSuccess if |controller| should be
+// enumerated by this data fetcher. Otherwise returns the reason it should not
+// be enumerated.
+GameControllerMacOutcome GetSupportOutcome(GCController* controller) {
   // We only support the extendedGamepad profile.
   if (!controller.extendedGamepad) {
-    return false;
+    return GameControllerMacOutcome::kNoExtendedGamepad;
   }
 
   // In macOS 10.15, support for some console gamepads was added to the Game
@@ -135,26 +137,29 @@ bool IsSupported(GCController* controller) {
   // supported in Chrome through other data fetchers and must be blocked here to
   // avoid double-enumeration.
   NSString* product_category = controller.productCategory;
-  if ([product_category isEqualToString:@"HID"] ||
-      [product_category isEqualToString:@"Switch Pro Controller"] ||
+  if ([product_category isEqualToString:@"Switch Pro Controller"] ||
       [product_category isEqualToString:@"Nintendo Switch JoyCon (L/R)"]) {
-    return false;
+    return GameControllerMacOutcome::kIsNintendoGamepad;
+  }
+
+  if ([product_category isEqualToString:@"HID"]) {
+    return GameControllerMacOutcome::kIsHidDevice;
   }
 
   if (!base::FeatureList::IsEnabled(
           features::kXboxUseGameControllerDataFetcherMac) &&
       [product_category isEqualToString:@"Xbox One"]) {
-    return false;
+    return GameControllerMacOutcome::kXboxFeatureDisabled;
   }
 
   if (!base::FeatureList::IsEnabled(
           features::kPlayStationUseGameControllerDataFetcherMac) &&
       ([product_category isEqualToString:@"DualShock 4"] ||
        [product_category isEqualToString:@"DualSense"])) {
-    return false;
+    return GameControllerMacOutcome::kPlayStationFeatureDisabled;
   }
 
-  return true;
+  return GameControllerMacOutcome::kSuccess;
 }
 
 }  // namespace
@@ -162,13 +167,16 @@ bool IsSupported(GCController* controller) {
 void GameControllerDataFetcherMac::GameControllerDataFetcherMacImpl::
     OnGameControllerConnect(GCController* controller) {
   DCHECK(owner_->polling_task_runner_->RunsTasksInCurrentSequence());
-  if (!IsSupported(controller)) {
+  GameControllerMacOutcome outcome = GetSupportOutcome(controller);
+  if (outcome != GameControllerMacOutcome::kSuccess) {
+    RecordGameControllerMacOutcome(outcome);
     return;
   }
 
   // Ignore controllers that have already been connected to.
   if (controller_to_source_id_.find(controller) !=
       controller_to_source_id_.end()) {
+    RecordGameControllerMacOutcome(GameControllerMacOutcome::kAlreadyConnected);
     return;
   }
 
@@ -178,12 +186,23 @@ void GameControllerDataFetcherMac::GameControllerDataFetcherMacImpl::
 
   auto gamepad = std::make_unique<GameControllerGamepad>(controller);
 
+  if (base::FeatureList::IsEnabled(
+          features::kClaimDuplicateGamepadsProductIdentifier)) {
+    // Claim gamepads enumerated by this datafetcher to avoid
+    // double-enumeration in GamepadPlatformDataFetcherMac.
+    std::string vendor_name = base::SysNSStringToUTF8(controller.vendorName);
+    owner_->ClaimProductIdentifier(vendor_name);
+  }
+
   // Initialize the pad state if a slot is available. If not, GetGamepadData
   // will try again during the next polling cycle.
-  PadState* state = owner_->GetPadState(owner_->next_source_id_);
+  PadState* state = owner_->GetPadState(source_id);
   if (state) {
     state->is_initialized = true;
     gamepad->InitializeStaticData(state->data);
+    RecordGameControllerMacOutcome(GameControllerMacOutcome::kSuccess);
+  } else {
+    RecordGameControllerMacOutcome(GameControllerMacOutcome::kNoSlotAvailable);
   }
 
   // Store the gamepad object.
@@ -220,6 +239,11 @@ void GameControllerDataFetcherMac::GameControllerDataFetcherMacImpl::
     RegisterOnMainThread(
         base::WeakPtr<GameControllerDataFetcherMacImpl> impl,
         scoped_refptr<base::SingleThreadTaskRunner> polling_task_runner) {
+  // Enable background event monitoring so that controllers are detected when
+  // Chrome is running as a background application (e.g., when an installed PWA
+  // App Shim is the active foreground application).
+  GCController.shouldMonitorBackgroundEvents = YES;
+
   GameControllerNotificationHandler* handler =
       [[GameControllerNotificationHandler alloc]
           initWithImpl:impl
@@ -253,6 +277,8 @@ void GameControllerDataFetcherMac::GameControllerDataFetcherMacImpl::
 void GameControllerDataFetcherMac::GameControllerDataFetcherMacImpl::
     UnregisterOnMainThread(GameControllerNotificationHandler* handler) {
   [[NSNotificationCenter defaultCenter] removeObserver:handler];
+
+  GCController.shouldMonitorBackgroundEvents = NO;
 }
 
 GameControllerDataFetcherMac::GameControllerDataFetcherMac()
@@ -328,11 +354,11 @@ void GameControllerDataFetcherMac::GetGamepadData(bool) {
 
   // In the first pass, record which player indices are still in use so unused
   // indices can be assigned to newly connected gamepads.
-  bool player_indices[Gamepads::kItemsLengthCap];
-  std::fill(player_indices, player_indices + Gamepads::kItemsLengthCap, false);
+  std::array<bool, Gamepads::kItemsLengthCap> player_indices = {};
   for (GCController* controller in controllers) {
-    if (!IsSupported(controller))
+    if (GetSupportOutcome(controller) != GameControllerMacOutcome::kSuccess) {
       continue;
+    }
 
     int player_index = controller.playerIndex;
     if (player_index != GCControllerPlayerIndexUnset)
@@ -340,15 +366,17 @@ void GameControllerDataFetcherMac::GetGamepadData(bool) {
   }
 
   for (size_t i = 0; i < Gamepads::kItemsLengthCap; ++i) {
-    if (connected_[i] && !player_indices[i])
+    if (connected_[i] && !player_indices[i]) {
       connected_[i] = false;
+    }
   }
 
   // In the second pass, assign indices to newly connected gamepads and fetch
   // the gamepad state.
   for (GCController* controller in controllers) {
-    if (!IsSupported(controller))
+    if (GetSupportOutcome(controller) != GameControllerMacOutcome::kSuccess) {
       continue;
+    }
 
     int player_index = controller.playerIndex;
     if (player_index == GCControllerPlayerIndexUnset) {
@@ -397,6 +425,7 @@ void GameControllerDataFetcherMac::GetGamepadData(bool) {
         -extended_gamepad.rightThumbstick.yAxis.value;
 
 #define BUTTON(i, b)                      \
+  pad.buttons[i].used = true;             \
   pad.buttons[i].pressed = [b isPressed]; \
   pad.buttons[i].value = [b value];
 
@@ -420,8 +449,9 @@ void GameControllerDataFetcherMac::GetGamepadData(bool) {
 
 int GameControllerDataFetcherMac::NextUnusedPlayerIndex() {
   for (int i = 0; i < kGCControllerPlayerIndexCount; ++i) {
-    if (!connected_[i])
+    if (!connected_[i]) {
       return i;
+    }
   }
   return GCControllerPlayerIndexUnset;
 }

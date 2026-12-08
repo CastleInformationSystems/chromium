@@ -29,9 +29,6 @@ group("blink") {
     "//third_party/blink/renderer/modules",
     "//third_party/blink/renderer/platform",
   ]
-  if (use_blink_extensions_chromeos) {
-    deps += [ "//third_party/blink/renderer/extensions/chromeos" ]
-  }
   if (use_blink_extensions_webview) {
     deps += [ "//third_party/blink/renderer/extensions/webview" ]
   }
@@ -79,6 +76,7 @@ buildflag_header("buildflags") {
     "USE_MINIKIN_HYPHENATION=$use_minikin_hyphenation",
     "ENABLE_UNHANDLED_TAP=$enable_unhandled_tap",
     "VERBOSE_PERSISTENT=$cppgc_enable_object_names",
+    "ENABLE_SMART_CARD=$enable_smart_card",
   ]
 }
 
@@ -106,8 +104,6 @@ if (is_android) {
 source_set("test_headers") {
   testonly = true
   sources = [
-    "common/interest_group/test/interest_group_test_utils.h",
-    "common/interest_group/test_interest_group_builder.h",
     "common/origin_trials/scoped_test_origin_trial_policy.h",
     "platform/scheduler/test/renderer_scheduler_test_support.h",
     "platform/scheduler/test/web_mock_thread_scheduler.h",
@@ -132,8 +128,12 @@ source_set("blink_headers") {
     "platform/child_url_loader_factory_bundle.h",
     "platform/cross_variant_mojo_util.h",
     "platform/file_path_conversion.h",
+    "platform/generic_font_family.h",
     "platform/interface_registry.h",
+    "platform/media/key_system_config_selector.h",
     "platform/media/video_capture.h",
+    "platform/media/web_encrypted_media_client_impl.h",
+    "platform/media/web_media_player_builder.h",
     "platform/media/web_media_player_delegate.h",
     "platform/modules/mediastream/media_stream_types.h",
     "platform/modules/mediastream/secure_display_link_tracker.h",
@@ -162,6 +162,7 @@ source_set("blink_headers") {
     "platform/scheduler/web_thread_scheduler.h",
     "platform/task_type.h",
     "platform/tracked_child_url_loader_factory_bundle.h",
+    "platform/unicode_utilities.h",
     "platform/url_conversion.h",
     "platform/url_loader_throttle_provider.h",
     "platform/user_metrics_action.h",
@@ -325,6 +326,7 @@ source_set("blink_headers") {
     "web/web_hit_test_result.h",
     "web/web_image.h",
     "web/web_image_cache.h",
+    "web/web_image_replacement.h",
     "web/web_input_element.h",
     "web/web_input_method_controller.h",
     "web/web_interaction_effects_monitor.h",
@@ -332,13 +334,13 @@ source_set("blink_headers") {
     "web/web_label_element.h",
     "web/web_language_detection_details.h",
     "web/web_lifecycle_update.h",
-    "web/web_link_preview_triggerer.h",
     "web/web_local_frame.h",
     "web/web_local_frame_client.h",
     "web/web_local_frame_observer.h",
     "web/web_manifest_manager.h",
     "web/web_meaningful_layout.h",
     "web/web_media_inspector.h",
+    "web/web_memory_features.h",
     "web/web_message_port_converter.h",
     "web/web_meta_element.h",
     "web/web_navigation_control.h",
@@ -352,12 +354,12 @@ source_set("blink_headers") {
     "web/web_page_popup.h",
     "web/web_performance_metrics_for_nested_contexts.h",
     "web/web_performance_metrics_for_reporting.h",
+    "web/web_performance_timings.h",
     "web/web_picture_in_picture_window_options.h",
     "web/web_plugin.h",
     "web/web_plugin_container.h",
     "web/web_plugin_document.h",
     "web/web_plugin_params.h",
-    "web/web_plugin_script_forbidden_scope.h",
     "web/web_popup_menu_info.h",
     "web/web_print_client.h",
     "web/web_print_page_description.h",
@@ -369,8 +371,8 @@ source_set("blink_headers") {
     "web/web_render_theme.h",
     "web/web_savable_resources_test_support.h",
     "web/web_scoped_window_focus_allowed_indicator.h",
-    "web/web_script_controller.h",
     "web/web_script_execution_callback.h",
+    "web/web_script_forbidden_scope.h",
     "web/web_script_source.h",
     "web/web_script_tool_types.h",
     "web/web_searchable_form_data.h",
@@ -380,7 +382,6 @@ source_set("blink_headers") {
     "web/web_serialized_script_value.h",
     "web/web_serialized_script_value_version.h",
     "web/web_settings.h",
-    "web/web_shared_storage_worklet_thread.h",
     "web/web_shared_worker.h",
     "web/web_shared_worker_client.h",
     "web/web_spelling_marker.h",
@@ -433,6 +434,8 @@ source_set("blink_headers") {
     ":resources_grit",
     ":runtime_features_for_public",
     "//components/subresource_filter/core/common",
+    "//media",
+    "//media/mojo/mojom:mojom_shared",
     "//net",
     "//services/network/public/mojom:mojom_shared",
     "//services/service_manager/public/cpp",
@@ -520,11 +523,77 @@ group("blink_generate_devtools_grd") {
   public_deps = [ "$devtools_frontend_path:generate_devtools_grd" ]
 }
 
+# devtools-frontend.zip with all files served by the remote DevTools server.
+# The official archive configs reference this group as the SBOM GN target, so
+# its label must not depend on where DevTools lives in the source tree.
+group("blink_devtools_frontend_zip") {
+  public_deps = [ "$devtools_frontend_path:devtools_frontend_zip" ]
+}
+
 resources_out_dir = "$blink_public_output_dir/resources"
 
 grit("resources") {
   output_dir = resources_out_dir
   source = "blink_resources.grd"
+  inputs = [
+    "//third_party/blink/renderer/core/css/fullscreen.css",
+    "//third_party/blink/renderer/core/css/fullscreenAndroid.css",
+    "//third_party/blink/renderer/core/css/json-document.css",
+    "//third_party/blink/renderer/core/css/marker.css",
+    "//third_party/blink/renderer/core/css/mathml.css",
+    "//third_party/blink/renderer/core/css/overscroll.css",
+    "//third_party/blink/renderer/core/css/scroll_button.css",
+    "//third_party/blink/renderer/core/css/scroll_marker.css",
+    "//third_party/blink/renderer/core/css/svg.css",
+    "//third_party/blink/renderer/core/css/transition.css",
+    "//third_party/blink/renderer/core/css/view-source.css",
+    "//third_party/blink/renderer/core/skeleton/skeleton.css",
+    "//third_party/blink/renderer/core/html/forms/resources/input_alert.svg",
+    "//third_party/blink/renderer/core/html/forms/resources/validation_bubble.css",
+    "//third_party/blink/renderer/core/html/resources/android.css",
+    "//third_party/blink/renderer/core/html/resources/capability_element.css",
+    "//third_party/blink/renderer/core/html/resources/forced_colors.css",
+    "//third_party/blink/renderer/core/html/resources/html.css",
+    "//third_party/blink/renderer/core/html/resources/images/calendar_icon.svg",
+    "//third_party/blink/renderer/core/html/resources/images/calendar_icon_white.svg",
+    "//third_party/blink/renderer/core/html/resources/images/password_reveal_off.svg",
+    "//third_party/blink/renderer/core/html/resources/images/password_reveal_on.svg",
+    "//third_party/blink/renderer/core/html/resources/images/permission_icon_camera.svg",
+    "//third_party/blink/renderer/core/html/resources/images/permission_icon_install.svg",
+    "//third_party/blink/renderer/core/html/resources/images/permission_icon_install_launch.svg",
+    "//third_party/blink/renderer/core/html/resources/images/permission_icon_location.svg",
+    "//third_party/blink/renderer/core/html/resources/images/permission_icon_location_precise.svg",
+    "//third_party/blink/renderer/core/html/resources/images/permission_icon_microphone.svg",
+    "//third_party/blink/renderer/core/html/resources/images/time_icon.svg",
+    "//third_party/blink/renderer/core/html/resources/images/time_icon_white.svg",
+    "//third_party/blink/renderer/core/html/resources/input_multiple_fields.css",
+    "//third_party/blink/renderer/core/html/resources/linux.css",
+    "//third_party/blink/renderer/core/html/resources/quirks.css",
+    "//third_party/blink/renderer/core/xml/DocumentXMLTreeViewer.css",
+    "//third_party/blink/renderer/core/xml/DocumentXMLTreeViewer.js",
+    "//third_party/blink/renderer/platform/audio/resources/Composite.flac",
+  ]
+  if (!is_android) {
+    inputs += [
+      "//third_party/blink/renderer/core/html/forms/resources/calendar_picker.css",
+      "//third_party/blink/renderer/core/html/forms/resources/calendar_picker.js",
+      "//third_party/blink/renderer/core/html/forms/resources/color_picker.css",
+      "//third_party/blink/renderer/core/html/forms/resources/color_picker.js",
+      "//third_party/blink/renderer/core/html/forms/resources/color_picker_common.js",
+      "//third_party/blink/renderer/core/html/forms/resources/color_suggestion_picker.css",
+      "//third_party/blink/renderer/core/html/forms/resources/color_suggestion_picker.js",
+      "//third_party/blink/renderer/core/html/forms/resources/datetimelocal_picker.js",
+      "//third_party/blink/renderer/core/html/forms/resources/list_picker.css",
+      "//third_party/blink/renderer/core/html/forms/resources/list_picker.js",
+      "//third_party/blink/renderer/core/html/forms/resources/month_picker.js",
+      "//third_party/blink/renderer/core/html/forms/resources/picker_common.css",
+      "//third_party/blink/renderer/core/html/forms/resources/picker_common.js",
+      "//third_party/blink/renderer/core/html/forms/resources/suggestion_picker.css",
+      "//third_party/blink/renderer/core/html/forms/resources/suggestion_picker.js",
+      "//third_party/blink/renderer/core/html/forms/resources/time_picker.css",
+      "//third_party/blink/renderer/core/html/forms/resources/time_picker.js",
+    ]
+  }
   outputs = [
     "grit/blink_resources.h",
     "blink_resources.pak",
@@ -537,6 +606,7 @@ grit("devtools_inspector_resources") {
   enable_input_discovery_for_gn_analyze = false
 
   source = "$root_out_dir/resources/inspector_overlay/inspector_overlay_resources.grd"
+  inputs = [ "$root_out_dir/resources/inspector_overlay/main.js" ]
   output_dir = resources_out_dir
   outputs = [
     "grit/inspector_overlay_resources_map.h",
@@ -561,6 +631,18 @@ grit("devtools_inspector_resources") {
 grit("image_resources") {
   output_dir = resources_out_dir
   source = "blink_image_resources.grd"
+  inputs = [
+    "default_100_percent/blink/broken_canvas.png",
+    "default_100_percent/blink/broken_image.png",
+    "default_100_percent/blink/search_cancel.png",
+    "default_100_percent/blink/search_cancel_dark_mode.png",
+    "default_100_percent/blink/search_cancel_hc_light.png",
+    "default_100_percent/blink/search_cancel_pressed.png",
+    "default_100_percent/blink/search_cancel_pressed_dark_mode.png",
+    "default_100_percent/blink/search_cancel_pressed_hc_light.png",
+    "default_200_percent/blink/broken_canvas.png",
+    "default_200_percent/blink/broken_image.png",
+  ]
   outputs = [
     "grit/blink_image_resources.h",
     "blink_image_resources_100_percent.pak",

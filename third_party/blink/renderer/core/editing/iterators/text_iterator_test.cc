@@ -30,13 +30,19 @@
 
 #include "third_party/blink/renderer/core/editing/iterators/text_iterator.h"
 
+#include <tuple>
+#include <vector>
+
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/editing/ephemeral_range.h"
 #include "third_party/blink/renderer/core/editing/position.h"
 #include "third_party/blink/renderer/core/editing/selection_template.h"
 #include "third_party/blink/renderer/core/editing/testing/editing_test_base.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+#include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 namespace blink {
@@ -76,7 +82,7 @@ TextIteratorBehavior EmitsSpaceForNbspBehavior() {
   return TextIteratorBehavior::Builder().SetEmitsSpaceForNbsp(true).Build();
 }
 
-struct DOMTree : NodeTraversal {
+struct DomTree : NodeTraversal {
   using PositionType = Position;
   using TextIteratorType = TextIterator;
 };
@@ -101,7 +107,7 @@ class TextIteratorTest : public EditingTestBase {
 
   Range* GetBodyRange() const;
 
-  int TestRangeLength(const std::string& selection_text) {
+  wtf_size_t TestRangeLength(const std::string& selection_text) {
     return TextIterator::RangeLength(
         SetSelectionTextToBody(selection_text).ComputeRange());
   }
@@ -109,6 +115,11 @@ class TextIteratorTest : public EditingTestBase {
  private:
   template <typename Tree>
   std::string IterateWithIterator(typename Tree::TextIteratorType&);
+
+  // Turns FastCommonGraphemeClusterPrefixLength on for every test, so that no
+  // test depends on the flag's default. CurrentContainerMatchesLegacy turns it
+  // off to get the legacy containers.
+  ScopedFastCommonGraphemeClusterPrefixLengthForTest scoped_feature_{true};
 };
 
 template <typename Tree>
@@ -140,7 +151,7 @@ std::string TextIteratorTest::IterateWithIterator(
     text_chunks.Append(iterator.GetTextState().GetTextForTesting());
     text_chunks.Append(']');
   }
-  return text_chunks.ToString().Utf8();
+  return text_chunks.Utf8();
 }
 
 Range* TextIteratorTest::GetBodyRange() const {
@@ -150,11 +161,12 @@ Range* TextIteratorTest::GetBodyRange() const {
 }
 
 TEST_F(TextIteratorTest, BitStackOverflow) {
-  const unsigned kBitsInWord = sizeof(unsigned) * 8;
+  const wtf_size_t kBitsInWord = sizeof(uint32_t) * 8;
   BitStack bs;
 
-  for (unsigned i = 0; i < kBitsInWord + 1u; i++)
+  for (wtf_size_t i = 0; i < kBitsInWord + 1u; ++i) {
     bs.Push(true);
+  }
 
   bs.Pop();
 
@@ -164,7 +176,7 @@ TEST_F(TextIteratorTest, BitStackOverflow) {
 TEST_F(TextIteratorTest, BasicIteration) {
   static const char* input = "<p>Hello, \ntext</p><p>iterator.</p>";
   SetBodyContent(input);
-  EXPECT_EQ("[Hello, ][text][\n][\n][iterator.]", Iterate<DOMTree>());
+  EXPECT_EQ("[Hello, ][text][\n][\n][iterator.]", Iterate<DomTree>());
   EXPECT_EQ("[Hello, ][text][\n][\n][iterator.]", Iterate<FlatTree>());
 }
 
@@ -173,9 +185,9 @@ TEST_F(TextIteratorTest, EmitsSmallXForTextSecurity) {
   SetBodyContent("abc<s>foo</s>baz");
   // E2 80 A2 is U+2022 BULLET
   EXPECT_EQ("[abc][xxx][baz]",
-            Iterate<DOMTree>(EmitsSmallXForTextSecurityBehavior()));
+            Iterate<DomTree>(EmitsSmallXForTextSecurityBehavior()));
   EXPECT_EQ("[abc][\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2][baz]",
-            Iterate<DOMTree>(TextIteratorBehavior()));
+            Iterate<DomTree>(TextIteratorBehavior()));
   EXPECT_EQ("[abc][xxx][baz]",
             Iterate<FlatTree>(EmitsSmallXForTextSecurityBehavior()));
   EXPECT_EQ("[abc][\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2][baz]",
@@ -185,21 +197,21 @@ TEST_F(TextIteratorTest, EmitsSmallXForTextSecurity) {
 TEST_F(TextIteratorTest, IgnoreAltTextInTextControls) {
   static const char* input = "<p>Hello <input type='text' value='value'>!</p>";
   SetBodyContent(input);
-  EXPECT_EQ("[Hello ][][!]", Iterate<DOMTree>(EmitsImageAltTextBehavior()));
+  EXPECT_EQ("[Hello ][][!]", Iterate<DomTree>(EmitsImageAltTextBehavior()));
   EXPECT_EQ("[Hello ][][!]", Iterate<FlatTree>(EmitsImageAltTextBehavior()));
 }
 
 TEST_F(TextIteratorTest, DisplayAltTextInImageControls) {
   static const char* input = "<p>Hello <input type='image' alt='alt'>!</p>";
   SetBodyContent(input);
-  EXPECT_EQ("[Hello ][alt][!]", Iterate<DOMTree>(EmitsImageAltTextBehavior()));
+  EXPECT_EQ("[Hello ][alt][!]", Iterate<DomTree>(EmitsImageAltTextBehavior()));
   EXPECT_EQ("[Hello ][alt][!]", Iterate<FlatTree>(EmitsImageAltTextBehavior()));
 }
 
 TEST_F(TextIteratorTest, NotEnteringTextControls) {
   static const char* input = "<p>Hello <input type='text' value='input'>!</p>";
   SetBodyContent(input);
-  EXPECT_EQ("[Hello ][][!]", Iterate<DOMTree>());
+  EXPECT_EQ("[Hello ][][!]", Iterate<DomTree>());
   EXPECT_EQ("[Hello ][][!]", Iterate<FlatTree>());
 }
 
@@ -207,7 +219,7 @@ TEST_F(TextIteratorTest, EnteringTextControlsWithOption) {
   static const char* input = "<p>Hello <input type='text' value='input'>!</p>";
   SetBodyContent(input);
   EXPECT_EQ("[Hello ][\n][input][!]",
-            Iterate<DOMTree>(EntersTextControlsBehavior()));
+            Iterate<DomTree>(EntersTextControlsBehavior()));
   EXPECT_EQ("[Hello ][\n][input][\n][!]",
             Iterate<FlatTree>(EntersTextControlsBehavior()));
 }
@@ -219,7 +231,7 @@ TEST_F(TextIteratorTest, EnteringTextControlsWithOptionComplex) {
       "value='End of range'>";
   SetBodyContent(input);
   EXPECT_EQ("[\n][Beginning of range][\n][Under DOM nodes][\n][End of range]",
-            Iterate<DOMTree>(EntersTextControlsBehavior()));
+            Iterate<DomTree>(EntersTextControlsBehavior()));
   EXPECT_EQ("[Beginning of range][\n][Under DOM nodes][\n][End of range]",
             Iterate<FlatTree>(EntersTextControlsBehavior()));
 }
@@ -229,11 +241,11 @@ TEST_F(TextIteratorTest, NotEnteringShadowTree) {
       "<div>Hello, <span id='host'>text</span> iterator.</div>";
   static const char* shadow_content = "<span>shadow</span>";
   SetBodyContent(body_content);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(GetDocument(), "host",
+  CreateShadowRootForElementWithIdAndSetInnerHtml(GetDocument(), "host",
                                                   shadow_content);
   // TextIterator doesn't emit "text" since its layoutObject is not created. The
   // shadow tree is ignored.
-  EXPECT_EQ("[Hello, ][ iterator.]", Iterate<DOMTree>());
+  EXPECT_EQ("[Hello, ][ iterator.]", Iterate<DomTree>());
   EXPECT_EQ("[Hello, ][shadow][ iterator.]", Iterate<FlatTree>());
 }
 
@@ -244,11 +256,11 @@ TEST_F(TextIteratorTest, NotEnteringShadowTreeWithNestedShadowTrees) {
       "<span>first <span id='host-in-shadow'>shadow</span></span>";
   static const char* shadow_content2 = "<span>second shadow</span>";
   SetBodyContent(body_content);
-  ShadowRoot* shadow_root1 = CreateShadowRootForElementWithIDAndSetInnerHTML(
+  ShadowRoot* shadow_root1 = CreateShadowRootForElementWithIdAndSetInnerHtml(
       GetDocument(), "host-in-document", shadow_content1);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(
+  CreateShadowRootForElementWithIdAndSetInnerHtml(
       *shadow_root1, "host-in-shadow", shadow_content2);
-  EXPECT_EQ("[Hello, ][ iterator.]", Iterate<DOMTree>());
+  EXPECT_EQ("[Hello, ][ iterator.]", Iterate<DomTree>());
   EXPECT_EQ("[Hello, ][first ][second shadow][ iterator.]",
             Iterate<FlatTree>());
 }
@@ -259,10 +271,10 @@ TEST_F(TextIteratorTest, NotEnteringShadowTreeWithContentInsertionPoint) {
   static const char* shadow_content =
       "<span>shadow <slot>content</slot></span>";
   SetBodyContent(body_content);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(GetDocument(), "host",
+  CreateShadowRootForElementWithIdAndSetInnerHtml(GetDocument(), "host",
                                                   shadow_content);
   // In this case a layoutObject for "text" is created, so it shows up here.
-  EXPECT_EQ("[Hello, ][text][ iterator.]", Iterate<DOMTree>());
+  EXPECT_EQ("[Hello, ][text][ iterator.]", Iterate<DomTree>());
   EXPECT_EQ("[Hello, ][shadow ][text][ iterator.]", Iterate<FlatTree>());
 }
 
@@ -271,12 +283,12 @@ TEST_F(TextIteratorTest, EnteringShadowTreeWithOption) {
       "<div>Hello, <span id='host'>text</span> iterator.</div>";
   static const char* shadow_content = "<span>shadow</span>";
   SetBodyContent(body_content);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(GetDocument(), "host",
+  CreateShadowRootForElementWithIdAndSetInnerHtml(GetDocument(), "host",
                                                   shadow_content);
   // TextIterator emits "shadow" since entersOpenShadowRootsBehavior() is
   // specified.
   EXPECT_EQ("[Hello, ][shadow][ iterator.]",
-            Iterate<DOMTree>(EntersOpenShadowRootsBehavior()));
+            Iterate<DomTree>(EntersOpenShadowRootsBehavior()));
   EXPECT_EQ("[Hello, ][shadow][ iterator.]",
             Iterate<FlatTree>(EntersOpenShadowRootsBehavior()));
 }
@@ -288,12 +300,12 @@ TEST_F(TextIteratorTest, EnteringShadowTreeWithNestedShadowTreesWithOption) {
       "<span>first <span id='host-in-shadow'>shadow</span></span>";
   static const char* shadow_content2 = "<span>second shadow</span>";
   SetBodyContent(body_content);
-  ShadowRoot* shadow_root1 = CreateShadowRootForElementWithIDAndSetInnerHTML(
+  ShadowRoot* shadow_root1 = CreateShadowRootForElementWithIdAndSetInnerHtml(
       GetDocument(), "host-in-document", shadow_content1);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(
+  CreateShadowRootForElementWithIdAndSetInnerHtml(
       *shadow_root1, "host-in-shadow", shadow_content2);
   EXPECT_EQ("[Hello, ][first ][second shadow][ iterator.]",
-            Iterate<DOMTree>(EntersOpenShadowRootsBehavior()));
+            Iterate<DomTree>(EntersOpenShadowRootsBehavior()));
   EXPECT_EQ("[Hello, ][first ][second shadow][ iterator.]",
             Iterate<FlatTree>(EntersOpenShadowRootsBehavior()));
 }
@@ -310,10 +322,10 @@ TEST_F(TextIteratorTest,
   // FIXME: Fix this. We probably need pure-renderer-based implementation of
   // TextIterator to achieve this.
   SetBodyContent(body_content);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(GetDocument(), "host",
+  CreateShadowRootForElementWithIdAndSetInnerHtml(GetDocument(), "host",
                                                   shadow_content);
   EXPECT_EQ("[Hello, ][ shadow][text][ iterator.]",
-            Iterate<DOMTree>(EntersOpenShadowRootsBehavior()));
+            Iterate<DomTree>(EntersOpenShadowRootsBehavior()));
   EXPECT_EQ("[Hello, ][text][ shadow][ iterator.]",
             Iterate<FlatTree>(EntersOpenShadowRootsBehavior()));
 }
@@ -324,15 +336,15 @@ TEST_F(TextIteratorTest, StartingAtNodeInShadowRoot) {
   static const char* shadow_content =
       "<span><slot>content</slot> shadow</span>";
   SetBodyContent(body_content);
-  ShadowRoot* shadow_root = CreateShadowRootForElementWithIDAndSetInnerHTML(
+  ShadowRoot* shadow_root = CreateShadowRootForElementWithIdAndSetInnerHtml(
       GetDocument(), "host", shadow_content);
-  Node* outer_div = GetDocument().getElementById(AtomicString("outer"));
+  Node* outer_div = GetElementById("outer");
   Node* span_in_shadow = shadow_root->firstChild();
   Position start = Position::FirstPositionInNode(*span_in_shadow);
   Position end = Position::LastPositionInNode(*outer_div);
   EXPECT_EQ(
       "[ shadow][text][ iterator.]",
-      IteratePartial<DOMTree>(start, end, EntersOpenShadowRootsBehavior()));
+      IteratePartial<DomTree>(start, end, EntersOpenShadowRootsBehavior()));
 
   PositionInFlatTree start_in_flat_tree =
       PositionInFlatTree::FirstPositionInNode(*span_in_shadow);
@@ -349,15 +361,15 @@ TEST_F(TextIteratorTest, FinishingAtNodeInShadowRoot) {
   static const char* shadow_content =
       "<span><slot>content</slot> shadow</span>";
   SetBodyContent(body_content);
-  ShadowRoot* shadow_root = CreateShadowRootForElementWithIDAndSetInnerHTML(
+  ShadowRoot* shadow_root = CreateShadowRootForElementWithIdAndSetInnerHtml(
       GetDocument(), "host", shadow_content);
-  Node* outer_div = GetDocument().getElementById(AtomicString("outer"));
+  Node* outer_div = GetElementById("outer");
   Node* span_in_shadow = shadow_root->firstChild();
   Position start = Position::FirstPositionInNode(*outer_div);
   Position end = Position::LastPositionInNode(*span_in_shadow);
   EXPECT_EQ(
       "[Hello, ][ shadow]",
-      IteratePartial<DOMTree>(start, end, EntersOpenShadowRootsBehavior()));
+      IteratePartial<DomTree>(start, end, EntersOpenShadowRootsBehavior()));
 
   PositionInFlatTree start_in_flat_tree =
       PositionInFlatTree::FirstPositionInNode(*outer_div);
@@ -374,7 +386,7 @@ TEST_F(TextIteratorTest, FullyClipsContents) {
       "I'm invisible"
       "</div>";
   SetBodyContent(body_content);
-  EXPECT_EQ("", Iterate<DOMTree>());
+  EXPECT_EQ("", Iterate<DomTree>());
   EXPECT_EQ("", Iterate<FlatTree>());
 }
 
@@ -388,7 +400,7 @@ TEST_F(TextIteratorTest, PlaceholderBRInTextArea) {
   const auto& range =
       EphemeralRange::RangeOfContents(*target.InnerEditorElement());
   EXPECT_EQ("[abc][\n][\n]",
-            IteratePartial<DOMTree>(range.StartPosition(), range.EndPosition()))
+            IteratePartial<DomTree>(range.StartPosition(), range.EndPosition()))
       << "The placeholder <br> emits [\\n].";
 }
 
@@ -402,7 +414,7 @@ TEST_F(TextIteratorTest, IgnoresContainerClip) {
       "</div>"
       "</div>";
   SetBodyContent(body_content);
-  EXPECT_EQ("[but I am!]", Iterate<DOMTree>());
+  EXPECT_EQ("[but I am!]", Iterate<DomTree>());
   EXPECT_EQ("[but I am!]", Iterate<FlatTree>());
 }
 
@@ -416,12 +428,12 @@ TEST_F(TextIteratorTest, FullyClippedContentsDistributed) {
       "<slot></slot>"
       "</div>";
   SetBodyContent(body_content);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(GetDocument(), "host",
+  CreateShadowRootForElementWithIdAndSetInnerHtml(GetDocument(), "host",
                                                   shadow_content);
   // FIXME: The text below is actually invisible but TextIterator currently
   // thinks it's visible.
   EXPECT_EQ("[\n][Am I visible?]",
-            Iterate<DOMTree>(EntersOpenShadowRootsBehavior()));
+            Iterate<DomTree>(EntersOpenShadowRootsBehavior()));
   EXPECT_EQ("", Iterate<FlatTree>(EntersOpenShadowRootsBehavior()));
 }
 
@@ -436,12 +448,12 @@ TEST_F(TextIteratorTest, IgnoresContainersClipDistributed) {
       "<slot></slot>"
       "</div>";
   SetBodyContent(body_content);
-  CreateShadowRootForElementWithIDAndSetInnerHTML(GetDocument(), "host",
+  CreateShadowRootForElementWithIdAndSetInnerHtml(GetDocument(), "host",
                                                   shadow_content);
   // FIXME: The text below is actually visible but TextIterator currently thinks
   // it's invisible.
   // [\n][Nobody can find me!]
-  EXPECT_EQ("", Iterate<DOMTree>(EntersOpenShadowRootsBehavior()));
+  EXPECT_EQ("", Iterate<DomTree>(EntersOpenShadowRootsBehavior()));
   EXPECT_EQ("[Nobody can find me!]",
             Iterate<FlatTree>(EntersOpenShadowRootsBehavior()));
 }
@@ -455,7 +467,7 @@ TEST_F(TextIteratorTest, EmitsReplacementCharForInput) {
       "</div>";
   SetBodyContent(body_content);
   EXPECT_EQ("[Before][\xEF\xBF\xBC][After]",
-            Iterate<DOMTree>(EmitsObjectReplacementCharacterBehavior()));
+            Iterate<DomTree>(EmitsObjectReplacementCharacterBehavior()));
   EXPECT_EQ("[Before][\xEF\xBF\xBC][After]",
             Iterate<FlatTree>(EmitsObjectReplacementCharacterBehavior()));
 }
@@ -466,7 +478,7 @@ TEST_F(TextIteratorTest, RangeLengthWithReplacedElements) {
   SetBodyContent(body_content);
   UpdateAllLifecyclePhasesForTest();
 
-  Node* div_node = GetDocument().getElementById(AtomicString("div"));
+  Node* div_node = GetElementById("div");
   const EphemeralRange range(Position(div_node, 0), Position(div_node, 3));
 
   EXPECT_EQ(3, TextIterator::RangeLength(range));
@@ -487,7 +499,7 @@ TEST_F(TextIteratorTest, RangeLengthInMultilineSpan) {
   SetBodyContent(body_content);
   UpdateAllLifecyclePhasesForTest();
 
-  Node* span_node = GetDocument().getElementById(AtomicString("span1"));
+  Node* span_node = GetElementById("span1");
   Node* text_node = span_node->firstChild();
 
   // Select the word "two", this is the last word on the line.
@@ -545,6 +557,21 @@ TEST_F(TextIteratorTest, RangeLengthWithFirstLetterMultipleLeadingSpaces) {
   EXPECT_EQ(3, TestRangeLength("<p>^   foo|</p>"));
 }
 
+TEST_F(TextIteratorTest, EmitsOriginalTextWithFirstLetter) {
+  InsertStyleElement("p::first-letter {font-size:200%;}");
+  SetBodyContent("<p id='target'>Axyz</p>");
+
+  Element* p = QuerySelector("p");
+  Node* text = p->firstChild();
+  Position start(text, 0);
+  Position end(text, 4);
+
+  TextIteratorBehavior behavior =
+      TextIteratorBehavior::Builder().SetEmitsOriginalText(true).Build();
+
+  EXPECT_EQ("[A][xyz]", IteratePartial<DomTree>(start, end, behavior));
+}
+
 TEST_F(TextIteratorTest, TrainlingSpace) {
   // text_content = "ab\ncd"
   // offset mapping units:
@@ -555,7 +582,7 @@ TEST_F(TextIteratorTest, TrainlingSpace) {
   // Note: InlineTextBox has trailing spaces which we should get rid from
   // inline layout tree as LayoutNG.
   SetBodyContent("ab  <br>  cd");
-  EXPECT_EQ("[ab][\n][cd]", Iterate<DOMTree>());
+  EXPECT_EQ("[ab][\n][cd]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, WhitespaceCollapseForReplacedElements) {
@@ -571,7 +598,7 @@ TEST_F(TextIteratorTest, WhitespaceCollapseForReplacedElements) {
   //   [3] I DOM:0-14 TC:11-25 "Some more text"
   // Note: InlineTextBox has a collapsed space which we should get rid from
   // inline layout tree as LayoutNG.
-  EXPECT_EQ("[Some text ][][Some more text]", Iterate<DOMTree>());
+  EXPECT_EQ("[Some text ][][Some more text]", Iterate<DomTree>());
   // <input type=button> is not text control element
   EXPECT_EQ("[Some text ][][Button text][Some more text]", Iterate<FlatTree>());
 }
@@ -586,7 +613,7 @@ TEST_F(TextIteratorTest, characterAt) {
   SetBodyContent(body_content);
   SetShadowContent(shadow_content, "host");
 
-  Element* host = GetDocument().getElementById(AtomicString("host"));
+  Element* host = GetElementById("host");
 
   EphemeralRangeTemplate<EditingStrategy> range1(
       EphemeralRangeTemplate<EditingStrategy>::RangeOfContents(*host));
@@ -652,8 +679,7 @@ TEST_F(TextIteratorTest, EndingConditionWithDisplayNoneInShadowTree) {
   SetBodyContent(body_content);
   SetShadowContent(shadow_content, "host");
 
-  ShadowRoot* shadow_root =
-      GetDocument().getElementById(AtomicString("host"))->OpenShadowRoot();
+  ShadowRoot* shadow_root = GetElementById("host")->OpenShadowRoot();
   Node* b_in_shadow_tree = shadow_root->getElementById(AtomicString("end"));
 
   Position start(&GetDocument(), 0);
@@ -685,8 +711,7 @@ TEST_F(TextIteratorTest, PreserveOnlyLeadingSpace) {
   SetBodyContent(
       "<div style='width: 2em;'><b><i id='foo'>foo </i></b> bar</div>");
   Element* div = QuerySelector("div");
-  Position start(
-      GetDocument().getElementById(AtomicString("foo"))->firstChild(), 0);
+  Position start(GetElementById("foo")->firstChild(), 0);
   Position end(div->lastChild(), 4);
   EXPECT_EQ("foo bar",
             PlainText(EphemeralRange(start, end), EmitsImageAltTextBehavior()));
@@ -869,7 +894,7 @@ TEST_F(TextIteratorTest, FirstLetterAndRemainingAreDifferentBlocks) {
   SetBodyContent(R"HTML(
       <style>.class11 { float:left; } *:first-letter { float:inherit; }</style>
       <body contenteditable=true autofocus><dt class="class11">Cascade)HTML");
-  EXPECT_EQ("[C][ascade]", Iterate<DOMTree>());
+  EXPECT_EQ("[C][ascade]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, StartAtRemainingTextInPre) {
@@ -895,28 +920,28 @@ TEST_F(TextIteratorTest, VisitsDisplayContentsChildren) {
   SetBodyContent(
       "<p>Hello, \ntext</p><p style='display: contents'>iterator.</p>");
 
-  EXPECT_EQ("[Hello, ][text][iterator.]", Iterate<DOMTree>());
+  EXPECT_EQ("[Hello, ][text][iterator.]", Iterate<DomTree>());
   EXPECT_EQ("[Hello, ][text][iterator.]", Iterate<FlatTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationEmptyContent) {
   SetBodyContent("");
-  EXPECT_EQ("", Iterate<DOMTree>());
+  EXPECT_EQ("", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationSingleCharacter) {
   SetBodyContent("a");
-  EXPECT_EQ("[a]", Iterate<DOMTree>());
+  EXPECT_EQ("[a]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationSingleDiv) {
   SetBodyContent("<div>a</div>");
-  EXPECT_EQ("[a]", Iterate<DOMTree>());
+  EXPECT_EQ("[a]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationMultipleDivs) {
   SetBodyContent("<div>a</div><div>b</div>");
-  EXPECT_EQ("[a][\n][b]", Iterate<DOMTree>());
+  EXPECT_EQ("[a][\n][b]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationMultipleDivsWithStyle) {
@@ -924,12 +949,12 @@ TEST_F(TextIteratorTest, BasicIterationMultipleDivsWithStyle) {
       "<div style='line-height: 18px; min-height: 436px; '>"
         "debugging this note"
       "</div>");
-  EXPECT_EQ("[debugging this note]", Iterate<DOMTree>());
+  EXPECT_EQ("[debugging this note]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationMultipleDivsWithChildren) {
   SetBodyContent("<div>Hello<div><br><span></span></div></div>");
-  EXPECT_EQ("[Hello][\n][\n]", Iterate<DOMTree>());
+  EXPECT_EQ("[Hello][\n][\n]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationOnChildrenWithStyle) {
@@ -956,23 +981,21 @@ TEST_F(TextIteratorTest, BasicIterationOnChildrenWithStyle) {
         "\t\t\n"
       "</div>"
       "\n\t\n");
-  EXPECT_EQ("[hey]", Iterate<DOMTree>());
+  EXPECT_EQ("[hey]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, BasicIterationInput) {
   SetBodyContent("<input id='a' value='b'>");
-  auto* input_element =
-      ToTextControl(GetDocument().getElementById(AtomicString("a")));
+  auto* input_element = ToTextControl(GetElementById("a"));
   const ShadowRoot* shadow_root = input_element->UserAgentShadowRoot();
   const Position start = Position::FirstPositionInNode(*shadow_root);
   const Position end = Position::LastPositionInNode(*shadow_root);
-  EXPECT_EQ("[b]", IteratePartial<DOMTree>(start, end));
+  EXPECT_EQ("[b]", IteratePartial<DomTree>(start, end));
 }
 
 TEST_F(TextIteratorTest, BasicIterationInputiWithBr) {
   SetBodyContent("<input id='a' value='b'>");
-  auto* input_element =
-      ToTextControl(GetDocument().getElementById(AtomicString("a")));
+  auto* input_element = ToTextControl(GetElementById("a"));
   Element* inner_editor = input_element->InnerEditorElement();
   Element* br = GetDocument().CreateRawElement(html_names::kBrTag);
   inner_editor->AppendChild(br);
@@ -980,36 +1003,36 @@ TEST_F(TextIteratorTest, BasicIterationInputiWithBr) {
   const Position start = Position::FirstPositionInNode(*shadow_root);
   const Position end = Position::LastPositionInNode(*shadow_root);
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
-  EXPECT_EQ("[b]", IteratePartial<DOMTree>(start, end));
+  EXPECT_EQ("[b]", IteratePartial<DomTree>(start, end));
 }
 
 TEST_F(TextIteratorTest, FloatLeft) {
   SetBodyContent("abc<span style='float:left'>DEF</span>ghi");
-  EXPECT_EQ("[abc][DEF][ghi]", Iterate<DOMTree>())
+  EXPECT_EQ("[abc][DEF][ghi]", Iterate<DomTree>())
       << "float doesn't affect text iteration";
 }
 
 TEST_F(TextIteratorTest, FloatRight) {
   SetBodyContent("abc<span style='float:right'>DEF</span>ghi");
-  EXPECT_EQ("[abc][DEF][ghi]", Iterate<DOMTree>())
+  EXPECT_EQ("[abc][DEF][ghi]", Iterate<DomTree>())
       << "float doesn't affect text iteration";
 }
 
 TEST_F(TextIteratorTest, InlineBlock) {
   SetBodyContent("abc<span style='display:inline-block'>DEF<br>GHI</span>jkl");
-  EXPECT_EQ("[abc][DEF][\n][GHI][jkl]", Iterate<DOMTree>())
+  EXPECT_EQ("[abc][DEF][\n][GHI][jkl]", Iterate<DomTree>())
       << "inline-block doesn't insert newline around itself.";
 }
 
 TEST_F(TextIteratorTest, NoZWSForSpaceAfterNoWrapSpace) {
   SetBodyContent("<span style='white-space: nowrap'>foo </span> bar");
-  EXPECT_EQ("[foo ][bar]", Iterate<DOMTree>());
+  EXPECT_EQ("[foo ][bar]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, PositionInShadowTree) {
   // Flat Tree: <div id=host>A<slot name=c><img slot=c alt=C></slot></div>
   SetBodyContent("<div id=host><a></a><b></b><img slot=c alt=C></div>");
-  Element& host = *GetDocument().getElementById(AtomicString("host"));
+  Element& host = *GetElementById("host");
   ShadowRoot& shadow_root =
       host.AttachShadowRootForTesting(ShadowRootMode::kOpen);
   shadow_root.SetInnerHTMLWithoutTrustedTypes("A<slot name=c></slot>");
@@ -1041,14 +1064,14 @@ TEST_F(TextIteratorTest, PositionInShadowTree) {
 TEST_F(TextIteratorTest, HiddenFirstLetter) {
   InsertStyleElement("body::first-letter{visibility:hidden}");
   SetBodyContent("foo");
-  EXPECT_EQ("[oo]", Iterate<DOMTree>());
+  EXPECT_EQ("[oo]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, HiddenFirstLetterInPre) {
   InsertStyleElement(
       "body::first-letter{visibility:hidden} body{white-space:pre}");
   SetBodyContent("foo");
-  EXPECT_EQ("[oo]", Iterate<DOMTree>());
+  EXPECT_EQ("[oo]", Iterate<DomTree>());
 }
 
 TEST_F(TextIteratorTest, TextOffsetMappingAndFlatTree) {
@@ -1062,16 +1085,16 @@ TEST_F(TextIteratorTest, TextOffsetMappingAndFlatTree) {
 
 TEST_F(TextIteratorTest, EmitsSpaceForNbsp) {
   SetBodyContent("foo &nbsp;bar");
-  EXPECT_EQ("[foo  bar]", Iterate<DOMTree>(EmitsSpaceForNbspBehavior()));
+  EXPECT_EQ("[foo  bar]", Iterate<DomTree>(EmitsSpaceForNbspBehavior()));
 }
 
 TEST_F(TextIteratorTest, IterateWithLockedSubtree) {
   SetBodyContent("<div id='parent'>foo<div id='locked'>text</div>bar</div>");
-  auto* locked = GetDocument().getElementById(AtomicString("locked"));
+  auto* locked = GetElementById("locked");
   locked->setAttribute(html_names::kStyleAttr,
                        AtomicString("content-visibility: auto"));
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
-  auto* parent = GetDocument().getElementById(AtomicString("parent"));
+  auto* parent = GetElementById("parent");
   const Position start_position = Position::FirstPositionInNode(*parent);
   const Position end_position = Position::LastPositionInNode(*parent);
   EXPECT_EQ(6, TextIterator::RangeLength(start_position, end_position));
@@ -1082,8 +1105,8 @@ TEST_F(TextIteratorTest, IterateRangeEndingAtLockedSubtree) {
       <div id=start>start</div><div hidden=until-found><div id=end>end</div>
       foo</div>
     )HTML");
-  auto* start = GetDocument().getElementById(AtomicString("start"));
-  auto* end = GetDocument().getElementById(AtomicString("end"));
+  auto* start = GetElementById("start");
+  auto* end = GetElementById("end");
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
 
   const Position start_position = Position::FirstPositionInNode(*start);
@@ -1115,40 +1138,40 @@ TEST_F(TextIteratorTest, BasicIterationWithoutLayoutBetweenTextNode) {
   static const char* input1 =
       "<p>Line1<!-- A Comment --></p><p>Line2</p><p>Line3</p>";
   SetBodyContent(input1);
-  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DOMTree>());
+  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DomTree>());
   EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<FlatTree>());
 
   static const char* input2 =
       "<p>Line1</p><p>Line2<span hidden>b</span></p><p>Line3</p>";
   SetBodyContent(input2);
-  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DOMTree>());
+  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DomTree>());
   EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<FlatTree>());
 
   static const char* input3 =
       "<p>Line1<span style='display: none;'>hidden "
       "content</span></p><p>Line2</p><p>Line3</p>";
   SetBodyContent(input3);
-  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DOMTree>());
+  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DomTree>());
   EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<FlatTree>());
 
   static const char* input4 =
       "<p>Line1</p><p>Line2<meta charset='UTF-8'></p><p>Line3</p>";
   SetBodyContent(input4);
-  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DOMTree>());
+  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DomTree>());
   EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<FlatTree>());
 
   static const char* input5 =
       "<p>Line1<style>body{ font-family: Arial, sans-serif; "
       "}</style></p><p>Line2</p><p>Line3</p>";
   SetBodyContent(input5);
-  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DOMTree>());
+  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DomTree>());
   EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<FlatTree>());
 
   static const char* input6 =
       "<p>Line1</p><p>Line2<base "
       "href='http://crbug.com/41350470'></p><p>Line3</p>";
   SetBodyContent(input6);
-  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DOMTree>());
+  EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<DomTree>());
   EXPECT_EQ("[Line1][\n][\n][Line2][\n][\n][Line3]", Iterate<FlatTree>());
 }
 
@@ -1157,8 +1180,139 @@ TEST_F(TextIteratorTest, BasicIterationWithButtonInInlineElement) {
       "<div><span>test<div style='display: inline-flex;'><button> "
       "</button></div>;</span></div>";
   SetBodyContent(body_content);
-  EXPECT_EQ("[test][][;]", Iterate<DOMTree>());
+  EXPECT_EQ("[test][][;]", Iterate<DomTree>());
   EXPECT_EQ("[test][][;]", Iterate<FlatTree>());
+}
+
+TEST_F(TextIteratorTest, ExcludeAutofilledValueSelect) {
+  SetBodyContent(
+      "<select id='sel'>"
+      "<option value='1' selected>One</option>"
+      "<option value='2'>Two</option>"
+      "</select>");
+  auto* select = To<HTMLSelectElement>(GetElementById("sel"));
+  select->SetSuggestedValue("2");
+  ASSERT_TRUE(select->IsPreviewed());
+  test::RunPendingTasks();
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* popover = select->GetAutofillPreviewElement();
+  ASSERT_TRUE(popover);
+
+  const Position start = Position::FirstPositionInNode(*popover);
+  const Position end = Position::LastPositionInNode(*popover);
+
+  // Without ExcludeAutofilledValue, the preview text in the popover is emitted.
+  EXPECT_EQ("[Two]", IteratePartial<DomTree>(start, end));
+
+  // With ExcludeAutofilledValue, the preview text must be suppressed when the
+  // fix is enabled.
+  TextIteratorBehavior behavior =
+      TextIteratorBehavior::Builder().SetExcludeAutofilledValue(true).Build();
+  EXPECT_EQ("", IteratePartial<DomTree>(start, end, behavior));
+
+  // When the feature is disabled, the previous behavior is restored (preview
+  // text is emitted).
+  ScopedTextIteratorExcludeAutofilledSelectFixForTest disable_fix(false);
+  EXPECT_EQ("[Two]", IteratePartial<DomTree>(start, end, behavior));
+}
+
+TEST_F(TextIteratorTest, ExcludeAutofilledValueListboxSelect) {
+  SetBodyContent(
+      "<select id='sel' size='2'>"
+      "<option value='1' selected>One</option>"
+      "<option value='2'>Two</option>"
+      "</select>");
+  auto* select = To<HTMLSelectElement>(GetElementById("sel"));
+  select->SetSuggestedValue("2");
+  ASSERT_TRUE(select->IsPreviewed());
+  test::RunPendingTasks();
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* popover = select->GetAutofillPreviewElement();
+  ASSERT_TRUE(popover);
+
+  const Position start = Position::FirstPositionInNode(*popover);
+  const Position end = Position::LastPositionInNode(*popover);
+
+  // Without ExcludeAutofilledValue, the preview text in the popover is emitted.
+  EXPECT_EQ("[Two]", IteratePartial<DomTree>(start, end));
+
+  // With ExcludeAutofilledValue, the preview text must be suppressed when the
+  // fix is enabled.
+  TextIteratorBehavior behavior =
+      TextIteratorBehavior::Builder().SetExcludeAutofilledValue(true).Build();
+  EXPECT_EQ("", IteratePartial<DomTree>(start, end, behavior));
+
+  // When the feature is disabled, the previous behavior is restored (preview
+  // text is emitted).
+  ScopedTextIteratorExcludeAutofilledSelectFixForTest disable_fix(false);
+  EXPECT_EQ("[Two]", IteratePartial<DomTree>(start, end, behavior));
+}
+
+using RunContainers =
+    std::vector<std::tuple<const Node*, wtf_size_t, wtf_size_t>>;
+
+// Returns the container, and the start and end offsets in it, of every run of
+// a text iterator over the contents of `body`, getting the container first.
+template <typename Tree>
+RunContainers GetRunContainers(const Element& body,
+                               const TextIteratorBehavior& behavior) {
+  using PositionType = typename Tree::PositionType;
+  typename Tree::TextIteratorType it(
+      PositionType(&body, 0), PositionType(&body, Tree::CountChildren(body)),
+      behavior);
+  RunContainers runs;
+  for (; !it.AtEnd(); it.Advance()) {
+    const Node* container = &it.CurrentContainer();
+    runs.emplace_back(container, it.StartOffsetInCurrentContainer(),
+                      it.EndOffsetInCurrentContainer());
+  }
+  return runs;
+}
+
+// With FastCommonGraphemeClusterPrefixLength, CurrentContainer() doesn't
+// compute the offsets in the container of a run emitted for a node. Checks that
+// it returns the same container, and that the offsets are the same, as without
+// it, for every run, including the ones emitted for line breaks, replaced
+// elements, blocks, table cells, text controls and shadow hosts, with and
+// without entering text controls and open shadow roots.
+TEST_F(TextIteratorTest, CurrentContainerMatchesLegacy) {
+  SetBodyContent(
+      "<div>ab<br>cd<img width='10' height='10'>ef</div>"
+      "<p>gh   <b>ij</b> <span style='display:none'>hidden</span> "
+      "<span> </span>kl</p>"
+      "<table><tr><td>m</td><td>n</td></tr></table>"
+      "<ul><li>o</li></ul>"
+      "<input value='p  q'><input><textarea>r\n\ns\n</textarea>"
+      "<textarea></textarea>t"
+      "<div id='open-host'><a></a><b></b><img slot=c alt=C></div>"
+      "<div id='closed-host'>light</div>");
+  GetElementById("open-host")
+      ->AttachShadowRootForTesting(ShadowRootMode::kOpen)
+      .SetInnerHTMLWithoutTrustedTypes("A<br><slot name=c></slot>");
+  GetElementById("closed-host")
+      ->AttachShadowRootForTesting(ShadowRootMode::kClosed)
+      .SetInnerHTMLWithoutTrustedTypes("wx<br><slot></slot><br>yz");
+  UpdateAllLifecyclePhasesForTest();
+  const Element& body = *GetDocument().body();
+  for (const TextIteratorBehavior& behavior :
+       {TextIteratorBehavior(), EmitsImageAltTextBehavior(),
+        EmitsObjectReplacementCharacterBehavior(),
+        EmitsCharactersBetweenAllVisiblePositionsBehavior(),
+        EntersTextControlsBehavior(), EntersOpenShadowRootsBehavior()}) {
+    RunContainers legacy_dom;
+    RunContainers legacy_flat;
+    {
+      ScopedFastCommonGraphemeClusterPrefixLengthForTest legacy_feature(false);
+      legacy_dom = GetRunContainers<DomTree>(body, behavior);
+      legacy_flat = GetRunContainers<FlatTree>(body, behavior);
+    }
+    EXPECT_FALSE(legacy_dom.empty());
+    EXPECT_FALSE(legacy_flat.empty());
+    EXPECT_EQ(legacy_dom, GetRunContainers<DomTree>(body, behavior));
+    EXPECT_EQ(legacy_flat, GetRunContainers<FlatTree>(body, behavior));
+  }
 }
 
 }  // namespace text_iterator_test

@@ -147,8 +147,9 @@ void ExternalCacheImpl::AnyInstallFailureObserver::OnProfileWillBeDestroyed(
   // observing it to receive the notification in the first place.
   CHECK(profile_observations_.IsObservingSource(profile));
   profile_observations_.RemoveObservation(profile);
-  CHECK_EQ(observed_profiles_.count(profile), 1u);
-  observed_profiles_.erase(profile);
+  auto it = observed_profiles_.find(profile);
+  CHECK(it != observed_profiles_.end());
+  observed_profiles_.erase(it);
 
   bool is_observing = install_tracker_observations_.IsObservingSource(tracker);
   bool still_needed = IsAnyObservedProfileUsingTracker(tracker);
@@ -348,8 +349,8 @@ void ExternalCacheImpl::OnExtensionDownloadFinished(
     const extensions::ExtensionDownloaderDelegate::PingResult& ping_result,
     const std::set<int>& request_ids,
     InstallCallback callback) {
-  DCHECK(file_ownership_passed);
-  DCHECK(file.expected_version.IsValid());
+  CHECK(file_ownership_passed, base::NotFatalUntil::M160);
+  CHECK(file.expected_version.IsValid(), base::NotFatalUntil::M160);
   local_cache_.PutExtension(
       file.extension_id, file.expected_hash, file.path, file.expected_version,
       base::BindOnce(&ExternalCacheImpl::OnPutExtension,
@@ -444,7 +445,7 @@ void ExternalCacheImpl::CheckCache() {
             id, update_url,
             extensions::mojom::ManifestLocation::kExternalPolicy, false, 0,
             extensions::DownloadFetchPriority::kBackground,
-            base::Version(version), extensions::Manifest::TYPE_UNKNOWN,
+            base::Version(version), extensions::Manifest::Type::kUnknown,
             std::string()));
       }
     }
@@ -547,7 +548,7 @@ void ExternalCacheImpl::OnPutExternalExtension(
     PutExternalExtensionCallback callback,
     const base::FilePath& file_path,
     bool file_ownership_passed) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   OnPutExtension(id, file_path, file_ownership_passed);
   std::move(callback).Run(id, !file_ownership_passed);
 }

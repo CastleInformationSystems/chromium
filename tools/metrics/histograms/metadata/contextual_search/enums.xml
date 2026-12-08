@@ -32,40 +32,65 @@ chromium-metrics-reviews@google.com.
   <int value="0" label="ContextMenu"/>
   <int value="1" label="CopyPaste"/>
   <int value="2" label="DragAndDrop"/>
-  <int value="3" label="RecentTabChip"/>
+  <int value="3" label="CurrentTabChip"/>
 </enum>
 
 <!-- LINT.ThenChange(//ui/webui/resources/cr_components/search/constants.ts:ComposeboxContextAddedMethod) -->
 
-<!-- LINT.IfChange(ContextualSearchAimModel) -->
+<!-- LINT.IfChange(ContextType) -->
 
-<enum name="ContextualSearchAimModel">
-  <int value="0" label="Unspecified"/>
-  <int value="1" label="GeminiRegular"/>
-  <int value="2" label="GeminiPro"/>
-  <int value="3" label="GeminiProAutoroute"/>
-  <int value="4" label="GeminiProNoGenUi"/>
+<enum name="ContextType">
+  <int value="0" label="Tab"/>
+  <int value="1" label="File"/>
+  <int value="2" label="Image"/>
+  <int value="3" label="ImageGen"/>
+  <int value="4" label="DeepResearch"/>
+  <int value="5" label="Canvas"/>
+  <int value="6" label="AutoModel"/>
+  <int value="7" label="ThinkingModel"/>
+  <int value="8" label="RegularModel"/>
+  <int value="9" label="ProNoGenUiModel"/>
+  <int value="10" label="Unknown"/>
+  <int value="11" label="Drive"/>
 </enum>
 
-<!-- LINT.ThenChange(//components/omnibox/composebox/composebox_query.mojom:ModelMode) -->
+<!-- LINT.ThenChange(//components/omnibox/common/omnibox_metrics_utils.h:ContextType, //ui/webui/resources/cr_components/composebox/common.ts:ContextType) -->
 
-<!-- LINT.IfChange(ContextualSearchAimTool) -->
+<!-- LINT.IfChange(ContextualSearchAimInputType) -->
 
-<enum name="ContextualSearchAimTool">
+<enum name="ContextualSearchAimInputType">
   <int value="0" label="Unspecified"/>
-  <int value="1" label="DeepSearch"/>
-  <int value="2" label="Canvas"/>
-  <int value="3" label="GeminiPro"/>
-  <int value="4" label="ImageGen"/>
-  <int value="5" label="DeepBrowse"/>
-  <int value="6" label="ImageGenSelfie"/>
-  <int value="7" label="ImageGenUpload"/>
-  <int value="8" label="DisableSuggest"/>
-  <int value="9" label="Aim"/>
-  <int value="10" label="AimGenPrompt"/>
+  <int value="1" label="LensImage"/>
+  <int value="2" label="LensFile"/>
+  <int value="3" label="BrowserTab"/>
+  <int value="4" label="Drive"/>
 </enum>
 
-<!-- LINT.ThenChange(//components/omnibox/composebox/composebox_query.mojom:ToolMode) -->
+<!-- LINT.ThenChange(//components/omnibox/composebox/composebox_query.mojom:InputType) -->
+
+<!-- LINT.IfChange(ContextualSearchContextState) -->
+
+<enum name="ContextualSearchContextState">
+  <int value="0" label="WithoutContext"/>
+  <int value="1" label="WithTabContext"/>
+  <int value="2" label="WithNonTabContext"/>
+  <int value="3" label="WithContextNoText"/>
+  <int value="4" label="WithDriveContext"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/contextual_search/contextual_search_metrics_recorder.h:ContextualSearchContextState, //chrome/browser/resources/new_tab_page/ntp_searchbox.ts:ContextualSearchContextState) -->
+
+<!-- LINT.IfChange(ContextualSearchDriveConsentKitLoadResult) -->
+
+<enum name="ContextualSearchDriveConsentKitLoadResult">
+  <int value="0" label="Rendered"/>
+  <int value="1" label="Timed out before a response"/>
+  <int value="2" label="Timed out after a network error"/>
+  <int value="3" label="Timed out after an HTTP error"/>
+  <int value="4" label="Timed out after the page committed"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/webui/drive_picker_host/drive_picker_host_ui.h:ConsentKitLoadResult) -->
 
 <!-- LINT.IfChange(ContextualSearchErrorPage) -->
 
@@ -85,13 +110,73 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="File size is too large"/>
 </enum>
 
-<!-- LINT.ThenChange(//ui/webui/resources/cr_components/composebox/contextual_entrypoint_and_carousel.ts:FileValidationError) -->
+<!-- LINT.ThenChange(//ui/webui/resources/cr_components/composebox/common.ts:FileValidationError) -->
+
+<!-- LINT.IfChange(ContextualSearchInputStateDeletionType) -->
+
+<enum name="ContextualSearchInputStateDeletionType">
+  <int value="0" label="File"/>
+  <int value="1" label="Tab"/>
+  <int value="2" label="Tool"/>
+</enum>
+
+<!-- LINT.ThenChange(//ui/webui/resources/cr_components/composebox/common.ts:ContextualSearchInputStateDeletionType) -->
 
 <enum name="ContextualSearchMultimodalState">
   <int value="0" label="Text Only"/>
   <int value="1" label="File Only"/>
   <int value="2" label="Text and File"/>
 </enum>
+
+<!-- LINT.IfChange(ContextualSearchNoAcMatchState) -->
+
+<enum name="ContextualSearchNoAcMatchState">
+  <int value="0" label="Only Context"/>
+  <int value="1" label="Only Text"/>
+  <int value="2" label="Text and Context"/>
+  <int value="3" label="No Text or Context"/>
+  <int value="4" label="AcMatch"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/contextual_search/contextual_search_metrics_recorder.h:ContextualSearchNoAcMatchState) -->
+
+<!-- LINT.IfChange(ContextualSearchSingleTabMenuItemAction) -->
+
+<enum name="ContextualSearchSingleTabMenuItemAction">
+  <int value="0" label="Recent tab selected"/>
+  <int value="1" label="Recent tab deselected"/>
+  <int value="2" label="Recent tab submitted"/>
+  <int value="3" label="Current tab selected"/>
+  <int value="4" label="Current tab deselected"/>
+  <int value="5" label="Current tab submitted"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/omnibox/common/omnibox_metrics_utils.h:SingleTabMenuItemAction, //ui/webui/resources/cr_components/composebox/common.ts:SingleTabMenuItemAction) -->
+
+<!-- LINT.IfChange(ContextualSearchSource) -->
+
+<enum name="ContextualSearchSource">
+  <int value="0" label="Unknown"/>
+  <int value="1" label="NewTabPage"/>
+  <int value="2" label="Omnibox"/>
+  <int value="3" label="ContextualTasks"/>
+  <int value="4" label="Lens"/>
+  <int value="5" label="OmniboxEverywhere"/>
+  <int value="6" label="ContextualCue"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/contextual_search/contextual_search_metrics_recorder.h:ContextualSearchSource) -->
+
+<!-- LINT.IfChange(RichImageSuggestBatchLoadStatus) -->
+
+<enum name="RichImageSuggestBatchLoadStatus">
+  <int value="0" label="Cached"/>
+  <int value="1" label="Loaded"/>
+  <int value="2" label="TimedOut"/>
+  <int value="3" label="Superseded"/>
+</enum>
+
+<!-- LINT.ThenChange(//ui/webui/resources/cr_components/composebox/common.ts:RichImageSuggestBatchLoadStatus) -->
 
 </enums>
 

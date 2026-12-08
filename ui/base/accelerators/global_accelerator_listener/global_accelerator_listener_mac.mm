@@ -11,6 +11,7 @@
 #include <memory>
 
 #import "base/apple/foundation_util.h"
+#include "base/feature_list.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/media_keys_listener_manager.h"
 #include "ui/base/accelerators/accelerator.h"
@@ -19,6 +20,8 @@
 
 using content::BrowserThread;
 using ui::GlobalAcceleratorListenerMac;
+
+BASE_FEATURE(kLayoutAwareGlobalHotkeys, base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace ui {
 
@@ -37,7 +40,22 @@ GlobalAcceleratorListenerMac::GlobalAcceleratorListenerMac() {
   if (!content::MediaKeysListenerManager::IsMediaKeysListenerManagerEnabled()) {
     media_keys_listener_ = ui::MediaKeysListener::Create(
         this, ui::MediaKeysListener::Scope::kGlobal);
-    DCHECK(media_keys_listener_);
+    CHECK(media_keys_listener_, base::NotFatalUntil::M163);
+  }
+  if (base::FeatureList::IsEnabled(kLayoutAwareGlobalHotkeys)) {
+    layout_change_listener_ = [NSNotificationCenter.defaultCenter
+        addObserverForName:
+            NSTextInputContextKeyboardSelectionDidChangeNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification*) {
+                  ui::GlobalAcceleratorListenerMac* listener =
+                      static_cast<ui::GlobalAcceleratorListenerMac*>(
+                          ui::GlobalAcceleratorListener::GetInstance());
+                  if (listener) {
+                    listener->ReregisterAllHotKeys();
+                  }
+                }];
   }
 }
 
@@ -52,22 +70,44 @@ GlobalAcceleratorListenerMac::~GlobalAcceleratorListenerMac() {
   if (IsAnyHotKeyRegistered()) {
     StopWatchingHotKeys();
   }
+
+  [NSNotificationCenter.defaultCenter removeObserver:layout_change_listener_];
+}
+
+void GlobalAcceleratorListenerMac::ReregisterAllHotKeys() {
+  CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
+
+  for (const auto& pair : accelerator_ids_) {
+    const ui::Accelerator& accelerator = pair.first;
+    KeyId key_id = pair.second;
+
+    // Unregister old hotkey.
+    auto ref_iter = id_hot_key_refs_.find(key_id);
+    if (ref_iter != id_hot_key_refs_.end()) {
+      UnregisterEventHotKey(ref_iter->second);
+      id_hot_key_refs_.erase(ref_iter);
+    }
+
+    // Re-register with new layout.
+    RegisterHotKey(accelerator, key_id);
+  }
 }
 
 void GlobalAcceleratorListenerMac::StartListening() {
   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
-  DCHECK(!accelerator_ids_.empty());
-  DCHECK(!id_accelerators_.empty());
-  DCHECK(!is_listening_);
+  CHECK(!accelerator_ids_.empty(), base::NotFatalUntil::M163);
+  CHECK(!id_accelerators_.empty(), base::NotFatalUntil::M163);
+  CHECK(!is_listening_, base::NotFatalUntil::M163);
 
   is_listening_ = true;
 }
 
 void GlobalAcceleratorListenerMac::StopListening() {
   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
-  DCHECK(accelerator_ids_.empty());  // Make sure the set is clean.
-  DCHECK(id_accelerators_.empty());
-  DCHECK(is_listening_);
+  CHECK(accelerator_ids_.empty(),
+        base::NotFatalUntil::M163);  // Make sure the set is clean.
+  CHECK(id_accelerators_.empty(), base::NotFatalUntil::M163);
+  CHECK(is_listening_, base::NotFatalUntil::M163);
 
   is_listening_ = false;
 }
@@ -75,7 +115,8 @@ void GlobalAcceleratorListenerMac::StopListening() {
 void GlobalAcceleratorListenerMac::OnHotKeyEvent(EventHotKeyID hot_key_id) {
   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
   // This hot key should be registered.
-  DCHECK(id_accelerators_.find(hot_key_id.id) != id_accelerators_.end());
+  CHECK(id_accelerators_.find(hot_key_id.id) != id_accelerators_.end(),
+        base::NotFatalUntil::M163);
   // Look up the accelerator based on this hot key ID.
   const ui::Accelerator& accelerator = id_accelerators_[hot_key_id.id];
   NotifyKeyPressed(accelerator);
@@ -84,7 +125,8 @@ void GlobalAcceleratorListenerMac::OnHotKeyEvent(EventHotKeyID hot_key_id) {
 bool GlobalAcceleratorListenerMac::StartListeningForAccelerator(
     const ui::Accelerator& accelerator) {
   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
-  DCHECK(accelerator_ids_.find(accelerator) == accelerator_ids_.end());
+  CHECK(accelerator_ids_.find(accelerator) == accelerator_ids_.end(),
+        base::NotFatalUntil::M163);
 
   if (accelerator.IsMediaKey()) {
     // We should listen for media key presses through a MediaKeysListener. If
@@ -95,7 +137,7 @@ bool GlobalAcceleratorListenerMac::StartListeningForAccelerator(
             IsMediaKeysListenerManagerEnabled()) {
       content::MediaKeysListenerManager* media_keys_listener_manager =
           content::MediaKeysListenerManager::GetInstance();
-      DCHECK(media_keys_listener_manager);
+      CHECK(media_keys_listener_manager, base::NotFatalUntil::M163);
 
       if (!media_keys_listener_manager->StartWatchingMediaKey(
               accelerator.key_code(), this)) {
@@ -125,7 +167,8 @@ bool GlobalAcceleratorListenerMac::StartListeningForAccelerator(
 void GlobalAcceleratorListenerMac::StopListeningForAccelerator(
     const ui::Accelerator& accelerator) {
   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
-  DCHECK(accelerator_ids_.find(accelerator) != accelerator_ids_.end());
+  CHECK(accelerator_ids_.find(accelerator) != accelerator_ids_.end(),
+        base::NotFatalUntil::M163);
 
   // Unregister the hot_key if it's a keyboard accelerator.
   if (!accelerator.IsMediaKey()) {
@@ -144,7 +187,7 @@ void GlobalAcceleratorListenerMac::StopListeningForAccelerator(
             IsMediaKeysListenerManagerEnabled()) {
       content::MediaKeysListenerManager* media_keys_listener_manager =
           content::MediaKeysListenerManager::GetInstance();
-      DCHECK(media_keys_listener_manager);
+      CHECK(media_keys_listener_manager, base::NotFatalUntil::M163);
 
       media_keys_listener_manager->StopWatchingMediaKey(accelerator.key_code(),
                                                         this);
@@ -184,10 +227,32 @@ bool GlobalAcceleratorListenerMac::RegisterHotKey(
   modifiers |= (accelerator.IsAltDown() ? optionKey : 0);
   modifiers |= (accelerator.IsCmdDown() ? cmdKey : 0);
 
-  int key_code =
+  unichar target_char = 0;
+  int fixed_mapping_key_code =
       ui::MacKeyCodeForWindowsKeyCode(accelerator.key_code(), /*flags=*/0,
                                       /*us_keyboard_shifted_character=*/nullptr,
-                                      /*keyboard_character=*/nullptr);
+                                      /*keyboard_character=*/&target_char);
+
+  int key_code = -1;
+  if (base::FeatureList::IsEnabled(kLayoutAwareGlobalHotkeys) &&
+      target_char != 0) {
+    // Brute force search for the physical key code that produces target_char
+    // in the current keyboard layout.
+    for (int i = 0; i < 128; ++i) {
+      auto [translated_char, is_dead_key] =
+          NsKeyCodeAndModifiersToCharacter(i, 0);
+      if (translated_char == target_char && !is_dead_key) {
+        key_code = i;
+        break;
+      }
+    }
+  }
+
+  // Fallback to fixed mapping if not found in current layout or not a character
+  // key.
+  if (key_code == -1) {
+    key_code = fixed_mapping_key_code;
+  }
 
   // Register the event hot key.
   EventHotKeyRef hot_key_ref;
@@ -205,7 +270,8 @@ bool GlobalAcceleratorListenerMac::RegisterHotKey(
 void GlobalAcceleratorListenerMac::UnregisterHotKey(
     const ui::Accelerator& accelerator) {
   // Ensure this accelerator is already registered.
-  DCHECK(accelerator_ids_.find(accelerator) != accelerator_ids_.end());
+  CHECK(accelerator_ids_.find(accelerator) != accelerator_ids_.end(),
+        base::NotFatalUntil::M163);
   // Get the ref corresponding to this accelerator.
   KeyId key_id = accelerator_ids_[accelerator];
   EventHotKeyRef ref = id_hot_key_refs_[key_id];
@@ -217,7 +283,7 @@ void GlobalAcceleratorListenerMac::UnregisterHotKey(
 }
 
 void GlobalAcceleratorListenerMac::StartWatchingHotKeys() {
-  DCHECK(!event_handler_);
+  CHECK(!event_handler_, base::NotFatalUntil::M163);
   EventHandlerUPP hot_key_function = NewEventHandlerUPP(HotKeyHandler);
   EventTypeSpec event_type;
   event_type.eventClass = kEventClassKeyboard;
@@ -227,7 +293,7 @@ void GlobalAcceleratorListenerMac::StartWatchingHotKeys() {
 }
 
 void GlobalAcceleratorListenerMac::StopWatchingHotKeys() {
-  DCHECK(event_handler_);
+  CHECK(event_handler_, base::NotFatalUntil::M163);
   RemoveEventHandler(event_handler_);
   event_handler_ = nullptr;
 }

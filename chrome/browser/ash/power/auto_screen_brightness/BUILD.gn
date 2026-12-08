@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("auto_screen_brightness") {
@@ -48,21 +46,18 @@ static_library("auto_screen_brightness") {
     "utils.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//ash/constants",
     "//base",
-    "//chrome/browser/profiles:profile",
     "//chrome/common",
     "//chromeos/components/sensors",
     "//chromeos/components/sensors/mojom",
-    "//chromeos/crosapi/mojom",
     "//chromeos/dbus/power",
     "//chromeos/dbus/power:power_manager_proto",
     "//components/metrics",
     "//components/prefs",
     "//components/session_manager/core",
+    "//components/user_manager",
     "//content/public/browser",
     "//ui/events",
   ]

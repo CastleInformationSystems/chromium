@@ -66,7 +66,6 @@ namespace blink {
 
 class CompositorFilterOperations;
 class ComputedStyle;
-class FilterEffect;
 class FilterOperations;
 class HitTestResult;
 class HitTestingTransformState;
@@ -91,7 +90,6 @@ enum PaintLayerIteration {
       kNegativeZOrderChildren | kNormalFlowChildren | kPositiveZOrderChildren
 };
 
-// TODO(crbug.com/332933527): Support anchors-valid.
 // If the size of this enum changes, make sure to update the bits needed for
 // `invisible_for_position_visibility_`.
 enum class LayerPositionVisibility : uint8_t {
@@ -103,6 +101,8 @@ enum class LayerPositionVisibility : uint8_t {
   kChainedAnchorsVisible = 1 << 2,
   // no-overflow.
   kNoOverflow = 1 << 3,
+  // anchor-valid.
+  kAnchorValid = 1 << 4,
 };
 
 // PaintLayer is an old object that handles lots of unrelated operations.
@@ -211,24 +211,10 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
   bool IsSelfPaintingLayer() const { return is_self_painting_layer_; }
 
   bool IsTransparent() const {
-    return GetLayoutObject().StyleRef().HasOpacity() ||
-           GetLayoutObject().StyleRef().HasBlendMode() ||
+    return GetLayoutObject().Style().HasOpacity() ||
+           GetLayoutObject().Style().HasBlendMode() ||
            GetLayoutObject().HasMask();
   }
-
-  const PaintLayer* Root() const {
-    const PaintLayer* curr = this;
-    while (curr->Parent())
-      curr = curr->Parent();
-    return curr;
-  }
-
-  // This is the scroll offset that's actually used to display to the screen.
-  // It should only be used in paint/compositing type use cases (includes hit
-  // testing, intersection observer). Most other cases should use the unsnapped
-  // offset from LayoutBox (for layout) or the source offset from the
-  // ScrollableArea.
-  gfx::Vector2d PixelSnappedScrolledContentOffset() const;
 
   bool IsRootLayer() const { return is_root_layer_; }
 
@@ -262,6 +248,7 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
   bool HitTest(const HitTestLocation& location,
                HitTestResult&,
                const PhysicalRect& hit_test_area);
+  bool HitTestReplacedNormalFlowInline(HitTestResult&, const HitTestLocation&);
 
   using InlineEdge = LogicalStaticPosition::InlineEdge;
   using BlockEdge = LogicalStaticPosition::BlockEdge;
@@ -321,10 +308,11 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
 
   // If the input CompositorFilterOperation is not empty, it will be populated
   // only if |filter_on_effect_node_dirty_| is true or the reference box has
-  // changed. Otherwise it will be populated unconditionally.
-  // |filter_on_effect_node_dirty_| will be cleared.
+  // changed. Otherwise it will be populated unconditionally. Does not clear
+  // |filter_on_effect_node_dirty_| so all fragments see it; callers must call
+  // ClearFilterAndBackdropFilterOnEffectNodeDirty() after all fragments update.
   void UpdateCompositorFilterOperationsForFilter(
-      CompositorFilterOperations& operations);
+      CompositorFilterOperations& operations) const;
   void SetFilterOnEffectNodeDirty() { filter_on_effect_node_dirty_ = true; }
 
   // |backdrop_filter_bounds| represents the clipping bounds for the filtered
@@ -332,13 +320,19 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
   // containing EffectPaintPropertyNode. If the input CompositorFilterOperation
   // is not empty, it will be populated only if
   // |backdrop_filter_on_effect_node_dirty_| is true or the reference box has
-  // changed. Otherwise it will be populated unconditionally.
-  // |backdrop_filter_on_effect_node_dirty_| will be cleared.
+  // changed. Otherwise it will be populated unconditionally. Does not clear
+  // |backdrop_filter_on_effect_node_dirty_| so all fragments see it; callers
+  // must call ClearFilterAndBackdropFilterOnEffectNodeDirty() after all
+  // fragments update.
   void UpdateCompositorFilterOperationsForBackdropFilter(
       CompositorFilterOperations& operations,
-      SkPath& backdrop_filter_bounds);
+      SkPath& backdrop_filter_bounds) const;
   void SetBackdropFilterOnEffectNodeDirty() {
     backdrop_filter_on_effect_node_dirty_ = true;
+  }
+  void ClearFilterAndBackdropFilterOnEffectNodeDirty() {
+    filter_on_effect_node_dirty_ = false;
+    backdrop_filter_on_effect_node_dirty_ = false;
   }
 
   void SetIsUnderSVGHiddenContainer(bool value) {
@@ -455,6 +449,14 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
 
   void DidUpdateScrollsOverflow();
 
+  // Excludes this caption subtree from normal painting for Picture-in-Picture
+  // without removing it from layout. Caption painting can opt in with
+  // kPaintingPictureInPictureCaptions.
+  bool IsExcludedForPictureInPictureCaptions() const {
+    return is_excluded_for_picture_in_picture_captions_;
+  }
+  void SetIsExcludedForPictureInPictureCaptions(bool);
+
   bool SelfNeedsRepaint() const { return self_needs_repaint_; }
   // Whether any descendant in paint order (not including descendants across
   // paint-blocking display locks) has SelfNeedsRepaint().
@@ -522,6 +524,14 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
   // https://chromium.googlesource.com/chromium/src.git/+/main/third_party/blink/renderer/core/paint/README.md
   // for the definition of a replaced normal-flow stacking element.
   bool IsReplacedNormalFlowStackingContext() const;
+
+  // Returns true if this replaced normal-flow stacking context should be
+  // painted inline by its parent's content painter via
+  // PaintLayerForReplacedNormalFlowStackingContext rather than in
+  // PaintChildren. Floated and fragmented elements are excluded because
+  // they have their own paint phases or require PaintChildren's full
+  // fragment context.
+  bool ShouldPaintReplacedNormalFlowInline() const;
 
 #if DCHECK_IS_ON()
   bool LayerListMutationAllowed() const { return layer_list_mutation_allowed_; }
@@ -717,6 +727,8 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
   // overflow-only concept.
   unsigned is_self_painting_layer_ : 1;
 
+  unsigned is_excluded_for_picture_in_picture_captions_ : 1 = false;
+
   const unsigned is_root_layer_ : 1;
 
   unsigned has_visible_content_ : 1;
@@ -760,8 +772,8 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
 
   // These are set to true when filter style or filter resource changes,
   // indicating that we need to update the filter (or backdrop_filter) field of
-  // the effect paint property node. They are cleared when the effect paint
-  // property node is updated.
+  // the effect paint property node. They are cleared once all fragments have
+  // updated their paint properties.
   unsigned filter_on_effect_node_dirty_ : 1;
   unsigned backdrop_filter_on_effect_node_dirty_ : 1;
 
@@ -781,7 +793,7 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
   unsigned static_block_edge_ : 2;
   unsigned static_align_self_direction_ : 1;
 
-  unsigned invisible_for_position_visibility_ : 4 = 0;
+  unsigned invisible_for_position_visibility_ : 5 = 0;
   unsigned descendant_needs_check_position_visibility_ : 1 = false;
 
   unsigned has_view_transition_name_ : 1 = false;
@@ -823,6 +835,7 @@ class CORE_EXPORT PaintLayer : public GarbageCollected<PaintLayer>,
                            DescendantDependentFlagsStopsAtThrottledFrames);
   FRIEND_TEST_ALL_PREFIXES(PaintLayerTest,
                            PaintLayerTransformUpdatedOnStyleTransformAnimation);
+  FRIEND_TEST_ALL_PREFIXES(PaintLayerTest, PaintLayerCanvasTransformUpdated);
   FRIEND_TEST_ALL_PREFIXES(
       PaintLayerOverlapTest,
       FixedUnderTransformDoesNotExpandBoundingBoxForOverlap);

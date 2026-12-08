@@ -44,27 +44,32 @@ namespace blink {
 static const int kInvalidTrackIndex = -1;
 
 const AtomicString& TextTrack::SubtitlesKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, subtitles, ("subtitles"));
+  DEFINE_STATIC_LOCAL(const AtomicString, subtitles,
+                      (AtomicString::FromLiteral<"subtitles">()));
   return subtitles;
 }
 
 const AtomicString& TextTrack::CaptionsKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, captions, ("captions"));
+  DEFINE_STATIC_LOCAL(const AtomicString, captions,
+                      (AtomicString::FromLiteral<"captions">()));
   return captions;
 }
 
 const AtomicString& TextTrack::DescriptionsKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, descriptions, ("descriptions"));
+  DEFINE_STATIC_LOCAL(const AtomicString, descriptions,
+                      (AtomicString::FromLiteral<"descriptions">()));
   return descriptions;
 }
 
 const AtomicString& TextTrack::ChaptersKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, chapters, ("chapters"));
+  DEFINE_STATIC_LOCAL(const AtomicString, chapters,
+                      (AtomicString::FromLiteral<"chapters">()));
   return chapters;
 }
 
 const AtomicString& TextTrack::MetadataKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, metadata, ("metadata"));
+  DEFINE_STATIC_LOCAL(const AtomicString, metadata,
+                      (AtomicString::FromLiteral<"metadata">()));
   return metadata;
 }
 
@@ -103,11 +108,14 @@ bool TextTrack::IsValidKindKeyword(const String& value) {
 }
 
 void TextTrack::SetTrackList(TextTrackList* track_list) {
-  if (!track_list && GetCueTimeline() && cues_)
-    GetCueTimeline()->RemoveCues(this, cues_.Get());
+  CueTimeline* cue_timeline = !track_list ? GetCueTimeline() : nullptr;
 
   track_list_ = track_list;
   InvalidateTrackIndex();
+
+  if (cue_timeline && cues_) {
+    cue_timeline->RemoveCues(this, cues_.Get());
+  }
 }
 
 bool TextTrack::IsVisualKind() const {
@@ -115,15 +123,13 @@ bool TextTrack::IsVisualKind() const {
          kind() == V8TextTrackKind::Enum::kCaptions;
 }
 
-bool TextTrack::IsSpokenKind() const {
-  return kind() == V8TextTrackKind::Enum::kDescriptions;
-}
-
 void TextTrack::setMode(const V8TextTrackMode& mode) {
   // On setting, if the new value isn't equal to what the attribute would
   // currently return, the new value must be processed as follows ...
   if (mode_ == mode.AsEnum())
     return;
+
+  mode_ = mode.AsEnum();
 
   if (cues_ && GetCueTimeline()) {
     // If mode changes to disabled, remove this track's cues from the client
@@ -134,9 +140,10 @@ void TextTrack::setMode(const V8TextTrackMode& mode) {
       GetCueTimeline()->HideCues(this, cues_.Get());
   }
 
-  mode_ = mode.AsEnum();
-
-  if (mode != TextTrackMode::kDisabled && GetReadinessState() == kLoaded) {
+  // Recheck `mode_` in case synchronous script (e.g., blur/focusout during
+  // RemoveCues() or HideCues()) changed the track mode.
+  if (mode != TextTrackMode::kDisabled && mode_ == mode &&
+      GetReadinessState() == kLoaded) {
     if (cues_ && GetCueTimeline())
       GetCueTimeline()->AddCues(this, cues_.Get());
   }
@@ -164,17 +171,19 @@ void TextTrack::Reset() {
   if (!cues_)
     return;
 
-  if (GetCueTimeline())
-    GetCueTimeline()->RemoveCues(this, cues_.Get());
-
-  for (wtf_size_t i = 0; i < cues_->length(); ++i)
-    cues_->AnonymousIndexedGetter(i)->SetTrack(nullptr);
-
-  cues_->RemoveAll();
-  if (active_cues_)
-    active_cues_->RemoveAll();
-
   style_sheets_.clear();
+
+  CueList removed_cues(cues_->GetCueList());
+  for (TextTrackCue* cue : removed_cues) {
+    cue->SetTrack(nullptr);
+  }
+  cues_->RemoveAll();
+  if (active_cues_) {
+    active_cues_->RemoveAll();
+  }
+  if (GetCueTimeline()) {
+    GetCueTimeline()->RemoveCues(this, removed_cues);
+  }
 }
 
 void TextTrack::AddListOfCues(
@@ -197,14 +206,17 @@ TextTrackCueList* TextTrack::activeCues() {
   // order. Otherwise, it must return null. When an object is returned, the same
   // object must be returned each time.
   // http://www.whatwg.org/specs/web-apps/current-work/#dom-texttrack-activecues
-  if (!cues_ || mode_ == TextTrackMode::kDisabled)
+  if (mode_ == TextTrackMode::kDisabled) {
     return nullptr;
+  }
 
   if (!active_cues_) {
     active_cues_ = MakeGarbageCollected<TextTrackCueList>();
   }
 
-  cues_->CollectActiveCues(*active_cues_);
+  if (cues_) {
+    cues_->CollectActiveCues(*active_cues_);
+  }
   return active_cues_.Get();
 }
 
@@ -224,8 +236,11 @@ void TextTrack::addCue(TextTrackCue* cue) {
 
   // 3. If the given cue is in a text track list of cues, then remove cue
   // from that text track list of cues.
-  if (TextTrack* cue_track = cue->track())
+  // Loop in case removing the cue's display tree synchronously fires a
+  // blur/focusout event whose listener re-adds `cue` to a track.
+  while (TextTrack* cue_track = cue->track()) {
     cue_track->removeCue(cue, ASSERT_NO_EXCEPTION);
+  }
 
   // 4. Add cue to the method's TextTrack object's text track's text track list
   // of cues.
@@ -281,9 +296,12 @@ void TextTrack::removeCue(TextTrackCue* cue, ExceptionState& exception_state) {
 
 void TextTrack::CueWillChange(TextTrackCue* cue) {
   // The cue may need to be repositioned in the media element's interval tree,
-  // may need to be re-rendered, etc, so remove it before the modification...
-  if (GetCueTimeline())
-    GetCueTimeline()->RemoveCue(this, cue);
+  // may need to be re-rendered, etc, so detach it from the timeline before the
+  // modification, but defer display tree removal until CueDidChange() so
+  // synchronous blur/focusout events cannot observe the cue mid-mutation.
+  if (GetCueTimeline()) {
+    GetCueTimeline()->WillChangeCue(this, cue);
+  }
 }
 
 void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
@@ -297,11 +315,16 @@ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
 
   // Since a call to cueDidChange is always preceded by a call to
   // cueWillChange, the cue should no longer be active when we reach this
-  // point (since it was removed from the timeline in cueWillChange).
+  // point (since it was detached from the timeline in cueWillChange).
   DCHECK(!cue->IsActive());
 
-  if (mode_ == TextTrackMode::kDisabled)
+  // Removing the display tree may synchronously dispatch blur/focusout events
+  // whose listeners move the cue, mutate it, or disable the track.
+  cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
+  if (cue->track() != this || mode_ == TextTrackMode::kDisabled ||
+      cue->IsActive()) {
     return;
+  }
 
   // ... and add it back again if the track is enabled.
   if (GetCueTimeline())
@@ -323,20 +346,12 @@ void TextTrack::InvalidateTrackIndex() {
 }
 
 bool TextTrack::IsRendered() const {
-  if (features::IsTextBasedAudioDescriptionEnabled()) {
-    return mode_ == TextTrackMode::kShowing &&
-           (IsVisualKind() || IsSpokenKind());
-  }
   return mode_ == TextTrackMode::kShowing && IsVisualKind();
 }
 
 bool TextTrack::CanBeRendered() const {
   // A track can be displayed when it's of kind captions, subtitles, or
   // descriptions and hasn't failed to load.
-  if (features::IsTextBasedAudioDescriptionEnabled()) {
-    return GetReadinessState() != kFailedToLoad &&
-           (IsVisualKind() || IsSpokenKind());
-  }
   return GetReadinessState() != kFailedToLoad && IsVisualKind();
 }
 
@@ -351,9 +366,10 @@ TextTrackCueList* TextTrack::EnsureTextTrackCueList() {
 int TextTrack::TrackIndexRelativeToRenderedTracks() {
   DCHECK(track_list_);
 
-  if (rendered_track_index_ == kInvalidTrackIndex)
+  if (rendered_track_index_ == kInvalidTrackIndex) {
     rendered_track_index_ =
         track_list_->GetTrackIndexRelativeToRenderedTracks(this);
+  }
 
   return rendered_track_index_;
 }

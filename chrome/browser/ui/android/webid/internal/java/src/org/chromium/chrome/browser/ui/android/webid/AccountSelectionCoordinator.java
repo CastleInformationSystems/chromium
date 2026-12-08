@@ -7,9 +7,13 @@ package org.chromium.chrome.browser.ui.android.webid;
 import static androidx.browser.customtabs.CustomTabsIntent.COLOR_SCHEME_DARK;
 import static androidx.browser.customtabs.CustomTabsIntent.COLOR_SCHEME_LIGHT;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.provider.Browser;
 import android.view.LayoutInflater;
@@ -22,10 +26,15 @@ import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.chromium.base.Callback;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.task.PostTask;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.blink.mojom.RpContext;
 import org.chromium.blink.mojom.RpMode;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.LaunchIntentDispatcher;
 import org.chromium.chrome.browser.app.ChromeActivity;
@@ -34,12 +43,17 @@ import org.chromium.chrome.browser.ui.android.webid.data.Account;
 import org.chromium.chrome.browser.ui.android.webid.data.IdentityCredentialTokenError;
 import org.chromium.chrome.browser.ui.android.webid.data.IdentityProviderData;
 import org.chromium.chrome.browser.ui.android.webid.data.IdentityProviderMetadata;
+import org.chromium.chrome.browser.ui.android.webid.data.NativeAppRequestOptions;
 import org.chromium.chrome.browser.ui.android.webid.data.RelyingPartyData;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerItemDecoration;
+import org.chromium.chrome.browser.webid.DigitalAssetLinksVerifier;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.embedder_support.util.Origin;
 import org.chromium.content.webid.IdentityRequestDialogDismissReason;
 import org.chromium.content.webid.IdentityRequestDialogLinkType;
+import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.base.WindowAndroid.ActivityStateObserver;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
@@ -51,6 +65,8 @@ import org.chromium.ui.util.ColorUtils;
 import org.chromium.url.GURL;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,8 +75,35 @@ import java.util.Map;
  * Creates the AccountSelection component. AccountSelection uses a bottom sheet to let the user
  * select an account.
  */
+@NullMarked
 public class AccountSelectionCoordinator
         implements AccountSelectionComponent, ActivityStateObserver {
+    private static final String TAG = "AccountSelection";
+
+    // Intent protocol shared with native identity provider applications. These
+    // strings are a public cross-application contract: they are read by code
+    // outside Chrome, so their values must never change once shipped, and they
+    // are namespaced to avoid colliding with extras from other components.
+    public static final String ACTION_ACTIVE_MODE_VIEW = "org.w3.fedcm.ACTION_ACTIVE_MODE_VIEW";
+
+    // Request parameters, sent to the application. The IdP config URL is not
+    // among them; it is the Intent's data URI.
+    public static final String EXTRA_RP_ORIGIN = "org.w3.fedcm.RP_ORIGIN";
+    // URL-encoded id_assertion_endpoint request parameters (client_id, nonce,
+    // mode, fields, params, type, ...). This is byte-for-byte what Chrome would
+    // have POSTed to the IdP's id_assertion_endpoint, so the native and HTTP
+    // paths cannot drift as new request parameters are added.
+    public static final String EXTRA_ASSERTION_PARAMS = "org.w3.fedcm.ASSERTION_PARAMS";
+    public static final String EXTRA_LOGIN_HINT = "org.w3.fedcm.LOGIN_HINT";
+    public static final String EXTRA_DOMAIN_HINT = "org.w3.fedcm.DOMAIN_HINT";
+
+    // Response parameters, returned by the application. Exactly one of
+    // EXTRA_TOKEN or EXTRA_ERROR_CODE is expected; anything else is treated as
+    // a dismissal.
+    public static final String EXTRA_TOKEN = "org.w3.fedcm.TOKEN";
+    public static final String EXTRA_ERROR_CODE = "org.w3.fedcm.ERROR_CODE";
+    public static final String EXTRA_ERROR_URL = "org.w3.fedcm.ERROR_URL";
+
     private static final Map<Integer, WeakReference<AccountSelectionComponent.Delegate>>
             sFedCMDelegateMap = new HashMap<>();
 
@@ -75,20 +118,21 @@ public class AccountSelectionCoordinator
     private final AccountSelectionComponent.Delegate mDelegate;
     private final AccountSelectionMediator mMediator;
     private final RecyclerView mSheetItemListView;
-    private WeakReference<AccountSelectionComponent> mPopupComponent;
-    private WeakReference<AccountSelectionComponent.Delegate> mOpenerDelegate;
+    private @Nullable WeakReference<AccountSelectionComponent> mPopupComponent;
+    private @Nullable WeakReference<AccountSelectionComponent.Delegate> mOpenerDelegate;
 
     public AccountSelectionCoordinator(
             Tab tab,
             WindowAndroid windowAndroid,
             BottomSheetController sheetController,
             @RpMode.EnumType int rpMode,
+            boolean canShowUi,
             AccountSelectionComponent.Delegate delegate) {
         mTab = tab;
         mBottomSheetController = sheetController;
         mWindowAndroid = windowAndroid;
         mDelegate = delegate;
-        Context context = mWindowAndroid.getContext().get();
+        Context context = assertNonNull(mWindowAndroid.getContext().get());
 
         PropertyModel model =
                 new PropertyModel.Builder(AccountSelectionProperties.ItemProperties.ALL_KEYS)
@@ -124,7 +168,8 @@ public class AccountSelectionCoordinator
                         avatarSize,
                         rpMode,
                         context,
-                        windowAndroid.getModalDialogManager());
+                        assertNonNull(windowAndroid.getModalDialogManager()),
+                        canShowUi);
 
         // If this object is corresponding to the custom tab opened by showModalDialog, this
         // is the first chance to associate it with the opener, so do so now.
@@ -166,22 +211,22 @@ public class AccountSelectionCoordinator
         SimpleRecyclerViewAdapter adapter = new SimpleRecyclerViewAdapter(sheetItems);
         adapter.registerType(
                 AccountSelectionProperties.ITEM_TYPE_ACCOUNT,
-                new LayoutViewBuilder(
+                new LayoutViewBuilder<>(
                         rpMode == RpMode.ACTIVE
                                 ? R.layout.account_selection_active_mode_account_item
                                 : R.layout.account_selection_account_item),
                 AccountSelectionViewBinder::bindAccountView);
         adapter.registerType(
                 AccountSelectionProperties.ITEM_TYPE_LOGIN,
-                new LayoutViewBuilder(
+                new LayoutViewBuilder<>(
                         rpMode == RpMode.ACTIVE
                                 ? R.layout.account_selection_active_mode_add_account_row_item
                                 : R.layout.account_selection_add_account_row_item),
                 AccountSelectionViewBinder::bindLoginButtonView);
         adapter.registerType(
                 AccountSelectionProperties.ITEM_TYPE_SEPARATOR,
-                new LayoutViewBuilder(R.layout.account_selection_login_buttons_start_separator),
-                (unusedModel, unusedView, unusedKey) -> {});
+                new LayoutViewBuilder<>(R.layout.account_selection_login_buttons_start_separator),
+                (_, _, _) -> {});
         sheetItemListView.setAdapter(adapter);
 
         return contentView;
@@ -234,16 +279,21 @@ public class AccountSelectionCoordinator
 
     @Override
     public void close() {
+        mMediator.close();
+        // If this is the opener (not the popup), we only need to close the mediator.
         if (mOpenerDelegate == null) {
-            // Close the bottom sheet.
-            mMediator.close();
             return;
         }
-        // This is the popup.
+        // This is the popup, so we also need to finish the CCT activity.
         Activity activity = mWindowAndroid.getActivity().get();
         if (activity != null) {
             activity.finish();
         }
+    }
+
+    @Override
+    public void setCanShowUi(boolean canShowUi) {
+        mMediator.setCanShowUi(canShowUi);
     }
 
     @Override
@@ -253,7 +303,7 @@ public class AccountSelectionCoordinator
     }
 
     @Override
-    public String getSubtitle() {
+    public @Nullable String getSubtitle() {
         TextView subtitle = mBottomSheetContent.getContentView().findViewById(R.id.header_subtitle);
         if (subtitle == null || subtitle.getText().length() == 0) return null;
         return String.valueOf(subtitle.getText());
@@ -261,13 +311,40 @@ public class AccountSelectionCoordinator
 
     @Override
     public void showUrl(@IdentityRequestDialogLinkType int linkType, GURL url) {
-        Context context = mWindowAndroid.getContext().get();
+        Context context = assertNonNull(mWindowAndroid.getContext().get());
         mMediator.showUrl(context, linkType, url);
     }
 
     @Override
-    public WebContents showModalDialog(GURL url) {
+    public @Nullable WebContents showModalDialog(GURL url) {
+        if (ContentFeatureMap.isEnabled(ContentFeatures.FED_CM_NATIVE_ID_PS)) {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.setDataAndType(Uri.parse(url.getSpec()), "application/web-identity+json");
+            findVerifiedApp(
+                    intent,
+                    url,
+                    appPackage -> {
+                        if (appPackage == null) {
+                            launchCct(url);
+                            return;
+                        }
+                        launchNativeApp(appPackage, url);
+                    });
+            return null;
+        }
+
+        launchCct(url);
+        // CCT is opened asynchronously, and we do not have the WebContents for it yet.
+        return null;
+    }
+
+    private void launchCct(GURL url) {
         Context context = mWindowAndroid.getContext().get();
+        if (context == null) {
+            return;
+        }
+
         CustomTabsIntent customTabIntent =
                 new CustomTabsIntent.Builder()
                         .setShowTitle(true)
@@ -294,8 +371,6 @@ public class AccountSelectionCoordinator
         mWindowAndroid.addActivityStateObserver(this);
         context.startActivity(intent);
         mMediator.onModalDialogOpened();
-        // CCT is opened asynchronously, and we do not have the WebContents for it yet.
-        return null;
     }
 
     @Override
@@ -317,12 +392,12 @@ public class AccountSelectionCoordinator
     }
 
     @Override
-    public WebContents getWebContents() {
+    public @Nullable WebContents getWebContents() {
         return mTab.getWebContents();
     }
 
     @Override
-    public WebContents getRpWebContents() {
+    public @Nullable WebContents getRpWebContents() {
         if (mOpenerDelegate == null || mOpenerDelegate.get() == null) {
             return null;
         }
@@ -359,6 +434,198 @@ public class AccountSelectionCoordinator
     @VisibleForTesting
     AccountSelectionMediator getMediator() {
         return mMediator;
+    }
+
+    /**
+     * Finds an installed app package that handles {@code queryIntent} and is verified via Digital
+     * Asset Links for {@code url}'s origin.
+     */
+    private void findVerifiedApp(
+            Intent queryIntent, GURL url, Callback<@Nullable String> callback) {
+        List<String> packages = getNativeAppPackages(queryIntent);
+        if (packages.isEmpty()) {
+            callback.onResult(null);
+            return;
+        }
+        Origin origin = Origin.create(url.getSpec());
+        if (origin == null) {
+            callback.onResult(null);
+            return;
+        }
+        findVerifiedPackage(packages, origin, callback);
+    }
+
+    /**
+     * Returns, via {@code callback}, the first of {@code packages} that is verified via Digital
+     * Asset Links for {@code origin}, or null if none is. Note that the callback may run
+     * synchronously, e.g. when the relationship is allowlisted or no request could be sent.
+     */
+    private static void findVerifiedPackage(
+            List<String> packages, Origin origin, Callback<@Nullable String> callback) {
+        DigitalAssetLinksVerifier.checkPackages(
+                packages,
+                origin,
+                index -> callback.onResult(index != -1 ? packages.get(index) : null));
+    }
+
+    private List<String> getNativeAppPackages(Intent intent) {
+        Context context = mWindowAndroid.getContext().get();
+        if (context == null) {
+            return Collections.emptyList();
+        }
+
+        PackageManager pm = context.getPackageManager();
+        List<ResolveInfo> resolveInfos = pm.queryIntentActivities(intent, 0);
+        if (resolveInfos == null || resolveInfos.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<String> targetPackages = new ArrayList<>();
+        for (ResolveInfo info : resolveInfos) {
+            targetPackages.add(info.activityInfo.packageName);
+        }
+
+        return targetPackages;
+    }
+
+    private void launchNativeApp(String packageName, GURL url) {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        intent.setDataAndType(Uri.parse(url.getSpec()), "application/web-identity+json");
+        intent.setPackage(packageName);
+        boolean launched = mWindowAndroid.showIntent(intent, new NativeAppIntentCallback(), null);
+        if (launched) {
+            mMediator.onModalDialogOpened();
+        } else {
+            launchCct(url);
+        }
+    }
+
+    private class NativeAppIntentCallback implements WindowAndroid.IntentCallback {
+        public NativeAppIntentCallback() {}
+
+        @Override
+        public void onIntentCompleted(int resultCode, @Nullable Intent data) {
+            String token = null;
+            if (data != null) {
+                token = IntentUtils.safeGetStringExtra(data, EXTRA_TOKEN);
+            }
+            if (resultCode == Activity.RESULT_OK) {
+                if (token != null) {
+                    mDelegate.onNativeAppResult(token);
+                } else {
+                    mDelegate.onNativeAppLoginFinished();
+                }
+            } else {
+                mMediator.onDismissed(IdentityRequestDialogDismissReason.OTHER);
+            }
+            mMediator.onModalDialogClosed();
+        }
+    }
+
+    @Override
+    public boolean showNativeAppUi(NativeAppRequestOptions requestOptions) {
+        if (!ContentFeatureMap.isEnabled(ContentFeatures.FED_CM_NATIVE_ID_PS)) {
+            return false;
+        }
+        // Launching a native application is a UI surface just like the bottom
+        // sheet, so it is subject to the same suppression. In particular it must
+        // not happen while an AI agent is driving the tab, since the user is not
+        // necessarily present to interact with the application.
+        if (!mMediator.canShowUi()) {
+            return false;
+        }
+        GURL idpConfigUrl = requestOptions.getConfigUrl();
+        Intent intent = new Intent(ACTION_ACTIVE_MODE_VIEW);
+        intent.addCategory(Intent.CATEGORY_DEFAULT);
+        intent.setData(Uri.parse(idpConfigUrl.getSpec()));
+
+        // The return value is a contract with the native caller: true means the
+        // UI is showing and the request is still alive. Dismissing reaches
+        // native code that destroys the request (and its dialog controller),
+        // so this method must never dismiss before it returns. When there is
+        // nothing to hand off to, say so through the return value instead.
+        List<String> packages = getNativeAppPackages(intent);
+        Origin origin = Origin.create(idpConfigUrl.getSpec());
+        if (packages.isEmpty() || origin == null) {
+            return false;
+        }
+
+        // Digital Asset Links verification is usually asynchronous but can
+        // complete synchronously (e.g. allowlisted or overridden relationships,
+        // or when no request could be sent). Always defer the outcome, which
+        // may dismiss, until after this method has returned.
+        findVerifiedPackage(
+                packages,
+                origin,
+                appPackage ->
+                        PostTask.postTask(
+                                TaskTraits.UI_DEFAULT,
+                                () -> onNativeAppUiPackageVerified(appPackage, requestOptions)));
+        return true;
+    }
+
+    private void onNativeAppUiPackageVerified(
+            @Nullable String appPackage, NativeAppRequestOptions requestOptions) {
+        // The request may have been dismissed or torn down while verification
+        // was in flight. Launching an application at that point would put UI in
+        // front of the user for a request that no longer exists, and nothing
+        // would consume its result.
+        if (mMediator.wasDismissed()) {
+            return;
+        }
+        if (appPackage == null) {
+            mMediator.onDismissed(IdentityRequestDialogDismissReason.OTHER);
+            return;
+        }
+        launchNativeAppUi(appPackage, requestOptions);
+    }
+
+    private void launchNativeAppUi(String packageName, NativeAppRequestOptions requestOptions) {
+        GURL idpConfigUrl = requestOptions.getConfigUrl();
+        Intent intent = new Intent(ACTION_ACTIVE_MODE_VIEW);
+        intent.addCategory(Intent.CATEGORY_DEFAULT);
+        intent.setData(Uri.parse(idpConfigUrl.getSpec()));
+        intent.setPackage(packageName);
+        intent.putExtra(EXTRA_RP_ORIGIN, requestOptions.getRpOrigin());
+        intent.putExtra(EXTRA_ASSERTION_PARAMS, requestOptions.getAssertionParams());
+
+        String loginHint = requestOptions.getLoginHint();
+        if (!loginHint.isEmpty()) {
+            intent.putExtra(EXTRA_LOGIN_HINT, loginHint);
+        }
+        String domainHint = requestOptions.getDomainHint();
+        if (!domainHint.isEmpty()) {
+            intent.putExtra(EXTRA_DOMAIN_HINT, domainHint);
+        }
+
+        boolean launched = mWindowAndroid.showIntent(intent, new NativeAppUiIntentCallback(), null);
+        if (!launched) {
+            mMediator.onDismissed(IdentityRequestDialogDismissReason.OTHER);
+        }
+    }
+
+    private class NativeAppUiIntentCallback implements WindowAndroid.IntentCallback {
+        public NativeAppUiIntentCallback() {}
+
+        @Override
+        public void onIntentCompleted(int resultCode, @Nullable Intent data) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                String token = IntentUtils.safeGetStringExtra(data, EXTRA_TOKEN);
+                if (token != null) {
+                    mDelegate.onNativeAppResult(token);
+                    return;
+                }
+                String errorCode = IntentUtils.safeGetStringExtra(data, EXTRA_ERROR_CODE);
+                String errorUrl = IntentUtils.safeGetStringExtra(data, EXTRA_ERROR_URL);
+                if (errorCode != null) {
+                    GURL url = errorUrl != null ? new GURL(errorUrl) : GURL.emptyGURL();
+                    mDelegate.onNativeAppError(new IdentityCredentialTokenError(errorCode, url));
+                    return;
+                }
+            }
+            mMediator.onDismissed(IdentityRequestDialogDismissReason.OTHER);
+        }
     }
 
     private int getFedCmId() {

@@ -11,9 +11,9 @@
 #include <list>
 #include <memory>
 #include <optional>
-#include <variant>
 #include <vector>
 
+#include "base/android/device_info.h"
 #include "base/barrier_callback.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
@@ -24,27 +24,35 @@
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_runner.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "chrome/browser/password_manager/android/password_manager_lifecycle_helper_impl.h"
 #include "chrome/browser/password_manager/android/password_store_android_backend_api_error_codes.h"
 #include "chrome/browser/password_manager/android/password_store_android_backend_bridge_helper.h"
 #include "chrome/browser/password_manager/android/password_store_android_backend_dispatcher_bridge.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/autofill/core/common/autofill_regexes.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/android_backend_error.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_metrics_recorder.h"
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
 #include "components/password_manager/core/browser/password_store/psl_matching_helper.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
+#include "components/password_manager/core/browser/sync/password_proto_utils.h"
+#include "components/sync/base/deletion_origin.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
+#include "components/sync/protocol/deletion_origin.pb.h"
 #include "components/sync/service/sync_service.h"
+#include "components/version_info/version_info.h"
 
 namespace password_manager {
 
@@ -133,30 +141,34 @@ bool MatchesIncludedPSLAndFederation(const PasswordForm& retrieved_login,
   return false;
 }
 
-void ValidateSignonRealm(const PasswordFormDigest& form_digest_to_match,
-                         bool include_psl,
-                         LoginsOrErrorReply callback,
-                         LoginsResultOrError logins_or_error) {
-  if (std::holds_alternative<PasswordStoreBackendError>(logins_or_error)) {
+void ValidateSignonRealm(
+    const PasswordFormDigest& form_digest_to_match,
+    bool include_psl,
+    LoginsOrErrorReply callback,
+    base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+        logins_or_error) {
+  if (!logins_or_error) {
     std::move(callback).Run(std::move(logins_or_error));
     return;
   }
-  std::erase_if(std::get<LoginsResult>(logins_or_error),
+  std::erase_if(*logins_or_error,
                 [&form_digest_to_match, include_psl](const auto& form) {
                   return !MatchesIncludedPSLAndFederation(
-                      form, form_digest_to_match, include_psl);
+                      ToPasswordForm(form), form_digest_to_match, include_psl);
                 });
   std::move(callback).Run(std::move(logins_or_error));
 }
 
-void ProcessGroupedLoginsAndReply(const PasswordFormDigest& form_digest,
-                                  LoginsOrErrorReply callback,
-                                  LoginsResultOrError logins_or_error) {
-  if (std::holds_alternative<PasswordStoreBackendError>(logins_or_error)) {
+void ProcessGroupedLoginsAndReply(
+    const PasswordFormDigest& form_digest,
+    LoginsOrErrorReply callback,
+    base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+        logins_or_error) {
+  if (!logins_or_error) {
     std::move(callback).Run(std::move(logins_or_error));
     return;
   }
-  for (auto& form : std::get<LoginsResult>(logins_or_error)) {
+  for (auto& form : *logins_or_error) {
     switch (GetMatchResult(form, form_digest)) {
       case MatchResult::NO_MATCH:
         // If it's not PSL nor exact match it has to be affiliated or grouped.
@@ -166,13 +178,13 @@ void ProcessGroupedLoginsAndReply(const PasswordFormDigest& form_digest,
       case MatchResult::FEDERATED_MATCH:
         // Rewrite match type completely for exact matches so it won't be
         // confused as other types.
-        form.match_type = PasswordForm::MatchType::kExact;
+        form.match_type = affiliations::MatchType::kExact;
         break;
       case MatchResult::PSL_MATCH:
       case MatchResult::FEDERATED_PSL_MATCH:
         // PSL match is only possible if form was marked as grouped match.
         CHECK(form.match_type.has_value());
-        form.match_type |= PasswordForm::MatchType::kPSL;
+        form.match_type |= affiliations::MatchType::kPSL;
         break;
     }
   }
@@ -180,15 +192,17 @@ void ProcessGroupedLoginsAndReply(const PasswordFormDigest& form_digest,
   std::move(callback).Run(std::move(logins_or_error));
 }
 
-LoginsResultOrError JoinRetrievedLoginsOrError(
-    std::vector<LoginsResultOrError> results) {
-  LoginsResult joined_logins;
+base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+JoinRetrievedLoginsOrError(
+    std::vector<base::expected<std::vector<StoredCredential>,
+                               PasswordStoreBackendError>> results) {
+  std::vector<StoredCredential> joined_logins;
   for (auto& result : results) {
     // If one of retrievals ended with an error, pass on the error.
-    if (std::holds_alternative<PasswordStoreBackendError>(result)) {
-      return std::move(std::get<PasswordStoreBackendError>(result));
+    if (!result) {
+      return base::unexpected(std::move(result).error());
     }
-    LoginsResult logins = std::move(std::get<LoginsResult>(result));
+    std::vector<StoredCredential> logins = std::move(*result);
     std::move(logins.begin(), logins.end(), std::back_inserter(joined_logins));
   }
   return joined_logins;
@@ -371,6 +385,21 @@ ActionableError GetLastErrorForOperation(
              : BackendErrorToActionableError(reported_error.type);
 }
 
+bool ShouldSendDeletionOrigin() {
+  if (!base::FeatureList::IsEnabled(
+          features::kPassDeletionOriginToAndroidBackend)) {
+    return false;
+  }
+
+  std::string gms_version_str = base::android::device_info::gms_version_code();
+  int gms_version = 0;
+  if (!base::StringToInt(gms_version_str, &gms_version)) {
+    return false;
+  }
+
+  return gms_version >= features::kPassDeletionOriginMinGmsVersion.Get();
+}
+
 }  // namespace
 
 PasswordStoreAndroidBackend::PasswordStoreAndroidBackend(
@@ -378,7 +407,7 @@ PasswordStoreAndroidBackend::PasswordStoreAndroidBackend(
     std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper)
     : lifecycle_helper_(std::move(lifecycle_helper)),
       bridge_helper_(std::move(bridge_helper)) {
-  DCHECK(bridge_helper_);
+  CHECK(bridge_helper_, base::NotFatalUntil::M161);
   bridge_helper_->SetConsumer(weak_ptr_factory_.GetWeakPtr());
 }
 
@@ -450,14 +479,14 @@ void PasswordStoreAndroidBackend::GetLoginsInternal(
 
 void PasswordStoreAndroidBackend::AddLoginInternal(
     std::string account,
-    const PasswordForm& form,
+    StoredCredential credential,
     PasswordChangesOrErrorReply callback) {
-  PasswordForm sanitized_form = form;
-  if (sanitized_form.blocked_by_user) {
-    sanitized_form.username_value.clear();
-    sanitized_form.password_value.clear();
+  if (credential.blocked_by_user) {
+    credential.username_value.clear();
+    credential.password_value = password_manager::PasswordString();
   }
-  JobId job_id = bridge_helper_->AddLogin(sanitized_form, std::move(account));
+  JobId job_id =
+      bridge_helper_->AddLogin(std::move(credential), std::move(account));
   QueueNewJob(job_id, std::move(callback), MethodName("AddLoginAsync"),
               PasswordStoreOperation::kAddLoginAsync,
               /*delay=*/base::Seconds(0));
@@ -465,15 +494,14 @@ void PasswordStoreAndroidBackend::AddLoginInternal(
 
 void PasswordStoreAndroidBackend::UpdateLoginInternal(
     std::string account,
-    const PasswordForm& form,
+    StoredCredential credential,
     PasswordChangesOrErrorReply callback) {
-  PasswordForm sanitized_form = form;
-  if (sanitized_form.blocked_by_user) {
-    sanitized_form.username_value.clear();
-    sanitized_form.password_value.clear();
+  if (credential.blocked_by_user) {
+    credential.username_value.clear();
+    credential.password_value = password_manager::PasswordString();
   }
   JobId job_id =
-      bridge_helper_->UpdateLogin(sanitized_form, std::move(account));
+      bridge_helper_->UpdateLogin(std::move(credential), std::move(account));
   QueueNewJob(job_id, std::move(callback), MethodName("UpdateLoginAsync"),
               PasswordStoreOperation::kUpdateLoginAsync,
               /*delay=*/base::Seconds(0));
@@ -481,9 +509,22 @@ void PasswordStoreAndroidBackend::UpdateLoginInternal(
 
 void PasswordStoreAndroidBackend::RemoveLoginInternal(
     std::string account,
-    const PasswordForm& form,
+    StoredCredential credential,
+    const base::Location& location,
     PasswordChangesOrErrorReply callback) {
-  JobId job_id = bridge_helper_->RemoveLogin(form, std::move(account));
+  JobId job_id;
+  if (ShouldSendDeletionOrigin()) {
+    syncer::DeletionOrigin origin =
+        syncer::DeletionOrigin::FromLocation(location);
+    sync_pb::DeletionOrigin deletion_origin_pb =
+        origin.ToProto(version_info::GetVersionNumber());
+    job_id =
+        bridge_helper_->RemoveLogin(std::move(credential), std::move(account),
+                                    std::move(deletion_origin_pb));
+  } else {
+    job_id =
+        bridge_helper_->RemoveLogin(std::move(credential), std::move(account));
+  }
   QueueNewJob(job_id, std::move(callback), MethodName("RemoveLoginAsync"),
               PasswordStoreOperation::kRemoveLoginAsync,
               /*delay=*/base::Seconds(0));
@@ -495,7 +536,7 @@ void PasswordStoreAndroidBackend::FillMatchingLoginsInternal(
     bool include_psl,
     const std::vector<PasswordFormDigest>& forms) {
   if (forms.empty()) {
-    std::move(callback).Run(LoginsResult());
+    std::move(callback).Run(std::vector<StoredCredential>());
     return;
   }
 
@@ -507,7 +548,8 @@ void PasswordStoreAndroidBackend::FillMatchingLoginsInternal(
 
   // Create a barrier callback that aggregates results of a multiple
   // calls to GetLoginsInternal.
-  auto barrier_callback = base::BarrierCallback<LoginsResultOrError>(
+  auto barrier_callback = base::BarrierCallback<
+      base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>>(
       forms.size(), base::BindOnce(&JoinRetrievedLoginsOrError)
                         .Then(std::move(record_metrics_and_reply)));
 
@@ -539,6 +581,7 @@ void PasswordStoreAndroidBackend::GetGroupedMatchingLoginsInternal(
 
 void PasswordStoreAndroidBackend::RemoveLoginsCreatedBetweenInternal(
     std::string account,
+    const base::Location& location,
     base::Time delete_begin,
     base::Time delete_end,
     PasswordChangesOrErrorReply callback) {
@@ -551,7 +594,7 @@ void PasswordStoreAndroidBackend::RemoveLoginsCreatedBetweenInternal(
   GetAllLoginsInternal(
       account,
       base::BindOnce(&PasswordStoreAndroidBackend::FilterAndRemoveLogins,
-                     weak_ptr_factory_.GetWeakPtr(), account,
+                     weak_ptr_factory_.GetWeakPtr(), account, location,
                      // Include all urls.
                      base::BindRepeating([](const GURL&) { return true; }),
                      delete_begin, delete_end,
@@ -568,7 +611,9 @@ void PasswordStoreAndroidBackend::DisableAutoSignInForOriginsInternal(
   PasswordChangesOrErrorReply record_metrics_and_run_completion =
       base::BindOnce(
           [](PasswordStoreBackendMetricsRecorder metrics_recorder,
-             base::OnceClosure completion, PasswordChangesOrError changes) {
+             base::OnceClosure completion,
+             base::expected<std::optional<PasswordStoreChangeList>,
+                            PasswordStoreBackendError> changes) {
             // Errors are not recorded at the moment.
             // TODO(crbug.com/40208332): Implement error handling,
             // when actual store changes will be received from the store.
@@ -601,14 +646,14 @@ void PasswordStoreAndroidBackend::ClearAllTasksAndReplyWithReason(
       main_task_runner_->PostTask(
           FROM_HERE,
           base::BindOnce(std::move(job_reply).Get<LoginsOrErrorReply>(),
-                         reply_error));
+                         base::unexpected(reply_error)));
 
     } else if (job_reply.Holds<PasswordChangesOrErrorReply>()) {
       main_task_runner_->PostTask(
           FROM_HERE,
           base::BindOnce(
               std::move(job_reply).Get<PasswordChangesOrErrorReply>(),
-              reply_error));
+              base::unexpected(reply_error)));
     }
   }
   request_for_job_.clear();
@@ -617,8 +662,9 @@ void PasswordStoreAndroidBackend::ClearAllTasksAndReplyWithReason(
   for (const auto& [id, retry_wrapper] : scheduled_retries_) {
     LoginsOrErrorReply reply_callback =
         retry_wrapper->GetReplyCallbackAndCancel();
-    main_task_runner_->PostTask(
-        FROM_HERE, base::BindOnce(std::move(reply_callback), reply_error));
+    main_task_runner_->PostTask(FROM_HERE,
+                                base::BindOnce(std::move(reply_callback),
+                                               base::unexpected(reply_error)));
   }
   scheduled_retries_.clear();
 }
@@ -764,7 +810,7 @@ void PasswordStoreAndroidBackend::CleanupRetryAfterRun(
 
 void PasswordStoreAndroidBackend::OnCompleteWithLogins(
     JobId job_id,
-    std::vector<PasswordForm> passwords) {
+    std::vector<StoredCredential> passwords) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
   std::optional<JobReturnHandler> reply = GetAndEraseJob(job_id);
   if (!reply.has_value()) {
@@ -773,27 +819,29 @@ void PasswordStoreAndroidBackend::OnCompleteWithLogins(
 
   last_error_ = ActionableError::kNoError;
   reply->RecordMetrics(/*error=*/std::nullopt);
-  DCHECK(reply->Holds<LoginsOrErrorReply>());
+  CHECK(reply->Holds<LoginsOrErrorReply>(), base::NotFatalUntil::M161);
+
   main_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(std::move(*reply).Get<LoginsOrErrorReply>(),
                                 std::move(passwords)));
 }
 
-void PasswordStoreAndroidBackend::OnLoginsChanged(JobId job_id,
-                                                  PasswordChanges changes) {
+void PasswordStoreAndroidBackend::OnLoginsChanged(
+    JobId job_id,
+    std::optional<PasswordStoreChangeList> changes) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
   std::optional<JobReturnHandler> reply = GetAndEraseJob(job_id);
   if (!reply.has_value()) {
     return;  // Task cleaned up after returning from background.
   }
   reply->RecordMetrics(/*error=*/std::nullopt);
-  DCHECK(reply->Holds<PasswordChangesOrErrorReply>());
+  CHECK(reply->Holds<PasswordChangesOrErrorReply>(), base::NotFatalUntil::M161);
 
   last_error_ = ActionableError::kNoError;
   main_task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(std::move(*reply).Get<PasswordChangesOrErrorReply>(),
-                     changes));
+                     std::move(changes)));
 }
 
 void PasswordStoreAndroidBackend::OnError(JobId job_id,
@@ -811,7 +859,8 @@ void PasswordStoreAndroidBackend::OnError(JobId job_id,
       PasswordStoreBackendErrorType::kUncategorized);
 
   if (error.api_error_code.has_value()) {
-    DCHECK_EQ(AndroidBackendErrorType::kExternalError, error.type);
+    CHECK_EQ(AndroidBackendErrorType::kExternalError, error.type,
+             base::NotFatalUntil::M161);
     int api_error = error.api_error_code.value();
     reported_error.android_backend_api_error = api_error;
     auto api_error_code = static_cast<AndroidBackendAPIErrorCode>(api_error);
@@ -836,15 +885,15 @@ void PasswordStoreAndroidBackend::OnError(JobId job_id,
   if (reply->Holds<LoginsOrErrorReply>()) {
     main_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(std::move(*reply).Get<LoginsOrErrorReply>(),
-                                  std::move(reported_error)));
+                                  base::unexpected(std::move(reported_error))));
     return;
   }
   if (reply->Holds<PasswordChangesOrErrorReply>()) {
-    // Run callback with empty resulting changelist.
+    // Forward the error to the write callback.
     main_task_runner_->PostTask(
         FROM_HERE,
         base::BindOnce(std::move(*reply).Get<PasswordChangesOrErrorReply>(),
-                       std::move(reported_error)));
+                       base::unexpected(std::move(reported_error))));
   }
 }
 
@@ -877,38 +926,41 @@ PasswordStoreAndroidBackend::GetAndEraseJob(JobId job_id) {
 
 void PasswordStoreAndroidBackend::FilterAndRemoveLogins(
     std::string account,
+    const base::Location& location,
     const base::RepeatingCallback<bool(const GURL&)>& url_filter,
     base::Time delete_begin,
     base::Time delete_end,
     PasswordChangesOrErrorReply reply,
-    LoginsResultOrError result) {
-  if (std::holds_alternative<PasswordStoreBackendError>(result)) {
-    std::move(reply).Run(
-        std::move(std::get<PasswordStoreBackendError>(result)));
+    base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+        result) {
+  if (!result) {
+    std::move(reply).Run(base::unexpected(std::move(result).error()));
     return;
   }
 
-  LoginsResult logins = std::move(std::get<LoginsResult>(result));
+  std::vector<StoredCredential> logins = std::move(*result);
   std::vector<PasswordForm> logins_to_remove;
   for (auto& login : logins) {
     if (login.date_created >= delete_begin && login.date_created < delete_end &&
         url_filter.Run(login.url)) {
-      logins_to_remove.push_back(std::move(login));
+      logins_to_remove.push_back(ToPasswordForm(std::move(login)));
     }
   }
 
   // Create a barrier callback that aggregates results of a multiple
   // calls to RemoveLoginAsync.
-  auto barrier_callback = base::BarrierCallback<PasswordChangesOrError>(
+  auto barrier_callback = base::BarrierCallback<base::expected<
+      std::optional<PasswordStoreChangeList>, PasswordStoreBackendError>>(
       logins_to_remove.size(),
       base::BindOnce(&JoinPasswordStoreChanges).Then(std::move(reply)));
 
   // Create and run the callback chain that removes the logins.
   base::OnceClosure callbacks_chain = base::DoNothing();
-  for (const auto& login : logins_to_remove) {
+  for (auto& login : logins_to_remove) {
     callbacks_chain = base::BindOnce(
         &PasswordStoreAndroidBackend::RemoveLoginInternal,
-        weak_ptr_factory_.GetWeakPtr(), account, std::move(login),
+        weak_ptr_factory_.GetWeakPtr(), account,
+        FromPasswordForm(std::move(login)), location,
         base::BindOnce(barrier_callback).Then(std::move(callbacks_chain)));
   }
   std::move(callbacks_chain).Run();
@@ -918,24 +970,25 @@ void PasswordStoreAndroidBackend::FilterAndDisableAutoSignIn(
     std::string account,
     const base::RepeatingCallback<bool(const GURL&)>& origin_filter,
     PasswordChangesOrErrorReply completion,
-    LoginsResultOrError result) {
-  if (std::holds_alternative<PasswordStoreBackendError>(result)) {
-    std::move(completion)
-        .Run(std::move(std::get<PasswordStoreBackendError>(result)));
+    base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+        result) {
+  if (!result) {
+    std::move(completion).Run(base::unexpected(std::move(result).error()));
     return;
   }
 
-  LoginsResult logins = std::move(std::get<LoginsResult>(result));
+  std::vector<StoredCredential> logins = std::move(*result);
   std::vector<PasswordForm> logins_to_update;
   for (auto& login : logins) {
     // Update login if it matches |origin_filer| and has autosignin enabled.
     if (origin_filter.Run(login.url) && !login.skip_zero_click) {
-      logins_to_update.push_back(std::move(login));
+      logins_to_update.push_back(ToPasswordForm(std::move(login)));
       logins_to_update.back().skip_zero_click = true;
     }
   }
 
-  auto barrier_callback = base::BarrierCallback<PasswordChangesOrError>(
+  auto barrier_callback = base::BarrierCallback<base::expected<
+      std::optional<PasswordStoreChangeList>, PasswordStoreBackendError>>(
       logins_to_update.size(),
       base::BindOnce(&JoinPasswordStoreChanges).Then(std::move(completion)));
 
@@ -944,7 +997,8 @@ void PasswordStoreAndroidBackend::FilterAndDisableAutoSignIn(
   for (PasswordForm& login : logins_to_update) {
     callbacks_chain = base::BindOnce(
         &PasswordStoreAndroidBackend::UpdateLoginInternal,
-        weak_ptr_factory_.GetWeakPtr(), account, std::move(login),
+        weak_ptr_factory_.GetWeakPtr(), account,
+        FromPasswordForm(std::move(login)),
         base::BindOnce(barrier_callback).Then(std::move(callbacks_chain)));
   }
   std::move(callbacks_chain).Run();
@@ -961,11 +1015,11 @@ PasswordStoreAndroidBackend::ReportMetricsAndInvokeCallbackForLoginsRetrieval(
   // this callback more gracefully when it's implemented.
   return base::BindOnce(
       [](PasswordStoreBackendMetricsRecorder metrics_recorder,
-         LoginsOrErrorReply callback, LoginsResultOrError results) {
+         LoginsOrErrorReply callback,
+         base::expected<std::vector<StoredCredential>,
+                        PasswordStoreBackendError> results) {
         metrics_recorder.RecordMetrics(
-            std::holds_alternative<PasswordStoreBackendError>(results)
-                ? SuccessStatus::kError
-                : SuccessStatus::kSuccess,
+            results ? SuccessStatus::kSuccess : SuccessStatus::kError,
             /*error=*/std::nullopt);
         std::move(callback).Run(std::move(results));
       },
@@ -985,7 +1039,9 @@ PasswordChangesOrErrorReply PasswordStoreAndroidBackend::
   // this callback more gracefully when it's implemented.
   return base::BindOnce(
       [](PasswordStoreBackendMetricsRecorder metrics_recorder,
-         PasswordChangesOrErrorReply callback, PasswordChangesOrError results) {
+         PasswordChangesOrErrorReply callback,
+         base::expected<std::optional<PasswordStoreChangeList>,
+                        PasswordStoreBackendError> results) {
         // Errors are not recorded at the moment.
         // TODO(crbug.com/40208332): Implement error handling, when
         // actual store changes will be received from the store.
@@ -1000,7 +1056,7 @@ PasswordChangesOrErrorReply PasswordStoreAndroidBackend::
 
 void PasswordStoreAndroidBackend::OnForegroundSessionStart() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(stored_passwords_changed_);
+  CHECK(stored_passwords_changed_, base::NotFatalUntil::M163);
 
   // Clear outdated pending tasks before the store queues a new request.
   ClearZombieTasks();

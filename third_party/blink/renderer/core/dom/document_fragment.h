@@ -26,13 +26,13 @@
 
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/container_node.h"
-#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/parser_content_policy.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 
 namespace blink {
 
-class DocumentPartRoot;
+class Document;
+class StreamingSanitizer;
 
 class CORE_EXPORT DocumentFragment : public ContainerNode {
   DEFINE_WRAPPERTYPEINFO();
@@ -45,11 +45,13 @@ class CORE_EXPORT DocumentFragment : public ContainerNode {
   void ParseHTML(const String&,
                  Element* context_element,
                  CustomElementRegistry*,
-                 ParserContentPolicy = kAllowScriptingContent);
+                 ParserContentPolicy = kAllowScriptingContent,
+                 StreamingSanitizer* = nullptr);
   bool ParseXML(const String&,
                 Element* context_element,
                 ExceptionState& exception_state,
-                ParserContentPolicy = kAllowScriptingContent);
+                ParserContentPolicy = kAllowScriptingContent,
+                StreamingSanitizer* = nullptr);
 
   bool CanContainRangeEndPoint() const final { return true; }
   virtual bool IsTemplateContent() const { return false; }
@@ -69,11 +71,6 @@ class CORE_EXPORT DocumentFragment : public ContainerNode {
 
   // This will catch anyone doing an unnecessary check.
   bool IsDocumentFragment() const = delete;
-
-  // https://crbug.com/1453291
-  // The DOM Parts API:
-  // https://github.com/WICG/webcomponents/blob/gh-pages/proposals/DOM-Parts.md.
-  DocumentPartRoot& getPartRoot();
 
   void Trace(Visitor* visitor) const override;
 

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -22,13 +23,13 @@
 #include "base/uuid.h"
 #include "base/version_info/channel.h"
 #include "components/contextual_search/contextual_search_service.h"
+#include "components/contextual_search/pref_names.h"
 #include "components/contextual_tasks/internal/composite_context_decorator.h"
 #include "components/contextual_tasks/internal/contextual_tasks_service_impl.h"
 #include "components/contextual_tasks/public/context_decoration_params.h"
 #include "components/contextual_tasks/public/contextual_task.h"
 #include "components/contextual_tasks/public/contextual_task_context.h"
 #include "components/contextual_tasks/public/features.h"
-#include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/sessions/core/session_id.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
@@ -51,25 +52,6 @@ using ::testing::UnorderedElementsAre;
 MATCHER_P2(UrlAttachmentEq, url, title, "") {
   return arg.GetURL() == url && base::UTF16ToUTF8(arg.GetTitle()) == title;
 }
-
-class MockAimEligibilityService : public AimEligibilityService {
- public:
-  explicit MockAimEligibilityService(PrefService* pref_service)
-      : AimEligibilityService(*pref_service,
-                              nullptr,
-                              nullptr,
-                              nullptr,
-                              "en-US",
-                              {}) {}
-  MOCK_METHOD(bool, IsAimEligible, (), (const, override));
-
-  // The following methods are marked as pure virtual in AimEligibilityService,
-  // as they are implemented in ChromeAimEligibilityService which is the one
-  // provided by the KeyedService factory. We therefore need to implement them
-  // in this unit test.
-  std::string GetCountryCode() const override { return "US"; }
-  std::string GetLocale() const override { return "en-US"; }
-};
 
 class MockAiThreadSyncBridge : public AiThreadSyncBridge {
  public:
@@ -142,26 +124,34 @@ class ContextualTasksServiceImplTest : public testing::Test {
   ~ContextualTasksServiceImplTest() override = default;
 
   void SetUp() override {
+    base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
+        "variations-override-country", "US");
     identity_test_environment_.MakePrimaryAccountAvailable(
         "test@example.com", signin::ConsentLevel::kSignin);
 
     auto mock_decorator =
         std::make_unique<testing::NiceMock<MockCompositeContextDecorator>>();
     mock_decorator_ = mock_decorator.get();
-    AimEligibilityService::RegisterProfilePrefs(pref_service_.registry());
     contextual_search::ContextualSearchService::RegisterProfilePrefs(
         pref_service_.registry());
-    mock_aim_eligibility_service_ =
-        std::make_unique<MockAimEligibilityService>(&pref_service_);
-    service_ = std::make_unique<ContextualTasksServiceImpl>(
+    service_ = BuildService(std::move(mock_decorator), true);
+  }
+
+  std::unique_ptr<ContextualTasksServiceImpl> BuildService(
+      std::unique_ptr<testing::NiceMock<MockCompositeContextDecorator>>
+          mock_decorator,
+      bool is_gemini_eligible) {
+    return std::make_unique<ContextualTasksServiceImpl>(
         version_info::Channel::UNKNOWN,
         syncer::DataTypeStoreTestUtil::FactoryForInMemoryStoreForTest(),
-        std::move(mock_decorator), mock_aim_eligibility_service_.get(),
+        std::move(mock_decorator),
         identity_test_environment_.identity_manager(), &pref_service_,
         SupportsEphemeralOnly(),
         base::BindRepeating(
             &MockGetActiveTaskCountCallback::Run,
-            base::Unretained(&mock_get_active_task_count_callback_)));
+            base::Unretained(&mock_get_active_task_count_callback_)),
+        base::BindRepeating([](bool eligible) { return eligible; },
+                            is_gemini_eligible));
   }
 
   virtual bool SupportsEphemeralOnly() { return false; }
@@ -249,7 +239,6 @@ class ContextualTasksServiceImplTest : public testing::Test {
   base::test::ScopedFeatureList feature_list_;
   TestingPrefServiceSimple pref_service_;
   signin::IdentityTestEnvironment identity_test_environment_;
-  std::unique_ptr<MockAimEligibilityService> mock_aim_eligibility_service_;
   std::unique_ptr<ContextualTasksServiceImpl> service_;
   raw_ptr<testing::NiceMock<MockCompositeContextDecorator>> mock_decorator_;
   testing::NiceMock<MockContextualTasksObserver> observer_;
@@ -301,7 +290,8 @@ TEST_F(ContextualTasksServiceImplTest,
       identity_test_environment_.MakePrimaryAccountAvailable(
           "primary@example.com", signin::ConsentLevel::kSignin);
   identity_test_environment_.SetCookieAccounts(
-      {{primary_account_info.email, primary_account_info.gaia}});
+      {{std::string(primary_account_info.GetEmail()),
+        primary_account_info.GetGaiaId()}});
 
   ContextualTask task =
       service_->CreateTaskFromUrl(GURL("https://google.com?authuser=0"));
@@ -1351,6 +1341,51 @@ TEST_F(ContextualTasksServiceImplTest, GetContextualTaskForTab_NotFound) {
   EXPECT_FALSE(recent_task.has_value());
 }
 
+TEST_F(ContextualTasksServiceImplTest, GetContextualTaskForTab_StickyEnabled) {
+  ScopedStickyConversationEnabledForTesting scoped_enabled(true);
+
+  ContextualTask task = service_->CreateTask();
+  base::Uuid task_id = task.GetTaskId();
+
+  service_->SetLastActiveTask(task_id);
+
+  SessionID tab_id = SessionID::FromSerializedValue(1);
+  std::optional<ContextualTask> result =
+      service_->GetContextualTaskForTab(tab_id);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->GetTaskId(), task_id);
+}
+
+TEST_F(ContextualTasksServiceImplTest, GetContextualTaskForTab_StickyDisabled) {
+  ScopedStickyConversationEnabledForTesting scoped_enabled(false);
+
+  ContextualTask task = service_->CreateTask();
+  base::Uuid task_id = task.GetTaskId();
+
+  service_->SetLastActiveTask(task_id);
+
+  SessionID tab_id = SessionID::FromSerializedValue(1);
+  std::optional<ContextualTask> result =
+      service_->GetContextualTaskForTab(tab_id);
+  EXPECT_FALSE(result.has_value());
+}
+
+TEST_F(ContextualTasksServiceImplTest,
+       GetContextualTaskForTab_StickyClearedOnDelete) {
+  ScopedStickyConversationEnabledForTesting scoped_enabled(true);
+
+  ContextualTask task = service_->CreateTask();
+  base::Uuid task_id = task.GetTaskId();
+
+  service_->SetLastActiveTask(task_id);
+  service_->DeleteTask(task_id);
+
+  SessionID tab_id = SessionID::FromSerializedValue(1);
+  std::optional<ContextualTask> result =
+      service_->GetContextualTaskForTab(tab_id);
+  EXPECT_FALSE(result.has_value());
+}
+
 TEST_F(ContextualTasksServiceImplTest, DisassociateAllTabsFromTask) {
   service_->AddObserver(&observer_);
 
@@ -1463,31 +1498,6 @@ TEST_F(ContextualTasksServiceImplTest, GetContextForTask_NotFound) {
   base::Uuid task_id = base::Uuid::GenerateRandomV4();
   std::unique_ptr<ContextualTaskContext> context = GetContextForTask(task_id);
   EXPECT_FALSE(context.get());
-}
-
-TEST_F(ContextualTasksServiceImplTest, GetFeatureEligibility) {
-  // Test case 1: Feature flag enabled, AIM eligible.
-  feature_list_.InitAndEnableFeature(kContextualTasks);
-  EXPECT_CALL(*mock_aim_eligibility_service_, IsAimEligible())
-      .WillOnce(Return(true));
-  EXPECT_TRUE(service_->GetFeatureEligibility().IsEligible());
-
-  // Test case 2: Feature flag enabled, AIM not eligible.
-  EXPECT_CALL(*mock_aim_eligibility_service_, IsAimEligible())
-      .WillOnce(Return(false));
-  EXPECT_FALSE(service_->GetFeatureEligibility().IsEligible());
-
-  feature_list_.Reset();
-  // Test case 3: Feature flag disabled, AIM eligible.
-  feature_list_.InitAndDisableFeature(kContextualTasks);
-  EXPECT_CALL(*mock_aim_eligibility_service_, IsAimEligible())
-      .WillOnce(Return(true));
-  EXPECT_FALSE(service_->GetFeatureEligibility().IsEligible());
-
-  // Test case 4: Feature flag disabled, AIM not eligible.
-  EXPECT_CALL(*mock_aim_eligibility_service_, IsAimEligible())
-      .WillOnce(Return(false));
-  EXPECT_FALSE(service_->GetFeatureEligibility().IsEligible());
 }
 
 // If there are threads provided by that backend but no tasks associated with
@@ -1733,7 +1743,7 @@ TEST_F(ContextualTasksServiceImplTest, OnThreadAddedOrUpdatedRemotely_NoTask) {
       OnTaskAdded(testing::_, ContextualTasksService::TriggerSource::kRemote))
       .WillOnce([&](const ContextualTask& task,
                     ContextualTasksService::TriggerSource source) {
-        EXPECT_EQ(task.GetTaskId(), task.GetTaskId());
+        EXPECT_TRUE(task.GetTaskId().is_valid());
         ASSERT_TRUE(task.GetThread().has_value());
         EXPECT_EQ("Title", task.GetThread()->title);
         EXPECT_EQ("turn_id", task.GetThread()->conversation_turn_id);
@@ -1979,6 +1989,38 @@ TEST_F(ContextualTasksServiceImplTest, GetThreadUrlFromTaskId_Aim) {
   run_loop.Run();
 }
 
+// It's possible for aim to get into a state where there is a thread ID but no
+// turn ID (mstk). The most common case is shared links where a "share" turn ID
+// (smstk) is used instead.
+TEST_F(ContextualTasksServiceImplTest, GetThreadUrlFromTaskId_Aim_NoTurnId) {
+  ContextualTask task = service_->CreateTask();
+
+  const std::string server_id = "1234";
+  const std::string title = "title";
+  service_->UpdateThreadForTask(task.GetTaskId(), ThreadType::kAiMode,
+                                server_id, std::nullopt, title);
+
+  base::RunLoop run_loop;
+  service_->GetThreadUrlFromTaskId(
+      task.GetTaskId(), "en-us",
+      omnibox::ChromeAimEntryPoint::UNKNOWN_AIM_ENTRY_POINT,
+      base::BindOnce(
+          [](const std::string& server_id, GURL url) {
+            ASSERT_TRUE(base::StartsWith(url.host(), "www.google.com"));
+            ASSERT_EQ("/search", url.path());
+
+            std::string mstk;
+            ASSERT_FALSE(net::GetValueForKeyInQuery(url, "mstk", &mstk));
+
+            std::string mtid;
+            net::GetValueForKeyInQuery(url, "mtid", &mtid);
+            ASSERT_EQ(mtid, server_id);
+          },
+          server_id)
+          .Then(run_loop.QuitClosure()));
+  run_loop.Run();
+}
+
 TEST_F(ContextualTasksServiceImplTest, GetThreadUrlFromTaskId_Gemini) {
   ContextualTask task = service_->CreateTask();
 
@@ -2052,6 +2094,17 @@ TEST_F(ContextualTasksServiceImplTest, GetThreadUrlFromTaskId_NoTask) {
         ASSERT_TRUE(url.is_valid());
       }).Then(run_loop.QuitClosure()));
   run_loop.Run();
+}
+
+TEST_F(ContextualTasksServiceImplTest, GeminiThreadsEnabled) {
+  EXPECT_TRUE(service_->IsGeminiThreadsEligible());
+}
+
+TEST_F(ContextualTasksServiceImplTest, GeminiThreadsNotEnabled) {
+  auto service = BuildService(
+      std::make_unique<testing::NiceMock<MockCompositeContextDecorator>>(),
+      false);
+  EXPECT_FALSE(service->IsGeminiThreadsEligible());
 }
 
 }  // namespace contextual_tasks

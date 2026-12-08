@@ -9,13 +9,16 @@
 
 #include "base/auto_reset.h"
 #include "base/bits.h"
-#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notimplemented.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
+#include "gpu/command_buffer/common/shared_image_info.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/gl_utils.h"
+#include "gpu/command_buffer/service/shared_context_state.h"
+#include "gpu/command_buffer/service/shared_image/compound_image_backing.h"
 #include "gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.h"
 #include "gpu/command_buffer/service/shared_image/external_vk_image_overlay_representation.h"
 #include "gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.h"
@@ -24,6 +27,7 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_gl_utils.h"
 #include "gpu/command_buffer/service/shared_image/skia_gl_image_representation.h"
 #include "gpu/command_buffer/service/skia_utils.h"
+#include "gpu/config/gpu_finch_features.h"
 #include "gpu/vulkan/vma_wrapper.h"
 #include "gpu/vulkan/vulkan_command_buffer.h"
 #include "gpu/vulkan/vulkan_command_pool.h"
@@ -99,10 +103,14 @@ class ScopedDedicatedMemoryObject {
   GLuint id_;
 };
 
-bool UseSeparateGLTexture(SharedContextState* context_state,
-                          viz::SharedImageFormat format) {
-  if (!context_state->support_vulkan_external_object())
+}  // namespace
+
+bool ExternalVkImageBacking::UseSeparateGLTexture(
+    SharedContextState* context_state,
+    viz::SharedImageFormat format) {
+  if (!context_state->support_vulkan_external_object()) {
     return true;
+  }
 
   if (format != viz::SinglePlaneFormat::kBGRA_8888) {
     return false;
@@ -111,22 +119,27 @@ bool UseSeparateGLTexture(SharedContextState* context_state,
   auto* gl_context = context_state->real_context();
   const auto* version_info = gl_context->GetVersionInfo();
   const auto& ext = gl_context->GetCurrentGL()->Driver->ext;
-  if (!ext.b_GL_EXT_texture_format_BGRA8888)
+  if (!ext.b_GL_EXT_texture_format_BGRA8888) {
     return true;
+  }
 
-  if (!version_info->is_angle)
+  if (!version_info->is_angle) {
     return false;
+  }
 
   // If ANGLE is using vulkan, there is no problem for importing BGRA8888
   // textures.
-  if (version_info->is_angle_vulkan)
+  if (version_info->is_angle_vulkan) {
     return false;
+  }
 
   // ANGLE claims GL_EXT_texture_format_BGRA8888, but glTexStorageMem2DEXT
   // doesn't work correctly.
   // TODO(crbug.com/angleproject/4831): fix ANGLE and return false.
   return true;
 }
+
+namespace {
 
 bool UseMinimalUsageFlags(SharedContextState* context_state) {
   return context_state->support_gl_external_object_flags();
@@ -153,22 +166,31 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
     bool enable_webgpu_on_vk_via_gl_interop,
     VulkanCommandPool* command_pool,
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     const base::flat_map<VkFormat, VkImageUsageFlags>& image_usage_cache,
     base::span<const uint8_t> pixel_data) {
-  bool is_external = context_state->support_vulkan_external_object();
+  auto format = si_info.format;
+  auto usage = si_info.usage;
 
+  bool use_separate_gl_texture =
+      ExternalVkImageBacking::UseSeparateGLTexture(context_state.get(), format);
+  // The separate GL texture path keeps an independent GL texture in sync with
+  // the VkImage by copying pixels on access. WebGPU interop requires a single
+  // allocation aliased into both APIs, and ExternalVkImageBackingFactory
+  // already refuses formats that would end up here, so this is unreachable
+  // unless a caller bypasses IsSupported(). Fail rather than silently handing
+  // back a backing that cannot keep its two copies coherent. This must happen
+  // before any VulkanImage is allocated, since those must be explicitly
+  // destroyed.
+  if (enable_webgpu_on_vk_via_gl_interop && use_separate_gl_texture) {
+    DLOG(ERROR) << "Separate GL texture is not supported with WebGPU interop";
+    return nullptr;
+  }
+
+  bool is_external = context_state->support_vulkan_external_object();
   auto* device_queue = context_state->vk_context_provider()->GetDeviceQueue();
 
-  SharedImageUsageSet usages_needing_color_attachment;
-
-  usages_needing_color_attachment =
+  SharedImageUsageSet usages_needing_color_attachment =
       SHARED_IMAGE_USAGE_GLES2_WRITE | SHARED_IMAGE_USAGE_RASTER_WRITE |
       SHARED_IMAGE_USAGE_DISPLAY_WRITE | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
 
@@ -200,7 +222,7 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
 
   size_t estimated_size = 0;
   for (int plane = 0; plane < format.NumberOfPlanes(); ++plane) {
-    gfx::Size plane_size = format.GetPlaneSize(plane, size);
+    gfx::Size plane_size = format.GetPlaneSize(plane, si_info.size);
     VkFormat vk_format = ToVkFormat(format, plane);
 
     auto it = image_usage_cache.find(vk_format);
@@ -226,22 +248,22 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
                                   VK_IMAGE_TILING_OPTIMAL);
     }
     if (!image) {
+      // VulkanImages must be explicitly destroyed, so release the images
+      // already allocated for earlier planes.
+      for (auto& texture : textures) {
+        texture.vulkan_image->Destroy();
+      }
       return nullptr;
     }
 
     estimated_size += image->device_size();
-    textures.emplace_back(std::move(image), format, color_space);
+    textures.emplace_back(std::move(image), format, si_info.color_space);
   }
 
-  bool use_separate_gl_texture =
-      UseSeparateGLTexture(context_state.get(), format);
-  DCHECK(!enable_webgpu_on_vk_via_gl_interop || !use_separate_gl_texture);
   auto backing = std::make_unique<ExternalVkImageBacking>(
-      base::PassKey<ExternalVkImageBacking>(), mailbox, format, size,
-      color_space, surface_origin, alpha_type, usage, std::move(debug_label),
-      estimated_size, std::move(context_state), std::move(textures),
-      command_pool, use_separate_gl_texture,
-      enable_webgpu_on_vk_via_gl_interop);
+      base::PassKey<ExternalVkImageBacking>(), mailbox, si_info, estimated_size,
+      std::move(context_state), std::move(textures), command_pool,
+      use_separate_gl_texture, enable_webgpu_on_vk_via_gl_interop);
 
   if (!pixel_data.empty()) {
     auto image_info = backing->AsSkImageInfo();
@@ -250,7 +272,10 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
       return nullptr;
     }
     SkPixmap pixmap(image_info, pixel_data.data(), image_info.minRowBytes());
-    backing->UploadToVkImage({pixmap});
+    if (!backing->UploadToVkImage({pixmap})) {
+      DLOG(ERROR) << "Failed to upload initial pixel data to VkImage";
+      return nullptr;
+    }
 
     // Mark the backing as cleared.
     backing->SetCleared();
@@ -266,19 +291,24 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::CreateFromGMB(
     bool enable_webgpu_on_vk_via_gl_interop,
     VulkanCommandPool* command_pool,
     const Mailbox& mailbox,
+    const SharedImageInfo& si_info,
     gfx::GpuMemoryBufferHandle handle,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
     std::optional<gfx::BufferUsage> buffer_usage) {
+  auto size = si_info.size;
+  auto format = si_info.format;
+  auto& color_space = si_info.color_space;
   // TOOD(hitawala): Move this size check to IsSupported.
   if (!IsSizeForBufferHandleValid(size, format)) {
     LOG(ERROR) << "Invalid image size " << size.ToString() << " for "
                << format.ToString();
+    return nullptr;
+  }
+
+  bool use_separate_gl_texture =
+      ExternalVkImageBacking::UseSeparateGLTexture(context_state.get(), format);
+  // See the comment on the same check in Create().
+  if (enable_webgpu_on_vk_via_gl_interop && use_separate_gl_texture) {
+    DLOG(ERROR) << "Separate GL texture is not supported with WebGPU interop";
     return nullptr;
   }
 
@@ -306,16 +336,16 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::CreateFromGMB(
   textures.reserve(1);
   textures.emplace_back(std::move(image), format, color_space);
 
-  bool use_separate_gl_texture =
-      UseSeparateGLTexture(context_state.get(), format);
-  DCHECK(!enable_webgpu_on_vk_via_gl_interop || !use_separate_gl_texture);
   auto backing = std::make_unique<ExternalVkImageBacking>(
-      base::PassKey<ExternalVkImageBacking>(), mailbox, format, size,
-      color_space, surface_origin, alpha_type, usage, std::move(debug_label),
-      estimated_size, std::move(context_state), std::move(textures),
-      command_pool, use_separate_gl_texture, enable_webgpu_on_vk_via_gl_interop,
+      base::PassKey<ExternalVkImageBacking>(), mailbox, si_info, estimated_size,
+      std::move(context_state), std::move(textures), command_pool,
+      use_separate_gl_texture, enable_webgpu_on_vk_via_gl_interop,
       std::move(handle), std::move(buffer_usage));
   backing->SetCleared();
+  // The imported buffer's content is in the VkImage. Without recording that,
+  // UpdateContent() sees no content bits set at all and copies nothing, so a
+  // GL read of a separate GL texture would observe uninitialized storage.
+  backing->latest_content_ = kInVkImage;
   return backing;
 }
 
@@ -325,14 +355,8 @@ ExternalVkImageBacking::CreateWithPixmap(
     bool enable_webgpu_on_vk_via_gl_interop,
     VulkanCommandPool* command_pool,
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
+    const SharedImageInfo& si_info,
     SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
     gfx::BufferUsage buffer_usage) {
 #if BUILDFLAG(IS_OZONE)
   // Create a pixmap.
@@ -343,8 +367,8 @@ ExternalVkImageBacking::CreateWithPixmap(
   scoped_refptr<gfx::NativePixmap> pixmap =
       ui::OzonePlatform::GetInstance()
           ->GetSurfaceFactoryOzone()
-          ->CreateNativePixmap(surface_handle, device_queue, size, format,
-                               buffer_usage);
+          ->CreateNativePixmap(surface_handle, device_queue, si_info.size,
+                               si_info.format, buffer_usage);
   if (!pixmap) {
     DLOG(ERROR) << "Failed to create native pixmap";
     return nullptr;
@@ -354,10 +378,9 @@ ExternalVkImageBacking::CreateWithPixmap(
   gfx::GpuMemoryBufferHandle handle(pixmap->ExportHandle());
 
   // Create backing from the handle.
-  return CreateFromGMB(
-      std::move(context_state), enable_webgpu_on_vk_via_gl_interop,
-      command_pool, mailbox, std::move(handle), format, size, color_space,
-      surface_origin, alpha_type, usage, std::move(debug_label));
+  return CreateFromGMB(std::move(context_state),
+                       enable_webgpu_on_vk_via_gl_interop, command_pool,
+                       mailbox, si_info, std::move(handle));
 #else
   return nullptr;
 #endif  // BUILDFLAG(IS_OZONE)
@@ -366,13 +389,7 @@ ExternalVkImageBacking::CreateWithPixmap(
 ExternalVkImageBacking::ExternalVkImageBacking(
     base::PassKey<ExternalVkImageBacking>,
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     size_t estimated_size_bytes,
     scoped_refptr<SharedContextState> context_state,
     std::vector<TextureHolderVk> vk_textures,
@@ -382,13 +399,7 @@ ExternalVkImageBacking::ExternalVkImageBacking(
     gfx::GpuMemoryBufferHandle handle,
     std::optional<gfx::BufferUsage> buffer_usage)
     : ClearTrackingSharedImageBacking(mailbox,
-                                      format,
-                                      size,
-                                      color_space,
-                                      surface_origin,
-                                      alpha_type,
-                                      usage,
-                                      std::move(debug_label),
+                                      si_info,
                                       estimated_size_bytes,
                                       /*is_thread_safe=*/false,
                                       std::move(buffer_usage)),
@@ -403,7 +414,7 @@ ExternalVkImageBacking::ExternalVkImageBacking(
     pixmap_ = ui::OzonePlatform::GetInstance()
                   ->GetSurfaceFactoryOzone()
                   ->CreateNativePixmapFromHandle(
-                      kNullSurfaceHandle, size, format,
+                      kNullSurfaceHandle, si_info.size, si_info.format,
                       std::move(handle).native_pixmap_handle());
   }
 #endif  // BUILDFLAG(IS_OZONE)
@@ -431,7 +442,7 @@ ExternalVkImageBacking::~ExternalVkImageBacking() {
     MakeGLContextCurrent();
     if (!have_context()) {
       for (auto& gl_texture : gl_textures_) {
-        gl_texture.SetContextLost();
+        gl_texture->SetContextLost();
       }
     }
     gl_textures_.clear();
@@ -473,6 +484,12 @@ bool ExternalVkImageBacking::BeginAccess(
     return true;
   }
 
+  if (is_write_in_progress_ || (!readonly && reads_in_progress_)) {
+    DLOG(ERROR) << "Unable to begin read or write access because another "
+                   "conflicting access is in progress";
+    return false;
+  }
+
   if (readonly && !reads_in_progress_) {
     if (!is_updating_content_) {
       UpdateContent(kInVkImage);
@@ -480,6 +497,8 @@ bool ExternalVkImageBacking::BeginAccess(
     if (!gl_textures_.empty() && !is_updating_content_) {
       UpdateContent(kInGLTexture);
     }
+  } else if (!readonly && !is_updating_content_) {
+    UpdateContent(is_gl ? kInGLTexture : kInVkImage);
   }
 
   if (gl_reads_in_progress_ && need_synchronization()) {
@@ -493,7 +512,7 @@ bool ExternalVkImageBacking::BeginAccess(
 
     std::vector<GLuint> texture_ids;
     for (auto& gl_texture : gl_textures_) {
-      texture_ids.push_back(gl_texture.GetServiceId());
+      texture_ids.push_back(gl_texture->GetServiceId());
     }
 
     MakeGLContextCurrent();
@@ -602,6 +621,7 @@ void ExternalVkImageBacking::EndAccess(bool readonly,
 
   EndAccessInternal(readonly, std::move(external_semaphore));
   if (!readonly) {
+    wait_for_gl_finish_ = is_gl;
     if (use_separate_gl_texture()) {
       latest_content_ = is_gl ? kInGLTexture : kInVkImage;
     } else {
@@ -618,7 +638,7 @@ void ExternalVkImageBacking::EndAccess(bool readonly,
 
     std::vector<GLuint> texture_ids;
     for (auto& gl_texture : gl_textures_) {
-      texture_ids.push_back(gl_texture.GetServiceId());
+      texture_ids.push_back(gl_texture->GetServiceId());
     }
 
     MakeGLContextCurrent();
@@ -638,12 +658,39 @@ void ExternalVkImageBacking::EndAccess(bool readonly,
   }
 }
 
+bool ExternalVkImageBacking::CheckSupportForAccessStream(
+    SharedImageAccessStream stream,
+    viz::SharedImageFormat format,
+    const AccessParams& params) {
+  if (base::FeatureList::IsEnabled(features::kUseDynamicBackingAllocations) &&
+      params.context_state &&
+      UseSeparateGLTexture(params.context_state.get(), format)) {
+    if (stream == SharedImageAccessStream::kGL) {
+      return false;
+    }
+    if (stream == SharedImageAccessStream::kSkia &&
+        params.context_state->GrContextIsGL()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ExternalVkImageBacking::SupportsAccess(SharedImageAccessStream stream,
+                                            const AccessParams& params) const {
+  AccessParams access_params = params;
+  if (!access_params.context_state) {
+    access_params.context_state = context_state_;
+  }
+  return CheckSupportForAccessStream(stream, format(), access_params);
+}
+
 SharedImageBackingType ExternalVkImageBacking::GetType() const {
   return SharedImageBackingType::kExternalVkImage;
 }
 
-void ExternalVkImageBacking::Update(std::unique_ptr<gfx::GpuFence> in_fence) {
-  DCHECK(!in_fence);
+void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
+  DCHECK(in_fence.is_null());
 }
 
 bool ExternalVkImageBacking::UploadFromMemory(
@@ -653,6 +700,7 @@ bool ExternalVkImageBacking::UploadFromMemory(
   }
 
   latest_content_ = kInVkImage;
+  wait_for_gl_finish_ = false;
 
   // Also upload to GL texture if there is a separate one.
   if (use_separate_gl_texture() && !gl_textures_.empty()) {
@@ -801,10 +849,9 @@ bool ExternalVkImageBacking::CreateGLTexture(bool is_passthrough,
   auto& vk_texture = vk_textures_[plane_index];
   auto& vulkan_image = vk_texture.vulkan_image;
   gfx::Size plane_size = vulkan_image->size();
-  auto plane_format = GLTextureHolder::GetPlaneFormat(format(), plane_index);
   DCHECK_EQ(gl_textures_.size(), plane_index);
-  auto& gl_texture = gl_textures_.emplace_back(plane_format, plane_size,
-                                               is_passthrough, nullptr);
+  auto gl_texture = base::MakeRefCounted<GLTextureHolder>(
+      format(), plane_index, size(), is_passthrough, nullptr);
 
   std::optional<ScopedDedicatedMemoryObject> memory_object;
   if (!use_separate_gl_texture()) {
@@ -890,7 +937,7 @@ bool ExternalVkImageBacking::CreateGLTexture(bool is_passthrough,
   if (is_passthrough) {
     auto texture = base::MakeRefCounted<gpu::gles2::TexturePassthrough>(
         texture_service_id, GL_TEXTURE_2D);
-    gl_texture.InitializeWithTexture(format_desc, std::move(texture));
+    gl_texture->InitializeWithTexture(format_desc, std::move(texture));
   } else {
     auto* texture = gles2::CreateGLES2TextureWithLightRef(texture_service_id,
                                                           GL_TEXTURE_2D);
@@ -905,15 +952,19 @@ bool ExternalVkImageBacking::CreateGLTexture(bool is_passthrough,
                           format_desc.data_format, format_desc.data_type,
                           cleared_rect);
     texture->SetImmutable(true, true);
-    gl_texture.InitializeWithTexture(format_desc, texture);
+    gl_texture->InitializeWithTexture(format_desc, texture);
   }
 
+  gl_textures_.push_back(std::move(gl_texture));
   return true;
 }
 
 std::unique_ptr<GLTextureImageRepresentation>
 ExternalVkImageBacking::ProduceGLTexture(SharedImageManager* manager,
                                          MemoryTypeTracker* tracker) {
+  CHECK(
+      !(base::FeatureList::IsEnabled(features::kUseDynamicBackingAllocations) &&
+        use_separate_gl_texture()));
   if (gl_textures_.empty()) {
     if (!ProduceGLTextureInternal(/*is_passthrough=*/false)) {
       return nullptr;
@@ -923,7 +974,9 @@ ExternalVkImageBacking::ProduceGLTexture(SharedImageManager* manager,
   std::vector<raw_ptr<gles2::Texture, VectorExperimental>> textures;
   textures.reserve(gl_textures_.size());
   for (auto& gl_texture : gl_textures_) {
-    textures.push_back(gl_texture.texture());
+    CHECK(gl_texture);
+    CHECK(gl_texture->texture());
+    textures.push_back(gl_texture->texture());
   }
 
   return std::make_unique<ExternalVkImageGLRepresentation>(
@@ -934,6 +987,9 @@ std::unique_ptr<GLTexturePassthroughImageRepresentation>
 ExternalVkImageBacking::ProduceGLTexturePassthrough(
     SharedImageManager* manager,
     MemoryTypeTracker* tracker) {
+  CHECK(
+      !(base::FeatureList::IsEnabled(features::kUseDynamicBackingAllocations) &&
+        use_separate_gl_texture()));
   if (gl_textures_.empty()) {
     if (!ProduceGLTextureInternal(/*is_passthrough=*/true)) {
       return nullptr;
@@ -943,7 +999,9 @@ ExternalVkImageBacking::ProduceGLTexturePassthrough(
   std::vector<scoped_refptr<gles2::TexturePassthrough>> textures;
   textures.reserve(gl_textures_.size());
   for (auto& gl_texture : gl_textures_) {
-    textures.push_back(gl_texture.passthrough_texture());
+    CHECK(gl_texture);
+    CHECK(gl_texture->passthrough_texture());
+    textures.push_back(gl_texture->passthrough_texture());
   }
 
   return std::make_unique<ExternalVkImageGLPassthroughRepresentation>(
@@ -997,15 +1055,22 @@ void ExternalVkImageBacking::UpdateContent(uint32_t content_flags) {
   if ((latest_content_ & content_flags) == content_flags)
     return;
 
+  // Only mark the destination as holding valid content if the copy actually
+  // succeeded. Setting the bit unconditionally permanently masks a failed sync,
+  // because the early-out at the top of this function short-circuits every
+  // subsequent call, and leaves readers sampling uninitialized VkDeviceMemory
+  // or GL texture storage.
   if (content_flags == kInVkImage) {
     if ((latest_content_ & kInGLTexture)) {
-      CopyPixelsFromGLTextureToVkImage();
-      latest_content_ |= kInVkImage;
+      if (CopyPixelsFromGLTextureToVkImage()) {
+        latest_content_ |= kInVkImage;
+      }
     }
   } else if (content_flags == kInGLTexture) {
     if (latest_content_ & kInVkImage) {
-      CopyPixelsFromVkImageToGLTexture();
-      latest_content_ |= kInGLTexture;
+      if (CopyPixelsFromVkImageToGLTexture()) {
+        latest_content_ |= kInGLTexture;
+      }
     }
   }
 }
@@ -1030,12 +1095,12 @@ ExternalVkImageBacking::GetMapPlaneData() const {
   return {data, total_data_bytes};
 }
 
-void ExternalVkImageBacking::CopyPixelsFromGLTextureToVkImage() {
+bool ExternalVkImageBacking::CopyPixelsFromGLTextureToVkImage() {
   DCHECK(use_separate_gl_texture());
   DCHECK_EQ(vk_textures_.size(), gl_textures_.size());
 
   if (!MakeGLContextCurrent()) {
-    return;
+    return false;
   }
 
   auto [plane_data, total_data_bytes] = GetMapPlaneData();
@@ -1044,26 +1109,31 @@ void ExternalVkImageBacking::CopyPixelsFromGLTextureToVkImage() {
   std::vector<SkPixmap> pixmaps;
   for (size_t plane = 0; plane < vk_textures_.size(); ++plane) {
     auto& sk_image_info = plane_data[plane].image_info;
-    uint8_t* memory = UNSAFE_TODO(cpu_buffer.data() + plane_data[plane]).offset;
+    uint8_t* memory = base::span(cpu_buffer)
+                          .subspan(plane_data[plane].offset,
+                                   sk_image_info.computeMinByteSize())
+                          .data();
     pixmaps.emplace_back(sk_image_info, memory, sk_image_info.minRowBytes());
 
-    if (!gl_textures_[plane].ReadbackToMemory(pixmaps.back())) {
+    if (!gl_textures_[plane]->ReadbackToMemory(pixmaps.back())) {
       DLOG(ERROR) << "GL readback failed";
-      return;
+      return false;
     }
   }
 
   if (!UploadToVkImage(pixmaps)) {
     DLOG(ERROR) << "UploadToVkImage failed";
+    return false;
   }
+  return true;
 }
 
-void ExternalVkImageBacking::CopyPixelsFromVkImageToGLTexture() {
+bool ExternalVkImageBacking::CopyPixelsFromVkImageToGLTexture() {
   DCHECK(use_separate_gl_texture());
   DCHECK_EQ(vk_textures_.size(), gl_textures_.size());
 
   if (!MakeGLContextCurrent()) {
-    return;
+    return false;
   }
 
   auto [plane_data, total_data_bytes] = GetMapPlaneData();
@@ -1072,18 +1142,23 @@ void ExternalVkImageBacking::CopyPixelsFromVkImageToGLTexture() {
   std::vector<SkPixmap> pixmaps;
   for (size_t plane = 0; plane < vk_textures_.size(); ++plane) {
     auto& sk_image_info = plane_data[plane].image_info;
-    uint8_t* memory = UNSAFE_TODO(cpu_buffer.data() + plane_data[plane]).offset;
+    uint8_t* memory = base::span(cpu_buffer)
+                          .subspan(plane_data[plane].offset,
+                                   sk_image_info.computeMinByteSize())
+                          .data();
     pixmaps.emplace_back(sk_image_info, memory, sk_image_info.minRowBytes());
   }
 
   if (!ReadbackToMemory(pixmaps)) {
     DLOG(ERROR) << "ReadbackToMemory failed";
-    return;
+    return false;
   }
 
   if (!UploadToGLTexture(pixmaps)) {
     DLOG(ERROR) << "UploadToGLTexture failed";
+    return false;
   }
+  return true;
 }
 
 bool ExternalVkImageBacking::UploadToVkImage(
@@ -1209,7 +1284,7 @@ bool ExternalVkImageBacking::UploadToGLTexture(
   }
 
   for (size_t i = 0; i < gl_textures_.size(); ++i) {
-    if (!gl_textures_[i].UploadFromMemory(pixmaps[i])) {
+    if (!gl_textures_[i]->UploadFromMemory(pixmaps[i])) {
       return false;
     }
   }

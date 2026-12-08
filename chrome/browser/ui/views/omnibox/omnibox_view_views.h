@@ -15,17 +15,19 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/supports_user_data.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_context_menu_mixin.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_service_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_header_macros.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/compositor_observer.h"
 #include "ui/compositor/layer_tree_owner.h"
@@ -52,13 +54,34 @@ class RenderText;
 }  // namespace gfx
 
 namespace ui {
+class InputMethod;
 class OSExchangeData;
 }  // namespace ui
+
+// Stores omnibox state for each tab.
+struct OmniboxState : public base::SupportsUserData::Data {
+  OmniboxState(const OmniboxEditModel::State& model_state,
+               const gfx::Range& selection,
+               const gfx::Range& saved_selection_for_focus_change,
+               const bool show_full_url = false);
+
+  ~OmniboxState() override;
+
+  const OmniboxEditModel::State model_state;
+
+  // We store both the actual selection and any saved selection (for when the
+  // omnibox is not focused).  This allows us to properly handle cases like
+  // selecting text, tabbing out of the omnibox, switching tabs away and back,
+  // and tabbing back into the omnibox.
+  const gfx::Range selection;
+  const gfx::Range saved_selection_for_focus_change;
+  const bool show_full_url;
+};
 
 // Views-implementation of OmniboxView.
 class OmniboxViewViews
     : public OmniboxView,
-      public views::Textfield,
+      public OmniboxContextMenuMixin<views::Textfield>,
 #if BUILDFLAG(IS_CHROMEOS)
       public ash::input_method::InputMethodManager::CandidateWindowObserver,
 #endif
@@ -69,13 +92,13 @@ class OmniboxViewViews
   // TODO(crbug.com/392015004): Remove this macro once it gets fixed.
   //
   // Both `OmniboxView` and `views::Textfield` (*1) have the
-  // `ADVANCED_MEMORY_SAFETY_CHECKS` macro, hence there is ambiguity about which
+  // `SANITIZED_OBJECT` macro, hence there is ambiguity about which
   // `operator new` should be used (although the two `operator new` are
   // eventually equivalent). Choose `OmniboxView` with no deep reason.
   //
   // (*1) Note that `views::Textfield` inherits from `views::View`, which has
-  // the `ADVANCED_MEMORY_SAFETY_CHECKS` macro.
-  INHERIT_MEMORY_SAFETY_CHECKS(OmniboxView);
+  // the `SANITIZED_OBJECT` macro.
+  INHERIT_SANITIZED_OBJECT(OmniboxView);
 
   METADATA_HEADER(OmniboxViewViews, views::Textfield)
 
@@ -94,6 +117,11 @@ class OmniboxViewViews
   // Initialize, create the underlying views, etc.
   void Init();
 
+  // Returns URL, or search on Windows for CJK input languages. `input_method`
+  // can be null.
+  static ui::TextInputType GetPreferredTextInputType(
+      const ui::InputMethod* input_method);
+
   // Exposes the RenderText for tests.
 #if defined(UNIT_TEST)
   gfx::RenderText* GetRenderText() { return views::Textfield::GetRenderText(); }
@@ -104,10 +132,17 @@ class OmniboxViewViews
   void SaveStateToTab(content::WebContents* tab);
 
   // Called when the window's active tab changes.
-  void OnTabChanged(const content::WebContents* web_contents);
+  void OnTabChanged(content::WebContents* web_contents);
 
-  // Called to clear the saved state for |web_contents|.
+  // Called to clear the saved state for `web_contents`.
   void ResetTabState(content::WebContents* web_contents);
+
+  // Updates the saved state for `web_contents` with the provided `text` and
+  // optional cursor position. The cursor position is clamped to the text
+  // bounds.
+  static void SetUserTextForTab(content::WebContents* web_contents,
+                                const std::u16string& text,
+                                size_t cursor_position = std::u16string::npos);
 
   // Installs the placeholder text with the name of the current default search
   // provider. For example, if Google is the default search provider, this shows
@@ -141,18 +176,23 @@ class OmniboxViewViews
   void EnterKeywordModeForDefaultSearchProvider() override;
   bool IsSelectAll() const override;
   gfx::Range GetSelectionBounds() const override;
+  void SetSelectionBounds(gfx::Range selection) override;
+  bool HasSelection() const override;
   void SelectAll(bool reversed) override;
   void RevertAll() override;
   void SetFocus(bool is_user_initiated) override;
+  bool is_user_initiated_focus() const { return is_user_initiated_focus_; }
   void ApplyFocusRingToAimButton(bool focus_aim) override;
   bool AimButtonVisible() const override;
   bool IsImeShowingPopup() const override;
 
   // views::Textfield:
   gfx::Size GetMinimumSize() const override;
+  bool SupportsDrag() const override;
   bool OnMousePressed(const ui::MouseEvent& event) override;
   bool OnMouseDragged(const ui::MouseEvent& event) override;
   void OnMouseReleased(const ui::MouseEvent& event) override;
+  void OnMouseCaptureLost() override;
   void OnPaint(gfx::Canvas* canvas) override;
   void ExecuteCommand(int command_id, int event_flags) override;
   void OnInputMethodChanged() override;
@@ -160,14 +200,19 @@ class OmniboxViewViews
       views::View* source,
       const gfx::Point& point,
       ui::mojom::MenuSourceType source_type) override;
-  void ShowContextMenuForViewImplComplete(views::View* source,
-                                          const gfx::Point& point,
-                                          ui::mojom::MenuSourceType source_type,
-                                          std::u16string text);
   void AddedToWidget() override;
   void RemovedFromWidget() override;
-  std::u16string GetLabelForCommandId(int command_id) const override;
-  bool IsCommandIdEnabled(int command_id) const override;
+  bool SupportsEmoji() const override;
+#if BUILDFLAG(IS_MAC)
+  bool SupportsEditableContextMenuItems() const override;
+  bool SupportsLookUp() const override;
+  bool SupportsAutoFill() const override;
+#endif
+
+  // OmniboxContextMenuMixinBase:
+  bool IsContextMenuForReadOnlyOmnibox() const override;
+  const gfx::FontList& FontListForContextMenu() const override;
+  bool IsContextMenuTextEditingCommandEnabled(int command_id) const override;
 
  protected:
   // OmniboxView:
@@ -183,6 +228,16 @@ class OmniboxViewViews
                           bool value,
                           const gfx::Range& range);
 
+  // Whether the client has a Full WebUI Omnibox. Constant for
+  // the lifetime of the window. Use for structural decisions: tab state
+  // ownership, painting, accessibility.
+  bool IsFullWebUIOmnibox() const override;
+  // Whether the Full WebUI Omnibox's WebUI has loaded and taken over. Flips
+  // false->true once, asynchronously. Use for behavioral decisions: focus,
+  // selection, caret and mouse gestures, all of which the Views omnibox must
+  // keep handling normally until the handoff completes.
+  virtual bool IsFullWebUIOmniboxReady() const;
+
  private:
   friend class TestingOmniboxView;
   FRIEND_TEST_ALL_PREFIXES(OmniboxPopupViewViewsTest, EmitAccessibilityEvents);
@@ -195,6 +250,8 @@ class OmniboxViewViews
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, AccessibleTextSelectBoundTest);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsAIMButtonPreferenceTest,
                            ButtonVisibilityTogglesWithPref_OmniboxFocused);
+  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsAIMButtonDynamicTest,
+                           QueryShowsArrowIcon);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsPlaceholderTest,
                            ContextualTasksPlaceholderForContextualTasksPage);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsPlaceholderTest,
@@ -236,6 +293,22 @@ class OmniboxViewViews
 
   void ClearAccessibilityLabel();
 
+  // Stops tail-eliding the text, so that it can scroll to keep the caret in
+  // view. `OnFocus()` does this for the focused classic omnibox. In Full WebUI
+  // mode the textfield never takes focus, so `OnMousePressed()` does it for the
+  // duration of a left press instead, letting the text follow a drag past its
+  // visible end.
+  void StopEliding();
+
+  // Elides the text again once a press is over (on release, capture loss, or
+  // a context menu handoff), undoing `StopEliding()` from `OnMousePressed()`.
+  // Does nothing while the textfield is focused.
+  void ElideAfterPress();
+
+  // Tail-elides the text and resets the scroll position, for when the
+  // textfield stops being where the user edits text.
+  void ElideAndResetScrollPosition();
+
   void SetAccessibilityLabel(const std::u16string& display_text,
                              const AutocompleteMatch& match,
                              bool notify_text_changed) override;
@@ -243,6 +316,11 @@ class OmniboxViewViews
   // Returns true if the user text was updated with the full URL (without
   // steady-state elisions).  |gesture| is the user gesture causing unelision.
   bool UnapplySteadyStateElisions(UnelisionGesture gesture);
+
+  // In Full WebUI mode, shows the WebUI searchbox menu instead of the views
+  // one. Returns true if handled.
+  bool HandOffContextMenuToWebUI(const gfx::Point& point,
+                                 ui::mojom::MenuSourceType source_type);
 
 #if BUILDFLAG(IS_MAC)
   void AnnounceFriendlySuggestionText();
@@ -279,7 +357,6 @@ class OmniboxViewViews
   void OnMouseExited(const ui::MouseEvent& event) override;
 
   // views::Textfield:
-  bool IsItemForCommandIdDynamic(int command_id) const override;
   void OnGestureEvent(ui::GestureEvent* event) override;
   bool SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) override;
   bool HandleAccessibleAction(const ui::AXActionData& action_data) override;
@@ -296,6 +373,10 @@ class OmniboxViewViews
   bool ShouldShowPlaceholderText() const override;
 
   void UpdateAccessibleValue() override;
+
+  void ShowContextMenuForViewImplComplete(
+      const gfx::Point& point,
+      ui::mojom::MenuSourceType source_type);
 
   // ash::input_method::InputMethodManager::CandidateWindowObserver:
 #if BUILDFLAG(IS_CHROMEOS)
@@ -320,15 +401,11 @@ class OmniboxViewViews
   void AppendDropFormats(
       int* formats,
       std::set<ui::ClipboardFormatType>* format_types) override;
-  ui::mojom::DragOperation OnDrop(const ui::DropTargetEvent& event) override;
   views::View::DropCallback CreateDropCallback(
       const ui::DropTargetEvent& event) override;
   void UpdateContextMenu(ui::SimpleMenuModel* menu_contents) override;
   std::unique_ptr<ui::ScopedClipboardWriter> CreateClipboardWriter() override;
   void UpdateSelectionClipboard() override;
-
-  // ui::SimpleMenuModel::Delegate:
-  bool IsCommandIdChecked(int id) const override;
 
   // ui::CompositorObserver:
   void OnCompositingDidCommit(ui::Compositor* compositor) override;
@@ -353,39 +430,22 @@ class OmniboxViewViews
   // always be considered "user gesture-triggered", lest it always return BLOCK.
   void PermitExternalProtocolHandler();
 
+  // Opens the full WebUI omnibox popup and syncs native selection state to
+  // WebUI when double-click forwarding is enabled.
+  void OpenFullWebUIOmniboxPopup(bool query_zps, bool preserve_matches = false);
+
   // Drops dragged text and updates `output_drag_op` accordingly.
   void PerformDrop(const ui::DropTargetEvent& event,
                    ui::mojom::DragOperation& output_drag_op,
                    std::unique_ptr<ui::LayerTreeOwner> drag_image_layer_owner);
 
-  // Helper method to construct part of the context menu.
-  void MaybeAddSendTabToSelfItem(ui::SimpleMenuModel* menu_contents);
-
   // Helper for updating placeholder color depending on whether its a keyword or
   // DSE placeholder.
   void UpdatePlaceholderTextColor();
 
-  // Returns true if the AIM hint impression limits have been reached.
-  bool AreAimHintImpressionLimitsReached() const;
-
-  // Returns true if the AIM placeholder text should be installed instead of the
-  // DSE placeholder text.
-  bool ShouldInstallAimPlaceholderText() const;
-
-  // Returns true if the Contextual Tasks placeholder text should be installed
-  // instead of the DSE placeholder text.
-  bool ShouldInstallContextualTasksPlaceholderText() const;
-
-  // Records an impression of the AIM hint text.
-  void RecordAimHintImpression();
-
   // Returns the AI Mode page action icon view, if present, or nullptr if the
   // view doesn't exist.
   IconLabelBubbleView* GetAiModePageActionIconView() const;
-
-  // Helper for updating the text in the Omnibox based on current focus state
-  // and whether the user is currently on a "contextual tasks" page.
-  void UpdateTextForContextualTasksPage();
 
   // When true, the location bar view is read only and also is has a slightly
   // different presentation (smaller font size). This is used for popups.
@@ -430,6 +490,14 @@ class OmniboxViewViews
   // user made a selection via a click-drag gesture.
   bool select_all_on_mouse_release_ = false;
 
+  // In Full WebUI mode, whether the current click gesture requested zero-prefix
+  // suggestions on mouse release. This is set by the single click that opens
+  // the popup and is carried over to the later clicks of the same multi-click
+  // gesture, so that those clicks keep the dropdown open. Those later clicks
+  // land on the newly opened popup, which forwards them to this view for a
+  // short time (see `OmniboxPopupFullPresenter::Show()`).
+  bool click_gesture_requested_zps_ = false;
+
   // Indicates if we want to select all text in the omnibox when we get a
   // GESTURE_TAP. We want to select all only when the textfield is not in focus
   // and gets a tap. So we use this variable to remember focus state before tap.
@@ -468,9 +536,6 @@ class OmniboxViewViews
   // "cats are liquid search suggestion".
   std::u16string friendly_suggestion_text_;
 
-  // Cached clipboard text for paste-and-go.
-  std::u16string clipboard_text_;
-
   // The number of added labelling characters before editable text begins.
   // For example,  "Google https://google.com location from history",
   // this is set to 7 (the length of "Google ").
@@ -484,6 +549,11 @@ class OmniboxViewViews
   // Used to track whether the AIM hint has been shown during a single focus
   // session (omnibox focused -> omnibox blurred).
   bool aim_hint_shown_ = false;
+
+  // Tracks whether the most recent call to `SetFocus()` was user-initiated.
+  // Used during full WebUI omnibox startup handoff to determine whether to
+  // query zero-prefix suggestions (ZPS).
+  bool is_user_initiated_focus_ = false;
 
   base::ScopedObservation<ui::Compositor, ui::CompositorObserver>
       scoped_compositor_observation_{this};

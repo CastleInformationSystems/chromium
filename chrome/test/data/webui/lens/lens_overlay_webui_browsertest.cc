@@ -5,11 +5,11 @@
 #include "base/test/run_until.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/lens/lens_overlay_controller.h"
 #include "chrome/browser/ui/lens/lens_search_controller.h"
 #include "chrome/browser/ui/lens/lens_searchbox_controller.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -37,8 +37,8 @@ class LensOverlayWebUIBrowserTest : public WebUIMochaBrowserTest {
     set_test_loader_host(chrome::kChromeUILensOverlayHost);
     scoped_feature_list_.InitWithFeatures(
         /*enabled_features=*/{lens::features::kLensOverlay},
-        /*disabled_features=*/{lens::features::kLensOverlayContextualSearchbox,
-                               lens::features::kLensSearchZeroStateCsb});
+        /*disabled_features=*/{
+            lens::features::kLensOverlayContextualSearchbox});
   }
 
   void SetUp() override {
@@ -51,7 +51,7 @@ class LensOverlayWebUIBrowserTest : public WebUIMochaBrowserTest {
     embedded_test_server()->StartAcceptingConnections();
 
     // Permits sharing the page screenshot by default.
-    PrefService* prefs = browser()->profile()->GetPrefs();
+    PrefService* prefs = browser()->GetProfile()->GetPrefs();
     prefs->SetBoolean(lens::prefs::kLensSharingPageScreenshotEnabled, true);
   }
 
@@ -60,7 +60,7 @@ class LensOverlayWebUIBrowserTest : public WebUIMochaBrowserTest {
     WebUIMochaBrowserTest::TearDownOnMainThread();
 
     // Disallow sharing the page screenshot by default.
-    PrefService* prefs = browser()->profile()->GetPrefs();
+    PrefService* prefs = browser()->GetProfile()->GetPrefs();
     prefs->SetBoolean(lens::prefs::kLensSharingPageScreenshotEnabled, false);
   }
 
@@ -144,12 +144,10 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTest, OverlayScreenshot) {
   RunOverlayTest("lens/overlay/overlay_screenshot_test.js", "mocha.run()");
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayTest, OverlayTheme) {
-  RunOverlayTest("lens/overlay/overlay_theme_test.js", "mocha.run()");
-}
-
-// TODO(crbug.com/414207670): Test is failing on Linux and Win bot.
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+// TODO(crbug.com/414207670,531038976,531065529): Test is failing on Linux,
+// ChromeOS, mac and Win bots.
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+    BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_ManualRegionSelection DISABLED_ManualRegionSelection
 #else
 #define MAYBE_ManualRegionSelection ManualRegionSelection
@@ -162,8 +160,16 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTest, ObjectSelection) {
   RunOverlayTest("lens/overlay/object_selection_test.js", "mocha.run()");
 }
 
+// TODO(crbug.com/502264102): Test is failing on Windows.
+#if BUILDFLAG(IS_WIN)
+#define MAYBE_SelectionOverlayWithoutWordsOrObjects \
+  DISABLED_SelectionOverlayWithoutWordsOrObjects
+#else
+#define MAYBE_SelectionOverlayWithoutWordsOrObjects \
+  SelectionOverlayWithoutWordsOrObjects
+#endif
 IN_PROC_BROWSER_TEST_F(LensOverlayTest,
-                       SelectionOverlayWithoutWordsOrObjects) {
+                       MAYBE_SelectionOverlayWithoutWordsOrObjects) {
   RunOverlayTest(
       "lens/overlay/selection_overlay_test.js",
       "runMochaSuite('SelectionOverlay WithoutWordsOrObjects')");
@@ -197,6 +203,13 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTest,
       "runMochaSuite('SelectionOverlay InvocationSourceContextMenuImage')");
 }
 
+IN_PROC_BROWSER_TEST_F(LensOverlayTest,
+                       SelectionOverlayLineSelectionToggleShortcuts) {
+  RunOverlayTest(
+      "lens/overlay/selection_overlay_test.js",
+      "runMochaSuite('SelectionOverlay LineSelectionToggleShortcuts')");
+}
+
 IN_PROC_BROWSER_TEST_F(LensOverlayTest, SelectionOverlaySimplifiedSelection) {
   RunOverlayTest("lens/overlay/selection_overlay_test.js",
                  "runMochaSuite('SelectionOverlay SimplifiedSelection')");
@@ -210,6 +223,14 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTest, PostSelectionRenderer) {
   RunOverlayTest("lens/overlay/post_selection_renderer_test.js", "mocha.run()");
 }
 
+IN_PROC_BROWSER_TEST_F(LensOverlayTest, MultiRegionSelection) {
+  RunOverlayTest("lens/overlay/multi_region_selection_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(LensOverlayTest, LineSelection) {
+  RunOverlayTest("lens/overlay/line_selection_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(LensOverlayTest, FindWordsInRegion) {
   RunOverlayTest("lens/overlay/find_words_in_region_test.js", "mocha.run()");
 }
@@ -218,13 +239,20 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTest, CubicBezier) {
   RunOverlayTest("lens/overlay/cubic_bezier_test.js", "mocha.run()");
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayTest, TranslatePromo) {
-  RunOverlayTest("lens/overlay/overlay_show_translate_promo_test.js",
-                 "mocha.run()");
-}
 
 IN_PROC_BROWSER_TEST_F(LensOverlayTest, Searchbox) {
-  RunOverlayTest("lens/overlay/searchbox_test.js", "mocha.run()");
+  RunOverlayTest("lens/overlay/searchbox_test.js",
+                 "runMochaSuite('Searchbox')");
+}
+
+IN_PROC_BROWSER_TEST_F(LensOverlayTest, SearchboxThumbnails) {
+  RunOverlayTest("lens/overlay/searchbox_test.js",
+                 "runMochaSuite('SearchboxThumbnails')");
+}
+
+IN_PROC_BROWSER_TEST_F(LensOverlayTest, SearchboxMotionTweaks) {
+  RunOverlayTest("lens/overlay/searchbox_test.js",
+                 "runMochaSuite('SearchboxMotionTweaks')");
 }
 
 IN_PROC_BROWSER_TEST_F(LensOverlayTest, ReshowOverlay) {
@@ -239,6 +267,10 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTest, ReshowOverlay) {
 // TODO(crbug.com/370882134): flaky on ubsan.
 IN_PROC_BROWSER_TEST_F(LensOverlayTest, MAYBE_TranslateButton) {
   RunOverlayTest("lens/overlay/translate_button_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(LensOverlayWebUIBrowserTest, HelpBubbleMixin) {
+  RunTest("lens/overlay/help_bubble_mixin_test.js", "mocha.run()");
 }
 
 }  // namespace

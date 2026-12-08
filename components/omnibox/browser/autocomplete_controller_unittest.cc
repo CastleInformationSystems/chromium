@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/base64url.h"
 #include "base/json/json_reader.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/utf_string_conversions.h"
@@ -16,6 +17,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
+#include "build/android_buildflags.h"
 #include "build/build_config.h"
 #include "components/omnibox/browser/actions/contextual_search_action.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
@@ -28,19 +30,27 @@
 #include "components/omnibox/browser/fake_autocomplete_provider.h"
 #include "components/omnibox/browser/fake_autocomplete_provider_client.h"
 #include "components/omnibox/browser/fake_tab_matcher.h"
+#include "components/omnibox/browser/intranet_redirector_state.h"
 #include "components/omnibox/browser/keyword_provider.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
+#include "components/omnibox/browser/omnibox_pref_names.h"
+#include "components/omnibox/browser/omnibox_prefs.h"
+#include "components/omnibox/browser/search_suggestion_parser.h"
 #include "components/omnibox/browser/test_scheme_classifier.h"
+#include "components/omnibox/browser/zero_suggest_provider.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
+#include "components/prefs/testing_pref_service.h"
 #include "components/search_engines/enterprise/enterprise_search_manager.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
+#include "components/strings/grit/components_strings.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
+#include "net/base/url_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/omnibox_proto/answer_type.pb.h"
-#include "third_party/omnibox_proto/rich_answer_template.pb.h"
+#include "third_party/omnibox_proto/chrome_searchbox_stats.pb.h"
+#include "ui/base/l10n/l10n_util.h"
 
 using ::testing::ElementsAre;
 using ::testing::Pair;
@@ -52,6 +62,9 @@ class AutocompleteControllerTest : public testing::Test {
 
   void SetUp() override {
     EnterpriseSearchManager::RegisterProfilePrefs(pref_service()->registry());
+    static_cast<TestingPrefServiceSimple*>(provider_client()->GetLocalState())
+        ->registry()
+        ->RegisterIntegerPref(omnibox::kIntranetRedirectBehavior, 0);
   }
 
   void SetAutocompleteMatches(const std::vector<AutocompleteMatch>& matches) {
@@ -85,6 +98,12 @@ class AutocompleteControllerTest : public testing::Test {
   sync_preferences::TestingPrefServiceSyncable* pref_service() {
     return static_cast<sync_preferences::TestingPrefServiceSyncable*>(
         provider_client()->GetPrefs());
+  }
+
+  void SetIntranetRedirectBehavior(
+      omnibox::IntranetRedirectorBehavior behavior) {
+    provider_client()->GetLocalState()->SetInteger(
+        omnibox::kIntranetRedirectBehavior, static_cast<int>(behavior));
   }
 
  protected:
@@ -300,6 +319,48 @@ TEST_F(AutocompleteControllerTest, UpdateShownInSessionZeroPrefixThenTyped) {
   }
 }
 
+TEST_F(AutocompleteControllerTest, UpdateShownInSessionAgenticUpdate) {
+  AutocompleteInput zero_prefix_input(
+      u"", 0u, metrics::OmniboxEventProto::OTHER, TestSchemeClassifier());
+  zero_prefix_input.set_focus_type(
+      metrics::OmniboxFocusType::INTERACTION_FOCUS);
+  controller_.input_ = zero_prefix_input;
+
+  // A zero-prefix suggestion without an agentic update.
+  std::vector<AutocompleteMatch> matches;
+  matches.push_back(CreateZeroPrefixSearchMatch(u"abc"));
+  SetAutocompleteMatches(matches);
+  UpdateShownInSession();
+
+  ASSERT_FALSE(controller_.internal_result_.match_at(0)
+                   ->session->agentic_update_suggestions_shown_in_session);
+
+  // Showing an agentic update suggestion marks every match in the session.
+  AutocompleteMatch agentic_update_match =
+      CreateZeroPrefixSearchMatch(u"flights to tokyo");
+  agentic_update_match.subtypes.insert(
+      omnibox::SUBTYPE_PERSONAL_UPDATE_AIM_THREAD_EXPLICIT);
+  matches.push_back(agentic_update_match);
+  SetAutocompleteMatches(matches);
+  UpdateShownInSession();
+
+  for (size_t i = 0; i < controller_.internal_result_.size(); i++) {
+    EXPECT_TRUE(controller_.internal_result_.match_at(i)
+                    ->session->agentic_update_suggestions_shown_in_session);
+  }
+
+  // The session keeps the flag after the agentic update suggestion is gone,
+  // e.g. once the user starts typing.
+  AutocompleteInput typed_input(u"abc", 3u, metrics::OmniboxEventProto::OTHER,
+                                TestSchemeClassifier());
+  controller_.input_ = typed_input;
+  SetAutocompleteMatches({CreateSearchMatch(u"abc")});
+  UpdateShownInSession();
+
+  EXPECT_TRUE(controller_.internal_result_.match_at(0)
+                  ->session->agentic_update_suggestions_shown_in_session);
+}
+
 TEST_F(AutocompleteControllerTest, RemoveCompanyEntityImage) {
   base::HistogramTester histogram_tester;
   std::vector<AutocompleteMatch> matches;
@@ -381,7 +442,8 @@ TEST_F(AutocompleteControllerTest, CompanyEntityImageNotRemoved) {
 }
 
 // Desktop has some special handling for bare '@' inputs.
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if !(BUILDFLAG(IS_IOS) || \
+      (BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOP_ANDROID)))
 TEST_F(AutocompleteControllerTest, FilterMatchesForInstantKeywordWithBareAt) {
   SetAutocompleteMatches({
       CreateSearchMatch(u"@"),
@@ -402,9 +464,9 @@ TEST_F(AutocompleteControllerTest, FilterMatchesForInstantKeywordWithBareAt) {
   EXPECT_TRUE(std::all_of(
       controller_.internal_result_.begin(), controller_.internal_result_.end(),
       [](const auto& match) {
-        return match.type == AutocompleteMatchType::STARTER_PACK ||
+        return match.type == omnibox::AutocompleteMatchType::kStarterPack ||
                match.type ==
-                   AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH ||
+                   omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch ||
                match.contents == u"@";
       }));
 }
@@ -861,8 +923,7 @@ TEST_F(AutocompleteControllerTest, UpdateResult_ZPSEnabledAndShownInSession) {
 
 // Android and iOS aren't ready for ML and won't pass this test because they
 // have their own grouping code.
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB) && !BUILDFLAG(IS_ANDROID) && \
-    !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 TEST_F(AutocompleteControllerTest, MlRanking) {
   OmniboxFieldTrial::ScopedMLConfigForTesting scoped_ml_config;
   scoped_ml_config.GetMLConfig().ml_url_scoring = true;
@@ -1164,7 +1225,7 @@ TEST_F(AutocompleteControllerTest, MlRanking_PiecewiseMappedSearchBlending) {
   // score mapping function to overwrite the relevance score). This will result
   // in the document suggestion getting culled from the final list of
   // suggestions.
-  const auto type = AutocompleteMatchType::DOCUMENT_SUGGESTION;
+  const auto type = omnibox::AutocompleteMatchType::kDocumentSuggestion;
   EXPECT_THAT(
       controller_.SimulateCleanAutocompletePass({
           // Final score: 1000
@@ -1180,31 +1241,20 @@ TEST_F(AutocompleteControllerTest, MlRanking_PiecewiseMappedSearchBlending) {
       }));
 
   scoped_ml_config.GetMLConfig().enable_ml_scoring_for_searches = true;
-  // Calculator and Answer suggestions should not be ML scored at this time,
-  // since the ML model doesn't assign accurate scores to such suggestions
-  // (due to the fact that they have a low click-through rate).
-  std::string answer_json =
-      "{ \"l\": ["
-      "  { \"il\": { \"t\": [{ \"t\": \"text\", \"tt\": 8 }] } }, "
-      "  { \"il\": { \"t\": [{ \"t\": \"sunny with a chance of hail\", "
-      "\"tt\": "
-      "5 }] } }] }";
+  // Calculator suggestions should not be ML scored at this time, since the ML
+  // model doesn't assign accurate scores to such suggestions (due to the fact
+  // that they have a low click-through rate).
   EXPECT_THAT(
       controller_.SimulateCleanAutocompletePass({
-          // Final score: 1100 (!= 1300)
-          CreateAnswerMlScoredMatch("answer 1100 0.75",
-                                    omnibox::ANSWER_TYPE_WEATHER, answer_json,
-                                    false, 1100, 0.75),
           // Final score: 1000 (!= 1500)
           CreateMlScoredMatch("calculator 1000 0.95",
-                              AutocompleteMatchType::CALCULATOR, false, 1000,
-                              1),
+                              omnibox::AutocompleteMatchType::kCalculator,
+                              false, 1000, 1),
           // Final score: 1431
           CreateHistoryUrlMlScoredMatch("history 500 0.914", true, 500, 0.914),
       }),
       testing::ElementsAreArray({
           "history 500 0.914",
-          "answer 1100 0.75",
           "calculator 1000 0.95",
       }));
   scoped_ml_config.GetMLConfig().enable_ml_scoring_for_searches = false;
@@ -1231,10 +1281,11 @@ TEST_F(AutocompleteControllerTest, MlRanking_PiecewiseMappedSearchBlending) {
       }));
 
   scoped_refptr<FakeAutocompleteProvider> shortcut_provider =
-      new FakeAutocompleteProvider(AutocompleteProvider::Type::TYPE_SHORTCUTS);
+      new FakeAutocompleteProvider(AutocompleteProvider::Type::kShortcuts);
 
   auto shortcut_match = CreateMlScoredMatch(
-      "shortcut 600 0.75", AutocompleteMatchType::HISTORY_URL, true, 600, 0.75);
+      "shortcut 600 0.75", omnibox::AutocompleteMatchType::kHistoryUrl, true,
+      600, 0.75);
   shortcut_match.provider = shortcut_provider.get();
 
   // Non-boosted shortcut suggestions should be ranked BELOW searches.
@@ -1274,7 +1325,8 @@ TEST_F(AutocompleteControllerTest, MlRanking_PiecewiseMappedSearchBlending) {
   // ...unless their final relevance score (obtained via piecewise ML scoring)
   // is below the "grouping threshold".
   shortcut_match = CreateMlScoredMatch(
-      "shortcut 600 0.25", AutocompleteMatchType::HISTORY_URL, true, 600, 0.25);
+      "shortcut 600 0.25", omnibox::AutocompleteMatchType::kHistoryUrl, true,
+      600, 0.25);
   shortcut_match.provider = shortcut_provider.get();
   shortcut_match.scoring_signals->set_visit_count(5);
   EXPECT_THAT(
@@ -1470,7 +1522,7 @@ TEST_F(AutocompleteControllerTest, MlRanking_MappedSearchBlending) {
   // "final_score = min + ml_score * (max - min)" to overwrite the score). This
   // will result in the document suggestion getting culled from the final list
   // of suggestions.
-  const auto type = AutocompleteMatchType::DOCUMENT_SUGGESTION;
+  const auto type = omnibox::AutocompleteMatchType::kDocumentSuggestion;
   EXPECT_THAT(
       controller_.SimulateCleanAutocompletePass({
           // Final score: 1150 (== 600 + 0.25 * (2800 - 600))
@@ -1788,8 +1840,7 @@ TEST_F(AutocompleteControllerTest, UpdateResult_MLRanking_AllMatches) {
           "history 800 .2",
       }));
 }
-#endif  //  BUILDFLAG(BUILD_WITH_TFLITE_LIB) && !BUILDFLAG(IS_ANDROID) &&
-        //  !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 TEST_F(AutocompleteControllerTest, UpdateResult_NotifyingAndTimers) {
   {
@@ -1892,7 +1943,7 @@ TEST_F(AutocompleteControllerTest, UpdateResult_NotifyingAndTimers) {
     SCOPED_TRACE("Expect debounced expire notification.");
     controller_.GetFakeProvider().done_ = false;
     AutocompleteMatch transferred_match{
-        nullptr, 1000, false, AutocompleteMatchType::URL_WHAT_YOU_TYPED};
+        nullptr, 1000, false, omnibox::AutocompleteMatchType::kUrlWhatYouTyped};
     transferred_match.from_previous = true;
     controller_.GetFakeProvider().matches_ = {transferred_match};
     controller_.Start(FakeAutocompleteController::CreateInput(u"test"));
@@ -1903,6 +1954,126 @@ TEST_F(AutocompleteControllerTest, UpdateResult_NotifyingAndTimers) {
         700, AutocompleteController::UpdateType::kExpirePass);
     controller_.ExpectStopAfter(800);
     controller_.ExpectNoNotificationOrStop();
+  }
+}
+
+TEST_F(AutocompleteControllerTest,
+       UpdateResult_ComposeboxSuppressesEmptySyncResult) {
+  auto create_composebox_input =
+      [](metrics::OmniboxEventProto::PageClassification classification) {
+        return AutocompleteInput(u"", classification, TestSchemeClassifier());
+      };
+
+  // Provider index 4 is TYPE_SEARCH, which runs for Composebox.
+  auto& search_provider = controller_.GetFakeProvider(4);
+
+  {
+    SCOPED_TRACE(
+        "NTP composebox: empty sync pass while not done should not notify; "
+        "async pass with matches should notify.");
+    controller_.internal_result_.Reset();
+    controller_.published_result_.Reset();
+    search_provider.done_ = false;
+    search_provider.matches_ = {};
+    controller_.Start(
+        create_composebox_input(metrics::OmniboxEventProto::NTP_COMPOSEBOX));
+    EXPECT_EQ(controller_.observer_->on_result_changed_call_count_, 0);
+
+    search_provider.matches_ = {CreateSearchMatch("search", true, 900)};
+    search_provider.done_ = true;
+    controller_.OnProviderUpdate(true, &search_provider);
+    controller_.ExpectOnResultChanged(
+        0, AutocompleteController::UpdateType::kLastAsyncPass);
+    controller_.ExpectNoNotificationOrStop();
+  }
+  {
+    SCOPED_TRACE(
+        "Omnibox composebox: empty sync pass while not done should not notify; "
+        "final async pass with empty matches should notify.");
+    controller_.internal_result_.Reset();
+    controller_.published_result_.Reset();
+    search_provider.done_ = false;
+    search_provider.matches_ = {};
+    controller_.Start(create_composebox_input(
+        metrics::OmniboxEventProto::OTHER_OMNIBOX_COMPOSEBOX));
+    EXPECT_EQ(controller_.observer_->on_result_changed_call_count_, 0);
+
+    search_provider.done_ = true;
+    controller_.OnProviderUpdate(true, &search_provider);
+    controller_.ExpectOnResultChanged(
+        0, AutocompleteController::UpdateType::kLastAsyncPass);
+    controller_.ExpectNoNotificationOrStop();
+  }
+  {
+    SCOPED_TRACE(
+        "Composebox: empty sync pass while not done should notify if stop "
+        "timer triggers.");
+    controller_.internal_result_.Reset();
+    controller_.published_result_.Reset();
+    search_provider.done_ = false;
+    search_provider.matches_ = {};
+    controller_.Start(
+        create_composebox_input(metrics::OmniboxEventProto::NTP_COMPOSEBOX));
+    EXPECT_EQ(controller_.observer_->on_result_changed_call_count_, 0);
+
+    task_environment_.FastForwardBy(base::Milliseconds(1500));
+    EXPECT_EQ(controller_.observer_->on_result_changed_call_count_, 1);
+    EXPECT_EQ(
+        controller_.observer_->on_autocomplete_stop_timer_stopped_call_count,
+        1);
+    controller_.observer_->on_result_changed_call_count_ = 0;
+    controller_.observer_->on_autocomplete_stop_timer_stopped_call_count = 0;
+    controller_.ExpectNoNotificationOrStop();
+  }
+  {
+    SCOPED_TRACE("Composebox: non-empty sync pass should notify immediately.");
+    controller_.internal_result_.Reset();
+    controller_.published_result_.Reset();
+    search_provider.done_ = false;
+    search_provider.matches_ = {CreateSearchMatch("search", true, 900)};
+    controller_.Start(
+        create_composebox_input(metrics::OmniboxEventProto::NTP_COMPOSEBOX));
+    controller_.ExpectOnResultChanged(
+        0, AutocompleteController::UpdateType::kSyncPass);
+
+    search_provider.done_ = true;
+    controller_.OnProviderUpdate(true, &search_provider);
+    controller_.ExpectOnResultChanged(
+        0, AutocompleteController::UpdateType::kLastAsyncPass);
+    controller_.ExpectNoNotificationOrStop();
+  }
+  {
+    SCOPED_TRACE(
+        "Composebox: Stop(kClobbered) after suppressed empty sync pass should "
+        "clear published_result_ and notify observers.");
+    // Populate a SEARCH_WHAT_YOU_TYPED match on search_provider so it won't be
+    // transferred by TransferOldMatches when starting the next query.
+    AutocompleteMatch match = CreateSearchMatch("search", true, 900);
+    match.type = omnibox::AutocompleteMatchType::kSearchWhatYouTyped;
+    search_provider.done_ = true;
+    search_provider.matches_ = {match};
+    controller_.Start(
+        create_composebox_input(metrics::OmniboxEventProto::NTP_COMPOSEBOX));
+    controller_.ExpectOnResultChanged(
+        0, AutocompleteController::UpdateType::kSyncPassOnly);
+    EXPECT_FALSE(controller_.published_result_.empty());
+
+    // Start a new query where search_provider is empty and not done yet.
+    // Sync pass is empty and notification is suppressed, leaving
+    // internal_result_ empty while published_result_ still holds the previous
+    // query's match.
+    search_provider.matches_ = {};
+    search_provider.done_ = false;
+    controller_.Start(
+        create_composebox_input(metrics::OmniboxEventProto::NTP_COMPOSEBOX));
+    EXPECT_EQ(controller_.observer_->on_result_changed_call_count_, 0);
+    EXPECT_TRUE(controller_.internal_result_.empty());
+    EXPECT_FALSE(controller_.published_result_.empty());
+
+    controller_.Stop(AutocompleteStopReason::kClobbered);
+    EXPECT_EQ(controller_.observer_->on_result_changed_call_count_, 1);
+    EXPECT_TRUE(controller_.published_result_.empty());
+    controller_.observer_->on_result_changed_call_count_ = 0;
   }
 }
 
@@ -2026,7 +2197,7 @@ TEST_F(AutocompleteControllerTest, UpdateResult_ForceAllowedToBeDefault) {
     auto enabled_config = set_feature(true);
     EXPECT_THAT(controller_.SimulateCleanAutocompletePass({
                     CreateSearchMatch("search", true, 200),
-                    CreateKeywordHintMatch("keyword", 1000),
+                    CreateSearchMatch("keyword", false, 1000),
                 }),
                 testing::ElementsAreArray({
                     "search",
@@ -2043,9 +2214,9 @@ TEST_F(AutocompleteControllerTest, UpdateResult_ForceAllowedToBeDefault) {
             true, true,
             {
                 CreateSearchMatch("search", true, 200),
-                CreateAutocompleteMatch("history",
-                                        AutocompleteMatchType::HISTORY_CLUSTER,
-                                        false, false, 1000, std::nullopt),
+                CreateAutocompleteMatch(
+                    "history", omnibox::AutocompleteMatchType::kHistoryCluster,
+                    false, false, 1000, std::nullopt),
             },
             FakeAutocompleteController::CreateInput(u"test", false, true)),
         testing::ElementsAreArray({
@@ -2155,6 +2326,127 @@ TEST_F(AutocompleteControllerTest, UpdateResult_ContextualSuggestionsAndLens) {
                                          provider_matches, zps_input);
     check_results(/*expect_contextual=*/true, /*expect_lens=*/true);
   }
+
+  // Lens entrypoints are unavailable, but the co-browse panel can be opened
+  // without Lens: the action is kept.
+  {
+    SCOPED_TRACE("Co-browse panel without Lens");
+    EXPECT_CALL(*provider_client(), AreLensEntrypointsVisible())
+        .WillRepeatedly(testing::Return(false));
+    EXPECT_CALL(*provider_client(), CanOpenCoBrowsePanelWithoutLens())
+        .WillRepeatedly(testing::Return(true));
+    EXPECT_CALL(*provider_client(), IsPagePaywalled())
+        .WillRepeatedly(testing::Return(false));
+
+    controller_.SimulateAutocompletePass(/*sync=*/true, /*done=*/true,
+                                         provider_matches, zps_input);
+    check_results(/*expect_contextual=*/true, /*expect_lens=*/true);
+    EXPECT_CALL(*provider_client(), CanOpenCoBrowsePanelWithoutLens())
+        .WillRepeatedly(testing::Return(false));
+  }
+
+  // Lens entrypoints are unavailable, but contextual suggestions can be
+  // fulfilled without Lens: contextual suggestions are kept.
+  {
+    SCOPED_TRACE("Contextual suggestions without Lens");
+    EXPECT_CALL(*provider_client(), AreLensEntrypointsVisible())
+        .WillRepeatedly(testing::Return(false));
+    EXPECT_CALL(*provider_client(),
+                CanFulfillContextualSuggestionsWithoutLens())
+        .WillRepeatedly(testing::Return(true));
+    EXPECT_CALL(*provider_client(), IsPagePaywalled())
+        .WillRepeatedly(testing::Return(false));
+
+    controller_.SimulateAutocompletePass(/*sync=*/true, /*done=*/true,
+                                         provider_matches, zps_input);
+    check_results(/*expect_contextual=*/true, /*expect_lens=*/true);
+  }
+}
+
+TEST_F(AutocompleteControllerTest,
+       UpdateResult_ContextualSuggestionsPreservesCrossDeviceTab) {
+  // Enable contextual suggestions with ablation of other suggestions.
+  omnibox_feature_configs::ScopedConfigForTesting<
+      omnibox_feature_configs::ContextualSearch>
+      contextual_search_config;
+  contextual_search_config.Get().contextual_zps_limit = 3;
+  contextual_search_config.Get().show_open_lens_action = false;
+  contextual_search_config.Get()
+      .contextual_suggestions_ablate_others_when_present = true;
+
+  EXPECT_CALL(*provider_client(), AreLensEntrypointsVisible())
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(*provider_client(), IsPagePaywalled())
+      .WillRepeatedly(testing::Return(false));
+
+  AutocompleteInput zps_input(u"", 0u, metrics::OmniboxEventProto::OTHER,
+                              TestSchemeClassifier());
+  zps_input.set_focus_type(metrics::OmniboxFocusType::INTERACTION_FOCUS);
+
+  AutocompleteMatch cross_device_match;
+  cross_device_match.type = omnibox::AutocompleteMatchType::kCrossDeviceTab;
+  cross_device_match.suggestion_group_id = omnibox::GROUP_CROSS_DEVICE_TABS;
+  cross_device_match.relevance = 100;
+  cross_device_match.destination_url = GURL("https://example.com/tab");
+  cross_device_match.contents = u"cross_device";
+  cross_device_match.contents_class = {
+      {0, AutocompleteMatch::ACMatchClassification::NONE}};
+
+  AutocompleteMatch personalized_match =
+      CreatePersonalizedZeroPrefixMatch("zps_base", 1450);
+
+  AutocompleteMatch contextual_match =
+      CreateContextualSearchMatch(u"zps_contextual");
+
+  // 1. Sync pass before async contextual search matches arrive.
+  EXPECT_THAT(controller_.SimulateAutocompletePass(
+                  /*sync=*/true, /*done=*/false,
+                  {cross_device_match, personalized_match}, zps_input),
+              testing::ElementsAre("cross_device", "zps_base"));
+
+  // 2. Async pass when contextual search matches arrive. Personalized zero
+  // suggest is ablated, but the cross-device tab remains present at the top.
+  EXPECT_THAT(controller_.SimulateAutocompletePass(
+                  /*sync=*/false, /*done=*/true,
+                  {cross_device_match, personalized_match, contextual_match}),
+              testing::ElementsAre("cross_device", "zps_contextual"));
+}
+
+TEST_F(AutocompleteControllerTest, UpdateResult_HasContextualChips) {
+  AutocompleteInput zps_input(u"", 0u, metrics::OmniboxEventProto::OTHER,
+                              TestSchemeClassifier());
+  zps_input.set_current_url(GURL("https://google.com"));
+  zps_input.set_focus_type(metrics::OmniboxFocusType::INTERACTION_FOCUS);
+
+  EXPECT_CALL(*provider_client(), IsOmniboxNextAimPopupEnabled())
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(*provider_client(), IsPagePaywalled())
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(*provider_client(), IsLensEnabled())
+      .WillRepeatedly(testing::Return(false));
+
+  // When neither Lens nor AskG is enabled and page is paywalled, has_contextual_chips is false.
+  EXPECT_CALL(*provider_client(), IsAskGShowChipEnabled())
+      .WillRepeatedly(testing::Return(false));
+  controller_.SimulateAutocompletePass(/*sync=*/true, /*done=*/true, {},
+                                       zps_input);
+  EXPECT_FALSE(controller_.result().has_contextual_chips());
+
+  // When IsAskGShowChipEnabled is true, has_contextual_chips is true.
+  EXPECT_CALL(*provider_client(), IsAskGShowChipEnabled())
+      .WillRepeatedly(testing::Return(true));
+  controller_.SimulateAutocompletePass(/*sync=*/true, /*done=*/true, {},
+                                       zps_input);
+  EXPECT_TRUE(controller_.result().has_contextual_chips());
+
+  // When IsLensEnabled is true, has_contextual_chips is true.
+  EXPECT_CALL(*provider_client(), IsAskGShowChipEnabled())
+      .WillRepeatedly(testing::Return(false));
+  EXPECT_CALL(*provider_client(), IsLensEnabled())
+      .WillRepeatedly(testing::Return(true));
+  controller_.SimulateAutocompletePass(/*sync=*/true, /*done=*/true, {},
+                                       zps_input);
+  EXPECT_TRUE(controller_.result().has_contextual_chips());
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
@@ -2291,20 +2583,19 @@ TEST_F(AutocompleteControllerTest, ShouldRunProvider_StarterPack) {
   // Not in keyword mode, run all providers except open tab provider.
   for (auto& provider : controller_.providers()) {
     EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
-              provider->type() != AutocompleteProvider::TYPE_OPEN_TAB)
+              provider->type() != AutocompleteProvider::Type::kOpenTab)
         << "Provider Type: "
         << AutocompleteProvider::TypeToString(provider->type());
   }
 
   // Enter keyword mode.
-  controller_.input_.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto_KeywordModeEntryMethod_TAB);
+  controller_.input_.set_in_keyword_mode(true);
 
   // In @tabs, run search, keyword, and open tab provider only.
   controller_.input_.UpdateText(u"@tabs", 0, {});
-  expected_provider_types = {AutocompleteProvider::TYPE_KEYWORD,
-                             AutocompleteProvider::TYPE_SEARCH,
-                             AutocompleteProvider::TYPE_OPEN_TAB};
+  expected_provider_types = {AutocompleteProvider::Type::kKeyword,
+                             AutocompleteProvider::Type::kSearch,
+                             AutocompleteProvider::Type::kOpenTab};
   for (auto& provider : controller_.providers()) {
     EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
               expected_provider_types.contains(provider->type()))
@@ -2314,9 +2605,9 @@ TEST_F(AutocompleteControllerTest, ShouldRunProvider_StarterPack) {
 
   // In @bookmarks, run search, keyword, and bookmarks only.
   controller_.input_.UpdateText(u"@bookmarks", 0, {});
-  expected_provider_types = {AutocompleteProvider::TYPE_KEYWORD,
-                             AutocompleteProvider::TYPE_SEARCH,
-                             AutocompleteProvider::TYPE_BOOKMARK};
+  expected_provider_types = {AutocompleteProvider::Type::kKeyword,
+                             AutocompleteProvider::Type::kSearch,
+                             AutocompleteProvider::Type::kBookmark};
   for (auto& provider : controller_.providers()) {
     EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
               expected_provider_types.contains(provider->type()))
@@ -2326,10 +2617,10 @@ TEST_F(AutocompleteControllerTest, ShouldRunProvider_StarterPack) {
 
   // In @history, run search, keyword, and history providers only.
   controller_.input_.UpdateText(u"@history", 0, {});
-  expected_provider_types = {AutocompleteProvider::TYPE_KEYWORD,
-                             AutocompleteProvider::TYPE_SEARCH,
-                             AutocompleteProvider::TYPE_HISTORY_QUICK,
-                             AutocompleteProvider::TYPE_HISTORY_URL};
+  expected_provider_types = {AutocompleteProvider::Type::kKeyword,
+                             AutocompleteProvider::Type::kSearch,
+                             AutocompleteProvider::Type::kHistoryQuick,
+                             AutocompleteProvider::Type::kHistoryUrl};
   for (auto& provider : controller_.providers()) {
     EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
               expected_provider_types.contains(provider->type()))
@@ -2351,17 +2642,19 @@ TEST_F(AutocompleteControllerTest,
   drive_turl_data.SetShortName(u"Google Drive");
   drive_turl_data.SetKeyword(u"drive.google.com");
   drive_turl_data.SetURL("https://drive.google.com/search?q={searchTerms}");
+  drive_turl_data.is_active = TemplateURLData::ActiveStatus::kTrue;
   controller_.template_url_service_->Add(
       std::make_unique<TemplateURL>(drive_turl_data));
   TemplateURLData turl_data;
   turl_data.SetShortName(u"Test Keyword");
   turl_data.SetKeyword(u"keyword");
   turl_data.SetURL("https://google.com/search?q={searchTerms}");
+  turl_data.is_active = TemplateURLData::ActiveStatus::kTrue;
   controller_.template_url_service_->Add(
       std::make_unique<TemplateURL>(turl_data));
 
   // Not in keyword mode, run all providers except open tab provider.
-  excluded_provider_types = {AutocompleteProvider::TYPE_OPEN_TAB};
+  excluded_provider_types = {AutocompleteProvider::Type::kOpenTab};
   for (auto& provider : controller_.providers()) {
     EXPECT_NE(controller_.ShouldRunProvider(provider.get()),
               excluded_provider_types.contains(provider->type()))
@@ -2372,13 +2665,12 @@ TEST_F(AutocompleteControllerTest,
   // In keyword mode, all limit provider params on by default, limit document
   // and history cluster suggestions as well.
   controller_.input_.UpdateText(u"keyword", 0, {});
-  controller_.input_.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto_KeywordModeEntryMethod_TAB);
+  controller_.input_.set_in_keyword_mode(true);
   excluded_provider_types = {
-      AutocompleteProvider::TYPE_OPEN_TAB,
-      AutocompleteProvider::TYPE_HISTORY_CLUSTER_PROVIDER,
-      AutocompleteProvider::TYPE_DOCUMENT,
-      AutocompleteProvider::TYPE_ON_DEVICE_HEAD};
+      AutocompleteProvider::Type::kOpenTab,
+      AutocompleteProvider::Type::kHistoryClusterProvider,
+      AutocompleteProvider::Type::kDocument,
+      AutocompleteProvider::Type::kOnDeviceHead};
   for (auto& provider : controller_.providers()) {
     EXPECT_NE(controller_.ShouldRunProvider(provider.get()),
               excluded_provider_types.contains(provider->type()))
@@ -2389,9 +2681,9 @@ TEST_F(AutocompleteControllerTest,
   // For drive.google.com, run document provider.
   controller_.input_.UpdateText(u"drive.google.com", 0, {});
   excluded_provider_types = {
-      AutocompleteProvider::TYPE_OPEN_TAB,
-      AutocompleteProvider::TYPE_HISTORY_CLUSTER_PROVIDER,
-      AutocompleteProvider::TYPE_ON_DEVICE_HEAD};
+      AutocompleteProvider::Type::kOpenTab,
+      AutocompleteProvider::Type::kHistoryClusterProvider,
+      AutocompleteProvider::Type::kOnDeviceHead};
   for (auto& provider : controller_.providers()) {
     EXPECT_NE(controller_.ShouldRunProvider(provider.get()),
               excluded_provider_types.contains(provider->type()))
@@ -2403,7 +2695,7 @@ TEST_F(AutocompleteControllerTest,
 TEST_F(AutocompleteControllerTest, ShouldRunProvider_LensSearchbox) {
   // Run all providers except open tab provider.
   std::set<AutocompleteProvider::Type> excluded_provider_types = {
-      AutocompleteProvider::TYPE_OPEN_TAB};
+      AutocompleteProvider::Type::kOpenTab};
   controller_.input_ = AutocompleteInput(
       u"a", 1u, metrics::OmniboxEventProto::OTHER, TestSchemeClassifier());
   for (auto& provider : controller_.providers()) {
@@ -2415,7 +2707,7 @@ TEST_F(AutocompleteControllerTest, ShouldRunProvider_LensSearchbox) {
 
   // For Lens searchboxes, run search provider only.
   std::set<AutocompleteProvider::Type> expected_provider_types = {
-      AutocompleteProvider::TYPE_SEARCH};
+      AutocompleteProvider::Type::kSearch};
 
   controller_.input_ = AutocompleteInput(
       u"a", 1u, metrics::OmniboxEventProto::CONTEXTUAL_SEARCHBOX,
@@ -2463,6 +2755,7 @@ TEST_F(AutocompleteControllerTest,
     data.SetURL("https://" + name + ".com/q={searchTerms}");
     data.policy_origin = policy_origin;
     data.featured_by_policy = featured;
+    data.is_active = TemplateURLData::ActiveStatus::kTrue;
     controller_.template_url_service_->Add(std::make_unique<TemplateURL>(data));
   };
 
@@ -2477,10 +2770,10 @@ TEST_F(AutocompleteControllerTest,
 
   // Setup the providers.
   auto aggregator_provider = base::MakeRefCounted<FakeAutocompleteProvider>(
-      AutocompleteProvider::Type::TYPE_ENTERPRISE_SEARCH_AGGREGATOR);
+      AutocompleteProvider::Type::kEnterpriseSearchAggregator);
   controller_.providers_.push_back(aggregator_provider);
   auto document_provider = base::MakeRefCounted<FakeAutocompleteProvider>(
-      AutocompleteProvider::Type::TYPE_DOCUMENT);
+      AutocompleteProvider::Type::kDocument);
   controller_.providers_.push_back(document_provider);
 
   // In unscoped mode (not keyword mode), aggregator is run when
@@ -2520,8 +2813,7 @@ TEST_F(AutocompleteControllerTest,
   EXPECT_TRUE(controller_.ShouldRunProvider(document_provider.get()));
 
   // Enter keyword mode.
-  controller_.input_.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto_KeywordModeEntryMethod_TAB);
+  controller_.input_.set_in_keyword_mode(true);
 
   // Aggregator not ran when in site search mode, regardless of
   // `enterprise_search_aggregator_settings.require_shortcut` pref value.
@@ -2541,8 +2833,8 @@ TEST_F(AutocompleteControllerTest,
 
   // Only search, keyword, and aggregator providers ran when in aggregator mode.
   std::set<AutocompleteProvider::Type> expected_provider_types = {
-      AutocompleteProvider::TYPE_SEARCH, AutocompleteProvider::TYPE_KEYWORD,
-      AutocompleteProvider::Type::TYPE_ENTERPRISE_SEARCH_AGGREGATOR};
+      AutocompleteProvider::Type::kSearch, AutocompleteProvider::Type::kKeyword,
+      AutocompleteProvider::Type::kEnterpriseSearchAggregator};
   controller_.input_.UpdateText(u"aggregator_not_featured", 0, {});
   for (auto& provider : controller_.providers()) {
     EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
@@ -2563,15 +2855,46 @@ TEST_F(AutocompleteControllerTest,
 
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(AutocompleteControllerTest, ShouldRunProvider_AndroidHubSearch) {
-  // Include bookmarks and history as default providers for hub search.
+  // Regular Hub search (ANDROID_HUB) should run all 4 providers.
   std::set<AutocompleteProvider::Type> expected_provider_types = {
-      AutocompleteProvider::TYPE_SEARCH, AutocompleteProvider::TYPE_OPEN_TAB,
-      AutocompleteProvider::TYPE_BOOKMARK,
-      AutocompleteProvider::TYPE_HISTORY_QUICK};
+      AutocompleteProvider::Type::kSearch, AutocompleteProvider::Type::kOpenTab,
+      AutocompleteProvider::Type::kBookmark,
+      AutocompleteProvider::Type::kHistoryQuick};
 
   controller_.input_ =
       AutocompleteInput(u"a", 1u, metrics::OmniboxEventProto::ANDROID_HUB,
                         TestSchemeClassifier());
+  // Recently closed tabs are only supported by the Tab Search overlay.
+  controller_.providers_.push_back(
+      base::MakeRefCounted<FakeAutocompleteProvider>(
+          AutocompleteProvider::Type::kRecentlyClosedTabs));
+  for (auto& provider : controller_.providers()) {
+    EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
+              expected_provider_types.contains(provider->type()))
+        << "Provider Type: "
+        << AutocompleteProvider::TypeToString(provider->type());
+  }
+}
+
+TEST_F(AutocompleteControllerTest, ShouldRunProvider_AndroidTabSearchOverlay) {
+  // Tab Search Overlay allows search, open tabs, bookmarks, history, and
+  // recently closed tabs.
+  // Note: While AutocompleteController allows them to run, the individual
+  // providers (e.g. SearchProvider, BookmarkProvider) will filter themselves
+  // out in their Start() methods.
+  std::set<AutocompleteProvider::Type> expected_provider_types = {
+      AutocompleteProvider::Type::kSearch, AutocompleteProvider::Type::kOpenTab,
+      AutocompleteProvider::Type::kBookmark,
+      AutocompleteProvider::Type::kHistoryQuick,
+      AutocompleteProvider::Type::kRecentlyClosedTabs};
+
+  AutocompleteInput input(
+      u"a", 1u, metrics::OmniboxEventProto::ANDROID_TAB_SEARCH_OVERLAY,
+      TestSchemeClassifier());
+  controller_.input_ = input;
+  controller_.providers_.push_back(
+      base::MakeRefCounted<FakeAutocompleteProvider>(
+          AutocompleteProvider::Type::kRecentlyClosedTabs));
   for (auto& provider : controller_.providers()) {
     EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
               expected_provider_types.contains(provider->type()))
@@ -2710,8 +3033,7 @@ TEST_F(AutocompleteControllerTest,
   controller_.input_ =
       AutocompleteInput(u"@page Summar", metrics::OmniboxEventProto::OTHER,
                         TestSchemeClassifier());
-  controller_.input_.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto::SPACE_AT_END);
+  controller_.input_.set_in_keyword_mode(true);
 
   SetAutocompleteMatches({CreateContextualSearchMatch(u"Summary"),
                           CreateContextualSearchMatch(u"Summarize this page")});
@@ -2743,9 +3065,23 @@ TEST_F(AutocompleteControllerTest, ContextualQueryAppendsSearchboxStats) {
   turl_data.SetShortName(u"Contextual");
   turl_data.SetKeyword(u"contextual");
   turl_data.SetURL(
-      "https://google.com/search?q={searchTerms}/{google:assistedQueryStats}");
+      "https://google.com/search?q={searchTerms}&{google:assistedQueryStats}");
   controller_.template_url_service_->Add(
       std::make_unique<TemplateURL>(turl_data));
+
+  // Inject zero suggest provider to supply fake experiment stats.
+  scoped_refptr<ZeroSuggestProvider> zero_suggest_provider =
+      base::MakeRefCounted<ZeroSuggestProvider>(provider_client(),
+                                                &controller_);
+  controller_.providers_.push_back(zero_suggest_provider);
+  controller_.zero_suggest_provider_ = zero_suggest_provider.get();
+
+  omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2 stat;
+  stat.set_type_int(12345);
+  stat.set_string_value("dummy:stat");
+  const_cast<SearchSuggestionParser::ExperimentStatsV2s&>(
+      zero_suggest_provider->experiment_stats_v2s())
+      .push_back(stat);
 
   // Create input with lens searchbox page classification.
   controller_.input_ = AutocompleteInput(u"", metrics::OmniboxEventProto::OTHER,
@@ -2767,18 +3103,30 @@ TEST_F(AutocompleteControllerTest, ContextualQueryAppendsSearchboxStats) {
           controller_.internal_result_.match_at(0)->takeover_action.get());
   EXPECT_EQ(OmniboxActionId::CONTEXTUAL_SEARCH_FULFILLMENT,
             contextual_takover_action_0->ActionId());
-  EXPECT_TRUE(contextual_takover_action_0->get_fulfillment_url_for_testing()
-                  .spec()
-                  .contains("gs_lcrp="));
-  ASSERT_TRUE(controller_.internal_result_.match_at(1)->takeover_action);
-  auto* contextual_takover_action_1 =
-      ContextualSearchFulfillmentAction::FromAction(
-          controller_.internal_result_.match_at(1)->takeover_action.get());
-  EXPECT_EQ(OmniboxActionId::CONTEXTUAL_SEARCH_FULFILLMENT,
-            contextual_takover_action_1->ActionId());
-  EXPECT_TRUE(contextual_takover_action_1->get_fulfillment_url_for_testing()
-                  .spec()
-                  .contains("gs_lcrp="));
+
+  const GURL fulfillment_url =
+      contextual_takover_action_0->get_fulfillment_url_for_testing();
+  EXPECT_TRUE(fulfillment_url.spec().contains("gs_lcrp="));
+
+  // Manually decode and verify the proto contains our specific
+  // ExperimentStatsV2.
+  std::string encoded_proto;
+  EXPECT_TRUE(
+      net::GetValueForKeyInQuery(fulfillment_url, "gs_lcrp", &encoded_proto));
+
+  std::string serialized_proto;
+  EXPECT_TRUE(base::Base64UrlDecode(
+      encoded_proto, base::Base64UrlDecodePolicy::DISALLOW_PADDING,
+      &serialized_proto));
+
+  omnibox::metrics::ChromeSearchboxStats stats;
+  EXPECT_TRUE(stats.ParseFromString(serialized_proto));
+
+  // Confirm experiment stats were included properly into the encoded proto URL.
+  ASSERT_EQ(1, stats.experiment_stats_v2_size());
+  EXPECT_EQ(12345, stats.experiment_stats_v2(0).type_int());
+  // Verify that the ':' colon replacement was enforced logic side.
+  EXPECT_EQ("dummy,stat", stats.experiment_stats_v2(0).string_value());
 }
 
 TEST_F(AutocompleteControllerTest,
@@ -2868,7 +3216,7 @@ TEST_F(AutocompleteControllerTest, UpdateAssociatedKeywords) {
 
   struct MatchData {
     std::u16string fill_into_edit;
-    AutocompleteMatchType::Type type;
+    omnibox::AutocompleteMatchType type;
   };
 
   auto test = [&](const std::u16string input_text,
@@ -2930,9 +3278,9 @@ TEST_F(AutocompleteControllerTest, UpdateAssociatedKeywords) {
   // regardless of the input or the match position.
   EXPECT_THAT(test(u"input", u"",
                    {{u"keyword_starter_pack",
-                     AutocompleteMatchType::Type::STARTER_PACK},
+                     omnibox::AutocompleteMatchType::kStarterPack},
                     {u"keyword_featured_enterprise_search",
-                     AutocompleteMatchType::Type::FEATURED_ENTERPRISE_SEARCH},
+                     omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch},
                     {u"keyword_0"},
                     {u"keywo"}}),
               testing::ElementsAreArray({u"keyword_starter_pack",
@@ -2963,7 +3311,7 @@ TEST_F(AutocompleteControllerTest, UpdateAssociatedKeywords) {
       testing::ElementsAreArray({u"", u"", u"keyword_0"}));
 
   EXPECT_THAT(test(u"", u"",
-                   {{u"keywo", AutocompleteMatchType::Type::NAVSUGGEST},
+                   {{u"keywo", omnibox::AutocompleteMatchType::kNavsuggest},
                     {u"keyword_0_underscore"},
                     {u"keyword_0 space"}},
                    /*is_zero_suggest=*/true),
@@ -3218,8 +3566,7 @@ TEST_F(AutocompleteControllerTest,
   controller_.input_ =
       AutocompleteInput(u"@page Summar", metrics::OmniboxEventProto::OTHER,
                         TestSchemeClassifier());
-  controller_.input_.set_keyword_mode_entry_method(
-      metrics::OmniboxEventProto::SPACE_AT_END);
+  controller_.input_.set_in_keyword_mode(true);
 
   AutocompleteMatch match1 = CreateContextualSearchMatch(u"Summary");
   match1.suggest_template = omnibox::SuggestTemplateInfo();
@@ -3276,3 +3623,371 @@ TEST_F(AutocompleteControllerTest, SmartComposeClearedWithNewResults) {
   ASSERT_TRUE(controller_.internal_result_.smart_compose_inline_hint().empty());
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+// The contextual search fulfillment flow is not wired on iOS.
+#if !BUILDFLAG(IS_IOS)
+TEST_F(AutocompleteControllerTest,
+       AttachContextualSearchFulfillmentActionWithoutLens) {
+  omnibox_feature_configs::ScopedConfigForTesting<
+      omnibox_feature_configs::ContextualSearch>
+      contextual_search_config;
+  contextual_search_config.Get().contextual_zero_suggest_lens_fulfillment =
+      true;
+  contextual_search_config.Get().suggestions_fulfilled_by_lens_supported = true;
+
+  EXPECT_CALL(*provider_client(), CanFulfillContextualSuggestionsWithoutLens())
+      .WillRepeatedly(testing::Return(true));
+
+  controller_.input_ = AutocompleteInput(u"", metrics::OmniboxEventProto::OTHER,
+                                         TestSchemeClassifier());
+  controller_.input_.set_focus_type(
+      metrics::OmniboxFocusType::INTERACTION_FOCUS);
+
+  struct TestCase {
+    const char* name;
+    bool is_contextual;
+    bool has_lens_action;
+    bool expects_fulfillment_action;
+  };
+  const TestCase kCases[] = {
+      // Contextual matches keep `CONTEXTUAL_SEARCH_FULFILLMENT` rather than
+      // being overridden by `CONTEXTUAL_SEARCH_OPEN_LENS`.
+      {"contextual with Lens action", true, true, true},
+      {"contextual without Lens action", true, false, true},
+      {"non-contextual with Lens action", false, true, false},
+      {"non-contextual without Lens action", false, false, false},
+  };
+  for (const auto& test_case : kCases) {
+    SCOPED_TRACE(test_case.name);
+    AutocompleteMatch match;
+    if (test_case.is_contextual) {
+      match.subtypes.insert(omnibox::SuggestSubtype::SUBTYPE_CONTEXTUAL_SEARCH);
+    }
+    if (test_case.has_lens_action) {
+      match.suggest_template = omnibox::SuggestTemplateInfo();
+      match.suggest_template->add_action_suggestions()->set_action_type(
+          omnibox::SuggestTemplateInfo_TemplateAction_ActionType_CHROME_LENS);
+    }
+    SetAutocompleteMatches({match});
+    controller_.AttachActions();
+
+    ASSERT_EQ(1u, controller_.internal_result_.size());
+    const auto& takeover_action =
+        controller_.internal_result_.match_at(0)->takeover_action;
+    if (test_case.expects_fulfillment_action) {
+      ASSERT_TRUE(takeover_action);
+      EXPECT_EQ(takeover_action->ActionId(),
+                OmniboxActionId::CONTEXTUAL_SEARCH_FULFILLMENT);
+    } else {
+      EXPECT_FALSE(takeover_action);
+    }
+  }
+}
+#endif  // !BUILDFLAG(IS_IOS)
+
+TEST_F(AutocompleteControllerTest, IncludesSmartComposeStatsInAdditionalStats) {
+  omnibox::metrics::SmartComposeStats stats;
+  stats.set_enabled(true);
+  stats.set_shown_count(1);
+  stats.set_accepted_count(2);
+  stats.set_characters_accepted(3);
+  stats.set_shown_length(4);
+  controller_.SetSmartComposeStats(stats);
+
+  TemplateURLRef::SearchTermsArgs search_terms_args(u"test");
+  controller_.UpdateSearchTermsArgsWithAdditionalSearchboxStats(
+      base::TimeDelta(), search_terms_args);
+
+  ASSERT_TRUE(search_terms_args.searchbox_stats.has_smart_compose_stats());
+  EXPECT_TRUE(
+      search_terms_args.searchbox_stats.smart_compose_stats().enabled());
+  EXPECT_EQ(
+      search_terms_args.searchbox_stats.smart_compose_stats().shown_count(), 1);
+  EXPECT_EQ(
+      search_terms_args.searchbox_stats.smart_compose_stats().accepted_count(),
+      2);
+  EXPECT_EQ(search_terms_args.searchbox_stats.smart_compose_stats()
+                .characters_accepted(),
+            3);
+  EXPECT_EQ(
+      search_terms_args.searchbox_stats.smart_compose_stats().shown_length(),
+      4);
+}
+
+TEST_F(AutocompleteControllerTest, PersistsExperimentStatsV2InSession) {
+  // Inject zero suggest provider to supply fake experiment stats.
+  scoped_refptr<ZeroSuggestProvider> zero_suggest_provider =
+      base::MakeRefCounted<ZeroSuggestProvider>(provider_client(),
+                                                &controller_);
+  controller_.providers_.push_back(zero_suggest_provider);
+  controller_.zero_suggest_provider_ = zero_suggest_provider.get();
+
+  omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2 stat;
+  stat.set_type_int(12345);
+  stat.set_string_value("dummy:stat");
+  const_cast<SearchSuggestionParser::ExperimentStatsV2s&>(
+      zero_suggest_provider->experiment_stats_v2s())
+      .push_back(stat);
+
+  // Set initial matches (simulating zero-suggest run).
+  TemplateURLData turl_data;
+  turl_data.SetShortName(u"Search");
+  turl_data.SetKeyword(u"search");
+  turl_data.SetURL("https://google.com/search?q={searchTerms}");
+  controller_.template_url_service_->Add(
+      std::make_unique<TemplateURL>(turl_data));
+  AutocompleteMatch match(nullptr, 1100, false,
+                          omnibox::AutocompleteMatchType::kSearchSuggest);
+  match.keyword = u"search";
+  match.destination_url = GURL("https://google.com/search?q=foo");
+  match.search_terms_args =
+      std::make_unique<TemplateURLRef::SearchTermsArgs>(u"foo");
+  SetAutocompleteMatches({match});
+
+  // This should populate session-level experiment stats and searchbox_stats.
+  UpdateSearchboxStats();
+
+  ASSERT_EQ(1U,
+            controller_.internal_result_.session().experiment_stats_v2s.size());
+  EXPECT_EQ(12345, controller_.internal_result_.session()
+                       .experiment_stats_v2s[0]
+                       .type_int());
+  EXPECT_EQ("dummy,stat", controller_.internal_result_.session()
+                              .experiment_stats_v2s[0]
+                              .string_value());
+
+  // Run another pass while the provider is still active, to verify that
+  // duplicates are not added to the session data.
+  UpdateSearchboxStats();
+  ASSERT_EQ(1U,
+            controller_.internal_result_.session().experiment_stats_v2s.size());
+
+  // Now, simulate the user typing (which clobbers/stops zero suggest provider).
+  zero_suggest_provider->Stop(AutocompleteStopReason::kClobbered);
+  ASSERT_TRUE(zero_suggest_provider->experiment_stats_v2s().empty());
+
+  // Run another autocomplete pass (e.g. typing query "foo").
+  AutocompleteMatch typed_match(nullptr, 1100, false,
+                                omnibox::AutocompleteMatchType::kSearchSuggest);
+  typed_match.keyword = u"search";
+  typed_match.destination_url = GURL("https://google.com/search?q=foo");
+  typed_match.search_terms_args =
+      std::make_unique<TemplateURLRef::SearchTermsArgs>(u"foo");
+  SetAutocompleteMatches({typed_match});
+
+  UpdateSearchboxStats();
+
+  // The session data should still persist the stats.
+  ASSERT_EQ(1U,
+            controller_.internal_result_.session().experiment_stats_v2s.size());
+
+  // And the final searchbox_stats of the match should contain the persisted
+  // stats.
+  const auto& stats = controller_.internal_result_.match_at(0)
+                          ->search_terms_args->searchbox_stats;
+  ASSERT_EQ(1, stats.experiment_stats_v2_size());
+  EXPECT_EQ(12345, stats.experiment_stats_v2(0).type_int());
+  EXPECT_EQ("dummy,stat", stats.experiment_stats_v2(0).string_value());
+}
+
+TEST_F(AutocompleteControllerTest,
+       MaybeProcessInlineLocationSuggestionMatch_ResetsPermission) {
+  AutocompleteMatch match(nullptr, 1100, false,
+                          omnibox::AutocompleteMatchType::kSearchSuggest);
+  match.subtypes.insert(omnibox::SUBTYPE_LOCATION_SUGGEST_TRIGGER);
+  match.extra_headers[kXGeoHeader] = "w test";
+  match.destination_url = GURL("https://www.google.com/search?q=coffee");
+
+  controller_.MaybeProcessInlineLocationSuggestionMatch(match);
+
+  EXPECT_EQ(1, provider_client()->reset_geolocation_call_count());
+  EXPECT_EQ(match.destination_url,
+            provider_client()->last_reset_geolocation_url());
+}
+
+// Mobile has different handling.
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+TEST_F(AutocompleteControllerTest,
+       UpdateKeywordDescriptions_StaticContextualSearchSuggestion) {
+  TemplateURLData turl_data;
+  turl_data.SetShortName(u"Google");
+  turl_data.SetKeyword(u"google.com");
+  turl_data.SetURL("https://google.com/search?q={searchTerms}");
+  controller_.template_url_service_->Add(
+      std::make_unique<TemplateURL>(turl_data));
+
+  AutocompleteMatch match(nullptr, 1100, false,
+                          omnibox::AutocompleteMatchType::kSearchSuggest);
+  match.keyword = u"google.com";
+  match.subtypes = {omnibox::SuggestSubtype::SUBTYPE_CONTEXTUAL_SEARCH,
+                    omnibox::SuggestSubtype::SUBTYPE_CONTEXTUAL_SEARCH_STATIC};
+  SetAutocompleteMatches({match});
+
+  // When IsAskGShowChipEnabled is false, description is empty for static suggestions.
+  EXPECT_CALL(*provider_client(), IsAskGShowChipEnabled())
+      .WillRepeatedly(testing::Return(false));
+  controller_.UpdateKeywordDescriptions(&controller_.internal_result_);
+  EXPECT_TRUE(
+      controller_.internal_result_.match_at(0)->description.empty());
+
+  // When IsAskGShowChipEnabled is true, description is populated for static suggestions.
+  EXPECT_CALL(*provider_client(), IsAskGShowChipEnabled())
+      .WillRepeatedly(testing::Return(true));
+  controller_.UpdateKeywordDescriptions(&controller_.internal_result_);
+  EXPECT_EQ(
+      l10n_util::GetStringUTF16(IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL),
+      controller_.internal_result_.match_at(0)->description);
+
+  // Non-static contextual suggestions always have description populated.
+  AutocompleteMatch non_static_match(
+      nullptr, 1100, false, omnibox::AutocompleteMatchType::kSearchSuggest);
+  non_static_match.keyword = u"google.com";
+  non_static_match.subtypes = {
+      omnibox::SuggestSubtype::SUBTYPE_CONTEXTUAL_SEARCH};
+  SetAutocompleteMatches({non_static_match});
+
+  EXPECT_CALL(*provider_client(), IsAskGShowChipEnabled())
+      .WillRepeatedly(testing::Return(false));
+  controller_.UpdateKeywordDescriptions(&controller_.internal_result_);
+  EXPECT_EQ(
+      l10n_util::GetStringUTF16(IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL),
+      controller_.internal_result_.match_at(0)->description);
+}
+
+TEST_F(AutocompleteControllerTest,
+       UpdateKeywordDescriptions_ContextualSearchSidePanelDescription) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      omnibox::kWebUIOmniboxAskGAboutThisPage,
+      {{"Omnibox_AskGSuggestionSidePanelDescription", "true"}});
+  TemplateURLData turl_data;
+  turl_data.SetShortName(u"Google");
+  turl_data.SetKeyword(u"google.com");
+  turl_data.SetURL("https://google.com/search?q={searchTerms}");
+  controller_.template_url_service_->Add(
+      std::make_unique<TemplateURL>(turl_data));
+
+  AutocompleteMatch match(nullptr, 1100, false,
+                          omnibox::AutocompleteMatchType::kSearchSuggest);
+  match.keyword = u"google.com";
+  match.subtypes = {omnibox::SuggestSubtype::SUBTYPE_CONTEXTUAL_SEARCH};
+  SetAutocompleteMatches({match});
+
+  // The AskG action falls back to the Lens overlay.
+  EXPECT_CALL(*provider_client(), ShouldOpenCoBrowsePanel())
+      .WillRepeatedly(testing::Return(false));
+  controller_.UpdateKeywordDescriptions(&controller_.internal_result_);
+  EXPECT_EQ(
+      l10n_util::GetStringUTF16(IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL),
+      controller_.internal_result_.match_at(0)->description);
+
+  // The AskG action opens the cobrowse side panel.
+  EXPECT_CALL(*provider_client(), ShouldOpenCoBrowsePanel())
+      .WillRepeatedly(testing::Return(true));
+  controller_.UpdateKeywordDescriptions(&controller_.internal_result_);
+  EXPECT_EQ(
+      l10n_util::GetStringUTF16(IDS_CONTEXTUAL_SEARCH_OPENS_IN_SIDE_PANEL),
+      controller_.internal_result_.match_at(0)->description);
+}
+
+TEST_F(AutocompleteControllerTest, ExcludedProviderStoppedAndUpdatesIgnored) {
+  // Set up an excluded provider, e.g., OnDeviceHeadProvider which does not run
+  // in keyword mode.
+  auto head_provider = base::MakeRefCounted<FakeAutocompleteProvider>(
+      AutocompleteProvider::Type::kOnDeviceHead);
+  controller_.providers_.push_back(head_provider);
+
+  // Non-keyword input: head_provider should run.
+  AutocompleteInput input(u"query", 5u, metrics::OmniboxEventProto::OTHER,
+                          TestSchemeClassifier());
+  EXPECT_TRUE(controller_.ShouldRunProvider(head_provider.get()));
+
+  // Start query: head_provider runs.
+  controller_.Start(input);
+  head_provider->done_ = false;
+
+  // Now enter keyword mode.
+  AutocompleteInput keyword_input(u"keyword query", 13u,
+                                  metrics::OmniboxEventProto::OTHER,
+                                  TestSchemeClassifier());
+  keyword_input.set_in_keyword_mode(true);
+
+  // Starting new input in keyword mode should update input_ and stop
+  // head_provider.
+  controller_.Start(keyword_input);
+  EXPECT_FALSE(controller_.ShouldRunProvider(head_provider.get()));
+  EXPECT_TRUE(head_provider->done());
+
+  // Simulate all running providers finishing so controller is done.
+  controller_.last_update_type_ =
+      AutocompleteController::UpdateType::kLastAsyncPass;
+  EXPECT_TRUE(controller_.done());
+
+  // A late update from the excluded provider should be safely ignored and not
+  // crash with a DCHECK.
+  controller_.OnProviderUpdate(true, head_provider.get());
+
+  // Explicit Stop should stop all providers.
+  head_provider->done_ = false;
+  controller_.Stop(AutocompleteStopReason::kInteraction);
+  EXPECT_TRUE(head_provider->done());
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+TEST_F(AutocompleteControllerTest, ComputeAlternativeNavMatch_ExplicitUrl) {
+  AutocompleteInput input(u"intranet", metrics::OmniboxEventProto::OTHER,
+                          TestSchemeClassifier());
+  GURL explicit_url("http://intranet/");
+
+  AutocompleteMatch alt_match =
+      controller_.ComputeAlternativeNavMatch(input, explicit_url);
+  EXPECT_EQ(omnibox::AutocompleteMatchType::kUrlWhatYouTyped, alt_match.type);
+  EXPECT_EQ(explicit_url, alt_match.destination_url);
+}
+
+TEST_F(AutocompleteControllerTest, ComputeAlternativeNavMatch_PolicyAllowed) {
+  SetIntranetRedirectBehavior(omnibox::IntranetRedirectorBehavior::
+                                  ENABLE_INTERCEPTION_CHECKS_AND_INFOBARS);
+
+  AutocompleteInput input(u"intranet", metrics::OmniboxEventProto::OTHER,
+                          TestSchemeClassifier());
+  AutocompleteMatch match(nullptr, 1200, false,
+                          omnibox::AutocompleteMatchType::kSearchSuggest);
+  match.destination_url = GURL("https://www.google.com/search?q=intranet");
+
+  AutocompleteMatch alt_match =
+      controller_.ComputeAlternativeNavMatch(input, match);
+  EXPECT_EQ(omnibox::AutocompleteMatchType::kUrlWhatYouTyped, alt_match.type);
+  EXPECT_EQ(GURL("http://intranet/"), alt_match.destination_url);
+}
+
+TEST_F(AutocompleteControllerTest, ComputeAlternativeNavMatch_PolicyDisabled) {
+  SetIntranetRedirectBehavior(
+      omnibox::IntranetRedirectorBehavior::DISABLE_FEATURE);
+
+  AutocompleteInput input(u"intranet", metrics::OmniboxEventProto::OTHER,
+                          TestSchemeClassifier());
+  AutocompleteMatch match(nullptr, 1200, false,
+                          omnibox::AutocompleteMatchType::kSearchSuggest);
+  match.destination_url = GURL("https://www.google.com/search?q=intranet");
+
+  AutocompleteMatch alt_match =
+      controller_.ComputeAlternativeNavMatch(input, match);
+  EXPECT_FALSE(alt_match.destination_url.is_valid());
+}
+
+TEST_F(AutocompleteControllerTest,
+       ComputeAlternativeNavMatch_NonSearchMatchReturnsInvalid) {
+  SetIntranetRedirectBehavior(omnibox::IntranetRedirectorBehavior::
+                                  ENABLE_INTERCEPTION_CHECKS_AND_INFOBARS);
+
+  AutocompleteInput input(u"intranet", metrics::OmniboxEventProto::OTHER,
+                          TestSchemeClassifier());
+  AutocompleteMatch match(nullptr, 1200, false,
+                          omnibox::AutocompleteMatchType::kHistoryUrl);
+  match.destination_url = GURL("https://example.com/");
+
+  AutocompleteMatch alt_match =
+      controller_.ComputeAlternativeNavMatch(input, match);
+  EXPECT_FALSE(alt_match.destination_url.is_valid());
+}

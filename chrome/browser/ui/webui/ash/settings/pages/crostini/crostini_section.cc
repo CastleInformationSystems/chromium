@@ -9,8 +9,8 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/url_constants.h"
 #include "ash/webui/settings/public/constants/routes.mojom-forward.h"
-#include "base/byte_count.h"
 #include "base/byte_size.h"
+#include "base/check_deref.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/strings/utf_string_conversions.h"
@@ -21,18 +21,17 @@
 #include "chrome/browser/ash/crostini/crostini_util.h"
 #include "chrome/browser/ash/guest_os/guest_id.h"
 #include "chrome/browser/ash/guest_os/guest_os_pref_names.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/enterprise/browser_management/management_service_factory.h"
-#include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/crostini/crostini_handler.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/crostini/guest_os_handler.h"
 #include "chrome/browser/ui/webui/ash/settings/search/search_tag_registry.h"
-#include "chrome/common/url_constants.h"
 #include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "chromeos/ash/experiences/arc/arc_prefs.h"
-#include "components/policy/core/common/management/management_service.h"
 #include "components/prefs/pref_service.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -199,11 +198,16 @@ base::span<const SearchConcept> GetCrostiniDiskResizingSearchConcepts() {
 }
 
 bool IsProfileManaged(Profile* profile) {
-  return profile->GetProfilePolicyConnector()->IsManaged();
+  // The user's policy status is known once its Profile has been added, which
+  // happened before it could open settings. If it isn't, treat the user as
+  // unmanaged, matching ProfileUserManagerController's default.
+  const user_manager::User& user = CHECK_DEREF(
+      BrowserContextHelper::Get()->GetUserByBrowserContext(profile));
+  return user.is_managed().value_or(false);
 }
 
 bool IsDeviceManaged() {
-  return policy::ManagementServiceFactory::GetForPlatform()->IsManaged();
+  return InstallAttributes::Get()->IsEnterpriseManaged();
 }
 
 bool IsAdbSideloadingAllowed() {
@@ -212,10 +216,12 @@ bool IsAdbSideloadingAllowed() {
 
 }  // namespace
 
-CrostiniSection::CrostiniSection(Profile* profile,
+CrostiniSection::CrostiniSection(PrefService* local_state,
+                                 Profile* profile,
                                  SearchTagRegistry* search_tag_registry,
                                  PrefService* pref_service)
     : OsSettingsSection(profile, search_tag_registry),
+      local_state_(CHECK_DEREF(local_state)),
       pref_service_(pref_service),
       profile_(profile) {
   pref_change_registrar_.Init(pref_service_);
@@ -450,7 +456,7 @@ void CrostiniSection::AddLoadTimeData(content::WebUIDataSource* html_source) {
       "crostiniArcAdbPowerwashRequiredSublabel",
       l10n_util::GetStringFUTF16(
           IDS_SETTINGS_CROSTINI_ARC_ADB_POWERWASH_REQUIRED_SUBLABEL,
-          chrome::kArcAdbSideloadingLearnMoreURL));
+          ash::external_urls::kArcAdbSideloadingLearnMoreURL));
   html_source->AddString(
       "crostiniArcAdbConfirmationMessageEnable",
       l10n_util::GetStringFUTF16(
@@ -486,15 +492,17 @@ void CrostiniSection::AddLoadTimeData(content::WebUIDataSource* html_source) {
   html_source->AddBoolean("showCrostiniPortForwarding",
                           IsPortForwardingAllowed());
   html_source->AddBoolean("isBaguette", IsBaguette());
+  auto* user = BrowserContextHelper::Get()->GetUserByBrowserContext(profile_);
   html_source->AddBoolean("isOwnerProfile",
-                          ProfileHelper::IsOwnerProfile(profile_));
+                          user_manager::UserManager::Get()->IsOwnerUser(user));
   html_source->AddBoolean("isEnterpriseManaged",
                           IsDeviceManaged() || IsProfileManaged(profile_));
 }
 
 void CrostiniSection::AddHandlers(content::WebUI* web_ui) {
   web_ui->AddMessageHandler(std::make_unique<GuestOsHandler>(profile_));
-  web_ui->AddMessageHandler(std::make_unique<CrostiniHandler>(profile_));
+  web_ui->AddMessageHandler(
+      std::make_unique<CrostiniHandler>(&local_state_.get(), profile_));
 }
 
 int CrostiniSection::GetSectionNameMessageId() const {

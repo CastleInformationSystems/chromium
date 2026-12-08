@@ -39,7 +39,7 @@ suite('PinSettingsTest', function() {
   // In this scenario setSettingValid assert will fail because the input is
   // invalid and the pin printing is unavailable. This test make sure there is
   // check for avaiablity before calling setSettingValid
-  // Regression test for https://crbug.com/1321118
+  // Regression test for https://crbug.com/40223775
   test('pin settings unavailable with invalid input', () => {
     pinSection.state = State.NOT_READY;
     model.set('settings.pin.available', false);
@@ -52,7 +52,7 @@ suite('PinSettingsTest', function() {
   // setting.
   test('enter valid pin value', async () => {
     const checkbox = pinSection.shadowRoot!.querySelector('cr-checkbox')!;
-    const collapse = pinSection.shadowRoot!.querySelector('cr-collapse')!;
+    const collapse = pinSection.shadowRoot!.querySelector('iron-collapse')!;
     assertFalse(checkbox.checked);
     assertFalse(collapse.opened);
     assertFalse(pinSection.getSettingValue('pin'));
@@ -61,14 +61,13 @@ suite('PinSettingsTest', function() {
 
     checkbox.checked = true;
     checkbox.dispatchEvent(
-        new CustomEvent('change', {bubbles: true, composed: true}));
+        new CustomEvent('change', {composed: true, bubbles: true}));
     assertTrue(collapse.opened);
     assertTrue(pinSection.getSettingValue('pin'));
     assertTrue(pinSection.getSetting('pin').setFromUi);
     assertEquals('', pinSection.getSettingValue('pinValue'));
 
     const input = pinSection.shadowRoot!.querySelector('cr-input')!;
-    await input.updateComplete;
     assertEquals('', input.value);
     assertFalse(pinSection.getSetting('pinValue').setFromUi);
 
@@ -77,7 +76,7 @@ suite('PinSettingsTest', function() {
     assertTrue(pinSection.getSettingValue('pin'));
     assertEquals('0000', pinSection.getSettingValue('pinValue'));
     assertTrue(pinSection.getSetting('pinValue').setFromUi);
-    assertEquals(true, pinSection.isPinValid);
+    assertTrue(pinSection.isPinValid);
   });
 
   // Tests that entering non-digit pin value updates the validity of the
@@ -86,7 +85,7 @@ suite('PinSettingsTest', function() {
     const checkbox = pinSection.shadowRoot!.querySelector('cr-checkbox')!;
     checkbox.checked = true;
     checkbox.dispatchEvent(
-        new CustomEvent('change', {bubbles: true, composed: true}));
+        new CustomEvent('change', {composed: true, bubbles: true}));
     const input = pinSection.shadowRoot!.querySelector('cr-input')!;
 
     // Verify that entering the non-digit pin value in the input updates the
@@ -94,12 +93,12 @@ suite('PinSettingsTest', function() {
     await triggerInputEvent(input, 'aaaa', pinSection);
     assertTrue(pinSection.getSettingValue('pin'));
     assertEquals('', pinSection.getSettingValue('pinValue'));
-    assertEquals(false, pinSection.isPinValid);
+    assertFalse(pinSection.isPinValid);
 
     // Check that checkbox and input are still enabled so user can correct
     // invalid input.
-    assertEquals(false, checkbox.disabled);
-    assertEquals(false, input.disabled);
+    assertFalse(checkbox.disabled);
+    assertFalse(input.disabled);
   });
 
 
@@ -109,7 +108,7 @@ suite('PinSettingsTest', function() {
     const checkbox = pinSection.shadowRoot!.querySelector('cr-checkbox')!;
     checkbox.checked = true;
     checkbox.dispatchEvent(
-        new CustomEvent('change', {bubbles: true, composed: true}));
+        new CustomEvent('change', {composed: true, bubbles: true}));
     const input = pinSection.shadowRoot!.querySelector('cr-input')!;
 
     // Verify that entering too short pin value in the input updates the
@@ -117,12 +116,12 @@ suite('PinSettingsTest', function() {
     await triggerInputEvent(input, '000', pinSection);
     assertTrue(pinSection.getSettingValue('pin'));
     assertEquals('', pinSection.getSettingValue('pinValue'));
-    assertEquals(false, pinSection.isPinValid);
+    assertFalse(pinSection.isPinValid);
 
     // Check that checkbox and input are still enabled so user can correct
     // invalid input.
-    assertEquals(false, checkbox.disabled);
-    assertEquals(false, input.disabled);
+    assertFalse(checkbox.disabled);
+    assertFalse(input.disabled);
   });
 
   // Tests that entering empty pin value updates the validity of the
@@ -131,42 +130,42 @@ suite('PinSettingsTest', function() {
     const checkbox = pinSection.shadowRoot!.querySelector('cr-checkbox')!;
     checkbox.checked = true;
     checkbox.dispatchEvent(
-        new CustomEvent('change', {bubbles: true, composed: true}));
+        new CustomEvent('change', {composed: true, bubbles: true}));
     const input = pinSection.shadowRoot!.querySelector('cr-input')!;
 
     // Verify that initial pin value is empty and the setting is invalid.
     assertTrue(pinSection.getSettingValue('pin'));
     assertEquals('', pinSection.getSettingValue('pinValue'));
-    assertEquals(false, pinSection.isPinValid);
+    assertFalse(pinSection.isPinValid);
 
     // Verify that entering the pin value in the input sets the setting.
     await triggerInputEvent(input, '0000', pinSection);
     assertTrue(pinSection.getSettingValue('pin'));
     assertEquals('0000', pinSection.getSettingValue('pinValue'));
-    assertEquals(true, pinSection.isPinValid);
+    assertTrue(pinSection.isPinValid);
 
     // Verify that entering empty pin value in the input updates the
     // setting validity and its value.
     await triggerInputEvent(input, '', pinSection);
     assertTrue(pinSection.getSettingValue('pin'));
     assertEquals('', pinSection.getSettingValue('pinValue'));
-    assertEquals(false, pinSection.isPinValid);
+    assertFalse(pinSection.isPinValid);
 
     // Check that checkbox and input are still enabled so user can correct
     // invalid input.
-    assertEquals(false, checkbox.disabled);
-    assertEquals(false, input.disabled);
+    assertFalse(checkbox.disabled);
+    assertFalse(input.disabled);
 
     // Check that after unchecking the checkbox the pin value is valid again.
     checkbox.checked = false;
     checkbox.dispatchEvent(
-        new CustomEvent('change', {bubbles: true, composed: true}));
-    assertEquals(true, pinSection.isPinValid);
+        new CustomEvent('change', {composed: true, bubbles: true}));
+    assertTrue(pinSection.isPinValid);
   });
 
   // Tests that if settings are enforced by enterprise policy the
   // appropriate UI is disabled.
-  test('disabled by global policy', async () => {
+  test('disabled by global policy', () => {
     const checkbox = pinSection.shadowRoot!.querySelector('cr-checkbox')!;
     assertFalse(checkbox.disabled);
 
@@ -175,7 +174,6 @@ suite('PinSettingsTest', function() {
     assertFalse(input.disabled);
 
     model.set('settings.pin.setByGlobalPolicy', true);
-    await input.updateComplete;
     assertTrue(checkbox.disabled);
     assertFalse(input.disabled);
   });

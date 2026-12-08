@@ -107,29 +107,29 @@ gin::ObjectTemplateBuilder
 TextInputControllerBindings::GetObjectTemplateBuilder(v8::Isolate* isolate) {
   return gin::Wrappable<TextInputControllerBindings>::GetObjectTemplateBuilder(
              isolate)
-      .SetMethod("insertText", &TextInputControllerBindings::InsertText)
-      .SetMethod("unmarkText", &TextInputControllerBindings::UnmarkText)
-      .SetMethod("unmarkAndUnselectText",
-                 &TextInputControllerBindings::UnmarkAndUnselectText)
-      .SetMethod("doCommand", &TextInputControllerBindings::DoCommand)
-      .SetMethod("extendSelectionAndDelete",
-                 &TextInputControllerBindings::ExtendSelectionAndDelete)
-      .SetMethod("deleteSurroundingText",
-                 &TextInputControllerBindings::DeleteSurroundingText)
-      .SetMethod("setMarkedText", &TextInputControllerBindings::SetMarkedText)
-      .SetMethod("setMarkedTextFromExistingText",
-                 &TextInputControllerBindings::SetMarkedTextFromExistingText)
-      .SetMethod("hasMarkedText", &TextInputControllerBindings::HasMarkedText)
-      .SetMethod("markedRange", &TextInputControllerBindings::MarkedRange)
-      .SetMethod("selectedRange", &TextInputControllerBindings::SelectedRange)
-      .SetMethod("firstRectForCharacterRange",
-                 &TextInputControllerBindings::FirstRectForCharacterRange)
-      .SetMethod("setComposition", &TextInputControllerBindings::SetComposition)
-      .SetMethod(
-          "setCompositionWithReplacementRange",
-          &TextInputControllerBindings::SetCompositionWithReplacementRange)
-      .SetMethod("forceTextInputStateUpdate",
-                 &TextInputControllerBindings::ForceTextInputStateUpdate);
+      .SetMethod<&TextInputControllerBindings::InsertText>("insertText")
+      .SetMethod<&TextInputControllerBindings::UnmarkText>("unmarkText")
+      .SetMethod<&TextInputControllerBindings::UnmarkAndUnselectText>(
+          "unmarkAndUnselectText")
+      .SetMethod<&TextInputControllerBindings::DoCommand>("doCommand")
+      .SetMethod<&TextInputControllerBindings::ExtendSelectionAndDelete>(
+          "extendSelectionAndDelete")
+      .SetMethod<&TextInputControllerBindings::DeleteSurroundingText>(
+          "deleteSurroundingText")
+      .SetMethod<&TextInputControllerBindings::SetMarkedText>("setMarkedText")
+      .SetMethod<&TextInputControllerBindings::SetMarkedTextFromExistingText>(
+          "setMarkedTextFromExistingText")
+      .SetMethod<&TextInputControllerBindings::HasMarkedText>("hasMarkedText")
+      .SetMethod<&TextInputControllerBindings::MarkedRange>("markedRange")
+      .SetMethod<&TextInputControllerBindings::SelectedRange>("selectedRange")
+      .SetMethod<&TextInputControllerBindings::FirstRectForCharacterRange>(
+          "firstRectForCharacterRange")
+      .SetMethod<&TextInputControllerBindings::SetComposition>("setComposition")
+      .SetMethod<
+          &TextInputControllerBindings::SetCompositionWithReplacementRange>(
+          "setCompositionWithReplacementRange")
+      .SetMethod<&TextInputControllerBindings::ForceTextInputStateUpdate>(
+          "forceTextInputStateUpdate");
 }
 
 void TextInputControllerBindings::InsertText(const std::string& text) {
@@ -224,7 +224,7 @@ void TextInputController::Install(blink::WebLocalFrame* frame) {
 
 void TextInputController::InsertText(const std::string& text) {
   if (auto* controller = GetInputMethodController()) {
-    controller->CommitText(blink::WebString::FromUTF8(text),
+    controller->CommitText(blink::WebString::FromUtf8(text),
                            std::vector<ui::ImeTextSpan>(), blink::WebRange(),
                            0);
   }
@@ -250,7 +250,7 @@ void TextInputController::DoCommand(const std::string& text) {
                                                      "called if the main frame "
                                                      "is not a local frame.";
     view()->MainFrame()->ToWebLocalFrame()->ExecuteCommand(
-        blink::WebString::FromUTF8(text));
+        blink::WebString::FromUtf8(text));
   }
 }
 
@@ -277,7 +277,7 @@ void TextInputController::DeleteSurroundingText(int before, int after) {
 void TextInputController::SetMarkedText(const std::string& text,
                                         uint32_t start,
                                         uint32_t length) {
-  blink::WebString web_text(blink::WebString::FromUTF8(text));
+  blink::WebString web_text(blink::WebString::FromUtf8(text));
 
   // Split underline into up to 3 elements (before, selection, and after).
   std::vector<ui::ImeTextSpan> ime_text_spans;
@@ -404,7 +404,7 @@ void TextInputController::SetComposition(const std::string& text,
   // The value returned by std::string::length() may not correspond to the
   // actual number of encoded characters in sequences of multi-byte or
   // variable-length characters.
-  blink::WebString newText = blink::WebString::FromUTF8(text);
+  blink::WebString newText = blink::WebString::FromUtf8(text);
   size_t textLength = newText.length();
 
   std::vector<ui::ImeTextSpan> ime_text_spans;

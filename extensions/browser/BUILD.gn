@@ -2,13 +2,13 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
 import("//components/guest_view/buildflags/buildflags.gni")
 import("//components/safe_browsing/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 import("//pdf/features.gni")
 import("//rlz/buildflags/buildflags.gni")
 import("//testing/libfuzzer/fuzzer_test.gni")
+import("//third_party/protobuf/proto_library.gni")
 
 if (enable_desktop_android_extensions) {
   import("//build/config/android/rules.gni")
@@ -73,8 +73,6 @@ source_set("core_keyed_service_factories") {
     "core_browser_context_keyed_service_factories.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
   deps = [
     "//components/guest_view/buildflags",
     "//extensions/browser:browser_sources",
@@ -82,6 +80,10 @@ source_set("core_keyed_service_factories") {
     "//extensions/browser/updater",
     "//extensions/buildflags",
   ]
+
+  if (enable_extensions && !is_android) {
+    deps += [ "//extensions/browser/mime_handler:mime_handler_registry" ]
+  }
 }
 
 # The set of all sources that are related to the core extensions system.
@@ -104,9 +106,13 @@ source_set("browser_sources") {
     "api/api_resource.cc",
     "api/api_resource.h",
     "api/api_resource_manager.h",
+    "api/constants.h",
+    "api/declarative/constants.h",
     "api/declarative/declarative_api.cc",
     "api/declarative/declarative_api.h",
     "api/declarative/declarative_rule.h",
+    "api/declarative/declarative_utils.cc",
+    "api/declarative/declarative_utils.h",
     "api/declarative/deduping_factory.h",
     "api/declarative/rules_cache_delegate.cc",
     "api/declarative/rules_cache_delegate.h",
@@ -205,8 +211,8 @@ source_set("browser_sources") {
     "api/web_request/web_request_proxying_websocket.h",
     "api/web_request/web_request_proxying_webtransport.cc",
     "api/web_request/web_request_proxying_webtransport.h",
-    "api/web_request/web_request_resource_type.cc",
-    "api/web_request/web_request_resource_type.h",
+    "api/web_request/web_request_proxying_webtransport_shutdown_notifier_factory.cc",
+    "api/web_request/web_request_proxying_webtransport_shutdown_notifier_factory.h",
     "api/web_request/web_request_time_tracker.cc",
     "api/web_request/web_request_time_tracker.h",
     "api_activity_monitor.cc",
@@ -229,6 +235,8 @@ source_set("browser_sources") {
     "bookmark_app_util.cc",
     "bookmark_app_util.h",
     "browser_context_keyed_api_factory.h",
+    "browser_context_lifetime_observer.h",
+    "browser_context_lifetime_tracker.h",
     "browser_frame_context_data.cc",
     "browser_frame_context_data.h",
     "browser_process_context_data.cc",
@@ -242,6 +250,8 @@ source_set("browser_sources") {
     "content_hash_reader.h",
     "content_hash_tree.cc",
     "content_hash_tree.h",
+    "content_settings_extension_install_time_permission_provider.cc",
+    "content_settings_extension_install_time_permission_provider.h",
     "content_verifier/content_hash.cc",
     "content_verifier/content_hash.h",
     "content_verifier/content_verifier.cc",
@@ -255,10 +265,10 @@ source_set("browser_sources") {
     "content_verifier/content_verify_job.cc",
     "content_verifier/content_verify_job.h",
     "content_verifier/scoped_uma_recorder.h",
-    "convert_user_script.cc",
-    "convert_user_script.h",
     "crx_file_info.cc",
     "crx_file_info.h",
+    "cws_info_service.cc",
+    "cws_info_service.h",
     "deferred_start_render_host.h",
     "delayed_install_manager.cc",
     "delayed_install_manager.h",
@@ -285,16 +295,24 @@ source_set("browser_sources") {
     "events/event_dispatch_helper.h",
     "events/lazy_event_dispatch_util.cc",
     "events/lazy_event_dispatch_util.h",
+    "events/listener_registration_phase_map.cc",
+    "events/listener_registration_phase_map.h",
     "extension_action.cc",
     "extension_action.h",
     "extension_action_icon_factory.cc",
     "extension_action_icon_factory.h",
     "extension_action_manager.cc",
     "extension_action_manager.h",
+    "extension_allowlist.cc",
+    "extension_allowlist.h",
     "extension_api_frame_id_map.cc",
     "extension_api_frame_id_map.h",
     "extension_assets_manager.cc",
     "extension_assets_manager.h",
+    "extension_config_map.cc",
+    "extension_config_map.h",
+    "extension_config_map_factory.cc",
+    "extension_config_map_factory.h",
     "extension_creator.cc",
     "extension_creator.h",
     "extension_creator_filter.cc",
@@ -333,6 +351,10 @@ source_set("browser_sources") {
     "extension_icon_placeholder.h",
     "extension_install_prompt_client.h",
     "extension_management_client.h",
+    "extension_mojo_binder_registry.cc",
+    "extension_mojo_binder_registry.h",
+    "extension_mojo_binder_registry_factory.cc",
+    "extension_mojo_binder_registry_factory.h",
     "extension_navigation_registry.cc",
     "extension_navigation_registry.h",
     "extension_navigation_throttle.cc",
@@ -370,6 +392,10 @@ source_set("browser_sources") {
     "extension_system.h",
     "extension_system_provider.cc",
     "extension_system_provider.h",
+    "extension_user_activation_service.cc",
+    "extension_user_activation_service.h",
+    "extension_user_activation_service_factory.cc",
+    "extension_user_activation_service_factory.h",
     "extension_user_script_loader.cc",
     "extension_user_script_loader.h",
     "extension_util.cc",
@@ -412,6 +438,8 @@ source_set("browser_sources") {
     "install_observer.h",
     "install_prefs_helper.cc",
     "install_prefs_helper.h",
+    "install_prompt_data.cc",
+    "install_prompt_data.h",
     "install_prompt_permissions.cc",
     "install_prompt_permissions.h",
     "install_signer.cc",
@@ -439,11 +467,14 @@ source_set("browser_sources") {
     "load_and_localize_file.h",
     "load_error_reporter.cc",
     "load_error_reporter.h",
+    "managed_installation_mode.h",
     "management_policy.cc",
     "management_policy.h",
     "manifest_check_level.h",
-    "media_capture_util.cc",
-    "media_capture_util.h",
+    "manifest_v2_handler.cc",
+    "manifest_v2_handler.h",
+    "manifest_v2_util.cc",
+    "manifest_v2_util.h",
     "message_service_api.cc",
     "message_service_api.h",
     "message_tracker.cc",
@@ -476,8 +507,12 @@ source_set("browser_sources") {
     "permissions_manager.h",
     "policy_check.cc",
     "policy_check.h",
+    "pref_modifiability_observer.cc",
+    "pref_modifiability_observer.h",
     "pref_names.cc",
     "pref_names.h",
+    "pref_transformer_interface.cc",
+    "pref_transformer_interface.h",
     "pref_types.cc",
     "pref_types.h",
     "preload_check.cc",
@@ -511,6 +546,7 @@ source_set("browser_sources") {
     "sandboxed_unpacker.h",
     "scoped_active_install.cc",
     "scoped_active_install.h",
+    "screenshot_access.h",
     "script_executor.cc",
     "script_executor.h",
     "script_injection_tracker.cc",
@@ -535,6 +571,8 @@ source_set("browser_sources") {
     "service_worker/worker_id_set.h",
     "service_worker_manager.cc",
     "service_worker_manager.h",
+    "shared_module_service.cc",
+    "shared_module_service.h",
     "state_store.cc",
     "state_store.h",
     "state_store_test_observer.cc",
@@ -581,6 +619,7 @@ source_set("browser_sources") {
   ]
 
   deps = [
+    ":cws_item_service_proto",
     "//base",
     "//base:i18n",
     "//build:android_buildflags",
@@ -600,15 +639,18 @@ source_set("browser_sources") {
     "//components/permissions",
     "//components/pref_registry",
     "//components/prefs",
+    "//components/proxy_config",
     "//components/safe_browsing:buildflags",
+    "//components/safe_browsing/core/browser:safe_browsing_metrics_collector",
     "//components/safe_browsing/core/browser/db:database_manager",
+    "//components/safe_browsing/core/browser/db:sb_protocol_manager_util",
     "//components/safe_browsing/core/browser/db:util",
-    "//components/safe_browsing/core/browser/db:v4_protocol_manager_util",
     "//components/safe_browsing/core/common",
     "//components/safe_browsing/core/common/proto:crx_info_proto",
     "//components/services/unzip/content",
     "//components/services/unzip/public/cpp",
     "//components/sessions",
+    "//components/strings:components_strings",
     "//components/supervised_user/core/common",
     "//components/supervised_user/core/common:buildflags",
     "//components/sync",
@@ -630,12 +672,12 @@ source_set("browser_sources") {
     "//extensions/browser/api/storage:settings_namespace",
     "//extensions/browser/api/storage:settings_observer",
     "//extensions/browser/api/system_display:display_info_provider",
-    "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate",
     "//extensions/buildflags",
     "//extensions/common",
     "//extensions/common/api",
     "//extensions/strings",
     "//google_apis",
+    "//google_apis/common:request_util",
     "//net",
     "//pdf:buildflags",
     "//pdf:features",
@@ -644,16 +686,19 @@ source_set("browser_sources") {
     "//services/device/public/mojom",
     "//services/metrics/public/cpp:metrics_cpp",
     "//services/metrics/public/cpp:ukm_builders",
+    "//services/network/public/cpp",
     "//services/network/public/mojom",
     "//services/preferences/public/cpp",
     "//services/service_manager/public/cpp",
     "//skia",
     "//skia/public/mojom",
+    "//third_party/abseil-cpp:absl",
     "//third_party/blink/public/common",
     "//third_party/flatbuffers",
     "//third_party/re2",
     "//third_party/zlib/google:zip",
     "//tools/json_schema_compiler:generated_api_util",
+    "//ui/base/mojom",
     "//ui/color",
     "//ui/display",
     "//ui/menus",
@@ -664,6 +709,7 @@ source_set("browser_sources") {
     deps += [
       "//chromeos/constants",
       "//extensions/browser/api/clipboard:clipboard_types",
+      "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate",
     ]
   }
 
@@ -673,9 +719,10 @@ source_set("browser_sources") {
 
   public_deps = [
     "//base",
-    "//components/safe_browsing/core/browser/db:v4_protocol_config",
+    "//components/safe_browsing/core/browser/db:sb_protocol_config",
     "//components/url_matcher",
     "//components/url_pattern_index",
+    "//components/user_prefs",
     "//components/value_store",
     "//content/public/common",
     "//extensions/browser/api/declarative_net_request/flat:extension_ruleset",
@@ -691,7 +738,7 @@ source_set("browser_sources") {
   # TODO(crbug.com/41323543): Ideally web_view should be a separate target on
   # which the extension system depends.
   if (enable_guest_view) {
-    if (enable_platform_apps) {
+    if (is_chromeos) {
       sources += [
         "guest_view/app_view/app_view_constants.cc",
         "guest_view/app_view/app_view_constants.h",
@@ -716,6 +763,13 @@ source_set("browser_sources") {
         "guest_view/mime_handler_view/mime_handler_view_guest_delegate.cc",
         "guest_view/mime_handler_view/mime_handler_view_guest_delegate.h",
       ]
+
+      if (!is_android) {
+        deps += [
+          "//extensions/browser/mime_handler:mime_handler_page",
+          "//extensions/browser/mime_handler:stream_container",
+        ]
+      }
     }
     sources += [
       "guest_view/extension_options/extension_options_constants.cc",
@@ -798,8 +852,6 @@ source_set("browser_sources") {
       "api/hid/hid_connection_resource.h",
       "api/hid/hid_device_manager.cc",
       "api/hid/hid_device_manager.h",
-      "api/usb/usb_api.cc",
-      "api/usb/usb_api.h",
       "api/usb/usb_device_manager.cc",
       "api/usb/usb_device_manager.h",
       "api/usb/usb_device_resource.cc",
@@ -811,6 +863,11 @@ source_set("browser_sources") {
     deps += [ "//services/device/public/cpp/hid" ]
 
     if (is_chromeos) {
+      sources += [
+        "api/usb/usb_api.cc",
+        "api/usb/usb_api.h",
+      ]
+
       deps += [ "//chromeos/dbus/permission_broker" ]
     }
   }
@@ -828,10 +885,7 @@ source_set("browser_sources") {
     deps += [ "//components/resources:components_resources_grit" ]
   }
 
-  configs += [
-    "//build/config:precompiled_headers",
-    "//build/config/compiler:wexit_time_destructors",
-  ]
+  configs += [ "//build/config:precompiled_headers" ]
 }
 
 source_set("keepalive") {
@@ -863,6 +917,39 @@ source_set("crx_installer") {
   if (is_chromeos) {
     deps += [ "//components/user_manager" ]
   }
+}
+
+source_set("webstore_installer") {
+  sources = [
+    "webstore_data_fetcher.cc",
+    "webstore_data_fetcher.h",
+    "webstore_data_fetcher_delegate.cc",
+    "webstore_data_fetcher_delegate.h",
+    "webstore_install_helper.cc",
+    "webstore_install_helper.h",
+    "webstore_install_result.cc",
+    "webstore_install_result.h",
+    "webstore_installer.cc",
+    "webstore_installer.h",
+  ]
+  deps = [
+    ":browser_sources",
+    ":crx_installer",
+    ":cws_item_service_proto",
+    "//base",
+    "//components/download/public/common:public",
+    "//components/image_fetcher/core",
+    "//components/update_client",
+    "//content/public/browser",
+    "//extensions/buildflags",
+    "//extensions/common",
+    "//extensions/strings",
+    "//google_apis/common:request_util",
+    "//net/traffic_annotation",
+    "//services/data_decoder/public/cpp",
+    "//ui/base",
+    "//url",
+  ]
 }
 
 source_set("test_support") {
@@ -917,9 +1004,9 @@ source_set("test_support") {
     "//base/test:test_support",
     "//components/pref_registry",
     "//components/safe_browsing/core/browser/db:database_manager",
+    "//components/safe_browsing/core/browser/db:sb_protocol_manager_util",
+    "//components/safe_browsing/core/browser/db:sb_test_util",
     "//components/safe_browsing/core/browser/db:util",
-    "//components/safe_browsing/core/browser/db:v4_protocol_manager_util",
-    "//components/safe_browsing/core/browser/db:v4_test_util",
     "//components/safe_browsing/core/common/proto:crx_info_proto_gen",
     "//components/sync/model",
     "//components/sync_preferences",
@@ -959,14 +1046,10 @@ source_set("test_support") {
       "fake_safe_browsing_database_manager.h",
     ]
     deps += [
+      "//components/safe_browsing/core/browser/db:sb_test_util",
       "//components/safe_browsing/core/browser/db:test_database_manager",
-      "//components/safe_browsing/core/browser/db:v4_test_util",
     ]
   }
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 # The set of sources that are needed for both browser and unit tests.
@@ -981,6 +1064,8 @@ source_set("unit_tests") {
     "api/api_resource_manager_unittest.cc",
     "api/content_settings/content_settings_store_unittest.cc",
     "api/content_settings/content_settings_unittest.cc",
+    "api/cookies/cookies_helpers_unittest.cc",
+    "api/cookies/cookies_unittest.cc",
     "api/declarative/declarative_rule_unittest.cc",
     "api/declarative/deduping_factory_unittest.cc",
     "api/declarative/rules_registry_unittest.cc",
@@ -997,13 +1082,17 @@ source_set("unit_tests") {
     "api/file_handlers/directory_util_unittest.cc",
     "api/file_handlers/mime_util_unittest.cc",
     "api/idle/idle_api_unittest.cc",
+    "api/permissions/permissions_api_helpers_unittest.cc",
     "api/power/power_api_unittest.cc",
+    "api/proxy/proxy_api_helpers_unittest.cc",
     "api/runtime/restart_after_delay_api_unittest.cc",
+    "api/runtime/runtime_api_unittest.cc",
     "api/storage/session_storage_manager_unittest.cc",
     "api/storage/settings_quota_unittest.cc",
     "api/storage/storage_api_unittest.cc",
     "api/storage/storage_frontend_unittest.cc",
     "api/system_network/system_network_api_unittest.cc",
+    "api/test/test_api_unittest.cc",
     "api/web_request/extension_web_request_event_router_unittest.cc",
     "api/web_request/form_data_parser_unittest.cc",
     "api/web_request/upload_data_presenter_unittest.cc",
@@ -1017,31 +1106,37 @@ source_set("unit_tests") {
     "computed_hashes_unittest.cc",
     "content_hash_fetcher_unittest.cc",
     "content_hash_tree_unittest.cc",
+    "content_settings_extension_install_time_permission_provider_unittest.cc",
     "content_verifier/content_hash_unittest.cc",
     "content_verifier/content_verifier_unittest.cc",
     "content_verifier/content_verifier_utils_unittest.cc",
     "content_verifier/content_verify_job_unittest.cc",
-    "convert_user_script_unittest.cc",
     "error_map_unittest.cc",
     "event_listener_map_unittest.cc",
     "event_router_unittest.cc",
+    "events/listener_registration_phase_map_unittest.cc",
     "extension_action_manager_unittest.cc",
     "extension_action_unittest.cc",
+    "extension_config_map_unittest.cc",
     "extension_creator_filter_unittest.cc",
     "extension_creator_unittest.cc",
     "extension_event_histogram_value_unittest.cc",
     "extension_function_crash_keys_unittest.cc",
     "extension_function_histogram_value_unittest.cc",
+    "extension_function_unittest.cc",
     "extension_icon_image_unittest.cc",
     "extension_icon_manager_unittest.cc",
+    "extension_mojo_binder_registry_unittest.cc",
     "extension_pref_value_map_unittest.cc",
     "extension_registrar_unittest.cc",
     "extension_registry_unittest.cc",
+    "extension_user_activation_service_unittest.cc",
     "extension_util_unittest.cc",
     "file_highlighter_unittest.cc",
     "file_reader_unittest.cc",
     "image_loader_unittest.cc",
     "image_sanitizer_unittest.cc",
+    "install_prompt_permissions_unittest.cc",
     "install_tracker_unittest.cc",
     "json_file_sanitizer_unittest.cc",
     "lazy_background_task_queue_unittest.cc",
@@ -1052,6 +1147,7 @@ source_set("unit_tests") {
     "permissions/site_permissions_helper_unittest.cc",
     "permissions_manager_unittest.cc",
     "policy_check_unittest.cc",
+    "pref_transformer_interface_unittest.cc",
     "preload_check_group_unittest.cc",
     "process_manager_unittest.cc",
     "process_map_unittest.cc",
@@ -1059,12 +1155,14 @@ source_set("unit_tests") {
     "renderer_startup_helper_unittest.cc",
     "requirements_checker_unittest.cc",
     "sandboxed_unpacker_unittest.cc",
+    "service_worker/service_worker_host_unittest.cc",
     "service_worker/worker_id_set_unittest.cc",
     "updater/extension_downloader_unittest.cc",
     "updater/extension_installer_unittest.cc",
     "updater/safe_manifest_parser_unittest.cc",
     "updater/update_data_provider_unittest.cc",
     "updater/update_service_unittest.cc",
+    "user_script_loader_unittest.cc",
     "verified_contents_unittest.cc",
     "warning_service_unittest.cc",
   ]
@@ -1077,6 +1175,7 @@ source_set("unit_tests") {
     "//build:android_buildflags",
     "//build:chromeos_buildflags",
     "//components/content_settings/core/test:test_support",
+    "//components/crash/core/common:crash_key",
     "//components/crx_file",
     "//components/feedback",
     "//components/file_access:test_support",
@@ -1086,11 +1185,13 @@ source_set("unit_tests") {
     "//components/policy/core/common:test_support",
     "//components/pref_registry",
     "//components/prefs:test_support",
+    "//components/proxy_config",
     "//components/safe_browsing/core/common",
     "//components/safe_browsing/core/common/hashprefix_realtime:hash_realtime_utils",
     "//components/safe_browsing/core/common/proto:crx_info_proto_gen",
     "//components/services/unzip:in_process",
     "//components/services/unzip/content",
+    "//components/signin/public/identity_manager:test_support",
     "//components/sync_preferences:test_support",
     "//components/update_client",
     "//components/url_matcher",
@@ -1103,9 +1204,9 @@ source_set("unit_tests") {
     "//extensions:test_support",
     "//extensions/browser/api:extensions_api_client",
     "//extensions/browser/api/content_settings",
+    "//extensions/browser/api/proxy",
     "//extensions/browser/api/storage:settings_namespace",
     "//extensions/browser/api/system_display:display_info_provider",
-    "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate",
     "//extensions/browser/updater",
     "//extensions/buildflags",
     "//extensions/common",
@@ -1125,12 +1226,14 @@ source_set("unit_tests") {
     "//ui/display:test_support",
   ]
 
+  if (is_chromeos) {
+    deps += [ "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate" ]
+  }
+
   # TODO(https://crbug.com/356905053): Gradually include more of these sources
   # in the desktop-android build when the related APIs are enabled.
   if (enable_extensions) {
     sources += [
-      "api/bluetooth/bluetooth_event_router_unittest.cc",
-      "api/bluetooth_socket/bluetooth_socket_api_unittest.cc",
       "api/feedback_private/feedback_service_unittest.cc",
       "api/mime_handler_private/mime_handler_private_unittest.cc",
       "api/socket/mojo_data_pump_unittest.cc",
@@ -1142,8 +1245,18 @@ source_set("unit_tests") {
     deps += [
       "//components/storage_monitor:test_support",
       "//extensions/browser/api/declarative_net_request/filter_list_converter:unit_tests",
-      "//extensions/shell:app_shell_lib",
     ]
+
+    if (!is_android) {
+      sources += [ "api/mime_handler/mime_handler_api_unittest.cc" ]
+      deps += [
+        "//extensions/browser/api/mime_handler",
+        "//extensions/browser/mime_handler",
+        "//extensions/browser/mime_handler:stream_container",
+        "//extensions/browser/mime_handler:test_helpers",
+        "//extensions/browser/mime_handler:unit_tests",
+      ]
+    }
   }
 
   if (enable_platform_apps) {
@@ -1153,6 +1266,8 @@ source_set("unit_tests") {
   if (is_chromeos) {
     sources += [
       "api/audio/audio_device_id_calculator_unittest.cc",
+      "api/bluetooth/bluetooth_event_router_unittest.cc",
+      "api/bluetooth_socket/bluetooth_socket_api_unittest.cc",
       "api/feedback_private/access_rate_limiter_chromeos_unittest.cc",
       "api/feedback_private/feedback_private_api_chromeos_unittest.cc",
       "api/feedback_private/feedback_private_api_unittest_base_chromeos.cc",
@@ -1179,16 +1294,18 @@ source_set("unit_tests") {
       "//chromeos/ash/components/login/login_state",
       "//chromeos/ash/components/network:test_support",
       "//chromeos/constants",
-      "//chromeos/crosapi/mojom",
       "//chromeos/dbus/permission_broker",
       "//chromeos/dbus/power",
       "//components/account_id",
+      "//components/account_id:test_support",
       "//components/feedback",
+      "//components/feedback/content:factory",
       "//components/prefs",
       "//components/prefs:test_support",
+      "//components/session_manager/core",
+      "//components/session_manager/test:test_support",
       "//components/user_manager",
       "//components/user_manager:test_support",
-      "//extensions/shell:app_shell_lib",
       "//google_apis",
     ]
   }
@@ -1205,10 +1322,6 @@ source_set("unit_tests") {
     "//tools/metrics/histograms/metadata/extensions/enums.xml",
     "//extensions/browser/api/declarative_net_request/flat/extension_ruleset.fbs",
   ]
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (enable_desktop_android_extensions) {
@@ -1217,124 +1330,35 @@ if (enable_desktop_android_extensions) {
   }
 }
 
-# TODO(https://crbug.com/356905053): Gradually include more of these sources
-# in the desktop-android build.
-if (enable_extensions) {
-  # The set of all browsertests for anything defined under the
-  # //extensions/browser module. Note that, unlike the production build targets
-  # above, this is a monolithic target that includes all tests for both the core
-  # system and relevant APIs.
-  source_set("browser_tests") {
-    testonly = true
-    sources = [
-      # TODO(michaelpg): bluetooth_appshell_test.cc is a crutch until we have a
-      # better system for testing APIs in both app_shell and chrome. See
-      # crbug.com/650835.
-      "api/bluetooth/bluetooth_appshell_test.cc",
-      "api/bluetooth_socket/bluetooth_socket_apitest.cc",
-      "api/feedback_private/feedback_private_apitest.cc",
-      "api/hid/hid_apitest.cc",
-      "api/socket/socket_apitest.cc",
-      "api/sockets_tcp/sockets_tcp_apitest.cc",
-      "api/sockets_tcp_server/sockets_tcp_server_apitest.cc",
-      "api/sockets_udp/sockets_udp_apitest.cc",
-      "api/system_display/system_display_apitest.cc",
-      "api/system_storage/storage_api_test_util.cc",
-      "api/system_storage/storage_api_test_util.h",
-      "api/system_storage/system_storage_apitest.cc",
-      "api/system_storage/system_storage_eject_apitest.cc",
-      "api/usb/usb_apitest.cc",
-      "browsertest_util_browsertest.cc",
-      "extension_frame_host_browsertest.cc",
-      "guest_view/app_view/app_view_apitest.cc",
-      "guest_view/web_view/web_view_apitest.cc",
-      "guest_view/web_view/web_view_apitest.h",
-      "guest_view/web_view/web_view_media_access_apitest.cc",
-    ]
+fuzzer_test("extension_file_highlighter_fuzzer") {
+  sources = [ "file_highlighter_fuzzer.cc" ]
+  deps = [
+    ":browser",
+    "//base",
+  ]
+}
 
-    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+fuzzer_test("extension_web_request_form_data_parser_fuzzer") {
+  sources = [ "api/web_request/form_data_parser_fuzzer.cc" ]
+  deps = [
+    ":browser",
+    "//base",
+    "//net",
+  ]
+}
 
-    deps = [
-      ":browser",
-      "//base",
-      "//build:chromeos_buildflags",
-      "//components/guest_view/browser:test_support",
-      "//components/storage_monitor:test_support",
-      "//device/bluetooth:mocks",
-      "//extensions:test_support",
-      "//extensions/browser:test_support",
-      "//extensions/browser/api/system_display:display_info_provider",
-      "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate",
-      "//extensions/common",
-      "//extensions/common/api",
-      "//extensions/shell:app_shell_lib",
-      "//extensions/shell:browser_tests",
-      "//net:test_support",
-      "//services/device/public/cpp:test_support",
-      "//services/device/public/mojom",
-      "//services/network:test_support",
-      "//services/service_manager/public/cpp",
-      "//ui/display:test_support",
-    ]
+fuzzer_test("extension_declarative_net_request_indexed_rule_fuzzer") {
+  sources = [ "api/declarative_net_request/indexed_rule_fuzzer.cc" ]
+  deps = [
+    ":browser",
+    "//base",
+    "//extensions/common",
+    "//extensions/common/api",
+    "//third_party/abseil-cpp:absl",
+    "//url",
+  ]
+}
 
-    public_deps = [ "//content/test:test_support" ]
-
-    if (is_chromeos) {
-      sources += [
-        "api/audio/audio_apitest_chromeos.cc",
-        "api/cec_private/cec_private_ash_apitest.cc",
-        "api/media_perception_private/media_perception_private_apitest.cc",
-        "api/virtual_keyboard/virtual_keyboard_apitest.cc",
-      ]
-
-      deps += [
-        "//chromeos/ash/components/audio",
-        "//chromeos/ash/components/dbus:test_support",
-        "//chromeos/ash/components/dbus/audio",
-        "//chromeos/ash/components/dbus/cec_service",
-        "//chromeos/ash/components/dbus/media_analytics",
-        "//chromeos/ash/components/dbus/media_analytics:media_perception_proto",
-        "//chromeos/ash/components/dbus/upstart",
-        "//chromeos/ash/components/login/login_state",
-        "//chromeos/ash/components/network",
-        "//chromeos/dbus/permission_broker",
-        "//chromeos/dbus/power",
-        "//chromeos/dbus/power:power_manager_proto",
-        "//components/crash/content/browser/error_reporting:mock_crash_endpoint",
-        "//extensions/common:mojom",
-      ]
-    }
-  }
-
-  fuzzer_test("extension_file_highlighter_fuzzer") {
-    sources = [ "file_highlighter_fuzzer.cc" ]
-    deps = [
-      ":browser",
-      "//base",
-    ]
-  }
-
-  fuzzer_test("extension_web_request_form_data_parser_fuzzer") {
-    sources = [ "api/web_request/form_data_parser_fuzzer.cc" ]
-    deps = [
-      ":browser",
-      "//base",
-      "//net",
-    ]
-  }
-
-  fuzzer_test("extension_declarative_net_request_indexed_rule_fuzzer") {
-    sources = [ "api/declarative_net_request/indexed_rule_fuzzer.cc" ]
-    deps = [
-      ":browser",
-      "//base",
-      "//extensions/common",
-      "//extensions/common/api",
-      "//third_party/abseil-cpp:absl",
-      "//url",
-    ]
-
-    # The fuzzed code needs more RAM that the default limit.
-    libfuzzer_options = [ "rss_limit_mb=4096" ]
-  }
+proto_library("cws_item_service_proto") {
+  sources = [ "cws_item_service.proto" ]
 }

@@ -4,7 +4,7 @@
 
 package org.chromium.content.browser.accessibility;
 
-import static androidx.core.view.accessibility.AccessibilityEventCompat.CONTENT_CHANGE_TYPE_PANE_APPEARED;
+import static androidx.core.view.accessibility.AccessibilityEventCompat.CONTENT_CHANGE_TYPE_SORT_DIRECTION;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.ACTION_ARGUMENT_HTML_ELEMENT_STRING;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT;
@@ -22,6 +22,7 @@ import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Acces
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CUT;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_EXPAND;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_FOCUS;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_HIDE_TOOLTIP;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_IME_ENTER;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_NEXT_AT_MOVEMENT_GRANULARITY;
@@ -44,6 +45,7 @@ import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Acces
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_SET_SELECTION;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_SET_TEXT;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_SHOW_ON_SCREEN;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_SHOW_TOOLTIP;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_IN_WINDOW_KEY;
@@ -57,7 +59,9 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRAS_DATA_REQUEST_IMAGE_DATA_KEY;
 import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRAS_KEY_REQUEST_LAYOUT_BASED_ACTIONS;
 import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRAS_KEY_URL;
-import static org.chromium.content_public.browser.ContentFeatureList.ACCESSIBILITY_EXTENDED_SELECTION;
+import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRA_SELECTION_END_OFFSET_TYPE;
+import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRA_SELECTION_START_OFFSET_TYPE;
+import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.OFFSET_TYPE_TEXT;
 import static org.chromium.content_public.browser.ContentFeatureList.ACCESSIBILITY_MANAGE_BROADCAST_RECEIVER_ON_BACKGROUND;
 
 import android.annotation.SuppressLint;
@@ -71,6 +75,7 @@ import android.graphics.RectF;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcel;
+import android.util.LongSparseArray;
 import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
@@ -79,6 +84,7 @@ import android.view.ViewParent;
 import android.view.ViewStructure;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.Selection;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.autofill.AutofillManager;
 import android.view.inputmethod.EditorInfo;
@@ -92,7 +98,6 @@ import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
 import org.jni_zero.NativeMethods;
 
-import org.chromium.base.AconfigFlaggedApiDelegate;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
@@ -122,10 +127,13 @@ import org.chromium.content_public.browser.WebContents.UserDataFactory;
 import org.chromium.content_public.browser.WebContentsAccessibility;
 import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.content_public.common.ContentFeatures;
+import org.chromium.ui.accessibility.AccessibilityFeatures;
+import org.chromium.ui.accessibility.AccessibilityFeaturesMap;
 import org.chromium.ui.accessibility.AccessibilityState;
 import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.ui.base.WindowAndroid;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -153,7 +161,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 ViewAndroidDelegate.ContainerViewObserver {
     private static final String TAG = "A11yImpl";
 
-    // Constant for paragraph predicate key from web_contents_accessibility_android.cc
+    // Constant for paragraph predicate key from web_contents_accessibility_base.cc
     private static final String PARAGRAPH_ELEMENT_TYPE = "PARAGRAPH";
 
     // Constant for no granularity selected.
@@ -170,6 +178,18 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     // Maximum number of times that the auto-disable feature can affect |this|.
     private static final int AUTO_DISABLE_SINGLE_INSTANCE_TOGGLE_LIMIT = 3;
 
+    // Extended selection indices
+    public static final int EXT_SEL_START_NODE = 0;
+    public static final int EXT_SEL_START_OFFSET = 1;
+    public static final int EXT_SEL_START_OFFSET_TYPE = 2;
+    public static final int EXT_SEL_END_NODE = 3;
+    public static final int EXT_SEL_END_OFFSET = 4;
+    public static final int EXT_SEL_END_OFFSET_TYPE = 5;
+
+    // Selection range as text offsets indices
+    private static final int SEL_START_OFFSET = 0;
+    private static final int SEL_END_OFFSET = 1;
+
     // Accessibility extras key for absolute drawing order (paint order among all
     // nodes in tree). Used to compute occlusion.
     // TODO(419600429): Update to retrieve this string from AccessibilityNodeInfo when possible.
@@ -181,7 +201,6 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     protected Context mContext;
     private final @Nullable String mProductVersion;
     protected long mNativeObj;
-    protected long mNativeAssistDataObj;
     private boolean mIsHovering;
     private int mLastHoverId = View.NO_ID;
     private int mCurrentRootId;
@@ -194,9 +213,6 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     private int mLastAccessibilityFocusId = View.NO_ID;
     private @Nullable View mAutofillPopupView;
     private @Nullable CaptioningController mCaptioningController;
-    private boolean mIsCurrentlyExtendingSelection;
-    private int mSelectionStart;
-    private int mCursorIndex;
     private @Nullable String mSupportedHtmlElementTypes;
     private final AccessibilityNodeInfoBuilder mAccessibilityNodeInfoBuilder;
     private boolean mHasFinishedLatestAccessibilitySnapshot;
@@ -204,6 +220,34 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     private boolean mDidSendAnyEvent;
     private int mPendingLoadCompleteId = View.NO_ID;
     private static boolean sSuppressLoadCompleteEventForTesting;
+
+    /**
+     * Tells if a movement at granularity action (ACTION_PREVIOUS/NEXT_AT_MOVEMENT_GRANULARITY) with
+     * ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN set to true has been running. The value is reset
+     * when accessibility focus is changed or another movement at granularity action is received
+     * with the argument set to false.
+     */
+    private boolean mIsCurrentlyExtendingSelection;
+
+    /** This value should match the one in android.view.accessibility.AccessibilityNodeInfo. */
+    private static final int UNDEFINED_SELECTION_INDEX = -1;
+
+    /**
+     * Start index of movement at granularity. When accessibility focus is changed and there is an
+     * existing extended selection that ends at the accessibility focus node, this variable is
+     * initialized to the selection end offset; otherwise UNDEFINED_SELECTION_INDEX. The value is
+     * also reset whenever the text or selection in the editable node changes independently of
+     * granularity movement. The value is updated before and after movement at granularity actions.
+     */
+    private int mMovementAtGranularityIndex = UNDEFINED_SELECTION_INDEX;
+
+    /**
+     * Selection start index for movement at granularity actions when
+     * ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN is set to true. This value is set at the first such
+     * action and maintained in the next ones. The value is only used for updating selection on
+     * editable nodes.
+     */
+    private int mSelectionStartIndex;
 
     // Observer for WebContents, used to update state when |this| is shown/hidden.
     private @Nullable WebContentsObserver mWebContentsObserver;
@@ -240,7 +284,14 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     // apply throttling rules, delay event construction, etc.
     private final AccessibilityEventDispatcher mEventDispatcher;
     private volatile @Nullable String mSystemLanguageTag;
-    private @Nullable BroadcastReceiver mBroadcastReceiver;
+    private final BroadcastReceiver mBroadcastReceiver =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    mSystemLanguageTag = Locale.getDefault().toLanguageTag();
+                }
+            };
+
     // Only un-register the broadcast receiver if this is true, otherwise it would result in a
     // crash.
     private volatile boolean mIsBroadcastReceiverRegistered;
@@ -264,6 +315,17 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
     // Fake android framework's cache for testing.
     private @Nullable FakeAndroidCache mFakeAndroidCache;
+
+    // A map of native helper objects to their Java counterparts allows unlimited scaling in number
+    // of tabs.
+    private static final LongSparseArray<WeakReference<WebContentsAccessibilityImpl>>
+            sNativeHelperMap = new LongSparseArray<>();
+
+    @CalledByNative
+    private static @Nullable WebContentsAccessibilityImpl get(long nativeObj) {
+        WeakReference<WebContentsAccessibilityImpl> managerRef = sNativeHelperMap.get(nativeObj);
+        return managerRef != null ? managerRef.get() : null;
+    }
 
     /** Create a WebContentsAccessibilityImpl object. */
     private static class Factory implements UserDataFactory<WebContentsAccessibilityImpl> {
@@ -305,13 +367,15 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mHistogramRecorder = new AccessibilityHistogramRecorder();
 
         if (ContentFeatureMap.isEnabled(
-                ContentFeatures.ACCESSIBILITY_REQUEST_SCOPED_CONTENT_CHANGED_EVENTS)) {
+                        ContentFeatures.ACCESSIBILITY_REQUEST_SCOPED_CONTENT_CHANGED_EVENTS)
+                && AccessibilityState.isAccessibilityToolPresent()
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             mFakeAndroidCache = new FakeAndroidCache(this, mHistogramRecorder);
         }
 
         WebContents webContents = mDelegate.getWebContents();
         if (webContents != null) {
-            mCaptioningController = new CaptioningController(webContents);
+            mCaptioningController = CaptioningController.fromWebContents(webContents);
             WindowEventObserverManager.from(webContents).addObserver(this);
             assumeNonNull(webContents.getViewAndroidDelegate()).addObserver(this);
         }
@@ -380,7 +444,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                                 assert mNativeObj != 0
                                         : "Native code is not initialized, but disable was called.";
                                 TraceEvent.begin(
-                                        "WebContentsAccessibilityImpl.AutoDisableAccessibilityHandler.onDisabled");
+                                        "WebContentsAccessibilityImpl."
+                                                + "AutoDisableAccessibilityHandler.onDisabled");
                                 mHistogramRecorder.onDisableCalled(mAutoDisableUsageCounter == 0);
                                 // If the Auto-disable timer has expired, begin disabling the
                                 // renderer, and clearing the Java-side caches. Changing AXModes
@@ -391,7 +456,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                                 mNodeInfoCache.clear();
                                 mIsCurrentlyAutoDisabled = true;
                                 TraceEvent.end(
-                                        "WebContentsAccessibilityImpl.AutoDisableAccessibilityHandler.onDisabled");
+                                        "WebContentsAccessibilityImpl."
+                                                + "AutoDisableAccessibilityHandler.onDisabled");
                             }
                         });
 
@@ -431,7 +497,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                         // Invalidate cached state for the node that has changed.
                         clearNodeInfoCacheForGivenId(virtualViewId);
 
-                        requestSendAccessibilityEvent(event);
+                        requestSendAccessibilityEvent(
+                                event, WindowContentChangedSubtype.NONE, virtualViewId);
 
                         // Always send the ENTER and then the EXIT event, to match a
                         // standard Android View.
@@ -489,8 +556,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     }
 
     /**
-     * Called after the native a11y part is initialized. Overridable by subclasses
-     * to do initialization that is not required until the native is set up.
+     * Called after the native a11y part is initialized. Overridable by subclasses to do
+     * initialization that is not required until the native is set up.
      */
     protected void onNativeInit() {
         TraceEvent.begin("WebContentsAccessibilityImpl.onNativeInit");
@@ -499,16 +566,10 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mLastAccessibilityFocusId = View.NO_ID;
         mIsHovering = false;
         mCurrentRootId = View.NO_ID;
+        mDidSendAnyEvent = false;
 
         mSupportedHtmlElementTypes =
                 WebContentsAccessibilityImplJni.get().getSupportedHtmlElementTypes(mNativeObj);
-        mBroadcastReceiver =
-                new BroadcastReceiver() {
-                    @Override
-                    public void onReceive(Context context, Intent intent) {
-                        mSystemLanguageTag = Locale.getDefault().toLanguageTag();
-                    }
-                };
 
         // Register a broadcast receiver for locale change.
         if (mView.isAttachedToWindow()) {
@@ -533,17 +594,44 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         // Send state values set by embedders to native-side objects.
         refreshNativeState();
 
+        // Finally, also see if we need to fire a load complete event.
+        handleInitialLoadComplete(mPendingLoadCompleteId);
+
         TraceEvent.end("WebContentsAccessibilityImpl.onNativeInit");
     }
 
     @CalledByNative
     protected void onNativeObjectDestroyed() {
+        if (mNativeObj == 0) return;
+        WeakReference<WebContentsAccessibilityImpl> oldValue = sNativeHelperMap.get(mNativeObj);
+        sNativeHelperMap.remove(mNativeObj);
+        assert oldValue != null;
+        assert oldValue.get() == this;
         mNativeObj = 0;
     }
 
     @Override
     public boolean isNativeInitialized() {
         return mNativeObj != 0;
+    }
+
+    @Override
+    @Nullable
+    public AccessibilityNodeInfoCompat findFocus(int focus) {
+        if (!isAccessibilityEnabled()) return null;
+
+        if (focus == AccessibilityNodeInfoCompat.FOCUS_ACCESSIBILITY) {
+            if (mAccessibilityFocusId != View.NO_ID) {
+                return createAccessibilityNodeInfo(mAccessibilityFocusId);
+            }
+        } else if (focus == AccessibilityNodeInfoCompat.FOCUS_INPUT) {
+            int id = WebContentsAccessibilityImplJni.get().getFocus(mNativeObj);
+            if (id != 0) {
+                return createAccessibilityNodeInfo(id);
+            }
+        }
+
+        return null;
     }
 
     private boolean isRootManagerConnected() {
@@ -553,6 +641,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
     public boolean isAccessibilityEnabled() {
         return isNativeInitialized()
+                && WebContentsAccessibilityImplJni.get().isAXModeChangeAllowed(mNativeObj)
                 && (mAccessibilityEnabledOverride
                         // The following two checks are both required. Due to previous experiences
                         // with possible races, either being true should be sufficient for us to
@@ -571,6 +660,10 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 .setMaxContentChangedEventsToFireForTesting(mNativeObj, maxEvents);
     }
 
+    public SparseArray<Rect> getOccludingRectsForTesting() {
+        return mOccludingRects;
+    }
+
     public int @Nullable [] getChildIdsForTesting(int virtualViewId) {
         if (!isNativeInitialized()) return null;
         assert isRootManagerConnected()
@@ -582,10 +675,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
     // TODO(crbug.com/485227837): Rename experiment's methods
     public int @Nullable [] getChildIdsForExperiment(int virtualViewId) {
-        if (!isNativeInitialized()) return null;
-        assert isRootManagerConnected()
-                : "Accessibility root manager should be connected when the native object is"
-                        + " initialized.";
+        if (!isRootManagerConnected()) return null;
         return WebContentsAccessibilityImplJni.get()
                 .getChildIdsForExperiment(mNativeObj, virtualViewId);
     }
@@ -616,16 +706,6 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         return WebContentsAccessibilityImplJni.get().getRootId(mNativeObj);
     }
 
-    // TODO(crbug.com/485227837): Remove experiment's methods
-    public long getAccessibilityTreeSizeForExperiment() {
-        if (!isNativeInitialized()) return 0;
-        assert isRootManagerConnected()
-                : "Accessibility root manager should be connected when the native object is"
-                        + " initialized.";
-        return WebContentsAccessibilityImplJni.get()
-                .getAccessibilityTreeSizeForExperiment(mNativeObj);
-    }
-
     public int getMaxContentChangedEventsToFireForTesting() {
         return WebContentsAccessibilityImplJni.get()
                 .getMaxContentChangedEventsToFireForTesting(mNativeObj);
@@ -639,7 +719,12 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mHistogramRecorder.updateTimeOfFirstShown();
         var oldValue = mTracker;
         mTracker = tracker;
+        mTracker.setWebContentsAccessibilityImpl(this);
         ResettersForTesting.register(() -> mTracker = oldValue);
+    }
+
+    public float getScrollYForTesting() {
+        return mDelegate.getAccessibilityCoordinates().getScrollY();
     }
 
     public void setIsAutoDisableAccessibilityCandidateForTesting(
@@ -647,8 +732,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mIsAutoDisableAccessibilityCandidate = isAutoDisableAccessibilityCandidate;
     }
 
-    public static void suppressLoadCompleteEventForTesting() {
-        sSuppressLoadCompleteEventForTesting = true;
+    public static void suppressLoadCompleteEventForTesting(boolean suppress) {
+        sSuppressLoadCompleteEventForTesting = suppress;
     }
 
     public void setThrottleDelayForTesting(Map<Integer, Integer> eventThrottleDelays) {
@@ -657,6 +742,11 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
     public boolean hasAnyPendingTimersForTesting() {
         return mAutoDisableAccessibilityHandler.hasPendingTimer();
+    }
+
+    public boolean hasScopedAXModeForTesting() {
+        return WebContentsAccessibilityImplJni.get()
+                .hasScopedAXModeForTesting(mNativeObj); // IN-TEST
     }
 
     public void signalEndOfTestForTesting() {
@@ -679,24 +769,38 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mHistogramRecorder.recordTotalTimeCreateAccessibilityNodeInfoHistogram();
     }
 
-    public void forceRecordCreateAccessibilityNodeInfoCountHistogramsForTesting() {
-        mHistogramRecorder.recordCreateAccessibilityNodeInfoCountHistogram();
-    }
-
     public void forceRecordFakeCacheHistogramsForTesting() {
-        mHistogramRecorder.recordFakeCacheHistograms();
+        if (mFakeAndroidCache != null) {
+            mFakeAndroidCache.validateAccessibilityForExperiment();
+        }
     }
 
     public boolean hasFinishedLatestAccessibilitySnapshotForTesting() {
         return mHasFinishedLatestAccessibilitySnapshot;
     }
 
-    public boolean setExtendedSelectionForTesting( // IN-TEST
-            int id, int startNodeId, int startNodeOffset, int endNodeId, int endNodeOffset) {
-        return WebContentsAccessibilityImplJni.get()
-                .setExtendedSelection(
-                        mNativeObj, id, startNodeId, startNodeOffset, endNodeId, endNodeOffset);
+    public Object @Nullable [] getExtendedSelection(int virtualViewId) {
+        if (!isNativeInitialized()) return null;
+        int[] selection =
+                WebContentsAccessibilityImplJni.get()
+                        .getExtendedSelection(mNativeObj, virtualViewId);
+
+        if (selection == null) return null;
+
+        AccessibilityNodeInfoCompat startNode =
+                createAccessibilityNodeInfo(selection[EXT_SEL_START_NODE]);
+        int startOffset = selection[EXT_SEL_START_OFFSET];
+        int startOffsetType = selection[EXT_SEL_START_OFFSET_TYPE];
+        AccessibilityNodeInfoCompat endNode =
+                createAccessibilityNodeInfo(selection[EXT_SEL_END_NODE]);
+        int endOffset = selection[EXT_SEL_END_OFFSET];
+        int endOffsetType = selection[EXT_SEL_END_OFFSET_TYPE];
+
+        return new Object[] {
+            startNode, startOffset, startOffsetType, endNode, endOffset, endOffsetType
+        };
     }
+
 
     @CalledByNative
     public void handleEndOfTestSignal() {
@@ -761,11 +865,19 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     }
 
     private void maybeUnregisterReceiver() {
-        if (mIsBroadcastReceiverRegistered) {
-            if (mBroadcastReceiver != null) {
-                ContextUtils.getApplicationContext().unregisterReceiver(mBroadcastReceiver);
-            }
-            mIsBroadcastReceiverRegistered = false;
+        Runnable doUnregister =
+                () -> {
+                    if (mIsBroadcastReceiverRegistered) {
+                        mIsBroadcastReceiverRegistered = false;
+                        ContextUtils.getApplicationContext().unregisterReceiver(mBroadcastReceiver);
+                    }
+                };
+
+        if (ContentFeatureMap.isEnabled(ACCESSIBILITY_MANAGE_BROADCAST_RECEIVER_ON_BACKGROUND)) {
+            // We must always enqueue in case there is already a register task in the queue.
+            sSequencedTaskRunner.execute(doUnregister);
+        } else {
+            doUnregister.run();
         }
     }
 
@@ -791,12 +903,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             // When the native code was initialized, also record performance metrics unregister
             // our broadcast receiver.
             if (isNativeInitialized()) {
-                if (ContentFeatureMap.isEnabled(
-                        ACCESSIBILITY_MANAGE_BROADCAST_RECEIVER_ON_BACKGROUND)) {
-                    sSequencedTaskRunner.execute(() -> maybeUnregisterReceiver());
-                } else {
-                    maybeUnregisterReceiver();
-                }
+                maybeUnregisterReceiver();
                 mHistogramRecorder.recordAccessibilityPerformanceHistograms();
                 // When we are in an initialized state, accessibility may be disabled. In that
                 // case, we should keep an on-going sum of the time spent disabled (without
@@ -819,6 +926,14 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         if (mDelegate.getWebContents() != null) {
             registerWebContentsObserver(mDelegate.getWebContents());
             mWebContentsObserver.onVisibilityChanged(Visibility.VISIBLE);
+
+            assumeNonNull(mDelegate.getWebContents().getViewAndroidDelegate()).addObserver(this);
+            ViewGroup newContainer =
+                    (ViewGroup)
+                            mDelegate.getWebContents().getViewAndroidDelegate().getContainerView();
+            if (mView != newContainer) {
+                updateContainerViewInternal(newContainer);
+            }
         }
 
         refreshNativeState();
@@ -873,7 +988,37 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     }
 
     @Override
+    public void onViewFocusChanged(boolean gainFocus, boolean hideKeyboardOnBlur) {
+        if (!isNativeInitialized()) {
+            return;
+        }
+        if (!ContentFeatureMap.isEnabled(
+                ContentFeatures.ACCESSIBILITY_SYNC_FOCUS_ON_VIEW_FOCUS_GAIN)) {
+            return;
+        }
+        if (!gainFocus || sSuppressLoadCompleteEventForTesting) {
+            return;
+        }
+        if (mShouldFocusOnPageLoad) {
+            return;
+        }
+
+        int focusedId = WebContentsAccessibilityImplJni.get().getFocus(mNativeObj);
+        if (focusedId == View.NO_ID || focusedId == 0) return;
+
+        if (mAccessibilityFocusId == View.NO_ID) {
+            // TODO(crbug.com/520514823): Remove this workaround once TalkBack
+            // automatically syncs accessibility focus to system focus on WebView focus gain.
+            moveAccessibilityFocusToId(focusedId);
+        }
+    }
+
+    @Override
     public void onUpdateContainerView(@Nullable ViewGroup view) {
+        updateContainerViewInternal(view);
+    }
+
+    private void updateContainerViewInternal(@Nullable ViewGroup view) {
         // When the ContainerView is updated, we must update the |mView| variable and remove all
         // previous references to it. We clear the AccessibilityEventDispatcher queue, which may
         // have posted Runnable(s) to the old view. We also clear the AccessibilityNodeInfo cache
@@ -891,6 +1036,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mNodeInfoCache.clear();
         mEventDispatcher.clearQueue();
         mAutoDisableAccessibilityHandler.cancelDisableTimer();
+        maybeUnregisterReceiver();
         WebContents webContents = mDelegate.getWebContents();
         if (webContents == null) {
             deleteEarly();
@@ -902,6 +1048,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 WindowEventObserverManager.from(webContents).removeObserver(this);
                 webContents.removeUserData(WebContentsAccessibilityImpl.class);
             }
+            assumeNonNull(webContents.getViewAndroidDelegate()).removeObserver(this);
         }
         TraceEvent.end("WebContentsAccessibilityImpl.destroy");
     }
@@ -915,18 +1062,28 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         }
     }
 
+    /** Updates the browser-level AXMode based on running applications. */
+    private void updateBrowserAXMode() {
+        WebContentsAccessibilityImplJni.get()
+                .setBrowserAXMode(
+                        mNativeObj,
+                        AccessibilityState.isKnownScreenReaderEnabled(),
+                        AccessibilityState.isComplexUserInteractionServiceEnabled(),
+                        AccessibilityState.isOnlyPasswordManagersEnabled(),
+                        AccessibilityState.getNumberOfRunningServices() == 1,
+                        AccessibilityState.isAnyAccessibilityServiceEnabled(),
+                        mIsAutoDisableAccessibilityCandidate);
+    }
+
     private void refreshNativeState() {
         try (TraceEvent te = TraceEvent.scoped("WebContentsAccessibilityImpl.refreshNativeState")) {
             if (!isNativeInitialized()) return;
 
-            // Update the browser-level AXMode based on running applications.
-            WebContentsAccessibilityImplJni.get()
-                    .setBrowserAXMode(
-                            mNativeObj,
-                            AccessibilityState.isKnownScreenReaderEnabled(),
-                            AccessibilityState.isComplexUserInteractionServiceEnabled(),
-                            AccessibilityState.isOnlyPasswordManagersEnabled(),
-                            AccessibilityState.getNumberOfRunningServices() == 1);
+            // Do not update the browser AXMode while auto-disabled; it will be restored when
+            // getAccessibilityNodeProviderCompat() re-enables renderer accessibility.
+            if (!mIsCurrentlyAutoDisabled) {
+                updateBrowserAXMode();
+            }
 
             // Update the state of enabling/disabling the image descriptions feature. To enable the
             // feature, this instance must be a candidate and a screen reader must be enabled.
@@ -940,6 +1097,12 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             mEventDispatcher.updateRelevantEventTypes(
                     AccessibilityState.relevantEventTypesForCurrentServices());
 
+            // If we are disabling the cache for assistive technology users, clear the cache when
+            // an AT is activated.
+            if (!isNodeInfoCacheEnabled()) {
+                mNodeInfoCache.clear();
+            }
+
             // When no accessibility services are running, disable renderer accessibility and tear
             // down objects. If we have disabled then re-enabled the renderer accessibility multiple
             // times for this instance, return early and keep enabled to prevent further churn.
@@ -952,7 +1115,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             // The C++ and Java instances are not fully connected until the root manager has
             // been connected, which will happen asynchronously. Accessibility cannot be auto
             // disabled and re-enabled when there is no root manager. See note in
-            // {@link web_contents_accessibility_android.h}.
+            // {@link web_contents_accessibility_base.h}.
             if (!isRootManagerConnected()) return;
 
             // If accessibility was auto-disabled, then we do not want to restart a new timer.
@@ -990,6 +1153,20 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     public @Nullable AccessibilityNodeProviderCompat getAccessibilityNodeProviderCompat() {
         if (shouldPreventNativeEngineUse()) return null;
 
+        // On auto-disable candidates, do not initialize or re-enable renderer accessibility when
+        // neither an accessibility service nor a password manager is enabled (e.g. only
+        // UiAutomation is connected).
+        //
+        // Note: isOnlyPasswordManagersEnabled() must be called first because it populates
+        // AccessibilityState's internal State via updateAccessibilityServices() when uninitialized,
+        // whereas isAnyAccessibilityServiceEnabled() falls back to AccessibilityManager#isEnabled()
+        // (which is true when UiAutomation is connected) if State has not been populated yet.
+        if (mIsAutoDisableAccessibilityCandidate
+                && !AccessibilityState.isOnlyPasswordManagersEnabled()
+                && !AccessibilityState.isAnyAccessibilityServiceEnabled()) {
+            return null;
+        }
+
         // If the Auto-Disable feature is on, and accessibility has been disabled, when the
         // Android Framework calls this method, it is a signal to re-enable renderer accessibility.
         // This must be done before we try to verify/reconnect the root manager, since doing so
@@ -1001,6 +1178,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                     .reEnableRendererAccessibility(mNativeObj, mDelegate.getWebContents());
             mIsCurrentlyAutoDisabled = false;
             mAutoDisableUsageCounter++;
+            // Per the native contract, re-enable must be followed by SetBrowserAXMode.
+            updateBrowserAXMode();
             TraceEvent.end("WebContentsAccessibilityImpl.reEnableRendererAccessibility");
         }
 
@@ -1009,9 +1188,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                     : "WebContentsAccessibility with no webContents should not be initialized, or"
                             + " it should be initialized during constructor with an AXTreeUpdate.";
 
-            mNativeObj =
-                    WebContentsAccessibilityImplJni.get()
-                            .init(this, mDelegate.getWebContents(), mAccessibilityNodeInfoBuilder);
+            mNativeObj = WebContentsAccessibilityImplJni.get().init(mDelegate.getWebContents());
+            sNativeHelperMap.put(mNativeObj, new WeakReference<>(this));
             onNativeInit();
         }
 
@@ -1026,10 +1204,19 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     protected void initializeNativeWithAXTreeUpdate(long nativeAxTree) {
         assert !isNativeInitialized();
 
-        mNativeObj =
-                WebContentsAccessibilityImplJni.get()
-                        .initWithAXTree(this, nativeAxTree, mAccessibilityNodeInfoBuilder);
+        mNativeObj = WebContentsAccessibilityImplJni.get().initWithAXTree(nativeAxTree);
+        sNativeHelperMap.put(mNativeObj, new WeakReference<>(this));
         onNativeInit();
+    }
+
+    @CalledByNative
+    private AccessibilityNodeInfoBuilder getAccessibilityNodeInfoBuilder() {
+        return mAccessibilityNodeInfoBuilder;
+    }
+
+    @CalledByNative
+    private @Nullable FakeAndroidCache getFakeAndroidCache() {
+        return mFakeAndroidCache;
     }
 
     @CalledByNative
@@ -1049,6 +1236,11 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mHistogramRecorder.updateMaxNodesInCache(mNodeInfoCache.size());
     }
 
+    /** Clears the entire `AccessibilityNodeInfoCompat` cache. */
+    public void clearNodeInfoCache() {
+        mNodeInfoCache.clear();
+    }
+
     @CalledByNative
     public void clearNodeInfoCacheForGivenId(int virtualViewId) {
         // Recycle and remove the element in our cache for this |virtualViewId|.
@@ -1061,11 +1253,10 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         mImageDataRequestedNodes.remove(virtualViewId);
     }
 
-    // TODO(crbug.com/485227837): Remove experiment's methods
-    @CalledByNative
-    private void validateAccessibilityFakeCacheForExperiment() {
-        assert mFakeAndroidCache != null : "FakeAndroidCache is null";
-        mFakeAndroidCache.validateAccessibility();
+    /** Returns whether the `AccessibilityNodeInfoCompat` cache is enabled. */
+    public boolean isNodeInfoCacheEnabled() {
+        return !ContentFeatureList.sAccessibilityDeprecateJavaNodeCacheDisableCache.getValue()
+                || !AccessibilityState.isAccessibilityToolPresent();
     }
 
     /**
@@ -1104,7 +1295,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
      * Deep equality check of two {@link AccessibilityNodeInfoCompat} nodes.
      *
      * <p>Requires API level 33 (Tiramisu) for deprecation of {@link
-     * AccessibilityNodeInfo.recycle()}, prior to which the serialization used by this check was
+     * AccessibilityNodeInfo#recycle()}, prior to which the serialization used by this check was
      * destructive.
      *
      * @return true if both are null or both are non-null and have all fields equal.
@@ -1148,7 +1339,6 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             return null;
         }
 
-        mHistogramRecorder.incrementCreateAccessibilityNodeInfoCount();
         mHistogramRecorder.beginAccessibilityNodeInfoConstruction();
 
         // This was previously behind a check `mCurrentRootId == View.NO_ID`, but this was causing
@@ -1171,7 +1361,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         }
 
         // We need to create an |AccessibilityNodeInfoCompat| object for this |virtualViewId|. If we
-        // have one in our cache, then communicate this so web_contents_accessibility_android.cc
+        // have one in our cache, then communicate this so web_contents_accessibility_base.cc
         // will update a fraction of the object and for the rest leverage what is already there.
         if (mNodeInfoCache.get(virtualViewId) != null) {
             AccessibilityNodeInfoCompat cachedNode =
@@ -1232,8 +1422,9 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             if (WebContentsAccessibilityImplJni.get()
                     .populateAccessibilityNodeInfo(mNativeObj, info, virtualViewId)) {
                 // After successfully populating this node, add it to our cache then return.
-                if (!ContentFeatureList.sAccessibilityDeprecateJavaNodeCacheDisableCache
-                        .getValue()) {
+                // Cache is only disabled when accessibility tools are present, to preserve
+                // performance for the less correctness-oriented general user population.
+                if (isNodeInfoCacheEnabled()) {
                     mNodeInfoCache.put(virtualViewId, AccessibilityNodeInfoCompat.obtain(info));
                 }
                 mHistogramRecorder.incrementNodeWasCreatedFromScratch();
@@ -1283,8 +1474,38 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         assert mIsObscuredByAnotherView == null || isObscured != mIsObscuredByAnotherView
                 : "Two clients are both trying to obscure web contents accessibility. These are "
                         + "duplicate requests, or prone to error.";
+        boolean wasObscured = Boolean.TRUE.equals(mIsObscuredByAnotherView);
         mIsObscuredByAnotherView = isObscured;
+        if (isObscured) {
+            mAccessibilityFocusId = View.NO_ID;
+        }
         sendWindowContentChangedEvent(View.NO_ID, /* setSubtreeChanged= */ true);
+
+        if (wasObscured && !isObscured) {
+            restoreAccessibilityFocusOnUnobscured();
+        }
+    }
+
+    private void restoreAccessibilityFocusOnUnobscured() {
+        if (mView == null) return;
+        mView.post(
+                () -> {
+                    if (!isAccessibilityEnabled()) return;
+                    if (shouldPreventNativeEngineUse()) return;
+                    if (mAccessibilityFocusId == View.NO_ID
+                            && mLastAccessibilityFocusId != View.NO_ID
+                            && WebContentsAccessibilityImplJni.get()
+                                    .isNodeValid(mNativeObj, mLastAccessibilityFocusId)) {
+                        if (ContentFeatureList.sAccessibilityDeprecateJavaNodeCacheOptimizeScroll
+                                .getValue()) {
+                            scrollToMakeNodeVisible(mLastAccessibilityFocusId);
+                            moveAccessibilityFocusToId(mLastAccessibilityFocusId);
+                        } else {
+                            moveAccessibilityFocusToId(mLastAccessibilityFocusId);
+                            scrollToMakeNodeVisible(mLastAccessibilityFocusId);
+                        }
+                    }
+                });
     }
 
     @Override
@@ -1298,7 +1519,10 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     }
 
     private boolean shouldPreventNativeEngineUse() {
-        return mIsObscuredByAnotherView != null && mIsObscuredByAnotherView;
+        return (mIsObscuredByAnotherView != null && mIsObscuredByAnotherView)
+                || (isNativeInitialized()
+                        && !WebContentsAccessibilityImplJni.get()
+                                .isAXModeChangeAllowed(mNativeObj));
     }
 
     @Override
@@ -1337,34 +1561,12 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         }
 
         mHasFinishedLatestAccessibilitySnapshot = false;
-        if (ContentFeatureMap.isEnabled(ContentFeatureList.ACCESSIBILITY_UNIFIED_SNAPSHOTS)) {
-            mNativeAssistDataObj =
-                    WebContentsAccessibilityImplJni.get()
-                            .initForAssistData(this, webContents, new AssistDataBuilder());
-
-            WebContentsAccessibilityImplJni.get()
-                    .requestAccessibilityTreeSnapshot(
-                            mNativeAssistDataObj,
-                            viewRoot,
-                            mDelegate.getAccessibilityCoordinates(),
-                            mView,
-                            () -> onSnapshotDoneCallback(viewRoot));
-        } else {
-            mDelegate.requestAccessibilitySnapshot(
-                    viewRoot, () -> onSnapshotDoneCallback(viewRoot));
-        }
+        mDelegate.requestAccessibilitySnapshot(viewRoot, () -> onSnapshotDoneCallback(viewRoot));
     }
 
     private void onSnapshotDoneCallback(ViewStructure viewRoot) {
         viewRoot.asyncCommit();
         mHasFinishedLatestAccessibilitySnapshot = true;
-        if (ContentFeatureMap.isEnabled(ContentFeatureList.ACCESSIBILITY_UNIFIED_SNAPSHOTS)) {
-            // In some cases (e.g. testing) the full engine may also be running, so don't delete.
-            if (!isNativeInitialized()) {
-                WebContentsAccessibilityImplJni.get().deleteEarly(mNativeAssistDataObj);
-                mNativeAssistDataObj = 0;
-            }
-        }
     }
 
     @Override
@@ -1384,6 +1586,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         // approach. The benefits of using the Compat library makes up for the messier code.
         if (action == ACTION_ACCESSIBILITY_FOCUS.getId()) {
             if (!moveAccessibilityFocusToId(virtualViewId)) return true;
+            initializeMovementAtGranularityOnSetAccessibilityFocus();
             if (!mIsHovering) {
                 scrollToMakeNodeVisible(mAccessibilityFocusId);
             } else {
@@ -1407,22 +1610,19 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             return true;
         } else if (action == ACTION_CLICK.getId()) {
             if (!mView.hasFocus()) mView.requestFocus();
-            performClick(virtualViewId);
-            return true;
+            return performClick(virtualViewId);
         } else if (action == ACTION_FOCUS.getId()) {
             if (!mView.hasFocus()) mView.requestFocus();
-            WebContentsAccessibilityImplJni.get().focus(mNativeObj, virtualViewId);
-            return true;
+            return WebContentsAccessibilityImplJni.get().focus(mNativeObj, virtualViewId);
         } else if (action == ACTION_CLEAR_FOCUS.getId()) {
             if (ContentFeatureMap.isEnabled(ContentFeatureList.ACCESSIBILITY_SEQUENTIAL_FOCUS)
                     && mAccessibilityFocusId != View.NO_ID) {
                 mPendingSetSequentialFocus = true;
-                WebContentsAccessibilityImplJni.get()
+                return WebContentsAccessibilityImplJni.get()
                         .setSequentialFocusStartingPoint(mNativeObj, mAccessibilityFocusId);
             } else {
-                WebContentsAccessibilityImplJni.get().blur(mNativeObj);
+                return WebContentsAccessibilityImplJni.get().blur(mNativeObj);
             }
-            return true;
         } else if (action == ACTION_NEXT_HTML_ELEMENT.getId()) {
             if (arguments == null) return false;
             String elementType = arguments.getString(ACTION_ARGUMENT_HTML_ELEMENT_STRING);
@@ -1454,12 +1654,13 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                     arguments.getCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE);
             if (bundleText == null) return false;
             String newText = bundleText.toString();
-            WebContentsAccessibilityImplJni.get()
-                    .setTextFieldValue(mNativeObj, virtualViewId, newText);
+            if (!WebContentsAccessibilityImplJni.get()
+                    .setTextFieldValue(mNativeObj, virtualViewId, newText)) {
+                return false;
+            }
             // Match Android framework and set the cursor to the end of the text field.
-            WebContentsAccessibilityImplJni.get()
+            return WebContentsAccessibilityImplJni.get()
                     .setSelection(mNativeObj, virtualViewId, newText.length(), newText.length());
-            return true;
         } else if (action == ACTION_SET_SELECTION.getId()) {
             if (!WebContentsAccessibilityImplJni.get().isEditableText(mNativeObj, virtualViewId)) {
                 return false;
@@ -1470,9 +1671,8 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 selectionStart = arguments.getInt(ACTION_ARGUMENT_SELECTION_START_INT);
                 selectionEnd = arguments.getInt(ACTION_ARGUMENT_SELECTION_END_INT);
             }
-            WebContentsAccessibilityImplJni.get()
+            return WebContentsAccessibilityImplJni.get()
                     .setSelection(mNativeObj, virtualViewId, selectionStart, selectionEnd);
-            return true;
         } else if (action == ACTION_NEXT_AT_MOVEMENT_GRANULARITY.getId()) {
             if (arguments == null) return false;
             int granularity = arguments.getInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT);
@@ -1492,7 +1692,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                         /* canWrap= */ false,
                         /* setSequentialFocus= */ false);
             }
-            return nextAtGranularity(granularity, extend, virtualViewId);
+            return moveAtGranularity(granularity, extend, virtualViewId, /* forwards= */ true);
         } else if (action == ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY.getId()) {
             if (arguments == null) return false;
             int granularity = arguments.getInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT);
@@ -1512,7 +1712,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                         /* canWrap= */ virtualViewId == mCurrentRootId,
                         /* setSequentialFocus= */ false);
             }
-            return previousAtGranularity(granularity, extend, virtualViewId);
+            return moveAtGranularity(granularity, extend, virtualViewId, /* forwards= */ false);
         } else if (action == ACTION_SCROLL_FORWARD.getId()) {
             return scrollForward(virtualViewId);
         } else if (action == ACTION_SCROLL_BACKWARD.getId()) {
@@ -1535,16 +1735,14 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 return true;
             }
             return false;
-        } else if (action == ACTION_COLLAPSE.getId() || action == ACTION_EXPAND.getId()) {
-            // If something is collapsible or expandable, just activate it to toggle.
-            performClick(virtualViewId);
-            return true;
+        } else if (action == ACTION_EXPAND.getId()) {
+            return WebContentsAccessibilityImplJni.get().expand(mNativeObj, virtualViewId);
+        } else if (action == ACTION_COLLAPSE.getId()) {
+            return WebContentsAccessibilityImplJni.get().collapse(mNativeObj, virtualViewId);
         } else if (action == ACTION_SHOW_ON_SCREEN.getId()) {
-            scrollToMakeNodeVisible(virtualViewId);
-            return true;
+            return scrollToMakeNodeVisible(virtualViewId);
         } else if (action == ACTION_CONTEXT_CLICK.getId() || action == ACTION_LONG_CLICK.getId()) {
-            WebContentsAccessibilityImplJni.get().showContextMenu(mNativeObj, virtualViewId);
-            return true;
+            return WebContentsAccessibilityImplJni.get().showContextMenu(mNativeObj, virtualViewId);
         } else if (action == ACTION_SCROLL_UP.getId() || action == ACTION_PAGE_UP.getId()) {
             return WebContentsAccessibilityImplJni.get()
                     .scroll(
@@ -1592,48 +1790,49 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             }
             return false;
         } else if (action == ACTION_SET_EXTENDED_SELECTION.getId()) {
-            if (!ContentFeatureMap.isEnabled(ACCESSIBILITY_EXTENDED_SELECTION)) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) {
                 return false;
             }
-            AconfigFlaggedApiDelegate delegate = AconfigFlaggedApiDelegate.getInstance();
-            if (delegate == null || !delegate.isActionSetExtendedSelectionSupported()) {
-                return false;
-            }
-            // TODO(crbug.com/443078007): Add tests for this case and below.
             if (arguments == null) {
                 // Per API specification, clear selection if no argument is provided.
-                WebContentsAccessibilityImplJni.get()
+                return WebContentsAccessibilityImplJni.get()
                         .clearExtendedSelection(mNativeObj, virtualViewId);
-                return true;
             }
 
             // Since `delegate.isActionSetExtendedSelectionSupported()` is true, extended
             // selection should be readable and hence a null value for start node means
             // that `node.getSelection()` has returned null.
-            var selectionStart = delegate.getActionSetExtendedSelectionStartArgument(arguments);
-            if (selectionStart == null) {
-                WebContentsAccessibilityImplJni.get()
+            Selection selection =
+                    arguments.getParcelable(
+                            AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_PARCELABLE,
+                            Selection.class);
+            if (selection == null) {
+                return WebContentsAccessibilityImplJni.get()
                         .clearExtendedSelection(mNativeObj, virtualViewId);
-                return true;
             }
 
-            var selectionEnd = delegate.getActionSetExtendedSelectionEndArgument(arguments);
-            // This is not expected since start node is not null, but since the error is
-            // from the platform, assume selection is cleared.
-            if (selectionEnd == null) {
-                WebContentsAccessibilityImplJni.get()
-                        .clearExtendedSelection(mNativeObj, virtualViewId);
-                return true;
-            }
+            // Get the offset type for the start and end of the selection.
+            int startOffsetType =
+                    arguments.getInt(EXTRA_SELECTION_START_OFFSET_TYPE, OFFSET_TYPE_TEXT);
+            int endOffsetType =
+                    arguments.getInt(EXTRA_SELECTION_END_OFFSET_TYPE, OFFSET_TYPE_TEXT);
 
+            var selectionStart = selection.getStart();
+            var selectionEnd = selection.getEnd();
             return WebContentsAccessibilityImplJni.get()
                     .setExtendedSelection(
                             mNativeObj,
                             virtualViewId,
-                            /* startNodeId= */ selectionStart.first,
-                            /* startNodeOffset= */ selectionStart.second,
-                            /* endNodeId= */ selectionEnd.first,
-                            /* endNodeOffset= */ selectionEnd.second);
+                            /* startNodeId= */ selectionStart.getVirtualDescendantId(),
+                            /* startNodeOffset= */ selectionStart.getOffset(),
+                            /* startOffsetType= */ startOffsetType,
+                            /* endNodeId= */ selectionEnd.getVirtualDescendantId(),
+                            /* endNodeOffset= */ selectionEnd.getOffset(),
+                            /* endOffsetType= */ endOffsetType);
+        } else if (action == ACTION_SHOW_TOOLTIP.getId()) {
+            return WebContentsAccessibilityImplJni.get().showTooltip(mNativeObj, virtualViewId);
+        } else if (action == ACTION_HIDE_TOOLTIP.getId()) {
+            return WebContentsAccessibilityImplJni.get().hideTooltip(mNativeObj, virtualViewId);
         } else {
             // This should never be hit, so do the equivalent of NOTREACHED;
             assert false : "AccessibilityNodeProvider called performAction with unexpected action.";
@@ -1741,16 +1940,14 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         // ready and listed as the child of the container view.
         sendWindowContentChangedEvent(View.NO_ID, /* setSubtreeChanged= */ true);
 
+        // Also, notify the web contents possibly on load.
+        handleInitialLoadComplete(mPendingLoadCompleteId);
+
         // (Re-) focus focused element, since we weren't able to create an
         // AccessibilityNodeInfoCompat for this element before.
         if (!mShouldFocusOnPageLoad) return;
         if (mAccessibilityFocusId != View.NO_ID) {
             moveAccessibilityFocusToId(mAccessibilityFocusId);
-        }
-
-        if (mPendingLoadCompleteId != View.NO_ID) {
-            handleInitialLoadComplete(mPendingLoadCompleteId);
-            mPendingLoadCompleteId = View.NO_ID;
         }
     }
 
@@ -1791,78 +1988,52 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         return true;
     }
 
-    private void setGranularityAndUpdateSelection(int granularity) {
+    private void initializeGranularityAndSelection(int granularity, Boolean forwards) {
         mSelectionGranularity = granularity;
 
-        if (WebContentsAccessibilityImplJni.get().isEditableText(mNativeObj, mAccessibilityFocusId)
-                && WebContentsAccessibilityImplJni.get()
-                        .isFocused(mNativeObj, mAccessibilityFocusId)) {
-            // If selection/cursor are "unassigned" (e.g. first user swipe), then assign as needed
-            if (mSelectionStart == -1) {
-                mSelectionStart =
-                        WebContentsAccessibilityImplJni.get()
-                                .getEditableTextSelectionStart(mNativeObj, mAccessibilityFocusId);
-            }
-            if (mCursorIndex == -1) {
-                mCursorIndex =
-                        WebContentsAccessibilityImplJni.get()
-                                .getEditableTextSelectionEnd(mNativeObj, mAccessibilityFocusId);
-            }
-        } else {
-            // `mSelectionStart gets "unassigned" when focus changes and should be initialized for
-            // the first user swipe. For a non-editable node, put selection start on the beginning
-            // of the node. Note that `mCursorIndex` is already set to the end of the node text
-            // when accessibility focus is updated.
-            if (mSelectionStart == -1) {
-                mSelectionStart = 0;
-            }
+        // `mMovementAtGranularityIndex` is reset to UNDEFINED_SELECTION_INDEX when focus changes
+        // and should be initialized before performing the first movement at granularity action
+        // after that.
+        if (mMovementAtGranularityIndex != UNDEFINED_SELECTION_INDEX) {
+            return;
         }
+
+        if (updateMovementAtGranularityFromSelection()) {
+            return;
+        }
+
+        // For forward moves, use the beginning of the text as start index, and
+        // for backward moves use the end of the text as the start index.
+        mMovementAtGranularityIndex =
+                forwards
+                        ? 0
+                        : WebContentsAccessibilityImplJni.get()
+                                .getTextLength(mNativeObj, mAccessibilityFocusId);
     }
 
-    private boolean nextAtGranularity(int granularity, boolean extendSelection, int virtualViewId) {
+    private boolean moveAtGranularity(
+            int granularity, boolean extendSelection, int virtualViewId, boolean forwards) {
         if (virtualViewId != mAccessibilityFocusId) return false;
-        setGranularityAndUpdateSelection(granularity);
+        initializeGranularityAndSelection(granularity, forwards);
 
-        // This calls finishGranularityMoveNext when it's done.
-        // If we are extending or starting a selection, pass the current cursor index, otherwise
-        // default to selection start, which will be the position at the end of the last move
-        if (extendSelection && mIsCurrentlyExtendingSelection) {
-            return WebContentsAccessibilityImplJni.get()
-                    .nextAtGranularity(
-                            mNativeObj,
-                            mSelectionGranularity,
-                            extendSelection,
-                            virtualViewId,
-                            mCursorIndex);
-        } else {
-            return WebContentsAccessibilityImplJni.get()
-                    .nextAtGranularity(
-                            mNativeObj,
-                            mSelectionGranularity,
-                            extendSelection,
-                            virtualViewId,
-                            mSelectionStart);
-        }
-    }
-
-    private boolean previousAtGranularity(
-            int granularity, boolean extendSelection, int virtualViewId) {
-        if (virtualViewId != mAccessibilityFocusId) return false;
-        setGranularityAndUpdateSelection(granularity);
-
-        // This calls finishGranularityMovePrevious when it's done.
+        // This calls finishGranularityMove when it's done.
         return WebContentsAccessibilityImplJni.get()
-                .previousAtGranularity(
+                .moveAtGranularity(
                         mNativeObj,
                         mSelectionGranularity,
                         extendSelection,
                         virtualViewId,
-                        mCursorIndex);
+                        mMovementAtGranularityIndex,
+                        forwards);
     }
 
     @CalledByNative
-    private void finishGranularityMoveNext(
-            String text, boolean extendSelection, int itemStartIndex, int itemEndIndex) {
+    private void finishGranularityMove(
+            String text,
+            boolean extendSelection,
+            int itemStartIndex,
+            int itemEndIndex,
+            boolean forwards) {
         // Prepare to send a traversal event, and update selection if selection is not extended.
         AccessibilityEvent traverseEvent =
                 buildAccessibilityEvent(
@@ -1872,35 +2043,33 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             return;
         }
 
+        // The next move will be from the destination of the granularity move.
+        mMovementAtGranularityIndex = forwards ? itemEndIndex : itemStartIndex;
         int selectionFromIndex = -1;
-        int selectionToIndex = -1;
-        // Set selection start and end dependent on whether user is extending selection or not.
+
+        // Set selection start dependent on whether user is extending selection or not.
         if (extendSelection) {
-            // User started selecting, set the selection start point (only set once per selection)
+            // User started selecting, set the selection start (only set once per selection).
             if (!mIsCurrentlyExtendingSelection) {
                 mIsCurrentlyExtendingSelection = true;
-                mSelectionStart = itemStartIndex;
+                mSelectionStartIndex = forwards ? itemStartIndex : itemEndIndex;
             }
 
-            selectionFromIndex = mSelectionStart;
-            selectionToIndex = itemEndIndex;
+            selectionFromIndex = mSelectionStartIndex;
         } else {
             // User is no longer selecting, or wasn't originally, reset values
             mIsCurrentlyExtendingSelection = false;
-            mSelectionStart = itemEndIndex;
 
-            // Set selection to/from indices to new cursor position, itemEndIndex with forwards nav
-            selectionFromIndex = itemEndIndex;
-            selectionToIndex = itemEndIndex;
+            // Set selection to/from indices to new cursor position.
+            selectionFromIndex = mMovementAtGranularityIndex;
         }
-
-        // Moving forwards, cursor is now at end of granularity move (itemEndIndex)
-        mCursorIndex = itemEndIndex;
 
         // Call back to native code to update selection. This will result in updating
         // selection only if the selection is on a focused editable text. In such cases, a
         // TYPE_VIEW_TEXT_SELECTION_CHANGED event will eventually be sent to the platform.
-        setSelection(selectionFromIndex, selectionToIndex);
+        // Note that when `extendSelection` is false, this is called to move the cursor by
+        // setting a collapsed selection.
+        setSelection(selectionFromIndex, mMovementAtGranularityIndex);
 
         // Build traverse event, set appropriate action
         traverseEvent.setFromIndex(itemStartIndex);
@@ -1908,80 +2077,30 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         traverseEvent.setItemCount(text.length());
         traverseEvent.setMovementGranularity(mSelectionGranularity);
         traverseEvent.setContentDescription(text);
-        traverseEvent.setAction(ACTION_NEXT_AT_MOVEMENT_GRANULARITY.getId());
+        traverseEvent.setAction(
+                forwards
+                        ? ACTION_NEXT_AT_MOVEMENT_GRANULARITY.getId()
+                        : ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY.getId());
 
-        requestSendAccessibilityEvent(traverseEvent);
+        requestSendAccessibilityEvent(
+                traverseEvent, WindowContentChangedSubtype.NONE, mAccessibilityFocusId);
     }
 
-    @CalledByNative
-    private void finishGranularityMovePrevious(
-            String text, boolean extendSelection, int itemStartIndex, int itemEndIndex) {
-        // Prepare to send a traversal event, and update selection if selection is not extended.
-
-        AccessibilityEvent traverseEvent =
-                buildAccessibilityEvent(
-                        mAccessibilityFocusId,
-                        AccessibilityEvent.TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY);
-        if (traverseEvent == null) {
-            return;
-        }
-
-        int selectionFromIndex = -1;
-        int selectionToIndex = -1;
-        // Set selection start and end dependent on whether user is extending selection or not.
-        if (extendSelection) {
-            // User started selecting, set the selection start point (only set once per selection)
-            if (!mIsCurrentlyExtendingSelection) {
-                mIsCurrentlyExtendingSelection = true;
-                mSelectionStart = itemEndIndex;
-            }
-
-            selectionFromIndex = mSelectionStart;
-            selectionToIndex = itemStartIndex;
-        } else {
-            // User is no longer selecting, or wasn't originally, reset values
-            mIsCurrentlyExtendingSelection = false;
-            mSelectionStart = itemStartIndex;
-
-            // Set selection to/from indices to new cursor position, itemStartIndex with back nav
-            selectionFromIndex = itemStartIndex;
-            selectionToIndex = itemStartIndex;
-        }
-
-        // Moving backwards, cursor is now at the start of the granularity move (itemStartIndex)
-        mCursorIndex = itemStartIndex;
-
-        // Call back to native code to update selection. This will result in updating
-        // selection only if the selection is on a focused editable text. In such cases, a
-        // TYPE_VIEW_TEXT_SELECTION_CHANGED event will eventually be sent to the platform.
-        setSelection(selectionFromIndex, selectionToIndex);
-
-        // Build traverse event, set appropriate action
-        traverseEvent.setFromIndex(itemStartIndex);
-        traverseEvent.setToIndex(itemEndIndex);
-        traverseEvent.setItemCount(text.length());
-        traverseEvent.setMovementGranularity(mSelectionGranularity);
-        traverseEvent.setContentDescription(text);
-        traverseEvent.setAction(ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY.getId());
-
-        requestSendAccessibilityEvent(traverseEvent);
-    }
-
-    private void scrollToMakeNodeVisible(int virtualViewId) {
+    private boolean scrollToMakeNodeVisible(int virtualViewId) {
         if (mDelegate.getNativeAXTree() != 0) {
-            mDelegate.scrollToMakeNodeVisible(getAbsolutePositionForNode(virtualViewId));
+            return mDelegate.scrollToMakeNodeVisible(getAbsolutePositionForNode(virtualViewId));
         } else {
             mPendingScrollToMakeNodeVisible = true;
-            WebContentsAccessibilityImplJni.get()
+            return WebContentsAccessibilityImplJni.get()
                     .scrollToMakeNodeVisible(mNativeObj, virtualViewId);
         }
     }
 
-    private void performClick(int virtualViewId) {
+    private boolean performClick(int virtualViewId) {
         if (mDelegate.getNativeAXTree() != 0) {
-            mDelegate.performClick(getAbsolutePositionForNode(virtualViewId));
+            return mDelegate.performClick(getAbsolutePositionForNode(virtualViewId));
         } else {
-            WebContentsAccessibilityImplJni.get().click(mNativeObj, virtualViewId);
+            return WebContentsAccessibilityImplJni.get().click(mNativeObj, virtualViewId);
         }
     }
 
@@ -2021,8 +2140,16 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     private boolean moveAccessibilityFocusToId(int newAccessibilityFocusId) {
         if (newAccessibilityFocusId == mAccessibilityFocusId) return false;
 
+        boolean isRestoringFocus = false;
+
         if (newAccessibilityFocusId != View.NO_ID) {
-            mLastAccessibilityFocusId = newAccessibilityFocusId;
+            if (mLastAccessibilityFocusId == newAccessibilityFocusId) {
+                // If focus was set to NO_ID, then set back to the last focus id, it indicates that
+                // Chrome has lost and regained focus.
+                isRestoringFocus = (mAccessibilityFocusId == View.NO_ID);
+            } else {
+                mLastAccessibilityFocusId = newAccessibilityFocusId;
+            }
         }
 
         WebContentsAccessibilityImplJni.get()
@@ -2031,17 +2158,13 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         // Some properties like text formatting spans are populated depending on accessibility
         // focus, so we clear the cache to have them repopulated.
         clearNodeInfoCacheForGivenId(newAccessibilityFocusId);
-        if (mFakeAndroidCache != null) {
-            mFakeAndroidCache.clearNode(newAccessibilityFocusId, /* recursive= */ false);
-        }
 
         mAccessibilityFocusId = newAccessibilityFocusId;
-        mSelectionGranularity = NO_GRANULARITY_SELECTED;
-        mIsCurrentlyExtendingSelection = false;
-        mSelectionStart = -1;
-        mCursorIndex =
-                WebContentsAccessibilityImplJni.get()
-                        .getTextLength(mNativeObj, mAccessibilityFocusId);
+        // Reset selection state only if focus is not being restored to a previous node.
+        if (!isRestoringFocus) {
+            mSelectionGranularity = NO_GRANULARITY_SELECTED;
+            resetMovementAtGranularityState();
+        }
 
         if (WebContentsAccessibilityImplJni.get()
                 .isAutofillPopupNode(mNativeObj, mAccessibilityFocusId)) {
@@ -2060,6 +2183,59 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         return true;
     }
 
+    private void resetMovementAtGranularityState() {
+        mMovementAtGranularityIndex = UNDEFINED_SELECTION_INDEX;
+        mIsCurrentlyExtendingSelection = false;
+    }
+
+    /**
+     * Synchronizes granularity movement indices and selection tracking from the current selection
+     * range for the accessibility focused node.
+     *
+     * @return true if granularity movement state was updated from an active selection ending on the
+     *     focused node; false otherwise.
+     */
+    private boolean updateMovementAtGranularityFromSelection() {
+        if (mAccessibilityFocusId == View.NO_ID) {
+            return false;
+        }
+
+        // Get selection flattened to text offsets. This function prioritizes the internal selection
+        // properties for editable nodes, and converts selection range to text offsets for
+        // non-editable nodes if they are selected by child offsets.
+        int[] selection =
+                WebContentsAccessibilityImplJni.get()
+                        .getSelectionAsTextOffsetsForNode(mNativeObj, mAccessibilityFocusId);
+        if (selection != null) {
+            int startOffset = selection[SEL_START_OFFSET];
+            int endOffset = selection[SEL_END_OFFSET];
+
+            if (endOffset != UNDEFINED_SELECTION_INDEX) {
+                mMovementAtGranularityIndex = endOffset;
+                if (startOffset != UNDEFINED_SELECTION_INDEX) {
+                    mSelectionStartIndex = startOffset;
+                    mIsCurrentlyExtendingSelection = (startOffset != endOffset);
+                } else {
+                    mIsCurrentlyExtendingSelection = false;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // If there is an existing extended selection ending at focus node, use its offset to
+    // initialize the start index for movement at granularity.
+    private void initializeMovementAtGranularityOnSetAccessibilityFocus() {
+        // If focus is restored to a previous node, `mMovementAtGranularityIndex` doesn't get
+        // reset and re-initialization should not happen.
+        if (mMovementAtGranularityIndex != UNDEFINED_SELECTION_INDEX) {
+            return;
+        }
+
+        updateMovementAtGranularityFromSelection();
+    }
+
     /** Gets the ID of the current accessibility focused node. */
     @CalledByNative
     private int getAccessibilityFocusId() {
@@ -2068,14 +2244,23 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
     /**
      * Send a WINDOW_CONTENT_CHANGED event after a short delay. This helps throttle such events from
-     * firing too quickly during animations, for example.
+     * firing too quickly during animations or zoom, for example. Invalidate the entire cache since
+     * the web contents changed, and if an element has accessibility focus, also notify Android so
+     * its bounds are updated.
      */
     @CalledByNative
-    private void sendDelayedWindowContentChangedEvent() {
+    void sendDelayedWindowContentChangedEvent() {
+        if (isNodeInfoCacheEnabled()) {
+            clearNodeInfoCache();
+        }
         sendWindowContentChangedEvent(View.NO_ID, /* setSubtreeChanged= */ true);
+        if (mAccessibilityFocusId != View.NO_ID) {
+            sendWindowContentChangedEvent(mAccessibilityFocusId, /* setSubtreeChanged= */ true);
+        }
     }
 
-    private void sendAccessibilityEvent(int virtualViewId, int eventType) {
+    @VisibleForTesting
+    protected void sendAccessibilityEvent(int virtualViewId, int eventType) {
         mDidSendAnyEvent = true;
 
         // The container view is indicated by a virtualViewId of NO_ID; post these events directly
@@ -2086,60 +2271,6 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             }
             mView.sendAccessibilityEvent(eventType);
             return;
-        }
-
-        if (mFakeAndroidCache != null) {
-            if (virtualViewId == getCurrentRootIdForExperiment()) {
-                // We clear the whole cache when the event is on the root
-                mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ true);
-            }
-            switch (eventType) {
-                case AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED:
-                    {
-                        mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ false);
-                    }
-                    break;
-
-                case AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED:
-                    {
-                        mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ false);
-                    }
-                    break;
-
-                case AccessibilityEvent.TYPE_VIEW_FOCUSED:
-                    {
-                        mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ false);
-                    }
-                    break;
-
-                case AccessibilityEvent.TYPE_VIEW_SELECTED:
-                case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
-                case AccessibilityEvent.TYPE_VIEW_CLICKED:
-                case AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED:
-                    {
-                        mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ false);
-                    }
-                    break;
-
-                case AccessibilityEvent.TYPE_VIEW_SCROLLED:
-                    {
-                        mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ true);
-                    }
-                    break;
-
-                case AccessibilityEvent.TYPE_WINDOWS_CHANGED:
-                    {
-                        mFakeAndroidCache.clearNode(
-                                getCurrentRootIdForExperiment(), /* recursive= */ true);
-                    }
-                    break;
-                case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED:
-                    {
-                        mFakeAndroidCache.clearNode(
-                                getCurrentRootIdForExperiment(), /* recursive= */ true);
-                    }
-                    break;
-            }
         }
 
         mHistogramRecorder.incrementEnqueuedEvents();
@@ -2154,14 +2285,6 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
         if (virtualViewId == View.NO_ID) {
             mView.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
             return;
-        }
-
-        if (mFakeAndroidCache != null) {
-            if (setSubtreeChanged) {
-                mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ true);
-            } else {
-                mFakeAndroidCache.clearNode(virtualViewId, /* recursive= */ false);
-            }
         }
 
         mHistogramRecorder.incrementEnqueuedEvents();
@@ -2254,16 +2377,18 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     }
 
     @CalledByNative
-    private void handleInitialLoadComplete(int rootId) {
-        if (mDidSendAnyEvent || sSuppressLoadCompleteEventForTesting) return;
+    protected void handleInitialLoadComplete(int rootId) {
+        if (mDidSendAnyEvent || sSuppressLoadCompleteEventForTesting || rootId == View.NO_ID) {
+            return;
+        }
 
         if (!isNativeInitialized() || !mNotifyFrameInfoInitializedCalled) {
             mPendingLoadCompleteId = rootId;
+            return;
         }
 
-        if (rootId != View.NO_ID) {
-            handleContentChanged(rootId, true);
-        }
+        handleContentChanged(rootId, true);
+        mPendingLoadCompleteId = View.NO_ID;
     }
 
     @CalledByNative
@@ -2286,6 +2411,19 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             }
         }
 
+        // If focus changed to the root or frame root (e.g. because an element became
+        // disabled or blurred), do not reset virtual accessibility focus to the root if a
+        // web element currently has accessibility focus and that node is still valid in the
+        // AX tree. This prevents TalkBack from jumping all the way back to the top of the web
+        // content. If the element was removed from the DOM or is no longer valid, we must allow
+        // accessibility focus to move to the root.
+        if (isRootOrFrameRoot
+                && mAccessibilityFocusId != View.NO_ID
+                && WebContentsAccessibilityImplJni.get()
+                        .isNodeValid(mNativeObj, mAccessibilityFocusId)) {
+            return;
+        }
+
         sendAccessibilityEvent(id, AccessibilityEvent.TYPE_VIEW_FOCUSED);
         moveAccessibilityFocusToId(id);
     }
@@ -2306,7 +2444,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
             event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_CHECKED);
             event.setSource(mView, id);
-            requestSendAccessibilityEvent(event);
+            requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, id);
         }
     }
 
@@ -2325,7 +2463,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 event.setContentChangeTypes(subType);
             }
             event.setSource(mView, id);
-            requestSendAccessibilityEvent(event);
+            requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, id);
         }
     }
 
@@ -2346,22 +2484,34 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
     @CalledByNative
     private void handleTextSelectionChanged(int id) {
+        // Ignore selection changes on unrelated nodes.
+        if (id == mCurrentRootId || id == mAccessibilityFocusId) {
+            if (!updateMovementAtGranularityFromSelection()) {
+                // If selection was cleared or the focused node is not the selection end, reset
+                // granularity movement state.
+                resetMovementAtGranularityState();
+            }
+        }
         sendAccessibilityEvent(id, AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED);
     }
 
     @CalledByNative
-    // TODO(b:439878463): Remove @SuppressLint("NewApi") once the Android SDK
-    // is finalized and rolled into //third_party/android_sdk.
-    @SuppressLint("NewApi")
     private void handleEditableTextChanged(int id, int subType) {
+        if (id == mAccessibilityFocusId) {
+            // Reset granularity movement state when text content changes, so that subsequent
+            // movements start from the updated text position.
+            // Note that in this case `mIsCurrentlyExtendingSelection` is reset as well, since the
+            // text is changed and nothing is selected in the editable anymore, hence selection
+            // should restart from the cursor position.
+            resetMovementAtGranularityState();
+        }
         AccessibilityEvent event =
                 buildAccessibilityEvent(id, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED);
         if (event == null) return;
-        AconfigFlaggedApiDelegate delegate = AconfigFlaggedApiDelegate.getInstance();
-        if (delegate != null) {
-            delegate.setTextChangeTypes(event, subType);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+            event.setTextChangeTypes(subType);
         }
-        requestSendAccessibilityEvent(event);
+        requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, id);
     }
 
     @CalledByNative
@@ -2391,7 +2541,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
             event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE);
             event.setSource(mView, virtualViewId);
-            requestSendAccessibilityEvent(event);
+            requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, virtualViewId);
         }
     }
 
@@ -2420,6 +2570,7 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     }
 
     @CalledByNative
+    @SuppressLint("WrongConstant")
     protected void handleSortDirectionChanged(int id) {
         AccessibilityEvent event =
                 buildAccessibilityEvent(
@@ -2428,21 +2579,32 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                         /* setSubtreeChanged= */ true);
         if (event == null) return;
 
-        AconfigFlaggedApiDelegate delegate = AconfigFlaggedApiDelegate.getInstance();
-        if (delegate != null) {
-            // The delegate will attempt to add the specific content change type.
-            if (!delegate.setSortDirectionContentChangeType(event)) {
-                return;
-            }
-        }
+        event.setContentChangeTypes(CONTENT_CHANGE_TYPE_SORT_DIRECTION);
 
-        requestSendAccessibilityEvent(event);
+        requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, id);
     }
 
     @CalledByNative
-    private void handleHover(int id) {
+    protected void handleHover(int id) {
         if (mLastHoverId == id) return;
         if (!mIsHovering) return;
+
+        if (AccessibilityFeaturesMap.isEnabled(
+                AccessibilityFeatures.ACCESSIBILITY_HANDLE_OCCLUDING_VIEWS)) {
+            Rect rect = getAbsolutePositionForNode(id);
+            if (rect != null) {
+                AccessibilityNodeInfoBuilder.convertWebRectToAndroidCoordinates(
+                        rect,
+                        /* extras= */ null,
+                        mDelegate.getAccessibilityCoordinates(),
+                        mView,
+                        /* isScreenCoordinates= */ true);
+                if (AccessibilityNodeInfoUtils.computeUnoccludedRect(rect, mOccludingRects)
+                        == null) {
+                    return;
+                }
+            }
+        }
 
         sendAccessibilityEvent(id, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER);
         // The above call doesn't work reliably for nodes that weren't in the viewport when
@@ -2454,7 +2616,6 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
     }
 
     @CalledByNative
-    @SuppressLint("WrongConstant")
     protected void handlePaneOpened(int virtualViewId) {
         if (isAccessibilityEnabled()) {
             AccessibilityEvent event =
@@ -2463,64 +2624,52 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 return;
             }
 
-            event.setContentChangeTypes(CONTENT_CHANGE_TYPE_PANE_APPEARED);
+            event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED);
             event.setSource(mView, virtualViewId);
-            requestSendAccessibilityEvent(event);
+            requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, virtualViewId);
+        }
+    }
+
+    @CalledByNative
+    protected void handlePaneClosed(int virtualViewId) {
+        if (isAccessibilityEnabled()) {
+            AccessibilityEvent event =
+                    AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
+            if (event == null) {
+                return;
+            }
+
+            event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED);
+            event.setSource(mView, virtualViewId);
+            requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, virtualViewId);
         }
     }
 
     @CalledByNative
     private void handleLiveRegionNodeChanged(int id) {
-        // NOTE: If we are using TYPE_ANNOUNCEMENT for live region changes instead of
-        // WINDOW_CONTENT_CHANGED, our node change will be routed through announceLiveRegionText()
-        // below instead.
-        if (ContentFeatureMap.isEnabled(
-                        ContentFeatureList.ACCESSIBILITY_IMPROVE_LIVE_REGION_ANNOUNCE)
-                || ContentFeatureMap.isEnabled(
-                        ContentFeatureList.ACCESSIBILITY_ATOMIC_LIVE_REGIONS)) {
-            if (isAccessibilityEnabled()) {
-                AccessibilityEvent event =
-                        buildAccessibilityEvent(id, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
-                if (event == null) return;
-                // If the event is LIVE_REGION_NODE_CHANGED, we want the
-                // Android system to know about every single node that was affected. Therefore, we
-                // do not queue these events, but instead send them right away.
-                requestSendAccessibilityEvent(
-                        event, WindowContentChangedSubtype.LIVE_REGION_NODE_CHANGED);
-            }
+        if (isAccessibilityEnabled()) {
+            AccessibilityEvent event =
+                    buildAccessibilityEvent(id, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+            if (event == null) return;
+            // If the event is LIVE_REGION_NODE_CHANGED, we want the
+            // Android system to know about every single node that was affected. Therefore, we
+            // do not queue these events, but instead send them right away.
+            requestSendAccessibilityEvent(
+                    event, WindowContentChangedSubtype.LIVE_REGION_NODE_CHANGED, id);
         }
     }
 
     @CalledByNative
     private void handleDefaultActionVerbChanged(int virtualViewId) {
         if (isAccessibilityEnabled()) {
-            // TODO(crbug.com/460580025): Check if AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED
-            // is the right type to use here.
             AccessibilityEvent event =
-                    AccessibilityEvent.obtain(AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED);
+                    AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
             if (event == null) {
                 return;
             }
             event.setSource(mView, virtualViewId);
-            requestSendAccessibilityEvent(event);
-        }
-    }
-
-    @CalledByNative
-    private void announceLiveRegionText(String text) {
-        assert !ContentFeatureMap.isEnabled(
-                        ContentFeatureList.ACCESSIBILITY_DEPRECATE_TYPE_ANNOUNCE)
-                : "No views should be forcing an announcement outside approved instances.";
-        if (isAccessibilityEnabled()) {
-            AccessibilityEvent event =
-                    AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT);
-            if (event == null) {
-                return;
-            }
-
-            event.getText().add(text);
-            event.setContentDescription(null);
-            requestSendAccessibilityEvent(event);
+            event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED);
+            requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE, virtualViewId);
         }
     }
 
@@ -2540,14 +2689,19 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                         mNativeObj, virtualViewId, positionInfoStartIndex, positionInfoLength);
     }
 
-    // Most calls to requestSendAccessibilityEvent() do not require a WindowContentChangedSubtype to
-    // be specified. This information is only used for testing.
+    // Most calls to requestSendAccessibilityEvent() do not require a WindowContentChangedSubtype or
+    // the virtualViewId to be specified. This information is only used for testing.
     protected void requestSendAccessibilityEvent(AccessibilityEvent event) {
         requestSendAccessibilityEvent(event, WindowContentChangedSubtype.NONE);
     }
 
     protected void requestSendAccessibilityEvent(
             AccessibilityEvent event, @WindowContentChangedSubtype int subtype) {
+        requestSendAccessibilityEvent(event, subtype, View.NO_ID);
+    }
+
+    protected void requestSendAccessibilityEvent(
+            AccessibilityEvent event, @WindowContentChangedSubtype int subtype, int virtualViewId) {
         // If there is no parent, then the event can be ignored. In general the parent is only
         // transiently null (such as during teardown, switching tabs...). Also ensure that
         // accessibility is still enabled, throttling may result in events sent late.
@@ -2556,9 +2710,12 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
             if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) {
                 mHistogramRecorder.recordTimeToFirstAccessibilityFocus();
             }
-            if (mTracker != null) mTracker.addEvent(event, subtype);
+            if (mTracker != null) mTracker.addEvent(event, subtype, virtualViewId);
             try {
                 mView.getParent().requestSendAccessibilityEvent(mView, event);
+                if (mFakeAndroidCache != null) {
+                    mFakeAndroidCache.clearNodeOnEvent(event, virtualViewId);
+                }
                 mDidSendAnyEvent = true;
             } catch (IllegalStateException ignored) {
                 // During boot-up of some content shell tests, events will erroneously be sent even
@@ -2696,7 +2853,18 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                     mDelegate.getAccessibilityCoordinates(),
                     mView,
                     isScreenCoordinates);
-            boundingRects[i] = new RectF(rect);
+            if (AccessibilityFeaturesMap.isEnabled(
+                    AccessibilityFeatures.ACCESSIBILITY_HANDLE_OCCLUDING_VIEWS)) {
+                Rect resizedRect =
+                        AccessibilityNodeInfoUtils.computeUnoccludedRect(rect, mOccludingRects);
+                if (resizedRect != null) {
+                    boundingRects[i] = new RectF(resizedRect);
+                } else {
+                    boundingRects[i] = new RectF();
+                }
+            } else {
+                boundingRects[i] = new RectF(rect);
+            }
         }
 
         info.getExtras()
@@ -2732,96 +2900,75 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
 
     @NativeMethods
     interface Natives {
-        long init(
-                WebContentsAccessibilityImpl self,
-                WebContents webContents,
-                AccessibilityNodeInfoBuilder builder);
+        long init(WebContents webContents);
 
-        long initWithAXTree(
-                WebContentsAccessibilityImpl self,
-                long axTreePtr,
-                AccessibilityNodeInfoBuilder builder);
+        long initWithAXTree(long axTreePtr);
 
-        // These two methods are only used for one-off accessibility tree snapshots.
-        long initForAssistData(
-                WebContentsAccessibilityImpl self,
-                @Nullable WebContents webContents,
-                AssistDataBuilder builder);
+        void connectInstanceToRootManager(long nativeWebContentsAccessibilityBase);
 
-        void requestAccessibilityTreeSnapshot(
-                long nativeWebContentsAccessibilityAndroid,
-                ViewStructure viewRoot,
-                AccessibilityDelegate.AccessibilityCoordinates accessibilityCoordinates,
-                View view,
-                Runnable onDoneCallback);
-
-        void connectInstanceToRootManager(long nativeWebContentsAccessibilityAndroid);
+        boolean isAXModeChangeAllowed(long nativeWebContentsAccessibilityBase);
 
         void setBrowserAXMode(
-                long nativeWebContentsAccessibilityAndroid,
+                long nativeWebContentsAccessibilityBase,
                 boolean isKnownScreenReaderEnabled,
                 boolean isComplexAccessibilityServiceEnabled,
                 boolean isFormControlsCandidate,
-                boolean isOnScreenModeCandidate);
+                boolean isOnScreenModeCandidate,
+                boolean isAnyAccessibilityServiceEnabled,
+                boolean isAutoDisableCandidate);
 
-        void disableRendererAccessibility(long nativeWebContentsAccessibilityAndroid);
+        void disableRendererAccessibility(long nativeWebContentsAccessibilityBase);
 
         void reEnableRendererAccessibility(
-                long nativeWebContentsAccessibilityAndroid, @Nullable WebContents webContents);
+                long nativeWebContentsAccessibilityBase, @Nullable WebContents webContents);
 
-        void deleteEarly(long nativeWebContentsAccessibilityAndroid);
+        void deleteEarly(long nativeWebContentsAccessibilityBase);
 
-        void onAutofillPopupDisplayed(long nativeWebContentsAccessibilityAndroid);
+        void onAutofillPopupDisplayed(long nativeWebContentsAccessibilityBase);
 
-        void onAutofillPopupDismissed(long nativeWebContentsAccessibilityAndroid);
+        void onAutofillPopupDismissed(long nativeWebContentsAccessibilityBase);
 
         int getIdForElementAfterElementHostingAutofillPopup(
-                long nativeWebContentsAccessibilityAndroid);
+                long nativeWebContentsAccessibilityBase);
 
-        int getRootId(long nativeWebContentsAccessibilityAndroid);
+        int getRootId(long nativeWebContentsAccessibilityBase);
 
-        long getAccessibilityTreeSizeForExperiment(long nativeWebContentsAccessibilityAndroid);
+        boolean isNodeValid(long nativeWebContentsAccessibilityBase, int id);
 
-        boolean isNodeValid(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean isAutofillPopupNode(long nativeWebContentsAccessibilityBase, int id);
 
-        boolean isAutofillPopupNode(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean isEditableText(long nativeWebContentsAccessibilityBase, int id);
 
-        boolean isEditableText(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean isFocused(long nativeWebContentsAccessibilityBase, int id);
 
-        boolean isFocused(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean isTextSelectable(long nativeWebContentsAccessibilityBase, int id);
 
-        int getEditableTextSelectionStart(long nativeWebContentsAccessibilityAndroid, int id);
-
-        int getEditableTextSelectionEnd(long nativeWebContentsAccessibilityAndroid, int id);
-
-        int[] getAbsolutePositionForNode(long nativeWebContentsAccessibilityAndroid, int id);
+        int[] getAbsolutePositionForNode(long nativeWebContentsAccessibilityBase, int id);
 
         boolean updateCachedAccessibilityNodeInfo(
-                long nativeWebContentsAccessibilityAndroid,
-                AccessibilityNodeInfoCompat info,
-                int id);
+                long nativeWebContentsAccessibilityBase, AccessibilityNodeInfoCompat info, int id);
 
         boolean populateAccessibilityNodeInfo(
-                long nativeWebContentsAccessibilityAndroid,
-                AccessibilityNodeInfoCompat info,
-                int id);
+                long nativeWebContentsAccessibilityBase, AccessibilityNodeInfoCompat info, int id);
 
         boolean populateAccessibilityEvent(
-                long nativeWebContentsAccessibilityAndroid,
+                long nativeWebContentsAccessibilityBase,
                 AccessibilityEvent event,
                 int id,
                 int eventType);
 
-        void click(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean click(long nativeWebContentsAccessibilityBase, int id);
 
-        void focus(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean focus(long nativeWebContentsAccessibilityBase, int id);
 
-        void blur(long nativeWebContentsAccessibilityAndroid);
+        boolean blur(long nativeWebContentsAccessibilityBase);
 
-        void scrollToMakeNodeVisible(long nativeWebContentsAccessibilityAndroid, int id);
+        int getFocus(long nativeWebContentsAccessibilityBase);
+
+        boolean scrollToMakeNodeVisible(long nativeWebContentsAccessibilityBase, int id);
 
         int findElementType(
-                long nativeWebContentsAccessibilityAndroid,
+                long nativeWebContentsAccessibilityBase,
                 int startId,
                 String elementType,
                 boolean forwards,
@@ -2830,103 +2977,109 @@ public class WebContentsAccessibilityImpl extends AccessibilityNodeProviderCompa
                 boolean isTalkbackEnabled,
                 boolean isOnlyTalkbackEnabled);
 
-        void setTextFieldValue(long nativeWebContentsAccessibilityAndroid, int id, String newValue);
+        boolean setTextFieldValue(long nativeWebContentsAccessibilityBase, int id, String newValue);
 
-        void setSelection(long nativeWebContentsAccessibilityAndroid, int id, int start, int end);
+        boolean setSelection(long nativeWebContentsAccessibilityBase, int id, int start, int end);
 
         boolean setExtendedSelection(
-                long nativeWebContentsAccessibilityAndroid,
+                long nativeWebContentsAccessibilityBase,
                 int id,
                 int startNodeId,
                 int startNodeOffset,
+                int startOffsetType,
                 int endNodeId,
-                int endNodeOffset);
+                int endNodeOffset,
+                int endOffsetType);
 
-        void clearExtendedSelection(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean clearExtendedSelection(long nativeWebContentsAccessibilityBase, int id);
 
-        boolean nextAtGranularity(
-                long nativeWebContentsAccessibilityAndroid,
+        boolean moveAtGranularity(
+                long nativeWebContentsAccessibilityBase,
                 int selectionGranularity,
                 boolean extendSelection,
                 int id,
-                int cursorIndex);
+                int cursorIndex,
+                boolean forwards);
 
-        boolean previousAtGranularity(
-                long nativeWebContentsAccessibilityAndroid,
-                int selectionGranularity,
-                boolean extendSelection,
-                int id,
-                int cursorIndex);
+        boolean adjustSlider(long nativeWebContentsAccessibilityBase, int id, boolean increment);
 
-        boolean adjustSlider(long nativeWebContentsAccessibilityAndroid, int id, boolean increment);
+        void moveAccessibilityFocus(long nativeWebContentsAccessibilityBase, int oldId, int newId);
 
-        void moveAccessibilityFocus(
-                long nativeWebContentsAccessibilityAndroid, int oldId, int newId);
+        boolean setSequentialFocusStartingPoint(long nativeWebContentsAccessibilityBase, int id);
 
-        void setSequentialFocusStartingPoint(long nativeWebContentsAccessibilityAndroid, int id);
-
-        boolean isSlider(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean isSlider(long nativeWebContentsAccessibilityBase, int id);
 
         boolean scroll(
-                long nativeWebContentsAccessibilityAndroid,
-                int id,
-                int direction,
-                boolean pageScroll);
+                long nativeWebContentsAccessibilityBase, int id, int direction, boolean pageScroll);
 
-        boolean setRangeValue(long nativeWebContentsAccessibilityAndroid, int id, float value);
+        boolean setRangeValue(long nativeWebContentsAccessibilityBase, int id, float value);
 
-        String getSupportedHtmlElementTypes(long nativeWebContentsAccessibilityAndroid);
+        String getSupportedHtmlElementTypes(long nativeWebContentsAccessibilityBase);
 
-        void showContextMenu(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean expand(long nativeWebContentsAccessibilityBase, int id);
 
-        boolean isRootManagerConnected(long nativeWebContentsAccessibilityAndroid);
+        boolean collapse(long nativeWebContentsAccessibilityBase, int id);
 
-        boolean areInlineTextBoxesLoaded(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean showContextMenu(long nativeWebContentsAccessibilityBase, int id);
 
-        void loadInlineTextBoxes(long nativeWebContentsAccessibilityAndroid, int id);
+        boolean showTooltip(long nativeWebContentsAccessibilityBase, int id);
+
+        boolean hideTooltip(long nativeWebContentsAccessibilityBase, int id);
+
+        boolean isRootManagerConnected(long nativeWebContentsAccessibilityBase);
+
+        boolean areInlineTextBoxesLoaded(long nativeWebContentsAccessibilityBase, int id);
+
+        void loadInlineTextBoxes(long nativeWebContentsAccessibilityBase, int id);
 
         int[] getCharacterBoundingBoxes(
-                long nativeWebContentsAccessibilityAndroid, int id, int start, int len);
+                long nativeWebContentsAccessibilityBase, int id, int start, int len);
 
-        int[] getChildIdsForTesting(long nativeWebContentsAccessibilityAndroid, int virtualViewId);
+        int[] getChildIdsForTesting(long nativeWebContentsAccessibilityBase, int virtualViewId);
 
-        int[] getChildIdsForExperiment(
-                long nativeWebContentsAccessibilityAndroid, int virtualViewId);
+        int[] getChildIdsForExperiment(long nativeWebContentsAccessibilityBase, int virtualViewId);
+
+        int @Nullable [] getExtendedSelection(
+                long nativeWebContentsAccessibilityBase, int virtualViewId);
+
+        int @Nullable [] getSelectionAsTextOffsetsForNode(
+                long nativeWebContentsAccessibilityBase, int id);
 
         int[] getLabeledByNodeIdsForTesting( // IN-TEST
-                long nativeWebContentsAccessibilityAndroid, int virtualViewId);
+                long nativeWebContentsAccessibilityBase, int virtualViewId);
 
         int getParentIdForTesting( // IN-TEST
-                long nativeWebContentsAccessibilityAndroid, int virtualViewId);
+                long nativeWebContentsAccessibilityBase, int virtualViewId);
 
-        int getTextLength(long nativeWebContentsAccessibilityAndroid, int id);
+        int getTextLength(long nativeWebContentsAccessibilityBase, int id);
 
         void addSpellingErrorForTesting(
-                long nativeWebContentsAccessibilityAndroid, int id, int startOffset, int endOffset);
+                long nativeWebContentsAccessibilityBase, int id, int startOffset, int endOffset);
 
         void setMaxContentChangedEventsToFireForTesting(
-                long nativeWebContentsAccessibilityAndroid, int maxEvents);
+                long nativeWebContentsAccessibilityBase, int maxEvents);
 
-        int getMaxContentChangedEventsToFireForTesting(long nativeWebContentsAccessibilityAndroid);
+        int getMaxContentChangedEventsToFireForTesting(long nativeWebContentsAccessibilityBase);
 
-        void signalEndOfTestForTesting(long nativeWebContentsAccessibilityAndroid);
+        void signalEndOfTestForTesting(long nativeWebContentsAccessibilityBase);
+
+        boolean hasScopedAXModeForTesting( // IN-TEST
+                long nativeWebContentsAccessibilityBase);
 
         void setAllowImageDescriptions(
-                long nativeWebContentsAccessibilityAndroid, boolean allowImageDescriptions);
+                long nativeWebContentsAccessibilityBase, boolean allowImageDescriptions);
 
-        boolean onHoverEventNoRenderer(
-                long nativeWebContentsAccessibilityAndroid, float x, float y);
+        boolean onHoverEventNoRenderer(long nativeWebContentsAccessibilityBase, float x, float y);
 
         boolean getImageData(
-                long nativeWebContentsAccessibilityAndroid,
+                long nativeWebContentsAccessibilityBase,
                 AccessibilityNodeInfoCompat info,
                 int id,
                 boolean hasSentPreviousRequest);
 
-        int getPaintOrder(long nativeWebContentsAccessibilityAndroid, int id);
+        int getPaintOrder(long nativeWebContentsAccessibilityBase, int id);
+
         void requestLayoutBasedActions(
-                long nativeWebContentsAccessibilityAndroid,
-                int id,
-                AccessibilityNodeInfoCompat info);
+                long nativeWebContentsAccessibilityBase, int id, AccessibilityNodeInfoCompat info);
     }
 }

@@ -27,8 +27,6 @@
 #include "third_party/blink/renderer/platform/testing/scoped_mocked_url.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_mojo.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/uuid.h"
 
@@ -148,8 +146,8 @@ TEST(StorageControllerTest, CacheLimit) {
 }
 
 TEST(StorageControllerTest, CacheLimitSessionStorage) {
-  const String kNamespace1 = CreateCanonicalUUIDString();
-  const String kNamespace2 = CreateCanonicalUUIDString();
+  const String kNamespace1 = CreateCanonicalUuidString();
+  const String kNamespace2 = CreateCanonicalUuidString();
   const String kKey("key");
   const String kValue("value");
   const std::string kRootString = "http://dom_storage/page";

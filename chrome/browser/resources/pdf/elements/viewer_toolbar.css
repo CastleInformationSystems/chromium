@@ -37,10 +37,6 @@
   white-space: nowrap;
 }
 
-#actionMenuTrigger {
-  margin-inline-end: 6px;
-}
-
 #start {
   align-items: center;
   display: flex;
@@ -153,7 +149,6 @@ cr-progress,
 }
 
 cr-progress,
-:host([loading_]) #menuButton,
 :host([loading_]) #center,
 :host([loading_]) #end {
   opacity: 0;
@@ -162,7 +157,6 @@ cr-progress,
 }
 
 :host([loading_]) cr-progress,
-#menuButton,
 #center,
 #end {
   opacity: 1;
@@ -196,25 +190,15 @@ cr-progress,
 }
 
 <if expr="enable_pdf_ink2">
-.annotate-button {
-  margin-inline-end: 4px;
-}
-
 .annotate-button.active {
   background-color: var(--active-button-bg);
   border-radius: 50%;
 }
-</if>
 
-<if expr="enable_pdf_ink2">
 #annotate-controls {
   align-items: center;
   display: flex;
   margin-inline-start: 6px;
-}
-
-#annotate-controls .annotate-button {
-  margin-inline: 0;
 }
 
 #annotate-controls .annotate-button.active {
@@ -224,7 +208,6 @@ cr-progress,
 #annotate-controls .vertical-separator {
   margin-inline: 6px;
 }
-
 </if>
 
 <if expr="enable_pdf_save_to_drive">

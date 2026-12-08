@@ -17,7 +17,6 @@
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
-#include "build/build_config.h"
 #include "net/base/features.h"
 #include "net/base/isolation_info.h"
 #include "net/base/load_timing_info.h"
@@ -90,9 +89,9 @@ class URLRequestQuicTest : public TestWithTaskEnvironment,
       : force_quic_(force_quic),
         context_builder_(CreateTestURLRequestContextBuilder()) {
     if (happy_eyeballs_v3_enabled()) {
-      feature_list_.InitAndEnableFeature(features::kHappyEyeballsV3);
+      AddScopedFeatureList().InitAndEnableFeature(features::kHappyEyeballsV3);
     } else {
-      feature_list_.InitAndDisableFeature(features::kHappyEyeballsV3);
+      AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV3);
     }
 
     QuicEnableVersion(version());
@@ -145,7 +144,8 @@ class URLRequestQuicTest : public TestWithTaskEnvironment,
       const GURL& url,
       URLRequest::Delegate* delegate) {
     return context->CreateRequest(url, DEFAULT_PRIORITY, delegate,
-                                  TRAFFIC_ANNOTATION_FOR_TESTS);
+                                  TRAFFIC_ANNOTATION_FOR_TESTS,
+                                  net::handles::kInvalidNetworkHandle);
   }
 
   // Returns the port that `server_` is listening on. `server_` must be non-null
@@ -188,7 +188,7 @@ class URLRequestQuicTest : public TestWithTaskEnvironment,
         quic::QuicCryptoServerConfig::ConfigOptions(),
         quic::ParsedQuicVersionVector{version}, &memory_cache_backend_);
     int rv =
-        server_->Listen(net::IPEndPoint(net::IPAddress::IPv4AllZeros(), 0));
+        server_->Listen(net::IPEndPoint(net::IPAddress::IPv4Localhost(), 0));
     EXPECT_GE(rv, 0) << "Quic server fails to start";
   }
 
@@ -209,7 +209,6 @@ class URLRequestQuicTest : public TestWithTaskEnvironment,
   }
 
   const bool force_quic_;
-  base::test::ScopedFeatureList feature_list_;
 
   std::unique_ptr<QuicSimpleServer> server_;
   quic::QuicMemoryCacheBackend memory_cache_backend_;
@@ -407,6 +406,8 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Bool()),
     URLRequestQuicTest::PrintToStringParamName());
 
+// Verifies that a basic `GET` request over QUIC succeeds and populates valid
+// `SSLInfo` and `LoadTimingInfo`.
 TEST_P(URLRequestQuicTest, TestGetRequest) {
   auto context = BuildContext();
   CheckLoadTimingDelegate delegate(false);
@@ -423,7 +424,7 @@ TEST_P(URLRequestQuicTest, TestGetRequest) {
 }
 
 // Tests that if two requests use the same QUIC session, the second request
-// should not have |LoadTimingInfo::connect_timing|.
+// should not have `LoadTimingInfo::connect_timing`.
 TEST_P(URLRequestQuicTest, TestTwoRequests) {
   base::RunLoop run_loop;
   context_builder()->set_network_delegate(
@@ -459,6 +460,8 @@ TEST_P(URLRequestQuicTest, TestTwoRequests) {
   EXPECT_EQ(kHelloBodyValue, delegate2.data_received());
 }
 
+// Verifies that the `SetRequestHeadersCallback` callback is invoked with the
+// expected `HttpRawRequestHeaders` before the response completes.
 TEST_P(URLRequestQuicTest, RequestHeadersCallback) {
   auto context = BuildContext();
   HttpRawRequestHeaders raw_headers;
@@ -495,6 +498,8 @@ TEST_P(URLRequestQuicTest, RequestHeadersCallback) {
   EXPECT_EQ(OK, delegate.request_status());
 }
 
+// Verifies that `LoadTimingInfo::receive_headers_start` reflects server
+// response delays over QUIC.
 TEST_P(URLRequestQuicTest, DelayedResponseStart) {
   auto context = BuildContext();
   TestDelegate delegate;
@@ -510,6 +515,7 @@ TEST_P(URLRequestQuicTest, DelayedResponseStart) {
   LoadTimingInfo timing_info;
   request->GetLoadTimingInfo(&timing_info);
   EXPECT_EQ(OK, delegate.request_status());
+  EXPECT_EQ(kHelloBodyValue, delegate.data_received());
   EXPECT_GE((timing_info.receive_headers_start - timing_info.request_start),
             delay);
   EXPECT_GE(timing_info.receive_non_informational_headers_start,
@@ -518,7 +524,7 @@ TEST_P(URLRequestQuicTest, DelayedResponseStart) {
 
 // Checks that an alt service request fails when the cert is wrong. Tests with
 // mock sockets entirely skip checking certs when establishing connections, so
-// it's good to have a test at this layer, using a "real" MockCertVerifier.
+// it's good to have a test at this layer, using a "real" `MockCertVerifier`.
 TEST_P(URLRequestQuicWithTcpTest, AltServiceWrongCert) {
   // An HTTPS record should have no impact on whether this test succeeds or
   // fails.
@@ -605,6 +611,9 @@ TEST_P(URLRequestQuicWithTcpTest,
 
 // Same as above, but with the request to the host with the alt-service
 // destination started first.
+// Tests that the alt service destination checks block alt-service requests from
+// reusing a non-alt-service QUIC session with the same destination, when the
+// connection attempts are both alive at once.
 TEST_P(URLRequestQuicWithTcpTest,
        AltServiceWrongCertSimultaneousNonAltServiceQuicAttemptReverseOrder) {
   SetUpHttpsRecord();

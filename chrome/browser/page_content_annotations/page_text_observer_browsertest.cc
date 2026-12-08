@@ -16,10 +16,11 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/optimization_guide/content/mojom/page_text_service.mojom.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
@@ -27,7 +28,6 @@
 #include "content/public/test/browser_test_base.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -140,8 +140,6 @@ class PageTextObserverBrowserTest : public InProcessBrowserTest {
  private:
   std::unique_ptr<net::test_server::HttpResponse> RequestHandler(
       const net::test_server::HttpRequest& request) {
-    std::string path_value;
-
     // This script is render blocking in the HTML, but is intentionally slow.
     // This provides important time between commit and first layout for any text
     // dump requests to make it to the renderer, reducing flakes.
@@ -214,7 +212,7 @@ IN_PROC_BROWSER_TEST_F(PageTextObserverBrowserTest, FirstLayoutAndOnLoad) {
   PageTextObserver::CreateForWebContents(web_contents());
   ASSERT_TRUE(observer());
 
-  // This test can be flaky (crbug.com/1187264), and it always seems to be
+  // This test can be flaky (crbug.com/40754218), and it always seems to be
   // caused by the renderer never finishing the page load and is thus outside
   // the control of this feature. Thorough testing shows that this flake does
   // not repeat itself, so running the test an extra time is sufficient.
@@ -481,55 +479,6 @@ IN_PROC_BROWSER_TEST_F(PageTextObserverBrowserTest, SameProcessAMPSubframe) {
               web_contents()->GetController().GetVisibleEntry()->GetUniqueID(),
               u"mainframe"),
       }));
-}
-
-class PageTextObserverFencedFrameBrowserTest
-    : public PageTextObserverBrowserTest {
- public:
-  PageTextObserverFencedFrameBrowserTest() = default;
-  ~PageTextObserverFencedFrameBrowserTest() override = default;
-
-  content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
-  }
-
-  content::test::FencedFrameTestHelper& fenced_frame_test_helper() {
-    return fenced_frame_helper_;
-  }
-
- private:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
-};
-
-IN_PROC_BROWSER_TEST_F(PageTextObserverFencedFrameBrowserTest,
-                       DoNotDispatchResponseOnFencedFrame) {
-  base::HistogramTester histogram_tester;
-
-  PageTextObserver::CreateForWebContents(web_contents());
-
-  const GURL initial_url = embedded_test_server()->GetURL("/empty.html");
-  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), initial_url));
-
-  histogram_tester.ExpectTotalCount(
-      "OptimizationGuide.PageTextDump.AbandonedRequests", 1);
-  histogram_tester.ExpectTotalCount(
-      "OptimizationGuide.PageTextDump.OutstandingRequests.DidFinishLoad", 1);
-
-  // Create a fenced frame.
-  GURL fenced_frame_url(
-      embedded_test_server()->GetURL("/fenced_frames/title1.html"));
-  content::RenderFrameHost* fenced_frame_host =
-      fenced_frame_test_helper().CreateFencedFrame(
-          web_contents()->GetPrimaryMainFrame(), fenced_frame_url);
-  ASSERT_TRUE(fenced_frame_host);
-
-  // Loading a URL in a fenced frame should not increase
-  // OptimizationGuide.PageTextDump.AbandonedRequests and
-  // OptimizationGuide.PageTextDump.OutstandingRequests.DidFinishLoad count.
-  histogram_tester.ExpectTotalCount(
-      "OptimizationGuide.PageTextDump.AbandonedRequests", 1);
-  histogram_tester.ExpectTotalCount(
-      "OptimizationGuide.PageTextDump.OutstandingRequests.DidFinishLoad", 1);
 }
 
 }  // namespace optimization_guide

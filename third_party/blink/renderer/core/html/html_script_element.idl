@@ -29,9 +29,10 @@
     [CEReactions] attribute boolean async;
     [CEReactions, Reflect] attribute boolean defer;
     [CEReactions, Reflect, ReflectOnly=("anonymous","use-credentials"), ReflectEmpty="anonymous", ReflectInvalid="anonymous"] attribute DOMString? crossOrigin;
-    [CEReactions, RaisesException=Setter] attribute (TrustedScript or DOMString) text;
+    [CEReactions, RaisesException=Setter, GetterCallWith=ScriptState] attribute (TrustedScript or DOMString) text;
     [CEReactions, Reflect, ReflectOnly=("", "no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url"), ReflectMissing="", ReflectInvalid=""] attribute DOMString? referrerPolicy;
     [CEReactions, MeasureAs=PriorityHints, Reflect, ReflectOnly=("low", "auto", "high"), ReflectMissing="auto", ReflectInvalid="auto"] attribute DOMString fetchPriority;
+    [CEReactions, MeasureAs=CacheHintAttributeOnScript, Reflect, ReflectOnly=("eager", "default", "never"), ReflectMissing="default", ReflectInvalid="default", RuntimeEnabled=InlineScriptCacheHint] attribute DOMString cacheHint;
 
     // obsolete members
     // https://html.spec.whatwg.org/C/#HTMLScriptElement-partial
@@ -54,12 +55,8 @@
     [SameObject, PutForwards=value] readonly attribute DOMTokenList blocking;
 
     // https://w3c.github.io/trusted-types/dist/spec/#enforcement-in-scripts
-    //
-    // TODO(vogelheim): We use non-standard ImplementedAs= names to avoid a
-    // collision with the names defined by super classes. This can be cleaned
-    // up once the TrustedTypesHTML flag is removed.
-    [CEReactions, RuntimeEnabled=TrustedTypesHTML, ImplementedAs=scriptTextContentForBinding, RaisesException=Setter] attribute (DOMString or TrustedScript)? textContent;
-    [CEReactions, RuntimeEnabled=TrustedTypesHTML, ImplementedAs=scriptInnerTextForBinding, RaisesException=Setter] attribute ([LegacyNullToEmptyString] DOMString or TrustedScript) innerText;
+    [CEReactions, ImplementedAs=scriptTextContentForBinding, RaisesException=Setter] attribute (DOMString or TrustedScript)? textContent;
+    [CEReactions, ImplementedAs=scriptInnerTextForBinding, RaisesException=Setter] attribute ([LegacyNullToEmptyString] DOMString or TrustedScript) innerText;
 
 };
 

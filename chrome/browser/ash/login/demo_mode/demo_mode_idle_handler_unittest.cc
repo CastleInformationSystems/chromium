@@ -12,6 +12,7 @@
 #include "ash/public/cpp/wallpaper/wallpaper_info.h"
 #include "ash/public/cpp/wallpaper/wallpaper_types.h"
 #include "ash/shell.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "ash/wallpaper/test_wallpaper_controller_client.h"
 #include "ash/wallpaper/wallpaper_controller_impl.h"
 #include "base/files/scoped_temp_dir.h"
@@ -25,16 +26,12 @@
 #include "chrome/browser/ash/browser_delegate/browser_controller_impl.h"
 #include "chrome/browser/ash/login/demo_mode/demo_mode_window_closer.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/chrome_ash_test_base.h"
-#include "chrome/test/base/test_browser_window.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
+#include "components/account_id/account_id_literal.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -51,9 +48,9 @@ namespace {
 const base::TimeDelta kReLuanchDemoAppIdleDuration = base::Seconds(90);
 const base::TimeDelta kLogoutDelayMax = base::Minutes(90);
 
-const char kUser[] = "user@gmail.com";
-const AccountId kAccountId =
-    AccountId::FromUserEmailGaiaId(kUser, GaiaId("1111"));
+constexpr char kUser[] = "user@gmail.com";
+constexpr AccountId::Literal kAccountId =
+    AccountId::Literal::FromUserEmailGaiaId(kUser, GaiaId::Literal("1111"));
 constexpr SkColor kWallpaperColor = SK_ColorMAGENTA;
 
 constexpr char kDemoSessionToSNotificationId[] = "demo_session_ToS";
@@ -81,7 +78,6 @@ class DemoModeIdleHandlerTestBase : public ChromeAshTestBase {
     wallpaper_controller_ = Shell::Get()->wallpaper_controller();
     wallpaper_controller_->SetClient(&client_);
     client_.set_fake_files_id_for_account_id(kAccountId, "wallpaper_files_id");
-    client_.set_wallpaper_sync_enabled(false);
     wallpaper_controller_->set_bypass_decode_for_testing();
 
     fake_user_manager_->LoginUser(kAccountId);
@@ -164,34 +160,6 @@ class DemoModeIdleHandlerTest : public DemoModeIdleHandlerTestBase {
     demo_mode::SetDoNothingWhenPowerIdle();
   }
 };
-
-TEST_F(DemoModeIdleHandlerTest, CloseAllBrowsers) {
-  // Ensure MGS logout timer not started.
-  EXPECT_FALSE(
-      demo_mode_idle_handler()->GetMGSLogoutTimeoutForTest().has_value());
-
-  // Initialize 2 browsers.
-  std::unique_ptr<Browser> browser_1 = CreateBrowserWithTestWindowForParams(
-      Browser::CreateParams(profile(), /*user_gesture=*/true));
-  std::unique_ptr<Browser> browser_2 = CreateBrowserWithTestWindowForParams(
-      Browser::CreateParams(profile(), /*user_gesture=*/true));
-  EXPECT_EQ(chrome::GetTotalBrowserCount(), 2U);
-
-  // Trigger close all browsers by being idle for
-  // `kReLuanchDemoAppIdleDuration`.
-  SimulateUserActivity();
-  FastForwardBy(kReLuanchDemoAppIdleDuration);
-  EXPECT_TRUE(static_cast<TestBrowserWindow*>(browser_1->window())->IsClosed());
-  EXPECT_TRUE(static_cast<TestBrowserWindow*>(browser_2->window())->IsClosed());
-  // `TestBrowserWindow` does not destroy `Browser` when `Close()` is called,
-  // but real browser window does. Reset both browsers here to fake this
-  // behavior.
-  browser_1.reset();
-  browser_2.reset();
-
-  EXPECT_EQ(get_launch_demo_app_count(), 1);
-  EXPECT_TRUE(GlobalBrowserCollection::GetInstance()->IsEmpty());
-}
 
 TEST_F(DemoModeIdleHandlerTest, ClearAndCloseClipboard) {
   ash::ClipboardHistoryControllerImpl* clipboard_history_controller =

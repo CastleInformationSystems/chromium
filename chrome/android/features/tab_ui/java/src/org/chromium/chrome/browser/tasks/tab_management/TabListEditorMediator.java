@@ -12,10 +12,12 @@ import android.content.res.ColorStateList;
 import android.view.View;
 
 import androidx.annotation.ColorInt;
+import androidx.annotation.Px;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ValueChangedCallback;
 import org.chromium.base.lifetime.Destroyable;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -26,29 +28,34 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabLaunchTypeUtils;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.RecyclerViewPosition;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.CreationMode;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.ItemPickerSelectionHandler;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.LifecycleObserver;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.NavigationProvider;
+import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabListLayoutType;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.TabActionState;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiMetricsHelper.TabListEditorExitMetricGroups;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.ParentOverrideSlot;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.desktop_windowing.AppHeaderState;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager.AppHeaderObserver;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate.SelectionObserver;
+import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 import org.chromium.ui.modelutil.ListModelChangeProcessor;
 import org.chromium.ui.modelutil.MVCListAdapter;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyListModel;
 import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.util.TokenHolder;
+import org.chromium.ui.modelutil.PropertyObservable;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -65,21 +72,38 @@ class TabListEditorMediator
                 TabListEditorAction.ActionDelegate,
                 AppHeaderObserver {
     private final Context mContext;
-    private final NullableObservableSupplier<TabGroupModelFilter>
-            mCurrentTabGroupModelFilterSupplier;
-    private final Callback<@Nullable TabGroupModelFilter> mOnTabGroupModelFilterChanged =
-            new ValueChangedCallback<>(this::onTabGroupModelFilterChanged);
+    private final NullableObservableSupplier<TabModel> mCurrentTabModelSupplier;
+    private final Callback<@Nullable TabModel> mOnTabModelChanged =
+            new ValueChangedCallback<>(this::onTabModelChanged);
     private final PropertyModel mModel;
     private final SelectionDelegate<TabListEditorItemSelectionId> mSelectionDelegate;
-    private final boolean mActionOnRelatedTabs;
+    private final @TabListLayoutType int mLayoutType;
     private final TabModelObserver mTabModelObserver;
     private final SettableNonNullObservableSupplier<Boolean> mBackPressChangedSupplier =
             ObservableSuppliers.createNonNull(false);
 
-    private final List<Tab> mVisibleTabs = new ArrayList<>();
-    private final List<String> mVisibleTabGroups = new ArrayList<>();
+    private final ArrayList<Tab> mVisibleTabs = new ArrayList<>();
+    private final ArrayList<String> mVisibleTabGroups = new ArrayList<>();
     private final TabListEditorLayout mTabListEditorLayout;
     private final @Nullable DesktopWindowStateManager mDesktopWindowStateManager;
+    private final @Nullable MonotonicObservableSupplier<EdgeToEdgeController> mEdgeToEdgeSupplier;
+    private final Callback<EdgeToEdgeController> mEdgeToEdgeControllerCallback =
+            this::onEdgeToEdgeControllerChanged;
+    private final EdgeToEdgePadAdjuster mEdgeToEdgePadAdjuster =
+            new EdgeToEdgePadAdjuster() {
+                @Override
+                public void overrideBottomInset(@Px int inset) {}
+
+                @Override
+                public void overrideTopInset(@Px int inset) {
+                    if (mEdgeToEdgeTopInset == inset) return;
+                    mEdgeToEdgeTopInset = inset;
+                    updateTopMargin();
+                }
+
+                @Override
+                public void destroy() {}
+            };
     private final @CreationMode int mCreationMode;
     private final SelectionObserver<TabListEditorItemSelectionId> mSelectionObserver;
     private final @Nullable ItemPickerSelectionHandler mSelectionHandler;
@@ -93,15 +117,15 @@ class TabListEditorMediator
     private @Nullable NavigationProvider mNavigationProvider;
     private @TabActionState int mTabActionState;
     private @Nullable LifecycleObserver mLifecycleObserver;
-    private int mSnackbarOverrideToken;
+    private @Nullable EdgeToEdgeController mEdgeToEdgeController;
+    private boolean mHasSnackbarOverride;
+    private int mAppHeaderHeight;
+    private @Px int mEdgeToEdgeTopInset;
 
     private final View.OnClickListener mNavigationClickListener =
-            new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    assumeNonNull(mNavigationProvider);
-                    mNavigationProvider.goBack();
-                }
+            _ -> {
+                assumeNonNull(mNavigationProvider);
+                mNavigationProvider.goBack();
             };
 
     private final View.OnClickListener mDoneButtonClickHandler =
@@ -120,27 +144,29 @@ class TabListEditorMediator
 
     TabListEditorMediator(
             Context context,
-            NullableObservableSupplier<TabGroupModelFilter> currentTabGroupModelFilterSupplier,
+            NullableObservableSupplier<TabModel> currentTabModelSupplier,
             PropertyModel model,
             SelectionDelegate<TabListEditorItemSelectionId> selectionDelegate,
-            boolean actionOnRelatedTabs,
+            @TabListLayoutType int layoutType,
             SnackbarManager snackbarManager,
             @Nullable BottomSheetController bottomSheetController,
             TabListEditorLayout tabListEditorLayout,
             @TabActionState int initialTabActionState,
             @Nullable DesktopWindowStateManager desktopWindowStateManager,
+            @Nullable MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
             @CreationMode int creationMode,
             @Nullable ItemPickerSelectionHandler itemPickerSelectionHandler) {
         mContext = context;
-        mCurrentTabGroupModelFilterSupplier = currentTabGroupModelFilterSupplier;
+        mCurrentTabModelSupplier = currentTabModelSupplier;
         mModel = model;
         mSelectionDelegate = selectionDelegate;
-        mActionOnRelatedTabs = actionOnRelatedTabs;
+        mLayoutType = layoutType;
         mSnackbarManager = snackbarManager;
         mBottomSheetController = bottomSheetController;
         mTabListEditorLayout = tabListEditorLayout;
         mTabActionState = initialTabActionState;
         mDesktopWindowStateManager = desktopWindowStateManager;
+        mEdgeToEdgeSupplier = edgeToEdgeSupplier;
         mCreationMode = creationMode;
         mSelectionHandler = itemPickerSelectionHandler;
         mEnableDoneButtonObserver =
@@ -166,17 +192,9 @@ class TabListEditorMediator
                             @TabLaunchType int type,
                             @TabCreationState int creationState,
                             boolean markedForSelection) {
-                        TabGroupModelFilter filter = mCurrentTabGroupModelFilterSupplier.get();
-                        if (filter == null || !filter.isTabModelRestored()) return;
-                        // When tab is added due to
-                        // 1) multi-window close
-                        // 2) moving between multiple windows
-                        // 3) NTP at startup
-                        // force hiding the selection editor.
-                        if (type == TabLaunchType.FROM_RESTORE
-                                || type == TabLaunchType.FROM_REPARENTING
-                                || type == TabLaunchType.FROM_REPARENTING_BACKGROUND
-                                || type == TabLaunchType.FROM_STARTUP) {
+                        TabModel tabModel = mCurrentTabModelSupplier.get();
+                        if (tabModel == null || !tabModel.isTabStateInitialized()) return;
+                        if (TabLaunchTypeUtils.shouldNavigateBackFromTabListEditor(type)) {
                             assumeNonNull(mNavigationProvider);
                             mNavigationProvider.goBack();
                         }
@@ -184,6 +202,15 @@ class TabListEditorMediator
 
                     @Override
                     public void willCloseTab(Tab tab, boolean didCloseAlone) {
+                        if (mTabActionState != TabProperties.TabActionState.CLOSABLE) {
+                            assumeNonNull(mNavigationProvider);
+                            mNavigationProvider.goBack();
+                        }
+                    }
+
+                    @Override
+                    public void willCloseTabs(
+                            List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
                         if (mTabActionState != TabProperties.TabActionState.CLOSABLE) {
                             assumeNonNull(mNavigationProvider);
                             mNavigationProvider.goBack();
@@ -201,24 +228,19 @@ class TabListEditorMediator
                 };
 
         mSelectionObserver =
-                new SelectionDelegate.SelectionObserver<>() {
-                    @Override
-                    public void onSelectionStateChange(
-                            List<TabListEditorItemSelectionId> selectedItems) {
-                        // Synchronizes the visual properties of each tab model with the current
-                        // state of the selection delegate to update checkmarks.
-                        updateModelsFromSelection(selectedItems);
-                        updateItemPickerSelectionHandler();
-                    }
+                (List<TabListEditorItemSelectionId> selectedItems) -> {
+                    // Synchronizes the visual properties of each tab model with the current
+                    // state of the selection delegate to update checkmarks.
+                    updateModelsFromSelection(selectedItems);
+                    updateItemPickerSelectionHandler();
                 };
         mSelectionDelegate.addObserver(mSelectionObserver);
 
-        mCurrentTabGroupModelFilterSupplier.addSyncObserverAndCallIfNonNull(
-                mOnTabGroupModelFilterChanged);
+        mCurrentTabModelSupplier.addSyncObserverAndCallIfNonNull(mOnTabModelChanged);
 
         mBackPressChangedSupplier.set(isEditorVisible());
         mModel.addObserver(
-                (source, key) -> {
+                (PropertyObservable<PropertyKey> _, PropertyKey key) -> {
                     if (key == TabListEditorProperties.IS_VISIBLE) {
                         mBackPressChangedSupplier.set(isEditorVisible());
                     }
@@ -228,6 +250,9 @@ class TabListEditorMediator
             if (mDesktopWindowStateManager.getAppHeaderState() != null) {
                 onAppHeaderStateChanged(mDesktopWindowStateManager.getAppHeaderState());
             }
+        }
+        if (mEdgeToEdgeSupplier != null) {
+            mEdgeToEdgeSupplier.addSyncObserverAndCallIfNonNull(mEdgeToEdgeControllerCallback);
         }
     }
 
@@ -281,6 +306,7 @@ class TabListEditorMediator
         mModel.set(TabListEditorProperties.TOOLBAR_BACKGROUND_COLOR, toolbarBackgroundColor);
         mModel.set(TabListEditorProperties.TOOLBAR_TEXT_TINT, toolbarTintColorList);
         mModel.set(TabListEditorProperties.TOOLBAR_BUTTON_TINT, toolbarTintColorList);
+        mModel.set(TabListEditorProperties.IS_INCOGNITO, isIncognito);
 
         if (mActionListModel == null) return;
 
@@ -302,10 +328,7 @@ class TabListEditorMediator
 
         mModel.set(TabListEditorProperties.TOOLBAR_NAVIGATION_LISTENER, mNavigationClickListener);
         mModel.set(TabListEditorProperties.DONE_BUTTON_CLICK_HANDLER, mDoneButtonClickHandler);
-        updateColors(
-                assumeNonNull(mCurrentTabGroupModelFilterSupplier.get())
-                        .getTabModel()
-                        .isIncognito());
+        updateColors(assumeNonNull(mCurrentTabModelSupplier.get()).isIncognito());
     }
 
     /** {@link TabListEditorCoordinator.TabListEditorController} implementation. */
@@ -316,14 +339,17 @@ class TabListEditorMediator
             @Nullable RecyclerViewPosition recyclerViewPosition) {
         assert mNavigationProvider != null : "NavigationProvider must be set before calling #show";
         // Reparent the snackbarManager to use the selection editor layout to avoid layering issues.
-        mSnackbarOverrideToken =
-                mSnackbarManager.pushParentViewToOverrideStack(mTabListEditorLayout);
+        if (!mHasSnackbarOverride) {
+            mHasSnackbarOverride = true;
+            mSnackbarManager.pushParentViewOverride(
+                    ParentOverrideSlot.TAB_LIST_EDITOR,
+                    mTabListEditorLayout,
+                    /* additionalBottomMarginPxSupplier= */ null);
+        }
         // Records to a histogram the time since an instance of TabListEditor was last opened
         // within an activity lifespan.
         TabUiMetricsHelper.recordEditorTimeSinceLastShownHistogram();
-        // We don't call TabListCoordinator#prepareTabSwitcherView, since not all the logic (e.g.
-        // requiring one tab to be selected) is applicable here.
-        mTabListCoordinator.prepareTabGridView();
+        mTabListCoordinator.prepareTabListView();
         mTabListCoordinator.attachEmptyView();
         mVisibleTabs.clear();
         mVisibleTabs.addAll(tabs);
@@ -339,10 +365,7 @@ class TabListEditorMediator
                 TabListEditorProperties.DONE_BUTTON_VISIBILITY,
                 mCreationMode == CreationMode.ITEM_PICKER);
 
-        updateColors(
-                assumeNonNull(mCurrentTabGroupModelFilterSupplier.get())
-                        .getTabModel()
-                        .isIncognito());
+        updateColors(assumeNonNull(mCurrentTabModelSupplier.get()).isIncognito());
     }
 
     @Override
@@ -353,27 +376,24 @@ class TabListEditorMediator
             TabListEditorMenu menu =
                     new TabListEditorMenu(mContext, mTabListEditorToolbar.getActionViewLayout());
             mSelectionDelegate.addObserver(menu);
-            ListModelChangeProcessor actionChangeProcessor =
-                    new ListModelChangeProcessor(
-                            mActionListModel, menu, new TabListEditorMenuAdapter());
+            ListModelChangeProcessor<
+                            PropertyListModel<PropertyModel, PropertyKey>,
+                            TabListEditorMenu,
+                            PropertyKey>
+                    actionChangeProcessor =
+                            new ListModelChangeProcessor<>(
+                                    mActionListModel, menu, new TabListEditorMenuAdapter());
             mActionListModel.addObserver(actionChangeProcessor);
         }
 
         runListDestroyables();
         mActionListModel.clear();
         for (TabListEditorAction action : actions) {
-            action.configure(
-                    mCurrentTabGroupModelFilterSupplier,
-                    mSelectionDelegate,
-                    this,
-                    mActionOnRelatedTabs);
+            action.configure(mCurrentTabModelSupplier, mSelectionDelegate, this, mLayoutType);
             mActionListModel.add(action.getPropertyModel());
         }
 
-        updateColors(
-                assumeNonNull(mCurrentTabGroupModelFilterSupplier.get())
-                        .getTabModel()
-                        .isIncognito());
+        updateColors(assumeNonNull(mCurrentTabModelSupplier.get()).isIncognito());
     }
 
     @Override
@@ -415,8 +435,10 @@ class TabListEditorMediator
     private void hideInternal(boolean hiddenByAction) {
         if (!isEditorVisible()) return;
         if (mLifecycleObserver != null) mLifecycleObserver.willHide();
-        mSnackbarManager.popParentViewFromOverrideStack(mSnackbarOverrideToken);
-        mSnackbarOverrideToken = TokenHolder.INVALID_TOKEN;
+        if (mHasSnackbarOverride) {
+            mSnackbarManager.popParentViewOverride(ParentOverrideSlot.TAB_LIST_EDITOR);
+            mHasSnackbarOverride = false;
+        }
         TabUiMetricsHelper.recordSelectionEditorExitMetrics(
                 TabListEditorExitMetricGroups.CLOSED, mContext);
 
@@ -426,9 +448,11 @@ class TabListEditorMediator
         if (!hiddenByAction) {
             syncRecyclerViewPosition();
         }
-        mTabListCoordinator.cleanupTabGridView();
+        mTabListCoordinator.cleanupTabListView();
         mVisibleTabs.clear();
+        mVisibleTabs.trimToSize();
         mVisibleTabGroups.clear();
+        mVisibleTabGroups.trimToSize();
 
         if (mCreationMode != CreationMode.ITEM_PICKER) {
             mResetHandler.resetWithListOfTabs(
@@ -513,7 +537,22 @@ class TabListEditorMediator
     /** AppHeaderObserver implementation */
     @Override
     public void onAppHeaderStateChanged(AppHeaderState newState) {
-        mModel.set(TabListEditorProperties.TOP_MARGIN, newState.getAppHeaderHeight());
+        mAppHeaderHeight = newState.getAppHeaderHeight();
+        updateTopMargin();
+    }
+
+    private void onEdgeToEdgeControllerChanged(EdgeToEdgeController edgeToEdgeController) {
+        if (mEdgeToEdgeController != null) {
+            mEdgeToEdgeController.unregisterAdjuster(mEdgeToEdgePadAdjuster);
+        }
+        mEdgeToEdgeController = edgeToEdgeController;
+        if (mEdgeToEdgeController != null) {
+            mEdgeToEdgeController.registerAdjuster(mEdgeToEdgePadAdjuster);
+        }
+    }
+
+    private void updateTopMargin() {
+        mModel.set(TabListEditorProperties.TOP_MARGIN, mAppHeaderHeight + mEdgeToEdgeTopInset);
     }
 
     @Override
@@ -537,13 +576,20 @@ class TabListEditorMediator
     public void destroy() {
         runListDestroyables();
 
-        removeTabGroupModelFilterObserver(assumeNonNull(mCurrentTabGroupModelFilterSupplier.get()));
-        mCurrentTabGroupModelFilterSupplier.removeObserver(mOnTabGroupModelFilterChanged);
+        removeTabModelObserver(assumeNonNull(mCurrentTabModelSupplier.get()));
+        mCurrentTabModelSupplier.removeObserver(mOnTabModelChanged);
 
         mSelectionDelegate.removeObserver(mSelectionObserver);
 
         if (mDesktopWindowStateManager != null) {
             mDesktopWindowStateManager.removeObserver(this);
+        }
+        if (mEdgeToEdgeSupplier != null) {
+            mEdgeToEdgeSupplier.removeObserver(mEdgeToEdgeControllerCallback);
+        }
+        if (mEdgeToEdgeController != null) {
+            mEdgeToEdgeController.unregisterAdjuster(mEdgeToEdgePadAdjuster);
+            mEdgeToEdgeController = null;
         }
         if (mSelectionHandler != null) {
             mSelectionHandler
@@ -562,22 +608,21 @@ class TabListEditorMediator
         }
     }
 
-    private void onTabGroupModelFilterChanged(
-            @Nullable TabGroupModelFilter newFilter, @Nullable TabGroupModelFilter oldFilter) {
-        removeTabGroupModelFilterObserver(oldFilter);
+    private void onTabModelChanged(@Nullable TabModel newTabModel, @Nullable TabModel oldTabModel) {
+        removeTabModelObserver(oldTabModel);
 
-        if (newFilter != null) {
+        if (newTabModel != null) {
             // Incognito in both light/dark theme is the same as non-incognito mode in dark theme.
             // Non-incognito mode and incognito in both light/dark themes in dark theme all look
             // dark.
-            updateColors(newFilter.getTabModel().isIncognito());
-            newFilter.addObserver(mTabModelObserver);
+            updateColors(newTabModel.isIncognito());
+            newTabModel.addObserver(mTabModelObserver);
         }
     }
 
-    private void removeTabGroupModelFilterObserver(@Nullable TabGroupModelFilter filter) {
-        if (filter != null) {
-            filter.removeObserver(mTabModelObserver);
+    private void removeTabModelObserver(@Nullable TabModel tabModel) {
+        if (tabModel != null) {
+            tabModel.removeObserver(mTabModelObserver);
         }
     }
 }

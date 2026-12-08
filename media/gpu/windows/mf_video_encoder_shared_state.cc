@@ -49,6 +49,8 @@ int GetNumSupportedTemporalLayers(
     return 1;
   }
 
+  ScopedActivationShutdown shutdown_activation(activate);
+
   hr = encoder.As(&codec_api);
   if (FAILED(hr)) {
     // Log to VLOG since errors are expected as part of GetSupportedProfiles().
@@ -97,7 +99,7 @@ bool SupportsSharedImageEncoding(
   if (workarounds.disable_nv12_upload) {
     return false;
   }
-  return base::FeatureList::IsEnabled(kMediaFoundationD3DVideoProcessing);
+  return IsMediaFoundationD3DVideoProcessingEnabled(workarounds);
 }
 
 // static
@@ -183,10 +185,10 @@ void MediaFoundationVideoEncoderSharedState::GetSupportedProfilesInternal() {
 
       activate_hash = GetMFTGuidHash(activate);
       CHECK(encoder);
+      auto vendor = GetDriverVendor(activate);
       max_framerate_and_resolutions = GetMaxFramerateAndResolutionsFromMFT(
-          codec, encoder.Get(), /*allow_set_output_type=*/true);
-      min_resolution =
-          ::media::GetMinResolution(codec, GetDriverVendor(activate));
+          codec, vendor, encoder.Get(), /*allow_set_output_type=*/true);
+      min_resolution = ::media::GetMinResolution(codec, vendor);
       activate->ShutdownObject();
     }
 
@@ -217,11 +219,9 @@ void MediaFoundationVideoEncoderSharedState::GetSupportedProfilesInternal() {
       }
 
       if (SupportsSharedImageEncoding(workarounds_)) {
-        if (base::FeatureList::IsEnabled(kMediaFoundationD3DVideoProcessing)) {
-          std::ranges::copy(
-              kSupportedPixelFormatsD3DVideoProcessing,
-              std::back_inserter(profile.gpu_supported_pixel_formats));
-        }
+        std::ranges::copy(
+            kSupportedPixelFormatsD3DVideoProcessing,
+            std::back_inserter(profile.gpu_supported_pixel_formats));
       }
 
       VideoEncodeAccelerator::SupportedProfile portrait_profile(profile);

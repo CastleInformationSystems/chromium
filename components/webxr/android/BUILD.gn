@@ -32,6 +32,7 @@ android_resources("cardboard_java_resources") {
     "//components/strings:components_strings_grd",
   ]
 }
+
 source_set("android") {
   # TODO(crbug.com/40899237): Investigate why this cannot simply be an
   # assert(enable_vr).
@@ -99,7 +100,6 @@ source_set("android") {
 
     if (enable_openxr) {
       deps += [
-        "//components/webxr:test_support",
         "//device/vr",
         "//third_party/openxr",
       ]
@@ -123,10 +123,10 @@ android_library("xr_java") {
   ]
 
   deps = [
+    ":features_java",
     "//base:base_java",
     "//build/android:build_java",
     "//components/browser_ui/widget/android:java",
-    "//device/vr/public:java",
   ]
 
   public_deps = []
@@ -148,16 +148,21 @@ android_library("xr_java") {
       "//components/webxr/android/java/src/org/chromium/components/webxr/XrActivityListener.java",
       "//components/webxr/android/java/src/org/chromium/components/webxr/XrDelegateImpl.java",
       "//components/webxr/android/java/src/org/chromium/components/webxr/XrHostActivity.java",
+      "//components/webxr/android/java/src/org/chromium/components/webxr/XrHostProxyInputView.java",
       "//components/webxr/android/java/src/org/chromium/components/webxr/XrImmersiveOverlay.java",
+      "//components/webxr/android/java/src/org/chromium/components/webxr/XrInputMethodManagerWrapper.java",
       "//components/webxr/android/java/src/org/chromium/components/webxr/XrSessionCoordinator.java",
     ]
 
     deps += [
       "//content/public/android:content_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
+      "//third_party/androidx:androidx_core_core_java",
       "//third_party/jni_zero:jni_zero_java",
       "//ui/android:ui_no_recycler_view_java",
     ]
+
+    srcjar_deps = [ ":xr_jni_headers" ]
   }
 
   # Contains the ARCore-specific implementations of the above interfaces and any
@@ -179,10 +184,7 @@ android_library("xr_java") {
     public_deps +=
         [ "//third_party/arcore-android-sdk-client:com_google_ar_core_java" ]
 
-    srcjar_deps = [
-      ":webxr_ar_android_enums",
-      ":xr_jni_headers",
-    ]
+    srcjar_deps += [ ":webxr_ar_android_enums" ]
   } else if (enable_cardboard || enable_openxr) {
     # These stub classes are needed for the general Xr infrastructure code, but
     # are not needed for the more broad always-available code. So we check that

@@ -7,7 +7,10 @@
 #include <memory>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/task/single_thread_task_runner.h"
+#include "build/build_config.h"
+#include "components/viz/common/gpu/raster_context_provider.h"
 #include "components/viz/common/resources/release_callback.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/GLES2/gl2extchromium.h"
@@ -15,15 +18,19 @@
 #include "gpu/command_buffer/client/raster_interface.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/capabilities.h"
+#include "gpu/command_buffer/common/shared_image_capabilities.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/common/sync_token.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_image_provider.h"
+#include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
 #include "third_party/blink/renderer/platform/graphics/mailbox_ref.h"
 #include "third_party/blink/renderer/platform/graphics/mailbox_texture_backing.h"
+#include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
@@ -47,12 +54,13 @@ AcceleratedStaticBitmapImage::CreateFromCanvasSharedImage(
     scoped_refptr<gpu::ClientSharedImage> shared_image,
     const gpu::SyncToken& sync_token,
     SkAlphaType alpha_type,
+    const gfx::HDRMetadata& hdr_metadata,
     base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper,
     base::PlatformThreadRef context_thread_ref,
     scoped_refptr<base::SingleThreadTaskRunner> context_task_runner,
     viz::ReleaseCallback release_callback) {
   return base::AdoptRef(new AcceleratedStaticBitmapImage(
-      std::move(shared_image), sync_token, alpha_type,
+      std::move(shared_image), sync_token, alpha_type, hdr_metadata,
       ImageOrientationEnum::kDefault, std::move(context_provider_wrapper),
       context_thread_ref, std::move(context_task_runner),
       std::move(release_callback)));
@@ -64,7 +72,8 @@ AcceleratedStaticBitmapImage::CreateFromExternalSharedImage(
     gpu::ExportedSharedImage exported_shared_image,
     const gpu::SyncToken& sync_token,
     SkAlphaType alpha_type,
-    base::OnceCallback<void(const gpu::SyncToken&)> external_callback) {
+    const gfx::HDRMetadata& hdr_metadata,
+    base::OnceCallback<void(gpu::SharedImageExportResult)> external_callback) {
   auto shared_gpu_context = blink::SharedGpuContext::ContextProviderWrapper();
   if (!shared_gpu_context) {
     return nullptr;
@@ -76,10 +85,13 @@ AcceleratedStaticBitmapImage::CreateFromExternalSharedImage(
 
   scoped_refptr<gpu::ClientSharedImage> shared_image =
       sii->ImportSharedImage(std::move(exported_shared_image));
+  if (!shared_image) {
+    return nullptr;
+  }
   auto release_token = sii->GenVerifiedSyncToken();
   // No need to keep the original image after the new reference has been added.
   // Need to update the sync token, however.
-  std::move(external_callback).Run(release_token);
+  std::move(external_callback).Run(shared_image->EndImport(release_token));
 
   auto release_callback = blink::BindOnce(
       [](base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider,
@@ -93,17 +105,158 @@ AcceleratedStaticBitmapImage::CreateFromExternalSharedImage(
       shared_gpu_context, shared_image);
 
   return base::AdoptRef(new AcceleratedStaticBitmapImage(
-      std::move(shared_image), sync_token, alpha_type,
+      std::move(shared_image), sync_token, alpha_type, hdr_metadata,
       ImageOrientationEnum::kDefault, shared_gpu_context,
       base::PlatformThreadRef(),
       ThreadScheduler::Current()->CleanupTaskRunner(),
       std::move(release_callback)));
 }
 
+// static
+scoped_refptr<StaticBitmapImage> AcceleratedStaticBitmapImage::CreateFromRaster(
+    const gfx::Size& size,
+    viz::SharedImageFormat format,
+    SkAlphaType alpha_type,
+    const gfx::ColorSpace& color_space,
+    const gfx::HDRMetadata& hdr_metadata,
+    base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper,
+    gpu::SharedImageUsageSet shared_image_usage_flags,
+    base::FunctionRef<void(cc::PaintCanvas&)> draw_callback,
+    scoped_refptr<const cc::AnimatedImageFrameIndexMap>
+        animated_image_frame_index_map) {
+  CHECK(kAllowedReadUsages.HasAll(shared_image_usage_flags));
+
+  // IsGpuCompositingEnabled can re-create the context if it has been lost, do
+  // this up front so that we can fail early and not expose ourselves to
+  // use after free bugs (crbug.com/1126424)
+  const bool is_gpu_compositing_enabled =
+      SharedGpuContext::IsGpuCompositingEnabled();
+
+  // If the context is lost we don't want to re-create it here, the resulting
+  // resource provider would be invalid anyway
+  if (!context_provider_wrapper ||
+      !context_provider_wrapper->ContextProvider().RasterInterface() ||
+      context_provider_wrapper->ContextProvider().IsContextLost()) {
+    return nullptr;
+  }
+
+  const auto& capabilities =
+      context_provider_wrapper->ContextProvider().GetCapabilities();
+  if ((size.width() < 1 || size.height() < 1 ||
+       size.width() > capabilities.max_texture_size ||
+       size.height() > capabilities.max_texture_size)) {
+    return nullptr;
+  }
+
+  // TODO(crbug.com/40767377): Pass in info as is for all cases.
+  // Overriding the info to use RGBA instead of N32 is needed because code
+  // elsewhere assumes RGBA. OTOH the software path seems to be assuming N32
+  // somewhere in the later pipeline but for offscreen canvas only.
+  bool should_force_bgra8_to_rgba =
+      !shared_image_usage_flags.Has(gpu::SHARED_IMAGE_USAGE_WEBGPU_READ);
+
+#if BUILDFLAG(IS_LINUX)
+  // WebGpu preferred canvas on linux is RGBA and interop (vk on gl) is
+  // dependent on canvas copies being RGBA (not BGRA).
+  should_force_bgra8_to_rgba = true;
+#endif
+
+  if (format != viz::SinglePlaneFormat::kRGBA_F16 &&
+      should_force_bgra8_to_rgba) {
+    format = viz::SinglePlaneFormat::kRGBA_8888;
+  }
+
+  if (shared_image_usage_flags.Has(gpu::SHARED_IMAGE_USAGE_SCANOUT)) {
+    const bool is_scanout_supported =
+        is_gpu_compositing_enabled &&
+        IsScanoutSupportedForCanvasWithFormat(format, capabilities) &&
+        context_provider_wrapper->ContextProvider()
+            .SharedImageInterface()
+            ->GetCapabilities()
+            .supports_scanout_shared_images;
+
+    if (!is_scanout_supported) {
+      shared_image_usage_flags.RemoveAll(gpu::SHARED_IMAGE_USAGE_SCANOUT);
+    }
+#if BUILDFLAG(IS_MAC)
+    if (shared_image_usage_flags.Has(gpu::SHARED_IMAGE_USAGE_SCANOUT) &&
+        format == viz::SinglePlaneFormat::kRGBA_8888) {
+      // GPU-accelerated scanout usage on Mac uses IOSurface. Must switch from
+      // RGBA_8888 to BGRA_8888 in that case.
+      format = viz::SinglePlaneFormat::kBGRA_8888;
+    }
+#endif
+  }
+
+  // This SharedImage is written via RasterSharedImage() below.
+  shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_RASTER_WRITE;
+  // Add WEBGPU_READ usage to allow importing into WebGPU without a copy.
+  if (base::FeatureList::IsEnabled(kCanvasResourceIsWebGPUCompatible)) {
+    shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_WEBGPU_READ;
+  }
+
+  auto shared_image =
+      context_provider_wrapper->ContextProvider()
+          .SharedImageInterface()
+          ->CreateSharedImage(
+              {format, size, color_space, kTopLeft_GrSurfaceOrigin, alpha_type,
+               shared_image_usage_flags, "CanvasResourceRaster"},
+              gpu::kNullSurfaceHandle);
+
+  MemoryManagedPaintRecorder recorder(size, /*client=*/nullptr);
+  draw_callback(recorder.getRecordingCanvas());
+
+  cc::ImageDecodeCache* cache_f16 = nullptr;
+  if (shared_image->format() == viz::SinglePlaneFormat::kRGBA_F16) {
+    cache_f16 = context_provider_wrapper->ContextProvider().ImageDecodeCache(
+        kRGBA_F16_SkColorType);
+  }
+  cc::ImageDecodeCache* cache_rgba8 =
+      context_provider_wrapper->ContextProvider().ImageDecodeCache(
+          kN32_SkColorType);
+  CanvasImageProvider image_provider(
+      cache_rgba8, cache_f16, color_space, shared_image->format(),
+      cc::PlaybackImageProvider::RasterMode::kGpu, context_provider_wrapper);
+  if (animated_image_frame_index_map) {
+    image_provider.SetAnimatedImageFrameIndexes(
+        std::move(animated_image_frame_index_map));
+  }
+
+  gpu::SyncToken sync_token =
+      context_provider_wrapper->ContextProvider()
+          .RasterInterface()
+          ->RasterSharedImage(
+              shared_image, shared_image->creation_sync_token(),
+              recorder.ReleaseMainRecording(), &image_provider,
+              /*needs_clear=*/true);
+  image_provider.ReleaseLockedImages();
+  image_provider.UnbindTextureBackedImages();
+
+  if (context_provider_wrapper->ContextProvider().IsContextLost()) {
+    return nullptr;
+  }
+
+  auto release_callback = blink::BindOnce(
+      [](scoped_refptr<gpu::ClientSharedImage> shared_image,
+         const gpu::SyncToken& sync_token, bool is_lost) {
+        if (sync_token.HasData()) {
+          shared_image->UpdateDestructionSyncToken(sync_token);
+        }
+      },
+      shared_image);
+
+  return CreateFromCanvasSharedImage(
+      std::move(shared_image), sync_token, alpha_type, hdr_metadata,
+      std::move(context_provider_wrapper), base::PlatformThread::CurrentRef(),
+      ThreadScheduler::Current()->CleanupTaskRunner(),
+      std::move(release_callback));
+}
+
 AcceleratedStaticBitmapImage::AcceleratedStaticBitmapImage(
     scoped_refptr<gpu::ClientSharedImage> shared_image,
     const gpu::SyncToken& sync_token,
     SkAlphaType alpha_type,
+    const gfx::HDRMetadata& hdr_metadata,
     const ImageOrientation& orientation,
     base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper,
     base::PlatformThreadRef context_thread_ref,
@@ -118,7 +271,8 @@ AcceleratedStaticBitmapImage::AcceleratedStaticBitmapImage(
                                            context_thread_ref,
                                            std::move(context_task_runner),
                                            std::move(release_callback))),
-      paint_image_content_id_(cc::PaintImage::GetNextContentId()) {
+      paint_image_content_id_(cc::PaintImage::GetNextContentId()),
+      hdr_metadata_(hdr_metadata) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 }
 
@@ -140,8 +294,12 @@ AcceleratedStaticBitmapImage::~AcceleratedStaticBitmapImage() {
 scoped_refptr<StaticBitmapImage>
 AcceleratedStaticBitmapImage::MakeUnaccelerated() {
   CreateImageFromMailboxIfNeeded();
-  return UnacceleratedStaticBitmapImage::Create(
-      PaintImageForCurrentFrame().GetSwSkImage(), orientation_);
+  auto result = UnacceleratedStaticBitmapImage::Create(
+      PaintImageForCurrentFrame().GetSwSkImage(), orientation_, hdr_metadata_);
+  if (result) {
+    result->SetOriginClean(OriginClean());
+  }
+  return result;
 }
 
 bool AcceleratedStaticBitmapImage::CopyToTexture(
@@ -156,11 +314,6 @@ bool AcceleratedStaticBitmapImage::CopyToTexture(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   if (!IsValid())
     return false;
-
-  // This method should only be used for cross-context copying, otherwise it's
-  // wasting overhead.
-  DCHECK(mailbox_ref_->is_cross_thread() ||
-         dest_gl != ContextProvider()->ContextGL());
 
   // Create a texture that |destProvider| knows about and copy from it.
   auto source_si_texture = shared_image_->CreateGLTexture(dest_gl);
@@ -199,28 +352,6 @@ bool AcceleratedStaticBitmapImage::CopyToTexture(
   return true;
 }
 
-bool AcceleratedStaticBitmapImage::CopyToResourceProvider(
-    CanvasNon2DResourceProviderSharedImage* resource_provider,
-    const gfx::Rect& copy_rect) {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  DCHECK(resource_provider);
-
-  if (!IsValid())
-    return false;
-
-  const gpu::SyncToken& ready_sync_token = mailbox_ref_->sync_token();
-  gpu::SyncToken completion_sync_token;
-  if (!resource_provider->CopyToBackingSharedImage(
-          shared_image_, copy_rect, ready_sync_token, completion_sync_token)) {
-    return false;
-  }
-
-  // We need to update the texture holder's sync token to ensure that when this
-  // mailbox is recycled or deleted, it is done after the copy operation above.
-  mailbox_ref_->set_sync_token(completion_sync_token);
-  return true;
-}
-
 PaintImage AcceleratedStaticBitmapImage::PaintImageForCurrentFrame() {
   // TODO(ccameron): This function should not ignore |colorBehavior|.
   // https://crbug.com/672306
@@ -233,6 +364,8 @@ PaintImage AcceleratedStaticBitmapImage::PaintImageForCurrentFrame() {
   return CreatePaintImageBuilder()
       .set_texture_backing(texture_backing_, paint_image_content_id_)
       .set_completion_state(PaintImage::CompletionState::kDone)
+      .set_hdr_metadata(hdr_metadata_)
+      .set_is_read_back_disallowed(!OriginClean())
       .TakePaintImage();
 }
 
@@ -247,12 +380,10 @@ void AcceleratedStaticBitmapImage::Draw(cc::PaintCanvas* canvas,
     return;
   auto paint_image_decoding_mode =
       ToPaintImageDecodingMode(draw_options.decode_mode);
-  if (paint_image.decoding_mode() != paint_image_decoding_mode ||
-      paint_image.may_be_lcp_candidate() != draw_options.may_be_lcp_candidate) {
+  if (paint_image.decoding_mode() != paint_image_decoding_mode) {
     paint_image =
         PaintImageBuilder::WithCopy(std::move(paint_image))
             .set_decoding_mode(paint_image_decoding_mode)
-            .set_may_be_lcp_candidate(draw_options.may_be_lcp_candidate)
             .TakePaintImage();
   }
   StaticBitmapImage::DrawHelper(canvas, flags, dst_rect, src_rect, draw_options,
@@ -275,16 +406,10 @@ bool AcceleratedStaticBitmapImage::IsValid() const {
   return !!context_provider_wrapper_;
 }
 
-WebGraphicsContext3DProvider* AcceleratedStaticBitmapImage::ContextProvider()
-    const {
-  auto context = ContextProviderWrapper();
-  return context ? &(context->ContextProvider()) : nullptr;
-}
-
 base::WeakPtr<WebGraphicsContext3DProviderWrapper>
-AcceleratedStaticBitmapImage::ContextProviderWrapper() const {
-  return texture_backing_ ? skia_context_provider_wrapper_
-                          : context_provider_wrapper_;
+AcceleratedStaticBitmapImage::SkiaContextProviderWrapper() const {
+  CHECK(texture_backing_);
+  return skia_context_provider_wrapper_;
 }
 
 void AcceleratedStaticBitmapImage::CreateImageFromMailboxIfNeeded() {
@@ -298,8 +423,7 @@ void AcceleratedStaticBitmapImage::CreateImageFromMailboxIfNeeded() {
 
   skia_context_provider_wrapper_ = context_provider_wrapper;
   texture_backing_ = sk_make_sp<MailboxTextureBacking>(
-      shared_image_, mailbox_ref_, GetSize(), GetSharedImageFormat(),
-      GetAlphaType(), GetColorSpace(),
+      shared_image_, mailbox_ref_, GetAlphaType(),
       base::WrapRefCounted<viz::RasterContextProvider>(
           context_provider_wrapper->ContextProvider().RasterContextProvider()));
 }
@@ -310,18 +434,15 @@ void AcceleratedStaticBitmapImage::EnsureSyncTokenVerified() {
   if (mailbox_ref_->verified_flush())
     return;
 
-  // If the original context was created on a different thread, we need to
-  // fallback to using the shared GPU context.
-  auto context_provider_wrapper =
-      mailbox_ref_->is_cross_thread()
-          ? SharedGpuContext::ContextProviderWrapper()
-          : ContextProviderWrapper();
+  auto context_provider_wrapper = SharedGpuContext::ContextProviderWrapper();
   if (!context_provider_wrapper)
     return;
 
   auto sync_token = mailbox_ref_->sync_token();
   int8_t* token_data = sync_token.GetData();
-  ContextProvider()->InterfaceBase()->VerifySyncTokensCHROMIUM(&token_data, 1);
+  context_provider_wrapper->ContextProvider()
+      .InterfaceBase()
+      ->VerifySyncTokensCHROMIUM(&token_data, 1);
   sync_token.SetVerifyFlush();
   mailbox_ref_->set_sync_token(sync_token);
 }
@@ -335,9 +456,6 @@ AcceleratedStaticBitmapImage::GetSharedImage() const {
 }
 
 gpu::SyncToken AcceleratedStaticBitmapImage::GetSyncToken() const {
-  if (!IsValid()) {
-    return gpu::SyncToken();
-  }
   return mailbox_ref_->sync_token();
 }
 
@@ -355,6 +473,13 @@ void AcceleratedStaticBitmapImage::Transfer() {
 bool AcceleratedStaticBitmapImage::IsOpaque() {
   return SkAlphaTypeIsOpaque(GetAlphaType()) ||
          !GetSharedImageFormat().HasAlpha();
+}
+
+void AcceleratedStaticBitmapImage::UpdateSyncTokenFromExportResult(
+    gpu::SharedImageExportResult export_result) {
+  if (shared_image_) {
+    UpdateSyncToken(shared_image_->EndExport(std::move(export_result)));
+  }
 }
 
 }  // namespace blink

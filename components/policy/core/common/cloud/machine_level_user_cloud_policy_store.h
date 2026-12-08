@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "base/gtest_prod_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/policy/core/common/cloud/dm_token.h"
 #include "components/policy/core/common/cloud/user_cloud_policy_store.h"
@@ -59,13 +60,7 @@ class POLICY_EXPORT MachineLevelUserCloudPolicyStore
   void Load() override;
 
   // override UserCloudPolicyStoreBase
-  std::unique_ptr<UserCloudPolicyValidator> CreateValidator(
-      std::unique_ptr<enterprise_management::PolicyFetchResponse> policy,
-      CloudPolicyValidatorBase::ValidateTimestampOption option) override;
-
-  // override UserCloudPolicyStoreBase
-  std::unique_ptr<ExtensionInstallCloudPolicyValidator>
-  CreateExtensionInstallValidator(
+  std::unique_ptr<CloudPolicyValidatorBase> CreateValidator(
       std::unique_ptr<enterprise_management::PolicyFetchResponse> policy,
       CloudPolicyValidatorBase::ValidateTimestampOption option) override;
 
@@ -83,6 +78,9 @@ class POLICY_EXPORT MachineLevelUserCloudPolicyStore
   const DMToken& machine_dm_token() const { return machine_dm_token_; }
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(MachineLevelUserCloudPolicyStoreTest,
+                           LoadExternalCachedPoliciesMetrics);
+
   // Function used as a PolicyLoadFilter to use external policies if they are
   // newer than the ones previously written by the browser.
   static PolicyLoadResult MaybeUseExternalCachedPolicies(
@@ -99,27 +97,7 @@ class POLICY_EXPORT MachineLevelUserCloudPolicyStore
       std::unique_ptr<enterprise_management::PolicyFetchResponse> policy,
       std::unique_ptr<enterprise_management::PolicySigningKey> key,
       bool validate_in_background,
-      UserCloudPolicyValidator::CompletionCallback callback) override;
-
-  void ValidateExtensionInstallPolicy(
-      std::unique_ptr<enterprise_management::PolicyFetchResponse> policy,
-      std::unique_ptr<enterprise_management::PolicySigningKey> key,
-      bool validate_in_background,
-      ExtensionInstallCloudPolicyValidator::CompletionCallback callback)
-      override;
-
-  template <typename PayloadProto>
-  void ValidateImpl(
-      std::unique_ptr<CloudPolicyValidator<PayloadProto>> validator,
-      std::unique_ptr<enterprise_management::PolicySigningKey> cached_key,
-      bool validate_in_background,
-      CloudPolicyValidator<PayloadProto>::CompletionCallback callback);
-
-  template <typename PayloadProto>
-  std::unique_ptr<CloudPolicyValidator<PayloadProto>> CreateValidatorImpl(
-      std::unique_ptr<enterprise_management::PolicyFetchResponse>
-          policy_fetch_response,
-      CloudPolicyValidatorBase::ValidateTimestampOption timestamp_option);
+      CloudPolicyValidatorBase::CompletionCallback callback) override;
 
   DMToken machine_dm_token_;
   std::string machine_client_id_;

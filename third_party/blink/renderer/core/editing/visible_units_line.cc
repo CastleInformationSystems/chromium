@@ -75,13 +75,35 @@ static PositionWithAffinity AdjustForSoftLineWrap(
     return position;
   if (!adjusted_position.AnchorNode()
            ->GetLayoutObject()
-           ->StyleRef()
-           .IsCollapsibleWhiteSpace(mapping->GetText()[*offset]))
+           ->Style()
+           .IsCollapsibleWhiteSpace(mapping->GetText()[*offset])) {
     return position;
+  }
   // See |TryResolveCaretPositionInTextFragment()| to locate upstream position
   // of caret after soft line wrap space.
   return PositionWithAffinity(adjusted_position,
                               TextAffinity::kUpstreamIfPossible);
+}
+
+// Returns true for positions anchored at a block with inline children (e.g.
+// "div@0" before a leading <wbr> run in an editable <div>). |OffsetMapping|
+// cannot map such positions, and adjusting them may end up inside a nested
+// inline formatting context (e.g. an inline-flex atomic inline), resolving
+// the boundary of the wrong line. They need to be re-anchored to the
+// equivalent caret position first. See https://crbug.com/40765041.
+template <typename Strategy>
+static bool NeedsCaretNormalization(
+    const PositionTemplate<Strategy>& position) {
+  if (position.IsNull() || position.IsBeforeAnchor() ||
+      position.IsAfterAnchor()) {
+    return false;
+  }
+  const Node* const anchor = position.AnchorNode();
+  if (anchor->IsTextNode()) {
+    return false;
+  }
+  const LayoutObject* const layout_object = anchor->GetLayoutObject();
+  return layout_object && layout_object->IsLayoutBlockFlow();
 }
 
 template <typename Strategy, typename Ordering>
@@ -108,7 +130,7 @@ static PositionWithAffinityTemplate<Strategy> EndPositionForLine(
     InlineCursor line_box = caret_position.cursor;
     line_box.MoveToContainingLine();
     const PositionWithAffinity end_position = line_box.PositionForEndOfLine();
-    return FromPositionInDOMTree<Strategy>(
+    return FromPositionInDomTree<Strategy>(
         AdjustForSoftLineWrap(line_box.Current(), end_position));
   }
 
@@ -147,7 +169,7 @@ PositionWithAffinityTemplate<Strategy> StartPositionForLine(
     InlineCursor line_box = caret_position.cursor;
     line_box.MoveToContainingLine();
     DCHECK(line_box.Current().IsLineBox()) << line_box;
-    return FromPositionInDOMTree<Strategy>(line_box.PositionForStartOfLine());
+    return FromPositionInDomTree<Strategy>(line_box.PositionForStartOfLine());
   }
 
   // There are VisiblePositions at offset 0 in blocks without line boxes, like
@@ -234,7 +256,7 @@ bool IsInlineBlock(const LayoutBlockFlow* block_flow) {
   if (!block_flow) {
     return false;
   }
-  return block_flow->StyleRef().Display() == EDisplay::kInlineBlock;
+  return block_flow->Style().Display() == EDisplay::kInlineBlock;
 }
 
 }  // namespace
@@ -267,12 +289,16 @@ static PositionWithAffinityTemplate<Strategy> LogicalStartOfLineAlgorithm(
     const PositionWithAffinityTemplate<Strategy>& c) {
   // TODO: this is the current behavior that might need to be fixed.
   // Please refer to https://bugs.webkit.org/show_bug.cgi?id=49107 for detail.
+  const PositionWithAffinityTemplate<Strategy> normalized =
+      NeedsCaretNormalization(c.GetPosition())
+          ? PositionWithAffinityTemplate<Strategy>(
+                MostBackwardCaretPosition(c.GetPosition()), c.Affinity())
+          : c;
   PositionWithAffinityTemplate<Strategy> vis_pos =
-      StartPositionForLine<Strategy, LogicalOrdering>(c);
+      StartPositionForLine<Strategy, LogicalOrdering>(normalized);
 
   if (ContainerNode* editable_root = HighestEditableRoot(c.GetPosition())) {
-    if (vis_pos.IsNull() &&
-        RuntimeEnabledFeatures::LogicalStartOfLineBlockFallbackEnabled()) {
+    if (vis_pos.IsNull()) {
       // When the start-of-line position cannot be determined (e.g., because the
       // caret is in an empty inline element with no layout information), fall
       // back to the start of the enclosing block rather than the start of the
@@ -359,8 +385,14 @@ static PositionWithAffinityTemplate<Strategy> LogicalEndOfLineAlgorithm(
     const PositionWithAffinityTemplate<Strategy>& current_position) {
   // TODO(yosin) this is the current behavior that might need to be fixed.
   // Please refer to https://bugs.webkit.org/show_bug.cgi?id=49107 for detail.
+  const PositionWithAffinityTemplate<Strategy> normalized =
+      NeedsCaretNormalization(current_position.GetPosition())
+          ? PositionWithAffinityTemplate<Strategy>(
+                MostForwardCaretPosition(current_position.GetPosition()),
+                current_position.Affinity())
+          : current_position;
   const PositionWithAffinityTemplate<Strategy> candidate_position =
-      EndPositionForLine<Strategy, LogicalOrdering>(current_position);
+      EndPositionForLine<Strategy, LogicalOrdering>(normalized);
 
   if (ContainerNode* editable_root =
           HighestEditableRoot(current_position.GetPosition())) {
@@ -489,6 +521,12 @@ bool IsStartOfLine(const VisiblePositionInFlatTree& p) {
   return IsStartOfLineAlgorithm<EditingInFlatTreeStrategy>(p);
 }
 
+bool IsStartOfLine(const Position& p, TextAffinity affinity) {
+  PositionWithAffinity pos(p, affinity);
+  return pos.IsNotNull() &&
+         p == StartOfLine(pos).GetPosition();
+}
+
 template <typename Strategy>
 static bool IsEndOfLineAlgorithm(
     const VisiblePositionTemplate<Strategy>& visible_position) {
@@ -506,6 +544,11 @@ bool IsEndOfLine(const VisiblePosition& p) {
 
 bool IsEndOfLine(const VisiblePositionInFlatTree& p) {
   return IsEndOfLineAlgorithm<EditingInFlatTreeStrategy>(p);
+}
+
+bool IsEndOfLine(const Position& p, TextAffinity affinity) {
+  PositionWithAffinity pos(p, affinity);
+  return pos.IsNotNull() && p == EndOfLine(pos).GetPosition();
 }
 
 template <typename Strategy>

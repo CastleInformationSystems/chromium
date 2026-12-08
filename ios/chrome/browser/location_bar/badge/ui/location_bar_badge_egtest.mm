@@ -6,9 +6,9 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/time/time.h"
+#import "components/feature_engagement/public/feature_constants.h"
 #import "components/omnibox/browser/omnibox_pref_names.h"
 #import "components/optimization_guide/core/hints/optimization_metadata.h"
-#import "components/optimization_guide/core/optimization_guide_switches.h"
 #import "components/optimization_guide/proto/contextual_cueing_metadata.pb.h"
 #import "components/optimization_guide/proto/hints.pb.h"
 #import "components/signin/internal/identity_manager/account_capabilities_constants.h"
@@ -54,15 +54,19 @@ std::unique_ptr<net::test_server::HttpResponse> HandleRequest(
 @implementation LocationBarBadgeTestCase
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
-  AppLaunchConfiguration config;
-  config.features_enabled_and_params.push_back({kPageActionMenu, {}});
+  AppLaunchConfiguration config = [super appConfigurationForTestCase];
+  config.features_enabled.push_back(kPageActionMenu);
+  // TODO(crbug.com/511992708): Fix these tests when Chrome Next is enabled.
+  config.features_disabled.push_back(kChromeNextIa);
+  if (![self isRunningTest:
+                 @selector(testAskGeminiChipDoesNotShowForNonConsentedUsers)]) {
+    config.features_enabled.push_back(kAskGeminiChipIgnoreCriteria);
+  }
 
   if ([self isRunningTest:@selector
-            (testAskGeminiChipDoesNotShowForNonConsentedUsers)]) {
-    config.features_enabled_and_params.push_back({kAskGeminiChip, {}});
-  } else {
-    config.features_enabled_and_params.push_back(
-        {kAskGeminiChip, {{kAskGeminiChipIgnoreCriteria, "true"}}});
+            (testAskGeminiChipAppearsWithReaderModeLargeEntrypoint)]) {
+    config.iph_feature_enabled =
+        feature_engagement::kIPHiOSReaderModeLargeOmniboxEntrypointFeature.name;
   }
 
   return config;
@@ -112,7 +116,8 @@ std::unique_ptr<net::test_server::HttpResponse> HandleRequest(
                                    GLIC_CONTEXTUAL_CUEING];
 
   optimization_guide::proto::GlicContextualCueingMetadata metadata;
-  metadata.add_cueing_configurations()->set_cue_label("Ask Gemini");
+  metadata.add_cueing_configurations()->set_cue_label(base::SysNSStringToUTF8(
+      l10n_util::GetNSString(IDS_IOS_ASK_GEMINI_CHIP_CUE_LABEL)));
   NSData* metadata_data =
       [NSData dataWithBytes:metadata.SerializeAsString().c_str()
                      length:metadata.ByteSizeLong()];
@@ -216,6 +221,17 @@ std::unique_ptr<net::test_server::HttpResponse> HandleRequest(
   [ChromeEarlGrey waitForWebStateContainingText:"/echo"];
   [ChromeEarlGrey
       waitForSufficientlyVisibleElementWithMatcher:AskGeminiChipMatcher()];
+}
+// Tests that the Ask Gemini chip appears even when the Reader Mode large
+// entrypoint is enabled.
+- (void)testAskGeminiChipAppearsWithReaderModeLargeEntrypoint {
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/echo")];
+  [ChromeEarlGrey waitForWebStateContainingText:"/echo"];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:AskGeminiChipMatcher()];
+  [[EarlGrey
+      selectElementWithMatcher:grey_accessibilityLabel(l10n_util::GetNSString(
+                                   IDS_IOS_ASK_GEMINI_CHIP_CUE_LABEL))]
+      assertWithMatcher:grey_sufficientlyVisible()];
 }
 
 @end

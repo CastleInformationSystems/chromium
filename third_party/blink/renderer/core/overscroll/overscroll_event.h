@@ -10,7 +10,9 @@
 
 namespace blink {
 
+class Element;
 class OverscrollEventInit;
+
 class OverscrollEvent final : public Event {
   DEFINE_WRAPPERTYPEINFO();
 
@@ -28,10 +30,13 @@ class OverscrollEvent final : public Event {
 
   void Trace(Visitor*) const override;
 
-  Element* overscrollElement() const;
+  Element* overscrollTarget() const;
+
+  bool overscrolling() const;
 
  private:
-  Member<Element> overscroll_element_;
+  Member<Element> overscroll_target_;
+  bool overscrolling_;
 };
 
 }  // namespace blink

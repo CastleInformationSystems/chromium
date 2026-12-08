@@ -12,6 +12,11 @@ namespace switches {
 // involving a command line switch.
 const char kAllowPreCommitInput[] = "allow-pre-commit-input";
 
+// Minimum time interval (in milliseconds) at which async touchmove events
+// during scroll will be skipped during rAF signal when throttling is active.
+const char kAsyncTouchMoveThrottleTimeMs[] =
+    "async-touch-move-throttle-time-ms";
+
 // Set blink settings. Format is <name>[=<value],<name>[=<value>],...
 // The names are declared in Settings.json5. For boolean type, use "true",
 // "false", or omit '=<value>' part to set to true. For enum type, use the int
@@ -85,8 +90,16 @@ const char kEnableRGBA4444Textures[] = "enable-rgba-4444-textures";
 const char kEnableRasterSideDarkModeForImages[] =
     "enable-raster-side-dark-mode-for-images";
 
-// Enables WebGL rendering into a scanout buffer for overlay support.
-const char kEnableWebGLImageChromium[] = "enable-webgl-image-chromium";
+#if BUILDFLAG(IS_CHROMEOS)
+// Enables placing WebGL textures into overlays and giving them low-latency
+// usages. Restricted to ChromeOS, where this functionality is enabled on a
+// per-board basis. NOTE: The value for the switch name should not be renamed
+// for historical reasons (i.e., doing so would require updating this as well
+// and coordinating rollout:
+// https://source.chromium.org/chromiumos/chromiumos/codesearch/+/main:src/platform2/login_manager/chromium_command_builder.cc;drc=ed9561e7ab8a71fe4a9d9946cea99df8ebfc9449;l=558).
+const char kEnableOverlaysAndLowLatencyUsageForWebGL[] =
+    "enable-webgl-image-chromium";
+#endif
 
 // Enable rasterizer that writes directly to GPU memory associated with tiles.
 const char kEnableZeroCopy[] = "enable-zero-copy";
@@ -173,12 +186,19 @@ const char kJavaScriptFlags[] = "js-flags";
 const char kWebAudioBypassOutputBufferingOptOut[] =
     "web-audio-bypass-output-buffering-opt-out";
 
-// Override mechanism for ReduceAcceptLanguage. This feature is typically
-// controlled by base features, but requires an enterprise policy override.
-const char kDisableReduceAcceptLanguage[] = "disable-reduce-accept-language";
+const char kDisableBackForwardCacheForWebSockets[] =
+    "disable-back-forward-cache-for-web-sockets";
 
 // A switch that controls XSLT availability via enterprise policy.
 const char kXSLTEnabledPolicy[] = "xslt-enabled-policy";
+
+// A switch that controls RestrictBackgroundFetchFromServiceWorker availability
+// via enterprise policy.
+const char kRestrictBackgroundFetchFromServiceWorker[] =
+    "restrict-background-fetch-from-service-worker";
+
+// A switch passed to renderer processes hosting Top Chrome WebUI.
+const char kTopChromeWebUI[] = "top-chrome-webui";
 
 }  // namespace switches
 }  // namespace blink

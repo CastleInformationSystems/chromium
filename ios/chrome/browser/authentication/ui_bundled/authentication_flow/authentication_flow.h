@@ -7,9 +7,7 @@
 
 #import <UIKit/UIKit.h>
 
-#import "components/policy/core/browser/signin/profile_separation_policies.h"
 #import "components/signin/public/base/signin_metrics.h"
-#import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_performer_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/signin/model/constants.h"
@@ -68,6 +66,16 @@ class Browser;
 
 // Sign-in access point.
 @property(nonatomic, assign, readonly) signin_metrics::AccessPoint accessPoint;
+
+// Whether the user can authenticate even if the identity needs a reauth.
+// Defaults to NO.
+@property(nonatomic, assign) BOOL skipReauthIfNeeded;
+
+// A block called if the successful authentication flow would cause a profile
+// switch in order to get the user to decide whether they want this switch to
+// occur or not.
+@property(nonatomic, copy)
+    SigninChangeProfileConfirmationBlock confirmChangeProfile;
 
 @end
 

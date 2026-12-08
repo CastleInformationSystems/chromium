@@ -13,6 +13,7 @@
 #include "base/android/scoped_java_ref.h"
 #include "base/containers/circular_deque.h"
 #include "base/files/file_path.h"
+#include "base/gtest_prod_util.h"
 #include "base/no_destructor.h"
 #include "base/thread_annotations.h"
 #include "base/threading/thread.h"
@@ -127,20 +128,14 @@ class CookieManager {
   void SetWorkaroundHttpSecureCookiesForTesting(JNIEnv* env, bool allow);
   void SetShouldAcceptCookies(JNIEnv* env, bool accept);
   bool GetShouldAcceptCookies(JNIEnv* env);
-  void SetCookie(JNIEnv* env,
-                 const base::android::JavaRef<jstring>& url,
+  void SetCookie(const std::string& url,
                  const std::string& value,
                  base::OnceCallback<void(bool)> callback);
-  void SetCookieSync(JNIEnv* env,
-                     const base::android::JavaRef<jstring>& url,
-                     const std::string& value);
+  void SetCookieSync(const std::string& url, const std::string& value);
 
-  std::string GetCookie(JNIEnv* env,
-                        const base::android::JavaRef<jstring>& url);
+  std::string GetCookie(const std::string& url);
 
-  base::android::ScopedJavaLocalRef<jobjectArray> GetCookieInfo(
-      JNIEnv* env,
-      const base::android::JavaRef<jstring>& url);
+  std::vector<std::string> GetCookieInfo(const std::string& url);
 
   void RemoveAllCookies(JNIEnv* env, base::OnceCallback<void(bool)> callback);
   void RemoveSessionCookies(JNIEnv* env,
@@ -171,6 +166,9 @@ class CookieManager {
   }
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(CookieManagerTest,
+                           DeferredProvisionalStoreCloseInInvokeQueue);
+
   // Returns the CookieStore, creating it if necessary. This must only be called
   // on the CookieStore TaskRunner.
   net::CookieStore* GetCookieStore();
@@ -259,7 +257,6 @@ class CookieManager {
   void SetAllowFileSchemeCookiesCompleted(base::OnceClosure complete,
                                           bool allow,
                                           bool can_change_schemes);
-  void MigrateCookieStorePath();
 
   // The client hint cache should be cleared if cookies are cleared, but if
   // cookies are cleared before the browser starts we need a way flag the

@@ -31,6 +31,7 @@ class CORE_EXPORT ImageResourceInfo : public GarbageCollectedMixin {
  public:
   ~ImageResourceInfo() = default;
   virtual const KURL& Url() const = 0;
+  virtual bool IsAutomaticUpgrade() const = 0;
   virtual base::TimeTicks LoadResponseEnd() const = 0;
   virtual base::TimeTicks LoadStart() const = 0;
   virtual base::TimeTicks LoadEnd() const = 0;
@@ -41,7 +42,7 @@ class CORE_EXPORT ImageResourceInfo : public GarbageCollectedMixin {
     kHasMultipleSecurityOrigin,
     kHasSingleSecurityOrigin
   };
-  virtual bool IsAccessAllowed(
+  virtual bool IsCorsSameOrigin(
       DoesCurrentFrameHaveSingleSecurityOrigin) const = 0;
   virtual std::optional<ResourceError> GetResourceError() const = 0;
 

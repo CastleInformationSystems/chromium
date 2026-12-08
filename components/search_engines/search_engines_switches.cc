@@ -4,6 +4,7 @@
 
 #include "components/search_engines/search_engines_switches.h"
 
+#include "base/check.h"
 #include "base/feature_list.h"
 
 namespace switches {
@@ -26,19 +27,41 @@ const char kDisableSearchEngineChoiceScreen[] =
 const char kForceSearchEngineChoiceScreen[] =
     "force-search-engine-choice-screen";
 
+const char kQuickenSiteSearchExpiryForTesting[] =
+    "quicken-site-search-expiry-for-testing";
+
+BASE_FEATURE(kIgnoreSearchProviderOverrides, base::FEATURE_ENABLED_BY_DEFAULT);
+
+bool IsInvalidateSearchEngineChoiceOnDeviceRestoreDetectionEnabled() {
+#if BUILDFLAG(IS_IOS)
+  return true;
+#else
+  return base::FeatureList::IsEnabled(
+      kInvalidateSearchEngineChoiceOnDeviceRestoreDetection);
+#endif
+}
+
+bool IsInvalidateChoiceOnRestoreRetroactive() {
+  CHECK(IsInvalidateSearchEngineChoiceOnDeviceRestoreDetectionEnabled());
+#if BUILDFLAG(IS_IOS)
+  return true;
+#else
+  return kInvalidateChoiceOnRestoreIsRetroactive.Get();
+#endif
+}
+
+#if !BUILDFLAG(IS_IOS)
 // Invalidates old search engine choices when Chrome detects that it has been
 // transferred to a new device.
 BASE_FEATURE(kInvalidateSearchEngineChoiceOnDeviceRestoreDetection,
-#if BUILDFLAG(IS_IOS)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 const base::FeatureParam<bool> kInvalidateChoiceOnRestoreIsRetroactive{
     /*feature=*/&kInvalidateSearchEngineChoiceOnDeviceRestoreDetection,
-    /*name=*/"is_retroactive", /*default_value=*/false};
+    /*name=*/"is_retroactive",
+    /*default_value=*/false,
+};
+#endif  // !BUILDFLAG(IS_IOS)
 
 // Use an explicit "NO_REPROMPT" value as default to avoid reprompting users
 // who saw the choice screen in M121.
@@ -48,10 +71,6 @@ const base::FeatureParam<std::string> kSearchEngineChoiceTriggerRepromptParams{
     &kSearchEngineChoiceTriggerReprompt,
     /*name=*/"reprompt",
     /*default_value=*/kSearchEngineChoiceNoRepromptString};
-
-
-BASE_FEATURE(kWipeChoicePrefsOnMissingDefaultSearchEngine,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPrefetchParameterFix, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -66,8 +85,26 @@ BASE_FEATURE(kResetTamperedDefaultSearchEngine,
 
 BASE_FEATURE(kClankDefaultSearchApi, base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kKwdbRefreshDebugging, base::FEATURE_DISABLED_BY_DEFAULT);
+
 #if !BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kSearchSettingsUpdate, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+BASE_FEATURE(kSearchSettingsUpdateV2, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kChoiceEngineStatusReporting, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kChromeSearchOnlyClayScope, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_WIN)
+// When enabled, will reject encrypted keyword table hashes that are weakly
+// encrypted.
+BASE_FEATURE(kRejectWeakKeywordHashes, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace switches

@@ -5,10 +5,11 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_OMNIBOX_OMNIBOX_POPUP_WEBUI_CONTENT_H_
 #define CHROME_BROWSER_UI_VIEWS_OMNIBOX_OMNIBOX_POPUP_WEBUI_CONTENT_H_
 
+#include <memory>
+
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.h"
-#include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
 #include "chrome/browser/ui/webui/top_chrome/webui_contents_wrapper.h"
 #include "content/public/browser/render_frame_host.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -19,8 +20,9 @@
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
 
-class LocationBarView;
-class OmniboxPopupPresenterBase;
+class LocationBar;
+class OmniboxPopupContentDelegate;
+class OmniboxPopupContentSizer;
 class OmniboxPopupHandler;
 
 // The content WebView for the popup of a WebUI Omnibox.
@@ -29,11 +31,28 @@ class OmniboxPopupWebUIContent : public OmniboxPopupWebUIBaseContent {
 
  public:
   OmniboxPopupWebUIContent() = delete;
-  OmniboxPopupWebUIContent(OmniboxPopupPresenterBase* presenter,
-                           LocationBarView* location_bar_view,
+  // Subclasses pass false for `set_content_url` and call `SetContentURL()`
+  // themselves. Loading here would build a WebContents before their overrides
+  // (e.g. `EscClosesUI()`) are in place, only for their own load to replace it.
+  OmniboxPopupWebUIContent(OmniboxPopupContentDelegate* content_delegate,
+                           OmniboxPopupContentSizer* sizer,
+                           OmniboxPopupContentConfig config,
+                           LocationBar* location_bar,
                            OmniboxController* controller,
                            bool include_location_bar_cutout,
-                           bool wants_focus);
+                           bool wants_focus,
+                           bool set_content_url);
+  // `contents` is a WebContents to adopt, or null; see
+  // `OmniboxPopupWebUIBaseContent`.
+  OmniboxPopupWebUIContent(OmniboxPopupContentDelegate* content_delegate,
+                           OmniboxPopupContentSizer* sizer,
+                           OmniboxPopupContentConfig config,
+                           LocationBar* location_bar,
+                           OmniboxController* controller,
+                           bool include_location_bar_cutout,
+                           bool wants_focus,
+                           bool set_content_url,
+                           std::unique_ptr<ContentsWrapper> contents);
   OmniboxPopupWebUIContent(const OmniboxPopupWebUIContent&) = delete;
   OmniboxPopupWebUIContent& operator=(const OmniboxPopupWebUIContent&) = delete;
   ~OmniboxPopupWebUIContent() override;
@@ -51,14 +70,15 @@ class OmniboxPopupWebUIContent : public OmniboxPopupWebUIBaseContent {
 
   // OmniboxPopupWebUIBaseContent:
   void Clear() override;
+  void OnContextMenuClosed() override;
+
+  // Returns the WebUI Omnibox Handler. Can return null.
+  OmniboxPopupHandler* popup_handler();
 
  protected:
   std::string_view GetMetricPrefix() const override;
 
  private:
-  // Returns the WebUI Omnibox Handler. Can return null.
-  OmniboxPopupHandler* popup_handler();
-
   // Indicate whether this WebUI content wants to receive activation and focus.
   bool wants_focus_ = false;
 

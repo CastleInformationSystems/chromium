@@ -103,8 +103,15 @@
       [ "Ticket number" ],
       [ "Confirmation code" ]
     ],
-    "import constraints": [],
-    "merge constraints": [],
+    "import constraints": [
+      [ "Flight number", "Departure date" ],
+      [ "Ticket number", "Departure date" ],
+      [ "Confirmation code", "Departure date" ]
+    ],
+    "merge constraints": [
+      [ "Confirmation code" ],
+      [ "Ticket number" ]
+    ],
     "strike keys": [],
     "disambiguation order": [ "Departure airport", "Arrival airport", "Departure date", "Passenger name", "Flight number" ],
     "experiment feature": "AutofillAiWalletFlightReservation",
@@ -112,16 +119,41 @@
   },
   {
     "name": "Order",
-    "attributes": [ "Id", "Account", "Date", "Merchant name", "Merchant domain", "Product names", "Grand total" ],
+    "attributes": [ "Id", "Account", "Date", "Merchant name", "Merchant domain", "Product names" ],
     "obfuscated attributes": [],
     "required fields": [
       [ "Id" ]
     ],
-    "import constraints": [],
-    "merge constraints": [],
+    "import constraints": [
+      [ "Id", "Merchant name", "Date" ],
+      [ "Id", "Merchant domain", "Date" ],
+      [ "Id", "Product names", "Date" ]
+    ],
+    "merge constraints": [
+      [ "Id" ]
+    ],
     "strike keys": [],
-    "disambiguation order": [ "Merchant name", "Date", "Grand total" ],
-    "experiment feature": "AutofillUseAccessibilityAnnotator",
+    "disambiguation order": [ "Merchant name", "Product names", "Date" ],
+    "experiment feature": "AutofillAiOrder",
+    "read only": true
+  },
+  {
+    "name": "Shipment",
+    "attributes": [ "Tracking number", "Delivery zip code", "Carrier name", "Carrier domain", "Shipped date", "Merchant name", "Product names"],
+    "obfuscated attributes": [],
+    "required fields": [
+      [ "Tracking number" ]
+    ],
+    "import constraints": [
+      [ "Tracking number", "Merchant name", "Shipped date" ],
+      [ "Tracking number", "Product names", "Shipped date" ]
+    ],
+    "merge constraints": [
+      [ "Tracking number" ]
+    ],
+    "strike keys": [],
+    "disambiguation order": [ "Merchant name", "Product names" ],
+    "experiment feature": "AutofillAiShipment",
     "read only": true
   }
 ]

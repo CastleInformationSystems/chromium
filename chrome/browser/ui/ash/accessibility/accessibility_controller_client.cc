@@ -7,8 +7,8 @@
 #include "ash/accessibility/accessibility_controller.h"
 #include "ash/public/cpp/accessibility_controller_enums.h"
 #include "ash/wm/desks/templates/saved_desk_util.h"
+#include "base/i18n/language_tag.h"
 #include "chrome/browser/ash/accessibility/accessibility_manager.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/aura/accessibility/automation_manager_aura.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/audio/sounds.h"
@@ -20,9 +20,7 @@ namespace {
 
 using ::ash::AccessibilityManager;
 
-void SetAutomationManagerEnabled(content::BrowserContext* context,
-                                 bool enabled) {
-  DCHECK(context);
+void SetAutomationManagerEnabled(bool enabled) {
   AutomationManagerAura* manager = AutomationManagerAura::GetInstance();
   if (enabled) {
     manager->Enable();
@@ -43,11 +41,6 @@ AccessibilityControllerClient::~AccessibilityControllerClient() {
 
 void AccessibilityControllerClient::TriggerAccessibilityAlert(
     ash::AccessibilityAlert alert) {
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  if (!profile) {
-    return;
-  }
-
   int msg = 0;
   switch (alert) {
     case ash::AccessibilityAlert::CAPS_ON:
@@ -59,7 +52,7 @@ void AccessibilityControllerClient::TriggerAccessibilityAlert(
     case ash::AccessibilityAlert::SCREEN_ON:
       // Enable automation manager when alert is screen-on, as it is
       // previously disabled by alert screen-off.
-      SetAutomationManagerEnabled(profile, true);
+      SetAutomationManagerEnabled(true);
       msg = IDS_A11Y_ALERT_SCREEN_ON;
       break;
     case ash::AccessibilityAlert::SCREEN_OFF:
@@ -114,18 +107,13 @@ void AccessibilityControllerClient::TriggerAccessibilityAlert(
     // After handling the alert, if the alert is screen-off, we should
     // disable automation manager to handle any following a11y events.
     if (alert == ash::AccessibilityAlert::SCREEN_OFF) {
-      SetAutomationManagerEnabled(profile, false);
+      SetAutomationManagerEnabled(false);
     }
   }
 }
 
 void AccessibilityControllerClient::TriggerAccessibilityAlertWithMessage(
     const std::string& message) {
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  if (!profile) {
-    return;
-  }
-
   AutomationManagerAura::GetInstance()->HandleAlert(message);
 }
 
@@ -150,6 +138,14 @@ bool AccessibilityControllerClient::ToggleDictation() {
 
 void AccessibilityControllerClient::SilenceSpokenFeedback() {
   content::TtsController::GetInstance()->Stop();
+}
+
+void AccessibilityControllerClient::OnTwoFingerTouchStart() {
+  AccessibilityManager::Get()->OnTwoFingerTouchStart();
+}
+
+void AccessibilityControllerClient::OnTwoFingerTouchStop() {
+  AccessibilityManager::Get()->OnTwoFingerTouchStop();
 }
 
 bool AccessibilityControllerClient::ShouldToggleSpokenFeedbackViaTouch() const {
@@ -192,8 +188,8 @@ void AccessibilityControllerClient::SetA11yOverrideWindow(
       a11y_override_window);
 }
 
-std::string AccessibilityControllerClient::GetDictationDefaultLocale(
-    bool new_user) {
+base::i18n::LanguageTag
+AccessibilityControllerClient::GetDictationDefaultLocale(bool new_user) {
   return AccessibilityManager::Get()->GetDictationDefaultLocale(new_user);
 }
 
@@ -201,4 +197,15 @@ void AccessibilityControllerClient::SendFaceGazeDisableDialogResultToSettings(
     bool accepted) {
   AccessibilityManager::Get()->SendFaceGazeDisableDialogResultToSettings(
       accepted);
+}
+
+void AccessibilityControllerClient::OnHoverTextPointUpdated(
+    const gfx::Point& point_in_screen,
+    ash::HoverTextPointerType pointer_type) {
+  // TODO(b/568813139): Wire to AccessibilityManager.
+}
+
+void AccessibilityControllerClient::OnHoverTextKeyEvent(bool is_active,
+                                                        bool stop_speech) {
+  // TODO(b/568813139): Wire to AccessibilityManager.
 }

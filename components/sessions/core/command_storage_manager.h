@@ -16,7 +16,11 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/metrics/field_trial_params.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
+#include "components/os_crypt/async/common/encryptor.h"
+#include "components/sessions/core/command_storage_read_status.h"
 #include "components/sessions/core/sessions_export.h"
 
 namespace base {
@@ -36,12 +40,12 @@ class CommandStorageBackend;
 // and processed after a delay.
 class SESSIONS_EXPORT CommandStorageManager {
  public:
-  // The bool parameter indicates whether there was an error reading the file.
-  // If there was an error, the vector contains the set of commands up to the
-  // error.
+  // The status parameter describes how the read went. If it indicates an error
+  // (see IsCommandStorageReadError()), the vector contains the set of commands
+  // up to the error.
   using GetCommandsCallback =
       base::OnceCallback<void(std::vector<std::unique_ptr<SessionCommand>>,
-                              bool)>;
+                              CommandStorageReadStatus)>;
 
   // Identifies the type of session service this is. This is used by the
   // backend to determine the name of the files.
@@ -55,7 +59,8 @@ class SESSIONS_EXPORT CommandStorageManager {
       SessionType type,
       const base::FilePath& path,
       CommandStorageManagerDelegate* delegate,
-      scoped_refptr<base::SequencedTaskRunner> backend_task_runner = nullptr);
+      os_crypt_async::OSCryptAsync* os_crypt_async,
+      scoped_refptr<base::SequencedTaskRunner> backend_task_runner);
   CommandStorageManager(const CommandStorageManager&) = delete;
   CommandStorageManager& operator=(const CommandStorageManager&) = delete;
   virtual ~CommandStorageManager();
@@ -129,16 +134,52 @@ class SESSIONS_EXPORT CommandStorageManager {
   base::Value ToDebugValue() const;
 #endif  // DCHECK_IS_ON()
 
+  base::FilePath GetBackendDirectoryForTesting(bool is_encrypted);
+
  private:
   friend class CommandStorageManagerTestHelper;
-
-  CommandStorageBackend* backend() { return backend_.get(); }
 
   // Called by the backend if writing to the file failed.
   void OnErrorWritingToFile();
 
-  // The backend object which reads and saves commands.
+  // Returns true if cleartext files should be written.
+  bool ShouldWriteCleartextFiles() const;
+
+  // Returns true if encrypted files should be written.
+  bool ShouldWriteEncryptedFiles() const;
+
+  // Called when an Encryptor is ready to be used.  start_time is the time when
+  // os_crypt_async->GetInstance() was called.
+  void OnEncryptorReady(base::TimeTicks start_time,
+                        scoped_refptr<os_crypt_async::Encryptor> encryptor);
+
+  // Writes `commands` to `encrypted_backend_`, or queues the write if the
+  // encryptor is not ready yet. `truncate` resets the file before writing, and
+  // `error_callback` is run if the write fails.
+  void AppendCommandsToEncryptedBackend(
+      std::vector<std::unique_ptr<SessionCommand>> commands,
+      bool truncate,
+      base::OnceClosure error_callback);
+
+  const base::FilePath file_path_;
+  const SessionType session_type_;
+
+  // TaskRunner all backend tasks are run on. This is a SequencedTaskRunner as
+  // all tasks *must* be processed in the order they are scheduled.
+  scoped_refptr<base::SequencedTaskRunner> backend_task_runner_;
+
+  // A backend which reads and saves commands in cleartext.
+  // TODO(crbug.com/479420496): Remove this backend once transition to
+  // `encrypted_backend_` is complete.
   scoped_refptr<CommandStorageBackend> backend_;
+
+  // A backend that stores commands in encrypted form.
+  // This backend will eventually replace the cleartext |backend_|; the launch
+  // is being tracked in crbug.com/479420496.
+  scoped_refptr<CommandStorageBackend> encrypted_backend_;
+
+  // Pending operations waiting for `encrypted_backend_` initialization.
+  std::vector<base::OnceClosure> pending_encrypted_ops_;
 
   // Commands we need to send over to the backend.
   std::vector<std::unique_ptr<SessionCommand>> pending_commands_;
@@ -151,10 +192,6 @@ class SESSIONS_EXPORT CommandStorageManager {
   int commands_since_reset_ = 0;
 
   raw_ptr<CommandStorageManagerDelegate> delegate_;
-
-  // TaskRunner all backend tasks are run on. This is a SequencedTaskRunner as
-  // all tasks *must* be processed in the order they are scheduled.
-  scoped_refptr<base::SequencedTaskRunner> backend_task_runner_;
 
 #if DCHECK_IS_ON()
   // Used to store debug log entries for this command manager.

@@ -17,22 +17,25 @@
 #import "base/task/sequenced_task_runner.h"
 #import "base/time/time.h"
 #import "base/unguessable_token.h"
-#import "build/branding_buildflags.h"
+#import "components/lens/lens_features.h"
+#import "ios/chrome/browser/composebox/public/composebox_attachment_option.h"
 #import "ios/chrome/browser/composebox/public/composebox_constants.h"
+#import "ios/chrome/browser/composebox/public/composebox_input_item_source.h"
 #import "ios/chrome/browser/composebox/public/composebox_input_plate_controls.h"
-#import "ios/chrome/browser/composebox/public/composebox_model_option.h"
 #import "ios/chrome/browser/composebox/public/composebox_theme.h"
 #import "ios/chrome/browser/composebox/public/features.h"
+#import "ios/chrome/browser/composebox/shared/metrics/composebox_metrics_recorder.h"
+#import "ios/chrome/browser/composebox/shared/ui/composebox_snackbar_presenter.h"
+#import "ios/chrome/browser/composebox/shared/ui/composebox_ui_constants.h"
 #import "ios/chrome/browser/composebox/ui/composebox_animation_context.h"
+#import "ios/chrome/browser/composebox/ui/composebox_favicons_accordion_view.h"
 #import "ios/chrome/browser/composebox/ui/composebox_input_item.h"
 #import "ios/chrome/browser/composebox/ui/composebox_input_item_cell.h"
 #import "ios/chrome/browser/composebox/ui/composebox_input_item_view.h"
 #import "ios/chrome/browser/composebox/ui/composebox_input_plate_mutator.h"
 #import "ios/chrome/browser/composebox/ui/composebox_input_plate_view_controller_delegate.h"
-#import "ios/chrome/browser/composebox/ui/composebox_metrics_recorder.h"
-#import "ios/chrome/browser/composebox/ui/composebox_server_strings.h"
-#import "ios/chrome/browser/composebox/ui/composebox_snackbar_presenter.h"
-#import "ios/chrome/browser/composebox/ui/composebox_ui_constants.h"
+#import "ios/chrome/browser/composebox/ui/composebox_ui_config.h"
+#import "ios/chrome/browser/composebox/ui/composebox_ui_input_state.h"
 #import "ios/chrome/browser/drag_and_drop/model/drag_item_util.h"
 #import "ios/chrome/browser/omnibox/ui/omnibox_text_input.h"
 #import "ios/chrome/browser/omnibox/ui/text_field_view_containing.h"
@@ -52,30 +55,6 @@
 
 namespace {
 
-// The types of strings that can be shown in the interface.
-enum class InputPlateString {
-  kAIM,
-  kImageGeneration,
-  kCanvas,
-  kDeepSearch,
-  kRegularModel,
-  kAutoModel,
-  kThinkingModel,
-  kThinkingModelNoGenUI,
-  kToolsSection,
-  kModelsSection,
-};
-
-// The types of strings that can be shown in the interface.
-enum class InputPlateStringType {
-  // A menu label string.
-  kMenuLabel,
-  // A chip label string.
-  kChipLabel,
-  // A hint text.
-  kHintText,
-};
-
 /// The reuse identifier for the input item cells in the carousel.
 NSString* const kItemCellReuseIdentifier = @"ComposeboxInputItemCell";
 /// The identifier for the main section of the collection view.
@@ -89,10 +68,9 @@ const CGFloat kInputPlateShadowRadius = 20.0f;
 const CGFloat kCarouselItemSpacing = 6.0f;
 /// The height of the carousel view.
 const CGFloat kCarouselHeight = 44.0f;
-/// The height of the AIM mode button.
-const CGFloat kAIMButtonHeight = 36.0f;
-/// The corner radius of the favicon in attach current tab action.
-const CGFloat kAttachCurrentTabIconRadius = 2.0f;
+/// The size of the AIM mode button.
+const CGFloat kAIMButtonSize = 36.0f;
+const CGFloat kCobrowsePlusButtonWidth = 48.0f;
 /// The width of the AIM mode button.
 const CGFloat kAIMButtonBaseWidth = 108.0f;
 const CGFloat kXButtonWidthInButton = 14.0;
@@ -110,7 +88,8 @@ const CGFloat kInputPlateStackViewSpacing = 6.0f;
 /// top edge when scrolling (crbug.com/464259064).
 const CGFloat kInputPlateStackViewVerticalPadding = 0.0f;
 /// The top padding with the expanded input plate when there are attachments.
-const CGFloat kInputPlateStackViewExpandedWithAttachmentsTopPadding = 10.0f;
+const CGFloat kInputPlateAttachmentsPadding = 10.0f;
+const CGFloat kInputPlateCobrowseAttachmentsPadding = 12.0f;
 /// The bottom padding with the expanded input plate when AIM is available.
 const CGFloat kInputPlateStackViewExpandedBottomPadding = 10.0f;
 /// The horizontal padding for the input plate stack view.
@@ -120,19 +99,10 @@ const NSDirectionalEdgeInsets kInputPlateStackViewPadding = {.leading = 0.0f,
 /// toolbar).
 const NSDirectionalEdgeInsets kInputPlatePadding = {.leading = 8.0,
                                                     .trailing = 5.0};
+const NSDirectionalEdgeInsets kInputPlateCobrowsePadding = {.leading = 12.0,
+                                                            .trailing = 5.0};
 /// The spacing added after the Lens and Voice buttons in compact mode.
 const CGFloat kShortcutsTrailingPaddingCompact = 3.0f;
-/// The padding of the toolbar.
-///
-/// Note: While padding is offset to visually align the clear button's visual
-/// bounding box, all other UI elements maintain symmetrical centering.
-const UIEdgeInsets kToolbarPadding = {.left = kInputPlatePadding.leading,
-                                      .right = kInputPlatePadding.leading};
-/// The padding of the carousel. Same as
-/// `kInputPlateStackViewExpandedWithAttachmentsTopPadding` to keep symmetry.
-const UIEdgeInsets kCarouselPadding = {
-    .left = kInputPlateStackViewExpandedWithAttachmentsTopPadding,
-    .right = kInputPlateStackViewExpandedWithAttachmentsTopPadding};
 
 /// The font size for the AIM mode button title.
 const CGFloat kAIMButtonFontSize = 14.0f;
@@ -144,6 +114,7 @@ const CGFloat kGenericButtonWidth = 24.0f;
 const CGFloat kGenericButtonHeight = 32.0f;
 /// The dimension of the send button.
 const CGFloat kSendButtonDimension = 36.0f;
+const CGFloat kCobrowseSendButtonDimension = 48.0f;
 /// The dimension of the button stack view.
 const CGFloat kButtonStackViewDimension = 36.0f;
 /// Duration of a change in compact mode.
@@ -161,8 +132,25 @@ const CGFloat kCloseIndicatorSize = 12.0f;
 /// The index of the attachment section in the carousel.
 const NSInteger kCarouselAttachmentSectionIndex = 0;
 
+/// The corner radius for the plus button container.
+const CGFloat kPlusButtonContainerCornerRadius = 18.0f;
+/// The trailing padding between the container and the tabs accordion stack.
+const CGFloat kPlusButtonContainerTrailingPadding = 8.0f;
+/// The default symbol point size for tabs accordion fallback favicon.
+const CGFloat kAccordionDefaultSymbolPointSize = 24.0f;
+/// The duration for tab attachment animation.
+const NSTimeInterval kTabAttachmentAnimationDuration = 0.6;
+/// The delay for tab attachment animation.
+const NSTimeInterval kTabAttachmentAnimationDelay = 1.0;
+/// The relative duration for tab attachment fade-out keyframe.
+const double kTabAttachmentFadeOutRelativeDuration = 0.333;
+/// The relative duration for tab attachment slide keyframe.
+const double kTabAttachmentSlideRelativeDuration = 1.0;
+
 /// The image for the send button.
-UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
+UIImage* SendButtonImage(BOOL highlighted,
+                         ComposeboxTheme* theme,
+                         ComposeboxEntrypoint entrypoint) {
   NSArray<UIColor*>* palette = @[
     [theme sendButtonForegroundColorHighlighted:highlighted],
     [theme sendButtonBackgroundColorHighlighted:highlighted]
@@ -173,9 +161,13 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
                           weight:UIImageSymbolWeightLight
                            scale:UIImageSymbolScaleMedium];
 
-  return SymbolWithPalette(
-      DefaultSymbolWithConfiguration(kRightArrowCircleFillSymbol, config),
-      palette);
+  if (entrypoint == ComposeboxEntrypoint::kCobrowse) {
+    return SymbolWithPalette(
+        SymbolWithConfiguration(SymbolArrowUpCircleFill, config), palette);
+  } else {
+    return SymbolWithPalette(
+        SymbolWithConfiguration(SymbolRightArrowCircleFill, config), palette);
+  }
 }
 
 }  // namespace
@@ -230,6 +222,9 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   UIButton* _canvasButton;
   /// The button to toggle deep search mode.
   UIButton* _deepSearchButton;
+  /// The button to toggle PTM mode.
+  UIButton* _ptmButton;
+  UIView* _ptmButtonXIndicator;
   /// The button to attach the current tab.
   UIButton* _askAboutThisPageButton;
   /// The glow effect around the input plate container.
@@ -250,78 +245,76 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   UIView* _carouselContainer;
   /// Controls that should be visible.
   ComposeboxInputPlateControls _visibleControls;
-  /// The current model choice.
-  ComposeboxModelOption _modelOption;
-  /// Attach current tab action state.
-  BOOL _attachCurrentTabActionHidden;
-  /// Attach tabs actions state.
-  BOOL _attachTabActionsHidden;
-  BOOL _attachTabActionsDisabled;
-  /// Attach files action state.
-  BOOL _attachFileActionsHidden;
-  BOOL _attachFileActionsDisabled;
-  /// Create image action state.
-  BOOL _createImageActionsHidden;
-  BOOL _createImageActionsDisabled;
-  /// Canvas action state.
-  BOOL _canvasActionsDisabled;
-  BOOL _canvasActionsHidden;
-  /// Deep search action state.
-  BOOL _deepSearchActionsDisabled;
-  BOOL _deepSearchActionsHidden;
-  /// Camera action state.
-  BOOL _cameraActionsDisabled;
-  BOOL _cameraActionsHidden;
-  /// Gallery action state.
-  BOOL _galleryActionsDisabled;
-  BOOL _galleryActionsHidden;
-  /// The allowed and disabled models.
-  std::unordered_set<ComposeboxModelOption> _allowedModels;
-  std::unordered_set<ComposeboxModelOption> _disabledModels;
+  /// The UI input state.
+  ComposeboxUIInputState* _state;
   /// Container for the omnibox.
   UIView* _omniboxContainer;
 
   // The theme of the composebox.
   ComposeboxTheme* _theme;
+  // The entrypoint through which the composebox was invoked.
+  ComposeboxEntrypoint _entrypoint;
 
-  // The favicon for the current tab.
-  UIImage* _currentTabFavicon;
+  /// The stack view for the tabs accordion in Cobrowse context.
+  ComposeboxFaviconsAccordionView* _tabsAccordionStackView;
+
+  /// The container for the plus button and the accordion stack.
+  UIView* _plusButtonContainer;
+
+  /// The constraint for the leading edge of the tabs accordion.
+  NSLayoutConstraint* _tabsAccordionLeadingConstraint;
+
+  /// The constraint for the trailing edge of the tabs accordion when collapsed.
+  NSLayoutConstraint* _tabsAccordionTrailingConstraint;
+
+  /// The constraint pinning the container's trailing to the accordion.
+  NSLayoutConstraint* _containerTrailingToAccordionConstraint;
+
+  /// The constraint pinning the container's trailing to the plus button.
+  NSLayoutConstraint* _containerTrailingToPlusButtonConstraint;
+
+  /// Whether a tab attachment animation is pending completion of accordion
+  /// loading.
+  BOOL _pendingTabAttachmentAnimation;
+
+  /// All items attached to the composebox query context
+  /// (including media, files, and tab attachments). Serves as the single source
+  /// of truth for input plate attachments.
+  NSArray<ComposeboxInputItem*>* _currentItems;
 
   // Constraints for the dynamic padding of the input plate stack view.
   NSLayoutConstraint* _topPaddingConstraint;
   NSLayoutConstraint* _bottomPaddingConstraint;
 
-  /// Whether the image generation mode is enabled.
-  BOOL _imageGenerationEnabled;
-
-  /// Whether the canvas mode is enabled.
-  BOOL _canvasEnabled;
-
-  /// Whether the deep search is enabled.
-  BOOL _deepSearchEnabled;
-
-  /// Whether the model picker is allowed.
-  BOOL _modelPickerAllowed;
-
   /// Whether items are being dragged within the input plate view.
   BOOL _dragSessionWithinInputPlate;
 
-  /// The remaining capacity for attachments.
-  NSUInteger _remainingAttachmentCapacity;
+  /// Whether the input plate was presented.
+  BOOL _inputPlatePresented;
+  /// Caches the items list if set before viewDidLoad.
+  NSArray<ComposeboxInputItem*>* _cachedItems;
 
-  /// The server side strings for the input plate elements.
-  ComposeboxServerStrings* _serverStrings;
+  // Whether to trigger a glow effect on appear.
+  BOOL _glowOnAppear;
+
+  // Whether to force disable sending.
+  BOOL _disableSending;
+
+  // Whether a send is pending, i.e. held until attachments finish uploading.
+  BOOL _sendPending;
 }
 
 /// ComposeboxAnimationContext
 @synthesize inputPlateViewForAnimation = _inputPlateContainerView;
 @synthesize keyboardHeight = _keyboardHeight;
 
-- (instancetype)initWithTheme:(ComposeboxTheme*)theme {
+- (instancetype)initWithTheme:(ComposeboxTheme*)theme
+                   entrypoint:(ComposeboxEntrypoint)entrypoint {
   if ((self = [super initWithNibName:nil bundle:nil])) {
     _omniboxContainer = [[UIView alloc] init];
     _theme = theme;
-    _canvasActionsHidden = YES;
+    _entrypoint = entrypoint;
+    _state = [[ComposeboxUIInputState alloc] init];
   }
   return self;
 }
@@ -346,13 +339,21 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   _imageGenerationButton = [self createImageGenerationButton];
   _canvasButton = [self createCanvasButton];
   _deepSearchButton = [self createDeepSearchButton];
+  _ptmButton = [self createPTMButton];
   _askAboutThisPageButton = [self createAskAboutThisPageButton];
+  _plusButtonContainer = [self createPlusButtonContainer];
+  [self setupLargeContentViewer];
+
   [self updatePlusButtonItems];
   [self setupCarouselContainer];
+  if (_cachedItems.count > 0) {
+    [self setItems:_cachedItems];
+  }
 
   _inputPlateStackView =
       [[UIStackView alloc] initWithArrangedSubviews:@[ _omniboxContainer ]];
   _inputPlateStackView.translatesAutoresizingMaskIntoConstraints = NO;
+  _inputPlateStackView.insetsLayoutMarginsFromSafeArea = NO;
   [_inputPlateInternalContainerView addSubview:_inputPlateStackView];
 
   _bottomPaddingConstraint = [_inputPlateStackView.bottomAnchor
@@ -366,8 +367,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
   AddSameConstraintsToSidesWithInsets(
       _inputPlateStackView, _inputPlateInternalContainerView,
-      (LayoutSides::kLeading | LayoutSides::kTrailing),
-      kInputPlateStackViewPadding);
+      LayoutSides::kHorizontal, kInputPlateStackViewPadding);
 
   [self updateInputPlateStackViewAnimated:NO];
 
@@ -375,6 +375,14 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
                      withAction:@selector(userInterfaceStyleChanged)];
 
   [self.mutator requestUIRefresh];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+  [super viewDidAppear:animated];
+  if (!_inputPlatePresented) {
+    [self.delegate composeboxViewControllerDidCompleteInitialPresentation:self];
+    _inputPlatePresented = YES;
+  }
 }
 
 - (void)viewDidLayoutSubviews {
@@ -392,6 +400,59 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   [self updatePreferredContentSize];
 }
 
+- (void)performTabAttachmentAnimationIfNeeded {
+  if (_entrypoint != ComposeboxEntrypoint::kCobrowse || self.compact) {
+    return;
+  }
+
+  if (_tabsAccordionStackView.isLoading) {
+    _pendingTabAttachmentAnimation = YES;
+    return;
+  }
+
+  _pendingTabAttachmentAnimation = NO;
+
+  _plusButtonContainer.backgroundColor =
+      [UIColor colorNamed:kSecondaryBackgroundColor];
+
+  if (_tabsAccordionStackView.arrangedSubviews.count > 0) {
+    // Delay the slide animation asynchronously because UIView animation delays
+    // execute constraint updates synchronously at setup time.
+    __weak __typeof(self) weakSelf = self;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(^{
+          [weakSelf runTabAttachmentSlideAnimation];
+        }),
+        base::Seconds(kTabAttachmentAnimationDelay));
+  }
+}
+
+- (void)runTabAttachmentSlideAnimation {
+  __weak __typeof(self) weakSelf = self;
+  [UIView animateKeyframesWithDuration:kTabAttachmentAnimationDuration
+      delay:0.0
+      options:0
+      animations:^{
+        // Fades out the favicons.
+        [UIView addKeyframeWithRelativeStartTime:0.0
+                                relativeDuration:
+                                    kTabAttachmentFadeOutRelativeDuration
+                                      animations:^{
+                                        [weakSelf fadeOutTabsAccordion];
+                                      }];
+        // Slides the tabs accordion view.
+        [UIView
+            addKeyframeWithRelativeStartTime:0.0
+                            relativeDuration:kTabAttachmentSlideRelativeDuration
+                                  animations:^{
+                                    [weakSelf slideTabsAccordion];
+                                  }];
+      }
+      completion:^(BOOL finished) {
+        [weakSelf handleTabAttachmentAnimationCompletion];
+      }];
+}
+
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
   [[NSNotificationCenter defaultCenter]
@@ -404,6 +465,11 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
          selector:@selector(keyboardWillHide:)
              name:UIKeyboardWillHideNotification
            object:nil];
+
+  if (_glowOnAppear) {
+    [self triggerGlowEffect];
+    _glowOnAppear = NO;
+  }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -424,11 +490,17 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 - (void)setEditView:(UIView<TextFieldViewContaining>*)editView {
   _editView = editView;
   _editView.translatesAutoresizingMaskIntoConstraints = NO;
-  _editView.minimumHeight =
-      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET
-          ? kOmniboxIPadMinHeight
-          : kOmniboxMinHeight;
   _editView.accessibilityIdentifier = kComposeboxAccessibilityIdentifier;
+  [_editView setPlaceholderColor:_theme.inputPlatePlaceholderColor];
+
+  if (_entrypoint == ComposeboxEntrypoint::kCobrowse) {
+    _editView.minimumHeight = kOmniboxCobrowseMinHeight;
+  } else if (_theme.inputPlatePosition == ComposeboxInputPlatePosition::kiPad) {
+    _editView.minimumHeight = kOmniboxIPadMinHeight;
+  } else {
+    _editView.minimumHeight = kOmniboxMinHeight;
+  }
+
   [_omniboxContainer addSubview:_editView];
   [NSLayoutConstraint activateConstraints:@[
     [_editView.leadingAnchor
@@ -439,9 +511,40 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
                                     .trailingAnchor],
   ]];
   AddSameConstraintsToSides(_editView, _omniboxContainer,
-                            LayoutSides::kTop | LayoutSides::kBottom);
+                            LayoutSides::kVertical);
 
   [self.mutator requestUIRefresh];
+  [self updatePlaceholderText];
+}
+
+- (void)showMultimodalMenu {
+  [_plusButton performPrimaryAction];
+}
+
+- (void)dismissContextMenu {
+  [_plusButton.contextMenuInteraction dismissMenu];
+}
+
+- (void)updateTheme:(ComposeboxTheme*)theme {
+  _theme = theme;
+  _inputPlateContainerView.backgroundColor = _theme.inputPlateBackgroundColor;
+  [_editView setPlaceholderColor:_theme.inputPlatePlaceholderColor];
+  CGFloat cornerRadius =
+      _theme.inputPlatePosition == ComposeboxInputPlatePosition::kiPad
+          ? kInputPlateIpadCornerRadius
+          : kInputPlateCornerRadius;
+  _inputPlateContainerView.layer.cornerRadius = cornerRadius;
+  _inputPlateInternalContainerView.layer.cornerRadius = cornerRadius;
+  if (_entrypoint == ComposeboxEntrypoint::kCobrowse) {
+    _editView.minimumHeight = kOmniboxCobrowseMinHeight;
+  } else if (_theme.inputPlatePosition == ComposeboxInputPlatePosition::kiPad) {
+    _editView.minimumHeight = kOmniboxIPadMinHeight;
+  } else {
+    _editView.minimumHeight = kOmniboxMinHeight;
+  }
+  [self updateInputPlateStackViewPadding];
+  [self updateDepthShadowAppearance];
+  [self updateAIMButtonAppearance];
 }
 
 #pragma mark - ComposeboxInputItemCellDelegate
@@ -459,12 +562,41 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 #pragma mark - ComposeboxInputPlateConsumer
 
 - (void)setItems:(NSArray<ComposeboxInputItem*>*)items {
-  _carouselContainer.hidden = !items.count;
+  // Cache the items if called before `viewDidLoad` initializes `_dataSource`.
+  // They will be applied once the view loads.
+  if (!_dataSource) {
+    _cachedItems = [items copy];
+    return;
+  }
+  _cachedItems = nil;
+  _currentItems = items;
+
+  // `carouselItems` is the subset of items rendered in the collection view
+  // carousel. In `kCobrowse` mode, tab attachments are separated out and
+  // displayed in the tabs accordion view, while non-tab items (images, files,
+  // etc.) remain in the carousel.
+  NSArray<ComposeboxInputItem*>* carouselItems = items;
+  if (_entrypoint == ComposeboxEntrypoint::kCobrowse) {
+    _plusButtonContainer.backgroundColor =
+        [UIColor colorNamed:kSecondaryBackgroundColor];
+    // General media/file attachments shown in the horizontal carousel.
+    NSMutableArray<ComposeboxInputItem*>* nonTabs = [NSMutableArray array];
+    // Tab attachments (`kComposeboxInputItemTypeTab`) rendered separately
+    // in the favicons accordion view next to the plus button.
+    for (ComposeboxInputItem* item in items) {
+      if (item.type != ComposeboxInputItemType::kComposeboxInputItemTypeTab) {
+        [nonTabs addObject:item];
+      }
+    }
+    carouselItems = nonTabs;
+    [self rebuildTabsAccordion];
+  }
+  _carouselContainer.hidden = !carouselItems.count;
   [self updateInputPlateStackViewTopConstraint];
   NSDiffableDataSourceSnapshot<NSString*, ComposeboxInputItem*>* snapshot =
       [[NSDiffableDataSourceSnapshot alloc] init];
   [snapshot appendSectionsWithIdentifiers:@[ kMainSectionIdentifier ]];
-  [snapshot appendItemsWithIdentifiers:items];
+  [snapshot appendItemsWithIdentifiers:carouselItems];
   __weak __typeof__(self) weakSelf = self;
   [_dataSource applySnapshot:snapshot
         animatingDifferences:YES
@@ -478,10 +610,8 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
 - (void)updateState:(ComposeboxInputItemState)state
     forItemWithIdentifier:(const base::UnguessableToken&)identifier {
-  NSDiffableDataSourceSnapshot<NSString*, ComposeboxInputItem*>*
-      currentSnapshot = _dataSource.snapshot;
   ComposeboxInputItem* itemToUpdate;
-  for (ComposeboxInputItem* item in currentSnapshot.itemIdentifiers) {
+  for (ComposeboxInputItem* item in _currentItems) {
     if (item.identifier == identifier) {
       itemToUpdate = item;
       break;
@@ -493,6 +623,20 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   }
 
   itemToUpdate.state = state;
+
+  // In `kCobrowse` mode, tab items are managed in the separate tabs accordion
+  // view rather than the collection view carousel. Since they are not present
+  // in the diffable data source snapshot, we skip reconfiguring the snapshot.
+  if (itemToUpdate.type ==
+          ComposeboxInputItemType::kComposeboxInputItemTypeTab &&
+      _entrypoint == ComposeboxEntrypoint::kCobrowse) {
+    [self rebuildTabsAccordion];
+    [self updateSendButtonStateIfNeeded];
+    return;
+  }
+
+  NSDiffableDataSourceSnapshot<NSString*, ComposeboxInputItem*>*
+      currentSnapshot = _dataSource.snapshot;
   NSDiffableDataSourceSnapshot<NSString*, ComposeboxInputItem*>* newSnapshot =
       [currentSnapshot copy];
   [newSnapshot reconfigureItemsWithIdentifiers:@[ itemToUpdate ]];
@@ -505,38 +649,45 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 }
 
 - (void)updateSendButtonStateIfNeeded {
-  NSDiffableDataSourceSnapshot<NSString*, ComposeboxInputItem*>*
-      currentSnapshot = _dataSource.snapshot;
+  if (_disableSending || _sendPending) {
+    [self enableSendButton:NO];
+    return;
+  }
 
-  BOOL allLoaded = YES;
-  for (ComposeboxInputItem* item in currentSnapshot.itemIdentifiers) {
-    if (item.state != ComposeboxInputItemState::kLoaded) {
-      allLoaded = NO;
+  BOOL canSend = YES;
+  for (ComposeboxInputItem* item in _currentItems) {
+    if (item.state != ComposeboxInputItemState::kLoaded &&
+        item.state != ComposeboxInputItemState::kDeferred) {
+      canSend = NO;
       break;
     }
   }
 
-  [self enableSendButton:allLoaded];
+  [self enableSendButton:canSend];
 }
 
 - (void)enableSendButton:(BOOL)enableSending {
-  if (enableSending) {
-    _sendButton.alpha = 1;
-    _sendButton.enabled = YES;
-    [_editView forceDisableReturnKey:NO];
-    [_editView setAllowsReturnKeyWithEmptyText:YES];
-  } else {
-    _sendButton.alpha = kSendButtonDisabledOpacity;
-    _sendButton.enabled = NO;
-    [_editView forceDisableReturnKey:YES];
-    [_editView setAllowsReturnKeyWithEmptyText:NO];
-  }
+  _sendButton.enabled = enableSending;
+  // Keep the activity indicator of a pending send fully visible.
+  _sendButton.alpha =
+      (enableSending || _sendPending) ? 1 : kSendButtonDisabledOpacity;
+  BOOL isCobrowse = _entrypoint == ComposeboxEntrypoint::kCobrowse;
+  [self enableKeyboardSendButton:enableSending
+      allowsReturnKeyWithEmptyText:!isCobrowse];
+}
+
+// Enables the send button in the keyboard.
+- (void)enableKeyboardSendButton:(BOOL)enabled
+    allowsReturnKeyWithEmptyText:(BOOL)allowsReturnKeyWithEmptyText {
+  [_editView forceDisableReturnKey:!enabled];
+  [_editView setAllowsReturnKeyWithEmptyText:allowsReturnKeyWithEmptyText];
 }
 
 - (void)updateVisibleControls:(ComposeboxInputPlateControls)controls {
   using enum ComposeboxInputPlateControls;
   _visibleControls = controls;
   _plusButton.hidden = !(controls & kPlus);
+  _plusButtonContainer.hidden = _plusButton.hidden;
   _micButton.hidden = !(controls & kVoice);
   [self updateCameraButton];
 
@@ -549,6 +700,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   [self animateButton:_imageGenerationButton hidden:!(controls & kCreateImage)];
   [self animateButton:_canvasButton hidden:!(controls & kCanvas)];
   [self animateButton:_deepSearchButton hidden:!(controls & kDeepSearch)];
+  [self animateButton:_ptmButton hidden:!(controls & kPTM)];
   [self animateLeadingImageHidden:!(controls & kLeadingImage)];
 
   [self updateInputPlateStackViewPadding];
@@ -621,223 +773,54 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   [self updateInputPlateStackViewAnimated:YES];
 }
 
-- (void)setAIModeEnabled:(BOOL)enabled {
-  if (_AIModeEnabled == enabled) {
-    return;
+- (void)setUIInputState:(ComposeboxUIInputState*)state {
+  BOOL activeToolChanged = (_state.activeTool != state.activeTool);
+  BOOL uiConfigChanged = (_state.uiConfig != state.uiConfig);
+
+  _state = state;
+
+  // Trigger updates conditionally
+  if (activeToolChanged || uiConfigChanged) {
+    [self updatePlaceholderText];
   }
-  _AIModeEnabled = enabled;
-  [self updatePlaceholderText];
-  [self updateAIMButtonAppearance];
-  [self updatePlusButtonItems];
-  [self triggerGlowEffect];
-}
 
-- (void)setImageGenerationEnabled:(BOOL)enabled {
-  if (_imageGenerationEnabled == enabled) {
-    return;
+  if (activeToolChanged) {
+    [self updateAIMButtonAppearance];
+
+    // If the view is not yet shown, delay the glow effect.
+    if (self.view.window) {
+      [self triggerGlowEffect];
+    } else {
+      _glowOnAppear = YES;
+    }
   }
-  _imageGenerationEnabled = enabled;
-  [self updatePlaceholderText];
-  [self updatePlusButtonItems];
-  [self triggerGlowEffect];
-}
 
-// Enables usage of canvas mode.
-- (void)setCanvasEnabled:(BOOL)enabled {
-  if (_canvasEnabled == enabled) {
-    return;
+  if (uiConfigChanged) {
+    [self updateCreateImageTitle];
+    [self updatePTMButton:_ptmButton];
   }
-  _canvasEnabled = enabled;
-  [self updatePlaceholderText];
-  [self updatePlusButtonItems];
-  [self triggerGlowEffect];
-}
 
-- (void)setDeepSearchEnabled:(BOOL)enabled {
-  if (_deepSearchEnabled == enabled) {
-    return;
-  }
-  _deepSearchEnabled = enabled;
-  [self updatePlaceholderText];
+  // Always update menu items as it's safer and code is simpler.
   [self updatePlusButtonItems];
-  [self triggerGlowEffect];
-}
-
-- (void)allowModelPicker:(BOOL)allowed {
-  if (_modelPickerAllowed == allowed) {
-    return;
-  }
-  _modelPickerAllowed = allowed;
-  [self updatePlaceholderText];
-  [self updatePlusButtonItems];
-}
-
-- (void)setCurrentTabFavicon:(UIImage*)favicon {
-  _currentTabFavicon =
-      favicon ? ImageWithCornerRadius(favicon, kAttachCurrentTabIconRadius)
-              : nil;
-  [self updatePlusButtonItems];
-}
-
-- (void)hideAttachCurrentTabAction:(BOOL)hidden {
-  if (_attachCurrentTabActionHidden == hidden) {
-    return;
-  }
-  _attachCurrentTabActionHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-- (void)hideAttachTabActions:(BOOL)hidden {
-  if (_attachTabActionsHidden == hidden) {
-    return;
-  }
-  _attachTabActionsHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-- (void)disableAttachTabActions:(BOOL)disabled {
-  if (_attachTabActionsDisabled == disabled) {
-    return;
-  }
-  _attachTabActionsDisabled = disabled;
-  [self updatePlusButtonItems];
-}
-
-- (void)hideAttachFileActions:(BOOL)hidden {
-  if (_attachFileActionsHidden == hidden) {
-    return;
-  }
-  _attachFileActionsHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-- (void)disableAttachFileActions:(BOOL)disabled {
-  if (_attachFileActionsDisabled == disabled) {
-    return;
-  }
-  _attachFileActionsDisabled = disabled;
-  [self updatePlusButtonItems];
-}
-
-- (void)hideCreateImageActions:(BOOL)hidden {
-  if (_createImageActionsHidden == hidden) {
-    return;
-  }
-  _createImageActionsHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-- (void)disableCreateImageActions:(BOOL)disabled {
-  if (_createImageActionsDisabled == disabled) {
-    return;
-  }
-  _createImageActionsDisabled = disabled;
-  [self updatePlusButtonItems];
-}
-
-// Hides the canvas actions in the plus menu.
-- (void)hideCanvasActions:(BOOL)hidden {
-  if (_canvasActionsHidden == hidden) {
-    return;
-  }
-  _canvasActionsHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-// Hides the deep search actions in the plus menu.
-- (void)hideDeepSearchActions:(BOOL)hidden {
-  if (_deepSearchActionsHidden == hidden) {
-    return;
-  }
-  _deepSearchActionsHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-- (void)disableDeepSearchActions:(BOOL)disabled {
-  if (_deepSearchActionsDisabled == disabled) {
-    return;
-  }
-  _deepSearchActionsDisabled = disabled;
-  [self updatePlusButtonItems];
-}
-
-- (void)hideCameraActions:(BOOL)hidden {
-  if (_cameraActionsHidden == hidden) {
-    return;
-  }
-  _cameraActionsHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-- (void)disableCanvasActions:(BOOL)disabled {
-  if (_canvasActionsDisabled == disabled) {
-    return;
-  }
-  _canvasActionsDisabled = disabled;
-  [self updatePlusButtonItems];
-}
-
-- (void)disableCameraActions:(BOOL)disabled {
-  if (_cameraActionsDisabled == disabled) {
-    return;
-  }
-  _cameraActionsDisabled = disabled;
-  [self updatePlusButtonItems];
-}
-
-- (void)hideGalleryActions:(BOOL)hidden {
-  if (_galleryActionsHidden == hidden) {
-    return;
-  }
-  _galleryActionsHidden = hidden;
-  [self updatePlusButtonItems];
-}
-
-- (void)disableGalleryActions:(BOOL)disabled {
-  if (_galleryActionsDisabled == disabled) {
-    return;
-  }
-  _galleryActionsDisabled = disabled;
-  [self updatePlusButtonItems];
-}
-
-- (void)setAllowedModels:
-    (std::unordered_set<ComposeboxModelOption>)allowedModels {
-  if (_allowedModels == allowedModels) {
-    return;
-  }
-  _allowedModels = allowedModels;
-  [self updatePlusButtonItems];
-}
-
-- (void)setDisabledModels:
-    (std::unordered_set<ComposeboxModelOption>)disabledModels {
-  if (_disabledModels == disabledModels) {
-    return;
-  }
-  _disabledModels = disabledModels;
-  [self updatePlusButtonItems];
-}
-
-- (void)setServerStrings:(ComposeboxServerStrings*)serverStrings {
-  _serverStrings = serverStrings;
-  [self updatePlusButtonItems];
-  [self updatePlaceholderText];
-}
-
-- (void)setRemainingAttachmentCapacity:(NSUInteger)capacity {
-  _remainingAttachmentCapacity = capacity;
-}
-
-- (void)setModelOption:(ComposeboxModelOption)modelOption {
-  _modelOption = modelOption;
-  [self updatePlusButtonItems];
-  [self updateCreateImageTitle];
 }
 
 - (void)updatePreferredContentSizeForNewTextFieldHeight {
   // Trigger -viewDidLayoutSubviews that will call -updatePreferredContentSize.
   [_omniboxContainer layoutIfNeeded];
+}
+
+- (void)disableSending:(BOOL)disableSending {
+  _disableSending = disableSending;
+  [self updateSendButtonStateIfNeeded];
+}
+
+- (void)setSendPending:(BOOL)sendPending {
+  if (_sendPending == sendPending) {
+    return;
+  }
+  _sendPending = sendPending;
+  [_sendButton setNeedsUpdateConfiguration];
+  [self updateSendButtonStateIfNeeded];
 }
 
 #pragma mark - Actions
@@ -852,23 +835,40 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
 - (void)aimButtonTapped {
   [self.delegate
-      composeboxViewControllerDidTapAIMButton:self
-                             activationSource:AiModeActivationSource::
-                                                  kDedicatedButton];
+      composeboxViewController:self
+                    didTapTool:ComposeboxMode::kAIM
+              activationSource:AiModeActivationSource::kDedicatedButton];
 }
 
 - (void)imageGenerationButtonTapped {
-  [self.delegate composeboxViewControllerDidTapImageGenerationButton:self];
+  [self.delegate
+      composeboxViewController:self
+                    didTapTool:ComposeboxMode::kImageGeneration
+              activationSource:AiModeActivationSource::kDedicatedButton];
 }
 
 // Called when the canvas button in the input plate is tapped.
 - (void)canvasButtonTapped {
-  [self.delegate composeboxViewControllerDidTapCanvasButton:self];
+  [self.delegate
+      composeboxViewController:self
+                    didTapTool:ComposeboxMode::kCanvas
+              activationSource:AiModeActivationSource::kDedicatedButton];
 }
 
 // Called when the deep search button in the input plate is tapped.
 - (void)deepSearchButtonTapped {
-  [self.delegate composeboxViewControllerDidTapDeepSearchButton:self];
+  [self.delegate
+      composeboxViewController:self
+                    didTapTool:ComposeboxMode::kDeepSearch
+              activationSource:AiModeActivationSource::kDedicatedButton];
+}
+
+// Called when the PTM button in the input plate is tapped.
+- (void)ptmButtonTapped {
+  [self.delegate
+      composeboxViewController:self
+                    didTapTool:ComposeboxMode::kPTM
+              activationSource:AiModeActivationSource::kDedicatedButton];
 }
 
 // Called when the Ask about this page button in the input plate is tapped.
@@ -876,33 +876,37 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   [self.mutator attachCurrentTabContent];
 }
 
-- (void)plusButtonTouchDown {
-  [self.delegate composeboxViewControllerMayShowGalleryPicker:self];
-}
-
 - (void)plusButtonDidOpenMenu {
+  using enum ComposeboxAttachmentOption;
   std::vector<FuseboxAttachmentButtonType> visibleButtons;
-  if (!_attachCurrentTabActionHidden) {
+  if (![_state isAttachmentHidden:kCurrentTab]) {
     visibleButtons.push_back(FuseboxAttachmentButtonType::kCurrentTab);
   }
-  if (!_attachTabActionsHidden) {
+  if (![_state isAttachmentHidden:kTab]) {
     visibleButtons.push_back(FuseboxAttachmentButtonType::kTabPicker);
   }
-  if (!_cameraActionsHidden) {
+  if (![_state isAttachmentHidden:kCamera]) {
     visibleButtons.push_back(FuseboxAttachmentButtonType::kCamera);
   }
-  if (!_galleryActionsHidden) {
+  if (![_state isAttachmentHidden:kGallery]) {
     visibleButtons.push_back(FuseboxAttachmentButtonType::kGallery);
   }
-  if (!_attachFileActionsHidden) {
+  if (![_state isAttachmentHidden:kFile]) {
     visibleButtons.push_back(FuseboxAttachmentButtonType::kFiles);
   }
-  [self.metricsRecorder
-      recordAttachmentsMenuOpenedWithVisibleButtons:visibleButtons];
+  [self.delegate composeboxViewController:self
+      didOpenPlusMenuWithVisibleInternalButtons:visibleButtons
+                                   uiInputState:_state];
 }
 
 - (void)micButtonTapped {
   [self.delegate composeboxViewController:self didTapMicButton:_micButton];
+}
+
+- (void)plusButtonTapped {
+  [self.delegate composeboxViewControllerDidTapPlusButton:self
+                                         withUIInputState:_state
+                                                   button:_plusButton];
 }
 
 - (void)visualSearchButtonTapped {
@@ -959,12 +963,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   ComposeboxInputItem* item =
       [_dataSource itemIdentifierForIndexPath:indexPath];
 
-  if (!item ||
-      item.type == ComposeboxInputItemType::kComposeboxInputItemTypeImage) {
-    return composeboxAttachments::kImageInputItemSize;
-  }
-
-  return composeboxAttachments::kTabFileInputItemSize;
+  return [ComposeboxInputItemView sizeWithItem:item];
 }
 
 #pragma mark - UICollectionViewDelegate
@@ -1022,7 +1021,6 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
 - (UICollectionViewDiffableDataSource<NSString*, ComposeboxInputItem*>*)
     createDataSource {
-  __weak ComposeboxTheme* theme = _theme;
   __weak __typeof(self) weakSelf = self;
   return [[UICollectionViewDiffableDataSource alloc]
       initWithCollectionView:_carouselView
@@ -1034,13 +1032,17 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
                           dequeueReusableCellWithReuseIdentifier:
                               kItemCellReuseIdentifier
                                                     forIndexPath:indexPath];
-                  [cell configureWithItem:item theme:theme];
+                  [cell configureWithItem:item theme:[weakSelf currentTheme]];
                   cell.delegate = weakSelf;
                   return cell;
                 }];
 }
 
 #pragma mark - Private helpers
+
+- (ComposeboxTheme*)currentTheme {
+  return _theme;
+}
 
 /// Handles keyboard appearance notifications to adjust layout.
 - (void)keyboardWillShow:(NSNotification*)notification {
@@ -1052,39 +1054,6 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 /// Handles keyboard disappearance notifications to reset layout.
 - (void)keyboardWillHide:(NSNotification*)notification {
   _keyboardHeight = 0;
-}
-
-/// Notifies the delegate to show the tab attachment UI.
-- (void)handleAttachTabs {
-  [self.delegate composeboxViewControllerDidTapAttachTabsButton:self];
-}
-
-/// Notifies the delegate to handle AIM tapped from the tool menu.
-- (void)handleAIMTappedFromToolMenu {
-  [self.delegate composeboxViewControllerDidTapAIMButton:self
-                                        activationSource:
-                                            AiModeActivationSource::kToolMenu];
-}
-
-/// Notifies the delegate to handle canvas button tapped from the tool menu.
-- (void)handleImageGenTappedFromToolMenu {
-  [self.delegate composeboxViewControllerDidTapImageGenerationButton:self];
-}
-
-/// Notifies the delegate to handle canvas tapped from the tool menu.
-- (void)handleCanvasTappedFromToolMenu {
-  [self.delegate composeboxViewControllerDidTapCanvasButton:self];
-}
-
-/// Notifies the delegate to handle deep search tapped from the tool menu.
-- (void)handleDeepSearchTappedFromToolMenu {
-  [self.delegate composeboxViewControllerDidTapDeepSearchButton:self];
-}
-
-/// Notifies the mutator to handle the selection of a new model option.
-- (void)handleModelChangeFromToolsMenuWithOption:
-    (ComposeboxModelOption)modelOption {
-  [self.mutator setModelOption:modelOption explicitUserAction:YES];
 }
 
 /// Updates the visibility of the leading/trailing fade views for the carousel.
@@ -1135,8 +1104,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   if (_carouselContainer.hidden) {
     _topPaddingConstraint.constant = kInputPlateStackViewVerticalPadding;
   } else {
-    _topPaddingConstraint.constant =
-        kInputPlateStackViewExpandedWithAttachmentsTopPadding;
+    _topPaddingConstraint.constant = [self inputPlateAttachmentsPadding];
   }
 }
 
@@ -1146,7 +1114,10 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
     return;
   }
 
-  if (_AIModeEnabled || _imageGenerationEnabled || _canvasEnabled) {
+  if (_state.activeTool == ComposeboxMode::kAIM ||
+      _state.activeTool == ComposeboxMode::kImageGeneration ||
+      _state.activeTool == ComposeboxMode::kCanvas ||
+      _state.activeTool == ComposeboxMode::kPTM) {
     // When turning on, ensure the glow is started. The view's state machine
     // will prevent it from restarting if it's already active.
     [_glowEffectView startGlow];
@@ -1183,35 +1154,39 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
     return;
   }
 
+  BOOL isAIModeEnabled = (_state.activeTool == ComposeboxMode::kAIM);
+
   UIButtonConfiguration* config = _aimButton.configuration;
   NSDirectionalEdgeInsets insets = kModeIndicatorButtonInsets;
   self.aimButtonWidthConstraint.constant = kAIMButtonBaseWidth;
-  if (_AIModeEnabled) {
+  if (isAIModeEnabled) {
     insets.trailing += kXButtonWidthInButton;
     self.aimButtonWidthConstraint.constant += kXButtonWidthInButton;
   }
   config.contentInsets = insets;
   config.background.backgroundColor =
-      [_theme aimButtonBackgroundColorWithAIMEnabled:_AIModeEnabled];
+      [_theme toolButtonBackgroundColorWithActiveState:isAIModeEnabled];
   config.baseForegroundColor =
-      [_theme aimButtonTextColorWithAIMEnabled:_AIModeEnabled];
-  config.background.strokeWidth = _AIModeEnabled ? 0 : 1;
+      [_theme toolButtonTextColorWithActiveState:isAIModeEnabled];
+  config.background.strokeWidth = isAIModeEnabled ? 0 : 1;
   config.background.strokeColor =
-      [_theme aimButtonBorderColorWithAIMEnabled:_AIModeEnabled];
+      [_theme toolButtonBorderColorWithActiveState:isAIModeEnabled];
 
   _aimButton.accessibilityLabel = l10n_util::GetNSString(
-      _AIModeEnabled
+      isAIModeEnabled
           ? IDS_IOS_COMPOSEBOX_AIM_BUTTON_DISABLE_ACTION_ACCESSIBILITY_LABEL
           : IDS_IOS_COMPOSEBOX_AIM_BUTTON_ENABLE_ACTION_ACCESSIBILITY_LABEL);
 
   _aimButton.configuration = config;
+  _aimButton.tintColor =
+      [_theme toolButtonTextColorWithActiveState:isAIModeEnabled];
 
   // Setup the X mark only after the config was aplied, otherwise the
   // constraints applied relative to the title label will be wrong for iOS 18.
   [_aimButtonXIndicator removeFromSuperview];
   _aimButtonXIndicator = nil;
 
-  if (_AIModeEnabled) {
+  if (isAIModeEnabled) {
     _aimButtonXIndicator = [self setupXMarkInButton:_aimButton];
   }
 }
@@ -1219,24 +1194,8 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 /// Updates the placeholder text based on the current operating mode of the
 /// composebox.
 - (void)updatePlaceholderText {
-  using enum InputPlateString;
-
-  InputPlateString element;
-  if (_AIModeEnabled) {
-    element = kAIM;
-  } else if (_imageGenerationEnabled) {
-    element = kImageGeneration;
-  } else if (_canvasEnabled) {
-    element = kCanvas;
-  } else if (_deepSearchEnabled) {
-    element = kDeepSearch;
-  } else {
-    [_editView setCustomPlaceholderText:nil];
-    return;
-  }
-  [_editView
-      setCustomPlaceholderText:[self titleFor:element
-                                         type:InputPlateStringType::kHintText]];
+  [_editView setCustomPlaceholderText:[_state.uiConfig
+                                          hintTextForTool:_state.activeTool]];
 }
 
 /// Adds and constraints the 'X' mark indicator to the given button.
@@ -1247,10 +1206,10 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
       configurationWithPointSize:kCloseIndicatorSize
                           weight:UIImageSymbolWeightBold
                            scale:UIImageSymbolScaleMedium];
-  xMarkImageView.image =
-      DefaultSymbolWithConfiguration(kXMarkSymbol, configuration);
+  xMarkImageView.image = SymbolWithConfiguration(SymbolXMark, configuration);
   // The parent button view is the relevant element.
   xMarkImageView.isAccessibilityElement = NO;
+  xMarkImageView.tintColor = button.tintColor;
   [button addSubview:xMarkImageView];
 
   [NSLayoutConstraint activateConstraints:@[
@@ -1296,11 +1255,10 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   button.accessibilityTraits = UIAccessibilityTraitButton;
   button.accessibilityIdentifier = kComposeboxAIMButtonAccessibilityIdentifier;
 
-  UIImage* icon = CustomSymbolWithPointSize(kMagnifyingglassSparkSymbol,
-                                            kAIMButtonSymbolPointSize);
+  UIImage* icon = SymbolWithPointSize(SymbolMagnifyingglassSpark,
+                                      kAIMButtonSymbolPointSize);
 
-  NSString* title = [self titleFor:InputPlateString::kAIM
-                              type:InputPlateStringType::kChipLabel];
+  NSString* title = [_state.uiConfig chipLabelForTool:ComposeboxMode::kAIM];
   button.configuration = [self modeIndicatorButtonConfigWithTitle:title
                                                             image:icon];
 
@@ -1312,7 +1270,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
       [_aimButton.widthAnchor constraintEqualToConstant:kAIMButtonBaseWidth];
 
   [NSLayoutConstraint activateConstraints:@[
-    [_aimButton.heightAnchor constraintEqualToConstant:kAIMButtonHeight],
+    [_aimButton.heightAnchor constraintEqualToConstant:kAIMButtonSize],
     self.aimButtonWidthConstraint
   ]];
 }
@@ -1321,9 +1279,8 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 - (UIButton*)createPlusButton {
   UIButton* plusButton =
       [ExtendedTouchTargetButton buttonWithType:UIButtonTypeSystem];
-  [plusButton
-      setImage:DefaultSymbolWithPointSize(kPlusSymbol, kSymbolActionPointSize)
-      forState:UIControlStateNormal];
+  [plusButton setImage:SymbolWithPointSize(SymbolPlus, kSymbolActionPointSize)
+              forState:UIControlStateNormal];
   plusButton.translatesAutoresizingMaskIntoConstraints = NO;
   plusButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
   plusButton.tintColor = [UIColor colorNamed:kTextPrimaryColor];
@@ -1332,35 +1289,167 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   plusButton.accessibilityIdentifier =
       kComposeboxPlusButtonAccessibilityIdentifier;
 
+  CGFloat plusButtonWidth = _entrypoint == ComposeboxEntrypoint::kCobrowse
+                                ? kCobrowsePlusButtonWidth
+                                : kAIMButtonSize;
   [NSLayoutConstraint activateConstraints:@[
     [plusButton.heightAnchor
-        constraintGreaterThanOrEqualToConstant:kAIMButtonHeight],
-    [plusButton.widthAnchor constraintEqualToConstant:kAIMButtonHeight],
+        constraintGreaterThanOrEqualToConstant:kAIMButtonSize],
+    [plusButton.widthAnchor constraintEqualToConstant:plusButtonWidth],
   ]];
 
-  [plusButton addTarget:self
-                 action:@selector(plusButtonTouchDown)
-       forControlEvents:UIControlEventTouchDown];
-  [plusButton addTarget:self
-                 action:@selector(plusButtonDidOpenMenu)
-       forControlEvents:UIControlEventMenuActionTriggered];
-  plusButton.showsMenuAsPrimaryAction = YES;
+  if (_entrypoint == ComposeboxEntrypoint::kCobrowse ||
+      IsComposeboxPlusButtonBottomSheet()) {
+    [plusButton addTarget:self
+                   action:@selector(plusButtonTapped)
+         forControlEvents:UIControlEventTouchUpInside];
+  } else {
+    [plusButton addTarget:self
+                   action:@selector(plusButtonDidOpenMenu)
+         forControlEvents:UIControlEventMenuActionTriggered];
+    plusButton.showsMenuAsPrimaryAction = YES;
+  }
 
   return plusButton;
 }
 
+/// Creates the container for the plus button and the tabs accordion.
+- (UIView*)createPlusButtonContainer {
+  _tabsAccordionStackView = [[ComposeboxFaviconsAccordionView alloc] init];
+  _tabsAccordionStackView.accessibilityIdentifier =
+      kComposeboxTabsAccordionAccessibilityIdentifier;
+  _tabsAccordionStackView.hidden = YES;
+
+  UIView* container = [[UIView alloc] init];
+  container.layer.cornerRadius = kPlusButtonContainerCornerRadius;
+  container.clipsToBounds = YES;
+
+  [container addSubview:_plusButton];
+  [container addSubview:_tabsAccordionStackView];
+
+  _tabsAccordionLeadingConstraint = [_tabsAccordionStackView.leadingAnchor
+      constraintEqualToAnchor:_plusButton.trailingAnchor];
+  _tabsAccordionTrailingConstraint = [_tabsAccordionStackView.trailingAnchor
+      constraintEqualToAnchor:_plusButton.trailingAnchor];
+  _containerTrailingToAccordionConstraint = [container.trailingAnchor
+      constraintEqualToAnchor:_tabsAccordionStackView.trailingAnchor
+                     constant:kPlusButtonContainerTrailingPadding];
+  _containerTrailingToPlusButtonConstraint = [container.trailingAnchor
+      constraintEqualToAnchor:_plusButton.trailingAnchor];
+
+  [NSLayoutConstraint activateConstraints:@[
+    [_plusButton.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+    [_plusButton.topAnchor constraintEqualToAnchor:container.topAnchor],
+    [_plusButton.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+    _tabsAccordionLeadingConstraint,
+    [_tabsAccordionStackView.centerYAnchor
+        constraintEqualToAnchor:container.centerYAnchor],
+    _containerTrailingToPlusButtonConstraint
+  ]];
+
+  [container
+      setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                      forAxis:UILayoutConstraintAxisHorizontal];
+  return container;
+}
+
+/// Shows the Large Content Viewer when long pressing the Plus button or a mode
+/// pill, as they don't grow with Dynamic Type to fit in the input plate.
+- (void)setupLargeContentViewer {
+  // The Plus button only has an image. The pills get their title and image
+  // from their configuration.
+  _plusButton.largeContentTitle = _plusButton.accessibilityLabel;
+  NSArray<UIButton*>* buttons = @[
+    _plusButton, _aimButton, _imageGenerationButton, _canvasButton,
+    _deepSearchButton, _ptmButton, _askAboutThisPageButton
+  ];
+  for (UIButton* button in buttons) {
+    button.showsLargeContentViewer = YES;
+    [button addInteraction:[[UILargeContentViewerInteraction alloc]
+                               initWithDelegate:nil]];
+  }
+}
+
+/// Rebuilds the tab accordion stack view based on the current tabs.
+- (void)rebuildTabsAccordion {
+  NSMutableArray<ComposeboxInputItem*>* tabs = [NSMutableArray array];
+  for (ComposeboxInputItem* item in _currentItems) {
+    if (item.type == ComposeboxInputItemType::kComposeboxInputItemTypeTab &&
+        !item.performedAnimation) {
+      [tabs addObject:item];
+    }
+  }
+
+  BOOL isLoading = NO;
+  for (ComposeboxInputItem* tab in tabs) {
+    if (tab.state == ComposeboxInputItemState::kLoading) {
+      isLoading = YES;
+      break;
+    }
+  }
+
+  _tabsAccordionStackView.isLoading = isLoading;
+
+  NSMutableArray* images = [NSMutableArray array];
+  if (!isLoading) {
+    for (ComposeboxInputItem* tab in tabs) {
+      UIImage* faviconIcon =
+          tab.leadingIconImage
+              ?: SymbolWithPointSize(SymbolGlobeAmericas,
+                                     kAccordionDefaultSymbolPointSize);
+      [images addObject:faviconIcon];
+    }
+    [_tabsAccordionStackView updateWithImages:images];
+  }
+
+  BOOL hasTabs = tabs.count > 0;
+  _tabsAccordionStackView.hidden = !hasTabs;
+  if (hasTabs) {
+    _containerTrailingToPlusButtonConstraint.active = NO;
+    _tabsAccordionTrailingConstraint.active = NO;
+    _tabsAccordionLeadingConstraint.constant = 0.0;
+    _tabsAccordionLeadingConstraint.active = YES;
+    _containerTrailingToAccordionConstraint.constant =
+        kPlusButtonContainerTrailingPadding;
+    _containerTrailingToAccordionConstraint.active = YES;
+  } else {
+    _containerTrailingToAccordionConstraint.active = NO;
+    _tabsAccordionLeadingConstraint.active = NO;
+    _tabsAccordionTrailingConstraint.active = YES;
+    _containerTrailingToPlusButtonConstraint.active = YES;
+  }
+
+  // Force UIKit to complete the current layout pass synchronously to ensure
+  // loaded favicon subviews are displayed before scheduling animations.
+  if (!isLoading && _pendingTabAttachmentAnimation) {
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    [self performTabAttachmentAnimationIfNeeded];
+  } else if (isLoading) {
+    _pendingTabAttachmentAnimation = YES;
+  }
+}
+
 /// Returns the send button.
 - (UIButton*)createSendButton {
+  __weak __typeof(self) weakSelf = self;
   UIButtonConfiguration* buttonConfig =
       [UIButtonConfiguration plainButtonConfiguration];
-  buttonConfig.image = SendButtonImage(/*highlighted=*/NO, _theme);
+  buttonConfig.image = SendButtonImage(/*highlighted=*/NO, _theme, _entrypoint);
   buttonConfig.contentInsets = NSDirectionalEdgeInsetsZero;
+  // Match the activity indicator to the arrow it replaces.
+  buttonConfig.activityIndicatorColorTransformer = ^UIColor*(UIColor* color) {
+    return [[weakSelf currentTheme] sendButtonForegroundColorHighlighted:NO]
+               ?: color;
+  };
 
   UIButton* sendButton =
       [ExtendedTouchTargetButton buttonWithType:UIButtonTypeSystem];
   sendButton.configuration = buttonConfig;
+  sendButton.backgroundColor = [_theme sendButtonBackgroundColorHighlighted:NO];
+  sendButton.layer.cornerRadius = kSendButtonDimension / 2;
+  sendButton.clipsToBounds = YES;
 
-  __weak __typeof(self) weakSelf = self;
   sendButton.configurationUpdateHandler = ^(UIButton* button) {
     [weakSelf sendButtonDidUpdateConfiguration];
   };
@@ -1372,16 +1461,27 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   [sendButton addTarget:self
                  action:@selector(sendButtonTapped)
        forControlEvents:UIControlEventTouchUpInside];
-  AddSizeConstraints(sendButton,
-                     CGSizeMake(kSendButtonDimension, kSendButtonDimension));
+
+  if (_entrypoint == ComposeboxEntrypoint::kCobrowse) {
+    AddSizeConstraints(sendButton, CGSizeMake(kCobrowseSendButtonDimension,
+                                              kSendButtonDimension));
+  } else {
+    AddSizeConstraints(sendButton,
+                       CGSizeMake(kSendButtonDimension, kSendButtonDimension));
+  }
+
   return sendButton;
 }
 
 // Called when the configuration of the send button is updated.
 - (void)sendButtonDidUpdateConfiguration {
   UIButtonConfiguration* updatedConfig = _sendButton.configuration;
+  updatedConfig.showsActivityIndicator = _sendPending;
   BOOL isHighlighted = _sendButton.state == UIControlStateHighlighted;
-  updatedConfig.image = SendButtonImage(isHighlighted, _theme);
+  // Remove the full-button arrow image while pending so the activity indicator
+  // uses its default size instead of scaling to the 36 pt symbol.
+  updatedConfig.image =
+      _sendPending ? nil : SendButtonImage(isHighlighted, _theme, _entrypoint);
   _sendButton.configuration = updatedConfig;
   CGFloat scale = isHighlighted ? 0.95 : 1.0;
   __weak UIButton* weakSendButton = _sendButton;
@@ -1395,8 +1495,8 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 /// Returns the microphone button.
 - (UIButton*)createMicrophoneButton {
   UIButton* micButton =
-      [self createButtonWithImage:CustomSymbolWithPointSize(
-                                      kVoiceSymbol, kSymbolActionPointSize)];
+      [self createButtonWithImage:SymbolWithPointSize(SymbolVoice,
+                                                      kSymbolActionPointSize)];
   micButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
   micButton.accessibilityIdentifier =
       kComposeboxMicButtonAccessibilityIdentifier;
@@ -1439,19 +1539,18 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   using enum ComposeboxInputPlateControls;
   if ((_visibleControls & kLens) != kNone) {
     _visualSearchButton.hidden = NO;
-    [_visualSearchButton setImage:CustomSymbolWithPointSize(
-                                      kCameraLensSymbol, kSymbolActionPointSize)
-                         forState:UIControlStateNormal];
+    [_visualSearchButton
+        setImage:SymbolWithPointSize(SymbolCameraLens, kSymbolActionPointSize)
+        forState:UIControlStateNormal];
     _visualSearchButton.accessibilityIdentifier =
         kComposeboxLensButtonAccessibilityIdentifier;
     _visualSearchButton.accessibilityLabel =
         l10n_util::GetNSString(IDS_IOS_ACCNAME_LENS);
   } else if ((_visibleControls & kQRScanner) != kNone) {
     _visualSearchButton.hidden = NO;
-    [_visualSearchButton
-        setImage:DefaultSymbolWithPointSize(kQRCodeFinderActionSymbol,
-                                            kSymbolActionPointSize)
-        forState:UIControlStateNormal];
+    [_visualSearchButton setImage:SymbolWithPointSize(SymbolQRCodeFinderAction,
+                                                      kSymbolActionPointSize)
+                         forState:UIControlStateNormal];
 
     _visualSearchButton.accessibilityIdentifier =
         kComposeboxQRCodeButtonAccessibilityIdentifier;
@@ -1470,11 +1569,12 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   UIView* spacerView = [[UIView alloc] init];
   [spacerView setContentHuggingPriority:UILayoutPriorityFittingSizeLevel
                                 forAxis:UILayoutConstraintAxisHorizontal];
+
   UIStackView* buttonsStackView =
       [[UIStackView alloc] initWithArrangedSubviews:@[
-        _plusButton, _aimButton, _imageGenerationButton, _canvasButton,
-        _deepSearchButton, _askAboutThisPageButton, spacerView, _sendButton,
-        _micButton, _visualSearchButton
+        _plusButtonContainer, _aimButton, _imageGenerationButton, _canvasButton,
+        _deepSearchButton, _ptmButton, _askAboutThisPageButton, spacerView,
+        _sendButton, _micButton, _visualSearchButton
       ]];
   buttonsStackView.translatesAutoresizingMaskIntoConstraints = NO;
   [buttonsStackView setCustomSpacing:kShortcutsSpacing afterView:_micButton];
@@ -1486,343 +1586,73 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
         constraintEqualToConstant:kButtonStackViewDimension]
   ]];
   buttonsStackView.layoutMarginsRelativeArrangement = YES;
-  buttonsStackView.layoutMargins = kToolbarPadding;
+  buttonsStackView.layoutMargins = [self toolbarPadding];
+
   return buttonsStackView;
 }
 
 /// Configures the menu items for the plus (+) button.
 - (void)updatePlusButtonItems {
-  if (!_plusButton) {
+  if (!_plusButton || _entrypoint == ComposeboxEntrypoint::kCobrowse ||
+      IsComposeboxPlusButtonBottomSheet()) {
     return;
   }
 
-  __weak __typeof__(self) weakSelf = self;
-  UIAction* galleryAction = [UIAction
-      actionWithTitle:l10n_util::GetNSString(IDS_IOS_COMPOSEBOX_GALLERY_ACTION)
-                image:DefaultSymbolWithPointSize(kPhotoSymbol,
-                                                 kSymbolActionPointSize)
-           identifier:nil
-              handler:^(UIAction* action) {
-                [weakSelf.delegate
-                    composeboxViewControllerDidTapGalleryButton:weakSelf];
-              }];
-  galleryAction.accessibilityIdentifier =
-      kComposeboxGalleryActionAccessibilityIdentifier;
-  UIAction* cameraAction = [UIAction
-      actionWithTitle:l10n_util::GetNSString(IDS_IOS_COMPOSEBOX_CAMERA_ACTION)
-                image:DefaultSymbolWithPointSize(kSystemCameraSymbol,
-                                                 kSymbolActionPointSize)
-           identifier:nil
-              handler:^(UIAction* action) {
-                [weakSelf.delegate
-                    composeboxViewControllerDidTapCameraButton:weakSelf];
-              }];
-  cameraAction.accessibilityIdentifier =
-      kComposeboxCameraActionAccessibilityIdentifier;
-
-  UIAction* fileAction = [UIAction
-      actionWithTitle:l10n_util::GetNSString(IDS_IOS_COMPOSEBOX_FILES_ACTION)
-                image:DefaultSymbolWithPointSize(kDocSymbol,
-                                                 kSymbolActionPointSize)
-           identifier:nil
-              handler:^(UIAction* action) {
-                [weakSelf.delegate
-                    composeboxViewControllerDidTapFileButton:weakSelf];
-              }];
-  fileAction.accessibilityIdentifier =
-      kComposeboxAttachFileActionAccessibilityIdentifier;
-
-  UIAction* attachCurrentTabAction =
-      [UIAction actionWithTitle:l10n_util::GetNSString(
-                                    IDS_IOS_COMPOSEBOX_ADD_CURRENT_TAB_ACTION)
-                          image:_currentTabFavicon
-                                    ?: DefaultSymbolWithPointSize(
-                                           kNewTabGroupActionSymbol,
-                                           kSymbolActionPointSize)
-                     identifier:nil
-                        handler:^(UIAction* action) {
-                          [weakSelf.mutator attachCurrentTabContent];
-                        }];
-  attachCurrentTabAction.accessibilityIdentifier =
-      kComposeboxAttachCurrentTabActionAccessibilityIdentifier;
-
-  UIAction* selectTabsAction = [UIAction
-      actionWithTitle:l10n_util::GetNSString(
-                          IDS_IOS_COMPOSEBOX_SELECT_TAB_ACTION)
-                image:DefaultSymbolWithPointSize(kNewTabGroupActionSymbol,
-                                                 kSymbolActionPointSize)
-           identifier:nil
-              handler:^(UIAction* action) {
-                [weakSelf handleAttachTabs];
-              }];
-  selectTabsAction.accessibilityIdentifier =
-      kComposeboxSelectTabsActionAccessibilityIdentifier;
-
-  UIAction* aimAction = [UIAction
-      actionWithTitle:[self titleFor:InputPlateString::kAIM
-                                type:InputPlateStringType::kMenuLabel]
-                image:CustomSymbolWithPointSize(kMagnifyingglassSparkSymbol,
-                                                kSymbolActionPointSize)
-           identifier:nil
-              handler:^(UIAction* action) {
-                [weakSelf handleAIMTappedFromToolMenu];
-              }];
-  aimAction.accessibilityIdentifier =
-      kComposeboxAIMActionAccessibilityIdentifier;
-
-  if (self.AIModeEnabled) {
-    [aimAction setState:UIMenuElementStateOn];
+  UIMenu* menu = [self.delegate composeboxViewControllerPlusButtonMenu:self];
+  if (!menu) {
+    return;
   }
 
-  UIAction* createImageAction = [UIAction
-      actionWithTitle:[self titleFor:InputPlateString::kImageGeneration
-                                type:InputPlateStringType::kMenuLabel]
-                image:[self bananaIcon]
-           identifier:nil
-              handler:^(UIAction* action) {
-                [weakSelf handleImageGenTappedFromToolMenu];
-              }];
-  createImageAction.accessibilityIdentifier =
-      kComposeboxImageGenerationActionAccessibilityIdentifier;
-
-  if (_imageGenerationEnabled) {
-    [createImageAction setState:UIMenuElementStateOn];
-  }
-
-  UIMenuElementAttributes attachTabAttributes = 0;
-  if (_attachTabActionsHidden) {
-    attachTabAttributes |= UIMenuElementAttributesHidden;
-  }
-
-  if (_attachTabActionsDisabled) {
-    attachTabAttributes |= UIMenuElementAttributesDisabled;
-  }
-  selectTabsAction.attributes = attachTabAttributes;
-
-  UIMenuElementAttributes attachCurrentTabAttributes = attachTabAttributes;
-  if (_attachCurrentTabActionHidden) {
-    attachCurrentTabAttributes |= UIMenuElementAttributesHidden;
-  }
-  attachCurrentTabAction.attributes = attachCurrentTabAttributes;
-
-  UIMenuElementAttributes attachFileAttributes = 0;
-  if (_attachFileActionsHidden) {
-    attachFileAttributes |= UIMenuElementAttributesHidden;
-  }
-  if (_attachFileActionsDisabled) {
-    attachFileAttributes |= UIMenuElementAttributesDisabled;
-  }
-  fileAction.attributes = attachFileAttributes;
-
-  UIMenuElementAttributes createImageAttributes = 0;
-  if (_createImageActionsHidden) {
-    createImageAttributes |= UIMenuElementAttributesHidden;
-  }
-  if (_createImageActionsDisabled) {
-    createImageAttributes |= UIMenuElementAttributesDisabled;
-  }
-  createImageAction.attributes = createImageAttributes;
-
-  UIMenuElementAttributes galleryAttributes = 0;
-  if (_galleryActionsHidden) {
-    galleryAttributes |= UIMenuElementAttributesHidden;
-  }
-  if (_galleryActionsDisabled) {
-    galleryAttributes |= UIMenuElementAttributesDisabled;
-  }
-  galleryAction.attributes = galleryAttributes;
-
-  UIMenuElementAttributes cameraAttributes = 0;
-  if (_cameraActionsHidden) {
-    cameraAttributes |= UIMenuElementAttributesHidden;
-  }
-  if (_cameraActionsDisabled) {
-    cameraAttributes |= UIMenuElementAttributesDisabled;
-  }
-  cameraAction.attributes = cameraAttributes;
-
-  UIMenu* attachmentMenu =
-      [UIMenu menuWithTitle:@""
-                      image:nil
-                 identifier:nil
-                    options:UIMenuOptionsDisplayInline
-                   children:@[
-                     attachCurrentTabAction, selectTabsAction, cameraAction,
-                     galleryAction, fileAction
-                   ]];
-
-  UIAction* canvasAction =
-      [UIAction actionWithTitle:[self titleFor:InputPlateString::kCanvas
-                                          type:InputPlateStringType::kMenuLabel]
-                          image:CustomSymbolWithPointSize(
-                                    kDocumentBadgeSpark, kSymbolActionPointSize)
-                     identifier:nil
-                        handler:^(UIAction* action) {
-                          [weakSelf handleCanvasTappedFromToolMenu];
-                        }];
-  UIMenuElementAttributes canvasAttributes = 0;
-  if (_canvasActionsHidden) {
-    canvasAttributes |= UIMenuElementAttributesHidden;
-  }
-  if (_canvasActionsDisabled) {
-    canvasAttributes |= UIMenuElementAttributesDisabled;
-  }
-  canvasAction.attributes = canvasAttributes;
-
-  if (_canvasEnabled) {
-    [canvasAction setState:UIMenuElementStateOn];
-  }
-
-  NSString* deepSearchTitle = [self titleFor:InputPlateString::kDeepSearch
-                                        type:InputPlateStringType::kMenuLabel];
-  UIAction* deepSearchAction =
-      [UIAction actionWithTitle:deepSearchTitle
-                          image:CustomSymbolWithPointSize(
-                                    kDeepSearchSymbol, kSymbolActionPointSize)
-                     identifier:nil
-                        handler:^(UIAction* action) {
-                          [weakSelf handleDeepSearchTappedFromToolMenu];
-                        }];
-  UIMenuElementAttributes deepSearchAttributes = 0;
-  if (_deepSearchActionsHidden) {
-    deepSearchAttributes |= UIMenuElementAttributesHidden;
-  }
-  if (_deepSearchActionsDisabled) {
-    deepSearchAttributes |= UIMenuElementAttributesDisabled;
-  }
-  deepSearchAction.attributes = deepSearchAttributes;
-
-  if (_deepSearchEnabled) {
-    [deepSearchAction setState:UIMenuElementStateOn];
-  }
-
-  NSString* toolsSectionTitle =
-      [self titleFor:InputPlateString::kToolsSection
-                type:InputPlateStringType::kMenuLabel];
-  UIMenu* modeMenu = [UIMenu
-      menuWithTitle:toolsSectionTitle
-              image:nil
-         identifier:nil
-            options:UIMenuOptionsDisplayInline
-           children:@[
-             aimAction, createImageAction, deepSearchAction, canvasAction
-           ]];
-
-  NSMutableArray<UIMenuElement*>* sections =
-      [[NSMutableArray alloc] initWithArray:@[ attachmentMenu, modeMenu ]];
-  if (_modelPickerAllowed) {
-    CHECK(ShowComposeboxAdditionalAdvancedTools());
-
-    // Note: When possible, this is meant to be replaced by 'Auto'.
-    UIAction* regularModelOption = [UIAction
-        actionWithTitle:[self titleFor:InputPlateString::kRegularModel
-                                  type:InputPlateStringType::kMenuLabel]
-                  image:DefaultSymbolWithPointSize(kBoltSymbol,
-                                                   kSymbolActionPointSize)
-             identifier:nil
-                handler:^(UIAction* action) {
-                  [weakSelf handleModelChangeFromToolsMenuWithOption:
-                                ComposeboxModelOption::kRegular];
-                }];
-
-    if (!_allowedModels.contains(ComposeboxModelOption::kRegular) ||
-        _allowedModels.contains(ComposeboxModelOption::kAuto)) {
-      regularModelOption.attributes |= UIMenuElementAttributesHidden;
-    }
-    if (_disabledModels.contains(ComposeboxModelOption::kRegular)) {
-      regularModelOption.attributes |= UIMenuElementAttributesDisabled;
-    }
-    if (_modelOption == ComposeboxModelOption::kRegular) {
-      [regularModelOption setState:UIMenuElementStateOn];
-    }
-
-    NSString* autoModelTitle = [self titleFor:InputPlateString::kAutoModel
-                                         type:InputPlateStringType::kMenuLabel];
-    UIAction* autoModelOption = [UIAction
-        actionWithTitle:autoModelTitle
-                  image:DefaultSymbolWithPointSize(kSyncEnabledSymbol,
-                                                   kSymbolActionPointSize)
-             identifier:nil
-                handler:^(UIAction* action) {
-                  [weakSelf handleModelChangeFromToolsMenuWithOption:
-                                ComposeboxModelOption::kAuto];
-                }];
-
-    if (!_allowedModels.contains(ComposeboxModelOption::kAuto)) {
-      autoModelOption.attributes |= UIMenuElementAttributesHidden;
-    }
-    if (_disabledModels.contains(ComposeboxModelOption::kAuto)) {
-      autoModelOption.attributes |= UIMenuElementAttributesDisabled;
-    }
-    if (_modelOption == ComposeboxModelOption::kAuto) {
-      [autoModelOption setState:UIMenuElementStateOn];
-    }
-
-    UIAction* thinkingModelOption = [UIAction
-        actionWithTitle:[self titleFor:InputPlateString::kThinkingModel
-                                  type:InputPlateStringType::kMenuLabel]
-                  image:DefaultSymbolWithPointSize(kClockSymbol,
-                                                   kSymbolActionPointSize)
-             identifier:nil
-                handler:^(UIAction* action) {
-                  [weakSelf handleModelChangeFromToolsMenuWithOption:
-                                ComposeboxModelOption::kThinking];
-                }];
-
-    if (!_allowedModels.contains(ComposeboxModelOption::kThinking)) {
-      thinkingModelOption.attributes |= UIMenuElementAttributesHidden;
-    }
-    if (_disabledModels.contains(ComposeboxModelOption::kThinking)) {
-      thinkingModelOption.attributes |= UIMenuElementAttributesDisabled;
-    }
-    if (_modelOption == ComposeboxModelOption::kThinking) {
-      [thinkingModelOption setState:UIMenuElementStateOn];
-    }
-
-    UIAction* thinkingModelNoGenUIOption = [UIAction
-        actionWithTitle:[self titleFor:InputPlateString::kThinkingModelNoGenUI
-                                  type:InputPlateStringType::kMenuLabel]
-                  image:DefaultSymbolWithPointSize(kClockSymbol,
-                                                   kSymbolActionPointSize)
-             identifier:nil
-                handler:^(UIAction* action) {
-                  [weakSelf handleModelChangeFromToolsMenuWithOption:
-                                ComposeboxModelOption::kThinkingNoGenUI];
-                }];
-
-    if (!_allowedModels.contains(ComposeboxModelOption::kThinkingNoGenUI)) {
-      thinkingModelNoGenUIOption.attributes |= UIMenuElementAttributesHidden;
-    }
-    if (_disabledModels.contains(ComposeboxModelOption::kThinkingNoGenUI)) {
-      thinkingModelNoGenUIOption.attributes |= UIMenuElementAttributesDisabled;
-    }
-    if (_modelOption == ComposeboxModelOption::kThinkingNoGenUI) {
-      [thinkingModelNoGenUIOption setState:UIMenuElementStateOn];
-    }
-
-    NSString* modelPickerTitle =
-        [self titleFor:InputPlateString::kModelsSection
-                  type:InputPlateStringType::kMenuLabel];
-    UIMenu* modelPickerMenu =
-        [UIMenu menuWithTitle:modelPickerTitle
-                        image:nil
-                   identifier:nil
-                      options:UIMenuOptionsDisplayInline
-                     children:@[
-                       regularModelOption, autoModelOption, thinkingModelOption,
-                       thinkingModelNoGenUIOption
-                     ]];
-
-    [sections addObject:modelPickerMenu];
-  }
-
-  _plusButton.menu = [UIMenu
-      menuWithTitle:IsComposeboxMenuTitleEnabled()
-                        ? l10n_util::GetNSString(IDS_IOS_COMPOSEBOX_MENU_TITLE)
-                        : @""
-           children:sections];
+  _plusButton.menu = menu;
   _plusButton.preferredMenuElementOrder =
       UIContextMenuConfigurationElementOrderFixed;
+}
+
+// Creates a new UIAction based on the given configuration.
+- (UIAction*)actionWithTitle:(NSString*)title
+                       image:(UIImage*)image
+                      hidden:(BOOL)hidden
+                    disabled:(BOOL)disabled
+                    selected:(BOOL)selected
+                     handler:(void (^)(void))handler {
+  UIAction* action = [UIAction actionWithTitle:[title copy]
+                                         image:image
+                                    identifier:nil
+                                       handler:^(UIAction*) {
+                                         if (handler) {
+                                           handler();
+                                         }
+                                       }];
+
+  if (hidden) {
+    action.attributes |= UIMenuElementAttributesHidden;
+  }
+  if (disabled) {
+    action.attributes |= UIMenuElementAttributesDisabled;
+  }
+  if (selected) {
+    [action setState:UIMenuElementStateOn];
+  }
+
+  return action;
+}
+
+// The padding for the attachments section of the input plate.
+- (CGFloat)inputPlateAttachmentsPadding {
+  if (_entrypoint == ComposeboxEntrypoint::kCobrowse) {
+    return kInputPlateCobrowseAttachmentsPadding;
+  }
+
+  return kInputPlateAttachmentsPadding;
+}
+
+/// The padding of the carousel. Same as `inputPlateAttachmentsPadding` to keep
+/// symmetry.
+- (UIEdgeInsets)carouselPadding {
+  return {
+      .left = [self inputPlateAttachmentsPadding],
+      .right = [self inputPlateAttachmentsPadding],
+  };
 }
 
 /// Initializes and configures the collection view for the attachment carousel.
@@ -1848,7 +1678,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   // The outer view has minimal padding to allow the carousel space for multiple
   // attachments when they overflow. This ensures that there's still some
   // padding when the carousel is scrolled to either end.
-  _carouselView.contentInset = kCarouselPadding;
+  _carouselView.contentInset = [self carouselPadding];
   _carouselView.showsHorizontalScrollIndicator = NO;
 
   _carouselContainer = [[UIView alloc] init];
@@ -1904,11 +1734,15 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   _inputPlateContainerView = [[UIView alloc] init];
   _inputPlateContainerView.translatesAutoresizingMaskIntoConstraints = NO;
   _inputPlateContainerView.backgroundColor = _theme.inputPlateBackgroundColor;
-  _inputPlateContainerView.layer.cornerRadius = kInputPlateCornerRadius;
+  CGFloat cornerRadius =
+      _theme.inputPlatePosition == ComposeboxInputPlatePosition::kiPad
+          ? kInputPlateIpadCornerRadius
+          : kInputPlateCornerRadius;
+  _inputPlateContainerView.layer.cornerRadius = cornerRadius;
 
   _inputPlateInternalContainerView = [[UIView alloc] init];
   _inputPlateInternalContainerView.clipsToBounds = YES;
-  _inputPlateInternalContainerView.layer.cornerRadius = kInputPlateCornerRadius;
+  _inputPlateInternalContainerView.layer.cornerRadius = cornerRadius;
   _inputPlateInternalContainerView.translatesAutoresizingMaskIntoConstraints =
       NO;
   [_inputPlateContainerView addSubview:_inputPlateInternalContainerView];
@@ -1924,7 +1758,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   [self.view addSubview:_inputPlateContainerView];
 
   _glowEffectView = ios::provider::CreateGlowEffect(
-      CGRectZero, kInputPlateCornerRadius, /*glowWidth is deprecated*/ 0);
+      CGRectZero, cornerRadius, /*glowWidth is deprecated*/ 0);
   if (_glowEffectView) {
     _glowEffectView.translatesAutoresizingMaskIntoConstraints = NO;
     _glowEffectView.userInteractionEnabled = NO;
@@ -1946,14 +1780,14 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   _toolbarView = nil;
 
   if (self.compact) {
-    [_inputPlateStackView insertArrangedSubview:_plusButton atIndex:0];
+    [_inputPlateStackView insertArrangedSubview:_plusButtonContainer atIndex:0];
     [_inputPlateStackView addArrangedSubview:_micButton];
     [_inputPlateStackView addArrangedSubview:_visualSearchButton];
 
     _inputPlateStackView.axis = UILayoutConstraintAxisHorizontal;
     _inputPlateStackView.spacing = 0;
     [_inputPlateStackView setCustomSpacing:kButtonsCompactSpacing
-                                 afterView:_plusButton];
+                                 afterView:_plusButtonContainer];
     [_inputPlateStackView setCustomSpacing:kShortcutsSpacing
                                  afterView:_micButton];
     _bottomPaddingConstraint.constant = -kInputPlateStackViewVerticalPadding;
@@ -1965,9 +1799,17 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
     _inputPlateStackView.spacing = kInputPlateStackViewSpacing;
     // `_bottomPaddingConstraint` is updated in `updateToolbarVisibility`.
     [self updateToolbarVisibility];
-    _inputPlateContainerView.layer.cornerRadius = kInputPlateCornerRadius;
-    _inputPlateInternalContainerView.layer.cornerRadius =
-        kInputPlateCornerRadius;
+    CGFloat cornerRadius =
+        _theme.inputPlatePosition == ComposeboxInputPlatePosition::kiPad
+            ? kInputPlateIpadCornerRadius
+            : kInputPlateCornerRadius;
+    _inputPlateContainerView.layer.cornerRadius = cornerRadius;
+    _inputPlateInternalContainerView.layer.cornerRadius = cornerRadius;
+
+    // Preset the toolbar frame so that during appearance animation elements
+    // have correct horizontal positions.
+    _toolbarView.frame = _inputPlateStackView.frame;
+    [_toolbarView layoutIfNeeded];
   }
 
   [self updateInputPlateStackViewPadding];
@@ -1976,8 +1818,13 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
 // Updates the side paddings of the input plate stack view.
 - (void)updateInputPlateStackViewPadding {
+  CGFloat baseTrailingPadding = [self inputPlatePadding].trailing;
+  if (_theme.inputPlatePosition == ComposeboxInputPlatePosition::kiPad) {
+    baseTrailingPadding = 14.0f;
+  }
+
   if (self.compact) {
-    CGFloat trailingPadding = kInputPlatePadding.trailing;
+    CGFloat trailingPadding = baseTrailingPadding;
     ComposeboxInputPlateControls shortcuts =
         ComposeboxInputPlateControls::kLens |
         ComposeboxInputPlateControls::kVoice;
@@ -1989,20 +1836,36 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
     _inputPlateStackView.layoutMarginsRelativeArrangement = YES;
     // Ensure we do not lose the margins on the sides when in compact mode.
-    _inputPlateStackView.layoutMargins =
-        UIEdgeInsetsMake(0, kInputPlatePadding.leading, 0, trailingPadding);
+    _inputPlateStackView.layoutMargins = UIEdgeInsetsMake(
+        0, [self inputPlatePadding].leading, 0, trailingPadding);
     // Margins are applied on the input plate, remove the margins on the
     // omnibox.
     _omniboxContainer.directionalLayoutMargins = NSDirectionalEdgeInsetsZero;
   } else {
     _inputPlateStackView.layoutMarginsRelativeArrangement = NO;
-    _omniboxContainer.directionalLayoutMargins = kInputPlatePadding;
+    NSDirectionalEdgeInsets margins = [self inputPlatePadding];
+    margins.trailing = baseTrailingPadding;
+    _omniboxContainer.directionalLayoutMargins = margins;
   }
 }
 
-/// Animates the transition of the input plate stack view between compact and
-/// expanded states.
+/// Updates and re-layouts the input plate stack view content within an
+/// animation block.
+- (void)updateInputPlateStackViewLayout {
+  [self.inputPlateStackView layoutIfNeeded];
+  [self.view layoutIfNeeded];
+}
+
+// The input plate stack view layout animation completion.
+- (void)inputPlateStackViewLayoutAnimationCompletion {
+  [self updatePreferredContentSize];
+  [self performTabAttachmentAnimationIfNeeded];
+}
+
+// Animates the transition of the input plate stack view between compact and
+// expanded states.
 - (void)updateInputPlateStackViewAnimated:(BOOL)animated {
+  [self updateInputPlateStackViewContent];
   if (!animated) {
     [self updateInputPlateStackViewContent];
     [self updatePreferredContentSize];
@@ -2014,13 +1877,11 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
       delay:0
       options:UIViewAnimationCurveEaseInOut
       animations:^{
-        [self updateInputPlateStackViewContent];
-        [self.inputPlateStackView layoutIfNeeded];
-        [self.view layoutIfNeeded];
+        [weakSelf updateInputPlateStackViewLayout];
       }
       completion:^(BOOL complete) {
         if (complete) {
-          [weakSelf updatePreferredContentSize];
+          [weakSelf inputPlateStackViewLayoutAnimationCompletion];
         }
       }];
 }
@@ -2030,28 +1891,6 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   CGFloat inputHeight = [self inputHeight];
   self.preferredContentSize =
       CGSizeMake(self.view.bounds.size.width, inputHeight);
-}
-
-/// Generates a banana icon image to be used in the UI.
-- (UIImage*)bananaIcon {
-  CGFloat iconPadding = 4.0;
-  CGSize size = CGSizeMake(kSymbolActionPointSize + iconPadding,
-                           kSymbolActionPointSize + iconPadding);
-
-  UIGraphicsImageRenderer* renderer =
-      [[UIGraphicsImageRenderer alloc] initWithSize:size];
-  UIImage* image = [renderer
-      imageWithActions:^(UIGraphicsImageRendererContext* rendererContext) {
-        CGRect rect = CGRectMake(0, 0, size.width, size.height);
-        UIFont* font = [UIFont systemFontOfSize:kSymbolActionPointSize];
-        NSDictionary* attributes = @{
-          NSFontAttributeName : font,
-          NSForegroundColorAttributeName : UIColor.blackColor
-        };
-        [@"🍌" drawInRect:rect withAttributes:attributes];
-      }];
-
-  return image;
 }
 
 // Returns a base configuration for a mode indicator button.
@@ -2082,15 +1921,21 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
       forControlEvents:UIControlEventTouchUpInside];
   button.layer.borderWidth = 0;
 
-  NSString* title = [self titleFor:InputPlateString::kImageGeneration
-                              type:InputPlateStringType::kChipLabel];
-  UIButtonConfiguration* config =
-      [self modeIndicatorButtonConfigWithTitle:title image:[self bananaIcon]];
+  NSString* title =
+      [_state.uiConfig chipLabelForTool:ComposeboxMode::kImageGeneration];
+  UIButtonConfiguration* config = [self
+      modeIndicatorButtonConfigWithTitle:title
+                                   image:[_state.uiConfig
+                                             iconForTool:ComposeboxMode::
+                                                             kImageGeneration]];
   config.contentInsets = kImageGenerationButtonInsets;
   config.background.backgroundColor =
-      [_theme imageGenerationButtonBackgroundColor];
-  config.baseForegroundColor = [_theme imageGenerationButtonTextColor];
-  button.tintColor = [_theme imageGenerationButtonTextColor];
+      [_theme toolButtonBackgroundColorWithActiveState:YES];
+  config.baseForegroundColor = [_theme toolButtonTextColorWithActiveState:YES];
+  button.tintColor = [_theme toolButtonTextColorWithActiveState:YES];
+
+  button.accessibilityLabel = [_state.uiConfig
+      removeToolAccessibilityLabelForTool:ComposeboxMode::kImageGeneration];
 
   button.configuration = config;
   [self setupXMarkInButton:button];
@@ -2102,8 +1947,8 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 - (void)updateCreateImageTitle {
   UIButtonConfiguration* config = _imageGenerationButton.configuration;
 
-  NSString* createImageTitle = [self titleFor:InputPlateString::kImageGeneration
-                                         type:InputPlateStringType::kChipLabel];
+  NSString* createImageTitle =
+      [_state.uiConfig chipLabelForTool:ComposeboxMode::kImageGeneration];
   UIFont* font = [UIFont systemFontOfSize:kAIMButtonFontSize
                                    weight:UIFontWeightMedium];
   NSDictionary* attributes = @{NSFontAttributeName : font};
@@ -2113,112 +1958,11 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
                                       attributes:attributes];
 
   _imageGenerationButton.configuration = config;
+  _imageGenerationButton.accessibilityLabel = [_state.uiConfig
+      removeToolAccessibilityLabelForTool:ComposeboxMode::kImageGeneration];
 }
 
-- (NSString*)serverStringForElement:(InputPlateString)element
-                               type:(InputPlateStringType)type {
-  using enum InputPlateString;
 
-  ComposeboxServerStringBundle* serverBundle;
-  switch (element) {
-    case kAIM:
-      // AIM always falls back to local default.
-      return nil;
-    case kToolsSection:
-      return _serverStrings.toolsSectionHeader;
-    case kModelsSection:
-      return _serverStrings.modelSectionHeader;
-    case kImageGeneration:
-      serverBundle = [_serverStrings
-          stringsForControl:ComposeboxInputPlateControls::kCreateImage];
-      break;
-    case kCanvas:
-      serverBundle = [_serverStrings
-          stringsForControl:ComposeboxInputPlateControls::kCanvas];
-      break;
-    case kDeepSearch:
-      serverBundle = [_serverStrings
-          stringsForControl:ComposeboxInputPlateControls::kDeepSearch];
-      break;
-    case kRegularModel:
-      serverBundle =
-          [_serverStrings stringsForModel:ComposeboxModelOption::kRegular];
-      break;
-    case kAutoModel:
-      serverBundle =
-          [_serverStrings stringsForModel:ComposeboxModelOption::kAuto];
-      break;
-    case kThinkingModel:
-      serverBundle =
-          [_serverStrings stringsForModel:ComposeboxModelOption::kThinking];
-      break;
-    case kThinkingModelNoGenUI:
-      serverBundle = [_serverStrings
-          stringsForModel:ComposeboxModelOption::kThinkingNoGenUI];
-      break;
-  }
-
-  switch (type) {
-    case InputPlateStringType::kMenuLabel:
-      return serverBundle.menuLabel;
-    case InputPlateStringType::kChipLabel:
-      return serverBundle.chipLabel;
-    case InputPlateStringType::kHintText:
-      return serverBundle.hintText;
-  }
-}
-
-- (NSString*)localFallbackForElement:(InputPlateString)element
-                                type:(InputPlateStringType)type {
-  using enum InputPlateString;
-  using enum InputPlateStringType;
-
-  switch (element) {
-    case kAIM:
-      return type == kHintText
-                 ? l10n_util::GetNSString(
-                       IDS_IOS_COMPOSEBOX_AIM_ENABLED_PLACEHOLDER)
-                 : l10n_util::GetNSString(IDS_IOS_COMPOSEBOX_AIM_ACTION);
-    case kToolsSection:
-      return @"";
-    case kModelsSection:
-      return l10n_util::GetNSStringF(IDS_IOS_COMPOSEBOX_MODEL_SELECTOR_TITLE,
-                                     base::SysNSStringToUTF16(@"3"));
-    case kImageGeneration:
-      return type == kHintText ? l10n_util::GetNSString(
-                                     IDS_IOS_COMPOSEBOX_IMAGE_GEN_PLACEHOLDER)
-                               : l10n_util::GetNSString(
-                                     IDS_IOS_COMPOSEBOX_CREATE_IMAGE_ACTION);
-    case kCanvas:
-      return type == kHintText
-                 ? l10n_util::GetNSString(
-                       IDS_IOS_COMPOSEBOX_CANVAS_ENABLED_PLACEHOLDER)
-                 : l10n_util::GetNSString(IDS_IOS_COMPOSEBOX_CANVAS_ACTION);
-    case kDeepSearch:
-      return type == kHintText
-                 ? l10n_util::GetNSString(
-                       IDS_IOS_COMPOSEBOX_DEEP_SEARCH_ENABLED_PLACEHOLDER)
-                 : l10n_util::GetNSString(
-                       IDS_IOS_COMPOSEBOX_DEEP_SEARCH_ACTION);
-    case kRegularModel:
-      return l10n_util::GetNSString(
-          IDS_IOS_COMPOSEBOX_MODEL_SELECTOR_OPTION_AUTO);
-    case kAutoModel:
-      return l10n_util::GetNSString(
-          IDS_IOS_COMPOSEBOX_MODEL_SELECTOR_OPTION_AUTO);
-    case kThinkingModel:
-    case kThinkingModelNoGenUI:
-      return l10n_util::GetNSString(
-          IDS_IOS_COMPOSEBOX_MODEL_SELECTOR_OPTION_THINKING);
-  }
-}
-
-// Returns the title for the given input plate element of a certain type.
-- (NSString*)titleFor:(InputPlateString)element
-                 type:(InputPlateStringType)type {
-  return [self serverStringForElement:element type:type]
-             ?: [self localFallbackForElement:element type:type];
-}
 
 // Creates a new canvas button to be displayed in the input plate.
 - (UIButton*)createCanvasButton {
@@ -2231,20 +1975,23 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
       forControlEvents:UIControlEventTouchUpInside];
   button.layer.borderWidth = 0;
 
-  NSString* title = [self titleFor:InputPlateString::kCanvas
-                              type:InputPlateStringType::kChipLabel];
+  NSString* title = [_state.uiConfig chipLabelForTool:ComposeboxMode::kCanvas];
   UIButtonConfiguration* config =
       [self modeIndicatorButtonConfigWithTitle:title
-                                         image:CustomSymbolWithPointSize(
-                                                   kDocumentBadgeSpark,
+                                         image:SymbolWithPointSize(
+                                                   SymbolDocumentBadgeSpark,
                                                    kAIMButtonSymbolPointSize)];
   NSDirectionalEdgeInsets insets = kModeIndicatorButtonInsets;
   insets.trailing = kModeIndicatorButtonInsets.trailing + kXButtonWidthInButton;
   config.contentInsets = insets;
 
-  config.background.backgroundColor = [_theme canvasButtonBackgroundColor];
-  config.baseForegroundColor = [_theme canvasButtonTextColor];
-  button.tintColor = [_theme canvasButtonTextColor];
+  config.background.backgroundColor =
+      [_theme toolButtonBackgroundColorWithActiveState:YES];
+  config.baseForegroundColor = [_theme toolButtonTextColorWithActiveState:YES];
+  button.tintColor = [_theme toolButtonTextColorWithActiveState:YES];
+
+  button.accessibilityLabel = [_state.uiConfig
+      removeToolAccessibilityLabelForTool:ComposeboxMode::kCanvas];
 
   button.configuration = config;
 
@@ -2270,20 +2017,24 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
       forControlEvents:UIControlEventTouchUpInside];
   button.layer.borderWidth = 0;
 
-  NSString* title = [self titleFor:InputPlateString::kDeepSearch
-                              type:InputPlateStringType::kChipLabel];
+  NSString* title =
+      [_state.uiConfig chipLabelForTool:ComposeboxMode::kDeepSearch];
   UIButtonConfiguration* config =
       [self modeIndicatorButtonConfigWithTitle:title
-                                         image:CustomSymbolWithPointSize(
-                                                   kDeepSearchSymbol,
+                                         image:SymbolWithPointSize(
+                                                   SymbolDeepSearch,
                                                    kAIMButtonSymbolPointSize)];
   NSDirectionalEdgeInsets insets = kModeIndicatorButtonInsets;
   insets.trailing = kModeIndicatorButtonInsets.trailing + kXButtonWidthInButton;
   config.contentInsets = insets;
 
-  config.background.backgroundColor = [_theme deepSearchButtonBackgroundColor];
-  config.baseForegroundColor = [_theme deepSearchButtonTextColor];
-  button.tintColor = [_theme deepSearchButtonTextColor];
+  config.background.backgroundColor =
+      [_theme toolButtonBackgroundColorWithActiveState:YES];
+  config.baseForegroundColor = [_theme toolButtonTextColorWithActiveState:YES];
+  button.tintColor = [_theme toolButtonTextColorWithActiveState:YES];
+
+  button.accessibilityLabel = [_state.uiConfig
+      removeToolAccessibilityLabelForTool:ComposeboxMode::kDeepSearch];
 
   button.configuration = config;
 
@@ -2302,6 +2053,77 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   return button;
 }
 
+// Creates a new PTM button to be displayed in the input plate.
+- (UIButton*)createPTMButton {
+  UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+  button.configurationUpdateHandler =
+      [self configurationUpdateHandlerForModeIndicator];
+  button.translatesAutoresizingMaskIntoConstraints = NO;
+  button.accessibilityIdentifier = kComposeboxPTMButtonAccessibilityIdentifier;
+  [button addTarget:self
+                action:@selector(ptmButtonTapped)
+      forControlEvents:UIControlEventTouchUpInside];
+  button.layer.borderWidth = 0;
+
+  UIButtonConfiguration* config = [self modeIndicatorButtonConfigWithTitle:@""
+                                                                     image:nil];
+  config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration
+      configurationWithPointSize:kAIMButtonSymbolPointSize
+                          weight:UIImageSymbolWeightMedium
+                           scale:UIImageSymbolScaleMedium];
+  config.background.backgroundColor =
+      [_theme toolButtonBackgroundColorWithActiveState:YES];
+  config.baseForegroundColor = [_theme toolButtonTextColorWithActiveState:YES];
+  button.tintColor = [_theme toolButtonTextColorWithActiveState:YES];
+  button.configuration = config;
+
+  [NSLayoutConstraint activateConstraints:@[
+    [button.widthAnchor
+        constraintGreaterThanOrEqualToConstant:kAIMButtonBaseWidth]
+  ]];
+
+  [button
+      setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                      forAxis:UILayoutConstraintAxisHorizontal];
+
+  [self updatePTMButton:button];
+
+  return button;
+}
+
+// Updates `button` with the PTM title, icon, accessibility label, and close
+// indicator from the current UI configuration.
+- (void)updatePTMButton:(UIButton*)button {
+  if (!button) {
+    return;
+  }
+
+  UIButtonConfiguration* config = button.configuration;
+  NSString* title = [_state.uiConfig chipLabelForTool:ComposeboxMode::kPTM];
+  BOOL hasTitle = title.length > 0;
+  UIFont* font = [UIFont systemFontOfSize:kAIMButtonFontSize
+                                   weight:UIFontWeightMedium];
+  config.attributedTitle =
+      [[NSAttributedString alloc] initWithString:title
+                                      attributes:@{NSFontAttributeName : font}];
+  config.image = [_state.uiConfig iconForTool:ComposeboxMode::kPTM];
+  NSDirectionalEdgeInsets insets = kModeIndicatorButtonInsets;
+  if (hasTitle) {
+    insets.trailing += kXButtonWidthInButton;
+  }
+  config.contentInsets = insets;
+
+  button.configuration = config;
+  button.accessibilityLabel = [_state.uiConfig
+      removeToolAccessibilityLabelForTool:ComposeboxMode::kPTM];
+
+  [_ptmButtonXIndicator removeFromSuperview];
+  _ptmButtonXIndicator = nil;
+  if (hasTitle) {
+    _ptmButtonXIndicator = [self setupXMarkInButton:button];
+  }
+}
+
 // Creates an 'ask about this page' tab button to be displayed in the input
 // plate.
 - (UIButton*)createAskAboutThisPageButton {
@@ -2312,7 +2134,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   [button addTarget:self
                 action:@selector(askAboutThisPageButtonTapped)
       forControlEvents:UIControlEventTouchUpInside];
-  button.tintColor = [_theme aimButtonTextColorWithAIMEnabled:NO];
+  button.tintColor = [_theme toolButtonTextColorWithActiveState:NO];
 
   [button
       setContentCompressionResistancePriority:UILayoutPriorityRequired
@@ -2321,14 +2143,14 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   UIButtonConfiguration* config = [self
       modeIndicatorButtonConfigWithTitle:
           l10n_util::GetNSString(IDS_IOS_COMPOSEBOX_ASK_ABOUT_THIS_PAGE_ACTION)
-                                   image:CustomSymbolWithPointSize(
-                                             kMagnifyingglassSparkSymbol,
+                                   image:SymbolWithPointSize(
+                                             SymbolMagnifyingglassSpark,
                                              kAIMButtonSymbolPointSize)];
   config.background.backgroundColor = [UIColor clearColor];
-  config.baseForegroundColor = [_theme aimButtonTextColorWithAIMEnabled:NO];
+  config.baseForegroundColor = [_theme toolButtonTextColorWithActiveState:NO];
   config.background.strokeWidth = 1;
   config.background.strokeColor =
-      [_theme aimButtonBorderColorWithAIMEnabled:NO];
+      [_theme toolButtonBorderColorWithActiveState:NO];
 
   button.configuration = config;
 
@@ -2370,17 +2192,17 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
 /// Returns whether a drop action will be allowed for a given drop session.
 - (BOOL)isDropAllowed:(id<UIDropSession>)session {
-  if (session.items.count > _remainingAttachmentCapacity) {
+  if (session.items.count > _state.remainingAttachmentCapacity) {
     // Text drops are always allowed even if the attachment capacity is reached.
     return [self willAllowTextDrop:session];
   }
 
-  BOOL willAllowPDFDrop = [self willAllowPDFDrop:session];
+  BOOL willAllowFileDrop = [self willAllowFileDrop:session];
   BOOL willAllowImageDrop = [self willAllowImageDrop:session];
   BOOL willAllowTabDrop = [self willAllowTabDrop:session];
   BOOL willAllowTextDrop = [self willAllowTextDrop:session];
 
-  return willAllowPDFDrop || willAllowImageDrop || willAllowTabDrop ||
+  return willAllowFileDrop || willAllowImageDrop || willAllowTabDrop ||
          willAllowTextDrop;
 }
 
@@ -2394,7 +2216,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 /// whether a drag and drop action is allowed, and whether there is an image in
 /// the drop session.
 - (BOOL)willAllowImageDrop:(id<UIDropSession>)session {
-  if (_galleryActionsDisabled || _galleryActionsHidden) {
+  if (![_state isAttachmentAvailable:ComposeboxAttachmentOption::kGallery]) {
     return NO;
   }
 
@@ -2408,7 +2230,7 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
 
 /// Returns whether a tab drop will be allowed.
 - (BOOL)willAllowTabDrop:(id<UIDropSession>)session {
-  if (_attachTabActionsDisabled || _attachTabActionsHidden) {
+  if (![_state isAttachmentAvailable:ComposeboxAttachmentOption::kTab]) {
     return NO;
   }
 
@@ -2427,20 +2249,53 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   return NO;
 }
 
-/// Returns whether a PDF drop will be allowed based on the Composebox mode,
-/// whether a drag and drop action is allowed, and whether there is a PDF in the
-/// drop session.
-- (BOOL)willAllowPDFDrop:(id<UIDropSession>)session {
-  if (_attachFileActionsDisabled || _attachFileActionsHidden) {
+/// Returns whether a file drop will be allowed based on the Composebox mode,
+/// whether a drag and drop action is allowed, and whether there is a file in
+/// the drop session.
+- (BOOL)willAllowFileDrop:(id<UIDropSession>)session {
+  if (![_state isAttachmentAvailable:ComposeboxAttachmentOption::kFile]) {
     return NO;
   }
 
-  if (![session
-          hasItemsConformingToTypeIdentifiers:@[ UTTypePDF.identifier ]]) {
-    return NO;
+  if (lens::features::IsLensSendRawFileMediaTypesEnabled()) {
+    return [session hasItemsConformingToTypeIdentifiers:@[
+      UTTypePDF.identifier, UTTypeData.identifier
+    ]];
   }
+  return
+      [session hasItemsConformingToTypeIdentifiers:@[ UTTypePDF.identifier ]];
+}
 
-  return YES;
+// Returns the `ComposeboxDragAndDropType` for the given item.
+- (ComposeboxDragAndDropType)resolveDragAndDropTypeForItem:(UIDragItem*)item
+                                                 inSession:(id<UIDropSession>)
+                                                               session {
+  BOOL allowsFilesDrop = [self willAllowFileDrop:session];
+  BOOL allowsRawFiles = lens::features::IsLensSendRawFileMediaTypesEnabled();
+  if (allowsFilesDrop &&
+      [item.itemProvider
+          hasItemConformingToTypeIdentifier:UTTypePDF.identifier]) {
+    return ComposeboxDragAndDropType::kPDF;
+  } else if ([self willAllowImageDrop:session] &&
+             [item.itemProvider
+                 hasItemConformingToTypeIdentifier:UTTypeImage.identifier]) {
+    return ComposeboxDragAndDropType::kImage;
+  } else if ([self willAllowTabDrop:session] &&
+             [item.localObject isKindOfClass:[TabInfo class]]) {
+    return ComposeboxDragAndDropType::kTab;
+  } else if ([self willAllowTextDrop:session] &&
+             [item.itemProvider
+                 hasItemConformingToTypeIdentifier:UTTypeText.identifier]) {
+    return ComposeboxDragAndDropType::kText;
+  } else if (allowsFilesDrop && allowsRawFiles &&
+             [item.itemProvider
+                 hasItemConformingToTypeIdentifier:UTTypeData.identifier]) {
+    // Note: Images, tabs and text could also be matched by `UTTypeData`.
+    // Make sure the other checks take precedence.
+    return ComposeboxDragAndDropType::kRawFile;
+  } else {
+    return ComposeboxDragAndDropType::kUnknown;
+  }
 }
 
 /// Performs a drop action for a given drop session.
@@ -2449,34 +2304,30 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
       base::UserMetricsAction("IOS.Omnibox.MobileFusebox.Action.DragAndDrop"));
   // Drop each eligible dragged item into the Composebox.
   for (UIDragItem* item in session.items) {
-    if ([self willAllowPDFDrop:session] &&
-        [item.itemProvider
-            hasItemConformingToTypeIdentifier:UTTypePDF.identifier]) {
-      [self.delegate composeboxViewController:self
-                    didAttemptDragAndDropType:ComposeboxDragAndDropType::kPDF];
-      [self performDropForPDF:item.itemProvider];
-    } else if ([self willAllowImageDrop:session] &&
-               [item.itemProvider
-                   hasItemConformingToTypeIdentifier:UTTypeImage.identifier]) {
-      [self.delegate
-           composeboxViewController:self
-          didAttemptDragAndDropType:ComposeboxDragAndDropType::kImage];
-      [self performDropForImage:item.itemProvider];
-    } else if ([self willAllowTabDrop:session] &&
-               [item.localObject isKindOfClass:[TabInfo class]]) {
-      [self.delegate composeboxViewController:self
-                    didAttemptDragAndDropType:ComposeboxDragAndDropType::kTab];
-      [self performDropForTab:item.localObject];
-    } else if ([self willAllowTextDrop:session] &&
-               [item.itemProvider
-                   hasItemConformingToTypeIdentifier:UTTypeText.identifier]) {
-      [self.delegate composeboxViewController:self
-                    didAttemptDragAndDropType:ComposeboxDragAndDropType::kText];
-      [self performDropForText:item.itemProvider];
-    } else {
-      [self.delegate
-           composeboxViewController:self
-          didAttemptDragAndDropType:ComposeboxDragAndDropType::kUnknown];
+    ComposeboxDragAndDropType dragAndDropType =
+        [self resolveDragAndDropTypeForItem:item inSession:session];
+
+    [self.delegate composeboxViewController:self
+                  didAttemptDragAndDropType:dragAndDropType];
+
+    switch (dragAndDropType) {
+      case ComposeboxDragAndDropType::kPDF:
+        [self performDropForFile:item.itemProvider isPDF:YES];
+        break;
+      case ComposeboxDragAndDropType::kRawFile:
+        [self performDropForFile:item.itemProvider isPDF:NO];
+        break;
+      case ComposeboxDragAndDropType::kTab:
+        [self performDropForTab:item.localObject];
+        break;
+      case ComposeboxDragAndDropType::kImage:
+        [self performDropForImage:item.itemProvider];
+        break;
+      case ComposeboxDragAndDropType::kText:
+        [self performDropForText:item.itemProvider];
+        break;
+      case ComposeboxDragAndDropType::kUnknown:
+        break;
     }
   }
   // Drop complete.
@@ -2516,19 +2367,25 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   CHECK(
       [itemProvider hasItemConformingToTypeIdentifier:UTTypeImage.identifier]);
 
-  [self.mutator processImageItemProvider:itemProvider
-                                 assetID:[NSUUID UUID].UUIDString];
+  [self.mutator
+      processImageItemProvider:itemProvider
+                       assetID:[NSUUID UUID].UUIDString
+                        source:ComposeboxInputItemSource::kDragAndDrop];
 }
 
-/// Performs a drop for a dragged PDF file from a given `itemProvider`.
-- (void)performDropForPDF:(NSItemProvider*)itemProvider {
-  CHECK([itemProvider hasItemConformingToTypeIdentifier:UTTypePDF.identifier]);
+/// Performs a drop for a dragged file from a given `itemProvider`.
+- (void)performDropForFile:(NSItemProvider*)itemProvider isPDF:(BOOL)isPDF {
+  UTType* requiredType = isPDF ? UTTypePDF : UTTypeData;
+  CHECK(
+      [itemProvider hasItemConformingToTypeIdentifier:requiredType.identifier]);
 
   __weak __typeof(self) weakSelf = self;
   [itemProvider
-      loadFileRepresentationForTypeIdentifier:UTTypePDF.identifier
+      loadFileRepresentationForTypeIdentifier:requiredType.identifier
                             completionHandler:^(NSURL* url, NSError* error) {
-                              [weakSelf handlePDFDrop:url error:error];
+                              [weakSelf handleFileDrop:url
+                                                 isPDF:isPDF
+                                                 error:error];
                             }];
 }
 
@@ -2546,8 +2403,8 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
   });
 }
 
-/// Helper for `-performDropForPDF`. Handles a drop action for a PDF file.
-- (void)handlePDFDrop:(NSURL*)url error:(NSError*)error {
+/// Helper for `-performDropForFile:isPDF:`. Handles a drop action for a file.
+- (void)handleFileDrop:(NSURL*)url isPDF:(BOOL)isPDF error:(NSError*)error {
   CHECK(self.mutator);
 
   if (error || !url) {
@@ -2569,16 +2426,59 @@ UIImage* SendButtonImage(BOOL highlighted, ComposeboxTheme* theme) {
     return;
   }
 
-  GURL pdfURL = net::GURLWithNSURL(destinationURL);
+  GURL fileURL = net::GURLWithNSURL(destinationURL);
 
-  if (!pdfURL.is_valid()) {
+  if (!fileURL.is_valid()) {
     return;
   }
 
   __weak __typeof(self) weakSelf = self;
   dispatch_async(dispatch_get_main_queue(), ^{
-    [weakSelf.mutator processPDFFileURL:pdfURL];
+    [weakSelf.mutator processFileURL:fileURL isPDF:isPDF];
   });
+}
+
+/// Fades out the tabs accordion stack view.
+- (void)fadeOutTabsAccordion {
+  _tabsAccordionStackView.alpha = 0;
+}
+
+/// Slides the tabs accordion stack view layout.
+- (void)slideTabsAccordion {
+  _containerTrailingToAccordionConstraint.active = NO;
+  _tabsAccordionLeadingConstraint.active = NO;
+  _tabsAccordionTrailingConstraint.active = YES;
+  _containerTrailingToPlusButtonConstraint.active = YES;
+  [self.view layoutIfNeeded];
+}
+
+/// Handles cleanup and state updating upon tab attachment animation completion.
+- (void)handleTabAttachmentAnimationCompletion {
+  for (ComposeboxInputItem* item in _currentItems) {
+    if (item.type == ComposeboxInputItemType::kComposeboxInputItemTypeTab) {
+      item.performedAnimation = YES;
+    }
+  }
+
+  [self rebuildTabsAccordion];
+  _tabsAccordionStackView.alpha = 1;
+}
+
+/// The side padding for the input plate stack view content (e.g. omnibox,
+/// toolbar).
+- (NSDirectionalEdgeInsets)inputPlatePadding {
+  return _entrypoint == ComposeboxEntrypoint::kCobrowse
+             ? kInputPlateCobrowsePadding
+             : kInputPlatePadding;
+}
+
+/// The padding of the toolbar.
+///
+/// Note: While padding is offset to visually align the clear button's visual
+/// bounding box, all other UI elements maintain symmetrical centering.
+- (UIEdgeInsets)toolbarPadding {
+  return {.left = [self inputPlatePadding].leading,
+          .right = [self inputPlatePadding].leading};
 }
 
 @end

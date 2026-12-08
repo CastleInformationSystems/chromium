@@ -10,7 +10,7 @@
 
 #include <optional>
 
-#include "chrome/common/extensions/api/accessibility_private.h"
+#include "chromeos/ash/experiences/extensions/common/api/accessibility_private.h"
 #include "content/public/browser/scoped_accessibility_mode.h"
 #include "extensions/browser/extension_function.h"
 
@@ -76,6 +76,21 @@ class AccessibilityPrivateForwardKeyEventsToSwitchAccessFunction
   DECLARE_EXTENSION_FUNCTION(
       "accessibilityPrivate.forwardKeyEventsToSwitchAccess",
       ACCESSIBILITY_PRIVATE_FORWARDKEYEVENTSTOSWITCHACCESS)
+};
+
+// API function that initiates a download of the Tenji DLC and responds with the
+// file bytes via a callback.
+class AccessibilityPrivateInstallTenjiFunction : public ExtensionFunction {
+  ~AccessibilityPrivateInstallTenjiFunction() override = default;
+
+ public:
+  ResponseAction Run() override;
+  DECLARE_EXTENSION_FUNCTION("accessibilityPrivate.installTenji",
+                             ACCESSIBILITY_PRIVATE_INSTALLTENJI)
+
+ private:
+  void OnInstallFinished(
+      std::optional<::extensions::api::accessibility_private::TenjiData> data);
 };
 
 // API function that is called to get the device's battery status as a string.

@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
+#include "base/feature.h"
 #include "base/memory/raw_ptr.h"
 #include "base/trace_event/memory_dump_provider.h"
 #include "cc/paint/paint_cache.h"
@@ -45,6 +47,8 @@ struct SharedMemoryLimits;
 namespace raster {
 
 class RasterCmdHelper;
+
+RASTER_EXPORT BASE_DECLARE_FEATURE(kDisableErrorHandlingForReadback);
 
 // This class emulates Raster over command buffers. It can be used by a client
 // program so that the program does not need deal with shared memory and command
@@ -110,6 +114,7 @@ class RASTER_EXPORT RasterImplementation : public RasterInterface,
 #include "gpu/command_buffer/client/raster_implementation_autogen.h"
 
   // RasterInterface implementation.
+  const Capabilities& GetCapabilities() const override;
   void CopySharedImage(const gpu::Mailbox& source_mailbox,
                        const gpu::Mailbox& dest_mailbox,
                        GLint xoffset,
@@ -138,7 +143,6 @@ class RASTER_EXPORT RasterImplementation : public RasterInterface,
                            GLuint msaa_sample_count,
                            MsaaMode msaa_mode,
                            GLboolean can_use_lcd_text,
-                           GLboolean visible,
                            const gfx::ColorSpace& color_space,
                            float hdr_headroom,
                            const GLbyte* mailbox) override;
@@ -150,8 +154,10 @@ class RASTER_EXPORT RasterImplementation : public RasterInterface,
                       const gfx::Vector2dF& post_translate,
                       const gfx::Vector2dF& post_scale,
                       bool requires_clear,
-                      const ScrollOffsetMap* raster_inducing_scroll_offsets,
-                      size_t* max_op_size_hint) override;
+                      const cc::RasterInducingValues* raster_inducing_values,
+                      size_t* max_op_size_hint,
+                      base::RepeatingCallback<void(SkCanvas*, uint32_t)>
+                          custom_raster_callback) override;
   void ReadbackARGBPixelsAsync(
       const gpu::Mailbox& source_mailbox,
       GLenum source_target,
@@ -166,7 +172,7 @@ class RASTER_EXPORT RasterImplementation : public RasterInterface,
   void ReadbackYUVPixelsAsync(
       const gpu::Mailbox& source_mailbox,
       GLenum source_target,
-      const gfx::Size& source_size,
+      const gfx::Rect& source_rect,
       const gfx::Rect& output_rect,
       bool vertically_flip_texture,
       int y_plane_row_stride_bytes,
@@ -175,10 +181,10 @@ class RASTER_EXPORT RasterImplementation : public RasterInterface,
       base::span<uint8_t> u_plane_data,
       int v_plane_row_stride_bytes,
       base::span<uint8_t> v_plane_data,
-      const gfx::Point& paste_location,
       base::OnceCallback<void()> release_mailbox,
       base::OnceCallback<void(bool)> readback_done) override;
   bool ReadbackImagePixels(const gpu::Mailbox& source_mailbox,
+                           const gfx::Size& source_size,
                            const SkImageInfo& dst_info,
                            GLuint dst_row_bytes,
                            int src_x,
@@ -261,9 +267,9 @@ class RASTER_EXPORT RasterImplementation : public RasterInterface,
                              GLenum value,
                              const char* label);
 
-  // Try to map a transfer buffer of |size|.  Will return a pointer to a
-  // buffer of |size_allocated|, which will be equal to or lesser than |size|.
-  void* MapRasterCHROMIUM(uint32_t size, uint32_t* size_allocated);
+  // Try to map a transfer buffer of `size`. Will return a span of up to `size`
+  // bytes. Returns an empty span on failure.
+  base::span<uint8_t> MapRasterCHROMIUM(uint32_t size);
 
   // |raster_written_size| is the size of buffer used by raster commands.
   // |total_written_size| is the total size of the buffer written to, including
@@ -294,13 +300,14 @@ class RASTER_EXPORT RasterImplementation : public RasterInterface,
   const std::string& GetLogPrefix() const;
 
   bool ReadbackImagePixelsINTERNAL(const gpu::Mailbox& source_mailbox,
+                                   const gfx::Size& source_size,
                                    const SkImageInfo& dst_info,
                                    GLuint dst_row_bytes,
                                    int src_x,
                                    int src_y,
                                    int plane_index,
                                    base::OnceCallback<void(bool)> readback_done,
-                                   void* dst_pixels);
+                                   base::span<uint8_t> dst_pixels);
 
   struct AsyncARGBReadbackRequest;
   void OnAsyncARGBReadbackDone(AsyncARGBReadbackRequest* request);

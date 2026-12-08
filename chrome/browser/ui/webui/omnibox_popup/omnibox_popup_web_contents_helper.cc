@@ -4,8 +4,9 @@
 
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_web_contents_helper.h"
 
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
 
 OmniboxPopupWebContentsHelper::OmniboxPopupWebContentsHelper(
@@ -14,9 +15,15 @@ OmniboxPopupWebContentsHelper::OmniboxPopupWebContentsHelper(
           *web_contents) {
   // If the WebUI Omnibox popup is hosted in a tab, find the OmniboxController
   // on the current browser window, and make it available to the OmniboxPopupUI.
-  if (auto* browser = chrome::FindBrowserWithTab(web_contents)) {
-    set_omnibox_controller(
-        browser->window()->GetLocationBar()->GetOmniboxController());
+  if (BrowserWindowInterface* browser =
+          GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+              web_contents)) {
+    // The window can be absent in unit tests that stub out the browser.
+    BrowserWindow* const browser_window = BrowserWindow::FromBrowser(browser);
+    if (auto* location_bar =
+            browser_window ? browser_window->GetLocationBar() : nullptr) {
+      set_omnibox_controller(location_bar->GetOmniboxController());
+    }
   }
 }
 

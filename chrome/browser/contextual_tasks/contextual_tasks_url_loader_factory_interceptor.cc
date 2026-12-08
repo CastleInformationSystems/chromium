@@ -4,19 +4,22 @@
 
 #include "chrome/browser/contextual_tasks/contextual_tasks_url_loader_factory_interceptor.h"
 
+#include "base/memory/self_deleting.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
-#include "components/omnibox/common/logger.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/contextual_tasks/public/features.h"
 #include "components/embedder_support/user_agent_utils.h"
+#include "components/omnibox/common/logger.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/browser/guest_view/web_view/web_view_guest.h"
+#include "extensions/buildflags/buildflags.h"
+#include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -27,6 +30,7 @@
 #include "services/network/public/cpp/cors/cors_error_status.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/self_deleting_url_loader_factory.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/cors.mojom.h"
 #include "services/network/public/mojom/early_hints.mojom.h"
@@ -35,6 +39,10 @@
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "extensions/browser/guest_view/web_view/web_view_guest.h"
+#endif
+
 namespace contextual_tasks {
 
 namespace {
@@ -42,6 +50,10 @@ namespace {
 const char* const kAuthTokenAllowList[] = {
     "google.com",
     "googlers.com",  // For local servers.
+};
+
+const char* const kAuthTokenDenyList[] = {
+    "lh3.google.com",
 };
 
 const char kAuthorizationHeader[] = "Authorization";
@@ -53,6 +65,13 @@ bool ShouldAddAuthHeader(const GURL& url) {
   // OAuth. Attaching an OAuth token can result in 403 errors.
   if (url.spec().contains(kOneGoogleIdentifier)) {
     return false;
+  }
+
+  // Don't add the Authorization header to any domain in the deny list.
+  for (const char* domain : kAuthTokenDenyList) {
+    if (url.DomainIs(domain)) {
+      return false;
+    }
   }
 
   // Only add the Authorization header to domains in the allow list.
@@ -118,13 +137,10 @@ class ContextualTasksURLLoader : public network::mojom::URLLoader,
 
   // network::mojom::URLLoader:
   void FollowRedirect(
-      const std::vector<std::string>& removed_headers,
-      const net::HttpRequestHeaders& modified_headers,
-      const net::HttpRequestHeaders& modified_cors_exempt_headers,
+      network::HttpRequestHeadersUpdateParams headers_update_params,
       const std::optional<GURL>& new_url) override {
     if (target_loader_) {
-      target_loader_->FollowRedirect(removed_headers, modified_headers,
-                                     modified_cors_exempt_headers, new_url);
+      target_loader_->FollowRedirect(std::move(headers_update_params), new_url);
     }
   }
 
@@ -211,10 +227,14 @@ class ContextualTasksProxyingURLLoaderFactory
       mojo::PendingReceiver<network::mojom::URLLoaderFactory> loader_receiver,
       mojo::PendingRemote<network::mojom::URLLoaderFactory> target_factory,
       ContextualTasksUiService* ui_service,
-      base::WeakPtr<content::WebContents> web_contents)
-      : network::SelfDeletingURLLoaderFactory(std::move(loader_receiver)),
+      base::WeakPtr<content::WebContents> web_contents,
+      base::SelfDeletingPassKey key)
+      : network::SelfDeletingURLLoaderFactory(std::move(loader_receiver), key),
         ui_service_(ui_service ? ui_service->GetWeakPtr() : nullptr),
-        web_contents_(web_contents) {
+        web_contents_(web_contents),
+        is_initially_signed_in_(
+            ui_service &&
+            ui_service->IsSignedInForWebContentsOnInit(web_contents.get())) {
     target_factory_.Bind(std::move(target_factory));
     target_factory_.set_disconnect_handler(base::BindOnce(
         &ContextualTasksProxyingURLLoaderFactory::OnTargetFactoryDisconnected,
@@ -227,8 +247,6 @@ class ContextualTasksProxyingURLLoaderFactory
       ch_ua_full_version_list_ = ua_metadata.SerializeBrandFullVersionList();
     }
   }
-
-  ~ContextualTasksProxyingURLLoaderFactory() override = default;
 
   // network::mojom::URLLoaderFactory:
   void CreateLoaderAndStart(
@@ -266,11 +284,62 @@ class ContextualTasksProxyingURLLoaderFactory
       return;
     }
 
+    // Intercept List Accounts API request and re-issue it in the main storage
+    // partition.
+    if (modified_request.url.host() ==
+            GaiaUrls::GetInstance()->gaia_origin().host() &&
+        modified_request.url.path() ==
+            GaiaUrls::GetInstance()->ListAccountsURLWithSource("").path()) {
+      if (web_contents_) {
+        Profile* profile =
+            Profile::FromBrowserContext(web_contents_->GetBrowserContext());
+        content::StoragePartition* main_partition =
+            profile->GetDefaultStoragePartition();
+        scoped_refptr<network::SharedURLLoaderFactory> main_factory =
+            main_partition->GetURLLoaderFactoryForBrowserProcess();
+
+        main_factory->CreateLoaderAndStart(
+            std::move(loader), request_id, options, modified_request,
+            std::move(client), traffic_annotation);
+        return;
+      }
+    }
+
     // If the request doesn't need the Authorization header, create the loader
     // and start immediately.
     if (!ShouldAddAuthHeader(modified_request.url)) {
       OMNIBOX_LOG("nav_trace") << "ContextualTasks navigation trace: CreateLoaderAndStart "
                  "proceeding, no auth header needed";
+      target_factory_->CreateLoaderAndStart(
+          std::move(loader), request_id, options, modified_request,
+          std::move(client), traffic_annotation);
+      return;
+    }
+
+    // Only attach the Authorization header if the request was initiated by an
+    // allowed origin, or is a browser-initiated navigation (no initiator).
+    if (modified_request.request_initiator.has_value() &&
+        !ShouldAddAuthHeader(modified_request.request_initiator->GetURL())) {
+      target_factory_->CreateLoaderAndStart(
+          std::move(loader), request_id, options, modified_request,
+          std::move(client), traffic_annotation);
+      return;
+    }
+
+    // Only request an Authorization header if the user was signed in when the
+    // WebUI initialized and remains signed in with valid credentials. If the
+    // sign-in state changed mid-session, prompt the user to reload.
+    const bool is_currently_signed_in =
+        ui_service_->IsSignedInToBrowserWithValidCredentials();
+    if (!is_initially_signed_in_ || !is_currently_signed_in) {
+      if (is_initially_signed_in_ != is_currently_signed_in) {
+        ui_service_->ShowOauthErrorDialogForWebContents(web_contents_);
+      }
+      OMNIBOX_LOG("nav_trace")
+          << "ContextualTasks navigation trace: CreateLoaderAndStart "
+             "proceeding without auth token (initially_signed_in="
+          << is_initially_signed_in_
+          << ", currently_signed_in=" << is_currently_signed_in << ")";
       target_factory_->CreateLoaderAndStart(
           std::move(loader), request_id, options, modified_request,
           std::move(client), traffic_annotation);
@@ -288,6 +357,8 @@ class ContextualTasksProxyingURLLoaderFactory
   }
 
  private:
+  ~ContextualTasksProxyingURLLoaderFactory() override = default;
+
   void OnTargetFactoryDisconnected() { DisconnectReceiversAndDestroy(); }
 
   void OnAccessTokenReceived(
@@ -302,7 +373,13 @@ class ContextualTasksProxyingURLLoaderFactory
                "OnAccessTokenReceived with token empty="
             << (token.empty() ? "true" : "false");
     if (!token.empty()) {
-      request.headers.SetHeader(kAuthorizationHeader, kBearerPrefix + token);
+      std::optional<std::string> existing_auth =
+          request.headers.GetHeader(kAuthorizationHeader);
+      // Do not override the auth header if it already exists to avoid breaking
+      // features that rely on adding their own auth header.
+      if (!existing_auth.has_value()) {
+        request.headers.SetHeader(kAuthorizationHeader, kBearerPrefix + token);
+      }
     }
 
     // Clone the target factory to pass to the custom URLLoader.
@@ -325,6 +402,7 @@ class ContextualTasksProxyingURLLoaderFactory
   mojo::Remote<network::mojom::URLLoaderFactory> target_factory_;
   base::WeakPtr<ContextualTasksUiService> ui_service_;
   base::WeakPtr<content::WebContents> web_contents_;
+  const bool is_initially_signed_in_;
   base::WeakPtrFactory<ContextualTasksProxyingURLLoaderFactory> weak_factory_{
       this};
 };
@@ -338,6 +416,9 @@ void MaybeInterceptURLLoaderFactory(
     return;
   }
 
+  content::WebContents* owner_web_contents = nullptr;
+
+#if BUILDFLAG(ENABLE_EXTENSIONS)
   // Check if this is a WebView guest.
   extensions::WebViewGuest* guest =
       extensions::WebViewGuest::FromRenderFrameHost(frame);
@@ -346,7 +427,9 @@ void MaybeInterceptURLLoaderFactory(
   }
 
   // Check if the owner is the Contextual Tasks WebUI.
-  content::WebContents* owner_web_contents = guest->owner_web_contents();
+  owner_web_contents = guest->owner_web_contents();
+#endif
+
   if (!owner_web_contents) {
     return;
   }
@@ -376,8 +459,7 @@ void MaybeInterceptURLLoaderFactory(
 
   OMNIBOX_LOG("nav_trace") << "ContextualTasks navigation trace: "
              "MaybeInterceptURLLoaderFactory creating proxy factory";
-  // The proxy factory manages its own lifetime.
-  new ContextualTasksProxyingURLLoaderFactory(
+  base::MakeSelfDeleting<ContextualTasksProxyingURLLoaderFactory>(
       std::move(receiver), std::move(remote), ui_service,
       owner_web_contents->GetWeakPtr());
 }

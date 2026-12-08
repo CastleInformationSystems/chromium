@@ -32,10 +32,23 @@ BASE_FEATURE(kNetworkServiceSyscallFilter, base::FEATURE_ENABLED_BY_DEFAULT);
 // is disabled, a file path allowlist will still be applied, but the policy will
 // allow everything.
 BASE_FEATURE(kNetworkServiceFileAllowlist, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kOnDeviceModelExecutionMultiThreadedSandbox,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #endif  // !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_FUCHSIA)
 
+#if BUILDFLAG(IS_MAC)
+// Enables sandbox violation logging on macOS (equivalent to the
+// --enable-sandbox-logging command-line flag). When enabled, every attempt to
+// access a resource denied by the sandbox will be logged to the system log.
+BASE_FEATURE(kEnableSandboxLogging, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
+
 #if BUILDFLAG(IS_WIN)
+// Enables the Windows speech recognition sandbox hardening.
+BASE_FEATURE(kSpeechRecognitionSandboxHardening,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Experiment for Windows sandbox security mitigation,
 // sandbox::MITIGATION_EXTENSION_POINT_DISABLE.
 BASE_FEATURE(kWinSboxDisableExtensionPoints,
@@ -90,6 +103,12 @@ BASE_FEATURE(kEnableCsrssLockdown, base::FEATURE_DISABLED_BY_DEFAULT);
 // https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_strict_handle_check_policy.
 BASE_FEATURE(kWinSboxStrictHandleChecks, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Enables Module Tampering Protection for CIG processes. When enabled, the
+// loader remaps a clean main image if IAT tampering is detected, preventing
+// process startup failures caused by injected non-Microsoft-signed imports.
+BASE_FEATURE(kWinSboxModuleTamperingProtection,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 #endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -113,6 +132,8 @@ BASE_FEATURE(kHigherRendererMemoryLimit, base::FEATURE_DISABLED_BY_DEFAULT);
 #if BUILDFLAG(IS_ANDROID)
 // Enables the experimental Android GPU sandbox using Landlock.
 BASE_FEATURE(kAndroidGpuSandbox, base::FEATURE_DISABLED_BY_DEFAULT);
+// Enables the seccomp-bpf filter sandbox for the GPU process on Android.
+BASE_FEATURE(kSeccompFilterGpuSandbox, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables the renderer on Android to use a separate seccomp policy.
 BASE_FEATURE(kUseRendererProcessPolicy, base::FEATURE_ENABLED_BY_DEFAULT);
 // When enabled, this features restricts a set of syscalls in

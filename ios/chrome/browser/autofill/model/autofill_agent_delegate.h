@@ -12,7 +12,9 @@
 // Implementation of AutofillAgentDelegate protocol.
 @interface AutofillAgentDelegate : NSObject <AutofillAgentDelegate>
 
-- (instancetype)initWithCommandHandler:(id<SnackbarCommands>)commandHandler
+// The designated initializer. `snackbarHandler` is used to display snackbars
+// triggered by the Autofill flow.
+- (instancetype)initWithSnackbarHandler:(id<SnackbarCommands>)snackbarHandler
     NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 

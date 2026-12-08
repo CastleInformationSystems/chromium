@@ -19,7 +19,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -73,7 +73,8 @@ bool BrowserIdFromString(const std::string& browser_id_str,
 
 // static
 DevToolsAndroidBridge::Factory* DevToolsAndroidBridge::Factory::GetInstance() {
-  return base::Singleton<DevToolsAndroidBridge::Factory>::get();
+  static base::NoDestructor<DevToolsAndroidBridge::Factory> instance;
+  return instance.get();
 }
 
 // static
@@ -141,7 +142,7 @@ void DevToolsAndroidBridge::SendJsonRequest(const std::string& browser_id_str,
 
 void DevToolsAndroidBridge::OpenRemotePage(scoped_refptr<RemoteBrowser> browser,
                                            const std::string& input_url) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   GURL gurl(input_url);
   if (!gurl.is_valid()) {
     gurl = GURL("http://" + input_url);
@@ -149,7 +150,6 @@ void DevToolsAndroidBridge::OpenRemotePage(scoped_refptr<RemoteBrowser> browser,
       return;
   }
   std::string url = gurl.spec();
-  RemoteBrowser::ParsedVersion parsed_version = browser->GetParsedVersion();
 
   std::string query = base::EscapeQueryParamValue(url, false /* use_plus */);
   std::string request =
@@ -161,7 +161,7 @@ DevToolsAndroidBridge::DevToolsAndroidBridge(Profile* profile)
     : profile_(profile),
       device_manager_(AndroidDeviceManager::Create()),
       port_forwarding_controller_(new PortForwardingController(profile)) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   pref_change_registrar_.Init(profile_->GetPrefs());
   pref_change_registrar_.Add(
       prefs::kDevToolsDiscoverUsbDevicesEnabled,
@@ -186,7 +186,7 @@ DevToolsAndroidBridge::DevToolsAndroidBridge(Profile* profile)
 
 void DevToolsAndroidBridge::AddDeviceListListener(
     DeviceListListener* listener) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   bool polling_was_off = !NeedsDeviceListPolling();
   device_list_listeners_.push_back(listener);
   if (polling_was_off)
@@ -195,7 +195,7 @@ void DevToolsAndroidBridge::AddDeviceListListener(
 
 void DevToolsAndroidBridge::RemoveDeviceListListener(
     DeviceListListener* listener) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   auto it = std::ranges::find(device_list_listeners_, listener);
   CHECK(it != device_list_listeners_.end());
   device_list_listeners_.erase(it);
@@ -212,7 +212,7 @@ void DevToolsAndroidBridge::AddDeviceCountListener(
 
 void DevToolsAndroidBridge::RemoveDeviceCountListener(
     DeviceCountListener* listener) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   auto it = std::ranges::find(device_count_listeners_, listener);
   CHECK(it != device_count_listeners_.end());
   device_count_listeners_.erase(it);
@@ -238,10 +238,10 @@ void DevToolsAndroidBridge::RemovePortForwardingListener(
 }
 
 DevToolsAndroidBridge::~DevToolsAndroidBridge() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(device_list_listeners_.empty());
-  DCHECK(device_count_listeners_.empty());
-  DCHECK(port_forwarding_listeners_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(device_list_listeners_.empty(), base::NotFatalUntil::M161);
+  CHECK(device_count_listeners_.empty(), base::NotFatalUntil::M161);
+  CHECK(port_forwarding_listeners_.empty(), base::NotFatalUntil::M161);
 }
 
 void DevToolsAndroidBridge::StartDeviceListPolling() {
@@ -265,7 +265,7 @@ bool DevToolsAndroidBridge::NeedsDeviceListPolling() {
 
 void DevToolsAndroidBridge::ReceivedDeviceList(
     const CompleteDevices& complete_devices) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   device_map_.clear();
   RemoteDevices remote_devices;
@@ -300,7 +300,7 @@ void DevToolsAndroidBridge::StopDeviceCountPolling() {
 
 void DevToolsAndroidBridge::RequestDeviceCount(
     base::RepeatingCallback<void(int)> callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (device_count_listeners_.empty() || callback.IsCancelled())
     return;
@@ -309,7 +309,7 @@ void DevToolsAndroidBridge::RequestDeviceCount(
 }
 
 void DevToolsAndroidBridge::ReceivedDeviceCount(int count) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   DeviceCountListeners copy(device_count_listeners_);
   for (DevToolsAndroidBridge::DeviceCountListener* listener : copy) {

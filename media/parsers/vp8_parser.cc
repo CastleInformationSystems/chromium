@@ -8,11 +8,13 @@
 #include "media/parsers/vp8_parser.h"
 
 #include <array>
-#include <cstring>
 
+#include "base/auto_reset.h"
 #include "base/check_op.h"
-#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/containers/span_reader.h"
 #include "base/logging.h"
+#include "base/numerics/byte_conversions.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
 
@@ -60,34 +62,34 @@ Vp8FrameHeader::Vp8FrameHeader(const Vp8FrameHeader& fhdr) = default;
 
 Vp8FrameHeader& Vp8FrameHeader::operator=(const Vp8FrameHeader& fhdr) = default;
 
-Vp8Parser::Vp8Parser() : stream_(nullptr), bytes_left_(0) {
-}
+Vp8Parser::Vp8Parser() = default;
 
 Vp8Parser::~Vp8Parser() = default;
 
-bool Vp8Parser::ParseFrame(const uint8_t* ptr,
-                           size_t frame_size,
+bool Vp8Parser::ParseFrame(base::span<const uint8_t> frame,
                            Vp8FrameHeader* fhdr) {
-  stream_ = ptr;
-  bytes_left_ = frame_size;
+  base::AutoReset reset_stream(&stream_, frame);
 
   *fhdr = Vp8FrameHeader();
-  fhdr->data = stream_;
-  fhdr->frame_size = bytes_left_;
+  fhdr->data = stream_.data();
+  fhdr->frame_size = stream_.size();
 
-  if (!ParseFrameTag(fhdr))
+  if (!ParseFrameTag(fhdr)) {
     return false;
+  }
 
-  fhdr->first_part_offset = stream_ - fhdr->data;
+  fhdr->first_part_offset = stream_.data() - fhdr->data;
 
-  if (!ParseFrameHeader(fhdr))
+  if (!ParseFrameHeader(fhdr)) {
     return false;
+  }
 
-  if (!ParsePartitions(fhdr))
+  if (!ParsePartitions(fhdr)) {
     return false;
+  }
 
-  DVLOG(4) << "Frame parsed, start: " << static_cast<const void*>(ptr)
-           << ", size: " << frame_size
+  DVLOG(4) << "Frame parsed, start: " << static_cast<const void*>(frame.data())
+           << ", size: " << frame.size()
            << ", offsets: to first_part=" << fhdr->first_part_offset
            << ", to macroblock data (in bits)=" << fhdr->macroblock_bit_offset;
 
@@ -100,11 +102,15 @@ static inline uint32_t GetBitsAt(uint32_t data, size_t shift, size_t num_bits) {
 
 bool Vp8Parser::ParseFrameTag(Vp8FrameHeader* fhdr) {
   const size_t kFrameTagSize = 3;
-  if (bytes_left_ < kFrameTagSize)
+  if (stream_.size() < kFrameTagSize) {
     return false;
+  }
 
-  uint32_t frame_tag = (UNSAFE_TODO(stream_[2]) << 16) |
-                       (UNSAFE_TODO(stream_[1]) << 8) | UNSAFE_TODO(stream_[0]);
+  // Converting from little Endian, since kFrameTagSize is only 3, we set the
+  // fourth byte to 0.
+  uint32_t frame_tag = base::U32FromLittleEndian(
+      std::to_array<uint8_t>({stream_[0], stream_[1], stream_[2], 0}));
+  stream_.take_first<kFrameTagSize>();
   fhdr->frame_type =
       static_cast<Vp8FrameHeader::FrameType>(GetBitsAt(frame_tag, 0, 1));
   fhdr->version = GetBitsAt(frame_tag, 1, 2);
@@ -112,41 +118,38 @@ bool Vp8Parser::ParseFrameTag(Vp8FrameHeader* fhdr) {
   fhdr->show_frame =!!GetBitsAt(frame_tag, 4, 1);
   fhdr->first_part_size = GetBitsAt(frame_tag, 5, 19);
 
-  UNSAFE_TODO(stream_ += kFrameTagSize);
-  bytes_left_ -= kFrameTagSize;
-
   if (fhdr->IsKeyframe()) {
     const size_t kKeyframeTagSize = 7;
-    if (bytes_left_ < kKeyframeTagSize)
-      return false;
-
-    static const uint8_t kVp8StartCode[] = {0x9d, 0x01, 0x2a};
-    if (UNSAFE_TODO(memcmp(stream_, kVp8StartCode, sizeof(kVp8StartCode))) !=
-        0) {
+    if (stream_.size() < kKeyframeTagSize) {
       return false;
     }
 
-    UNSAFE_TODO(stream_ += sizeof(kVp8StartCode));
-    bytes_left_ -= sizeof(kVp8StartCode);
+    constexpr auto kVp8StartCode = std::to_array<uint8_t>({0x9d, 0x01, 0x2a});
+    if (stream_.first<sizeof(kVp8StartCode)>() != kVp8StartCode) {
+      return false;
+    }
 
-    uint16_t data = (UNSAFE_TODO(stream_[1]) << 8) | UNSAFE_TODO(stream_[0]);
+    // Advance the span only if the first bytes match kVp8StartCode.
+    stream_.take_first<sizeof(kVp8StartCode)>();
+
+    // width & height are stored in little-endian as per spec.
+    // See: https://datatracker.ietf.org/doc/html/rfc6386
+    uint16_t data = base::U16FromLittleEndian(stream_.take_first<2>());
     fhdr->width = data & 0x3fff;
     fhdr->horizontal_scale = data >> 14;
 
-    data = (UNSAFE_TODO(stream_[3]) << 8) | UNSAFE_TODO(stream_[2]);
+    data = base::U16FromLittleEndian(stream_.take_first<2>());
     fhdr->height = data & 0x3fff;
     fhdr->vertical_scale = data >> 14;
-
-    UNSAFE_TODO(stream_ += 4);
-    bytes_left_ -= 4;
   }
 
   return true;
 }
 
 bool Vp8Parser::ParseFrameHeader(Vp8FrameHeader* fhdr) {
-  if (!bd_.Initialize(stream_, bytes_left_))
+  if (!bd_.Initialize(stream_.data(), stream_.size())) {
     return false;
+  }
 
   bool keyframe = fhdr->IsKeyframe();
   if (keyframe) {
@@ -228,6 +231,13 @@ bool Vp8Parser::ParseFrameHeader(Vp8FrameHeader* fhdr) {
       return false;
   }
 
+  if (fhdr->first_part_size < (bd_.BitOffset() + 7) / 8) {
+    // If a video is created in such a way that the `first_part_size` field in
+    // the bitstream is smaller than the macroblock_bit_offset/8, the frame is
+    // not valid. Calculating the partition size becomes impossible.
+    return false;
+  }
+
   fhdr->macroblock_bit_offset = bd_.BitOffset();
   fhdr->bool_dec_range = bd_.GetRange();
   fhdr->bool_dec_value = bd_.GetBottom();
@@ -240,7 +250,7 @@ bool Vp8Parser::ParseSegmentationHeader(bool keyframe) {
   Vp8SegmentationHeader* shdr = &curr_segmentation_hdr_;
 
   if (keyframe)
-    UNSAFE_TODO(memset(shdr, 0, sizeof(*shdr)));
+    *shdr = {};
 
   BD_READ_BOOL_OR_RETURN(&shdr->segmentation_enabled);
   if (!shdr->segmentation_enabled)
@@ -267,9 +277,9 @@ bool Vp8Parser::ParseSegmentationHeader(bool keyframe) {
       bool loop_filter_update;
       BD_READ_BOOL_OR_RETURN(&loop_filter_update);
       if (loop_filter_update)
-        UNSAFE_TODO(BD_READ_SIGNED_OR_RETURN(6, &shdr->lf_update_value[i]));
+        BD_READ_SIGNED_OR_RETURN(6, &shdr->lf_update_value[i]);
       else
-        UNSAFE_TODO(shdr->lf_update_value[i]) = 0;
+        shdr->lf_update_value[i] = 0;
     }
   }
 
@@ -278,10 +288,9 @@ bool Vp8Parser::ParseSegmentationHeader(bool keyframe) {
       bool segment_prob_update;
       BD_READ_BOOL_OR_RETURN(&segment_prob_update);
       if (segment_prob_update)
-        UNSAFE_TODO(BD_READ_UNSIGNED_OR_RETURN(8, &shdr->segment_prob[i]));
+        BD_READ_UNSIGNED_OR_RETURN(8, &shdr->segment_prob[i]);
       else
-        UNSAFE_TODO(shdr->segment_prob[i]) =
-            Vp8SegmentationHeader::kDefaultSegmentProb;
+        shdr->segment_prob[i] = Vp8SegmentationHeader::kDefaultSegmentProb;
     }
   }
 
@@ -292,7 +301,7 @@ bool Vp8Parser::ParseLoopFilterHeader(bool keyframe) {
   Vp8LoopFilterHeader* lfhdr = &curr_loopfilter_hdr_;
 
   if (keyframe)
-    UNSAFE_TODO(memset(lfhdr, 0, sizeof(*lfhdr)));
+    *lfhdr = {};
 
   int type;
   BD_READ_UNSIGNED_OR_RETURN(1, &type);
@@ -308,14 +317,14 @@ bool Vp8Parser::ParseLoopFilterHeader(bool keyframe) {
         bool ref_frame_delta_update_flag;
         BD_READ_BOOL_OR_RETURN(&ref_frame_delta_update_flag);
         if (ref_frame_delta_update_flag)
-          UNSAFE_TODO(BD_READ_SIGNED_OR_RETURN(6, &lfhdr->ref_frame_delta[i]));
+          BD_READ_SIGNED_OR_RETURN(6, &lfhdr->ref_frame_delta[i]);
       }
 
       for (size_t i = 0; i < kNumBlockContexts; ++i) {
         bool mb_mode_delta_update_flag;
         BD_READ_BOOL_OR_RETURN(&mb_mode_delta_update_flag);
         if (mb_mode_delta_update_flag)
-          UNSAFE_TODO(BD_READ_SIGNED_OR_RETURN(6, &lfhdr->mb_mode_delta[i]));
+          BD_READ_SIGNED_OR_RETURN(6, &lfhdr->mb_mode_delta[i]);
       }
     }
   }
@@ -325,7 +334,7 @@ bool Vp8Parser::ParseLoopFilterHeader(bool keyframe) {
 
 bool Vp8Parser::ParseQuantizationHeader(Vp8QuantizationHeader* qhdr) {
   // If any of the delta values is not present, the delta should be zero.
-  UNSAFE_TODO(memset(qhdr, 0, sizeof(*qhdr)));
+  *qhdr = {};
 
   BD_READ_UNSIGNED_OR_RETURN(7, &qhdr->y_ac_qi);
 
@@ -750,11 +759,11 @@ bool Vp8Parser::ParseTokenProbs(Vp8EntropyHeader* ehdr,
       for (size_t k = 0; k < kNumPrevCoeffContexts; ++k) {
         for (size_t l = 0; l < kNumEntropyNodes; ++l) {
           bool coeff_prob_update_flag;
-          UNSAFE_TODO(BD_READ_BOOL_WITH_PROB_OR_RETURN(
-              &coeff_prob_update_flag, kCoeffUpdateProbs[i][j][k][l]));
+          BD_READ_BOOL_WITH_PROB_OR_RETURN(&coeff_prob_update_flag,
+                                           kCoeffUpdateProbs[i][j][k][l]);
           if (coeff_prob_update_flag)
-            UNSAFE_TODO(
-                BD_READ_UNSIGNED_OR_RETURN(8, &ehdr->coeff_probs[i][j][k][l]));
+
+            BD_READ_UNSIGNED_OR_RETURN(8, &ehdr->coeff_probs[i][j][k][l]);
         }
       }
     }
@@ -779,7 +788,7 @@ bool Vp8Parser::ParseIntraProbs(Vp8EntropyHeader* ehdr,
     BD_READ_BOOL_OR_RETURN(&intra_16x16_prob_update_flag);
     if (intra_16x16_prob_update_flag) {
       for (size_t i = 0; i < kNumYModeProbs; ++i)
-        UNSAFE_TODO(BD_READ_UNSIGNED_OR_RETURN(8, &ehdr->y_mode_probs[i]));
+        BD_READ_UNSIGNED_OR_RETURN(8, &ehdr->y_mode_probs[i]);
 
       if (update_curr_probs) {
         curr_entropy_hdr_.y_mode_probs = ehdr->y_mode_probs;
@@ -790,7 +799,7 @@ bool Vp8Parser::ParseIntraProbs(Vp8EntropyHeader* ehdr,
     BD_READ_BOOL_OR_RETURN(&intra_chroma_prob_update_flag);
     if (intra_chroma_prob_update_flag) {
       for (size_t i = 0; i < kNumUVModeProbs; ++i)
-        UNSAFE_TODO(BD_READ_UNSIGNED_OR_RETURN(8, &ehdr->uv_mode_probs[i]));
+        BD_READ_UNSIGNED_OR_RETURN(8, &ehdr->uv_mode_probs[i]);
 
       if (update_curr_probs) {
         curr_entropy_hdr_.uv_mode_probs = ehdr->uv_mode_probs;
@@ -810,7 +819,7 @@ bool Vp8Parser::ParseMVProbs(Vp8EntropyHeader* ehdr, bool update_curr_probs) {
       if (mv_prob_update_flag) {
         uint8_t prob;
         BD_READ_UNSIGNED_OR_RETURN(7, &prob);
-        UNSAFE_TODO(ehdr->mv_probs[mv_ctx][p]) = prob ? (prob << 1) : 1;
+        ehdr->mv_probs[mv_ctx][p] = prob ? (prob << 1) : 1;
       }
     }
   }
@@ -846,15 +855,17 @@ bool Vp8Parser::ParsePartitions(Vp8FrameHeader* fhdr) {
   // Total size of all DCT partitions.
   size_t bytes_left = fhdr->frame_size - first_dct_pos;
 
-  // Position ourselves at the beginning of partition size values.
-  const uint8_t* ptr = UNSAFE_TODO(
-      fhdr->data + base::checked_cast<size_t>(fhdr->first_part_offset) +
-      fhdr->first_part_size);
+  // The partition size values follow the first partition, so they start
+  // `first_part_size` bytes into `stream_` (which begins at `first_part_offset`
+  // in the frame).
+  base::SpanReader reader(stream_.subspan(fhdr->first_part_size));
 
   // Read sizes from the stream (if present).
   for (size_t i = 0; i < fhdr->num_of_dct_partitions - 1; ++i) {
+    // `first_dct_pos <= frame_size` was verified above, so this read succeeds.
+    base::span<const uint8_t, 3u> entry = *reader.Read<3u>();
     fhdr->dct_partition_sizes[i] =
-        (UNSAFE_TODO(ptr[2]) << 16) | (UNSAFE_TODO(ptr[1]) << 8) | ptr[0];
+        (entry[2u] << 16) | (entry[1u] << 8) | entry[0u];
 
     // Make sure we have enough data in the stream for ith partition and
     // subtract its size from total.
@@ -862,9 +873,6 @@ bool Vp8Parser::ParsePartitions(Vp8FrameHeader* fhdr) {
       return false;
 
     bytes_left -= fhdr->dct_partition_sizes[i];
-
-    // Move to the position of the next partition size value.
-    UNSAFE_TODO(ptr += 3);
   }
 
   // The remainder of the data belongs to the last DCT partition.

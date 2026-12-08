@@ -5,13 +5,11 @@
 #ifndef COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_PASSWORD_GENERATION_FRAME_HELPER_H_
 #define COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_PASSWORD_GENERATION_FRAME_HELPER_H_
 
-#include <string>
-#include <vector>
-
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "components/autofill/core/browser/autofill_type.h"
+#include "components/autofill/core/browser/proto/password_requirements.pb.h"
 #include "components/autofill/core/common/password_generation_util.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
@@ -26,6 +24,7 @@ namespace password_manager {
 
 class PasswordManagerClient;
 class PasswordManagerDriver;
+class PasswordString;
 
 // Per-frame helper for password generation. Will enable this feature only if
 //
@@ -73,6 +72,18 @@ class PasswordGenerationFrameHelper {
   virtual void AddManualGenerationEnabledField(
       autofill::FieldRendererId field_renderer_id);
 
+  // Called when a cross-document navigation commits in the frame of the
+  // driver. Resets the state that belongs to the previous document.
+  void DidNavigateFrame();
+
+  // Returns password requirements spec based on provided input.
+  virtual autofill::PasswordRequirementsSpec GetPasswordRequirementsSpec(
+      const GURL& last_committed_url,
+      autofill::password_generation::PasswordGenerationType generation_type,
+      autofill::FormSignature form_signature,
+      autofill::FieldSignature field_signature,
+      uint64_t max_length);
+
   // Returns a randomly generated password that should (but is not guaranteed
   // to) match the requirements of the site.
   // `last_committed_url` refers to the main frame URL and may impact the
@@ -85,7 +96,7 @@ class PasswordGenerationFrameHelper {
   // Virtual for testing
   //
   // TODO(crbug.com/41396292): Add a stub for this class to facilitate testing.
-  virtual std::u16string GeneratePassword(
+  virtual PasswordString GeneratePassword(
       const GURL& last_committed_url,
       autofill::password_generation::PasswordGenerationType generation_type,
       autofill::FormSignature form_signature,

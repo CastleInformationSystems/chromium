@@ -11,9 +11,7 @@ import android.app.Activity;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.offlinepages.DownloadUiActionFlags;
 import org.chromium.chrome.browser.offlinepages.OfflinePageBridge;
@@ -23,7 +21,6 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.tabmodel.document.ChromeAsyncTabLauncher;
 import org.chromium.chrome.browser.ui.native_page.NativePageHost;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.mojom.WindowOpenDisposition;
@@ -37,32 +34,28 @@ public class NativePageNavigationDelegateImpl implements NativePageNavigationDel
     protected final Tab mTab;
     protected final Activity mActivity;
     protected final NativePageHost mHost;
-    private final MultiInstanceManager mMultiInstanceManager;
 
     public NativePageNavigationDelegateImpl(
             Activity activity,
             Profile profile,
             NativePageHost host,
             TabModelSelector tabModelSelector,
-            Tab tab,
-            MultiInstanceManager multiInstanceManager) {
+            Tab tab) {
         mActivity = activity;
         mProfile = profile;
         mHost = host;
         mTabModelSelector = tabModelSelector;
         mTab = tab;
-        mMultiInstanceManager = multiInstanceManager;
     }
 
     @Override
     public boolean isOpenInIncognitoEnabled() {
-        return IncognitoUtils.isIncognitoModeEnabled(mProfile);
+        return !mProfile.isOffTheRecord() && IncognitoUtils.isIncognitoModeEnabled(mProfile);
     }
 
     @Override
-    public boolean isOpenInAnotherWindowEnabled() {
-        return MultiWindowUtils.getInstance().isOpenInOtherWindowSupported(mActivity)
-                || MultiWindowUtils.getInstance().canEnterMultiWindowMode();
+    public boolean isOpenInOtherWindowEnabled() {
+        return MultiWindowUtils.getInstance().isLinkNavigationToOtherWindowSupported(mActivity);
     }
 
     @Override
@@ -71,7 +64,7 @@ public class NativePageNavigationDelegateImpl implements NativePageNavigationDel
 
         switch (windowOpenDisposition) {
             case WindowOpenDisposition.CURRENT_TAB:
-                mHost.loadUrl(loadUrlParams, mTabModelSelector.isIncognitoSelected());
+                mHost.loadUrl(loadUrlParams, mProfile.isOffTheRecord());
                 loadingTab = mTab;
                 break;
             case WindowOpenDisposition.NEW_FOREGROUND_TAB:
@@ -84,18 +77,13 @@ public class NativePageNavigationDelegateImpl implements NativePageNavigationDel
                 mHost.loadUrl(loadUrlParams, true);
                 break;
             case WindowOpenDisposition.NEW_WINDOW:
-                if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
-                    mMultiInstanceManager.openUrlInOtherWindow(
-                            loadUrlParams,
-                            mHost.getParentId(),
-                            /* preferNew= */ false,
-                            mTab.isIncognitoBranded()
-                                    ? PersistedInstanceType.ACTIVE
-                                            | PersistedInstanceType.OFF_THE_RECORD
-                                    : PersistedInstanceType.ACTIVE | PersistedInstanceType.REGULAR);
-                } else {
-                    openUrlInNewWindow(loadUrlParams);
-                }
+                MultiInstanceOrchestratorFactory.getInstance()
+                        .openUrlInOtherWindow(
+                                mActivity,
+                                loadUrlParams,
+                                mTab.getParentId(),
+                                /* preferNew= */ !isOpenInOtherWindowEnabled(),
+                                mTab.isIncognitoBranded());
                 break;
             case WindowOpenDisposition.SAVE_TO_DISK:
                 saveUrlForOffline(loadUrlParams.getUrl());
@@ -108,34 +96,21 @@ public class NativePageNavigationDelegateImpl implements NativePageNavigationDel
     }
 
     @Override
-    public Tab openUrlInGroup(int windowOpenDisposition, LoadUrlParams loadUrlParams) {
-        Tab newTab =
-                mTabModelSelector.openNewTab(
-                        loadUrlParams,
-                        TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP,
-                        mTab,
-                        /* incognito= */ false);
-        return newTab;
-    }
-
-    private void openUrlInNewWindow(LoadUrlParams loadUrlParams) {
-        ChromeAsyncTabLauncher chromeAsyncTabLauncher = new ChromeAsyncTabLauncher(false);
-        chromeAsyncTabLauncher.launchTabInOtherWindow(
+    public @Nullable Tab openUrlInGroup(int windowOpenDisposition, LoadUrlParams loadUrlParams) {
+        return mTabModelSelector.openNewTab(
                 loadUrlParams,
-                mActivity,
-                mHost.getParentId(),
-                MultiWindowUtils.getForegroundWindowActivity(mActivity),
-                NewWindowAppSource.URL_LAUNCH,
-                /* preferNew= */ false);
+                TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP,
+                mTab,
+                /* incognito= */ mProfile.isOffTheRecord());
     }
 
-    private Tab openUrlInNewTab(LoadUrlParams loadUrlParams, int windowOpenDisposition) {
+    private @Nullable Tab openUrlInNewTab(LoadUrlParams loadUrlParams, int windowOpenDisposition) {
         int tabLaunchType = TabLaunchType.FROM_LONGPRESS_BACKGROUND;
         if (windowOpenDisposition == WindowOpenDisposition.NEW_FOREGROUND_TAB) {
             tabLaunchType = TabLaunchType.FROM_LONGPRESS_FOREGROUND;
         }
         return mTabModelSelector.openNewTab(
-                loadUrlParams, tabLaunchType, mTab, /* incognito= */ false);
+                loadUrlParams, tabLaunchType, mTab, /* incognito= */ mProfile.isOffTheRecord());
     }
 
     private void saveUrlForOffline(String url) {

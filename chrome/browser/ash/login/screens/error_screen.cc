@@ -7,14 +7,13 @@
 #include <memory>
 
 #include "ash/constants/chrome_webui_url_constants.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "chrome/browser/app_mode/app_mode_utils.h"
-#include "chrome/browser/apps/app_service/app_service_proxy.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/browser_app_launcher.h"
 #include "chrome/browser/ash/login/existing_user_controller.h"
 #include "chrome/browser/ash/login/screens/app_launch_splash_screen.h"
@@ -90,8 +89,10 @@ constexpr const char kUserActionCancel[] = "cancel";
 constexpr const char kUserActionContinueAppLaunch[] = "continue-app-launch";
 constexpr const char kUserActionOfflineLogin[] = "offline-login";
 
-ErrorScreen::ErrorScreen(base::WeakPtr<ErrorScreenView> view)
+ErrorScreen::ErrorScreen(const PrefService* local_state,
+                         base::WeakPtr<ErrorScreenView> view)
     : BaseScreen(ErrorScreenView::kScreenId, OobeScreenPriority::DEFAULT),
+      local_state_(CHECK_DEREF(local_state)),
       view_(std::move(view)) {
   network_state_informer_ = new NetworkStateInformer();
   network_state_informer_->Init();
@@ -390,20 +391,23 @@ void ErrorScreen::OnRebootButtonClicked() {
 }
 
 void ErrorScreen::OnCancelButtonClicked() {
-  DCHECK(LoginDisplayHost::default_host()->HasUserPods());
+  CHECK(LoginDisplayHost::default_host()->HasUserPods(),
+        base::NotFatalUntil::M161);
   LoginDisplayHost::default_host()->HideOobeDialog();
   Hide();
 }
 
 void ErrorScreen::OnReloadGaiaClicked() {
-  DCHECK_EQ(parent_screen_, GaiaView::kScreenId.AsId());
+  CHECK_EQ(parent_screen_, GaiaView::kScreenId.AsId(),
+           base::NotFatalUntil::M161);
   WizardController::default_controller()
       ->GetScreen<GaiaScreen>()
       ->ReloadGaiaAuthenticator();
 }
 
 void ErrorScreen::OnContinueAppLaunchButtonClicked() {
-  DCHECK_EQ(parent_screen_, AppLaunchSplashScreenView::kScreenId.AsId());
+  CHECK_EQ(parent_screen_, AppLaunchSplashScreenView::kScreenId.AsId(),
+           base::NotFatalUntil::M161);
   WizardController::default_controller()
       ->GetScreen<AppLaunchSplashScreen>()
       ->ContinueAppLaunch();
@@ -455,7 +459,7 @@ void ErrorScreen::StartGuestSessionAfterOwnershipCheck(
   }
 
   // If EULA was not accepted yet, Show the Guest ToS screen.
-  if (!StartupUtils::IsEulaAccepted()) {
+  if (!StartupUtils::IsEulaAccepted(local_state_.get())) {
     if (LoginDisplayHost::default_host()) {
       LoginDisplayHost::default_host()->ShowGuestTosScreen();
     } else {

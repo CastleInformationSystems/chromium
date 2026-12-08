@@ -71,6 +71,7 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.payments.mojom.AddressErrors;
 import org.chromium.payments.mojom.PayerDetail;
 import org.chromium.payments.mojom.PayerErrors;
+import org.chromium.payments.mojom.PaymentAddress;
 import org.chromium.payments.mojom.PaymentComplete;
 import org.chromium.payments.mojom.PaymentCurrencyAmount;
 import org.chromium.payments.mojom.PaymentDetails;
@@ -143,6 +144,7 @@ public class PaymentUiService
     private @MonotonicNonNull SectionInformation mUiShippingOptions;
     private final Delegate mDelegate;
     private final WebContents mWebContents;
+    private final Profile mProfile;
     private final String mTopLevelOriginFormattedForDisplay;
     private final String mMerchantName;
     private final Map<String, CurrencyFormatter> mCurrencyFormatterMap;
@@ -218,13 +220,15 @@ public class PaymentUiService
 
         /**
          * Called when the shipping address has changed by the user.
+         *
          * @param address The changed shipping address.
          */
-        void onShippingAddressChange(org.chromium.payments.mojom.PaymentAddress address);
+        void onShippingAddressChange(PaymentAddress address);
 
         /**
          * Called when the Payment UI service quits with an error. The observer should stop
          * referencing the Payment UI service.
+         *
          * @param error The diagnostic message that's exposed to developers.
          */
         void onUiServiceError(String error);
@@ -253,6 +257,8 @@ public class PaymentUiService
         private boolean mShowingBottomSheet;
         // Whether to show the Payment Request UI when the bottom sheet is not being shown.
         private boolean mShouldShowDialog;
+        // Whether to delay the background dimming when showing the dialog.
+        private boolean mDelayBackground;
 
         /**
          * Show the Payment Request UI dialog when the bottom sheet is hidden, i.e., if the bottom
@@ -260,7 +266,12 @@ public class PaymentUiService
          * sheet hides.
          */
         /* package */ void showPaymentRequestDialogWhenNoBottomSheet() {
+            showPaymentRequestDialogWhenNoBottomSheet(/* delayBackground= */ false);
+        }
+
+        /* package */ void showPaymentRequestDialogWhenNoBottomSheet(boolean delayBackground) {
             mShouldShowDialog = true;
+            mDelayBackground = delayBackground;
             updatePaymentRequestDialogShowState();
         }
 
@@ -290,10 +301,14 @@ public class PaymentUiService
 
         private void updatePaymentRequestDialogShowState() {
             if (mPaymentRequestUi == null) return;
-            boolean isSuccess =
-                    mPaymentRequestUi.setVisible(!mShowingBottomSheet && mShouldShowDialog);
-            if (!isSuccess) {
-                mDelegate.onUiServiceError(ErrorStrings.FAIL_TO_SHOW_PAYMENT_REQUEST_UI);
+
+            if (!mShowingBottomSheet && mShouldShowDialog) {
+                boolean isSuccess = mPaymentRequestUi.showDialog(mDelayBackground);
+                if (!isSuccess) {
+                    mDelegate.onUiServiceError(ErrorStrings.FAIL_TO_SHOW_PAYMENT_REQUEST_UI);
+                }
+            } else {
+                mPaymentRequestUi.hideDialog();
             }
         }
     }
@@ -317,11 +332,11 @@ public class PaymentUiService
         mDelegate = delegate;
         mParams = params;
 
+        mProfile = Profile.fromWebContents(webContents);
         // Do not persist changes on disk in OffTheRecord mode.
         mAddressEditor =
                 new AddressEditor(
-                        PersonalDataManagerFactory.getForProfile(
-                                Profile.fromWebContents(webContents)),
+                        PersonalDataManagerFactory.getForProfile(mProfile),
                         /* saveToDisk= */ !isOffTheRecord);
         mJourneyLogger = journeyLogger;
         mWebContents = webContents;
@@ -423,7 +438,7 @@ public class PaymentUiService
 
         updateAppModifiedTotals();
 
-        SettingsAutofillAndPaymentsObserver.getInstance().registerObserver(this);
+        SettingsAutofillAndPaymentsObserver.getForProfile(mProfile).registerObserver(this);
     }
 
     /**
@@ -443,19 +458,21 @@ public class PaymentUiService
 
     /**
      * Called when the merchant calls complete() to complete the payment request.
+     *
      * @param result The completion status of the payment request, defined in {@link
-     *         PaymentComplete}, provided by the merchant with
-     * PaymentResponse.complete(paymentResult).
+     *     PaymentComplete}, provided by the merchant with PaymentResponse.complete(paymentResult).
      * @param onUiCompleted The function called when the opened UI has handled the completion.
      */
     public void onPaymentRequestComplete(int result, Runnable onUiCompleted) {
-        // Update records of the used payment app for sorting payment apps next time.
-        PaymentApp paymentApp = getSelectedPaymentApp();
-        assert paymentApp != null;
-        String selectedPaymentMethod = paymentApp.getIdentifier();
-        PaymentPreferencesUtil.increasePaymentAppUseCount(selectedPaymentMethod);
-        PaymentPreferencesUtil.setPaymentAppLastUseDate(
-                selectedPaymentMethod, System.currentTimeMillis());
+        if (result != PaymentComplete.FAIL) {
+            // Update records of the used payment app for sorting payment apps next time.
+            PaymentApp paymentApp = getSelectedPaymentApp();
+            assert paymentApp != null;
+            String selectedPaymentMethod = paymentApp.getIdentifier();
+            PaymentPreferencesUtil.increasePaymentAppUseCount(selectedPaymentMethod);
+            PaymentPreferencesUtil.setPaymentAppLastUseDate(
+                    selectedPaymentMethod, System.currentTimeMillis());
+        }
 
         // TODO(crbug.com/40173498): The caller should execute the function at onUiCompleted
         // directly instead of passing the Runnable here, because there are no asynchronous
@@ -538,7 +555,7 @@ public class PaymentUiService
                 new SectionInformation(
                         PaymentRequestUi.DataType.PAYMENT_METHODS,
                         /* selection= */ 0,
-                        new ArrayList<>(Arrays.asList(selectedApp)));
+                        new ArrayList<>(Collections.singletonList(selectedApp)));
         assumeNonNull(mPaymentRequestUi)
                 .updateSection(PaymentRequestUi.DataType.PAYMENT_METHODS, mPaymentMethodsSection);
 
@@ -890,14 +907,15 @@ public class PaymentUiService
     public @Nullable WebContents showPaymentHandlerUi(GURL url) {
         if (mPaymentHandlerUi != null) return null;
         PaymentHandlerCoordinator paymentHandlerUi = new PaymentHandlerCoordinator();
+        mPaymentHandlerUi = paymentHandlerUi;
         WebContents paymentHandlerWebContents =
                 paymentHandlerUi.show(
                         /* paymentRequestWebContents= */ mWebContents, url, /* uiObserver= */ this);
         if (paymentHandlerWebContents == null) {
             paymentHandlerUi.hide();
+            mPaymentHandlerUi = null;
             return null;
         }
-        mPaymentHandlerUi = paymentHandlerUi;
 
         return paymentHandlerWebContents;
     }
@@ -959,52 +977,47 @@ public class PaymentUiService
         assumeNonNull(mContactEditor)
                 .showEditPrompt(
                         toEdit,
-                        new Callback<>() {
-                            @Override
-                            public void onResult(@Nullable AutofillContact editedContact) {
-                                if (mPaymentRequestUi == null) return;
+                        (@Nullable AutofillContact editedContact) -> {
+                            if (mPaymentRequestUi == null) return;
 
-                                if (editedContact != null) {
-                                    assumeNonNull(mContactEditor).setPayerErrors(null);
+                            if (editedContact != null) {
+                                assumeNonNull(mContactEditor).setPayerErrors(null);
 
-                                    // A partial or complete contact came back from the editor
-                                    // (could have
-                                    // been from adding/editing or cancelling out of the edit flow).
-                                    if (!editedContact.isComplete()) {
-                                        // If the contact is not complete according to the
-                                        // requirements of
-                                        // the flow, unselect it (editor can return incomplete
-                                        // information
-                                        // when cancelled).
-                                        assumeNonNull(mContactSection)
-                                                .setSelectedItemIndex(
-                                                        SectionInformation.NO_SELECTION);
-                                    } else if (toEdit == null) {
-                                        // Contact is complete and we were in the "Add flow": add an
-                                        // item to
-                                        // the list.
-                                        assumeNonNull(mContactSection)
-                                                .addAndSelectItem(editedContact);
-                                    } else {
-                                        mDelegate.dispatchPayerDetailChangeEventIfNeeded(
-                                                editedContact.toPayerDetail());
-                                    }
-                                    // If contact is complete and (toEdit != null), no action
-                                    // needed: the
-                                    // contact was already selected in the UI.
+                                // A partial or complete contact came back from the editor
+                                // (could have
+                                // been from adding/editing or cancelling out of the edit flow).
+                                if (!editedContact.isComplete()) {
+                                    // If the contact is not complete according to the
+                                    // requirements of
+                                    // the flow, unselect it (editor can return incomplete
+                                    // information
+                                    // when cancelled).
+                                    assumeNonNull(mContactSection)
+                                            .setSelectedItemIndex(SectionInformation.NO_SELECTION);
+                                } else if (toEdit == null) {
+                                    // Contact is complete and we were in the "Add flow": add an
+                                    // item to
+                                    // the list.
+                                    assumeNonNull(mContactSection).addAndSelectItem(editedContact);
+                                } else {
+                                    mDelegate.dispatchPayerDetailChangeEventIfNeeded(
+                                            editedContact.toPayerDetail());
                                 }
-                                // If |editedContact| is null, the user has cancelled out of the
-                                // "Add flow".
-                                // No action to take (if a contact was selected in the UI, it will
-                                // stay
-                                // selected).
-
-                                mPaymentRequestUi.updateSection(
-                                        PaymentRequestUi.DataType.CONTACT_DETAILS,
-                                        assumeNonNull(mContactSection));
-
-                                if (!mRetryQueue.isEmpty()) mHandler.post(mRetryQueue.remove());
+                                // If contact is complete and (toEdit != null), no action
+                                // needed: the
+                                // contact was already selected in the UI.
                             }
+                            // If |editedContact| is null, the user has cancelled out of the
+                            // "Add flow".
+                            // No action to take (if a contact was selected in the UI, it will
+                            // stay
+                            // selected).
+
+                            mPaymentRequestUi.updateSection(
+                                    PaymentRequestUi.DataType.CONTACT_DETAILS,
+                                    assumeNonNull(mContactSection));
+
+                            if (!mRetryQueue.isEmpty()) mHandler.post(mRetryQueue.remove());
                         });
     }
 
@@ -1016,51 +1029,47 @@ public class PaymentUiService
     private void editAddress(@Nullable final AutofillAddress toEdit) {
         mAddressEditor.showEditPrompt(
                 toEdit,
-                new Callback<>() {
-                    @Override
-                    public void onResult(AutofillAddress editedAddress) {
-                        if (mPaymentRequestUi == null) return;
+                (@Nullable AutofillAddress editedAddress) -> {
+                    if (mPaymentRequestUi == null) return;
 
-                        if (editedAddress != null) {
-                            mAddressEditor.setAddressErrors(null);
+                    if (editedAddress != null) {
+                        mAddressEditor.setAddressErrors(null);
 
-                            // Sets or updates the shipping address label.
-                            editedAddress.setShippingAddressLabelWithCountry();
+                        // Sets or updates the shipping address label.
+                        editedAddress.setShippingAddressLabelWithCountry();
 
-                            // A partial or complete address came back from the editor (could have
-                            // been from adding/editing or cancelling out of the edit flow).
-                            if (!editedAddress.isComplete()) {
-                                // If the address is not complete, unselect it (editor can return
-                                // incomplete information when cancelled).
-                                assumeNonNull(mShippingAddressesSection)
-                                        .setSelectedItemIndex(SectionInformation.NO_SELECTION);
-                                providePaymentInformationToPaymentRequestUi();
-                            } else {
-                                if (toEdit == null) {
-                                    // Address is complete and user was in the "Add flow": add an
-                                    // item to the list.
-                                    assumeNonNull(mShippingAddressesSection)
-                                            .addAndSelectItem(editedAddress);
-                                }
-
-                                if (mContactSection != null) {
-                                    // Update |mContactSection| with the new/edited
-                                    // address, which will update an existing item or add a new one
-                                    // to the end of the list.
-                                    mContactSection.addOrUpdateWithAutofillAddress(editedAddress);
-                                    mPaymentRequestUi.updateSection(
-                                            PaymentRequestUi.DataType.CONTACT_DETAILS,
-                                            mContactSection);
-                                }
-
-                                startShippingAddressChangeNormalization(editedAddress);
-                            }
-                        } else {
+                        // A partial or complete address came back from the editor (could have
+                        // been from adding/editing or cancelling out of the edit flow).
+                        if (!editedAddress.isComplete()) {
+                            // If the address is not complete, unselect it (editor can return
+                            // incomplete information when cancelled).
+                            assumeNonNull(mShippingAddressesSection)
+                                    .setSelectedItemIndex(SectionInformation.NO_SELECTION);
                             providePaymentInformationToPaymentRequestUi();
-                        }
+                        } else {
+                            if (toEdit == null) {
+                                // Address is complete and user was in the "Add flow": add an
+                                // item to the list.
+                                assumeNonNull(mShippingAddressesSection)
+                                        .addAndSelectItem(editedAddress);
+                            }
 
-                        if (!mRetryQueue.isEmpty()) mHandler.post(mRetryQueue.remove());
+                            if (mContactSection != null) {
+                                // Update |mContactSection| with the new/edited
+                                // address, which will update an existing item or add a new one
+                                // to the end of the list.
+                                mContactSection.addOrUpdateWithAutofillAddress(editedAddress);
+                                mPaymentRequestUi.updateSection(
+                                        PaymentRequestUi.DataType.CONTACT_DETAILS, mContactSection);
+                            }
+
+                            startShippingAddressChangeNormalization(editedAddress);
+                        }
+                    } else {
+                        providePaymentInformationToPaymentRequestUi();
                     }
+
+                    if (!mRetryQueue.isEmpty()) mHandler.post(mRetryQueue.remove());
                 });
 
         @PaymentRequestAddressEditorMode
@@ -1165,7 +1174,7 @@ public class PaymentUiService
             if (mLayoutStateProvider != null) {
                 mLayoutStateProvider.removeObserver(this);
             }
-            if (layoutStateProvider.isLayoutVisible(LayoutType.TAB_SWITCHER)) {
+            if (layoutStateProvider.isLayoutVisible(LayoutType.HUB)) {
                 return ErrorStrings.TAB_OVERVIEW_MODE;
             }
             mLayoutStateProvider = layoutStateProvider;
@@ -1204,6 +1213,7 @@ public class PaymentUiService
                 Profile.fromWebContents(mWebContents),
                 mWebContents.getLastCommittedUrl(),
                 activity.getResources().getDimensionPixelSize(R.dimen.payments_favicon_size),
+                /* fallbackToHost= */ true,
                 (bitmap, iconUrl) -> {
                     if (bitmap == null) {
                         mDelegate.onPaymentRequestUiFaviconNotAvailable();
@@ -1472,10 +1482,10 @@ public class PaymentUiService
 
         mHandler.post(
                 () -> {
-                    if (mPaymentRequestUi != null
-                            && mPaymentInformationCallback
-                                    != null // Verify callback not canceled before post.
-                    ) providePaymentInformationToPaymentRequestUi();
+                    if (mPaymentRequestUi != null && mPaymentInformationCallback != null) {
+                        // Verify callback not canceled before post.
+                        providePaymentInformationToPaymentRequestUi();
+                    }
                 });
     }
 
@@ -1498,51 +1508,57 @@ public class PaymentUiService
         if (context == null) return PaymentRequestUi.SelectionResult.NONE;
 
         boolean wasRetryCalled = mDelegate.wasRetryCalled();
-        if (optionType == PaymentRequestUi.DataType.SHIPPING_ADDRESSES) {
-            AutofillAddress address = (AutofillAddress) option;
-            if (address.isComplete()) {
-                assumeNonNull(mShippingAddressesSection).setSelectedItem(option);
-                startShippingAddressChangeNormalization(address);
-            } else {
-                editAddress(address);
+        switch (optionType) {
+            case PaymentRequestUi.DataType.SHIPPING_ADDRESSES -> {
+                AutofillAddress address = (AutofillAddress) option;
+                if (address.isComplete()) {
+                    assumeNonNull(mShippingAddressesSection).setSelectedItem(option);
+                    startShippingAddressChangeNormalization(address);
+                } else {
+                    editAddress(address);
+                }
+                mPaymentInformationCallback = callback;
+                return PaymentRequestUi.SelectionResult.ASYNCHRONOUS_VALIDATION;
             }
-            mPaymentInformationCallback = callback;
-            return PaymentRequestUi.SelectionResult.ASYNCHRONOUS_VALIDATION;
-        } else if (optionType == PaymentRequestUi.DataType.SHIPPING_OPTIONS) {
-            // This may update the line items.
-            assumeNonNull(mUiShippingOptions).setSelectedItem(option);
-            mDelegate.onShippingOptionChange(option.getIdentifier());
-            mPaymentInformationCallback = callback;
-            return PaymentRequestUi.SelectionResult.ASYNCHRONOUS_VALIDATION;
-        } else if (optionType == PaymentRequestUi.DataType.CONTACT_DETAILS) {
-            AutofillContact contact = (AutofillContact) option;
-            if (contact.isComplete()) {
-                assumeNonNull(mContactSection).setSelectedItem(option);
-                if (!wasRetryCalled) return PaymentRequestUi.SelectionResult.NONE;
-                mDelegate.dispatchPayerDetailChangeEventIfNeeded(contact.toPayerDetail());
-            } else {
-                editContactOnPaymentRequestUi(contact);
-                if (!wasRetryCalled) return PaymentRequestUi.SelectionResult.EDITOR_LAUNCH;
+            case PaymentRequestUi.DataType.SHIPPING_OPTIONS -> {
+                // This may update the line items.
+                assumeNonNull(mUiShippingOptions).setSelectedItem(option);
+                mDelegate.onShippingOptionChange(option.getIdentifier());
+                mPaymentInformationCallback = callback;
+                return PaymentRequestUi.SelectionResult.ASYNCHRONOUS_VALIDATION;
             }
-            mPaymentInformationCallback = callback;
-            return PaymentRequestUi.SelectionResult.ASYNCHRONOUS_VALIDATION;
-        } else if (optionType == PaymentRequestUi.DataType.PAYMENT_METHODS) {
-            if (shouldShowShippingSection() && mShippingAddressesSection == null) {
-                createShippingSectionForPaymentRequestUi(context);
+            case PaymentRequestUi.DataType.CONTACT_DETAILS -> {
+                AutofillContact contact = (AutofillContact) option;
+                if (contact.isComplete()) {
+                    assumeNonNull(mContactSection).setSelectedItem(option);
+                    if (!wasRetryCalled) return PaymentRequestUi.SelectionResult.NONE;
+                    mDelegate.dispatchPayerDetailChangeEventIfNeeded(contact.toPayerDetail());
+                } else {
+                    editContactOnPaymentRequestUi(contact);
+                    if (!wasRetryCalled) return PaymentRequestUi.SelectionResult.EDITOR_LAUNCH;
+                }
+                mPaymentInformationCallback = callback;
+                return PaymentRequestUi.SelectionResult.ASYNCHRONOUS_VALIDATION;
             }
-            if (shouldShowContactSection() && mContactSection == null) {
-                mContactSection =
-                        new ContactDetailsSection(
-                                context,
-                                mAutofillProfiles,
-                                assumeNonNull(mContactEditor),
-                                mJourneyLogger);
-            }
-            onSelectedPaymentMethodUpdated();
-            PaymentApp paymentApp = (PaymentApp) option;
+            case PaymentRequestUi.DataType.PAYMENT_METHODS -> {
+                if (shouldShowShippingSection() && mShippingAddressesSection == null) {
+                    createShippingSectionForPaymentRequestUi(context);
+                }
+                if (shouldShowContactSection() && mContactSection == null) {
+                    mContactSection =
+                            new ContactDetailsSection(
+                                    context,
+                                    mAutofillProfiles,
+                                    assumeNonNull(mContactEditor),
+                                    mJourneyLogger);
+                }
+                onSelectedPaymentMethodUpdated();
+                PaymentApp paymentApp = (PaymentApp) option;
 
-            updateOrderSummary(paymentApp);
-            assumeNonNull(mPaymentMethodsSection).setSelectedItem(option);
+                updateOrderSummary(paymentApp);
+                assumeNonNull(mPaymentMethodsSection).setSelectedItem(option);
+            }
+            default -> {}
         }
 
         return PaymentRequestUi.SelectionResult.NONE;
@@ -1636,7 +1652,7 @@ public class PaymentUiService
             mPaymentMethodsSection = null;
         }
 
-        SettingsAutofillAndPaymentsObserver.getInstance().unregisterObserver(this);
+        SettingsAutofillAndPaymentsObserver.getForProfile(mProfile).unregisterObserver(this);
 
         removeLeavingTabObservers();
         destroyCurrencyFormatters();

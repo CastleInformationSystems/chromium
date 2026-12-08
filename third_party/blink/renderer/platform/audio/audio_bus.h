@@ -52,11 +52,6 @@ class PLATFORM_EXPORT AudioBus final : public ThreadSafeRefCounted<AudioBus> {
     kChannelSurroundRight = 5,
   };
 
-  enum {
-    kLayoutCanonical = 0
-    // Can define non-standard layouts here
-  };
-
   enum ChannelInterpretation {
     kSpeakers,
     kDiscrete,
@@ -85,10 +80,12 @@ class PLATFORM_EXPORT AudioBus final : public ThreadSafeRefCounted<AudioBus> {
   AudioBus(const AudioBus&) = delete;
   AudioBus& operator=(const AudioBus&) = delete;
 
-  // Tells the given channel to use an externally allocated buffer.
-  void SetChannelMemory(unsigned channel_index,
-                        float* storage,
-                        uint32_t length);
+  // Tells the given channel to use externally allocated storage. The channel
+  // length is `storage.size()`. Pass an empty span to clear the channel's
+  // storage reference.
+  // Note: SetChannelMemory must be called on all channels in the bus with
+  // matching lengths if the bus length is to be changed.
+  void SetChannelMemory(unsigned channel_index, base::span<float> storage);
 
   // Channels
   unsigned NumberOfChannels() const { return channels_.size(); }
@@ -124,7 +121,7 @@ class PLATFORM_EXPORT AudioBus final : public ThreadSafeRefCounted<AudioBus> {
   bool TopologyMatches(const AudioBus& source_bus) const;
 
   // Creates a new buffer from a range in the source buffer.
-  // 0 may be returned if the range does not fit in the sourceBuffer
+  // Returns nullptr if the range does not fit or if the allocation fails.
   static scoped_refptr<AudioBus> CreateBufferFromRange(
       const AudioBus* source_buffer,
       unsigned start_frame,
@@ -140,10 +137,16 @@ class PLATFORM_EXPORT AudioBus final : public ThreadSafeRefCounted<AudioBus> {
       bool mix_to_mono,
       double new_sample_rate);
 
+  // Returns nullptr when the allocation fails (e.g. OOM).
+  static scoped_refptr<AudioBus> TryCreateBySampleRateConverting(
+      const AudioBus* source_bus,
+      bool mix_to_mono,
+      double new_sample_rate);
+
   // Creates a new AudioBus by mixing all the channels down to mono.
-  // If sourceBus is already mono, then the returned AudioBus will simply be a
-  // copy.
-  static scoped_refptr<AudioBus> CreateByMixingToMono(
+  // If `source_bus` is already mono, then the returned AudioBus will simply be
+  // a copy. Returns nullptr when the allocation fails (e.g. OOM).
+  static scoped_refptr<AudioBus> TryCreateByMixingToMono(
       const AudioBus* source_bus);
 
   // Scales all samples by the same amount.
@@ -164,16 +167,13 @@ class PLATFORM_EXPORT AudioBus final : public ThreadSafeRefCounted<AudioBus> {
   void CopyWithGainFrom(const AudioBus& source_bus, float gain);
 
   // Copies the sourceBus by scaling with sample-accurate gain values.
-  void CopyWithSampleAccurateGainValuesFrom(const AudioBus& source_bus,
-                                            float* gain_values,
-                                            unsigned number_of_gain_values);
+  void CopyWithSampleAccurateGainValuesFrom(
+      const AudioBus& source_bus,
+      base::span<const float> gain_values);
 
   // Returns maximum absolute value across all channels (useful for
   // normalization).
   float MaxAbsValue() const;
-
-  // Makes maximum absolute value == 1.0 (if possible).
-  void Normalize();
 
   static scoped_refptr<AudioBus> GetDataResource(int resource_id,
                                                  float sample_rate);
@@ -190,8 +190,7 @@ class PLATFORM_EXPORT AudioBus final : public ThreadSafeRefCounted<AudioBus> {
 
   uint32_t length_;
   Vector<AudioChannel, 2> channels_;
-  int layout_;
-  float sample_rate_;  // 0.0 if unknown or N/A
+  float sample_rate_ = 0.0f;  // 0.0 if unknown or N/A
 };
 
 }  // namespace blink

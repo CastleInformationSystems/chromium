@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 
 #include "base/check_deref.h"
@@ -39,26 +40,27 @@
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/bookmarks/bookmark_stats.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/global_error/global_error_service_factory.h"
 #include "chrome/browser/ui/hats/trust_safety_sentiment_service_factory.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/profiles/profile_view_utils.h"
-#include "chrome/browser/ui/safety_hub/safety_hub_hats_service.h"
-#include "chrome/browser/ui/safety_hub/safety_hub_hats_service_factory.h"
+#include "chrome/browser/ui/safety_hub/safety_hub_util.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/bookmarks/bookmark_menu_delegate.h"
+#include "chrome/browser/ui/views/bookmarks/app_menu_bookmark_delegate.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/frame/app_menu_button.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/upgrade_detector/upgrade_detector.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
@@ -66,6 +68,7 @@
 #include "components/saved_tab_groups/public/features.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/identity_manager/account_info.h"
+#include "components/subscription_eligibility/ai_subscription_tier_names.h"
 #include "components/zoom/page_zoom.h"
 #include "components/zoom/zoom_controller.h"
 #include "components/zoom/zoom_event_manager.h"
@@ -82,6 +85,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/themed_vector_icon.h"
 #include "ui/base/ui_base_features.h"
@@ -112,11 +116,14 @@
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/submenu_view.h"
+#include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/style/typography_provider.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 
@@ -143,6 +150,8 @@ constexpr int kRecentTabsCommandIdOffset =
     AppMenuModel::kMinRecentTabsCommandId - IDC_FIRST_UNBOUNDED_MENU;
 constexpr int kTabGroupsCommandIdOffset =
     AppMenuModel::kMinTabGroupsCommandId - IDC_FIRST_UNBOUNDED_MENU;
+constexpr int kOtherDeviceTabsCommandIdOffset =
+    AppMenuModel::kMinOtherDeviceTabsCommandId - IDC_FIRST_UNBOUNDED_MENU;
 
 #if BUILDFLAG(IS_CHROMEOS)
 // Extra horizontal space to reserve for the fullscreen button.
@@ -176,6 +185,57 @@ bool IsTabGroupsCommand(int command_id) {
          ((command_id - IDC_FIRST_UNBOUNDED_MENU) %
               AppMenuModel::kNumUnboundedMenuTypes ==
           kTabGroupsCommandIdOffset);
+}
+
+// Returns true if `command_id` identifies an other device tabs menu item.
+bool IsOtherDeviceTabsCommand(int command_id) {
+  return command_id >= IDC_FIRST_UNBOUNDED_MENU &&
+         ((command_id - IDC_FIRST_UNBOUNDED_MENU) %
+              AppMenuModel::kNumUnboundedMenuTypes ==
+          kOtherDeviceTabsCommandIdOffset);
+}
+
+// Computes the target row height for the "Other profiles" section based on
+// the sizes of the profile icons. It ensures that all rows have the same
+// height, and that there is a minimum gap between adjacent icons.
+int ComputeTargetProfileRowHeight(int default_margin, ui::MenuModel* model) {
+  const int default_avatar_icon_size =
+      GetLayoutConstant(LayoutConstant::kAppMenuProfileRowAvatarIconSize);
+  // By default, the target height is the standard avatar row height.
+  int target_height = default_avatar_icon_size + 2 * default_margin;
+
+  // Iterate over all icons and pick a target height that allows for the icons
+  // to be displayed with a gap between them.
+  int previous_icon_height = 0;
+  constexpr int kMinIconSpacing = 1;
+  for (size_t i = 0, max = model->GetItemCount(); i < max; ++i) {
+    if (!IsOtherProfileCommand(model->GetCommandIdAt(i))) {
+      previous_icon_height = 0;
+      continue;
+    }
+
+    ui::ImageModel icon = model->GetIconAt(i);
+    int icon_height =
+        icon.IsEmpty() ? views::kMenuCheckSize : icon.Size().height();
+    // A row must be at least as tall as its icon.
+    target_height = std::max(target_height, icon_height);
+
+    if (previous_icon_height > 0) {
+      // Average the icon heights (rounded up) and add the minimum icon spacing.
+      int required_height =
+          (icon_height + previous_icon_height + 1) / 2 + kMinIconSpacing;
+      target_height = std::max(target_height, required_height);
+    }
+    previous_icon_height = icon_height;
+  }
+
+  // Ensure target_height has the same parity as avatar_icon_size so that
+  // integer division for margins doesn't truncate and cause varying heights.
+  if ((target_height - default_avatar_icon_size) % 2 != 0) {
+    ++target_height;
+  }
+
+  return target_height;
 }
 
 // Combination border/background for the buttons contained in the menu. The
@@ -273,24 +333,27 @@ class InMenuButtonBackground : public views::Background {
   const ButtonShape shape_;
 };
 
+std::u16string GetAcceleratorTextForAppMenuItem(ButtonMenuItemModel* model,
+                                                size_t item_index,
+                                                bool add_accelerator_text) {
+  ui::Accelerator menu_accelerator;
+  if (add_accelerator_text &&
+      model->GetAcceleratorAt(item_index, &menu_accelerator)) {
+    return ui::Accelerator(menu_accelerator.key_code(),
+                           menu_accelerator.modifiers())
+        .GetShortcutText();
+  }
+  return std::u16string();
+}
+
 std::u16string GetAccessibleNameForAppMenuItem(ButtonMenuItemModel* model,
                                                size_t item_index,
                                                int accessible_string_id,
                                                bool add_accelerator_text) {
-  std::u16string accessible_name =
-      l10n_util::GetStringUTF16(accessible_string_id);
-  std::u16string accelerator_text;
-
-  ui::Accelerator menu_accelerator;
-  if (add_accelerator_text &&
-      model->GetAcceleratorAt(item_index, &menu_accelerator)) {
-    accelerator_text = ui::Accelerator(menu_accelerator.key_code(),
-                                       menu_accelerator.modifiers())
-                           .GetShortcutText();
-  }
-
   return MenuItemView::GetAccessibleNameForMenuItem(
-      accessible_name, accelerator_text, /*badge_type=*/std::nullopt);
+      l10n_util::GetStringUTF16(accessible_string_id),
+      GetAcceleratorTextForAppMenuItem(model, item_index, add_accelerator_text),
+      /*badge_type=*/std::nullopt);
 }
 
 // A button that lives inside a menu item.
@@ -361,36 +424,6 @@ class InMenuImageButton : public ImageButton {
 BEGIN_METADATA(InMenuImageButton)
 END_METADATA
 
-// Conditionally return the update app menu item substring text based on upgrade
-// detector state.
-std::u16string GetUpgradeDialogSubstringText() {
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && \
-    (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX))
-  if (!UpgradeDetector::GetInstance()->is_outdated_install() &&
-      !UpgradeDetector::GetInstance()->is_outdated_install_no_au()) {
-    {
-      return {l10n_util::GetStringUTF16(IDS_RELAUNCH_TO_UPDATE_ALT_MINOR_TEXT)};
-    }
-  }
-#endif
-  return std::u16string();
-}
-
-std::u16string GetSigninStatusChipString(Profile* profile) {
-  const AccountInfo account_info = GetAccountInfoFromProfile(profile);
-
-  if (IsSyncPaused(profile) || account_info.IsEmpty()) {
-    return l10n_util::GetStringUTF16(IDS_PROFILES_LOCAL_PROFILE_STATE);
-  }
-
-  if (signin_util::IsSigninPending(
-          IdentityManagerFactory::GetForProfile(profile))) {
-    return l10n_util::GetStringUTF16(IDS_PROFILE_ROW_VERIFY_MESSAGE);
-  }
-
-  return l10n_util::GetStringUTF16(IDS_PROFILE_ROW_SIGNED_IN_MESSAGE);
-}
-
 // Helper method that adds a bespoke chip to the profile related menu items.
 void AddSignedInChipToProfileMenuItem(
     Profile* profile,
@@ -399,7 +432,7 @@ void AddSignedInChipToProfileMenuItem(
     std::vector<base::CallbackListSubscription>&
         profile_menu_subscription_list) {
   if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed) ||
-      profile->IsIncognitoProfile()) {
+      profile->IsPrimaryOTRProfileWithRegularParent()) {
     return;
   }
   constexpr int profile_chip_corner_radii = 100;
@@ -418,18 +451,18 @@ void AddSignedInChipToProfileMenuItem(
               views::Builder<views::Label>()
                   .SetText(GetSigninStatusChipString(profile))
                   .CopyAddressTo(&profile_chip_label)
+                  .SetAutoColorReadabilityEnabled(false)
+                  .SetEnabledColor(item->IsSelected()
+                                       ? ui::kColorMenuItemForegroundSelected
+                                       : ui::kColorMenuItemForeground)
                   .SetBackground(views::CreateRoundedRectBackground(
                       item->IsSelected()
                           ? ui::kColorAppMenuProfileRowChipHovered
                           : ui::kColorAppMenuProfileRowChipBackground,
                       profile_chip_corner_radii))
-                  // Add additional horizontal padding. Vertical
-                  // padding depends on menu margins to get alignment
-                  // with other items in the menu.
-                  .SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(
-                      0, views::LayoutProvider::Get()
-                             ->GetInsetsMetric(views::INSETS_LABEL_BUTTON)
-                             .left()))))
+                  .SetBorder(views::CreateEmptyBorder(
+                      ChromeLayoutProvider::Get()->GetInsetsMetric(
+                          INSETS_APP_MENU_CHIP))))
           .Build();
 
   // MenuItemView has specific layout logic for child views which does not work
@@ -441,13 +474,16 @@ void AddSignedInChipToProfileMenuItem(
           .Build();
   profile_menu_subscription_list.push_back(
       item->AddSelectedChangedCallback(base::BindRepeating(
-          [](MenuItemView* menu_item_view, View* child_view,
+          [](MenuItemView* menu_item_view, views::Label* chip_label,
              int corner_radius) {
-            child_view->SetBackground(views::CreateRoundedRectBackground(
-                menu_item_view->IsSelected()
-                    ? ui::kColorAppMenuProfileRowChipHovered
-                    : ui::kColorAppMenuProfileRowChipBackground,
+            const bool selected = menu_item_view->IsSelected();
+            chip_label->SetBackground(views::CreateRoundedRectBackground(
+                selected ? ui::kColorAppMenuProfileRowChipHovered
+                         : ui::kColorAppMenuProfileRowChipBackground,
                 corner_radius));
+            chip_label->SetEnabledColor(
+                selected ? ui::kColorMenuItemForegroundSelected
+                         : ui::kColorMenuItemForeground);
           },
           item, profile_chip_label, profile_chip_corner_radii)));
   item->AddChildView(std::move(profile_chip));
@@ -457,9 +493,14 @@ void AddSignedInChipToProfileMenuItem(
   // single container view. The Profile MenuItemView has a title and multiple
   // views. As a result, the accessible name must be manually computed to
   // account for the profile chip.
-  item->GetViewAccessibility().SetName(
+  std::u16string accessible_name =
       views::MenuItemView::GetAccessibleNameForMenuItem(
-          item->title(), GetSigninStatusChipString(profile), std::nullopt));
+          item->title(), GetSigninStatusChipString(profile), std::nullopt);
+  if (GetAvatarAiDecoration(profile).show_decoration) {
+    accessible_name = l10n_util::GetStringFUTF16(
+        IDS_PROFILE_AVATAR_NAME_WITH_AI_MEMBERSHIP, accessible_name);
+  }
+  item->GetViewAccessibility().SetName(accessible_name);
 }
 
 // AppMenuView is a view that can contain label buttons.
@@ -467,8 +508,7 @@ class AppMenuView : public views::View {
   METADATA_HEADER(AppMenuView, views::View)
 
  public:
-  AppMenuView(AppMenu* menu, ButtonMenuItemModel* menu_model)
-      : menu_(menu->AsWeakPtr()), menu_model_(menu_model) {
+  explicit AppMenuView(AppMenu* menu) : menu_(menu->AsWeakPtr()) {
     GetViewAccessibility().SetRole(ax::mojom::Role::kMenu);
   }
   AppMenuView(const AppMenuView&) = delete;
@@ -479,9 +519,10 @@ class AppMenuView : public views::View {
       views::Button::PressedCallback callback,
       int string_id,
       InMenuButtonBackground::ButtonType type,
+      ButtonMenuItemModel* menu_model,
       size_t index) {
     return CreateButtonWithAccessibleName(
-        std::move(callback), string_id, type, index, string_id,
+        std::move(callback), string_id, type, menu_model, index, string_id,
         /*add_accelerator_text=*/true,
         /*use_accessible_name_as_tooltip_text=*/false);
   }
@@ -490,13 +531,14 @@ class AppMenuView : public views::View {
       views::Button::PressedCallback callback,
       int string_id,
       InMenuButtonBackground::ButtonType type,
+      ButtonMenuItemModel* menu_model,
       size_t index,
       int accessible_name_id,
       bool add_accelerator_text,
       bool use_accessible_name_as_tooltip_text,
       const gfx::VectorIcon& vector_icon = gfx::VectorIcon::EmptyIcon()) {
     // Should only be invoked during construction when |menu_| is valid.
-    DCHECK(menu_);
+    CHECK(menu_, base::NotFatalUntil::M162);
 
     std::unique_ptr<views::Button> menu_button;
     auto button = std::make_unique<InMenuImageButton>(std::move(callback));
@@ -504,9 +546,9 @@ class AppMenuView : public views::View {
                  vector_icon);
     menu_button = std::move(button);
     menu_button->GetViewAccessibility().SetName(GetAccessibleNameForAppMenuItem(
-        menu_model_, index, accessible_name_id, add_accelerator_text));
+        menu_model, index, accessible_name_id, add_accelerator_text));
     menu_button->set_tag(index);
-    menu_button->SetEnabled(menu_model_->IsEnabledAt(index));
+    menu_button->SetEnabled(menu_model->IsEnabledAt(index));
     if (use_accessible_name_as_tooltip_text) {
       menu_button->SetTooltipText(
           l10n_util::GetStringUTF16(accessible_name_id));
@@ -514,7 +556,8 @@ class AppMenuView : public views::View {
 
     // all buttons on menu should must be a custom button in order for
     // the keyboard navigation work.
-    DCHECK(views::IsViewClass<views::Button>(menu_button.get()));
+    CHECK(views::IsViewClass<views::Button>(menu_button.get()),
+          base::NotFatalUntil::M162);
 
     return AddChildView(std::move(menu_button));
   }
@@ -526,9 +569,6 @@ class AppMenuView : public views::View {
  private:
   // Hosting AppMenu.
   base::WeakPtr<AppMenu> menu_;
-
-  // The menu model containing the increment/decrement/reset items.
-  raw_ptr<ButtonMenuItemModel> menu_model_;
 };
 
 BEGIN_METADATA(AppMenuView)
@@ -539,16 +579,23 @@ class FullscreenButton : public ImageButton {
   METADATA_HEADER(FullscreenButton, ImageButton)
 
  public:
-  explicit FullscreenButton(PressedCallback callback,
-                            ButtonMenuItemModel& menu_model,
-                            size_t button_index)
+  FullscreenButton(PressedCallback callback,
+                   ButtonMenuItemModel& menu_model,
+                   size_t button_index)
       : ImageButton(std::move(callback)),
-        menu_model_(menu_model),
-        button_index_(button_index) {
+        // ChromeOS uses a dedicated "fullscreen" media key for fullscreen
+        // mode on most ChromeOS devices which cannot be specified in the
+        // standard way here, so omit the accelerator to avoid providing
+        // misleading or confusing information to screen reader users.
+        // See crbug.com/40708624 for more context.
+        accelerator_text_(GetAcceleratorTextForAppMenuItem(
+            &menu_model,
+            button_index,
+            /*add_accelerator_text=*/!BUILDFLAG(IS_CHROMEOS))) {
     // Since |fullscreen_button_| will reside in a menu, make it ALWAYS
     // focusable regardless of the platform.
     SetFocusBehavior(FocusBehavior::ALWAYS);
-    set_tag(button_index_);
+    set_tag(button_index);
     SetImageHorizontalAlignment(ImageButton::ALIGN_CENTER);
     SetImageVerticalAlignment(ImageButton::ALIGN_MIDDLE);
     SetBackground(std::make_unique<InMenuButtonBackground>(
@@ -560,26 +607,21 @@ class FullscreenButton : public ImageButton {
   FullscreenButton& operator=(const FullscreenButton&) = delete;
 
   void UpdateState(bool is_fullscreen, bool can_fullscreen) {
+    views::ViewTracker tracker(this);
     SetEnabled(can_fullscreen || is_fullscreen);
+    if (!tracker.view()) {
+      return;
+    }
 
     const int accname_string_id =
         is_fullscreen ? IDS_ACCNAME_EXIT_FULLSCREEN
                       : (can_fullscreen ? IDS_ACCNAME_FULLSCREEN
                                         : IDS_ACCNAME_FULLSCREEN_DISABLED);
-    SetTooltipText(l10n_util::GetStringUTF16(accname_string_id));
-    GetViewAccessibility().SetName(GetAccessibleNameForAppMenuItem(
-        &menu_model_.get(), button_index_, accname_string_id,
-#if BUILDFLAG(IS_CHROMEOS)
-        // ChromeOS uses a dedicated "fullscreen" media key for fullscreen
-        // mode on most ChromeOS devices which cannot be specified in the
-        // standard way here, so omit the accelerator to avoid providing
-        // misleading or confusing information to screen reader users.
-        // See crbug.com/1110468 for more context.
-        /*add_accelerator_text=*/false
-#else
-        /*add_accelerator_text=*/true
-#endif
-        ));
+    const std::u16string accname_string =
+        l10n_util::GetStringUTF16(accname_string_id);
+    SetTooltipText(accname_string);
+    GetViewAccessibility().SetName(MenuItemView::GetAccessibleNameForMenuItem(
+        accname_string, accelerator_text_, /*badge_type=*/std::nullopt));
   }
 
   // Overridden from ImageButton.
@@ -592,10 +634,7 @@ class FullscreenButton : public ImageButton {
   }
 
  private:
-  // The menu model that contains the fullscreen button.
-  const raw_ref<ButtonMenuItemModel> menu_model_;
-  // The index of the fullscreen button in `menu_model_`.
-  const size_t button_index_;
+  const std::u16string accelerator_text_;
 };
 
 BEGIN_METADATA(FullscreenButton)
@@ -615,7 +654,7 @@ class AppMenu::CutCopyPasteView : public AppMenuView {
                    size_t cut_index,
                    size_t copy_index,
                    size_t paste_index)
-      : AppMenuView(menu, menu_model) {
+      : AppMenuView(menu) {
     const auto cancel_and_evaluate =
         [](AppMenu* menu, ButtonMenuItemModel* menu_model, size_t index) {
           menu->CancelAndEvaluate(menu_model, index);
@@ -623,17 +662,18 @@ class AppMenu::CutCopyPasteView : public AppMenuView {
     CreateAndConfigureButton(
         base::BindRepeating(cancel_and_evaluate, base::Unretained(menu),
                             menu_model, cut_index),
-        IDS_CUT, InMenuButtonBackground::ButtonType::kLeadingBorder, cut_index);
+        IDS_CUT, InMenuButtonBackground::ButtonType::kLeadingBorder, menu_model,
+        cut_index);
     CreateAndConfigureButton(
         base::BindRepeating(cancel_and_evaluate, base::Unretained(menu),
                             menu_model, copy_index),
         IDS_COPY, InMenuButtonBackground::ButtonType::kLeadingBorder,
-        copy_index);
+        menu_model, copy_index);
     CreateAndConfigureButton(
         base::BindRepeating(cancel_and_evaluate, base::Unretained(menu),
                             menu_model, paste_index),
         IDS_PASTE, InMenuButtonBackground::ButtonType::kLeadingBorder,
-        paste_index);
+        menu_model, paste_index);
   }
   CutCopyPasteView(const CutCopyPasteView&) = delete;
   CutCopyPasteView& operator=(const CutCopyPasteView&) = delete;
@@ -687,15 +727,16 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
            size_t decrement_index,
            size_t increment_index,
            size_t fullscreen_index)
-      : AppMenuView(menu, menu_model) {
+      : AppMenuView(menu) {
     browser_zoom_subscription_ =
-        zoom::ZoomEventManager::GetForBrowserContext(menu->browser_->profile())
+        zoom::ZoomEventManager::GetForBrowserContext(
+            menu->browser_->GetProfile())
             ->AddZoomLevelChangedCallback(
                 base::BindRepeating(&AppMenu::ZoomView::OnZoomLevelChanged,
                                     base::Unretained(this)));
     // Disable full screen button when window is not resizable
     views::Widget* widget = views::Widget::GetWidgetForNativeWindow(
-        menu->browser_->window()->GetNativeWindow());
+        menu->browser_->GetWindow()->GetNativeWindow());
     if (widget) {
       widget_observation_.Observe(widget);
     }
@@ -706,10 +747,12 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
     decrement_button_ = CreateButtonWithAccessibleName(
         base::BindRepeating(activate, menu_model, decrement_index),
         IDS_ZOOM_MINUS2, InMenuButtonBackground::ButtonType::kNoBorder,
-        decrement_index, IDS_ACCNAME_ZOOM_MINUS2,
+        menu_model, decrement_index, IDS_ACCNAME_ZOOM_MINUS2,
         /*add_accelerator_text=*/false,
         /*use_accessible_name_as_tooltip_text=*/true,
-        /*vector_icon=*/kZoomMinusMenuRefreshIcon);
+        /*vector_icon=*/
+        features::IsRoundedIconsEnabled() ? kRemoveIcon
+                                          : kZoomMinusMenuRefreshOldIcon);
 
     auto zoom_label = std::make_unique<Label>(base::FormatPercent(100));
     zoom_label->SetAutoColorReadabilityEnabled(false);
@@ -741,9 +784,12 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
     increment_button_ = CreateButtonWithAccessibleName(
         base::BindRepeating(activate, menu_model, increment_index),
         IDS_ZOOM_PLUS2, InMenuButtonBackground::ButtonType::kNoBorder,
-        increment_index, IDS_ACCNAME_ZOOM_PLUS2, /*add_accelerator_text=*/false,
+        menu_model, increment_index, IDS_ACCNAME_ZOOM_PLUS2,
+        /*add_accelerator_text=*/false,
         /*use_accessible_name_as_tooltip_text=*/true,
-        /*vector_icon=*/kZoomPlusMenuRefreshIcon);
+        /*vector_icon=*/
+        features::IsRoundedIconsEnabled() ? kAddIcon
+                                          : kZoomPlusMenuRefreshOldIcon);
 
     auto fullscreen_button = std::make_unique<FullscreenButton>(
         base::BindRepeating(
@@ -752,7 +798,9 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
             },
             menu, menu_model, fullscreen_index),
         CHECK_DEREF(menu_model), fullscreen_index);
-    const auto& fullscreen_icon = kFullscreenRefreshIcon;
+    const auto& fullscreen_icon = features::IsRoundedIconsEnabled()
+                                      ? kFullscreenIcon
+                                      : kFullscreenRefreshOldIcon;
     fullscreen_button->SetImageModel(
         ImageButton::STATE_NORMAL,
         ui::ImageModel::FromVectorIcon(fullscreen_icon,
@@ -766,12 +814,13 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
 
     // all buttons on menu should must be a custom button in order for
     // the keyboard navigation to work.
-    DCHECK(views::IsViewClass<views::Button>(fullscreen_button.get()));
+    CHECK(views::IsViewClass<views::Button>(fullscreen_button.get()),
+          base::NotFatalUntil::M162);
     fullscreen_button_ = AddChildView(std::move(fullscreen_button));
 
     // The max width for `zoom_label_` should not be valid until the calls into
     // UpdateZoomControls().
-    DCHECK(!zoom_label_max_width_.has_value());
+    CHECK(!zoom_label_max_width_.has_value(), base::NotFatalUntil::M162);
     UpdateZoomControls(/*on_construction=*/true);
     UpdateFullScreenButton();
   }
@@ -831,7 +880,7 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
 
  private:
   const content::WebContents* GetActiveWebContents() const {
-    return menu() ? menu()->browser_->tab_strip_model()->GetActiveWebContents()
+    return menu() ? menu()->browser_->GetTabStripModel()->GetActiveWebContents()
                   : nullptr;
   }
   content::WebContents* GetActiveWebContents() {
@@ -852,25 +901,33 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
       if (zoom_controller) {
         zoom = zoom_controller->GetZoomPercent();
       }
+    }
+    if (!on_construction && zoom_percent_ == zoom) {
+      return;
+    }
+    zoom_percent_ = zoom;
+
+    if (contents) {
       increment_button_->SetEnabled(zoom < contents->GetMaximumZoomPercent());
       decrement_button_->SetEnabled(zoom > contents->GetMinimumZoomPercent());
     }
     zoom_label_->SetText(base::FormatPercent(zoom));
+    zoom_label_max_width_.reset();
     if (!on_construction) {
       // An alert notification will ensure that the zoom label is always
       // announced even if is not focusable.
       zoom_label_->NotifyAccessibilityEventDeprecated(ax::mojom::Event::kAlert,
                                                       true);
     }
-    zoom_label_max_width_.reset();
   }
 
   void UpdateFullScreenButton() {
-    const bool is_fullscreen = menu()->browser_->window() &&
-                               menu()->browser_->window()->IsFullscreen();
-    const bool can_fullscreen = menu()
-                                    ->browser_->browser_window_features()
-                                    ->exclusive_access_manager()
+    if (!menu()) {
+      return;
+    }
+    const bool is_fullscreen = menu()->browser_->GetWindow() &&
+                               menu()->browser_->GetWindow()->IsFullscreen();
+    const bool can_fullscreen = ExclusiveAccessManager::From(menu()->browser_)
                                     ->context()
                                     ->CanUserEnterFullscreen();
     fullscreen_button_->UpdateState(is_fullscreen, can_fullscreen);
@@ -888,7 +945,7 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
       if (selected_tab) {
         const auto* zoom_controller =
             zoom::ZoomController::FromWebContents(selected_tab);
-        DCHECK(zoom_controller);
+        CHECK(zoom_controller, base::NotFatalUntil::M162);
         // Enumerate all zoom factors that can be used in PageZoom::Zoom.
         std::vector<double> zoom_factors = zoom::PageZoom::PresetZoomFactors(
             zoom_controller->GetZoomPercent());
@@ -925,6 +982,9 @@ class AppMenu::ZoomView : public AppMenuView, public views::WidgetObserver {
   // instead. This value is cached because is depends on multiple calls to
   // gfx::GetStringWidth(...) which are expensive.
   mutable std::optional<int> zoom_label_max_width_;
+
+  // Current zoom percent for the active tab.
+  std::optional<int> zoom_percent_;
 };
 
 BEGIN_METADATA(AppMenu, ZoomView)
@@ -957,7 +1017,7 @@ class AppMenu::RecentTabsMenuModelDelegate : public ui::MenuModelDelegate {
     size_t index;
     model_->GetModelAndIndexForCommandId(command_id, &model, &index);
     views::MenuItemView* item = menu_item_->GetMenuItemByID(command_id);
-    DCHECK(item);
+    CHECK(item, base::NotFatalUntil::M162);
     item->SetIcon(model->GetIconAt(index));
   }
 
@@ -997,17 +1057,18 @@ class AppMenu::RecentTabsMenuModelDelegate : public ui::MenuModelDelegate {
   // Recursive helper function for OnMenuStructureChanged() which builds the
   // |menu| and all descendant submenus.
   void BuildMenu(MenuItemView* menu, ui::MenuModel* model) {
-    DCHECK(menu);
-    DCHECK(model);
+    CHECK(menu, base::NotFatalUntil::M162);
+    CHECK(model, base::NotFatalUntil::M162);
     const size_t item_count = model->GetItemCount();
     for (size_t i = 0; i < item_count; ++i) {
       MenuItemView* const item =
           app_menu_->AddMenuItem(menu, i, model, i, model->GetTypeAt(i));
       if (model->GetTypeAt(i) == ui::MenuModel::TYPE_SUBMENU ||
           model->GetTypeAt(i) == ui::MenuModel::TYPE_ACTIONABLE_SUBMENU) {
-        DCHECK(item);
-        DCHECK(item->GetType() == MenuItemView::Type::kSubMenu ||
-               item->GetType() == MenuItemView::Type::kActionableSubMenu);
+        CHECK(item, base::NotFatalUntil::M162);
+        CHECK(item->GetType() == MenuItemView::Type::kSubMenu ||
+                  item->GetType() == MenuItemView::Type::kActionableSubMenu,
+              base::NotFatalUntil::M162);
         BuildMenu(item, model->GetSubmenuModelAt(i));
       }
     }
@@ -1029,12 +1090,18 @@ class AppMenu::RecentTabsMenuModelDelegate : public ui::MenuModelDelegate {
 
 // AppMenu ------------------------------------------------------------------
 
-AppMenu::AppMenu(Browser* browser, ui::MenuModel* model, int run_types)
-    : browser_(browser), model_(model), run_types_(run_types) {
+AppMenu::AppMenu(BrowserWindowInterface* browser,
+                 ui::MenuModel* model,
+                 int run_types,
+                 base::RepeatingClosure on_menu_closed_callback)
+    : browser_(browser),
+      model_(model),
+      run_types_(run_types),
+      on_menu_closed_callback_(std::move(on_menu_closed_callback)) {
   global_error_observation_.Observe(
-      GlobalErrorServiceFactory::GetForProfile(browser->profile()));
+      GlobalErrorServiceFactory::GetForProfile(browser->GetProfile()));
 
-  DCHECK(!root_);
+  CHECK(!root_, base::NotFatalUntil::M162);
   auto root = std::make_unique<MenuItemView>(/*delegate=*/this);
   root_ = root.get();
   PopulateMenu(root_, model);
@@ -1055,37 +1122,40 @@ AppMenu::AppMenu(Browser* browser, ui::MenuModel* model, int run_types)
 AppMenu::~AppMenu() {
   if (bookmark_menu_delegate_.get()) {
     BookmarkMergedSurfaceService* service =
-        BookmarkMergedSurfaceServiceFactory::GetForProfile(browser_->profile());
+        BookmarkMergedSurfaceServiceFactory::GetForProfile(
+            browser_->GetProfile());
     if (service) {
       service->RemoveObserver(this);
     }
   }
 }
 
-void AppMenu::RunMenu(views::MenuButtonController* host) {
+void AppMenu::RunMenu(views::MenuButtonController* host,
+                      ui::mojom::MenuSourceType source_type) {
   base::RecordAction(UserMetricsAction("ShowAppMenu"));
   UMA_HISTOGRAM_ENUMERATION("WrenchMenu.MenuAction", MENU_ACTION_MENU_OPENED,
                             LIMIT_MENU_ACTION);
 
-  menu_runner_->RunMenuAt(
-      host->button()->GetWidget(), host,
-      host->button()->GetAnchorBoundsInScreen(),
-      views::MenuAnchorPosition::kTopRight, ui::mojom::MenuSourceType::kNone,
-      /*native_view_for_gestures=*/gfx::NativeView(), /*corners=*/std::nullopt,
-      "Chrome.AppMenu.MenuHostInitToNextFramePresented");
+  menu_runner_->RunMenuAt(host->button()->GetWidget(), host,
+                          host->button()->GetAnchorBoundsInScreen(),
+                          views::MenuAnchorPosition::kTopRight, source_type,
+                          /*native_view_for_gestures=*/gfx::NativeView(),
+                          /*corners=*/std::nullopt,
+                          "Chrome.AppMenu.MenuHostInitToNextFramePresented");
 }
 
 void AppMenu::RunMenu(views::Widget* parent,
-                      const gfx::Rect& anchor_screen_bounds) {
+                      const gfx::Rect& anchor_screen_bounds,
+                      ui::mojom::MenuSourceType source_type) {
   base::RecordAction(UserMetricsAction("ShowAppMenu"));
   UMA_HISTOGRAM_ENUMERATION("WrenchMenu.MenuAction", MENU_ACTION_MENU_OPENED,
                             LIMIT_MENU_ACTION);
 
-  menu_runner_->RunMenuAt(
-      parent, nullptr, anchor_screen_bounds,
-      views::MenuAnchorPosition::kTopRight, ui::mojom::MenuSourceType::kNone,
-      /*native_view_for_gestures=*/gfx::NativeView(), /*corners=*/std::nullopt,
-      "Chrome.AppMenu.MenuHostInitToNextFramePresented");
+  menu_runner_->RunMenuAt(parent, nullptr, anchor_screen_bounds,
+                          views::MenuAnchorPosition::kTopRight, source_type,
+                          /*native_view_for_gestures=*/gfx::NativeView(),
+                          /*corners=*/std::nullopt,
+                          "Chrome.AppMenu.MenuHostInitToNextFramePresented");
 }
 
 void AppMenu::CloseMenu() {
@@ -1102,6 +1172,10 @@ const gfx::FontList* AppMenu::GetLabelFontList(int command_id) const {
   ui::MenuModel* model = model_;
   size_t index = 0;
   ui::MenuModel::GetModelAndIndexForCommandId(command_id, &model, &index);
+  if (model->GetTypeAt(index) == ui::MenuModel::TYPE_TITLE) {
+    return &views::TypographyProvider::Get().GetFont(
+        views::style::CONTEXT_LABEL, views::style::STYLE_HEADLINE_5);
+  }
   return model->GetLabelFontListAt(index);
 }
 
@@ -1112,7 +1186,7 @@ std::optional<SkColor> AppMenu::GetLabelColor(int command_id) const {
   // the content view for the menu's widget. The root MenuItemView itself is not
   // a member of a Widget hierarchy and thus does not have the necessary context
   // to correctly determine the label color as this requires querying the View's
-  // hosting widget (crbug.com/1233392).
+  // hosting widget (crbug.com/40780847).
   return GetLabelFontList(command_id)
              ? std::make_optional(
                    root_->GetSubmenu()->GetColorProvider()->GetColor(
@@ -1193,7 +1267,7 @@ bool AppMenu::CanDrag(MenuItemView* menu) {
 }
 
 void AppMenu::WriteDragData(MenuItemView* sender, ui::OSExchangeData* data) {
-  DCHECK(IsBookmarkCommand(sender->GetCommand()));
+  CHECK(IsBookmarkCommand(sender->GetCommand()), base::NotFatalUntil::M162);
   return bookmark_menu_delegate_->WriteDragData(sender, data);
 }
 
@@ -1204,7 +1278,7 @@ int AppMenu::GetDragOperations(MenuItemView* sender) {
 }
 
 int AppMenu::GetMaxWidthForMenu(MenuItemView* menu) {
-  if (menu->GetCommand() == IDC_BOOKMARKS_MENU ||
+  if (menu->GetCommand() == AppMenuModel::kBookmarksMenuPlaceholder ||
       IsBookmarkCommand(menu->GetCommand())) {
     return bookmark_menu_delegate_->GetMaxWidthForMenu(menu);
   }
@@ -1229,10 +1303,6 @@ bool AppMenu::IsCommandEnabled(int command_id) const {
     return true;
   }
 
-  if (command_id == IDC_CREATE_NEW_TAB_GROUP_TOP_LEVEL) {
-    return true;
-  }
-
   if (IsTabGroupsCommand(command_id)) {
     return stg_everything_menu_->ShouldEnableCommand(command_id);
   }
@@ -1242,22 +1312,31 @@ bool AppMenu::IsCommandEnabled(int command_id) const {
     return true;
   }
 
-  if (command_id == IDC_MORE_TOOLS_MENU) {
+  if (command_id == AppMenuModel::kSkillsAndExtensionsMenuPlaceholder) {
     return true;
   }
 
-  if (command_id == IDC_EXTENSIONS_SUBMENU) {
+  if (command_id == AppMenuModel::kMoreToolsMenuPlaceholder) {
     return true;
   }
 
-  if (command_id == IDC_SHARING_HUB_MENU) {
+  if (command_id == AppMenuModel::kExtensionsSubmenuPlaceholder) {
+    return true;
+  }
+
+  if (command_id == AppMenuModel::kSharingHubMenuPlaceholder) {
     return true;
   }
 
   // The items representing the cut menu (cut/copy/paste), zoom menu
   // (increment/decrement/reset) and extension toolbar view are always enabled.
   // The child views of these items enabled state updates appropriately.
-  if (command_id == IDC_EDIT_MENU || command_id == IDC_ZOOM_MENU) {
+  if (command_id == AppMenuModel::kEditMenuPlaceholder ||
+      command_id == AppMenuModel::kZoomMenuPlaceholder) {
+    return true;
+  }
+
+  if (command_id == AppMenuModel::kContextualTasksMenuPlaceholder) {
     return true;
   }
 
@@ -1290,16 +1369,12 @@ void AppMenu::ExecuteCommand(int command_id, int mouse_event_flags) {
     return;
   }
 
-  if (command_id == IDC_EDIT_MENU || command_id == IDC_ZOOM_MENU) {
+  if (command_id == AppMenuModel::kEditMenuPlaceholder ||
+      command_id == AppMenuModel::kZoomMenuPlaceholder) {
     // These items are represented by child views. If ExecuteCommand is invoked
     // it means the user clicked on the area around the buttons and we should
     // not do anyting.
     return;
-  }
-
-  if (command_id == IDC_CREATE_NEW_TAB_GROUP_TOP_LEVEL) {
-    base::RecordAction(
-        base::UserMetricsAction("TabGroups_NewTabGroup_AppMenu"));
   }
 
   const Entry& entry = command_id_to_entry_.find(command_id)->second;
@@ -1321,14 +1396,6 @@ bool AppMenu::GetAccelerator(int command_id,
     return false;
   }
 
-  if (command_id == IDC_CREATE_NEW_TAB_GROUP_TOP_LEVEL) {
-    // Same as 'Create new tab group' except the menu item is at the top level
-    // of the app menu instead of in the tab groups submenu.
-    return browser_->browser_window_features()
-        ->accelerator_provider()
-        ->GetAcceleratorForCommandId(IDC_CREATE_NEW_TAB_GROUP, accelerator);
-  }
-
   if (IsTabGroupsCommand(command_id)) {
     return false;
   }
@@ -1338,7 +1405,8 @@ bool AppMenu::GetAccelerator(int command_id,
     return false;
   }
 
-  if (command_id == IDC_EDIT_MENU || command_id == IDC_ZOOM_MENU) {
+  if (command_id == AppMenuModel::kEditMenuPlaceholder ||
+      command_id == AppMenuModel::kZoomMenuPlaceholder) {
     // These have special child views; don't show the accelerator for them.
     return false;
   }
@@ -1370,6 +1438,14 @@ void AppMenu::WillShowMenu(MenuItemView* menu) {
           tab_groups::STGEverythingMenu::MenuContext::kAppMenu);
       stg_everything_menu_->PopulateMenu(menu);
     }
+  } else if (menu->GetCommand() ==
+             AppMenuModel::kSkillsAndExtensionsMenuPlaceholder) {
+    DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES(
+        "WrenchMenu.TimeToAction.ShowSkillsAndExtensions",
+        menu_opened_timer_.Elapsed());
+    UMA_HISTOGRAM_ENUMERATION("WrenchMenu.MenuAction",
+                              MENU_ACTION_SHOW_SKILLS_AND_EXTENSIONS,
+                              LIMIT_MENU_ACTION);
   } else if (IsTabGroupsCommand(menu->GetCommand())) {
     stg_everything_menu_->PopulateTabGroupSubMenu(menu);
   } else if (menu == bookmark_menu_) {
@@ -1394,7 +1470,7 @@ void AppMenu::WillHideMenu(MenuItemView* menu) {
   }
 }
 
-bool AppMenu::ShouldCloseOnDragComplete() {
+bool AppMenu::ShouldCloseOnDragDropCompleted() {
   return false;
 }
 
@@ -1407,40 +1483,36 @@ void AppMenu::OnMenuClosed(views::MenuItemView* menu) {
   const bool has_safety_hub_notification = std::ranges::any_of(
       kSafetyHubCommandIds,
       [&](int id) { return command_id_to_entry_.contains(id); });
-  if (has_safety_hub_notification &&
-      menu_opened_timer_.Elapsed() >= base::Seconds(5)) {
-    if (SafetyHubHatsService* hats_service =
-            SafetyHubHatsServiceFactory::GetForProfile(browser_->profile())) {
-      hats_service->SafetyHubNotificationSeen();
-    }
+  if (has_safety_hub_notification) {
+    safety_hub_util::MaybeNotifyMenuNotificationSeen(
+        browser_->GetProfile(), menu_opened_timer_.Elapsed());
   }
 
-  // This can be called if the app menu was open during browser destruction, at
-  // which point BrowserView may be in the process of being torn down.
-  // Null-check BrowserView to guard against such cases.
-  if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser_)) {
-    browser_view->toolbar_button_provider()->GetAppMenuButton()->OnMenuClosed();
-  }
+  on_menu_closed_callback_.Run();
 
   if (bookmark_menu_delegate_.get()) {
     BookmarkMergedSurfaceService* service =
-        BookmarkMergedSurfaceServiceFactory::GetForProfile(browser_->profile());
+        BookmarkMergedSurfaceServiceFactory::GetForProfile(
+            browser_->GetProfile());
     if (service) {
       service->RemoveObserver(this);
     }
     bookmark_menu_delegate_.reset();
   }
 
-  if (selected_menu_model_) {
-    selected_menu_model_->ActivatedAt(selected_index_);
+  if (ButtonMenuItemModel* selected_menu_model =
+          std::exchange(selected_menu_model_, nullptr)) {
+    selected_menu_model->ActivatedAt(selected_index_);
   }
 }
 
 bool AppMenu::ShouldExecuteCommandWithoutClosingMenu(int command_id,
                                                      const ui::Event& event) {
-  return (IsRecentTabsCommand(command_id) && event.IsMouseEvent() &&
+  return ((IsRecentTabsCommand(command_id) ||
+           IsOtherDeviceTabsCommand(command_id)) &&
+          event.IsMouseEvent() &&
           (ui::DispositionFromEventFlags(event.flags()) ==
-           WindowOpenDisposition::NEW_BACKGROUND_TAB)) ||
+           ui::mojom::WindowOpenDisposition::kNewBackgroundTab)) ||
          (IsBookmarkCommand(command_id) &&
           bookmark_menu_delegate_->ShouldExecuteCommandWithoutClosingMenu(
               command_id, event)) ||
@@ -1463,7 +1535,7 @@ bool AppMenu::ShouldTryPositioningBesideAnchor() const {
 }
 
 void AppMenu::BookmarkMergedSurfaceServiceChanged() {
-  DCHECK(bookmark_menu_delegate_.get());
+  CHECK(bookmark_menu_delegate_.get(), base::NotFatalUntil::M162);
   if (!bookmark_menu_delegate_->is_mutating_model()) {
     root_->Cancel();
   }
@@ -1519,10 +1591,11 @@ void AppMenu::OnGlobalErrorsChanged() {
   }
 }
 
-views::View* AppMenu::GetZoomAppMenuViewForTest() {
-  std::optional<int> zoom_view_command_id = IDC_ZOOM_MENU;
-  auto* menu_item = root_->GetMenuItemByID(zoom_view_command_id.value());
-  DCHECK(menu_item);
+// static
+views::View* AppMenu::GetZoomAppMenuViewForTest(views::MenuItemView* root) {
+  std::optional<int> zoom_view_command_id = AppMenuModel::kZoomMenuPlaceholder;
+  auto* menu_item = root->GetMenuItemByID(zoom_view_command_id.value());
+  CHECK(menu_item, base::NotFatalUntil::M162);
 
   for (views::View* child : menu_item->children()) {
     if (views::IsViewClass<ZoomView>(child)) {
@@ -1533,6 +1606,9 @@ views::View* AppMenu::GetZoomAppMenuViewForTest() {
 }
 
 void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
+  int target_profile_row_height = ComputeTargetProfileRowHeight(
+      views::MenuConfig::instance().item_vertical_margin, model);
+
   for (size_t i = 0, max = model->GetItemCount(); i < max; ++i) {
     // Add the menu item at the end.
     size_t menu_index = parent->HasSubmenu()
@@ -1556,17 +1632,17 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
     };
 
     switch (model->GetCommandIdAt(i)) {
-      case IDC_PROFILE_MENU_IN_APP_MENU: {
+      case AppMenuModel::kProfileMenuPlaceholder: {
         add_menu_row_background(ChromeLayoutProvider::Get()->GetDistanceMetric(
                                     DISTANCE_CONTENT_LIST_VERTICAL_MULTI),
                                 ui::kColorAppMenuProfileRowBackground);
         ProfileAttributesEntry* profile_attributes =
-            GetProfileAttributesFromProfile(browser_->profile());
+            GetProfileAttributesFromProfile(browser_->GetProfile());
         if (profile_attributes &&
             !profile_attributes->GetLocalProfileName().empty()) {
           const MenuConfig& config = MenuConfig::instance();
           AddSignedInChipToProfileMenuItem(
-              browser_->profile(), item,
+              browser_->GetProfile(), item,
               config.arrow_to_edge_padding + config.arrow_size,
               profile_menu_item_selected_subscription_list_);
         }
@@ -1574,7 +1650,8 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
       }
       case IDC_UPGRADE_DIALOG: {
         add_menu_row_background(12, ui::kColorAppMenuUpgradeRowBackground);
-        if (const auto upgrade_substring_text = GetUpgradeDialogSubstringText();
+        if (const auto upgrade_substring_text =
+                AppMenuModel::GetUpgradeDialogSubstringText();
             !upgrade_substring_text.empty()) {
           item->AddChildView(
               views::Builder<views::Label>()
@@ -1607,11 +1684,14 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
         }
         break;
       }
-      case IDC_EDIT_MENU: {
+      case AppMenuModel::kEditMenuPlaceholder: {
         ui::ButtonMenuItemModel* submodel = model->GetButtonMenuItemAt(i);
-        DCHECK_EQ(IDC_CUT, submodel->GetCommandIdAt(0));
-        DCHECK_EQ(IDC_COPY, submodel->GetCommandIdAt(1));
-        DCHECK_EQ(IDC_PASTE, submodel->GetCommandIdAt(2));
+        CHECK_EQ(IDC_CUT, submodel->GetCommandIdAt(0),
+                 base::NotFatalUntil::M162);
+        CHECK_EQ(IDC_COPY, submodel->GetCommandIdAt(1),
+                 base::NotFatalUntil::M162);
+        CHECK_EQ(IDC_PASTE, submodel->GetCommandIdAt(2),
+                 base::NotFatalUntil::M162);
         item->SetTitle(l10n_util::GetStringUTF16(IDS_EDIT2));
         item->AddChildView(
             std::make_unique<CutCopyPasteView>(this, submodel, 0, 1, 2));
@@ -1619,44 +1699,55 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
         break;
       }
 
-      case IDC_ZOOM_MENU: {
+      case AppMenuModel::kZoomMenuPlaceholder: {
         ui::ButtonMenuItemModel* submodel = model->GetButtonMenuItemAt(i);
-        DCHECK_EQ(IDC_ZOOM_MINUS, submodel->GetCommandIdAt(0));
-        DCHECK_EQ(IDC_ZOOM_PLUS, submodel->GetCommandIdAt(1));
-        DCHECK_EQ(IDC_FULLSCREEN, submodel->GetCommandIdAt(2));
+        CHECK_EQ(IDC_ZOOM_MINUS, submodel->GetCommandIdAt(0),
+                 base::NotFatalUntil::M162);
+        CHECK_EQ(IDC_ZOOM_PLUS, submodel->GetCommandIdAt(1),
+                 base::NotFatalUntil::M162);
+        CHECK_EQ(IDC_FULLSCREEN, submodel->GetCommandIdAt(2),
+                 base::NotFatalUntil::M162);
         item->SetTitle(l10n_util::GetStringUTF16(IDS_ZOOM_MENU2));
         item->AddChildView(std::make_unique<ZoomView>(this, submodel, 0, 1, 2));
         item->set_children_use_full_width(true);
         break;
       }
 
-      case IDC_BOOKMARKS_MENU:
-        DCHECK(!bookmark_menu_);
+      case AppMenuModel::kBookmarksMenuPlaceholder:
+        CHECK(!bookmark_menu_, base::NotFatalUntil::M162);
         bookmark_menu_ = item;
         break;
 
-      case IDC_SAVED_TAB_GROUPS_MENU:
-        DCHECK(!saved_tab_groups_menu_);
+      case AppMenuModel::kSavedTabGroupsMenuPlaceholder:
+        CHECK(!saved_tab_groups_menu_, base::NotFatalUntil::M162);
         saved_tab_groups_menu_ = item;
         break;
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
       case IDC_FEEDBACK:
-        DCHECK(!feedback_menu_item_);
+        CHECK(!feedback_menu_item_, base::NotFatalUntil::M162);
         feedback_menu_item_ = item;
         break;
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
       case IDC_TAKE_SCREENSHOT:
-        DCHECK(!screenshot_menu_item_);
+        CHECK(!screenshot_menu_item_, base::NotFatalUntil::M162);
         screenshot_menu_item_ = item;
         break;
 #endif
 
-      case IDC_RECENT_TABS_MENU:
-        DCHECK(!recent_tabs_menu_model_delegate_.get());
+      case AppMenuModel::kRecentTabsMenuPlaceholder:
+        CHECK(!recent_tabs_menu_model_delegate_.get(),
+              base::NotFatalUntil::M162);
         recent_tabs_menu_model_delegate_ =
+            std::make_unique<RecentTabsMenuModelDelegate>(
+                this, model->GetSubmenuModelAt(i), item);
+        break;
+      case AppMenuModel::kOtherDeviceTabsMenuPlaceholder:
+        // Forwards async favicon updates and dynamic menu rebuilds to the view.
+        CHECK(!other_device_tabs_menu_model_delegate_);
+        other_device_tabs_menu_model_delegate_ =
             std::make_unique<RecentTabsMenuModelDelegate>(
                 this, model->GetSubmenuModelAt(i), item);
         break;
@@ -1665,6 +1756,13 @@ void AppMenu::PopulateMenu(MenuItemView* parent, MenuModel* model) {
                            IDC_SHOW_MANAGEMENT_PAGE);
         break;
       default:
+        if (IsOtherProfileCommand(model->GetCommandIdAt(i))) {
+          ui::ImageModel icon = model->GetIconAt(i);
+          int icon_height =
+              icon.IsEmpty() ? views::kMenuCheckSize : icon.Size().height();
+          item->set_vertical_margin(
+              std::max(0, (target_profile_row_height - icon_height) / 2));
+        }
         break;
     }
   }
@@ -1714,7 +1812,8 @@ void AppMenu::CreateBookmarkMenu() {
   }
 
   BookmarkMergedSurfaceService* service =
-      BookmarkMergedSurfaceServiceFactory::GetForProfile(browser_->profile());
+      BookmarkMergedSurfaceServiceFactory::GetForProfile(
+          browser_->GetProfile());
   if (!service->loaded()) {
     return;
   }
@@ -1723,8 +1822,8 @@ void AppMenu::CreateBookmarkMenu() {
 
   // TODO(oshima): Replace with views only API.
   views::Widget* parent = views::Widget::GetWidgetForNativeWindow(
-      browser_->window()->GetNativeWindow());
-  bookmark_menu_delegate_ = std::make_unique<BookmarkMenuDelegate>(
+      browser_->GetWindow()->GetNativeWindow());
+  bookmark_menu_delegate_ = std::make_unique<AppMenuBookmarkDelegate>(
       browser_, parent, this, BookmarkLaunchLocation::kAppMenu);
   bookmark_menu_delegate_->BuildFullMenu(bookmark_menu_);
 }

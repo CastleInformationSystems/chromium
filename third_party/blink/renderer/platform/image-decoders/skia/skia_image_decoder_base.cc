@@ -53,12 +53,15 @@ SkiaImageDecoderBase::SkiaImageDecoderBase(
     ColorBehavior color_behavior,
     wtf_size_t max_decoded_bytes,
     wtf_size_t reading_offset,
-    HighBitDepthDecodingOption high_bit_depth_decoding_option)
+    HighBitDepthDecodingOption high_bit_depth_decoding_option,
+    const gfx::Size& desired_size,
+    cc::AuxImage aux_image)
     : ImageDecoder(alpha_option,
                    high_bit_depth_decoding_option,
                    color_behavior,
-                   cc::AuxImage::kDefault,
-                   max_decoded_bytes),
+                   aux_image,
+                   max_decoded_bytes,
+                   desired_size),
       reading_offset_(reading_offset) {}
 
 SkiaImageDecoderBase::~SkiaImageDecoderBase() = default;
@@ -98,15 +101,16 @@ void SkiaImageDecoderBase::OnSetData(scoped_refptr<SegmentReader> data) {
           return;
         }
         if (!IgnoresColorSpace()) {
-          if (const skcms_ICCProfile* profile = codec_->getICCProfile()) {
-            SetEmbeddedColorProfile(std::make_unique<ColorProfile>(*profile));
-          }
+          SetEmbeddedColorProfile(skia::ColorProfile::Make(codec_.get()));
           if (codec_->getHdrMetadata() != skhdr::Metadata::MakeEmpty()) {
-            hdr_metadata_ = gfx::HDRMetadata(codec_->getHdrMetadata());
+            gfx::HDRMetadata skia_metadata(codec_->getHdrMetadata());
+            skia_metadata.MergeMetadataFrom(hdr_metadata_);
+            hdr_metadata_ = skia_metadata;
           }
         }
         segment_stream_ = segment_stream_ptr;
         orientation_ = static_cast<ImageOrientationEnum>(codec_->getOrigin());
+        OnSkCodecCreated();
         return;
       }
 
@@ -270,6 +274,10 @@ void SkiaImageDecoderBase::InitializeNewFrame(wtf_size_t index) {
   }
 }
 
+SkCodec::Result SkiaImageDecoderBase::OnIncrementalDecode(wtf_size_t) {
+  return codec_->incrementalDecode();
+}
+
 void SkiaImageDecoderBase::Decode(wtf_size_t index) {
   struct FrameData {
     wtf_size_t index;
@@ -301,10 +309,18 @@ void SkiaImageDecoderBase::Decode(wtf_size_t index) {
     UpdateAggressivePurging(current_frame_index);
 
     if (frame.GetStatus() == ImageFrame::kFrameEmpty) {
+      // `AllocatePixelData` (or `TakeBitmapDataIfWritable` / `CopyBitmapData`)
+      // calls mean that we can't reuse old buffer pointers that may have been
+      // stashed in `SkCodec` by previous `startIncrementalDecode` calls.
+      already_started_frame_.reset();
+
       wtf_size_t required_previous_frame_index =
           frame.RequiredPreviousFrameIndex();
       if (required_previous_frame_index == kNotFound) {
-        if (!frame.AllocatePixelData(Size().width(), Size().height(),
+        const gfx::Size frame_size =
+            DecodedSize() != Size() ? DecodedSize()
+                                    : FrameSizeAtIndex(current_frame_index);
+        if (!frame.AllocatePixelData(frame_size.width(), frame_size.height(),
                                      ColorSpaceForSkImages())) {
           SetFailedFrameIndex(current_frame_index);
           continue;
@@ -383,27 +399,27 @@ void SkiaImageDecoderBase::Decode(wtf_size_t index) {
       DCHECK_NE(color_type, kUnknown_SkColorType);
 
       sk_sp<SkColorSpace> color_space;
-      if (const ColorProfileTransform* transform = ColorTransform()) {
-        const skcms_ICCProfile* dst_profile = transform->DstProfile();
-        DCHECK(dst_profile);  // Always non-null ptr to `dst_profile_` field.
-        color_space = SkColorSpace::Make(*dst_profile);
+      if (NeedsDecodeTimeColorTransform()) {
+        color_space = ColorSpaceForSkImages();
       } else {
         // Explicitly ask for no color transformation.  This avoids transforming
         // into sRGB if/when `SkEncodedInfo::makeImageInfo` has set
         // `codec_->getInfo().colorSpace()` to sRGB as a fallback.
-        color_space = nullptr;
       }
 
-      SkImageInfo image_info = codec_->getInfo()
-                                   .makeColorType(color_type)
-                                   .makeAlphaType(alpha_type)
-                                   .makeColorSpace(color_space);
+      SkImageInfo image_info =
+          codec_->getInfo()
+              .makeWH(frame.Bitmap().width(), frame.Bitmap().height())
+              .makeColorType(color_type)
+              .makeAlphaType(alpha_type)
+              .makeColorSpace(color_space);
 
       SkCodec::Options options;
       options.fFrameIndex = current_frame_index;
       options.fPriorFrame = prior_frame_;
       options.fZeroInitialized = SkCodec::kNo_ZeroInitialized;
 
+      already_started_frame_.reset();
       SkCodec::Result start_incremental_decode_result =
           codec_->startIncrementalDecode(image_info, frame.Bitmap().getPixels(),
                                          frame.Bitmap().rowBytes(), &options);
@@ -420,7 +436,8 @@ void SkiaImageDecoderBase::Decode(wtf_size_t index) {
       already_started_frame_.emplace(current_frame_index);
     }
 
-    SkCodec::Result incremental_decode_result = codec_->incrementalDecode();
+    SkCodec::Result incremental_decode_result =
+        OnIncrementalDecode(current_frame_index);
     switch (incremental_decode_result) {
       case SkCodec::kSuccess: {
         already_started_frame_.reset();

@@ -15,6 +15,8 @@
 #include <sstream>
 #include <utility>
 
+#include "ash/constants/ash_policy_pref_names.h"
+#include "ash/constants/ash_pref_names.h"
 #include "base/base64.h"
 #include "base/check.h"
 #include "base/feature_list.h"
@@ -34,7 +36,6 @@
 #include "chrome/browser/ash/policy/status_collector/child_activity_storage.h"
 #include "chrome/browser/ash/policy/status_collector/status_collector_state.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/login/login_state/login_state.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
@@ -125,7 +126,7 @@ ChildStatusCollector::ChildStatusCollector(
       pref_service_(pref_service),
       profile_(profile),
       android_status_fetcher_(android_status_fetcher) {
-  DCHECK(profile_);
+  CHECK(profile_, base::NotFatalUntil::M160);
   // protected fields of `StatusCollector`.
   max_stored_past_activity_interval_ = kMaxStoredPastActivityInterval;
   max_stored_future_activity_interval_ = kMaxStoredFutureActivityInterval;
@@ -164,10 +165,11 @@ ChildStatusCollector::ChildStatusCollector(
       base::BindOnce(&ChildStatusCollector::OnOSVersion,
                      weak_factory_.GetWeakPtr()));
 
-  DCHECK(pref_service_->GetInitializationStatus() !=
-         PrefService::INITIALIZATION_STATUS_WAITING);
+  CHECK(pref_service_->GetInitializationStatus() !=
+            PrefService::INITIALIZATION_STATUS_WAITING,
+        base::NotFatalUntil::M160);
   activity_storage_ = std::make_unique<ChildActivityStorage>(
-      pref_service_, prefs::kUserActivityTimes, activity_day_start);
+      pref_service_, ash::prefs::kUserActivityTimes, activity_day_start);
 }
 
 ChildStatusCollector::~ChildStatusCollector() {
@@ -177,7 +179,7 @@ ChildStatusCollector::~ChildStatusCollector() {
 base::TimeDelta ChildStatusCollector::GetActiveChildScreenTime() {
   UpdateChildUsageTime();
   return base::Milliseconds(
-      pref_service_->GetInteger(prefs::kChildScreenTimeMilliseconds));
+      pref_service_->GetInteger(ash::prefs::kChildScreenTimeMilliseconds));
 }
 
 // static
@@ -210,11 +212,11 @@ void ChildStatusCollector::UpdateReportingSettings() {
 }
 
 void ChildStatusCollector::OnAppActivityReportSubmitted() {
-  DCHECK(last_report_params_);
+  CHECK(last_report_params_, base::NotFatalUntil::M160);
   if (last_report_params_->anything_reported) {
     ash::app_time::AppActivityReportInterface* app_activity_reporting =
         ash::ChildUserServiceFactory::GetForBrowserContext(profile_);
-    DCHECK(app_activity_reporting);
+    CHECK(app_activity_reporting, base::NotFatalUntil::M160);
     app_activity_reporting->AppActivityReportSubmitted(
         last_report_params_->generation_time);
   }
@@ -235,9 +237,10 @@ void ChildStatusCollector::UpdateChildUsageTime() {
   if (reset_time > now)
     reset_time -= base::Days(1);
   // Reset screen time if it has not been reset today.
-  if (reset_time > pref_service_->GetTime(prefs::kLastChildScreenTimeReset)) {
-    pref_service_->SetTime(prefs::kLastChildScreenTimeReset, now);
-    pref_service_->SetInteger(prefs::kChildScreenTimeMilliseconds, 0);
+  if (reset_time >
+      pref_service_->GetTime(ash::prefs::kLastChildScreenTimeReset)) {
+    pref_service_->SetTime(ash::prefs::kLastChildScreenTimeReset, now);
+    pref_service_->SetInteger(ash::prefs::kChildScreenTimeMilliseconds, 0);
     pref_service_->CommitPendingWrite();
   }
 
@@ -293,7 +296,7 @@ bool ChildStatusCollector::GetAppActivity(
     em::ChildStatusReportRequest* status) {
   ash::app_time::AppActivityReportInterface* app_activity_reporting =
       ash::ChildUserServiceFactory::GetForBrowserContext(profile_);
-  DCHECK(app_activity_reporting);
+  CHECK(app_activity_reporting, base::NotFatalUntil::M160);
 
   last_report_params_ =
       app_activity_reporting->GenerateAppActivityReport(status);
@@ -304,13 +307,13 @@ bool ChildStatusCollector::GetAppActivity(
     base::UmaHistogramMemoryKB(kReportSizeHistogramName, size_in_bytes / 1024);
 
     int64_t last_successful_report_time_int = pref_service_->GetInt64(
-        prefs::kPerAppTimeLimitsLastSuccessfulReportTime);
+        ash::prefs::kPerAppTimeLimitsLastSuccessfulReportTime);
     if (last_successful_report_time_int > 0) {
       base::Time last_successful_report_time =
           base::Time::FromDeltaSinceWindowsEpoch(
               base::Microseconds(last_successful_report_time_int));
-      DCHECK_LT(last_successful_report_time,
-                last_report_params_->generation_time);
+      CHECK_LT(last_successful_report_time,
+               last_report_params_->generation_time, base::NotFatalUntil::M160);
       base::TimeDelta elapsed_time =
           last_report_params_->generation_time - last_successful_report_time;
       base::UmaHistogramCounts100000(kTimeSinceLastReportHistogramName,
@@ -329,7 +332,7 @@ bool ChildStatusCollector::GetVersionInfo(
 void ChildStatusCollector::GetStatusAsync(StatusCollectorCallback response) {
   // Must be on creation thread since some stats are written to in that thread
   // and accessing them from another thread would lead to race conditions.
-  DCHECK(thread_checker_.CalledOnValidThread());
+  CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M160);
 
   // Some of the data we're collecting is gathered in background threads.
   // This object keeps track of the state of each async request.
@@ -355,7 +358,7 @@ bool ChildStatusCollector::FillUserSpecificFields(
 
   // Android status.
   const bool report_android_status =
-      profile_->GetPrefs()->GetBoolean(prefs::kReportArcStatusEnabled);
+      profile_->GetPrefs()->GetBoolean(ash::prefs::kReportArcStatusEnabled);
   if (report_android_status)
     GetAndroidStatus(state);
 

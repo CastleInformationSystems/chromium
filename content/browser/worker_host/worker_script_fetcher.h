@@ -38,6 +38,15 @@ class URLLoaderThrottle;
 
 namespace content {
 
+class DedicatedWorkerHost;
+
+// Returns true if `policies` sandbox a worker into an opaque origin, i.e. its
+// script response carried `Content-Security-Policy: sandbox` without
+// `allow-same-origin`.
+inline bool IsSandboxedToOpaqueOrigin(const PolicyContainerPolicies& policies) {
+  return (policies.sandbox_flags & network::mojom::WebSandboxFlags::kOrigin) ==
+         network::mojom::WebSandboxFlags::kOrigin;
+}
 class DevToolsAgentHostImpl;
 class RenderFrameHostImpl;
 class ServiceWorkerContextWrapper;
@@ -126,6 +135,7 @@ class WorkerScriptFetcher : public network::mojom::URLLoaderClient {
       const GURL& initial_request_url,
       RenderFrameHostImpl& ancestor_render_frame_host,
       RenderFrameHostImpl* creator_render_frame_host,
+      DedicatedWorkerHost* creator_worker,
       const net::SiteForCookies& site_for_cookies,
       const url::Origin& request_initiator,
       const blink::StorageKey& request_initiator_storage_key,
@@ -135,6 +145,7 @@ class WorkerScriptFetcher : public network::mojom::URLLoaderClient {
       blink::mojom::FetchClientSettingsObjectPtr
           outside_fetch_client_settings_object,
       network::mojom::RequestDestination request_destination,
+      bool file_url_support,
       scoped_refptr<ServiceWorkerContextWrapper> service_worker_context,
       ServiceWorkerMainResourceHandle* service_worker_handle,
       scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
@@ -146,10 +157,8 @@ class WorkerScriptFetcher : public network::mojom::URLLoaderClient {
       const base::UnguessableToken& devtools_worker_token,
       bool require_cross_site_request_for_cookies,
       net::StorageAccessApiStatus storage_access_api_status,
-      const std::optional<base::UnguessableToken>&
-          worker_network_restrictions_id,
-      const std::optional<base::UnguessableToken>&
-          creator_network_restrictions_id,
+      const base::UnguessableToken& worker_network_restrictions_id,
+      const base::UnguessableToken& creator_network_restrictions_id,
       std::optional<PolicyContainerPolicies> creator_policies,
       CompletionCallback callback);
 
@@ -163,7 +172,8 @@ class WorkerScriptFetcher : public network::mojom::URLLoaderClient {
                       bool file_support,
                       bool filesystem_url_support,
                       RenderFrameHostImpl* creator_render_frame_host,
-                      const blink::StorageKey& request_initiator_storage_key);
+                      const blink::StorageKey& request_initiator_storage_key,
+                      network::mojom::RequestDestination request_destination);
 
   // Calculates the final response URL from the redirect chain, URLs fetched by
   // the service worker and the initial request URL. The logic is mostly based
@@ -173,6 +183,12 @@ class WorkerScriptFetcher : public network::mojom::URLLoaderClient {
   CONTENT_EXPORT static GURL DetermineFinalResponseUrl(
       const GURL& initial_request_url,
       blink::mojom::WorkerMainScriptLoadParams* main_script_load_params);
+
+  CONTENT_EXPORT static PolicyContainerPolicies
+  ComputePolicyContainerPoliciesForTesting(
+      const GURL& final_response_url,
+      network::mojom::URLResponseHead* response_head,
+      const PolicyContainerPolicies* creator_policies);
 
  private:
   // Callback invoked by this instance when the load ends, successfully or not.
@@ -201,6 +217,7 @@ class WorkerScriptFetcher : public network::mojom::URLLoaderClient {
   static void CreateScriptLoader(
       int worker_process_id,
       const DedicatedOrSharedWorkerToken& worker_token,
+      const blink::StorageKey& worker_storage_key,
       const GURL& initial_request_url,
       RenderFrameHostImpl& ancestor_render_frame_host,
       RenderFrameHostImpl* creator_render_frame_host,
@@ -219,10 +236,8 @@ class WorkerScriptFetcher : public network::mojom::URLLoaderClient {
       DevToolsAgentHostImpl* devtools_agent_host,
       const base::UnguessableToken& devtools_worker_token,
       bool require_cross_site_request_for_cookies,
-      const std::optional<base::UnguessableToken>&
-          worker_network_restrictions_id,
-      const std::optional<base::UnguessableToken>&
-          creator_network_restrictions_id,
+      const base::UnguessableToken& worker_network_restrictions_id,
+      const base::UnguessableToken& creator_network_restrictions_id,
       std::optional<PolicyContainerPolicies> creator_policies,
       WorkerScriptFetcher::CompletionCallback callback);
 

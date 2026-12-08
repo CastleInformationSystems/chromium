@@ -40,8 +40,8 @@
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/trace_event/memory_dump_manager.h"
+#include "build/android_buildflags.h"
 #include "build/build_config.h"
-#include "components/history_embeddings/core/history_embeddings_features.h"
 #include "components/lens/lens_features.h"
 #include "components/omnibox/browser/actions/contextual_search_action.h"
 #include "components/omnibox/browser/actions/omnibox_action_in_suggest.h"
@@ -60,10 +60,10 @@
 #include "components/omnibox/browser/calculator_provider.h"
 #include "components/omnibox/browser/clipboard_provider.h"
 #include "components/omnibox/browser/contextual_search_provider.h"
+#include "components/omnibox/browser/cross_device_tab_provider.h"
 #include "components/omnibox/browser/document_provider.h"
 #include "components/omnibox/browser/enterprise_search_aggregator_provider.h"
 #include "components/omnibox/browser/featured_search_provider.h"
-#include "components/omnibox/browser/history_embeddings_provider.h"
 #include "components/omnibox/browser/history_fuzzy_provider.h"
 #include "components/omnibox/browser/history_quick_provider.h"
 #include "components/omnibox/browser/history_scoring_signals_annotator.h"
@@ -85,23 +85,25 @@
 #include "components/omnibox/browser/tab_group_provider.h"
 #include "components/omnibox/browser/unscoped_extension_provider.h"
 #include "components/omnibox/browser/url_scoring_signals_annotator.h"
+#include "components/omnibox/browser/verbatim_match.h"
 #include "components/omnibox/browser/voice_suggest_provider.h"
 #include "components/omnibox/browser/zero_suggest_provider.h"
 #include "components/omnibox/browser/zero_suggest_verbatim_match_provider.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/open_from_clipboard/clipboard_recent_content.h"
-#include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/url_formatter/elide_url.h"
+#include "net/base/url_util.h"
 #include "net/http/http_util.h"
 #include "third_party/metrics_proto/omnibox_focus_type.pb.h"
 #include "third_party/metrics_proto/omnibox_scoring_signals.pb.h"
 #include "third_party/omnibox_proto/chrome_searchbox_stats.pb.h"
+#include "third_party/omnibox_proto/suggest_template_info.pb.h"
 #include "third_party/omnibox_proto/types.pb.h"
 #include "ui/base/device_form_factor.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -109,23 +111,23 @@
 #include "url/url_util.h"
 
 #if !BUILDFLAG(IS_IOS)
-#include "components/history_clusters/core/config.h"  // nogncheck
 #include "components/omnibox/browser/actions/history_clusters_action.h"
+#include "components/omnibox/browser/geolocation_header_service.h"
 #include "components/omnibox/browser/history_cluster_provider.h"
 #include "components/open_from_clipboard/clipboard_recent_content_generic.h"
 #endif
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 #include "components/omnibox/browser/autocomplete_scoring_model_service.h"
-#endif
-
-constexpr bool kIsDesktop = !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS);
 
 namespace {
 
 using ScoringSignals = ::metrics::OmniboxScoringSignals;
 using ProviderType = AutocompleteProvider::Type;
+using OEP = metrics::OmniboxEventProto;
 
+constexpr bool kIsDesktop =
+    !(BUILDFLAG(IS_IOS) ||
+      (BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOP_ANDROID)));
 constexpr bool is_android = !!BUILDFLAG(IS_ANDROID);
 
 void RecordMlScoreCoverage(size_t matches_with_non_null_scores,
@@ -151,9 +153,9 @@ void RecordScoringSignalCoverageForProvider(
   // - autocomplete_controller.cc `RecordScoringSignalCoverageForProvider()`
   // - omnibox_metrics_provider.cc `GetScoringSignalsForLogging()`
   // - omnibox.mojom `struct Signals`
-  // - omnibox_page_handler.cc
+  // - omnibox_internals_page_handler.cc
   //   `TypeConverter<AutocompleteMatch::ScoringSignals, mojom::SignalsPtr>`
-  // - omnibox_page_handler.cc `TypeConverter<mojom::SignalsPtr,
+  // - omnibox_internals_page_handler.cc `TypeConverter<mojom::SignalsPtr,
   //   AutocompleteMatch::ScoringSignals>`
   // - omnibox_util.ts `signalNames`
   // - omnibox/histograms.xml
@@ -261,7 +263,7 @@ std::string ConstructAvailableAutocompletion(
 // Returns whether this match is provided by an extension in unscoped mode.
 bool IsUnscopedExtensionMatch(const AutocompleteMatch& match) {
   return match.provider && match.provider->type() ==
-                               AutocompleteProvider::TYPE_UNSCOPED_EXTENSION;
+                               AutocompleteProvider::Type::kUnscopedExtension;
 }
 
 // Returns which rich autocompletion type, if any, had (or would have had for
@@ -311,7 +313,7 @@ bool ShouldPreserveLastDefaultMatch(
   // Don't preserve default in keyword mode to avoid e.g. the 'google.com'
   // suggestion being preserved and kicking the user out of keyword mode when
   // they type 'google.com  '.
-  if (input.prefer_keyword()) {
+  if (input.in_keyword_mode()) {
     return false;
   }
 
@@ -328,16 +330,20 @@ bool ShouldPreserveLastDefaultMatch(
 
 // Helper function to retrieve domains that will be used to find a match between
 // historical suggestions and a company entity suggestion. Matches of
-// AutocompleteMatchType::HISTORY_URL type will return the domain of
-// |destination_url| and those of AutocompleteMatchType::SEARCH_SUGGEST_ENTITY
-// will return the domain of |website_uri|. For any other match types,
-// GetDomain() should not be called.
+// omnibox::AutocompleteMatchType::kHistoryUrl type will return the domain of
+// |destination_url| and those of
+// omnibox::AutocompleteMatchType::kSearchSuggestEntity will return the domain
+// of |website_uri|. For any other match types, GetDomain() should not be
+// called.
 std::u16string GetDomain(const AutocompleteMatch& match) {
-  DCHECK(match.type == AutocompleteMatchType::HISTORY_URL ||
-         match.type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY);
-  GURL url = match.type == AutocompleteMatchType::HISTORY_URL
-                 ? match.destination_url
-                 : GURL(match.website_uri);
+  DCHECK(match.type == omnibox::AutocompleteMatchType::kHistoryUrl ||
+         match.type == omnibox::AutocompleteMatchType::kSearchSuggestEntity);
+  GURL url;
+  if (match.type == omnibox::AutocompleteMatchType::kHistoryUrl) {
+    url = match.destination_url;
+  } else if (match.suggest_template) {
+    url = GURL(match.suggest_template->website_uri());
+  }
   std::u16string url_host;
   std::u16string url_domain;
   url_formatter::SplitHost(url, &url_host, &url_domain, nullptr);
@@ -428,84 +434,85 @@ std::string AutocompleteController::UpdateTypeToDebugString(
 void AutocompleteController::ExtendMatchSubtypes(
     const AutocompleteMatch& match,
     base::flat_set<omnibox::SuggestSubtype>* subtypes) {
-  // If provider is TYPE_ZERO_SUGGEST_LOCAL_HISTORY, TYPE_ZERO_SUGGEST, or
-  // TYPE_ON_DEVICE_HEAD, set the subtype accordingly.
+  // If provider is AutocompleteProvider::Type::kZeroSuggestLocalHistory,
+  // AutocompleteProvider::Type::kZeroSuggest, or
+  // AutocompleteProvider::Type::kOnDeviceHead, set the subtype accordingly.
   if (match.provider) {
-    if (match.provider->type() == AutocompleteProvider::TYPE_ZERO_SUGGEST) {
+    if (match.provider->type() == AutocompleteProvider::Type::kZeroSuggest) {
       // Make sure changes here are reflected in UpdateSearchboxStats()
       // below in which the zero-prefix suggestions are counted.
       // We abuse this subtype and use it to for zero-suggest suggestions that
       // aren't personalized by the server. That is, it indicates either
       // client-side most-likely URL suggestions or server-side suggestions
       // that depend only on the URL as context.
-      if (match.type == AutocompleteMatchType::NAVSUGGEST) {
+      if (match.type == omnibox::AutocompleteMatchType::kNavsuggest) {
         subtypes->emplace(omnibox::SUBTYPE_ZERO_PREFIX_LOCAL_FREQUENT_URLS);
         subtypes->emplace(omnibox::SUBTYPE_URL_BASED);
-      } else if (match.type == AutocompleteMatchType::SEARCH_SUGGEST) {
+      } else if (match.type == omnibox::AutocompleteMatchType::kSearchSuggest) {
         subtypes->emplace(omnibox::SUBTYPE_URL_BASED);
       }
     } else if (match.provider->type() ==
-               AutocompleteProvider::TYPE_ON_DEVICE_HEAD) {
+               AutocompleteProvider::Type::kOnDeviceHead) {
       // This subtype indicates a match from an on-device head provider.
       subtypes->emplace(omnibox::SUBTYPE_SUGGEST_2G_LITE);
       // Make sure changes here are reflected in UpdateSearchboxStats()
       // below in which the zero-prefix suggestions are counted.
     } else if (match.provider->type() ==
-               AutocompleteProvider::TYPE_ZERO_SUGGEST_LOCAL_HISTORY) {
+               AutocompleteProvider::Type::kZeroSuggestLocalHistory) {
       subtypes->emplace(omnibox::SUBTYPE_ZERO_PREFIX_LOCAL_HISTORY);
     }
   }
 
   switch (match.type) {
-    case AutocompleteMatchType::SEARCH_SUGGEST_PERSONALIZED: {
+    case omnibox::AutocompleteMatchType::kSearchSuggestPersonalized: {
       subtypes->emplace(omnibox::SUBTYPE_PERSONAL);
       break;
     }
-    case AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED: {
+    case omnibox::AutocompleteMatchType::kSearchWhatYouTyped: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_ECHO_SEARCH);
       break;
     }
-    case AutocompleteMatchType::URL_WHAT_YOU_TYPED: {
+    case omnibox::AutocompleteMatchType::kUrlWhatYouTyped: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_ECHO_URL);
       break;
     }
-    case AutocompleteMatchType::SEARCH_HISTORY: {
+    case omnibox::AutocompleteMatchType::kSearchHistory: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_HISTORY_SEARCH);
       break;
     }
-    case AutocompleteMatchType::HISTORY_URL: {
+    case omnibox::AutocompleteMatchType::kHistoryUrl: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_HISTORY_URL);
       break;
     }
-    case AutocompleteMatchType::HISTORY_TITLE: {
+    case omnibox::AutocompleteMatchType::kHistoryTitle: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_HISTORY_TITLE);
       break;
     }
-    case AutocompleteMatchType::HISTORY_BODY: {
+    case omnibox::AutocompleteMatchType::kHistoryBody: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_HISTORY_BODY);
       break;
     }
-    case AutocompleteMatchType::HISTORY_KEYWORD: {
+    case omnibox::AutocompleteMatchType::kHistoryKeyword: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_HISTORY_KEYWORD);
       break;
     }
-    case AutocompleteMatchType::BOOKMARK_TITLE: {
+    case omnibox::AutocompleteMatchType::kBookmarkTitle: {
       subtypes->emplace(omnibox::SUBTYPE_OMNIBOX_BOOKMARK_TITLE);
       break;
     }
-    case AutocompleteMatchType::NAVSUGGEST_PERSONALIZED: {
+    case omnibox::AutocompleteMatchType::kNavsuggestPersonalized: {
       subtypes->emplace(omnibox::SUBTYPE_PERSONAL);
       break;
     }
-    case AutocompleteMatchType::CLIPBOARD_URL: {
+    case omnibox::AutocompleteMatchType::kClipboardUrl: {
       subtypes->emplace(omnibox::SUBTYPE_CLIPBOARD_URL);
       break;
     }
-    case AutocompleteMatchType::CLIPBOARD_TEXT: {
+    case omnibox::AutocompleteMatchType::kClipboardText: {
       subtypes->emplace(omnibox::SUBTYPE_CLIPBOARD_TEXT);
       break;
     }
-    case AutocompleteMatchType::CLIPBOARD_IMAGE: {
+    case omnibox::AutocompleteMatchType::kClipboardImage: {
       subtypes->emplace(omnibox::SUBTYPE_CLIPBOARD_IMAGE);
       break;
     }
@@ -545,8 +552,7 @@ AutocompleteController::AutocompleteController(
       template_url_service_(provider_client_->GetTemplateURLService()),
       triggered_feature_service_(
           provider_client_->GetOmniboxTriggeredFeatureService()),
-      steady_state_omnibox_position_(
-          metrics::OmniboxEventProto::UNKNOWN_POSITION),
+      steady_state_omnibox_position_(OEP::UNKNOWN_POSITION),
       config_(config) {
   config_.provider_types &= ~OmniboxFieldTrial::GetDisabledProviderTypes();
 
@@ -556,22 +562,12 @@ AutocompleteController::AutocompleteController(
   InitializeAsyncProviders(config_.provider_types);
   InitializeSyncProviders(config_.provider_types);
 
-  // Ideally, we'd check `IsApplicationLocaleSupportedByJourneys()` when
-  // constructing `provider_types`. But that's usually constructed in
-  // `AutocompleteClassifier::DefaultOmniboxProviders` which can't depend on the
-  // browser dir to detect locale. The alternative of piping in the locale from
-  // each call site seems too intrusive for a temporary condition (some call
-  // sites are also in the components dir). All callers of
-  // `DefaultOmniboxProviders` only use it to then construct
-  // `AutocompleteController`, so placing the check here instead has no behavior
-  // change.
   // TODO(manukh): Move this to `InitializeAsyncProviders()`.
 #if !BUILDFLAG(IS_IOS)
   // HistoryClusters is not enabled on iOS.
   if (config_.provider_types &
-          AutocompleteProvider::TYPE_HISTORY_CLUSTER_PROVIDER &&
-      history_clusters::IsApplicationLocaleSupportedByJourneys(
-          provider_client_->GetApplicationLocale()) &&
+          static_cast<int>(
+              AutocompleteProvider::Type::kHistoryClusterProvider) &&
       search_provider_ && history_url_provider_ && history_quick_provider_) {
     providers_.push_back(base::MakeRefCounted<HistoryClusterProvider>(
         provider_client_.get(), this, search_provider_, history_url_provider_,
@@ -600,6 +596,9 @@ AutocompleteController::AutocompleteController(
 }
 
 AutocompleteController::~AutocompleteController() {
+  for (Observer& obs : observers_) {
+    obs.OnControllerDestroying(this);
+  }
   base::trace_event::MemoryDumpManager::GetInstance()->UnregisterDumpProvider(
       this);
   // Must stop providers because they may have unowned tasks that continue to
@@ -689,6 +688,7 @@ void AutocompleteController::Start(const AutocompleteInput& input) {
     // Starter Pack engines in keyword mode only run a subset of the providers,
     // so call `ShouldRunProvider()` to determine which ones should run.
     if (!ShouldRunProvider(provider.get())) {
+      provider->Stop(AutocompleteStopReason::kClobbered);
       continue;
     }
 
@@ -795,9 +795,6 @@ void AutocompleteController::Stop(AutocompleteStopReason stop_reason) {
   metrics_.OnStop();
 
   for (const auto& provider : providers_) {
-    if (!ShouldRunProvider(provider.get())) {
-      continue;
-    }
     provider->Stop(stop_reason);
   }
 
@@ -807,7 +804,7 @@ void AutocompleteController::Stop(AutocompleteStopReason stop_reason) {
   CancelNotifyChangedRequest();
 
   const bool non_empty_result =
-      !internal_result_.empty() || internal_result_.has_contextual_chips();
+      !published_result_.empty() || published_result_.has_contextual_chips();
   if (stop_reason == AutocompleteStopReason::kClobbered) {
     internal_result_.Reset();
     if (non_empty_result) {
@@ -816,6 +813,12 @@ void AutocompleteController::Stop(AutocompleteStopReason stop_reason) {
       // when closing the omnibox.
       RequestNotifyChanged(/*notify_default_match=*/false, /*delayed=*/false);
     }
+  } else if (stop_reason == AutocompleteStopReason::kInactivity &&
+             omnibox::IsComposebox(input_.current_page_classification()) &&
+             internal_result_.empty()) {
+    // If Composebox suppressed the initial empty synchronous notification and
+    // timed out without receiving any async results, notify observers now.
+    RequestNotifyChanged(/*notify_default_match=*/false, /*delayed=*/false);
   }
 }
 
@@ -867,6 +870,15 @@ void AutocompleteController::OnProviderUpdate(
     metrics_.OnProviderUpdate(*provider);
   }
 
+  // Ignore updates from providers that shouldn't run for the current input.
+  // Excluded providers should have been stopped in `Start()`, and
+  // `ShouldRunProvider()` is almost completely constant during the lifecycle of
+  // an autocomplete pass except if `TemplateURLService` is synced in the
+  // background.
+  if (provider && !ShouldRunProvider(provider)) {
+    return;
+  }
+
   // Providers should only call this method during the asynchronous pass.
   // There's no reason to call this during the synchronous pass, since we
   // call `UpdateResult()` after the sync pass anyways. This is not a DCHECK,
@@ -878,18 +890,15 @@ void AutocompleteController::OnProviderUpdate(
   }
 
   // Allow some providers to trigger updates after `stop_timer_` has fired.
-  // TODO(crbug.com/364303536) This is a temporary fix for allowing history
-  //   embedding answers to `UpdateResults()` after `stop_timer_` has fired.
   // TODO(crbug.com/408512535): This is a temporary fix for allowing the
   //   contextual search provider to `UpdateResults()` after `stop_timer_` has
   //   fired.
   bool allow_post_done_updates =
       provider &&
-      (provider->type() == AutocompleteProvider::TYPE_HISTORY_EMBEDDINGS ||
-       provider->type() == AutocompleteProvider::TYPE_UNSCOPED_EXTENSION ||
-       provider->type() == AutocompleteProvider::TYPE_CONTEXTUAL_SEARCH ||
+      (provider->type() == AutocompleteProvider::Type::kUnscopedExtension ||
+       provider->type() == AutocompleteProvider::Type::kContextualSearch ||
        provider->type() ==
-           AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR);
+           AutocompleteProvider::Type::kEnterpriseSearchAggregator);
 
   // Providers shouldn't be running and calling `OnProviderUpdate()` after
   // autocompletion has stopped.
@@ -911,7 +920,7 @@ void AutocompleteController::OnProviderUpdate(
   if (done_state == ProviderDoneState::kAllDone) {
     size_t calculator_count =
         std::ranges::count_if(published_result_, [](const auto& match) {
-          return match.type == AutocompleteMatchType::CALCULATOR;
+          return match.type == omnibox::AutocompleteMatchType::kCalculator;
         });
     UMA_HISTOGRAM_COUNTS_100("Omnibox.NumCalculatorMatches", calculator_count);
   }
@@ -944,6 +953,23 @@ void AutocompleteController::AddProviderAndTriggeringLogs(
 void AutocompleteController::ResetSession() {
   search_service_worker_signal_sent_ = false;
   triggered_feature_service_->ResetSession();
+  smart_compose_stats_.reset();
+}
+
+void AutocompleteController::MaybeProcessInlineLocationSuggestionMatch(
+    const AutocompleteMatch& match) {
+#if !BUILDFLAG(IS_IOS)
+  if (auto* geolocation_header_service =
+          provider_client_->GetGeolocationHeaderService()) {
+    geolocation_header_service->MaybeRecordInlineLocationSuggestionClicked(
+        match);
+  }
+#endif
+
+  if (match.subtypes.contains(omnibox::SUBTYPE_LOCATION_SUGGEST_TRIGGER) &&
+      match.extra_headers.contains(kXGeoHeader)) {
+    provider_client_->ResetGeolocationPermissionToAsk(match.destination_url);
+  }
 }
 
 void AutocompleteController::
@@ -965,6 +991,21 @@ void AutocompleteController::
   UpdateSearchTermsArgsWithAdditionalSearchboxStats(query_formulation_time,
                                                     *match->search_terms_args);
   SetMatchDestinationURL(match);
+
+  // Truncation itself is performed in TemplateURLRef::HandleReplacements
+  // (template_url.cc) during URL construction to keep all generated URLs
+  // (including prerender URLs) consistent and bounded to the URL length budget.
+  // However, the histogram is recorded here because this method is called once
+  // when an accepted search suggestion is actually navigated to across
+  // platforms, avoiding recording during keystroke candidate generation.
+  if (match->search_terms_args->is_oq_truncated.has_value()) {
+    base::UmaHistogramBoolean("Omnibox.SuggestionUsed.TruncationOq",
+                              *match->search_terms_args->is_oq_truncated);
+  }
+  if (match->search_terms_args->is_q_truncated.has_value()) {
+    base::UmaHistogramBoolean("Omnibox.SuggestionUsed.TruncationQ",
+                              *match->search_terms_args->is_q_truncated);
+  }
 }
 
 void AutocompleteController::UpdateSearchTermsArgsWithAdditionalSearchboxStats(
@@ -989,26 +1030,9 @@ void AutocompleteController::UpdateSearchTermsArgsWithAdditionalSearchboxStats(
   // can stop logging this deprecated field.
   search_terms_args.searchbox_stats.set_experiment_stats(experiment_stats);
 
-  if (zero_suggest_provider_) {
-    // Append the ExperimentStatsV2 to the searchbox stats parameter to be
-    // logged in searchbox_stats.proto's `experiment_stats_v2` field.
-    for (const auto& experiment_stat_v2 :
-         zero_suggest_provider_->experiment_stats_v2s()) {
-      // The string value consists of suggestion type/subtype pairs delimited
-      // with colons. However, the SearchboxStats logging flow expects
-      // suggestion type/subtype pairs to be delimited with commas instead.
-      std::string value = experiment_stat_v2.string_value();
-      std::replace(value.begin(), value.end(), ':', ',');
-      auto* reported_experiment_stats_v2 =
-          search_terms_args.searchbox_stats.add_experiment_stats_v2();
-      reported_experiment_stats_v2->set_type_int(experiment_stat_v2.type_int());
-      reported_experiment_stats_v2->set_string_value(value);
-    }
-  }
 #if BUILDFLAG(IS_IOS)
   // Append the omnibox position when it's set to experiment_stats_v2.
-  if (steady_state_omnibox_position_ !=
-      metrics::OmniboxEventProto::UNKNOWN_POSITION) {
+  if (steady_state_omnibox_position_ != OEP::UNKNOWN_POSITION) {
     const auto omnibox_position_stat = GetOmniboxPositionExperimentStatsV2();
     auto* reported_experiment_stats_v2 =
         search_terms_args.searchbox_stats.add_experiment_stats_v2();
@@ -1018,6 +1042,16 @@ void AutocompleteController::UpdateSearchTermsArgsWithAdditionalSearchboxStats(
         omnibox_position_stat.int_value());
   }
 #endif
+
+  if (smart_compose_stats_.has_value()) {
+    *search_terms_args.searchbox_stats.mutable_smart_compose_stats() =
+        smart_compose_stats_.value();
+  }
+}
+
+void AutocompleteController::SetSmartComposeStats(
+    const omnibox::metrics::SmartComposeStats& stats) {
+  smart_compose_stats_ = stats;
 }
 
 void AutocompleteController::SetMatchDestinationURL(
@@ -1048,6 +1082,22 @@ void AutocompleteController::SetMatchDestinationURL(
 #endif
 }
 
+AutocompleteMatch AutocompleteController::ComputeAlternativeNavMatch(
+    const AutocompleteInput& input,
+    const AutocompleteMatch& match) const {
+  return ComputeAlternativeNavMatch(input,
+                                    AutocompleteResult::ComputeAlternateNavUrl(
+                                        input, match, provider_client_.get()));
+}
+
+AutocompleteMatch AutocompleteController::ComputeAlternativeNavMatch(
+    const AutocompleteInput& input,
+    const GURL& alternate_nav_url) const {
+  return VerbatimMatchForInput(history_url_provider_, provider_client_.get(),
+                               input, alternate_nav_url,
+                               /*trim_http=*/false);
+}
+
 void AutocompleteController::GroupSuggestionsBySearchVsURL(size_t begin,
                                                            size_t end) {
   if (begin == end) {
@@ -1068,8 +1118,41 @@ void AutocompleteController::GroupSuggestionsBySearchVsURL(size_t begin,
       std::next(result.begin(), begin), std::next(result.begin(), end));
 }
 
+std::u16string AutocompleteController::GetSuggestionGroupHeaderText(
+    const std::optional<omnibox::GroupId>& suggestion_group_id) const {
+  if (suggestion_group_id.has_value()) {
+    bool force_hide_row_header =
+        OmniboxFieldTrial::IsHideSuggestionGroupHeadersEnabledInContext(
+            input_.current_page_classification());
+    auto header_text =
+        result().GetHeaderForSuggestionGroup(suggestion_group_id.value());
+
+    bool has_toolbelt_lens_action =
+        contextual_search_provider() &&
+        contextual_search_provider()->HasToolbeltLensAction();
+    const auto* client = autocomplete_provider_client();
+    bool has_contextual_chip =
+        client->IsAskGShowChipEnabled() &&
+        ContextualSearchProvider::LensEntrypointEligible(input_, client);
+
+    if (suggestion_group_id.value() == omnibox::GROUP_CONTEXTUAL_SEARCH &&
+        (has_toolbelt_lens_action || has_contextual_chip)) {
+      if (base::FeatureList::IsEnabled(omnibox::kHideContextualGroupHeaders) ||
+          has_contextual_chip) {
+        return u"";
+      }
+      return header_text.empty()
+                 ? l10n_util::GetStringUTF16(
+                       IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL)
+                 : header_text;
+    }
+    return force_hide_row_header ? u"" : header_text;
+  }
+  return u"";
+}
+
 bool AutocompleteController::ShouldRunProvider(
-    AutocompleteProvider* provider) const {
+    const AutocompleteProvider* provider) const {
   if (!provider) {
     return false;
   }
@@ -1077,37 +1160,47 @@ bool AutocompleteController::ShouldRunProvider(
   // If zero prefix suggest is disabled for the Lens contextual searchbox, only
   // run the typed search provider. Else, will use the IsLensSearchbox check
   // below.
-  if (omnibox::IsLensContextualSearchbox(
-          input_.current_page_classification()) &&
+  if (input_.current_page_classification() == OEP::CONTEXTUAL_SEARCHBOX &&
       !lens::features::ShowContextualSearchboxZeroPrefixSuggest()) {
-    return provider->type() == AutocompleteProvider::TYPE_SEARCH;
+    return provider->type() == AutocompleteProvider::Type::kSearch;
   }
 
   // Only a subset of providers are run for the Lens searchboxes.
   if (omnibox::IsLensSearchbox(input_.current_page_classification())) {
-    return provider->type() == AutocompleteProvider::TYPE_SEARCH ||
-           provider->type() == AutocompleteProvider::TYPE_ZERO_SUGGEST;
+    return provider->type() == AutocompleteProvider::Type::kSearch ||
+           provider->type() == AutocompleteProvider::Type::kZeroSuggest;
   }
 
   if (omnibox::IsComposebox(input_.current_page_classification())) {
-    return provider->type() == AutocompleteProvider::TYPE_ZERO_SUGGEST ||
-           provider->type() == AutocompleteProvider::TYPE_SEARCH;
+    return provider->type() == AutocompleteProvider::Type::kZeroSuggest ||
+           provider->type() == AutocompleteProvider::Type::kSearch ||
+           provider->type() == AutocompleteProvider::Type::kVerbatimMatch;
   }
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  // Should only be run for the composebox.
+  if (provider->type() == AutocompleteProvider::Type::kVerbatimMatch) {
+    return false;
+  }
+#endif
 
   // For contextual realbox queries, we only want to run a subset of providers
   // to filter out irrelevant suggestions (like history suggestions).
-  if (omnibox::IsNTPRealbox(input_.current_page_classification()) &&
+  if (input_.current_page_classification() == OEP::NTP_REALBOX &&
       input_.lens_overlay_suggest_inputs().has_value()) {
-    return provider->type() == AutocompleteProvider::TYPE_ZERO_SUGGEST ||
-           provider->type() == AutocompleteProvider::TYPE_SEARCH;
+    return provider->type() == AutocompleteProvider::Type::kZeroSuggest ||
+           provider->type() == AutocompleteProvider::Type::kSearch;
   }
 
 #if BUILDFLAG(IS_ANDROID)
-  if (omnibox::IsAndroidHub(input_.current_page_classification())) {
-    return provider->type() == AutocompleteProvider::TYPE_SEARCH ||
-           provider->type() == AutocompleteProvider::TYPE_OPEN_TAB ||
-           provider->type() == AutocompleteProvider::TYPE_BOOKMARK ||
-           provider->type() == AutocompleteProvider::TYPE_HISTORY_QUICK;
+  if (omnibox::IsAndroidHubOrTabSearch(input_.current_page_classification())) {
+    return provider->type() == AutocompleteProvider::Type::kSearch ||
+           provider->type() == AutocompleteProvider::Type::kOpenTab ||
+           provider->type() == AutocompleteProvider::Type::kBookmark ||
+           provider->type() == AutocompleteProvider::Type::kHistoryQuick ||
+           (provider->type() ==
+                AutocompleteProvider::Type::kRecentlyClosedTabs &&
+            omnibox::IsAndroidTabSearch(input_.current_page_classification()));
   }
 #endif
 
@@ -1115,11 +1208,11 @@ bool AutocompleteController::ShouldRunProvider(
   // even when in keyword modes. Note this comes after above checks
   // only because Lens searchboxes don't yet fully support toolbelt UI.
   if (omnibox_feature_configs::Toolbelt::Get().enabled &&
-      provider->type() == AutocompleteProvider::TYPE_CONTEXTUAL_SEARCH) {
+      provider->type() == AutocompleteProvider::Type::kContextualSearch) {
     return true;
   }
 
-  if (input_.InKeywordMode()) {
+  if (input_.in_keyword_mode()) {
     // Only a subset of providers are run when we're in a starter pack keyword
     // mode. Try to grab the TemplateURL to determine if we're in starter pack
     // mode and whether this provider should be run.
@@ -1135,7 +1228,8 @@ bool AutocompleteController::ShouldRunProvider(
              TemplateURLData::PolicyOrigin::kSearchAggregator)) {
       if (keyword_turl->starter_pack_id() ==
           template_url_starter_pack_data::StarterPackId::kPage) {
-        return provider->type() == AutocompleteProvider::TYPE_CONTEXTUAL_SEARCH;
+        return provider->type() ==
+               AutocompleteProvider::Type::kContextualSearch;
       }
       switch (provider->type()) {
         // Keyword provider creates the suggestion attached to the keyword chip
@@ -1145,30 +1239,27 @@ bool AutocompleteController::ShouldRunProvider(
         // search-what-you-typed suggestions from the DSE are usually provided
         // by the search provider, but are skipped within the search provider
         // logic when in keyword mode, so do not need to be handled here..
-        case AutocompleteProvider::TYPE_SEARCH:
-        case AutocompleteProvider::TYPE_KEYWORD:
+        case AutocompleteProvider::Type::kSearch:
+        case AutocompleteProvider::Type::kKeyword:
           return true;
 
         // @Bookmarks starter pack scope - run only the bookmarks provider.
-        case AutocompleteProvider::TYPE_BOOKMARK:
+        case AutocompleteProvider::Type::kBookmark:
           return (keyword_turl->starter_pack_id() ==
                   template_url_starter_pack_data::StarterPackId::kBookmarks);
 
-        // @History starter pack scope - run the history providers & featured
-        // search for embeddings IPH suggestions.
-        case AutocompleteProvider::TYPE_HISTORY_QUICK:
-        case AutocompleteProvider::TYPE_HISTORY_URL:
-        case AutocompleteProvider::TYPE_HISTORY_EMBEDDINGS:
-        case AutocompleteProvider::TYPE_FEATURED_SEARCH:
+        // @History starter pack scope - run the history providers.
+        case AutocompleteProvider::Type::kHistoryQuick:
+        case AutocompleteProvider::Type::kHistoryUrl:
           return (keyword_turl->starter_pack_id() ==
                   template_url_starter_pack_data::StarterPackId::kHistory);
 
         // @Tabs starter pack scope - run the open tab provider.
-        case AutocompleteProvider::TYPE_OPEN_TAB:
+        case AutocompleteProvider::Type::kOpenTab:
           return (keyword_turl->starter_pack_id() ==
                   template_url_starter_pack_data::StarterPackId::kTabs);
 
-        case AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR:
+        case AutocompleteProvider::Type::kEnterpriseSearchAggregator:
           return keyword_turl->policy_origin() ==
                  TemplateURLData::PolicyOrigin::kSearchAggregator;
 
@@ -1182,19 +1273,19 @@ bool AutocompleteController::ShouldRunProvider(
     // certain providers.
     switch (provider->type()) {
       // Don't run history cluster provider or on device head provider.
-      case AutocompleteProvider::TYPE_HISTORY_CLUSTER_PROVIDER:
-      case AutocompleteProvider::TYPE_ON_DEVICE_HEAD:
+      case AutocompleteProvider::Type::kHistoryClusterProvider:
+      case AutocompleteProvider::Type::kOnDeviceHead:
         return false;
 
       // Don't run document provider, except for Google Drive.
-      case AutocompleteProvider::TYPE_DOCUMENT:
+      case AutocompleteProvider::Type::kDocument:
         return keyword_turl &&
                base::StartsWith(keyword_turl->url(), "https://drive.google.com",
                                 base::CompareCase::INSENSITIVE_ASCII);
 
       // Don't run aggregator provider unless the user is in a aggregator scope,
       // which is handled above.
-      case AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR:
+      case AutocompleteProvider::Type::kEnterpriseSearchAggregator:
         return false;
 
       // Treat all other providers as usual.
@@ -1212,23 +1303,19 @@ bool AutocompleteController::ShouldRunProvider(
       !template_url_service_->IsShortcutRequiredForSearchAggregatorEngine();
 
   switch (provider->type()) {
-    case AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR:
+    case AutocompleteProvider::Type::kEnterpriseSearchAggregator:
       return should_run_search_aggregator_provider;
 
     // Document provider suggestions are redundant with the enterprise search
     // aggregator provider suggestions, which can be configured to provide
     // Google Drive suggestions.
-    case AutocompleteProvider::TYPE_DOCUMENT:
+    case AutocompleteProvider::Type::kDocument:
       return !omnibox_feature_configs::SearchAggregatorProvider::Get()
                   .disable_drive ||
              !should_run_search_aggregator_provider;
 
-    case AutocompleteProvider::TYPE_OPEN_TAB:
+    case AutocompleteProvider::Type::kOpenTab:
       return config_.unscoped_open_tab_suggestions;
-#if !BUILDFLAG(IS_IOS)
-    case AutocompleteProvider::TYPE_HISTORY_EMBEDDINGS:
-      return history_embeddings::GetFeatureParameters().omnibox_unscoped;
-#endif
     default:
       break;
   }
@@ -1257,7 +1344,7 @@ GURL AutocompleteController::ComputeURLFromSearchTermsArgs(
 }
 
 void AutocompleteController::InitializeAsyncProviders(int provider_types) {
-  if (provider_types & AutocompleteProvider::TYPE_SEARCH) {
+  if (provider_types & static_cast<int>(AutocompleteProvider::Type::kSearch)) {
     auto search_provider =
         base::MakeRefCounted<SearchProvider>(provider_client_.get(), this);
     search_provider_ = search_provider.get();
@@ -1274,46 +1361,47 @@ void AutocompleteController::InitializeAsyncProviders(int provider_types) {
   // doing its thing by the time the `HistoryURLProvider` task runs. (And hope
   // that it completes before `AutocompleteController::Start()` is called the
   // next time.)
-  if (provider_types & AutocompleteProvider::TYPE_HISTORY_URL) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kHistoryUrl)) {
     auto history_url_provider =
         base::MakeRefCounted<HistoryURLProvider>(provider_client_.get(), this);
     history_url_provider_ = history_url_provider.get();
     providers_.push_back(std::move(history_url_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_DOCUMENT) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kDocument)) {
     document_provider_ = DocumentProvider::Create(provider_client_.get(), this);
     providers_.push_back(document_provider_.get());
   }
   if (provider_types &
-      AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR) {
+      static_cast<int>(
+          AutocompleteProvider::Type::kEnterpriseSearchAggregator)) {
     providers_.push_back(
         base::MakeRefCounted<EnterpriseSearchAggregatorProvider>(
             provider_client_.get(), this));
   }
-  if (provider_types & AutocompleteProvider::TYPE_ON_DEVICE_HEAD) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kOnDeviceHead)) {
     on_device_head_provider_ =
         OnDeviceHeadProvider::Create(provider_client_.get(), this);
     providers_.push_back(on_device_head_provider_.get());
   }
-  if (provider_types & AutocompleteProvider::TYPE_CALCULATOR &&
+  if (provider_types &
+          static_cast<int>(AutocompleteProvider::Type::kCalculator) &&
       search_provider_) {
     providers_.push_back(base::MakeRefCounted<CalculatorProvider>(
         provider_client_.get(), this, search_provider_));
   }
-#if !BUILDFLAG(IS_IOS)
-  if (provider_types & AutocompleteProvider::TYPE_HISTORY_EMBEDDINGS) {
-    providers_.push_back(base::MakeRefCounted<HistoryEmbeddingsProvider>(
-        provider_client_.get(), this));
-  }
-#endif
-  if (provider_types & AutocompleteProvider::TYPE_UNSCOPED_EXTENSION) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kUnscopedExtension)) {
     auto unscoped_extension_provider =
         base::MakeRefCounted<UnscopedExtensionProvider>(provider_client_.get(),
                                                         this);
     unscoped_extension_provider_ = unscoped_extension_provider.get();
     providers_.push_back(std::move(unscoped_extension_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_CONTEXTUAL_SEARCH) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kContextualSearch)) {
     auto contextual_search_provider =
         base::MakeRefCounted<ContextualSearchProvider>(provider_client_.get(),
                                                        this);
@@ -1323,52 +1411,60 @@ void AutocompleteController::InitializeAsyncProviders(int provider_types) {
 }
 
 void AutocompleteController::InitializeSyncProviders(int provider_types) {
-  if (provider_types & AutocompleteProvider::TYPE_BOOKMARK) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kBookmark)) {
     auto bookmark_provider =
         base::MakeRefCounted<BookmarkProvider>(provider_client_.get());
     bookmark_provider_ = bookmark_provider.get();
     providers_.push_back(std::move(bookmark_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_BUILTIN) {
+  if (provider_types & static_cast<int>(AutocompleteProvider::Type::kBuiltin)) {
     providers_.push_back(
         base::MakeRefCounted<BuiltinProvider>(provider_client_.get()));
   }
-  if (provider_types & AutocompleteProvider::TYPE_HISTORY_QUICK) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kHistoryQuick)) {
     auto history_quick_provider =
         base::MakeRefCounted<HistoryQuickProvider>(provider_client_.get());
     history_quick_provider_ = history_quick_provider.get();
     providers_.push_back(std::move(history_quick_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_KEYWORD) {
+  if (provider_types & static_cast<int>(AutocompleteProvider::Type::kKeyword)) {
     auto keyword_provider =
         base::MakeRefCounted<KeywordProvider>(provider_client_.get(), this);
     keyword_provider_ = keyword_provider.get();
     providers_.push_back(std::move(keyword_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_SHORTCUTS) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kShortcuts)) {
     providers_.push_back(
         base::MakeRefCounted<ShortcutsProvider>(provider_client_.get()));
   }
-  if (provider_types & AutocompleteProvider::TYPE_ZERO_SUGGEST) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kZeroSuggest)) {
     zero_suggest_provider_ =
         ZeroSuggestProvider::Create(provider_client_.get(), this);
     if (zero_suggest_provider_) {
       providers_.push_back(zero_suggest_provider_.get());
     }
   }
-  if (provider_types & AutocompleteProvider::TYPE_ZERO_SUGGEST_LOCAL_HISTORY) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kZeroSuggestLocalHistory)) {
     providers_.push_back(
         LocalHistoryZeroSuggestProvider::Create(provider_client_.get(), this));
   }
-  if (provider_types & AutocompleteProvider::TYPE_MOST_VISITED_SITES) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kMostVisitedSites)) {
     providers_.push_back(base::MakeRefCounted<MostVisitedSitesProvider>(
         provider_client_.get(), this));
   }
-  if (provider_types & AutocompleteProvider::TYPE_VERBATIM_MATCH) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kVerbatimMatch)) {
     providers_.push_back(base::MakeRefCounted<ZeroSuggestVerbatimMatchProvider>(
         provider_client_.get()));
   }
-  if (provider_types & AutocompleteProvider::TYPE_CLIPBOARD) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kClipboard)) {
 #if !BUILDFLAG(IS_IOS)
     // On iOS, a global ClipboardRecentContent should've been created by now
     // (if enabled).  If none has been created (e.g., we're on a different
@@ -1390,37 +1486,44 @@ void AutocompleteController::InitializeSyncProviders(int provider_types) {
       providers_.push_back(std::move(clipboard_provider));
     }
   }
-  if (provider_types & AutocompleteProvider::TYPE_VOICE_SUGGEST) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kVoiceSuggest)) {
     auto voice_suggest_provider =
         base::MakeRefCounted<VoiceSuggestProvider>(provider_client_.get());
     voice_suggest_provider_ = voice_suggest_provider.get();
     providers_.push_back(std::move(voice_suggest_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_HISTORY_FUZZY) {
-    auto history_fuzzy_provider =
-        base::MakeRefCounted<HistoryFuzzyProvider>(provider_client_.get());
-    history_fuzzy_provider_ = history_fuzzy_provider.get();
-    providers_.push_back(std::move(history_fuzzy_provider));
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kHistoryFuzzy)) {
+    providers_.push_back(
+        base::MakeRefCounted<HistoryFuzzyProvider>(provider_client_.get()));
   }
-  if (provider_types & AutocompleteProvider::TYPE_OPEN_TAB) {
+  if (provider_types & static_cast<int>(AutocompleteProvider::Type::kOpenTab)) {
     auto open_tab_provider =
         base::MakeRefCounted<OpenTabProvider>(provider_client_.get());
     open_tab_provider_ = open_tab_provider.get();
     providers_.push_back(std::move(open_tab_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_FEATURED_SEARCH) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kFeaturedSearch)) {
     auto featured_search_provider =
         base::MakeRefCounted<FeaturedSearchProvider>(provider_client_.get(),
                                                      config_.show_iph_matches);
     featured_search_provider_ = featured_search_provider.get();
     providers_.push_back(std::move(featured_search_provider));
   }
-  if (provider_types & AutocompleteProvider::TYPE_RECENTLY_CLOSED_TABS) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kRecentlyClosedTabs)) {
     providers_.push_back(base::MakeRefCounted<RecentlyClosedTabsProvider>(
         provider_client_.get(), this));
   }
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kCrossDeviceTab)) {
+    providers_.push_back(
+        base::MakeRefCounted<CrossDeviceTabProvider>(provider_client_.get()));
+  }
   // --- JATTER(omnibox-ask): the Ask Jatter row. ---
-  if (provider_types & AutocompleteProvider::TYPE_JATTER) {
+  if (provider_types & static_cast<int>(AutocompleteProvider::Type::kJatter)) {
     auto jatter_provider =
         base::MakeRefCounted<JatterProvider>(provider_client_.get());
     jatter_provider_ = jatter_provider.get();
@@ -1428,7 +1531,8 @@ void AutocompleteController::InitializeSyncProviders(int provider_types) {
   }
   // --- JATTER END ---
 #if BUILDFLAG(IS_ANDROID)
-  if (provider_types & AutocompleteProvider::TYPE_TAB_GROUP) {
+  if (provider_types &
+      static_cast<int>(AutocompleteProvider::Type::kTabGroup)) {
     providers_.push_back(
         base::MakeRefCounted<TabGroupProvider>(provider_client_.get()));
   }
@@ -1520,13 +1624,17 @@ void AutocompleteController::UpdateResult(UpdateType update_type,
   MlRerank(old_result);
 
   // If the entrypoints aren't visible, then Lens is active and contextual
-  // suggestions shouldn't be shown.
+  // suggestions shouldn't be shown. This doesn't apply if the client can open
+  // the co-browse panel or fulfill contextual suggestions without Lens (e.g.
+  // on desktop Android), where the Lens entrypoints don't exist at all.
   const bool is_lens_active =
-      !autocomplete_provider_client()->AreLensEntrypointsVisible();
+      !autocomplete_provider_client()->AreLensEntrypointsVisible() &&
+      !autocomplete_provider_client()->CanOpenCoBrowsePanelWithoutLens() &&
+      !autocomplete_provider_client()
+           ->CanFulfillContextualSuggestionsWithoutLens();
   const bool can_show_contextual_suggestions = CanShowContextualSuggestions(
       autocomplete_provider_client()->IsPagePaywalled());
   const bool mia_enabled =
-      omnibox_feature_configs::MiaZPS::Get().enabled &&
       AimEligibilityService::IsAimAllowedByPolicy(provider_client_->GetPrefs());
   const bool is_incognito = provider_client_->IsOffTheRecord();
 
@@ -1557,12 +1665,13 @@ void AutocompleteController::UpdateResult(UpdateType update_type,
   }
 
   PostProcessMatches();
-
-  const bool is_lens_enabled = autocomplete_provider_client()->IsLensEnabled();
-
+  // TODO (crbug.com/555355466): Refactor or remove this logic when we remove
+  // OB simplification code paths.
+  const auto* client = autocomplete_provider_client();
   internal_result_.set_has_contextual_chips(
-      autocomplete_provider_client()->IsOmniboxNextAimPopupEnabled() &&
-      (is_lens_enabled || can_show_contextual_suggestions));
+      client->IsOmniboxNextAimPopupEnabled() &&
+      (client->IsLensEnabled() || client->IsAskGShowChipEnabled() ||
+       can_show_contextual_suggestions));
 
   bool default_match_changed = CheckWhetherDefaultMatchChanged(
       old_result.last_default_match,
@@ -1587,6 +1696,14 @@ void AutocompleteController::UpdateResult(UpdateType update_type,
                    update_type == UpdateType::kMatchDeletion ||
                    update_type == UpdateType::kLastAsyncPassExceptDoc;
 
+  // For composebox, do not notify observers of empty results while asynchronous
+  // providers are still running, to avoid sending an empty synchronous pass
+  // before asynchronous zero-suggest or search results arrive.
+  if (omnibox::IsComposebox(input_.current_page_classification()) &&
+      internal_result_.empty() && !done()) {
+    return;
+  }
+
   RequestNotifyChanged(default_match_changed, !immediate);
 }
 
@@ -1596,16 +1713,20 @@ void AutocompleteController::AggregateNewMatches() {
       continue;
     }
 
-    // Append the new matches and conditionally set a swap bit. This logic
-    // was previously within `AppendMatches` but here is the only place
-    // where it's still needed, and even this should ideally be cleaned up.
+    // Append the new matches and conditionally set a swap bit. This logic was
+    // previously within `AppendMatches` but here is the only place where it's
+    // still needed, and even this should ideally be cleaned up.
     size_t match_index = internal_result_.size();
     internal_result_.AppendMatches(provider->matches());
     for (; match_index < internal_result_.size(); match_index++) {
       AutocompleteMatch* match = internal_result_.match_at(match_index);
+      // `associated_keyword` should only be written in
+      // `AutocompleteController::UpdateAssociatedKeywords()`, and not in
+      // individual providers.
+      CHECK(match->associated_keyword.empty());
       if (!match->description.empty() &&
           !AutocompleteMatch::IsSearchType(match->type) &&
-          match->type != AutocompleteMatchType::DOCUMENT_SUGGESTION) {
+          match->type != omnibox::AutocompleteMatchType::kDocumentSuggestion) {
         match->swap_contents_and_description = true;
       }
 
@@ -1654,7 +1775,6 @@ void AutocompleteController::MlRerank(OldResult& old_result) {
     return;
   }
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   if (OmniboxFieldTrial::GetMLConfig().piecewise_mapped_search_blending) {
     RunBatchUrlScoringModelPiecewiseMappedSearchBlending(old_result);
   } else if (OmniboxFieldTrial::GetMLConfig().mapped_search_blending) {
@@ -1662,9 +1782,6 @@ void AutocompleteController::MlRerank(OldResult& old_result) {
   } else {
     RunBatchUrlScoringModel(old_result);
   }
-#else
-  NOTREACHED();
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 }
 
 void AutocompleteController::PostProcessMatches() {
@@ -1681,13 +1798,9 @@ void AutocompleteController::PostProcessMatches() {
   MaybeRemoveCompanyEntityImages(&internal_result_);
   MaybeCleanSuggestionsForKeywordMode(input_, &internal_result_);
   MaybeCleanIphSuggestions(&internal_result_);
-
   // Notify providers which of their matches were shown. If we end up with more
   // providers to notify, we should add `RegisterDisplayedMatches()` to the
   // `AutocompleteProvider` interface and iterate all providers here.
-  if (search_provider_) {
-    search_provider_->RegisterDisplayedAnswers(internal_result_);
-  }
   // `featured_search_provider_` isn't interested in "invisible" autocomplete
   // runs, e.g. when text is copied.
   if (featured_search_provider_ && !input_.omit_asynchronous_matches()) {
@@ -1755,19 +1868,30 @@ void AutocompleteController::AttachActions() {
     return;
   }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS)
   if (omnibox_feature_configs::ContextualSearch::Get()
           .contextual_zero_suggest_lens_fulfillment &&
       input_.IsZeroSuggest()) {
-    internal_result_.AttachContextualSearchFulfillmentActionToMatches();
+    if (provider_client_->CanFulfillContextualSuggestionsWithoutLens()) {
+      // Lens isn't used for fulfillment (e.g. desktop Android); every
+      // contextual suggestion issues a contextual AI Mode query instead.
+      internal_result_.AttachContextualSearchFulfillmentActionToMatches(
+          /*include_lens_search_matches=*/true);
+    } else {
+#if !BUILDFLAG(IS_ANDROID)
+      // Lens-fulfilled ContextualSearchFulfillmentAction is Desktop-only;
+      // Android only has the Lens Overlay entry point.
+      internal_result_.AttachContextualSearchFulfillmentActionToMatches();
+#endif
 
-    // This should intentionally override the fulfillment action if present.
-    if (omnibox_feature_configs::ContextualSearch::Get()
-            .suggestions_fulfilled_by_lens_supported) {
-      internal_result_.AttachContextualSearchOpenLensActionToMatches();
+      // This should intentionally override the fulfillment action if present.
+      if (omnibox_feature_configs::ContextualSearch::Get()
+              .suggestions_fulfilled_by_lens_supported) {
+        internal_result_.AttachContextualSearchOpenLensActionToMatches();
+      }
     }
 
-  } else if (input_.InKeywordMode()) {
+  } else if (input_.in_keyword_mode()) {
     AutocompleteInput keyword_input = input_;
     const TemplateURL* keyword_turl =
         AutocompleteInput::GetSubstitutingTemplateURLForInput(
@@ -1787,12 +1911,12 @@ void AutocompleteController::AttachActions() {
       return;
     }
   }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_IOS)
 
   // TabMatcher should run for ZPS for the Hub since open tab suggestions are
   // shown there.
   if (!input_.IsZeroSuggest() ||
-      omnibox::IsAndroidHub(input_.current_page_classification())) {
+      omnibox::IsAndroidHubOrTabSearch(input_.current_page_classification())) {
     // Do not look for matching tabs on Android unless we collected all the
     // suggestions. Tab matching is an expensive process with multiple JNI calls
     // involved. Run it only when all the suggestions are collected.
@@ -1810,7 +1934,9 @@ void AutocompleteController::AttachActions() {
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
-  internal_result_.AttachSiteSearchActionToMatches(template_url_service_);
+  if (base::FeatureList::IsEnabled(omnibox::kOmniboxSiteSearch)) {
+    internal_result_.AttachSiteSearchActionToMatches(template_url_service_);
+  }
 #endif  // BUILDFLAG(IS_ANDROID)
 }
 
@@ -1867,12 +1993,10 @@ void AutocompleteController::UpdateAssociatedKeywords(
 
     // If this match is in keyword mode (e.g. the user tabbed into a keyword
     // then continued typing), don't attach a keyword chip to it.
-    std::u16string explicit_keyword(
-        match.GetSubstitutingExplicitlyInvokedKeyword(template_url_service_));
-    if (!explicit_keyword.empty()) {
+    if (match.IsExplicitlyInvokedKeyword(template_url_service_)) {
       // Also prevent other matches showing a keyword chip for the keyword the
       // user is already in.
-      added_keywords.insert(explicit_keyword);
+      added_keywords.insert(match.keyword);
       continue;
     }
 
@@ -1912,7 +2036,7 @@ void AutocompleteController::UpdateAssociatedKeywords(
 
 void AutocompleteController::UpdateKeywordDescriptions(
     AutocompleteResult* result) {
-  // No need to update the description on Android since description for plain
+  // No need to update the description on mobile since description for plain
   // text match is not allowed.
   // The Lens searchbox does not require the search engine name description
   // label since all suggestions will be from a single source.
@@ -1922,20 +2046,19 @@ void AutocompleteController::UpdateKeywordDescriptions(
     return;
   }
 
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
   // Do not include search engine name for the DSE.
   auto* default_engine = template_url_service_->GetDefaultSearchProvider();
 #endif
 
   std::u16string last_keyword;
-  bool last_contextual = false;
   for (auto i(result->begin()); i != result->end(); ++i) {
     if (AutocompleteMatch::IsSearchType(i->type)) {
       if (i->HasCustomDescription() || IsUnscopedExtensionMatch(*i)) {
         continue;
       }
 
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
       if (default_engine && i->keyword == default_engine->keyword()) {
         continue;
       }
@@ -1945,7 +2068,7 @@ void AutocompleteController::UpdateKeywordDescriptions(
       i->description_class.clear();
       DCHECK(!i->keyword.empty());
       bool is_contextual = i->IsContextualSearchSuggestion();
-      if (i->keyword != last_keyword || is_contextual != last_contextual) {
+      if (i->keyword != last_keyword || is_contextual) {
         const TemplateURL* template_url =
             i->GetTemplateURL(template_url_service_);
         if (template_url) {
@@ -1955,8 +2078,16 @@ void AutocompleteController::UpdateKeywordDescriptions(
           //   alternative UX because they're opened in the side panel.
           i->description = template_url->AdjustedShortNameForLocaleDirection();
           if (is_contextual) {
-            i->description = l10n_util::GetStringUTF16(
-                IDS_AUTOCOMPLETE_SEARCH_IN_SIDE_PANEL_DESCRIPTION);
+            if (!i->IsStaticContextualSearchSuggestion() ||
+                autocomplete_provider_client()->IsAskGShowChipEnabled()) {
+              i->description = l10n_util::GetStringUTF16(
+                  ContextualSearchProvider::ShouldShowSidePanelDescription(
+                      autocomplete_provider_client())
+                      ? IDS_CONTEXTUAL_SEARCH_OPENS_IN_SIDE_PANEL
+                      : IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL);
+            } else {
+              i->description.clear();
+            }
           } else if (template_url->is_ask_type()) {
             i->description = l10n_util::GetStringFUTF16(
                 IDS_AUTOCOMPLETE_ASK_DESCRIPTION, i->description);
@@ -1970,7 +2101,6 @@ void AutocompleteController::UpdateKeywordDescriptions(
         }
 
         last_keyword = i->keyword;
-        last_contextual = is_contextual;
       }
     } else {
       last_keyword.clear();
@@ -2095,6 +2225,27 @@ void AutocompleteController::UpdateSearchboxStats(AutocompleteResult* result) {
     searchbox_stats.add_gws_event_id_hash(gws_event_id_hash);
   }
 
+  if (zero_suggest_provider_) {
+    // Append the ExperimentStatsV2 to the searchbox stats parameter to be
+    // logged in searchbox_stats.proto's `experiment_stats_v2` field.
+    for (const auto& experiment_stat_v2 :
+         zero_suggest_provider_->experiment_stats_v2s()) {
+      // The string value consists of suggestion type/subtype pairs delimited
+      // with colons. However, the SearchboxStats logging flow expects
+      // suggestion type/subtype pairs to be delimited with commas instead.
+      std::string value = experiment_stat_v2.string_value();
+      std::replace(value.begin(), value.end(), ':', ',');
+      omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2 stat =
+          experiment_stat_v2;
+      stat.set_string_value(value);
+      result->add_experiment_stat_v2_in_session(stat);
+    }
+  }
+  for (const auto& experiment_stat_v2 :
+       result->experiment_stats_v2s_in_session()) {
+    *searchbox_stats.add_experiment_stats_v2() = experiment_stat_v2;
+  }
+
   // Go over all matches and set searchbox stats if the match supports it.
   for (size_t index = 0; index < result->size(); ++index) {
     AutocompleteMatch* match = result->match_at(index);
@@ -2202,7 +2353,7 @@ void AutocompleteController::UpdateTailSuggestPrefix(
   const auto common_prefix = result->GetCommonPrefix();
   if (!common_prefix.empty()) {
     for (auto& match : *result) {
-      if (match.type == AutocompleteMatchType::SEARCH_SUGGEST_TAIL) {
+      if (match.type == omnibox::AutocompleteMatchType::kSearchSuggestTail) {
         match.tail_suggest_common_prefix = common_prefix;
       }
     }
@@ -2218,8 +2369,7 @@ void AutocompleteController::NotifyChanged() {
   // Will log metrics for how many matches changed. Will also log timing metrics
   // for the current request if it's complete; otherwise, will just update
   // timestamps of when the last update changed any or the default suggestion.
-  metrics_.OnNotifyChanged(last_result_for_logging_,
-                           internal_result_.GetMatchDedupComparators());
+  metrics_.OnNotifyChanged(last_result_for_logging_, internal_result_);
 
   // Swap matches from `internal_result_` to `published_result_` and copy them
   // back from `published_result_` to `internal_result_`. This allows
@@ -2230,6 +2380,7 @@ void AutocompleteController::NotifyChanged() {
 
   last_result_for_logging_ = internal_result_.GetMatchDedupComparators();
 
+  published_result_.RefreshReadyState();
   for (Observer& obs : observers_) {
     obs.OnResultChanged(this, notify_changed_default_match_);
   }
@@ -2260,7 +2411,7 @@ AutocompleteController::GetProviderDoneState() {
     if (!ShouldRunProvider(provider.get()) || provider->done()) {
       continue;
     }
-    if (provider->type() != AutocompleteProvider::TYPE_DOCUMENT) {
+    if (provider->type() != AutocompleteProvider::Type::kDocument) {
       return ProviderDoneState::kNotDone;
     } else {
       doc_not_done = true;
@@ -2337,7 +2488,7 @@ size_t AutocompleteController::InjectAdHocMatch(AutocompleteMatch match) {
 
 #if BUILDFLAG(IS_IOS)
 void AutocompleteController::SetSteadyStateOmniboxPosition(
-    metrics::OmniboxEventProto::OmniboxPosition position) {
+    OEP::OmniboxPosition position) {
   steady_state_omnibox_position_ = position;
 }
 #endif
@@ -2354,10 +2505,10 @@ AutocompleteController::GetOmniboxPositionExperimentStatsV2() const {
   omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2 experiment_stats_v2;
   experiment_stats_v2.set_type_int(kOmniboxPositionFieldNumber);
   switch (steady_state_omnibox_position_) {
-    case metrics::OmniboxEventProto::TOP_POSITION:
+    case OEP::TOP_POSITION:
       experiment_stats_v2.set_int_value(kTopOmniboxValue);
       break;
-    case metrics::OmniboxEventProto::BOTTOM_POSITION:
+    case OEP::BOTTOM_POSITION:
       experiment_stats_v2.set_int_value(kBottomOmniboxValue);
       break;
     default:
@@ -2366,7 +2517,6 @@ AutocompleteController::GetOmniboxPositionExperimentStatsV2() const {
   return experiment_stats_v2;
 }
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 void AutocompleteController::RunBatchUrlScoringModel(OldResult& old_result) {
   TRACE_EVENT0("omnibox", "AutocompleteController::RunBatchUrlScoringModel");
 
@@ -2715,8 +2865,8 @@ void AutocompleteController::
     // have been used (visited) more than once. This logic will also overwrite
     // whatever value was originally set by ShortcutsProvider for the
     // `shortcut_boosted` property.
-    const bool is_shortcut = match.provider && match.provider->type() ==
-                                                   ProviderType::TYPE_SHORTCUTS;
+    const bool is_shortcut =
+        match.provider && match.provider->type() == ProviderType::kShortcuts;
     const bool has_enough_visits = match.scoring_signals.has_value() &&
                                    match.scoring_signals->has_visit_count() &&
                                    match.scoring_signals->visit_count() >= 2;
@@ -2770,7 +2920,6 @@ void AutocompleteController::
     obs.OnMlScored(this, internal_result_);
   }
 }
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 
 void AutocompleteController::MaybeRemoveCompanyEntityImages(
     AutocompleteResult* result) {
@@ -2779,12 +2928,13 @@ void AutocompleteController::MaybeRemoveCompanyEntityImages(
   }
   std::u16string history_domain;
   // First match must be of history URL type to ablate entity image.
-  if (result->match_at(0)->type == AutocompleteMatchType::HISTORY_URL) {
+  if (result->match_at(0)->type ==
+      omnibox::AutocompleteMatchType::kHistoryUrl) {
     history_domain = GetDomain(*result->match_at(0));
   }
 
   auto iter = std::ranges::find_if(result->matches_, [](const auto& match) {
-    return match.type == AutocompleteMatchType::SEARCH_SUGGEST_ENTITY;
+    return match.type == omnibox::AutocompleteMatchType::kSearchSuggestEntity;
   });
   if (iter == result->matches_.end()) {
     return;
@@ -2795,7 +2945,7 @@ void AutocompleteController::MaybeRemoveCompanyEntityImages(
     for (auto it = iter; it != result->matches_.end(); it++) {
       // Do not attempt to change image to search loupe if not an entity
       // suggestion.
-      if (it->type != AutocompleteMatchType::SEARCH_SUGGEST_ENTITY) {
+      if (it->type != omnibox::AutocompleteMatchType::kSearchSuggestEntity) {
         continue;
       }
       // Check that the entity domain matches the history domain.
@@ -2812,8 +2962,7 @@ void AutocompleteController::MaybeRemoveCompanyEntityImages(
 void AutocompleteController::MaybeCleanSuggestionsForKeywordMode(
     const AutocompleteInput& input,
     AutocompleteResult* result) {
-  if (!kIsDesktop || input.current_page_classification() ==
-                         metrics::OmniboxEventProto::NTP_REALBOX) {
+  if (!kIsDesktop || input.current_page_classification() == OEP::NTP_REALBOX) {
     // Realbox doesn't support keyword mode yet, so keep original list intact.
     return;
   }
@@ -2884,8 +3033,7 @@ void AutocompleteController::MaybeCleanIphSuggestions(
                                           &AutocompleteMatch::IsToolbelt);
   if (has_toolbelt) {
     result->EraseMatchesWhere([](const auto& match) {
-      return match.IsIphSuggestion() &&
-             match.iph_type != IphType::kHistoryEmbeddingsDisclaimer;
+      return match.IsIphSuggestion();
     });
   }
 }

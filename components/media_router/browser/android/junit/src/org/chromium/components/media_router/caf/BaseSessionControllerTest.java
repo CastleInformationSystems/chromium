@@ -31,12 +31,14 @@ import com.google.android.gms.cast.framework.media.RemoteMediaClient;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
@@ -52,10 +54,9 @@ import java.util.List;
 
 /** Robolectric tests for BaseSessionController. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowMediaRouter.class, ShadowCastContext.class})
+@Config(shadows = {ShadowMediaRouter.class, ShadowCastContext.class})
 public class BaseSessionControllerTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     private static final String PRESENTATION_ID = "presentation-id";
     private static final String ORIGIN = "https://example.com/";
     private static final int TAB_ID = 1;
@@ -78,8 +79,7 @@ public class BaseSessionControllerTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
-        mContext = RuntimeEnvironment.application;
+        mContext = RuntimeEnvironment.getApplication();
         mMediaRouterHelper = new MediaRouterTestHelper();
         MediaRouterClient.setInstance(new TestMediaRouterClient());
         ShadowCastContext.setInstance(mCastContext);
@@ -87,7 +87,7 @@ public class BaseSessionControllerTest {
                 new MediaRouteSelector.Builder()
                         .addControlCategory(CastMediaControlIntent.categoryForCast(APP_ID))
                         .build();
-        mController = new TestSessionController(mProvider, mNotificationController);
+        mController = new TestSessionController(mProvider);
         mController.addCallback(mNotificationController);
         mRequestInfo =
                 new CreateRouteRequestInfo(
@@ -174,18 +174,6 @@ public class BaseSessionControllerTest {
     }
 
     @Test
-    public void testSessionLifecyleNotNotifiedAfterCallbackRemoved() {
-        mController.removeCallback(mNotificationController);
-
-        mController.attachToCastSession(mCastSession);
-        mController.onSessionStarted();
-        verify(mNotificationController, never()).onSessionStarted();
-
-        mController.onSessionEnded();
-        verify(mNotificationController, never()).onSessionEnded();
-    }
-
-    @Test
     public void testGetCapabilities() {
         mController.attachToCastSession(mCastSession);
 
@@ -234,18 +222,8 @@ public class BaseSessionControllerTest {
     }
 
     private static class TestSessionController extends BaseSessionController {
-        public final BaseNotificationController mNotificationController;
-
-        public TestSessionController(
-                CafBaseMediaRouteProvider provider,
-                BaseNotificationController notificationController) {
+        public TestSessionController(CafBaseMediaRouteProvider provider) {
             super(provider);
-            mNotificationController = notificationController;
-        }
-
-        @Override
-        public BaseNotificationController getNotificationController() {
-            return mNotificationController;
         }
     }
 }

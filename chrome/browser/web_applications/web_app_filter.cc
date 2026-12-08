@@ -49,6 +49,11 @@ WebAppFilter WebAppFilter::IsIsolatedSubApp() {
 }
 
 // static
+WebAppFilter WebAppFilter::IsDevModeIsolatedSubApp() {
+  return IsTrue(SimpleCondition::kIsolatedSubAppDevMode);
+}
+
+// static
 WebAppFilter WebAppFilter::PolicyInstalledIsolatedWebApp() {
   return IsIsolatedApp() & HasSource(WebAppManagement::kIwaPolicy);
 }
@@ -111,7 +116,8 @@ WebAppFilter WebAppFilter::LaunchableFromInstallApi() {
 
 // static
 WebAppFilter WebAppFilter::IsTrusted() {
-  return IsTrue(SimpleCondition::kInstalledByTrustedSource);
+  return IsTrue(SimpleCondition::kInstalledByTrustedSource) |
+         IsIsolatedSubApp();
 }
 
 // static
@@ -125,6 +131,12 @@ WebAppFilter WebAppFilter::IsAppSurfaceableToUser() {
 }
 
 // static
+WebAppFilter WebAppFilter::CanAppInstallTargetMigrationApp() {
+  return InstallStateIs(proto::InstallState::INSTALLED_WITH_OS_INTEGRATION) &
+         !IsIsolatedApp();
+}
+
+// static
 WebAppFilter WebAppFilter::IsAppValidMigrationSource() {
   return InstallStateIs(proto::InstallState::INSTALLED_WITH_OS_INTEGRATION) &
          !HasSource(WebAppManagement::Type::kPolicy) & !IsIsolatedApp();
@@ -133,6 +145,13 @@ WebAppFilter WebAppFilter::IsAppValidMigrationSource() {
 // static
 WebAppFilter WebAppFilter::IsAppEligibleForManifestUpdate() {
   return IsInRegistrar();
+}
+
+// static
+WebAppFilter WebAppFilter::IsWindowCaptureHandleAllowed() {
+  return !HasSource(WebAppManagement::kSystem) &
+         !IsTrue(SimpleCondition::kIsPlaceholder) &
+         !IsTrue(SimpleCondition::kIsDiy);
 }
 
 // static

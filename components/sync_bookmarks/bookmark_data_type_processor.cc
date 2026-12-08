@@ -21,9 +21,10 @@
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/sync/base/client_tag_hash.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/data_type_histogram.h"
-#include "components/sync/base/features.h"
+#include "components/sync/base/server_defined_unique_tags.h"
 #include "components/sync/base/time.h"
 #include "components/sync/engine/commit_queue.h"
 #include "components/sync/engine/data_type_activation_response.h"
@@ -99,17 +100,17 @@ class ScopedRemoteUpdateBookmarks {
   const raw_ptr<bookmarks::BookmarkModelObserver> observer_;
 };
 
-std::string ComputeServerDefinedUniqueTagForDebugging(
+std::string_view ComputeServerDefinedUniqueTagForDebugging(
     const bookmarks::BookmarkNode* node,
     const BookmarkModelView* model) {
   if (node == model->bookmark_bar_node()) {
-    return "bookmark_bar";
+    return syncer::kBookmarkBarTag;
   }
   if (node == model->other_node()) {
-    return "other_bookmarks";
+    return syncer::kOtherBookmarksTag;
   }
   if (node == model->mobile_node()) {
-    return "synced_bookmarks";
+    return syncer::kSyncedBookmarksTag;
   }
   return "";
 }
@@ -184,13 +185,18 @@ void BookmarkDataTypeProcessor::DisconnectSync() {
 
 void BookmarkDataTypeProcessor::GetLocalChanges(
     size_t max_entries,
+    size_t max_target_specifics_bytes,
     GetLocalChangesCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK_GT(max_entries, 0u);
+  CHECK_GT(max_target_specifics_bytes, 0u);
   // Processor should never connect if
   // `initial_merge_remote_updates_exceeded_limit_timestamp_` is set.
   DCHECK(!initial_merge_remote_updates_exceeded_limit_timestamp_);
   BookmarkLocalChangesBuilder builder(bookmark_tracker_.get(), bookmark_model_);
-  std::move(callback).Run(builder.BuildCommitRequests(max_entries));
+  syncer::CommitRequestDataList local_changes =
+      builder.BuildCommitRequests(max_entries, max_target_specifics_bytes);
+  std::move(callback).Run(std::move(local_changes), builder.has_more_changes());
 }
 
 void BookmarkDataTypeProcessor::OnCommitCompleted(
@@ -202,16 +208,18 @@ void BookmarkDataTypeProcessor::OnCommitCompleted(
   // `error_response_list` is ignored, because all errors are treated as
   // transient and the processor with eventually retry.
   for (const syncer::CommitResponseData& response : committed_response_list) {
-    const SyncedBookmarkTrackerEntity* entity =
+    SyncedBookmarkTrackerEntity* entity =
         bookmark_tracker_->GetEntityForClientTagHash(response.client_tag_hash);
     if (!entity) {
       DLOG(WARNING) << "Received a commit response for an unknown entity.";
       continue;
     }
 
-    bookmark_tracker_->UpdateUponCommitResponse(entity, response.id,
-                                                response.response_version,
-                                                response.sequence_number);
+    entity->RecordCommitResponse(response);
+
+    if (!entity->IsUnsynced() && entity->IsDeleted()) {
+      bookmark_tracker_->Remove(entity);
+    }
   }
 
   bookmark_tracker_->set_data_type_state(type_state);
@@ -236,6 +244,9 @@ void BookmarkDataTypeProcessor::OnUpdateReceived(
 
   if (!bookmark_tracker_) {
     OnInitialUpdateReceived(data_type_state, std::move(updates));
+  } else if (gc_directive && gc_directive->clear_metadata()) {
+    OverrideAllServerMetadataToForceApplyUpdates(updates);
+    ApplyFullUpdateAsIncrementalUpdate(data_type_state, std::move(updates));
   } else if (HasClearAllDirective(gc_directive)) {
     ApplyFullUpdateAsIncrementalUpdate(data_type_state, std::move(updates));
   } else {
@@ -534,10 +545,6 @@ void BookmarkDataTypeProcessor::MigrateLegacyExceededLimitError(
 
 void BookmarkDataTypeProcessor::MaybeResetExceededLimitError(
     sync_pb::BookmarkModelMetadata* model_metadata) {
-  if (!base::FeatureList::IsEnabled(
-          syncer::kSyncResetBookmarksInitialMergeLimitExceededError)) {
-    return;
-  }
   if (!model_metadata
            ->has_initial_merge_remote_updates_exceeded_limit_timestamp_windows_epoch_micros()) {
     return;
@@ -832,10 +839,7 @@ void BookmarkDataTypeProcessor::OnInitialUpdateReceived(
 
   bookmark_tracker_->CheckAllNodesTracked(bookmark_model_);
 
-  if (base::FeatureList::IsEnabled(
-          syncer::kReplaceSyncPromosWithSignInPromos)) {
-    bookmark_model_->MaybeRemoveUnderlyingModelDuplicatesUponInitialSync();
-  }
+  bookmark_model_->MaybeRemoveUnderlyingModelDuplicatesUponInitialSync();
 
   LogDataTypeConfigurationTime(syncer::BOOKMARKS, activation_request_.sync_mode,
                                activation_request_.configuration_start_time);
@@ -894,14 +898,10 @@ void BookmarkDataTypeProcessor::ApplyFullUpdateAsIncrementalUpdate(
     syncer::UpdateResponseDataList updates) {
   absl::flat_hash_set<const SyncedBookmarkTrackerEntity*> updated_entities;
   for (const syncer::UpdateResponseData& update : updates) {
-    bool should_ignore_update = false;
     const SyncedBookmarkTrackerEntity* tracked_entity =
         BookmarkRemoteUpdatesHandler::DetermineLocalTrackedEntityToUpdate(
-            bookmark_tracker_.get(), update.entity, &should_ignore_update);
+            bookmark_tracker_.get(), update.entity);
     if (tracked_entity) {
-      // If the update is invalid and should be ignored, there should be no
-      // `tracked_entity`.
-      CHECK(!should_ignore_update);
       updated_entities.insert(tracked_entity);
     }
   }
@@ -911,7 +911,8 @@ void BookmarkDataTypeProcessor::ApplyFullUpdateAsIncrementalUpdate(
   for (const SyncedBookmarkTrackerEntity* entity :
        bookmark_tracker_->GetAllEntities()) {
     // Don't create deletions for permanent nodes.
-    if (entity->bookmark_node()->is_permanent_node()) {
+    if (entity->bookmark_node() &&
+        entity->bookmark_node()->is_permanent_node()) {
       continue;
     }
     if (entity->IsUnsyncedLocalCreation()) {
@@ -958,6 +959,33 @@ void BookmarkDataTypeProcessor::ApplyFullUpdateAsIncrementalUpdate(
   }
 
   OnIncrementalUpdateReceived(type_state, std::move(updates));
+}
+
+void BookmarkDataTypeProcessor::OverrideAllServerMetadataToForceApplyUpdates(
+    const syncer::UpdateResponseDataList& updates) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(bookmark_tracker_);
+
+  for (const auto& update : updates) {
+    const syncer::ClientTagHash client_tag_hash =
+        GetOrInferClientTagHashInUpdate(update.entity);
+    if (client_tag_hash.value().empty()) {
+      continue;
+    }
+
+    const SyncedBookmarkTrackerEntity* entity =
+        bookmark_tracker_->GetEntityForClientTagHash(client_tag_hash);
+    if (entity) {
+      // For both synced and unsynced entities, the server version is overridden
+      // to `response_version - 1`.
+      // For synced entities, this ensures the update is applied.
+      // For unsynced entities, this forces a conflict resolution, which will
+      // resolve in favor of the local change (preserving it) while correctly
+      // updating and persisting the server ID.
+      bookmark_tracker_->OverrideServerMetadata(
+          client_tag_hash, update.entity.id, update.response_version - 1);
+    }
+  }
 }
 
 bool BookmarkDataTypeProcessor::ExceedsRemoteUpdatesLimit(size_t count) const {

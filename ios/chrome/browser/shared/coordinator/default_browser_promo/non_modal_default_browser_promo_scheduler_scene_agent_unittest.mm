@@ -21,6 +21,7 @@
 #import "ios/chrome/browser/default_browser/model/utils_test_support.h"
 #import "ios/chrome/browser/default_browser/promo/non_modal/public/default_browser_promo_non_modal_commands.h"
 #import "ios/chrome/browser/default_browser/promo/non_modal/public/default_browser_promo_non_modal_metrics_util.h"
+#import "ios/chrome/browser/default_browser/promo/public/features.h"
 #import "ios/chrome/browser/feature_engagement/model/event_exporter.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
@@ -33,7 +34,6 @@
 #import "ios/chrome/browser/overlays/model/test/fake_overlay_presentation_context.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
@@ -74,28 +74,19 @@ class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
     mock_tracker_ = static_cast<feature_engagement::test::MockTracker*>(
         feature_engagement::TrackerFactory::GetForProfile(profile_.get()));
 
-    FakeStartupInformation* startup_information =
-        [[FakeStartupInformation alloc] init];
-    app_state_ =
-        [[AppState alloc] initWithStartupInformation:startup_information];
-    scene_state_ = [[FakeSceneState alloc] initWithAppState:app_state_
-                                                    profile:profile_.get()];
+    scene_state_ = [[FakeSceneState alloc] initWithProfile:profile_.get()];
     scene_state_.scene = static_cast<UIWindowScene*>(
         [[[UIApplication sharedApplication] connectedScenes] anyObject]);
 
-    browser_ =
-        scene_state_.browserProviderInterface.mainBrowserProvider.browser;
-
-    OverlayPresenter::FromBrowser(browser_, OverlayModality::kInfobarBanner)
+    OverlayPresenter::FromBrowser(browser(), OverlayModality::kInfobarBanner)
         ->SetPresentationContext(&overlay_presentation_context_);
 
     // Add initial web state
     auto web_state = std::make_unique<web::FakeWebState>();
-    test_web_state_ = web_state.get();
-    test_web_state_->SetNavigationManager(
+    web_state->SetNavigationManager(
         std::make_unique<web::FakeNavigationManager>());
-    InfoBarManagerImpl::CreateForWebState(test_web_state_);
-    browser_->GetWebStateList()->InsertWebState(
+    InfoBarManagerImpl::CreateForWebState(web_state.get());
+    browser()->GetWebStateList()->InsertWebState(
         std::move(web_state),
         WebStateList::InsertionParams::Automatic().Activate());
 
@@ -103,14 +94,14 @@ class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
 
     promo_commands_handler_ =
         OCMStrictProtocolMock(@protocol(DefaultBrowserPromoNonModalCommands));
-    [browser_->GetCommandDispatcher()
+    [browser()->GetCommandDispatcher()
         startDispatchingToTarget:promo_commands_handler_
                      forProtocol:@protocol(
                                      DefaultBrowserPromoNonModalCommands)];
 
     pip_commands_handler_ =
         OCMStrictProtocolMock(@protocol(PictureInPictureCommands));
-    [browser_->GetCommandDispatcher()
+    [browser()->GetCommandDispatcher()
         startDispatchingToTarget:pip_commands_handler_
                      forProtocol:@protocol(PictureInPictureCommands)];
 
@@ -135,8 +126,17 @@ class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
 
   void TearDown() override {
     ClearDefaultBrowserPromoData();
-    OverlayPresenter::FromBrowser(browser_, OverlayModality::kInfobarBanner)
+    OverlayPresenter::FromBrowser(browser(), OverlayModality::kInfobarBanner)
         ->SetPresentationContext(nullptr);
+  }
+
+  Browser* browser() {
+    return scene_state_.browserProviderInterface.mainBrowser;
+  }
+
+  web::FakeWebState* test_web_state() {
+    return static_cast<web::FakeWebState*>(
+        browser()->GetWebStateList()->GetActiveWebState());
   }
 
   base::RepeatingCallback<void(bool)> BoolArgumentQuitClosure() {
@@ -148,8 +148,6 @@ class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
   base::test::ScopedFeatureList feature_list_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   std::unique_ptr<TestProfileIOS> profile_;
-  raw_ptr<web::FakeWebState, DanglingUntriaged> test_web_state_;
-  raw_ptr<Browser, DanglingUntriaged> browser_;
   raw_ptr<feature_engagement::test::MockTracker> mock_tracker_;
   FakeOverlayPresentationContext overlay_presentation_context_;
   id promo_commands_handler_;
@@ -157,7 +155,6 @@ class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
   NonModalDefaultBrowserPromoSchedulerSceneAgent* scheduler_;
   id application_ = nil;
   base::RunLoop run_loop_;
-  AppState* app_state_;
   FakeSceneState* scene_state_;
 };
 
@@ -179,9 +176,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // First advance the timer by a small delay. This should not trigger the
   // promo.
@@ -216,9 +213,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserEnteredAppViaFirstPartyScheme];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // First advance the timer by a small delay. This should not trigger the
   // promo.
@@ -252,9 +249,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserFinishedActivityFlow];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-share delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -284,9 +281,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -325,9 +322,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -337,18 +334,27 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
 
   [promo_commands_handler_ verify];
 
-  NSURL* url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
-  if (@available(iOS 18.3, *)) {
-    if (IsDefaultAppsDestinationAvailable() &&
-        IsUseDefaultAppsDestinationForPromosEnabled()) {
-      url = [NSURL
-          URLWithString:UIApplicationOpenDefaultApplicationsSettingsURLString];
+  if (IsDefaultBrowserPictureInPictureEnabled()) {
+    [[pip_commands_handler_ expect]
+        showPictureInPictureWithConfig:[OCMArg any]];
+  } else {
+    NSURL* url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+    if (@available(iOS 18.3, *)) {
+      if (IsDefaultAppsDestinationAvailable() &&
+          IsUseDefaultAppsDestinationForPromosEnabled()) {
+        url = [NSURL URLWithString:
+                         UIApplicationOpenDefaultApplicationsSettingsURLString];
+      }
     }
+    [[application_ expect] openURL:url options:{} completionHandler:nil];
   }
-  [[application_ expect] openURL:url options:{} completionHandler:nil];
   [scheduler_ logUserPerformedPromoAction];
 
-  [application_ verify];
+  if (IsDefaultBrowserPictureInPictureEnabled()) {
+    [pip_commands_handler_ verify];
+  } else {
+    [application_ verify];
+  }
 
   // Check that NSUserDefaults has been updated.
   EXPECT_EQ(UserInteractionWithNonModalPromoCount(), 1);
@@ -393,9 +399,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -404,6 +410,11 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   task_env_.FastForwardBy(base::Seconds(3));
 
   [promo_commands_handler_ verify];
+
+  if (IsDefaultBrowserPictureInPictureEnabled()) {
+    OCMStub(
+        [pip_commands_handler_ showPictureInPictureWithConfig:[OCMArg any]]);
+  }
 
   // Attempt to log the action 3 times.
   [scheduler_ logUserPerformedPromoAction];
@@ -452,14 +463,13 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Switch to a new tab.
   auto web_state = std::make_unique<web::FakeWebState>();
-  test_web_state_ = web_state.get();
-  browser_->GetWebStateList()->InsertWebState(
+  browser()->GetWebStateList()->InsertWebState(
       std::move(web_state),
       WebStateList::InsertionParams::Automatic().Activate());
 
@@ -484,20 +494,20 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   InfobarType type = InfobarType::kInfobarTypePasswordSave;
 
   std::unique_ptr<InfoBarIOS> added_infobar =
       std::make_unique<FakeInfobarIOS>(type, u"");
   InfoBarIOS* infobar = added_infobar.get();
-  InfoBarManagerImpl::FromWebState(test_web_state_)
+  InfoBarManagerImpl::FromWebState(test_web_state())
       ->AddInfoBar(std::move(added_infobar));
 
   OverlayRequestQueue* queue = OverlayRequestQueue::FromWebState(
-      test_web_state_, OverlayModality::kInfobarBanner);
+      test_web_state(), OverlayModality::kInfobarBanner);
 
   // Showing a message will also dismiss any existing promos.
   [[promo_commands_handler_ expect]
@@ -531,9 +541,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -593,9 +603,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -691,9 +701,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -736,9 +746,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should trigger the promo.
   [[promo_commands_handler_ expect]
@@ -791,9 +801,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer by the post-load delay. This should not trigger the
   // promo.
@@ -822,9 +832,9 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest, NoPromoIfDefault) {
   [scheduler_ logUserPastedInOmnibox];
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer and the mock handler should not have any interactions.
   task_env_.FastForwardBy(base::Seconds(60));
@@ -852,17 +862,17 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   // Switch to a new tab before loading a page. This will prevent the promo from
   // showing.
   auto web_state = std::make_unique<web::FakeWebState>();
-  browser_->GetWebStateList()->InsertWebState(
+  browser()->GetWebStateList()->InsertWebState(
       std::move(web_state),
       WebStateList::InsertionParams::Automatic().Activate());
 
   // Activate the first page again.
-  browser_->GetWebStateList()->ActivateWebStateAt(0);
+  browser()->GetWebStateList()->ActivateWebStateAt(0);
 
   // Finish loading the page.
-  test_web_state_->SetLoading(true);
-  test_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
-  test_web_state_->SetLoading(false);
+  test_web_state()->SetLoading(true);
+  test_web_state()->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+  test_web_state()->SetLoading(false);
 
   // Advance the timer and the mock handler should not have any interactions and
   // there should be no DCHECK.
@@ -889,7 +899,7 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [scheduler_ logUserPastedInOmnibox];
 
   // Background the app before page is finished loading.
-  test_web_state_->SetLoading(true);
+  test_web_state()->SetLoading(true);
   [[promo_commands_handler_ expect]
       dismissDefaultBrowserNonModalPromoAnimated:NO];
   [scheduler_ sceneState:nil

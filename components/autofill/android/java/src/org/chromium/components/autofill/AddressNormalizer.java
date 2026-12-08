@@ -6,6 +6,7 @@ package org.chromium.components.autofill;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ResettersForTesting;
@@ -23,7 +24,7 @@ public class AddressNormalizer {
          *
          * @param profile The profile with the normalized address.
          */
-        @CalledByNative("NormalizedAddressRequestDelegate")
+        @CalledByNative
         void onAddressNormalized(AutofillProfile profile);
 
         /**
@@ -31,7 +32,7 @@ public class AddressNormalizer {
          *
          * @param profile The non normalized profile.
          */
-        @CalledByNative("NormalizedAddressRequestDelegate")
+        @CalledByNative
         void onCouldNotNormalize(AutofillProfile profile);
     }
 
@@ -78,7 +79,8 @@ public class AddressNormalizer {
 
     @NativeMethods
     interface Natives {
-        void loadRulesForAddressNormalization(long nativeAddressNormalizerImpl, String regionCode);
+        void loadRulesForAddressNormalization(
+                long nativeAddressNormalizerImpl, @JniType("std::string") String regionCode);
 
         void startAddressNormalization(
                 long nativeAddressNormalizerImpl,

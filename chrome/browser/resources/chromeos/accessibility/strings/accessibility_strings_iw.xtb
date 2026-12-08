@@ -218,6 +218,7 @@
 <translation id="2365384324219615024">‏אפשר גם להקיש על Enter כדי להפעיל פריטים. למשל, כדי לשלוח טקסט בטופס, מקישים על Enter. כדי להמשיך, יש להקיש על Enter.</translation>
 <translation id="2371402123699727805">ההכתבה פעילה. ‫<ph name="GESTURE" /> כדי לעצור. תנועות אחרות לא זמינות כרגע.</translation>
 <translation id="2381733276052567791">הפעלה וכיבוי של דיבור</translation>
+<translation id="2386248289416625097">אפשרויות</translation>
 <translation id="2390264819538553347">‏כדי להתקדם יש להקיש על Enter וכדי לחזור יש להקיש על backspace.</translation>
 <translation id="2397408693730730860">.input {$$COUNT :number} .match $$COUNT 1{{asterisk}} *{{{$$COUNT} asterisks}}</translation>
 <translation id="2398579267367951220">‏יש להקליד כדי לחפש בדף. יש להקיש על Enter כדי לעבור אל התוצאה ועל מקשי החיצים למעלה ולמטה כדי לדפדף בתוצאות. אפשר להמשיך להקליד כדי לשנות את החיפוש או להקיש על Esc כדי לבטל.</translation>
@@ -242,6 +243,7 @@
 <translation id="2497706219848005458">צהוב-ירוק</translation>
 <translation id="2512979179176933762">הצגת החלונות</translation>
 <translation id="2523609930580546572">‏מדריך של ChromeVox</translation>
+<translation id="2523760288355306549">עדיין לא ניתן להקליד בברייל.</translation>
 <translation id="2525706221823668172">‏מקשי קיצור ב-Chromebook</translation>
 <translation id="2553108862507765288">grammatical mistake</translation>
 <translation id="2556326187583116255">לוחצים בעזרת שתי אצבעות כדי להפסיק את הדיבור המופעל</translation>
@@ -278,7 +280,7 @@
 <translation id="2717271541250958000">tabpnl</translation>
 <translation id="2720806141886412599">.input {$$COUNT :number} .match $$COUNT 1{{backslash}} *{{{$$COUNT} backslashes}}</translation>
 <translation id="2723001399770238859">אודיו</translation>
-<translation id="2737898226590637227">‏אין עוד ציוני דרך מסוג ARIA</translation>
+<translation id="2737898226590637227">‏אין עוד מאפייני ARIA</translation>
 <translation id="2749275490991666823">מסומן</translation>
 <translation id="2751454300227269244">מזיזים את הפה ימינה</translation>
 <translation id="27527859628328957">דילוג לפריט הבא הניתן למיקוד</translation>
@@ -291,7 +293,7 @@
 <translation id="2816868829355607410">אזור תרגול: פקודות קפיצה</translation>
 <translation id="2841013758207633010">שעה</translation>
 <translation id="284171465644749950">יש להחליק שמאלה או ימינה בעזרת אצבע אחת כדי לעיין בנושאים</translation>
-<translation id="2843432675592278677">‏אין ציון דרך קודם מסוג ARIA</translation>
+<translation id="2843432675592278677">‏אין מאפיין ARIA קודם</translation>
 <translation id="2843814945404750166">ירוק זית כהה</translation>
 <translation id="2843837985843789981">הקבוצה הקודמת</translation>
 <translation id="2849035674501872372">יש להרים את המבט</translation>

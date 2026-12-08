@@ -12,11 +12,12 @@
 #include "base/memory/raw_ref.h"
 #include "chrome/browser/ash/login/saml/password_sync_token_fetcher.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/account_id/account_id.h"
 
 class PrefService;
 
-namespace user_manager {
-class User;
+namespace signin {
+class IdentityManager;
 }
 
 namespace ash {
@@ -24,9 +25,11 @@ namespace ash {
 // Manages SAML password sync for multiple customer devices.
 class InSessionPasswordSyncManager : public PasswordSyncTokenFetcher::Consumer {
  public:
-  // `local_state` must be non-null and must outlive `this`.
+  // `local_state` and `identity_manager` must be non-null and must outlive
+  // `this`.
   InSessionPasswordSyncManager(PrefService* local_state,
-                               Profile* primary_profile);
+                               Profile* primary_profile,
+                               signin::IdentityManager* identity_manager);
   ~InSessionPasswordSyncManager() override;
 
   InSessionPasswordSyncManager(const InSessionPasswordSyncManager&) = delete;
@@ -48,7 +51,8 @@ class InSessionPasswordSyncManager : public PasswordSyncTokenFetcher::Consumer {
 
   const raw_ref<PrefService> local_state_;
   const raw_ptr<Profile> primary_profile_;
-  const raw_ptr<const user_manager::User, DanglingUntriaged> primary_user_;
+  const AccountId primary_account_id_;
+  const raw_ref<signin::IdentityManager> identity_manager_;
   std::unique_ptr<PasswordSyncTokenFetcher> password_sync_token_fetcher_;
 
   friend class InSessionPasswordSyncManagerTest;

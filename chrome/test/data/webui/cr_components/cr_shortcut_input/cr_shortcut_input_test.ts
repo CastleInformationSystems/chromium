@@ -9,6 +9,7 @@ import 'chrome://extensions/strings.m.js';
 
 import type {CrShortcutInputElement} from 'chrome://resources/cr_components/cr_shortcut_input/cr_shortcut_input.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+import {isMac} from 'chrome://resources/js/platform.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {Modifier} from 'chrome://webui-test/keyboard_mock_interactions.js';
 import {keyDownOn, keyUpOn} from 'chrome://webui-test/keyboard_mock_interactions.js';
@@ -40,7 +41,7 @@ suite('CrShortcutInputTest', function() {
 
   async function activateInputCapture() {
     const whenInputCaptureChange =
-        eventToPromise('input-capture-change', input);
+        eventToPromise<CustomEvent<boolean>>('input-capture-change', input);
     input.$.edit.click();
     const event = await whenInputCaptureChange;
     assertTrue(event.detail);
@@ -67,7 +68,8 @@ suite('CrShortcutInputTest', function() {
 
     // Add 'A'. Once a valid shortcut is typed (like Ctrl + A), it is
     // committed.
-    const whenShortcutUpdate = eventToPromise('shortcut-updated', input);
+    const whenShortcutUpdate =
+        eventToPromise<CustomEvent<string>>('shortcut-updated', input);
     keyDownOn(field, 65, ['ctrl']);
     let event = await whenShortcutUpdate;
     assertEquals('Ctrl+A', event.detail);
@@ -84,7 +86,7 @@ suite('CrShortcutInputTest', function() {
 
     // Test that ending capture using the escape key restores the value.
     const stopInputCapturePromise =
-        eventToPromise('input-capture-change', input);
+        eventToPromise<CustomEvent<boolean>>('input-capture-change', input);
     keyDownOn(field, 27);  // Escape key.
     await stopInputCapturePromise;
     assertEquals('Ctrl + A', field.value);
@@ -92,7 +94,8 @@ suite('CrShortcutInputTest', function() {
 
     // Test that clicking clear erases the field value and the stored shortcut
     // value.
-    const clearShortcutPromise = eventToPromise('shortcut-updated', input);
+    const clearShortcutPromise =
+        eventToPromise<CustomEvent<string>>('shortcut-updated', input);
     input.$.clear.click();
     event = await clearShortcutPromise;
     await microtasksFinished();
@@ -174,7 +177,7 @@ suite('CrShortcutInputTest', function() {
     const field = input.$.input;
     keyDownOn(field, 65, ['ctrl', 'alt']);
     await microtasksFinished();
-    assertEquals('Ctrl + Alt + A', field.value);
+    assertEquals(isMac ? 'Ctrl + Option + A' : 'Ctrl + Alt + A', field.value);
     assertEquals('Ctrl+Alt+A', input.shortcut);
   });
 
@@ -192,8 +195,15 @@ suite('CrShortcutInputTest', function() {
     const field = input.$.input;
     keyDownOn(field, 65, ['meta', 'alt']);
     await microtasksFinished();
-    assertEquals('Command + Alt + A', field.value);
+    assertEquals('Command + Option + A', field.value);
     assertEquals('Command+Alt+A', input.shortcut);
+  });
+
+  test('OptionDisplayOnMac', async function() {
+    input.shortcut = 'Alt+Space';
+    await microtasksFinished();
+    const field = input.$.input;
+    assertEquals('Option + Space', field.value);
   });
 
   test('allowCtrlAltShortcuts_AllModifiers', async function() {

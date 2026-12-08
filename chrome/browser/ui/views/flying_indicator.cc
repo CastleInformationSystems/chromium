@@ -10,6 +10,7 @@
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "ui/accessibility/ax_enums.mojom-shared.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_provider.h"
 #include "ui/gfx/geometry/cubic_bezier.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
@@ -77,7 +78,8 @@ FlyingIndicator::FlyingIndicator(const gfx::VectorIcon& icon,
   auto* const link_image =
       bubble_view->AddChildView(std::make_unique<views::ImageView>());
   link_image->SetImage(ui::ImageModel::FromVectorIcon(
-      kWebIcon, kColorFlyingIndicatorForeground, kIconSize));
+      features::IsRoundedIconsEnabled() ? kWebIcon : kWebOldIcon,
+      kColorFlyingIndicatorForeground, kIconSize));
   link_image->SetPreferredSize(gfx::Size(kBubbleSize, kBubbleSize));
 
   // Use the default fill layout because there's only one child view.
@@ -117,7 +119,7 @@ void FlyingIndicator::OnWidgetDestroyed(views::Widget* widget) {
   if (widget != widget_) {
     return;
   }
-  DCHECK(scoped_observation_.IsObserving());
+  CHECK(scoped_observation_.IsObserving(), base::NotFatalUntil::M162);
   scoped_observation_.Reset();
   widget_ = nullptr;
   animation_.Stop();
@@ -185,7 +187,7 @@ void FlyingIndicator::AnimationEnded(const gfx::Animation* animation) {
     std::move(done_callback_).Run();
   }
   if (widget_) {
-    DCHECK(scoped_observation_.IsObserving());
+    CHECK(scoped_observation_.IsObserving(), base::NotFatalUntil::M162);
     scoped_observation_.Reset();
     widget_->Close();
     widget_ = nullptr;

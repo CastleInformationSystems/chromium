@@ -8,9 +8,8 @@ import type {SettingsMouseKeysSubpageElement} from 'chrome://os-settings/lazy_lo
 import type {SettingsPrefsElement, SettingsToggleButtonElement} from 'chrome://os-settings/os_settings.js';
 import {CrSettingsPrefs, Router, routes} from 'chrome://os-settings/os_settings.js';
 import {assert} from 'chrome://resources/js/assert.js';
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
-import {assertEquals, assertFalse, assertNull, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {waitAfterNextRender, waitBeforeNextRender} from 'chrome://webui-test/polymer_test_util.js';
 import {isVisible} from 'chrome://webui-test/test_util.js';
 
@@ -26,7 +25,7 @@ suite('<settings-mouse-keys-subpage>', () => {
 
     await CrSettingsPrefs.initialized;
     page = document.createElement('settings-mouse-keys-subpage');
-    page.prefs = prefElement.prefs;
+    page.prefs = prefElement.prefs!;
     document.body.appendChild(page);
     flush();
   }
@@ -42,32 +41,17 @@ suite('<settings-mouse-keys-subpage>', () => {
     Router.getInstance().resetRouteForTesting();
   });
 
-  test('Mouse keys feature disabled.', async () => {
-    await initPage();
-
-    loadTimeData.overrideValues({
-      isAccessibilityMouseKeysEnabled: false,
-    });
-
-    // Toggle shouldn't be available if flag is disabled.
-    const enableMouseKeysToggle =
-        page.shadowRoot!.querySelector<SettingsToggleButtonElement>(
-            '#enableMouseKeys');
-    assertNull(enableMouseKeysToggle);
-  });
-
   test('Mouse keys: Dominant Hand', async () => {
     await initPage();
 
-    loadTimeData.overrideValues({
-      isAccessibilityMouseKeysEnabled: true,
-    });
-
     // If the flag is enabled, check that the UI works.
-    assertFalse(page.prefs.settings.a11y.mouse_keys.enabled.value);
+    assertFalse(
+        page.getPref<boolean>('settings.a11y.mouse_keys.enabled').value);
 
     // We should use primary keys by default.
-    assertTrue(page.prefs.settings.a11y.mouse_keys.use_primary_keys.value);
+    assertTrue(
+        page.getPref<boolean>('settings.a11y.mouse_keys.use_primary_keys')
+            .value);
 
     const enableMouseKeysToggle =
         page.shadowRoot!.querySelector<SettingsToggleButtonElement>(
@@ -79,12 +63,12 @@ suite('<settings-mouse-keys-subpage>', () => {
     await waitBeforeNextRender(page);
     flush();
 
-    assertTrue(page.prefs.settings.a11y.mouse_keys.enabled.value);
+    assertTrue(page.getPref<boolean>('settings.a11y.mouse_keys.enabled').value);
 
     // kAccessibilityMouseKeysDominantHand
     // Ensure dominantHandControl exists.
     const dominantHandControl =
-        page.shadowRoot!.querySelector<HTMLElement>(`#mouseKeysDominantHand`);
+        page.shadowRoot!.querySelector<HTMLElement>('#mouseKeysDominantHand');
     assert(dominantHandControl);
     assertTrue(isVisible(dominantHandControl));
 
@@ -116,7 +100,9 @@ suite('<settings-mouse-keys-subpage>', () => {
     flush();
 
     // kAccessibilityMouseKeysUsePrimaryKeys
-    assertFalse(page.prefs.settings.a11y.mouse_keys.use_primary_keys.value);
+    assertFalse(
+        page.getPref<boolean>('settings.a11y.mouse_keys.use_primary_keys')
+            .value);
 
     assertFalse(isVisible(dominantHandControl));
   });
@@ -124,12 +110,8 @@ suite('<settings-mouse-keys-subpage>', () => {
   test('Primary key toggle hides/shows primary keyboard preview', async () => {
     await initPage();
 
-    loadTimeData.overrideValues({
-      isAccessibilityMouseKeysEnabled: true,
-    });
-
     const primaryKeysKeyboardPreview =
-        page.shadowRoot!.querySelector<HTMLElement>(`#primaryKeysPreview`);
+        page.shadowRoot!.querySelector<HTMLElement>('#primaryKeysPreview');
 
     assert(primaryKeysKeyboardPreview);
     assertTrue(isVisible(primaryKeysKeyboardPreview));
@@ -141,14 +123,18 @@ suite('<settings-mouse-keys-subpage>', () => {
     assert(usePrimaryKeysToggle);
     assertTrue(isVisible(usePrimaryKeysToggle));
     // Primary keys should be default enabled.
-    assertTrue(page.prefs.settings.a11y.mouse_keys.use_primary_keys.value);
+    assertTrue(
+        page.getPref<boolean>('settings.a11y.mouse_keys.use_primary_keys')
+            .value);
 
     // Turn primary key toggle off.
     usePrimaryKeysToggle.click();
     await waitBeforeNextRender(page);
     flush();
 
-    assertFalse(page.prefs.settings.a11y.mouse_keys.use_primary_keys.value);
+    assertFalse(
+        page.getPref<boolean>('settings.a11y.mouse_keys.use_primary_keys')
+            .value);
     assertFalse(isVisible(primaryKeysKeyboardPreview));
 
     // Turn primary key toggle on.
@@ -156,7 +142,9 @@ suite('<settings-mouse-keys-subpage>', () => {
     await waitBeforeNextRender(page);
     flush();
 
-    assertTrue(page.prefs.settings.a11y.mouse_keys.use_primary_keys.value);
+    assertTrue(
+        page.getPref<boolean>('settings.a11y.mouse_keys.use_primary_keys')
+            .value);
     assertTrue(isVisible(primaryKeysKeyboardPreview));
   });
 });

@@ -17,7 +17,7 @@
 #include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/numerics/ranges.h"
 #include "base/observer_list.h"
 #include "base/power_monitor/power_monitor.h"
 #include "base/strings/string_number_conversions.h"
@@ -63,27 +63,31 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator_collection.h"
 #include "ui/compositor/overscroll/scroll_input_handler.h"
+#include "ui/display/display.h"
 #include "ui/display/display_switches.h"
+#include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/skia_conversions.h"
-#include "ui/gfx/icc_profile.h"
 #include "ui/gfx/presentation_feedback.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/gfx/switches.h"
-#include "ui/gl/gl_switches.h"
 
 #if BUILDFLAG(IS_WIN)
-#include "mojo/public/cpp/bindings/sync_call_restrictions.h"
+#include "base/time/time.h"
 #endif
 
 namespace ui {
 
+scoped_refptr<base::SingleThreadTaskRunner>
+ContextFactory::GetCompositorTaskRunner() {
+  return base::SingleThreadTaskRunner::GetCurrentDefault();
+}
+
 #if !BUILDFLAG(IS_IOS)
 Compositor::PendingBeginFrameArgs::PendingBeginFrameArgs(
     const viz::BeginFrameArgs& args,
-    bool force,
     base::OnceCallback<void(const viz::BeginFrameAck&)> callback)
-    : args(args), force(force), callback(std::move(callback)) {}
+    : args(args), callback(std::move(callback)) {}
 
 Compositor::PendingBeginFrameArgs::~PendingBeginFrameArgs() = default;
 #endif
@@ -93,18 +97,16 @@ Compositor::Compositor(const viz::FrameSinkId& frame_sink_id,
                        scoped_refptr<base::SingleThreadTaskRunner> task_runner,
                        bool enable_pixel_canvas,
                        bool use_external_begin_frame_control,
-                       bool force_software_compositor,
                        bool enable_compositing_based_throttling,
                        size_t memory_limit_when_visible_mb)
     : context_factory_(context_factory),
       frame_sink_id_(frame_sink_id),
       task_runner_(task_runner),
       use_external_begin_frame_control_(use_external_begin_frame_control),
-      force_software_compositor_(force_software_compositor),
       layer_animator_collection_(this),
       is_pixel_canvas_(enable_pixel_canvas),
       lock_manager_(task_runner) {
-  DCHECK(context_factory_);
+  CHECK(context_factory_, base::NotFatalUntil::M163);
   auto* host_frame_sink_manager = context_factory_->GetHostFrameSinkManager();
   host_frame_sink_manager->RegisterFrameSinkId(
       frame_sink_id_, this, viz::ReportFirstSurfaceActivation::kYes);
@@ -176,15 +178,13 @@ Compositor::Compositor(const viz::FrameSinkId& frame_sink_id,
   settings.initial_debug_state.SetRecordRenderingStats(
       command_line->HasSwitch(switches::kEnableGpuBenchmarking));
 
-  settings.use_zero_copy = IsUIZeroCopyEnabled() && !features::IsUsingRawDraw();
+  settings.use_zero_copy = IsUIZeroCopyEnabled();
 
   // UI compositor always uses partial raster if not using zero-copy. Zero copy
   // doesn't currently support partial raster.
-  // RawDraw doesn't support partial raster.
-  settings.use_partial_raster =
-      !(settings.use_zero_copy || features::IsUsingRawDraw());
+  settings.use_partial_raster = !settings.use_zero_copy;
 
-  settings.use_rgba_4444 =
+  settings.prefer_rgba_4444 =
       command_line->HasSwitch(switches::kUIEnableRGBA4444Textures);
 
 #if BUILDFLAG(IS_APPLE)
@@ -203,12 +203,6 @@ Compositor::Compositor(const viz::FrameSinkId& frame_sink_id,
   settings.use_gpu_memory_buffer_resources =
       features::IsDelegatedCompositingEnabled();
 #endif
-
-  // Set use_gpu_memory_buffer_resources to false to disable delegated
-  // compositing, if RawDraw is enabled.
-  if (settings.use_gpu_memory_buffer_resources && features::IsUsingRawDraw()) {
-    settings.use_gpu_memory_buffer_resources = false;
-  }
 
   settings.memory_policy.bytes_limit_when_visible =
       (memory_limit_when_visible_mb > 0 ? memory_limit_when_visible_mb : 512) *
@@ -254,7 +248,7 @@ Compositor::Compositor(const viz::FrameSinkId& frame_sink_id,
 
   host_ = cc::LayerTreeHost::CreateSingleThreaded(this, std::move(params));
   if (uses_layer_lists_) {
-    property_trees_.emplace(*host_);
+    property_trees_.emplace();
   }
 
   const base::WeakPtr<cc::CompositorDelegateForInput>& compositor_delegate =
@@ -334,7 +328,7 @@ Compositor::~Compositor() {
   context_factory_->RemoveCompositor(this);
   auto* host_frame_sink_manager = context_factory_->GetHostFrameSinkManager();
   for (auto& client : child_frame_sinks_) {
-    DCHECK(client.is_valid());
+    CHECK(client.is_valid(), base::NotFatalUntil::M163);
     host_frame_sink_manager->UnregisterFrameSinkHierarchy(frame_sink_id_,
                                                           client);
   }
@@ -346,13 +340,13 @@ void Compositor::AddChildFrameSink(const viz::FrameSinkId& frame_sink_id) {
       frame_sink_id_, frame_sink_id);
 
   auto result = child_frame_sinks_.insert(frame_sink_id);
-  DCHECK(result.second);
+  CHECK(result.second, base::NotFatalUntil::M163);
 }
 
 void Compositor::RemoveChildFrameSink(const viz::FrameSinkId& frame_sink_id) {
   auto it = child_frame_sinks_.find(frame_sink_id);
   CHECK(it != child_frame_sinks_.end());
-  DCHECK(it->is_valid());
+  CHECK(it->is_valid(), base::NotFatalUntil::M163);
   context_factory_->GetHostFrameSinkManager()->UnregisterFrameSinkHierarchy(
       frame_sink_id_, *it);
   child_frame_sinks_.erase(it);
@@ -367,9 +361,10 @@ void Compositor::SetLayerTreeFrameSink(
   // Display properties are reset when the output surface is lost, so update it
   // to match the Compositor's.
   if (display_private_) {
-    disabled_swap_until_resize_ = false;
     display_private_->Resize(size());
-    display_private_->SetDisplayVisible(host_->IsVisible());
+    display_private_->SetDisplayVisible(
+        host_->IsVisible() ? viz::mojom::DisplayVisibility::kVisible
+                           : viz::mojom::DisplayVisibility::kInvisible);
     display_private_->SetDisplayColorSpaces(display_color_spaces_);
     display_private_->SetDisplayColorMatrix(
         gfx::SkM44ToTransform(display_color_matrix_));
@@ -393,7 +388,7 @@ void Compositor::SetLayerTreeFrameSink(
 void Compositor::SetExternalBeginFrameController(
     mojo::AssociatedRemote<viz::mojom::ExternalBeginFrameController>
         external_begin_frame_controller) {
-  DCHECK(use_external_begin_frame_control());
+  CHECK(use_external_begin_frame_control(), base::NotFatalUntil::M163);
   external_begin_frame_controller_ = std::move(external_begin_frame_controller);
   if (pending_begin_frame_args_) {
 #if BUILDFLAG(IS_IOS)
@@ -401,7 +396,7 @@ void Compositor::SetExternalBeginFrameController(
         *pending_begin_frame_args_);
 #else
     external_begin_frame_controller_->IssueExternalBeginFrame(
-        pending_begin_frame_args_->args, pending_begin_frame_args_->force,
+        pending_begin_frame_args_->args,
         std::move(pending_begin_frame_args_->callback));
 #endif
     pending_begin_frame_args_.reset();
@@ -437,13 +432,13 @@ void Compositor::SetRootLayer(Layer* root_layer) {
 }
 
 void Compositor::DisableAnimations() {
-  DCHECK(animations_are_enabled_);
+  CHECK(animations_are_enabled_, base::NotFatalUntil::M163);
   animations_are_enabled_ = false;
   root_layer_->ResetCompositorForAnimatorsInTree(this);
 }
 
 void Compositor::EnableAnimations() {
-  DCHECK(!animations_are_enabled_);
+  CHECK(!animations_are_enabled_, base::NotFatalUntil::M163);
   animations_are_enabled_ = true;
   root_layer_->SetCompositorForAnimatorsInTree(this);
 }
@@ -473,35 +468,10 @@ void Compositor::ScheduleRedrawRect(const gfx::Rect& damage_rect) {
   host_->SetNeedsCommit();
 }
 
-#if BUILDFLAG(IS_WIN)
-void Compositor::SetShouldDisableSwapUntilResize(bool should) {
-  should_disable_swap_until_resize_ = should;
-}
-
-void Compositor::DisableSwapUntilResize() {
-  if (should_disable_swap_until_resize_ && display_private_) {
-    // Browser needs to block for Viz to receive and process this message.
-    // Otherwise when we return from WM_WINDOWPOSCHANGING message handler and
-    // receive a WM_WINDOWPOSCHANGED the resize is finalized and any swaps of
-    // wrong size by Viz can cause the swapped content to get scaled.
-    // TODO(crbug.com/40583169): Investigate nonblocking ways for solving.
-    TRACE_EVENT0("viz", "Blocked UI for DisableSwapUntilResize");
-    mojo::SyncCallRestrictions::ScopedAllowSyncCall scoped_allow_sync_call;
-    display_private_->DisableSwapUntilResize();
-    disabled_swap_until_resize_ = true;
-  }
-}
-
-void Compositor::ReenableSwap() {
-  if (should_disable_swap_until_resize_ && display_private_)
-    display_private_->Resize(size_);
-}
-#endif
-
 void Compositor::SetScaleAndSize(float scale,
                                  const gfx::Size& size_in_pixel,
                                  const viz::LocalSurfaceId& local_surface_id) {
-  DCHECK_GT(scale, 0);
+  CHECK_GT(scale, 0, base::NotFatalUntil::M163);
   bool device_scale_factor_changed = device_scale_factor_ != scale;
   device_scale_factor_ = scale;
 
@@ -520,7 +490,7 @@ void Compositor::SetScaleAndSize(float scale,
         viewport_clip_id_ =
             ui_clip_tree.Insert(clip_node, cc::kRootPropertyNodeId);
       } else {
-        ui_clip_tree.Node(viewport_clip_id_)->clip = gfx::RectF(size_);
+        ui_clip_tree.MutableNode(viewport_clip_id_).clip = gfx::RectF(size_);
       }
       ui_clip_tree.SetViewportClip(gfx::RectF(size_));
 
@@ -529,9 +499,8 @@ void Compositor::SetScaleAndSize(float scale,
     }
 
     root_cc_layer_->SetBounds(size_in_pixel);
-    if (display_private_ && (size_changed || disabled_swap_until_resize_)) {
+    if (display_private_ && size_changed) {
       display_private_->Resize(size_in_pixel);
-      disabled_swap_until_resize_ = false;
     }
   }
   if (device_scale_factor_changed) {
@@ -587,6 +556,21 @@ void Compositor::SetVSyncDisplayID(const int64_t display_id) {
 int64_t Compositor::display_id() const {
   return display_id_;
 }
+
+void Compositor::UpdateRefreshRate(float refresh_rate) {
+  if (refresh_rate <= 0 ||
+      base::IsApproximatelyEqual(refresh_rate_, refresh_rate,
+                                 display::Display::kRefreshRateEpsilon)) {
+    return;
+  }
+
+  refresh_rate_ = refresh_rate;
+
+  if (display_private_) {
+    display_private_->UpdateRefreshRate(refresh_rate);
+  }
+}
+
 #endif
 
 void Compositor::SetDisplayTransformHint(gfx::OverlayTransform hint) {
@@ -619,8 +603,11 @@ void Compositor::SetVisible(bool visible) {
   // Visibility is reset when the output surface is lost, so this must also be
   // updated then. We need to call this even if the visibility hasn't changed,
   // for the same reason.
-  if (display_private_)
-    display_private_->SetDisplayVisible(visible);
+  if (display_private_) {
+    display_private_->SetDisplayVisible(
+        visible ? viz::mojom::DisplayVisibility::kVisible
+                : viz::mojom::DisplayVisibility::kInvisible);
+  }
 
   if (changed) {
     observer_list_.Notify(&CompositorObserver::OnCompositorVisibilityChanged,
@@ -659,7 +646,7 @@ void Compositor::SetDisplayVSyncParameters(base::TimeTicks timebase,
     // TODO(brianderson): We should not be receiving 0 intervals.
     interval = viz::BeginFrameArgs::DefaultInterval();
   }
-  DCHECK_GT(interval.InMillisecondsF(), 0);
+  CHECK_GT(interval.InMillisecondsF(), 0, base::NotFatalUntil::M163);
 
   // This is called at high frequency on macOS, so early-out of redundant
   // updates here.
@@ -694,7 +681,7 @@ void Compositor::SetMaxVSyncAndVrr(
 
 void Compositor::SetAcceleratedWidget(gfx::AcceleratedWidget widget) {
   // This function should only get called once.
-  DCHECK(!widget_valid_);
+  CHECK(!widget_valid_, base::NotFatalUntil::M163);
   widget_ = widget;
   widget_valid_ = true;
   if (layer_tree_frame_sink_requested_) {
@@ -704,7 +691,7 @@ void Compositor::SetAcceleratedWidget(gfx::AcceleratedWidget widget) {
 }
 
 gfx::AcceleratedWidget Compositor::ReleaseAcceleratedWidget() {
-  DCHECK(!IsVisible());
+  CHECK(!IsVisible(), base::NotFatalUntil::M163);
   host_->ReleaseLayerTreeFrameSink();
   display_private_.reset();
   external_begin_frame_controller_.reset();
@@ -717,7 +704,7 @@ gfx::AcceleratedWidget Compositor::ReleaseAcceleratedWidget() {
 }
 
 gfx::AcceleratedWidget Compositor::widget() const {
-  DCHECK(widget_valid_);
+  CHECK(widget_valid_, base::NotFatalUntil::M163);
   return widget_;
 }
 
@@ -756,7 +743,7 @@ void Compositor::RemoveAnimationObserver(
   animation_observer_list_.RemoveObserver(observer);
   if (animation_observer_list_.empty()) {
     // The only way to get here should be through the AddAnimationObserver.
-    DCHECK(animation_started_);
+    CHECK(animation_started_, base::NotFatalUntil::M163);
 
     // Request one more frame so that BeginMainFrame could notify the observers.
     host_->SetNeedsAnimate();
@@ -781,17 +768,18 @@ void Compositor::IssueExternalBeginFrameNoAck(const viz::BeginFrameArgs& args) {
 #else
 void Compositor::IssueExternalBeginFrame(
     const viz::BeginFrameArgs& args,
-    bool force,
     base::OnceCallback<void(const viz::BeginFrameAck&)> callback) {
   if (!external_begin_frame_controller_) {
-    // IssueExternalBeginFrame() shouldn't be called again before the previous
-    // begin frame is acknowledged.
-    DCHECK(!pending_begin_frame_args_);
-    pending_begin_frame_args_.emplace(args, force, std::move(callback));
+    // When wait_for_all_frame_sinks() is false, IssueExternalBeginFrame()
+    // shouldn't be called again before the previous begin frame is
+    // acknowledged.
+    CHECK(!pending_begin_frame_args_ || !wait_for_all_frame_sinks(),
+          base::NotFatalUntil::M163);
+    pending_begin_frame_args_.emplace(args, std::move(callback));
     return;
   }
   external_begin_frame_controller_->IssueExternalBeginFrame(
-      args, force, std::move(callback));
+      args, std::move(callback));
 }
 #endif
 
@@ -825,7 +813,7 @@ void Compositor::DidUpdateLayers() {
 }
 
 void Compositor::BeginMainFrame(const viz::BeginFrameArgs& args) {
-  DCHECK(!IsLocked());
+  CHECK(!IsLocked(), base::NotFatalUntil::M163);
   animation_observer_list_.Notify(&CompositorAnimationObserver::OnAnimationStep,
                                   args.frame_time);
   if (!animation_observer_list_.empty()) {
@@ -859,8 +847,9 @@ void Compositor::UpdateLayerTreeHost() {
 }
 
 void Compositor::RequestNewLayerTreeFrameSink() {
-  DCHECK(!layer_tree_frame_sink_requested_);
+  CHECK(!layer_tree_frame_sink_requested_, base::NotFatalUntil::M163);
   layer_tree_frame_sink_requested_ = true;
+  external_begin_frame_controller_.reset();
   if (widget_valid_) {
     context_factory_->CreateLayerTreeFrameSink(
         context_creation_weak_ptr_factory_.GetWeakPtr());
@@ -877,7 +866,7 @@ void Compositor::DidFailToInitializeLayerTreeFrameSink() {
 void Compositor::DidCommit(int source_frame_number,
                            base::TimeTicks,
                            base::TimeTicks) {
-  DCHECK(!IsLocked());
+  CHECK(!IsLocked(), base::NotFatalUntil::M163);
   observer_list_.Notify(&CompositorObserver::OnCompositingDidCommit, this);
 }
 
@@ -951,7 +940,8 @@ Compositor::TrackerState::~TrackerState() = default;
 void Compositor::StartMetricsTracker(
     TrackerId tracker_id,
     CompositorMetricsTrackerHost::ReportCallback callback) {
-  DCHECK(!compositor_metrics_tracker_map_.contains(tracker_id));
+  CHECK(!compositor_metrics_tracker_map_.contains(tracker_id),
+        base::NotFatalUntil::M163);
 
   auto& tracker_state = compositor_metrics_tracker_map_[tracker_id];
   tracker_state.report_callback = std::move(callback);
@@ -1059,14 +1049,14 @@ const cc::LayerTreeSettings& Compositor::GetLayerTreeSettings() const {
 
 void Compositor::AddSimpleBeginFrameObserver(
     ui::HostBeginFrameObserver::SimpleBeginFrameObserver* obs) {
-  DCHECK(obs);
+  CHECK(obs, base::NotFatalUntil::M163);
   simple_begin_frame_observers_.AddObserver(obs);
   MaybeUpdateObserveBeginFrame();
 }
 
 void Compositor::RemoveSimpleBeginFrameObserver(
     ui::HostBeginFrameObserver::SimpleBeginFrameObserver* obs) {
-  DCHECK(obs);
+  CHECK(obs, base::NotFatalUntil::M163);
   simple_begin_frame_observers_.RemoveObserver(obs);
   MaybeUpdateObserveBeginFrame();
 }
@@ -1131,7 +1121,7 @@ const cc::PropertyTrees* Compositor::property_trees() const {
 }
 
 void Compositor::CheckPropertyTrees() const {
-  DCHECK(uses_layer_lists_);
+  CHECK(uses_layer_lists_, base::NotFatalUntil::M163);
   // TODO(crbug.com/389771428): Make this work for all of the property trees.
 
 #if DCHECK_IS_ON()
@@ -1139,15 +1129,18 @@ void Compositor::CheckPropertyTrees() const {
   // TODO: Get the whole clip tree to pass, not just the first two nodes.
   const cc::ClipTree& ui_clip_tree = property_trees_->clip_tree();
   const cc::ClipTree& cc_clip_tree = host_->property_trees()->clip_tree();
-  DCHECK_EQ(*ui_clip_tree.Node(cc::kRootPropertyNodeId),
-            *cc_clip_tree.Node(cc::kRootPropertyNodeId));
-  DCHECK_EQ(ui_clip_tree.ViewportClip(), cc_clip_tree.ViewportClip());
-  DCHECK_NE(viewport_clip_id_, cc::kInvalidPropertyNodeId);
-  DCHECK_EQ(*ui_clip_tree.Node(viewport_clip_id_),
-            *cc_clip_tree.Node(viewport_clip_id_));
+  CHECK_EQ(ui_clip_tree.Node(cc::kRootPropertyNodeId),
+           cc_clip_tree.Node(cc::kRootPropertyNodeId),
+           base::NotFatalUntil::M163);
+  CHECK_EQ(ui_clip_tree.ViewportClip(), cc_clip_tree.ViewportClip(),
+           base::NotFatalUntil::M163);
+  CHECK_NE(viewport_clip_id_, cc::kInvalidPropertyNodeId,
+           base::NotFatalUntil::M163);
+  CHECK_EQ(ui_clip_tree.Node(viewport_clip_id_),
+           cc_clip_tree.Node(viewport_clip_id_), base::NotFatalUntil::M163);
 
   if (!root_layer()) {
-    DCHECK_EQ(ui_clip_tree.size(), (unsigned long)2);
+    CHECK_EQ(ui_clip_tree.size(), (unsigned long)2, base::NotFatalUntil::M163);
   }
 #endif
 }

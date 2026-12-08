@@ -20,7 +20,7 @@ import static org.junit.Assert.assertTrue;
 import static org.chromium.base.test.util.ViewActionOnDescendant.performOnRecyclerViewNthItem;
 import static org.chromium.chrome.browser.autofill.AutofillTestHelper.createClickActionWithFlags;
 import static org.chromium.chrome.browser.autofill.AutofillTestHelper.singleMouseClickView;
-import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingTestHelper.selectTabAtPosition;
+import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingTestHelper.selectTabWithDescription;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingTestHelper.waitToBeHidden;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingTestHelper.whenDisplayed;
 
@@ -28,6 +28,7 @@ import android.app.Activity;
 import android.view.MotionEvent;
 import android.view.View;
 
+import androidx.test.espresso.NoMatchingViewException;
 import androidx.test.filters.MediumTest;
 import androidx.test.filters.SmallTest;
 
@@ -38,8 +39,8 @@ import org.junit.runner.RunWith;
 import org.chromium.autofill.mojom.FocusedFieldType;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
@@ -47,7 +48,6 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.ChromeWindow;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.keyboard_accessory.button_group_component.KeyboardAccessoryButtonGroupView;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
@@ -66,8 +66,8 @@ import java.util.function.Supplier;
 // TODO(crbug.com/462636368): Turn on the dynamic positioning flag after blink bug is fixed.
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @DisableFeatures(ChromeFeatureList.AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)
+@DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511284601
 public class AutofillKeyboardAccessoryIntegrationTest {
     @Rule
     public FreshCtaTransitTestRule mActivityTestRule =
@@ -140,17 +140,13 @@ public class AutofillKeyboardAccessoryIntegrationTest {
         whenDisplayed(withId(R.id.bar_items_view))
                 .perform(scrollTo(isAssignableFrom(KeyboardAccessoryButtonGroupView.class)));
         CriteriaHelper.pollUiThread(
-                () -> {
-                    return mHelper.getAccessoryBarView().computeHorizontalScrollOffset() > 0;
-                },
+                () -> mHelper.getAccessoryBarView().computeHorizontalScrollOffset() > 0,
                 "Should keep the manual scroll position.");
 
         // Clicking any other node should now scroll the items back to the initial position.
         mHelper.clickNodeAndShowKeyboard("NAME_LAST", 2);
         CriteriaHelper.pollUiThread(
-                () -> {
-                    return mHelper.getAccessoryBarView().computeHorizontalScrollOffset() == 0;
-                },
+                () -> mHelper.getAccessoryBarView().computeHorizontalScrollOffset() == 0,
                 "Should be scrolled back to position 0.");
     }
 
@@ -162,6 +158,7 @@ public class AutofillKeyboardAccessoryIntegrationTest {
     @Test
     @MediumTest
     @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481444791
     public void testSelectSuggestionHidesKeyboardAccessory() throws TimeoutException {
         startAtTestPage(FakeKeyboard::new);
         HistogramWatcher histogramExpectation =
@@ -215,7 +212,7 @@ public class AutofillKeyboardAccessoryIntegrationTest {
         MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
         startAtTestPage(MultiWindowKeyboard::new);
         // The metric logs potentially filtered events as well, so it doesn't depend on the feature
-        // flag being turned on of off.
+        // flag being turned on or off.
         HistogramWatcher histogramExpectation =
                 HistogramWatcher.newSingleRecordWatcher(
                         "KeyboardAccessory.TouchEventFiltered", true);
@@ -241,6 +238,7 @@ public class AutofillKeyboardAccessoryIntegrationTest {
 
     @Test
     @MediumTest
+    @DisableFeatures({ChromeFeatureList.AUTOFILL_ANDROID_DESKTOP_SUPPRESS_ACCESSORY_ON_EMPTY})
     public void testMouseClicksConsumedByAccessoryBar() throws TimeoutException {
         mHelper.startAtTestPage(/* isRtl= */ false);
         mHelper.registerSheetDataProvider(AccessoryTabType.CREDIT_CARDS);
@@ -268,7 +266,8 @@ public class AutofillKeyboardAccessoryIntegrationTest {
                 .perform(
                         actionOnItem(
                                 isAssignableFrom(KeyboardAccessoryButtonGroupView.class),
-                                selectTabAtPosition(0)));
+                                selectTabWithDescription(
+                                        R.string.address_accessory_sheet_toggle)));
 
         whenDisplayed(withChild(withId(R.id.keyboard_accessory_sheet_frame)));
 
@@ -302,13 +301,13 @@ public class AutofillKeyboardAccessoryIntegrationTest {
                         scrollTo(isAssignableFrom(KeyboardAccessoryButtonGroupView.class)),
                         actionOnItem(
                                 isAssignableFrom(KeyboardAccessoryButtonGroupView.class),
-                                selectTabAtPosition(0)));
+                                selectTabWithDescription(
+                                        R.string.address_accessory_sheet_toggle)));
 
         whenDisplayed(withId(R.id.keyboard_accessory_sheet_frame), /* atLeast= */ 51)
                 .check(
-                        (sheetView, exception) -> {
-                            assertTrue(sheetView.isShown() && sheetView.getHeight() > 0);
-                        });
+                        (View sheetView, NoMatchingViewException _) ->
+                                assertTrue(sheetView.isShown() && sheetView.getHeight() > 0));
 
         // Click the back arrow.
         whenDisplayed(withId(R.id.show_keyboard)).perform(click());

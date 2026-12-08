@@ -5,31 +5,35 @@
 #include "chrome/browser/ui/views/permissions/exclusive_access_permission_prompt.h"
 
 #include <memory>
+#include <optional>
 #include <variant>
 #include <vector>
 
 #include "base/test/mock_callback.h"
 #include "chrome/browser/ui/permission_bubble/permission_bubble_browser_test_util.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/permissions/exclusive_access_permission_prompt_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/content_settings/core/common/content_settings.h"
-#include "components/content_settings/core/common/content_settings_types.h"
 #include "components/permissions/permission_prompt_decision.h"
 #include "components/permissions/permission_request.h"
 #include "components/permissions/permission_request_data.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/resolvers/content_setting_permission_resolver.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "ui/gfx/geometry/rect.h"
 
 using testing::_;
 
 class PermissionPromptDelegate : public TestPermissionBubbleViewDelegate {
  public:
-  explicit PermissionPromptDelegate(Browser* browser) : browser_(browser) {}
+  explicit PermissionPromptDelegate(content::WebContents* web_contents)
+      : web_contents_(web_contents) {}
 
   content::WebContents* GetAssociatedWebContents() override {
-    return browser_->tab_strip_model()->GetActiveWebContents();
+    return web_contents_;
   }
 
   void Accept(const PromptOptions& prompt_options) override {
@@ -51,7 +55,7 @@ class PermissionPromptDelegate : public TestPermissionBubbleViewDelegate {
   }
 
  private:
-  raw_ptr<Browser> browser_;
+  raw_ptr<content::WebContents> web_contents_;
 };
 
 class ExclusiveAccessPermissionPromptInteractiveTest
@@ -59,7 +63,8 @@ class ExclusiveAccessPermissionPromptInteractiveTest
  public:
   void PreRunTestOnMainThread() override {
     InProcessBrowserTest::PreRunTestOnMainThread();
-    prompt_delegate_ = std::make_unique<PermissionPromptDelegate>(browser());
+    prompt_delegate_ = std::make_unique<PermissionPromptDelegate>(
+        browser()->GetTabStripModel()->GetActiveWebContents());
   }
 
   void PostRunTestOnMainThread() override {
@@ -71,8 +76,7 @@ class ExclusiveAccessPermissionPromptInteractiveTest
   std::unique_ptr<permissions::PermissionRequest> CreateKeyboardRequest() {
     return std::make_unique<permissions::PermissionRequest>(
         std::make_unique<permissions::PermissionRequestData>(
-            std::make_unique<permissions::ContentSettingPermissionResolver>(
-                ContentSettingsType::KEYBOARD_LOCK),
+            permissions::RequestType::kKeyboardLock,
             /*user_gesture=*/false, GURL("https://example.com")),
         keyboard_callback_.Get());
   }
@@ -83,8 +87,7 @@ class ExclusiveAccessPermissionPromptInteractiveTest
   std::unique_ptr<permissions::PermissionRequest> CreatePointerRequest() {
     return std::make_unique<permissions::PermissionRequest>(
         std::make_unique<permissions::PermissionRequestData>(
-            std::make_unique<permissions::ContentSettingPermissionResolver>(
-                ContentSettingsType::POINTER_LOCK),
+            permissions::RequestType::kPointerLock,
             /*user_gesture=*/false, GURL("https://example.com")),
         pointer_callback_.Get());
   }
@@ -93,7 +96,7 @@ class ExclusiveAccessPermissionPromptInteractiveTest
       std::vector<std::unique_ptr<permissions::PermissionRequest>> requests) {
     prompt_delegate_->set_requests(std::move(requests));
     return std::make_unique<ExclusiveAccessPermissionPrompt>(
-        browser(), browser()->tab_strip_model()->GetActiveWebContents(),
+        browser()->GetTabStripModel()->GetActiveWebContents(),
         prompt_delegate_.get());
   }
 
@@ -220,4 +223,23 @@ IN_PROC_BROWSER_TEST_F(ExclusiveAccessPermissionPromptInteractiveTest,
                       .is_final = true},
                   _));
   PressDenyButton(prompt.get());
+}
+
+// The exclusive access prompt is modal and covers the whole web contents, so
+// it should report the web contents' bounds as its view bounds. These are used
+// e.g. by `PermissionManager::GetExclusionAreaBoundsInScreen()`.
+IN_PROC_BROWSER_TEST_F(ExclusiveAccessPermissionPromptInteractiveTest,
+                       GetViewBoundsInScreen) {
+  std::vector<std::unique_ptr<permissions::PermissionRequest>> requests;
+  requests.emplace_back(CreateKeyboardRequest());
+  std::unique_ptr<ExclusiveAccessPermissionPrompt> prompt =
+      CreatePrompt(std::move(requests));
+  ASSERT_TRUE(prompt->GetViewForTesting());
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  std::optional<gfx::Rect> bounds = prompt->GetViewBoundsInScreen();
+  ASSERT_TRUE(bounds.has_value());
+  EXPECT_FALSE(bounds->IsEmpty());
+  EXPECT_EQ(web_contents->GetContainerBounds(), *bounds);
 }

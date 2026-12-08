@@ -56,7 +56,9 @@
 
 namespace blink {
 
-typedef struct { uint32_t parts[2]; } FieldsAsUnsignedType;
+struct FieldsAsUnsignedType {
+  uint32_t parts[2];
+};
 
 class PLATFORM_EXPORT FontDescription {
   DISALLOW_NEW();
@@ -102,7 +104,6 @@ class PLATFORM_EXPORT FontDescription {
     kTitlingCaps
   };
   static String ToString(FontVariantCaps);
-  static String ToStringForIdl(FontVariantCaps);
 
   enum FontSynthesisWeight {
     kAutoFontSynthesisWeight,
@@ -126,6 +127,19 @@ class PLATFORM_EXPORT FontDescription {
   };
   static String ToString(FontVariantPosition);
 
+  // Records the syntactic form the author used for `font-style`, so that
+  // `italic`, `oblique`, and `oblique 14deg` serialize distinctly even though
+  // they share FontSelectionValue(14) internally.
+  enum class StyleSyntax : uint8_t {
+    // Author used the `italic` keyword.
+    kItalicKeyword,
+    // `normal`, `oblique`, and animation intermediates with no authored angle.
+    // Serializes from the slope value alone.
+    kImplicitAngle,
+    // Author used `oblique <angle>`: computed value preserves explicit angle.
+    kExplicitAngle,
+  };
+
   FontDescription();
   FontDescription(const FontDescription&);
 
@@ -148,10 +162,10 @@ class PLATFORM_EXPORT FontDescription {
 
     String ToString() const;
 
-    unsigned common : 2;
-    unsigned discretionary : 2;
-    unsigned historical : 2;
-    unsigned contextual : 2;
+    uint32_t common : 2;
+    uint32_t discretionary : 2;
+    uint32_t historical : 2;
+    uint32_t contextual : 2;
 
     bool operator==(const VariantLigatures& other) const {
       return common == other.common && discretionary == other.discretionary
@@ -168,8 +182,8 @@ class PLATFORM_EXPORT FontDescription {
 
     String ToString() const;
 
-    unsigned keyword : 4;      // FontDescription::KeywordSize
-    unsigned is_absolute : 1;  // FontDescription::IsAbsoluteSize
+    uint32_t keyword : 4;      // FontDescription::KeywordSize
+    uint32_t is_absolute : 1;  // FontDescription::IsAbsoluteSize
     float value;               // FontDescription::SpecifiedSize
   };
 
@@ -228,6 +242,7 @@ class PLATFORM_EXPORT FontDescription {
   bool IsAbsoluteSize() const { return fields_.is_absolute_size_; }
   FontSelectionValue Weight() const { return font_selection_request_.weight; }
   FontSelectionValue Style() const { return font_selection_request_.slope; }
+  StyleSyntax GetStyleSyntax() const { return style_syntax_; }
   FontSelectionValue Stretch() const { return font_selection_request_.width; }
   static FontSelectionValue LighterWeight(FontSelectionValue);
   static FontSelectionValue BolderWeight(FontSelectionValue);
@@ -267,7 +282,7 @@ class PLATFORM_EXPORT FontDescription {
   LigaturesState ContextualLigaturesState() const {
     return static_cast<LigaturesState>(fields_.contextual_ligatures_state_);
   }
-  unsigned KeywordSize() const { return fields_.keyword_size_; }
+  wtf_size_t KeywordSize() const { return fields_.keyword_size_; }
   FontSmoothingMode FontSmoothing() const {
     return static_cast<FontSmoothingMode>(fields_.font_smoothing_);
   }
@@ -286,6 +301,9 @@ class PLATFORM_EXPORT FontDescription {
     return LayoutLocale::ValueOrDefault(locale_.get());
   }
   UScriptCode GetScript() const { return LocaleOrDefault().GetScript(); }
+  UScriptCode GetScriptForFont() const {
+    return LocaleOrDefault().GetScriptForFont();
+  }
   bool IsSyntheticBold() const { return fields_.synthetic_bold_; }
   bool IsSyntheticItalic() const { return fields_.synthetic_italic_; }
   bool IsSyntheticOblique() const { return fields_.synthetic_oblique_; }
@@ -323,11 +341,8 @@ class PLATFORM_EXPORT FontDescription {
   bool IsVerticalAnyUpright() const {
     return blink::IsVerticalAnyUpright(Orientation());
   }
-  bool IsVerticalNonCJKUpright() const {
-    return blink::IsVerticalNonCJKUpright(Orientation());
-  }
-  bool IsVerticalUpright(UChar32 character) const {
-    return blink::IsVerticalUpright(Orientation(), character);
+  bool IsVerticalNonCjkUpright() const {
+    return blink::IsVerticalNonCjkUpright(Orientation());
   }
   bool IsVerticalBaseline() const {
     return blink::IsVerticalBaseline(Orientation());
@@ -370,6 +385,7 @@ class PLATFORM_EXPORT FontDescription {
   }
 
   void SetStyle(FontSelectionValue i);
+  void SetStyleSyntax(StyleSyntax source) { style_syntax_ = source; }
   void SetWeight(FontSelectionValue w) { font_selection_request_.weight = w; }
   void SetStretch(FontSelectionValue s) { font_selection_request_.width = s; }
 
@@ -387,14 +403,14 @@ class PLATFORM_EXPORT FontDescription {
     UpdateTypesettingFeatures();
   }
   void SetTextSpacingTrim(TextSpacingTrim text_spacing_trim) {
-    fields_.text_spacing_trim_ = static_cast<unsigned>(text_spacing_trim);
+    fields_.text_spacing_trim_ = std::to_underlying(text_spacing_trim);
   }
-  void SetKeywordSize(unsigned s) { fields_.keyword_size_ = s; }
+  void SetKeywordSize(wtf_size_t s) { fields_.keyword_size_ = s; }
   void SetFontSmoothing(FontSmoothingMode smoothing) {
-    fields_.font_smoothing_ = smoothing;
+    fields_.font_smoothing_ = std::to_underlying(smoothing);
   }
   void SetFontOpticalSizing(OpticalSizing font_optical_sizing) {
-    fields_.font_optical_sizing_ = font_optical_sizing;
+    fields_.font_optical_sizing_ = std::to_underlying(font_optical_sizing);
   }
   void SetFontPalette(scoped_refptr<const FontPalette> palette) {
     font_palette_ = std::move(palette);
@@ -409,7 +425,7 @@ class PLATFORM_EXPORT FontDescription {
   }
   void SetOrientation(FontOrientation orientation);
   void SetWidthVariant(FontWidthVariant width_variant) {
-    fields_.width_variant_ = width_variant;
+    fields_.width_variant_ = std::to_underlying(width_variant);
   }
   void SetLocale(scoped_refptr<const LayoutLocale> locale) {
     locale_ = std::move(locale);
@@ -444,7 +460,7 @@ class PLATFORM_EXPORT FontDescription {
     fields_.variant_position_ = variant_position;
   }
   void SetVariantEmoji(FontVariantEmoji variant_emoji) {
-    fields_.variant_emoji_ = variant_emoji;
+    fields_.variant_emoji_ = std::to_underlying(variant_emoji);
   }
   void SetWordSpacing(const Length& s) { word_spacing_ = s; }
   void SetLetterSpacing(const Length& s) {
@@ -483,8 +499,8 @@ class PLATFORM_EXPORT FontDescription {
 
   bool HasLanguageOverride() const { return !language_override_.empty(); }
 
-  unsigned StyleHashWithoutFamilyList() const;
-  unsigned GetHash() const;
+  uint32_t StyleHashWithoutFamilyList() const;
+  uint32_t GetHash() const;
 
   SkFontStyle SkiaFontStyle() const;
 
@@ -510,74 +526,79 @@ class PLATFORM_EXPORT FontDescription {
 
   // Specified CSS value. Independent of rendering issues such as integer
   // rounding, minimum font sizes, and zooming.
-  float specified_size_;
+  float specified_size_ = 0;
   // Computed size adjusted for the minimum font size and the zoom factor.
-  float computed_size_;
+  float computed_size_ = 0;
 
   // (Given aspect value / aspect value of a font family) * specifiedSize.
   // This value is adjusted for the minimum font size and the zoom factor
   // as well as a computed size is.
-  float adjusted_size_;
+  float adjusted_size_ = 0;
 
-  Length letter_spacing_;
-  Length word_spacing_;
+  Length letter_spacing_{0, Length::kFixed};
+  Length word_spacing_{0, Length::kFixed};
 
   FontSizeAdjust size_adjust_;
   ResolvedFontFeatures resolved_font_features_;
 
   // Covers stretch, style, weight.
-  FontSelectionRequest font_selection_request_;
+  FontSelectionRequest font_selection_request_{
+      kNormalWeightValue, kNormalWidthValue, kNormalSlopeValue};
   FontSelectionValue original_slope;
+
+  // Preserves the author's intent for computed-value serialization without
+  // affecting font selection. See `StyleSyntax` for the meaning of each value.
+  StyleSyntax style_syntax_ = StyleSyntax::kImplicitAngle;
 
   struct BitFields {
     DISALLOW_NEW();
 
     String ToString() const;
 
-    unsigned orientation_ : kFontOrientationBitCount;
+    uint32_t orientation_ : kFontOrientationBitCount;
 
-    unsigned width_variant_ : 2;  // FontWidthVariant
+    uint32_t width_variant_ : kFontWidthVariantBitCount;  // FontWidthVariant
 
-    unsigned variant_caps_ : 3;  // FontVariantCaps
-    unsigned
-        is_absolute_size_ : 1;  // Whether or not CSS specified an explicit size
+    uint32_t variant_caps_ : 3;  // FontVariantCaps
+    // Whether or not CSS specified an explicit size
     // (logical sizes like "medium" don't count).
-    unsigned generic_family_ : 3;  // GenericFamilyType
+    uint32_t is_absolute_size_ : 1;
+    uint32_t generic_family_ : 3;  // GenericFamilyType
 
-    unsigned kerning_ : 2;  // Kerning
+    uint32_t kerning_ : 2;  // Kerning
 
-    unsigned common_ligatures_state_ : 2;
-    unsigned discretionary_ligatures_state_ : 2;
-    unsigned historical_ligatures_state_ : 2;
-    unsigned contextual_ligatures_state_ : 2;
+    uint32_t common_ligatures_state_ : 2;
+    uint32_t discretionary_ligatures_state_ : 2;
+    uint32_t historical_ligatures_state_ : 2;
+    uint32_t contextual_ligatures_state_ : 2;
 
     // We cache whether or not a font is currently represented by a CSS keyword
     // (e.g., medium).  If so, then we can accurately translate across different
     // generic families to adjust for different preference settings (e.g., 13px
     // monospace vs. 16px everything else).  Sizes are 1-8 (like the HTML size
     // values for <font>).
-    unsigned keyword_size_ : 4;
+    uint32_t keyword_size_ : 4;
 
-    unsigned font_smoothing_ : 2;  // FontSmoothingMode
-    unsigned text_rendering_ : 2;  // TextRenderingMode
-    unsigned synthetic_bold_ : 1;
-    unsigned synthetic_italic_ : 1;
-    unsigned synthetic_oblique_ : 1;
-    unsigned font_synthesis_weight_ : 1;
-    unsigned font_synthesis_style_ : 1;
-    unsigned font_synthesis_small_caps_ : 1;
-    unsigned subpixel_text_position_ : 1;
-    unsigned typesetting_features_ : 3;
-    unsigned variant_numeric_ : 8;
-    unsigned variant_east_asian_ : 6;
-    unsigned subpixel_ascent_descent_ : 1;
-    unsigned font_optical_sizing_ : 1;
-    unsigned has_size_adjust_descriptor_ : 1;
-    unsigned variant_position_ : 2;
-    unsigned variant_emoji_ : 2;
-    unsigned text_spacing_trim_ : kTextSpacingTrimBitCount;
+    uint32_t font_smoothing_ : 2;  // FontSmoothingMode
+    uint32_t text_rendering_ : 2;  // TextRenderingMode
+    uint32_t synthetic_bold_ : 1;
+    uint32_t synthetic_italic_ : 1;
+    uint32_t synthetic_oblique_ : 1;
+    uint32_t font_synthesis_weight_ : 1;
+    uint32_t font_synthesis_style_ : 1;
+    uint32_t font_synthesis_small_caps_ : 1;
+    uint32_t subpixel_text_position_ : 1;
+    uint32_t typesetting_features_ : 3;
+    uint32_t variant_numeric_ : 8;
+    uint32_t variant_east_asian_ : 6;
+    uint32_t subpixel_ascent_descent_ : 1;
+    uint32_t font_optical_sizing_ : 1;
+    uint32_t has_size_adjust_descriptor_ : 1;
+    uint32_t variant_position_ : 2;
+    uint32_t variant_emoji_ : 2;
+    uint32_t text_spacing_trim_ : kTextSpacingTrimBitCount;
 
-    unsigned hash_category_ : 2;  // HashCategory
+    uint32_t hash_category_ : 2;  // HashCategory
   };
 
   static_assert(sizeof(BitFields) == sizeof(FieldsAsUnsignedType),
@@ -594,10 +615,15 @@ class PLATFORM_EXPORT FontDescription {
 template <>
 struct HashTraits<FontDescription>
     : SimpleClassHashTraits<blink::FontDescription> {
+  static constexpr bool kEmptyValueIsZero = false;
+
   // FontDescription default constructor creates a regular value instead of the
   // empty value.
   static FontDescription EmptyValue() {
     return FontDescription::CreateHashTableEmptyValue();
+  }
+  static bool IsEmptyValue(const FontDescription& value) {
+    return value.IsHashTableEmptyValue();
   }
 };
 

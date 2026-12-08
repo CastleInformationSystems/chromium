@@ -71,41 +71,49 @@ using ::testing::Pointee;
 
 DEFINE_SPECIFICS_TO_VALUE_TEST(encrypted)
 
-static_assert(63 == syncer::GetNumDataTypes(),
+static_assert(64 == syncer::GetNumDataTypes(),
               "When adding a new field, add a DEFINE_SPECIFICS_TO_VALUE_TEST "
               "for your field below, and optionally a test for the specific "
               "conversions.");
 
+// keep-sorted start
 DEFINE_SPECIFICS_TO_VALUE_TEST(account_setting)
+DEFINE_SPECIFICS_TO_VALUE_TEST(ai_thread)
 DEFINE_SPECIFICS_TO_VALUE_TEST(app)
 DEFINE_SPECIFICS_TO_VALUE_TEST(app_list)
 DEFINE_SPECIFICS_TO_VALUE_TEST(app_setting)
 DEFINE_SPECIFICS_TO_VALUE_TEST(arc_package)
 DEFINE_SPECIFICS_TO_VALUE_TEST(autofill)
-DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_offer)
+DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_entity_suppression)
 DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_profile)
+DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_valuable)
+DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_valuable_metadata)
 DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_wallet)
 DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_wallet_credential)
 DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_wallet_usage)
 DEFINE_SPECIFICS_TO_VALUE_TEST(bookmark)
 DEFINE_SPECIFICS_TO_VALUE_TEST(collaboration_group)
 DEFINE_SPECIFICS_TO_VALUE_TEST(contact_info)
+DEFINE_SPECIFICS_TO_VALUE_TEST(contextual_task)
 DEFINE_SPECIFICS_TO_VALUE_TEST(cookie)
 DEFINE_SPECIFICS_TO_VALUE_TEST(device_info)
 DEFINE_SPECIFICS_TO_VALUE_TEST(dictionary)
+DEFINE_SPECIFICS_TO_VALUE_TEST(encrypted_tab_context_container)
+DEFINE_SPECIFICS_TO_VALUE_TEST(encrypted_tab_context_item)
 DEFINE_SPECIFICS_TO_VALUE_TEST(extension)
 DEFINE_SPECIFICS_TO_VALUE_TEST(extension_setting)
+DEFINE_SPECIFICS_TO_VALUE_TEST(gemini_thread)
 DEFINE_SPECIFICS_TO_VALUE_TEST(history)
 DEFINE_SPECIFICS_TO_VALUE_TEST(history_delete_directive)
 DEFINE_SPECIFICS_TO_VALUE_TEST(incoming_password_sharing_invitation)
+DEFINE_SPECIFICS_TO_VALUE_TEST(journey)
 DEFINE_SPECIFICS_TO_VALUE_TEST(managed_user_setting)
 DEFINE_SPECIFICS_TO_VALUE_TEST(nigori)
+DEFINE_SPECIFICS_TO_VALUE_TEST(notebook)
 DEFINE_SPECIFICS_TO_VALUE_TEST(os_preference)
 DEFINE_SPECIFICS_TO_VALUE_TEST(os_priority_preference)
 DEFINE_SPECIFICS_TO_VALUE_TEST(outgoing_password_sharing_invitation)
 DEFINE_SPECIFICS_TO_VALUE_TEST(password)
-DEFINE_SPECIFICS_TO_VALUE_TEST(plus_address)
-DEFINE_SPECIFICS_TO_VALUE_TEST(plus_address_setting)
 DEFINE_SPECIFICS_TO_VALUE_TEST(preference)
 DEFINE_SPECIFICS_TO_VALUE_TEST(printer)
 DEFINE_SPECIFICS_TO_VALUE_TEST(printers_authorization_server)
@@ -117,28 +125,23 @@ DEFINE_SPECIFICS_TO_VALUE_TEST(search_engine)
 DEFINE_SPECIFICS_TO_VALUE_TEST(security_event)
 DEFINE_SPECIFICS_TO_VALUE_TEST(send_tab_to_self)
 DEFINE_SPECIFICS_TO_VALUE_TEST(session)
+DEFINE_SPECIFICS_TO_VALUE_TEST(shared_comment)
+DEFINE_SPECIFICS_TO_VALUE_TEST(shared_tab_group_account_data)
 DEFINE_SPECIFICS_TO_VALUE_TEST(shared_tab_group_data)
 DEFINE_SPECIFICS_TO_VALUE_TEST(sharing_message)
+DEFINE_SPECIFICS_TO_VALUE_TEST(skill)
 DEFINE_SPECIFICS_TO_VALUE_TEST(theme)
+DEFINE_SPECIFICS_TO_VALUE_TEST(theme_android)
 DEFINE_SPECIFICS_TO_VALUE_TEST(theme_ios)
 DEFINE_SPECIFICS_TO_VALUE_TEST(typed_url)
 DEFINE_SPECIFICS_TO_VALUE_TEST(user_consent)
 DEFINE_SPECIFICS_TO_VALUE_TEST(user_event)
 DEFINE_SPECIFICS_TO_VALUE_TEST(wallet_metadata)
-DEFINE_SPECIFICS_TO_VALUE_TEST(web_apk)
 DEFINE_SPECIFICS_TO_VALUE_TEST(web_app)
 DEFINE_SPECIFICS_TO_VALUE_TEST(webauthn_credential)
 DEFINE_SPECIFICS_TO_VALUE_TEST(wifi_configuration)
 DEFINE_SPECIFICS_TO_VALUE_TEST(workspace_desk)
-DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_valuable)
-DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_valuable_metadata)
-DEFINE_SPECIFICS_TO_VALUE_TEST(shared_tab_group_account_data)
-DEFINE_SPECIFICS_TO_VALUE_TEST(shared_comment)
-DEFINE_SPECIFICS_TO_VALUE_TEST(ai_thread)
-DEFINE_SPECIFICS_TO_VALUE_TEST(contextual_task)
-DEFINE_SPECIFICS_TO_VALUE_TEST(skill)
-DEFINE_SPECIFICS_TO_VALUE_TEST(gemini_thread)
-DEFINE_SPECIFICS_TO_VALUE_TEST(accessibility_annotation)
+// keep-sorted end
 
 TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   sync_pb::AutofillWalletSpecifics specifics;
@@ -146,6 +149,8 @@ TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   specifics.mutable_address()->set_recipient_name("John");
   specifics.mutable_customer_data()->set_id("123456");
   specifics.mutable_cloud_token_data()->set_masked_card_id("1111");
+  specifics.mutable_payment_instrument()->set_instrument_id(12345);
+  specifics.mutable_payment_instrument_creation_option()->set_id("def");
 
   specifics.set_type(sync_pb::AutofillWalletSpecifics::UNKNOWN);
   base::DictValue value = AutofillWalletSpecificsToValue(specifics).TakeDict();
@@ -153,6 +158,8 @@ TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   EXPECT_FALSE(value.contains("address"));
   EXPECT_FALSE(value.contains("customer_data"));
   EXPECT_FALSE(value.contains("cloud_token_data"));
+  EXPECT_FALSE(value.contains("payment_instrument"));
+  EXPECT_FALSE(value.contains("payment_instrument_creation_option"));
 
   specifics.set_type(sync_pb::AutofillWalletSpecifics::MASKED_CREDIT_CARD);
   value = AutofillWalletSpecificsToValue(specifics).TakeDict();
@@ -160,6 +167,8 @@ TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   EXPECT_FALSE(value.contains("address"));
   EXPECT_FALSE(value.contains("customer_data"));
   EXPECT_FALSE(value.contains("cloud_token_data"));
+  EXPECT_FALSE(value.contains("payment_instrument"));
+  EXPECT_FALSE(value.contains("payment_instrument_creation_option"));
 
   specifics.set_type(sync_pb::AutofillWalletSpecifics::POSTAL_ADDRESS);
   value = AutofillWalletSpecificsToValue(specifics).TakeDict();
@@ -167,6 +176,8 @@ TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   EXPECT_TRUE(value.contains("address"));
   EXPECT_FALSE(value.contains("customer_data"));
   EXPECT_FALSE(value.contains("cloud_token_data"));
+  EXPECT_FALSE(value.contains("payment_instrument"));
+  EXPECT_FALSE(value.contains("payment_instrument_creation_option"));
 
   specifics.set_type(sync_pb::AutofillWalletSpecifics::CUSTOMER_DATA);
   value = AutofillWalletSpecificsToValue(specifics).TakeDict();
@@ -174,6 +185,8 @@ TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   EXPECT_FALSE(value.contains("address"));
   EXPECT_TRUE(value.contains("customer_data"));
   EXPECT_FALSE(value.contains("cloud_token_data"));
+  EXPECT_FALSE(value.contains("payment_instrument"));
+  EXPECT_FALSE(value.contains("payment_instrument_creation_option"));
 
   specifics.set_type(
       sync_pb::AutofillWalletSpecifics::CREDIT_CARD_CLOUD_TOKEN_DATA);
@@ -182,6 +195,27 @@ TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   EXPECT_FALSE(value.contains("address"));
   EXPECT_FALSE(value.contains("customer_data"));
   EXPECT_TRUE(value.contains("cloud_token_data"));
+  EXPECT_FALSE(value.contains("payment_instrument"));
+  EXPECT_FALSE(value.contains("payment_instrument_creation_option"));
+
+  specifics.set_type(sync_pb::AutofillWalletSpecifics::PAYMENT_INSTRUMENT);
+  value = AutofillWalletSpecificsToValue(specifics).TakeDict();
+  EXPECT_FALSE(value.contains("masked_card"));
+  EXPECT_FALSE(value.contains("address"));
+  EXPECT_FALSE(value.contains("customer_data"));
+  EXPECT_FALSE(value.contains("cloud_token_data"));
+  EXPECT_TRUE(value.contains("payment_instrument"));
+  EXPECT_FALSE(value.contains("payment_instrument_creation_option"));
+
+  specifics.set_type(
+      sync_pb::AutofillWalletSpecifics::PAYMENT_INSTRUMENT_CREATION_OPTION);
+  value = AutofillWalletSpecificsToValue(specifics).TakeDict();
+  EXPECT_FALSE(value.contains("masked_card"));
+  EXPECT_FALSE(value.contains("address"));
+  EXPECT_FALSE(value.contains("customer_data"));
+  EXPECT_FALSE(value.contains("cloud_token_data"));
+  EXPECT_FALSE(value.contains("payment_instrument"));
+  EXPECT_TRUE(value.contains("payment_instrument_creation_option"));
 }
 
 TEST(ProtoValueConversionsTest, BookmarkSpecificsData) {
@@ -210,8 +244,6 @@ TEST(ProtoValueConversionsTest, BookmarkSpecificsData) {
   const base::ListValue* meta_info_list = value.FindList("meta_info");
 
   EXPECT_EQ(2u, meta_info_list->size());
-  std::string meta_key;
-  std::string meta_value;
   const auto& meta_info_value = (*meta_info_list)[0].GetDict();
   ASSERT_TRUE((*meta_info_list)[0].is_dict());
   EXPECT_STREQ("key1", meta_info_value.FindString("key")->c_str());
@@ -413,6 +445,41 @@ TEST(ProtoValueConversionsTest, GeminiThreadSpecificsToValue) {
               Pointee(Eq("1770989828")));
 }
 
+TEST(ProtoValueConversionsTest, ThemeAndroidSpecificsToValue) {
+  sync_pb::ThemeAndroidSpecifics specifics;
+  specifics.set_use_custom_theme(true);
+
+  // Populate `ChromeColorInfo`.
+  auto* chrome_color_info = specifics.mutable_chrome_color_info();
+  chrome_color_info->set_theme_color_id(12);
+  chrome_color_info->set_last_daily_update_timestamp_unix_epoch_millis(
+      1770989828);
+
+  // Populate `NtpCustomBackground`.
+  auto* ntp_background = specifics.mutable_ntp_background();
+  ntp_background->set_url("https://example.com/img.png");
+  ntp_background->set_main_color(12345);
+  ntp_background->set_collection_id("collection_id");
+
+  base::DictValue value = ThemeAndroidSpecificsToValue(specifics).TakeDict();
+  EXPECT_FALSE(value.empty());
+
+  EXPECT_THAT(value.FindBool("use_custom_theme"), testing::Optional(true));
+
+  const base::DictValue* color_info_dict = value.FindDict("chrome_color_info");
+  ASSERT_TRUE(color_info_dict);
+  EXPECT_THAT(color_info_dict->FindString("theme_color_id"), Pointee(Eq("12")));
+  EXPECT_THAT(color_info_dict->FindString(
+                  "last_daily_update_timestamp_unix_epoch_millis"),
+              Pointee(Eq("1770989828")));
+
+  const base::DictValue* bg_dict = value.FindDict("ntp_background");
+  ASSERT_TRUE(bg_dict);
+  EXPECT_THAT(bg_dict->FindString("url"),
+              Pointee(Eq("https://example.com/img.png")));
+  EXPECT_THAT(bg_dict->FindString("main_color"), Pointee(Eq("12345")));
+}
+
 TEST(ProtoValueConversionsTest, ThemeIosSpecificsToValue) {
   sync_pb::ThemeIosSpecifics specifics;
 
@@ -446,6 +513,33 @@ TEST(ProtoValueConversionsTest, ThemeIosSpecificsToValue) {
   EXPECT_THAT(bg_dict->FindString("collection_id"),
               Pointee(Eq("nature_collection")));
   EXPECT_THAT(bg_dict->FindString("main_color"), Pointee(Eq("4278190080")));
+}
+
+TEST(ProtoValueConversionsTest, SendTabToSelfSpecificsToValue) {
+  sync_pb::SendTabToSelfSpecifics specifics;
+  specifics.set_guid("guid");
+  specifics.set_url("https://foo.com");
+  specifics.set_title("foo");
+  specifics.set_shared_time_usec(12345);
+  specifics.set_current_navigation_index(0);
+  sync_pb::TabNavigation* navigation = specifics.add_navigation();
+  navigation->set_virtual_url("https://foo.com");
+  navigation->set_title("foo");
+
+  base::DictValue value = SendTabToSelfSpecificsToValue(specifics).TakeDict();
+  EXPECT_FALSE(value.empty());
+  EXPECT_THAT(value.FindString("guid"), Pointee(Eq("guid")));
+  EXPECT_THAT(value.FindString("url"), Pointee(Eq("https://foo.com")));
+  EXPECT_THAT(value.FindString("title"), Pointee(Eq("foo")));
+  EXPECT_THAT(value.FindString("shared_time_usec"), Pointee(Eq("12345")));
+  EXPECT_THAT(value.FindString("current_navigation_index"), Pointee(Eq("0")));
+  const base::ListValue* navigation_list = value.FindList("navigation");
+  ASSERT_TRUE(navigation_list);
+  EXPECT_EQ(1u, navigation_list->size());
+  EXPECT_THAT((*navigation_list)[0].GetDict().FindString("virtual_url"),
+              Pointee(Eq("https://foo.com")));
+  EXPECT_THAT((*navigation_list)[0].GetDict().FindString("title"),
+              Pointee(Eq("foo")));
 }
 
 }  // namespace

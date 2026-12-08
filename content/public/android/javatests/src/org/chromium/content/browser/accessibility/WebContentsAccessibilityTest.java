@@ -17,12 +17,15 @@ import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Acces
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLEAR_ACCESSIBILITY_FOCUS;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLEAR_FOCUS;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_COLLAPSE;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_COPY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CUT;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_EXPAND;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_FOCUS;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_NEXT_AT_MOVEMENT_GRANULARITY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_NEXT_HTML_ELEMENT;
-import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_PAGE_UP;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_PAGE_DOWN;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_PASTE;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_PREVIOUS_HTML_ELEMENT;
@@ -41,8 +44,20 @@ import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_IN_WINDOW_KEY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.MOVEMENT_GRANULARITY_CHARACTER;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.MOVEMENT_GRANULARITY_LINE;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.MOVEMENT_GRANULARITY_PARAGRAPH;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.MOVEMENT_GRANULARITY_WORD;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 
 import static org.chromium.content.browser.accessibility.AccessibilityContentShellTestUtils.NODE_TIMEOUT_ERROR;
 import static org.chromium.content.browser.accessibility.AccessibilityContentShellTestUtils.sClassNameMatcher;
@@ -86,9 +101,9 @@ import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBu
 import static org.chromium.content.browser.accessibility.WebContentsAccessibilityImpl.EXTRA_DATA_ABSOLUTE_DRAWING_ORDER_KEY;
 import static org.chromium.ui.accessibility.AccessibilityState.EVENT_TYPE_MASK_NONE;
 import static org.chromium.ui.accessibility.AccessibilityState.KNOWN_SCREEN_READER_SERVICE_IDS;
-import static org.chromium.ui.accessibility.AccessibilityState.StateIdentifierForTesting.EVENT_TYPE_MASK;
 
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.graphics.Rect;
@@ -100,6 +115,7 @@ import android.text.InputType;
 import android.text.ParcelableSpan;
 import android.text.Spannable;
 import android.text.SpannableString;
+import android.text.TextUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
@@ -111,11 +127,19 @@ import android.text.style.SuggestionSpan;
 import android.text.style.SuperscriptSpan;
 import android.text.style.TypefaceSpan;
 import android.text.style.UnderlineSpan;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityEvent;
+import android.widget.Button;
 
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.SelectionCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.SelectionPositionCompat;
 import androidx.test.filters.LargeTest;
+import androidx.test.filters.MediumTest;
 import androidx.test.filters.SmallTest;
+import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.google.common.truth.Expect;
 
@@ -124,6 +148,7 @@ import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.Mockito;
 
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
@@ -139,10 +164,18 @@ import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.TestAnimations;
 import org.chromium.base.test.util.UrlUtils;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.content.browser.webcontents.WebContentsImpl;
+import org.chromium.content_public.browser.HostZoomMap;
+import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.content_public.browser.NavigationController;
+import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.ContentJUnit4ClassRunner;
+import org.chromium.content_public.browser.test.util.JavaScriptUtils;
+import org.chromium.content_public.browser.test.util.TestCallbackHelperContainer;
 import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.ui.accessibility.AccessibilityFeatures;
-import org.chromium.ui.accessibility.AccessibilityState;
+import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.DeviceRestriction;
 
@@ -169,6 +202,11 @@ import java.util.concurrent.ExecutionException;
 public class WebContentsAccessibilityTest {
     private static final String TAG = "WebContentsAXTest";
 
+    // Extended selection offset types, defined in:
+    // androidx.view.accessibility.AccessibilityNodeInfoCompat
+    private static final int OFFSET_TYPE_TEXT = 0;
+    private static final int OFFSET_TYPE_CHILD = 1;
+
     // Test output error messages
     private static final String DISABLED_COMBOBOX_ERROR =
             "disabled combobox child elements should not be clickable";
@@ -182,11 +220,18 @@ public class WebContentsAccessibilityTest {
     private static final String INPUT_RANGE_VALUE_MISMATCH =
             "Value for <input type='range'> is incorrect, did you honor 'step' value?";
     private static final String INPUT_RANGE_EVENT_ERROR =
-            "TYPE_VIEW_SCROLLED event not received before timeout.";
+            "TYPE_WINDOW_CONTENT_CHANGED event not received before timeout.";
     private static final String CACHING_ERROR = "AccessibilityNodeInfo cache has stale data";
     private static final String NODE_EXTRAS_UNCLIPPED_ERROR =
             "AccessibilityNodeInfo object should have unclipped bounds in extras bundle";
     private static final String TEXT_TRAVERSAL_ERROR = "Expected to receive a traversal event";
+    private static final String TEXT_SELECTION_ERROR = "Expected to receive a selection text event";
+    // A paragraph in the root frame, followed by a subframe with another paragraph.
+    private static final String PARAGRAPH_AND_SUBFRAME_HTML =
+            """
+            <p id='p1'>Paragraph 1</p>
+            <iframe id='f1' srcdoc="<p id='p2'>Paragraph 2</p>"></iframe>
+            """;
     private static final String TEXT_SELECTION_AND_TRAVERSAL_ERROR =
             "Expected to receive both a traversal and selection text event";
     private static final String BOUNDING_BOX_ERROR =
@@ -209,6 +254,38 @@ public class WebContentsAccessibilityTest {
     // Constant values for unit tests
     private static final int UNSUPPRESSED_EXPECTED_COUNT = 15;
 
+    // Text formatting histogram names
+    private static final String HISTO_TEXT_FORMATTING_TOTAL_DURATION =
+            "Accessibility.Android.TextFormatting.Performance.TotalDuration";
+    private static final String HISTO_TEXT_FORMATTING_TOTAL_DURATION_NO_STYLE =
+            "Accessibility.Android.TextFormatting.Performance.TotalDuration.NoStyleData";
+    private static final String HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION =
+            "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration";
+    private static final String HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION_NO_STYLE =
+            "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration.NoStyleData";
+    private static final String HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION =
+            "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration";
+    private static final String HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION_NO_STYLE =
+            "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration.NoStyleData";
+    private static final String HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION =
+            "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration";
+    private static final String HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION_NO_STYLE =
+            "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration.NoStyleData";
+    private static final String HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION =
+            "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration";
+    private static final String HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION_NO_STYLE =
+            "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration.NoStyleData";
+    private static final String HISTO_TEXT_FORMATTING_DURATION_FOR_RANGE_COUNT_11_TO_20 =
+            "Accessibility.Android.TextFormatting.Performance.DurationForRangeCount.11To20";
+    private static final String HISTO_TEXT_FORMATTING_RANGES_TOTAL_COUNT =
+            "Accessibility.Android.TextFormatting.Ranges.TotalCount";
+    private static final String HISTO_TEXT_FORMATTING_RANGES_COUNT_FOR_TEXT_LENGTH_26_TO_50 =
+            "Accessibility.Android.TextFormatting.Ranges.CountForTextLength.26To50";
+    private static final String HISTO_TEXT_FORMATTING_TEXT_LENGTH =
+            "Accessibility.Android.TextFormatting.TextLength";
+    private static final String HISTO_TEXT_FORMATTING_TEXT_LENGTH_NO_STYLE =
+            "Accessibility.Android.TextFormatting.TextLength.NoStyleData";
+
     private AccessibilityNodeInfoCompat mNodeInfo;
     private AccessibilityContentShellTestData mTestData;
 
@@ -229,7 +306,7 @@ public class WebContentsAccessibilityTest {
     /* @Before */
     protected void setupTestWithHTML(String html) {
         // To prevent flakes, suppress window content change events from page load.
-        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting(true);
 
         mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
         mActivityTestRule.waitForActiveShellToBeDoneLoading();
@@ -241,7 +318,7 @@ public class WebContentsAccessibilityTest {
     protected void setupTestWithHTMLForFormControlsMode(
             String html, boolean includeEventMaskByDefault) {
         // To prevent flakes, suppress window content change events from page load.
-        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting(true);
 
         mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
         mActivityTestRule.waitForActiveShellToBeDoneLoading();
@@ -252,7 +329,7 @@ public class WebContentsAccessibilityTest {
     /* @Before */
     protected void setupTestWithHTMLForBasicMode(String html, boolean includeEventMaskByDefault) {
         // To prevent flakes, suppress window content change events from page load.
-        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting(true);
 
         mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
         mActivityTestRule.waitForActiveShellToBeDoneLoading();
@@ -264,7 +341,7 @@ public class WebContentsAccessibilityTest {
     protected void setupTestWithHTMLForCompleteMode(
             String html, boolean includeEventMaskByDefault) {
         // To prevent flakes, suppress window content change events from page load.
-        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting(true);
 
         mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
         mActivityTestRule.waitForActiveShellToBeDoneLoading();
@@ -310,12 +387,135 @@ public class WebContentsAccessibilityTest {
         return mActivityTestRule.performActionOnUiThread(viewId, action.getId(), args, criteria);
     }
 
+    private boolean performActionOnUiThread(
+            int viewId,
+            AccessibilityNodeInfoCompat.AccessibilityActionCompat action,
+            Bundle args,
+            Callable<Boolean> criteria,
+            String errorMsg)
+            throws ExecutionException, Throwable {
+        return mActivityTestRule.performActionOnUiThread(
+                viewId, action.getId(), args, criteria, errorMsg);
+    }
+
+    /**
+     * Helper method to perform ACTION_SET_SELECTION and wait for selection to be updated.
+     *
+     * @param viewId int virtualViewId of the node.
+     * @param start int start index of the selection.
+     * @param end int end index of the selection.
+     * @return boolean true if action was performed and selection was updated successfully.
+     */
+    private boolean setSelection(int viewId, int start, int end) throws Throwable {
+        Bundle bundle = new Bundle();
+        bundle.putInt(ACTION_ARGUMENT_SELECTION_START_INT, start);
+        bundle.putInt(ACTION_ARGUMENT_SELECTION_END_INT, end);
+        return performActionOnUiThread(
+                viewId,
+                ACTION_SET_SELECTION,
+                bundle,
+                () -> {
+                    AccessibilityNodeInfoCompat nodeInfo = createAccessibilityNodeInfo(viewId);
+                    return nodeInfo != null
+                            && nodeInfo.getTextSelectionStart() == start
+                            && nodeInfo.getTextSelectionEnd() == end;
+                });
+    }
+
+    /**
+     * Helper method to perform ACTION_SET_TEXT and wait for text to be updated.
+     *
+     * @param viewId int virtualViewId of the node.
+     * @param text CharSequence text to set.
+     * @return boolean true if action was performed and text was updated successfully.
+     */
+    private boolean setText(int viewId, CharSequence text) throws Throwable {
+        Bundle bundle = new Bundle();
+        bundle.putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        return performActionOnUiThread(
+                viewId,
+                ACTION_SET_TEXT,
+                bundle,
+                () -> {
+                    AccessibilityNodeInfoCompat nodeInfo = createAccessibilityNodeInfo(viewId);
+                    return nodeInfo != null && TextUtils.equals(text, nodeInfo.getText());
+                });
+    }
+
+    /**
+     * Helper method to perform ACTION_SET_PROGRESS, wait for progress to be updated, and assert
+     * success.
+     *
+     * @param viewId int virtualViewId of the node.
+     * @param value float progress value to set.
+     */
+    private void setProgress(int viewId, float value) throws Throwable {
+        setProgress(viewId, value, /* expectedValue= */ value);
+    }
+
+    /**
+     * Helper method to perform ACTION_SET_PROGRESS, wait for progress to be updated, and assert
+     * success.
+     *
+     * @param viewId int virtualViewId of the node.
+     * @param value float progress value to set.
+     * @param expectedValue float expected value after possible clamping.
+     */
+    private void setProgress(int viewId, float value, float expectedValue) throws Throwable {
+        Bundle bundle = new Bundle();
+        bundle.putFloat(ACTION_ARGUMENT_PROGRESS_VALUE, value);
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        viewId,
+                        ACTION_SET_PROGRESS,
+                        bundle,
+                        () -> {
+                            AccessibilityNodeInfoCompat nodeInfo =
+                                    createAccessibilityNodeInfo(viewId);
+                            return nodeInfo != null
+                                    && nodeInfo.getRangeInfo() != null
+                                    && Math.abs(
+                                                    nodeInfo.getRangeInfo().getCurrent()
+                                                            - expectedValue)
+                                            < 0.01;
+                        }));
+    }
+
+    /**
+     * Helper method to perform a scroll action on a range node and wait for the event.
+     *
+     * @param viewId int virtualViewId of the node.
+     * @param scrollAction AccessibilityActionCompat scroll action to perform.
+     */
+    private void scrollRangeAndWaitForEvent(
+            int viewId, AccessibilityNodeInfoCompat.AccessibilityActionCompat scrollAction)
+            throws ExecutionException {
+        mTestData.setTypeWindowContentChangedCount(0);
+        performActionOnUiThread(viewId, scrollAction, new Bundle());
+        CriteriaHelper.pollUiThread(
+            () -> mTestData.getTypeWindowContentChangedCount() > 0,
+            INPUT_RANGE_EVENT_ERROR);
+    }
+
+    private ClipboardManager getClipboardManager() {
+        return ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        (ClipboardManager)
+                                mActivityTestRule
+                                        .getActivity()
+                                        .getSystemService(CLIPBOARD_SERVICE));
+    }
+
     private void executeJS(String method) {
         mActivityTestRule.executeJS(method);
     }
 
     private void focusNode(int virtualViewId) throws Throwable {
         mActivityTestRule.focusNode(virtualViewId);
+    }
+
+    private boolean isNodeAccessibilityFocused(int virtualViewId) {
+        return createAccessibilityNodeInfo(virtualViewId).isAccessibilityFocused();
     }
 
     /**
@@ -347,6 +547,11 @@ public class WebContentsAccessibilityTest {
                 () -> mActivityTestRule.mWcax.clearNodeInfoCacheForGivenId(virtualViewId));
     }
 
+    private Object[] getExtendedSelectionOnUiThread(int rootVvid) throws ExecutionException {
+        return ThreadUtils.runOnUiThreadBlocking(
+                () -> mActivityTestRule.mWcax.getExtendedSelection(rootVvid));
+    }
+
     /**
      * Helper method for sending text related events and confirming that the associated text
      * selection and traversal events have been dispatched before continuing with test.
@@ -356,7 +561,7 @@ public class WebContentsAccessibilityTest {
      * @param args Bundle optional arguments
      * @throws ExecutionException Error
      */
-    private void performTextActionOnUiThread(
+    private void performTextActionOnUiThreadAndWaitForTraversalAndSelectionEvents(
             int viewId, AccessibilityNodeInfoCompat.AccessibilityActionCompat action, Bundle args)
             throws ExecutionException {
         // Reset values for traversal and selection events.
@@ -401,6 +606,361 @@ public class WebContentsAccessibilityTest {
                 TEXT_TRAVERSAL_ERROR);
     }
 
+    /**
+     * Helper method for performing a movement-at-granularity action and asserting the resulting
+     * traversal.
+     *
+     * @param viewId int virtualViewId of the target node.
+     * @param moveAtGranularityAction AccessibilityActionCompat movement action to perform.
+     * @param granularity int movement granularity (e.g. MOVEMENT_GRANULARITY_CHARACTER).
+     * @param extendSelection boolean whether to extend selection or move cursor.
+     * @param expectedTraverseFrom int expected start index of the traversed character/word range.
+     * @param expectedTraverseTo int expected end index of the traversed character/word range.
+     * @throws ExecutionException Error during UI-thread action dispatch.
+     */
+    private void moveAtGranularityAndAssertBounds(
+            int viewId,
+            AccessibilityNodeInfoCompat.AccessibilityActionCompat moveAtGranularityAction,
+            int granularity,
+            boolean extendSelection,
+            int expectedTraverseFrom,
+            int expectedTraverseTo)
+            throws ExecutionException {
+        Bundle args = new Bundle();
+        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, granularity);
+        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, extendSelection);
+        performTextActionOnUiThreadAndWaitForTraversalEvent(viewId, moveAtGranularityAction, args);
+        Assert.assertEquals(expectedTraverseFrom, mTestData.getTraverseFromIndex());
+        Assert.assertEquals(expectedTraverseTo, mTestData.getTraverseToIndex());
+    }
+
+    /**
+     * Helper method for performing a movement-at-granularity action and asserting the resulting
+     * traversal and selection bounds. Selection bounds are changed only on editable nodes.
+     *
+     * @param viewId int virtualViewId of the target node.
+     * @param moveAtGranularityAction AccessibilityActionCompat movement action to perform.
+     * @param granularity int movement granularity (e.g. MOVEMENT_GRANULARITY_CHARACTER).
+     * @param extendSelection boolean whether to extend selection or move cursor.
+     * @param expectedTraverseFrom int expected start index of the traversed character/word range.
+     * @param expectedTraverseTo int expected end index of the traversed character/word range.
+     * @param expectedSelectionFrom int expected start index of the resulting selection.
+     * @param expectedSelectionTo int expected end index of the resulting selection.
+     * @throws ExecutionException Error during UI-thread action dispatch.
+     */
+    private void moveAtGranularityAndAssertBounds(
+            int viewId,
+            AccessibilityNodeInfoCompat.AccessibilityActionCompat moveAtGranularityAction,
+            int granularity,
+            boolean extendSelection,
+            int expectedTraverseFrom,
+            int expectedTraverseTo,
+            int expectedSelectionFrom,
+            int expectedSelectionTo)
+            throws ExecutionException {
+        Assert.assertTrue(createAccessibilityNodeInfo(viewId).isEditable());
+        Bundle args = new Bundle();
+        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, granularity);
+        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, extendSelection);
+        performTextActionOnUiThreadAndWaitForTraversalAndSelectionEvents(
+                viewId, moveAtGranularityAction, args);
+        Assert.assertEquals(expectedTraverseFrom, mTestData.getTraverseFromIndex());
+        Assert.assertEquals(expectedTraverseTo, mTestData.getTraverseToIndex());
+        Assert.assertEquals(expectedSelectionFrom, mTestData.getSelectionFromIndex());
+        Assert.assertEquals(expectedSelectionTo, mTestData.getSelectionToIndex());
+    }
+
+    /**
+     * Helper method for performing paragraph navigation and waiting for accessibility focus event.
+     *
+     * @param viewId int virtualViewId of the target node.
+     * @param action AccessibilityActionCompat movement action to perform.
+     * @throws ExecutionException Error during UI-thread action dispatch.
+     */
+    private void navigateAtParagraphGranularityAndWaitForFocus(
+            int viewId, AccessibilityNodeInfoCompat.AccessibilityActionCompat action)
+            throws ExecutionException {
+        Bundle args = new Bundle();
+        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_PARAGRAPH);
+        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
+        mTestData.setReceivedAccessibilityFocusEvent(false);
+        performActionOnUiThread(viewId, action, args);
+        CriteriaHelper.pollUiThread(() -> mTestData.hasReceivedAccessibilityFocusEvent());
+    }
+
+    /**
+     * Helper method for sending extended selection request and confirming that the associated text
+     * selection event have been dispatched before continuing with test.
+     *
+     * @param viewId int virtualViewId of the node to which selection is assigned.
+     * @param startNodeId int virtualViewId of the start node.
+     * @param startNodeOffset int offset of the start node.
+     * @param endNodeId int virtualViewId of the end node.
+     * @param endNodeOffset int offset of the end node.
+     * @return boolean return value of setting selection.
+     * @throws ExecutionException Error
+     */
+    private boolean selectTextOnUiThreadAndWaitForSelectionEvent(
+            int viewId,
+            int startNodeId,
+            int startNodeOffset,
+            int startOffsetType,
+            int endNodeId,
+            int endNodeOffset,
+            int endOffsetType)
+            throws ExecutionException {
+        // Reset value for selection event.
+        mTestData.setReceivedSelectionEvent(false);
+
+        boolean successful =
+                mActivityTestRule.setSelectionOnUiThread(
+                        viewId,
+                        startNodeId,
+                        startNodeOffset,
+                        startOffsetType,
+                        endNodeId,
+                        endNodeOffset,
+                        endOffsetType);
+
+        if (!successful) {
+            return false;
+        }
+        // Poll until selection event is received.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mTestData.hasReceivedSelectionEvent();
+                },
+                TEXT_SELECTION_ERROR);
+        return true;
+    }
+
+    private boolean selectTextOnUiThreadAndWaitForSelectionEvent(int viewId, @Nullable Bundle args)
+            throws ExecutionException {
+        // Reset value for selection event.
+        mTestData.setReceivedSelectionEvent(false);
+
+        boolean successful = mActivityTestRule.setSelectionOnUiThread(viewId, args);
+
+        if (!successful) {
+            return false;
+        }
+        // Poll until selection event is received.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mTestData.hasReceivedSelectionEvent();
+                },
+                TEXT_SELECTION_ERROR);
+        return true;
+    }
+
+    /**
+     * Helper method for clearing extended selection and confirming that the associated text
+     * selection event have been dispatched before continuing with test.
+     *
+     * @param viewId int virtualViewId of the node from which selection is cleared.
+     * @throws ExecutionException Error
+     */
+    private void clearSelectionOnUiThreadAndWaitForSelectionEvent(int viewId)
+            throws ExecutionException {
+        // Reset value for selection event.
+        mTestData.setReceivedSelectionEvent(false);
+
+        mActivityTestRule.clearSelectionOnUiThread(viewId);
+
+        // Poll until selection event is received.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mTestData.hasReceivedSelectionEvent();
+                },
+                TEXT_SELECTION_ERROR);
+    }
+
+    /**
+     * Clears the extended selection from the root of the main frame's tree, and asserts that no
+     * selection is reported afterwards.
+     */
+    private void clearAndAssertNoExtendedSelection(int rootVvid) throws ExecutionException {
+        clearSelectionOnUiThreadAndWaitForSelectionEvent(rootVvid);
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+    }
+
+    /** Runs `script` in the page, and waits for the selection changed event that it causes. */
+    private void executeJSAndWaitForSelectionEvent(String script) throws Exception {
+        mTestData.setReceivedSelectionEvent(false);
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                mActivityTestRule.getWebContents(), script);
+        CriteriaHelper.pollUiThread(
+                () -> mTestData.hasReceivedSelectionEvent(), TEXT_SELECTION_ERROR);
+    }
+
+    private void setAndAssertExtendedSelection(
+            int rootVvid,
+            int startNodeId,
+            int startOffset,
+            int startOffsetType,
+            int endNodeId,
+            int endOffset,
+            int endOffsetType)
+            throws ExecutionException {
+        setAndAssertExtendedSelection(
+                rootVvid,
+                startNodeId,
+                startOffset,
+                startOffsetType,
+                endNodeId,
+                endOffset,
+                endOffsetType,
+                startNodeId,
+                startOffset,
+                startOffsetType,
+                endNodeId,
+                endOffset,
+                endOffsetType);
+    }
+
+    private void setAndAssertExtendedSelection(
+            int rootVvid,
+            int startNodeId,
+            int startOffset,
+            int startOffsetType,
+            int endNodeId,
+            int endOffset,
+            int endOffsetType,
+            int expectedStartNodeId,
+            int expectedStartOffset,
+            int expectedStartOffsetType,
+            int expectedEndNodeId,
+            int expectedEndOffset,
+            int expectedEndOffsetType)
+            throws ExecutionException {
+        Assert.assertEquals(
+                true,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid,
+                        startNodeId,
+                        startOffset,
+                        startOffsetType,
+                        endNodeId,
+                        endOffset,
+                        endOffsetType));
+
+        assertExtendedSelection(
+                rootVvid,
+                expectedStartNodeId,
+                expectedStartOffset,
+                expectedStartOffsetType,
+                expectedEndNodeId,
+                expectedEndOffset,
+                expectedEndOffsetType);
+    }
+
+    private void assertExtendedSelection(
+            int rootVvid,
+            int expectedStartNodeId,
+            int expectedStartOffset,
+            int expectedStartOffsetType,
+            int expectedEndNodeId,
+            int expectedEndOffset,
+            int expectedEndOffsetType)
+            throws ExecutionException {
+        // Setting a selection in a frame that is not focused also moves the focus to that frame.
+        // The selection changed event of that frame can be received before the focused frame of
+        // the root is updated, so the exposed selection is polled rather than read once.
+        //
+        // Both mWcax.getExtendedSelection and createAccessibilityNodeInfo are checked:
+        // 1. getExtendedSelection directly verifies the native extended selection data
+        //    (endpoint nodes, offsets, and offset types), which is necessary on Android
+        //    versions below API 36.1 where AccessibilityNodeInfoCompat.getSelection()
+        //    returns null and extras only expose the offset types.
+        // 2. createAccessibilityNodeInfo verifies that the AccessibilityNodeInfo attributes
+        //    exposed to accessibility services are populated and that the root node's
+        //    cache entry was properly invalidated when the selection changed.
+        CriteriaHelper.pollUiThreadLongTimeout(
+                null,
+                () -> {
+                    Object[] selection = mActivityTestRule.mWcax.getExtendedSelection(rootVvid);
+                    Criteria.checkThat(PERFORM_ACTION_ERROR, selection, Matchers.notNullValue());
+                    checkExtendedSelectionEndpoint(
+                            "Start",
+                            (AccessibilityNodeInfoCompat)
+                                    selection[WebContentsAccessibilityImpl.EXT_SEL_START_NODE],
+                            (int) selection[WebContentsAccessibilityImpl.EXT_SEL_START_OFFSET],
+                            (int) selection[WebContentsAccessibilityImpl.EXT_SEL_START_OFFSET_TYPE],
+                            expectedStartNodeId,
+                            expectedStartOffset,
+                            expectedStartOffsetType);
+                    checkExtendedSelectionEndpoint(
+                            "End",
+                            (AccessibilityNodeInfoCompat)
+                                    selection[WebContentsAccessibilityImpl.EXT_SEL_END_NODE],
+                            (int) selection[WebContentsAccessibilityImpl.EXT_SEL_END_OFFSET],
+                            (int) selection[WebContentsAccessibilityImpl.EXT_SEL_END_OFFSET_TYPE],
+                            expectedEndNodeId,
+                            expectedEndOffset,
+                            expectedEndOffsetType);
+
+                    // Verify that the values are also correctly read from the root node.
+                    AccessibilityNodeInfoCompat rootNode = createAccessibilityNodeInfo(rootVvid);
+                    Criteria.checkThat("Root node", rootNode, Matchers.notNullValue());
+                    Criteria.checkThat(
+                            "Start offset type in root extras",
+                            rootNode.getExtras()
+                                    .getInt(
+                                            AccessibilityNodeInfoBuilder
+                                                    .EXTRA_SELECTION_START_OFFSET_TYPE),
+                            Matchers.is(expectedStartOffsetType));
+                    Criteria.checkThat(
+                            "End offset type in root extras",
+                            rootNode.getExtras()
+                                    .getInt(
+                                            AccessibilityNodeInfoBuilder
+                                                    .EXTRA_SELECTION_END_OFFSET_TYPE),
+                            Matchers.is(expectedEndOffsetType));
+                    SelectionCompat selectionCompat = rootNode.getSelection();
+                    if (selectionCompat != null) {
+                        Criteria.checkThat(
+                                "Root selection start offset",
+                                selectionCompat.getStart().getOffset(),
+                                Matchers.is(expectedStartOffset));
+                        Criteria.checkThat(
+                                "Root selection start offset type",
+                                selectionCompat.getStart().getOffsetType(),
+                                Matchers.is(expectedStartOffsetType));
+                        Criteria.checkThat(
+                                "Root selection end offset",
+                                selectionCompat.getEnd().getOffset(),
+                                Matchers.is(expectedEndOffset));
+                        Criteria.checkThat(
+                                "Root selection end offset type",
+                                selectionCompat.getEnd().getOffsetType(),
+                                Matchers.is(expectedEndOffsetType));
+                    }
+                });
+    }
+
+    private static void checkExtendedSelectionEndpoint(
+            String endpoint,
+            AccessibilityNodeInfoCompat node,
+            int offset,
+            int offsetType,
+            int expectedNodeId,
+            int expectedOffset,
+            int expectedOffsetType) {
+        Criteria.checkThat(endpoint + " node", node, Matchers.notNullValue());
+        Criteria.checkThat(
+                endpoint + " node id",
+                node.getUniqueId(),
+                Matchers.is(String.valueOf(expectedNodeId)));
+        Criteria.checkThat(endpoint + " offset", offset, Matchers.is(expectedOffset));
+        Criteria.checkThat(endpoint + " offset type", offsetType, Matchers.is(expectedOffsetType));
+        if (offsetType == OFFSET_TYPE_TEXT) {
+            Criteria.checkThat(
+                    endpoint + " node is text selectable",
+                    node.isTextSelectable(),
+                    Matchers.is(true));
+        }
+    }
+
     private void printAccessibilityNodeInfoTree() {
         Log.d(TAG, "AccessibilityNodeInfo tree:");
         String tree = mActivityTestRule.generateAccessibilityNodeInfoTree();
@@ -410,6 +970,30 @@ public class WebContentsAccessibilityTest {
     }
 
     // ------------------ Tests of WebContentsAccessibilityImpl methods ------------------ //
+
+    /** Test that setNativeHelperForTesting works. */
+    @Test
+    @SmallTest
+    public void testWCAIisWrappedByMock() throws Throwable {
+        setupTestWithHTML("<button id='button' onclick='this.focus()'>Button</button>");
+
+        executeJS("document.getElementById('button').click()");
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    try {
+                        org.mockito.Mockito.verify(
+                                        mActivityTestRule.getWebContentsAccessibility(),
+                                        Mockito.atLeastOnce())
+                                .sendAccessibilityEvent(
+                                        org.mockito.ArgumentMatchers.anyInt(),
+                                        org.mockito.ArgumentMatchers.anyInt());
+                        return true;
+                    } catch (Throwable e) {
+                        return false;
+                    }
+                });
+    }
 
     /** Ensure we throttle TYPE_WINDOW_CONTENT_CHANGED events for large tree updates. */
     @Test
@@ -492,16 +1076,26 @@ public class WebContentsAccessibilityTest {
     public void testStaleNode_LabeledBy() throws Throwable {
         // HTML from description.
         String html =
-                "<html><body> <span id=\"label1\">Add Item</span>  <div"
-                    + " id=\"info_panel_1\">Status:OK</div>  <div id=\"info_panel_2\">Items:"
-                    + " 5</div>  <div id=\"info_panel_3\">Ready</div>  <div id=\"button1\""
-                    + " role=\"button\" aria-labelledby=\"label1\"></div>  <button"
-                    + " id=\"trigger\"onclick=\"update()\"></button>  <script>  function update() {"
-                    + "    document.getElementById('label1').textContent = 'Remove Item';   "
-                    + " document.getElementById('info_panel_1').textContent = 'Status: Done';   "
-                    + " document.getElementById('info_panel_2').textContent = 'Items: 6';   "
-                    + " document.getElementById('info_panel_3').textContent = 'Processing...'; }  "
-                    + " </script></body></html>";
+                """
+                <html>
+                  <body>
+                    <span id="label1">Add Item</span>
+                    <div id="info_panel_1">Status:OK</div>
+                    <div id="info_panel_2">Items: 5</div>
+                    <div id="info_panel_3">Ready</div>
+                    <div id="button1" role="button" aria-labelledby="label1"></div>
+                    <button id="trigger" onclick="update()"></button>
+                    <script>
+                      function update() {
+                        document.getElementById("label1").textContent = "Remove Item";
+                        document.getElementById("info_panel_1").textContent = "Status: Done";
+                        document.getElementById("info_panel_2").textContent = "Items: 6";
+                        document.getElementById("info_panel_3").textContent = "Processing...";
+                      }
+                    </script>
+                  </body>
+                </html>
+                """;
         setupTestWithHTML(html);
 
         // To avoid targeting root node
@@ -549,16 +1143,19 @@ public class WebContentsAccessibilityTest {
     public void testUMAHistograms_AXModeComplete() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTMLForCompleteMode(
-                "<p>This is a test 1</p>\n"
-                        + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>",
+                """
+                <p>This is a test 1</p>
+                <p>This is a test 2</p>
+                <p>This is a test 3</p>
+                """,
                 true);
 
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
         var histogramWatcher =
@@ -584,16 +1181,19 @@ public class WebContentsAccessibilityTest {
     public void testUMAHistograms_AXModeFormControls() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTMLForFormControlsMode(
-                "<p>This is a test 1</p>\n"
-                        + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>",
+                """
+                <p>This is a test 1</p>
+                <p>This is a test 2</p>
+                <p>This is a test 3</p>
+                """,
                 true);
 
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(true);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(true);
                 });
 
         var histogramWatcher =
@@ -620,16 +1220,19 @@ public class WebContentsAccessibilityTest {
     public void testUMAHistograms_AXModeBasic() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTMLForBasicMode(
-                "<p>This is a test 1</p>\n"
-                        + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>",
+                """
+                <p>This is a test 1</p>
+                <p>This is a test 2</p>
+                <p>This is a test 3</p>
+                """,
                 true);
 
         // Set the relevant features and screen reader state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
         var histogramWatcher =
@@ -658,18 +1261,20 @@ public class WebContentsAccessibilityTest {
     public void testUMAHistograms_AXModeComplete_100Percent() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTMLForCompleteMode(
-                "<p>This is a test 1</p>\n"
-                        + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>",
+                """
+                <p>This is a test 1</p>
+                <p>This is a test 2</p>
+                <p>This is a test 3</p>
+                """,
                 false);
 
         // Set the relevant features and screen reader state, set event type masks to empty.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setStateMaskForTesting(
-                            EVENT_TYPE_MASK, EVENT_TYPE_MASK_NONE);
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setEventMaskForTesting(EVENT_TYPE_MASK_NONE);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
         var histogramWatcher =
@@ -699,18 +1304,20 @@ public class WebContentsAccessibilityTest {
     public void testUMAHistograms_AXModeFormControls_100Percent() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTMLForFormControlsMode(
-                "<p>This is a test 1</p>\n"
-                        + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>",
+                """
+                <p>This is a test 1</p>
+                <p>This is a test 2</p>
+                <p>This is a test 3</p>
+                """,
                 false);
 
         // Set the relevant features and screen reader state, set event type masks to empty.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setStateMaskForTesting(
-                            EVENT_TYPE_MASK, EVENT_TYPE_MASK_NONE);
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setEventMaskForTesting(EVENT_TYPE_MASK_NONE);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(true);
                 });
 
         var histogramWatcher =
@@ -737,18 +1344,20 @@ public class WebContentsAccessibilityTest {
     public void testUMAHistograms_AXModeBasic_100Percent() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTMLForBasicMode(
-                "<p>This is a test 1</p>\n"
-                        + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>",
+                """
+                <p>This is a test 1</p>
+                <p>This is a test 2</p>
+                <p>This is a test 3</p>
+                """,
                 false);
 
         // Set the relevant features and screen reader state, set event type masks to empty.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setStateMaskForTesting(
-                            EVENT_TYPE_MASK, EVENT_TYPE_MASK_NONE);
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setEventMaskForTesting(EVENT_TYPE_MASK_NONE);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
         var histogramWatcher =
@@ -769,6 +1378,99 @@ public class WebContentsAccessibilityTest {
         histogramWatcher.assertExpected();
     }
 
+    @Test
+    @SmallTest
+    public void testAccessibilityFocusOnscreenDoesNotScroll() throws Throwable {
+        // Build a simple page with a button at the top (fully onscreen).
+        setupTestWithHTML("<button id='button'>Target Button</button>");
+
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button");
+
+        // Perform accessibility focus action.
+        performActionOnUiThread(buttonVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        mActivityTestRule.sendEndOfTestSignal();
+
+        String results = mActivityTestRule.getTrackerResults();
+        // We expect focus events but NO scroll events!
+        Assert.assertFalse(
+                "Focusing an onscreen node should not trigger scrolling:\n" + results,
+                results.contains("TYPE_VIEW_SCROLLED"));
+    }
+
+    @Test
+    @SmallTest
+    public void testAccessibilityFocusDoesNotScrollToTop() throws Throwable {
+        // Build a very tall page with a button at the bottom.
+        setupTestWithHTML(
+                """
+                <div style="height: 2000px;"></div>
+                <button id="button">Request Samsung Pay notification</button>
+                """);
+
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button");
+
+        // Initial scroll Y should be 0.
+        Assert.assertEquals(0f, mActivityTestRule.mWcax.getScrollYForTesting(), 0.01f);
+
+        // Perform accessibility focus action.
+        performActionOnUiThread(buttonVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        // Poll until scroll Y is updated. If it over-scrolls to top, scroll Y will remain 0.
+        // If it scrolls correctly to make visible, scroll Y will become > 0.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mActivityTestRule.mWcax.getScrollYForTesting() > 0f;
+                },
+                "Expected view to scroll down to make button visible.");
+    }
+
+    @Test
+    @SmallTest
+    public void testAccessibilityFocusPartiallyOffscreenBottomScrollsIntoView() throws Throwable {
+        // Build a page where a target element's top edge is visible near the bottom of the
+        // viewport (`90vh`) and its height (`20vh`) extends below the viewport (`110vh`), with
+        // trailing content below so the page has room to scroll further down and center the target.
+        setupTestWithHTML(
+                """
+                <body style="margin: 0;">
+                  <div style="height: 90vh;"></div>
+                  <div id="target" style="height: 20vh; background: red;">Partially offscreen</div>
+                  <div style="height: 200vh;"></div>
+                </body>
+                """);
+
+        int targetVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "target");
+        mNodeInfo = createAccessibilityNodeInfo(targetVvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+        Rect initialBounds = new Rect();
+        mNodeInfo.getBoundsInScreen(initialBounds);
+
+        // Initial scroll Y should be 0.
+        Assert.assertEquals(0f, mActivityTestRule.mWcax.getScrollYForTesting(), 0.01f);
+
+        // Perform accessibility focus action.
+        performActionOnUiThread(targetVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        // Poll until scroll Y centers the target in the viewport (`scrollY ~= 50vh`), rather than
+        // stopping as soon as the bottom edge enters the viewport (`scrollY ~= 10vh`).
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    float scrollY = mActivityTestRule.mWcax.getScrollYForTesting();
+                    Criteria.checkThat(scrollY, Matchers.greaterThan(0f));
+                    Rect currentBounds = new Rect();
+                    AccessibilityNodeInfoCompat info = createAccessibilityNodeInfo(targetVvid);
+                    Criteria.checkThat(info, Matchers.notNullValue());
+                    info.getBoundsInScreen(currentBounds);
+                    // `#target` has height `20vh`. When centered in the viewport, `#target`'s top
+                    // moves up by `50vh` (`2.5 * height`), whereas `kClosestEdge` only moves
+                    // `#target`'s top up by `10vh` (`0.5 * height`).
+                    Criteria.checkThat(
+                            initialBounds.top - currentBounds.top,
+                            Matchers.greaterThan(initialBounds.height() * 2));
+                });
+    }
+
     /**
      * Test that UMA histograms are recorded for the cache statistics, including the max number of
      * nodes stored in the cache, and percentage of requests retrieved from the cache.
@@ -780,9 +1482,11 @@ public class WebContentsAccessibilityTest {
     public void testUMAHistograms_Cache() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTML(
-                "<p>This is a test 1</p>\n"
-                        + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>");
+                """
+                <p>This is a test 1</p>
+                <p>This is a test 2</p>
+                <p>This is a test 3</p>
+                """);
 
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
@@ -822,12 +1526,15 @@ public class WebContentsAccessibilityTest {
                         .build();
 
         // The test suite always initializes native, so mock a call to disable accessibility. We
-        // must update AccessibilityState to ensure the AXMode is propagated through to C++.
+        // must update AccessibilityStateTestHelper to ensure the AXMode is propagated through to
+        // C++.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mActivityTestRule.mWcax.forceAutoDisableAccessibilityForTesting();
-                    AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(false);
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(false);
                 });
 
         // Assert that we record initial enabled time and that disabled was called once.
@@ -848,8 +1555,10 @@ public class WebContentsAccessibilityTest {
         // To re-enable native accessibility, we need to make a request from the framework.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
-                    AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            true);
                     mActivityTestRule.mWcax.getAccessibilityNodeProvider();
                 });
 
@@ -871,8 +1580,10 @@ public class WebContentsAccessibilityTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mActivityTestRule.mWcax.forceAutoDisableAccessibilityForTesting();
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
-                    AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(false);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
                 });
         histogramWatcher.assertExpected();
 
@@ -890,8 +1601,10 @@ public class WebContentsAccessibilityTest {
                         .build();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
-                    AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            true);
                     mActivityTestRule.mWcax.getAccessibilityNodeProvider();
                 });
         histogramWatcher.assertExpected();
@@ -914,8 +1627,9 @@ public class WebContentsAccessibilityTest {
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
         var histogramWatcher =
@@ -952,8 +1666,9 @@ public class WebContentsAccessibilityTest {
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper
+                            .setIsComplexUserInteractionServiceEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
         var histogramWatcher =
@@ -993,9 +1708,9 @@ public class WebContentsAccessibilityTest {
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsKnownScreenReaderEnabledForTesting(true);
-                    AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
-                    AccessibilityState.setServiceIdsForTesting(
+                    AccessibilityStateTestHelper.setIsKnownScreenReaderEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setServiceIdsForTesting(
                             KNOWN_SCREEN_READER_SERVICE_IDS, true);
                 });
 
@@ -1109,10 +1824,124 @@ public class WebContentsAccessibilityTest {
         // Changing the accessibility state will refresh the native state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsTextShowPasswordEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsTextShowPasswordEnabledForTesting(true);
                 });
 
         Assert.assertFalse(mActivityTestRule.mWcax.hasAnyPendingTimersForTesting());
+    }
+
+    /**
+     * Tests that requesting an AccessibilityNodeProvider initializes native accessibility only when
+     * an accessibility service or password manager is enabled (e.g. not when only UiAutomation
+     * queries the view hierarchy).
+     */
+    @Test
+    @SmallTest
+    public void testGetAccessibilityNodeProvider_initializesNativeOnlyWithClients() {
+        mActivityTestRule.launchContentShellWithUrl(
+                UrlUtils.encodeHtmlDataUri("<p>This is a test</p>"));
+        mActivityTestRule.waitForActiveShellToBeDoneLoading();
+        mActivityTestRule.mockWebContentsAccessibilityImpl();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    WebContentsAccessibilityImpl wcax =
+                            mActivityTestRule.getWebContentsAccessibility();
+                    mActivityTestRule.mWcax = wcax;
+                    wcax.setIsAutoDisableAccessibilityCandidateForTesting(true);
+
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
+                    Assert.assertNull(wcax.getAccessibilityNodeProviderCompat());
+                    Assert.assertFalse(wcax.isNativeInitialized());
+
+                    // Returns null since the root manager is not connected yet.
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(true);
+                    Assert.assertNull(wcax.getAccessibilityNodeProviderCompat());
+                    Assert.assertTrue(wcax.isNativeInitialized());
+                });
+    }
+
+    /**
+     * Tests that once accessibility is auto-disabled and no accessibility services or password
+     * managers are enabled, neither refreshing native state nor requesting an
+     * AccessibilityNodeProvider re-enables renderer accessibility or sets an AXMode.
+     */
+    @Test
+    @SmallTest
+    public void testAutoDisableAccessibility_noClientsDoesNotReEnableOrSetAXMode()
+            throws Throwable {
+        setupTestWithHTML("<p>This is a test</p>");
+        waitForNodeMatching(sTextMatcher, "This is a test");
+
+        mActivityTestRule.mWcax.setIsAutoDisableAccessibilityCandidateForTesting(true);
+
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(AUTO_DISABLE_ACCESSIBILITY_REENABLE_METHOD_CALLED_INITIAL)
+                        .build();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    WebContentsAccessibilityImpl wcax = mActivityTestRule.mWcax;
+                    wcax.forceAutoDisableAccessibilityForTesting();
+                    Assert.assertFalse(wcax.hasScopedAXModeForTesting());
+
+                    // The state change refreshes native state, which must not restore an AXMode.
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
+                    Assert.assertFalse(wcax.hasScopedAXModeForTesting());
+
+                    // Nor may requesting the node provider.
+                    Assert.assertNull(wcax.getAccessibilityNodeProviderCompat());
+                    Assert.assertFalse(wcax.hasScopedAXModeForTesting());
+                });
+
+        histogramWatcher.assertExpected();
+
+        // Non-candidates (e.g. WebView) re-enable and restore basic AXMode even without services.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.setIsAutoDisableAccessibilityCandidateForTesting(false);
+                    mActivityTestRule.mWcax.getAccessibilityNodeProviderCompat();
+                    Assert.assertTrue(mActivityTestRule.mWcax.hasScopedAXModeForTesting());
+                });
+    }
+
+    /**
+     * Tests that re-enabling renderer accessibility after an auto-disable restores the AXMode that
+     * was cleared when disabling.
+     */
+    @Test
+    @SmallTest
+    public void testAutoDisableAccessibility_reEnableRestoresAXMode() throws Throwable {
+        setupTestWithHTML("<p>This is a test</p>");
+        waitForNodeMatching(sTextMatcher, "This is a test");
+
+        mActivityTestRule.mWcax.setIsAutoDisableAccessibilityCandidateForTesting(true);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    WebContentsAccessibilityImpl wcax = mActivityTestRule.mWcax;
+                    wcax.forceAutoDisableAccessibilityForTesting();
+                    Assert.assertFalse(wcax.hasScopedAXModeForTesting());
+
+                    // Refreshing native state while auto-disabled (even with a service enabled)
+                    // must not restore the AXMode before renderer accessibility is re-enabled.
+                    // Note: AccessibilityStateTestHelper notifies AccessibilityState listeners
+                    // (and thus calls refreshNativeState()) synchronously on the calling thread.
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            true);
+                    Assert.assertFalse(wcax.hasScopedAXModeForTesting());
+
+                    // Requesting the node provider re-enables renderer accessibility and restores
+                    // the AXMode.
+                    wcax.getAccessibilityNodeProviderCompat();
+                    Assert.assertTrue(wcax.hasScopedAXModeForTesting());
+                });
     }
 
     // ------------------ Tests of AccessibilityNodeInfo caching mechanism ------------------ //
@@ -1125,10 +1954,12 @@ public class WebContentsAccessibilityTest {
     public void testNodeInfoCache_AccessibilityFocusAndActions() throws Throwable {
         // Build a simple web page with two paragraphs that can be focused.
         setupTestWithHTML(
-                "<div>\n"
-                        + "  <p>Example Paragraph 1</p>\n"
-                        + "  <p>Example Paragraph 2</p>\n"
-                        + "</div>");
+                """
+                <div>
+                  <p>Example Paragraph 1</p>
+                  <p>Example Paragraph 2</p>
+                </div>
+                """);
 
         // Define our root node and paragraph node IDs by looking for their text.
         int vvIdP1 = waitForNodeMatching(sTextMatcher, "Example Paragraph 1");
@@ -1209,15 +2040,15 @@ public class WebContentsAccessibilityTest {
     public void testNodeInfoCache_BoundingBoxUpdatesOnWindowResize() {
         // Build a simple web page with a flex and a will-change: transform button.
         setupTestWithHTML(
-                "<div style=\"display: flex; min-height: 90vh;\">\n"
-                        + " <div style=\"display: flex; flex-grow: 1; align-items: flex-end;\">\n"
-                        + "   <div>\n"
-                        + "     <button style=\"display: inline-flex; will-change: transform;\">\n"
-                        + "       Next\n"
-                        + "     </button>\n"
-                        + "   </div>\n"
-                        + " </div>\n"
-                        + "</div>");
+                """
+                <div style="display: flex; min-height: 90vh">
+                  <div style="display: flex; flex-grow: 1; align-items: flex-end">
+                    <div>
+                      <button style="display: inline-flex; will-change: transform">Next</button>
+                    </div>
+                  </div>
+                </div>
+                """);
 
         // Find the button and get the current bounding box.
         int buttonvvId = waitForNodeMatching(sClassNameMatcher, "android.widget.Button");
@@ -1253,11 +2084,13 @@ public class WebContentsAccessibilityTest {
     public void testEvent_Combobox_disabled() throws Throwable {
         // Build a simple web page with a disabled combobox.
         setupTestWithHTML(
-                "<select disabled>\n"
-                        + "  <option>Volvo</option>\n"
-                        + "  <option>Saab</option>\n"
-                        + "  <option>Mercedes</option>\n"
-                        + "</select>");
+                """
+                <select disabled>
+                  <option>Volvo</option>
+                  <option>Saab</option>
+                  <option>Mercedes</option>
+                </select>
+                """);
 
         // Find the disabled option node and set a delegate to track focus.
         int disabledNodeId = waitForNodeMatching(sTextMatcher, "Volvo");
@@ -1268,7 +2101,7 @@ public class WebContentsAccessibilityTest {
         mTestData.setReceivedAccessibilityFocusEvent(false);
 
         // Perform a click on the node.
-        performActionOnUiThread(disabledNodeId, ACTION_CLICK, null);
+        Assert.assertFalse(performActionOnUiThread(disabledNodeId, ACTION_CLICK, null));
 
         // Signal end of test
         mActivityTestRule.sendEndOfTestSignal();
@@ -1295,31 +2128,30 @@ public class WebContentsAccessibilityTest {
 
         focusNodeAndWaitForSelection(editTextVirtualViewId);
 
-        // Set granularity to CHARACTER, with selection FALSE
-        Bundle args = new Bundle();
-        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
+        // Simulate swiping right (forward)
+        for (int i = 0; i < 7; i++) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ false,
+                    /* expectedTraverseFrom= */ i,
+                    /* expectedTraverseTo= */ i + 1,
+                    /* expectedSelectionFrom= */ i + 1,
+                    /* expectedSelectionTo= */ i + 1);
+        }
 
         // Simulate swiping left (backward)
         for (int i = 7; i > 0; i--) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(i - 1, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i, mTestData.getTraverseToIndex());
-            Assert.assertEquals(i - 1, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i - 1, mTestData.getSelectionToIndex());
-        }
-
-        // Simulate swiping right (forward)
-        for (int i = 0; i < 7; i++) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(i, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getTraverseToIndex());
-            Assert.assertEquals(i + 1, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getSelectionToIndex());
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ false,
+                    /* expectedTraverseFrom= */ i - 1,
+                    /* expectedTraverseTo= */ i,
+                    /* expectedSelectionFrom= */ i - 1,
+                    /* expectedSelectionTo= */ i - 1);
         }
     }
 
@@ -1341,64 +2173,615 @@ public class WebContentsAccessibilityTest {
 
         focusNodeAndWaitForSelection(editTextVirtualViewId);
 
-        // Set granularity to CHARACTER, with selection TRUE
+        // Simulate swiping right (forward) (adds to selections).
+        for (int i = 0; i < 7; i++) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i,
+                    /* expectedTraverseTo= */ i + 1,
+                    /* expectedSelectionFrom= */ 0,
+                    /* expectedSelectionTo= */ i + 1);
+        }
+
+        // Simulate swiping left (backward) (removes from selection).
+        for (int i = 7; i > 0; i--) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i - 1,
+                    /* expectedTraverseTo= */ i,
+                    /* expectedSelectionFrom= */ 0,
+                    /* expectedSelectionTo= */ i - 1);
+        }
+
+        // Turn selection mode off and traverse to the end so we can select backward.
+        for (int i = 0; i < 7; i++) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ false,
+                    /* expectedTraverseFrom= */ i,
+                    /* expectedTraverseTo= */ i + 1,
+                    /* expectedSelectionFrom= */ i + 1,
+                    /* expectedSelectionTo= */ i + 1);
+        }
+
+        // Simulate swiping left (backward) (adds to selection)
+        for (int i = 7; i > 0; i--) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i - 1,
+                    /* expectedTraverseTo= */ i,
+                    /* expectedSelectionFrom= */ 7,
+                    /* expectedSelectionTo= */ i - 1);
+        }
+
+        // Simulate swiping right (forward) (removes from selections)
+        for (int i = 0; i < 7; i++) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i,
+                    /* expectedTraverseTo= */ i + 1,
+                    /* expectedSelectionFrom= */ 7,
+                    /* expectedSelectionTo= */ i + 1);
+        }
+    }
+
+    /**
+     * Ensure traverse starts from the end of existing selection for an editable node. Note that
+     * traverse without existing selection is covered in other tests.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementInitialization_WithExistingSelection() throws Throwable {
+        // Build a simple web page with an input and the text "Testing"
+        setupTestWithHTML("<input id='id1' type=\"text\" value=\"Testing\"><p id='id2'>Text1</p>");
+
+        // Find a node in the accessibility tree with input type TYPE_CLASS_TEXT.
+        int vvid = waitForNodeMatching(sInputTypeMatcher, InputType.TYPE_CLASS_TEXT);
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertNotEquals(mNodeInfo, null);
+
+        for (boolean forward : new boolean[] {false, true}) {
+            // Select text and wait for result.
+            Assert.assertTrue(setSelection(vvid, /* start= */ 2, /* end= */ 5));
+
+            focusNode(vvid);
+
+            if (forward) {
+                Log.d(TAG, "Performing action next at granularity.");
+                // Simulate swiping right (forward)
+                moveAtGranularityAndAssertBounds(
+                        vvid,
+                        ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                        MOVEMENT_GRANULARITY_CHARACTER,
+                        /* extendSelection= */ false,
+                        /* expectedTraverseFrom= */ 5,
+                        /* expectedTraverseTo= */ 6,
+                        /* expectedSelectionFrom= */ 6,
+                        /* expectedSelectionTo= */ 6);
+            } else {
+                Log.d(TAG, "Performing action previous at granularity.");
+                // Simulate swiping left (backward)
+                moveAtGranularityAndAssertBounds(
+                        vvid,
+                        ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                        MOVEMENT_GRANULARITY_CHARACTER,
+                        /* extendSelection= */ false,
+                        /* expectedTraverseFrom= */ 4,
+                        /* expectedTraverseTo= */ 5,
+                        /* expectedSelectionFrom= */ 4,
+                        /* expectedSelectionTo= */ 4);
+            }
+
+            // Focus on another node to reset the status for the next case.
+            if (!forward) {
+                int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
+                Assert.assertNotEquals(createAccessibilityNodeInfo(vvid2), null);
+                focusNode(vvid2);
+            }
+        }
+    }
+
+    /**
+     * Ensure that when moving at granularity with extend selection set to true on an editable node
+     * with an existing selection, the selection anchor is initialized from the existing selection
+     * start and maintained during subsequent granularity movements.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementInitialization_WithExistingSelection_ExtendSelection()
+            throws Throwable {
+        // Build a simple web page with an input and the text "Testing"
+        setupTestWithHTML("<input id='id1' type=\"text\" value=\"Testing\"><p id='id2'>Text1</p>");
+
+        // Find a node in the accessibility tree with input type TYPE_CLASS_TEXT.
+        int vvid = waitForNodeMatching(sInputTypeMatcher, InputType.TYPE_CLASS_TEXT);
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertNotEquals(mNodeInfo, null);
+
+        for (boolean forward : new boolean[] {false, true}) {
+            // Select text (indices 2 to 5) and wait for result.
+            Assert.assertTrue(setSelection(vvid, /* start= */ 2, /* end= */ 5));
+
+            focusNode(vvid);
+
+            if (forward) {
+                // Simulate swiping right (forward): extends selection from [2, 5] to [2, 6].
+                moveAtGranularityAndAssertBounds(
+                        vvid,
+                        ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                        MOVEMENT_GRANULARITY_CHARACTER,
+                        /* extendSelection= */ true,
+                        /* expectedTraverseFrom= */ 5,
+                        /* expectedTraverseTo= */ 6,
+                        /* expectedSelectionFrom= */ 2,
+                        /* expectedSelectionTo= */ 6);
+            } else {
+                // Simulate swiping left (backward): shrinks selection from [2, 5] to [2, 4].
+                moveAtGranularityAndAssertBounds(
+                        vvid,
+                        ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                        MOVEMENT_GRANULARITY_CHARACTER,
+                        /* extendSelection= */ true,
+                        /* expectedTraverseFrom= */ 4,
+                        /* expectedTraverseTo= */ 5,
+                        /* expectedSelectionFrom= */ 2,
+                        /* expectedSelectionTo= */ 4);
+            }
+
+            // Focus on another node to reset the status for the next case.
+            if (!forward) {
+                int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
+                Assert.assertNotEquals(createAccessibilityNodeInfo(vvid2), null);
+                focusNode(vvid2);
+            }
+        }
+    }
+
+    /**
+     * Ensure granularity movement state is reset and properly re-initialized when selection in an
+     * editable node changes independently of granularity movement.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementAtGranularity_ResetOnSelectionChange() throws Throwable {
+        // Build a simple web page with an input and the text "Editable Text"
+        setupTestWithHTML("<input id=\"fn\" type=\"text\" value=\"Editable Text\">");
+
+        // Find a node in the accessibility tree with input type TYPE_CLASS_TEXT.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int editTextVirtualViewId =
+                waitForNodeMatching(sInputTypeMatcher, InputType.TYPE_CLASS_TEXT);
+        mNodeInfo = createAccessibilityNodeInfo(editTextVirtualViewId);
+        Assert.assertNotEquals(mNodeInfo, null);
+
+        focusNodeAndWaitForSelection(editTextVirtualViewId);
+
+        // 1. Move forward by 1 character with extended selection (0 -> 1).
+        moveAtGranularityAndAssertBounds(
+                editTextVirtualViewId,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1,
+                /* expectedSelectionFrom= */ 0,
+                /* expectedSelectionTo= */ 1);
+
+        // 2. Change selection independently (selection from 3 to 8).
+        setAndAssertExtendedSelection(
+                rootVvid,
+                editTextVirtualViewId,
+                3,
+                OFFSET_TYPE_TEXT,
+                editTextVirtualViewId,
+                8,
+                OFFSET_TYPE_TEXT);
+
+        // 3. Move forward with extended selection again. Verify that movement resumes from the
+        // new selection endpoint (8 -> 9) and maintains the selection anchor at 3 (3 -> 9).
+        moveAtGranularityAndAssertBounds(
+                editTextVirtualViewId,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 8,
+                /* expectedTraverseTo= */ 9,
+                /* expectedSelectionFrom= */ 3,
+                /* expectedSelectionTo= */ 9);
+    }
+
+    /**
+     * Ensure that when moving backward at granularity with extend selection after a "Select All"
+     * action on an editable node, the selection anchor is preserved at 0 and the selection shrinks
+     * rather than resetting the anchor to the end.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementAtGranularity_SelectAllAndDeselect() throws Throwable {
+        // Build a simple web page with an input and the text "Editable Text" (length 13)
+        setupTestWithHTML("<input id=\"fn\" type=\"text\" value=\"Editable Text\">");
+
+        int editTextVirtualViewId =
+                waitForNodeMatching(sInputTypeMatcher, InputType.TYPE_CLASS_TEXT);
+        mNodeInfo = createAccessibilityNodeInfo(editTextVirtualViewId);
+        Assert.assertNotEquals(mNodeInfo, null);
+
+        focusNodeAndWaitForSelection(editTextVirtualViewId);
+
+        // 1. Move cursor to beginning (0, 0).
+        Assert.assertTrue(setSelection(editTextVirtualViewId, /* start= */ 0, /* end= */ 0));
+
+        // 2. Select all (0, 13).
+        Assert.assertTrue(setSelection(editTextVirtualViewId, /* start= */ 0, /* end= */ 13));
+
+        // 3. Move backward by character with extended selection.
+        // Deselect the last character 't' (13 -> 12), maintaining anchor at 0 (0 -> 12).
+        moveAtGranularityAndAssertBounds(
+                editTextVirtualViewId,
+                ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 12,
+                /* expectedTraverseTo= */ 13,
+                /* expectedSelectionFrom= */ 0,
+                /* expectedSelectionTo= */ 12);
+
+        // 4. Move forward by character with extended selection.
+        // Re-select 't' (12 -> 13), maintaining anchor at 0 (0 -> 13).
+        moveAtGranularityAndAssertBounds(
+                editTextVirtualViewId,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 12,
+                /* expectedTraverseTo= */ 13,
+                /* expectedSelectionFrom= */ 0,
+                /* expectedSelectionTo= */ 13);
+    }
+
+    /**
+     * Ensure granularity movement state is reset and properly re-initialized when text in an
+     * editable node changes independently of granularity movement.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementAtGranularity_ResetOnTextChange() throws Throwable {
+        // Build a simple web page with an input and the text "Editable Text"
+        setupTestWithHTML("<input id=\"fn\" type=\"text\" value=\"Editable Text\">");
+
+        // Find a node in the accessibility tree with input type TYPE_CLASS_TEXT.
+        int editTextVirtualViewId =
+                waitForNodeMatching(sInputTypeMatcher, InputType.TYPE_CLASS_TEXT);
+        mNodeInfo = createAccessibilityNodeInfo(editTextVirtualViewId);
+        Assert.assertNotEquals(mNodeInfo, null);
+
+        focusNodeAndWaitForSelection(editTextVirtualViewId);
+
+        // 1. Move forward by 1 character with extended selection.
+        moveAtGranularityAndAssertBounds(
+                editTextVirtualViewId,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1,
+                /* expectedSelectionFrom= */ 0,
+                /* expectedSelectionTo= */ 1);
+
+        // 2. Change the text content independently.
+        Assert.assertTrue(setText(editTextVirtualViewId, "ABC"));
+
+        // ACTION_SET_TEXT places the cursor at the end of the text (index 3).
+        // Verify that moving previous at character granularity starts from the updated cursor
+        // position and extends selection backwards 3 -> 2.
+        moveAtGranularityAndAssertBounds(
+                editTextVirtualViewId,
+                ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 2,
+                /* expectedTraverseTo= */ 3,
+                /* expectedSelectionFrom= */ 3,
+                /* expectedSelectionTo= */ 2);
+    }
+
+    /**
+     * Ensure granularity movement state is properly updated when extended selection spans across
+     * non-editable nodes.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementAtGranularity_ExtendedSelectionOnNonEditable() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="p1">FirstParagraph</p>
+                <p id="p2">SecondParagraph</p>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        focusNode(p2Vvid);
+
+        // 1. Move forward by 1 character on p2 with extended selection (0 -> 1).
+        moveAtGranularityAndAssertBounds(
+                p2Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1);
+
+        // 2. Set selection from p1 (offset 2) to p2 (offset 6).
+        setAndAssertExtendedSelection(
+                rootVvid, p1Vvid, 2, OFFSET_TYPE_TEXT, p2Vvid, 6, OFFSET_TYPE_TEXT);
+
+        // 3. Move forward at character granularity again with extended selection. Verify that
+        // movement resumes from the new selection endpoint on p2 (6 -> 7).
+        moveAtGranularityAndAssertBounds(
+                p2Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 6,
+                /* expectedTraverseTo= */ 7);
+    }
+
+    /**
+     * Ensure granularity movement correctly resolves child offsets when an editable node is
+     * included in a multi-node extended selection.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementAtGranularity_WithExtendedSelectionOverEditableNode()
+            throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="p1">FirstParagraph</p>
+                <input id="input1" type="text" value="EditableText">
+                <p id="p2">SecondParagraph</p>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int input1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "input1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        int input1Index = 1;
+
+        // 1. Set focus to editable.
+        focusNodeAndWaitForSelection(input1Vvid);
+
+        // 2. Movement with selection on editable to select one character (0 -> 1).
+        moveAtGranularityAndAssertBounds(
+                input1Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1,
+                /* expectedSelectionFrom= */ 0,
+                /* expectedSelectionTo= */ 1);
+
+        // 3. Set extended selection from beginning of p1 to the end of editable. Since the next
+        // node is a text-selectable node, a text offset is used.
+        setAndAssertExtendedSelection(
+                rootVvid, p1Vvid, 0, OFFSET_TYPE_TEXT, p2Vvid, 0, OFFSET_TYPE_TEXT);
+
+        // 4. Set accessibility focus to p2 since selection end is on p2.
+        performActionOnUiThread(p2Vvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        // 5. Move forward with extended selection on p2 succeeds (0 -> 1).
+        moveAtGranularityAndAssertBounds(
+                p2Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1);
+    }
+
+    /**
+     * Test forward movement at character granularity with extended selection across a
+     * non-text-selectable node.
+     */
+    @Test
+    @SmallTest
+    public void
+            testEvent_MovementAtGranularity_WithExtendedSelectionForwardOverNonTextSelectableNode()
+                    throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="p1">P1</p>
+                <a id="link" href="https://en.wikipedia.org/wiki/Wikipedia" title="Wikipedia">Wikipedia</a>
+                <p id="p2">P2</p>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int linkVvid = waitForNodeMatching(sClassNameMatcher, "android.view.View");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        int linkIndex = 1;
+
+        // Focus on the link node and send a forward movement request to it.
+        focusNode(linkVvid);
+        moveAtGranularityAndAssertBounds(
+                linkVvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1);
+
+        // Since the user extended selection forward into the link (non-text-selectable node), the
+        // selection end is set to the end of the link node.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                rootVvid,
+                linkIndex,
+                OFFSET_TYPE_CHILD,
+                rootVvid,
+                linkIndex + 1,
+                OFFSET_TYPE_CHILD);
+
+        // Send another forward movement on the link node.
+        // Since the link is already fully selected, forward movement fails.
         Bundle args = new Bundle();
         args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
         args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, true);
+        Assert.assertFalse(
+                performActionOnUiThread(linkVvid, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args));
 
-        // Simulate swiping left (backward) (adds to selections)
-        for (int i = 7; i > 0; i--) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
+        // Focus on P2 and move forward again. The first character of P2 should be selected.
+        focusNode(p2Vvid);
+        moveAtGranularityAndAssertBounds(
+                p2Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1);
+    }
 
-            Assert.assertEquals(i - 1, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i, mTestData.getTraverseToIndex());
-            Assert.assertEquals(7, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i - 1, mTestData.getSelectionToIndex());
-        }
+    /**
+     * Test backward movement at character granularity with extended selection across a
+     * non-text-selectable node.
+     */
+    @Test
+    @SmallTest
+    public void
+            testEvent_MovementAtGranularity_WithExtendedSelectionBackwardOverNonTextSelectableNode()
+                    throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="p1">P1</p>
+                <a id="link" href="https://en.wikipedia.org/wiki/Wikipedia" title="Wikipedia">Wikipedia</a>
+                <p id="p2">P2</p>
+                """);
 
-        // Simulate swiping right (forward) (removes from selection)
-        for (int i = 0; i < 7; i++) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int linkVvid = waitForNodeMatching(sClassNameMatcher, "android.view.View");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
 
-            Assert.assertEquals(i, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getTraverseToIndex());
-            Assert.assertEquals(7, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getSelectionToIndex());
-        }
+        int linkIndex = 1;
 
-        // Turn selection mode off and traverse to beginning so we can select forwards
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
-        for (int i = 7; i > 0; i--) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-        }
+        // Focus on P2 and set selection to the beginning of P2.
+        focusNode(p2Vvid);
+        setAndAssertExtendedSelection(
+                rootVvid, p2Vvid, 0, OFFSET_TYPE_TEXT, p2Vvid, 0, OFFSET_TYPE_TEXT);
 
-        // Turn selection mode on
+        // Send backward movement request to P2.
+        // The request should fail since the cursor is at the beginning of P2 (offset 0).
+        Bundle args = new Bundle();
+        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
         args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, true);
+        Assert.assertFalse(
+                performActionOnUiThread(p2Vvid, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args));
 
-        // Simulate swiping right (forward) (adds to selection)
-        for (int i = 0; i < 7; i++) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
+        // Focus on the link node and send another backward movement request.
+        focusNode(linkVvid);
+        moveAtGranularityAndAssertBounds(
+                linkVvid,
+                ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 8,
+                /* expectedTraverseTo= */ 9);
 
-            Assert.assertEquals(i, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getTraverseToIndex());
-            Assert.assertEquals(0, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getSelectionToIndex());
-        }
+        // Since the user extended selection backward into the link (non-text-selectable node), the
+        // selection end is set to the beginning of the link node.
+        setAndAssertExtendedSelection(
+                rootVvid, p2Vvid, 0, OFFSET_TYPE_TEXT, rootVvid, linkIndex, OFFSET_TYPE_CHILD);
 
-        // Simulate swiping left (backward) (removes from selections)
-        for (int i = 7; i > 0; i--) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
+        // Send another backward movement on the link node.
+        // Since the link is already fully selected from offset 0, backward movement fails.
+        Assert.assertFalse(
+                performActionOnUiThread(linkVvid, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args));
 
-            Assert.assertEquals(i - 1, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i, mTestData.getTraverseToIndex());
-            Assert.assertEquals(0, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i - 1, mTestData.getSelectionToIndex());
-        }
+        // Focus on P1 and move backward again. The last character of P1 should be selected.
+        focusNode(p1Vvid);
+        moveAtGranularityAndAssertBounds(
+                p1Vvid,
+                ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ true,
+                /* expectedTraverseFrom= */ 1,
+                /* expectedTraverseTo= */ 2);
+    }
+
+    /**
+     * Ensure granularity movement state is preserved when restoring focus to the previous node, but
+     * reset when moving focus to a new node.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_MovementAtGranularity_FocusRestoration() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="p1">Hello World</p>
+                <p id="p2">Another Paragraph</p>
+                """);
+
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        focusNode(p1Vvid);
+
+        // Move 2 characters forward on p1 (0 -> 1 -> 2).
+        moveAtGranularityAndAssertBounds(
+                p1Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ false,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1);
+        moveAtGranularityAndAssertBounds(
+                p1Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ false,
+                /* expectedTraverseFrom= */ 1,
+                /* expectedTraverseTo= */ 2);
+
+        // Clear accessibility focus on p1.
+        performActionOnUiThread(p1Vvid, ACTION_CLEAR_ACCESSIBILITY_FOCUS, null);
+
+        // Restore focus back to p1 (restoring focus preserves previous granularity position 2).
+        focusNode(p1Vvid);
+        moveAtGranularityAndAssertBounds(
+                p1Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ false,
+                /* expectedTraverseFrom= */ 2,
+                /* expectedTraverseTo= */ 3);
+
+        // Move focus to p2 (new node: granularity index resets for p2).
+        focusNode(p2Vvid);
+        moveAtGranularityAndAssertBounds(
+                p2Vvid,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ false,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1);
     }
 
     /**
@@ -1416,28 +2799,27 @@ public class WebContentsAccessibilityTest {
 
         focusNode(nodeVirtualViewId);
 
-        // Set granularity to CHARACTER.
-        Bundle args = new Bundle();
-        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
-
-        for (int selection = 0; selection < 2; selection++) {
-            // Movement with granularity on non-editable nodes does not update selection, hene
+        for (boolean extendSelection : new boolean[] {false, true}) {
+            // Movement with granularity on non-editable nodes does not update selection, hence
             // the argument should have no effect on the result.
-            args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, selection != 0);
             for (int i = 0; i < 5; i++) {
-                performTextActionOnUiThreadAndWaitForTraversalEvent(
-                        nodeVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
-
-                Assert.assertEquals(i, mTestData.getTraverseFromIndex());
-                Assert.assertEquals(i + 1, mTestData.getTraverseToIndex());
+                moveAtGranularityAndAssertBounds(
+                        nodeVirtualViewId,
+                        ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                        MOVEMENT_GRANULARITY_CHARACTER,
+                        extendSelection,
+                        /* expectedTraverseFrom= */ i,
+                        /* expectedTraverseTo= */ i + 1);
             }
 
             for (int i = 5; i > 0; i--) {
-                performTextActionOnUiThreadAndWaitForTraversalEvent(
-                        nodeVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-
-                Assert.assertEquals(i - 1, mTestData.getTraverseFromIndex());
-                Assert.assertEquals(i, mTestData.getTraverseToIndex());
+                moveAtGranularityAndAssertBounds(
+                        nodeVirtualViewId,
+                        ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                        MOVEMENT_GRANULARITY_CHARACTER,
+                        extendSelection,
+                        /* expectedTraverseFrom= */ i - 1,
+                        /* expectedTraverseTo= */ i);
             }
         }
     }
@@ -1459,15 +2841,13 @@ public class WebContentsAccessibilityTest {
 
         focusNode(nodeVirtualViewId);
 
-        // Set granularity to CHARACTER.
-        Bundle args = new Bundle();
-        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
-
-        performTextActionOnUiThreadAndWaitForTraversalEvent(
-                nodeVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-        Assert.assertEquals(4, mTestData.getTraverseFromIndex());
-        Assert.assertEquals(5, mTestData.getTraverseToIndex());
+        moveAtGranularityAndAssertBounds(
+                nodeVirtualViewId,
+                ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ false,
+                /* expectedTraverseFrom= */ 4,
+                /* expectedTraverseTo= */ 5);
     }
 
     /**
@@ -1489,34 +2869,33 @@ public class WebContentsAccessibilityTest {
 
         focusNodeAndWaitForSelection(editTextVirtualViewId);
 
-        // Set granularity to WORD, with selection FALSE
-        Bundle args = new Bundle();
-        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_WORD);
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
-
         int[] wordStarts = new int[] {0, 8, 13, 20, 23};
         int[] wordEnds = new int[] {7, 12, 19, 22, 30};
 
-        // Simulate swiping left (backward) through all 5 words, check indices along the way
-        for (int i = 4; i >= 0; --i) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(wordStarts[i], mTestData.getTraverseFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getTraverseToIndex());
-            Assert.assertEquals(wordStarts[i], mTestData.getSelectionFromIndex());
-            Assert.assertEquals(wordStarts[i], mTestData.getSelectionToIndex());
-        }
-
         // Simulate swiping right (forward) through all 5 words, check indices along the way
         for (int i = 0; i < 5; ++i) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_WORD,
+                    /* extendSelection= */ false,
+                    /* expectedTraverseFrom= */ wordStarts[i],
+                    /* expectedTraverseTo= */ wordEnds[i],
+                    /* expectedSelectionFrom= */ wordEnds[i],
+                    /* expectedSelectionTo= */ wordEnds[i]);
+        }
 
-            Assert.assertEquals(wordStarts[i], mTestData.getTraverseFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getTraverseToIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getSelectionFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getSelectionToIndex());
+        // Simulate swiping left (backward) through all 5 words, check indices along the way
+        for (int i = 4; i >= 0; --i) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_WORD,
+                    /* extendSelection= */ false,
+                    /* expectedTraverseFrom= */ wordStarts[i],
+                    /* expectedTraverseTo= */ wordEnds[i],
+                    /* expectedSelectionFrom= */ wordStarts[i],
+                    /* expectedSelectionTo= */ wordStarts[i]);
         }
     }
 
@@ -1538,66 +2917,72 @@ public class WebContentsAccessibilityTest {
 
         focusNodeAndWaitForSelection(editTextVirtualViewId);
 
-        // Set granularity to WORD, with selection TRUE
-        Bundle args = new Bundle();
-        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_WORD);
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, true);
-
         int[] wordStarts = new int[] {0, 8, 13, 20, 23};
         int[] wordEnds = new int[] {7, 12, 19, 22, 30};
 
-        // Simulate swiping left (backward, adds to selection) through all 5 words, check indices
-        for (int i = 4; i >= 0; --i) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(wordStarts[i], mTestData.getTraverseFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getTraverseToIndex());
-            Assert.assertEquals(30, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(wordStarts[i], mTestData.getSelectionToIndex());
-        }
-
-        // Simulate swiping right (forward, removes selection) through all 5 words, check indices
+        // Simulate swiping right (forward, adds to selection) through all 5 words, check indices.
         for (int i = 0; i < 5; ++i) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(wordStarts[i], mTestData.getTraverseFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getTraverseToIndex());
-            Assert.assertEquals(30, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getSelectionToIndex());
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_WORD,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ wordStarts[i],
+                    /* expectedTraverseTo= */ wordEnds[i],
+                    /* expectedSelectionFrom= */ 0,
+                    /* expectedSelectionTo= */ wordEnds[i]);
         }
 
-        // Turn selection mode off and traverse to beginning so we can select forwards
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
-        for (int i = 4; i >= 0; i--) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-        }
-
-        // Turn selection mode on
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, true);
-
-        // Simulate swiping right (forward) (adds to selection)
-        for (int i = 0; i < 5; ++i) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(wordStarts[i], mTestData.getTraverseFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getTraverseToIndex());
-            Assert.assertEquals(0, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getSelectionToIndex());
-        }
-
-        // Simulate swiping left (backward) (removes from selections)
+        // Simulate swiping left (backward, removes selection) through all 5 words, check indices.
         for (int i = 4; i >= 0; --i) {
-            performTextActionOnUiThread(
-                    editTextVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_WORD,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ wordStarts[i],
+                    /* expectedTraverseTo= */ wordEnds[i],
+                    /* expectedSelectionFrom= */ 0,
+                    /* expectedSelectionTo= */ wordStarts[i]);
+        }
 
-            Assert.assertEquals(wordStarts[i], mTestData.getTraverseFromIndex());
-            Assert.assertEquals(wordEnds[i], mTestData.getTraverseToIndex());
-            Assert.assertEquals(0, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(wordStarts[i], mTestData.getSelectionToIndex());
+        // Turn selection mode off and traverse to the end so we can select backwards.
+        for (int i = 0; i < 5; ++i) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_WORD,
+                    /* extendSelection= */ false,
+                    /* expectedTraverseFrom= */ wordStarts[i],
+                    /* expectedTraverseTo= */ wordEnds[i],
+                    /* expectedSelectionFrom= */ wordEnds[i],
+                    /* expectedSelectionTo= */ wordEnds[i]);
+        }
+
+        // Simulate swiping left (backward) (adds to selection).
+        for (int i = 4; i >= 0; --i) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_WORD,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ wordStarts[i],
+                    /* expectedTraverseTo= */ wordEnds[i],
+                    /* expectedSelectionFrom= */ 30,
+                    /* expectedSelectionTo= */ wordStarts[i]);
+        }
+
+        // Simulate swiping right (forward) (removes from selections).
+        for (int i = 0; i < 5; ++i) {
+            moveAtGranularityAndAssertBounds(
+                    editTextVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_WORD,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ wordStarts[i],
+                    /* expectedTraverseTo= */ wordEnds[i],
+                    /* expectedSelectionFrom= */ 30,
+                    /* expectedSelectionTo= */ wordEnds[i]);
         }
     }
 
@@ -1623,84 +3008,87 @@ public class WebContentsAccessibilityTest {
         // seem to flake when the page has not fully loaded before testing begins.
         mActivityTestRule.sendEndOfTestSignal();
 
-        // Set granularity to CHARACTER, with selection TRUE
-        Bundle args = new Bundle();
-        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, true);
-
         // Simulate swiping right (forward) (adds to selection)
         for (int i = 0; i < 7; i++) {
-            performTextActionOnUiThread(
-                    contentEditableVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(i, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getTraverseToIndex());
-            Assert.assertEquals(0, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getSelectionToIndex());
+            moveAtGranularityAndAssertBounds(
+                    contentEditableVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i,
+                    /* expectedTraverseTo= */ i + 1,
+                    /* expectedSelectionFrom= */ 0,
+                    /* expectedSelectionTo= */ i + 1);
         }
 
         // Simulate swiping left (backward) (removes from selections)
         for (int i = 7; i > 0; i--) {
-            performTextActionOnUiThread(
-                    contentEditableVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(i - 1, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i, mTestData.getTraverseToIndex());
-            Assert.assertEquals(0, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i - 1, mTestData.getSelectionToIndex());
+            moveAtGranularityAndAssertBounds(
+                    contentEditableVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i - 1,
+                    /* expectedTraverseTo= */ i,
+                    /* expectedSelectionFrom= */ 0,
+                    /* expectedSelectionTo= */ i - 1);
         }
 
         // Turn selection mode off and traverse to end so we can select backwards
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
-        for (int i = 7; i > 0; i--) {
-            performTextActionOnUiThread(
-                    contentEditableVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
+        for (int i = 0; i < 7; i++) {
+            moveAtGranularityAndAssertBounds(
+                    contentEditableVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ false,
+                    /* expectedTraverseFrom= */ i,
+                    /* expectedTraverseTo= */ i + 1,
+                    /* expectedSelectionFrom= */ i + 1,
+                    /* expectedSelectionTo= */ i + 1);
         }
-
-        // Turn selection mode on
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, true);
 
         // Simulate swiping left (backward) (adds to selections)
         for (int i = 7; i > 0; i--) {
-            performTextActionOnUiThread(
-                    contentEditableVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(i - 1, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i, mTestData.getTraverseToIndex());
-            Assert.assertEquals(7, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i - 1, mTestData.getSelectionToIndex());
+            moveAtGranularityAndAssertBounds(
+                    contentEditableVirtualViewId,
+                    ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i - 1,
+                    /* expectedTraverseTo= */ i,
+                    /* expectedSelectionFrom= */ 7,
+                    /* expectedSelectionTo= */ i - 1);
         }
 
         // Simulate swiping right (forward) (removes from selection)
         for (int i = 0; i < 7; i++) {
-            performTextActionOnUiThread(
-                    contentEditableVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
-
-            Assert.assertEquals(i, mTestData.getTraverseFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getTraverseToIndex());
-            Assert.assertEquals(7, mTestData.getSelectionFromIndex());
-            Assert.assertEquals(i + 1, mTestData.getSelectionToIndex());
+            moveAtGranularityAndAssertBounds(
+                    contentEditableVirtualViewId,
+                    ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                    MOVEMENT_GRANULARITY_CHARACTER,
+                    /* extendSelection= */ true,
+                    /* expectedTraverseFrom= */ i,
+                    /* expectedTraverseTo= */ i + 1,
+                    /* expectedSelectionFrom= */ 7,
+                    /* expectedSelectionTo= */ i + 1);
         }
     }
 
     /**
-     * Ensures paragraph navigation actions correctly navigate to the next paragraph and stop at
-     * the last paragraph.
+     * Ensures paragraph navigation actions correctly navigate to the next paragraph and stop at the
+     * last paragraph.
      */
     @Test
     @SmallTest
     public void testEvent_paragraphGranularity() throws Throwable {
         setupTestWithHTML(
-                "<p>Paragraph 1</p>"
-                        + "<p>Paragraph 2</p>"
-                        + "<p>Paragraph 3</p>"
-                        + "<p>Paragraph 4</p>"
-                        + "<p>Paragraph 5</p>");
-
-        // Set granularity to PARAGRAPH
-        Bundle args = new Bundle();
-        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_PARAGRAPH);
-        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
+                """
+                <p>Paragraph 1</p>
+                <p>Paragraph 2</p>
+                <p>Paragraph 3</p>
+                <p>Paragraph 4</p>
+                <p>Paragraph 5</p>
+                """);
 
         int[] paragraphs = new int[5];
         for (int i = 0; i < 5; i++) {
@@ -1709,21 +3097,104 @@ public class WebContentsAccessibilityTest {
 
         // Simulate swiping forward
         for (int i = 0; i < 4; i++) {
-            mTestData.setReceivedAccessibilityFocusEvent(false);
-            // Perform our text selection/traversal action.
-            performActionOnUiThread(paragraphs[i], ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
-
-            // Poll until accessibility focus has changed
-            CriteriaHelper.pollUiThread(
-                    () -> {
-                        return mTestData.hasReceivedAccessibilityFocusEvent();
-                    });
+            navigateAtParagraphGranularityAndWaitForFocus(
+                    paragraphs[i], ACTION_NEXT_AT_MOVEMENT_GRANULARITY);
         }
 
         // Ensure the last paragraph has accessibility focus
         AccessibilityNodeInfoCompat lastParagraphNodeInfo =
                 createAccessibilityNodeInfo(paragraphs[4]);
         Assert.assertTrue(lastParagraphNodeInfo.isAccessibilityFocused());
+    }
+
+    /**
+     * Tests paragraph navigation when HTML contains div wrappers around controls (like buttons).
+     * Regression test for b/544096062. Paragraph navigation should skip unlabelled generic
+     * container divs and navigate directly to actual paragraphs / headings.
+     */
+    @Test
+    @SmallTest
+    public void testEvent_paragraphGranularity_buttonsInDivContainers() throws Throwable {
+        setupTestWithHTML(
+                """
+                <h2>Buttons</h2>
+                <div>
+                  <button id="button">Button</button>
+                </div>
+                <div>
+                  <input id="submit" type="submit" value="Submit button">
+                </div>
+                <h2>Editable text</h2>
+                """);
+
+        int heading1Vvid = waitForNodeMatching(sTextMatcher, "Buttons");
+        int heading2Vvid = waitForNodeMatching(sTextMatcher, "Editable text");
+
+        // Perform paragraph navigation starting from "Buttons" heading.
+        navigateAtParagraphGranularityAndWaitForFocus(
+                heading1Vvid, ACTION_NEXT_AT_MOVEMENT_GRANULARITY);
+
+        // Accessibility focus should move to "Editable text" (or next paragraph), NOT an unlabelled
+        // wrapper div.
+        AccessibilityNodeInfoCompat heading2NodeInfo = createAccessibilityNodeInfo(heading2Vvid);
+        Assert.assertTrue(heading2NodeInfo.isAccessibilityFocused());
+    }
+
+    /** Tests initializeMovementAtGranularityOnSetAccessibilityFocus with selection offset types. */
+    @Test
+    @SmallTest
+    public void testEvent_initializeMovementAtGranularity_withExtendedSelectionOffsetTypes()
+            throws Throwable {
+        // Build a simple web page with a focused container node containing children.
+        setupTestWithHTML(
+                """
+                <p id="text">Some text</p>
+                <img id="image" src="pipe.jpg" alt="pipe" />
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int textVvId = waitForNodeMatching(sViewIdResourceNameMatcher, "text");
+        int imageVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "image");
+
+        // 1. Set extended selection on the text node.
+        setAndAssertExtendedSelection(
+                rootVvid, textVvId, 1, OFFSET_TYPE_TEXT, textVvId, 3, OFFSET_TYPE_TEXT);
+
+        // Perform focus action to trigger initializeMovementAtGranularityOnSetAccessibilityFocus.
+        performActionOnUiThread(textVvId, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        // Swipe forward. Since selection was on the text node, start index should be initialized to
+        // 3.
+        moveAtGranularityAndAssertBounds(
+                textVvId,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ false,
+                /* expectedTraverseFrom= */ 3,
+                /* expectedTraverseTo= */ 4);
+
+        // Focus away to clean up.
+        performActionOnUiThread(rootVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        // 2. Set selection on the image node with child offset types.
+        setAndAssertExtendedSelection(
+                rootVvid, rootVvid, 1, OFFSET_TYPE_CHILD, rootVvid, 2, OFFSET_TYPE_CHILD);
+
+        // Focus on the text node.
+        performActionOnUiThread(textVvId, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        // Clear previous event stats.
+        mTestData.setReceivedTraversalEvent(false);
+
+        // Swipe forward on the text node. Since the selection focus node was the image node,
+        // it shouldn't initialize the granularity index (which remains -1).
+        moveAtGranularityAndAssertBounds(
+                textVvId,
+                ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
+                MOVEMENT_GRANULARITY_CHARACTER,
+                /* extendSelection= */ false,
+                /* expectedTraverseFrom= */ 0,
+                /* expectedTraverseTo= */ 1);
     }
 
     // ------------------ Tests of AccessibilityNodeInfo objects ------------------ //
@@ -1748,10 +3219,8 @@ public class WebContentsAccessibilityTest {
 
         // Perform a series of slider increments and check results.
         for (int i = 1; i <= 10; i++) {
-            // Increment our slider using action, and poll until we receive the scroll event.
-            performActionOnUiThread(inputNodeVirtualViewId, ACTION_SCROLL_FORWARD, new Bundle());
-            CriteriaHelper.pollUiThread(
-                    () -> mTestData.hasReceivedEvent(), INPUT_RANGE_EVENT_ERROR);
+            // Increment our slider using action, and poll until we receive the event.
+            scrollRangeAndWaitForEvent(inputNodeVirtualViewId, ACTION_SCROLL_FORWARD);
 
             // Refresh our node info to get the latest RangeInfo child object.
             mNodeInfo = createAccessibilityNodeInfo(inputNodeVirtualViewId);
@@ -1759,20 +3228,15 @@ public class WebContentsAccessibilityTest {
             // Confirm slider values.
             Assert.assertEquals(
                     INPUT_RANGE_VALUE_MISMATCH,
-                    20 + (2 * i),
+                    20 + i,
                     mNodeInfo.getRangeInfo().getCurrent(),
                     0.001);
-
-            // Reset polling value for next test
-            mTestData.setReceivedEvent(false);
         }
 
         // Perform a series of slider decrements and check results.
         for (int i = 1; i <= 20; i++) {
-            // Decrement our slider using action, and poll until we receive the scroll event.
-            performActionOnUiThread(inputNodeVirtualViewId, ACTION_SCROLL_BACKWARD, new Bundle());
-            CriteriaHelper.pollUiThread(
-                    () -> mTestData.hasReceivedEvent(), INPUT_RANGE_EVENT_ERROR);
+            // Decrement our slider using action, and poll until we receive the event.
+            scrollRangeAndWaitForEvent(inputNodeVirtualViewId, ACTION_SCROLL_BACKWARD);
 
             // Refresh our node info to get the latest RangeInfo child object.
             mNodeInfo = createAccessibilityNodeInfo(inputNodeVirtualViewId);
@@ -1780,12 +3244,9 @@ public class WebContentsAccessibilityTest {
             // Confirm slider values.
             Assert.assertEquals(
                     INPUT_RANGE_VALUE_MISMATCH,
-                    40 - (2 * i),
+                    30 - i,
                     mNodeInfo.getRangeInfo().getCurrent(),
                     0.001);
-
-            // Reset polling value for next test
-            mTestData.setReceivedEvent(false);
         }
     }
 
@@ -1794,6 +3255,7 @@ public class WebContentsAccessibilityTest {
      */
     @Test
     @SmallTest
+    @DisabledTest(message = "https://crbug.com/584777695")
     public void testNodeInfo_inputTypeRangeSmall() throws Throwable {
         // Create a basic input range, and find the associated |AccessibilityNodeInfo| object.
         setupTestWithHTML("<input type='range' min='0' max='10' value='0'>");
@@ -1807,41 +3269,21 @@ public class WebContentsAccessibilityTest {
 
         // Perform a series of slider increments and check results.
         for (int i = 1; i <= 10; i++) {
-            // Increment our slider using action, and poll until we receive the scroll event.
-            performActionOnUiThread(inputNodeVirtualViewId, ACTION_SCROLL_FORWARD, new Bundle());
-            CriteriaHelper.pollUiThread(
-                    () -> mTestData.hasReceivedEvent(), INPUT_RANGE_EVENT_ERROR);
-
-            // Refresh our node info to get the latest RangeInfo child object.
+            scrollRangeAndWaitForEvent(inputNodeVirtualViewId, ACTION_SCROLL_FORWARD);
             mNodeInfo = createAccessibilityNodeInfo(inputNodeVirtualViewId);
-
-            // Confirm slider values.
             Assert.assertEquals(
                     INPUT_RANGE_VALUE_MISMATCH, i, mNodeInfo.getRangeInfo().getCurrent(), 0.001);
-
-            // Reset polling value for next test
-            mTestData.setReceivedEvent(false);
         }
 
         // Perform a series of slider decrements and check results.
         for (int i = 1; i <= 10; i++) {
-            // Decrement our slider using action, and poll until we receive the scroll event.
-            performActionOnUiThread(inputNodeVirtualViewId, ACTION_SCROLL_BACKWARD, new Bundle());
-            CriteriaHelper.pollUiThread(
-                    () -> mTestData.hasReceivedEvent(), INPUT_RANGE_EVENT_ERROR);
-
-            // Refresh our node info to get the latest RangeInfo child object.
+            scrollRangeAndWaitForEvent(inputNodeVirtualViewId, ACTION_SCROLL_BACKWARD);
             mNodeInfo = createAccessibilityNodeInfo(inputNodeVirtualViewId);
-
-            // Confirm slider values.
             Assert.assertEquals(
                     INPUT_RANGE_VALUE_MISMATCH,
                     10 - i,
                     mNodeInfo.getRangeInfo().getCurrent(),
                     0.001);
-
-            // Reset polling value for next test
-            mTestData.setReceivedEvent(false);
         }
     }
 
@@ -1850,7 +3292,7 @@ public class WebContentsAccessibilityTest {
     @SmallTest
     public void testNodeInfo_inputTypeRange_withRequiredMin() throws Throwable {
         // Create a basic input range, and find the associated |AccessibilityNodeInfo| object.
-        setupTestWithHTML("<input type='range' min='0' max='1000' step='1'>");
+        setupTestWithHTML("<input type='range' min='0' max='1000' step='50'>");
 
         // Find the input range and assert we have the correct node.
         int inputNodeVirtualViewId = waitForNodeMatching(sRangeInfoMatcher, "");
@@ -1861,44 +3303,24 @@ public class WebContentsAccessibilityTest {
 
         // Perform a series of slider increments and check results.
         for (int i = 1; i <= 10; i++) {
-            // Increment our slider using action, and poll until we receive the scroll event.
-            performActionOnUiThread(inputNodeVirtualViewId, ACTION_SCROLL_FORWARD, new Bundle());
-            CriteriaHelper.pollUiThread(
-                    () -> mTestData.hasReceivedEvent(), INPUT_RANGE_EVENT_ERROR);
-
-            // Refresh our node info to get the latest RangeInfo child object.
+            scrollRangeAndWaitForEvent(inputNodeVirtualViewId, ACTION_SCROLL_FORWARD);
             mNodeInfo = createAccessibilityNodeInfo(inputNodeVirtualViewId);
-
-            // Confirm slider values.
             Assert.assertEquals(
                     INPUT_RANGE_VALUE_MISMATCH,
                     500 + (50 * i),
                     mNodeInfo.getRangeInfo().getCurrent(),
                     0.001);
-
-            // Reset polling value for next test
-            mTestData.setReceivedEvent(false);
         }
 
         // Perform a series of slider decrements and check results.
         for (int i = 1; i <= 20; i++) {
-            // Decrement our slider using action, and poll until we receive the scroll event.
-            performActionOnUiThread(inputNodeVirtualViewId, ACTION_SCROLL_BACKWARD, new Bundle());
-            CriteriaHelper.pollUiThread(
-                    () -> mTestData.hasReceivedEvent(), INPUT_RANGE_EVENT_ERROR);
-
-            // Refresh our node info to get the latest RangeInfo child object.
+            scrollRangeAndWaitForEvent(inputNodeVirtualViewId, ACTION_SCROLL_BACKWARD);
             mNodeInfo = createAccessibilityNodeInfo(inputNodeVirtualViewId);
-
-            // Confirm slider values.
             Assert.assertEquals(
                     INPUT_RANGE_VALUE_MISMATCH,
                     1000 - (50 * i),
                     mNodeInfo.getRangeInfo().getCurrent(),
                     0.001);
-
-            // Reset polling value for next test
-            mTestData.setReceivedEvent(false);
         }
     }
 
@@ -1908,6 +3330,7 @@ public class WebContentsAccessibilityTest {
      */
     @Test
     @SmallTest
+    @DisabledTest(message = "crbug.com/521495846")
     public void testNodeInfo_spellingError() throws Throwable {
         setupTestWithHTML("<input type='text' value='one wordd has an error'>");
 
@@ -2203,9 +3626,12 @@ public class WebContentsAccessibilityTest {
     public void testNodeInfo_extraDataAdded_imageData() {
         // Setup test page with example image (20px red square).
         setupTestWithHTML(
-                "<img id='id1' src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEU"
-                        + "gAAABQAAAAUCAIAAAAC64paAAAAGElEQVR4AWOsZiAfDLDmUc2jmk"
-                        + "c1j2oGADloCbFEqE6LAAAAAElFTkSuQmCC\"/>");
+                """
+                <img
+                  id="id1"
+                  src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAGElEQVR4AWOsZiAfDLDmUc2jmkc1j2oGADloCbFEqE6LAAAAAElFTkSuQmCC"
+                />
+                """);
 
         // Find the image node.
         int imageViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
@@ -2353,20 +3779,37 @@ public class WebContentsAccessibilityTest {
                 },
                 NODE_TIMEOUT_ERROR);
 
-        // Focus the scroll container.
-        focusNode(vvIdDiv);
+        // Find the root WebView node.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
 
-        // Send a scroll event so some elements will be offscreen and poll for results.
-        performActionOnUiThread(
-                vvIdDiv,
-                ACTION_PAGE_UP,
-                null,
+        // Request accessibility focus on the root WebView node directly to prevent auto-focus
+        // scrollback loops.
+        performActionOnUiThread(rootVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+        CriteriaHelper.pollUiThreadLongTimeout(
+                "Timed out waiting for root WebView to acquire accessibility focus.",
                 () -> {
-                    return createAccessibilityNodeInfo(vvIdDiv).getExtras() != null
-                            && createAccessibilityNodeInfo(vvIdDiv)
-                                            .getExtras()
-                                            .getInt(EXTRAS_KEY_UNCLIPPED_TOP, 1)
-                                    < 0;
+                    Criteria.checkThat(
+                            createAccessibilityNodeInfo(rootVvid).isAccessibilityFocused(),
+                            Matchers.is(true));
+                });
+
+        // Send scroll down events on the root WebView so the container moves offscreen at the top.
+        // We perform two page downs to ensure it scrolls past the container's initial top offset
+        // even on high-density emulators with small CSS viewports.
+        performActionOnUiThread(rootVvid, ACTION_PAGE_DOWN, null);
+        CriteriaHelper.pollUiThread(
+                () -> mActivityTestRule.mWcax.getScrollYForTesting() > 0f,
+                "Timed out waiting for first page scroll to complete.");
+
+        performActionOnUiThread(rootVvid, ACTION_PAGE_DOWN, null);
+        CriteriaHelper.pollUiThreadLongTimeout(
+                "Timed out waiting for container to scroll offscreen.",
+                () -> {
+                    AccessibilityNodeInfoCompat info = createAccessibilityNodeInfo(vvIdDiv);
+                    Criteria.checkThat(
+                            info.getExtras() != null
+                                    && info.getExtras().getInt(EXTRAS_KEY_UNCLIPPED_TOP, 1) < 0,
+                            Matchers.is(true));
                 });
 
         // Signal end of test.
@@ -2386,19 +3829,20 @@ public class WebContentsAccessibilityTest {
     }
 
     /**
-     * Test |AccessibilityNodeInfo| object actions for node is specifically user scrollable,
-     * and not just programmatically scrollable.
+     * Test |AccessibilityNodeInfo| object actions for node is specifically user scrollable, and not
+     * just programmatically scrollable.
      */
     @Test
     @SmallTest
     public void testNodeInfo_Actions_OverflowHidden() throws Throwable {
         // Build a simple web page with a div and overflow:hidden
         setupTestWithHTML(
-                "<div role='group' title='1234' "
-                        + "style='overflow:hidden; width: 200px; height:50px'>\n"
-                        + "  <p>Example Paragraph 1</p>\n"
-                        + "  <p>Example Paragraph 2</p>\n"
-                        + "</div>");
+                """
+                <div role="group" title="1234" style="overflow: hidden; width: 200px; height: 50px">
+                  <p>Example Paragraph 1</p>
+                  <p>Example Paragraph 2</p>
+                </div>
+                """);
 
         // Define our root node and paragraph node IDs by looking for their text.
         int vvIdDiv = waitForNodeMatching(sTextMatcher, "1234");
@@ -2439,10 +3883,12 @@ public class WebContentsAccessibilityTest {
     public void testNodeInfo_Actions_OverflowScroll() throws Throwable {
         // Build a simple web page with a div and overflow:scroll
         setupTestWithHTML(
-                "<div id='div1' title='1234' style='overflow:scroll; width: 200px; height:50px'>\n"
-                        + "  <p id='p1' tabindex=0>Example Paragraph 1</p>\n"
-                        + "  <p id='p2' tabindex=0>Example Paragraph 2</p>\n"
-                        + "</div>");
+                """
+                <div id="div1" title="1234" style="overflow: scroll; width: 200px; height: 50px">
+                  <p id="p1" tabindex="0">Example Paragraph 1</p>
+                  <p id="p2" tabindex="0">Example Paragraph 2</p>
+                </div>
+                """);
 
         // Define our root node and paragraph node IDs by looking for their ids.
         int vvIdDiv = waitForNodeMatching(sViewIdResourceNameMatcher, "div1");
@@ -2491,37 +3937,37 @@ public class WebContentsAccessibilityTest {
         int vvIdText1 = waitForNodeMatching(sTextMatcher, "1");
         int vvIdText2 = waitForNodeMatching(sTextMatcher, "6");
         int vvIdText3 = waitForNodeMatching(sTextMatcher, "9");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvIdText1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvIdText2);
-        AccessibilityNodeInfoCompat mNodeInfo3 = createAccessibilityNodeInfo(vvIdText3);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo3);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvIdText1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvIdText2);
+        AccessibilityNodeInfoCompat nodeInfo3 = createAccessibilityNodeInfo(vvIdText3);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo3);
 
         // Signal end of test.
         mActivityTestRule.sendEndOfTestSignal();
 
         // Check visibility of each element, all text nodes should be visible.
-        Assert.assertTrue(VISIBLE_TO_USER_ERROR, mNodeInfo1.isVisibleToUser());
-        Assert.assertTrue(VISIBLE_TO_USER_ERROR, mNodeInfo2.isVisibleToUser());
-        Assert.assertTrue(VISIBLE_TO_USER_ERROR, mNodeInfo3.isVisibleToUser());
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, nodeInfo1.isVisibleToUser());
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, nodeInfo2.isVisibleToUser());
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, nodeInfo3.isVisibleToUser());
 
         // Check for offscreen Bundle extra, the second two texts should contain.
         Assert.assertFalse(
                 OFFSCREEN_BUNDLE_EXTRA_ERROR,
-                mNodeInfo1.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
+                nodeInfo1.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
         Assert.assertTrue(
                 OFFSCREEN_BUNDLE_EXTRA_ERROR,
-                mNodeInfo2.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
+                nodeInfo2.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
         Assert.assertTrue(
                 OFFSCREEN_BUNDLE_EXTRA_ERROR,
-                mNodeInfo2.getExtras().getBoolean(EXTRAS_KEY_OFFSCREEN));
+                nodeInfo2.getExtras().getBoolean(EXTRAS_KEY_OFFSCREEN));
         Assert.assertTrue(
                 OFFSCREEN_BUNDLE_EXTRA_ERROR,
-                mNodeInfo3.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
+                nodeInfo3.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
         Assert.assertTrue(
                 OFFSCREEN_BUNDLE_EXTRA_ERROR,
-                mNodeInfo3.getExtras().getBoolean(EXTRAS_KEY_OFFSCREEN));
+                nodeInfo3.getExtras().getBoolean(EXTRAS_KEY_OFFSCREEN));
     }
 
     /** Test that occluded views are not visible to accessibility. */
@@ -2530,10 +3976,16 @@ public class WebContentsAccessibilityTest {
     @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_HANDLE_OCCLUDING_VIEWS)
     public void testOcclusion() throws Throwable {
         setupTestWithHTML(
-                "<button id='button1' style='position:absolute; left:10px; top:10px; "
-                        + "width:100px; height:50px;'>Button 1</button>"
-                        + "<button id='button2' style='position:absolute; left:10px; top:70px; "
-                        + "width:100px; height:50px;'>Button 2</button>");
+                """
+                <button id="button1"
+                    style="position: absolute; left: 10px; top: 10px; width: 100px; height: 50px">
+                  Button 1
+                </button>
+                <button id="button2"
+                    style="position: absolute; left: 10px; top: 70px; width: 100px; height: 50px">
+                  Button 2
+                </button>
+                """);
 
         // Find the buttons.
         int button1VvId = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
@@ -2578,14 +4030,94 @@ public class WebContentsAccessibilityTest {
         Assert.assertTrue(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
     }
 
+    /** Test that handleHover does not fire events for occluded nodes. */
+    @Test
+    @SmallTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_HANDLE_OCCLUDING_VIEWS)
+    public void testHandleHover_occludedNode() throws Throwable {
+        setupTestWithHTML(
+                """
+                <button id="button1"
+                    style="position: absolute; left: 10px; top: 10px; width: 100px; height: 50px">
+                  Button 1
+                </button>
+                """);
+
+        int button1VvId = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
+        AccessibilityNodeInfoCompat button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, button1NodeInfo);
+
+        // Get bounds for button 1 to occlude it.
+        Rect button1Bounds = new Rect();
+        button1NodeInfo.getBoundsInScreen(button1Bounds);
+
+        int occluderViewId = 1;
+
+        // Set hover state to true so handleHover can process events.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.onHoverEventNoRenderer(
+                            android.view.MotionEvent.obtain(
+                                    0, 0, android.view.MotionEvent.ACTION_HOVER_ENTER, 0, 0, 0));
+                });
+
+        // Test hover when not occluded.
+        mTestData.setReceivedHoverEvent(false);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.handleHover(button1VvId);
+                });
+        CriteriaHelper.pollUiThread(() -> mTestData.hasReceivedHoverEvent());
+
+        // Clear events.
+        mTestData.setReceivedHoverEvent(false);
+
+        // Hover another node to clear mLastHoverId
+        int rootId = mActivityTestRule.mWcax.getRootIdForTesting();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.handleHover(rootId);
+                });
+        CriteriaHelper.pollUiThread(() -> mTestData.hasReceivedHoverEvent());
+        mTestData.setReceivedHoverEvent(false);
+
+        // Occlude button 1.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.setOccludingRect(button1Bounds, occluderViewId);
+                });
+
+        // Hover button 1 again.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.handleHover(button1VvId);
+                });
+
+        // We shouldn't receive any event.
+        // Check for a short time to verify no event was received.
+        long startTime = System.currentTimeMillis();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            "Hover event should not be received for an occluded node",
+                            mTestData.hasReceivedHoverEvent(),
+                            Matchers.is(false));
+                    return System.currentTimeMillis() - startTime >= 3000;
+                });
+    }
+
     /** Test that partially occluded views are handled correctly by accessibility. */
     @Test
     @SmallTest
     @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_HANDLE_OCCLUDING_VIEWS)
     public void testPartialOcclusion() throws Throwable {
         setupTestWithHTML(
-                "<button id='button1' style='position:absolute; left:10px; top:10px; "
-                        + "width:100px; height:50px;'>Button 1</button>");
+                """
+                <button id="button1"
+                    style="position: absolute; left: 10px; top: 10px; width: 100px; height: 50px">
+                  Button 1
+                </button>
+                """);
 
         int button1VvId = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
         AccessibilityNodeInfoCompat button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
@@ -2609,9 +4141,9 @@ public class WebContentsAccessibilityTest {
                             partialOcclusionRect, minorOccluderViewId);
                 });
 
-        // Button 1 should not be visible despite partial occlusion.
+        // Button 1 should still be visible.
         button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
-        Assert.assertFalse(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
 
         // Now occlude 80% of the button.
         Rect largeOcclusionRect = new Rect(button1Bounds);
@@ -2627,7 +4159,7 @@ public class WebContentsAccessibilityTest {
                             largeOcclusionRect, majorOccluderViewId);
                 });
 
-        // Button 1 should still be invisible.
+        // Button 1 should now be invisible.
         button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
         Assert.assertFalse(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
     }
@@ -2657,15 +4189,9 @@ public class WebContentsAccessibilityTest {
         Assert.assertFalse(performActionOnUiThread(vvid, ACTION_SET_TEXT, bundle));
 
         // Send a proper action and poll for update.
-        bundle.putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "new text");
-        Assert.assertTrue(
-                performActionOnUiThread(
-                        vvid,
-                        ACTION_SET_TEXT,
-                        bundle,
-                        () -> !createAccessibilityNodeInfo(vvid).getText().toString().isEmpty()));
+        Assert.assertTrue(setText(vvid, "new text"));
 
-        // Send of test signal and update node.
+        // Send end of test signal and update node.
         mActivityTestRule.sendEndOfTestSignal();
         mNodeInfo = createAccessibilityNodeInfo(vvid);
 
@@ -2692,26 +4218,1256 @@ public class WebContentsAccessibilityTest {
         Assert.assertFalse(performActionOnUiThread(vvidButton, ACTION_SET_SELECTION, null));
 
         // Send a proper action and poll for update.
-        Bundle bundle = new Bundle();
-        bundle.putInt(ACTION_ARGUMENT_SELECTION_START_INT, 2);
-        bundle.putInt(ACTION_ARGUMENT_SELECTION_END_INT, 5);
-        Assert.assertTrue(
-                performActionOnUiThread(
-                        vvid,
-                        ACTION_SET_SELECTION,
-                        bundle,
-                        () -> {
-                            return createAccessibilityNodeInfo(vvid).getTextSelectionStart() > 0
-                                    && createAccessibilityNodeInfo(vvid).getTextSelectionEnd() > 0;
-                        }));
+        Assert.assertTrue(setSelection(vvid, /* start= */ 2, /* end= */ 5));
 
-        // Send of test signal and update node.
+        // Send end of test signal and update node.
         mActivityTestRule.sendEndOfTestSignal();
         mNodeInfo = createAccessibilityNodeInfo(vvid);
 
         // Verify results.
         Assert.assertEquals(PERFORM_ACTION_ERROR, 2, mNodeInfo.getTextSelectionStart());
         Assert.assertEquals(PERFORM_ACTION_ERROR, 5, mNodeInfo.getTextSelectionEnd());
+    }
+
+    /** Test extended selection on non-editable text nodes. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_nonEditable() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="paragraph1">Paragraph1</p>
+                <p id="paragraph2">Paragraph2</p>
+                <p id="paragraph3">Paragraph3</p>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int paragraph1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph1");
+        int paragraph2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph2");
+        int paragraph3Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph3");
+
+        // Select all.
+        setAndAssertExtendedSelection(
+                rootVvid, paragraph1Vvid, 0, OFFSET_TYPE_TEXT, paragraph3Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // Some of the first two paragraphs.
+        setAndAssertExtendedSelection(
+                rootVvid, paragraph1Vvid, 1, OFFSET_TYPE_TEXT, paragraph2Vvid, 3, OFFSET_TYPE_TEXT);
+
+        // Reverse selection.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                paragraph3Vvid,
+                0,
+                OFFSET_TYPE_TEXT,
+                paragraph1Vvid,
+                10,
+                OFFSET_TYPE_TEXT);
+
+        // Invalid id, root.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        -1,
+                        paragraph1Vvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        paragraph1Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+
+        // Invalid id, selection start.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid, -1, 0, OFFSET_TYPE_TEXT, paragraph1Vvid, 1, OFFSET_TYPE_TEXT));
+
+        // Invalid id, selection end.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid, paragraph1Vvid, 0, OFFSET_TYPE_TEXT, -1, 1, OFFSET_TYPE_TEXT));
+    }
+
+    /** Test extended selection on empty text selectable node. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_emptyParagraph() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="empty_p" tabindex="0"></p>
+                <p id="paragraph">Hello</p>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int emptyPVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "empty_p");
+        int paragraphVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph");
+
+        AccessibilityNodeInfoCompat emptyPNode = createAccessibilityNodeInfo(emptyPVvid);
+        Assert.assertTrue(emptyPNode.isTextSelectable());
+
+        boolean result =
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        emptyPVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        paragraphVvid,
+                        2,
+                        OFFSET_TYPE_TEXT);
+        Assert.assertTrue(result);
+    }
+
+    /** Test extended selection on non-text-selectable nodes. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_nonTextSelectableNodes() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="paragraph">Paragraph</p>
+                <img id="image" src="pipe.jpg" alt="pipe" />
+                <button id="button1">Button</button>
+                <button id="button2" aria-label="Button">Button!</button>
+                <input id="button3" type="button" value="Click">
+                <input id="color" type="color" value="#00ff00">
+                <select id="collapsed_select">
+                  <option>Apple</option>
+                </select>
+                <select id="list_select" size="5">
+                  <option id="option1">Apple</option>
+                  <option>Orange</option>
+                  <option>Banana</option>
+                </select>
+                <video id="video" aria-label="Video"></video>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int paragraphVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph");
+        int imageVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "image");
+        int button1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
+        int button2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button2");
+        int button3Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button3");
+        int colorVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "color");
+        int collapsedSelectVvid =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "collapsed_select");
+        int listSelectVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "list_select");
+        int option1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "option1");
+        int videoVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "video");
+
+        // A) Text selection inside non-text-selectable nodes with text offsets is not possible.
+        // Image.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid, imageVvid, 0, OFFSET_TYPE_TEXT, imageVvid, 1, OFFSET_TYPE_TEXT));
+
+        // Buttons.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        button1Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT,
+                        button1Vvid,
+                        3,
+                        OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        button2Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT,
+                        button2Vvid,
+                        3,
+                        OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        button3Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT,
+                        button3Vvid,
+                        3,
+                        OFFSET_TYPE_TEXT));
+
+        // Color input.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid, colorVvid, 0, OFFSET_TYPE_TEXT, colorVvid, 3, OFFSET_TYPE_TEXT));
+
+        // Collapsed select and list select.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        collapsedSelectVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        collapsedSelectVvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        listSelectVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        listSelectVvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+
+        // Listbox options.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        option1Vvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        option1Vvid,
+                        3,
+                        OFFSET_TYPE_TEXT));
+
+        // Video.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid, videoVvid, 0, OFFSET_TYPE_TEXT, videoVvid, 3, OFFSET_TYPE_TEXT));
+
+        // B) Selection from the beginning of paragraph1 to the middle of non-text-selectable nodes
+        // with text offsets is not possible.
+        // Image.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        imageVvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+
+        // Buttons.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        button1Vvid,
+                        2,
+                        OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        button2Vvid,
+                        2,
+                        OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        button3Vvid,
+                        2,
+                        OFFSET_TYPE_TEXT));
+
+        // Color input.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        colorVvid,
+                        3,
+                        OFFSET_TYPE_TEXT));
+
+        // Collapsed select and list select.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        collapsedSelectVvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        listSelectVvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+
+        // Listbox options.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        option1Vvid,
+                        2,
+                        OFFSET_TYPE_TEXT));
+
+        // Video.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        paragraphVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        videoVvid,
+                        3,
+                        OFFSET_TYPE_TEXT));
+
+        // C) Verify that all direct non-text-selectable child nodes can be selected individually
+        // using child offsets.
+        int totalRootChildren = 9;
+        for (int i = 1; i < totalRootChildren; i++) {
+            Assert.assertTrue(
+                    mActivityTestRule.setSelectionOnUiThread(
+                            rootVvid,
+                            rootVvid,
+                            i,
+                            OFFSET_TYPE_CHILD,
+                            rootVvid,
+                            i + 1,
+                            OFFSET_TYPE_CHILD));
+        }
+    }
+
+    /**
+     * Test that attempting to set extended selection on an ignored node does not crash and safely
+     * returns false.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_ignoredNodes() throws Throwable {
+        setupTestWithHTML("<p id=\"target\">Selectable text</p>");
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int targetVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "target");
+
+        // Dynamically hide the element so it becomes ignored in the accessibility tree while
+        // retaining its unique virtual view ID.
+        mTestData.setTypeWindowContentChangedCount(0);
+        executeJS("document.getElementById('target').setAttribute('aria-hidden', 'true');");
+
+        // Wait for the window content changed event to ensure the browser has received
+        // and processed the accessibility update marking the node as ignored.
+        CriteriaHelper.pollUiThread(
+                () -> mTestData.getTypeWindowContentChangedCount() > 0,
+                "TYPE_WINDOW_CONTENT_CHANGED event not received before timeout.");
+
+        // Verify that setting extended selection on an ignored node safely returns false.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid,
+                        targetVvid,
+                        0,
+                        OFFSET_TYPE_TEXT,
+                        targetVvid,
+                        5,
+                        OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid, targetVvid, 0, OFFSET_TYPE_TEXT, rootVvid, 1, OFFSET_TYPE_CHILD));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid, rootVvid, 0, OFFSET_TYPE_CHILD, targetVvid, 0, OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid, rootVvid, 0, OFFSET_TYPE_CHILD, rootVvid, 1, OFFSET_TYPE_CHILD));
+    }
+
+    /** Test extended selection on editable node. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_simpleEditable() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="paragraph1">Paragraph1</p>
+                <input id='input1' type='text' value='EditableText'>
+                <input id='input2' type='text' value='EditableText'>
+                <p id="paragraph2">Paragraph2</p>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int paragraph1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph1");
+        int input1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "input1");
+        int input2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "input2");
+        int paragraph2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph2");
+
+        int input1Index = 1;
+        int input2Index = 2;
+
+        // Selection inside one editable with text offset.
+        setAndAssertExtendedSelection(
+                rootVvid, input1Vvid, 1, OFFSET_TYPE_TEXT, input1Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // Selection including some editables.
+        setAndAssertExtendedSelection(
+                rootVvid, paragraph1Vvid, 1, OFFSET_TYPE_TEXT, paragraph2Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // Selection from the beginning of one editable to the end of another.
+        // This is supported since the editables are fully selected, but because the node after the
+        // second editable is text-selectable, selection is done using text offsets.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                rootVvid,
+                input1Index,
+                OFFSET_TYPE_CHILD,
+                paragraph2Vvid,
+                0,
+                OFFSET_TYPE_TEXT);
+
+        // Selection from non-editable to the beginning of the editable.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                paragraph1Vvid,
+                1,
+                OFFSET_TYPE_TEXT,
+                rootVvid,
+                input1Index,
+                OFFSET_TYPE_CHILD);
+
+        // Selection from non-editable to the end of the editable.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                paragraph1Vvid,
+                1,
+                OFFSET_TYPE_TEXT,
+                rootVvid,
+                input2Index + 1,
+                OFFSET_TYPE_CHILD);
+
+        // Selection from the beginning of the editable to to a non-editable.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                rootVvid,
+                input1Index,
+                OFFSET_TYPE_CHILD,
+                paragraph2Vvid,
+                10,
+                OFFSET_TYPE_TEXT);
+
+        // Selection from inside one editable to inside another.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid,
+                        input1Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT,
+                        input2Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+
+        // Selection from inside one editable to a non-editable.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid,
+                        input1Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT,
+                        paragraph2Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+
+        // Selection from a non-editable to inside one editable.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid,
+                        paragraph1Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT,
+                        input2Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT));
+    }
+
+    /** Test that clearing extended selection clears the selection on the root node. */
+    @Test
+    @SmallTest
+    public void testPerformAction_clearExtendedSelection() throws Throwable {
+        setupTestWithHTML("<p id='p1'>Paragraph1</p>");
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int paragraph1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+
+        // Select.
+        setAndAssertExtendedSelection(
+                rootVvid, paragraph1Vvid, 1, OFFSET_TYPE_TEXT, paragraph1Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // Clear selection.
+        clearSelectionOnUiThreadAndWaitForSelectionEvent(rootVvid);
+
+        // Expected result: root#getSelection should be null
+        Object[] selection = getExtendedSelectionOnUiThread(rootVvid);
+        Assert.assertNull(selection);
+
+        // The previous calls invoke native C++ JNI methods directly and work on all Android
+        // versions. The following test cases exercise performAction(ACTION_SET_EXTENDED_SELECTION)
+        // and the underlying AccessibilityNodeInfo.Selection parcelable, which are only supported
+        // starting from Android 16.1 (BAKLAVA_1).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA
+                || Build.VERSION.SDK_INT_FULL < Build.VERSION_CODES_FULL.BAKLAVA_1) {
+            return;
+        }
+
+        // Select and clear with null arguments.
+        setAndAssertExtendedSelection(
+                rootVvid, paragraph1Vvid, 1, OFFSET_TYPE_TEXT, paragraph1Vvid, 5, OFFSET_TYPE_TEXT);
+        Assert.assertTrue(selectTextOnUiThreadAndWaitForSelectionEvent(rootVvid, null));
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+
+        // Select and clear with missing selection argument (empty bundle).
+        setAndAssertExtendedSelection(
+                rootVvid, paragraph1Vvid, 1, OFFSET_TYPE_TEXT, paragraph1Vvid, 5, OFFSET_TYPE_TEXT);
+        Assert.assertTrue(selectTextOnUiThreadAndWaitForSelectionEvent(rootVvid, new Bundle()));
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+
+        // Select without explicit offset types does not clear the selection and defaults to
+        // OFFSET_TYPE_TEXT.
+        Bundle defaultOffsetTypeArgs = new Bundle();
+        SelectionCompat selectionCompat =
+                new SelectionCompat(
+                        new SelectionPositionCompat(
+                                mActivityTestRule.getContainerView(), paragraph1Vvid, 1),
+                        new SelectionPositionCompat(
+                                mActivityTestRule.getContainerView(), paragraph1Vvid, 5));
+        defaultOffsetTypeArgs.putParcelable(
+                AccessibilityNodeInfoCompat.ACTION_ARGUMENT_SELECTION_PARCELABLE,
+                selectionCompat.unwrap());
+        Assert.assertTrue(
+                selectTextOnUiThreadAndWaitForSelectionEvent(rootVvid, defaultOffsetTypeArgs));
+        assertExtendedSelection(
+                rootVvid, paragraph1Vvid, 1, OFFSET_TYPE_TEXT, paragraph1Vvid, 5, OFFSET_TYPE_TEXT);
+    }
+
+    /** Test extended selection cross frames. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_crossFrame() throws Throwable {
+        setupTestWithHTML(
+                """
+                  <p id='p1'>Paragraph 1</p>
+                  <iframe id='f1' srcdoc="<p id='p2'>Paragraph 2</p>"></iframe>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Selection across frame boundaries.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid, p1Vvid, 1, OFFSET_TYPE_TEXT, p2Vvid, 5, OFFSET_TYPE_TEXT));
+    }
+
+    /** Test extended selection on contenteditable. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_contentEditable() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id='p1'>Paragraph 1</p>
+                <div id="contenteditable1" contenteditable>
+                  <p>Some Text</p>
+                  <img src="pipe.jpg" alt="pipe" />
+                </div>
+                <p id='p2'>Paragraph 2</p>
+                <div id="contenteditable2" contenteditable>
+                  <p>Some Text</p>
+                </div>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int contenteditable1Vvid =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "contenteditable1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+        int contenteditable2Vvid =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "contenteditable2");
+
+        int contenteditable1Index = 1;
+
+        // From the beginning of a contenteditable to somewhere inside it.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                contenteditable1Vvid,
+                0,
+                OFFSET_TYPE_TEXT,
+                contenteditable1Vvid,
+                5,
+                OFFSET_TYPE_TEXT);
+
+        // From outside a contenteditable to inside it.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid,
+                        p1Vvid,
+                        1,
+                        OFFSET_TYPE_TEXT,
+                        contenteditable1Vvid,
+                        5,
+                        OFFSET_TYPE_TEXT));
+
+        // From outside a contenteditable to the beginning of it.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                p1Vvid,
+                1,
+                OFFSET_TYPE_TEXT,
+                rootVvid,
+                contenteditable1Index,
+                OFFSET_TYPE_CHILD);
+
+        // From the end of a contenteditable to outside it.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                rootVvid,
+                contenteditable1Index + 1,
+                OFFSET_TYPE_CHILD,
+                p2Vvid,
+                5,
+                OFFSET_TYPE_TEXT);
+
+        // From inside one contenteditable to inside another.
+        Assert.assertEquals(
+                false,
+                selectTextOnUiThreadAndWaitForSelectionEvent(
+                        rootVvid,
+                        contenteditable1Vvid,
+                        5,
+                        OFFSET_TYPE_TEXT,
+                        contenteditable2Vvid,
+                        5,
+                        OFFSET_TYPE_TEXT));
+    }
+
+    /** Test extended selection on a multiline paragraph. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_multilineParagraph() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="paragraph">
+                  Text1
+                  <br>
+                  Text2
+                  <br>
+                  Text3
+                </p>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int paragraphVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph");
+
+        setAndAssertExtendedSelection(
+                rootVvid, paragraphVvid, 0, OFFSET_TYPE_TEXT, paragraphVvid, 4, OFFSET_TYPE_TEXT);
+
+        setAndAssertExtendedSelection(
+                rootVvid, paragraphVvid, 4, OFFSET_TYPE_TEXT, paragraphVvid, 14, OFFSET_TYPE_TEXT);
+    }
+
+    /** Test selection on a multiline content editable imitating Ctrl+A. */
+    @Test
+    @SmallTest
+    public void testPerformAction_selectAll_multilineContentEditable() throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="contenteditable" contenteditable>
+                  <div>test</div>
+                  <div><br></div>
+                  <div>tester</div>
+                  <div>testing</div>
+                </div>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int contenteditableVvid =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "contenteditable");
+
+        // Focus the content editable node.
+        focusNodeAndWaitForSelection(contenteditableVvid);
+
+        // Select all using WebContents.selectAll() to imitate Ctrl+A.
+        mTestData.setReceivedSelectionEvent(false);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> ((WebContentsImpl) mActivityTestRule.getWebContents()).selectAll());
+        CriteriaHelper.pollUiThread(
+                () -> mTestData.hasReceivedSelectionEvent(), TEXT_SELECTION_ERROR);
+
+        assertExtendedSelection(
+                rootVvid,
+                contenteditableVvid,
+                0,
+                OFFSET_TYPE_TEXT,
+                contenteditableVvid,
+                18,
+                OFFSET_TYPE_TEXT);
+
+        // Verify that the editable node itself reports the full selection.
+        AccessibilityNodeInfoCompat contentEditableNode =
+                createAccessibilityNodeInfo(contenteditableVvid);
+        Assert.assertEquals(
+                "The editable node must report the full text selection start.",
+                0,
+                contentEditableNode.getTextSelectionStart());
+        Assert.assertEquals(
+                "The editable node must report the full text selection end.",
+                18,
+                contentEditableNode.getTextSelectionEnd());
+    }
+
+    /** Test extended selection at the beginning and end of an anchor (e.g. image). */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_atBeginningAndEndOfAnchor()
+            throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="paragraph1">Paragraph1</p>
+                <img id="image" src="pipe.jpg" alt="" tabIndex="0" />
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int paragraph1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "paragraph1");
+        int imageVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "image");
+
+        int imageIndex = 1;
+
+        // Select before and after the image using root child offsets.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                rootVvid,
+                imageIndex,
+                OFFSET_TYPE_CHILD,
+                rootVvid,
+                imageIndex + 1,
+                OFFSET_TYPE_CHILD);
+    }
+
+    /** Test extended selection when inline text boxes. */
+    @Test
+    @LargeTest
+    public void testPerformAction_setExtendedSelection_inlineTextBoxes() throws Throwable {
+        setupTestWithHTML("<p>Line one<br /><br />Line two</p>");
+
+        // Find HTML nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int pVvid = waitForNodeMatching(sTextMatcher, "Line one\n\nLine two");
+
+        // To optimize memory and performance, inline text boxes (Role::kInlineTextBox) are loaded
+        // asynchronously only for the node that currently has accessibility focus.
+        focusNode(pVvid);
+
+        setAndAssertExtendedSelection(
+                rootVvid, pVvid, 0, OFFSET_TYPE_TEXT, pVvid, 8, OFFSET_TYPE_TEXT);
+    }
+
+    /** Test extended selection with a leaf node at the end of root to trigger at_end_of_anchor. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_atEndOfEmptyTextAnchor() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="paragraph1">Paragraph1</p>
+                <div id="empty" tabIndex="0"></div>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int emptyVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "empty");
+
+        // Select after the empty div using root child offsets.
+        // The empty div is text-selectable, but since it is empty, the selection is set using
+        // child offsets.
+        setAndAssertExtendedSelection(
+                rootVvid, rootVvid, 2, OFFSET_TYPE_CHILD, rootVvid, 2, OFFSET_TYPE_CHILD);
+    }
+
+    /** Test extended selection with a contentEditable and a non-text-selectable image. */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_editableWithImage() throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="editable" contenteditable>
+                  <img id="image" src="pipe.jpg" alt="" tabIndex="0" />
+                </div>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int editableVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "editable");
+        waitForNodeMatching(sViewIdResourceNameMatcher, "image");
+
+        // Select the image within the contentEditable.
+        setAndAssertExtendedSelection(
+                rootVvid, editableVvid, 0, OFFSET_TYPE_CHILD, editableVvid, 1, OFFSET_TYPE_CHILD);
+    }
+
+    /**
+     * Test setting extended selection using child offsets on an ancestor container when the
+     * targeted child is a non-leaf node (e.g., a link containing text) wrapped inside an
+     * intermediate ignored container (e.g., display: contents).
+     *
+     * <p>Structurally, when resolving unignored selection positions, Chrome descends into the child
+     * subtree. This test verifies that Android conversion bubbles the start boundary position
+     * upward through intermediate ignored containers back to the ancestor container, maintaining
+     * the position as a child offset at the ancestor level without losing precision or dropping
+     * into descendant text nodes.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_childOffsetAcrossIgnoredContainer()
+            throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="container">
+                  <span style="display: contents">
+                    <p id="paragraph1">Text before</p>
+                    <a id="link" href="#">Link text</a>
+                    <p id="paragraph2">Text after</p>
+                  </span>
+                </div>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int containerVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "container");
+        waitForNodeMatching(sViewIdResourceNameMatcher, "link");
+
+        int linkIndex = 1;
+
+        // Select the link using child offsets on the container.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                containerVvid,
+                linkIndex,
+                OFFSET_TYPE_CHILD,
+                containerVvid,
+                linkIndex + 1,
+                OFFSET_TYPE_CHILD);
+    }
+
+    /**
+     * Test setting extended selection using child offsets on an ancestor container when the
+     * targeted child is a non-text container (e.g., a div wrapping an image) inside an intermediate
+     * ignored container.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_nonTextContainerInIgnoredContainer()
+            throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="container">
+                  <span style="display: contents">
+                    <p id="paragraph1">Paragraph1</p>
+                    <div id="image_wrapper">
+                      <img id="image" src="pipe.jpg" alt="pipe" tabIndex="0" />
+                    </div>
+                    <p id="paragraph2">Paragraph2</p>
+                  </span>
+                </div>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int containerVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "container");
+        waitForNodeMatching(sViewIdResourceNameMatcher, "image");
+
+        int wrapperIndex = 1;
+
+        // Select the image wrapper using child offsets on the container.
+        setAndAssertExtendedSelection(
+                rootVvid,
+                containerVvid,
+                wrapperIndex,
+                OFFSET_TYPE_CHILD,
+                containerVvid,
+                wrapperIndex + 1,
+                OFFSET_TYPE_CHILD);
+    }
+
+    /**
+     * Test setting extended selection on an ancestor container to select a non-text container
+     * wrapping multiple non-text elements (e.g., images).
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_nonTextContainerWrappingImages()
+            throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="container">
+                  <img id="image1" src="pipe.jpg" alt="" tabIndex="0" />
+                  <img id="image2" src="pipe.jpg" alt="" tabIndex="0" />
+                </div>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        waitForNodeMatching(sViewIdResourceNameMatcher, "container");
+        waitForNodeMatching(sViewIdResourceNameMatcher, "image1");
+        waitForNodeMatching(sViewIdResourceNameMatcher, "image2");
+
+        int containerIndex = 0;
+
+        // Select the container using child offsets on the root (from 0 to 1, where 1 is after
+        // container).
+        setAndAssertExtendedSelection(
+                rootVvid,
+                rootVvid,
+                containerIndex,
+                OFFSET_TYPE_CHILD,
+                rootVvid,
+                containerIndex + 1,
+                OFFSET_TYPE_CHILD);
+    }
+
+    /**
+     * Test extended selection when an ignored tree position adjusts backward into a childless
+     * iframe root whose unignored parent within its own AXTree is null.
+     *
+     * <p>The adjusted position is in the tree of the subframe, and is moved back to the frame that
+     * owns the selection, where it is reported as a child offset after the subframe.
+     */
+    @Test
+    @SmallTest
+    public void testGetExtendedSelection_adjustedIntoChildlessSubframeRoot() throws Throwable {
+        setupTestWithHTML(
+                """
+                <iframe id='f' srcdoc='<script>document.documentElement.remove()</script>'></iframe>
+                <p id='p' aria-hidden='true'>Hello</p>
+                """);
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+
+        executeJSAndWaitForSelectionEvent(
+                "window.getSelection().collapse(document.getElementById('p'), 0);");
+
+        // The collapsed selection is reported as a child offset after the subframe, on the
+        // root of the frame that owns it.
+        assertExtendedSelection(
+                rootVvid, rootVvid, 1, OFFSET_TYPE_CHILD, rootVvid, 1, OFFSET_TYPE_CHILD);
+    }
+
+    /**
+     * Test setting and clearing the extended selection when both endpoints are inside the same
+     * subframe.
+     *
+     * <p>The actions are performed on the root of the main frame's tree, while the selection
+     * belongs to the subframe. The selection must still be applied, reported back, and cleared.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setAndClearExtendedSelection_withinSubframe() throws Throwable {
+        setupTestWithHTML(PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Selection fully contained in the subframe.
+        setAndAssertExtendedSelection(
+                rootVvid, p2Vvid, 1, OFFSET_TYPE_TEXT, p2Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // Clear the selection from the root of the main frame's tree.
+        clearAndAssertNoExtendedSelection(rootVvid);
+    }
+
+    /**
+     * Test that a selection that moves from a subframe to the root frame is reported on the root
+     * frame afterwards, and that the previous selection of the subframe is not reported once the
+     * selection is cleared.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_movingAcrossFrames() throws Throwable {
+        setupTestWithHTML(PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Selection in the subframe.
+        setAndAssertExtendedSelection(
+                rootVvid, p2Vvid, 1, OFFSET_TYPE_TEXT, p2Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // Selection moved to the root frame.
+        setAndAssertExtendedSelection(
+                rootVvid, p1Vvid, 1, OFFSET_TYPE_TEXT, p1Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // The subframe keeps its previous selection, which must not be reported once the
+        // selection of the root frame is cleared.
+        clearAndAssertNoExtendedSelection(rootVvid);
+    }
+
+    /**
+     * Test clearing the extended selection when the first content of the focused frame is a
+     * subframe.
+     *
+     * <p>The first leaf of the focused frame is in the tree of the subframe. The selection must
+     * still be cleared from the focused frame, both when the root frame and when the subframe owns
+     * the selection.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_clearExtendedSelection_subframeFirst() throws Throwable {
+        setupTestWithHTML(
+                """
+                  <iframe id='f1' srcdoc="<p id='p2'>Paragraph 2</p>"></iframe>
+                  <p id='p1'>Paragraph 1</p>
+                """);
+
+        // Find nodes. The content of the subframe is awaited, since the first leaf of the root
+        // frame is inside it.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Selection in the root frame, cleared from the root frame.
+        setAndAssertExtendedSelection(
+                rootVvid, p1Vvid, 1, OFFSET_TYPE_TEXT, p1Vvid, 5, OFFSET_TYPE_TEXT);
+        clearAndAssertNoExtendedSelection(rootVvid);
+
+        // Selection in the subframe, cleared from the subframe.
+        setAndAssertExtendedSelection(
+                rootVvid, p2Vvid, 1, OFFSET_TYPE_TEXT, p2Vvid, 5, OFFSET_TYPE_TEXT);
+        clearAndAssertNoExtendedSelection(rootVvid);
+    }
+
+    /** Test clearing the extended selection when no selection exists on the page. */
+    @Test
+    @SmallTest
+    public void testPerformAction_clearExtendedSelection_noSelection() throws Throwable {
+        setupTestWithHTML(PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+
+        // Clearing an empty selection succeeds without error.
+        Assert.assertTrue(mActivityTestRule.clearSelectionOnUiThread(rootVvid));
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+    }
+
+    /**
+     * Test that the selection of a subframe is not exposed while another frame is focused, and that
+     * it is exposed after the focus moves to the subframe, including in the node info of the root
+     * of the main frame's tree that was cached before the focus moved.
+     */
+    @Test
+    @SmallTest
+    public void testExtendedSelection_focusMovingToSubframeExposesItsSelection() throws Throwable {
+        setupTestWithHTML("<button id='b'>Button</button>" + PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "b");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Focus an element of the root frame other than its root. Otherwise the root would be the
+        // previously focused node when the focus moves to the subframe, and its node info would
+        // be invalidated as such, regardless of the frame change.
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        buttonVvid,
+                        ACTION_FOCUS,
+                        null,
+                        () -> createAccessibilityNodeInfo(buttonVvid).isFocused()));
+
+        // Select in the subframe while the root frame is focused, and don't wait for the
+        // selection to be exposed.
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                mActivityTestRule.getWebContents(),
+                """
+                const p2 = document.getElementById('f1').contentDocument.getElementById('p2');
+                p2.ownerDocument.getSelection().setBaseAndExtent(
+                    p2.firstChild, 1, p2.firstChild, 5);
+                """);
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+
+        // Pre-cache the root node info while focus is on the button in the main frame.
+        createAccessibilityNodeInfo(rootVvid);
+
+        // Move the focus to the subframe, and wait until its selection is exposed.
+        // TODO(crbug.com/481134054): Moving the focus to another frame should fire a selection
+        // changed event, since it changes the exposed selection.
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                mActivityTestRule.getWebContents(),
+                "document.getElementById('f1').contentWindow.focus();");
+        assertExtendedSelection(rootVvid, p2Vvid, 1, OFFSET_TYPE_TEXT, p2Vvid, 5, OFFSET_TYPE_TEXT);
+    }
+
+    /**
+     * Test that setting the extended selection is rejected when the action is performed on a node
+     * other than the root of the main frame's tree.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_rejectedOnNonMainFrameRoot()
+            throws Throwable {
+        setupTestWithHTML(PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+        int frameVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "f1");
+
+        // The selection of the page is only exposed on the root of the main frame's tree, so the
+        // action is only accepted on that node, whether the other node belongs to the root
+        // frame or to a subframe.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        p1Vvid, p1Vvid, 1, OFFSET_TYPE_TEXT, p1Vvid, 5, OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        p2Vvid, p2Vvid, 1, OFFSET_TYPE_TEXT, p2Vvid, 5, OFFSET_TYPE_TEXT));
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        frameVvid, p2Vvid, 1, OFFSET_TYPE_TEXT, p2Vvid, 5, OFFSET_TYPE_TEXT));
+
+        // No selection was applied.
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+    }
+
+    /**
+     * Test that setting the extended selection across frame boundaries from a subframe to the main
+     * frame is rejected.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_setExtendedSelection_crossFrame_subframeToMain()
+            throws Throwable {
+        setupTestWithHTML(PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Setting selection from subframe node p2 to main frame node p1 must be rejected.
+        Assert.assertFalse(
+                mActivityTestRule.setSelectionOnUiThread(
+                        rootVvid, p2Vvid, 1, OFFSET_TYPE_TEXT, p1Vvid, 5, OFFSET_TYPE_TEXT));
+        Assert.assertNull(getExtendedSelectionOnUiThread(rootVvid));
+    }
+
+    /**
+     * Test that clearing the extended selection is rejected when the action is performed on a node
+     * other than the root of the main frame's tree.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_clearExtendedSelection_rejectedOnNonMainFrameRoot()
+            throws Throwable {
+        setupTestWithHTML(PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+        int frameVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "f1");
+
+        setAndAssertExtendedSelection(
+                rootVvid, p1Vvid, 1, OFFSET_TYPE_TEXT, p1Vvid, 5, OFFSET_TYPE_TEXT);
+
+        // The action is rejected and the selection is left untouched.
+        Assert.assertFalse(mActivityTestRule.clearSelectionOnUiThread(p1Vvid));
+        Assert.assertFalse(mActivityTestRule.clearSelectionOnUiThread(p2Vvid));
+        Assert.assertFalse(mActivityTestRule.clearSelectionOnUiThread(frameVvid));
+        assertExtendedSelection(rootVvid, p1Vvid, 1, OFFSET_TYPE_TEXT, p1Vvid, 5, OFFSET_TYPE_TEXT);
+    }
+
+    /**
+     * Test that a selection endpoint that normalizes into a subframe is reported on the frame that
+     * owns the selection.
+     *
+     * <p>A selection never spans frames, but normalizing an endpoint to a leaf position can move it
+     * into a subframe. Such an endpoint has to be moved back to the frame that owns the selection,
+     * otherwise the reported selection is rejected when it is set back, since the endpoints of a
+     * selection cannot be in two frames.
+     */
+    @Test
+    @SmallTest
+    public void testExtendedSelection_endpointNormalizingIntoSubframe() throws Throwable {
+        setupTestWithHTML(PARAGRAPH_AND_SUBFRAME_HTML);
+
+        // Find nodes. The content of the subframe is awaited, since the anchor of the selection
+        // normalizes into it.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Select backwards, from just after the subframe to the start of the paragraph of the
+        // root frame. The anchor can be normalized into the text of the subframe, but is reported
+        // back unchanged on the root of the frame that owns the selection.
+        setAndAssertExtendedSelection(
+                rootVvid, rootVvid, 2, OFFSET_TYPE_CHILD, p1Vvid, 0, OFFSET_TYPE_TEXT);
+    }
+
+    /**
+     * Test that the node info of the root of the main frame's tree exposes a selection that is
+     * within a single text field of a subframe.
+     *
+     * <p>The selection changed event for such a selection is sent to the text field rather than to
+     * the root, while the selection is exposed on the root of the main frame's tree, so the node
+     * info of that root that was cached before must still be invalidated. The text field is in a
+     * subframe, since the content changed event that comes with any selection change is sent on the
+     * root of the frame that owns the selection, which would invalidate the node info of the root
+     * on its own if that frame were the main frame.
+     */
+    @Test
+    @SmallTest
+    public void testExtendedSelection_withinTextFieldInSubframeRefreshesRootNodeInfo()
+            throws Throwable {
+        setupTestWithHTML(
+                """
+                <iframe id='f1' srcdoc="<button id='b'>Button</button>
+                    <input id='input1' type='text' value='EditableText'>"></iframe>
+                """);
+
+        // Find nodes.
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "b");
+        int inputVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "input1");
+
+        // Focus an element of the subframe other than its root. This focuses the subframe, so
+        // that setting the selection does not move the focus to another frame, which would
+        // invalidate the node info of the root on its own. Setting the selection may still move
+        // the focus to the text field, which stays within the subframe and has no effect on the
+        // node info of the root of the main frame's tree.
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        buttonVvid,
+                        ACTION_FOCUS,
+                        null,
+                        () -> createAccessibilityNodeInfo(buttonVvid).isFocused()));
+
+        // Pre-cache the root node info while focus is on the subframe button.
+        createAccessibilityNodeInfo(rootVvid);
+
+        // A selection within the text field, whose event is sent to the text field.
+        setAndAssertExtendedSelection(
+                rootVvid, inputVvid, 1, OFFSET_TYPE_TEXT, inputVvid, 5, OFFSET_TYPE_TEXT);
     }
 
     /** Test that the performAction for ACTION_CUT works properly with accessibility. */
@@ -2732,28 +5488,10 @@ public class WebContentsAccessibilityTest {
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
 
         // Select a given portion of the text.
-        Bundle bundle = new Bundle();
-        bundle.putInt(ACTION_ARGUMENT_SELECTION_START_INT, 2);
-        bundle.putInt(ACTION_ARGUMENT_SELECTION_END_INT, 7);
-        Assert.assertTrue(
-                performActionOnUiThread(
-                        vvid,
-                        ACTION_SET_SELECTION,
-                        bundle,
-                        () -> {
-                            return createAccessibilityNodeInfo(vvid).getTextSelectionStart() > 0
-                                    && createAccessibilityNodeInfo(vvid).getTextSelectionEnd() > 0;
-                        }));
+        Assert.assertTrue(setSelection(vvid, /* start= */ 2, /* end= */ 7));
 
         // Perform the "cut" action, and poll for clipboard to be non-null.
-        ClipboardManager clipboardManager =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> {
-                            return (ClipboardManager)
-                                    mActivityTestRule
-                                            .getActivity()
-                                            .getSystemService(CLIPBOARD_SERVICE);
-                        });
+        ClipboardManager clipboardManager = getClipboardManager();
         Assert.assertTrue(
                 performActionOnUiThread(
                         vvid, ACTION_CUT, null, () -> clipboardManager.getPrimaryClip() != null));
@@ -2793,28 +5531,10 @@ public class WebContentsAccessibilityTest {
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
 
         // Select a given portion of the text.
-        Bundle bundle = new Bundle();
-        bundle.putInt(ACTION_ARGUMENT_SELECTION_START_INT, 2);
-        bundle.putInt(ACTION_ARGUMENT_SELECTION_END_INT, 7);
-        Assert.assertTrue(
-                performActionOnUiThread(
-                        vvid,
-                        ACTION_SET_SELECTION,
-                        bundle,
-                        () -> {
-                            return createAccessibilityNodeInfo(vvid).getTextSelectionStart() > 0
-                                    && createAccessibilityNodeInfo(vvid).getTextSelectionEnd() > 0;
-                        }));
+        Assert.assertTrue(setSelection(vvid, /* start= */ 2, /* end= */ 7));
 
         // Perform the "copy" action, and poll for clipboard to be non-null.
-        ClipboardManager clipboardManager =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> {
-                            return (ClipboardManager)
-                                    mActivityTestRule
-                                            .getActivity()
-                                            .getSystemService(CLIPBOARD_SERVICE);
-                        });
+        ClipboardManager clipboardManager = getClipboardManager();
         Assert.assertTrue(
                 performActionOnUiThread(
                         vvid, ACTION_COPY, null, () -> clipboardManager.getPrimaryClip() != null));
@@ -2850,13 +5570,9 @@ public class WebContentsAccessibilityTest {
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
 
         // Add some ClipData to the ClipboardManager to paste.
+        ClipboardManager clipboardManager = getClipboardManager();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ClipboardManager clipboardManager =
-                            (ClipboardManager)
-                                    mActivityTestRule
-                                            .getActivity()
-                                            .getSystemService(CLIPBOARD_SERVICE);
                     clipboardManager.setPrimaryClip(
                             ClipData.newPlainText("test text", "test text"));
                 });
@@ -2877,9 +5593,6 @@ public class WebContentsAccessibilityTest {
         mNodeInfo = createAccessibilityNodeInfo(vvid);
 
         // Verify text has not been removed from the clipboard.
-        ClipboardManager clipboardManager =
-                (ClipboardManager)
-                        mActivityTestRule.getActivity().getSystemService(CLIPBOARD_SERVICE);
         Assert.assertNotNull(PERFORM_ACTION_ERROR, clipboardManager.getPrimaryClip());
         Assert.assertEquals(
                 PERFORM_ACTION_ERROR, 1, clipboardManager.getPrimaryClip().getItemCount());
@@ -2892,7 +5605,7 @@ public class WebContentsAccessibilityTest {
         Assert.assertEquals(PERFORM_ACTION_ERROR, "test text", mNodeInfo.getText().toString());
     }
 
-    /** Test that the performAction for ACTION_SET_SELECTION works properly with accessibility. */
+    /** Test that the performAction for ACTION_SET_PROGRESS works properly with accessibility. */
     @Test
     @SmallTest
     public void testPerformAction_setProgress() throws Throwable {
@@ -2910,17 +5623,7 @@ public class WebContentsAccessibilityTest {
         Assert.assertFalse(performActionOnUiThread(vvid, ACTION_SET_PROGRESS, bundle));
 
         // Send a proper action and poll for update.
-        bundle.putFloat(ACTION_ARGUMENT_PROGRESS_VALUE, 20);
-        Assert.assertTrue(
-                performActionOnUiThread(
-                        vvid,
-                        ACTION_SET_PROGRESS,
-                        bundle,
-                        () -> {
-                            var current =
-                                    createAccessibilityNodeInfo(vvid).getRangeInfo().getCurrent();
-                            return Math.abs(current - 20) < 0.01;
-                        }));
+        setProgress(vvid, /* value= */ 20);
 
         // Update node.
         mNodeInfo = createAccessibilityNodeInfo(vvid);
@@ -2931,17 +5634,7 @@ public class WebContentsAccessibilityTest {
         Assert.assertEquals(PERFORM_ACTION_ERROR, 50, mNodeInfo.getRangeInfo().getMax(), 0.01);
 
         // Send action that exceeds max value to test clamping.
-        bundle.putFloat(ACTION_ARGUMENT_PROGRESS_VALUE, 55);
-        Assert.assertTrue(
-                performActionOnUiThread(
-                        vvid,
-                        ACTION_SET_PROGRESS,
-                        bundle,
-                        () -> {
-                            var current =
-                                    createAccessibilityNodeInfo(vvid).getRangeInfo().getCurrent();
-                            return Math.abs(current - 50) < 0.01;
-                        }));
+        setProgress(vvid, /* value= */ 55, /* expectedValue= */ 50);
 
         // Update node.
         mNodeInfo = createAccessibilityNodeInfo(vvid);
@@ -2952,17 +5645,7 @@ public class WebContentsAccessibilityTest {
         Assert.assertEquals(PERFORM_ACTION_ERROR, 50, mNodeInfo.getRangeInfo().getMax(), 0.01);
 
         // Send action that is less than minimum value to test clamping.
-        bundle.putFloat(ACTION_ARGUMENT_PROGRESS_VALUE, -5);
-        Assert.assertTrue(
-                performActionOnUiThread(
-                        vvid,
-                        ACTION_SET_PROGRESS,
-                        bundle,
-                        () -> {
-                            var current =
-                                    createAccessibilityNodeInfo(vvid).getRangeInfo().getCurrent();
-                            return Math.abs(current - 0) < 0.01;
-                        }));
+        setProgress(vvid, /* value= */ -5, /* expectedValue= */ 0);
 
         // Update node.
         mNodeInfo = createAccessibilityNodeInfo(vvid);
@@ -2973,7 +5656,83 @@ public class WebContentsAccessibilityTest {
         Assert.assertEquals(PERFORM_ACTION_ERROR, 50, mNodeInfo.getRangeInfo().getMax(), 0.01);
     }
 
-    /** Test that the performAction for ACTION_SET_SELECTION works properly with accessibility. */
+    /**
+     * Test that performAction for ACTION_EXPAND and ACTION_COLLAPSE on ARIA treeitems, especially
+     * when the item is also an anchor link.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_ariaExpandCollapseTreeItem() throws Throwable {
+        // Because AXObject::RequestExpandAction (in Blink) maps kExpand to ArrowRight and
+        // kCollapse to ArrowLeft for ARIA treeitems, we use an onkeydown listener to
+        // mock the response.
+        setupTestWithHTML(
+                """
+                <ul role='tree'>
+                  <li role='none'>
+                    <a id='node' role='treeitem' aria-expanded='false'
+                       href='#placeholder' onkeydown='expandLogic(event)'>
+                      Expandable Link
+                    </a>
+                  </li>
+                </ul>
+                <script>
+                  function expandLogic(e) {
+                    if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      e.target.setAttribute('aria-expanded', 'true');
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      e.target.setAttribute('aria-expanded', 'false');
+                    }
+                  }
+                </script>
+                """);
+
+        // Find the treeitem node.
+        int vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "node");
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        // Verify initial state is collapsed.
+        Assert.assertTrue(
+                "Node should initially have ACTION_EXPAND",
+                mNodeInfo.getActionList().contains(ACTION_EXPAND));
+        Assert.assertFalse(
+                "Node should NOT have ACTION_COLLAPSE",
+                mNodeInfo.getActionList().contains(ACTION_COLLAPSE));
+
+        // 1. Send ACTION_EXPAND and poll for the state to update.
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        vvid,
+                        ACTION_EXPAND,
+                        null,
+                        () ->
+                                createAccessibilityNodeInfo(vvid)
+                                        .getActionList()
+                                        .contains(ACTION_COLLAPSE)));
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo.getActionList().contains(ACTION_EXPAND));
+
+        // 2. Send ACTION_COLLAPSE and poll for the state to update.
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        vvid,
+                        ACTION_COLLAPSE,
+                        null,
+                        () ->
+                                createAccessibilityNodeInfo(vvid)
+                                        .getActionList()
+                                        .contains(ACTION_EXPAND)));
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertFalse(
+                PERFORM_ACTION_ERROR, mNodeInfo.getActionList().contains(ACTION_COLLAPSE));
+    }
+
+    /**
+     * Test that the performAction for ACTION_NEXT_HTML_ELEMENT works properly with accessibility.
+     */
     @Test
     @SmallTest
     public void testPerformAction_nextHtmlElement() throws Throwable {
@@ -2983,10 +5742,10 @@ public class WebContentsAccessibilityTest {
         // Find the relevant nodes.
         int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
         int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
 
         // Focus our first node.
         focusNode(vvid1);
@@ -3006,19 +5765,22 @@ public class WebContentsAccessibilityTest {
                         vvid1,
                         ACTION_NEXT_HTML_ELEMENT,
                         bundle,
-                        () -> createAccessibilityNodeInfo(vvid2).isAccessibilityFocused()));
+                        () -> isNodeAccessibilityFocused(vvid2)));
 
-        // Send of test signal and update node.
+        // Send end of test signal and update node.
         mActivityTestRule.sendEndOfTestSignal();
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
 
         // Verify results.
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo1.isAccessibilityFocused());
-        Assert.assertTrue(PERFORM_ACTION_ERROR, mNodeInfo2.isAccessibilityFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo1.isAccessibilityFocused());
+        Assert.assertTrue(PERFORM_ACTION_ERROR, nodeInfo2.isAccessibilityFocused());
     }
 
-    /** Test that the performAction for ACTION_SET_SELECTION works properly with accessibility. */
+    /**
+     * Test that the performAction for ACTION_PREVIOUS_HTML_ELEMENT works properly with
+     * accessibility.
+     */
     @Test
     @SmallTest
     public void testPerformAction_previousHtmlElement() throws Throwable {
@@ -3028,10 +5790,10 @@ public class WebContentsAccessibilityTest {
         // Find the relevant nodes.
         int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
         int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
 
         // Focus our second node.
         focusNode(vvid2);
@@ -3051,16 +5813,16 @@ public class WebContentsAccessibilityTest {
                         vvid2,
                         ACTION_PREVIOUS_HTML_ELEMENT,
                         bundle,
-                        () -> createAccessibilityNodeInfo(vvid1).isAccessibilityFocused()));
+                        () -> isNodeAccessibilityFocused(vvid1)));
 
-        // Send of test signal and update node.
+        // Send end of test signal and update node.
         mActivityTestRule.sendEndOfTestSignal();
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
 
         // Verify results.
-        Assert.assertTrue(PERFORM_ACTION_ERROR, mNodeInfo1.isAccessibilityFocused());
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo2.isAccessibilityFocused());
+        Assert.assertTrue(PERFORM_ACTION_ERROR, nodeInfo1.isAccessibilityFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo2.isAccessibilityFocused());
     }
 
     /**
@@ -3075,10 +5837,10 @@ public class WebContentsAccessibilityTest {
         // Find the relevant nodes.
         int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
         int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
 
         // Send an action and poll for update.
         Assert.assertTrue(
@@ -3086,18 +5848,18 @@ public class WebContentsAccessibilityTest {
                         vvid1,
                         ACTION_ACCESSIBILITY_FOCUS,
                         null,
-                        () -> createAccessibilityNodeInfo(vvid1).isAccessibilityFocused()));
+                        () -> isNodeAccessibilityFocused(vvid1)));
 
         // Update nodes and verify results.
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertTrue(PERFORM_ACTION_ERROR, mNodeInfo1.isAccessibilityFocused());
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo2.isAccessibilityFocused());
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertTrue(PERFORM_ACTION_ERROR, nodeInfo1.isAccessibilityFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo2.isAccessibilityFocused());
     }
 
     /**
-     * Test that the performAction for ACTION_CLEAR_ACCESSIBILITY_FOCUS works properly
-     * with accessibility.
+     * Test that the performAction for ACTION_CLEAR_ACCESSIBILITY_FOCUS works properly with
+     * accessibility.
      */
     @Test
     @SmallTest
@@ -3108,10 +5870,10 @@ public class WebContentsAccessibilityTest {
         // Find the relevant nodes.
         int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
         int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
 
         // Send an action and poll for update.
         Assert.assertTrue(
@@ -3119,13 +5881,13 @@ public class WebContentsAccessibilityTest {
                         vvid1,
                         ACTION_ACCESSIBILITY_FOCUS,
                         null,
-                        () -> createAccessibilityNodeInfo(vvid1).isAccessibilityFocused()));
+                        () -> isNodeAccessibilityFocused(vvid1)));
 
         // Update nodes and verify results.
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertTrue(PERFORM_ACTION_ERROR, mNodeInfo1.isAccessibilityFocused());
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo2.isAccessibilityFocused());
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertTrue(PERFORM_ACTION_ERROR, nodeInfo1.isAccessibilityFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo2.isAccessibilityFocused());
 
         // Clear accessibility focus from the node and verify.
         Assert.assertTrue(
@@ -3133,12 +5895,12 @@ public class WebContentsAccessibilityTest {
                         vvid1,
                         ACTION_CLEAR_ACCESSIBILITY_FOCUS,
                         null,
-                        () -> !createAccessibilityNodeInfo(vvid1).isAccessibilityFocused()));
+                        () -> !isNodeAccessibilityFocused(vvid1)));
 
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo1.isAccessibilityFocused());
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo2.isAccessibilityFocused());
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo1.isAccessibilityFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo2.isAccessibilityFocused());
     }
 
     /** Test that the performAction for ACTION_FOCUS works properly with accessibility. */
@@ -3151,10 +5913,10 @@ public class WebContentsAccessibilityTest {
         // Find the relevant nodes.
         int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
         int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
 
         // Send an action and poll for update.
         Assert.assertTrue(
@@ -3165,10 +5927,61 @@ public class WebContentsAccessibilityTest {
                         () -> createAccessibilityNodeInfo(vvid1).isFocused()));
 
         // Update nodes and verify results.
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertTrue(PERFORM_ACTION_ERROR, mNodeInfo1.isFocused());
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo2.isFocused());
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertTrue(PERFORM_ACTION_ERROR, nodeInfo1.isFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo2.isFocused());
+    }
+
+    /** Test that the findFocus method works properly with accessibility. */
+    @Test
+    @SmallTest
+    public void testFindFocus() throws Throwable {
+        // Build a simple web page with elements that can be focused.
+        setupTestWithHTML("<input type='text' id='id1'><input type='text' id='id2'>");
+
+        // Find the relevant nodes.
+        int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
+        int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
+
+        // Send an action to focus the first input using ACTION_ACCESSIBILITY_FOCUS
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        vvid1,
+                        ACTION_ACCESSIBILITY_FOCUS,
+                        null,
+                        () -> isNodeAccessibilityFocused(vvid1)));
+
+        // Use findFocus to get the accessibility focused node
+        AccessibilityNodeInfoCompat accessibilityFocusedNode =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () ->
+                                mActivityTestRule.mNodeProvider.findFocus(
+                                        AccessibilityNodeInfoCompat.FOCUS_ACCESSIBILITY));
+        Assert.assertNotNull(FOCUSING_ERROR, accessibilityFocusedNode);
+        Assert.assertEquals(
+                FOCUSING_ERROR, "id1", accessibilityFocusedNode.getViewIdResourceName());
+
+        // Send an action to focus the second input using ACTION_FOCUS
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        vvid2,
+                        ACTION_FOCUS,
+                        null,
+                        () -> createAccessibilityNodeInfo(vvid2).isFocused()));
+
+        // Use findFocus to get the input focused node
+        AccessibilityNodeInfoCompat inputFocusedNode =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () ->
+                                mActivityTestRule.mNodeProvider.findFocus(
+                                        AccessibilityNodeInfoCompat.FOCUS_INPUT));
+        Assert.assertNotNull(FOCUSING_ERROR, inputFocusedNode);
+        Assert.assertEquals(FOCUSING_ERROR, "id2", inputFocusedNode.getViewIdResourceName());
     }
 
     /** Test that the performAction for ACTION_CLEAR_FOCUS works properly with accessibility. */
@@ -3181,10 +5994,10 @@ public class WebContentsAccessibilityTest {
         // Find the relevant nodes.
         int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
         int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "id2");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
 
         // Send an action and poll for update.
         Assert.assertTrue(
@@ -3195,10 +6008,10 @@ public class WebContentsAccessibilityTest {
                         () -> createAccessibilityNodeInfo(vvid1).isFocused()));
 
         // Update nodes and verify results.
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertTrue(PERFORM_ACTION_ERROR, mNodeInfo1.isFocused());
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo2.isFocused());
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertTrue(PERFORM_ACTION_ERROR, nodeInfo1.isFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo2.isFocused());
 
         // Clear focus from the node and verify.
         Assert.assertTrue(
@@ -3208,10 +6021,27 @@ public class WebContentsAccessibilityTest {
                         null,
                         () -> !createAccessibilityNodeInfo(vvid1).isFocused()));
 
-        mNodeInfo1 = createAccessibilityNodeInfo(vvid1);
-        mNodeInfo2 = createAccessibilityNodeInfo(vvid2);
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo1.isFocused());
-        Assert.assertFalse(PERFORM_ACTION_ERROR, mNodeInfo2.isFocused());
+        nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo1.isFocused());
+        Assert.assertFalse(PERFORM_ACTION_ERROR, nodeInfo2.isFocused());
+    }
+
+    /** Test that the performAction for ACTION_LONG_CLICK works properly with accessibility. */
+    @Test
+    @SmallTest
+    public void testPerformAction_showContextMenu() throws Throwable {
+        setupTestWithHTML("<button id='btn'>Click Me</button>");
+
+        int btnId = waitForNodeMatching(sViewIdResourceNameMatcher, "btn");
+        mNodeInfo = createAccessibilityNodeInfo(btnId);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        // Send a proper action and verify it returns true.
+        Assert.assertTrue(performActionOnUiThread(btnId, ACTION_LONG_CLICK, null));
+
+        // Verify that invalid ID returns false.
+        Assert.assertFalse(performActionOnUiThread(-999, ACTION_LONG_CLICK, null));
     }
 
     /** Test that the performAction for ACTION_SHOW_ON_SCREEN works properly with accessibility. */
@@ -3256,6 +6086,449 @@ public class WebContentsAccessibilityTest {
         Assert.assertFalse(
                 OFFSCREEN_BUNDLE_EXTRA_ERROR,
                 mNodeInfo.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
+    }
+
+    /**
+     * Focuses {@code fromVirtualViewId}. Performs an action and checks that focus does not change.
+     *
+     * @param fromVirtualViewId The view to focus initially.
+     * @param action The {@link AccessibilityActionCompat} action to perform.
+     * @param htmlElementString The {@link
+     *     AccessibilityNodeInfo#ACTION_ARGUMENT_HTML_ELEMENT_STRING}.
+     */
+    private void assertAccessibilityFocusDoesNotMove(
+            int fromVirtualViewId,
+            AccessibilityNodeInfoCompat.AccessibilityActionCompat action,
+            String htmlElementString)
+            throws Throwable {
+        focusNode(fromVirtualViewId);
+
+        Bundle bundle = new Bundle();
+        bundle.putString(ACTION_ARGUMENT_HTML_ELEMENT_STRING, htmlElementString);
+        Assert.assertFalse(performActionOnUiThread(fromVirtualViewId, action, bundle));
+    }
+
+    /**
+     * Focuses {@code fromVirtualViewId}. Performs an action and checks that the expected view is
+     * focused.
+     *
+     * @param fromVirtualViewId The view to focus initially.
+     * @param action The {@link AccessibilityActionCompat} action to perform.
+     * @param htmlElementString The {@link
+     *     AccessibilityNodeInfo#ACTION_ARGUMENT_HTML_ELEMENT_STRING}.
+     * @param expectedNewFocusedVirtualViewId The view which is expected to gain focus.
+     */
+    private void assertAccessibilityFocusMoves(
+            int fromVirtualViewId,
+            AccessibilityNodeInfoCompat.AccessibilityActionCompat action,
+            String htmlElementString,
+            int expectedNewFocusedVirtualViewId)
+            throws Throwable {
+        focusNode(fromVirtualViewId);
+
+        Bundle bundle = new Bundle();
+        bundle.putString(ACTION_ARGUMENT_HTML_ELEMENT_STRING, htmlElementString);
+        Assert.assertTrue(
+                performActionOnUiThread(
+                        fromVirtualViewId,
+                        action,
+                        bundle,
+                        () -> isNodeAccessibilityFocused(expectedNewFocusedVirtualViewId)));
+    }
+
+    /**
+     * Focuses the first element in {@code expectedIdSequence}. Performs {@link
+     * AccessibilityActionCompat#ACTION_NEXT_HTML_ELEMENT} and checks that each of the subsequent
+     * elements in {@code expectedIdSequence} gets accessibility focus. Differs from {@link
+     * assertAccessibilityFocusMoves} in that it passes an empty {@link
+     * AccessibilityNodeInfo#ACTION_ARGUMENT_HTML_ELEMENT_STRING}.
+     */
+    private void assertNextMovesAccessibilityFocusInSequence(String[] expectedIdSequence)
+            throws Throwable {
+        Assert.assertTrue(expectedIdSequence.length > 1);
+
+        String fromId = expectedIdSequence[0];
+        int fromVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, fromId);
+        focusNode(fromVirtualViewId);
+
+        for (int i = 1; i < expectedIdSequence.length; ++i) {
+            fromId = expectedIdSequence[i - 1];
+            fromVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, fromId);
+            String expectedToId = expectedIdSequence[i];
+            int expectedToVirtualViewId =
+                    waitForNodeMatching(sViewIdResourceNameMatcher, expectedToId);
+            Bundle bundle = new Bundle();
+            bundle.putString(ACTION_ARGUMENT_HTML_ELEMENT_STRING, "");
+            String errorMsg =
+                    String.format(
+                            "Expected ACTION_NEXT_HTML_ELEMENT to move focus from %s to %s",
+                            fromId, expectedToId);
+
+            Assert.assertTrue(
+                    performActionOnUiThread(
+                            fromVirtualViewId,
+                            ACTION_NEXT_HTML_ELEMENT,
+                            bundle,
+                            () -> isNodeAccessibilityFocused(expectedToVirtualViewId),
+                            errorMsg));
+        }
+    }
+
+    /**
+     * Tests that TalkBack's Browse Mode table navigation (e.g., Ctrl + Alt + Arrows) correctly
+     * delegates focus to the interactive widget inside a gridcell. This ensures the inner link
+     * receives focus and can be activated, rather than focus getting trapped on the non-interactive
+     * cell wrapper.
+     */
+    @Test
+    @SmallTest
+    public void testPerformAction_nextHtmlElement_gridCellDelegation() throws Throwable {
+        // Build an ARIA grid where each cell contains a single interactive link.
+        setupTestWithHTML(
+                """
+                <div role="grid">
+                  <div role="row">
+                    <span role="gridcell" id="cell1">
+                      <a id="link1" href="#">Link 1</a>
+                    </span>
+                    <span role="gridcell" id="cell2">
+                      <a id="link2" href="#">Link 2</a>
+                    </span>
+                  </div>
+                </div>
+                """);
+
+        // Find the inner link nodes
+        int vvid1 = waitForNodeMatching(sViewIdResourceNameMatcher, "link1");
+        int vvid2 = waitForNodeMatching(sViewIdResourceNameMatcher, "link2");
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvid1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvid2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
+
+        // Assert that the action successfully delegates focus to the inner link of the next cell,
+        // rather than the gridcell wrapper.
+        assertAccessibilityFocusMoves(
+                /* fromVirtualViewId= */ vvid1,
+                ACTION_NEXT_HTML_ELEMENT,
+                "COLUMN",
+                /* expectedNewFocusedVirtualViewId= */ vvid2);
+
+        // Update nodes and verify results.
+        mActivityTestRule.sendEndOfTestSignal();
+        Assert.assertFalse(PERFORM_ACTION_ERROR, isNodeAccessibilityFocused(vvid1));
+        Assert.assertTrue(PERFORM_ACTION_ERROR, isNodeAccessibilityFocused(vvid2));
+    }
+
+    @Test
+    @MediumTest
+    public void testPerformAction_nextHtmlElement_tableNavigation() throws Throwable {
+        setupTestWithHTML(
+                "<table role='table'>"
+                        + "  <tr>"
+                        + "    <td id='topleft'>topleft</td>"
+                        + "    <td id='topright'>topright</td>"
+                        + "  </tr>"
+                        + "  <tr>"
+                        + "    <td id='bottomleft' tabindex='0'>bottomleft</td>"
+                        + "    <td id='bottomright' tabindex='0'>bottomright</td>"
+                        + "  </tr>"
+                        + "</table>");
+
+        int topLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topleft");
+        int topRightVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topright");
+        int bottomLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "bottomleft");
+        int bottomRightVirtualViewId =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "bottomright");
+
+        // Check navigation where top-left cell initially has focus.
+        assertAccessibilityFocusMoves(
+                topLeftVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "COLUMN", topRightVirtualViewId);
+        assertAccessibilityFocusMoves(
+                topLeftVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "ROW", bottomLeftVirtualViewId);
+
+        // Check navigation where bottom-right cell initially has focus.
+        assertAccessibilityFocusDoesNotMove(
+                bottomRightVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "COLUMN");
+        assertAccessibilityFocusDoesNotMove(
+                bottomRightVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "ROW");
+    }
+
+    @Test
+    @MediumTest
+    public void testPerformAction_previousHtmlElement_tableNavigation() throws Throwable {
+        setupTestWithHTML(
+                "<table role='table'>"
+                        + "  <tr>"
+                        + "    <td id='topleft'>topleft</td>"
+                        + "    <td id='topright'>topright</td>"
+                        + "  </tr>"
+                        + "  <tr>"
+                        + "    <td id='bottomleft'>bottomleft</td>"
+                        + "    <td id='bottomright'>bottomright</td>"
+                        + "  </tr>"
+                        + "</table>");
+
+        int topLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topleft");
+        int topRightVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topright");
+        int bottomLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "bottomleft");
+        int bottomRightVirtualViewId =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "bottomright");
+
+        // Check navigation where top-left cell initially has focus.
+        assertAccessibilityFocusDoesNotMove(
+                topLeftVirtualViewId, ACTION_PREVIOUS_HTML_ELEMENT, "COLUMN");
+        assertAccessibilityFocusDoesNotMove(
+                topLeftVirtualViewId, ACTION_PREVIOUS_HTML_ELEMENT, "ROW");
+
+        // Check navigation where bottom-right cell initially has focus.
+        assertAccessibilityFocusMoves(
+                bottomRightVirtualViewId,
+                ACTION_PREVIOUS_HTML_ELEMENT,
+                "COLUMN",
+                bottomLeftVirtualViewId);
+        assertAccessibilityFocusMoves(
+                bottomRightVirtualViewId,
+                ACTION_PREVIOUS_HTML_ELEMENT,
+                "ROW",
+                topRightVirtualViewId);
+    }
+
+    /** Tests that navigating to the next row/column takes the column span into account. */
+    @Test
+    @MediumTest
+    public void testPerformAction_nextHtmlElement_tableNavigationWithColspan() throws Throwable {
+        // Build table with cell which spans multiple columns.
+        setupTestWithHTML(
+                "<table role='table'>"
+                        + "  <tr>"
+                        + "    <td colspan=2 id='topleft'>topleft</td>"
+                        + "    <td colspan=2 id='topright'>topright</td>"
+                        + "  </tr>"
+                        + "  <tr>"
+                        + "    <td colspan=2 id='bottomleft'>bottomleft</td>"
+                        + "    <td id='bottomcenter'>bottomcenter</td>"
+                        + "    <td id='bottomright'>bottomright</td>"
+                        + "  </tr>"
+                        + "</table>");
+
+        int topLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topleft");
+        int topRightVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topright");
+        int bottomLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "bottomleft");
+        int bottomCenterVirtualViewId =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "bottomcenter");
+
+        assertAccessibilityFocusMoves(
+                topLeftVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "COLUMN", topRightVirtualViewId);
+
+        assertAccessibilityFocusDoesNotMove(
+                topRightVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "COLUMN");
+        assertAccessibilityFocusMoves(
+                topRightVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "ROW", bottomCenterVirtualViewId);
+
+        assertAccessibilityFocusMoves(
+                bottomLeftVirtualViewId,
+                ACTION_NEXT_HTML_ELEMENT,
+                "COLUMN",
+                bottomCenterVirtualViewId);
+    }
+
+    /** Tests that navigating to the previous row/column takes the column span into account. */
+    @Test
+    @MediumTest
+    public void testPerformAction_previousHtmlElement_tableNavigationWithColspan()
+            throws Throwable {
+        // Build table with cell which spans multiple columns.
+        setupTestWithHTML(
+                "<table role='table'>"
+                        + "  <tr>"
+                        + "    <td colspan=2 id='topleft'>topleft</td>"
+                        + "    <td colspan=2 id='topright'>topright</td>"
+                        + "  </tr>"
+                        + "  <tr>"
+                        + "    <td colspan=2 id='bottomleft'>bottomleft</td>"
+                        + "    <td id='bottomcenter'>bottomcenter</td>"
+                        + "    <td id='bottomright'>bottomright</td>"
+                        + "  </tr>"
+                        + "</table>");
+
+        int topLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topleft");
+        int topRightVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topright");
+        int bottomRightVirtualViewId =
+                waitForNodeMatching(sViewIdResourceNameMatcher, "bottomright");
+
+        assertAccessibilityFocusMoves(
+                topRightVirtualViewId,
+                ACTION_PREVIOUS_HTML_ELEMENT,
+                "COLUMN",
+                topLeftVirtualViewId);
+
+        assertAccessibilityFocusMoves(
+                bottomRightVirtualViewId,
+                ACTION_PREVIOUS_HTML_ELEMENT,
+                "ROW",
+                topRightVirtualViewId);
+    }
+
+    /** Tests that navigating to the next row/column takes the row span into account. */
+    @Test
+    @MediumTest
+    public void testPerformAction_nextHtmlElement_tableNavigationWithRowspan() throws Throwable {
+        // Build table with cell which spans 2 rows.
+        setupTestWithHTML(
+                "<table role='table'>"
+                        + "  <tr>"
+                        + "    <td id='topleft'>topleft</td>"
+                        + "    <td rowspan=2 id='right'>right</td>"
+                        + "  </tr>"
+                        + "  <tr>"
+                        + "    <td id='bottomleft'>bottomleft</td>"
+                        + "  </tr>"
+                        + "</table>");
+
+        int topLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "topleft");
+        int bottomLeftVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "bottomleft");
+        int rightVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "right");
+
+        assertAccessibilityFocusMoves(
+                topLeftVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "COLUMN", rightVirtualViewId);
+
+        assertAccessibilityFocusMoves(
+                bottomLeftVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "COLUMN", rightVirtualViewId);
+
+        assertAccessibilityFocusDoesNotMove(rightVirtualViewId, ACTION_NEXT_HTML_ELEMENT, "ROW");
+    }
+
+    /** Test that ANDROID_NEXT_HTML_ELEMENT skips all MathML nodes under that math root. */
+    @Test
+    @MediumTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_ANDROID_MATH)
+    public void testPerformAction_nextHtmlElement_mathRoot() throws Throwable {
+        setupTestWithHTML(
+"""
+<button id='before_button'>before</button>
+<math id='math_root'>
+  <mrow intent='point($x, $y)'>
+    <mo>(</mo>
+    <mi arg='x'>0</mi>
+    <mo>,</mo>
+    <mi arg='y'>5</mi>
+    <mo>)</mo>"
+  </mrow>
+</math>
+<button id='after_button'>after</button>\
+""");
+        assertNextMovesAccessibilityFocusInSequence(
+                new String[] {"before_button", "math_root", "after_button"});
+    }
+
+    /** Test that ANDROID_NEXT_HTML_ELEMENT visits non-MathML (HTML) nodes under MathML root. */
+    @Test
+    @MediumTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_ANDROID_MATH)
+    public void testPerformAction_nextHtmlElement_visitHtmlUnderMathRoot() throws Throwable {
+        setupTestWithHTML(
+"""
+<button id='before_button'>before</button>
+<math id='math_root'>
+  <msqrt>
+    <mn>2</mn>
+    <mtext>
+      <button id='edit_button'>edit</button>
+      <button id='reset_button'>edit</button>
+    </mtext>
+  </msqrt>
+</math>
+<button id='after_button'>after</button>\
+""");
+        assertNextMovesAccessibilityFocusInSequence(
+                new String[] {
+                    "before_button", "math_root", "edit_button", "reset_button", "after_button"
+                });
+    }
+
+    /**
+     * Test that ANDROID_NEXT_HTML_ELEMENT skips the <mtext> node when the <mtext> node has a child
+     * <br>
+     * node.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_ANDROID_MATH)
+    public void testPerformAction_nextHtmlElement_mtextHasBr() throws Throwable {
+        setupTestWithHTML(
+"""
+<button id='before_button'>before</button>
+<math id='math_root'>
+  <mtext>
+    Hello<br/>world
+  </mtext>
+</math>
+<button id='after_button'>after</button>\
+""");
+        assertNextMovesAccessibilityFocusInSequence(
+                new String[] {"before_button", "math_root", "after_button"});
+    }
+
+    /** Test that ANDROID_NEXT_HTML_ELEMENTS can skip a large amount of MathML elements. */
+    @Test
+    @MediumTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_ANDROID_MATH)
+    public void testPerformAction_nextHtmlElement_largeMathMlMatrix() throws Throwable {
+        // Generate MathML for 10x10 matrix.
+        StringBuilder mtable = new StringBuilder();
+        mtable.append("<mtable>");
+        for (int i = 0; i < 10; ++i) {
+            mtable.append("<mtr>");
+            for (int j = 0; j < 10; ++j) {
+                mtable.append("<mtd><mn>1</mn></mtd>");
+            }
+            mtable.append("</mtr>");
+        }
+        mtable.append("</mtable>");
+
+        setupTestWithHTML(
+"""
+<button id='before_button'>before</button>
+<math id='math_root'>
+  <mrow>
+    <mo>[</mo>\
+"""
+                        + mtable.toString()
+                        +
+"""
+    <mo>]</mo>
+  </mrow>
+</math>
+<button id='after_button'>after</button>\
+""");
+        assertNextMovesAccessibilityFocusInSequence(
+                new String[] {"before_button", "math_root", "after_button"});
+    }
+
+    /** Test that a screen reader can request Chromium to programmatically focus a MathML node. */
+    @Test
+    @MediumTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_ANDROID_MATH)
+    public void testMathMlCanBeProgrammaticallyFocused() throws Throwable {
+        setupTestWithHTML(
+"""
+<math>
+  <mn id='mn1'>1</mn>
+  <mn>2</mn>
+  </math>
+<button id='button_id'>button</button>\
+""");
+        int mn1VirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "mn1");
+        int buttonId = waitForNodeMatching(sViewIdResourceNameMatcher, "button_id");
+
+        Assert.assertTrue(
+                performActionOnUiThread(mn1VirtualViewId, ACTION_ACCESSIBILITY_FOCUS, null));
+        CriteriaHelper.pollUiThread(() -> isNodeAccessibilityFocused(mn1VirtualViewId));
+
+        // ACTION_NEXT_HTML_ELEMENT should still ignore MathML nodes.
+        assertAccessibilityFocusMoves(
+                mn1VirtualViewId, ACTION_NEXT_HTML_ELEMENT, /* htmlElementString= */ "", buttonId);
     }
 
     // ------------------ Misc tests that cannot be done as tree/event tests ------------------ //
@@ -3596,12 +6869,11 @@ public class WebContentsAccessibilityTest {
                         new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 47, 52),
                         new SpanRange(new StyleSpan(Typeface.ITALIC), 41, 47)));
 
-        // TODO: crbug.com/426007976 - Add back missing span once zero font size nodes are fixed.
         testCases.put(
                 "Example Text - Nested invisible text",
                 List.of(
                         new SpanRange(new AbsoluteSizeSpan(16), 0, 22),
-                        // new SpanRange(new AbsoluteSizeSpan(0), 22, 31),
+                        new SpanRange(new AbsoluteSizeSpan(0), 22, 31),
                         new SpanRange(new AbsoluteSizeSpan(16), 31, 36)));
 
         testCases.put("Italic text field", List.of(new SpanRange(new StyleSpan(Typeface.ITALIC))));
@@ -3712,39 +6984,24 @@ public class WebContentsAccessibilityTest {
 
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.TotalDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.TotalDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.DurationForRangeCount.11To20")
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_TOTAL_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TOTAL_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_DURATION_FOR_RANGE_COUNT_11_TO_20)
                         .expectIntRecord(
-                                "Accessibility.Android.TextFormatting.Ranges.TotalCount",
+                                HISTO_TEXT_FORMATTING_RANGES_TOTAL_COUNT, expectedRangeCount)
+                        .expectIntRecord(
+                                HISTO_TEXT_FORMATTING_RANGES_COUNT_FOR_TEXT_LENGTH_26_TO_50,
                                 expectedRangeCount)
-                        .expectIntRecord(
-                                "Accessibility.Android.TextFormatting.Ranges.CountForTextLength.26To50",
-                                expectedRangeCount)
-                        .expectIntRecord(
-                                "Accessibility.Android.TextFormatting.TextLength",
-                                expectedString.length())
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.TextLength.NoStyleData")
+                        .expectIntRecord(HISTO_TEXT_FORMATTING_TEXT_LENGTH, expectedString.length())
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TEXT_LENGTH_NO_STYLE)
                         .build();
 
         mNodeInfo = createAccessibilityNodeInfo(vvid);
@@ -3765,30 +7022,19 @@ public class WebContentsAccessibilityTest {
 
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.TotalDuration")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.TotalDuration.NoStyleData")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration.NoStyleData")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration.NoStyleData")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration.NoStyleData")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration.NoStyleData")
-                        .expectNoRecords("Accessibility.Android.TextFormatting.TextLength")
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TOTAL_DURATION)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_TOTAL_DURATION_NO_STYLE)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION_NO_STYLE)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION_NO_STYLE)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION_NO_STYLE)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION_NO_STYLE)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TEXT_LENGTH)
                         .expectIntRecord(
-                                "Accessibility.Android.TextFormatting.TextLength.NoStyleData",
-                                expectedText.length())
+                                HISTO_TEXT_FORMATTING_TEXT_LENGTH_NO_STYLE, expectedText.length())
                         .build();
 
         mNodeInfo = createAccessibilityNodeInfo(vvid);
@@ -3811,74 +7057,24 @@ public class WebContentsAccessibilityTest {
 
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.TotalDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.TotalDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration.NoStyleData")
-                        .expectAnyRecord(
-                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration")
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration.NoStyleData")
-                        .expectIntRecord(
-                                "Accessibility.Android.TextFormatting.TextLength",
-                                expectedText.length())
-                        .expectNoRecords(
-                                "Accessibility.Android.TextFormatting.TextLength.NoStyleData")
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_TOTAL_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TOTAL_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_CHECK_AX_FOCUS_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TO_JAVA_DATA_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_GET_TEXT_CONTENT_DURATION_NO_STYLE)
+                        .expectAnyRecord(HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION)
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_SET_ANI_TEXT_DURATION_NO_STYLE)
+                        .expectIntRecord(HISTO_TEXT_FORMATTING_TEXT_LENGTH, expectedText.length())
+                        .expectNoRecords(HISTO_TEXT_FORMATTING_TEXT_LENGTH_NO_STYLE)
                         .build();
 
         mNodeInfo = createAccessibilityNodeInfo(vvid);
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
 
         histogramWatcher.assertExpected();
-    }
-
-    @Test
-    @SmallTest
-    public void testAccessibilityTreeSizeWithIframe() throws Throwable {
-        // Iframe content with 12 additional nodes
-        final String iframeContent =
-                "<html><body><h1>Iframe content</h1>"
-                        + "<p>Node 1</p><p>Node 2</p><p>Node 3</p>"
-                        + "<p>Node 4</p><p>Node 5</p><p>Node 6</p>"
-                        + "<p>Node 7</p><p>Node 8</p><p>Node 9</p>"
-                        + "<p>Node 10</p><p>Node 11</p>"
-                        + "</body></html>";
-        // Main page content with an iframe
-        final String html =
-                "<html><body><p>Main content</p>"
-                        + "<iframe src='data:text/html,"
-                        + iframeContent
-                        + "'></iframe>"
-                        + "</body></html>";
-
-        setupTestWithHTML(html);
-
-        // Wait for a node in the main frame to ensure it's loaded.
-        waitForNodeMatching(sTextMatcher, "Main content");
-
-        // Wait for nodes in the iframe to ensure it's loaded.
-        waitForNodeMatching(sTextMatcher, "Iframe content");
-        waitForNodeMatching(sTextMatcher, "Node 11");
-
-        // Get the total size of the accessibility tree.
-        long treeSize =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> mActivityTestRule.mWcax.getAccessibilityTreeSizeForExperiment());
-        // 28 nodes in the iframe + 5 node in the main frame = 33 nodes.
-        Assert.assertTrue(
-                "Tree size should be greater than 15, but was " + treeSize, treeSize == 33L);
     }
 
     private void assertActionsContainNoScrolls(AccessibilityNodeInfoCompat nodeInfo) {
@@ -3904,6 +7100,7 @@ public class WebContentsAccessibilityTest {
 
     /**
      * Helper method to perform a series of events that trigger histograms being tracked.
+     *
      * @throws Throwable error on focusNode
      */
     private void performHistogramActions() throws Throwable {
@@ -3911,12 +7108,12 @@ public class WebContentsAccessibilityTest {
         int vvId1 = waitForNodeMatching(sTextMatcher, "This is a test 1");
         int vvId2 = waitForNodeMatching(sTextMatcher, "This is a test 2");
         int vvId3 = waitForNodeMatching(sTextMatcher, "This is a test 3");
-        AccessibilityNodeInfoCompat mNodeInfo1 = createAccessibilityNodeInfo(vvId1);
-        AccessibilityNodeInfoCompat mNodeInfo2 = createAccessibilityNodeInfo(vvId2);
-        AccessibilityNodeInfoCompat mNodeInfo3 = createAccessibilityNodeInfo(vvId3);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo1);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo2);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo3);
+        AccessibilityNodeInfoCompat nodeInfo1 = createAccessibilityNodeInfo(vvId1);
+        AccessibilityNodeInfoCompat nodeInfo2 = createAccessibilityNodeInfo(vvId2);
+        AccessibilityNodeInfoCompat nodeInfo3 = createAccessibilityNodeInfo(vvId3);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo3);
 
         // Focus each node in turn to generate events.
         focusNode(vvId1);
@@ -3929,5 +7126,536 @@ public class WebContentsAccessibilityTest {
         // Force recording of UMA histograms.
         mActivityTestRule.mWcax.forceRecordUMAHistogramsForTesting();
         mActivityTestRule.mWcax.forceRecordCacheUMAHistogramsForTesting();
+    }
+
+    private Button addFocusedNativeButtonBeforeWebView() {
+        Button button =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            Activity activity = mActivityTestRule.getActivity();
+                            ViewGroup rootView = activity.findViewById(android.R.id.content);
+                            Button btn = new Button(activity);
+                            btn.setId(View.generateViewId());
+                            btn.setText("Native Button");
+                            btn.setFocusable(true);
+                            btn.setFocusableInTouchMode(true);
+                            rootView.addView(btn, 0);
+
+                            View containerView = mActivityTestRule.getContainerView();
+                            containerView.setFocusable(true);
+                            containerView.setFocusableInTouchMode(true);
+                            int containerId = containerView.getId();
+                            if (containerId == View.NO_ID) {
+                                containerId = View.generateViewId();
+                                containerView.setId(containerId);
+                            }
+                            btn.setNextFocusForwardId(containerId);
+
+                            btn.requestFocus();
+                            return btn;
+                        });
+        CriteriaHelper.pollUiThread(() -> button.isFocused());
+        return button;
+    }
+
+    private void loadUrlMidTest(String targetHtml) throws Throwable {
+        WebContents webContents = mActivityTestRule.getWebContents();
+        NavigationController navigationController = webContents.getNavigationController();
+        TestCallbackHelperContainer testCallbackHelperContainer =
+                new TestCallbackHelperContainer(webContents);
+        String url = UrlUtils.encodeHtmlDataUri(targetHtml);
+
+        mActivityTestRule.loadUrl(
+                navigationController, testCallbackHelperContainer, new LoadUrlParams(url));
+    }
+
+    @Test
+    @LargeTest
+    public void testFocusSyncFromNativeToWebView() throws Throwable {
+        // Boot the activity with a simple blank page.
+        setupTestWithHTML("<html><body></body></html>");
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting(false);
+
+        // Setup a focused native button in front of the WebView.
+        final Button nativeButton = addFocusedNativeButtonBeforeWebView();
+
+        try {
+            // Clear the initial boot focus invocation records to avoid false verification failures.
+            clearInvocations(mActivityTestRule.getWebContentsAccessibility());
+
+            // Navigate to target page.
+            loadUrlMidTest("<input id='input' type='text' value='Focus me'>");
+
+            // Wait for C++ manager connection.
+            CriteriaHelper.pollUiThread(
+                    () -> mActivityTestRule.mWcax.getAccessibilityNodeProviderCompat() != null,
+                    "Timed out waiting for root manager to connect after navigation");
+
+            int inputVvId = waitForNodeMatching(sClassNameMatcher, "android.widget.EditText");
+            assertNotEquals(View.NO_ID, inputVvId);
+
+            // VERIFY: Focus is still on the native button, not the WebView.
+            assertTrue(nativeButton.isFocused());
+            assertFalse(mActivityTestRule.getContainerView().hasFocus());
+
+            // VERIFY: No focus events have been sent yet.
+            verify(mActivityTestRule.getWebContentsAccessibility(), never())
+                    .sendAccessibilityEvent(anyInt(), eq(AccessibilityEvent.TYPE_VIEW_FOCUSED));
+            verify(mActivityTestRule.getWebContentsAccessibility(), never())
+                    .sendAccessibilityEvent(
+                            anyInt(), eq(AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED));
+
+            // ACT: Tab into WebView.
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+
+            // Wait for WebView to gain focus.
+            CriteriaHelper.pollUiThread(() -> mActivityTestRule.getContainerView().hasFocus());
+            int rootId =
+                    ThreadUtils.runOnUiThreadBlocking(
+                            () -> mActivityTestRule.mWcax.getRootIdForTesting());
+
+            // VERIFY: We expect TYPE_VIEW_ACCESSIBILITY_FOCUSED to be sent.
+            verify(
+                            mActivityTestRule.getWebContentsAccessibility(),
+                            timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL))
+                    .sendAccessibilityEvent(
+                            eq(rootId), eq(AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED));
+        } finally {
+            // Clean up views.
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        ViewGroup rootView =
+                                mActivityTestRule.getActivity().findViewById(android.R.id.content);
+                        rootView.removeView(nativeButton);
+                    });
+        }
+    }
+
+    /**
+     * Test that when an element becomes disabled and DOM focus is reset to root, accessibility
+     * focus is not moved to the root if an element was already accessibility focused.
+     */
+    @Test
+    @SmallTest
+    public void testDisabledElementDoesNotMoveAccessibilityFocusToRoot() throws Throwable {
+        setupTestWithHTML(
+                "<button id='btn' onclick='this.disabled = true;'>Click me</button>"
+                        + "<p id='text'>Description</p>");
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int btnVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "btn");
+
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, createAccessibilityNodeInfo(rootVvid));
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, createAccessibilityNodeInfo(btnVvid));
+
+        // Focus the button.
+        focusNode(btnVvid);
+
+        AccessibilityNodeInfoCompat btnNodeInfo = createAccessibilityNodeInfo(btnVvid);
+        AccessibilityNodeInfoCompat rootNodeInfo = createAccessibilityNodeInfo(rootVvid);
+        Assert.assertTrue(FOCUSING_ERROR, btnNodeInfo.isAccessibilityFocused());
+        Assert.assertFalse(FOCUSING_ERROR, rootNodeInfo.isAccessibilityFocused());
+
+        // Perform click action on the button, which disables the button and clears DOM focus.
+        Assert.assertTrue(performActionOnUiThread(btnVvid, ACTION_CLICK, null, () -> true));
+
+        // Verify that root does not gain accessibility focus and the button retains accessibility
+        // focus.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AccessibilityNodeInfoCompat currentRoot = createAccessibilityNodeInfo(rootVvid);
+                    return currentRoot != null && !currentRoot.isAccessibilityFocused();
+                });
+
+        btnNodeInfo = createAccessibilityNodeInfo(btnVvid);
+        rootNodeInfo = createAccessibilityNodeInfo(rootVvid);
+        Assert.assertFalse(FOCUSING_ERROR, rootNodeInfo.isAccessibilityFocused());
+        Assert.assertTrue(FOCUSING_ERROR, btnNodeInfo.isAccessibilityFocused());
+    }
+
+    /**
+     * Test that replacing the content of a child frame does not clear accessibility focus held by a
+     * node outside of that frame. Android has no notion of child frames, so accessibility focus is
+     * tracked per WebContents, and work done for a navigation of the root frame must not be
+     * repeated for a child frame.
+     */
+    @Test
+    @SmallTest
+    public void testChildFrameContentReplacedWithAccessibilityFocusOutsideFrame() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id='p1'>Paragraph 1</p>
+                <iframe id='f1' srcdoc="<p id='p2'>Paragraph 2</p>"></iframe>
+                """);
+
+        int p1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p1");
+        int p2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p2");
+
+        // Focus a node outside of the child frame.
+        focusNode(p1Vvid);
+        Assert.assertTrue(FOCUSING_ERROR, isNodeAccessibilityFocused(p1Vvid));
+
+        // Replace the content of the child frame, and wait until its previous content is removed
+        // from the accessibility tree.
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                mActivityTestRule.getWebContents(),
+                """
+                var doc = document.getElementById('f1').contentDocument;
+                doc.open();
+                doc.write("<p id='p3'>Paragraph 3</p>");
+                doc.close();
+                """);
+        CriteriaHelper.pollUiThread(
+                () -> createAccessibilityNodeInfo(p2Vvid) == null,
+                "Child frame content was not removed from the accessibility tree");
+
+        // The focused node is outside of the child frame, so it keeps accessibility focus.
+        Assert.assertTrue(FOCUSING_ERROR, isNodeAccessibilityFocused(p1Vvid));
+    }
+
+    /**
+     * Test that when an element is removed from DOM and DOM focus is reset to root, accessibility
+     * focus is moved to the root.
+     */
+    @Test
+    @SmallTest
+    public void testRemovedElementMovesAccessibilityFocusToRoot() throws Throwable {
+        setupTestWithHTML(
+                "<button id='btn' onclick='this.remove();'>Click to remove</button>"
+                        + "<p id='text'>Description</p>");
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int btnVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "btn");
+
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, createAccessibilityNodeInfo(rootVvid));
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, createAccessibilityNodeInfo(btnVvid));
+
+        // Focus the button.
+        focusNode(btnVvid);
+
+        AccessibilityNodeInfoCompat btnNodeInfo = createAccessibilityNodeInfo(btnVvid);
+        AccessibilityNodeInfoCompat rootNodeInfo = createAccessibilityNodeInfo(rootVvid);
+        Assert.assertTrue(FOCUSING_ERROR, btnNodeInfo.isAccessibilityFocused());
+        Assert.assertFalse(FOCUSING_ERROR, rootNodeInfo.isAccessibilityFocused());
+
+        // Perform click action on the button, which removes the button and clears DOM focus.
+        Assert.assertTrue(performActionOnUiThread(btnVvid, ACTION_CLICK, null, () -> true));
+
+        // Verify that root gains accessibility focus once the button is removed.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AccessibilityNodeInfoCompat currentRoot = createAccessibilityNodeInfo(rootVvid);
+                    return currentRoot != null && currentRoot.isAccessibilityFocused();
+                });
+
+        rootNodeInfo = createAccessibilityNodeInfo(rootVvid);
+        Assert.assertTrue(FOCUSING_ERROR, rootNodeInfo.isAccessibilityFocused());
+    }
+
+    /**
+     * Test that when content height dynamically expands via JavaScript, the updated scroll
+     * dimensions cause ACTION_SCROLL_FORWARD and ACTION_SCROLL_DOWN to be added to the
+     * AccessibilityNodeInfo.
+     */
+    @Test
+    @SmallTest
+    public void testNodeInfo_Actions_DynamicScrollHeight() throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="container" style="overflow: scroll; width: 200px; height: 50px;">
+                  <div id="inner" style="height: 30px;">Initial Short Content</div>
+                </div>
+                """);
+
+        int vvId = waitForNodeMatching(sViewIdResourceNameMatcher, "container");
+        AccessibilityNodeInfoCompat nodeInfo = createAccessibilityNodeInfo(vvId);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo);
+        Assert.assertFalse(nodeInfo.getActionList().contains(ACTION_SCROLL_FORWARD));
+        Assert.assertFalse(nodeInfo.getActionList().contains(ACTION_SCROLL_DOWN));
+
+        // Dynamically expand inner content height via JavaScript.
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                mActivityTestRule.getWebContents(),
+                "document.getElementById('inner').style.height = '1000px';");
+
+        // Verify that the container node's scroll actions are updated to include scroll forward and
+        // down.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AccessibilityNodeInfoCompat updated = createAccessibilityNodeInfo(vvId);
+                    return updated != null
+                            && updated.getActionList().contains(ACTION_SCROLL_FORWARD)
+                            && updated.getActionList().contains(ACTION_SCROLL_DOWN);
+                },
+                "Scroll forward action was not added after expanding content height");
+    }
+
+    @Test
+    @SmallTest
+    public void testFocusableContainerWithAriaLabelAndTextChildrenIsLeaf() throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="ex1" tabindex="0" aria-label="Custom Graph Label">Default Text</div>
+                <div id="ex2" tabindex="0">Only Tabindex Text</div>
+                """);
+
+        int ex1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "ex1");
+        int ex2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "ex2");
+
+        AccessibilityNodeInfoCompat ex1NodeInfo = createAccessibilityNodeInfo(ex1Vvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, ex1NodeInfo);
+        Assert.assertEquals(
+                "Focusable div with aria-label and only text children should have 0 children",
+                0,
+                ex1NodeInfo.getChildCount());
+
+        AccessibilityNodeInfoCompat ex2NodeInfo = createAccessibilityNodeInfo(ex2Vvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, ex2NodeInfo);
+        Assert.assertEquals(
+                "Focusable div with only text children should have 0 children",
+                0,
+                ex2NodeInfo.getChildCount());
+    }
+
+    @Test
+    @SmallTest
+    public void testZoomUpdatesFocusBounds_withCacheEnabled() throws Throwable {
+        setupTestWithHTML(
+                "<div>"
+                        + "<button id='button1'>Button 1</button>"
+                        + "<button id='button2'>Button 2</button>"
+                        + "<button id='button3'>Button 3</button>"
+                        + "<button id='button4'>Button 4</button>"
+                        + "</div>");
+
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
+        performActionOnUiThread(buttonVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        AccessibilityNodeInfoCompat initialNodeInfo = createAccessibilityNodeInfo(buttonVvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, initialNodeInfo);
+
+        Rect initialBounds = new Rect();
+        initialNodeInfo.getBoundsInScreen(initialBounds);
+
+        clearInvocations(mActivityTestRule.getWebContentsAccessibility());
+
+        // Simulate page zoom.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> HostZoomMap.setZoomLevel(mActivityTestRule.getWebContents(), 2.22));
+
+        // When multiple elements change bounds at once (e.g. during page zoom), updates are batched
+        // and the focused node is cleared from `mNodeInfoCache`.
+        verify(
+                        mActivityTestRule.getWebContentsAccessibility(),
+                        timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL).atLeastOnce())
+                .clearNodeInfoCacheForGivenId(eq(buttonVvid));
+
+        // Wait for the bounds of the focused node to update.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AccessibilityNodeInfoCompat zoomedNodeInfo =
+                            createAccessibilityNodeInfo(buttonVvid);
+                    if (zoomedNodeInfo == null) return false;
+                    Rect zoomedBounds = new Rect();
+                    zoomedNodeInfo.getBoundsInScreen(zoomedBounds);
+                    return !initialBounds.equals(zoomedBounds);
+                },
+                "Expected focus bounds to change after zoom.");
+    }
+
+    @Test
+    @SmallTest
+    public void testZoomUpdatesFocusBounds_withCacheDisabled() throws Throwable {
+        setupTestWithHTML(
+                "<div>"
+                        + "<button id='button1'>Button 1</button>"
+                        + "<button id='button2'>Button 2</button>"
+                        + "<button id='button3'>Button 3</button>"
+                        + "<button id='button4'>Button 4</button>"
+                        + "</div>");
+
+        doReturn(false)
+                .when(mActivityTestRule.getWebContentsAccessibility())
+                .isNodeInfoCacheEnabled();
+
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
+        performActionOnUiThread(buttonVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        AccessibilityNodeInfoCompat initialNodeInfo = createAccessibilityNodeInfo(buttonVvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, initialNodeInfo);
+
+        Rect initialBounds = new Rect();
+        initialNodeInfo.getBoundsInScreen(initialBounds);
+
+        clearInvocations(mActivityTestRule.getWebContentsAccessibility());
+
+        // Simulate page zoom.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> HostZoomMap.setZoomLevel(mActivityTestRule.getWebContents(), 2.22));
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AccessibilityNodeInfoCompat zoomedNodeInfo =
+                            createAccessibilityNodeInfo(buttonVvid);
+                    if (zoomedNodeInfo == null) return false;
+                    Rect zoomedBounds = new Rect();
+                    zoomedNodeInfo.getBoundsInScreen(zoomedBounds);
+                    return !initialBounds.equals(zoomedBounds);
+                },
+                "Expected focus bounds to change after zoom with cache disabled.");
+
+        // When cache is disabled, clearNodeInfoCache() should not be called.
+        verify(mActivityTestRule.getWebContentsAccessibility(), never()).clearNodeInfoCache();
+    }
+
+    @Test
+    @SmallTest
+    public void testZoomUpdatesFocusBounds_singleElement() throws Throwable {
+        setupTestWithHTML("<button id='button'>Target Button</button>");
+
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button");
+        performActionOnUiThread(buttonVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        AccessibilityNodeInfoCompat initialNodeInfo = createAccessibilityNodeInfo(buttonVvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, initialNodeInfo);
+
+        Rect initialBounds = new Rect();
+        initialNodeInfo.getBoundsInScreen(initialBounds);
+
+        clearInvocations(mActivityTestRule.getWebContentsAccessibility());
+
+        // Simulate page zoom.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> HostZoomMap.setZoomLevel(mActivityTestRule.getWebContents(), 2.22));
+
+        // The focused node should be cleared from `mNodeInfoCache`.
+        verify(
+                        mActivityTestRule.getWebContentsAccessibility(),
+                        timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL).atLeastOnce())
+                .clearNodeInfoCacheForGivenId(eq(buttonVvid));
+
+        // Wait for the bounds of the focused node to update.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AccessibilityNodeInfoCompat zoomedNodeInfo =
+                            createAccessibilityNodeInfo(buttonVvid);
+                    if (zoomedNodeInfo == null) return false;
+                    Rect zoomedBounds = new Rect();
+                    zoomedNodeInfo.getBoundsInScreen(zoomedBounds);
+                    return !initialBounds.equals(zoomedBounds);
+                },
+                "Expected focus bounds to change after zoom.");
+    }
+
+    @Test
+    @SmallTest
+    public void testSendDelayedWindowContentChangedEvent_clearsCache() throws Throwable {
+        setupTestWithHTML("<button id='button'>Target Button</button>");
+
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button");
+        performActionOnUiThread(buttonVvid, ACTION_ACCESSIBILITY_FOCUS, null);
+
+        AccessibilityNodeInfoCompat initialNodeInfo = createAccessibilityNodeInfo(buttonVvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, initialNodeInfo);
+
+        clearInvocations(mActivityTestRule.getWebContentsAccessibility());
+
+        // Call sendDelayedWindowContentChangedEvent directly on UI thread.
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        mActivityTestRule
+                                .getWebContentsAccessibility()
+                                .sendDelayedWindowContentChangedEvent());
+
+        verify(
+                        mActivityTestRule.getWebContentsAccessibility(),
+                        timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL))
+                .clearNodeInfoCache();
+    }
+
+    @Test
+    @SmallTest
+    public void testANIBuilder_movementGranularityForNodesWithVisibleText() throws Throwable {
+        setupTestWithHTML(
+                """
+                <p id="paragraph">Hello world</p>
+                <button id="visible_text_button">Submit</button>
+                <input id="text_input" type="text" value="Typed text">
+                """);
+
+        int expectedTextGranularities =
+                MOVEMENT_GRANULARITY_CHARACTER
+                        | MOVEMENT_GRANULARITY_WORD
+                        | MOVEMENT_GRANULARITY_LINE
+                        | MOVEMENT_GRANULARITY_PARAGRAPH;
+
+        // The AccessibilityNodeInfo of nodes with valid text content (visible text) should have:
+        // (1) character, word, line, and paragraph movement granularities and (2)
+        // NEXT/PREVIOUS_AT_MOVEMENT_GRANULARITY actions.
+        String[] idsOfTextNodes = new String[] {"paragraph", "visible_text_button", "text_input"};
+        for (String id : idsOfTextNodes) {
+            int vvId = waitForNodeMatching(sViewIdResourceNameMatcher, id);
+            AccessibilityNodeInfoCompat nodeInfo = createAccessibilityNodeInfo(vvId);
+            Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo);
+            Assert.assertEquals(
+                    "Node '" + id + "' with visible text should have movement granularities.",
+                    expectedTextGranularities,
+                    nodeInfo.getMovementGranularities());
+            Assert.assertTrue(
+                    "Node '"
+                            + id
+                            + "' with visible text should have"
+                            + " ACTION_NEXT_AT_MOVEMENT_GRANULARITY.",
+                    nodeInfo.getActionList().contains(ACTION_NEXT_AT_MOVEMENT_GRANULARITY));
+            Assert.assertTrue(
+                    "Node '"
+                            + id
+                            + "' with visible text should have"
+                            + " ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY.",
+                    nodeInfo.getActionList().contains(ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY));
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testANIBuilder_noMovementGranularityOnNodesWithoutVisibleText() throws Throwable {
+        setupTestWithHTML(
+                """
+                <div id="empty_group" role="group"></div>
+                <button id="aria_label_button" aria-label="Close"></button>
+                <img id="alt_text_image" alt="Logo">
+                <input id="checkbox_input" type="checkbox">
+                """);
+
+        // The AccessibilityNodeInfo of nodes without valid text content (visible text) should have:
+        // (1) an empty bitmask of movement granularities and (2) no
+        // NEXT/PREVIOUS_AT_MOVEMENT_GRANULARITY actions.
+        String[] nodesWithoutTextIds =
+                new String[] {
+                    "empty_group", "aria_label_button", "alt_text_image", "checkbox_input"
+                };
+        for (String id : nodesWithoutTextIds) {
+            int vvId = waitForNodeMatching(sViewIdResourceNameMatcher, id);
+            AccessibilityNodeInfoCompat nodeInfo = createAccessibilityNodeInfo(vvId);
+            Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo);
+            Assert.assertEquals(
+                    "Node '"
+                            + id
+                            + "' without visible text should not have movement granularities.",
+                    0,
+                    nodeInfo.getMovementGranularities());
+            Assert.assertFalse(
+                    "Node '"
+                            + id
+                            + "' without visible text should not have"
+                            + " ACTION_NEXT_AT_MOVEMENT_GRANULARITY.",
+                    nodeInfo.getActionList().contains(ACTION_NEXT_AT_MOVEMENT_GRANULARITY));
+            Assert.assertFalse(
+                    "Node '"
+                            + id
+                            + "' without visible text should not have"
+                            + " ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY.",
+                    nodeInfo.getActionList().contains(ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY));
+        }
     }
 }

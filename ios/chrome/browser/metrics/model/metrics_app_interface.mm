@@ -7,7 +7,6 @@
 #import <memory>
 #import <string>
 
-#import "base/metrics/puma_histogram_functions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/metrics/user_action_tester.h"
@@ -15,23 +14,22 @@
 #import "components/metrics/dwa/dwa_entry_builder.h"
 #import "components/metrics/dwa/dwa_recorder.h"
 #import "components/metrics/dwa/dwa_service.h"
+#import "components/metrics/metrics_profile_pref_names.h"
 #import "components/metrics/metrics_service.h"
-#import "components/metrics/private_metrics/private_metrics_reporting_service.h"
-#import "components/metrics/private_metrics/puma_service.h"
 #import "components/metrics_services_manager/metrics_services_manager.h"
 #import "components/network_time/network_time_tracker.h"
-#import "components/regional_capabilities/regional_capabilities_country_id.h"
+#import "components/prefs/pref_service.h"
 #import "components/ukm/ukm_service.h"
 #import "components/ukm/ukm_test_helper.h"
 #import "ios/chrome/browser/metrics/model/ios_chrome_metrics_service_accessor.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
+#import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/profile_manager_ios.h"
+#import "ios/chrome/test/app/chrome_test_util.h"
 #import "ios/chrome/test/app/histogram_test_util.h"
 #import "ios/testing/nserror_util.h"
 #import "third_party/metrics_proto/chrome_user_metrics_extension.pb.h"
-#import "third_party/metrics_proto/private_metrics/private_metrics.pb.h"
-#import "third_party/metrics_proto/private_metrics/system_profiles/rc_coarse_system_profile.pb.h"
 #import "third_party/metrics_proto/ukm/report.pb.h"
-#import "third_party/zlib/google/compression_utils.h"
 
 namespace {
 
@@ -39,17 +37,6 @@ bool g_metrics_enabled = false;
 
 chrome_test_util::HistogramTester* g_histogram_tester = nullptr;
 base::UserActionTester* g_user_action_tester = nullptr;
-
-constexpr char kTestBooleanHistogram[] =
-    "PUMA.PumaServiceTestHistogram.Boolean";
-constexpr char kTestLinearHistogram[] = "PUMA.PumaServiceTestHistogram.Linear";
-constexpr char kTestEnumHistogram[] = "PUMA.PumaServiceTestHistogram.Enum";
-
-enum class TestEnum {
-  kValueA = 0,
-  kValueB = 1,
-  kMaxValue = kValueB,
-};
 
 PrefService* GetLocalState() {
   return GetApplicationContext()->GetLocalState();
@@ -61,10 +48,6 @@ ukm::UkmService* GetUkmService() {
 
 metrics::dwa::DwaService* GetDwaService() {
   return GetApplicationContext()->GetMetricsServicesManager()->GetDwaService();
-}
-
-metrics::private_metrics::PumaService* GetPumaService() {
-  return GetApplicationContext()->GetMetricsServicesManager()->GetPumaService();
 }
 
 metrics::MetricsService* GetMetricsService() {
@@ -96,6 +79,17 @@ metrics::MetricsService* GetMetricsService() {
       ->GetMetricsServicesManager()
       ->UpdateUploadPermissions();
   return previousValue;
+}
+
++ (void)setForceIsMetricsReportingEnabledPrefLookup:(BOOL)enabled {
+  IOSChromeMetricsServiceAccessor::
+      SetForceIsMetricsReportingEnabledPrefLookupForTesting(enabled);
+}
+
++ (void)updateUploadPermissions {
+  GetApplicationContext()
+      ->GetMetricsServicesManager()
+      ->UpdateUploadPermissions();
 }
 
 + (BOOL)checkUKMRecordingEnabled:(BOOL)enabled {
@@ -244,74 +238,6 @@ metrics::MetricsService* GetMetricsService() {
   metrics::dwa::DwaRecorder::Get()->Purge();
 }
 
-+ (BOOL)isPumaReportingEnabled {
-  return GetPumaService()->reporting_service()->reporting_active();
-}
-
-+ (BOOL)hasUnsentPumaLogs {
-  return GetPumaService()
-      ->reporting_service()
-      ->unsent_log_store()
-      ->has_unsent_logs();
-}
-
-+ (void)purgePumaLogs {
-  GetPumaService()->reporting_service()->unsent_log_store()->Purge();
-}
-
-+ (void)recordTestPumaMetric {
-  base::PumaHistogramBoolean(base::PumaType::kRc, kTestBooleanHistogram, true);
-  base::PumaHistogramExactLinear(base::PumaType::kRc, kTestLinearHistogram, 50,
-                                 101);
-  base::PumaHistogramEnumeration(base::PumaType::kRc, kTestEnumHistogram,
-                                 TestEnum::kValueA);
-}
-
-+ (void)flushPumaService {
-  GetPumaService()->Flush(
-      metrics::MetricsLogsEventManager::CreateReason::kPeriodic);
-}
-
-+ (NSDictionary*)lastPumaRcProfile {
-  metrics::private_metrics::PrivateMetricsReportingService* reporting_service =
-      GetPumaService()->reporting_service();
-  if (!reporting_service) {
-    return nil;
-  }
-
-  metrics::UnsentLogStore* log_store = reporting_service->unsent_log_store();
-  log_store->StageNextLog();
-
-  if (log_store->staged_log().empty()) {
-    return nil;
-  }
-
-  std::string uncompressed_log_data;
-  if (!compression::GzipUncompress(log_store->staged_log(),
-                                   &uncompressed_log_data)) {
-    return nil;
-  }
-
-  private_metrics::PrivateMetricEndpointPayload payload;
-  if (!payload.ParseFromString(uncompressed_log_data)) {
-    return nil;
-  }
-
-  if (!payload.has_private_uma_report() ||
-      !payload.private_uma_report().has_rc_profile()) {
-    return nil;
-  }
-
-  const auto& rc_profile = payload.private_uma_report().rc_profile();
-
-  return @{
-    @"platform" : @(rc_profile.platform()),
-    @"milestone" : @(rc_profile.milestone()),
-    @"profile_country_id" : @(rc_profile.profile_country_id()),
-    @"channel" : @(rc_profile.channel()),
-  };
-}
-
 + (NSError*)setupHistogramTester {
   if (g_histogram_tester) {
     return testing::NSErrorWithLocalizedDescription(
@@ -438,6 +364,31 @@ metrics::MetricsService* GetMetricsService() {
     return testing::NSErrorWithLocalizedDescription(errorString);
   }
   return nil;
+}
+
++ (PrefService*)profilePrefs {
+  ProfileIOS* profile = chrome_test_util::GetOriginalProfile();
+  return profile ? profile->GetPrefs() : nullptr;
+}
+
++ (BOOL)isAdvancedReportingProfileMigrationDone {
+  PrefService* prefs = [self profilePrefs];
+  return prefs ? prefs->GetBoolean(
+                     metrics::prefs::kAdvancedReportingProfileMigrationDone)
+               : NO;
+}
+
++ (BOOL)isAdvancedReportingEnabled {
+  PrefService* prefs = [self profilePrefs];
+  return prefs ? prefs->GetBoolean(metrics::prefs::kAdvancedReportingEnabled)
+               : NO;
+}
+
++ (void)setAdvancedReportingEnabledPref:(BOOL)enabled {
+  PrefService* prefs = [self profilePrefs];
+  if (prefs) {
+    prefs->SetBoolean(metrics::prefs::kAdvancedReportingEnabled, enabled);
+  }
 }
 
 @end

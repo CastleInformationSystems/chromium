@@ -11,10 +11,12 @@
 #include <optional>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h"
 #include "components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.h"
+#include "components/remote_cocoa/app_shim/immersive_mode_transparent_titlebar_controller_cocoa.h"
 #import "components/remote_cocoa/app_shim/mouse_capture_delegate.h"
 #include "components/remote_cocoa/app_shim/native_widget_ns_window_fullscreen_controller.h"
 #include "components/remote_cocoa/app_shim/ns_view_ids.h"
@@ -60,6 +62,11 @@ using remote_cocoa::mojom::NativeWidgetNSWindowHost;
 using remote_cocoa::NativeWidgetNSWindowHostHelper;
 using remote_cocoa::CocoaMouseCapture;
 using remote_cocoa::CocoaMouseCaptureDelegate;
+
+// Identifier for the native opaque background view used to prevent transparency
+// when glass frame is active.
+REMOTE_COCOA_APP_SHIM_EXPORT extern NSString* const
+    kOpaqueFrameBackgroundViewIdentifier;
 
 // A bridge to an NSWindow managed by an instance of NativeWidgetMac or
 // DesktopNativeWidgetMac. Serves as a helper class to bridge requests from the
@@ -134,6 +141,14 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // Called by the NSWindowDelegate when the size of the window changes.
   void OnSizeChanged();
 
+  // Called once by the NSWindowDelegate when the position of the window is
+  // about to change.
+  void OnWindowWillMove();
+
+  // Called once by the NSWindowDelegate when a user-initiated move has
+  // completed.
+  void OnWindowDidEndMove();
+
   // Called once by the NSWindowDelegate when the position of the window has
   // changed.
   void OnPositionChanged();
@@ -149,22 +164,28 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // being reordered in (or out of) the screen list.
   void OnVisibilityChanged();
 
-  // Called when -[NSWindow isOnActiveSpace] may have changed.
+  // Called when -[NSWindow isOnActiveSpace] or the window's on-screen
+  // visibility may have changed.
   //
-  // This value can change in two main scenarios,
+  // This value can change in two main scenarios:
   //   1. The user switches the active space.
   //      - Detected using NSWorkspaceActiveSpaceDidChangeNotification.
   //   2. The user moves the window to a different space (e.g., via Mission
-  //   Control).
+  //      Control, or gestures into view).
   //      - Detected using -windowDidChangeOcclusionState:.
   //
-  // Relying solely on windowDidChangeOcclusionState: is insufficient. It
-  // appears that during space switch this notification is sent before
-  // isOnActiveSpace is updated.
-  //
-  // Note that although `onActiveSpace` is a property, it cannot be KVO
-  // observed, thus this callback.
+  // During an interactive space swipe, the incoming space is immediately
+  // considered un-occluded (`NSWindowOcclusionStateVisible` is set), and
+  // -windowDidChangeOcclusionState: is sent before -[NSWindow isOnActiveSpace]
+  // is updated. Combining onActiveSpace with NSWindowOcclusionStateVisible
+  // allows detecting window visibility as soon as it enters the display during
+  // gestures.
   void OnSpaceActivationMayHaveChanged();
+
+  // Called by WindowOcclusionCheckerMac with its computed occlusion state for
+  // this window (possibly unchanged). Forwarded to the host, which uses it only
+  // to update compositor visibility.
+  void OnWindowOcclusionChanged(bool occluded);
 
   // Called by the NSWindowDelegate when the system colors change.
   void OnSystemColorsChanged();
@@ -174,6 +195,12 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
 
   // Called by the NSWindowDelegate when the window becomes or resigns key.
   void OnWindowKeyStatusChangedTo(bool is_key);
+
+  // Called when a descendant window that opted in through
+  // -ancestorsUpdateCursorWhileKey became key. AppKit resets the cursor on a
+  // key window change, so if this window holds mouse capture, e.g. mid-press
+  // on a resize handle, its cursor is applied again.
+  void OnCursorDelegatingWindowBecameKey();
 
   // Called by the window show animation when it completes and wants to destroy
   // itself.
@@ -188,13 +215,14 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   NativeWidgetMacNSWindow* ns_window();
 
   remote_cocoa::DragDropClient* drag_drop_client();
+  ui::mojom::ModalType modal_type() const { return modal_type_; }
   bool is_translucent_window() const { return is_translucent_window_; }
 
   // The parent widget specified in Widget::InitParams::parent. If non-null, the
   // parent will close children before the parent closes, and children will be
   // raised above their parent when window z-order changes.
   NativeWidgetNSWindowBridge* parent() { return parent_; }
-  const std::vector<NativeWidgetNSWindowBridge*>& child_windows() {
+  const std::vector<raw_ptr<NativeWidgetNSWindowBridge>>& child_windows() {
     return child_windows_;
   }
 
@@ -212,6 +240,11 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
 
   bool CanGoBack() const { return can_go_back_; }
   bool CanGoForward() const { return can_go_forward_; }
+  CocoaWindowMoveLoop* window_move_loop() const {
+    return window_move_loop_.get();
+  }
+  void SetWindowMoveLoopForTesting(
+      std::unique_ptr<CocoaWindowMoveLoop> move_loop);
 
   // Whether to run a custom animation for the provided |transition|.
   bool ShouldRunCustomAnimationFor(
@@ -244,6 +277,7 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // ui::CATransactionCoordinator::PreCommitObserver:
   bool ShouldWaitInPreCommit() override;
   base::TimeDelta PreCommitTimeout() override;
+  bool IsWindowInLiveResize() override;
 
   // remote_cocoa::mojom::NativeWidgetNSWindow:
   void CreateWindow(mojom::CreateWindowParamsPtr params) override;
@@ -264,15 +298,10 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   void DestroyContentView() override;
   void CloseWindow() override;
   void CloseWindowNow() override;
-  void SetInitialBounds(const gfx::Rect& new_bounds,
-                        const gfx::Size& minimum_content_size) override;
-  void SetBounds(const gfx::Rect& new_bounds,
+  void SetBounds(const std::optional<gfx::Point>& origin,
+                 const gfx::Size& size,
                  const gfx::Size& minimum_content_size,
                  const std::optional<gfx::Size>& maximum_content_size) override;
-  void SetSize(const gfx::Size& new_size,
-               const gfx::Size& minimum_content_size) override;
-  void SetSizeAndCenter(const gfx::Size& content_size,
-                        const gfx::Size& minimum_content_size) override;
   void SetVisibilityState(
       remote_cocoa::mojom::WindowVisibilityState new_state) override;
   void SetAnimationEnabled(bool animation_enabled) override;
@@ -295,7 +324,7 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   void SetActivationIndependence(bool independence) override;
   void SetAspectRatio(const gfx::SizeF& aspect_ratio,
                       const gfx::Size& excluded_margin) override;
-  void SetCALayerParams(const gfx::CALayerParams& ca_layer_params) override;
+  void SetCALayerParams(gfx::CALayerParams ca_layer_params) override;
   void SetWindowTitle(const std::u16string& title) override;
   void SetIgnoresMouseEvents(bool ignores_mouse_events) override;
   void MakeFirstResponder() override;
@@ -311,6 +340,7 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   void SetCursor(const ui::Cursor& cursor) override;
   void EnableImmersiveFullscreen(uint64_t fullscreen_overlay_widget_id,
                                  uint64_t tab_widget_id) override;
+  void EnableImmersiveFullscreenWithTransparentTitlebar() override;
   void DisableImmersiveFullscreen() override;
   void UpdateToolbarVisibility(
       remote_cocoa::mojom::ToolbarVisibilityStyle style) override;
@@ -331,6 +361,10 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // TextInputClient.
   bool NeedsUpdateWindows();
 
+  // Sets -[BridgedContentView deferInputContextActivation]. While deferred,
+  // AppKit does not activate the input method for the focused text field.
+  void SetDeferInputContextActivation(bool defer);
+
   // Compute the window and content size, and forward them to |host_|. This will
   // update widget and compositor size.
   void UpdateWindowGeometry();
@@ -348,13 +382,33 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // menubar and the browser window traffic lights.
   void OnImmersiveFullscreenMenuBarRevealChanged(float reveal_amount);
 
-  BOOL ImmersiveFullscreenEnabled() { return !!immersive_mode_controller_; }
+  // Called by the ImmersiveModeTransparentTitlebarControllerCocoa when the
+  // frame of the titlebar container in the NSToolbarFullScreenWindow changes.
+  // `frame` is in content view coordinates, with the origin at the top-left.
+  void OnImmersiveFullscreenTitlebarFrameChanged(const gfx::Rect& frame);
+
+  BOOL ImmersiveFullscreenEnabled() {
+    return immersive_mode_controller_ ||
+           immersive_transparent_titlebar_controller_;
+  }
 
   // Called by the ImmersiveModeController at the end of fullscreen transition
   // with the height of the menu bar if it autohides, or 0 if it doesn't.
   void OnAutohidingMenuBarHeightChanged(int menu_bar_height);
 
   base::WeakPtr<NativeWidgetNSWindowBridge> GetWeakPtr();
+
+  // Called by the NSWindowDelegate to cause a live-resize step to the specified
+  // frame.
+  void OnLiveResizeToFrame(NSRect new_window_frame);
+
+  // Update `host_` and its compositor with a new NSWindow frame size.
+  // can be done in response to the -[NSWindow frame] attribute changing, or
+  // in anticipation of a live-resize, in which case
+  // `live_resize_.pending_window_frame` may be set to `pending_window_frame`.
+  // Returns true if `content_dip_size_` changed.
+  bool SendWindowFrameChangeToHost(
+      std::optional<NSRect> pending_window_frame = std::nullopt);
 
  private:
   friend class views::test::BridgedNativeWidgetTestApi;
@@ -401,6 +455,24 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // `MoveToActiveFullscreenSpace()`.
   void RestoreCollectionBehavior();
 
+  // Returns whether screenshots of this window are allowed, taking the window
+  // hierarchy into account: a window is excluded from capture if it or any of
+  // its ancestors disallows screenshots. This does not modify
+  // `allow_screenshots_` as that reflects the state requested by the
+  // host for this window.
+  bool ShouldAllowScreenshots() const;
+
+  // Applies the CoreGraphics window capture exclusion shape for this window and
+  // its child windows, which inherit this window's exclusion state. The shape
+  // is expressed in window coordinates, so this must also be called whenever
+  // the window is resized.
+  void UpdateCaptureExclusion();
+
+  // Registers or unregisters `window_` with `WindowOcclusionCheckerMac` based
+  // on whether this bridge currently represents an initialized, top-level,
+  // non-tooltip window.
+  void UpdateWindowOcclusionTracking();
+
   // CocoaMouseCaptureDelegate:
   bool PostCapturedEvent(NSEvent* event) override;
   void OnMouseCaptureLost() override;
@@ -424,11 +496,14 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   std::unique_ptr<CocoaWindowMoveLoop> window_move_loop_;
   ui::mojom::ModalType modal_type_ = ui::mojom::ModalType::kNone;
   bool is_translucent_window_ = false;
+  bool is_tooltip_ = false;
+  bool window_initialized_ = false;
+  bool is_tracked_by_occlusion_checker_ = false;
   id __strong local_event_monitor_;
 
   raw_ptr<NativeWidgetNSWindowBridge> parent_ =
       nullptr;  // Weak. If non-null, owns this.
-  std::vector<NativeWidgetNSWindowBridge*> child_windows_;
+  std::vector<raw_ptr<NativeWidgetNSWindowBridge>> child_windows_;
 
   // The size of the content area of the window most recently sent to |host_|
   // (and its compositor).
@@ -458,20 +533,28 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // changes.
   bool window_visible_ = false;
 
-  // Stores the value last read from -[NSWindow isOnActiveSpace].
-  bool window_on_active_space_ = false;
-
-  // Stores the value last read from -[NSWindow isZoomed], to detect zoomed
-  // state changes.
-  bool window_zoomed_ = false;
-
-  // Stores the value last read from -[NSWindow collectionBehavior], to detect
-  // "visible on all spaces" state changes.
-  bool visible_on_all_spaces_ = false;
-
   // If true, the window is either visible, or wants to be visible but is
   // currently hidden due to having a hidden parent.
   bool wants_to_be_visible_ = false;
+
+  // State for live resize.
+  struct LiveResizeState {
+    // If non-nullopt, then this is the frame that the window is being
+    // live-resized to. Once a compositor frame of this size arrives, we will
+    // call -[NSWindow setFrame:] with this frame.
+    std::optional<NSRect> pending_window_frame;
+
+    // This can only be non-nullopt if `pending_window_frame` is also
+    // non-nullopt. It is the next requested window frame for live-resize. It
+    // has not been sent to the compositor yet. It will be sent to the
+    // compositor only once the compositor has produced a frame for the size of
+    // `pending_window_frame`.
+    std::optional<NSRect> queued_pending_window_frame;
+  };
+  LiveResizeState live_resize_;
+
+  // If true, the window is currently being moved by the user.
+  bool in_move_ = false;
 
   // If true, then ignore interactions with CATransactionCoordinator until the
   // first frame arrives.
@@ -488,9 +571,26 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   // Manages immersive mode when in fullscreen.
   std::unique_ptr<ImmersiveModeControllerCocoa> immersive_mode_controller_;
 
+  // Manages immersive mode with a transparent titlebar when in fullscreen.
+  // Mutually exclusive with `immersive_mode_controller_`.
+  std::unique_ptr<ImmersiveModeTransparentTitlebarControllerCocoa>
+      immersive_transparent_titlebar_controller_;
+
+  // When `window_` is made visible, its `alphaValue` is forced to 0 to avoid
+  // flashing a blank window. The value to restore it to when the compositor
+  // frame is received is stored here.
+  std::optional<float> pending_alpha_value_;
+
   // This tracks whether current window can go back or go forward.
   bool can_go_back_ = false;
   bool can_go_forward_ = false;
+
+  base::RepeatingCallback<void(NSWindow*, bool)>
+      capture_exclusion_applier_for_testing_;
+  // The screenshot state requested by the host for this window, ignoring any
+  // state inherited from ancestor windows. Use `ShouldAllowScreenshots()` to
+  // get the effective state.
+  bool allow_screenshots_ = true;
 
   display::ScopedDisplayObserver display_observer_{this};
 

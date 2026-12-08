@@ -30,9 +30,18 @@
     // "desktop_android" is not supported.
     "platforms": ["chromeos", "linux", "mac", "win"],
     "allowlist": [
-      "2FC374607C2DF285634B67C64A2E356C607091C3",  // Quickoffice
-      "3727DD3E564B6055387425027AD74C58784ACC15",  // Quickoffice internal
-      "12E618C3C6E97495AAECF2AC12DEB082353241C6"   // QO component extension
+      // Quickoffice
+      "2FC374607C2DF285634B67C64A2E356C607091C3",
+      // Quickoffice (SHA-256)
+      "5F81F9FE1F4F499490466BC3861653FE72DE22E2BA8E4E5769DED9FB2C7EE2D0",
+      // Quickoffice internal
+      "3727DD3E564B6055387425027AD74C58784ACC15",
+      // Quickoffice internal (SHA-256)
+      "04C5C683BDBBDA3120FDD1043E96E551185C57F38BE14EE17B5993F6AD4C592F",
+      // QO component extension
+      "12E618C3C6E97495AAECF2AC12DEB082353241C6",
+      // QO component extension (SHA-256)
+      "0EEEFAA87E292CD986DD0528E90F9128A936B1C4E1C53E7FAA0244594C69DF94"
     ]
   }],
   "app.window": [{
@@ -73,7 +82,8 @@
   "appViewEmbedderInternal": {
     "internal": true,
     "contexts": ["privileged_extension"],
-    "dependencies": ["permission:appview"]
+    "dependencies": ["permission:appview"],
+    "platforms": ["chromeos"]
   },
   // Note that exposing this doesn't necessarily expose AppView,
   // appViewEmbedderInternal is required for that.
@@ -82,12 +92,12 @@
     "internal": true,
     "channel": "stable",
     "contexts": ["privileged_extension"],
-    // "desktop_android" is not supported.
-    "platforms": ["chromeos", "linux", "mac", "win"]
+    "platforms": ["chromeos"]
   },
   "audio": {
     "dependencies": ["permission:audio"],
-    "contexts": ["privileged_extension"]
+    "contexts": ["privileged_extension"],
+    "platforms": ["chromeos"]
   },
   "automationInternal": {
     "internal": true,
@@ -105,8 +115,7 @@
   "bluetooth": [{
     "dependencies": ["manifest:bluetooth"],
     "contexts": ["privileged_extension"],
-    // "desktop_android" is not supported.
-    "platforms": ["chromeos", "linux", "mac", "win"]
+    "platforms": ["chromeos"]
   }, {
     "channel": "stable",
     "contexts": ["webui"],
@@ -114,13 +123,12 @@
       "chrome://bluetooth-pairing/*",
       "chrome://os-settings/*"
     ],
-    // "desktop_android" is not supported.
-    "platforms": ["chromeos", "linux", "mac", "win"]
+    "platforms": ["chromeos"]
   }],
   "bluetoothLowEnergy": {
     "dependencies": ["manifest:bluetooth"],
     "contexts": ["privileged_extension"],
-    "platforms": ["chromeos", "linux"]
+    "platforms": ["chromeos"]
   },
   "bluetoothPrivate": [{
     "dependencies": ["permission:bluetoothPrivate"],
@@ -136,8 +144,7 @@
   "bluetoothSocket": {
     "dependencies": ["manifest:bluetooth"],
     "contexts": ["privileged_extension"],
-    // "desktop_android" is not supported.
-    "platforms": ["chromeos", "linux", "mac", "win"]
+    "platforms": ["chromeos"]
   },
   "cecPrivate": {
     "dependencies": ["permission:cecPrivate"],
@@ -152,6 +159,10 @@
   },
   "clipboard.setImageData": {
     "dependencies": ["permission:clipboardWrite"]
+  },
+  "cookies": {
+    "dependencies": ["permission:cookies"],
+    "contexts": ["privileged_extension"]
   },
   "declarativeNetRequest": [{
     "dependencies": ["permission:declarativeNetRequest"],
@@ -188,6 +199,10 @@
     "dependencies": ["permission:dns"],
     "contexts": ["privileged_extension"]
   },
+  "dom": {
+    "channel": "stable",
+    "contexts": ["privileged_extension", "content_script"]
+  },
   // This is not a real API, only here for documentation purposes.
   // See http://crbug.com/275944 for background.
   "extensionTypes": {
@@ -200,8 +215,7 @@
     "internal": true,
     "channel": "stable",
     "extension_types": ["platform_app", "extension"],
-    "contexts": "all",
-    "matches": ["<all_urls>"]
+    "contexts": ["privileged_extension"]
   },
   "feedbackPrivate": [
     {
@@ -227,9 +241,19 @@
     "contexts": ["privileged_extension"],
     "extension_types": ["extension"],
     "allowlist": [
-      "2FC374607C2DF285634B67C64A2E356C607091C3",  // http://crbug.com/1352358
-      "3727DD3E564B6055387425027AD74C58784ACC15",  // http://crbug.com/1352358
-      "12E618C3C6E97495AAECF2AC12DEB082353241C6"   // http://crbug.com/1352358
+      // https://crbug.com/1352358
+      // Quickoffice
+      "2FC374607C2DF285634B67C64A2E356C607091C3",
+      // Quickoffice (SHA-256)
+      "5F81F9FE1F4F499490466BC3861653FE72DE22E2BA8E4E5769DED9FB2C7EE2D0",
+      // Quickoffice internal
+      "3727DD3E564B6055387425027AD74C58784ACC15",
+      // Quickoffice internal (SHA-256)
+      "04C5C683BDBBDA3120FDD1043E96E551185C57F38BE14EE17B5993F6AD4C592F",
+      // QO component extension
+      "12E618C3C6E97495AAECF2AC12DEB082353241C6",
+      // QO component extension (SHA-256)
+      "0EEEFAA87E292CD986DD0528E90F9128A936B1C4E1C53E7FAA0244594C69DF94"
     ]
   },
   "feedbackPrivate.readLogSource": [
@@ -267,6 +291,7 @@
         "chrome://extensions/*",
         "chrome://glic/*",
         "chrome://glic-fre/*",
+        "chrome://glic-experimental-opt-in/*",
         "chrome://graduation/*",
         "chrome://home/*",
         "chrome://chrome-signin/*",
@@ -275,20 +300,9 @@
         "chrome://os-settings/*",
         "chrome://parent-access/*",
         "chrome://password-change/*",
-        "chrome://lock-reauth/*"
+        "chrome://lock-reauth/*",
+        "chrome://skills/*"
       ]
-    }, {
-      "internal": true,
-      "channel": "stable",
-      "contexts": [
-        "webui_untrusted"
-      ],
-      "matches": [
-        "chrome-untrusted://boca-app/*",
-        "chrome-untrusted://lens/*"
-      ],
-      // "desktop_android" is not supported.
-      "platforms": ["chromeos", "linux", "mac", "win"]
     }, {
       // This feature is used by the Controlled Frame API and is specifically
       // enabled by //chrome.
@@ -403,13 +417,13 @@
       "chrome://newtab-footer/*",
       "chrome://omnibox-popup.top-chrome/*",
       "chrome://oobe/*",
+      "chrome://organizer-panel.top-chrome/*",
       "chrome://os-settings/*",
       "chrome://password-manager/*",
       "chrome://personalization/*",
       "chrome://profile-picker/*",
       "chrome://read-later.top-chrome/*",
       "chrome://settings/*",
-      "chrome://sync-confirmation/*",
       "chrome://tab-search.top-chrome/*",
       "chrome://tab-strip.top-chrome/*",
       "chrome://vc-background/*",
@@ -437,6 +451,16 @@
     "channel": "stable",
     "source": "metricsPrivate"
    },
+  "metricsPrivate.getHistogram": {
+    "allowlist": [
+      // The Autotest extension is loaded with --allowlisted-extension-id, so it
+      // technically bypasses this check, but this entry is included anyway to
+      // restrict access to this function under normal circumstances.
+      // TODO(crbug.com/508312478): getHistogram should be moved back to the
+      // autotestPrivate namespace.
+      "0D209B5E4401BB8E7873B5AB5B1346A1CB067015"  // ChromeOS Autotest extension
+    ]
+  },
   "metricsPrivate.getIsCrashReportingEnabled": {
     "allowlist": [
       // This function inherits the extension restrictions of metricsPrivate,
@@ -494,11 +518,53 @@
       "chrome-untrusted://demo-mode-app/*"
     ]
   },
+  "mimeHandler": [{
+    "dependencies": ["manifest:mime_types_handler"],
+    "contexts": ["privileged_extension"],
+    // "desktop_android" is not supported.
+    "platforms": ["chromeos", "linux", "mac", "win"],
+    "channel": "dev",
+    "requires_delegated_availability_check": true
+  }, {
+    "dependencies": ["manifest:mime_types_handler"],
+    "contexts": ["privileged_extension"],
+    // "desktop_android" is not supported.
+    "platforms": ["chromeos", "linux", "mac", "win"],
+    "channel": "stable",
+    "feature_flag": "ApiMimeHandler"
+  }],
   "mimeHandlerPrivate": {
     "dependencies": ["manifest:mime_types_handler"],
     "contexts": ["privileged_extension"],
     // "desktop_android" is not supported.
-    "platforms": ["chromeos", "linux", "mac", "win"]
+    "platforms": ["chromeos", "linux", "mac", "win"],
+    // The public `mimeHandler` API made `mime_types_handler` available to
+    // any extension, so this API needs its own allowlist. It holds the
+    // hashed IDs of the extensions in `kMIMETypeHandlersAllowlist`.
+    // LINT.IfChange(MimeHandlerPrivateAllowlist)
+    "allowlist": [
+      // browser_tests
+      "787000072C6FBB934AF5A42275CDE73FC977D995",
+      // browser_tests (SHA-256)
+      "E2ECC66FF61D50855BDCE96E37D84AF3727F9384AB4FD8A51354DFD51B05C8DF",
+      // QuickOffice
+      "2FC374607C2DF285634B67C64A2E356C607091C3",
+      // QuickOffice (SHA-256)
+      "5F81F9FE1F4F499490466BC3861653FE72DE22E2BA8E4E5769DED9FB2C7EE2D0",
+      // QuickOffice component extension
+      "12E618C3C6E97495AAECF2AC12DEB082353241C6",
+      // QuickOffice component extension (SHA-256)
+      "0EEEFAA87E292CD986DD0528E90F9128A936B1C4E1C53E7FAA0244594C69DF94",
+      // QuickOffice Editor
+      "3727DD3E564B6055387425027AD74C58784ACC15",
+      // QuickOffice Editor (SHA-256)
+      "04C5C683BDBBDA3120FDD1043E96E551185C57F38BE14EE17B5993F6AD4C592F",
+      // PDF
+      "CBCC42ABED43A4B58FE3810E62AFFA010EB0349F",
+      // PDF (SHA-256)
+      "CDF9DD8503F39D9609C6C191E04450FCCEB41BCF9712F361A9013DEF8B9C7552"
+    ]
+    // LINT.ThenChange(//extensions/common/manifest_handlers/mime_types_handler.cc:MimeTypeHandlersAllowlist)
   },
   "mojoPrivate": {
     "contexts": ["privileged_extension"],
@@ -532,14 +598,25 @@
       "chrome://os-settings/*"
     ]
   }],
-  "odfsConfigPrivate": {
-    "dependencies": ["permission:odfsConfigPrivate"],
-    "contexts": ["privileged_extension"],
-    "feature_flag": "ApiOdfsConfigPrivate"
-  },
   "offscreen": {
     "dependencies": ["permission:offscreen"],
     "contexts": ["privileged_extension"]
+  },
+  "permissions": {
+    "channel": "stable",
+    "extension_types": [
+      "extension",
+      "legacy_packaged_app",
+      "platform_app",
+      "chromeos_system_extension"
+    ],
+    "contexts": ["privileged_extension"]
+  },
+  "permissions.addHostAccessRequest": {
+    "min_manifest_version": 3
+  },
+  "permissions.removeHostAccessRequest": {
+    "min_manifest_version": 3
   },
   "power": {
     "dependencies": ["permission:power"],
@@ -555,6 +632,14 @@
   "printerProviderInternal": {
     "internal": true,
     "dependencies": ["permission:printerProvider"],
+    "contexts": ["privileged_extension"]
+  },
+  "proxy": {
+    "dependencies": ["permission:proxy"],
+    "contexts": ["privileged_extension"]
+  },
+  "publicSuffix": {
+    "dependencies": ["permission:publicSuffix"],
     "contexts": ["privileged_extension"]
   },
   "runtime": {
@@ -618,6 +703,16 @@
     "min_manifest_version": 3,
     "contexts": ["privileged_extension"]
   },
+  "runtime.getDocumentId": {
+    "contexts": [
+      "privileged_extension",
+      "offscreen_extension",
+      "unprivileged_extension",
+      "content_script"
+    ],
+    "disallow_for_service_workers": true,
+    "feature_flag": "ApiRuntimeGetDocumentId"
+  },
   "runtime.getURL": {
     "contexts": [
       "privileged_extension",
@@ -638,6 +733,12 @@
     "contexts": "all",
     "extension_types": "all",
     "matches": ["<all_urls>"]
+  },
+  "runtime.markListenerRegistrationComplete": {
+    "contexts": ["privileged_extension"],
+    "extension_types": ["extension"],
+    "min_manifest_version": 3,
+    "feature_flag": "ExtensionAsyncListenerRegistration"
   },
   "runtime.onConnect": {
     "contexts": [
@@ -712,6 +813,15 @@
   "runtime.sendNativeMessage": {
     "dependencies": ["permission:nativeMessaging"],
     "contexts": ["privileged_extension"]
+  },
+  "scripting": {
+    "dependencies": ["permission:scripting"],
+    "contexts": ["privileged_extension"]
+  },
+  "scripting.globalParams": {
+    "channel": "trunk",
+    "dependencies": ["permission:scripting"],
+    "contexts": ["content_script"]
   },
   "serial": {
     "dependencies": ["permission:serial"],
@@ -850,42 +960,16 @@
   },
   "usb": {
     "dependencies": ["permission:usb"],
-    "contexts": ["privileged_extension"]
+    "contexts": ["privileged_extension"],
+    "platforms": ["chromeos"]
   },
   "userScripts": {
     "dependencies": [ "permission:userScripts" ],
     "contexts": [ "privileged_extension" ],
-    // TODO(crbug.com/390138269): Remove developer mode only restriction once
-    // per extension toggle is launched.
-    "developer_mode_only": true,
-    // TODO(crbug.com/390138269): This condition is only respected when
-    // extensions_features::kUserScriptUserExtensionToggle is enabled.
     "requires_delegated_availability_check": true
-  },
-  "userScripts.getWorldConfigurations": {
-    "dependencies": [ "permission:userScripts" ],
-    "contexts": [ "privileged_extension" ],
-    "developer_mode_only": true,
-    "feature_flag": "ApiUserScriptsMultipleWorlds"
-  },
-  "userScripts.resetWorldConfiguration": {
-    "dependencies": [ "permission:userScripts" ],
-    "contexts": [ "privileged_extension" ],
-    "developer_mode_only": true,
-    "feature_flag": "ApiUserScriptsMultipleWorlds"
-  },
-  "userScripts.execute": {
-    "dependencies": [ "permission:userScripts" ],
-    "contexts": [ "privileged_extension" ],
-    "developer_mode_only": true,
-    "feature_flag": "ApiUserScriptsExecute"
   },
   "virtualKeyboard": {
     "dependencies": ["permission:virtualKeyboard"],
-    "contexts": ["privileged_extension"]
-  },
-  "vpnProvider": {
-    "dependencies": ["permission:vpnProvider"],
     "contexts": ["privileged_extension"]
   },
   "webRequest": {
@@ -907,6 +991,7 @@
       "chrome://contextual-tasks/*",
       "chrome://glic/*",
       "chrome://glic-fre/*",
+      "chrome://glic-experimental-opt-in/*",
       "chrome://graduation/*",
       "chrome://home/*",
       "chrome://mobilesetup/*",
@@ -914,17 +999,8 @@
       "chrome://os-settings/*",
       "chrome://parent-access/*",
       "chrome://password-change/*",
-      "chrome://lock-reauth/*"
-    ]
-  }, {
-    "internal": true,
-    "channel": "stable",
-    "contexts": [
-      "webui_untrusted"
-    ],
-    "matches": [
-      "chrome-untrusted://boca-app/*",
-      "chrome-untrusted://lens/*"
+      "chrome://lock-reauth/*",
+      "chrome://skills/*"
     ]
   }, {
     // This feature is used by the Controlled Frame API and is specifically
@@ -938,6 +1014,18 @@
     // This feature is only enabled if the embedder's delegated check returns
     // true.
     "requires_delegated_availability_check": true
+  }],
+  "webstorePrivate": [{
+    "channel": "stable",
+    "contexts": ["web_page"],
+    "matches": ["https://chromewebstore.google.com/*"]
+  }, {
+    // Used for webstore testing. See comment in
+    // chrome/common/extensions/webstore_override.cc
+    "channel": "stable",
+    "contexts": ["web_page"],
+    "requires_delegated_availability_check": true,
+    "matches": ["<all_urls>"]
   }],
   "webViewInternal": [{
     "internal": true,
@@ -953,6 +1041,7 @@
       "chrome://contextual-tasks/*",
       "chrome://glic/*",
       "chrome://glic-fre/*",
+      "chrome://glic-experimental-opt-in/*",
       "chrome://graduation/*",
       "chrome://home/*",
       "chrome://mobilesetup/*",
@@ -960,17 +1049,8 @@
       "chrome://os-settings/*",
       "chrome://parent-access/*",
       "chrome://password-change/*",
-      "chrome://lock-reauth/*"
-    ]
-  }, {
-    "internal": true,
-    "channel": "stable",
-    "contexts": [
-      "webui_untrusted"
-    ],
-    "matches": [
-      "chrome-untrusted://boca-app/*",
-      "chrome-untrusted://lens/*"
+      "chrome://lock-reauth/*",
+      "chrome://skills/*"
     ]
   }, {
     // This feature is used by the Controlled Frame API and is specifically
@@ -1001,16 +1081,8 @@
       "chrome://mobilesetup/*",
       "chrome://oobe/*",
       "chrome://os-settings/*",
-      "chrome://parent-access/*"
-    ]
-  }, {
-    "channel": "stable",
-    "contexts": [
-      "webui_untrusted"
-    ],
-    "matches": [
-      "chrome-untrusted://boca-app/*",
-      "chrome-untrusted://lens/*"
+      "chrome://parent-access/*",
+      "chrome://skills/*"
     ]
   }]
 }

@@ -14,20 +14,21 @@
 
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/timer/timer.h"
-#include "base/uuid.h"
-#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/tabs/dragging/drag_session_data.h"
 #include "chrome/browser/ui/views/tabs/dragging/dragging_tabs_session.h"
 #include "chrome/browser/ui/views/tabs/dragging/tab_drag_context.h"
 #include "chrome/browser/ui/views/tabs/dragging/tab_drag_target.h"
-#include "chrome/browser/ui/views/tabs/tab_strip_types.h"
+#include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
-#include "components/tab_groups/tab_group_visual_data.h"
+// Not used directly in this header, but required: without it, some other
+// //chrome/browser/ui:ui translation unit that never itself includes this
+// header (see split_tabs_button_interactive_ui_test.cc) fails to compile.
+// Verified via a real, from-scratch build -- do not remove based on grep or
+// IWYU alone.
 #include "components/tabs/public/split_tab_data.h"
 #include "components/webapps/common/web_app_id.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -56,16 +57,12 @@ class ViewTracker;
 namespace tabs {
 class TabModel;
 }
-class Browser;
+class BrowserWindowInterface;
 class EventTracker;
-class Tab;
 class TabDragControllerTest;
 class TabDragContext;
-class TabSlotView;
 class TabStripModel;
-class TabStripScrollSession;
 class WindowFinder;
-class TabStripScrollSession;
 struct DetachedTabCollection;
 struct DetachedTab;
 
@@ -136,8 +133,8 @@ class TabDragController : public views::WidgetObserver,
   // Note: `dragging_views` must be ordered by their position in the source
   // tabstrip (both visually and in the model).
   [[nodiscard]] Liveness Init(TabDragContext* source_context,
-                              TabSlotView* source_view,
-                              const std::vector<TabSlotView*>& dragging_views,
+                              views::View* source_view,
+                              const std::vector<views::View*>& dragging_views,
                               const gfx::Point& offset_from_source_view,
                               ui::ListSelectionModel initial_selection_model,
                               ui::mojom::DragEventSource event_source);
@@ -150,6 +147,13 @@ class TabDragController : public views::WidgetObserver,
 
   // Returns true if there is a drag underway.
   static bool IsActive();
+
+  // Called when `browser`'s tab strip becomes empty. If a touch drag session is
+  // active, takes ownership of closing `browser` (deferring it until the drag
+  // completes) and returns true. Returns false if the caller should close
+  // `browser` itself, as usual.
+  [[nodiscard]] static bool OnBrowserTabStripEmptyDuringDrag(
+      BrowserWindowInterface* browser);
 
   // Returns true if a regular drag and drop session is running as a fallback
   // instead of a move loop.
@@ -179,6 +183,9 @@ class TabDragController : public views::WidgetObserver,
   const std::optional<tab_groups::TabGroupId> group_header_id() const {
     return drag_data_.group_header_id();
   }
+
+  // Used to track if tab group header was collapsed from dragging the header.
+  void SetGroupHeaderWasCollapsedFromDrag(bool was_collapsed_from_drag);
 
   bool IsMovingLastTab() const { return is_moving_last_tab_; }
 
@@ -260,7 +267,11 @@ class TabDragController : public views::WidgetObserver,
     // `can_release_capture_` is true.
     kWaitingToDragTabs,
     // The drag session has completed or been canceled.
-    kStopped
+    kStopped,
+    // The session is dragging a window, but must wait for the detached window
+    // to be shown (which may be deferred by InitialWebUI) before starting the
+    // nested move loop.
+    kWaitingForWindowToShow,
   };
 
   // Enumeration of the ways a drag session can end.
@@ -296,6 +307,17 @@ class TabDragController : public views::WidgetObserver,
     kMaxValue = kAbandoned
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/enums.xml:TabDraggingDestination)
+
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(TabDragPinnedness)
+  enum class TabDragPinnedness {
+    kAllUnpinned = 0,
+    kAllPinned = 1,
+    kMixed = 2,
+    kMaxValue = kMixed
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/enums.xml:TabDragPinnedness)
 
   // Overridden from views::WidgetObserver:
   void OnWidgetBoundsChanged(views::Widget* widget,
@@ -408,6 +430,13 @@ class TabDragController : public views::WidgetObserver,
   void DetachAndAttachToNewContext(ReleaseCapture release_capture,
                                    TabDragContext* target_context);
 
+  // Hides browsers whose tab strips emptied mid-drag and whose close was
+  // deferred by `OnBrowserTabStripEmptyDuringDrag()`, so they don't linger on
+  // screen tabless. Must only be called once the drag has taken capture on
+  // `attached_context_`, since hiding a window releases capture if it contains
+  // the capture window.
+  void HideDeferredEmptyBrowsers();
+
   // Detaches the tabs being dragged, creates a new Browser to contain them and
   // runs a nested move loop.
   [[nodiscard]] Liveness DetachIntoNewBrowserAndRunMoveLoop(
@@ -419,10 +448,10 @@ class TabDragController : public views::WidgetObserver,
   [[nodiscard]] Liveness RunMoveLoop(gfx::Point point_in_screen,
                                      gfx::Vector2d drag_offset);
 
-  // Finds the TabSlotViews within the specified TabDragContext that
+  // Finds the views within the specified TabDragContext that
   // corresponds to the WebContents of the dragged views. Also finds the group
   // header if it is dragging. Returns an empty vector if not attached.
-  std::vector<TabSlotView*> GetViewsMatchingDraggedContents(
+  std::vector<views::View*> GetViewsMatchingDraggedContents(
       TabDragContext* context);
 
   // Does the work for EndDrag(). If we actually started a drag and `how_end` is
@@ -490,10 +519,12 @@ class TabDragController : public views::WidgetObserver,
   // If the user is dragging a single tab that is controlled by one web app,
   // and features::kTearOffWebAppTabOpensWebAppWindow is enabled,
   // returns the app id of that web app, nullopt otherwise.
-  std::optional<webapps::AppId> GetControllingAppForDrag(Browser* browser);
+  std::optional<webapps::AppId> GetControllingAppForDrag(
+      BrowserWindowInterface* browser);
 
-  // Creates and returns a new Browser to handle the drag.
-  Browser* CreateBrowserForDrag(TabDragContext* source, gfx::Size initial_size);
+  // Creates and returns a new BrowserWindowInterface to handle the drag.
+  BrowserWindowInterface* CreateBrowserForDrag(TabDragContext* source,
+                                               gfx::Size initial_size);
 
   // Returns the location of the cursor. This is either the location of the
   // mouse or the location of the current touch point.
@@ -540,7 +571,7 @@ class TabDragController : public views::WidgetObserver,
   void UpdateSelectionModel(TabStripModel* tab_strip_model,
                             ui::ListSelectionModel selection_model);
 
-  void OnContextStartedDragging(const std::vector<TabSlotView*>& views);
+  void OnContextStartedDragging(const std::vector<views::View*>& views);
   void OnContextStoppedDragging();
   void OnContextDraggedTabsDetached();
   void UpdateBrowserViewsForDragEnd();
@@ -584,6 +615,10 @@ class TabDragController : public views::WidgetObserver,
   // DraggedTabView is constructed.
   gfx::Point start_point_in_screen_;
 
+  // The restored bounds size of the source window at the start of the drag
+  // session. Used to calculate the dragged window size.
+  gfx::Size initial_window_size_;
+
   // Used to track the view that had focus in the window containing
   // `source_view_`. This is saved so that focus can be restored properly when
   // a drag begins and ends within this same window.
@@ -616,6 +651,11 @@ class TabDragController : public views::WidgetObserver,
 
   // Last location used in screen coordinates.
   gfx::Point last_point_in_screen_ = gfx::Point();
+
+#if BUILDFLAG(IS_MAC)
+  // The ID of the display the window was last sized for during a drag.
+  int64_t last_sized_display_id_ = display::kInvalidDisplayId;
+#endif
 
   // The following are needed when detaching into a browser
   // (`detach_into_browser_` is true).
@@ -668,6 +708,11 @@ class TabDragController : public views::WidgetObserver,
 
   std::unique_ptr<DraggedTabsClosedTracker>
       attached_context_tabs_closed_tracker_;
+
+  // Browsers whose tab strips became empty during the drag session and whose
+  // close was deferred until the drag session completes.
+  std::vector<base::WeakPtr<BrowserWindowInterface>>
+      empty_browsers_to_close_on_end_drag_;
 
   std::unique_ptr<WindowFinder> window_finder_;
 

@@ -7,10 +7,10 @@
 #include <string_view>
 
 #include "base/check.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_split.h"
 #include "content/browser/bluetooth/bluetooth_util.h"
+#include "content/public/browser/bluetooth_delegate.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/common/content_client.h"
 #include "third_party/blink/public/mojom/bluetooth/web_bluetooth.mojom.h"
@@ -210,8 +210,9 @@ BluetoothBlocklist::BluetoothBlocklist() {
 void BluetoothBlocklist::PopulateWithDefaultValues() {
   blocklisted_uuids_.clear();
 
-  DCHECK(BluetoothUUID("00001800-0000-1000-8000-00805f9b34fb") ==
-         BluetoothUUID("1800"));
+  CHECK(BluetoothUUID("00001800-0000-1000-8000-00805f9b34fb") ==
+            BluetoothUUID("1800"),
+        base::NotFatalUntil::M160);
 
   // Blocklist UUIDs updated 2021-01-06 from:
   // https://github.com/WebBluetoothCG/registries/blob/master/gatt_blocklist.txt
@@ -264,7 +265,11 @@ void BluetoothBlocklist::PopulateWithDefaultValues() {
 }
 
 void BluetoothBlocklist::PopulateWithServerProvidedValues() {
-  Add(GetContentClient()->browser()->GetWebBluetoothBlocklist());
+  BluetoothDelegate* delegate =
+      GetContentClient()->browser()->GetBluetoothDelegate();
+  if (delegate) {
+    Add(delegate->GetWebBluetoothBlocklist());
+  }
 }
 
 }  // namespace content

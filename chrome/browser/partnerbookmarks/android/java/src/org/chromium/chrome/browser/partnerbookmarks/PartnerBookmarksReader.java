@@ -86,10 +86,10 @@ public class PartnerBookmarksReader {
      * from cache or server.
      */
     interface FetchFaviconCallback {
-        @CalledByNative("FetchFaviconCallback")
+        @CalledByNative
         void onFaviconFetched(@FaviconFetchResult int result);
 
-        @CalledByNative("FetchFaviconCallback")
+        @CalledByNative
         void onFaviconFetch();
     }
 
@@ -132,6 +132,9 @@ public class PartnerBookmarksReader {
                     }
                     mFinishedResolvingBrowserCustomizations = true;
                     maybeMarkCreationComplete();
+                    synchronized (mProgressLock) {
+                        if (canShutdown()) shutDown();
+                    }
                 });
     }
 
@@ -439,8 +442,8 @@ public class PartnerBookmarksReader {
 
         long addPartnerBookmark(
                 long nativePartnerBookmarksReader,
-                @Nullable String url,
-                String title,
+                @JniType("std::u16string") @Nullable String url,
+                @JniType("std::u16string") String title,
                 boolean isFolder,
                 long parentId,
                 byte @Nullable [] favicon,

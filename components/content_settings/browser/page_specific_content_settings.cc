@@ -4,6 +4,7 @@
 
 #include "components/content_settings/browser/page_specific_content_settings.h"
 
+#include <algorithm>
 #include <list>
 #include <variant>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/browsing_data/content/cookie_helper.h"
+#include "components/browsing_data/core/features.h"
 #include "components/content_settings/common/content_settings_agent.mojom.h"
 #include "components/content_settings/core/browser/content_settings_utils.h"
 #include "components/content_settings/core/browser/permission_settings_info.h"
@@ -30,8 +32,6 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/content_settings_types.mojom-shared.h"
 #include "components/content_settings/core/common/content_settings_utils.h"
-#include "components/content_settings/core/common/features.h"
-#include "components/privacy_sandbox/canonical_topic.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/cookie_access_details.h"
@@ -56,6 +56,7 @@
 #include "third_party/blink/public/common/navigation/navigation_params.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/navigation/renderer_content_settings.mojom.h"
+#include "third_party/blink/public/public_buildflags.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -71,20 +72,16 @@ namespace {
 // longer than `kMediaIndicatorMinimumHoldDuration`.
 constexpr auto kMediaIndicatorHoldAfterUseDuration = base::Seconds(1);
 // A minimum delay before media indicator disappears.
-constexpr auto kMediaIndicatorMinimumHoldDuration = base::Seconds(5);
-constexpr auto kMediaIndicatorMinimumHoldDurationPhase2 = base::Seconds(4);
+constexpr auto kMediaIndicatorMinimumHoldDuration = base::Seconds(4);
 // A delay before blocked media indicator disappears.
-constexpr auto kBlockedMediaIndicatorDismissDelay = base::Minutes(1);
-constexpr auto kBlockedMediaIndicatorDismissDelayPhase2 = base::Seconds(4);
-#if BUILDFLAG(IS_CHROMEOS)
+constexpr auto kBlockedMediaIndicatorDismissDelay = base::Seconds(4);
+#if BUILDFLAG(ENABLE_SMART_CARD)
 // A delay before in-use indicator for device (currently only smart cards)
 // disappears.
 constexpr auto kDeviceInUseIndicatorHideDelay = base::Seconds(15);
 #endif
 
-// Determines which taxonomy is used to generate sample topics for the Topics
-// API.
-constexpr int kTopicsAPISampleDataTaxonomy = 1;
+bool ignore_blocked_media_indicator_timer_for_testing_ = false;
 
 bool WillNavigationCreateNewPageSpecificContentSettingsOnCommit(
     content::NavigationHandle* navigation_handle) {
@@ -94,14 +91,13 @@ bool WillNavigationCreateNewPageSpecificContentSettingsOnCommit(
          !navigation_handle->IsPrerenderedPageActivation();
 }
 
-// Keeps track of cookie and service worker access during a navigation.
-// These types of access can happen for the current page or for a new
-// navigation (think cookies sent in the HTTP request or service worker
-// being run to serve a fetch request). A navigation might fail to
-// commit in which case we have to handle it as if it had never
-// occurred. So we cache all cookies and service worker accesses that
-// happen during a navigation and only apply the changes if the
-// navigation commits.
+// Keeps track of cookie, service worker, and geolocation usage indicator access
+// during a navigation. These types of access can happen for the current page or
+// for a new navigation (think cookies sent in the HTTP request or service
+// worker being run to serve a fetch request). A navigation might fail to commit
+// in which case we have to handle it as if it had never occurred. So we cache
+// all cookies and service worker accesses that happen during a navigation and
+// only apply the changes if the navigation commits.
 class InflightNavigationContentSettings
     : public content::NavigationHandleUserData<
           InflightNavigationContentSettings> {
@@ -115,6 +111,7 @@ class InflightNavigationContentSettings
       shared_dictionary_accesses;
   std::vector<net::device_bound_sessions::SessionAccess>
       device_bound_session_accesses;
+  bool geolocation_header_attached = false;
 
  private:
   explicit InflightNavigationContentSettings(
@@ -296,6 +293,13 @@ void WebContentsHandler::TransferNavigationContentSettingsToCommittedDocument(
   for (const auto& device_bound_session_access :
        navigation_settings.device_bound_session_accesses) {
     OnDeviceBoundSessionAccessed(rfh, device_bound_session_access);
+  }
+
+  if (navigation_settings.geolocation_header_attached) {
+    auto* pscs = PageSpecificContentSettings::GetForFrame(rfh);
+    if (pscs) {
+      pscs->OnContentAllowed(ContentSettingsType::GEOLOCATION);
+    }
   }
 }
 
@@ -628,6 +632,12 @@ PageSpecificContentSettings::PendingUpdates::PendingUpdates() = default;
 
 PageSpecificContentSettings::PendingUpdates::~PendingUpdates() = default;
 
+PageSpecificContentSettings::ContentSettingsStatus::ContentSettingsStatus() =
+    default;
+
+PageSpecificContentSettings::ContentSettingsStatus::~ContentSettingsStatus() =
+    default;
+
 PageSpecificContentSettings::PageSpecificContentSettings(content::Page& page,
                                                          Delegate* delegate)
     : content::PageUserData<PageSpecificContentSettings>(page),
@@ -647,14 +657,17 @@ PageSpecificContentSettings::PageSpecificContentSettings(content::Page& page,
 }
 
 PageSpecificContentSettings::~PageSpecificContentSettings() {
-  for (auto last_used_entry : last_used_time_) {
-    switch (last_used_entry.first) {
+  for (const auto& [type, status] : content_settings_status_) {
+    if (!status.last_used_time.has_value()) {
+      continue;
+    }
+    switch (type) {
       case ContentSettingsType::MEDIASTREAM_MIC:
       case ContentSettingsType::MEDIASTREAM_CAMERA:
       case ContentSettingsType::SMART_CARD_GUARD:
         map_->UpdateLastUsedTime(media_stream_access_origin_,
-                                 media_stream_access_origin_,
-                                 last_used_entry.first, last_used_entry.second);
+                                 media_stream_access_origin_, type,
+                                 *status.last_used_time);
         break;
       default:
         // Currently, only camera and mic permissions are supported.
@@ -699,6 +712,31 @@ PageSpecificContentSettings::GetDelegateForWebContents(
     content::WebContents* web_contents) {
   auto* handler = WebContentsHandler::FromWebContents(web_contents);
   return handler ? handler->delegate() : nullptr;
+}
+// static
+void PageSpecificContentSettings::GeolocationHeaderAttachedToNavigation(
+    content::NavigationHandle* navigation) {
+  // This indicator is only supported for cross-document main-frame navigations
+  // that create a new PageSpecificContentSettings on commit. Same-document
+  // navigations (e.g. SPA history pushes) do not re-attach the header and thus
+  // do not re-trigger the indicator.
+  if (WillNavigationCreateNewPageSpecificContentSettingsOnCommit(navigation)) {
+    auto* inflight_navigation_settings =
+        content::NavigationHandleUserData<InflightNavigationContentSettings>::
+            GetOrCreateForNavigationHandle(*navigation);
+
+    inflight_navigation_settings->geolocation_header_attached = true;
+  }
+}
+
+// static
+void PageSpecificContentSettings::GeolocationHeaderRemovedFromNavigation(
+    content::NavigationHandle* navigation) {
+  auto* inflight_navigation_settings = content::NavigationHandleUserData<
+      InflightNavigationContentSettings>::GetForNavigationHandle(*navigation);
+  if (inflight_navigation_settings) {
+    inflight_navigation_settings->geolocation_header_attached = false;
+  }
 }
 
 // static
@@ -764,7 +802,7 @@ void PageSpecificContentSettings::StorageAccessed(
 // static
 void PageSpecificContentSettings::BrowsingDataAccessed(
     content::RenderFrameHost* rfh,
-    BrowsingDataModel::DataKey data_key,
+    const BrowsingDataModel::DataKey& data_key,
     BrowsingDataModel::StorageType storage_type,
     bool blocked) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
@@ -804,10 +842,20 @@ void PageSpecificContentSettings::SharedWorkerAccessed(
   PageSpecificContentSettings* settings = GetForFrame(
       content::RenderFrameHost::FromID(render_process_id, render_frame_id));
   if (settings) {
-    settings->OnBrowsingDataAccessed(
-        browsing_data::SharedWorkerInfo{worker_url, name, storage_key,
-                                        same_site_cookies},
-        BrowsingDataModel::StorageType::kSharedWorker, blocked_by_policy);
+    // Keying shared workers by StorageKey avoids retaining potentially large or
+    // unique worker URLs and names in memory across the lifetime of the page.
+    if (base::FeatureList::IsEnabled(
+            browsing_data::features::
+                kBrowsingDataModelSharedWorkerKeyWithoutURL)) {
+      settings->OnBrowsingDataAccessed(
+          storage_key, BrowsingDataModel::StorageType::kSharedWorker,
+          blocked_by_policy);
+    } else {
+      settings->OnBrowsingDataAccessed(
+          browsing_data::SharedWorkerInfo{worker_url, name, storage_key,
+                                          same_site_cookies},
+          BrowsingDataModel::StorageType::kSharedWorker, blocked_by_policy);
+    }
   }
 }
 
@@ -820,19 +868,6 @@ void PageSpecificContentSettings::InterestGroupJoined(
   PageSpecificContentSettings* settings = GetForFrame(rfh);
   if (settings) {
     settings->OnInterestGroupJoined(api_origin, blocked_by_policy);
-  }
-}
-
-// static
-void PageSpecificContentSettings::TopicAccessed(
-    content::RenderFrameHost* rfh,
-    const url::Origin& api_origin,
-    bool blocked_by_policy,
-    privacy_sandbox::CanonicalTopic topic) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  PageSpecificContentSettings* settings = GetForFrame(rfh);
-  if (settings) {
-    settings->OnTopicAccessed(api_origin, blocked_by_policy, topic);
   }
 }
 
@@ -926,7 +961,7 @@ bool PageSpecificContentSettings::IsContentAllowed(
 std::map<net::SchemefulSite, /*is_allowed*/ bool>
 PageSpecificContentSettings::GetTwoSiteRequests(
     ContentSettingsType content_type) {
-  return content_settings_two_site_requests_[content_type];
+  return content_settings_status_[content_type].two_site_requests;
 }
 
 void PageSpecificContentSettings::
@@ -1026,11 +1061,11 @@ void PageSpecificContentSettings::OnContentAllowed(ContentSettingsType type) {
 
 void PageSpecificContentSettings::OnTwoSitePermissionChanged(
     ContentSettingsType type,
-    net::SchemefulSite requesting_site,
+    const net::SchemefulSite& requesting_site,
     ContentSetting content_setting) {
   bool access_changed = false;
 
-  auto& site_map = content_settings_two_site_requests_[type];
+  auto& site_map = content_settings_status_[type].two_site_requests;
 
   switch (content_setting) {
     case CONTENT_SETTING_ASK:
@@ -1151,16 +1186,6 @@ void PageSpecificContentSettings::OnInterestGroupJoined(
   MaybeNotifySiteDataObservers(access_details);
 }
 
-void PageSpecificContentSettings::OnTopicAccessed(
-    const url::Origin& api_origin,
-    bool blocked_by_policy,
-    privacy_sandbox::CanonicalTopic topic) {
-  // TODO(crbug.com/40210776): Add URL and Topic to local_shared_objects?
-  accessed_topics_.insert(topic);
-  MaybeUpdateParent(&PageSpecificContentSettings::OnTopicAccessed, api_origin,
-                    blocked_by_policy, topic);
-}
-
 void PageSpecificContentSettings::OnTrustTokenAccessed(
     const url::Origin& api_origin,
     bool blocked) {
@@ -1169,7 +1194,7 @@ void PageSpecificContentSettings::OnTrustTokenAccessed(
 }
 
 void PageSpecificContentSettings::OnBrowsingDataAccessed(
-    BrowsingDataModel::DataKey data_key,
+    const BrowsingDataModel::DataKey& data_key,
     BrowsingDataModel::StorageType storage_type,
     bool blocked,
     content::Page* originating_page) {
@@ -1297,16 +1322,13 @@ void PageSpecificContentSettings::OnMediaStreamPermissionSet(
       }
     }
 
-    if (base::FeatureList::IsEnabled(
-            content_settings::features::kLeftHandSideActivityIndicators)) {
-      // Microphone and Camera share an activity indicator view. If a blocked
-      // indicator is displayed, there is no need to re-show it and it will be
-      // reset automatically. An in-use indicator will be shown/hidden in
-      // `OnCapturingStateChanged`.
-      if (microphone_camera_state_.HasAny(
-              {kCameraAccessed, kMicrophoneAccessed})) {
-        return;
-      }
+    // Microphone and Camera share an activity indicator view. If a blocked
+    // indicator is displayed, there is no need to re-show it and it will be
+    // reset automatically. An in-use indicator will be shown/hidden in
+    // `OnCapturingStateChanged`.
+    if (microphone_camera_state_.HasAny(
+            {kCameraAccessed, kMicrophoneAccessed})) {
+      return;
     }
 
     microphone_camera_state_ = new_microphone_camera_state;
@@ -1457,8 +1479,7 @@ void PageSpecificContentSettings::OnContentSettingChanged(
       }
       // Only forward updates for sites which we are already tracking.
       net::SchemefulSite requesting_site(requesting_url);
-      if (!content_settings_two_site_requests_[content_type].contains(
-              requesting_site)) {
+      if (!status.two_site_requests.contains(requesting_site)) {
         return;
       }
 
@@ -1473,7 +1494,9 @@ void PageSpecificContentSettings::OnContentSettingChanged(
 }
 
 void PageSpecificContentSettings::ClearContentSettingsChangedViaPageInfo() {
-  content_settings_changed_via_page_info_.clear();
+  for (auto& [type, status] : content_settings_status_) {
+    status.changed_via_page_info = false;
+  }
 }
 
 void PageSpecificContentSettings::BlockAllContentForTesting() {
@@ -1495,34 +1518,22 @@ void PageSpecificContentSettings::BlockAllContentForTesting() {
                              media_blocked);
 }
 
+// static
+void PageSpecificContentSettings::SetIgnoreBlockedMediaIndicatorTimerForTesting(
+    bool ignore) {
+  ignore_blocked_media_indicator_timer_for_testing_ = ignore;
+}
+
 void PageSpecificContentSettings::ContentSettingChangedViaPageInfo(
     ContentSettingsType type) {
-  content_settings_changed_via_page_info_.insert(type);
+  content_settings_status_[type].changed_via_page_info = true;
 }
 
 bool PageSpecificContentSettings::HasContentSettingChangedViaPageInfo(
     ContentSettingsType type) const {
-  return content_settings_changed_via_page_info_.find(type) !=
-         content_settings_changed_via_page_info_.end();
-}
-
-bool PageSpecificContentSettings::HasAccessedTopics() const {
-  return !GetAccessedTopics().empty();
-}
-
-std::vector<privacy_sandbox::CanonicalTopic>
-PageSpecificContentSettings::GetAccessedTopics() const {
-  if (accessed_topics_.empty() &&
-      privacy_sandbox::kPrivacySandboxSettings4ShowSampleDataForTesting.Get() &&
-      page().GetMainDocument().GetLastCommittedURL().GetHost() ==
-          "example.com") {
-    // TODO(crbug.com/40210776): Remove sample topic when API is ready.
-    return {privacy_sandbox::CanonicalTopic(browsing_topics::Topic(3),
-                                            kTopicsAPISampleDataTaxonomy),
-            privacy_sandbox::CanonicalTopic(browsing_topics::Topic(4),
-                                            kTopicsAPISampleDataTaxonomy)};
-  }
-  return {accessed_topics_.begin(), accessed_topics_.end()};
+  auto it = content_settings_status_.find(type);
+  return it != content_settings_status_.end() &&
+         it->second.changed_via_page_info;
 }
 
 bool PageSpecificContentSettings::HasJoinedUserToInterestGroup() const {
@@ -1585,7 +1596,7 @@ void PageSpecificContentSettings::OnCapturingStateChanged(
   } else {
     // When audio/video capturing is over, save a time so it can be stored in
     // HCSM.
-    last_used_time_[type] = base::Time::Now();
+    content_settings_status_[type].last_used_time = base::Time::Now();
 
     // Add a delay before the media indicator disappears.
     if ((type == ContentSettingsType::MEDIASTREAM_CAMERA &&
@@ -1594,27 +1605,13 @@ void PageSpecificContentSettings::OnCapturingStateChanged(
          !microphone_camera_state_.Has(kCameraAccessed))) {
       base::TimeDelta indicator_display_time =
           base::TimeTicks::Now() - media_indicator_time_;
-      base::TimeDelta delay;
-      base::TimeDelta min_delay;
 
       // A total duration of an indicator should never be less than
-      // `kMediaIndicatorMinimumHoldDuration`.
-      if (base::FeatureList::IsEnabled(
-              content_settings::features::kLeftHandSideActivityIndicators)) {
-        min_delay = kMediaIndicatorMinimumHoldDurationPhase2;
-      } else {
-        min_delay = kMediaIndicatorMinimumHoldDuration;
-      }
-
-      if (indicator_display_time < min_delay) {
-        delay = min_delay - indicator_display_time;
-        // `delay` should not be smaller than
-        // `kMediaIndicatorHoldAfterUseDuration`.
-        delay = std::max(min_delay - indicator_display_time,
-                         kMediaIndicatorHoldAfterUseDuration);
-      } else {
-        delay = kMediaIndicatorHoldAfterUseDuration;
-      }
+      // `kMediaIndicatorMinimumHoldDuration`, and `delay` should not be smaller
+      // than `kMediaIndicatorHoldAfterUseDuration`.
+      base::TimeDelta delay =
+          std::max(kMediaIndicatorMinimumHoldDuration - indicator_display_time,
+                   kMediaIndicatorHoldAfterUseDuration);
 
       indicators_hiding_delay_timer_[type].Start(
           FROM_HERE, delay,
@@ -1627,12 +1624,13 @@ void PageSpecificContentSettings::OnCapturingStateChanged(
   }
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
 void PageSpecificContentSettings::OnDeviceUsed(ContentSettingsType type) {
   // For now, only smart card permissions are supported.
   CHECK_EQ(ContentSettingsType::SMART_CARD_GUARD, type);
-  last_used_time_[type] = base::Time::Now();
-  if (in_use_.insert(type).second) {
+  ContentSettingsStatus& status = content_settings_status_[type];
+  status.last_used_time = base::Time::Now();
+  if (!std::exchange(status.in_use, true)) {
     MaybeUpdateLocationBar();
   }
 }
@@ -1641,7 +1639,7 @@ void PageSpecificContentSettings::OnLastDeviceConnectionLost(
     ContentSettingsType type) {
   // For now, only smart card permissions are supported.
   CHECK_EQ(mojom::ContentSettingsType::SMART_CARD_GUARD, type);
-  in_use_.erase(type);
+  content_settings_status_[type].in_use = false;
 
   // The indicator should remain for `kDeviceInUseIndicatorHideDelay` seconds
   // after the connection has died in order to also make user aware of very
@@ -1652,13 +1650,45 @@ void PageSpecificContentSettings::OnLastDeviceConnectionLost(
                      weak_factory_.GetWeakPtr()),
       kDeviceInUseIndicatorHideDelay);
 }
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(ENABLE_SMART_CARD)
 
 bool PageSpecificContentSettings::IsInUse(ContentSettingsType type) const {
-  return in_use_.contains(type);
+  auto it = content_settings_status_.find(type);
+  return it != content_settings_status_.end() && it->second.in_use;
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
+void PageSpecificContentSettings::SetRequestedSensorIsAvailable(
+    bool is_available) {
+  if (!any_requested_sensor_is_available_ && is_available) {
+    any_requested_sensor_is_available_ = true;
+    MaybeUpdateLocationBar();
+    MaybeUpdateParent(
+        &PageSpecificContentSettings::SetRequestedSensorIsAvailable, true);
+  }
+}
+
+void PageSpecificContentSettings::OnSensorStarted() {
+  active_available_sensors_++;
+  if (active_available_sensors_ == 1) {
+    MaybeUpdateLocationBar();
+  }
+  MaybeUpdateParent(&PageSpecificContentSettings::OnSensorStarted);
+}
+
+void PageSpecificContentSettings::OnSensorStopped() {
+  CHECK_GT(active_available_sensors_, 0);
+  active_available_sensors_--;
+  if (active_available_sensors_ == 0) {
+    MaybeUpdateLocationBar();
+  }
+  MaybeUpdateParent(&PageSpecificContentSettings::OnSensorStopped);
+}
+
+int PageSpecificContentSettings::active_available_sensors() const {
+  return active_available_sensors_;
+}
+
+#if BUILDFLAG(ENABLE_SMART_CARD)
 bool PageSpecificContentSettings::ShouldShowDeviceInUseIndicator(
     ContentSettingsType type) const {
   return IsInUse(type) ||
@@ -1677,7 +1707,7 @@ void PageSpecificContentSettings::OnCapturingStateChangedInternal(
 
   if (is_capturing) {
     microphone_camera_state_.Put(state);
-    in_use_.insert(type);
+    content_settings_status_[type].in_use = true;
 
     // Camera and Microphone share the same activity indicator view. If one of
     // them is in use, reset a blocked state for another as we cannot display
@@ -1693,7 +1723,7 @@ void PageSpecificContentSettings::OnCapturingStateChangedInternal(
     }
   } else {
     microphone_camera_state_.Remove(state);
-    in_use_.erase(type);
+    content_settings_status_[type].in_use = false;
   }
 
   // If `kMicrophoneAccessed` and `kCameraAccessed` not set, reset
@@ -1709,11 +1739,12 @@ void PageSpecificContentSettings::OnCapturingStateChangedInternal(
 
 const base::Time PageSpecificContentSettings::GetLastUsedTime(
     ContentSettingsType type) const {
-  auto it = last_used_time_.find(type);
-  if (it != last_used_time_.end()) {
+  auto it = content_settings_status_.find(type);
+  if (it != content_settings_status_.end() &&
+      it->second.last_used_time.has_value()) {
     // After a recent usage HCSM will not have an updated last used time. HCSM
     // will be update in PSCS dtor.
-    return it->second;
+    return *it->second.last_used_time;
   }
 
   content_settings::SettingInfo info;
@@ -1754,30 +1785,35 @@ void PageSpecificContentSettings::OnActivityIndicatorBubbleClosed(
 
 bool PageSpecificContentSettings::IsIndicatorVisible(
     ContentSettingsType type) const {
-  return visible_indicators_.contains(type);
+  auto it = content_settings_status_.find(type);
+  return it != content_settings_status_.end() &&
+         it->second.is_indicator_visible;
+}
+
+bool PageSpecificContentSettings::IsAnyIndicatorVisible(
+    base::span<const ContentSettingsType> types) const {
+  return std::ranges::any_of(types, [this](ContentSettingsType type) {
+    return IsIndicatorVisible(type);
+  });
 }
 
 void PageSpecificContentSettings::OnPermissionIndicatorShown(
     ContentSettingsType type) {
-  visible_indicators_.insert(type);
+  content_settings_status_[type].is_indicator_visible = true;
 }
 
 void PageSpecificContentSettings::OnPermissionIndicatorHidden(
     ContentSettingsType type) {
-  visible_indicators_.erase(type);
+  content_settings_status_[type].is_indicator_visible = false;
 }
 
 void PageSpecificContentSettings::StartBlockedIndicatorTimer(
     ContentSettingsType type) {
-  base::TimeDelta blocked_indicator_delay;
-  if (base::FeatureList::IsEnabled(
-          content_settings::features::kLeftHandSideActivityIndicators)) {
-    blocked_indicator_delay = kBlockedMediaIndicatorDismissDelayPhase2;
-  } else {
-    blocked_indicator_delay = kBlockedMediaIndicatorDismissDelay;
+  if (ignore_blocked_media_indicator_timer_for_testing_) {
+    return;
   }
   media_blocked_indicator_timer_[type].Start(
-      FROM_HERE, blocked_indicator_delay,
+      FROM_HERE, kBlockedMediaIndicatorDismissDelay,
       base::BindOnce(&PageSpecificContentSettings::ResetMediaBlockedState,
                      weak_factory_.GetWeakPtr(), type,
                      /*update_indicators=*/true));

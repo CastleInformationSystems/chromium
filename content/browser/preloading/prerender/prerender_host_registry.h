@@ -5,16 +5,19 @@
 #ifndef CONTENT_BROWSER_PRELOADING_PRERENDER_PRERENDER_HOST_REGISTRY_H_
 #define CONTENT_BROWSER_PRELOADING_PRERENDER_PRERENDER_HOST_REGISTRY_H_
 
+#include <array>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/containers/circular_deque.h"
 #include "base/containers/flat_map.h"
-#include "base/memory/memory_pressure_listener.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/memory_coordinator/memory_consumer.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
 #include "base/timer/timer.h"
@@ -22,10 +25,10 @@
 #include "content/browser/preloading/preloading_confidence.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
 #include "content/browser/preloading/prerender/reserved_prerender_host_info.h"
-#include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/content_export.h"
 #include "content/common/frame.mojom-forward.h"
 #include "content/public/browser/preloading.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -48,12 +51,14 @@ class SimpleURLLoader;
 namespace content {
 
 class FrameTree;
+class FrameTreeNode;
 class NavigationRequest;
 class PrerenderCancellationReason;
 class PrerenderHost;
 class PrerenderNewTabHandle;
 class RenderFrameHostImpl;
 class StoredPage;
+class WebContentsImpl;
 struct PrerenderAttributes;
 
 // PrerenderHostRegistry creates and retains a prerender host, and reserves it
@@ -70,9 +75,8 @@ struct PrerenderAttributes;
 //   activation start by ReserveHostToActivate(), activate it by
 //   ActivateReservedHost(), and notify the registry of completion of the
 //   activation by OnActivationFinished().
-class CONTENT_EXPORT PrerenderHostRegistry
-    : public WebContentsObserver,
-      public base::MemoryPressureListener {
+class CONTENT_EXPORT PrerenderHostRegistry : public WebContentsObserver,
+                                             public base::MemoryConsumer {
  public:
   // The time to allow prerendering kept alive in the background. All the hosts
   // that this PrerenderHostRegistry holds will be terminated when the timer
@@ -120,9 +124,10 @@ class CONTENT_EXPORT PrerenderHostRegistry
     // registry at the time this is called.
     virtual void OnTrigger(const GURL& url) {}
 
-    // Called when CancelHosts() actually cancels each host.
-    virtual void OnCancel(PrerenderHostId host_id,
-                          const PrerenderCancellationReason& reason) {}
+    // Called when CancelHosts() actually cancels each host and allows them to
+    // be retriggered.
+    virtual void OnRetriggerable(PrerenderHostId host_id,
+                                 const PrerenderCancellationReason& reason) {}
 
     // Called from the registry's destructor. The observer
     // should drop any reference to the registry.
@@ -148,7 +153,7 @@ class CONTENT_EXPORT PrerenderHostRegistry
   // new tab will be able to activate it. PrerenderHostRegistry associated with
   // the new WebContents manages the started host, and `this`
   // PrerenderHostRegistry manages PrerenderNewTabHandle that owns the
-  // WebContents (see `prerender_new_tab_handle_by_frame_tree_node_id_`).
+  // WebContents (see `prerender_new_tab_handle_by_id_`).
   PrerenderHostId CreateAndStartHostForNewTab(
       const PrerenderAttributes& attributes,
       const PreloadingPredictor& creating_predictor,
@@ -176,18 +181,17 @@ class CONTENT_EXPORT PrerenderHostRegistry
   void CancelAllHosts(PrerenderFinalStatus final_status);
 
   // For activators. Finds the host to activate for a navigation for the given
-  // NavigationRequest. Returns the root frame tree node id of the prerendered
-  // page, which can be used as the id of the host. This doesn't reserve the
-  // host so it can be destroyed or activated by another navigation. This also
-  // cancels all the prerender hosts except the one to be activated. See also
-  // comments on ReserveHostToActivate().
+  // NavigationRequest. Returns the PrerenderHostId of the prerendered page.
+  // This doesn't reserve the host so it can be destroyed or activated by
+  // another navigation. This also cancels all the prerender hosts except the
+  // one to be activated. See also comments on ReserveHostToActivate().
   PrerenderHostId FindPotentialHostToActivate(
       NavigationRequest& navigation_request);
 
   // For activators. Reserves the host to activate for a navigation for the
   // given NavigationRequest.
-  // Returns a valid ReservedPrerenderHostInfo, which has the valid root frame
-  // tree node if of the prerendered page. Returns nullopt if it's not found
+  // Returns a valid ReservedPrerenderHostInfo, which has the valid
+  // PrerenderHostId of the prerendered page. Returns nullopt if it's not found
   // or not ready for activation yet.
   // The caller is responsible for calling OnActivationFinished() with the id to
   // release the reserved host. This also cancels all the prerender hosts except
@@ -211,6 +215,13 @@ class CONTENT_EXPORT PrerenderHostRegistry
   // Called from the destructor of NavigationRequest that reserved the host.
   // `frame_tree_node_id` should be the id returned by ReserveHostToActivate().
   void OnActivationFinished(PrerenderHostId prerender_host_id);
+
+  // Returns how many times the initiator's process has been reused for
+  // prerendering.
+  int GetProcessReuseCount() const;
+
+  // Increments the reuse count for the initiator's process.
+  [[nodiscard]] base::ScopedClosureRunner IncrementProcessReuseCount();
 
   // Returns the non-reserved host with the given id. Returns nullptr if the id
   // does not match any non-reserved host.
@@ -238,6 +249,11 @@ class CONTENT_EXPORT PrerenderHostRegistry
   // the prerender host.
   PrerenderHost* FindPrewarmSearchResultHostForTesting(
       const GURL& search_prewarm_url);
+
+  // Returns the root FrameTreeNodes of prerender hosts managed by new tab
+  // handles. These are prerenders triggered with target_hint="_blank" that live
+  // in separate WebContents from the initiator.
+  std::vector<FrameTreeNode*> GetNewTabPrerenderFrameTreeNodes();
 
   // Returns whether `prerender_new_tab_handle_by_id_` has the given id.
   bool HasNewTabHandleByIdForTesting(PrerenderHostId prerender_host_id);
@@ -272,6 +288,23 @@ class CONTENT_EXPORT PrerenderHostRegistry
   bool HasOngoingHttpCacheQueryForTesting() const {
     return !!http_cache_query_loader_;
   }
+  int GetHostCountByLimitGroupForTesting(PrerenderLimitGroup limit_group) {
+    return GetHostCountByLimitGroup(limit_group);
+  }
+  PrerenderHostId StartPrerenderingForTesting(
+      PrerenderHostId prerender_host_id) {
+    return StartPrerendering(prerender_host_id);
+  }
+  size_t GetPendingPrerendersCountForTesting() const {
+    return pending_prerenders_.size();
+  }
+  PrerenderHostId GetPendingPrerenderFrontForTesting() const {
+    return pending_prerenders_.empty() ? PrerenderHostId()
+                                       : pending_prerenders_.front();
+  }
+  int GetScaledLimitForTesting(PrerenderLimitGroup limit_group) const {
+    return GetScaledLimit(limit_group);
+  }
 
   bool PrerenderCanBeStartedWhenInitiatorIsInBackground();
 
@@ -287,6 +320,9 @@ class CONTENT_EXPORT PrerenderHostRegistry
 
   PrerenderHostId GetPrerenderHostIdForNavigation(
       NavigationRequest* navigation_request);
+  void SchedulePendingDeletionPrerenderNewTabHandle(
+      base::PassKey<PrerenderNewTabHandle>,
+      std::unique_ptr<PrerenderNewTabHandle> handle);
 
  private:
   // WebContentsObserver implementation:
@@ -309,14 +345,13 @@ class CONTENT_EXPORT PrerenderHostRegistry
   void ScheduleToDeleteAbandonedHost(
       std::unique_ptr<PrerenderHost> prerender_host,
       const PrerenderCancellationReason& cancellation_reason);
-  void SchedulePendingDeletionPrerenderNewTabHandle(
-      std::unique_ptr<PrerenderNewTabHandle> handle);
 
   void DeleteAbandonedHosts();
 
   void NotifyTrigger(const GURL& url);
-  void NotifyCancel(PrerenderHostId host_id,
-                    const PrerenderCancellationReason& reason);
+  void NotifyRetriggerable(PrerenderHostId host_id,
+                           const PrerenderCancellationReason& reason);
+  void RemoveFromArrivalOrderQueues(PrerenderHostId host_id);
 
   // Pops one PrerenderHost from the queue and starts the prerendering if
   // there's no running prerender and an invalid PrerenderHostId is passed as
@@ -324,6 +359,17 @@ class CONTENT_EXPORT PrerenderHostRegistry
   // function starts prerendering for the id. Returns starting PrerenderHostId
   // when it succeeds, and returns an invalid PrerenderHostId if it's cancelled.
   PrerenderHostId StartPrerendering(PrerenderHostId prerender_host_id);
+
+  // Posts a task to start the pending prerender at the head of
+  // `pending_prerenders_`, unless such a task is already scheduled. Called from
+  // `OnVisibilityChanged()`, where starting a navigation synchronously can run
+  // arbitrary code under the caller that changed the visibility.
+  void StartPendingPrerenderingAsync();
+
+  // Called by the task posted by `StartPendingPrerenderingAsync()`. Starts the
+  // pending prerender at the head of `pending_prerenders_` if there is no
+  // running prerender.
+  void StartPendingPrerendering();
 
   // Cancels the existing hosts that were triggered by `trigger_types`.
   void CancelHostsForTriggers(std::vector<PreloadingTriggerType> trigger_types,
@@ -335,8 +381,8 @@ class CONTENT_EXPORT PrerenderHostRegistry
       PreloadingTriggerType trigger_type,
       std::optional<blink::mojom::SpeculationEagerness> eagerness);
 
-  // Returns the number of hosts that prerender_host_by_frame_tree_node_id_
-  // holds by limit group.
+  // Returns the number of hosts that prerender_host_by_id_ holds by limit
+  // group.
   int GetHostCountByLimitGroup(PrerenderLimitGroup limit_group);
 
   // Returns whether a certain type of PreloadingTriggerType is allowed to be
@@ -356,11 +402,17 @@ class CONTENT_EXPORT PrerenderHostRegistry
       GURL back_url,
       scoped_refptr<net::HttpResponseHeaders> headers);
 
-  void OnMemoryPressure(
-      base::MemoryPressureLevel memory_pressure_level) override;
+  // base::MemoryConsumer:
+  void OnUpdateMemoryLimit() override;
+  void OnReleaseMemory() override;
 
-  void RecordPotentialPrerenderProcessReuse(bool has_machable_hosts,
-                                            const GURL& naivgation_url);
+  // Evicts excess running prerender hosts in `limit_group` if current host
+  // count exceeds the scaled capacity limit using the limit group's eviction
+  // policy (LIFO vs. FIFO).
+  void EvictExcessHostsForLimitGroup(PrerenderLimitGroup limit_group);
+
+  void RecordPotentialPrerenderProcessReuse(bool has_matchable_hosts,
+                                            const GURL& navigation_url);
 
   // Find a prerender host that is marked as reusable and under the
   // same site as attributes.prerendering_url.
@@ -369,7 +421,12 @@ class CONTENT_EXPORT PrerenderHostRegistry
 
   scoped_refptr<base::SingleThreadTaskRunner> GetTimerTaskRunner();
 
-  int GetCurrentMemoryLimit();
+  // Returns the baseline unscaled maximum capacity limit for `limit_group`.
+  int GetMaxLimit(PrerenderLimitGroup limit_group) const;
+
+  // Scales the baseline capacity limit of `limit_group` by the current memory
+  // limit percentage.
+  int GetScaledLimit(PrerenderLimitGroup limit_group) const;
 
   // Holds the PrerenderHostId of running PrerenderHost. Reset to an invalid
   // value when there's no running PrerenderHost. Tracks only the host id of
@@ -382,7 +439,7 @@ class CONTENT_EXPORT PrerenderHostRegistry
   // trigger are prioritized and pushed to the front of the queue, while the
   // requests from the speculation rules are appended to the back. This may
   // contain ids of cancelled requests. You can identify cancelled requests by
-  // checking if an id is in `prerender_host_by_frame_tree_node_id_`.
+  // checking if an id is in `prerender_host_by_id_`.
   base::circular_deque<PrerenderHostId> pending_prerenders_;
 
   // Hosts that are not reserved for activation yet. This map also includes the
@@ -390,10 +447,9 @@ class CONTENT_EXPORT PrerenderHostRegistry
   base::flat_map<PrerenderHostId, std::unique_ptr<PrerenderHost>>
       prerender_host_by_id_;
 
-  // Holds the host id of non-immediate prerenders by their arrival order. It is
-  // used to calculate the oldest prerender on GetOldestHostPerLimitGroup.
-  base::circular_deque<PrerenderHostId>
-      non_immediate_prerender_host_id_by_arrival_order_;
+  // Holds the host IDs by arrival order for each PrerenderLimitGroup.
+  std::array<base::circular_deque<PrerenderHostId>, 3>
+      arrival_order_queue_by_limit_group_;
 
   // The host that is reserved for activation.
   std::unique_ptr<PrerenderHost> reserved_prerender_host_;
@@ -433,10 +489,21 @@ class CONTENT_EXPORT PrerenderHostRegistry
   // entry for it in the HTTP cache.
   std::unique_ptr<network::SimpleURLLoader> http_cache_query_loader_;
 
-  base::MemoryPressureListenerRegistration
-      memory_pressure_listener_registration_;
+  std::optional<base::MemoryConsumerRegistration> memory_consumer_registration_;
+
+  bool is_starting_prerendering_ = false;
+
+  // True while a task posted by `StartPendingPrerenderingAsync()` is pending.
+  bool is_start_pending_prerendering_scheduled_ = false;
 
   base::ObserverList<Observer> observers_;
+
+  // Decrements the reuse count for the initiator's process.
+  void DecrementProcessReuseCount();
+
+  // The number of prerender hosts which attempted to reuse the initiator's
+  // process.
+  int32_t process_reuse_count_ = 0;
 
   base::WeakPtrFactory<PrerenderHostRegistry> weak_factory_{this};
 };

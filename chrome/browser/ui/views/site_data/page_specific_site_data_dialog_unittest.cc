@@ -10,7 +10,6 @@
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
-#include "chrome/test/base/browser_with_test_window_test.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/browsing_data/content/fake_browsing_data_model.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
@@ -107,10 +106,12 @@ TEST_F(PageSpecificSiteDataDialogUnitTest, CookieAccessed) {
 
   std::unique_ptr<net::CanonicalCookie> first_party_cookie(
       net::CanonicalCookie::CreateForTesting(GURL(kCurrentUrl), "A=B",
-                                             base::Time::Now()));
+                                             base::Time::Now(),
+                                             net::CookieSourceType::kOther));
   std::unique_ptr<net::CanonicalCookie> third_party_cookie(
       net::CanonicalCookie::CreateForTesting(GURL(kThirdPartyUrl), "C=D",
-                                             base::Time::Now()));
+                                             base::Time::Now(),
+                                             net::CookieSourceType::kOther));
   ASSERT_TRUE(first_party_cookie);
   ASSERT_TRUE(third_party_cookie);
   content_settings->OnCookiesAccessed(
@@ -160,7 +161,8 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
   auto* content_settings = GetContentSettings();
   std::unique_ptr<net::CanonicalCookie> first_party_cookie(
       net::CanonicalCookie::CreateForTesting(GURL(kThirdPartyUrl), "C=D",
-                                             base::Time::Now()));
+                                             base::Time::Now(),
+                                             net::CookieSourceType::kOther));
   ASSERT_TRUE(first_party_cookie);
   content_settings->OnCookiesAccessed(
       {content::CookieAccessDetails::Type::kRead,
@@ -193,6 +195,7 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
   std::unique_ptr<net::CanonicalCookie> first_party_cookie(
       net::CanonicalCookie::CreateForTesting(
           GURL(kThirdPartyUrl), "C=D", base::Time::Now(),
+          net::CookieSourceType::kOther,
           /*server_time=*/std::nullopt,
           net::CookiePartitionKey::FromURLForTesting(GURL(kThirdPartyUrl))));
   ASSERT_TRUE(first_party_cookie);
@@ -247,7 +250,8 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
   auto* content_settings = GetContentSettings();
   std::unique_ptr<net::CanonicalCookie> third_party_cookie(
       net::CanonicalCookie::CreateForTesting(GURL(kThirdPartyUrl), "C=D",
-                                             base::Time::Now()));
+                                             base::Time::Now(),
+                                             net::CookieSourceType::kOther));
   ASSERT_TRUE(third_party_cookie);
   content_settings->OnCookiesAccessed(
       {content::CookieAccessDetails::Type::kRead,
@@ -280,6 +284,7 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
   std::unique_ptr<net::CanonicalCookie> third_party_cookie(
       net::CanonicalCookie::CreateForTesting(
           GURL(kThirdPartyUrl), "C=D", base::Time::Now(),
+          net::CookieSourceType::kOther,
           /*server_time=*/std::nullopt,
           net::CookiePartitionKey::FromURLForTesting(GURL(kCurrentUrl))));
   ASSERT_TRUE(third_party_cookie);
@@ -339,7 +344,8 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
   auto* content_settings = GetContentSettings();
   std::unique_ptr<net::CanonicalCookie> first_party_cookie(
       net::CanonicalCookie::CreateForTesting(GURL(kThirdPartyUrl), "C=D",
-                                             base::Time::Now()));
+                                             base::Time::Now(),
+                                             net::CookieSourceType::kOther));
   ASSERT_TRUE(first_party_cookie);
   content_settings->OnCookiesAccessed(
       {content::CookieAccessDetails::Type::kRead,
@@ -353,7 +359,8 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
       /*blocked=*/false);
   std::unique_ptr<net::CanonicalCookie> third_party_cookie(
       net::CanonicalCookie::CreateForTesting(GURL(kThirdPartyUrl), "C=D",
-                                             base::Time::Now()));
+                                             base::Time::Now(),
+                                             net::CookieSourceType::kOther));
   ASSERT_TRUE(third_party_cookie);
   content_settings->OnCookiesAccessed(
       {content::CookieAccessDetails::Type::kRead,
@@ -386,6 +393,7 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
   std::unique_ptr<net::CanonicalCookie> first_party_cookie(
       net::CanonicalCookie::CreateForTesting(
           GURL(kThirdPartyUrl), "C=D", base::Time::Now(),
+          net::CookieSourceType::kOther,
           /*server_time=*/std::nullopt,
           net::CookiePartitionKey::FromURLForTesting(GURL(kThirdPartyUrl))));
   ASSERT_TRUE(first_party_cookie);
@@ -402,6 +410,7 @@ TEST_F(PageSpecificSiteDataDialogUnitTest,
   std::unique_ptr<net::CanonicalCookie> third_party_cookie(
       net::CanonicalCookie::CreateForTesting(
           GURL(kThirdPartyUrl), "C=D", base::Time::Now(),
+          net::CookieSourceType::kOther,
           /*server_time=*/std::nullopt,
           net::CookiePartitionKey::FromURLForTesting(GURL(kCurrentUrl))));
   ASSERT_TRUE(third_party_cookie);
@@ -481,7 +490,8 @@ TEST_F(PageSpecificSiteDataDialogUnitTest, RemoveBrowsingData) {
   // Setup a cookie for `kCurrentUrl`.
   std::unique_ptr<net::CanonicalCookie> first_party_cookie(
       net::CanonicalCookie::CreateForTesting(GURL(kCurrentUrl), "A=B",
-                                             base::Time::Now()));
+                                             base::Time::Now(),
+                                             net::CookieSourceType::kOther));
   ASSERT_TRUE(first_party_cookie);
 
   auto allowed_browsing_data_model = std::make_unique<FakeBrowsingDataModel>();
@@ -496,7 +506,7 @@ TEST_F(PageSpecificSiteDataDialogUnitTest, RemoveBrowsingData) {
   BrowsingDataModel::DataKey thirdPartyDataKey =
       blink::StorageKey::CreateFirstParty(thirdPartyUrlOrigin);
   blocked_browsing_data_model->AddBrowsingData(
-      thirdPartyDataKey, BrowsingDataModel::StorageType::kSharedStorage,
+      thirdPartyDataKey, BrowsingDataModel::StorageType::kLocalStorage,
       /*storage_size=*/0);
 
   auto delegate =
@@ -527,6 +537,18 @@ TEST_F(PageSpecificSiteDataDialogUnitTest, RemoveBrowsingData) {
 
     EXPECT_THAT(sites, testing::UnorderedElementsAreArray(expected_sites));
   }
+}
+
+TEST_F(PageSpecificSiteDataDialogUnitTest, HandlesDestroyedWebContents) {
+  auto delegate =
+      std::make_unique<test::PageSpecificSiteDataDialogTestApi>(web_contents());
+  DeleteContents();
+
+  EXPECT_TRUE(delegate->GetAllSites().empty());
+  EXPECT_TRUE(delegate->GetInstalledRelatedApps().empty());
+  delegate->DeleteStoredObjects(url::Origin::Create(GURL(kCurrentUrl)));
+  delegate->OnManageOnDeviceSiteDataClicked();
+  delegate->OnRelatedApplicationLinkToAppSettings("dummy_app_id");
 }
 
 class PageSpecificSiteDataDialogWithWebAppsUnitTest

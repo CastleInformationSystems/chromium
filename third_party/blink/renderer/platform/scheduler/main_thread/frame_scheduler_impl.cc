@@ -35,7 +35,6 @@
 #include "third_party/blink/renderer/platform/scheduler/main_thread/page_scheduler_impl.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/page_visibility_state.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/policy_updater.h"
-#include "third_party/blink/renderer/platform/scheduler/main_thread/task_type_names.h"
 #include "third_party/blink/renderer/platform/scheduler/public/web_scheduling_queue_type.h"
 #include "third_party/blink/renderer/platform/scheduler/worker/worker_scheduler_proxy.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value.h"
@@ -54,7 +53,7 @@ perfetto::StaticString VisibilityStateToString(bool is_visible) {
   if (is_visible) {
     return "visible";
   } else {
-    return "hidden";
+    return nullptr;
   }
 }
 
@@ -62,7 +61,7 @@ perfetto::StaticString IsVisibleAreaLargeStateToString(bool is_large) {
   if (is_large) {
     return "large";
   } else {
-    return "small";
+    return nullptr;
   }
 }
 
@@ -70,7 +69,7 @@ perfetto::StaticString UserActivationStateToString(bool had_user_activation) {
   if (had_user_activation) {
     return "had user activation";
   } else {
-    return "no user activation";
+    return nullptr;
   }
 }
 
@@ -78,7 +77,7 @@ perfetto::StaticString PausedStateToString(bool is_paused) {
   if (is_paused) {
     return "paused";
   } else {
-    return "running";
+    return nullptr;
   }
 }
 
@@ -86,7 +85,7 @@ perfetto::StaticString FrozenStateToString(bool is_frozen) {
   if (is_frozen) {
     return "frozen";
   } else {
-    return "running";
+    return nullptr;
   }
 }
 
@@ -148,35 +147,35 @@ FrameSchedulerImpl::FrameSchedulerImpl(
           parent_page_scheduler_ && parent_page_scheduler_->IsPageVisible()
               ? PageVisibilityState::kVisible
               : PageVisibilityState::kHidden,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.PageVisibility",
+          perfetto::StateTrack::FromPointer("FrameScheduler.PageVisibility",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
           PageVisibilityStateToString),
       frame_visible_(
           true,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.FrameVisible",
+          perfetto::StateTrack::FromPointer("FrameScheduler.FrameVisible",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
           VisibilityStateToString),
       is_visible_area_large_(
           true,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.IsVisibleAreaLarge",
+          perfetto::StateTrack::FromPointer("FrameScheduler.IsVisibleAreaLarge",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
           IsVisibleAreaLargeStateToString),
       had_user_activation_(
           false,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.HadUserActivation",
+          perfetto::StateTrack::FromPointer("FrameScheduler.HadUserActivation",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
           UserActivationStateToString),
       frame_paused_(
           false,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.FramePaused",
+          perfetto::StateTrack::FromPointer("FrameScheduler.FramePaused",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
@@ -185,13 +184,13 @@ FrameSchedulerImpl::FrameSchedulerImpl(
           frame_type == FrameType::kMainFrame
               ? FrameOriginType::kMainFrame
               : FrameOriginType::kSameOriginToMainFrame,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.Origin",
+          perfetto::StateTrack::FromPointer("FrameScheduler.Origin",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
           FrameOriginTypeToString),
       subresource_loading_paused_(false,
-                                  perfetto::NamedTrack::FromPointer(
+                                  perfetto::StateTrack::FromPointer(
                                       "FrameScheduler.SubResourceLoadingPaused",
                                       this,
                                       *tracing_track_),
@@ -202,7 +201,7 @@ FrameSchedulerImpl::FrameSchedulerImpl(
                                                    *tracing_track_)),
       throttling_type_(
           ThrottlingType::kNone,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.ThrottlingType",
+          perfetto::StateTrack::FromPointer("FrameScheduler.ThrottlingType",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
@@ -210,7 +209,7 @@ FrameSchedulerImpl::FrameSchedulerImpl(
       aggressive_throttling_opt_out_count_(0),
       opted_out_from_aggressive_throttling_(
           false,
-          perfetto::NamedTrack::FromPointer(
+          perfetto::StateTrack::FromPointer(
               "FrameScheduler.AggressiveThrottlingDisabled",
               this,
               *tracing_track_),
@@ -222,14 +221,14 @@ FrameSchedulerImpl::FrameSchedulerImpl(
                                                     main_thread_scheduler_),
       page_frozen_for_tracing_(
           parent_page_scheduler_ ? parent_page_scheduler_->IsFrozen() : true,
-          perfetto::NamedTrack::FromPointer("FrameScheduler.PageFrozen",
+          perfetto::StateTrack::FromPointer("FrameScheduler.PageFrozen",
                                             this,
                                             *tracing_track_),
           &tracing_controller_,
           FrozenStateToString),
       waiting_for_contentful_paint_(
           true,
-          perfetto::NamedTrack::FromPointer(
+          perfetto::StateTrack::FromPointer(
               "FrameScheduler.WaitingForContentfulPaint",
               this,
               *tracing_track_),
@@ -237,7 +236,7 @@ FrameSchedulerImpl::FrameSchedulerImpl(
           YesNoStateToString),
       waiting_for_meaningful_paint_(
           true,
-          perfetto::NamedTrack::FromPointer(
+          perfetto::StateTrack::FromPointer(
               "FrameScheduler.WaitingForMeaningfulPaint",
               this,
               *tracing_track_),
@@ -246,8 +245,8 @@ FrameSchedulerImpl::FrameSchedulerImpl(
   frame_task_queue_controller_ = base::WrapUnique(
       new FrameTaskQueueController(main_thread_scheduler_, this, this));
   back_forward_cache_disabling_feature_tracker_.SetDelegate(delegate_);
-  TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("renderer.scheduler"),
-                    "FrameScheduler.URL", url_track_, "url", "Unknown");
+  TRACE_EVENT_BEGIN("renderer.scheduler.status", "FrameScheduler.URL",
+                    url_track_, "url", "Unknown");
 }
 
 FrameSchedulerImpl::FrameSchedulerImpl()
@@ -261,7 +260,7 @@ FrameSchedulerImpl::FrameSchedulerImpl()
 FrameSchedulerImpl::~FrameSchedulerImpl() {
   weak_factory_.InvalidateWeakPtrs();
 
-  TRACE_EVENT_END(TRACE_DISABLED_BY_DEFAULT("renderer.scheduler"), url_track_);
+  TRACE_EVENT_END("renderer.scheduler.status", url_track_);
 
   for (const auto& task_queue_and_voter :
        frame_task_queue_controller_->GetAllTaskQueuesAndVoters()) {
@@ -460,9 +459,9 @@ void FrameSchedulerImpl::SetAgentClusterId(
 }
 
 void FrameSchedulerImpl::TraceUrlChange(const String& url) {
-  TRACE_EVENT_END(TRACE_DISABLED_BY_DEFAULT("renderer.scheduler"), url_track_);
-  TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("renderer.scheduler"),
-                    "FrameScheduler.URL", url_track_, "url", url);
+  TRACE_EVENT_END("renderer.scheduler.status", url_track_);
+  TRACE_EVENT_BEGIN("renderer.scheduler.status", "FrameScheduler.URL",
+                    url_track_, "url", url);
 }
 
 void FrameSchedulerImpl::AddTaskTime(base::TimeDelta time) {
@@ -578,6 +577,9 @@ QueueTraits FrameSchedulerImpl::CreateQueueTraitsForTaskType(TaskType type) {
     case TaskType::kInternalUserInteraction:
     case TaskType::kInternalIntersectionObserver:
     case TaskType::kInternalAutofill:
+    // Web Locks tasks invoke script callbacks and must not run while the page
+    // is frozen or the frame is paused.
+    case TaskType::kWebLocks:
       return PausableTaskQueueTraits();
     case TaskType::kBackForwardCachePostedMessage:
       return PausableTaskQueueTraits().SetCanRunInBFCache(true);
@@ -606,9 +608,6 @@ QueueTraits FrameSchedulerImpl::CreateQueueTraitsForTaskType(TaskType type) {
     // Some tasks in the tests need to run when objects are paused e.g. to hook
     // when recovering from debugger JavaScript statetment.
     case TaskType::kInternalTest:
-    // kWebLocks can be frozen if for entire page, but not for individual
-    // frames. See https://crrev.com/c/1687716
-    case TaskType::kWebLocks:
     case TaskType::kInternalFrameLifecycleControl:
       return UnpausableTaskQueueTraits();
     case TaskType::kInternalTranslation:
@@ -1109,6 +1108,17 @@ ThrottlingType FrameSchedulerImpl::ComputeThrottlingType() {
       }
       return ThrottlingType::kBackground;
     }
+  }
+
+  // Throttle the active tab's timers (to 1 Hz, like a background page) while it
+  // contains an effectively-fullscreen video and the browser is in energy saver
+  // (battery saver) mode. This runs after the background checks so more
+  // aggressive background throttling still takes precedence.
+  if (parent_page_scheduler_->IsFullscreenVideo() &&
+      main_thread_scheduler_->IsBatterySaverEnabled() &&
+      base::FeatureList::IsEnabled(
+          features::kThrottleFullscreenVideoActiveTab)) {
+    return ThrottlingType::kBackground;
   }
 
   if (frame_can_be_throttled_foreground) {

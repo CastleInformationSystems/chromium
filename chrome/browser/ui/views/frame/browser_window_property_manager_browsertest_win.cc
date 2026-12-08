@@ -26,11 +26,13 @@
 #include "chrome/browser/profiles/profile_shortcut_manager_win.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/shell_integration_win.h"
+#include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/web_applications/extensions/launch.h"
 #include "chrome/browser/web_applications/os_integration/web_app_shortcut.h"
 #include "chrome/browser/web_applications/os_integration/web_app_shortcut_win.h"
@@ -43,6 +45,7 @@
 #include "content/public/test/test_utils.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/views/win/hwnd_util.h"
 
 typedef extensions::ExtensionBrowserTest BrowserWindowPropertyManagerTest;
@@ -56,12 +59,13 @@ std::wstring AddIdToIconPath(const std::wstring& path) {
 // Checks that the relaunch name, relaunch command and app icon for the given
 // |browser| are correct.
 void ValidateBrowserWindowProperties(
-    const Browser* browser,
+    const BrowserWindowInterface* browser,
     const std::u16string& expected_profile_name) {
   // Let shortcut creation finish before we validate the results.
   content::RunAllTasksUntilIdle();
 
-  HWND hwnd = views::HWNDForNativeWindow(browser->window()->GetNativeWindow());
+  HWND hwnd =
+      views::HWNDForNativeWindow(browser->GetWindow()->GetNativeWindow());
 
   Microsoft::WRL::ComPtr<IPropertyStore> pps;
   HRESULT result = SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&pps));
@@ -87,7 +91,7 @@ void ValidateBrowserWindowProperties(
   EXPECT_EQ(VT_LPWSTR, prop_var.get().vt);
   base::CommandLine cmd_line(
       base::CommandLine::FromString(prop_var.get().pwszVal));
-  EXPECT_EQ(browser->profile()->GetBaseName().value(),
+  EXPECT_EQ(browser->GetProfile()->GetBaseName().value(),
             cmd_line.GetSwitchValueNative(switches::kProfileDirectory));
   prop_var.Reset();
 
@@ -96,7 +100,7 @@ void ValidateBrowserWindowProperties(
                                 prop_var.Receive()));
   EXPECT_EQ(VT_LPWSTR, prop_var.get().vt);
   EXPECT_EQ(AddIdToIconPath(profiles::internal::GetProfileIconPath(
-                                browser->profile()->GetPath())
+                                browser->GetProfile()->GetPath())
                                 .value()),
             prop_var.get().pwszVal);
   prop_var.Reset();
@@ -187,10 +191,11 @@ IN_PROC_BROWSER_TEST_F(BrowserTestWithProfileShortcutManager,
 
   // The default profile's name should be part of the relaunch name.
   ValidateBrowserWindowProperties(
-      browser(), base::UTF8ToUTF16(browser()->profile()->GetProfileUserName()));
+      browser(),
+      base::UTF8ToUTF16(browser()->GetProfile()->GetProfileUserName()));
 
   // The second profile's name should be part of the relaunch name.
-  Browser* profile2_browser =
+  BrowserWindowInterface* profile2_browser =
       CreateBrowser(profile_manager->GetProfileByPath(path_profile2));
   ProfileAttributesEntry* entry =
       profile_manager->GetProfileAttributesStorage()
@@ -207,17 +212,18 @@ IN_PROC_BROWSER_TEST_F(BrowserWindowPropertyManagerTest, DISABLED_HostedApp) {
 
   base::RunLoop done;
   web_app::LaunchExtensionOrWebApp(
-      browser()->profile(),
+      browser()->GetProfile(),
       apps::AppLaunchParams(extension->id(),
                             apps::LaunchContainer::kLaunchContainerWindow,
-                            WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                            ui::mojom::WindowOpenDisposition::kNewForegroundTab,
                             apps::LaunchSource::kFromTest),
       base::IgnoreArgs<content::WebContents*>(done.QuitClosure()));
   done.Run();
 
   // Check that the new browser has an app name.
   // The launch should have created a new browser.
-  ASSERT_EQ(2u, chrome::GetBrowserCount(browser()->profile()));
+  ASSERT_EQ(2u, ProfileBrowserCollection::GetForProfile(browser()->GetProfile())
+                    ->GetSize());
 
   // Find the new browser.
   BrowserWindowInterface* app_browser =
@@ -226,4 +232,69 @@ IN_PROC_BROWSER_TEST_F(BrowserWindowPropertyManagerTest, DISABLED_HostedApp) {
   ASSERT_NE(app_browser, browser());
 
   ValidateHostedAppWindowProperties(app_browser, extension);
+}
+
+IN_PROC_BROWSER_TEST_F(BrowserWindowPropertyManagerTest,
+                       PictureInPictureWithAppName) {
+  std::string app_name = "TestAppName";
+  BrowserWindowCreateParams params =
+      BrowserWindowCreateParams::CreateForPictureInPicture(
+          app_name, /*trusted_source=*/true, browser()->GetProfile(),
+          /*user_gesture=*/true);
+  BrowserWindowInterface* pip_browser = CreateBrowserWindow(std::move(params));
+  ASSERT_EQ(pip_browser->GetType(),
+            BrowserWindowInterface::Type::TYPE_FLOATING);
+  ASSERT_EQ(app_name,
+            BrowserInitState::From(pip_browser)->create_params().app_name);
+
+  content::RunAllTasksUntilIdle();
+
+  HWND hwnd =
+      views::HWNDForNativeWindow(pip_browser->GetWindow()->GetNativeWindow());
+
+  Microsoft::WRL::ComPtr<IPropertyStore> pps;
+  HRESULT result = SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&pps));
+  EXPECT_TRUE(SUCCEEDED(result));
+
+  base::win::ScopedPropVariant prop_var;
+  EXPECT_EQ(S_OK, pps->GetValue(PKEY_AppUserModel_ID, prop_var.Receive()));
+  EXPECT_EQ(VT_LPWSTR, prop_var.get().vt);
+
+  std::wstring expected_app_id =
+      shell_integration::win::GetAppUserModelIdForApp(
+          base::UTF8ToWide(app_name), browser()->GetProfile()->GetPath());
+
+  EXPECT_EQ(expected_app_id, prop_var.get().pwszVal);
+}
+
+IN_PROC_BROWSER_TEST_F(BrowserWindowPropertyManagerTest,
+                       PictureInPictureWithoutAppName) {
+  BrowserWindowCreateParams params =
+      BrowserWindowCreateParams::CreateForPictureInPicture(
+          "", /*trusted_source=*/true, browser()->GetProfile(),
+          /*user_gesture=*/true);
+  BrowserWindowInterface* pip_browser = CreateBrowserWindow(std::move(params));
+  ASSERT_EQ(pip_browser->GetType(),
+            BrowserWindowInterface::Type::TYPE_FLOATING);
+  ASSERT_TRUE(
+      BrowserInitState::From(pip_browser)->create_params().app_name.empty());
+
+  content::RunAllTasksUntilIdle();
+
+  HWND hwnd =
+      views::HWNDForNativeWindow(pip_browser->GetWindow()->GetNativeWindow());
+
+  Microsoft::WRL::ComPtr<IPropertyStore> pps;
+  HRESULT result = SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&pps));
+  EXPECT_TRUE(SUCCEEDED(result));
+
+  base::win::ScopedPropVariant prop_var;
+  EXPECT_EQ(S_OK, pps->GetValue(PKEY_AppUserModel_ID, prop_var.Receive()));
+  EXPECT_EQ(VT_LPWSTR, prop_var.get().vt);
+
+  std::wstring expected_app_id =
+      shell_integration::win::GetAppUserModelIdForBrowser(
+          browser()->GetProfile()->GetPath());
+
+  EXPECT_EQ(expected_app_id, prop_var.get().pwszVal);
 }

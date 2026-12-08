@@ -7,12 +7,17 @@ import("//third_party/jni_zero/jni_zero.gni")
 
 android_library("java") {
   srcjar_deps = [ ":jni_headers" ]
-  sources = [ "java/src/org/chromium/chrome/browser/translate/AutoTranslateSnackbarController.java" ]
+  sources = [
+    "java/src/org/chromium/chrome/browser/translate/AutoTranslateSnackbarController.java",
+    "java/src/org/chromium/chrome/browser/translate/TranslateUtils.java",
+  ]
   resources_package = "org.chromium.chrome.browser.translate"
   deps = [
     "//base:base_java",
     "//build/android:build_java",
-    "//chrome/android:chrome_app_java_resources",
+    "//chrome/app:java_strings_grd",
+    "//chrome/browser/language/android:java",
+    "//chrome/browser/tab:java",
     "//chrome/browser/ui/messages/android:java",
     "//components/translate/content/android:java_resources",
     "//content/public/android:content_java",
@@ -27,6 +32,7 @@ static_library("android") {
   sources = [
     "auto_translate_snackbar_controller.cc",
     "auto_translate_snackbar_controller.h",
+    "translate_bridge.h",
   ]
 
   deps = [
@@ -34,6 +40,27 @@ static_library("android") {
     "//base",
     "//components/translate/core/browser",
     "//components/translate/core/common",
+    "//content/public/browser",
+  ]
+}
+
+source_set("android_impl") {
+  sources = [ "translate_bridge.cc" ]
+
+  public_deps = [ ":android" ]
+
+  deps = [
+    "//base",
+    "//chrome/browser:browser_process",
+    "//chrome/browser/language",
+    "//chrome/browser/language/android:jni_headers",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/translate",
+    "//components/language/core/browser",
+    "//components/language/core/common",
+    "//components/prefs",
+    "//components/strings",
+    "//components/translate/core/browser",
     "//content/public/browser",
   ]
 }
@@ -54,7 +81,6 @@ robolectric_library("junit") {
     "//components/browser_ui/widget/android:java",
     "//content/public/android:content_java",
     "//third_party/androidx:androidx_appcompat_appcompat_java",
-    "//third_party/androidx:androidx_test_runner_java",
     "//third_party/jni_zero:jni_zero_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",
@@ -93,7 +119,10 @@ android_library("javatests") {
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "auto_translate_snackbar_controller_unittest.cc" ]
+  sources = [
+    "auto_translate_snackbar_controller_unittest.cc",
+    "translate_bridge_unittest.cc",
+  ]
   deps = [
     ":android",
     "//base",

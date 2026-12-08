@@ -9,7 +9,7 @@
 #include <string>
 #include <utility>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -23,6 +23,8 @@
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "net/base/url_util.h"
 #include "net/http/http_status_code.h"
+#include "url/origin.h"
+#include "url/url_constants.h"
 
 namespace save_to_drive {
 
@@ -63,7 +65,7 @@ constexpr char kJsonContentType[] = "application/json; charset=UTF-8";
 // The maximum size of a chunk to upload at a time. This should be multiple
 // of 256KiB. See
 // https://developers.google.com/workspace/drive/api/guides/manage-uploads#resumable
-constexpr base::ByteCount kChunkSize = base::MiB(2);
+constexpr base::ByteSize kChunkSize = base::MiB(2);
 
 }  // namespace
 
@@ -136,7 +138,8 @@ void ResumableDriveUploader::HandleInitiationResponse(
   upload_url_ = GURL(
       response->headers->EnumerateHeader(nullptr, kXUploadUrlResponseHeader)
           .value_or(""));
-  if (!upload_url_.is_valid()) {
+  if (!upload_url_.is_valid() || !upload_url_.SchemeIs(url::kHttpsScheme) ||
+      !url::IsSameOriginWith(upload_url_, GURL(kDriveUploadUrl))) {
     NotifyError(SaveToDriveErrorType::kUnknownError);
     return;
   }

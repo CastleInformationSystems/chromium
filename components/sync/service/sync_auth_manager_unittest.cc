@@ -26,6 +26,9 @@ namespace syncer {
 
 namespace {
 
+using ::testing::Field;
+using ::testing::Mock;
+
 class MockDelegate : public SyncAuthManager::Delegate {
  public:
   MockDelegate() = default;
@@ -43,13 +46,15 @@ class SyncAuthManagerTest
 
   ~SyncAuthManagerTest() override = default;
 
-  std::unique_ptr<SyncAuthManager> CreateAuthManager() {
+  std::unique_ptr<SyncAuthManager> CreateAuthManager(
+      base::TimeDelta timeout = base::Seconds(5)) {
     return std::make_unique<SyncAuthManager>(identity_env_.identity_manager(),
-                                             &delegate_);
+                                             &delegate_, timeout);
   }
 
-  std::unique_ptr<SyncAuthManager> CreateAuthManagerForLocalSync() {
-    return std::make_unique<SyncAuthManager>(nullptr, &delegate_);
+  std::unique_ptr<SyncAuthManager> CreateAuthManagerForLocalSync(
+      base::TimeDelta timeout = base::Seconds(5)) {
+    return std::make_unique<SyncAuthManager>(nullptr, &delegate_, timeout);
   }
 
   signin::IdentityTestEnvironment* identity_env() { return &identity_env_; }
@@ -72,7 +77,6 @@ TEST_P(SyncAuthManagerTest, ProvidesNothingInLocalSyncMode) {
       CreateAuthManagerForLocalSync();
   EXPECT_TRUE(auth_manager->GetActiveAccountInfo().account_info.IsEmpty());
   syncer::SyncCredentials credentials = auth_manager->GetCredentials();
-  EXPECT_TRUE(credentials.email.empty());
   EXPECT_TRUE(credentials.access_token_info.token.empty());
   // Note: Calling RegisterForAuthNotifications or any of the Connection*()
   // methods is illegal in local Sync mode, so we don't test that.
@@ -90,7 +94,7 @@ TEST_P(SyncAuthManagerTest, IgnoresEventsIfNotRegistered) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   // Without RegisterForAuthNotifications, the active account should always be
   // reported as empty.
   EXPECT_TRUE(
@@ -115,7 +119,7 @@ TEST_P(SyncAuthManagerTest, ForwardsPrimaryAccountEvents) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
 
   EXPECT_CALL(delegate(), SyncAuthAccountStateChanged).Times(0);
   EXPECT_CALL(delegate(), SyncAuthCredentialsChanged).Times(0);
@@ -142,7 +146,7 @@ TEST_P(SyncAuthManagerTest, ForwardsPrimaryAccountEvents) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   EXPECT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
             second_account_id);
 }
@@ -153,7 +157,7 @@ TEST_P(SyncAuthManagerTest, NotifiesOfSignoutBeforeAccessTokenIsGone) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
 
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
 
@@ -205,14 +209,14 @@ TEST_P(SyncAuthManagerTest, ForwardsUnconsentedAccountEvents) {
 
   EXPECT_FALSE(auth_manager->GetActiveAccountInfo().is_sync_consented);
   EXPECT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            account_info.account_id);
+            account_info.GetAccountId());
 
   // Make the account Sync-consented.
   EXPECT_CALL(delegate(), SyncAuthAccountStateChanged);
   signin::PrimaryAccountMutator* primary_account_mutator =
       identity_env()->identity_manager()->GetPrimaryAccountMutator();
   primary_account_mutator->SetPrimaryAccount(
-      account_info.account_id, signin::ConsentLevel::kSync,
+      account_info.GetAccountId(), signin::ConsentLevel::kSync,
       signin_metrics::AccessPoint::kStartPage);
 
   EXPECT_TRUE(auth_manager->GetActiveAccountInfo().is_sync_consented);
@@ -228,7 +232,7 @@ TEST_P(SyncAuthManagerTest, ClearsAuthErrorOnSignoutWithRefreshTokenRemoval) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
 
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
 
@@ -264,7 +268,7 @@ TEST_P(SyncAuthManagerTest,
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
 
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
 
@@ -294,7 +298,7 @@ TEST_P(SyncAuthManagerTest, DoesNotClearAuthErrorOnSyncDisable) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
 
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
 
@@ -326,7 +330,7 @@ TEST_P(SyncAuthManagerTest, ForwardsCredentialsEvents) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
 
   EXPECT_CALL(delegate(), SyncAuthAccountStateChanged).Times(0);
   EXPECT_CALL(delegate(), SyncAuthCredentialsChanged).Times(0);
@@ -375,7 +379,7 @@ TEST_P(SyncAuthManagerTest, RequestsAccessTokenOnSyncStartup) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -396,7 +400,7 @@ TEST_P(SyncAuthManagerTest,
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -420,7 +424,7 @@ TEST_P(SyncAuthManagerTest,
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -429,14 +433,14 @@ TEST_P(SyncAuthManagerTest,
   auth_manager->ConnectionOpened();
 
   identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
-      GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED));
+      GoogleServiceAuthError::CreateRequestCanceled());
 
   // Expect no backoff the first time the request is canceled.
   EXPECT_FALSE(auth_manager->IsRetryingAccessTokenFetchForTest());
 
   // Cancel the retry as well.
   identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
-      GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED));
+      GoogleServiceAuthError::CreateRequestCanceled());
 
   // Expect retry with backoff when the first retry was also canceled.
   EXPECT_TRUE(auth_manager->IsRetryingAccessTokenFetchForTest());
@@ -448,7 +452,7 @@ TEST_P(SyncAuthManagerTest,
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -457,7 +461,7 @@ TEST_P(SyncAuthManagerTest,
   auth_manager->ConnectionOpened();
 
   identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
-      GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED));
+      GoogleServiceAuthError::CreateRequestCanceled());
 
   // Expect no backoff the first time the request is canceled.
   EXPECT_FALSE(auth_manager->IsRetryingAccessTokenFetchForTest());
@@ -477,7 +481,7 @@ TEST_P(SyncAuthManagerTest, AbortsAccessTokenFetchOnPersistentFailure) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -502,7 +506,7 @@ TEST_P(SyncAuthManagerTest, FetchesNewAccessTokenWithBackoffOnServerError) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -530,7 +534,7 @@ TEST_P(SyncAuthManagerTest, DoesNotExposeServerError) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -557,7 +561,7 @@ TEST_P(SyncAuthManagerTest, ClearsServerErrorOnSyncDisable) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -594,7 +598,7 @@ TEST_P(SyncAuthManagerTest, RequestsNewAccessTokenOnExpiry) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -630,7 +634,7 @@ TEST_P(SyncAuthManagerTest, RequestsNewAccessTokenOnRefreshTokenUpdate) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -666,7 +670,7 @@ TEST_P(SyncAuthManagerTest, DoesNotRequestAccessTokenAutonomously) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -696,7 +700,7 @@ TEST_P(SyncAuthManagerTest, ClearsCredentialsOnRefreshTokenRemoval) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -738,7 +742,7 @@ TEST_P(SyncAuthManagerTest, ClearsCredentialsOnInvalidRefreshToken) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -784,7 +788,7 @@ TEST_P(SyncAuthManagerTest, EntersPausedStateOnPersistentAuthError) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -820,7 +824,7 @@ TEST_P(SyncAuthManagerTest,
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
@@ -858,7 +862,7 @@ TEST_P(SyncAuthManagerTest, DoesNotRequestAccessTokenIfSyncInactive) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
 
   EXPECT_CALL(delegate(), SyncAuthAccountStateChanged).Times(0);
   EXPECT_CALL(delegate(), SyncAuthCredentialsChanged).Times(0);
@@ -914,7 +918,7 @@ TEST_P(SyncAuthManagerTest, PrimaryAccountWithNoSyncConsent) {
   // Since unconsented primary account support is enabled, SyncAuthManager
   // should have picked up this account.
   EXPECT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            account_info.account_id);
+            account_info.GetAccountId());
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
@@ -934,7 +938,7 @@ TEST_P(SyncAuthManagerTest, PicksNewPrimaryAccountWithSyncConsent) {
       identity_env()->MakePrimaryAccountAvailable(
           "test@email.com", signin::ConsentLevel::kSignin);
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            unconsented_primary_account_info.account_id);
+            unconsented_primary_account_info.GetAccountId());
 
   // Once a primary account with sync consent becomes available, the unconsented
   // primary account should be overridden.
@@ -942,7 +946,7 @@ TEST_P(SyncAuthManagerTest, PicksNewPrimaryAccountWithSyncConsent) {
       identity_env()->MakePrimaryAccountAvailable("primary@email.com",
                                                   /*consent_level=*/GetParam());
   EXPECT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            primary_account_info.account_id);
+            primary_account_info.GetAccountId());
 }
 
 TEST_P(SyncAuthManagerTest,
@@ -954,7 +958,7 @@ TEST_P(SyncAuthManagerTest,
   AccountInfo account_info = identity_env()->MakePrimaryAccountAvailable(
       "test@email.com", signin::ConsentLevel::kSignin);
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            account_info.account_id);
+            account_info.GetAccountId());
 
   identity_env()->ClearPrimaryAccount();
   EXPECT_TRUE(
@@ -970,7 +974,7 @@ TEST_P(SyncAuthManagerTest, DetectsInvalidRefreshTokenAtStartup) {
       identity_env()
           ->MakePrimaryAccountAvailable("test@email.com",
                                         /*consent_level=*/GetParam())
-          .account_id;
+          .GetAccountId();
   identity_env()->SetInvalidRefreshTokenForPrimaryAccount();
 
   // On initialization, SyncAuthManager should pick up the auth error. This
@@ -986,19 +990,7 @@ TEST_P(SyncAuthManagerTest, DetectsInvalidRefreshTokenAtStartup) {
   EXPECT_TRUE(auth_manager->GetLastAuthError().IsPersistentError());
 }
 
-class SyncAuthManagerWithDetermineAccountTypeTest : public SyncAuthManagerTest {
- public:
-  SyncAuthManagerWithDetermineAccountTypeTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        kSyncDetermineAccountManagedStatus);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
-       DeterminesAccountTypeSynchronously) {
+TEST_F(SyncAuthManagerTest, DeterminesAccountTypeSynchronously) {
   // There is a primary account. It's @gmail.com so it's managed status can be
   // determined synchronously.
   AccountInfo account_info = identity_env()->MakePrimaryAccountAvailable(
@@ -1013,7 +1005,7 @@ TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            account_info.account_id);
+            account_info.GetAccountId());
 
   // The managed status should be known synchronously, with no notification.
   EXPECT_EQ(auth_manager->GetActiveAccountInfo().managed_status,
@@ -1040,8 +1032,7 @@ TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
   histograms.ExpectTotalCount("Sync.AccountManagedStatusDuration", 0);
 }
 
-TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
-       DeterminesAccountTypeAsynchronously) {
+TEST_F(SyncAuthManagerTest, DeterminesAccountTypeAsynchronously) {
   // There is a primary account, whose managed-ness status isn't known yet.
   AccountInfo account_info = identity_env()->MakePrimaryAccountAvailable(
       "test@consumer.com", signin::ConsentLevel::kSignin);
@@ -1055,7 +1046,7 @@ TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            account_info.account_id);
+            account_info.GetAccountId());
 
   // The managed status should initially be unknown (pending).
   EXPECT_EQ(auth_manager->GetActiveAccountInfo().managed_status,
@@ -1084,8 +1075,7 @@ TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
-TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
-       AccountChangeWhileDeterminingAccountType) {
+TEST_F(SyncAuthManagerTest, AccountChangeWhileDeterminingAccountType) {
   // There is a primary account, whose managed-ness status isn't known yet.
   AccountInfo account_info = identity_env()->MakePrimaryAccountAvailable(
       "test@consumer.com", signin::ConsentLevel::kSignin);
@@ -1099,7 +1089,7 @@ TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
   std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
   auth_manager->RegisterForAuthNotifications();
   ASSERT_EQ(auth_manager->GetActiveAccountInfo().account_info.account_id,
-            account_info.account_id);
+            account_info.GetAccountId());
 
   // The managed status should initially be unknown (pending).
   EXPECT_EQ(auth_manager->GetActiveAccountInfo().managed_status,
@@ -1143,6 +1133,191 @@ TEST_F(SyncAuthManagerWithDetermineAccountTypeTest,
   histograms.ExpectTotalCount("Sync.AccountManagedStatusDuration", 1);
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+
+TEST_P(SyncAuthManagerTest,
+       FetchAccessTokenReturnsValidCachedTokenSynchronously) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
+  auth_manager->RegisterForAuthNotifications();
+
+  identity_env()->MakePrimaryAccountAvailable("test@email.com",
+                                              /*consent_level=*/GetParam());
+
+  auth_manager->ConnectionOpened();
+  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      "access_token", base::Time::Now() + base::Hours(1));
+
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback;
+  EXPECT_CALL(callback,
+              Run(Field(&signin::AccessTokenInfo::token, "access_token")));
+  auth_manager->FetchAccessToken(callback.Get());
+}
+
+TEST_P(SyncAuthManagerTest, FetchAccessTokenWhileFetchOngoing) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
+  auth_manager->RegisterForAuthNotifications();
+
+  identity_env()->MakePrimaryAccountAvailable("test@email.com",
+                                              /*consent_level=*/GetParam());
+
+  auth_manager->ConnectionOpened();
+
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback1;
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback2;
+  // Verify that the callbacks are not invoked synchronously while the token
+  // fetch is still ongoing.
+  EXPECT_CALL(callback1, Run).Times(0);
+  EXPECT_CALL(callback2, Run).Times(0);
+  auth_manager->FetchAccessToken(callback1.Get());
+  auth_manager->FetchAccessToken(callback2.Get());
+
+  // Both callbacks should be invoked once the access token fetch completes.
+  EXPECT_CALL(callback1,
+              Run(Field(&signin::AccessTokenInfo::token, "access_token")));
+  EXPECT_CALL(callback2,
+              Run(Field(&signin::AccessTokenInfo::token, "access_token")));
+
+  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      "access_token", base::Time::Now() + base::Hours(1));
+}
+
+TEST_P(SyncAuthManagerTest, FetchAccessTokenReturnsEmptyTokenWhenPaused) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
+  auth_manager->RegisterForAuthNotifications();
+
+  identity_env()->MakePrimaryAccountAvailable("test@email.com",
+                                              /*consent_level=*/GetParam());
+
+  identity_env()->SetInvalidRefreshTokenForPrimaryAccount();
+  auth_manager->ConnectionOpened();
+  ASSERT_TRUE(auth_manager->IsSyncPaused());
+
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback;
+  EXPECT_CALL(callback, Run(Field(&signin::AccessTokenInfo::token, "")));
+  auth_manager->FetchAccessToken(callback.Get());
+}
+
+TEST_P(SyncAuthManagerTest,
+       FetchAccessTokenClearsPendingCallbacksOnConnectionClosed) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
+  auth_manager->RegisterForAuthNotifications();
+
+  identity_env()->MakePrimaryAccountAvailable("test@email.com",
+                                              /*consent_level=*/GetParam());
+
+  auth_manager->ConnectionOpened();
+
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback1;
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback2;
+  EXPECT_CALL(callback1, Run(Field(&signin::AccessTokenInfo::token, "")));
+  EXPECT_CALL(callback2, Run(Field(&signin::AccessTokenInfo::token, "")));
+  auth_manager->FetchAccessToken(callback1.Get());
+  auth_manager->FetchAccessToken(callback2.Get());
+
+  auth_manager->ConnectionClosed();
+}
+
+TEST_P(SyncAuthManagerTest, FetchAccessTokenRetriesOnRequestCanceled) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
+  auth_manager->RegisterForAuthNotifications();
+
+  identity_env()->MakePrimaryAccountAvailable("test@email.com",
+                                              /*consent_level=*/GetParam());
+
+  auth_manager->ConnectionOpened();
+
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback;
+  // Callback should only be called once the retried request succeeds with a
+  // valid token.
+  EXPECT_CALL(callback,
+              Run(Field(&signin::AccessTokenInfo::token, "access_token")));
+
+  auth_manager->FetchAccessToken(callback.Get());
+
+  // Simulate first request getting canceled. SyncAuthManager should immediately
+  // retry without running the callback yet.
+  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
+      GoogleServiceAuthError::CreateRequestCanceled());
+
+  // Respond to the retried request.
+  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      "access_token", base::Time::Now() + base::Hours(1));
+}
+
+TEST_P(SyncAuthManagerTest, FetchAccessTokenReturnsEmptyTokenOnPermanentError) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
+  auth_manager->RegisterForAuthNotifications();
+
+  identity_env()->MakePrimaryAccountAvailable("test@email.com",
+                                              /*consent_level=*/GetParam());
+
+  auth_manager->ConnectionOpened();
+
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback;
+  EXPECT_CALL(callback, Run(Field(&signin::AccessTokenInfo::token, "")));
+
+  auth_manager->FetchAccessToken(callback.Get());
+
+  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+}
+
+TEST_P(SyncAuthManagerTest, FetchAccessTokenRespectsRetryBackoffTimer) {
+  base::test::ScopedFeatureList feature_list(kSyncUsePropagatedAccessToken);
+
+  std::unique_ptr<SyncAuthManager> auth_manager = CreateAuthManager();
+  auth_manager->RegisterForAuthNotifications();
+
+  identity_env()->MakePrimaryAccountAvailable("test@email.com",
+                                              /*consent_level=*/GetParam());
+
+  auth_manager->ConnectionOpened();
+  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      "initial_token", base::Time::Now() + base::Hours(1));
+
+  // Server returns AUTH_ERROR, which invalidates the token and schedules a
+  // retry via `request_access_token_retry_timer_`.
+  auth_manager->ConnectionStatusChanged(CONNECTION_AUTH_ERROR);
+  ASSERT_TRUE(auth_manager->IsRetryingAccessTokenFetchForTest());
+
+  base::MockCallback<base::OnceCallback<void(signin::AccessTokenInfo)>>
+      callback;
+  EXPECT_CALL(callback, Run).Times(0);
+
+  // Calling `FetchAccessToken()` while the retry timer is running must not
+  // cancel the retry timer or issue an immediate token request.
+  auth_manager->FetchAccessToken(callback.Get());
+  EXPECT_TRUE(auth_manager->IsRetryingAccessTokenFetchForTest());
+
+  // Once the retry timer fires and the token request succeeds, the queued
+  // callback is resolved with the new access token.
+  EXPECT_CALL(callback,
+              Run(Field(&signin::AccessTokenInfo::token, "second_token")));
+  identity_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      "second_token", base::Time::Now() + base::Hours(1));
+  EXPECT_FALSE(auth_manager->IsRetryingAccessTokenFetchForTest());
+}
 
 }  // namespace
 

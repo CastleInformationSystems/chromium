@@ -26,7 +26,9 @@
 
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/fixed_flat_map.h"
 #include "base/containers/fixed_flat_set.h"
+#include "base/containers/span.h"
 #include "base/cpu.h"
 #include "base/environment.h"
 #include "base/feature_list.h"
@@ -50,17 +52,21 @@
 #include "base/types/pass_key.h"
 #include "base/version.h"
 #include "build/build_config.h"
+#include "gpu/config/gpu_info.h"
+#include "media/base/format_utils.h"
 #include "media/base/limits.h"
 #include "media/base/media_switches.h"
 #include "media/base/platform_features.h"
 #include "media/base/video_codecs.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_types.h"
+#include "media/gpu/buffer_validation.h"
 #include "media/gpu/chromeos/frame_resource.h"
 #include "media/gpu/macros.h"
 // Auto-generated for dlopen libva libraries
 #include "components/viz/common/resources/shared_image_format.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
+#include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "media/gpu/vaapi/va_stubs.h"
 #include "media/media_buildflags.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
@@ -115,13 +121,18 @@ std::pair<base::ScopedFD, bool> LoadDrmFD(const base::FilePath& dev_path) {
     return std::make_pair(base::ScopedFD(drm_file.TakePlatformFile()),
                           /*should_skip=*/true);
   }
-  // Skip NVIDIA device because their VA-API drivers do not support
-  // Chromium and can sometimes cause crashes (see crbug.com/1492880).
-  if (base::EqualsCaseInsensitiveASCII(version_name, "nvidia-drm") &&
-      !base::FeatureList::IsEnabled(kVaapiOnNvidiaGPUs)) {
-    LOG(WARNING) << "Should skip nVidia device named: " << version_name;
-    return std::make_pair(base::ScopedFD(drm_file.TakePlatformFile()),
-                          /*should_skip=*/true);
+
+  if (base::EqualsCaseInsensitiveASCII(version_name, "nvidia-drm")) {
+    // Special handling for nvidia drivers - we will support a correct driver
+    // implementation on linux ARM64, but the driver landscape on x64 linux
+    // tends to be shaky and can sometimes cause crashes: crbug.com/1492880
+    // We do need more checks to ensure that the driver supports linear textures
+    // or a picture processor, which is somewhat driver-version dependent.
+    if (!base::FeatureList::IsEnabled(kVaapiOnNvidiaGPUs)) {
+      LOG(WARNING) << "Should skip nVidia device named: " << version_name;
+      return std::make_pair(base::ScopedFD(drm_file.TakePlatformFile()),
+                            /*should_skip=*/true);
+    }
   }
   return std::make_pair(base::ScopedFD(drm_file.TakePlatformFile()),
                         /*should_skip=*/false);
@@ -130,7 +141,8 @@ std::pair<base::ScopedFD, bool> LoadDrmFD(const base::FilePath& dev_path) {
 
 // These values are logged to UMA. Entries should not be renumbered and numeric
 // values should never be reused. Please keep in sync with
-// "VaapiFunctions" in src/tools/metrics/histograms/enums.xml.
+// "VaapiFunctions" in src/tools/metrics/histograms/metadata/media/enums.xml.
+// LINT.IfChange(VaapiFunctions)
 enum class VaapiFunctions {
   kVABeginPicture = 0,
   kVACreateBuffer = 1,
@@ -164,10 +176,13 @@ enum class VaapiFunctions {
   kVADetachProtectedSession = 28,
   kVAProtectedSessionHwUpdate_Deprecated = 29,
   kVAProtectedSessionExecute = 30,
-  // Anything else is captured in this last entry.
+  // Anything else is captured in this entry. It used to be last, but more
+  // library calls have since been added, and we can't change the number.
   kOtherVAFunction = 31,
-  kMaxValue = kOtherVAFunction,
+  kVADeriveImage = 32,
+  kMaxValue = kVADeriveImage,
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:VaapiFunctions)
 
 void ReportVaapiErrorToUMA(const std::string& histogram_name,
                            VaapiFunctions value) {
@@ -208,7 +223,8 @@ constexpr std::array<const char*,
         "vaDetachProtectedSession",
         "vaProtectedSessionHwUpdate (Deprecated)",
         "vaProtectedSessionExecute",
-        "Other VA function"};
+        "Other VA function",
+        "vaDeriveImage"};
 
 // Translates |function| into a human readable string for logging.
 const char* VaapiFunctionName(VaapiFunctions function) {
@@ -243,7 +259,9 @@ class VADisplayStateSingleton {
 
   // This method must be called exactly once before trying to acquire a
   // VADisplayStateHandle.
-  static void PreSandboxInitialization();
+  static void PreSandboxInitialization(
+      const gpu::GpuDriverBugWorkarounds* workarounds,
+      const gpu::GPUInfo* gpu_info);
 
   // If an initialized VADisplayStateSingleton exists, this method returns a
   // VADisplayStateHandle to it. Otherwise, it attempts to initialize a
@@ -318,6 +336,9 @@ class VADisplayStateSingleton {
 
   // String representing a driver acquired by vaQueryVendorString().
   std::string va_vendor_string_;
+
+  // Was the driver disabled entirely due to a GPU driver bug.
+  bool disabled_ = false;
 };
 
 }  // namespace media
@@ -376,17 +397,13 @@ uint32_t SharedImageFormatToVAFourCC(viz::SharedImageFormat format) {
 
 media::VAImplementation VendorStringToImplementationType(
     const std::string& va_vendor_string) {
-  if (base::StartsWith(va_vendor_string, "Mesa Gallium driver",
-                       base::CompareCase::SENSITIVE)) {
+  if (va_vendor_string.starts_with("Mesa Gallium driver")) {
     return media::VAImplementation::kMesaGallium;
-  } else if (base::StartsWith(va_vendor_string, "Intel i965 driver",
-                              base::CompareCase::SENSITIVE)) {
+  } else if (va_vendor_string.starts_with("Intel i965 driver")) {
     return media::VAImplementation::kIntelI965;
-  } else if (base::StartsWith(va_vendor_string, "Intel iHD driver",
-                              base::CompareCase::SENSITIVE)) {
+  } else if (va_vendor_string.starts_with("Intel iHD driver")) {
     return media::VAImplementation::kIntelIHD;
-  } else if (base::StartsWith(va_vendor_string, "Chromium fake libva driver",
-                              base::CompareCase::SENSITIVE)) {
+  } else if (va_vendor_string.starts_with("Chromium fake libva driver")) {
     return media::VAImplementation::kChromiumFakeDriver;
   }
   return media::VAImplementation::kOther;
@@ -412,6 +429,66 @@ bool UseGlobalVaapiLock(media::VAImplementation implementation_type) {
          base::FeatureList::IsEnabled(media::kGlobalVaapiLock);
 }
 
+bool ValidateAndGetPlaneInfo(const gfx::NativePixmap& pixmap,
+                             const media::VideoPixelFormat format,
+                             const gfx::Size& resolution,
+                             const int dma_buf_fd,
+                             const size_t plane_index,
+                             uint32_t& dmabuf_size,
+                             uint32_t& plane_offset,
+                             uint32_t& plane_pitch) {
+  size_t dmabuf_size_sz = 0;
+  if (!media::GetFileSize(dma_buf_fd, &dmabuf_size_sz)) {
+    LOG(ERROR) << "Failed to get the size of the dma-buf";
+    return false;
+  }
+  if (!base::IsValueInRangeForNumericType<uint32_t>(dmabuf_size_sz)) {
+    LOG(ERROR) << "Invalid data size: " << dmabuf_size_sz;
+    return false;
+  }
+  dmabuf_size = static_cast<uint32_t>(dmabuf_size_sz);
+
+  const size_t plane_offset_sz = pixmap.GetDmaBufOffset(plane_index);
+  if (!base::IsValueInRangeForNumericType<uint32_t>(plane_offset_sz)) {
+    LOG(ERROR) << "Invalid plane offset: " << plane_offset_sz;
+    return false;
+  }
+  plane_offset = static_cast<uint32_t>(plane_offset_sz);
+
+  plane_pitch = pixmap.GetDmaBufPitch(plane_index);
+  const size_t min_stride =
+      media::VideoFrame::RowBytes(plane_index, format, resolution.width());
+  if (base::saturated_cast<size_t>(plane_pitch) < min_stride) {
+    LOG(ERROR) << "Invalid stride for plane " << plane_index << ": "
+               << plane_pitch << " < " << min_stride;
+    return false;
+  }
+  const size_t plane_height =
+      media::VideoFrame::Rows(plane_index, format, resolution.height());
+  base::CheckedNumeric<size_t> min_plane_size =
+      base::CheckMul(plane_pitch, plane_height);
+  if (!min_plane_size.IsValid()) {
+    LOG(ERROR) << "Invalid plane size for plane " << plane_index;
+    return false;
+  }
+
+  base::CheckedNumeric<uint64_t> min_buffer_size =
+      base::CheckAdd(plane_offset, min_plane_size.ValueOrDie());
+  if (!min_buffer_size.IsValid()) {
+    LOG(ERROR) << "Invalid buffer size for plane " << plane_index;
+    return false;
+  }
+
+  if (min_buffer_size.ValueOrDie() >
+      base::checked_cast<uint64_t>(dmabuf_size)) {
+    LOG(ERROR) << "Plane " << plane_index << " is out of bounds: "
+               << static_cast<uint64_t>(min_buffer_size.ValueOrDie()) << " > "
+               << dmabuf_size;
+    return false;
+  }
+  return true;
+}
+
 bool FillVADRMPRIMESurfaceDescriptor(const gfx::NativePixmap& pixmap,
                                      VADRMPRIMESurfaceDescriptor& descriptor) {
   UNSAFE_TODO(memset(&descriptor, 0, sizeof(VADRMPRIMESurfaceDescriptor)));
@@ -428,6 +505,14 @@ bool FillVADRMPRIMESurfaceDescriptor(const gfx::NativePixmap& pixmap,
     LOG(ERROR) << "Failed to get the DRM format from the buffer format";
     return false;
   }
+
+  const std::optional<media::VideoPixelFormat> format =
+      media::SharedImageFormatToVideoPixelFormat(shared_image_format);
+  if (!format) {
+    LOG(ERROR) << "Failed to get the VideoPixelFormat from the buffer format";
+    return false;
+  }
+
   if (num_planes > std::size(descriptor.objects)) {
     LOG(ERROR) << "Too many planes in the NativePixmap; got " << num_planes
                << " but the maximum number is "
@@ -461,32 +546,23 @@ bool FillVADRMPRIMESurfaceDescriptor(const gfx::NativePixmap& pixmap,
       LOG(ERROR) << "Failed to get dmabuf from a NativePixmap";
       return false;
     }
-    const off_t data_size = lseek(dma_buf_fd, /*offset=*/0, SEEK_END);
-    if (data_size == static_cast<off_t>(-1)) {
-      PLOG(ERROR) << "Failed to get the size of the dma-buf";
-      return false;
-    }
-    if (lseek(dma_buf_fd, /*offset=*/0, SEEK_SET) == static_cast<off_t>(-1)) {
-      PLOG(ERROR) << "Failed to reset the file offset of the dma-buf";
+    uint32_t plane_offset = 0u;
+    uint32_t plane_pitch = 0u;
+    uint32_t dmabuf_size = 0u;
+    if (!ValidateAndGetPlaneInfo(pixmap, *format, size, dma_buf_fd, i,
+                                 dmabuf_size, plane_offset, plane_pitch)) {
       return false;
     }
 
     UNSAFE_TODO(descriptor.objects[i]).fd = dma_buf_fd;
-    UNSAFE_TODO(descriptor.objects[i]).size =
-        base::checked_cast<uint32_t>(data_size);
+    UNSAFE_TODO(descriptor.objects[i]).size = dmabuf_size;
     UNSAFE_TODO(descriptor.objects[i]).drm_format_modifier =
         pixmap.GetFormatModifier();
 
     UNSAFE_TODO(descriptor.layers[0].object_index[i]) =
         base::checked_cast<uint32_t>(i);
-    if (!base::IsValueInRangeForNumericType<uint32_t>(
-            pixmap.GetDmaBufOffset(i))) {
-      LOG(ERROR) << "The offset for plane " << i << " is out-of-range";
-      return false;
-    }
-    UNSAFE_TODO(descriptor.layers[0].offset[i]) =
-        base::checked_cast<uint32_t>(pixmap.GetDmaBufOffset(i));
-    UNSAFE_TODO(descriptor.layers[0].pitch[i]) = pixmap.GetDmaBufPitch(i);
+    UNSAFE_TODO(descriptor.layers[0].offset[i]) = plane_offset;
+    UNSAFE_TODO(descriptor.layers[0].pitch[i]) = plane_pitch;
   }
 
   return true;
@@ -524,33 +600,38 @@ bool FillVASurfaceAttribExternalBuffers(
                << std::size(va_attrib_extbuf.pitches);
     return false;
   }
-  for (size_t i = 0; i < num_planes; ++i) {
-    UNSAFE_TODO(va_attrib_extbuf.pitches[i]) = pixmap.GetDmaBufPitch(i);
-    UNSAFE_TODO(va_attrib_extbuf.offsets[i]) =
-        base::checked_cast<uint32_t>(pixmap.GetDmaBufOffset(i));
-    DVLOG(4) << "plane " << i
-             << ": pitch: " << UNSAFE_TODO(va_attrib_extbuf.pitches[i])
-             << " offset: " << UNSAFE_TODO(va_attrib_extbuf.offsets[i]);
-  }
-  va_attrib_extbuf.num_planes = base::checked_cast<uint32_t>(num_planes);
 
+  // This legacy DRM_PRIME path collapses all planes onto fd[0] with
+  // num_buffers=1, so every plane's (offset + pitch*rows) must fit inside
+  // fd[0] regardless of what per-plane fd the pixmap carries. Validate each
+  // plane against fd[0].
   const int dma_buf_fd = pixmap.GetDmaBufFd(0);
   if (dma_buf_fd < 0) {
     LOG(ERROR) << "Failed to get dmabuf from a NativePixmap";
     return false;
   }
-  const off_t data_size = lseek(dma_buf_fd, /*offset=*/0, SEEK_END);
-  if (data_size == static_cast<off_t>(-1)) {
-    PLOG(ERROR) << "Failed to get the size of the dma-buf";
+
+  const auto format =
+      media::SharedImageFormatToVideoPixelFormat(shared_image_format);
+  if (!format) {
+    LOG(ERROR) << "Failed to get the VideoPixelFormat from the buffer format";
     return false;
   }
-  if (lseek(dma_buf_fd, /*offset=*/0, SEEK_SET) == static_cast<off_t>(-1)) {
-    PLOG(ERROR) << "Failed to reset the file offset of the dma-buf";
-    return false;
+
+  uint32_t fd0_size = 0u;
+  for (size_t i = 0; i < num_planes; ++i) {
+    uint32_t plane_offset = 0u;
+    uint32_t plane_pitch = 0u;
+    if (!ValidateAndGetPlaneInfo(pixmap, *format, size,
+                                 /*dma_buf_fd=*/dma_buf_fd, i, fd0_size,
+                                 plane_offset, plane_pitch)) {
+      return false;
+    }
+    UNSAFE_TODO(va_attrib_extbuf.pitches[i]) = plane_pitch;
+    UNSAFE_TODO(va_attrib_extbuf.offsets[i]) = plane_offset;
   }
-  // If the data size doesn't fit in a uint32_t, we probably have bigger
-  // problems.
-  va_attrib_extbuf.data_size = base::checked_cast<uint32_t>(data_size);
+  va_attrib_extbuf.num_planes = base::checked_cast<uint32_t>(num_planes);
+  va_attrib_extbuf.data_size = fd0_size;
 
   // We only have to pass the first file descriptor to a driver. A VA-API driver
   // shall create a VASurface from the single fd correctly.
@@ -661,6 +742,13 @@ bool IsUsingHybridDriverForDecoding(VAProfile va_profile) {
   // Note that Skylake (not gen8) also needs the hybrid decoder for VP9
   // decoding. However, it is disabled today on ChromeOS
   // (see crrev.com/c/390511).
+  // The hybrid driver is exclusively part of the i965 driver. Checking the
+  // implementation type prevents false positives on Gen8 processors when using
+  // other drivers (e.g., kChromiumFakeDriver during VM testing, where Cloud
+  // passes through a Gen8 host CPU model).
+  if (VaapiWrapper::GetImplementationType() != VAImplementation::kIntelI965) {
+    return false;
+  }
   return va_profile == VAProfileVP9Profile0 && IsGen8Gpu();
 }
 
@@ -734,7 +822,7 @@ void FillNV12Padding(const VAImage& image,
     base::CheckedNumeric<size_t> num_bytes_above(visible_height);
     num_bytes_above *= base::checked_cast<size_t>(stride);
     libyuv::SetPlane(
-        /*dst_y=*/plane_data + num_bytes_above.ValueOrDie(),
+        /*dst_y=*/UNSAFE_TODO(plane_data + num_bytes_above.ValueOrDie()),
         /*dst_stride_y=*/stride,
         /*width=*/stride,
         /*height=*/base::checked_cast<int>(image_height - visible_height),
@@ -751,42 +839,37 @@ std::optional<base::AutoLock> AutoLockOnlyIfNeeded(base::Lock* lock) {
   return std::nullopt;
 }
 
-// Can't statically initialize the profile map:
-// https://google.github.io/styleguide/cppguide.html#Static_and_Global_Variables
-using ProfileCodecMap = std::map<VideoCodecProfile, VAProfile>;
-const ProfileCodecMap& GetProfileCodecMap() {
-  static const base::NoDestructor<ProfileCodecMap> kMediaToVAProfileMap({
-      // VAProfileH264Baseline is deprecated in <va/va.h> since libva 2.0.0.
-      {H264PROFILE_BASELINE, VAProfileH264ConstrainedBaseline},
-          {H264PROFILE_MAIN, VAProfileH264Main},
-          // TODO(posciak): See if we can/want to support other variants of
-          // H264PROFILE_HIGH*.
-          {H264PROFILE_HIGH, VAProfileH264High},
-          {VP8PROFILE_ANY, VAProfileVP8Version0_3},
-          {VP9PROFILE_PROFILE0, VAProfileVP9Profile0},
-          // VaapiWrapper does not support VP9 Profile 1, see b/153680337.
-          // {VP9PROFILE_PROFILE1, VAProfileVP9Profile1},
-          {VP9PROFILE_PROFILE2, VAProfileVP9Profile2},
-          // VaapiWrapper does not support Profile 3.
-          //{VP9PROFILE_PROFILE3, VAProfileVP9Profile3},
-          {AV1PROFILE_PROFILE_MAIN, VAProfileAV1Profile0},
+constexpr auto kMediaToVAProfileMap =
+    base::MakeFixedFlatMap<VideoCodecProfile, VAProfile>({
+        // VAProfileH264Baseline is deprecated in <va/va.h> since libva 2.0.0.
+        {H264PROFILE_BASELINE, VAProfileH264ConstrainedBaseline},
+        {H264PROFILE_MAIN, VAProfileH264Main},
+        // TODO(posciak): See if we can/want to support other variants of
+        // H264PROFILE_HIGH*.
+        {H264PROFILE_HIGH, VAProfileH264High},
+        {VP8PROFILE_ANY, VAProfileVP8Version0_3},
+        {VP9PROFILE_PROFILE0, VAProfileVP9Profile0},
+        // VaapiWrapper does not support VP9 Profile 1, see b/153680337.
+        // {VP9PROFILE_PROFILE1, VAProfileVP9Profile1},
+        {VP9PROFILE_PROFILE2, VAProfileVP9Profile2},
+        // VaapiWrapper does not support Profile 3.
+        //{VP9PROFILE_PROFILE3, VAProfileVP9Profile3},
+        {AV1PROFILE_PROFILE_MAIN, VAProfileAV1Profile0},
         // VaapiWrapper does not support AV1 Profile 1.
         // {AV1PROFILE_PROFILE_HIGH, VAProfileAV1Profile1},
 #if BUILDFLAG(ENABLE_HEVC_PARSER_AND_HW_DECODER)
-          {HEVCPROFILE_MAIN, VAProfileHEVCMain},
-          {HEVCPROFILE_MAIN_STILL_PICTURE, VAProfileHEVCMain},
-          {HEVCPROFILE_MAIN10, VAProfileHEVCMain10},
+        {HEVCPROFILE_MAIN, VAProfileHEVCMain},
+        {HEVCPROFILE_MAIN_STILL_PICTURE, VAProfileHEVCMain},
+        {HEVCPROFILE_MAIN10, VAProfileHEVCMain10},
 #endif  // BUILDFLAG(ENABLE_HEVC_PARSER_AND_HW_DECODER)
-  });
-  return *kMediaToVAProfileMap;
-}
+    });
 
 // Maps a VideoCodecProfile |profile| to a VAProfile, or VAProfileNone.
 VAProfile ProfileToVAProfile(VideoCodecProfile profile) {
-  const auto& profiles = GetProfileCodecMap();
-  const auto& maybe_profile = profiles.find(profile);
-  if (maybe_profile == profiles.end())
+  const auto maybe_profile = kMediaToVAProfileMap.find(profile);
+  if (maybe_profile == kMediaToVAProfileMap.end()) {
     return VAProfileNone;
+  }
   return maybe_profile->second;
 }
 
@@ -812,8 +895,9 @@ bool IsVAProfileSupported(VAProfile va_profile, bool is_encoding) {
     };
     return std::ranges::contains(kSupportableEncoderProfiles, va_profile);
   }
-  return std::ranges::contains(GetProfileCodecMap(), va_profile,
-                               &ProfileCodecMap::value_type::second);
+  return std::ranges::contains(
+      kMediaToVAProfileMap, va_profile,
+      &decltype(kMediaToVAProfileMap)::value_type::second);
 }
 
 bool IsBlockedDriver(VaapiWrapper::CodecMode mode,
@@ -826,8 +910,7 @@ bool IsBlockedDriver(VaapiWrapper::CodecMode mode,
   if (mode == VaapiWrapper::CodecMode::kEncodeVariableBitrate) {
     // The rate controller on grunt is not good enough to support VBR encoding,
     // b/253988139.
-    const bool is_amd_stoney_ridge_driver =
-        va_vendor_string.find("stoney") != std::string::npos;
+    const bool is_amd_stoney_ridge_driver = va_vendor_string.contains("stoney");
     if (!base::FeatureList::IsEnabled(kChromeOSHWVBREncoding) ||
         is_amd_stoney_ridge_driver) {
       return true;
@@ -906,8 +989,7 @@ std::vector<VAEntrypoint> GetEntryPointsForProfile(const base::Lock* va_lock,
       {VAEntrypointVideoProc}    // kVideoProcess.
       ,
   });
-  static_assert(std::size(kAllowedEntryPoints) == VaapiWrapper::kCodecModeMax,
-                "");
+  static_assert(kAllowedEntryPoints.size() == VaapiWrapper::kCodecModeMax, "");
 
   std::vector<VAEntrypoint> entrypoints;
   std::ranges::copy_if(va_entrypoints, std::back_inserter(entrypoints),
@@ -1083,10 +1165,8 @@ class VASupportedProfiles {
                               std::vector<VAConfigAttrib>& required_attribs,
                               ProfileInfo* profile_info) const;
 
-  std::vector<ProfileInfo> supported_profiles_[VaapiWrapper::kCodecModeMax];
-  static_assert(std::extent<decltype(supported_profiles_)>() ==
-                    VaapiWrapper::kCodecModeMax,
-                "|supported_profiles_| size is incorrect.");
+  std::array<std::vector<ProfileInfo>, VaapiWrapper::kCodecModeMax>
+      supported_profiles_;
 
   const ReportErrorToUMACB report_error_to_uma_cb_;
 };
@@ -1102,13 +1182,13 @@ const VASupportedProfiles::ProfileInfo* VASupportedProfiles::IsProfileSupported(
     VAProfile va_profile,
     VAEntrypoint va_entrypoint) const {
   auto iter = std::ranges::find_if(
-      UNSAFE_TODO(supported_profiles_[mode]),
+      supported_profiles_[mode],
       [va_profile, va_entrypoint](const ProfileInfo& profile) {
         return profile.va_profile == va_profile &&
                (va_entrypoint == kVAEntrypointInvalid ||
                 profile.va_entrypoint == va_entrypoint);
       });
-  if (iter != UNSAFE_TODO(supported_profiles_[mode]).end()) {
+  if (iter != supported_profiles_[mode].end()) {
     return &*iter;
   }
   return nullptr;
@@ -1191,8 +1271,7 @@ void VASupportedProfiles::FillSupportedProfileInfos(
         supported_profile_infos.push_back(profile_info);
       }
     }
-    UNSAFE_TODO(supported_profiles_[static_cast<int>(mode)]) =
-        supported_profile_infos;
+    supported_profiles_[mode] = supported_profile_infos;
   }
 }
 
@@ -1532,9 +1611,16 @@ VADisplayStateSingleton& VADisplayStateSingleton::GetInstance() {
 }
 
 // static
-void VADisplayStateSingleton::PreSandboxInitialization() {
+void VADisplayStateSingleton::PreSandboxInitialization(
+    const gpu::GpuDriverBugWorkarounds* workarounds,
+    const gpu::GPUInfo* gpu_info) {
   VADisplayStateSingleton& va_display_state = GetInstance();
   base::AutoLock lock(va_display_state.lock_);
+
+  if (workarounds && workarounds->disable_vaapi) {
+    va_display_state.disabled_ = true;
+    return;
+  }
 
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
           switches::kHardwareVideoDevicePath)) {
@@ -1554,27 +1640,86 @@ void VADisplayStateSingleton::PreSandboxInitialization() {
     auto [drm_fd, should_skip] =
         LoadDrmFD(base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(
             switches::kRenderNodeOverride));
-    va_display_state.drm_fd_ = std::move(drm_fd);
-    LOG_IF(WARNING, should_skip)
-        << "Forcibly using value of --render-node-override";
+    if (drm_fd.is_valid() && !should_skip) {
+      va_display_state.drm_fd_ = std::move(drm_fd);
+    }
     return;
   }
 
-  constexpr char kRenderNodeFilePattern[] = "/dev/dri/renderD%d";
-  // This loop ends on either the first card that does not exist or the first
-  // render node that is not vgem.
-  for (int i = 128;; i++) {
-    base::FilePath dev_path(FILE_PATH_LITERAL(
-        base::StringPrintf(kRenderNodeFilePattern, i).c_str()));
-    auto [drm_fd, should_skip] = LoadDrmFD(dev_path);
-    if (!drm_fd.is_valid()) {
-      return;
+  int max_devices = drmGetDevices2(0, nullptr, 0);
+  if (max_devices <= 0) {
+    LOG(WARNING) << "drmGetDevices2() has not found any devices";
+    return;
+  }
+  std::vector<drmDevicePtr> devices{static_cast<size_t>(max_devices), nullptr};
+  int ret = drmGetDevices2(0, devices.data(), max_devices);
+  if (ret < 0) {
+    LOG(WARNING) << "drmGetDevices2() returned an error: " << -ret;
+    return;
+  }
+
+  for (const drmDevicePtr& device : devices) {
+    if (!device) {
+      continue;
     }
-    if (!should_skip) {
+    // Skip non-PCI devices.
+    if (device->bustype != DRM_BUS_PCI) {
+      continue;
+    }
+    // Skip devices without a render node
+    if (!(device->available_nodes & (1u << DRM_NODE_RENDER))) {
+      continue;
+    }
+    // If active gpu is specified, only check that device.
+    if (gpu_info) {
+      if (device->deviceinfo.pci->vendor_id !=
+              gpu_info->active_gpu().vendor_id ||
+          device->deviceinfo.pci->device_id !=
+              gpu_info->active_gpu().device_id) {
+        continue;
+      }
+    }
+
+    // SAFETY: libdrm ensures that device->nodes is of size=DRM_NODE_MAX and
+    // DRM_NODE_RENDER<DRM_NODE_MAX.
+    base::FilePath dev_path(UNSAFE_BUFFERS(device->nodes[DRM_NODE_RENDER]));
+    auto [drm_fd, should_skip] = LoadDrmFD(dev_path);
+    if (drm_fd.is_valid() && !should_skip) {
       va_display_state.drm_fd_ = std::move(drm_fd);
-      return;
+      break;
     }
   }
+
+  // Fallback to primary nodes if no render node is found.
+  // Useful for VMs that may only expose a primary node without PCI.
+  // Note: This is separate from the fallback in platform_video_frame_utils.cc.
+  // While platform_video_frame_utils.cc finds a DRM node for minigbm buffer
+  // allocation, libva requires its own open DRM file descriptor to initialize
+  // the VA display.
+  if (!va_display_state.drm_fd_.is_valid() &&
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          switches::kEnablePrimaryNodeAccessForVkmsTesting)) {
+    for (const drmDevicePtr& device : devices) {
+      if (!device) {
+        continue;
+      }
+      if (!(device->available_nodes & (1u << DRM_NODE_PRIMARY))) {
+        continue;
+      }
+
+      // SAFETY: libdrm ensures that device->nodes is of size=DRM_NODE_MAX and
+      // DRM_NODE_PRIMARY<DRM_NODE_MAX.
+      base::FilePath dev_path(UNSAFE_BUFFERS(device->nodes[DRM_NODE_PRIMARY]));
+      auto [drm_fd, should_skip] = LoadDrmFD(dev_path);
+      if (drm_fd.is_valid() && !should_skip) {
+        va_display_state.drm_fd_ = std::move(drm_fd);
+        break;
+      }
+    }
+  }
+
+  drmFreeDevices(devices.data(), ret);
+  return;
 }
 
 // static
@@ -1588,6 +1733,13 @@ VADisplayStateHandle VADisplayStateSingleton::GetHandle() {
              std::numeric_limits<decltype(va_display_state.refcount_)>::max());
     va_display_state.refcount_++;
     return VADisplayStateHandle(&va_display_state);
+  }
+
+  if (va_display_state.disabled_) {
+    // The gpu driver bug should prevent the display state from ever being
+    // initialized.
+    VLOGF(1) << "VAAPI has been disabled due to a detected driver bug.";
+    return VADisplayStateHandle();
   }
 
   if (!va_display_state.drm_fd_.is_valid()) {
@@ -1847,7 +1999,7 @@ VideoEncodeAccelerator::SupportedProfiles
 VaapiWrapper::GetSupportedEncodeProfiles() {
   VideoEncodeAccelerator::SupportedProfiles profiles;
 
-  for (const auto& [media_profile, va_profile] : GetProfileCodecMap()) {
+  for (const auto& [media_profile, va_profile] : kMediaToVAProfileMap) {
     DCHECK(va_profile != VAProfileNone);
 
     const VASupportedProfiles::ProfileInfo* profile_info =
@@ -1884,7 +2036,7 @@ VideoDecodeAccelerator::SupportedProfiles
 VaapiWrapper::GetSupportedDecodeProfiles() {
   VideoDecodeAccelerator::SupportedProfiles profiles;
 
-  for (const auto& [media_profile, va_profile] : GetProfileCodecMap()) {
+  for (const auto& [media_profile, va_profile] : kMediaToVAProfileMap) {
     DCHECK(va_profile != VAProfileNone);
 
     const VASupportedProfiles::ProfileInfo* profile_info =
@@ -2096,7 +2248,7 @@ std::map<VAProfile, std::vector<VAEntrypoint>>
 VaapiWrapper::GetSupportedConfigurationsForCodecModeForTesting(CodecMode mode) {
   std::map<VAProfile, std::vector<VAEntrypoint>> configurations;
   for (const auto& supported_profile :
-       UNSAFE_TODO(VASupportedProfiles::Get().supported_profiles_[mode])) {
+       VASupportedProfiles::Get().supported_profiles_[mode]) {
     configurations[supported_profile.va_profile].push_back(
         supported_profile.va_entrypoint);
   }
@@ -2296,8 +2448,9 @@ bool VaapiWrapper::CreateProtectedSession(
       return false;
     }
     hw_identifier_out->resize(hw_update_buf_out->output.data_size);
-    memcpy(hw_identifier_out->data(), hw_update_buf_out->output.data,
-           hw_update_buf_out->output.data_size);
+    UNSAFE_TODO(memcpy(hw_identifier_out->data(),
+                       hw_update_buf_out->output.data,
+                       hw_update_buf_out->output.data_size));
 
     // If the decoding context is created, attach the protected session.
     // Otherwise this is done in CreateContext when the decoding context is
@@ -2408,16 +2561,16 @@ bool VaapiWrapper::CreateContext(const gfx::Size& size) {
   if (va_res != VA_STATUS_SUCCESS)
     return false;
 
-  // TODO(b/200779101): Remove low resolution i965 condition. This was
-  // added to avoid a duplicated frame specific to quality 7 at ~400kbps.
-  if (IsModeEncoding(mode_) && IsLowPowerIntelProcessor() &&
-      !(GetImplementationType() == VAImplementation::kIntelI965 &&
-        picture_size.GetArea() <= gfx::Size(320, 240).GetArea())) {
-    MaybeSetLowQualityEncoding_Locked();
-  }
+  MaybeSetLowQualityEncoding_Locked(picture_size);
 
   // If we have a protected session already, attach it to this new context.
   return MaybeAttachProtectedSession_Locked();
+}
+
+void VaapiWrapper::MaybeSetLowQualityEncoding(const gfx::Size& picture_size) {
+  VAAPI_CHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  base::AutoLockMaybe auto_lock(va_lock_.get());
+  MaybeSetLowQualityEncoding_Locked(picture_size);
 }
 
 std::unique_ptr<ScopedVASurface> VaapiWrapper::CreateVASurfaceForFrameResource(
@@ -2578,7 +2731,7 @@ std::unique_ptr<ScopedVASurface> VaapiWrapper::CreateVASurfaceWithUsageHints(
                                            va_rt_format);
 }
 
-std::unique_ptr<NativePixmapAndSizeInfo>
+base::expected<std::unique_ptr<NativePixmapAndSizeInfo>, VaapiStatus>
 VaapiWrapper::ExportVASurfaceAsNativePixmapDmaBufUnwrapped(
     VASurfaceID va_surface_id,
     const gfx::Size& va_surface_size) {
@@ -2589,13 +2742,34 @@ VaapiWrapper::ExportVASurfaceAsNativePixmapDmaBufUnwrapped(
   {
     base::AutoLockMaybe auto_lock(va_lock_.get());
     VAStatus va_res = vaSyncSurface(va_display_, va_surface_id);
-    VA_SUCCESS_OR_RETURN(va_res, VaapiFunctions::kVASyncSurface, nullptr);
+    VA_SUCCESS_OR_RETURN(va_res, VaapiFunctions::kVASyncSurface,
+                         base::unexpected(VaapiStatus::Codes::kNoSurface));
     va_res = vaExportSurfaceHandle(
         va_display_, va_surface_id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
         VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,
         &descriptor);
-    VA_SUCCESS_OR_RETURN(va_res, VaapiFunctions::kVAExportSurfaceHandle,
-                         nullptr);
+    VA_SUCCESS_OR_RETURN(
+        va_res, VaapiFunctions::kVAExportSurfaceHandle,
+        base::unexpected(VaapiStatus::Codes::kFailedToExportSurface));
+  }
+
+  gfx::NativePixmapHandle handle;
+  CHECK_GE(descriptor.num_objects, 1u);
+  handle.modifier = descriptor.objects[0].drm_format_modifier;
+  std::vector<base::ScopedFD> fds;
+  for (const auto& object :
+       base::span(descriptor.objects).first(descriptor.num_objects)) {
+    // The modifier should not change for different planes.
+    CHECK_EQ(handle.modifier, object.drm_format_modifier);
+
+    // The file descriptor (FD) should be owned by us: per va/va.h, "the
+    // exported handles are owned by the caller." |fds| will own the file
+    // descriptors. Any FD's that are referenced by a plane will be moved into
+    // |handle.planes| for that plane. If an FD is referenced by two or more
+    // planes, it will be duplicated the minimal number of times to build
+    // |handle.planes|. If an FD is not referenced by any plane, it will be
+    // closed when |fds| goes out of scope, which is fine.
+    fds.emplace_back(object.fd);
   }
 
   // Translate the pixel format to a viz::SharedImageFormat.
@@ -2620,32 +2794,14 @@ VaapiWrapper::ExportVASurfaceAsNativePixmapDmaBufUnwrapped(
       si_format = viz::SinglePlaneFormat::kBGRA_8888;
       break;
     default:
-      LOG(ERROR) << "Cannot export a surface with FOURCC "
-                 << FourccToString(descriptor.fourcc);
-      return nullptr;
+      return base::unexpected(
+          VaapiStatus{VaapiStatus::Codes::kFailedToExportSurface,
+                      "Cannot export surface with unknown FOURCC", "fourcc",
+                      FourccToString(descriptor.fourcc)});
   }
 
-  gfx::NativePixmapHandle handle;
-  CHECK_GE(descriptor.num_objects, 1u);
-  handle.modifier = descriptor.objects[0].drm_format_modifier;
-  std::vector<base::ScopedFD> fds;
-  for (size_t index = 0; index < descriptor.num_objects; ++index) {
-    const auto& object = UNSAFE_TODO(descriptor.objects[index]);
-    // The modifier should not change for different planes.
-    CHECK_EQ(handle.modifier, object.drm_format_modifier);
-
-    // The file descriptor (FD) should be owned by us: per va/va.h, "the
-    // exported handles are owned by the caller." |fds| will own the file
-    // descriptors. Any FD's that are referenced by a plane will be moved into
-    // |handle.planes| for that plane. If an FD is referenced by two or more
-    // planes, it will be duplicated the minimal number of times to build
-    // |handle.planes|. If an FD is not referenced by any plane, it will be
-    // closed when |fds| goes out of scope, which is fine.
-    fds.emplace_back(object.fd);
-  }
-
-  for (uint32_t index = 0; index < descriptor.num_layers; ++index) {
-    const auto& layer = UNSAFE_TODO(descriptor.layers[index]);
+  for (const auto& layer :
+       base::span(descriptor.layers).first(descriptor.num_layers)) {
     // According to va/va_drmcommon.h, if VA_EXPORT_SURFACE_SEPARATE_LAYERS is
     // specified, each layer should contain one plane.
     DCHECK_EQ(1u, layer.num_planes);
@@ -2685,24 +2841,25 @@ VaapiWrapper::ExportVASurfaceAsNativePixmapDmaBufUnwrapped(
       base::strict_cast<size_t>(descriptor.objects[0].size);
   if (!gfx::Rect(exported_pixmap->va_surface_resolution)
            .Contains(gfx::Rect(va_surface_size))) {
-    LOG(ERROR) << "A " << va_surface_size.ToString()
-               << " surface cannot be contained by a "
-               << exported_pixmap->va_surface_resolution.ToString()
-               << " buffer";
-    return nullptr;
+    VaapiStatus error = {VaapiStatus::Codes::kFailedToExportSurface,
+                         "Surface is too large for buffer"};
+    return base::unexpected(
+        std::move(error)
+            .WithData("surface_size", va_surface_size.ToString())
+            .WithData("buffer_size",
+                      exported_pixmap->va_surface_resolution.ToString()));
   }
   exported_pixmap->pixmap = base::MakeRefCounted<gfx::NativePixmapDmaBuf>(
       va_surface_size, si_format, std::move(handle));
   return exported_pixmap;
 }
 
-std::unique_ptr<NativePixmapAndSizeInfo>
+base::expected<std::unique_ptr<NativePixmapAndSizeInfo>, VaapiStatus>
 VaapiWrapper::ExportVASurfaceAsNativePixmapDmaBuf(
     const ScopedVASurface& scoped_va_surface) {
   VAAPI_CHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!scoped_va_surface.IsValid()) {
-    LOG(ERROR) << "Cannot export an invalid surface";
-    return nullptr;
+    return base::unexpected(VaapiStatus::Codes::kFailedToExportSurface);
   }
   return ExportVASurfaceAsNativePixmapDmaBufUnwrapped(scoped_va_surface.id(),
                                                       scoped_va_surface.size());
@@ -2827,7 +2984,7 @@ bool VaapiWrapper::UploadVideoFrameToSurface(const VideoFrame& frame,
 
   const gfx::Size visible_size = frame.visible_rect().size();
   bool needs_va_put_image = false;
-  VAImage image;
+  VAImage image = {};
   VAStatus va_res = vaDeriveImage(va_display_, va_surface_id, &image);
   if (va_res == VA_STATUS_ERROR_OPERATION_FAILED) {
     DVLOG(4) << "vaDeriveImage failed and fallback to Create_PutImage";
@@ -2840,6 +2997,8 @@ bool VaapiWrapper::UploadVideoFrameToSurface(const VideoFrame& frame,
                            va_surface_size.height(), &image);
     VA_SUCCESS_OR_RETURN(va_res, VaapiFunctions::kVACreateImage, false);
     needs_va_put_image = true;
+  } else {
+    VA_SUCCESS_OR_RETURN(va_res, VaapiFunctions::kVADeriveImage, false);
   }
   absl::Cleanup vaimage_deleter =
       [this, &image]() EXCLUSIVE_LOCKS_REQUIRED(va_lock_.get()) {
@@ -2966,11 +3125,10 @@ uint64_t VaapiWrapper::GetEncodedChunkSize(VABufferID buffer_id,
 bool VaapiWrapper::DownloadFromVABuffer(
     VABufferID buffer_id,
     std::optional<VASurfaceID> sync_surface_id,
-    uint8_t* target_ptr,
-    size_t target_size,
+    base::span<uint8_t> target,
     size_t* coded_data_size) NO_THREAD_SAFETY_ANALYSIS {
   VAAPI_CHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(target_ptr);
+  DCHECK(target.data());
   TRACE_EVENT0("media,gpu", "VaapiWrapper::DownloadFromVABuffer");
   std::optional<base::AutoLock> auto_lock =
       AutoLockOnlyIfNeeded(va_lock_.get());
@@ -3006,16 +3164,17 @@ bool VaapiWrapper::DownloadFromVABuffer(
     while (buffer_segment) {
       DCHECK(buffer_segment->buf);
 
-      if (buffer_segment->size > target_size) {
-        LOG(ERROR) << "Insufficient output buffer size: " << target_size
+      if (buffer_segment->size > target.size()) {
+        LOG(ERROR) << "Insufficient output buffer size: " << target.size()
                    << ", the buffer segment size: " << buffer_segment->size;
         break;
       }
-      UNSAFE_TODO(
-          memcpy(target_ptr, buffer_segment->buf, buffer_segment->size));
-
-      UNSAFE_TODO(target_ptr += buffer_segment->size);
-      target_size -= buffer_segment->size;
+      // SAFETY: libva provides a buffer of `size` bytes for each coded segment.
+      // The mapping keeps these buffers valid until the copy completes.
+      const auto source = UNSAFE_BUFFERS(
+          base::span(static_cast<const uint8_t*>(buffer_segment->buf),
+                     buffer_segment->size));
+      target.take_first(source.size()).copy_from(source);
       *coded_data_size += buffer_segment->size;
       buffer_segment =
           reinterpret_cast<VACodedBufferSegment*>(buffer_segment->next);
@@ -3193,10 +3352,13 @@ bool VaapiWrapper::BlitSurface(VASurfaceID va_surface_src_id,
 bool VaapiWrapper::allow_disabling_global_lock_ = false;
 
 // static
-void VaapiWrapper::PreSandboxInitialization(bool allow_disabling_global_lock) {
+void VaapiWrapper::PreSandboxInitialization(
+    bool allow_disabling_global_lock,
+    const gpu::GpuDriverBugWorkarounds* workarounds,
+    const gpu::GPUInfo* gpu_info) {
   allow_disabling_global_lock_ = allow_disabling_global_lock;
 
-  VADisplayStateSingleton::PreSandboxInitialization();
+  VADisplayStateSingleton::PreSandboxInitialization(workarounds, gpu_info);
 
   const std::string va_suffix(base::NumberToString(VA_MAJOR_VERSION + 1));
   StubPathMap paths;
@@ -3357,6 +3519,11 @@ bool VaapiWrapper::HasContext() const {
 
 void VaapiWrapper::DestroyContext() {
   VAAPI_CHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Destroy the buffer before the context is destroyed. This is effectively a
+  // no-op if the context ID was invalid, but the destructor for ScopedVABuffer
+  // also acquires the lock.
+  va_buffer_for_vpp_.reset();
+
   base::AutoLockMaybe auto_lock(va_lock_.get());
   DVLOG(2) << "Destroying context";
 
@@ -3595,10 +3762,18 @@ bool VaapiWrapper::MapAndCopy_Locked(VABufferID va_buffer_id,
   return UNSAFE_TODO(memcpy(mapping->data(), va_buffer.data, va_buffer.size));
 }
 
-void VaapiWrapper::MaybeSetLowQualityEncoding_Locked() {
+void VaapiWrapper::MaybeSetLowQualityEncoding_Locked(
+    const gfx::Size& picture_size) {
   VAAPI_CHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(IsModeEncoding(mode_));
   MAYBE_ASSERT_ACQUIRED(va_lock_);
+
+  // TODO(b/200779101): Remove low resolution i965 condition. This was
+  // added to avoid a duplicated frame specific to quality 7 at ~400kbps.
+  if (!IsModeEncoding(mode_) || !IsLowPowerIntelProcessor() ||
+      (GetImplementationType() == VAImplementation::kIntelI965 &&
+       picture_size.GetArea() <= gfx::Size(320, 240).GetArea())) {
+    return;
+  }
 
   // Query if encoding quality (VAConfigAttribEncQualityRange) is supported, and
   // if so, use the associated value for lowest quality and power consumption.

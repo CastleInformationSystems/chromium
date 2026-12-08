@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "components/payments/content/developer_console_logger.h"
 #include "components/payments/content/initialization_task.h"
 #include "components/payments/content/payment_handler_host.h"
@@ -46,7 +47,8 @@ enum class SPCTransactionMode;
 // been used to track the lifetime of the RenderFrameHost, which is now done by
 // DocumentService. Instead, the WebContentsObserver is used to watch for
 // navigations that would destroy this object's document _in the future_ in
-// order to record metrics.
+// order to record metrics, and for WebContents discard (which under
+// kWebContentsDiscard preserves the RenderFrameHost until reload).
 class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
                        public PaymentHandlerHost::Delegate,
                        public PaymentRequestSpec::Observer,
@@ -69,6 +71,7 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
     virtual void OnPayCalled() = 0;
     virtual void OnAbortCalled() = 0;
     virtual void OnInternalError() = 0;
+    virtual void OnPaymentRequestStateInitDone(PaymentRequestState* state) {}
     virtual void OnCompleteCalled() {}
 
    protected:
@@ -76,12 +79,11 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
   };
 
   PaymentRequest(std::unique_ptr<ContentPaymentRequestDelegate> delegate,
-                 mojo::PendingReceiver<mojom::PaymentRequest> receiver);
+                 mojo::PendingReceiver<mojom::PaymentRequest> receiver,
+                 base::SelfDeletingPassKey key);
 
   PaymentRequest(const PaymentRequest&) = delete;
   PaymentRequest& operator=(const PaymentRequest&) = delete;
-
-  ~PaymentRequest() override;
 
   // mojom::PaymentRequest
   void Init(mojo::PendingRemote<mojom::PaymentRequestClient> client,
@@ -110,16 +112,19 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
   // WebContentsObserver:
   void ReadyToCommitNavigation(
       content::NavigationHandle* navigation_handle) override;
+  void WasDiscarded() override;
 
   // PaymentRequestState::Delegate:
   void OnPaymentResponseAvailable(mojom::PaymentResponsePtr response) override;
-  void OnPaymentResponseError(const std::string& error_message) override;
+  void OnPaymentResponseError(mojom::PaymentEventResponseType error,
+                              const std::string& error_message) override;
   void OnShippingOptionIdSelected(std::string shipping_option_id) override;
   void OnShippingAddressSelected(mojom::PaymentAddressPtr address) override;
   void OnPayerInfoSelected(mojom::PayerDetailPtr payer_info) override;
 
   // Called when the Payment Request is being aborted due to an internal error,
-  // such as the browser window being too small to show the UX.
+  // such as the browser window being too small to show the UX. Posts a task to
+  // notify the client and destroy this object asynchronously.
   void OnInternalError(const std::string& error_message);
 
   // Called when the user wants to authenticate in a different way. This is
@@ -149,6 +154,10 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
   // window.
   void OnPaymentHandlerOpenWindowCalled();
 
+  // Sets the reason why the browser window size check failed.
+  void SetWindowSizeCheckRejectionReason(
+      JourneyLogger::WindowSizeCheckRejectionReason reason);
+
   bool skipped_payment_request_ui() { return skipped_payment_request_ui_; }
   SPCTransactionMode spc_transaction_mode() const {
     return spc_transaction_mode_;
@@ -175,6 +184,8 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
   }
 
  private:
+  ~PaymentRequest() override;
+
   // CSPChecker.
   void AllowConnectToSource(
       const GURL& url,
@@ -233,6 +244,10 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
 
   void OnAbortResult(bool aborted);
 
+  // Notifies the renderer client of an internal error and destroys `this`.
+  // Posted as a task by `OnInternalError()`.
+  void OnInternalErrorImpl(const std::string& error_message);
+
   // Show an error message in the UI (if available) and abort payment.
   void ShowErrorMessageAndAbortPayment();
 
@@ -286,6 +301,10 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
   // renderer.
   bool is_initialized_ = false;
 
+  // Timestamps for checkout duration tracking.
+  base::TimeTicks init_time_;
+  base::TimeTicks show_time_;
+
   // Whether PaymentRequest.show() has been called.
   bool is_show_called_ = false;
 
@@ -293,6 +312,10 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
   // invoked. This is distinct from state_->IsInitialized(), because the
   // callback is asynchronous.
   bool is_requested_methods_supported_invoked_ = false;
+
+  // If not empty, use this error reason when rejecting PaymentRequest.show().
+  // Will be mapped to a DOMException on the renderer side.
+  std::optional<mojom::PaymentErrorReason> reject_show_error_reason_;
 
   // If not empty, use this error message for rejecting
   // PaymentRequest.show().

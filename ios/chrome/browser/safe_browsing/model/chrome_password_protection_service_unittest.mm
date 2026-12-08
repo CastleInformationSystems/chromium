@@ -13,7 +13,6 @@
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/mock_callback.h"
 #import "base/values.h"
-#import "components/keyed_service/core/service_access_type.h"
 #import "components/password_manager/core/browser/password_manager_metrics_util.h"
 #import "components/password_manager/core/browser/password_manager_test_utils.h"
 #import "components/password_manager/core/browser/password_reuse_detector.h"
@@ -21,6 +20,7 @@
 #import "components/prefs/pref_service.h"
 #import "components/safe_browsing/core/browser/password_protection/metrics_util.h"
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/signin/public/identity_manager/identity_test_environment.h"
 #import "components/signin/public/identity_manager/signin_constants.h"
@@ -165,8 +165,7 @@ class ChromePasswordProtectionServiceTest : public PlatformTest {
 
     service_ = std::make_unique<FakeChromePasswordProtectionService>(
         safe_browsing_service_.get(), profile_.get(),
-        ios::HistoryServiceFactory::GetForProfile(
-            profile_.get(), ServiceAccessType::EXPLICIT_ACCESS),
+        ios::HistoryServiceFactory::GetForProfile(profile_.get()),
         SafeBrowsingMetricsCollectorFactory::GetForProfile(profile_.get()),
         mock_add_callback_.Get(), mock_remove_callback_.Get());
 
@@ -221,7 +220,7 @@ class ChromePasswordProtectionServiceTest : public PlatformTest {
                     LoginReputationClientResponse::VerdictType verdict,
                     int cache_duration_sec,
                     const std::string& cache_expression,
-                    const base::Time& verdict_received_time) {
+                    base::Time verdict_received_time) {
     ASSERT_FALSE(cache_expression.empty());
     LoginReputationClientResponse response(
         CreateVerdictProto(verdict, cache_duration_sec, cache_expression));

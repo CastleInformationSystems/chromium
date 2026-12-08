@@ -2,176 +2,121 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
-import 'chrome://resources/polymer/v3_0/iron-list/iron-list.js';
-import 'chrome://resources/cr_elements/cr_shared_style.css.js';
 import '/strings.m.js';
 import './password_list_item.js';
 import './dialogs/add_password_dialog.js';
 import './dialogs/auth_timed_out_dialog.js';
-import './user_utils_mixin.js';
-import './promo_cards/promo_card.js';
-import './promo_cards/promo_cards_browser_proxy.js';
+import './notification_cards/notification_card.js';
+import './notification_cards/notification_cards_browser_proxy.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
+import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
 import {getInstance as getAnnouncerInstance} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
 import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
-import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
+import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
-import {sanitizeInnerHtml} from 'chrome://resources/js/parse_html_subset.js';
 import {PluralStringProxyImpl} from 'chrome://resources/js/plural_string_proxy.js';
-import type {IronListElement} from 'chrome://resources/polymer/v3_0/iron-list/iron-list.js';
-import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import {htmlEscape} from 'chrome://resources/js/util.js';
+import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import type {FocusConfig} from './focus_config.js';
+import {NotificationCardId} from './notification_cards/notification_card.js';
+import type {NotificationCard} from './notification_cards/notification_cards_browser_proxy.js';
+import {NotificationCardsProxyImpl} from './notification_cards/notification_cards_browser_proxy.js';
 import {PasswordManagerImpl} from './password_manager_proxy.js';
-import {getTemplate} from './passwords_section.html.js';
-import {PromoCardId} from './promo_cards/promo_card.js';
-import type {PromoCard} from './promo_cards/promo_cards_browser_proxy.js';
-import {PromoCardsProxyImpl} from './promo_cards/promo_cards_browser_proxy.js';
+import {getCss} from './passwords_section.css.js';
+import {getHtml} from './passwords_section.html.js';
+import {isSavingNewPasswordsBlockedByMandatoryPolicy} from './prefs/policy_utils.js';
 import type {Route} from './router.js';
-import {Page, RouteObserverMixin, Router, UrlParam} from './router.js';
-import {UserUtilMixin} from './user_utils_mixin.js';
+import {Page, RouteObserverMixinLit, Router, UrlParam} from './router.js';
+import {UserUtilMixinLit} from './user_utils_mixin_lit.js';
 
 export interface PasswordsSectionElement {
   $: {
     addPasswordButton: CrButtonElement,
     descriptionLabel: HTMLElement,
-    passwordsList: IronListElement,
+    passwords: HTMLElement,
     noPasswordsFound: HTMLElement,
-    movePasswords: HTMLElement,
     importPasswords: HTMLElement,
+    trustedVaultUnlock: HTMLElement,
   };
 }
 
-const PasswordsSectionElementBase =
-    PrefsMixin(UserUtilMixin(RouteObserverMixin(I18nMixin(PolymerElement))));
+const PasswordsSectionElementBase = PrefServiceObserverMixinLit(
+    UserUtilMixinLit(RouteObserverMixinLit(I18nMixinLit(CrLitElement))));
 
 export class PasswordsSectionElement extends PasswordsSectionElementBase {
   static get is() {
     return 'passwords-section';
   }
 
-  static get template() {
-    return getTemplate();
+  static override get styles() {
+    return getCss();
   }
 
-  static get properties() {
+  override render() {
+    return getHtml.bind(this)();
+  }
+
+  static override get properties() {
     return {
-      focusConfig: {
-        type: Object,
-        observer: 'focusConfigChanged_',
-      },
+      focusConfig: {type: Object},
 
       /**
        * Password groups displayed in the UI.
        */
-      groups_: {
-        type: Array,
-        value: () => [],
-        observer: 'onGroupsChanged_',
-      },
+      groups_: {type: Array},
+      filteredGroups_: {type: Array},
 
       /** Filter on the saved passwords and exceptions. */
-      searchTerm_: {
-        type: String,
-        value: '',
-      },
+      searchTerm_: {type: String},
 
-      shownGroupsCount_: {
-        type: Number,
-        value: 0,
-        observer: 'announceSearchResults_',
-      },
-
-      showAddPasswordDialog_: Boolean,
-      showAuthTimedOutDialog_: Boolean,
-
-      movePasswordsText_: String,
-
-      importPasswordsText_: {
-        type: String,
-        computed: 'computeImportPasswordsText_(isAccountStoreUser, ' +
-            'isSyncingPasswords, accountEmail)',
-      },
-
-      passwordsOnDevice_: {
-        type: Array,
-        computed: 'computePasswordsOnDevice_(groups_)',
-      },
-
-      showPasswordsDescription_: {
-        type: Boolean,
-        computed: 'computeShowPasswordsDescription_(groups_, searchTerm_)',
-      },
-
-      promoCard_: {
-        type: Object,
-        value: null,
-      },
-
-      passwordManagerDisabled_: {
-        type: Boolean,
-        computed: 'computePasswordManagerDisabled_(' +
-            'prefs.credentials_enable_service.enforcement, ' +
-            'prefs.credentials_enable_service.value)',
-      },
-
-      shouldShowPromoCard_: {
-        type: Boolean,
-        computed: 'computeShouldShowPromoCard_(' +
-            'promoCard_, isAccountStoreUser, passwordsOnDevice_)',
-      },
-
-      /**
-       * The element to return focus to, when moving from details page to
-       * passwords page.
-       */
-      activeListItem_: {type: Object, value: null},
+      showAddPasswordDialog_: {type: Boolean},
+      showAuthTimedOutDialog_: {type: Boolean},
+      notificationCard_: {type: Object},
+      passwordSavingBlockedByPolicy_: {type: Boolean},
     };
   }
 
-  static get observers() {
-    return [
-      'updateImportPasswordsLink_(importPasswordsText_)',
-    ];
-  }
+  accessor focusConfig: FocusConfig;
+  private accessor groups_: chrome.passwordsPrivate.CredentialGroup[]|null =
+      null;
+  protected accessor filteredGroups_:
+      chrome.passwordsPrivate.CredentialGroup[] = [];
+  protected accessor searchTerm_: string = '';
+  protected accessor showAddPasswordDialog_: boolean = false;
+  protected accessor showAuthTimedOutDialog_: boolean = false;
+  protected accessor notificationCard_: NotificationCard|null = null;
+  protected accessor passwordSavingBlockedByPolicy_: boolean = false;
 
-  declare focusConfig: FocusConfig;
-
-  declare private groups_: chrome.passwordsPrivate.CredentialGroup[];
-  declare private searchTerm_: string;
-  declare private shownGroupsCount_: number;
-  declare private showAddPasswordDialog_: boolean;
-  declare private showAuthTimedOutDialog_: boolean;
-  declare private importPasswordsText_: string;
-  // TODO(crbug.com/410001569): This should check for localPasswordCount
-  // instead, coming from the SyncHandler that queries the batch uploader. This
-  // is needed to align the showing of the trigger and the content (which now
-  // uses the BatchUpload data).
-  declare private passwordsOnDevice_: chrome.passwordsPrivate.PasswordUiEntry[];
-  declare private showPasswordsDescription_: boolean;
-  declare private movePasswordsText_: string;
-  declare private promoCard_: PromoCard|null;
-  declare private passwordManagerDisabled_: boolean;
-  declare private shouldShowPromoCard_: boolean;
-  declare private activeListItem_: HTMLElement|null;
-
+  private shownGroupsCount_: number = 0;
+  /**
+   * The element to return focus to, when moving from details page to
+   * passwords page.
+   */
+  private activeListItem_: HTMLElement|null = null;
   private setSavedPasswordsListener_: (
       (entries: chrome.passwordsPrivate.PasswordUiEntry[]) => void)|null = null;
-  private authTimedOutListener_: (() => void)|null;
+  private authTimedOutListener_: (() => void)|null = null;
 
   override connectedCallback() {
     super.connectedCallback();
+
+    this.addPrefObserver<boolean>('credentials_enable_service', pref => {
+      this.passwordSavingBlockedByPolicy_ =
+          isSavingNewPasswordsBlockedByMandatoryPolicy(pref);
+    });
     const updateGroups = () => {
-      PasswordManagerImpl.getInstance().getCredentialGroups().then(
-          groups => this.groups_ = groups);
+      PasswordManagerImpl.getInstance().getCredentialGroups().then(groups => {
+        this.groups_ = groups;
+      });
     };
 
     this.setSavedPasswordsListener_ = _passwordList => {
       if (_passwordList.length === 0 &&
-          this.promoCard_?.id === PromoCardId.CHECKUP) {
-        this.promoCard_ = null;
+          this.notificationCard_?.id === NotificationCardId.CHECKUP) {
+        this.notificationCard_ = null;
       }
       updateGroups();
     };
@@ -179,8 +124,9 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
     updateGroups();
     PasswordManagerImpl.getInstance().addSavedPasswordListChangedListener(
         this.setSavedPasswordsListener_);
-    PromoCardsProxyImpl.getInstance().getAvailablePromoCard().then(
-        promo => this.promoCard_ = promo);
+    NotificationCardsProxyImpl.getInstance()
+        .getAvailableNotificationCard()
+        .then(card => this.notificationCard_ = card);
 
     this.authTimedOutListener_ = this.onAuthTimedOut_.bind(this);
     window.addEventListener('auth-timed-out', this.authTimedOutListener_);
@@ -193,8 +139,29 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
         this.setSavedPasswordsListener_);
     this.setSavedPasswordsListener_ = null;
     assert(this.authTimedOutListener_);
-    window.removeEventListener('hashchange', this.authTimedOutListener_);
+    window.removeEventListener('auth-timed-out', this.authTimedOutListener_);
     this.authTimedOutListener_ = null;
+  }
+
+  override willUpdate(changedProperties: PropertyValues<this>) {
+    super.willUpdate(changedProperties);
+
+    if (changedProperties.has('focusConfig')) {
+      this.focusConfigChanged_(
+          this.focusConfig, changedProperties.get('focusConfig'));
+    }
+
+    const changedPrivateProperties =
+        changedProperties as Map<PropertyKey, unknown>;
+    if (changedPrivateProperties.has('groups_') ||
+        changedPrivateProperties.has('searchTerm_')) {
+      this.filteredGroups_ = this.computeFilteredGroups_();
+      const count = this.filteredGroups_.length;
+      if (count !== this.shownGroupsCount_) {
+        this.shownGroupsCount_ = count;
+        this.announceSearchResults_();
+      }
+    }
   }
 
   override currentRouteChanged(newRoute: Route): void {
@@ -209,14 +176,23 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
       // If search term is empty don't do anything.
       return;
     }
-    const result = this.shadowRoot!.querySelector('password-list-item');
+    const result = this.shadowRoot.querySelector('password-list-item');
     if (result) {
       result.focus();
     }
   }
 
-  private hideGroupsList_(): boolean {
-    return this.groups_.filter(this.groupFilter_()).length === 0;
+  private computeFilteredGroups_(): chrome.passwordsPrivate.CredentialGroup[] {
+    if (!this.groups_) {
+      return [];
+    }
+    const filtered = this.groups_.filter(this.groupFilter_());
+    const sortFn = this.computeSortFunction_(this.searchTerm_);
+    return sortFn ? filtered.sort(sortFn) : filtered;
+  }
+
+  protected hideGroupsList_(): boolean {
+    return this.filteredGroups_.length === 0;
   }
 
   private groupFilter_():
@@ -243,11 +219,13 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
     getAnnouncerInstance().announce(searchResult);
   }
 
-  private onAddPasswordClick_() {
-    this.showAddPasswordDialog_ = true;
+  protected onAddPasswordClick_() {
+    this.executeIfTrustedVaultUnlocked(() => {
+      this.showAddPasswordDialog_ = true;
+    });
   }
 
-  private onAddPasswordDialogClose_() {
+  protected onAddPasswordDialogClose_() {
     this.showAddPasswordDialog_ = false;
   }
 
@@ -255,12 +233,19 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
     this.showAuthTimedOutDialog_ = true;
   }
 
-  private onAuthTimedOutDialogClose_() {
+  protected onAuthTimedOutDialogClose_() {
     this.showAuthTimedOutDialog_ = false;
   }
 
+  // TODO(crbug.com/410001569): This should check for localPasswordCount
+  // instead, coming from the SyncHandler that queries the batch uploader. This
+  // is needed to align the showing of the trigger and the content (which now
+  // uses the BatchUpload data).
   private computePasswordsOnDevice_():
       chrome.passwordsPrivate.PasswordUiEntry[] {
+    if (this.groups_ === null) {
+      return [];
+    }
     const localStorage = [
       chrome.passwordsPrivate.PasswordStoreSet.DEVICE_AND_ACCOUNT,
       chrome.passwordsPrivate.PasswordStoreSet.DEVICE,
@@ -270,24 +255,22 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
         .filter(entry => localStorage.includes(entry.storedIn));
   }
 
-  private async onGroupsChanged_() {
-    this.movePasswordsText_ =
-        await PluralStringProxyImpl.getInstance().getPluralString(
-            'movePasswords', this.computePasswordsOnDevice_().length);
-  }
-
-  private getMovePasswordsText_(): TrustedHTML {
-    return sanitizeInnerHtml(this.movePasswordsText_);
-  }
-
-  private showImportPasswordsOption_(): boolean {
-    if (!this.groups_ || this.passwordManagerDisabled_) {
+  protected showImportPasswordsOption_(): boolean {
+    if (this.groups_ === null || this.actionableError === null ||
+        this.passwordSavingBlockedByPolicy_) {
       return false;
     }
-    return this.groups_.length === 0;
+    return this.groups_.length === 0 && !this.isTrustedVaultKeyNeeded();
   }
 
-  private computeImportPasswordsText_(): TrustedHTML {
+  protected showTrustedVaultUnlockOption_(): boolean {
+    if (this.groups_ === null || this.actionableError === null) {
+      return false;
+    }
+    return this.groups_.length === 0 && this.isTrustedVaultKeyNeeded();
+  }
+
+  protected computeImportPasswordsText_(): TrustedHTML {
     if (this.isAccountStoreUser) {
       return this.i18nAdvanced('emptyStateImportAccountStore');
     }
@@ -295,61 +278,51 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
       return this.i18nAdvanced('emptyStateImportSyncing', {
         substitutions: [
           this.i18n('localPasswordManager'),
-          this.accountEmail,
+          htmlEscape(this.accountEmail),
         ],
       });
     }
     return this.i18nAdvanced('emptyStateImportDevice');
   }
 
-  private updateImportPasswordsLink_() {
-    const importLink = this.$.importPasswords.querySelector('a');
-    // Add an event listener to the import link, points to the import flow.
-    assert(importLink);
-    importLink.addEventListener('click', (event: Event) => {
-      // The action is triggered from a dummy anchor element poining to "#".
-      // For that case preventing the default behaviour is required here.
-      event.preventDefault();
+  protected onTrustedVaultUnlockClick_(e: Event) {
+    const target = e.target as HTMLElement;
+    if (target.tagName === 'A') {
+      e.preventDefault();
+      PasswordManagerImpl.getInstance().startTrustedVaultUnlock();
+    }
+  }
 
+  protected onImportPasswordsClick_(e: Event) {
+    const target = e.target as HTMLElement;
+    if (target.tagName === 'A') {
+      e.preventDefault();
       const params = new URLSearchParams();
       params.set(UrlParam.START_IMPORT, 'true');
       Router.getInstance().navigateTo(Page.SETTINGS, null, params);
-    });
-  }
-
-  private onPromoClosed_() {
-    this.promoCard_ = null;
-  }
-
-  private computePasswordManagerDisabled_(): boolean {
-    const pref = this.getPref('credentials_enable_service');
-
-    const isPolicyEnforced =
-        pref.enforcement === chrome.settingsPrivate.Enforcement.ENFORCED;
-
-    const isPolicyControlledByExtension =
-        pref.controlledBy === chrome.settingsPrivate.ControlledBy.EXTENSION;
-
-    if (isPolicyControlledByExtension) {
-      return false;
     }
-
-    return !pref.value && isPolicyEnforced;
   }
 
-  private computeShowPasswordsDescription_(): boolean {
-    return !this.searchTerm_ && this.groups_.length > 0;
+  protected onCardClosed_() {
+    this.notificationCard_ = null;
   }
 
-  private showNoPasswordsFound_(): boolean {
-    return this.hideGroupsList_() && this.groups_.length > 0;
+  protected computeShowPasswordsDescription_(): boolean {
+    return this.groups_ !== null && !this.searchTerm_ &&
+        this.groups_.length > 0;
   }
 
-  private onPasswordDetailsShown_(e: CustomEvent) {
+  protected showNoPasswordsFound_(): boolean {
+    return this.groups_ !== null && this.hideGroupsList_() &&
+        this.groups_.length > 0;
+  }
+
+  protected onPasswordDetailsShown_(e: CustomEvent<HTMLElement>) {
     this.activeListItem_ = e.detail;
   }
 
-  private focusConfigChanged_(_newConfig: FocusConfig, oldConfig: FocusConfig) {
+  private focusConfigChanged_(
+      _newConfig: FocusConfig, oldConfig?: FocusConfig) {
     // focusConfig is set only once on the parent, so this observer should
     // only fire once.
     assert(!oldConfig);
@@ -385,11 +358,15 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
     };
   }
 
-  private computeShouldShowPromoCard_(): boolean {
-    if (!this.promoCard_) {
+  protected computeShouldShowNotificationCard_(): boolean {
+    if (!this.notificationCard_) {
       return false;
     }
-    if (this.promoCard_.id !== PromoCardId.MOVE_PASSWORDS) {
+    if (this.notificationCard_.id ===
+        NotificationCardId.ACCOUNT_AWARE_PASSWORD_SIGNIN) {
+      return !this.isAccountStoreUser && !this.accountEmail;
+    }
+    if (this.notificationCard_.id !== NotificationCardId.MOVE_PASSWORDS) {
       return true;
     }
 

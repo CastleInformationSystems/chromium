@@ -48,10 +48,22 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
  public:
   HTMLSlotElement(Document&);
 
+  ElementType GetElementType() const final {
+    return ElementType::kHTMLSlotElement;
+  }
+
   const HeapVector<Member<Node>>& AssignedNodes() const;
   const HeapVector<Member<Node>> AssignedNodesForBinding(
       const AssignedNodesOptions*);
-  const HeapVector<Member<Element>> AssignedElements();
+  // Use AssignedNodes() in almost all cases. Only use AssignedNodesNoRecalc()
+  // when calling RecalcAssignment() is forbidden or dangerous (e.g., during
+  // tree modifications, moveBefore semantics, or state propagation like
+  // Element::SetIsCanvasOrInCanvasSubtree where eventual consistency is
+  // guaranteed by subsequent FlatTreeParentChanged/RemovedFromFlatTree
+  // hooks).
+  const HeapVector<Member<Node>>& AssignedNodesNoRecalc() const {
+    return assigned_nodes_;
+  }
   const HeapVector<Member<Element>> AssignedElementsForBinding(
       const AssignedNodesOptions*);
 
@@ -63,9 +75,6 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
     auto& nodes = AssignedNodes();
     return nodes.empty() ? nullptr : nodes.back().Get();
   }
-
-  Node* AssignedNodeNextTo(const Node&) const;
-  Node* AssignedNodePreviousTo(const Node&) const;
 
   void AppendAssignedNode(Node&);
   void ClearAssignedNodes();
@@ -98,6 +107,11 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
   // slot assignments while marking the tree style-dirty.
   bool HasAssignedNodesNoRecalc() const { return !assigned_nodes_.empty(); }
 
+  // Returns true if FlattenedAssignedNodes() would be non-empty, without
+  // doing assignment recalc. Used for :has-slotted matching during style
+  // resolution.
+  bool HasFlattenedAssignedNodesNoRecalc() const;
+
   bool SupportsAssignment() const { return IsInShadowTree(); }
 
   void CheckFallbackAfterInsertedIntoShadowTree();
@@ -114,10 +128,6 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
   void RecalcStyleForSlotChildren(const StyleRecalcChange,
                                   const StyleRecalcContext&);
 
-  // For User-Agent Shadow DOM
-  static const AtomicString& UserAgentCustomAssignSlotName();
-  static const AtomicString& UserAgentDefaultSlotName();
-
   // For imperative Shadow DOM distribution APIs
   // IDL assign() implementation.
   void assign(HeapVector<Member<V8UnionElementOrText>>& nodes, ExceptionState&);
@@ -128,7 +138,6 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
   const HeapLinkedHashSet<WeakMember<Node>>& ManuallyAssignedNodes() const {
     return manually_assigned_nodes_;
   }
-  void RemoveManuallyAssignedNode(Node&);
 
   // Override in order to defer this work when needed.
   bool CalculateAndAdjustAutoDirectionality() final;
@@ -147,7 +156,8 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
 
   void NotifySlottedNodesOfFlatTreeChange(
       const HeapVector<Member<Node>>& old_slotted,
-      const HeapVector<Member<Node>>& new_slotted);
+      const HeapVector<Member<Node>>& new_slotted,
+      bool switched_between_assignment_and_fallback);
   static void NotifySlottedNodesOfFlatTreeChangeNaive(
       const HeapVector<Member<Node>>& old_assigned_nodes,
       const HeapVector<Member<Node>>& new_assigned_nodes);
@@ -156,7 +166,6 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
       const HeapVector<Member<Node>>& new_slotted);
 
   void SetShadowRootNeedsAssignmentRecalc();
-  bool CheckNodesValidity(HeapVector<Member<Node>> nodes, ExceptionState&);
 
   void RecalcFlatTreeChildren();
   void UpdateFlatTreeNodeDataForAssignedNodes();
@@ -167,6 +176,9 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
 
   HeapVector<Member<Node>> assigned_nodes_;
   HeapVector<Member<Node>> flat_tree_children_;
+  // Tracks whether the most recent slot assignment was empty, hence the
+  // light-DOM children of the slot element (if any) were active fallback.
+  bool flat_tree_children_are_fallback_ = true;
 
   bool slotchange_event_enqueued_ = false;
 

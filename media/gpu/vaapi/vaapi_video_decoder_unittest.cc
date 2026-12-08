@@ -75,7 +75,7 @@ class MockVideoDecoderMixinClient : public VideoDecoderMixin::Client {
   MOCK_METHOD(DmabufVideoFramePool*, GetVideoFramePool, (), (const, override));
   MOCK_METHOD(void, PrepareChangeResolution, (), (override));
   MOCK_METHOD(void, NotifyEstimatedMaxDecodeRequests, (int), (override));
-  MOCK_METHOD(CroStatus::Or<ImageProcessor::PixelLayoutCandidate>,
+  MOCK_METHOD((base::expected<ImageProcessor::PixelLayoutCandidate, CroStatus>),
               PickDecoderOutputFormat,
               (const std::vector<ImageProcessor::PixelLayoutCandidate>&,
                const gfx::Rect&,
@@ -146,7 +146,6 @@ class MockAcceleratedVideoDecoder : public AcceleratedVideoDecoder {
   MOCK_METHOD(uint8_t, GetBitDepth, (), (const, override));
   MOCK_METHOD(VideoChromaSampling, GetChromaSampling, (), (const, override));
   MOCK_METHOD(VideoColorSpace, GetVideoColorSpace, (), (const, override));
-  MOCK_METHOD(gfx::HDRMetadata, GetHDRMetadata, (), (const, override));
   MOCK_METHOD(size_t, GetRequiredNumOfPictures, (), (const, override));
   MOCK_METHOD(size_t, GetNumReferenceFrames, (), (const, override));
 };

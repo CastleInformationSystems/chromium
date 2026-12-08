@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "components/safe_browsing/content/renderer/phishing_classifier/phishing_classifier.h"
-
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -14,7 +12,11 @@
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
+#include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_discardable_memory_allocator.h"
 #include "base/test/test_future.h"
@@ -23,11 +25,14 @@
 #include "chrome/test/base/chrome_render_view_test.h"
 #include "components/safe_browsing/buildflags.h"
 #include "components/safe_browsing/content/common/safe_browsing.mojom.h"
-#include "components/safe_browsing/content/renderer/phishing_classifier/features.h"
+#include "components/safe_browsing/content/renderer/phishing_classifier/content_phishing_classifier.h"
+#include "components/safe_browsing/content/renderer/phishing_classifier/content_phishing_image_embedder.h"
 #include "components/safe_browsing/content/renderer/phishing_classifier/murmurhash3_util.h"
-#include "components/safe_browsing/content/renderer/phishing_classifier/scorer.h"
+#include "components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.h"
 #include "components/safe_browsing/core/common/fbs/client_model_generated.h"
 #include "components/safe_browsing/core/common/features.h"
+#include "components/safe_browsing/core/common/phishing_classifier/features.h"
+#include "components/safe_browsing/core/common/phishing_classifier/scorer.h"
 #include "components/safe_browsing/core/common/proto/client_model.pb.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "content/public/renderer/render_frame.h"
@@ -85,6 +90,12 @@ class PhishingClassifierTest
     SetUpClassifier();
 
     base::DiscardableMemoryAllocator::SetInstance(&test_allocator_);
+  }
+
+  void TearDown() override {
+    classifier_.reset();
+    image_embedder_.reset();
+    ChromeRenderViewTest::TearDown();
   }
 
   void PrepareFlatModel() {
@@ -247,16 +258,32 @@ class PhishingClassifierTest
   }
 
   void SetUpClassifier() {
-    classifier_ = std::make_unique<PhishingClassifier>(GetMainRenderFrame());
+    classifier_ =
+        std::make_unique<ContentPhishingClassifier>(GetMainRenderFrame());
+  }
+
+  void SetUpImageEmbedder() {
+    image_embedder_ =
+        std::make_unique<ContentPhishingImageEmbedder>(GetMainRenderFrame());
   }
 
   // Helper method to start phishing classification.
   void RunPhishingClassifier() {
     base::test::TestFuture<const ClientPhishingRequest&,
-                           PhishingClassifier::Result>
+                           ContentPhishingClassifier::Result>
         test_future;
     classifier_->BeginClassification(test_future.GetCallback());
     verdict_ = test_future.Get<0>();
+  }
+
+  // Helper method to start phishing image embedding.
+  void RunPhishingImageEmbedder() {
+    base::test::TestFuture<ContentPhishingImageEmbedder::Result,
+                           const ImageFeatureEmbedding&, const VisualFeatures&>
+        test_future;
+    image_embedder_->BeginImageEmbedding(true, test_future.GetCallback());
+    image_embedder_result_ = test_future.Get<0>();
+    image_feature_embedding_ = test_future.Get<1>();
   }
 
   void LoadHtml(const GURL& url, const std::string& content) {
@@ -270,7 +297,8 @@ class PhishingClassifierTest
   }
 
   std::string response_content_;
-  std::unique_ptr<PhishingClassifier> classifier_;
+  std::unique_ptr<ContentPhishingClassifier> classifier_;
+  std::unique_ptr<ContentPhishingImageEmbedder> image_embedder_;
   base::MappedReadOnlyRegion mapped_region_;
 
   // Features that are in the model.
@@ -280,6 +308,8 @@ class PhishingClassifierTest
 
   // Outputs of phishing classifier.
   ClientPhishingRequest verdict_;
+  ContentPhishingImageEmbedder::Result image_embedder_result_;
+  ImageFeatureEmbedding image_feature_embedding_;
 
   // A DiscardableMemoryAllocator is needed for certain Skia operations.
   base::TestDiscardableMemoryAllocator test_allocator_;
@@ -287,6 +317,7 @@ class PhishingClassifierTest
 
 TEST_F(PhishingClassifierTest,
        TestClassificationOfSafeDotComHttpsWithOnlyVisualExtractions) {
+  base::HistogramTester histogram_tester;
   // Host target page in HTTPS and change the link domain to something
   // non-phishy.
   LoadHtml(GURL("https://host.net"),
@@ -295,6 +326,9 @@ TEST_F(PhishingClassifierTest,
 
   EXPECT_FLOAT_EQ(0.0, verdict_.client_score());
   EXPECT_FALSE(verdict_.is_phishing());
+  // FrameCaptureState::kReady is 0.
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.VisualExtractionFrameState", 0, 1);
 }
 
 TEST_F(PhishingClassifierTest, TestClassificationWhenSchemeNotSupported) {
@@ -302,9 +336,20 @@ TEST_F(PhishingClassifierTest, TestClassificationWhenSchemeNotSupported) {
   // https.
   LoadHtml(GURL("file://host.net"), "<html><body>content</body></html>");
   RunPhishingClassifier();
-  EXPECT_EQ(PhishingClassifier::kClassifierFailed,
+  EXPECT_EQ(ContentPhishingClassifier::kClassifierFailed,
             static_cast<int>(verdict_.client_score()));
   EXPECT_FALSE(verdict_.is_phishing());
+}
+
+TEST_F(PhishingClassifierTest, TestImageEmbeddingWhenSchemeNotSupported) {
+  // Extraction should also fail for this case because the URL is not http or
+  // https.
+  SetUpImageEmbedder();
+  LoadHtml(GURL("file://host.net"), "<html><body>content</body></html>");
+  RunPhishingImageEmbedder();
+  EXPECT_EQ(ContentPhishingImageEmbedder::Result::kInvalidURLFormatRequest,
+            image_embedder_result_);
+  EXPECT_EQ(0, image_feature_embedding_.embedding_value_size());
 }
 
 TEST_F(PhishingClassifierTest, DisableDetection) {
@@ -314,6 +359,27 @@ TEST_F(PhishingClassifierTest, DisableDetection) {
   EXPECT_FALSE(classifier_->is_ready());
 }
 
+TEST_F(PhishingClassifierTest, CancelWhenNotReady) {
+  EXPECT_TRUE(classifier_->is_ready());
+  // Set a NULL scorer, which turns detection back off.
+  ScorerStorage::GetInstance()->SetScorer(nullptr);
+  EXPECT_FALSE(classifier_->is_ready());
+
+  // This used to DCHECK, but now it should safely do nothing.
+  classifier_->CancelPendingClassification();
+}
+
+TEST_F(PhishingClassifierTest, CancelImageEmbeddingWhenNotReady) {
+  SetUpImageEmbedder();
+  EXPECT_TRUE(image_embedder_->is_ready());
+  // Set a NULL scorer, which turns detection back off.
+  ScorerStorage::GetInstance()->SetScorer(nullptr);
+  EXPECT_FALSE(image_embedder_->is_ready());
+
+  // This used to DCHECK, but now it should safely do nothing.
+  image_embedder_->CancelPendingImageEmbedding();
+}
+
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(PhishingClassifierTest, TestImageEmbeddingMatchPopulatesEmbedding) {
   LoadHtml(
@@ -321,7 +387,7 @@ TEST_F(PhishingClassifierTest, TestImageEmbeddingMatchPopulatesEmbedding) {
       "<html><body><a href=\"http://phishing.com/\">login</a></body></html>");
 
   classifier_->SetClientSideDetectionType(
-      safe_browsing::mojom::ClientSideDetectionType::kImageEmbeddingMatch);
+      safe_browsing::ClientSideDetectionType::IMAGE_EMBEDDING_MATCH);
 
   RunPhishingClassifier();
 
@@ -340,7 +406,7 @@ TEST_F(PhishingClassifierTest,
       "<html><body><a href=\"http://phishing.com/\">login</a></body></html>");
 
   classifier_->SetClientSideDetectionType(
-      safe_browsing::mojom::ClientSideDetectionType::kTriggerModels);
+      safe_browsing::ClientSideDetectionType::TRIGGER_MODELS);
 
   RunPhishingClassifier();
 
@@ -348,6 +414,75 @@ TEST_F(PhishingClassifierTest,
   ASSERT_FALSE(verdict_.has_image_feature_embedding());
 }
 #endif
+
+namespace {
+
+class ReentrantDestroyVisualFeatureExtractor
+    : public PhishingVisualFeatureExtractor {
+ public:
+  explicit ReentrantDestroyVisualFeatureExtractor(
+      base::OnceCallback<bool()> on_capture)
+      : on_capture_(std::move(on_capture)) {}
+
+ protected:
+  bool CapturePaintPreview(blink::WebLocalFrame* frame,
+                           const gfx::Rect& bounds,
+                           cc::PaintCanvas* canvas) override {
+    return std::move(on_capture_).Run();
+  }
+
+ private:
+  base::OnceCallback<bool()> on_capture_;
+};
+
+void VerifyExtractFeaturesSurvivesReentrantDestruction(
+    blink::WebLocalFrame* frame,
+    bool capture_return_value) {
+  base::HistogramTester histogram_tester;
+  bool done_callback_called = false;
+  std::unique_ptr<PhishingVisualFeatureExtractor> extractor;
+  extractor =
+      std::make_unique<ReentrantDestroyVisualFeatureExtractor>(base::BindOnce(
+          [](std::unique_ptr<PhishingVisualFeatureExtractor>* owner,
+             bool result) {
+            owner->reset();
+            return result;
+          },
+          &extractor, capture_return_value));
+
+  extractor->ExtractFeatures(
+      frame, base::BindOnce([](bool* called,
+                               std::unique_ptr<SkBitmap>) { *called = true; },
+                            &done_callback_called));
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  base::RunLoop run_loop;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+
+  EXPECT_FALSE(extractor);
+  EXPECT_FALSE(done_callback_called);
+  histogram_tester.ExpectTotalCount("SBClientPhishing.VisualFeatureTime", 0);
+  histogram_tester.ExpectTotalCount(
+      "SBClientPhishing.VisualFeatureTime.TotalDuration", 0);
+}
+
+}  // namespace
+
+TEST_F(PhishingClassifierTest,
+       CapturePaintPreviewReentrantDestroyOnFailureDoesNotUAF) {
+  LoadHtml(GURL("http://host.net"), "<html><body>hello</body></html>");
+  VerifyExtractFeaturesSurvivesReentrantDestruction(
+      GetMainFrame(), /*capture_return_value=*/false);
+}
+
+TEST_F(PhishingClassifierTest,
+       CapturePaintPreviewReentrantDestroyOnSuccessDoesNotUAF) {
+  LoadHtml(GURL("http://host.net"), "<html><body>hello</body></html>");
+  VerifyExtractFeaturesSurvivesReentrantDestruction(
+      GetMainFrame(), /*capture_return_value=*/true);
+}
+
 // TODO(jialiul): Add test to verify that classification only starts on GET
 // method. It seems there is no easy way to simulate a HTTP POST in
 // ChromeRenderViewTest.

@@ -8,10 +8,12 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "components/keyed_service/core/keyed_service_shutdown_notifier.h"
 #include "content/public/browser/render_process_host.h"
 #include "extensions/browser/api/web_request/extension_web_request_event_router.h"
 #include "extensions/browser/api/web_request/web_request_api.h"
 #include "extensions/browser/api/web_request/web_request_info.h"
+#include "extensions/browser/api/web_request/web_request_proxying_webtransport_shutdown_notifier_factory.h"
 #include "extensions/browser/browser_context_keyed_api_factory.h"
 #include "extensions/browser/extension_navigation_ui_data.h"
 #include "extensions/buildflags/buildflags.h"
@@ -60,9 +62,25 @@ class WebTransportHandshakeProxy : public WebRequestAPI::Proxy,
         create_callback_(std::move(create_callback)) {
     DCHECK(handshake_client_);
     DCHECK(create_callback_);
+
+    // Listen for the profile's imminent destruction so this proxy can safely
+    // self-destruct before the context pointer goes bad. base::Unretained is
+    // safe because destroying this object also destroys
+    // `shutdown_subscription_`, which automatically unregisters the callback.
+    shutdown_subscription_ =
+        WebRequestProxyingWebTransportShutdownNotifierFactory::GetInstance()
+            ->Get(browser_context)
+            ->Subscribe(base::BindOnce(
+                &WebTransportHandshakeProxy::OnBrowserContextShutdown,
+                base::Unretained(this)));
   }
 
   ~WebTransportHandshakeProxy() override {
+    // Null if destroyed via OnBrowserContextShutdown to prevent use-after-free.
+    if (!browser_context_) {
+      return;
+    }
+
     // This is important to ensure that no outstanding blocking requests
     // continue to reference state owned by this object.
     WebRequestEventRouter::Get(browser_context_)
@@ -157,13 +175,15 @@ class WebTransportHandshakeProxy : public WebRequestAPI::Proxy,
       mojo::PendingReceiver<network::mojom::WebTransportClient> client,
       const scoped_refptr<net::HttpResponseHeaders>& response_headers,
       const std::optional<std::string>& selected_application_protocol,
-      network::mojom::WebTransportStatsPtr initial_stats) override {
+      network::mojom::WebTransportStatsPtr initial_stats,
+      std::optional<uint32_t> max_datagram_size) override {
     receiver_.reset();
     pending_transport_ = std::move(transport);
     pending_client_ = std::move(client);
     initial_stats_ = std::move(initial_stats);
     response_headers_ = response_headers;
     selected_application_protocol_ = selected_application_protocol;
+    max_datagram_size_ = max_datagram_size;
 
     bool should_collapse_initiator = false;
 
@@ -213,7 +233,7 @@ class WebTransportHandshakeProxy : public WebRequestAPI::Proxy,
     remote_->OnConnectionEstablished(
         std::move(pending_transport_), std::move(pending_client_),
         response.headers, selected_application_protocol_,
-        std::move(initial_stats_));
+        std::move(initial_stats_), max_datagram_size_);
 
     OnCompleted();
     // `this` is deleted.
@@ -261,6 +281,13 @@ class WebTransportHandshakeProxy : public WebRequestAPI::Proxy,
     info_.EraseDNRActionsForExtension(extension->id());
   }
 
+  void OnBrowserContextShutdown() {
+    // Destroy this proxy and its Mojo pipes before the context pointer becomes
+    // invalid. Delete `this`.
+    browser_context_ = nullptr;
+    proxies_->RemoveProxy(this);
+  }
+
   mojo::PendingRemote<WebTransportHandshakeClient> handshake_client_;
   // Weak reference to the ProxySet. This is safe as `proxies_` owns this
   // object.
@@ -269,6 +296,7 @@ class WebTransportHandshakeProxy : public WebRequestAPI::Proxy,
   WebRequestInfo info_;
   net::HttpRequestHeaders request_headers_;
   std::optional<std::string> selected_application_protocol_;
+  std::optional<uint32_t> max_datagram_size_;
   GURL redirect_url_;
   mojo::Remote<WebTransportHandshakeClient> remote_;
   mojo::Receiver<WebTransportHandshakeClient> receiver_{this};
@@ -279,6 +307,10 @@ class WebTransportHandshakeProxy : public WebRequestAPI::Proxy,
   network::mojom::WebTransportStatsPtr initial_stats_;
 
   CreateCallback create_callback_;
+
+  // Cancels the shutdown subscription when this object is destroyed.
+  // Must be the last member to ensure it is destroyed first.
+  base::CallbackListSubscription shutdown_subscription_;
 };
 
 }  // namespace
@@ -289,7 +321,7 @@ void StartWebRequestProxyingWebTransport(
     const GURL& url,
     const url::Origin& initiator_origin,
     mojo::PendingRemote<WebTransportHandshakeClient> handshake_client,
-    int64_t request_id,
+    uint64_t request_id,
     WebRequestAPI::ProxySet& proxies,
     content::ContentBrowserClient::WillCreateWebTransportCallback callback) {
   content::BrowserContext* browser_context =
@@ -301,15 +333,16 @@ void StartWebRequestProxyingWebTransport(
   request.url = url;
   request.request_initiator = initiator_origin;
 
-  const int process_id = render_process_host.GetDeprecatedID();
+  const content::ChildProcessId process_id = render_process_host.GetID();
 
-  WebRequestInfoInitParams params =
-      WebRequestInfoInitParams(request_id, process_id, frame_routing_id,
-                               /*navigation_ui_data=*/nullptr, request,
-                               /*is_download=*/false,
-                               /*is_async=*/true,
-                               /*is_service_worker_script=*/false,
-                               /*navigation_id=*/std::nullopt);
+  WebRequestInfoInitParams params = WebRequestInfoInitParams(
+      request_id,
+      content::GlobalRenderFrameHostId(process_id, frame_routing_id),
+      /*navigation_ui_data=*/nullptr, request,
+      /*is_download=*/false,
+      /*is_async=*/true,
+      /*is_service_worker_script=*/false,
+      /*navigation_id=*/std::nullopt);
   params.web_request_type = WebRequestResourceType::WEB_TRANSPORT;
 
   auto proxy = std::make_unique<WebTransportHandshakeProxy>(

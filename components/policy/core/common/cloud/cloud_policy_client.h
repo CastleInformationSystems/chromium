@@ -37,12 +37,12 @@
 #include "components/policy/policy_export.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 
-namespace chrome::cros::reporting::proto {
-class UploadEventsRequest;
-}
-
 namespace network {
 class SharedURLLoaderFactory;
+}
+
+namespace chrome::cros::reporting::proto {
+class UploadEventsRequest;
 }
 
 namespace policy {
@@ -58,6 +58,9 @@ inline constexpr char kPolicyFetchingTimeHistogramName[] =
     "Enterprise.CloudManagement.PolicyFetchingTime";
 
 POLICY_EXPORT BASE_DECLARE_FEATURE(kPolicyFetchWithSha256);
+
+// Returns the form factor of the device.
+POLICY_EXPORT enterprise_management::FormFactor GetFormFactor();
 
 // Implements the core logic required to talk to the device management service.
 // Also keeps track of the current state of the association with the service,
@@ -104,6 +107,11 @@ class POLICY_EXPORT CloudPolicyClient {
   using PromotionEligibilityCallback = base::OnceCallback<void(
       enterprise_management::GetUserEligiblePromotionsResponse)>;
 
+  using GenerateChromeProfileChallengeCallback = base::OnceCallback<void(
+      DeviceManagementStatus,
+      const enterprise_management::GenerateChromeProfileChallengeResponse&
+          response)>;
+
   using MacAddress = std::array<uint8_t, 6>;
 
   // Observer interface for state and policy changes.
@@ -134,12 +142,30 @@ class POLICY_EXPORT CloudPolicyClient {
   class POLICY_EXPORT Result {
    public:
     explicit Result(DeviceManagementStatus);
-    explicit Result(DeviceManagementStatus, int);
-    explicit Result(DeviceManagementStatus, int, base::DictValue);
+    Result(DeviceManagementStatus, int);
+    Result(DeviceManagementStatus, int, base::DictValue);
     explicit Result(NotRegistered);
+
+    static Result CreateForRealtimeUpload(
+        DeviceManagementStatus status,
+        int response_code,
+        base::DictValue response,
+        ::chrome::cros::reporting::proto::UploadEventsRequest upload_request);
+
+    static Result CreateForRealtimeUpload(
+        DeviceManagementStatus status,
+        int response_code,
+        ::chrome::cros::reporting::proto::UploadEventsRequest upload_request);
+
+    static Result CreateForRealtimeUpload(
+        NotRegistered not_registered,
+        ::chrome::cros::reporting::proto::UploadEventsRequest upload_request);
 
     Result(const Result& other);
     Result& operator=(const Result& other);
+    Result(Result&& other);
+    Result& operator=(Result&& other);
+    ~Result();
 
     bool IsSuccess() const;
     bool IsClientNotRegisteredError() const;
@@ -147,17 +173,20 @@ class POLICY_EXPORT CloudPolicyClient {
 
     DeviceManagementStatus GetDMServerError() const;
     int GetNetError() const;
-    bool operator==(const Result& other) const {
-      return this->result_ == other.result_ && net_error_ == other.net_error_ &&
-             response_ == other.response_;
-    }
+    int GetResponseCode() const;
+    bool operator==(const Result& other) const;
 
     const base::DictValue& GetResponse() const;
+    const ::chrome::cros::reporting::proto::UploadEventsRequest&
+    upload_events_request() const;
 
    private:
     std::variant<NotRegistered, DeviceManagementStatus> result_;
     int net_error_ = 0;
+    int response_code_ = 0;
     base::DictValue response_;
+    std::unique_ptr<::chrome::cros::reporting::proto::UploadEventsRequest>
+        upload_events_request_;
   };
 
   // A callback which receives the operations result.
@@ -191,7 +220,7 @@ class POLICY_EXPORT CloudPolicyClient {
     // PSM protocol execution result. Its value will exist if the device
     // undergoes enrollment and a PSM server-backed state determination was
     // performed before (on Chrome OS, as encoded in the
-    // `prefs::kEnrollmentPsmResult` pref).
+    // `ash::prefs::kEnrollmentPsmResult` pref).
     std::optional<
         enterprise_management::DeviceRegisterRequest::PsmExecutionResult>
         psm_execution_result;
@@ -199,7 +228,7 @@ class POLICY_EXPORT CloudPolicyClient {
     // The following field is relevant only to Chrome OS.
     // PSM protocol determination timestamp. Its value will exist if the device
     // undergoes enrollment and PSM got executed successfully (on ChromeOS, as
-    // encoded in `prefs::kEnrollmentPsmDeterminationTime` pref).
+    // encoded in `ash::prefs::kEnrollmentPsmDeterminationTime` pref).
     std::optional<int64_t> psm_determination_timestamp;
 
     // The following field is relevant only to Chrome OS Demo Mode.
@@ -472,23 +501,6 @@ class POLICY_EXPORT CloudPolicyClient {
       ::chrome::cros::reporting::proto::UploadEventsRequest request,
       ResultCallback callback);
 
-  // DEPRECATED: Use |UploadSecurityEvent| instead.
-  virtual void UploadSecurityEventReport(bool include_device_info,
-                                         base::DictValue report,
-                                         ResultCallback callback);
-
-  // Uploads a report on the status of app push-installs. The client must be in
-  // a registered state. The |callback| will be called when the operation
-  // completes.
-  // Only one outstanding app push-install report upload is allowed.
-  // In case the new push-installs report upload is started, the previous one
-  // will be canceled.
-  virtual void UploadAppInstallReport(base::DictValue report,
-                                      ResultCallback callback);
-
-  // Cancels the pending app push-install status report upload, if exists.
-  virtual void CancelAppInstallReportUpload();
-
   // Attempts to fetch remote commands, with `last_command_id` being the ID of
   // the last command that finished execution, `command_results` being
   // results for previous commands which have not been reported yet,
@@ -547,6 +559,9 @@ class POLICY_EXPORT CloudPolicyClient {
 
   virtual void DeterminePromotionEligibility(
       PromotionEligibilityCallback callback);
+
+  virtual void GenerateChromeProfileChallenge(
+      GenerateChromeProfileChallengeCallback callback);
 
   // Adds an observer to be called back upon policy and state changes.
   void AddObserver(Observer* observer);
@@ -665,10 +680,12 @@ class POLICY_EXPORT CloudPolicyClient {
 
   void RemovePolicyTypeToFetch(const PolicyTypeToFetch& params);
 
-  // Configures a set of device state keys to transfer to the server in the next
-  // policy fetch. If the fetch is successful, the keys will be cleared so they
-  // are only uploaded once.
-  void SetStateKeysToUpload(const std::vector<std::string>& keys);
+  // Configures a set of device state keys and the time quantum index for the
+  // current (first) key to transfer to the server in the next policy fetch. If
+  // the fetch is successful, the keys will be cleared so they are only
+  // uploaded once.
+  void SetStateKeysToUpload(const std::vector<std::string>& keys,
+                            int64_t current_time_quantum_index);
 
   // Whether the client is registered with the device management service.
   bool is_registered() const {
@@ -810,11 +827,14 @@ class POLICY_EXPORT CloudPolicyClient {
                                DMServerJobResult result);
 
   // Callback for realtime report upload requests.
-  void OnRealtimeReportUploadCompleted(ResultCallback callback,
-                                       DeviceManagementService::Job* job,
-                                       DeviceManagementStatus status,
-                                       int net_error,
-                                       std::optional<base::DictValue> response);
+  void OnRealtimeReportUploadCompleted(
+      ResultCallback callback,
+      DeviceManagementService::Job* job,
+      DeviceManagementStatus status,
+      int response_code,
+      std::optional<base::DictValue> response,
+      const ::chrome::cros::reporting::proto::UploadEventsRequest&
+          upload_request);
 
   // Callback for remote command fetch requests.
   void OnRemoteCommandsFetched(RemoteCommandCallback callback,
@@ -841,6 +861,10 @@ class POLICY_EXPORT CloudPolicyClient {
 
   void OnPromotionEligibilityDetermined(PromotionEligibilityCallback callback,
                                         DMServerJobResult result);
+
+  void OnGenerateChromeProfileChallengeCompleted(
+      GenerateChromeProfileChallengeCallback callback,
+      DMServerJobResult result);
 
   // Callback for `UploadFmRegistrationToken` request.
   void OnUploadFmRegistrationTokenResponse(ResultCallback callback,
@@ -877,6 +901,7 @@ class POLICY_EXPORT CloudPolicyClient {
 
   PolicyTypeToFetchSet types_to_fetch_;
   std::vector<std::string> state_keys_to_upload_;
+  int64_t current_time_quantum_index_to_upload_ = 0;
 
   // OAuth token that if set is used as an additional form of authentication
   // (next to |dm_token_|) in policy fetch requests.
@@ -917,11 +942,6 @@ class POLICY_EXPORT CloudPolicyClient {
   // All of the outstanding non-policy-fetch request jobs.
   std::vector<std::unique_ptr<DeviceManagementService::Job>> request_jobs_;
 
-  // Only one outstanding app push-install report upload is allowed, and it must
-  // be accessible so that it can be canceled.
-  raw_ptr<DeviceManagementService::Job> app_install_report_request_job_ =
-      nullptr;
-
   // Only one outstanding extension install report upload is allowed, and it
   // must be accessible so that it can be canceled.
   raw_ptr<DeviceManagementService::Job> extension_install_report_request_job_ =
@@ -952,12 +972,6 @@ class POLICY_EXPORT CloudPolicyClient {
       bool include_device_info,
       ResultCallback callback);
 
-  // DEPRECATED: Use CreateNewRealtimeReportingJob instead.
-  DeviceManagementService::Job* CreateNewRealtimeReportingJobDeprecated(
-      base::DictValue report,
-      const std::string& server_url,
-      bool include_device_info,
-      ResultCallback callback);
 
   void SetClientId(const std::string& client_id);
   // Fills in the common fields of a DeviceRegisterRequest for |Register| and

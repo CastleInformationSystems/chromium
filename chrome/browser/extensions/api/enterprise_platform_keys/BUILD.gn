@@ -5,7 +5,7 @@
 import("//chrome/common/features.gni")
 import("//extensions/buildflags/buildflags.gni")
 
-assert(enable_extensions)
+assert(enable_extensions_core)
 assert(is_chromeos)
 
 source_set("enterprise_platform_keys") {
@@ -14,17 +14,13 @@ source_set("enterprise_platform_keys") {
     "enterprise_platform_keys_api.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
   public_deps = [
     "//build:chromeos_buildflags",
-    "//chromeos/crosapi/mojom",
     "//extensions/browser",
   ]
 
   deps = [
     "//base",
-    "//chrome/browser/ash/crosapi",
     "//chrome/browser/ash/platform_keys:keystore_service",
     "//chrome/browser/chromeos/platform_keys",
     "//chrome/browser/extensions",

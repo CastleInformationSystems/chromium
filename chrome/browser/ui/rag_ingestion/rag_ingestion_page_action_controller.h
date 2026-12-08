@@ -7,9 +7,10 @@
 
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_service.h"
-#include "chrome/browser/ui/browser.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+
+class BrowserWindowInterface;
 
 class RagIngestionPageActionController
     : public content::WebContentsObserver,
@@ -71,8 +72,9 @@ class RagIngestionPageActionController
   // [NEW] Override the visibility hook from WebContentsObserver
   void OnVisibilityChanged(content::Visibility visibility) override;
 
-  // Helper to find the browser instance
-  Browser* GetBrowser() const;
+  // Helper to find the browser window of this tab. Null when the tab isn't in
+  // one.
+  BrowserWindowInterface* GetBrowserWindowInterface() const;
 
   RagIngestionService::BackendPermissionInfo backend_info_;
 

@@ -18,6 +18,7 @@
 #include "build/build_config.h"
 #include "cc/base/features.h"
 #include "cc/scheduler/commit_earlyout_reason.h"
+#include "cc/trees/proxy_common.h"
 #include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
@@ -30,36 +31,39 @@ namespace cc {
 
 namespace {
 // Surfaces and CompositorTimingHistory don't support more than 1 pending swap.
-const int kMaxPendingSubmitFrames = 1;
+constexpr int kMaxPendingSubmitFrames = 1;
+
+constexpr float kFrameThrottlingSlackFactor = 0.9;
 
 bool IsEligibleToThrottleMainFrameRate() {
 #if BUILDFLAG(IS_ANDROID)
-  // Still requires balancing tradeoffs for desktop Android, not enabled yet.
-  return !base::android::device_info::is_desktop();
+  // Still requires balancing tradeoffs for desktop Android, not enabled
+  // unconditionally yet.
+  return !base::android::device_info::is_desktop() ||
+         base::FeatureList::IsEnabled(
+             features::kThrottleMainFrameTo60HzDesktopAndroid);
 #else
   return true;
 #endif
 }
 
-bool ShouldThrottleMainFrameRate(const SchedulerSettings& settings) {
-  if (!features::IsEligibleForThrottleMainFrameTo60Hz()) {
-    return false;
-  }
-#if BUILDFLAG(IS_ANDROID)
-  bool is_webview = settings.using_synchronous_renderer_compositor;
-  return is_webview
-             ? base::FeatureList::IsEnabled(
-                   features::kThrottleMainFrameTo60HzWebView)
-             : base::FeatureList::IsEnabled(features::kThrottleMainFrameTo60Hz);
-#else
-  return base::FeatureList::IsEnabled(features::kThrottleMainFrameTo60Hz);
-#endif  // BUILDFLAG(IS_ANDROID)
+base::TimeDelta ThrottledFrameRateWithSlack(base::TimeDelta frame_interval,
+                                            int factor) {
+  return kFrameThrottlingSlackFactor * frame_interval * factor;
+}
+
+perfetto::NamedTrack GetTracingTrack(
+    const SchedulerStateMachine* state_machine) {
+  return perfetto::NamedTrack::FromPointer("cc::SchedulerStateMachine",
+                                           state_machine);
 }
 
 }  // namespace
 
 SchedulerStateMachine::SchedulerStateMachine(const SchedulerSettings& settings)
-    : settings_(settings) {}
+    : settings_(settings),
+      throttle_repeated_no_damage_frames_(base::FeatureList::IsEnabled(
+          features::kThrottleRepeatedNoDamageFrames)) {}
 
 SchedulerStateMachine::~SchedulerStateMachine() = default;
 
@@ -179,20 +183,6 @@ perfetto::protos::pbzero::ChromeCompositorStateMachineV2::MajorStateV2::
   NOTREACHED();
 }
 
-perfetto::protos::pbzero::ChromeCompositorStateMachineV2::MinorStateV2::
-    ScrollHandlerState
-    ScrollHandlerStateToProtozeroEnum(ScrollHandlerState state) {
-  using pbzeroMinorStateV2 =
-      perfetto::protos::pbzero::ChromeCompositorStateMachineV2::MinorStateV2;
-  switch (state) {
-    case ScrollHandlerState::SCROLL_AFFECTS_SCROLL_HANDLER:
-      return pbzeroMinorStateV2::SCROLL_AFFECTS_SCROLL_HANDLER;
-    case ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER:
-      return pbzeroMinorStateV2::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER;
-  }
-  NOTREACHED();
-}
-
 perfetto::protos::pbzero::ChromeCompositorSchedulerActionV2
 SchedulerStateMachine::ActionToProtozeroEnum(Action action) {
   using pbzeroSchedulerAction =
@@ -226,12 +216,6 @@ SchedulerStateMachine::ActionToProtozeroEnum(Action action) {
     case Action::PERFORM_IMPL_SIDE_INVALIDATION:
       return pbzeroSchedulerAction::
           CC_SCHEDULER_ACTION_V2_PERFORM_IMPL_SIDE_INVALIDATION;
-    case Action::NOTIFY_BEGIN_MAIN_FRAME_NOT_EXPECTED_UNTIL:
-      return pbzeroSchedulerAction::
-          CC_SCHEDULER_ACTION_V2_NOTIFY_BEGIN_MAIN_FRAME_NOT_EXPECTED_UNTIL;
-    case Action::NOTIFY_BEGIN_MAIN_FRAME_NOT_EXPECTED_SOON:
-      return pbzeroSchedulerAction::
-          CC_SCHEDULER_ACTION_V2_NOTIFY_BEGIN_MAIN_FRAME_NOT_EXPECTED_SOON;
   }
   NOTREACHED();
 }
@@ -261,12 +245,6 @@ void SchedulerStateMachine::AsProtozeroInto(
   minor_state->set_did_draw(did_draw_);
   minor_state->set_did_send_begin_main_frame_for_current_frame(
       did_send_begin_main_frame_for_current_frame_);
-  minor_state->set_did_notify_begin_main_frame_not_expected_until(
-      did_notify_begin_main_frame_not_expected_until_);
-  minor_state->set_did_notify_begin_main_frame_not_expected_soon(
-      did_notify_begin_main_frame_not_expected_soon_);
-  minor_state->set_wants_begin_main_frame_not_expected(
-      wants_begin_main_frame_not_expected_);
   minor_state->set_did_commit_during_frame(did_commit_during_frame_);
   minor_state->set_did_invalidate_layer_tree_frame_sink(
       did_invalidate_layer_tree_frame_sink_);
@@ -294,8 +272,6 @@ void SchedulerStateMachine::AsProtozeroInto(
   minor_state->set_did_create_and_initialize_first_layer_tree_frame_sink(
       did_create_and_initialize_first_layer_tree_frame_sink_);
   minor_state->set_tree_priority(TreePriorityToProtozeroEnum(tree_priority_));
-  minor_state->set_scroll_handler_state(
-      ScrollHandlerStateToProtozeroEnum(scroll_handler_state_));
   minor_state->set_critical_begin_main_frame_to_activate_is_fast(
       critical_begin_main_frame_to_activate_is_fast_);
   minor_state->set_main_thread_missed_last_deadline(
@@ -457,9 +433,8 @@ bool SchedulerStateMachine::ShouldActivateSyncTreeBeforeDraw() const {
 bool SchedulerStateMachine::ShouldActivateSyncTree() const {
   // There is nothing to activate.
   if (!has_pending_tree_) {
-    TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
-                         "Not activating sync tree due to no pending tree",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
+                        "Not activating sync tree due to no pending tree");
     return false;
   }
 
@@ -467,9 +442,8 @@ bool SchedulerStateMachine::ShouldActivateSyncTree() const {
   // Even if we need to force activation of the pending tree, we should abort
   // drawing the active tree first.
   if (ShouldActivateSyncTreeBeforeDraw()) {
-    TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
-                         "Not activating before drawing active first",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
+                        "Not activating before drawing active first");
     return false;
   }
 
@@ -480,9 +454,8 @@ bool SchedulerStateMachine::ShouldActivateSyncTree() const {
   // Note that paint worklets continue to paint when the page is not visible, so
   // any abort will eventually happen when they complete.
   if (processing_paint_worklets_for_pending_tree_) {
-    TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
-                         "Not activating due to processing paint worklets",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
+                        "Not activating due to processing paint worklets");
     return false;
   }
 
@@ -492,92 +465,17 @@ bool SchedulerStateMachine::ShouldActivateSyncTree() const {
   // Delay pending tree activation until animation worklets have completed
   // their asynchronous updates to pick up initial values.
   if (processing_animation_worklets_for_pending_tree_) {
-    TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
-                         "Not activating due to processing animation worklets",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
+                        "Not activating due to processing animation worklets");
     return false;
   }
 
   // At this point, only activate if we are ready to activate.
   if (!pending_tree_is_ready_for_activation_) {
-    TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
-                         "Not activating because pending tree not ready",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
+                        "Not activating because pending tree not ready");
     return false;
   }
-  return true;
-}
-
-bool SchedulerStateMachine::ShouldNotifyBeginMainFrameNotExpectedUntil() const {
-  // This method returns true if most of the conditions for sending a
-  // BeginMainFrame are met, but one is not actually requested. This gives the
-  // main thread the chance to do something else.
-
-  if (!wants_begin_main_frame_not_expected_)
-    return false;
-
-  // Don't notify if a BeginMainFrame has already been requested or is in
-  // progress.
-  if (needs_begin_main_frame_ ||
-      begin_main_frame_state_ != BeginMainFrameState::IDLE ||
-      next_begin_main_frame_state_ != BeginMainFrameState::IDLE) {
-    return false;
-  }
-
-  // Only notify when we're visible.
-  if (!visible_)
-    return false;
-
-  // There are no BeginImplFrames while viz::BeginFrameSource is paused, meaning
-  // the scheduler should send SendBeginMainFrameNotExpectedSoon instead,
-  // indicating a longer period of inactivity.
-  if (begin_frame_source_paused_)
-    return false;
-
-  // If we've gone idle and have stopped getting BeginFrames, we should send
-  // SendBeginMainFrameNotExpectedSoon instead.
-  if (!BeginFrameNeeded() &&
-      begin_impl_frame_state_ == BeginImplFrameState::IDLE) {
-    return false;
-  }
-
-  // Do not notify that no BeginMainFrame was sent too many times in a single
-  // frame.
-  if (did_notify_begin_main_frame_not_expected_until_)
-    return false;
-
-  // Do not notify if a commit happened during this frame as the main thread
-  // will already be active and does not need to be woken up to make further
-  // actions. (This occurs if the main frame was scheduled but didn't complete
-  // before the vsync deadline).
-  if (did_commit_during_frame_)
-    return false;
-
-  return true;
-}
-
-bool SchedulerStateMachine::ShouldNotifyBeginMainFrameNotExpectedSoon() const {
-  if (!wants_begin_main_frame_not_expected_)
-    return false;
-
-  // Don't notify if a BeginMainFrame has already been requested or is in
-  // progress.
-  if (needs_begin_main_frame_ ||
-      begin_main_frame_state_ != BeginMainFrameState::IDLE ||
-      next_begin_main_frame_state_ != BeginMainFrameState::IDLE) {
-    return false;
-  }
-
-  // Only send this when we've stopped getting BeginFrames and have gone idle.
-  if (BeginFrameNeeded() ||
-      begin_impl_frame_state_ != BeginImplFrameState::IDLE) {
-    return false;
-  }
-
-  // Do not notify that we're not expecting frames more than once per frame.
-  if (did_notify_begin_main_frame_not_expected_soon_)
-    return false;
-
   return true;
 }
 
@@ -605,7 +503,7 @@ bool SchedulerStateMachine::CouldSendBeginMainFrame() const {
   return true;
 }
 
-bool SchedulerStateMachine::ShouldBeginMainFrameWhenIdle() const {
+bool SchedulerStateMachine::ShouldBlockBeginMainFrameWhenIdle() const {
   return (!settings_.using_synchronous_renderer_compositor &&
           begin_impl_frame_state_ == BeginImplFrameState::IDLE);
 }
@@ -615,8 +513,10 @@ bool SchedulerStateMachine::ShouldSendBeginMainFrame() const {
     return false;
 
   // Do not send more than one begin main frame in a begin frame.
-  if (did_send_begin_main_frame_for_current_frame_)
+  if (did_send_begin_main_frame_for_current_frame_ &&
+      !urgent_begin_main_frame_pending_) {
     return false;
+  }
 
   // Only send BeginMainFrame when there isn't another commit pending already.
   // Other parts of the state machine indirectly defer the BeginMainFrame
@@ -637,9 +537,16 @@ bool SchedulerStateMachine::ShouldSendBeginMainFrame() const {
 
   // MFBA is disabled and we are waiting for previous activation, or the current
   // pending tree is impl-side.
+  // When Main is READY_TO_COMMIT, but is blocked by a previous pending_tree
+  // we cannot send an additional BeginMainFrame. As the Main thread will
+  // enter LayerTreeHost::WaitForProtectedSequenceCompletion and block.
+  // This causes the Renderer to hang.
   bool can_send_main_frame_with_pending_tree =
-      settings_.main_frame_before_activation_enabled ||
-      current_pending_tree_is_impl_side_;
+      (settings_.main_frame_before_activation_enabled ||
+       current_pending_tree_is_impl_side_) &&
+      (begin_main_frame_state_ == BeginMainFrameState::IDLE ||
+       !base::FeatureList::IsEnabled(
+           features::kDeferMainFrameBeforeCommitWithPendingTree));
   if (has_pending_tree_ && !can_send_main_frame_with_pending_tree)
     return false;
 
@@ -662,7 +569,8 @@ bool SchedulerStateMachine::ShouldSendBeginMainFrame() const {
   // might have new user input arriving soon.
   // TODO(brianderson): Allow sending BeginMainFrame while idle when the main
   // thread isn't consuming user input for non-synchronous compositor.
-  if (ShouldBeginMainFrameWhenIdle()) {
+  if (ShouldBlockBeginMainFrameWhenIdle() &&
+      !urgent_begin_main_frame_pending_) {
     return false;
   }
 
@@ -705,6 +613,14 @@ bool SchedulerStateMachine::ShouldSendBeginMainFrame() const {
 bool SchedulerStateMachine::ShouldThrottleSendBeginMainFrame() const {
   bool result = false;
   auto throttled_interval = MainFrameThrottledInterval();
+
+  if (throttle_repeated_no_damage_frames_ &&
+      !has_out_of_band_damage_.load(std::memory_order_relaxed)) {
+    throttled_interval =
+        std::max(throttled_interval,
+                 main_frame_consecutive_no_damage_throttled_interval_);
+  }
+
   if (throttled_interval.is_positive() &&
       last_begin_impl_frame_time_ - last_sent_begin_main_frame_time_ <
           throttled_interval) {
@@ -820,10 +736,6 @@ SchedulerStateMachine::Action SchedulerStateMachine::NextAction() const {
     return Action::INVALIDATE_LAYER_TREE_FRAME_SINK;
   if (ShouldBeginLayerTreeFrameSinkCreation())
     return Action::BEGIN_LAYER_TREE_FRAME_SINK_CREATION;
-  if (ShouldNotifyBeginMainFrameNotExpectedUntil())
-    return Action::NOTIFY_BEGIN_MAIN_FRAME_NOT_EXPECTED_UNTIL;
-  if (ShouldNotifyBeginMainFrameNotExpectedSoon())
-    return Action::NOTIFY_BEGIN_MAIN_FRAME_NOT_EXPECTED_SOON;
   return Action::NONE;
 }
 
@@ -957,7 +869,8 @@ void SchedulerStateMachine::WillSendBeginMainFrame() {
          current_pending_tree_is_impl_side_);
   DCHECK(visible_);
   DCHECK(!begin_frame_source_paused_);
-  DCHECK(!did_send_begin_main_frame_for_current_frame_);
+  DCHECK(!did_send_begin_main_frame_for_current_frame_ ||
+         urgent_begin_main_frame_pending_);
   if (begin_main_frame_state_ == BeginMainFrameState::IDLE) {
     begin_main_frame_state_ = BeginMainFrameState::SENT;
   } else {
@@ -966,6 +879,9 @@ void SchedulerStateMachine::WillSendBeginMainFrame() {
     DCHECK(settings_.main_frame_before_commit_enabled);
     DCHECK_EQ(begin_main_frame_state_, BeginMainFrameState::READY_TO_COMMIT);
     DCHECK_EQ(next_begin_main_frame_state_, BeginMainFrameState::IDLE);
+    DCHECK(!has_pending_tree_ ||
+           !base::FeatureList::IsEnabled(
+               features::kDeferMainFrameBeforeCommitWithPendingTree));
     next_begin_main_frame_state_ = BeginMainFrameState::SENT;
   }
   needs_begin_main_frame_ = false;
@@ -976,22 +892,7 @@ void SchedulerStateMachine::WillSendBeginMainFrame() {
   // in order to avoid the effects of delay in-between BeginImplFrame and
   // SendBeginMainFrame(), that might lead to frame pacing issues.
   last_sent_begin_main_frame_time_ = last_begin_impl_frame_time_;
-}
-
-void SchedulerStateMachine::WillNotifyBeginMainFrameNotExpectedUntil() {
-  DCHECK(visible_);
-  DCHECK(!begin_frame_source_paused_);
-  DCHECK(BeginFrameNeeded() ||
-         begin_impl_frame_state_ != BeginImplFrameState::IDLE);
-  DCHECK(!did_notify_begin_main_frame_not_expected_until_);
-  did_notify_begin_main_frame_not_expected_until_ = true;
-}
-
-void SchedulerStateMachine::WillNotifyBeginMainFrameNotExpectedSoon() {
-  DCHECK(!BeginFrameNeeded());
-  DCHECK(begin_impl_frame_state_ == BeginImplFrameState::IDLE);
-  DCHECK(!did_notify_begin_main_frame_not_expected_soon_);
-  did_notify_begin_main_frame_not_expected_soon_ = true;
+  urgent_begin_main_frame_pending_ = false;
 }
 
 bool SchedulerStateMachine::CheckWillCommit() const {
@@ -999,6 +900,17 @@ bool SchedulerStateMachine::CheckWillCommit() const {
 }
 
 void SchedulerStateMachine::WillCommit(bool commit_has_no_updates) {
+  const bool has_out_of_band_damage =
+      (commit_has_no_updates ||
+       next_begin_main_frame_state_ == BeginMainFrameState::IDLE) &&
+      has_out_of_band_damage_.exchange(false, std::memory_order_relaxed);
+  if (commit_has_no_updates && !has_out_of_band_damage) {
+    consecutive_no_damage_main_frames_++;
+  } else {
+    consecutive_no_damage_main_frames_ = 0;
+  }
+  UpdateConsecutiveNoDamageThrottlingInterval();
+
   bool can_have_pending_tree =
       commit_has_no_updates &&
       (settings_.main_frame_before_activation_enabled ||
@@ -1178,11 +1090,6 @@ void SchedulerStateMachine::SetNeedsImplSideInvalidation(
   needs_impl_side_invalidation_ = true;
   next_invalidation_needs_first_draw_on_activation_ |=
       needs_first_draw_on_activation;
-}
-
-void SchedulerStateMachine::SetMainThreadWantsBeginMainFrameNotExpectedMessages(
-    bool new_state) {
-  wants_begin_main_frame_not_expected_ = new_state;
 }
 
 void SchedulerStateMachine::AbortDraw() {
@@ -1369,8 +1276,6 @@ void SchedulerStateMachine::OnBeginImplFrame(const viz::BeginFrameArgs& args) {
   did_submit_in_last_frame_ = false;
   needs_one_begin_impl_frame_ = false;
 
-  did_notify_begin_main_frame_not_expected_until_ = false;
-  did_notify_begin_main_frame_not_expected_soon_ = false;
   did_send_begin_main_frame_for_current_frame_ = false;
   did_commit_during_frame_ = false;
   did_invalidate_layer_tree_frame_sink_ = false;
@@ -1550,9 +1455,10 @@ bool SchedulerStateMachine::ShouldBlockDeadlineIndefinitely() const {
   return false;
 }
 
-void SchedulerStateMachine::FrameIntervalUpdated(
-    base::TimeDelta frame_interval) {
-  unthrottled_frame_interval_ = frame_interval;
+// static
+base::TimeDelta SchedulerStateMachine::GetMainFrameThrottledInterval(
+    base::TimeDelta frame_interval,
+    bool is_webview) {
   // We only want to evaluate the feature on clients that see short VSync
   // intervals, to have the control and experiment only contain high refresh
   // rate clients. This ignores 90Hz displays, on purpose, and adds some
@@ -1560,24 +1466,40 @@ void SchedulerStateMachine::FrameIntervalUpdated(
   //
   // Apply some slack, so that if for some reason the interval is a bit larger
   // than 8.33333333333333ms, then we catch it still.
-  constexpr float kSlackFactor = .9;
   bool fast_vsync_interval =
-      frame_interval < base::Hertz(120) * (1 / kSlackFactor);
-  if (fast_vsync_interval && IsEligibleToThrottleMainFrameRate()) {
-    features::SetIsEligibleForThrottleMainFrameTo60Hz(true);
+      frame_interval.is_positive() &&
+      frame_interval < base::Hertz(120) * (1 / kFrameThrottlingSlackFactor);
+  if (!fast_vsync_interval || !IsEligibleToThrottleMainFrameRate()) {
+    return base::TimeDelta();
   }
-  if (fast_vsync_interval && ShouldThrottleMainFrameRate(settings_)) {
-    // Here as well, use a slack factor, to make sure that small timing
-    // variations don't result in uneven pacing.
-    //
-    // Use interval / 2 rather than an actual interval as refresh rates are
-    // not necessarily 120: it could be something really close, or it could be
-    // 144Hz for instance.
-    main_frame_throttled_interval_ = kSlackFactor * frame_interval * 2;
+  features::SetIsEligibleForThrottleMainFrameTo60Hz(true);
+  // Here as well, use a slack factor, to make sure that small timing
+  // variations don't result in uneven pacing.
+  //
+  // Use interval / 2 rather than an actual interval as refresh rates are
+  // not necessarily 120: it could be something really close, or it could be
+  // 144Hz for instance.
+  return features::IsThrottleMainFrameTo60HzEnabled(is_webview)
+             ? ThrottledFrameRateWithSlack(frame_interval, 2)
+             : base::TimeDelta();
+}
+
+void SchedulerStateMachine::FrameIntervalUpdated(
+    base::TimeDelta frame_interval) {
+  unthrottled_frame_interval_ = frame_interval;
+#if !BUILDFLAG(IS_ANDROID)
+  // The browser compositor drives the application UI animations, which we want
+  // to be running at the nominal framerate.
+  if (settings_.commit_to_active_tree || settings_.single_threaded_proxy) {
+    main_frame_throttled_interval_ = base::TimeDelta();
+    return;
+  }
+#endif
+  main_frame_throttled_interval_ = GetMainFrameThrottledInterval(
+      frame_interval, settings_.using_synchronous_renderer_compositor);
+  if (!main_frame_throttled_interval_.is_zero()) {
     TRACE_EVENT("cc", "ThrottleMainFrame", "interval",
                 main_frame_throttled_interval_);
-  } else {
-    main_frame_throttled_interval_ = base::TimeDelta();
   }
 }
 
@@ -1641,7 +1563,7 @@ void SchedulerStateMachine::SetNeedsPrepareTiles() {
 void SchedulerStateMachine::DidSubmitCompositorFrame() {
   if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
     TRACE_EVENT_BEGIN("cc", "Scheduler:pending_submit_frames",
-                      perfetto::Track::FromPointer(this), "pending_frames",
+                      GetTracingTrack(this), "pending_frames",
                       pending_submit_frames_);
 
     // If we are running with no frame rate limits, the GPU process can submit
@@ -1671,7 +1593,7 @@ void SchedulerStateMachine::DidReceiveCompositorFrameAck() {
     NOTREACHED();
   } else {
     TRACE_EVENT_END("cc", /*"Scheduler:pending_submit_frames"*/
-                    perfetto::Track::FromPointer(this), "pending_frames",
+                    GetTracingTrack(this), "pending_frames",
                     pending_submit_frames_);
     pending_submit_frames_--;
   }
@@ -1679,10 +1601,8 @@ void SchedulerStateMachine::DidReceiveCompositorFrameAck() {
 
 void SchedulerStateMachine::SetTreePrioritiesAndScrollState(
     TreePriority tree_priority,
-    ScrollHandlerState scroll_handler_state,
     bool is_current_scroll_main_painted) {
   tree_priority_ = tree_priority;
-  scroll_handler_state_ = scroll_handler_state;
   is_current_scroll_main_painted_ = is_current_scroll_main_painted;
 }
 
@@ -1692,27 +1612,49 @@ void SchedulerStateMachine::SetCriticalBeginMainFrameToActivateIsFast(
 }
 
 bool SchedulerStateMachine::ImplLatencyTakesPriority() const {
-  // Attempt to synchronize with the main thread if it has a scroll listener
-  // and is fast.
-  if (ScrollHandlerState::SCROLL_AFFECTS_SCROLL_HANDLER ==
-          scroll_handler_state_ &&
-      critical_begin_main_frame_to_activate_is_fast_)
-    return false;
-
   // Don't wait for the main thread if we are prioritizing smoothness.
+  // We do not attempt to synchronize with the main thread for scroll handlers.
+  // Even when `critical_begin_main_frame_to_activate_is_fast_` the threshold
+  // for that calculation does not account for GPU process time required. Due to
+  // this we end up having significant scroll jank when synchronizing.
   if (SMOOTHNESS_TAKES_PRIORITY == tree_priority_)
     return true;
 
   return false;
 }
 
-void SchedulerStateMachine::SetNeedsBeginMainFrame(bool now) {
-  TRACE_EVENT1("cc", __PRETTY_FUNCTION__, "now", now);
+void SchedulerStateMachine::SetNeedsBeginMainFrame(bool now, bool unthrottled) {
+  TRACE_EVENT("cc", __PRETTY_FUNCTION__, "now", now, "unthrottled",
+              unthrottled);
   needs_begin_main_frame_ = true;
+
+  if (unthrottled) {
+    consecutive_no_damage_main_frames_ = 0;
+    main_frame_consecutive_no_damage_throttled_interval_ = base::TimeDelta();
+  }
 
   if (now) {
     last_sent_begin_main_frame_time_ = base::TimeTicks();
   }
+}
+
+void SchedulerStateMachine::SetUrgentBeginMainFramePending() {
+  urgent_begin_main_frame_pending_ = true;
+  SetNeedsBeginMainFrame(true);
+}
+
+void SchedulerStateMachine::NotifyInputEvent() {
+  // We unthrottle normally when we receive damage. But, it doesn't happen
+  // until we process the damaged frame. This would lead to a noticeable delay
+  // with input handling, so we cancel the throttling immediately upon
+  // receiving input instead.
+  //
+  // Note: This is a pessimization, since the input may lead to no change, and
+  // thus we may unthrottle too eagerly. However, unthrottling doesn't cause
+  // correctness issues, so it's better to be pessimistic here, to avoid
+  // regressions on input when we do actually want to unthrottle.
+  consecutive_no_damage_main_frames_ = 0;
+  UpdateConsecutiveNoDamageThrottlingInterval();
 }
 
 void SchedulerStateMachine::SetNeedsOneBeginImplFrame() {
@@ -1768,6 +1710,11 @@ void SchedulerStateMachine::BeginMainFrameAborted(CommitEarlyOutReason reason) {
         break;
       case CommitEarlyOutReason::kFinishedNoUpdates:
         commit_count_++;
+        if (has_out_of_band_damage_.exchange(false,
+                                             std::memory_order_relaxed)) {
+          consecutive_no_damage_main_frames_ = 0;
+          UpdateConsecutiveNoDamageThrottlingInterval();
+        }
         break;
       case CommitEarlyOutReason::kNoEarlyOut:
         // Not a real case, only used for metrics.
@@ -1873,10 +1820,22 @@ bool SchedulerStateMachine::HasInitializedLayerTreeFrameSink() const {
   NOTREACHED();
 }
 
-void SchedulerStateMachine::SetShouldThrottleFrameRate(bool flag) {
-  if (base::FeatureList::IsEnabled(features::kRenderThrottleFrameRate)) {
-    throttle_frame_rate_ = flag;
+
+void SchedulerStateMachine::UpdateConsecutiveNoDamageThrottlingInterval() {
+  if (!throttle_repeated_no_damage_frames_) {
+    return;
   }
+
+  if (DisableThrottlingDueToHighFramerateRequests()) {
+    consecutive_no_damage_main_frames_ = 0;
+    main_frame_consecutive_no_damage_throttled_interval_ = base::TimeDelta();
+    return;
+  }
+
+  const int factor = GetThrottlingFactor(consecutive_no_damage_main_frames_);
+  main_frame_consecutive_no_damage_throttled_interval_ =
+      factor ? ThrottledFrameRateWithSlack(unthrottled_frame_interval_, factor)
+             : base::TimeDelta();
 }
 
 void SchedulerStateMachine::SetRequestHighFramerate(bool flag) {
@@ -1890,23 +1849,18 @@ void SchedulerStateMachine::SetRequestHighFramerate(bool flag) {
   }
 }
 
+bool SchedulerStateMachine::DisableThrottlingDueToHighFramerateRequests()
+    const {
+  return high_framerate_requests_count_ > 0 &&
+         base::FeatureList::IsEnabled(
+             features::kHighFramerateRequestFromClient);
+}
+
 base::TimeDelta SchedulerStateMachine::MainFrameThrottledInterval() const {
-  if (!throttle_frame_rate_) {
-    if (high_framerate_requests_count_ &&
-        base::FeatureList::IsEnabled(
-            features::kHighFramerateRequestFromClient)) {
-      return base::TimeDelta();
-    } else {
-      return main_frame_throttled_interval_;
-    }
+  if (DisableThrottlingDueToHighFramerateRequests()) {
+    return base::TimeDelta();
   } else {
-    auto throttled_interval =
-        std::max(base::Hertz(features::kRenderThrottledFrameIntervalHz.Get()),
-                 main_frame_throttled_interval_);
-    if (throttled_interval < unthrottled_frame_interval_) {
-      return base::TimeDelta();
-    }
-    return throttled_interval;
+    return main_frame_throttled_interval_;
   }
 }
 

@@ -54,3 +54,28 @@ InfobarType InfobarTypeForBadgeType(BadgeType badge_type) {
       NOTREACHED() << "Unsupported badge type.";
   }
 }
+
+bool IsBadgeSupportedForInfobarType(InfobarType infobar_type) {
+  switch (infobar_type) {
+    case InfobarType::kInfobarTypePasswordSave:
+    case InfobarType::kInfobarTypePasswordUpdate:
+    case InfobarType::kInfobarTypeSaveCard:
+    case InfobarType::kInfobarTypeSaveAutofillAddressProfile:
+    case InfobarType::kInfobarTypeAutofillAiSaveEntity:
+      // Sunset autofill and password infobars do not support badges.
+      return false;
+    case InfobarType::kInfobarTypeConfirm:
+    case InfobarType::kInfobarTypeTranslate:
+    case InfobarType::kInfobarTypePermissions:
+    case InfobarType::kInfobarTypeTailoredSecurityService:
+    case InfobarType::kInfobarTypeSyncError:
+    case InfobarType::kInfobarTypeEnhancedSafeBrowsing:
+    case InfobarType::kInfobarTypeSignin:
+    case InfobarType::kInfobarTypeCollaborationGroup:
+    case InfobarType::kInfobarTypeCollaborationOutOfDate:
+    case InfobarType::kInfobarTypeSaveCvc:
+    case InfobarType::kInfobarTypeReaderMode:
+    case InfobarType::kInfobarTypeContextualCue:
+      return BadgeTypeForInfobarType(infobar_type) != kBadgeTypeNone;
+  }
+}

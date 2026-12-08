@@ -23,12 +23,10 @@ import org.mockito.quality.Strictness;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.superviseduser.FilteringBehavior;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
@@ -40,6 +38,7 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetTestSupport;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.test.util.MockitoHelper;
 import org.chromium.url.GURL;
 
 import java.util.concurrent.TimeoutException;
@@ -56,7 +55,6 @@ import java.util.concurrent.TimeoutException;
                 "Running tests in parallel can interfere with each tests setup."
                         + "The code under tests involes setting static methods and features, "
                         + "which must remain unchanged for the duration of the test.")
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class WebsiteParentApprovalNativesTest {
     // TODO(b/243916194): Expand the test coverage beyond the completion callback, up to the page
     // refresh.
@@ -120,7 +118,8 @@ public class WebsiteParentApprovalNativesTest {
                             return null;
                         })
                 .when(mParentAuthDelegateMock)
-                .requestLocalAuth(any(WindowAndroid.class), any(GURL.class), any(Callback.class));
+                .requestLocalAuth(
+                        any(WindowAndroid.class), any(GURL.class), MockitoHelper.anyCallback());
     }
 
     @Test
@@ -140,7 +139,8 @@ public class WebsiteParentApprovalNativesTest {
 
         // Delay to ensure the asynchronous code that records the histograms is executed.
         verify(mParentAuthDelegateMock, timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL).times(1))
-                .requestLocalAuth(any(WindowAndroid.class), any(GURL.class), any(Callback.class));
+                .requestLocalAuth(
+                        any(WindowAndroid.class), any(GURL.class), MockitoHelper.anyCallback());
 
         histograms.pollInstrumentationThreadUntilSatisfied();
     }
@@ -162,7 +162,8 @@ public class WebsiteParentApprovalNativesTest {
 
         // Delay to ensure the asynchronous code that records the histograms is executed.
         verify(mParentAuthDelegateMock, timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL).times(1))
-                .requestLocalAuth(any(WindowAndroid.class), any(GURL.class), any(Callback.class));
+                .requestLocalAuth(
+                        any(WindowAndroid.class), any(GURL.class), MockitoHelper.anyCallback());
 
         histograms.pollInstrumentationThreadUntilSatisfied();
     }
@@ -180,7 +181,8 @@ public class WebsiteParentApprovalNativesTest {
 
         // Delay to ensure the asynchronous code that records the histograms is executed.
         verify(mParentAuthDelegateMock, timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL).times(1))
-                .requestLocalAuth(any(WindowAndroid.class), any(GURL.class), any(Callback.class));
+                .requestLocalAuth(
+                        any(WindowAndroid.class), any(GURL.class), MockitoHelper.anyCallback());
 
         histograms.pollInstrumentationThreadUntilSatisfied();
     }
@@ -190,12 +192,13 @@ public class WebsiteParentApprovalNativesTest {
     public void cancelApprovalRequestIfOneAlreadyInProgress() {
         mockParentAuthDelegateRequestLocalAuthResponse(true);
         mTabbedActivityTestRule.loadUrl(mBlockedUrl);
+        int[] expectedValues = {
+            0, // Approved
+            2, // Canceled
+        };
         var histograms =
                 HistogramWatcher.newBuilder()
-                        .expectIntRecords(
-                                "FamilyLinkUser.LocalWebApprovalResult",
-                                /* values...= */ 0,
-                                /* Cancelled */ 2)
+                        .expectIntRecords("FamilyLinkUser.LocalWebApprovalResult", expectedValues)
                         .build();
 
         WebsiteParentApprovalTestUtils.clickAskInPerson(mWebContents);
@@ -205,7 +208,8 @@ public class WebsiteParentApprovalNativesTest {
 
         // Delay to ensure the asynchronous code that records the histograms is executed.
         verify(mParentAuthDelegateMock, timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL).times(1))
-                .requestLocalAuth(any(WindowAndroid.class), any(GURL.class), any(Callback.class));
+                .requestLocalAuth(
+                        any(WindowAndroid.class), any(GURL.class), MockitoHelper.anyCallback());
 
         histograms.pollInstrumentationThreadUntilSatisfied();
     }

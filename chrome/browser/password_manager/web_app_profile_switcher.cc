@@ -11,11 +11,9 @@
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_helpers.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile_window.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
@@ -148,7 +146,7 @@ void WebAppProfileSwitcher::InstallAndLaunchWebApp(
 
   const web_app::WebApp* web_app =
       active_profile_provider->registrar_unsafe().GetAppById(app_id_);
-  DCHECK(web_app);
+  CHECK(web_app, base::NotFatalUntil::M163);
   auto install_info = MakeInstallInfoFromApp(*web_app);
   install_info->icon_bitmaps = std::move(icon_bitmaps.manifest_icons);
   install_info->trusted_icon_bitmaps = std::move(icon_bitmaps.trusted_icons);
@@ -182,15 +180,16 @@ void WebAppProfileSwitcher::LaunchAppWithId(
 
   web_app::WebAppProvider::GetForWebApps(new_profile_)
       ->scheduler()
-      .LaunchApp(app_id, *base::CommandLine::ForCurrentProcess(),
-                 /*current_directory=*/base::FilePath(),
-                 /*protocol_handler_launch_url=*/std::nullopt,
-                 /*file_launch_url=*/std::nullopt, /*launch_files=*/{},
-                 base::IgnoreArgs<base::WeakPtr<Browser>,
-                                  base::WeakPtr<content::WebContents>,
-                                  apps::LaunchContainer>(base::BindOnce(
-                     &WebAppProfileSwitcher::RunCompletionCallback,
-                     weak_factory_.GetWeakPtr())));
+      .LaunchAppFromCommandLine(
+          app_id, *base::CommandLine::ForCurrentProcess(),
+          /*current_directory=*/base::FilePath(),
+          /*protocol_handler_launch_url=*/std::nullopt,
+          /*file_launch_url=*/std::nullopt, /*launch_files=*/{},
+          base::IgnoreArgs<base::WeakPtr<BrowserWindowInterface>,
+                           base::WeakPtr<content::WebContents>,
+                           apps::LaunchContainer>(
+              base::BindOnce(&WebAppProfileSwitcher::RunCompletionCallback,
+                             weak_factory_.GetWeakPtr())));
 }
 
 void WebAppProfileSwitcher::RunCompletionCallback() {

@@ -17,16 +17,26 @@
 
 class AppMenu;
 class AppMenuModel;
-class Browser;
+class BackForwardMenuModel;
+class BrowserWindowInterface;
+
+namespace views {
+class MenuModelAdapter;
+class MenuRunner;
+}  // namespace views
 
 class WebUIBrowserUI;
 
 class WebUIBrowserPageHandler
     : public content::DocumentService<webui_browser::mojom::PageHandler> {
  public:
+  WebUIBrowserPageHandler(
+      content::RenderFrameHost& render_frame_host,
+      mojo::PendingReceiver<webui_browser::mojom::PageHandler> receiver,
+      WebUIBrowserUI* controller,
+      base::SelfDeletingPassKey key);
   WebUIBrowserPageHandler(const WebUIBrowserPageHandler&) = delete;
   WebUIBrowserPageHandler& operator=(const WebUIBrowserPageHandler&) = delete;
-  ~WebUIBrowserPageHandler() override;
 
   static void CreateForRenderFrameHost(
       content::RenderFrameHost& render_frame_host,
@@ -48,18 +58,23 @@ class WebUIBrowserPageHandler
   void Maximize() override;
   void Restore() override;
   void Close() override;
+  void ShowBackForwardMenu(bool is_back) override;
+  void GetTabStripInset(GetTabStripInsetCallback callback) override;
+
+  static int GetTabStripInsetWidth();
 
  private:
-  WebUIBrowserPageHandler(
-      content::RenderFrameHost& render_frame_host,
-      mojo::PendingReceiver<webui_browser::mojom::PageHandler> receiver,
-      WebUIBrowserUI* controller);
+  ~WebUIBrowserPageHandler() override;
 
-  Browser* GetBrowser();
+  BrowserWindowInterface* GetBrowser();
   WebUIBrowserWindow* GetBrowserWindow();
 
   std::unique_ptr<AppMenuModel> menu_model_;
   std::unique_ptr<AppMenu> menu_;
+
+  std::unique_ptr<BackForwardMenuModel> back_forward_menu_model_;
+  std::unique_ptr<views::MenuModelAdapter> back_forward_menu_model_adapter_;
+  std::unique_ptr<views::MenuRunner> back_forward_menu_runner_;
 
   std::unique_ptr<content::WebContents> tab_search_contents_;
   std::unique_ptr<TabSearchBubbleHost> tab_search_bubble_host_;

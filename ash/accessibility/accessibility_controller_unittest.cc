@@ -13,9 +13,11 @@
 #include "ash/accessibility/a11y_feature_type.h"
 #include "ash/accessibility/accessibility_observer.h"
 #include "ash/accessibility/accessibility_prefs_custom_associator.h"
+#include "ash/accessibility/accessibility_sync_prefs_utils.h"
 #include "ash/accessibility/disable_touchpad_event_rewriter.h"
 #include "ash/accessibility/filter_keys_event_rewriter.h"
 #include "ash/accessibility/flash_screen_controller.h"
+#include "ash/accessibility/hover_text_event_handler.h"
 #include "ash/accessibility/magnifier/docked_magnifier_controller.h"
 #include "ash/accessibility/mouse_keys/mouse_keys_controller.h"
 #include "ash/accessibility/sticky_keys/sticky_keys_controller.h"
@@ -25,15 +27,18 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/display/cursor_window_controller.h"
+#include "ash/display/screen_ash.h"
 #include "ash/display/window_tree_host_manager.h"
 #include "ash/keyboard/ui/keyboard_util.h"
+#include "ash/public/cpp/ash_prefs.h"
 #include "ash/public/cpp/event_rewriter_controller.h"
 #include "ash/public/cpp/session/session_observer.h"
 #include "ash/public/cpp/test/test_system_tray_client.h"
 #include "ash/root_window_controller.h"
 #include "ash/session/session_controller_impl.h"
-#include "ash/session/test_pref_service_provider.h"
 #include "ash/shell.h"
+#include "ash/system/accessibility/hover_text_bubble_controller.h"
+#include "ash/system/accessibility/hover_text_bubble_view.h"
 #include "ash/system/toast/anchored_nudge_manager_impl.h"
 #include "ash/system/toast/toast_manager_impl.h"
 #include "ash/system/unified/unified_system_tray.h"
@@ -41,6 +46,7 @@
 #include "ash/test/ash_test_base.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
@@ -48,12 +54,15 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "chromeos/dbus/power/fake_power_manager_client.h"
 #include "components/live_caption/pref_names.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/sync_preferences/testing_pref_service_syncable.h"
+#include "components/user_manager/user_names.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/aura/aura_window_properties.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -152,10 +161,7 @@ class AccessibilityControllerTest : public AccessibilityControllerTestBase {
 
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/{ash::features::kOnDeviceSpeechRecognition,
-                              ::features::kAccessibilityAccelerator,
-                              ::features::kAccessibilityMouseKeys,
-                              ::features::kAccessibilityFlashScreenFeature},
+        /*enabled_features=*/{ash::features::kOnDeviceSpeechRecognition},
         /*disabled_features=*/{});
     AccessibilityControllerTestBase::SetUp();
     normal_duration_.emplace(
@@ -375,6 +381,147 @@ TEST_F(AccessibilityControllerTest, PrefsAreRegistered) {
       prefs()->FindPreference(prefs::kAccessibilityFlashNotificationsColor));
   EXPECT_TRUE(prefs()->FindPreference(
       prefs::kAccessibilityAlwaysShowScrollbarsEnabled));
+  EXPECT_TRUE(prefs()->FindPreference(prefs::kAccessibilityHoverTextEnabled));
+  EXPECT_TRUE(prefs()->FindPreference(
+      prefs::kAccessibilityHoverTextFollowKeyboardFocus));
+  EXPECT_TRUE(prefs()->FindPreference(prefs::kAccessibilityHoverTextFontScale));
+  EXPECT_TRUE(prefs()->FindPreference(prefs::kAccessibilityHoverTextFontStyle));
+  EXPECT_TRUE(
+      prefs()->FindPreference(prefs::kAccessibilityHoverTextFocusRingEnabled));
+  EXPECT_TRUE(
+      prefs()->FindPreference(prefs::kAccessibilityHoverTextTtsEnabled));
+}
+
+TEST_F(AccessibilityControllerTest, SetHoverTextEnabled) {
+  TestAccessibilityControllerClient client;
+
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kAccessibilityHoverText);
+  EXPECT_FALSE(controller()->hover_text().enabled());
+  EXPECT_EQ(nullptr, controller()->GetHoverTextBubbleControllerForTest());
+  EXPECT_EQ(nullptr, controller()->GetHoverTextEventHandlerForTest());
+
+  TestAccessibilityObserver observer;
+  EXPECT_EQ(0, observer.status_changed_count_);
+
+  controller()->hover_text().SetEnabled(true);
+  EXPECT_TRUE(controller()->hover_text().enabled());
+  EXPECT_FALSE(controller()->IsHoverTextActive());
+  EXPECT_EQ(1, observer.status_changed_count_);
+  EXPECT_NE(nullptr, controller()->GetHoverTextBubbleControllerForTest());
+  EXPECT_NE(nullptr, controller()->GetHoverTextEventHandlerForTest());
+  ExpectSessionDurationMetricCount("CrosHoverText", 0);
+
+  // Verify toggling active state when enabled.
+  EXPECT_FALSE(controller()->IsHoverTextActive());
+  controller()->ToggleHoverTextActive();
+  EXPECT_TRUE(controller()->IsHoverTextActive());
+  EXPECT_EQ(1, observer.status_changed_count_);
+  EXPECT_EQ(1, client.hover_text_key_event_count());
+  EXPECT_TRUE(client.last_hover_text_activation_key_held());
+  EXPECT_FALSE(client.last_hover_text_stop_speech());
+
+  controller()->ToggleHoverTextActive();
+  EXPECT_FALSE(controller()->IsHoverTextActive());
+  EXPECT_EQ(2, client.hover_text_key_event_count());
+  EXPECT_FALSE(client.last_hover_text_activation_key_held());
+  EXPECT_TRUE(client.last_hover_text_stop_speech());
+
+  controller()->ToggleHoverTextActive();
+  EXPECT_TRUE(controller()->IsHoverTextActive());
+  EXPECT_EQ(3, client.hover_text_key_event_count());
+
+  controller()->hover_text().SetEnabled(false);
+  EXPECT_FALSE(controller()->hover_text().enabled());
+  EXPECT_FALSE(controller()->IsHoverTextActive());
+  EXPECT_EQ(2, observer.status_changed_count_);
+  EXPECT_EQ(nullptr, controller()->GetHoverTextBubbleControllerForTest());
+  EXPECT_EQ(nullptr, controller()->GetHoverTextEventHandlerForTest());
+  ExpectSessionDurationMetricCount("CrosHoverText", 1);
+  EXPECT_EQ(4, client.hover_text_key_event_count());
+  EXPECT_FALSE(client.last_hover_text_activation_key_held());
+  EXPECT_TRUE(client.last_hover_text_stop_speech());
+}
+
+TEST_F(AccessibilityControllerTest, HoverTextConflictsWithChromeVox) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kAccessibilityHoverText);
+  EXPECT_FALSE(controller()->spoken_feedback().enabled());
+  EXPECT_FALSE(controller()->hover_text().enabled());
+  EXPECT_TRUE(controller()->IsHoverTextSettingVisibleInTray());
+
+  // Direction 1: Enabling ChromeVox while Hover Text is on disables Hover Text
+  // and hides it in the tray; disabling ChromeVox restores Hover Text.
+  controller()->hover_text().SetEnabled(true);
+  EXPECT_TRUE(controller()->hover_text().enabled());
+  EXPECT_TRUE(controller()->IsHoverTextSettingVisibleInTray());
+
+  controller()->spoken_feedback().SetEnabled(true);
+  EXPECT_TRUE(controller()->spoken_feedback().enabled());
+  EXPECT_FALSE(controller()->hover_text().enabled());
+  EXPECT_FALSE(controller()->IsHoverTextSettingVisibleInTray());
+
+  controller()->spoken_feedback().SetEnabled(false);
+  EXPECT_FALSE(controller()->spoken_feedback().enabled());
+  EXPECT_TRUE(controller()->hover_text().enabled());
+  EXPECT_TRUE(controller()->IsHoverTextSettingVisibleInTray());
+
+  // Direction 2: Attempting to enable Hover Text while ChromeVox is already on
+  // keeps Hover Text disabled while ChromeVox remains active.
+  controller()->hover_text().SetEnabled(false);
+  controller()->spoken_feedback().SetEnabled(true);
+  EXPECT_TRUE(controller()->spoken_feedback().enabled());
+  EXPECT_FALSE(controller()->hover_text().enabled());
+
+  controller()->hover_text().SetEnabled(true);
+  EXPECT_TRUE(controller()->spoken_feedback().enabled());
+  EXPECT_FALSE(controller()->hover_text().enabled());
+  EXPECT_FALSE(controller()->IsHoverTextSettingVisibleInTray());
+
+  controller()->spoken_feedback().SetEnabled(false);
+  controller()->hover_text().SetEnabled(false);
+}
+
+TEST_F(AccessibilityControllerTest, HoverTextPrefsUpdateControllers) {
+  {
+    base::test::ScopedFeatureList disabled_feature_list;
+    disabled_feature_list.InitAndDisableFeature(
+        ::features::kAccessibilityHoverText);
+    controller()->hover_text().SetEnabled(true);
+    EXPECT_EQ(nullptr, controller()->GetHoverTextEventHandlerForTest());
+    EXPECT_EQ(nullptr, controller()->GetHoverTextBubbleControllerForTest());
+    controller()->hover_text().SetEnabled(false);
+  }
+
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kAccessibilityHoverText);
+  controller()->hover_text().SetEnabled(true);
+  ASSERT_NE(nullptr, controller()->GetHoverTextEventHandlerForTest());
+  ASSERT_NE(nullptr, controller()->GetHoverTextBubbleControllerForTest());
+
+  HoverTextBubbleProps props;
+  props.visible = true;
+  props.text = u"Test";
+  props.anchor_rect = gfx::Rect(100, 100, 50, 20);
+  controller()->UpdateHoverTextBubble(props);
+  ASSERT_NE(nullptr, controller()
+                         ->GetHoverTextBubbleControllerForTest()
+                         ->bubble_view_for_testing());
+
+  props.font_scale = 3.0;
+  props.font_style = HoverTextFontStyle::kMonospace;
+  controller()->UpdateHoverTextBubble(props);
+
+  EXPECT_EQ(48, controller()
+                    ->GetHoverTextBubbleControllerForTest()
+                    ->bubble_view_for_testing()
+                    ->GetFontSizePixelsForTesting());
+  const std::string font_family = controller()
+                                      ->GetHoverTextBubbleControllerForTest()
+                                      ->bubble_view_for_testing()
+                                      ->GetFontFamilyForTesting();
+  EXPECT_TRUE(font_family == "Roboto Mono" ||
+              font_family == "DejaVu Sans Mono" || font_family == "monospace");
 }
 
 TEST_F(AccessibilityControllerTest, SetAlwaysShowScrollbarEnabled) {
@@ -843,14 +990,18 @@ TEST_F(AccessibilityControllerTest, DictationTrayMenuVisibility) {
 
 TEST_F(AccessibilityControllerTest, DictationLanguageUpgradedNudge) {
   struct {
-    std::string locale;
-    std::string application_locale;
+    base::i18n::LanguageTag locale;
+    base::i18n::LanguageTag application_locale;
     std::string label;
   } kTestCases[] = {
-      {"en-US", "en-US", "English"},
-      {"es-ES", "en-US", "Spanish"},
-      {"en-US", "es-ES", "inglés"},
-      {"es-ES", "es-ES", "español"},
+      {base::i18n::GetKnownLanguageTag("en-US"),
+       base::i18n::GetKnownLanguageTag("en-US"), "English"},
+      {base::i18n::GetKnownLanguageTag("es-ES"),
+       base::i18n::GetKnownLanguageTag("en-US"), "Spanish"},
+      {base::i18n::GetKnownLanguageTag("en-US"),
+       base::i18n::GetKnownLanguageTag("es-ES"), "inglés"},
+      {base::i18n::GetKnownLanguageTag("es-ES"),
+       base::i18n::GetKnownLanguageTag("es-ES"), "español"},
   };
 
   auto* nudge_manager = Shell::Get()->anchored_nudge_manager();
@@ -1352,6 +1503,16 @@ TEST_F(AccessibilityControllerTest, DisableLargeCursorDoesNotResetSize) {
             48);
 }
 
+TEST_F(AccessibilityControllerTest, CursorColorIsBlackInitially) {
+  EXPECT_EQ(0, prefs()->GetInteger(prefs::kAccessibilityCursorColor));
+  EXPECT_FALSE(prefs()->GetBoolean(prefs::kAccessibilityCursorColorEnabled));
+
+  CursorWindowController* cursor_window_controller =
+      Shell::Get()->window_tree_host_manager()->cursor_window_controller();
+  EXPECT_EQ(ui::kDefaultCursorColor,
+            cursor_window_controller->GetCursorColorForTest());
+}
+
 TEST_F(AccessibilityControllerTest, ChangingCursorColorPrefChangesCursorColor) {
   // Simulate using chrome settings webui to set cursor color, which also turns
   // on the cursor color enabled pref.
@@ -1370,6 +1531,16 @@ TEST_F(AccessibilityControllerTest, ChangingCursorColorPrefChangesCursorColor) {
   // Expect cursor color in cursor_window_controller to be green.
   EXPECT_EQ(SK_ColorGREEN, cursor_window_controller->GetCursorColorForTest());
   ExpectSessionDurationMetricCount("CrosCursorColor", 0);
+
+  {
+    // Set cursor color pref to inverted.
+    prefs()->SetBoolean(prefs::kAccessibilityCursorColorEnabled, true);
+    prefs()->SetInteger(prefs::kAccessibilityCursorColor,
+                        kAccessibilityCursorColorInverted);
+
+    // Expect cursor to be inverted.
+    EXPECT_TRUE(cursor_window_controller->IsCursorInvertedForTest());
+  }
 
   // Simulate using chrome settings webui to set cursor color to black, which
   // which also turns off the cursor color enabled pref.
@@ -1956,7 +2127,7 @@ class AccessibilityControllerSigninTest
         break;
 
       case TestUserLoginType::kExistingUser:
-        SimulateUserLogin({kUserEmail});
+        SimulateUserLogin(AccountId::FromUserEmail(kUserEmail));
         break;
     }
   }
@@ -2259,9 +2430,6 @@ class AccessibilityControllerDisableTouchpadTest : public AshTestBase {
   ~AccessibilityControllerDisableTouchpadTest() override = default;
 
   void SetUp() override {
-    scoped_feature_list_.InitAndEnableFeature(
-        ::features::kAccessibilityDisableTouchpad);
-
     AshTestBase::SetUp();
 
     EventRewriterController::Get()->Initialize(nullptr, nullptr);
@@ -2286,9 +2454,6 @@ class AccessibilityControllerDisableTouchpadTest : public AshTestBase {
   }
 
   base::HistogramTester histogram_tester_;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 TEST_F(AccessibilityControllerDisableTouchpadTest,
@@ -2662,10 +2827,17 @@ class AccessibilityControllerRegisterProfilePrefsTest
   ~AccessibilityControllerRegisterProfilePrefsTest() override = default;
 
  protected:
-  template <size_t N>
-  void CheckPrefsSyncableFlags(const std::array<const char*, N>& pref_names) {
+  void CheckPrefsSyncableFlags(
+      const std::vector<AccessibilityPrefBatchEntry>& batch) {
     const bool expect_sync = GetParam();
-    for (const char* pref_name : pref_names) {
+    for (const AccessibilityPrefBatchEntry& entry : batch) {
+      // Preferences with custom registration are registered elsewhere, not by
+      // the generic batch registration this test exercises, so their sync
+      // flags are not governed by the batch feature and are skipped here.
+      if (entry.has_custom_registration) {
+        continue;
+      }
+      const char* pref_name = entry.pref_name;
       const auto* pref = prefs()->FindPreference(pref_name);
       ASSERT_TRUE(pref) << pref_name;
       const uint32_t flags = pref->registration_flags();
@@ -2684,35 +2856,9 @@ class AccessibilityControllerRegisterProfilePrefsTest
 
 TEST_P(AccessibilityControllerRegisterProfilePrefsTest,
        RegistersVisualPrefsWithExpectedSyncFlags) {
-  constexpr auto kBatch1AccessibilitySyncPrefs = std::to_array<const char*>({
-      prefs::kAccessibilityColorCorrectionEnabled,
-      prefs::kAccessibilityColorCorrectionHasBeenSetup,
-      prefs::kAccessibilityCursorHighlightEnabled,
-      prefs::kAccessibilityCursorColorEnabled,
-      prefs::kAccessibilityCursorColor,
-      prefs::kAccessibilityLargeCursorEnabled,
-      prefs::kAccessibilityLargeCursorDipSize,
-      prefs::kAccessibilityHighContrastEnabled,
-      prefs::kHighContrastAcceleratorDialogHasBeenAccepted,
-      prefs::kAccessibilityCaretHighlightEnabled,
-      prefs::kAccessibilityCaretBlinkInterval,
-      prefs::kAccessibilityFocusHighlightEnabled,
-  });
-  CheckPrefsSyncableFlags(kBatch1AccessibilitySyncPrefs);
-
-  constexpr auto kBatch2AccessibilitySyncPrefs = std::to_array<const char*>({
-      prefs::kAccessibilityReducedAnimationsEnabled,
-  });
-  CheckPrefsSyncableFlags(kBatch2AccessibilitySyncPrefs);
-
-  constexpr auto kBatch3AccessibilitySyncPrefs = std::to_array<const char*>(
-      {prefs::kAccessibilityScreenMagnifierEnabled,
-       prefs::kAccessibilitySelectToSpeakEnabled,
-       prefs::kScreenMagnifierAcceleratorDialogHasBeenAccepted,
-       prefs::kDockedMagnifierAcceleratorDialogHasBeenAccepted,
-       prefs::kSelectToSpeakAcceleratorDialogHasBeenAccepted,
-       prefs::kAccessibilityScreenMagnifierScale});
-  CheckPrefsSyncableFlags(kBatch3AccessibilitySyncPrefs);
+  CheckPrefsSyncableFlags(GetSyncableAccessibilityPrefsBatch1());
+  CheckPrefsSyncableFlags(GetSyncableAccessibilityPrefsBatch2());
+  CheckPrefsSyncableFlags(GetSyncableAccessibilityPrefsBatch3());
 }
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -2720,7 +2866,7 @@ INSTANTIATE_TEST_SUITE_P(All,
                          ::testing::Values(true, false));
 
 class AccessibilityControllerSyncablePrefsOnSigninTest
-    : public NoSessionAshTestBase,
+    : public testing::Test,
       public SessionObserver,
       public testing::WithParamInterface<TestUserLoginType> {
  public:
@@ -2731,7 +2877,9 @@ class AccessibilityControllerSyncablePrefsOnSigninTest
   AccessibilityControllerSyncablePrefsOnSigninTest& operator=(
       const AccessibilityControllerSyncablePrefsOnSigninTest&) = delete;
 
-  ~AccessibilityControllerSyncablePrefsOnSigninTest() = default;
+  ~AccessibilityControllerSyncablePrefsOnSigninTest() {
+    ScreenAsh::DeleteScreenForShutdown();
+  }
 
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
@@ -2739,13 +2887,18 @@ class AccessibilityControllerSyncablePrefsOnSigninTest
          features::kOsSyncAccessibilitySettingsBatch2,
          features::kOsSyncAccessibilitySettingsBatch3},
         {});
-    NoSessionAshTestBase::SetUp();
+
+    ash_test_helper_ = std::make_unique<AshTestHelper>();
+    ash_test_helper_->SetUp({.destroy_screen = false});
+
     Shell::Get()->session_controller()->AddObserver(this);
   }
 
   void TearDown() override {
     Shell::Get()->session_controller()->RemoveObserver(this);
-    NoSessionAshTestBase::TearDown();
+
+    ash_test_helper_->TearDown();
+    ash_test_helper_.reset();
   }
 
   // SessionObserver:
@@ -2766,14 +2919,17 @@ class AccessibilityControllerSyncablePrefsOnSigninTest
 
     using prefs::kAccessibilityAutoclickEnabled;
     using prefs::kAccessibilityCaretHighlightEnabled;
+    using prefs::kAccessibilityCursorHighlightEnabled;
     using prefs::kAccessibilityHighContrastEnabled;
     using prefs::kAccessibilityLargeCursorEnabled;
     using prefs::kAccessibilityMonoAudioEnabled;
     using prefs::kAccessibilitySpokenFeedbackEnabled;
     using prefs::kDockedMagnifierEnabled;
+    using prefs::kDockedMagnifierScale;
 
     const bool should_signin_prefs_be_copied =
-        GetParam() == TestUserLoginType::kNewUser;
+        GetParam() == TestUserLoginType::kNewUser ||
+        GetParam() == TestUserLoginType::kGuest;
     if (should_signin_prefs_be_copied) {
       EXPECT_TRUE(accessibility->large_cursor().enabled());
       EXPECT_TRUE(accessibility->spoken_feedback().enabled());
@@ -2783,23 +2939,16 @@ class AccessibilityControllerSyncablePrefsOnSigninTest
       EXPECT_TRUE(accessibility->caret_highlight().enabled());
       EXPECT_TRUE(docked_magnifier->GetEnabled());
       EXPECT_FLOAT_EQ(kMagnifierScale, docked_magnifier->GetScale());
+
       EXPECT_TRUE(user_prefs->GetBoolean(kAccessibilityLargeCursorEnabled));
       EXPECT_TRUE(user_prefs->GetBoolean(kAccessibilityHighContrastEnabled));
       EXPECT_TRUE(user_prefs->GetBoolean(kAccessibilityCaretHighlightEnabled));
       EXPECT_TRUE(user_prefs->GetBoolean(kDockedMagnifierEnabled));
+      EXPECT_FLOAT_EQ(kMagnifierScale,
+                      user_prefs->GetDouble(kDockedMagnifierScale));
       EXPECT_TRUE(user_prefs->GetBoolean(kAccessibilitySpokenFeedbackEnabled));
       EXPECT_TRUE(user_prefs->GetBoolean(kAccessibilityAutoclickEnabled));
       EXPECT_TRUE(user_prefs->GetBoolean(kAccessibilityMonoAudioEnabled));
-
-      // Check locking of enabled syncable preferences.
-      EXPECT_NE(nullptr, accessibility->prefs_custom_associator());
-      EXPECT_TRUE(IsPrefLockedForTesting(kAccessibilityLargeCursorEnabled));
-      EXPECT_TRUE(IsPrefLockedForTesting(kAccessibilityHighContrastEnabled));
-      EXPECT_TRUE(IsPrefLockedForTesting(kAccessibilityCaretHighlightEnabled));
-      EXPECT_TRUE(IsPrefLockedForTesting(kDockedMagnifierEnabled));
-      EXPECT_FALSE(IsPrefLockedForTesting(kAccessibilitySpokenFeedbackEnabled));
-      EXPECT_FALSE(IsPrefLockedForTesting(kAccessibilityAutoclickEnabled));
-      EXPECT_FALSE(IsPrefLockedForTesting(kAccessibilityMonoAudioEnabled));
     } else {
       EXPECT_FALSE(accessibility->large_cursor().enabled());
       EXPECT_FALSE(accessibility->spoken_feedback().enabled());
@@ -2809,6 +2958,7 @@ class AccessibilityControllerSyncablePrefsOnSigninTest
       EXPECT_FALSE(accessibility->caret_highlight().enabled());
       EXPECT_FALSE(docked_magnifier->GetEnabled());
       EXPECT_NE(kMagnifierScale, docked_magnifier->GetScale());
+      EXPECT_FALSE(accessibility->cursor_highlight().enabled());
       EXPECT_FALSE(user_prefs->GetBoolean(kAccessibilityLargeCursorEnabled));
       EXPECT_FALSE(user_prefs->GetBoolean(kAccessibilitySpokenFeedbackEnabled));
       EXPECT_FALSE(user_prefs->GetBoolean(kAccessibilityHighContrastEnabled));
@@ -2816,48 +2966,98 @@ class AccessibilityControllerSyncablePrefsOnSigninTest
       EXPECT_FALSE(user_prefs->GetBoolean(kAccessibilityMonoAudioEnabled));
       EXPECT_FALSE(user_prefs->GetBoolean(kAccessibilityCaretHighlightEnabled));
       EXPECT_FALSE(user_prefs->GetBoolean(kDockedMagnifierEnabled));
+      EXPECT_NE(kMagnifierScale, user_prefs->GetDouble(kDockedMagnifierScale));
+      EXPECT_FALSE(
+          user_prefs->GetBoolean(kAccessibilityCursorHighlightEnabled));
 
       // No associator should have been created.
       EXPECT_EQ(nullptr, accessibility->prefs_custom_associator());
+    }
+
+    const bool should_signin_prefs_be_locked =
+        GetParam() == TestUserLoginType::kNewUser;
+    if (should_signin_prefs_be_locked) {
+      // Check locking of enabled syncable preferences.
+      EXPECT_NE(nullptr, accessibility->prefs_custom_associator());
+      EXPECT_TRUE(IsPrefLockedWithValueForTesting(
+          kAccessibilityLargeCursorEnabled, base::Value(true)));
+      EXPECT_TRUE(IsPrefLockedWithValueForTesting(
+          kAccessibilityHighContrastEnabled, base::Value(true)));
+      EXPECT_TRUE(IsPrefLockedWithValueForTesting(
+          kAccessibilityCaretHighlightEnabled, base::Value(true)));
+      EXPECT_TRUE(IsPrefLockedWithValueForTesting(kDockedMagnifierEnabled,
+                                                  base::Value(true)));
+      EXPECT_TRUE(IsPrefLockedWithValueForTesting(
+          kDockedMagnifierScale, base::Value(kMagnifierScale)));
+      EXPECT_FALSE(IsPrefLockedWithValueForTesting(
+          kAccessibilitySpokenFeedbackEnabled, std::nullopt));
+      EXPECT_FALSE(IsPrefLockedWithValueForTesting(
+          kAccessibilityAutoclickEnabled, std::nullopt));
+      EXPECT_FALSE(IsPrefLockedWithValueForTesting(
+          kAccessibilityMonoAudioEnabled, std::nullopt));
+
+      // This OOBE feature preference was not toggled on by the user, is
+      // syncable and should be locked.
+      EXPECT_FALSE(accessibility->cursor_highlight().enabled());
+      EXPECT_FALSE(
+          user_prefs->GetBoolean(kAccessibilityCursorHighlightEnabled));
+      EXPECT_TRUE(IsPrefLockedWithValueForTesting(
+          kAccessibilityCursorHighlightEnabled, base::Value(false)));
+      EXPECT_TRUE(
+          user_prefs->FindPreference(kAccessibilityCursorHighlightEnabled)
+              ->IsDefaultValue());
     }
   }
 
   void SimulateLogin() {
     constexpr char kUserEmail[] = "user1@test.com";
+
     switch (GetParam()) {
       case TestUserLoginType::kNewUser:
-        SimulateNewUserFirstLogin(kUserEmail);
+        ash_test_helper_->SimulateUserLogin(
+            {.account_id = AccountId::FromUserEmail(kUserEmail),
+             .is_new_profile = true});
         break;
 
       case TestUserLoginType::kGuest:
-        NOTREACHED();
+        ash_test_helper_->SimulateUserLogin(
+            {.account_id =
+                 AccountId::FromUserEmail(user_manager::kGuestUserName),
+             .user_type = user_manager::UserType::kGuest});
+        break;
 
       case TestUserLoginType::kExistingUser:
-        SimulateUserLogin({kUserEmail});
+        ash_test_helper_->SimulateUserLogin(
+            {.account_id = AccountId::FromUserEmail(kUserEmail)});
         break;
     }
   }
 
  protected:
-  bool IsPrefLockedForTesting(std::string_view pref_name) {
+  bool IsPrefLockedWithValueForTesting(
+      std::string_view pref_name,
+      std::optional<base::Value> locked_value) {
     auto* associator =
         Shell::Get()->accessibility_controller()->prefs_custom_associator();
+    const base::Value kServerValue;
     std::optional<base::Value> merge_value =
-        associator->GetPreferredPrefMergeValue(pref_name, base::Value(false));
-    return merge_value.has_value() && merge_value->is_bool()
-               ? merge_value->GetBool()
-               : false;
+        associator->GetPreferredPrefMergeValue(pref_name, kServerValue);
+    return merge_value.has_value() && merge_value == locked_value;
   }
 
   static constexpr float kMagnifierScale = 4.3f;
 
  private:
+  std::unique_ptr<AshTestHelper> ash_test_helper_;
   base::test::ScopedFeatureList scoped_feature_list_;
+  base::test::TaskEnvironment task_environment_{
+      base::test::TaskEnvironment::MainThreadType::UI};
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
                          AccessibilityControllerSyncablePrefsOnSigninTest,
                          ::testing::Values(TestUserLoginType::kNewUser,
+                                           TestUserLoginType::kGuest,
                                            TestUserLoginType::kExistingUser));
 
 TEST_P(AccessibilityControllerSyncablePrefsOnSigninTest,
@@ -2871,6 +3071,7 @@ TEST_P(AccessibilityControllerSyncablePrefsOnSigninTest,
 
   using prefs::kAccessibilityAutoclickEnabled;
   using prefs::kAccessibilityCaretHighlightEnabled;
+  using prefs::kAccessibilityCursorHighlightEnabled;
   using prefs::kAccessibilityHighContrastEnabled;
   using prefs::kAccessibilityLargeCursorEnabled;
   using prefs::kAccessibilityMonoAudioEnabled;
@@ -2890,6 +3091,7 @@ TEST_P(AccessibilityControllerSyncablePrefsOnSigninTest,
     EXPECT_FALSE(accessibility->mono_audio().enabled());
     EXPECT_FALSE(accessibility->caret_highlight().enabled());
     EXPECT_FALSE(docked_magnifier->GetEnabled());
+    EXPECT_FALSE(accessibility->cursor_highlight().enabled());
 
     EXPECT_FALSE(signin_prefs->GetBoolean(kAccessibilityLargeCursorEnabled));
     EXPECT_FALSE(signin_prefs->GetBoolean(kAccessibilitySpokenFeedbackEnabled));
@@ -2899,6 +3101,8 @@ TEST_P(AccessibilityControllerSyncablePrefsOnSigninTest,
     EXPECT_FALSE(signin_prefs->GetBoolean(kAccessibilityCaretHighlightEnabled));
     EXPECT_FALSE(signin_prefs->GetBoolean(kDockedMagnifierEnabled));
     EXPECT_NE(kMagnifierScale, docked_magnifier->GetScale());
+    EXPECT_FALSE(
+        signin_prefs->GetBoolean(kAccessibilityCursorHighlightEnabled));
   }
 
   // Toggle accessibility prefs prior to the signin process.
@@ -2911,6 +3115,16 @@ TEST_P(AccessibilityControllerSyncablePrefsOnSigninTest,
     accessibility->caret_highlight().SetEnabled(true);
     docked_magnifier->SetEnabled(true);
     docked_magnifier->SetScale(kMagnifierScale);
+    // Intentionally, this test does not call
+    //
+    //   accessibility->cursor_highlight().SetEnabled(true);
+    //
+    // .. in order to keep this preference disabled and not *controlled* by the
+    // user. This allows us to exercise the case of a OOBE feature preference
+    // that isn't toggled by the user but is syncable also gets "locked".
+    EXPECT_FALSE(
+        signin_prefs->FindPreference(kAccessibilityCursorHighlightEnabled)
+            ->IsUserControlled());
   }
 
   // Verify that toggling prefs at the signin screen changes the signin setting.
@@ -2930,6 +3144,18 @@ TEST_P(AccessibilityControllerSyncablePrefsOnSigninTest,
     EXPECT_TRUE(signin_prefs->GetBoolean(kAccessibilityMonoAudioEnabled));
     EXPECT_TRUE(signin_prefs->GetBoolean(kAccessibilityCaretHighlightEnabled));
     EXPECT_TRUE(signin_prefs->GetBoolean(kDockedMagnifierEnabled));
+
+    // This preference isn't toggled intentionally (see comment above), and
+    // remain as is.
+    EXPECT_FALSE(accessibility->cursor_highlight().enabled());
+    EXPECT_FALSE(
+        signin_prefs->GetBoolean(kAccessibilityCursorHighlightEnabled));
+    EXPECT_FALSE(
+        signin_prefs->FindPreference(kAccessibilityCursorHighlightEnabled)
+            ->IsUserControlled());
+    EXPECT_TRUE(
+        signin_prefs->FindPreference(kAccessibilityCursorHighlightEnabled)
+            ->IsDefaultValue());
   }
 
   // The type of user (new or existing) will trigger the copying of

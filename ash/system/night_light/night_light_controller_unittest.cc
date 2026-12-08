@@ -15,7 +15,6 @@
 #include "ash/public/cpp/session/session_types.h"
 #include "ash/root_window_controller.h"
 #include "ash/session/session_controller_impl.h"
-#include "ash/session/test_pref_service_provider.h"
 #include "ash/session/test_session_controller_client.h"
 #include "ash/shell.h"
 #include "ash/system/geolocation/geolocation_controller.h"
@@ -477,7 +476,7 @@ TEST_F(NightLightTest, TestUserSwitchAndSettingsPersistence) {
   TestCompositorsTemperature(user1_temperature);
 
   // Switch to user 2, and expect NightLight to be disabled.
-  SimulateUserLogin({kUser2Email});
+  SimulateUserLogin(AccountId::FromUserEmail(kUser2Email));
   EXPECT_FALSE(controller->IsNightLightEnabled());
   // Changing user_2's color temperature shouldn't affect user_1's settings.
   const float user2_temperature = 0.2f;
@@ -1083,7 +1082,7 @@ TEST_F(NightLightTest, MultiUserManualStatusToggleWithSchedules) {
   controller->SetCustomEndTime(MakeTimeOfDay(8, kPM));
   controller->SetScheduleType(ScheduleType::kCustom);
   controller->SetColorTemperature(kUser1Temperature);
-  SimulateUserLogin({kUser2Email});
+  SimulateUserLogin(AccountId::FromUserEmail(kUser2Email));
   controller->SetScheduleType(ScheduleType::kSunsetToSunrise);
   controller->SetColorTemperature(kUser2Temperature);
   SwitchActiveUser(kUser1Email);
@@ -1230,6 +1229,7 @@ class NightLightCrtcTest : public NightLightTest {
     // DisplayChangeObserver access DeviceDataManager in its destructor, so
     // destroy it first.
     display_change_observer_ = nullptr;
+    native_display_delegate_ = nullptr;
     NightLightTest::TearDown();
   }
 
@@ -1293,8 +1293,7 @@ class NightLightCrtcTest : public NightLightTest {
  private:
   std::unique_ptr<display::test::ActionLogger> logger_;
   // Not owned.
-  raw_ptr<display::test::TestNativeDisplayDelegate, DanglingUntriaged>
-      native_display_delegate_;
+  raw_ptr<display::test::TestNativeDisplayDelegate> native_display_delegate_;
   std::unique_ptr<display::DisplayChangeObserver> display_change_observer_;
   std::unique_ptr<display::DisplayConfigurator::TestApi> test_api_;
 };
@@ -1782,6 +1781,8 @@ class AmbientEQTest : public NightLightTest {
     // DisplayChangeObserver access DeviceDataManager in its destructor, so
     // destroy it first.
     display_change_observer_ = nullptr;
+    native_display_delegate_ = nullptr;
+    controller_ = nullptr;
     NightLightTest::TearDown();
   }
 
@@ -1790,9 +1791,8 @@ class AmbientEQTest : public NightLightTest {
   std::unique_ptr<display::test::ActionLogger> logger_;
 
   // Not owned.
-  raw_ptr<NightLightControllerImpl, DanglingUntriaged> controller_;
-  raw_ptr<display::test::TestNativeDisplayDelegate, DanglingUntriaged>
-      native_display_delegate_;
+  raw_ptr<NightLightControllerImpl> controller_;
+  raw_ptr<display::test::TestNativeDisplayDelegate> native_display_delegate_;
   std::unique_ptr<display::DisplayChangeObserver> display_change_observer_;
   std::unique_ptr<display::DisplayConfigurator::TestApi> test_api_;
 };
@@ -1837,10 +1837,9 @@ TEST_F(AmbientEQTest, TestAmbientRgbScalingUpdatesOnUserChangedToEnabled) {
   EXPECT_EQ(kDefaultScalingFactors, controller_->ambient_rgb_scaling_factors());
 
   // Enable the pref for user 2 then switch to user2 and the factors update.
-  auto user2_pref_service =
-      TestPrefServiceProvider::CreateUserPrefServiceSimple();
-  user2_pref_service->SetBoolean(prefs::kAmbientColorEnabled, true);
-  SimulateUserLogin({kUser2Email}, std::nullopt, std::move(user2_pref_service));
+  SimulateUserLogin({.account_id = AccountId::FromUserEmail(kUser2Email),
+                     .init_pref_service_value = base::DictValue().Set(
+                         prefs::kAmbientColorEnabled, true)});
   const auto coolest_scaling_factors =
       controller_->ambient_rgb_scaling_factors();
   EXPECT_NE(kDefaultScalingFactors, coolest_scaling_factors);
@@ -1858,10 +1857,9 @@ TEST_F(AmbientEQTest, TestAmbientRgbScalingUpdatesOnUserChangedBothDisabled) {
 
   // Disable the pref for user 2 then switch to user2 and the factors still
   // shouldn't update.
-  auto user2_pref_service =
-      TestPrefServiceProvider::CreateUserPrefServiceSimple();
-  user2_pref_service->SetBoolean(prefs::kAmbientColorEnabled, false);
-  SimulateUserLogin({kUser2Email}, std::nullopt, std::move(user2_pref_service));
+  SimulateUserLogin({.account_id = AccountId::FromUserEmail(kUser2Email),
+                     .init_pref_service_value = base::DictValue().Set(
+                         prefs::kAmbientColorEnabled, false)});
   EXPECT_EQ(kDefaultScalingFactors, controller_->ambient_rgb_scaling_factors());
 }
 

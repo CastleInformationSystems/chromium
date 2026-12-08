@@ -17,6 +17,7 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.TriState;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.base.test.util.Batch;
@@ -37,7 +38,6 @@ import java.util.concurrent.TimeUnit;
 
 /** Tests for ChromeOriginVerifier. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(ChromeOriginVerifierTest.TEST_BATCH_NAME)
 public class ChromeOriginVerifierTest {
     public static final String TEST_BATCH_NAME = "chrome_origin_verifier";
@@ -71,7 +71,7 @@ public class ChromeOriginVerifierTest {
     private class TestOriginVerificationListener implements OriginVerificationListener {
         @Override
         public void onOriginVerified(
-                String packageName, Origin origin, boolean verified, Boolean online) {
+                String packageName, Origin origin, boolean verified, @TriState int online) {
             mLastPackageName = packageName;
             mLastOrigin = origin;
             mLastVerified = verified;

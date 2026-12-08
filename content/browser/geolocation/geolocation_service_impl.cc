@@ -12,6 +12,7 @@
 #include "components/content_settings/core/common/features.h"
 #include "content/browser/permissions/permission_controller_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/permission_controller.h"
 #include "content/public/browser/permission_descriptor_util.h"
@@ -28,6 +29,47 @@
 #endif
 
 namespace content {
+
+// `GeolocationProxy` acts as a Mojo intermediary between the renderer client
+// and the backing `GeolocationImpl`. It forwards all calls and monitors
+// the connection lifetime of both ends.
+//
+// `GeolocationServiceImpl` uses this to track active sessions and manage
+// the browser-side activity count (UI location indicator). Disconnections on
+// either end trigger `OnProxyDisconnected` to update state.
+class GeolocationServiceImpl::GeolocationProxy
+    : public device::mojom::Geolocation {
+ public:
+  GeolocationProxy(
+      GeolocationServiceImpl* service_impl,
+      mojo::PendingRemote<device::mojom::Geolocation> geolocation_impl_remote,
+      mojo::PendingReceiver<device::mojom::Geolocation> renderer_receiver)
+      : service_impl_(service_impl),
+        geolocation_impl_remote_(std::move(geolocation_impl_remote)),
+        renderer_receiver_(this, std::move(renderer_receiver)) {
+    renderer_receiver_.set_disconnect_handler(base::BindOnce(
+        &GeolocationProxy::OnDisconnect, base::Unretained(this)));
+    geolocation_impl_remote_.set_disconnect_handler(base::BindOnce(
+        &GeolocationProxy::OnDisconnect, base::Unretained(this)));
+  }
+
+  // device::mojom::Geolocation:
+  void SetHighAccuracyHint(bool high_accuracy) override {
+    geolocation_impl_remote_->SetHighAccuracyHint(high_accuracy);
+  }
+  void QueryNextPosition(QueryNextPositionCallback callback) override {
+    geolocation_impl_remote_->QueryNextPosition(std::move(callback));
+  }
+
+ private:
+  void OnDisconnect() { service_impl_->OnProxyDisconnected(this); }
+
+  // `GeolocationServiceImpl` owns `this` (via `active_proxies_`), so
+  // `service_impl_` is guaranteed to outlive `this`.
+  const raw_ptr<GeolocationServiceImpl> service_impl_;
+  mojo::Remote<device::mojom::Geolocation> geolocation_impl_remote_;
+  mojo::Receiver<device::mojom::Geolocation> renderer_receiver_;
+};
 
 namespace {
 
@@ -109,7 +151,7 @@ void GeolocationServiceImplContext::HandlePermissionResult(
 GeolocationServiceImpl::GeolocationServiceImpl(
     RenderFrameHost* render_frame_host)
     : render_frame_host_(render_frame_host) {
-  DCHECK(render_frame_host);
+  CHECK(render_frame_host, base::NotFatalUntil::M158);
 }
 
 GeolocationServiceImpl::~GeolocationServiceImpl() {
@@ -174,9 +216,6 @@ void GeolocationServiceImpl::CreateGeolocationWithPermissionResult(
     return;
   }
 
-  std::move(callback).Run(blink::mojom::PermissionStatus::GRANTED);
-  IncrementActivityCount();
-
   requesting_origin_ =
       render_frame_host_->GetMainFrame()->GetLastCommittedOrigin();
   auto requesting_url =
@@ -184,11 +223,34 @@ void GeolocationServiceImpl::CreateGeolocationWithPermissionResult(
 
   bool has_precise_permission =
       permission_level == GeolocationPermissionLevel::kPrecise;
-  geolocation_context->BindGeolocation(
-      std::move(receiver), requesting_url,
-      device::mojom::GeolocationClientId::kGeolocationServiceImpl,
-      has_precise_permission);
-  subscription_id_ =
+
+  if (base::FeatureList::IsEnabled(features::kGeolocationProxy)) {
+    mojo::PendingRemote<device::mojom::Geolocation> geolocation_impl_remote;
+    geolocation_context->BindGeolocation(
+        geolocation_impl_remote.InitWithNewPipeAndPassReceiver(),
+        requesting_origin_,
+        device::mojom::GeolocationClientId::kGeolocationServiceImpl,
+        has_precise_permission);
+
+    if (active_proxies_.empty()) {
+      IncrementActivityCount();
+    }
+    active_proxies_.push_back(std::make_unique<GeolocationProxy>(
+        this, std::move(geolocation_impl_remote), std::move(receiver)));
+
+    std::move(callback).Run(blink::mojom::PermissionStatus::GRANTED);
+  } else {
+    std::move(callback).Run(blink::mojom::PermissionStatus::GRANTED);
+    // NOTE: Legacy behavior may leak the active frame count if multiple
+    // connections are created. Kept as-is for compatibility.
+    IncrementActivityCount();
+
+    geolocation_context->BindGeolocation(
+        std::move(receiver), requesting_origin_,
+        device::mojom::GeolocationClientId::kGeolocationServiceImpl,
+        has_precise_permission);
+  }
+  permission_subscription_ =
       PermissionControllerImpl::FromBrowserContext(
           render_frame_host_->GetBrowserContext())
           ->SubscribeToPermissionResultChange(
@@ -214,18 +276,32 @@ void GeolocationServiceImpl::HandlePermissionResultChange(
   GeolocationPermissionLevel permission_level =
       GetPermissionLevel(permission_result);
   if (permission_level == GeolocationPermissionLevel::kDenied &&
-      subscription_id_.value()) {
-    PermissionControllerImpl::FromBrowserContext(
-        render_frame_host_->GetBrowserContext())
-        ->UnsubscribeFromPermissionResultChange(subscription_id_);
-    DecrementActivityCount();
+      permission_subscription_) {
+    permission_subscription_.reset();
+    // When kGeolocationProxy is enabled, DecrementActivityCount is managed
+    // by the GeolocationProxy lifecycle.
+    if (!base::FeatureList::IsEnabled(features::kGeolocationProxy)) {
+      DecrementActivityCount();
+    }
   }
   geolocation_context->OnPermissionUpdated(requesting_origin_,
                                            permission_level);
 }
 
 void GeolocationServiceImpl::OnDisconnected() {
-  if (receiver_set_.empty()) {
+  // When kGeolocationProxy is enabled, we do not need to perform any cleanup
+  // here because active connection lifetimes are managed by the proxies.
+  if (!base::FeatureList::IsEnabled(features::kGeolocationProxy) &&
+      receiver_set_.empty()) {
+    DecrementActivityCount();
+  }
+}
+
+void GeolocationServiceImpl::OnProxyDisconnected(GeolocationProxy* proxy) {
+  std::erase_if(active_proxies_, [proxy](const auto& active_proxy) {
+    return active_proxy.get() == proxy;
+  });
+  if (active_proxies_.empty()) {
     DecrementActivityCount();
   }
 }

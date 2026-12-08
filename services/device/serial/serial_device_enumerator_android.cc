@@ -8,11 +8,11 @@
 
 #include <cstdint>
 
+#include "base/android/android_info.h"
 #include "base/android/jni_string.h"
 #include "base/feature_list.h"
 #include "base/no_destructor.h"
 #include "components/device_event_log/device_event_log.h"
-#include "device/base/features.h"
 #include "services/device/serial/serial_io_handler_android.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -24,8 +24,15 @@ using ::jni_zero::AttachCurrentThread;
 SerialDeviceEnumeratorAndroid::SerialDeviceEnumeratorAndroid()
     : task_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {}
 
+// static
+bool SerialDeviceEnumeratorAndroid::IsSupported() {
+  return base::android::android_info::sdk_int() >=
+         base::android::android_info::SDK_VERSION_CINNAMON_BUN;
+}
+
 void SerialDeviceEnumeratorAndroid::Initialize() {
-  if (!base::FeatureList::IsEnabled(features::kWebSerialWiredDevicesAndroid)) {
+  if (!IsSupported()) {
+    SERIAL_LOG(EVENT) << "Android Serial Service requires SDK 37";
     return;
   }
   JNIEnv* env = AttachCurrentThread();
@@ -56,6 +63,18 @@ scoped_refptr<SerialIoHandler> SerialDeviceEnumeratorAndroid::CreateIoHandler(
 void SerialDeviceEnumeratorAndroid::OpenPath(const base::FilePath& path,
                                              OpenPathCallback callback,
                                              ErrorCallback error_callback) {
+  task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SerialDeviceEnumeratorAndroid::OpenPathInternal,
+                     base::Unretained(this), path, std::move(callback),
+                     std::move(error_callback)));
+}
+
+void SerialDeviceEnumeratorAndroid::OpenPathInternal(
+    const base::FilePath& path,
+    OpenPathCallback callback,
+    ErrorCallback error_callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (j_serial_manager_.is_null()) {
     std::move(error_callback)
         .Run("Android Serial Service is not available", path.value());
@@ -87,6 +106,16 @@ void SerialDeviceEnumeratorAndroid::OpenPathCallbackViaJni(
     JNIEnv* env,
     const std::string& port_name,
     int32_t fd) {
+  task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SerialDeviceEnumeratorAndroid::OpenPathCallbackInternal,
+                     base::Unretained(this), port_name, fd));
+}
+
+void SerialDeviceEnumeratorAndroid::OpenPathCallbackInternal(
+    const std::string& port_name,
+    int32_t fd) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto node = callbacks_.extract(port_name);
   if (node.empty()) {
     return;
@@ -99,6 +128,17 @@ void SerialDeviceEnumeratorAndroid::ErrorCallbackViaJni(
     const std::string& port_name,
     const std::string& error_name,
     const std::string& message) {
+  task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SerialDeviceEnumeratorAndroid::ErrorCallbackInternal,
+                     base::Unretained(this), port_name, error_name, message));
+}
+
+void SerialDeviceEnumeratorAndroid::ErrorCallbackInternal(
+    const std::string& port_name,
+    const std::string& error_name,
+    const std::string& message) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto node = callbacks_.extract(port_name);
   if (node.empty()) {
     return;

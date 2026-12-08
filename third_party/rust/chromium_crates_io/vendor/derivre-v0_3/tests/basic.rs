@@ -270,8 +270,8 @@ fn next_byte() {
         &mut rx,
         vec![
             (NextByte::ForcedByte(b'a'), b'a'),
-            (NextByte::SomeBytes2([b'b', b'c']), b'b'),
-            (NextByte::SomeBytes2([b'b', b'c']), b'd'),
+            (NextByte::SomeBytes2(*b"bc"), b'b'),
+            (NextByte::SomeBytes2(*b"bc"), b'd'),
             (NextByte::ForcedByte(b'x'), b'x'),
             (NextByte::ForcedEOI, b'x'),
         ],
@@ -282,7 +282,7 @@ fn next_byte() {
         &mut rx,
         vec![
             (NextByte::ForcedByte(b'a'), b'a'),
-            (NextByte::SomeBytes2([b'B', b'b']), b'B'),
+            (NextByte::SomeBytes2(*b"Bb"), b'B'),
             (NextByte::ForcedByte(b'D'), b'D'),
         ],
     );
@@ -291,7 +291,7 @@ fn next_byte() {
     validate_next_byte(
         &mut rx,
         vec![
-            (NextByte::SomeBytes2([b'b', b'f']), b'f'),
+            (NextByte::SomeBytes2(*b"bf"), b'f'),
             (NextByte::ForcedByte(b'o'), b'o'),
             (NextByte::ForcedByte(b'o'), b'o'),
             (NextByte::ForcedEOI, b'X'),
@@ -495,8 +495,34 @@ fn test_search() {
     assert_search("^[a-z]*$", "[a-z]*");
     assert_search("^(a|b)$", "a|b");
     assert_search("^(foo)*$", "(foo)*");
+    assert_search("^(^foo$)$|^$", "foo|");
     assert_search("colou?r", ".*colou?r.*");
     assert_search("[0-9]{2,4}", ".*[0-9]{2,4}.*");
     assert_search("^[^a-z]+$", "[^a-z]+");
     assert_search("file\\.txt", ".*file\\.txt.*");
+}
+
+/// Regression test for guidance-ai/llguidance#326:
+/// json_quote on a Literal longer than MAX_BYTE_CONCAT (31 bytes) that
+/// contains a byte needing quoting (e.g. \n) would drop the ByteConcat
+/// tail, silently truncating the regex.
+#[test]
+fn test_json_quote_long_literal_with_newline() {
+    let options = JsonQuoteOptions::regular();
+
+    // 78 bytes — gets split into 3 ByteConcat chunks.
+    // The \n at byte offset 43 lands in the middle chunk.
+    let long_str =
+        "Welcome, dear Rosencrantz and Guildenstern!\nMoreover that we much did long to ";
+    let mut b = RegexBuilder::new();
+    let lit = b.mk(&RegexAst::Literal(long_str.to_string())).unwrap();
+    let quoted = b.json_quote(lit, &options).unwrap();
+    let mut rx = b.to_regex(quoted);
+
+    let expected =
+        "\"Welcome, dear Rosencrantz and Guildenstern!\\nMoreover that we much did long to \"";
+    let truncated = "\"Welcome, dear Rosencrantz and Guildenstern!\\nMore\"";
+
+    match_(&mut rx, expected);
+    no_match(&mut rx, truncated);
 }

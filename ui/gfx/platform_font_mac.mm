@@ -303,7 +303,11 @@ PlatformFontMac::PlatformFontMac(sk_sp<SkTypeface> typeface,
                           SkTypeface_GetCTFontRef(typeface.get())),
                       {GetFamilyNameFromTypeface(typeface), font_size_pixels,
                        (typeface->isItalic() ? Font::ITALIC : Font::NORMAL),
-                       FontWeightFromInt(typeface->fontStyle().weight())}) {}
+                       FontWeightFromInt(typeface->fontStyle().weight())}) {
+  if (params.has_value()) {
+    render_params_ = params.value();
+  }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // PlatformFontMac, PlatformFont implementation:
@@ -427,7 +431,8 @@ CTFontRef PlatformFontMac::GetCTFont() const {
 }
 
 sk_sp<SkTypeface> PlatformFontMac::GetNativeSkTypeface() const {
-  return SkMakeTypefaceFromCTFont(GetCTFont());
+  CTFontRef ct_font = GetCTFont();
+  return ct_font ? SkMakeTypefaceFromCTFont(ct_font) : nullptr;
 }
 
 // static
@@ -467,6 +472,9 @@ PlatformFontMac::PlatformFontMac(CTFontRef ct_font,
       << "use the SystemFontType constructor. Extend the SystemFontType enum "
       << "if necessary.";
 #endif  // DCHECK_IS_ON()
+  sk_sp<SkTypeface> typeface =
+      ct_font ? SkMakeTypefaceFromCTFont(ct_font) : nullptr;
+  set_typeface_unique_id(typeface ? typeface->uniqueID() : 0);
   CalculateMetricsAndInitRenderParams();
 }
 

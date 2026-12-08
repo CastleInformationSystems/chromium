@@ -6,6 +6,7 @@
 
 #import <WebKit/WebKit.h>
 
+#import <optional>
 #import <string_view>
 
 #import "base/apple/foundation_util.h"
@@ -15,11 +16,13 @@
 #import "base/ios/block_types.h"
 #import "base/ios/ios_util.h"
 #import "base/json/string_escape.h"
+#import "base/memory/weak_ptr.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/trace_event/trace_event.h"
 #import "build/branding_buildflags.h"
 #import "build/config/ios/buildflags.h"
 #import "ios/web/common/annotations_utils.h"
@@ -31,6 +34,7 @@
 #import "ios/web/history_state_util.h"
 #import "ios/web/js_features/scroll_helper/scroll_helper_java_script_feature.h"
 #import "ios/web/js_messaging/java_script_feature_util_impl.h"
+#import "ios/web/js_messaging/web_frame_impl.h"
 #import "ios/web/js_messaging/web_view_js_utils.h"
 #import "ios/web/js_messaging/web_view_web_state_map.h"
 #import "ios/web/navigation/back_forward_navigation_type.h"
@@ -46,13 +50,16 @@
 #import "ios/web/navigation/wk_navigation_util.h"
 #import "ios/web/public/annotations/annotations_text_manager.h"
 #import "ios/web/public/browser_state.h"
+#import "ios/web/public/content_type_util.h"
 #import "ios/web/public/find_in_page/crw_find_interaction.h"
+#import "ios/web/public/js_messaging/web_frames_manager.h"
+#import "ios/web/public/navigation/referrer.h"
 #import "ios/web/public/permissions/permissions.h"
 #import "ios/web/public/ui/crw_web_view_scroll_view_proxy.h"
 #import "ios/web/public/web_client.h"
+#import "ios/web/public/web_state.h"
 #import "ios/web/security/crw_cert_verification_controller.h"
 #import "ios/web/security/crw_ssl_status_updater.h"
-#import "ios/web/util/content_type_util.h"
 #import "ios/web/util/wk_web_view_util.h"
 #import "ios/web/web_state/crw_data_controls_delegate.h"
 #import "ios/web/web_state/crw_web_view.h"
@@ -67,9 +74,12 @@
 #import "ios/web/web_state/user_interaction_state.h"
 #import "ios/web/web_state/web_state_impl.h"
 #import "ios/web/web_state/web_view_internal_creation_util.h"
+#import "ios/web/web_state/web_view_pass_key.h"
 #import "net/base/apple/url_conversions.h"
 #import "services/metrics/public/cpp/ukm_builders.h"
+#import "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #import "url/gurl.h"
+#import "url/origin.h"
 
 #if !BUILDFLAG(IOS_IS_APP_EXTENSION)
 #import "ios/web/common/uikit_ui_util.h"  // nogncheck
@@ -149,18 +159,43 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
   return YES;
 }
 
+typedef void (^JavaScriptCompletionBlock)(id, NSError*);
+
+// Wraps the completion block to log script execution failures as warnings and,
+// if enabled, assert on JavaScript errors.
+JavaScriptCompletionBlock WrapCompletionBlock(
+    JavaScriptCompletionBlock completion) {
+  __block JavaScriptCompletionBlock stack_completion = [completion copy];
+  return ^(id value, NSError* error) {
+    if (error) {
+      DLOG(WARNING) << "Script execution failed with error: "
+                    << base::SysNSStringToUTF16(
+                           error.userInfo[NSLocalizedDescriptionKey]);
+
+      if (base::FeatureList::IsEnabled(
+              web::features::kAssertOnJavaScriptErrors)) {
+        CHECK(false) << "JavaScript error occurred with "
+                        "kAssertOnJavaScriptErrors enabled.";
+      }
+    }
+    if (stack_completion) {
+      stack_completion(value, error);
+    }
+  };
+}
+
 }  // namespace
 
 @interface CRWWebController () <CRWDataControlsDelegate,
-                                CRWWKNavigationHandlerDelegate,
                                 CRWEditMenuBuilder,
                                 CRWInputViewProvider,
                                 CRWSSLStatusUpdaterDataSource,
                                 CRWSSLStatusUpdaterDelegate,
                                 CRWWebControllerContainerViewDelegate,
-                                CRWWebViewNavigationObserverDelegate,
                                 CRWWebRequestControllerDelegate,
+                                CRWWebViewNavigationObserverDelegate,
                                 CRWWebViewScrollViewProxyObserver,
+                                CRWWKNavigationHandlerDelegate,
                                 CRWWKNavigationHandlerDelegate,
                                 CRWWKUIHandlerDelegate,
                                 UIDropInteractionDelegate,
@@ -185,6 +220,9 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
   BOOL _webUsageEnabled;
   // Default URL (about:blank).
   GURL _defaultURL;
+
+  // Obscured content insets set by caller.
+  std::optional<UIEdgeInsets> _obscuredContentInsets;
 
   // Updates SSLStatus for current navigation item.
   CRWSSLStatusUpdater* _SSLStatusUpdater;
@@ -405,6 +443,39 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
   self.webView.allowsLinkPreview = allowsLinkPreview;
 }
 
+- (UIEdgeInsets)obscuredContentInsets {
+  if (@available(iOS 26.0, *)) {
+    if (self.webView) {
+      return self.webView.obscuredContentInsets;
+    }
+    if (_obscuredContentInsets.has_value()) {
+      return *_obscuredContentInsets;
+    }
+  }
+  return UIEdgeInsetsZero;
+}
+
+- (void)setObscuredContentInsets:(UIEdgeInsets)obscuredContentInsets {
+  if (@available(iOS 26.0, *)) {
+    // Store it to an optional instance variable as well as
+    // self.webView.obscuredContentInsets because self.webView may be nil. When
+    // self.webView is nil, it will be set later in -setWebView:. Storing as
+    // std::optional ensures -setWebView: never overwrites
+    // _webView.obscuredContentInsets if this setter is never called.
+    _obscuredContentInsets = obscuredContentInsets;
+    self.webView.obscuredContentInsets = obscuredContentInsets;
+  }
+}
+
+- (void)setShouldSuppressInputViews:(BOOL)shouldSuppressInputViews {
+  // Store it to an instance variable as well as
+  // `self.webView.shouldSuppressInputViews` because `self.webView` may be
+  // `nil`. When `self.webView` is `nil`, it will be set later in
+  // `-setWebView:`.
+  _shouldSuppressInputViews = shouldSuppressInputViews;
+  self.webView.shouldSuppressInputViews = shouldSuppressInputViews;
+}
+
 #pragma mark - Private properties accessors
 
 - (void)setWebView:(CRWWebView*)webView {
@@ -421,9 +492,13 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
   }
   self.webViewNavigationObserver.webView = nil;
 
-  web::WebViewWebStateMap::FromBrowserState(
-      self.webStateImpl->GetBrowserState())
-      ->SetAssociatedWebViewForWebState(webView, self.webStateImpl);
+  if (_webView) {
+    ClearAssociatedWebViewForWebState(_webView, self.webStateImpl);
+  }
+
+  if (webView) {
+    SetAssociatedWebViewForWebState(webView, self.webStateImpl);
+  }
 
   if (_webView) {
     self.webStateImpl->RemoveAllWebFrames();
@@ -451,6 +526,12 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
     _webView.allowsBackForwardNavigationGestures =
         _allowsBackForwardNavigationGestures;
     _webView.allowsLinkPreview = _allowsLinkPreview;
+    if (@available(iOS 26.0, *)) {
+      if (_obscuredContentInsets.has_value()) {
+        _webView.obscuredContentInsets = *_obscuredContentInsets;
+      }
+    }
+    _webView.shouldSuppressInputViews = _shouldSuppressInputViews;
   }
   self.webViewNavigationObserver.webView = _webView;
 
@@ -497,7 +578,7 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
 }
 
 - (BOOL)isCover {
-  return _containerView.cover;
+  return [_containerView viewportFitCover];
 }
 
 #pragma mark Navigation and Session Information
@@ -675,6 +756,7 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
           responseHTMLString:(NSString*)responseHTMLString {
   NSURLRequest* request =
       [[NSURLRequest alloc] initWithURL:net::NSURLWithGURL(URL)];
+  [self ensureWebViewCreated];
   [self.webView loadSimulatedRequest:request
                   responseHTMLString:responseHTMLString];
 }
@@ -689,7 +771,7 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
                                 MIMEType:MIMEType
                    expectedContentLength:responseData.length
                         textEncodingName:nil];
-
+  [self ensureWebViewCreated];
   [self.webView loadSimulatedRequest:request
                             response:response
                         responseData:responseData];
@@ -762,8 +844,6 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
       navigation = [self.webView goToBackForwardListItem:wk_item];
       break;
   }
-
-  self.webStateImpl->ClearWebUI();
 
   // This navigation can be an iframe navigation, but it's not possible to
   // distinguish it from the main frame navigation, so context still has to be
@@ -849,19 +929,26 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
                   }];
 }
 
-- (void)createFullPagePDFWithCompletion:(void (^)(NSData*))completionBlock {
-  // Invoke the `completionBlock` with nil rather than a blank PDF for certain
-  // URLs or if there is a javascript dialog running.
+- (void)createPDFWithDocumentRect:(std::optional<CGRect>)documentRect
+                       completion:
+                           (void (^)(NSData* PDFDocumentData))completion {
+  CHECK(completion, base::NotFatalUntil::M160);
+  // Invoke `completion` with nil rather than a blank PDF for certain URLs or if
+  // there is a JavaScript dialog running.
+  const std::string& mimeType = self.webState->GetContentsMimeType();
+  const bool contentSupported =
+      web::IsContentTypeHtml(mimeType) || web::IsContentTypePdf(mimeType);
   const GURL& URL = self.webState->GetLastCommittedURL();
-  if (![self contentIsHTML] || !URL.is_valid() ||
+  if (!self.webView || !contentSupported || !URL.is_valid() ||
       web::GetWebClient()->IsAppSpecificURL(URL) ||
       self.webStateImpl->IsJavaScriptDialogRunning()) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      completionBlock(nil);
+      completion(nil);
     });
     return;
   }
-  web::CreateFullPagePdf(self.webView, base::BindOnce(completionBlock));
+
+  web::CreatePdf(self.webView, documentRect, base::BindOnce(completion));
 }
 
 - (void)closeMediaPresentations {
@@ -969,8 +1056,7 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
 }
 
 - (void)handleViewportFit:(BOOL)isCover {
-  _containerView.cover = isCover;
-  [_containerView layoutSubviews];
+  [_containerView setViewportFitCover:isCover];
 }
 
 - (void)handleNavigationHashChange {
@@ -1003,6 +1089,26 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
                                   currentURL:self.currentURL];
 }
 
+// Starts downloading `url` to `destination` using `source` to track the
+// extraction mechanism in metrics.
+- (void)startDownloadUsingURL:(const GURL&)url
+            toDestinationPath:(NSString*)destination
+             extractionSource:(web::IOSDownloadWebViewExtractionSource)source
+                     delegate:(id<CRWWebViewDownloadDelegate>)delegate
+                      handler:(void (^)(id<CRWWebViewDownload>))handler {
+  NSURLRequest* request = [NSURLRequest requestWithURL:net::NSURLWithGURL(url)];
+  CRWWebViewDownload* download =
+      [[CRWWebViewDownload alloc] initWithPath:destination
+                                       request:request
+                                       webview:self.webView
+                                      delegate:delegate
+                                        source:source];
+  [download startDownload];
+  if (handler) {
+    handler(download);
+  }
+}
+
 - (void)downloadCurrentPageToDestinationPath:(NSString*)destination
                                     delegate:
                                         (id<CRWWebViewDownloadDelegate>)delegate
@@ -1013,17 +1119,15 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
                  ? navigationManager->GetLastCommittedItem()->GetURL()
                  : [self currentURL];
 
-  NSURLRequest* request = [NSURLRequest requestWithURL:net::NSURLWithGURL(url)];
-
-  CRWWebViewDownload* download =
-      [[CRWWebViewDownload alloc] initWithPath:destination
-                                       request:request
-                                       webview:self.webView
-                                      delegate:delegate];
-  [download startDownload];
-  if (handler) {
-    handler(download);
-  }
+  // TODO(crbug.com/578364927): Fetch current document content using a blob URL
+  // to avoid secondary network requests, and fall back to WKDownload if
+  // extraction fails.
+  [self
+      startDownloadUsingURL:url
+          toDestinationPath:destination
+           extractionSource:web::IOSDownloadWebViewExtractionSource::kWKDownload
+                   delegate:delegate
+                    handler:handler];
 }
 
 - (BOOL)findInteractionSupported {
@@ -1082,32 +1186,18 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
 
 - (void)executeJavaScript:(NSString*)javascript
         completionHandler:(void (^)(id result, NSError* error))completion {
-  __block void (^stack_completion_block)(id result, NSError* error) =
-      [completion copy];
-  web::ExecuteJavaScript(self.webView, javascript, ^(id value, NSError* error) {
-    if (error) {
-      DLOG(WARNING) << "Script execution failed with error: "
-                    << base::SysNSStringToUTF16(
-                           error.userInfo[NSLocalizedDescriptionKey]);
-
-      if (base::FeatureList::IsEnabled(
-              web::features::kAssertOnJavaScriptErrors)) {
-        CHECK(false) << "JavaScript error occurred with "
-                        "kAssertOnJavaScriptErrors enabled.";
-      }
-    }
-    if (stack_completion_block) {
-      stack_completion_block(value, error);
-    }
-  });
+  web::ExecuteJavaScript(self.webView, javascript,
+                         WrapCompletionBlock(completion));
 }
 
 - (void)executeUserJavaScript:(NSString*)javascript
             completionHandler:(void (^)(id result, NSError* error))completion {
-  // For security reasons, executing JavaScript on pages with app-specific URLs
-  // is not allowed, because those pages may have elevated privileges.
-  if (web::GetWebClient()->IsAppSpecificURL(
-          self.webStateImpl->GetLastCommittedURL())) {
+  web::WebFrame* mainFrame =
+      self.webStateImpl->GetPageWorldWebFramesManager()->GetMainWebFrame();
+  if (!mainFrame ||
+      // For security reasons, executing JavaScript on pages with app-specific
+      // URLs is not allowed, because those pages may have elevated privileges.
+      web::GetWebClient()->IsAppSpecificURL(mainFrame->GetUrl())) {
     if (completion) {
       dispatch_async(dispatch_get_main_queue(), ^{
         NSError* error = [[NSError alloc]
@@ -1122,7 +1212,12 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
 
   [self touched:YES];
 
-  [self executeJavaScript:javascript completionHandler:completion];
+  mainFrame->ExecuteJavaScript(
+      base::SysNSStringToUTF16(javascript),
+      base::BindOnce(^(const base::Value* value, NSError* error) {
+        id foundation_result = web::NSObjectFromValueResult(value);
+        WrapCompletionBlock(completion)(foundation_result, error);
+      }));
 }
 
 #pragma mark - CRWTouchTrackingDelegate (Public)
@@ -1141,18 +1236,6 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
             : [self currentURL];
     _userInteractionState.SetLastUserInteraction(
         std::make_unique<web::UserInteractionEvent>(mainDocumentURL));
-    [self hideAnnotationsHighlight];
-  }
-}
-
-#pragma mark - Context Menu
-
-// Hides annotations highlights triggered by context menu.
-- (void)hideAnnotationsHighlight {
-  web::AnnotationsTextManager* manager =
-      web::AnnotationsTextManager::FromWebState(_webStateImpl);
-  if (manager) {
-    manager->RemoveHighlight();
   }
 }
 
@@ -1252,6 +1335,11 @@ BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
   // crash. Add a custom drop interaction alongside the default drop
   // interaction.
   [self addCustomURLDropInteractionIfNeeded];
+
+  if ([_containerView webViewContentView] && self.webStateImpl) {
+    [_containerView webViewContentView].mimeType =
+        base::SysUTF8ToNSString(self.webStateImpl->GetContentsMimeType());
+  }
 }
 
 - (void)loadCompleteWithSuccess:(BOOL)loadSuccess
@@ -1420,14 +1508,28 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 
 // Creates a web view if it's not yet created.
 - (WKWebView*)ensureWebViewCreated {
+  TRACE_EVENT("ui", "-[CRWWebController ensureWebViewCreated]");
   WKWebViewConfiguration* config =
       [self webViewConfigurationProvider].GetWebViewConfiguration();
   return [self ensureWebViewCreatedWithConfiguration:config];
 }
 
+// Returns the WKWebView instance if it exists.
+- (WKWebView*)webViewWithPassKey:(web::WebViewPassKey)passKey {
+  return self.webView;
+}
+
+// Refresh the UIDelegate implemented method cache in Webkit by re-setting the
+// UIDelegate to itself.
+- (void)refreshUIDelegateMethodCache {
+  [_webView setUIDelegate:_webView.UIDelegate];
+}
+
 // Creates a web view with given `config`. No-op if web view is already created.
 - (WKWebView*)ensureWebViewCreatedWithConfiguration:
     (WKWebViewConfiguration*)config {
+  TRACE_EVENT("ui",
+              "-[CRWWebController ensureWebViewCreatedWithConfiguration:]");
   if (!self.webView) {
     // This has to be called to ensure the container view of `self.webView` is
     // created. Otherwise `self.webView.frame.size` will be CGSizeZero which
@@ -1756,8 +1858,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 
   if (base::FeatureList::IsEnabled(
           web::features::kCrashOnUnexpectedURLChange)) {
-    if (_documentURL.DeprecatedGetOriginAsURL() !=
-        newURL.DeprecatedGetOriginAsURL()) {
+    if (!url::IsSameOriginWith(_documentURL, newURL)) {
       if (!_documentURL.GetHost().empty() &&
           (newURL.GetUsername().contains(_documentURL.GetHost()) ||
            newURL.GetPassword().contains(_documentURL.GetHost()))) {
@@ -1816,7 +1917,12 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
           contextForPendingMainFrameNavigationWithURL:newURL];
     }
     navigationContext->SetIsSameDocument(true);
+    base::WeakPtr<web::NavigationContextImpl> weakContext =
+        navigationContext->GetWeakPtr();
     self.webStateImpl->OnNavigationStarted(navigationContext);
+    if (!weakContext) {
+      return;
+    }
     [self didStartLoading];
     self.navigationManagerImpl->CommitPendingItem(
         navigationContext->ReleaseItem());
@@ -1866,6 +1972,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 
 - (void)navigationHandlerDidStartLoading:
     (CRWWKNavigationHandler*)navigationHandler {
+  [_containerView.webViewContentView setObscuredInsets:UIEdgeInsetsZero];
   [self didStartLoading];
 }
 
@@ -1873,11 +1980,6 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
     (CRWWKNavigationHandler*)navigationHandler {
   self.webStateImpl->CancelDialogs();
   self.webStateImpl->OnRenderProcessGone();
-}
-
-- (void)navigationHandler:(CRWWKNavigationHandler*)navigationHandler
-    loadCurrentURLWithRendererInitiatedNavigation:(BOOL)rendererInitiated {
-  [self loadCurrentURLWithRendererInitiatedNavigation:rendererInitiated];
 }
 
 - (void)navigationHandler:(CRWWKNavigationHandler*)navigationHandler
@@ -1994,12 +2096,17 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 }
 
 - (void)loadUrlObjectsCompletion:(NSArray<NSURL*>*)objects {
-  GURL URL = net::GURLWithNSURL([objects firstObject]);
-  if (!_isBeingDestroyed && URL.is_valid() && URL.SchemeIsHTTPOrHTTPS()) {
-    web::NavigationManager::WebLoadParams params(URL);
-    params.transition_type = ui::PAGE_TRANSITION_TYPED;
-    self.webStateImpl->GetNavigationManager()->LoadURLWithParams(params);
+  if (_isBeingDestroyed || !self.webStateImpl) {
+    return;
   }
+  GURL URL = net::GURLWithNSURL([objects firstObject]);
+  if (!URL.is_valid() || !URL.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+  web::WebState::OpenURLParams params(
+      URL, web::Referrer(), ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
+  self.webStateImpl->OpenURL(params);
 }
 
 #pragma mark - Testing-Only Methods

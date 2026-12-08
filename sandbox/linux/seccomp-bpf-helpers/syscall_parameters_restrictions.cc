@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "base/allocator/partition_alloc_features.h"
+#include "base/check.h"
 #include "base/feature_list.h"
 #include "base/features.h"
 #include "base/notreached.h"
@@ -31,6 +32,7 @@
 #include "sandbox/linux/bpf_dsl/bpf_dsl.h"
 #include "sandbox/linux/bpf_dsl/seccomp_macros.h"
 #include "sandbox/linux/seccomp-bpf-helpers/sigsys_handlers.h"
+#include "sandbox/linux/seccomp-bpf-helpers/syscall_sets.h"
 #include "sandbox/linux/seccomp-bpf/sandbox_bpf.h"
 #include "sandbox/linux/system_headers/linux_futex.h"
 #include "sandbox/linux/system_headers/linux_memfd.h"
@@ -230,13 +232,32 @@ ResultExpr RestrictPrctl() {
           If(option == PR_SET_PTRACER, Error(EPERM)).Else(CrashSIGSYSPrctl()));
 }
 
+#if defined(__x86_64__)
+ResultExpr RestrictArchPrctl() {
+  // ARCH_GET_UNTAG_MASK: The V8 sandbox tags upper address bits and checks that
+  // hardware untagging is disabled so tagged addresses consistently crash when
+  // dereferenced.
+  const Arg<int> code(0);
+  return If(code == ARCH_GET_UNTAG_MASK, Allow()).Else(CrashSIGSYS());
+}
+#endif
+
 ResultExpr RestrictIoctl() {
   const Arg<int> request(1);
   return Switch(request).Cases({TCGETS, FIONREAD}, Allow()).Default(
       CrashSIGSYSIoctl());
 }
 
-ResultExpr RestrictMmapFlags() {
+ResultExpr RestrictMmapFlags(int sysno, uint64_t extra_allowed_mask) {
+#if defined(__i386__)
+  // On i386, __NR_mmap is the legacy sys_old_mmap which takes a single pointer
+  // to an argument struct that we cannot examine. Return ENOSYS so callers
+  // fall back to __NR_mmap2, which is filtered below.
+  if (sysno == __NR_mmap) {
+    return Error(ENOSYS);
+  }
+#endif
+  CHECK(SyscallSets::IsMmap(sysno));
 #if BUILDFLAG(IS_ANDROID) && defined(__x86_64__)
   const uint64_t kArchSpecificAllowedMask = MAP_32BIT;
 #else
@@ -251,7 +272,7 @@ ResultExpr RestrictMmapFlags() {
   const uint64_t kAllowedMask = MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS |
                                 MAP_STACK | MAP_NORESERVE | MAP_FIXED |
                                 MAP_DENYWRITE | MAP_LOCKED | MAP_DROPPABLE |
-                                kArchSpecificAllowedMask;
+                                kArchSpecificAllowedMask | extra_allowed_mask;
   const Arg<int> flags(3);
   return If((flags & ~kAllowedMask) == 0, Allow()).Else(CrashSIGSYS());
 }
@@ -366,19 +387,13 @@ ResultExpr RestrictFutex() {
       .Cases({FUTEX_WAIT, FUTEX_WAKE, FUTEX_REQUEUE, FUTEX_CMP_REQUEUE,
               FUTEX_WAKE_OP, FUTEX_WAIT_BITSET, FUTEX_WAKE_BITSET},
              Allow())
-#if BUILDFLAG(ENABLE_MUTEX_PRIORITY_INHERITANCE) && BUILDFLAG(IS_ANDROID)
-      // Priority-inheritance futex operations are enabled only on Android
-      // kernels 6.1+. Bionic uses the PI variants of the futex operations
-      // (FUTEX_LOCK_PI2, FUTEX_UNLOCK_PI) to implement priority inheriting
-      // mutexes.
+#if BUILDFLAG(IS_ANDROID)
+      // On Android, as per 26Q1, platform code uses PI futexes for system
+      // tracing purposes. See b/501117341.
       .Cases({FUTEX_LOCK_PI, FUTEX_UNLOCK_PI, FUTEX_TRYLOCK_PI,
               FUTEX_WAIT_REQUEUE_PI, FUTEX_CMP_REQUEUE_PI, FUTEX_LOCK_PI2},
-             base::android::BackgroundThreadPoolFieldTrial::
-                     ShouldUsePriorityInheritanceLocks()
-                 ? Allow()
-                 : error)
-#endif  // BUILDFLAG(ENABLE_MUTEX_PRIORITY_INHERITANCE)  &&
-        // BUILDFLAG(IS_ANDROID)
+              Allow())
+#endif  // BUILDFLAG(IS_ANDROID)
       .Default(error);
 }
 

@@ -29,9 +29,7 @@ using media_audio_pulse::InitializeStubs;
 using media_audio_pulse::StubPathMap;
 #endif  // defined(DLOPEN_PULSEAUDIO)
 
-namespace media {
-
-namespace pulse {
+namespace media::pulse {
 
 namespace {
 
@@ -44,7 +42,7 @@ constexpr char kBrowserDisplayName[] = "chromium-browser";
 #endif
 
 #if defined(DLOPEN_PULSEAUDIO)
-static const base::FilePath::CharType kPulseLib[] =
+constexpr base::FilePath::CharType kPulseLib[] =
     FILE_PATH_LITERAL("libpulse.so.0");
 #endif
 
@@ -85,6 +83,20 @@ pa_channel_position ChromiumToPAChannelPosition(Channels channel) {
       return PA_CHANNEL_POSITION_SIDE_LEFT;
     case SIDE_RIGHT:
       return PA_CHANNEL_POSITION_SIDE_RIGHT;
+    case TOP_CENTER:
+      return PA_CHANNEL_POSITION_TOP_CENTER;
+    case TOP_FRONT_LEFT:
+      return PA_CHANNEL_POSITION_TOP_FRONT_LEFT;
+    case TOP_FRONT_CENTER:
+      return PA_CHANNEL_POSITION_TOP_FRONT_CENTER;
+    case TOP_FRONT_RIGHT:
+      return PA_CHANNEL_POSITION_TOP_FRONT_RIGHT;
+    case TOP_BACK_LEFT:
+      return PA_CHANNEL_POSITION_TOP_REAR_LEFT;
+    case TOP_BACK_CENTER:
+      return PA_CHANNEL_POSITION_TOP_REAR_CENTER;
+    case TOP_BACK_RIGHT:
+      return PA_CHANNEL_POSITION_TOP_REAR_RIGHT;
     default:
       NOTREACHED() << "Invalid channel: " << channel;
   }
@@ -213,13 +225,20 @@ void SignalReadyOrErrorStateCallback(pa_context* context, void* context_data) {
 
 }  // namespace
 
-bool InitPulse(pa_threaded_mainloop** mainloop, pa_context** context) {
+bool InitPulse(pa_threaded_mainloop** mainloop,
+               pa_context** context,
+               base::TimeDelta timeout) {
 #if defined(DLOPEN_PULSEAUDIO)
-  StubPathMap paths;
-
-  // Check if the pulse library is available.
-  paths[kModulePulse].push_back(kPulseLib);
-  if (!InitializeStubs(paths)) {
+  // InitializeStubs() is meant to be called only once: it rewrites every stub
+  // pointer, and InitPulse() is also called to reconnect while other threads
+  // may be calling into the library through the stubs.
+  static const bool kStubsInitialized = [] {
+    StubPathMap paths;
+    // Check if the pulse library is available.
+    paths[kModulePulse].push_back(kPulseLib);
+    return InitializeStubs(paths);
+  }();
+  if (!kStubsInitialized) {
     VLOG(1) << "Failed on loading the Pulse library and symbols";
     return false;
   }
@@ -278,15 +297,9 @@ bool InitPulse(pa_threaded_mainloop** mainloop, pa_context** context) {
   // or we'll never complete since PulseAudio can't continue working.
   mainloop_lock.reset();
 
-  // Wait for up to 5 seconds for pa_context to become ready. We'll be signaled
+  // Wait for up to `timeout` for pa_context to become ready. We'll be signaled
   // by the SignalReadyOrErrorStateCallback that we setup above.
-  //
-  // We've chosen a timeout value of 5 seconds because this can be executed at
-  // browser startup (other times it's during audio process startup). In the
-  // normal case, this should only take ~50ms, but we've seen some test bots
-  // hang indefinitely when the pulse daemon can't be started.
-  constexpr base::TimeDelta kStartupTimeout = base::Seconds(5);
-  const bool was_signaled = context_wait.TimedWait(kStartupTimeout);
+  const bool was_signaled = context_wait.TimedWait(timeout);
 
   // Require the mainloop lock before checking the context state.
   mainloop_lock = std::make_unique<AutoPulseLock>(pa_mainloop);
@@ -654,19 +667,18 @@ void MuteAllSinksExcept(pa_threaded_mainloop* mainloop,
           std::string* exclude_sink_name = static_cast<std::string*>(userdata);
           // Check if current sink's name matches the exclude_sink_name
           if (i->name != *exclude_sink_name) {
-            pa_context_set_sink_mute_by_index(
+            pa_operation* mute_op = pa_context_set_sink_mute_by_index(
                 c, i->index, 1, /*callback=*/nullptr,
                 /*userdata=*/nullptr);  // Mute the sink
+            if (mute_op) {
+              pa_operation_unref(mute_op);
+            }
           }
         }
       },
       (void*)&exclude_sink_name);
 
   WaitForOperationCompletion(mainloop, op, context);
-  // Clean up the operation after completion
-  if (op) {
-    pa_operation_unref(op);
-  }
 }
 
 // Unmutes all audio output sinks in the system.
@@ -701,11 +713,8 @@ void UnmuteAllSinks(pa_threaded_mainloop* mainloop, pa_context* context) {
       mainloop  // Pass mainloop as userdata
   );
 
-  WaitForOperationCompletion(mainloop, op, context);
   // Wait for the operation to complete to ensure all sinks are unmuted.
-  if (op) {
-    pa_operation_unref(op);
-  }
+  WaitForOperationCompletion(mainloop, op, context);
 }
 
 std::string GetBusOfInput(pa_threaded_mainloop* mainloop,
@@ -763,6 +772,4 @@ std::string GetMonitorSourceNameForSink(pa_threaded_mainloop* mainloop,
 
 #undef RETURN_ON_FAILURE
 
-}  // namespace pulse
-
-}  // namespace media
+}  // namespace media::pulse

@@ -4,9 +4,7 @@
 
 package org.chromium.chrome.browser.permissions;
 
-import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
-import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
@@ -16,38 +14,42 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.CoreMatchers.allOf;
 import static org.hamcrest.CoreMatchers.is;
 
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
-
 import androidx.annotation.IdRes;
 import androidx.annotation.IntDef;
+import androidx.test.espresso.ViewAction;
 
 import org.hamcrest.Matchers;
 import org.junit.Assert;
+import org.junit.rules.TestRule;
+import org.junit.runner.Description;
+import org.junit.runners.model.Statement;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.transit.RootSpec;
+import org.chromium.base.test.transit.ViewElement;
+import org.chromium.base.test.transit.ViewFinder;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
+import org.chromium.base.test.util.ForgivingClickAction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.omnibox.LocationBarCoordinator;
 import org.chromium.chrome.browser.profiles.ProfileManager;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
-import org.chromium.chrome.test.R;
-import org.chromium.chrome.test.util.InfoBarTestAnimationListener;
-import org.chromium.chrome.test.util.InfoBarUtil;
+import org.chromium.chrome.browser.tab.TabObserver;
+import org.chromium.chrome.test.transit.BaseCtaTransitTestRule;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogView;
 import org.chromium.components.browser_ui.site_settings.GeolocationSetting;
 import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
 import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
-import org.chromium.components.infobars.InfoBar;
 import org.chromium.components.messages.MessagesTestHelper;
 import org.chromium.components.permissions.PermissionDialogController;
 import org.chromium.components.user_prefs.UserPrefs;
-import org.chromium.content_public.browser.test.util.TouchCommon;
+import org.chromium.net.test.EmbeddedTestServer;
+import org.chromium.net.test.EmbeddedTestServerRule;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
@@ -73,7 +75,10 @@ import java.lang.annotation.RetentionPolicy;
  * persistence toggle is expected, whether it should be explicitly toggled, whether to trigger the
  * JS call with a gesture, and whether an infobar or a dialog is expected.
  */
-public class PermissionTestRule extends ChromeTabbedActivityTestRule {
+public class PermissionTestRule implements TestRule {
+    private final BaseCtaTransitTestRule mCtaTestRule;
+    private final EmbeddedTestServerRule mEmbeddedTestServerRule = new EmbeddedTestServerRule();
+
     /** Content description for the "allowed" notification icon/status. */
     public static final int NOTIFICATIONS_ALLOWED_ID =
             R.string.permissions_notification_allowed_confirmation_screenreader_announcement;
@@ -126,8 +131,6 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
     /** Text ID for the "Don't Allow" button. */
     public static final int CLAPPER_LOUD_DONT_ALLOW_BUTTON_TEXT_ID = R.string.permission_dont_allow;
 
-    private InfoBarTestAnimationListener mListener;
-
     /**
      * Enumeration of the possible decisions that can be made by the user on a permission prompt.
      * These values are used to drive the test harness to simulate user interaction (e.g. clicking a
@@ -176,7 +179,7 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      * Waits till a JavaScript callback which updates the page title is called the specified number
      * of times. The page title is expected to be of the form <prefix>: <count>.
      */
-    public static class PermissionUpdateWaiter extends EmptyTabObserver {
+    public static class PermissionUpdateWaiter implements TabObserver {
         private final CallbackHelper mCallbackHelper;
         private final String mPrefix;
         private String mExpectedTitle;
@@ -221,26 +224,34 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
         }
     }
 
-    public PermissionTestRule() {
-        this(false);
+    public PermissionTestRule(BaseCtaTransitTestRule ctaTestRule) {
+        this(ctaTestRule, false);
     }
 
-    public PermissionTestRule(boolean useHttpsServer) {
-        getEmbeddedTestServerRule().setServerUsesHttps(useHttpsServer);
+    public PermissionTestRule(BaseCtaTransitTestRule ctaTestRule, boolean useHttpsServer) {
+        mCtaTestRule = ctaTestRule;
+        mEmbeddedTestServerRule.setServerUsesHttps(useHttpsServer);
     }
 
     @Override
-    protected void before() throws Throwable {
-        super.before();
-        ModalDialogView.disableButtonTapProtectionForTesting();
+    public Statement apply(Statement base, Description description) {
+        return mEmbeddedTestServerRule.apply(
+                new Statement() {
+                    @Override
+                    public void evaluate() throws Throwable {
+                        ModalDialogView.disableButtonTapProtectionForTesting();
+                        base.evaluate();
+                    }
+                },
+                description);
     }
 
-    /** Starts an activity and listens for info-bars appearing/disappearing. */
-    public void setUpActivity() throws InterruptedException {
-        startMainActivityOnBlankPage();
-        mListener = new InfoBarTestAnimationListener();
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> getInfoBarContainer().addAnimationListener(mListener));
+    public EmbeddedTestServer getTestServer() {
+        return mEmbeddedTestServerRule.getServer();
+    }
+
+    public EmbeddedTestServerRule getEmbeddedTestServerRule() {
+        return mEmbeddedTestServerRule;
     }
 
     /**
@@ -251,7 +262,7 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      *     the current tab.
      */
     public void setUpUrl(final String relativeUrl) {
-        loadUrl(getURL(relativeUrl));
+        mCtaTestRule.loadUrl(getURL(relativeUrl));
     }
 
     /**
@@ -263,7 +274,7 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      * @param hostName The host name which should be used.
      */
     public void setupUrlWithHostName(String hostName, String relativeUrl) {
-        loadUrl(getURLWithHostName(hostName, relativeUrl));
+        mCtaTestRule.loadUrl(getURLWithHostName(hostName, relativeUrl));
     }
 
     public String getURL(String url) {
@@ -290,40 +301,33 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      */
     public void setupPageAndTriggerNotificationPermissionRequest(String url) throws Exception {
         if (url.startsWith("http")) {
-            loadUrl(url);
+            mCtaTestRule.loadUrl(url);
         } else {
             setUpUrl(url);
         }
 
-        // Inject a click handler to satisfy the User Gesture requirement.
-        runJavaScriptCodeInCurrentTab(
-                "window.onclick = function() { if (window.functionToRun) {"
-                        + " eval(window.functionToRun); } };");
-
         // Trigger notification permission with a gesture.
-        runJavaScriptCodeInCurrentTabWithGesture("Notification.requestPermission()");
+        mCtaTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
+                "Notification.requestPermission()");
     }
 
     /** Waits for the Page Info UI to be opened. */
     public void waitForPageInfoOpen() {
-        onViewWaiting(withId(R.id.page_info_url_wrapper));
+        ViewFinder.waitForView(
+                withId(R.id.page_info_url_wrapper), ViewElement.rootSpecOption(RootSpec.anyRoot()));
     }
 
     /** Waits for the Page Info UI to be closed. */
     public void waitForPageInfoClose() {
-        CriteriaHelper.pollInstrumentationThread(
-                () -> {
-                    try {
-                        onView(withId(R.id.page_info_url_wrapper)).check(doesNotExist());
-                    } catch (AssertionError e) {
-                        throw new CriteriaNotSatisfiedException(e);
-                    }
-                });
+        ViewFinder.waitForNoView(withId(R.id.page_info_url_wrapper));
     }
 
     /** Opens the Page Info UI by clicking on the location bar status icon. */
     public void openPageInfoFromStatusIcon() {
-        onViewWaiting(withId(R.id.location_bar_status_icon)).perform(click());
+        ViewFinder.waitForView(
+                        withId(R.id.location_bar_status_icon),
+                        ViewElement.rootSpecOption(RootSpec.anyRoot()))
+                .click();
         waitForPageInfoOpen();
     }
 
@@ -334,9 +338,10 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      * @param statusFormatId Resource ID for the status format string (e.g. "%s allowed").
      */
     public void verifyPageInfoPermissionsRow(int permissionNameId, int statusFormatId) {
-        String permissionName = getActivity().getString(permissionNameId);
-        String expectedText = getActivity().getString(statusFormatId, permissionName);
-        onViewWaiting(withText(expectedText));
+        String permissionName = mCtaTestRule.getActivity().getString(permissionNameId);
+        String expectedText = mCtaTestRule.getActivity().getString(statusFormatId, permissionName);
+        ViewFinder.waitForView(
+                withText(expectedText), ViewElement.rootSpecOption(RootSpec.anyRoot()));
     }
 
     /**
@@ -345,8 +350,8 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      * @param permissionNameId Resource ID for the permission name.
      */
     public void verifyNoPageInfoPermissionsRow(int permissionNameId) {
-        String permissionName = getActivity().getString(permissionNameId);
-        onView(withText(permissionName)).check(doesNotExist());
+        String permissionName = mCtaTestRule.getActivity().getString(permissionNameId);
+        ViewFinder.waitForNoView(withText(permissionName));
     }
 
     /**
@@ -355,7 +360,9 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      * @param contentDescriptionRes Resource ID for the content description.
      */
     public void waitForStatusIcon(int contentDescriptionRes) {
-        onViewWaiting(withContentDescription(contentDescriptionRes));
+        ViewFinder.waitForView(
+                withContentDescription(contentDescriptionRes),
+                ViewElement.rootSpecOption(RootSpec.anyRoot()));
     }
 
     /**
@@ -364,14 +371,7 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      * @param contentDescriptionRes Resource ID for the content description.
      */
     public void waitForStatusIconGone(int contentDescriptionRes) {
-        CriteriaHelper.pollInstrumentationThread(
-                () -> {
-                    try {
-                        onView(withContentDescription(contentDescriptionRes)).check(doesNotExist());
-                    } catch (AssertionError e) {
-                        throw new CriteriaNotSatisfiedException(e);
-                    }
-                });
+        ViewFinder.waitForNoView(withContentDescription(contentDescriptionRes));
     }
 
     /**
@@ -419,12 +419,12 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
      * @param contentSettingsType The ContentSettingsType to check.
      * @param pageUrl The origin URL of the page.
      */
-    public @ContentSetting int getPermissionSettingForOrigin(
+    public @ContentSetting int getPermissionSettingWithEmbargo(
             @ContentSettingsType.EnumType int contentSettingsType, String pageUrl) {
         String url = getURL(pageUrl);
         return ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    return WebsitePreferenceBridge.getPermissionSettingForOrigin(
+                    return WebsitePreferenceBridge.getContentSettingWithEmbargo(
                             /* browserContextHandle= */ ProfileManager.getLastUsedRegularProfile(),
                             /* contentSettingsType= */ contentSettingsType,
                             /* origin= */ url,
@@ -443,7 +443,6 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
                 () -> {
                     return WebsitePreferenceBridge.getGeolocationSettingForOrigin(
                             /* browserContextHandle= */ ProfileManager.getLastUsedRegularProfile(),
-                            /* contentSettingsType= */ ContentSettingsType.GEOLOCATION_WITH_OPTIONS,
                             /* origin= */ url,
                             /* embedder= */ url);
                 });
@@ -465,7 +464,7 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
                 () -> {
                     @ContentSetting
                     int currentSetting =
-                            getPermissionSettingForOrigin(contentSettingsType, pageUrl);
+                            getPermissionSettingWithEmbargo(contentSettingsType, pageUrl);
                     Assert.assertEquals(expectedSetting, currentSetting);
                 });
     }
@@ -549,16 +548,15 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
             final String url,
             String javascript,
             int nUpdates,
-            boolean withGesture,
-            boolean isDialog)
+            boolean withGesture)
             throws Exception {
         setUpUrl(url);
         if (withGesture) {
-            runJavaScriptCodeInCurrentTabWithGesture(javascript);
+            mCtaTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(javascript);
         } else {
-            runJavaScriptCodeInCurrentTab(javascript);
+            mCtaTestRule.runJavaScriptCodeInCurrentTab(javascript);
         }
-        replyToPromptAndWaitForUpdates(updateWaiter, PromptDecision.ALLOW, nUpdates, isDialog);
+        replyToPromptAndWaitForUpdates(updateWaiter, PromptDecision.ALLOW, nUpdates);
     }
 
     /**
@@ -578,16 +576,15 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
             final String url,
             String javascript,
             int nUpdates,
-            boolean withGesture,
-            boolean isDialog)
+            boolean withGesture)
             throws Exception {
         setUpUrl(url);
         if (withGesture) {
-            runJavaScriptCodeInCurrentTabWithGesture(javascript);
+            mCtaTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(javascript);
         } else {
-            runJavaScriptCodeInCurrentTab(javascript);
+            mCtaTestRule.runJavaScriptCodeInCurrentTab(javascript);
         }
-        replyToPromptAndWaitForUpdates(updateWaiter, PromptDecision.DENY, nUpdates, isDialog);
+        replyToPromptAndWaitForUpdates(updateWaiter, PromptDecision.DENY, nUpdates);
     }
 
     /**
@@ -607,74 +604,31 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
             final String url,
             String javascript,
             int nUpdates,
-            boolean withGesture,
-            boolean isDialog)
+            boolean withGesture)
             throws Exception {
         setUpUrl(url);
         if (withGesture) {
-            runJavaScriptCodeInCurrentTabWithGesture(javascript);
+            mCtaTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(javascript);
         } else {
-            runJavaScriptCodeInCurrentTab(javascript);
+            mCtaTestRule.runJavaScriptCodeInCurrentTab(javascript);
         }
-        waitForUpdatesAndAssertNoPrompt(updateWaiter, nUpdates, isDialog);
+        waitForUpdatesAndAssertNoPrompt(updateWaiter, nUpdates);
     }
 
     private void replyToPromptAndWaitForUpdates(
-            PermissionUpdateWaiter updateWaiter,
-            @PromptDecision int decision,
-            int nUpdates,
-            boolean isDialog)
+            PermissionUpdateWaiter updateWaiter, @PromptDecision int decision, int nUpdates)
             throws Exception {
-        if (isDialog) {
-            waitForDialogShownState(true);
-            replyToDialogAndWaitForUpdates(updateWaiter, nUpdates, decision);
-        } else {
-            replyToInfoBarAndWaitForUpdates(updateWaiter, nUpdates, decision);
-        }
+        waitForDialogShownState(true);
+        replyToDialogAndWaitForUpdates(updateWaiter, nUpdates, decision);
     }
 
-    private void waitForUpdatesAndAssertNoPrompt(
-            PermissionUpdateWaiter updateWaiter, int nUpdates, boolean isDialog) throws Exception {
+    private void waitForUpdatesAndAssertNoPrompt(PermissionUpdateWaiter updateWaiter, int nUpdates)
+            throws Exception {
         updateWaiter.waitForNumUpdates(nUpdates);
 
-        if (isDialog) {
-            Assert.assertFalse(
-                    "Modal permission prompt shown when none expected",
-                    PermissionDialogController.getInstance().isDialogShownForTest());
-        } else {
-            Assert.assertEquals(
-                    "Permission infobar shown when none expected", 0, getInfoBars().size());
-        }
-    }
-
-    public void runJavaScriptCodeInCurrentTabWithGesture(String javascript)
-            throws java.util.concurrent.TimeoutException {
-        runJavaScriptCodeInCurrentTab("functionToRun = '" + javascript + "'");
-        TouchCommon.singleClickView(getActivityTab().getView());
-    }
-
-    /**
-     * Replies to an infobar permission prompt and waits for a provided number of updates to the
-     * page title in response.
-     */
-    private void replyToInfoBarAndWaitForUpdates(
-            PermissionUpdateWaiter updateWaiter, int nUpdates, @PromptDecision int decison)
-            throws Exception {
-        mListener.addInfoBarAnimationFinished("InfoBar not added.");
-        InfoBar infobar = getInfoBars().get(0);
-        Assert.assertNotNull(infobar);
-
-        switch (decison) {
-            case PromptDecision.ALLOW ->
-                    Assert.assertTrue(
-                            "Allow button wasn't found", InfoBarUtil.clickPrimaryButton(infobar));
-            case PromptDecision.ALLOW_ONCE ->
-                    throw new AssertionError("Allowing once is not supported on infobars.");
-            case PromptDecision.DENY ->
-                    Assert.assertTrue(
-                            "Block button wasn't found", InfoBarUtil.clickSecondaryButton(infobar));
-        }
-        updateWaiter.waitForNumUpdates(nUpdates);
+        Assert.assertFalse(
+                "Modal permission prompt shown when none expected",
+                PermissionDialogController.getInstance().isDialogShownForTest());
     }
 
     /**
@@ -686,18 +640,30 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
             int nUpdates,
             final @PermissionTestRule.PromptDecision int decison)
             throws Exception {
-        replyToDialog(decison, getActivity());
+        replyToDialog(decison, mCtaTestRule.getActivity());
         updateWaiter.waitForNumUpdates(nUpdates);
     }
 
     /** Verify the shown state of the dialog. */
     protected void waitForDialogShownState(boolean expectedShowState) {
-        waitForDialogShownState(getActivity(), expectedShowState);
+        waitForDialogShownState(mCtaTestRule.getActivity(), expectedShowState);
     }
 
     /** Utility functions to support permissions testing in other contexts. */
     public static void replyToDialog(
             final @PermissionTestRule.PromptDecision int decision, ChromeActivity activity) {
+        replyToDialogInternal(decision, activity, false);
+    }
+
+    public static void replyToDialogForgiving(
+            final @PermissionTestRule.PromptDecision int decision, ChromeActivity activity) {
+        replyToDialogInternal(decision, activity, true);
+    }
+
+    private static void replyToDialogInternal(
+            final @PermissionTestRule.PromptDecision int decision,
+            ChromeActivity activity,
+            boolean useForgivingClick) {
         // Wait for button view to appear in view hierarchy. If the browser controls are not visible
         // then ModalDialogPresenter will first trigger animation for showing browser controls and
         // only then add modal dialog view into the container.
@@ -711,11 +677,15 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
                     default -> throw new IllegalStateException("Unexpected value: " + decision);
                 };
 
+        // TODO(crbug.com/531793849): See if we want to keep using ForgivingClickAction.
+        ViewAction clickAction =
+                useForgivingClick ? ForgivingClickAction.forgivingClick() : click();
+
         ViewUtils.onViewWaiting(
                         allOf(
                                 withTagValue(is(ModalDialogView.getTagForButtonType(buttonId))),
                                 isDisplayed()))
-                .perform(click());
+                .perform(clickAction);
     }
 
     /** Wait for the permission dialog to be in the expected shown state. */
@@ -737,7 +707,7 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
 
     /** Verify the shown state of the message. */
     protected void waitForMessageShownState(boolean expectedShowState) {
-        waitForMessageShownState(getActivity(), expectedShowState);
+        waitForMessageShownState(mCtaTestRule.getActivity(), expectedShowState);
     }
 
     /** Wait for the message to be in the expected shown state. */
@@ -761,12 +731,12 @@ public class PermissionTestRule extends ChromeTabbedActivityTestRule {
                 () -> {
                     LocationBarCoordinator locationBar =
                             (LocationBarCoordinator)
-                                    getActivity().getToolbarManager().getLocationBar();
+                                    mCtaTestRule.getActivity().getToolbarManager().getLocationBar();
                     int lastPermission =
                             locationBar
                                     .getStatusCoordinator()
                                     .getMediatorForTesting()
-                                    .getPermissionStatusHandler()
+                                    .getPermissionStatusHandlerForTesting()
                                     .getLastPermissionForTest();
                     Criteria.checkThat(lastPermission, Matchers.is(contentSettingsType));
                 });

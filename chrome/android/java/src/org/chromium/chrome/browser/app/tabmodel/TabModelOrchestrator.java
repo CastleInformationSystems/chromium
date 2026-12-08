@@ -12,6 +12,7 @@ import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ObserverList;
+import org.chromium.base.TriState;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.build.annotations.EnsuresNonNull;
@@ -19,7 +20,9 @@ import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperManager.TabModelStartupInfo;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.MismatchedIndicesHandler;
 import org.chromium.chrome.browser.tabmodel.PersistentStoreMigrationManager;
@@ -57,6 +60,7 @@ public class TabModelOrchestrator {
     private @Nullable SettableMonotonicObservableSupplier<TabModelStartupInfo>
             mTabModelStartupInfoSupplier;
     private boolean mIgnoreIncognitoFiles;
+    private boolean mIgnoreRegularFiles;
     private int mStandardCount;
     private int mIncognitoCount;
     private int mStandardActiveIndex = TabModel.INVALID_TAB_INDEX;
@@ -106,8 +110,8 @@ public class TabModelOrchestrator {
     }
 
     /** Destroy the {@link TabPersistentStore} and {@link TabModelSelectorImpl} members. */
-    public void destroy() {
-        if (mIsDestroyed) return;
+    public @TabDestroyStatus int destroy() {
+        if (mIsDestroyed) return TabDestroyStatus.NO_SHUTDOWN;
         mIsDestroyed = true;
 
         if (mShadowTabPersistentStore != null) {
@@ -119,11 +123,13 @@ public class TabModelOrchestrator {
             mTabPersistentStore.destroy();
         }
 
+        @TabDestroyStatus int status = TabDestroyStatus.NO_SHUTDOWN;
         if (mTabModelSelector != null) {
-            mTabModelSelector.destroy();
+            status = mTabModelSelector.destroy();
         }
 
         mTabModelsInitialized = false;
+        return status;
     }
 
     /**
@@ -132,12 +138,13 @@ public class TabModelOrchestrator {
      * details.
      */
     public void destroyTabPersistentStore() {
+        if (mIsDestroyed) return;
         if (mShadowTabPersistentStore != null) {
             mShadowTabPersistentStore.destroy();
             mShadowTabPersistentStore = null;
         }
 
-        if (mTabPersistentStore != null) {
+        if (mTabPersistentStore != null && !mTabPersistentStoreDestroyedEarly) {
             mTabPersistentStore.destroy();
             mTabPersistentStoreDestroyedEarly = true;
         }
@@ -173,19 +180,23 @@ public class TabModelOrchestrator {
      * tabs shall not be restored until {@link #restoreTabs} is called.
      *
      * @param ignoreIncognitoFiles Whether to skip loading incognito tabs.
+     * @param ignoreRegularFiles Whether to skip loading regular tabs.
      * @param onStandardActiveIndexRead The callback to be called when the active non-incognito Tab
      *     is found.
      */
     public void loadState(
-            boolean ignoreIncognitoFiles, @Nullable Callback<String> onStandardActiveIndexRead) {
+            boolean ignoreIncognitoFiles,
+            boolean ignoreRegularFiles,
+            @Nullable Callback<String> onStandardActiveIndexRead) {
         assertInitialized();
         mIgnoreIncognitoFiles = ignoreIncognitoFiles;
+        mIgnoreRegularFiles = ignoreRegularFiles;
         mOnStandardActiveIndexRead = onStandardActiveIndexRead;
 
         if (!mTabPersistentStoreDestroyedEarly) {
-            mTabPersistentStore.loadState(ignoreIncognitoFiles);
+            mTabPersistentStore.loadState(ignoreIncognitoFiles, ignoreRegularFiles);
             if (mShadowTabPersistentStore != null) {
-                mShadowTabPersistentStore.loadState(ignoreIncognitoFiles);
+                mShadowTabPersistentStore.loadState(ignoreIncognitoFiles, ignoreRegularFiles);
             }
         }
     }
@@ -214,6 +225,12 @@ public class TabModelOrchestrator {
             if (mIgnoreIncognitoFiles) {
                 mIncognitoCount = 0;
                 mIncognitoActiveIndex = TabModel.INVALID_TAB_INDEX;
+            }
+
+            // If we're going to cull the regular tabs, reset the startup state.
+            if (mIgnoreRegularFiles) {
+                mStandardCount = 0;
+                standardActiveIndex = TabModel.INVALID_TAB_INDEX;
             }
 
             // Account for tabs created on startup (e.g. through intents).
@@ -256,7 +273,12 @@ public class TabModelOrchestrator {
                 mShadowTabPersistentStore.clearState();
             }
             if (mMigrationManager != null) mMigrationManager.onAllStoresRazed();
-            PersistentStoreCleaner.cleanAllWindowsForUnavailableStores(this);
+            if (mTabModelSelector != null) {
+                Profile profile = mTabModelSelector.getProfile(/* offTheRecord= */ false);
+                if (profile != null) {
+                    PersistentStoreCleanerFactory.getForProfile(profile).clearState(this);
+                }
+            }
         }
     }
 
@@ -394,12 +416,12 @@ public class TabModelOrchestrator {
                             String url,
                             boolean isStandardActiveIndex,
                             boolean isIncognitoActiveIndex,
-                            @Nullable Boolean isIncognito,
+                            @TriState int isIncognito,
                             boolean fromMerge) {
-                        if (isIncognito == null || !isIncognito.booleanValue()) {
-                            mStandardCount++;
-                        } else {
+                        if (isIncognito == TriState.TRUE) {
                             mIncognitoCount++;
+                        } else {
+                            mStandardCount++;
                         }
 
                         // We prioritize focusing the active tab from the "primary" (non-merging)
@@ -461,6 +483,15 @@ public class TabModelOrchestrator {
         assert tabModelSelector != null;
         assert tabPersistentStore != null;
         assert tabPersistencePolicy != null;
+        if (mShadowTabPersistentStore != null
+                && mShadowTabPersistentStore != shadowPersistentStore) {
+            mShadowTabPersistentStore.destroy();
+        }
+        if (mTabPersistentStore != null
+                && !mTabPersistentStoreDestroyedEarly
+                && mTabPersistentStore != tabPersistentStore) {
+            mTabPersistentStore.destroy();
+        }
         mTabModelSelector = tabModelSelector;
         mTabPersistentStore = tabPersistentStore;
         mTabPersistencePolicy = tabPersistencePolicy;
